@@ -1623,10 +1623,7 @@ function selectScript(script, li) {
     formatOriginal(script);
   }
   if (script.recovered) {
-    renderCodeWithLineNumbers(codeRecovered, script.recovered);
-    statsRecovered.textContent = `${formatBytes(script.recovered.length)} | ${script.transforms?.length || 0} 次转换`;
-    showTransforms(script.transforms || []);
-    btnCopyRecovered.disabled = false;
+    renderRestoredView(script);
   } else {
     codeRecovered.textContent = '点击 "还原" 按钮处理该脚本';
     statsRecovered.textContent = "";
@@ -1642,29 +1639,55 @@ function selectScript(script, li) {
     await loadScriptsFromCache();
   }
 })();
+async function runtimeForView(script) {
+  const live = currentValidationScripts();
+  const matches = live.filter((s) => s.url === script.url && s.source === script.source);
+  if (matches.length !== 1) {
+    return {
+      script: { scriptId: "(无运行时脚本)", url: script.url, source: script.source },
+      dry: null,
+      note: matches.length === 0 ? "没有对应的运行时脚本（URL 与源码都相同），视图只含静态化简" : `有 ${matches.length} 个 URL 与源码都相同的运行时脚本，无法唯一确定，视图只含静态化简`
+    };
+  }
+  const report = validateCaptures(allCaptures(), live, { captureActive: capIsActive });
+  return { script: matches[0], dry: await dryRunReplacements(report, live), note: "" };
+}
+let viewSeq = 0;
+const viewSeqOf = /* @__PURE__ */ new WeakMap();
+async function refreshRestoredView(script, rt) {
+  const seq = ++viewSeq;
+  viewSeqOf.set(script, seq);
+  const runtime = rt ?? await runtimeForView(script);
+  const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry });
+  if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
+  script.recovered = view.code;
+  script.transforms = view.changes;
+  script.stats = { runtime: view.runtime.applied.length, static: view.changes.length - view.runtime.applied.length, note: runtime.note, excludedRules: view.excludedRules };
+  saveScriptsToCache();
+  if (activeScript === script) renderRestoredView(script);
+  return { view, rt: runtime, committed: true };
+}
+function renderRestoredView(script) {
+  const st = script.stats ?? {};
+  renderCodeWithLineNumbers(codeRecovered, script.recovered);
+  statsRecovered.textContent = typeof st.runtime === "number" ? `${formatBytes(script.recovered.length)} | 运行时替换 ${st.runtime} 处 · 静态化简 ${st.static} 处` : `${formatBytes(script.recovered.length)} | ${script.transforms?.length || 0} 次转换`;
+  statsRecovered.title = st.excludedRules ? "未纳入视图的规则：\n" + st.excludedRules.map((r) => `${r.rule}：${r.reason}`).join("\n") + (st.note ? "\n\n" + st.note : "") : "";
+  showTransforms(script.transforms || []);
+  btnCopyRecovered.disabled = false;
+}
 btnRecover.addEventListener("click", async () => {
   if (!activeScript) return;
   const script = activeScript;
   btnRecover.disabled = true;
   btnRecover.textContent = "⏳ 处理中...";
-  setStatus("正在还原...");
+  setStatus("正在生成还原视图...");
+  const t0 = performance.now();
   try {
-    const result = await callSandbox("recover", { code: script.source });
-    script.recovered = result.code;
-    script.transforms = result.transforms;
-    script.stats = result.stats;
-    saveScriptsToCache();
-    if (activeScript !== script) {
-      setStatus(`✅ ${shortUrl(script.url)} 已还原（当前显示的是其他脚本）`);
-      return;
-    }
-    renderCodeWithLineNumbers(codeRecovered, result.code);
-    statsRecovered.textContent = `${formatBytes(result.code.length)} | ${result.transforms.length} 次转换`;
-    showTransforms(result.transforms);
-    btnCopyRecovered.disabled = false;
-    const s = result.stats;
-    setStatus(`✅ 完成 (${s.timeTaken.toFixed(0)}ms) — ${s.resolvedCalls} 处已还原`);
-    saveScriptsToCache();
+    const { view, rt, committed } = await refreshRestoredView(script);
+    if (!committed) return;
+    const runtimeN = view.runtime.applied.length;
+    const head = activeScript === script ? "✅ 还原视图" : `✅ ${shortUrl(script.url)} 的还原视图已更新（当前显示的是其他脚本）`;
+    setStatus(`${head} (${(performance.now() - t0).toFixed(0)}ms) — 运行时替换 ${runtimeN} 处，静态化简 ${view.changes.length - runtimeN} 处${rt.note ? "；" + rt.note : ""}`);
   } catch (err) {
     setStatus(`❌ ${shortUrl(script.url)} 还原失败: ${err.message}`);
     if (activeScript === script) codeRecovered.textContent = `错误:
@@ -1689,10 +1712,11 @@ btnCopyRecovered.addEventListener("click", () => {
 function showTransforms(transforms) {
   transformCountEl.textContent = String(transforms.length);
   transformListEl.innerHTML = transforms.map((t) => {
-    const loc = t.line > 1 ? `L${t.line}:${t.column}` : `Col:${t.column}`;
+    const loc = (t.line > 0 ? `L${t.line}:${t.column}` : "位置未知") + (t.exact === false ? "≈" : "");
+    const tag = t.kind === "runtime" ? "运行时" : t.kind === "static" ? "静态" : "";
     const orig = t.original.length > 120 ? t.original.slice(0, 117) + "..." : t.original;
     const replaced = t.replaced.length > 120 ? t.replaced.slice(0, 117) + "..." : t.replaced;
-    return `<div class="transform-item"><span class="transform-loc">${esc(loc)}</span><code class="transform-orig">${esc(orig)}</code><span class="transform-arrow">→</span><code class="transform-new">${esc(replaced)}</code></div>`;
+    return `<div class="transform-item"><span class="transform-loc" title="${t.exact === false ? "该变化落在前一步生成的节点上，位置取所在原文片段的起点" : "原文位置（行从 1、列从 0）"}">${esc(loc)}</span>` + (tag ? `<span class="transform-kind" title="${esc(t.rule || "")}">${tag}</span>` : "") + `<code class="transform-orig">${esc(orig)}</code><span class="transform-arrow">→</span><code class="transform-new">${esc(replaced)}</code></div>`;
   }).join("");
 }
 function callSandbox(method, params) {
@@ -2130,52 +2154,13 @@ ctxEval.addEventListener("click", async () => {
   }
 });
 function showEvalTooltip(expr, result) {
-  const isString = result.t === "string";
-  const canAdd = isString && expr.match(/_0x[a-f0-9]+\s*\(/i);
-  evalTooltip.innerHTML = `<div class="eval-expr">${esc(expr)}</div><div class="eval-type">${esc(result.t)}</div><div class="eval-result">${esc(result.v)}</div>` + (canAdd ? `<div class="eval-actions"><button class="eval-confirm" id="eval-add">✅ 加入映射</button><button class="eval-dismiss" id="eval-close">关闭</button></div>` : `<div class="eval-actions"><button class="eval-dismiss" id="eval-close">关闭</button></div>`);
+  result.t === "string";
+  evalTooltip.innerHTML = `<div class="eval-expr">${esc(expr)}</div><div class="eval-type">${esc(result.t)}</div><div class="eval-result">${esc(result.v)}</div><div class="eval-actions"><button class="eval-dismiss" id="eval-close">关闭</button></div>`;
   evalTooltip.classList.add("visible");
   evalTooltip.style.left = "50%";
   evalTooltip.style.top = "30%";
   evalTooltip.style.transform = "translate(-50%, -50%)";
   document.getElementById("eval-close")?.addEventListener("click", () => {
-    evalTooltip.classList.remove("visible");
-  });
-  document.getElementById("eval-add")?.addEventListener("click", async () => {
-    if (!lastEvalResult || !activeScript) return;
-    try {
-      setStatus("正在用新映射重新还原...");
-      const mapping = {
-        [lastEvalResult.expr]: {
-          callText: lastEvalResult.expr,
-          value: lastEvalResult.value,
-          type: "string",
-          confidence: "manual",
-          source: "runtime-capture"
-        }
-      };
-      const script = activeScript;
-      const result2 = await callSandbox("recover", {
-        code: script.source,
-        externalMappings: mapping
-      });
-      const applied = result2.transforms.filter((x) => x.source === "runtime-capture" || x.original === expr).length;
-      if (applied === 0) {
-        setStatus(`❌ 映射未生效：原始脚本中没有可替换的 ${expr}（调用文本不一致，或参数不是字面量），还原代码未改动`);
-        return;
-      }
-      script.recovered = result2.code;
-      script.transforms = result2.transforms;
-      script.stats = result2.stats;
-      if (activeScript === script) {
-        renderCodeWithLineNumbers(codeRecovered, result2.code);
-        statsRecovered.textContent = `${formatBytes(result2.code.length)} | ${result2.transforms.length} 次转换`;
-        showTransforms(result2.transforms);
-      }
-      saveScriptsToCache();
-      setStatus(`✅ 映射已加入，${expr} 已替换 ${applied} 处`);
-    } catch (err) {
-      setStatus(`❌ 重新还原失败: ${err.message}`);
-    }
     evalTooltip.classList.remove("visible");
   });
 }
@@ -2971,16 +2956,8 @@ btnCapApply.addEventListener("click", async () => {
       startLine: script.startLine,
       startColumn: script.startColumn
     };
-    const result = await callSandbox("apply-verified", {
-      dryRunResult,
-      script: validationScript
-    });
-    script.recovered = result.code;
-    if (activeScript === script) {
-      renderCodeWithLineNumbers(codeRecovered, result.code);
-      statsRecovered.textContent = `${formatBytes(result.code.length)} | Phase 4 位置级替换`;
-      btnCopyRecovered.disabled = false;
-    }
+    const { view } = await refreshRestoredView(script, { script: validationScript, dry: dryRunResult, note: "" });
+    const result = view.runtime;
     const lines = [
       `✅ Phase 4 位置级替换完成`,
       `脚本: ${shortUrl(script.url)} [${script.scriptId}]${activeScript === script ? "" : "（当前预览的是其他脚本）"}`,

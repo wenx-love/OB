@@ -205,7 +205,7 @@ function transformCalls(ast, code, decoders, mappings) {
   return { transforms, resolved, skipped };
 }
 const traverse$1 = typeof _traverse === "function" ? _traverse : _traverse.default;
-const RESERVED = /* @__PURE__ */ new Set([
+const RESERVED$1 = /* @__PURE__ */ new Set([
   "break",
   "case",
   "catch",
@@ -245,7 +245,7 @@ const RESERVED = /* @__PURE__ */ new Set([
   "with",
   "yield"
 ]);
-const VALID_IDENT = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/;
+const VALID_IDENT$1 = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/;
 function transformComputedToStatic(ast) {
   const transforms = [];
   let count = 0;
@@ -254,8 +254,8 @@ function transformComputedToStatic(ast) {
       if (!path.node.computed) return;
       const prop = path.node.property;
       if (!libExports$1.isStringLiteral(prop)) return;
-      if (!VALID_IDENT.test(prop.value)) return;
-      if (RESERVED.has(prop.value)) return;
+      if (!VALID_IDENT$1.test(prop.value)) return;
+      if (RESERVED$1.has(prop.value)) return;
       const loc = path.node.loc?.start;
       transforms.push({
         line: loc?.line ?? 0,
@@ -1066,7 +1066,7 @@ function generateCode(ast, options = {}) {
   });
   return result.code;
 }
-const MAX_PASSES = 10;
+const MAX_PASSES$1 = 10;
 async function recover(code, options = {}) {
   const t0 = performance.now();
   const manager = new MappingManager();
@@ -1085,7 +1085,7 @@ async function recover(code, options = {}) {
   const callResult = transformCalls(ast, code, decoders, manager.export());
   allTransforms.push(...callResult.transforms);
   let passes = 0;
-  for (let pass = 0; pass < MAX_PASSES; pass++) {
+  for (let pass = 0; pass < MAX_PASSES$1; pass++) {
     let passCount = 0;
     const dcr = deadCodeRemoval(ast);
     allTransforms.push(...dcr.transforms);
@@ -1342,6 +1342,258 @@ function buildStats(applied, rejected) {
     byReason
   };
 }
+const EXCLUDED_RULES = [
+  { rule: "string-decoder", reason: "按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数" },
+  { rule: "inline-proxy", reason: "代理函数内联改变调用形态，无法逐位置证明与原调用等价" },
+  { rule: "object-mapping", reason: "对象映射推断依赖对象未被改写，未做逐位置证明" },
+  { rule: "control-flow-recovery", reason: "控制流还原依赖调度表推断，未做逐位置证明" },
+  { rule: "dead-decoder-removal", reason: "未观测的调用仍需要解码函数，不能删除" },
+  { rule: "identifier-rename", reason: "重命名属于推测，会破坏与原文的对应" }
+];
+const MAX_PASSES = 10;
+async function buildRestoredView(script, dry) {
+  const source = script.source;
+  const sourceHash = await computeScriptHash(source);
+  const own = dry ? { ...dry, candidates: dry.candidates.filter((c) => c.scriptId === script.scriptId) } : { candidates: [] };
+  const runtime = await applyVerifiedReplacements(own, script);
+  const derived = runtime.code;
+  const origLines = lineStarts(source);
+  const splices = [...runtime.applied].sort((a, b) => a.start - b.start);
+  const changes = [];
+  for (const a of splices) {
+    const pos = toLineCol(origLines, a.start);
+    changes.push({ kind: "runtime", rule: "verified-call", line: pos.line, column: pos.column, exact: true, original: a.original, replaced: a.replaced });
+  }
+  const mapStart = (d) => {
+    let delta = 0;
+    for (const a of splices) {
+      const dStart = a.start + delta;
+      const dEnd = dStart + a.replaced.length;
+      if (d < dStart) break;
+      if (d === dStart) return { offset: a.start, exact: true };
+      if (d < dEnd) return { offset: a.start, exact: false };
+      delta += a.replaced.length - (a.end - a.start);
+    }
+    return { offset: d - delta, exact: true };
+  };
+  const mapEnd = (d) => {
+    let delta = 0;
+    for (const a of splices) {
+      const dStart = a.start + delta;
+      const dEnd = dStart + a.replaced.length;
+      if (d <= dStart) break;
+      if (d <= dEnd) return a.end;
+      delta += a.replaced.length - (a.end - a.start);
+    }
+    return d - delta;
+  };
+  const ast = parseCode(derived);
+  const raws = [];
+  let passes = 0;
+  for (let i = 0; i < MAX_PASSES; i++) {
+    const before = raws.length;
+    foldLiterals(ast, raws);
+    staticMembers(ast, raws);
+    radixNumbers(ast, raws);
+    constantBranches(ast, raws);
+    passes++;
+    if (raws.length === before) break;
+  }
+  for (const r of raws) {
+    if (r.start === null || r.end === null) {
+      changes.push({ kind: "static", rule: r.rule, line: 0, column: -1, exact: false, original: r.derivedText, replaced: r.replaced });
+      continue;
+    }
+    const s = mapStart(r.start);
+    const e = Math.max(s.offset, mapEnd(r.end));
+    const pos = toLineCol(origLines, s.offset);
+    const exact = s.exact && !r.inexact;
+    changes.push({ kind: "static", rule: r.rule, line: pos.line, column: pos.column, exact, original: exact ? source.slice(s.offset, e) : r.derivedText, replaced: r.replaced });
+  }
+  changes.sort((a, b) => a.line - b.line || a.column - b.column || (a.kind === b.kind ? 0 : a.kind === "runtime" ? -1 : 1));
+  return {
+    code: generateCode(ast),
+    sourceHash,
+    scriptId: script.scriptId,
+    runtime,
+    changes,
+    excludedRules: EXCLUDED_RULES,
+    passes
+  };
+}
+function lineStarts(text) {
+  const out = [0];
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) out.push(i + 1);
+  return out;
+}
+function toLineCol(starts, offset) {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = lo + hi + 1 >> 1;
+    if (starts[mid] <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return { line: lo + 1, column: offset - starts[lo] };
+}
+const compactCode = (node) => generate$1(node, { compact: true }).code;
+function record(path, rule, replaced, out) {
+  const n = path.node;
+  if (typeof n.start === "number" && typeof n.end === "number") {
+    out.push({ rule, start: n.start, end: n.end, inexact: false, derivedText: compactCode(n), replaced });
+    return;
+  }
+  const anc = path.findParent((p) => typeof p.node.start === "number");
+  out.push({ rule, start: anc?.node.start ?? null, end: anc?.node.end ?? null, inexact: true, derivedText: compactCode(n), replaced });
+}
+const FOLDABLE_BINARY = /* @__PURE__ */ new Set(["+", "-", "*", "/", "%", "**", "==", "!=", "===", "!==", "<", "<=", ">", ">=", "<<", ">>", ">>>", "&", "|", "^"]);
+function literalOnly(node) {
+  if (!node) return false;
+  if (libExports$1.isStringLiteral(node) || libExports$1.isNumericLiteral(node) || libExports$1.isBooleanLiteral(node) || libExports$1.isNullLiteral(node)) return true;
+  if (libExports$1.isUnaryExpression(node)) return ["-", "+", "!", "~"].includes(node.operator) && literalOnly(node.argument);
+  if (libExports$1.isBinaryExpression(node)) return FOLDABLE_BINARY.has(node.operator) && !libExports$1.isPrivateName(node.left) && literalOnly(node.left) && literalOnly(node.right);
+  return false;
+}
+function evalLiteral(path) {
+  if (!literalOnly(path.node)) return { ok: false };
+  const r = path.evaluate();
+  return r.confident ? { ok: true, value: r.value } : { ok: false };
+}
+function literalTruth(path) {
+  const v = evalLiteral(path);
+  return v.ok ? !!v.value : void 0;
+}
+function literalNode(value) {
+  if (typeof value === "string") return libExports$1.stringLiteral(value);
+  if (typeof value === "boolean") return libExports$1.booleanLiteral(value);
+  if (typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0)) {
+    return value < 0 ? libExports$1.unaryExpression("-", libExports$1.numericLiteral(-value)) : libExports$1.numericLiteral(value);
+  }
+  return null;
+}
+function foldLiterals(ast, out) {
+  traverse(ast, {
+    BinaryExpression(path) {
+      const v = evalLiteral(path);
+      if (!v.ok) return;
+      const next = literalNode(v.value);
+      if (!next) return;
+      record(path, "fold-literals", compactCode(next), out);
+      path.replaceWith(next);
+      path.skip();
+    },
+    UnaryExpression(path) {
+      if (path.node.operator !== "!") return;
+      let value;
+      const arg = path.node.argument;
+      if (libExports$1.isArrayExpression(arg) && arg.elements.length === 0 || libExports$1.isObjectExpression(arg) && arg.properties.length === 0) value = false;
+      else if (literalOnly(arg) && !libExports$1.isBooleanLiteral(arg)) value = literalTruth(path);
+      else if (libExports$1.isUnaryExpression(arg, { operator: "!" }) && libExports$1.isArrayExpression(arg.argument) && arg.argument.elements.length === 0) value = true;
+      if (value === void 0) return;
+      const next = libExports$1.booleanLiteral(value);
+      record(path, "boolean-literal", String(value), out);
+      path.replaceWith(next);
+      path.skip();
+    }
+  });
+}
+const VALID_IDENT = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/;
+const RESERVED = /* @__PURE__ */ new Set([
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "debugger",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "finally",
+  "for",
+  "function",
+  "if",
+  "import",
+  "in",
+  "instanceof",
+  "let",
+  "new",
+  "null",
+  "return",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "typeof",
+  "var",
+  "void",
+  "while",
+  "with",
+  "yield"
+]);
+function staticMembers(ast, out) {
+  traverse(ast, {
+    MemberExpression(path) {
+      const prop = path.node.property;
+      if (!path.node.computed || !libExports$1.isStringLiteral(prop) || !VALID_IDENT.test(prop.value) || RESERVED.has(prop.value)) return;
+      const next = libExports$1.memberExpression(path.node.object, libExports$1.identifier(prop.value), false);
+      record(path, "static-member", compactCode(next), out);
+      path.node.computed = false;
+      path.node.property = libExports$1.identifier(prop.value);
+    }
+  });
+}
+function radixNumbers(ast, out) {
+  traverse(ast, {
+    NumericLiteral(path) {
+      const raw = path.node.extra?.raw;
+      if (!raw || !/^0[xXoObB]/.test(raw)) return;
+      record(path, "hex-number", String(path.node.value), out);
+      delete path.node.extra;
+    }
+  });
+}
+function hasHoisted(node) {
+  if (!node) return false;
+  let found = false;
+  libExports$1.traverseFast(node, (n) => {
+    if (libExports$1.isVariableDeclaration(n) && n.kind === "var" || libExports$1.isFunctionDeclaration(n)) found = true;
+  });
+  return found;
+}
+function constantBranches(ast, out) {
+  traverse(ast, {
+    IfStatement(path) {
+      const truth = literalTruth(path.get("test"));
+      if (truth === void 0) return;
+      const kept = truth ? path.node.consequent : path.node.alternate;
+      const dropped = truth ? path.node.alternate : path.node.consequent;
+      if (hasHoisted(dropped)) return;
+      record(path, "constant-branch", kept ? compactCode(kept) : "（删除）", out);
+      if (kept) path.replaceWith(kept);
+      else path.remove();
+    },
+    ConditionalExpression(path) {
+      const truth = literalTruth(path.get("test"));
+      if (truth === void 0) return;
+      const kept = truth ? path.node.consequent : path.node.alternate;
+      record(path, "constant-branch", compactCode(kept), out);
+      path.replaceWith(kept);
+    },
+    WhileStatement(path) {
+      if (literalTruth(path.get("test")) !== false || hasHoisted(path.node.body)) return;
+      record(path, "constant-branch", "（删除）", out);
+      path.remove();
+    }
+  });
+}
 async function sandboxEval(code) {
   return new Promise((resolve, reject) => {
     const iframe = document.createElement("iframe");
@@ -1418,6 +1670,9 @@ window.addEventListener("message", async (event) => {
       const ast = parseCode(params.code);
       const formatted = generateCode(ast, { indent: "    " });
       port.postMessage({ result: { code: formatted } });
+    } else if (method === "restore-view") {
+      const view = await buildRestoredView(params.script, params.dryRunResult ?? null);
+      port.postMessage({ result: view });
     } else if (method === "apply-verified") {
       const dryRunResult = params.dryRunResult;
       const script = params.script;

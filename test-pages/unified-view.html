@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>unified-view</title>
+</head>
+<body>
+  <p>同一份还原视图受控页：3.5 秒后 run() 执行两处 dec(0x101)；later() 与 shadowed() 不执行。</p>
+  <p>预期视图：var sum = 3；run() 里两处 "beta"；later() 与 shadowed() 保留 dec(0x101)。</p>
+  <script src="unified-view.js"></script>
+</body>
+</html>

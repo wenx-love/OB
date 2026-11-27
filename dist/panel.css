@@ -298,6 +298,15 @@ body {
   flex-shrink: 0;
 }
 
+.transform-kind {
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  color: #c5c5c5;
+  background: #3a3d41;
+}
+
 .transform-orig,
 .transform-new {
   font-family: "Cascadia Code", monospace;

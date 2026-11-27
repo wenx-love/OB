@@ -1,0 +1,329 @@
+/**
+ * 同一份还原视图（Phase 4.7 第二阶段）。
+ *
+ * 右栏只由这一个函数产生，「还原」与「应用已验证替换」两个入口都重新从不可变原文计算，
+ * 因此操作顺序不会互相覆盖。组合顺序固定：
+ *
+ *   1. 运行时证据：在不可变原文上按唯一调用位置应用已验证的替换（applyVerifiedReplacements，
+ *      只取属于本脚本的候选；身份、版本、区间、AST 定位、字面量检查都沿用原实现）。
+ *   2. 可证明的静态变换：在派生源码上反复运行，直到不再变化：
+ *        - 只含字面量的二元表达式折叠、对字面量取反（不读任何标识符，undefined、NaN 也不读）；
+ *        - ![] / !![]、十六进制等进制数字、obj["a"] → obj.a；
+ *        - 字面量条件的分支：if(true){…} 保留为原块（作用域不变），被删除的分支里只要有
+ *          var 或函数声明（会提升）就不删；条件表达式取对应分支。
+ *   3. 位置：每条变化记录节点在派生源码中的起止，换算回原文；original 是原文中对应的那段文本，
+ *      line（从 1）/column（从 0）是它在原文中的起点。exact 为 false 表示节点起点落在
+ *      运行时替换生成的字面量内部，或节点由前一步生成、没有自己的位置。
+ *
+ * 不进入本视图的规则（excludedRules）：按调用文本的静态解码、代理函数内联、对象映射推断、
+ * 控制流还原、死解码器删除、标识符重命名。它们要么按文本扩散到未观测的同文本调用，
+ * 要么无法逐位置证明等价；完整静态流水线仍可在 CLI 中使用。
+ */
+import { applyVerifiedReplacements, type ApplyResult } from './verified-replacer.js';
+import type { DryRunResult } from './replacement-dryrun.js';
+import type { ValidationScript } from './capture-validation.js';
+import { computeScriptHash } from './hash-utils.js';
+import { parseCode } from './parser.js';
+import { generateCode } from './generator.js';
+import { traverse, generate, t } from './transforms/_common.js';
+import type { File } from '@babel/types';
+
+export type RestoredViewRule =
+  | 'verified-call'
+  | 'fold-literals'
+  | 'boolean-literal'
+  | 'hex-number'
+  | 'static-member'
+  | 'constant-branch';
+
+export interface RestoredViewChange {
+  kind: 'runtime' | 'static';
+  rule: RestoredViewRule;
+  /** 原文位置：行从 1 开始，列从 0 开始；无法定位时为 0 / -1 */
+  line: number;
+  column: number;
+  /** true：original 就是原文在 (line, column) 处开始的那段文本 */
+  exact: boolean;
+  /** 原文中被改变的文本（exact 为 false 时可能是派生源码中的文本） */
+  original: string;
+  replaced: string;
+}
+
+export interface RestoredView {
+  code: string;
+  /** 原文 SHA-256；视图只对这一版原文有效 */
+  sourceHash: string;
+  scriptId: string;
+  /** 运行时证据的应用结果（applied / rejected 与「应用已验证替换」一致） */
+  runtime: ApplyResult;
+  changes: RestoredViewChange[];
+  excludedRules: { rule: string; reason: string }[];
+  passes: number;
+}
+
+export const EXCLUDED_RULES: { rule: string; reason: string }[] = [
+  { rule: 'string-decoder', reason: '按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数' },
+  { rule: 'inline-proxy', reason: '代理函数内联改变调用形态，无法逐位置证明与原调用等价' },
+  { rule: 'object-mapping', reason: '对象映射推断依赖对象未被改写，未做逐位置证明' },
+  { rule: 'control-flow-recovery', reason: '控制流还原依赖调度表推断，未做逐位置证明' },
+  { rule: 'dead-decoder-removal', reason: '未观测的调用仍需要解码函数，不能删除' },
+  { rule: 'identifier-rename', reason: '重命名属于推测，会破坏与原文的对应' },
+];
+
+const MAX_PASSES = 10;
+
+/** 静态变换的原始记录：派生源码中的起止偏移（节点由前一步生成时取最近有位置的祖先，并标记 inexact） */
+interface RawChange {
+  rule: RestoredViewRule;
+  start: number | null;
+  end: number | null;
+  inexact: boolean;
+  /** 派生源码中的文本（只在无法换算回原文时使用） */
+  derivedText: string;
+  replaced: string;
+}
+
+export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null): Promise<RestoredView> {
+  const source = script.source;
+  const sourceHash = await computeScriptHash(source);
+
+  // 1. 运行时证据：只取属于本脚本的候选
+  const own: DryRunResult = dry
+    ? { ...dry, candidates: dry.candidates.filter((c) => c.scriptId === script.scriptId) }
+    : { candidates: [], rejections: [], summary: { candidates: 0, rejections: 0, byReason: {} } };
+  const runtime = await applyVerifiedReplacements(own, script);
+  const derived = runtime.code;
+
+  const origLines = lineStarts(source);
+  const splices = [...runtime.applied].sort((a, b) => a.start - b.start);
+  const changes: RestoredViewChange[] = [];
+  for (const a of splices) {
+    const pos = toLineCol(origLines, a.start);
+    changes.push({ kind: 'runtime', rule: 'verified-call', line: pos.line, column: pos.column, exact: true, original: a.original, replaced: a.replaced });
+  }
+
+  // 派生源码偏移 → 原文偏移。起点落在生成的字面量内部时取该调用的起点（不精确）；终点落在内部时取调用的终点
+  const mapStart = (d: number): { offset: number; exact: boolean } => {
+    let delta = 0;
+    for (const a of splices) {
+      const dStart = a.start + delta;
+      const dEnd = dStart + a.replaced.length;
+      if (d < dStart) break;
+      if (d === dStart) return { offset: a.start, exact: true };
+      if (d < dEnd) return { offset: a.start, exact: false };
+      delta += a.replaced.length - (a.end - a.start);
+    }
+    return { offset: d - delta, exact: true };
+  };
+  const mapEnd = (d: number): number => {
+    let delta = 0;
+    for (const a of splices) {
+      const dStart = a.start + delta;
+      const dEnd = dStart + a.replaced.length;
+      if (d <= dStart) break;
+      if (d <= dEnd) return a.end;
+      delta += a.replaced.length - (a.end - a.start);
+    }
+    return d - delta;
+  };
+
+  // 2. 可证明的静态变换（在派生源码的 AST 上；节点的 start/end 是派生源码偏移）
+  const ast = parseCode(derived);
+  const raws: RawChange[] = [];
+  let passes = 0;
+  for (let i = 0; i < MAX_PASSES; i++) {
+    const before = raws.length;
+    foldLiterals(ast, raws);
+    staticMembers(ast, raws);
+    radixNumbers(ast, raws);
+    constantBranches(ast, raws);
+    passes++;
+    if (raws.length === before) break;
+  }
+
+  for (const r of raws) {
+    if (r.start === null || r.end === null) {
+      changes.push({ kind: 'static', rule: r.rule, line: 0, column: -1, exact: false, original: r.derivedText, replaced: r.replaced });
+      continue;
+    }
+    const s = mapStart(r.start);
+    const e = Math.max(s.offset, mapEnd(r.end));
+    const pos = toLineCol(origLines, s.offset);
+    const exact = s.exact && !r.inexact;
+    changes.push({ kind: 'static', rule: r.rule, line: pos.line, column: pos.column, exact, original: exact ? source.slice(s.offset, e) : r.derivedText, replaced: r.replaced });
+  }
+
+  changes.sort((a, b) => a.line - b.line || a.column - b.column || (a.kind === b.kind ? 0 : a.kind === 'runtime' ? -1 : 1));
+  return {
+    code: generateCode(ast),
+    sourceHash,
+    scriptId: script.scriptId,
+    runtime,
+    changes,
+    excludedRules: EXCLUDED_RULES,
+    passes,
+  };
+}
+
+// ── 位置工具 ──
+
+function lineStarts(text: string): number[] {
+  const out = [0];
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) out.push(i + 1);
+  return out;
+}
+
+function toLineCol(starts: number[], offset: number): { line: number; column: number } {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid] <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return { line: lo + 1, column: offset - starts[lo] };
+}
+
+const compactCode = (node: t.Node) => generate(node as any, { compact: true }).code;
+
+/** 在替换前记下节点（或最近有位置的祖先）的派生源码区间 */
+function record(path: any, rule: RestoredViewRule, replaced: string, out: RawChange[]): void {
+  const n = path.node;
+  if (typeof n.start === 'number' && typeof n.end === 'number') {
+    out.push({ rule, start: n.start, end: n.end, inexact: false, derivedText: compactCode(n), replaced });
+    return;
+  }
+  const anc = path.findParent((p: any) => typeof p.node.start === 'number');
+  out.push({ rule, start: anc?.node.start ?? null, end: anc?.node.end ?? null, inexact: true, derivedText: compactCode(n), replaced });
+}
+
+// ── 只含字面量的判定（不读任何标识符：undefined、NaN 等都可能被遮蔽）──
+
+const FOLDABLE_BINARY = new Set(['+', '-', '*', '/', '%', '**', '==', '!=', '===', '!==', '<', '<=', '>', '>=', '<<', '>>', '>>>', '&', '|', '^']);
+
+function literalOnly(node: t.Node | null | undefined): boolean {
+  if (!node) return false;
+  if (t.isStringLiteral(node) || t.isNumericLiteral(node) || t.isBooleanLiteral(node) || t.isNullLiteral(node)) return true;
+  if (t.isUnaryExpression(node)) return ['-', '+', '!', '~'].includes(node.operator) && literalOnly(node.argument);
+  if (t.isBinaryExpression(node)) return FOLDABLE_BINARY.has(node.operator) && !t.isPrivateName(node.left) && literalOnly(node.left) && literalOnly(node.right);
+  return false;
+}
+
+/** 只含字面量的表达式求值：literalOnly 保证子树没有标识符后，交给 Babel evaluate；不使用 eval / Function */
+function evalLiteral(path: any): { ok: true; value: unknown } | { ok: false } {
+  if (!literalOnly(path.node)) return { ok: false };
+  const r = path.evaluate();
+  return r.confident ? { ok: true, value: r.value } : { ok: false };
+}
+
+function literalTruth(path: any): boolean | undefined {
+  const v = evalLiteral(path);
+  return v.ok ? !!v.value : undefined;
+}
+
+function literalNode(value: unknown): t.Expression | null {
+  if (typeof value === 'string') return t.stringLiteral(value);
+  if (typeof value === 'boolean') return t.booleanLiteral(value);
+  if (typeof value === 'number' && Number.isFinite(value) && !Object.is(value, -0)) {
+    return value < 0 ? t.unaryExpression('-', t.numericLiteral(-value)) : t.numericLiteral(value);
+  }
+  return null;
+}
+
+/** 二元表达式折叠；! 作用于字面量、空数组、空对象时化为布尔值 */
+function foldLiterals(ast: File, out: RawChange[]): void {
+  traverse(ast, {
+    BinaryExpression(path) {
+      const v = evalLiteral(path);
+      if (!v.ok) return;
+      const next = literalNode(v.value);
+      if (!next) return;
+      record(path, 'fold-literals', compactCode(next), out);
+      path.replaceWith(next);
+      path.skip();
+    },
+    UnaryExpression(path) {
+      if (path.node.operator !== '!') return;
+      let value: boolean | undefined;
+      const arg = path.node.argument;
+      if ((t.isArrayExpression(arg) && arg.elements.length === 0) || (t.isObjectExpression(arg) && arg.properties.length === 0)) value = false;
+      else if (literalOnly(arg) && !t.isBooleanLiteral(arg)) value = literalTruth(path);
+      else if (t.isUnaryExpression(arg, { operator: '!' }) && t.isArrayExpression(arg.argument) && arg.argument.elements.length === 0) value = true;
+      if (value === undefined) return;
+      const next = t.booleanLiteral(value);
+      record(path, 'boolean-literal', String(value), out);
+      path.replaceWith(next);
+      path.skip();
+    },
+  });
+}
+
+const VALID_IDENT = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/;
+const RESERVED = new Set([
+  'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do', 'else', 'enum', 'export',
+  'extends', 'false', 'finally', 'for', 'function', 'if', 'import', 'in', 'instanceof', 'let', 'new', 'null', 'return',
+  'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield',
+]);
+
+/** obj["a"] → obj.a（对合法标识符完全等价） */
+function staticMembers(ast: File, out: RawChange[]): void {
+  traverse(ast, {
+    MemberExpression(path) {
+      const prop = path.node.property;
+      if (!path.node.computed || !t.isStringLiteral(prop) || !VALID_IDENT.test(prop.value) || RESERVED.has(prop.value)) return;
+      const next = t.memberExpression(path.node.object, t.identifier(prop.value), false);
+      record(path, 'static-member', compactCode(next), out);
+      path.node.computed = false;
+      path.node.property = t.identifier(prop.value);
+    },
+  });
+}
+
+/** 0x / 0o / 0b 数字写成十进制 */
+function radixNumbers(ast: File, out: RawChange[]): void {
+  traverse(ast, {
+    NumericLiteral(path) {
+      const raw = (path.node as any).extra?.raw;
+      if (!raw || !/^0[xXoObB]/.test(raw)) return;
+      record(path, 'hex-number', String(path.node.value), out);
+      delete (path.node as any).extra;
+    },
+  });
+}
+
+/** 子树中是否有会提升到外层的声明（var、函数声明）；保守起见嵌套函数里的也算 */
+function hasHoisted(node: t.Node | null | undefined): boolean {
+  if (!node) return false;
+  let found = false;
+  t.traverseFast(node, (n) => {
+    if ((t.isVariableDeclaration(n) && n.kind === 'var') || t.isFunctionDeclaration(n)) found = true;
+  });
+  return found;
+}
+
+function constantBranches(ast: File, out: RawChange[]): void {
+  traverse(ast, {
+    IfStatement(path) {
+      const truth = literalTruth(path.get('test'));
+      if (truth === undefined) return;
+      const kept = truth ? path.node.consequent : path.node.alternate;
+      const dropped = truth ? path.node.alternate : path.node.consequent;
+      if (hasHoisted(dropped)) return;
+      record(path, 'constant-branch', kept ? compactCode(kept) : '（删除）', out);
+      if (kept) path.replaceWith(kept);
+      else path.remove();
+    },
+    ConditionalExpression(path) {
+      const truth = literalTruth(path.get('test'));
+      if (truth === undefined) return;
+      const kept = truth ? path.node.consequent : path.node.alternate;
+      record(path, 'constant-branch', compactCode(kept), out);
+      path.replaceWith(kept);
+    },
+    WhileStatement(path) {
+      if (literalTruth(path.get('test')) !== false || hasHoisted(path.node.body)) return;
+      record(path, 'constant-branch', '（删除）', out);
+      path.remove();
+    },
+  });
+}

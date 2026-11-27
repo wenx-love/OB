@@ -225,10 +225,7 @@ function selectScript(script: Script, li?: HTMLElement): void {
 
   // 还原代码
   if (script.recovered) {
-    renderCodeWithLineNumbers(codeRecovered, script.recovered);
-    statsRecovered.textContent = `${formatBytes(script.recovered.length)} | ${script.transforms?.length || 0} 次转换`;
-    showTransforms(script.transforms || []);
-    btnCopyRecovered.disabled = false;
+    renderRestoredView(script);
   } else {
     codeRecovered.textContent = '点击 "还原" 按钮处理该脚本';
     statsRecovered.textContent = '';
@@ -251,33 +248,79 @@ function selectScript(script: Script, li?: HTMLElement): void {
 
 // ── 还原 ──
 
+/**
+ * 同一份还原视图（src/core/restored-view.ts）：每次都从不可变原文重新计算
+ * 「本脚本的已验证运行时替换 + 可证明的静态化简」。「还原」与「应用已验证替换」共用这里，
+ * 先点哪个结果都相同，不会互相覆盖。按调用文本的静态解码不进入视图（会扩散到未观测的同文本调用）。
+ */
+interface RuntimeForView {
+  script: ValidationScript;
+  dry: Awaited<ReturnType<typeof dryRunReplacements>> | null;
+  /** 没有唯一对应的运行时脚本时说明原因；此时视图只含静态化简 */
+  note: string;
+}
+
+async function runtimeForView(script: Script): Promise<RuntimeForView> {
+  const live = currentValidationScripts();
+  const matches = live.filter((s) => s.url === script.url && s.source === script.source);
+  if (matches.length !== 1) {
+    return {
+      script: { scriptId: '(无运行时脚本)', url: script.url, source: script.source },
+      dry: null,
+      note: matches.length === 0
+        ? '没有对应的运行时脚本（URL 与源码都相同），视图只含静态化简'
+        : `有 ${matches.length} 个 URL 与源码都相同的运行时脚本，无法唯一确定，视图只含静态化简`,
+    };
+  }
+  const report = validateCaptures(allCaptures(), live, { captureActive: capIsActive });
+  return { script: matches[0], dry: await dryRunReplacements(report, live), note: '' };
+}
+
+let viewSeq = 0;
+const viewSeqOf = new WeakMap<Script, number>();
+
+/** 计算并提交视图；同一脚本只有最后一次发起的计算会被提交，切走的脚本只保存不渲染 */
+async function refreshRestoredView(script: Script, rt?: RuntimeForView): Promise<{ view: any; rt: RuntimeForView; committed: boolean }> {
+  const seq = ++viewSeq;
+  viewSeqOf.set(script, seq);
+  const runtime = rt ?? await runtimeForView(script);
+  const view = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry });
+  if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
+  script.recovered = view.code;
+  script.transforms = view.changes;
+  script.stats = { runtime: view.runtime.applied.length, static: view.changes.length - view.runtime.applied.length, note: runtime.note, excludedRules: view.excludedRules };
+  saveScriptsToCache();
+  if (activeScript === script) renderRestoredView(script);
+  return { view, rt: runtime, committed: true };
+}
+
+function renderRestoredView(script: Script): void {
+  const st = script.stats ?? {};
+  renderCodeWithLineNumbers(codeRecovered, script.recovered as string);
+  statsRecovered.textContent = typeof st.runtime === 'number'
+    ? `${formatBytes((script.recovered as string).length)} | 运行时替换 ${st.runtime} 处 · 静态化简 ${st.static} 处`
+    : `${formatBytes((script.recovered as string).length)} | ${script.transforms?.length || 0} 次转换`;
+  statsRecovered.title = st.excludedRules
+    ? '未纳入视图的规则：\n' + st.excludedRules.map((r: any) => `${r.rule}：${r.reason}`).join('\n') + (st.note ? '\n\n' + st.note : '')
+    : '';
+  showTransforms(script.transforms || []);
+  btnCopyRecovered.disabled = false;
+}
+
 btnRecover.addEventListener('click', async () => {
   if (!activeScript) return;
   // 异步期间用户可能切换了脚本：结果只归属发起时的脚本，切走后不渲染到别的脚本上
   const script = activeScript;
   btnRecover.disabled = true;
   btnRecover.textContent = '⏳ 处理中...';
-  setStatus('正在还原...');
-
+  setStatus('正在生成还原视图...');
+  const t0 = performance.now();
   try {
-    const result = await callSandbox('recover', { code: script.source });
-    script.recovered = result.code;
-    script.transforms = result.transforms;
-    script.stats = result.stats;
-    saveScriptsToCache();
-    if (activeScript !== script) {
-      setStatus(`✅ ${shortUrl(script.url)} 已还原（当前显示的是其他脚本）`);
-      return;
-    }
-
-    renderCodeWithLineNumbers(codeRecovered, result.code);
-    statsRecovered.textContent = `${formatBytes(result.code.length)} | ${result.transforms.length} 次转换`;
-    showTransforms(result.transforms);
-    btnCopyRecovered.disabled = false;
-
-    const s = result.stats;
-    setStatus(`✅ 完成 (${s.timeTaken.toFixed(0)}ms) — ${s.resolvedCalls} 处已还原`);
-    saveScriptsToCache();
+    const { view, rt, committed } = await refreshRestoredView(script);
+    if (!committed) return;
+    const runtimeN = view.runtime.applied.length;
+    const head = activeScript === script ? '✅ 还原视图' : `✅ ${shortUrl(script.url)} 的还原视图已更新（当前显示的是其他脚本）`;
+    setStatus(`${head} (${(performance.now() - t0).toFixed(0)}ms) — 运行时替换 ${runtimeN} 处，静态化简 ${view.changes.length - runtimeN} 处${rt.note ? '；' + rt.note : ''}`);
   } catch (err: any) {
     setStatus(`❌ ${shortUrl(script.url)} 还原失败: ${err.message}`);
     if (activeScript === script) codeRecovered.textContent = `错误:\n${err.message}`;
@@ -310,12 +353,14 @@ function showTransforms(transforms: any[]): void {
   // 全部显示（虚拟滚动可以后续优化，先全量渲染）
   transformListEl.innerHTML = transforms
     .map(t => {
-      const loc = t.line > 1 ? `L${t.line}:${t.column}` : `Col:${t.column}`;
+      const loc = (t.line > 0 ? `L${t.line}:${t.column}` : '位置未知') + (t.exact === false ? '≈' : '');
+      const tag = t.kind === 'runtime' ? '运行时' : t.kind === 'static' ? '静态' : '';
       // 截取过长的文本防止撑爆布局
       const orig = t.original.length > 120 ? t.original.slice(0, 117) + '...' : t.original;
       const replaced = t.replaced.length > 120 ? t.replaced.slice(0, 117) + '...' : t.replaced;
       return `<div class="transform-item">` +
-        `<span class="transform-loc">${esc(loc)}</span>` +
+        `<span class="transform-loc" title="${t.exact === false ? '该变化落在前一步生成的节点上，位置取所在原文片段的起点' : '原文位置（行从 1、列从 0）'}">${esc(loc)}</span>` +
+        (tag ? `<span class="transform-kind" title="${esc(t.rule || '')}">${tag}</span>` : '') +
         `<code class="transform-orig">${esc(orig)}</code>` +
         `<span class="transform-arrow">→</span>` +
         `<code class="transform-new">${esc(replaced)}</code>` +
@@ -867,7 +912,9 @@ ctxEval.addEventListener('click', async () => {
 
 function showEvalTooltip(expr: string, result: { v: string; t: string }): void {
   const isString = result.t === 'string';
-  const canAdd = isString && expr.match(/_0x[a-f0-9]+\s*\(/i);
+  // 按调用文本加入映射会扩散到未观测的同文本调用和被遮蔽的同名函数，已停用；按位置取证请用手动断点模式
+  const canAdd = false;
+  void isString;
 
   evalTooltip.innerHTML =
     `<div class="eval-expr">${esc(expr)}</div>` +
@@ -891,49 +938,9 @@ function showEvalTooltip(expr: string, result: { v: string; t: string }): void {
     evalTooltip.classList.remove('visible');
   });
 
-  document.getElementById('eval-add')?.addEventListener('click', async () => {
-    if (!lastEvalResult || !activeScript) return;
-    // 通过 sandbox 把映射加入并重新还原
-    try {
-      setStatus('正在用新映射重新还原...');
-      const mapping = {
-        [lastEvalResult.expr]: {
-          callText: lastEvalResult.expr,
-          value: lastEvalResult.value,
-          type: 'string',
-          confidence: 'manual',
-          source: 'runtime-capture',
-        },
-      };
-      const script = activeScript;
-      const result = await callSandbox('recover', {
-        code: script.source,
-        externalMappings: mapping,
-      });
-      // 只有这次手动映射真正命中并替换了调用才算成功；死代码、常量折叠等其他转换不计入
-      const applied = (result.transforms as any[]).filter((x) => x.source === 'runtime-capture' || x.original === expr).length;
-      if (applied === 0) {
-        setStatus(`❌ 映射未生效：原始脚本中没有可替换的 ${expr}（调用文本不一致，或参数不是字面量），还原代码未改动`);
-        return;
-      }
-      script.recovered = result.code;
-      script.transforms = result.transforms;
-      script.stats = result.stats;
-      if (activeScript === script) {
-        renderCodeWithLineNumbers(codeRecovered, result.code);
-        statsRecovered.textContent = `${formatBytes(result.code.length)} | ${result.transforms.length} 次转换`;
-        showTransforms(result.transforms);
-      }
-      saveScriptsToCache();
-      setStatus(`✅ 映射已加入，${expr} 已替换 ${applied} 处`);
-    } catch (err: any) {
-      setStatus(`❌ 重新还原失败: ${err.message}`);
-    }
-    evalTooltip.classList.remove('visible');
-  });
 }
 
-// 右键菜单的「加入映射」也触发求值→加入
+// 右键菜单的「加入映射」已隐藏（按文本映射已停用），保留为求值入口
 ctxAddMapping.addEventListener('click', () => {
   contextMenu.classList.remove('visible');
   ctxEval.click();
@@ -1955,21 +1962,9 @@ btnCapApply.addEventListener('click', async () => {
       startColumn: script.startColumn,
     };
 
-    // 调用 sandbox 的 apply-verified 方法
-    const result = await callSandbox('apply-verified', {
-      dryRunResult,
-      script: validationScript,
-    });
-
-    // 结果只归属发起时的脚本；异步期间切换了预览就不渲染到别的脚本上
-    script.recovered = result.code;
-
-    // 渲染还原代码（仍在预览该脚本时）
-    if (activeScript === script) {
-      renderCodeWithLineNumbers(codeRecovered, result.code);
-      statsRecovered.textContent = `${formatBytes(result.code.length)} | Phase 4 位置级替换`;
-      btnCopyRecovered.disabled = false;
-    }
+    // 同一份还原视图：位置级替换与静态化简一起从原文重新计算（与「还原」按钮结果相同）
+    const { view } = await refreshRestoredView(script, { script: validationScript, dry: dryRunResult, note: '' });
+    const result = view.runtime;
 
     // 显示替换报告
     const lines: string[] = [

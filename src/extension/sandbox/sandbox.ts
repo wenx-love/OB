@@ -4,6 +4,7 @@
  */
 import { recover, parseCode, generateCode } from '../../core/pipeline.js';
 import { applyVerifiedReplacements } from '../../core/verified-replacer.js';
+import { buildRestoredView } from '../../core/restored-view.js';
 import type { DryRunResult } from '../../core/replacement-dryrun.js';
 import type { ValidationScript } from '../../core/capture-validation.js';
 
@@ -85,6 +86,10 @@ window.addEventListener('message', async (event) => {
       const ast = parseCode(params.code);
       const formatted = generateCode(ast, { indent: '    ' });
       port.postMessage({ result: { code: formatted } });
+    } else if (method === 'restore-view') {
+      // 同一份还原视图：不可变原文 + 本脚本的已验证替换 + 可证明的静态变换
+      const view = await buildRestoredView(params.script as ValidationScript, (params.dryRunResult ?? null) as DryRunResult | null);
+      port.postMessage({ result: view });
     } else if (method === 'apply-verified') {
       // Phase 4: 应用已验证的替换
       // params: { dryRunResult: DryRunResult, script: ValidationScript }
