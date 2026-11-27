@@ -1,4 +1,4 @@
-import { c as computeCapturePlan } from "./chunks/capture-plan-ZmWOmY9y.js";
+import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-KRapXIT_.js";
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-BGlb7RAx.js";
 import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperProblems, M as MAX_HELPER_DEPTH, b as findCallPathsAt, c as functionOfBinding, d as reassignedOutside, e as replacementParentProblem, t as tryStaticEval, i as fmtValue, j as resolveFunctionName } from "./chunks/__vite-browser-external-B2yVx1m_.js";
 const STORAGE_KEY = "ob_recover_layout_v1";
@@ -380,12 +380,12 @@ function summarizeValidation(report, inputRecords) {
   let single = 0;
   let multiple = 0;
   let stale = 0;
-  for (const g of report.groups) {
-    byStatus[g.status]++;
-    records += g.captureKeys.length;
-    if (g.evidence === "single-observation") single++;
-    else if (g.evidence === "multiple-observations") multiple++;
-    if (g.reasons.some((r) => r.code === "stale-script")) stale++;
+  for (const g2 of report.groups) {
+    byStatus[g2.status]++;
+    records += g2.captureKeys.length;
+    if (g2.evidence === "single-observation") single++;
+    else if (g2.evidence === "multiple-observations") multiple++;
+    if (g2.reasons.some((r) => r.code === "stale-script")) stale++;
   }
   const sum = byStatus.pending + byStatus.verified + byStatus.unstable + byStatus.failed + byStatus.insufficient;
   return {
@@ -450,48 +450,48 @@ async function dryRunReplacements(report, scripts2, options = {}) {
   }
   const candidates = [];
   const rejections = [];
-  const reject2 = (g, position, reasons) => {
-    rejections.push({ groupId: g.id, functionName: g.functionName, scriptId: g.scriptId, status: g.status, position, reasons });
+  const reject2 = (g2, position, reasons) => {
+    rejections.push({ groupId: g2.id, functionName: g2.functionName, scriptId: g2.scriptId, status: g2.status, position, reasons });
   };
   const namesByScript = /* @__PURE__ */ new Map();
-  for (const g of report.groups) {
-    if (g.status !== "verified") continue;
-    const set = namesByScript.get(g.scriptId);
-    if (set) set.add(g.functionName);
-    else namesByScript.set(g.scriptId, /* @__PURE__ */ new Set([g.functionName]));
+  for (const g2 of report.groups) {
+    if (g2.status !== "verified") continue;
+    const set = namesByScript.get(g2.scriptId);
+    if (set) set.add(g2.functionName);
+    else namesByScript.set(g2.scriptId, /* @__PURE__ */ new Set([g2.functionName]));
   }
   const textIndexes = /* @__PURE__ */ new Map();
-  for (const g of report.groups) {
-    if (g.status !== "verified") {
-      reject2(g, null, [{ code: "status-" + g.status, message: `验证状态是 ${g.status}，不是 verified，不进入替换候选` }, ...g.reasons]);
+  for (const g2 of report.groups) {
+    if (g2.status !== "verified") {
+      reject2(g2, null, [{ code: "status-" + g2.status, message: `验证状态是 ${g2.status}，不是 verified，不进入替换候选` }, ...g2.reasons]);
       continue;
     }
-    if (g.functionSuspect) {
-      reject2(g, null, [{ code: "function-suspect", message: "同一函数存在冲突或静态特征存疑，该函数的映射一律不进入替换候选" }]);
+    if (g2.functionSuspect) {
+      reject2(g2, null, [{ code: "function-suspect", message: "同一函数存在冲突或静态特征存疑，该函数的映射一律不进入替换候选" }]);
       continue;
     }
-    if (g.warnings.some((w) => w.code === "script-offset")) {
-      reject2(g, null, [{ code: "script-offset", message: "脚本在文档中有起始偏移（内联脚本），运行时位置与源码位置的换算未验证" }]);
+    if (g2.warnings.some((w) => w.code === "script-offset")) {
+      reject2(g2, null, [{ code: "script-offset", message: "脚本在文档中有起始偏移（内联脚本），运行时位置与源码位置的换算未验证" }]);
       continue;
     }
-    const script = byId2.get(g.scriptId);
+    const script = byId2.get(g2.scriptId);
     if (!script) {
-      reject2(g, null, [{ code: "stale-script", message: `脚本 ${g.scriptId} 不在当前脚本集合中` }]);
+      reject2(g2, null, [{ code: "stale-script", message: `脚本 ${g2.scriptId} 不在当前脚本集合中` }]);
       continue;
     }
-    const rep = replacementOf(g.returnSamples[0]?.value);
+    const rep = replacementOf(g2.returnSamples[0]?.value);
     if ("error" in rep) {
-      reject2(g, null, [rep.error]);
+      reject2(g2, null, [rep.error]);
       continue;
     }
     const { ast } = getScriptAst(script);
     if (!ast) {
-      reject2(g, null, [{ code: "ast-unavailable", message: "脚本源码无法解析为 AST" }]);
+      reject2(g2, null, [{ code: "ast-unavailable", message: "脚本源码无法解析为 AST" }]);
       continue;
     }
-    const fns = findFunctionPathsByEntry(ast, g.functionLocation);
+    const fns = findFunctionPathsByEntry(ast, g2.functionLocation);
     if (fns.length !== 1) {
-      reject2(g, null, [{ code: "function-not-unique", message: `入口位置对应 ${fns.length} 个函数，无法确定捕获的是哪一个` }]);
+      reject2(g2, null, [{ code: "function-not-unique", message: `入口位置对应 ${fns.length} 个函数，无法确定捕获的是哪一个` }]);
       continue;
     }
     const fnPath = fns[0];
@@ -499,93 +499,93 @@ async function dryRunReplacements(report, scripts2, options = {}) {
     const helpers = { analyzed: [], unresolved: [], blocking: [] };
     helperProblems(fnPath, MAX_HELPER_DEPTH, /* @__PURE__ */ new Set([fnPath.node]), helpers);
     if (helpers.blocking.length > 0) {
-      reject2(g, null, [{ code: "helper-side-effects", message: `被调用的辅助函数存在副作用或外部依赖：${helpers.blocking.slice(0, 3).join("；")}` }]);
+      reject2(g2, null, [{ code: "helper-side-effects", message: `被调用的辅助函数存在副作用或外部依赖：${helpers.blocking.slice(0, 3).join("；")}` }]);
       continue;
     }
     if (helpers.unresolved.length > 0 && rejectUnresolved) {
-      reject2(g, null, [{ code: "unanalyzed-helper", message: `无法确认辅助函数的副作用：${helpers.unresolved.slice(0, 3).join("；")}。无法确认安全就不进入替换候选` }]);
+      reject2(g2, null, [{ code: "unanalyzed-helper", message: `无法确认辅助函数的副作用：${helpers.unresolved.slice(0, 3).join("；")}。无法确认安全就不进入替换候选` }]);
       continue;
     }
-    if (g.callLocations.length === 0) {
-      reject2(g, null, [{ code: "no-call-location", message: "没有已知调用位置，无法定位要替换的节点" }]);
+    if (g2.callLocations.length === 0) {
+      reject2(g2, null, [{ code: "no-call-location", message: "没有已知调用位置，无法定位要替换的节点" }]);
       continue;
     }
-    if (g.callLocationsTruncated) {
-      reject2(g, null, [{ code: "location-list-truncated", message: "该函数的调用位置列表被截断（超过上限），无法确认所有调用点，整组拒绝" }]);
+    if (g2.callLocationsTruncated) {
+      reject2(g2, null, [{ code: "location-list-truncated", message: "该函数的调用位置列表被截断（超过上限），无法确认所有调用点，整组拒绝" }]);
       continue;
     }
-    const scriptHash = scriptHashes.get(g.scriptId);
+    const scriptHash = scriptHashes.get(g2.scriptId);
     if (!scriptHash) {
-      reject2(g, null, [{ code: "script-hash-unavailable", message: "脚本哈希计算失败" }]);
+      reject2(g2, null, [{ code: "script-hash-unavailable", message: "脚本哈希计算失败" }]);
       continue;
     }
-    let textIndex = textIndexes.get(g.scriptId);
+    let textIndex = textIndexes.get(g2.scriptId);
     if (!textIndex) {
-      textIndex = buildTextIndex(ast, script.source, namesByScript.get(g.scriptId) ?? /* @__PURE__ */ new Set());
-      textIndexes.set(g.scriptId, textIndex);
+      textIndex = buildTextIndex(ast, script.source, namesByScript.get(g2.scriptId) ?? /* @__PURE__ */ new Set());
+      textIndexes.set(g2.scriptId, textIndex);
     }
-    for (const loc of g.callLocations) {
+    for (const loc of g2.callLocations) {
       const hits = findCallPathsAt(ast, loc);
       if (hits.length === 0) {
-        reject2(g, loc, [{ code: "call-site-not-found", message: `源码 ${loc.lineNumber + 1}:${loc.columnNumber} 处没有调用表达式：位置无法映射到 AST 节点（脚本内容可能已变化）` }]);
+        reject2(g2, loc, [{ code: "call-site-not-found", message: `源码 ${loc.lineNumber + 1}:${loc.columnNumber} 处没有调用表达式：位置无法映射到 AST 节点（脚本内容可能已变化）` }]);
         continue;
       }
       if (hits.length > 1) {
-        reject2(g, loc, [{ code: "call-site-ambiguous", message: `源码 ${loc.lineNumber + 1}:${loc.columnNumber} 处对应 ${hits.length} 个调用表达式，无法唯一确定` }]);
+        reject2(g2, loc, [{ code: "call-site-ambiguous", message: `源码 ${loc.lineNumber + 1}:${loc.columnNumber} 处对应 ${hits.length} 个调用表达式，无法唯一确定` }]);
         continue;
       }
       const { path, kind } = hits[0];
       const node = path.node;
       if (kind !== "call-start") {
-        reject2(g, loc, [{ code: "member-call-unverified", message: "这是 obj.fn() 形式的成员调用：无法确认 obj 就是持有被捕获函数的对象，不进入替换候选" }]);
+        reject2(g2, loc, [{ code: "member-call-unverified", message: "这是 obj.fn() 形式的成员调用：无法确认 obj 就是持有被捕获函数的对象，不进入替换候选" }]);
         continue;
       }
       const callee = node.callee;
       if (!libExports.isIdentifier(callee)) {
-        reject2(g, loc, [{ code: "callee-not-identifier", message: `被调用者是 ${callee.type}，不是普通标识符，不进入替换候选` }]);
+        reject2(g2, loc, [{ code: "callee-not-identifier", message: `被调用者是 ${callee.type}，不是普通标识符，不进入替换候选` }]);
         continue;
       }
-      if (callee.name !== g.functionName) {
-        reject2(g, loc, [{ code: "callee-name-mismatch", message: `这里调用的是 ${callee.name}，记录里的解码函数是 ${g.functionName}（可能是别名或包装函数），不能确认两者等价` }]);
+      if (callee.name !== g2.functionName) {
+        reject2(g2, loc, [{ code: "callee-name-mismatch", message: `这里调用的是 ${callee.name}，记录里的解码函数是 ${g2.functionName}（可能是别名或包装函数），不能确认两者等价` }]);
         continue;
       }
       const binding = path.scope.getBinding(callee.name);
       const target = functionOfBinding(binding);
       if (!binding || !target) {
-        reject2(g, loc, [{ code: "callee-binding-unresolved", message: `${callee.name} 在该调用点的作用域里无法解析为函数声明` }]);
+        reject2(g2, loc, [{ code: "callee-binding-unresolved", message: `${callee.name} 在该调用点的作用域里无法解析为函数声明` }]);
         continue;
       }
       if (target.node !== fnPath.node) {
-        reject2(g, loc, [{ code: "callee-binding-mismatch", message: `${callee.name} 在该调用点解析到另一个同名函数，不是被捕获的那个` }]);
+        reject2(g2, loc, [{ code: "callee-binding-mismatch", message: `${callee.name} 在该调用点解析到另一个同名函数，不是被捕获的那个` }]);
         continue;
       }
       if (reassignedOutside(binding, target)) {
-        reject2(g, loc, [{ code: "binding-reassigned", message: `${callee.name} 在函数外部被重新赋值或重复声明，运行时指向的函数可能变化` }]);
+        reject2(g2, loc, [{ code: "binding-reassigned", message: `${callee.name} 在函数外部被重新赋值或重复声明，运行时指向的函数可能变化` }]);
         continue;
       }
-      if (node.arguments.length > g.arguments.length) {
-        reject2(g, loc, [{ code: "extra-arguments", message: `调用传了 ${node.arguments.length} 个参数，函数只有 ${g.arguments.length} 个形参：多出的参数可能通过 arguments 被读取，无法验证` }]);
+      if (node.arguments.length > g2.arguments.length) {
+        reject2(g2, loc, [{ code: "extra-arguments", message: `调用传了 ${node.arguments.length} 个参数，函数只有 ${g2.arguments.length} 个形参：多出的参数可能通过 arguments 被读取，无法验证` }]);
         continue;
       }
       let bad = null;
-      for (let i = 0; i < g.arguments.length && !bad; i++) {
-        const r = checkArg(node.arguments[i], g.arguments[i], i);
+      for (let i = 0; i < g2.arguments.length && !bad; i++) {
+        const r = checkArg(node.arguments[i], g2.arguments[i], i);
         if (!r.ok) bad = r;
       }
       if (bad) {
-        reject2(g, loc, [{ code: bad.code, message: bad.message }]);
+        reject2(g2, loc, [{ code: bad.code, message: bad.message }]);
         continue;
       }
       const parent = path.parent;
       const parentProblem = replacementParentProblem(node, parent, rep.value);
       if (parentProblem) {
-        reject2(g, loc, [parentProblem]);
+        reject2(g2, loc, [parentProblem]);
         continue;
       }
       const callText = script.source.slice(node.start, node.end);
       const others = (textIndex.get(callText) ?? []).filter((o) => o.node !== node);
       const conflicts = others.map((o) => {
-        const observed = g.callLocations.some((l) => l.lineNumber + 1 === o.line && l.columnNumber === o.column);
+        const observed = g2.callLocations.some((l) => l.lineNumber + 1 === o.line && l.columnNumber === o.column);
         const ob = functionOfBinding(o.path.scope.getBinding(o.node.callee.name));
         return { line: o.line, column: o.column, observed, sameBinding: !!ob && ob.node === fnPath.node };
       }).filter((c) => !c.observed || !c.sameBinding);
@@ -595,10 +595,10 @@ async function dryRunReplacements(report, scripts2, options = {}) {
       if (helpers.unresolved.length > 0) notes.push({ code: "helpers-unresolved", message: `未能分析的辅助函数（已按选项放行）：${helpers.unresolved.join("；")}` });
       if (feats.notes.some((f) => f.category === "self-memoization")) notes.push({ code: "removes-self-memoization", message: "函数内有对自身的缓存写入：替换后这些写入不再发生，若缓存在别处被读取需人工确认" });
       candidates.push({
-        groupId: g.id,
-        functionName: g.functionName,
-        scriptId: g.scriptId,
-        scriptUrl: g.scriptUrl,
+        groupId: g2.id,
+        functionName: g2.functionName,
+        scriptId: g2.scriptId,
+        scriptUrl: g2.scriptUrl,
         scriptHash,
         position: { lineNumber: loc.lineNumber, columnNumber: loc.columnNumber },
         start: node.start,
@@ -609,10 +609,10 @@ async function dryRunReplacements(report, scripts2, options = {}) {
         replacement: rep.text,
         value: rep.value,
         parentType: parent.type,
-        observations: g.observations,
+        observations: g2.observations,
         notes,
         textKeyConflicts: conflicts,
-        callLocationsTruncated: g.callLocationsTruncated
+        callLocationsTruncated: g2.callLocationsTruncated
       });
     }
   }
@@ -1182,31 +1182,51 @@ function initManualPanel(ctx) {
 }
 const MAX_QUEUE = 64;
 const TIMEOUT_MS = 10 * 60 * 1e3;
+const g = globalThis;
+function sourceVersion(source) {
+  let h1 = 2166136261;
+  let h2 = 2654435769;
+  for (let i = 0; i < source.length; i += 1) {
+    const c = source.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 16777619) >>> 0;
+    h2 = Math.imul(h2 ^ c + i, 2246822507) >>> 0;
+  }
+  return `${source.length.toString(16)}-${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
+function jobKey(job) {
+  return `${job.scriptId}\0${job.scriptUrl || ""}\0${job.source}`;
+}
 class DecoderAnalysisClient {
   worker = null;
   hooks;
   nextId = 1;
   queue = [];
   inflight = null;
-  /** scriptId → 已完成结果（含分析失败），用于去重 */
+  /** scriptId + scriptUrl + source 内容 → 已完成结果（含分析失败），用于去重 */
   cache = /* @__PURE__ */ new Map();
-  /** scriptId → 正在排队或正在执行 */
+  /** 正在排队或正在执行的任务 key */
   active = /* @__PURE__ */ new Set();
+  history = [];
   disposed = false;
   workerBroken = false;
   constructor(hooks = {}) {
     this.hooks = hooks;
+    this.timeoutMs = hooks.timeoutMs ?? TIMEOUT_MS;
   }
+  /** 挂死检测阈值；生产固定为 TIMEOUT_MS，测试可注入更短的值 */
+  timeoutMs;
   /**
    * 分析一个脚本。同一 scriptId 重复调用复用同一结果（force=true 时重新分析）。
    * 永远不 reject：结果与错误都通过 resolve 返回，调用方按显式分支处理。
    */
   analyze(job, opts = {}) {
     if (this.disposed) return Promise.resolve({ kind: "error", error: "分析客户端已关闭" });
+    const key = jobKey(job);
+    if (!opts.force && this.active.has(key)) return this.attachToActive(key);
     if (!opts.force) {
-      const hit = this.cache.get(job.scriptId);
-      if (hit) return Promise.resolve(hit);
-      if (this.active.has(job.scriptId)) return this.attachToActive(job.scriptId);
+      const hit = this.cache.get(key);
+      if (hit && hit.kind === "result") return Promise.resolve(hit);
+      if (hit && hit.kind === "error") this.cache.delete(key);
     }
     if (this.workerBroken) {
       return Promise.resolve({ kind: "error", error: "分析 Worker 不可用" });
@@ -1215,15 +1235,32 @@ class DecoderAnalysisClient {
       return Promise.resolve({ kind: "error", error: `分析队列已满（上限 ${MAX_QUEUE}），该脚本未分析` });
     }
     return new Promise((resolve) => {
-      const p = { id: this.nextId++, job, resolve, timer: 0 };
+      const id = this.nextId++;
+      const p = {
+        id,
+        key,
+        job,
+        info: {
+          requestId: id,
+          scriptId: job.scriptId,
+          sourceVersion: sourceVersion(job.source),
+          scriptUrl: job.scriptUrl,
+          status: "queued",
+          queuedAt: Date.now()
+        },
+        resolve,
+        timer: 0,
+        done: false
+      };
       this.queue.push(p);
-      this.active.add(job.scriptId);
+      this.active.add(key);
+      this.publish(p, true);
       this.pump();
     });
   }
-  /** 同一 scriptId 的并发调用合并到队列里已存在的那一项上 */
-  attachToActive(scriptId) {
-    const inQueue = this.queue.find((p) => p.job.scriptId === scriptId);
+  /** 同一 scriptId+源码的并发调用合并到队列里已存在的那一项上 */
+  attachToActive(key) {
+    const inQueue = this.queue.find((p) => p.key === key);
     if (inQueue) {
       return new Promise((resolve) => {
         const orig = inQueue.resolve;
@@ -1239,16 +1276,16 @@ class DecoderAnalysisClient {
           resolve({ kind: "error", error: "分析客户端已关闭" });
           return;
         }
-        const hit = this.cache.get(scriptId);
+        const hit = this.cache.get(key);
         if (hit) {
           resolve(hit);
           return;
         }
-        if (!this.active.has(scriptId)) {
+        if (!this.active.has(key)) {
           resolve({ kind: "error", error: "分析任务已结束但没有结果" });
           return;
         }
-        self.setTimeout(wait, 100);
+        g.setTimeout(wait, 100);
       };
       wait();
     });
@@ -1264,10 +1301,13 @@ class DecoderAnalysisClient {
       return;
     }
     this.inflight = next;
-    next.timer = self.setTimeout(() => {
+    next.info.status = "running";
+    next.info.startedAt = Date.now();
+    this.publish(next);
+    next.timer = g.setTimeout(() => {
       this.breakWorker("分析超时");
-      this.finish(next, { kind: "error", error: `分析超时（超过 ${TIMEOUT_MS} ms 无响应）` });
-    }, TIMEOUT_MS);
+      this.finish(next, { kind: "error", error: `分析超时（超过 ${this.timeoutMs} ms 无响应）` });
+    }, this.timeoutMs);
     try {
       w.postMessage({ id: next.id, source: next.job.source, scriptId: next.job.scriptId, scriptUrl: next.job.scriptUrl });
     } catch (e) {
@@ -1279,15 +1319,22 @@ class DecoderAnalysisClient {
     if (this.worker) return this.worker;
     if (this.workerBroken) return null;
     try {
-      const w = new Worker(new URL(
+      const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-CMwEr3ip.js",
+        "/assets/decoder-analysis.worker-BQ2oO2m1.js",
         import.meta.url
       ), { type: "module" });
-      w.onmessage = (ev) => this.onWorkerMessage(ev.data);
+      w.onmessage = (ev) => {
+        if (this.worker !== w) return;
+        this.onWorkerMessage(ev.data);
+      };
       w.onerror = (ev) => {
-        this.breakWorker("Worker 错误：" + (ev?.message ?? "unknown"));
-        this.drainQueueAsFailed("分析 Worker 出错");
+        if (this.worker !== w) return;
+        this.handleWorkerFailure(w, "Worker 错误：" + (ev?.message ?? "unknown"));
+      };
+      w.onmessageerror = (ev) => {
+        if (this.worker !== w) return;
+        this.handleWorkerFailure(w, "Worker 消息无法反序列化");
       };
       this.worker = w;
       return w;
@@ -1304,31 +1351,73 @@ class DecoderAnalysisClient {
     else this.finish(cur, { kind: "error", error: String(data.error ?? "Worker 未返回结果") });
   }
   finish(p, outcome) {
-    if (p.timer) self.clearTimeout(p.timer);
+    if (p.done) return;
+    p.done = true;
+    if (p.timer) g.clearTimeout(p.timer);
     if (this.inflight === p) this.inflight = null;
-    this.active.delete(p.job.scriptId);
-    this.cache.set(p.job.scriptId, outcome);
+    this.active.delete(p.key);
+    this.cache.set(p.key, outcome);
+    p.info.status = outcome.kind === "result" && outcome.result.analyzed !== false ? "succeeded" : "failed";
+    p.info.finishedAt = Date.now();
+    p.info.elapsedMs = p.info.startedAt ? p.info.finishedAt - p.info.startedAt : 0;
+    if (outcome.kind === "error") p.info.error = outcome.error;
+    if (outcome.kind === "result" && outcome.result.analyzed === false) {
+      p.info.error = outcome.result.error;
+    }
+    this.publish(p, true);
     p.resolve(outcome);
     this.pump();
   }
+  /** 当前 Worker 已死亡：只结束该 Worker 的在飞任务，队列继续用新 Worker */
+  handleWorkerFailure(w, reason) {
+    if (this.worker !== w) return;
+    this.worker = null;
+    try {
+      w.terminate();
+    } catch {
+    }
+    this.hooks.onWorkerUnavailable?.(reason);
+    const cur = this.inflight;
+    if (cur) this.finish(cur, { kind: "error", error: reason });
+    else this.pump();
+  }
+  publish(p, final = false) {
+    const snapshot = { ...p.info };
+    try {
+      this.hooks.onTaskUpdate?.(snapshot);
+    } catch {
+    }
+    if (final) {
+      this.history.push(snapshot);
+      if (this.history.length > 64) this.history.shift();
+    }
+  }
   /** Worker 崩溃：丢弃它，后续任务重建一个新的 */
   breakWorker(reason) {
-    if (this.worker) {
+    const w = this.worker;
+    if (w) {
+      this.worker = null;
       try {
-        this.worker.terminate();
+        w.terminate();
       } catch {
       }
-      this.worker = null;
     }
     if (this.queue.length > MAX_QUEUE) this.queue.length = MAX_QUEUE;
     this.hooks.onWorkerUnavailable?.(reason);
   }
-  drainQueueAsFailed(reason) {
+  drainQueueAsFailed(reason, status = "failed") {
     const rest = this.queue;
     this.queue = [];
     for (const p of rest) {
-      this.active.delete(p.job.scriptId);
-      this.cache.set(p.job.scriptId, { kind: "error", error: reason });
+      if (p.done) continue;
+      p.done = true;
+      p.info.status = status;
+      p.info.finishedAt = Date.now();
+      p.info.elapsedMs = 0;
+      p.info.error = reason;
+      this.active.delete(p.key);
+      this.cache.set(p.key, { kind: "error", error: reason });
+      this.publish(p, true);
       p.resolve({ kind: "error", error: reason });
     }
   }
@@ -1340,24 +1429,39 @@ class DecoderAnalysisClient {
     if (this.inflight) {
       const cur = this.inflight;
       this.inflight = null;
-      this.active.delete(cur.job.scriptId);
-      if (cur.timer) self.clearTimeout(cur.timer);
+      cur.done = true;
+      this.active.delete(cur.key);
+      if (cur.timer) g.clearTimeout(cur.timer);
+      cur.info.status = "canceled";
+      cur.info.finishedAt = Date.now();
+      cur.info.elapsedMs = cur.info.startedAt ? cur.info.finishedAt - cur.info.startedAt : 0;
+      cur.info.error = reason;
+      this.publish(cur, true);
       cur.resolve({ kind: "error", error: reason });
     }
-    this.drainQueueAsFailed(reason);
+    this.drainQueueAsFailed(reason, "canceled");
     this.cache.clear();
-    if (this.worker) {
+    const w = this.worker;
+    if (w) {
+      this.worker = null;
       try {
-        this.worker.terminate();
+        w.terminate();
       } catch {
       }
-      this.worker = null;
     }
     this.workerBroken = false;
   }
   dispose() {
     this.disposed = true;
     this.cancelAll("面板已关闭");
+  }
+  /** 只读任务快照：供面板/A/C 关联请求、源码版本、状态与耗时 */
+  taskSnapshot() {
+    return {
+      queued: this.queue.map((p) => ({ ...p.info })),
+      inflight: this.inflight ? { ...this.inflight.info } : null,
+      recent: this.history.slice(-20)
+    };
   }
   /** 只读观测：队列状态，供测试与进度显示使用 */
   stats() {
@@ -1367,9 +1471,14 @@ class DecoderAnalysisClient {
 const discoveredScripts = /* @__PURE__ */ new Map();
 const allCandidates = [];
 const candidateScript = /* @__PURE__ */ new WeakMap();
+const latestAnalysisTask = /* @__PURE__ */ new Map();
 const analysisClient = new DecoderAnalysisClient({
   onWorkerUnavailable: (reason) => {
     rtLog("error", `分析 Worker 不可用：${reason}`);
+  },
+  onTaskUpdate: (task) => {
+    const prev = latestAnalysisTask.get(task.scriptId);
+    if (!prev || task.requestId >= prev.requestId) latestAnalysisTask.set(task.scriptId, task);
   }
 });
 const scripts = [];
@@ -1500,6 +1609,7 @@ function addScript(url, source) {
 function selectScript(script, li) {
   activeScript = script;
   saveScriptsToCache();
+  renderCaptureTarget();
   for (const el of scriptListEl.children) {
     el.classList.remove("active");
   }
@@ -1534,14 +1644,20 @@ function selectScript(script, li) {
 })();
 btnRecover.addEventListener("click", async () => {
   if (!activeScript) return;
+  const script = activeScript;
   btnRecover.disabled = true;
   btnRecover.textContent = "⏳ 处理中...";
   setStatus("正在还原...");
   try {
-    const result = await callSandbox("recover", { code: activeScript.source });
-    activeScript.recovered = result.code;
-    activeScript.transforms = result.transforms;
-    activeScript.stats = result.stats;
+    const result = await callSandbox("recover", { code: script.source });
+    script.recovered = result.code;
+    script.transforms = result.transforms;
+    script.stats = result.stats;
+    saveScriptsToCache();
+    if (activeScript !== script) {
+      setStatus(`✅ ${shortUrl(script.url)} 已还原（当前显示的是其他脚本）`);
+      return;
+    }
     renderCodeWithLineNumbers(codeRecovered, result.code);
     statsRecovered.textContent = `${formatBytes(result.code.length)} | ${result.transforms.length} 次转换`;
     showTransforms(result.transforms);
@@ -1550,8 +1666,8 @@ btnRecover.addEventListener("click", async () => {
     setStatus(`✅ 完成 (${s.timeTaken.toFixed(0)}ms) — ${s.resolvedCalls} 处已还原`);
     saveScriptsToCache();
   } catch (err) {
-    setStatus(`❌ 失败: ${err.message}`);
-    codeRecovered.textContent = `错误:
+    setStatus(`❌ ${shortUrl(script.url)} 还原失败: ${err.message}`);
+    if (activeScript === script) codeRecovered.textContent = `错误:
 ${err.message}`;
   } finally {
     btnRecover.disabled = false;
@@ -2299,14 +2415,15 @@ async function analyzeAndMerge(script, force) {
     return;
   }
   const result = outcome.result;
-  script.analyzed = true;
   script.discoveryResult = result;
   if (!result.analyzed) {
-    script.analysisError = result.error;
+    script.analyzed = false;
+    script.analysisError = result.error ?? "分析失败（未给出原因）";
     rtLog("error", `脚本 ${script.scriptId} 分析失败: ${result.error}`);
     updateDecoderStats();
     return;
   }
+  script.analyzed = true;
   for (const cand of result.candidates) {
     allCandidates.push(cand);
     candidateScript.set(cand, script);
@@ -2462,10 +2579,11 @@ const VALIDATION_LABEL = { pending: "等待验证", verified: "已验证", unsta
 let capIsActive = false;
 let capValidationErrorLogged = false;
 const retiredScriptIds = /* @__PURE__ */ new Set();
+const revokedScriptIds = /* @__PURE__ */ new Set();
 function currentValidationScripts() {
   const out = [];
   for (const s of discoveredScripts.values()) {
-    if (!s.source || retiredScriptIds.has(s.scriptId)) continue;
+    if (!s.source || retiredScriptIds.has(s.scriptId) || revokedScriptIds.has(s.scriptId)) continue;
     out.push({ scriptId: s.scriptId, source: s.source, url: s.url, startLine: s.startLine, startColumn: s.startColumn });
   }
   return out;
@@ -2537,41 +2655,132 @@ function setCapNotice(text) {
   capNoticeEl.textContent = text;
   capNoticeEl.hidden = text === "";
 }
+let captureTarget = null;
+let captureRequestSeq = 0;
+const capTargetEl = document.getElementById("cap-target");
+function resolveSelectedRuntimeScript(script) {
+  if (!script) return { kind: "none-selected", message: "请先在左侧选择要捕获的脚本。" };
+  const live = Array.from(discoveredScripts.values()).filter((d) => !retiredScriptIds.has(d.scriptId) && d.url === script.url);
+  const same = live.filter((d) => d.source === script.source);
+  if (same.length === 0) {
+    const retired = Array.from(discoveredScripts.values()).some((d) => retiredScriptIds.has(d.scriptId) && d.url === script.url && d.source === script.source);
+    return {
+      kind: "missing",
+      message: retired ? `所选脚本 ${shortUrl(script.url)} 属于刷新前的旧文档，已过期。请等待新文档中的脚本被调试器发现后重新选择。` : live.length > 0 ? `当前文档中 ${shortUrl(script.url)} 的运行时源码与所选内容不一致（同 URL 不同源码），不能开始捕获。` : `调试器尚未在当前文档中看到 ${shortUrl(script.url)}。请确认已连接调试器，必要时刷新页面。`
+    };
+  }
+  if (same.length > 1) {
+    return { kind: "ambiguous", message: `当前文档中有 ${same.length} 个 URL 与源码都相同的脚本（${same.map((d) => d.scriptId).join("、")}），无法唯一确定目标，不开始捕获。` };
+  }
+  const runtime = same[0];
+  if (runtime.analysisError) return { kind: "analysis-failed", message: `所选脚本 ${runtime.scriptId} 静态分析失败：${runtime.analysisError}。可点击刷新重新分析。` };
+  if (!runtime.analyzed) {
+    const t = latestAnalysisTask.get(runtime.scriptId);
+    return { kind: "not-analyzed", message: `所选脚本 ${runtime.scriptId} 尚未完成静态分析（${t ? t.status : "未提交"}），请稍后再开始捕获。` };
+  }
+  return { kind: "ok", runtime };
+}
+function renderCaptureTarget() {
+  if (!capTargetEl) return;
+  const t = captureTarget;
+  if (!t) {
+    capTargetEl.textContent = "未选择";
+    capTargetEl.title = "";
+    return;
+  }
+  const r = t.remote;
+  const lastBound = r ? r.lastBoundScriptId : t.runtime.scriptId;
+  let id;
+  let state;
+  if (!capIsActive) {
+    id = r?.status === "ambiguous" ? "无有效绑定" : lastBound ?? "无有效绑定";
+    state = r?.status === "ambiguous" ? "（已停止；新文档中有多份同源码脚本，临时证据已撤销）" : "（已停止，最后一次有效绑定）";
+  } else {
+    id = r ? r.scriptId ?? (r.status === "ambiguous" ? "无有效绑定" : "等待重新绑定") : t.runtime.scriptId;
+    state = !r ? "" : r.status === "awaiting-rebind" ? "（页面已刷新，等待新文档中唯一的同源码脚本）" : r.status === "ambiguous" ? "（新文档中有多份同源码脚本，无法唯一辨认：已撤销临时证据，停止追加布点）" : "";
+  }
+  const preview = activeScript && activeScript !== t.script ? " · 当前预览的是其他脚本" : "";
+  capTargetEl.textContent = `${shortUrl(t.script.url)} [${id}]${state}${preview}`;
+  capTargetEl.title = `请求 ${t.requestId}
+URL: ${t.script.url}
+源码指纹: ${t.sourceHash}`;
+}
+globalThis.__obRecoverPanel = {
+  getCaptureTarget() {
+    const t = captureTarget;
+    if (!t) return null;
+    const boundId = t.remote ? t.remote.scriptId : t.runtime.scriptId;
+    const lastBoundScriptId = t.remote ? t.remote.lastBoundScriptId : t.runtime.scriptId;
+    return {
+      requestId: t.requestId,
+      active: capIsActive,
+      scriptUrl: t.script.url,
+      originalScriptId: t.runtime.scriptId,
+      scriptId: boundId,
+      lastBoundScriptId,
+      revokedScriptIds: Array.from(revokedScriptIds),
+      sourceHash: t.sourceHash,
+      sourceLength: t.script.source.length,
+      remote: t.remote,
+      breakpointsByScript: { ...t.breakpointsByScript },
+      analysis: boundId ? latestAnalysisTask.get(boundId) ?? null : null,
+      previewIsTarget: activeScript === t.script
+    };
+  },
+  resolveSelected() {
+    const r = resolveSelectedRuntimeScript(activeScript);
+    return r.kind === "ok" ? { kind: "ok", scriptId: r.runtime.scriptId } : r;
+  }
+};
 function startRuntimeCapture() {
   if (rtStatus !== "connected") {
     setCapNotice("调试器尚未连接，无法开始捕获。请先点击“连接”；若连接失败，请查看上方日志中的具体错误。");
     return;
   }
-  const astCache = /* @__PURE__ */ new Map();
+  if (capIsActive) {
+    setCapNotice("已有进行中的捕获。一次捕获固定一个目标，请先停止再开始新的捕获。");
+    return;
+  }
+  const resolved = resolveSelectedRuntimeScript(activeScript);
+  if (resolved.kind !== "ok") {
+    setCapNotice(resolved.message);
+    rtLog("warn", "未开始捕获：" + resolved.message);
+    return;
+  }
+  const runtime = resolved.runtime;
+  const selected = activeScript;
+  let ast;
   const targets = [];
   const unusable = [];
   for (const cand of allCandidates) {
+    if (candidateScript.get(cand) !== runtime) continue;
     if (!passesConfidence(cand.confidence, capMinConfidence)) continue;
-    const script = candidateScript.get(cand);
-    if (!cand.name || !script || !script.source) {
+    if (!cand.name || !runtime.source) {
       unusable.push((cand.name || "(anonymous)") + ": 缺少名称或脚本源码");
       continue;
     }
-    let ast = astCache.get(script.scriptId);
     if (!ast) {
       try {
-        ast = parseCode(script.source);
-        astCache.set(script.scriptId, ast);
+        ast = parseCode(runtime.source);
       } catch (e) {
         unusable.push(cand.name + ": 源码解析失败 " + (e?.message ?? e));
-        continue;
+        break;
       }
     }
-    const plan = computeCapturePlan(script.source, cand.location.start, ast);
-    targets.push({ scriptId: script.scriptId, scriptUrl: script.url, functionName: cand.name, plan });
+    const plan = computeCapturePlan(runtime.source, cand.location.start, ast);
+    targets.push({ scriptId: runtime.scriptId, scriptUrl: runtime.url, functionName: cand.name, plan });
   }
   if (targets.length === 0) {
-    setCapNotice(`没有可捕获的候选解码函数（当前门槛：${capMinConfidence}）。` + (unusable.length ? "\n" + unusable.join("\n") : "请先让 Decoder Discovery 发现候选（连接后刷新页面），或把捕获门槛切换为 medium。"));
+    setCapNotice(`所选脚本 ${shortUrl(selected.url)} [${runtime.scriptId}] 没有可捕获的候选解码函数（当前门槛：${capMinConfidence}）。` + (unusable.length ? "\n" + unusable.join("\n") : "可把捕获门槛切换为 medium 后重试。"));
     return;
   }
+  const requestId = `cap-${Date.now().toString(36)}-${++captureRequestSeq}`;
+  const scope = makeScope(requestId, runtime.scriptId, runtime.url, runtime.source);
+  captureTarget = { requestId, script: selected, runtime, sourceHash: scope.sourceHash, remote: null, breakpointsByScript: {} };
+  renderCaptureTarget();
   setCapNotice(unusable.length ? "未纳入捕获：\n" + unusable.join("\n") : "");
-  rtLog("info", `开始运行时捕获：${targets.length} 个候选（门槛 ${capMinConfidence}）`);
-  rtPort?.postMessage({ type: "capture-start", tabId: inspectedTabId, targets, autoCaptureMinConfidence: capMinConfidence });
+  rtLog("info", `开始运行时捕获 ${requestId}：目标 ${shortUrl(runtime.url)} [${runtime.scriptId}]，${targets.length} 个候选（门槛 ${capMinConfidence}）`);
+  rtPort?.postMessage({ type: "capture-start", tabId: inspectedTabId, targets, autoCaptureMinConfidence: capMinConfidence, scope });
 }
 function passesConfidence(conf, min) {
   const rank = { low: 0, medium: 1, high: 2 };
@@ -2602,7 +2811,13 @@ function handleCaptureState(ev) {
   if (ev.autoCaptureMinConfidence) capMinConfidence = ev.autoCaptureMinConfidence === "medium" ? "medium" : "high";
   capIsActive = ev.active;
   manualPanel?.syncMode(ev.active);
-  capStatusEl.textContent = ev.active ? "正在捕获" : "已停止";
+  if (captureTarget) {
+    if (ev.scope && ev.scope.requestId === captureTarget.requestId) captureTarget.remote = ev.scope;
+    captureTarget.breakpointsByScript = ev.breakpointsByScript ?? {};
+  }
+  for (const id of ev.scope?.revokedScriptIds ?? []) revokedScriptIds.add(id);
+  renderCaptureTarget();
+  capStatusEl.textContent = ev.active ? captureTarget ? `正在捕获 ${shortUrl(captureTarget.script.url)}` : "正在捕获" : "已停止";
   capStatusEl.className = "rt-value rt-badge " + (ev.active ? "enabled" : "running");
   capBpsEl.textContent = String(ev.breakpoints);
   capHitsEl.textContent = String(ev.stats?.hits ?? 0);
@@ -2672,16 +2887,16 @@ function capRow(label, text) {
   row.appendChild(span);
   return row;
 }
-function appendValidationRows(body, g) {
-  body.appendChild(capRow("验证状态:", `${VALIDATION_LABEL[g.status]}（${g.status}）`));
-  for (const r of g.reasons) body.appendChild(capRow(g.status === "verified" ? "通过依据:" : "原因:", r.message));
-  for (const w of g.warnings) body.appendChild(capRow("提示:", w.message));
-  body.appendChild(capRow("验证次数:", `成功 ${g.observations} 次，失败 ${g.failedObservations} 次`));
-  body.appendChild(capRow("参数样本:", "(" + g.arguments.map(fmtVal).join(", ") + ")"));
-  body.appendChild(capRow("返回值样本:", g.returnSamples.map((s) => `${fmtVal(s.value)} ×${s.count}`).join(" | ") || "—"));
-  body.appendChild(capRow("冲突:", g.conflict ? `是（${g.distinctReturns} 个不同返回值）` : "否"));
-  const locs = g.callLocations.slice(0, 8).map(fmtPos).join(", ");
-  body.appendChild(capRow("全部调用位置:", g.callLocations.length === 0 ? "未知" : locs + (g.callLocations.length > 8 ? ` …共 ${g.callLocations.length} 个` : "") + (g.callLocationsTruncated ? "（位置列表被截断，不是全部）" : "")));
+function appendValidationRows(body, g2) {
+  body.appendChild(capRow("验证状态:", `${VALIDATION_LABEL[g2.status]}（${g2.status}）`));
+  for (const r of g2.reasons) body.appendChild(capRow(g2.status === "verified" ? "通过依据:" : "原因:", r.message));
+  for (const w of g2.warnings) body.appendChild(capRow("提示:", w.message));
+  body.appendChild(capRow("验证次数:", `成功 ${g2.observations} 次，失败 ${g2.failedObservations} 次`));
+  body.appendChild(capRow("参数样本:", "(" + g2.arguments.map(fmtVal).join(", ") + ")"));
+  body.appendChild(capRow("返回值样本:", g2.returnSamples.map((s) => `${fmtVal(s.value)} ×${s.count}`).join(" | ") || "—"));
+  body.appendChild(capRow("冲突:", g2.conflict ? `是（${g2.distinctReturns} 个不同返回值）` : "否"));
+  const locs = g2.callLocations.slice(0, 8).map(fmtPos).join(", ");
+  body.appendChild(capRow("全部调用位置:", g2.callLocations.length === 0 ? "未知" : locs + (g2.callLocations.length > 8 ? ` …共 ${g2.callLocations.length} 个` : "") + (g2.callLocationsTruncated ? "（位置列表被截断，不是全部）" : "")));
 }
 btnCapDryrun.addEventListener("click", async () => {
   try {
@@ -2708,6 +2923,7 @@ btnCapApply.addEventListener("click", async () => {
     capApplyResultEl.hidden = false;
     return;
   }
+  const script = activeScript;
   try {
     btnCapApply.disabled = true;
     btnCapApply.textContent = "⏳ 应用中...";
@@ -2716,18 +2932,18 @@ btnCapApply.addEventListener("click", async () => {
     const scripts2 = currentValidationScripts();
     const report = validateCaptures(allCaptures(), scripts2, { captureActive: capIsActive });
     const dryRunResult = await dryRunReplacements(report, scripts2);
-    const resolvedScripts = scripts2.filter((s) => s.url === activeScript.url && s.source === activeScript.source);
+    const resolvedScripts = scripts2.filter((s) => s.url === script.url && s.source === script.source);
     if (resolvedScripts.length !== 1) {
       capApplyResultEl.textContent = resolvedScripts.length === 0 ? "当前选中的脚本没有对应的运行时脚本（URL 与源码都相同的已发现脚本）：可能调试器未连接、页面已刷新，或脚本内容与运行时不一致。不做任何替换，请连接调试器并刷新页面后重试。" : `当前选中的脚本对应 ${resolvedScripts.length} 个运行时脚本（URL 与源码都相同），无法唯一确定，不做任何替换。`;
       capApplyResultEl.style.whiteSpace = "pre-wrap";
       capApplyResultEl.hidden = false;
       return;
     }
-    activeScript.scriptId = resolvedScripts[0].scriptId;
-    activeScript.startLine = resolvedScripts[0].startLine;
-    activeScript.startColumn = resolvedScripts[0].startColumn;
-    const scriptCandidates = dryRunResult.candidates.filter((c) => c.scriptId === activeScript.scriptId);
-    const scriptRejections = dryRunResult.rejections.filter((r) => r.scriptId === activeScript.scriptId);
+    script.scriptId = resolvedScripts[0].scriptId;
+    script.startLine = resolvedScripts[0].startLine;
+    script.startColumn = resolvedScripts[0].startColumn;
+    const scriptCandidates = dryRunResult.candidates.filter((c) => c.scriptId === script.scriptId);
+    const scriptRejections = dryRunResult.rejections.filter((r) => r.scriptId === script.scriptId);
     if (scriptCandidates.length === 0) {
       const lines2 = [`当前脚本没有可替换的候选（${scriptRejections.length} 个被拒绝）`];
       if (scriptRejections.length > 0) {
@@ -2749,22 +2965,25 @@ btnCapApply.addEventListener("click", async () => {
       return;
     }
     const validationScript = {
-      scriptId: activeScript.scriptId,
-      source: activeScript.source,
-      url: activeScript.url,
-      startLine: activeScript.startLine,
-      startColumn: activeScript.startColumn
+      scriptId: script.scriptId,
+      source: script.source,
+      url: script.url,
+      startLine: script.startLine,
+      startColumn: script.startColumn
     };
     const result = await callSandbox("apply-verified", {
       dryRunResult,
       script: validationScript
     });
-    activeScript.recovered = result.code;
-    renderCodeWithLineNumbers(codeRecovered, result.code);
-    statsRecovered.textContent = `${formatBytes(result.code.length)} | Phase 4 位置级替换`;
-    btnCopyRecovered.disabled = false;
+    script.recovered = result.code;
+    if (activeScript === script) {
+      renderCodeWithLineNumbers(codeRecovered, result.code);
+      statsRecovered.textContent = `${formatBytes(result.code.length)} | Phase 4 位置级替换`;
+      btnCopyRecovered.disabled = false;
+    }
     const lines = [
       `✅ Phase 4 位置级替换完成`,
+      `脚本: ${shortUrl(script.url)} [${script.scriptId}]${activeScript === script ? "" : "（当前预览的是其他脚本）"}`,
       ``,
       `替换数量: ${result.applied.length} / ${scriptCandidates.length}`,
       `拒绝数量: ${result.rejected.length}`,
@@ -2821,7 +3040,7 @@ function renderCaptureList() {
   const vByKey = /* @__PURE__ */ new Map();
   try {
     const report = runValidation();
-    for (const g of report.groups) for (const k of g.captureKeys) vByKey.set(k, g);
+    for (const g2 of report.groups) for (const k of g2.captureKeys) vByKey.set(k, g2);
   } catch (e) {
     if (!capValidationErrorLogged) {
       capValidationErrorLogged = true;

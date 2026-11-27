@@ -21,9 +21,27 @@ export type AnalysisOutcome =
   | { kind: 'result'; result: DiscoveryResult }
   | { kind: 'error'; error: string };
 
+export type AnalysisTaskStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled';
+
+export interface AnalysisTaskInfo {
+  requestId: number;
+  scriptId: string;
+  /** 源码内容版本；相同 scriptId 但源码变化时必须重新分析 */
+  sourceVersion: string;
+  scriptUrl?: string;
+  status: AnalysisTaskStatus;
+  queuedAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  elapsedMs?: number;
+  error?: string;
+}
+
 export interface AnalysisClientHooks {
   /** Worker 搭建失败或崩溃时调用（例如 DevTools 面板所在环境不允许 Worker） */
   onWorkerUnavailable?: (reason: string) => void;
+  /** 可选任务状态观察点；供面板/A/C 侧关联请求、源码版本与耗时 */
+  onTaskUpdate?: (task: AnalysisTaskInfo) => void;
   /**
    * 测试注入点：替换真实的 Worker 构造。
    * 生产环境不传，走 new Worker(new URL(...))。注入的实现只用于验证队列/去重/失败语义，
@@ -45,11 +63,29 @@ const TIMEOUT_MS = 10 * 60 * 1000;
 // 面板主线程里没有 self（那是 Worker 的全局）；这里用两处都能用的取法。
 const g: any = globalThis;
 
+function sourceVersion(source: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < source.length; i += 1) {
+    const c = source.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  return `${source.length.toString(16)}-${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+function jobKey(job: AnalysisJob): string {
+  return `${job.scriptId}\u0000${job.scriptUrl || ''}\u0000${job.source}`;
+}
+
 interface Pending {
   id: number;
+  key: string;
   job: AnalysisJob;
+  info: AnalysisTaskInfo;
   resolve: (o: AnalysisOutcome) => void;
   timer: number;
+  done: boolean;
 }
 
 export class DecoderAnalysisClient {
@@ -58,10 +94,11 @@ export class DecoderAnalysisClient {
   private nextId = 1;
   private queue: Pending[] = [];
   private inflight: Pending | null = null;
-  /** scriptId → 已完成结果（含分析失败），用于去重 */
+  /** scriptId + scriptUrl + source 内容 → 已完成结果（含分析失败），用于去重 */
   private cache = new Map<string, AnalysisOutcome>();
-  /** scriptId → 正在排队或正在执行 */
+  /** 正在排队或正在执行的任务 key */
   private active = new Set<string>();
+  private history: AnalysisTaskInfo[] = [];
   private disposed = false;
   private workerBroken = false;
 
@@ -80,12 +117,14 @@ export class DecoderAnalysisClient {
   analyze(job: AnalysisJob, opts: { force?: boolean } = {}): Promise<AnalysisOutcome> {
     if (this.disposed) return Promise.resolve({ kind: 'error', error: '分析客户端已关闭' });
 
-    // 去重一：已有缓存结果
+    const key = jobKey(job);
+    // 去重一：同一脚本+源码已在排队或执行中，挂到同一结果上
+    if (!opts.force && this.active.has(key)) return this.attachToActive(key);
+    // 去重二：只复用成功结果；错误是可重试的，不能永久缓存
     if (!opts.force) {
-      const hit = this.cache.get(job.scriptId);
-      if (hit) return Promise.resolve(hit);
-      // 去重二：同一 scriptId 已在排队或执行中，挂到同一结果上
-      if (this.active.has(job.scriptId)) return this.attachToActive(job.scriptId);
+      const hit = this.cache.get(key);
+      if (hit && hit.kind === 'result') return Promise.resolve(hit);
+      if (hit && hit.kind === 'error') this.cache.delete(key);
     }
 
     if (this.workerBroken) {
@@ -96,16 +135,33 @@ export class DecoderAnalysisClient {
     }
 
     return new Promise<AnalysisOutcome>((resolve) => {
-      const p: Pending = { id: this.nextId++, job, resolve, timer: 0 };
+      const id = this.nextId++;
+      const p: Pending = {
+        id,
+        key,
+        job,
+        info: {
+          requestId: id,
+          scriptId: job.scriptId,
+          sourceVersion: sourceVersion(job.source),
+          scriptUrl: job.scriptUrl,
+          status: 'queued',
+          queuedAt: Date.now(),
+        },
+        resolve,
+        timer: 0,
+        done: false,
+      };
       this.queue.push(p);
-      this.active.add(job.scriptId);
+      this.active.add(key);
+      this.publish(p, true);
       this.pump();
     });
   }
 
-  /** 同一 scriptId 的并发调用合并到队列里已存在的那一项上 */
-  private attachToActive(scriptId: string): Promise<AnalysisOutcome> {
-    const inQueue = this.queue.find((p) => p.job.scriptId === scriptId);
+  /** 同一 scriptId+源码的并发调用合并到队列里已存在的那一项上 */
+  private attachToActive(key: string): Promise<AnalysisOutcome> {
+    const inQueue = this.queue.find((p) => p.key === key);
     if (inQueue) {
       return new Promise<AnalysisOutcome>((resolve) => {
         const orig = inQueue.resolve;
@@ -116,9 +172,9 @@ export class DecoderAnalysisClient {
     return new Promise<AnalysisOutcome>((resolve) => {
       const wait = (): void => {
         if (this.disposed) { resolve({ kind: 'error', error: '分析客户端已关闭' }); return; }
-        const hit = this.cache.get(scriptId);
+        const hit = this.cache.get(key);
         if (hit) { resolve(hit); return; }
-        if (!this.active.has(scriptId)) { resolve({ kind: 'error', error: '分析任务已结束但没有结果' }); return; }
+        if (!this.active.has(key)) { resolve({ kind: 'error', error: '分析任务已结束但没有结果' }); return; }
         g.setTimeout(wait, 100);
       };
       wait();
@@ -138,6 +194,9 @@ export class DecoderAnalysisClient {
     }
 
     this.inflight = next;
+    next.info.status = 'running';
+    next.info.startedAt = Date.now();
+    this.publish(next);
     next.timer = g.setTimeout(() => {
       // 挂死检测：terminate 并重建，该任务显式失败
       this.breakWorker('分析超时');
@@ -161,10 +220,17 @@ export class DecoderAnalysisClient {
       const w = this.hooks.createWorker
         ? this.hooks.createWorker()
         : new Worker(new URL('../workers/decoder-analysis.worker.ts', import.meta.url), { type: 'module' });
-      w.onmessage = (ev: MessageEvent<any>) => this.onWorkerMessage(ev.data);
+      w.onmessage = (ev: MessageEvent<any>) => {
+        if (this.worker !== w) return;
+        this.onWorkerMessage(ev.data);
+      };
       w.onerror = (ev: any) => {
-        this.breakWorker('Worker 错误：' + (ev?.message ?? 'unknown'));
-        this.drainQueueAsFailed('分析 Worker 出错');
+        if (this.worker !== w) return; // 旧 Worker 的迟到错误不能结束新任务
+        this.handleWorkerFailure(w, 'Worker 错误：' + (ev?.message ?? 'unknown'));
+      };
+      w.onmessageerror = (ev: any) => {
+        if (this.worker !== w) return;
+        this.handleWorkerFailure(w, 'Worker 消息无法反序列化');
       };
       this.worker = w;
       return w;
@@ -183,30 +249,68 @@ export class DecoderAnalysisClient {
   }
 
   private finish(p: Pending, outcome: AnalysisOutcome): void {
+    if (p.done) return;
+    p.done = true;
     if (p.timer) g.clearTimeout(p.timer);
     if (this.inflight === p) this.inflight = null;
-    this.active.delete(p.job.scriptId);
-    this.cache.set(p.job.scriptId, outcome);
+    this.active.delete(p.key);
+    this.cache.set(p.key, outcome);
+    p.info.status = outcome.kind === 'result' && outcome.result.analyzed !== false ? 'succeeded' : 'failed';
+    p.info.finishedAt = Date.now();
+    p.info.elapsedMs = p.info.startedAt ? p.info.finishedAt - p.info.startedAt : 0;
+    if (outcome.kind === 'error') p.info.error = outcome.error;
+    if (outcome.kind === 'result' && outcome.result.analyzed === false) {
+      p.info.error = outcome.result.error;
+    }
+    this.publish(p, true);
     p.resolve(outcome);
     this.pump();
   }
 
+  /** 当前 Worker 已死亡：只结束该 Worker 的在飞任务，队列继续用新 Worker */
+  private handleWorkerFailure(w: Worker, reason: string): void {
+    if (this.worker !== w) return;
+    this.worker = null;
+    try { w.terminate(); } catch { /* ignore */ }
+    this.hooks.onWorkerUnavailable?.(reason);
+    const cur = this.inflight;
+    if (cur) this.finish(cur, { kind: 'error', error: reason });
+    else this.pump();
+  }
+
+  private publish(p: Pending, final = false): void {
+    const snapshot: AnalysisTaskInfo = { ...p.info };
+    try { this.hooks.onTaskUpdate?.(snapshot); } catch { /* 观察点不能影响队列 */ }
+    if (final) {
+      this.history.push(snapshot);
+      if (this.history.length > 64) this.history.shift();
+    }
+  }
+
   /** Worker 崩溃：丢弃它，后续任务重建一个新的 */
   private breakWorker(reason: string): void {
-    if (this.worker) {
-      try { this.worker.terminate(); } catch { /* ignore */ }
+    const w = this.worker;
+    if (w) {
       this.worker = null;
+      try { w.terminate(); } catch { /* ignore */ }
     }
     if (this.queue.length > MAX_QUEUE) this.queue.length = MAX_QUEUE;
     this.hooks.onWorkerUnavailable?.(reason);
   }
 
-  private drainQueueAsFailed(reason: string): void {
+  private drainQueueAsFailed(reason: string, status: 'failed' | 'canceled' = 'failed'): void {
     const rest = this.queue;
     this.queue = [];
     for (const p of rest) {
-      this.active.delete(p.job.scriptId);
-      this.cache.set(p.job.scriptId, { kind: 'error', error: reason });
+      if (p.done) continue;
+      p.done = true;
+      p.info.status = status;
+      p.info.finishedAt = Date.now();
+      p.info.elapsedMs = 0;
+      p.info.error = reason;
+      this.active.delete(p.key);
+      this.cache.set(p.key, { kind: 'error', error: reason });
+      this.publish(p, true);
       p.resolve({ kind: 'error', error: reason });
     }
   }
@@ -219,15 +323,22 @@ export class DecoderAnalysisClient {
     if (this.inflight) {
       const cur = this.inflight;
       this.inflight = null;
-      this.active.delete(cur.job.scriptId);
+      cur.done = true;
+      this.active.delete(cur.key);
       if (cur.timer) g.clearTimeout(cur.timer);
+      cur.info.status = 'canceled';
+      cur.info.finishedAt = Date.now();
+      cur.info.elapsedMs = cur.info.startedAt ? cur.info.finishedAt - cur.info.startedAt : 0;
+      cur.info.error = reason;
+      this.publish(cur, true);
       cur.resolve({ kind: 'error', error: reason });
     }
-    this.drainQueueAsFailed(reason);
+    this.drainQueueAsFailed(reason, 'canceled');
     this.cache.clear();
-    if (this.worker) {
-      try { this.worker.terminate(); } catch { /* ignore */ }
+    const w = this.worker;
+    if (w) {
       this.worker = null;
+      try { w.terminate(); } catch { /* ignore */ }
     }
     this.workerBroken = false;
   }
@@ -235,6 +346,15 @@ export class DecoderAnalysisClient {
   dispose(): void {
     this.disposed = true;
     this.cancelAll('面板已关闭');
+  }
+
+  /** 只读任务快照：供面板/A/C 关联请求、源码版本、状态与耗时 */
+  taskSnapshot(): { queued: AnalysisTaskInfo[]; inflight: AnalysisTaskInfo | null; recent: AnalysisTaskInfo[] } {
+    return {
+      queued: this.queue.map((p) => ({ ...p.info })),
+      inflight: this.inflight ? { ...this.inflight.info } : null,
+      recent: this.history.slice(-20),
+    };
   }
 
   /** 只读观测：队列状态，供测试与进度显示使用 */

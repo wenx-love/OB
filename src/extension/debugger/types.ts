@@ -4,6 +4,7 @@
 
 import type { CaptureTarget, CaptureEvent, CaptureStats, DecoderCapture, StabilityRecord } from './capture-engine.js';
 import type { ManualCaptureRecord } from './manual-capture.js';
+import type { CaptureScope, ScopeSummary } from './capture-scope.js';
 
 /** 调试器连接状态 */
 export type DebuggerConnectionStatus =
@@ -89,6 +90,10 @@ export interface DebuggerPanelMessage {
         skipped?: { functionName: string; scriptId: string; reason: string }[];
         errors?: string[];
         resetReason?: string;
+        /** 本次捕获目标（未限定目标时为 null） */
+        scope?: ScopeSummary | null;
+        /** 引擎实际持有的断点按 scriptId 汇总 */
+        breakpointsByScript?: Record<string, number>;
       }
     | { kind: 'mode-changed'; mode: 'auto' | 'manual' }
     | { kind: 'manual-capture'; record: ManualCaptureRecord };
@@ -102,7 +107,11 @@ export type PanelCommand =
   | { type: 'debugger-get-source'; tabId: number; scriptId: string }
   | { type: 'debugger-get-status'; tabId: number }
   | { type: 'debugger-list-scripts'; tabId: number }
-  | { type: 'capture-start'; tabId: number; targets: CaptureTarget[]; autoCaptureMinConfidence?: 'high' | 'medium' | 'low' }
+  /**
+   * scope：普通面板入口必带，后台据此把初次布点与插桩布点都限定在所选脚本；
+   * 省略时保持既有的显式多目标语义（targets 里有哪些脚本就布哪些，插桩对所有新脚本生效）。
+   */
+  | { type: 'capture-start'; tabId: number; targets: CaptureTarget[]; autoCaptureMinConfidence?: 'high' | 'medium' | 'low'; scope?: CaptureScope }
   | { type: 'capture-stop'; tabId: number }
   | { type: 'capture-clear'; tabId: number }
   | { type: 'capture-get-state'; tabId: number }

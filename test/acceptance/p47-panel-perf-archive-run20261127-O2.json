@@ -1,0 +1,1196 @@
+{
+  "schema": "ob-recover.panel-perf/2",
+  "runNo": "20261127-O2",
+  "buildLabel": "archive",
+  "buildPath": "D:\\Projects\\ob-recover/dist",
+  "startedAt": "2026-11-27T14:38:48.727Z",
+  "note": "local page only; every non-local host is unresolvable; observation only; no capture started, no real site touched",
+  "conditions": {
+    "headless": false,
+    "resolverRules": "MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+    "ports": {
+      "cdp": 9480,
+      "http": 8790
+    },
+    "probeTimeoutMs": 3000,
+    "analyzeWindowMs": 660000,
+    "profile": "C:\\Users\\ADMINI~1\\TEMP/ob-panel-perf-AZKXmB"
+  },
+  "fixture": {
+    "path": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/script.js",
+    "bytes": 256820,
+    "sha256": "cc7a8127fa8a5d17289a953e11d82ff528fe9ea42276810c5f03371abf760daf"
+  },
+  "dist": {
+    "background.js": "a9a919c6e1f340a19886c4e7c819d1fa575e7def447f86cc5a6657dcaa993ebc",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "48f30204bfcdb79ad95e6aac550b576b81f63c7213ef26b2f9cebdb0883610f7",
+    "sandbox.js": "2df0c21289c5f8bfc6419f54d24e2fb2f99f9e4245acd71d6c4c52e7016f2be4"
+  },
+  "steps": {
+    "clickConnect": {
+      "at": 12792,
+      "ms": 1,
+      "ok": true,
+      "value": {
+        "clicked": true,
+        "result": 1
+      }
+    },
+    "waitConnected": {
+      "at": 12794,
+      "ms": 1011,
+      "ok": true,
+      "value": {
+        "status": "已连接",
+        "ms": 1011
+      }
+    },
+    "navigateToHeavyPage": {
+      "at": 13808,
+      "ms": 88,
+      "ok": true,
+      "value": {
+        "navigatedAt": 13896,
+        "compiledScriptId": "32"
+      }
+    },
+    "finalLag": {
+      "at": 30132,
+      "ms": 53,
+      "ok": true,
+      "value": {
+        "installed": true,
+        "now": 16377,
+        "ticks": 160,
+        "maxGapMs": 186,
+        "gapCount": 0,
+        "gaps": []
+      }
+    },
+    "finalLongTasks": {
+      "at": 30186,
+      "ms": 60,
+      "ok": true,
+      "value": {
+        "installed": true,
+        "supported": true,
+        "error": null,
+        "count": 0,
+        "maxMs": 0,
+        "entries": []
+      }
+    },
+    "finalDec": {
+      "at": 30247,
+      "ms": 61,
+      "ok": true,
+      "value": {
+        "total": "39",
+        "analyzed": "13",
+        "candidates": "268",
+        "high": "33",
+        "calls": "5998",
+        "cards": 268
+      }
+    },
+    "swDirect": {
+      "at": 30309,
+      "ms": 1,
+      "ok": true,
+      "value": {
+        "tabId": 1358573505,
+        "status": "connected"
+      }
+    }
+  },
+  "worker": {
+    "path": "/assets/decoder-analysis.worker-BQ2oO2m1.js",
+    "sha256": "964362f2432084bc6886adc6940b680bb09c3924e6ca093f096a1a10f82bb5ce",
+    "observedUrls": [
+      "chrome-extension://ijdobedejfjfindckpgabkamoeenejob/assets/decoder-analysis.worker-BQ2oO2m1.js"
+    ]
+  },
+  "probes": [
+    {
+      "t": 13897,
+      "panel": {
+        "ok": true,
+        "ms": 5,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 5,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 21,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 0,
+        "ticks": 0,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "0",
+        "analyzed": "0",
+        "candidates": "0",
+        "high": "0",
+        "calls": "0",
+        "cards": 0
+      }
+    },
+    {
+      "t": 14561,
+      "panel": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 4,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 15067,
+      "panel": {
+        "ok": true,
+        "ms": 5,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 9,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 15577,
+      "panel": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 14,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 16083,
+      "panel": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 2,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 2,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 19,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 16588,
+      "panel": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 1,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 2,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 24,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 17106,
+      "panel": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 2,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 30,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 17618,
+      "panel": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 5,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 35,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 18133,
+      "panel": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 40,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 18640,
+      "panel": {
+        "ok": true,
+        "ms": 5,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 5,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 6,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 45,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 19161,
+      "panel": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 50,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 19670,
+      "panel": {
+        "ok": true,
+        "ms": 6,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 5,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 6,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 55,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 20189,
+      "panel": {
+        "ok": true,
+        "ms": 5,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 5,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 5,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 60,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 20703,
+      "panel": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 65,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 21221,
+      "panel": {
+        "ok": true,
+        "ms": 7,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 6,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 7,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 71,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 21753,
+      "panel": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 2,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 76,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 22267,
+      "panel": {
+        "ok": true,
+        "ms": 5,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 5,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 81,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 22779,
+      "panel": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 2,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 86,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 23298,
+      "panel": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 91,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 23809,
+      "panel": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 97,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 24318,
+      "panel": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 102,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 24827,
+      "panel": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 107,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 25333,
+      "panel": {
+        "ok": true,
+        "ms": 2,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 2,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 112,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 25853,
+      "panel": {
+        "ok": true,
+        "ms": 2,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 2,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 117,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 26378,
+      "panel": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 122,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 26899,
+      "panel": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 127,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 27409,
+      "panel": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 132,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 27927,
+      "panel": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 138,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 28432,
+      "panel": {
+        "ok": true,
+        "ms": 1,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 1,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 1,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 143,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 28941,
+      "panel": {
+        "ok": true,
+        "ms": 4,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 148,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 29463,
+      "panel": {
+        "ok": true,
+        "ms": 2,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 1,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 0,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 153,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "8",
+        "analyzed": "2",
+        "candidates": "17",
+        "high": "0",
+        "calls": "83",
+        "cards": 17
+      }
+    },
+    {
+      "t": 29970,
+      "panel": {
+        "ok": true,
+        "ms": 42,
+        "timeout": false
+      },
+      "sw": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "page": {
+        "ok": true,
+        "ms": 3,
+        "timeout": false
+      },
+      "lag": {
+        "maxGapMs": 186,
+        "ticks": 158,
+        "gapCount": 0
+      },
+      "dec": {
+        "total": "39",
+        "analyzed": "6",
+        "candidates": "268",
+        "high": "33",
+        "calls": "5998",
+        "cards": 268
+      }
+    }
+  ],
+  "panelLog": [],
+  "exceptions": [],
+  "chrome": "Chrome/155.0.8059.40",
+  "extensionId": "ijdobedejfjfindckpgabkamoeenejob",
+  "analysis": {
+    "done": true,
+    "target": {
+      "url": "http://127.0.0.1:8790/app.js",
+      "requests": [
+        {
+          "requestId": 6,
+          "scriptId": "32",
+          "length": 255977,
+          "dispatchedAt": 4129.29999999702,
+          "receivedAt": 19696.19999999553,
+          "digest": "cc7a8127fa8a5d17289a953e11d82ff528fe9ea42276810c5f03371abf760daf",
+          "digestError": null,
+          "reply": {
+            "ok": true,
+            "candidates": 251,
+            "error": null
+          }
+        }
+      ],
+      "discoveredAt": 3770.60000000149,
+      "committedAt": 19851.79999999702,
+      "status": "committed",
+      "selected": true,
+      "resolution": {
+        "kind": "ok",
+        "scriptId": "32"
+      }
+    },
+    "finalState": "committed",
+    "observedQueueMs": 358.69999999552965,
+    "workerRoundTripMs": 15566.89999999851,
+    "commitObservedAfterReplyMs": 155.60000000149012,
+    "windowMs": 16234,
+    "finalDecoderStats": {
+      "total": "39",
+      "analyzed": "6",
+      "candidates": "268",
+      "high": "33",
+      "calls": "5998",
+      "cards": 268
+    },
+    "probeCount": 32,
+    "panelTimeouts": 0,
+    "panelMaxMs": 42,
+    "swTimeouts": 0,
+    "pageTimeouts": 0,
+    "pageMaxMs": 21
+  },
+  "verdict": {
+    "panelStayedResponsive": true,
+    "candidatesFound": 251,
+    "allScriptsCandidates": 268,
+    "analysisCompleted": true,
+    "workerUrlVerified": true,
+    "note": "Target success requires one matching Worker request, the exact source SHA-256, a successful reply and a ready panel selection for the same script ID. Queue and commit times are observed bounds."
+  },
+  "served": [
+    {
+      "at": 13816,
+      "path": "/index.html",
+      "status": 200,
+      "bytes": 129
+    },
+    {
+      "at": 13828,
+      "path": "/app.js",
+      "status": 200,
+      "bytes": 256820
+    },
+    {
+      "at": 13850,
+      "path": "/.well-known/appspecific/com.chrome.devtools.json",
+      "status": 404,
+      "bytes": 0
+    },
+    {
+      "at": 13861,
+      "path": "/favicon.ico",
+      "status": 404,
+      "bytes": 0
+    }
+  ],
+  "finishedAt": "2026-11-27T14:39:19.352Z"
+}

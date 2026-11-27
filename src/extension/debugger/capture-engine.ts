@@ -199,6 +199,13 @@ export class CaptureEngine {
   private locs = new Map<string, string>();
   /** 已被我们移除的断点编号：stop() 之后才到达的暂停事件仍可能引用它们 */
   private retired = new Set<string>();
+  /**
+   * 断点代次：reset / softReset 时 +1。setBreakpoint 的应答在代次变化后才到达，说明它属于已失效的文档，
+   * 不能登记到新文档的断点表里（任务 A 返工 A-late-source）。
+   */
+  private generation = 0;
+  /** 已撤销的脚本：其断点、待处理观测和捕获记录全部作废，之后也不再接受该脚本的布点与记录（任务 A 返工 A-duplicate） */
+  private revokedScripts = new Set<string>();
   private seq = 0;
   /** 逐条观测序号：与合并记录的 seq 分开，保证元数据能追溯到第几次真实观测 */
   private obsSeq = 0;
@@ -310,6 +317,7 @@ export class CaptureEngine {
 
   async start(targets: CaptureTarget[]): Promise<StartResult> {
     const result: StartResult = { set: 0, skipped: [], errors: [] };
+    const gen = this.generation;
     this.active = true;
     this.limitHit = false;
     let stalled = false;
@@ -323,9 +331,19 @@ export class CaptureEngine {
       const jobs: { pos: CdpPosition; kind: BpKind }[] = [{ pos: plan.entry, kind: 'entry' }];
       for (const r of plan.returns) jobs.push({ pos: r, kind: 'exit' });
       if (plan.closing) jobs.push({ pos: plan.closing, kind: 'exit' });
+      if (this.revokedScripts.has(target.scriptId)) {
+        result.skipped.push({ functionName: target.functionName, scriptId: target.scriptId, reason: 'script revoked' });
+        continue;
+      }
       for (const job of jobs) {
+        if (gen !== this.generation) break;
         const err = await this.setOne(target, job.pos, job.kind);
         if (err === 'dup') continue;
+        if (err === 'stale') {
+          stalled = true;
+          result.errors.push('页面已重置或脚本已撤销，放弃布置剩余断点（迟到的应答已撤销）');
+          break;
+        }
         if (err) {
           result.errors.push(target.functionName + ' ' + job.kind + ' ' + job.pos.lineNumber + ':' + job.pos.columnNumber + ' - ' + err);
           if (err.includes('timed out')) {
@@ -343,7 +361,8 @@ export class CaptureEngine {
     return result;
   }
 
-  private async setOne(target: CaptureTarget, pos: CdpPosition, kind: BpKind): Promise<string | 'dup' | null> {
+  private async setOne(target: CaptureTarget, pos: CdpPosition, kind: BpKind): Promise<string | 'dup' | 'stale' | null> {
+    const gen = this.generation;
     const entry = target.plan.entry as CdpPosition;
     const key = [target.scriptId, entry.lineNumber, entry.columnNumber, pos.lineNumber, pos.columnNumber, kind].join(':');
     if (this.setKeys.has(key)) return 'dup';
@@ -357,6 +376,11 @@ export class CaptureEngine {
     }
     try {
       const r = await this.cmd('Debugger.setBreakpoint', { location: { scriptId: target.scriptId, lineNumber: pos.lineNumber, columnNumber: pos.columnNumber } }, (late) => this.retireLate(late));
+      if (gen !== this.generation || this.revokedScripts.has(target.scriptId)) {
+        // 等待应答期间页面重置或脚本被撤销：这个断点不属于当前有效目标，登记为已移除并尽力删除
+        this.retireLate(r);
+        return 'stale';
+      }
       this.setKeys.add(key);
       this.bps.set(r.breakpointId, { target, kind });
       this.locs.set(lk, r.breakpointId);
@@ -403,6 +427,13 @@ export class CaptureEngine {
         this.stats.foreignPauses++;
         this.emit({ kind: 'foreign-pause' });
       }
+      return;
+    }
+    const hitIds = (p.hitBreakpoints ?? []) as string[];
+    if (hits.length === 0 && !wasStepping && hitIds.length > 0 && hitIds.every((id) => this.retired.has(id))) {
+      // 只命中已移除的本插件断点（例如已撤销脚本上迟到的暂停）：不记录、不当成外来暂停，直接恢复
+      this.lastOwn = true;
+      await this.safeResume();
       return;
     }
     if (!top || (hits.length === 0 && !wasStepping)) {
@@ -550,6 +581,7 @@ export class CaptureEngine {
 
   private record(pd: Pending, status: CaptureStatus, rv?: RuntimeValue, reason?: string, failureStage?: CaptureFailureStage): void {
     const t = pd.target;
+    if (this.revokedScripts.has(t.scriptId)) return;
     const loc = t.plan.entry as CdpPosition;
     if (status === 'success') this.stats.success++; else this.stats.failed++;
     const key = [t.scriptId, loc.lineNumber, loc.columnNumber, JSON.stringify(pd.args), status, status === 'success' ? JSON.stringify(rv) : reason].join('|');
@@ -667,6 +699,8 @@ export class CaptureEngine {
 
   /** 页面刷新 / 调试器断开：断点已随目标失效，不再发送命令，只清理本地状态 */
   reset(reason: string): void {
+    this.generation++;
+    this.revokedScripts.clear();
     this.active = false;
     if (this.timer) {
       clearInterval(this.timer);
@@ -688,6 +722,7 @@ export class CaptureEngine {
    * 但保留 active（用户意图）与已捕获记录，让新文档的插桩暂停仍能布置断点。
    */
   softReset(reason: string): void {
+    this.generation++;
     this.clearStepExpiry();
     this.failPending(() => true, reason);
     this.bps.clear();
@@ -697,6 +732,37 @@ export class CaptureEngine {
     this.stepRequested = false;
     this.pausedSince = null;
     this.limitHit = false;
+  }
+
+  /**
+   * 撤销一份脚本的全部证据：移除它的断点（之后命中这些断点的暂停只恢复、不记录），
+   * 丢弃它的待处理观测与已有捕获记录，并拒绝之后对它的布点与记录。
+   * 用于目标在新文档中无法唯一辨认时，让该次临时绑定产生的证据退出预检和应用。
+   */
+  revokeScript(scriptId: string): { breakpoints: number; captures: number } {
+    this.revokedScripts.add(scriptId);
+    let breakpoints = 0;
+    for (const [id, info] of Array.from(this.bps.entries())) {
+      if (info.target.scriptId !== scriptId) continue;
+      this.bps.delete(id);
+      this.retired.add(id);
+      breakpoints++;
+      this.cmd('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined);
+    }
+    for (const k of Array.from(this.setKeys)) if (k.startsWith(scriptId + ':')) this.setKeys.delete(k);
+    for (const k of Array.from(this.locs.keys())) if (k.startsWith(scriptId + ':')) this.locs.delete(k);
+    this.pending = this.pending.filter((p) => p.target.scriptId !== scriptId);
+    let captures = 0;
+    for (const [k, cap] of Array.from(this.table.entries())) {
+      if (cap.scriptId !== scriptId) continue;
+      this.table.delete(k);
+      captures++;
+    }
+    return { breakpoints, captures };
+  }
+
+  isRevoked(scriptId: string): boolean {
+    return this.revokedScripts.has(scriptId);
   }
 
   clear(): void {

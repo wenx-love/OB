@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>捕获与撤销复核</title>
+<h1>捕获与撤销复核</h1>
+<p>页面会运行 A、B、C。等三份结果出现后，可以让同一标签页中的新框架运行完全相同的 A。</p>
+<button id="duplicate">加载第二份 A</button>
+<pre id="results" aria-live="polite">等待脚本运行</pre>
+<script src="capture-scope-a.js"></script>
+<script src="capture-scope-b.js"></script>
+<script>
+  let secondFrame;
+  const results = document.getElementById('results');
+  const addScript = (doc, src) => {
+    const element = doc.createElement('script');
+    element.src = src;
+    doc.body.appendChild(element);
+  };
+  setTimeout(() => addScript(document, 'capture-scope-c.js'), 2000);
+  document.getElementById('duplicate').addEventListener('click', event => {
+    event.currentTarget.disabled = true;
+    secondFrame = document.createElement('iframe');
+    secondFrame.hidden = true;
+    document.body.appendChild(secondFrame);
+    addScript(secondFrame.contentDocument, new URL('capture-scope-a.js', location.href).href);
+  });
+  const refresh = setInterval(() => {
+    const current = window.__scopeResult || {};
+    const secondA = secondFrame?.contentWindow.__scopeResult?.a;
+    const display = JSON.stringify({ ...current, ...(secondA ? { secondA } : {}) }, null, 2);
+    if (results.textContent !== display) results.textContent = display;
+    if (current.a && current.b && current.c && secondA) clearInterval(refresh);
+  }, 150);
+</script>
+</html>

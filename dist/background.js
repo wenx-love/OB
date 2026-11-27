@@ -1,5 +1,5 @@
 import { _ as _traverse, p as parseCode, l as libExports } from "./chunks/parser-BGlb7RAx.js";
-import { c as computeCapturePlan } from "./chunks/capture-plan-ZmWOmY9y.js";
+import { s as sourceMatchesScope, f as filterTargetsToScope, c as createScopeState, a as summarizeScope, o as onScopePageReset, h as handleInstrumentation$1, b as computeCapturePlan } from "./chunks/capture-scope-KRapXIT_.js";
 const attachedTabs = /* @__PURE__ */ new Set();
 const tabStatus = /* @__PURE__ */ new Map();
 const eventListeners = /* @__PURE__ */ new Set();
@@ -20,6 +20,7 @@ const instrumentationBps = /* @__PURE__ */ new Map();
 function setHooks(h) {
   hooks = h;
 }
+const pageResetDelivered = /* @__PURE__ */ new Set();
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const tabId = source.tabId;
   if (tabId === void 0 || !attachedTabs.has(tabId)) return;
@@ -34,8 +35,11 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     hooks.onResumed?.(tabId);
     emit(tabId, { type: "debugger-event", event: { kind: "resumed" } });
   } else if (method === "Debugger.globalObjectCleared" || method === "Runtime.executionContextsCleared") {
+    if (pageResetDelivered.has(tabId)) return;
+    pageResetDelivered.add(tabId);
     hooks.onReset?.(tabId, "page navigated or reloaded");
   } else if (method === "Debugger.scriptParsed") {
+    pageResetDelivered.delete(tabId);
     handleScriptParsed(tabId, params);
   } else if (method === "Runtime.executionContextCreated") {
     emit(tabId, {
@@ -50,6 +54,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   log(tabId, "warn", `调试器已断开: ${reason}`);
   hooks.onReset?.(tabId, "debugger detached: " + reason);
   attachedTabs.delete(tabId);
+  pageResetDelivered.delete(tabId);
   rejectPending(tabId, "调试器已断开: " + reason);
   instrumentationBps.delete(tabId);
   tabStatus.set(tabId, "disconnected");
@@ -397,6 +402,13 @@ class CaptureEngine {
   locs = /* @__PURE__ */ new Map();
   /** 已被我们移除的断点编号：stop() 之后才到达的暂停事件仍可能引用它们 */
   retired = /* @__PURE__ */ new Set();
+  /**
+   * 断点代次：reset / softReset 时 +1。setBreakpoint 的应答在代次变化后才到达，说明它属于已失效的文档，
+   * 不能登记到新文档的断点表里（任务 A 返工 A-late-source）。
+   */
+  generation = 0;
+  /** 已撤销的脚本：其断点、待处理观测和捕获记录全部作废，之后也不再接受该脚本的布点与记录（任务 A 返工 A-duplicate） */
+  revokedScripts = /* @__PURE__ */ new Set();
   seq = 0;
   /** 逐条观测序号：与合并记录的 seq 分开，保证元数据能追溯到第几次真实观测 */
   obsSeq = 0;
@@ -490,6 +502,7 @@ class CaptureEngine {
   }
   async start(targets) {
     const result = { set: 0, skipped: [], errors: [] };
+    const gen = this.generation;
     this.active = true;
     this.limitHit = false;
     let stalled = false;
@@ -503,9 +516,19 @@ class CaptureEngine {
       const jobs = [{ pos: plan.entry, kind: "entry" }];
       for (const r of plan.returns) jobs.push({ pos: r, kind: "exit" });
       if (plan.closing) jobs.push({ pos: plan.closing, kind: "exit" });
+      if (this.revokedScripts.has(target.scriptId)) {
+        result.skipped.push({ functionName: target.functionName, scriptId: target.scriptId, reason: "script revoked" });
+        continue;
+      }
       for (const job of jobs) {
+        if (gen !== this.generation) break;
         const err = await this.setOne(target, job.pos, job.kind);
         if (err === "dup") continue;
+        if (err === "stale") {
+          stalled = true;
+          result.errors.push("页面已重置或脚本已撤销，放弃布置剩余断点（迟到的应答已撤销）");
+          break;
+        }
         if (err) {
           result.errors.push(target.functionName + " " + job.kind + " " + job.pos.lineNumber + ":" + job.pos.columnNumber + " - " + err);
           if (err.includes("timed out")) {
@@ -525,6 +548,7 @@ class CaptureEngine {
     return result;
   }
   async setOne(target, pos, kind) {
+    const gen = this.generation;
     const entry = target.plan.entry;
     const key = [target.scriptId, entry.lineNumber, entry.columnNumber, pos.lineNumber, pos.columnNumber, kind].join(":");
     if (this.setKeys.has(key)) return "dup";
@@ -538,6 +562,10 @@ class CaptureEngine {
     }
     try {
       const r = await this.cmd("Debugger.setBreakpoint", { location: { scriptId: target.scriptId, lineNumber: pos.lineNumber, columnNumber: pos.columnNumber } }, (late) => this.retireLate(late));
+      if (gen !== this.generation || this.revokedScripts.has(target.scriptId)) {
+        this.retireLate(r);
+        return "stale";
+      }
       this.setKeys.add(key);
       this.bps.set(r.breakpointId, { target, kind });
       this.locs.set(lk, r.breakpointId);
@@ -578,6 +606,12 @@ class CaptureEngine {
         this.stats.foreignPauses++;
         this.emit({ kind: "foreign-pause" });
       }
+      return;
+    }
+    const hitIds = p.hitBreakpoints ?? [];
+    if (hits.length === 0 && !wasStepping && hitIds.length > 0 && hitIds.every((id) => this.retired.has(id))) {
+      this.lastOwn = true;
+      await this.safeResume();
       return;
     }
     if (!top || hits.length === 0 && !wasStepping) {
@@ -716,6 +750,7 @@ class CaptureEngine {
   }
   record(pd, status, rv, reason, failureStage) {
     const t = pd.target;
+    if (this.revokedScripts.has(t.scriptId)) return;
     const loc = t.plan.entry;
     if (status === "success") this.stats.success++;
     else this.stats.failed++;
@@ -827,6 +862,8 @@ class CaptureEngine {
   }
   /** 页面刷新 / 调试器断开：断点已随目标失效，不再发送命令，只清理本地状态 */
   reset(reason) {
+    this.generation++;
+    this.revokedScripts.clear();
     this.active = false;
     if (this.timer) {
       clearInterval(this.timer);
@@ -847,6 +884,7 @@ class CaptureEngine {
    * 但保留 active（用户意图）与已捕获记录，让新文档的插桩暂停仍能布置断点。
    */
   softReset(reason) {
+    this.generation++;
     this.clearStepExpiry();
     this.failPending(() => true, reason);
     this.bps.clear();
@@ -856,6 +894,35 @@ class CaptureEngine {
     this.stepRequested = false;
     this.pausedSince = null;
     this.limitHit = false;
+  }
+  /**
+   * 撤销一份脚本的全部证据：移除它的断点（之后命中这些断点的暂停只恢复、不记录），
+   * 丢弃它的待处理观测与已有捕获记录，并拒绝之后对它的布点与记录。
+   * 用于目标在新文档中无法唯一辨认时，让该次临时绑定产生的证据退出预检和应用。
+   */
+  revokeScript(scriptId) {
+    this.revokedScripts.add(scriptId);
+    let breakpoints = 0;
+    for (const [id, info] of Array.from(this.bps.entries())) {
+      if (info.target.scriptId !== scriptId) continue;
+      this.bps.delete(id);
+      this.retired.add(id);
+      breakpoints++;
+      this.cmd("Debugger.removeBreakpoint", { breakpointId: id }).catch(() => void 0);
+    }
+    for (const k of Array.from(this.setKeys)) if (k.startsWith(scriptId + ":")) this.setKeys.delete(k);
+    for (const k of Array.from(this.locs.keys())) if (k.startsWith(scriptId + ":")) this.locs.delete(k);
+    this.pending = this.pending.filter((p) => p.target.scriptId !== scriptId);
+    let captures = 0;
+    for (const [k, cap] of Array.from(this.table.entries())) {
+      if (cap.scriptId !== scriptId) continue;
+      this.table.delete(k);
+      captures++;
+    }
+    return { breakpoints, captures };
+  }
+  isRevoked(scriptId) {
+    return this.revokedScripts.has(scriptId);
   }
   clear() {
     this.table.clear();
@@ -1757,6 +1824,7 @@ function getOrCreateCollector(tabId) {
 const captureEngines = /* @__PURE__ */ new Map();
 const captureStrategies = /* @__PURE__ */ new Map();
 const manualCaptures = /* @__PURE__ */ new Map();
+const captureScopes = /* @__PURE__ */ new Map();
 const captureModes = /* @__PURE__ */ new Map();
 function getOrCreateManualCapture(tabId) {
   let mc = manualCaptures.get(tabId);
@@ -1791,6 +1859,8 @@ function postCaptureState(tabId, extra = {}) {
       captures: e ? e.getCaptures() : [],
       stability: e ? e.getStability() : [],
       autoCaptureMinConfidence: captureStrategies.get(tabId)?.autoCaptureMinConfidence ?? "high",
+      scope: captureScopes.has(tabId) ? summarizeScope(captureScopes.get(tabId)) : null,
+      breakpointsByScript: e ? e.getBreakpointsByScript() : {},
       ...extra
     }
   });
@@ -1855,30 +1925,41 @@ setHooks({
       postPanel(tabId, { type: "debugger-event", event: { kind: "log", level: "warn", message: "插桩暂停没有携带 scriptId，已跳过" } });
       return;
     }
-    const url = getOrCreateCollector(tabId).getScript(scriptId)?.url ?? "";
-    const source = await getScriptSource(tabId, scriptId);
-    if (!source) {
-      postPanel(tabId, { type: "debugger-event", event: { kind: "log", level: "warn", message: `插桩：脚本 ${scriptId} 源码为空，已跳过` } });
-      return;
+    const scope = captureScopes.get(tabId) ?? null;
+    const statusBefore = scope?.status;
+    const log2 = (level, message) => postPanel(tabId, { type: "debugger-event", event: { kind: "log", level, message } });
+    let armResult = null;
+    const outcome = await handleInstrumentation$1(scope, scriptId, {
+      getUrl: (id) => getOrCreateCollector(tabId).getScript(id)?.url ?? "",
+      getSource: (id) => getScriptSource(tabId, id),
+      buildTargets: (id, url, source) => {
+        const d = discoverDecoders(source, id, url);
+        if (!d.analyzed) throw new Error(d.error ?? "未知错误");
+        const cfg = captureStrategies.get(tabId) ?? DEFAULT_STRATEGY;
+        const picked = selectTargets(d.candidates, cfg);
+        if (picked.length === 0) return [];
+        const ast = parseCode(source);
+        return picked.map((c) => ({ scriptId: id, scriptUrl: url, functionName: c.name, plan: computeCapturePlan(source, c.location.start, ast) }));
+      },
+      arm: async (targets) => {
+        if (!e.isActive() || (captureScopes.get(tabId) ?? null) !== scope) return { set: 0, skipped: [], errors: ["捕获已停止或目标已变更，未布点"] };
+        const r = await e.start(targets);
+        armResult = r;
+        return r;
+      },
+      // 歧义或迟到：撤销该脚本的断点、待处理观测与捕获记录，使其证据退出预检和应用
+      disarm: (id) => {
+        const r = e.revokeScript(id);
+        log2("warn", `插桩：已撤销脚本 ${id} 的 ${r.breakpoints} 个断点与 ${r.captures} 条捕获记录`);
+      },
+      log: log2
+    });
+    if ((captureScopes.get(tabId) ?? null) !== scope) return;
+    if (outcome.kind === "armed") {
+      postCaptureState(tabId, { skipped: armResult.skipped, errors: armResult.errors });
+    } else if (scope && (scope.status !== statusBefore || outcome.revoked?.length)) {
+      postCaptureState(tabId);
     }
-    const d = discoverDecoders(source, scriptId, url);
-    if (!d.analyzed) {
-      postPanel(tabId, { type: "debugger-event", event: { kind: "log", level: "error", message: `插桩：脚本 ${scriptId} 分析失败：${d.error}` } });
-      return;
-    }
-    const cfg = captureStrategies.get(tabId) ?? DEFAULT_STRATEGY;
-    const picked = selectTargets(d.candidates, cfg);
-    if (picked.length === 0) return;
-    const ast = parseCode(source);
-    const targets = picked.map((c) => ({
-      scriptId,
-      scriptUrl: url,
-      functionName: c.name,
-      plan: computeCapturePlan(source, c.location.start, ast)
-    }));
-    const r = await e.start(targets);
-    postPanel(tabId, { type: "debugger-event", event: { kind: "log", level: "info", message: `插桩：脚本 ${scriptId} 执行前布置了 ${r.set} 个断点（${picked.length} 个候选，${r.skipped.length} 个跳过，${r.errors.length} 个错误）` } });
-    postCaptureState(tabId, { skipped: r.skipped, errors: r.errors });
   },
   onResumed: (tabId) => {
     captureEngines.get(tabId)?.onResumed();
@@ -1887,6 +1968,10 @@ setHooks({
   onReset: (tabId, reason) => {
     if (reason.startsWith("page")) scriptCollectors.get(tabId)?.clear();
     manualCaptures.get(tabId)?.onReset();
+    if (reason.startsWith("page")) {
+      const scope = captureScopes.get(tabId);
+      if (scope) onScopePageReset(scope);
+    }
     const e = captureEngines.get(tabId);
     if (e) {
       if (captureStrategies.has(tabId)) e.softReset(reason);
@@ -1903,6 +1988,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   manualCaptures.delete(tabId);
   captureModes.delete(tabId);
   captureStrategies.delete(tabId);
+  captureScopes.delete(tabId);
 });
 addEventListener((tabId, msg) => {
   const port = panelPorts.get(tabId);
@@ -1950,6 +2036,10 @@ chrome.runtime.onConnect.addListener((port) => {
     event: { kind: "status-changed", status }
   });
 });
+function rejectScopedStart(tabId, reason) {
+  postPanel(tabId, { type: "debugger-event", event: { kind: "log", level: "error", message: reason } });
+  postCaptureState(tabId, { errors: [reason] });
+}
 async function handlePanelCommand(msg, port) {
   try {
     switch (msg.type) {
@@ -1995,16 +2085,35 @@ async function handlePanelCommand(msg, port) {
         if (getStatus(msg.tabId) !== "connected") {
           throw new Error("调试器未连接，无法开始运行时捕获。请先点击“连接”；若连接失败，请查看日志中 Chrome 返回的具体错误（例如同一标签页已被另一个调试器客户端占用）。");
         }
+        let targets = msg.targets;
+        const dropped = [];
+        if (msg.scope) {
+          if (captureEngines.get(msg.tabId)?.isActive() && captureScopes.has(msg.tabId)) {
+            return rejectScopedStart(msg.tabId, `已有进行中的捕获（目标 ${captureScopes.get(msg.tabId).boundScriptId ?? "等待重新绑定"}），请先停止再开始新的捕获`);
+          }
+          const known = getOrCreateCollector(msg.tabId).getScript(msg.scope.scriptId);
+          if (!known) return rejectScopedStart(msg.tabId, `所选脚本 ${msg.scope.scriptId} 不在当前文档中（页面可能已刷新），请重新选择脚本`);
+          if ((known.url ?? "") !== msg.scope.scriptUrl) return rejectScopedStart(msg.tabId, `所选脚本 ${msg.scope.scriptId} 的 URL 与当前文档不一致，请重新选择脚本`);
+          const liveSource = await getScriptSource(msg.tabId, msg.scope.scriptId);
+          if (!sourceMatchesScope(msg.scope, liveSource ?? "")) return rejectScopedStart(msg.tabId, `所选脚本 ${msg.scope.scriptId} 的源码与运行时不一致（同 URL 不同源码或已过期），请重新选择脚本`);
+          const f = filterTargetsToScope(targets, msg.scope);
+          targets = f.kept;
+          for (const t of f.dropped) dropped.push({ functionName: t.functionName, scriptId: t.scriptId, reason: "不属于本次捕获目标，未布点" });
+          captureScopes.set(msg.tabId, createScopeState(msg.scope));
+        } else {
+          captureScopes.delete(msg.tabId);
+        }
         captureStrategies.set(msg.tabId, { autoCaptureMinConfidence: msg.autoCaptureMinConfidence ?? "high" });
         captureModes.set(msg.tabId, "auto");
         const engine = getOrCreateEngine(msg.tabId);
-        const result = await engine.start(msg.targets);
+        const result = await engine.start(targets);
         await setInstrumentation(msg.tabId, true);
-        postCaptureState(msg.tabId, { skipped: result.skipped, errors: result.errors });
+        postCaptureState(msg.tabId, { skipped: result.skipped.concat(dropped), errors: result.errors });
         break;
       }
       case "capture-stop": {
         captureStrategies.delete(msg.tabId);
+        captureScopes.delete(msg.tabId);
         const engine = captureEngines.get(msg.tabId);
         if (engine) await engine.stop();
         captureModes.set(msg.tabId, "manual");
@@ -2028,6 +2137,7 @@ async function handlePanelCommand(msg, port) {
           const running = captureEngines.get(msg.tabId);
           if (running && running.isActive()) {
             captureStrategies.delete(msg.tabId);
+            captureScopes.delete(msg.tabId);
             await running.stop();
             postCaptureState(msg.tabId);
           }
@@ -2130,6 +2240,7 @@ globalThis.__obRecoverTest = {
       active: e.isActive(),
       breakpoints: e.getBreakpointCount(),
       breakpointsByScript: e.getBreakpointsByScript(),
+      scope: captureScopes.has(tabId) ? summarizeScope(captureScopes.get(tabId)) : null,
       stats: e.getStats(),
       captures: e.getCaptures(),
       stability: e.getStability()

@@ -1,0 +1,358 @@
+{
+  "schema": "ob-recover.integration-review/1",
+  "reviewDate": "2026-11-27",
+  "baselineCommit": "853fd84",
+  "environment": {
+    "node": "v22.23.2",
+    "vite": "6.4.5"
+  },
+  "build": {
+    "distFiles": 17,
+    "alternateEqual": true,
+    "staticEqual": true,
+    "importsMissing": [],
+    "manifest": {
+      "background": "background.js",
+      "devtools": "devtools.html",
+      "sandbox": [
+        "sandbox.html"
+      ]
+    },
+    "entries": {
+      "background.js": "1f18463499db93c3066a92e48cdf82f480f77fa84f071b61488bd4312ba163b1",
+      "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+      "panel.js": "8918e7e2c1dd39351b679a0f6c7f20da08a262853416885e871a94681d8bd029",
+      "sandbox.js": "2df0c21289c5f8bfc6419f54d24e2fb2f99f9e4245acd71d6c4c52e7016f2be4"
+    }
+  },
+  "isolation": {
+    "trackedOutputFileCount": 17,
+    "writesDuringTests": 0,
+    "writesDuringAlternateBuild": 0
+  },
+  "suite": {
+    "baseline": {
+      "files": 54,
+      "passed": 599,
+      "skipped": 5
+    },
+    "afterOpusAndDeepSeek": {
+      "files": 55,
+      "passed": 613,
+      "skipped": 5
+    },
+    "reviewedWorkspace": {
+      "files": 56,
+      "passed": 620,
+      "skipped": 5
+    },
+    "focused": {
+      "files": 5,
+      "passed": 89
+    },
+    "tsc": {
+      "exitCode": 2,
+      "baseline": 441,
+      "afterOpusAndDeepSeek": 442,
+      "current": 432
+    }
+  },
+  "negativeCases": {
+    "command": "node --import tsx scripts/p47-handoff-check.mjs",
+    "transport": "controlled debugger and Worker transport; production analysis, capture engine, scope and client",
+    "exitCode": 1,
+    "checks": [
+      {
+        "name": "A-duplicate",
+        "passed": false,
+        "actual": {
+          "status": "ambiguous",
+          "bound": "copy-1",
+          "byScript": {
+            "copy-1": 3
+          },
+          "ownsFirstPause": true
+        }
+      },
+      {
+        "name": "A-late-source",
+        "passed": false,
+        "actual": {
+          "status": "bound",
+          "bound": "previous-document",
+          "byScript": {
+            "previous-document": 3
+          }
+        }
+      },
+      {
+        "name": "B-retry",
+        "passed": false,
+        "actual": {
+          "first": "error",
+          "retry": "error",
+          "attempts": 1
+        }
+      },
+      {
+        "name": "B-parse-status",
+        "passed": false,
+        "actual": {
+          "analyzed": false,
+          "parseError": "Unexpected token (1:9)",
+          "taskStatus": "succeeded"
+        }
+      }
+    ]
+  },
+  "devtools": {
+    "observation": "Interactive Edge DevTools UI on the local capture-scope fixture, reloaded unpacked extension from project dist",
+    "extensionId": "ijdobedejfjfindckpgabkamoeenejob",
+    "extensionVersion": "0.2.0",
+    "sampleFileSha256": {
+      "a": "f06fe596cf216f21070f9a15766fc6b2c7b2546df6ad48a5e8b25a8bf93c1d03",
+      "b": "baf37fd73348882c5d966d979c6265db3bc53de236efdcf9dfa99324b01d49e9",
+      "c": "b0e42edf0faba0a7a86fd0a6aa8d6630430afa29e6959063a75c24867a999878"
+    },
+    "requestId": "cap-mwypuqx1-1",
+    "scopeFingerprint": "c8ec042eb4c7e0c4",
+    "initialScriptId": "13",
+    "reboundScriptId": "28",
+    "stoppedLabelScriptId": "13",
+    "beforeTrigger": {
+      "totalBreakpoints": 3,
+      "hits": 0
+    },
+    "afterTrigger": {
+      "totalBreakpoints": 3,
+      "hits": 3,
+      "successfulHits": 3,
+      "failedHits": 0,
+      "byScriptSnapshot": null,
+      "verifiedGroups": 2
+    },
+    "observed": [
+      {
+        "arg": 256,
+        "value": "alpha-from-A",
+        "count": 2
+      },
+      {
+        "arg": 257,
+        "value": "beta-from-A",
+        "count": 1
+      }
+    ],
+    "applied": [
+      {
+        "line": 11,
+        "column": 16,
+        "source": "decDec(0x100)",
+        "value": "alpha-from-A"
+      },
+      {
+        "line": 11,
+        "column": 31,
+        "source": "decDec(0x101)",
+        "value": "beta-from-A"
+      },
+      {
+        "line": 11,
+        "column": 46,
+        "source": "decDec(0x100)",
+        "value": "alpha-from-A"
+      }
+    ],
+    "selectedApplyCounts": {
+      "a": 3,
+      "b": 0,
+      "c": 0
+    },
+    "dryRun": {
+      "candidates": 3,
+      "rejected": 0
+    },
+    "sourceLine": "var out = [decDec(0x100), decDec(0x101), decDec(0x100)];",
+    "recoveredLine": "var out = [\"alpha-from-A\", \"beta-from-A\", \"alpha-from-A\"];",
+    "manual": {
+      "sourcesTopFrame": "runDec capture-scope-a.js:11",
+      "panelTopFrame": "#0 runDec @ capture-scope-a.js:11:15",
+      "firstCall": "L11:16 decDec(0x100)",
+      "directCallCount": 3,
+      "pausedAfterRead": true,
+      "resumed": true
+    }
+  },
+  "standaloneWorkers": {
+    "edge": {
+      "asset": "decoder-analysis.worker-BQ2oO2m1.js",
+      "entries": [
+        {
+          "start": true,
+          "agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+          "assetSha256": "964362f2432084bc6886adc6940b680bb09c3924e6ca093f096a1a10f82bb5ce"
+        },
+        {
+          "id": "small",
+          "assetSha256": "964362f2432084bc6886adc6940b680bb09c3924e6ca093f096a1a10f82bb5ce",
+          "bytes": 576,
+          "sha256": "f06fe596cf216f21070f9a15766fc6b2c7b2546df6ad48a5e8b25a8bf93c1d03",
+          "roundTripMs": 510,
+          "replyId": 1,
+          "ok": true,
+          "analyzed": true,
+          "functions": 2,
+          "candidates": 1,
+          "resultSha256": "79838b7cc50fc1b76814d5f6aac0f1f714d99ecfd108eb77cb473069c15f02d3"
+        },
+        {
+          "id": "archive",
+          "assetSha256": "964362f2432084bc6886adc6940b680bb09c3924e6ca093f096a1a10f82bb5ce",
+          "bytes": 256820,
+          "sha256": "cc7a8127fa8a5d17289a953e11d82ff528fe9ea42276810c5f03371abf760daf",
+          "roundTripMs": 16255,
+          "replyId": 1,
+          "ok": true,
+          "analyzed": true,
+          "functions": 804,
+          "candidates": 251,
+          "resultSha256": "fa3c91a22a54d085e8156a5ab111cecddb30e1e77d7694e169dc83a8a030f2fd"
+        },
+        {
+          "id": "synthetic",
+          "assetSha256": "964362f2432084bc6886adc6940b680bb09c3924e6ca093f096a1a10f82bb5ce",
+          "bytes": 512064,
+          "sha256": "6a419264c85865c134c88ed52239eefd527fb2cbcb74ceb9af501d8e106ce207",
+          "roundTripMs": 211060,
+          "replyId": 1,
+          "ok": true,
+          "analyzed": true,
+          "functions": 5893,
+          "candidates": 983,
+          "resultSha256": "d2226d34c9cb75bb62dff5a9f917b3ab84b3f54675fd2a015bf69a05e9df3f07"
+        },
+        {
+          "done": true,
+          "count": 3
+        }
+      ],
+      "reason": "completed"
+    },
+    "node": [
+      {
+        "id": "archive",
+        "bytes": 256820,
+        "sha256": "cc7a8127fa8a5d17289a953e11d82ff528fe9ea42276810c5f03371abf760daf",
+        "asset": "decoder-analysis.worker-BQ2oO2m1.js",
+        "assetSha256": "964362f2432084bc6886adc6940b680bb09c3924e6ca093f096a1a10f82bb5ce",
+        "roundTripMs": 19403,
+        "directMs": 20931,
+        "ok": true,
+        "analyzed": true,
+        "functions": 804,
+        "candidates": 251,
+        "resultSha256": "075543d928f8a3e31b2ccbd80ab613083ebe6cd4db3d882213d3cd5d6bed326b",
+        "equal": true
+      },
+      {
+        "id": "synthetic",
+        "bytes": 512064,
+        "sha256": "6a419264c85865c134c88ed52239eefd527fb2cbcb74ceb9af501d8e106ce207",
+        "asset": "decoder-analysis.worker-BQ2oO2m1.js",
+        "assetSha256": "964362f2432084bc6886adc6940b680bb09c3924e6ca093f096a1a10f82bb5ce",
+        "roundTripMs": 273092,
+        "directMs": 269394,
+        "ok": true,
+        "analyzed": true,
+        "functions": 5893,
+        "candidates": 983,
+        "resultSha256": "d5f819e6589e8d0185c8734ea068f4090cc06a49378d12e73860da4986c48072",
+        "equal": true
+      }
+    ],
+    "edgeNodeReference": {
+      "scriptId": "fixture id",
+      "scriptUrl": "local:<fixture id>",
+      "comparison": "SHA-256 of the complete DiscoveryResult serialized as JSON for each browser input",
+      "results": [
+        {
+          "id": "small",
+          "referenceMs": 16,
+          "referenceSha256": "79838b7cc50fc1b76814d5f6aac0f1f714d99ecfd108eb77cb473069c15f02d3",
+          "equal": true
+        },
+        {
+          "id": "archive",
+          "referenceMs": 17934,
+          "referenceSha256": "fa3c91a22a54d085e8156a5ab111cecddb30e1e77d7694e169dc83a8a030f2fd",
+          "equal": true
+        },
+        {
+          "id": "synthetic",
+          "referenceMs": 240411,
+          "referenceSha256": "d2226d34c9cb75bb62dff5a9f917b3ab84b3f54675fd2a015bf69a05e9df3f07",
+          "equal": true
+        }
+      ]
+    }
+  },
+  "largeSampleDevtools": {
+    "state": "unmeasured",
+    "reason": "CDP port unreachable",
+    "queueMs": null,
+    "workerRoundTripMs": null,
+    "commitMs": null,
+    "longestMainThreadBlockMs": null,
+    "automationRecord": "p47-panel-perf-archive-run20261127-C1.json"
+  },
+  "realSiteL1": {
+    "state": "blocked",
+    "runThisReview": false
+  },
+  "standaloneControlledPage": {
+    "observation": "A separate headless Edge run loaded the original local A/B/C sources. An additional page timer rendered the results at 7500 ms.",
+    "results": {
+      "a": [
+        "alpha-from-A",
+        "beta-from-A",
+        "alpha-from-A"
+      ],
+      "b": [
+        "alpha-from-B",
+        "beta-from-B",
+        "alpha-from-B"
+      ],
+      "c": [
+        "alpha-from-C",
+        "beta-from-C",
+        "alpha-from-C"
+      ]
+    }
+  },
+  "nativeWorkerRetry": {
+    "environment": "Edge 158, standalone page, real Worker throws on its first job, production DecoderAnalysisClient, no DevTools panel",
+    "created": 1,
+    "first": "error",
+    "retry": "error",
+    "errors": [
+      "Worker 错误：Uncaught Error: p47-fixture-native-error"
+    ],
+    "events": [
+      [
+        1,
+        "A",
+        "queued"
+      ],
+      [
+        1,
+        "A",
+        "running"
+      ],
+      [
+        1,
+        "A",
+        "failed"
+      ]
+    ]
+  }
+}

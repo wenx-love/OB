@@ -1,46 +1,49 @@
-import { spawn, execSync } from 'node:child_process';
-import { rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
+import process from 'node:process';
 
-// Phase 4.7 面板性能修复：主线程响应性验证（真机、离线）。
-// 本地 HTTP 服务 + 真实扩展 + 真实面板；Chrome 以 host-resolver-rules 封掉除 127.0.0.1 以外的一切主机，
-// 因此不可能访问 17qcc.com。只做观测，不启动捕获，不点击真实网站，不访问外部站点。
-//
-// 固定输入：test/fixtures/p47-512kb-synthetic.js（sha256 必须与修复前两次真机运行一致）。
-// 观测项：面板主线程卡顿、面板 Runtime.evaluate 往返、Service Worker 侧（面板无关）往返、队列状态、候选数。
-const ROOT = 'D:/Projects/ob-recover';
-const DIST = process.env.DIST_OVERRIDE || (ROOT + '/dist');
-const FIXTURE = ROOT + '/test/fixtures/p47-512kb-synthetic.js';
-const RUN_NO = String(process.env.RUN_NO || '1');
-const LABEL = process.env.BUILD_LABEL || 'after';
+// 在项目根目录运行。使用本地静态样本测量 DevTools 面板响应和目标脚本的 Worker 分析。
+// 预加载向面板提供原始资源，compileScript 触发脚本发现，样本只供分析。
+const ROOT = process.cwd();
+const env = process.env;
+const DIST = env.DIST_OVERRIDE || (ROOT + '/dist');
+const samples = {
+  synthetic: ['test/fixtures/p47-512kb-synthetic.js', '6a419264c85865c134c88ed52239eefd527fb2cbcb74ceb9af501d8e106ce207'],
+  archive: ['test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/script.js', 'cc7a8127fa8a5d17289a953e11d82ff528fe9ea42276810c5f03371abf760daf'],
+};
+const sample: string = env.P47_SAMPLE || 'synthetic';
+if (sample !== 'synthetic' && sample !== 'archive') throw new Error('P47_SAMPLE must be synthetic or archive');
+const [fixturePath, expectedHash] = samples[sample];
+const RUN_NO = String(env.RUN_NO || Date.now());
+const LABEL = env.BUILD_LABEL || sample;
+if (![RUN_NO, LABEL].every(x => /^[\w-]+$/.test(x))) throw new Error('Invalid run label');
 const OUT = ROOT + '/test/acceptance/p47-panel-perf-' + LABEL + '-run' + RUN_NO + '.json';
-const CHROME = process.env.CHROME_PATH || 'C:/Users/Administrator/AppData/Local/Google/Chrome/Application/chrome.exe';
+const CHROME = env.CHROME_PATH || 'C:/Users/Administrator/AppData/Local/Google/Chrome/Application/chrome.exe';
 const PORT = 9480;
 const HTTP = 8790;
-const PROFILE = 'C:/Users/Administrator/TEMP/opencode/p47-panel-perf-profile';
-const HEADLESS = process.env.HEADLESS === '1';
-const ANALYZE_WINDOW_MS = Number(process.env.ANALYZE_WINDOW_MS || 240000);
+const HEADLESS = env.HEADLESS === '1';
+const ANALYZE_WINDOW_MS = Number(env.ANALYZE_WINDOW_MS || 660000);
 const PROBE_TIMEOUT_MS = 3000;
-const GLOBAL_CAP_MS = 8 * 60 * 1000;
+const GLOBAL_CAP_MS = ANALYZE_WINDOW_MS + 120000;
 const RESOLVER_RULES = 'MAP * ~NOTFOUND , EXCLUDE 127.0.0.1';
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const sha = (b: any): string => createHash('sha256').update(b).digest('hex');
 const short = (s: any, n = 300): string => String(s === undefined || s === null ? '' : s).slice(0, n);
-const NL = String.fromCharCode(10);
 
-const HTML = `<!doctype html><html><head><meta charset='utf-8'><title>perf-loading</title></head><body><p>panel perf page</p><script src='/app.js'></script></body></html>`;
+const TARGET_URL = 'http://127.0.0.1:' + HTTP + '/app.js';
+const HTML = `<!doctype html><meta charset="utf-8"><title>OB-Recover performance fixture</title><link rel="preload" as="script" href="/app.js">`;
 const SHOW = `(async function(){var m=await import('devtools://devtools/bundled/ui/legacy/legacy.js');var iv=m.InspectorView.InspectorView.instance();var id=iv.tabbedPane.tabIds().find(function(x){return x.indexOf('OB-Recover')>=0});await iv.showPanel(id);return iv.tabbedPane.selectedTabId})()`;
 const DEC = `(function(){var g=function(id){var e=document.getElementById(id);return e?e.textContent:null};return {total:g('dec-total'),analyzed:g('dec-analyzed'),candidates:g('dec-candidates'),high:g('dec-high'),calls:g('dec-calls'),cards:[].slice.call(document.querySelectorAll('#decoder-list .decoder-card')).length}})()`;
 // 面板主线程滞后监测：100 ms 定时器，记录最大间隔与超 500 ms 的间隔
 const LAG_INSTALL = `(function(){if(window.__lag)return 'already';var s={start:performance.now(),last:performance.now(),maxGap:0,ticks:0,gaps:[]};window.__lag=s;setInterval(function(){var n=performance.now();var g=n-s.last-100;s.last=n;s.ticks++;if(g>s.maxGap)s.maxGap=g;if(g>500&&s.gaps.length<80)s.gaps.push({at:Math.round(n-s.start),gap:Math.round(g)});},100);return 'installed'})()`;
 const LAG_READ = `(function(){var s=window.__lag;if(!s)return {installed:false};return {installed:true,now:Math.round(performance.now()-s.start),ticks:s.ticks,maxGapMs:Math.round(s.maxGap),gapCount:s.gaps.length,gaps:s.gaps.slice(-20)}})()`;
 const PANEL_RT = `(function(){var t0=performance.now();var x=0;for(var i=0;i<1000;i++)x+=i;return {ok:true,ms:Math.round((performance.now()-t0)*1000)/1000}})()`;
-// 面板侧直接观测分析客户端状态：经 window 暴露只读快照不可达，因此改用面板内的性能标记。
-// 用 PerformanceObserver 记录长任务（>50 ms），长任务出现在面板主线程上，能判定是谁在占用它。
+// 浏览器支持 longtask 时，记录面板主线程超过 50 ms 的任务。
 const LONGTASK_INSTALL = `(function(){if(window.__lt)return 'already';window.__lt={supported:typeof PerformanceObserver!=='undefined'&&PerformanceObserver.supportedEntryTypes&&PerformanceObserver.supportedEntryTypes.indexOf('longtask')>=0,entries:[]};try{if(window.__lt.supported){var po=new PerformanceObserver(function(l){l.getEntries().forEach(function(e){if(window.__lt.entries.length<100)window.__lt.entries.push({start:Math.round(e.startTime),dur:Math.round(e.duration),name:e.name})})});po.observe({entryTypes:['longtask']});window.__lt.observer=po}}catch(e){window.__lt.error=String(e&&e.message?e.message:e)}return window.__lt.supported?'installed':'unsupported'})()`;
 const LONGTASK_READ = `(function(){var s=window.__lt;if(!s)return {installed:false};return {installed:true,supported:s.supported,error:s.error||null,count:s.entries.length,maxMs:Math.max(0,Math.round(Math.max.apply(null,[0].concat(s.entries.map(function(e){return e.dur}))))),entries:s.entries.slice(-15)}})()`;
-// 面板侧队列状态：通过面板模块暴露的实例不可达，这里用 DOM 统计间接判断进度
+// 从扩展后台读取受控标签页的连接状态。
 const SW_DIRECT = `new Promise(function(res){try{chrome.debugger.getTargets(function(ts){var t=ts.filter(function(x){return x.type==='page'&&String(x.url).indexOf('http://127.0.0.1:${HTTP}/')===0})[0];if(!t||typeof t.tabId!=='number'){res({noTab:true,count:ts.length});return}var g=globalThis.__obRecoverTest;res({tabId:t.tabId,status:g?g.getStatus(t.tabId):'no-hook'})})}catch(e){res({thrown:String(e&&e.message?e.message:e)})}})`;
 
 function connect(wsUrl: string, onEvent?: (method: string, params: any, sessionId?: string) => void): Promise<any> {
@@ -78,7 +81,7 @@ async function main(): Promise<void> {
   const T0 = Date.now();
   const now = (): number => Date.now() - T0;
   const out: Record<string, any> = {
-    schema: 'ob-recover.panel-perf/1',
+    schema: 'ob-recover.panel-perf/2',
     runNo: RUN_NO,
     buildLabel: LABEL,
     buildPath: DIST,
@@ -89,9 +92,14 @@ async function main(): Promise<void> {
     dist: {},
     steps: {},
   };
-  const fixtureRaw = readFileSync(FIXTURE);
-  out.fixture = { path: 'test/fixtures/p47-512kb-synthetic.js', bytes: fixtureRaw.length, sha256: sha(fixtureRaw) };
+  const fixtureRaw = readFileSync(ROOT + '/' + fixturePath);
+  out.fixture = { path: fixturePath, bytes: fixtureRaw.length, sha256: sha(fixtureRaw) };
+  if (out.fixture.sha256 !== expectedHash) throw new Error('Fixture fingerprint mismatch');
   for (const f of ['background.js', 'devtools.js', 'panel.js', 'sandbox.js']) out.dist[f] = sha(readFileSync(DIST + '/' + f));
+  const assets = (readdirSync(DIST + '/assets') as string[]).filter(file => /^decoder-analysis\.worker-[\w-]+\.js$/.test(file));
+  if (assets.length !== 1) throw new Error('Expected one analysis Worker asset in the build');
+  const workerPath = '/assets/' + assets[0];
+  out.worker = { path: workerPath, sha256: sha(readFileSync(DIST + workerPath)), observedUrls: [] };
   let firstSave = true;
   const save = (): void => { writeFileSync(OUT, JSON.stringify(out, null, 2), { flag: firstSave ? 'wx' : 'w' }); firstSave = false; };
   save();
@@ -113,7 +121,15 @@ async function main(): Promise<void> {
     res.writeHead(body ? 200 : 404, { 'Content-Type': type, 'Cache-Control': 'no-store' });
     res.end(body || 'nf');
   });
-  await new Promise<void>((r) => server.listen(HTTP, '127.0.0.1', () => r()));
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(HTTP, '127.0.0.1', resolve);
+  }).catch(error => {
+    out.fatal = 'Local fixture server: ' + String(error);
+    out.finishedAt = new Date().toISOString();
+    save();
+    throw error;
+  });
 
   const probes: any[] = [];
   const rtLogs: any[] = [];
@@ -128,7 +144,12 @@ async function main(): Promise<void> {
 
   const onEvent = (method: string, params: any, sessionId?: string): void => {
     const label = sessionId ? labels[sessionId] : undefined;
-    if (method === 'Runtime.exceptionThrown' && label) {
+    // Chrome 155 不在全局目标发现里列出 DevTools 面板的专用 Worker；面板会话自动附加时由 attachedToTarget 报告实际 URL
+    if (method === 'Target.targetCreated' || method === 'Target.targetInfoChanged' || method === 'Target.attachedToTarget') {
+      const info = params.targetInfo;
+      if (info?.type === 'worker' && info.url === 'chrome-extension://' + out.extensionId + workerPath &&
+          !out.worker.observedUrls.includes(info.url)) out.worker.observedUrls.push(info.url);
+    } else if (method === 'Runtime.exceptionThrown' && label) {
       const d = params.exceptionDetails || {};
       if (exceptions.length < 50) exceptions.push({ t: now(), session: label, text: short(d.text, 200), description: short(d.exception && d.exception.description, 400) });
     } else if (method === 'Runtime.consoleAPICalled' && label === 'panel') {
@@ -146,13 +167,17 @@ async function main(): Promise<void> {
     return out.steps[name];
   };
 
-  rmSync(PROFILE, { recursive: true, force: true });
-  mkdirSync(PROFILE, { recursive: true });
+  const PROFILE = mkdtempSync((env.TEMP || env.TMP || ROOT) + '/ob-panel-perf-');
+  out.conditions.profile = PROFILE;
   const args = ['--remote-debugging-port=' + PORT, '--user-data-dir=' + PROFILE, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--window-size=1600,1000', '--host-resolver-rules=' + RESOLVER_RULES];
   if (HEADLESS) args.push('--headless=new');
-  args.push('about:blank');
-  const child = spawn(CHROME, args, { stdio: 'ignore' });
-  const killChrome = (): void => { try { execSync('taskkill /PID ' + child.pid + ' /T /F', { stdio: 'ignore' }); } catch { /* gone */ } };
+  args.push('--enable-unsafe-extension-debugging', 'about:blank');
+  const child = spawn(CHROME, args, { stdio: 'ignore', windowsHide: true });
+  child.on('error', (err: Error) => { out.launchError = err.message; });
+  const killChrome = (): void => {
+    if (!child.pid || child.exitCode !== null) return;
+    try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch { /* already exited */ }
+  };
   const watchdog = setTimeout(() => {
     out.abortedBy = 'global cap';
     try { save(); } catch { /* ignore */ }
@@ -162,7 +187,10 @@ async function main(): Promise<void> {
 
   try {
     let ver: any = null;
-    for (let i = 0; i < 80 && !ver; i++) { try { ver = await (await fetch('http://127.0.0.1:' + PORT + '/json/version', { signal: AbortSignal.timeout(2000) })).json(); } catch { await sleep(300); } }
+    for (let i = 0; i < 80 && !ver; i++) {
+      if (out.launchError || child.exitCode !== null) throw new Error(out.launchError || 'Browser exited with code ' + child.exitCode);
+      try { ver = await (await fetch('http://127.0.0.1:' + PORT + '/json/version', { signal: AbortSignal.timeout(2000) })).json(); } catch { await sleep(300); }
+    }
     if (!ver) throw new Error('chrome devtools port unreachable');
     out.chrome = ver.Browser;
     await sleep(800);
@@ -172,7 +200,7 @@ async function main(): Promise<void> {
     out.extensionId = extId;
     await sleep(1500);
     // 顺序很关键：先建空白页 → 打开 DevTools → 连接调试器 → 才导航到目标页。
-    // 这样 512 KB 脚本是「连接之后」才被解析的，后台会发出 script-discovered，面板才会真正开始分析。
+    // 后台连接完成后再解析目标脚本，使面板能收到本轮 script-discovered。
     const page: any = await b.send('Target.createTarget', { url: 'about:blank' });
     await sleep(800);
     const pageSid: string = (await b.send('Target.attachToTarget', { targetId: page.targetId, flatten: true })).sessionId;
@@ -195,6 +223,7 @@ async function main(): Promise<void> {
     const sw = tg1.targetInfos.find((t: any) => t.type === 'service_worker' && String(t.url).indexOf(extId + '/background.js') >= 0);
     if (sw) { swSid = (await b.send('Target.attachToTarget', { targetId: sw.targetId, flatten: true })).sessionId; labels[swSid] = 'sw'; }
     await b.send('Runtime.enable', {}, psid);
+    await b.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, psid);
     if (swSid) await b.send('Runtime.enable', {}, swSid);
 
     const ev = async (sid: string, expr: string, awaitPromise = false): Promise<any> => {
@@ -217,7 +246,7 @@ async function main(): Promise<void> {
       const r = await ev(psid, `document.getElementById('btn-rt-connect').click();1`, false);
       return { clicked: true, result: r };
     });
-    // 连接完成后再导航：这是 512 KB 脚本会被分析的前提
+    // 等面板确认调试器连接后再导航到测试页。
     await step('waitConnected', async () => {
       const t0 = Date.now();
       let last: any = null;
@@ -229,18 +258,33 @@ async function main(): Promise<void> {
       }
       return { status: last && last.value, ms: Date.now() - t0, note: 'connect status never showed connected' };
     });
+    if (!out.steps.waitConnected.value?.status?.includes('已连接')) throw new Error('Panel debugger did not connect');
+    const installProbe = readFileSync(ROOT + '/scripts/p47-panel-target-probe.js', 'utf8');
+    const installed = await ev(psid, installProbe + '(' + JSON.stringify({ url: TARGET_URL, sha256: expectedHash }) + ')');
+    if (installed !== true) throw new Error('Target observation could not be installed');
     await ev(psid, LAG_INSTALL);
     await ev(psid, LONGTASK_INSTALL);
     await step('navigateToHeavyPage', async () => {
       await b.send('Page.navigate', { url: 'http://127.0.0.1:' + HTTP + '/index.html' }, pageSid);
-      return { navigatedAt: now() };
+      let loaded = false;
+      for (let i = 0; i < 60; i++) {
+        if ((await ev(pageSid, `location.href === ${JSON.stringify('http://127.0.0.1:' + HTTP + '/index.html')} && document.readyState === 'complete'`)) === true) { loaded = true; break; }
+        await sleep(200);
+      }
+      if (!loaded) throw new Error('Fixture document did not finish loading');
+      await b.send('Runtime.enable', {}, pageSid);
+      const compiled = await b.send('Runtime.compileScript', { expression: fixtureRaw.toString('utf8'), sourceURL: TARGET_URL, persistScript: true }, pageSid);
+      if (!compiled.scriptId || compiled.exceptionDetails) throw new Error('Fixture did not compile');
+      return { navigatedAt: now(), compiledScriptId: compiled.scriptId };
     });
+    if (!out.steps.navigateToHeavyPage.ok) throw new Error(out.steps.navigateToHeavyPage.error);
 
     // 分析进行中：每 500 ms 采样面板往返、SW（面板无关）往返、页面往返与滞后读数
     const analyzeStart = now();
     let analysisDone = false;
     let lastDec: any = null;
-    let stableCount = 0;
+    let target: any = null;
+    const terminalErrors = ['failed', 'digest-error', 'version-mismatch', 'ambiguous', 'queue-full', 'timed-out', 'canceled', 'script-id-mismatch'];
     while (now() - analyzeStart < ANALYZE_WINDOW_MS) {
       const t = now();
       const [p, s, pg, lag] = await Promise.all([
@@ -259,17 +303,27 @@ async function main(): Promise<void> {
         lag: lag.ok && lag.value ? { maxGapMs: lag.value.maxGapMs, ticks: lag.value.ticks, gapCount: lag.value.gapCount } : null,
         dec: dec.ok ? dec.value : null,
       });
-      if (dec.ok && dec.value) {
-        const key = [dec.value.analyzed, dec.value.candidates, dec.value.total].join('|');
-        if (key === out.lastDecKey) stableCount++; else { stableCount = 0; out.lastDecKey = key; }
-        // 分析完成的判据：候选数稳定且已分析脚本数不再增长
-        if (stableCount >= 6 && Number(dec.value.candidates) > 0) { analysisDone = true; break; }
+      const observation = await timed('target', () => ev(psid, 'globalThis.__p47TargetSample()'));
+      if (observation.ok && observation.value?.status) {
+        target = observation.value;
+        if (target.status === 'committed') {
+          analysisDone = target.requests[0].scriptId === out.steps.navigateToHeavyPage.value.compiledScriptId;
+          if (!analysisDone) target.status = 'script-id-mismatch';
+          break;
+        }
+        if (terminalErrors.includes(target.status)) break;
       }
       if (probes.length % 5 === 0) save();
       await sleep(500);
     }
+    const task = target?.requests[0];
     out.analysis = {
       done: analysisDone,
+      target,
+      finalState: analysisDone ? 'committed' : (terminalErrors.includes(target?.status) ? target.status : 'observation-deadline'),
+      observedQueueMs: task && target.discoveredAt != null ? Math.max(0, task.dispatchedAt - target.discoveredAt) : null,
+      workerRoundTripMs: task?.receivedAt != null ? task.receivedAt - task.dispatchedAt : null,
+      commitObservedAfterReplyMs: target?.committedAt != null && task?.receivedAt != null ? target.committedAt - task.receivedAt : null,
       windowMs: now() - analyzeStart,
       finalDecoderStats: lastDec,
       probeCount: probes.length,
@@ -288,9 +342,11 @@ async function main(): Promise<void> {
     const decAfter = out.steps.finalDec.value;
     out.verdict = {
       panelStayedResponsive: out.analysis.panelTimeouts === 0,
-      candidatesFound: decAfter ? Number(decAfter.candidates) : null,
+      candidatesFound: task?.reply?.candidates ?? null,
+      allScriptsCandidates: decAfter ? Number(decAfter.candidates) : null,
       analysisCompleted: !!analysisDone,
-      note: 'counts and timings only; no judgement about capture, validation or replacement',
+      workerUrlVerified: out.worker.observedUrls.length === 1,
+      note: 'Target success requires one matching Worker request, the exact source SHA-256, a successful reply and a ready panel selection for the same script ID. Queue and commit times are observed bounds.',
     };
   } catch (e: any) {
     out.fatal = short(e && e.message ? e.message : e, 500);
@@ -304,6 +360,7 @@ async function main(): Promise<void> {
     try { save(); } catch { /* ignore */ }
   }
   console.log('done fatal=' + (out.fatal || 'none') + ' panelTimeouts=' + (out.analysis ? out.analysis.panelTimeouts : 'n/a') + ' candidates=' + (out.verdict ? out.verdict.candidatesFound : 'n/a') + ' out=' + OUT);
+  if (!out.verdict?.analysisCompleted || !out.verdict.workerUrlVerified || out.fatal || out.abortedBy) throw new Error('Target analysis or its Worker asset was not verified: ' + OUT);
 }
 
 main().then(() => process.exit(0)).catch((e) => { console.error(e); process.exit(1); });

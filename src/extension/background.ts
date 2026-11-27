@@ -21,6 +21,10 @@ import { computeCapturePlan } from '../core/capture-plan.js';
 import { parseCode } from '../core/parser.js';
 import { DEFAULT_STRATEGY, selectTargets, type CaptureStrategyConfig } from '../core/capture-strategy.js';
 import type { PanelCommand, PanelCommandResponse, DebuggerPanelMessage } from './debugger/types.js';
+import {
+  createScopeState, filterTargetsToScope, handleInstrumentation, onScopePageReset, sourceMatchesScope, summarizeScope,
+  type ScopeState,
+} from './debugger/capture-scope.js';
 
 // ── Port 管理 ──
 // key: tabId, value: 与 panel 的长连接端口
@@ -43,6 +47,9 @@ const captureStrategies = new Map<number, CaptureStrategyConfig>();
 
 // ── 手动断点捕获器（每个 tab 独立）──
 const manualCaptures = new Map<number, ManualCapture>();
+// 任务 A：本次自动捕获限定的目标脚本（普通面板入口必带；未带 scope 的显式多目标调用方保持旧语义）
+const captureScopes = new Map<number, ScopeState>();
+
 // 捕获模式：'auto' = 自动插桩和断点，'manual' = 只响应用户手动断点
 const captureModes = new Map<number, 'auto' | 'manual'>();
 
@@ -81,6 +88,8 @@ function postCaptureState(tabId: number, extra: Record<string, unknown> = {}): v
       captures: e ? e.getCaptures() : [],
       stability: e ? e.getStability() : [],
       autoCaptureMinConfidence: captureStrategies.get(tabId)?.autoCaptureMinConfidence ?? 'high',
+      scope: captureScopes.has(tabId) ? summarizeScope(captureScopes.get(tabId)!) : null,
+      breakpointsByScript: e ? e.getBreakpointsByScript() : {},
       ...extra,
     } as any,
   });
@@ -159,30 +168,44 @@ cdp.setHooks({
       postPanel(tabId, { type: 'debugger-event', event: { kind: 'log', level: 'warn', message: '插桩暂停没有携带 scriptId，已跳过' } });
       return;
     }
-    const url = getOrCreateCollector(tabId).getScript(scriptId)?.url ?? '';
-    const source = await cdp.getScriptSource(tabId, scriptId);
-    if (!source) {
-      postPanel(tabId, { type: 'debugger-event', event: { kind: 'log', level: 'warn', message: `插桩：脚本 ${scriptId} 源码为空，已跳过` } });
-      return;
+    const scope = captureScopes.get(tabId) ?? null;
+    const statusBefore = scope?.status;
+    const log = (level: 'info' | 'warn' | 'error', message: string) =>
+      postPanel(tabId, { type: 'debugger-event', event: { kind: 'log', level, message } });
+    let armResult: { skipped: any[]; errors: string[] } | null = null;
+    const outcome = await handleInstrumentation(scope, scriptId, {
+      getUrl: (id) => getOrCreateCollector(tabId).getScript(id)?.url ?? '',
+      getSource: (id) => cdp.getScriptSource(tabId, id),
+      buildTargets: (id, url, source) => {
+        const d = discoverDecoders(source, id, url);
+        if (!d.analyzed) throw new Error(d.error ?? '未知错误');
+        const cfg = captureStrategies.get(tabId) ?? DEFAULT_STRATEGY;
+        const picked = selectTargets(d.candidates, cfg);
+        if (picked.length === 0) return [];
+        const ast = parseCode(source);
+        return picked.map((c) => ({ scriptId: id, scriptUrl: url, functionName: c.name as string, plan: computeCapturePlan(source, c.location.start, ast) }));
+      },
+      arm: async (targets) => {
+        // 取源码/分析期间用户已停止或换了目标：不能让 start() 重新激活引擎
+        if (!e.isActive() || (captureScopes.get(tabId) ?? null) !== scope) return { set: 0, skipped: [], errors: ['捕获已停止或目标已变更，未布点'] };
+        const r = await e.start(targets);
+        armResult = r;
+        return r;
+      },
+      // 歧义或迟到：撤销该脚本的断点、待处理观测与捕获记录，使其证据退出预检和应用
+      disarm: (id) => {
+        const r = e.revokeScript(id);
+        log('warn', `插桩：已撤销脚本 ${id} 的 ${r.breakpoints} 个断点与 ${r.captures} 条捕获记录`);
+      },
+      log,
+    });
+    // 捕获已停止或目标已换（异步期间用户点了停止/重新开始）：结果不再上报
+    if ((captureScopes.get(tabId) ?? null) !== scope) return;
+    if (outcome.kind === 'armed') {
+      postCaptureState(tabId, { skipped: armResult!.skipped, errors: armResult!.errors });
+    } else if (scope && (scope.status !== statusBefore || outcome.revoked?.length)) {
+      postCaptureState(tabId);
     }
-    const d = discoverDecoders(source, scriptId, url);
-    if (!d.analyzed) {
-      postPanel(tabId, { type: 'debugger-event', event: { kind: 'log', level: 'error', message: `插桩：脚本 ${scriptId} 分析失败：${d.error}` } });
-      return;
-    }
-    const cfg = captureStrategies.get(tabId) ?? DEFAULT_STRATEGY;
-    const picked = selectTargets(d.candidates, cfg);
-    if (picked.length === 0) return;
-    const ast = parseCode(source);
-    const targets = picked.map((c) => ({
-      scriptId,
-      scriptUrl: url,
-      functionName: c.name as string,
-      plan: computeCapturePlan(source, c.location.start, ast),
-    }));
-    const r = await e.start(targets);
-    postPanel(tabId, { type: 'debugger-event', event: { kind: 'log', level: 'info', message: `插桩：脚本 ${scriptId} 执行前布置了 ${r.set} 个断点（${picked.length} 个候选，${r.skipped.length} 个跳过，${r.errors.length} 个错误）` } });
-    postCaptureState(tabId, { skipped: r.skipped, errors: r.errors });
   },
   onResumed: (tabId) => {
     captureEngines.get(tabId)?.onResumed();
@@ -193,6 +216,11 @@ cdp.setHooks({
     if (reason.startsWith('page')) scriptCollectors.get(tabId)?.clear();
     // 手动模式保存的暂停调用栈随页面重置 / 调试器断开一并失效
     manualCaptures.get(tabId)?.onReset();
+    // 目标的旧 scriptId 与位置证据随文档一起失效，等待新文档中唯一的同源码脚本重新绑定
+    if (reason.startsWith('page')) {
+      const scope = captureScopes.get(tabId);
+      if (scope) onScopePageReset(scope);
+    }
     const e = captureEngines.get(tabId);
     if (e) {
       // 用户仍在捕获时，保留激活状态（否则新文档的插桩钩子会失效，顶层立即执行调用又会漏掉）
@@ -213,6 +241,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   manualCaptures.delete(tabId);
   captureModes.delete(tabId);
   captureStrategies.delete(tabId);
+  captureScopes.delete(tabId);
 });
 
 // ── CDP 事件 → Panel 转发 + 脚本收集 ──
@@ -282,6 +311,12 @@ chrome.runtime.onConnect.addListener((port) => {
   } satisfies DebuggerPanelMessage);
 });
 
+/** 限定目标的开始请求被拒绝：既写日志，也让面板捕获区显示具体原因，引擎保持原状 */
+function rejectScopedStart(tabId: number, reason: string): void {
+  postPanel(tabId, { type: 'debugger-event', event: { kind: 'log', level: 'error', message: reason } });
+  postCaptureState(tabId, { errors: [reason] });
+}
+
 // ── 命令处理 ──
 async function handlePanelCommand(
   msg: PanelCommand,
@@ -339,18 +374,38 @@ async function handlePanelCommand(
         if (cdp.getStatus(msg.tabId) !== 'connected') {
           throw new Error('调试器未连接，无法开始运行时捕获。请先点击“连接”；若连接失败，请查看日志中 Chrome 返回的具体错误（例如同一标签页已被另一个调试器客户端占用）。');
         }
+        let targets = msg.targets;
+        const dropped: { functionName: string; scriptId: string; reason: string }[] = [];
+        if (msg.scope) {
+          // 一次捕获固定一个目标：先核对所选脚本在当前文档中仍然有效且源码一致
+          if (captureEngines.get(msg.tabId)?.isActive() && captureScopes.has(msg.tabId)) {
+            return rejectScopedStart(msg.tabId, `已有进行中的捕获（目标 ${captureScopes.get(msg.tabId)!.boundScriptId ?? '等待重新绑定'}），请先停止再开始新的捕获`);
+          }
+          const known = getOrCreateCollector(msg.tabId).getScript(msg.scope.scriptId);
+          if (!known) return rejectScopedStart(msg.tabId, `所选脚本 ${msg.scope.scriptId} 不在当前文档中（页面可能已刷新），请重新选择脚本`);
+          if ((known.url ?? '') !== msg.scope.scriptUrl) return rejectScopedStart(msg.tabId, `所选脚本 ${msg.scope.scriptId} 的 URL 与当前文档不一致，请重新选择脚本`);
+          const liveSource = await cdp.getScriptSource(msg.tabId, msg.scope.scriptId);
+          if (!sourceMatchesScope(msg.scope, liveSource ?? '')) return rejectScopedStart(msg.tabId, `所选脚本 ${msg.scope.scriptId} 的源码与运行时不一致（同 URL 不同源码或已过期），请重新选择脚本`);
+          const f = filterTargetsToScope(targets, msg.scope);
+          targets = f.kept;
+          for (const t of f.dropped) dropped.push({ functionName: t.functionName, scriptId: t.scriptId, reason: '不属于本次捕获目标，未布点' });
+          captureScopes.set(msg.tabId, createScopeState(msg.scope));
+        } else {
+          captureScopes.delete(msg.tabId);
+        }
         captureStrategies.set(msg.tabId, { autoCaptureMinConfidence: msg.autoCaptureMinConfidence ?? 'high' });
         // 用户显式开始自动捕获：切到自动模式，否则引擎自己的断点暂停会被手动分支放过，页面会卡住
         captureModes.set(msg.tabId, 'auto');
         const engine = getOrCreateEngine(msg.tabId);
-        const result = await engine.start(msg.targets);
+        const result = await engine.start(targets);
         await cdp.setInstrumentation(msg.tabId, true);
-        postCaptureState(msg.tabId, { skipped: result.skipped, errors: result.errors });
+        postCaptureState(msg.tabId, { skipped: result.skipped.concat(dropped), errors: result.errors });
         break;
       }
 
       case 'capture-stop': {
         captureStrategies.delete(msg.tabId);
+        captureScopes.delete(msg.tabId);
         const engine = captureEngines.get(msg.tabId);
         if (engine) await engine.stop();
         // 停止自动捕获：回到手动断点模式，并移除插桩断点，不再打扰页面执行
@@ -379,6 +434,7 @@ async function handlePanelCommand(
           const running = captureEngines.get(msg.tabId);
           if (running && running.isActive()) {
             captureStrategies.delete(msg.tabId);
+            captureScopes.delete(msg.tabId);
             await running.stop();
             postCaptureState(msg.tabId);
           }
@@ -493,6 +549,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       active: e.isActive(),
       breakpoints: e.getBreakpointCount(),
       breakpointsByScript: e.getBreakpointsByScript(),
+      scope: captureScopes.has(tabId) ? summarizeScope(captureScopes.get(tabId)!) : null,
       stats: e.getStats(),
       captures: e.getCaptures(),
       stability: e.getStability(),

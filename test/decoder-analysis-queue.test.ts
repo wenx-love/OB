@@ -9,9 +9,10 @@ import { DecoderAnalysisClient } from '../src/extension/devtools/decoder-analysi
 class FakeWorker {
   static instances: FakeWorker[] = [];
   /** 由测试在调用 analyze 之前设置：决定接下来这批任务的行为 */
-  static mode: 'ok' | 'throw' | 'silent' = 'ok';
+  static mode: 'ok' | 'throw' | 'silent' | 'throwPost' = 'ok';
   onmessage: ((ev: { data: any }) => void) | null = null;
   onerror: ((ev: any) => void) | null = null;
+  onmessageerror: ((ev: any) => void) | null = null;
   received: any[] = [];
   terminated = false;
 
@@ -19,6 +20,7 @@ class FakeWorker {
 
   postMessage(msg: any): void {
     if (this.terminated) throw new Error('worker terminated');
+    if (FakeWorker.mode === 'throwPost') throw new Error('模拟 postMessage 失败');
     this.received.push(msg);
     if (FakeWorker.mode === 'silent') return;
     const finish = (): void => {
@@ -120,12 +122,16 @@ describe('分析客户端：队列、去重、失败与取消', () => {
       const r = await p;
       expect(r.kind).toBe('error');
       expect(r.kind === 'error' && r.error).toContain('超时');
-      // 恢复：新任务用新的 Worker 正常完成
+      // 恢复：同一 job 重试发出新请求，并用新 Worker 正常完成
       FakeWorker.mode = 'ok';
+      const retry = client.analyze({ scriptId: 'hang', source: SRC });
+      await vi.advanceTimersByTimeAsync(60);
+      const r2 = await retry;
+      expect(r2.kind).toBe('result');
       const good = client.analyze({ scriptId: 'good', source: SRC });
       await vi.advanceTimersByTimeAsync(60);
-      const r2 = await good;
-      expect(r2.kind).toBe('result');
+      const r3 = await good;
+      expect(r3.kind).toBe('result');
       client.dispose();
     } finally {
       vi.useRealTimers();
@@ -158,6 +164,9 @@ describe('分析客户端：队列、去重、失败与取消', () => {
     expect(client.stats().cached).toBe(0);
     expect(client.stats().queued).toBe(0);
     expect(client.stats().inflight).toBe(false);
+    FakeWorker.mode = 'ok';
+    const retry = await client.analyze({ scriptId: 'k1', source: SRC });
+    expect(retry.kind).toBe('result');
     client.dispose();
   });
 
@@ -199,4 +208,171 @@ describe('分析客户端：队列、去重、失败与取消', () => {
     expect(client.stats().queued).toBe(0);
     client.dispose();
   }, 120000);
+
+  it('Worker 原生 error：当前任务立即失败，排队任务在新 Worker 继续', async () => {
+    const { client, workers } = makeClient({ timeoutMs: 1000 });
+    workers.length = 0;
+    FakeWorker.mode = 'silent';
+    const p1 = client.analyze({ scriptId: 'native-1', source: SRC });
+    const p2 = client.analyze({ scriptId: 'native-2', source: SRC });
+    expect(workers.length).toBe(1);
+    FakeWorker.mode = 'ok';
+    const first = workers[0];
+    first.onerror?.({ message: 'native boom' });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.kind).toBe('error');
+    expect(r1.kind === 'error' && r1.error).toContain('native boom');
+    expect(r2.kind).toBe('result');
+    expect(first.terminated).toBe(true);
+    expect(workers.length).toBe(2);
+    expect(client.stats().inflight).toBe(false);
+    client.dispose();
+  });
+
+  it('Worker messageerror：当前任务失败，后续任务可恢复', async () => {
+    const { client, workers } = makeClient({ timeoutMs: 1000 });
+    workers.length = 0;
+    FakeWorker.mode = 'silent';
+    const p1 = client.analyze({ scriptId: 'msg-1', source: SRC });
+    const p2 = client.analyze({ scriptId: 'msg-2', source: SRC });
+    FakeWorker.mode = 'ok';
+    workers[0].onmessageerror?.({ data: 'bad-clone' });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.kind).toBe('error');
+    expect(r1.kind === 'error' && r1.error).toContain('消息');
+    expect(r2.kind).toBe('result');
+    const retry = await client.analyze({ scriptId: 'msg-1', source: SRC });
+    expect(retry.kind).toBe('result');
+    client.dispose();
+  });
+
+  it('旧 Worker 的迟到 error 不会结束新 Worker 的任务', async () => {
+    const { client, workers } = makeClient({ timeoutMs: 1000 });
+    workers.length = 0;
+    FakeWorker.mode = 'silent';
+    const p1 = client.analyze({ scriptId: 'old-1', source: SRC });
+    const p2 = client.analyze({ scriptId: 'old-2', source: SRC });
+    FakeWorker.mode = 'ok';
+    const oldWorker = workers[0];
+    oldWorker.onerror?.({ message: 'first crash' });
+    await p1;
+    await p2;
+    // 新 Worker 已接管；旧句柄再次报错不能影响它
+    oldWorker.onerror?.({ message: 'late crash' });
+    const r3 = await client.analyze({ scriptId: 'old-3', source: SRC });
+    expect(r3.kind).toBe('result');
+    client.dispose();
+  });
+
+  it('postMessage 抛错：当前任务失败，下一条任务重建 Worker 后成功', async () => {
+    const { client } = makeClient({ timeoutMs: 1000 });
+    FakeWorker.mode = 'throwPost';
+    const first = await client.analyze({ scriptId: 'post-1', source: SRC });
+    expect(first.kind).toBe('error');
+    FakeWorker.mode = 'ok';
+    const retry = await client.analyze({ scriptId: 'post-1', source: SRC });
+    expect(retry.kind).toBe('result');
+    const second = await client.analyze({ scriptId: 'post-2', source: SRC });
+    expect(second.kind).toBe('result');
+    client.dispose();
+  });
+
+  it('同一 scriptId 源码变化时重新分析，不复用旧结果', async () => {
+    const { client } = makeClient();
+    FakeWorker.mode = 'ok';
+    const a = `var _0xa=['x'];function dec(i){return _0xa[i-1];}dec(1);`;
+    const b = `var _0xb=['y'];function dec(i){return _0xb[i-1];}dec(1);`;
+    const r1 = await client.analyze({ scriptId: 'reuse', source: a });
+    const r2 = await client.analyze({ scriptId: 'reuse', source: b });
+    expect(r1.kind).toBe('result');
+    expect(r2.kind).toBe('result');
+    expect(FakeWorker.instances[0].received.length).toBe(2);
+    expect(FakeWorker.instances[0].received[0].source).toBe(a);
+    expect(FakeWorker.instances[0].received[1].source).toBe(b);
+    client.dispose();
+  });
+
+  it('Worker 原生 error 后，同一 job 的普通重试会发出新请求并成功', async () => {
+    const { client, workers } = makeClient({ timeoutMs: 1000 });
+    workers.length = 0;
+    FakeWorker.mode = 'silent';
+    const first = client.analyze({ scriptId: 'retry-same', source: SRC });
+    expect(workers.length).toBe(1);
+    FakeWorker.mode = 'ok';
+    workers[0].onerror?.({ message: 'retry boom' });
+    const r1 = await first;
+    expect(r1.kind).toBe('error');
+    const r2 = await client.analyze({ scriptId: 'retry-same', source: SRC });
+    expect(r2.kind).toBe('result');
+    expect(workers.length).toBe(2);
+    expect(workers[1].received.length).toBe(1);
+    client.dispose();
+  });
+
+  it('原生解析失败：结果保留 analyzed:false，最近任务状态为 failed', async () => {
+    const events: any[] = [];
+    const { client } = makeClient({ onTaskUpdate: (e: any) => events.push(e) });
+    const bad = await client.analyze({ scriptId: 'parse-bad', source: 'function {' });
+    expect(bad.kind).toBe('result');
+    expect(bad.kind === 'result' && bad.result.analyzed).toBe(false);
+    const failed = events[events.length - 1];
+    expect(failed.status).toBe('failed');
+    expect(failed.error).toContain('Unexpected token');
+    const good = await client.analyze({ scriptId: 'parse-good', source: 'var x = 1;' });
+    expect(good.kind).toBe('result');
+    expect(good.kind === 'result' && good.result.analyzed).toBe(true);
+    const succeeded = events[events.length - 1];
+    expect(succeeded.status).toBe('succeeded');
+    client.dispose();
+  });
+
+  it('并发等待者在 Worker error 后各收到一次同一结算', async () => {
+    const { client, workers } = makeClient({ timeoutMs: 1000 });
+    workers.length = 0;
+    FakeWorker.mode = 'silent';
+    const p1 = client.analyze({ scriptId: 'waiters', source: SRC });
+    const p2 = client.analyze({ scriptId: 'waiters', source: SRC });
+    FakeWorker.mode = 'ok';
+    workers[0].onerror?.({ message: 'waiters boom' });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.kind).toBe('error');
+    expect(r1.kind === 'error' && r1.error).toContain('waiters boom');
+    expect(r2.kind).toBe('error');
+    expect(r2.kind === 'error' && r2.error).toContain('waiters boom');
+    expect(client.stats().inflight).toBe(false);
+    client.dispose();
+  });
+
+  it('任务信息关联请求编号、源码版本、状态和耗时', async () => {
+    const events: any[] = [];
+    const { client } = makeClient({ onTaskUpdate: (e: any) => events.push(e) });
+    const r = await client.analyze({ scriptId: 'info', source: SRC });
+    expect(r.kind).toBe('result');
+    expect(events.some((e) => e.status === 'queued')).toBe(true);
+    expect(events.some((e) => e.status === 'running')).toBe(true);
+    expect(events.some((e) => e.status === 'succeeded')).toBe(true);
+    const final = events[events.length - 1];
+    expect(final.requestId).toBeGreaterThan(0);
+    expect(final.scriptId).toBe('info');
+    expect(final.sourceVersion).toBeTruthy();
+    expect(final.elapsedMs).toBeGreaterThanOrEqual(0);
+    const snapshot = client.taskSnapshot();
+    expect(snapshot.recent[0].requestId).toBe(final.requestId);
+    client.dispose();
+  });
+
+  it('队列满后拥堵解除，目标可以重试并成功', async () => {
+    const { client } = makeClient();
+    FakeWorker.mode = 'silent';
+    const ps: Promise<any>[] = [];
+    for (let i = 0; i < 100; i++) ps.push(client.analyze({ scriptId: 'full-' + i, source: SRC }));
+    const target = await client.analyze({ scriptId: 'target', source: SRC });
+    expect(target.kind).toBe('error');
+    expect(target.kind === 'error' && target.error).toContain('队列已满');
+    client.cancelAll('测试解除拥堵');
+    FakeWorker.mode = 'ok';
+    const retry = await client.analyze({ scriptId: 'target', source: SRC });
+    expect(retry.kind).toBe('result');
+    client.dispose();
+  });
 });
