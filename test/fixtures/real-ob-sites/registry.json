@@ -70,7 +70,7 @@
         },
         "liveSourceSha256": {
           "beforeCapture": "474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91",
-          "afterClick": null,
+          "afterClick": "474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91",
           "afterApply": null
         },
         "raw": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/observed/raw-run.j-20261128-05.json",
