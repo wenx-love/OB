@@ -271,17 +271,17 @@ function transformComputedToStatic(ast) {
   });
   return { transforms, count };
 }
-function usesThis(node) {
+function usesThis$1(node) {
   if (libExports.isThisExpression(node)) return true;
   for (const key of libExports.VISITOR_KEYS[node.type] || []) {
     const value = node[key];
     if (value === null || value === void 0) continue;
     if (Array.isArray(value)) {
       for (const child of value) {
-        if (child && typeof child === "object" && usesThis(child)) return true;
+        if (child && typeof child === "object" && usesThis$1(child)) return true;
       }
     } else if (value && typeof value === "object") {
-      if (usesThis(value)) return true;
+      if (usesThis$1(value)) return true;
     }
   }
   return false;
@@ -297,7 +297,7 @@ function inlineProxyFunctions(ast) {
     if (!params.every((p) => libExports.isIdentifier(p))) return;
     const paramNames = params.map((p) => p.name);
     const ret = stmt.argument;
-    const hasThis = usesThis(body);
+    const hasThis = usesThis$1(body);
     if (libExports.isBinaryExpression(ret) || libExports.isLogicalExpression(ret)) {
       if (libExports.isIdentifier(ret.left) && libExports.isIdentifier(ret.right) && paramNames.includes(ret.left.name) && paramNames.includes(ret.right.name)) {
         if (hasThis) return;
@@ -815,16 +815,16 @@ function hexNumericRestore(ast) {
 const DISPATCH_ASSUMPTIONS = [
   "页面没有改写 String.prototype.split 与数组下标读取：字面量 split 得到按分隔符切开的普通数组，越界下标读到 undefined"
 ];
-const range = (n) => ({
+const range$1 = (n) => ({
   start: n && typeof n.start === "number" ? n.start : null,
   end: n && typeof n.end === "number" ? n.end : null
 });
-class Reject extends Error {
+let Reject$1 = class Reject extends Error {
   constructor(code, message) {
     super(message);
     this.code = code;
   }
-}
+};
 function isTruthyConstant(test) {
   if (!test) return true;
   if (libExports.isBooleanLiteral(test)) return test.value;
@@ -877,9 +877,9 @@ function hasHoistedDeclaration(stmt) {
   return found;
 }
 const isLexicalTopLevel = (s) => libExports.isVariableDeclaration(s) && s.kind !== "var" || libExports.isClassDeclaration(s) || libExports.isFunctionDeclaration(s);
-const evalCache = /* @__PURE__ */ new WeakMap();
+const evalCache$1 = /* @__PURE__ */ new WeakMap();
 function scopeHasEvalOrWith(block) {
-  const hit = evalCache.get(block);
+  const hit = evalCache$1.get(block);
   if (hit !== void 0) return hit;
   let found = false;
   const visit = (n) => {
@@ -895,7 +895,7 @@ function scopeHasEvalOrWith(block) {
     }
   };
   visit(block);
-  evalCache.set(block, found);
+  evalCache$1.set(block, found);
   return found;
 }
 function literalSplit(init) {
@@ -911,61 +911,61 @@ function literalSplit(init) {
 }
 function analyse(loopPath, sw, disc) {
   const loop = loopPath.node;
-  if (libExports.isForStatement(loop) && loop.update) throw new Reject("loop-shape", "for 循环带更新表达式");
-  if (!isTruthyConstant(loop.test)) throw new Reject("loop-shape", "循环条件不是恒真的字面量");
+  if (libExports.isForStatement(loop) && loop.update) throw new Reject$1("loop-shape", "for 循环带更新表达式");
+  if (!isTruthyConstant(loop.test)) throw new Reject$1("loop-shape", "循环条件不是恒真的字面量");
   const body = loop.body;
   if (body.body.length !== 2 || body.body[0] !== sw || !libExports.isBreakStatement(body.body[1]) || body.body[1].label) {
-    throw new Reject("loop-shape", "循环体不是「switch + 一条 break」：调度表读完后的行为无法确定");
+    throw new Reject$1("loop-shape", "循环体不是「switch + 一条 break」：调度表读完后的行为无法确定");
   }
-  if (loopPath.parentPath && loopPath.parentPath.isLabeledStatement()) throw new Reject("labeled-loop", "循环带标签，可能被内部的带标签跳转引用");
+  if (loopPath.parentPath && loopPath.parentPath.isLabeledStatement()) throw new Reject$1("labeled-loop", "循环带标签，可能被内部的带标签跳转引用");
   const container = loopPath.parentPath?.node;
   const inList = loopPath.inList && (libExports.isBlockStatement(container) || libExports.isProgram(container) || libExports.isSwitchCase(container));
   const statementSlot = !loopPath.inList && (libExports.isIfStatement(container) && (loopPath.key === "consequent" || loopPath.key === "alternate") || libExports.isLoop(container) && loopPath.key === "body");
-  if (!inList && !statementSlot) throw new Reject("not-in-statement-list", "循环不在语句列表里，也不是 if / 循环的语句体，无法展开");
+  if (!inList && !statementSlot) throw new Reject$1("not-in-statement-list", "循环不在语句列表里，也不是 if / 循环的语句体，无法展开");
   const prop = disc.property;
-  if (prop.operator !== "++" || prop.prefix || !libExports.isIdentifier(prop.argument)) throw new Reject("dispatcher-shape", "调度下标不是后置自增 I++");
+  if (prop.operator !== "++" || prop.prefix || !libExports.isIdentifier(prop.argument)) throw new Reject$1("dispatcher-shape", "调度下标不是后置自增 I++");
   const orderName = disc.object.name;
   const indexName = prop.argument.name;
-  if (orderName === indexName) throw new Reject("dispatcher-shape", "调度表与下标是同一个变量");
+  if (orderName === indexName) throw new Reject$1("dispatcher-shape", "调度表与下标是同一个变量");
   const orderBinding = loopPath.scope.getBinding(orderName);
   const indexBinding = loopPath.scope.getBinding(indexName);
-  if (!orderBinding || !orderBinding.path.isVariableDeclarator()) throw new Reject("order-not-literal", "调度表 " + orderName + " 不是变量声明");
-  if (!indexBinding || !indexBinding.path.isVariableDeclarator()) throw new Reject("index-rewritten", "下标 " + indexName + " 不是变量声明");
+  if (!orderBinding || !orderBinding.path.isVariableDeclarator()) throw new Reject$1("order-not-literal", "调度表 " + orderName + " 不是变量声明");
+  if (!indexBinding || !indexBinding.path.isVariableDeclarator()) throw new Reject$1("index-rewritten", "下标 " + indexName + " 不是变量声明");
   const orderDecl = orderBinding.path.node;
   const orderTable = literalSplit(orderDecl.init);
-  if (!orderTable) throw new Reject("order-not-literal", "调度表 " + orderName + " 的初值不是字符串字面量的 split");
-  if (indexBinding.kind === "const") throw new Reject("index-rewritten", "下标 " + indexName + " 是 const：原程序的 " + indexName + "++ 会抛 TypeError");
+  if (!orderTable) throw new Reject$1("order-not-literal", "调度表 " + orderName + " 的初值不是字符串字面量的 split");
+  if (indexBinding.kind === "const") throw new Reject$1("index-rewritten", "下标 " + indexName + " 是 const：原程序的 " + indexName + "++ 会抛 TypeError");
   const indexDecl = indexBinding.path.node;
   const idx = indexDecl.init;
-  if (!libExports.isNumericLiteral(idx) || !Number.isInteger(idx.value) || idx.value < 0) throw new Reject("index-rewritten", "下标 " + indexName + " 的初值不是非负整数字面量");
+  if (!libExports.isNumericLiteral(idx) || !Number.isInteger(idx.value) || idx.value < 0) throw new Reject$1("index-rewritten", "下标 " + indexName + " 的初值不是非负整数字面量");
   const orderWrites = orderBinding.constantViolations.filter((p) => p.node !== orderDecl);
-  if (orderWrites.length > 0) throw new Reject("order-rewritten", "调度表 " + orderName + " 在别处被重新赋值");
+  if (orderWrites.length > 0) throw new Reject$1("order-rewritten", "调度表 " + orderName + " 在别处被重新赋值");
   if (orderBinding.referencePaths.length !== 1 || orderBinding.referencePaths[0].node !== disc.object) {
-    throw new Reject("order-rewritten", "调度表 " + orderName + " 在调度处之外还被读取（可能被改写或外泄）");
+    throw new Reject$1("order-rewritten", "调度表 " + orderName + " 在调度处之外还被读取（可能被改写或外泄）");
   }
   const indexWrites = indexBinding.constantViolations.filter((p) => p.node !== prop && p.node !== indexDecl);
   const indexReads = indexBinding.referencePaths.filter((p) => p.node !== prop.argument);
   if (indexWrites.length > 0 || indexReads.length > 0 || !indexBinding.constantViolations.some((p) => p.node === prop)) {
-    throw new Reject("index-rewritten", "下标 " + indexName + " 在调度处之外还被读写");
+    throw new Reject$1("index-rewritten", "下标 " + indexName + " 在调度处之外还被读写");
   }
   for (const b of [orderBinding, indexBinding]) {
     if (libExports.isProgram(b.scope.block) && b.scope.block.sourceType !== "module") {
-      throw new Reject("global-binding", b.identifier.name + " 声明在脚本顶层，是全局变量，别的脚本可能读写");
+      throw new Reject$1("global-binding", b.identifier.name + " 声明在脚本顶层，是全局变量，别的脚本可能读写");
     }
     const declStmt = b.path.parentPath;
-    if (!declStmt || !declStmt.isVariableDeclaration()) throw new Reject("declaration-not-before", "找不到 " + b.identifier.name + " 的声明语句");
+    if (!declStmt || !declStmt.isVariableDeclaration()) throw new Reject$1("declaration-not-before", "找不到 " + b.identifier.name + " 的声明语句");
     const inForInit = libExports.isForStatement(loop) && loop.init === declStmt.node;
     const earlierSibling = !!inList && declStmt.parentPath === loopPath.parentPath && declStmt.listKey === loopPath.listKey && typeof declStmt.key === "number" && typeof loopPath.key === "number" && declStmt.key < loopPath.key;
     if (!inForInit && !earlierSibling) {
-      throw new Reject("declaration-not-before", b.identifier.name + " 的声明不在循环之前的同一语句列表里，进入循环时不一定是初值");
+      throw new Reject$1("declaration-not-before", b.identifier.name + " 的声明不在循环之前的同一语句列表里，进入循环时不一定是初值");
     }
-    if (scopeHasEvalOrWith(b.scope.block)) throw new Reject("eval-or-with", "所在作用域里有 with 或直接 eval，绑定分析不可信");
+    if (scopeHasEvalOrWith(b.scope.block)) throw new Reject$1("eval-or-with", "所在作用域里有 with 或直接 eval，绑定分析不可信");
   }
   const keyIndex = /* @__PURE__ */ new Map();
   sw.cases.forEach((c, i) => {
-    if (!c.test) throw new Reject("default-case", "switch 有 default：读完调度表后会进入 default");
-    if (!libExports.isStringLiteral(c.test)) throw new Reject("case-test-not-string", "case 的判定值不是字符串字面量");
-    if (keyIndex.has(c.test.value)) throw new Reject("duplicate-case", 'case "' + c.test.value + '" 出现了两次');
+    if (!c.test) throw new Reject$1("default-case", "switch 有 default：读完调度表后会进入 default");
+    if (!libExports.isStringLiteral(c.test)) throw new Reject$1("case-test-not-string", "case 的判定值不是字符串字面量");
+    if (keyIndex.has(c.test.value)) throw new Reject$1("duplicate-case", 'case "' + c.test.value + '" 出现了两次');
     keyIndex.set(c.test.value, i);
   });
   const executed = [];
@@ -983,7 +983,7 @@ function analyse(loopPath, sw, disc) {
       exit = "unmatched";
       break;
     }
-    if (visited.has(ci)) throw new Reject("case-repeated", 'case "' + key + '" 被执行了不止一次');
+    if (visited.has(ci)) throw new Reject$1("case-repeated", 'case "' + key + '" 被执行了不止一次');
     visited.add(ci);
     const clause = sw.cases[ci];
     let cons = clause.consequent;
@@ -994,12 +994,12 @@ function analyse(loopPath, sw, disc) {
     else if (libExports.isBreakStatement(last) && !last.label) term = "break";
     else if (libExports.isReturnStatement(last)) term = "return";
     else if (libExports.isThrowStatement(last)) term = "throw";
-    else throw new Reject("fallthrough", 'case "' + key + '" 没有以 continue / break / return / throw 结尾，会贯穿到下一项');
+    else throw new Reject$1("fallthrough", 'case "' + key + '" 没有以 continue / break / return / throw 结尾，会贯穿到下一项');
     const keep = term === "continue" || term === "break" ? cons.slice(0, -1) : cons;
     for (const s of keep) {
-      if (isLexicalTopLevel(s)) throw new Reject("lexical-declaration", 'case "' + key + '" 顶层有 let / const / class / 函数声明，移到外层会改变作用域');
-      if (libExports.isExpressionStatement(s) && libExports.isStringLiteral(s.expression)) throw new Reject("directive-like", 'case "' + key + '" 里有单独的字符串语句，展开后可能成为指令序言');
-      if (hasEscapingJump(s)) throw new Reject("jump-unknown", 'case "' + key + '" 里有指向本循环或本 switch 的 break / continue，跳转效果无法确定');
+      if (isLexicalTopLevel(s)) throw new Reject$1("lexical-declaration", 'case "' + key + '" 顶层有 let / const / class / 函数声明，移到外层会改变作用域');
+      if (libExports.isExpressionStatement(s) && libExports.isStringLiteral(s.expression)) throw new Reject$1("directive-like", 'case "' + key + '" 里有单独的字符串语句，展开后可能成为指令序言');
+      if (hasEscapingJump(s)) throw new Reject$1("jump-unknown", 'case "' + key + '" 里有指向本循环或本 switch 的 break / continue，跳转效果无法确定');
     }
     executed.push(key);
     segments.push({ key, clause, stmts: keep });
@@ -1019,10 +1019,10 @@ function analyse(loopPath, sw, disc) {
   const dropped = sw.cases.filter((_, i) => !visited.has(i));
   for (const c of dropped) {
     if (c.consequent.some(isLexicalTopLevel)) {
-      throw new Reject("dead-case-declaration", 'case "' + c.test.value + '" 没被执行，但顶层有 let / const / class 声明：它在整个 switch 块里遮蔽外层同名变量，删掉会改变名字解析');
+      throw new Reject$1("dead-case-declaration", 'case "' + c.test.value + '" 没被执行，但顶层有 let / const / class 声明：它在整个 switch 块里遮蔽外层同名变量，删掉会改变名字解析');
     }
     if (c.consequent.some(hasHoistedDeclaration)) {
-      throw new Reject("dead-case-declaration", 'case "' + c.test.value + '" 没被执行，但里面有 var / 函数声明，删掉会改变变量提升');
+      throw new Reject$1("dead-case-declaration", 'case "' + c.test.value + '" 没被执行，但里面有 var / 函数声明，删掉会改变变量提升');
     }
   }
   return { loopPath, orderTable, startIndex: idx.value, executed, exit, segments, dropped, orderBinding, indexBinding, asBlock: !inList };
@@ -1031,15 +1031,15 @@ function apply(plan) {
   const { loopPath } = plan;
   const loop = loopPath.node;
   const record2 = {
-    loop: range(loop),
+    loop: range$1(loop),
     line: loop.loc?.start.line ?? 0,
     column: loop.loc?.start.column ?? -1,
     orderTable: plan.orderTable,
     startIndex: plan.startIndex,
     executed: plan.executed,
     exit: plan.exit,
-    segments: plan.segments.map((s) => ({ key: s.key, caseRange: range(s.clause), statements: s.stmts.map(range) })),
-    removedDeclarators: [range(plan.orderBinding.path.node), range(plan.indexBinding.path.node)],
+    segments: plan.segments.map((s) => ({ key: s.key, caseRange: range$1(s.clause), statements: s.stmts.map(range$1) })),
+    removedDeclarators: [range$1(plan.orderBinding.path.node), range$1(plan.indexBinding.path.node)],
     droppedCases: plan.dropped.map((c) => c.test.value),
     assumptions: DISPATCH_ASSUMPTIONS,
     original: generate(loop, { compact: true }).code.slice(0, 160)
@@ -1073,6 +1073,7 @@ function apply(plan) {
   return record2;
 }
 function unflattenFixedDispatchers(ast) {
+  traverse.cache?.clear?.();
   const applied = [];
   const rejected = [];
   const seen = /* @__PURE__ */ new WeakSet();
@@ -1088,8 +1089,8 @@ function unflattenFixedDispatchers(ast) {
     try {
       applied.push(apply(analyse(path, sw, disc)));
     } catch (e) {
-      if (!(e instanceof Reject)) throw e;
-      rejected.push({ loop: range(loop), line: loop.loc?.start.line ?? 0, column: loop.loc?.start.column ?? -1, code: e.code, message: e.message });
+      if (!(e instanceof Reject$1)) throw e;
+      rejected.push({ loop: range$1(loop), line: loop.loc?.start.line ?? 0, column: loop.loc?.start.column ?? -1, code: e.code, message: e.message });
     }
   };
   traverse(ast, {
@@ -1550,10 +1551,430 @@ function buildStats(applied, rejected) {
     byReason
   };
 }
+class Reject2 extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+const range = (n) => ({
+  start: n && typeof n.start === "number" ? n.start : null,
+  end: n && typeof n.end === "number" ? n.end : null
+});
+const compact = (n) => generate(n, { compact: true }).code.slice(0, 200);
+function stripLoc(n) {
+  libExports.traverseFast(n, (x) => {
+    x.start = void 0;
+    x.end = void 0;
+    x.loc = null;
+    delete x.extra?.parenthesized;
+  });
+  return n;
+}
+const isLiteralValue = (v) => libExports.isStringLiteral(v) || libExports.isNumericLiteral(v) || libExports.isBooleanLiteral(v) || libExports.isNullLiteral(v) || libExports.isUnaryExpression(v, { operator: "-" }) && libExports.isNumericLiteral(v.argument);
+const evalCache = /* @__PURE__ */ new WeakMap();
+function evalBlocksProof(block, name) {
+  let byName = evalCache.get(block);
+  if (!byName) {
+    byName = /* @__PURE__ */ new Map();
+    evalCache.set(block, byName);
+  }
+  if (byName.has(name)) return byName.get(name);
+  let reason = null;
+  libExports.traverseFast(block, (n) => {
+    if (reason) return;
+    if (libExports.isWithStatement(n)) {
+      reason = "所在函数里有 with 语句";
+      return;
+    }
+    if (!libExports.isCallExpression(n) || !libExports.isIdentifier(n.callee, { name: "eval" })) return;
+    const arg = n.arguments[0];
+    if (n.arguments.length !== 1 || !libExports.isStringLiteral(arg)) {
+      reason = "所在函数里有参数不是字符串字面量的直接 eval，执行的代码未知";
+      return;
+    }
+    reason = evalCodeProblem(arg.value, name);
+  });
+  byName.set(name, reason);
+  return reason;
+}
+function evalCodeProblem(code, name) {
+  let ast;
+  try {
+    ast = parseCode(code);
+  } catch {
+    return "直接 eval 的字符串无法解析";
+  }
+  let problem = null;
+  traverse(ast, {
+    Program(p) {
+      for (const [bn, b] of Object.entries(p.scope.bindings)) {
+        if (bn === name && (b.kind === "var" || b.kind === "hoisted")) problem = "直接 eval 的代码声明了 " + name + "，会改写原绑定";
+      }
+    },
+    WithStatement() {
+      problem = problem ?? "直接 eval 的代码里有 with";
+    },
+    CallExpression(p) {
+      if (libExports.isIdentifier(p.node.callee, { name: "eval" })) problem = problem ?? "直接 eval 的代码里还有直接 eval";
+    },
+    Identifier(p) {
+      if (problem || p.node.name !== name || !p.isReferencedIdentifier()) return;
+      if (p.scope.getBinding(name)) return;
+      const m = p.parentPath;
+      if (!m || !(m.isMemberExpression() || m.isOptionalMemberExpression()) || m.node.object !== p.node || isWriteContext(m)) {
+        problem = "直接 eval 的代码里 " + name + " 被写入或传出";
+        return;
+      }
+      const k = staticKey(m.node);
+      if (k !== null && MUTATOR_KEYS.has(k)) problem = "直接 eval 的代码里调用了会改写对象的内置方法 " + k;
+    }
+  });
+  return problem;
+}
+function usesThis(fn) {
+  let found = false;
+  const visit = (n) => {
+    if (found) return;
+    if (libExports.isThisExpression(n)) {
+      found = true;
+      return;
+    }
+    for (const k of libExports.VISITOR_KEYS[n.type] || []) {
+      const v = n[k];
+      for (const c of Array.isArray(v) ? v : v ? [v] : []) {
+        if (!c || typeof c.type !== "string") continue;
+        if (libExports.isFunction(c) && !libExports.isArrowFunctionExpression(c)) continue;
+        visit(c);
+      }
+    }
+  };
+  for (const p of fn.params) visit(p);
+  visit(fn.body);
+  return found;
+}
+const proxyCache = /* @__PURE__ */ new WeakMap();
+function proxySpecOf(fn) {
+  if (proxyCache.has(fn)) return proxyCache.get(fn);
+  const spec = computeProxySpec(fn);
+  proxyCache.set(fn, spec);
+  return spec;
+}
+function computeProxySpec(fn) {
+  if (!libExports.isFunctionExpression(fn) || fn.async || fn.generator) return null;
+  const params = [];
+  for (const p of fn.params) {
+    if (!libExports.isIdentifier(p) || params.includes(p.name) || p.name === "arguments") return null;
+    params.push(p.name);
+  }
+  if (fn.body.body.length !== 1 || fn.body.directives && fn.body.directives.length > 0) return null;
+  const ret = fn.body.body[0];
+  if (!libExports.isReturnStatement(ret) || !ret.argument) return null;
+  const expr = ret.argument;
+  const order = [];
+  const conditional = /* @__PURE__ */ new Set();
+  let ok = true;
+  const visit = (n, cond) => {
+    if (!ok) return;
+    if (libExports.isIdentifier(n)) {
+      if (!params.includes(n.name)) {
+        ok = false;
+        return;
+      }
+      order.push(n.name);
+      if (cond) conditional.add(n.name);
+      return;
+    }
+    if (libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n) || libExports.isNullLiteral(n)) return;
+    if (libExports.isUnaryExpression(n) && n.operator !== "delete") {
+      visit(n.argument, cond);
+      return;
+    }
+    if (libExports.isBinaryExpression(n)) {
+      if (libExports.isPrivateName(n.left)) {
+        ok = false;
+        return;
+      }
+      visit(n.left, cond);
+      visit(n.right, cond);
+      return;
+    }
+    if (libExports.isLogicalExpression(n)) {
+      visit(n.left, cond);
+      visit(n.right, true);
+      return;
+    }
+    if (libExports.isConditionalExpression(n)) {
+      visit(n.test, cond);
+      visit(n.consequent, true);
+      visit(n.alternate, true);
+      return;
+    }
+    if (libExports.isCallExpression(n) || libExports.isNewExpression(n)) {
+      if (libExports.isV8IntrinsicIdentifier(n.callee) || libExports.isSuper(n.callee)) {
+        ok = false;
+        return;
+      }
+      visit(n.callee, cond);
+      for (const a of n.arguments) {
+        if (!libExports.isExpression(a)) {
+          ok = false;
+          return;
+        }
+        visit(a, cond);
+      }
+      return;
+    }
+    if (libExports.isMemberExpression(n)) {
+      visit(n.object, cond);
+      if (n.computed) visit(n.property, cond);
+      else if (!libExports.isIdentifier(n.property)) ok = false;
+      return;
+    }
+    ok = false;
+  };
+  visit(expr, false);
+  if (!ok) return null;
+  if (order.length !== params.length || order.some((name, i) => name !== params[i])) return null;
+  return { params, expr, conditional };
+}
+function isSafeArg(arg) {
+  const n = arg.node;
+  if (libExports.isUnaryExpression(n) && (n.operator === "!" || n.operator === "typeof" || n.operator === "void")) return isSafeArg(arg.get("argument"));
+  if (libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n) || libExports.isNullLiteral(n)) return true;
+  if (libExports.isIdentifier(n)) {
+    const b = arg.scope.getBinding(n.name);
+    return !!b && (b.kind === "var" || b.kind === "param" || b.kind === "hoisted");
+  }
+  return false;
+}
+function instantiate(spec, args) {
+  const byName = new Map(spec.params.map((p, i) => [p, args[i]]));
+  const build = (n, parent, key) => {
+    if (libExports.isIdentifier(n) && !(parent && libExports.isMemberExpression(parent) && key === "property" && !parent.computed)) {
+      const arg = byName.get(n.name);
+      const inCalleeSlot = !!parent && ((libExports.isCallExpression(parent) || libExports.isNewExpression(parent)) && key === "callee");
+      if (inCalleeSlot && (libExports.isMemberExpression(arg) || libExports.isOptionalMemberExpression(arg) || libExports.isIdentifier(arg, { name: "eval" }))) {
+        return libExports.sequenceExpression([libExports.numericLiteral(0), arg]);
+      }
+      return arg;
+    }
+    const copy = { ...n };
+    for (const k of libExports.VISITOR_KEYS[n.type] || []) {
+      const v = n[k];
+      if (Array.isArray(v)) copy[k] = v.map((c) => c && typeof c.type === "string" ? build(c, n, k) : c);
+      else if (v && typeof v.type === "string") copy[k] = build(v, n, k);
+    }
+    copy.start = void 0;
+    copy.end = void 0;
+    copy.loc = null;
+    copy.leadingComments = null;
+    copy.trailingComments = null;
+    copy.innerComments = null;
+    if (copy.extra) copy.extra = { ...copy.extra, parenthesized: false };
+    return copy;
+  };
+  return build(spec.expr, null, null);
+}
+function staticKey(m) {
+  if (!m.computed && libExports.isIdentifier(m.property)) return m.property.name;
+  if (m.computed && libExports.isStringLiteral(m.property)) return m.property.value;
+  return null;
+}
+const MUTATOR_KEYS = /* @__PURE__ */ new Set(["__defineGetter__", "__defineSetter__", "__proto__"]);
+const OBJECT_ASSUMPTIONS = [
+  "动态键（例如没有运行时证据的解码调用算出的键）在运行时只落在对象自己的属性上，或落在不改写对象的内置方法上",
+  "页面没有在 Object.prototype 上添加会改写 this 的方法或访问器"
+];
+function isWriteContext(m) {
+  const p = m.parentPath;
+  if (!p) return false;
+  if (p.isAssignmentExpression() && p.node.left === m.node) return true;
+  if (p.isUpdateExpression()) return true;
+  if (p.isUnaryExpression({ operator: "delete" })) return true;
+  if ((p.isForInStatement() || p.isForOfStatement()) && p.node.left === m.node) return true;
+  if (p.isArrayPattern() || p.isRestElement() || p.isAssignmentPattern() && p.node.left === m.node) return true;
+  if (p.isObjectProperty() && p.parentPath?.isObjectPattern() && p.node.value === m.node) return true;
+  return false;
+}
+function checkInert(stmt, fnScope) {
+  stmt.traverse({
+    Function(p) {
+      let q = p;
+      while (q && q.parentPath && (q.parentPath.isObjectProperty() || q.parentPath.isObjectExpression() || q.parentPath.isArrayExpression())) q = q.parentPath;
+      if (!q || !q.parentPath || !q.parentPath.isVariableDeclarator() || q.key !== "init") {
+        throw new Reject2("init-runs-local-code", "声明里的函数表达式不是直接存进变量（可能在对象建好之前被外部代码调用）");
+      }
+      p.skip();
+    },
+    Class(p) {
+      throw new Reject2("init-runs-local-code", "声明里有类定义（静态字段 / 静态块会在声明时执行）");
+    },
+    CallExpression(p) {
+      if (libExports.isFunction(p.node.callee)) throw new Reject2("init-runs-local-code", "声明里立即调用了本函数里的函数");
+    },
+    NewExpression(p) {
+      if (libExports.isFunction(p.node.callee) || libExports.isClass(p.node.callee)) throw new Reject2("init-runs-local-code", "声明里立即构造了本函数里的函数");
+    },
+    TaggedTemplateExpression(p) {
+      if (libExports.isFunction(p.node.tag)) throw new Reject2("init-runs-local-code", "声明里立即调用了本函数里的函数");
+    },
+    Identifier(p) {
+      if (!p.isReferencedIdentifier()) return;
+      const b = p.scope.getBinding(p.node.name);
+      if (!b || b.scope !== fnScope) return;
+      if (b.kind === "param") return;
+      const parent = p.parentPath;
+      const isCallee = !!parent && (parent.isCallExpression() || parent.isNewExpression()) && parent.node.callee === p.node;
+      if (isCallee && b.path.isVariableDeclarator()) {
+        const init = b.path.node.init;
+        if (libExports.isIdentifier(init)) {
+          const ob = b.path.scope.getBinding(init.name);
+          if (!ob || ob.scope !== fnScope) return;
+        }
+      }
+      throw new Reject2("init-runs-local-code", "对象建好之前，声明里读取或调用了本函数里的 " + p.node.name);
+    }
+  });
+}
+function prove(info) {
+  const { binding, declPath, name } = info;
+  if (libExports.isProgram(binding.scope.block)) throw new Reject2("global-binding", name + " 声明在脚本顶层，是全局变量，别的脚本可能改写");
+  if (binding.path.node !== declPath.node || !["var", "let", "const"].includes(binding.kind)) throw new Reject2("reassigned", name + " 不是这条声明定义的变量");
+  if (binding.constantViolations.length > 0) throw new Reject2("reassigned", name + " 在别处被重新赋值或重复声明");
+  const stmt = declPath.parentPath;
+  const body = stmt.parentPath;
+  const fn = body?.parentPath;
+  if (!stmt.isVariableDeclaration() || !body?.isBlockStatement() || !fn?.isFunction() || stmt.listKey !== "body" || typeof stmt.key !== "number") {
+    throw new Reject2("not-function-top", name + " 的声明不在函数体的语句列表里");
+  }
+  const evalProblem = evalBlocksProof(fn.node, name);
+  if (evalProblem) throw new Reject2("eval-or-with", evalProblem + "，绑定分析不可信");
+  if (!fn.node.params.every((p) => libExports.isIdentifier(p))) throw new Reject2("non-simple-params", "函数参数有默认值、解构或剩余参数");
+  const siblings = body.get("body");
+  for (let i = 0; i < stmt.key; i++) {
+    const s = siblings[i];
+    if (s.isFunctionDeclaration()) continue;
+    if (s.isVariableDeclaration()) {
+      checkInert(s, fn.scope);
+      continue;
+    }
+    throw new Reject2("not-function-top", name + " 的声明之前还有会执行的语句（第 " + (i + 1) + " 条）");
+  }
+  checkInert(stmt, fn.scope);
+  const obj = declPath.node.init;
+  for (const p of obj.properties) {
+    if (!libExports.isObjectProperty(p) || p.computed) throw new Reject2("non-plain-literal", "对象字面量里有计算键、方法、getter/setter 或展开");
+    const key = libExports.isIdentifier(p.key) ? p.key.name : libExports.isStringLiteral(p.key) ? p.key.value : null;
+    if (key === null) throw new Reject2("non-plain-literal", "对象字面量里有数字等非字符串键");
+    if (key === "__proto__") throw new Reject2("non-plain-literal", "对象字面量设置了 __proto__");
+    if (info.props.has(key)) throw new Reject2("duplicate-key", "属性 " + key + " 出现了两次");
+    if (!libExports.isExpression(p.value)) throw new Reject2("non-plain-literal", "属性 " + key + " 的值不是表达式");
+    if (libExports.isFunction(p.value) && !libExports.isArrowFunctionExpression(p.value) && usesThis(p.value)) {
+      throw new Reject2("function-uses-this", "属性 " + key + " 的函数用到了 this，调用时可能改写对象");
+    }
+    info.props.set(key, { prop: p, value: p.value });
+  }
+  for (const r of binding.referencePaths) {
+    const m = r.parentPath;
+    if (!m || !(m.isMemberExpression() || m.isOptionalMemberExpression()) || m.node.object !== r.node) {
+      throw new Reject2("escapes", name + " 本身被传出、赋值或参与运算（第 " + (r.node.loc?.start.line ?? "?") + " 行），可能在别处被改写");
+    }
+    if (isWriteContext(m)) throw new Reject2("written", name + " 的属性被写入、自增或删除（第 " + (r.node.loc?.start.line ?? "?") + " 行）");
+    const k = staticKey(m.node);
+    if (k !== null && MUTATOR_KEYS.has(k) && !info.props.has(k)) {
+      throw new Reject2("written", name + "." + k + " 是会改写对象的内置方法（第 " + (r.node.loc?.start.line ?? "?") + " 行）");
+    }
+  }
+}
+function inlineReadOnlyObjects(ast) {
+  traverse.cache?.clear?.();
+  const applied = [];
+  const rejected = [];
+  const proven = [];
+  const candidates = [];
+  traverse(ast, {
+    VariableDeclarator(p) {
+      if (libExports.isIdentifier(p.node.id) && libExports.isObjectExpression(p.node.init)) candidates.push(p);
+    }
+  });
+  for (const declPath of candidates) {
+    const name = declPath.node.id.name;
+    const binding = declPath.scope.getBinding(name);
+    if (!binding) continue;
+    const info = { name, declPath, binding, props: /* @__PURE__ */ new Map() };
+    const plainKeys = /* @__PURE__ */ new Map();
+    for (const p of declPath.node.init.properties) {
+      if (libExports.isObjectProperty(p) && !p.computed && (libExports.isIdentifier(p.key) || libExports.isStringLiteral(p.key))) {
+        plainKeys.set(libExports.isIdentifier(p.key) ? p.key.name : p.key.value, p.value);
+      }
+    }
+    const work = binding.referencePaths.filter((r) => {
+      const m = r.parentPath;
+      if (!m?.isMemberExpression() || m.node.object !== r.node) return false;
+      const key = staticKey(m.node);
+      const v = key === null ? void 0 : plainKeys.get(key);
+      if (!v) return false;
+      const callee = m.parentPath?.isCallExpression() && m.parentPath.node.callee === m.node;
+      return callee ? proxySpecOf(v) !== null : isLiteralValue(v) && !isWriteContext(m);
+    });
+    if (work.length === 0) continue;
+    const objectRange = range(declPath.node);
+    const loc = { line: declPath.node.loc?.start.line ?? 0, column: declPath.node.loc?.start.column ?? -1 };
+    try {
+      prove(info);
+    } catch (e) {
+      if (!(e instanceof Reject2)) throw e;
+      rejected.push({ object: name, objectRange, ...loc, code: e.code, message: e.message });
+      continue;
+    }
+    proven.push({ object: name, objectRange, ...loc, assumptions: OBJECT_ASSUMPTIONS });
+    const depth = (p) => {
+      let d = 0;
+      for (let q = p; q; q = q.parentPath) d++;
+      return d;
+    };
+    const target = (r) => {
+      const m = r.parentPath;
+      const c = m.parentPath;
+      return c?.isCallExpression() && c.node.callee === m.node ? c : m;
+    };
+    const refs = work.map((r) => ({ r, d: depth(target(r)) })).sort((a, b) => b.d - a.d).map((x) => x.r);
+    const attached = (p) => {
+      const c = p.container;
+      return !!c && (Array.isArray(c) ? c[p.key] === p.node : c[p.key] === p.node);
+    };
+    for (const r of refs) {
+      const m = r.parentPath;
+      if (!m.node || m.node.object !== r.node || !attached(m)) continue;
+      const key = staticKey(m.node);
+      const entry = info.props.get(key);
+      const call = m.parentPath;
+      if (call?.isCallExpression() && call.node.callee === m.node) {
+        const spec = proxySpecOf(entry.value);
+        if (!spec || call.node.optional || !attached(call)) continue;
+        const args = call.node.arguments;
+        if (args.length !== spec.params.length || !args.every((a) => libExports.isExpression(a))) continue;
+        const argPaths = call.get("arguments");
+        if (spec.params.some((p, i) => spec.conditional.has(p) && !isSafeArg(argPaths[i]))) continue;
+        const before = { range: range(call.node), original: compact(call.node) };
+        const next = instantiate(spec, args);
+        call.replaceWith(next);
+        applied.push({ kind: "object-proxy-call", object: name, key, range: before.range, original: before.original, replaced: compact(next), objectRange, propertyRange: range(entry.prop) });
+      } else if (isLiteralValue(entry.value)) {
+        const before = { range: range(m.node), original: compact(m.node) };
+        const next = stripLoc(libExports.cloneNode(entry.value, true));
+        m.replaceWith(next);
+        applied.push({ kind: "object-constant", object: name, key, range: before.range, original: before.original, replaced: compact(next), objectRange, propertyRange: range(entry.prop) });
+      }
+    }
+  }
+  return { applied, rejected, proven };
+}
 const EXCLUDED_RULES = [
   { rule: "string-decoder", reason: "按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数" },
   { rule: "inline-proxy", reason: "代理函数内联改变调用形态，无法逐位置证明与原调用等价" },
-  { rule: "object-mapping", reason: "对象映射推断依赖对象未被改写，未做逐位置证明" },
+  { rule: "object-mapping", reason: "CLI 的对象映射推断不检查对象是否被改写；本视图只替换证明为只读的对象（object-constant / object-proxy-call）" },
   { rule: "dead-decoder-removal", reason: "未观测的调用仍需要解码函数，不能删除" },
   { rule: "identifier-rename", reason: "重命名属于推测，会破坏与原文的对应" }
 ];
@@ -1606,11 +2027,23 @@ async function buildRestoredView(script, dry) {
   const ast = parseCode(derived);
   const raws = [];
   let dispatchRejections = [];
+  let objectRejections = [];
+  const provenObjects = /* @__PURE__ */ new Map();
   let passes = 0;
   for (let i = 0; i < MAX_PASSES; i++) {
     const before = raws.length;
     foldLiterals(ast, raws);
     staticMembers(ast, raws);
+    const objects = inlineReadOnlyObjects(ast);
+    for (const a of objects.applied) {
+      raws.push({ rule: a.kind, start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced });
+    }
+    objectRejections = objects.rejected;
+    for (const p of objects.proven) {
+      if (!objects.applied.some((a) => a.object === p.object)) continue;
+      const start = p.objectRange.start === null ? null : mapStart(p.objectRange.start).offset;
+      provenObjects.set(p.object + "@" + start, { object: p.object, start, assumptions: p.assumptions });
+    }
     radixNumbers(ast, raws);
     constantBranches(ast, raws);
     const dispatches = unflattenFixedDispatchers(ast);
@@ -1668,6 +2101,16 @@ async function buildRestoredView(script, dry) {
     runtime,
     changes,
     dispatchRejections: dispatchRejections.map((r) => ({ ...r, ...originalLoop(r.loop) })),
+    provenObjects: [...provenObjects.values()].map((p) => ({
+      object: p.object,
+      ...p.start === null ? { line: 0, column: -1 } : toLineCol(origLines, p.start),
+      assumptions: p.assumptions
+    })),
+    objectRejections: objectRejections.map((r) => {
+      const objectRange = originalRange(r.objectRange);
+      const pos = objectRange.start === null ? { line: 0, column: -1 } : toLineCol(origLines, objectRange.start);
+      return { ...r, objectRange, ...pos };
+    }),
     excludedRules: EXCLUDED_RULES,
     passes
   };

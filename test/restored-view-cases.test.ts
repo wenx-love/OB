@@ -77,7 +77,10 @@ describe('E · 同一份还原视图的独立参考答案', () => {
     expect(view.changes.filter((c) => c.kind === 'runtime')).toEqual([]);
     // Four bare dec(1) calls remain; obj.dec(1) is a separate property call.
     expect(count(view.code, 'dec(1)') - count(view.code, 'obj.dec(1)')).toBe(4);
-    expect(view.code).toContain('obj.dec(1)');
+    // obj.dec(1) is never runtime-replaced (asserted above). Since the O row (2026-11-28, Opus taking over
+    // from Codex) the static view proves `obj` read-only and inlines the property call as a static change;
+    // semantic parity is still checked below.
+    expect(view.changes.some((c) => c.kind === 'static' && c.rule === 'object-proxy-call' && c.original === 'obj.dec(1)')).toBe(true);
     // Independent values from the original source; view must not change semantics.
     expect(await evalIn(source, 'run()')).toEqual([
       'inner:1', 'param:1', 'catch:1', 'block:1', 'obj:1',

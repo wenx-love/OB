@@ -10,9 +10,9 @@
   },
   "dist": {
     "background": "29fdd0f1972887475bac9ce4f3adbffa8cf313bf1f3c88714e8946cc18356e17",
-    "panel": "c0e933f0f2de6e72deb42a3bede76cb6200a132c572b33366f635ae1ec12deb6",
-    "panelHtml": "68ae1231e24c2518237c3ceac708bb9106f70085b2bea9fd5318746d3d5e9361",
-    "sandbox": "01b1cdcac0d0f7c3a1ab9e1005fc014eda6044a73a9239092ccfa39a05886870",
+    "panel": "7da850fd8f79f910f77873ec6b36076fc6081cbadd3631a66c317548ed1f6d7f",
+    "panelHtml": "14aba56719211a182409785b40b267e5aeead244e24bcad956999007001c6ebc",
+    "sandbox": "0143a794ec519b22064cf5e736404ca2d7c176bf8c0a82436808e87d4995c0f9",
     "manifest": "469ffd9f70a89aea24dabbd1e20639e8d1a9765de1b301198b4ac9025f9fbf31"
   },
   "phases": {
@@ -84,8 +84,8 @@
           "inside": true
         },
         "btn-man-refresh": {
-          "top": 612,
-          "bottom": 634,
+          "top": 611,
+          "bottom": 633,
           "w": 93,
           "shown": true,
           "inside": true
@@ -98,8 +98,8 @@
           "inside": true
         },
         "btn-man-scopes": {
-          "top": 637,
-          "bottom": 659,
+          "top": 636,
+          "bottom": 658,
           "w": 71,
           "shown": true,
           "inside": true
@@ -112,8 +112,8 @@
           "inside": true
         },
         "btn-man-eval": {
-          "top": 662,
-          "bottom": 684,
+          "top": 661,
+          "bottom": 683,
           "w": 38,
           "shown": true,
           "inside": true
@@ -249,7 +249,7 @@
   },
   "chrome": "Chrome/155.0.8059.40",
   "extensionId": "ijdobedejfjfindckpgabkamoeenejob",
-  "tabId": 919083157,
+  "tabId": 2145234924,
   "items": [
     {
       "n": 1,
@@ -403,8 +403,8 @@
                   "inside": true
                 },
                 "btn-man-refresh": {
-                  "top": 612,
-                  "bottom": 634,
+                  "top": 611,
+                  "bottom": 633,
                   "w": 93,
                   "shown": true,
                   "inside": true
@@ -417,8 +417,8 @@
                   "inside": true
                 },
                 "btn-man-scopes": {
-                  "top": 637,
-                  "bottom": 659,
+                  "top": 636,
+                  "bottom": 658,
                   "w": 71,
                   "shown": true,
                   "inside": true
@@ -431,8 +431,8 @@
                   "inside": true
                 },
                 "btn-man-eval": {
-                  "top": 662,
-                  "bottom": 684,
+                  "top": 661,
+                  "bottom": 683,
                   "w": 38,
                   "shown": true,
                   "inside": true

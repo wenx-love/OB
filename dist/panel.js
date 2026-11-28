@@ -869,6 +869,40 @@ function rankCallSitesForPause(script, sites, pause) {
     return { ...s, rank, distance: Math.abs(s.start - pauseOffset) };
   }).sort((a, b) => a.rank - b.rank || a.distance - b.distance);
 }
+function objectLiteralRangesForPause(script, pause) {
+  const { ast } = getScriptAst(script);
+  if (!ast) return [];
+  const starts = lineStartsOf(script.source);
+  const pauseOffset = (starts[pause.lineNumber] ?? 0) + pause.columnNumber;
+  let inner = null;
+  _traverse(ast, {
+    Function(p) {
+      const n = p.node;
+      if (n.start == null || n.end == null || pauseOffset < n.start || pauseOffset >= n.end) {
+        p.skip();
+        return;
+      }
+      inner = p;
+    }
+  });
+  if (!inner) return [];
+  const fnNode = inner.node;
+  const out = /* @__PURE__ */ new Map();
+  inner.traverse({
+    Identifier(p) {
+      if (!p.isReferencedIdentifier()) return;
+      const m = p.parentPath;
+      if (!m || !m.isMemberExpression() || m.node.object !== p.node) return;
+      const b = p.scope.getBinding(p.node.name);
+      if (!b || !b.path.isVariableDeclarator()) return;
+      const init2 = b.path.node.init;
+      if (!libExports.isObjectExpression(init2) || init2.start == null || init2.end == null) return;
+      if (init2.start >= fnNode.start && init2.end <= fnNode.end) return;
+      out.set(init2, { name: p.node.name, start: init2.start, end: init2.end });
+    }
+  });
+  return [...out.values()];
+}
 function cacheReadPlanFor(script, functionEntry) {
   const { ast } = getScriptAst(script);
   if (!ast) return null;
@@ -896,6 +930,7 @@ const NL = String.fromCharCode(10);
 const REQUEST_TIMEOUT_MS = 15e3;
 const MAX_CALLSITE_OPTIONS = 200;
 const MAX_BATCH_EVAL = 60;
+const MAX_DEP_READS = 2e3;
 const MAX_RECORDS_SHOWN = 30;
 const MAX_RECORDS_KEPT = 100;
 function noopPanel() {
@@ -970,6 +1005,7 @@ function initManualPanel(ctx) {
   const astCache = /* @__PURE__ */ new Map();
   const cachePlans = /* @__PURE__ */ new Map();
   let autoRunning = false;
+  let allChoices = [];
   function request(msg, responseType) {
     const run = () => new Promise((resolve, reject2) => {
       const port = ctx.getPort();
@@ -1046,6 +1082,7 @@ function initManualPanel(ctx) {
   function renderCallSites() {
     callSiteSel.textContent = "";
     choices = [];
+    allChoices = [];
     const frame = selectedFrame();
     if (!frame) {
       updateControls();
@@ -1106,12 +1143,14 @@ function initManualPanel(ctx) {
           call: cs.call,
           callText: cs.callText,
           rank: cs.rank,
+          start: cs.start,
           distance: cs.distance,
           label: (cs.rank === 0 ? "★ " : "") + "L" + (cs.call.lineNumber + 1) + ":" + (cs.call.columnNumber + 1) + "  " + cs.callText.slice(0, 80) + (cs.via === "direct" ? "" : "  （别名）")
         });
       }
     }
     raw.sort((a, b) => a.rank - b.rank || a.distance - b.distance);
+    allChoices = raw;
     choices = raw.slice(0, MAX_CALLSITE_OPTIONS);
     choices.forEach((c, i) => {
       const o = document.createElement("option");
@@ -1251,7 +1290,7 @@ function initManualPanel(ctx) {
       updateControls();
     }
   }
-  async function readFromCache(frame, script, choice, perPause) {
+  async function readFromCache(frame, script, choice, perPause, quiet = false) {
     const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const ek = script.scriptId + ":" + choice.entry.lineNumber + ":" + choice.entry.columnNumber;
     if (!cachePlans.has(ek)) cachePlans.set(ek, cacheReadPlanFor(vs, choice.entry));
@@ -1275,13 +1314,15 @@ function initManualPanel(ctx) {
     const key = cacheKeyFor(r, plan.args, got.res.element ?? null);
     if (key === null) return { ok: false, line: "❌ " + plan.callText + "：算不出缓存键" };
     const value = got.res.entries ? got.res.entries[key] : void 0;
-    if (typeof value !== "string") return { ok: false, line: "⏳ " + plan.callText + "：缓存里还没有这组实参的值（本页还没解码过它），保留原调用" };
-    const probe = await evalInFrame(frame.index, bindingProbeFor(got.name));
+    if (typeof value !== "string") return { ok: false, waiting: true, line: "⏳ " + plan.callText + "：缓存里还没有这组实参的值（本页还没解码过它），保留原调用" };
+    const pk = "probe|" + got.name;
+    if (!perPause.has(pk)) perPause.set(pk, await evalInFrame(frame.index, bindingProbeFor(got.name)));
+    const probe = perPause.get(pk);
     const built = buildManualCapture(plan, probe, { success: true, result: { type: "string", value } }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + ++seq, timestamp: Date.now() });
     if (!built.ok) return { ok: false, line: "❌ " + plan.callText + "：" + built.code + "：" + built.message };
     built.capture.manualSource = "cache-read";
     table.set(built.capture.key, built.capture);
-    ctx.log("info", "断点暂停后从解码函数缓存读到：" + plan.callText + " → " + fmt(built.capture.returnValue));
+    if (!quiet) ctx.log("info", "断点暂停后从解码函数缓存读到：" + plan.callText + " → " + fmt(built.capture.returnValue));
     return { ok: true, line: "✅ " + plan.callText + " → " + fmt(built.capture.returnValue) + "（从 " + got.name + " 的缓存读取，未执行页面代码）" };
   }
   async function autoAnalyze() {
@@ -1289,7 +1330,10 @@ function initManualPanel(ctx) {
     const pc = pausedContextQuiet();
     if (!pc) return;
     const targets = choices.filter((c) => c.rank === 0).slice(0, MAX_BATCH_EVAL);
-    if (targets.length === 0) return;
+    const vsAll = { scriptId: pc.script.scriptId, source: pc.script.source, url: pc.script.url, startLine: pc.script.startLine, startColumn: pc.script.startColumn };
+    const objRanges = objectLiteralRangesForPause(vsAll, pc.frame.location);
+    const deps = objRanges.length === 0 ? [] : allChoices.filter((c) => c.rank !== 0 && objRanges.some((o) => c.start >= o.start && c.start < o.end)).slice(0, MAX_DEP_READS);
+    if (targets.length === 0 && deps.length === 0) return;
     autoRunning = true;
     busy = true;
     updateControls();
@@ -1304,10 +1348,27 @@ function initManualPanel(ctx) {
         lines.push(r.line);
         setResult("断点命中，正在自动分析当前函数：" + lines.length + " / " + targets.length + " …");
       }
+      let depOk = 0;
+      let depWait = 0;
+      const depFail = [];
+      for (let i = 0; i < deps.length; i++) {
+        const r = await readFromCache(pc.frame, pc.script, deps[i], perPause, true);
+        if (r === null) continue;
+        if (r.ok) depOk++;
+        else if (r.waiting) depWait++;
+        else depFail.push(r.line);
+        if (i % 20 === 0) setResult("断点命中，正在读取对象映射里的解码值：" + (i + 1) + " / " + deps.length + " …");
+      }
+      const depLines = deps.length === 0 ? [] : [
+        "",
+        "断点所在函数用到的对象映射（" + objRanges.map((o) => o.name).join("、") + "）：" + deps.length + " 个解码调用，" + depOk + " 个从缓存读出" + (depWait ? "，" + depWait + " 个还没解码过" : "") + (depFail.length ? "，" + depFail.length + " 个失败" : "") + "。",
+        ...depFail.slice(0, 3)
+      ];
+      if (depOk > 0) ctx.log("info", "断点暂停后从解码函数缓存读出对象映射里的 " + depOk + " 个值");
       ctx.onCapturesChanged();
       let applied = "";
-      if (ok > 0 && ctx.autoApply) applied = await ctx.autoApply();
-      setResult(["断点命中后自动分析当前函数：" + targets.length + " 个调用点，" + ok + " 个取得已确认的值。", ...lines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
+      if (ok + depOk > 0 && ctx.autoApply) applied = await ctx.autoApply();
+      setResult(["断点命中后自动分析当前函数：" + targets.length + " 个调用点，" + ok + " 个取得已确认的值。", ...lines, ...depLines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
     } catch (e) {
       setResult(["❌ 自动分析出错：" + errText(e), ...lines].join(NL));
     } finally {
@@ -1973,7 +2034,9 @@ async function refreshRestoredView(script, rt) {
     static: view.changes.length - view.runtime.applied.length,
     note: runtime.note,
     excludedRules: view.excludedRules,
-    dispatchRejections: view.dispatchRejections
+    dispatchRejections: view.dispatchRejections,
+    objectRejections: view.objectRejections,
+    provenObjects: view.provenObjects
   };
   saveScriptsToCache();
   if (activeScript === script) renderRestoredView(script);
@@ -1987,6 +2050,14 @@ function renderRestoredView(script) {
   if (st.dispatchRejections?.length) {
     const reasons = st.dispatchRejections.map((r) => `L${r.line}:${r.column} ${r.message}（${r.code}）`);
     statsRecovered.title += "\n\n保留原结构的调度循环：\n" + reasons.join("\n");
+  }
+  if (st.provenObjects?.length) {
+    const first = st.provenObjects[0];
+    statsRecovered.title += "\n\n已证明只读并替换的对象映射：" + st.provenObjects.map((p) => `${p.object}（L${p.line}）`).join("、") + "\n前提：" + first.assumptions.join("；");
+  }
+  if (st.objectRejections?.length) {
+    const reasons = st.objectRejections.map((r) => `L${r.line}:${r.column} ${r.object}：${r.message}（${r.code}）`);
+    statsRecovered.title += "\n\n未替换的对象映射（证明不了只读）：\n" + reasons.join("\n");
   }
   showTransforms(script.transforms || []);
   btnCopyRecovered.disabled = false;
@@ -2179,14 +2250,44 @@ function markPauseRow(pre, lineIdx, scroll) {
   const row = pre.querySelector(`tr.code-row[data-ln="${lineIdx}"]`);
   if (!row) return false;
   row.classList.add("pause-line");
-  if (scroll) {
-    const pr = pre.getBoundingClientRect();
-    const rr = row.getBoundingClientRect();
-    pre.scrollTop += rr.top - pr.top - (pre.clientHeight - rr.height) / 2;
-    pre.scrollLeft = 0;
-  }
+  if (scroll) scrollToPauseRow(pre);
   return true;
 }
+const pendingPauseScroll = /* @__PURE__ */ new Set();
+function scrollToPauseRow(pre) {
+  const row = pre.querySelector("tr.code-row.pause-line");
+  if (!row) return;
+  if (pre.clientHeight === 0) {
+    pendingPauseScroll.add(pre);
+    return;
+  }
+  pendingPauseScroll.delete(pre);
+  const panels = document.getElementById("code-panels");
+  if (panels) panels.dataset.syncHold = "1";
+  const pr = pre.getBoundingClientRect();
+  const rr = row.getBoundingClientRect();
+  pre.scrollTop += rr.top - pr.top - (pre.clientHeight - rr.height) / 2;
+  pre.scrollLeft = 0;
+  if (panels) requestAnimationFrame(() => requestAnimationFrame(() => {
+    delete panels.dataset.syncHold;
+  }));
+}
+const pauseResizeObserver = new ResizeObserver((entries) => {
+  for (const e of entries) {
+    const pre = e.target;
+    if (!pauseMark) {
+      pendingPauseScroll.delete(pre);
+      continue;
+    }
+    if (pre.clientHeight === 0) {
+      if (pre.querySelector("tr.code-row.pause-line")) pendingPauseScroll.add(pre);
+      continue;
+    }
+    if (pendingPauseScroll.has(pre)) scrollToPauseRow(pre);
+  }
+});
+pauseResizeObserver.observe(codeOriginal);
+pauseResizeObserver.observe(codeRecovered);
 function applyPauseMark(script, scroll) {
   clearPauseRows();
   const none = { original: false, recovered: false };
@@ -2197,13 +2298,7 @@ function applyPauseMark(script, scroll) {
   if (s._formatted) leftLine = lineForOffset(s._formattedOrigins, offset);
   else leftLine = lineForOffset(lineStartOffsets(script.source), offset);
   const rightLine = typeof script.recovered === "string" ? lineForOffset(s._recoveredOrigins, offset) : -1;
-  const panels = document.getElementById("code-panels");
-  if (scroll && panels) panels.dataset.syncHold = "1";
-  const out = { original: markPauseRow(codeOriginal, leftLine, scroll), recovered: markPauseRow(codeRecovered, rightLine, scroll) };
-  if (scroll && panels) requestAnimationFrame(() => requestAnimationFrame(() => {
-    delete panels.dataset.syncHold;
-  }));
-  return out;
+  return { original: markPauseRow(codeOriginal, leftLine, scroll), recovered: markPauseRow(codeRecovered, rightLine, scroll) };
 }
 function revealPause(frame) {
   const script = discoveredScripts.get(frame.scriptId);
@@ -3072,6 +3167,7 @@ manualPanel = initManualPanel({
   revealPause: (frame) => revealPause(frame),
   clearPause: () => {
     pauseMark = null;
+    pendingPauseScroll.clear();
     clearPauseRows();
   },
   autoApply: () => new Promise((resolve) => {

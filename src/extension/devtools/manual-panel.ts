@@ -10,7 +10,7 @@ import { computeCapturePlan, type CdpPosition } from '../../core/capture-plan.js
 import { parseCode } from '../../core/parser.js';
 import type { CandidateDecoder, DiscoveryResult } from '../../core/decoder-discovery.js';
 import type { ValidationScript } from '../../core/capture-validation.js';
-import { planManualCapture, buildManualCapture, collectDecoderCallSites, rankCallSitesForPause, bindingProbeFor, MANUAL_SEQ_BASE } from '../../core/manual-capture-convert.js';
+import { planManualCapture, buildManualCapture, collectDecoderCallSites, rankCallSitesForPause, bindingProbeFor, objectLiteralRangesForPause, MANUAL_SEQ_BASE } from '../../core/manual-capture-convert.js';
 import { cacheReadPlanFor, cacheKeyFor, type CacheReadPlan } from '../../core/cache-read.js';
 import type { DecoderCapture, RuntimeValue } from '../debugger/capture-engine.js';
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo } from '../debugger/manual-capture.js';
@@ -21,6 +21,8 @@ const REQUEST_TIMEOUT_MS = 15000;
 const MAX_CALLSITE_OPTIONS = 200;
 /** 「求值当前函数里的全部调用点」一次最多求值的个数 */
 const MAX_BATCH_EVAL = 60;
+/** 断点时最多读取多少个对象映射里的解码调用（只读缓存，不求值） */
+const MAX_DEP_READS = 2000;
 const MAX_RECORDS_SHOWN = 30;
 const MAX_RECORDS_KEPT = 100;
 
@@ -59,6 +61,8 @@ interface CallSiteChoice {
   callText: string;
   /** 0：与暂停位置在同一个函数里；1：暂停所在函数的嵌套函数里；2：其他位置 */
   rank: 0 | 1 | 2;
+  /** 调用表达式在源码里的起点偏移 */
+  start: number;
 }
 
 interface PendingRequest {
@@ -139,6 +143,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   /** 入口 -> 缓存读取规则（null 表示没有可证明的私有缓存） */
   const cachePlans = new Map<string, CacheReadPlan | null>();
   let autoRunning = false;
+  /** 当前帧所在脚本里的全部调用点（不截断；下拉框 choices 只列离暂停位置最近的若干个） */
+  let allChoices: CallSiteChoice[] = [];
 
   // 与 Background 的请求/响应：响应没有请求编号，所以所有请求串行发送，一次只等一个响应类型
   function request(msg: Record<string, unknown>, responseType: string): Promise<any> {
@@ -227,6 +233,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   function renderCallSites(): void {
     callSiteSel!.textContent = '';
     choices = [];
+    allChoices = [];
     const frame = selectedFrame();
     if (!frame) {
       updateControls();
@@ -289,12 +296,14 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
           call: cs.call,
           callText: cs.callText,
           rank: cs.rank,
+          start: cs.start,
           distance: cs.distance,
           label: (cs.rank === 0 ? '★ ' : '') + 'L' + (cs.call.lineNumber + 1) + ':' + (cs.call.columnNumber + 1) + '  ' + cs.callText.slice(0, 80) + (cs.via === 'direct' ? '' : '  （别名）'),
         });
       }
     }
     raw.sort((a, b) => a.rank - b.rank || a.distance - b.distance);
+    allChoices = raw;
     choices = raw.slice(0, MAX_CALLSITE_OPTIONS);
     choices.forEach((c, i) => {
       const o = document.createElement('option');
@@ -441,7 +450,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
    * M 行：只读地从解码函数的私有缓存取值。有可证明的缓存时才走这条路；读到的值经与手动求值相同的计划、指纹探针和记录组装进入验证。
    * 返回 null 表示这个解码函数没有可证明的缓存（调用方改用求值）。
    */
-  async function readFromCache(frame: ManualFrameInfo, script: DiscoveredScript, choice: CallSiteChoice, perPause: Map<string, any>): Promise<{ ok: boolean; line: string } | null> {
+  async function readFromCache(frame: ManualFrameInfo, script: DiscoveredScript, choice: CallSiteChoice, perPause: Map<string, any>, quiet = false): Promise<{ ok: boolean; waiting?: boolean; line: string } | null> {
     const vs: ValidationScript = { scriptId: script.scriptId, source: script.source as string, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const ek = script.scriptId + ':' + choice.entry.lineNumber + ':' + choice.entry.columnNumber;
     if (!cachePlans.has(ek)) cachePlans.set(ek, cacheReadPlanFor(vs, choice.entry));
@@ -466,13 +475,16 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const key = cacheKeyFor(r, plan.args, got.res.element ?? null);
     if (key === null) return { ok: false, line: '❌ ' + plan.callText + '：算不出缓存键' };
     const value = got.res.entries ? got.res.entries[key] : undefined;
-    if (typeof value !== 'string') return { ok: false, line: '⏳ ' + plan.callText + '：缓存里还没有这组实参的值（本页还没解码过它），保留原调用' };
-    const probe = await evalInFrame(frame.index, bindingProbeFor(got.name));
+    if (typeof value !== 'string') return { ok: false, waiting: true, line: '⏳ ' + plan.callText + '：缓存里还没有这组实参的值（本页还没解码过它），保留原调用' };
+    // 同一次暂停里，同一个名字指向的函数只探一次指纹
+    const pk = 'probe|' + got.name;
+    if (!perPause.has(pk)) perPause.set(pk, await evalInFrame(frame.index, bindingProbeFor(got.name)));
+    const probe = perPause.get(pk);
     const built = buildManualCapture(plan, probe, { success: true, result: { type: 'string', value } }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() });
     if (!built.ok) return { ok: false, line: '❌ ' + plan.callText + '：' + built.code + '：' + built.message };
     built.capture.manualSource = 'cache-read';
     table.set(built.capture.key, built.capture);
-    ctx.log('info', '断点暂停后从解码函数缓存读到：' + plan.callText + ' → ' + fmt(built.capture.returnValue));
+    if (!quiet) ctx.log('info', '断点暂停后从解码函数缓存读到：' + plan.callText + ' → ' + fmt(built.capture.returnValue));
     return { ok: true, line: '✅ ' + plan.callText + ' → ' + fmt(built.capture.returnValue) + '（从 ' + got.name + ' 的缓存读取，未执行页面代码）' };
   }
 
@@ -486,7 +498,12 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const pc = pausedContextQuiet();
     if (!pc) return;
     const targets = choices.filter((c) => c.rank === 0).slice(0, MAX_BATCH_EVAL);
-    if (targets.length === 0) return;
+    // O 行：断点所在函数引用的对象映射（声明在外层，例如 OB 外层 IIFE 开头的 _0x27a7e9 = { … }）。
+    // 其字面量里的解码调用在建立对象时已执行，只读地从缓存取值作为证据（不求值，不执行页面代码）
+    const vsAll: ValidationScript = { scriptId: pc.script.scriptId, source: pc.script.source as string, url: pc.script.url, startLine: pc.script.startLine, startColumn: pc.script.startColumn };
+    const objRanges = objectLiteralRangesForPause(vsAll, pc.frame.location);
+    const deps = objRanges.length === 0 ? [] : allChoices.filter((c) => c.rank !== 0 && objRanges.some((o) => c.start >= o.start && c.start < o.end)).slice(0, MAX_DEP_READS);
+    if (targets.length === 0 && deps.length === 0) return;
     autoRunning = true;
     busy = true;
     updateControls();
@@ -501,10 +518,27 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         lines.push(r.line);
         setResult('断点命中，正在自动分析当前函数：' + lines.length + ' / ' + targets.length + ' …');
       }
+      let depOk = 0;
+      let depWait = 0;
+      const depFail: string[] = [];
+      for (let i = 0; i < deps.length; i++) {
+        const r = await readFromCache(pc.frame, pc.script, deps[i], perPause, true);
+        if (r === null) continue; // 解码函数没有可证明的缓存：对象字面量里的调用不求值
+        if (r.ok) depOk++;
+        else if (r.waiting) depWait++;
+        else depFail.push(r.line);
+        if (i % 20 === 0) setResult('断点命中，正在读取对象映射里的解码值：' + (i + 1) + ' / ' + deps.length + ' …');
+      }
+      const depLines = deps.length === 0 ? [] : [
+        '',
+        '断点所在函数用到的对象映射（' + objRanges.map((o) => o.name).join('、') + '）：' + deps.length + ' 个解码调用，' + depOk + ' 个从缓存读出' + (depWait ? '，' + depWait + ' 个还没解码过' : '') + (depFail.length ? '，' + depFail.length + ' 个失败' : '') + '。',
+        ...depFail.slice(0, 3),
+      ];
+      if (depOk > 0) ctx.log('info', '断点暂停后从解码函数缓存读出对象映射里的 ' + depOk + ' 个值');
       ctx.onCapturesChanged();
       let applied = '';
-      if (ok > 0 && ctx.autoApply) applied = await ctx.autoApply();
-      setResult(['断点命中后自动分析当前函数：' + targets.length + ' 个调用点，' + ok + ' 个取得已确认的值。', ...lines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
+      if (ok + depOk > 0 && ctx.autoApply) applied = await ctx.autoApply();
+      setResult(['断点命中后自动分析当前函数：' + targets.length + ' 个调用点，' + ok + ' 个取得已确认的值。', ...lines, ...depLines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
     } catch (e: any) {
       setResult(['❌ 自动分析出错：' + errText(e), ...lines].join(NL));
     } finally {

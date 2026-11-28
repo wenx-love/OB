@@ -1,0 +1,113 @@
+{
+  "schema": "ob-recover.manual-alias-accept/1",
+  "runNo": "20261128-O10",
+  "cache": "pure",
+  "startedAt": "2026-11-28T14:22:00.238Z",
+  "note": "local controlled page only; breakpoint set by the real DevTools frontend; the extension sets none",
+  "dist": {
+    "background.js": "29fdd0f1972887475bac9ce4f3adbffa8cf313bf1f3c88714e8946cc18356e17",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "7da850fd8f79f910f77873ec6b36076fc6081cbadd3631a66c317548ed1f6d7f",
+    "sandbox.js": "0143a794ec519b22064cf5e736404ca2d7c176bf8c0a82436808e87d4995c0f9"
+  },
+  "page": "11af39e59595e11c26a3a804b71d5560cde606516070c0adc5e14bfb60f37fc1",
+  "breakpointLine": 26,
+  "checks": [
+    {
+      "name": "受控页脚本出现在列表里",
+      "pass": true,
+      "actual": true
+    },
+    {
+      "name": "选中脚本并完成静态分析",
+      "pass": true,
+      "actual": "{\"kind\":\"ok\",\"scriptId\":\"8\"}"
+    },
+    {
+      "name": "页面加载时 warm() 已解码 (1,\"!\") 与 (2,\"?\")",
+      "pass": true,
+      "actual": "beta!gamma?"
+    },
+    {
+      "name": "页面停在 biz() 的断点上（DevTools 自己的断点）",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "biz",
+          "line": 25,
+          "col": 10
+        }
+      }
+    },
+    {
+      "name": "读取到暂停调用栈",
+      "pass": true,
+      "actual": 2
+    },
+    {
+      "name": "biz 里的 3 个别名调用都在列表最前，带 ★ 和（别名）",
+      "pass": true,
+      "actual": {
+        "top3": [
+          "★ L26:11  al2(1, \"!\")  （别名）",
+          "★ L26:31  al(2, \"?\")  （别名）",
+          "★ L26:50  al(3, \"#\")  （别名）"
+        ],
+        "info": "共 3 个可求值的调用点（含别名调用），其中 3 个在暂停所在的函数里（★）。"
+      }
+    },
+    {
+      "name": "warm() 里被改写的别名 w 的调用不列出（证明不了）",
+      "pass": true,
+      "actual": [
+        "★ L26:11  al2(1, \"!\")  （别名）",
+        "★ L26:31  al(2, \"?\")  （别名）",
+        "★ L26:50  al(3, \"#\")  （别名）"
+      ]
+    },
+    {
+      "name": "「求值当前函数里的全部调用点」可点",
+      "pass": true,
+      "actual": true
+    },
+    {
+      "name": "纯解码函数：al2(1,\"!\") 按根名字 dec 求值得到 \"beta!\"",
+      "pass": true,
+      "actual": "暂停所在函数里的 3 个调用点：3 个已加入验证（每个只算 1 次观测），0 个没有。\n✅ al2(1, \"!\") → \"beta!\"  （按 dec(1, \"!\") 求值）\n✅ al(2, \"?\") → \"gamma?\"  （按 dec(2, \"?\") 求值）\n✅ al(3, \"#\") → \"delta#\"  （按 dec(3, \"#\") 求值）"
+    },
+    {
+      "name": "纯解码函数：al(2,\"?\") 得到 \"gamma?\"",
+      "pass": true,
+      "actual": "暂停所在函数里的 3 个调用点：3 个已加入验证（每个只算 1 次观测），0 个没有。\n✅ al2(1, \"!\") → \"beta!\"  （按 dec(1, \"!\") 求值）\n✅ al(2, \"?\") → \"gamma?\"  （按 dec(2, \"?\") 求值）\n✅ al(3, \"#\") → \"delta#\"  （按 dec(3, \"#\") 求值）"
+    },
+    {
+      "name": "纯解码函数：从没调用过的 al(3,\"#\") 也能求值，得到 \"delta#\"",
+      "pass": true,
+      "actual": "暂停所在函数里的 3 个调用点：3 个已加入验证（每个只算 1 次观测），0 个没有。\n✅ al2(1, \"!\") → \"beta!\"  （按 dec(1, \"!\") 求值）\n✅ al(2, \"?\") → \"gamma?\"  （按 dec(2, \"?\") 求值）\n✅ al(3, \"#\") → \"delta#\"  （按 dec(3, \"#\") 求值）"
+    },
+    {
+      "name": "继续运行后 biz() 的结果正确（手动求值没有改变页面状态）",
+      "pass": true,
+      "actual": "beta!|gamma?|delta#"
+    }
+  ],
+  "steps": {
+    "connected": "已连接",
+    "setBreakpoint": {
+      "ok": true
+    },
+    "callSites": {
+      "options": [
+        "★ L26:11  al2(1, \"!\")  （别名）",
+        "★ L26:31  al(2, \"?\")  （别名）",
+        "★ L26:50  al(3, \"#\")  （别名）"
+      ],
+      "info": "共 3 个可求值的调用点（含别名调用），其中 3 个在暂停所在的函数里（★）。"
+    },
+    "evalAll": "暂停所在函数里的 3 个调用点：3 个已加入验证（每个只算 1 次观测），0 个没有。\n✅ al2(1, \"!\") → \"beta!\"  （按 dec(1, \"!\") 求值）\n✅ al(2, \"?\") → \"gamma?\"  （按 dec(2, \"?\") 求值）\n✅ al(3, \"#\") → \"delta#\"  （按 dec(3, \"#\") 求值）",
+    "dryRun": "替换前检查（dry-run，只检查，不修改任何代码）：可替换候选 3 个调用点，拒绝 0 项\n  可替换 al2(1, \"!\") → \"beta!\"（26:11，已观测 1 次）\n  可替换 al(2, \"?\") → \"gamma?\"（26:31，已观测 1 次）\n  可替换 al(3, \"#\") → \"delta#\"（26:50，已观测 1 次）"
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "finishedAt": "2026-11-28T14:22:15.322Z"
+}

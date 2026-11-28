@@ -344,7 +344,7 @@ async function refreshRestoredView(script: Script, rt?: RuntimeForView): Promise
   script.transforms = view.changes;
   script.stats = {
     runtime: view.runtime.applied.length, static: view.changes.length - view.runtime.applied.length,
-    note: runtime.note, excludedRules: view.excludedRules, dispatchRejections: view.dispatchRejections,
+    note: runtime.note, excludedRules: view.excludedRules, dispatchRejections: view.dispatchRejections, objectRejections: view.objectRejections, provenObjects: view.provenObjects,
   };
   saveScriptsToCache();
   if (activeScript === script) renderRestoredView(script);
@@ -364,6 +364,16 @@ function renderRestoredView(script: Script): void {
     const reasons = st.dispatchRejections.map((r: RestoredView['dispatchRejections'][number]) =>
       `L${r.line}:${r.column} ${r.message}（${r.code}）`);
     statsRecovered.title += '\n\n保留原结构的调度循环：\n' + reasons.join('\n');
+  }
+  if (st.provenObjects?.length) {
+    const first = st.provenObjects[0];
+    statsRecovered.title += '\n\n已证明只读并替换的对象映射：' + st.provenObjects.map((p: RestoredView['provenObjects'][number]) => `${p.object}（L${p.line}）`).join('、')
+      + '\n前提：' + first.assumptions.join('；');
+  }
+  if (st.objectRejections?.length) {
+    const reasons = st.objectRejections.map((r: RestoredView['objectRejections'][number]) =>
+      `L${r.line}:${r.column} ${r.object}：${r.message}（${r.code}）`);
+    statsRecovered.title += '\n\n未替换的对象映射（证明不了只读）：\n' + reasons.join('\n');
   }
   showTransforms(script.transforms || []);
   btnCopyRecovered.disabled = false;
@@ -599,14 +609,43 @@ function markPauseRow(pre: HTMLPreElement, lineIdx: number, scroll: boolean): bo
   const row = pre.querySelector<HTMLElement>(`tr.code-row[data-ln="${lineIdx}"]`);
   if (!row) return false;
   row.classList.add('pause-line');
-  if (scroll) {
-    const pr = pre.getBoundingClientRect();
-    const rr = row.getBoundingClientRect();
-    pre.scrollTop += (rr.top - pr.top) - (pre.clientHeight - rr.height) / 2;
-    pre.scrollLeft = 0;
-  }
+  if (scroll) scrollToPauseRow(pre);
   return true;
 }
+
+/**
+ * 待滚到断点行的栏。断点命中时 DevTools 会切到「源代码」面板，本面板被隐藏（代码栏高度为 0），
+ * 这时滚动无效；栏重新显示时 Chrome 还会把滚动位置清零。所以隐藏时只记下，重新显示时再滚（见下方 ResizeObserver）。
+ */
+const pendingPauseScroll = new Set<HTMLPreElement>();
+
+/** 把这一栏里已标出的断点行滚到中间；栏不可见时记为待滚动 */
+function scrollToPauseRow(pre: HTMLPreElement): void {
+  const row = pre.querySelector<HTMLElement>('tr.code-row.pause-line');
+  if (!row) return;
+  if (pre.clientHeight === 0) { pendingPauseScroll.add(pre); return; }
+  pendingPauseScroll.delete(pre);
+  const panels = document.getElementById('code-panels');
+  if (panels) panels.dataset.syncHold = '1';
+  const pr = pre.getBoundingClientRect();
+  const rr = row.getBoundingClientRect();
+  pre.scrollTop += (rr.top - pr.top) - (pre.clientHeight - rr.height) / 2;
+  pre.scrollLeft = 0;
+  // 两栏各自的滚动事件在下一帧派发，之后再恢复同步滚动
+  if (panels) requestAnimationFrame(() => requestAnimationFrame(() => { delete panels.dataset.syncHold; }));
+}
+
+const pauseResizeObserver = new ResizeObserver((entries) => {
+  for (const e of entries) {
+    const pre = e.target as HTMLPreElement;
+    if (!pauseMark) { pendingPauseScroll.delete(pre); continue; }
+    // 隐藏（面板切走、窄屏标签页切换）：显示回来时 Chrome 会把滚动位置清零，到时重新滚
+    if (pre.clientHeight === 0) { if (pre.querySelector('tr.code-row.pause-line')) pendingPauseScroll.add(pre); continue; }
+    if (pendingPauseScroll.has(pre)) scrollToPauseRow(pre);
+  }
+});
+pauseResizeObserver.observe(codeOriginal);
+pauseResizeObserver.observe(codeRecovered);
 
 /** 当前显示的脚本若是断点所在脚本：在两栏标出断点行（scroll 时同时滚过去）。返回两栏各自是否标出 */
 function applyPauseMark(script: Script | null, scroll: boolean): { original: boolean; recovered: boolean } {
@@ -620,12 +659,7 @@ function applyPauseMark(script: Script | null, scroll: boolean): { original: boo
   if (s._formatted) leftLine = lineForOffset(s._formattedOrigins, offset);
   else leftLine = lineForOffset(lineStartOffsets(script.source), offset);
   const rightLine = typeof script.recovered === 'string' ? lineForOffset(s._recoveredOrigins, offset) : -1;
-  const panels = document.getElementById('code-panels');
-  if (scroll && panels) panels.dataset.syncHold = '1';
-  const out = { original: markPauseRow(codeOriginal, leftLine, scroll), recovered: markPauseRow(codeRecovered, rightLine, scroll) };
-  // 两栏各自的滚动事件在下一帧派发，之后再恢复同步滚动
-  if (scroll && panels) requestAnimationFrame(() => requestAnimationFrame(() => { delete panels.dataset.syncHold; }));
-  return out;
+  return { original: markPauseRow(codeOriginal, leftLine, scroll), recovered: markPauseRow(codeRecovered, rightLine, scroll) };
 }
 
 /** 断点命中并分析完后调用：把帧位置（资源坐标）换成原文偏移，两栏跳过去 */
@@ -1758,7 +1792,7 @@ manualPanel = initManualPanel({
   onCapturesChanged: () => scheduleCapRender(),
   // M 行：与点「应用已验证替换」完全相同的流程（脚本身份、源码版本、当前绑定、唯一调用位置的核对都在里面），完成后返回结果说明
   revealPause: (frame) => revealPause(frame),
-  clearPause: () => { pauseMark = null; clearPauseRows(); },
+  clearPause: () => { pauseMark = null; pendingPauseScroll.clear(); clearPauseRows(); },
   autoApply: () => new Promise<string>((resolve) => {
     if (!activeScript || btnCapApply.disabled) { resolve(activeScript ? '' : '没有选中的脚本，未自动应用'); return; }
     btnCapApply.click();

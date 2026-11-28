@@ -1,0 +1,111 @@
+{
+  "schema": "ob-recover.samedoc-nav-accept/1",
+  "runNo": "20261128-O15",
+  "startedAt": "2026-11-28T14:23:17.371Z",
+  "note": "local controlled page only; non-local hosts unresolvable",
+  "dist": {
+    "background.js": "29fdd0f1972887475bac9ce4f3adbffa8cf313bf1f3c88714e8946cc18356e17",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "7da850fd8f79f910f77873ec6b36076fc6081cbadd3631a66c317548ed1f6d7f",
+    "sandbox.js": "0143a794ec519b22064cf5e736404ca2d7c176bf8c0a82436808e87d4995c0f9"
+  },
+  "checks": [
+    {
+      "name": "首次加载：脚本出现在列表里",
+      "pass": true,
+      "actual": {
+        "rows": 1,
+        "matches": 1,
+        "active": true,
+        "marked": false
+      }
+    },
+    {
+      "name": "选中目标脚本",
+      "pass": true,
+      "actual": {
+        "rows": 1,
+        "matches": 1,
+        "active": true,
+        "marked": false
+      }
+    },
+    {
+      "name": "pushState 之后：列表和选中都保留（同一文档，脚本没变）",
+      "pass": true,
+      "actual": {
+        "rows": 1,
+        "matches": 1,
+        "active": true,
+        "marked": false
+      }
+    },
+    {
+      "name": "修改 hash 之后：列表和选中都保留",
+      "pass": true,
+      "actual": {
+        "rows": 1,
+        "matches": 1,
+        "active": true,
+        "marked": false
+      }
+    },
+    {
+      "name": "真正刷新之后：列表按新文档重建（旧的列表行被清除，新文档的脚本重新进入）",
+      "pass": true,
+      "actual": {
+        "rows": 1,
+        "matches": 1,
+        "active": true,
+        "marked": false
+      }
+    }
+  ],
+  "browser": "Chrome/155.0.8059.40",
+  "navigationLog": [
+    {
+      "at": 1795875808992,
+      "url": "http://127.0.0.1:8794/samedoc-nav.html",
+      "read": null,
+      "recorded": null,
+      "decision": "new-document"
+    },
+    {
+      "at": 1795875809514,
+      "url": "http://127.0.0.1:8794/samedoc-nav.html?page=2",
+      "read": {
+        "timeOrigin": 1795875808979.5,
+        "href": "http://127.0.0.1:8794/samedoc-nav.html?page=2"
+      },
+      "recorded": {
+        "timeOrigin": 1795875808979.5,
+        "href": "http://127.0.0.1:8794/samedoc-nav.html"
+      },
+      "decision": "same-document"
+    },
+    {
+      "at": 1795875812521,
+      "url": "http://127.0.0.1:8794/samedoc-nav.html?page=2#p3",
+      "read": {
+        "timeOrigin": 1795875808979.5,
+        "href": "http://127.0.0.1:8794/samedoc-nav.html?page=2#p3"
+      },
+      "recorded": {
+        "timeOrigin": 1795875808979.5,
+        "href": "http://127.0.0.1:8794/samedoc-nav.html?page=2"
+      },
+      "decision": "same-document"
+    },
+    {
+      "at": 1795875815543,
+      "url": "http://127.0.0.1:8794/samedoc-nav.html?page=2",
+      "read": null,
+      "recorded": {
+        "timeOrigin": 1795875808979.5,
+        "href": "http://127.0.0.1:8794/samedoc-nav.html?page=2#p3"
+      },
+      "decision": "new-document"
+    }
+  ],
+  "finishedAt": "2026-11-28T14:23:36.337Z"
+}

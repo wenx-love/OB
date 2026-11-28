@@ -11,12 +11,14 @@
  *        - ![] / !![]、十六进制等进制数字、obj["a"] → obj.a；
  *        - 字面量条件的分支：if(true){…} 保留为原块（作用域不变），被删除的分支里只要有
  *          var 或函数声明（会提升）就不删；条件表达式取对应分支。
+ *        - 只读对象映射：证明对象建立前没有代码能看到它、之后只被读取后，字面量属性读取换成字面量，
+ *          包装函数调用按求值顺序内联（O.gt(O.call(parseInt, x), 0) → parseInt(x) > 0）；
  *        - 固定调度表：经绑定、控制流与声明检查后按执行顺序移动 case 体，保留原文区间。
  *   3. 位置：每条变化记录节点在派生源码中的起止，换算回原文；original 是原文中对应的那段文本，
  *      line（从 1）/column（从 0）是它在原文中的起点。exact 为 false 表示节点起点落在
  *      运行时替换生成的字面量内部，或节点由前一步生成、没有自己的位置。
  *
- * 不进入本视图的规则（excludedRules）：按调用文本的静态解码、代理函数内联、对象映射推断、
+ * 不进入本视图的规则（excludedRules）：按调用文本的静态解码、代理函数内联、未经证明的对象映射推断、
  * 死解码器删除、标识符重命名。它们要么按文本扩散到未观测的同文本调用，
  * 要么无法逐位置证明等价；完整静态流水线仍可在 CLI 中使用。
  */
@@ -33,6 +35,7 @@ import {
   type DispatchUnflattenRejection,
   type SourceRange,
 } from './transforms/control-flow-recovery.js';
+import { inlineReadOnlyObjects, type ObjectRejection } from './transforms/read-only-objects.js';
 import type { File } from '@babel/types';
 
 export type RestoredViewRule =
@@ -42,7 +45,9 @@ export type RestoredViewRule =
   | 'hex-number'
   | 'static-member'
   | 'constant-branch'
-  | 'fixed-dispatch';
+  | 'fixed-dispatch'
+  | 'object-constant'
+  | 'object-proxy-call';
 
 export interface RestoredViewChange {
   kind: 'runtime' | 'static';
@@ -68,6 +73,10 @@ export interface RestoredView {
   runtime: ApplyResult;
   changes: RestoredViewChange[];
   dispatchRejections: DispatchUnflattenRejection[];
+  /** 证明不了只读、因而没有替换的对象（原文坐标） */
+  objectRejections: ObjectRejection[];
+  /** 证明为只读、做了替换的对象（原文坐标）与证明所依赖的前提 */
+  provenObjects: { object: string; line: number; column: number; assumptions: string[] }[];
   /**
    * 还原代码每一行（下标 = 行号 - 1）对应的原文偏移：该行第一个有位置的片段在不可变原文中的起点；无法定位时为 -1。
    * 展开的调度语句保留原节点，所以被移动的语句也能对回原文。用于把断点等原文位置对到右栏的行。
@@ -80,7 +89,7 @@ export interface RestoredView {
 export const EXCLUDED_RULES: { rule: string; reason: string }[] = [
   { rule: 'string-decoder', reason: '按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数' },
   { rule: 'inline-proxy', reason: '代理函数内联改变调用形态，无法逐位置证明与原调用等价' },
-  { rule: 'object-mapping', reason: '对象映射推断依赖对象未被改写，未做逐位置证明' },
+  { rule: 'object-mapping', reason: 'CLI 的对象映射推断不检查对象是否被改写；本视图只替换证明为只读的对象（object-constant / object-proxy-call）' },
   { rule: 'dead-decoder-removal', reason: '未观测的调用仍需要解码函数，不能删除' },
   { rule: 'identifier-rename', reason: '重命名属于推测，会破坏与原文的对应' },
 ];
@@ -155,11 +164,24 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   const ast = parseCode(derived);
   const raws: RawChange[] = [];
   let dispatchRejections: DispatchUnflattenRejection[] = [];
+  let objectRejections: ObjectRejection[] = [];
+  const provenObjects = new Map<string, { object: string; start: number | null; assumptions: string[] }>();
   let passes = 0;
   for (let i = 0; i < MAX_PASSES; i++) {
     const before = raws.length;
     foldLiterals(ast, raws);
     staticMembers(ast, raws);
+    // 只读对象：放在 staticMembers 之后（O["k"] 已是 O.k）、调度展开之前（O.k.split 变成字面量 split 后同一轮即可展开）
+    const objects = inlineReadOnlyObjects(ast);
+    for (const a of objects.applied) {
+      raws.push({ rule: a.kind, start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced });
+    }
+    objectRejections = objects.rejected;
+    for (const p of objects.proven) {
+      if (!objects.applied.some((a) => a.object === p.object)) continue;
+      const start = p.objectRange.start === null ? null : mapStart(p.objectRange.start).offset;
+      provenObjects.set(p.object + '@' + start, { object: p.object, start, assumptions: p.assumptions });
+    }
     radixNumbers(ast, raws);
     constantBranches(ast, raws);
     const dispatches = unflattenFixedDispatchers(ast);
@@ -209,6 +231,16 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     runtime,
     changes,
     dispatchRejections: dispatchRejections.map((r) => ({ ...r, ...originalLoop(r.loop) })),
+    provenObjects: [...provenObjects.values()].map((p) => ({
+      object: p.object,
+      ...(p.start === null ? { line: 0, column: -1 } : toLineCol(origLines, p.start)),
+      assumptions: p.assumptions,
+    })),
+    objectRejections: objectRejections.map((r) => {
+      const objectRange = originalRange(r.objectRange);
+      const pos = objectRange.start === null ? { line: 0, column: -1 } : toLineCol(origLines, objectRange.start);
+      return { ...r, objectRange, ...pos };
+    }),
     excludedRules: EXCLUDED_RULES,
     passes,
   };

@@ -1,0 +1,167 @@
+{
+  "schema": "ob-recover.o-object-accept/1",
+  "runNo": "20261128-O1",
+  "startedAt": "2026-11-28T14:07:30.397Z",
+  "note": "local controlled page: hpailist-2 archive (run-20261128T0454Z) decoder prefix, the outer IIFE first statement (_0x27a7e9, 319 properties) and _0x12a8a3 verbatim, plus local stubs; no website access",
+  "dist": {
+    "background.js": "29fdd0f1972887475bac9ce4f3adbffa8cf313bf1f3c88714e8946cc18356e17",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "2cc7b07bee9ab551a8bd7629ed98b36fad1322758f20883bc79427c5faba110d",
+    "sandbox.js": "b12bb5bcaf6f9f05145b423709f35d0e94cabb760c6c5a5a17d6f286c60450a2"
+  },
+  "page": "4463354c6babd65833cb833be784401e73893aa07e2de91adf30531164b4d178",
+  "breakpoint": {
+    "line": 11,
+    "column": 952
+  },
+  "userActions": [
+    {
+      "t": "2026-11-28T14:07:42.046Z",
+      "what": "点「连接」"
+    },
+    {
+      "t": "2026-11-28T14:07:42.368Z",
+      "what": "打开受控页"
+    },
+    {
+      "t": "2026-11-28T14:07:42.683Z",
+      "what": "在脚本列表里选中 object-dispatch-case.js"
+    },
+    {
+      "t": "2026-11-28T14:07:42.691Z",
+      "what": "在 Sources 第 11 行第 952 列（_0x12a8a3 的 case \"6\"：return _0x31841d;）下普通断点"
+    },
+    {
+      "t": "2026-11-28T14:07:43.494Z",
+      "what": "操作页面（触发签名流程 nextPage）"
+    },
+    {
+      "t": "2026-11-28T14:07:43.505Z",
+      "what": "（不悬停、不点任何按钮，只看面板）"
+    },
+    {
+      "t": "2026-11-28T14:07:44.941Z",
+      "what": "在 Sources 点继续运行"
+    }
+  ],
+  "checks": [
+    {
+      "name": "选中脚本并完成静态分析",
+      "pass": true,
+      "actual": "{\"kind\":\"ok\",\"scriptId\":\"9\"}"
+    },
+    {
+      "name": "页面停在用户自己的断点上（_0x12a8a3 的 return _0x31841d;）",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "_0x12a8a3",
+          "line": 10,
+          "col": 952
+        }
+      }
+    },
+    {
+      "name": "断点命中后自动读到 _0x12a8a3 里的解码值（含对象映射的键 vcXIS、iIBYf）",
+      "pass": false,
+      "actual": {
+        "missing": [
+          "(807, \"9YoY\") → \"vcXIS\"",
+          "(643, \"SSOs\") → \"split\"",
+          "(795, \"yBNh\") → \"iIBYf\"",
+          "(732, \"APtb\") → \"Signature\"",
+          "(475, \"Yjs6\") → \"updateString\"",
+          "(403, \"oSVl\") → \"init\""
+        ],
+        "result": "断点命中后自动分析当前函数：9 个调用点，9 个取得已确认的值。\n✅ _0x29ae5c(795,\"yBNh\") → \"iIBYf\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(403,\"oSVl\") → \"init\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(475,\"Yjs6\") → \"updateString\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(732,\"APtb\") → \"Signature\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(402,\"#V@t\") → \"CNBgI\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(638,\"51p5\") → \"uArDW\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(557,\"jJnQ\") → \"WQLSK\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(643,\"SSOs\") → \"split\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(807,\"9YoY\") → \"vcXIS\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: object-dispatch-case.js [9]\n\n替换数量: 9 / 9\n拒绝数量: 0\n\n已替换：\n  11:83: _0x29ae5c(807,\"9YoY\") → \"vcXIS\"\n  11:106: _0x29ae5c(643,\"SSOs\") → \"split\"\n  11:368: _0x29ae5c(557,\"jJnQ\") → \"WQLSK\"\n  11:504: _0x29ae5c(638,\"51p5\") → \"uArDW\"\n  11:559: _0x29ae5c(402,\"#V@t\") → \"CNBgI\"\n  11:676: _0"
+      }
+    },
+    {
+      "name": "右栏 _0x12a8a3 已按执行顺序 0|2|4|3|5|1|6 展开（没有 switch，语句从上到下）",
+      "pass": true,
+      "actual": {
+        "idx": [
+          90,
+          137,
+          204,
+          235,
+          290,
+          335,
+          551
+        ],
+        "fn": "var _0x12a8a3 = function (_0x31598b) {\n    var _0x29ae5c = _0x28f994;\n    var _0x530a75 = KEYUTIL.getKey(_0x1f3a57);\n    var _0x5d5442 = new KJUR.crypto.Signature({\n      alg: _0x27a7e9.UpsLY\n    });\n    _0x5d5442.init(_0x530a75);\n    _0x5d5442.updateString(_0x31598b);\n    var _0x31841d = hextob64(_0x5d5442.sign());\n    _0x50a076 && parseInt(_0x734831) > 0 && (_0x31841d = _0x1d50df(_0x1d50df(_0x31841d, parseInt(qccrkeys[2]), parseInt(qccrkeys[3]), parseInt(qccrkeys[4])), parseInt(qccrkeys[2]), parseInt(qccrkeys[3]), parseInt(qccrkeys[4])));\n    return _0x31841d;\n  };\n  "
+      }
+    },
+    {
+      "name": "右栏包装函数已内联（_0x27a7e9.ULCFg(_0x27a7e9.iIBYf(parseInt, x), 0) → parseInt(x) > 0；hextob64(…) 直接调用）",
+      "pass": true,
+      "actual": "var _0x12a8a3 = function (_0x31598b) {\n    var _0x29ae5c = _0x28f994;\n    var _0x530a75 = KEYUTIL.getKey(_0x1f3a57);\n    var _0x5d5442 = new KJUR.crypto.Signature({\n      alg: _0x27a7e9.UpsLY\n    });\n    _0x5d5442.init(_0x530a75);\n    _0x5d5442.updateString(_0x31598b);\n    var _0x31841d = hextob64(_0x5d5442.sign());\n    _0x50a076 && parseInt(_0x734831) > 0 && (_0x31841d = _0x1d50df(_0x1d50df(_0x31841d, parseInt(qccrkeys[2]), parseInt(qccrkeys[3]), parseInt(qccrkeys[4])), parseInt(qccrkeys[2]), parseInt(qccrkeys[3]), parseInt(qccrkeys[4])));\n    return _0x31841d;\n  };\n  "
+    },
+    {
+      "name": "左栏保留原文 _0x27a7e9[_0x29ae5c(807, \"9YoY\")]",
+      "pass": true,
+      "actual": true
+    },
+    {
+      "name": "右栏统计提示里 _0x27a7e9 不在「未替换的对象映射」中（已证明只读）",
+      "pass": true,
+      "actual": "未纳入视图的规则：\nstring-decoder：按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数\ninline-proxy：代理函数内联改变调用形态，无法逐位置证明与原调用等价\nobject-mapping：CLI 的对象映射推断不检查对象是否被改写；本视图只替换证明为只读的对象（object-constant / object-proxy-call）\ndead-decoder-removal：未观测的调用仍需要解码函数，不能删除\nidentifier-rename：重命名属于推测，会破坏与原文的对应"
+    },
+    {
+      "name": "两栏都跳到断点所在语句 return _0x31841d; 并标出",
+      "pass": true,
+      "actual": {
+        "orig": {
+          "count": 1,
+          "text": "return _0x31841d;",
+          "visible": true
+        },
+        "rec": {
+          "count": 1,
+          "text": "return _0x31841d;",
+          "visible": true
+        }
+      }
+    },
+    {
+      "name": "自动分析之后页面仍停在用户断点上",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "_0x12a8a3",
+          "line": 10,
+          "col": 952
+        }
+      }
+    },
+    {
+      "name": "继续运行后页面结果不受影响（页面执行的仍是原始脚本）",
+      "pass": true,
+      "actual": "b64(sig[SHA1withRSA|key(PEM)|page2])~2~3~4~2~3~4"
+    }
+  ],
+  "steps": {
+    "setBreakpoint": {
+      "ok": true
+    },
+    "autoResult": "断点命中后自动分析当前函数：9 个调用点，9 个取得已确认的值。\n✅ _0x29ae5c(795,\"yBNh\") → \"iIBYf\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(403,\"oSVl\") → \"init\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(475,\"Yjs6\") → \"updateString\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(732,\"APtb\") → \"Signature\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(402,\"#V@t\") → \"CNBgI\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(638,\"51p5\") → \"uArDW\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(557,\"jJnQ\") → \"WQLSK\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(643,\"SSOs\") → \"split\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(807,\"9YoY\") → \"vcXIS\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: object-dispatch-case.js [9]\n\n替换数量: 9 / 9\n拒绝数量: 0\n\n已替换：\n  11:83: _0x29ae5c(807,\"9YoY\") → \"vcXIS\"\n  11:106: _0x29ae5c(643,\"SSOs\") → \"split\"\n  11:368: _0x29ae5c(557,\"jJnQ\") → \"WQLSK\"\n  11:504: _0x29ae5c(638,\"51p5\") → \"uArDW\"\n  11:559: _0x29ae5c(402,\"#V@t\") → \"CNBgI\"\n  11:676: _0x29ae5c(732,\"APtb\") → \"Signature\"\n  11:750: _0x29ae5c(475,\"Yjs6\") → \"updateString\"\n  11:811: _0x29ae5c(403,\"oSVl\") → \"init\"\n  11:886: _0x29ae5c(795,\"yBNh\") → \"iIBYf\"\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。",
+    "rightPaneFunction": "var _0x12a8a3 = function (_0x31598b) {\n    var _0x29ae5c = _0x28f994;\n    var _0x530a75 = KEYUTIL.getKey(_0x1f3a57);\n    var _0x5d5442 = new KJUR.crypto.Signature({\n      alg: _0x27a7e9.UpsLY\n    });\n    _0x5d5442.init(_0x530a75);\n    _0x5d5442.updateString(_0x31598b);\n    var _0x31841d = hextob64(_0x5d5442.sign());\n    _0x50a076 && parseInt(_0x734831) > 0 && (_0x31841d = _0x1d50df(_0x1d50df(_0x31841d, parseInt(qccrkeys[2]), parseInt(qccrkeys[3]), parseInt(qccrkeys[4])), parseInt(qccrkeys[2]), parseInt(qccrkeys[3]), parseInt(qccrkeys[4])));\n    return _0x31841d;\n  };\n  ",
+    "statsTitle": "未纳入视图的规则：\nstring-decoder：按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数\ninline-proxy：代理函数内联改变调用形态，无法逐位置证明与原调用等价\nobject-mapping：CLI 的对象映射推断不检查对象是否被改写；本视图只替换证明为只读的对象（object-constant / object-proxy-call）\ndead-decoder-removal：未观测的调用仍需要解码函数，不能删除\nidentifier-rename：重命名属于推测，会破坏与原文的对应",
+    "jump": {
+      "orig": {
+        "count": 1,
+        "text": "return _0x31841d;",
+        "visible": true
+      },
+      "rec": {
+        "count": 1,
+        "text": "return _0x31841d;",
+        "visible": true
+      }
+    }
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "finishedAt": "2026-11-28T14:07:45.248Z"
+}

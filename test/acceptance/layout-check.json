@@ -690,7 +690,7 @@
         "toolbarFile": "a-very-long-obfuscated-bundle-name-with-hash-3f9a2c7d1e8b4a6f5c0d9e2b7a1c3f84.chunk.min.js",
         "firstItemTitleHasFullUrl": true,
         "recoverDone": false,
-        "recoverStatus": "✅ 还原视图 (70ms) — 运行时替换 0 处，静态化简 1 处；没有对应的运行时脚本（URL 与源码都相同），视图只含静态化简",
+        "recoverStatus": "✅ 还原视图 (87ms) — 运行时替换 0 处，静态化简 1 处；没有对应的运行时脚本（URL 与源码都相同），视图只含静态化简",
         "transformCount": "1",
         "copyButtonsEnabled": [
           true,
@@ -780,7 +780,7 @@
         "captureCards": 30,
         "captureExpand": {
           "open1": true,
-          "bodyH1": 341,
+          "bodyH1": 363,
           "open2": false,
           "bodyH2": 0
         },
@@ -1506,7 +1506,7 @@
         "toolbarFile": "a-very-long-obfuscated-bundle-name-with-hash-3f9a2c7d1e8b4a6f5c0d9e2b7a1c3f84.chunk.min.js",
         "firstItemTitleHasFullUrl": true,
         "recoverDone": false,
-        "recoverStatus": "✅ 还原视图 (31ms) — 运行时替换 0 处，静态化简 1 处；没有对应的运行时脚本（URL 与源码都相同），视图只含静态化简",
+        "recoverStatus": "✅ 还原视图 (49ms) — 运行时替换 0 处，静态化简 1 处；没有对应的运行时脚本（URL 与源码都相同），视图只含静态化简",
         "transformCount": "1",
         "copyButtonsEnabled": [
           true,
@@ -2322,7 +2322,7 @@
         "toolbarFile": "a-very-long-obfuscated-bundle-name-with-hash-3f9a2c7d1e8b4a6f5c0d9e2b7a1c3f84.chunk.min.js",
         "firstItemTitleHasFullUrl": true,
         "recoverDone": false,
-        "recoverStatus": "✅ 还原视图 (24ms) — 运行时替换 0 处，静态化简 1 处；没有对应的运行时脚本（URL 与源码都相同），视图只含静态化简",
+        "recoverStatus": "✅ 还原视图 (40ms) — 运行时替换 0 处，静态化简 1 处；没有对应的运行时脚本（URL 与源码都相同），视图只含静态化简",
         "transformCount": "1",
         "copyButtonsEnabled": [
           true,
@@ -3138,7 +3138,7 @@
         "toolbarFile": "a-very-long-obfuscated-bundle-name-with-hash-3f9a2c7d1e8b4a6f5c0d9e2b7a1c3f84.chunk.min.js",
         "firstItemTitleHasFullUrl": true,
         "recoverDone": false,
-        "recoverStatus": "✅ 还原视图 (23ms) — 运行时替换 0 处，静态化简 1 处；没有对应的运行时脚本（URL 与源码都相同），视图只含静态化简",
+        "recoverStatus": "✅ 还原视图 (32ms) — 运行时替换 0 处，静态化简 1 处；没有对应的运行时脚本（URL 与源码都相同），视图只含静态化简",
         "transformCount": "1",
         "copyButtonsEnabled": [
           true,

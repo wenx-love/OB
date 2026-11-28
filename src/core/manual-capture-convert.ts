@@ -402,3 +402,40 @@ export function rankCallSitesForPause(script: ValidationScript, sites: DecoderCa
     return { ...s, rank, distance: Math.abs(s.start - pauseOffset) };
   }).sort((a, b) => a.rank - b.rank || a.distance - b.distance);
 }
+
+/**
+ * O 行：暂停所在的最内层函数引用到的对象字面量（var X = { … }，且声明在该函数之外）在源码里的区间。
+ * 这些对象字面量里的解码调用在建立对象时已经执行过（例如 OB 外层 IIFE 开头的对象映射），
+ * 断点命中时可以只读地从解码函数缓存取值，作为这些调用点的运行时证据；右栏的只读对象证明再据此把属性读取换成字面量。
+ */
+export function objectLiteralRangesForPause(script: ValidationScript, pause: CdpPosition): { name: string; start: number; end: number }[] {
+  const { ast } = getScriptAst(script);
+  if (!ast) return [];
+  const starts = lineStartsOf(script.source);
+  const pauseOffset = (starts[pause.lineNumber] ?? 0) + pause.columnNumber;
+  let inner: any = null;
+  _traverse(ast, {
+    Function(p) {
+      const n = p.node;
+      if (n.start == null || n.end == null || pauseOffset < n.start || pauseOffset >= n.end) { p.skip(); return; }
+      inner = p;
+    },
+  });
+  if (!inner) return [];
+  const fnNode = inner.node as t.Function;
+  const out = new Map<t.Node, { name: string; start: number; end: number }>();
+  inner.traverse({
+    Identifier(p: any) {
+      if (!p.isReferencedIdentifier()) return;
+      const m = p.parentPath;
+      if (!m || !m.isMemberExpression() || m.node.object !== p.node) return;
+      const b = p.scope.getBinding(p.node.name);
+      if (!b || !b.path.isVariableDeclarator()) return;
+      const init = b.path.node.init;
+      if (!t.isObjectExpression(init) || init.start == null || init.end == null) return;
+      if (init.start >= fnNode.start! && init.end <= fnNode.end!) return; // 在暂停所在函数里：已按 ★ 调用点处理
+      out.set(init, { name: p.node.name, start: init.start, end: init.end });
+    },
+  });
+  return [...out.values()];
+}

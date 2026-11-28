@@ -428,6 +428,8 @@ function apply(plan: Plan): DispatchUnflattenRecord {
  * 内层先于外层处理；已展开的语句保留原节点（含原文 start / end）。
  */
 export function unflattenFixedDispatchers(ast: File): DispatchUnflattenResult {
+  // 之前的变换（例如只读对象替换）可能改动过 AST：丢掉缓存的路径与作用域，按当前 AST 重新建立绑定信息
+  (traverse as any).cache?.clear?.();
   const applied: DispatchUnflattenRecord[] = [];
   const rejected: DispatchUnflattenRejection[] = [];
   const seen = new WeakSet<t.Node>();
