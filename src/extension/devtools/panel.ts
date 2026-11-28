@@ -158,28 +158,77 @@ window.addEventListener('message', (e) => {
 
 // ── 脚本捕获 ──
 
+// 2026-11-28（L1 j-20261128-04）：onNavigated 在同一文档内的地址变化（history.pushState、hash）也会触发，
+// 而 qccqcc 的「下一页」正是 pushState。文档和脚本都没变，旧代码却清空了列表和选中，运行器因此在面板内预检之前停止。
+// 现在先读被检查页面的文档身份（performance.timeOrigin 与 location.href）。只有读取成功、location.href 等于 onNavigated 报告的新地址、
+// 并且 timeOrigin 等于记录值时，才算同一文档、保留列表；其余情况（读不到、读到旧文档、timeOrigin 不同）一律按新文档清空。
+// 记录值在每次收进脚本时刷新，所以页面从 about:blank 打开时的首次读取不会留下错误的记录。
+// 判定是异步的：判定完成之前到达的脚本先排在 navGate 之后，免得新文档的同 URL 脚本被当作旧列表里的重复项丢掉。
+interface DocIdentity { timeOrigin: number; href: string }
+let documentIdentity: DocIdentity | null = null;
+let navGate: Promise<void> = Promise.resolve();
+const navLog: Array<{ at: number; url: string; read: DocIdentity | null; recorded: DocIdentity | null; decision: 'same-document' | 'new-document' }> = [];
+function readDocumentIdentity(): Promise<DocIdentity | null> {
+  return new Promise((resolve) => {
+    try {
+      chrome.devtools.inspectedWindow.eval('JSON.stringify([performance.timeOrigin, location.href])', (value: any, exInfo: any) => {
+        if (exInfo || typeof value !== 'string') { resolve(null); return; }
+        try {
+          const [timeOrigin, href] = JSON.parse(value);
+          resolve(typeof timeOrigin === 'number' && typeof href === 'string' ? { timeOrigin, href } : null);
+        } catch { resolve(null); }
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+function refreshDocumentIdentity(): void {
+  navGate = navGate.then(() => readDocumentIdentity()).then((id) => { if (id) documentIdentity = id; });
+}
+
+function resetForNewDocument(): void {
+  scripts.length = 0;
+  activeScript = null;
+  scriptListEl.innerHTML = '';
+  scriptCountEl.textContent = '0';
+  codeOriginal.textContent = '';
+  codeRecovered.textContent = '';
+  setStatus('页面已刷新，等待脚本...');
+}
+
 if (chrome.devtools?.network) {
+  refreshDocumentIdentity();
   chrome.devtools.network.onRequestFinished.addListener((request: any) => {
     const url = request.request.url;
     const mime = request.response?.content?.mimeType || '';
     const isJS = mime.includes('javascript') || mime.includes('ecmascript') || /\.js(\?|$)/i.test(url);
     if (!isJS) return;
-    if (scripts.some(s => s.url === url)) return;
-
-    request.getContent((body: string) => {
-      if (!body || body.length < 100) return;
-      addScript(url, body);
+    navGate.then(() => {
+      if (scripts.some(s => s.url === url)) return;
+      request.getContent((body: string) => {
+        if (!body || body.length < 100) return;
+        if (scripts.some(s => s.url === url)) return;
+        addScript(url, body);
+        refreshDocumentIdentity();
+      });
     });
   });
 
-  chrome.devtools.network.onNavigated.addListener(() => {
-    scripts.length = 0;
-    activeScript = null;
-    scriptListEl.innerHTML = '';
-    scriptCountEl.textContent = '0';
-    codeOriginal.textContent = '';
-    codeRecovered.textContent = '';
-    setStatus('页面已刷新，等待脚本...');
+  chrome.devtools.network.onNavigated.addListener((url: string) => {
+    navGate = navGate.then(() => readDocumentIdentity()).then((now) => {
+      const recorded = documentIdentity;
+      const same = !!now && !!recorded && now.href === url && now.timeOrigin === recorded.timeOrigin;
+      navLog.push({ at: Date.now(), url, read: now, recorded, decision: same ? 'same-document' : 'new-document' });
+      if (navLog.length > 20) navLog.shift();
+      if (same) {
+        documentIdentity = now;
+        setStatus('同一文档内的地址变化（pushState 或 hash），脚本列表保留');
+        return;
+      }
+      documentIdentity = now;
+      resetForNewDocument();
+    });
   });
 }
 
@@ -1669,6 +1718,10 @@ URL: ${t.script.url}
  * 按脚本的实际断点数，以及目标脚本最近一次分析任务的真实状态与耗时。
  */
 (globalThis as any).__obRecoverPanel = {
+  /** 最近 20 次 onNavigated 的文档身份判定（只读，供验收与排查） */
+  getNavigationLog() {
+    return navLog.map((e) => ({ ...e }));
+  },
   getCaptureTarget() {
     const t = captureTarget;
     if (!t) return null;

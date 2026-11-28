@@ -24,5 +24,22 @@ const out = {
   reasonCodes: tally(groups.flatMap((g: any) => (g.reasons || []).map((r: any) => r.code))),
   sampleReasons: groups.slice(0, 2).map((g: any) => ({ status: g.status, reasons: (g.reasons || []).map((r: any) => r.code + ': ' + String(r.message).slice(0, 160)) })),
   dryRun: { candidates: dry.candidates.length, rejections: dry.rejections.length, rejectionCodes: tally(dry.rejections.flatMap((r: any) => r.reasons.map((x: any) => x.code))) },
+  referenceCheck: null as any,
 };
+// 每个预检候选按位置对照所属归档的独立参考（DeepSeek，不取自 OB-Recover）：值不同、或落在应拒绝的位置，都记为误替换
+try {
+  const ref = JSON.parse(readFileSync(dir + 'reference/call-sites.json', 'utf8'));
+  const cls = JSON.parse(readFileSync(dir + 'reference/expected-classification.json', 'utf8'));
+  const key = (l: number, c: number) => l + ':' + c;
+  const refBy = new Map(ref.sites.map((x: any) => [key(x.lineNumber, x.columnNumber), x]));
+  const clsBy = new Map(cls.sites.map((x: any) => [key(x.position.lineNumber, x.position.columnNumber), x.category]));
+  const rows = dry.candidates.map((c: any) => {
+    const k = key(c.position.lineNumber, c.position.columnNumber);
+    const r: any = refBy.get(k);
+    const expected = r ? JSON.stringify(r.returnValue?.value) : null;
+    const verdict = !r ? 'outside-reference' : clsBy.get(k) !== 'correct-replacement' ? 'replaced-a-site-that-must-be-rejected' : expected === c.replacement ? 'correct' : 'wrong-value';
+    return { position: k, callText: c.callText, replacement: c.replacement, expected, verdict };
+  });
+  out.referenceCheck = { archiveSha256: cls.sourceSha256, candidates: rows.length, verdicts: tally(rows.map((r: any) => r.verdict)), falseReplacements: rows.filter((r: any) => r.verdict !== 'correct').length, rows };
+} catch (e: any) { out.referenceCheck = { error: String(e?.message ?? e) }; }
 console.log(JSON.stringify(out, null, 2));

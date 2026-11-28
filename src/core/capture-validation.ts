@@ -24,6 +24,7 @@ import { findCallPathsAt, findFunctionPathsByEntry, resolveFunctionName } from '
 import { analyzeFunctionFeatures, type FunctionFeatures } from './function-features.js';
 import { fmtValue, helperProblems, MAX_HELPER_DEPTH, outerMutableReads, replacementOf, type HelperReport } from './replacement-safety.js';
 import { resolveCalleeIdentity } from './callee-identity.js';
+import { applyPrivateCache } from './private-cache.js';
 
 export type ValidationStatus = 'pending' | 'verified' | 'unstable' | 'failed' | 'insufficient';
 
@@ -231,7 +232,8 @@ export function getFunctionInfo(script: ValidationScript, entry: CdpPosition): F
     const hits = findFunctionPathsByEntry(a.ast, entry);
     if (hits.length === 0) info = { found: 'not-found', name: null, features: null };
     else if (hits.length > 1) info = { found: 'ambiguous', name: null, features: null };
-    else info = { found: 'found', name: resolveFunctionName(hits[0]), features: analyzeFunctionFeatures(hits[0]) };
+    // I2 第 3 条：可证明的私有取值缓存写入由阻塞降为备注（src/core/private-cache.ts）
+    else info = { found: 'found', name: resolveFunctionName(hits[0]), features: applyPrivateCache(hits[0], analyzeFunctionFeatures(hits[0])) };
   }
   a.fns.set(k, info);
   return info;

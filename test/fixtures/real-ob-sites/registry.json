@@ -33,7 +33,7 @@
       "referenceSites": 823,
       "runId": "20261110T1458Z",
       "status": "blocked",
-      "statusSummary": "First L1 business-site data (j-20261128-04, archive run-20261128T0454Z, QccJsWebVer 2026.11.4.1): 90 of 810 business sites executed in the capture window after the next-page click; 27 observed 2+ times with one value, 63 once, 0 conflicts; all 90 values equal the independent reference. The 13 rotation sites ran before capture. Validation: 89 groups, all unstable with dependency-suspected (inner _0x374d writes the outer parameter _0x5dacbd used as a value cache), so 0 candidates and 0 replacements; measurement is partial (2 truncated records). Remaining block: provable cache-write recognition (I2 rule 3), a user decision.",
+      "statusSummary": "First L1 business-site data (j-20261128-04, archive run-20261128T0454Z, QccJsWebVer 2026.11.4.1): 90 of 810 business sites executed in the capture window after the next-page click; 27 observed 2+ times with one value, 63 once, 0 conflicts; all 90 values equal the independent reference. The 13 rotation sites ran before capture. Validation: 89 groups, all unstable with dependency-suspected (inner _0x374d writes the outer parameter _0x5dacbd used as a value cache), so 0 candidates and 0 replacements; measurement is partial (2 truncated records). Remaining block: provable cache-write recognition (I2 rule 3), a user decision. 2026-11-28 I2 rule 3 (provable private value cache) recomputed offline on the same 89 real records: 89/89 groups verified, 90 dry-run candidates, 90/90 equal to the independent reference, 0 false replacements. Not yet applied in the live panel: the panel kept dropping its script list on the pushState page turn, fixed and accepted locally (samedoc-nav O3 5/5); an in-panel apply with the three live hashes needs one more authorized run.",
       "latestLiveAttempt": {
         "runId": "j-20261128-04",
         "archiveRun": "run-20261128T0454Z",
@@ -73,7 +73,8 @@
         },
         "raw": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/observed/raw-run.j-20261128-04.json",
         "summary": "test/acceptance/p47-j-l1-sites-j-20261128-04.json",
-        "offlineValidation": "test/acceptance/p47-j-l1-offline-validate-j-20261128-04.json"
+        "offlineValidation": "test/acceptance/p47-j-l1-offline-validate-j-20261128-04.json",
+        "offlineValidationRule3": "test/acceptance/p47-j-l1-offline-validate-j-20261128-04-rule3.json"
       },
       "report": "docs/PHASE4.7-L1-QCCQCC-REPORT.md",
       "authorization": "user confirmed the right to test; anonymous access",

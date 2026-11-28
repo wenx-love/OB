@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-DTJ_Quub.js";
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperProblems, M as MAX_HELPER_DEPTH, b as findCallPathsAt, c as resolveCalleeIdentity, d as replacementParentProblem, e as functionOfBinding, t as tryStaticEval, i as fmtValue, j as resolveFunctionName } from "./chunks/__vite-browser-external-CQ7i1lXi.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperProblems, M as MAX_HELPER_DEPTH, b as findCallPathsAt, c as resolveCalleeIdentity, d as replacementParentProblem, e as functionOfBinding, t as tryStaticEval, i as fmtValue, j as resolveFunctionName } from "./chunks/__vite-browser-external-Dq6gsTfV.js";
 const STORAGE_KEY = "ob_recover_layout_v1";
 const DEFAULT_PREFS = {
   sidebar: "auto",
@@ -1554,26 +1554,74 @@ window.addEventListener("message", (e) => {
     setStatus("就绪");
   }
 });
+let documentIdentity = null;
+let navGate = Promise.resolve();
+const navLog = [];
+function readDocumentIdentity() {
+  return new Promise((resolve) => {
+    try {
+      chrome.devtools.inspectedWindow.eval("JSON.stringify([performance.timeOrigin, location.href])", (value, exInfo) => {
+        if (exInfo || typeof value !== "string") {
+          resolve(null);
+          return;
+        }
+        try {
+          const [timeOrigin, href] = JSON.parse(value);
+          resolve(typeof timeOrigin === "number" && typeof href === "string" ? { timeOrigin, href } : null);
+        } catch {
+          resolve(null);
+        }
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+function refreshDocumentIdentity() {
+  navGate = navGate.then(() => readDocumentIdentity()).then((id) => {
+    if (id) documentIdentity = id;
+  });
+}
+function resetForNewDocument() {
+  scripts.length = 0;
+  activeScript = null;
+  scriptListEl.innerHTML = "";
+  scriptCountEl.textContent = "0";
+  codeOriginal.textContent = "";
+  codeRecovered.textContent = "";
+  setStatus("页面已刷新，等待脚本...");
+}
 if (chrome.devtools?.network) {
+  refreshDocumentIdentity();
   chrome.devtools.network.onRequestFinished.addListener((request) => {
     const url = request.request.url;
     const mime = request.response?.content?.mimeType || "";
     const isJS = mime.includes("javascript") || mime.includes("ecmascript") || /\.js(\?|$)/i.test(url);
     if (!isJS) return;
-    if (scripts.some((s) => s.url === url)) return;
-    request.getContent((body) => {
-      if (!body || body.length < 100) return;
-      addScript(url, body);
+    navGate.then(() => {
+      if (scripts.some((s) => s.url === url)) return;
+      request.getContent((body) => {
+        if (!body || body.length < 100) return;
+        if (scripts.some((s) => s.url === url)) return;
+        addScript(url, body);
+        refreshDocumentIdentity();
+      });
     });
   });
-  chrome.devtools.network.onNavigated.addListener(() => {
-    scripts.length = 0;
-    activeScript = null;
-    scriptListEl.innerHTML = "";
-    scriptCountEl.textContent = "0";
-    codeOriginal.textContent = "";
-    codeRecovered.textContent = "";
-    setStatus("页面已刷新，等待脚本...");
+  chrome.devtools.network.onNavigated.addListener((url) => {
+    navGate = navGate.then(() => readDocumentIdentity()).then((now) => {
+      const recorded = documentIdentity;
+      const same = !!now && !!recorded && now.href === url && now.timeOrigin === recorded.timeOrigin;
+      navLog.push({ at: Date.now(), url, read: now, recorded, decision: same ? "same-document" : "new-document" });
+      if (navLog.length > 20) navLog.shift();
+      if (same) {
+        documentIdentity = now;
+        setStatus("同一文档内的地址变化（pushState 或 hash），脚本列表保留");
+        return;
+      }
+      documentIdentity = now;
+      resetForNewDocument();
+    });
   });
 }
 function addScript(url, source) {
@@ -2679,6 +2727,10 @@ URL: ${t.script.url}
 源码指纹: ${t.sourceHash}`;
 }
 globalThis.__obRecoverPanel = {
+  /** 最近 20 次 onNavigated 的文档身份判定（只读，供验收与排查） */
+  getNavigationLog() {
+    return navLog.map((e) => ({ ...e }));
+  },
   getCaptureTarget() {
     const t = captureTarget;
     if (!t) return null;

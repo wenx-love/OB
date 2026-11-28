@@ -49,22 +49,38 @@ const MAX_ALIAS_DEPTH = 16;
 
 // ── 每份 AST 只扫描一次：直接 eval 调用、按名字索引的函数声明 ──
 
-interface ProgramIndex {
+export interface ProgramIndex {
   evals: NodePath<t.CallExpression>[];
   functionDecls: Map<string, NodePath<t.FunctionDeclaration>[]>;
+  /**
+   * 脚本里以明文写出的内置对象改写（`Array.prototype.concat = …`、`Object.defineProperty(Array.prototype, …)` 等）。
+   * 解码器本身也依赖内置函数，整个产品都以内置对象未被改写为前提；这里只拦截本脚本里看得见的改写，
+   * 其他脚本的改写或用计算属性名写出的改写属于已知局限。
+   */
+  builtinPatches: string[];
 }
 const indexCache = new WeakMap<t.Node, ProgramIndex>();
 
-function programIndex(anyPath: NodePath): ProgramIndex {
+export function programIndex(anyPath: NodePath): ProgramIndex {
   const program = anyPath.scope.getProgramParent().path;
   let idx = indexCache.get(program.node);
   if (idx) return idx;
-  const built: ProgramIndex = { evals: [], functionDecls: new Map() };
+  const built: ProgramIndex = { evals: [], functionDecls: new Map(), builtinPatches: [] };
+  const patch = (chain: string[] | null) => { if (touchesBuiltin(chain) && built.builtinPatches.length < 20) built.builtinPatches.push(chain!.join('.')); };
   program.traverse({
     // 可选调用 eval?.() 是间接 eval，只在全局作用域执行，归入已知局限
     CallExpression(p) {
       if (t.isIdentifier(p.node.callee, { name: 'eval' })) built.evals.push(p);
+      const callee = globalChain(p.node.callee, p.scope);
+      if (callee && DEFINE_CALLS.has(callee.join('.')) && p.node.arguments[0]) patch(globalChain(p.node.arguments[0], p.scope));
     },
+    AssignmentExpression(p) {
+      const left = p.node.left;
+      if (t.isMemberExpression(left)) patch(globalChain(left, p.scope));
+      else if (t.isIdentifier(left)) patch(globalChain(left, p.scope)); // Array = … 这类直接改写全局名字
+    },
+    UpdateExpression(p) { if (t.isMemberExpression(p.node.argument)) patch(globalChain(p.node.argument, p.scope)); },
+    UnaryExpression(p) { if (p.node.operator === 'delete' && t.isMemberExpression(p.node.argument)) patch(globalChain(p.node.argument, p.scope)); },
     FunctionDeclaration(p) {
       const name = p.node.id?.name;
       if (!name) return;
@@ -77,7 +93,7 @@ function programIndex(anyPath: NodePath): ProgramIndex {
   return built;
 }
 
-function isWithin(p: NodePath, ancestor: NodePath): boolean {
+export function isWithin(p: NodePath, ancestor: NodePath): boolean {
   return p.node === ancestor.node || !!p.findParent((q) => q.node === ancestor.node);
 }
 
@@ -87,7 +103,7 @@ function varScopeOf(scope: Scope): Scope {
 
 /** 字面量 eval 代码会声明或改写的名字；代码无法读取或含有无法静态分析的结构时返回 null */
 const evalWritesCache = new WeakMap<t.Node, Set<string> | null>();
-function evalWrites(e: NodePath<t.CallExpression>): Set<string> | null {
+export function evalWrites(e: NodePath<t.CallExpression>): Set<string> | null {
   if (evalWritesCache.has(e.node)) return evalWritesCache.get(e.node)!;
   const result = computeEvalWrites(e.node);
   evalWritesCache.set(e.node, result);
@@ -214,6 +230,49 @@ function wrapperPrefixProblem(outer: NodePath<t.FunctionDeclaration>, fn: NodePa
 const isPlainLiteral = (n: t.Node | null | undefined): boolean =>
   t.isStringLiteral(n) || t.isNumericLiteral(n) || t.isBooleanLiteral(n) || t.isNullLiteral(n);
 
+/** 表达式的值可证明是新建的数组：数组字面量、数组字面量的 .concat(可证明数组…)，或每条 return 都返回可证明数组的 IIFE */
+function provablyArray(n: t.Node | null | undefined): boolean {
+  if (t.isArrayExpression(n)) return true;
+  if (!t.isCallExpression(n)) return false;
+  const c = n.callee;
+  if (t.isMemberExpression(c)) return !c.computed && t.isIdentifier(c.property, { name: 'concat' }) && t.isArrayExpression(c.object) && n.arguments.every((a) => provablyArray(a));
+  if (!t.isFunctionExpression(c) || n.arguments.length > 0) return false;
+  const body = c.body.body;
+  if (body.length === 0 || !t.isReturnStatement(body[body.length - 1])) return false;
+  let ok = true;
+  const visit = (node: t.Node): void => {
+    if (!ok) return;
+    if (t.isFunction(node)) return; // 嵌套函数里的 return 不属于这个 IIFE
+    if (t.isReturnStatement(node) && !provablyArray(node.argument)) { ok = false; return; }
+    for (const key of t.VISITOR_KEYS[node.type] ?? []) {
+      const v = (node as any)[key];
+      if (Array.isArray(v)) v.forEach((x) => x && visit(x));
+      else if (v && typeof v.type === 'string') visit(v);
+    }
+  };
+  body.forEach(visit);
+  return ok;
+}
+
+const BUILTIN_ROOTS = new Set(['Array', 'Object', 'Symbol', 'Function', 'Reflect']);
+const GLOBAL_ROOTS = new Set(['window', 'globalThis', 'self']);
+const DEFINE_CALLS = new Set(['Object.defineProperty', 'Object.defineProperties', 'Object.setPrototypeOf', 'Object.assign', 'Reflect.defineProperty', 'Reflect.set', 'Reflect.setPrototypeOf']);
+
+/** 成员链的文本形式（计算属性记为 [computed]）；根是未声明的全局名字时返回链，否则 null */
+function globalChain(n: t.Node, scope: Scope): string[] | null {
+  const chain: string[] = [];
+  let cur: t.Node = n;
+  while (t.isMemberExpression(cur)) {
+    chain.unshift(!cur.computed && t.isIdentifier(cur.property) ? cur.property.name : t.isStringLiteral(cur.property) ? cur.property.value : '[computed]');
+    cur = cur.object;
+  }
+  if (!t.isIdentifier(cur) || scope.getBinding(cur.name)) return null;
+  chain.unshift(cur.name);
+  return chain;
+}
+const touchesBuiltin = (chain: string[] | null): boolean =>
+  !!chain && (BUILTIN_ROOTS.has(chain[0]) || (GLOBAL_ROOTS.has(chain[0]) && BUILTIN_ROOTS.has(chain[1] ?? '')));
+
 /**
  * 包装委托之前调用的辅助函数（jsjiami 的字符串数组函数 `_0x3a3a`）只能是「纯取值」的形状（2026-11-28 K 行第二轮反例）：
  *   - 用字面量和已声明的变量构造数组，可用 `[…].concat(…)` 拼接；
@@ -273,7 +332,13 @@ function pureHelperProblem(hp: NodePath<t.Function>, hb: Binding, name: string):
       if (t.isCallExpression(n)) {
         const callee = n.callee;
         if (t.isFunctionExpression(callee)) { if (!n.arguments.every(isPlainLiteral)) fail(p, '立即调用的函数参数不全是字面量'); return; }
-        if (t.isMemberExpression(callee)) { if (!n.arguments.every((a) => t.isArrayExpression(a) || t.isCallExpression(a))) fail(p, 'concat 的参数不是数组'); return; }
+        if (t.isMemberExpression(callee)) {
+          // concat 会读取每个参数的 Symbol.isConcatSpreadable：参数必须可证明是数组，用户对象上的 getter 才进不来（K 行第三轮反例）
+          if (!n.arguments.every((a) => provablyArray(a))) { fail(p, 'concat 的参数不能证明是数组（对象参数的 Symbol.isConcatSpreadable getter 会被执行）'); return; }
+          const patches = programIndex(p).builtinPatches;
+          if (patches.length > 0) { fail(p, `脚本里改写了内置对象（${patches[0]}），不能确认 concat 没有被替换`); return; }
+          return;
+        }
         if (t.isIdentifier(callee, { name }) && n === selfCall && selfCallOk && p.scope.getBinding(name) === hb) return;
         fail(p, '调用了其他函数或方法');
         return;

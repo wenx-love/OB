@@ -1,5 +1,5 @@
 import { _ as _traverse, l as libExports, a as libExports$1, p as parseCode } from "./parser-DKIpJGbN.js";
-const traverse$1 = typeof _traverse === "function" ? _traverse : _traverse.default;
+const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function entryPositionOf(fn) {
   if (!libExports.isBlockStatement(fn.body) || !fn.body.loc) return null;
   const end = fn.body.loc.end;
@@ -9,7 +9,7 @@ function entryPositionOf(fn) {
 }
 function findFunctionPathsByEntry(ast, entry) {
   const hits = [];
-  traverse$1(ast, {
+  traverse$2(ast, {
     Function(path) {
       const p = entryPositionOf(path.node);
       if (p && p.lineNumber === entry.lineNumber && p.columnNumber === entry.columnNumber) hits.push(path);
@@ -36,7 +36,7 @@ function resolveFunctionName(path) {
 function findCallPathsAt(ast, pos) {
   const line = pos.lineNumber + 1;
   const hits = [];
-  traverse$1(ast, {
+  traverse$2(ast, {
     CallExpression(path) {
       const n = path.node;
       const s = n.loc?.start;
@@ -287,18 +287,34 @@ function outerMutableReads(fn) {
   });
   return Array.from(found.values());
 }
-const traverse = typeof _traverse === "function" ? _traverse : _traverse.default;
+const traverse$1 = typeof _traverse === "function" ? _traverse : _traverse.default;
 const MAX_ALIAS_DEPTH = 16;
 const indexCache = /* @__PURE__ */ new WeakMap();
 function programIndex(anyPath) {
   const program = anyPath.scope.getProgramParent().path;
   let idx = indexCache.get(program.node);
   if (idx) return idx;
-  const built = { evals: [], functionDecls: /* @__PURE__ */ new Map() };
+  const built = { evals: [], functionDecls: /* @__PURE__ */ new Map(), builtinPatches: [] };
+  const patch = (chain) => {
+    if (touchesBuiltin(chain) && built.builtinPatches.length < 20) built.builtinPatches.push(chain.join("."));
+  };
   program.traverse({
     // 可选调用 eval?.() 是间接 eval，只在全局作用域执行，归入已知局限
     CallExpression(p) {
       if (libExports.isIdentifier(p.node.callee, { name: "eval" })) built.evals.push(p);
+      const callee = globalChain(p.node.callee, p.scope);
+      if (callee && DEFINE_CALLS.has(callee.join(".")) && p.node.arguments[0]) patch(globalChain(p.node.arguments[0], p.scope));
+    },
+    AssignmentExpression(p) {
+      const left = p.node.left;
+      if (libExports.isMemberExpression(left)) patch(globalChain(left, p.scope));
+      else if (libExports.isIdentifier(left)) patch(globalChain(left, p.scope));
+    },
+    UpdateExpression(p) {
+      if (libExports.isMemberExpression(p.node.argument)) patch(globalChain(p.node.argument, p.scope));
+    },
+    UnaryExpression(p) {
+      if (p.node.operator === "delete" && libExports.isMemberExpression(p.node.argument)) patch(globalChain(p.node.argument, p.scope));
     },
     FunctionDeclaration(p) {
       const name = p.node.id?.name;
@@ -346,7 +362,7 @@ function computeEvalWrites(call) {
   const addLoopTarget = (left) => {
     if (!libExports.isVariableDeclaration(left) && !libExports.isMemberExpression(left)) addTargets(left);
   };
-  traverse(ast, {
+  traverse$1(ast, {
     WithStatement() {
       unknown = true;
     },
@@ -439,6 +455,46 @@ function wrapperPrefixProblem(outer, fn, reserved) {
   return null;
 }
 const isPlainLiteral = (n) => libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n) || libExports.isNullLiteral(n);
+function provablyArray(n) {
+  if (libExports.isArrayExpression(n)) return true;
+  if (!libExports.isCallExpression(n)) return false;
+  const c = n.callee;
+  if (libExports.isMemberExpression(c)) return !c.computed && libExports.isIdentifier(c.property, { name: "concat" }) && libExports.isArrayExpression(c.object) && n.arguments.every((a) => provablyArray(a));
+  if (!libExports.isFunctionExpression(c) || n.arguments.length > 0) return false;
+  const body = c.body.body;
+  if (body.length === 0 || !libExports.isReturnStatement(body[body.length - 1])) return false;
+  let ok = true;
+  const visit = (node) => {
+    if (!ok) return;
+    if (libExports.isFunction(node)) return;
+    if (libExports.isReturnStatement(node) && !provablyArray(node.argument)) {
+      ok = false;
+      return;
+    }
+    for (const key of libExports.VISITOR_KEYS[node.type] ?? []) {
+      const v = node[key];
+      if (Array.isArray(v)) v.forEach((x) => x && visit(x));
+      else if (v && typeof v.type === "string") visit(v);
+    }
+  };
+  body.forEach(visit);
+  return ok;
+}
+const BUILTIN_ROOTS = /* @__PURE__ */ new Set(["Array", "Object", "Symbol", "Function", "Reflect"]);
+const GLOBAL_ROOTS = /* @__PURE__ */ new Set(["window", "globalThis", "self"]);
+const DEFINE_CALLS = /* @__PURE__ */ new Set(["Object.defineProperty", "Object.defineProperties", "Object.setPrototypeOf", "Object.assign", "Reflect.defineProperty", "Reflect.set", "Reflect.setPrototypeOf"]);
+function globalChain(n, scope) {
+  const chain = [];
+  let cur = n;
+  while (libExports.isMemberExpression(cur)) {
+    chain.unshift(!cur.computed && libExports.isIdentifier(cur.property) ? cur.property.name : libExports.isStringLiteral(cur.property) ? cur.property.value : "[computed]");
+    cur = cur.object;
+  }
+  if (!libExports.isIdentifier(cur) || scope.getBinding(cur.name)) return null;
+  chain.unshift(cur.name);
+  return chain;
+}
+const touchesBuiltin = (chain) => !!chain && (BUILTIN_ROOTS.has(chain[0]) || GLOBAL_ROOTS.has(chain[0]) && BUILTIN_ROOTS.has(chain[1] ?? ""));
 function pureHelperProblem(hp, hb, name) {
   if (!hp.node.params.every((p) => libExports.isIdentifier(p))) return "的形参不全是普通标识符";
   const body = hp.get("body");
@@ -508,7 +564,15 @@ function pureHelperProblem(hp, hb, name) {
           return;
         }
         if (libExports.isMemberExpression(callee)) {
-          if (!n.arguments.every((a) => libExports.isArrayExpression(a) || libExports.isCallExpression(a))) fail(p, "concat 的参数不是数组");
+          if (!n.arguments.every((a) => provablyArray(a))) {
+            fail(p, "concat 的参数不能证明是数组（对象参数的 Symbol.isConcatSpreadable getter 会被执行）");
+            return;
+          }
+          const patches = programIndex(p).builtinPatches;
+          if (patches.length > 0) {
+            fail(p, `脚本里改写了内置对象（${patches[0]}），不能确认 concat 没有被替换`);
+            return;
+          }
           return;
         }
         if (libExports.isIdentifier(callee, { name }) && n === selfCall && selfCallOk && p.scope.getBinding(name) === hb) return;
@@ -571,6 +635,9 @@ function checkWrapper(root, fn) {
   if (prefix) return bad(prefix);
   return { ok: true };
 }
+function isSelfReplacingWrapper(root, fn) {
+  return checkWrapper(root, fn).ok;
+}
 function rootMatches(root, fn) {
   const target = functionOfBinding(root);
   if (target && target.node === fn.node) return reassignedOutside(root, target) ? null : "direct";
@@ -628,6 +695,240 @@ function resolveCalleeIdentity(callPath, fn) {
     binding = nb;
   }
   return { ok: false, code: "callee-alias-too-deep", message: `别名链超过 ${MAX_ALIAS_DEPTH} 层：${chain.slice(0, 5).join(" → ")} …` };
+}
+const traverse = typeof _traverse === "function" ? _traverse : _traverse.default;
+const isLit = (n) => libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n) || libExports.isNullLiteral(n);
+const litKey = (n) => JSON.stringify([n.type, n.value ?? null]);
+function wrapperRootOf(fn) {
+  const assign = fn.parentPath;
+  if (!assign?.isAssignmentExpression({ operator: "=" }) || !libExports.isIdentifier(assign.node.left)) return null;
+  const root = assign.scope.getBinding(assign.node.left.name);
+  return root && isSelfReplacingWrapper(root, fn) ? root : null;
+}
+function returnedLocal(fn) {
+  const body = fn.node.body;
+  if (!libExports.isBlockStatement(body)) return null;
+  const last = body.body[body.body.length - 1];
+  if (!libExports.isReturnStatement(last)) return null;
+  const arg = libExports.isSequenceExpression(last.argument) ? last.argument.expressions[last.argument.expressions.length - 1] : last.argument;
+  if (!libExports.isIdentifier(arg)) return null;
+  const b = fn.scope.getBinding(arg.name);
+  return b && b.scope === fn.scope ? b : null;
+}
+function proveCache(fn, root, cache) {
+  const name = cache.identifier.name;
+  const bad = (reason) => ({ ok: false, cache: name, reason });
+  const outer = root.path;
+  if (cache.scope !== outer.scope) return bad(`${name} 不是包装 ${root.identifier.name} 的形参或局部变量`);
+  if (cache.kind !== "param" && !(cache.kind === "var" && cache.path.isVariableDeclarator() && !cache.path.node.init)) return bad(`${name} 不是形参或无初值的 var`);
+  const lastStmt = outer.node.body.body[outer.node.body.body.length - 1];
+  const delegation = lastStmt.argument.expressions[1];
+  let keyBinding = null;
+  const writes = [];
+  const reads = [];
+  const valueStores = [];
+  const sameKey = (k, at) => {
+    if (!libExports.isIdentifier(k)) return "缓存的键不是局部变量";
+    const kb2 = at.scope.getBinding(k.name);
+    if (!kb2 || kb2.scope !== fn.scope) return `缓存的键 ${k.name} 不是解码函数的局部变量`;
+    if (keyBinding && keyBinding !== kb2) return "缓存的读写使用了不同的键";
+    keyBinding = kb2;
+    return null;
+  };
+  for (const ref of cache.referencePaths) {
+    if (!isWithin(ref, fn)) {
+      if (delegation.arguments.includes(ref.node)) continue;
+      return bad(`${name} 在解码函数之外被读取（第 ${ref.node.loc?.start.line ?? "?"} 行）`);
+    }
+    if (ref.getFunctionParent()?.node !== fn.node) return bad(`${name} 在解码函数内嵌套的函数里被使用`);
+    const member = ref.parentPath;
+    if (!member?.isMemberExpression() || member.node.object !== ref.node || !member.node.computed) return bad(`${name} 不是以 ${name}[键] 的形式使用`);
+    const why = sameKey(member.node.property, member);
+    if (why) return bad(why);
+    const use = member.parentPath;
+    if (use.isAssignmentExpression({ operator: "=" }) && use.node.left === member.node) {
+      if (!libExports.isIdentifier(use.node.right)) return bad("写入缓存的不是一个局部变量");
+      const xb = use.scope.getBinding(use.node.right.name);
+      if (!xb || xb.scope !== fn.scope) return bad("写入缓存的不是解码函数的局部变量");
+      valueStores.push(xb);
+      writes.push(use.node);
+    } else if (use.isVariableDeclarator() && use.node.init === member.node && libExports.isIdentifier(use.node.id)) {
+      const lb = use.scope.getBinding(use.node.id.name);
+      if (!lb || lb.scope !== fn.scope || lb.constantViolations.length > 0) return bad("读出缓存的局部变量被改写");
+      reads.push(lb);
+    } else return bad(`${name}[键] 出现在缓存读写之外的位置`);
+  }
+  for (const v of cache.constantViolations) {
+    if (!isWithin(v, fn) || v.getFunctionParent()?.node !== fn.node) return bad(`${name} 在解码函数之外被赋值`);
+    const n = v.node;
+    if (!libExports.isAssignmentExpression(n, { operator: "=" }) || !(libExports.isIdentifier(n.right, { name: "arguments" }) || libExports.isObjectExpression(n.right) && n.right.properties.length === 0 || libExports.isArrayExpression(n.right) && n.right.elements.length === 0)) {
+      return bad(`${name} 的赋值不是新建缓存对象（arguments、{}、[]）`);
+    }
+    writes.push(n);
+  }
+  const kb = keyBinding;
+  if (!kb || writes.length === 0) return bad("没有找到缓存的读写");
+  if (kb.constantViolations.length > 0 || !kb.path.isVariableDeclarator()) return bad("缓存的键被改写或不是 var 声明");
+  const init = kb.path.node.init;
+  let pId = null;
+  let other = null;
+  if (libExports.isIdentifier(init)) pId = init;
+  else if (libExports.isBinaryExpression(init, { operator: "+" })) {
+    if (libExports.isIdentifier(init.left) && fn.scope.getBinding(init.left.name)?.kind === "param") {
+      pId = init.left;
+      other = init.right;
+    } else if (libExports.isIdentifier(init.right) && fn.scope.getBinding(init.right.name)?.kind === "param") {
+      pId = init.right;
+      other = init.left;
+    }
+  }
+  const pb = pId ? fn.scope.getBinding(pId.name) : void 0;
+  if (!pId || !pb || pb.kind !== "param" || pb.scope !== fn.scope) return bad("缓存的键不是由解码函数的形参构成");
+  if (other && !isLit(other)) {
+    if (!libExports.isIdentifier(other)) return bad("缓存键里形参之外的部分不是字面量或局部变量");
+    const eb = fn.scope.getBinding(other.name);
+    const einit = eb?.path.isVariableDeclarator() ? eb.path.node.init : null;
+    if (!eb || eb.scope !== fn.scope || eb.constantViolations.length > 0 || !libExports.isMemberExpression(einit) || !einit.computed || !libExports.isNumericLiteral(einit.property) || !libExports.isIdentifier(einit.object)) {
+      return bad("缓存键里形参之外的部分不是 A[数字]");
+    }
+    const ab = fn.scope.getBinding(einit.object.name);
+    if (!ab || ab.scope !== outer.scope || ab.constantViolations.length > 0) return bad("缓存键读取的数组不是包装的局部变量");
+  }
+  const topLevel = fn.node.body.body;
+  const keyStmt = kb.path.parentPath.node;
+  const keyIndex = topLevel.indexOf(keyStmt);
+  if (keyIndex < 0) return bad("缓存的键不在解码函数体顶层声明");
+  let adjusted = false;
+  for (const v of pb.constantViolations) {
+    const n = v.node;
+    const st = v.parentPath?.node;
+    const okShape = libExports.isAssignmentExpression(n, { operator: "=" }) && libExports.isBinaryExpression(n.right) && (n.right.operator === "-" || n.right.operator === "+") && libExports.isIdentifier(n.right.left, { name: pId.name }) && libExports.isNumericLiteral(n.right.right);
+    const idx = topLevel.indexOf(st);
+    if (!okShape || !libExports.isExpressionStatement(st) || idx < 0 || idx >= keyIndex || adjusted) return bad(`形参 ${pId.name} 在缓存键之外还被改写`);
+    adjusted = true;
+  }
+  const j = fn.node.params.findIndex((p) => libExports.isIdentifier(p, { name: pId.name }));
+  const ret = returnedLocal(fn);
+  if (!ret) return bad("解码函数末尾没有返回一个局部变量");
+  if (valueStores.some((x) => x !== ret)) return bad("写入缓存的值不是函数返回的值");
+  for (const lb of reads) {
+    const hit = ret.constantViolations.some((v) => libExports.isAssignmentExpression(v.node, { operator: "=" }) && libExports.isIdentifier(v.node.right, { name: lb.identifier.name }));
+    if (!hit) return bad("读出的缓存值没有作为返回值");
+  }
+  const calls = collectCalls(root, outer);
+  if (!calls.ok) return bad(calls.reason);
+  const byKey = /* @__PURE__ */ new Map();
+  const types = /* @__PURE__ */ new Set();
+  for (const args of calls.sites) {
+    if (args.length <= j) return bad("有调用点没有传入缓存键对应的实参");
+    const pk = args[j];
+    types.add(pk.type);
+    if (adjusted && (!libExports.isNumericLiteral(pk) || !Number.isFinite(pk.value))) return bad("键对应的实参不全是有限数字");
+    const rest = JSON.stringify(args.filter((_, i) => i !== j).map(litKey));
+    const k = litKey(pk);
+    if (byKey.has(k) && byKey.get(k) !== rest) return bad(`同一个键实参 ${pk.value} 配了不同的其余实参：缓存键没有覆盖全部参数`);
+    byKey.set(k, rest);
+  }
+  if (types.size > 1) return bad("键对应的实参类型不一致，P + E 可能把不同的实参映射到同一个键");
+  return { ok: true, cache: name, key: kb.identifier.name, keyParam: pId.name, writes, callSites: calls.sites.length };
+}
+function collectCalls(root, outer) {
+  const family = /* @__PURE__ */ new Set([root]);
+  const sites = [];
+  const queue = [root];
+  const lastStmt = outer.node.body.body[outer.node.body.body.length - 1];
+  const delegation = lastStmt.argument.expressions[1];
+  while (queue.length) {
+    const b = queue.shift();
+    for (const ref of b.referencePaths) {
+      const par = ref.parentPath;
+      if (isWithin(ref, outer)) {
+        if (par.node === delegation && delegation.callee === ref.node) continue;
+        if (par.isMemberExpression() && par.node.object === ref.node) continue;
+        return { ok: false, reason: `包装 ${root.identifier.name} 在自身内部第 ${ref.node.loc?.start.line ?? "?"} 行被当作值使用` };
+      }
+      if (par.isVariableDeclarator() && par.node.init === ref.node && libExports.isIdentifier(par.node.id)) {
+        const nb = par.scope.getBinding(par.node.id.name);
+        if (!nb || nb.constantViolations.length > 0) return { ok: false, reason: `别名 ${par.node.id.name} 被改写` };
+        if (!family.has(nb)) {
+          family.add(nb);
+          queue.push(nb);
+        }
+        continue;
+      }
+      if (par.isCallExpression() && par.node.callee === ref.node) {
+        if (!par.node.arguments.every((a) => isLit(a))) return { ok: false, reason: `第 ${par.node.loc?.start.line ?? "?"} 行以非字面量实参调用了解码函数` };
+        sites.push(par.node.arguments);
+        continue;
+      }
+      return { ok: false, reason: `解码函数 ${ref.node.type === "Identifier" ? ref.node.name : ""} 在第 ${ref.node.loc?.start.line ?? "?"} 行被当作值使用` };
+    }
+  }
+  for (const e of programIndex(outer).evals) {
+    const visible = [...family].filter((b) => isWithin(e, b.scope.path) && e.scope.getBinding(b.identifier.name) === b);
+    if (visible.length === 0) continue;
+    const writes = evalWrites(e);
+    if (writes === null) {
+      if (visible.some((b) => !b.scope.path.isProgram())) return { ok: false, reason: "能看见解码函数别名的 eval 内容无法读取" };
+      continue;
+    }
+    const arg = e.node.arguments[0];
+    const src = libExports.isStringLiteral(arg) ? arg.value : libExports.isTemplateLiteral(arg) ? arg.quasis[0]?.value.cooked ?? "" : "";
+    const names = new Set(visible.map((b) => b.identifier.name));
+    let failure = null;
+    const ast = libExports$1.parse(src, { sourceType: "script" });
+    for (let round = 0; round < 4; round++) {
+      traverse(ast, {
+        VariableDeclarator(p) {
+          if (libExports.isIdentifier(p.node.init) && names.has(p.node.init.name) && libExports.isIdentifier(p.node.id)) names.add(p.node.id.name);
+        }
+      });
+    }
+    traverse(ast, {
+      Identifier(p) {
+        if (failure || !names.has(p.node.name) || !p.isReferencedIdentifier()) return;
+        const par = p.parentPath;
+        if (par.isVariableDeclarator() && par.node.init === p.node) return;
+        if (par.isCallExpression() && par.node.callee === p.node) {
+          if (!par.node.arguments.every((a) => isLit(a))) failure = "eval 代码以非字面量实参调用了解码函数";
+          else sites.push(par.node.arguments);
+          return;
+        }
+        failure = "eval 代码把解码函数当作值使用";
+      }
+    });
+    if (failure) return { ok: false, reason: failure };
+  }
+  return { ok: true, sites };
+}
+function applyPrivateCache(fn, feats) {
+  if (!feats.blocking.some((f) => f.category === "outer-state-write")) return feats;
+  const root = wrapperRootOf(fn);
+  if (!root) return feats;
+  const outer = root.path;
+  const targets = /* @__PURE__ */ new Set();
+  fn.traverse({
+    AssignmentExpression(p) {
+      let left = p.node.left;
+      while (libExports.isMemberExpression(left)) left = left.object;
+      if (!libExports.isIdentifier(left)) return;
+      const b = p.scope.getBinding(left.name);
+      if (b && b.scope === outer.scope && b !== root) targets.add(b);
+    }
+  });
+  const proofs = [...targets].map((b) => proveCache(fn, root, b));
+  const proven = /* @__PURE__ */ new Set();
+  for (const pr of proofs) if (pr.ok) for (const w of pr.writes) proven.add((w.loc?.start.line ?? 0) + ":" + (w.loc?.start.column ?? 0));
+  if (proven.size === 0) return { ...feats, privateCaches: proofs };
+  const blocking = [];
+  const notes = [...feats.notes];
+  for (const f of feats.blocking) {
+    if (f.category === "outer-state-write" && proven.has(f.line + ":" + f.column)) {
+      const pr = proofs.find((x) => x.ok && x.writes.some((w) => w.loc?.start.line === f.line && w.loc?.start.column === f.column));
+      notes.push({ ...f, category: "self-memoization", message: `${f.message}：可证明的私有取值缓存（${pr.cache}[${pr.key}]，键由形参 ${pr.keyParam} 唯一确定，${pr.callSites} 个调用点的实参覆盖检查通过），降为备注` });
+    } else blocking.push(f);
+  }
+  return { ...feats, blocking, notes, privateCaches: proofs };
 }
 const DEFAULT_MIN_OBSERVATIONS = 2;
 const SAMPLE_LIMIT = 5;
@@ -714,7 +1015,7 @@ function getFunctionInfo(script, entry) {
     const hits = findFunctionPathsByEntry(a.ast, entry);
     if (hits.length === 0) info = { found: "not-found", name: null, features: null };
     else if (hits.length > 1) info = { found: "ambiguous", name: null, features: null };
-    else info = { found: "found", name: resolveFunctionName(hits[0]), features: analyzeFunctionFeatures(hits[0]) };
+    else info = { found: "found", name: resolveFunctionName(hits[0]), features: applyPrivateCache(hits[0], analyzeFunctionFeatures(hits[0])) };
   }
   a.fns.set(k, info);
   return info;
