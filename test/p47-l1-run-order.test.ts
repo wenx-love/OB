@@ -47,8 +47,9 @@ describe('L1 运行器：一次加载、一次点击、无刷新', () => {
     expect(SRC.includes('a.click(')).toBe(false);
   });
 
-  it('点击之前依次完成：目标页身份核对、文档就绪、连接、discovery、脚本等待、分析稳定、脚本唯一匹配、源码哈希、开始捕获', () => {
-    const names = ['targetDocumentIdentity', 'connect', 'discovery', 'waitForScripts', 'analysisSettle', 'targetScript', 'sourceHashBeforeCapture', 'startCapture'];
+  // 2026-11-28（J，Codex 改运行器；Opus 代 Codex 更新断言）：任务 A 之后面板只捕获选中的脚本，原来的「分析稳定」改为捕获前按完整 URL 唯一选中目标并等它分析完成
+  it('点击之前依次完成：目标页身份核对、文档就绪、连接、discovery、脚本等待、脚本唯一匹配、源码哈希、捕获前唯一选中、开始捕获', () => {
+    const names = ['targetDocumentIdentity', 'connect', 'discovery', 'waitForScripts', 'targetScript', 'sourceHashBeforeCapture', 'selectBeforeCapture', 'startCapture'];
     const pos = names.map((n) => stepAt(n));
     expect(increasing(pos)).toBe(true);
     expect(pos[pos.length - 1]).toBeLessThan(CLICK);
@@ -90,7 +91,7 @@ describe('L1 运行器：一次加载、一次点击、无刷新', () => {
   });
 
   it('每种闸门失败都有明确的停止原因，必需步骤出错或超时会抛出 Gate 而不是继续', () => {
-    const reasons = ['chrome-not-reachable', 'document-not-ready', 'unexpected-document', 'connect-failed', 'connect-timeout', 'target-script-missing', 'analysis-not-settled', 'script-list-failed', 'target-script-not-unique', 'target-script-offset', 'source-unreadable', 'version-mismatch', 'global-timeout'];
+    const reasons = ['chrome-not-reachable', 'document-not-ready', 'unexpected-document', 'connect-failed', 'connect-timeout', 'target-script-missing', 'panel-target-not-unique', 'panel-selection-mismatch', 'script-list-failed', 'target-script-not-unique', 'target-script-offset', 'source-unreadable', 'version-mismatch', 'global-timeout'];
     for (const g of reasons) expect(SRC.includes(`'${g}'`)).toBe(true);
     expect(SRC.includes('throw new Gate(v.gate || name')).toBe(true);
     expect(SRC.includes('class Gate extends Error')).toBe(true);
@@ -153,7 +154,9 @@ describe('L1 运行器：一次加载、一次点击、无刷新', () => {
   });
 
   it('输出到新文件且独占创建；不触碰既有 raw-run 文件，运行前后核对它们的哈希', () => {
-    expect(SRC.includes('raw-run.nextpage3.json')).toBe(true);
+    expect(SRC.includes("const OUT = OBS + '/raw-run.' + RUN_ID + '.json';")).toBe(true);
+    expect(SRC.includes("RUN_ID === 'nextpage3'")).toBe(true);
+    expect(SRC.includes('RUN_ID already has a ledger entry')).toBe(true);
     expect(SRC.includes(`flag: firstSave ? 'wx' : 'w'`)).toBe(true);
     expect(SRC.includes('existsSync(OUT)')).toBe(true);
     expect(/raw-run\.json|raw-run\.clean1|raw-run\.nextpage1|raw-run\.nextpage2\.json/.test(SRC)).toBe(false);
@@ -201,8 +204,11 @@ describe('L1 运行器：一次加载、一次点击、无刷新', () => {
     expect(SRC.includes('scriptIdCrossCheck')).toBe(true);
     expect(SRC.includes('sourceIntegrity')).toBe(true);
     expect(stepAt('sourceHashBeforeCapture')).toBeGreaterThan(-1);
-    expect(stepAt('sourceReadAfterClick')).toBeGreaterThan(CLICK);
-    expect(stepAt('sourceReadAfterApply')).toBeGreaterThan(stepAt('sourceReadAfterClick'));
+    const afterClick = at("readSameSource('sourceReadAfterClick'");
+    const afterApply = at("readSameSource('sourceReadAfterApply'");
+    expect(afterClick).toBeGreaterThan(CLICK);
+    expect(afterApply).toBeGreaterThan(afterClick);
+    expect(afterApply).toBeGreaterThan(stepAt('apply'));
   });
 
   it('截断数据不被当作完整证据：记录截断记录数并在输出里声明', () => {
@@ -226,7 +232,7 @@ describe('L1 运行器：一次加载、一次点击、无刷新', () => {
   });
 
   it('进程清理命令的参数之间有空格，Chrome 只在本脚本自己启动时附着', () => {
-    expect(SRC.includes(`child.pid + ' /T /F'`)).toBe(true);
+    expect(SRC.includes(`execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F']`)).toBe(true);
     expect(SRC.includes('is already in use')).toBe(true);
   });
 

@@ -1,5 +1,7 @@
-import { spawn, execSync } from 'node:child_process';
-import { rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 
 // Phase 4.7 L1 stage B, next-page trigger run. The REAL OB-Recover extension in a real headful Chrome with its own dedicated profile.
@@ -13,8 +15,11 @@ const DIST = ROOT + '/dist';
 const SITE = ROOT + '/test/fixtures/real-ob-sites/l1-qccqcc-hangzhou';
 const RUN = SITE + '/run-20261110T1458Z';
 const OBS = RUN + '/observed';
-const RUN_ID = 'nextpage3';
-const OUT = OBS + '/raw-run.nextpage3.json';
+const RUN_ID = process.env.RUN_ID;
+if (!RUN_ID || !/^[a-zA-Z0-9_-]{1,48}$/.test(RUN_ID) || RUN_ID === 'nextpage3') {
+  throw new Error('Set RUN_ID to a new evidence ID; nextpage3 is reserved for the historical plan.');
+}
+const OUT = OBS + '/raw-run.' + RUN_ID + '.json';
 const LEDGER = SITE + '/budget-ledger.json';
 const TARGET = 'https://hangzhou.qccqcc.com/list.html?keyword=%E5%86%B2%E9%94%8B%E8%A1%A3';
 // Expected document identity: a login page or any other page on this site is not the target page. Checked as soon as the page is ready, before anything is connected.
@@ -22,13 +27,11 @@ const TARGET_HOST = 'hangzhou.qccqcc.com';
 const TARGET_PATH = '/list.html';
 const LOGIN_PATH_MARKER = '/login';
 const TARGET_SCRIPT_URL = 'https://j.17qcc.com/combo?ajax-20&imglazy&pager-5&template-6&rollload&ajaxmethord-5&pluploadfull&qccer-1&hpaitop-5&hpailist-2';
-const SCRIPT_SUFFIX = 'hpailist-2';
 const GPL_PATH = '/api/services/app/SearchFactory/GetPageList';
 const REF_SHA = readFileSync(RUN + '/script.sha256', 'utf8').trim();
 const SCRIPT_TEXT = readFileSync(RUN + '/script.js', 'utf8');
 const CHROME = process.env.CHROME_PATH || 'C:/Users/Administrator/AppData/Local/Google/Chrome/Application/chrome.exe';
 const PORT = 9470;
-const PROFILE = 'C:/Users/Administrator/TEMP/opencode/l1-ob-profile';
 const CMD_TIMEOUT_MS = 25000;
 const PLANNED_UNITS = 2;
 const CLICK_TAIL_MS = 10000;
@@ -54,7 +57,17 @@ const SCRIPTS = `(function(){return [].slice.call(document.querySelectorAll('#sc
 const DRYRUN = `(function(){var d=document.getElementById('cap-dryrun');return {hidden:d.hidden,text:d.textContent}})()`;
 const APPLY_STATE = `(function(){var b=document.getElementById('btn-cap-apply');var e=document.getElementById('cap-apply-result');return {disabled:b.disabled,hidden:e.hidden,text:e.textContent}})()`;
 const PANES = `(function(){var rows=function(id){return [].map.call(document.querySelectorAll('#'+id+' .line-code'),function(e){return e.textContent})};return {orig:rows('code-original'),rec:rows('code-recovered')}})()`;
-const SELECT_SCRIPT = `(function(){var items=[].slice.call(document.querySelectorAll('#script-list li'));var li=items.find(function(l){return String(l.title).indexOf(${JSON.stringify(SCRIPT_SUFFIX)})>=0});if(!li)return {found:false,titles:items.map(function(l){return l.title})};li.click();return {found:true,title:li.title,activeAfterClick:li.classList.contains('active'),titles:items.map(function(l){return l.title})}})()`;
+// The panel list is populated by DevTools network events. Match all rows by exact URL.
+const TARGET_ROWS = `Array.from(document.querySelectorAll('#script-list li')).filter(li => li.title === ${JSON.stringify(TARGET_SCRIPT_URL)})`;
+const selectedScript = (select: boolean) => `(() => {
+  const rows = ${TARGET_ROWS};
+  if (rows.length !== 1) return { matches: rows.length };
+  const row = rows[0];
+  if (${select} && !row.classList.contains('active')) row.click();
+  return { matches: 1, active: row.classList.contains('active'), title: row.title,
+    resolution: globalThis.__obRecoverPanel.resolveSelected(),
+    confidence: document.getElementById('cap-min-confidence').value };
+})()`;
 // Panel connect state and the tail of the panel's own log (extension messages only), saved when the connect gate fails.
 const PANEL_CONNECT = `(function(){var s=document.getElementById('rt-debugger-status');var b=document.getElementById('btn-rt-connect');var log=document.getElementById('runtime-log');var rows=log?[].slice.call(log.querySelectorAll('.rt-log-entry')):[];return {statusText:s?s.textContent:null,statusClass:s?s.className:null,connectDisabled:b?b.disabled:null,logCount:rows.length,logTail:rows.slice(-25).map(function(e){var t=e.querySelector('.rt-time');var m=e.querySelector('.rt-msg');return {level:e.className.replace('rt-log-entry','').trim(),time:t?t.textContent:null,msg:m?String(m.textContent).slice(0,300):null}})}})()`;
 // Panel-free status read: the service worker finds the real tab id from its own chrome.debugger.getTargets, then asks the extension for that tab's status.
@@ -105,6 +118,7 @@ async function main() {
   // ---- guards: all of these run before Chrome starts and before the site is touched ----
   if (existsSync(OUT)) { refuse('output file already exists, existing raw-run files are never overwritten: ' + OUT); return; }
   const ledger: any = JSON.parse(readFileSync(LEDGER, 'utf8'));
+  if (ledger.entries.some((entry: any) => entry.id === RUN_ID)) { refuse('RUN_ID already has a ledger entry'); return; }
   const remainingBefore = Number(ledger.budget) - Number(ledger.used);
   if (!(remainingBefore >= PLANNED_UNITS)) { refuse('budget remaining ' + remainingBefore + ' is below the planned ' + PLANNED_UNITS + ' units'); return; }
   const distBackground = readFileSync(DIST + '/background.js', 'utf8');
@@ -122,7 +136,8 @@ async function main() {
   const netById = new Map<string, any>();
   const budget: any = { unit: ledger.unit, ledgerRemainingBefore: remainingBefore, plannedUnits: PLANNED_UNITS, pageLoads: 0, clicks: 0, providerInitiatedBusinessReplays: 0 };
   const out: Record<string, any> = {
-    schema: 'ob-recover.l1-observed-raw/3',
+    schema: 'ob-recover.l1-observed-raw/4',
+    runId: RUN_ID,
     kind: 'next-page-trigger-run',
     capturedBy: 'ob-recover',
     note: 'real extension, headful dedicated Chrome; programmatic panel operation (element.click) plus ONE real mouse click via Input.dispatchMouseEvent. No judgement here.',
@@ -196,13 +211,33 @@ async function main() {
     }
   };
 
-  rmSync(PROFILE, { recursive: true, force: true });
-  mkdirSync(PROFILE, { recursive: true });
-  const child = spawn(CHROME, ['--remote-debugging-port=' + PORT, '--user-data-dir=' + PROFILE, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--window-size=1600,1000', 'about:blank'], { stdio: 'ignore' });
+  const settleBudget = (): void => {
+    budget.unitsConsumed = budget.pageLoads + budget.clicks;
+    budget.ledgerRemainingAfter = remainingBefore - budget.unitsConsumed;
+    if (budget.unitsConsumed > 0 && !budget.ledgerWritten) {
+      try {
+        const lg: any = JSON.parse(readFileSync(LEDGER, 'utf8'));
+        if (lg.entries.some((entry: any) => entry.id === RUN_ID)) throw new Error('ledger already contains this RUN_ID');
+        lg.entries.push({ id: RUN_ID, units: budget.unitsConsumed, source: 'written by the runner at the end of the run from its own counters: pageLoads ' + budget.pageLoads + ', clicks ' + budget.clicks, recordedBy: 'runner', stop: out.stop ? out.stop.gate : null, evidenceFile: 'run-20261110T1458Z/observed/raw-run.' + RUN_ID + '.json' });
+        lg.used = Number(lg.used) + budget.unitsConsumed;
+        lg.remaining = Number(lg.budget) - lg.used;
+        writeFileSync(LEDGER, JSON.stringify(lg, null, 2));
+        budget.ledgerWritten = true;
+      } catch (e: any) { budget.ledgerWriteError = String(e && e.message ? e.message : e); }
+    }
+  };
+  const profile = mkdtempSync(join(tmpdir(), 'ob-l1-' + RUN_ID + '-'));
+  const child = spawn(CHROME, ['--remote-debugging-port=' + PORT, '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--window-size=1600,1000', '--enable-unsafe-extension-debugging', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+  let launchError = '';
+  child.once('error', (error) => { launchError = error.message; });
   let b: any = null;
-  const killChrome = (): void => { try { execSync('taskkill /PID ' + child.pid + ' /T /F', { stdio: 'ignore' }); } catch { /* already gone */ } };
+  const killChrome = (): void => {
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+    try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch { /* already gone */ }
+  };
   const watchdog = setTimeout(() => {
     if (!out.stop) out.stop = { gate: 'global-timeout', reason: 'run exceeded ' + GLOBAL_CAP_MS + ' ms', at: Date.now(), clicked: budget.clicks > 0 };
+    settleBudget();
     try { save(); } catch { /* ignore */ }
     killChrome();
     process.exit(3);
@@ -218,8 +253,16 @@ async function main() {
 
   try {
     let ver: any = null;
-    for (let i = 0; i < 80 && !ver; i++) { try { ver = await (await fetch('http://127.0.0.1:' + PORT + '/json/version', { signal: AbortSignal.timeout(2000) })).json(); } catch { await sleep(300); } }
-    if (!ver) throw new Gate('chrome-not-reachable', 'chrome devtools port not reachable');
+    let lastPortError = '';
+    for (let i = 0; i < 80 && !ver && !launchError && child.exitCode === null; i++) {
+      try {
+        ver = await (await fetch('http://127.0.0.1:' + PORT + '/json/version', { signal: AbortSignal.timeout(2000) })).json();
+      } catch (error: any) {
+        lastPortError = String(error.cause?.message ?? error.message);
+        await sleep(300);
+      }
+    }
+    if (!ver) throw new Gate('chrome-not-reachable', launchError || 'Chrome DevTools port ' + PORT + ' not reachable; child exit code ' + child.exitCode + '; ' + lastPortError);
     out.chrome = ver.Browser;
     await sleep(800);
     b = await connect(ver.webSocketDebuggerUrl, onEvent);
@@ -251,16 +294,6 @@ async function main() {
       else if (method === 'Page.navigatedWithinDocument') loadNav.push({ kind: 'navigatedWithinDocument', url: params.url, at: Date.now() });
       else if (method === 'Page.loadEventFired') loadNav.push({ kind: 'loadEventFired', at: Date.now() });
     };
-    b.addListener(loadListener);
-    out.loadNavigation.requestedAt = Date.now();
-    await b.send('Page.navigate', { url: TARGET }, pageSid);
-    budget.pageLoads = 1;
-    save();
-    await sleep(5000);
-    const ft = await b.send('Page.getFrameTree', {}, pageSid);
-    ref.mainFrameId = ft.frameTree.frame.id;
-    out.initialDocument = { frameId: ft.frameTree.frame.id, loaderId: ft.frameTree.frame.loaderId, url: ft.frameTree.frame.url, note: 'read through Page.getFrameTree after the single Page.navigate; the redirect chain is in loadNavigation' };
-    b.removeListener(loadListener);
     await b.send('Target.openDevTools', { targetId: page.targetId });
     await sleep(6000);
 
@@ -294,11 +327,25 @@ async function main() {
     const dt = tg0.targetInfos.find((t: any) => t.type === 'page' && String(t.url).startsWith('devtools://'));
     if (!dt) throw new Gate('devtools-frontend-missing', 'no devtools frontend target');
     const dsid: string = (await b.send('Target.attachToTarget', { targetId: dt.targetId, flatten: true })).sessionId;
-    await step('show', () => ev(dsid, SHOW, true));
+    await must('show', () => ev(dsid, SHOW, true));
     await sleep(2500);
     const findPanel = async (): Promise<string> => { const tg = await b.send('Target.getTargets'); const pt = tg.targetInfos.find((t: any) => String(t.url).includes(load.id + '/panel.html')); return pt ? (await b.send('Target.attachToTarget', { targetId: pt.targetId, flatten: true })).sessionId : ''; };
     const psid: string = await findPanel();
     if (!psid) throw new Gate('panel-missing', 'panel iframe not found');
+    const panelReady = await evT(psid, "typeof globalThis.__obRecoverPanel?.resolveSelected === 'function'");
+    if (panelReady !== true) throw new Gate('panel-not-ready', 'panel not initialized on the blank tab');
+    // Subscribe the actual panel on about:blank before the only target navigation.
+    b.addListener(loadListener);
+    out.loadNavigation.requestedAt = Date.now();
+    budget.pageLoads = 1;
+    save();
+    const navigation = await b.send('Page.navigate', { url: TARGET }, pageSid);
+    if (navigation.errorText) throw new Gate('navigation-failed', String(navigation.errorText));
+    await sleep(5000);
+    const ft = await b.send('Page.getFrameTree', {}, pageSid);
+    ref.mainFrameId = ft.frameTree.frame.id;
+    out.initialDocument = { frameId: ft.frameTree.frame.id, loaderId: ft.frameTree.frame.loaderId, url: ft.frameTree.frame.url, note: 'read through Page.getFrameTree after the single Page.navigate; the redirect chain is in loadNavigation' };
+    b.removeListener(loadListener);
     const click = (id: string) => ev(psid, `document.getElementById('${id}').click();1`, false, true);
     const reshow = async (): Promise<void> => { await ev(dsid, SHOW, true); await sleep(1200); };
 
@@ -312,7 +359,7 @@ async function main() {
     const engine = async (full: boolean): Promise<any> => {
       try {
         const sid = await getSw();
-        const expr = `(function(){var t=globalThis.__obRecoverTest;if(!t)return {hook:false};var s=t.getCaptureState(${tabId});if(!s)return {hook:true,state:null};return {hook:true,active:s.active,breakpoints:s.breakpoints,breakpointsByScript:s.breakpointsByScript,stats:s.stats,count:s.captures.length${full ? ',captures:s.captures,stability:s.stability' : ''}}})()`;
+        const expr = `(function(){var t=globalThis.__obRecoverTest;if(!t)return {hook:false};var s=t.getCaptureState(${tabId});if(!s)return {hook:true,state:null};return {hook:true,active:s.active,scope:s.scope,breakpoints:s.breakpoints,breakpointsByScript:s.breakpointsByScript,stats:s.stats,count:s.captures.length${full ? ',captures:s.captures,stability:s.stability' : ''}}})()`;
         return await ev(sid, expr);
       } catch (e: any) { swSid = ''; return { error: String(e && e.message ? e.message : e) }; }
     };
@@ -341,7 +388,7 @@ async function main() {
         return { status: 'unexpected', raw: r };
       } catch (e: any) { return { status: 'threw', error: String(e && e.message ? e.message : e) }; }
     };
-    // The panel script list is fed by the background script collector: this asks it for the same list, without any source text.
+    // The debugger collector supplies runtime identities independently of the panel's network rows.
     const listScripts = async (): Promise<any> => {
       const sid = await getSw();
       const expr = `(async function(){var t=globalThis.__obRecoverTest;if(!t)return {hook:false};var got=null;var port={postMessage:function(m){if(m&&m.type==='list-scripts-response')got=m}};await t.handlePanelCommand({type:'debugger-list-scripts',tabId:${tabId}},port);if(!got)return {ok:false,error:'no response'};var d=got.data||{};var s=d.scripts||[];return {ok:got.ok,error:got.error||null,count:s.length,scripts:s.map(function(x){return {scriptId:x.scriptId,url:x.url,startLine:x.startLine,startColumn:x.startColumn,sourceChars:typeof x.source==='string'?x.source.length:null}})}})()`;
@@ -371,7 +418,7 @@ async function main() {
     let docBefore: any = null;
     let targetScriptId = '';
     let listedScripts: any[] = [];
-    const sourceStrings: Record<string, any> = {};
+    let sourceBefore: string | undefined;
     out.captureWindow = { startedAt: null, stoppedAt: null, docBefore: null, docAfter: null, navigationsDuringCapture: [] };
 
     const finalizeStop = async (): Promise<void> => {
@@ -489,36 +536,14 @@ async function main() {
         return r;
       });
       await must('waitForScripts', async () => {
-        const t0 = Date.now();
-        let last: any = [];
-        while (Date.now() - t0 < 60000) {
-          const r = await evT(psid, SCRIPTS, 12000);
-          if (Array.isArray(r)) {
-            last = r;
-            if (r.some((t: any) => String(t).indexOf(TARGET_SCRIPT_URL + ' | ') === 0)) return { found: true, ms: Date.now() - t0, listCount: r.length };
-          }
+        const deadline = Date.now() + 60000;
+        while (Date.now() < deadline) {
+          const count = await evT(psid, TARGET_ROWS + '.length');
+          if (count === 1) return { matches: count, url: TARGET_SCRIPT_URL };
+          if (count !== 0) throw new Gate('panel-target-not-unique', 'target row count: ' + JSON.stringify(count));
           await sleep(1000);
         }
-        throw new Gate('target-script-missing', 'target script never appeared in the panel script list: ' + JSON.stringify(last));
-      });
-      await must('analysisSettle', async () => {
-        const t0 = Date.now();
-        let prev = '';
-        let same = 0;
-        let last: any = null;
-        let reads = 0;
-        while (Date.now() - t0 < 90000) {
-          const r = await evT(psid, DEC, 15000);
-          reads++;
-          if (r && !r.timeout && !r.error) {
-            last = r;
-            const key = [r.analyzed, r.candidates, r.total].join('|');
-            if (key === prev) same++; else { same = 0; prev = key; }
-            if (same >= 3 && Number(r.candidates) > 0) return { stable: true, reads, last, ms: Date.now() - t0 };
-          }
-          await sleep(2000);
-        }
-        throw new Gate('analysis-not-settled', 'panel analysis never settled within 90 s: ' + JSON.stringify(last));
+        throw new Gate('target-script-missing', 'target URL did not appear in the panel within 60 s');
       });
       await must('targetScript', async () => {
         const r = await listScripts();
@@ -528,21 +553,40 @@ async function main() {
         if (m.length !== 1) throw new Gate('target-script-not-unique', 'expected exactly one script with the target URL, found ' + m.length);
         if (Number(m[0].startLine || 0) !== 0 || Number(m[0].startColumn || 0) !== 0) throw new Gate('target-script-offset', 'target script has a start offset: ' + JSON.stringify(m[0]));
         targetScriptId = String(m[0].scriptId);
-        return { scriptId: targetScriptId, totalScripts: r.count, matches: m.length, panelListChecked: true, source: 'background script collector, the data source of the panel script list' };
+        return { scriptId: targetScriptId, totalScripts: r.count, matches: m.length, panelListChecked: true, source: 'background debugger script collector; panel network row checked separately' };
       });
       await must('sourceHashBeforeCapture', async () => {
         const r = await readSource(targetScriptId);
         if (!r || typeof r.sha256 !== 'string') throw new Gate('source-unreadable', JSON.stringify(r && r.result ? r.result : r).slice(0, 300));
-        sourceStrings.before = r.source;
+        sourceBefore = r.source;
         const m = srcMeta(r);
         out.sourceCheck = { ...m, equalsReference: r.sha256 === REF_SHA };
         save();
         if (r.sha256 !== REF_SHA) throw new Gate('version-mismatch', 'hpailist-2 sha256 ' + r.sha256 + ' differs from the archived reference ' + REF_SHA + ' (chars ' + r.chars + ', bytes ' + r.bytes + '): stopped before capture and before the click');
         return { ...m, equalsReference: true };
       });
+      const requireSelection = (selection: any): void => {
+        if (selection?.matches !== 1 || !selection.active || selection.title !== TARGET_SCRIPT_URL ||
+            selection.resolution?.kind !== 'ok' || selection.resolution.scriptId !== targetScriptId ||
+            selection.confidence !== 'high') {
+          throw new Gate('panel-selection-mismatch', JSON.stringify(selection));
+        }
+      };
+      await must('selectBeforeCapture', async () => {
+        const deadline = Date.now() + 90000;
+        let selection = await evT(psid, selectedScript(true));
+        while (selection?.matches === 1 && selection.active && selection.resolution?.kind === 'not-analyzed' && Date.now() < deadline) {
+          await sleep(1000);
+          selection = await evT(psid, selectedScript(false));
+        }
+        requireSelection(selection);
+        return selection;
+      });
       docBefore = await docId();
       out.captureWindow.docBefore = docBefore;
       if (!docBefore.ok) throw new Gate('document-not-ready', 'document not ready right before capture: ' + JSON.stringify(docBefore));
+      if (docBefore.frameId !== out.targetDocument.frameId || docBefore.loaderId !== out.targetDocument.loaderId)
+        throw new Gate('document-changed', 'the initial target document was replaced before capture');
       out.resourceTiming = { beforeCapture: await evT(pageSid, RES_SNAPSHOT, 8000) };
       save();
 
@@ -551,6 +595,7 @@ async function main() {
       await must('startCapture', async () => {
         await ev(psid, `document.querySelector('.dock-tab[data-pane=capture]').click();1`, false, true);
         await sleep(400);
+        requireSelection(await evT(psid, selectedScript(false)));
         await click('btn-cap-start');
         captureStarted = true;
         out.captureWindow.startedAt = Date.now();
@@ -594,7 +639,10 @@ async function main() {
         byScript: Object.keys(byScript).map((id: string) => { const s = listedScripts.find((x: any) => String(x.scriptId) === id); return { scriptId: id, url: s ? s.url : null, breakpoints: byScript[id] }; }),
         note: 'analysis of the target script is evidenced by candidates being selected and breakpoints being set on its scriptId',
       };
-      gate('target-script-analysed-and-breakpoints-set', !!stNow && stNow.active === true && bpsTarget > 0, out.breakpointCoverage);
+      gate('target-script-analysed-and-breakpoints-set', stNow?.active === true &&
+        stNow.scope?.status === 'bound' && stNow.scope.scriptId === targetScriptId && stNow.scope.scriptUrl === TARGET_SCRIPT_URL &&
+        Object.keys(byScript).length === 1 && bpsTarget > 0 && stNow.breakpoints === bpsTarget,
+        { ...out.breakpointCoverage, scope: stNow?.scope });
       const d1 = await docId();
       const fullSinceStart = nav.filter((n: any) => n.at >= (out.captureWindow.startedAt || 0) && (n.kind === 'frameNavigated' || n.kind === 'loadEventFired')).length;
       gate('document-identity-unchanged', d1.ok === true && sameDoc(docBefore, d1) && fullSinceStart === 0, { before: docBefore, now: d1, fullDocumentNavigationsSinceCaptureStart: fullSinceStart });
@@ -685,16 +733,33 @@ async function main() {
         note: 'records with observationsTruncated=true are incomplete evidence and must not be counted as complete observations',
       };
       save();
-      await step('sourceReadAfterClick', async () => { const r = await readSource(targetScriptId); sourceStrings.afterClick = r && r.source; return srcMeta(r); });
-      await step('selectScript', async () => {
+      if (!docAfterClick.ok || !sameDoc(docBefore, docAfterClick) || nv.frameNavigated || nv.loadEventFired)
+        throw new Gate('document-changed', 'document identity changed during the click; capture cannot be attributed');
+      if (out.scriptIdCrossCheck.result === 'MISMATCH') throw new Gate('capture-identity-mismatch', 'capture scriptId changed');
+      const readSameSource = async (stepName: string, label: string) => {
+        const r = await readSource(targetScriptId);
+        out.steps[stepName] = srcMeta(r);
+        if (!r?.sha256 || r.sha256 !== REF_SHA) throw new Gate('source-mismatch-' + label, 'sha256: ' + (r?.sha256 ?? 'unavailable'));
+        return r.source;
+      };
+      await readSameSource('sourceReadAfterClick', 'after-click');
+      await must('selectScript', async () => {
         await reshow();
-        let sel: any = null;
-        for (let i = 0; i < 20 && !sel; i++) { const r = await evT(psid, SELECT_SCRIPT); if (r && r.found) sel = r; else await sleep(400); }
-        await sleep(1200);
-        return { selection: sel, panes: await evT(psid, PANES) };
+        const selection = await evT(psid, selectedScript(false));
+        requireSelection(selection);
+        return { selection, panes: await evT(psid, PANES) };
       });
-      await step('dryRun', async () => { await click('btn-cap-dryrun'); await sleep(1200); return await evT(psid, DRYRUN); });
-      await step('apply', async () => {
+      await must('dryRun', async () => {
+        await click('btn-cap-dryrun');
+        const deadline = Date.now() + 30000;
+        while (Date.now() < deadline) {
+          const result = await evT(psid, DRYRUN);
+          if (result?.hidden === false && /可替换候选\s*\d+\s*个/.test(result.text)) return result;
+          await sleep(500);
+        }
+        throw new Gate('dry-run-no-result', 'panel did not produce a candidate count');
+      });
+      await must('apply', async () => {
         await reshow();
         const before = await evT(psid, APPLY_STATE);
         await click('btn-cap-apply');
@@ -705,9 +770,11 @@ async function main() {
           if (r && r.disabled === false && typeof r.text === 'string' && r.text.indexOf('正在执行') < 0 && r.text.length > 0) { st = r; break; }
           await sleep(500);
         }
+        if (!st || !/没有可替换的候选|替换数量\s*[:：]\s*\d+/.test(st.text))
+          throw new Gate('apply-no-result', 'no completed result for the selected script: ' + String(st?.text));
         return { before, after: st, panes: await evT(psid, PANES) };
       });
-      await step('sourceReadAfterApply', async () => { const r = await readSource(targetScriptId); sourceStrings.afterApply = r && r.source; return srcMeta(r); });
+      const sourceAfter = await readSameSource('sourceReadAfterApply', 'after-apply');
       const h = (k: string): string | null => (out.steps[k] && out.steps[k].sha256) || null;
       out.sourceIntegrity = {
         listedScriptId: targetScriptId,
@@ -716,7 +783,7 @@ async function main() {
         afterClick: h('sourceReadAfterClick'),
         afterApply: h('sourceReadAfterApply'),
         allEqualReference: [h('sourceHashBeforeCapture'), h('sourceReadAfterClick'), h('sourceReadAfterApply')].every((x) => x === REF_SHA),
-        stringsIdenticalBeforeCaptureAndAfterApply: typeof sourceStrings.before === 'string' && sourceStrings.before === sourceStrings.afterApply,
+        stringsIdenticalBeforeCaptureAndAfterApply: typeof sourceBefore === 'string' && sourceBefore === sourceAfter,
       };
       save();
     } catch (e: any) {
@@ -740,18 +807,7 @@ async function main() {
     const priorAfter = hashPrior();
     out.priorEvidence.after = priorAfter;
     out.priorEvidence.unchanged = JSON.stringify(out.priorEvidence.before) === JSON.stringify(priorAfter);
-    budget.unitsConsumed = budget.pageLoads + budget.clicks;
-    budget.ledgerRemainingAfter = remainingBefore - budget.unitsConsumed;
-    if (budget.unitsConsumed > 0) {
-      try {
-        const lg: any = JSON.parse(readFileSync(LEDGER, 'utf8'));
-        lg.entries.push({ id: RUN_ID, units: budget.unitsConsumed, source: 'written by the runner at the end of the run from its own counters: pageLoads ' + budget.pageLoads + ', clicks ' + budget.clicks, recordedBy: 'runner', stop: out.stop ? out.stop.gate : null, evidenceFile: 'run-20261110T1458Z/observed/raw-run.' + RUN_ID + '.json' });
-        lg.used = Number(lg.used) + budget.unitsConsumed;
-        lg.remaining = Number(lg.budget) - lg.used;
-        writeFileSync(LEDGER, JSON.stringify(lg, null, 2));
-        budget.ledgerWritten = true;
-      } catch (e: any) { budget.ledgerWriteError = String(e && e.message ? e.message : e); }
-    }
+    settleBudget();
     try { save(); } catch { /* ignore */ }
   }
   console.log('done stop=' + (out.stop ? out.stop.gate : 'none') + ' fatal=' + (out.fatal ?? 'none') + ' pageLoads=' + budget.pageLoads + ' clicks=' + budget.clicks + ' steps=' + Object.keys(out.steps).length + ' out=' + OUT);

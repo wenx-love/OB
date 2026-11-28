@@ -3,8 +3,8 @@
   "siteId": "l1-qccqcc-hangzhou",
   "unit": "page navigation (original counting rule, unchanged)",
   "budget": 100,
-  "used": 17,
-  "remaining": 83,
+  "used": 18,
+  "remaining": 82,
   "entries": [
     {
       "id": "l1-report-runs",
@@ -36,6 +36,14 @@
       "recordedBy": "runner",
       "stop": "connect-timeout",
       "evidenceFile": "run-20261110T1458Z/observed/raw-run.nextpage2.json"
+    },
+    {
+      "id": "j-20261128-02",
+      "units": 1,
+      "source": "written by the runner at the end of the run from its own counters: pageLoads 1, clicks 0",
+      "recordedBy": "runner",
+      "stop": "version-mismatch",
+      "evidenceFile": "run-20261110T1458Z/observed/raw-run.j-20261128-02.json"
     }
   ],
   "plannedNextRun": {

@@ -33,7 +33,33 @@
       "referenceSites": 823,
       "runId": "20261110T1458Z",
       "status": "blocked",
-      "statusSummary": "capture succeeded at scale (1056 successful _0x374d returns) but validation rejected every group (13 status-unstable, 17 status-failed), so dry-run had 0 candidates and nothing was replaced; source integrity was not measured because the source read used a stale scriptId after a retry reload",
+      "statusSummary": "J run j-20261128-02 (Opus standing in for Codex) loaded the target page once and stopped at version-mismatch before capture and before the click: the live hpailist-2 script is sha256 474a639f... (255976 chars, 256819 bytes), the archive is cc7a8127... (255977 chars, 256820 bytes). The archived reference therefore does not apply to the live page; whether the difference is a site release or per-request content is unknown, because the runner keeps hashes only. Business-site observation counts, validation, dry-run and replacements remain unmeasured. The earlier L1 dry-run had 0 candidates; I1 reproduced validation rejection on the archived source.",
+      "latestLiveAttempt": {
+        "runId": "j-20261128-02",
+        "stop": "version-mismatch",
+        "detail": "live hpailist-2 sha256 474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91 (255976 chars, 256819 bytes) differs from the archive cc7a8127fa8a5d17289a953e11d82ff528fe9ea42276810c5f03371abf760daf (255977 chars, 256820 bytes)",
+        "pageLoads": 1,
+        "clicks": 0,
+        "unitsConsumed": 1,
+        "remainingBudget": 82,
+        "captureStarted": false,
+        "configuredConfidence": "high",
+        "documentMatched": true,
+        "connect": "connected",
+        "targetScriptUnique": true,
+        "businessSiteCounts": null,
+        "referenceComparison": null,
+        "validation": null,
+        "dryRunCandidates": null,
+        "appliedReplacements": null,
+        "liveSourceSha256": {
+          "beforeCapture": "474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91",
+          "afterClick": null,
+          "afterApply": null
+        },
+        "raw": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/observed/raw-run.j-20261128-02.json",
+        "summary": "test/acceptance/p47-j-l1-sites-j-20261128-02.json"
+      },
       "report": "docs/PHASE4.7-L1-QCCQCC-REPORT.md",
       "authorization": "user confirmed the right to test; anonymous access",
       "limitations": [
@@ -41,7 +67,8 @@
         "the reference values were read from the page own global decoder after load, not from a paused frame",
         "the reference covers literal two argument call sites of the _0x374d alias family only",
         "H1 independent node:vm reference: 823/823 values match call-sites.json; the 13 calls inside the decoder rotation expression were recorded at call time",
-        "H2 expected classification marks the 13 decoder-bootstrap/rotation calls as safe-rejection and the 810 app calls as expected correct replacement; L1 status remains blocked"
+        "H2 expected classification marks the 13 decoder-bootstrap/rotation calls as safe-rejection and the 810 app calls as expected correct replacement; L1 status remains blocked",
+        "2026-11-28 the live hpailist-2 script no longer matches the archive (version-mismatch); a new archive and a new independent reference are needed before L1 can measure business sites"
       ],
       "referenceClassification": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/reference/expected-classification.json",
       "referenceVm": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/reference/call-sites.vm.json",
@@ -60,7 +87,32 @@
         "correct-replacement": 810,
         "safe-rejection": 13,
         "insufficient-evidence": 0
-      }
+      },
+      "previousLiveAttempts": [
+        {
+          "runId": "j-20261128-01",
+          "stop": "chrome-not-reachable",
+          "detail": "connect EACCES 127.0.0.1:9470; Chrome child exit code 3221225506",
+          "pageLoads": 0,
+          "clicks": 0,
+          "unitsConsumed": 0,
+          "remainingBudget": 83,
+          "captureStarted": false,
+          "configuredConfidence": "high",
+          "businessSiteCounts": null,
+          "referenceComparison": null,
+          "validation": null,
+          "dryRunCandidates": null,
+          "appliedReplacements": null,
+          "liveSourceSha256": {
+            "beforeCapture": null,
+            "afterClick": null,
+            "afterApply": null
+          },
+          "raw": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/observed/raw-run.j-20261128-01.json",
+          "summary": "test/acceptance/p47-j-l1-sites-j-20261128-01.json"
+        }
+      ]
     },
     {
       "id": "l2-real-ob-seed",

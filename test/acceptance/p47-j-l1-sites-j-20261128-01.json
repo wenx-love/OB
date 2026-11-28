@@ -1,0 +1,31 @@
+{
+  "runId": "j-20261128-01",
+  "gate": "chrome-not-reachable",
+  "reason": "Chrome DevTools port 9470 not reachable; child exit code 3221225506; connect EACCES 127.0.0.1:9470",
+  "budget": {
+    "unit": "page navigation (original counting rule, unchanged)",
+    "ledgerRemainingBefore": 83,
+    "plannedUnits": 2,
+    "pageLoads": 0,
+    "clicks": 0,
+    "providerInitiatedBusinessReplays": 0,
+    "unitsConsumed": 0,
+    "ledgerRemainingAfter": 83
+  },
+  "sourceHashes": {
+    "beforeCapture": null,
+    "afterClick": null,
+    "afterApply": null
+  },
+  "archiveSha256": "cc7a8127fa8a5d17289a953e11d82ff528fe9ea42276810c5f03371abf760daf",
+  "expectedBusinessPositions": 810,
+  "validation": null,
+  "dryRun": null,
+  "applied": null,
+  "measurement": "not-measured",
+  "measurementReason": "Chrome DevTools port 9470 not reachable; child exit code 3221225506; connect EACCES 127.0.0.1:9470",
+  "counts": null,
+  "comparison": null,
+  "positions": null,
+  "rawSha256": "afa6de01a91cd1324e58cd3d95b7c210afc737eafc1e478ded3481f233f3e65f"
+}
