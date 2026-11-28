@@ -177,6 +177,16 @@ async function main(): Promise<void> {
       writeFileSync(env.SHOT_DIR + '/m-signature-' + RUN_NO + '.png', Buffer.from(shot.data, 'base64'));
     }
 
+    // 断点跳转：分析完后两栏自动跳到断点所在行并标出（用户不滚动、不搜索）
+    const jump: any = await until(async () => {
+      const j: any = await pn(`(() => { const one = (id) => { const pre = document.getElementById(id); const rows = pre.querySelectorAll('.code-row.pause-line'); const row = rows[0]; if (!row) return { count: 0 }; const pr = pre.getBoundingClientRect(); const rr = row.getBoundingClientRect(); return { count: rows.length, text: row.querySelector('.line-code').textContent.trim(), visible: rr.top >= pr.top && rr.bottom <= pr.bottom, scrollTop: Math.round(pre.scrollTop) }; }; return { orig: one('code-original'), rec: one('code-recovered') }; })()`);
+      return j && j.orig && j.rec && j.orig.count === 1 && j.rec.count === 1 ? j : null;
+    }, 10000, 300);
+    out.steps.jump = jump;
+    const BP_TEXT = 'var _0x31841d = _0x5d5442.sign() + "|" + _0x31598b;';
+    check('分析完后左栏自动跳到断点行并标出', !!jump && jump.orig.text === BP_TEXT && jump.orig.visible === true && jump.orig.scrollTop > 0, jump && jump.orig);
+    check('分析完后右栏（已替换、已按执行顺序展开）自动跳到同一条语句并标出', !!jump && jump.rec.text === BP_TEXT && jump.rec.visible === true && jump.rec.scrollTop > 0, jump && jump.rec);
+
     // ③b 用户：在右栏搜索框逐字输入 Signature，看能否定位到那一行（用户反馈：输入卡、显示 1/1 却没跳过去）
     act('在右栏「还原后代码」的搜索框逐字输入 Signature');
     await pn(`(() => { window.__longTasks = []; try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__longTasks.push(Math.round(e.duration)); }).observe({ type: 'longtask', buffered: false }); } catch (e) {} const pre = document.getElementById('code-recovered'); pre.scrollTop = 0; const i = document.getElementById('search-recovered'); i.value = ''; i.focus(); return 1; })()`);
@@ -215,6 +225,8 @@ async function main(): Promise<void> {
     await ev(dsid, FE_RESUME, 5000);
     const sig = await until(async () => { const r = await ev(pageSid, 'window.__signResult', 3000); return typeof r === 'string' ? r : null; }, 10000);
     check('继续运行后页面结果不受影响（页面执行的仍是原始脚本）', sig === 'sig:SHA256withRSA|page2|updateString', sig);
+    const cleared = await until(async () => ((await pn(`document.querySelectorAll('.code-row.pause-line').length`)) === 0 ? true : null), 5000, 200);
+    check('继续运行后断点行标记清除', cleared === true, cleared);
   } catch (e: any) {
     out.fatal = String(e && e.message ? e.message : e);
     console.log('FATAL ' + out.fatal);

@@ -1,22 +1,22 @@
-import { _ as _traverse, l as libExports$1, r as requireLib, g as getDefaultExportFromCjs, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { l as analyzeCallDeterminism, m as isStaticValue, n as computeScriptHash, g as getScriptAst, b as findCallPathsAt, d as replacementParentProblem, o as literalTextOf } from "./chunks/__vite-browser-external-D7qDHDGS.js";
+import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
+import { m as analyzeCallDeterminism, n as isStaticValue, _ as _generate, o as generateCode, p as computeScriptHash, g as getScriptAst, b as findCallPathsAt, d as replacementParentProblem, q as literalTextOf, u as libExports$1, w as generateCodeWithLineOrigins } from "./chunks/__vite-browser-external-BxLh5z-B.js";
 const traverse$3 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
   const stringArrays = /* @__PURE__ */ new Map();
   for (const node of ast.program.body) {
-    if (libExports$1.isVariableDeclaration(node) && node.declarations.length === 1) {
+    if (libExports.isVariableDeclaration(node) && node.declarations.length === 1) {
       const decl = node.declarations[0];
-      if (libExports$1.isIdentifier(decl.id) && libExports$1.isArrayExpression(decl.init) && decl.init.elements.length >= 5 && decl.init.elements.every((e) => libExports$1.isStringLiteral(e))) {
+      if (libExports.isIdentifier(decl.id) && libExports.isArrayExpression(decl.init) && decl.init.elements.length >= 5 && decl.init.elements.every((e) => libExports.isStringLiteral(e))) {
         stringArrays.set(decl.id.name, {
           node,
           elements: decl.init.elements.map((e) => e.value)
         });
       }
     }
-    if (libExports$1.isFunctionDeclaration(node) && node.id && node.body.body.length >= 1) {
+    if (libExports.isFunctionDeclaration(node) && node.id && node.body.body.length >= 1) {
       const lastStmt = node.body.body[node.body.body.length - 1];
-      if (libExports$1.isReturnStatement(lastStmt) && libExports$1.isArrayExpression(lastStmt.argument) && lastStmt.argument.elements.length >= 5 && lastStmt.argument.elements.every((e) => libExports$1.isStringLiteral(e))) {
+      if (libExports.isReturnStatement(lastStmt) && libExports.isArrayExpression(lastStmt.argument) && lastStmt.argument.elements.length >= 5 && lastStmt.argument.elements.every((e) => libExports.isStringLiteral(e))) {
         stringArrays.set(node.id.name, {
           node,
           elements: lastStmt.argument.elements.map((e) => e.value)
@@ -31,14 +31,14 @@ function detectDecoders(ast, code) {
     let decoderName = null;
     for (const node of ast.program.body) {
       if (node === arrayInfo.node) continue;
-      if (libExports$1.isExpressionStatement(node) && libExports$1.isCallExpression(node.expression) && libExports$1.isFunctionExpression(node.expression.callee)) {
+      if (libExports.isExpressionStatement(node) && libExports.isCallExpression(node.expression) && libExports.isFunctionExpression(node.expression.callee)) {
         const src = code.slice(node.start, node.end);
         if (src.includes("push") && src.includes("shift") && src.includes(arrayName)) {
           rotateNode = node;
           continue;
         }
       }
-      if (libExports$1.isFunctionDeclaration(node) && node.id) {
+      if (libExports.isFunctionDeclaration(node) && node.id) {
         const src = code.slice(node.start, node.end);
         if (src.includes(arrayName) && node.params.length >= 1) {
           decoderNode = node;
@@ -46,7 +46,7 @@ function detectDecoders(ast, code) {
           break;
         }
       }
-      if (libExports$1.isVariableDeclaration(node) && node.declarations.length === 1 && libExports$1.isIdentifier(node.declarations[0].id) && libExports$1.isFunctionExpression(node.declarations[0].init)) {
+      if (libExports.isVariableDeclaration(node) && node.declarations.length === 1 && libExports.isIdentifier(node.declarations[0].id) && libExports.isFunctionExpression(node.declarations[0].init)) {
         const src = code.slice(node.start, node.end);
         if (src.includes(arrayName) && node.declarations[0].init.params.length >= 1) {
           decoderNode = node;
@@ -86,16 +86,16 @@ async function buildDecoderMappings(decoder, ast, code, options) {
   traverse$3(ast, {
     CallExpression(path) {
       const callee = path.node.callee;
-      if (!libExports$1.isIdentifier(callee) || callee.name !== decoder.name) return;
+      if (!libExports.isIdentifier(callee) || callee.name !== decoder.name) return;
       const args = path.node.arguments;
       const staticArgs = [];
       let allStatic = true;
       for (const arg of args) {
-        if (libExports$1.isNumericLiteral(arg)) {
+        if (libExports.isNumericLiteral(arg)) {
           staticArgs.push(arg.value);
-        } else if (libExports$1.isStringLiteral(arg)) {
+        } else if (libExports.isStringLiteral(arg)) {
           staticArgs.push(arg.value);
-        } else if (libExports$1.isUnaryExpression(arg, { operator: "-" }) && libExports$1.isNumericLiteral(arg.argument)) {
+        } else if (libExports.isUnaryExpression(arg, { operator: "-" }) && libExports.isNumericLiteral(arg.argument)) {
           staticArgs.push(-arg.argument.value);
         } else {
           allStatic = false;
@@ -157,7 +157,7 @@ function transformCalls(ast, code, decoders, mappings) {
   traverse$2(ast, {
     CallExpression(path) {
       const callee = path.node.callee;
-      if (!libExports$1.isIdentifier(callee)) return;
+      if (!libExports.isIdentifier(callee)) return;
       const callText = code.slice(path.node.start, path.node.end);
       const mapping = mappings[callText];
       const isDecoderCall = decoders.some((d) => d.name === callee.name);
@@ -178,13 +178,13 @@ function transformCalls(ast, code, decoders, mappings) {
       let replacement;
       switch (mapping.type) {
         case "string":
-          replacement = libExports$1.stringLiteral(mapping.value);
+          replacement = libExports.stringLiteral(mapping.value);
           break;
         case "number":
-          replacement = libExports$1.numericLiteral(mapping.value);
+          replacement = libExports.numericLiteral(mapping.value);
           break;
         case "boolean":
-          replacement = libExports$1.booleanLiteral(mapping.value);
+          replacement = libExports.booleanLiteral(mapping.value);
           break;
         default:
           skipped++;
@@ -253,7 +253,7 @@ function transformComputedToStatic(ast) {
     MemberExpression(path) {
       if (!path.node.computed) return;
       const prop = path.node.property;
-      if (!libExports$1.isStringLiteral(prop)) return;
+      if (!libExports.isStringLiteral(prop)) return;
       if (!VALID_IDENT$1.test(prop.value)) return;
       if (RESERVED$1.has(prop.value)) return;
       const loc = path.node.loc?.start;
@@ -265,15 +265,15 @@ function transformComputedToStatic(ast) {
         source: "static-decoder"
       });
       path.node.computed = false;
-      path.node.property = libExports$1.identifier(prop.value);
+      path.node.property = libExports.identifier(prop.value);
       count++;
     }
   });
   return { transforms, count };
 }
 function usesThis(node) {
-  if (libExports$1.isThisExpression(node)) return true;
-  for (const key of libExports$1.VISITOR_KEYS[node.type] || []) {
+  if (libExports.isThisExpression(node)) return true;
+  for (const key of libExports.VISITOR_KEYS[node.type] || []) {
     const value = node[key];
     if (value === null || value === void 0) continue;
     if (Array.isArray(value)) {
@@ -293,40 +293,40 @@ function inlineProxyFunctions(ast) {
   function analyzeProxy(name, params, body) {
     if (body.body.length !== 1) return;
     const stmt = body.body[0];
-    if (!libExports$1.isReturnStatement(stmt) || !stmt.argument) return;
-    if (!params.every((p) => libExports$1.isIdentifier(p))) return;
+    if (!libExports.isReturnStatement(stmt) || !stmt.argument) return;
+    if (!params.every((p) => libExports.isIdentifier(p))) return;
     const paramNames = params.map((p) => p.name);
     const ret = stmt.argument;
     const hasThis = usesThis(body);
-    if (libExports$1.isBinaryExpression(ret) || libExports$1.isLogicalExpression(ret)) {
-      if (libExports$1.isIdentifier(ret.left) && libExports$1.isIdentifier(ret.right) && paramNames.includes(ret.left.name) && paramNames.includes(ret.right.name)) {
+    if (libExports.isBinaryExpression(ret) || libExports.isLogicalExpression(ret)) {
+      if (libExports.isIdentifier(ret.left) && libExports.isIdentifier(ret.right) && paramNames.includes(ret.left.name) && paramNames.includes(ret.right.name)) {
         if (hasThis) return;
         proxies.set(name, {
-          type: libExports$1.isBinaryExpression(ret) ? "binary" : "logical",
+          type: libExports.isBinaryExpression(ret) ? "binary" : "logical",
           operator: ret.operator,
           paramCount: paramNames.length
         });
       }
       return;
     }
-    if (libExports$1.isIdentifier(ret) && paramNames.length === 1 && ret.name === paramNames[0]) {
+    if (libExports.isIdentifier(ret) && paramNames.length === 1 && ret.name === paramNames[0]) {
       if (hasThis) return;
       proxies.set(name, { type: "identity", paramCount: 1 });
       return;
     }
-    if (libExports$1.isUnaryExpression(ret) && paramNames.length === 1 && libExports$1.isIdentifier(ret.argument) && ret.argument.name === paramNames[0]) {
+    if (libExports.isUnaryExpression(ret) && paramNames.length === 1 && libExports.isIdentifier(ret.argument) && ret.argument.name === paramNames[0]) {
       if (hasThis) return;
       proxies.set(name, { type: "unary", operator: ret.operator, paramCount: 1 });
       return;
     }
-    if (libExports$1.isCallExpression(ret) && libExports$1.isIdentifier(ret.callee) && paramNames.includes(ret.callee.name)) {
+    if (libExports.isCallExpression(ret) && libExports.isIdentifier(ret.callee) && paramNames.includes(ret.callee.name)) {
       if (hasThis) return;
       proxies.set(name, { type: "call", paramCount: paramNames.length, usesThis: false });
       return;
     }
-    if (libExports$1.isCallExpression(ret) && libExports$1.isMemberExpression(ret.callee)) {
+    if (libExports.isCallExpression(ret) && libExports.isMemberExpression(ret.callee)) {
       const argsValid = ret.arguments.every(
-        (a) => libExports$1.isIdentifier(a) && paramNames.includes(a.name)
+        (a) => libExports.isIdentifier(a) && paramNames.includes(a.name)
       );
       if (!argsValid) return;
       if (hasThis) return;
@@ -341,9 +341,9 @@ function inlineProxyFunctions(ast) {
   }
   traverse$1(ast, {
     VariableDeclarator(path) {
-      if (!libExports$1.isIdentifier(path.node.id)) return;
+      if (!libExports.isIdentifier(path.node.id)) return;
       const init = path.node.init;
-      if (!libExports$1.isFunctionExpression(init)) return;
+      if (!libExports.isFunctionExpression(init)) return;
       analyzeProxy(path.node.id.name, init.params, init.body);
     },
     FunctionDeclaration(path) {
@@ -355,15 +355,15 @@ function inlineProxyFunctions(ast) {
   const inlinedNames = /* @__PURE__ */ new Set();
   traverse$1(ast, {
     CallExpression(path) {
-      if (!libExports$1.isIdentifier(path.node.callee)) return;
+      if (!libExports.isIdentifier(path.node.callee)) return;
       const fnName = path.node.callee.name;
       const info = proxies.get(fnName);
       if (!info) return;
       const args = path.node.arguments;
-      if (args.some((a) => libExports$1.isSpreadElement(a))) return;
+      if (args.some((a) => libExports.isSpreadElement(a))) return;
       const loc = path.node.loc?.start;
       if ((info.type === "binary" || info.type === "logical") && args.length >= 2) {
-        const newNode = info.type === "binary" ? libExports$1.binaryExpression(info.operator, args[0], args[1]) : libExports$1.logicalExpression(info.operator, args[0], args[1]);
+        const newNode = info.type === "binary" ? libExports.binaryExpression(info.operator, args[0], args[1]) : libExports.logicalExpression(info.operator, args[0], args[1]);
         transforms.push({
           line: loc?.line ?? 0,
           column: loc?.column ?? 0,
@@ -390,7 +390,7 @@ function inlineProxyFunctions(ast) {
         return;
       }
       if (info.type === "unary" && args.length === 1) {
-        const newNode = libExports$1.unaryExpression(info.operator, args[0]);
+        const newNode = libExports.unaryExpression(info.operator, args[0]);
         transforms.push({
           line: loc?.line ?? 0,
           column: loc?.column ?? 0,
@@ -427,7 +427,7 @@ function inlineProxyFunctions(ast) {
         let fnName = null;
         if (path.isFunctionDeclaration() && path.node.id) {
           fnName = path.node.id.name;
-        } else if (path.isVariableDeclarator() && libExports$1.isIdentifier(path.node.id)) {
+        } else if (path.isVariableDeclarator() && libExports.isIdentifier(path.node.id)) {
           fnName = path.node.id.name;
         }
         if (!fnName || !inlinedNames.has(fnName)) return;
@@ -459,8 +459,8 @@ function inferObjectMappings(ast, manager) {
   const results = [];
   traverse$1(ast, {
     VariableDeclarator(path) {
-      if (!libExports$1.isIdentifier(path.node.id)) return;
-      if (!libExports$1.isObjectExpression(path.node.init)) return;
+      if (!libExports.isIdentifier(path.node.id)) return;
+      if (!libExports.isObjectExpression(path.node.init)) return;
       if (path.node.init.properties.length !== 0) return;
       const objName = path.node.id.name;
       if (!/^_0x/.test(objName)) return;
@@ -476,21 +476,21 @@ function inferObjectMappings(ast, manager) {
         if (assignPath.node.left !== memberPath.node) continue;
         const prop = memberPath.node.property;
         let propName = null;
-        if (libExports$1.isStringLiteral(prop)) {
+        if (libExports.isStringLiteral(prop)) {
           propName = prop.value;
-        } else if (libExports$1.isIdentifier(prop) && !memberPath.node.computed) {
+        } else if (libExports.isIdentifier(prop) && !memberPath.node.computed) {
           propName = prop.name;
         }
         if (!propName) continue;
         const right = assignPath.node.right;
-        if (libExports$1.isMemberExpression(right)) {
+        if (libExports.isMemberExpression(right)) {
           const obj = right.object;
           const rProp = right.property;
           let objStr = null;
           let propStr = null;
-          if (libExports$1.isIdentifier(obj)) objStr = obj.name;
-          if (libExports$1.isStringLiteral(rProp)) propStr = rProp.value;
-          else if (libExports$1.isIdentifier(rProp) && !right.computed) propStr = rProp.name;
+          if (libExports.isIdentifier(obj)) objStr = obj.name;
+          if (libExports.isStringLiteral(rProp)) propStr = rProp.value;
+          else if (libExports.isIdentifier(rProp) && !right.computed) propStr = rProp.name;
           if (objStr && propStr) {
             propMap[propName] = `${objStr}.${propStr}`;
             if (!parentObj && isBuiltinObject(objStr)) {
@@ -584,7 +584,7 @@ function applyObjectMappings(ast, manager) {
   traverse$1(ast, {
     MemberExpression(path) {
       const obj = path.node.object;
-      if (!libExports$1.isIdentifier(obj)) return;
+      if (!libExports.isIdentifier(obj)) return;
       const mapping = objMap.get(obj.name);
       if (!mapping) return;
       const binding = path.scope.getBinding(obj.name);
@@ -592,9 +592,9 @@ function applyObjectMappings(ast, manager) {
       if (binding.constantViolations.length > 0) return;
       const prop = path.node.property;
       let propName = null;
-      if (libExports$1.isStringLiteral(prop) && path.node.computed) {
+      if (libExports.isStringLiteral(prop) && path.node.computed) {
         propName = prop.value;
-      } else if (libExports$1.isIdentifier(prop) && !path.node.computed) {
+      } else if (libExports.isIdentifier(prop) && !path.node.computed) {
         propName = prop.name;
       }
       if (!propName) return;
@@ -608,9 +608,9 @@ function applyObjectMappings(ast, manager) {
       if (parent && parent.isAssignmentExpression() && parent.node.left === path.node) {
         return;
       }
-      const replacement = libExports$1.memberExpression(
-        libExports$1.identifier(realObj),
-        libExports$1.identifier(realProp),
+      const replacement = libExports.memberExpression(
+        libExports.identifier(realObj),
+        libExports.identifier(realProp),
         false
       );
       const loc = path.node.loc?.start;
@@ -627,10 +627,8 @@ function applyObjectMappings(ast, manager) {
   });
   return { transforms, count };
 }
-var libExports = requireLib();
-const _generate = /* @__PURE__ */ getDefaultExportFromCjs(libExports);
 const traverse = typeof _traverse === "function" ? _traverse : _traverse.default;
-const generate$1 = typeof _generate === "function" ? _generate : _generate.default;
+const generate = typeof _generate === "function" ? _generate : _generate.default;
 function rec(node, original, replaced) {
   return {
     line: node.loc?.start.line ?? 0,
@@ -650,7 +648,7 @@ function deadCodeRemoval(ast) {
       if (evaluated.value) {
         const consequent = path.node.consequent;
         const r = rec(path.node, "if(true){...}", "(consequent kept)");
-        if (libExports$1.isBlockStatement(consequent)) {
+        if (libExports.isBlockStatement(consequent)) {
           path.replaceWithMultiple(consequent.body);
         } else {
           path.replaceWith(consequent);
@@ -661,7 +659,7 @@ function deadCodeRemoval(ast) {
         const r = path.node.alternate ? rec(path.node, "if(false){...}else{...}", "(alternate kept)") : rec(path.node, "if(false){...}", "(removed)");
         if (path.node.alternate) {
           const alt = path.node.alternate;
-          if (libExports$1.isBlockStatement(alt)) {
+          if (libExports.isBlockStatement(alt)) {
             path.replaceWithMultiple(alt.body);
           } else {
             path.replaceWith(alt);
@@ -703,59 +701,59 @@ function booleanRestore(ast) {
     UnaryExpression(path) {
       if (path.node.operator !== "!") return;
       const arg = path.node.argument;
-      if (libExports$1.isNumericLiteral(arg, { value: 0 })) {
+      if (libExports.isNumericLiteral(arg, { value: 0 })) {
         transforms.push(rec(path.node, "!0", "true"));
-        path.replaceWith(libExports$1.booleanLiteral(true));
+        path.replaceWith(libExports.booleanLiteral(true));
         count++;
         return;
       }
-      if (libExports$1.isNumericLiteral(arg, { value: 1 })) {
+      if (libExports.isNumericLiteral(arg, { value: 1 })) {
         transforms.push(rec(path.node, "!1", "false"));
-        path.replaceWith(libExports$1.booleanLiteral(false));
+        path.replaceWith(libExports.booleanLiteral(false));
         count++;
         return;
       }
-      if (libExports$1.isArrayExpression(arg) && arg.elements.length === 0) {
+      if (libExports.isArrayExpression(arg) && arg.elements.length === 0) {
         transforms.push(rec(path.node, "![]", "false"));
-        path.replaceWith(libExports$1.booleanLiteral(false));
+        path.replaceWith(libExports.booleanLiteral(false));
         count++;
         return;
       }
-      if (libExports$1.isStringLiteral(arg) && arg.value === "") {
+      if (libExports.isStringLiteral(arg) && arg.value === "") {
         transforms.push(rec(path.node, '!""', "true"));
-        path.replaceWith(libExports$1.booleanLiteral(true));
+        path.replaceWith(libExports.booleanLiteral(true));
         count++;
         return;
       }
-      if (libExports$1.isUnaryExpression(arg, { operator: "!" })) {
+      if (libExports.isUnaryExpression(arg, { operator: "!" })) {
         const inner = arg.argument;
-        if (libExports$1.isArrayExpression(inner) && inner.elements.length === 0) {
+        if (libExports.isArrayExpression(inner) && inner.elements.length === 0) {
           transforms.push(rec(path.node, "!![]", "true"));
-          path.replaceWith(libExports$1.booleanLiteral(true));
+          path.replaceWith(libExports.booleanLiteral(true));
           count++;
           return;
         }
-        if (libExports$1.isNumericLiteral(inner, { value: 0 })) {
+        if (libExports.isNumericLiteral(inner, { value: 0 })) {
           transforms.push(rec(path.node, "!!0", "false"));
-          path.replaceWith(libExports$1.booleanLiteral(false));
+          path.replaceWith(libExports.booleanLiteral(false));
           count++;
           return;
         }
-        if (libExports$1.isNumericLiteral(inner, { value: 1 })) {
+        if (libExports.isNumericLiteral(inner, { value: 1 })) {
           transforms.push(rec(path.node, "!!1", "true"));
-          path.replaceWith(libExports$1.booleanLiteral(true));
+          path.replaceWith(libExports.booleanLiteral(true));
           count++;
           return;
         }
-        if (libExports$1.isStringLiteral(inner) && inner.value === "") {
+        if (libExports.isStringLiteral(inner) && inner.value === "") {
           transforms.push(rec(path.node, '!!""', "false"));
-          path.replaceWith(libExports$1.booleanLiteral(false));
+          path.replaceWith(libExports.booleanLiteral(false));
           count++;
           return;
         }
-        if (libExports$1.isStringLiteral(inner) && inner.value !== "") {
+        if (libExports.isStringLiteral(inner) && inner.value !== "") {
           transforms.push(rec(path.node, '!!"..."', "true"));
-          path.replaceWith(libExports$1.booleanLiteral(true));
+          path.replaceWith(libExports.booleanLiteral(true));
           count++;
           return;
         }
@@ -774,25 +772,25 @@ function constantFolding(ast) {
       const val = result.value;
       let before;
       try {
-        before = generate$1(path.node, { compact: true }).code;
+        before = generate(path.node, { compact: true }).code;
       } catch {
         before = "(expression)";
       }
       if (typeof val === "string") {
         transforms.push(rec(path.node, before, JSON.stringify(val)));
-        path.replaceWith(libExports$1.stringLiteral(val));
+        path.replaceWith(libExports.stringLiteral(val));
         count++;
       } else if (typeof val === "number" && Number.isFinite(val)) {
         transforms.push(rec(path.node, before, String(val)));
         if (val < 0) {
-          path.replaceWith(libExports$1.unaryExpression("-", libExports$1.numericLiteral(-val)));
+          path.replaceWith(libExports.unaryExpression("-", libExports.numericLiteral(-val)));
         } else {
-          path.replaceWith(libExports$1.numericLiteral(val));
+          path.replaceWith(libExports.numericLiteral(val));
         }
         count++;
       } else if (typeof val === "boolean") {
         transforms.push(rec(path.node, before, String(val)));
-        path.replaceWith(libExports$1.booleanLiteral(val));
+        path.replaceWith(libExports.booleanLiteral(val));
         count++;
       }
     }
@@ -814,96 +812,317 @@ function hexNumericRestore(ast) {
   });
   return { count, transforms };
 }
-function controlFlowRecovery(ast) {
-  const transforms = [];
-  let count = 0;
-  traverse(ast, {
-    WhileStatement(path) {
-      const test = path.node.test;
-      const isTruthy = libExports$1.isBooleanLiteral(test, { value: true }) || libExports$1.isUnaryExpression(test, { operator: "!" }) && libExports$1.isNumericLiteral(test.argument, { value: 0 }) || libExports$1.isNumericLiteral(test, { value: 1 });
-      if (!isTruthy) return;
-      const body = path.node.body;
-      if (!libExports$1.isBlockStatement(body)) return;
-      const switchStmt = body.body.find((s) => libExports$1.isSwitchStatement(s));
-      if (!switchStmt) return;
-      const disc = switchStmt.discriminant;
-      if (!libExports$1.isMemberExpression(disc) || !libExports$1.isIdentifier(disc.object)) return;
-      let indexIdent = null;
-      if (libExports$1.isUpdateExpression(disc.property, { operator: "++" }) && libExports$1.isIdentifier(disc.property.argument)) {
-        indexIdent = disc.property.argument;
+const DISPATCH_ASSUMPTIONS = [
+  "页面没有改写 String.prototype.split 与数组下标读取：字面量 split 得到按分隔符切开的普通数组，越界下标读到 undefined"
+];
+const range = (n) => ({
+  start: n && typeof n.start === "number" ? n.start : null,
+  end: n && typeof n.end === "number" ? n.end : null
+});
+class Reject extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+function isTruthyConstant(test) {
+  if (!test) return true;
+  if (libExports.isBooleanLiteral(test)) return test.value;
+  if (libExports.isNumericLiteral(test)) return test.value !== 0 && !Number.isNaN(test.value);
+  if (libExports.isUnaryExpression(test, { operator: "!" })) {
+    const a = test.argument;
+    if (libExports.isNumericLiteral(a)) return a.value === 0 || Number.isNaN(a.value);
+    if (libExports.isStringLiteral(a)) return a.value === "";
+    if (libExports.isBooleanLiteral(a)) return !a.value;
+    if (libExports.isUnaryExpression(a, { operator: "!" }) && libExports.isArrayExpression(a.argument) && a.argument.elements.length === 0) return true;
+  }
+  return false;
+}
+const isFunctionLike = (n) => libExports.isFunction(n) || libExports.isClass(n);
+function walk(node, visit, loopDepth = 0, breakDepth = 0) {
+  visit(node, loopDepth, breakDepth);
+  const isLoop = libExports.isLoop(node);
+  const isSwitch = libExports.isSwitchStatement(node);
+  const keys = libExports.VISITOR_KEYS[node.type] || [];
+  for (const k of keys) {
+    const v = node[k];
+    const kids = Array.isArray(v) ? v : v ? [v] : [];
+    for (const c of kids) {
+      if (!c || typeof c.type !== "string") continue;
+      const ld = loopDepth + (isLoop ? 1 : 0);
+      const bd = breakDepth + (isLoop || isSwitch ? 1 : 0);
+      if (isFunctionLike(c)) {
+        visit(c, ld, bd);
+        continue;
       }
-      if (!indexIdent) return;
-      const arrayName = disc.object.name;
-      const binding = path.scope.getBinding(arrayName);
-      if (!binding) return;
-      const declNode = binding.path.node;
-      if (!libExports$1.isVariableDeclarator(declNode) || !declNode.init) return;
-      const init = declNode.init;
-      if (!libExports$1.isCallExpression(init) || !libExports$1.isMemberExpression(init.callee) || !libExports$1.isStringLiteral(init.callee.object) || !libExports$1.isIdentifier(init.callee.property, { name: "split" }) || init.arguments.length !== 1 || !libExports$1.isStringLiteral(init.arguments[0], { value: "|" })) {
-        return;
-      }
-      const orderArray = init.callee.object.value.split("|");
-      const caseMap = /* @__PURE__ */ new Map();
-      for (const c of switchStmt.cases) {
-        if (!c.test || !libExports$1.isStringLiteral(c.test)) continue;
-        const stmts = c.consequent.filter((s) => !libExports$1.isContinueStatement(s) && !libExports$1.isBreakStatement(s));
-        caseMap.set(c.test.value, stmts);
-      }
-      const orderedStmts = [];
-      for (const key of orderArray) {
-        const stmts = caseMap.get(key);
-        if (stmts) orderedStmts.push(...stmts);
-      }
-      transforms.push(rec(
-        path.node,
-        `while(true){switch(${arrayName}[...]){${switchStmt.cases.length} cases}}`,
-        `${orderedStmts.length} statements inlined`
-      ));
-      const arrayDeclPath = binding.path;
-      const idxBinding = path.scope.getBinding(indexIdent.name);
-      path.replaceWithMultiple(orderedStmts);
-      try {
-        if (arrayDeclPath.parentPath && libExports$1.isVariableDeclaration(arrayDeclPath.parentPath.node)) {
-          if (arrayDeclPath.parentPath.node.declarations.length === 1) {
-            arrayDeclPath.parentPath.remove();
-          } else {
-            arrayDeclPath.remove();
-          }
-        }
-      } catch {
-      }
-      try {
-        if (idxBinding?.path.parentPath && libExports$1.isVariableDeclaration(idxBinding.path.parentPath.node)) {
-          if (idxBinding.path.parentPath.node.declarations.length === 1) {
-            idxBinding.path.parentPath.remove();
-          } else {
-            idxBinding.path.remove();
-          }
-        }
-      } catch {
-      }
-      count++;
+      walk(c, visit, ld, bd);
     }
+  }
+}
+function hasEscapingJump(stmt) {
+  let found = false;
+  walk(stmt, (n, loopDepth, breakDepth) => {
+    if (libExports.isBreakStatement(n) && !n.label && breakDepth === 0) found = true;
+    if (libExports.isContinueStatement(n) && !n.label && loopDepth === 0) found = true;
   });
-  return { count, transforms };
+  return found;
+}
+function hasHoistedDeclaration(stmt) {
+  if (libExports.isFunctionDeclaration(stmt)) return true;
+  let found = false;
+  walk(stmt, (n) => {
+    if (libExports.isVariableDeclaration(n) && n.kind === "var") found = true;
+    if (libExports.isFunctionDeclaration(n)) found = true;
+  });
+  return found;
+}
+const isLexicalTopLevel = (s) => libExports.isVariableDeclaration(s) && s.kind !== "var" || libExports.isClassDeclaration(s) || libExports.isFunctionDeclaration(s);
+const evalCache = /* @__PURE__ */ new WeakMap();
+function scopeHasEvalOrWith(block) {
+  const hit = evalCache.get(block);
+  if (hit !== void 0) return hit;
+  let found = false;
+  const visit = (n) => {
+    if (found) return;
+    if (libExports.isWithStatement(n) || libExports.isCallExpression(n) && libExports.isIdentifier(n.callee, { name: "eval" })) {
+      found = true;
+      return;
+    }
+    for (const k of libExports.VISITOR_KEYS[n.type] || []) {
+      const v = n[k];
+      const kids = Array.isArray(v) ? v : v ? [v] : [];
+      for (const c of kids) if (c && typeof c.type === "string") visit(c);
+    }
+  };
+  visit(block);
+  evalCache.set(block, found);
+  return found;
+}
+function literalSplit(init) {
+  if (!libExports.isCallExpression(init) || init.arguments.length !== 1) return null;
+  const callee = init.callee;
+  if (!libExports.isMemberExpression(callee) || !libExports.isStringLiteral(callee.object)) return null;
+  const prop = callee.property;
+  const isSplit = callee.computed ? libExports.isStringLiteral(prop, { value: "split" }) : libExports.isIdentifier(prop, { name: "split" });
+  if (!isSplit) return null;
+  const sep = init.arguments[0];
+  if (!libExports.isStringLiteral(sep)) return null;
+  return callee.object.value.split(sep.value);
+}
+function analyse(loopPath, sw, disc) {
+  const loop = loopPath.node;
+  if (libExports.isForStatement(loop) && loop.update) throw new Reject("loop-shape", "for 循环带更新表达式");
+  if (!isTruthyConstant(loop.test)) throw new Reject("loop-shape", "循环条件不是恒真的字面量");
+  const body = loop.body;
+  if (body.body.length !== 2 || body.body[0] !== sw || !libExports.isBreakStatement(body.body[1]) || body.body[1].label) {
+    throw new Reject("loop-shape", "循环体不是「switch + 一条 break」：调度表读完后的行为无法确定");
+  }
+  if (loopPath.parentPath && loopPath.parentPath.isLabeledStatement()) throw new Reject("labeled-loop", "循环带标签，可能被内部的带标签跳转引用");
+  const container = loopPath.parentPath?.node;
+  const inList = loopPath.inList && (libExports.isBlockStatement(container) || libExports.isProgram(container) || libExports.isSwitchCase(container));
+  const statementSlot = !loopPath.inList && (libExports.isIfStatement(container) && (loopPath.key === "consequent" || loopPath.key === "alternate") || libExports.isLoop(container) && loopPath.key === "body");
+  if (!inList && !statementSlot) throw new Reject("not-in-statement-list", "循环不在语句列表里，也不是 if / 循环的语句体，无法展开");
+  const prop = disc.property;
+  if (prop.operator !== "++" || prop.prefix || !libExports.isIdentifier(prop.argument)) throw new Reject("dispatcher-shape", "调度下标不是后置自增 I++");
+  const orderName = disc.object.name;
+  const indexName = prop.argument.name;
+  if (orderName === indexName) throw new Reject("dispatcher-shape", "调度表与下标是同一个变量");
+  const orderBinding = loopPath.scope.getBinding(orderName);
+  const indexBinding = loopPath.scope.getBinding(indexName);
+  if (!orderBinding || !orderBinding.path.isVariableDeclarator()) throw new Reject("order-not-literal", "调度表 " + orderName + " 不是变量声明");
+  if (!indexBinding || !indexBinding.path.isVariableDeclarator()) throw new Reject("index-rewritten", "下标 " + indexName + " 不是变量声明");
+  const orderDecl = orderBinding.path.node;
+  const orderTable = literalSplit(orderDecl.init);
+  if (!orderTable) throw new Reject("order-not-literal", "调度表 " + orderName + " 的初值不是字符串字面量的 split");
+  if (indexBinding.kind === "const") throw new Reject("index-rewritten", "下标 " + indexName + " 是 const：原程序的 " + indexName + "++ 会抛 TypeError");
+  const indexDecl = indexBinding.path.node;
+  const idx = indexDecl.init;
+  if (!libExports.isNumericLiteral(idx) || !Number.isInteger(idx.value) || idx.value < 0) throw new Reject("index-rewritten", "下标 " + indexName + " 的初值不是非负整数字面量");
+  const orderWrites = orderBinding.constantViolations.filter((p) => p.node !== orderDecl);
+  if (orderWrites.length > 0) throw new Reject("order-rewritten", "调度表 " + orderName + " 在别处被重新赋值");
+  if (orderBinding.referencePaths.length !== 1 || orderBinding.referencePaths[0].node !== disc.object) {
+    throw new Reject("order-rewritten", "调度表 " + orderName + " 在调度处之外还被读取（可能被改写或外泄）");
+  }
+  const indexWrites = indexBinding.constantViolations.filter((p) => p.node !== prop && p.node !== indexDecl);
+  const indexReads = indexBinding.referencePaths.filter((p) => p.node !== prop.argument);
+  if (indexWrites.length > 0 || indexReads.length > 0 || !indexBinding.constantViolations.some((p) => p.node === prop)) {
+    throw new Reject("index-rewritten", "下标 " + indexName + " 在调度处之外还被读写");
+  }
+  for (const b of [orderBinding, indexBinding]) {
+    if (libExports.isProgram(b.scope.block) && b.scope.block.sourceType !== "module") {
+      throw new Reject("global-binding", b.identifier.name + " 声明在脚本顶层，是全局变量，别的脚本可能读写");
+    }
+    const declStmt = b.path.parentPath;
+    if (!declStmt || !declStmt.isVariableDeclaration()) throw new Reject("declaration-not-before", "找不到 " + b.identifier.name + " 的声明语句");
+    const inForInit = libExports.isForStatement(loop) && loop.init === declStmt.node;
+    const earlierSibling = !!inList && declStmt.parentPath === loopPath.parentPath && declStmt.listKey === loopPath.listKey && typeof declStmt.key === "number" && typeof loopPath.key === "number" && declStmt.key < loopPath.key;
+    if (!inForInit && !earlierSibling) {
+      throw new Reject("declaration-not-before", b.identifier.name + " 的声明不在循环之前的同一语句列表里，进入循环时不一定是初值");
+    }
+    if (scopeHasEvalOrWith(b.scope.block)) throw new Reject("eval-or-with", "所在作用域里有 with 或直接 eval，绑定分析不可信");
+  }
+  const keyIndex = /* @__PURE__ */ new Map();
+  sw.cases.forEach((c, i) => {
+    if (!c.test) throw new Reject("default-case", "switch 有 default：读完调度表后会进入 default");
+    if (!libExports.isStringLiteral(c.test)) throw new Reject("case-test-not-string", "case 的判定值不是字符串字面量");
+    if (keyIndex.has(c.test.value)) throw new Reject("duplicate-case", 'case "' + c.test.value + '" 出现了两次');
+    keyIndex.set(c.test.value, i);
+  });
+  const executed = [];
+  const segments = [];
+  const visited = /* @__PURE__ */ new Set();
+  let exit = "exhausted";
+  for (let k = idx.value; ; k++) {
+    if (k >= orderTable.length) {
+      exit = "exhausted";
+      break;
+    }
+    const key = orderTable[k];
+    const ci = keyIndex.get(key);
+    if (ci === void 0) {
+      exit = "unmatched";
+      break;
+    }
+    if (visited.has(ci)) throw new Reject("case-repeated", 'case "' + key + '" 被执行了不止一次');
+    visited.add(ci);
+    const clause = sw.cases[ci];
+    let cons = clause.consequent;
+    if (cons.length === 1 && libExports.isBlockStatement(cons[0])) cons = cons[0].body;
+    const last = cons[cons.length - 1];
+    let term;
+    if (libExports.isContinueStatement(last) && !last.label) term = "continue";
+    else if (libExports.isBreakStatement(last) && !last.label) term = "break";
+    else if (libExports.isReturnStatement(last)) term = "return";
+    else if (libExports.isThrowStatement(last)) term = "throw";
+    else throw new Reject("fallthrough", 'case "' + key + '" 没有以 continue / break / return / throw 结尾，会贯穿到下一项');
+    const keep = term === "continue" || term === "break" ? cons.slice(0, -1) : cons;
+    for (const s of keep) {
+      if (isLexicalTopLevel(s)) throw new Reject("lexical-declaration", 'case "' + key + '" 顶层有 let / const / class / 函数声明，移到外层会改变作用域');
+      if (libExports.isExpressionStatement(s) && libExports.isStringLiteral(s.expression)) throw new Reject("directive-like", 'case "' + key + '" 里有单独的字符串语句，展开后可能成为指令序言');
+      if (hasEscapingJump(s)) throw new Reject("jump-unknown", 'case "' + key + '" 里有指向本循环或本 switch 的 break / continue，跳转效果无法确定');
+    }
+    executed.push(key);
+    segments.push({ key, clause, stmts: keep });
+    if (term === "break") {
+      exit = "break";
+      break;
+    }
+    if (term === "return") {
+      exit = "return";
+      break;
+    }
+    if (term === "throw") {
+      exit = "throw";
+      break;
+    }
+  }
+  const dropped = sw.cases.filter((_, i) => !visited.has(i));
+  for (const c of dropped) {
+    if (c.consequent.some(isLexicalTopLevel)) {
+      throw new Reject("dead-case-declaration", 'case "' + c.test.value + '" 没被执行，但顶层有 let / const / class 声明：它在整个 switch 块里遮蔽外层同名变量，删掉会改变名字解析');
+    }
+    if (c.consequent.some(hasHoistedDeclaration)) {
+      throw new Reject("dead-case-declaration", 'case "' + c.test.value + '" 没被执行，但里面有 var / 函数声明，删掉会改变变量提升');
+    }
+  }
+  return { loopPath, orderTable, startIndex: idx.value, executed, exit, segments, dropped, orderBinding, indexBinding, asBlock: !inList };
+}
+function apply(plan) {
+  const { loopPath } = plan;
+  const loop = loopPath.node;
+  const record2 = {
+    loop: range(loop),
+    line: loop.loc?.start.line ?? 0,
+    column: loop.loc?.start.column ?? -1,
+    orderTable: plan.orderTable,
+    startIndex: plan.startIndex,
+    executed: plan.executed,
+    exit: plan.exit,
+    segments: plan.segments.map((s) => ({ key: s.key, caseRange: range(s.clause), statements: s.stmts.map(range) })),
+    removedDeclarators: [range(plan.orderBinding.path.node), range(plan.indexBinding.path.node)],
+    droppedCases: plan.dropped.map((c) => c.test.value),
+    assumptions: DISPATCH_ASSUMPTIONS,
+    original: generate(loop, { compact: true }).code.slice(0, 160)
+  };
+  const out = [];
+  let wrap = plan.asBlock;
+  const dispatchDecls = /* @__PURE__ */ new Set([plan.orderBinding.path.node, plan.indexBinding.path.node]);
+  if (libExports.isForStatement(loop) && loop.init) {
+    if (libExports.isVariableDeclaration(loop.init)) {
+      const rest = loop.init.declarations.filter((d) => !dispatchDecls.has(d));
+      if (rest.length > 0) {
+        if (loop.init.kind !== "var") wrap = true;
+        loop.init.declarations = rest;
+        out.push(loop.init);
+      }
+    } else {
+      out.push(libExports.expressionStatement(loop.init));
+    }
+  }
+  for (const s of plan.segments) out.push(...s.stmts);
+  const outside = [plan.orderBinding, plan.indexBinding].map((b) => b.path).filter((p) => !(libExports.isForStatement(loop) && loop.init === p.parentPath?.node));
+  if (wrap) loopPath.replaceWith(libExports.blockStatement(out));
+  else if (out.length > 0) loopPath.replaceWithMultiple(out);
+  else loopPath.remove();
+  for (const p of outside) {
+    const decl = p.parentPath;
+    if (!decl || !decl.isVariableDeclaration() || decl.removed) continue;
+    decl.node.declarations = decl.node.declarations.filter((d) => !dispatchDecls.has(d));
+    if (decl.node.declarations.length === 0) decl.remove();
+  }
+  return record2;
+}
+function unflattenFixedDispatchers(ast) {
+  const applied = [];
+  const rejected = [];
+  const seen = /* @__PURE__ */ new WeakSet();
+  const onLoop = (path) => {
+    const loop = path.node;
+    if (seen.has(loop)) return;
+    seen.add(loop);
+    if (!libExports.isBlockStatement(loop.body)) return;
+    const sw = loop.body.body.find((s) => libExports.isSwitchStatement(s));
+    if (!sw) return;
+    const disc = sw.discriminant;
+    if (!libExports.isMemberExpression(disc) || !disc.computed || !libExports.isIdentifier(disc.object) || !libExports.isUpdateExpression(disc.property)) return;
+    try {
+      applied.push(apply(analyse(path, sw, disc)));
+    } catch (e) {
+      if (!(e instanceof Reject)) throw e;
+      rejected.push({ loop: range(loop), line: loop.loc?.start.line ?? 0, column: loop.loc?.start.column ?? -1, code: e.code, message: e.message });
+    }
+  };
+  traverse(ast, {
+    WhileStatement: { exit: onLoop },
+    ForStatement: { exit: onLoop }
+  });
+  return { applied, rejected };
+}
+function controlFlowRecovery(ast) {
+  const { applied, rejected } = unflattenFixedDispatchers(ast);
+  const transforms = applied.map((r) => {
+    const fake = { loc: { start: { line: r.line, column: Math.max(0, r.column) } } };
+    return rec(fake, r.original, `按调度顺序 ${r.executed.join("|")} 展开为 ${r.segments.reduce((n, s) => n + s.statements.length, 0)} 条语句`);
+  });
+  return { count: applied.length, transforms, rejected };
 }
 function isInsideInfra(refPath, infraNames) {
   let current = refPath.parentPath;
   while (current) {
     const node = current.node;
-    if (libExports$1.isFunctionDeclaration(node) && node.id && infraNames.has(node.id.name)) return true;
-    if (libExports$1.isVariableDeclarator(node) && libExports$1.isIdentifier(node.id) && infraNames.has(node.id.name)) return true;
-    if (libExports$1.isExpressionStatement(node) && libExports$1.isCallExpression(node.expression) && (libExports$1.isFunctionExpression(node.expression.callee) || libExports$1.isArrowFunctionExpression(node.expression.callee))) {
-      if (node.expression.arguments.some((a) => libExports$1.isIdentifier(a) && infraNames.has(a.name))) return true;
+    if (libExports.isFunctionDeclaration(node) && node.id && infraNames.has(node.id.name)) return true;
+    if (libExports.isVariableDeclarator(node) && libExports.isIdentifier(node.id) && infraNames.has(node.id.name)) return true;
+    if (libExports.isExpressionStatement(node) && libExports.isCallExpression(node.expression) && (libExports.isFunctionExpression(node.expression.callee) || libExports.isArrowFunctionExpression(node.expression.callee))) {
+      if (node.expression.arguments.some((a) => libExports.isIdentifier(a) && infraNames.has(a.name))) return true;
     }
     current = current.parentPath;
   }
   return false;
 }
 function removeDeclPath(declPath) {
-  if (libExports$1.isVariableDeclarator(declPath.node)) {
+  if (libExports.isVariableDeclarator(declPath.node)) {
     const parent = declPath.parentPath;
-    if (parent && libExports$1.isVariableDeclaration(parent.node) && parent.node.declarations.length === 1) {
+    if (parent && libExports.isVariableDeclaration(parent.node) && parent.node.declarations.length === 1) {
       parent.remove();
     } else {
       declPath.remove();
@@ -940,9 +1159,9 @@ function deadDecoderRemoval(ast, decoders) {
         for (const stmtPath of bodyPaths) {
           if (!stmtPath.isExpressionStatement()) continue;
           const expr = stmtPath.node.expression;
-          if (!libExports$1.isCallExpression(expr)) continue;
-          if (!libExports$1.isFunctionExpression(expr.callee) && !libExports$1.isArrowFunctionExpression(expr.callee)) continue;
-          if (expr.arguments.some((a) => libExports$1.isIdentifier(a, { name: decoder.arrayName }))) {
+          if (!libExports.isCallExpression(expr)) continue;
+          if (!libExports.isFunctionExpression(expr.callee) && !libExports.isArrowFunctionExpression(expr.callee)) continue;
+          if (expr.arguments.some((a) => libExports.isIdentifier(a, { name: decoder.arrayName }))) {
             transforms.push(rec(stmtPath.node, "(rotation IIFE)", "(removed)"));
             stmtPath.remove();
             count++;
@@ -987,7 +1206,7 @@ function identifierRename(ast) {
         processed.add(binding.path.node);
         let newName;
         const bNode = binding.path.node;
-        if (libExports$1.isFunctionDeclaration(bNode) || libExports$1.isVariableDeclarator(bNode) && bNode.init && libExports$1.isFunctionExpression(bNode.init)) {
+        if (libExports.isFunctionDeclaration(bNode) || libExports.isVariableDeclarator(bNode) && bNode.init && libExports.isFunctionExpression(bNode.init)) {
           newName = `func${++funcCounter}`;
         } else if (binding.kind === "param") {
           newName = `p${++paramCounter}`;
@@ -1054,17 +1273,6 @@ function confidenceRank(c) {
     default:
       return 0;
   }
-}
-const generate = typeof _generate === "function" ? _generate : _generate.default;
-function generateCode(ast, options = {}) {
-  const { comments = true, indent = "  " } = options;
-  const result = generate(ast, {
-    comments,
-    jsescOption: { minimal: true },
-    retainLines: false,
-    compact: false
-  });
-  return result.code;
 }
 const MAX_PASSES$1 = 10;
 async function recover(code, options = {}) {
@@ -1324,8 +1532,8 @@ function validateLiterals(candidates, source) {
   return { valid, rejected };
 }
 function generateLiteral(value) {
-  const node = libExports$1.valueToNode(value);
-  const result = libExports.generate(node, { concise: true });
+  const node = libExports.valueToNode(value);
+  const result = libExports$1.generate(node, { concise: true });
   return result.code;
 }
 function buildStats(applied, rejected) {
@@ -1346,7 +1554,6 @@ const EXCLUDED_RULES = [
   { rule: "string-decoder", reason: "按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数" },
   { rule: "inline-proxy", reason: "代理函数内联改变调用形态，无法逐位置证明与原调用等价" },
   { rule: "object-mapping", reason: "对象映射推断依赖对象未被改写，未做逐位置证明" },
-  { rule: "control-flow-recovery", reason: "控制流还原依赖调度表推断，未做逐位置证明" },
   { rule: "dead-decoder-removal", reason: "未观测的调用仍需要解码函数，不能删除" },
   { rule: "identifier-rename", reason: "重命名属于推测，会破坏与原文的对应" }
 ];
@@ -1387,8 +1594,18 @@ async function buildRestoredView(script, dry) {
     }
     return d - delta;
   };
+  const originalRange = ({ start, end }) => ({
+    start: start === null ? null : mapStart(start).offset,
+    end: end === null ? null : mapEnd(end)
+  });
+  const originalLoop = (range2) => {
+    const loop = originalRange(range2);
+    const pos = loop.start === null ? { line: 0, column: -1 } : toLineCol(origLines, loop.start);
+    return { loop, ...pos };
+  };
   const ast = parseCode(derived);
   const raws = [];
+  let dispatchRejections = [];
   let passes = 0;
   for (let i = 0; i < MAX_PASSES; i++) {
     const before = raws.length;
@@ -1396,8 +1613,38 @@ async function buildRestoredView(script, dry) {
     staticMembers(ast, raws);
     radixNumbers(ast, raws);
     constantBranches(ast, raws);
+    const dispatches = unflattenFixedDispatchers(ast);
+    for (const record2 of dispatches.applied) {
+      const { loop, line, column } = originalLoop(record2.loop);
+      const exact = record2.loop.start !== null && loop.end !== null && mapStart(record2.loop.start).exact;
+      changes.push({
+        kind: "static",
+        rule: "fixed-dispatch",
+        line,
+        column,
+        exact,
+        original: exact ? source.slice(loop.start, loop.end) : record2.original,
+        replaced: record2.executed.length ? "按执行顺序展开：" + record2.executed.join(" → ") : "调度表未命中分支，移除空循环",
+        dispatch: {
+          loop,
+          orderTable: record2.orderTable,
+          startIndex: record2.startIndex,
+          executed: record2.executed,
+          exit: record2.exit,
+          segments: record2.segments.map(({ key, caseRange, statements }) => ({
+            key,
+            caseRange: originalRange(caseRange),
+            statements: statements.map(originalRange)
+          })),
+          removedDeclarators: record2.removedDeclarators.map(originalRange),
+          droppedCases: record2.droppedCases,
+          assumptions: record2.assumptions
+        }
+      });
+    }
+    dispatchRejections = dispatches.rejected;
     passes++;
-    if (raws.length === before) break;
+    if (raws.length === before && dispatches.applied.length === 0) break;
   }
   guardDirectivePrologues(ast);
   for (const r of raws) {
@@ -1411,13 +1658,16 @@ async function buildRestoredView(script, dry) {
     const exact = s.exact && !r.inexact;
     changes.push({ kind: "static", rule: r.rule, line: pos.line, column: pos.column, exact, original: exact ? source.slice(s.offset, e) : r.derivedText, replaced: r.replaced });
   }
+  const generated = generateCodeWithLineOrigins(ast, derived);
   changes.sort((a, b) => a.line - b.line || a.column - b.column || (a.kind === b.kind ? 0 : a.kind === "runtime" ? -1 : 1));
   return {
-    code: generateCode(ast),
+    code: generated.code,
+    lineOrigins: generated.lineOrigins.map((d) => d < 0 ? -1 : mapStart(d).offset),
     sourceHash,
     scriptId: script.scriptId,
     runtime,
     changes,
+    dispatchRejections: dispatchRejections.map((r) => ({ ...r, ...originalLoop(r.loop) })),
     excludedRules: EXCLUDED_RULES,
     passes
   };
@@ -1441,7 +1691,7 @@ function toLineCol(starts, offset) {
   }
   return { line: lo + 1, column: offset - starts[lo] };
 }
-const compactCode = (node) => generate$1(node, { compact: true }).code;
+const compactCode = (node) => generate(node, { compact: true }).code;
 function record(path, rule, replaced, out) {
   const n = path.node;
   if (typeof n.start === "number" && typeof n.end === "number") {
@@ -1454,9 +1704,9 @@ function record(path, rule, replaced, out) {
 const FOLDABLE_BINARY = /* @__PURE__ */ new Set(["+", "-", "*", "/", "%", "**", "==", "!=", "===", "!==", "<", "<=", ">", ">=", "<<", ">>", ">>>", "&", "|", "^"]);
 function literalOnly(node) {
   if (!node) return false;
-  if (libExports$1.isStringLiteral(node) || libExports$1.isNumericLiteral(node) || libExports$1.isBooleanLiteral(node) || libExports$1.isNullLiteral(node)) return true;
-  if (libExports$1.isUnaryExpression(node)) return ["-", "+", "!", "~"].includes(node.operator) && literalOnly(node.argument);
-  if (libExports$1.isBinaryExpression(node)) return FOLDABLE_BINARY.has(node.operator) && !libExports$1.isPrivateName(node.left) && literalOnly(node.left) && literalOnly(node.right);
+  if (libExports.isStringLiteral(node) || libExports.isNumericLiteral(node) || libExports.isBooleanLiteral(node) || libExports.isNullLiteral(node)) return true;
+  if (libExports.isUnaryExpression(node)) return ["-", "+", "!", "~"].includes(node.operator) && literalOnly(node.argument);
+  if (libExports.isBinaryExpression(node)) return FOLDABLE_BINARY.has(node.operator) && !libExports.isPrivateName(node.left) && literalOnly(node.left) && literalOnly(node.right);
   return false;
 }
 function evalLiteral(path) {
@@ -1469,10 +1719,10 @@ function literalTruth(path) {
   return v.ok ? !!v.value : void 0;
 }
 function literalNode(value) {
-  if (typeof value === "string") return libExports$1.stringLiteral(value);
-  if (typeof value === "boolean") return libExports$1.booleanLiteral(value);
+  if (typeof value === "string") return libExports.stringLiteral(value);
+  if (typeof value === "boolean") return libExports.booleanLiteral(value);
   if (typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0)) {
-    return value < 0 ? libExports$1.unaryExpression("-", libExports$1.numericLiteral(-value)) : libExports$1.numericLiteral(value);
+    return value < 0 ? libExports.unaryExpression("-", libExports.numericLiteral(-value)) : libExports.numericLiteral(value);
   }
   return null;
 }
@@ -1491,11 +1741,11 @@ function foldLiterals(ast, out) {
       if (path.node.operator !== "!") return;
       let value;
       const arg = path.node.argument;
-      if (libExports$1.isArrayExpression(arg) && arg.elements.length === 0 || libExports$1.isObjectExpression(arg) && arg.properties.length === 0) value = false;
-      else if (literalOnly(arg) && !libExports$1.isBooleanLiteral(arg)) value = literalTruth(path);
-      else if (libExports$1.isUnaryExpression(arg, { operator: "!" }) && libExports$1.isArrayExpression(arg.argument) && arg.argument.elements.length === 0) value = true;
+      if (libExports.isArrayExpression(arg) && arg.elements.length === 0 || libExports.isObjectExpression(arg) && arg.properties.length === 0) value = false;
+      else if (literalOnly(arg) && !libExports.isBooleanLiteral(arg)) value = literalTruth(path);
+      else if (libExports.isUnaryExpression(arg, { operator: "!" }) && libExports.isArrayExpression(arg.argument) && arg.argument.elements.length === 0) value = true;
       if (value === void 0) return;
-      const next = libExports$1.booleanLiteral(value);
+      const next = libExports.booleanLiteral(value);
       record(path, "boolean-literal", String(value), out);
       path.replaceWith(next);
       path.skip();
@@ -1547,11 +1797,11 @@ function staticMembers(ast, out) {
   traverse(ast, {
     MemberExpression(path) {
       const prop = path.node.property;
-      if (!path.node.computed || !libExports$1.isStringLiteral(prop) || !VALID_IDENT.test(prop.value) || RESERVED.has(prop.value)) return;
-      const next = libExports$1.memberExpression(path.node.object, libExports$1.identifier(prop.value), false);
+      if (!path.node.computed || !libExports.isStringLiteral(prop) || !VALID_IDENT.test(prop.value) || RESERVED.has(prop.value)) return;
+      const next = libExports.memberExpression(path.node.object, libExports.identifier(prop.value), false);
       record(path, "static-member", compactCode(next), out);
       path.node.computed = false;
-      path.node.property = libExports$1.identifier(prop.value);
+      path.node.property = libExports.identifier(prop.value);
     }
   });
 }
@@ -1568,31 +1818,31 @@ function radixNumbers(ast, out) {
 function guardDirectivePrologues(ast) {
   const guard = (body) => {
     for (const stmt of body) {
-      if (!libExports$1.isExpressionStatement(stmt) || !libExports$1.isStringLiteral(stmt.expression)) break;
-      stmt.expression = libExports$1.parenthesizedExpression(stmt.expression);
+      if (!libExports.isExpressionStatement(stmt) || !libExports.isStringLiteral(stmt.expression)) break;
+      stmt.expression = libExports.parenthesizedExpression(stmt.expression);
     }
   };
   guard(ast.program.body);
-  libExports$1.traverseFast(ast.program, (n) => {
-    if (libExports$1.isFunction(n) && libExports$1.isBlockStatement(n.body)) guard(n.body.body);
+  libExports.traverseFast(ast.program, (n) => {
+    if (libExports.isFunction(n) && libExports.isBlockStatement(n.body)) guard(n.body.body);
   });
 }
 function hasHoisted(node) {
   if (!node) return false;
   let found = false;
-  libExports$1.traverseFast(node, (n) => {
-    if (libExports$1.isVariableDeclaration(n) && n.kind === "var" || libExports$1.isFunctionDeclaration(n)) found = true;
+  libExports.traverseFast(node, (n) => {
+    if (libExports.isVariableDeclaration(n) && n.kind === "var" || libExports.isFunctionDeclaration(n)) found = true;
   });
   return found;
 }
 function needsValueWrap(path, kept, withPresent) {
   const parent = path.parent;
-  const member = libExports$1.isMemberExpression(kept) || libExports$1.isOptionalMemberExpression(kept);
-  const ident = libExports$1.isIdentifier(kept);
-  if ((libExports$1.isCallExpression(parent) || libExports$1.isOptionalCallExpression(parent)) && path.key === "callee" || libExports$1.isTaggedTemplateExpression(parent) && path.key === "tag") {
+  const member = libExports.isMemberExpression(kept) || libExports.isOptionalMemberExpression(kept);
+  const ident = libExports.isIdentifier(kept);
+  if ((libExports.isCallExpression(parent) || libExports.isOptionalCallExpression(parent)) && path.key === "callee" || libExports.isTaggedTemplateExpression(parent) && path.key === "tag") {
     return member || ident && (kept.name === "eval" || withPresent);
   }
-  if (libExports$1.isUnaryExpression(parent) && path.key === "argument") {
+  if (libExports.isUnaryExpression(parent) && path.key === "argument") {
     if (parent.operator === "delete") return member || ident;
     if (parent.operator === "typeof") return ident;
   }
@@ -1600,8 +1850,8 @@ function needsValueWrap(path, kept, withPresent) {
 }
 function constantBranches(ast, out) {
   let withPresent = false;
-  libExports$1.traverseFast(ast.program, (n) => {
-    if (libExports$1.isWithStatement(n)) withPresent = true;
+  libExports.traverseFast(ast.program, (n) => {
+    if (libExports.isWithStatement(n)) withPresent = true;
   });
   traverse(ast, {
     IfStatement(path) {
@@ -1610,7 +1860,7 @@ function constantBranches(ast, out) {
       const kept = truth ? path.node.consequent : path.node.alternate;
       const dropped = truth ? path.node.alternate : path.node.consequent;
       if (hasHoisted(dropped)) return;
-      if (kept && !libExports$1.isBlockStatement(kept) && libExports$1.isDeclaration(kept)) return;
+      if (kept && !libExports.isBlockStatement(kept) && libExports.isDeclaration(kept)) return;
       record(path, "constant-branch", kept ? compactCode(kept) : "（删除）", out);
       if (kept) path.replaceWith(kept);
       else path.remove();
@@ -1619,7 +1869,7 @@ function constantBranches(ast, out) {
       const truth = literalTruth(path.get("test"));
       if (truth === void 0) return;
       const kept = truth ? path.node.consequent : path.node.alternate;
-      const next = needsValueWrap(path, kept, withPresent) ? libExports$1.sequenceExpression([libExports$1.numericLiteral(0), kept]) : kept;
+      const next = needsValueWrap(path, kept, withPresent) ? libExports.sequenceExpression([libExports.numericLiteral(0), kept]) : kept;
       record(path, "constant-branch", compactCode(next), out);
       path.replaceWith(next);
     },
@@ -1704,8 +1954,8 @@ window.addEventListener("message", async (event) => {
       port.postMessage({ result });
     } else if (method === "format") {
       const ast = parseCode(params.code);
-      const formatted = generateCode(ast, { indent: "    " });
-      port.postMessage({ result: { code: formatted } });
+      const formatted = generateCodeWithLineOrigins(ast, params.code, { indent: "    " });
+      port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins } });
     } else if (method === "restore-view") {
       const view = await buildRestoredView(params.script, params.dryRunResult ?? null);
       port.postMessage({ result: view });

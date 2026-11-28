@@ -242,7 +242,8 @@ function init(): void {
           echo.delete(src);
           if (Math.abs(src.scrollTop - expected) <= 2) return;
         }
-        if (!prefs.sync || syncLock || codePanels.dataset.layout === 'tabs') return;
+        // syncHold：面板正在把两栏分别跳到各自的目标行（例如断点位置），这时不按比例互相带动
+        if (!prefs.sync || syncLock || codePanels.dataset.layout === 'tabs' || codePanels.dataset.syncHold === '1') return;
         const sMax = src.scrollHeight - src.clientHeight;
         const dMax = dst.scrollHeight - dst.clientHeight;
         if (sMax <= 0 || dMax <= 0) return;

@@ -34,6 +34,10 @@ export interface ManualPanelContext {
   onCapturesChanged(): void;
   /** M 行：手动记录加入后，对当前选中的脚本做一次与「应用已验证替换」相同的验证、预检和应用，返回结果说明 */
   autoApply?(): Promise<string>;
+  /** 断点命中并分析完后：两栏跳到断点所在位置并标出该行（位置是调用栈帧的资源坐标） */
+  revealPause?(frame: { scriptId: string; location: { lineNumber: number; columnNumber: number } }): void;
+  /** 执行恢复：清除断点行标记 */
+  clearPause?(): void;
 }
 
 export interface ManualPanel {
@@ -556,10 +560,15 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     paused = true;
     renderState();
     setInfo('收到暂停（' + info.reason + '），正在读取调用栈…');
-    void refresh(true).then(() => autoAnalyze());
+    // 分析（含自动应用、右栏刷新）完成后再跳转，避免右栏重绘把标记冲掉
+    void refresh(true).then(() => autoAnalyze()).finally(() => {
+      // 只在手动断点模式下跳转：自动捕获时引擎每次命中都会短暂暂停，不应让两栏跟着跳
+      if (paused && mode === 'manual' && frames.length > 0) ctx.revealPause?.(frames[0]);
+    });
   }
 
   function onResumed(): void {
+    ctx.clearPause?.();
     const was = paused || frames.length > 0;
     paused = false;
     frames = [];

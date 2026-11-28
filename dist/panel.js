@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-DTJ_Quub.js";
 import { _ as _traverse$1, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperProblems, M as MAX_HELPER_DEPTH, b as findCallPathsAt, c as resolveCalleeIdentity, d as replacementParentProblem, e as functionOfBinding, t as tryStaticEval, i as fmtValue, j as resolveFunctionName, k as applyPrivateCache } from "./chunks/__vite-browser-external-D7qDHDGS.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperProblems, M as MAX_HELPER_DEPTH, b as findCallPathsAt, c as resolveCalleeIdentity, d as replacementParentProblem, e as functionOfBinding, t as tryStaticEval, i as fmtValue, j as resolveFunctionName, k as applyPrivateCache, l as lineStartOffsets } from "./chunks/__vite-browser-external-BxLh5z-B.js";
 const STORAGE_KEY = "ob_recover_layout_v1";
 const DEFAULT_PREFS = {
   sidebar: "auto",
@@ -188,7 +188,7 @@ function init() {
           echo.delete(src);
           if (Math.abs(src.scrollTop - expected) <= 2) return;
         }
-        if (!prefs.sync || syncLock || codePanels.dataset.layout === "tabs") return;
+        if (!prefs.sync || syncLock || codePanels.dataset.layout === "tabs" || codePanels.dataset.syncHold === "1") return;
         const sMax = src.scrollHeight - src.clientHeight;
         const dMax = dst.scrollHeight - dst.clientHeight;
         if (sMax <= 0 || dMax <= 0) return;
@@ -1361,9 +1361,12 @@ function initManualPanel(ctx) {
     paused = true;
     renderState();
     setInfo("收到暂停（" + info.reason + "），正在读取调用栈…");
-    void refresh(true).then(() => autoAnalyze());
+    void refresh(true).then(() => autoAnalyze()).finally(() => {
+      if (paused && mode === "manual" && frames.length > 0) ctx.revealPause?.(frames[0]);
+    });
   }
   function onResumed() {
+    ctx.clearPause?.();
     const was = paused || frames.length > 0;
     paused = false;
     frames = [];
@@ -1748,7 +1751,7 @@ async function saveScriptsToCache() {
     url: s.url,
     source: s.source,
     size: s.size,
-    recovered: s.recovered || null,
+    recovered: s.recovered ?? null,
     transforms: s.transforms || null,
     stats: s.stats || null
   }));
@@ -1773,7 +1776,7 @@ async function loadScriptsFromCache() {
       url: item.url,
       source: item.source,
       size: item.size || item.source?.length || 0,
-      recovered: item.recovered || void 0,
+      recovered: item.recovered ?? void 0,
       transforms: item.transforms || void 0,
       stats: item.stats || void 0
     };
@@ -1916,13 +1919,15 @@ function selectScript(script, li) {
   if (li) li.classList.add("active");
   renderCodeWithLineNumbers(codeOriginal, script.source);
   statsOriginal.textContent = formatBytes(script.size);
+  applyPauseMark(script, false);
   if (script._formatted) {
     renderCodeWithLineNumbers(codeOriginal, script._formatted);
     statsOriginal.textContent = `${formatBytes(script._formatted.length)} (已格式化)`;
+    applyPauseMark(script, false);
   } else {
     formatOriginal(script);
   }
-  if (script.recovered) {
+  if (typeof script.recovered === "string") {
     renderRestoredView(script);
   } else {
     codeRecovered.textContent = '点击 "还原" 按钮处理该脚本';
@@ -1961,8 +1966,15 @@ async function refreshRestoredView(script, rt) {
   const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
+  script._recoveredOrigins = view.lineOrigins;
   script.transforms = view.changes;
-  script.stats = { runtime: view.runtime.applied.length, static: view.changes.length - view.runtime.applied.length, note: runtime.note, excludedRules: view.excludedRules };
+  script.stats = {
+    runtime: view.runtime.applied.length,
+    static: view.changes.length - view.runtime.applied.length,
+    note: runtime.note,
+    excludedRules: view.excludedRules,
+    dispatchRejections: view.dispatchRejections
+  };
   saveScriptsToCache();
   if (activeScript === script) renderRestoredView(script);
   return { view, rt: runtime, committed: true };
@@ -1972,8 +1984,13 @@ function renderRestoredView(script) {
   renderCodeWithLineNumbers(codeRecovered, script.recovered);
   statsRecovered.textContent = typeof st.runtime === "number" ? `${formatBytes(script.recovered.length)} | 运行时替换 ${st.runtime} 处 · 静态化简 ${st.static} 处` : `${formatBytes(script.recovered.length)} | ${script.transforms?.length || 0} 次转换`;
   statsRecovered.title = st.excludedRules ? "未纳入视图的规则：\n" + st.excludedRules.map((r) => `${r.rule}：${r.reason}`).join("\n") + (st.note ? "\n\n" + st.note : "") : "";
+  if (st.dispatchRejections?.length) {
+    const reasons = st.dispatchRejections.map((r) => `L${r.line}:${r.column} ${r.message}（${r.code}）`);
+    statsRecovered.title += "\n\n保留原结构的调度循环：\n" + reasons.join("\n");
+  }
   showTransforms(script.transforms || []);
   btnCopyRecovered.disabled = false;
+  applyPauseMark(script, false);
 }
 btnRecover.addEventListener("click", async () => {
   if (!activeScript) return;
@@ -1990,7 +2007,7 @@ btnRecover.addEventListener("click", async () => {
     setStatus(`${head} (${(performance.now() - t0).toFixed(0)}ms) — 运行时替换 ${runtimeN} 处，静态化简 ${view.changes.length - runtimeN} 处${rt.note ? "；" + rt.note : ""}`);
   } catch (err) {
     setStatus(`❌ ${shortUrl(script.url)} 还原失败: ${err.message}`);
-    if (activeScript === script) codeRecovered.textContent = `错误:
+    if (activeScript === script && typeof script.recovered !== "string") codeRecovered.textContent = `错误:
 ${err.message}`;
   } finally {
     btnRecover.disabled = false;
@@ -2003,10 +2020,13 @@ btnCopyOriginal.addEventListener("click", () => {
     setStatus("✅ 已复制原始代码");
   }
 });
-btnCopyRecovered.addEventListener("click", () => {
-  if (activeScript?.recovered) {
-    navigator.clipboard.writeText(activeScript.recovered);
+btnCopyRecovered.addEventListener("click", async () => {
+  if (typeof activeScript?.recovered !== "string") return;
+  try {
+    await navigator.clipboard.writeText(activeScript.recovered);
     setStatus("✅ 已复制还原代码");
+  } catch (err) {
+    setStatus(`复制还原代码失败：${err instanceof Error ? err.message : String(err)}`);
   }
 });
 function showTransforms(transforms) {
@@ -2039,9 +2059,11 @@ function formatOriginal(script) {
   const doFormat = () => {
     callSandbox("format", { code: script.source }).then((res) => {
       script._formatted = res.code;
+      script._formattedOrigins = Array.isArray(res.lineOrigins) ? res.lineOrigins : void 0;
       if (activeScript === script) {
         renderCodeWithLineNumbers(codeOriginal, res.code);
         statsOriginal.textContent = `${formatBytes(res.code.length)} (已格式化)`;
+        applyPauseMark(script, false);
       }
     }).catch((err) => {
       console.warn("[OB-Recover] Format failed, using simple format:", err.message);
@@ -2132,13 +2154,86 @@ function formatBytes(n) {
 function esc(s) {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
+let pauseMark = null;
+const isPauseScript = (script) => !!pauseMark && !!script && script.url === pauseMark.url && script.source === pauseMark.source;
+function lineForOffset(origins, offset) {
+  if (!origins) return -1;
+  let best = -1;
+  let bestOff = -1;
+  for (let i = 0; i < origins.length; i++) {
+    const o = origins[i];
+    if (o >= 0 && o <= offset && o > bestOff) {
+      best = i;
+      bestOff = o;
+    }
+  }
+  return best;
+}
+function clearPauseRows() {
+  for (const pre of [codeOriginal, codeRecovered]) {
+    pre.querySelectorAll(".code-row.pause-line").forEach((r) => r.classList.remove("pause-line"));
+  }
+}
+function markPauseRow(pre, lineIdx, scroll) {
+  if (lineIdx < 0) return false;
+  const row = pre.querySelector(`tr.code-row[data-ln="${lineIdx}"]`);
+  if (!row) return false;
+  row.classList.add("pause-line");
+  if (scroll) {
+    const pr = pre.getBoundingClientRect();
+    const rr = row.getBoundingClientRect();
+    pre.scrollTop += rr.top - pr.top - (pre.clientHeight - rr.height) / 2;
+    pre.scrollLeft = 0;
+  }
+  return true;
+}
+function applyPauseMark(script, scroll) {
+  clearPauseRows();
+  const none = { original: false, recovered: false };
+  if (!pauseMark || !script || script !== activeScript || !isPauseScript(script)) return none;
+  const offset = pauseMark.offset;
+  const s = script;
+  let leftLine = -1;
+  if (s._formatted) leftLine = lineForOffset(s._formattedOrigins, offset);
+  else leftLine = lineForOffset(lineStartOffsets(script.source), offset);
+  const rightLine = typeof script.recovered === "string" ? lineForOffset(s._recoveredOrigins, offset) : -1;
+  const panels = document.getElementById("code-panels");
+  if (scroll && panels) panels.dataset.syncHold = "1";
+  const out = { original: markPauseRow(codeOriginal, leftLine, scroll), recovered: markPauseRow(codeRecovered, rightLine, scroll) };
+  if (scroll && panels) requestAnimationFrame(() => requestAnimationFrame(() => {
+    delete panels.dataset.syncHold;
+  }));
+  return out;
+}
+function revealPause(frame) {
+  const script = discoveredScripts.get(frame.scriptId);
+  if (!script || !script.source) {
+    pauseMark = null;
+    clearPauseRows();
+    return;
+  }
+  const sl = script.startLine ?? 0;
+  const sc = script.startColumn ?? 0;
+  const line = frame.location.lineNumber - sl;
+  const col = frame.location.lineNumber === sl ? frame.location.columnNumber - sc : frame.location.columnNumber;
+  const starts = lineStartOffsets(script.source);
+  if (line < 0 || line >= starts.length || col < 0) {
+    pauseMark = null;
+    clearPauseRows();
+    return;
+  }
+  pauseMark = { url: script.url, source: script.source, offset: starts[line] + col };
+  const r = applyPauseMark(activeScript, true);
+  if (!isPauseScript(activeScript)) rtLog("info", "断点所在脚本不是当前选中的脚本，未跳转（选中它后会自动标出断点行）");
+  else if (!r.original || !r.recovered) rtLog("info", "断点行：" + (r.original ? "" : "左栏未能定位；") + (r.recovered ? "" : "右栏未能定位（还没有还原视图或这一行没有对应位置）"));
+}
 function renderCodeWithLineNumbers(pre, code) {
   const lines = code.split("\n");
   const gutterWidth = String(lines.length).length;
   let html = '<table class="code-table"><tbody>';
   for (let i = 0; i < lines.length; i++) {
     const num = String(i + 1).padStart(gutterWidth, " ");
-    html += `<tr class="code-row" data-ln="${i}"><td class="line-num">${num}</td><td class="line-code">${esc(lines[i]) || " "}</td></tr>`;
+    html += `<tr class="code-row" data-ln="${i}"><td class="line-num">${num}</td><td class="line-code">${esc(lines[i])}</td></tr>`;
   }
   html += "</tbody></table>";
   pre.innerHTML = html;
@@ -2974,6 +3069,11 @@ manualPanel = initManualPanel({
   log: (level, message) => rtLog(level, message),
   onCapturesChanged: () => scheduleCapRender(),
   // M 行：与点「应用已验证替换」完全相同的流程（脚本身份、源码版本、当前绑定、唯一调用位置的核对都在里面），完成后返回结果说明
+  revealPause: (frame) => revealPause(frame),
+  clearPause: () => {
+    pauseMark = null;
+    clearPauseRows();
+  },
   autoApply: () => new Promise((resolve) => {
     if (!activeScript || btnCapApply.disabled) {
       resolve(activeScript ? "" : "没有选中的脚本，未自动应用");

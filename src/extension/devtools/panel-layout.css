@@ -197,3 +197,7 @@ body { overflow: hidden; }
 /* 工具栏并成一行后，中等宽度下收短按钮文字；文件栏展开时文件名已在左侧列表里，工具栏不再重复显示 */
 #app[data-size='md'] .lbl-long { display: none; }
 #app[data-size='md'][data-sidebar='open'] .tb-file { display: none; }
+
+/* 断点命中后两栏标出断点所在行 */
+.code-row.pause-line, .code-row.pause-line .line-num { background: #4b2f4a; }
+.code-row.pause-line .line-num { color: #f0c6ee; box-shadow: inset 3px 0 0 #c586c0; }

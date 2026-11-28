@@ -11,12 +11,13 @@
  *        - ![] / !![]、十六进制等进制数字、obj["a"] → obj.a；
  *        - 字面量条件的分支：if(true){…} 保留为原块（作用域不变），被删除的分支里只要有
  *          var 或函数声明（会提升）就不删；条件表达式取对应分支。
+ *        - 固定调度表：经绑定、控制流与声明检查后按执行顺序移动 case 体，保留原文区间。
  *   3. 位置：每条变化记录节点在派生源码中的起止，换算回原文；original 是原文中对应的那段文本，
  *      line（从 1）/column（从 0）是它在原文中的起点。exact 为 false 表示节点起点落在
  *      运行时替换生成的字面量内部，或节点由前一步生成、没有自己的位置。
  *
  * 不进入本视图的规则（excludedRules）：按调用文本的静态解码、代理函数内联、对象映射推断、
- * 控制流还原、死解码器删除、标识符重命名。它们要么按文本扩散到未观测的同文本调用，
+ * 死解码器删除、标识符重命名。它们要么按文本扩散到未观测的同文本调用，
  * 要么无法逐位置证明等价；完整静态流水线仍可在 CLI 中使用。
  */
 import { applyVerifiedReplacements, type ApplyResult } from './verified-replacer.js';
@@ -24,8 +25,14 @@ import type { DryRunResult } from './replacement-dryrun.js';
 import type { ValidationScript } from './capture-validation.js';
 import { computeScriptHash } from './hash-utils.js';
 import { parseCode } from './parser.js';
-import { generateCode } from './generator.js';
+import { generateCodeWithLineOrigins } from './generator.js';
 import { traverse, generate, t } from './transforms/_common.js';
+import {
+  unflattenFixedDispatchers,
+  type DispatchUnflattenRecord,
+  type DispatchUnflattenRejection,
+  type SourceRange,
+} from './transforms/control-flow-recovery.js';
 import type { File } from '@babel/types';
 
 export type RestoredViewRule =
@@ -34,7 +41,8 @@ export type RestoredViewRule =
   | 'boolean-literal'
   | 'hex-number'
   | 'static-member'
-  | 'constant-branch';
+  | 'constant-branch'
+  | 'fixed-dispatch';
 
 export interface RestoredViewChange {
   kind: 'runtime' | 'static';
@@ -47,6 +55,8 @@ export interface RestoredViewChange {
   /** 原文中被改变的文本（exact 为 false 时可能是派生源码中的文本） */
   original: string;
   replaced: string;
+  /** 仅 fixed-dispatch：循环、分支、移动的语句与移除的声明均以不可变原文为坐标。 */
+  dispatch?: Omit<DispatchUnflattenRecord, 'line' | 'column' | 'original'>;
 }
 
 export interface RestoredView {
@@ -57,6 +67,12 @@ export interface RestoredView {
   /** 运行时证据的应用结果（applied / rejected 与「应用已验证替换」一致） */
   runtime: ApplyResult;
   changes: RestoredViewChange[];
+  dispatchRejections: DispatchUnflattenRejection[];
+  /**
+   * 还原代码每一行（下标 = 行号 - 1）对应的原文偏移：该行第一个有位置的片段在不可变原文中的起点；无法定位时为 -1。
+   * 展开的调度语句保留原节点，所以被移动的语句也能对回原文。用于把断点等原文位置对到右栏的行。
+   */
+  lineOrigins: number[];
   excludedRules: { rule: string; reason: string }[];
   passes: number;
 }
@@ -65,7 +81,6 @@ export const EXCLUDED_RULES: { rule: string; reason: string }[] = [
   { rule: 'string-decoder', reason: '按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数' },
   { rule: 'inline-proxy', reason: '代理函数内联改变调用形态，无法逐位置证明与原调用等价' },
   { rule: 'object-mapping', reason: '对象映射推断依赖对象未被改写，未做逐位置证明' },
-  { rule: 'control-flow-recovery', reason: '控制流还原依赖调度表推断，未做逐位置证明' },
   { rule: 'dead-decoder-removal', reason: '未观测的调用仍需要解码函数，不能删除' },
   { rule: 'identifier-rename', reason: '重命名属于推测，会破坏与原文的对应' },
 ];
@@ -126,10 +141,20 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     }
     return d - delta;
   };
+  const originalRange = ({ start, end }: SourceRange): SourceRange => ({
+    start: start === null ? null : mapStart(start).offset,
+    end: end === null ? null : mapEnd(end),
+  });
+  const originalLoop = (range: SourceRange) => {
+    const loop = originalRange(range);
+    const pos = loop.start === null ? { line: 0, column: -1 } : toLineCol(origLines, loop.start);
+    return { loop, ...pos };
+  };
 
   // 2. 可证明的静态变换（在派生源码的 AST 上；节点的 start/end 是派生源码偏移）
   const ast = parseCode(derived);
   const raws: RawChange[] = [];
+  let dispatchRejections: DispatchUnflattenRejection[] = [];
   let passes = 0;
   for (let i = 0; i < MAX_PASSES; i++) {
     const before = raws.length;
@@ -137,8 +162,28 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     staticMembers(ast, raws);
     radixNumbers(ast, raws);
     constantBranches(ast, raws);
+    const dispatches = unflattenFixedDispatchers(ast);
+    for (const record of dispatches.applied) {
+      const { loop, line, column } = originalLoop(record.loop);
+      const exact = record.loop.start !== null && loop.end !== null && mapStart(record.loop.start).exact;
+      changes.push({
+        kind: 'static', rule: 'fixed-dispatch', line, column, exact,
+        original: exact ? source.slice(loop.start!, loop.end!) : record.original,
+        replaced: record.executed.length ? '按执行顺序展开：' + record.executed.join(' → ') : '调度表未命中分支，移除空循环',
+        dispatch: {
+          loop, orderTable: record.orderTable, startIndex: record.startIndex, executed: record.executed, exit: record.exit,
+          segments: record.segments.map(({ key, caseRange, statements }) => ({
+            key, caseRange: originalRange(caseRange), statements: statements.map(originalRange),
+          })),
+          removedDeclarators: record.removedDeclarators.map(originalRange),
+          droppedCases: record.droppedCases, assumptions: record.assumptions,
+        },
+      });
+    }
+    // A later pass can prove a previously rejected loop; report only the final pass.
+    dispatchRejections = dispatches.rejected;
     passes++;
-    if (raws.length === before) break;
+    if (raws.length === before && dispatches.applied.length === 0) break;
   }
   guardDirectivePrologues(ast);
 
@@ -154,13 +199,16 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     changes.push({ kind: 'static', rule: r.rule, line: pos.line, column: pos.column, exact, original: exact ? source.slice(s.offset, e) : r.derivedText, replaced: r.replaced });
   }
 
+  const generated = generateCodeWithLineOrigins(ast, derived);
   changes.sort((a, b) => a.line - b.line || a.column - b.column || (a.kind === b.kind ? 0 : a.kind === 'runtime' ? -1 : 1));
   return {
-    code: generateCode(ast),
+    code: generated.code,
+    lineOrigins: generated.lineOrigins.map((d) => (d < 0 ? -1 : mapStart(d).offset)),
     sourceHash,
     scriptId: script.scriptId,
     runtime,
     changes,
+    dispatchRejections: dispatchRejections.map((r) => ({ ...r, ...originalLoop(r.loop) })),
     excludedRules: EXCLUDED_RULES,
     passes,
   };

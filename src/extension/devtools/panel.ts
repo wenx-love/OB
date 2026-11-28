@@ -15,7 +15,9 @@ import type { CaptureTarget, DecoderCapture, RuntimeValue, CaptureEvent } from '
 import { validateCaptures, type GroupValidation, type ValidationScript, type ValidationStatus } from '../../core/capture-validation.js';
 import { computeValidationStats } from '../../core/validation-stats.js';
 import { dryRunReplacements } from '../../core/replacement-dryrun.js';
+import type { RestoredView } from '../../core/restored-view.js';
 import { initManualPanel, type ManualPanel } from './manual-panel.js';
+import { lineStartOffsets } from '../../core/generator.js';
 import { DecoderAnalysisClient, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { makeScope, type ScopeSummary } from '../debugger/capture-scope.js';
 
@@ -71,7 +73,7 @@ async function saveScriptsToCache(): Promise<void> {
     url: s.url,
     source: s.source,
     size: s.size,
-    recovered: s.recovered || null,
+    recovered: s.recovered ?? null,
     transforms: s.transforms || null,
     stats: s.stats || null,
   }));
@@ -100,7 +102,7 @@ async function loadScriptsFromCache(): Promise<boolean> {
       url: item.url,
       source: item.source,
       size: item.size || item.source?.length || 0,
-      recovered: item.recovered || undefined,
+      recovered: item.recovered ?? undefined,
       transforms: item.transforms || undefined,
       stats: item.stats || undefined,
     };
@@ -263,17 +265,19 @@ function selectScript(script: Script, li?: HTMLElement): void {
   // 原始代码（先显示原始，后台格式化）
   renderCodeWithLineNumbers(codeOriginal, script.source);
   statsOriginal.textContent = formatBytes(script.size);
+  applyPauseMark(script, false);
 
   // 异步格式化原始代码（等 sandbox ready）
   if ((script as any)._formatted) {
     renderCodeWithLineNumbers(codeOriginal, (script as any)._formatted);
     statsOriginal.textContent = `${formatBytes((script as any)._formatted.length)} (已格式化)`;
+    applyPauseMark(script, false);
   } else {
     formatOriginal(script);
   }
 
   // 还原代码
-  if (script.recovered) {
+  if (typeof script.recovered === 'string') {
     renderRestoredView(script);
   } else {
     codeRecovered.textContent = '点击 "还原" 按钮处理该脚本';
@@ -329,15 +333,19 @@ let viewSeq = 0;
 const viewSeqOf = new WeakMap<Script, number>();
 
 /** 计算并提交视图；同一脚本只有最后一次发起的计算会被提交，切走的脚本只保存不渲染 */
-async function refreshRestoredView(script: Script, rt?: RuntimeForView): Promise<{ view: any; rt: RuntimeForView; committed: boolean }> {
+async function refreshRestoredView(script: Script, rt?: RuntimeForView): Promise<{ view: RestoredView; rt: RuntimeForView; committed: boolean }> {
   const seq = ++viewSeq;
   viewSeqOf.set(script, seq);
   const runtime = rt ?? await runtimeForView(script);
-  const view = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry });
+  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
+  (script as any)._recoveredOrigins = view.lineOrigins;
   script.transforms = view.changes;
-  script.stats = { runtime: view.runtime.applied.length, static: view.changes.length - view.runtime.applied.length, note: runtime.note, excludedRules: view.excludedRules };
+  script.stats = {
+    runtime: view.runtime.applied.length, static: view.changes.length - view.runtime.applied.length,
+    note: runtime.note, excludedRules: view.excludedRules, dispatchRejections: view.dispatchRejections,
+  };
   saveScriptsToCache();
   if (activeScript === script) renderRestoredView(script);
   return { view, rt: runtime, committed: true };
@@ -352,8 +360,14 @@ function renderRestoredView(script: Script): void {
   statsRecovered.title = st.excludedRules
     ? '未纳入视图的规则：\n' + st.excludedRules.map((r: any) => `${r.rule}：${r.reason}`).join('\n') + (st.note ? '\n\n' + st.note : '')
     : '';
+  if (st.dispatchRejections?.length) {
+    const reasons = st.dispatchRejections.map((r: RestoredView['dispatchRejections'][number]) =>
+      `L${r.line}:${r.column} ${r.message}（${r.code}）`);
+    statsRecovered.title += '\n\n保留原结构的调度循环：\n' + reasons.join('\n');
+  }
   showTransforms(script.transforms || []);
   btnCopyRecovered.disabled = false;
+  applyPauseMark(script, false);
 }
 
 btnRecover.addEventListener('click', async () => {
@@ -372,7 +386,7 @@ btnRecover.addEventListener('click', async () => {
     setStatus(`${head} (${(performance.now() - t0).toFixed(0)}ms) — 运行时替换 ${runtimeN} 处，静态化简 ${view.changes.length - runtimeN} 处${rt.note ? '；' + rt.note : ''}`);
   } catch (err: any) {
     setStatus(`❌ ${shortUrl(script.url)} 还原失败: ${err.message}`);
-    if (activeScript === script) codeRecovered.textContent = `错误:\n${err.message}`;
+    if (activeScript === script && typeof script.recovered !== 'string') codeRecovered.textContent = `错误:\n${err.message}`;
   } finally {
     btnRecover.disabled = false;
     btnRecover.textContent = '还原';
@@ -388,10 +402,13 @@ btnCopyOriginal.addEventListener('click', () => {
   }
 });
 
-btnCopyRecovered.addEventListener('click', () => {
-  if (activeScript?.recovered) {
-    navigator.clipboard.writeText(activeScript.recovered);
+btnCopyRecovered.addEventListener('click', async () => {
+  if (typeof activeScript?.recovered !== 'string') return;
+  try {
+    await navigator.clipboard.writeText(activeScript.recovered);
     setStatus('✅ 已复制还原代码');
+  } catch (err) {
+    setStatus(`复制还原代码失败：${err instanceof Error ? err.message : String(err)}`);
   }
 });
 
@@ -441,9 +458,11 @@ function formatOriginal(script: Script): void {
   const doFormat = () => {
     callSandbox('format', { code: script.source }).then((res: any) => {
       (script as any)._formatted = res.code;
+      (script as any)._formattedOrigins = Array.isArray(res.lineOrigins) ? res.lineOrigins : undefined;
       if (activeScript === script) {
         renderCodeWithLineNumbers(codeOriginal, res.code);
         statsOriginal.textContent = `${formatBytes(res.code.length)} (已格式化)`;
+        applyPauseMark(script, false);
       }
     }).catch((err: any) => {
       console.warn('[OB-Recover] Format failed, using simple format:', err.message);
@@ -548,6 +567,84 @@ function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+// ── 断点位置：两栏跳到断点所在行 ──
+
+/** 当前断点位置：所在脚本（URL + 源码全文，与列表里的脚本按内容匹配）与原文偏移；执行恢复后清除 */
+let pauseMark: { url: string; source: string; offset: number } | null = null;
+
+const isPauseScript = (script: Script | null): boolean =>
+  !!pauseMark && !!script && script.url === pauseMark.url && script.source === pauseMark.source;
+
+/** 行映射里不晚于 offset 的最近一行（下标）；没有映射时为 -1 */
+function lineForOffset(origins: number[] | undefined, offset: number): number {
+  if (!origins) return -1;
+  let best = -1;
+  let bestOff = -1;
+  for (let i = 0; i < origins.length; i++) {
+    const o = origins[i];
+    if (o >= 0 && o <= offset && o > bestOff) { best = i; bestOff = o; }
+  }
+  return best;
+}
+
+function clearPauseRows(): void {
+  for (const pre of [codeOriginal, codeRecovered]) {
+    pre.querySelectorAll('.code-row.pause-line').forEach((r) => r.classList.remove('pause-line'));
+  }
+}
+
+/** 标出某一栏的第 lineIdx 行；scroll 时把它滚到这一栏的中间 */
+function markPauseRow(pre: HTMLPreElement, lineIdx: number, scroll: boolean): boolean {
+  if (lineIdx < 0) return false;
+  const row = pre.querySelector<HTMLElement>(`tr.code-row[data-ln="${lineIdx}"]`);
+  if (!row) return false;
+  row.classList.add('pause-line');
+  if (scroll) {
+    const pr = pre.getBoundingClientRect();
+    const rr = row.getBoundingClientRect();
+    pre.scrollTop += (rr.top - pr.top) - (pre.clientHeight - rr.height) / 2;
+    pre.scrollLeft = 0;
+  }
+  return true;
+}
+
+/** 当前显示的脚本若是断点所在脚本：在两栏标出断点行（scroll 时同时滚过去）。返回两栏各自是否标出 */
+function applyPauseMark(script: Script | null, scroll: boolean): { original: boolean; recovered: boolean } {
+  clearPauseRows();
+  const none = { original: false, recovered: false };
+  if (!pauseMark || !script || script !== activeScript || !isPauseScript(script)) return none;
+  const offset = pauseMark.offset;
+  // 左栏：格式化后的代码按行映射找；还显示原文时直接按原文行号
+  const s: any = script;
+  let leftLine = -1;
+  if (s._formatted) leftLine = lineForOffset(s._formattedOrigins, offset);
+  else leftLine = lineForOffset(lineStartOffsets(script.source), offset);
+  const rightLine = typeof script.recovered === 'string' ? lineForOffset(s._recoveredOrigins, offset) : -1;
+  const panels = document.getElementById('code-panels');
+  if (scroll && panels) panels.dataset.syncHold = '1';
+  const out = { original: markPauseRow(codeOriginal, leftLine, scroll), recovered: markPauseRow(codeRecovered, rightLine, scroll) };
+  // 两栏各自的滚动事件在下一帧派发，之后再恢复同步滚动
+  if (scroll && panels) requestAnimationFrame(() => requestAnimationFrame(() => { delete panels.dataset.syncHold; }));
+  return out;
+}
+
+/** 断点命中并分析完后调用：把帧位置（资源坐标）换成原文偏移，两栏跳过去 */
+function revealPause(frame: { scriptId: string; location: { lineNumber: number; columnNumber: number } }): void {
+  const script = discoveredScripts.get(frame.scriptId);
+  if (!script || !script.source) { pauseMark = null; clearPauseRows(); return; }
+  // 内联脚本的帧位置相对整个文档：减去脚本起点
+  const sl = script.startLine ?? 0;
+  const sc = script.startColumn ?? 0;
+  const line = frame.location.lineNumber - sl;
+  const col = frame.location.lineNumber === sl ? frame.location.columnNumber - sc : frame.location.columnNumber;
+  const starts = lineStartOffsets(script.source);
+  if (line < 0 || line >= starts.length || col < 0) { pauseMark = null; clearPauseRows(); return; }
+  pauseMark = { url: script.url, source: script.source, offset: starts[line] + col };
+  const r = applyPauseMark(activeScript, true);
+  if (!isPauseScript(activeScript)) rtLog('info', '断点所在脚本不是当前选中的脚本，未跳转（选中它后会自动标出断点行）');
+  else if (!r.original || !r.recovered) rtLog('info', '断点行：' + (r.original ? '' : '左栏未能定位；') + (r.recovered ? '' : '右栏未能定位（还没有还原视图或这一行没有对应位置）'));
+}
+
 function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string): void {
   const lines = code.split('\n');
   const gutterWidth = String(lines.length).length;
@@ -556,7 +653,7 @@ function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string): void {
     const num = String(i + 1).padStart(gutterWidth, ' ');
     html += `<tr class="code-row" data-ln="${i}">` +
       `<td class="line-num">${num}</td>` +
-      `<td class="line-code">${esc(lines[i]) || ' '}</td>` +
+      `<td class="line-code">${esc(lines[i])}</td>` +
       `</tr>`;
   }
   html += '</tbody></table>';
@@ -1660,6 +1757,8 @@ manualPanel = initManualPanel({
   log: (level, message) => rtLog(level, message),
   onCapturesChanged: () => scheduleCapRender(),
   // M 行：与点「应用已验证替换」完全相同的流程（脚本身份、源码版本、当前绑定、唯一调用位置的核对都在里面），完成后返回结果说明
+  revealPause: (frame) => revealPause(frame),
+  clearPause: () => { pauseMark = null; clearPauseRows(); },
   autoApply: () => new Promise<string>((resolve) => {
     if (!activeScript || btnCapApply.disabled) { resolve(activeScript ? '' : '没有选中的脚本，未自动应用'); return; }
     btnCapApply.click();

@@ -2,7 +2,8 @@
  * Sandbox — 隔离执行 recover 引擎
  * MV3 sandbox 页面允许 eval/new Function
  */
-import { recover, parseCode, generateCode } from '../../core/pipeline.js';
+import { recover, parseCode } from '../../core/pipeline.js';
+import { generateCodeWithLineOrigins } from '../../core/generator.js';
 import { applyVerifiedReplacements } from '../../core/verified-replacer.js';
 import { buildRestoredView } from '../../core/restored-view.js';
 import type { DryRunResult } from '../../core/replacement-dryrun.js';
@@ -84,8 +85,9 @@ window.addEventListener('message', async (event) => {
       port.postMessage({ result });
     } else if (method === 'format') {
       const ast = parseCode(params.code);
-      const formatted = generateCode(ast, { indent: '    ' });
-      port.postMessage({ result: { code: formatted } });
+      // 同时给出每一行对应的原文偏移：断点命中后左栏据此跳到断点所在行
+      const formatted = generateCodeWithLineOrigins(ast, params.code, { indent: '    ' });
+      port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins } });
     } else if (method === 'restore-view') {
       // 同一份还原视图：不可变原文 + 本脚本的已验证替换 + 可证明的静态变换
       const view = await buildRestoredView(params.script as ValidationScript, (params.dryRunResult ?? null) as DryRunResult | null);
