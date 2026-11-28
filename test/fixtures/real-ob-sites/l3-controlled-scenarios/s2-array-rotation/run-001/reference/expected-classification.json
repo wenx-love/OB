@@ -1,0 +1,64 @@
+{
+  "schema": "ob-recover.expected-classification/1",
+  "sample": "s2-array-rotation",
+  "layer": "L3",
+  "capturedBy": "deepseek-h2-annotation",
+  "method": "controlled-scenario source + existing author reference; no OB-Recover output",
+  "sourceSha256": "bd11e190f73922e7a4e82f6117e0a39d87bb7ed3e339c9169a165f55c172b504",
+  "categoryDefinitions": {
+    "correct-replacement": "determinate and observed; should be replaced only at this position",
+    "safe-rejection": "wrong binding, rotating/stateful/side-effect decoder, or otherwise must be rejected",
+    "insufficient-evidence": "no runtime evidence or no valid version-level comparison; must remain unresolved"
+  },
+  "scenario": "s2-array-rotation",
+  "scenarioNote": "rotation changes the same-argument result; every position is indeterminate",
+  "counts": {
+    "correct-replacement": 0,
+    "safe-rejection": 4,
+    "insufficient-evidence": 0
+  },
+  "versionMismatchSites": 0,
+  "notes": [],
+  "sites": [
+    {
+      "position": {
+        "lineNumber": 8,
+        "columnNumber": 2
+      },
+      "callText": "dec(1)",
+      "category": "safe-rejection",
+      "determinate": false,
+      "reason": "rotating-array-function"
+    },
+    {
+      "position": {
+        "lineNumber": 9,
+        "columnNumber": 2
+      },
+      "callText": "dec(1)",
+      "category": "safe-rejection",
+      "determinate": false,
+      "reason": "rotating-array-function"
+    },
+    {
+      "position": {
+        "lineNumber": 10,
+        "columnNumber": 2
+      },
+      "callText": "dec(0)",
+      "category": "safe-rejection",
+      "determinate": false,
+      "reason": "same args, different value after rotate()"
+    },
+    {
+      "position": {
+        "lineNumber": 12,
+        "columnNumber": 2
+      },
+      "callText": "dec(0)",
+      "category": "safe-rejection",
+      "determinate": false,
+      "reason": "same args, different value after rotate()"
+    }
+  ]
+}

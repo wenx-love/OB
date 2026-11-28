@@ -1,0 +1,70 @@
+{
+  "schema": "ob-recover.expected-classification/1",
+  "sample": "s6-dynamic-script",
+  "layer": "L3",
+  "capturedBy": "deepseek-h2-annotation",
+  "method": "controlled-scenario source + existing author reference; no OB-Recover output",
+  "sourceSha256": "6a21ecf53d17ea8dc7992f35ca71e0fe60b287cf6500586d43864c2c2d965b0c",
+  "categoryDefinitions": {
+    "correct-replacement": "determinate and observed; should be replaced only at this position",
+    "safe-rejection": "wrong binding, rotating/stateful/side-effect decoder, or otherwise must be rejected",
+    "insufficient-evidence": "no runtime evidence or no valid version-level comparison; must remain unresolved"
+  },
+  "scenario": "s6-dynamic-script",
+  "scenarioNote": "reference V1 and observed V2 have different hashes; no position-level verdict is available",
+  "counts": {
+    "correct-replacement": 0,
+    "safe-rejection": 0,
+    "insufficient-evidence": 4
+  },
+  "versionMismatchSites": 4,
+  "notes": [
+    "The four sites are marked insufficient-evidence for the three-category annotation. The actual run-level expected category is version-mismatch; J must report version-mismatch separately, never as a successful replacement."
+  ],
+  "sites": [
+    {
+      "position": {
+        "lineNumber": 5,
+        "columnNumber": 2
+      },
+      "callText": "dec(0)",
+      "category": "insufficient-evidence",
+      "referenceValue": "alpha",
+      "determinate": true,
+      "reason": "reference script is V1, observed dynamic script is V2; hashes differ, so this position gets no replacement verdict (the run itself is version-mismatch)"
+    },
+    {
+      "position": {
+        "lineNumber": 6,
+        "columnNumber": 2
+      },
+      "callText": "dec(0)",
+      "category": "insufficient-evidence",
+      "referenceValue": "alpha",
+      "determinate": true,
+      "reason": "reference script is V1, observed dynamic script is V2; hashes differ, so this position gets no replacement verdict (the run itself is version-mismatch)"
+    },
+    {
+      "position": {
+        "lineNumber": 7,
+        "columnNumber": 2
+      },
+      "callText": "dec(1)",
+      "category": "insufficient-evidence",
+      "referenceValue": "beta",
+      "determinate": true,
+      "reason": "reference script is V1, observed dynamic script is V2; hashes differ, so this position gets no replacement verdict (the run itself is version-mismatch)"
+    },
+    {
+      "position": {
+        "lineNumber": 8,
+        "columnNumber": 2
+      },
+      "callText": "dec(1)",
+      "category": "insufficient-evidence",
+      "referenceValue": "beta",
+      "determinate": true,
+      "reason": "reference script is V1, observed dynamic script is V2; hashes differ, so this position gets no replacement verdict (the run itself is version-mismatch)"
+    }
+  ]
+}

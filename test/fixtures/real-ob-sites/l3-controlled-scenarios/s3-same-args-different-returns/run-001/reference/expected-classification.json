@@ -1,0 +1,44 @@
+{
+  "schema": "ob-recover.expected-classification/1",
+  "sample": "s3-same-args-different-returns",
+  "layer": "L3",
+  "capturedBy": "deepseek-h2-annotation",
+  "method": "controlled-scenario source + existing author reference; no OB-Recover output",
+  "sourceSha256": "8bd7505a51bf33815c562e3cae4caf100276922665bd238f958d899c262ff48c",
+  "categoryDefinitions": {
+    "correct-replacement": "determinate and observed; should be replaced only at this position",
+    "safe-rejection": "wrong binding, rotating/stateful/side-effect decoder, or otherwise must be rejected",
+    "insufficient-evidence": "no runtime evidence or no valid version-level comparison; must remain unresolved"
+  },
+  "scenario": "s3-same-args-different-returns",
+  "scenarioNote": "hidden counter changes the same-argument result; every position is indeterminate",
+  "counts": {
+    "correct-replacement": 0,
+    "safe-rejection": 2,
+    "insufficient-evidence": 0
+  },
+  "versionMismatchSites": 0,
+  "notes": [],
+  "sites": [
+    {
+      "position": {
+        "lineNumber": 6,
+        "columnNumber": 2
+      },
+      "callText": "dec(0)",
+      "category": "safe-rejection",
+      "determinate": false,
+      "reason": "hidden counter: first call 0_1"
+    },
+    {
+      "position": {
+        "lineNumber": 7,
+        "columnNumber": 2
+      },
+      "callText": "dec(0)",
+      "category": "safe-rejection",
+      "determinate": false,
+      "reason": "hidden counter: second call 0_2"
+    }
+  ]
+}

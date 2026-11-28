@@ -1,0 +1,116 @@
+{
+  "schema": "ob-recover.qcc-offline-capture/1",
+  "runNo": "20261128-O1",
+  "mode": "outer",
+  "at": "2026-11-28T02:47:26.359Z",
+  "node": "v22.23.2",
+  "note": "L2 fixed source in node:vm with a stub page environment; real V8 debugger: child process --inspect-brk, CDP over WebSocket, scripts armed at the beforeScriptExecution instrumentation pause; product CaptureEngine and pipeline. Not L1 evidence.",
+  "targets": [
+    {
+      "functionName": "_0x374d",
+      "start": 261,
+      "entry": {
+        "lineNumber": 0,
+        "columnNumber": 299
+      },
+      "supported": true
+    }
+  ],
+  "run": {
+    "runMs": 116553,
+    "runError": null,
+    "callbackErrors": 4,
+    "stubCalls": 70
+  },
+  "engine": {
+    "start": {
+      "set": 3,
+      "skipped": [],
+      "errors": []
+    },
+    "stats": {
+      "breakpointsSet": 3,
+      "hits": 4901,
+      "pauses": 19604,
+      "success": 4901,
+      "failed": 0,
+      "forcedResumes": 0,
+      "foreignPauses": 0
+    },
+    "foreignPauses": 0,
+    "logs": [
+      {
+        "kind": "log",
+        "level": "info",
+        "message": "runtime capture started: 3 breakpoints, 0 skipped, 0 errors"
+      }
+    ]
+  },
+  "captures": {
+    "records": 4901,
+    "byFunctionLocation": {
+      "0:299": 4901
+    },
+    "distinctCallLocations": 13,
+    "callLocationsInReference": 13,
+    "topCallLocations": [
+      [
+        "0:19615",
+        377
+      ],
+      [
+        "0:19650",
+        377
+      ],
+      [
+        "0:19685",
+        377
+      ],
+      [
+        "0:19720",
+        377
+      ],
+      [
+        "0:19755",
+        377
+      ]
+    ]
+  },
+  "validation": {
+    "groups": 13,
+    "byStatus": {
+      "unstable": 13
+    },
+    "reasonCodes": {
+      "same-args-different-returns": 13
+    },
+    "functions": [
+      {
+        "key": "_0x374d",
+        "suspect": true,
+        "reasons": [
+          {
+            "code": "function-has-conflict",
+            "message": "13 组参数出现同参不同值：该函数的输出可能依赖运行状态（原因未确定）"
+          }
+        ]
+      }
+    ]
+  },
+  "dryRun": {
+    "candidates": 0,
+    "rejections": 13,
+    "reasonCodes": {
+      "status-unstable": 13,
+      "same-args-different-returns": 13
+    }
+  },
+  "applied": {
+    "count": 0,
+    "matchReference": 0,
+    "mismatch": []
+  },
+  "sourceIntegrity": {
+    "after": "cc7a8127fa8a5d17289a953e11d82ff528fe9ea42276810c5f03371abf760daf"
+  }
+}
