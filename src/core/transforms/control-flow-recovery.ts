@@ -148,7 +148,10 @@ function isTruthyConstant(test: t.Expression | null | undefined): boolean {
 const isFunctionLike = (n: t.Node): boolean =>
   t.isFunction(n) || t.isClass(n);
 
-/** 在不进入嵌套函数的前提下遍历子节点 */
+/**
+ * 遍历子节点，不进入嵌套函数 / 类的内部；但函数 / 类节点本身仍会被访问
+ * （块内的函数声明在非严格模式下按 Annex B 在函数作用域建立 var 绑定，检测声明时必须看到它）。
+ */
 function walk(node: t.Node, visit: (n: t.Node, loopDepth: number, breakDepth: number) => void, loopDepth = 0, breakDepth = 0): void {
   visit(node, loopDepth, breakDepth);
   const isLoop = t.isLoop(node);
@@ -159,8 +162,10 @@ function walk(node: t.Node, visit: (n: t.Node, loopDepth: number, breakDepth: nu
     const kids: any[] = Array.isArray(v) ? v : v ? [v] : [];
     for (const c of kids) {
       if (!c || typeof c.type !== 'string') continue;
-      if (isFunctionLike(c)) continue;
-      walk(c, visit, loopDepth + (isLoop ? 1 : 0), breakDepth + (isLoop || isSwitch ? 1 : 0));
+      const ld = loopDepth + (isLoop ? 1 : 0);
+      const bd = breakDepth + (isLoop || isSwitch ? 1 : 0);
+      if (isFunctionLike(c)) { visit(c, ld, bd); continue; }
+      walk(c, visit, ld, bd);
     }
   }
 }
