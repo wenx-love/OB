@@ -4,7 +4,7 @@
 
 2026-11-27 建立，规划时的本地代码版本为 `853fd84`。三个首轮任务可以同时开始。每行的「交接」就是下一次打开本项目时的续接点。
 
-**当前：第二阶段「同一份还原视图」已开始（分支 `phase4.7-unified-view`，第一轮快照 `40f3bbc` 在分支 `phase4.7-round1`）。** 第一轮 A、C 待 Codex 独立复核；B 的真实面板故障重试已由 Opus 代跑通过（见 D 行第三轮），待 Codex 独立重跑。D、E 两行是第二阶段任务，卡片见下文「D、E · 同一份还原视图」。
+**当前（2026-11-28）：第 2 步「同一份还原视图」已完成并提交（`2785bed`，分支 `phase4.7-unified-view`），A、B、D、E 已验收，C 待 Codex 确认。第 3 步「在真实样本上验收」开始，任务卡见下文「H、I、J · 在真实样本上验收」。** Codex 额度恢复前，H、I 先做；J 留给 Codex。G 行的面板修复仍需一位非作者复核。
 
 | 任务 | 负责人 | 状态 | 交接 |
 | --- | --- | --- | --- |
@@ -15,6 +15,9 @@
 | E · 同一份还原视图：同文本、遮蔽、冲突用例 | DeepSeek | 已验收（用例未改、7/7；见 G 行） | 新增 `test/restored-view-cases.test.ts` 与 `test/fixtures/unified-view/` 下 `same-text.js`、`shadowing.js`、`rotation.js`、`counter.js`、`fold-after-runtime.js`、`static-guards.js`、`static-mixed.js`。参考答案为独立标注并用 `evalIn()`（`node:vm`）核对，未取自 `buildRestoredView` 输出。命令与结果：`npm.cmd test -- test/restored-view-cases.test.ts` → 7 tests，5 passed / 2 failed；`npm.cmd test` → 641 passed / 2 failed / 5 skipped（648 tests，58 test files passed / 1 failed）。失败 1「运行时字面量参与静态折叠，并保持原文调用起点」：期望 fold change 的 `exact:true` 记录在原文 3:24 以 `"alpha"+"-x"` 开头（紧凑比较），实际原文该位置是 `dec(0) + "-x"; }`，故应为 `exact:false` 或 `original` 使用原文调用文本。失败 2「位置：静态 member/条件分支的 exact 记录也必须对应原文片段」：`static-member` 5:10 期望 `["a"]`，实际 `obj["a"];`；`constant-branch` 6:10 期望 `true ? A : B`，实际 `true ? "yes" : "no";`；`constant-branch` 7:2 期望 `if (true) {…}`，实际 `if (true) { let w = 1; }`。均为 `exact:true` 但记录不是原文片段；按卡片保留失败、不改期望。交回 Opus 修复 D 的 `changes.original`/`exact` 位置语义后，Codex 重跑本文件。 | 
 | F · 独立复核 A、D（DeepSeek 代 Codex） | DeepSeek | 已复核（A、D 验收） | **代码审阅**：`src/core/restored-view.ts` 的条件取分支 `(0,x)`、指令序言守卫、全 JS 行终止符位置，以及 `src/extension/debugger/cdp-client.ts` 的 reset 边界；另检查 `capture-scope.ts`/`capture-engine.ts` 的 A 路径。未修改 `src/`。**实测**：`node --import tsx scripts/p47-handoff-check.mjs` → A-duplicate/A-late-source true（B 也 true）；`npx vitest run` → 60 files，668 passed / 5 skipped；`RUN_NO=20261128-D1 node scripts/p47-reset-order-probe.mjs` → Chrome/155，steps/summary 与 O1 完全同序（只 frameId/时间不同；无 globalObjectCleared；clear×2→default→script；iframe 导航无 clear）；`npx tsx scripts/p47-independent-review.mjs` → 15/16，唯一 `two-navigations-with-script` expected 2 actual 1（合成序列 globalClear/runtimeClear/script/globalClear/runtimeClear，真实 O1/D1 均无此无 default-context 序列，判为无需支持，未改 Codex 脚本）；`RUN_NO=20261128-D2 npx tsx scripts/p47-scope-panel-accept.ts` → 15/15；`RUN_NO=20261128-D3 npx tsx scripts/p47-unified-view-accept.ts` → 7/7；`npx tsx scripts/p47-deepseek-reset-edge.mjs` → 合成 iframe-default-before-main + extra clear 得 resets=2，真实 O1/D1 未出现（主默认上下文先到），记为 P2 风险而非本轮产品失败。**结论**：A、D 在单元/真实面板/新 RUN_NO 下通过；D 的 15/16 唯一失败为真实 Chrome 未出现的合成事件序，不阻塞；F 行不改 A/D 交接栏，未提交。 |
 | G · 独立复核 B、E（Opus 5.5 代 Codex） | Opus 5.5 | 已复核（B、E 验收；面板修复待复核） | **范围**：B 的 `src/extension/devtools/decoder-analysis-client.ts` 由 DeepSeek 编写，我没参与，属独立复核；E 的用例也由 DeepSeek 编写，但它检验的是我写的 D，所以 E 这一项只确认用例未改、全部通过，不对用例的充分性作结论。未改 DeepSeek 的文件。**B 代码审阅**：错误不再缓存，可以重试；旧 Worker 的迟到 message、error、messageerror 由 `this.worker !== w` 隔离；排队中的等待者通过包装 resolve 合并，执行中的等待者通过轮询缓存合并；timeout 和 postMessage 失败时重建 Worker。`breakWorker` 里截断队列的一行在入队上限检查下不可达（P2：若将来可达，被截掉的任务永不结束）。**反例** `npx tsx scripts/p47-opus-review-b.mjs`（新增，手动应答的假 Worker）：R1 取消后旧 Worker 的迟到回包被忽略，PASS；R2 排队中与执行中的等待者在原生 error 后各结束一次，随后重试成功，PASS；R3 force 任务排队时，同 key 的普通请求返回 force 之前的结果，FAIL。客户端的 `active` 按 key 记录，第一个任务结束就删掉了标记。同一份源码分析结果相同，客户端层面影响小，记为 P2 交 DeepSeek。但 R3 在面板上造成真实缺陷：点「刷新」时若某脚本的普通分析尚未结束（512 KB 约 145 秒），普通结果和强制结果都会并入 `allCandidates`，候选重复。**修复（Opus 自己的文件 `src/extension/devtools/panel.ts`）**：`analyzeAndMerge` 通过身份检查后，先移除该脚本已合并的候选并置 `analyzed=false`，再按本次结果合并；成功时清除先前的 `analysisError`。该修复未在浏览器中复现原时序，只有代码审阅和下列回归作为依据。**命令与结果**：`npx vitest run` → 60 个文件，668 通过、5 跳过；tsc 451 条，比 445 多 6 条，都是 `scripts/p47-worker-retry-accept.ts` 缺 node 声明；`npm run build` 更新了 dist；`node --import tsx scripts/p47-handoff-check.mjs` 的 B 两项见 F 行（true）。真实 Chrome 155 面板：B 的故障重试 `RUN_NO=20261128-O2 tsx scripts/p47-worker-retry-accept.ts` 通过（[记录](../test/acceptance/p47-worker-retry-run20261128-O2.json)），判据为 Codex 的探针；面板修复后回归：作用域 `20261128-O6` 15/15，还原视图 `20261128-O7` 7/7。E：`npx vitest run test/restored-view-cases.test.ts` 7/7，期望与 DeepSeek 首次提交时相同。**交接**：DeepSeek 看 R3 是否要让 force 吸收同 key 的普通请求（P2，不阻塞）。panel.ts 的幂等合并需要一位非作者复核，DeepSeek 或 Codex 均可。 |
+| H · 第 3 步：样本与独立参考 | DeepSeek | 待开始 | 卡片见「H、I、J」。先做 H1（qccqcc 归档脚本的独立求值参考），I 的逐位置结果依赖它。 |
+| I · 第 3 步：定位并修补产品缺口 | Opus 5.5 | 待开始 | 卡片见「H、I、J」。I1、I2 可与 H 同时开始；逐位置分类要等 H1。 |
+| J · 第 3 步：重跑与真机验收 | Codex | 待开始（等额度恢复） | 卡片见「H、I、J」。先确认 C 行，再复核 I，最后在用户授权下做一次干净的 L1。 |
 
 
 ## 为什么从这三件事开始
@@ -96,12 +99,46 @@ npm.cmd run build
 **验收**　`npm.cmd test -- test/restored-view-cases.test.ts` 的结果写入 E 行：通过数、失败数，以及每个失败的期望和实际。另附 `npm.cmd test` 全量结果。
 
 
+## H、I、J · 在真实样本上验收（第 3 步）
+
+**交付体验**　对一份真实网站下发的 OB 脚本，能逐个调用位置说清结果：正确替换、安全拒绝、证据不足、版本不一致，或者误替换（必须为 0）。原始源码字节不变。
+
+**起点**　L1 样本 `l1-qccqcc-hangzhou`（jsjiami v7，256820 字节，`cc7a8127`）当前为 `blocked`：捕获 1054 次成功，但 0 候选。[验证层排查](PHASE4.7-L1-VALIDATION-INVESTIGATION.md) 已确认两个独立的产品原因：
+1. 断点落在内层实现函数 `0:368`，记录到的调用位置全是它被外层包装函数调用的 `0:2288`，与参考里的 823 个业务调用点（37 个别名）没有交集（7.2）；
+2. `_0x374d = function…` 的自记忆化赋值被判为 `outer-state-write`，函数整体判为存疑，全部分组都进不了候选（7.3）。
+
+装置问题（运行中刷新页面、观测元数据不足）已由方案 C、D 修复。第一轮 A 已修复「捕获全部来自别的脚本」。尚未查清的是：同参数返回不同值，究竟是不是数组旋转（U4）。
+
+**指标**　沿用 [真实网站验收方案](PHASE4.7-REAL-SITE-PLAN.md) 第 7.1、8 节：五类结果互斥；误替换 = 0；发生替换时精确率 100%；有应拒绝样本时安全拒绝率 100%，分母为 0 记不适用；原始源码 SHA-256 三处一致。L1、L2、L3 分别记账，不得互相顶替。
+
+### H · DeepSeek：样本与独立参考
+
+1. **H1 · qccqcc 的独立求值参考。** 现有参考值是页面加载后从页面全局读的，没有暂停帧，只覆盖 `_0x374d` 别名族的字面量双参数调用。请在 `node:vm` 中单独执行归档脚本里的字符串数组、旋转和解码函数部分，得到 823 个调用点的值，不使用 OB-Recover 的任何代码。与现有 `reference/call-sites.json` 逐项对照，列出不一致的地方。同一参数多次调用的返回值是否相同，要给出可重复的证据，以回答 U4。结果写入新文件 `reference/call-sites.vm.json`，在 `NOTES.md` 中写明方法和 `capturedBy`；不改已有参考文件和 `script.js`。
+2. **H2 · 逐位置的期望分类。** 为 qccqcc 和 L3 的 s0–s6 标注每个调用点「应当正确替换、应当拒绝、只能证据不足」中的哪一类，并写明理由。s3–s5 要作为应拒绝的分母，否则安全拒绝率只能记不适用。
+3. **H3 · 登记。** 更新 `registry.json` 中对应样本的 `referenceReady`、覆盖范围和限制。L1 的 `status` 不改，仍为 `blocked`，由 J 根据真机结果更新。
+
+**规则**　参考答案不得取自 OB-Recover 的输出。参考与实现不一致时，保留不一致并交给 I，不要为了一致而改参考。
+
+### I · Opus 5.5：定位并修补产品缺口
+
+1. **I1 · 离线复现。** 在不访问网站的前提下，用归档脚本复现 7.2 和 7.3：断点只在内层函数，调用位置只有 `0:2288`；自记忆化被判为 `outer-state-write`。复现装置进入仓库。
+2. **I2 · 缺口 1：调用位置。** 让捕获能把返回值绑定到业务调用点，方向是在外层包装函数上捕获，或者解析别名链。附反例：带状态的包装、别名被重新赋值、同名遮蔽。不得放宽 `verified` 判定。
+3. **I3 · 缺口 2：自记忆化。** 先做反事实验证，再决定是否修改：只有写入目标是函数自身或它的属性时，才降为备注。修改后必须回归 L2、L3：误替换仍为 0，安全拒绝率不下降。
+4. **I4 · 逐位置结果。** H1 完成后，对照 qccqcc 归档脚本的独立参考，给出五类结果的计数和每类的样例位置。
+5. **I5 · 交接。** 每项修复附「修复前失败、修复后通过」的用例。交 DeepSeek 或 Codex 复核。
+
+### J · Codex：重跑与真机验收（额度恢复后）
+
+1. 确认 C 行，并按需复核 G 行的面板修复。
+2. 独立复核 I：审查改动，换新的运行编号重跑 L2、L3（`test/real-site-l2.test.ts`、`test/real-site-l3*.test.ts` 及其浏览器回放），并按 H2 的期望分类计算指标。
+3. 在用户确认授权和请求预算后（见 `l1-qccqcc-hangzhou/budget-ledger.json`），按 [干净运行准备](PHASE4.7-L1-CLEAN-RUN-PREPARE.md) 做一次干净的 L1 真机运行：不刷新，只导航一次，归档所有参与捕获的脚本，测三处源码哈希。根据结果更新 registry 中的 L1 状态和报告。
+
 ## 首轮之后
 
 | 顺序 | 用户能看到什么 | 分工与完成条件 |
 | --- | --- | --- |
-| 2 · 同一份还原视图 | 静态化简和有证据的调用替换一起出现在右栏，操作顺序不会覆盖已有结果。 | A、B、C 的本地面板验收完成后，Codex 负责核心组合逻辑，Opus 接入面板并复核核心，DeepSeek 写同文本、遮蔽和冲突用例。所有位置先在不可变原文上验证并应用，再在派生源码上做可证明的静态变换。验证起步只需同时展示 `1 + 2 → 3` 和一处解码调用的正确返回值。原文行列持续指向原文，旧文本映射不能扩散到未观测的同文本调用。 |
-| 3 · 在真实样本上验收 | 能说清每一处正确还原、拒绝或证据不足的原因。 | DeepSeek 整理固定样本和独立参考，Opus 定位产品缺口，Codex 重跑 L2 固定源码、L3 受控回放，并在约定的 L1 样本上做真机验收。正向样例要有正确替换，误替换为 0，原始源码 SHA-256 一致。发生替换时精确率 100%，有应拒绝样本时安全拒绝率 100%，分母为 0 记为不适用。[指标定义](PHASE4.7-REAL-SITE-PLAN.md) |
+| 2 · 同一份还原视图（已完成，`2785bed`） | 静态化简和有证据的调用替换一起出现在右栏，操作顺序不会覆盖已有结果。 | A、B、C 的本地面板验收完成后，Codex 负责核心组合逻辑，Opus 接入面板并复核核心，DeepSeek 写同文本、遮蔽和冲突用例。所有位置先在不可变原文上验证并应用，再在派生源码上做可证明的静态变换。验证起步只需同时展示 `1 + 2 → 3` 和一处解码调用的正确返回值。原文行列持续指向原文，旧文本映射不能扩散到未观测的同文本调用。 |
+| 3 · 在真实样本上验收（进行中，见 H、I、J） | 能说清每一处正确还原、拒绝或证据不足的原因。 | DeepSeek 整理固定样本和独立参考，Opus 定位产品缺口，Codex 重跑 L2 固定源码、L3 受控回放，并在约定的 L1 样本上做真机验收。正向样例要有正确替换，误替换为 0，原始源码 SHA-256 一致。发生替换时精确率 100%，有应拒绝样本时安全拒绝率 100%，分母为 0 记为不适用。[指标定义](PHASE4.7-REAL-SITE-PLAN.md) |
 | 4 · 扩大 OB 变体覆盖 | 能读懂更多别名链、数组旋转、代理函数和常见平坦化控制流。 | 从阶段 3 实际漏掉的调用点选一种模式。Opus 实现，DeepSeek 提供可还原样例和相似反例，Codex 逐位置复核。变量命名区分有证据的含义与推测。 |
 
 第二轮使用仓库已有的同文本位置和数组旋转用例作回归。在同文本用例中，实际执行的两处 `dec(1)` 应显示 `"beta"`，另外两处保留原调用。在数组旋转用例中，同参数先后返回不同值，预检候选应为 0。[同文本样例](../test/fixtures/real-ob-sites/l3-controlled-scenarios/s1-same-text-different-position/run-001/script.js) · [数组旋转样例](../test/fixtures/real-ob-sites/l3-controlled-scenarios/s2-array-rotation/run-001/script.js)
