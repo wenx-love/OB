@@ -33,32 +33,47 @@
       "referenceSites": 823,
       "runId": "20261110T1458Z",
       "status": "blocked",
-      "statusSummary": "The live hpailist-2 is a new version (QccJsWebVer 2026.11.4.1, sha256 474a639f..., 256819 bytes), stable across two page loads (j-20261128-02 and -03). It differs from the 2026-11-10 archive only in that version string (2026.10.21.1); the remaining 255900 characters are identical, so every call-site column is the old one minus 1. Run j-20261128-03 archived it as run-20261128T0454Z, passed all nine pre-click gates and made the one click (the page did the expected same-document navigation), but the machine shut down before the capture records were read, so business-site observation counts, validation, dry-run and replacements remain unmeasured. An independent reference for the new archive does not exist yet.",
+      "statusSummary": "First L1 business-site data (j-20261128-04, archive run-20261128T0454Z, QccJsWebVer 2026.11.4.1): 90 of 810 business sites executed in the capture window after the next-page click; 27 observed 2+ times with one value, 63 once, 0 conflicts; all 90 values equal the independent reference. The 13 rotation sites ran before capture. Validation: 89 groups, all unstable with dependency-suspected (inner _0x374d writes the outer parameter _0x5dacbd used as a value cache), so 0 candidates and 0 replacements; measurement is partial (2 truncated records). Remaining block: provable cache-write recognition (I2 rule 3), a user decision.",
       "latestLiveAttempt": {
-        "runId": "j-20261128-03",
-        "archiveRunAtStart": "run-20261110T1458Z",
-        "archivedLiveVersion": "run-20261128T0454Z",
-        "stop": "interrupted-machine-shutdown",
-        "detail": "all nine pre-click gates passed; capture bound to scriptId 13 with 101 breakpoints; the click produced the expected same-document navigation (mouseReleased itself timed out after 25 s); the machine shut down while the runner waited for the next-page response, before the capture records were read",
+        "runId": "j-20261128-04",
+        "archiveRun": "run-20261128T0454Z",
+        "stop": "panel-selection-mismatch",
+        "detail": "after the capture records and the after-click hash were read, the panel script list was empty, so the panel dry-run and apply did not run; validation was read from the panel at stop and recomputed offline with product code",
         "pageLoads": 1,
         "clicks": 1,
         "unitsConsumed": 2,
-        "remainingBudget": 80,
-        "ledgerWrittenBy": "opus-from-raw-counters",
+        "remainingBudget": 78,
+        "ledgerWrittenBy": "runner",
         "captureStarted": true,
         "configuredConfidence": "high",
-        "businessSiteCounts": null,
-        "referenceComparison": null,
-        "validation": null,
-        "dryRunCandidates": null,
-        "appliedReplacements": null,
+        "businessSiteCounts": {
+          "executedInWindow": 90,
+          "repeatedConsistent": 27,
+          "singleton": 63,
+          "conflicts": 0,
+          "unobserved": 720
+        },
+        "referenceComparison": {
+          "allObservedValuesMatch": 90,
+          "oneOrMoreMismatches": 0
+        },
+        "validation": {
+          "groups": 89,
+          "verified": 0,
+          "unstable": 89,
+          "reason": "dependency-suspected (writes to _0x5dacbd)"
+        },
+        "dryRunCandidates": 0,
+        "appliedReplacements": 0,
+        "measurement": "partial",
         "liveSourceSha256": {
           "beforeCapture": "474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91",
-          "afterClick": null,
+          "afterClick": "474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91",
           "afterApply": null
         },
-        "raw": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/observed/raw-run.j-20261128-03.json",
-        "summary": "test/acceptance/p47-j-l1-sites-j-20261128-03.json"
+        "raw": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/observed/raw-run.j-20261128-04.json",
+        "summary": "test/acceptance/p47-j-l1-sites-j-20261128-04.json",
+        "offlineValidation": "test/acceptance/p47-j-l1-offline-validate-j-20261128-04.json"
       },
       "report": "docs/PHASE4.7-L1-QCCQCC-REPORT.md",
       "authorization": "user confirmed the right to test; anonymous access",
@@ -138,6 +153,32 @@
           },
           "raw": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/observed/raw-run.j-20261128-02.json",
           "summary": "test/acceptance/p47-j-l1-sites-j-20261128-02.json"
+        },
+        {
+          "runId": "j-20261128-03",
+          "archiveRunAtStart": "run-20261110T1458Z",
+          "archivedLiveVersion": "run-20261128T0454Z",
+          "stop": "interrupted-machine-shutdown",
+          "detail": "all nine pre-click gates passed; capture bound to scriptId 13 with 101 breakpoints; the click produced the expected same-document navigation (mouseReleased itself timed out after 25 s); the machine shut down while the runner waited for the next-page response, before the capture records were read",
+          "pageLoads": 1,
+          "clicks": 1,
+          "unitsConsumed": 2,
+          "remainingBudget": 80,
+          "ledgerWrittenBy": "opus-from-raw-counters",
+          "captureStarted": true,
+          "configuredConfidence": "high",
+          "businessSiteCounts": null,
+          "referenceComparison": null,
+          "validation": null,
+          "dryRunCandidates": null,
+          "appliedReplacements": null,
+          "liveSourceSha256": {
+            "beforeCapture": "474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91",
+            "afterClick": null,
+            "afterApply": null
+          },
+          "raw": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/observed/raw-run.j-20261128-03.json",
+          "summary": "test/acceptance/p47-j-l1-sites-j-20261128-03.json"
         }
       ],
       "archiveVersions": [
@@ -157,11 +198,39 @@
           "bytes": 256819,
           "qccJsWebVer": "2026.11.4.1",
           "capturedBy": "ob-recover L1 runner (Debugger.getScriptSource, UTF-8), run j-20261128-03",
-          "referenceReady": false,
+          "referenceReady": true,
           "diffAgainst20261110T1458Z": "only the QccJsWebVer string at offsets 73-76 (old \"0.21\", new \"1.4\"); 255900 trailing characters identical; no per-request content",
           "liveObservations": [
             "j-20261128-02 (scriptId 16)",
             "j-20261128-03 (scriptId 13)"
+          ],
+          "referenceSites": 823,
+          "referenceReadyAt": "2026-11-28",
+          "referenceCallSites": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/reference/call-sites.json",
+          "referenceVm": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/reference/call-sites.vm.json",
+          "referenceClassification": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/reference/expected-classification.json",
+          "referenceCoverage": {
+            "sites": 823,
+            "uniqueArgumentPairs": 812,
+            "vmMatched": 823,
+            "vmMismatched": 0,
+            "rotationSiteCount": 13,
+            "appSiteCount": 810,
+            "sameArgsRepeatedGroups": 10,
+            "sameArgsRepeatedCalls": 21,
+            "sameArgsAllEqual": true,
+            "columnShift": -1,
+            "valuesMatchOldArchive": 823
+          },
+          "classification": {
+            "correct-replacement": 810,
+            "safe-rejection": 13,
+            "insufficient-evidence": 0
+          },
+          "limitations": [
+            "new archive differs from run-20261110T1458Z only by QccJsWebVer 2026.10.21.1 -> 2026.11.4.1 at offsets 73-76; every call-site column is old -1 and values are unchanged",
+            "H1 node:vm: 823/823 shifted positions match the new source; 823/823 values match the old reference; 13 rotation sites + 810 app sites",
+            "H2: 810 expected correct replacement, 13 safe-rejection; no business-site observation or replacement result is claimed by this reference"
           ]
         }
       ]

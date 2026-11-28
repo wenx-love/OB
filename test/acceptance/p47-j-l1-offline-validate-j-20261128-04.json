@@ -1,0 +1,35 @@
+{
+  "runId": "j-20261128-04",
+  "archive": "run-20261128T0454Z",
+  "scriptId": "19",
+  "records": 89,
+  "groups": 89,
+  "status": {
+    "unstable": 89
+  },
+  "reasonCodes": {
+    "dependency-suspected": 89
+  },
+  "sampleReasons": [
+    {
+      "status": "unstable",
+      "reasons": [
+        "dependency-suspected: 同参数的观测值一致，但静态检查发现：赋值：写入函数外部变量 _0x5dacbd；赋值：写入函数外部变量 _0x5dacbd 的属性。无法确认输出只取决于参数，按不稳定处理"
+      ]
+    },
+    {
+      "status": "unstable",
+      "reasons": [
+        "dependency-suspected: 同参数的观测值一致，但静态检查发现：赋值：写入函数外部变量 _0x5dacbd；赋值：写入函数外部变量 _0x5dacbd 的属性。无法确认输出只取决于参数，按不稳定处理"
+      ]
+    }
+  ],
+  "dryRun": {
+    "candidates": 0,
+    "rejections": 89,
+    "rejectionCodes": {
+      "status-unstable": 89,
+      "dependency-suspected": 89
+    }
+  }
+}
