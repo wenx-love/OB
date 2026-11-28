@@ -14,7 +14,7 @@
  *   3. 自替换包装（jsjiami / OB 常见）：被捕获的是函数表达式 F，根绑定是函数声明 R，且
  *        - R 的唯一一次重新赋值就是 `R = F`，位于 R 自身体内；
  *        - R 的函数体以 `return R = F, R(p1, …, pn)` 结束，p1…pn 是 R 的全部形参、顺序不变；
- *        - 这条 return 之前只有变量声明，初值只能是字面量，或以字面量为参数调用一个可分析、无阻塞特征的脚本函数
+ *        - 这条 return 之前只有变量声明，初值只能是字面量，或以字面量为参数调用一个「纯取值」的脚本函数（见 pureHelperProblem 的白名单）
  *          （第一次经 R 调用时会执行这些语句；替换后它们不再执行，所以不能有可观察的作用，也不能提前返回）；
  *        - R 的形参只在 F 内部被改写，R 自身（F 之外）不读 arguments（宽松模式下 arguments[i] 与形参联动），R 内没有 eval；
  *        - R 和 F 都不是 async 或生成器函数。
@@ -35,8 +35,7 @@ import type { NodePath, Binding, Scope } from '@babel/traverse';
 import * as t from '@babel/types';
 import { parse } from '@babel/parser';
 import _traverse from '@babel/traverse';
-import { functionOfBinding, reassignedOutside, helperProblems, MAX_HELPER_DEPTH, type HelperReport } from './replacement-safety.js';
-import { analyzeFunctionFeatures } from './function-features.js';
+import { functionOfBinding, reassignedOutside } from './replacement-safety.js';
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -205,15 +204,84 @@ function wrapperPrefixProblem(outer: NodePath<t.FunctionDeclaration>, fn: NodePa
       const dyn = dynamicScopeProblem((init as NodePath<t.CallExpression>).get('callee') as NodePath, hb, helperName, 'binding-reassigned');
       if (dyn) return `委托之前调用的 ${helperName}：${dyn.message}`;
       if (hp.node.async || hp.node.generator) return `委托之前调用的 ${helperName} 是 async 或生成器函数`;
-      const feats = analyzeFunctionFeatures(hp);
-      if (feats.blocking.length > 0) return `委托之前调用的 ${helperName}：${feats.blocking[0].message}`;
-      const out: HelperReport = { analyzed: [], unresolved: [], blocking: [] };
-      helperProblems(hp, MAX_HELPER_DEPTH, new Set([hp.node, outer.node, fn.node]), out);
-      if (out.blocking.length > 0) return `委托之前调用的 ${helperName} 所调用的函数存在副作用或外部依赖：${out.blocking[0]}`;
-      if (out.unresolved.length > 0) return `委托之前调用的 ${helperName} 所调用的函数无法分析：${out.unresolved[0]}`;
+      const impure = pureHelperProblem(hp, hb, helperName);
+      if (impure) return `委托之前调用的 ${helperName} ${impure}`;
     }
   }
   return null;
+}
+
+const isPlainLiteral = (n: t.Node | null | undefined): boolean =>
+  t.isStringLiteral(n) || t.isNumericLiteral(n) || t.isBooleanLiteral(n) || t.isNullLiteral(n);
+
+/**
+ * 包装委托之前调用的辅助函数（jsjiami 的字符串数组函数 `_0x3a3a`）只能是「纯取值」的形状（2026-11-28 K 行第二轮反例）：
+ *   - 用字面量和已声明的变量构造数组，可用 `[…].concat(…)` 拼接；
+ *   - 可以定义并立即调用函数表达式（IIFE），只能给自己内部声明的变量赋值；
+ *   - 可以自替换一次：在函数体顶层先 `H = function…`，然后在最后一条语句 `return H()`（或 `return H = function…, H()`）。
+ * 其余一律拒绝：调用其他函数或方法、new、throw、with、try、this、arguments、eval、读取未声明的全局名字（可能触发 getter 或抛错）、
+ * 计算属性、展开语法、对象字面量等。白名单只覆盖实际需要的写法，宁可少接受。
+ */
+function pureHelperProblem(hp: NodePath<t.Function>, hb: Binding, name: string): string | null {
+  if (!hp.node.params.every((p) => t.isIdentifier(p))) return '的形参不全是普通标识符';
+  const body = hp.get('body');
+  if (!body.isBlockStatement()) return '不是块语句函数体';
+  const top = body.get('body');
+  const last = top[top.length - 1];
+  const isSelfAssign = (n: t.Node | null | undefined): boolean =>
+    t.isAssignmentExpression(n, { operator: '=' }) && t.isIdentifier(n.left, { name }) && t.isFunctionExpression(n.right);
+  // 允许的自替换位置：顶层表达式语句，或最后一条 return 的序列表达式第一段
+  const selfAssignNodes = new Set<t.Node>();
+  top.forEach((st, i) => { if (i < top.length - 1 && st.isExpressionStatement() && isSelfAssign(st.node.expression)) selfAssignNodes.add(st.node.expression); });
+  const lastArg = last?.isReturnStatement() ? last.node.argument : null;
+  if (t.isSequenceExpression(lastArg) && isSelfAssign(lastArg.expressions[0])) selfAssignNodes.add(lastArg.expressions[0]);
+  const selfCall = t.isSequenceExpression(lastArg) ? lastArg.expressions[lastArg.expressions.length - 1] : lastArg;
+  const selfCallOk = selfAssignNodes.size === 1 && t.isCallExpression(selfCall) && t.isIdentifier(selfCall.callee, { name }) && selfCall.arguments.every(isPlainLiteral);
+  if (hb.constantViolations.some((v) => !selfAssignNodes.has(v.node))) return `除了一次自替换之外还有对 ${name} 的赋值`;
+
+  let problem: string | null = null;
+  const fail = (p: NodePath, why: string) => { if (!problem) problem = `${why}（第 ${p.node.loc?.start.line ?? '?'} 行），不能确认它没有可观察的作用`; p.stop(); };
+  const declaredInside = (b: Binding | undefined): boolean => !!b && isWithin(b.scope.path, hp);
+  body.traverse({
+    enter(p) {
+      const n = p.node;
+      if (t.isBlockStatement(n) || t.isEmptyStatement(n) || t.isReturnStatement(n) || isPlainLiteral(n) || t.isSequenceExpression(n)) return;
+      if (t.isVariableDeclaration(n)) return;
+      if (t.isVariableDeclarator(n)) { if (!t.isIdentifier(n.id)) fail(p, '使用了解构声明'); return; }
+      if (t.isExpressionStatement(n)) { if (!isSelfAssign(n.expression) && !t.isAssignmentExpression(n.expression)) fail(p, '有单独执行的表达式语句'); return; }
+      if (t.isArrayExpression(n)) { if (n.elements.some((e) => !e || t.isSpreadElement(e))) fail(p, '数组含空位或展开语法'); return; }
+      if (t.isFunctionExpression(n)) {
+        if (n.async || n.generator || !n.params.every((x) => t.isIdentifier(x))) fail(p, '定义了 async、生成器或非简单形参的函数');
+        return;
+      }
+      if (t.isIdentifier(n)) {
+        if (!p.isReferencedIdentifier()) return;
+        if (n.name === 'arguments' || n.name === 'eval') { fail(p, `读取了 ${n.name}`); return; }
+        if (!p.scope.getBinding(n.name)) fail(p, `读取了未声明的全局名字 ${n.name}`);
+        return;
+      }
+      if (t.isAssignmentExpression(n)) {
+        if (selfAssignNodes.has(n)) return;
+        if (n.operator !== '=' || !t.isIdentifier(n.left) || !declaredInside(p.scope.getBinding(n.left.name))) fail(p, '给函数外部的变量、属性赋值，或使用了复合赋值');
+        return;
+      }
+      if (t.isMemberExpression(n)) {
+        const parent = p.parent;
+        if (n.computed || !t.isIdentifier(n.property, { name: 'concat' }) || !t.isArrayExpression(n.object) || !t.isCallExpression(parent) || parent.callee !== n) fail(p, '访问了属性（可能触发 getter），只允许数组字面量的 .concat');
+        return;
+      }
+      if (t.isCallExpression(n)) {
+        const callee = n.callee;
+        if (t.isFunctionExpression(callee)) { if (!n.arguments.every(isPlainLiteral)) fail(p, '立即调用的函数参数不全是字面量'); return; }
+        if (t.isMemberExpression(callee)) { if (!n.arguments.every((a) => t.isArrayExpression(a) || t.isCallExpression(a))) fail(p, 'concat 的参数不是数组'); return; }
+        if (t.isIdentifier(callee, { name }) && n === selfCall && selfCallOk && p.scope.getBinding(name) === hb) return;
+        fail(p, '调用了其他函数或方法');
+        return;
+      }
+      fail(p, `含有 ${n.type}`);
+    },
+  });
+  return problem;
 }
 
 function checkWrapper(root: Binding, fn: NodePath<t.Function>): WrapperCheck {
