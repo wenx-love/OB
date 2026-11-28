@@ -363,6 +363,11 @@ class ScriptCollector {
     return `${hash.toString(16)}_${source.length}`;
   }
 }
+const SKIP_CONDITION_FN = String.raw`(function(m,d){try{if(typeof Error.prepareStackTrace==="function")return true;var s=new Error().stack;if(typeof s!=="string")return true;var L=s.split("\n");for(var i=0;i<L.length-1;i++){var t=L[i].replace(/\)\s*$/,"");if(t.slice(-m.length)!==m)continue;var c=L[i+1].replace(/\)\s*$/,""),j=c.lastIndexOf("(");var loc=j>=0?c.slice(j+1):c.replace(/^\s*at\s+/,"");return d.indexOf("\n"+loc+"\n")<0;}return true;}catch(e){return true}})`;
+function buildSkipCondition(mark, doneCallers) {
+  const NL = String.fromCharCode(10);
+  return SKIP_CONDITION_FN + "(" + JSON.stringify(mark) + "," + JSON.stringify(NL + doneCallers.join(NL) + NL) + ")";
+}
 const DEFAULTS = {
   maxRecords: 2e3,
   maxHits: 2e4,
@@ -370,8 +375,10 @@ const DEFAULTS = {
   maxReturnSteps: 20,
   watchdogMs: 8e3,
   maxStringLength: 2e3,
-  commandTimeoutMs: 5e3
+  commandTimeoutMs: 5e3,
+  satisfiedObservations: 5
 };
+const MAX_SKIP_LIST_CHARS = 2e5;
 const MAX_CALL_LOCATIONS = 50;
 const MAX_OBSERVATIONS = 200;
 function addCallLocation(cap, pos) {
@@ -428,6 +435,11 @@ class CaptureEngine {
   /** stepOver 的回复被放弃等待后，对这次单步可能产生的迟到暂停的认领期限 */
   stepExpiry = null;
   stats = freshStats();
+  sites = /* @__PURE__ */ new Map();
+  /** 入口键 -> 已观测够的调用者（"URL:行:列"，从 1 开始） */
+  satisfied = /* @__PURE__ */ new Map();
+  rearmTargets = /* @__PURE__ */ new Set();
+  rearmTimer = null;
   opt;
   isActive() {
     return this.active;
@@ -571,7 +583,8 @@ class CaptureEngine {
         return "stale";
       }
       this.setKeys.add(key);
-      this.bps.set(r.breakpointId, { target, kind });
+      const at = r.actualLocation && typeof r.actualLocation.lineNumber === "number" ? r.actualLocation : pos;
+      this.bps.set(r.breakpointId, { target, kind, pos: { lineNumber: at.lineNumber, columnNumber: at.columnNumber ?? pos.columnNumber } });
       this.locs.set(lk, r.breakpointId);
       this.stats.breakpointsSet++;
       return null;
@@ -666,11 +679,13 @@ class CaptureEngine {
     const top = frames[0];
     const caller = frames[1];
     const callLocation = caller && caller.location ? { lineNumber: caller.location.lineNumber, columnNumber: caller.location.columnNumber } : { lineNumber: -1, columnNumber: -1 };
+    const callerUrl = caller && typeof caller.url === "string" && caller.url ? caller.url : caller && caller.location && caller.location.scriptId === target.scriptId && target.scriptUrl ? target.scriptUrl : void 0;
     const openedAt = Date.now();
     const meta = {
       hitBreakpointId: hit ? hit.id : void 0,
       hitBreakpointKind: hit ? hit.kind : void 0,
-      openedAt
+      openedAt,
+      callerUrl
     };
     const hasLocal = (top.scopeChain ?? []).some((s) => s.type === "local");
     if (!top.functionName || !hasLocal) {
@@ -774,6 +789,7 @@ class CaptureEngine {
     }
     if (pd.callLocation.lineNumber >= 0) meta.callLocation = { lineNumber: pd.callLocation.lineNumber, columnNumber: pd.callLocation.columnNumber };
     if (status !== "success" && failureStage !== void 0) meta.failureStage = failureStage;
+    this.noteSite(pd, status, rv);
     const existing = this.table.get(key);
     if (existing) {
       existing.count++;
@@ -812,6 +828,87 @@ class CaptureEngine {
     this.table.set(key, cap);
     this.emit({ kind: "capture", capture: cap });
   }
+  /** 统计调用点的观测；够了就安排把该解码函数的断点改成跳过这个调用点的条件断点 */
+  noteSite(pd, status, rv) {
+    const need = this.opt.satisfiedObservations;
+    if (!need || need <= 0 || !pd.callerUrl || pd.callLocation.lineNumber < 0) return;
+    const entry = pd.target.plan.entry;
+    const targetKey = [pd.target.scriptId, entry.lineNumber, entry.columnNumber].join(":");
+    const caller = pd.callerUrl + ":" + (pd.callLocation.lineNumber + 1) + ":" + (pd.callLocation.columnNumber + 1);
+    const k = targetKey + "|" + caller;
+    const sig = JSON.stringify([pd.args, rv ?? null]);
+    let st = this.sites.get(k);
+    if (!st) {
+      st = { targetKey, caller, n: 0, sig, bad: false, done: false };
+      this.sites.set(k, st);
+    }
+    if (st.done) return;
+    if (status !== "success" || st.sig !== sig) {
+      st.bad = true;
+      return;
+    }
+    if (st.bad) return;
+    st.n++;
+    if (st.n < need) return;
+    const list = this.satisfied.get(targetKey) ?? [];
+    if (list.reduce((a, x) => a + x.length + 1, 0) + caller.length > MAX_SKIP_LIST_CHARS) return;
+    st.done = true;
+    list.push(caller);
+    this.satisfied.set(targetKey, list);
+    this.stats.satisfiedSites = (this.stats.satisfiedSites ?? 0) + 1;
+    this.rearmTargets.add(targetKey);
+    if (this.rearmTimer === null) {
+      this.rearmTimer = setTimeout(() => {
+        this.rearmTimer = null;
+        this.chain = this.chain.then(() => this.rearm()).catch((e) => {
+          this.emit({ kind: "log", level: "warn", message: "改为条件断点失败：" + (e && e.message ? e.message : String(e)) });
+        });
+      }, 300);
+    }
+  }
+  /** 把有新增「已观测够」调用点的解码函数的全部断点，在原位置重设为带跳过条件的断点 */
+  async rearm() {
+    if (!this.active) {
+      this.rearmTargets.clear();
+      return;
+    }
+    const gen = this.generation;
+    const targets = Array.from(this.rearmTargets);
+    this.rearmTargets.clear();
+    for (const targetKey of targets) {
+      const done = this.satisfied.get(targetKey) ?? [];
+      for (const [oldId, info] of Array.from(this.bps.entries())) {
+        const e = info.target.plan.entry;
+        if ([info.target.scriptId, e.lineNumber, e.columnNumber].join(":") !== targetKey) continue;
+        if (!info.target.scriptUrl) continue;
+        const mark = info.target.scriptUrl + ":" + (info.pos.lineNumber + 1) + ":" + (info.pos.columnNumber + 1);
+        const condition = buildSkipCondition(mark, done);
+        this.bps.delete(oldId);
+        this.retired.add(oldId);
+        const lk = info.target.scriptId + ":" + info.pos.lineNumber + ":" + info.pos.columnNumber;
+        this.locs.delete(lk);
+        try {
+          await this.cmd("Debugger.removeBreakpoint", { breakpointId: oldId });
+        } catch {
+        }
+        if (gen !== this.generation || !this.active) return;
+        let r;
+        try {
+          r = await this.cmd("Debugger.setBreakpoint", { location: { scriptId: info.target.scriptId, lineNumber: info.pos.lineNumber, columnNumber: info.pos.columnNumber }, condition }, (late) => this.retireLate(late));
+        } catch (e2) {
+          this.emit({ kind: "log", level: "warn", message: "在 " + mark + " 重设条件断点失败，这个位置不再捕获：" + (e2 && e2.message ? e2.message : String(e2)) });
+          continue;
+        }
+        if (gen !== this.generation || !this.active) {
+          this.retireLate(r);
+          return;
+        }
+        this.bps.set(r.breakpointId, info);
+        this.locs.set(lk, r.breakpointId);
+      }
+      this.emit({ kind: "log", level: "info", message: "已有 " + done.length + " 个调用点观测够（连续 " + this.opt.satisfiedObservations + " 次一致），之后经过它们的调用不再暂停" });
+    }
+  }
   async safeResume() {
     this.pausedSince = null;
     try {
@@ -839,6 +936,11 @@ class CaptureEngine {
   }
   async stopNow() {
     this.active = false;
+    if (this.rearmTimer) {
+      clearTimeout(this.rearmTimer);
+      this.rearmTimer = null;
+    }
+    this.rearmTargets.clear();
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -867,6 +969,13 @@ class CaptureEngine {
   /** 页面刷新 / 调试器断开：断点已随目标失效，不再发送命令，只清理本地状态 */
   reset(reason) {
     this.generation++;
+    if (this.rearmTimer) {
+      clearTimeout(this.rearmTimer);
+      this.rearmTimer = null;
+    }
+    this.rearmTargets.clear();
+    this.sites.clear();
+    this.satisfied.clear();
     this.revokedScripts.clear();
     this.active = false;
     if (this.timer) {
@@ -889,6 +998,13 @@ class CaptureEngine {
    */
   softReset(reason) {
     this.generation++;
+    if (this.rearmTimer) {
+      clearTimeout(this.rearmTimer);
+      this.rearmTimer = null;
+    }
+    this.rearmTargets.clear();
+    this.sites.clear();
+    this.satisfied.clear();
     this.clearStepExpiry();
     this.failPending(() => true, reason);
     this.bps.clear();

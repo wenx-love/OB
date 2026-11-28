@@ -106,6 +106,11 @@ export interface CaptureOptions {
   maxStringLength?: number;
   /** 单个 CDP 命令的最长等待时间：超过后拒绝，避免一个永不返回的命令把串行链永久堵死 */
   commandTimeoutMs?: number;
+  /**
+   * 2026-11-28（用户实测：翻一页就有几千次暂停）：同一调用点连续这么多次成功观测、参数与返回值完全一致、没有一次失败，
+   * 之后经过这个调用点的调用不再暂停（断点改为条件断点，条件在页面里读调用栈判断直接调用者）。0 表示关闭。
+   */
+  satisfiedObservations?: number;
 }
 
 export interface CaptureStats {
@@ -116,6 +121,22 @@ export interface CaptureStats {
   failed: number;
   forcedResumes: number;
   foreignPauses: number;
+  /** 已观测够、不再暂停的调用点个数 */
+  satisfiedSites?: number;
+}
+
+/**
+ * 条件断点的条件：在页面里读 new Error().stack，找到停在这个断点位置上的那一帧（mark = 脚本 URL:行:列，从 1 开始），
+ * 取它的下一帧作为直接调用者；调用者在已观测够的名单里就返回 false（不暂停）。
+ * 任何读不出的情况都返回 true（照常暂停）：页面改写了 Error.prepareStackTrace、调用栈被截短、调用者没有 URL、条件本身出错。
+ * 条件只读调用栈，不写任何页面状态。
+ */
+/** 条件函数原文（String.raw 保留反斜杠）：参数 m 是断点所在帧的「URL:行:列」，d 是以换行分隔、首尾带换行的已观测够调用者名单 */
+const SKIP_CONDITION_FN = String.raw`(function(m,d){try{if(typeof Error.prepareStackTrace==="function")return true;var s=new Error().stack;if(typeof s!=="string")return true;var L=s.split("\n");for(var i=0;i<L.length-1;i++){var t=L[i].replace(/\)\s*$/,"");if(t.slice(-m.length)!==m)continue;var c=L[i+1].replace(/\)\s*$/,""),j=c.lastIndexOf("(");var loc=j>=0?c.slice(j+1):c.replace(/^\s*at\s+/,"");return d.indexOf("\n"+loc+"\n")<0;}return true;}catch(e){return true}})`;
+
+export function buildSkipCondition(mark: string, doneCallers: string[]): string {
+  const NL = String.fromCharCode(10);
+  return SKIP_CONDITION_FN + '(' + JSON.stringify(mark) + ',' + JSON.stringify(NL + doneCallers.join(NL) + NL) + ')';
 }
 
 export interface StartResult {
@@ -129,6 +150,18 @@ type BpKind = 'entry' | 'exit' | 'both';
 interface BpInfo {
   target: CaptureTarget;
   kind: BpKind;
+  /** 断点位置：改成条件断点时要在同一位置重设 */
+  pos: CdpPosition;
+}
+
+/** 一个调用点的观测情况（键：解码函数入口 + 调用者 URL:行:列） */
+interface SiteStat {
+  targetKey: string;
+  caller: string;
+  n: number;
+  sig: string;
+  bad: boolean;
+  done: boolean;
 }
 
 interface Pending {
@@ -137,6 +170,8 @@ interface Pending {
   depth: number;
   args: RuntimeValue[];
   callLocation: CdpPosition;
+  /** 直接调用者所在脚本的 URL（调用栈里的写法）；没有 URL 的调用点不会被跳过 */
+  callerUrl?: string;
   awaitRet: boolean;
   steps: number;
   /** 该次观测真实命中的断点（单步归属时可能没有）；原样带到记录里，不猜 */
@@ -154,7 +189,11 @@ const DEFAULTS: Required<CaptureOptions> = {
   watchdogMs: 8000,
   maxStringLength: 2000,
   commandTimeoutMs: 5000,
+  satisfiedObservations: 5,
 };
+
+/** 条件里的已观测名单最多这么长（字符），超过后不再加入新的调用点 */
+const MAX_SKIP_LIST_CHARS = 200000;
 
 const MAX_CALL_LOCATIONS = 50;
 /** 单条合并记录最多保留的逐条观测元数据条数（超出只截断元数据，不影响验证与替换语义） */
@@ -221,6 +260,11 @@ export class CaptureEngine {
   /** stepOver 的回复被放弃等待后，对这次单步可能产生的迟到暂停的认领期限 */
   private stepExpiry: ReturnType<typeof setTimeout> | null = null;
   private stats: CaptureStats = freshStats();
+  private sites = new Map<string, SiteStat>();
+  /** 入口键 -> 已观测够的调用者（"URL:行:列"，从 1 开始） */
+  private satisfied = new Map<string, string[]>();
+  private rearmTargets = new Set<string>();
+  private rearmTimer: ReturnType<typeof setTimeout> | null = null;
   private opt: Required<CaptureOptions>;
 
   constructor(
@@ -382,7 +426,9 @@ export class CaptureEngine {
         return 'stale';
       }
       this.setKeys.add(key);
-      this.bps.set(r.breakpointId, { target, kind });
+      // 记下 V8 实际落点（actualLocation 可能与请求的位置不同）：条件断点要按暂停时这一帧报告的位置认出自己
+      const at = r.actualLocation && typeof r.actualLocation.lineNumber === 'number' ? r.actualLocation : pos;
+      this.bps.set(r.breakpointId, { target, kind, pos: { lineNumber: at.lineNumber, columnNumber: at.columnNumber ?? pos.columnNumber } });
       this.locs.set(lk, r.breakpointId);
       this.stats.breakpointsSet++;
       return null;
@@ -491,11 +537,16 @@ export class CaptureEngine {
     const callLocation: CdpPosition = caller && caller.location
       ? { lineNumber: caller.location.lineNumber, columnNumber: caller.location.columnNumber }
       : { lineNumber: -1, columnNumber: -1 };
+    // CallFrame.url 已被 CDP 弃用，Chrome 155 传空串：调用者与解码函数在同一个脚本里时用目标脚本的 URL；其他脚本里的调用者认不出 URL，不会被跳过
+    const callerUrl: string | undefined = caller && typeof caller.url === 'string' && caller.url
+      ? caller.url
+      : caller && caller.location && caller.location.scriptId === target.scriptId && target.scriptUrl ? target.scriptUrl : undefined;
     const openedAt = Date.now();
     const meta = {
       hitBreakpointId: hit ? hit.id : undefined,
       hitBreakpointKind: hit ? hit.kind : undefined,
       openedAt,
+      callerUrl,
     };
     const hasLocal = (top.scopeChain ?? []).some((s: any) => s.type === 'local');
     if (!top.functionName || !hasLocal) {
@@ -601,6 +652,7 @@ export class CaptureEngine {
     }
     if (pd.callLocation.lineNumber >= 0) meta.callLocation = { lineNumber: pd.callLocation.lineNumber, columnNumber: pd.callLocation.columnNumber };
     if (status !== 'success' && failureStage !== undefined) meta.failureStage = failureStage;
+    this.noteSite(pd, status, rv);
 
     const existing = this.table.get(key);
     if (existing) {
@@ -641,6 +693,80 @@ export class CaptureEngine {
     this.emit({ kind: 'capture', capture: cap });
   }
 
+  /** 统计调用点的观测；够了就安排把该解码函数的断点改成跳过这个调用点的条件断点 */
+  private noteSite(pd: Pending, status: CaptureStatus, rv?: RuntimeValue): void {
+    const need = this.opt.satisfiedObservations;
+    if (!need || need <= 0 || !pd.callerUrl || pd.callLocation.lineNumber < 0) return;
+    const entry = pd.target.plan.entry as CdpPosition;
+    const targetKey = [pd.target.scriptId, entry.lineNumber, entry.columnNumber].join(':');
+    const caller = pd.callerUrl + ':' + (pd.callLocation.lineNumber + 1) + ':' + (pd.callLocation.columnNumber + 1);
+    const k = targetKey + '|' + caller;
+    const sig = JSON.stringify([pd.args, rv ?? null]);
+    let st = this.sites.get(k);
+    if (!st) {
+      st = { targetKey, caller, n: 0, sig, bad: false, done: false };
+      this.sites.set(k, st);
+    }
+    if (st.done) return;
+    // 失败、参数或返回值不一致：这个调用点永远继续观测（冲突本身就是证据）
+    if (status !== 'success' || st.sig !== sig) { st.bad = true; return; }
+    if (st.bad) return;
+    st.n++;
+    if (st.n < need) return;
+    const list = this.satisfied.get(targetKey) ?? [];
+    if (list.reduce((a, x) => a + x.length + 1, 0) + caller.length > MAX_SKIP_LIST_CHARS) return;
+    st.done = true;
+    list.push(caller);
+    this.satisfied.set(targetKey, list);
+    this.stats.satisfiedSites = (this.stats.satisfiedSites ?? 0) + 1;
+    this.rearmTargets.add(targetKey);
+    if (this.rearmTimer === null) {
+      this.rearmTimer = setTimeout(() => {
+        this.rearmTimer = null;
+        this.chain = this.chain.then(() => this.rearm()).catch((e: any) => {
+          this.emit({ kind: 'log', level: 'warn', message: '改为条件断点失败：' + (e && e.message ? e.message : String(e)) });
+        });
+      }, 300);
+    }
+  }
+
+  /** 把有新增「已观测够」调用点的解码函数的全部断点，在原位置重设为带跳过条件的断点 */
+  private async rearm(): Promise<void> {
+    if (!this.active) { this.rearmTargets.clear(); return; }
+    const gen = this.generation;
+    const targets = Array.from(this.rearmTargets);
+    this.rearmTargets.clear();
+    for (const targetKey of targets) {
+      const done = this.satisfied.get(targetKey) ?? [];
+      for (const [oldId, info] of Array.from(this.bps.entries())) {
+        const e = info.target.plan.entry as CdpPosition;
+        if ([info.target.scriptId, e.lineNumber, e.columnNumber].join(':') !== targetKey) continue;
+        if (!info.target.scriptUrl) continue; // 没有 URL 的脚本在调用栈里认不出来
+        const mark = info.target.scriptUrl + ':' + (info.pos.lineNumber + 1) + ':' + (info.pos.columnNumber + 1);
+        const condition = buildSkipCondition(mark, done);
+        // Chrome 不允许同一位置有两个断点（Breakpoint at specified location already exists），所以先删旧的再设新的；
+        // 两条命令之间经过这里的调用不会被观测到，只少一次观测，不会产生错误记录
+        this.bps.delete(oldId);
+        this.retired.add(oldId);
+        const lk = info.target.scriptId + ':' + info.pos.lineNumber + ':' + info.pos.columnNumber;
+        this.locs.delete(lk);
+        try { await this.cmd('Debugger.removeBreakpoint', { breakpointId: oldId }); } catch { /* 已登记为已移除：它引起的暂停会被恢复 */ }
+        if (gen !== this.generation || !this.active) return;
+        let r: any;
+        try {
+          r = await this.cmd('Debugger.setBreakpoint', { location: { scriptId: info.target.scriptId, lineNumber: info.pos.lineNumber, columnNumber: info.pos.columnNumber }, condition }, (late) => this.retireLate(late));
+        } catch (e: any) {
+          this.emit({ kind: 'log', level: 'warn', message: '在 ' + mark + ' 重设条件断点失败，这个位置不再捕获：' + (e && e.message ? e.message : String(e)) });
+          continue;
+        }
+        if (gen !== this.generation || !this.active) { this.retireLate(r); return; }
+        this.bps.set(r.breakpointId, info);
+        this.locs.set(lk, r.breakpointId);
+      }
+      this.emit({ kind: 'log', level: 'info', message: '已有 ' + done.length + ' 个调用点观测够（连续 ' + this.opt.satisfiedObservations + ' 次一致），之后经过它们的调用不再暂停' });
+    }
+  }
+
   private async safeResume(): Promise<void> {
     this.pausedSince = null;
     try {
@@ -671,6 +797,8 @@ export class CaptureEngine {
 
   private async stopNow(): Promise<void> {
     this.active = false;
+    if (this.rearmTimer) { clearTimeout(this.rearmTimer); this.rearmTimer = null; }
+    this.rearmTargets.clear();
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -700,6 +828,10 @@ export class CaptureEngine {
   /** 页面刷新 / 调试器断开：断点已随目标失效，不再发送命令，只清理本地状态 */
   reset(reason: string): void {
     this.generation++;
+    if (this.rearmTimer) { clearTimeout(this.rearmTimer); this.rearmTimer = null; }
+    this.rearmTargets.clear();
+    this.sites.clear();
+    this.satisfied.clear();
     this.revokedScripts.clear();
     this.active = false;
     if (this.timer) {
@@ -723,6 +855,10 @@ export class CaptureEngine {
    */
   softReset(reason: string): void {
     this.generation++;
+    if (this.rearmTimer) { clearTimeout(this.rearmTimer); this.rearmTimer = null; }
+    this.rearmTargets.clear();
+    this.sites.clear();
+    this.satisfied.clear();
     this.clearStepExpiry();
     this.failPending(() => true, reason);
     this.bps.clear();
