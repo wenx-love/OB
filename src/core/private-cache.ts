@@ -32,8 +32,20 @@ import { isSelfReplacingWrapper, programIndex, evalWrites, isWithin } from './ca
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
+/**
+ * 缓存键的构成（2026-11-28 M 行：用户断点命中后只读地取缓存值）。键 = 形参 paramIndex 的实参 + delta，再按 side 与 e 拼接（JS 的 + 语义）。
+ * e：null 表示键就是形参；literal 是字面量；array 表示包装的局部数组 arrayName 的第 index 个元素（运行时从闭包读取）。
+ */
+export interface CacheKeyRecipe {
+  cacheName: string;
+  paramIndex: number;
+  delta: number;
+  side: 'P+E' | 'E+P';
+  e: null | { kind: 'literal'; value: string | number } | { kind: 'array'; arrayName: string; index: number };
+}
+
 export type PrivateCacheProof =
-  | { ok: true; cache: string; key: string; keyParam: string; writes: t.Node[]; callSites: number; assumptions: string[] }
+  | { ok: true; cache: string; key: string; keyParam: string; writes: t.Node[]; callSites: number; assumptions: string[]; recipe: CacheKeyRecipe }
   | { ok: false; cache: string; reason: string };
 
 const isLit = (n: t.Node | null | undefined): n is t.StringLiteral | t.NumericLiteral | t.BooleanLiteral | t.NullLiteral =>
@@ -136,6 +148,7 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
   let pId: t.Identifier | null = null;
   let other: t.Node | null = null;
   let integerKeyArgs = false;
+  let eRecipe: CacheKeyRecipe['e'] = null;
   // 键里可能出现的数字部分（E 为数字字面量或数组的数字取值），以及 E 是否为字符串；用来检查键会不会与缓存对象自带的属性同名
   let eNumbers: number[] = [];
   let eHasString = false;
@@ -154,6 +167,7 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
     if (!t.isIdentifier(other)) return bad('缓存键里形参之外的部分不是字面量或局部变量');
     const eb = fn.scope.getBinding(other.name);
     const einit = eb?.path.isVariableDeclarator() ? eb.path.node.init : null;
+    if (t.isMemberExpression(einit) && t.isIdentifier(einit.object) && t.isNumericLiteral(einit.property)) eRecipe = { kind: 'array', arrayName: einit.object.name, index: einit.property.value };
     if (!eb || eb.scope !== fn.scope || eb.constantViolations.length > 0 || !t.isMemberExpression(einit) || !einit.computed || !t.isNumericLiteral(einit.property) || !t.isIdentifier(einit.object)) {
       return bad('缓存键里形参之外的部分不是 A[数字]');
     }
@@ -170,8 +184,8 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
     integerKeyArgs = true;
     eNumbers = elements.values.filter((v): v is number => typeof v === 'number');
     eDigitStrings = elements.values.filter((v): v is string => typeof v === 'string' && /^[0-9]*$/.test(v)); // 只有全是数字的元素才可能拼成下标
-  } else if (t.isNumericLiteral(other)) eNumbers = [other.value];
-  else if (t.isStringLiteral(other)) { eHasString = true; eString = other.value; }
+  } else if (t.isNumericLiteral(other)) { eNumbers = [other.value]; eRecipe = { kind: 'literal', value: other.value }; }
+  else if (t.isStringLiteral(other)) { eHasString = true; eString = other.value; eRecipe = { kind: 'literal', value: other.value }; }
   else if (other) return bad('缓存键里形参之外的字面量不是数字或字符串（布尔值、null 与数字相加会改变键的含义）');
   const topLevel = (fn.node.body as t.BlockStatement).body;
   const keyStmt = kb.path.parentPath!.node;
@@ -236,7 +250,8 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
     byKey.set(k, rest);
   }
   if (types.size > 1) return bad('键对应的实参类型不一致，P + E 可能把不同的实参映射到同一个键');
-  return { ok: true, cache: name, key: kb.identifier.name, keyParam: pId.name, writes, callSites: calls.sites.length, assumptions };
+  return { ok: true, cache: name, key: kb.identifier.name, keyParam: pId.name, writes, callSites: calls.sites.length, assumptions,
+    recipe: { cacheName: name, paramIndex: j, delta, side: keySide, e: eRecipe } };
 }
 
 /** 数组绑定的每处引用都是 A[表达式] 的普通读取：不被写入、不调用方法、不被当作值传出 */

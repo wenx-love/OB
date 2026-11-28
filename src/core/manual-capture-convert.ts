@@ -208,7 +208,7 @@ export function planManualCapture(
     return reject('expression-too-long', `调用表达式长度 ${expression.length} 超出允许范围`);
   }
   const fingerprint = fingerprintOf(script.source.slice(fn.node.start, fn.node.end));
-  const probe = `(function(f){var s=Function.prototype.toString.call(f);return JSON.stringify([s.length,s.slice(0,${FINGERPRINT_EDGE}),s.slice(-${FINGERPRINT_EDGE})])})(${evalName})`;
+  const probe = bindingProbeFor(evalName);
 
   return {
     ok: true,
@@ -283,6 +283,11 @@ export function buildManualCapture(
 }
 
 // ── 2026-11-28：手动断点模式列出调用点（含别名调用），并按暂停位置排序 ──
+
+/** 在暂停帧里求值的函数文本指纹探针：返回 name 指向的函数文本的长度与首尾片段（只读，不调用该函数） */
+export function bindingProbeFor(name: string): string {
+  return `(function(f){var s=Function.prototype.toString.call(f);return JSON.stringify([s.length,s.slice(0,${FINGERPRINT_EDGE}),s.slice(-${FINGERPRINT_EDGE})])})(${name})`;
+}
 
 export interface DecoderCallSite {
   /** 调用表达式起点（行列从 0 开始，与 CDP 同口径） */

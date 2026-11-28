@@ -16,6 +16,8 @@ import type { RuntimeValue } from './capture-engine.js';
 
 const NOT_PAUSED = '当前没有处于暂停状态的调用栈（未收到用户断点暂停，或执行已恢复）';
 const MAX_SCOPE_VARIABLES = 1000;
+/** 从缓存里最多读这么多条字符串值 */
+const MAX_CACHE_ENTRIES = 20000;
 
 export interface ManualCaptureRecord {
   /** 捕获时间戳 */
@@ -68,6 +70,19 @@ export interface ManualScopeInfo {
   variables: Record<string, RuntimeValue>;
   truncated?: boolean;
   skipped?: string;
+}
+
+/** M 行：从暂停帧里某个函数的闭包读取私有缓存的结果（只读，不执行页面代码） */
+export interface ClosureCacheResult {
+  success: boolean;
+  error?: string;
+  /** 闭包里键规则用到的数组元素（recipe.e 为 array 时） */
+  element?: RuntimeValue;
+  /** 缓存对象自有的字符串值属性：键 -> 值 */
+  entries?: Record<string, string>;
+  /** 找到缓存变量的那个闭包的描述（例如 "Closure (_0x374d)"） */
+  scope?: string;
+  truncated?: boolean;
 }
 
 export interface ManualFramesResult {
@@ -349,6 +364,58 @@ export class ManualCapture {
       return {};
     }
     return (await this.readObject(scope.object.objectId)).variables;
+  }
+
+  /**
+   * M 行：在暂停帧里取到 fnExpression 指向的函数（只允许普通标识符，按禁止副作用的方式求值），
+   * 读它的 [[Scopes]]，在闭包里找到缓存变量 cacheName 与（可选）数组变量 arrayName，读出 arrayName[arrayIndex] 与缓存的全部字符串值。
+   * 全程只用 Runtime.getProperties 读属性：不调用 getter（访问器属性只返回描述），不执行页面任何代码。
+   */
+  async readClosureCache(frameIndex: number, fnExpression: string, cacheName: string, arrayName?: string, arrayIndex?: number): Promise<ClosureCacheResult> {
+    if (!/^[A-Za-z_$][\w$]*$/.test(fnExpression) || !/^[A-Za-z_$][\w$]*$/.test(cacheName) || (arrayName !== undefined && !/^[A-Za-z_$][\w$]*$/.test(arrayName))) {
+      return { success: false, error: '函数、缓存或数组名不是普通标识符' };
+    }
+    const p = this.pick(frameIndex);
+    if (!p.frame) return { success: false, error: p.error };
+    try {
+      const fn = await this.send('Debugger.evaluateOnCallFrame', { callFrameId: p.frame.callFrameId, expression: fnExpression, silent: true, throwOnSideEffect: true });
+      if (fn.exceptionDetails || !fn.result || fn.result.type !== 'function' || !fn.result.objectId) {
+        return { success: false, error: fnExpression + ' 在这一帧里不是函数：' + String(fn.exceptionDetails?.exception?.description ?? fn.result?.type ?? '无结果').split('\n')[0] };
+      }
+      const props = await this.send('Runtime.getProperties', { objectId: fn.result.objectId, ownProperties: true });
+      const scopesProp = (props.internalProperties ?? []).find((x: any) => x.name === '[[Scopes]]');
+      if (!scopesProp || !scopesProp.value || !scopesProp.value.objectId) return { success: false, error: '读不到函数的 [[Scopes]]' };
+      const scopes = await this.send('Runtime.getProperties', { objectId: scopesProp.value.objectId, ownProperties: true });
+      for (const s of scopes.result ?? []) {
+        const desc = String(s.value?.description ?? '');
+        if (!s.value || !s.value.objectId || /^Global/.test(desc)) continue;
+        const vars = await this.send('Runtime.getProperties', { objectId: s.value.objectId, ownProperties: true });
+        const cache = (vars.result ?? []).find((v: any) => v.name === cacheName);
+        if (!cache || !cache.value) continue;
+        if (!cache.value.objectId) return { success: false, error: '缓存变量 ' + cacheName + ' 不是对象', scope: desc };
+        const out: ClosureCacheResult = { success: true, scope: desc, entries: {} };
+        if (arrayName !== undefined) {
+          const arr = (vars.result ?? []).find((v: any) => v.name === arrayName);
+          if (!arr || !arr.value || !arr.value.objectId) return { success: false, error: '同一闭包里没有数组变量 ' + arrayName, scope: desc };
+          const items = await this.send('Runtime.getProperties', { objectId: arr.value.objectId, ownProperties: true });
+          const el = (items.result ?? []).find((x: any) => x.name === String(arrayIndex ?? 0));
+          if (!el || !el.value) return { success: false, error: arrayName + '[' + (arrayIndex ?? 0) + '] 不存在或是访问器', scope: desc };
+          out.element = this.toValue(el.value);
+        }
+        const entries = await this.send('Runtime.getProperties', { objectId: cache.value.objectId, ownProperties: true });
+        let n = 0;
+        for (const e of entries.result ?? []) {
+          if (!e.value || e.value.type !== 'string' || typeof e.name !== 'string') continue;
+          if (n >= MAX_CACHE_ENTRIES) { out.truncated = true; break; }
+          out.entries![e.name] = String(e.value.value ?? '');
+          n++;
+        }
+        return out;
+      }
+      return { success: false, error: '函数的闭包里找不到缓存变量 ' + cacheName };
+    } catch (e: any) {
+      return { success: false, error: '读取闭包失败：' + (e && e.message ? e.message : String(e)) };
+    }
   }
 
   private async readObject(objectId: string): Promise<{ variables: Record<string, RuntimeValue>; truncated: boolean }> {

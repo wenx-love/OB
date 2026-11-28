@@ -74,6 +74,8 @@ export interface DecoderCapture {
    * 缺省或 'auto' = 自动捕获引擎在真实调用的入口和 return 处读到。验证层据此不让手动求值叠加观测次数。
    */
   origin?: 'auto' | 'manual';
+  /** 手动记录的取得方式：evaluate = 在暂停帧里重新调用一次；cache-read = 只读地从解码函数的私有缓存取页面已算出的值（M 行） */
+  manualSource?: 'evaluate' | 'cache-read';
   /** 全局捕获序号（首次/最近一次出现），用于区分数组旋转阶段与稳定阶段 */
   firstSeq: number;
   lastSeq: number;

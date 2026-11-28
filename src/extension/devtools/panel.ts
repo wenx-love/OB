@@ -1623,6 +1623,19 @@ manualPanel = initManualPanel({
   getMinConfidence: () => capMinConfidence,
   log: (level, message) => rtLog(level, message),
   onCapturesChanged: () => scheduleCapRender(),
+  // M 行：与点「应用已验证替换」完全相同的流程（脚本身份、源码版本、当前绑定、唯一调用位置的核对都在里面），完成后返回结果说明
+  autoApply: () => new Promise<string>((resolve) => {
+    if (!activeScript || btnCapApply.disabled) { resolve(activeScript ? '' : '没有选中的脚本，未自动应用'); return; }
+    btnCapApply.click();
+    const t0 = Date.now();
+    const poll = () => {
+      const text = capApplyResultEl.textContent || '';
+      if (!btnCapApply.disabled && !/正在执行/.test(text)) { resolve(text); return; }
+      if (Date.now() - t0 > 30000) { resolve('自动应用超时（30 秒）'); return; }
+      setTimeout(poll, 100);
+    };
+    setTimeout(poll, 100);
+  }),
 });
 rtPort?.postMessage({ type: 'capture-get-state', tabId: inspectedTabId });
 

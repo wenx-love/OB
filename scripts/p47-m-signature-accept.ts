@@ -1,0 +1,188 @@
+// M 行（2026-11-28）· 用户断点命中后自动显示解码值：hpailist-2 "Signature" 用例的真实 Chromium 验收（本地受控页，不访问网站）。
+// 运行：RUN_NO=… npx tsx scripts/p47-m-signature-accept.ts
+// 受控页 test-pages/signature-case.*：hpailist-2 新归档偏移 0–20828 的原文（字符串数组、旋转、自替换解码函数），
+// 加仿 _0x12a8a3 的签名流程（控制流平坦化 while/switch，经别名 _0x29ae5c 调用）。
+// 用户操作只有：选中脚本并连接调试器、在 Sources 的 case "5" 里 break 上方下普通断点、操作页面（调用 nextPage）。
+// 断点命中后不点任何求值或应用按钮、不悬停，验收脚本只读取面板显示。
+// 预期：右栏自动出现 new KJUR.crypto["Signature"]（或 .Signature）；左栏保留原调用；同函数里断点之后才执行的 (475,"Yjs6") 保留原调用；
+// 自动分析后页面仍停在用户断点上（何时继续由用户决定）；继续运行后页面结果不受影响。
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
+import process from 'node:process';
+
+const ROOT = process.cwd();
+const env = process.env;
+const DIST = env.DIST_OVERRIDE || ROOT + '/dist';
+const RUN_NO = String(env.RUN_NO || Date.now());
+if (!/^[\w-]+$/.test(RUN_NO)) throw new Error('Invalid RUN_NO');
+const OUT = ROOT + '/test/acceptance/p47-m-signature-run' + RUN_NO + '.json';
+const CHROME = env.CHROME_PATH || 'C:/Users/Administrator/AppData/Local/Google/Chrome/Application/chrome.exe';
+const PORT = 9490;
+const HTTP = 8800;
+const ORIGIN = 'http://127.0.0.1:' + HTTP;
+const JS = ORIGIN + '/signature-case.js';
+const RESOLVER_RULES = 'MAP * ~NOTFOUND , EXCLUDE 127.0.0.1';
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const sha = (b: any) => createHash('sha256').update(b).digest('hex');
+const SRC = readFileSync(ROOT + '/test-pages/signature-case.js', 'utf8');
+const BP_LINE = SRC.split('\n').findIndex((l) => l.includes('var _0x31841d = _0x5d5442.sign()'));
+const FE = 'devtools://devtools/bundled/';
+const DM = `var sdk=await import('${FE}core/sdk/sdk.js');var tm=sdk.TargetManager.TargetManager.instance();var tg=tm.primaryPageTarget();var dm=tg&&tg.model(sdk.DebuggerModel.DebuggerModel);`;
+const SHOW = (p: string) => `(async function(p){var m=await import('${FE}ui/legacy/legacy.js');var iv=m.InspectorView.InspectorView.instance();var id=iv.tabbedPane.tabIds().find(function(x){return x.indexOf(p)>=0});if(!id)return {error:'no tab '+p};await iv.showPanel(id);return {selected:iv.tabbedPane.selectedTabId}})(${JSON.stringify(p)})`;
+const FE_STATE = `(async function(){${DM}var d=dm&&dm.debuggerPausedDetails();var top=d&&d.callFrames&&d.callFrames[0];var loc=top&&top.location();return {paused:!!(dm&&dm.isPaused()),top:top?{fn:top.functionName,line:loc.lineNumber,col:loc.columnNumber}:null}})()`;
+const FE_RESUME = `(async function(){${DM}if(!dm)return {error:'no debugger model'};await dm.resume();return {ok:true}})()`;
+const SET_BP = (url: string, line: number) => `(async function(url,line){var ws=await import('${FE}models/workspace/workspace.js');var u=ws.Workspace.WorkspaceImpl.instance().uiSourceCodes().find(function(x){return x.url()===url});if(!u)return {error:'uiSourceCode not found: '+url};var bpm=await import('${FE}models/breakpoints/breakpoints.js');var m=bpm.BreakpointManager.BreakpointManager.instance();var origin=(bpm.BreakpointManager.BreakpointOrigin||{}).USER_ACTION;await m.setBreakpoint(u,line,undefined,'',true,false,origin);return {ok:true}})(${JSON.stringify(url)},${line})`;
+const PANES = `(function(){var rows=function(id){return [].map.call(document.querySelectorAll('#'+id+' .line-code'),function(e){return e.textContent}).join('\\n')};return {orig:rows('code-original'),rec:rows('code-recovered')}})()`;
+
+function connect(wsUrl: string): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    let id = 0;
+    const pending = new Map<number, any>();
+    ws.onmessage = (ev: any) => {
+      const m = JSON.parse(String(ev.data));
+      if (!m.id) return;
+      const p = pending.get(m.id);
+      if (p) { pending.delete(m.id); clearTimeout(p.timer); m.error ? p.reject(new Error(m.error.message)) : p.resolve(m.result); }
+    };
+    ws.onerror = () => reject(new Error('ws error'));
+    ws.onopen = () => resolve({
+      send(method: string, params: any = {}, sessionId?: string): Promise<any> {
+        return new Promise((res, rej) => {
+          const i = ++id;
+          const timer = setTimeout(() => { pending.delete(i); rej(new Error('CDP timeout: ' + method)); }, 20000);
+          pending.set(i, { resolve: res, reject: rej, timer });
+          const msg: any = { id: i, method, params };
+          if (sessionId) msg.sessionId = sessionId;
+          ws.send(JSON.stringify(msg));
+        });
+      },
+      close() { ws.close(); },
+    });
+  });
+}
+
+async function main(): Promise<void> {
+  if (existsSync(OUT)) { console.log('REFUSED: output exists ' + OUT); process.exit(2); }
+  if (BP_LINE < 0) throw new Error('breakpoint line not found');
+  const out: any = { schema: 'ob-recover.m-signature-accept/1', runNo: RUN_NO, startedAt: new Date().toISOString(), note: 'local controlled page built from the hpailist-2 archive (run-20261128T0454Z, offsets 0-20828 verbatim) plus a signing flow modelled on _0x12a8a3; no website access', dist: {}, page: sha(SRC), breakpointLine: BP_LINE + 1, userActions: [], checks: [], steps: {} };
+  for (const f of ['background.js', 'devtools.js', 'panel.js', 'sandbox.js']) out.dist[f] = sha(readFileSync(DIST + '/' + f));
+  const save = () => writeFileSync(OUT, JSON.stringify(out, null, 2));
+  const check = (name: string, pass: boolean, actual: any) => { out.checks.push({ name, pass, actual }); console.log((pass ? 'PASS ' : 'FAIL ') + name + ' ' + JSON.stringify(actual).slice(0, 400)); save(); };
+  const act = (what: string) => { out.userActions.push({ t: new Date().toISOString(), what }); save(); };
+  save();
+  const server = createServer((req: any, res: any) => {
+    const name = String(req.url || '/').split('?')[0].replace(/^\/+/, '');
+    const file = ROOT + '/test-pages/' + name;
+    if (!/^signature-case\.(html|js)$/.test(name) || !existsSync(file)) { res.writeHead(404); res.end('nf'); return; }
+    res.writeHead(200, { 'Content-Type': name.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(readFileSync(file));
+  });
+  await new Promise<void>((r, j) => { server.once('error', j); server.listen(HTTP, '127.0.0.1', r); });
+  const PROFILE = mkdtempSync((env.TEMP || ROOT) + '/ob-m-signature-');
+  const child = spawn(CHROME, ['--remote-debugging-port=' + PORT, '--user-data-dir=' + PROFILE, '--no-first-run', '--no-default-browser-check',
+    '--disable-gpu', '--window-size=1600,1000', '--host-resolver-rules=' + RESOLVER_RULES, '--enable-unsafe-extension-debugging', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+  const kill = () => { if (child.pid && child.exitCode === null) { try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* gone */ } } };
+  const watchdog = setTimeout(() => { out.abortedBy = 'global cap 5min'; save(); kill(); process.exit(3); }, 5 * 60000);
+  let b: any;
+  try {
+    let ver: any = null;
+    for (let i = 0; i < 80 && !ver; i++) { try { ver = await (await fetch('http://127.0.0.1:' + PORT + '/json/version', { signal: AbortSignal.timeout(2000) })).json(); } catch { await sleep(300); } }
+    if (!ver) throw new Error('browser debug port unreachable');
+    out.browser = ver.Browser;
+    b = await connect(ver.webSocketDebuggerUrl);
+    const extId: string = (await b.send('Extensions.loadUnpacked', { path: DIST })).id;
+    await sleep(1500);
+    const page = await b.send('Target.createTarget', { url: 'about:blank' });
+    await sleep(800);
+    const pageSid: string = (await b.send('Target.attachToTarget', { targetId: page.targetId, flatten: true })).sessionId;
+    await b.send('Page.enable', {}, pageSid);
+    await b.send('Target.openDevTools', { targetId: page.targetId });
+    await sleep(6000);
+    const tg0 = await b.send('Target.getTargets');
+    const dt = tg0.targetInfos.find((t: any) => t.type === 'page' && String(t.url).startsWith('devtools://'));
+    const dsid: string = (await b.send('Target.attachToTarget', { targetId: dt.targetId, flatten: true })).sessionId;
+    const ev = async (sid: string, expression: string, ms = 15000) => {
+      const r: any = await Promise.race([b.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true }, sid), sleep(ms).then(() => ({ timeout: true }))]);
+      if (r.timeout) return { timeout: true };
+      return r.exceptionDetails ? { error: r.exceptionDetails.text + ' ' + String(r.exceptionDetails.exception?.description ?? '').slice(0, 200) } : r.result.value;
+    };
+    const until = async (fn: () => Promise<any>, ms = 15000, stepMs = 300): Promise<any> => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) { let v: any = null; try { v = await fn(); } catch { v = null; } if (v) return v; await sleep(stepMs); }
+      return null;
+    };
+    await ev(dsid, SHOW('OB-Recover'));
+    await sleep(2500);
+    const tg1 = await b.send('Target.getTargets');
+    const pt = tg1.targetInfos.find((t: any) => String(t.url).indexOf(extId + '/panel.html') >= 0);
+    const psid: string = (await b.send('Target.attachToTarget', { targetId: pt.targetId, flatten: true })).sessionId;
+    const pn = (expr: string) => ev(psid, expr, 10000);
+
+    // ① 用户：连接调试器，打开页面，选中目标脚本
+    act('点「连接」');
+    await pn(`document.getElementById('btn-rt-connect').click();1`);
+    await until(async () => { const t = await pn(`document.getElementById('rt-debugger-status').textContent`); return typeof t === 'string' && t !== '未连接' && !/连接中/.test(t) ? t : null; }, 20000);
+    act('打开受控页');
+    await b.send('Page.navigate', { url: ORIGIN + '/signature-case.html' }, pageSid);
+    await until(async () => (await pn(`Array.from(document.querySelectorAll('#script-list li')).filter(li => li.title === ${JSON.stringify(JS)}).length`)) === 1 ? true : null, 20000);
+    act('在脚本列表里选中 signature-case.js');
+    await pn(`(() => { const m = Array.from(document.querySelectorAll('#script-list li')).find(li => li.title === ${JSON.stringify(JS)}); if (m && !m.classList.contains('active')) m.click(); return 1; })()`);
+    const analysed = await until(async () => { const r = await pn(`JSON.stringify(globalThis.__obRecoverPanel.resolveSelected())`); return typeof r === 'string' && /"kind":"ok"/.test(r) ? r : null; }, 60000, 500);
+    check('选中脚本并完成静态分析', !!analysed, analysed);
+    const before = await pn(PANES);
+    out.steps.rightPaneBefore = typeof before?.rec === 'string' ? before.rec.slice(-1200) : before;
+
+    // ② 用户：在 Sources 的 case "5" 里 break 上方下普通断点，操作页面直到命中
+    act('在 Sources 第 ' + (BP_LINE + 1) + ' 行（case "5" 里 break 上方）下普通断点');
+    out.steps.setBreakpoint = await ev(dsid, SET_BP(JS, BP_LINE));
+    await sleep(800);
+    act('操作页面（触发签名流程 nextPage）');
+    await ev(pageSid, 'setTimeout(function () { window.nextPage(); }, 0); 1', 5000);
+    const paused = await until(async () => { const s: any = await ev(dsid, FE_STATE, 5000); return s && s.paused && s.top && s.top.line === BP_LINE ? s : null; }, 15000);
+    check('页面停在用户自己的断点上', !!paused, paused);
+
+    // ③ 之后用户不做任何操作：只读面板（必要时切回 OB-Recover 标签查看，这是查看，不是操作面板按钮）
+    act('（不悬停、不点求值或应用按钮，只看面板）');
+    await ev(dsid, SHOW('OB-Recover'));
+    const result = await until(async () => { const t = await pn(`document.getElementById('man-result').textContent`); return typeof t === 'string' && t.startsWith('断点命中后自动分析当前函数') ? t : null; }, 30000, 500);
+    out.steps.autoResult = result;
+    check('断点命中后自动分析了当前函数（无需点击）', !!result, String(result).slice(0, 600));
+    check('(732,"APtb") 从解码函数缓存读到 "Signature"', /✅ _0x29ae5c\(732, "APtb"\) → "Signature"/.test(String(result)), String(result).slice(0, 600));
+    check('断点之后才执行的 (475,"Yjs6") 缓存里还没有，保留原调用', /⏳ _0x29ae5c\(475, "Yjs6"\)/.test(String(result)), String(result).slice(0, 600));
+    const panes = await until(async () => { const p: any = await pn(PANES); return p && typeof p.rec === 'string' && /KJUR\.crypto(\["Signature"\]|\.Signature)/.test(p.rec) ? p : null; }, 15000, 500);
+    const recLine = panes ? panes.rec.split('\n').find((l: string) => l.includes('KJUR.crypto')) : null;
+    const origLine = panes ? panes.orig.split('\n').find((l: string) => l.includes('KJUR.crypto')) : null;
+    out.steps.rightPaneSignatureLine = recLine;
+    out.steps.leftPaneSignatureLine = origLine;
+    check('右栏自动显示 new KJUR.crypto["Signature"]（或 .Signature）', !!recLine && /new KJUR\.crypto(\["Signature"\]|\.Signature)/.test(recLine), recLine);
+    check('左栏保留原文 new KJUR.crypto[(_0x29ae5c(732, "APtb"))]', !!origLine && origLine.includes('_0x29ae5c(732, "APtb")'), origLine);
+    const recNeg = panes ? panes.rec.split('\n').find((l: string) => l.includes('_0x4e7f01 =')) : null;
+    check('右栏里 (475,"Yjs6") 仍是原调用（证据不足不替换）', !!recNeg && recNeg.includes('_0x29ae5c(475, "Yjs6")'), recNeg);
+    const stillPaused: any = await ev(dsid, FE_STATE, 5000);
+    check('自动分析之后页面仍停在用户断点上（何时继续由用户决定）', !!stillPaused && stillPaused.paused === true && stillPaused.top?.line === BP_LINE, stillPaused);
+
+    // ④ 用户：继续运行
+    act('在 Sources 点继续运行');
+    await ev(dsid, FE_RESUME, 5000);
+    const sig = await until(async () => { const r = await ev(pageSid, 'window.__signResult', 3000); return typeof r === 'string' ? r : null; }, 10000);
+    check('继续运行后页面结果不受影响（页面执行的仍是原始脚本）', sig === 'sig:SHA256withRSA|page2|updateString', sig);
+  } catch (e: any) {
+    out.fatal = String(e && e.message ? e.message : e);
+    console.log('FATAL ' + out.fatal);
+  } finally {
+    clearTimeout(watchdog);
+    try { b?.close(); } catch { /* ignore */ }
+    kill();
+    server.close();
+    out.finishedAt = new Date().toISOString();
+    save();
+  }
+  const failed = out.checks.filter((c: any) => !c.pass).length + (out.fatal ? 1 : 0);
+  console.log('wrote ' + OUT + ' checks ' + out.checks.length + ' failed ' + failed);
+  process.exit(failed === 0 ? 0 : 1);
+}
+
+main();

@@ -903,6 +903,7 @@ function proveCache(fn, root, cache) {
   let pId = null;
   let other = null;
   let integerKeyArgs = false;
+  let eRecipe = null;
   let eNumbers = [];
   let eHasString = false;
   let eString = null;
@@ -925,6 +926,7 @@ function proveCache(fn, root, cache) {
     if (!libExports.isIdentifier(other)) return bad("缓存键里形参之外的部分不是字面量或局部变量");
     const eb = fn.scope.getBinding(other.name);
     const einit = eb?.path.isVariableDeclarator() ? eb.path.node.init : null;
+    if (libExports.isMemberExpression(einit) && libExports.isIdentifier(einit.object) && libExports.isNumericLiteral(einit.property)) eRecipe = { kind: "array", arrayName: einit.object.name, index: einit.property.value };
     if (!eb || eb.scope !== fn.scope || eb.constantViolations.length > 0 || !libExports.isMemberExpression(einit) || !einit.computed || !libExports.isNumericLiteral(einit.property) || !libExports.isIdentifier(einit.object)) {
       return bad("缓存键里形参之外的部分不是 A[数字]");
     }
@@ -939,10 +941,13 @@ function proveCache(fn, root, cache) {
     integerKeyArgs = true;
     eNumbers = elements.values.filter((v) => typeof v === "number");
     eDigitStrings = elements.values.filter((v) => typeof v === "string" && /^[0-9]*$/.test(v));
-  } else if (libExports.isNumericLiteral(other)) eNumbers = [other.value];
-  else if (libExports.isStringLiteral(other)) {
+  } else if (libExports.isNumericLiteral(other)) {
+    eNumbers = [other.value];
+    eRecipe = { kind: "literal", value: other.value };
+  } else if (libExports.isStringLiteral(other)) {
     eHasString = true;
     eString = other.value;
+    eRecipe = { kind: "literal", value: other.value };
   } else if (other) return bad("缓存键里形参之外的字面量不是数字或字符串（布尔值、null 与数字相加会改变键的含义）");
   const topLevel = fn.node.body.body;
   const keyStmt = kb.path.parentPath.node;
@@ -997,7 +1002,16 @@ function proveCache(fn, root, cache) {
     byKey.set(k, rest);
   }
   if (types.size > 1) return bad("键对应的实参类型不一致，P + E 可能把不同的实参映射到同一个键");
-  return { ok: true, cache: name, key: kb.identifier.name, keyParam: pId.name, writes, callSites: calls.sites.length, assumptions };
+  return {
+    ok: true,
+    cache: name,
+    key: kb.identifier.name,
+    keyParam: pId.name,
+    writes,
+    callSites: calls.sites.length,
+    assumptions,
+    recipe: { cacheName: name, paramIndex: j, delta, side: keySide, e: eRecipe }
+  };
 }
 function arrayReadOnlyProblem(ab) {
   const name = ab.identifier.name;
@@ -1894,10 +1908,11 @@ export {
   helperProblems as h,
   fmtValue as i,
   resolveFunctionName as j,
-  analyzeCallDeterminism as k,
-  isStaticValue as l,
-  computeScriptHash as m,
-  literalTextOf as n,
+  applyPrivateCache as k,
+  analyzeCallDeterminism as l,
+  isStaticValue as m,
+  computeScriptHash as n,
+  literalTextOf as o,
   replacementOf as r,
   sha256 as s,
   tryStaticEval as t,

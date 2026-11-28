@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-DTJ_Quub.js";
 import { _ as _traverse$1, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperProblems, M as MAX_HELPER_DEPTH, b as findCallPathsAt, c as resolveCalleeIdentity, d as replacementParentProblem, e as functionOfBinding, t as tryStaticEval, i as fmtValue, j as resolveFunctionName } from "./chunks/__vite-browser-external-DhnxZpmP.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperProblems, M as MAX_HELPER_DEPTH, b as findCallPathsAt, c as resolveCalleeIdentity, d as replacementParentProblem, e as functionOfBinding, t as tryStaticEval, i as fmtValue, j as resolveFunctionName, k as applyPrivateCache } from "./chunks/__vite-browser-external-D7qDHDGS.js";
 const STORAGE_KEY = "ob_recover_layout_v1";
 const DEFAULT_PREFS = {
   sidebar: "auto",
@@ -707,7 +707,7 @@ function planManualCapture(script, functionEntry, functionName, callLocation) {
     return reject("expression-too-long", `调用表达式长度 ${expression.length} 超出允许范围`);
   }
   const fingerprint = fingerprintOf(script.source.slice(fn.node.start, fn.node.end));
-  const probe = `(function(f){var s=Function.prototype.toString.call(f);return JSON.stringify([s.length,s.slice(0,${FINGERPRINT_EDGE}),s.slice(-${FINGERPRINT_EDGE})])})(${evalName})`;
+  const probe = bindingProbeFor(evalName);
   return {
     ok: true,
     scriptId: script.scriptId,
@@ -767,6 +767,9 @@ function buildManualCapture(plan, probe, evaluated, meta) {
       timestamp: meta.timestamp
     }
   };
+}
+function bindingProbeFor(name) {
+  return `(function(f){var s=Function.prototype.toString.call(f);return JSON.stringify([s.length,s.slice(0,${FINGERPRINT_EDGE}),s.slice(-${FINGERPRINT_EDGE})])})(${name})`;
 }
 function collectDecoderCallSites(script, functionEntry) {
   const { ast } = getScriptAst(script);
@@ -859,6 +862,29 @@ function rankCallSitesForPause(script, sites, pause) {
     return { ...s, rank, distance: Math.abs(s.start - pauseOffset) };
   }).sort((a, b) => a.rank - b.rank || a.distance - b.distance);
 }
+function cacheReadPlanFor(script, functionEntry) {
+  const { ast } = getScriptAst(script);
+  if (!ast) return null;
+  const fns = findFunctionPathsByEntry(ast, functionEntry);
+  if (fns.length !== 1) return null;
+  const feats = applyPrivateCache(fns[0], analyzeFunctionFeatures(fns[0]));
+  const proof = (feats.privateCaches ?? []).find((p) => p.ok);
+  return proof ? { recipe: proof.recipe, assumptions: proof.assumptions ?? [] } : null;
+}
+function cacheKeyFor(recipe, args, e) {
+  const p = args[recipe.paramIndex];
+  if (!p || p.type !== "number" || typeof p.value !== "number" || !Number.isFinite(p.value)) return null;
+  const pv = p.value + recipe.delta;
+  let ev = null;
+  if (recipe.e === null) return String(pv);
+  if (recipe.e.kind === "literal") ev = recipe.e.value;
+  else {
+    if (!e || e.type !== "string" && e.type !== "number" || e.value === void 0 || e.truncated) return null;
+    ev = e.value;
+  }
+  const sum = recipe.side === "P+E" ? pv + ev : ev + pv;
+  return String(sum);
+}
 const NL = String.fromCharCode(10);
 const REQUEST_TIMEOUT_MS = 15e3;
 const MAX_CALLSITE_OPTIONS = 200;
@@ -911,6 +937,7 @@ function initManualPanel(ctx) {
   const callSiteSel = document.getElementById("man-callsite");
   const btnEval = document.getElementById("btn-man-eval");
   const btnEvalAll = document.getElementById("btn-man-eval-all");
+  const autoBox = document.getElementById("man-auto");
   const infoEl = document.getElementById("man-info");
   const scopesEl = document.getElementById("man-scopes");
   const resultEl = document.getElementById("man-result");
@@ -930,6 +957,8 @@ function initManualPanel(ctx) {
   const table = /* @__PURE__ */ new Map();
   const records = [];
   const astCache = /* @__PURE__ */ new Map();
+  const cachePlans = /* @__PURE__ */ new Map();
+  let autoRunning = false;
   function request(msg, responseType) {
     const run = () => new Promise((resolve, reject2) => {
       const port = ctx.getPort();
@@ -1211,6 +1240,79 @@ function initManualPanel(ctx) {
       updateControls();
     }
   }
+  async function readFromCache(frame, script, choice, perPause) {
+    const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    const ek = script.scriptId + ":" + choice.entry.lineNumber + ":" + choice.entry.columnNumber;
+    if (!cachePlans.has(ek)) cachePlans.set(ek, cacheReadPlanFor(vs, choice.entry));
+    const cp = cachePlans.get(ek);
+    if (!cp) return null;
+    const plan = planManualCapture(vs, choice.entry, choice.cand.name, choice.call);
+    if (!plan.ok) return { ok: false, line: "❌ " + choice.callText + "：" + plan.code + "：" + plan.message };
+    const callee = plan.callText.slice(0, plan.callText.indexOf("("));
+    const r = cp.recipe;
+    const read = async (name) => {
+      const k = name + "|" + r.cacheName;
+      if (!perPause.has(k)) {
+        const resp = await request({ type: "manual-capture-read-cache", frameIndex: frame.index, fnExpression: name, cacheName: r.cacheName, arrayName: r.e && r.e.kind === "array" ? r.e.arrayName : void 0, arrayIndex: r.e && r.e.kind === "array" ? r.e.index : void 0 }, "manual-capture-read-cache-response");
+        perPause.set(k, resp && resp.data || { success: false, error: "Background 没有返回结果" });
+      }
+      return { name, res: perPause.get(k) };
+    };
+    let got = await read(callee);
+    if (!got.res.success) got = await read(plan.expression.slice(0, plan.expression.indexOf("(")));
+    if (!got.res.success) return { ok: false, line: "❌ " + plan.callText + "：读不到解码函数的缓存（" + got.res.error + "）" };
+    const key = cacheKeyFor(r, plan.args, got.res.element ?? null);
+    if (key === null) return { ok: false, line: "❌ " + plan.callText + "：算不出缓存键" };
+    const value = got.res.entries ? got.res.entries[key] : void 0;
+    if (typeof value !== "string") return { ok: false, line: "⏳ " + plan.callText + "：缓存里还没有这组实参的值（本页还没解码过它），保留原调用" };
+    const probe = await evalInFrame(frame.index, bindingProbeFor(got.name));
+    const built = buildManualCapture(plan, probe, { success: true, result: { type: "string", value } }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + ++seq, timestamp: Date.now() });
+    if (!built.ok) return { ok: false, line: "❌ " + plan.callText + "：" + built.code + "：" + built.message };
+    built.capture.manualSource = "cache-read";
+    table.set(built.capture.key, built.capture);
+    ctx.log("info", "断点暂停后从解码函数缓存读到：" + plan.callText + " → " + fmt(built.capture.returnValue));
+    return { ok: true, line: "✅ " + plan.callText + " → " + fmt(built.capture.returnValue) + "（从 " + got.name + " 的缓存读取，未执行页面代码）" };
+  }
+  async function autoAnalyze() {
+    if (autoRunning || busy || mode !== "manual" || autoBox && !autoBox.checked) return;
+    const pc = pausedContextQuiet();
+    if (!pc) return;
+    const targets = choices.filter((c) => c.rank === 0).slice(0, MAX_BATCH_EVAL);
+    if (targets.length === 0) return;
+    autoRunning = true;
+    busy = true;
+    updateControls();
+    const lines = [];
+    let ok = 0;
+    const perPause = /* @__PURE__ */ new Map();
+    try {
+      for (const c of targets) {
+        const viaCache = await readFromCache(pc.frame, pc.script, c, perPause);
+        const r = viaCache ?? await evalChoice(pc.frame, pc.script, c);
+        if (r.ok) ok++;
+        lines.push(r.line);
+        setResult("断点命中，正在自动分析当前函数：" + lines.length + " / " + targets.length + " …");
+      }
+      ctx.onCapturesChanged();
+      let applied = "";
+      if (ok > 0 && ctx.autoApply) applied = await ctx.autoApply();
+      setResult(["断点命中后自动分析当前函数：" + targets.length + " 个调用点，" + ok + " 个取得已确认的值。", ...lines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
+    } catch (e) {
+      setResult(["❌ 自动分析出错：" + errText(e), ...lines].join(NL));
+    } finally {
+      busy = false;
+      autoRunning = false;
+      updateControls();
+    }
+  }
+  function pausedContextQuiet() {
+    if (!paused || frames.length === 0) return null;
+    const frame = selectedFrame();
+    if (!frame) return null;
+    const script = ctx.getScript(frame.scriptId);
+    if (!script || !script.source || ctx.isRetired(script.scriptId)) return null;
+    return { frame, script };
+  }
   async function evalAll() {
     if (busy) return;
     const pc = pausedContext();
@@ -1248,7 +1350,7 @@ function initManualPanel(ctx) {
     paused = true;
     renderState();
     setInfo("收到暂停（" + info.reason + "），正在读取调用栈…");
-    void refresh(true);
+    void refresh(true).then(() => autoAnalyze());
   }
   function onResumed() {
     const was = paused || frames.length > 0;
@@ -2825,7 +2927,29 @@ manualPanel = initManualPanel({
   isRetired: (id) => retiredScriptIds.has(id),
   getMinConfidence: () => capMinConfidence,
   log: (level, message) => rtLog(level, message),
-  onCapturesChanged: () => scheduleCapRender()
+  onCapturesChanged: () => scheduleCapRender(),
+  // M 行：与点「应用已验证替换」完全相同的流程（脚本身份、源码版本、当前绑定、唯一调用位置的核对都在里面），完成后返回结果说明
+  autoApply: () => new Promise((resolve) => {
+    if (!activeScript || btnCapApply.disabled) {
+      resolve(activeScript ? "" : "没有选中的脚本，未自动应用");
+      return;
+    }
+    btnCapApply.click();
+    const t0 = Date.now();
+    const poll = () => {
+      const text = capApplyResultEl.textContent || "";
+      if (!btnCapApply.disabled && !/正在执行/.test(text)) {
+        resolve(text);
+        return;
+      }
+      if (Date.now() - t0 > 3e4) {
+        resolve("自动应用超时（30 秒）");
+        return;
+      }
+      setTimeout(poll, 100);
+    };
+    setTimeout(poll, 100);
+  })
 });
 rtPort?.postMessage({ type: "capture-get-state", tabId: inspectedTabId });
 function setCapNotice(text) {

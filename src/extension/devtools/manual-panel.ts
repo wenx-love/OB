@@ -10,7 +10,8 @@ import { computeCapturePlan, type CdpPosition } from '../../core/capture-plan.js
 import { parseCode } from '../../core/parser.js';
 import type { CandidateDecoder, DiscoveryResult } from '../../core/decoder-discovery.js';
 import type { ValidationScript } from '../../core/capture-validation.js';
-import { planManualCapture, buildManualCapture, collectDecoderCallSites, rankCallSitesForPause, MANUAL_SEQ_BASE } from '../../core/manual-capture-convert.js';
+import { planManualCapture, buildManualCapture, collectDecoderCallSites, rankCallSitesForPause, bindingProbeFor, MANUAL_SEQ_BASE } from '../../core/manual-capture-convert.js';
+import { cacheReadPlanFor, cacheKeyFor, type CacheReadPlan } from '../../core/cache-read.js';
 import type { DecoderCapture, RuntimeValue } from '../debugger/capture-engine.js';
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo } from '../debugger/manual-capture.js';
 import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js';
@@ -31,6 +32,8 @@ export interface ManualPanelContext {
   getMinConfidence(): 'high' | 'medium';
   log(level: 'info' | 'warn' | 'error', message: string): void;
   onCapturesChanged(): void;
+  /** M 行：手动记录加入后，对当前选中的脚本做一次与「应用已验证替换」相同的验证、预检和应用，返回结果说明 */
+  autoApply?(): Promise<string>;
 }
 
 export interface ManualPanel {
@@ -105,6 +108,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   const callSiteSel = document.getElementById('man-callsite') as HTMLSelectElement | null;
   const btnEval = document.getElementById('btn-man-eval') as HTMLButtonElement | null;
   const btnEvalAll = document.getElementById('btn-man-eval-all') as HTMLButtonElement | null;
+  const autoBox = document.getElementById('man-auto') as HTMLInputElement | null;
   const infoEl = document.getElementById('man-info') as HTMLDivElement | null;
   const scopesEl = document.getElementById('man-scopes') as HTMLPreElement | null;
   const resultEl = document.getElementById('man-result') as HTMLDivElement | null;
@@ -125,6 +129,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   const table = new Map<string, DecoderCapture>();
   const records: ManualCaptureRecord[] = [];
   const astCache = new Map<string, ReturnType<typeof parseCode>>();
+  /** 入口 -> 缓存读取规则（null 表示没有可证明的私有缓存） */
+  const cachePlans = new Map<string, CacheReadPlan | null>();
+  let autoRunning = false;
 
   // 与 Background 的请求/响应：响应没有请求编号，所以所有请求串行发送，一次只等一个响应类型
   function request(msg: Record<string, unknown>, responseType: string): Promise<any> {
@@ -423,6 +430,92 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     }
   }
 
+  /**
+   * M 行：只读地从解码函数的私有缓存取值。有可证明的缓存时才走这条路；读到的值经与手动求值相同的计划、指纹探针和记录组装进入验证。
+   * 返回 null 表示这个解码函数没有可证明的缓存（调用方改用求值）。
+   */
+  async function readFromCache(frame: ManualFrameInfo, script: DiscoveredScript, choice: CallSiteChoice, perPause: Map<string, any>): Promise<{ ok: boolean; line: string } | null> {
+    const vs: ValidationScript = { scriptId: script.scriptId, source: script.source as string, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    const ek = script.scriptId + ':' + choice.entry.lineNumber + ':' + choice.entry.columnNumber;
+    if (!cachePlans.has(ek)) cachePlans.set(ek, cacheReadPlanFor(vs, choice.entry));
+    const cp = cachePlans.get(ek);
+    if (!cp) return null;
+    const plan = planManualCapture(vs, choice.entry, choice.cand.name as string, choice.call);
+    if (!plan.ok) return { ok: false, line: '❌ ' + choice.callText + '：' + plan.code + '：' + plan.message };
+    // 读调用点自己的被调用者（别名指向的那个函数实例，缓存属于它）；在这一帧里看不到它时改用根名字
+    const callee = plan.callText.slice(0, plan.callText.indexOf('('));
+    const r = cp.recipe;
+    const read = async (name: string) => {
+      const k = name + '|' + r.cacheName;
+      if (!perPause.has(k)) {
+        const resp = await request({ type: 'manual-capture-read-cache', frameIndex: frame.index, fnExpression: name, cacheName: r.cacheName, arrayName: r.e && r.e.kind === 'array' ? r.e.arrayName : undefined, arrayIndex: r.e && r.e.kind === 'array' ? r.e.index : undefined }, 'manual-capture-read-cache-response');
+        perPause.set(k, (resp && resp.data) || { success: false, error: 'Background 没有返回结果' });
+      }
+      return { name, res: perPause.get(k) };
+    };
+    let got = await read(callee);
+    if (!got.res.success) got = await read(plan.expression.slice(0, plan.expression.indexOf('(')));
+    if (!got.res.success) return { ok: false, line: '❌ ' + plan.callText + '：读不到解码函数的缓存（' + got.res.error + '）' };
+    const key = cacheKeyFor(r, plan.args, got.res.element ?? null);
+    if (key === null) return { ok: false, line: '❌ ' + plan.callText + '：算不出缓存键' };
+    const value = got.res.entries ? got.res.entries[key] : undefined;
+    if (typeof value !== 'string') return { ok: false, line: '⏳ ' + plan.callText + '：缓存里还没有这组实参的值（本页还没解码过它），保留原调用' };
+    const probe = await evalInFrame(frame.index, bindingProbeFor(got.name));
+    const built = buildManualCapture(plan, probe, { success: true, result: { type: 'string', value } }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() });
+    if (!built.ok) return { ok: false, line: '❌ ' + plan.callText + '：' + built.code + '：' + built.message };
+    built.capture.manualSource = 'cache-read';
+    table.set(built.capture.key, built.capture);
+    ctx.log('info', '断点暂停后从解码函数缓存读到：' + plan.callText + ' → ' + fmt(built.capture.returnValue));
+    return { ok: true, line: '✅ ' + plan.callText + ' → ' + fmt(built.capture.returnValue) + '（从 ' + got.name + ' 的缓存读取，未执行页面代码）' };
+  }
+
+  /**
+   * M 行：用户断点命中后自动执行，不需要悬停或点按钮。对暂停所在函数里的调用点（★）：
+   * 有可证明私有缓存的解码函数只读地取缓存值，其余用禁止副作用的方式求值；结果作为手动观测进入验证，
+   * 随后对选中的脚本自动做一次验证、预检和应用，右栏随之刷新。何时继续执行仍由用户决定。
+   */
+  async function autoAnalyze(): Promise<void> {
+    if (autoRunning || busy || mode !== 'manual' || (autoBox && !autoBox.checked)) return;
+    const pc = pausedContextQuiet();
+    if (!pc) return;
+    const targets = choices.filter((c) => c.rank === 0).slice(0, MAX_BATCH_EVAL);
+    if (targets.length === 0) return;
+    autoRunning = true;
+    busy = true;
+    updateControls();
+    const lines: string[] = [];
+    let ok = 0;
+    const perPause = new Map<string, any>();
+    try {
+      for (const c of targets) {
+        const viaCache = await readFromCache(pc.frame, pc.script, c, perPause);
+        const r = viaCache ?? await evalChoice(pc.frame, pc.script, c);
+        if (r.ok) ok++;
+        lines.push(r.line);
+        setResult('断点命中，正在自动分析当前函数：' + lines.length + ' / ' + targets.length + ' …');
+      }
+      ctx.onCapturesChanged();
+      let applied = '';
+      if (ok > 0 && ctx.autoApply) applied = await ctx.autoApply();
+      setResult(['断点命中后自动分析当前函数：' + targets.length + ' 个调用点，' + ok + ' 个取得已确认的值。', ...lines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
+    } catch (e: any) {
+      setResult(['❌ 自动分析出错：' + errText(e), ...lines].join(NL));
+    } finally {
+      busy = false;
+      autoRunning = false;
+      updateControls();
+    }
+  }
+
+  function pausedContextQuiet(): { frame: ManualFrameInfo; script: DiscoveredScript } | null {
+    if (!paused || frames.length === 0) return null;
+    const frame = selectedFrame();
+    if (!frame) return null;
+    const script = ctx.getScript(frame.scriptId);
+    if (!script || !script.source || ctx.isRetired(script.scriptId)) return null;
+    return { frame, script };
+  }
+
   /** 求值暂停所在函数里的全部调用点（★），最多 MAX_BATCH_EVAL 个 */
   async function evalAll(): Promise<void> {
     if (busy) return;
@@ -460,7 +553,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     paused = true;
     renderState();
     setInfo('收到暂停（' + info.reason + '），正在读取调用栈…');
-    void refresh(true);
+    void refresh(true).then(() => autoAnalyze());
   }
 
   function onResumed(): void {
