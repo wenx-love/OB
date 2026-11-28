@@ -30,6 +30,12 @@ const TARGET_SCRIPT_URL = 'https://j.17qcc.com/combo?ajax-20&imglazy&pager-5&tem
 const GPL_PATH = '/api/services/app/SearchFactory/GetPageList';
 const REF_SHA = readFileSync(RUN + '/script.sha256', 'utf8').trim();
 const SCRIPT_TEXT = readFileSync(RUN + '/script.js', 'utf8');
+// Version policy (2026-11-28, user decision A after j-20261128-02 stopped at version-mismatch).
+// Default: a live hash that differs from the archive stops the run before capture, as before.
+// ARCHIVE_ON_MISMATCH=1: the live source is written once, exclusively, as a NEW archive version (raw input only, no values),
+// and the rest of this run is tied to that version: the three live hashes must all equal it. Comparison against an
+// independent reference for the new version happens offline, after that reference exists. Archiving failure still stops the run.
+const ARCHIVE_ON_MISMATCH = process.env.ARCHIVE_ON_MISMATCH === '1';
 const CHROME = process.env.CHROME_PATH || 'C:/Users/Administrator/AppData/Local/Google/Chrome/Application/chrome.exe';
 const PORT = 9470;
 const CMD_TIMEOUT_MS = 25000;
@@ -144,6 +150,7 @@ async function main() {
     target: TARGET,
     targetScriptUrl: TARGET_SCRIPT_URL,
     referenceSha256: REF_SHA,
+    versionPolicy: { archiveOnMismatch: ARCHIVE_ON_MISMATCH, archivedReference: { runId: '20261110T1458Z', sha256: REF_SHA } },
     nextButton: { classFromArchivedScript: NEXT_CLS, allNextClsValuesFound: nextClsFound },
     limits: { pageLoads: 1, clicks: 1, tailMs: CLICK_TAIL_MS, hardCapMs: CLICK_HARD_CAP_MS, globalCapMs: GLOBAL_CAP_MS },
     priorEvidence: { before: priorBefore, after: null, unchanged: null },
@@ -264,6 +271,7 @@ async function main() {
     }
     if (!ver) throw new Gate('chrome-not-reachable', launchError || 'Chrome DevTools port ' + PORT + ' not reachable; child exit code ' + child.exitCode + '; ' + lastPortError);
     out.chrome = ver.Browser;
+    out.userAgent = ver['User-Agent'] || null;
     await sleep(800);
     b = await connect(ver.webSocketDebuggerUrl, onEvent);
     const load = await b.send('Extensions.loadUnpacked', { path: DIST });
@@ -415,6 +423,37 @@ async function main() {
     };
     const sameDoc = (a: any, c: any): boolean => !!a && !!c && a.timeOrigin === c.timeOrigin && a.loaderId === c.loaderId && a.frameId === c.frameId;
 
+    // The live version is written exactly once, exclusively (mkdir without recursive, files with wx). Only the script text and
+    // its hashes are stored: no cookies, headers, request or response bodies of business calls. The diff against the old archive
+    // is recorded as lengths only, never as text.
+    let runRefSha = REF_SHA;
+    const archiveLiveVersion = (r: any): { ok: true; meta: any } | { ok: false; error: string } => {
+      try {
+        const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, '').slice(0, 13) + 'Z';
+        const dirName = 'run-' + stamp;
+        const dir = SITE + '/' + dirName;
+        if (Buffer.byteLength(r.source, 'utf8') !== r.bytes || shaStr(r.source) !== r.sha256) return { ok: false, error: 'source text does not match its own hash' };
+        let prefix = 0;
+        while (prefix < r.source.length && prefix < SCRIPT_TEXT.length && r.source[prefix] === SCRIPT_TEXT[prefix]) prefix++;
+        let suffix = 0;
+        while (suffix < r.source.length - prefix && suffix < SCRIPT_TEXT.length - prefix && r.source[r.source.length - 1 - suffix] === SCRIPT_TEXT[SCRIPT_TEXT.length - 1 - suffix]) suffix++;
+        const meta = {
+          dir: 'test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/' + dirName, runId: stamp, evidenceRunId: RUN_ID, scriptUrl: TARGET_SCRIPT_URL, scriptId: r.scriptId,
+          chars: r.source.length, bytes: r.bytes, sha256: r.sha256, capturedAt: new Date().toISOString(), userAgent: out.userAgent, chrome: out.chrome,
+          capturedBy: 'ob-recover L1 runner: Debugger.getScriptSource through the extension background (debugger-get-source), written as UTF-8; the same text the runner hashes',
+          previousArchive: { runId: '20261110T1458Z', sha256: REF_SHA, chars: SCRIPT_TEXT.length, bytes: Buffer.byteLength(SCRIPT_TEXT, 'utf8'), capturedBy: 'skill (network response body)' },
+          diffAgainstPreviousArchive: { commonPrefixChars: prefix, commonSuffixChars: suffix, previousMiddleChars: SCRIPT_TEXT.length - prefix - suffix, liveMiddleChars: r.source.length - prefix - suffix },
+          note: 'raw input only. There are no reference values for this version: positions and values must be produced independently (H1 method) before any comparison.',
+        };
+        mkdirSync(dir);
+        writeFileSync(dir + '/script.js', r.source, { encoding: 'utf8', flag: 'wx' });
+        writeFileSync(dir + '/script.sha256', r.sha256, { flag: 'wx' });
+        writeFileSync(dir + '/capture.json', JSON.stringify(meta, null, 2) + '\n', { flag: 'wx' });
+        if (sha(readFileSync(dir + '/script.js')) !== r.sha256) return { ok: false, error: 'written file hash differs' };
+        return { ok: true, meta };
+      } catch (e: any) { return { ok: false, error: String(e && e.message ? e.message : e) }; }
+    };
+
     let docBefore: any = null;
     let targetScriptId = '';
     let listedScripts: any[] = [];
@@ -562,8 +601,15 @@ async function main() {
         const m = srcMeta(r);
         out.sourceCheck = { ...m, equalsReference: r.sha256 === REF_SHA };
         save();
-        if (r.sha256 !== REF_SHA) throw new Gate('version-mismatch', 'hpailist-2 sha256 ' + r.sha256 + ' differs from the archived reference ' + REF_SHA + ' (chars ' + r.chars + ', bytes ' + r.bytes + '): stopped before capture and before the click');
-        return { ...m, equalsReference: true };
+        if (r.sha256 === REF_SHA) return { ...m, equalsReference: true };
+        const mismatch = 'hpailist-2 sha256 ' + r.sha256 + ' differs from the archived reference ' + REF_SHA + ' (chars ' + r.chars + ', bytes ' + r.bytes + ')';
+        if (!ARCHIVE_ON_MISMATCH) throw new Gate('version-mismatch', mismatch + ': stopped before capture and before the click');
+        const archived = archiveLiveVersion(r);
+        if (!archived.ok) throw new Gate('version-mismatch', mismatch + '; archiving the live version failed (' + archived.error + '): stopped before capture and before the click');
+        runRefSha = r.sha256;
+        out.versionCheck = { matchesArchive: false, newArchive: archived.meta };
+        save();
+        return { ...m, equalsReference: false, newArchive: archived.meta.dir };
       });
       const requireSelection = (selection: any): void => {
         if (selection?.matches !== 1 || !selection.active || selection.title !== TARGET_SCRIPT_URL ||
@@ -627,7 +673,7 @@ async function main() {
       gate('cdp-connected', s1 === 'connected' || s1d.status === 'connected', { throughPanel: s1, panelFree: s1d, note: 'connected is accepted from either read; when only the panel-free read reports connected, the panel main thread is the blocked layer' });
       gate('discovery-ok', !!out.steps.discovery && !out.steps.discovery.error && !out.steps.discovery.timeout, { candidates: out.steps.discovery && out.steps.discovery.candidates });
       gate('target-script-unique', targetScriptId !== '', { scriptId: targetScriptId, url: TARGET_SCRIPT_URL });
-      gate('source-hash-matches-reference', !!out.steps.sourceHashBeforeCapture && out.steps.sourceHashBeforeCapture.sha256 === REF_SHA, { sha256: out.steps.sourceHashBeforeCapture && out.steps.sourceHashBeforeCapture.sha256 });
+      gate('source-hash-matches-reference', !!out.steps.sourceHashBeforeCapture && out.steps.sourceHashBeforeCapture.sha256 === runRefSha, { sha256: out.steps.sourceHashBeforeCapture && out.steps.sourceHashBeforeCapture.sha256, reference: runRefSha, archivedReference: REF_SHA });
       const stNow: any = await engine(false);
       const byScript: Record<string, number> = stNow && stNow.breakpointsByScript ? stNow.breakpointsByScript : {};
       const bpsTarget = Number(byScript[targetScriptId] || 0);
@@ -739,7 +785,7 @@ async function main() {
       const readSameSource = async (stepName: string, label: string) => {
         const r = await readSource(targetScriptId);
         out.steps[stepName] = srcMeta(r);
-        if (!r?.sha256 || r.sha256 !== REF_SHA) throw new Gate('source-mismatch-' + label, 'sha256: ' + (r?.sha256 ?? 'unavailable'));
+        if (!r?.sha256 || r.sha256 !== runRefSha) throw new Gate('source-mismatch-' + label, 'sha256: ' + (r?.sha256 ?? 'unavailable'));
         return r.source;
       };
       await readSameSource('sourceReadAfterClick', 'after-click');
@@ -778,11 +824,12 @@ async function main() {
       const h = (k: string): string | null => (out.steps[k] && out.steps[k].sha256) || null;
       out.sourceIntegrity = {
         listedScriptId: targetScriptId,
-        referenceSha256: REF_SHA,
+        referenceSha256: runRefSha,
+        archivedReferenceSha256: REF_SHA,
         beforeCapture: h('sourceHashBeforeCapture'),
         afterClick: h('sourceReadAfterClick'),
         afterApply: h('sourceReadAfterApply'),
-        allEqualReference: [h('sourceHashBeforeCapture'), h('sourceReadAfterClick'), h('sourceReadAfterApply')].every((x) => x === REF_SHA),
+        allEqualReference: [h('sourceHashBeforeCapture'), h('sourceReadAfterClick'), h('sourceReadAfterApply')].every((x) => x === runRefSha),
         stringsIdenticalBeforeCaptureAndAfterApply: typeof sourceBefore === 'string' && sourceBefore === sourceAfter,
       };
       save();

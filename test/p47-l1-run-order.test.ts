@@ -128,7 +128,23 @@ describe('L1 运行器：一次加载、一次点击、无刷新', () => {
     expect(hashStep).toBeGreaterThan(-1);
     expect(mismatch).toBeGreaterThan(hashStep);
     expect(mismatch).toBeLessThan(START);
-    expect(SRC.includes('r.sha256 !== REF_SHA')).toBe(true);
+    expect(SRC.includes('if (r.sha256 === REF_SHA) return')).toBe(true);
+  });
+
+  // 2026-11-28 用户选 A：版本不一致时可选择把在线脚本存为新的归档版本，本次运行改以它为准；默认仍是停止
+  it('版本策略：默认停止；ARCHIVE_ON_MISMATCH=1 时独占写入新归档，三处哈希改以新版本为准，差异只记长度', () => {
+    expect(SRC.includes("const ARCHIVE_ON_MISMATCH = process.env.ARCHIVE_ON_MISMATCH === '1';")).toBe(true);
+    const defaultStop = at("if (!ARCHIVE_ON_MISMATCH) throw new Gate('version-mismatch'");
+    expect(defaultStop).toBeGreaterThan(stepAt('sourceHashBeforeCapture'));
+    expect(defaultStop).toBeLessThan(START);
+    expect(at("archiving the live version failed")).toBeLessThan(START);
+    expect(SRC.includes('mkdirSync(dir);')).toBe(true);
+    expect(SRC.includes("writeFileSync(dir + '/script.js', r.source, { encoding: 'utf8', flag: 'wx' })")).toBe(true);
+    expect(SRC.includes("writeFileSync(dir + '/script.sha256', r.sha256, { flag: 'wx' })")).toBe(true);
+    expect(SRC.includes('commonPrefixChars')).toBe(true);
+    expect(count(/=== runRefSha|!== runRefSha/g)).toBe(3);
+    expect(SRC.includes('referenceSha256: runRefSha')).toBe(true);
+    expect(SRC.includes('versionPolicy')).toBe(true);
   });
 
   it('文档身份用 timeOrigin + loaderId + frameId，地址栏不参与判断，并监听同文档导航', () => {
