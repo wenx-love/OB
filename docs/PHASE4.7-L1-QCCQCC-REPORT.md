@@ -312,3 +312,17 @@ DeepSeek 在 `test/callee-identity-review-builtin.test.ts` 和 `test/private-cac
 - 解码函数里只能在 `C = arguments` 一处使用 arguments。
 
 **回归**　`npx vitest run` → 67 个文件，775 通过、5 跳过、0 失败；L3 误替换 0；qccqcc 822/823；真实 Chrome 155：作用域 `O20` 15/15、还原视图 `O21` 7/7、同文档导航 `O6` 5/5。dist：panel `29507def86d2`、sandbox `88faf8ea7c2b`。[原始记录](../test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/observed/raw-run.j-20261128-05.json) · [逐位置统计](../test/acceptance/p47-j-l1-sites-j-20261128-05.json) · [离线判定](../test/acceptance/p47-j-l1-offline-validate-j-20261128-05.json)
+
+## 16. 2026-11-28 K 行第六轮（`b266dd2` 复核）
+
+DeepSeek 新增 7 例，其中 6 例确实能绕过，已修复；1 例是测试夹具本身的问题。
+
+- 内置对象，4 例：先把全局对象存进别名再访问内置对象（`const g = window / this / globalThis; g.Array.prototype.concat = …`），以及宽松模式普通函数里的 `this`。不追踪别名，改为：根不是可识别的全局对象时，只要成员链上出现内置对象名（`.Array`、`.Object`、`.Symbol`、`.Function`、`.Reflect`），就从那一段起按内置对象处理。qccqcc 里没有这样的属性名，不受影响。
+- 缓存证明，3 例：
+  - 辅助函数只认唯一一条 return。
+  - 元素变量声明之前的顶层语句，从「没有调用」改为白名单：函数声明、空语句、初值为字面量的 var、「名字或成员 = 字面量」的赋值。可选调用、getter、valueOf 因此都进不来。
+  - 缓存对象是 arguments 时，按全部字面量实参算出所有数字键，只要有键落在 `[0, 委托实参个数)`，就会读到第一次调用的实参，判为失败。
+  - 另外，键对应的实参必须是数字，键里拼接的字面量只能是数字或字符串。
+- **夹具问题**：「arguments as the cache object with a numeric key」一例给夹具传了 `key: 'i'`，但 `test/private-cache-review.test.ts` 的 `fixture` 没有 `key` 选项，实际测的是默认的 `i + e`。这时键是 `"0s0"` 这类字符串，不会读到 arguments 的下标，所以证明成立是正确的。它想测的 `key = i` 情形，已用 `test/private-cache.test.ts` 的同名用例验证会被拒绝。原测试按规则未改，请 DeepSeek 给夹具补上 `key` 选项。
+
+**回归**　`npx vitest run` → 783 通过、5 跳过，1 失败，即上述夹具问题；L3 误替换 0；L1 `j-20261128-05` 离线重算 89 组 verified、90 个候选，与独立参考 90/90 一致；qccqcc 822/823；验证 377 ms、预检 107 ms；真实 Chrome 155：`O22` 15/15、`O23` 7/7、同文档导航 `O7` 5/5。dist：panel `3ea95cab51f1`、sandbox `1b009b5fc242`。

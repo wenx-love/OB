@@ -160,4 +160,36 @@ describe('e4115d6 private-cache proof bypasses', () => {
     expect(r.after).toBeGreaterThan(0);
     expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
   });
+
+  it('a helper with an earlier return can return an array different from the last literal array', () => {
+    const code = fixture().replace(
+      'function getArr() { return ["s0", "s1", "s2", "s3"]; }',
+      'function getArr() { return ["bad0", "bad1", "bad2", "bad3"]; return ["s0", "s1", "s2", "s3"]; }',
+    );
+    const r = analyze(code);
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+    expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
+  });
+
+  it('an optional call can occur before the element variable declaration', () => {
+    const code = fixture().replace(
+      'function getArr() { return ["s0", "s1", "s2", "s3"]; }',
+      'function getArr() { return [x]; }\ngetArr?.();\nvar x = "a";',
+    );
+    const r = analyze(code);
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+    expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
+  });
+
+  it('arguments as the cache object with a numeric key aliases a parameter', () => {
+    const r = analyze(fixture({
+      key: 'i',
+      calls: 'al(0, "k") + al(1, "k2")',
+    }));
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+    expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
+  });
 });

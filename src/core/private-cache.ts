@@ -114,6 +114,10 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
     }
     writes.push(n);
   }
+  const initKinds = new Set(cache.constantViolations.map((v) => {
+    const r = (v.node as t.AssignmentExpression).right;
+    return t.isIdentifier(r, { name: 'arguments' }) ? 'arguments' : t.isArrayExpression(r) ? 'array' : 'object';
+  }));
   const kb = keyBinding as Binding | null;
   if (!kb || writes.length === 0) return bad('没有找到缓存的读写');
   // K 行第五轮：宽松模式下 arguments[i] 与形参联动，arguments[0] = 99 会悄悄改掉键对应的形参。
@@ -132,6 +136,9 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
   let pId: t.Identifier | null = null;
   let other: t.Node | null = null;
   let integerKeyArgs = false;
+  // 键里可能出现的数字部分（E 为数字字面量或数组的数字取值），以及 E 是否为字符串；用来检查键会不会与缓存对象自带的属性同名
+  let eNumbers: number[] = [];
+  let eHasString = false;
   const assumptions: string[] = [];
   if (t.isIdentifier(init)) pId = init;
   else if (t.isBinaryExpression(init, { operator: '+' })) {
@@ -158,12 +165,16 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
     const injective = elementsInjectiveProblem(elements, t.isIdentifier(init) || (t.isBinaryExpression(init) && init.left === pId) ? 'P+E' : 'E+P');
     if (injective) return bad(injective);
     integerKeyArgs = true;
-  }
+    eNumbers = elements.values.filter((v): v is number => typeof v === 'number');
+  } else if (t.isNumericLiteral(other)) eNumbers = [other.value];
+  else if (t.isStringLiteral(other)) eHasString = true;
+  else if (other) return bad('缓存键里形参之外的字面量不是数字或字符串（布尔值、null 与数字相加会改变键的含义）');
   const topLevel = (fn.node.body as t.BlockStatement).body;
   const keyStmt = kb.path.parentPath!.node;
   const keyIndex = topLevel.indexOf(keyStmt as t.Statement);
   if (keyIndex < 0) return bad('缓存的键不在解码函数体顶层声明');
   let adjusted = false;
+  let delta = 0;
   for (const v of pb.constantViolations) {
     const n = v.node;
     const st = v.parentPath?.node;
@@ -172,6 +183,8 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
     const idx = topLevel.indexOf(st as t.Statement);
     if (!okShape || !t.isExpressionStatement(st) || idx < 0 || idx >= keyIndex || adjusted) return bad(`形参 ${pId.name} 在缓存键之外还被改写`);
     adjusted = true;
+    const r = (n as t.AssignmentExpression).right as t.BinaryExpression;
+    delta = (r.operator === '-' ? -1 : 1) * (r.right as t.NumericLiteral).value;
   }
   // 当前参数位置 j（R 以同样顺序委托，所以调用点第 j 个实参就是 P）
   const j = fn.node.params.findIndex((p) => t.isIdentifier(p, { name: pId!.name }));
@@ -194,6 +207,18 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
     types.add(pk.type);
     if (adjusted && (!t.isNumericLiteral(pk) || !Number.isFinite(pk.value))) return bad('键对应的实参不全是有限数字');
     if (integerKeyArgs && (!t.isNumericLiteral(pk) || !Number.isSafeInteger(pk.value))) return bad('键由形参和数组元素拼成时，键对应的实参必须全是整数');
+    // K 行第六轮：缓存对象是 arguments 时，它一开始就带着第一次调用的实参（下标 0…n-1，n 为包装委托的实参个数）；
+    // 数字键落在这个范围里，命中的就是实参而不是解码结果。字符串实参直接作键，还可能与 length、constructor 等自带属性同名
+    if (t.isNumericLiteral(pk)) {
+      const pv = pk.value + delta;
+      const numericKeys = eHasString ? [] : eNumbers.length > 0 ? eNumbers.map((m) => pv + m) : other ? [] : [pv];
+      if (initKinds.has('arguments')) {
+        const hitArg = numericKeys.find((k) => Number.isInteger(k) && k >= 0 && k < outer.node.params.length);
+        if (hitArg !== undefined) return bad(`缓存对象是 arguments，键 ${hitArg} 会读到第一次调用的实参`);
+      }
+    } else {
+      return bad('键对应的实参不是数字：字符串实参拼成的键可能与缓存对象自带的属性（length、constructor 等）同名');
+    }
     const rest = JSON.stringify(args.filter((_, i) => i !== j).map(litKey));
     const k = litKey(pk);
     if (byKey.has(k) && byKey.get(k) !== rest) return bad(`同一个键实参 ${(pk as any).value} 配了不同的其余实参：缓存键没有覆盖全部参数`);
@@ -232,6 +257,10 @@ function helperReturnedArray(hp: NodePath<t.FunctionDeclaration>): NodePath | nu
   const body = hp.get('body').get('body');
   const last = body[body.length - 1];
   if (!last?.isReturnStatement()) return null;
+  // K 行第六轮：只认唯一的一条 return（不含嵌套函数里的）；前面还有 return 时，实际返回的可能是另一个数组
+  let returns = 0;
+  hp.get('body').traverse({ Function(p) { p.skip(); }, ReturnStatement() { returns++; } });
+  if (returns !== 1) return null;
   const arg = last.get('argument') as NodePath;
   if (arg.node && provablyArrayNode(arg.node)) return arg;
   const name = hp.node.id?.name;
@@ -317,16 +346,19 @@ function declaredBeforeAnyCall(b: Binding): boolean {
   const stmts = (b.scope.path as NodePath<t.Program>).get('body');
   const idx = stmts.findIndex((s) => s.node === b.path.parentPath?.node);
   if (idx < 0) return false;
-  let hasCall = false;
+  // K 行第六轮：可选调用、getter、valueOf 等都能在声明之前间接调用到辅助函数，所以不再列举「调用」，改为白名单：
+  // 声明之前的顶层语句只能是函数声明、空语句、初值为字面量（或没有初值）的 var，以及「名字或成员 = 字面量」的赋值语句。
+  // 给 window 属性赋值时触发的、其他脚本定义的 setter 属于已知局限。
+  const simpleTarget = (n: t.Node): boolean =>
+    t.isIdentifier(n) || (t.isMemberExpression(n) && !n.computed && t.isIdentifier(n.property) && simpleTarget(n.object));
+  const literalAssign = (e: t.Node): boolean =>
+    t.isAssignmentExpression(e, { operator: '=' }) && simpleTarget(e.left) && isLit(e.right);
   for (const st of stmts.slice(0, idx)) {
-    if (st.isFunctionDeclaration()) continue;
-    st.traverse({
-      Function(p) { p.skip(); },
-      CallExpression() { hasCall = true; },
-      NewExpression() { hasCall = true; },
-      TaggedTemplateExpression() { hasCall = true; },
-    });
-    if (hasCall) return false;
+    const n = st.node;
+    if (t.isFunctionDeclaration(n) || t.isEmptyStatement(n)) continue;
+    if (t.isVariableDeclaration(n) && n.kind === 'var' && n.declarations.every((d) => t.isIdentifier(d.id) && (!d.init || isLit(d.init)))) continue;
+    if (t.isExpressionStatement(n) && (literalAssign(n.expression) || (t.isSequenceExpression(n.expression) && n.expression.expressions.every(literalAssign)))) continue;
+    return false;
   }
   return true;
 }

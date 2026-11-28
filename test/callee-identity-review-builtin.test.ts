@@ -68,4 +68,20 @@ describe('e4115d6 built-in patch check', () => {
   it('rejects a sequence-based globalThis.Array alias', () => {
     expect(withHelper('const A = (0, globalThis).Array; A.prototype.concat = function () { return this; };').ok).toBe(false);
   });
+
+  it('rejects a window object alias used to reach Array', () => {
+    expect(withHelper('const g = window; g.Array.prototype.concat = function () { return this; };').ok).toBe(false);
+  });
+
+  it('rejects a top-level this object alias used to reach Array', () => {
+    expect(withHelper('const g = this; g.Array.prototype.concat = function () { return this; };').ok).toBe(false);
+  });
+
+  it('rejects a globalThis object alias used to reach Array', () => {
+    expect(withHelper('const g = globalThis; g.Array.prototype.concat = function () { return this; };').ok).toBe(false);
+  });
+
+  it('rejects this in a normal function called with the global receiver', () => {
+    expect(withHelper('function f() { const g = this; g.Array.prototype.concat = function () { return this; }; } f();').ok).toBe(false);
+  });
 });

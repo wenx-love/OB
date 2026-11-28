@@ -89,6 +89,12 @@ export function programIndex(anyPath: NodePath): ProgramIndex {
       valueUse(p);
     },
     ThisExpression(p) { if (thisIsGlobal(p.scope)) valueUse(p); },
+    // g.Array、this.Object（g 可能是全局对象的别名）：以属性名触发同样的值使用检查（K 行第六轮）
+    MemberExpression(p) {
+      const pr = p.node.property;
+      const name = !p.node.computed && t.isIdentifier(pr) ? pr.name : t.isStringLiteral(pr) ? pr.value : null;
+      if (name && BUILTIN_ROOTS.has(name)) valueUse(p);
+    },
     FunctionDeclaration(p) {
       const name = p.node.id?.name;
       if (!name) return;
@@ -327,11 +333,15 @@ function globalChain(n: t.Node, scope: Scope): string[] | null {
       cur = cur.expressions[cur.expressions.length - 1]; // (0, globalThis).Array 的值就是最后一段（K 行第五轮）
     } else break;
   }
-  if (t.isThisExpression(cur)) {
-    if (!thisIsGlobal(scope)) return null; // 顶层的 this 就是全局对象：this.Array（K 行第五轮）
-    chain.unshift('this');
-  } else if (t.isIdentifier(cur) && !scope.getBinding(cur.name)) chain.unshift(cur.name);
-  else return null;
+  if (t.isThisExpression(cur) && thisIsGlobal(scope)) chain.unshift('this'); // 顶层的 this 就是全局对象：this.Array（K 行第五轮）
+  else if (t.isIdentifier(cur) && !scope.getBinding(cur.name)) chain.unshift(cur.name);
+  else {
+    // K 行第六轮：全局对象可以先存进别名（const g = window / this / globalThis，或宽松模式普通函数里的 this），再 g.Array.prototype…。
+    // 不追踪别名：根不是可识别的全局对象时，只要链上出现内置对象名（.Array、.Object …），就从那一段起按内置对象处理。
+    // 用户对象恰好有名为 Array 的属性会被误判为可能改写，宁可少替换；用计算属性名拼出的访问仍属已知局限。
+    const i = chain.findIndex((seg) => BUILTIN_ROOTS.has(seg));
+    return i >= 0 ? chain.slice(i) : null;
+  }
   // window.window.Array、self.globalThis.Array：连续的全局对象段折叠成一段（K 行第五轮）
   while (chain.length > 1 && GLOBAL_ROOTS.has(chain[0]) && GLOBAL_ROOTS.has(chain[1])) chain.shift();
   return chain;
