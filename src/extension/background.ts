@@ -232,6 +232,40 @@ cdp.setHooks({
 });
 
 // 标签页关闭：清理引擎和脚本收集器
+/** 停止一个标签页的自动捕获：面板的「停止捕获」按钮与全局快捷键共用 */
+async function stopAutoCapture(tabId: number): Promise<void> {
+  captureStrategies.delete(tabId);
+  captureScopes.delete(tabId);
+  const engine = captureEngines.get(tabId);
+  if (engine) await engine.stop();
+  // 停止自动捕获：回到手动断点模式，并移除插桩断点，不再打扰页面执行
+  captureModes.set(tabId, 'manual');
+  await cdp.setInstrumentation(tabId, false);
+  postCaptureState(tabId);
+}
+
+/**
+ * 2026-11-28 用户实测反馈：自动捕获时页面频繁暂停，DevTools 一直跳回 Sources，进不了面板点「停止捕获」。
+ * 全局快捷键（manifest 的 commands.stop-capture，默认 Ctrl+Shift+9）停止所有标签页正在进行的自动捕获，不需要打开面板。
+ * 返回被停止的标签页编号；测试钩子也调用这个函数。
+ */
+async function handleStopCommand(command: string): Promise<number[]> {
+  if (command !== 'stop-capture') return [];
+  const active = Array.from(captureEngines.entries()).filter(([, e]) => e.isActive()).map(([id]) => id);
+  for (const tabId of active) {
+    try {
+      await stopAutoCapture(tabId);
+      postPanel(tabId, { type: 'debugger-event', event: { kind: 'log', level: 'warn', message: '已用快捷键停止自动捕获：断点已移除，页面已恢复运行' } });
+    } catch (e: any) {
+      postPanel(tabId, { type: 'debugger-event', event: { kind: 'log', level: 'error', message: '快捷键停止捕获失败：' + String(e && e.message ? e.message : e) } });
+    }
+  }
+  return active;
+}
+
+// 在顶层注册，Service Worker 每次启动都会重新挂上
+chrome.commands?.onCommand.addListener((command: string) => { void handleStopCommand(command); });
+
 chrome.tabs.onRemoved.addListener((tabId) => {
   captureEngines.get(tabId)?.reset('tab closed');
   captureEngines.delete(tabId);
@@ -404,14 +438,7 @@ async function handlePanelCommand(
       }
 
       case 'capture-stop': {
-        captureStrategies.delete(msg.tabId);
-        captureScopes.delete(msg.tabId);
-        const engine = captureEngines.get(msg.tabId);
-        if (engine) await engine.stop();
-        // 停止自动捕获：回到手动断点模式，并移除插桩断点，不再打扰页面执行
-        captureModes.set(msg.tabId, 'manual');
-        await cdp.setInstrumentation(msg.tabId, false);
-        postCaptureState(msg.tabId);
+        await stopAutoCapture(msg.tabId);
         break;
       }
 
@@ -540,6 +567,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 // 供 scripts/extension-integration.ts 驱动真实代码路径（真实 chrome.debugger 调用）。
 (globalThis as any).__obRecoverTest = {
   handlePanelCommand,
+  /** 与全局快捷键相同的处理（验收用：系统按键无法经 CDP 模拟） */
+  handleStopCommand,
   registerPort(tabId: number, port: any) { panelPorts.set(tabId, port); },
   unregisterPort(tabId: number) { panelPorts.delete(tabId); },
   getCaptureState(tabId: number) {

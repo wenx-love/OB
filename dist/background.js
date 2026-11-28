@@ -1984,6 +1984,31 @@ setHooks({
     postCaptureState(tabId, { resetReason: reason });
   }
 });
+async function stopAutoCapture(tabId) {
+  captureStrategies.delete(tabId);
+  captureScopes.delete(tabId);
+  const engine = captureEngines.get(tabId);
+  if (engine) await engine.stop();
+  captureModes.set(tabId, "manual");
+  await setInstrumentation(tabId, false);
+  postCaptureState(tabId);
+}
+async function handleStopCommand(command) {
+  if (command !== "stop-capture") return [];
+  const active = Array.from(captureEngines.entries()).filter(([, e]) => e.isActive()).map(([id]) => id);
+  for (const tabId of active) {
+    try {
+      await stopAutoCapture(tabId);
+      postPanel(tabId, { type: "debugger-event", event: { kind: "log", level: "warn", message: "已用快捷键停止自动捕获：断点已移除，页面已恢复运行" } });
+    } catch (e) {
+      postPanel(tabId, { type: "debugger-event", event: { kind: "log", level: "error", message: "快捷键停止捕获失败：" + String(e && e.message ? e.message : e) } });
+    }
+  }
+  return active;
+}
+chrome.commands?.onCommand.addListener((command) => {
+  void handleStopCommand(command);
+});
 chrome.tabs.onRemoved.addListener((tabId) => {
   captureEngines.get(tabId)?.reset("tab closed");
   captureEngines.delete(tabId);
@@ -2116,13 +2141,7 @@ async function handlePanelCommand(msg, port) {
         break;
       }
       case "capture-stop": {
-        captureStrategies.delete(msg.tabId);
-        captureScopes.delete(msg.tabId);
-        const engine = captureEngines.get(msg.tabId);
-        if (engine) await engine.stop();
-        captureModes.set(msg.tabId, "manual");
-        await setInstrumentation(msg.tabId, false);
-        postCaptureState(msg.tabId);
+        await stopAutoCapture(msg.tabId);
         break;
       }
       case "capture-clear": {
@@ -2231,6 +2250,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 });
 globalThis.__obRecoverTest = {
   handlePanelCommand,
+  /** 与全局快捷键相同的处理（验收用：系统按键无法经 CDP 模拟） */
+  handleStopCommand,
   registerPort(tabId, port) {
     panelPorts.set(tabId, port);
   },

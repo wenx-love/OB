@@ -2882,6 +2882,16 @@ function renderCaptureTarget() {
 URL: ${t.script.url}
 源码指纹: ${t.sourceHash}`;
 }
+try {
+  chrome.commands?.getAll?.((cmds) => {
+    const c = (cmds || []).find((x) => x.name === "stop-capture");
+    const el = document.getElementById("cap-hint");
+    if (!el || !c) return;
+    const key = c.shortcut ? c.shortcut : "（未分配，请在 chrome://extensions/shortcuts 设置）";
+    el.textContent = "捕获期间 DevTools 可能自动切换到 Sources。捕获后请切回 OB-Recover 查看记录。停不下来时按全局快捷键 " + key + " 停止所有标签页的自动捕获，或点网页顶部提示条上的“取消”。";
+  });
+} catch {
+}
 globalThis.__obRecoverPanel = {
   /** 最近 20 次 onNavigated 的文档身份判定（只读，供验收与排查） */
   getNavigationLog() {

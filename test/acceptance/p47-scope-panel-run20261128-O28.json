@@ -1,0 +1,446 @@
+{
+  "schema": "ob-recover.scope-panel-accept/1",
+  "runNo": "20261128-O28",
+  "startedAt": "2026-11-28T09:24:05.390Z",
+  "note": "local controlled page only; non-local hosts unresolvable",
+  "dist": {
+    "background.js": "4be82f02410a5a0f5c219b053ddfdf67b77f1eb9293b1b5d545443911a9c8d10",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "b6f2b2d63c551d6169e49ff6b4bd6e3bf670f7d61b1e6fab7978e03764a8cd9d",
+    "sandbox.js": "588436a4ed6e0dd562184766bad1fe395148a6501b0de3632d992bf33621edcf"
+  },
+  "pages": {
+    "capture-scope-review.html": "2b9dd3920001f76a101e05891c3ccb03f25be0fc4ebc1e01231d6512e80a3433",
+    "capture-scope-a.js": "f06fe596cf216f21070f9a15766fc6b2c7b2546df6ad48a5e8b25a8bf93c1d03",
+    "capture-scope-b.js": "baf37fd73348882c5d966d979c6265db3bc53de236efdcf9dfa99324b01d49e9",
+    "capture-scope-c.js": "b0e42edf0faba0a7a86fd0a6aa8d6630430afa29e6959063a75c24867a999878"
+  },
+  "steps": [
+    {
+      "t": 12018,
+      "name": "connected-and-loaded",
+      "value": {
+        "url": "http://127.0.0.1:8791/capture-scope-review.html"
+      }
+    },
+    {
+      "t": 12649,
+      "name": "s1-started",
+      "value": {
+        "requestId": "cap-mx07efgn-1",
+        "active": true,
+        "scriptUrl": "http://127.0.0.1:8791/capture-scope-a.js",
+        "originalScriptId": "8",
+        "scriptId": "8",
+        "lastBoundScriptId": "8",
+        "revokedScriptIds": [],
+        "sourceHash": "c8ec042eb4c7e0c4",
+        "sourceLength": 504,
+        "remote": {
+          "requestId": "cap-mx07efgn-1",
+          "scriptId": "8",
+          "lastBoundScriptId": "8",
+          "originalScriptId": "8",
+          "scriptUrl": "http://127.0.0.1:8791/capture-scope-a.js",
+          "sourceHash": "c8ec042eb4c7e0c4",
+          "sourceLength": 504,
+          "status": "bound",
+          "epoch": 0,
+          "skipped": {
+            "url-mismatch": 0,
+            "source-mismatch": 0,
+            "duplicate-copy": 0,
+            "already-bound": 0,
+            "ambiguous": 0,
+            "stale-document": 0
+          },
+          "revokedScriptIds": []
+        },
+        "breakpointsByScript": {
+          "8": 3
+        },
+        "analysis": {
+          "requestId": 4,
+          "scriptId": "8",
+          "sourceVersion": "1f8-c8ec042ea935df38",
+          "scriptUrl": "http://127.0.0.1:8791/capture-scope-a.js",
+          "status": "succeeded",
+          "queuedAt": 1795857857419,
+          "startedAt": 1795857857595,
+          "finishedAt": 1795857857598,
+          "elapsedMs": 3
+        },
+        "previewIsTarget": true
+      }
+    },
+    {
+      "t": 19393,
+      "name": "s1-after-reload",
+      "value": {
+        "engine": {
+          "active": true,
+          "breakpointsByScript": {
+            "28": 3
+          },
+          "scope": {
+            "requestId": "cap-mx07efgn-1",
+            "scriptId": "28",
+            "lastBoundScriptId": "28",
+            "originalScriptId": "8",
+            "scriptUrl": "http://127.0.0.1:8791/capture-scope-a.js",
+            "sourceHash": "c8ec042eb4c7e0c4",
+            "sourceLength": 504,
+            "status": "bound",
+            "epoch": 1,
+            "skipped": {
+              "url-mismatch": 34,
+              "source-mismatch": 0,
+              "duplicate-copy": 0,
+              "already-bound": 0,
+              "ambiguous": 0,
+              "stale-document": 0
+            },
+            "revokedScriptIds": []
+          },
+          "captures": [
+            {
+              "scriptId": "28",
+              "ret": "alpha-from-A",
+              "args": [
+                256
+              ]
+            },
+            {
+              "scriptId": "28",
+              "ret": "beta-from-A",
+              "args": [
+                257
+              ]
+            }
+          ]
+        },
+        "target": {
+          "requestId": "cap-mx07efgn-1",
+          "active": true,
+          "scriptUrl": "http://127.0.0.1:8791/capture-scope-a.js",
+          "originalScriptId": "8",
+          "scriptId": "28",
+          "lastBoundScriptId": "28",
+          "revokedScriptIds": [],
+          "sourceHash": "c8ec042eb4c7e0c4",
+          "sourceLength": 504,
+          "remote": {
+            "requestId": "cap-mx07efgn-1",
+            "scriptId": "28",
+            "lastBoundScriptId": "28",
+            "originalScriptId": "8",
+            "scriptUrl": "http://127.0.0.1:8791/capture-scope-a.js",
+            "sourceHash": "c8ec042eb4c7e0c4",
+            "sourceLength": 504,
+            "status": "bound",
+            "epoch": 1,
+            "skipped": {
+              "url-mismatch": 33,
+              "source-mismatch": 0,
+              "duplicate-copy": 0,
+              "already-bound": 0,
+              "ambiguous": 0,
+              "stale-document": 0
+            },
+            "revokedScriptIds": []
+          },
+          "breakpointsByScript": {
+            "28": 3
+          },
+          "analysis": {
+            "requestId": 19,
+            "scriptId": "28",
+            "sourceVersion": "1f8-c8ec042ea935df38",
+            "scriptUrl": "http://127.0.0.1:8791/capture-scope-a.js",
+            "status": "succeeded",
+            "queuedAt": 1795857858088,
+            "startedAt": 1795857858468,
+            "finishedAt": 1795857858490,
+            "elapsedMs": 22
+          },
+          "previewIsTarget": false
+        },
+        "page": {
+          "a": [
+            "alpha-from-A",
+            "beta-from-A",
+            "alpha-from-A"
+          ],
+          "b": [
+            "alpha-from-B",
+            "beta-from-B",
+            "alpha-from-B"
+          ],
+          "c": [
+            "alpha-from-C",
+            "beta-from-C",
+            "alpha-from-C"
+          ]
+        }
+      }
+    },
+    {
+      "t": 19746,
+      "name": "s1-dryrun",
+      "value": "替换前检查（dry-run，只检查，不修改任何代码）：可替换候选 3 个调用点，拒绝 0 项\n  可替换 decDec(0x100) → \"alpha-from-A\"（11:16，已观测 2 次）\n  可替换 decDec(0x100) → \"alpha-from-A\"（11:46，已观测 2 次）\n  可替换 decDec(0x101) → \"beta-from-A\"（11:31，已观测 1 次）"
+    },
+    {
+      "t": 20097,
+      "name": "s1-apply-A",
+      "value": {
+        "result": "✅ Phase 4 位置级替换完成\n脚本: capture-scope-a.js [28]\n\n替换数量: 3 / 3\n拒绝数量: 0\n\n已替换：\n  11:16: decDec(0x100) → \"alpha-from-A\"\n  11:31: decDec(0x101) → \"beta-from-A\"\n  11:46: decDec(0x100) → \"alpha-from-A\"\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。",
+        "recovered": " 1// 任务 A 受控页：脚本 a。与其他脚本做「相同文本」的解码调用 decDec(0x100)，但返回不同字符串。 2(function () { 3  var _arrDec = ['alpha-from-A', 'beta-from-A']; 4  function decDec(i) { 5    i = i - 256; 6    return _arrDec[i]; 7  } 8  function runDec() { 9    var out = [\"alpha-from-A\", \"beta-from-A\", \"alpha-from-A\"];10    window.__scopeResult = window.__scopeResult || {};11    window.__scopeResult.a = out;12    return out;13  }14  window.__scopeTimers = window.__scopeTimers || [];15  window.__scopeTimers.push(setTimeout(runDec, 3500));16})();"
+      }
+    },
+    {
+      "t": 20195,
+      "name": "s1-apply-BC",
+      "value": {
+        "applyB": {
+          "result": "当前脚本没有可替换的候选（0 个被拒绝）",
+          "recovered": "点击 \"还原\" 按钮处理该脚本"
+        },
+        "applyC": {
+          "result": "当前脚本没有可替换的候选（0 个被拒绝）",
+          "recovered": "点击 \"还原\" 按钮处理该脚本"
+        }
+      }
+    },
+    {
+      "t": 33079,
+      "name": "s2-before-duplicate",
+      "value": {
+        "active": true,
+        "breakpointsByScript": {
+          "147": 3
+        },
+        "scope": {
+          "requestId": "cap-mx07erxb-3",
+          "scriptId": "147",
+          "lastBoundScriptId": "147",
+          "originalScriptId": "109",
+          "scriptUrl": "http://127.0.0.1:8791/capture-scope-a.js",
+          "sourceHash": "c8ec042eb4c7e0c4",
+          "sourceLength": 504,
+          "status": "bound",
+          "epoch": 1,
+          "skipped": {
+            "url-mismatch": 27,
+            "source-mismatch": 0,
+            "duplicate-copy": 0,
+            "already-bound": 0,
+            "ambiguous": 0,
+            "stale-document": 0
+          },
+          "revokedScriptIds": []
+        },
+        "captures": [
+          {
+            "scriptId": "147",
+            "ret": "alpha-from-A",
+            "args": [
+              256
+            ]
+          },
+          {
+            "scriptId": "147",
+            "ret": "beta-from-A",
+            "args": [
+              257
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "t": 37649,
+      "name": "s2-after-duplicate",
+      "value": {
+        "active": true,
+        "breakpointsByScript": {},
+        "scope": {
+          "requestId": "cap-mx07erxb-3",
+          "scriptId": null,
+          "lastBoundScriptId": "147",
+          "originalScriptId": "109",
+          "scriptUrl": "http://127.0.0.1:8791/capture-scope-a.js",
+          "sourceHash": "c8ec042eb4c7e0c4",
+          "sourceLength": 504,
+          "status": "ambiguous",
+          "epoch": 1,
+          "skipped": {
+            "url-mismatch": 30,
+            "source-mismatch": 0,
+            "duplicate-copy": 0,
+            "already-bound": 0,
+            "ambiguous": 13,
+            "stale-document": 0
+          },
+          "revokedScriptIds": [
+            "147",
+            "204"
+          ]
+        },
+        "captures": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "scenario": "1-normal",
+      "name": "刷新后同一请求重新绑定到新 A",
+      "pass": true,
+      "actual": {
+        "firstId": "8",
+        "scope": {
+          "status": "bound",
+          "scriptId": "28",
+          "epoch": 1,
+          "requestId": "cap-mx07efgn-1"
+        }
+      }
+    },
+    {
+      "scenario": "1-normal",
+      "name": "断点只在目标 A 上",
+      "pass": true,
+      "actual": {
+        "28": 3
+      }
+    },
+    {
+      "scenario": "1-normal",
+      "name": "捕获记录全部来自 A 且返回值是 A 的字符串",
+      "pass": true,
+      "actual": [
+        "28:256→alpha-from-A",
+        "28:257→beta-from-A"
+      ]
+    },
+    {
+      "scenario": "1-normal",
+      "name": "停止后目标栏回显最后一次有效绑定",
+      "pass": true,
+      "actual": "capture-scope-a.js [28]（已停止，最后一次有效绑定） · 当前预览的是其他脚本"
+    },
+    {
+      "scenario": "1-normal",
+      "name": "A 至少一处经验证替换，右栏出现 alpha-from-A",
+      "pass": true,
+      "actual": {
+        "counts": [
+          "3",
+          "3"
+        ],
+        "excerpt": "✅ Phase 4 位置级替换完成\n脚本: capture-scope-a.js [28]\n\n替换数量: 3 / 3\n拒绝数量: 0\n\n已替换：\n  11:16: decDec(0x100) → \"alpha-from-A\"\n  11:31: decDec(0x101) → \"beta-from-A\"\n  11:46: decDec(0x100) → \"alpha-from-A\"\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。"
+      }
+    },
+    {
+      "scenario": "1-normal",
+      "name": "B、C 替换数为 0",
+      "pass": true,
+      "actual": {
+        "B": "当前脚本没有可替换的候选（0 个被拒绝）",
+        "C": "当前脚本没有可替换的候选（0 个被拒绝）"
+      }
+    },
+    {
+      "scenario": "1-normal",
+      "name": "左栏原文保留原始调用",
+      "pass": true,
+      "actual": " 1// 任务 A 受控页：脚本 a。与其他脚本做「相同文本」的解码调用 decDec(0x100)，但返回不同字符串。 2(function () { 3  "
+    },
+    {
+      "scenario": "3-foreign-pause",
+      "name": "用户断点命中 B 后页面保持暂停 3 秒，未被插件恢复",
+      "pass": true,
+      "actual": {
+        "hit": {
+          "t": 24323,
+          "session": "page",
+          "hit": [
+            "br:1:10:0:http://127.0.0.1:8791/capture-scope-b.js"
+          ],
+          "reason": "other"
+        },
+        "resumedDuring": 0
+      }
+    },
+    {
+      "scenario": "3-foreign-pause",
+      "name": "恢复后断点与捕获仍只在 A",
+      "pass": true,
+      "actual": {
+        "breakpointsByScript": {
+          "109": 3
+        },
+        "captures": [
+          "109→alpha-from-A",
+          "109→beta-from-A"
+        ]
+      }
+    },
+    {
+      "scenario": "2-duplicate",
+      "name": "第二份出现前：临时绑定已产生 A 的证据",
+      "pass": true,
+      "actual": {
+        "scope": "bound",
+        "tempId": "147",
+        "captures": 2
+      }
+    },
+    {
+      "scenario": "2-duplicate",
+      "name": "状态 ambiguous，两份都记为撤销",
+      "pass": true,
+      "actual": {
+        "status": "ambiguous",
+        "revoked": [
+          "147",
+          "204"
+        ],
+        "tempId": "147"
+      }
+    },
+    {
+      "scenario": "2-duplicate",
+      "name": "撤销后断点表为空",
+      "pass": true,
+      "actual": {}
+    },
+    {
+      "scenario": "2-duplicate",
+      "name": "临时绑定的捕获记录已退出",
+      "pass": true,
+      "actual": []
+    },
+    {
+      "scenario": "2-duplicate",
+      "name": "预检候选为 0",
+      "pass": true,
+      "actual": "替换前检查（dry-run，只检查，不修改任何代码）：可替换候选 0 个调用点，拒绝 0 项"
+    },
+    {
+      "scenario": "2-duplicate",
+      "name": "目标栏显示无有效绑定",
+      "pass": true,
+      "actual": {
+        "during": "capture-scope-a.js [无有效绑定]（新文档中有多份同源码脚本，无法唯一辨认：已撤销临时证据，停止追加布点） · 当前预览的是其他脚本",
+        "stopped": "capture-scope-a.js [无有效绑定]（已停止；新文档中有多份同源码脚本，临时证据已撤销） · 当前预览的是其他脚本"
+      }
+    }
+  ],
+  "browser": "Chrome/155.0.8059.40",
+  "extensionId": "ijdobedejfjfindckpgabkamoeenejob",
+  "summary": {
+    "total": 15,
+    "passed": 15
+  },
+  "finishedAt": "2026-11-28T09:24:43.657Z"
+}
