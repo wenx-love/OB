@@ -81,6 +81,26 @@ describe('同一组实参在多个位置，都从缓存读出', () => {
     expect(dry.candidates).toEqual([]);
   });
 
+  it('混合组（DeepSeek 第二轮）：一处记录的源码实参不符 → 整组仍 insufficient，只有独立通过的位置进入候选并替换', async () => {
+    const MIX = src(ARR, 'function dec(i) {', '  return _arr[i];', '}', 'var p = dec(1);', 'var q = dec(2);');
+    const MIX_SCRIPT: ValidationScript = { scriptId: 's3', source: MIX, url: 'http://test/mix.js', startLine: 0, startColumn: 0 };
+    const good = record(MIX_SCRIPT, 'dec(1)', 0, 'beta', 1, 'cache-read');
+    const bad = record(MIX_SCRIPT, 'dec(1)', 0, 'beta', 2, 'cache-read');
+    const q = locate(MIX, 'dec(2)', 0);
+    bad.callLocation = { ...q };
+    bad.callLocations = [{ ...q }];
+    const { report, dry, applied } = await chain([good, bad], MIX_SCRIPT);
+    expect(report.groups).toHaveLength(1);
+    const g = report.groups[0];
+    expect(g.status).toBe('insufficient');
+    expect(g.verifiedLocations).toEqual([locate(MIX, 'dec(1)', 0)]);
+    expect(g.reasons.map((r) => r.code)).toContain('single-observation-partial');
+    expect(dry.candidates).toHaveLength(1);
+    expect(dry.candidates[0].position).toEqual(locate(MIX, 'dec(1)', 0));
+    expect(dry.rejections.some((r) => r.position && r.position.lineNumber === q.lineNumber && r.position.columnNumber === q.columnNumber)).toBe(true);
+    expect(applied.code).toBe(src(ARR, 'function dec(i) {', '  return _arr[i];', '}', 'var p = "beta";', 'var q = dec(2);'));
+  });
+
   it('函数读取了函数外被改写的状态：逐个位置的严格检查都不通过 → 不替换', async () => {
     const STATE = src(`var _arr = ['a', 'b'];`, 'var off = 0;', 'function dec(i) {', '  return _arr[i + off];', '}', 'off = 1;', 'var x = dec(0);', 'var y = dec(0);');
     const STATE_SCRIPT: ValidationScript = { scriptId: 's2', source: STATE, url: 'http://test/state.js', startLine: 0, startColumn: 0 };

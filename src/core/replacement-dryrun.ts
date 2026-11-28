@@ -135,8 +135,11 @@ export async function dryRunReplacements(report: ValidationReport, scripts: Vali
   };
 
   const namesByScript = new Map<string, Set<string>>();
+  /** 逐位置部分通过：整组 insufficient，但有独立通过检查的位置（见 GroupValidation.verifiedLocations） */
+  const partialLocations = (g: GroupValidation): CdpPosition[] | null =>
+    g.status === 'insufficient' && g.verifiedLocations && g.verifiedLocations.length > 0 ? g.verifiedLocations : null;
   for (const g of report.groups) {
-    if (g.status !== 'verified') continue;
+    if (g.status !== 'verified' && !partialLocations(g)) continue;
     const set = namesByScript.get(g.scriptId);
     if (set) set.add(g.functionName);
     else namesByScript.set(g.scriptId, new Set([g.functionName]));
@@ -144,9 +147,18 @@ export async function dryRunReplacements(report: ValidationReport, scripts: Vali
   const textIndexes = new Map<string, Map<string, CallEntry[]>>();
 
   for (const g of report.groups) {
-    if (g.status !== 'verified') {
+    const partial = partialLocations(g);
+    if (g.status !== 'verified' && !partial) {
       reject(g, null, [{ code: 'status-' + g.status, message: `验证状态是 ${g.status}，不是 verified，不进入替换候选` }, ...g.reasons]);
       continue;
+    }
+    if (partial) {
+      // 没有独立通过的位置照常拒绝（理由是整组的验证结论）
+      for (const loc of g.callLocations) {
+        if (!partial.some((p) => p.lineNumber === loc.lineNumber && p.columnNumber === loc.columnNumber)) {
+          reject(g, loc, [{ code: 'status-' + g.status, message: '这个位置没有独立通过单次观测检查，不进入替换候选' }, ...g.reasons]);
+        }
+      }
     }
     if (g.functionSuspect) {
       reject(g, null, [{ code: 'function-suspect', message: '同一函数存在冲突或静态特征存疑，该函数的映射一律不进入替换候选' }]);
@@ -210,7 +222,7 @@ export async function dryRunReplacements(report: ValidationReport, scripts: Vali
       textIndexes.set(g.scriptId, textIndex);
     }
 
-    for (const loc of g.callLocations) {
+    for (const loc of partial ?? g.callLocations) {
       const hits = findCallPathsAt(ast, loc);
       if (hits.length === 0) {
         reject(g, loc, [{ code: 'call-site-not-found', message: `源码 ${loc.lineNumber + 1}:${loc.columnNumber} 处没有调用表达式：位置无法映射到 AST 节点（脚本内容可能已变化）` }]);

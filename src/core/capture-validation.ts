@@ -93,6 +93,12 @@ export interface GroupValidation {
   functionSuspect: boolean;
   /** verified 的证据类型：多次一致观测，或单次观测加严格静态检查；非 verified 为 none */
   evidence: 'multiple-observations' | 'single-observation' | 'none';
+  /**
+   * 只在逐位置路径（同一组实参在多个位置各有一条从缓存读出的记录）里、整组没有全部通过时出现：
+   * 只凭各自那一条记录就独立通过了全部单次观测检查的位置。整组仍是 insufficient；
+   * 预检只对这些位置生成候选，同组其他记录既不能替它们补足证据，也不会拖累它们。
+   */
+  verifiedLocations?: CdpPosition[];
 }
 
 export interface FunctionValidation {
@@ -354,6 +360,7 @@ function evaluateGroup(
   const blocking = info?.features?.blocking ?? [];
   let status: ValidationStatus;
   let evidence: GroupValidation['evidence'] = 'none';
+  let verifiedLocations: CdpPosition[] | undefined;
 
   if (!script) {
     status = 'failed';
@@ -410,14 +417,18 @@ function evaluateGroup(
         && success.every((c) => c.origin === 'manual' && c.manualSource === 'cache-read' && (c.callLocations?.length ?? 0) === 1)
         && locs.every((l) => success.some((c) => c.callLocations[0].lineNumber === l.lineNumber && c.callLocations[0].columnNumber === l.columnNumber));
       let fails: ValidationReason[] | null = null;
+      const passingLocations: CdpPosition[] = [];
       if (perPosition) {
         fails = [];
         const seenWarn = new Set(warnings.map((w) => w.code + '|' + w.message));
         for (const c of success) {
           const w: ValidationReason[] = [];
-          for (const f of checkSingleObservation(script, c, c.callLocations, fi, w, true)) {
+          const own = checkSingleObservation(script, c, c.callLocations, fi, w, true);
+          for (const f of own) {
             fails.push({ code: f.code, message: `${c.callLocations[0].lineNumber + 1}:${c.callLocations[0].columnNumber} ${f.message}` });
           }
+          // 只凭这一条记录就通过了全部检查的位置
+          if (own.length === 0) passingLocations.push({ ...c.callLocations[0] });
           for (const x of w) { const k = x.code + '|' + x.message; if (!seenWarn.has(k)) { seenWarn.add(k); warnings.push(x); } }
         }
       } else if (allowSingle && observations === 1) {
@@ -433,6 +444,10 @@ function evaluateGroup(
         reasons.push({ code: 'too-few-observations', message: `同参数只观测到 ${observations} 次，需要至少 ${minObs} 次一致观测${captureActive && !allowSingle ? '（捕获仍在进行，可能还会有新观测）' : ''}` });
         if (fails) reasons.push({ code: 'single-observation-rejected', message: '【单次观测】只有 1 次观测，且未通过严格静态安全检查，按证据不足处理。未能确认的条件如下：' });
         for (const f of fails ?? []) reasons.push(f);
+        if (perPosition && passingLocations.length > 0) {
+          verifiedLocations = passingLocations;
+          reasons.push({ code: 'single-observation-partial', message: `【逐位置】整组证据不足，但有 ${passingLocations.length} 个位置只凭各自的记录独立通过了单次观测检查：只有这些位置可以进入替换候选，其余位置保留原调用` });
+        }
       }
     } else if (locs.length === 0) {
       status = 'insufficient';
@@ -466,6 +481,7 @@ function evaluateGroup(
     captureKeys: allRecs.map((c) => c.key),
     functionSuspect: false,
     evidence,
+    ...(verifiedLocations ? { verifiedLocations } : {}),
   };
   return { group, info };
 }
