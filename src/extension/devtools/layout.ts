@@ -1,3 +1,11 @@
+import { startDrag } from './drag-shield.js';
+
+/** 同步滚动的位置对应：给出 src 当前位置时 dst 应滚到的 scrollTop；没有对应关系时返回 null */
+type ScrollMapper = (src: HTMLElement, dst: HTMLElement) => number | null;
+let scrollMapper: ScrollMapper | null = null;
+export function setScrollMapper(fn: ScrollMapper | null): void {
+  scrollMapper = fn;
+}
 /**
  * OB-Recover 面板布局控制
  *
@@ -191,8 +199,8 @@ function init(): void {
     btnDock.textContent = dockOpen ? '▾' : '▴';
     btnDock.title = dockOpen ? '折叠面板' : '展开面板';
     btnDetails.classList.toggle('active', dockOpen && prefs.dockPane === 'runtime');
-    if (prefs.dockHeight) dock.style.setProperty('--dock-h', prefs.dockHeight + 'px');
-    else dock.style.removeProperty('--dock-h');
+    // 直接设在抽屉主体的 height 上：--dock-h 是会继承的自定义属性，改它会让抽屉里所有元素（运行日志、转换报告）重算样式
+    dockBody.style.height = prefs.dockHeight ? prefs.dockHeight + 'px' : '';
   };
 
   const activateDock = (pane: DockPane): void => {
@@ -208,12 +216,18 @@ function init(): void {
   };
 
   // ── 响应式 ──
+  let measured = false;
   const measure = (): void => {
     const w = app.clientWidth;
     const h = app.clientHeight;
     if (w === 0 || h === 0) return;
     const next: SizeClass = w >= BREAK_LG ? 'lg' : w >= BREAK_MD ? 'md' : 'sm';
     const short = h < SHORT_H;
+    // 尺寸档位与「高度不足」都没变时不写 DOM：拖动分隔条 / 抽屉会让观察器每帧回调，
+    // 每次都改 #app 的 data-* 会让整个面板（含两张大表格）重算样式
+    // 编辑区的左右 / 上下 / 标签页取决于编辑区自身尺寸（拖侧栏、抽屉也会改变），这一项变化时也要重绘
+    if (measured && next === sizeClass && short === isShort && resolveLayout() === codePanels.dataset.layout) return;
+    measured = true;
     const becameShort = short && !isShort;
     sizeClass = next;
     isShort = short;
@@ -228,8 +242,11 @@ function init(): void {
     renderEditors();
   };
 
-  // ── 同步滚动（按滚动比例，两侧行数不同所以只能近似） ──
+  // ── 同步滚动（2026-11-29 用户要求：按代码位置对齐，两栏一起动） ──
+  // 有位置对应时（scrollMapper，由面板按两栏的行号 ↔ 原文偏移提供），对方栏滚到同一段代码；
+  // 没有时两栏移动相同的距离。不再按滚动比例对齐：两栏行数不同，按比例会把用户已对好的位置拉偏。
   let syncLock = false;
+  const lastTop = new Map<HTMLElement, number>();
   // 同步写入对方栏后，对方栏会在下一帧触发一次滚动事件（此时 syncLock 已释放）。
   // 这次「回声」若再按比例写回本栏，会打断本栏正在进行的滚动（例如搜索跳转），所以识别出来跳过。
   const echo = new Map<HTMLElement, number>();
@@ -237,6 +254,8 @@ function init(): void {
     src.addEventListener(
       'scroll',
       () => {
+        const prev = lastTop.get(src) ?? src.scrollTop;
+        lastTop.set(src, src.scrollTop);
         const expected = echo.get(src);
         if (expected !== undefined) {
           echo.delete(src);
@@ -244,12 +263,12 @@ function init(): void {
         }
         // syncHold：面板正在把两栏分别跳到各自的目标行（例如断点位置），这时不按比例互相带动
         if (!prefs.sync || syncLock || codePanels.dataset.layout === 'tabs' || codePanels.dataset.syncHold === '1') return;
-        const sMax = src.scrollHeight - src.clientHeight;
-        const dMax = dst.scrollHeight - dst.clientHeight;
-        if (sMax <= 0 || dMax <= 0) return;
+        let target = scrollMapper ? scrollMapper(src, dst) : null;
+        if (target === null) target = dst.scrollTop + (src.scrollTop - prev);
         syncLock = true;
-        dst.scrollTop = (src.scrollTop / sMax) * dMax;
+        dst.scrollTop = target;
         echo.set(dst, dst.scrollTop);
+        lastTop.set(dst, dst.scrollTop);
         requestAnimationFrame(() => {
           syncLock = false;
         });
@@ -328,6 +347,9 @@ function init(): void {
     applyReportFilter();
     renderDock();
     renderSync();
+    // 偏好已重置：尺寸档位没变时 measure() 不再重绘，这里直接按新偏好重绘侧栏与编辑区
+    renderSidebar();
+    renderEditors();
     measure();
   });
 
@@ -337,24 +359,23 @@ function init(): void {
     const startY = e.clientY;
     const startH = dockBody.getBoundingClientRect().height;
     dockResize.classList.add('dragging');
-    document.body.style.cursor = 'row-resize';
-    document.body.style.userSelect = 'none';
-    const onMove = (ev: MouseEvent): void => {
-      const max = Math.max(120, main.clientHeight - 220);
-      const h = Math.round(Math.max(100, Math.min(max, startH + (startY - ev.clientY))));
-      prefs.dockHeight = h;
-      dock.style.setProperty('--dock-h', h + 'px');
-    };
-    const onUp = (): void => {
-      dockResize.classList.remove('dragging');
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
-      savePrefs(prefs);
-    };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
+    const maxH = Math.max(120, main.clientHeight - 220);
+    const heightAt = (ev: MouseEvent): number => Math.round(Math.max(100, Math.min(maxH, startH + (startY - ev.clientY))));
+    // 拖动时只移动参考线，松手时才改高度（见 drag-shield.ts）
+    startDrag(e, {
+      cursor: 'row-resize',
+      axis: 'y',
+      guideAt: (ev) => startY - (heightAt(ev) - startH),
+      commit: (ev) => {
+        const h = heightAt(ev);
+        prefs.dockHeight = h;
+        dockBody.style.height = h + 'px';
+      },
+      onEnd: () => {
+        dockResize.classList.remove('dragging');
+        savePrefs(prefs);
+      },
+    });
   });
 
   // ── 转换报告：搜索 + 范围筛选 ──

@@ -19,6 +19,8 @@ import type { RestoredView } from '../../core/restored-view.js';
 import { initManualPanel, type ManualPanel } from './manual-panel.js';
 import { lineStartOffsets } from '../../core/generator.js';
 import { highlightLines } from './highlight.js';
+import { startDrag } from './drag-shield.js';
+import { setScrollMapper } from './layout.js';
 import { DecoderAnalysisClient, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { makeScope, type ScopeSummary } from '../debugger/capture-scope.js';
 
@@ -659,6 +661,70 @@ const pauseResizeObserver = new ResizeObserver((entries) => {
 pauseResizeObserver.observe(codeOriginal);
 pauseResizeObserver.observe(codeRecovered);
 
+// ── 同步滚动：按代码位置对齐（两栏的行号 ↔ 原文偏移） ──
+
+/** 某一栏每一行对应的原文偏移（-1 表示没有）；右栏没有还原视图、或映射缺失时返回 null */
+function paneOrigins(pre: HTMLPreElement): number[] | null {
+  const s: any = activeScript;
+  if (!s) return null;
+  if (pre === codeRecovered) return typeof s.recovered === 'string' && Array.isArray(s._recoveredOrigins) ? s._recoveredOrigins : null;
+  if (s._formatted) return Array.isArray(s._formattedOrigins) ? s._formattedOrigins : null;
+  if (!s._rawOrigins) s._rawOrigins = lineStartOffsets(s.source);
+  return s._rawOrigins;
+}
+
+/** 按原文偏移升序的索引（同一偏移取最前面的行），用于二分查找「不晚于某偏移的最近一行」 */
+const originIndex = new WeakMap<number[], { offs: number[]; lines: number[] }>();
+function indexOf(origins: number[]): { offs: number[]; lines: number[] } {
+  let idx = originIndex.get(origins);
+  if (idx) return idx;
+  const pairs: [number, number][] = [];
+  origins.forEach((o, i) => { if (o >= 0) pairs.push([o, i]); });
+  pairs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const offs: number[] = [];
+  const lines: number[] = [];
+  for (const [o, i] of pairs) { if (offs.length && offs[offs.length - 1] === o) continue; offs.push(o); lines.push(i); }
+  idx = { offs, lines };
+  originIndex.set(origins, idx);
+  return idx;
+}
+
+/** 行高（所有行等高：单行、white-space: pre）。按首行元素缓存：代码栏重新渲染后首行换了，自然失效 */
+const rowHeightCache = new WeakMap<Element, number>();
+function rowHeightOf(pre: HTMLPreElement): number {
+  const row = pre.querySelector<HTMLElement>('tr.code-row');
+  if (!row) return 0;
+  let h = rowHeightCache.get(row);
+  if (!h) { h = row.getBoundingClientRect().height; if (h) rowHeightCache.set(row, h); }
+  return h || 0;
+}
+
+/** src 顶部那一行对应的原文位置，在 dst 里的同一位置（含行内小数部分，滚动连续） */
+function mapPaneScroll(src: HTMLPreElement, dst: HTMLPreElement): number | null {
+  const so = paneOrigins(src);
+  const dO = paneOrigins(dst);
+  if (!so || !dO) return null;
+  const sh = rowHeightOf(src);
+  const dh = rowHeightOf(dst);
+  if (!sh || !dh) return null;
+  const pos = src.scrollTop / sh;
+  const i0 = Math.min(so.length - 1, Math.floor(pos));
+  // 顶部这一行没有对应位置时往上找最近的有位置的一行，再把相差的行数补回去
+  let k = i0;
+  while (k >= 0 && k > i0 - 200 && so[k] < 0) k--;
+  if (k < 0 || so[k] < 0) return null;
+  const { offs, lines } = indexOf(dO);
+  let lo = 0;
+  let hi = offs.length - 1;
+  if (hi < 0 || offs[0] > so[k]) return null;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (offs[mid] <= so[k]) lo = mid; else hi = mid - 1;
+  }
+  return (lines[lo] + (pos - k)) * dh;
+}
+setScrollMapper((src, dst) => mapPaneScroll(src as HTMLPreElement, dst as HTMLPreElement));
+
 /** 当前显示的脚本若是断点所在脚本：在两栏标出断点行（scroll 时同时滚过去）。返回两栏各自是否标出 */
 function applyPauseMark(script: Script | null, scroll: boolean): { original: boolean; recovered: boolean } {
   clearPauseRows();
@@ -1026,32 +1092,29 @@ function setupResize(
     startSize = target.getBoundingClientRect().width;
     if (siblingEl) siblingStartSize = siblingEl.getBoundingClientRect().width;
     handle.classList.add('dragging');
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
 
-    const onMove = (ev: MouseEvent) => {
-      const delta = ev.clientX - startX;
-      const newSize = Math.max(min, Math.min(max, startSize + delta));
-      if (direction === 'width') {
-        target.style.width = newSize + 'px';
-      } else if (siblingEl) {
-        const total = startSize + siblingStartSize;
-        const newSibling = total - newSize;
-        target.style.flex = `0 0 ${newSize}px`;
-        siblingEl.style.flex = `0 0 ${newSibling}px`;
-      }
+    const total = startSize + siblingStartSize;
+    // 两栏模式下另一栏也至少保留 min
+    const sizeAt = (ev: MouseEvent): number => {
+      const upper = siblingEl ? Math.min(max, total - min) : max;
+      return Math.max(min, Math.min(upper, startSize + (ev.clientX - startX)));
     };
-
-    const onUp = () => {
-      handle.classList.remove('dragging');
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
-    };
-
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
+    // 拖动时只移动参考线，松手时才改尺寸（见 drag-shield.ts）
+    startDrag(e, {
+      cursor: 'col-resize',
+      axis: 'x',
+      guideAt: (ev) => startX + (sizeAt(ev) - startSize),
+      commit: (ev) => {
+        const newSize = sizeAt(ev);
+        if (direction === 'width') {
+          target.style.width = newSize + 'px';
+        } else if (siblingEl) {
+          target.style.flex = `0 0 ${newSize}px`;
+          siblingEl.style.flex = `0 0 ${total - newSize}px`;
+        }
+      },
+      onEnd: () => handle.classList.remove('dragging'),
+    });
   });
 }
 

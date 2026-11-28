@@ -211,3 +211,11 @@ body { overflow: hidden; }
 /* 断点命中后两栏标出断点所在行 */
 .code-row.pause-line, .code-row.pause-line .line-num { background: #f6e7f8; }
 .code-row.pause-line .line-num { color: #8a3f87; box-shadow: inset 3px 0 0 #b05ab0; }
+
+
+/* 拖动分隔条 / 抽屉：透明遮罩 + 参考线，松手时才改尺寸（见 drag-shield.ts） */
+.drag-shield { position: fixed; inset: 0; z-index: 10000; background: transparent; }
+.drag-guide { position: absolute; left: 0; top: 0; background: var(--accent); opacity: 0.85; pointer-events: none; will-change: transform; }
+.drag-guide-x { width: 2px; height: 100%; margin-left: -1px; }
+.drag-guide-y { height: 2px; width: 100%; margin-top: -1px; }
+

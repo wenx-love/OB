@@ -1,6 +1,45 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-DTJ_Quub.js";
 import { _ as _traverse$1, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, l as lineStartOffsets } from "./chunks/__vite-browser-external-D8ynp01A.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, l as lineStartOffsets } from "./chunks/__vite-browser-external-CJroRm59.js";
+function startDrag(start, opts) {
+  const shield = document.createElement("div");
+  shield.className = "drag-shield";
+  shield.style.cursor = opts.cursor;
+  const guide = document.createElement("div");
+  guide.className = "drag-guide " + (opts.axis === "x" ? "drag-guide-x" : "drag-guide-y");
+  shield.appendChild(guide);
+  document.body.appendChild(shield);
+  let last = start;
+  let frame = 0;
+  const place = () => {
+    frame = 0;
+    const p = Math.round(opts.guideAt(last));
+    guide.style.transform = opts.axis === "x" ? `translateX(${p}px)` : `translateY(${p}px)`;
+  };
+  place();
+  const move = (ev) => {
+    last = ev;
+    if (!frame) frame = requestAnimationFrame(place);
+  };
+  const up = (ev) => {
+    last = ev;
+    if (frame) {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
+    document.removeEventListener("mousemove", move);
+    document.removeEventListener("mouseup", up);
+    shield.remove();
+    opts.commit(last);
+    opts.onEnd?.();
+  };
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
+}
+let scrollMapper = null;
+function setScrollMapper(fn) {
+  scrollMapper = fn;
+}
 const STORAGE_KEY = "ob_recover_layout_v1";
 const DEFAULT_PREFS = {
   sidebar: "auto",
@@ -145,8 +184,7 @@ function init() {
     btnDock.textContent = dockOpen ? "▾" : "▴";
     btnDock.title = dockOpen ? "折叠面板" : "展开面板";
     btnDetails.classList.toggle("active", dockOpen && prefs.dockPane === "runtime");
-    if (prefs.dockHeight) dock.style.setProperty("--dock-h", prefs.dockHeight + "px");
-    else dock.style.removeProperty("--dock-h");
+    dockBody.style.height = prefs.dockHeight ? prefs.dockHeight + "px" : "";
   };
   const activateDock = (pane) => {
     if (dockOpen && prefs.dockPane === pane) {
@@ -159,12 +197,15 @@ function init() {
     savePrefs(prefs);
     renderDock();
   };
+  let measured = false;
   const measure = () => {
     const w = app.clientWidth;
     const h = app.clientHeight;
     if (w === 0 || h === 0) return;
     const next = w >= BREAK_LG ? "lg" : w >= BREAK_MD ? "md" : "sm";
     const short = h < SHORT_H;
+    if (measured && next === sizeClass && short === isShort && resolveLayout() === codePanels.dataset.layout) return;
+    measured = true;
     const becameShort = short && !isShort;
     sizeClass = next;
     isShort = short;
@@ -178,23 +219,26 @@ function init() {
     renderEditors();
   };
   let syncLock = false;
+  const lastTop = /* @__PURE__ */ new Map();
   const echo = /* @__PURE__ */ new Map();
   const linkScroll = (src, dst) => {
     src.addEventListener(
       "scroll",
       () => {
+        const prev = lastTop.get(src) ?? src.scrollTop;
+        lastTop.set(src, src.scrollTop);
         const expected = echo.get(src);
         if (expected !== void 0) {
           echo.delete(src);
           if (Math.abs(src.scrollTop - expected) <= 2) return;
         }
         if (!prefs.sync || syncLock || codePanels.dataset.layout === "tabs" || codePanels.dataset.syncHold === "1") return;
-        const sMax = src.scrollHeight - src.clientHeight;
-        const dMax = dst.scrollHeight - dst.clientHeight;
-        if (sMax <= 0 || dMax <= 0) return;
+        let target = scrollMapper ? scrollMapper(src, dst) : null;
+        if (target === null) target = dst.scrollTop + (src.scrollTop - prev);
         syncLock = true;
-        dst.scrollTop = src.scrollTop / sMax * dMax;
+        dst.scrollTop = target;
         echo.set(dst, dst.scrollTop);
+        lastTop.set(dst, dst.scrollTop);
         requestAnimationFrame(() => {
           syncLock = false;
         });
@@ -261,6 +305,8 @@ function init() {
     applyReportFilter();
     renderDock();
     renderSync();
+    renderSidebar();
+    renderEditors();
     measure();
   });
   dockResize.addEventListener("mousedown", (e) => {
@@ -268,24 +314,22 @@ function init() {
     const startY = e.clientY;
     const startH = dockBody.getBoundingClientRect().height;
     dockResize.classList.add("dragging");
-    document.body.style.cursor = "row-resize";
-    document.body.style.userSelect = "none";
-    const onMove = (ev) => {
-      const max = Math.max(120, main.clientHeight - 220);
-      const h = Math.round(Math.max(100, Math.min(max, startH + (startY - ev.clientY))));
-      prefs.dockHeight = h;
-      dock.style.setProperty("--dock-h", h + "px");
-    };
-    const onUp = () => {
-      dockResize.classList.remove("dragging");
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-      document.removeEventListener("mousemove", onMove);
-      document.removeEventListener("mouseup", onUp);
-      savePrefs(prefs);
-    };
-    document.addEventListener("mousemove", onMove);
-    document.addEventListener("mouseup", onUp);
+    const maxH = Math.max(120, main.clientHeight - 220);
+    const heightAt = (ev) => Math.round(Math.max(100, Math.min(maxH, startH + (startY - ev.clientY))));
+    startDrag(e, {
+      cursor: "row-resize",
+      axis: "y",
+      guideAt: (ev) => startY - (heightAt(ev) - startH),
+      commit: (ev) => {
+        const h = heightAt(ev);
+        prefs.dockHeight = h;
+        dockBody.style.height = h + "px";
+      },
+      onEnd: () => {
+        dockResize.classList.remove("dragging");
+        savePrefs(prefs);
+      }
+    });
   });
   const reportList = byId("transform-list");
   const reportQuery = byId("report-filter");
@@ -438,17 +482,26 @@ async function dryRunReplacements(report, scripts2, options = {}) {
     rejections.push({ groupId: g2.id, functionName: g2.functionName, scriptId: g2.scriptId, status: g2.status, position, reasons });
   };
   const namesByScript = /* @__PURE__ */ new Map();
+  const partialLocations = (g2) => g2.status === "insufficient" && g2.verifiedLocations && g2.verifiedLocations.length > 0 ? g2.verifiedLocations : null;
   for (const g2 of report.groups) {
-    if (g2.status !== "verified") continue;
+    if (g2.status !== "verified" && !partialLocations(g2)) continue;
     const set = namesByScript.get(g2.scriptId);
     if (set) set.add(g2.functionName);
     else namesByScript.set(g2.scriptId, /* @__PURE__ */ new Set([g2.functionName]));
   }
   const textIndexes = /* @__PURE__ */ new Map();
   for (const g2 of report.groups) {
-    if (g2.status !== "verified") {
+    const partial = partialLocations(g2);
+    if (g2.status !== "verified" && !partial) {
       reject2(g2, null, [{ code: "status-" + g2.status, message: `验证状态是 ${g2.status}，不是 verified，不进入替换候选` }, ...g2.reasons]);
       continue;
+    }
+    if (partial) {
+      for (const loc of g2.callLocations) {
+        if (!partial.some((p) => p.lineNumber === loc.lineNumber && p.columnNumber === loc.columnNumber)) {
+          reject2(g2, loc, [{ code: "status-" + g2.status, message: "这个位置没有独立通过单次观测检查，不进入替换候选" }, ...g2.reasons]);
+        }
+      }
     }
     if (g2.functionSuspect) {
       reject2(g2, null, [{ code: "function-suspect", message: "同一函数存在冲突或静态特征存疑，该函数的映射一律不进入替换候选" }]);
@@ -507,7 +560,7 @@ async function dryRunReplacements(report, scripts2, options = {}) {
       textIndex = buildTextIndex(ast, script.source, namesByScript.get(g2.scriptId) ?? /* @__PURE__ */ new Set());
       textIndexes.set(g2.scriptId, textIndex);
     }
-    for (const loc of g2.callLocations) {
+    for (const loc of partial ?? g2.callLocations) {
       const hits = findCallPathsAt(ast, loc);
       if (hits.length === 0) {
         reject2(g2, loc, [{ code: "call-site-not-found", message: `源码 ${loc.lineNumber + 1}:${loc.columnNumber} 处没有调用表达式：位置无法映射到 AST 节点（脚本内容可能已变化）` }]);
@@ -2502,6 +2555,69 @@ const pauseResizeObserver = new ResizeObserver((entries) => {
 });
 pauseResizeObserver.observe(codeOriginal);
 pauseResizeObserver.observe(codeRecovered);
+function paneOrigins(pre) {
+  const s = activeScript;
+  if (!s) return null;
+  if (pre === codeRecovered) return typeof s.recovered === "string" && Array.isArray(s._recoveredOrigins) ? s._recoveredOrigins : null;
+  if (s._formatted) return Array.isArray(s._formattedOrigins) ? s._formattedOrigins : null;
+  if (!s._rawOrigins) s._rawOrigins = lineStartOffsets(s.source);
+  return s._rawOrigins;
+}
+const originIndex = /* @__PURE__ */ new WeakMap();
+function indexOf(origins) {
+  let idx = originIndex.get(origins);
+  if (idx) return idx;
+  const pairs = [];
+  origins.forEach((o, i) => {
+    if (o >= 0) pairs.push([o, i]);
+  });
+  pairs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const offs = [];
+  const lines = [];
+  for (const [o, i] of pairs) {
+    if (offs.length && offs[offs.length - 1] === o) continue;
+    offs.push(o);
+    lines.push(i);
+  }
+  idx = { offs, lines };
+  originIndex.set(origins, idx);
+  return idx;
+}
+const rowHeightCache = /* @__PURE__ */ new WeakMap();
+function rowHeightOf(pre) {
+  const row = pre.querySelector("tr.code-row");
+  if (!row) return 0;
+  let h = rowHeightCache.get(row);
+  if (!h) {
+    h = row.getBoundingClientRect().height;
+    if (h) rowHeightCache.set(row, h);
+  }
+  return h || 0;
+}
+function mapPaneScroll(src, dst) {
+  const so = paneOrigins(src);
+  const dO = paneOrigins(dst);
+  if (!so || !dO) return null;
+  const sh = rowHeightOf(src);
+  const dh = rowHeightOf(dst);
+  if (!sh || !dh) return null;
+  const pos = src.scrollTop / sh;
+  const i0 = Math.min(so.length - 1, Math.floor(pos));
+  let k = i0;
+  while (k >= 0 && k > i0 - 200 && so[k] < 0) k--;
+  if (k < 0 || so[k] < 0) return null;
+  const { offs, lines } = indexOf(dO);
+  let lo = 0;
+  let hi = offs.length - 1;
+  if (hi < 0 || offs[0] > so[k]) return null;
+  while (lo < hi) {
+    const mid = lo + hi + 1 >> 1;
+    if (offs[mid] <= so[k]) lo = mid;
+    else hi = mid - 1;
+  }
+  return (lines[lo] + (pos - k)) * dh;
+}
+setScrollMapper((src, dst) => mapPaneScroll(src, dst));
 function applyPauseMark(script, scroll) {
   clearPauseRows();
   const none = { original: false, recovered: false };
@@ -2817,29 +2933,26 @@ function setupResize(handle, getTarget, direction, min, max, siblingEl) {
     startSize = target.getBoundingClientRect().width;
     if (siblingEl) siblingStartSize = siblingEl.getBoundingClientRect().width;
     handle.classList.add("dragging");
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-    const onMove = (ev) => {
-      const delta = ev.clientX - startX;
-      const newSize = Math.max(min, Math.min(max, startSize + delta));
-      if (direction === "width") {
-        target.style.width = newSize + "px";
-      } else if (siblingEl) {
-        const total = startSize + siblingStartSize;
-        const newSibling = total - newSize;
-        target.style.flex = `0 0 ${newSize}px`;
-        siblingEl.style.flex = `0 0 ${newSibling}px`;
-      }
+    const total = startSize + siblingStartSize;
+    const sizeAt = (ev) => {
+      const upper = siblingEl ? Math.min(max, total - min) : max;
+      return Math.max(min, Math.min(upper, startSize + (ev.clientX - startX)));
     };
-    const onUp = () => {
-      handle.classList.remove("dragging");
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-      document.removeEventListener("mousemove", onMove);
-      document.removeEventListener("mouseup", onUp);
-    };
-    document.addEventListener("mousemove", onMove);
-    document.addEventListener("mouseup", onUp);
+    startDrag(e, {
+      cursor: "col-resize",
+      axis: "x",
+      guideAt: (ev) => startX + (sizeAt(ev) - startSize),
+      commit: (ev) => {
+        const newSize = sizeAt(ev);
+        if (direction === "width") {
+          target.style.width = newSize + "px";
+        } else if (siblingEl) {
+          target.style.flex = `0 0 ${newSize}px`;
+          siblingEl.style.flex = `0 0 ${total - newSize}px`;
+        }
+      },
+      onEnd: () => handle.classList.remove("dragging")
+    });
   });
 }
 const sidebarEl = document.getElementById("sidebar");

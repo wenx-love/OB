@@ -1,0 +1,280 @@
+{
+  "schema": "ob-recover.ux-accept/1",
+  "runNo": "20261129-U4",
+  "startedAt": "2026-11-28T16:47:32.507Z",
+  "checks": [
+    {
+      "name": "切到左右排列，分隔条可见",
+      "pass": true,
+      "actual": "row"
+    },
+    {
+      "name": "拖动流畅（文件开头）：抽屉与分隔条的正常 / 快速拖动，帧间隔 p95 ≤ 34ms",
+      "pass": true,
+      "actual": {
+        "dockN": {
+          "frames": 196,
+          "p50": 6,
+          "p95": 6,
+          "max": 67
+        },
+        "dockF": {
+          "frames": 211,
+          "p50": 6,
+          "p95": 6,
+          "max": 73
+        },
+        "splitN": {
+          "frames": 200,
+          "p50": 6,
+          "p95": 6,
+          "max": 73
+        },
+        "splitF": {
+          "frames": 211,
+          "p50": 6,
+          "p95": 6,
+          "max": 73
+        }
+      }
+    },
+    {
+      "name": "快速拖动后尺寸落在最后的鼠标位置（文件开头）",
+      "pass": true,
+      "actual": {
+        "afterDock": 104,
+        "expectDock": 104,
+        "afterSplit": 335.16668701171875,
+        "expectLeft": 335
+      }
+    },
+    {
+      "name": "拖动流畅（滚到文件中间）：抽屉与分隔条的正常 / 快速拖动，帧间隔 p95 ≤ 34ms",
+      "pass": true,
+      "actual": {
+        "dockN": {
+          "frames": 192,
+          "p50": 6,
+          "p95": 6,
+          "max": 133
+        },
+        "dockF": {
+          "frames": 211,
+          "p50": 6,
+          "p95": 6,
+          "max": 73
+        },
+        "splitN": {
+          "frames": 572,
+          "p50": 6,
+          "p95": 6,
+          "max": 79
+        },
+        "splitF": {
+          "frames": 415,
+          "p50": 6,
+          "p95": 6,
+          "max": 79
+        }
+      }
+    },
+    {
+      "name": "快速拖动后尺寸落在最后的鼠标位置（文件中间）",
+      "pass": true,
+      "actual": {
+        "afterDock": 100,
+        "expectDock": 100,
+        "afterSplit": 395.16668701171875,
+        "expectLeft": 395
+      }
+    },
+    {
+      "name": "滚轮滚左栏：帧间隔 p95 ≤ 34ms",
+      "pass": false,
+      "actual": {
+        "frames": 260,
+        "p50": 6,
+        "p95": 48,
+        "max": 97
+      }
+    },
+    {
+      "name": "滚左栏后右栏顶部是同一段代码（同一行在两栏离顶部的行数相差不超过 1）",
+      "pass": true,
+      "actual": {
+        "probe": "olMdd: _0x28f994(504, \"YNd@\"),",
+        "leftRow": 0,
+        "rightRow": 0,
+        "ltop": 461,
+        "rtop": 461
+      }
+    },
+    {
+      "name": "反过来滚右栏，左栏也跟到同一段代码",
+      "pass": true,
+      "actual": {
+        "probe": "if (_0x27a7e9[_0x2e3772(780, \"kscl\")](_0x25a264, _0x27a7e9[_0x2e3772(448, \"#V@t\"",
+        "leftRow": 0,
+        "rightRow": 0,
+        "ltop": 750,
+        "rtop": 750
+      }
+    },
+    {
+      "name": "关同步手动对齐后，再开同步滚动：两栏仍对齐在同一段代码",
+      "pass": true,
+      "actual": {
+        "manual": {
+          "probe": "case \"center-top\":",
+          "left": 5356,
+          "right": 5356
+        },
+        "a3": {
+          "probe": "return this.exec(\"Image\", \"getAsDataURL\", e || \"image/jpeg\", t || 90);",
+          "leftRow": 1,
+          "rightRow": 1,
+          "ltop": 5425,
+          "rtop": 5425
+        }
+      }
+    }
+  ],
+  "steps": {
+    "rows": [
+      8928,
+      8928
+    ],
+    "dockOpen": "true",
+    "layout": "row",
+    "split-probe-top": {
+      "handle": [
+        275,
+        36,
+        5,
+        545
+      ],
+      "layout": "row",
+      "flex": ""
+    },
+    "split-after-normal-top": {
+      "flex": "0 0 115.167px",
+      "w": 115.16667175292969,
+      "layout": "row"
+    },
+    "drag-top": {
+      "dockN": {
+        "frames": 196,
+        "p50": 6,
+        "p95": 6,
+        "max": 67
+      },
+      "dockF": {
+        "frames": 211,
+        "p50": 6,
+        "p95": 6,
+        "max": 73
+      },
+      "splitN": {
+        "frames": 200,
+        "p50": 6,
+        "p95": 6,
+        "max": 73
+      },
+      "splitF": {
+        "frames": 211,
+        "p50": 6,
+        "p95": 6,
+        "max": 73
+      },
+      "before": {
+        "dock": 164.0625,
+        "left": 275.16668701171875
+      },
+      "afterDock": 104,
+      "afterSplit": 335.16668701171875
+    },
+    "split-probe-middle": {
+      "handle": [
+        335,
+        36,
+        5,
+        549
+      ],
+      "layout": "row",
+      "flex": "0 0 335.167px"
+    },
+    "split-after-normal-middle": {
+      "flex": "0 0 175.167px",
+      "w": 175.1666717529297,
+      "layout": "row"
+    },
+    "drag-middle": {
+      "dockN": {
+        "frames": 192,
+        "p50": 6,
+        "p95": 6,
+        "max": 133
+      },
+      "dockF": {
+        "frames": 211,
+        "p50": 6,
+        "p95": 6,
+        "max": 73
+      },
+      "splitN": {
+        "frames": 572,
+        "p50": 6,
+        "p95": 6,
+        "max": 79
+      },
+      "splitF": {
+        "frames": 415,
+        "p50": 6,
+        "p95": 6,
+        "max": 79
+      },
+      "before": {
+        "dock": 104,
+        "left": 335.16668701171875
+      },
+      "afterDock": 100,
+      "afterSplit": 395.16668701171875
+    },
+    "wheelOff": {
+      "frames": 251,
+      "p50": 6,
+      "p95": 30,
+      "max": 36
+    },
+    "wheel": {
+      "wheelM": {
+        "frames": 260,
+        "p50": 6,
+        "p95": 48,
+        "max": 97
+      },
+      "a1": {
+        "probe": "olMdd: _0x28f994(504, \"YNd@\"),",
+        "leftRow": 0,
+        "rightRow": 0,
+        "ltop": 461,
+        "rtop": 461
+      }
+    },
+    "manualAlign": {
+      "manual": {
+        "probe": "case \"center-top\":",
+        "left": 5356,
+        "right": 5356
+      },
+      "a3": {
+        "probe": "return this.exec(\"Image\", \"getAsDataURL\", e || \"image/jpeg\", t || 90);",
+        "leftRow": 1,
+        "rightRow": 1,
+        "ltop": 5425,
+        "rtop": 5425
+      }
+    }
+  },
+  "finishedAt": "2026-11-28T16:48:27.199Z"
+}
