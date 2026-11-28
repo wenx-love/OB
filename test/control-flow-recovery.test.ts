@@ -255,6 +255,58 @@ describe('反例：无法证明等价时保留原结构并给出原因', () => {
     });
   }
 
+  // Codex 2026-11-28 复核指出的四种情况：展开会改变原程序行为，必须保留原结构
+  it('循环条件有副作用：while (!![f()]) 每轮都调用 f → loop-shape', () => {
+    const src = dispatcher('"0|1"', [cont('0'), cont('1')].join('\n'), { loop: 'while (!![trace.push("t")])' });
+    const r = unflatten(src);
+    expect(run(src)).toBe('ok:t,c0,t,c1,t,after');
+    expect(r.rejected.map((x) => x.code)).toEqual(['loop-shape']);
+    expect(run(r.code)).toBe(run(src));
+  });
+
+  it('下标是 const：原程序 index++ 抛 TypeError → index-rewritten', () => {
+    const src = dispatcher('"0|1"', [cont('0'), cont('1')].join('\n')).replace('var order = "0|1".split("|"), index = 0;', 'var order = "0|1".split("|");\n  const index = 0;');
+    const r = unflatten(src);
+    expect(run(src)).toMatch(/^throw:Assignment to constant variable/);
+    expect(r.rejected.map((x) => x.code)).toEqual(['index-rewritten']);
+    expect(run(r.code)).toBe(run(src));
+  });
+
+  it('未执行的 case 里有 let：它在整个 switch 块里遮蔽外层同名变量（TDZ）→ dead-case-declaration', () => {
+    const src = dispatcher('"0"', ['      case "0":\n        trace.push(typeof label === "string" ? label : "x");\n        continue;', '      case "1":\n        let label = "inner";\n        continue;'].join('\n'), { pre: '  var label = "outer";' });
+    const r = unflatten(src);
+    expect(run(src)).toMatch(/^throw:Cannot access 'label' before initialization/);
+    expect(r.rejected.map((x) => x.code)).toEqual(['dead-case-declaration']);
+    expect(run(r.code)).toBe(run(src));
+  });
+
+  it('调度变量在脚本顶层（全局变量，别的脚本可以读写，删掉会改变全局对象）→ global-binding', () => {
+    const src = [
+      'var trace = [];',
+      'var order = "1|0".split("|"), index = 0;',
+      'while (true) { switch (order[index++]) { case "0": trace.push("c0"); continue; case "1": trace.push("c1"); continue; } break; }',
+      'trace.join(",") + ":" + typeof globalThis.order + ":" + globalThis.index;',
+    ].join('\n');
+    const r = unflatten(src);
+    expect(run(src)).toBe('ok:c1,c0:object:3');
+    expect(r.rejected.map((x) => x.code)).toEqual(['global-binding']);
+    expect(run(r.code)).toBe(run(src));
+  });
+
+  it('case 里有单独的字符串语句：展开到函数体开头会变成 "use strict" 指令 → directive-like', () => {
+    const src = [
+      '(function () {',
+      '  var order = "0|1".split("|"), index = 0;',
+      '  while (true) { switch (order[index++]) { case "0": "use strict"; continue; case "1": undeclaredName = 1; continue; } break; }',
+      '  return typeof undeclaredName;',
+      '})()',
+    ].join('\n');
+    const r = unflatten(src);
+    expect(run(src)).toBe('ok:number');
+    expect(r.rejected.map((x) => x.code)).toEqual(['directive-like']);
+    expect(run(r.code)).toBe(run(src));
+  });
+
   it('声明在循环之后（进入循环时还是 undefined）→ declaration-not-before', () => {
     const src = [
       '(function () {',

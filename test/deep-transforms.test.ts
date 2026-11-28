@@ -21,8 +21,9 @@ function apply(code: string, fn: (ast: any) => any): { code: string; result: any
 
 describe('deep-transforms', () => {
   describe('controlFlowRecovery', () => {
-    it('should reorder switch/while pattern', () => {
+    it('should reorder switch/while pattern (inside a function; script top-level dispatch vars are globals and stay unexpanded)', () => {
       const code = `
+        function f() {
         var _0xa = "1|0|2".split("|");
         var _0xi = 0;
         while (true) {
@@ -39,6 +40,7 @@ describe('deep-transforms', () => {
           }
           break;
         }
+        }
       `;
       const { code: output, result } = apply(code, controlFlowRecovery);
       expect(result.count).toBe(1);
@@ -51,6 +53,10 @@ describe('deep-transforms', () => {
       expect(firstIdx).toBeLessThan(secondIdx);
       expect(secondIdx).toBeLessThan(thirdIdx);
       expect(output).not.toContain('split');
+      // 同样的调度写在脚本顶层：调度变量是全局变量，别的脚本可以读写，保留原结构
+      const top = apply(code.replace('function f() {', '{'), controlFlowRecovery);
+      expect(top.result.count).toBe(0);
+      expect(top.result.rejected.map((x: any) => x.code)).toEqual(['global-binding']);
     });
   });
 

@@ -22,14 +22,16 @@
  *   - 顺序表只在声明处由字符串字面量 split 得到，之后除调度处外没有任何读写（不会被改写、不会外泄）；
  *   - 下标的初值是非负整数字面量，之后只在调度处自增；
  *   - 两者的声明在循环之前、同一语句列表里（或在 for 的初始化里），所以每次进入循环时都是初值；
+ *     不在脚本顶层（全局变量可被别的脚本读写）；下标不是 const（原程序的 I++ 会抛 TypeError）；
  *   - 所在作用域里没有 with / 直接 eval（否则绑定分析不可信）；
- *   - 循环体正好是 switch 加一条不带标签的 break，循环没有标签、没有更新表达式；
+ *   - 循环体正好是 switch 加一条不带标签的 break，循环没有标签、没有更新表达式，条件是无副作用的恒真字面量；
  *   - case 的判定值都是互不相同的字符串字面量，没有 default；
  *   - 被执行的每个 case 都以 continue / break / return / throw 结尾（不贯穿到下一项），
  *     其余语句里没有指向本循环或本 switch 的 break / continue（跳转效果无法确定）；
  *     顶层没有 let / const / class / 函数声明（移到外层会改变作用域）；
  *     每个 case 最多执行一次（展开后每条语句与原文一一对应）；
- *   - 没被执行到的 case 里没有 var / 函数声明（删掉会改变变量提升）。
+ *   - 没被执行到的 case 里没有 var / 函数声明（删掉会改变变量提升），顶层也没有 let / const / class
+ *     （它们在整个 switch 块里建立绑定，会遮蔽外层同名变量）。
  *
  * 展开时移动的是原来的语句节点（不复制），每条语句都保留原文 start / end，
  * 记录里给出循环、每段 case 和每条语句的原文区间，供右栏把展开结果对回原文位置。
@@ -95,7 +97,9 @@ export type DispatchRejectCode =
   | 'jump-unknown'
   | 'lexical-declaration'
   | 'case-repeated'
-  | 'dead-case-declaration';
+  | 'dead-case-declaration'
+  | 'global-binding'
+  | 'directive-like';
 
 export interface DispatchUnflattenRejection {
   loop: SourceRange;
@@ -135,7 +139,8 @@ function isTruthyConstant(test: t.Expression | null | undefined): boolean {
     if (t.isNumericLiteral(a)) return a.value === 0 || Number.isNaN(a.value);
     if (t.isStringLiteral(a)) return a.value === '';
     if (t.isBooleanLiteral(a)) return !a.value;
-    if (t.isUnaryExpression(a, { operator: '!' }) && t.isArrayExpression(a.argument)) return true; // !![]
+    // !![]：只接受空数组；!![f()] 每轮都会求值数组元素，有副作用
+    if (t.isUnaryExpression(a, { operator: '!' }) && t.isArrayExpression(a.argument) && a.argument.elements.length === 0) return true;
   }
   return false;
 }
@@ -266,6 +271,8 @@ function analyse(loopPath: NodePath<t.WhileStatement | t.ForStatement>, sw: t.Sw
   const orderDecl = orderBinding.path.node as t.VariableDeclarator;
   const orderTable = literalSplit(orderDecl.init);
   if (!orderTable) throw new Reject('order-not-literal', '调度表 ' + orderName + ' 的初值不是字符串字面量的 split');
+  // 下标是 const 时，原程序第一次执行 I++ 就抛 TypeError；展开后不再抛
+  if (indexBinding.kind === 'const') throw new Reject('index-rewritten', '下标 ' + indexName + ' 是 const：原程序的 ' + indexName + '++ 会抛 TypeError');
   const indexDecl = indexBinding.path.node as t.VariableDeclarator;
   const idx = indexDecl.init;
   if (!t.isNumericLiteral(idx) || !Number.isInteger(idx.value) || idx.value < 0) throw new Reject('index-rewritten', '下标 ' + indexName + ' 的初值不是非负整数字面量');
@@ -286,6 +293,10 @@ function analyse(loopPath: NodePath<t.WhileStatement | t.ForStatement>, sw: t.Sw
 
   // 声明位置：for 的初始化里，或同一语句列表里、循环之前
   for (const b of [orderBinding, indexBinding]) {
+    // 脚本顶层的绑定是全局的：别的脚本、window.X 都能读写，本文件的引用分析看不到；删掉声明还会改变全局对象
+    if (t.isProgram(b.scope.block) && (b.scope.block as t.Program).sourceType !== 'module') {
+      throw new Reject('global-binding', b.identifier.name + ' 声明在脚本顶层，是全局变量，别的脚本可能读写');
+    }
     const declStmt = b.path.parentPath;
     if (!declStmt || !declStmt.isVariableDeclaration()) throw new Reject('declaration-not-before', '找不到 ' + b.identifier.name + ' 的声明语句');
     const inForInit = t.isForStatement(loop) && loop.init === declStmt.node;
@@ -331,6 +342,8 @@ function analyse(loopPath: NodePath<t.WhileStatement | t.ForStatement>, sw: t.Sw
     const keep = term === 'continue' || term === 'break' ? cons.slice(0, -1) : cons;
     for (const s of keep) {
       if (isLexicalTopLevel(s)) throw new Reject('lexical-declaration', 'case "' + key + '" 顶层有 let / const / class / 函数声明，移到外层会改变作用域');
+      // 单独的字符串语句移到函数体开头会变成指令（例如 "use strict"），改变整个函数的严格模式
+      if (t.isExpressionStatement(s) && t.isStringLiteral(s.expression)) throw new Reject('directive-like', 'case "' + key + '" 里有单独的字符串语句，展开后可能成为指令序言');
       if (hasEscapingJump(s)) throw new Reject('jump-unknown', 'case "' + key + '" 里有指向本循环或本 switch 的 break / continue，跳转效果无法确定');
     }
     executed.push(key);
@@ -342,6 +355,9 @@ function analyse(loopPath: NodePath<t.WhileStatement | t.ForStatement>, sw: t.Sw
 
   const dropped = sw.cases.filter((_, i) => !visited.has(i));
   for (const c of dropped) {
+    if (c.consequent.some(isLexicalTopLevel)) {
+      throw new Reject('dead-case-declaration', 'case "' + (c.test as t.StringLiteral).value + '" 没被执行，但顶层有 let / const / class 声明：它在整个 switch 块里遮蔽外层同名变量，删掉会改变名字解析');
+    }
     if (c.consequent.some(hasHoistedDeclaration)) {
       throw new Reject('dead-case-declaration', 'case "' + (c.test as t.StringLiteral).value + '" 没被执行，但里面有 var / 函数声明，删掉会改变变量提升');
     }
