@@ -318,7 +318,19 @@ function programIndex(anyPath) {
     CallExpression(p) {
       if (libExports.isIdentifier(p.node.callee, { name: "eval" })) built.evals.push(p);
       const callee = globalChain(p.node.callee, p.scope);
-      if (callee && DEFINE_CALLS.has(callee.join(".")) && p.node.arguments[0]) patch(globalChain(p.node.arguments[0], p.scope));
+      if (callee && DEFINE_CALLS.has(callee.join(".")) && p.node.arguments[0]) {
+        const target = globalChain(p.node.arguments[0], p.scope);
+        patch(target);
+        if (target && target.length === 1 && GLOBAL_ROOTS.has(target[0]) && built.builtinPatches.length < 20) built.builtinPatches.push(callee.join(".") + "(" + target[0] + ", …)");
+      }
+    },
+    // Reflect.set?.(window, "Array", …)、Object.defineProperty?.(…)：可选调用同样检查
+    OptionalCallExpression(p) {
+      const callee = globalChain(p.node.callee, p.scope);
+      if (!callee || !DEFINE_CALLS.has(callee.join(".")) || !p.node.arguments[0]) return;
+      const target = globalChain(p.node.arguments[0], p.scope);
+      patch(target);
+      if (target && target.length === 1 && GLOBAL_ROOTS.has(target[0]) && built.builtinPatches.length < 20) built.builtinPatches.push(callee.join(".") + "?.(" + target[0] + ", …)");
     },
     AssignmentExpression(p) {
       const left = p.node.left;
@@ -342,6 +354,11 @@ function programIndex(anyPath) {
       if (thisIsGlobal(p.scope)) valueUse(p);
     },
     // g.Array、this.Object（g 可能是全局对象的别名）：以属性名触发同样的值使用检查（K 行第六轮）
+    OptionalMemberExpression(p) {
+      const pr = p.node.property;
+      const name = !p.node.computed && libExports.isIdentifier(pr) ? pr.name : libExports.isStringLiteral(pr) ? pr.value : null;
+      if (name && BUILTIN_ROOTS.has(name)) valueUse(p);
+    },
     MemberExpression(p) {
       const pr = p.node.property;
       const name = !p.node.computed && libExports.isIdentifier(pr) ? pr.name : libExports.isStringLiteral(pr) ? pr.value : null;
@@ -360,7 +377,7 @@ function programIndex(anyPath) {
       let top = p;
       for (; ; ) {
         const par = top.parentPath;
-        if (par?.isMemberExpression() && par.node.object === top.node) top = par;
+        if ((par?.isMemberExpression() || par?.isOptionalMemberExpression()) && par.node.object === top.node) top = par;
         else if (par?.isSequenceExpression() && par.node.expressions[par.node.expressions.length - 1] === top.node && par.parentPath?.isMemberExpression() && par.parentPath.node.object === par.node) top = par;
         else break;
       }
@@ -567,7 +584,7 @@ function globalChain(n, scope) {
   const chain = [];
   let cur = n;
   for (; ; ) {
-    if (libExports.isMemberExpression(cur)) {
+    if (libExports.isMemberExpression(cur) || libExports.isOptionalMemberExpression(cur)) {
       chain.unshift(!cur.computed && libExports.isIdentifier(cur.property) ? cur.property.name : libExports.isStringLiteral(cur.property) ? cur.property.value : "[computed]");
       cur = cur.object;
     } else if (libExports.isSequenceExpression(cur)) {
@@ -882,6 +899,7 @@ function proveCache(fn, root, cache) {
   let integerKeyArgs = false;
   let eNumbers = [];
   let eHasString = false;
+  let eString = null;
   const assumptions = [];
   if (libExports.isIdentifier(init)) pId = init;
   else if (libExports.isBinaryExpression(init, { operator: "+" })) {
@@ -913,8 +931,10 @@ function proveCache(fn, root, cache) {
     integerKeyArgs = true;
     eNumbers = elements.values.filter((v) => typeof v === "number");
   } else if (libExports.isNumericLiteral(other)) eNumbers = [other.value];
-  else if (libExports.isStringLiteral(other)) eHasString = true;
-  else if (other) return bad("缓存键里形参之外的字面量不是数字或字符串（布尔值、null 与数字相加会改变键的含义）");
+  else if (libExports.isStringLiteral(other)) {
+    eHasString = true;
+    eString = other.value;
+  } else if (other) return bad("缓存键里形参之外的字面量不是数字或字符串（布尔值、null 与数字相加会改变键的含义）");
   const topLevel = fn.node.body.body;
   const keyStmt = kb.path.parentPath.node;
   const keyIndex = topLevel.indexOf(keyStmt);
@@ -953,6 +973,10 @@ function proveCache(fn, root, cache) {
       if (initKinds.has("arguments")) {
         const hitArg = numericKeys.find((k2) => Number.isInteger(k2) && k2 >= 0 && k2 < outer.node.params.length);
         if (hitArg !== void 0) return bad(`缓存对象是 arguments，键 ${hitArg} 会读到第一次调用的实参`);
+        if (eString !== null) {
+          const ks = (Object.is(pv, -0) ? "0" : String(pv)) + eString;
+          if (/^(0|[1-9][0-9]*)$/.test(ks) && Number(ks) < outer.node.params.length) return bad(`缓存对象是 arguments，键 "${ks}" 会读到第一次调用的实参`);
+        }
       }
     } else {
       return bad("键对应的实参不是数字：字符串实参拼成的键可能与缓存对象自带的属性（length、constructor 等）同名");
@@ -998,7 +1022,9 @@ function helperReturnedArray(hp) {
   if (!libExports.isAssignmentExpression(assign) || !libExports.isFunctionExpression(assign.right)) return null;
   const inner = assign.right.body.body;
   if (inner.length !== 1 || !libExports.isReturnStatement(inner[0]) || !libExports.isIdentifier(inner[0].argument)) return null;
-  const xb = hp.scope.getBinding(inner[0].argument.name);
+  if (assign.right.params.length > 0) return null;
+  const innerFn = hb.constantViolations[0].get("right");
+  const xb = innerFn.scope.getBinding(inner[0].argument.name);
   if (!xb || xb.scope !== hp.scope || xb.constantViolations.length > 0 || !xb.path.isVariableDeclarator()) return null;
   const init = xb.path.get("init");
   return init.node && provablyArrayNode(init.node) ? init : null;

@@ -72,7 +72,21 @@ export function programIndex(anyPath: NodePath): ProgramIndex {
     CallExpression(p) {
       if (t.isIdentifier(p.node.callee, { name: 'eval' })) built.evals.push(p);
       const callee = globalChain(p.node.callee, p.scope);
-      if (callee && DEFINE_CALLS.has(callee.join('.')) && p.node.arguments[0]) patch(globalChain(p.node.arguments[0], p.scope));
+      if (callee && DEFINE_CALLS.has(callee.join('.')) && p.node.arguments[0]) {
+        const target = globalChain(p.node.arguments[0], p.scope);
+        patch(target);
+        // K 行第七轮：直接改写全局对象的属性（Object.defineProperty(window, "Array", …)、Object.assign(window, {Array: …})、Reflect.set(window, "Array", …)）。
+        // 目标就是全局对象本身时一律按可能改写内置对象处理，不去分析属性名是否为字面量
+        if (target && target.length === 1 && GLOBAL_ROOTS.has(target[0]) && built.builtinPatches.length < 20) built.builtinPatches.push(callee.join('.') + '(' + target[0] + ', …)');
+      }
+    },
+    // Reflect.set?.(window, "Array", …)、Object.defineProperty?.(…)：可选调用同样检查
+    OptionalCallExpression(p) {
+      const callee = globalChain(p.node.callee, p.scope);
+      if (!callee || !DEFINE_CALLS.has(callee.join('.')) || !p.node.arguments[0]) return;
+      const target = globalChain(p.node.arguments[0], p.scope);
+      patch(target);
+      if (target && target.length === 1 && GLOBAL_ROOTS.has(target[0]) && built.builtinPatches.length < 20) built.builtinPatches.push(callee.join('.') + '?.(' + target[0] + ', …)');
     },
     AssignmentExpression(p) {
       const left = p.node.left;
@@ -90,6 +104,11 @@ export function programIndex(anyPath: NodePath): ProgramIndex {
     },
     ThisExpression(p) { if (thisIsGlobal(p.scope)) valueUse(p); },
     // g.Array、this.Object（g 可能是全局对象的别名）：以属性名触发同样的值使用检查（K 行第六轮）
+    OptionalMemberExpression(p) {
+      const pr = p.node.property;
+      const name = !p.node.computed && t.isIdentifier(pr) ? pr.name : t.isStringLiteral(pr) ? pr.value : null;
+      if (name && BUILTIN_ROOTS.has(name)) valueUse(p);
+    },
     MemberExpression(p) {
       const pr = p.node.property;
       const name = !p.node.computed && t.isIdentifier(pr) ? pr.name : t.isStringLiteral(pr) ? pr.value : null;
@@ -109,7 +128,7 @@ export function programIndex(anyPath: NodePath): ProgramIndex {
       // 向外取完整的成员链；(0, globalThis).Array 这样的序列表达式，最后一段的值就是整个表达式的值
       for (;;) {
         const par = top.parentPath;
-        if (par?.isMemberExpression() && par.node.object === top.node) top = par;
+        if ((par?.isMemberExpression() || par?.isOptionalMemberExpression()) && (par.node as t.MemberExpression).object === top.node) top = par;
         else if (par?.isSequenceExpression() && par.node.expressions[par.node.expressions.length - 1] === top.node && par.parentPath?.isMemberExpression() && par.parentPath.node.object === par.node) top = par;
         else break;
       }
@@ -326,7 +345,7 @@ function globalChain(n: t.Node, scope: Scope): string[] | null {
   const chain: string[] = [];
   let cur: t.Node = n;
   for (;;) {
-    if (t.isMemberExpression(cur)) {
+    if (t.isMemberExpression(cur) || t.isOptionalMemberExpression(cur)) { // window?.Array（K 行第七轮）
       chain.unshift(!cur.computed && t.isIdentifier(cur.property) ? cur.property.name : t.isStringLiteral(cur.property) ? cur.property.value : '[computed]');
       cur = cur.object;
     } else if (t.isSequenceExpression(cur)) {

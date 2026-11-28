@@ -24,7 +24,7 @@ const expectedL3 = {
 const l1 = registry.samples.find((s) => s.id === 'l1-qccqcc-hangzhou');
 check(!!l1, 'missing L1 sample');
 if (l1) {
-  check(l1.status === 'blocked', 'L1 status changed');
+  check(l1.status === 'passed', 'L1 status is not passed after independent confirmation');
   check(l1.referenceReady === true, 'L1 referenceReady not true');
   check(l1.referenceSites === 823, 'L1 referenceSites != 823');
   check(existsSync(ROOT + l1.referenceVm), 'L1 vm reference missing');

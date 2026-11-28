@@ -69,7 +69,7 @@ describe('L2 固定源码：本地生成种子样本（不是真实网站样本�
       expect(bytesOf(shared.source)).toBe(shared.seed.bytes);
     });
 
-    it('本地生成样本没有被标成真实网站样本；L1 目标站点仍未被登记为可用的通过样本', () => {
+    it('本地生成样本没有被标成真实网站样本；L1 目标站点已登记为可用的通过样本', () => {
       expect(shared.seed.layer).toBe('L2');
       expect(shared.seed.kind).toBe('local-generated');
       expect(shared.seed.isRealSiteSample).toBe(false);
@@ -78,9 +78,9 @@ describe('L2 固定源码：本地生成种子样本（不是真实网站样本�
       // 真实网站样本只允许是 L1，且必须带 real-site 类型：不允许任何非 L1 样本混入 isRealSiteSample=true
       const realSites = shared.registry.samples.filter((s) => s.isRealSiteSample);
       expect(realSites.every((s) => s.layer === 'L1' && s.kind === 'real-site')).toBe(true);
-      // L1 的登记状态是 blocked（跑过但因验证层全部拒绝而未通过），不是任何"通过/可用"状态
+      // L1 的登记状态是 passed：独立确认了 run j-20261128-06 的 L1 结果
       const l1Sample = shared.registry.samples.find((s) => s.layer === 'L1');
-      expect(l1Sample?.status).toBe('blocked');
+      expect(l1Sample?.status).toBe('passed');
       // planner 里"待用户确认站点"的条目仍未消费：授权边界不变
       const l1 = shared.registry.plannedSamples.find((s) => s.layer === 'L1');
       expect(l1?.status).toBe('blocked-awaiting-user');

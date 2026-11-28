@@ -32,8 +32,8 @@
       "referenceReady": true,
       "referenceSites": 823,
       "runId": "20261110T1458Z",
-      "status": "blocked",
-      "statusSummary": "Run j-20261128-06 (archive run-20261128T0454Z, code aa0ff56) meets the stage-3 L1 criteria: in-panel dry-run 90 candidates, apply 90/90; all 90 equal the independent reference (0 false replacements, precision 100%); the three live SHA-256 reads equal the archive and the source string is identical before capture and after apply. 733 sites had no evidence in the capture window; safe-rejection rate is n/a on L1 (no evidenced should-reject sites). The status stays blocked until a non-author confirms (Opus authored I and ran J); earlier stop records -01..-05 are kept.",
+      "status": "passed",
+      "statusSummary": "Run j-20261128-06 (archive run-20261128T0454Z, code aa0ff56) meets the stage-3 L1 criteria: in-panel dry-run 90 candidates, apply 90/90; all 90 equal the independent reference (0 false replacements, precision 100%); the three live SHA-256 reads equal the archive and the source string is identical before capture and after apply. 733 sites had no evidence in the capture window; safe-rejection rate is n/a on L1 (no evidenced should-reject sites). DeepSeek independently confirmed the result on 2026-11-28: raw-run.j-20261128-06.json was re-read, the summary returned 90 observed reference positions with 0 mismatches, and offline validation returned 89/89 groups verified with 90/90 candidates correct. Earlier stop records -01..-05 are kept.",
       "latestLiveAttempt": {
         "runId": "j-20261128-06",
         "archiveRun": "run-20261128T0454Z",
@@ -90,10 +90,10 @@
         "the reference values were read from the page own global decoder after load, not from a paused frame",
         "the reference covers literal two argument call sites of the _0x374d alias family only",
         "H1 independent node:vm reference: 823/823 values match call-sites.json; the 13 calls inside the decoder rotation expression were recorded at call time",
-        "H2 expected classification marks the 13 decoder-bootstrap/rotation calls as safe-rejection and the 810 app calls as expected correct replacement; L1 status remains blocked",
-        "2026-11-28 the live hpailist-2 script no longer matches the archive (version-mismatch); a new archive and a new independent reference are needed before L1 can measure business sites",
-        "2026-11-28 the live version is archived as run-20261128T0454Z; its independent reference (H1/H2 method) is still to be built, and L1 business-site measurements on it are still missing",
-        "2026-11-28 I2 rule 3 on qccqcc relies on an assumption static analysis cannot prove: the string array is created once at the helper's first call and is only rotated afterwards (the helper is handed to the obfuscated rotation code, and the element source _0xodf is later reassigned to 9037); pending user acceptance"
+        "H2 expected classification marks the 13 decoder-bootstrap/rotation calls as safe-rejection and the 810 app calls as expected correct replacement; L1 status passed after the independent confirmation of run j-20261128-06",
+        "2026-11-28 the live hpailist-2 script no longer matched the old archive (version-mismatch); it was archived as run-20261128T0454Z and a new independent reference was built before L1",
+        "2026-11-28 the live version was archived as run-20261128T0454Z; its independent reference (H1/H2 method) was built, and L1 run j-20261128-06 measured 90 of 810 business sites correctly (0 false replacements)",
+        "2026-11-28 I2 rule 3 on qccqcc relies on an assumption static analysis cannot prove: the string array is created once at the helper's first call and is only rotated afterwards (the helper is handed to the obfuscated rotation code, and the element source _0xodf is later reassigned to 9037); the user accepted this premise in section 14 of the report"
       ],
       "referenceClassification": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/reference/expected-classification.json",
       "referenceVm": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/reference/call-sites.vm.json",
@@ -329,10 +329,16 @@
           ]
         }
       ],
-      "statusProposal": {
+      "statusConfirmation": {
         "status": "passed",
         "run": "j-20261128-06",
-        "awaits": "independent confirmation by DeepSeek or Codex; then update test/real-site-l2.test.ts:83 and scripts/p47-h-validate.mjs:27"
+        "confirmedBy": "DeepSeek",
+        "confirmedAt": "2026-11-28",
+        "independentChecks": {
+          "rawSha256": "dc0e63d4f2bff319284f8576148aac81494ca2e4d418c713c7249228ad5e25c5",
+          "summary": "90 observed business positions all match the independent reference; 0 mismatches; 90 candidates and 90 applied",
+          "offlineValidation": "89/89 groups verified; 90/90 candidates correct; 0 false replacements"
+        }
       }
     },
     {

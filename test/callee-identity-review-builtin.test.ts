@@ -92,4 +92,12 @@ describe('e4115d6 built-in patch check', () => {
   it('rejects replacing the global Array property with Object.defineProperty', () => {
     expect(withHelper('Object.defineProperty(window, "Array", { value: function () {} });').ok).toBe(false);
   });
+
+  it('rejects replacing the global Array property with Object.assign', () => {
+    expect(withHelper('Object.assign(window, { Array: function () {} });').ok).toBe(false);
+  });
+
+  it('rejects replacing the global Array property with Reflect.set', () => {
+    expect(withHelper('Reflect.set(window, "Array", function () {});').ok).toBe(false);
+  });
 });

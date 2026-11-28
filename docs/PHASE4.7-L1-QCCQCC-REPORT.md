@@ -370,3 +370,16 @@ DeepSeek 新增 7 例，其中 6 例确实能绕过，已修复；1 例是测试
 3. 确认无误后，把 registry 中 L1 的 `status` 改为通过，并同步修改守着「L1 仍为 blocked」的两处断言：`test/real-site-l2.test.ts` 第 83 行、`scripts/p47-h-validate.mjs` 第 27 行。
 
 [原始记录](../test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/observed/raw-run.j-20261128-06.json) · [逐位置统计](../test/acceptance/p47-j-l1-sites-j-20261128-06.json) · [离线判定](../test/acceptance/p47-j-l1-offline-validate-j-20261128-06.json)
+
+## 18. 2026-11-28 L1 独立确认通过；K 行第七轮
+
+**L1 状态改为 `passed`（DeepSeek 独立确认）。** DeepSeek 重读了 `raw-run.j-20261128-06.json`（SHA-256 `dc0e63d4…`，Opus 复算一致），重跑了逐位置统计与离线判定：90 个已观测业务位置全部与参考一致，89/89 组 verified，90/90 候选正确，误替换 0。registry 已写入 `statusConfirmation`，两处 blocked 守卫断言（`test/real-site-l2.test.ts`、`scripts/p47-h-validate.mjs`）已同步改为 passed。
+
+**K 行第七轮（复核 `aa0ff56`）的 6 例已修**
+
+- 可选成员链 `window?.Array`、可选调用 `Reflect.set?.(…)` 按普通成员和调用处理。
+- `Object.defineProperty`、`Object.assign`、`Reflect.set` 等改写函数，目标是全局对象本身时（`window`、`globalThis`、`self`、顶层 `this`），一律按可能改写内置对象处理。
+- 缓存对象是 arguments、键为 `P + 字符串字面量` 时，按具体实参算出键串：后缀为空或全是数字时，可能拼成实参下标（`i + ""` 就是 `"0"`、`"1"`），这类情况拒绝。
+- 自替换辅助函数的内层函数不得有形参，返回的名字在内层作用域里解析，排除 `function (X) { return X; }` 这类遮蔽。
+
+**修复不改变已确认的 L1 结果**　用新代码重算 `j-20261128-06` 的同一批记录，得到 90 个候选，位置与替换值和 `aa0ff56` 完全相同，误替换 0（[记录](../test/acceptance/p47-j-l1-offline-validate-j-20261128-06-r7.json)）。**回归**：`npx vitest run` → 67 个文件，790 通过、5 跳过、0 失败；`node scripts/p47-h-validate.mjs` 通过；L3 误替换 0；qccqcc 822/823；真实 Chrome 155：`O24` 15/15、`O25` 7/7、同文档导航 `O8` 5/5。dist：panel `3371bd93eb16`、sandbox `1f8436ea2ab6`。

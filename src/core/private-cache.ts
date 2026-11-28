@@ -139,6 +139,7 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
   // 键里可能出现的数字部分（E 为数字字面量或数组的数字取值），以及 E 是否为字符串；用来检查键会不会与缓存对象自带的属性同名
   let eNumbers: number[] = [];
   let eHasString = false;
+  let eString: string | null = null;
   const assumptions: string[] = [];
   if (t.isIdentifier(init)) pId = init;
   else if (t.isBinaryExpression(init, { operator: '+' })) {
@@ -167,7 +168,7 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
     integerKeyArgs = true;
     eNumbers = elements.values.filter((v): v is number => typeof v === 'number');
   } else if (t.isNumericLiteral(other)) eNumbers = [other.value];
-  else if (t.isStringLiteral(other)) eHasString = true;
+  else if (t.isStringLiteral(other)) { eHasString = true; eString = other.value; }
   else if (other) return bad('缓存键里形参之外的字面量不是数字或字符串（布尔值、null 与数字相加会改变键的含义）');
   const topLevel = (fn.node.body as t.BlockStatement).body;
   const keyStmt = kb.path.parentPath!.node;
@@ -215,6 +216,11 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
       if (initKinds.has('arguments')) {
         const hitArg = numericKeys.find((k) => Number.isInteger(k) && k >= 0 && k < outer.node.params.length);
         if (hitArg !== undefined) return bad(`缓存对象是 arguments，键 ${hitArg} 会读到第一次调用的实参`);
+        // K 行第七轮：键 = String(P) + 字符串字面量时，后缀为空或全是数字，拼出来的仍可能是实参下标（i + "" 就是 "0"、"1"）
+        if (eString !== null) {
+          const ks = (Object.is(pv, -0) ? '0' : String(pv)) + eString;
+          if (/^(0|[1-9][0-9]*)$/.test(ks) && Number(ks) < outer.node.params.length) return bad(`缓存对象是 arguments，键 "${ks}" 会读到第一次调用的实参`);
+        }
       }
     } else {
       return bad('键对应的实参不是数字：字符串实参拼成的键可能与缓存对象自带的属性（length、constructor 等）同名');
@@ -271,7 +277,10 @@ function helperReturnedArray(hp: NodePath<t.FunctionDeclaration>): NodePath | nu
   if (!t.isAssignmentExpression(assign) || !t.isFunctionExpression(assign.right)) return null;
   const inner = assign.right.body.body;
   if (inner.length !== 1 || !t.isReturnStatement(inner[0]) || !t.isIdentifier(inner[0].argument)) return null;
-  const xb = hp.scope.getBinding(inner[0].argument.name);
+  // K 行第七轮：内层函数的形参或局部变量可能遮蔽外层的 X（function (X) { return X; } 返回的是实参）：在内层函数的作用域里解析
+  if (assign.right.params.length > 0) return null;
+  const innerFn = hb.constantViolations[0].get('right') as NodePath;
+  const xb = innerFn.scope.getBinding(inner[0].argument.name);
   if (!xb || xb.scope !== hp.scope || xb.constantViolations.length > 0 || !xb.path.isVariableDeclarator()) return null;
   const init = xb.path.get('init') as NodePath;
   return init.node && provablyArrayNode(init.node) ? init : null;
