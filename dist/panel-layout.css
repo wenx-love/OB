@@ -5,9 +5,9 @@
 :root {
   --bar-h: 28px;
   --ctl-h: 24px;
-  --line: #3e3e42;
-  --bar-bg: #2d2d30;
-  --muted: #858585;
+  --line: #dbdbdd;
+  --bar-bg: #e5e5e6;
+  --muted: #6e6e6e;
   --accent: #0e639c;
 }
 
@@ -43,8 +43,8 @@ body { overflow: hidden; }
 .toolbar { height: 36px; padding: 0 8px; gap: 6px; flex-shrink: 0; min-width: 0; overflow: hidden; }
 .toolbar .btn { height: var(--ctl-h); padding: 0 10px; font-size: 12px; white-space: nowrap; flex-shrink: 0; }
 .toolbar .btn-primary { padding: 0 14px; font-weight: 600; }
-.btn-ghost { background: transparent; color: #b4b4b4; box-shadow: inset 0 0 0 1px #4a4a4e; }
-.btn-ghost:hover:not(:disabled) { background: #37373b; color: #ffffff; }
+.btn-ghost { background: transparent; color: #4b4b4b; box-shadow: inset 0 0 0 1px #d4d4d6; }
+.btn-ghost:hover:not(:disabled) { background: #dfdfe1; color: #000000; }
 
 .icon-btn {
   height: var(--ctl-h);
@@ -53,47 +53,47 @@ body { overflow: hidden; }
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: #b8b8b8;
+  color: #474747;
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
 }
-.icon-btn:hover { background: #3a3a3e; color: #ffffff; }
-.icon-btn.active, .icon-btn[aria-pressed='true'] { color: #ffffff; box-shadow: inset 0 0 0 1px var(--accent); }
+.icon-btn:hover { background: #dddddf; color: #000000; }
+.icon-btn.active, .icon-btn[aria-pressed='true'] { color: #000000; box-shadow: inset 0 0 0 1px var(--accent); }
 
-.tb-sep { width: 1px; height: 16px; background: #4a4a4e; flex-shrink: 0; }
-.tb-file { max-width: 28%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #cccccc; font-size: 12px; font-weight: 500; }
+.tb-sep { width: 1px; height: 16px; background: #d4d4d6; flex-shrink: 0; }
+.tb-file { max-width: 28%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #333333; font-size: 12px; font-weight: 500; }
 #status { margin-left: 0; flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-.tb-count { flex-shrink: 0; height: 18px; line-height: 18px; padding: 0 8px; border-radius: 9px; background: #0e639c40; color: #7cc4f5; font-size: 11px; white-space: nowrap; }
+.tb-count { flex-shrink: 0; height: 18px; line-height: 18px; padding: 0 8px; border-radius: 9px; background: #0e639c40; color: #0f7bc4; font-size: 11px; white-space: nowrap; }
 .tb-tools { display: flex; gap: 2px; flex-shrink: 0; }
 
 /* ========== 调试器状态（并入工具栏） ========== */
 .rt-strip { display: flex; align-items: center; gap: 4px; flex-shrink: 0; min-width: 0; }
 .rt-strip [hidden] { display: none !important; }
 .rt-pill { display: flex; align-items: center; gap: 5px; height: var(--ctl-h); padding: 0 6px; border: 0; border-radius: 4px; background: transparent; cursor: pointer; white-space: nowrap; }
-.rt-pill:hover, .rt-pill.active { background: #3a3a3e; }
+.rt-pill:hover, .rt-pill.active { background: #dddddf; }
 .rt-pill .rt-badge { pointer-events: none; }
-.rt-dot { width: 8px; height: 8px; border-radius: 50%; background: #6e6e6e; flex-shrink: 0; }
+.rt-dot { width: 8px; height: 8px; border-radius: 50%; background: #c3c3c3; flex-shrink: 0; }
 .rt-pill[data-state='connected'] .rt-dot { background: #4ec9b0; }
 .rt-pill[data-state='paused'] .rt-dot { background: #c586c0; }
 .rt-pill[data-state='connecting'] .rt-dot { background: #d7ba7d; }
 .rt-pill[data-state='error'] .rt-dot { background: #f48771; }
 .toolbar .rt-strip .btn { height: var(--ctl-h); padding: 0 10px; }
-.toolbar .btn-resume { color: #ffffff; background: #6c3a6a; }
+.toolbar .btn-resume { color: #ffffff; background: #8a3f87; }
 
 /* ========== 手动断点 ========== */
-.man-section .pane-bar .man-auto { display: flex; align-items: center; gap: 4px; margin-left: auto; font-size: 12px; color: #cccccc; white-space: nowrap; cursor: pointer; }
-.man-adv { margin: 6px 0; border: 1px solid #3a3a3e; border-radius: 4px; padding: 0 8px; }
-.man-adv > summary { cursor: pointer; padding: 5px 0; color: #a0a0a0; font-size: 12px; user-select: none; }
+.man-section .pane-bar .man-auto { display: flex; align-items: center; gap: 4px; margin-left: auto; font-size: 12px; color: #333333; white-space: nowrap; cursor: pointer; }
+.man-adv { margin: 6px 0; border: 1px solid #dddddf; border-radius: 4px; padding: 0 8px; }
+.man-adv > summary { cursor: pointer; padding: 5px 0; color: #5f5f5f; font-size: 12px; user-select: none; }
 .man-adv[open] { padding-bottom: 6px; }
 
 /* ========== 代码编辑区 ========== */
 .editors { flex: 1 1 0; min-height: 140px; min-width: 0; display: flex; flex-direction: column; }
 .editor-tabs { display: flex; flex-shrink: 0; background: var(--bar-bg); border-bottom: 1px solid var(--line); }
-.ed-tab { flex: 1; height: 28px; border: 0; background: transparent; color: #a0a0a0; font-size: 12px; cursor: pointer; }
-.ed-tab:hover { color: #ffffff; background: #333337; }
-.ed-tab.active { color: #ffffff; background: #1f1f22; box-shadow: inset 0 -2px 0 var(--accent); }
+.ed-tab { flex: 1; height: 28px; border: 0; background: transparent; color: #5f5f5f; font-size: 12px; cursor: pointer; }
+.ed-tab:hover { color: #000000; background: #e1e1e3; }
+.ed-tab.active { color: #000000; background: #ececee; box-shadow: inset 0 -2px 0 var(--accent); }
 
 .code-panels { flex: 1 1 0; min-height: 0; min-width: 0; display: flex; }
 .code-panels[data-layout='col'] { flex-direction: column; }
@@ -113,7 +113,7 @@ body { overflow: hidden; }
 .code-stats { flex-shrink: 0; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ========== 底部抽屉 ========== */
-#dock { position: relative; flex-shrink: 0; display: flex; flex-direction: column; min-width: 0; background: #252526; border-top: 1px solid var(--line); }
+#dock { position: relative; flex-shrink: 0; display: flex; flex-direction: column; min-width: 0; background: #eaeaeb; border-top: 1px solid var(--line); }
 .dock-tabs { display: flex; align-items: stretch; height: var(--bar-h); flex-shrink: 0; min-width: 0; overflow: hidden; background: var(--bar-bg); }
 .dock-tab {
   display: flex;
@@ -122,15 +122,15 @@ body { overflow: hidden; }
   padding: 0 12px;
   border: 0;
   background: transparent;
-  color: #a0a0a0;
+  color: #5f5f5f;
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
 }
-.dock-tab:hover { color: #ffffff; background: #333337; }
-.dock-tab.active { color: #ffffff; background: #252526; box-shadow: inset 0 2px 0 var(--accent); }
+.dock-tab:hover { color: #000000; background: #e1e1e3; }
+.dock-tab.active { color: #000000; background: #eaeaeb; box-shadow: inset 0 2px 0 var(--accent); }
 .dock-tab.live::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #e5534b; }
-.dock-badge { min-width: 16px; padding: 0 5px; border-radius: 8px; background: #3c3c40; color: #cfcfcf; font-size: 10px; line-height: 16px; text-align: center; }
+.dock-badge { min-width: 16px; padding: 0 5px; border-radius: 8px; background: #dcdcde; color: #303030; font-size: 10px; line-height: 16px; text-align: center; }
 .dock-badge:empty { display: none; }
 .dock-spacer { flex: 1; }
 .dock-tabs .icon-btn { align-self: center; margin-right: 4px; }
@@ -151,9 +151,9 @@ body { overflow: hidden; }
 
 .dock-pane { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 
-.pane-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; min-height: 30px; padding: 3px 10px; background: #2a2a2e; border-bottom: 1px solid #34343a; flex-shrink: 0; }
+.pane-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; min-height: 30px; padding: 3px 10px; background: #e6e6e8; border-bottom: 1px solid #dfdfe2; flex-shrink: 0; }
 .pane-bar .btn { height: 22px; padding: 0 10px; font-size: 11px; }
-.pane-title { font-size: 12px; font-weight: 600; color: #a0a0c0; }
+.pane-title { font-size: 12px; font-weight: 600; color: #7272a1; }
 .pane-actions { display: flex; gap: 6px; }
 .muted { color: var(--muted); font-weight: 400; }
 
@@ -162,11 +162,11 @@ body { overflow: hidden; }
 #dock .decoder-stats { flex-shrink: 0; flex-wrap: wrap; }
 #dock .decoder-list { flex: 1 1 0; min-height: 0; max-height: none; overflow-y: auto; }
 #dock .cap-notice { flex-shrink: 0; }
-#dock .cap-hint { flex-shrink: 0; padding: 3px 10px; font-size: 11px; color: #a0a0a0; background: #2a2a2e; border-bottom: 1px solid #34343a; }
+#dock .cap-hint { flex-shrink: 0; padding: 3px 10px; font-size: 11px; color: #5f5f5f; background: #e6e6e8; border-bottom: 1px solid #dfdfe2; }
 
 /* ========== 转换报告：搜索与筛选 ========== */
 .report-filter { display: flex; gap: 4px; flex: 1 1 200px; max-width: 420px; min-width: 0; margin-left: auto; }
-#report-filter { flex: 1; min-width: 60px; height: 22px; padding: 0 8px; background: #3c3c3c; border: 1px solid #555555; border-radius: 3px; color: #cccccc; font-size: 12px; font-family: inherit; outline: none; }
+#report-filter { flex: 1; min-width: 60px; height: 22px; padding: 0 8px; background: #dedede; border: 1px solid #d0d0d0; border-radius: 3px; color: #333333; font-size: 12px; font-family: inherit; outline: none; }
 #report-filter:focus { border-color: var(--accent); }
 #dock .report-body { flex: 1 1 0; min-height: 0; overflow-y: auto; }
 #transform-list:empty::before { content: '暂无转换记录'; display: block; padding: 16px; text-align: center; color: var(--muted); font-size: 11px; }
@@ -185,19 +185,29 @@ body { overflow: hidden; }
 #app[data-size='sm'] .tb-count .lbl { display: none; }
 #app[data-size='sm'][data-sidebar='open']::after { content: ''; position: absolute; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0.45); }
 
-/* ========== 代码区深色化（只改颜色，渲染结构不变） ========== */
-.code-content { background: #1e1e1e; color: #d4d4d4; }
-.code-row:hover { background: #2a2d2e; }
-.line-num { background: #1e1e1e; color: #6e7681; border-right: 1px solid #333337; }
-.sel-highlight { background: #3a3d41; }
-.code-content::-webkit-scrollbar-track { background: #1e1e1e; }
-.code-content::-webkit-scrollbar-thumb { background: #424242; }
-.code-content::-webkit-scrollbar-thumb:hover { background: #4e4e4e; }
-::-webkit-scrollbar-corner, .code-content::-webkit-scrollbar-corner { background: #1e1e1e; }
+/* ========== 代码区：白底编辑器，语法颜色取自用户 PyCharm 的 Gerry Abyss Contrast（保留色相，压暗到白底对比度 ≥ 4.5） ========== */
+.code-content { background: #ffffff; color: #2b3640; }
+.code-row:hover { background: #f5f8fe; }
+.line-num { background: #f7f8fa; color: #a1a3ab; border-right: 1px solid #ebecf0; }
+.sel-highlight { background: #e1e6f0; }
+.code-content ::selection { background: #a6d2ff; }
+.code-content::-webkit-scrollbar-track { background: #ffffff; }
+.code-content::-webkit-scrollbar-thumb { background: #d0d3d9; border-radius: 6px; }
+.code-content::-webkit-scrollbar-thumb:hover { background: #b6bac2; }
+::-webkit-scrollbar-corner, .code-content::-webkit-scrollbar-corner { background: #ffffff; }
+/* 语法高亮（PyCharm 原色 → 白底）：关键字 #e18cf5、字符串 #98d280、数字 #26d2ff、注释 #808080、函数 #ffe169、属性 #ff8686、正则 #17bbdd */
+.tk-kw { color: #a81fcc; }
+.tk-str { color: #48852f; }
+.tk-num { color: #007fa0; }
+.tk-com { color: #767676; font-style: italic; }
+.tk-fn { color: #8f7300; }
+.tk-prop { color: #c0392b; }
+.tk-re { color: #108098; }
+.tk-lit { color: #a81fcc; }
 /* 工具栏并成一行后，中等宽度下收短按钮文字；文件栏展开时文件名已在左侧列表里，工具栏不再重复显示 */
 #app[data-size='md'] .lbl-long { display: none; }
 #app[data-size='md'][data-sidebar='open'] .tb-file { display: none; }
 
 /* 断点命中后两栏标出断点所在行 */
-.code-row.pause-line, .code-row.pause-line .line-num { background: #4b2f4a; }
-.code-row.pause-line .line-num { color: #f0c6ee; box-shadow: inset 3px 0 0 #c586c0; }
+.code-row.pause-line, .code-row.pause-line .line-num { background: #f6e7f8; }
+.code-row.pause-line .line-num { color: #8a3f87; box-shadow: inset 3px 0 0 #b05ab0; }

@@ -209,13 +209,14 @@ async function main(): Promise<void> {
     const maxTask = Math.max(0, ...((found && found.longTasks) || []));
     check('逐字输入期间没有超过 200ms 的卡顿', maxTask < 200, { maxLongTaskMs: maxTask, longTasks: found && found.longTasks });
     // 大文件：把左栏的行复制到 3 万行以上（真实脚本格式化后的量级），再逐字输入，测最长卡顿
-    const rows: any = await pn(`(() => { const tb = document.querySelector('#code-original tbody'); const base = Array.from(tb.children); while (tb.children.length < 30000) { const f = document.createDocumentFragment(); for (const r of base) f.appendChild(r.cloneNode(true)); tb.appendChild(f); } window.__longTasks = []; const i = document.getElementById('search-original'); i.value = ''; i.focus(); return tb.children.length; })()`);
+    // 超过 2 万行的代码面板不加语法高亮：复制前先去掉高亮片段，与真实超大脚本的显示一致
+    const rows: any = await ev(psid, `(() => { const tb = document.querySelector('#code-original tbody'); for (const c of tb.querySelectorAll('.line-code')) c.textContent = c.textContent; const base = Array.from(tb.children); while (tb.children.length < 30000) { const f = document.createDocumentFragment(); for (const r of base) f.appendChild(r.cloneNode(true)); tb.appendChild(f); } window.__longTasks = []; const i = document.getElementById('search-original'); i.value = ''; i.focus(); return tb.children.length; })()`, 60000);
     for (const ch of 'Signature') {
       await b.send('Input.insertText', { text: ch }, psid);
       await sleep(90);
     }
     await sleep(1500);
-    const big: any = await pn(`({ rows: ${Number(rows) || 0}, count: document.getElementById('search-count-original').textContent, longTasks: window.__longTasks })`);
+    const big: any = await ev(psid, `({ rows: ${Number(rows) || 0}, count: document.getElementById('search-count-original').textContent, longTasks: window.__longTasks })`, 60000);
     out.steps.bigSearch = big;
     const maxBig = Math.max(0, ...((big && big.longTasks) || []));
     check('3 万行以上时逐字输入，最长卡顿不超过 300ms，且有结果', maxBig < 300 && /^1\//.test(String(big && big.count)), { rows: big && big.rows, count: big && big.count, maxLongTaskMs: maxBig, longTasks: big && big.longTasks });

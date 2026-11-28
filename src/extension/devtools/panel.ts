@@ -18,6 +18,7 @@ import { dryRunReplacements } from '../../core/replacement-dryrun.js';
 import type { RestoredView } from '../../core/restored-view.js';
 import { initManualPanel, type ManualPanel } from './manual-panel.js';
 import { lineStartOffsets } from '../../core/generator.js';
+import { highlightLines } from './highlight.js';
 import { DecoderAnalysisClient, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { makeScope, type ScopeSummary } from '../debugger/capture-scope.js';
 
@@ -691,16 +692,24 @@ function revealPause(frame: { scriptId: string; location: { lineNumber: number; 
   else if (!r.original || !r.recovered) rtLog('info', '断点行：' + (r.original ? '' : '左栏未能定位；') + (r.recovered ? '' : '右栏未能定位（还没有还原视图或这一行没有对应位置）'));
 }
 
+/** 超过这个规模的代码不加语法高亮（真实归档还原后约 9 千行、37 万字符，在范围内） */
+const HIGHLIGHT_MAX_LINES = 20000;
+const HIGHLIGHT_MAX_CHARS = 2_000_000;
+
 function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string): void {
+  // 重新渲染后旧的搜索高亮已不在页面上
+  try { for (const st of Object.values(searchStates)) if (st.pre === pre) { st.matches = []; st.marks = []; st.current = -1; } } catch { /* 模块初始化期间 searchStates 尚未声明 */ }
   pauseLog(paneName(pre) + ' render: h=' + pre.clientHeight + ' top=' + Math.round(pre.scrollTop));
   const lines = code.split('\n');
   const gutterWidth = String(lines.length).length;
+  // 语法高亮：只包标签、不改字符（textContent 与原行逐字相同）。超大的代码不加高亮：片段太多会让渲染、布局和搜索变卡
+  const hl = lines.length <= HIGHLIGHT_MAX_LINES && code.length <= HIGHLIGHT_MAX_CHARS ? highlightLines(lines) : lines.map(esc);
   let html = '<table class="code-table"><tbody>';
   for (let i = 0; i < lines.length; i++) {
     const num = String(i + 1).padStart(gutterWidth, ' ');
     html += `<tr class="code-row" data-ln="${i}">` +
       `<td class="line-num">${num}</td>` +
-      `<td class="line-code">${esc(lines[i])}</td>` +
+      `<td class="line-code">${hl[i]}</td>` +
       `</tr>`;
   }
   html += '</tbody></table>';
@@ -788,6 +797,8 @@ interface SearchState {
   countEl: HTMLSpanElement;
   pre: HTMLPreElement;
   matches: HTMLElement[];
+  /** 全部高亮片段（一个匹配跨越几个语法高亮片段时会分成几段；清除时用） */
+  marks: HTMLElement[];
   current: number;
   /** 全部匹配数（高亮数有上限） */
   total: number;
@@ -799,6 +810,7 @@ const searchStates: Record<string, SearchState> = {
     countEl: document.getElementById('search-count-original') as HTMLSpanElement,
     pre: codeOriginal,
     matches: [],
+    marks: [],
     current: -1,
     total: 0,
   },
@@ -807,6 +819,7 @@ const searchStates: Record<string, SearchState> = {
     countEl: document.getElementById('search-count-recovered') as HTMLSpanElement,
     pre: codeRecovered,
     matches: [],
+    marks: [],
     current: -1,
     total: 0,
   },
@@ -846,22 +859,37 @@ function doSearch(id: string): void {
     }
     total += positions.length;
     if (state.matches.length >= MAX_SEARCH_MARKS) continue;
-    // 这一行重新组装为「文本 + 高亮」（同时去掉这一行里双击选词留下的高亮）
-    const frag = document.createDocumentFragment();
-    let last = 0;
-    for (const p of positions) {
-      if (state.matches.length >= MAX_SEARCH_MARKS) break;
-      if (p > last) frag.appendChild(document.createTextNode(text.slice(last, p)));
-      const mark = document.createElement('span');
-      mark.className = 'search-highlight';
-      mark.textContent = text.slice(p, p + needle.length);
-      frag.appendChild(mark);
-      state.matches.push(mark);
-      last = p + needle.length;
+    const take = positions.slice(0, MAX_SEARCH_MARKS - state.matches.length);
+    // 在文本节点上切分并包上高亮，保留语法高亮的片段。从后往前处理：切分只影响被切的节点及其后面，前面的偏移不变
+    const nodes: Text[] = [];
+    const starts: number[] = [];
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    let off = 0;
+    for (let tn = walker.nextNode() as Text | null; tn; tn = walker.nextNode() as Text | null) { nodes.push(tn); starts.push(off); off += tn.length; }
+    const firsts: HTMLElement[] = [];
+    for (let pi = take.length - 1; pi >= 0; pi--) {
+      const p = take[pi];
+      const end = p + needle.length;
+      let first: HTMLElement | null = null;
+      for (let ni = nodes.length - 1; ni >= 0; ni--) {
+        const ns = starts[ni];
+        const ne = ns + nodes[ni].length;
+        const a = Math.max(p, ns) - ns;
+        const b = Math.min(end, ne) - ns;
+        if (a >= b) continue;
+        let mid = nodes[ni];
+        if (b < mid.length) mid.splitText(b);
+        if (a > 0) mid = mid.splitText(a);
+        const mark = document.createElement('span');
+        mark.className = 'search-highlight';
+        mid.parentNode!.replaceChild(mark, mid);
+        mark.appendChild(mid);
+        state.marks.push(mark);
+        first = mark; // 从后往前，最后得到的是这个匹配的第一段
+      }
+      if (first) firsts.push(first);
     }
-    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
-    cell.textContent = '';
-    cell.appendChild(frag);
+    state.matches.push(...firsts.reverse());
   }
   state.total = total;
   if (state.matches.length === 0) {
@@ -888,9 +916,9 @@ function revealMatch(mark: HTMLElement): void {
 function clearSearch(id: string): void {
   const state = searchStates[id];
   state.total = 0;
-  if (state.matches.length === 0) return;
-  // 还原高亮：用文本替换 span（代码栏重新渲染后旧高亮已不在页面上，跳过即可）
-  for (const mark of state.matches) {
+  if (state.marks.length === 0) { state.matches = []; state.current = -1; return; }
+  // 还原：用文本替换高亮片段，语法高亮的片段保留（代码栏重新渲染后旧高亮已不在页面上，跳过即可）
+  for (const mark of state.marks) {
     const parent = mark.parentNode;
     if (parent && mark.isConnected) {
       parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
@@ -898,6 +926,7 @@ function clearSearch(id: string): void {
     }
   }
   state.matches = [];
+  state.marks = [];
   state.current = -1;
 }
 

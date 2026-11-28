@@ -1180,9 +1180,9 @@ function initManualPanel(ctx) {
       row.className = "decoder-info-row";
       const strong = document.createElement("strong");
       strong.textContent = new Date(r.timestamp).toLocaleTimeString();
-      const span = document.createElement("span");
-      span.textContent = r.functionName + " @ " + fileOf(r.scriptUrl, r.scriptId) + ":" + (r.location.lineNumber + 1) + ":" + (r.location.columnNumber + 1) + "  栈深 " + r.stackDepth;
-      row.append(strong, span);
+      const span2 = document.createElement("span");
+      span2.textContent = r.functionName + " @ " + fileOf(r.scriptUrl, r.scriptId) + ":" + (r.location.lineNumber + 1) + ":" + (r.location.columnNumber + 1) + "  栈深 " + r.stackDepth;
+      row.append(strong, span2);
       recordsEl.appendChild(row);
     }
   }
@@ -1522,6 +1522,203 @@ function initManualPanel(ctx) {
     onRecord,
     getCaptures: () => Array.from(table.values())
   };
+}
+const KEYWORDS = /* @__PURE__ */ new Set([
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "debugger",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "export",
+  "extends",
+  "finally",
+  "for",
+  "function",
+  "if",
+  "import",
+  "in",
+  "instanceof",
+  "new",
+  "return",
+  "super",
+  "switch",
+  "throw",
+  "try",
+  "typeof",
+  "var",
+  "void",
+  "while",
+  "with",
+  "yield",
+  "let",
+  "static",
+  "async",
+  "await",
+  "of",
+  "true",
+  "false",
+  "null",
+  "undefined",
+  "this",
+  "get",
+  "set"
+]);
+const REGEX_AFTER_KEYWORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
+const esc$1 = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const span = (cls, text) => text ? '<span class="' + cls + '">' + esc$1(text) + "</span>" : "";
+const isIdStart = (c) => /[A-Za-z_$\u0080-￿]/.test(c);
+const isIdPart = (c) => /[A-Za-z0-9_$\u0080-￿]/.test(c);
+function highlightLines(lines) {
+  const out = [];
+  let mode = "code";
+  let prevEndsExpr = false;
+  let prevWasDot = false;
+  for (const line of lines) {
+    let html = "";
+    let i = 0;
+    let strFrom = -1;
+    const n = line.length;
+    while (i < n) {
+      if (mode === "block-comment") {
+        const end = line.indexOf("*/", i);
+        const stop = end < 0 ? n : end + 2;
+        html += span("tk-com", line.slice(i, stop));
+        i = stop;
+        if (end >= 0) mode = "code";
+        continue;
+      }
+      if (mode === "template" || mode === "string-dq" || mode === "string-sq") {
+        const q = mode === "template" ? "`" : mode === "string-dq" ? '"' : "'";
+        let j = i;
+        let closed = false;
+        while (j < n) {
+          const c2 = line[j];
+          if (c2 === "\\") {
+            j += 2;
+            continue;
+          }
+          if (c2 === q) {
+            j++;
+            closed = true;
+            break;
+          }
+          j++;
+        }
+        html += span("tk-str", line.slice(strFrom >= 0 ? strFrom : i, Math.min(j, n)));
+        strFrom = -1;
+        i = Math.min(j, n);
+        if (closed) {
+          mode = "code";
+          prevEndsExpr = true;
+          prevWasDot = false;
+        } else if (mode !== "template" && !line.endsWith("\\")) mode = "code";
+        continue;
+      }
+      const c = line[i];
+      if (c === " " || c === "	" || c === "\r") {
+        let j = i + 1;
+        while (j < n && (line[j] === " " || line[j] === "	" || line[j] === "\r")) j++;
+        html += esc$1(line.slice(i, j));
+        i = j;
+        continue;
+      }
+      if (c === "/" && line[i + 1] === "/") {
+        html += span("tk-com", line.slice(i));
+        i = n;
+        continue;
+      }
+      if (c === "/" && line[i + 1] === "*") {
+        mode = "block-comment";
+        html += span("tk-com", "/*");
+        i += 2;
+        continue;
+      }
+      if (c === '"' || c === "'" || c === "`") {
+        mode = c === "`" ? "template" : c === '"' ? "string-dq" : "string-sq";
+        strFrom = i;
+        i++;
+        continue;
+      }
+      if (c === "/" && !prevEndsExpr) {
+        let j = i + 1;
+        let inClass = false;
+        let ok = false;
+        while (j < n) {
+          const d = line[j];
+          if (d === "\\") {
+            j += 2;
+            continue;
+          }
+          if (d === "[") inClass = true;
+          else if (d === "]") inClass = false;
+          else if (d === "/" && !inClass) {
+            ok = true;
+            j++;
+            break;
+          }
+          j++;
+        }
+        if (ok) {
+          while (j < n && /[a-z]/i.test(line[j])) j++;
+          html += span("tk-re", line.slice(i, j));
+          i = j;
+          prevEndsExpr = true;
+          prevWasDot = false;
+          continue;
+        }
+      }
+      if (/[0-9]/.test(c) || c === "." && /[0-9]/.test(line[i + 1] ?? "")) {
+        const m = /^(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|(?:[0-9][0-9_]*)?\.?[0-9_]*(?:[eE][+-]?[0-9_]+)?)n?/.exec(line.slice(i));
+        const len = m && m[0].length > 0 ? m[0].length : 1;
+        html += span("tk-num", line.slice(i, i + len));
+        i += len;
+        prevEndsExpr = true;
+        prevWasDot = false;
+        continue;
+      }
+      if (isIdStart(c)) {
+        let j = i + 1;
+        while (j < n && isIdPart(line[j])) j++;
+        const word = line.slice(i, j);
+        let k = j;
+        while (k < n && (line[k] === " " || line[k] === "	")) k++;
+        const callNext = line[k] === "(";
+        let cls = "";
+        if (prevWasDot) cls = callNext ? "tk-fn" : "tk-prop";
+        else if (KEYWORDS.has(word)) cls = "tk-kw";
+        else if (callNext) cls = "tk-fn";
+        html += cls ? span(cls, word) : esc$1(word);
+        i = j;
+        prevEndsExpr = !(KEYWORDS.has(word) && !prevWasDot && REGEX_AFTER_KEYWORD.has(word));
+        prevWasDot = false;
+        continue;
+      }
+      html += esc$1(c);
+      if (c === ".") {
+        prevWasDot = true;
+        prevEndsExpr = false;
+      } else {
+        prevWasDot = false;
+        prevEndsExpr = c === ")" || c === "]" || c === "}";
+      }
+      i++;
+    }
+    if (strFrom >= 0) {
+      html += span("tk-str", line.slice(strFrom));
+      strFrom = -1;
+    }
+    if (mode === "string-dq" || mode === "string-sq") {
+      if (!line.endsWith("\\")) mode = "code";
+    }
+    out.push(html);
+  }
+  return out;
 }
 const MAX_QUEUE = 64;
 const TIMEOUT_MS = 10 * 60 * 1e3;
@@ -2363,14 +2560,25 @@ function revealPause(frame) {
   if (!isPauseScript(activeScript)) rtLog("info", "断点所在脚本不是当前选中的脚本，未跳转（选中它后会自动标出断点行）");
   else if (!r.original || !r.recovered) rtLog("info", "断点行：" + (r.original ? "" : "左栏未能定位；") + (r.recovered ? "" : "右栏未能定位（还没有还原视图或这一行没有对应位置）"));
 }
+const HIGHLIGHT_MAX_LINES = 2e4;
+const HIGHLIGHT_MAX_CHARS = 2e6;
 function renderCodeWithLineNumbers(pre, code) {
+  try {
+    for (const st of Object.values(searchStates)) if (st.pre === pre) {
+      st.matches = [];
+      st.marks = [];
+      st.current = -1;
+    }
+  } catch {
+  }
   pauseLog(paneName(pre) + " render: h=" + pre.clientHeight + " top=" + Math.round(pre.scrollTop));
   const lines = code.split("\n");
   const gutterWidth = String(lines.length).length;
+  const hl = lines.length <= HIGHLIGHT_MAX_LINES && code.length <= HIGHLIGHT_MAX_CHARS ? highlightLines(lines) : lines.map(esc);
   let html = '<table class="code-table"><tbody>';
   for (let i = 0; i < lines.length; i++) {
     const num = String(i + 1).padStart(gutterWidth, " ");
-    html += `<tr class="code-row" data-ln="${i}"><td class="line-num">${num}</td><td class="line-code">${esc(lines[i])}</td></tr>`;
+    html += `<tr class="code-row" data-ln="${i}"><td class="line-num">${num}</td><td class="line-code">${hl[i]}</td></tr>`;
   }
   html += "</tbody></table>";
   pre.innerHTML = html;
@@ -2402,11 +2610,11 @@ function highlightWordInPre(pre, word) {
     let m;
     while ((m = re.exec(text)) !== null) {
       if (m.index > lastIdx) parts.push(text.slice(lastIdx, m.index));
-      const span = document.createElement("span");
-      span.className = "sel-highlight";
-      span.textContent = m[0];
-      parts.push(span);
-      selHighlights.push(span);
+      const span2 = document.createElement("span");
+      span2.className = "sel-highlight";
+      span2.textContent = m[0];
+      parts.push(span2);
+      selHighlights.push(span2);
       lastIdx = m.index + m[0].length;
     }
     if (parts.length === 0) continue;
@@ -2439,6 +2647,7 @@ const searchStates = {
     countEl: document.getElementById("search-count-original"),
     pre: codeOriginal,
     matches: [],
+    marks: [],
     current: -1,
     total: 0
   },
@@ -2447,6 +2656,7 @@ const searchStates = {
     countEl: document.getElementById("search-count-recovered"),
     pre: codeRecovered,
     matches: [],
+    marks: [],
     current: -1,
     total: 0
   }
@@ -2480,21 +2690,40 @@ function doSearch(id) {
     }
     total += positions.length;
     if (state.matches.length >= MAX_SEARCH_MARKS) continue;
-    const frag = document.createDocumentFragment();
-    let last = 0;
-    for (const p of positions) {
-      if (state.matches.length >= MAX_SEARCH_MARKS) break;
-      if (p > last) frag.appendChild(document.createTextNode(text.slice(last, p)));
-      const mark = document.createElement("span");
-      mark.className = "search-highlight";
-      mark.textContent = text.slice(p, p + needle.length);
-      frag.appendChild(mark);
-      state.matches.push(mark);
-      last = p + needle.length;
+    const take = positions.slice(0, MAX_SEARCH_MARKS - state.matches.length);
+    const nodes = [];
+    const starts = [];
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    let off = 0;
+    for (let tn = walker.nextNode(); tn; tn = walker.nextNode()) {
+      nodes.push(tn);
+      starts.push(off);
+      off += tn.length;
     }
-    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
-    cell.textContent = "";
-    cell.appendChild(frag);
+    const firsts = [];
+    for (let pi = take.length - 1; pi >= 0; pi--) {
+      const p = take[pi];
+      const end = p + needle.length;
+      let first = null;
+      for (let ni = nodes.length - 1; ni >= 0; ni--) {
+        const ns = starts[ni];
+        const ne = ns + nodes[ni].length;
+        const a = Math.max(p, ns) - ns;
+        const b = Math.min(end, ne) - ns;
+        if (a >= b) continue;
+        let mid = nodes[ni];
+        if (b < mid.length) mid.splitText(b);
+        if (a > 0) mid = mid.splitText(a);
+        const mark = document.createElement("span");
+        mark.className = "search-highlight";
+        mid.parentNode.replaceChild(mark, mid);
+        mark.appendChild(mid);
+        state.marks.push(mark);
+        first = mark;
+      }
+      if (first) firsts.push(first);
+    }
+    state.matches.push(...firsts.reverse());
   }
   state.total = total;
   if (state.matches.length === 0) {
@@ -2515,8 +2744,12 @@ function revealMatch(mark) {
 function clearSearch(id) {
   const state = searchStates[id];
   state.total = 0;
-  if (state.matches.length === 0) return;
-  for (const mark of state.matches) {
+  if (state.marks.length === 0) {
+    state.matches = [];
+    state.current = -1;
+    return;
+  }
+  for (const mark of state.marks) {
     const parent = mark.parentNode;
     if (parent && mark.isConnected) {
       parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
@@ -2524,6 +2757,7 @@ function clearSearch(id) {
     }
   }
   state.matches = [];
+  state.marks = [];
   state.current = -1;
 }
 function navigateSearch(id, dir) {
@@ -3492,10 +3726,10 @@ function capRow(label, text) {
   row.className = "decoder-info-row";
   const strong = document.createElement("strong");
   strong.textContent = label;
-  const span = document.createElement("span");
-  span.textContent = text;
+  const span2 = document.createElement("span");
+  span2.textContent = text;
   row.appendChild(strong);
-  row.appendChild(span);
+  row.appendChild(span2);
   return row;
 }
 function appendValidationRows(body, g2) {

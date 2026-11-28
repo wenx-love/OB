@@ -1,0 +1,259 @@
+{
+  "schema": "ob-recover.o-object-accept/1",
+  "runNo": "20261128-L1",
+  "startedAt": "2026-11-28T15:33:18.757Z",
+  "note": "local controlled page: hpailist-2 archive (run-20261128T0454Z) decoder prefix, the outer IIFE first statement (_0x27a7e9, 319 properties) and _0x12a8a3 verbatim, plus local stubs; no website access",
+  "dist": {
+    "background.js": "29fdd0f1972887475bac9ce4f3adbffa8cf313bf1f3c88714e8946cc18356e17",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "b44e69b4ab49352b374e28ec82c956fa75538340bcb8a1024a4da3546ead4a28",
+    "sandbox.js": "2e200dc22e0901a2e31e8a1beab8429ea1448c8c43e40bc2ba0c696ed17b5816"
+  },
+  "page": "4463354c6babd65833cb833be784401e73893aa07e2de91adf30531164b4d178",
+  "breakpoint": {
+    "line": 11,
+    "column": 952
+  },
+  "userActions": [
+    {
+      "t": "2026-11-28T15:33:30.716Z",
+      "what": "点「连接」"
+    },
+    {
+      "t": "2026-11-28T15:33:31.035Z",
+      "what": "打开受控页"
+    },
+    {
+      "t": "2026-11-28T15:33:31.361Z",
+      "what": "在脚本列表里选中 object-dispatch-case.js"
+    },
+    {
+      "t": "2026-11-28T15:33:31.375Z",
+      "what": "在 Sources 第 11 行第 952 列（_0x12a8a3 的 case \"6\"：return _0x31841d;）下普通断点"
+    },
+    {
+      "t": "2026-11-28T15:33:32.185Z",
+      "what": "操作页面（触发签名流程 nextPage）"
+    },
+    {
+      "t": "2026-11-28T15:33:32.201Z",
+      "what": "（不悬停、不点任何按钮，只看面板）"
+    },
+    {
+      "t": "2026-11-28T15:33:34.077Z",
+      "what": "切回 OB-Recover 面板查看"
+    },
+    {
+      "t": "2026-11-28T15:33:35.856Z",
+      "what": "在 Sources 点继续运行"
+    }
+  ],
+  "checks": [
+    {
+      "name": "选中脚本并完成静态分析",
+      "pass": true,
+      "actual": "{\"kind\":\"ok\",\"scriptId\":\"9\"}"
+    },
+    {
+      "name": "页面停在用户自己的断点上（_0x12a8a3 的 return _0x31841d;）",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "_0x12a8a3",
+          "line": 10,
+          "col": 952
+        }
+      }
+    },
+    {
+      "name": "断点所在函数用到的对象映射 _0x27a7e9：字面量里的解码调用全部从缓存读出（只读，不求值）",
+      "pass": true,
+      "actual": {
+        "dep": [
+          "165",
+          "165"
+        ],
+        "analysisMs": 2689
+      }
+    },
+    {
+      "name": "断点命中后自动读到 _0x12a8a3 里的解码值（含对象映射的键 vcXIS、iIBYf）",
+      "pass": true,
+      "actual": {
+        "missing": [],
+        "result": "断点命中后自动分析当前函数：9 个调用点，9 个取得已确认的值。\n✅ _0x29ae5c(795,\"yBNh\") → \"iIBYf\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(403,\"oSVl\") → \"init\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(475,\"Yjs6\") → \"updateString\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(732,\"APtb\") → \"Signature\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(402,\"#V@t\") → \"CNBgI\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(638,\"51p5\") → \"uArDW\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(557,\"jJnQ\") → \"WQLSK\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(643,\"SSOs\") → \"split\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(807,\"9YoY\") → \"vcXIS\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n\n断点所在函数用到的对象映射（_0x27a7e9）：165 个解码调用，165 个从缓存读出。\n\n脚本其他位置：13 个解码调用，1 个页面已解码过（从缓存读出），12 个还没执行过。\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: object-dispatch-case.js [9]\n\n替换数量: 175 / 175\n拒绝数量: 0\n\n已替换：\n  1:20042: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  9:454: _0x28f994(717,\"p341\") → \"otfFj\"\n  9:643: _0x28f994(991,\"S%!N\") "
+      }
+    },
+    {
+      "name": "右栏 _0x12a8a3 已按执行顺序 0|2|4|3|5|1|6 展开（没有 switch，语句从上到下）",
+      "pass": true,
+      "actual": {
+        "idx": [
+          90,
+          137,
+          202,
+          233,
+          288,
+          333,
+          549
+        ],
+        "fn": "var _0x12a8a3 = function (_0x31598b) {\n    var _0x29ae5c = _0x28f994;\n    var _0x530a75 = KEYUTIL.getKey(_0x1f3a57);\n    var _0x5d5442 = new KJUR.crypto.Signature({\n      alg: \"SHA1withRSA\"\n    });\n    _0x5d5442.init(_0x530a75);\n    _0x5d5442.updateString(_0x31598b);\n    var _0x31841d = hextob64(_0x5d5442.sign());\n    _0x50a076 && parseInt(_0x734831) > 0 && (_0x31841d = _0x1d50df(_0x1d50df(_0x31841d, parseInt(qccrkeys[2]), parseInt(qccrkeys[3]), parseInt(qccrkeys[4])), parseInt(qccrkeys[2]), parseInt(qccrkeys[3]), parseInt(qccrkeys[4])));\n    return _0x31841d;\n  };\n  "
+      }
+    },
+    {
+      "name": "右栏里对象映射的字面量值也已替换：alg: \"SHA1withRSA\"，_0x12a8a3 里不再出现 _0x27a7e9",
+      "pass": true,
+      "actual": "var _0x12a8a3 = function (_0x31598b) {\n    var _0x29ae5c = _0x28f994;\n    var _0x530a75 = KEYUTIL.getKey(_0x1f3a57);\n    var _0x5d5442 = new KJUR.crypto.Signature({\n      alg: \"SHA1withRSA\"\n    });\n    _0x5d5442.init(_0x530a75);\n    _0x5d5442.updateString(_0x31598b);\n    var _0x31841d = hextob64(_0x5d5442.sign());\n    _0x50a076 && parseInt(_0x734831) > 0 && (_0x31841d = _0x1d50df(_0x1d50df(_0x31841d, parseInt(qccrkeys[2]), parseInt(qccrkeys[3]), parseInt(qccrkeys[4])), parseInt(qccrkeys[2]), parseInt(qccrkeys[3]), parseInt(qccrkeys[4])));\n    return _0x31841d;\n  };\n  "
+    },
+    {
+      "name": "右栏包装函数已内联（_0x27a7e9.ULCFg(_0x27a7e9.iIBYf(parseInt, x), 0) → parseInt(x) > 0；hextob64(…) 直接调用）",
+      "pass": true,
+      "actual": "var _0x12a8a3 = function (_0x31598b) {\n    var _0x29ae5c = _0x28f994;\n    var _0x530a75 = KEYUTIL.getKey(_0x1f3a57);\n    var _0x5d5442 = new KJUR.crypto.Signature({\n      alg: \"SHA1withRSA\"\n    });\n    _0x5d5442.init(_0x530a75);\n    _0x5d5442.updateString(_0x31598b);\n    var _0x31841d = hextob64(_0x5d5442.sign());\n    _0x50a076 && parseInt(_0x734831) > 0 && (_0x31841d = _0x1d50df(_0x1d50df(_0x31841d, parseInt(qccrkeys[2]), parseInt(qccrkeys[3]), parseInt(qccrkeys[4])), parseInt(qccrkeys[2]), parseInt(qccrkeys[3]), parseInt(qccrkeys[4])));\n    return _0x31841d;\n  };\n  "
+    },
+    {
+      "name": "左栏保留原文 _0x27a7e9[_0x29ae5c(807, \"9YoY\")]",
+      "pass": true,
+      "actual": true
+    },
+    {
+      "name": "右栏统计提示里 _0x27a7e9 不在「未替换的对象映射」中（已证明只读）",
+      "pass": true,
+      "actual": "未纳入视图的规则：\nstring-decoder：按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数\ninline-proxy：代理函数内联改变调用形态，无法逐位置证明与原调用等价\nobject-mapping：CLI 的对象映射推断不检查对象是否被改写；本视图只替换证明为只读的对象（object-constant / object-proxy-call）\ndead-decoder-removal：未观测的调用仍需要解码函数，不能删除\nidentifier-rename：重命名属于推测，会破坏与原文的对应\n\n已证明只读并替换的对象映射：_0x27a7e9（L9）\n前提：动态键（例如没有运行时证据的解码调用算出的键）在运行时只落在对象自己的属性上，或落在不改写对象的内置方法上；页面没有在 Object.prototype 上添加会改写 this 的方法或访问器"
+    },
+    {
+      "name": "切回 OB-Recover 后两栏都停在断点所在语句 return _0x31841d; 并标出（真实几何：行在可视区内，且已滚离文件开头）",
+      "pass": true,
+      "actual": {
+        "jump": {
+          "orig": {
+            "count": 1,
+            "text": "return _0x31841d;",
+            "paneHeight": 212,
+            "rowHeight": 21,
+            "scrollTop": 12843,
+            "visible": true
+          },
+          "rec": {
+            "count": 1,
+            "text": "return _0x31841d;",
+            "paneHeight": 212,
+            "rowHeight": 21,
+            "scrollTop": 12443,
+            "visible": true
+          }
+        },
+        "hidden": {
+          "recoveredHeight": 0,
+          "devtoolsPanel": null
+        },
+        "devtoolsPanelAtResult": "sources"
+      }
+    },
+    {
+      "name": "自动分析之后页面仍停在用户断点上",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "_0x12a8a3",
+          "line": 10,
+          "col": 952
+        }
+      }
+    },
+    {
+      "name": "继续运行后页面结果不受影响（页面执行的仍是原始脚本）",
+      "pass": true,
+      "actual": "b64(sig[SHA1withRSA|key(PEM)|page2])~2~3~4~2~3~4"
+    }
+  ],
+  "steps": {
+    "setBreakpoint": {
+      "ok": true
+    },
+    "autoResult": "断点命中后自动分析当前函数：9 个调用点，9 个取得已确认的值。\n✅ _0x29ae5c(795,\"yBNh\") → \"iIBYf\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(403,\"oSVl\") → \"init\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(475,\"Yjs6\") → \"updateString\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(732,\"APtb\") → \"Signature\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(402,\"#V@t\") → \"CNBgI\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(638,\"51p5\") → \"uArDW\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(557,\"jJnQ\") → \"WQLSK\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(643,\"SSOs\") → \"split\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(807,\"9YoY\") → \"vcXIS\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n\n断点所在函数用到的对象映射（_0x27a7e9）：165 个解码调用，165 个从缓存读出。\n\n脚本其他位置：13 个解码调用，1 个页面已解码过（从缓存读出），12 个还没执行过。\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: object-dispatch-case.js [9]\n\n替换数量: 175 / 175\n拒绝数量: 0\n\n已替换：\n  1:20042: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  9:454: _0x28f994(717,\"p341\") → \"otfFj\"\n  9:643: _0x28f994(991,\"S%!N\") → \"App-Must-Login\"\n  9:671: _0x28f994(908,\"bI8P\") → \"5|1|2|4|6|0|3\"\n  9:1474: _0x28f994(379,\"p341\") → \"straY\"\n  9:1972: _0x28f994(927,\"4sk3\") → \"Emwvt\"\n  9:2132: _0x28f994(708,\"SyKD\") → \"WvBBh\"\n  9:2355: _0x28f994(561,\"Ilzw\") → \"RdszK\"\n  9:2383: _0x28f994(583,\"iDPZ\") → \"jlorQ\"\n  9:2411: _0x28f994(1093,\"#V@t\") → \"lmrWS\"\n  …还有 165 处替换\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。",
+    "panelWhileHidden": {
+      "recoveredHeight": 0,
+      "devtoolsPanel": null
+    },
+    "devtoolsPanelAtResult": "sources",
+    "analysisMs": 2689,
+    "rightPaneFunction": "var _0x12a8a3 = function (_0x31598b) {\n    var _0x29ae5c = _0x28f994;\n    var _0x530a75 = KEYUTIL.getKey(_0x1f3a57);\n    var _0x5d5442 = new KJUR.crypto.Signature({\n      alg: \"SHA1withRSA\"\n    });\n    _0x5d5442.init(_0x530a75);\n    _0x5d5442.updateString(_0x31598b);\n    var _0x31841d = hextob64(_0x5d5442.sign());\n    _0x50a076 && parseInt(_0x734831) > 0 && (_0x31841d = _0x1d50df(_0x1d50df(_0x31841d, parseInt(qccrkeys[2]), parseInt(qccrkeys[3]), parseInt(qccrkeys[4])), parseInt(qccrkeys[2]), parseInt(qccrkeys[3]), parseInt(qccrkeys[4])));\n    return _0x31841d;\n  };\n  ",
+    "statsTitle": "未纳入视图的规则：\nstring-decoder：按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数\ninline-proxy：代理函数内联改变调用形态，无法逐位置证明与原调用等价\nobject-mapping：CLI 的对象映射推断不检查对象是否被改写；本视图只替换证明为只读的对象（object-constant / object-proxy-call）\ndead-decoder-removal：未观测的调用仍需要解码函数，不能删除\nidentifier-rename：重命名属于推测，会破坏与原文的对应\n\n已证明只读并替换的对象映射：_0x27a7e9（L9）\n前提：动态键（例如没有运行时证据的解码调用算出的键）在运行时只落在对象自己的属性上，或落在不改写对象的内置方法上；页面没有在 Object.prototype 上添加会改写 this 的方法或访问器",
+    "jump": {
+      "orig": {
+        "count": 1,
+        "text": "return _0x31841d;",
+        "paneHeight": 212,
+        "rowHeight": 21,
+        "scrollTop": 12843,
+        "visible": true
+      },
+      "rec": {
+        "count": 1,
+        "text": "return _0x31841d;",
+        "paneHeight": 212,
+        "rowHeight": 21,
+        "scrollTop": 12443,
+        "visible": true
+      }
+    },
+    "pauseDebug": [
+      "113 L resize: h=322 pending=false mark=false top=0",
+      "113 R resize: h=322 pending=false mark=false top=0",
+      "2534 L resize: h=321 pending=false mark=false top=0",
+      "2534 R resize: h=321 pending=false mark=false top=0",
+      "2546 L resize: h=318 pending=false mark=false top=0",
+      "2546 R resize: h=318 pending=false mark=false top=0",
+      "2558 L resize: h=314 pending=false mark=false top=0",
+      "2558 R resize: h=314 pending=false mark=false top=0",
+      "2565 L resize: h=313 pending=false mark=false top=0",
+      "2565 R resize: h=313 pending=false mark=false top=0",
+      "2579 L resize: h=311 pending=false mark=false top=0",
+      "2579 R resize: h=311 pending=false mark=false top=0",
+      "2591 L resize: h=308 pending=false mark=false top=0",
+      "2591 R resize: h=308 pending=false mark=false top=0",
+      "2598 L resize: h=305 pending=false mark=false top=0",
+      "2598 R resize: h=305 pending=false mark=false top=0",
+      "2608 L resize: h=304 pending=false mark=false top=0",
+      "2608 R resize: h=304 pending=false mark=false top=0",
+      "2616 L resize: h=301 pending=false mark=false top=0",
+      "2616 R resize: h=301 pending=false mark=false top=0",
+      "2628 L resize: h=298 pending=false mark=false top=0",
+      "2628 R resize: h=298 pending=false mark=false top=0",
+      "2639 L resize: h=297 pending=false mark=false top=0",
+      "2639 R resize: h=297 pending=false mark=false top=0",
+      "2645 L resize: h=294 pending=false mark=false top=0",
+      "2645 R resize: h=294 pending=false mark=false top=0",
+      "2870 L resize: h=293 pending=false mark=false top=0",
+      "2870 R resize: h=293 pending=false mark=false top=0",
+      "2886 L resize: h=298 pending=false mark=false top=0",
+      "2886 R resize: h=298 pending=false mark=false top=0",
+      "2895 L resize: h=294 pending=false mark=false top=0",
+      "2895 R resize: h=294 pending=false mark=false top=0",
+      "2905 L resize: h=293 pending=false mark=false top=0",
+      "2905 R resize: h=293 pending=false mark=false top=0",
+      "2920 L resize: h=294 pending=false mark=false top=0",
+      "2920 R resize: h=294 pending=false mark=false top=0",
+      "2926 L render: h=294 top=0",
+      "3019 L resize: h=282 pending=false mark=false top=0",
+      "3023 L render: h=285 top=0",
+      "3065 L resize: h=285 pending=false mark=false top=0",
+      "3065 R resize: h=297 pending=false mark=false top=0",
+      "3071 L resize: h=282 pending=false mark=false top=0",
+      "3071 R resize: h=294 pending=false mark=false top=0",
+      "5773 R render: h=0 top=0",
+      "5794 reveal: Lh=0 Rh=0",
+      "5794 L scroll: hidden → pending",
+      "5794 R scroll: hidden → pending",
+      "6161 R resize: h=282 pending=true mark=true top=0",
+      "6162 R scroll: h=282 rowTop=12579 rowH=21 0→12443",
+      "6743 L resize: h=200 pending=true mark=true top=0",
+      "6744 L scroll: h=200 rowTop=12932 rowH=21 0→12843",
+      "6744 R resize: h=200 pending=false mark=true top=12443"
+    ]
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "finishedAt": "2026-11-28T15:33:36.238Z"
+}
