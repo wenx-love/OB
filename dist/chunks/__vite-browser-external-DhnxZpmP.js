@@ -384,6 +384,12 @@ function programIndex(anyPath) {
       const chain = globalChain(top.node, p.scope);
       if (!touchesBuiltin(chain)) return;
       const rest = GLOBAL_ROOTS.has(chain[0]) ? chain.slice(1) : chain;
+      for (let k = 2; k < rest.length; k++) {
+        if (DEFINE_CALLS.has(rest.slice(0, k).join("."))) {
+          if (built.builtinPatches.length < 20) built.builtinPatches.push(chain.join(".") + "（改写函数被间接调用）");
+          return;
+        }
+      }
       const dangerous = rest.length === 1 || rest[rest.length - 1] === "prototype" || DEFINE_CALLS.has(rest.join(".")) || rest.includes("[computed]");
       if (!dangerous) return;
       const parent = top.parentPath;
@@ -900,6 +906,7 @@ function proveCache(fn, root, cache) {
   let eNumbers = [];
   let eHasString = false;
   let eString = null;
+  let eDigitStrings = [];
   const assumptions = [];
   if (libExports.isIdentifier(init)) pId = init;
   else if (libExports.isBinaryExpression(init, { operator: "+" })) {
@@ -913,6 +920,7 @@ function proveCache(fn, root, cache) {
   }
   const pb = pId ? fn.scope.getBinding(pId.name) : void 0;
   if (!pId || !pb || pb.kind !== "param" || pb.scope !== fn.scope) return bad("缓存的键不是由解码函数的形参构成");
+  const keySide = libExports.isIdentifier(init) || libExports.isBinaryExpression(init) && init.left === pId ? "P+E" : "E+P";
   if (other && !isLit(other)) {
     if (!libExports.isIdentifier(other)) return bad("缓存键里形参之外的部分不是字面量或局部变量");
     const eb = fn.scope.getBinding(other.name);
@@ -930,6 +938,7 @@ function proveCache(fn, root, cache) {
     if (injective) return bad(injective);
     integerKeyArgs = true;
     eNumbers = elements.values.filter((v) => typeof v === "number");
+    eDigitStrings = elements.values.filter((v) => typeof v === "string" && /^[0-9]*$/.test(v));
   } else if (libExports.isNumericLiteral(other)) eNumbers = [other.value];
   else if (libExports.isStringLiteral(other)) {
     eHasString = true;
@@ -973,10 +982,11 @@ function proveCache(fn, root, cache) {
       if (initKinds.has("arguments")) {
         const hitArg = numericKeys.find((k2) => Number.isInteger(k2) && k2 >= 0 && k2 < outer.node.params.length);
         if (hitArg !== void 0) return bad(`缓存对象是 arguments，键 ${hitArg} 会读到第一次调用的实参`);
-        if (eString !== null) {
-          const ks = (Object.is(pv, -0) ? "0" : String(pv)) + eString;
-          if (/^(0|[1-9][0-9]*)$/.test(ks) && Number(ks) < outer.node.params.length) return bad(`缓存对象是 arguments，键 "${ks}" 会读到第一次调用的实参`);
-        }
+        const ps = Object.is(pv, -0) ? "0" : String(pv);
+        const spell = (str) => keySide === "P+E" ? ps + str : str + ps;
+        const isArgIndex = (ks) => /^(0|[1-9][0-9]*)$/.test(ks) && Number(ks) < outer.node.params.length;
+        if (eString !== null && isArgIndex(spell(eString))) return bad(`缓存对象是 arguments，键 "${spell(eString)}" 会读到第一次调用的实参`);
+        for (const str of eDigitStrings) if (isArgIndex(spell(str))) return bad(`缓存对象是 arguments，键 "${spell(str)}" 会读到第一次调用的实参`);
       }
     } else {
       return bad("键对应的实参不是数字：字符串实参拼成的键可能与缓存对象自带的属性（length、constructor 等）同名");

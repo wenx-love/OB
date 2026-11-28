@@ -204,6 +204,33 @@ describe('e4115d6 private-cache proof bypasses', () => {
     expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
   });
 
+  it('a string prefix before P can spell an arguments index', () => {
+    const code = fixture({
+      key: '"1" + i',
+      calls: 'al(0, "key", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "hit10")',
+    })
+      .replace('function R(c, b) {', 'function R(c, b, p1, p2, p3, p4, p5, p6, p7, p8, p9) {')
+      .replace('}, R(c, b);', '}, R(c, b, p1, p2, p3, p4, p5, p6, p7, p8, p9);');
+    const r = analyze(code);
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+    expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
+  });
+
+  it('an array string element can spell an arguments index with P', () => {
+    const code = fixture({
+      key: 'i + e',
+      calls: 'al(1, "key", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10", "hit11")',
+    })
+      .replace('function getArr() { return ["s0", "s1", "s2", "s3"]; }', 'function getArr() { return ["1", "s1", "s2", "s3"]; }')
+      .replace('function R(c, b) {', 'function R(c, b, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10) {')
+      .replace('}, R(c, b);', '}, R(c, b, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10);');
+    const r = analyze(code);
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+    expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
+  });
+
   it('a self-replacing helper inner parameter shadows the returned array', () => {
     const code = fixture().replace(
       'function getArr() { return ["s0", "s1", "s2", "s3"]; }',

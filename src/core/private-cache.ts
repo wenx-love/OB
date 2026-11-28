@@ -140,6 +140,7 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
   let eNumbers: number[] = [];
   let eHasString = false;
   let eString: string | null = null;
+  let eDigitStrings: string[] = [];
   const assumptions: string[] = [];
   if (t.isIdentifier(init)) pId = init;
   else if (t.isBinaryExpression(init, { operator: '+' })) {
@@ -148,6 +149,7 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
   }
   const pb = pId ? fn.scope.getBinding(pId.name) : undefined;
   if (!pId || !pb || pb.kind !== 'param' || pb.scope !== fn.scope) return bad('缓存的键不是由解码函数的形参构成');
+  const keySide: 'P+E' | 'E+P' = t.isIdentifier(init) || (t.isBinaryExpression(init) && init.left === pId) ? 'P+E' : 'E+P';
   if (other && !isLit(other)) {
     if (!t.isIdentifier(other)) return bad('缓存键里形参之外的部分不是字面量或局部变量');
     const eb = fn.scope.getBinding(other.name);
@@ -167,6 +169,7 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
     if (injective) return bad(injective);
     integerKeyArgs = true;
     eNumbers = elements.values.filter((v): v is number => typeof v === 'number');
+    eDigitStrings = elements.values.filter((v): v is string => typeof v === 'string' && /^[0-9]*$/.test(v)); // 只有全是数字的元素才可能拼成下标
   } else if (t.isNumericLiteral(other)) eNumbers = [other.value];
   else if (t.isStringLiteral(other)) { eHasString = true; eString = other.value; }
   else if (other) return bad('缓存键里形参之外的字面量不是数字或字符串（布尔值、null 与数字相加会改变键的含义）');
@@ -216,11 +219,13 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
       if (initKinds.has('arguments')) {
         const hitArg = numericKeys.find((k) => Number.isInteger(k) && k >= 0 && k < outer.node.params.length);
         if (hitArg !== undefined) return bad(`缓存对象是 arguments，键 ${hitArg} 会读到第一次调用的实参`);
-        // K 行第七轮：键 = String(P) + 字符串字面量时，后缀为空或全是数字，拼出来的仍可能是实参下标（i + "" 就是 "0"、"1"）
-        if (eString !== null) {
-          const ks = (Object.is(pv, -0) ? '0' : String(pv)) + eString;
-          if (/^(0|[1-9][0-9]*)$/.test(ks) && Number(ks) < outer.node.params.length) return bad(`缓存对象是 arguments，键 "${ks}" 会读到第一次调用的实参`);
-        }
+        // K 行第七、八轮：键里有字符串部分时，按具体实参拼出键串（区分 P + E 与 E + P），只要是小于委托实参个数的下标就会读到实参。
+        // 不再按「至少两位、参数不超过 10 个」推断（包装可以有任意多个形参）
+        const ps = Object.is(pv, -0) ? '0' : String(pv);
+        const spell = (str: string) => (keySide === 'P+E' ? ps + str : str + ps);
+        const isArgIndex = (ks: string) => /^(0|[1-9][0-9]*)$/.test(ks) && Number(ks) < outer.node.params.length;
+        if (eString !== null && isArgIndex(spell(eString))) return bad(`缓存对象是 arguments，键 "${spell(eString)}" 会读到第一次调用的实参`);
+        for (const str of eDigitStrings) if (isArgIndex(spell(str))) return bad(`缓存对象是 arguments，键 "${spell(str)}" 会读到第一次调用的实参`);
       }
     } else {
       return bad('键对应的实参不是数字：字符串实参拼成的键可能与缓存对象自带的属性（length、constructor 等）同名');

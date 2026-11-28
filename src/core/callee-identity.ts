@@ -137,6 +137,14 @@ export function programIndex(anyPath: NodePath): ProgramIndex {
       // 只有能拿来改写内置对象的值才危险：内置对象本身、某个 .prototype、能改写别的对象的函数、写法不确定的计算属性链。
       // Array.isArray、Array.prototype.indexOf 这类具体方法当作值（特性检测 `Array.isArray || …`）不能借来改写 concat，放行。
       const rest = GLOBAL_ROOTS.has(chain![0]) ? chain!.slice(1) : chain!;
+      // K 行第八轮：改写函数经 .call / .apply / .bind（或任何再往下的成员）间接调用，例如 Object.defineProperty.call(null, window, "Array", …)，
+      // 直接调用的检查对不上实参位置。改写函数的链后面再接任何成员，一律按可能改写处理，不论它出现在什么位置
+      for (let k = 2; k < rest.length; k++) {
+        if (DEFINE_CALLS.has(rest.slice(0, k).join('.'))) {
+          if (built.builtinPatches.length < 20) built.builtinPatches.push(chain!.join('.') + '（改写函数被间接调用）');
+          return;
+        }
+      }
       const dangerous = rest.length === 1 || rest[rest.length - 1] === 'prototype' || DEFINE_CALLS.has(rest.join('.')) || rest.includes('[computed]');
       if (!dangerous) return;
       const parent = top.parentPath!;
