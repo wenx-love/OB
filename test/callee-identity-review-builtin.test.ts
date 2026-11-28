@@ -84,4 +84,12 @@ describe('e4115d6 built-in patch check', () => {
   it('rejects this in a normal function called with the global receiver', () => {
     expect(withHelper('function f() { const g = this; g.Array.prototype.concat = function () { return this; }; } f();').ok).toBe(false);
   });
+
+  it('rejects an optional-member global Array alias', () => {
+    expect(withHelper('const A = window?.Array; A.prototype.concat = function () { return this; };').ok).toBe(false);
+  });
+
+  it('rejects replacing the global Array property with Object.defineProperty', () => {
+    expect(withHelper('Object.defineProperty(window, "Array", { value: function () {} });').ok).toBe(false);
+  });
 });

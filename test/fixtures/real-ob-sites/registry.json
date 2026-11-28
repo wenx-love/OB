@@ -33,49 +33,55 @@
       "referenceSites": 823,
       "runId": "20261110T1458Z",
       "status": "blocked",
-      "statusSummary": "Run j-20261128-05 (user accepted the string-array assumption): 90 of 810 business sites observed after the click (27 repeated-consistent, 63 single, 0 conflicts, 90/90 equal to the independent reference); the live panel now verifies 89/89 groups, but its dry-run did not answer within 25 s, so in-panel apply and the after-apply hash were not measured. Cause fixed afterwards (per-group full-tree AST searches; validation 3341 -> 380 ms, dry-run 4433 -> 105 ms). Offline with product code: 90 candidates, 0 false replacements. One more authorized run is needed for the in-panel apply and the three live hashes. L1 stays blocked.",
+      "statusSummary": "Run j-20261128-06 (archive run-20261128T0454Z, code aa0ff56) meets the stage-3 L1 criteria: in-panel dry-run 90 candidates, apply 90/90; all 90 equal the independent reference (0 false replacements, precision 100%); the three live SHA-256 reads equal the archive and the source string is identical before capture and after apply. 733 sites had no evidence in the capture window; safe-rejection rate is n/a on L1 (no evidenced should-reject sites). The status stays blocked until a non-author confirms (Opus authored I and ran J); earlier stop records -01..-05 are kept.",
       "latestLiveAttempt": {
-        "runId": "j-20261128-05",
+        "runId": "j-20261128-06",
         "archiveRun": "run-20261128T0454Z",
-        "stop": "dryRun (panel did not answer within 25 s)",
+        "code": "aa0ff56",
+        "stop": "completed-with-anomalies",
+        "anomalies": [
+          "mouse event mouseReleased failed: the click may be incomplete and was not retried",
+          "no GetPageList completion within 60000 ms of the click"
+        ],
         "pageLoads": 1,
         "clicks": 1,
         "unitsConsumed": 2,
-        "remainingBudget": 76,
+        "remainingBudget": 74,
         "ledgerWrittenBy": "runner",
-        "captureStarted": true,
-        "businessSiteCounts": {
-          "executedInWindow": 90,
-          "repeatedConsistent": 27,
-          "singleton": 63,
-          "conflicts": 0,
-          "unobserved": 720
+        "outcome": {
+          "correctReplacement": 90,
+          "safeRejection": 0,
+          "insufficientEvidence": 733,
+          "versionMismatch": 0,
+          "falseReplacement": 0
         },
-        "referenceComparison": {
-          "allObservedValuesMatch": 90,
-          "oneOrMoreMismatches": 0
+        "metrics": {
+          "precision": "90/90",
+          "falseReplacements": 0,
+          "safeRejectionRate": "n/a (0 evidenced should-reject sites)",
+          "recall": "90/810"
         },
-        "validation": {
-          "groups": 89,
-          "verified": 89,
-          "unstable": 0,
-          "source": "live panel at stop"
-        },
-        "dryRunCandidates": null,
-        "appliedReplacements": null,
-        "offlineDryRun": {
-          "candidates": 90,
-          "correct": 90,
-          "falseReplacements": 0
+        "panel": {
+          "dryRunCandidates": 90,
+          "applied": 90,
+          "rejected": 0,
+          "atStop": {
+            "verified": 88,
+            "insufficient": 1,
+            "unstable": 0,
+            "capturesFailed": 1
+          }
         },
         "liveSourceSha256": {
           "beforeCapture": "474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91",
           "afterClick": "474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91",
-          "afterApply": null
+          "afterApply": "474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91",
+          "allEqualArchive": true,
+          "sourceStringIdentical": true
         },
-        "raw": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/observed/raw-run.j-20261128-05.json",
-        "summary": "test/acceptance/p47-j-l1-sites-j-20261128-05.json",
-        "offlineValidation": "test/acceptance/p47-j-l1-offline-validate-j-20261128-05.json"
+        "raw": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/observed/raw-run.j-20261128-06.json",
+        "summary": "test/acceptance/p47-j-l1-sites-j-20261128-06.json",
+        "offlineValidation": "test/acceptance/p47-j-l1-offline-validate-j-20261128-06.json"
       },
       "report": "docs/PHASE4.7-L1-QCCQCC-REPORT.md",
       "authorization": "user confirmed the right to test; anonymous access",
@@ -225,6 +231,49 @@
           "offlineValidation": "test/acceptance/p47-j-l1-offline-validate-j-20261128-04.json",
           "offlineValidationRule3": "test/acceptance/p47-j-l1-offline-validate-j-20261128-04-rule3.json",
           "offlineValidationRule3b": "test/acceptance/p47-j-l1-offline-validate-j-20261128-04-rule3b.json"
+        },
+        {
+          "runId": "j-20261128-05",
+          "archiveRun": "run-20261128T0454Z",
+          "stop": "dryRun (panel did not answer within 25 s)",
+          "pageLoads": 1,
+          "clicks": 1,
+          "unitsConsumed": 2,
+          "remainingBudget": 76,
+          "ledgerWrittenBy": "runner",
+          "captureStarted": true,
+          "businessSiteCounts": {
+            "executedInWindow": 90,
+            "repeatedConsistent": 27,
+            "singleton": 63,
+            "conflicts": 0,
+            "unobserved": 720
+          },
+          "referenceComparison": {
+            "allObservedValuesMatch": 90,
+            "oneOrMoreMismatches": 0
+          },
+          "validation": {
+            "groups": 89,
+            "verified": 89,
+            "unstable": 0,
+            "source": "live panel at stop"
+          },
+          "dryRunCandidates": null,
+          "appliedReplacements": null,
+          "offlineDryRun": {
+            "candidates": 90,
+            "correct": 90,
+            "falseReplacements": 0
+          },
+          "liveSourceSha256": {
+            "beforeCapture": "474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91",
+            "afterClick": "474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91",
+            "afterApply": null
+          },
+          "raw": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/observed/raw-run.j-20261128-05.json",
+          "summary": "test/acceptance/p47-j-l1-sites-j-20261128-05.json",
+          "offlineValidation": "test/acceptance/p47-j-l1-offline-validate-j-20261128-05.json"
         }
       ],
       "archiveVersions": [
@@ -279,7 +328,12 @@
             "H2: 810 expected correct replacement, 13 safe-rejection; no business-site observation or replacement result is claimed by this reference"
           ]
         }
-      ]
+      ],
+      "statusProposal": {
+        "status": "passed",
+        "run": "j-20261128-06",
+        "awaits": "independent confirmation by DeepSeek or Codex; then update test/real-site-l2.test.ts:83 and scripts/p47-h-validate.mjs:27"
+      }
     },
     {
       "id": "l2-real-ob-seed",

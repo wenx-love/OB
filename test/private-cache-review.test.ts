@@ -16,6 +16,7 @@ interface Shape {
   tail?: string;
   calls?: string;
   extraTop?: string;
+  key?: string;
 }
 
 function fixture(s: Shape = {}): string {
@@ -28,7 +29,7 @@ function fixture(s: Shape = {}): string {
     '    var x = arr[i];',
     '    if (R.ready === undefined) { c = arguments; R.ready = true; }',
     `    ${s.extraF ?? ''}`,
-    '    var e = arr[0], key = i + e, hit = c[key];',
+    `    var e = arr[0], key = ${s.key ?? 'i + e'}, hit = c[key];`,
     `    ${s.tail ?? 'return !hit ? (x = x + k, c[key] = x) : x = hit, x;'}`,
     '  }, R(c, b);',
     '}',
@@ -188,6 +189,27 @@ describe('e4115d6 private-cache proof bypasses', () => {
       key: 'i',
       calls: 'al(0, "k") + al(1, "k2")',
     }));
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+    expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
+  });
+
+  it('an empty string suffix makes a numeric arguments index', () => {
+    const r = analyze(fixture({
+      key: 'i + ""',
+      calls: 'al(0, "k") + al(1, "k2")',
+    }));
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+    expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
+  });
+
+  it('a self-replacing helper inner parameter shadows the returned array', () => {
+    const code = fixture().replace(
+      'function getArr() { return ["s0", "s1", "s2", "s3"]; }',
+      'function getArr() { var x = ["s0", "s1", "s2", "s3"]; getArr = function (x) { return x; }; return getArr(); }',
+    );
+    const r = analyze(code);
     expect(r.before).toBeGreaterThan(0);
     expect(r.after).toBeGreaterThan(0);
     expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
