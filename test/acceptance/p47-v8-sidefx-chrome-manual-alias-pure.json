@@ -1,0 +1,13 @@
+{
+  "page": "manual-alias-pure",
+  "breakpointLine": 26,
+  "browser": "Chrome/155.0.8059.40",
+  "warm": "beta!gamma?",
+  "pausedIn": "biz",
+  "dec(1, \"!\")": "OK \"beta!\"",
+  "al2(1, \"!\")": "OK \"beta!\"",
+  "dec(3, \"#\")": "OK \"delta#\"",
+  "dec.ready": "OK undefined",
+  "(function(){var o={};o.a=1;return o.a})()": "OK 1",
+  "(function(f){return Function.prototype.toString.call(f).length})(dec)": "OK 59"
+}

@@ -16,6 +16,10 @@ import type { CdpPosition } from './capture-plan.js';
 import type { DecoderCapture, RuntimeValue } from '../extension/debugger/capture-engine.js';
 import { findCallPathsAt, findFunctionPathsByEntry, resolveFunctionName } from './ast-locate.js';
 import { getScriptAst, type ValidationScript } from './capture-validation.js';
+import { resolveCalleeIdentity } from './callee-identity.js';
+import _traverseModule from '@babel/traverse';
+
+const _traverse = (typeof _traverseModule === 'function' ? _traverseModule : (_traverseModule as any).default) as typeof _traverseModule;
 
 const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const MAX_STRING_ARG = 2000;
@@ -27,6 +31,8 @@ export const MANUAL_SEQ_BASE = 1000000000;
 
 export type ManualRejectCode =
   | 'invalid-input'
+  | 'callee-identity'
+  | 'root-not-global'
   | 'script-offset'
   | 'ast-unavailable'
   | 'function-not-found'
@@ -69,6 +75,10 @@ export interface ManualPlan {
   bindingProbe: string;
   /** 静态分析得到的解码函数文本指纹，探针结果必须与它完全相等 */
   bindingFingerprint: string;
+  /** 调用点怎样指向解码函数：direct 为直接调用；alias / self-replacing / alias+self-replacing 由 resolveCalleeIdentity 证明 */
+  via: 'direct' | 'alias' | 'self-replacing' | 'alias+self-replacing';
+  /** 调用点处的原调用文本（别名调用时与 expression 不同） */
+  callText: string;
 }
 
 export interface ManualEvalOutcome {
@@ -147,12 +157,29 @@ export function planManualCapture(
   if (hits.length > 1) return reject('call-ambiguous', `该位置对应 ${hits.length} 个 CallExpression，无法唯一确定`);
   const hit = hits[0];
   const call = hit.path.node;
-  if (hit.kind !== 'call-start' || !t.isIdentifier(call.callee) || call.callee.name !== functionName) {
-    return reject('not-direct-call', `该位置不是对 ${functionName} 的直接调用（别名、成员调用或其他形式）`);
+  if (hit.kind !== 'call-start' || !t.isIdentifier(call.callee)) {
+    return reject('not-direct-call', `该位置不是对 ${functionName} 的普通标识符调用（成员调用或其他形式）`);
   }
-  const binding = hit.path.scope.getBinding(functionName);
-  if (!binding || !bindsTo(binding.path.node, fn.node)) {
-    return reject('binding-mismatch', `该调用点处的 ${functionName} 没有绑定到已分析的解码函数（被局部或闭包变量遮蔽，或不是 function / var 声明）`);
+  // 2026-11-28：jsjiami 的业务调用全部经别名（_0x28f994(871, ")VuD")）。别名调用用与 dry-run 相同的被调用者身份证明；
+  // 求值时改用全局的根名字加同样的字面量实参：用户的断点不一定落在别名可见的作用域里，而证明保证经别名调用与经根名字调用进入同一个函数
+  let via: ManualPlan['via'] = 'direct';
+  let evalName = functionName;
+  if (call.callee.name === functionName) {
+    const binding = hit.path.scope.getBinding(functionName);
+    if (!binding || !bindsTo(binding.path.node, fn.node)) {
+      return reject('binding-mismatch', `该调用点处的 ${functionName} 没有绑定到已分析的解码函数（被局部或闭包变量遮蔽，或不是 function / var 声明）`);
+    }
+  } else {
+    const identity = resolveCalleeIdentity(hit.path as any, fn);
+    if (!identity.ok) return reject('callee-identity', `${call.callee.name} 不能证明指向 ${functionName}：${identity.message}`);
+    const rootName = identity.chain[identity.chain.length - 1];
+    // 根名字在函数定义处的外层作用域里解析：函数声明、var f = function、自替换的 R = F 三种形状都适用
+    const rootBinding = fn.parentPath?.scope.getBinding(rootName);
+    if (!rootBinding || !rootBinding.scope.path.isProgram()) {
+      return reject('root-not-global', `别名链的根 ${rootName} 不在全局作用域，暂停帧里不一定能按名字访问到它`);
+    }
+    via = identity.via;
+    evalName = rootName;
   }
 
   const args: RuntimeValue[] = [];
@@ -173,12 +200,15 @@ export function planManualCapture(
   if (call.start == null || call.end == null || fn.node.start == null || fn.node.end == null) {
     return reject('invalid-input', 'AST 节点缺少偏移信息');
   }
-  const expression = script.source.slice(call.start, call.end);
+  const callText = script.source.slice(call.start, call.end);
+  const expression = via === 'direct'
+    ? callText
+    : evalName + '(' + call.arguments.map((a) => script.source.slice(a.start!, a.end!)).join(', ') + ')';
   if (expression.length === 0 || expression.length > MAX_EXPRESSION) {
     return reject('expression-too-long', `调用表达式长度 ${expression.length} 超出允许范围`);
   }
   const fingerprint = fingerprintOf(script.source.slice(fn.node.start, fn.node.end));
-  const probe = `(function(f){var s=Function.prototype.toString.call(f);return JSON.stringify([s.length,s.slice(0,${FINGERPRINT_EDGE}),s.slice(-${FINGERPRINT_EDGE})])})(${functionName})`;
+  const probe = `(function(f){var s=Function.prototype.toString.call(f);return JSON.stringify([s.length,s.slice(0,${FINGERPRINT_EDGE}),s.slice(-${FINGERPRINT_EDGE})])})(${evalName})`;
 
   return {
     ok: true,
@@ -190,6 +220,8 @@ export function planManualCapture(
     args,
     bindingProbe: probe,
     bindingFingerprint: fingerprint,
+    via,
+    callText,
   };
 }
 
@@ -248,4 +280,120 @@ export function buildManualCapture(
       timestamp: meta.timestamp,
     },
   };
+}
+
+// ── 2026-11-28：手动断点模式列出调用点（含别名调用），并按暂停位置排序 ──
+
+export interface DecoderCallSite {
+  /** 调用表达式起点（行列从 0 开始，与 CDP 同口径） */
+  call: CdpPosition;
+  /** 调用表达式在源码里的起止偏移 */
+  start: number;
+  end: number;
+  callText: string;
+  via: ManualPlan['via'];
+}
+
+/**
+ * 从解码函数的根绑定出发，沿 `var X = Y` 别名链收集所有调用；只保留实参全是字面量、
+ * 并且 resolveCalleeIdentity 能证明只指向这个函数的调用点（与 dry-run 同一判定）。
+ */
+export function collectDecoderCallSites(script: ValidationScript, functionEntry: CdpPosition): DecoderCallSite[] {
+  const { ast } = getScriptAst(script);
+  if (!ast) return [];
+  const fns = findFunctionPathsByEntry(ast, functionEntry);
+  if (fns.length !== 1) return [];
+  const fn = fns[0];
+  const parent = fn.parentPath;
+  const rootName = t.isFunctionDeclaration(fn.node) && fn.node.id ? fn.node.id.name
+    : parent?.isVariableDeclarator() && t.isIdentifier(parent.node.id) ? parent.node.id.name
+    : parent?.isAssignmentExpression() && t.isIdentifier(parent.node.left) ? parent.node.left.name
+    : null;
+  if (!rootName) return [];
+  const root = parent!.scope.getBinding(rootName);
+  if (!root) return [];
+  const family = new Set([root]);
+  const queue = [root];
+  const out: DecoderCallSite[] = [];
+  const seen = new Set<t.Node>();
+  while (queue.length) {
+    const b = queue.shift()!;
+    for (const ref of b.referencePaths) {
+      const par = ref.parentPath!;
+      if (par.isVariableDeclarator() && par.node.init === ref.node && t.isIdentifier(par.node.id)) {
+        const nb = par.scope.getBinding(par.node.id.name);
+        if (nb && !family.has(nb)) { family.add(nb); queue.push(nb); }
+        continue;
+      }
+      if (!par.isCallExpression() || par.node.callee !== ref.node || seen.has(par.node)) continue;
+      seen.add(par.node);
+      const call = par.node;
+      if (!call.arguments.every((a) => t.isStringLiteral(a) || t.isNumericLiteral(a) || t.isBooleanLiteral(a))) continue;
+      const identity = resolveCalleeIdentity(par as any, fn);
+      if (!identity.ok || call.loc == null || call.start == null || call.end == null) continue;
+      out.push({
+        call: { lineNumber: call.loc.start.line - 1, columnNumber: call.loc.start.column },
+        start: call.start,
+        end: call.end,
+        callText: script.source.slice(call.start, call.end),
+        via: identity.via,
+      });
+    }
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
+/** 与 V8 一致的行终止符（\r\n、\n、\r、 、 ）下，每一行的起始偏移 */
+function lineStartsOf(source: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < source.length; i++) {
+    const c = source.charCodeAt(i);
+    if (c === 13 && source.charCodeAt(i + 1) === 10) { starts.push(i + 2); i++; }
+    else if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) starts.push(i + 1);
+  }
+  return starts;
+}
+
+export interface RankedCallSite extends DecoderCallSite {
+  /** 0：与暂停位置在同一个函数里；1：在暂停所在函数里嵌套的函数中；2：其他位置 */
+  rank: 0 | 1 | 2;
+  /** 与暂停位置的字符距离 */
+  distance: number;
+}
+
+/** 按暂停位置排序：先是暂停所在函数本身的调用点，再是它嵌套的函数里的，其余按字符距离由近到远 */
+export function rankCallSitesForPause(script: ValidationScript, sites: DecoderCallSite[], pause: CdpPosition): RankedCallSite[] {
+  const starts = lineStartsOf(script.source);
+  const pauseOffset = (starts[pause.lineNumber] ?? 0) + pause.columnNumber;
+  const { ast } = getScriptAst(script);
+  // 包住暂停位置的最内层函数
+  let inner: t.Function | null = null;
+  const fnRanges: t.Function[] = [];
+  if (ast) {
+    _traverse(ast, {
+      Function(p) {
+        const n = p.node;
+        if (n.start == null || n.end == null || pauseOffset < n.start || pauseOffset >= n.end) { p.skip(); return; }
+        inner = n;
+      },
+    });
+    if (inner) {
+      _traverse(ast, {
+        Function(p) {
+          const n = p.node;
+          if (n === inner) return;
+          if (n.start != null && n.end != null && n.start >= (inner as t.Function).start! && n.end <= (inner as t.Function).end!) fnRanges.push(n);
+        },
+      });
+    }
+  }
+  const innerFn = inner as t.Function | null;
+  return sites.map((s) => {
+    let rank: 0 | 1 | 2 = 2;
+    if (innerFn && s.start >= innerFn.start! && s.end <= innerFn.end!) {
+      // 落在嵌套函数里就是 1，否则就是暂停所在函数本身
+      rank = fnRanges.some((n) => s.start >= n.start! && s.end <= n.end!) ? 1 : 0;
+    }
+    return { ...s, rank, distance: Math.abs(s.start - pauseOffset) };
+  }).sort((a, b) => a.rank - b.rank || a.distance - b.distance);
 }

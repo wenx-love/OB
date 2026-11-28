@@ -10,7 +10,7 @@ import { computeCapturePlan, type CdpPosition } from '../../core/capture-plan.js
 import { parseCode } from '../../core/parser.js';
 import type { CandidateDecoder, DiscoveryResult } from '../../core/decoder-discovery.js';
 import type { ValidationScript } from '../../core/capture-validation.js';
-import { planManualCapture, buildManualCapture, MANUAL_SEQ_BASE } from '../../core/manual-capture-convert.js';
+import { planManualCapture, buildManualCapture, collectDecoderCallSites, rankCallSitesForPause, MANUAL_SEQ_BASE } from '../../core/manual-capture-convert.js';
 import type { DecoderCapture, RuntimeValue } from '../debugger/capture-engine.js';
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo } from '../debugger/manual-capture.js';
 import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js';
@@ -18,6 +18,8 @@ import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js'
 const NL = String.fromCharCode(10);
 const REQUEST_TIMEOUT_MS = 15000;
 const MAX_CALLSITE_OPTIONS = 200;
+/** 「求值当前函数里的全部调用点」一次最多求值的个数 */
+const MAX_BATCH_EVAL = 60;
 const MAX_RECORDS_SHOWN = 30;
 const MAX_RECORDS_KEPT = 100;
 
@@ -47,6 +49,9 @@ interface CallSiteChoice {
   entry: CdpPosition;
   call: CdpPosition;
   label: string;
+  callText: string;
+  /** 0：与暂停位置在同一个函数里；1：暂停所在函数的嵌套函数里；2：其他位置 */
+  rank: 0 | 1 | 2;
 }
 
 interface PendingRequest {
@@ -99,6 +104,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   const btnScopes = document.getElementById('btn-man-scopes') as HTMLButtonElement | null;
   const callSiteSel = document.getElementById('man-callsite') as HTMLSelectElement | null;
   const btnEval = document.getElementById('btn-man-eval') as HTMLButtonElement | null;
+  const btnEvalAll = document.getElementById('btn-man-eval-all') as HTMLButtonElement | null;
   const infoEl = document.getElementById('man-info') as HTMLDivElement | null;
   const scopesEl = document.getElementById('man-scopes') as HTMLPreElement | null;
   const resultEl = document.getElementById('man-result') as HTMLDivElement | null;
@@ -185,6 +191,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     btnScopes!.disabled = !haveFrames || busy;
     callSiteSel!.disabled = choices.length === 0 || busy;
     btnEval!.disabled = !haveFrames || choices.length === 0 || busy;
+    if (btnEvalAll) btnEvalAll.disabled = !haveFrames || !choices.some((c) => c.rank === 0) || busy;
     btnRefresh!.disabled = busy;
   }
 
@@ -243,7 +250,11 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       updateControls();
       return;
     }
-    const sites: (CallSiteChoice & { dist: number })[] = [];
+    // 2026-11-28：调用点从 AST 收集，含别名调用（jsjiami 的业务调用全经别名），每个都经 resolveCalleeIdentity 证明只指向该解码函数；
+    // 按与暂停位置的字符距离排序，暂停所在函数本身的调用点排在最前（单行脚本按行距排序会失效）
+    const vs: ValidationScript = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    const seenCall = new Set<string>();
+    const raw: Array<CallSiteChoice & { distance: number }> = [];
     for (const cand of cands) {
       let entry: CdpPosition | undefined;
       try {
@@ -253,30 +264,34 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         entry = undefined;
       }
       if (!entry) continue;
-      for (const cs of cand.callSites) {
-        if (!cand.name || !cs.callText.startsWith(cand.name + '(')) continue;
-        if (!cs.args.every((a) => a.isLiteral)) continue;
-        const call: CdpPosition = { lineNumber: cs.location.startLine - 1, columnNumber: cs.location.startColumn };
-        sites.push({
+      const ranked = rankCallSitesForPause(vs, collectDecoderCallSites(vs, entry), frame.location);
+      for (const cs of ranked) {
+        const k = cs.call.lineNumber + ':' + cs.call.columnNumber;
+        if (seenCall.has(k)) continue; // 外层包装与内层函数都是候选时，同一个调用点只列一次（先列门槛更高的候选）
+        seenCall.add(k);
+        raw.push({
           cand,
           entry,
-          call,
-          dist: Math.abs(call.lineNumber - frame.location.lineNumber),
-          label: 'L' + (call.lineNumber + 1) + ':' + (call.columnNumber + 1) + '  ' + cs.callText.slice(0, 80),
+          call: cs.call,
+          callText: cs.callText,
+          rank: cs.rank,
+          distance: cs.distance,
+          label: (cs.rank === 0 ? '★ ' : '') + 'L' + (cs.call.lineNumber + 1) + ':' + (cs.call.columnNumber + 1) + '  ' + cs.callText.slice(0, 80) + (cs.via === 'direct' ? '' : '  （别名）'),
         });
       }
     }
-    sites.sort((a, b) => a.dist - b.dist || a.call.lineNumber - b.call.lineNumber || a.call.columnNumber - b.call.columnNumber);
-    choices = sites.slice(0, MAX_CALLSITE_OPTIONS);
+    raw.sort((a, b) => a.rank - b.rank || a.distance - b.distance);
+    choices = raw.slice(0, MAX_CALLSITE_OPTIONS);
     choices.forEach((c, i) => {
       const o = document.createElement('option');
       o.value = String(i);
       o.textContent = c.label;
       callSiteSel!.appendChild(o);
     });
-    setInfo(sites.length === 0
-      ? '该脚本里没有字面量参数的直接调用点可选。'
-      : '共 ' + sites.length + ' 个字面量参数的直接调用点' + (sites.length > choices.length ? '，列出离暂停行最近的 ' + choices.length + ' 个' : '') + '。');
+    const inFn = raw.filter((c) => c.rank === 0).length;
+    setInfo(raw.length === 0
+      ? '该脚本里没有能证明指向候选解码函数、且实参全是字面量的调用点。'
+      : '共 ' + raw.length + ' 个可求值的调用点（含别名调用），其中 ' + inFn + ' 个在暂停所在的函数里（★）' + (raw.length > choices.length ? '；列出离暂停位置最近的 ' + choices.length + ' 个' : '') + '。');
     updateControls();
   }
 
@@ -351,57 +366,85 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     }
   }
 
-  async function evalSelected(): Promise<void> {
-    if (busy) return;
+  /** 对一个调用点求值并加入验证；返回一行结果说明（不改 busy 状态） */
+  async function evalChoice(frame: ManualFrameInfo, script: DiscoveredScript, choice: CallSiteChoice): Promise<{ ok: boolean; line: string }> {
+    const vs: ValidationScript = { scriptId: script.scriptId, source: script.source as string, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    const plan = planManualCapture(vs, choice.entry, choice.cand.name as string, choice.call);
+    if (!plan.ok) return { ok: false, line: '❌ ' + choice.callText + '：' + plan.code + '：' + plan.message };
+    const probe = await evalInFrame(frame.index, plan.bindingProbe);
+    const evaluated = await evalInFrame(frame.index, plan.expression);
+    const built = buildManualCapture(plan, probe, evaluated, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() });
+    if (!built.ok) {
+      if (built.blocked) {
+        // V8 的 throwOnSideEffect 不允许这次求值：记为证据不足，不自动降级重试，不进入替换候选
+        table.set(built.blocked.key, built.blocked);
+        ctx.log('warn', '手动求值被 V8 拒绝（可能有副作用），已记为证据不足：' + plan.expression);
+        return { ok: false, line: '⛔ ' + plan.callText + '：证据不足（V8 拒绝了可能有副作用的求值；jsjiami 第一次解码某个字符串时会写缓存，这种情况读不到）' };
+      }
+      return { ok: false, line: '❌ ' + plan.callText + '：' + built.code + '：' + built.message };
+    }
+    table.set(built.capture.key, built.capture);
+    ctx.log('info', '手动求值已加入验证：' + plan.callText + ' → ' + fmt(built.capture.returnValue));
+    return { ok: true, line: '✅ ' + plan.callText + ' → ' + fmt(built.capture.returnValue) + (plan.via === 'direct' ? '' : '  （按 ' + plan.expression + ' 求值）') };
+  }
+
+  function pausedContext(): { frame: ManualFrameInfo; script: DiscoveredScript } | null {
     if (!paused || frames.length === 0) {
       setResult('当前没有处于暂停状态的调用栈。请先在 Sources 里自己设置断点并触发，再点“读取暂停调用栈”。');
-      return;
+      return null;
     }
     const frame = selectedFrame();
-    const choice = choices[Number(callSiteSel!.value)];
-    if (!frame || !choice) {
-      setResult('请选择调用栈帧和调用点。');
-      return;
-    }
+    if (!frame) { setResult('请选择调用栈帧。'); return null; }
     const script = ctx.getScript(frame.scriptId);
-    if (!script || !script.source) {
-      setResult('帧所在脚本没有源码，不能求值。');
-      return;
-    }
+    if (!script || !script.source) { setResult('帧所在脚本没有源码，不能求值。'); return null; }
+    return { frame, script };
+  }
+
+  async function evalSelected(): Promise<void> {
+    if (busy) return;
+    const pc = pausedContext();
+    if (!pc) return;
+    const choice = choices[Number(callSiteSel!.value)];
+    if (!choice) { setResult('请选择调用点。'); return; }
     busy = true;
     updateControls();
     try {
-      const vs: ValidationScript = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
-      const plan = planManualCapture(vs, choice.entry, choice.cand.name as string, choice.call);
-      if (!plan.ok) {
-        setResult('❌ 未加入验证：' + plan.code + '：' + plan.message);
-        return;
-      }
-      const probe = await evalInFrame(frame.index, plan.bindingProbe);
-      const evaluated = await evalInFrame(frame.index, plan.expression);
-      const built = buildManualCapture(plan, probe, evaluated, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() });
-      if (!built.ok) {
-        if (built.blocked) {
-          // V8 的 throwOnSideEffect 不允许这次求值：记为证据不足，不自动降级重试，不进入替换候选
-          table.set(built.blocked.key, built.blocked);
-          ctx.onCapturesChanged();
-          ctx.log('warn', '手动求值被 V8 拒绝（可能有副作用），已记为证据不足：' + plan.expression);
-        }
-        setResult('❌ 未加入验证：' + built.code + '：' + built.message);
-        return;
-      }
-      table.set(built.capture.key, built.capture);
+      const r = await evalChoice(pc.frame, pc.script, choice);
       ctx.onCapturesChanged();
-      const pos = 'L' + (plan.callLocation.lineNumber + 1) + ':' + (plan.callLocation.columnNumber + 1);
       setResult([
-        '✅ 已加入验证（手动求值，只算 1 次观测）',
-        plan.expression + ' → ' + fmt(built.capture.returnValue),
-        '调用点 ' + pos + '，在帧 #' + frame.index + ' ' + frame.functionName + ' 中求值；绑定探针已确认该帧里的 ' + plan.functionName + ' 与静态分析的是同一个函数。',
-        '这是在暂停时重新执行一次调用，不是读取原调用当时的返回值；能否替换由 Phase 3.2 验证和 dry-run 决定，未通过验证的不会被替换。',
+        r.line,
+        r.ok ? '已加入验证（手动求值，只算 1 次观测）。这是在暂停时重新执行一次调用，不是读取原调用当时的返回值；能否替换由验证和替换前检查决定。' : '未加入验证。',
       ].join(NL));
-      ctx.log('info', '手动求值已加入验证：' + plan.expression + ' → ' + fmt(built.capture.returnValue));
     } catch (e: any) {
       setResult('❌ 求值出错：' + errText(e));
+    } finally {
+      busy = false;
+      updateControls();
+    }
+  }
+
+  /** 求值暂停所在函数里的全部调用点（★），最多 MAX_BATCH_EVAL 个 */
+  async function evalAll(): Promise<void> {
+    if (busy) return;
+    const pc = pausedContext();
+    if (!pc) return;
+    const targets = choices.filter((c) => c.rank === 0).slice(0, MAX_BATCH_EVAL);
+    if (targets.length === 0) { setResult('暂停所在的函数里没有可求值的调用点。'); return; }
+    busy = true;
+    updateControls();
+    const lines: string[] = [];
+    let ok = 0;
+    try {
+      for (const c of targets) {
+        const r = await evalChoice(pc.frame, pc.script, c);
+        if (r.ok) ok++;
+        lines.push(r.line);
+        setResult('正在求值 ' + lines.length + ' / ' + targets.length + ' …');
+      }
+      ctx.onCapturesChanged();
+      setResult(['暂停所在函数里的 ' + targets.length + ' 个调用点：' + ok + ' 个已加入验证（每个只算 1 次观测），' + (targets.length - ok) + ' 个没有。', ...lines].join(NL));
+    } catch (e: any) {
+      setResult(['❌ 求值出错：' + errText(e), ...lines].join(NL));
     } finally {
       busy = false;
       updateControls();
@@ -454,6 +497,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   btnRefresh.addEventListener('click', () => { void refresh(false); });
   btnScopes.addEventListener('click', () => { void showScopes(); });
   btnEval.addEventListener('click', () => { void evalSelected(); });
+  btnEvalAll?.addEventListener('click', () => { void evalAll(); });
   frameSel.addEventListener('change', () => {
     scopesEl!.hidden = true;
     renderCallSites();

@@ -1,0 +1,103 @@
+{
+  "schema": "ob-recover.manual-alias-accept/1",
+  "runNo": "20261128-O4",
+  "cache": "object",
+  "startedAt": "2026-11-28T09:08:05.848Z",
+  "note": "local controlled page only; breakpoint set by the real DevTools frontend; the extension sets none",
+  "dist": {
+    "background.js": "f0aba454312a961060d69efacadc026c732e743651bd6e1e12f47b90403d22eb",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "2e5aa82822cc3a8e695e5affa8dc3de6aec1f55e430238e72241f68c7f2ecbbc",
+    "sandbox.js": "588436a4ed6e0dd562184766bad1fe395148a6501b0de3632d992bf33621edcf"
+  },
+  "page": "86a4bbcb5d8c7afb0d2b964aac447e769067e0bfff0eef29b20aea3ea0619bb5",
+  "breakpointLine": 32,
+  "checks": [
+    {
+      "name": "受控页脚本出现在列表里",
+      "pass": true,
+      "actual": true
+    },
+    {
+      "name": "选中脚本并完成静态分析",
+      "pass": true,
+      "actual": "{\"kind\":\"ok\",\"scriptId\":\"9\"}"
+    },
+    {
+      "name": "页面加载时 warm() 已解码 (1,\"!\") 与 (2,\"?\")",
+      "pass": true,
+      "actual": "beta!gamma?"
+    },
+    {
+      "name": "页面停在 biz() 的断点上（DevTools 自己的断点）",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "biz",
+          "line": 31,
+          "col": 10
+        }
+      }
+    },
+    {
+      "name": "读取到暂停调用栈",
+      "pass": true,
+      "actual": 2
+    },
+    {
+      "name": "biz 里的 3 个别名调用都在列表最前，带 ★ 和（别名）",
+      "pass": true,
+      "actual": {
+        "top3": [
+          "★ L32:11  al2(1, \"!\")  （别名）",
+          "★ L32:31  al(2, \"?\")  （别名）",
+          "★ L32:50  al(3, \"#\")  （别名）"
+        ],
+        "info": "共 3 个可求值的调用点（含别名调用），其中 3 个在暂停所在的函数里（★）。"
+      }
+    },
+    {
+      "name": "warm() 里被改写的别名 w 的调用不列出（证明不了）",
+      "pass": true,
+      "actual": [
+        "★ L32:11  al2(1, \"!\")  （别名）",
+        "★ L32:31  al(2, \"?\")  （别名）",
+        "★ L32:50  al(3, \"#\")  （别名）"
+      ]
+    },
+    {
+      "name": "「求值当前函数里的全部调用点」可点",
+      "pass": true,
+      "actual": true
+    },
+    {
+      "name": "含缓存写入的解码函数（object）：三个调用点都被 Chrome 的 V8 以副作用拒绝，记为证据不足",
+      "pass": true,
+      "actual": "暂停所在函数里的 3 个调用点：0 个已加入验证（每个只算 1 次观测），3 个没有。\n⛔ al2(1, \"!\")：证据不足（V8 拒绝了可能有副作用的求值；jsjiami 第一次解码某个字符串时会写缓存，这种情况读不到）\n⛔ al(2, \"?\")：证据不足（V8 拒绝了可能有副作用的求值；jsjiami 第一次解码某个字符串时会写缓存，这种情况读不到）\n⛔ al(3, \"#\")：证据不足（V8 拒绝了可能有副作用的求值；jsjiami 第一次解码某个字符串时会写缓存，这种情况读不到）"
+    },
+    {
+      "name": "继续运行后 biz() 的结果正确（手动求值没有改变页面状态）",
+      "pass": true,
+      "actual": "beta!|gamma?|delta#"
+    }
+  ],
+  "steps": {
+    "connected": "已连接",
+    "setBreakpoint": {
+      "ok": true
+    },
+    "callSites": {
+      "options": [
+        "★ L32:11  al2(1, \"!\")  （别名）",
+        "★ L32:31  al(2, \"?\")  （别名）",
+        "★ L32:50  al(3, \"#\")  （别名）"
+      ],
+      "info": "共 3 个可求值的调用点（含别名调用），其中 3 个在暂停所在的函数里（★）。"
+    },
+    "evalAll": "暂停所在函数里的 3 个调用点：0 个已加入验证（每个只算 1 次观测），3 个没有。\n⛔ al2(1, \"!\")：证据不足（V8 拒绝了可能有副作用的求值；jsjiami 第一次解码某个字符串时会写缓存，这种情况读不到）\n⛔ al(2, \"?\")：证据不足（V8 拒绝了可能有副作用的求值；jsjiami 第一次解码某个字符串时会写缓存，这种情况读不到）\n⛔ al(3, \"#\")：证据不足（V8 拒绝了可能有副作用的求值；jsjiami 第一次解码某个字符串时会写缓存，这种情况读不到）",
+    "dryRun": "替换前检查（dry-run，只检查，不修改任何代码）：可替换候选 0 个调用点，拒绝 3 项\n  拒绝 3 项：status-insufficient\n  dec：手动求值被 V8 的 throwOnSideEffect 拒绝（可能有副作用），没有任何可用的观测：side-effect-blocked: V8 的 throwOnSideEffect 拒绝了这次求值（可能有副作用）：EvalError: Possible side-effect in debug-evaluate\n    at biz (http://127.0.0.1:8795/manual-alias-obj.js:32:11)\n    at <anonymous>:1:47。证据不足，不会进入替换候选\n  dec：手动求值被 V8 的 throwOnSideEffect 拒绝（可能有副作用），没有任何可用的观测：side-effect-blocked: V8 的 throwOnSideEffect 拒绝了这次求值（可能有副作用）：EvalError: Possible side-effect in debug-evaluate\n    at biz (http://127.0.0.1:8795/manual-alias-obj.js:32:11)\n    at <anonymous>:1:47。证据不足，不会进入替换候选\n  dec：手动求值被 V8 的 throwOnSideEffect 拒绝（可能有副作用），没有任何可用的观测：side-effect-blocked: V8 的 throwOnSideEffect 拒绝了这次求值（可能有副作用）：EvalError: Possible side-effect in debug-evaluate\n    at biz (http://127.0.0.1:8795/manual-alias-obj.js:32:11)\n    at <anonymous>:1:47。证据不足，不会进入替换候选"
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "finishedAt": "2026-11-28T09:08:20.928Z"
+}

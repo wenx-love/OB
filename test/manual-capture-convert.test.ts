@@ -4,7 +4,7 @@ import { computeCapturePlan, type CdpPosition } from '../src/core/capture-plan.j
 import { validateCaptures, type ValidationScript } from '../src/core/capture-validation.js';
 import { dryRunReplacements } from '../src/core/replacement-dryrun.js';
 import { applyVerifiedReplacements } from '../src/core/verified-replacer.js';
-import { planManualCapture, buildManualCapture, fingerprintOf, type ManualPlan, type ManualEvalOutcome } from '../src/core/manual-capture-convert.js';
+import { planManualCapture, buildManualCapture, fingerprintOf, collectDecoderCallSites, rankCallSitesForPause, type ManualPlan, type ManualEvalOutcome } from '../src/core/manual-capture-convert.js';
 
 const NL = String.fromCharCode(10);
 
@@ -149,6 +149,76 @@ describe('manual-capture-convert：手动求值转验证流程', () => {
     const plan = okPlan(SRC, posOf(SRC, '_0xdec(1)', 0));
     expect(evalIn(SRC, plan.bindingProbe)).toBe(plan.bindingFingerprint);
     expect(evalIn(SRC, plan.expression)).toBe('y');
+  });
+
+  // 2026-11-28：别名调用（jsjiami 的业务调用全经别名）。静态身份证明同 dry-run；求值改用全局根名字
+  describe('别名调用', () => {
+    const ALIAS_SRC = [DECODER, 'function biz() {', '  var al = _0xdec;', '  var al2 = al;', '  return al2(2) + al(1);', '}', 'function other() { return _0xdec(0); }'].join(NL);
+    it('局部别名链：计划成立，按根名字求值，记录的调用点仍是别名调用的位置', () => {
+      const plan = planManualCapture(mk(ALIAS_SRC), entryOf(ALIAS_SRC), '_0xdec', posOf(ALIAS_SRC, 'al2(2)')) as ManualPlan;
+      expect(plan.ok).toBe(true);
+      expect(plan.via).toBe('alias');
+      expect(plan.callText).toBe('al2(2)');
+      expect(plan.expression).toBe('_0xdec(2)');
+      expect(plan.callLocation).toEqual(posOf(ALIAS_SRC, 'al2(2)'));
+      expect(plan.bindingProbe).toContain('(_0xdec)');
+    });
+
+    it('反例：全局别名（其他脚本可改写）不能证明 → 拒绝', () => {
+      const src = [DECODER, 'var g = _0xdec;', 'function biz() { return g(1); }'].join(NL);
+      const r = planManualCapture(mk(src), entryOf(src), '_0xdec', posOf(src, 'g(1)'));
+      expect(r).toMatchObject({ ok: false, code: 'callee-identity' });
+    });
+
+    it('反例：别名在别处被改写 → 拒绝', () => {
+      const src = [DECODER, 'function biz(f) { var a = _0xdec; if (f) a = function () { return "x"; }; return a(1); }'].join(NL);
+      const r = planManualCapture(mk(src), entryOf(src), '_0xdec', posOf(src, 'a(1)'));
+      expect(r).toMatchObject({ ok: false, code: 'callee-identity' });
+    });
+
+    it('jsjiami 形状：经别名调用自替换包装的内层函数，按根名字求值，探针指纹取内层函数', () => {
+      const src = [
+        'function getArr() { return ["x", "y", "z"]; }',
+        'function R(a, b) {',
+        '  var arr = getArr();',
+        '  return R = function (i, k) { return arr[i] + k; }, R(a, b);',
+        '}',
+        'function biz() { var al = R; return al(1, "!"); }',
+      ].join(NL);
+      const innerStart = src.indexOf('function (i, k)');
+      const entryPlan = computeCapturePlan(src, innerStart);
+      const plan = planManualCapture(mk(src), entryPlan.entry!, 'R', posOf(src, 'al(1, "!")')) as ManualPlan;
+      expect(plan.ok).toBe(true);
+      expect(plan.via).toBe('alias+self-replacing');
+      expect(plan.expression).toBe('R(1, "!")');
+      expect(plan.bindingFingerprint).toBe(fingerprintOf(src.slice(innerStart, src.indexOf(', R(a, b)'))));
+      // 在真实 V8 里：第一次调用之后 R 就是内层函数，探针返回的指纹与静态指纹一致，求值结果正确
+      const ctx = vm.createContext({});
+      vm.runInContext(src + NL + 'biz();', ctx);
+      expect(vm.runInContext(plan.bindingProbe, ctx)).toBe(plan.bindingFingerprint);
+      expect(vm.runInContext(plan.expression, ctx)).toBe('y!');
+    });
+  });
+
+  describe('列出调用点并按暂停位置排序', () => {
+    const SRC2 = [DECODER, 'function biz() {', '  var al = _0xdec;', '  var x = al(2);', '  function nested() { return al(0); }', '  return x + _0xdec(1) + nested();', '}', 'function other() { return _0xdec(0); }', 'var g = _0xdec;', 'function viaGlobal() { return g(1); }'].join(NL);
+    it('收集直接调用和局部别名调用；全局别名调用证明不了，不列出', () => {
+      const sites = collectDecoderCallSites(mk(SRC2), entryOf(SRC2));
+      expect(sites.map((s) => s.callText)).toEqual(['al(2)', 'al(0)', '_0xdec(1)', '_0xdec(0)']);
+      expect(sites.map((s) => s.via)).toEqual(['alias', 'alias', 'direct', 'direct']);
+    });
+    it('暂停在 biz 里：biz 本身的调用点在前（按距离），嵌套函数里的其次，其他函数最后', () => {
+      const sites = collectDecoderCallSites(mk(SRC2), entryOf(SRC2));
+      const pause = posOf(SRC2, 'return x +');
+      const ranked = rankCallSitesForPause(mk(SRC2), sites, pause);
+      expect(ranked.map((s) => [s.callText, s.rank])).toEqual([['_0xdec(1)', 0], ['al(2)', 0], ['al(0)', 1], ['_0xdec(0)', 2]]);
+    });
+    it('单行脚本（jsjiami 常见）也按字符距离排序，不会因为都在第 1 行而失效', () => {
+      const one = [DECODER.split(NL).join(' '), 'function a() { var al = _0xdec; return al(0) + al(1) + al(2); }'].join(' ');
+      const sites = collectDecoderCallSites(mk(one), entryOf(one));
+      const ranked = rankCallSitesForPause(mk(one), sites, posOf(one, 'al(2)'));
+      expect(ranked.map((s) => s.callText)).toEqual(['al(2)', 'al(1)', 'al(0)']);
+    });
   });
 
   it('端到端：只替换被手动求值的那个调用点，同文本的另一个调用保持不变', async () => {

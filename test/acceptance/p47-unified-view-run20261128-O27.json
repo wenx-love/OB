@@ -1,0 +1,123 @@
+{
+  "schema": "ob-recover.unified-view-accept/1",
+  "runNo": "20261128-O27",
+  "startedAt": "2026-11-28T09:10:06.384Z",
+  "note": "local controlled page only; non-local hosts unresolvable",
+  "dist": {
+    "background.js": "f0aba454312a961060d69efacadc026c732e743651bd6e1e12f47b90403d22eb",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "2e5aa82822cc3a8e695e5affa8dc3de6aec1f55e430238e72241f68c7f2ecbbc",
+    "sandbox.js": "588436a4ed6e0dd562184766bad1fe395148a6501b0de3632d992bf33621edcf"
+  },
+  "page": {
+    "file": "unified-view.js",
+    "sha256": "e9807492d10eb357ab1e47bd3ab3253e7f97048689b42a0c4274c232f0223ed3"
+  },
+  "steps": [
+    {
+      "t": 12543,
+      "name": "static-only",
+      "value": {
+        "status": "✅ 还原视图 (29ms) — 运行时替换 0 处，静态化简 6 处",
+        "code": "// 同一份还原视图受控页：静态化简 1 + 2 与运行时证据并存；同文本 dec(1) 只有 run() 里的两处会执行\nvar _arr = ['alpha', 'beta', 'gamma'];\nfunction dec(i) {\n  i = i - 256;\n  return _arr[i];\n}\nfunction run() {\n  var sum = 3;\n  var a = dec(257);\n  var b = dec(257);\n  return [sum, a, b];\n}\nfunction later() {\n  return dec(257);\n}\nfunction shadowed() {\n  function dec(i) {\n    return 'X' + i;\n  }\n  return dec(257);\n}\nsetTimeout(function () {\n  window.__viewResult = run();\n  document.title = 'done';\n}, 3500);",
+        "report": [
+          "L4:10静态0x100→256",
+          "L8:12静态1 + 2→3",
+          "L9:14静态0x101→257",
+          "L10:14静态0x101→257",
+          "L14:13静态0x101→257",
+          "L20:13静态0x101→257"
+        ]
+      }
+    },
+    {
+      "t": 18672,
+      "name": "views",
+      "value": {
+        "st1": "✅ 还原视图 (28ms) — 运行时替换 2 处，静态化简 4 处",
+        "v1": "// 同一份还原视图受控页：静态化简 1 + 2 与运行时证据并存；同文本 dec(1) 只有 run() 里的两处会执行\nvar _arr = ['alpha', 'beta', 'gamma'];\nfunction dec(i) {\n  i = i - 256;\n  return _arr[i];\n}\nfunction run() {\n  var sum = 3;\n  var a = \"beta\";\n  var b = \"beta\";\n  return [sum, a, b];\n}\nfunction later() {\n  return dec(257);\n}\nfunction shadowed() {\n  function dec(i) {\n    return 'X' + i;\n  }\n  return dec(257);\n}\nsetTimeout(function () {\n  window.__viewResult = run();\n  document.title = 'done';\n}, 3500);",
+        "r1": [
+          "L4:10静态0x100→256",
+          "L8:12静态1 + 2→3",
+          "L9:10运行时dec(0x101)→\"beta\"",
+          "L10:10运行时dec(0x101)→\"beta\"",
+          "L14:13静态0x101→257",
+          "L20:13静态0x101→257"
+        ],
+        "apply": "✅ Phase 4 位置级替换完成\n脚本: unified-view.js [25]\n\n替换数量: 2 / 2\n拒绝数量: 0\n\n已替换：\n  9:11: dec(0x101) → \"beta\"\n  10:11: dec(0x101) → \"beta\"\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。",
+        "v2": "// 同一份还原视图受控页：静态化简 1 + 2 与运行时证据并存；同文本 dec(1) 只有 run() 里的两处会执行\nvar _arr = ['alpha', 'beta', 'gamma'];\nfunction dec(i) {\n  i = i - 256;\n  return _arr[i];\n}\nfunction run() {\n  var sum = 3;\n  var a = \"beta\";\n  var b = \"beta\";\n  return [sum, a, b];\n}\nfunction later() {\n  return dec(257);\n}\nfunction shadowed() {\n  function dec(i) {\n    return 'X' + i;\n  }\n  return dec(257);\n}\nsetTimeout(function () {\n  window.__viewResult = run();\n  document.title = 'done';\n}, 3500);",
+        "st3": "✅ 还原视图 (8ms) — 运行时替换 2 处，静态化简 4 处",
+        "v3": "// 同一份还原视图受控页：静态化简 1 + 2 与运行时证据并存；同文本 dec(1) 只有 run() 里的两处会执行\nvar _arr = ['alpha', 'beta', 'gamma'];\nfunction dec(i) {\n  i = i - 256;\n  return _arr[i];\n}\nfunction run() {\n  var sum = 3;\n  var a = \"beta\";\n  var b = \"beta\";\n  return [sum, a, b];\n}\nfunction later() {\n  return dec(257);\n}\nfunction shadowed() {\n  function dec(i) {\n    return 'X' + i;\n  }\n  return dec(257);\n}\nsetTimeout(function () {\n  window.__viewResult = run();\n  document.title = 'done';\n}, 3500);"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "无证据时：1 + 2 已化简为 3，四处调用全部保留（参数写作 257）",
+      "pass": true,
+      "actual": {
+        "sum3": true,
+        "decCalls": 4
+      }
+    },
+    {
+      "name": "有证据后：视图同时含 var sum = 3 与 run() 里两处 \"beta\"",
+      "pass": true,
+      "actual": {
+        "run": "var sum = 3;\n  var a = \"beta\";\n  var b = \"beta\";\n  return [sum, a, b];"
+      }
+    },
+    {
+      "name": "未观测的 later() 与被遮蔽的 shadowed() 保留原调用（dec(257)）",
+      "pass": true,
+      "actual": {
+        "decCalls": 2
+      }
+    },
+    {
+      "name": "还原 → 应用 → 还原 三次视图一致（顺序不覆盖）",
+      "pass": true,
+      "actual": {
+        "same12": true,
+        "same23": true
+      }
+    },
+    {
+      "name": "转换报告行列指向原文（静态 1 + 2、两处运行时替换）",
+      "pass": true,
+      "actual": {
+        "want": [
+          "L8:12",
+          "L9:10",
+          "L10:10"
+        ],
+        "report": [
+          "L4:10静态0x100→256",
+          "L8:12静态1 + 2→3",
+          "L9:10运行时dec(0x101)→\"beta\"",
+          "L10:10运行时dec(0x101)→\"beta\"",
+          "L14:13静态0x101→257",
+          "L20:13静态0x101→257"
+        ]
+      }
+    },
+    {
+      "name": "左栏原文未被修改",
+      "pass": true,
+      "actual": {
+        "decCalls": 4
+      }
+    },
+    {
+      "name": "应用报告：替换 2 / 2",
+      "pass": true,
+      "actual": "✅ Phase 4 位置级替换完成\n脚本: unified-view.js [25]\n\n替换数量: 2 / 2\n拒绝数量: 0\n\n已替换：\n  9:11: dec(0x101) → \"beta\"\n  10:11: dec(0x101) → \"beta\"\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。"
+    }
+  ],
+  "browser": "Chrome/155.0.8059.40",
+  "summary": {
+    "total": 7,
+    "passed": 7
+  },
+  "finishedAt": "2026-11-28T09:10:25.091Z"
+}

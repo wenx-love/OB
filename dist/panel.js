@@ -1,5 +1,5 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-DTJ_Quub.js";
-import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
+import { _ as _traverse$1, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
 import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperProblems, M as MAX_HELPER_DEPTH, b as findCallPathsAt, c as resolveCalleeIdentity, d as replacementParentProblem, e as functionOfBinding, t as tryStaticEval, i as fmtValue, j as resolveFunctionName } from "./chunks/__vite-browser-external-DhnxZpmP.js";
 const STORAGE_KEY = "ob_recover_layout_v1";
 const DEFAULT_PREFS = {
@@ -401,7 +401,7 @@ function computeValidationStats(captures, scripts2, options = {}) {
   const report = validateCaptures(captures, scripts2, options);
   return { report, stats: summarizeValidation(report, captures.length) };
 }
-const traverse = typeof _traverse === "function" ? _traverse : _traverse.default;
+const traverse = typeof _traverse$1 === "function" ? _traverse$1 : _traverse$1.default;
 const STATIC_TYPES = ["string", "number", "boolean", "null", "undefined"];
 function showStatic(v) {
   return typeof v === "string" ? JSON.stringify(v) : String(v);
@@ -606,6 +606,7 @@ async function dryRunReplacements(report, scripts2, options = {}) {
   }
   return { candidates, rejections, summary: { candidates: candidates.length, rejections: rejections.length, byReason } };
 }
+const _traverse = typeof _traverse$1 === "function" ? _traverse$1 : _traverse$1.default;
 const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const MAX_STRING_ARG = 2e3;
 const MAX_EXPRESSION = 1e3;
@@ -662,12 +663,26 @@ function planManualCapture(script, functionEntry, functionName, callLocation) {
   if (hits.length > 1) return reject("call-ambiguous", `该位置对应 ${hits.length} 个 CallExpression，无法唯一确定`);
   const hit = hits[0];
   const call = hit.path.node;
-  if (hit.kind !== "call-start" || !libExports.isIdentifier(call.callee) || call.callee.name !== functionName) {
-    return reject("not-direct-call", `该位置不是对 ${functionName} 的直接调用（别名、成员调用或其他形式）`);
+  if (hit.kind !== "call-start" || !libExports.isIdentifier(call.callee)) {
+    return reject("not-direct-call", `该位置不是对 ${functionName} 的普通标识符调用（成员调用或其他形式）`);
   }
-  const binding = hit.path.scope.getBinding(functionName);
-  if (!binding || !bindsTo(binding.path.node, fn.node)) {
-    return reject("binding-mismatch", `该调用点处的 ${functionName} 没有绑定到已分析的解码函数（被局部或闭包变量遮蔽，或不是 function / var 声明）`);
+  let via = "direct";
+  let evalName = functionName;
+  if (call.callee.name === functionName) {
+    const binding = hit.path.scope.getBinding(functionName);
+    if (!binding || !bindsTo(binding.path.node, fn.node)) {
+      return reject("binding-mismatch", `该调用点处的 ${functionName} 没有绑定到已分析的解码函数（被局部或闭包变量遮蔽，或不是 function / var 声明）`);
+    }
+  } else {
+    const identity = resolveCalleeIdentity(hit.path, fn);
+    if (!identity.ok) return reject("callee-identity", `${call.callee.name} 不能证明指向 ${functionName}：${identity.message}`);
+    const rootName = identity.chain[identity.chain.length - 1];
+    const rootBinding = fn.parentPath?.scope.getBinding(rootName);
+    if (!rootBinding || !rootBinding.scope.path.isProgram()) {
+      return reject("root-not-global", `别名链的根 ${rootName} 不在全局作用域，暂停帧里不一定能按名字访问到它`);
+    }
+    via = identity.via;
+    evalName = rootName;
   }
   const args = [];
   for (let i = 0; i < call.arguments.length; i++) {
@@ -686,12 +701,13 @@ function planManualCapture(script, functionEntry, functionName, callLocation) {
   if (call.start == null || call.end == null || fn.node.start == null || fn.node.end == null) {
     return reject("invalid-input", "AST 节点缺少偏移信息");
   }
-  const expression = script.source.slice(call.start, call.end);
+  const callText = script.source.slice(call.start, call.end);
+  const expression = via === "direct" ? callText : evalName + "(" + call.arguments.map((a) => script.source.slice(a.start, a.end)).join(", ") + ")";
   if (expression.length === 0 || expression.length > MAX_EXPRESSION) {
     return reject("expression-too-long", `调用表达式长度 ${expression.length} 超出允许范围`);
   }
   const fingerprint = fingerprintOf(script.source.slice(fn.node.start, fn.node.end));
-  const probe = `(function(f){var s=Function.prototype.toString.call(f);return JSON.stringify([s.length,s.slice(0,${FINGERPRINT_EDGE}),s.slice(-${FINGERPRINT_EDGE})])})(${functionName})`;
+  const probe = `(function(f){var s=Function.prototype.toString.call(f);return JSON.stringify([s.length,s.slice(0,${FINGERPRINT_EDGE}),s.slice(-${FINGERPRINT_EDGE})])})(${evalName})`;
   return {
     ok: true,
     scriptId: script.scriptId,
@@ -701,7 +717,9 @@ function planManualCapture(script, functionEntry, functionName, callLocation) {
     expression,
     args,
     bindingProbe: probe,
-    bindingFingerprint: fingerprint
+    bindingFingerprint: fingerprint,
+    via,
+    callText
   };
 }
 function buildManualCapture(plan, probe, evaluated, meta) {
@@ -750,9 +768,101 @@ function buildManualCapture(plan, probe, evaluated, meta) {
     }
   };
 }
+function collectDecoderCallSites(script, functionEntry) {
+  const { ast } = getScriptAst(script);
+  if (!ast) return [];
+  const fns = findFunctionPathsByEntry(ast, functionEntry);
+  if (fns.length !== 1) return [];
+  const fn = fns[0];
+  const parent = fn.parentPath;
+  const rootName = libExports.isFunctionDeclaration(fn.node) && fn.node.id ? fn.node.id.name : parent?.isVariableDeclarator() && libExports.isIdentifier(parent.node.id) ? parent.node.id.name : parent?.isAssignmentExpression() && libExports.isIdentifier(parent.node.left) ? parent.node.left.name : null;
+  if (!rootName) return [];
+  const root = parent.scope.getBinding(rootName);
+  if (!root) return [];
+  const family = /* @__PURE__ */ new Set([root]);
+  const queue = [root];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  while (queue.length) {
+    const b = queue.shift();
+    for (const ref of b.referencePaths) {
+      const par = ref.parentPath;
+      if (par.isVariableDeclarator() && par.node.init === ref.node && libExports.isIdentifier(par.node.id)) {
+        const nb = par.scope.getBinding(par.node.id.name);
+        if (nb && !family.has(nb)) {
+          family.add(nb);
+          queue.push(nb);
+        }
+        continue;
+      }
+      if (!par.isCallExpression() || par.node.callee !== ref.node || seen.has(par.node)) continue;
+      seen.add(par.node);
+      const call = par.node;
+      if (!call.arguments.every((a) => libExports.isStringLiteral(a) || libExports.isNumericLiteral(a) || libExports.isBooleanLiteral(a))) continue;
+      const identity = resolveCalleeIdentity(par, fn);
+      if (!identity.ok || call.loc == null || call.start == null || call.end == null) continue;
+      out.push({
+        call: { lineNumber: call.loc.start.line - 1, columnNumber: call.loc.start.column },
+        start: call.start,
+        end: call.end,
+        callText: script.source.slice(call.start, call.end),
+        via: identity.via
+      });
+    }
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+function lineStartsOf(source) {
+  const starts = [0];
+  for (let i = 0; i < source.length; i++) {
+    const c = source.charCodeAt(i);
+    if (c === 13 && source.charCodeAt(i + 1) === 10) {
+      starts.push(i + 2);
+      i++;
+    } else if (c === 10 || c === 13 || c === 8232 || c === 8233) starts.push(i + 1);
+  }
+  return starts;
+}
+function rankCallSitesForPause(script, sites, pause) {
+  const starts = lineStartsOf(script.source);
+  const pauseOffset = (starts[pause.lineNumber] ?? 0) + pause.columnNumber;
+  const { ast } = getScriptAst(script);
+  let inner = null;
+  const fnRanges = [];
+  if (ast) {
+    _traverse(ast, {
+      Function(p) {
+        const n = p.node;
+        if (n.start == null || n.end == null || pauseOffset < n.start || pauseOffset >= n.end) {
+          p.skip();
+          return;
+        }
+        inner = n;
+      }
+    });
+    if (inner) {
+      _traverse(ast, {
+        Function(p) {
+          const n = p.node;
+          if (n === inner) return;
+          if (n.start != null && n.end != null && n.start >= inner.start && n.end <= inner.end) fnRanges.push(n);
+        }
+      });
+    }
+  }
+  const innerFn = inner;
+  return sites.map((s) => {
+    let rank = 2;
+    if (innerFn && s.start >= innerFn.start && s.end <= innerFn.end) {
+      rank = fnRanges.some((n) => s.start >= n.start && s.end <= n.end) ? 1 : 0;
+    }
+    return { ...s, rank, distance: Math.abs(s.start - pauseOffset) };
+  }).sort((a, b) => a.rank - b.rank || a.distance - b.distance);
+}
 const NL = String.fromCharCode(10);
 const REQUEST_TIMEOUT_MS = 15e3;
 const MAX_CALLSITE_OPTIONS = 200;
+const MAX_BATCH_EVAL = 60;
 const MAX_RECORDS_SHOWN = 30;
 const MAX_RECORDS_KEPT = 100;
 function noopPanel() {
@@ -800,6 +910,7 @@ function initManualPanel(ctx) {
   const btnScopes = document.getElementById("btn-man-scopes");
   const callSiteSel = document.getElementById("man-callsite");
   const btnEval = document.getElementById("btn-man-eval");
+  const btnEvalAll = document.getElementById("btn-man-eval-all");
   const infoEl = document.getElementById("man-info");
   const scopesEl = document.getElementById("man-scopes");
   const resultEl = document.getElementById("man-result");
@@ -877,6 +988,7 @@ function initManualPanel(ctx) {
     btnScopes.disabled = !haveFrames || busy;
     callSiteSel.disabled = choices.length === 0 || busy;
     btnEval.disabled = !haveFrames || choices.length === 0 || busy;
+    if (btnEvalAll) btnEvalAll.disabled = !haveFrames || !choices.some((c) => c.rank === 0) || busy;
     btnRefresh.disabled = busy;
   }
   function selectedFrame() {
@@ -931,7 +1043,9 @@ function initManualPanel(ctx) {
       updateControls();
       return;
     }
-    const sites = [];
+    const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    const seenCall = /* @__PURE__ */ new Set();
+    const raw = [];
     for (const cand of cands) {
       let entry;
       try {
@@ -941,28 +1055,32 @@ function initManualPanel(ctx) {
         entry = void 0;
       }
       if (!entry) continue;
-      for (const cs of cand.callSites) {
-        if (!cand.name || !cs.callText.startsWith(cand.name + "(")) continue;
-        if (!cs.args.every((a) => a.isLiteral)) continue;
-        const call = { lineNumber: cs.location.startLine - 1, columnNumber: cs.location.startColumn };
-        sites.push({
+      const ranked = rankCallSitesForPause(vs, collectDecoderCallSites(vs, entry), frame.location);
+      for (const cs of ranked) {
+        const k = cs.call.lineNumber + ":" + cs.call.columnNumber;
+        if (seenCall.has(k)) continue;
+        seenCall.add(k);
+        raw.push({
           cand,
           entry,
-          call,
-          dist: Math.abs(call.lineNumber - frame.location.lineNumber),
-          label: "L" + (call.lineNumber + 1) + ":" + (call.columnNumber + 1) + "  " + cs.callText.slice(0, 80)
+          call: cs.call,
+          callText: cs.callText,
+          rank: cs.rank,
+          distance: cs.distance,
+          label: (cs.rank === 0 ? "★ " : "") + "L" + (cs.call.lineNumber + 1) + ":" + (cs.call.columnNumber + 1) + "  " + cs.callText.slice(0, 80) + (cs.via === "direct" ? "" : "  （别名）")
         });
       }
     }
-    sites.sort((a, b) => a.dist - b.dist || a.call.lineNumber - b.call.lineNumber || a.call.columnNumber - b.call.columnNumber);
-    choices = sites.slice(0, MAX_CALLSITE_OPTIONS);
+    raw.sort((a, b) => a.rank - b.rank || a.distance - b.distance);
+    choices = raw.slice(0, MAX_CALLSITE_OPTIONS);
     choices.forEach((c, i) => {
       const o = document.createElement("option");
       o.value = String(i);
       o.textContent = c.label;
       callSiteSel.appendChild(o);
     });
-    setInfo(sites.length === 0 ? "该脚本里没有字面量参数的直接调用点可选。" : "共 " + sites.length + " 个字面量参数的直接调用点" + (sites.length > choices.length ? "，列出离暂停行最近的 " + choices.length + " 个" : "") + "。");
+    const inFn = raw.filter((c) => c.rank === 0).length;
+    setInfo(raw.length === 0 ? "该脚本里没有能证明指向候选解码函数、且实参全是字面量的调用点。" : "共 " + raw.length + " 个可求值的调用点（含别名调用），其中 " + inFn + " 个在暂停所在的函数里（★）" + (raw.length > choices.length ? "；列出离暂停位置最近的 " + choices.length + " 个" : "") + "。");
     updateControls();
   }
   function renderFrames() {
@@ -1032,56 +1150,91 @@ function initManualPanel(ctx) {
       setResult("读取作用域失败：" + errText(e));
     }
   }
-  async function evalSelected() {
-    if (busy) return;
+  async function evalChoice(frame, script, choice) {
+    const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    const plan = planManualCapture(vs, choice.entry, choice.cand.name, choice.call);
+    if (!plan.ok) return { ok: false, line: "❌ " + choice.callText + "：" + plan.code + "：" + plan.message };
+    const probe = await evalInFrame(frame.index, plan.bindingProbe);
+    const evaluated = await evalInFrame(frame.index, plan.expression);
+    const built = buildManualCapture(plan, probe, evaluated, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + ++seq, timestamp: Date.now() });
+    if (!built.ok) {
+      if (built.blocked) {
+        table.set(built.blocked.key, built.blocked);
+        ctx.log("warn", "手动求值被 V8 拒绝（可能有副作用），已记为证据不足：" + plan.expression);
+        return { ok: false, line: "⛔ " + plan.callText + "：证据不足（V8 拒绝了可能有副作用的求值；jsjiami 第一次解码某个字符串时会写缓存，这种情况读不到）" };
+      }
+      return { ok: false, line: "❌ " + plan.callText + "：" + built.code + "：" + built.message };
+    }
+    table.set(built.capture.key, built.capture);
+    ctx.log("info", "手动求值已加入验证：" + plan.callText + " → " + fmt(built.capture.returnValue));
+    return { ok: true, line: "✅ " + plan.callText + " → " + fmt(built.capture.returnValue) + (plan.via === "direct" ? "" : "  （按 " + plan.expression + " 求值）") };
+  }
+  function pausedContext() {
     if (!paused || frames.length === 0) {
       setResult("当前没有处于暂停状态的调用栈。请先在 Sources 里自己设置断点并触发，再点“读取暂停调用栈”。");
-      return;
+      return null;
     }
     const frame = selectedFrame();
-    const choice = choices[Number(callSiteSel.value)];
-    if (!frame || !choice) {
-      setResult("请选择调用栈帧和调用点。");
-      return;
+    if (!frame) {
+      setResult("请选择调用栈帧。");
+      return null;
     }
     const script = ctx.getScript(frame.scriptId);
     if (!script || !script.source) {
       setResult("帧所在脚本没有源码，不能求值。");
+      return null;
+    }
+    return { frame, script };
+  }
+  async function evalSelected() {
+    if (busy) return;
+    const pc = pausedContext();
+    if (!pc) return;
+    const choice = choices[Number(callSiteSel.value)];
+    if (!choice) {
+      setResult("请选择调用点。");
       return;
     }
     busy = true;
     updateControls();
     try {
-      const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
-      const plan = planManualCapture(vs, choice.entry, choice.cand.name, choice.call);
-      if (!plan.ok) {
-        setResult("❌ 未加入验证：" + plan.code + "：" + plan.message);
-        return;
-      }
-      const probe = await evalInFrame(frame.index, plan.bindingProbe);
-      const evaluated = await evalInFrame(frame.index, plan.expression);
-      const built = buildManualCapture(plan, probe, evaluated, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + ++seq, timestamp: Date.now() });
-      if (!built.ok) {
-        if (built.blocked) {
-          table.set(built.blocked.key, built.blocked);
-          ctx.onCapturesChanged();
-          ctx.log("warn", "手动求值被 V8 拒绝（可能有副作用），已记为证据不足：" + plan.expression);
-        }
-        setResult("❌ 未加入验证：" + built.code + "：" + built.message);
-        return;
-      }
-      table.set(built.capture.key, built.capture);
+      const r = await evalChoice(pc.frame, pc.script, choice);
       ctx.onCapturesChanged();
-      const pos = "L" + (plan.callLocation.lineNumber + 1) + ":" + (plan.callLocation.columnNumber + 1);
       setResult([
-        "✅ 已加入验证（手动求值，只算 1 次观测）",
-        plan.expression + " → " + fmt(built.capture.returnValue),
-        "调用点 " + pos + "，在帧 #" + frame.index + " " + frame.functionName + " 中求值；绑定探针已确认该帧里的 " + plan.functionName + " 与静态分析的是同一个函数。",
-        "这是在暂停时重新执行一次调用，不是读取原调用当时的返回值；能否替换由 Phase 3.2 验证和 dry-run 决定，未通过验证的不会被替换。"
+        r.line,
+        r.ok ? "已加入验证（手动求值，只算 1 次观测）。这是在暂停时重新执行一次调用，不是读取原调用当时的返回值；能否替换由验证和替换前检查决定。" : "未加入验证。"
       ].join(NL));
-      ctx.log("info", "手动求值已加入验证：" + plan.expression + " → " + fmt(built.capture.returnValue));
     } catch (e) {
       setResult("❌ 求值出错：" + errText(e));
+    } finally {
+      busy = false;
+      updateControls();
+    }
+  }
+  async function evalAll() {
+    if (busy) return;
+    const pc = pausedContext();
+    if (!pc) return;
+    const targets = choices.filter((c) => c.rank === 0).slice(0, MAX_BATCH_EVAL);
+    if (targets.length === 0) {
+      setResult("暂停所在的函数里没有可求值的调用点。");
+      return;
+    }
+    busy = true;
+    updateControls();
+    const lines = [];
+    let ok = 0;
+    try {
+      for (const c of targets) {
+        const r = await evalChoice(pc.frame, pc.script, c);
+        if (r.ok) ok++;
+        lines.push(r.line);
+        setResult("正在求值 " + lines.length + " / " + targets.length + " …");
+      }
+      ctx.onCapturesChanged();
+      setResult(["暂停所在函数里的 " + targets.length + " 个调用点：" + ok + " 个已加入验证（每个只算 1 次观测），" + (targets.length - ok) + " 个没有。", ...lines].join(NL));
+    } catch (e) {
+      setResult(["❌ 求值出错：" + errText(e), ...lines].join(NL));
     } finally {
       busy = false;
       updateControls();
@@ -1132,6 +1285,9 @@ function initManualPanel(ctx) {
   });
   btnEval.addEventListener("click", () => {
     void evalSelected();
+  });
+  btnEvalAll?.addEventListener("click", () => {
+    void evalAll();
   });
   frameSel.addEventListener("change", () => {
     scopesEl.hidden = true;
