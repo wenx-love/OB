@@ -164,6 +164,39 @@ async function main(): Promise<void> {
     const stillPaused: any = await ev(dsid, FE_STATE, 5000);
     check('自动分析之后页面仍停在用户断点上（何时继续由用户决定）', !!stillPaused && stillPaused.paused === true && stillPaused.top?.line === BP_LINE, stillPaused);
 
+    // ③b 用户：在右栏搜索框逐字输入 Signature，看能否定位到那一行（用户反馈：输入卡、显示 1/1 却没跳过去）
+    act('在右栏「还原后代码」的搜索框逐字输入 Signature');
+    await pn(`(() => { window.__longTasks = []; try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__longTasks.push(Math.round(e.duration)); }).observe({ type: 'longtask', buffered: false }); } catch (e) {} const pre = document.getElementById('code-recovered'); pre.scrollTop = 0; const i = document.getElementById('search-recovered'); i.value = ''; i.focus(); return 1; })()`);
+    for (const ch of 'Signature') {
+      await b.send('Input.insertText', { text: ch }, psid);
+      await sleep(90);
+    }
+    await sleep(900);
+    // 受控页的注释里也写着 Signature：像用户那样按回车跳到下一个，直到落在代码那一行（最多 5 次）
+    for (let k = 0; k < 5; k++) {
+      const onCode = await pn(`(() => { const c = document.querySelector('#code-recovered .search-highlight.current'); return !!c && /new KJUR\\.crypto\\.Signature/.test(c.closest('.line-code').textContent); })()`);
+      if (onCode === true) break;
+      await b.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }, psid);
+      await b.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }, psid);
+      await sleep(300);
+    }
+    const found: any = await pn(`(() => { const pre = document.getElementById('code-recovered'); const cur = pre.querySelector('.search-highlight.current'); const pr = pre.getBoundingClientRect(); const r = cur && cur.getBoundingClientRect(); return { value: document.getElementById('search-recovered').value, count: document.getElementById('search-count-recovered').textContent, line: cur ? cur.closest('.line-code').textContent : null, visible: !!r && r.top >= pr.top && r.bottom <= pr.bottom && r.left >= pr.left && r.right <= pr.right, scrollTop: pre.scrollTop, longTasks: window.__longTasks }; })()`);
+    out.steps.search = found;
+    check('右栏搜索 Signature 定位到自动解码的那一行，且滚进可视区', !!found && found.value === 'Signature' && /new KJUR\.crypto\.Signature/.test(String(found.line)) && found.visible === true && found.scrollTop > 0, found);
+    const maxTask = Math.max(0, ...((found && found.longTasks) || []));
+    check('逐字输入期间没有超过 200ms 的卡顿', maxTask < 200, { maxLongTaskMs: maxTask, longTasks: found && found.longTasks });
+    // 大文件：把左栏的行复制到 3 万行以上（真实脚本格式化后的量级），再逐字输入，测最长卡顿
+    const rows: any = await pn(`(() => { const tb = document.querySelector('#code-original tbody'); const base = Array.from(tb.children); while (tb.children.length < 30000) { const f = document.createDocumentFragment(); for (const r of base) f.appendChild(r.cloneNode(true)); tb.appendChild(f); } window.__longTasks = []; const i = document.getElementById('search-original'); i.value = ''; i.focus(); return tb.children.length; })()`);
+    for (const ch of 'Signature') {
+      await b.send('Input.insertText', { text: ch }, psid);
+      await sleep(90);
+    }
+    await sleep(1500);
+    const big: any = await pn(`({ rows: ${Number(rows) || 0}, count: document.getElementById('search-count-original').textContent, longTasks: window.__longTasks })`);
+    out.steps.bigSearch = big;
+    const maxBig = Math.max(0, ...((big && big.longTasks) || []));
+    check('3 万行以上时逐字输入，最长卡顿不超过 300ms，且有结果', maxBig < 300 && /^1\//.test(String(big && big.count)), { rows: big && big.rows, count: big && big.count, maxLongTaskMs: maxBig, longTasks: big && big.longTasks });
+
     // ④ 用户：继续运行
     act('在 Sources 点继续运行');
     await ev(dsid, FE_RESUME, 5000);

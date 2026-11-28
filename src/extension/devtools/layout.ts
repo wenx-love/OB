@@ -230,16 +230,25 @@ function init(): void {
 
   // ── 同步滚动（按滚动比例，两侧行数不同所以只能近似） ──
   let syncLock = false;
+  // 同步写入对方栏后，对方栏会在下一帧触发一次滚动事件（此时 syncLock 已释放）。
+  // 这次「回声」若再按比例写回本栏，会打断本栏正在进行的滚动（例如搜索跳转），所以识别出来跳过。
+  const echo = new Map<HTMLElement, number>();
   const linkScroll = (src: HTMLElement, dst: HTMLElement): void => {
     src.addEventListener(
       'scroll',
       () => {
+        const expected = echo.get(src);
+        if (expected !== undefined) {
+          echo.delete(src);
+          if (Math.abs(src.scrollTop - expected) <= 2) return;
+        }
         if (!prefs.sync || syncLock || codePanels.dataset.layout === 'tabs') return;
         const sMax = src.scrollHeight - src.clientHeight;
         const dMax = dst.scrollHeight - dst.clientHeight;
         if (sMax <= 0 || dMax <= 0) return;
         syncLock = true;
         dst.scrollTop = (src.scrollTop / sMax) * dMax;
+        echo.set(dst, dst.scrollTop);
         requestAnimationFrame(() => {
           syncLock = false;
         });

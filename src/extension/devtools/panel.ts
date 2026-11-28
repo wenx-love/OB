@@ -627,6 +627,9 @@ document.addEventListener('selectionchange', () => {
     if (!sel || sel.isCollapsed) return;
     const word = sel.toString().trim();
     if (!word || word.length < 2 || word.length > 60 || /\s/.test(word)) return;
+    // 在搜索框等输入框里选字不触发代码高亮（否则每次输入都要遍历两栏全部代码）
+    const ae = document.activeElement as HTMLElement | null;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
 
     // 在两个代码面板中都高亮
     highlightWordInPre(codeOriginal, word);
@@ -642,6 +645,8 @@ interface SearchState {
   pre: HTMLPreElement;
   matches: HTMLElement[];
   current: number;
+  /** 全部匹配数（高亮数有上限） */
+  total: number;
 }
 
 const searchStates: Record<string, SearchState> = {
@@ -651,6 +656,7 @@ const searchStates: Record<string, SearchState> = {
     pre: codeOriginal,
     matches: [],
     current: -1,
+    total: 0,
   },
   recovered: {
     input: document.getElementById('search-recovered') as HTMLInputElement,
@@ -658,93 +664,91 @@ const searchStates: Record<string, SearchState> = {
     pre: codeRecovered,
     matches: [],
     current: -1,
+    total: 0,
   },
 };
 
+/** 最多插入这么多个高亮（其余只计数）：避免短词在大文件里产生上万个 DOM 节点 */
+const MAX_SEARCH_MARKS = 2000;
+/** 当前高亮对应的搜索词（输入后立即按回车时，词已变而高亮还是旧的） */
+const searchedQuery = new Map<string, string>();
+
+/**
+ * 按行搜索：只在每行的代码单元格里找（不含行号，也不会跨行误配），只改动有匹配的行。
+ * 旧实现每次都对整栏的几万个文本节点建偏移表，每个匹配再从头扫一遍，输入时主线程被占满。
+ */
 function doSearch(id: string): void {
   const state = searchStates[id];
   clearSearch(id);
   const query = state.input.value;
+  searchedQuery.set(id, query);
   if (!query) { state.countEl.textContent = ''; return; }
-
-  const text = state.pre.textContent || '';
   const lowerQ = query.toLowerCase();
-  const lowerText = text.toLowerCase();
-
-  // 找到所有匹配位置
-  const positions: number[] = [];
-  let idx = 0;
-  while ((idx = lowerText.indexOf(lowerQ, idx)) !== -1) {
-    positions.push(idx);
-    idx += query.length;
+  let total = 0;
+  const cells = state.pre.querySelectorAll<HTMLElement>('.line-code');
+  for (let ci = 0; ci < cells.length; ci++) {
+    const cell = cells[ci];
+    const text = cell.textContent || '';
+    const lower = text.toLowerCase();
+    // 个别字符转小写后长度会变：这一行改用区分大小写的匹配，保证下标与原文一致
+    const hay = lower.length === text.length ? lower : text;
+    const needle = lower.length === text.length ? lowerQ : query;
+    let idx = hay.indexOf(needle);
+    if (idx < 0) continue;
+    const positions: number[] = [];
+    while (idx !== -1) {
+      positions.push(idx);
+      idx = hay.indexOf(needle, idx + needle.length);
+    }
+    total += positions.length;
+    if (state.matches.length >= MAX_SEARCH_MARKS) continue;
+    // 这一行重新组装为「文本 + 高亮」（同时去掉这一行里双击选词留下的高亮）
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    for (const p of positions) {
+      if (state.matches.length >= MAX_SEARCH_MARKS) break;
+      if (p > last) frag.appendChild(document.createTextNode(text.slice(last, p)));
+      const mark = document.createElement('span');
+      mark.className = 'search-highlight';
+      mark.textContent = text.slice(p, p + needle.length);
+      frag.appendChild(mark);
+      state.matches.push(mark);
+      last = p + needle.length;
+    }
+    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+    cell.textContent = '';
+    cell.appendChild(frag);
   }
-
-  if (positions.length === 0) {
+  state.total = total;
+  if (state.matches.length === 0) {
     state.countEl.textContent = '无结果';
     return;
   }
+  state.current = 0;
+  state.matches[0].classList.add('current');
+  revealMatch(state.matches[0]);
+  renderSearchCount(state);
+}
 
-  // 用 TreeWalker 遍历文本节点，插入高亮 span
-  const walker = document.createTreeWalker(state.pre, NodeFilter.SHOW_TEXT);
-  const textNodes: Text[] = [];
-  let node: Text | null;
-  while ((node = walker.nextNode() as Text | null)) textNodes.push(node);
+function renderSearchCount(state: SearchState): void {
+  state.countEl.textContent = state.total > state.matches.length
+    ? `${state.current + 1}/${state.matches.length}+（共 ${state.total}）`
+    : `${state.current + 1}/${state.matches.length}`;
+}
 
-  // 把文本节点展平为一个连续字符串的偏移映射
-  const nodeRanges: { node: Text; start: number; end: number }[] = [];
-  let offset = 0;
-  for (const tn of textNodes) {
-    nodeRanges.push({ node: tn, start: offset, end: offset + tn.length });
-    offset += tn.length;
-  }
-
-  // 从后往前替换（避免偏移错位）
-  for (let pi = positions.length - 1; pi >= 0; pi--) {
-    const matchStart = positions[pi];
-    const matchEnd = matchStart + query.length;
-
-    // 找到包含该匹配的文本节点
-    for (let ni = 0; ni < nodeRanges.length; ni++) {
-      const nr = nodeRanges[ni];
-      if (nr.start <= matchStart && nr.end >= matchEnd) {
-        const localStart = matchStart - nr.start;
-        const localEnd = matchEnd - nr.start;
-        const nodeText = nr.node.textContent || '';
-
-        const before = nodeText.slice(0, localStart);
-        const match = nodeText.slice(localStart, localEnd);
-        const after = nodeText.slice(localEnd);
-
-        const mark = document.createElement('span');
-        mark.className = 'search-highlight';
-        mark.textContent = match;
-
-        const parent = nr.node.parentNode!;
-        if (after) parent.insertBefore(document.createTextNode(after), nr.node.nextSibling);
-        parent.insertBefore(mark, nr.node.nextSibling);
-        nr.node.textContent = before;
-
-        state.matches.unshift(mark); // unshift 因为从后往前
-        break;
-      }
-    }
-  }
-
-  if (state.matches.length > 0) {
-    state.current = 0;
-    state.matches[0].classList.add('current');
-    state.matches[0].scrollIntoView({ block: 'center', behavior: 'smooth' });
-  }
-  state.countEl.textContent = `${state.current + 1}/${state.matches.length}`;
+/** 立即跳到匹配处（不用平滑滚动：跨几万行的平滑动画很慢，也容易被同步滚动打断） */
+function revealMatch(mark: HTMLElement): void {
+  mark.scrollIntoView({ block: 'center', inline: 'center', behavior: 'auto' });
 }
 
 function clearSearch(id: string): void {
   const state = searchStates[id];
+  state.total = 0;
   if (state.matches.length === 0) return;
-  // 还原高亮：用文本替换 span
+  // 还原高亮：用文本替换 span（代码栏重新渲染后旧高亮已不在页面上，跳过即可）
   for (const mark of state.matches) {
     const parent = mark.parentNode;
-    if (parent) {
+    if (parent && mark.isConnected) {
       parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
       parent.normalize();
     }
@@ -755,6 +759,8 @@ function clearSearch(id: string): void {
 
 function navigateSearch(id: string, dir: 'prev' | 'next'): void {
   const state = searchStates[id];
+  // 代码栏重新渲染过（例如断点命中后自动应用刷新了右栏）：旧高亮已失效，按当前内容重新搜索
+  if (state.matches.length > 0 && !state.matches[0].isConnected) { doSearch(id); return; }
   if (state.matches.length === 0) return;
   state.matches[state.current]?.classList.remove('current');
   if (dir === 'next') {
@@ -763,21 +769,29 @@ function navigateSearch(id: string, dir: 'prev' | 'next'): void {
     state.current = (state.current - 1 + state.matches.length) % state.matches.length;
   }
   state.matches[state.current].classList.add('current');
-  state.matches[state.current].scrollIntoView({ block: 'center', behavior: 'smooth' });
-  state.countEl.textContent = `${state.current + 1}/${state.matches.length}`;
+  revealMatch(state.matches[state.current]);
+  renderSearchCount(state);
 }
 
 // 绑定事件
 for (const [id, state] of Object.entries(searchStates)) {
   let timer: any;
-  state.input.addEventListener('input', () => {
+  // 输入法组字期间（拼音还没选定）不搜索：每一步都改代码栏、滚动，会和输入法抢主线程，打字断断续续
+  state.input.addEventListener('input', (e: Event) => {
     clearTimeout(timer);
-    timer = setTimeout(() => doSearch(id), 200);
+    if ((e as InputEvent).isComposing) return;
+    timer = setTimeout(() => doSearch(id), 250);
+  });
+  state.input.addEventListener('compositionend', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => doSearch(id), 250);
   });
   state.input.addEventListener('keydown', (e: KeyboardEvent) => {
     if (e.key === 'Enter') {
+      if (e.isComposing) return;
       e.preventDefault();
-      if (state.matches.length === 0) doSearch(id);
+      clearTimeout(timer);
+      if (state.matches.length === 0 || !state.matches[0].isConnected || searchedQuery.get(id) !== state.input.value) doSearch(id);
       else navigateSearch(id, e.shiftKey ? 'prev' : 'next');
     }
     if (e.key === 'Escape') {
