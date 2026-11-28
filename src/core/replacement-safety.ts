@@ -2,6 +2,7 @@ import type { Binding, NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import type { RuntimeValue } from '../extension/debugger/capture-engine.js';
 import { analyzeFunctionFeatures, MUTATING_METHODS } from './function-features.js';
+import { tryStaticEval } from './deterministic.js';
 
 /**
  * Phase 3.2：替换安全检查的共享部分（只读 AST 分析，不执行任何代码）。
@@ -196,4 +197,34 @@ export function outerMutableReads(fn: NodePath<t.Function>): string[] {
     },
   });
   return Array.from(found.values());
+}
+
+export type ArgCheck = { ok: true } | { ok: false; code: 'dynamic-arguments' | 'argument-mismatch'; message: string };
+
+const STATIC_TYPES = ['string', 'number', 'boolean', 'null', 'undefined'];
+
+function showStatic(v: unknown): string {
+  return typeof v === 'string' ? JSON.stringify(v) : String(v);
+}
+
+/** 源码里第 i 个实参必须是字面量，并且与运行时捕获到的第 i 个参数一致 */
+/** 源码里的实参（静态可求值的字面量）是否等于运行时记录的实参（验证与预检共用） */
+export function checkArg(node: t.Node | undefined, rt: RuntimeValue, i: number): ArgCheck {
+  let sv: unknown;
+  let st: string;
+  if (node === undefined) {
+    sv = undefined;
+    st = 'undefined';
+  } else {
+    const r = t.isSpreadElement(node) ? null : tryStaticEval(node);
+    if (!r) return { ok: false, code: 'dynamic-arguments', message: `参数[${i}] 不是字面量（${node.type}）：同一调用点在别的运行状态下参数可能不同，不能固定替换` };
+    sv = r.value;
+    st = sv === null ? 'null' : typeof sv;
+    if (!STATIC_TYPES.includes(st)) return { ok: false, code: 'dynamic-arguments', message: `参数[${i}] 的静态值类型是 ${st}，不支持` };
+  }
+  const rv = rt.type === 'undefined' ? undefined : rt.type === 'null' ? null : rt.value;
+  if (rt.type !== st || !Object.is(rv, sv)) {
+    return { ok: false, code: 'argument-mismatch', message: `参数[${i}] 在源码里是 ${showStatic(sv)}，运行时捕获到 ${fmtValue(rt)}：参数与调用点不匹配，记录可能绑错了调用点` };
+  }
+  return { ok: true };
 }

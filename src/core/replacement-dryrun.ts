@@ -25,8 +25,7 @@ import type { RuntimeValue } from '../extension/debugger/capture-engine.js';
 import { findCallPathsAt, findFunctionPathsByEntry } from './ast-locate.js';
 import { analyzeFunctionFeatures } from './function-features.js';
 import { fmtValue, getScriptAst, type GroupValidation, type ValidationReason, type ValidationReport, type ValidationScript, type ValidationStatus } from './capture-validation.js';
-import { tryStaticEval } from './deterministic.js';
-import { MAX_HELPER_DEPTH, functionOfBinding, helperReportFor, replacementOf, replacementParentProblem, type HelperReport } from './replacement-safety.js';
+import { MAX_HELPER_DEPTH, checkArg, functionOfBinding, helperReportFor, replacementOf, replacementParentProblem, type ArgCheck, type HelperReport } from './replacement-safety.js';
 import { resolveCalleeIdentity } from './callee-identity.js';
 
 import { sha256 } from './hash-utils.js';
@@ -92,34 +91,6 @@ export interface DryRunResult {
   summary: { candidates: number; rejections: number; byReason: Record<string, number> };
 }
 
-type ArgCheck = { ok: true } | { ok: false; code: 'dynamic-arguments' | 'argument-mismatch'; message: string };
-
-const STATIC_TYPES = ['string', 'number', 'boolean', 'null', 'undefined'];
-
-function showStatic(v: unknown): string {
-  return typeof v === 'string' ? JSON.stringify(v) : String(v);
-}
-
-/** 源码里第 i 个实参必须是字面量，并且与运行时捕获到的第 i 个参数一致 */
-function checkArg(node: t.Node | undefined, rt: RuntimeValue, i: number): ArgCheck {
-  let sv: unknown;
-  let st: string;
-  if (node === undefined) {
-    sv = undefined;
-    st = 'undefined';
-  } else {
-    const r = t.isSpreadElement(node) ? null : tryStaticEval(node);
-    if (!r) return { ok: false, code: 'dynamic-arguments', message: `参数[${i}] 不是字面量（${node.type}）：同一调用点在别的运行状态下参数可能不同，不能固定替换` };
-    sv = r.value;
-    st = sv === null ? 'null' : typeof sv;
-    if (!STATIC_TYPES.includes(st)) return { ok: false, code: 'dynamic-arguments', message: `参数[${i}] 的静态值类型是 ${st}，不支持` };
-  }
-  const rv = rt.type === 'undefined' ? undefined : rt.type === 'null' ? null : rt.value;
-  if (rt.type !== st || !Object.is(rv, sv)) {
-    return { ok: false, code: 'argument-mismatch', message: `参数[${i}] 在源码里是 ${showStatic(sv)}，运行时捕获到 ${fmtValue(rt)}：参数与调用点不匹配，记录可能绑错了调用点` };
-  }
-  return { ok: true };
-}
 
 interface CallEntry {
   node: t.CallExpression;

@@ -175,6 +175,189 @@ function analyzeFunctionFeatures(fnPath) {
   }
   return { blocking, notes, calledScriptFunctions: Array.from(calledScriptFns), calledUnboundFunctions: Array.from(calledUnbound) };
 }
+function analyzeCallDeterminism(path, decoders) {
+  const callee = path.node.callee;
+  if (!libExports$1.isIdentifier(callee)) {
+    return { deterministic: false, reason: "callee is not an identifier" };
+  }
+  const decoder = decoders.find((d) => d.name === callee.name);
+  if (!decoder) {
+    return { deterministic: false, reason: `"${callee.name}" is not a known decoder` };
+  }
+  const args = path.node.arguments;
+  for (let i = 0; i < args.length; i++) {
+    if (!isStaticValue(args[i])) {
+      return {
+        deterministic: false,
+        reason: `argument ${i} is not a static literal (type: ${args[i].type})`
+      };
+    }
+  }
+  return {
+    deterministic: true,
+    reason: `all arguments are static, callee "${callee.name}" is a confirmed decoder`
+  };
+}
+function isStaticValue(node) {
+  if (libExports$1.isStringLiteral(node)) return true;
+  if (libExports$1.isNumericLiteral(node)) return true;
+  if (libExports$1.isBooleanLiteral(node)) return true;
+  if (libExports$1.isNullLiteral(node)) return true;
+  if (libExports$1.isUnaryExpression(node, { operator: "-" }) && libExports$1.isNumericLiteral(node.argument)) return true;
+  if (libExports$1.isUnaryExpression(node, { operator: "!" }) && isStaticValue(node.argument)) return true;
+  if (libExports$1.isUnaryExpression(node, { operator: "typeof" }) && isStaticValue(node.argument)) return true;
+  if (libExports$1.isUnaryExpression(node, { operator: "void" }) && libExports$1.isNumericLiteral(node.argument) && node.argument.value === 0) return true;
+  if (libExports$1.isBinaryExpression(node) && isStaticValue(node.left) && isStaticValue(node.right)) return true;
+  if (libExports$1.isLogicalExpression(node) && isStaticValue(node.left) && isStaticValue(node.right)) return true;
+  if (libExports$1.isConditionalExpression(node) && isStaticValue(node.test) && isStaticValue(node.consequent) && isStaticValue(node.alternate)) return true;
+  if (libExports$1.isTemplateLiteral(node) && node.expressions.length === 0) return true;
+  return false;
+}
+const EVAL_FAIL = Symbol("EVAL_FAIL");
+function safeStaticEval(node) {
+  if (libExports$1.isStringLiteral(node)) return node.value;
+  if (libExports$1.isNumericLiteral(node)) return node.value;
+  if (libExports$1.isBooleanLiteral(node)) return node.value;
+  if (libExports$1.isNullLiteral(node)) return null;
+  if (libExports$1.isUnaryExpression(node, { operator: "void" }) && libExports$1.isNumericLiteral(node.argument) && node.argument.value === 0) return void 0;
+  if (libExports$1.isUnaryExpression(node, { operator: "-" })) {
+    const val = safeStaticEval(node.argument);
+    if (typeof val === "number") return -val;
+    return EVAL_FAIL;
+  }
+  if (libExports$1.isUnaryExpression(node, { operator: "+" })) {
+    const val = safeStaticEval(node.argument);
+    if (typeof val === "number") return +val;
+    if (typeof val === "string") return +val;
+    if (typeof val === "boolean") return +val;
+    return EVAL_FAIL;
+  }
+  if (libExports$1.isUnaryExpression(node, { operator: "!" })) {
+    const val = safeStaticEval(node.argument);
+    if (val === EVAL_FAIL) return EVAL_FAIL;
+    return !val;
+  }
+  if (libExports$1.isUnaryExpression(node, { operator: "typeof" })) {
+    const val = safeStaticEval(node.argument);
+    if (val === EVAL_FAIL) return EVAL_FAIL;
+    return typeof val;
+  }
+  if (libExports$1.isBinaryExpression(node)) {
+    const left = safeStaticEval(node.left);
+    const right = safeStaticEval(node.right);
+    if (left === EVAL_FAIL || right === EVAL_FAIL) return EVAL_FAIL;
+    return evalBinary(node.operator, left, right);
+  }
+  if (libExports$1.isLogicalExpression(node)) {
+    const left = safeStaticEval(node.left);
+    if (left === EVAL_FAIL) return EVAL_FAIL;
+    if (node.operator === "&&") return left ? safeStaticEval(node.right) : left;
+    if (node.operator === "||") return left ? left : safeStaticEval(node.right);
+    if (node.operator === "??") return left === null || left === void 0 ? safeStaticEval(node.right) : left;
+    return EVAL_FAIL;
+  }
+  if (libExports$1.isConditionalExpression(node)) {
+    const test = safeStaticEval(node.test);
+    if (test === EVAL_FAIL) return EVAL_FAIL;
+    return test ? safeStaticEval(node.consequent) : safeStaticEval(node.alternate);
+  }
+  if (libExports$1.isTemplateLiteral(node) && node.expressions.length === 0) {
+    return node.quasis[0]?.value.cooked ?? EVAL_FAIL;
+  }
+  if (libExports$1.isSequenceExpression(node)) {
+    let lastVal = void 0;
+    for (const expr of node.expressions) {
+      const val = safeStaticEval(expr);
+      if (val === EVAL_FAIL) return EVAL_FAIL;
+      lastVal = val;
+    }
+    return lastVal;
+  }
+  if (libExports$1.isArrayExpression(node)) {
+    for (const el of node.elements) {
+      if (el === null) {
+        continue;
+      }
+      if (libExports$1.isSpreadElement(el)) return EVAL_FAIL;
+      const val = safeStaticEval(el);
+      if (val === EVAL_FAIL) return EVAL_FAIL;
+    }
+    return EVAL_FAIL;
+  }
+  if (libExports$1.isObjectExpression(node)) {
+    for (const prop of node.properties) {
+      if (libExports$1.isSpreadElement(prop)) return EVAL_FAIL;
+      if (!libExports$1.isObjectProperty(prop)) return EVAL_FAIL;
+      if (prop.computed) return EVAL_FAIL;
+      if (libExports$1.isIdentifier(prop.key)) {
+        prop.key.name;
+      } else if (libExports$1.isStringLiteral(prop.key)) {
+        prop.key.value;
+      } else {
+        return EVAL_FAIL;
+      }
+      const val = safeStaticEval(prop.value);
+      if (val === EVAL_FAIL) return EVAL_FAIL;
+    }
+    return EVAL_FAIL;
+  }
+  if (libExports$1.isMemberExpression(node)) {
+    return EVAL_FAIL;
+  }
+  return EVAL_FAIL;
+}
+function evalBinary(op, left, right) {
+  if (left === EVAL_FAIL || right === EVAL_FAIL) return EVAL_FAIL;
+  switch (op) {
+    case "+":
+      return left + right;
+    case "-":
+      return left - right;
+    case "*":
+      return left * right;
+    case "/":
+      return right === 0 ? EVAL_FAIL : left / right;
+    case "%":
+      return right === 0 ? EVAL_FAIL : left % right;
+    case "**":
+      return left ** right;
+    case "===":
+      return left === right;
+    case "!==":
+      return left !== right;
+    case "==":
+      return left == right;
+    case "!=":
+      return left != right;
+    case "<":
+      return left < right;
+    case ">":
+      return left > right;
+    case "<=":
+      return left <= right;
+    case ">=":
+      return left >= right;
+    case "|":
+      return left | right;
+    case "&":
+      return left & right;
+    case "^":
+      return left ^ right;
+    case "<<":
+      return left << right;
+    case ">>":
+      return left >> right;
+    case ">>>":
+      return left >>> right;
+    default:
+      return EVAL_FAIL;
+  }
+}
+function tryStaticEval(node) {
+  const result = safeStaticEval(node);
+  if (result === EVAL_FAIL) return null;
+  return { value: result, type: typeof result };
+}
 const MAX_HELPER_DEPTH = 3;
 function fmtValue(v) {
   if (!v) return "(无)";
@@ -325,6 +508,29 @@ function outerMutableReads(fn) {
     }
   });
   return Array.from(found.values());
+}
+const STATIC_TYPES = ["string", "number", "boolean", "null", "undefined"];
+function showStatic(v) {
+  return typeof v === "string" ? JSON.stringify(v) : String(v);
+}
+function checkArg(node, rt, i) {
+  let sv;
+  let st;
+  if (node === void 0) {
+    sv = void 0;
+    st = "undefined";
+  } else {
+    const r = libExports$1.isSpreadElement(node) ? null : tryStaticEval(node);
+    if (!r) return { ok: false, code: "dynamic-arguments", message: `参数[${i}] 不是字面量（${node.type}）：同一调用点在别的运行状态下参数可能不同，不能固定替换` };
+    sv = r.value;
+    st = sv === null ? "null" : typeof sv;
+    if (!STATIC_TYPES.includes(st)) return { ok: false, code: "dynamic-arguments", message: `参数[${i}] 的静态值类型是 ${st}，不支持` };
+  }
+  const rv = rt.type === "undefined" ? void 0 : rt.type === "null" ? null : rt.value;
+  if (rt.type !== st || !Object.is(rv, sv)) {
+    return { ok: false, code: "argument-mismatch", message: `参数[${i}] 在源码里是 ${showStatic(sv)}，运行时捕获到 ${fmtValue(rt)}：参数与调用点不匹配，记录可能绑错了调用点` };
+  }
+  return { ok: true };
 }
 const traverse$1 = typeof _traverse === "function" ? _traverse : _traverse.default;
 const MAX_ALIAS_DEPTH = 16;
@@ -1416,7 +1622,7 @@ function getFunctionInfo(script, entry) {
   a.fns.set(k, info);
   return info;
 }
-function checkSingleObservation(script, rec, locs, info, warnings) {
+function checkSingleObservation(script, rec, locs, info, warnings, checkArguments = false) {
   const fails = [];
   const bad = (code, message) => {
     fails.push({ code: "single-obs:" + code, message });
@@ -1444,6 +1650,17 @@ function checkSingleObservation(script, rec, locs, info, warnings) {
     } else if (fnUnique) {
       const identity = resolveCalleeIdentity(hits[0].path, fns[0]);
       if (!identity.ok) bad("call-site", identity.message);
+    }
+    if (checkArguments && hits.length === 1 && hits[0].kind === "call-start") {
+      const callNode = hits[0].path.node;
+      if (callNode.arguments.length > rec.arguments.length) bad("call-arguments", `调用位置传了 ${callNode.arguments.length} 个参数，记录里只有 ${rec.arguments.length} 个`);
+      for (let i = 0; i < rec.arguments.length; i++) {
+        const ac = checkArg(callNode.arguments[i], rec.arguments[i], i);
+        if (!ac.ok) {
+          bad("call-arguments", ac.message);
+          break;
+        }
+      }
     }
   }
   if (!fnUnique) {
@@ -1544,7 +1761,7 @@ function evaluateGroup(allRecs, script, minObs, captureActive, allowSingle) {
         const seenWarn = new Set(warnings.map((w) => w.code + "|" + w.message));
         for (const c of success) {
           const w = [];
-          for (const f of checkSingleObservation(script, c, c.callLocations, fi, w)) {
+          for (const f of checkSingleObservation(script, c, c.callLocations, fi, w, true)) {
             fails.push({ code: f.code, message: `${c.callLocations[0].lineNumber + 1}:${c.callLocations[0].columnNumber} ${f.message}` });
           }
           for (const x of w) {
@@ -1664,189 +1881,6 @@ function validateCaptures(captures, scripts, options = {}) {
   const byStatus = emptyCounts();
   for (const g of groups) byStatus[g.status]++;
   return { groups, functions, summary: { groups: groups.length, byStatus, suspectFunctions: functions.filter((f) => f.suspect).length } };
-}
-function analyzeCallDeterminism(path, decoders) {
-  const callee = path.node.callee;
-  if (!libExports$1.isIdentifier(callee)) {
-    return { deterministic: false, reason: "callee is not an identifier" };
-  }
-  const decoder = decoders.find((d) => d.name === callee.name);
-  if (!decoder) {
-    return { deterministic: false, reason: `"${callee.name}" is not a known decoder` };
-  }
-  const args = path.node.arguments;
-  for (let i = 0; i < args.length; i++) {
-    if (!isStaticValue(args[i])) {
-      return {
-        deterministic: false,
-        reason: `argument ${i} is not a static literal (type: ${args[i].type})`
-      };
-    }
-  }
-  return {
-    deterministic: true,
-    reason: `all arguments are static, callee "${callee.name}" is a confirmed decoder`
-  };
-}
-function isStaticValue(node) {
-  if (libExports$1.isStringLiteral(node)) return true;
-  if (libExports$1.isNumericLiteral(node)) return true;
-  if (libExports$1.isBooleanLiteral(node)) return true;
-  if (libExports$1.isNullLiteral(node)) return true;
-  if (libExports$1.isUnaryExpression(node, { operator: "-" }) && libExports$1.isNumericLiteral(node.argument)) return true;
-  if (libExports$1.isUnaryExpression(node, { operator: "!" }) && isStaticValue(node.argument)) return true;
-  if (libExports$1.isUnaryExpression(node, { operator: "typeof" }) && isStaticValue(node.argument)) return true;
-  if (libExports$1.isUnaryExpression(node, { operator: "void" }) && libExports$1.isNumericLiteral(node.argument) && node.argument.value === 0) return true;
-  if (libExports$1.isBinaryExpression(node) && isStaticValue(node.left) && isStaticValue(node.right)) return true;
-  if (libExports$1.isLogicalExpression(node) && isStaticValue(node.left) && isStaticValue(node.right)) return true;
-  if (libExports$1.isConditionalExpression(node) && isStaticValue(node.test) && isStaticValue(node.consequent) && isStaticValue(node.alternate)) return true;
-  if (libExports$1.isTemplateLiteral(node) && node.expressions.length === 0) return true;
-  return false;
-}
-const EVAL_FAIL = Symbol("EVAL_FAIL");
-function safeStaticEval(node) {
-  if (libExports$1.isStringLiteral(node)) return node.value;
-  if (libExports$1.isNumericLiteral(node)) return node.value;
-  if (libExports$1.isBooleanLiteral(node)) return node.value;
-  if (libExports$1.isNullLiteral(node)) return null;
-  if (libExports$1.isUnaryExpression(node, { operator: "void" }) && libExports$1.isNumericLiteral(node.argument) && node.argument.value === 0) return void 0;
-  if (libExports$1.isUnaryExpression(node, { operator: "-" })) {
-    const val = safeStaticEval(node.argument);
-    if (typeof val === "number") return -val;
-    return EVAL_FAIL;
-  }
-  if (libExports$1.isUnaryExpression(node, { operator: "+" })) {
-    const val = safeStaticEval(node.argument);
-    if (typeof val === "number") return +val;
-    if (typeof val === "string") return +val;
-    if (typeof val === "boolean") return +val;
-    return EVAL_FAIL;
-  }
-  if (libExports$1.isUnaryExpression(node, { operator: "!" })) {
-    const val = safeStaticEval(node.argument);
-    if (val === EVAL_FAIL) return EVAL_FAIL;
-    return !val;
-  }
-  if (libExports$1.isUnaryExpression(node, { operator: "typeof" })) {
-    const val = safeStaticEval(node.argument);
-    if (val === EVAL_FAIL) return EVAL_FAIL;
-    return typeof val;
-  }
-  if (libExports$1.isBinaryExpression(node)) {
-    const left = safeStaticEval(node.left);
-    const right = safeStaticEval(node.right);
-    if (left === EVAL_FAIL || right === EVAL_FAIL) return EVAL_FAIL;
-    return evalBinary(node.operator, left, right);
-  }
-  if (libExports$1.isLogicalExpression(node)) {
-    const left = safeStaticEval(node.left);
-    if (left === EVAL_FAIL) return EVAL_FAIL;
-    if (node.operator === "&&") return left ? safeStaticEval(node.right) : left;
-    if (node.operator === "||") return left ? left : safeStaticEval(node.right);
-    if (node.operator === "??") return left === null || left === void 0 ? safeStaticEval(node.right) : left;
-    return EVAL_FAIL;
-  }
-  if (libExports$1.isConditionalExpression(node)) {
-    const test = safeStaticEval(node.test);
-    if (test === EVAL_FAIL) return EVAL_FAIL;
-    return test ? safeStaticEval(node.consequent) : safeStaticEval(node.alternate);
-  }
-  if (libExports$1.isTemplateLiteral(node) && node.expressions.length === 0) {
-    return node.quasis[0]?.value.cooked ?? EVAL_FAIL;
-  }
-  if (libExports$1.isSequenceExpression(node)) {
-    let lastVal = void 0;
-    for (const expr of node.expressions) {
-      const val = safeStaticEval(expr);
-      if (val === EVAL_FAIL) return EVAL_FAIL;
-      lastVal = val;
-    }
-    return lastVal;
-  }
-  if (libExports$1.isArrayExpression(node)) {
-    for (const el of node.elements) {
-      if (el === null) {
-        continue;
-      }
-      if (libExports$1.isSpreadElement(el)) return EVAL_FAIL;
-      const val = safeStaticEval(el);
-      if (val === EVAL_FAIL) return EVAL_FAIL;
-    }
-    return EVAL_FAIL;
-  }
-  if (libExports$1.isObjectExpression(node)) {
-    for (const prop of node.properties) {
-      if (libExports$1.isSpreadElement(prop)) return EVAL_FAIL;
-      if (!libExports$1.isObjectProperty(prop)) return EVAL_FAIL;
-      if (prop.computed) return EVAL_FAIL;
-      if (libExports$1.isIdentifier(prop.key)) {
-        prop.key.name;
-      } else if (libExports$1.isStringLiteral(prop.key)) {
-        prop.key.value;
-      } else {
-        return EVAL_FAIL;
-      }
-      const val = safeStaticEval(prop.value);
-      if (val === EVAL_FAIL) return EVAL_FAIL;
-    }
-    return EVAL_FAIL;
-  }
-  if (libExports$1.isMemberExpression(node)) {
-    return EVAL_FAIL;
-  }
-  return EVAL_FAIL;
-}
-function evalBinary(op, left, right) {
-  if (left === EVAL_FAIL || right === EVAL_FAIL) return EVAL_FAIL;
-  switch (op) {
-    case "+":
-      return left + right;
-    case "-":
-      return left - right;
-    case "*":
-      return left * right;
-    case "/":
-      return right === 0 ? EVAL_FAIL : left / right;
-    case "%":
-      return right === 0 ? EVAL_FAIL : left % right;
-    case "**":
-      return left ** right;
-    case "===":
-      return left === right;
-    case "!==":
-      return left !== right;
-    case "==":
-      return left == right;
-    case "!=":
-      return left != right;
-    case "<":
-      return left < right;
-    case ">":
-      return left > right;
-    case "<=":
-      return left <= right;
-    case ">=":
-      return left >= right;
-    case "|":
-      return left | right;
-    case "&":
-      return left & right;
-    case "^":
-      return left ^ right;
-    case "<<":
-      return left << right;
-    case ">>":
-      return left >> right;
-    case ">>>":
-      return left >>> right;
-    default:
-      return EVAL_FAIL;
-  }
-}
-function tryStaticEval(node) {
-  const result = safeStaticEval(node);
-  if (result === EVAL_FAIL) return null;
-  return { value: result, type: typeof result };
 }
 const scriptRel = "modulepreload";
 const assetsURL = function(dep) {
@@ -1991,12 +2025,12 @@ export {
   analyzeFunctionFeatures as a,
   findCallPathsAt as b,
   resolveCalleeIdentity as c,
-  replacementParentProblem as d,
-  functionOfBinding as e,
+  checkArg as d,
+  replacementParentProblem as e,
   findFunctionPathsByEntry as f,
   getScriptAst as g,
   helperReportFor as h,
-  fmtValue as i,
+  functionOfBinding as i,
   resolveFunctionName as j,
   applyPrivateCache as k,
   lineStartOffsets as l,
@@ -2007,8 +2041,7 @@ export {
   literalTextOf as q,
   replacementOf as r,
   sha256 as s,
-  tryStaticEval as t,
-  libExports as u,
-  validateCaptures as v,
-  generateCodeWithLineOrigins as w
+  libExports as t,
+  generateCodeWithLineOrigins as u,
+  validateCaptures as v
 };

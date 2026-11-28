@@ -22,7 +22,7 @@ import type { CdpPosition } from './capture-plan.js';
 import { parseCode } from './parser.js';
 import { findCallPathsAt, findFunctionPathsByEntry, resolveFunctionName } from './ast-locate.js';
 import { analyzeFunctionFeatures, type FunctionFeatures } from './function-features.js';
-import { fmtValue, helperReportFor, MAX_HELPER_DEPTH, outerMutableReadsFor, replacementOf, type HelperReport } from './replacement-safety.js';
+import { checkArg, fmtValue, helperReportFor, MAX_HELPER_DEPTH, outerMutableReadsFor, replacementOf, type HelperReport } from './replacement-safety.js';
 import { resolveCalleeIdentity } from './callee-identity.js';
 import { applyPrivateCache } from './private-cache.js';
 
@@ -251,6 +251,8 @@ function checkSingleObservation(
   locs: CdpPosition[],
   info: FunctionInfo,
   warnings: ValidationReason[],
+  /** 逐位置路径：还要核对调用位置的源码实参与记录一致（多个位置合成一个结论，必须在验证阶段确认） */
+  checkArguments = false,
 ): ValidationReason[] {
   const fails: ValidationReason[] = [];
   const bad = (code: string, message: string): void => {
@@ -280,6 +282,16 @@ function checkSingleObservation(
       // 与 dry-run 相同的被调用者身份判定：直接绑定、函数作用域内未改写的别名链，或可证明的自替换包装
       const identity = resolveCalleeIdentity(hits[0].path, fns[0]);
       if (!identity.ok) bad('call-site', identity.message);
+    }
+    // 逐位置路径：调用位置的源码实参必须逐个等于记录里的实参（与预检同一判定），也不能多传。
+    // 普通单次观测路径仍由预检核对实参（见 single-observation.test.ts）
+    if (checkArguments && hits.length === 1 && hits[0].kind === 'call-start') {
+      const callNode = hits[0].path.node as any;
+      if (callNode.arguments.length > rec.arguments.length) bad('call-arguments', `调用位置传了 ${callNode.arguments.length} 个参数，记录里只有 ${rec.arguments.length} 个`);
+      for (let i = 0; i < rec.arguments.length; i++) {
+        const ac = checkArg(callNode.arguments[i], rec.arguments[i], i);
+        if (!ac.ok) { bad('call-arguments', ac.message); break; }
+      }
     }
   }
   if (!fnUnique) {
@@ -403,7 +415,7 @@ function evaluateGroup(
         const seenWarn = new Set(warnings.map((w) => w.code + '|' + w.message));
         for (const c of success) {
           const w: ValidationReason[] = [];
-          for (const f of checkSingleObservation(script, c, c.callLocations, fi, w)) {
+          for (const f of checkSingleObservation(script, c, c.callLocations, fi, w, true)) {
             fails.push({ code: f.code, message: `${c.callLocations[0].lineNumber + 1}:${c.callLocations[0].columnNumber} ${f.message}` });
           }
           for (const x of w) { const k = x.code + '|' + x.message; if (!seenWarn.has(k)) { seenWarn.add(k); warnings.push(x); } }

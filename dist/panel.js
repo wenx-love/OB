@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-DTJ_Quub.js";
 import { _ as _traverse$1, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as replacementParentProblem, e as functionOfBinding, M as MAX_HELPER_DEPTH, t as tryStaticEval, i as fmtValue, j as resolveFunctionName, k as applyPrivateCache, l as lineStartOffsets } from "./chunks/__vite-browser-external-BTP1fjJj.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, l as lineStartOffsets } from "./chunks/__vite-browser-external-D8ynp01A.js";
 const STORAGE_KEY = "ob_recover_layout_v1";
 const DEFAULT_PREFS = {
   sidebar: "auto",
@@ -409,29 +409,6 @@ function computeValidationStats(captures, scripts2, options = {}) {
   return { report, stats: summarizeValidation(report, captures.length) };
 }
 const traverse = typeof _traverse$1 === "function" ? _traverse$1 : _traverse$1.default;
-const STATIC_TYPES = ["string", "number", "boolean", "null", "undefined"];
-function showStatic(v) {
-  return typeof v === "string" ? JSON.stringify(v) : String(v);
-}
-function checkArg(node, rt, i) {
-  let sv;
-  let st;
-  if (node === void 0) {
-    sv = void 0;
-    st = "undefined";
-  } else {
-    const r = libExports.isSpreadElement(node) ? null : tryStaticEval(node);
-    if (!r) return { ok: false, code: "dynamic-arguments", message: `参数[${i}] 不是字面量（${node.type}）：同一调用点在别的运行状态下参数可能不同，不能固定替换` };
-    sv = r.value;
-    st = sv === null ? "null" : typeof sv;
-    if (!STATIC_TYPES.includes(st)) return { ok: false, code: "dynamic-arguments", message: `参数[${i}] 的静态值类型是 ${st}，不支持` };
-  }
-  const rv = rt.type === "undefined" ? void 0 : rt.type === "null" ? null : rt.value;
-  if (rt.type !== st || !Object.is(rv, sv)) {
-    return { ok: false, code: "argument-mismatch", message: `参数[${i}] 在源码里是 ${showStatic(sv)}，运行时捕获到 ${fmtValue(rt)}：参数与调用点不匹配，记录可能绑错了调用点` };
-  }
-  return { ok: true };
-}
 function buildTextIndex(ast, source, names) {
   const idx = /* @__PURE__ */ new Map();
   traverse(ast, {

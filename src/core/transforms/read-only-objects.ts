@@ -172,7 +172,7 @@ function evalCodeProblem(code: string, name: string, ownKeys: Set<string>): stri
         problem = '直接 eval 的代码里 ' + name + ' 被写入或传出';
         return;
       }
-      const k = staticKey(m.node as t.MemberExpression);
+      const k = constKeyOf(m);
       if (k !== null && MUTATOR_KEYS.has(k)) problem = '直接 eval 的代码里调用了会改写对象的内置方法 ' + k;
       else if (k !== null && !ownKeys.has(k) && isCalleeSlot(m)) problem = '直接 eval 的代码里以 ' + name + ' 为 this 调用继承的方法 ' + k;
     },
@@ -363,6 +363,22 @@ export const OBJECT_ASSUMPTIONS = [
   '页面没有在 Object.prototype 上添加会改写 this 的方法或访问器',
 ];
 
+/**
+ * 用于拒绝检查的键名：标识符、字符串 / 数字字面量，以及能静态求出常量的计算键（"value" + "Of"、模板字符串等）。
+ * 只用来判断「会不会以对象为 this 调用继承方法、会不会碰到会改写对象的内置方法」；替换仍只认字面量键（staticKey）。
+ */
+function constKeyOf(m: NodePath): string | null {
+  const node = m.node as t.MemberExpression;
+  if (!node.computed) return t.isIdentifier(node.property) ? node.property.name : null;
+  if (t.isStringLiteral(node.property)) return node.property.value;
+  if (t.isNumericLiteral(node.property)) return String(node.property.value);
+  try {
+    const r = (m.get('property') as NodePath).evaluate();
+    if (r.confident && (typeof r.value === 'string' || typeof r.value === 'number')) return String(r.value);
+  } catch { /* 求值失败按动态键处理 */ }
+  return null;
+}
+
 /** 成员表达式处在被调用的位置（调用、可选调用、new、标签模板）：被调函数的 this 是对象本身 */
 function isCalleeSlot(m: NodePath): boolean {
   const p = m.parentPath;
@@ -478,7 +494,7 @@ function prove(info: ObjectInfo): void {
       throw new Reject('escapes', name + ' 本身被传出、赋值或参与运算（第 ' + (r.node.loc?.start.line ?? '?') + ' 行），可能在别处被改写');
     }
     if (isWriteContext(m)) throw new Reject('written', name + ' 的属性被写入、自增或删除（第 ' + (r.node.loc?.start.line ?? '?') + ' 行）');
-    const k = staticKey(m.node as t.MemberExpression);
+    const k = constKeyOf(m);
     if (k !== null && MUTATOR_KEYS.has(k) && !info.props.has(k)) {
       throw new Reject('written', name + '.' + k + ' 是会改写对象的内置方法（第 ' + (r.node.loc?.start.line ?? '?') + ' 行）');
     }

@@ -1,5 +1,5 @@
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { m as analyzeCallDeterminism, n as isStaticValue, _ as _generate, o as generateCode, p as computeScriptHash, g as getScriptAst, b as findCallPathsAt, d as replacementParentProblem, q as literalTextOf, u as libExports$1, w as generateCodeWithLineOrigins } from "./chunks/__vite-browser-external-BTP1fjJj.js";
+import { m as analyzeCallDeterminism, n as isStaticValue, _ as _generate, o as generateCode, p as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, q as literalTextOf, t as libExports$1, u as generateCodeWithLineOrigins } from "./chunks/__vite-browser-external-D8ynp01A.js";
 const traverse$3 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -1630,7 +1630,7 @@ function evalCodeProblem(code, name, ownKeys) {
         problem = "直接 eval 的代码里 " + name + " 被写入或传出";
         return;
       }
-      const k = staticKey(m.node);
+      const k = constKeyOf(m);
       if (k !== null && MUTATOR_KEYS.has(k)) problem = "直接 eval 的代码里调用了会改写对象的内置方法 " + k;
       else if (k !== null && !ownKeys.has(k) && isCalleeSlot(m)) problem = "直接 eval 的代码里以 " + name + " 为 this 调用继承的方法 " + k;
     }
@@ -1804,6 +1804,18 @@ const OBJECT_ASSUMPTIONS = [
   "动态键（例如没有运行时证据的解码调用算出的键）在运行时只落在对象自己的属性上，或落在不改写对象的内置方法上",
   "页面没有在 Object.prototype 上添加会改写 this 的方法或访问器"
 ];
+function constKeyOf(m) {
+  const node = m.node;
+  if (!node.computed) return libExports.isIdentifier(node.property) ? node.property.name : null;
+  if (libExports.isStringLiteral(node.property)) return node.property.value;
+  if (libExports.isNumericLiteral(node.property)) return String(node.property.value);
+  try {
+    const r = m.get("property").evaluate();
+    if (r.confident && (typeof r.value === "string" || typeof r.value === "number")) return String(r.value);
+  } catch {
+  }
+  return null;
+}
 function isCalleeSlot(m) {
   const p = m.parentPath;
   if (!p) return false;
@@ -1914,7 +1926,7 @@ function prove(info) {
       throw new Reject2("escapes", name + " 本身被传出、赋值或参与运算（第 " + (r.node.loc?.start.line ?? "?") + " 行），可能在别处被改写");
     }
     if (isWriteContext(m)) throw new Reject2("written", name + " 的属性被写入、自增或删除（第 " + (r.node.loc?.start.line ?? "?") + " 行）");
-    const k = staticKey(m.node);
+    const k = constKeyOf(m);
     if (k !== null && MUTATOR_KEYS.has(k) && !info.props.has(k)) {
       throw new Reject2("written", name + "." + k + " 是会改写对象的内置方法（第 " + (r.node.loc?.start.line ?? "?") + " 行）");
     }
