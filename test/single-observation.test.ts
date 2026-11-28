@@ -87,8 +87,10 @@ describe('单次观测：任何一项无法确认 → insufficient（不是 veri
     expectRejected(g, 'single-obs:call-location');
   });
 
-  it('调用位置对应的是别名调用，无法确认与解码函数等价', async () => {
-    const SRC = src(ARR, 'function dec(i) {', '  return _arr[i];', '}', 'function run() {', '  var alias = dec;', '  alias(1);', '}');
+  // 2026-11-28 第 3 步 I2 起：函数作用域内未改写的别名可以证明指向被捕获的函数（局部别名的正例见 test/callee-identity.test.ts）。
+  // 全局别名仍无法确认：其他脚本可以改写同名的 window 属性。
+  it('调用位置对应的是全局别名调用，无法确认与解码函数等价', async () => {
+    const SRC = src(ARR, 'function dec(i) {', '  return _arr[i];', '}', 'var alias;', 'function run() {', '  alias = dec;', '  alias(1);', '}');
     const { g } = await check(SRC);
     expectRejected(g, 'single-obs:call-site');
   });

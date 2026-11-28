@@ -6,6 +6,8 @@ import { parseCode } from '../src/core/parser.ts';
 import { discoverDecoders } from '../src/core/decoder-discovery.ts';
 import { computeCapturePlan } from '../src/core/capture-plan.ts';
 import { analyzeFunctionFeatures } from '../src/core/function-features.ts';
+import { resolveCalleeIdentity } from '../src/core/callee-identity.ts';
+import { findCallPathsAt, findFunctionPathsByEntry } from '../src/core/ast-locate.ts';
 const traverse = ((_traverse as any).default ?? _traverse) as typeof _traverse;
 
 const DIR = 'test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/';
@@ -62,7 +64,22 @@ for (const [callee, n] of callees) for (const r of new Set(resolve(callee))) roo
 const direct: string[] = [];
 traverse(ast, { CallExpression(path) { const c: any = path.node.callee; if (c.type === 'Identifier' && c.name === '_0x374d') direct.push(`${path.node.loc!.start.line - 1}:${path.node.loc!.start.column}`); } });
 
+// I2：823 个参考调用点的被调用者身份（捕获目标为内层 0:368 或外层 0:299）
+const identityFor = (entry: { lineNumber: number; columnNumber: number }) => {
+  const fn = findFunctionPathsByEntry(ast, entry);
+  if (fn.length !== 1) return { error: 'function not unique' };
+  const tally: Record<string, number> = {};
+  for (const site of ref.sites) {
+    const hits = findCallPathsAt(ast, site);
+    const k = hits.length !== 1 ? 'call-not-unique' : hits[0].kind !== 'call-start' ? 'not-call-start' : (() => { const r = resolveCalleeIdentity(hits[0].path, fn[0]); return r.ok ? 'ok:' + r.via : 'reject:' + r.code; })();
+    tally[k] = (tally[k] ?? 0) + 1;
+  }
+  return tally;
+};
+const calleeIdentity = { inner_0_368: identityFor({ lineNumber: 0, columnNumber: 368 }), outer_0_299: identityFor({ lineNumber: 0, columnNumber: 299 }) };
+
 console.log(JSON.stringify({
+  calleeIdentity,
   sha256Prefix: 'cc7a8127', bytes: Buffer.byteLength(source),
   candidates: cands.filter((c) => /374d|3a3a/.test(String(c.name))),
   otherCandidates: cands.filter((c) => !/374d|3a3a/.test(String(c.name))).map((c) => c.name + '@' + c.start + '/' + c.confidence),

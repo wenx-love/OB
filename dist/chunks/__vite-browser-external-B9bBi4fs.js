@@ -287,6 +287,87 @@ function outerMutableReads(fn) {
   });
   return Array.from(found.values());
 }
+const MAX_ALIAS_DEPTH = 16;
+function isSelfReplacingWrapper(root, fn) {
+  const outer = root.path;
+  if (!outer.isFunctionDeclaration() || !outer.node.id) return false;
+  const name = outer.node.id.name;
+  const assign = fn.parentPath;
+  if (!assign || !assign.isAssignmentExpression({ operator: "=" })) return false;
+  const left = assign.node.left;
+  if (!libExports.isIdentifier(left, { name }) || assign.scope.getBinding(name) !== root) return false;
+  if (root.constantViolations.length !== 1 || root.constantViolations[0].node !== assign.node) return false;
+  if (!assign.findParent((p) => p.node === outer.node)) return false;
+  const body = outer.node.body.body;
+  const last = body[body.length - 1];
+  if (!libExports.isReturnStatement(last) || !libExports.isSequenceExpression(last.argument)) return false;
+  const seq = last.argument.expressions;
+  if (seq.length !== 2 || seq[0] !== assign.node) return false;
+  const call = seq[1];
+  if (!libExports.isCallExpression(call) || !libExports.isIdentifier(call.callee, { name })) return false;
+  const params = outer.node.params;
+  if (!params.every((p) => libExports.isIdentifier(p))) return false;
+  if (call.arguments.length !== params.length) return false;
+  for (let i = 0; i < params.length; i++) {
+    const a = call.arguments[i];
+    const pname = params[i].name;
+    if (!libExports.isIdentifier(a, { name: pname })) return false;
+    const pb = outer.scope.getBinding(pname);
+    if (!pb || pb.kind !== "param") return false;
+    if (pb.constantViolations.some((v) => !v.findParent((p) => p.node === fn.node))) return false;
+  }
+  return true;
+}
+function rootMatches(root, fn) {
+  const target = functionOfBinding(root);
+  if (target && target.node === fn.node) return reassignedOutside(root, target) ? null : "direct";
+  if (isSelfReplacingWrapper(root, fn)) return "self-replacing";
+  return null;
+}
+function resolveCalleeIdentity(callPath, fn) {
+  const callee = callPath.node.callee;
+  if (!libExports.isIdentifier(callee)) return { ok: false, code: "callee-not-identifier", message: `被调用者是 ${callee.type}，不是普通标识符，不进入替换候选` };
+  const first = callPath.scope.getBinding(callee.name);
+  if (!first) return { ok: false, code: "callee-binding-unresolved", message: `${callee.name} 在该调用点的作用域里无法解析` };
+  let binding = first;
+  const chain = [callee.name];
+  const seen2 = /* @__PURE__ */ new Set();
+  for (let depth = 0; depth <= MAX_ALIAS_DEPTH; depth++) {
+    const direct = functionOfBinding(binding);
+    if (direct && direct.node === fn.node && reassignedOutside(binding, direct)) {
+      const name2 = chain[chain.length - 1];
+      return { ok: false, code: "binding-reassigned", message: `${name2} 在函数外部被重新赋值或重复声明，运行时指向的函数可能变化` };
+    }
+    const m = rootMatches(binding, fn);
+    if (m) {
+      const via = chain.length === 1 ? m : m === "direct" ? "alias" : "alias+self-replacing";
+      return { ok: true, via, chain };
+    }
+    if (seen2.has(binding)) return { ok: false, code: "callee-alias-cycle", message: `别名链 ${chain.join(" → ")} 出现循环` };
+    seen2.add(binding);
+    const p = binding.path;
+    const name = chain[chain.length - 1];
+    if (p.isVariableDeclarator() && binding.scope.path.isProgram()) {
+      return { ok: false, code: "callee-alias-global", message: `别名 ${name} 声明在全局作用域：其他脚本可以改写同名的 window 属性，无法确认它指向被捕获的函数` };
+    }
+    if (!p.isVariableDeclarator() || !libExports.isIdentifier(p.node.init)) {
+      return {
+        ok: false,
+        code: functionOfBinding(binding) ? "callee-binding-mismatch" : "callee-binding-unresolved",
+        message: chain.length === 1 ? `${name} 不是被捕获函数的绑定，也不是 var ${name} = <标识符> 形式的别名，无法确认它指向被捕获的函数` : `别名链 ${chain.join(" → ")} 的末端 ${name} 既不是被捕获的函数，也不是可证明的自替换包装`
+      };
+    }
+    if (binding.constantViolations.length > 0) {
+      return { ok: false, code: "callee-alias-reassigned", message: `别名 ${name} 被重新赋值或重复声明，运行时指向的函数可能变化` };
+    }
+    const next = p.node.init.name;
+    const nb = p.scope.getBinding(next);
+    if (!nb) return { ok: false, code: "callee-binding-unresolved", message: `别名链 ${chain.join(" → ")} → ${next}：${next} 无法解析` };
+    chain.push(next);
+    binding = nb;
+  }
+  return { ok: false, code: "callee-alias-too-deep", message: `别名链超过 ${MAX_ALIAS_DEPTH} 层：${chain.slice(0, 5).join(" → ")} …` };
+}
 const DEFAULT_MIN_OBSERVATIONS = 2;
 const SAMPLE_LIMIT = 5;
 const CACHE_MAX = 16;
@@ -392,21 +473,22 @@ function checkSingleObservation(script, rec, locs, info, warnings) {
     bad("ast-unavailable", "脚本源码无法解析为 AST，无法做静态分析");
     return fails;
   }
+  const fns = findFunctionPathsByEntry(ast, rec.functionLocation);
+  const fnUnique = info.found === "found" && fns.length === 1;
   if (locs.length !== 1) {
     bad("call-location", locs.length === 0 ? "没有可用的调用位置，无法绑定到源码中的调用点" : `有 ${locs.length} 个调用位置，单次观测只能对应一个调用点`);
   } else {
     const hits = findCallPathsAt(ast, locs[0]);
     if (hits.length !== 1) {
       bad("call-site", hits.length === 0 ? "调用位置映射不到任何 CallExpression" : `调用位置对应 ${hits.length} 个 CallExpression，无法唯一确定`);
-    } else {
-      const callee = hits[0].path.node.callee;
-      if (hits[0].kind !== "call-start" || callee.type !== "Identifier" || callee.name !== rec.functionName) {
-        bad("call-site", "调用位置对应的不是对解码函数的直接调用（别名、成员调用或其他形式），无法确认等价");
-      }
+    } else if (hits[0].kind !== "call-start") {
+      bad("call-site", "调用位置对应的是成员调用或其他形式，不是对解码函数（或其别名）的普通调用，无法确认等价");
+    } else if (fnUnique) {
+      const identity = resolveCalleeIdentity(hits[0].path, fns[0]);
+      if (!identity.ok) bad("call-site", identity.message);
     }
   }
-  const fns = findFunctionPathsByEntry(ast, rec.functionLocation);
-  if (info.found !== "found" || fns.length !== 1) {
+  if (!fnUnique) {
     bad("function-analysis", "无法唯一定位并静态分析解码函数");
     return fails;
   }
@@ -884,9 +966,9 @@ export {
   MAX_HELPER_DEPTH as M,
   analyzeFunctionFeatures as a,
   findCallPathsAt as b,
-  functionOfBinding as c,
-  reassignedOutside as d,
-  replacementParentProblem as e,
+  resolveCalleeIdentity as c,
+  replacementParentProblem as d,
+  functionOfBinding as e,
   findFunctionPathsByEntry as f,
   getScriptAst as g,
   helperProblems as h,

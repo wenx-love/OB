@@ -26,7 +26,8 @@ import { findCallPathsAt, findFunctionPathsByEntry } from './ast-locate.js';
 import { analyzeFunctionFeatures } from './function-features.js';
 import { fmtValue, getScriptAst, type GroupValidation, type ValidationReason, type ValidationReport, type ValidationScript, type ValidationStatus } from './capture-validation.js';
 import { tryStaticEval } from './deterministic.js';
-import { MAX_HELPER_DEPTH, functionOfBinding, helperProblems, reassignedOutside, replacementOf, replacementParentProblem, type HelperReport } from './replacement-safety.js';
+import { MAX_HELPER_DEPTH, functionOfBinding, helperProblems, replacementOf, replacementParentProblem, type HelperReport } from './replacement-safety.js';
+import { resolveCalleeIdentity } from './callee-identity.js';
 
 import { sha256 } from './hash-utils.js';
 
@@ -255,27 +256,11 @@ export async function dryRunReplacements(report: ValidationReport, scripts: Vali
         reject(g, loc, [{ code: 'member-call-unverified', message: '这是 obj.fn() 形式的成员调用：无法确认 obj 就是持有被捕获函数的对象，不进入替换候选' }]);
         continue;
       }
-      const callee = node.callee;
-      if (!t.isIdentifier(callee)) {
-        reject(g, loc, [{ code: 'callee-not-identifier', message: `被调用者是 ${callee.type}，不是普通标识符，不进入替换候选` }]);
-        continue;
-      }
-      if (callee.name !== g.functionName) {
-        reject(g, loc, [{ code: 'callee-name-mismatch', message: `这里调用的是 ${callee.name}，记录里的解码函数是 ${g.functionName}（可能是别名或包装函数），不能确认两者等价` }]);
-        continue;
-      }
-      const binding = path.scope.getBinding(callee.name);
-      const target = functionOfBinding(binding);
-      if (!binding || !target) {
-        reject(g, loc, [{ code: 'callee-binding-unresolved', message: `${callee.name} 在该调用点的作用域里无法解析为函数声明` }]);
-        continue;
-      }
-      if (target.node !== fnPath.node) {
-        reject(g, loc, [{ code: 'callee-binding-mismatch', message: `${callee.name} 在该调用点解析到另一个同名函数，不是被捕获的那个` }]);
-        continue;
-      }
-      if (reassignedOutside(binding, target)) {
-        reject(g, loc, [{ code: 'binding-reassigned', message: `${callee.name} 在函数外部被重新赋值或重复声明，运行时指向的函数可能变化` }]);
+      // 被调用者身份：运行时证据是「这次调用从 loc 进入了被捕获的函数」（loc 来自调用方栈帧）；
+      // 静态上还要证明 loc 的被调用者在任何一次执行中都只能指向它：直接绑定、函数作用域内未改写的别名链，或可证明的自替换包装（见 callee-identity.ts）
+      const identity = resolveCalleeIdentity(path, fnPath);
+      if (!identity.ok) {
+        reject(g, loc, [{ code: identity.code, message: identity.message }]);
         continue;
       }
       if (node.arguments.length > g.arguments.length) {
@@ -313,6 +298,7 @@ export async function dryRunReplacements(report: ValidationReport, scripts: Vali
       if (helpers.analyzed.length > 0) notes.push({ code: 'helpers-analyzed', message: `已静态分析的辅助函数：${helpers.analyzed.join(', ')}` });
       if (helpers.unresolved.length > 0) notes.push({ code: 'helpers-unresolved', message: `未能分析的辅助函数（已按选项放行）：${helpers.unresolved.join('；')}` });
       if (feats.notes.some((f) => f.category === 'self-memoization')) notes.push({ code: 'removes-self-memoization', message: '函数内有对自身的缓存写入：替换后这些写入不再发生，若缓存在别处被读取需人工确认' });
+      if (identity.via !== 'direct') notes.push({ code: 'callee-' + identity.via, message: `被调用者经 ${identity.chain.join(' → ')} 解析到被捕获的函数（${identity.via}），该位置的调用方栈帧已观测到进入该函数` });
 
       candidates.push({
         groupId: g.id,

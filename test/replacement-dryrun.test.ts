@@ -160,11 +160,14 @@ describe('逐调用点安全检查', () => {
     }
   });
 
-  it('别名调用（alias 指向被捕获的函数）：不能确认两者等价 → 拒绝', async () => {
+  // 2026-11-28 第 3 步 I2 起：函数作用域内未改写的别名可以证明指向被捕获的函数（src/core/callee-identity.ts），不再一律拒绝。
+  // 此前这里断言 callee-name-mismatch。全局别名、被改写的别名仍拒绝，见 test/callee-identity.test.ts。
+  it('局部别名调用（var alias = dec，未改写）：逐位置进入候选并注明别名链', async () => {
     const SRC = src(ARR, 'function dec(i) {', '  return _arr[i];', '}', 'function run() {', '  var alias = dec;', '  alias(1);', '  alias(1);', '}');
     const { result } = await dry(SRC);
-    expect(result.candidates).toEqual([]);
-    expect(allCodes(result)).toEqual(['callee-name-mismatch', 'callee-name-mismatch']);
+    expect(result.rejections).toEqual([]);
+    expect(result.candidates.map((c) => c.callText)).toEqual(['alias(1)', 'alias(1)']);
+    expect(result.candidates.every((c) => c.notes.some((n) => n.code === 'callee-alias' && n.message.includes('alias → dec')))).toBe(true);
   });
 
   it('成员调用（obj.dec）：无法确认 obj 持有的就是被捕获的函数 → 拒绝', async () => {

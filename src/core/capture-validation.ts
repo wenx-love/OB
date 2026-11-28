@@ -23,6 +23,7 @@ import { parseCode } from './parser.js';
 import { findCallPathsAt, findFunctionPathsByEntry, resolveFunctionName } from './ast-locate.js';
 import { analyzeFunctionFeatures, type FunctionFeatures } from './function-features.js';
 import { fmtValue, helperProblems, MAX_HELPER_DEPTH, outerMutableReads, replacementOf, type HelperReport } from './replacement-safety.js';
+import { resolveCalleeIdentity } from './callee-identity.js';
 
 export type ValidationStatus = 'pending' | 'verified' | 'unstable' | 'failed' | 'insufficient';
 
@@ -263,21 +264,23 @@ function checkSingleObservation(
     bad('ast-unavailable', '脚本源码无法解析为 AST，无法做静态分析');
     return fails;
   }
+  const fns = findFunctionPathsByEntry(ast, rec.functionLocation);
+  const fnUnique = info.found === 'found' && fns.length === 1;
   if (locs.length !== 1) {
     bad('call-location', locs.length === 0 ? '没有可用的调用位置，无法绑定到源码中的调用点' : `有 ${locs.length} 个调用位置，单次观测只能对应一个调用点`);
   } else {
     const hits = findCallPathsAt(ast, locs[0]);
     if (hits.length !== 1) {
       bad('call-site', hits.length === 0 ? '调用位置映射不到任何 CallExpression' : `调用位置对应 ${hits.length} 个 CallExpression，无法唯一确定`);
-    } else {
-      const callee = hits[0].path.node.callee;
-      if (hits[0].kind !== 'call-start' || callee.type !== 'Identifier' || callee.name !== rec.functionName) {
-        bad('call-site', '调用位置对应的不是对解码函数的直接调用（别名、成员调用或其他形式），无法确认等价');
-      }
+    } else if (hits[0].kind !== 'call-start') {
+      bad('call-site', '调用位置对应的是成员调用或其他形式，不是对解码函数（或其别名）的普通调用，无法确认等价');
+    } else if (fnUnique) {
+      // 与 dry-run 相同的被调用者身份判定：直接绑定、函数作用域内未改写的别名链，或可证明的自替换包装
+      const identity = resolveCalleeIdentity(hits[0].path, fns[0]);
+      if (!identity.ok) bad('call-site', identity.message);
     }
   }
-  const fns = findFunctionPathsByEntry(ast, rec.functionLocation);
-  if (info.found !== 'found' || fns.length !== 1) {
+  if (!fnUnique) {
     bad('function-analysis', '无法唯一定位并静态分析解码函数');
     return fails;
   }

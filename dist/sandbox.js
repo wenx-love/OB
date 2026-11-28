@@ -1,5 +1,5 @@
 import { _ as _traverse, l as libExports$1, r as requireLib, g as getDefaultExportFromCjs, p as parseCode } from "./chunks/parser-BGlb7RAx.js";
-import { k as analyzeCallDeterminism, l as isStaticValue, m as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, n as literalTextOf } from "./chunks/__vite-browser-external-B2yVx1m_.js";
+import { k as analyzeCallDeterminism, l as isStaticValue, m as computeScriptHash, g as getScriptAst, b as findCallPathsAt, d as replacementParentProblem, n as literalTextOf } from "./chunks/__vite-browser-external-B9bBi4fs.js";
 const traverse$3 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
