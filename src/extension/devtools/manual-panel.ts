@@ -109,6 +109,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   const btnEval = document.getElementById('btn-man-eval') as HTMLButtonElement | null;
   const btnEvalAll = document.getElementById('btn-man-eval-all') as HTMLButtonElement | null;
   const autoBox = document.getElementById('man-auto') as HTMLInputElement | null;
+  // 关掉自动解码时展开「高级」区域：这时要手动选择调用点求值
+  const advanced = document.getElementById('man-advanced') as HTMLDetailsElement | null;
+  autoBox?.addEventListener('change', () => { if (advanced && !autoBox.checked) advanced.open = true; });
   const infoEl = document.getElementById('man-info') as HTMLDivElement | null;
   const scopesEl = document.getElementById('man-scopes') as HTMLPreElement | null;
   const resultEl = document.getElementById('man-result') as HTMLDivElement | null;

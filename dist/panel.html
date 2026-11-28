@@ -33,35 +33,24 @@
         <span id='tb-file' class='tb-file'></span>
         <span id='status'>等待脚本...</span>
         <span id='tb-count' class='tb-count' title='已转换数量' hidden>0 处转换</span>
+        <!-- 调试器状态与操作（原第二行 Runtime 状态栏并入这里）：一个状态标签合并连接与暂停，点它展开详情 -->
+        <div class='rt-strip' id='rt-strip'>
+          <button id='btn-rt-details' class='rt-pill' title='调试器状态（点击展开详情：Script ID / 函数 / 位置 / 日志）'>
+            <span class='rt-dot'></span><span class='rt-value rt-badge' id='rt-debugger-status'>未连接</span>
+            <span class='rt-value rt-badge' id='rt-pause-status' hidden>运行中</span>
+            <span class='rt-value rt-badge' id='rt-runtime-status' hidden>—</span>
+          </button>
+          <button id='btn-rt-connect' class='btn btn-success'>连接</button>
+          <button id='btn-rt-disconnect' class='btn' disabled hidden>断开</button>
+          <button id='btn-rt-resume' class='btn btn-resume' disabled hidden>▶ 恢复</button>
+        </div>
+        <span class='tb-sep'></span>
         <div class='tb-tools'>
           <button id='btn-layout-mode' class='icon-btn' title='编辑器布局'>自动</button>
           <button id='btn-sync-scroll' class='icon-btn active' title='同步滚动' aria-pressed='true'>同步</button>
           <button id='btn-reset-layout' class='icon-btn' title='恢复默认布局'>重置</button>
         </div>
       </header>
-
-      <!-- Runtime Analysis 紧凑状态栏（详情在底部抽屉 Runtime 标签） -->
-      <div class='rt-strip' id='rt-strip'>
-        <span class='rt-title'>🔌 Runtime</span>
-        <div class='rt-stat'>
-          <span class='rt-label'>调试器</span>
-          <span class='rt-value rt-badge' id='rt-debugger-status'>未连接</span>
-        </div>
-        <div class='rt-stat rt-opt'>
-          <span class='rt-label'>Runtime</span>
-          <span class='rt-value rt-badge' id='rt-runtime-status'>—</span>
-        </div>
-        <div class='rt-stat'>
-          <span class='rt-label'>暂停</span>
-          <span class='rt-value rt-badge' id='rt-pause-status'>运行中</span>
-        </div>
-        <div class='rt-actions'>
-          <button id='btn-rt-connect' class='btn btn-success'>连接</button>
-          <button id='btn-rt-disconnect' class='btn' disabled>断开</button>
-          <button id='btn-rt-resume' class='btn' disabled>▶ 恢复</button>
-          <button id='btn-rt-details' class='icon-btn' title='展开详情：Script ID / 函数 / 位置 / 日志'>详情</button>
-        </div>
-      </div>
 
       <!-- 代码编辑区（核心区域） -->
       <div class='editors' id='editors'>
@@ -196,35 +185,39 @@
           <!-- 手动断点模式 -->
           <section id='man-section' class='dock-pane man-section' data-pane='manual' hidden>
             <div class='pane-bar'>
-              <span class='pane-title'>手动断点模式</span>
+              <span class='pane-title'>手动断点</span>
               <span id='man-state' class='rt-value rt-badge running'>运行中</span>
+              <label class='man-auto' title='断点命中后自动分析当前函数里的解码调用，把已确认的值应用到右栏'><input type='checkbox' id='man-auto' checked> 断点命中后自动解码</label>
+              <button id='btn-man-clear' class='btn btn-sm' title='清空在断点处取得的解码记录'>清空记录</button>
             </div>
             <div class='man-body'>
-              <div class='man-row'>
-                <span class='label'>模式:</span>
-                <select id='man-mode' class='cap-select' title='手动断点模式不设置任何断点；点击开始捕获会自动切到自动捕获'>
-                  <option value='manual'>手动断点（默认，不设置任何断点）</option>
-                  <option value='auto'>自动捕获（开始捕获时自动切换）</option>
-                </select>
-                <button id='btn-man-refresh' class='btn btn-sm' title='读取你在 Sources 里触发的暂停调用栈（只读）'>读取暂停调用栈</button>
-                <button id='btn-man-clear' class='btn btn-sm'>清空手动记录</button>
-                <label class='cap-hint' title='断点命中后自动分析当前函数里的解码调用，把已确认的值应用到右栏'><input type='checkbox' id='man-auto' checked> 断点命中后自动解码</label>
-              </div>
-              <div class='man-row'>
-                <span class='label'>调用栈帧:</span>
-                <select id='man-frame' class='cap-select' disabled></select>
-                <button id='btn-man-scopes' class='btn btn-sm' disabled title='读取所选帧的 Local / Closure 作用域'>读取作用域</button>
-              </div>
-              <div class='man-row'>
-                <span class='label'>调用点:</span>
-                <select id='man-callsite' class='cap-select' disabled></select>
-                <button id='btn-man-eval' class='btn btn-primary btn-sm' disabled title='在所选帧里对该调用点求值，结果作为一次观测进入验证'>在该帧求值并加入验证</button>
-                <button id='btn-man-eval-all' class='btn btn-sm' disabled title='对暂停所在函数里的全部调用点（列表中带 ★ 的）依次求值，每个结果作为一次观测进入验证'>求值当前函数里的全部调用点</button>
-              </div>
-              <div class='cap-hint'>在 DevTools Sources 里自己设置断点并触发暂停；这里只读取暂停状态，不会设置断点、不会继续执行、不会切换面板。调用点列表含别名调用，按离暂停位置的远近排序，★ 表示在暂停所在的函数里。求值结果只算一次观测进入验证；要替换请切到 Capture 标签点“应用已验证替换”，只有通过验证的调用点才会被替换。某个字符串如果从没被解码过，求值会被 V8 以“可能有副作用”拒绝，记为证据不足。</div>
+              <div class='cap-hint'>在「源代码」面板里自己下断点并触发。命中后自动解码当前函数里的调用，确认的值直接显示在右栏；本页还没解码过的保留原调用。</div>
               <div id='man-info' class='cap-hint'></div>
-              <pre id='man-scopes' class='man-pre' hidden></pre>
               <div id='man-result' class='cap-notice' hidden></div>
+              <details id='man-advanced' class='man-adv'>
+                <summary>高级：手动选择调用栈帧和调用点</summary>
+                <div class='man-row'>
+                  <span class='label'>模式:</span>
+                  <select id='man-mode' class='cap-select' title='手动断点模式不设置任何断点；点击开始捕获会自动切到自动捕获'>
+                    <option value='manual'>手动断点（默认，不设置任何断点）</option>
+                    <option value='auto'>自动捕获（开始捕获时自动切换）</option>
+                  </select>
+                  <button id='btn-man-refresh' class='btn btn-sm' title='重新读取当前暂停的调用栈（只读）'>重新读取调用栈</button>
+                </div>
+                <div class='man-row'>
+                  <span class='label'>调用栈帧:</span>
+                  <select id='man-frame' class='cap-select' disabled></select>
+                  <button id='btn-man-scopes' class='btn btn-sm' disabled title='读取所选帧的 Local / Closure 作用域'>读取作用域</button>
+                </div>
+                <div class='man-row'>
+                  <span class='label'>调用点:</span>
+                  <select id='man-callsite' class='cap-select' disabled></select>
+                  <button id='btn-man-eval' class='btn btn-sm' disabled title='在所选帧里对该调用点求值，结果作为一次观测进入验证'>求值</button>
+                  <button id='btn-man-eval-all' class='btn btn-sm' disabled title='对暂停所在函数里的全部调用点（列表中带 ★ 的）依次求值'>求值全部 ★</button>
+                </div>
+                <div class='cap-hint'>调用点按离暂停位置的远近排序，★ 表示在暂停所在的函数里，含别名调用。手动求值的结果同样要通过验证才会替换。</div>
+                <pre id='man-scopes' class='man-pre' hidden></pre>
+              </details>
               <div id='man-records'></div>
             </div>
           </section>

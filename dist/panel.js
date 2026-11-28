@@ -178,16 +178,23 @@ function init() {
     renderEditors();
   };
   let syncLock = false;
+  const echo = /* @__PURE__ */ new Map();
   const linkScroll = (src, dst) => {
     src.addEventListener(
       "scroll",
       () => {
+        const expected = echo.get(src);
+        if (expected !== void 0) {
+          echo.delete(src);
+          if (Math.abs(src.scrollTop - expected) <= 2) return;
+        }
         if (!prefs.sync || syncLock || codePanels.dataset.layout === "tabs") return;
         const sMax = src.scrollHeight - src.clientHeight;
         const dMax = dst.scrollHeight - dst.clientHeight;
         if (sMax <= 0 || dMax <= 0) return;
         syncLock = true;
         dst.scrollTop = src.scrollTop / sMax * dMax;
+        echo.set(dst, dst.scrollTop);
         requestAnimationFrame(() => {
           syncLock = false;
         });
@@ -938,6 +945,10 @@ function initManualPanel(ctx) {
   const btnEval = document.getElementById("btn-man-eval");
   const btnEvalAll = document.getElementById("btn-man-eval-all");
   const autoBox = document.getElementById("man-auto");
+  const advanced = document.getElementById("man-advanced");
+  autoBox?.addEventListener("change", () => {
+    if (advanced && !autoBox.checked) advanced.open = true;
+  });
   const infoEl = document.getElementById("man-info");
   const scopesEl = document.getElementById("man-scopes");
   const resultEl = document.getElementById("man-result");
@@ -2184,6 +2195,8 @@ document.addEventListener("selectionchange", () => {
     if (!sel || sel.isCollapsed) return;
     const word = sel.toString().trim();
     if (!word || word.length < 2 || word.length > 60 || /\s/.test(word)) return;
+    const ae = document.activeElement;
+    if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA")) return;
     highlightWordInPre(codeOriginal, word);
     highlightWordInPre(codeRecovered, word);
   }, 150);
@@ -2194,84 +2207,86 @@ const searchStates = {
     countEl: document.getElementById("search-count-original"),
     pre: codeOriginal,
     matches: [],
-    current: -1
+    current: -1,
+    total: 0
   },
   recovered: {
     input: document.getElementById("search-recovered"),
     countEl: document.getElementById("search-count-recovered"),
     pre: codeRecovered,
     matches: [],
-    current: -1
+    current: -1,
+    total: 0
   }
 };
+const MAX_SEARCH_MARKS = 2e3;
+const searchedQuery = /* @__PURE__ */ new Map();
 function doSearch(id) {
   const state = searchStates[id];
   clearSearch(id);
   const query = state.input.value;
+  searchedQuery.set(id, query);
   if (!query) {
     state.countEl.textContent = "";
     return;
   }
-  const text = state.pre.textContent || "";
   const lowerQ = query.toLowerCase();
-  const lowerText = text.toLowerCase();
-  const positions = [];
-  let idx = 0;
-  while ((idx = lowerText.indexOf(lowerQ, idx)) !== -1) {
-    positions.push(idx);
-    idx += query.length;
+  let total = 0;
+  const cells = state.pre.querySelectorAll(".line-code");
+  for (let ci = 0; ci < cells.length; ci++) {
+    const cell = cells[ci];
+    const text = cell.textContent || "";
+    const lower = text.toLowerCase();
+    const hay = lower.length === text.length ? lower : text;
+    const needle = lower.length === text.length ? lowerQ : query;
+    let idx = hay.indexOf(needle);
+    if (idx < 0) continue;
+    const positions = [];
+    while (idx !== -1) {
+      positions.push(idx);
+      idx = hay.indexOf(needle, idx + needle.length);
+    }
+    total += positions.length;
+    if (state.matches.length >= MAX_SEARCH_MARKS) continue;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    for (const p of positions) {
+      if (state.matches.length >= MAX_SEARCH_MARKS) break;
+      if (p > last) frag.appendChild(document.createTextNode(text.slice(last, p)));
+      const mark = document.createElement("span");
+      mark.className = "search-highlight";
+      mark.textContent = text.slice(p, p + needle.length);
+      frag.appendChild(mark);
+      state.matches.push(mark);
+      last = p + needle.length;
+    }
+    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+    cell.textContent = "";
+    cell.appendChild(frag);
   }
-  if (positions.length === 0) {
+  state.total = total;
+  if (state.matches.length === 0) {
     state.countEl.textContent = "无结果";
     return;
   }
-  const walker = document.createTreeWalker(state.pre, NodeFilter.SHOW_TEXT);
-  const textNodes = [];
-  let node;
-  while (node = walker.nextNode()) textNodes.push(node);
-  const nodeRanges = [];
-  let offset = 0;
-  for (const tn of textNodes) {
-    nodeRanges.push({ node: tn, start: offset, end: offset + tn.length });
-    offset += tn.length;
-  }
-  for (let pi = positions.length - 1; pi >= 0; pi--) {
-    const matchStart = positions[pi];
-    const matchEnd = matchStart + query.length;
-    for (let ni = 0; ni < nodeRanges.length; ni++) {
-      const nr = nodeRanges[ni];
-      if (nr.start <= matchStart && nr.end >= matchEnd) {
-        const localStart = matchStart - nr.start;
-        const localEnd = matchEnd - nr.start;
-        const nodeText = nr.node.textContent || "";
-        const before = nodeText.slice(0, localStart);
-        const match = nodeText.slice(localStart, localEnd);
-        const after = nodeText.slice(localEnd);
-        const mark = document.createElement("span");
-        mark.className = "search-highlight";
-        mark.textContent = match;
-        const parent = nr.node.parentNode;
-        if (after) parent.insertBefore(document.createTextNode(after), nr.node.nextSibling);
-        parent.insertBefore(mark, nr.node.nextSibling);
-        nr.node.textContent = before;
-        state.matches.unshift(mark);
-        break;
-      }
-    }
-  }
-  if (state.matches.length > 0) {
-    state.current = 0;
-    state.matches[0].classList.add("current");
-    state.matches[0].scrollIntoView({ block: "center", behavior: "smooth" });
-  }
-  state.countEl.textContent = `${state.current + 1}/${state.matches.length}`;
+  state.current = 0;
+  state.matches[0].classList.add("current");
+  revealMatch(state.matches[0]);
+  renderSearchCount(state);
+}
+function renderSearchCount(state) {
+  state.countEl.textContent = state.total > state.matches.length ? `${state.current + 1}/${state.matches.length}+（共 ${state.total}）` : `${state.current + 1}/${state.matches.length}`;
+}
+function revealMatch(mark) {
+  mark.scrollIntoView({ block: "center", inline: "center", behavior: "auto" });
 }
 function clearSearch(id) {
   const state = searchStates[id];
+  state.total = 0;
   if (state.matches.length === 0) return;
   for (const mark of state.matches) {
     const parent = mark.parentNode;
-    if (parent) {
+    if (parent && mark.isConnected) {
       parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
       parent.normalize();
     }
@@ -2281,6 +2296,10 @@ function clearSearch(id) {
 }
 function navigateSearch(id, dir) {
   const state = searchStates[id];
+  if (state.matches.length > 0 && !state.matches[0].isConnected) {
+    doSearch(id);
+    return;
+  }
   if (state.matches.length === 0) return;
   state.matches[state.current]?.classList.remove("current");
   if (dir === "next") {
@@ -2289,19 +2308,26 @@ function navigateSearch(id, dir) {
     state.current = (state.current - 1 + state.matches.length) % state.matches.length;
   }
   state.matches[state.current].classList.add("current");
-  state.matches[state.current].scrollIntoView({ block: "center", behavior: "smooth" });
-  state.countEl.textContent = `${state.current + 1}/${state.matches.length}`;
+  revealMatch(state.matches[state.current]);
+  renderSearchCount(state);
 }
 for (const [id, state] of Object.entries(searchStates)) {
   let timer;
-  state.input.addEventListener("input", () => {
+  state.input.addEventListener("input", (e) => {
     clearTimeout(timer);
-    timer = setTimeout(() => doSearch(id), 200);
+    if (e.isComposing) return;
+    timer = setTimeout(() => doSearch(id), 250);
+  });
+  state.input.addEventListener("compositionend", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => doSearch(id), 250);
   });
   state.input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
+      if (e.isComposing) return;
       e.preventDefault();
-      if (state.matches.length === 0) doSearch(id);
+      clearTimeout(timer);
+      if (state.matches.length === 0 || !state.matches[0].isConnected || searchedQuery.get(id) !== state.input.value) doSearch(id);
       else navigateSearch(id, e.shiftKey ? "prev" : "next");
     }
     if (e.key === "Escape") {
@@ -2533,6 +2559,8 @@ function handleDebuggerEvent(msg) {
       rtFunctionEl.textContent = "—";
       rtLocationEl.textContent = "—";
       btnRtResume.disabled = true;
+      btnRtResume.hidden = true;
+      updateRtStatusUI();
       rtLog("event", "▶ 执行已恢复");
       manualPanel?.onResumed();
       break;
@@ -2586,6 +2614,8 @@ function updateRtStatusUI() {
   const isConnected = rtStatus === "connected";
   btnRtConnect.disabled = isConnected || rtStatus === "connecting";
   btnRtDisconnect.disabled = !isConnected;
+  btnRtConnect.hidden = isConnected;
+  btnRtDisconnect.hidden = !isConnected;
   if (isConnected) {
     rtRuntimeEl.textContent = "已启用";
     rtRuntimeEl.className = "rt-value rt-badge enabled";
@@ -2597,7 +2627,20 @@ function updateRtStatusUI() {
     rtPauseEl.textContent = "—";
     rtPauseEl.className = "rt-value rt-badge";
     btnRtResume.disabled = true;
+    btnRtResume.hidden = true;
   }
+  renderRtPill();
+}
+function renderRtPill() {
+  const pill = document.getElementById("btn-rt-details");
+  if (!pill) return;
+  const paused = rtStatus === "connected" && rtIsPaused;
+  pill.dataset.state = paused ? "paused" : rtStatus;
+  if (paused) {
+    rtDebuggerEl.textContent = "已暂停";
+    rtDebuggerEl.className = "rt-value rt-badge paused";
+  }
+  pill.title = (paused ? rtPauseEl.textContent : rtDebuggerEl.textContent) + "（点击展开详情：Script ID / 函数 / 位置 / 日志）";
 }
 function updateRtPauseUI(info) {
   rtPauseEl.textContent = `已暂停 (${info.reason})`;
@@ -2609,6 +2652,8 @@ function updateRtPauseUI(info) {
     rtLocationEl.textContent = `L${topFrame.location.lineNumber + 1}:C${topFrame.location.columnNumber}`;
   }
   btnRtResume.disabled = false;
+  btnRtResume.hidden = false;
+  renderRtPill();
   rtLog("paused", `⏸ 已暂停 (${info.reason})`);
   info.callFrames.forEach((cf, i) => {
     const fn = cf.functionName || "(anonymous)";
@@ -3329,7 +3374,7 @@ btnCapApply.addEventListener("click", async () => {
     capApplyResultEl.textContent = lines.join("\n");
     capApplyResultEl.style.whiteSpace = "pre-wrap";
     capApplyResultEl.hidden = false;
-    setStatus(`✅ Phase 4 替换完成 — ${result.applied.length} 处已替换`);
+    setStatus(`✅ 已替换 ${result.applied.length} 处`);
     saveScriptsToCache();
   } catch (e) {
     capApplyResultEl.textContent = `应用替换失败：${e?.message ?? e}`;

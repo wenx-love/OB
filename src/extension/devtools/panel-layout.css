@@ -68,24 +68,25 @@ body { overflow: hidden; }
 .tb-count { flex-shrink: 0; height: 18px; line-height: 18px; padding: 0 8px; border-radius: 9px; background: #0e639c40; color: #7cc4f5; font-size: 11px; white-space: nowrap; }
 .tb-tools { display: flex; gap: 2px; flex-shrink: 0; }
 
-/* ========== Runtime 状态栏 ========== */
-.rt-strip {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: var(--bar-h);
-  padding: 2px 8px;
-  background: #232330;
-  border-bottom: 1px solid #34344a;
-  flex-shrink: 0;
-  min-width: 0;
-  overflow: hidden;
-}
-.rt-strip .rt-title { font-size: 11px; font-weight: 600; color: #a0a0c0; white-space: nowrap; }
-.rt-strip .rt-stat { display: flex; align-items: center; gap: 5px; padding: 0; border: 0; white-space: nowrap; }
-.rt-strip .rt-label { font-size: 11px; color: #8a8aa8; }
-.rt-strip .rt-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; flex-shrink: 0; }
-.rt-strip .btn { height: 20px; padding: 0 8px; font-size: 11px; white-space: nowrap; }
+/* ========== 调试器状态（并入工具栏） ========== */
+.rt-strip { display: flex; align-items: center; gap: 4px; flex-shrink: 0; min-width: 0; }
+.rt-strip [hidden] { display: none !important; }
+.rt-pill { display: flex; align-items: center; gap: 5px; height: var(--ctl-h); padding: 0 6px; border: 0; border-radius: 4px; background: transparent; cursor: pointer; white-space: nowrap; }
+.rt-pill:hover, .rt-pill.active { background: #3a3a3e; }
+.rt-pill .rt-badge { pointer-events: none; }
+.rt-dot { width: 8px; height: 8px; border-radius: 50%; background: #6e6e6e; flex-shrink: 0; }
+.rt-pill[data-state='connected'] .rt-dot { background: #4ec9b0; }
+.rt-pill[data-state='paused'] .rt-dot { background: #c586c0; }
+.rt-pill[data-state='connecting'] .rt-dot { background: #d7ba7d; }
+.rt-pill[data-state='error'] .rt-dot { background: #f48771; }
+.toolbar .rt-strip .btn { height: var(--ctl-h); padding: 0 10px; }
+.toolbar .btn-resume { color: #ffffff; background: #6c3a6a; }
+
+/* ========== 手动断点 ========== */
+.man-section .pane-bar .man-auto { display: flex; align-items: center; gap: 4px; margin-left: auto; font-size: 12px; color: #cccccc; white-space: nowrap; cursor: pointer; }
+.man-adv { margin: 6px 0; border: 1px solid #3a3a3e; border-radius: 4px; padding: 0 8px; }
+.man-adv > summary { cursor: pointer; padding: 5px 0; color: #a0a0a0; font-size: 12px; user-select: none; }
+.man-adv[open] { padding-bottom: 6px; }
 
 /* ========== 代码编辑区 ========== */
 .editors { flex: 1 1 0; min-height: 140px; min-width: 0; display: flex; flex-direction: column; }
@@ -172,8 +173,7 @@ body { overflow: hidden; }
 
 /* ========== 小尺寸适配 ========== */
 #app[data-size='sm'] .tb-file { display: none; }
-#app[data-size='sm'] .rt-strip .rt-opt,
-#app[data-size='sm'] .rt-strip .rt-title { display: none; }
+#app[data-size='sm'] .tb-tools { display: none; }
 #app[data-size='sm'] .toolbar .btn { padding: 0 7px; }
 #app[data-size='sm'] .toolbar .btn-primary { padding: 0 10px; }
 #app[data-size='sm'] .dock-tab { padding: 0 8px; }
@@ -194,3 +194,6 @@ body { overflow: hidden; }
 .code-content::-webkit-scrollbar-thumb { background: #424242; }
 .code-content::-webkit-scrollbar-thumb:hover { background: #4e4e4e; }
 ::-webkit-scrollbar-corner, .code-content::-webkit-scrollbar-corner { background: #1e1e1e; }
+/* 工具栏并成一行后，中等宽度下收短按钮文字；文件栏展开时文件名已在左侧列表里，工具栏不再重复显示 */
+#app[data-size='md'] .lbl-long { display: none; }
+#app[data-size='md'][data-sidebar='open'] .tb-file { display: none; }

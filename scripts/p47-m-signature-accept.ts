@@ -164,6 +164,19 @@ async function main(): Promise<void> {
     const stillPaused: any = await ev(dsid, FE_STATE, 5000);
     check('自动分析之后页面仍停在用户断点上（何时继续由用户决定）', !!stillPaused && stillPaused.paused === true && stillPaused.top?.line === BP_LINE, stillPaused);
 
+    // 界面检查：工具栏合并为一行，手动断点页的高级控件默认收起；可选截图（SHOT_DIR）
+    // 像用户那样切到底部的「手动断点」页查看
+    await pn(`(() => { const t = document.querySelector(".dock-tab[data-pane='manual']"); if (t) t.click(); return 1; })()`);
+    await sleep(600);
+    const ui: any = await pn(`(() => { const tb = document.getElementById('toolbar').getBoundingClientRect(); const rs = document.getElementById('rt-strip').getBoundingClientRect(); const adv = document.getElementById('man-advanced'); const vis = (id) => { const e = document.getElementById(id); return !!e && (typeof e.checkVisibility === 'function' ? e.checkVisibility() : e.getClientRects().length > 0); }; return { stripInsideToolbar: rs.top >= tb.top - 1 && rs.bottom <= tb.bottom + 1, pill: document.getElementById('rt-debugger-status').textContent, resumeShown: vis('btn-rt-resume'), connectShown: vis('btn-rt-connect'), disconnectShown: vis('btn-rt-disconnect'), advancedOpen: adv ? adv.open : null, evalShown: vis('btn-man-eval'), autoShown: vis('man-auto') }; })()`);
+    out.steps.ui = ui;
+    check('工具栏一行：调试器状态在工具栏里，显示「已暂停」，只露出「断开」和「恢复」', !!ui && ui.stripInsideToolbar && ui.pill === '已暂停' && ui.resumeShown && ui.disconnectShown && !ui.connectShown, ui);
+    check('手动断点页：高级控件默认收起，自动解码开关可见', !!ui && ui.advancedOpen === false && ui.evalShown === false && ui.autoShown === true, ui);
+    if (env.SHOT_DIR) {
+      const shot: any = await b.send('Page.captureScreenshot', { format: 'png' }, dsid);
+      writeFileSync(env.SHOT_DIR + '/m-signature-' + RUN_NO + '.png', Buffer.from(shot.data, 'base64'));
+    }
+
     // ③b 用户：在右栏搜索框逐字输入 Signature，看能否定位到那一行（用户反馈：输入卡、显示 1/1 却没跳过去）
     act('在右栏「还原后代码」的搜索框逐字输入 Signature');
     await pn(`(() => { window.__longTasks = []; try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__longTasks.push(Math.round(e.duration)); }).observe({ type: 'longtask', buffered: false }); } catch (e) {} const pre = document.getElementById('code-recovered'); pre.scrollTop = 0; const i = document.getElementById('search-recovered'); i.value = ''; i.focus(); return 1; })()`);

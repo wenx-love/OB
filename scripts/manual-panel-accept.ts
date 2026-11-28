@@ -239,6 +239,9 @@ async function main() {
     await pn(`(function(){var d=document.getElementById('dock');if(d&&d.getAttribute('data-open')!=='true'){var t=document.getElementById('btn-dock-toggle');if(t)t.click()}var c=document.querySelector('.dock-tab[data-pane=manual]');if(c)c.click();return d?d.getAttribute('data-open'):null})()`, true);
     await sleep(800);
     await shot('1-paused');
+    // 2026-11-28 界面精简后，这些手动选择控件放在默认收起的「高级」区域里：像用户那样先展开它
+    await pn(`(function(){var d=document.getElementById('man-advanced');if(d){d.open=true;d.scrollIntoView({block:'start'})}return 1})()`);
+    await sleep(200);
     const vis: any = await pn(`(function(){var body=document.querySelector('#man-section .man-body');var br=body?body.getBoundingClientRect():null;var out={};['man-mode','btn-man-refresh','man-frame','btn-man-scopes','man-callsite','btn-man-eval'].forEach(function(id){var e=document.getElementById(id);if(!e){out[id]=null;return}var r=e.getBoundingClientRect();var cs=getComputedStyle(e);out[id]={top:Math.round(r.top),bottom:Math.round(r.bottom),w:Math.round(r.width),shown:cs.display!=='none'&&cs.visibility!=='hidden',inside:!!br&&r.width>0&&r.height>0&&r.top>=br.top-1&&r.bottom<=br.bottom+1}});var pane=document.getElementById('man-section');return {paneHidden:pane?pane.hidden:null,bodyRect:br?{top:Math.round(br.top),bottom:Math.round(br.bottom),h:Math.round(br.height)}:null,overflowY:body?getComputedStyle(body).overflowY:null,controls:out}})()`);
     const visBad: string[] = vis && vis.controls ? Object.keys(vis.controls).filter((k: string) => !vis.controls[k] || !vis.controls[k].shown || !vis.controls[k].inside) : ['no data'];
     out.phases.visibility = vis;

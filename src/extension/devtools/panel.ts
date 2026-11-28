@@ -1117,6 +1117,8 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       rtFunctionEl.textContent = '—';
       rtLocationEl.textContent = '—';
       btnRtResume.disabled = true;
+      btnRtResume.hidden = true;
+      updateRtStatusUI();
       rtLog('event', '▶ 执行已恢复');
       manualPanel?.onResumed();
       break;
@@ -1182,6 +1184,9 @@ function updateRtStatusUI(): void {
   const isConnected = rtStatus === 'connected';
   btnRtConnect.disabled    = isConnected || rtStatus === 'connecting';
   btnRtDisconnect.disabled = !isConnected;
+  // 工具栏只显示当前能用的那个：未连接时「连接」，已连接时「断开」
+  btnRtConnect.hidden    = isConnected;
+  btnRtDisconnect.hidden = !isConnected;
 
   if (isConnected) {
     rtRuntimeEl.textContent = '已启用';
@@ -1194,7 +1199,22 @@ function updateRtStatusUI(): void {
     rtPauseEl.textContent = '—';
     rtPauseEl.className = 'rt-value rt-badge';
     btnRtResume.disabled = true;
+    btnRtResume.hidden = true;
   }
+  renderRtPill();
+}
+
+/** 工具栏的调试器状态标签：未连接 / 连接中 / 已连接 / 已暂停 合成一个 */
+function renderRtPill(): void {
+  const pill = document.getElementById('btn-rt-details');
+  if (!pill) return;
+  const paused = rtStatus === 'connected' && rtIsPaused;
+  pill.dataset.state = paused ? 'paused' : rtStatus;
+  if (paused) {
+    rtDebuggerEl.textContent = '已暂停';
+    rtDebuggerEl.className = 'rt-value rt-badge paused';
+  }
+  pill.title = (paused ? rtPauseEl.textContent : rtDebuggerEl.textContent) + '（点击展开详情：Script ID / 函数 / 位置 / 日志）';
 }
 
 function updateRtPauseUI(info: DebuggerPausedInfo): void {
@@ -1210,6 +1230,8 @@ function updateRtPauseUI(info: DebuggerPausedInfo): void {
   }
 
   btnRtResume.disabled = false;
+  btnRtResume.hidden = false;
+  renderRtPill();
 
   // 打印调用栈
   rtLog('paused', `⏸ 已暂停 (${info.reason})`);
@@ -2112,7 +2134,7 @@ btnCapApply.addEventListener('click', async () => {
     capApplyResultEl.style.whiteSpace = 'pre-wrap';
     capApplyResultEl.hidden = false;
 
-    setStatus(`✅ Phase 4 替换完成 — ${result.applied.length} 处已替换`);
+    setStatus(`✅ 已替换 ${result.applied.length} 处`);
     saveScriptsToCache();
   } catch (e: any) {
     capApplyResultEl.textContent = `应用替换失败：${e?.message ?? e}`;

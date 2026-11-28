@@ -39,28 +39,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 225,
-              "y": 36,
-              "w": 1617,
-              "h": 29
+              "x": 1587,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 1617,
-              "h": 686
+              "h": 715
             },
             "original": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 806,
-              "h": 686
+              "h": 715
             },
             "recovered": {
               "x": 1036,
-              "y": 65,
+              "y": 36,
               "w": 806,
-              "h": 686
+              "h": 715
             },
             "dock": {
               "x": 225,
@@ -69,8 +69,8 @@
               "h": 29
             }
           },
-          "editorsPctOfMain": 88,
-          "editorsPctBelowBars": 96,
+          "editorsPctOfMain": 92,
+          "editorsPctBelowBars": 99,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 1617,
@@ -78,8 +78,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 1617,
-            "clientW": 1617,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -124,28 +124,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 225,
-              "y": 36,
-              "w": 1617,
-              "h": 29
+              "x": 1587,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 1617,
-              "h": 507
+              "h": 536
             },
             "original": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 806,
-              "h": 507
+              "h": 536
             },
             "recovered": {
               "x": 1036,
-              "y": 65,
+              "y": 36,
               "w": 806,
-              "h": 507
+              "h": 536
             },
             "dock": {
               "x": 225,
@@ -154,8 +154,8 @@
               "h": 208
             }
           },
-          "editorsPctOfMain": 65,
-          "editorsPctBelowBars": 71,
+          "editorsPctOfMain": 69,
+          "editorsPctBelowBars": 74,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 1617,
@@ -163,8 +163,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 1617,
-            "clientW": 1617,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -209,28 +209,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 225,
-              "y": 36,
-              "w": 1617,
-              "h": 29
+              "x": 1587,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 1617,
-              "h": 507
+              "h": 536
             },
             "original": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 806,
-              "h": 507
+              "h": 536
             },
             "recovered": {
               "x": 1036,
-              "y": 65,
+              "y": 36,
               "w": 806,
-              "h": 507
+              "h": 536
             },
             "dock": {
               "x": 225,
@@ -239,8 +239,8 @@
               "h": 208
             }
           },
-          "editorsPctOfMain": 65,
-          "editorsPctBelowBars": 71,
+          "editorsPctOfMain": 69,
+          "editorsPctBelowBars": 74,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 1617,
@@ -248,8 +248,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 1617,
-            "clientW": 1617,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -294,28 +294,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 225,
-              "y": 36,
-              "w": 1617,
-              "h": 29
+              "x": 1587,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 1617,
-              "h": 507
+              "h": 536
             },
             "original": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 806,
-              "h": 507
+              "h": 536
             },
             "recovered": {
               "x": 1036,
-              "y": 65,
+              "y": 36,
               "w": 806,
-              "h": 507
+              "h": 536
             },
             "dock": {
               "x": 225,
@@ -324,8 +324,8 @@
               "h": 208
             }
           },
-          "editorsPctOfMain": 65,
-          "editorsPctBelowBars": 71,
+          "editorsPctOfMain": 69,
+          "editorsPctBelowBars": 74,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 1617,
@@ -333,8 +333,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 1617,
-            "clientW": 1617,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -379,28 +379,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 225,
-              "y": 36,
-              "w": 1617,
-              "h": 29
+              "x": 1587,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 1617,
-              "h": 507
+              "h": 536
             },
             "original": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 806,
-              "h": 507
+              "h": 536
             },
             "recovered": {
               "x": 1036,
-              "y": 65,
+              "y": 36,
               "w": 806,
-              "h": 507
+              "h": 536
             },
             "dock": {
               "x": 225,
@@ -409,8 +409,8 @@
               "h": 208
             }
           },
-          "editorsPctOfMain": 65,
-          "editorsPctBelowBars": 71,
+          "editorsPctOfMain": 69,
+          "editorsPctBelowBars": 74,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 1617,
@@ -418,8 +418,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 1617,
-            "clientW": 1617,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -464,28 +464,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 225,
-              "y": 36,
-              "w": 1617,
-              "h": 29
+              "x": 1587,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 1617,
-              "h": 686
+              "h": 715
             },
             "original": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 806,
-              "h": 686
+              "h": 715
             },
             "recovered": {
               "x": 1036,
-              "y": 65,
+              "y": 36,
               "w": 806,
-              "h": 686
+              "h": 715
             },
             "dock": {
               "x": 225,
@@ -494,8 +494,8 @@
               "h": 29
             }
           },
-          "editorsPctOfMain": 88,
-          "editorsPctBelowBars": 96,
+          "editorsPctOfMain": 92,
+          "editorsPctBelowBars": 99,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 1617,
@@ -503,8 +503,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 1617,
-            "clientW": 1617,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -549,28 +549,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 0,
-              "y": 36,
-              "w": 1842,
-              "h": 29
+              "x": 1587,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 1842,
-              "h": 686
+              "h": 715
             },
             "original": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 919,
-              "h": 686
+              "h": 715
             },
             "recovered": {
               "x": 924,
-              "y": 65,
+              "y": 36,
               "w": 919,
-              "h": 686
+              "h": 715
             },
             "dock": {
               "x": 0,
@@ -579,8 +579,8 @@
               "h": 29
             }
           },
-          "editorsPctOfMain": 88,
-          "editorsPctBelowBars": 96,
+          "editorsPctOfMain": 92,
+          "editorsPctBelowBars": 99,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 1842,
@@ -588,8 +588,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 1842,
-            "clientW": 1842,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -634,28 +634,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 225,
-              "y": 36,
-              "w": 1617,
-              "h": 29
+              "x": 1587,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 1617,
-              "h": 686
+              "h": 715
             },
             "original": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 806,
-              "h": 686
+              "h": 715
             },
             "recovered": {
               "x": 1036,
-              "y": 65,
+              "y": 36,
               "w": 806,
-              "h": 686
+              "h": 715
             },
             "dock": {
               "x": 225,
@@ -664,8 +664,8 @@
               "h": 29
             }
           },
-          "editorsPctOfMain": 88,
-          "editorsPctBelowBars": 96,
+          "editorsPctOfMain": 92,
+          "editorsPctBelowBars": 99,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 1617,
@@ -673,8 +673,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 1617,
-            "clientW": 1617,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -689,14 +689,14 @@
         "recoverEnabled": true,
         "toolbarFile": "a-very-long-obfuscated-bundle-name-with-hash-3f9a2c7d1e8b4a6f5c0d9e2b7a1c3f84.chunk.min.js",
         "firstItemTitleHasFullUrl": true,
-        "recoverDone": true,
-        "recoverStatus": "✅ 完成 (254ms) — 2 处已还原",
-        "transformCount": "2",
+        "recoverDone": false,
+        "recoverStatus": "✅ 还原视图 (64ms) — 运行时替换 0 处，静态化简 1 处；没有对应的运行时脚本（URL 与源码都相同），视图只含静态化简",
+        "transformCount": "1",
         "copyButtonsEnabled": [
           true,
           true
         ],
-        "toolbarCountChip": "2 处转换",
+        "toolbarCountChip": "1 处转换",
         "codeTopDelta": {
           "layout": "row",
           "delta": 0
@@ -723,13 +723,12 @@
         "resumeEnabledWhenPaused": true,
         "connectedButtonMessages": {
           "debugger-disconnect": 1,
-          "capture-start": 1,
           "capture-stop": 1,
           "manual-capture-get-frames": 1,
           "debugger-resume": 1
         },
-        "captureNotice": "",
-        "reportItemsFromEngine": 2,
+        "captureNotice": "调试器尚未在当前文档中看到 a-very-long-obfuscated-bundle-name-with-hash-3f9a2c7d1e8b4a6f5c0d9e2b7a1c3f84...。请确认已连接调试器，必要时刷新页面。",
+        "reportItemsFromEngine": 1,
         "reportItemsSynthetic": true,
         "reportFilter": {
           "all_a1": {
@@ -856,28 +855,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 225,
-              "y": 36,
-              "w": 975,
-              "h": 29
+              "x": 945,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 975,
-              "h": 606
+              "h": 635
             },
             "original": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 485,
-              "h": 606
+              "h": 635
             },
             "recovered": {
               "x": 715,
-              "y": 65,
+              "y": 36,
               "w": 485,
-              "h": 606
+              "h": 635
             },
             "dock": {
               "x": 225,
@@ -886,8 +885,8 @@
               "h": 29
             }
           },
-          "editorsPctOfMain": 87,
-          "editorsPctBelowBars": 95,
+          "editorsPctOfMain": 91,
+          "editorsPctBelowBars": 99,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 975,
@@ -895,8 +894,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 975,
-            "clientW": 975,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -941,28 +940,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 225,
-              "y": 36,
-              "w": 975,
-              "h": 29
+              "x": 945,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 975,
-              "h": 445
+              "h": 474
             },
             "original": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 485,
-              "h": 445
+              "h": 474
             },
             "recovered": {
               "x": 715,
-              "y": 65,
+              "y": 36,
               "w": 485,
-              "h": 445
+              "h": 474
             },
             "dock": {
               "x": 225,
@@ -971,8 +970,8 @@
               "h": 190
             }
           },
-          "editorsPctOfMain": 64,
-          "editorsPctBelowBars": 70,
+          "editorsPctOfMain": 68,
+          "editorsPctBelowBars": 74,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 975,
@@ -980,8 +979,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 975,
-            "clientW": 975,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -1026,28 +1025,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 225,
-              "y": 36,
-              "w": 975,
-              "h": 29
+              "x": 945,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 975,
-              "h": 445
+              "h": 474
             },
             "original": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 485,
-              "h": 445
+              "h": 474
             },
             "recovered": {
               "x": 715,
-              "y": 65,
+              "y": 36,
               "w": 485,
-              "h": 445
+              "h": 474
             },
             "dock": {
               "x": 225,
@@ -1056,8 +1055,8 @@
               "h": 190
             }
           },
-          "editorsPctOfMain": 64,
-          "editorsPctBelowBars": 70,
+          "editorsPctOfMain": 68,
+          "editorsPctBelowBars": 74,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 975,
@@ -1065,8 +1064,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 975,
-            "clientW": 975,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -1111,28 +1110,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 225,
-              "y": 36,
-              "w": 975,
-              "h": 29
+              "x": 945,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 975,
-              "h": 445
+              "h": 474
             },
             "original": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 485,
-              "h": 445
+              "h": 474
             },
             "recovered": {
               "x": 715,
-              "y": 65,
+              "y": 36,
               "w": 485,
-              "h": 445
+              "h": 474
             },
             "dock": {
               "x": 225,
@@ -1141,8 +1140,8 @@
               "h": 190
             }
           },
-          "editorsPctOfMain": 64,
-          "editorsPctBelowBars": 70,
+          "editorsPctOfMain": 68,
+          "editorsPctBelowBars": 74,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 975,
@@ -1150,8 +1149,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 975,
-            "clientW": 975,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -1196,28 +1195,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 225,
-              "y": 36,
-              "w": 975,
-              "h": 29
+              "x": 945,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 975,
-              "h": 445
+              "h": 474
             },
             "original": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 485,
-              "h": 445
+              "h": 474
             },
             "recovered": {
               "x": 715,
-              "y": 65,
+              "y": 36,
               "w": 485,
-              "h": 445
+              "h": 474
             },
             "dock": {
               "x": 225,
@@ -1226,8 +1225,8 @@
               "h": 190
             }
           },
-          "editorsPctOfMain": 64,
-          "editorsPctBelowBars": 70,
+          "editorsPctOfMain": 68,
+          "editorsPctBelowBars": 74,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 975,
@@ -1235,8 +1234,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 975,
-            "clientW": 975,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -1281,28 +1280,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 225,
-              "y": 36,
-              "w": 975,
-              "h": 29
+              "x": 945,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 975,
-              "h": 606
+              "h": 635
             },
             "original": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 485,
-              "h": 606
+              "h": 635
             },
             "recovered": {
               "x": 715,
-              "y": 65,
+              "y": 36,
               "w": 485,
-              "h": 606
+              "h": 635
             },
             "dock": {
               "x": 225,
@@ -1311,8 +1310,8 @@
               "h": 29
             }
           },
-          "editorsPctOfMain": 87,
-          "editorsPctBelowBars": 95,
+          "editorsPctOfMain": 91,
+          "editorsPctBelowBars": 99,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 975,
@@ -1320,8 +1319,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 975,
-            "clientW": 975,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -1366,28 +1365,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 0,
-              "y": 36,
-              "w": 1200,
-              "h": 29
+              "x": 945,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 1200,
-              "h": 606
+              "h": 635
             },
             "original": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 598,
-              "h": 606
+              "h": 635
             },
             "recovered": {
               "x": 603,
-              "y": 65,
+              "y": 36,
               "w": 598,
-              "h": 606
+              "h": 635
             },
             "dock": {
               "x": 0,
@@ -1396,8 +1395,8 @@
               "h": 29
             }
           },
-          "editorsPctOfMain": 87,
-          "editorsPctBelowBars": 95,
+          "editorsPctOfMain": 91,
+          "editorsPctBelowBars": 99,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 1200,
@@ -1405,8 +1404,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 1200,
-            "clientW": 1200,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -1451,28 +1450,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 225,
-              "y": 36,
-              "w": 975,
-              "h": 29
+              "x": 945,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 975,
-              "h": 606
+              "h": 635
             },
             "original": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 485,
-              "h": 606
+              "h": 635
             },
             "recovered": {
               "x": 715,
-              "y": 65,
+              "y": 36,
               "w": 485,
-              "h": 606
+              "h": 635
             },
             "dock": {
               "x": 225,
@@ -1481,8 +1480,8 @@
               "h": 29
             }
           },
-          "editorsPctOfMain": 87,
-          "editorsPctBelowBars": 95,
+          "editorsPctOfMain": 91,
+          "editorsPctBelowBars": 99,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 975,
@@ -1490,8 +1489,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 975,
-            "clientW": 975,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -1506,14 +1505,14 @@
         "recoverEnabled": true,
         "toolbarFile": "a-very-long-obfuscated-bundle-name-with-hash-3f9a2c7d1e8b4a6f5c0d9e2b7a1c3f84.chunk.min.js",
         "firstItemTitleHasFullUrl": true,
-        "recoverDone": true,
-        "recoverStatus": "✅ 完成 (71ms) — 2 处已还原",
-        "transformCount": "2",
+        "recoverDone": false,
+        "recoverStatus": "✅ 还原视图 (19ms) — 运行时替换 0 处，静态化简 1 处；没有对应的运行时脚本（URL 与源码都相同），视图只含静态化简",
+        "transformCount": "1",
         "copyButtonsEnabled": [
           true,
           true
         ],
-        "toolbarCountChip": "2 处转换",
+        "toolbarCountChip": "1 处转换",
         "codeTopDelta": {
           "layout": "row",
           "delta": 0
@@ -1540,13 +1539,12 @@
         "resumeEnabledWhenPaused": true,
         "connectedButtonMessages": {
           "debugger-disconnect": 1,
-          "capture-start": 1,
           "capture-stop": 1,
           "manual-capture-get-frames": 1,
           "debugger-resume": 1
         },
-        "captureNotice": "",
-        "reportItemsFromEngine": 2,
+        "captureNotice": "调试器尚未在当前文档中看到 a-very-long-obfuscated-bundle-name-with-hash-3f9a2c7d1e8b4a6f5c0d9e2b7a1c3f84...。请确认已连接调试器，必要时刷新页面。",
+        "reportItemsFromEngine": 1,
         "reportItemsSynthetic": true,
         "reportFilter": {
           "all_a1": {
@@ -1673,28 +1671,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 0,
-              "y": 36,
-              "w": 800,
-              "h": 29
+              "x": 545,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 800,
-              "h": 506
+              "h": 535
             },
             "original": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 398,
-              "h": 506
+              "h": 535
             },
             "recovered": {
               "x": 403,
-              "y": 65,
+              "y": 36,
               "w": 398,
-              "h": 506
+              "h": 535
             },
             "dock": {
               "x": 0,
@@ -1703,8 +1701,8 @@
               "h": 29
             }
           },
-          "editorsPctOfMain": 84,
-          "editorsPctBelowBars": 95,
+          "editorsPctOfMain": 89,
+          "editorsPctBelowBars": 99,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 800,
@@ -1712,8 +1710,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 800,
-            "clientW": 800,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -1758,28 +1756,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 0,
-              "y": 36,
-              "w": 800,
-              "h": 29
+              "x": 545,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 800,
-              "h": 368
+              "h": 397
             },
             "original": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 398,
-              "h": 368
+              "h": 397
             },
             "recovered": {
               "x": 403,
-              "y": 65,
+              "y": 36,
               "w": 398,
-              "h": 368
+              "h": 397
             },
             "dock": {
               "x": 0,
@@ -1788,8 +1786,8 @@
               "h": 167
             }
           },
-          "editorsPctOfMain": 61,
-          "editorsPctBelowBars": 69,
+          "editorsPctOfMain": 66,
+          "editorsPctBelowBars": 74,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 800,
@@ -1797,8 +1795,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 800,
-            "clientW": 800,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -1843,28 +1841,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 0,
-              "y": 36,
-              "w": 800,
-              "h": 29
+              "x": 545,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 800,
-              "h": 368
+              "h": 397
             },
             "original": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 398,
-              "h": 368
+              "h": 397
             },
             "recovered": {
               "x": 403,
-              "y": 65,
+              "y": 36,
               "w": 398,
-              "h": 368
+              "h": 397
             },
             "dock": {
               "x": 0,
@@ -1873,8 +1871,8 @@
               "h": 167
             }
           },
-          "editorsPctOfMain": 61,
-          "editorsPctBelowBars": 69,
+          "editorsPctOfMain": 66,
+          "editorsPctBelowBars": 74,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 800,
@@ -1882,8 +1880,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 800,
-            "clientW": 800,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -1928,28 +1926,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 0,
-              "y": 36,
-              "w": 800,
-              "h": 29
+              "x": 545,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 800,
-              "h": 368
+              "h": 397
             },
             "original": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 398,
-              "h": 368
+              "h": 397
             },
             "recovered": {
               "x": 403,
-              "y": 65,
+              "y": 36,
               "w": 398,
-              "h": 368
+              "h": 397
             },
             "dock": {
               "x": 0,
@@ -1958,8 +1956,8 @@
               "h": 167
             }
           },
-          "editorsPctOfMain": 61,
-          "editorsPctBelowBars": 69,
+          "editorsPctOfMain": 66,
+          "editorsPctBelowBars": 74,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 800,
@@ -1967,8 +1965,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 800,
-            "clientW": 800,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -2013,28 +2011,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 0,
-              "y": 36,
-              "w": 800,
-              "h": 29
+              "x": 545,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 800,
-              "h": 368
+              "h": 397
             },
             "original": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 398,
-              "h": 368
+              "h": 397
             },
             "recovered": {
               "x": 403,
-              "y": 65,
+              "y": 36,
               "w": 398,
-              "h": 368
+              "h": 397
             },
             "dock": {
               "x": 0,
@@ -2043,8 +2041,8 @@
               "h": 167
             }
           },
-          "editorsPctOfMain": 61,
-          "editorsPctBelowBars": 69,
+          "editorsPctOfMain": 66,
+          "editorsPctBelowBars": 74,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 800,
@@ -2052,8 +2050,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 800,
-            "clientW": 800,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -2098,28 +2096,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 0,
-              "y": 36,
-              "w": 800,
-              "h": 29
+              "x": 545,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 800,
-              "h": 506
+              "h": 535
             },
             "original": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 398,
-              "h": 506
+              "h": 535
             },
             "recovered": {
               "x": 403,
-              "y": 65,
+              "y": 36,
               "w": 398,
-              "h": 506
+              "h": 535
             },
             "dock": {
               "x": 0,
@@ -2128,8 +2126,8 @@
               "h": 29
             }
           },
-          "editorsPctOfMain": 84,
-          "editorsPctBelowBars": 95,
+          "editorsPctOfMain": 89,
+          "editorsPctBelowBars": 99,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 800,
@@ -2137,8 +2135,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 800,
-            "clientW": 800,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -2183,28 +2181,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 225,
-              "y": 36,
-              "w": 575,
-              "h": 29
+              "x": 545,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 575,
-              "h": 506
+              "h": 535
             },
             "original": {
               "x": 225,
-              "y": 65,
+              "y": 36,
               "w": 285,
-              "h": 506
+              "h": 535
             },
             "recovered": {
               "x": 515,
-              "y": 65,
+              "y": 36,
               "w": 285,
-              "h": 506
+              "h": 535
             },
             "dock": {
               "x": 225,
@@ -2213,8 +2211,8 @@
               "h": 29
             }
           },
-          "editorsPctOfMain": 84,
-          "editorsPctBelowBars": 95,
+          "editorsPctOfMain": 89,
+          "editorsPctBelowBars": 99,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 575,
@@ -2222,8 +2220,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 575,
-            "clientW": 575,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -2268,28 +2266,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 0,
-              "y": 36,
-              "w": 800,
-              "h": 29
+              "x": 545,
+              "y": 6,
+              "w": 116,
+              "h": 24
             },
             "editors": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 800,
-              "h": 506
+              "h": 535
             },
             "original": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 398,
-              "h": 506
+              "h": 535
             },
             "recovered": {
               "x": 403,
-              "y": 65,
+              "y": 36,
               "w": 398,
-              "h": 506
+              "h": 535
             },
             "dock": {
               "x": 0,
@@ -2298,8 +2296,8 @@
               "h": 29
             }
           },
-          "editorsPctOfMain": 84,
-          "editorsPctBelowBars": 95,
+          "editorsPctOfMain": 89,
+          "editorsPctBelowBars": 99,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 800,
@@ -2307,8 +2305,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 800,
-            "clientW": 800,
+            "scrollW": 116,
+            "clientW": 116,
             "spill": []
           },
           "dockTabs": {
@@ -2323,14 +2321,14 @@
         "recoverEnabled": true,
         "toolbarFile": "a-very-long-obfuscated-bundle-name-with-hash-3f9a2c7d1e8b4a6f5c0d9e2b7a1c3f84.chunk.min.js",
         "firstItemTitleHasFullUrl": true,
-        "recoverDone": true,
-        "recoverStatus": "✅ 完成 (80ms) — 2 处已还原",
-        "transformCount": "2",
+        "recoverDone": false,
+        "recoverStatus": "✅ 还原视图 (20ms) — 运行时替换 0 处，静态化简 1 处；没有对应的运行时脚本（URL 与源码都相同），视图只含静态化简",
+        "transformCount": "1",
         "copyButtonsEnabled": [
           true,
           true
         ],
-        "toolbarCountChip": "2 处转换",
+        "toolbarCountChip": "1 处转换",
         "codeTopDelta": {
           "layout": "row",
           "delta": 0
@@ -2357,13 +2355,12 @@
         "resumeEnabledWhenPaused": true,
         "connectedButtonMessages": {
           "debugger-disconnect": 1,
-          "capture-start": 1,
           "capture-stop": 1,
           "manual-capture-get-frames": 1,
           "debugger-resume": 1
         },
-        "captureNotice": "",
-        "reportItemsFromEngine": 2,
+        "captureNotice": "调试器尚未在当前文档中看到 a-very-long-obfuscated-bundle-name-with-hash-3f9a2c7d1e8b4a6f5c0d9e2b7a1c3f84...。请确认已连接调试器，必要时刷新页面。",
+        "reportItemsFromEngine": 1,
         "reportItemsSynthetic": true,
         "reportFilter": {
           "all_a1": {
@@ -2415,7 +2412,7 @@
         "captureCards": 30,
         "captureExpand": {
           "open1": true,
-          "bodyH1": 341,
+          "bodyH1": 363,
           "open2": false,
           "bodyH2": 0
         },
@@ -2490,28 +2487,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 0,
-              "y": 36,
-              "w": 500,
-              "h": 29
+              "x": 375,
+              "y": 6,
+              "w": 110,
+              "h": 24
             },
             "editors": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 500,
-              "h": 506
+              "h": 535
             },
             "original": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 500,
-              "h": 253
+              "h": 267
             },
             "recovered": {
               "x": 0,
-              "y": 318,
+              "y": 303,
               "w": 500,
-              "h": 254
+              "h": 268
             },
             "dock": {
               "x": 0,
@@ -2520,8 +2517,8 @@
               "h": 29
             }
           },
-          "editorsPctOfMain": 84,
-          "editorsPctBelowBars": 95,
+          "editorsPctOfMain": 89,
+          "editorsPctBelowBars": 99,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 500,
@@ -2529,8 +2526,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 500,
-            "clientW": 500,
+            "scrollW": 110,
+            "clientW": 110,
             "spill": []
           },
           "dockTabs": {
@@ -2575,22 +2572,22 @@
               "h": 36
             },
             "rtStrip": {
+              "x": 375,
+              "y": 6,
+              "w": 110,
+              "h": 24
+            },
+            "editors": {
               "x": 0,
               "y": 36,
               "w": 500,
-              "h": 29
+              "h": 397
             },
-            "editors": {
+            "original": {
               "x": 0,
               "y": 65,
               "w": 500,
               "h": 368
-            },
-            "original": {
-              "x": 0,
-              "y": 94,
-              "w": 500,
-              "h": 339
             },
             "recovered": {
               "x": 0,
@@ -2605,8 +2602,8 @@
               "h": 167
             }
           },
-          "editorsPctOfMain": 61,
-          "editorsPctBelowBars": 69,
+          "editorsPctOfMain": 66,
+          "editorsPctBelowBars": 74,
           "visibleEditors": 1,
           "toolbar": {
             "scrollW": 500,
@@ -2614,8 +2611,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 500,
-            "clientW": 500,
+            "scrollW": 110,
+            "clientW": 110,
             "spill": []
           },
           "dockTabs": {
@@ -2660,22 +2657,22 @@
               "h": 36
             },
             "rtStrip": {
+              "x": 375,
+              "y": 6,
+              "w": 110,
+              "h": 24
+            },
+            "editors": {
               "x": 0,
               "y": 36,
               "w": 500,
-              "h": 29
+              "h": 397
             },
-            "editors": {
+            "original": {
               "x": 0,
               "y": 65,
               "w": 500,
               "h": 368
-            },
-            "original": {
-              "x": 0,
-              "y": 94,
-              "w": 500,
-              "h": 339
             },
             "recovered": {
               "x": 0,
@@ -2690,8 +2687,8 @@
               "h": 167
             }
           },
-          "editorsPctOfMain": 61,
-          "editorsPctBelowBars": 69,
+          "editorsPctOfMain": 66,
+          "editorsPctBelowBars": 74,
           "visibleEditors": 1,
           "toolbar": {
             "scrollW": 500,
@@ -2699,8 +2696,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 500,
-            "clientW": 500,
+            "scrollW": 110,
+            "clientW": 110,
             "spill": []
           },
           "dockTabs": {
@@ -2745,22 +2742,22 @@
               "h": 36
             },
             "rtStrip": {
+              "x": 375,
+              "y": 6,
+              "w": 110,
+              "h": 24
+            },
+            "editors": {
               "x": 0,
               "y": 36,
               "w": 500,
-              "h": 29
+              "h": 397
             },
-            "editors": {
+            "original": {
               "x": 0,
               "y": 65,
               "w": 500,
               "h": 368
-            },
-            "original": {
-              "x": 0,
-              "y": 94,
-              "w": 500,
-              "h": 339
             },
             "recovered": {
               "x": 0,
@@ -2775,8 +2772,8 @@
               "h": 167
             }
           },
-          "editorsPctOfMain": 61,
-          "editorsPctBelowBars": 69,
+          "editorsPctOfMain": 66,
+          "editorsPctBelowBars": 74,
           "visibleEditors": 1,
           "toolbar": {
             "scrollW": 500,
@@ -2784,8 +2781,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 500,
-            "clientW": 500,
+            "scrollW": 110,
+            "clientW": 110,
             "spill": []
           },
           "dockTabs": {
@@ -2830,22 +2827,22 @@
               "h": 36
             },
             "rtStrip": {
+              "x": 375,
+              "y": 6,
+              "w": 110,
+              "h": 24
+            },
+            "editors": {
               "x": 0,
               "y": 36,
               "w": 500,
-              "h": 29
+              "h": 397
             },
-            "editors": {
+            "original": {
               "x": 0,
               "y": 65,
               "w": 500,
               "h": 368
-            },
-            "original": {
-              "x": 0,
-              "y": 94,
-              "w": 500,
-              "h": 339
             },
             "recovered": {
               "x": 0,
@@ -2860,8 +2857,8 @@
               "h": 167
             }
           },
-          "editorsPctOfMain": 61,
-          "editorsPctBelowBars": 69,
+          "editorsPctOfMain": 66,
+          "editorsPctBelowBars": 74,
           "visibleEditors": 1,
           "toolbar": {
             "scrollW": 500,
@@ -2869,8 +2866,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 500,
-            "clientW": 500,
+            "scrollW": 110,
+            "clientW": 110,
             "spill": []
           },
           "dockTabs": {
@@ -2915,28 +2912,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 0,
-              "y": 36,
-              "w": 500,
-              "h": 29
+              "x": 375,
+              "y": 6,
+              "w": 110,
+              "h": 24
             },
             "editors": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 500,
-              "h": 506
+              "h": 535
             },
             "original": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 500,
-              "h": 253
+              "h": 267
             },
             "recovered": {
               "x": 0,
-              "y": 318,
+              "y": 303,
               "w": 500,
-              "h": 254
+              "h": 268
             },
             "dock": {
               "x": 0,
@@ -2945,8 +2942,8 @@
               "h": 29
             }
           },
-          "editorsPctOfMain": 84,
-          "editorsPctBelowBars": 95,
+          "editorsPctOfMain": 89,
+          "editorsPctBelowBars": 99,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 500,
@@ -2954,8 +2951,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 500,
-            "clientW": 500,
+            "scrollW": 110,
+            "clientW": 110,
             "spill": []
           },
           "dockTabs": {
@@ -3000,28 +2997,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 0,
-              "y": 36,
-              "w": 500,
-              "h": 29
+              "x": 375,
+              "y": 6,
+              "w": 110,
+              "h": 24
             },
             "editors": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 500,
-              "h": 506
+              "h": 535
             },
             "original": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 500,
-              "h": 253
+              "h": 267
             },
             "recovered": {
               "x": 0,
-              "y": 318,
+              "y": 303,
               "w": 500,
-              "h": 254
+              "h": 268
             },
             "dock": {
               "x": 0,
@@ -3030,8 +3027,8 @@
               "h": 29
             }
           },
-          "editorsPctOfMain": 84,
-          "editorsPctBelowBars": 95,
+          "editorsPctOfMain": 89,
+          "editorsPctBelowBars": 99,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 500,
@@ -3039,8 +3036,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 500,
-            "clientW": 500,
+            "scrollW": 110,
+            "clientW": 110,
             "spill": []
           },
           "dockTabs": {
@@ -3085,28 +3082,28 @@
               "h": 36
             },
             "rtStrip": {
-              "x": 0,
-              "y": 36,
-              "w": 500,
-              "h": 29
+              "x": 375,
+              "y": 6,
+              "w": 110,
+              "h": 24
             },
             "editors": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 500,
-              "h": 506
+              "h": 535
             },
             "original": {
               "x": 0,
-              "y": 65,
+              "y": 36,
               "w": 500,
-              "h": 253
+              "h": 267
             },
             "recovered": {
               "x": 0,
-              "y": 318,
+              "y": 303,
               "w": 500,
-              "h": 254
+              "h": 268
             },
             "dock": {
               "x": 0,
@@ -3115,8 +3112,8 @@
               "h": 29
             }
           },
-          "editorsPctOfMain": 84,
-          "editorsPctBelowBars": 95,
+          "editorsPctOfMain": 89,
+          "editorsPctBelowBars": 99,
           "visibleEditors": 2,
           "toolbar": {
             "scrollW": 500,
@@ -3124,8 +3121,8 @@
             "spill": []
           },
           "rtStrip": {
-            "scrollW": 500,
-            "clientW": 500,
+            "scrollW": 110,
+            "clientW": 110,
             "spill": []
           },
           "dockTabs": {
@@ -3140,17 +3137,17 @@
         "recoverEnabled": true,
         "toolbarFile": "a-very-long-obfuscated-bundle-name-with-hash-3f9a2c7d1e8b4a6f5c0d9e2b7a1c3f84.chunk.min.js",
         "firstItemTitleHasFullUrl": true,
-        "recoverDone": true,
-        "recoverStatus": "✅ 完成 (80ms) — 2 处已还原",
-        "transformCount": "2",
+        "recoverDone": false,
+        "recoverStatus": "✅ 还原视图 (20ms) — 运行时替换 0 处，静态化简 1 处；没有对应的运行时脚本（URL 与源码都相同），视图只含静态化简",
+        "transformCount": "1",
         "copyButtonsEnabled": [
           true,
           true
         ],
-        "toolbarCountChip": "2 处转换",
+        "toolbarCountChip": "1 处转换",
         "codeTopDelta": {
           "layout": "col",
-          "delta": 254
+          "delta": 268
         },
         "searchCountOriginal": "1/111",
         "scrollSync": {
@@ -3174,13 +3171,12 @@
         "resumeEnabledWhenPaused": true,
         "connectedButtonMessages": {
           "debugger-disconnect": 1,
-          "capture-start": 1,
           "capture-stop": 1,
           "manual-capture-get-frames": 1,
           "debugger-resume": 1
         },
-        "captureNotice": "",
-        "reportItemsFromEngine": 2,
+        "captureNotice": "调试器尚未在当前文档中看到 a-very-long-obfuscated-bundle-name-with-hash-3f9a2c7d1e8b4a6f5c0d9e2b7a1c3f84...。请确认已连接调试器，必要时刷新页面。",
+        "reportItemsFromEngine": 1,
         "reportItemsSynthetic": true,
         "reportFilter": {
           "all_a1": {
@@ -3284,7 +3280,7 @@
         "dockPane": "runtime"
       },
       "pageOverflowX": false,
-      "editorsPctOfMain": 88,
+      "editorsPctOfMain": 92,
       "visibleEditors": 2,
       "toolbarSpill": [],
       "rtStripSpill": []
@@ -3301,7 +3297,7 @@
         "dockPane": "runtime"
       },
       "pageOverflowX": false,
-      "editorsPctOfMain": 87,
+      "editorsPctOfMain": 91,
       "visibleEditors": 2,
       "toolbarSpill": [],
       "rtStripSpill": []
@@ -3318,7 +3314,7 @@
         "dockPane": "runtime"
       },
       "pageOverflowX": false,
-      "editorsPctOfMain": 84,
+      "editorsPctOfMain": 89,
       "visibleEditors": 2,
       "toolbarSpill": [],
       "rtStripSpill": []
@@ -3335,7 +3331,7 @@
         "dockPane": "runtime"
       },
       "pageOverflowX": false,
-      "editorsPctOfMain": 84,
+      "editorsPctOfMain": 89,
       "visibleEditors": 2,
       "toolbarSpill": [],
       "rtStripSpill": []
@@ -3352,7 +3348,7 @@
         "dockPane": "runtime"
       },
       "pageOverflowX": false,
-      "editorsPctOfMain": 88,
+      "editorsPctOfMain": 92,
       "visibleEditors": 2,
       "toolbarSpill": [],
       "rtStripSpill": []
@@ -3362,7 +3358,7 @@
       "dockOpenBefore": "true",
       "dockOpenAfter": "false",
       "short": "true",
-      "editorsPctOfMain": 79,
+      "editorsPctOfMain": 86,
       "pageOverflowX": false
     }
   ],
