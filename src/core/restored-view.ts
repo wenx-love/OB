@@ -140,6 +140,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     passes++;
     if (raws.length === before) break;
   }
+  guardDirectivePrologues(ast);
 
   for (const r of raws) {
     if (r.start === null || r.end === null) {
@@ -167,9 +168,14 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
 
 // ── 位置工具 ──
 
+/** 行首偏移。按 ECMAScript 行终止符分行（LF、CRLF、单独的 CR、U+2028、U+2029），与 Babel loc 和 V8 / CDP 的行号一致 */
 function lineStarts(text: string): number[] {
   const out = [0];
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) out.push(i + 1);
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 13 && text.charCodeAt(i + 1) === 10) continue; // CRLF 在 LF 处换行
+    if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) out.push(i + 1);
+  }
   return out;
 }
 
@@ -291,6 +297,24 @@ function radixNumbers(ast: File, out: RawChange[]): void {
   });
 }
 
+/**
+ * 指令序言守卫。原文中的指令已在 AST 的 directives 里；body 开头的「字符串字面量表达式语句」都不是指令，
+ * 但折叠（"use " + "strict" → "use strict"）或删除前面的语句后，生成的文本会被重新解析成指令，
+ * 例如让函数进入严格模式。给这些语句加括号：("use strict"); 不是指令，求值结果不变。
+ */
+function guardDirectivePrologues(ast: File): void {
+  const guard = (body: t.Statement[]) => {
+    for (const stmt of body) {
+      if (!t.isExpressionStatement(stmt) || !t.isStringLiteral(stmt.expression)) break;
+      stmt.expression = t.parenthesizedExpression(stmt.expression);
+    }
+  };
+  guard(ast.program.body);
+  t.traverseFast(ast.program, (n) => {
+    if (t.isFunction(n) && t.isBlockStatement(n.body)) guard(n.body.body);
+  });
+}
+
 /** 子树中是否有会提升到外层的声明（var、函数声明）；保守起见嵌套函数里的也算 */
 function hasHoisted(node: t.Node | null | undefined): boolean {
   if (!node) return false;
@@ -301,7 +325,31 @@ function hasHoisted(node: t.Node | null | undefined): boolean {
   return found;
 }
 
+/**
+ * 条件表达式取分支后是否要写成 (0, x)。`c ? o.m : 0` 的结果是值而不是引用，直接换成 `o.m` 会在这些位置改变语义：
+ *   - 调用 / 可选调用的被调用者、标签模板的标签：o.m() 的 this 变成 o；eval(...) 变成直接 eval；
+ *     with 语句里的标识符调用会以 with 对象为 this；
+ *   - delete 的操作数：delete o.x 真的删除属性，delete name 会删除全局绑定；
+ *   - typeof 的操作数：未声明的标识符从抛 ReferenceError 变成返回 "undefined"。
+ */
+function needsValueWrap(path: any, kept: t.Expression, withPresent: boolean): boolean {
+  const parent = path.parent;
+  const member = t.isMemberExpression(kept) || t.isOptionalMemberExpression(kept);
+  const ident = t.isIdentifier(kept);
+  if (((t.isCallExpression(parent) || t.isOptionalCallExpression(parent)) && path.key === 'callee') ||
+      (t.isTaggedTemplateExpression(parent) && path.key === 'tag')) {
+    return member || (ident && ((kept as t.Identifier).name === 'eval' || withPresent));
+  }
+  if (t.isUnaryExpression(parent) && path.key === 'argument') {
+    if (parent.operator === 'delete') return member || ident;
+    if (parent.operator === 'typeof') return ident;
+  }
+  return false;
+}
+
 function constantBranches(ast: File, out: RawChange[]): void {
+  let withPresent = false;
+  t.traverseFast(ast.program, (n) => { if (t.isWithStatement(n)) withPresent = true; });
   traverse(ast, {
     IfStatement(path) {
       const truth = literalTruth(path.get('test'));
@@ -309,6 +357,8 @@ function constantBranches(ast: File, out: RawChange[]): void {
       const kept = truth ? path.node.consequent : path.node.alternate;
       const dropped = truth ? path.node.alternate : path.node.consequent;
       if (hasHoisted(dropped)) return;
+      // if (true) function f(){}（非严格模式附录 B）提到外层会改变提升方式，保留原样
+      if (kept && !t.isBlockStatement(kept) && t.isDeclaration(kept)) return;
       record(path, 'constant-branch', kept ? compactCode(kept) : '（删除）', out);
       if (kept) path.replaceWith(kept);
       else path.remove();
@@ -317,8 +367,10 @@ function constantBranches(ast: File, out: RawChange[]): void {
       const truth = literalTruth(path.get('test'));
       if (truth === undefined) return;
       const kept = truth ? path.node.consequent : path.node.alternate;
-      record(path, 'constant-branch', compactCode(kept), out);
-      path.replaceWith(kept);
+      // 条件表达式的结果是值，不是引用。保留分支若在引用敏感的位置，用 (0, x) 保持「取值」语义
+      const next = needsValueWrap(path, kept, withPresent) ? t.sequenceExpression([t.numericLiteral(0), kept]) : kept;
+      record(path, 'constant-branch', compactCode(next), out);
+      path.replaceWith(next);
     },
     WhileStatement(path) {
       if (literalTruth(path.get('test')) !== false || hasHoisted(path.node.body)) return;

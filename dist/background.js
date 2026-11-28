@@ -20,7 +20,12 @@ const instrumentationBps = /* @__PURE__ */ new Map();
 function setHooks(h) {
   hooks = h;
 }
-const pageResetDelivered = /* @__PURE__ */ new Set();
+const resetAwaitingDocument = /* @__PURE__ */ new Set();
+function pageResetEvent(tabId) {
+  if (resetAwaitingDocument.has(tabId)) return;
+  resetAwaitingDocument.add(tabId);
+  hooks.onReset?.(tabId, "page navigated or reloaded");
+}
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const tabId = source.tabId;
   if (tabId === void 0 || !attachedTabs.has(tabId)) return;
@@ -35,13 +40,11 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     hooks.onResumed?.(tabId);
     emit(tabId, { type: "debugger-event", event: { kind: "resumed" } });
   } else if (method === "Debugger.globalObjectCleared" || method === "Runtime.executionContextsCleared") {
-    if (pageResetDelivered.has(tabId)) return;
-    pageResetDelivered.add(tabId);
-    hooks.onReset?.(tabId, "page navigated or reloaded");
+    pageResetEvent(tabId);
   } else if (method === "Debugger.scriptParsed") {
-    pageResetDelivered.delete(tabId);
     handleScriptParsed(tabId, params);
   } else if (method === "Runtime.executionContextCreated") {
+    if (params?.context?.auxData?.isDefault === true) resetAwaitingDocument.delete(tabId);
     emit(tabId, {
       type: "debugger-event",
       event: { kind: "context-created", context: params?.context }
@@ -54,7 +57,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   log(tabId, "warn", `调试器已断开: ${reason}`);
   hooks.onReset?.(tabId, "debugger detached: " + reason);
   attachedTabs.delete(tabId);
-  pageResetDelivered.delete(tabId);
+  resetAwaitingDocument.delete(tabId);
   rejectPending(tabId, "调试器已断开: " + reason);
   instrumentationBps.delete(tabId);
   tabStatus.set(tabId, "disconnected");
@@ -81,6 +84,7 @@ async function attach(tabId, opts = {}) {
       });
     });
     attachedTabs.add(tabId);
+    resetAwaitingDocument.delete(tabId);
     await sendCommand(tabId, "Debugger.enable", {});
     if (opts.instrumentation) await setInstrumentation(tabId, true);
     await sendCommand(tabId, "Runtime.enable", {});

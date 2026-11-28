@@ -1,0 +1,20 @@
+{
+  "schema": "ob-recover.unified-view-accept/1",
+  "runNo": "20261128-CX02",
+  "startedAt": "2026-11-27T22:56:31.135Z",
+  "note": "local controlled page only; non-local hosts unresolvable",
+  "dist": {
+    "background.js": "a9a919c6e1f340a19886c4e7c819d1fa575e7def447f86cc5a6657dcaa993ebc",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "1b4a7e78e45b4fcf1efa8013469293300c3fa179f9fcc5f63cb3b3f85cc53e0d",
+    "sandbox.js": "f98fadfbb02dbc5d708e332acffbc69ea65f45e10a803c0a7da6813229035b1e"
+  },
+  "page": {
+    "file": "unified-view.js",
+    "sha256": "e9807492d10eb357ab1e47bd3ab3253e7f97048689b42a0c4274c232f0223ed3"
+  },
+  "steps": [],
+  "checks": [],
+  "fatal": "browser debug port unreachable",
+  "finishedAt": "2026-11-27T22:56:55.813Z"
+}

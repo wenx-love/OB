@@ -2393,6 +2393,10 @@ async function analyzeAndMerge(script, force) {
     { force }
   );
   if (discoveredScripts.get(script.scriptId) !== script) return;
+  for (let i = allCandidates.length - 1; i >= 0; i--) {
+    if (candidateScript.get(allCandidates[i]) === script) allCandidates.splice(i, 1);
+  }
+  script.analyzed = false;
   if (outcome.kind === "error") {
     script.analysisError = outcome.error;
     rtLog("error", `脚本 ${script.scriptId} 分析失败: ${outcome.error}`);
@@ -2409,6 +2413,7 @@ async function analyzeAndMerge(script, force) {
     return;
   }
   script.analyzed = true;
+  script.analysisError = void 0;
   for (const cand of result.candidates) {
     allCandidates.push(cand);
     candidateScript.set(cand, script);

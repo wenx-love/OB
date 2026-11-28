@@ -1259,6 +1259,13 @@ async function analyzeAndMerge(script: DiscoveredScript, force: boolean): Promis
   // 陈旧结果：脚本已被重置或被替换，丢弃
   if (discoveredScripts.get(script.scriptId) !== script) return;
 
+  // 同一脚本的结果可能到达两次：点「刷新」时它的普通分析尚未结束，强制分析排在后面，两次都会走到这里。
+  // 以最后到达的结果为准：先移除该脚本已合并的候选，避免候选（以及据此布下的断点）重复。
+  for (let i = allCandidates.length - 1; i >= 0; i--) {
+    if (candidateScript.get(allCandidates[i]) === script) allCandidates.splice(i, 1);
+  }
+  script.analyzed = false;
+
   if (outcome.kind === 'error') {
     // Worker 失败 / 超时 / 取消：显式失败，绝不标记为已分析
     script.analysisError = outcome.error;
@@ -1280,6 +1287,7 @@ async function analyzeAndMerge(script: DiscoveredScript, force: boolean): Promis
   }
 
   script.analyzed = true;
+  script.analysisError = undefined; // 先到的那次若失败，以这次成功为准
   // 合并候选（沿用原有对象身份，candidateScript 仍在面板侧建立）
   for (const cand of result.candidates) {
     allCandidates.push(cand);

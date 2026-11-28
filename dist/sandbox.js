@@ -1399,6 +1399,7 @@ async function buildRestoredView(script, dry) {
     passes++;
     if (raws.length === before) break;
   }
+  guardDirectivePrologues(ast);
   for (const r of raws) {
     if (r.start === null || r.end === null) {
       changes.push({ kind: "static", rule: r.rule, line: 0, column: -1, exact: false, original: r.derivedText, replaced: r.replaced });
@@ -1423,7 +1424,11 @@ async function buildRestoredView(script, dry) {
 }
 function lineStarts(text) {
   const out = [0];
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) out.push(i + 1);
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 13 && text.charCodeAt(i + 1) === 10) continue;
+    if (c === 10 || c === 13 || c === 8232 || c === 8233) out.push(i + 1);
+  }
   return out;
 }
 function toLineCol(starts, offset) {
@@ -1560,6 +1565,18 @@ function radixNumbers(ast, out) {
     }
   });
 }
+function guardDirectivePrologues(ast) {
+  const guard = (body) => {
+    for (const stmt of body) {
+      if (!libExports$1.isExpressionStatement(stmt) || !libExports$1.isStringLiteral(stmt.expression)) break;
+      stmt.expression = libExports$1.parenthesizedExpression(stmt.expression);
+    }
+  };
+  guard(ast.program.body);
+  libExports$1.traverseFast(ast.program, (n) => {
+    if (libExports$1.isFunction(n) && libExports$1.isBlockStatement(n.body)) guard(n.body.body);
+  });
+}
 function hasHoisted(node) {
   if (!node) return false;
   let found = false;
@@ -1568,7 +1585,24 @@ function hasHoisted(node) {
   });
   return found;
 }
+function needsValueWrap(path, kept, withPresent) {
+  const parent = path.parent;
+  const member = libExports$1.isMemberExpression(kept) || libExports$1.isOptionalMemberExpression(kept);
+  const ident = libExports$1.isIdentifier(kept);
+  if ((libExports$1.isCallExpression(parent) || libExports$1.isOptionalCallExpression(parent)) && path.key === "callee" || libExports$1.isTaggedTemplateExpression(parent) && path.key === "tag") {
+    return member || ident && (kept.name === "eval" || withPresent);
+  }
+  if (libExports$1.isUnaryExpression(parent) && path.key === "argument") {
+    if (parent.operator === "delete") return member || ident;
+    if (parent.operator === "typeof") return ident;
+  }
+  return false;
+}
 function constantBranches(ast, out) {
+  let withPresent = false;
+  libExports$1.traverseFast(ast.program, (n) => {
+    if (libExports$1.isWithStatement(n)) withPresent = true;
+  });
   traverse(ast, {
     IfStatement(path) {
       const truth = literalTruth(path.get("test"));
@@ -1576,6 +1610,7 @@ function constantBranches(ast, out) {
       const kept = truth ? path.node.consequent : path.node.alternate;
       const dropped = truth ? path.node.alternate : path.node.consequent;
       if (hasHoisted(dropped)) return;
+      if (kept && !libExports$1.isBlockStatement(kept) && libExports$1.isDeclaration(kept)) return;
       record(path, "constant-branch", kept ? compactCode(kept) : "（删除）", out);
       if (kept) path.replaceWith(kept);
       else path.remove();
@@ -1584,8 +1619,9 @@ function constantBranches(ast, out) {
       const truth = literalTruth(path.get("test"));
       if (truth === void 0) return;
       const kept = truth ? path.node.consequent : path.node.alternate;
-      record(path, "constant-branch", compactCode(kept), out);
-      path.replaceWith(kept);
+      const next = needsValueWrap(path, kept, withPresent) ? libExports$1.sequenceExpression([libExports$1.numericLiteral(0), kept]) : kept;
+      record(path, "constant-branch", compactCode(next), out);
+      path.replaceWith(next);
     },
     WhileStatement(path) {
       if (literalTruth(path.get("test")) !== false || hasHoisted(path.node.body)) return;

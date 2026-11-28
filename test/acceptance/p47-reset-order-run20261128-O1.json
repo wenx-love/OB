@@ -1,0 +1,337 @@
+{
+  "schema": "ob-recover.reset-order-probe/1",
+  "runNo": "20261128-O1",
+  "startedAt": "2026-11-28T01:28:35.371Z",
+  "browser": "Chrome/155.0.8059.40",
+  "steps": [
+    {
+      "label": "navigate about:blank -> capture-scope-review.html",
+      "events": [
+        {
+          "method": "Runtime.executionContextsCleared"
+        },
+        {
+          "method": "Runtime.executionContextsCleared"
+        },
+        {
+          "method": "Runtime.executionContextCreated",
+          "contextId": 2,
+          "isDefault": true,
+          "frameId": "A65FC424A53CB91180A01509F332C919"
+        },
+        {
+          "method": "Debugger.scriptParsed",
+          "file": "capture-scope-a.js",
+          "contextId": 2
+        },
+        {
+          "method": "Debugger.scriptParsed",
+          "file": "capture-scope-b.js",
+          "contextId": 2
+        },
+        {
+          "method": "Debugger.scriptParsed",
+          "file": "capture-scope-review.html",
+          "contextId": 2
+        }
+      ]
+    },
+    {
+      "label": "reload capture-scope-review.html",
+      "events": [
+        {
+          "method": "Runtime.executionContextsCleared"
+        },
+        {
+          "method": "Runtime.executionContextsCleared"
+        },
+        {
+          "method": "Runtime.executionContextCreated",
+          "contextId": 3,
+          "isDefault": true,
+          "frameId": "A65FC424A53CB91180A01509F332C919"
+        },
+        {
+          "method": "Debugger.scriptParsed",
+          "file": "capture-scope-a.js",
+          "contextId": 3
+        },
+        {
+          "method": "Debugger.scriptParsed",
+          "file": "capture-scope-b.js",
+          "contextId": 3
+        },
+        {
+          "method": "Debugger.scriptParsed",
+          "file": "capture-scope-review.html",
+          "contextId": 3
+        }
+      ]
+    },
+    {
+      "label": "reload capture-scope-review.html ignoreCache",
+      "events": [
+        {
+          "method": "Runtime.executionContextsCleared"
+        },
+        {
+          "method": "Runtime.executionContextsCleared"
+        },
+        {
+          "method": "Runtime.executionContextCreated",
+          "contextId": 4,
+          "isDefault": true,
+          "frameId": "A65FC424A53CB91180A01509F332C919"
+        },
+        {
+          "method": "Debugger.scriptParsed",
+          "file": "capture-scope-a.js",
+          "contextId": 4
+        },
+        {
+          "method": "Debugger.scriptParsed",
+          "file": "capture-scope-b.js",
+          "contextId": 4
+        },
+        {
+          "method": "Debugger.scriptParsed",
+          "file": "capture-scope-review.html",
+          "contextId": 4
+        }
+      ]
+    },
+    {
+      "label": "navigate -> noscript.html",
+      "events": [
+        {
+          "method": "Runtime.executionContextsCleared"
+        },
+        {
+          "method": "Runtime.executionContextsCleared"
+        },
+        {
+          "method": "Runtime.executionContextCreated",
+          "contextId": 5,
+          "isDefault": true,
+          "frameId": "A65FC424A53CB91180A01509F332C919"
+        }
+      ]
+    },
+    {
+      "label": "reload noscript.html",
+      "events": [
+        {
+          "method": "Runtime.executionContextsCleared"
+        },
+        {
+          "method": "Runtime.executionContextsCleared"
+        },
+        {
+          "method": "Runtime.executionContextCreated",
+          "contextId": 6,
+          "isDefault": true,
+          "frameId": "A65FC424A53CB91180A01509F332C919"
+        }
+      ]
+    },
+    {
+      "label": "navigate -> frame-host.html",
+      "events": [
+        {
+          "method": "Runtime.executionContextsCleared"
+        },
+        {
+          "method": "Runtime.executionContextsCleared"
+        },
+        {
+          "method": "Runtime.executionContextCreated",
+          "contextId": 7,
+          "isDefault": true,
+          "frameId": "A65FC424A53CB91180A01509F332C919"
+        },
+        {
+          "method": "Debugger.scriptParsed",
+          "file": "frame-host.html",
+          "contextId": 7
+        },
+        {
+          "method": "Runtime.executionContextCreated",
+          "contextId": 8,
+          "isDefault": true,
+          "frameId": "1AD03CBD498DED9F21A7FD50717C9D73"
+        },
+        {
+          "method": "Debugger.scriptParsed",
+          "file": "frame-a.html",
+          "contextId": 8
+        }
+      ]
+    },
+    {
+      "label": "iframe navigates frame-a -> frame-b",
+      "events": [
+        {
+          "method": "Debugger.scriptParsed",
+          "file": "(inline)",
+          "contextId": 7
+        },
+        {
+          "method": "Runtime.executionContextCreated",
+          "contextId": 9,
+          "isDefault": true,
+          "frameId": "1AD03CBD498DED9F21A7FD50717C9D73"
+        },
+        {
+          "method": "Debugger.scriptParsed",
+          "file": "frame-b.html",
+          "contextId": 9
+        }
+      ]
+    },
+    {
+      "label": "location.reload() from page",
+      "events": [
+        {
+          "method": "Debugger.scriptParsed",
+          "file": "(inline)",
+          "contextId": 7
+        },
+        {
+          "method": "Runtime.executionContextsCleared"
+        },
+        {
+          "method": "Runtime.executionContextsCleared"
+        },
+        {
+          "method": "Runtime.executionContextCreated",
+          "contextId": 10,
+          "isDefault": true,
+          "frameId": "A65FC424A53CB91180A01509F332C919"
+        },
+        {
+          "method": "Debugger.scriptParsed",
+          "file": "frame-host.html",
+          "contextId": 10
+        },
+        {
+          "method": "Runtime.executionContextCreated",
+          "contextId": 11,
+          "isDefault": true,
+          "frameId": "60127B3BD39AC488D51D83269D643453"
+        },
+        {
+          "method": "Debugger.scriptParsed",
+          "file": "frame-a.html",
+          "contextId": 11
+        }
+      ]
+    }
+  ],
+  "summary": [
+    {
+      "label": "navigate about:blank -> capture-scope-review.html",
+      "contextsCleared": 2,
+      "globalObjectCleared": 0,
+      "defaultContextsCreated": 1,
+      "order": [
+        "executionContextsCleared",
+        "executionContextsCleared",
+        "executionContextCreated:default=true",
+        "scriptParsed:capture-scope-a.js",
+        "scriptParsed:capture-scope-b.js",
+        "scriptParsed:capture-scope-review.html"
+      ]
+    },
+    {
+      "label": "reload capture-scope-review.html",
+      "contextsCleared": 2,
+      "globalObjectCleared": 0,
+      "defaultContextsCreated": 1,
+      "order": [
+        "executionContextsCleared",
+        "executionContextsCleared",
+        "executionContextCreated:default=true",
+        "scriptParsed:capture-scope-a.js",
+        "scriptParsed:capture-scope-b.js",
+        "scriptParsed:capture-scope-review.html"
+      ]
+    },
+    {
+      "label": "reload capture-scope-review.html ignoreCache",
+      "contextsCleared": 2,
+      "globalObjectCleared": 0,
+      "defaultContextsCreated": 1,
+      "order": [
+        "executionContextsCleared",
+        "executionContextsCleared",
+        "executionContextCreated:default=true",
+        "scriptParsed:capture-scope-a.js",
+        "scriptParsed:capture-scope-b.js",
+        "scriptParsed:capture-scope-review.html"
+      ]
+    },
+    {
+      "label": "navigate -> noscript.html",
+      "contextsCleared": 2,
+      "globalObjectCleared": 0,
+      "defaultContextsCreated": 1,
+      "order": [
+        "executionContextsCleared",
+        "executionContextsCleared",
+        "executionContextCreated:default=true"
+      ]
+    },
+    {
+      "label": "reload noscript.html",
+      "contextsCleared": 2,
+      "globalObjectCleared": 0,
+      "defaultContextsCreated": 1,
+      "order": [
+        "executionContextsCleared",
+        "executionContextsCleared",
+        "executionContextCreated:default=true"
+      ]
+    },
+    {
+      "label": "navigate -> frame-host.html",
+      "contextsCleared": 2,
+      "globalObjectCleared": 0,
+      "defaultContextsCreated": 2,
+      "order": [
+        "executionContextsCleared",
+        "executionContextsCleared",
+        "executionContextCreated:default=true",
+        "scriptParsed:frame-host.html",
+        "executionContextCreated:default=true",
+        "scriptParsed:frame-a.html"
+      ]
+    },
+    {
+      "label": "iframe navigates frame-a -> frame-b",
+      "contextsCleared": 0,
+      "globalObjectCleared": 0,
+      "defaultContextsCreated": 1,
+      "order": [
+        "scriptParsed:(inline)",
+        "executionContextCreated:default=true",
+        "scriptParsed:frame-b.html"
+      ]
+    },
+    {
+      "label": "location.reload() from page",
+      "contextsCleared": 2,
+      "globalObjectCleared": 0,
+      "defaultContextsCreated": 2,
+      "order": [
+        "scriptParsed:(inline)",
+        "executionContextsCleared",
+        "executionContextsCleared",
+        "executionContextCreated:default=true",
+        "scriptParsed:frame-host.html",
+        "executionContextCreated:default=true",
+        "scriptParsed:frame-a.html"
+      ]
+    }
+  ],
+  "finishedAt": "2026-11-28T01:28:50.731Z"
+}

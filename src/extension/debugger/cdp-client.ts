@@ -54,11 +54,24 @@ export function setHooks(h: CaptureHooks): void {
 // ── 监听 CDP 事件 ──
 
 /**
- * 一次导航会依次收到 Debugger.globalObjectCleared 与 Runtime.executionContextsCleared，旧实现各触发一次页面重置。
- * 任务 A 之后页面重置会推进捕获目标的文档代次，第二次重置若晚于新文档的首个脚本到达，就会丢掉刚建立的有效绑定。
- * 这里把「两次重置之间没有新脚本解析」的重复事件合并为一次：新文档出现第一个脚本后才接受下一次重置。
+ * 一次导航会收到多个「清除」事件，旧实现每个都触发一次页面重置。任务 A 之后页面重置会推进捕获目标的文档代次，
+ * 多出的重置会丢掉新文档刚建立的有效绑定。
+ *
+ * 真实 Chrome 的事件顺序（scripts/p47-reset-order-probe.mjs 实测，记录见 test/acceptance/p47-reset-order-*.json）：
+ * 刷新和导航都是 executionContextsCleared ×2 → executionContextCreated(isDefault) → scriptParsed…，
+ * 没有 globalObjectCleared；没有脚本的页面就没有 scriptParsed。
+ *
+ * 因此以「新文档的默认执行上下文出现」为边界：一次重置之后，新的默认上下文出现之前收到的清除事件都属于同一次导航。
+ * 不用「之后有没有新脚本」作边界（没有脚本的页面连续导航两次会少算，2026-11-28 Codex 独立复核），
+ * 也不按 globalObjectCleared / executionContextsCleared 配对（真实事件流里同一种事件连发两次，会多算）。
  */
-const pageResetDelivered = new Set<number>();
+const resetAwaitingDocument = new Set<number>();
+
+function pageResetEvent(tabId: number): void {
+  if (resetAwaitingDocument.has(tabId)) return;
+  resetAwaitingDocument.add(tabId);
+  hooks.onReset?.(tabId, 'page navigated or reloaded');
+}
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const tabId = source.tabId;
@@ -75,13 +88,12 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     hooks.onResumed?.(tabId);
     emit(tabId, { type: 'debugger-event', event: { kind: 'resumed' } });
   } else if (method === 'Debugger.globalObjectCleared' || method === 'Runtime.executionContextsCleared') {
-    if (pageResetDelivered.has(tabId)) return;
-    pageResetDelivered.add(tabId);
-    hooks.onReset?.(tabId, 'page navigated or reloaded');
+    pageResetEvent(tabId);
   } else if (method === 'Debugger.scriptParsed') {
-    pageResetDelivered.delete(tabId);
     handleScriptParsed(tabId, params as any);
   } else if (method === 'Runtime.executionContextCreated') {
+    // 新文档的默认上下文（扩展的隔离世界 isDefault 为 false，不算）
+    if ((params as any)?.context?.auxData?.isDefault === true) resetAwaitingDocument.delete(tabId);
     emit(tabId, {
       type: 'debugger-event',
       event: { kind: 'context-created', context: (params as any)?.context },
@@ -96,7 +108,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   log(tabId, 'warn', `调试器已断开: ${reason}`);
   hooks.onReset?.(tabId, 'debugger detached: ' + reason);
   attachedTabs.delete(tabId);
-  pageResetDelivered.delete(tabId);
+  resetAwaitingDocument.delete(tabId);
   rejectPending(tabId, '调试器已断开: ' + reason);
   // 外部断开（用户取消调试、目标关闭）时插桩断点已随目标失效：不清理这个编号，重新连接后 setInstrumentation 会以为已经设置过而不再布置插桩断点
   instrumentationBps.delete(tabId);
@@ -130,6 +142,7 @@ export async function attach(tabId: number, opts: { instrumentation?: boolean } 
     });
 
     attachedTabs.add(tabId);
+    resetAwaitingDocument.delete(tabId);
 
     // 启用 Debugger 和 Runtime 域
     await sendCommand(tabId, 'Debugger.enable', {});
