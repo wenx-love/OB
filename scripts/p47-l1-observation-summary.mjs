@@ -1,9 +1,23 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { parse } from '@babel/parser';
 
-const archive = new URL('../test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/', import.meta.url);
+// 2026-11-28 (Opus for Codex): the archive is chosen per run (ARCHIVE_RUN, default the first archive). The inner _0x374d entry
+// is derived from that archive's script instead of the hard-coded 0:368: capture records the first statement of the body.
+const site = new URL('../test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/', import.meta.url);
+let archive = new URL('run-20261110T1458Z/', site);
 const read = (name) => JSON.parse(readFileSync(new URL(name, archive), 'utf8'));
+export function innerDecoderEntry(code) {
+  const ast = parse(code, { sourceType: 'script' });
+  const outer = ast.program.body.find((n) => n.type === 'FunctionDeclaration' && n.id?.name === '_0x374d');
+  const ret = outer?.body.body.at(-1);
+  const assign = ret?.type === 'ReturnStatement' && ret.argument?.type === 'SequenceExpression' ? ret.argument.expressions[0] : null;
+  const inner = assign?.type === 'AssignmentExpression' && assign.left.name === '_0x374d' ? assign.right : null;
+  if (!inner || inner.type !== 'FunctionExpression' || !inner.body.body.length) throw new Error('inner _0x374d not found in the archive');
+  const first = inner.body.body[0].loc.start;
+  return (first.line - 1) + ':' + first.column;
+}
 const positionKey = (p) => p && p.lineNumber + ':' + p.columnNumber;
 const valueKey = (v) => JSON.stringify([v.type, v.value]);
 const completeValue = (v) => v && !v.truncated && Object.hasOwn(v, 'value');
@@ -12,7 +26,7 @@ const sameArgs = (actual, expected) => actual?.length === expected.length &&
 
 // A capture record's merge key includes its typed arguments, status and typed return.
 // Only individual observations supply the call position. Never multiply by record.count.
-export function summarize(raw, reference, truth) {
+export function summarize(raw, reference, truth, decoderEntry = '0:368') {
   const s = raw.steps;
   const firstHash = s.sourceHashBeforeCapture?.sha256 ?? raw.sourceCheck?.sha256 ?? null;
   const sourceHashes = {
@@ -61,7 +75,7 @@ export function summarize(raw, reference, truth) {
       excluded.otherScriptRecords++;
       continue;
     }
-    if (record.functionName !== '_0x374d' || positionKey(record.functionLocation) !== '0:368') {
+    if (record.functionName !== '_0x374d' || positionKey(record.functionLocation) !== decoderEntry) {
       excluded.otherDecoders++;
       continue;
     }
@@ -115,11 +129,19 @@ export function summarize(raw, reference, truth) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [, , id, output] = process.argv;
+  if (process.env.ARCHIVE_RUN) {
+    if (!/^run-\d{8}T\d{4}Z$/.test(process.env.ARCHIVE_RUN)) throw new Error('ARCHIVE_RUN must look like run-YYYYMMDDTHHMMZ');
+    archive = new URL(process.env.ARCHIVE_RUN + '/', site);
+  }
   if (!id || !/^[A-Za-z0-9_-]+$/.test(id)) throw new Error('usage: node scripts/p47-l1-observation-summary.mjs RUN_ID [output.json]');
   const bytes = readFileSync(new URL('observed/raw-run.' + id + '.json', archive));
   const raw = JSON.parse(bytes);
   if (raw.runId !== id) throw new Error('raw evidence RUN_ID mismatch');
-  const summary = summarize(raw, read('reference/call-sites.json'), read('reference/expected-classification.json'));
+  if ((raw.archiveRun ?? 'run-20261110T1458Z') + '/' !== archive.href.slice(site.href.length)) throw new Error('raw evidence belongs to ' + (raw.archiveRun ?? 'run-20261110T1458Z') + '; set ARCHIVE_RUN to match');
+  const entry = innerDecoderEntry(readFileSync(new URL('script.js', archive), 'utf8'));
+  const summary = summarize(raw, read('reference/call-sites.json'), read('reference/expected-classification.json'), entry);
+  summary.archiveRun = archive.href.slice(site.href.length, -1);
+  summary.decoderEntry = entry;
   summary.rawSha256 = createHash('sha256').update(bytes).digest('hex');
   const json = JSON.stringify(summary, null, 2) + '\n';
   if (output) writeFileSync(output, json, { flag: 'wx' });

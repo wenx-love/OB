@@ -33,20 +33,20 @@
       "referenceSites": 823,
       "runId": "20261110T1458Z",
       "status": "blocked",
-      "statusSummary": "J run j-20261128-02 (Opus standing in for Codex) loaded the target page once and stopped at version-mismatch before capture and before the click: the live hpailist-2 script is sha256 474a639f... (255976 chars, 256819 bytes), the archive is cc7a8127... (255977 chars, 256820 bytes). The archived reference therefore does not apply to the live page; whether the difference is a site release or per-request content is unknown, because the runner keeps hashes only. Business-site observation counts, validation, dry-run and replacements remain unmeasured. The earlier L1 dry-run had 0 candidates; I1 reproduced validation rejection on the archived source.",
+      "statusSummary": "The live hpailist-2 is a new version (QccJsWebVer 2026.11.4.1, sha256 474a639f..., 256819 bytes), stable across two page loads (j-20261128-02 and -03). It differs from the 2026-11-10 archive only in that version string (2026.10.21.1); the remaining 255900 characters are identical, so every call-site column is the old one minus 1. Run j-20261128-03 archived it as run-20261128T0454Z, passed all nine pre-click gates and made the one click (the page did the expected same-document navigation), but the machine shut down before the capture records were read, so business-site observation counts, validation, dry-run and replacements remain unmeasured. An independent reference for the new archive does not exist yet.",
       "latestLiveAttempt": {
-        "runId": "j-20261128-02",
-        "stop": "version-mismatch",
-        "detail": "live hpailist-2 sha256 474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91 (255976 chars, 256819 bytes) differs from the archive cc7a8127fa8a5d17289a953e11d82ff528fe9ea42276810c5f03371abf760daf (255977 chars, 256820 bytes)",
+        "runId": "j-20261128-03",
+        "archiveRunAtStart": "run-20261110T1458Z",
+        "archivedLiveVersion": "run-20261128T0454Z",
+        "stop": "interrupted-machine-shutdown",
+        "detail": "all nine pre-click gates passed; capture bound to scriptId 13 with 101 breakpoints; the click produced the expected same-document navigation (mouseReleased itself timed out after 25 s); the machine shut down while the runner waited for the next-page response, before the capture records were read",
         "pageLoads": 1,
-        "clicks": 0,
-        "unitsConsumed": 1,
-        "remainingBudget": 82,
-        "captureStarted": false,
+        "clicks": 1,
+        "unitsConsumed": 2,
+        "remainingBudget": 80,
+        "ledgerWrittenBy": "opus-from-raw-counters",
+        "captureStarted": true,
         "configuredConfidence": "high",
-        "documentMatched": true,
-        "connect": "connected",
-        "targetScriptUnique": true,
         "businessSiteCounts": null,
         "referenceComparison": null,
         "validation": null,
@@ -57,8 +57,8 @@
           "afterClick": null,
           "afterApply": null
         },
-        "raw": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/observed/raw-run.j-20261128-02.json",
-        "summary": "test/acceptance/p47-j-l1-sites-j-20261128-02.json"
+        "raw": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/observed/raw-run.j-20261128-03.json",
+        "summary": "test/acceptance/p47-j-l1-sites-j-20261128-03.json"
       },
       "report": "docs/PHASE4.7-L1-QCCQCC-REPORT.md",
       "authorization": "user confirmed the right to test; anonymous access",
@@ -68,7 +68,8 @@
         "the reference covers literal two argument call sites of the _0x374d alias family only",
         "H1 independent node:vm reference: 823/823 values match call-sites.json; the 13 calls inside the decoder rotation expression were recorded at call time",
         "H2 expected classification marks the 13 decoder-bootstrap/rotation calls as safe-rejection and the 810 app calls as expected correct replacement; L1 status remains blocked",
-        "2026-11-28 the live hpailist-2 script no longer matches the archive (version-mismatch); a new archive and a new independent reference are needed before L1 can measure business sites"
+        "2026-11-28 the live hpailist-2 script no longer matches the archive (version-mismatch); a new archive and a new independent reference are needed before L1 can measure business sites",
+        "2026-11-28 the live version is archived as run-20261128T0454Z; its independent reference (H1/H2 method) is still to be built, and L1 business-site measurements on it are still missing"
       ],
       "referenceClassification": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/reference/expected-classification.json",
       "referenceVm": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/reference/call-sites.vm.json",
@@ -111,6 +112,57 @@
           },
           "raw": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/observed/raw-run.j-20261128-01.json",
           "summary": "test/acceptance/p47-j-l1-sites-j-20261128-01.json"
+        },
+        {
+          "runId": "j-20261128-02",
+          "stop": "version-mismatch",
+          "detail": "live hpailist-2 sha256 474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91 (255976 chars, 256819 bytes) differs from the archive cc7a8127fa8a5d17289a953e11d82ff528fe9ea42276810c5f03371abf760daf (255977 chars, 256820 bytes)",
+          "pageLoads": 1,
+          "clicks": 0,
+          "unitsConsumed": 1,
+          "remainingBudget": 82,
+          "captureStarted": false,
+          "configuredConfidence": "high",
+          "documentMatched": true,
+          "connect": "connected",
+          "targetScriptUnique": true,
+          "businessSiteCounts": null,
+          "referenceComparison": null,
+          "validation": null,
+          "dryRunCandidates": null,
+          "appliedReplacements": null,
+          "liveSourceSha256": {
+            "beforeCapture": "474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91",
+            "afterClick": null,
+            "afterApply": null
+          },
+          "raw": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/observed/raw-run.j-20261128-02.json",
+          "summary": "test/acceptance/p47-j-l1-sites-j-20261128-02.json"
+        }
+      ],
+      "archiveVersions": [
+        {
+          "runId": "20261110T1458Z",
+          "path": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/script.js",
+          "sha256": "cc7a8127fa8a5d17289a953e11d82ff528fe9ea42276810c5f03371abf760daf",
+          "bytes": 256820,
+          "qccJsWebVer": "2026.10.21.1",
+          "capturedBy": "skill (network response body)",
+          "referenceReady": true
+        },
+        {
+          "runId": "20261128T0454Z",
+          "path": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/script.js",
+          "sha256": "474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91",
+          "bytes": 256819,
+          "qccJsWebVer": "2026.11.4.1",
+          "capturedBy": "ob-recover L1 runner (Debugger.getScriptSource, UTF-8), run j-20261128-03",
+          "referenceReady": false,
+          "diffAgainst20261110T1458Z": "only the QccJsWebVer string at offsets 73-76 (old \"0.21\", new \"1.4\"); 255900 trailing characters identical; no per-request content",
+          "liveObservations": [
+            "j-20261128-02 (scriptId 16)",
+            "j-20261128-03 (scriptId 13)"
+          ]
         }
       ]
     },

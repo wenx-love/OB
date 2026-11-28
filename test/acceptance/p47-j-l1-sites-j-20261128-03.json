@@ -1,0 +1,30 @@
+{
+  "runId": "j-20261128-03",
+  "reason": null,
+  "budget": {
+    "unit": "page navigation (original counting rule, unchanged)",
+    "ledgerRemainingBefore": 82,
+    "plannedUnits": 2,
+    "pageLoads": 1,
+    "clicks": 1,
+    "providerInitiatedBusinessReplays": 0
+  },
+  "sourceHashes": {
+    "beforeCapture": "474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91",
+    "afterClick": null,
+    "afterApply": null
+  },
+  "archiveSha256": "cc7a8127fa8a5d17289a953e11d82ff528fe9ea42276810c5f03371abf760daf",
+  "expectedBusinessPositions": 810,
+  "validation": null,
+  "dryRun": null,
+  "applied": null,
+  "measurement": "not-measured",
+  "measurementReason": "missing a target capture, same-document click, bound script identity or matching live hashes",
+  "counts": null,
+  "comparison": null,
+  "positions": null,
+  "archiveRun": "run-20261110T1458Z",
+  "decoderEntry": "0:368",
+  "rawSha256": "856be67341ee37645d15baa00f29987ce5a73f5912a418685a8920dd11a8f0d8"
+}

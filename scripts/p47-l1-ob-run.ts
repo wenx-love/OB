@@ -13,7 +13,11 @@ import { createHash } from 'node:crypto';
 const ROOT = 'D:/Projects/ob-recover';
 const DIST = ROOT + '/dist';
 const SITE = ROOT + '/test/fixtures/real-ob-sites/l1-qccqcc-hangzhou';
-const RUN = SITE + '/run-20261110T1458Z';
+// The archive version this run is tied to (2026-11-28: run-20261128T0454Z holds the live version QccJsWebVer 2026.11.4.1).
+const ARCHIVE_RUN = process.env.ARCHIVE_RUN || 'run-20261110T1458Z';
+if (!/^run-\d{8}T\d{4}Z$/.test(ARCHIVE_RUN) || !existsSync(SITE + '/' + ARCHIVE_RUN + '/script.sha256')) throw new Error('ARCHIVE_RUN must name an existing archive folder with script.sha256');
+const ARCHIVE_ID = ARCHIVE_RUN.slice(4);
+const RUN = SITE + '/' + ARCHIVE_RUN;
 const OBS = RUN + '/observed';
 const RUN_ID = process.env.RUN_ID;
 if (!RUN_ID || !/^[a-zA-Z0-9_-]{1,48}$/.test(RUN_ID) || RUN_ID === 'nextpage3') {
@@ -144,13 +148,14 @@ async function main() {
   const out: Record<string, any> = {
     schema: 'ob-recover.l1-observed-raw/4',
     runId: RUN_ID,
+    archiveRun: ARCHIVE_RUN,
     kind: 'next-page-trigger-run',
     capturedBy: 'ob-recover',
     note: 'real extension, headful dedicated Chrome; programmatic panel operation (element.click) plus ONE real mouse click via Input.dispatchMouseEvent. No judgement here.',
     target: TARGET,
     targetScriptUrl: TARGET_SCRIPT_URL,
     referenceSha256: REF_SHA,
-    versionPolicy: { archiveOnMismatch: ARCHIVE_ON_MISMATCH, archivedReference: { runId: '20261110T1458Z', sha256: REF_SHA } },
+    versionPolicy: { archiveOnMismatch: ARCHIVE_ON_MISMATCH, archivedReference: { runId: ARCHIVE_ID, sha256: REF_SHA } },
     nextButton: { classFromArchivedScript: NEXT_CLS, allNextClsValuesFound: nextClsFound },
     limits: { pageLoads: 1, clicks: 1, tailMs: CLICK_TAIL_MS, hardCapMs: CLICK_HARD_CAP_MS, globalCapMs: GLOBAL_CAP_MS },
     priorEvidence: { before: priorBefore, after: null, unchanged: null },
@@ -225,7 +230,7 @@ async function main() {
       try {
         const lg: any = JSON.parse(readFileSync(LEDGER, 'utf8'));
         if (lg.entries.some((entry: any) => entry.id === RUN_ID)) throw new Error('ledger already contains this RUN_ID');
-        lg.entries.push({ id: RUN_ID, units: budget.unitsConsumed, source: 'written by the runner at the end of the run from its own counters: pageLoads ' + budget.pageLoads + ', clicks ' + budget.clicks, recordedBy: 'runner', stop: out.stop ? out.stop.gate : null, evidenceFile: 'run-20261110T1458Z/observed/raw-run.' + RUN_ID + '.json' });
+        lg.entries.push({ id: RUN_ID, units: budget.unitsConsumed, source: 'written by the runner at the end of the run from its own counters: pageLoads ' + budget.pageLoads + ', clicks ' + budget.clicks, recordedBy: 'runner', stop: out.stop ? out.stop.gate : null, evidenceFile: ARCHIVE_RUN + '/observed/raw-run.' + RUN_ID + '.json' });
         lg.used = Number(lg.used) + budget.unitsConsumed;
         lg.remaining = Number(lg.budget) - lg.used;
         writeFileSync(LEDGER, JSON.stringify(lg, null, 2));
@@ -441,7 +446,7 @@ async function main() {
           dir: 'test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/' + dirName, runId: stamp, evidenceRunId: RUN_ID, scriptUrl: TARGET_SCRIPT_URL, scriptId: r.scriptId,
           chars: r.source.length, bytes: r.bytes, sha256: r.sha256, capturedAt: new Date().toISOString(), userAgent: out.userAgent, chrome: out.chrome,
           capturedBy: 'ob-recover L1 runner: Debugger.getScriptSource through the extension background (debugger-get-source), written as UTF-8; the same text the runner hashes',
-          previousArchive: { runId: '20261110T1458Z', sha256: REF_SHA, chars: SCRIPT_TEXT.length, bytes: Buffer.byteLength(SCRIPT_TEXT, 'utf8'), capturedBy: 'skill (network response body)' },
+          previousArchive: { runId: ARCHIVE_ID, sha256: REF_SHA, chars: SCRIPT_TEXT.length, bytes: Buffer.byteLength(SCRIPT_TEXT, 'utf8'), capturedBy: 'skill (network response body)' },
           diffAgainstPreviousArchive: { commonPrefixChars: prefix, commonSuffixChars: suffix, previousMiddleChars: SCRIPT_TEXT.length - prefix - suffix, liveMiddleChars: r.source.length - prefix - suffix },
           note: 'raw input only. There are no reference values for this version: positions and values must be produced independently (H1 method) before any comparison.',
         };

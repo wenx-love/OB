@@ -202,3 +202,20 @@ I1 在归档脚本上复现过 0 候选。验证层将函数内的冲突扩展�
 **下一步需要用户决定**　有两个选项：一是在版本不一致时保存在线脚本，形成新的归档版本，由 DeepSeek 按 H1 方法重建独立参考，再做一次测量；二是 L1 到此为止。第一种做法要修改运行器的记录范围，还要再消耗预算。
 
 运行命令：`$env:RUN_ID='j-20261128-02'` 后执行 `.\node_modules\.bin\tsx.cmd scripts/p47-l1-ob-run.ts`。离线统计：`node scripts/p47-l1-observation-summary.mjs j-20261128-02 test/acceptance/p47-j-l1-sites-j-20261128-02.json`，结果为 `not-measured`。[本次原始记录](../test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/observed/raw-run.j-20261128-02.json) · [离线统计](../test/acceptance/p47-j-l1-sites-j-20261128-02.json) · [预算台账](../test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/budget-ledger.json)
+
+## 11. 2026-11-28 新版本归档与第三次启动 · J（Opus 代 Codex）
+
+**L1 保持 `blocked`：数据因本机关机丢失。** 用户在第 10 节后选择 A：版本不一致时，把在线脚本存为新的归档版本，并继续测量。运行器为此增加了可选开关 `ARCHIVE_ON_MISMATCH=1`，默认行为不变，仍在不一致时停止（提交 `92302c3`）。运行号为 `j-20261128-03`。
+
+**新版本**　在线哈希仍为 `474a639f…`。它与第 10 节相隔约 24 分钟，两次页面加载、两个不同的 `scriptId`（16、13），哈希相同，说明不是每次请求都会变的内容。与 2026-11-10 的归档相比，只有服务端生成的版本串不同：`QccJsWebVer` 由 `2026.10.21.1` 改为 `2026.11.4.1`，位于偏移 73–76。其余 255900 个字符逐字相同，包括全部混淆代码。因此新版本中每个调用点的列号都是旧列号减 1，内层 `_0x374d` 的入口由 `0:368` 变为 `0:367`。新版本已独占写入 `run-20261128T0454Z/`：`script.js`、`script.sha256` 和 `capture.json`。`capture.json` 记录 UA、来源和与旧版的差异长度，不含差异文本。差异经人工核对，只是版本号，没有每次请求都会变的内容。
+
+**运行经过**　目标页加载正常，九项点击前闸门全部通过。捕获绑定到 `scriptId` 13，共 101 个断点，只在目标脚本上。唯一一次真实点击产生了预期的同文档翻页，`navigatedWithinDocument` 为 1。其中 `mouseReleased` 指令本身在 25 秒后超时，可能是页面在捕获断点上暂停所致，没有重试。随后，运行器在等待下一页响应时，本机关机。捕获记录只在那个 Chrome 的内存里，还没来得及读出，所以没有任何观测数据。运行器也没来得及写台账，由 Opus 按原始记录里运行器自己的计数补记：页面加载 1、点击 1，共 2 个单位，余额 80，记账方式注明为 `opus-from-raw-counters`。原始记录没有改动，其中 `stop` 为空；7 份旧原始记录前后一致。
+
+| 指标 | 本次结果 |
+| --- | --- |
+| 导航、点击、业务请求重放 | 1、1、0 |
+| 预算 | 消耗 2，余额 80 |
+| 业务位置观测次数、与参考对照、验证、预检、应用 | 未测：数据随关机丢失 |
+| 在线源码 SHA-256 | 捕获前 `474a639f…`，等于新归档；点击后与应用后未测 |
+
+**下一步**　①DeepSeek 按 H1/H2 的方法，为 `run-20261128T0454Z` 独立重建参考与期望分类。可预期的交叉核对是：823 个位置的列号整体减 1，值不变。②经用户授权后，用 `ARCHIVE_RUN=run-20261128T0454Z` 再跑一次，最多 2 个单位。这次运行以新归档为准，不再归档。离线统计用 `ARCHIVE_RUN=run-20261128T0454Z node scripts/p47-l1-observation-summary.mjs <RUN_ID>`，统计脚本已改为从所属归档推导解码器入口。[原始记录](../test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/observed/raw-run.j-20261128-03.json) · [新归档](../test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/capture.json) · [离线统计](../test/acceptance/p47-j-l1-sites-j-20261128-03.json)
