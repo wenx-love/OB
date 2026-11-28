@@ -23,6 +23,8 @@ const MAX_CALLSITE_OPTIONS = 200;
 const MAX_BATCH_EVAL = 60;
 /** 断点时最多读取多少个对象映射里的解码调用（只读缓存，不求值） */
 const MAX_DEP_READS = 2000;
+/** 断点时最多读取多少个脚本其他位置的解码调用（只读缓存，不求值） */
+const MAX_REST_READS = 5000;
 const MAX_RECORDS_SHOWN = 30;
 const MAX_RECORDS_KEPT = 100;
 
@@ -450,7 +452,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
    * M 行：只读地从解码函数的私有缓存取值。有可证明的缓存时才走这条路；读到的值经与手动求值相同的计划、指纹探针和记录组装进入验证。
    * 返回 null 表示这个解码函数没有可证明的缓存（调用方改用求值）。
    */
-  async function readFromCache(frame: ManualFrameInfo, script: DiscoveredScript, choice: CallSiteChoice, perPause: Map<string, any>, quiet = false): Promise<{ ok: boolean; waiting?: boolean; line: string } | null> {
+  async function readFromCache(frame: ManualFrameInfo, script: DiscoveredScript, choice: CallSiteChoice, perPause: Map<string, any>, quiet = false, rootFirst = false): Promise<{ ok: boolean; waiting?: boolean; line: string } | null> {
     const vs: ValidationScript = { scriptId: script.scriptId, source: script.source as string, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const ek = script.scriptId + ':' + choice.entry.lineNumber + ':' + choice.entry.columnNumber;
     if (!cachePlans.has(ek)) cachePlans.set(ek, cacheReadPlanFor(vs, choice.entry));
@@ -469,8 +471,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       }
       return { name, res: perPause.get(k) };
     };
-    let got = await read(callee);
-    if (!got.res.success) got = await read(plan.expression.slice(0, plan.expression.indexOf('(')));
+    const root = plan.expression.slice(0, plan.expression.indexOf('('));
+    let got = await read(rootFirst ? root : callee);
+    if (!got.res.success) got = await read(rootFirst ? callee : root);
     if (!got.res.success) return { ok: false, line: '❌ ' + plan.callText + '：读不到解码函数的缓存（' + got.res.error + '）' };
     const key = cacheKeyFor(r, plan.args, got.res.element ?? null);
     if (key === null) return { ok: false, line: '❌ ' + plan.callText + '：算不出缓存键' };
@@ -503,12 +506,16 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const vsAll: ValidationScript = { scriptId: pc.script.scriptId, source: pc.script.source as string, url: pc.script.url, startLine: pc.script.startLine, startColumn: pc.script.startColumn };
     const objRanges = objectLiteralRangesForPause(vsAll, pc.frame.location);
     const deps = objRanges.length === 0 ? [] : allChoices.filter((c) => c.rank !== 0 && objRanges.some((o) => c.start >= o.start && c.start < o.end)).slice(0, MAX_DEP_READS);
-    if (targets.length === 0 && deps.length === 0) return;
+    // 脚本其他位置的调用点：页面运行到断点时已经执行过的解码调用，值都在缓存里。只读缓存（不求值），汇总显示
+    const depSet = new Set(deps);
+    const rest = allChoices.filter((c) => c.rank !== 0 && !depSet.has(c)).slice(0, MAX_REST_READS);
+    if (targets.length === 0 && deps.length === 0 && rest.length === 0) return;
     autoRunning = true;
     busy = true;
     updateControls();
     const lines: string[] = [];
     let ok = 0;
+    const t0 = performance.now();
     const perPause = new Map<string, any>();
     try {
       for (const c of targets) {
@@ -518,6 +525,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         lines.push(r.line);
         setResult('断点命中，正在自动分析当前函数：' + lines.length + ' / ' + targets.length + ' …');
       }
+      const tTargets = performance.now();
       let depOk = 0;
       let depWait = 0;
       const depFail: string[] = [];
@@ -535,10 +543,32 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         ...depFail.slice(0, 3),
       ];
       if (depOk > 0) ctx.log('info', '断点暂停后从解码函数缓存读出对象映射里的 ' + depOk + ' 个值');
+      const tDeps = performance.now();
+      let restOk = 0;
+      let restWait = 0;
+      const restFail: string[] = [];
+      for (let i = 0; i < rest.length; i++) {
+        const r = await readFromCache(pc.frame, pc.script, rest[i], perPause, true, true);
+        if (r === null) continue;
+        if (r.ok) restOk++;
+        else if (r.waiting) restWait++;
+        else restFail.push(r.line);
+        if (i % 50 === 0) setResult('断点命中，正在读取脚本其他位置已解码过的值：' + (i + 1) + ' / ' + rest.length + ' …');
+      }
+      const restLines = rest.length === 0 ? [] : [
+        '',
+        '脚本其他位置：' + rest.length + ' 个解码调用，' + restOk + ' 个页面已解码过（从缓存读出）' + (restWait ? '，' + restWait + ' 个还没执行过' : '') + (restFail.length ? '，' + restFail.length + ' 个失败' : '') + '。',
+        ...restFail.slice(0, 3),
+      ];
+      if (restOk > 0) ctx.log('info', '断点暂停后从解码函数缓存读出脚本其他位置的 ' + restOk + ' 个值');
+      const tRest = performance.now();
       ctx.onCapturesChanged();
+      const tNotify = performance.now();
       let applied = '';
-      if (ok + depOk > 0 && ctx.autoApply) applied = await ctx.autoApply();
-      setResult(['断点命中后自动分析当前函数：' + targets.length + ' 个调用点，' + ok + ' 个取得已确认的值。', ...lines, ...depLines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
+      if (ok + depOk + restOk > 0 && ctx.autoApply) applied = await ctx.autoApply();
+      const tApplied = performance.now();
+      ctx.log('info', '自动分析耗时：当前函数 ' + Math.round(tTargets - t0) + 'ms，对象映射 ' + Math.round(tDeps - tTargets) + 'ms，其他位置 ' + Math.round(tRest - tDeps) + 'ms，通知 ' + Math.round(tNotify - tRest) + 'ms，验证与应用 ' + Math.round(tApplied - tNotify) + 'ms');
+      setResult(['断点命中后自动分析当前函数：' + targets.length + ' 个调用点，' + ok + ' 个取得已确认的值。', ...lines, ...depLines, ...restLines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
     } catch (e: any) {
       setResult(['❌ 自动分析出错：' + errText(e), ...lines].join(NL));
     } finally {

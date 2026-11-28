@@ -122,10 +122,11 @@ const isLiteralValue = (v: t.Node): boolean =>
  * 没有嵌套的 with / 直接 eval。参数不是字面量（代码未知）或解析失败时不行。返回不行的原因，可以时返回 null。
  */
 const evalCache = new WeakMap<t.Node, Map<string, string | null>>();
-function evalBlocksProof(block: t.Node, name: string): string | null {
+function evalBlocksProof(block: t.Node, name: string, ownKeys: Set<string>): string | null {
   let byName = evalCache.get(block);
   if (!byName) { byName = new Map(); evalCache.set(block, byName); }
-  if (byName.has(name)) return byName.get(name)!;
+  const ck = name + '|' + [...ownKeys].join(',');
+  if (byName.has(ck)) return byName.get(ck)!;
   let reason: string | null = null;
   t.traverseFast(block, (n) => {
     if (reason) return;
@@ -133,14 +134,14 @@ function evalBlocksProof(block: t.Node, name: string): string | null {
     if (!t.isCallExpression(n) || !t.isIdentifier(n.callee, { name: 'eval' })) return;
     const arg = n.arguments[0];
     if (n.arguments.length !== 1 || !t.isStringLiteral(arg)) { reason = '所在函数里有参数不是字符串字面量的直接 eval，执行的代码未知'; return; }
-    reason = evalCodeProblem(arg.value, name);
+    reason = evalCodeProblem(arg.value, name, ownKeys);
   });
-  byName.set(name, reason);
+  byName.set(ck, reason);
   return reason;
 }
 
 /** 直接 eval 字符串里的代码会不会改写 name；没问题时返回 null */
-function evalCodeProblem(code: string, name: string): string | null {
+function evalCodeProblem(code: string, name: string, ownKeys: Set<string>): string | null {
   let ast: File;
   try {
     ast = parseCode(code);
@@ -156,6 +157,10 @@ function evalCodeProblem(code: string, name: string): string | null {
       }
     },
     WithStatement() { problem = problem ?? '直接 eval 的代码里有 with'; },
+    FunctionDeclaration(p) {
+      // 非严格模式下，eval 代码里块中的同名函数声明（Annex B）也会写到外层函数作用域；嵌套函数里的不算
+      if (p.node.id && p.node.id.name === name && !p.getFunctionParent()) problem = problem ?? '直接 eval 的代码里（块中）声明了函数 ' + name + '，会改写原绑定';
+    },
     CallExpression(p) {
       if (t.isIdentifier(p.node.callee, { name: 'eval' })) problem = problem ?? '直接 eval 的代码里还有直接 eval';
     },
@@ -169,6 +174,7 @@ function evalCodeProblem(code: string, name: string): string | null {
       }
       const k = staticKey(m.node as t.MemberExpression);
       if (k !== null && MUTATOR_KEYS.has(k)) problem = '直接 eval 的代码里调用了会改写对象的内置方法 ' + k;
+      else if (k !== null && !ownKeys.has(k) && isCalleeSlot(m)) problem = '直接 eval 的代码里以 ' + name + ' 为 this 调用继承的方法 ' + k;
     },
   });
   return problem;
@@ -180,6 +186,8 @@ function usesThis(fn: t.Function): boolean {
   const visit = (n: t.Node): void => {
     if (found) return;
     if (t.isThisExpression(n)) { found = true; return; }
+    // 直接 eval 的字符串里可能用 this（eval("this.k = …")）
+    if (t.isCallExpression(n) && t.isIdentifier(n.callee, { name: 'eval' })) { found = true; return; }
     for (const k of t.VISITOR_KEYS[n.type] || []) {
       const v = (n as any)[k];
       for (const c of Array.isArray(v) ? v : v ? [v] : []) {
@@ -201,6 +209,8 @@ interface ProxySpec {
   expr: t.Expression;
   /** 处在可能被跳过位置的参数 */
   conditional: Set<string>;
+  /** 直接作为 typeof 操作数的参数：实参若是未声明的标识符，原调用会抛 ReferenceError，内联成 typeof x 就不抛了 */
+  typeofParams: Set<string>;
 }
 
 const proxyCache = new WeakMap<t.Node, ProxySpec | null>();
@@ -225,8 +235,13 @@ function computeProxySpec(fn: t.Node): ProxySpec | null {
   const expr = ret.argument;
   const order: string[] = [];
   const conditional = new Set<string>();
+  const typeofParams = new Set<string>();
   let ok = true;
-  // 按求值顺序遍历；cond 表示所在位置可能被跳过
+  // 原调用先按顺序求值全部实参，再执行函数体。内联后函数体里的操作与实参交错求值，
+  // 所以在最后一个参数求值之前，不允许出现任何可能有副作用的操作（ToNumber / ToPrimitive 会调用 valueOf，
+  // 成员读取可能触发 getter，调用与 new 会执行代码）。逻辑运算、条件、!、typeof、void、===、!== 没有副作用。
+  const effect = (): void => { if (order.length < params.length) ok = false; };
+  // 按求值顺序遍历（操作在操作数之后执行）；cond 表示所在位置可能被跳过
   const visit = (n: t.Node, cond: boolean): void => {
     if (!ok) return;
     if (t.isIdentifier(n)) {
@@ -236,8 +251,19 @@ function computeProxySpec(fn: t.Node): ProxySpec | null {
       return;
     }
     if (t.isStringLiteral(n) || t.isNumericLiteral(n) || t.isBooleanLiteral(n) || t.isNullLiteral(n)) return;
-    if (t.isUnaryExpression(n) && n.operator !== 'delete') { visit(n.argument, cond); return; }
-    if (t.isBinaryExpression(n)) { if (t.isPrivateName(n.left)) { ok = false; return; } visit(n.left, cond); visit(n.right, cond); return; }
+    if (t.isUnaryExpression(n) && n.operator !== 'delete') {
+      if (n.operator === 'typeof' && t.isIdentifier(n.argument)) typeofParams.add(n.argument.name);
+      visit(n.argument, cond);
+      if (n.operator === '+' || n.operator === '-' || n.operator === '~') effect();
+      return;
+    }
+    if (t.isBinaryExpression(n)) {
+      if (t.isPrivateName(n.left)) { ok = false; return; }
+      visit(n.left, cond);
+      visit(n.right, cond);
+      if (n.operator !== '===' && n.operator !== '!==') effect();
+      return;
+    }
     if (t.isLogicalExpression(n)) { visit(n.left, cond); visit(n.right, true); return; }
     if (t.isConditionalExpression(n)) { visit(n.test, cond); visit(n.consequent, true); visit(n.alternate, true); return; }
     if (t.isCallExpression(n) || t.isNewExpression(n)) {
@@ -247,12 +273,14 @@ function computeProxySpec(fn: t.Node): ProxySpec | null {
         if (!t.isExpression(a)) { ok = false; return; } // 展开实参等
         visit(a, cond);
       }
+      effect();
       return;
     }
     if (t.isMemberExpression(n)) {
       visit(n.object, cond);
       if (n.computed) visit(n.property, cond);
       else if (!t.isIdentifier(n.property)) ok = false;
+      effect();
       return;
     }
     ok = false; // this、arguments、函数、赋值、模板、可选链等一律不内联
@@ -261,7 +289,7 @@ function computeProxySpec(fn: t.Node): ProxySpec | null {
   if (!ok) return null;
   // 每个参数恰好一次，且按参数顺序依次求值
   if (order.length !== params.length || order.some((name, i) => name !== params[i])) return null;
-  return { params, expr, conditional };
+  return { params, expr, conditional, typeofParams };
 }
 
 /**
@@ -335,6 +363,15 @@ export const OBJECT_ASSUMPTIONS = [
   '页面没有在 Object.prototype 上添加会改写 this 的方法或访问器',
 ];
 
+/** 成员表达式处在被调用的位置（调用、可选调用、new、标签模板）：被调函数的 this 是对象本身 */
+function isCalleeSlot(m: NodePath): boolean {
+  const p = m.parentPath;
+  if (!p) return false;
+  if ((p.isCallExpression() || p.isOptionalCallExpression() || p.isNewExpression()) && (p.node as any).callee === m.node) return true;
+  if (p.isTaggedTemplateExpression() && p.node.tag === m.node) return true;
+  return false;
+}
+
 /** 成员表达式所处的位置是不是写入（赋值左侧、自增、delete、for-in/of 左侧、解构目标） */
 function isWriteContext(m: NodePath): boolean {
   const p = m.parentPath;
@@ -365,7 +402,11 @@ function checkInert(stmt: NodePath<t.VariableDeclaration>, fnScope: any): void {
       p.skip();
     },
     Class(p) { throw new Reject('init-runs-local-code', '声明里有类定义（静态字段 / 静态块会在声明时执行）'); void p; },
-    CallExpression(p) { if (t.isFunction(p.node.callee)) throw new Reject('init-runs-local-code', '声明里立即调用了本函数里的函数'); },
+    CallExpression(p) {
+      if (t.isFunction(p.node.callee)) throw new Reject('init-runs-local-code', '声明里立即调用了本函数里的函数');
+      // 直接 eval 的代码能调用本函数里的函数（例如 eval("h()")，h 里读对象），在对象建好之前执行
+      if (t.isIdentifier(p.node.callee, { name: 'eval' })) throw new Reject('init-runs-local-code', '对象建好之前，声明里有直接 eval，它的代码能调用本函数里的函数');
+    },
     NewExpression(p) { if (t.isFunction(p.node.callee) || t.isClass(p.node.callee)) throw new Reject('init-runs-local-code', '声明里立即构造了本函数里的函数'); },
     TaggedTemplateExpression(p) { if (t.isFunction(p.node.tag)) throw new Reject('init-runs-local-code', '声明里立即调用了本函数里的函数'); },
     Identifier(p) {
@@ -398,7 +439,11 @@ function prove(info: ObjectInfo): void {
   if (!stmt.isVariableDeclaration() || !body?.isBlockStatement() || !fn?.isFunction() || stmt.listKey !== 'body' || typeof stmt.key !== 'number') {
     throw new Reject('not-function-top', name + ' 的声明不在函数体的语句列表里');
   }
-  const evalProblem = evalBlocksProof(fn.node, name);
+  const ownKeys = new Set<string>();
+  for (const p of (declPath.node.init as t.ObjectExpression).properties) {
+    if (t.isObjectProperty(p) && !p.computed) { if (t.isIdentifier(p.key)) ownKeys.add(p.key.name); else if (t.isStringLiteral(p.key)) ownKeys.add(p.key.value); }
+  }
+  const evalProblem = evalBlocksProof(fn.node, name, ownKeys);
   if (evalProblem) throw new Reject('eval-or-with', evalProblem + '，绑定分析不可信');
   if (!fn.node.params.every((p) => t.isIdentifier(p))) throw new Reject('non-simple-params', '函数参数有默认值、解构或剩余参数');
   // 声明之前只能是函数声明或同样惰性的声明
@@ -421,7 +466,7 @@ function prove(info: ObjectInfo): void {
     if (info.props.has(key)) throw new Reject('duplicate-key', '属性 ' + key + ' 出现了两次');
     if (!t.isExpression(p.value)) throw new Reject('non-plain-literal', '属性 ' + key + ' 的值不是表达式');
     if (t.isFunction(p.value) && !t.isArrowFunctionExpression(p.value) && usesThis(p.value)) {
-      throw new Reject('function-uses-this', '属性 ' + key + ' 的函数用到了 this，调用时可能改写对象');
+      throw new Reject('function-uses-this', '属性 ' + key + ' 的函数用到了 this（或有直接 eval，字符串里可能用 this），调用时可能改写对象');
     }
     info.props.set(key, { prop: p, value: p.value });
   }
@@ -436,6 +481,9 @@ function prove(info: ObjectInfo): void {
     const k = staticKey(m.node as t.MemberExpression);
     if (k !== null && MUTATOR_KEYS.has(k) && !info.props.has(k)) {
       throw new Reject('written', name + '.' + k + ' 是会改写对象的内置方法（第 ' + (r.node.loc?.start.line ?? '?') + ' 行）');
+    }
+    if (k !== null && !info.props.has(k) && isCalleeSlot(m)) {
+      throw new Reject('escapes', '以 ' + name + ' 为 this 调用继承的方法 ' + k + '（例如 valueOf 会返回对象本身，第 ' + (r.node.loc?.start.line ?? '?') + ' 行），对象可能被泄漏后改写');
     }
   }
 }
@@ -517,6 +565,8 @@ export function inlineReadOnlyObjects(ast: File): ReadOnlyObjectResult {
         if (args.length !== spec.params.length || !args.every((a) => t.isExpression(a))) continue;
         const argPaths = call.get('arguments') as NodePath[];
         if (spec.params.some((p, i) => spec.conditional.has(p) && !isSafeArg(argPaths[i]))) continue;
+        // typeof 参数：实参是未声明的标识符时，原调用会抛 ReferenceError，typeof x 不会
+        if (spec.params.some((p, i) => spec.typeofParams.has(p) && t.isIdentifier(args[i]) && !argPaths[i].scope.getBinding((args[i] as t.Identifier).name))) continue;
         const before = { range: range(call.node), original: compact(call.node) };
         const next = instantiate(spec, args as t.Expression[]);
         call.replaceWith(next);

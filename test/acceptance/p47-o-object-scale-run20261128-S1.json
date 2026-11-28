@@ -1,0 +1,270 @@
+{
+  "schema": "ob-recover.o-object-accept/1",
+  "runNo": "20261128-S1",
+  "startedAt": "2026-11-28T14:37:36.421Z",
+  "note": "local controlled page: hpailist-2 archive (run-20261128T0454Z) decoder prefix, the outer IIFE first statement (_0x27a7e9, 319 properties) and _0x12a8a3 verbatim, plus local stubs; no website access",
+  "dist": {
+    "background.js": "29fdd0f1972887475bac9ce4f3adbffa8cf313bf1f3c88714e8946cc18356e17",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "c285c62482f9b78aee5cf98fc7cf4e932897b76954d478de9f8a8d781b651e23",
+    "sandbox.js": "0143a794ec519b22064cf5e736404ca2d7c176bf8c0a82436808e87d4995c0f9"
+  },
+  "page": "2a70071d4a9f28eff7beaa6c3f9f29cf21ddcb95fbfa490da5207d3b9450ff16",
+  "breakpoint": {
+    "line": 12,
+    "column": 952
+  },
+  "userActions": [
+    {
+      "t": "2026-11-28T14:37:48.390Z",
+      "what": "点「连接」"
+    },
+    {
+      "t": "2026-11-28T14:37:48.707Z",
+      "what": "打开受控页"
+    },
+    {
+      "t": "2026-11-28T14:37:49.033Z",
+      "what": "在脚本列表里选中 many-calls-case.js"
+    },
+    {
+      "t": "2026-11-28T14:37:49.041Z",
+      "what": "在 Sources 第 12 行第 952 列（_0x12a8a3 的 case \"6\"：return _0x31841d;）下普通断点"
+    },
+    {
+      "t": "2026-11-28T14:37:49.859Z",
+      "what": "操作页面（触发签名流程 nextPage）"
+    },
+    {
+      "t": "2026-11-28T14:37:49.876Z",
+      "what": "（不悬停、不点任何按钮，只看面板）"
+    },
+    {
+      "t": "2026-11-28T14:37:58.732Z",
+      "what": "切回 OB-Recover 面板查看"
+    },
+    {
+      "t": "2026-11-28T14:38:31.040Z",
+      "what": "在 Sources 点继续运行"
+    }
+  ],
+  "checks": [
+    {
+      "name": "选中脚本并完成静态分析",
+      "pass": true,
+      "actual": "{\"kind\":\"ok\",\"scriptId\":\"8\"}"
+    },
+    {
+      "name": "页面停在用户自己的断点上（_0x12a8a3 的 return _0x31841d;）",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "_0x12a8a3",
+          "line": 11,
+          "col": 952
+        }
+      }
+    },
+    {
+      "name": "断点所在函数用到的对象映射 _0x27a7e9：字面量里的解码调用全部从缓存读出（只读，不求值）",
+      "pass": true,
+      "actual": {
+        "dep": [
+          "165",
+          "165"
+        ],
+        "analysisMs": 9678
+      }
+    },
+    {
+      "name": "断点命中后自动读到 _0x12a8a3 里的解码值（含对象映射的键 vcXIS、iIBYf）",
+      "pass": true,
+      "actual": {
+        "missing": [],
+        "result": "断点命中后自动分析当前函数：9 个调用点，9 个取得已确认的值。\n✅ _0x29ae5c(795,\"yBNh\") → \"iIBYf\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(403,\"oSVl\") → \"init\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(475,\"Yjs6\") → \"updateString\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(732,\"APtb\") → \"Signature\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(402,\"#V@t\") → \"CNBgI\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(638,\"51p5\") → \"uArDW\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(557,\"jJnQ\") → \"WQLSK\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(643,\"SSOs\") → \"split\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(807,\"9YoY\") → \"vcXIS\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n\n断点所在函数用到的对象映射（_0x27a7e9）：165 个解码调用，165 个从缓存读出。\n\n脚本其他位置：823 个解码调用，506 个页面已解码过（从缓存读出），317 个还没执行过。\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: many-calls-case.js [8]\n\n替换数量: 314 / 314\n拒绝数量: 0\n\n已替换：\n  1:20042: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  21:167: _0xa3f0(666,\"jH2b\") → \"GzlIy\"\n  21:188: _0xa3f0(341,\"9YoY\") → \""
+      }
+    },
+    {
+      "name": "右栏 _0x12a8a3 已按执行顺序 0|2|4|3|5|1|6 展开（没有 switch，语句从上到下）",
+      "pass": false,
+      "actual": {
+        "idx": [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1
+        ],
+        "fn": ""
+      }
+    },
+    {
+      "name": "右栏里对象映射的字面量值也已替换：alg: \"SHA1withRSA\"，_0x12a8a3 里不再出现 _0x27a7e9",
+      "pass": false,
+      "actual": ""
+    },
+    {
+      "name": "右栏包装函数已内联（_0x27a7e9.ULCFg(_0x27a7e9.iIBYf(parseInt, x), 0) → parseInt(x) > 0；hextob64(…) 直接调用）",
+      "pass": false,
+      "actual": ""
+    },
+    {
+      "name": "左栏保留原文 _0x27a7e9[_0x29ae5c(807, \"9YoY\")]",
+      "pass": false,
+      "actual": false
+    },
+    {
+      "name": "规模页：脚本其他位置已执行过的解码调用从缓存读出（≥400），没执行过的记为还没执行（≥350）",
+      "pass": false,
+      "actual": {
+        "rest": [
+          "823",
+          "506",
+          "，317 个还没执行过",
+          "317"
+        ],
+        "apply": [
+          "314",
+          "314"
+        ],
+        "analysisMs": 9678
+      }
+    },
+    {
+      "name": "规模页：一次断点自动应用了 600 处以上替换，分析总耗时不超过 20 秒",
+      "pass": false,
+      "actual": {
+        "rest": [
+          "823",
+          "506",
+          "，317 个还没执行过",
+          "317"
+        ],
+        "apply": [
+          "314",
+          "314"
+        ],
+        "analysisMs": 9678
+      }
+    },
+    {
+      "name": "规模页：已执行的函数里解码调用全部替换，未执行的函数里全部保留原调用",
+      "pass": false,
+      "actual": {
+        "executedLeft": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "unexecutedLeft": [
+          0,
+          0,
+          0
+        ],
+        "gen0": ""
+      }
+    },
+    {
+      "name": "右栏统计提示里 _0x27a7e9 不在「未替换的对象映射」中（已证明只读）",
+      "pass": true,
+      "actual": "未纳入视图的规则：\nstring-decoder：按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数\ninline-proxy：代理函数内联改变调用形态，无法逐位置证明与原调用等价\nobject-mapping：CLI 的对象映射推断不检查对象是否被改写；本视图只替换证明为只读的对象（object-constant / object-proxy-call）\ndead-decoder-removal：未观测的调用仍需要解码函数，不能删除\nidentifier-rename：重命名属于推测，会破坏与原文的对应\n\n保留原结构的调度循环：\nL12:145 调度表 _0x554df5 的初值不是字符串字面量的 split（order-not-literal）\n\n已证明只读并替换的对象映射：_0x27a7e9（L10）\n前提：动态键（例如没有运行时证据的解码调用算出的键）在运行时只落在对象自己的属性上，或落在不改写对象的内置方法上；页面没有在 Object.prototype 上添加会改写 this 的方法或访问器"
+    },
+    {
+      "name": "切回 OB-Recover 后两栏都停在断点所在语句 return _0x31841d; 并标出（真实几何：行在可视区内，且已滚离文件开头）",
+      "pass": true,
+      "actual": {
+        "jump": {
+          "orig": {
+            "count": 1,
+            "text": "return _0x31841d;",
+            "paneHeight": 212,
+            "rowHeight": 21,
+            "scrollTop": 12863,
+            "visible": true
+          },
+          "rec": {
+            "count": 1,
+            "text": "return _0x31841d;",
+            "paneHeight": 212,
+            "rowHeight": 21,
+            "scrollTop": 12823,
+            "visible": true
+          }
+        },
+        "hidden": {
+          "recoveredHeight": 0,
+          "devtoolsPanel": null
+        },
+        "devtoolsPanelAtResult": "sources"
+      }
+    },
+    {
+      "name": "自动分析之后页面仍停在用户断点上",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "_0x12a8a3",
+          "line": 11,
+          "col": 952
+        }
+      }
+    },
+    {
+      "name": "继续运行后页面结果不受影响（页面执行的仍是原始脚本）",
+      "pass": true,
+      "actual": "b64(sig[SHA1withRSA|key(PEM)|page2])~2~3~4~2~3~4"
+    }
+  ],
+  "steps": {
+    "setBreakpoint": {
+      "ok": true
+    },
+    "autoResult": "断点命中后自动分析当前函数：9 个调用点，9 个取得已确认的值。\n✅ _0x29ae5c(795,\"yBNh\") → \"iIBYf\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(403,\"oSVl\") → \"init\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(475,\"Yjs6\") → \"updateString\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(732,\"APtb\") → \"Signature\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(402,\"#V@t\") → \"CNBgI\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(638,\"51p5\") → \"uArDW\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(557,\"jJnQ\") → \"WQLSK\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(643,\"SSOs\") → \"split\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n✅ _0x29ae5c(807,\"9YoY\") → \"vcXIS\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n\n断点所在函数用到的对象映射（_0x27a7e9）：165 个解码调用，165 个从缓存读出。\n\n脚本其他位置：823 个解码调用，506 个页面已解码过（从缓存读出），317 个还没执行过。\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: many-calls-case.js [8]\n\n替换数量: 314 / 314\n拒绝数量: 0\n\n已替换：\n  1:20042: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  21:167: _0xa3f0(666,\"jH2b\") → \"GzlIy\"\n  21:188: _0xa3f0(341,\"9YoY\") → \"OhnqH\"\n  21:209: _0xa3f0(392,\"cR92\") → \"paTKl\"\n  21:230: _0xa3f0(560,\"iDPZ\") → \"fjDXN\"\n  21:251: _0xa3f0(377,\"bI8P\") → \"length\"\n  21:272: _0xa3f0(730,\"tkP&\") → \"CeUhe\"\n  21:314: _0xa3f0(1118,\"YR#N\") → \"\\u8C03\\u7528qccAjax\\u51FA\\u9519\\uFF0C\\u7F3A\\u5C11\\u5F15\\u7528Jquery\\u7EC4\\u4EF6\"\n  21:336: _0xa3f0(1099,\"7Pr!\") → \"\\u9875\\u9762\\u5DF2\\u8FC7\\u671F\\uFF0C\\u8BF7\\u5237\\u65B0\\u8BBF\\u95EE\\uFF01\"\n  21:358: _0xa3f0(955,\"hoHi\") → \"getResponseHeader\"\n  …还有 304 处替换\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。",
+    "panelWhileHidden": {
+      "recoveredHeight": 0,
+      "devtoolsPanel": null
+    },
+    "devtoolsPanelAtResult": "sources",
+    "analysisMs": 9678,
+    "rightPaneFunction": "",
+    "statsTitle": "未纳入视图的规则：\nstring-decoder：按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数\ninline-proxy：代理函数内联改变调用形态，无法逐位置证明与原调用等价\nobject-mapping：CLI 的对象映射推断不检查对象是否被改写；本视图只替换证明为只读的对象（object-constant / object-proxy-call）\ndead-decoder-removal：未观测的调用仍需要解码函数，不能删除\nidentifier-rename：重命名属于推测，会破坏与原文的对应\n\n保留原结构的调度循环：\nL12:145 调度表 _0x554df5 的初值不是字符串字面量的 split（order-not-literal）\n\n已证明只读并替换的对象映射：_0x27a7e9（L10）\n前提：动态键（例如没有运行时证据的解码调用算出的键）在运行时只落在对象自己的属性上，或落在不改写对象的内置方法上；页面没有在 Object.prototype 上添加会改写 this 的方法或访问器",
+    "scale": {
+      "rest": [
+        "823",
+        "506",
+        "，317 个还没执行过",
+        "317"
+      ],
+      "apply": [
+        "314",
+        "314"
+      ],
+      "analysisMs": 9678
+    },
+    "jump": {
+      "orig": {
+        "count": 1,
+        "text": "return _0x31841d;",
+        "paneHeight": 212,
+        "rowHeight": 21,
+        "scrollTop": 12863,
+        "visible": true
+      },
+      "rec": {
+        "count": 1,
+        "text": "return _0x31841d;",
+        "paneHeight": 212,
+        "rowHeight": 21,
+        "scrollTop": 12823,
+        "visible": true
+      }
+    }
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "finishedAt": "2026-11-28T14:38:31.347Z"
+}

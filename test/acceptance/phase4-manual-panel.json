@@ -10,9 +10,9 @@
   },
   "dist": {
     "background": "29fdd0f1972887475bac9ce4f3adbffa8cf313bf1f3c88714e8946cc18356e17",
-    "panel": "7da850fd8f79f910f77873ec6b36076fc6081cbadd3631a66c317548ed1f6d7f",
+    "panel": "633768392a2332f9d15484657d9b209f9ad2b231df826052a1648b2fd4668a95",
     "panelHtml": "14aba56719211a182409785b40b267e5aeead244e24bcad956999007001c6ebc",
-    "sandbox": "0143a794ec519b22064cf5e736404ca2d7c176bf8c0a82436808e87d4995c0f9",
+    "sandbox": "2e200dc22e0901a2e31e8a1beab8429ea1448c8c43e40bc2ba0c696ed17b5816",
     "manifest": "469ffd9f70a89aea24dabbd1e20639e8d1a9765de1b301198b4ac9025f9fbf31"
   },
   "phases": {
@@ -249,7 +249,7 @@
   },
   "chrome": "Chrome/155.0.8059.40",
   "extensionId": "ijdobedejfjfindckpgabkamoeenejob",
-  "tabId": 2145234924,
+  "tabId": 1610909280,
   "items": [
     {
       "n": 1,

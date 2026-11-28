@@ -131,6 +131,29 @@ function insideFn(p: NodePath<any>, fn: NodePath<t.Function>): boolean {
  * 函数自己给自己的属性写缓存、自己给自己重新赋值（OB 解码器常见）不算。
  * 局限：只能看到直接修改。通过别名修改（例如旋转函数拿到数组后在别处 push/shift）识别不了。
  */
+/**
+ * 按函数节点缓存的 helperProblems / outerMutableReads。它们只取决于函数本身（AST 按脚本 + 源码缓存，验证与预检不修改 AST），
+ * 断点时批量读缓存会产生上百条同一解码函数的观测，逐条重复分析会让验证与预检慢上数倍。返回副本，调用方可以随意修改。
+ */
+const helperCache = new WeakMap<t.Node, Map<number, HelperReport>>();
+export function helperReportFor(fn: NodePath<t.Function>, depth: number): HelperReport {
+  let byDepth = helperCache.get(fn.node);
+  if (!byDepth) { byDepth = new Map(); helperCache.set(fn.node, byDepth); }
+  let r = byDepth.get(depth);
+  if (!r) {
+    r = { analyzed: [], unresolved: [], blocking: [] };
+    helperProblems(fn, depth, new Set<t.Node>([fn.node]), r);
+    byDepth.set(depth, r);
+  }
+  return { analyzed: [...r.analyzed], unresolved: [...r.unresolved], blocking: [...r.blocking] };
+}
+const outerCache = new WeakMap<t.Node, string[]>();
+export function outerMutableReadsFor(fn: NodePath<t.Function>): string[] {
+  let r = outerCache.get(fn.node);
+  if (!r) { r = outerMutableReads(fn); outerCache.set(fn.node, r); }
+  return [...r];
+}
+
 export function outerMutableReads(fn: NodePath<t.Function>): string[] {
   const found = new Map<string, string>();
   const checked = new Set<string>();

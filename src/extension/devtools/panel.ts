@@ -265,13 +265,13 @@ function selectScript(script: Script, li?: HTMLElement): void {
   // 原始代码（先显示原始，后台格式化）
   renderCodeWithLineNumbers(codeOriginal, script.source);
   statsOriginal.textContent = formatBytes(script.size);
-  applyPauseMark(script, false);
+  applyPauseMark(script, true);
 
   // 异步格式化原始代码（等 sandbox ready）
   if ((script as any)._formatted) {
     renderCodeWithLineNumbers(codeOriginal, (script as any)._formatted);
     statsOriginal.textContent = `${formatBytes((script as any)._formatted.length)} (已格式化)`;
-    applyPauseMark(script, false);
+    applyPauseMark(script, true);
   } else {
     formatOriginal(script);
   }
@@ -377,7 +377,7 @@ function renderRestoredView(script: Script): void {
   }
   showTransforms(script.transforms || []);
   btnCopyRecovered.disabled = false;
-  applyPauseMark(script, false);
+  applyPauseMark(script, true);
 }
 
 btnRecover.addEventListener('click', async () => {
@@ -472,7 +472,7 @@ function formatOriginal(script: Script): void {
       if (activeScript === script) {
         renderCodeWithLineNumbers(codeOriginal, res.code);
         statsOriginal.textContent = `${formatBytes(res.code.length)} (已格式化)`;
-        applyPauseMark(script, false);
+        applyPauseMark(script, true);
       }
     }).catch((err: any) => {
       console.warn('[OB-Recover] Format failed, using simple format:', err.message);
@@ -620,17 +620,27 @@ function markPauseRow(pre: HTMLPreElement, lineIdx: number, scroll: boolean): bo
 const pendingPauseScroll = new Set<HTMLPreElement>();
 
 /** 把这一栏里已标出的断点行滚到中间；栏不可见时记为待滚动 */
+/** 断点跳转的诊断记录（只读，供验收与排查；最多 60 条） */
+const pauseDebug: string[] = [];
+function pauseLog(msg: string): void {
+  pauseDebug.push(Math.round(performance.now()) + ' ' + msg);
+  if (pauseDebug.length > 60) pauseDebug.shift();
+}
+const paneName = (pre: HTMLElement): string => (pre === codeOriginal ? 'L' : 'R');
+
 function scrollToPauseRow(pre: HTMLPreElement): void {
   const row = pre.querySelector<HTMLElement>('tr.code-row.pause-line');
-  if (!row) return;
-  if (pre.clientHeight === 0) { pendingPauseScroll.add(pre); return; }
+  if (!row) { pauseLog(paneName(pre) + ' scroll: no marked row'); return; }
+  if (pre.clientHeight === 0) { pendingPauseScroll.add(pre); pauseLog(paneName(pre) + ' scroll: hidden → pending'); return; }
   pendingPauseScroll.delete(pre);
   const panels = document.getElementById('code-panels');
   if (panels) panels.dataset.syncHold = '1';
   const pr = pre.getBoundingClientRect();
   const rr = row.getBoundingClientRect();
+  const before = pre.scrollTop;
   pre.scrollTop += (rr.top - pr.top) - (pre.clientHeight - rr.height) / 2;
   pre.scrollLeft = 0;
+  pauseLog(paneName(pre) + ' scroll: h=' + pre.clientHeight + ' rowTop=' + Math.round(rr.top - pr.top) + ' rowH=' + Math.round(rr.height) + ' ' + Math.round(before) + '→' + Math.round(pre.scrollTop));
   // 两栏各自的滚动事件在下一帧派发，之后再恢复同步滚动
   if (panels) requestAnimationFrame(() => requestAnimationFrame(() => { delete panels.dataset.syncHold; }));
 }
@@ -638,6 +648,7 @@ function scrollToPauseRow(pre: HTMLPreElement): void {
 const pauseResizeObserver = new ResizeObserver((entries) => {
   for (const e of entries) {
     const pre = e.target as HTMLPreElement;
+    pauseLog(paneName(pre) + ' resize: h=' + pre.clientHeight + ' pending=' + pendingPauseScroll.has(pre) + ' mark=' + !!pauseMark + ' top=' + Math.round(pre.scrollTop));
     if (!pauseMark) { pendingPauseScroll.delete(pre); continue; }
     // 隐藏（面板切走、窄屏标签页切换）：显示回来时 Chrome 会把滚动位置清零，到时重新滚
     if (pre.clientHeight === 0) { if (pre.querySelector('tr.code-row.pause-line')) pendingPauseScroll.add(pre); continue; }
@@ -674,12 +685,14 @@ function revealPause(frame: { scriptId: string; location: { lineNumber: number; 
   const starts = lineStartOffsets(script.source);
   if (line < 0 || line >= starts.length || col < 0) { pauseMark = null; clearPauseRows(); return; }
   pauseMark = { url: script.url, source: script.source, offset: starts[line] + col };
+  pauseLog('reveal: Lh=' + codeOriginal.clientHeight + ' Rh=' + codeRecovered.clientHeight);
   const r = applyPauseMark(activeScript, true);
   if (!isPauseScript(activeScript)) rtLog('info', '断点所在脚本不是当前选中的脚本，未跳转（选中它后会自动标出断点行）');
   else if (!r.original || !r.recovered) rtLog('info', '断点行：' + (r.original ? '' : '左栏未能定位；') + (r.recovered ? '' : '右栏未能定位（还没有还原视图或这一行没有对应位置）'));
 }
 
 function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string): void {
+  pauseLog(paneName(pre) + ' render: h=' + pre.clientHeight + ' top=' + Math.round(pre.scrollTop));
   const lines = code.split('\n');
   const gutterWidth = String(lines.length).length;
   let html = '<table class="code-table"><tbody>';
@@ -1795,15 +1808,12 @@ manualPanel = initManualPanel({
   clearPause: () => { pauseMark = null; pendingPauseScroll.clear(); clearPauseRows(); },
   autoApply: () => new Promise<string>((resolve) => {
     if (!activeScript || btnCapApply.disabled) { resolve(activeScript ? '' : '没有选中的脚本，未自动应用'); return; }
+    // 应用流程结束时（见应用按钮处理函数的 finally）直接回调，不轮询
+    let settled = false;
+    const finish = (text: string) => { if (!settled) { settled = true; resolve(text); } };
+    applyWaiters.push(finish);
+    setTimeout(() => finish('自动应用超时（60 秒）'), 60000);
     btnCapApply.click();
-    const t0 = Date.now();
-    const poll = () => {
-      const text = capApplyResultEl.textContent || '';
-      if (!btnCapApply.disabled && !/正在执行/.test(text)) { resolve(text); return; }
-      if (Date.now() - t0 > 30000) { resolve('自动应用超时（30 秒）'); return; }
-      setTimeout(poll, 100);
-    };
-    setTimeout(poll, 100);
   }),
 });
 rtPort?.postMessage({ type: 'capture-get-state', tabId: inspectedTabId });
@@ -1911,6 +1921,19 @@ try {
 } catch { /* 没有 commands 接口时保留静态提示 */ }
 
 (globalThis as any).__obRecoverPanel = {
+  /** 断点跳转的诊断记录（只读） */
+  getPauseDebug() { return [...pauseDebug]; },
+  /** 只读：对当前全部观测做一次验证与预检，返回候选数与拒绝原因计数（供验收与排查，不应用任何替换） */
+  async dryRunSummary() {
+    const scripts = currentValidationScripts();
+    const caps = allCaptures();
+    const report = validateCaptures(caps, scripts, { captureActive: capIsActive });
+    const dry = await dryRunReplacements(report, scripts);
+    const codes: Record<string, number> = {};
+    const samples: string[] = [];
+    for (const r of dry.rejections) for (const x of r.reasons) { codes[x.code] = (codes[x.code] || 0) + 1; if (samples.length < 8) samples.push(x.code + ': ' + String((r as any).callText ?? '') + ' — ' + x.message); }
+    return { captures: caps.length, groups: report.summary.groups, byStatus: report.summary.byStatus, candidates: dry.candidates.length, rejections: dry.rejections.length, codes, samples };
+  },
   /** 最近 20 次 onNavigated 的文档身份判定（只读，供验收与排查） */
   getNavigationLog() {
     return navLog.map((e) => ({ ...e }));
@@ -2148,6 +2171,9 @@ btnCapDryrun.addEventListener('click', async () => {
 });
 
 // Phase 4: 应用已验证的替换
+/** 等待「应用已验证替换」这一次完成的回调（自动应用用） */
+const applyWaiters: ((text: string) => void)[] = [];
+
 btnCapApply.addEventListener('click', async () => {
   if (!activeScript) {
     capApplyResultEl.textContent = '请先选择一个脚本';
@@ -2164,9 +2190,12 @@ btnCapApply.addEventListener('click', async () => {
     capApplyResultEl.hidden = false;
 
     // 重新验证并执行 dry-run（不能复用过期结果）
+    const tA0 = performance.now();
     const scripts = currentValidationScripts();
     const report = validateCaptures(allCaptures(), scripts, { captureActive: capIsActive });
+    const tA1 = performance.now();
     const dryRunResult = await dryRunReplacements(report, scripts);
+    const tA2 = performance.now();
 
     // script.scriptId 按 URL 回填，存在竞态，页面刷新后也会过期：这里在当前有效的已发现脚本里按 URL + 源码完全相等重新解析，恰好命中一个才继续，否则不做任何替换
     const resolvedScripts = scripts.filter((s) => s.url === script.url && s.source === script.source);
@@ -2218,6 +2247,7 @@ btnCapApply.addEventListener('click', async () => {
 
     // 同一份还原视图：位置级替换与静态化简一起从原文重新计算（与「还原」按钮结果相同）
     const { view } = await refreshRestoredView(script, { script: validationScript, dry: dryRunResult, note: '' });
+    rtLog('info', '应用耗时：验证 ' + Math.round(tA1 - tA0) + 'ms，预检 ' + Math.round(tA2 - tA1) + 'ms，还原视图与渲染 ' + Math.round(performance.now() - tA2) + 'ms');
     const result = view.runtime;
 
     // 显示替换报告
@@ -2276,6 +2306,9 @@ btnCapApply.addEventListener('click', async () => {
   } finally {
     btnCapApply.disabled = false;
     btnCapApply.textContent = '应用已验证替换';
+    // 通知等待这次应用完成的自动应用（不用定时器轮询：面板隐藏时定时器会被压到约每秒一次）
+    const text = capApplyResultEl.textContent || '';
+    for (const done of applyWaiters.splice(0)) done(text);
   }
 });
 

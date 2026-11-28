@@ -26,7 +26,7 @@ import { findCallPathsAt, findFunctionPathsByEntry } from './ast-locate.js';
 import { analyzeFunctionFeatures } from './function-features.js';
 import { fmtValue, getScriptAst, type GroupValidation, type ValidationReason, type ValidationReport, type ValidationScript, type ValidationStatus } from './capture-validation.js';
 import { tryStaticEval } from './deterministic.js';
-import { MAX_HELPER_DEPTH, functionOfBinding, helperProblems, replacementOf, replacementParentProblem, type HelperReport } from './replacement-safety.js';
+import { MAX_HELPER_DEPTH, functionOfBinding, helperReportFor, replacementOf, replacementParentProblem, type HelperReport } from './replacement-safety.js';
 import { resolveCalleeIdentity } from './callee-identity.js';
 
 import { sha256 } from './hash-utils.js';
@@ -208,8 +208,7 @@ export async function dryRunReplacements(report: ValidationReport, scripts: Vali
     const fnPath = fns[0];
 
     const feats = analyzeFunctionFeatures(fnPath);
-    const helpers: HelperReport = { analyzed: [], unresolved: [], blocking: [] };
-    helperProblems(fnPath, MAX_HELPER_DEPTH, new Set<t.Node>([fnPath.node]), helpers);
+    const helpers: HelperReport = helperReportFor(fnPath, MAX_HELPER_DEPTH);
     if (helpers.blocking.length > 0) {
       reject(g, null, [{ code: 'helper-side-effects', message: `被调用的辅助函数存在副作用或外部依赖：${helpers.blocking.slice(0, 3).join('；')}` }]);
       continue;

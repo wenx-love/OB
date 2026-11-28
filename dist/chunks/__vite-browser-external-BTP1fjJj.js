@@ -259,6 +259,30 @@ function insideFn(p, fn) {
   }
   return false;
 }
+const helperCache = /* @__PURE__ */ new WeakMap();
+function helperReportFor(fn, depth) {
+  let byDepth = helperCache.get(fn.node);
+  if (!byDepth) {
+    byDepth = /* @__PURE__ */ new Map();
+    helperCache.set(fn.node, byDepth);
+  }
+  let r = byDepth.get(depth);
+  if (!r) {
+    r = { analyzed: [], unresolved: [], blocking: [] };
+    helperProblems(fn, depth, /* @__PURE__ */ new Set([fn.node]), r);
+    byDepth.set(depth, r);
+  }
+  return { analyzed: [...r.analyzed], unresolved: [...r.unresolved], blocking: [...r.blocking] };
+}
+const outerCache = /* @__PURE__ */ new WeakMap();
+function outerMutableReadsFor(fn) {
+  let r = outerCache.get(fn.node);
+  if (!r) {
+    r = outerMutableReads(fn);
+    outerCache.set(fn.node, r);
+  }
+  return [...r];
+}
 function outerMutableReads(fn) {
   const found = /* @__PURE__ */ new Map();
   const checked = /* @__PURE__ */ new Set();
@@ -1427,9 +1451,8 @@ function checkSingleObservation(script, rec, locs, info, warnings) {
     return fails;
   }
   const fn = fns[0];
-  for (const m of outerMutableReads(fn).slice(0, 3)) bad("outer-mutable-state", m);
-  const h = { analyzed: [], unresolved: [], blocking: [] };
-  helperProblems(fn, MAX_HELPER_DEPTH, /* @__PURE__ */ new Set([fn.node]), h);
+  for (const m of outerMutableReadsFor(fn).slice(0, 3)) bad("outer-mutable-state", m);
+  const h = helperReportFor(fn, MAX_HELPER_DEPTH);
   if (h.blocking.length > 0) bad("helper-side-effects", `被调用的辅助函数存在副作用或外部依赖：${h.blocking.slice(0, 3).join("；")}`);
   if (h.unresolved.length > 0) bad("helper-unresolved", `辅助函数无法完整解析：${h.unresolved.slice(0, 3).join("；")}。单次观测不接受无法解析的辅助函数`);
   if (fails.length === 0 && h.analyzed.length > 0) warnings.push({ code: "helpers-analyzed", message: `已静态分析的辅助函数：${h.analyzed.join(", ")}` });
@@ -1514,10 +1537,31 @@ function evaluateGroup(allRecs, script, minObs, captureActive, allowSingle) {
       status = "insufficient";
       reasons.push({ code: "mixed-success-and-failed", message: `同参数既有成功观测（${observations} 次）也有失败捕获（${failedObservations} 次）：无法区分是函数行为还是捕获过程的问题` });
     } else if (observations < minObs || allowSingle && observations === 1) {
-      const fails = allowSingle && observations === 1 ? checkSingleObservation(script, success[0], locs, fi, warnings) : null;
+      const perPosition = allowSingle && observations === 1 && autoObservations === 0 && locs.length > 1 && success.every((c) => c.origin === "manual" && c.manualSource === "cache-read" && (c.callLocations?.length ?? 0) === 1) && locs.every((l) => success.some((c) => c.callLocations[0].lineNumber === l.lineNumber && c.callLocations[0].columnNumber === l.columnNumber));
+      let fails = null;
+      if (perPosition) {
+        fails = [];
+        const seenWarn = new Set(warnings.map((w) => w.code + "|" + w.message));
+        for (const c of success) {
+          const w = [];
+          for (const f of checkSingleObservation(script, c, c.callLocations, fi, w)) {
+            fails.push({ code: f.code, message: `${c.callLocations[0].lineNumber + 1}:${c.callLocations[0].columnNumber} ${f.message}` });
+          }
+          for (const x of w) {
+            const k = x.code + "|" + x.message;
+            if (!seenWarn.has(k)) {
+              seenWarn.add(k);
+              warnings.push(x);
+            }
+          }
+        }
+      } else if (allowSingle && observations === 1) {
+        fails = checkSingleObservation(script, success[0], locs, fi, warnings);
+      }
       if (fails && fails.length === 0) {
         status = "verified";
         evidence = "single-observation";
+        if (perPosition) reasons.push({ code: "single-observation-per-position", message: `【单次观测 × ${locs.length} 个位置】同一组实参在 ${locs.length} 个调用位置各有一条手动记录，逐个位置通过了下面的单次观测检查` });
         reasons.push({ code: "single-observation-verified", message: `【单次观测】只观测到 1 次，没有多次一致观测作为佐证；以下条件已全部确认：调用位置唯一对应一个 CallExpression，参数完整，返回值完整且可表示为字面量，解码函数可被静态分析且辅助函数已完整解析，未发现状态、时间、随机或函数外可变状态依赖，同参数无冲突，脚本身份无偏移。这不等于多次观测验证：静态分析看不到的别名式修改（例如旋转函数通过别名改写字符串数组）无法排除。` });
       } else {
         status = allowSingle ? "insufficient" : captureActive ? "pending" : "insufficient";
@@ -1951,7 +1995,7 @@ export {
   functionOfBinding as e,
   findFunctionPathsByEntry as f,
   getScriptAst as g,
-  helperProblems as h,
+  helperReportFor as h,
   fmtValue as i,
   resolveFunctionName as j,
   applyPrivateCache as k,

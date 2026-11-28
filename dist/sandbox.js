@@ -1,5 +1,5 @@
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { m as analyzeCallDeterminism, n as isStaticValue, _ as _generate, o as generateCode, p as computeScriptHash, g as getScriptAst, b as findCallPathsAt, d as replacementParentProblem, q as literalTextOf, u as libExports$1, w as generateCodeWithLineOrigins } from "./chunks/__vite-browser-external-BxLh5z-B.js";
+import { m as analyzeCallDeterminism, n as isStaticValue, _ as _generate, o as generateCode, p as computeScriptHash, g as getScriptAst, b as findCallPathsAt, d as replacementParentProblem, q as literalTextOf, u as libExports$1, w as generateCodeWithLineOrigins } from "./chunks/__vite-browser-external-BTP1fjJj.js";
 const traverse$3 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -1573,13 +1573,14 @@ function stripLoc(n) {
 }
 const isLiteralValue = (v) => libExports.isStringLiteral(v) || libExports.isNumericLiteral(v) || libExports.isBooleanLiteral(v) || libExports.isNullLiteral(v) || libExports.isUnaryExpression(v, { operator: "-" }) && libExports.isNumericLiteral(v.argument);
 const evalCache = /* @__PURE__ */ new WeakMap();
-function evalBlocksProof(block, name) {
+function evalBlocksProof(block, name, ownKeys) {
   let byName = evalCache.get(block);
   if (!byName) {
     byName = /* @__PURE__ */ new Map();
     evalCache.set(block, byName);
   }
-  if (byName.has(name)) return byName.get(name);
+  const ck = name + "|" + [...ownKeys].join(",");
+  if (byName.has(ck)) return byName.get(ck);
   let reason = null;
   libExports.traverseFast(block, (n) => {
     if (reason) return;
@@ -1593,12 +1594,12 @@ function evalBlocksProof(block, name) {
       reason = "所在函数里有参数不是字符串字面量的直接 eval，执行的代码未知";
       return;
     }
-    reason = evalCodeProblem(arg.value, name);
+    reason = evalCodeProblem(arg.value, name, ownKeys);
   });
-  byName.set(name, reason);
+  byName.set(ck, reason);
   return reason;
 }
-function evalCodeProblem(code, name) {
+function evalCodeProblem(code, name, ownKeys) {
   let ast;
   try {
     ast = parseCode(code);
@@ -1615,6 +1616,9 @@ function evalCodeProblem(code, name) {
     WithStatement() {
       problem = problem ?? "直接 eval 的代码里有 with";
     },
+    FunctionDeclaration(p) {
+      if (p.node.id && p.node.id.name === name && !p.getFunctionParent()) problem = problem ?? "直接 eval 的代码里（块中）声明了函数 " + name + "，会改写原绑定";
+    },
     CallExpression(p) {
       if (libExports.isIdentifier(p.node.callee, { name: "eval" })) problem = problem ?? "直接 eval 的代码里还有直接 eval";
     },
@@ -1628,6 +1632,7 @@ function evalCodeProblem(code, name) {
       }
       const k = staticKey(m.node);
       if (k !== null && MUTATOR_KEYS.has(k)) problem = "直接 eval 的代码里调用了会改写对象的内置方法 " + k;
+      else if (k !== null && !ownKeys.has(k) && isCalleeSlot(m)) problem = "直接 eval 的代码里以 " + name + " 为 this 调用继承的方法 " + k;
     }
   });
   return problem;
@@ -1637,6 +1642,10 @@ function usesThis(fn) {
   const visit = (n) => {
     if (found) return;
     if (libExports.isThisExpression(n)) {
+      found = true;
+      return;
+    }
+    if (libExports.isCallExpression(n) && libExports.isIdentifier(n.callee, { name: "eval" })) {
       found = true;
       return;
     }
@@ -1673,7 +1682,11 @@ function computeProxySpec(fn) {
   const expr = ret.argument;
   const order = [];
   const conditional = /* @__PURE__ */ new Set();
+  const typeofParams = /* @__PURE__ */ new Set();
   let ok = true;
+  const effect = () => {
+    if (order.length < params.length) ok = false;
+  };
   const visit = (n, cond) => {
     if (!ok) return;
     if (libExports.isIdentifier(n)) {
@@ -1687,7 +1700,9 @@ function computeProxySpec(fn) {
     }
     if (libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n) || libExports.isNullLiteral(n)) return;
     if (libExports.isUnaryExpression(n) && n.operator !== "delete") {
+      if (n.operator === "typeof" && libExports.isIdentifier(n.argument)) typeofParams.add(n.argument.name);
       visit(n.argument, cond);
+      if (n.operator === "+" || n.operator === "-" || n.operator === "~") effect();
       return;
     }
     if (libExports.isBinaryExpression(n)) {
@@ -1697,6 +1712,7 @@ function computeProxySpec(fn) {
       }
       visit(n.left, cond);
       visit(n.right, cond);
+      if (n.operator !== "===" && n.operator !== "!==") effect();
       return;
     }
     if (libExports.isLogicalExpression(n)) {
@@ -1723,12 +1739,14 @@ function computeProxySpec(fn) {
         }
         visit(a, cond);
       }
+      effect();
       return;
     }
     if (libExports.isMemberExpression(n)) {
       visit(n.object, cond);
       if (n.computed) visit(n.property, cond);
       else if (!libExports.isIdentifier(n.property)) ok = false;
+      effect();
       return;
     }
     ok = false;
@@ -1736,7 +1754,7 @@ function computeProxySpec(fn) {
   visit(expr, false);
   if (!ok) return null;
   if (order.length !== params.length || order.some((name, i) => name !== params[i])) return null;
-  return { params, expr, conditional };
+  return { params, expr, conditional, typeofParams };
 }
 function isSafeArg(arg) {
   const n = arg.node;
@@ -1786,6 +1804,13 @@ const OBJECT_ASSUMPTIONS = [
   "动态键（例如没有运行时证据的解码调用算出的键）在运行时只落在对象自己的属性上，或落在不改写对象的内置方法上",
   "页面没有在 Object.prototype 上添加会改写 this 的方法或访问器"
 ];
+function isCalleeSlot(m) {
+  const p = m.parentPath;
+  if (!p) return false;
+  if ((p.isCallExpression() || p.isOptionalCallExpression() || p.isNewExpression()) && p.node.callee === m.node) return true;
+  if (p.isTaggedTemplateExpression() && p.node.tag === m.node) return true;
+  return false;
+}
 function isWriteContext(m) {
   const p = m.parentPath;
   if (!p) return false;
@@ -1812,6 +1837,7 @@ function checkInert(stmt, fnScope) {
     },
     CallExpression(p) {
       if (libExports.isFunction(p.node.callee)) throw new Reject2("init-runs-local-code", "声明里立即调用了本函数里的函数");
+      if (libExports.isIdentifier(p.node.callee, { name: "eval" })) throw new Reject2("init-runs-local-code", "对象建好之前，声明里有直接 eval，它的代码能调用本函数里的函数");
     },
     NewExpression(p) {
       if (libExports.isFunction(p.node.callee) || libExports.isClass(p.node.callee)) throw new Reject2("init-runs-local-code", "声明里立即构造了本函数里的函数");
@@ -1848,7 +1874,14 @@ function prove(info) {
   if (!stmt.isVariableDeclaration() || !body?.isBlockStatement() || !fn?.isFunction() || stmt.listKey !== "body" || typeof stmt.key !== "number") {
     throw new Reject2("not-function-top", name + " 的声明不在函数体的语句列表里");
   }
-  const evalProblem = evalBlocksProof(fn.node, name);
+  const ownKeys = /* @__PURE__ */ new Set();
+  for (const p of declPath.node.init.properties) {
+    if (libExports.isObjectProperty(p) && !p.computed) {
+      if (libExports.isIdentifier(p.key)) ownKeys.add(p.key.name);
+      else if (libExports.isStringLiteral(p.key)) ownKeys.add(p.key.value);
+    }
+  }
+  const evalProblem = evalBlocksProof(fn.node, name, ownKeys);
   if (evalProblem) throw new Reject2("eval-or-with", evalProblem + "，绑定分析不可信");
   if (!fn.node.params.every((p) => libExports.isIdentifier(p))) throw new Reject2("non-simple-params", "函数参数有默认值、解构或剩余参数");
   const siblings = body.get("body");
@@ -1871,7 +1904,7 @@ function prove(info) {
     if (info.props.has(key)) throw new Reject2("duplicate-key", "属性 " + key + " 出现了两次");
     if (!libExports.isExpression(p.value)) throw new Reject2("non-plain-literal", "属性 " + key + " 的值不是表达式");
     if (libExports.isFunction(p.value) && !libExports.isArrowFunctionExpression(p.value) && usesThis(p.value)) {
-      throw new Reject2("function-uses-this", "属性 " + key + " 的函数用到了 this，调用时可能改写对象");
+      throw new Reject2("function-uses-this", "属性 " + key + " 的函数用到了 this（或有直接 eval，字符串里可能用 this），调用时可能改写对象");
     }
     info.props.set(key, { prop: p, value: p.value });
   }
@@ -1884,6 +1917,9 @@ function prove(info) {
     const k = staticKey(m.node);
     if (k !== null && MUTATOR_KEYS.has(k) && !info.props.has(k)) {
       throw new Reject2("written", name + "." + k + " 是会改写对象的内置方法（第 " + (r.node.loc?.start.line ?? "?") + " 行）");
+    }
+    if (k !== null && !info.props.has(k) && isCalleeSlot(m)) {
+      throw new Reject2("escapes", "以 " + name + " 为 this 调用继承的方法 " + k + "（例如 valueOf 会返回对象本身，第 " + (r.node.loc?.start.line ?? "?") + " 行），对象可能被泄漏后改写");
     }
   }
 }
@@ -1957,6 +1993,7 @@ function inlineReadOnlyObjects(ast) {
         if (args.length !== spec.params.length || !args.every((a) => libExports.isExpression(a))) continue;
         const argPaths = call.get("arguments");
         if (spec.params.some((p, i) => spec.conditional.has(p) && !isSafeArg(argPaths[i]))) continue;
+        if (spec.params.some((p, i) => spec.typeofParams.has(p) && libExports.isIdentifier(args[i]) && !argPaths[i].scope.getBinding(args[i].name))) continue;
         const before = { range: range(call.node), original: compact(call.node) };
         const next = instantiate(spec, args);
         call.replaceWith(next);

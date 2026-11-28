@@ -22,7 +22,7 @@ import type { CdpPosition } from './capture-plan.js';
 import { parseCode } from './parser.js';
 import { findCallPathsAt, findFunctionPathsByEntry, resolveFunctionName } from './ast-locate.js';
 import { analyzeFunctionFeatures, type FunctionFeatures } from './function-features.js';
-import { fmtValue, helperProblems, MAX_HELPER_DEPTH, outerMutableReads, replacementOf, type HelperReport } from './replacement-safety.js';
+import { fmtValue, helperReportFor, MAX_HELPER_DEPTH, outerMutableReadsFor, replacementOf, type HelperReport } from './replacement-safety.js';
 import { resolveCalleeIdentity } from './callee-identity.js';
 import { applyPrivateCache } from './private-cache.js';
 
@@ -287,9 +287,8 @@ function checkSingleObservation(
     return fails;
   }
   const fn = fns[0];
-  for (const m of outerMutableReads(fn).slice(0, 3)) bad('outer-mutable-state', m);
-  const h: HelperReport = { analyzed: [], unresolved: [], blocking: [] };
-  helperProblems(fn, MAX_HELPER_DEPTH, new Set<any>([fn.node]), h);
+  for (const m of outerMutableReadsFor(fn).slice(0, 3)) bad('outer-mutable-state', m);
+  const h: HelperReport = helperReportFor(fn, MAX_HELPER_DEPTH);
   if (h.blocking.length > 0) bad('helper-side-effects', `被调用的辅助函数存在副作用或外部依赖：${h.blocking.slice(0, 3).join('；')}`);
   if (h.unresolved.length > 0) bad('helper-unresolved', `辅助函数无法完整解析：${h.unresolved.slice(0, 3).join('；')}。单次观测不接受无法解析的辅助函数`);
   if (fails.length === 0 && h.analyzed.length > 0) warnings.push({ code: 'helpers-analyzed', message: `已静态分析的辅助函数：${h.analyzed.join(', ')}` });
@@ -391,10 +390,31 @@ function evaluateGroup(
       status = 'insufficient';
       reasons.push({ code: 'mixed-success-and-failed', message: `同参数既有成功观测（${observations} 次）也有失败捕获（${failedObservations} 次）：无法区分是函数行为还是捕获过程的问题` });
     } else if (observations < minObs || (allowSingle && observations === 1)) {
-      const fails = allowSingle && observations === 1 ? checkSingleObservation(script, success[0], locs, fi, warnings) : null;
+      // 断点时按位置批量读缓存（O 行）：同一组实参出现在多个调用位置，每个位置各有一条手动记录、各有自己的静态调用计划。
+      // 手动记录合起来仍只算 1 次观测（不当作多次一致观测）；单次观测检查逐个位置做，全部通过才算验证。
+      // 只限从解码函数缓存读取的记录（manualSource: cache-read，值是页面自己按这组实参算出的结果）；手动求值的记录仍按原规则。
+      // 只有每个位置都有成功的手动记录、且每条记录恰好对应一个位置时才走这条路，否则仍按整组只能有一个位置处理。
+      const perPosition = allowSingle && observations === 1 && autoObservations === 0 && locs.length > 1
+        && success.every((c) => c.origin === 'manual' && c.manualSource === 'cache-read' && (c.callLocations?.length ?? 0) === 1)
+        && locs.every((l) => success.some((c) => c.callLocations[0].lineNumber === l.lineNumber && c.callLocations[0].columnNumber === l.columnNumber));
+      let fails: ValidationReason[] | null = null;
+      if (perPosition) {
+        fails = [];
+        const seenWarn = new Set(warnings.map((w) => w.code + '|' + w.message));
+        for (const c of success) {
+          const w: ValidationReason[] = [];
+          for (const f of checkSingleObservation(script, c, c.callLocations, fi, w)) {
+            fails.push({ code: f.code, message: `${c.callLocations[0].lineNumber + 1}:${c.callLocations[0].columnNumber} ${f.message}` });
+          }
+          for (const x of w) { const k = x.code + '|' + x.message; if (!seenWarn.has(k)) { seenWarn.add(k); warnings.push(x); } }
+        }
+      } else if (allowSingle && observations === 1) {
+        fails = checkSingleObservation(script, success[0], locs, fi, warnings);
+      }
       if (fails && fails.length === 0) {
         status = 'verified';
         evidence = 'single-observation';
+        if (perPosition) reasons.push({ code: 'single-observation-per-position', message: `【单次观测 × ${locs.length} 个位置】同一组实参在 ${locs.length} 个调用位置各有一条手动记录，逐个位置通过了下面的单次观测检查` });
         reasons.push({ code: 'single-observation-verified', message: `【单次观测】只观测到 1 次，没有多次一致观测作为佐证；以下条件已全部确认：调用位置唯一对应一个 CallExpression，参数完整，返回值完整且可表示为字面量，解码函数可被静态分析且辅助函数已完整解析，未发现状态、时间、随机或函数外可变状态依赖，同参数无冲突，脚本身份无偏移。这不等于多次观测验证：静态分析看不到的别名式修改（例如旋转函数通过别名改写字符串数组）无法排除。` });
       } else {
         status = allowSingle ? 'insufficient' : captureActive ? 'pending' : 'insufficient';

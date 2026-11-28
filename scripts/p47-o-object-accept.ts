@@ -17,16 +17,20 @@ const env = process.env;
 const DIST = env.DIST_OVERRIDE || ROOT + '/dist';
 const RUN_NO = String(env.RUN_NO || Date.now());
 if (!/^[\w-]+$/.test(RUN_NO)) throw new Error('Invalid RUN_NO');
-const OUT = ROOT + '/test/acceptance/p47-o-object-run' + RUN_NO + '.json';
+// PAGE=many-calls-case：规模受控页（scripts/make-many-calls-case.mts 生成），另外检查脚本其他位置的缓存读取
+const PAGE = env.PAGE || 'object-dispatch-case';
+if (!/^[\w-]+$/.test(PAGE)) throw new Error('Invalid PAGE');
+const SCALE = PAGE === 'many-calls-case';
+const OUT = ROOT + '/test/acceptance/p47-o-object' + (SCALE ? '-scale' : '') + '-run' + RUN_NO + '.json';
 const CHROME = env.CHROME_PATH || 'C:/Users/Administrator/AppData/Local/Google/Chrome/Application/chrome.exe';
 const PORT = 9492;
 const HTTP = 8802;
 const ORIGIN = 'http://127.0.0.1:' + HTTP;
-const JS = ORIGIN + '/object-dispatch-case.js';
+const JS = ORIGIN + '/' + PAGE + '.js';
 const RESOLVER_RULES = 'MAP * ~NOTFOUND , EXCLUDE 127.0.0.1';
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const sha = (b: any) => createHash('sha256').update(b).digest('hex');
-const SRC = readFileSync(ROOT + '/test-pages/object-dispatch-case.js', 'utf8');
+const SRC = readFileSync(ROOT + '/test-pages/' + PAGE + '.js', 'utf8');
 const SRC_LINES = SRC.split('\n');
 const BP_LINE = SRC_LINES.findIndex((l) => l.includes('case"6":return _0x31841d;'));
 const BP_COL = BP_LINE >= 0 ? SRC_LINES[BP_LINE].indexOf('return _0x31841d;') : -1;
@@ -70,7 +74,9 @@ function connect(wsUrl: string): Promise<any> {
 /** 右栏里 _0x12a8a3 的函数体（到 window.nextPage 之前） */
 function fnRegion(rec: string): string {
   const a = rec.indexOf('var _0x12a8a3 = function');
-  const b = rec.indexOf('window.nextPage', a);
+  // 规模页在 _0x12a8a3 之后插入了生成函数 gen0…：截到最先出现的那个
+  const ends = ['var gen0 = function', 'window.nextPage'].map((x) => rec.indexOf(x, a)).filter((i) => i > a);
+  const b = ends.length ? Math.min(...ends) : -1;
   return a >= 0 && b > a ? rec.slice(a, b) : '';
 }
 
@@ -86,7 +92,7 @@ async function main(): Promise<void> {
   const server = createServer((req: any, res: any) => {
     const name = String(req.url || '/').split('?')[0].replace(/^\/+/, '');
     const file = ROOT + '/test-pages/' + name;
-    if (!/^object-dispatch-case\.(html|js)$/.test(name) || !existsSync(file)) { res.writeHead(404); res.end('nf'); return; }
+    if ((name !== PAGE + '.html' && name !== PAGE + '.js') || !existsSync(file)) { res.writeHead(404); res.end('nf'); return; }
     res.writeHead(200, { 'Content-Type': name.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(readFileSync(file));
   });
@@ -136,9 +142,9 @@ async function main(): Promise<void> {
     await pn(`document.getElementById('btn-rt-connect').click();1`);
     await until(async () => { const t = await pn(`document.getElementById('rt-debugger-status').textContent`); return typeof t === 'string' && t !== '未连接' && !/连接中/.test(t) ? t : null; }, 20000);
     act('打开受控页');
-    await b.send('Page.navigate', { url: ORIGIN + '/object-dispatch-case.html' }, pageSid);
+    await b.send('Page.navigate', { url: ORIGIN + '/' + PAGE + '.html' }, pageSid);
     await until(async () => (await pn(`Array.from(document.querySelectorAll('#script-list li')).filter(li => li.title === ${JSON.stringify(JS)}).length`)) === 1 ? true : null, 20000);
-    act('在脚本列表里选中 object-dispatch-case.js');
+    act('在脚本列表里选中 ' + PAGE + '.js');
     await pn(`(() => { const m = Array.from(document.querySelectorAll('#script-list li')).find(li => li.title === ${JSON.stringify(JS)}); if (m && !m.classList.contains('active')) m.click(); return 1; })()`);
     const analysed = await until(async () => { const r = await pn(`JSON.stringify(globalThis.__obRecoverPanel.resolveSelected())`); return typeof r === 'string' && /"kind":"ok"/.test(r) ? r : null; }, 60000, 500);
     check('选中脚本并完成静态分析', !!analysed, analysed);
@@ -184,15 +190,49 @@ async function main(): Promise<void> {
     check('左栏保留原文 _0x27a7e9[_0x29ae5c(807, "9YoY")]', origHasRaw, origHasRaw);
     const tip = await pn(`document.getElementById('stats-recovered').title`);
     out.steps.statsTitle = tip;
+    if (SCALE) {
+      out.steps.dryRun = await ev(psid, `globalThis.__obRecoverPanel.dryRunSummary()`, 60000);
+      const logText = String(await pn(`document.getElementById('runtime-log').textContent`));
+      out.steps.timing = [(logText.match(/自动分析耗时：.*?验证与应用 [0-9]+ms/g) || []).slice(-1)[0] || null, (logText.match(/应用耗时：.*?还原视图与渲染 [0-9]+ms/g) || []).slice(-1)[0] || null];
+      console.log('TIMING ' + out.steps.timing);
+      console.log('DRYRUN ' + JSON.stringify(out.steps.dryRun).slice(0, 1500));
+      // 预期：页面加载与签名流程里已执行过的解码调用的第一个实参（jsjiami 的缓存键只取决于它）
+      const callRe = /_0x[0-9a-f]{3,6}\(([0-9]+),"/g;
+      const nsIn = (text: string) => { const out: number[] = []; let mm: RegExpExecArray | null; callRe.lastIndex = 0; while ((mm = callRe.exec(text))) out.push(Number(mm[1])); return out; };
+      const genLines = SRC_LINES.filter((l) => /^ {2}var gen[0-9]+ = function/.test(l));
+      const genIndex = (l: string) => Number(/var gen([0-9]+) =/.exec(l)![1]);
+      const executedText = SRC_LINES[0] + SRC_LINES.filter((l) => l.includes('_0x27a7e9={') || l.includes('var _0x12a8a3 = ')).join('') + genLines.filter((l) => genIndex(l) % 2 === 0).join('');
+      const executedN = new Set(nsIn(executedText));
+      const expectedLeft = genLines.map((l) => nsIn(l).filter((n) => !executedN.has(n)).length);
+      const restExpectedOk = (() => { let ok = 0; for (const l of genLines) for (const n of nsIn(l)) if (executedN.has(n)) ok++; return ok; })();
+      out.steps.expected = { executedDistinctN: executedN.size, expectedLeft, restExpectedOkFromGens: restExpectedOk };
+      const restM = /脚本其他位置：([0-9]+) 个解码调用，([0-9]+) 个页面已解码过（从缓存读出）(，([0-9]+) 个还没执行过)?/.exec(String(result));
+      const applyM = /替换数量: ([0-9]+) \/ ([0-9]+)/.exec(String(result));
+      out.steps.scale = { rest: restM && restM.slice(1), apply: applyM && applyM.slice(1), analysisMs: out.steps.analysisMs };
+      check('规模页：脚本其他位置的解码调用全部有结论（从缓存读出 + 还没执行过 = 总数，没有失败），读出的不少于 400 个', !!restM && Number(restM[2]) + Number(restM[4] || 0) === Number(restM[1]) && Number(restM[2]) >= 400 && !/个失败/.test(String(result).split('脚本其他位置')[1] || ''), { ...out.steps.scale, expected: out.steps.expected });
+      check('规模页：一次断点自动应用了 600 处以上替换，分析总耗时不超过 20 秒', !!applyM && Number(applyM[1]) >= 600 && out.steps.analysisMs < 20000, out.steps.scale);
+      const rec = panes ? panes.rec : '';
+      const region = (i: number) => { const a = rec.indexOf('var gen' + i + ' = function'); const b = rec.indexOf('var gen' + (i + 1) + ' = function', a); return a >= 0 ? rec.slice(a, b > a ? b : a + 4000) : ''; };
+      const alias = (i: number) => '_0xa' + (1000 + i).toString(16) + '(';
+      const actualLeft = genLines.map((l) => { const i = genIndex(l); return region(i).split(alias(i)).length - 1; });
+      const mismatch = actualLeft.map((n, k) => (n === expectedLeft[k] ? null : { gen: genIndex(genLines[k]), expected: expectedLeft[k], actual: n })).filter(Boolean);
+      check('规模页：每个生成函数里剩下的原调用数正好等于没执行过的下标数（执行过的全部替换，没执行过的全部保留）', genLines.length > 0 && mismatch.length === 0, { mismatch: mismatch.slice(0, 5), totalExpectedLeft: expectedLeft.reduce((x, y) => x + y, 0), totalActualLeft: actualLeft.reduce((x, y) => x + y, 0) });
+    }
     check('右栏统计提示里 _0x27a7e9 不在「未替换的对象映射」中（已证明只读）', typeof tip === 'string' && !/未替换的对象映射[\s\S]*_0x27a7e9/.test(tip), String(tip).slice(-600));
 
     // 断点跳转：两栏都停在 return _0x31841d;
     await pn(`(() => { const t = document.querySelector(".dock-tab[data-pane='manual']"); if (t) t.click(); return 1; })()`);
-    const jump: any = await until(async () => {
+    // 轮询到两栏都已滚到断点行（面板刚显示或布局刚变化时，ResizeObserver 回调要等下一次渲染才执行，
+    // 在那之前采样会读到尚未滚动的 0；超时仍未到位才算失败，并保留最后一次采样）
+    let lastJump: any = null;
+    const jump0: any = await until(async () => {
       const j: any = await pn(`(() => { const one = (id) => { const pre = document.getElementById(id); const rows = pre.querySelectorAll('.code-row.pause-line'); const row = rows[0]; if (!row) return { count: 0 }; const pr = pre.getBoundingClientRect(); const rr = row.getBoundingClientRect(); return { count: rows.length, text: row.querySelector('.line-code').textContent.trim(), paneHeight: Math.round(pr.height), rowHeight: Math.round(rr.height), scrollTop: Math.round(pre.scrollTop), visible: pr.height > 0 && rr.height > 0 && rr.top >= pr.top && rr.bottom <= pr.bottom }; }; return { orig: one('code-original'), rec: one('code-recovered') }; })()`);
-      return j && j.orig && j.rec && j.orig.count === 1 && j.rec.count === 1 ? j : null;
+      lastJump = j;
+      return j && j.orig && j.rec && j.orig.count === 1 && j.rec.count === 1 && j.orig.visible && j.rec.visible && j.orig.scrollTop > 0 && j.rec.scrollTop > 0 ? j : null;
     }, 10000, 300);
+    const jump: any = jump0 ?? lastJump;
     out.steps.jump = jump;
+    out.steps.pauseDebug = await pn(`globalThis.__obRecoverPanel.getPauseDebug()`);
     check('切回 OB-Recover 后两栏都停在断点所在语句 return _0x31841d; 并标出（真实几何：行在可视区内，且已滚离文件开头）', !!jump && /return _0x31841d;$/.test(jump.orig.text) && jump.rec.text === 'return _0x31841d;' && jump.orig.visible && jump.rec.visible && jump.orig.scrollTop > 0 && jump.rec.scrollTop > 0, { jump, hidden: out.steps.panelWhileHidden, devtoolsPanelAtResult: out.steps.devtoolsPanelAtResult });
     if (env.SHOT_DIR) {
       await ev(dsid, SHOW('OB-Recover'));

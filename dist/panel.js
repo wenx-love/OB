@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-DTJ_Quub.js";
 import { _ as _traverse$1, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperProblems, M as MAX_HELPER_DEPTH, b as findCallPathsAt, c as resolveCalleeIdentity, d as replacementParentProblem, e as functionOfBinding, t as tryStaticEval, i as fmtValue, j as resolveFunctionName, k as applyPrivateCache, l as lineStartOffsets } from "./chunks/__vite-browser-external-BxLh5z-B.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as replacementParentProblem, e as functionOfBinding, M as MAX_HELPER_DEPTH, t as tryStaticEval, i as fmtValue, j as resolveFunctionName, k as applyPrivateCache, l as lineStartOffsets } from "./chunks/__vite-browser-external-BTP1fjJj.js";
 const STORAGE_KEY = "ob_recover_layout_v1";
 const DEFAULT_PREFS = {
   sidebar: "auto",
@@ -503,8 +503,7 @@ async function dryRunReplacements(report, scripts2, options = {}) {
     }
     const fnPath = fns[0];
     const feats = analyzeFunctionFeatures(fnPath);
-    const helpers = { analyzed: [], unresolved: [], blocking: [] };
-    helperProblems(fnPath, MAX_HELPER_DEPTH, /* @__PURE__ */ new Set([fnPath.node]), helpers);
+    const helpers = helperReportFor(fnPath, MAX_HELPER_DEPTH);
     if (helpers.blocking.length > 0) {
       reject2(g2, null, [{ code: "helper-side-effects", message: `被调用的辅助函数存在副作用或外部依赖：${helpers.blocking.slice(0, 3).join("；")}` }]);
       continue;
@@ -931,6 +930,7 @@ const REQUEST_TIMEOUT_MS = 15e3;
 const MAX_CALLSITE_OPTIONS = 200;
 const MAX_BATCH_EVAL = 60;
 const MAX_DEP_READS = 2e3;
+const MAX_REST_READS = 5e3;
 const MAX_RECORDS_SHOWN = 30;
 const MAX_RECORDS_KEPT = 100;
 function noopPanel() {
@@ -1290,7 +1290,7 @@ function initManualPanel(ctx) {
       updateControls();
     }
   }
-  async function readFromCache(frame, script, choice, perPause, quiet = false) {
+  async function readFromCache(frame, script, choice, perPause, quiet = false, rootFirst = false) {
     const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const ek = script.scriptId + ":" + choice.entry.lineNumber + ":" + choice.entry.columnNumber;
     if (!cachePlans.has(ek)) cachePlans.set(ek, cacheReadPlanFor(vs, choice.entry));
@@ -1308,8 +1308,9 @@ function initManualPanel(ctx) {
       }
       return { name, res: perPause.get(k) };
     };
-    let got = await read(callee);
-    if (!got.res.success) got = await read(plan.expression.slice(0, plan.expression.indexOf("(")));
+    const root = plan.expression.slice(0, plan.expression.indexOf("("));
+    let got = await read(rootFirst ? root : callee);
+    if (!got.res.success) got = await read(rootFirst ? callee : root);
     if (!got.res.success) return { ok: false, line: "❌ " + plan.callText + "：读不到解码函数的缓存（" + got.res.error + "）" };
     const key = cacheKeyFor(r, plan.args, got.res.element ?? null);
     if (key === null) return { ok: false, line: "❌ " + plan.callText + "：算不出缓存键" };
@@ -1333,12 +1334,15 @@ function initManualPanel(ctx) {
     const vsAll = { scriptId: pc.script.scriptId, source: pc.script.source, url: pc.script.url, startLine: pc.script.startLine, startColumn: pc.script.startColumn };
     const objRanges = objectLiteralRangesForPause(vsAll, pc.frame.location);
     const deps = objRanges.length === 0 ? [] : allChoices.filter((c) => c.rank !== 0 && objRanges.some((o) => c.start >= o.start && c.start < o.end)).slice(0, MAX_DEP_READS);
-    if (targets.length === 0 && deps.length === 0) return;
+    const depSet = new Set(deps);
+    const rest = allChoices.filter((c) => c.rank !== 0 && !depSet.has(c)).slice(0, MAX_REST_READS);
+    if (targets.length === 0 && deps.length === 0 && rest.length === 0) return;
     autoRunning = true;
     busy = true;
     updateControls();
     const lines = [];
     let ok = 0;
+    const t0 = performance.now();
     const perPause = /* @__PURE__ */ new Map();
     try {
       for (const c of targets) {
@@ -1348,6 +1352,7 @@ function initManualPanel(ctx) {
         lines.push(r.line);
         setResult("断点命中，正在自动分析当前函数：" + lines.length + " / " + targets.length + " …");
       }
+      const tTargets = performance.now();
       let depOk = 0;
       let depWait = 0;
       const depFail = [];
@@ -1365,10 +1370,32 @@ function initManualPanel(ctx) {
         ...depFail.slice(0, 3)
       ];
       if (depOk > 0) ctx.log("info", "断点暂停后从解码函数缓存读出对象映射里的 " + depOk + " 个值");
+      const tDeps = performance.now();
+      let restOk = 0;
+      let restWait = 0;
+      const restFail = [];
+      for (let i = 0; i < rest.length; i++) {
+        const r = await readFromCache(pc.frame, pc.script, rest[i], perPause, true, true);
+        if (r === null) continue;
+        if (r.ok) restOk++;
+        else if (r.waiting) restWait++;
+        else restFail.push(r.line);
+        if (i % 50 === 0) setResult("断点命中，正在读取脚本其他位置已解码过的值：" + (i + 1) + " / " + rest.length + " …");
+      }
+      const restLines = rest.length === 0 ? [] : [
+        "",
+        "脚本其他位置：" + rest.length + " 个解码调用，" + restOk + " 个页面已解码过（从缓存读出）" + (restWait ? "，" + restWait + " 个还没执行过" : "") + (restFail.length ? "，" + restFail.length + " 个失败" : "") + "。",
+        ...restFail.slice(0, 3)
+      ];
+      if (restOk > 0) ctx.log("info", "断点暂停后从解码函数缓存读出脚本其他位置的 " + restOk + " 个值");
+      const tRest = performance.now();
       ctx.onCapturesChanged();
+      const tNotify = performance.now();
       let applied = "";
-      if (ok + depOk > 0 && ctx.autoApply) applied = await ctx.autoApply();
-      setResult(["断点命中后自动分析当前函数：" + targets.length + " 个调用点，" + ok + " 个取得已确认的值。", ...lines, ...depLines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
+      if (ok + depOk + restOk > 0 && ctx.autoApply) applied = await ctx.autoApply();
+      const tApplied = performance.now();
+      ctx.log("info", "自动分析耗时：当前函数 " + Math.round(tTargets - t0) + "ms，对象映射 " + Math.round(tDeps - tTargets) + "ms，其他位置 " + Math.round(tRest - tDeps) + "ms，通知 " + Math.round(tNotify - tRest) + "ms，验证与应用 " + Math.round(tApplied - tNotify) + "ms");
+      setResult(["断点命中后自动分析当前函数：" + targets.length + " 个调用点，" + ok + " 个取得已确认的值。", ...lines, ...depLines, ...restLines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
     } catch (e) {
       setResult(["❌ 自动分析出错：" + errText(e), ...lines].join(NL));
     } finally {
@@ -1980,11 +2007,11 @@ function selectScript(script, li) {
   if (li) li.classList.add("active");
   renderCodeWithLineNumbers(codeOriginal, script.source);
   statsOriginal.textContent = formatBytes(script.size);
-  applyPauseMark(script, false);
+  applyPauseMark(script);
   if (script._formatted) {
     renderCodeWithLineNumbers(codeOriginal, script._formatted);
     statsOriginal.textContent = `${formatBytes(script._formatted.length)} (已格式化)`;
-    applyPauseMark(script, false);
+    applyPauseMark(script);
   } else {
     formatOriginal(script);
   }
@@ -2061,7 +2088,7 @@ function renderRestoredView(script) {
   }
   showTransforms(script.transforms || []);
   btnCopyRecovered.disabled = false;
-  applyPauseMark(script, false);
+  applyPauseMark(script);
 }
 btnRecover.addEventListener("click", async () => {
   if (!activeScript) return;
@@ -2134,7 +2161,7 @@ function formatOriginal(script) {
       if (activeScript === script) {
         renderCodeWithLineNumbers(codeOriginal, res.code);
         statsOriginal.textContent = `${formatBytes(res.code.length)} (已格式化)`;
-        applyPauseMark(script, false);
+        applyPauseMark(script);
       }
     }).catch((err) => {
       console.warn("[OB-Recover] Format failed, using simple format:", err.message);
@@ -2250,15 +2277,25 @@ function markPauseRow(pre, lineIdx, scroll) {
   const row = pre.querySelector(`tr.code-row[data-ln="${lineIdx}"]`);
   if (!row) return false;
   row.classList.add("pause-line");
-  if (scroll) scrollToPauseRow(pre);
+  scrollToPauseRow(pre);
   return true;
 }
 const pendingPauseScroll = /* @__PURE__ */ new Set();
+const pauseDebug = [];
+function pauseLog(msg) {
+  pauseDebug.push(Math.round(performance.now()) + " " + msg);
+  if (pauseDebug.length > 60) pauseDebug.shift();
+}
+const paneName = (pre) => pre === codeOriginal ? "L" : "R";
 function scrollToPauseRow(pre) {
   const row = pre.querySelector("tr.code-row.pause-line");
-  if (!row) return;
+  if (!row) {
+    pauseLog(paneName(pre) + " scroll: no marked row");
+    return;
+  }
   if (pre.clientHeight === 0) {
     pendingPauseScroll.add(pre);
+    pauseLog(paneName(pre) + " scroll: hidden → pending");
     return;
   }
   pendingPauseScroll.delete(pre);
@@ -2266,8 +2303,10 @@ function scrollToPauseRow(pre) {
   if (panels) panels.dataset.syncHold = "1";
   const pr = pre.getBoundingClientRect();
   const rr = row.getBoundingClientRect();
+  const before = pre.scrollTop;
   pre.scrollTop += rr.top - pr.top - (pre.clientHeight - rr.height) / 2;
   pre.scrollLeft = 0;
+  pauseLog(paneName(pre) + " scroll: h=" + pre.clientHeight + " rowTop=" + Math.round(rr.top - pr.top) + " rowH=" + Math.round(rr.height) + " " + Math.round(before) + "→" + Math.round(pre.scrollTop));
   if (panels) requestAnimationFrame(() => requestAnimationFrame(() => {
     delete panels.dataset.syncHold;
   }));
@@ -2275,6 +2314,7 @@ function scrollToPauseRow(pre) {
 const pauseResizeObserver = new ResizeObserver((entries) => {
   for (const e of entries) {
     const pre = e.target;
+    pauseLog(paneName(pre) + " resize: h=" + pre.clientHeight + " pending=" + pendingPauseScroll.has(pre) + " mark=" + !!pauseMark + " top=" + Math.round(pre.scrollTop));
     if (!pauseMark) {
       pendingPauseScroll.delete(pre);
       continue;
@@ -2298,7 +2338,7 @@ function applyPauseMark(script, scroll) {
   if (s._formatted) leftLine = lineForOffset(s._formattedOrigins, offset);
   else leftLine = lineForOffset(lineStartOffsets(script.source), offset);
   const rightLine = typeof script.recovered === "string" ? lineForOffset(s._recoveredOrigins, offset) : -1;
-  return { original: markPauseRow(codeOriginal, leftLine, scroll), recovered: markPauseRow(codeRecovered, rightLine, scroll) };
+  return { original: markPauseRow(codeOriginal, leftLine), recovered: markPauseRow(codeRecovered, rightLine) };
 }
 function revealPause(frame) {
   const script = discoveredScripts.get(frame.scriptId);
@@ -2318,11 +2358,13 @@ function revealPause(frame) {
     return;
   }
   pauseMark = { url: script.url, source: script.source, offset: starts[line] + col };
-  const r = applyPauseMark(activeScript, true);
+  pauseLog("reveal: Lh=" + codeOriginal.clientHeight + " Rh=" + codeRecovered.clientHeight);
+  const r = applyPauseMark(activeScript);
   if (!isPauseScript(activeScript)) rtLog("info", "断点所在脚本不是当前选中的脚本，未跳转（选中它后会自动标出断点行）");
   else if (!r.original || !r.recovered) rtLog("info", "断点行：" + (r.original ? "" : "左栏未能定位；") + (r.recovered ? "" : "右栏未能定位（还没有还原视图或这一行没有对应位置）"));
 }
 function renderCodeWithLineNumbers(pre, code) {
+  pauseLog(paneName(pre) + " render: h=" + pre.clientHeight + " top=" + Math.round(pre.scrollTop));
   const lines = code.split("\n");
   const gutterWidth = String(lines.length).length;
   let html = '<table class="code-table"><tbody>';
@@ -3175,21 +3217,16 @@ manualPanel = initManualPanel({
       resolve(activeScript ? "" : "没有选中的脚本，未自动应用");
       return;
     }
-    btnCapApply.click();
-    const t0 = Date.now();
-    const poll = () => {
-      const text = capApplyResultEl.textContent || "";
-      if (!btnCapApply.disabled && !/正在执行/.test(text)) {
+    let settled = false;
+    const finish = (text) => {
+      if (!settled) {
+        settled = true;
         resolve(text);
-        return;
       }
-      if (Date.now() - t0 > 3e4) {
-        resolve("自动应用超时（30 秒）");
-        return;
-      }
-      setTimeout(poll, 100);
     };
-    setTimeout(poll, 100);
+    applyWaiters.push(finish);
+    setTimeout(() => finish("自动应用超时（60 秒）"), 6e4);
+    btnCapApply.click();
   })
 });
 rtPort?.postMessage({ type: "capture-get-state", tabId: inspectedTabId });
@@ -3258,6 +3295,24 @@ try {
 } catch {
 }
 globalThis.__obRecoverPanel = {
+  /** 断点跳转的诊断记录（只读） */
+  getPauseDebug() {
+    return [...pauseDebug];
+  },
+  /** 只读：对当前全部观测做一次验证与预检，返回候选数与拒绝原因计数（供验收与排查，不应用任何替换） */
+  async dryRunSummary() {
+    const scripts2 = currentValidationScripts();
+    const caps = allCaptures();
+    const report = validateCaptures(caps, scripts2, { captureActive: capIsActive });
+    const dry = await dryRunReplacements(report, scripts2);
+    const codes = {};
+    const samples = [];
+    for (const r of dry.rejections) for (const x of r.reasons) {
+      codes[x.code] = (codes[x.code] || 0) + 1;
+      if (samples.length < 8) samples.push(x.code + ": " + String(r.callText ?? "") + " — " + x.message);
+    }
+    return { captures: caps.length, groups: report.summary.groups, byStatus: report.summary.byStatus, candidates: dry.candidates.length, rejections: dry.rejections.length, codes, samples };
+  },
   /** 最近 20 次 onNavigated 的文档身份判定（只读，供验收与排查） */
   getNavigationLog() {
     return navLog.map((e) => ({ ...e }));
@@ -3473,6 +3528,7 @@ btnCapDryrun.addEventListener("click", async () => {
     capDryrunEl.hidden = false;
   }
 });
+const applyWaiters = [];
 btnCapApply.addEventListener("click", async () => {
   if (!activeScript) {
     capApplyResultEl.textContent = "请先选择一个脚本";
@@ -3485,9 +3541,12 @@ btnCapApply.addEventListener("click", async () => {
     btnCapApply.textContent = "⏳ 应用中...";
     capApplyResultEl.textContent = "正在执行验证和替换...";
     capApplyResultEl.hidden = false;
+    const tA0 = performance.now();
     const scripts2 = currentValidationScripts();
     const report = validateCaptures(allCaptures(), scripts2, { captureActive: capIsActive });
+    const tA1 = performance.now();
     const dryRunResult = await dryRunReplacements(report, scripts2);
+    const tA2 = performance.now();
     const resolvedScripts = scripts2.filter((s) => s.url === script.url && s.source === script.source);
     if (resolvedScripts.length !== 1) {
       capApplyResultEl.textContent = resolvedScripts.length === 0 ? "当前选中的脚本没有对应的运行时脚本（URL 与源码都相同的已发现脚本）：可能调试器未连接、页面已刷新，或脚本内容与运行时不一致。不做任何替换，请连接调试器并刷新页面后重试。" : `当前选中的脚本对应 ${resolvedScripts.length} 个运行时脚本（URL 与源码都相同），无法唯一确定，不做任何替换。`;
@@ -3528,6 +3587,7 @@ btnCapApply.addEventListener("click", async () => {
       startColumn: script.startColumn
     };
     const { view } = await refreshRestoredView(script, { script: validationScript, dry: dryRunResult, note: "" });
+    rtLog("info", "应用耗时：验证 " + Math.round(tA1 - tA0) + "ms，预检 " + Math.round(tA2 - tA1) + "ms，还原视图与渲染 " + Math.round(performance.now() - tA2) + "ms");
     const result = view.runtime;
     const lines = [
       `✅ Phase 4 位置级替换完成`,
@@ -3579,6 +3639,8 @@ btnCapApply.addEventListener("click", async () => {
   } finally {
     btnCapApply.disabled = false;
     btnCapApply.textContent = "应用已验证替换";
+    const text = capApplyResultEl.textContent || "";
+    for (const done of applyWaiters.splice(0)) done(text);
   }
 });
 function renderCaptureList() {
