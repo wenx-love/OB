@@ -1,0 +1,113 @@
+// Independent review of the e4115d6 private-cache proof.
+//
+// Run: npx vitest run test/private-cache-review.test.ts
+// These are review artifacts. They do not modify src/.
+import { describe, expect, it } from 'vitest';
+import _traverse, { type NodePath } from '@babel/traverse';
+import * as t from '@babel/types';
+import { parseCode } from '../src/core/parser.js';
+import { analyzeFunctionFeatures } from '../src/core/function-features.js';
+import { applyPrivateCache } from '../src/core/private-cache.js';
+
+const traverse = ((_traverse as any).default ?? _traverse) as typeof _traverse;
+
+interface Shape {
+  extraF?: string;
+  tail?: string;
+  calls?: string;
+  extraTop?: string;
+}
+
+function fixture(s: Shape = {}): string {
+  return [
+    'function getArr() { return ["s0", "s1", "s2", "s3"]; }',
+    'function R(c, b) {',
+    '  var arr = getArr();',
+    '  return R = function (i, k) {',
+    '    i = i - 0;',
+    '    var x = arr[i];',
+    '    if (R.ready === undefined) { c = arguments; R.ready = true; }',
+    `    ${s.extraF ?? ''}`,
+    '    var e = arr[0], key = i + e, hit = c[key];',
+    `    ${s.tail ?? 'return !hit ? (x = x + k, c[key] = x) : x = hit, x;'}`,
+    '  }, R(c, b);',
+    '}',
+    `function biz() { var al = R; return ${s.calls ?? 'al(1, "k1") + al(2, "k2") + R(3, "k3")'}; }`,
+    s.extraTop ?? '',
+  ].join('\n');
+}
+
+function analyze(code: string) {
+  const ast = parseCode(code);
+  let fn: NodePath<t.Function> | null = null;
+  traverse(ast, {
+    FunctionExpression(p) {
+      if (!fn && p.parentPath.isAssignmentExpression() && t.isIdentifier(p.parentPath.node.left, { name: 'R' })) {
+        fn = p as NodePath<t.Function>;
+      }
+    },
+  });
+  if (!fn) throw new Error('fixture not found');
+  const before = analyzeFunctionFeatures(fn);
+  const after = applyPrivateCache(fn, before) as any;
+  const blocked = (x: any) => x.blocking.filter((f: any) => f.category === 'outer-state-write').length;
+  return { before: blocked(before), after: blocked(after), proofs: after.privateCaches ?? [] };
+}
+
+const reasons = (r: ReturnType<typeof analyze>) => r.proofs.map((p: any) => p.reason ?? 'ok').join(' | ');
+
+describe('e4115d6 private-cache proof bypasses', () => {
+  it('key is not injective when A[0] is mutated by a called script function', () => {
+    const r = analyze(fixture({
+      extraF: 'mutate(arr);',
+      calls: 'al(1, "k") + al(10, "k")',
+      extraTop: 'var seen = 0; function mutate(a) { if (seen++) a[0] = ""; else a[0] = "0"; }',
+    }));
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+    expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
+  });
+
+  it('a cache hit can return a value different from the cached value', () => {
+    const r = analyze(fixture({
+      tail: 'return !hit ? (x = x + k, c[key] = x) : (x = hit, x = x + k), x;',
+    }));
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+  });
+
+  it('a cache miss can store X and then return a different value', () => {
+    const r = analyze(fixture({
+      tail: 'return !hit ? (x = x + k, c[key] = x, x = x + 1) : (x = hit), x;',
+    }));
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+  });
+
+  it('eval can reassign a call alias before a literal-argument call', () => {
+    const r = analyze(fixture({
+      calls: '(() => { var al = R; eval("al = function () { return \\"other\\"; }"); return al(1, "k1") + al(2, "k2"); })()',
+    }));
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+    expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
+  });
+
+  it('eval can call an alias after reassigning it', () => {
+    const r = analyze(fixture({
+      calls: '(() => { var al = R; eval("al = function () { return 1; }; al(1, \\"k1\\"); al(2, \\"k2\\")"); return 0; })()',
+    }));
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+    expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
+  });
+
+  it('with can shield a call alias from the root binding', () => {
+    const r = analyze(fixture({
+      calls: '(() => { var al = R; with ({ al: function () { return "other"; } }) { return al(1, "k1") + al(2, "k2"); } })()',
+    }));
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+    expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
+  });
+});

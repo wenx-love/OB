@@ -81,6 +81,30 @@ export function programIndex(anyPath: NodePath): ProgramIndex {
     },
     UpdateExpression(p) { if (t.isMemberExpression(p.node.argument)) patch(globalChain(p.node.argument, p.scope)); },
     UnaryExpression(p) { if (p.node.operator === 'delete' && t.isMemberExpression(p.node.argument)) patch(globalChain(p.node.argument, p.scope)); },
+    // K 行第四轮：内置对象被当作值使用（`const A = Array`、`const d = Object.defineProperty`、作为实参传出），之后就能借别名改写，
+    // 静态检查追不到。只放行不会把它交出去的用法：方法调用、直接调用、new、typeof、instanceof/in 的右侧、作为计算属性的键。
+    Identifier(p) {
+      const name = p.node.name;
+      if (!(BUILTIN_ROOTS.has(name) || GLOBAL_ROOTS.has(name)) || !p.isReferencedIdentifier() || p.scope.getBinding(name)) return;
+      let top: NodePath = p;
+      while (top.parentPath?.isMemberExpression() && top.parentPath.node.object === top.node) top = top.parentPath;
+      const chain = globalChain(top.node, p.scope);
+      if (!touchesBuiltin(chain)) return;
+      // 只有能拿来改写内置对象的值才危险：内置对象本身、某个 .prototype、能改写别的对象的函数、写法不确定的计算属性链。
+      // Array.isArray、Array.prototype.indexOf 这类具体方法当作值（特性检测 `Array.isArray || …`）不能借来改写 concat，放行。
+      const rest = GLOBAL_ROOTS.has(chain![0]) ? chain!.slice(1) : chain!;
+      const dangerous = rest.length === 1 || rest[rest.length - 1] === 'prototype' || DEFINE_CALLS.has(rest.join('.')) || rest.includes('[computed]');
+      if (!dangerous) return;
+      const parent = top.parentPath!;
+      const n = parent.node;
+      if ((t.isCallExpression(n) || t.isNewExpression(n)) && n.callee === top.node) return;
+      if (t.isUnaryExpression(n, { operator: 'typeof' })) return;
+      if (t.isBinaryExpression(n) && (n.operator === 'instanceof' || n.operator === 'in') && n.right === top.node) return;
+      if (t.isMemberExpression(n) && n.computed && n.property === top.node) return;
+      if (t.isAssignmentExpression(n) && n.left === top.node) return; // 写入已在 AssignmentExpression 里记录
+      if (t.isUpdateExpression(n) || t.isUnaryExpression(n, { operator: 'delete' })) return;
+      if (built.builtinPatches.length < 20) built.builtinPatches.push(chain!.join('.') + '（被当作值使用）');
+    },
     FunctionDeclaration(p) {
       const name = p.node.id?.name;
       if (!name) return;
@@ -89,6 +113,19 @@ export function programIndex(anyPath: NodePath): ProgramIndex {
       built.functionDecls.set(name, list);
     },
   });
+  // 字面量 eval 里出现内置对象名，按可能改写处理；内容无法读取的 eval 与其他脚本一样属于已知局限
+  for (const e of built.evals) {
+    const arg = e.node.arguments[0];
+    const src = t.isStringLiteral(arg) ? arg.value : t.isTemplateLiteral(arg) && arg.expressions.length === 0 ? arg.quasis[0]?.value.cooked ?? '' : null;
+    if (src === null) continue;
+    try {
+      let hit: string | null = null;
+      traverse(parse(src, { sourceType: 'script' }), {
+        Identifier(q) { if (!hit && (BUILTIN_ROOTS.has(q.node.name) || GLOBAL_ROOTS.has(q.node.name)) && q.isReferencedIdentifier()) { hit = q.node.name; q.stop(); } },
+      });
+      if (hit && built.builtinPatches.length < 20) built.builtinPatches.push(`字面量 eval 里引用了 ${hit}`);
+    } catch { /* 解析失败的 eval 在运行时会抛错，不会执行任何改写 */ }
+  }
   indexCache.set(program.node, built);
   return built;
 }

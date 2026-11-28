@@ -272,3 +272,18 @@ L2 的候选仍为 0，是因为它从页面加载开始捕获：13 个旋转冲
 **面板修复**　L1 第四次运行之所以停在面板内预检之前，是因为面板在 `chrome.devtools.network.onNavigated` 里清空了脚本列表。这个事件在同一文档内的 `pushState` 和 hash 变化时也会触发，而 qccqcc 的「下一页」就是 pushState。现在先读文档身份：读取成功、`location.href` 等于新地址，并且 `timeOrigin` 等于记录值，才保留列表；其余情况都按新文档清空。在判定完成之前到达的脚本，排在判定之后处理。新增受控页 `test-pages/samedoc-nav.*` 和验收脚本 `scripts/p47-samedoc-nav-accept.ts`：旧构建 `20261128-O1` 有 2 项失败，复现了问题；修复后的 `20261128-O3` 5/5 通过。中间一版只比较 timeOrigin，即 `O2`，因为首次读取发生在导航途中而失败，这次运行的记录保留。导航日志显示，真正刷新时身份读取返回空，于是走清空分支。残留风险：真正刷新时，如果读取恰好拿到旧文档、地址又相同，列表会被误保留。这只影响列表显示；捕获目标仍由后台按运行时身份和源码重新解析。
 
 [离线重算](../test/acceptance/p47-j-l1-offline-validate-j-20261128-04-rule3.json) · [同文档导航验收](../test/acceptance/p47-samedoc-nav-run20261128-O3.json)
+
+## 14. 2026-11-28 第 3 条第二轮（K 行第四轮反例）与仍需用户确认的前提
+
+DeepSeek 在 `test/callee-identity-review-builtin.test.ts` 和 `test/private-cache-review.test.ts` 给出 9 个反例，全部已修。
+
+- **内置对象**：能拿来改写内置对象的值，一旦被当作值使用，就按可能改写处理，例如 `const A = Array`、`const d = Object.defineProperty`、把 `Array.prototype` 作为实参传出。这类值包括内置对象本身、某个 `.prototype`、能改写别的对象的函数，以及含计算属性的链。字面量 eval 里出现内置对象名，同样按可能改写处理。`Array.isArray || …`、`if (Array.prototype.indexOf)` 这类特性检测照常放行，qccqcc 因此没有误报。
+- **缓存证明**：
+  - 字符串数组在包装和解码函数里只能被读取。
+  - 键的单射按元素精确判定：没有元素等于「若干位数字 + 另一个元素」（`E + P` 时为另一个元素加若干位数字），元素非空、互不相同，键对应的实参全是整数。
+  - 返回形状严格匹配 `return !L ? (…, C[K] = X) : X = L, X`。
+  - eval 改写别名、别名出现在 with 里，证明都失败。
+
+**仍需用户确认的前提（无法静态证明，已写入每个证明的 `assumptions`）**　qccqcc 的字符串数组在包装之外还会被改动：辅助函数 `_0x3a3a` 被交给加载时的旋转代码，旋转用拼接出来的方法名调用 shift、push、unshift；数组第一个元素的来源变量 `_0xodf` 在初始化之后被改成 `9037`。缓存证明成立的前提是：数组只在辅助函数第一次调用时创建一次，之后只被轮换、不写入新值。实际执行确实如此，旋转只是把元素移到另一端，并且在页面加载时就已完成；但静态检查证明不了这一点。不接受这个前提，qccqcc 就没有替换。
+
+**回归**　`npx vitest run` → 67 个文件，767 通过、5 跳过、0 失败；L3 s0–s5 误替换 0；L1 `j-20261128-04` 离线重算仍为 89 组 verified、90 个候选，与独立参考 90/90 一致（[记录](../test/acceptance/p47-j-l1-offline-validate-j-20261128-04-rule3b.json)）；真实 Chrome 155：作用域 `O16` 15/15、还原视图 `O17` 7/7、同文档导航 `O4` 5/5。dist：panel `7c2b939c4cee`、sandbox `683cc0c9a47a`。

@@ -74,7 +74,8 @@
         "raw": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/observed/raw-run.j-20261128-04.json",
         "summary": "test/acceptance/p47-j-l1-sites-j-20261128-04.json",
         "offlineValidation": "test/acceptance/p47-j-l1-offline-validate-j-20261128-04.json",
-        "offlineValidationRule3": "test/acceptance/p47-j-l1-offline-validate-j-20261128-04-rule3.json"
+        "offlineValidationRule3": "test/acceptance/p47-j-l1-offline-validate-j-20261128-04-rule3.json",
+        "offlineValidationRule3b": "test/acceptance/p47-j-l1-offline-validate-j-20261128-04-rule3b.json"
       },
       "report": "docs/PHASE4.7-L1-QCCQCC-REPORT.md",
       "authorization": "user confirmed the right to test; anonymous access",
@@ -85,7 +86,8 @@
         "H1 independent node:vm reference: 823/823 values match call-sites.json; the 13 calls inside the decoder rotation expression were recorded at call time",
         "H2 expected classification marks the 13 decoder-bootstrap/rotation calls as safe-rejection and the 810 app calls as expected correct replacement; L1 status remains blocked",
         "2026-11-28 the live hpailist-2 script no longer matches the archive (version-mismatch); a new archive and a new independent reference are needed before L1 can measure business sites",
-        "2026-11-28 the live version is archived as run-20261128T0454Z; its independent reference (H1/H2 method) is still to be built, and L1 business-site measurements on it are still missing"
+        "2026-11-28 the live version is archived as run-20261128T0454Z; its independent reference (H1/H2 method) is still to be built, and L1 business-site measurements on it are still missing",
+        "2026-11-28 I2 rule 3 on qccqcc relies on an assumption static analysis cannot prove: the string array is created once at the helper's first call and is only rotated afterwards (the helper is handed to the obfuscated rotation code, and the element source _0xodf is later reassigned to 9037); pending user acceptance"
       ],
       "referenceClassification": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/reference/expected-classification.json",
       "referenceVm": "test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261110T1458Z/reference/call-sites.vm.json",

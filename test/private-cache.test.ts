@@ -13,7 +13,7 @@ const traverse = ((_traverse as any).default ?? _traverse) as typeof _traverse;
 // jsjiami v7 的形状：缓存是包装 R 的形参 c，第一次调用时 c = arguments，键 = 形参 i（减去偏移）+ 数组首元素。
 // 每个反例只破坏一个条件，断言 outer-state-write 仍然阻塞；正例断言阻塞降为备注。
 
-interface Shape { init?: string; key?: string; store?: string; extraF?: string; calls?: string; extraTop?: string; adjust?: string }
+interface Shape { init?: string; key?: string; store?: string; extraF?: string; calls?: string; extraTop?: string; adjust?: string; tail?: string }
 function fixture(s: Shape = {}): string {
   return [
     'function getArr() { return ["s0", "s1", "s2", "s3"]; }',
@@ -25,7 +25,7 @@ function fixture(s: Shape = {}): string {
     `    if (R.ready === undefined) { ${s.init ?? 'c = arguments;'} R.ready = true; }`,
     `    ${s.extraF ?? ''}`,
     `    var e = arr[0], key = ${s.key ?? 'i + e'}, hit = c[key];`,
-    `    return !hit ? (x = x + k, c[key] = ${s.store ?? 'x'}) : x = hit, x;`,
+    `    ${s.tail ?? `return !hit ? (x = x + k, c[key] = ${s.store ?? 'x'}) : x = hit, x;`}`,
     '  }, R(c, b);',
     '}',
     `function biz() { var al = R; return ${s.calls ?? 'al(1, "k1") + al(2, "k2") + R(3, "k3")'}; }`,
@@ -58,7 +58,8 @@ describe('私有取值缓存：正例', () => {
   });
 
   it('键由第二个形参唯一确定（每个 k 只配一个 i）也成立', () => {
-    const r = analyze(fixture({ adjust: '', key: 'k + e' }));
+    // 键里拼了数组元素时，键对应的实参必须是整数（字符串实参 "a"+"bc" 与 "ab"+"c" 会同键）
+    const r = analyze(fixture({ adjust: '', key: 'k + e', calls: 'al(1, 11) + al(2, 12) + R(3, 13)' }));
     expect(r.after).toBe(0);
   });
 
@@ -76,14 +77,18 @@ describe('私有取值缓存：反例（保持阻塞）', () => {
   const cases: Array<[string, Shape, RegExp]> = [
     ['键与参数无关（常量键）', { key: '0' }, /形参/],
     ['同一个键实参配了不同的其余实参（缓存会把 (1,"b") 答成 (1,"a") 的值）', { calls: 'al(1, "a") + al(1, "b")' }, /不同的其余实参/],
-    ['键取自第二个形参，但同一个 k 配了不同的 i', { adjust: '', key: 'k + e', calls: 'al(1, "k") + al(2, "k")' }, /不同的其余实参/],
+    ['键取自第二个形参，但同一个 k 配了不同的 i', { adjust: '', key: 'k + e', calls: 'al(1, 5) + al(2, 5)' }, /不同的其余实参/],
+    ['键拼了数组元素，实参却是字符串（"a"+"bc" 与 "ab"+"c" 同键）', { adjust: '', key: 'k + e', calls: 'al(1, "a") + al(2, "ab")' }, /必须全是整数/],
+    ['字符串数组被传给别的函数（可能被改写）', { extraF: 'touch(arr);' }, /被当作值使用/],
+    ['命中后又改了返回值', { tail: 'return !hit ? (x = x + k, c[key] = x) : (x = hit, x = x + k), x;' }, /命中分支/],
+    ['写入缓存之后又改了返回值', { tail: 'return !hit ? (x = x + k, c[key] = x, x = x + 1) : x = hit, x;' }, /最后一步/],
     ['写入缓存的不是返回值', { store: 'k' }, /返回的值/],
     ['缓存外泄：作为实参传给别的函数', { extraF: 'sink(c);' }, /形式使用/],
     ['缓存在 F 内嵌套的函数里被读取', { extraF: 'var peek = function () { return c[key]; };' }, /嵌套的函数/],
     ['缓存被赋成别的对象', { init: 'c = shared;' }, /新建缓存对象/],
     ['解码函数被当作值传出去', { calls: '[1, 2].map(R).length' }, /当作值/],
     ['以非字面量实参调用', { calls: 'al(Number("1"), "k1")' }, /非字面量/],
-    ['键实参类型不一致（数字与字符串）', { adjust: '', calls: 'al(1, "a") + al("x", "b")' }, /类型不一致/],
+    ['键实参类型不一致（数字与字符串）', { adjust: '', key: 'i + "_"', calls: 'al(1, "a") + al("x", "b")' }, /类型不一致/],
     ['有 ± 调整时出现非数字实参', { calls: 'al("1", "a")' }, /有限数字/],
     ['形参在键之外又被改写', { extraF: 'i = i + 1;' }, /还被改写/],
     ['能看见函数作用域别名的 eval 内容无法读取', { calls: 'al(1, "k1")', extraTop: 'function other(s) { var al2 = R; eval(s); return al2(2, "k2"); }' }, /无法读取/],
@@ -96,6 +101,20 @@ describe('私有取值缓存：反例（保持阻塞）', () => {
       expect(reasonOf(r)).toMatch(reason);
     });
   }
+
+  it('数组元素「数字 + 另一个元素」会同键（1+"6ab" 与 16+"ab"）→ 保持阻塞', () => {
+    const r = analyze(fixture().replace('["s0", "s1", "s2", "s3"]', '["6ab", "ab", "s2", "s3"]'));
+    expect(r.after).toBe(r.before);
+    expect(reasonOf(r)).toMatch(/同键/);
+  });
+
+  it('qccqcc 的证明如实记下两条无法静态证明的前提（数组元素后来被改写、数组被交给旋转代码）', () => {
+    const code = readFileSync('test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/script.js', 'utf8');
+    const fns = findFunctionPathsByEntry(parseCode(code), { lineNumber: 0, columnNumber: 367 } as any);
+    const after: any = applyPrivateCache(fns[0], analyzeFunctionFeatures(fns[0]));
+    expect(after.privateCaches[0].assumptions.join(' | ')).toMatch(/_0xodf/);
+    expect(after.privateCaches[0].assumptions.join(' | ')).toMatch(/只被轮换/);
+  });
 
   it('不是自替换包装（包装委托前读取了缓存形参）→ 不做识别', () => {
     const code = fixture().replace('var arr = getArr();', 'var arr = getArr(); var peek = c;');

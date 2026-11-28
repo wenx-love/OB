@@ -316,6 +316,28 @@ function programIndex(anyPath) {
     UnaryExpression(p) {
       if (p.node.operator === "delete" && libExports.isMemberExpression(p.node.argument)) patch(globalChain(p.node.argument, p.scope));
     },
+    // K 行第四轮：内置对象被当作值使用（`const A = Array`、`const d = Object.defineProperty`、作为实参传出），之后就能借别名改写，
+    // 静态检查追不到。只放行不会把它交出去的用法：方法调用、直接调用、new、typeof、instanceof/in 的右侧、作为计算属性的键。
+    Identifier(p) {
+      const name = p.node.name;
+      if (!(BUILTIN_ROOTS.has(name) || GLOBAL_ROOTS.has(name)) || !p.isReferencedIdentifier() || p.scope.getBinding(name)) return;
+      let top = p;
+      while (top.parentPath?.isMemberExpression() && top.parentPath.node.object === top.node) top = top.parentPath;
+      const chain = globalChain(top.node, p.scope);
+      if (!touchesBuiltin(chain)) return;
+      const rest = GLOBAL_ROOTS.has(chain[0]) ? chain.slice(1) : chain;
+      const dangerous = rest.length === 1 || rest[rest.length - 1] === "prototype" || DEFINE_CALLS.has(rest.join(".")) || rest.includes("[computed]");
+      if (!dangerous) return;
+      const parent = top.parentPath;
+      const n = parent.node;
+      if ((libExports.isCallExpression(n) || libExports.isNewExpression(n)) && n.callee === top.node) return;
+      if (libExports.isUnaryExpression(n, { operator: "typeof" })) return;
+      if (libExports.isBinaryExpression(n) && (n.operator === "instanceof" || n.operator === "in") && n.right === top.node) return;
+      if (libExports.isMemberExpression(n) && n.computed && n.property === top.node) return;
+      if (libExports.isAssignmentExpression(n) && n.left === top.node) return;
+      if (libExports.isUpdateExpression(n) || libExports.isUnaryExpression(n, { operator: "delete" })) return;
+      if (built.builtinPatches.length < 20) built.builtinPatches.push(chain.join(".") + "（被当作值使用）");
+    },
     FunctionDeclaration(p) {
       const name = p.node.id?.name;
       if (!name) return;
@@ -324,6 +346,24 @@ function programIndex(anyPath) {
       built.functionDecls.set(name, list);
     }
   });
+  for (const e of built.evals) {
+    const arg = e.node.arguments[0];
+    const src = libExports.isStringLiteral(arg) ? arg.value : libExports.isTemplateLiteral(arg) && arg.expressions.length === 0 ? arg.quasis[0]?.value.cooked ?? "" : null;
+    if (src === null) continue;
+    try {
+      let hit = null;
+      traverse$1(libExports$1.parse(src, { sourceType: "script" }), {
+        Identifier(q) {
+          if (!hit && (BUILTIN_ROOTS.has(q.node.name) || GLOBAL_ROOTS.has(q.node.name)) && q.isReferencedIdentifier()) {
+            hit = q.node.name;
+            q.stop();
+          }
+        }
+      });
+      if (hit && built.builtinPatches.length < 20) built.builtinPatches.push(`字面量 eval 里引用了 ${hit}`);
+    } catch {
+    }
+  }
   indexCache.set(program.node, built);
   return built;
 }
@@ -772,6 +812,8 @@ function proveCache(fn, root, cache) {
   const init = kb.path.node.init;
   let pId = null;
   let other = null;
+  let integerKeyArgs = false;
+  const assumptions = [];
   if (libExports.isIdentifier(init)) pId = init;
   else if (libExports.isBinaryExpression(init, { operator: "+" })) {
     if (libExports.isIdentifier(init.left) && fn.scope.getBinding(init.left.name)?.kind === "param") {
@@ -793,6 +835,13 @@ function proveCache(fn, root, cache) {
     }
     const ab = fn.scope.getBinding(einit.object.name);
     if (!ab || ab.scope !== outer.scope || ab.constantViolations.length > 0) return bad("缓存键读取的数组不是包装的局部变量");
+    const ro = arrayReadOnlyProblem(ab);
+    if (ro) return bad(ro);
+    const elements = helperArrayElements(ab, assumptions);
+    if (!elements) return bad("无法确认缓存键读取的数组只含字符串字面量");
+    const injective = elementsInjectiveProblem(elements, libExports.isIdentifier(init) || libExports.isBinaryExpression(init) && init.left === pId ? "P+E" : "E+P");
+    if (injective) return bad(injective);
+    integerKeyArgs = true;
   }
   const topLevel = fn.node.body.body;
   const keyStmt = kb.path.parentPath.node;
@@ -811,10 +860,8 @@ function proveCache(fn, root, cache) {
   const ret = returnedLocal(fn);
   if (!ret) return bad("解码函数末尾没有返回一个局部变量");
   if (valueStores.some((x) => x !== ret)) return bad("写入缓存的值不是函数返回的值");
-  for (const lb of reads) {
-    const hit = ret.constantViolations.some((v) => libExports.isAssignmentExpression(v.node, { operator: "=" }) && libExports.isIdentifier(v.node.right, { name: lb.identifier.name }));
-    if (!hit) return bad("读出的缓存值没有作为返回值");
-  }
+  const shape = returnShapeProblem(fn, name, ret, reads, writes);
+  if (shape) return bad(shape);
   const calls = collectCalls(root, outer);
   if (!calls.ok) return bad(calls.reason);
   const byKey = /* @__PURE__ */ new Map();
@@ -824,13 +871,102 @@ function proveCache(fn, root, cache) {
     const pk = args[j];
     types.add(pk.type);
     if (adjusted && (!libExports.isNumericLiteral(pk) || !Number.isFinite(pk.value))) return bad("键对应的实参不全是有限数字");
+    if (integerKeyArgs && (!libExports.isNumericLiteral(pk) || !Number.isSafeInteger(pk.value))) return bad("键由形参和数组元素拼成时，键对应的实参必须全是整数");
     const rest = JSON.stringify(args.filter((_, i) => i !== j).map(litKey));
     const k = litKey(pk);
     if (byKey.has(k) && byKey.get(k) !== rest) return bad(`同一个键实参 ${pk.value} 配了不同的其余实参：缓存键没有覆盖全部参数`);
     byKey.set(k, rest);
   }
   if (types.size > 1) return bad("键对应的实参类型不一致，P + E 可能把不同的实参映射到同一个键");
-  return { ok: true, cache: name, key: kb.identifier.name, keyParam: pId.name, writes, callSites: calls.sites.length };
+  return { ok: true, cache: name, key: kb.identifier.name, keyParam: pId.name, writes, callSites: calls.sites.length, assumptions };
+}
+function arrayReadOnlyProblem(ab) {
+  const name = ab.identifier.name;
+  for (const ref of ab.referencePaths) {
+    const m = ref.parentPath;
+    if (!m?.isMemberExpression() || m.node.object !== ref.node) return `字符串数组 ${name} 被当作值使用（第 ${ref.node.loc?.start.line ?? "?"} 行），可能在别处被改写`;
+    const use = m.parentPath;
+    if (use.isAssignmentExpression() && use.node.left === m.node || use.isUpdateExpression() || use.isUnaryExpression({ operator: "delete" }) || use.isCallExpression() && use.node.callee === m.node) {
+      return `字符串数组 ${name} 被写入或调用了方法（第 ${m.node.loc?.start.line ?? "?"} 行）`;
+    }
+  }
+  return null;
+}
+function helperArrayElements(ab, assumptions) {
+  if (!ab.path.isVariableDeclarator()) return null;
+  const init = ab.path.node.init;
+  if (!libExports.isCallExpression(init) || !libExports.isIdentifier(init.callee)) return null;
+  const hb = ab.path.scope.getBinding(init.callee.name);
+  const hp = hb?.path;
+  if (!hp || !hp.isFunctionDeclaration()) return null;
+  const out = [];
+  let ok = true;
+  hp.traverse({
+    ArrayExpression(p) {
+      for (const el of p.node.elements) {
+        if (libExports.isStringLiteral(el)) {
+          out.push(el.value);
+          continue;
+        }
+        if (libExports.isIdentifier(el)) {
+          const b = p.scope.getBinding(el.name);
+          const v = b?.path.isVariableDeclarator() ? b.path.node.init : null;
+          if (b && libExports.isStringLiteral(v)) {
+            out.push(v.value);
+            if (b.constantViolations.length > 0) assumptions.push(`数组元素 ${el.name} 之后被改写 ${b.constantViolations.length} 次，按数组只在第一次调用时创建、取其初值处理`);
+            continue;
+          }
+        }
+        ok = false;
+      }
+    }
+  });
+  if (ok && out.length > 0) assumptions.push(`字符串数组在包装之外仍可被改动（辅助函数 ${init.callee.name} 被交给其他代码，qccqcc 为加载时的旋转），按只被轮换、不写入新值处理`);
+  return ok && out.length > 0 ? out : null;
+}
+function elementsInjectiveProblem(elements, side) {
+  const set = new Set(elements);
+  if (set.size !== elements.length) return "字符串数组里有重复元素，旋转后同一个首元素可能对应不同的数组排列";
+  if (set.has("")) return "字符串数组里有空字符串";
+  for (const e of elements) {
+    if (side === "P+E") {
+      const digits = /^[0-9]+/.exec(e)?.[0].length ?? 0;
+      for (let k = 1; k <= digits; k++) {
+        if (set.has(e.slice(k))) return `数组元素 ${JSON.stringify(e.slice(0, 16))} 等于数字 ${JSON.stringify(e.slice(0, k))} 加另一个元素，形参与它们拼接后会同键`;
+      }
+    } else {
+      for (let j = e.length - 1; j >= 1 && /^-?[0-9]*$/.test(e.slice(j)); j--) {
+        if (set.has(e.slice(0, j))) return `数组元素 ${JSON.stringify(e.slice(0, 16))} 等于另一个元素加 ${JSON.stringify(e.slice(j))}，与形参拼接后会同键`;
+      }
+    }
+  }
+  return null;
+}
+function returnShapeProblem(fn, cacheName, ret, reads, writes) {
+  const body = fn.node.body.body;
+  const last = body[body.length - 1];
+  const seq = libExports.isSequenceExpression(last.argument) ? last.argument.expressions : null;
+  if (!seq || seq.length !== 2 || !libExports.isIdentifier(seq[1], { name: ret.identifier.name })) return "解码函数末尾不是 return 条件表达式, X 的形状";
+  const cond = seq[0];
+  if (reads.length !== 1) return "缓存读取不止一处";
+  const L = reads[0].identifier.name;
+  const X = ret.identifier.name;
+  if (!libExports.isConditionalExpression(cond) || !libExports.isUnaryExpression(cond.test, { operator: "!" }) || !libExports.isIdentifier(cond.test.argument, { name: L })) return "命中判断不是 !L ? 未命中 : 命中";
+  if (!libExports.isAssignmentExpression(cond.alternate, { operator: "=" }) || !libExports.isIdentifier(cond.alternate.left, { name: X }) || !libExports.isIdentifier(cond.alternate.right, { name: L })) return "命中分支不是单纯的 X = L";
+  const miss = libExports.isSequenceExpression(cond.consequent) ? cond.consequent.expressions : [cond.consequent];
+  const store = miss[miss.length - 1];
+  const memberWrites = writes.filter((w) => libExports.isAssignmentExpression(w) && libExports.isMemberExpression(w.left));
+  if (memberWrites.length !== 1 || memberWrites[0] !== store) return `未命中分支的最后一步不是唯一的一次 ${cacheName}[K] = X`;
+  const readStmt = reads[0].path.parentPath.node;
+  for (const v of ret.constantViolations) {
+    if (v.getFunctionParent()?.node !== fn.node) return `返回值 ${X} 在嵌套函数里被改写`;
+    if (v.node === cond.alternate) continue;
+    const s = v.node.start ?? 0;
+    if (s < (readStmt.start ?? 0)) continue;
+    if (s >= (cond.consequent.start ?? 0) && s < (store.start ?? 0)) continue;
+    return `返回值 ${X} 在缓存读取之后、写入缓存之外的位置被改写（第 ${v.node.loc?.start.line ?? "?"} 行）`;
+  }
+  return null;
 }
 function collectCalls(root, outer) {
   const family = /* @__PURE__ */ new Set([root]);
@@ -842,6 +978,7 @@ function collectCalls(root, outer) {
     const b = queue.shift();
     for (const ref of b.referencePaths) {
       const par = ref.parentPath;
+      if (ref.findParent((q) => q.isWithStatement())) return { ok: false, reason: `解码函数或别名 ${ref.node.name} 出现在 with 语句里（第 ${ref.node.loc?.start.line ?? "?"} 行）` };
       if (isWithin(ref, outer)) {
         if (par.node === delegation && delegation.callee === ref.node) continue;
         if (par.isMemberExpression() && par.node.object === ref.node) continue;
@@ -877,6 +1014,8 @@ function collectCalls(root, outer) {
     const names = new Set(visible.map((b) => b.identifier.name));
     let failure = null;
     const ast = libExports$1.parse(src, { sourceType: "script" });
+    const rewritten = visible.find((b) => writes.has(b.identifier.name));
+    if (rewritten) return { ok: false, reason: `eval 代码改写了解码函数的别名 ${rewritten.identifier.name}` };
     for (let round = 0; round < 4; round++) {
       traverse(ast, {
         VariableDeclarator(p) {
@@ -884,6 +1023,14 @@ function collectCalls(root, outer) {
         }
       });
     }
+    traverse(ast, {
+      AssignmentExpression(p) {
+        if (!failure && libExports.isIdentifier(p.node.left) && names.has(p.node.left.name)) failure = `eval 代码改写了别名 ${p.node.left.name}`;
+      },
+      WithStatement() {
+        if (!failure) failure = "eval 代码里有 with 语句";
+      }
+    });
     traverse(ast, {
       Identifier(p) {
         if (failure || !names.has(p.node.name) || !p.isReferencedIdentifier()) return;
@@ -925,7 +1072,7 @@ function applyPrivateCache(fn, feats) {
   for (const f of feats.blocking) {
     if (f.category === "outer-state-write" && proven.has(f.line + ":" + f.column)) {
       const pr = proofs.find((x) => x.ok && x.writes.some((w) => w.loc?.start.line === f.line && w.loc?.start.column === f.column));
-      notes.push({ ...f, category: "self-memoization", message: `${f.message}：可证明的私有取值缓存（${pr.cache}[${pr.key}]，键由形参 ${pr.keyParam} 唯一确定，${pr.callSites} 个调用点的实参覆盖检查通过），降为备注` });
+      notes.push({ ...f, category: "self-memoization", message: `${f.message}：可证明的私有取值缓存（${pr.cache}[${pr.key}]，键由形参 ${pr.keyParam} 唯一确定，${pr.callSites} 个调用点的实参覆盖检查通过）${pr.assumptions.length ? "；前提：" + pr.assumptions.join("；") : ""}，降为备注` });
     } else blocking.push(f);
   }
   return { ...feats, blocking, notes, privateCaches: proofs };
