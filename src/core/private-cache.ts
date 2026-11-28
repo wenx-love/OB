@@ -116,6 +116,15 @@ function proveCache(fn: NodePath<t.Function>, root: Binding, cache: Binding): Pr
   }
   const kb = keyBinding as Binding | null;
   if (!kb || writes.length === 0) return bad('没有找到缓存的读写');
+  // K 行第五轮：宽松模式下 arguments[i] 与形参联动，arguments[0] = 99 会悄悄改掉键对应的形参。
+  // 解码函数本身（不含嵌套的普通函数）里，arguments 只能出现在新建缓存的那一处 C = arguments
+  const initArgs = new Set(cache.constantViolations.map((v) => (v.node as t.AssignmentExpression).right));
+  let stray: t.Node | null = null;
+  fn.traverse({
+    Function(p) { if (!p.isArrowFunctionExpression()) p.skip(); },
+    Identifier(p) { if (!stray && p.node.name === 'arguments' && p.isReferencedIdentifier() && !initArgs.has(p.node)) { stray = p.node; p.stop(); } },
+  });
+  if (stray) return bad(`解码函数在第 ${(stray as t.Node).loc?.start.line ?? '?'} 行使用了 arguments（宽松模式下可改写键对应的形参）`);
 
   // 3. 键是某个形参的单射
   if (kb.constantViolations.length > 0 || !kb.path.isVariableDeclarator()) return bad('缓存的键被改写或不是 var 声明');
@@ -200,45 +209,126 @@ function arrayReadOnlyProblem(ab: Binding): string | null {
   for (const ref of ab.referencePaths) {
     const m = ref.parentPath;
     if (!m?.isMemberExpression() || m.node.object !== ref.node) return `字符串数组 ${name} 被当作值使用（第 ${ref.node.loc?.start.line ?? '?'} 行），可能在别处被改写`;
+    // 只认确定是读取的上下文（白名单）；解构赋值 [A[0]] = … 之类的写入位置都不在其中（K 行第五轮）
     const use = m.parentPath!;
-    if ((use.isAssignmentExpression() && use.node.left === m.node) || use.isUpdateExpression() || use.isUnaryExpression({ operator: 'delete' }) || (use.isCallExpression() && use.node.callee === m.node)) {
-      return `字符串数组 ${name} 被写入或调用了方法（第 ${m.node.loc?.start.line ?? '?'} 行）`;
-    }
+    const u = use.node;
+    const isRead = (use.isVariableDeclarator() && u === use.node && (u as t.VariableDeclarator).init === m.node)
+      || (use.isAssignmentExpression() && (u as t.AssignmentExpression).right === m.node)
+      || use.isBinaryExpression() || use.isLogicalExpression() || use.isConditionalExpression() || use.isSequenceExpression() || use.isReturnStatement()
+      || (use.isUnaryExpression() && (u as t.UnaryExpression).operator !== 'delete')
+      || (use.isCallExpression() && (u as t.CallExpression).arguments.includes(m.node as any))
+      || (use.isMemberExpression() && (u as t.MemberExpression).object === m.node && !use.parentPath?.isAssignmentExpression());
+    if (!isRead) return `字符串数组 ${name} 出现在读取以外的位置（第 ${m.node.loc?.start.line ?? '?'} 行），可能被写入或调用方法`;
   }
   return null;
 }
 
 /** 数组来自包装委托前的纯辅助函数 `var A = H()`：收集 H 里所有数组字面量的元素；元素只能是字符串字面量，或初值为字符串字面量、从不改写的变量 */
-function helperArrayElements(ab: Binding, assumptions: string[]): string[] | null {
+/**
+ * 辅助函数实际返回的数组（K 行第五轮：只看返回值，不看函数里别的数组字面量）：
+ * `return <可证明数组>`，或自替换形状 `var X = <可证明数组>; H = function () { return X; }; return H();`（X 从不改写）。
+ */
+function helperReturnedArray(hp: NodePath<t.FunctionDeclaration>): NodePath | null {
+  const body = hp.get('body').get('body');
+  const last = body[body.length - 1];
+  if (!last?.isReturnStatement()) return null;
+  const arg = last.get('argument') as NodePath;
+  if (arg.node && provablyArrayNode(arg.node)) return arg;
+  const name = hp.node.id?.name;
+  if (!name || !arg.isCallExpression() || !t.isIdentifier(arg.node.callee, { name }) || arg.node.arguments.length > 0) return null;
+  const hb = hp.parentPath!.scope.getBinding(name);
+  if (!hb || hb.constantViolations.length !== 1) return null;
+  const assign = hb.constantViolations[0].node;
+  if (!t.isAssignmentExpression(assign) || !t.isFunctionExpression(assign.right)) return null;
+  const inner = assign.right.body.body;
+  if (inner.length !== 1 || !t.isReturnStatement(inner[0]) || !t.isIdentifier(inner[0].argument)) return null;
+  const xb = hp.scope.getBinding(inner[0].argument.name);
+  if (!xb || xb.scope !== hp.scope || xb.constantViolations.length > 0 || !xb.path.isVariableDeclarator()) return null;
+  const init = xb.path.get('init') as NodePath;
+  return init.node && provablyArrayNode(init.node) ? init : null;
+}
+
+/** 与 callee-identity 的 provablyArray 相同的形状：数组字面量、数组字面量的 .concat(可证明数组…)、每条 return 都返回可证明数组的 IIFE */
+function provablyArrayNode(n: t.Node): boolean {
+  if (t.isArrayExpression(n)) return true;
+  if (!t.isCallExpression(n)) return false;
+  const c = n.callee;
+  if (t.isMemberExpression(c)) return !c.computed && t.isIdentifier(c.property, { name: 'concat' }) && t.isArrayExpression(c.object) && n.arguments.every((a) => provablyArrayNode(a));
+  if (!t.isFunctionExpression(c) || n.arguments.length > 0) return false;
+  const body = c.body.body;
+  const last = body[body.length - 1];
+  return t.isReturnStatement(last) && !!last.argument && provablyArrayNode(last.argument) && body.slice(0, -1).every((s) => !t.isReturnStatement(s));
+}
+
+/**
+ * 数组元素可能的取值：只收集辅助函数返回的那个数组里的元素。
+ * 元素是字符串字面量；或是变量，取它的初值和所有赋值（都必须是字面量，K 行第五轮：创建前被改写的值也要算进去）。
+ */
+interface ElementValues { values: Array<string | number>; duplicate: string | number | null }
+
+function helperArrayElements(ab: Binding, assumptions: string[]): ElementValues | null {
   if (!ab.path.isVariableDeclarator()) return null;
   const init = ab.path.node.init;
   if (!t.isCallExpression(init) || !t.isIdentifier(init.callee)) return null;
   const hb = ab.path.scope.getBinding(init.callee.name);
   const hp = hb?.path;
   if (!hp || !hp.isFunctionDeclaration()) return null;
-  const out: string[] = [];
+  const returned = helperReturnedArray(hp);
+  if (!returned) return null;
+  // 每个数组位置一组可能取值；不同位置的取值有重叠才算元素重复（旋转后同一个首元素可能对应不同排列）
+  const positions: Array<Set<string | number>> = [];
   let ok = true;
-  hp.traverse({
-    ArrayExpression(p) {
-      for (const el of p.node.elements) {
-        if (t.isStringLiteral(el)) { out.push(el.value); continue; }
-        if (t.isIdentifier(el)) {
-          const b = p.scope.getBinding(el.name);
-          const v = b?.path.isVariableDeclarator() ? b.path.node.init : null;
-          if (b && t.isStringLiteral(v)) {
-            out.push(v.value);
-            // jsjiami 在初始化之后把版本串变量改成数字（qccqcc：_0xodf = 9037）。数组只在辅助函数第一次调用时创建，
-            // 之后辅助函数已自替换、不再读取这个变量；但「创建早于改写」是执行顺序上的前提，静态检查证明不了，如实记下
-            if (b.constantViolations.length > 0) assumptions.push(`数组元素 ${el.name} 之后被改写 ${b.constantViolations.length} 次，按数组只在第一次调用时创建、取其初值处理`);
-            continue;
-          }
+  const literalValue = (n: t.Node | null | undefined): string | number | undefined =>
+    t.isStringLiteral(n) ? n.value : t.isNumericLiteral(n) ? n.value : undefined;
+  const collect = (p: NodePath<t.ArrayExpression>) => {
+    for (const el of p.node.elements) {
+      const lit = literalValue(el);
+      if (lit !== undefined) { positions.push(new Set([lit])); continue; }
+      if (t.isIdentifier(el)) {
+        const b = p.scope.getBinding(el.name);
+        const v = b?.path.isVariableDeclarator() ? literalValue(b.path.node.init) : undefined;
+        if (b && v !== undefined && declaredBeforeAnyCall(b)) {
+          const assigned = b.constantViolations.map((c) => (t.isAssignmentExpression(c.node, { operator: '=' }) ? literalValue(c.node.right) : undefined));
+          if (assigned.some((x) => x === undefined)) { ok = false; continue; }
+          positions.push(new Set([v, ...(assigned as Array<string | number>)]));
+          if (assigned.length > 0) assumptions.push(`数组元素 ${el.name} 还会被赋值为 ${assigned.map((x) => JSON.stringify(x)).join('、')}，已按它的全部可能取值检查键的单射`);
+          continue;
         }
-        ok = false;
       }
-    },
-  });
-  if (ok && out.length > 0) assumptions.push(`字符串数组在包装之外仍可被改动（辅助函数 ${init.callee.name} 被交给其他代码，qccqcc 为加载时的旋转），按只被轮换、不写入新值处理`);
-  return ok && out.length > 0 ? out : null;
+      ok = false;
+    }
+  };
+  if (returned.isArrayExpression()) collect(returned);
+  returned.traverse({ ArrayExpression(p) { collect(p); } });
+  if (!ok || positions.length === 0) return null;
+  assumptions.push(`字符串数组在包装之外仍可被改动（辅助函数 ${init.callee.name} 被交给其他代码，qccqcc 为加载时的旋转），按只被轮换、不写入新值处理`);
+  const seen = new Set<string | number>();
+  let duplicate: string | number | null = null;
+  for (const set of positions) for (const v of set) { if (seen.has(v) && duplicate === null) duplicate = v; seen.add(v); }
+  return { values: [...seen], duplicate };
+}
+
+/**
+ * 元素变量是顶层 var，且声明之前的顶层语句里没有调用（函数体不算，声明时不执行）：
+ * 本脚本里任何代码调用辅助函数时，它都已经有了初值，不会读到 undefined（K 行第五轮）。
+ */
+function declaredBeforeAnyCall(b: Binding): boolean {
+  if (b.kind !== 'var' || !b.scope.path.isProgram()) return false;
+  const stmts = (b.scope.path as NodePath<t.Program>).get('body');
+  const idx = stmts.findIndex((s) => s.node === b.path.parentPath?.node);
+  if (idx < 0) return false;
+  let hasCall = false;
+  for (const st of stmts.slice(0, idx)) {
+    if (st.isFunctionDeclaration()) continue;
+    st.traverse({
+      Function(p) { p.skip(); },
+      CallExpression() { hasCall = true; },
+      NewExpression() { hasCall = true; },
+      TaggedTemplateExpression() { hasCall = true; },
+    });
+    if (hasCall) return false;
+  }
+  return true;
 }
 
 /**
@@ -247,10 +337,19 @@ function helperArrayElements(ab: Binding, assumptions: string[]): string[] | nul
  * E+P：某个元素等于「另一个元素 + 若干位数字（可带开头的负号）」。
  * 逐个元素检查这两种拆法，再要求元素非空、互不相同，就能保证键唯一对应 (P, E)。
  */
-function elementsInjectiveProblem(elements: string[], side: 'P+E' | 'E+P'): string | null {
+function elementsInjectiveProblem(ev: ElementValues, side: 'P+E' | 'E+P'): string | null {
+  if (ev.duplicate !== null) return `字符串数组里不同位置可能取到同一个值 ${JSON.stringify(ev.duplicate)}，旋转后同一个首元素可能对应不同的数组排列`;
+  const elements = ev.values.filter((v): v is string => typeof v === 'string');
+  const numbers = ev.values.filter((v): v is number => typeof v === 'number');
   const set = new Set(elements);
-  if (set.size !== elements.length) return '字符串数组里有重复元素，旋转后同一个首元素可能对应不同的数组排列';
   if (set.has('')) return '字符串数组里有空字符串';
+  // 数字取值 N：键变成数值相加 P + N（字符串是 String(P + N)）。只允许一个整数取值，且没有全是数字的字符串元素，两类键才不会相同
+  if (numbers.length > 1) return `数组元素可能取到多个数字（${numbers.slice(0, 3).join('、')}），P + 数字会同键`;
+  if (numbers.length === 1) {
+    if (!Number.isSafeInteger(numbers[0])) return `数组元素可能取到非整数 ${numbers[0]}`;
+    const digitLike = elements.find((e) => (side === 'P+E' ? /^[0-9]+$/ : /^-?[0-9]*$/).test(e));
+    if (digitLike !== undefined) return `数组元素可能取到数字 ${numbers[0]}，又有全是数字的字符串元素 ${JSON.stringify(digitLike)}，两类键可能相同`;
+  }
   for (const e of elements) {
     if (side === 'P+E') {
       const digits = /^[0-9]+/.exec(e)?.[0].length ?? 0;
@@ -349,6 +448,15 @@ function collectCalls(root: Binding, outer: NodePath<t.FunctionDeclaration>): Ca
     // K 行第四轮：eval 代码改写了解码函数的任何别名，别名可能指向别的函数，或别的名字变成解码函数的别名，证明失败
     const rewritten = visible.find((b) => writes.has(b.identifier.name));
     if (rewritten) return { ok: false, reason: `eval 代码改写了解码函数的别名 ${rewritten.identifier.name}` };
+    // K 行第五轮：eval 代码里按名字收集调用，不做作用域分析；它若声明了与外面可见别名同名的形参、变量或函数，名字就不再可靠，证明失败
+    let shadow: string | null = null;
+    traverse(ast, {
+      Scopable(p) {
+        if (shadow) return;
+        for (const n of Object.keys(p.scope.bindings)) if (names.has(n)) { shadow = n; p.stop(); return; }
+      },
+    });
+    if (shadow) return { ok: false, reason: `eval 代码里声明了与解码函数别名同名的 ${shadow}，按名字收集的调用点不可靠` };
     for (let round = 0; round < 4; round++) {
       traverse(ast, {
         VariableDeclarator(p) { if (t.isIdentifier(p.node.init) && names.has(p.node.init.name) && t.isIdentifier(p.node.id)) names.add(p.node.id.name); },

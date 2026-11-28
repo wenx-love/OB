@@ -20,16 +20,33 @@ export function entryPositionOf(fn: t.Function): CdpPosition | null {
   return { lineNumber: loc.line - 1, columnNumber: loc.column };
 }
 
+/**
+ * 位置索引按 AST 对象缓存：每棵树只完整遍历一次（2026-11-28 L1 j-20261128-05：256 KB 的 qccqcc 有 89 组、90 个调用位置，
+ * 逐组、逐位置各遍历一次全树，预检在 Node 里约 4.4 秒，面板里超过 25 秒）。
+ * 前提：调用方不修改传入的 AST。现有调用方都用 getScriptAst 的只读缓存树；verified-replacer 在源码文本上替换后另行解析，不修改这棵树。
+ */
+const functionIndex = new WeakMap<File, Map<string, NodePath<t.Function>[]>>();
+const callIndex = new WeakMap<File, Map<string, CallAtPosition[]>>();
+
 /** 找出入口位置恰好等于 entry 的函数。正常只有一个；多于一个说明定位有歧义 */
 export function findFunctionPathsByEntry(ast: File, entry: CdpPosition): NodePath<t.Function>[] {
-  const hits: NodePath<t.Function>[] = [];
-  traverse(ast, {
-    Function(path) {
-      const p = entryPositionOf(path.node);
-      if (p && p.lineNumber === entry.lineNumber && p.columnNumber === entry.columnNumber) hits.push(path);
-    },
-  });
-  return hits;
+  let idx = functionIndex.get(ast);
+  if (!idx) {
+    const built = new Map<string, NodePath<t.Function>[]>();
+    traverse(ast, {
+      Function(path) {
+        const p = entryPositionOf(path.node);
+        if (!p) return;
+        const k = p.lineNumber + ':' + p.columnNumber;
+        const list = built.get(k);
+        if (list) list.push(path);
+        else built.set(k, [path]);
+      },
+    });
+    functionIndex.set(ast, built);
+    idx = built;
+  }
+  return [...(idx.get(entry.lineNumber + ':' + entry.columnNumber) ?? [])];
 }
 
 /** 与 Decoder Discovery 的命名规则保持一致，用来核对「捕获记录里的函数名」和「源码里该位置的函数」是不是同一个 */
@@ -63,21 +80,22 @@ export interface CallAtPosition {
  * 不按调用文本匹配：文本相同的调用可能有多个，位置才是唯一依据。
  */
 export function findCallPathsAt(ast: File, pos: CdpPosition): CallAtPosition[] {
-  const line = pos.lineNumber + 1;
-  const hits: CallAtPosition[] = [];
-  traverse(ast, {
-    CallExpression(path) {
-      const n = path.node;
-      const s = n.loc?.start;
-      if (s && s.line === line && s.column === pos.columnNumber) {
-        hits.push({ path, kind: 'call-start' });
-        return;
-      }
-      const c = n.callee;
-      if (t.isMemberExpression(c) && !c.computed && c.property.loc && c.property.loc.start.line === line && c.property.loc.start.column === pos.columnNumber) {
-        hits.push({ path, kind: 'member-property' });
-      }
-    },
-  });
-  return hits;
+  let idx = callIndex.get(ast);
+  if (!idx) {
+    const built = new Map<string, CallAtPosition[]>();
+    const add = (k: string, hit: CallAtPosition) => { const list = built.get(k); if (list) list.push(hit); else built.set(k, [hit]); };
+    traverse(ast, {
+      CallExpression(path) {
+        const n = path.node;
+        const s0 = n.loc?.start;
+        if (s0) add(s0.line + ':' + s0.column, { path, kind: 'call-start' });
+        const c = n.callee;
+        // 与原来的逐次查找一致：调用起点和属性名起点不会重合（属性名在对象之后），所以同一个调用最多各登记一次
+        if (t.isMemberExpression(c) && !c.computed && c.property.loc) add(c.property.loc.start.line + ':' + c.property.loc.start.column, { path, kind: 'member-property' });
+      },
+    });
+    callIndex.set(ast, built);
+    idx = built;
+  }
+  return [...(idx.get((pos.lineNumber + 1) + ':' + pos.columnNumber) ?? [])];
 }

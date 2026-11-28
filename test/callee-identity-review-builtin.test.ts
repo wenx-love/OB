@@ -56,4 +56,16 @@ describe('e4115d6 built-in patch check', () => {
   it('rejects an aliased Object.defineProperty patch', () => {
     expect(withHelper('const d = Object.defineProperty; d(Array.prototype, "concat", { value: function () { return this; } });').ok).toBe(false);
   });
+
+  it('rejects this.Array used as an alias', () => {
+    expect(withHelper('const A = this.Array; A.prototype.concat = function () { return this; };').ok).toBe(false);
+  });
+
+  it('rejects a nested window.Array alias', () => {
+    expect(withHelper('const A = window.window.Array; A.prototype.concat = function () { return this; };').ok).toBe(false);
+  });
+
+  it('rejects a sequence-based globalThis.Array alias', () => {
+    expect(withHelper('const A = (0, globalThis).Array; A.prototype.concat = function () { return this; };').ok).toBe(false);
+  });
 });

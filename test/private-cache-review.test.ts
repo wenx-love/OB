@@ -110,4 +110,54 @@ describe('e4115d6 private-cache proof bypasses', () => {
     expect(r.after).toBeGreaterThan(0);
     expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
   });
+
+  it('array destructuring assignment can mutate A[0] without being seen as a property write', () => {
+    const r = analyze(fixture({
+      extraF: '[arr[0]] = ["z"];',
+    }));
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+    expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
+  });
+
+  it('a helper can return a different array than the literal array used for the proof', () => {
+    const code = fixture({ extraTop: 'var evil = { get 0() { return "s0"; } };' }).replace(
+      'function getArr() { return ["s0", "s1", "s2", "s3"]; }',
+      'function getArr() { var unused = ["safe0", "safe1", "safe2", "safe3"]; return evil; }',
+    );
+    const r = analyze(code);
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+    expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
+  });
+
+  it('an array element variable can be rewritten before the array literal is created', () => {
+    const code = fixture().replace(
+      'function getArr() { return ["s0", "s1", "s2", "s3"]; }',
+      'function getArr() { var x = "a"; x = "b"; return [x]; }',
+    );
+    const r = analyze(code);
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+    expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
+  });
+
+  it('a function parameter shadow inside eval can call an alias without being detected', () => {
+    const r = analyze(fixture({
+      calls: '(() => { var al = R; eval("(function (al) { return al(1, \\"k\\"); })(function () { return 2; })"); return 0; })()',
+    }));
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+    expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
+  });
+
+  it('arguments can rewrite the key parameter and collapse two keys', () => {
+    const r = analyze(fixture({
+      extraF: 'arguments[0] = 99;',
+      calls: 'al(1, "k") + al(2, "k")',
+    }));
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBeGreaterThan(0);
+    expect(r.proofs.every((p: any) => !p.ok)).toBe(true);
+  });
 });

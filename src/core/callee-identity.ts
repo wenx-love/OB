@@ -86,8 +86,27 @@ export function programIndex(anyPath: NodePath): ProgramIndex {
     Identifier(p) {
       const name = p.node.name;
       if (!(BUILTIN_ROOTS.has(name) || GLOBAL_ROOTS.has(name)) || !p.isReferencedIdentifier() || p.scope.getBinding(name)) return;
+      valueUse(p);
+    },
+    ThisExpression(p) { if (thisIsGlobal(p.scope)) valueUse(p); },
+    FunctionDeclaration(p) {
+      const name = p.node.id?.name;
+      if (!name) return;
+      const list = built.functionDecls.get(name) ?? [];
+      list.push(p);
+      built.functionDecls.set(name, list);
+    },
+  });
+  function valueUse(p: NodePath): void {
+    {
       let top: NodePath = p;
-      while (top.parentPath?.isMemberExpression() && top.parentPath.node.object === top.node) top = top.parentPath;
+      // 向外取完整的成员链；(0, globalThis).Array 这样的序列表达式，最后一段的值就是整个表达式的值
+      for (;;) {
+        const par = top.parentPath;
+        if (par?.isMemberExpression() && par.node.object === top.node) top = par;
+        else if (par?.isSequenceExpression() && par.node.expressions[par.node.expressions.length - 1] === top.node && par.parentPath?.isMemberExpression() && par.parentPath.node.object === par.node) top = par;
+        else break;
+      }
       const chain = globalChain(top.node, p.scope);
       if (!touchesBuiltin(chain)) return;
       // 只有能拿来改写内置对象的值才危险：内置对象本身、某个 .prototype、能改写别的对象的函数、写法不确定的计算属性链。
@@ -104,15 +123,8 @@ export function programIndex(anyPath: NodePath): ProgramIndex {
       if (t.isAssignmentExpression(n) && n.left === top.node) return; // 写入已在 AssignmentExpression 里记录
       if (t.isUpdateExpression(n) || t.isUnaryExpression(n, { operator: 'delete' })) return;
       if (built.builtinPatches.length < 20) built.builtinPatches.push(chain!.join('.') + '（被当作值使用）');
-    },
-    FunctionDeclaration(p) {
-      const name = p.node.id?.name;
-      if (!name) return;
-      const list = built.functionDecls.get(name) ?? [];
-      list.push(p);
-      built.functionDecls.set(name, list);
-    },
-  });
+    }
+  }
   // 字面量 eval 里出现内置对象名，按可能改写处理；内容无法读取的 eval 与其他脚本一样属于已知局限
   for (const e of built.evals) {
     const arg = e.node.arguments[0];
@@ -292,19 +304,36 @@ function provablyArray(n: t.Node | null | undefined): boolean {
 }
 
 const BUILTIN_ROOTS = new Set(['Array', 'Object', 'Symbol', 'Function', 'Reflect']);
-const GLOBAL_ROOTS = new Set(['window', 'globalThis', 'self']);
+const GLOBAL_ROOTS = new Set(['window', 'globalThis', 'self', 'this', 'top', 'parent', 'frames']);
 const DEFINE_CALLS = new Set(['Object.defineProperty', 'Object.defineProperties', 'Object.setPrototypeOf', 'Object.assign', 'Reflect.defineProperty', 'Reflect.set', 'Reflect.setPrototypeOf']);
 
 /** 成员链的文本形式（计算属性记为 [computed]）；根是未声明的全局名字时返回链，否则 null */
+/** 作用域链上没有普通函数（箭头函数不改变 this）时，this 就是全局对象 */
+function thisIsGlobal(scope: Scope): boolean {
+  for (let s: Scope | undefined = scope; s; s = s.parent) {
+    if (s.path.isFunction() && !s.path.isArrowFunctionExpression()) return false;
+  }
+  return true;
+}
+
 function globalChain(n: t.Node, scope: Scope): string[] | null {
   const chain: string[] = [];
   let cur: t.Node = n;
-  while (t.isMemberExpression(cur)) {
-    chain.unshift(!cur.computed && t.isIdentifier(cur.property) ? cur.property.name : t.isStringLiteral(cur.property) ? cur.property.value : '[computed]');
-    cur = cur.object;
+  for (;;) {
+    if (t.isMemberExpression(cur)) {
+      chain.unshift(!cur.computed && t.isIdentifier(cur.property) ? cur.property.name : t.isStringLiteral(cur.property) ? cur.property.value : '[computed]');
+      cur = cur.object;
+    } else if (t.isSequenceExpression(cur)) {
+      cur = cur.expressions[cur.expressions.length - 1]; // (0, globalThis).Array 的值就是最后一段（K 行第五轮）
+    } else break;
   }
-  if (!t.isIdentifier(cur) || scope.getBinding(cur.name)) return null;
-  chain.unshift(cur.name);
+  if (t.isThisExpression(cur)) {
+    if (!thisIsGlobal(scope)) return null; // 顶层的 this 就是全局对象：this.Array（K 行第五轮）
+    chain.unshift('this');
+  } else if (t.isIdentifier(cur) && !scope.getBinding(cur.name)) chain.unshift(cur.name);
+  else return null;
+  // window.window.Array、self.globalThis.Array：连续的全局对象段折叠成一段（K 行第五轮）
+  while (chain.length > 1 && GLOBAL_ROOTS.has(chain[0]) && GLOBAL_ROOTS.has(chain[1])) chain.shift();
   return chain;
 }
 const touchesBuiltin = (chain: string[] | null): boolean =>

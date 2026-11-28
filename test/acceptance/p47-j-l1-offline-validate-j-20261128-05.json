@@ -1,0 +1,673 @@
+{
+  "runId": "j-20261128-05",
+  "archive": "run-20261128T0454Z",
+  "scriptId": "17",
+  "records": 89,
+  "groups": 89,
+  "status": {
+    "verified": 89
+  },
+  "reasonCodes": {
+    "single-observation-verified": 63,
+    "consistent-observations": 26
+  },
+  "sampleReasons": [
+    {
+      "status": "verified",
+      "reasons": [
+        "single-observation-verified: 【单次观测】只观测到 1 次，没有多次一致观测作为佐证；以下条件已全部确认：调用位置唯一对应一个 CallExpression，参数完整，返回值完整且可表示为字面量，解码函数可被静态分析且辅助函数已完整解析，未发现状态、时间、随机或函数外可变状态依赖，同参数无冲突，脚本身份无偏移。这不等于多次观测验证：静态分析看不到的"
+      ]
+    },
+    {
+      "status": "verified",
+      "reasons": [
+        "single-observation-verified: 【单次观测】只观测到 1 次，没有多次一致观测作为佐证；以下条件已全部确认：调用位置唯一对应一个 CallExpression，参数完整，返回值完整且可表示为字面量，解码函数可被静态分析且辅助函数已完整解析，未发现状态、时间、随机或函数外可变状态依赖，同参数无冲突，脚本身份无偏移。这不等于多次观测验证：静态分析看不到的"
+      ]
+    }
+  ],
+  "dryRun": {
+    "candidates": 90,
+    "rejections": 0,
+    "rejectionCodes": {}
+  },
+  "referenceCheck": {
+    "archiveSha256": "474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91",
+    "candidates": 90,
+    "verdicts": {
+      "correct": 90
+    },
+    "falseReplacements": 0,
+    "rows": [
+      {
+        "position": "0:66909",
+        "callText": "_0x37ce10(597,\"I)Gx\")",
+        "replacement": "\"AkPEM\"",
+        "expected": "\"AkPEM\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:66942",
+        "callText": "_0x37ce10(526,\"WPX)\")",
+        "replacement": "\"indexOf\"",
+        "expected": "\"indexOf\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:67672",
+        "callText": "_0x37ce10(996,\"51p5\")",
+        "replacement": "\"CSAvq\"",
+        "expected": "\"CSAvq\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:55192",
+        "callText": "_0x28b023(783,\"z0)z\")",
+        "replacement": "\"sjpyc\"",
+        "expected": "\"sjpyc\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:55313",
+        "callText": "_0x28b023(549,\"OchF\")",
+        "replacement": "\"TdsQd\"",
+        "expected": "\"TdsQd\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:55418",
+        "callText": "_0x28b023(405,\"8oC!\")",
+        "replacement": "\"tqaeb\"",
+        "expected": "\"tqaeb\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:55580",
+        "callText": "_0x28b023(721,\"Yjs6\")",
+        "replacement": "\"JedbF\"",
+        "expected": "\"JedbF\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:55619",
+        "callText": "_0x28b023(515,\"[jvn\")",
+        "replacement": "\"hPgNH\"",
+        "expected": "\"hPgNH\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:55781",
+        "callText": "_0x28b023(410,\"p341\")",
+        "replacement": "\"nzHKV\"",
+        "expected": "\"nzHKV\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:55820",
+        "callText": "_0x28b023(667,\"$gmP\")",
+        "replacement": "\"hHctj\"",
+        "expected": "\"hHctj\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:55859",
+        "callText": "_0x28b023(755,\"8oC!\")",
+        "replacement": "\"xJCHg\"",
+        "expected": "\"xJCHg\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:56021",
+        "callText": "_0x28b023(423,\"my9M\")",
+        "replacement": "\"jcHpw\"",
+        "expected": "\"jcHpw\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:56384",
+        "callText": "_0x28b023(346,\"V5]P\")",
+        "replacement": "\"QZcyz\"",
+        "expected": "\"QZcyz\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:56443",
+        "callText": "_0x28b023(437,\"GCpU\")",
+        "replacement": "\"ZxoAe\"",
+        "expected": "\"ZxoAe\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:56482",
+        "callText": "_0x28b023(843,\"YNd@\")",
+        "replacement": "\"idmFI\"",
+        "expected": "\"idmFI\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:56858",
+        "callText": "_0x28b023(837,\"yBNh\")",
+        "replacement": "\"aqusA\"",
+        "expected": "\"aqusA\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:56897",
+        "callText": "_0x28b023(531,\"rJMh\")",
+        "replacement": "\"QpPTW\"",
+        "expected": "\"QpPTW\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:56958",
+        "callText": "_0x28b023(954,\"z0)z\")",
+        "replacement": "\"eVCXP\"",
+        "expected": "\"eVCXP\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:57110",
+        "callText": "_0x28b023(887,\")VuD\")",
+        "replacement": "\"UPVuw\"",
+        "expected": "\"UPVuw\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:57148",
+        "callText": "_0x28b023(890,\"gCia\")",
+        "replacement": "\"usouc\"",
+        "expected": "\"usouc\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:57187",
+        "callText": "_0x28b023(832,\"z0)z\")",
+        "replacement": "\"ACWGl\"",
+        "expected": "\"ACWGl\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:57226",
+        "callText": "_0x28b023(450,\"kscl\")",
+        "replacement": "\"dEGKb\"",
+        "expected": "\"dEGKb\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:57265",
+        "callText": "_0x28b023(1103,\"CMOe\")",
+        "replacement": "\"cqfGX\"",
+        "expected": "\"cqfGX\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:57391",
+        "callText": "_0x28b023(1105,\"tkP&\")",
+        "replacement": "\"ICzTr\"",
+        "expected": "\"ICzTr\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:57425",
+        "callText": "_0x28b023(427,\"jJnQ\")",
+        "replacement": "\"mpmNT\"",
+        "expected": "\"mpmNT\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:57458",
+        "callText": "_0x28b023(705,\"#V@t\")",
+        "replacement": "\"dEdBU\"",
+        "expected": "\"dEdBU\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:57837",
+        "callText": "_0x28b023(856,\"#V@t\")",
+        "replacement": "\"global\"",
+        "expected": "\"global\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:57860",
+        "callText": "_0x28b023(466,\"SyKD\")",
+        "replacement": "\"filterPostData\"",
+        "expected": "\"filterPostData\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:57895",
+        "callText": "_0x28b023(693,\"kFL$\")",
+        "replacement": "\"NYAgo\"",
+        "expected": "\"NYAgo\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:57936",
+        "callText": "_0x28b023(348,\"WPX)\")",
+        "replacement": "\"cGzBT\"",
+        "expected": "\"cGzBT\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:58018",
+        "callText": "_0x28b023(575,\"gCia\")",
+        "replacement": "\"global\"",
+        "expected": "\"global\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:58041",
+        "callText": "_0x28b023(449,\"cR92\")",
+        "replacement": "\"filterPostData\"",
+        "expected": "\"filterPostData\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:58483",
+        "callText": "_0x28b023(511,\"kscl\")",
+        "replacement": "\"cookie\"",
+        "expected": "\"cookie\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:58516",
+        "callText": "_0x28b023(771,\"APtb\")",
+        "replacement": "\"qNznD\"",
+        "expected": "\"qNznD\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:58580",
+        "callText": "_0x28b023(624,\"rJMh\")",
+        "replacement": "\"BxLFD\"",
+        "expected": "\"BxLFD\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:58658",
+        "callText": "_0x28b023(766,\"EJZe\")",
+        "replacement": "\"stringify\"",
+        "expected": "\"stringify\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:50355",
+        "callText": "_0xfa76e0(546,\"51p5\")",
+        "replacement": "\"enc\"",
+        "expected": "\"enc\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:50378",
+        "callText": "_0xfa76e0(865,\"uS#T\")",
+        "replacement": "\"Utf8\"",
+        "expected": "\"Utf8\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:50401",
+        "callText": "_0xfa76e0(464,\"51p5\")",
+        "replacement": "\"parse\"",
+        "expected": "\"parse\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:50458",
+        "callText": "_0xfa76e0(974,\"8oC!\")",
+        "replacement": "\"Utf8\"",
+        "expected": "\"Utf8\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:50481",
+        "callText": "_0xfa76e0(821,\"OchF\")",
+        "replacement": "\"parse\"",
+        "expected": "\"parse\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:50547",
+        "callText": "_0xfa76e0(325,\"tkP&\")",
+        "replacement": "\"enc\"",
+        "expected": "\"enc\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:50570",
+        "callText": "_0xfa76e0(734,\"[jvn\")",
+        "replacement": "\"Utf8\"",
+        "expected": "\"Utf8\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:50639",
+        "callText": "_0xfa76e0(620,\"8oC!\")",
+        "replacement": "\"AES\"",
+        "expected": "\"AES\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:50662",
+        "callText": "_0xfa76e0(333,\"kscl\")",
+        "replacement": "\"encrypt\"",
+        "expected": "\"encrypt\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:50738",
+        "callText": "_0xfa76e0(404,\"uS#T\")",
+        "replacement": "\"CBC\"",
+        "expected": "\"CBC\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:50778",
+        "callText": "_0xfa76e0(929,\"i!6h\")",
+        "replacement": "\"pad\"",
+        "expected": "\"pad\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:50801",
+        "callText": "_0xfa76e0(914,\"p341\")",
+        "replacement": "\"Pkcs7\"",
+        "expected": "\"Pkcs7\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:50836",
+        "callText": "_0xfa76e0(524,\"3yv$\")",
+        "replacement": "\"ciphertext\"",
+        "expected": "\"ciphertext\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:50859",
+        "callText": "_0xfa76e0(948,\"4vE2\")",
+        "replacement": "\"toString\"",
+        "expected": "\"toString\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:58717",
+        "callText": "_0x28b023(433,\"hoHi\")",
+        "replacement": "\"IohSO\"",
+        "expected": "\"IohSO\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:51968",
+        "callText": "_0x29ae5c(807,\"9YoY\")",
+        "replacement": "\"vcXIS\"",
+        "expected": "\"vcXIS\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:51991",
+        "callText": "_0x29ae5c(643,\"SSOs\")",
+        "replacement": "\"split\"",
+        "expected": "\"split\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:52561",
+        "callText": "_0x29ae5c(732,\"APtb\")",
+        "replacement": "\"Signature\"",
+        "expected": "\"Signature\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:52696",
+        "callText": "_0x29ae5c(403,\"oSVl\")",
+        "replacement": "\"init\"",
+        "expected": "\"init\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:52635",
+        "callText": "_0x29ae5c(475,\"Yjs6\")",
+        "replacement": "\"updateString\"",
+        "expected": "\"updateString\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:52771",
+        "callText": "_0x29ae5c(795,\"yBNh\")",
+        "replacement": "\"iIBYf\"",
+        "expected": "\"iIBYf\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:52253",
+        "callText": "_0x29ae5c(557,\"jJnQ\")",
+        "replacement": "\"WQLSK\"",
+        "expected": "\"WQLSK\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:40565",
+        "callText": "_0x3bec91(616,\"BV(K\")",
+        "replacement": "\"split\"",
+        "expected": "\"split\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:41466",
+        "callText": "_0x3bec91(998,\"SSOs\")",
+        "replacement": "\"CjLuD\"",
+        "expected": "\"CjLuD\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:41074",
+        "callText": "_0x3bec91(443,\"51p5\")",
+        "replacement": "\"length\"",
+        "expected": "\"length\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:41108",
+        "callText": "_0x3bec91(898,\"GCpU\")",
+        "replacement": "\"fzfSq\"",
+        "expected": "\"fzfSq\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:41206",
+        "callText": "_0x3bec91(444,\"kFL$\")",
+        "replacement": "\"CjLuD\"",
+        "expected": "\"CjLuD\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:40720",
+        "callText": "_0x3bec91(373,\"my9M\")",
+        "replacement": "\"cfivd\"",
+        "expected": "\"cfivd\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:40809",
+        "callText": "_0x3bec91(758,\"Yjs6\")",
+        "replacement": "\"cfivd\"",
+        "expected": "\"cfivd\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:40873",
+        "callText": "_0x3bec91(477,\"3yv$\")",
+        "replacement": "\"kjKSb\"",
+        "expected": "\"kjKSb\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:44877",
+        "callText": "_0x2e3772(606,\"iDPZ\")",
+        "replacement": "\"hHctj\"",
+        "expected": "\"hHctj\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:44916",
+        "callText": "_0x2e3772(737,\"oSVl\")",
+        "replacement": "\"scwQt\"",
+        "expected": "\"scwQt\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:45020",
+        "callText": "_0x2e3772(298,\"YNd@\")",
+        "replacement": "\"LRLnR\"",
+        "expected": "\"LRLnR\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:45057",
+        "callText": "_0x2e3772(692,\"rJMh\")",
+        "replacement": "\"MoSvY\"",
+        "expected": "\"MoSvY\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:45090",
+        "callText": "_0x2e3772(1036,\"OchF\")",
+        "replacement": "\"XLsxO\"",
+        "expected": "\"XLsxO\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:45124",
+        "callText": "_0x2e3772(1036,\"OchF\")",
+        "replacement": "\"XLsxO\"",
+        "expected": "\"XLsxO\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:45170",
+        "callText": "_0x2e3772(827,\"SSOs\")",
+        "replacement": "\"igwZu\"",
+        "expected": "\"igwZu\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:45203",
+        "callText": "_0x2e3772(530,\"EJZe\")",
+        "replacement": "\"Fjepl\"",
+        "expected": "\"Fjepl\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:45250",
+        "callText": "_0x2e3772(780,\"kscl\")",
+        "replacement": "\"vVBYx\"",
+        "expected": "\"vVBYx\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:45293",
+        "callText": "_0x2e3772(448,\"#V@t\")",
+        "replacement": "\"aFqbL\"",
+        "expected": "\"aFqbL\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:45722",
+        "callText": "_0x2e3772(382,\"z0)z\")",
+        "replacement": "\"Yotaf\"",
+        "expected": "\"Yotaf\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:46154",
+        "callText": "_0x2e3772(741,\"l97[\")",
+        "replacement": "\"MhVai\"",
+        "expected": "\"MhVai\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:46921",
+        "callText": "_0x2e3772(940,\"cR92\")",
+        "replacement": "\"MhVai\"",
+        "expected": "\"MhVai\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:47588",
+        "callText": "_0x2e3772(888,\"l97[\")",
+        "replacement": "\"Xqcbt\"",
+        "expected": "\"Xqcbt\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:47648",
+        "callText": "_0x2e3772(487,\"rJMh\")",
+        "replacement": "\"length\"",
+        "expected": "\"length\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:43580",
+        "callText": "_0x1443d6(1005,\"jH2b\")",
+        "replacement": "\"IApmv\"",
+        "expected": "\"IApmv\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:43618",
+        "callText": "_0x1443d6(964,\"cR92\")",
+        "replacement": "\"GzlIy\"",
+        "expected": "\"GzlIy\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:43667",
+        "callText": "_0x1443d6(882,\"kscl\")",
+        "replacement": "\"HkonV\"",
+        "expected": "\"HkonV\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:43716",
+        "callText": "_0x1443d6(434,\"l97[\")",
+        "replacement": "\"charCodeAt\"",
+        "expected": "\"charCodeAt\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:43778",
+        "callText": "_0x1443d6(636,\"p341\")",
+        "replacement": "\"length\"",
+        "expected": "\"length\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:44024",
+        "callText": "_0x1443d6(340,\"iDPZ\")",
+        "replacement": "\"ULCFg\"",
+        "expected": "\"ULCFg\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:47968",
+        "callText": "_0x2e3772(1024,\"bI8P\")",
+        "replacement": "\"TwVnX\"",
+        "expected": "\"TwVnX\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:48176",
+        "callText": "_0x2e3772(701,\"BV(K\")",
+        "replacement": "\"IUgIK\"",
+        "expected": "\"IUgIK\"",
+        "verdict": "correct"
+      },
+      {
+        "position": "0:44276",
+        "callText": "_0x1443d6(498,\"SSOs\")",
+        "replacement": "\"yUzoG\"",
+        "expected": "\"yUzoG\"",
+        "verdict": "correct"
+      }
+    ]
+  }
+}
