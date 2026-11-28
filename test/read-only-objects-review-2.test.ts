@@ -8,6 +8,8 @@ import { inlineReadOnlyObjects } from '../src/core/transforms/read-only-objects.
 import { computeCapturePlan, type CdpPosition } from '../src/core/capture-plan.js';
 import { validateCaptures, type ValidationScript } from '../src/core/capture-validation.js';
 import { planManualCapture, buildManualCapture, MANUAL_SEQ_BASE } from '../src/core/manual-capture-convert.js';
+import { dryRunReplacements } from '../src/core/replacement-dryrun.js';
+import { applyVerifiedReplacements } from '../src/core/verified-replacer.js';
 import type { DecoderCapture } from '../src/extension/debugger/capture-engine.js';
 
 function inline(source: string) {
@@ -73,6 +75,24 @@ describe('O 行复验：同一根因的变体', () => {
   return O.k;
 })()`;
     expectPreservedAndSame(source);
+  });
+
+  it('eval 字符串里的常量拼接键同样阻止错误展开', () => {
+    const sources = [
+      `
+(function () {
+  var O = { k: "K" };
+  eval("O['value' + 'Of']().k = 'changed'");
+  return O.k;
+})()`,
+      `
+(function () {
+  var O = { k: "K" };
+  eval("O['__define' + 'Getter__']('k', function () { return 'g'; })");
+  return O.k;
+})()`,
+    ];
+    for (const source of sources) expectPreservedAndSame(source);
   });
 
   it('eval 本地函数：函数表达式、对象后声明、let 对象仍保留', () => {
@@ -199,20 +219,24 @@ describe('O 行复验：逐位置验证的误判', () => {
     return { lineNumber: before.length - 1, columnNumber: before[before.length - 1].length };
   }
 
-  function record(needle: string, nth: number, value: string, seq: number): DecoderCapture {
-    const plan0 = computeCapturePlan(SCRIPT.source, SCRIPT.source.indexOf('function dec'));
+  function recordOn(script: ValidationScript, needle: string, nth: number, value: string, seq: number): DecoderCapture {
+    const plan0 = computeCapturePlan(script.source, script.source.indexOf('function dec'));
     if (!plan0.entry) throw new Error('capture entry not found');
-    const plan = planManualCapture(SCRIPT, plan0.entry, 'dec', locate(SCRIPT.source, needle, nth));
+    const plan = planManualCapture(script, plan0.entry, 'dec', locate(script.source, needle, nth));
     if (!plan.ok) throw new Error(plan.code + ': ' + plan.message);
     const built = buildManualCapture(
       plan,
       { success: true, result: { type: 'string', value: plan.bindingFingerprint } },
       { success: true, result: { type: 'string', value } },
-      { scriptUrl: SCRIPT.url ?? '', seq: MANUAL_SEQ_BASE + seq, timestamp: 1 },
+      { scriptUrl: script.url ?? '', seq: MANUAL_SEQ_BASE + seq, timestamp: 1 },
     );
     if (!built.ok) throw new Error(built.code + ': ' + built.message);
     built.capture.manualSource = 'cache-read';
     return built.capture;
+  }
+
+  function record(needle: string, nth: number, value: string, seq: number): DecoderCapture {
+    return recordOn(SCRIPT, needle, nth, value, seq);
   }
 
   it('同一组实参的两个位置，其中一个源码实参不同：不应判 verified', () => {
@@ -227,5 +251,55 @@ describe('O 行复验：逐位置验证的误判', () => {
     // dec(2) 这一位置在源码里传的是 2，不是记录里的 1；逐位置检查必须发现它不能作为
     // “同一组实参”的证据。当前实现只查调用者身份，返回 verified，属误判。
     expect(report.groups[0].status).toBe('insufficient');
+  });
+
+  it('一处实参不匹配时，另一处证据完整的位置仍应可以替换', async () => {
+    const first = record('dec(1)', 0, 'beta', 1);
+    const second = record('dec(1)', 0, 'beta', 2);
+    const q = locate(SCRIPT.source, 'dec(2)', 0);
+    second.callLocation = { ...q };
+    second.callLocations = [{ ...q }];
+
+    const report = validateCaptures([first, second], [SCRIPT]);
+    const dry = await dryRunReplacements(report, [SCRIPT]);
+    // 逐位置的核心价值：坏位置保留原调用，同时不要丢掉同组里证据完整的位置。
+    expect(dry.candidates).toHaveLength(1);
+    expect(dry.candidates[0].position).toEqual(locate(SCRIPT.source, 'dec(1)', 0));
+    const applied = await applyVerifiedReplacements(dry, SCRIPT);
+    expect(applied.code).toBe(src(
+      "var _arr = ['alpha', 'beta', 'gamma'];",
+      'function dec(i) {',
+      '  return _arr[i];',
+      '}',
+      'var p = "beta";',
+      'var q = dec(2);',
+    ));
+  });
+
+  it('两个位置实参都匹配：逐位置验证通过并替换两处', async () => {
+    const SAME = src(
+      "var _arr = ['alpha', 'beta', 'gamma'];",
+      'function dec(i) {',
+      '  return _arr[i];',
+      '}',
+      'var p = dec(1);',
+      'var q = dec(1);',
+    );
+    const SAME_SCRIPT: ValidationScript = { scriptId: 'same-script', source: SAME, url: 'http://test/same.js', startLine: 0, startColumn: 0 };
+    const first = recordOn(SAME_SCRIPT, 'dec(1)', 0, 'beta', 1);
+    const second = recordOn(SAME_SCRIPT, 'dec(1)', 1, 'beta', 2);
+    const report = validateCaptures([first, second], [SAME_SCRIPT]);
+    expect(report.groups[0].status).toBe('verified');
+    const dry = await dryRunReplacements(report, [SAME_SCRIPT]);
+    expect(dry.candidates).toHaveLength(2);
+    const applied = await applyVerifiedReplacements(dry, SAME_SCRIPT);
+    expect(applied.code).toBe(src(
+      "var _arr = ['alpha', 'beta', 'gamma'];",
+      'function dec(i) {',
+      '  return _arr[i];',
+      '}',
+      'var p = "beta";',
+      'var q = "beta";',
+    ));
   });
 });
