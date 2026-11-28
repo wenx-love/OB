@@ -1,5 +1,5 @@
-import { _ as _traverse, l as libExports, p as parseCode } from "./parser-BGlb7RAx.js";
-const traverse = typeof _traverse === "function" ? _traverse : _traverse.default;
+import { _ as _traverse, l as libExports, a as libExports$1, p as parseCode } from "./parser-DKIpJGbN.js";
+const traverse$1 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function entryPositionOf(fn) {
   if (!libExports.isBlockStatement(fn.body) || !fn.body.loc) return null;
   const end = fn.body.loc.end;
@@ -9,7 +9,7 @@ function entryPositionOf(fn) {
 }
 function findFunctionPathsByEntry(ast, entry) {
   const hits = [];
-  traverse(ast, {
+  traverse$1(ast, {
     Function(path) {
       const p = entryPositionOf(path.node);
       if (p && p.lineNumber === entry.lineNumber && p.columnNumber === entry.columnNumber) hits.push(path);
@@ -36,7 +36,7 @@ function resolveFunctionName(path) {
 function findCallPathsAt(ast, pos) {
   const line = pos.lineNumber + 1;
   const hits = [];
-  traverse(ast, {
+  traverse$1(ast, {
     CallExpression(path) {
       const n = path.node;
       const s = n.loc?.start;
@@ -287,58 +287,241 @@ function outerMutableReads(fn) {
   });
   return Array.from(found.values());
 }
+const traverse = typeof _traverse === "function" ? _traverse : _traverse.default;
 const MAX_ALIAS_DEPTH = 16;
-function isSelfReplacingWrapper(root, fn) {
+const indexCache = /* @__PURE__ */ new WeakMap();
+function programIndex(anyPath) {
+  const program = anyPath.scope.getProgramParent().path;
+  let idx = indexCache.get(program.node);
+  if (idx) return idx;
+  const built = { evals: [], functionDecls: /* @__PURE__ */ new Map() };
+  program.traverse({
+    // 可选调用 eval?.() 是间接 eval，只在全局作用域执行，归入已知局限
+    CallExpression(p) {
+      if (libExports.isIdentifier(p.node.callee, { name: "eval" })) built.evals.push(p);
+    },
+    FunctionDeclaration(p) {
+      const name = p.node.id?.name;
+      if (!name) return;
+      const list = built.functionDecls.get(name) ?? [];
+      list.push(p);
+      built.functionDecls.set(name, list);
+    }
+  });
+  indexCache.set(program.node, built);
+  return built;
+}
+function isWithin(p, ancestor) {
+  return p.node === ancestor.node || !!p.findParent((q) => q.node === ancestor.node);
+}
+function varScopeOf(scope) {
+  return scope.getFunctionParent() ?? scope.getProgramParent();
+}
+const evalWritesCache = /* @__PURE__ */ new WeakMap();
+function evalWrites(e) {
+  if (evalWritesCache.has(e.node)) return evalWritesCache.get(e.node);
+  const result = computeEvalWrites(e.node);
+  evalWritesCache.set(e.node, result);
+  return result;
+}
+function computeEvalWrites(call) {
+  if (call.arguments.length === 0) return /* @__PURE__ */ new Set();
+  const arg = call.arguments[0];
+  let source = null;
+  if (libExports.isStringLiteral(arg)) source = arg.value;
+  else if (libExports.isTemplateLiteral(arg) && arg.expressions.length === 0) source = arg.quasis[0]?.value.cooked ?? null;
+  else if (libExports.isNumericLiteral(arg) || libExports.isBooleanLiteral(arg) || libExports.isNullLiteral(arg)) return /* @__PURE__ */ new Set();
+  if (source === null) return null;
+  let ast;
+  try {
+    ast = libExports$1.parse(source, { sourceType: "script" });
+  } catch {
+    return null;
+  }
+  const names = /* @__PURE__ */ new Set();
+  let unknown = false;
+  const addTargets = (node) => {
+    for (const id of Object.keys(libExports.getBindingIdentifiers(node))) names.add(id);
+  };
+  const addLoopTarget = (left) => {
+    if (!libExports.isVariableDeclaration(left) && !libExports.isMemberExpression(left)) addTargets(left);
+  };
+  traverse(ast, {
+    WithStatement() {
+      unknown = true;
+    },
+    Identifier(p) {
+      if (p.node.name === "eval" || p.node.name === "arguments") unknown = true;
+    },
+    AssignmentExpression(p) {
+      if (!libExports.isMemberExpression(p.node.left)) addTargets(p.node.left);
+    },
+    UpdateExpression(p) {
+      if (libExports.isIdentifier(p.node.argument)) names.add(p.node.argument.name);
+    },
+    VariableDeclarator(p) {
+      addTargets(p.node.id);
+    },
+    FunctionDeclaration(p) {
+      if (p.node.id) names.add(p.node.id.name);
+    },
+    ClassDeclaration(p) {
+      if (p.node.id) names.add(p.node.id.name);
+    },
+    ForInStatement(p) {
+      addLoopTarget(p.node.left);
+    },
+    ForOfStatement(p) {
+      addLoopTarget(p.node.left);
+    },
+    CatchClause(p) {
+      if (p.node.param) addTargets(p.node.param);
+    }
+  });
+  return unknown ? null : names;
+}
+function dynamicScopeProblem(ref, binding, name, reassignCode) {
+  if (ref.findParent((p) => p.isWithStatement())) {
+    return { code: "callee-dynamic-scope", message: `${name} 位于 with 语句内，运行时可能解析到对象的同名属性，无法确认它指向被捕获的函数` };
+  }
+  const idx = programIndex(ref);
+  const scopeRoot = binding.scope.path;
+  const global = scopeRoot.isProgram();
+  for (const e of idx.evals) {
+    if (!global && !isWithin(e, scopeRoot)) continue;
+    const writes = evalWrites(e);
+    if (writes && !writes.has(name)) continue;
+    if (!writes && global) {
+      const v = e.getFunctionParent();
+      if (!v || !isWithin(ref, v)) continue;
+    }
+    const at = e.node.loc ? `第 ${e.node.loc.start.line} 行的 ` : "";
+    return {
+      code: "callee-dynamic-scope",
+      message: writes ? `${at}eval 代码会声明或改写 ${name}，运行时指向的函数可能变化` : `${at}eval 的代码无法静态读取（不是字面量字符串，或含有 eval、with、arguments），可能改写或遮蔽 ${name}`
+    };
+  }
+  const own = varScopeOf(binding.scope);
+  for (const fd of idx.functionDecls.get(name) ?? []) {
+    if (fd.node === binding.path.node) continue;
+    if (varScopeOf(fd.parentPath.scope) !== own) continue;
+    const at = fd.node.loc ? `第 ${fd.node.loc.start.line} 行` : "同一作用域";
+    return { code: reassignCode, message: `${at}还有同名的函数声明 ${name}（宽松模式下块内函数声明执行时会给外层同名变量赋值），运行时指向的函数可能变化` };
+  }
+  return null;
+}
+function wrapperPrefixProblem(outer, fn, reserved) {
+  const body = outer.get("body").get("body");
+  for (const stmt of body.slice(0, -1)) {
+    if (!stmt.isVariableDeclaration()) return `委托之前有 ${stmt.node.type} 语句；替换后这些语句不再执行，也可能提前返回`;
+    for (const decl of stmt.get("declarations")) {
+      const id = decl.node.id;
+      if (!libExports.isIdentifier(id)) return "委托之前的变量声明使用了解构";
+      if (reserved.has(id.name)) return `委托之前重新声明了 ${id.name}`;
+      const init = decl.get("init");
+      const node = init.node;
+      if (!node) continue;
+      if (libExports.isStringLiteral(node) || libExports.isNumericLiteral(node) || libExports.isBooleanLiteral(node) || libExports.isNullLiteral(node)) continue;
+      if (!libExports.isCallExpression(node) || !libExports.isIdentifier(node.callee)) return `委托之前 ${id.name} 的初值不是字面量，也不是对脚本函数的直接调用`;
+      const helperName = node.callee.name;
+      if (!node.arguments.every((a) => libExports.isStringLiteral(a) || libExports.isNumericLiteral(a) || libExports.isBooleanLiteral(a) || libExports.isNullLiteral(a))) return `委托之前对 ${helperName} 的调用参数不全是字面量`;
+      const hb = init.scope.getBinding(helperName);
+      const hp = functionOfBinding(hb);
+      if (!hb || !hp || hp.node === outer.node || hp.node === fn.node) return `委托之前调用的 ${helperName} 无法解析为另一个函数声明`;
+      if (reassignedOutside(hb, hp)) return `委托之前调用的 ${helperName} 在函数外被重新赋值`;
+      const dyn = dynamicScopeProblem(init.get("callee"), hb, helperName, "binding-reassigned");
+      if (dyn) return `委托之前调用的 ${helperName}：${dyn.message}`;
+      if (hp.node.async || hp.node.generator) return `委托之前调用的 ${helperName} 是 async 或生成器函数`;
+      const feats = analyzeFunctionFeatures(hp);
+      if (feats.blocking.length > 0) return `委托之前调用的 ${helperName}：${feats.blocking[0].message}`;
+      const out = { analyzed: [], unresolved: [], blocking: [] };
+      helperProblems(hp, MAX_HELPER_DEPTH, /* @__PURE__ */ new Set([hp.node, outer.node, fn.node]), out);
+      if (out.blocking.length > 0) return `委托之前调用的 ${helperName} 所调用的函数存在副作用或外部依赖：${out.blocking[0]}`;
+      if (out.unresolved.length > 0) return `委托之前调用的 ${helperName} 所调用的函数无法分析：${out.unresolved[0]}`;
+    }
+  }
+  return null;
+}
+function checkWrapper(root, fn) {
   const outer = root.path;
-  if (!outer.isFunctionDeclaration() || !outer.node.id) return false;
+  if (!outer.isFunctionDeclaration() || !outer.node.id) return { ok: false, shape: false };
   const name = outer.node.id.name;
   const assign = fn.parentPath;
-  if (!assign || !assign.isAssignmentExpression({ operator: "=" })) return false;
+  if (!assign || !assign.isAssignmentExpression({ operator: "=" })) return { ok: false, shape: false };
   const left = assign.node.left;
-  if (!libExports.isIdentifier(left, { name }) || assign.scope.getBinding(name) !== root) return false;
-  if (root.constantViolations.length !== 1 || root.constantViolations[0].node !== assign.node) return false;
-  if (!assign.findParent((p) => p.node === outer.node)) return false;
+  if (!libExports.isIdentifier(left, { name }) || assign.scope.getBinding(name) !== root) return { ok: false, shape: false };
+  if (!assign.findParent((p) => p.node === outer.node)) return { ok: false, shape: false };
+  const bad = (reason) => ({ ok: false, shape: true, reason });
+  if (root.constantViolations.length !== 1 || root.constantViolations[0].node !== assign.node) return bad(`${name} 除了 ${name} = function… 之外还有别的赋值或重复声明`);
+  if (outer.node.async || outer.node.generator || fn.node.async || fn.node.generator) return bad(`${name} 或被捕获的函数是 async 或生成器函数，调用的值不是解码结果`);
   const body = outer.node.body.body;
   const last = body[body.length - 1];
-  if (!libExports.isReturnStatement(last) || !libExports.isSequenceExpression(last.argument)) return false;
+  if (!libExports.isReturnStatement(last) || !libExports.isSequenceExpression(last.argument)) return bad(`${name} 的最后一条语句不是 return ${name} = function…, ${name}(…)`);
   const seq = last.argument.expressions;
-  if (seq.length !== 2 || seq[0] !== assign.node) return false;
+  if (seq.length !== 2 || seq[0] !== assign.node) return bad(`${name} 的最后一条 return 不是 ${name} = function…, ${name}(…) 两段`);
   const call = seq[1];
-  if (!libExports.isCallExpression(call) || !libExports.isIdentifier(call.callee, { name })) return false;
+  if (!libExports.isCallExpression(call) || !libExports.isIdentifier(call.callee, { name })) return bad(`${name} 的最后一条 return 没有调用 ${name}`);
   const params = outer.node.params;
-  if (!params.every((p) => libExports.isIdentifier(p))) return false;
-  if (call.arguments.length !== params.length) return false;
+  if (!params.every((p) => libExports.isIdentifier(p))) return bad(`${name} 的形参不全是普通标识符`);
+  if (call.arguments.length !== params.length) return bad(`${name} 委托时传入的参数个数与形参不同`);
+  const reserved = /* @__PURE__ */ new Set([name, "arguments"]);
   for (let i = 0; i < params.length; i++) {
     const a = call.arguments[i];
     const pname = params[i].name;
-    if (!libExports.isIdentifier(a, { name: pname })) return false;
+    reserved.add(pname);
+    if (!libExports.isIdentifier(a, { name: pname })) return bad(`${name} 委托时第 ${i + 1} 个参数不是形参 ${pname}`);
     const pb = outer.scope.getBinding(pname);
-    if (!pb || pb.kind !== "param") return false;
-    if (pb.constantViolations.some((v) => !v.findParent((p) => p.node === fn.node))) return false;
+    if (!pb || pb.kind !== "param") return bad(`${name} 的形参 ${pname} 被重复声明`);
+    if (pb.constantViolations.some((v) => !v.findParent((p) => p.node === fn.node))) return bad(`${name} 的形参 ${pname} 在委托之前可能被改写`);
   }
-  return true;
+  let readsArguments = false;
+  outer.get("body").traverse({
+    Function(p) {
+      if (!p.isArrowFunctionExpression()) p.skip();
+    },
+    Identifier(p) {
+      if (p.node.name === "arguments") {
+        readsArguments = true;
+        p.stop();
+      }
+    }
+  });
+  if (readsArguments) return bad(`${name} 在委托之前读取了 arguments，可能借它改写形参`);
+  const idx = programIndex(outer);
+  if (idx.evals.some((e) => isWithin(e, outer))) return bad(`${name} 内有 eval，可能改写形参或 ${name} 本身`);
+  const prefix = wrapperPrefixProblem(outer, fn, reserved);
+  if (prefix) return bad(prefix);
+  return { ok: true };
 }
 function rootMatches(root, fn) {
   const target = functionOfBinding(root);
   if (target && target.node === fn.node) return reassignedOutside(root, target) ? null : "direct";
-  if (isSelfReplacingWrapper(root, fn)) return "self-replacing";
+  const w = checkWrapper(root, fn);
+  if (w.ok) return "self-replacing";
+  if (w.shape) return { code: "callee-wrapper-unsafe", message: `自替换包装不成立：${w.reason}` };
   return null;
 }
 function resolveCalleeIdentity(callPath, fn) {
   const callee = callPath.node.callee;
   if (!libExports.isIdentifier(callee)) return { ok: false, code: "callee-not-identifier", message: `被调用者是 ${callee.type}，不是普通标识符，不进入替换候选` };
+  if (fn.node.async || fn.node.generator) return { ok: false, code: "callee-async-or-generator", message: "被捕获的函数是 async 或生成器函数，调用的值是 Promise 或迭代器，不是记录到的返回值" };
   const first = callPath.scope.getBinding(callee.name);
   if (!first) return { ok: false, code: "callee-binding-unresolved", message: `${callee.name} 在该调用点的作用域里无法解析` };
   let binding = first;
+  let ref = callPath.get("callee");
   const chain = [callee.name];
   const seen2 = /* @__PURE__ */ new Set();
   for (let depth = 0; depth <= MAX_ALIAS_DEPTH; depth++) {
+    const name = chain[chain.length - 1];
     const direct = functionOfBinding(binding);
-    if (direct && direct.node === fn.node && reassignedOutside(binding, direct)) {
-      const name2 = chain[chain.length - 1];
-      return { ok: false, code: "binding-reassigned", message: `${name2} 在函数外部被重新赋值或重复声明，运行时指向的函数可能变化` };
+    const isRoot = !!direct && direct.node === fn.node;
+    const dyn = dynamicScopeProblem(ref, binding, name, isRoot || binding.path.isFunctionDeclaration() ? "binding-reassigned" : "callee-alias-reassigned");
+    if (dyn) return { ok: false, ...dyn };
+    if (isRoot && reassignedOutside(binding, direct)) {
+      return { ok: false, code: "binding-reassigned", message: `${name} 在函数外部被重新赋值或重复声明，运行时指向的函数可能变化` };
     }
     const m = rootMatches(binding, fn);
+    if (m && typeof m === "object") return { ok: false, ...m };
     if (m) {
       const via = chain.length === 1 ? m : m === "direct" ? "alias" : "alias+self-replacing";
       return { ok: true, via, chain };
@@ -346,7 +529,6 @@ function resolveCalleeIdentity(callPath, fn) {
     if (seen2.has(binding)) return { ok: false, code: "callee-alias-cycle", message: `别名链 ${chain.join(" → ")} 出现循环` };
     seen2.add(binding);
     const p = binding.path;
-    const name = chain[chain.length - 1];
     if (p.isVariableDeclarator() && binding.scope.path.isProgram()) {
       return { ok: false, code: "callee-alias-global", message: `别名 ${name} 声明在全局作用域：其他脚本可以改写同名的 window 属性，无法确认它指向被捕获的函数` };
     }
@@ -364,6 +546,7 @@ function resolveCalleeIdentity(callPath, fn) {
     const nb = p.scope.getBinding(next);
     if (!nb) return { ok: false, code: "callee-binding-unresolved", message: `别名链 ${chain.join(" → ")} → ${next}：${next} 无法解析` };
     chain.push(next);
+    ref = p.get("init");
     binding = nb;
   }
   return { ok: false, code: "callee-alias-too-deep", message: `别名链超过 ${MAX_ALIAS_DEPTH} 层：${chain.slice(0, 5).join(" → ")} …` };

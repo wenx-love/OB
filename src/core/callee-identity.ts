@@ -4,7 +4,8 @@
  * 替换一个调用点需要两类证据：
  *   - 运行时：捕获记录的调用位置（调用方栈帧）就是这个调用点，说明这次调用确实进入了被捕获的函数。
  *     预检只对记录里的 callLocations 逐个检查，这一条由调用方保证。
- *   - 静态（本模块）：这个调用点的被调用者在任何一次执行中都只能指向被捕获的函数，或一个以相同参数委托给它的包装。
+ *   - 静态（本模块）：这个调用点的被调用者在任何一次执行中都只能指向被捕获的函数，或一个以相同参数委托给它的包装，
+ *     并且这次调用的值就是被捕获函数的返回值。
  *
  * 接受的形状：
  *   1. 直接调用：标识符的绑定就是被捕获的函数（函数声明或 var f = function），且只在函数自身内部被重新赋值。
@@ -13,60 +14,270 @@
  *   3. 自替换包装（jsjiami / OB 常见）：被捕获的是函数表达式 F，根绑定是函数声明 R，且
  *        - R 的唯一一次重新赋值就是 `R = F`，位于 R 自身体内；
  *        - R 的函数体以 `return R = F, R(p1, …, pn)` 结束，p1…pn 是 R 的全部形参、顺序不变；
- *        - R 的形参只在 F 内部被改写（因此委托时传入的仍是原参数）。
+ *        - 这条 return 之前只有变量声明，初值只能是字面量，或以字面量为参数调用一个可分析、无阻塞特征的脚本函数
+ *          （第一次经 R 调用时会执行这些语句；替换后它们不再执行，所以不能有可观察的作用，也不能提前返回）；
+ *        - R 的形参只在 F 内部被改写，R 自身（F 之外）不读 arguments（宽松模式下 arguments[i] 与形参联动），R 内没有 eval；
+ *        - R 和 F 都不是 async 或生成器函数。
  *      这样，经 R 的调用要么直接进入 F 的某个实例，要么由 R 以相同参数委托给 F 的新实例。
  *      不同实例的返回值是否一致，属于验证层（同参数一致观测、静态特征）的判断，不在这里假设。
+ *
+ * 动态作用域（2026-11-28 DeepSeek 复核 K 行的反例）：链上每一处引用和它解析到的绑定都要通过
+ *   - with：引用位于 with 语句内，名字可能解析到对象属性，拒绝；
+ *   - 直接 eval：能看见该绑定的 eval，其代码必须是字面量字符串，并且不声明、不改写该名字，也不再含 eval、with、arguments。
+ *     函数作用域的绑定：作用域内的任何 eval 都要满足。
+ *     Program 作用域的根绑定：字面量 eval 一律检查；内容无法读取的 eval 只在包住该引用的函数里时拒绝（它可以声明同名局部变量遮蔽根绑定）。
+ *   - 块级函数声明：宽松模式下 `{ function a(){} }` 执行时会给同一函数作用域的 var a 赋值（Annex B），Babel 不记为改写，按改写处理。
+ *
+ * 已知局限（与 I2 之前直接调用的判定相同，没有放宽）：Program 作用域的根绑定可以被其他脚本、window 属性赋值、间接 eval
+ *   或位于别处、内容无法读取的 eval 改写，静态检查只看得到本脚本里可见的改写。
  */
-import type { NodePath, Binding } from '@babel/traverse';
+import type { NodePath, Binding, Scope } from '@babel/traverse';
 import * as t from '@babel/types';
-import { functionOfBinding, reassignedOutside } from './replacement-safety.js';
+import { parse } from '@babel/parser';
+import _traverse from '@babel/traverse';
+import { functionOfBinding, reassignedOutside, helperProblems, MAX_HELPER_DEPTH, type HelperReport } from './replacement-safety.js';
+import { analyzeFunctionFeatures } from './function-features.js';
+
+const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
 export type CalleeIdentity =
   | { ok: true; via: 'direct' | 'alias' | 'self-replacing' | 'alias+self-replacing'; chain: string[] }
   | { ok: false; code: string; message: string };
 
+type Problem = { code: string; message: string };
+
 const MAX_ALIAS_DEPTH = 16;
 
-/** 形状 3：root 是 fn 的自替换包装 */
-export function isSelfReplacingWrapper(root: Binding, fn: NodePath<t.Function>): boolean {
+// ── 每份 AST 只扫描一次：直接 eval 调用、按名字索引的函数声明 ──
+
+interface ProgramIndex {
+  evals: NodePath<t.CallExpression>[];
+  functionDecls: Map<string, NodePath<t.FunctionDeclaration>[]>;
+}
+const indexCache = new WeakMap<t.Node, ProgramIndex>();
+
+function programIndex(anyPath: NodePath): ProgramIndex {
+  const program = anyPath.scope.getProgramParent().path;
+  let idx = indexCache.get(program.node);
+  if (idx) return idx;
+  const built: ProgramIndex = { evals: [], functionDecls: new Map() };
+  program.traverse({
+    // 可选调用 eval?.() 是间接 eval，只在全局作用域执行，归入已知局限
+    CallExpression(p) {
+      if (t.isIdentifier(p.node.callee, { name: 'eval' })) built.evals.push(p);
+    },
+    FunctionDeclaration(p) {
+      const name = p.node.id?.name;
+      if (!name) return;
+      const list = built.functionDecls.get(name) ?? [];
+      list.push(p);
+      built.functionDecls.set(name, list);
+    },
+  });
+  indexCache.set(program.node, built);
+  return built;
+}
+
+function isWithin(p: NodePath, ancestor: NodePath): boolean {
+  return p.node === ancestor.node || !!p.findParent((q) => q.node === ancestor.node);
+}
+
+function varScopeOf(scope: Scope): Scope {
+  return scope.getFunctionParent() ?? scope.getProgramParent();
+}
+
+/** 字面量 eval 代码会声明或改写的名字；代码无法读取或含有无法静态分析的结构时返回 null */
+const evalWritesCache = new WeakMap<t.Node, Set<string> | null>();
+function evalWrites(e: NodePath<t.CallExpression>): Set<string> | null {
+  if (evalWritesCache.has(e.node)) return evalWritesCache.get(e.node)!;
+  const result = computeEvalWrites(e.node);
+  evalWritesCache.set(e.node, result);
+  return result;
+}
+
+function computeEvalWrites(call: t.CallExpression): Set<string> | null {
+  if (call.arguments.length === 0) return new Set();
+  const arg = call.arguments[0];
+  let source: string | null = null;
+  if (t.isStringLiteral(arg)) source = arg.value;
+  else if (t.isTemplateLiteral(arg) && arg.expressions.length === 0) source = arg.quasis[0]?.value.cooked ?? null;
+  // 非字符串的字面量原样返回，不执行代码
+  else if (t.isNumericLiteral(arg) || t.isBooleanLiteral(arg) || t.isNullLiteral(arg)) return new Set();
+  if (source === null) return null;
+  let ast: t.File;
+  try {
+    ast = parse(source, { sourceType: 'script' });
+  } catch {
+    return null;
+  }
+  const names = new Set<string>();
+  let unknown = false;
+  const addTargets = (node: t.Node) => {
+    for (const id of Object.keys(t.getBindingIdentifiers(node))) names.add(id);
+  };
+  const addLoopTarget = (left: t.Node) => {
+    if (!t.isVariableDeclaration(left) && !t.isMemberExpression(left)) addTargets(left);
+  };
+  traverse(ast, {
+    WithStatement() { unknown = true; },
+    Identifier(p) {
+      if (p.node.name === 'eval' || p.node.name === 'arguments') unknown = true;
+    },
+    AssignmentExpression(p) {
+      if (!t.isMemberExpression(p.node.left)) addTargets(p.node.left);
+    },
+    UpdateExpression(p) {
+      if (t.isIdentifier(p.node.argument)) names.add(p.node.argument.name);
+    },
+    VariableDeclarator(p) { addTargets(p.node.id); },
+    FunctionDeclaration(p) { if (p.node.id) names.add(p.node.id.name); },
+    ClassDeclaration(p) { if (p.node.id) names.add(p.node.id.name); },
+    ForInStatement(p) { addLoopTarget(p.node.left); },
+    ForOfStatement(p) { addLoopTarget(p.node.left); },
+    CatchClause(p) { if (p.node.param) addTargets(p.node.param); },
+  });
+  return unknown ? null : names;
+}
+
+/**
+ * 引用 ref（名字 name）解析到 binding 时，动态作用域会不会让它在某次执行中指向别处。
+ * reassignCode：被块级函数声明改写时使用的错误码（别名与根绑定沿用各自原有的错误码）。
+ */
+function dynamicScopeProblem(ref: NodePath, binding: Binding, name: string, reassignCode: string): Problem | null {
+  if (ref.findParent((p) => p.isWithStatement())) {
+    return { code: 'callee-dynamic-scope', message: `${name} 位于 with 语句内，运行时可能解析到对象的同名属性，无法确认它指向被捕获的函数` };
+  }
+  const idx = programIndex(ref);
+  const scopeRoot = binding.scope.path;
+  const global = scopeRoot.isProgram();
+  for (const e of idx.evals) {
+    if (!global && !isWithin(e, scopeRoot)) continue; // 看不见这个绑定
+    const writes = evalWrites(e);
+    if (writes && !writes.has(name)) continue;
+    if (!writes && global) {
+      // 内容无法读取的 eval 改写全局绑定，与其他脚本改写 window 属性同属已知局限；
+      // 但它若位于包住这个引用的函数里，可以声明同名局部变量把根绑定遮蔽掉
+      const v = e.getFunctionParent();
+      if (!v || !isWithin(ref, v)) continue;
+    }
+    const at = e.node.loc ? `第 ${e.node.loc.start.line} 行的 ` : '';
+    return {
+      code: 'callee-dynamic-scope',
+      message: writes
+        ? `${at}eval 代码会声明或改写 ${name}，运行时指向的函数可能变化`
+        : `${at}eval 的代码无法静态读取（不是字面量字符串，或含有 eval、with、arguments），可能改写或遮蔽 ${name}`,
+    };
+  }
+  const own = varScopeOf(binding.scope);
+  for (const fd of idx.functionDecls.get(name) ?? []) {
+    if (fd.node === binding.path.node) continue;
+    if (varScopeOf(fd.parentPath!.scope) !== own) continue;
+    const at = fd.node.loc ? `第 ${fd.node.loc.start.line} 行` : '同一作用域';
+    return { code: reassignCode, message: `${at}还有同名的函数声明 ${name}（宽松模式下块内函数声明执行时会给外层同名变量赋值），运行时指向的函数可能变化` };
+  }
+  return null;
+}
+
+// ── 形状 3：自替换包装 ──
+
+type WrapperCheck = { ok: true } | { ok: false; shape: false } | { ok: false; shape: true; reason: string };
+
+/** 包装 return 之前的语句：只允许变量声明，初值为字面量或以字面量调用可分析、无阻塞特征的脚本函数 */
+function wrapperPrefixProblem(outer: NodePath<t.FunctionDeclaration>, fn: NodePath<t.Function>, reserved: Set<string>): string | null {
+  const body = outer.get('body').get('body');
+  for (const stmt of body.slice(0, -1)) {
+    if (!stmt.isVariableDeclaration()) return `委托之前有 ${stmt.node.type} 语句；替换后这些语句不再执行，也可能提前返回`;
+    for (const decl of stmt.get('declarations')) {
+      const id = decl.node.id;
+      if (!t.isIdentifier(id)) return '委托之前的变量声明使用了解构';
+      if (reserved.has(id.name)) return `委托之前重新声明了 ${id.name}`;
+      const init = decl.get('init');
+      const node = init.node;
+      if (!node) continue;
+      if (t.isStringLiteral(node) || t.isNumericLiteral(node) || t.isBooleanLiteral(node) || t.isNullLiteral(node)) continue;
+      if (!t.isCallExpression(node) || !t.isIdentifier(node.callee)) return `委托之前 ${id.name} 的初值不是字面量，也不是对脚本函数的直接调用`;
+      const helperName = node.callee.name;
+      if (!node.arguments.every((a) => t.isStringLiteral(a) || t.isNumericLiteral(a) || t.isBooleanLiteral(a) || t.isNullLiteral(a))) return `委托之前对 ${helperName} 的调用参数不全是字面量`;
+      const hb = init.scope.getBinding(helperName);
+      const hp = functionOfBinding(hb);
+      if (!hb || !hp || hp.node === outer.node || hp.node === fn.node) return `委托之前调用的 ${helperName} 无法解析为另一个函数声明`;
+      if (reassignedOutside(hb, hp)) return `委托之前调用的 ${helperName} 在函数外被重新赋值`;
+      const dyn = dynamicScopeProblem((init as NodePath<t.CallExpression>).get('callee') as NodePath, hb, helperName, 'binding-reassigned');
+      if (dyn) return `委托之前调用的 ${helperName}：${dyn.message}`;
+      if (hp.node.async || hp.node.generator) return `委托之前调用的 ${helperName} 是 async 或生成器函数`;
+      const feats = analyzeFunctionFeatures(hp);
+      if (feats.blocking.length > 0) return `委托之前调用的 ${helperName}：${feats.blocking[0].message}`;
+      const out: HelperReport = { analyzed: [], unresolved: [], blocking: [] };
+      helperProblems(hp, MAX_HELPER_DEPTH, new Set([hp.node, outer.node, fn.node]), out);
+      if (out.blocking.length > 0) return `委托之前调用的 ${helperName} 所调用的函数存在副作用或外部依赖：${out.blocking[0]}`;
+      if (out.unresolved.length > 0) return `委托之前调用的 ${helperName} 所调用的函数无法分析：${out.unresolved[0]}`;
+    }
+  }
+  return null;
+}
+
+function checkWrapper(root: Binding, fn: NodePath<t.Function>): WrapperCheck {
   const outer = root.path;
-  if (!outer.isFunctionDeclaration() || !outer.node.id) return false;
+  if (!outer.isFunctionDeclaration() || !outer.node.id) return { ok: false, shape: false };
   const name = outer.node.id.name;
   const assign = fn.parentPath;
-  if (!assign || !assign.isAssignmentExpression({ operator: '=' })) return false;
+  if (!assign || !assign.isAssignmentExpression({ operator: '=' })) return { ok: false, shape: false };
   const left = assign.node.left;
-  if (!t.isIdentifier(left, { name }) || assign.scope.getBinding(name) !== root) return false;
-  if (root.constantViolations.length !== 1 || root.constantViolations[0].node !== assign.node) return false;
-  if (!assign.findParent((p) => p.node === outer.node)) return false;
+  if (!t.isIdentifier(left, { name }) || assign.scope.getBinding(name) !== root) return { ok: false, shape: false };
+  if (!assign.findParent((p) => p.node === outer.node)) return { ok: false, shape: false };
+  // 从这里起，形状已经像自替换包装：不满足的条件给出具体原因
+  const bad = (reason: string): WrapperCheck => ({ ok: false, shape: true, reason });
+  if (root.constantViolations.length !== 1 || root.constantViolations[0].node !== assign.node) return bad(`${name} 除了 ${name} = function… 之外还有别的赋值或重复声明`);
+  if (outer.node.async || outer.node.generator || fn.node.async || fn.node.generator) return bad(`${name} 或被捕获的函数是 async 或生成器函数，调用的值不是解码结果`);
 
   // return R = F, R(p1, …, pn) 是外层函数体的最后一条语句
   const body = outer.node.body.body;
   const last = body[body.length - 1];
-  if (!t.isReturnStatement(last) || !t.isSequenceExpression(last.argument)) return false;
+  if (!t.isReturnStatement(last) || !t.isSequenceExpression(last.argument)) return bad(`${name} 的最后一条语句不是 return ${name} = function…, ${name}(…)`);
   const seq = last.argument.expressions;
-  if (seq.length !== 2 || seq[0] !== assign.node) return false;
+  if (seq.length !== 2 || seq[0] !== assign.node) return bad(`${name} 的最后一条 return 不是 ${name} = function…, ${name}(…) 两段`);
   const call = seq[1];
-  if (!t.isCallExpression(call) || !t.isIdentifier(call.callee, { name })) return false;
+  if (!t.isCallExpression(call) || !t.isIdentifier(call.callee, { name })) return bad(`${name} 的最后一条 return 没有调用 ${name}`);
   const params = outer.node.params;
-  if (!params.every((p) => t.isIdentifier(p))) return false;
-  if (call.arguments.length !== params.length) return false;
+  if (!params.every((p) => t.isIdentifier(p))) return bad(`${name} 的形参不全是普通标识符`);
+  if (call.arguments.length !== params.length) return bad(`${name} 委托时传入的参数个数与形参不同`);
+  const reserved = new Set<string>([name, 'arguments']);
   for (let i = 0; i < params.length; i++) {
     const a = call.arguments[i];
     const pname = (params[i] as t.Identifier).name;
-    if (!t.isIdentifier(a, { name: pname })) return false;
+    reserved.add(pname);
+    if (!t.isIdentifier(a, { name: pname })) return bad(`${name} 委托时第 ${i + 1} 个参数不是形参 ${pname}`);
     const pb = outer.scope.getBinding(pname);
-    if (!pb || pb.kind !== 'param') return false;
+    if (!pb || pb.kind !== 'param') return bad(`${name} 的形参 ${pname} 被重复声明`);
     // 形参只能在 F 内部被改写：F 只有在被调用之后才执行，委托时传入的仍是原参数
-    if (pb.constantViolations.some((v) => !v.findParent((p) => p.node === fn.node))) return false;
+    if (pb.constantViolations.some((v) => !v.findParent((p) => p.node === fn.node))) return bad(`${name} 的形参 ${pname} 在委托之前可能被改写`);
   }
-  return true;
+  // R 自身（F 等普通函数之外，箭头函数共用 R 的 arguments）读取 arguments：宽松模式下 arguments[i] = v 会改写形参
+  let readsArguments = false;
+  outer.get('body').traverse({
+    Function(p) { if (!p.isArrowFunctionExpression()) p.skip(); },
+    Identifier(p) { if (p.node.name === 'arguments') { readsArguments = true; p.stop(); } },
+  });
+  if (readsArguments) return bad(`${name} 在委托之前读取了 arguments，可能借它改写形参`);
+  const idx = programIndex(outer);
+  if (idx.evals.some((e) => isWithin(e, outer))) return bad(`${name} 内有 eval，可能改写形参或 ${name} 本身`);
+  const prefix = wrapperPrefixProblem(outer, fn, reserved);
+  if (prefix) return bad(prefix);
+  return { ok: true };
 }
 
-/** 根绑定是否指向 fn（形状 1 或 3） */
-function rootMatches(root: Binding, fn: NodePath<t.Function>): 'direct' | 'self-replacing' | null {
+/** 形状 3：root 是 fn 的自替换包装 */
+export function isSelfReplacingWrapper(root: Binding, fn: NodePath<t.Function>): boolean {
+  return checkWrapper(root, fn).ok;
+}
+
+/** 根绑定是否指向 fn（形状 1 或 3）；形状像自替换包装但条件不满足时给出原因 */
+function rootMatches(root: Binding, fn: NodePath<t.Function>): 'direct' | 'self-replacing' | Problem | null {
   const target = functionOfBinding(root);
   if (target && target.node === fn.node) return reassignedOutside(root, target) ? null : 'direct';
-  if (isSelfReplacingWrapper(root, fn)) return 'self-replacing';
+  const w = checkWrapper(root, fn);
+  if (w.ok) return 'self-replacing';
+  if (w.shape) return { code: 'callee-wrapper-unsafe', message: `自替换包装不成立：${w.reason}` };
   return null;
 }
 
@@ -77,18 +288,24 @@ function rootMatches(root: Binding, fn: NodePath<t.Function>): 'direct' | 'self-
 export function resolveCalleeIdentity(callPath: NodePath<t.CallExpression>, fn: NodePath<t.Function>): CalleeIdentity {
   const callee = callPath.node.callee;
   if (!t.isIdentifier(callee)) return { ok: false, code: 'callee-not-identifier', message: `被调用者是 ${callee.type}，不是普通标识符，不进入替换候选` };
+  if (fn.node.async || fn.node.generator) return { ok: false, code: 'callee-async-or-generator', message: '被捕获的函数是 async 或生成器函数，调用的值是 Promise 或迭代器，不是记录到的返回值' };
   const first = callPath.scope.getBinding(callee.name);
   if (!first) return { ok: false, code: 'callee-binding-unresolved', message: `${callee.name} 在该调用点的作用域里无法解析` };
   let binding: Binding = first;
+  let ref: NodePath = callPath.get('callee') as NodePath;
   const chain = [callee.name];
   const seen = new Set<Binding>();
   for (let depth = 0; depth <= MAX_ALIAS_DEPTH; depth++) {
+    const name = chain[chain.length - 1];
     const direct = functionOfBinding(binding);
-    if (direct && direct.node === fn.node && reassignedOutside(binding, direct)) {
-      const name = chain[chain.length - 1];
+    const isRoot = !!direct && direct.node === fn.node;
+    const dyn = dynamicScopeProblem(ref, binding, name, isRoot || binding.path.isFunctionDeclaration() ? 'binding-reassigned' : 'callee-alias-reassigned');
+    if (dyn) return { ok: false, ...dyn };
+    if (isRoot && reassignedOutside(binding, direct!)) {
       return { ok: false, code: 'binding-reassigned', message: `${name} 在函数外部被重新赋值或重复声明，运行时指向的函数可能变化` };
     }
     const m = rootMatches(binding, fn);
+    if (m && typeof m === 'object') return { ok: false, ...m };
     if (m) {
       const via = chain.length === 1 ? m : m === 'direct' ? 'alias' : 'alias+self-replacing';
       return { ok: true, via, chain };
@@ -97,7 +314,6 @@ export function resolveCalleeIdentity(callPath: NodePath<t.CallExpression>, fn: 
     if (seen.has(binding)) return { ok: false, code: 'callee-alias-cycle', message: `别名链 ${chain.join(' → ')} 出现循环` };
     seen.add(binding);
     const p: NodePath = binding.path;
-    const name = chain[chain.length - 1];
     if (p.isVariableDeclarator() && binding.scope.path.isProgram()) {
       return { ok: false, code: 'callee-alias-global', message: `别名 ${name} 声明在全局作用域：其他脚本可以改写同名的 window 属性，无法确认它指向被捕获的函数` };
     }
@@ -114,6 +330,7 @@ export function resolveCalleeIdentity(callPath: NodePath<t.CallExpression>, fn: 
     const nb: Binding | undefined = p.scope.getBinding(next);
     if (!nb) return { ok: false, code: 'callee-binding-unresolved', message: `别名链 ${chain.join(' → ')} → ${next}：${next} 无法解析` };
     chain.push(next);
+    ref = p.get('init') as NodePath;
     binding = nb;
   }
   return { ok: false, code: 'callee-alias-too-deep', message: `别名链超过 ${MAX_ALIAS_DEPTH} 层：${chain.slice(0, 5).join(' → ')} …` };

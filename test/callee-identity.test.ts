@@ -152,3 +152,81 @@ describe('自替换包装：return R = F, R(原参数)', () => {
     expect(ok).toBe(true);
   });
 });
+
+// ── 2026-11-28 K 行复核之后的补充（with/eval/arguments 的反例见 test/callee-identity-review.test.ts，作者 DeepSeek）──
+
+/** 被捕获的是函数声明 fnName，调用点是第一个 callText */
+function locateDecl(code: string, callText: string, fnName = 'dec') {
+  const ast = parseCode(code);
+  let fn: NodePath<t.Function> | null = null;
+  let call: NodePath<t.CallExpression> | null = null;
+  traverse(ast, {
+    FunctionDeclaration(p) { if (!fn && p.node.id?.name === fnName) fn = p as any; },
+    CallExpression(p) { if (!call && code.slice(p.node.start!, p.node.end!) === callText) call = p; },
+  });
+  if (!fn || !call) throw new Error('fixture not found: ' + callText);
+  return { fn: fn as NodePath<t.Function>, call: call as NodePath<t.CallExpression> };
+}
+const idOf = (code: string, callText: string) => { const { call, fn } = locateDecl(code, callText); return resolveCalleeIdentity(call, fn); };
+const DEC1 = 'function dec(i) { return ["alpha", "beta"][i]; }';
+
+describe('动态作用域：块级函数声明、eval 的可读与不可读', () => {
+  it('反例：同一函数里的块级函数声明与别名同名（宽松模式执行到块时会改写 var a）→ 拒绝', async () => {
+    expect(idOf(`${DEC1}\nfunction run() { var a = dec; { function a(i) { return "x"; } } a(1); }`, 'a(1)')).toMatchObject({ ok: false, code: 'callee-alias-reassigned' });
+    // 运行时只走了不进入块的分支，调用确实进入 dec；仍须拒绝
+    const { result } = await dry(src(ARR, ...DEC, 'function run(flag) {', '  var a = dec;', '  if (flag) { function a(i) { return "x"; } }', '  a(1);', '  a(1);', '}'));
+    rejectedAs(result, 'callee-alias-reassigned', 2);
+  });
+
+  it('反例：顶层块里还有同名的 function dec → 拒绝', () => {
+    expect(idOf(`${DEC1}\nif (typeof flag !== "undefined") { function dec(i) { return "x"; } }\nfunction run() { dec(1); }`, 'dec(1)')).toMatchObject({ ok: false, code: 'binding-reassigned' });
+  });
+
+  it('jsjiami 写法：字面量 eval 只声明别的名字 → 别名仍可接受', () => {
+    expect(idOf(`${DEC1}\nfunction run() { var a = dec; eval("var tmp = a; tmp(0);"); a(1); }`, 'a(1)')).toEqual({ ok: true, via: 'alias', chain: ['a', 'dec'] });
+  });
+
+  it('反例：嵌套闭包里有内容无法读取的 eval，能看见局部别名 → 拒绝', () => {
+    expect(idOf(`${DEC1}\nfunction run(s) { var a = dec; function h() { eval(s); } h(); a(1); }`, 'a(1)')).toMatchObject({ ok: false, code: 'callee-dynamic-scope' });
+  });
+
+  it('反例：包住调用点的函数里有内容无法读取的 eval（可声明同名局部变量遮蔽全局 dec）→ 拒绝', () => {
+    expect(idOf(`${DEC1}\nfunction run(s) { eval(s); dec(1); }`, 'dec(1)')).toMatchObject({ ok: false, code: 'callee-dynamic-scope' });
+  });
+
+  it('已知局限：内容无法读取的 eval 在别的函数里，全局根绑定仍按 I2 之前的直接调用规则接受', () => {
+    expect(idOf(`${DEC1}\nfunction other(s) { return eval(s); }\nfunction run() { dec(1); }`, 'dec(1)')).toEqual({ ok: true, via: 'direct', chain: ['dec'] });
+  });
+
+  it('反例：字面量 eval 在顶层改写全局 dec → 拒绝', () => {
+    expect(idOf(`${DEC1}\nfunction run() { dec(1); }\neval("dec = function () { return 'x'; }");`, 'dec(1)')).toMatchObject({ ok: false, code: 'callee-dynamic-scope' });
+  });
+});
+
+describe('调用的值必须是返回值；包装在委托前不能有可观察的作用', () => {
+  it('反例：被捕获的函数是 async 或生成器 → 拒绝', () => {
+    expect(idOf('async function dec(i) { return "a"; }\nfunction run() { dec(1); }', 'dec(1)')).toMatchObject({ ok: false, code: 'callee-async-or-generator' });
+    expect(idOf('function* dec(i) { return "a"; }\nfunction run() { dec(1); }', 'dec(1)')).toMatchObject({ ok: false, code: 'callee-async-or-generator' });
+  });
+
+  it('反例：async 的自替换包装（经它调用得到 Promise）→ 拒绝', () => {
+    const code = WRAPPER().replace('function R(a, b)', 'async function R(a, b)');
+    const { call, fn } = locate(code, 'al2(1, "!")');
+    expect(resolveCalleeIdentity(call, fn)).toMatchObject({ ok: false, code: 'callee-wrapper-unsafe' });
+  });
+
+  it('反例：委托前调用的辅助函数写全局 → 拒绝；只读字面量的辅助函数 → 接受', () => {
+    const code = WRAPPER().replace('function getArr() { return ["x", "y"]; }', 'function getArr() { window.seen = 1; return ["x", "y"]; }');
+    const bad = locate(code, 'al2(1, "!")');
+    const r = resolveCalleeIdentity(bad.call, bad.fn);
+    expect(r).toMatchObject({ ok: false, code: 'callee-wrapper-unsafe' });
+    expect((r as any).message).toContain('getArr');
+    const good = locate(WRAPPER(), 'al2(1, "!")');
+    expect(resolveCalleeIdentity(good.call, good.fn).ok).toBe(true);
+  });
+
+  it('反例：委托前的初值读取外部变量（不是字面量或函数调用）→ 拒绝', () => {
+    const { call, fn } = locate(WRAPPER('var arr = getArr(); var seen = window.flag;'), 'al2(1, "!")');
+    expect(resolveCalleeIdentity(call, fn)).toMatchObject({ ok: false, code: 'callee-wrapper-unsafe' });
+  });
+});
