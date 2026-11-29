@@ -67,7 +67,18 @@ function refsOf(stmt: NodePath, programScope: any): StmtRefs {
     else if (b.scope === programScope) out.top.add(name);
   };
   stmt.traverse({
-    ReferencedIdentifier(p: NodePath) { visit(p); },
+    ReferencedIdentifier(p: NodePath) {
+      visit(p);
+      // Math 整体放行（解码函数常用 Math.floor 等），但随机源与无法静态确定的成员访问不行（DeepSeek 复核问题 3）
+      const name = (p.node as t.Identifier).name;
+      const par = p.parentPath;
+      if (name === 'Math' && !p.scope.getBinding('Math') && par?.isMemberExpression() && (par.node as t.MemberExpression).object === p.node) {
+        const m = par.node as t.MemberExpression;
+        const key = !m.computed && t.isIdentifier(m.property) ? m.property.name : t.isStringLiteral(m.property) ? m.property.value : null;
+        if (key === null) out.globals.add('Math[…]');
+        else if (key === 'random') out.globals.add('Math.random');
+      }
+    },
     // 赋值目标里的标识符（x = …、x++）也算引用
     AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
       if (t.isIdentifier(p.node.left)) visit(p.get('left') as NodePath);
@@ -137,16 +148,26 @@ export function planSandboxProgram(source: string, rootName: string): SandboxPro
     const bad = [...r.globals].filter((g) => !SANDBOX_SAFE_GLOBALS.has(g));
     if (bad.length > 0) return { ok: false, code: 'unsafe-global', message: `解码函数依赖的代码引用了页面环境：${bad.slice(0, 5).join('、')}。沙箱里没有这些，算出的值不可信` };
   }
-  // ② 只操作这些名字的顶层表达式语句（旋转数组等）
+  // ② 只操作这些名字的顶层表达式语句（旋转数组等），而且只在解码代码这一段里找：
+  // 从第一条依赖声明往后扫，过了最后一条依赖声明之后，遇到第一条既不是依赖、也不是这种语句的顶层语句，就是业务代码开始的地方，到此为止。
+  // 否则业务代码里「只引用这些名字」的语句（例如 arr[0] = "X"，DeepSeek 复核问题 1）会被切进沙箱，算出页面断点时并不存在的状态。
+  // 依赖声明之前的语句（例如页面配置 window.xxx = …）不在这一段里，跳过但不终止
   const included = new Set(closure);
-  body.forEach((s, i) => {
-    if (included.has(i) || !t.isExpressionStatement(s.node)) return;
+  const qualifies = (i: number): boolean => {
+    const s = body[i];
+    if (!t.isExpressionStatement(s.node)) return false;
     const r = refsAt(i);
-    if (r.evalOrWith || r.top.size === 0) return;
-    if (![...r.top].every((n) => closureNames.has(n))) return;
-    if (![...r.globals].every((g) => SANDBOX_SAFE_GLOBALS.has(g))) return;
-    included.add(i);
-  });
+    if (r.evalOrWith || r.top.size === 0) return false;
+    if (![...r.top].every((n) => closureNames.has(n))) return false;
+    return [...r.globals].every((g) => SANDBOX_SAFE_GLOBALS.has(g));
+  };
+  const first = Math.min(...closure);
+  const lastDecl = Math.max(...closure);
+  for (let i = first; i < body.length; i++) {
+    if (closure.has(i)) continue;
+    if (qualifies(i)) { included.add(i); continue; }
+    if (i > lastDecl) break;
+  }
 
   const order = [...included].sort((a, b) => a - b);
   const statements = order.map((i) => ({ start: body[i].node.start!, end: body[i].node.end!, kind: body[i].node.type, names: declaredNames(body[i].node) }));
@@ -186,12 +207,18 @@ export interface CrossCheck {
   trusted: boolean;
 }
 
-/** 同一调用点的沙箱值与运行时值逐一比较：至少 MIN_CROSS_CHECK 个一致、0 个不一致才信任 */
+/**
+ * 同一调用点的沙箱值与运行时值逐一比较：至少 MIN_CROSS_CHECK 个不同的调用一致、0 个不一致才信任。
+ * 同一个调用表达式（同样的实参）只算一次：重复三遍同一个调用证明不了别的实参（DeepSeek 复核问题 2）
+ */
 export function crossCheckSandbox(pairs: Array<{ expression: string; sandbox: unknown; runtime: RuntimeValue }>): CrossCheck {
   let matched = 0;
   let mismatched = 0;
   const samples: CrossCheck['samples'] = [];
+  const seen = new Set<string>();
   for (const p of pairs) {
+    if (seen.has(p.expression)) continue;
+    seen.add(p.expression);
     const rv = p.runtime.type === 'string' || p.runtime.type === 'number' ? p.runtime.value : undefined;
     if (p.sandbox !== null && p.sandbox !== undefined && rv !== undefined && p.sandbox === rv) matched++;
     else {

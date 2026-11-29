@@ -551,7 +551,10 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       for (const c of runtime) {
         const parts = c.arguments.map(lit);
         if (parts.some((x) => x === null) || !c.returnValue) continue;
-        crossExprs.push(rootName + '(' + parts.join(', ') + ')');
+        const expr = rootName + '(' + parts.join(', ') + ')';
+        // 同样的实参只核对一次（同一组实参出现在多个位置时，缓存里各有一条记录）
+        if (crossExprs.includes(expr)) continue;
+        crossExprs.push(expr);
         crossRuntime.push(c.returnValue);
       }
       let res: { values: unknown[]; ms: number };

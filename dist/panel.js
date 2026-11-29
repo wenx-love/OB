@@ -1673,6 +1673,14 @@ function refsOf(stmt, programScope) {
   stmt.traverse({
     ReferencedIdentifier(p) {
       visit(p);
+      const name = p.node.name;
+      const par = p.parentPath;
+      if (name === "Math" && !p.scope.getBinding("Math") && par?.isMemberExpression() && par.node.object === p.node) {
+        const m = par.node;
+        const key = !m.computed && libExports.isIdentifier(m.property) ? m.property.name : libExports.isStringLiteral(m.property) ? m.property.value : null;
+        if (key === null) out.globals.add("Math[…]");
+        else if (key === "random") out.globals.add("Math.random");
+      }
     },
     // 赋值目标里的标识符（x = …、x++）也算引用
     AssignmentExpression(p) {
@@ -1746,14 +1754,24 @@ function planSandboxProgram(source, rootName) {
     if (bad.length > 0) return { ok: false, code: "unsafe-global", message: `解码函数依赖的代码引用了页面环境：${bad.slice(0, 5).join("、")}。沙箱里没有这些，算出的值不可信` };
   }
   const included = new Set(closure);
-  body.forEach((s, i) => {
-    if (included.has(i) || !libExports.isExpressionStatement(s.node)) return;
+  const qualifies = (i) => {
+    const s = body[i];
+    if (!libExports.isExpressionStatement(s.node)) return false;
     const r = refsAt(i);
-    if (r.evalOrWith || r.top.size === 0) return;
-    if (![...r.top].every((n) => closureNames.has(n))) return;
-    if (![...r.globals].every((g2) => SANDBOX_SAFE_GLOBALS.has(g2))) return;
-    included.add(i);
-  });
+    if (r.evalOrWith || r.top.size === 0) return false;
+    if (![...r.top].every((n) => closureNames.has(n))) return false;
+    return [...r.globals].every((g2) => SANDBOX_SAFE_GLOBALS.has(g2));
+  };
+  const first = Math.min(...closure);
+  const lastDecl = Math.max(...closure);
+  for (let i = first; i < body.length; i++) {
+    if (closure.has(i)) continue;
+    if (qualifies(i)) {
+      included.add(i);
+      continue;
+    }
+    if (i > lastDecl) break;
+  }
   const order = [...included].sort((a, b) => a - b);
   const statements = order.map((i) => ({ start: body[i].node.start, end: body[i].node.end, kind: body[i].node.type, names: declaredNames(body[i].node) }));
   const text = statements.map((s) => source.slice(s.start, s.end)).join(";\n");
@@ -1779,7 +1797,10 @@ function crossCheckSandbox(pairs) {
   let matched = 0;
   let mismatched = 0;
   const samples = [];
+  const seen = /* @__PURE__ */ new Set();
   for (const p of pairs) {
+    if (seen.has(p.expression)) continue;
+    seen.add(p.expression);
     const rv = p.runtime.type === "string" || p.runtime.type === "number" ? p.runtime.value : void 0;
     if (p.sandbox !== null && p.sandbox !== void 0 && rv !== void 0 && p.sandbox === rv) matched++;
     else {
@@ -2237,7 +2258,9 @@ function initManualPanel(ctx) {
       for (const c of runtime) {
         const parts = c.arguments.map(lit);
         if (parts.some((x) => x === null) || !c.returnValue) continue;
-        crossExprs.push(rootName + "(" + parts.join(", ") + ")");
+        const expr = rootName + "(" + parts.join(", ") + ")";
+        if (crossExprs.includes(expr)) continue;
+        crossExprs.push(expr);
         crossRuntime.push(c.returnValue);
       }
       let res;
