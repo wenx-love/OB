@@ -1,0 +1,325 @@
+{
+  "schema": "ob-recover.ux-accept/1",
+  "runNo": "20261129-R-ux2",
+  "startedAt": "2026-11-29T01:19:13.417Z",
+  "checks": [
+    {
+      "name": "切到左右排列，分隔条可见",
+      "pass": true,
+      "actual": "row"
+    },
+    {
+      "name": "拖动流畅（文件开头）：抽屉与分隔条的正常 / 快速拖动，帧间隔 p95 ≤ 34ms",
+      "pass": true,
+      "actual": {
+        "dockN": {
+          "frames": 208,
+          "p50": 6,
+          "p95": 6,
+          "max": 67
+        },
+        "dockF": {
+          "frames": 213,
+          "p50": 6,
+          "p95": 6,
+          "max": 67
+        },
+        "splitN": {
+          "frames": 608,
+          "p50": 6,
+          "p95": 6,
+          "max": 127
+        },
+        "splitF": {
+          "frames": 391,
+          "p50": 6,
+          "p95": 6,
+          "max": 121
+        }
+      }
+    },
+    {
+      "name": "快速拖动后尺寸落在最后的鼠标位置（文件开头）",
+      "pass": true,
+      "actual": {
+        "afterDock": 104,
+        "expectDock": 104,
+        "afterSplit": 335.16668701171875,
+        "expectLeft": 335
+      }
+    },
+    {
+      "name": "拖动流畅（滚到文件中间）：抽屉与分隔条的正常 / 快速拖动，帧间隔 p95 ≤ 34ms",
+      "pass": true,
+      "actual": {
+        "dockN": {
+          "frames": 200,
+          "p50": 6,
+          "p95": 6,
+          "max": 121
+        },
+        "dockF": {
+          "frames": 211,
+          "p50": 6,
+          "p95": 6,
+          "max": 73
+        },
+        "splitN": {
+          "frames": 593,
+          "p50": 6,
+          "p95": 6,
+          "max": 133
+        },
+        "splitF": {
+          "frames": 395,
+          "p50": 6,
+          "p95": 6,
+          "max": 121
+        }
+      }
+    },
+    {
+      "name": "快速拖动后尺寸落在最后的鼠标位置（文件中间）",
+      "pass": true,
+      "actual": {
+        "afterDock": 100,
+        "expectDock": 100,
+        "afterSplit": 395.16668701171875,
+        "expectLeft": 395
+      }
+    },
+    {
+      "name": "同步开启时快速滚轮（每 30ms 滚 120px）：大部分帧流畅（p50 ≤ 17ms），偶发慢帧不超过 3 个刷新周期（p95 ≤ 50ms）",
+      "pass": true,
+      "actual": {
+        "wheelReal": {
+          "frames": 285,
+          "p50": 6,
+          "p95": 37,
+          "max": 49
+        },
+        "extreme": {
+          "frames": 268,
+          "p50": 6,
+          "p95": 37,
+          "max": 49
+        }
+      }
+    },
+    {
+      "name": "滚左栏：右栏每一帧移动的距离与左栏相同（相差 ≤ 2px）",
+      "pass": true,
+      "actual": {
+        "frames": 141,
+        "dl": 2400,
+        "dr": 2400,
+        "maxDiff": 0
+      }
+    },
+    {
+      "name": "滚右栏（往回滚）：左栏每一帧移动的距离与右栏相同（相差 ≤ 2px）",
+      "pass": true,
+      "actual": {
+        "frames": 142,
+        "dl": -2400,
+        "dr": -2400,
+        "maxDiff": 0
+      }
+    },
+    {
+      "name": "快速滚轮（每 16ms 滚 240px）两栏仍一样快（相差 ≤ 2px）",
+      "pass": true,
+      "actual": {
+        "frames": 337,
+        "dl": 7200,
+        "dr": 7200,
+        "maxDiff": 0
+      }
+    },
+    {
+      "name": "关同步手动对齐后，再开同步滚动：对好的那一行在两栏里一起移动，仍在同一高度（相差 ≤ 2px）",
+      "pass": true,
+      "actual": {
+        "manual": {
+          "probe": "case \"center-top\":",
+          "left": 5356,
+          "right": 5356
+        },
+        "y0": [
+          200.2,
+          200.2
+        ],
+        "y1": [
+          -1239.8,
+          -1239.8
+        ],
+        "s4": {
+          "frames": 123,
+          "dl": 1440,
+          "dr": 1440,
+          "maxDiff": 0
+        }
+      }
+    }
+  ],
+  "steps": {
+    "rows": [
+      8928,
+      8928
+    ],
+    "dockOpen": "true",
+    "layout": "row",
+    "split-probe-top": {
+      "handle": [
+        275,
+        36,
+        5,
+        545
+      ],
+      "layout": "row",
+      "flex": ""
+    },
+    "split-after-normal-top": {
+      "flex": "0 0 115.167px",
+      "w": 115.16667175292969,
+      "layout": "row"
+    },
+    "drag-top": {
+      "dockN": {
+        "frames": 208,
+        "p50": 6,
+        "p95": 6,
+        "max": 67
+      },
+      "dockF": {
+        "frames": 213,
+        "p50": 6,
+        "p95": 6,
+        "max": 67
+      },
+      "splitN": {
+        "frames": 608,
+        "p50": 6,
+        "p95": 6,
+        "max": 127
+      },
+      "splitF": {
+        "frames": 391,
+        "p50": 6,
+        "p95": 6,
+        "max": 121
+      },
+      "before": {
+        "dock": 164.0625,
+        "left": 275.16668701171875
+      },
+      "afterDock": 104,
+      "afterSplit": 335.16668701171875
+    },
+    "split-probe-middle": {
+      "handle": [
+        335,
+        36,
+        5,
+        549
+      ],
+      "layout": "row",
+      "flex": "0 0 335.167px"
+    },
+    "split-after-normal-middle": {
+      "flex": "0 0 175.167px",
+      "w": 175.1666717529297,
+      "layout": "row"
+    },
+    "drag-middle": {
+      "dockN": {
+        "frames": 200,
+        "p50": 6,
+        "p95": 6,
+        "max": 121
+      },
+      "dockF": {
+        "frames": 211,
+        "p50": 6,
+        "p95": 6,
+        "max": 73
+      },
+      "splitN": {
+        "frames": 593,
+        "p50": 6,
+        "p95": 6,
+        "max": 133
+      },
+      "splitF": {
+        "frames": 395,
+        "p50": 6,
+        "p95": 6,
+        "max": 121
+      },
+      "before": {
+        "dock": 104,
+        "left": 335.16668701171875
+      },
+      "afterDock": 100,
+      "afterSplit": 395.16668701171875
+    },
+    "wheelOff": {
+      "frames": 271,
+      "p50": 6,
+      "p95": 18,
+      "max": 24
+    },
+    "wheelExtreme": {
+      "frames": 268,
+      "p50": 6,
+      "p95": 37,
+      "max": 49
+    },
+    "wheelReal": {
+      "frames": 285,
+      "p50": 6,
+      "p95": 37,
+      "max": 49
+    },
+    "speedLeft": {
+      "frames": 141,
+      "dl": 2400,
+      "dr": 2400,
+      "maxDiff": 0
+    },
+    "speedRight": {
+      "frames": 142,
+      "dl": -2400,
+      "dr": -2400,
+      "maxDiff": 0
+    },
+    "speedFast": {
+      "frames": 337,
+      "dl": 7200,
+      "dr": 7200,
+      "maxDiff": 0
+    },
+    "manualAlign": {
+      "manual": {
+        "probe": "case \"center-top\":",
+        "left": 5356,
+        "right": 5356
+      },
+      "y0": [
+        200.2,
+        200.2
+      ],
+      "y1": [
+        -1239.8,
+        -1239.8
+      ],
+      "s4": {
+        "frames": 123,
+        "dl": 1440,
+        "dr": 1440,
+        "maxDiff": 0
+      }
+    }
+  },
+  "finishedAt": "2026-11-29T01:20:15.182Z"
+}

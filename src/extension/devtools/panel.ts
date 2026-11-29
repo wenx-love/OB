@@ -7,6 +7,7 @@
  * Phase 2: 自动发现 OB 解码函数（通过 CDP Debugger.scriptParsed）
  */
 import { type CandidateDecoder, type DiscoveryResult } from '../../core/decoder-discovery.js';
+import { codeRendered, activeBraces, refreshBraceHighlight } from './code-reading.js';
 import { computeCapturePlan } from '../../core/capture-plan.js';
 import { parseCode } from '../../core/parser.js';
 import './layout.js';
@@ -715,6 +716,8 @@ function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string): void {
   }
   html += '</tbody></table>';
   pre.innerHTML = html;
+  // R 行：作用域竖线、括号配对、只读光标都按这一栏显示的代码计算
+  codeRendered(pre, code);
 }
 
 // ── 双击选中高亮同名标识符 ──
@@ -730,6 +733,7 @@ function clearSelHighlights(): void {
     }
   }
   selHighlights = [];
+  refreshBraceHighlight();
 }
 
 function highlightWordInPre(pre: HTMLPreElement, word: string): void {
@@ -769,6 +773,7 @@ function highlightWordInPre(pre: HTMLPreElement, word: string): void {
     }
     tn.parentNode!.replaceChild(frag, tn);
   }
+  refreshBraceHighlight();
 }
 
 // 监听选择变化
@@ -892,6 +897,8 @@ function doSearch(id: string): void {
     }
     state.matches.push(...firsts.reverse());
   }
+  // 拆分了文本节点：括号高亮按偏移重建
+  refreshBraceHighlight();
   state.total = total;
   if (state.matches.length === 0) {
     state.countEl.textContent = '无结果';
@@ -929,6 +936,7 @@ function clearSearch(id: string): void {
   state.matches = [];
   state.marks = [];
   state.current = -1;
+  refreshBraceHighlight();
 }
 
 function navigateSearch(id: string, dir: 'prev' | 'next'): void {
@@ -1950,6 +1958,8 @@ try {
 (globalThis as any).__obRecoverPanel = {
   /** 断点跳转的诊断记录（只读） */
   getPauseDebug() { return [...pauseDebug]; },
+  /** R 行：当前高亮的一对大括号（只读，供验收） */
+  activeBraces,
   /** 只读：对当前全部观测做一次验证与预检，返回候选数与拒绝原因计数（供验收与排查，不应用任何替换） */
   async dryRunSummary() {
     const scripts = currentValidationScripts();

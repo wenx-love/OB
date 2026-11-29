@@ -219,3 +219,16 @@ body { overflow: hidden; }
 .drag-guide-x { width: 2px; height: 100%; margin-left: -1px; }
 .drag-guide-y { height: 2px; width: 100%; margin-top: -1px; }
 
+
+/* R 行：代码栏只读光标、作用域竖线、括号配对（code-reading.ts） */
+.code-content { position: relative; }
+.code-content:focus { outline: none; }
+.line-code { cursor: text; }
+.line-num { z-index: 2; }
+.scope-guides { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; user-select: none; z-index: 1; }
+.scope-guide { position: absolute; width: 1px; background: #e3e6ec; }
+.scope-guide.active { background: #7f9fd3; }
+.code-caret { position: absolute; display: none; width: 1.5px; background: #1f2328; pointer-events: none; user-select: none; z-index: 1; }
+.code-caret.on { display: block; animation: code-caret-blink 1.06s steps(1) infinite; }
+@keyframes code-caret-blink { 50% { opacity: 0; } }
+::highlight(ob-brace) { background-color: #d9dce2; }

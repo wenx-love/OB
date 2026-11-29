@@ -1,0 +1,295 @@
+// R 行（2026-11-29）· 代码栏阅读体验的真实 Chromium 验收（本地服务，不访问网站）。
+// 运行：RUN_NO=… npx tsx scripts/p47-r-reading-accept.ts
+// 受控数据：hpailist-2 归档原文（与 p47-ux-accept 相同），选中后点「还原」，左栏为格式化后的原文，右栏为还原视图。
+// 用户截图里的 `do { … } while (…)`（_0x426cac 里 else 分支）在两栏里各做一遍，全部用真实的鼠标、键盘事件：
+//   ①单击 do 后的 `{`：它和 while 前的 `}` 一起高亮，只有连接它们的那根竖线变亮，光标竖线出现在点到的位置；
+//   ②单击内部 if 的 `}`：高亮切换到这个 if，do 的竖线恢复淡色；
+//   ③方向键：上移到 break; 一行高亮消失，下移回来高亮恢复，Shift+左 选中一个字符；
+//   ④只读：在栏里打字、退格，代码不变；
+//   ⑤拖选 do … while 几行并 Ctrl+C：剪贴板是显示的代码原文，不带行号。
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { createServer } from 'node:http';
+import process from 'node:process';
+
+const ROOT = process.cwd();
+const env = process.env;
+const DIST = env.DIST_OVERRIDE || ROOT + '/dist';
+const RUN_NO = String(env.RUN_NO || Date.now());
+if (!/^[\w-]+$/.test(RUN_NO)) throw new Error('Invalid RUN_NO');
+const OUT = ROOT + '/test/acceptance/p47-r-reading-run' + RUN_NO + '.json';
+const CHROME = env.CHROME_PATH || 'C:/Users/Administrator/AppData/Local/Google/Chrome/Application/chrome.exe';
+const PORT = 9498;
+const HTTP = 8808;
+const ORIGIN = 'http://127.0.0.1:' + HTTP;
+const JS = ORIGIN + '/big.js';
+const ARCH = ROOT + '/test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/script.js';
+const RESOLVER_RULES = 'MAP * ~NOTFOUND , EXCLUDE 127.0.0.1';
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const FE = 'devtools://devtools/bundled/';
+const SHOW = (p: string) => `(async function(p){var m=await import('${FE}ui/legacy/legacy.js');var iv=m.InspectorView.InspectorView.instance();var id=iv.tabbedPane.tabIds().find(function(x){return x.indexOf(p)>=0});if(!id)return {error:'no tab '+p};await iv.showPanel(id);return {selected:iv.tabbedPane.selectedTabId}})(${JSON.stringify(p)})`;
+
+function connect(wsUrl: string): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    let id = 0;
+    const pending = new Map<number, any>();
+    ws.onmessage = (ev: any) => {
+      const m = JSON.parse(String(ev.data));
+      if (!m.id) return;
+      const p = pending.get(m.id);
+      if (p) { pending.delete(m.id); clearTimeout(p.timer); m.error ? p.reject(new Error(m.error.message)) : p.resolve(m.result); }
+    };
+    ws.onerror = () => reject(new Error('ws error'));
+    ws.onopen = () => resolve({
+      send(method: string, params: any = {}, sessionId?: string): Promise<any> {
+        return new Promise((res, rej) => {
+          const i = ++id;
+          const timer = setTimeout(() => { pending.delete(i); rej(new Error('CDP timeout: ' + method)); }, 60000);
+          pending.set(i, { resolve: res, reject: rej, timer });
+          const msg: any = { id: i, method, params };
+          if (sessionId) msg.sessionId = sessionId;
+          ws.send(JSON.stringify(msg));
+        });
+      },
+      close() { ws.close(); },
+    });
+  });
+}
+
+// 在一栏里找截图那段：`var _0x1dd75d = …;` 下一行是 `do {`；返回 do 行、内层 if 行和各自括号的列
+const FIND = (pane: string) => `(() => {
+  const pre = document.getElementById(${JSON.stringify(pane)});
+  const t = [...pre.querySelectorAll('tr.code-row')].map((r) => r.cells[1].textContent);
+  for (let i = 1; i < t.length; i++) {
+    if (t[i].trim() !== 'do {' || !/_0x1dd75d = /.test(t[i - 1])) continue;
+    let k = -1, close = -1;
+    for (let j = i + 1; j < Math.min(t.length, i + 30); j++) {
+      if (k < 0 && /^\\s*if \\(/.test(t[j]) && t[j].trimEnd().endsWith('{')) k = j;
+      if (/^\\s*} while \\(/.test(t[j])) { close = j; break; }
+    }
+    return { doLine: i, doCol: t[i].indexOf('{'), dCol: t[i].indexOf('d'), close, closeText: close >= 0 ? t[close].trim().slice(0, 30) : null, ifLine: k, ifOpenCol: k >= 0 ? t[k].lastIndexOf('{') : -1, ifCloseLine: k + 2, ifCloseText: t[k + 2], ifCloseCol: t[k + 2] ? t[k + 2].indexOf('}') : -1, mid: t[k + 1] && t[k + 1].trim(), rows: t.length };
+  }
+  return null;
+})()`;
+// 把某行滚进可视区，并返回该行第 col 个字符在面板视口里的矩形
+const CHAR = (pane: string, line: number, col: number, scroll: boolean) => `(() => {
+  const pre = document.getElementById(${JSON.stringify(pane)});
+  const tr = pre.querySelector('tbody').rows[${line}];
+  if (${scroll}) { const pr = pre.getBoundingClientRect(), rr = tr.getBoundingClientRect(); pre.scrollTop += (rr.top - pr.top) - pre.clientHeight / 2; pre.scrollLeft = 0; }
+  const td = tr.cells[1];
+  const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+  let acc = 0;
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    if (${col} < acc + n.data.length) { const r = document.createRange(); r.setStart(n, ${col} - acc); r.setEnd(n, ${col} - acc + 1); const b = r.getBoundingClientRect(); return { ch: r.toString(), left: b.left, right: b.right, top: b.top, bottom: b.bottom, x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 }; }
+    acc += n.data.length;
+  }
+  return null;
+})()`;
+// 当前状态：高亮的括号、亮起的竖线、光标、选区
+const STATE = (pane: string) => `(() => {
+  const pre = document.getElementById(${JSON.stringify(pane)});
+  const hl = CSS.highlights.get('ob-brace');
+  const ranges = hl ? [...hl].map((r) => { const tr = r.startContainer.parentElement.closest('tr'); return { text: r.toString(), line: tr ? Number(tr.dataset.ln) : null, inPane: pre.contains(r.startContainer) }; }) : [];
+  const act = [...document.querySelectorAll('.scope-guide.active')].map((g) => ({ inPane: pre.contains(g), from: Number(g.dataset.from), to: Number(g.dataset.to), left: Math.round(g.getBoundingClientRect().left * 10) / 10, color: getComputedStyle(g).backgroundColor }));
+  const faint = pre.querySelectorAll('.scope-guide:not(.active)');
+  const caret = pre.querySelector('.code-caret');
+  const cr = caret ? caret.getBoundingClientRect() : null;
+  const sel = getSelection();
+  return { braces: globalThis.__obRecoverPanel.activeBraces(), ranges, active: act, faintCount: faint.length, faintColor: faint[0] ? getComputedStyle(faint[0]).backgroundColor : null, caret: caret && caret.classList.contains('on') ? { left: Math.round(cr.left * 10) / 10, top: Math.round(cr.top * 10) / 10, height: Math.round(cr.height * 10) / 10 } : null, focused: document.activeElement === pre, selText: sel.toString(), collapsed: sel.isCollapsed, cursor: getComputedStyle(pre.querySelector('.line-code')).cursor };
+})()`;
+
+async function main(): Promise<void> {
+  if (existsSync(OUT)) { console.log('REFUSED: output exists ' + OUT); process.exit(2); }
+  const out: any = { schema: 'ob-recover.r-reading-accept/1', runNo: RUN_NO, startedAt: new Date().toISOString(), checks: [], steps: {} };
+  const save = () => writeFileSync(OUT, JSON.stringify(out, null, 2));
+  const check = (name: string, pass: boolean, actual: any) => { out.checks.push({ name, pass, actual }); console.log((pass ? 'PASS ' : 'FAIL ') + name + ' ' + JSON.stringify(actual).slice(0, 300)); save(); };
+  const server = createServer((req: any, res: any) => {
+    const name = String(req.url || '/').split('?')[0].replace(/^\/+/, '');
+    if (name === 'big.html') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end('<!doctype html><meta charset="utf-8"><script src="big.js"></script>'); return; }
+    if (name === 'big.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); res.end(readFileSync(ARCH)); return; }
+    res.writeHead(404); res.end('nf');
+  });
+  await new Promise<void>((r, j) => { server.once('error', j); server.listen(HTTP, '127.0.0.1', r); });
+  const PROFILE = mkdtempSync((env.TEMP || ROOT) + '/ob-r-reading-');
+  const child = spawn(CHROME, ['--remote-debugging-port=' + PORT, '--user-data-dir=' + PROFILE, '--no-first-run', '--no-default-browser-check',
+    '--window-size=1600,1000', '--host-resolver-rules=' + RESOLVER_RULES, '--enable-unsafe-extension-debugging', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+  const kill = () => { if (child.pid && child.exitCode === null) { try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* gone */ } } };
+  const watchdog = setTimeout(() => { out.abortedBy = 'global cap 8min'; save(); kill(); process.exit(3); }, 8 * 60000);
+  let b: any;
+  try {
+    let ver: any = null;
+    for (let i = 0; i < 80 && !ver; i++) { try { ver = await (await fetch('http://127.0.0.1:' + PORT + '/json/version', { signal: AbortSignal.timeout(2000) })).json(); } catch { await sleep(300); } }
+    out.browser = ver.Browser;
+    b = await connect(ver.webSocketDebuggerUrl);
+    const extId: string = (await b.send('Extensions.loadUnpacked', { path: DIST })).id;
+    await sleep(1500);
+    const page = await b.send('Target.createTarget', { url: 'about:blank' });
+    await sleep(800);
+    const pageSid: string = (await b.send('Target.attachToTarget', { targetId: page.targetId, flatten: true })).sessionId;
+    await b.send('Page.enable', {}, pageSid);
+    await b.send('Target.openDevTools', { targetId: page.targetId });
+    await sleep(6000);
+    const tg0 = await b.send('Target.getTargets');
+    const dt = tg0.targetInfos.find((t: any) => t.type === 'page' && String(t.url).startsWith('devtools://'));
+    const dsid: string = (await b.send('Target.attachToTarget', { targetId: dt.targetId, flatten: true })).sessionId;
+    const ev = async (sid: string, expression: string, ms = 60000) => {
+      const r: any = await Promise.race([b.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true }, sid), sleep(ms).then(() => ({ timeout: true }))]);
+      if (r.timeout) return { timeout: true };
+      return r.exceptionDetails ? { error: r.exceptionDetails.text + ' ' + String(r.exceptionDetails.exception?.description ?? '').slice(0, 300) } : r.result.value;
+    };
+    const until = async (fn: () => Promise<any>, ms = 15000, stepMs = 300): Promise<any> => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) { let v: any = null; try { v = await fn(); } catch { v = null; } if (v) return v; await sleep(stepMs); }
+      return null;
+    };
+    await ev(dsid, SHOW('OB-Recover'));
+    await sleep(2500);
+    const tg1 = await b.send('Target.getTargets');
+    const pt = tg1.targetInfos.find((t: any) => String(t.url).indexOf(extId + '/panel.html') >= 0);
+    const psid: string = (await b.send('Target.attachToTarget', { targetId: pt.targetId, flatten: true })).sessionId;
+    const pn = (expr: string) => ev(psid, expr);
+    await pn(`document.getElementById('btn-rt-connect').click();1`);
+    await sleep(3000);
+    await b.send('Page.navigate', { url: ORIGIN + '/big.html' }, pageSid);
+    await until(async () => (await pn(`Array.from(document.querySelectorAll('#script-list li')).filter(li => li.title === ${JSON.stringify(JS)}).length`)) === 1 ? true : null, 20000);
+    await pn(`(() => { const m = Array.from(document.querySelectorAll('#script-list li')).find(li => li.title === ${JSON.stringify(JS)}); m.click(); return 1; })()`);
+    await until(async () => { const r = await pn(`JSON.stringify(globalThis.__obRecoverPanel.resolveSelected())`); return typeof r === 'string' && /"kind":"ok"/.test(r) ? r : null; }, 90000, 500);
+    await until(async () => (await pn(`!document.getElementById('btn-recover').disabled`)) === true ? true : null, 90000, 500);
+    await pn(`document.getElementById('btn-recover').click();1`);
+    await until(async () => { const n = await pn(`document.querySelectorAll('#code-recovered .line-code').length`); return typeof n === 'number' && n > 100 ? n : null; }, 120000, 1000);
+    await until(async () => (await pn(`document.querySelectorAll('#code-original .line-code').length`)) > 1000 ? true : null, 60000, 500);
+    await sleep(2000);
+    for (let i = 0; i < 4; i++) {
+      if ((await pn(`document.getElementById('code-panels').dataset.layout`)) === 'row') break;
+      await pn(`document.getElementById('btn-layout-mode').click();1`);
+      await sleep(400);
+    }
+    out.steps.rows = await pn(`[document.querySelectorAll('#code-original .line-code').length, document.querySelectorAll('#code-recovered .line-code').length]`);
+    // 剪贴板：在本模块的复制处理之后读出写入的文本
+    await pn(`(() => { window.__copied = null; window.addEventListener('copy', (e) => { window.__copied = e.clipboardData.getData('text/plain'); }); return 1; })()`);
+
+    const mouse = async (type: string, x: number, y: number, extra: any = {}) => b.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1, ...extra }, psid);
+    const click = async (x: number, y: number) => { await mouse('mouseMoved', x, y, { buttons: 0 }); await mouse('mousePressed', x, y, { buttons: 1 }); await mouse('mouseReleased', x, y, { buttons: 0 }); await sleep(250); };
+    const key = async (k: string, code: string, vk: number, modifiers = 0, commands?: string[]) => {
+      await b.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: k, code, windowsVirtualKeyCode: vk, modifiers, ...(commands ? { commands } : {}) }, psid);
+      await b.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: vk, modifiers }, psid);
+      await sleep(150);
+    };
+
+    for (const pane of ['code-original', 'code-recovered']) {
+      const name = pane === 'code-original' ? '左栏（源代码）' : '右栏（解混淆后）';
+      const f: any = await pn(FIND(pane));
+      out.steps[pane] = { find: f };
+      check(name + '：找到截图里的 do { … } while 与内层 if', !!f && f.close > f.doLine && f.ifLine > f.doLine && f.mid === 'break;' && /^\s*}\s*$/.test(String(f.ifCloseText)), f);
+      if (!f) continue;
+      const st0: any = await pn(STATE(pane));
+      check(name + '：鼠标在代码上是 I 形文本指针；有淡色作用域竖线', st0.cursor === 'text' && st0.faintCount > 100, { cursor: st0.cursor, faint: st0.faintCount, color: st0.faintColor });
+
+      // ① 单击 do 后的 `{`（点在字符左半边）
+      const ob: any = await pn(CHAR(pane, f.doLine, f.doCol, true));
+      await sleep(300);
+      const ob2: any = await pn(CHAR(pane, f.doLine, f.doCol, false));
+      await click(ob2.left + (ob2.right - ob2.left) * 0.3, ob2.y);
+      const s1: any = await pn(STATE(pane));
+      const dChar: any = await pn(CHAR(pane, f.doLine, f.dCol, false));
+      out.steps[pane].clickDo = { ob, ob2, s1, dChar };
+      check(name + '：点 do 后的 {，它和 while 前的 } 一起高亮（只有这两个字符）',
+        !!s1.braces && s1.braces.pane === pane && s1.braces.open[0] === f.doLine && s1.braces.open[1] === f.doCol && s1.braces.close[0] === f.close
+        && s1.ranges.length === 2 && s1.ranges.every((r: any) => r.inPane) && s1.ranges.map((r: any) => r.text).join('') === '{}' && s1.ranges[1].line === f.close,
+        { braces: s1.braces, ranges: s1.ranges, close: f.close, closeText: f.closeText });
+      check(name + '：只有连接这对括号的竖线变亮（从 do 下一行到 while 上一行，位于 do 的缩进列）',
+        s1.active.length === 1 && s1.active[0].inPane && s1.active[0].from === f.doLine + 1 && s1.active[0].to === f.close - 1 && Math.abs(s1.active[0].left - dChar.left) <= 3 && s1.active[0].color !== s1.faintColor,
+        { active: s1.active, dLeft: dChar.left, faintColor: s1.faintColor });
+      if (env.SHOT_DIR) {
+        const shot: any = await b.send('Page.captureScreenshot', { format: 'png' }, dsid);
+        writeFileSync(env.SHOT_DIR + '/r-reading-' + RUN_NO + '-' + pane + '.png', Buffer.from(shot.data, 'base64'));
+      }
+      check(name + '：点到的位置出现细竖线光标', !!s1.caret && s1.focused && s1.collapsed && Math.abs(s1.caret.left - ob2.left) <= 2 && s1.caret.height > 10, { caret: s1.caret, charLeft: ob2.left, focused: s1.focused });
+
+      // ①b 搜索会把匹配处包成高亮片段（拆分文本节点）：括号高亮仍在原来的两个字符上；清空搜索后也一样
+      const sid = pane === 'code-original' ? 'search-original' : 'search-recovered';
+      const setSearch = async (v: string) => { await pn(`(() => { const i = document.getElementById(${JSON.stringify(sid)}); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`); await sleep(900); };
+      const markCount = async () => pn(`document.getElementById(${JSON.stringify(pane)}).querySelectorAll('.search-highlight').length`);
+      await setSearch('_0x1dd75d');
+      const sS: any = await pn(STATE(pane));
+      const marks = await markCount();
+      await pn(CHAR(pane, f.doLine, f.doCol, true));
+      await setSearch('');
+      const sC: any = await pn(STATE(pane));
+      out.steps[pane].search = { sS, marks, sC };
+      check(name + '：搜索高亮拆分文本后，括号高亮仍在 do 的 { 与 while 前的 }；清空搜索后也一样',
+        marks > 0 && [sS, sC].every((s: any) => s.ranges.length === 2 && s.ranges.map((r: any) => r.text).join('') === '{}' && s.ranges[0].line === f.doLine && s.ranges[1].line === f.close && s.active.length === 1 && s.active[0].from === f.doLine + 1),
+        { marks, during: sS.ranges, after: sC.ranges });
+
+      // ② 单击内部 if 的 `}`（点在字符右半边：光标落在 } 之后）
+      const ib: any = await pn(CHAR(pane, f.ifCloseLine, f.ifCloseCol, false));
+      await click(ib.left + (ib.right - ib.left) * 0.8, ib.y);
+      const s2: any = await pn(STATE(pane));
+      out.steps[pane].clickIf = { ib, s2 };
+      check(name + '：再点内部 if 的 }，高亮切换到这个 if 的一对括号',
+        !!s2.braces && s2.braces.open[0] === f.ifLine && s2.braces.open[1] === f.ifOpenCol && s2.braces.close[0] === f.ifCloseLine && s2.braces.close[1] === f.ifCloseCol && s2.ranges.length === 2 && s2.ranges.map((r: any) => r.text).join('') === '{}',
+        { braces: s2.braces, ranges: s2.ranges, expect: [f.ifLine, f.ifOpenCol, f.ifCloseLine, f.ifCloseCol] });
+      check(name + '：亮起的竖线换成 if 里的那一根（只覆盖 break; 一行），do 的竖线恢复淡色',
+        s2.active.length === 1 && s2.active[0].from === f.ifLine + 1 && s2.active[0].to === f.ifLine + 1, s2.active);
+
+      // ③ 方向键
+      await key('ArrowUp', 'ArrowUp', 38);
+      const s3: any = await pn(STATE(pane));
+      await key('ArrowDown', 'ArrowDown', 40);
+      const s4: any = await pn(STATE(pane));
+      await key('ArrowLeft', 'ArrowLeft', 37, 8);
+      const s5: any = await pn(STATE(pane));
+      out.steps[pane].keys = { s3, s4, s5 };
+      check(name + '：方向键上移一行，光标跟着上移、break; 一行没有括号，高亮消失', !!s3.caret && !!s2.caret && Math.abs((s2.caret.top - s3.caret.top) - s2.caret.height) <= 1.5 && s3.braces === null && s3.active.length === 0, { before: s2.caret, after: s3.caret, braces: s3.braces });
+      check(name + '：方向键下移回到 }，高亮恢复', !!s4.caret && Math.abs(s4.caret.top - s2.caret.top) <= 1 && !!s4.braces && s4.braces.close[0] === f.ifCloseLine, { caret: s4.caret, braces: s4.braces });
+      check(name + '：Shift+左 选中一个字符（} ）', s5.selText === '}' && !s5.collapsed && s5.caret === null, { selText: s5.selText });
+
+      // ④ 只读：打字、退格、粘贴都不改代码
+      const before: any = await pn(`document.getElementById(${JSON.stringify(pane)}).querySelector('tbody').textContent.length`);
+      await click(ib.left + (ib.right - ib.left) * 0.8, ib.y);
+      await b.send('Input.insertText', { text: 'XYZ' }, psid);
+      await key('Backspace', 'Backspace', 8);
+      await key('Delete', 'Delete', 46);
+      const after: any = await pn(`document.getElementById(${JSON.stringify(pane)}).querySelector('tbody').textContent.length`);
+      const lineAfter: any = await pn(`document.getElementById(${JSON.stringify(pane)}).querySelector('tbody').rows[${f.ifCloseLine}].cells[1].textContent`);
+      check(name + '：只读：打字、退格、删除后代码不变', before === after && lineAfter === f.ifCloseText, { before, after, lineAfter });
+
+      // ⑤ 拖选 do 行到 while 行，Ctrl+C
+      const from: any = await pn(CHAR(pane, f.doLine, f.dCol, false));
+      const wh: any = await pn(`(() => { const td = document.getElementById(${JSON.stringify(pane)}).querySelector('tbody').rows[${f.close}].cells[1]; const r = document.createRange(); r.selectNodeContents(td); const b = r.getBoundingClientRect(); const pr = document.getElementById(${JSON.stringify(pane)}).getBoundingClientRect(); return { right: Math.min(b.right, pr.right - 24), y: (b.top + b.bottom) / 2, text: td.textContent }; })()`);
+      await mouse('mouseMoved', from.left + 0.5, from.y, { buttons: 0 });
+      await mouse('mousePressed', from.left + 0.5, from.y, { buttons: 1 });
+      for (let i = 1; i <= 8; i++) await mouse('mouseMoved', from.left + ((wh.right - 1 - from.left) * i) / 8, from.y + ((wh.y - from.y) * i) / 8, { buttons: 1 });
+      await mouse('mouseReleased', wh.right - 1, wh.y, { buttons: 0 });
+      await sleep(300);
+      await pn(`window.__copied = null; 1`);
+      await key('c', 'KeyC', 67, 2, ['copy']);
+      const copied: any = await pn(`window.__copied`);
+      const expectText: any = await pn(`(() => { const rows = document.getElementById(${JSON.stringify(pane)}).querySelector('tbody').rows; const out = []; for (let i = ${f.doLine}; i <= ${f.close}; i++) out.push(rows[i].cells[1].textContent); out[0] = out[0].slice(${f.dCol}); return out.join('\\n'); })()`);
+      out.steps[pane].copy = { copied, expectText };
+      const lastLen = String(wh.text).length;
+      check(name + '：拖选 do … while 并 Ctrl+C，复制的是代码原文（含换行，不带行号）',
+        typeof copied === 'string' && copied.startsWith('do {') && copied.includes('\n') && !/^\s*\d+\s/m.test(copied.split('\n')[1]) && expectText.startsWith(copied) && copied.split('\n').length === f.close - f.doLine + 1 && copied.length > 100 && lastLen > 0,
+        { copiedHead: String(copied).slice(0, 80), copiedLen: String(copied).length, expectLen: String(expectText).length });
+    }
+    // 两栏各自独立：最后点过的是右栏，左栏不保留高亮
+    const both: any = await pn(`({ ranges: CSS.highlights.get('ob-brace') ? [...CSS.highlights.get('ob-brace')].map((r) => r.startContainer.parentElement.closest('pre').id) : [], active: [...document.querySelectorAll('.scope-guide.active')].map((g) => g.closest('pre').id) })`);
+    check('同一时间只有一对括号高亮（在最后点的那一栏）', both.active.length <= 1 && both.ranges.every((id: string) => id === 'code-recovered'), both);
+  } catch (e: any) {
+    out.fatal = String(e && e.message ? e.message : e);
+    console.log('FATAL ' + out.fatal);
+  } finally {
+    clearTimeout(watchdog);
+    try { b?.close(); } catch { /* ignore */ }
+    kill();
+    server.close();
+    out.finishedAt = new Date().toISOString();
+    save();
+  }
+  const failed = out.checks.filter((c: any) => !c.pass).length + (out.fatal ? 1 : 0);
+  console.log('wrote ' + OUT + ' checks ' + out.checks.length + ' failed ' + failed);
+  process.exit(failed === 0 ? 0 : 1);
+}
+
+main();

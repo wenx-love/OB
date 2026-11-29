@@ -1,6 +1,575 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-DTJ_Quub.js";
 import { _ as _traverse$1, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
 import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, l as lineStartOffsets } from "./chunks/__vite-browser-external-CJroRm59.js";
+const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
+const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
+const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
+const isDigit = (c) => c >= 48 && c <= 57;
+function findBracePairs(code) {
+  const pairs = [];
+  const stack = [];
+  const n = code.length;
+  let i = 0;
+  let inTemplate = false;
+  let regexOk = true;
+  const skipString = (q) => {
+    i++;
+    while (i < n) {
+      const c = code.charCodeAt(i);
+      if (c === 92) {
+        i += 2;
+        continue;
+      }
+      if (c === q) {
+        i++;
+        return;
+      }
+      if (c === 10) return;
+      i++;
+    }
+  };
+  const skipRegex = () => {
+    i++;
+    let inClass = false;
+    while (i < n) {
+      const c = code.charCodeAt(i);
+      if (c === 92) {
+        i += 2;
+        continue;
+      }
+      if (c === 10) return;
+      if (inClass) {
+        if (c === 93) inClass = false;
+      } else if (c === 91) inClass = true;
+      else if (c === 47) {
+        i++;
+        while (i < n && isIdPart$1(code.charCodeAt(i))) i++;
+        return;
+      }
+      i++;
+    }
+  };
+  while (i < n) {
+    if (inTemplate) {
+      const c2 = code.charCodeAt(i);
+      if (c2 === 92) {
+        i += 2;
+        continue;
+      }
+      if (c2 === 96) {
+        inTemplate = false;
+        regexOk = false;
+        i++;
+        continue;
+      }
+      if (c2 === 36 && code.charCodeAt(i + 1) === 123) {
+        stack.push(-1);
+        inTemplate = false;
+        regexOk = true;
+        i += 2;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    const c = code.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13 || c === 160 || c === 65279 || c === 8232 || c === 8233) {
+      i++;
+      continue;
+    }
+    if (c === 47) {
+      const d = code.charCodeAt(i + 1);
+      if (d === 47) {
+        while (i < n && code.charCodeAt(i) !== 10) i++;
+        continue;
+      }
+      if (d === 42) {
+        const e = code.indexOf("*/", i + 2);
+        i = e < 0 ? n : e + 2;
+        continue;
+      }
+      if (regexOk) {
+        skipRegex();
+        regexOk = false;
+        continue;
+      }
+      i++;
+      regexOk = true;
+      continue;
+    }
+    if (c === 39 || c === 34) {
+      skipString(c);
+      regexOk = false;
+      continue;
+    }
+    if (c === 96) {
+      inTemplate = true;
+      i++;
+      continue;
+    }
+    if (isIdStart$1(c)) {
+      const s = i;
+      while (i < n && isIdPart$1(code.charCodeAt(i))) i++;
+      regexOk = REGEX_AFTER_WORD.has(code.slice(s, i));
+      continue;
+    }
+    if (isDigit(c) || c === 46 && isDigit(code.charCodeAt(i + 1))) {
+      while (i < n && (isIdPart$1(code.charCodeAt(i)) || code.charCodeAt(i) === 46)) i++;
+      regexOk = false;
+      continue;
+    }
+    if (c === 123) {
+      stack.push(i);
+      regexOk = true;
+      i++;
+      continue;
+    }
+    if (c === 125) {
+      if (stack.length > 0) {
+        const top = stack.pop();
+        if (top === -1) {
+          inTemplate = true;
+          i++;
+          continue;
+        }
+        pairs.push({ open: top, close: i });
+      }
+      regexOk = false;
+      i++;
+      continue;
+    }
+    regexOk = !(c === 41 || c === 93);
+    i++;
+  }
+  pairs.sort((a, b) => a.open - b.open);
+  return pairs;
+}
+function lineStarts(code) {
+  const out = [0];
+  for (let i = code.indexOf("\n"); i >= 0; i = code.indexOf("\n", i + 1)) out.push(i + 1);
+  return out;
+}
+function lineAt(starts, offset) {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = lo + hi + 1 >> 1;
+    if (starts[mid] <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+function scopeGuides(code, pairs, starts, tabSize = 2) {
+  const out = [];
+  const indent = (line) => {
+    let col = 0;
+    for (let i = starts[line]; i < code.length; i++) {
+      const c = code.charCodeAt(i);
+      if (c === 32) col++;
+      else if (c === 9) col += tabSize - col % tabSize;
+      else break;
+    }
+    return col;
+  };
+  pairs.forEach((p, k) => {
+    const a = lineAt(starts, p.open);
+    const b = lineAt(starts, p.close);
+    if (b - a < 2) return;
+    out.push({ pair: k, col: indent(a), fromLine: a + 1, toLine: b - 1 });
+  });
+  return out;
+}
+const HL = "ob-brace";
+const states = /* @__PURE__ */ new Map();
+let active = null;
+let expected = null;
+let listening = false;
+function stateOf(pre) {
+  let st = states.get(pre);
+  if (st) return st;
+  st = { pre, code: null, starts: [0], partner: /* @__PURE__ */ new Map(), guideOf: /* @__PURE__ */ new Map(), layer: null, caret: null, rh: 0, ox: 0, measured: false, goalCol: null };
+  states.set(pre, st);
+  pre.tabIndex = 0;
+  pre.addEventListener("keydown", (e) => onKey(st, e));
+  pre.addEventListener("focus", refreshCaret);
+  pre.addEventListener("blur", refreshCaret);
+  new ResizeObserver(() => {
+    if (st.code !== null) {
+      measure(st);
+      refreshCaret();
+    }
+  }).observe(pre);
+  new MutationObserver(() => {
+    if (st.code !== null && !pre.querySelector(":scope > .code-table")) reset(st);
+  }).observe(pre, { childList: true });
+  if (!listening) {
+    listening = true;
+    document.addEventListener("selectionchange", onSelectionChange);
+    document.addEventListener("copy", onCopy);
+  }
+  return st;
+}
+function reset(st) {
+  st.code = null;
+  st.partner.clear();
+  st.guideOf.clear();
+  st.layer = null;
+  st.caret = null;
+  if (active && active.st === st) setActive(null);
+}
+function codeRendered(pre, code) {
+  const st = stateOf(pre);
+  if (active && active.st === st) active = null;
+  st.code = code;
+  st.starts = lineStarts(code);
+  st.partner.clear();
+  st.guideOf.clear();
+  st.goalCol = null;
+  const pairs = findBracePairs(code);
+  for (const p of pairs) {
+    st.partner.set(p.open, p.close);
+    st.partner.set(p.close, p.open);
+  }
+  const tab = parseInt(getComputedStyle(pre).tabSize, 10) || 2;
+  const guides = scopeGuides(code, pairs, st.starts, tab);
+  const layer = document.createElement("div");
+  layer.className = "scope-guides";
+  layer.setAttribute("aria-hidden", "true");
+  let html = "";
+  for (const g2 of guides) {
+    html += `<div class="scope-guide" data-from="${g2.fromLine}" data-to="${g2.toLine}" style="top:calc(var(--rh) * ${g2.fromLine});height:calc(var(--rh) * ${g2.toLine - g2.fromLine + 1});left:calc(var(--ox) + ${g2.col}ch)"></div>`;
+  }
+  layer.innerHTML = html;
+  guides.forEach((g2, i) => st.guideOf.set(pairs[g2.pair].open, layer.children[i]));
+  const caret = document.createElement("div");
+  caret.className = "code-caret";
+  caret.setAttribute("aria-hidden", "true");
+  pre.append(layer, caret);
+  st.layer = layer;
+  st.caret = caret;
+  st.measured = false;
+  measure(st);
+  setActive(null);
+  refreshCaret();
+}
+function measure(st) {
+  const { pre, layer } = st;
+  if (!layer || pre.clientHeight === 0) return;
+  const rows = pre.querySelectorAll("tr.code-row");
+  if (rows.length === 0) return;
+  const first = rows[0];
+  const last = rows[rows.length - 1];
+  const td = first.cells[1];
+  if (!td) return;
+  const pr = pre.getBoundingClientRect();
+  const fr = first.getBoundingClientRect();
+  const lr = last.getBoundingClientRect();
+  const rh = rows.length > 1 ? (lr.top - fr.top) / (rows.length - 1) : fr.height;
+  const padL = parseFloat(getComputedStyle(td).paddingLeft) || 0;
+  st.rh = rh;
+  st.ox = td.getBoundingClientRect().left - pr.left - pre.clientLeft + pre.scrollLeft + padL;
+  layer.style.top = fr.top - pr.top - pre.clientTop + pre.scrollTop + "px";
+  layer.style.setProperty("--rh", rh + "px");
+  layer.style.setProperty("--ox", st.ox + "px");
+  st.measured = true;
+}
+function rowOf(st, line) {
+  const tb = st.pre.querySelector(".code-table tbody");
+  const tr = tb ? tb.rows[line] : void 0;
+  return tr && Number(tr.dataset.ln) === line ? tr : st.pre.querySelector(`tr.code-row[data-ln="${line}"]`);
+}
+function lineEnd(st, line) {
+  return line + 1 < st.starts.length ? st.starts[line + 1] - 1 : st.code.length;
+}
+const lineLen = (st, line) => lineEnd(st, line) - st.starts[line];
+function posFromDom(st, node, offset) {
+  if (!node || st.code === null || !st.pre.contains(node)) return null;
+  const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+  if (!el) return null;
+  let tr = el.closest("tr.code-row");
+  if (!tr) {
+    if (el.tagName === "TBODY") {
+      const rows = el.rows;
+      const r2 = rows[Math.min(offset, rows.length - 1)];
+      if (!r2) return null;
+      const line2 = Number(r2.dataset.ln);
+      return offset >= rows.length ? { line: line2, col: lineLen(st, line2) } : { line: line2, col: 0 };
+    }
+    return null;
+  }
+  const line = Number(tr.dataset.ln);
+  const td = tr.cells[1];
+  if (!td || !td.contains(node)) {
+    if (node === tr && offset >= 2) return { line, col: lineLen(st, line) };
+    return { line, col: 0 };
+  }
+  const r = document.createRange();
+  r.setStart(td, 0);
+  r.setEnd(node, offset);
+  return { line, col: r.toString().length };
+}
+function domFromPos(st, line, col) {
+  const tr = rowOf(st, line);
+  const td = tr?.cells[1];
+  if (!td) return null;
+  const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+  let acc = 0;
+  let last = null;
+  for (let t = w.nextNode(); t; t = w.nextNode()) {
+    const len = t.data.length;
+    if (col <= acc + len) return { node: t, offset: col - acc };
+    acc += len;
+    last = t;
+  }
+  return last ? { node: last, offset: last.data.length } : { node: td, offset: td.childNodes.length };
+}
+function charRange(st, line, col) {
+  const a = domFromPos(st, line, col);
+  const b = domFromPos(st, line, col + 1);
+  if (!a || !b) return null;
+  const r = document.createRange();
+  if (a.node !== b.node && a.node.nodeType === Node.TEXT_NODE && a.offset === a.node.data.length) {
+    r.setStart(b.node, b.offset - 1);
+  } else {
+    r.setStart(a.node, a.offset);
+  }
+  r.setEnd(b.node, b.offset);
+  return r;
+}
+function caretBox(st, line, col) {
+  const tr = rowOf(st, line);
+  if (!tr) return null;
+  const pr = st.pre.getBoundingClientRect();
+  let x = st.ox;
+  if (col > 0) {
+    const r = charRange(st, line, col - 1);
+    const rect = r ? r.getBoundingClientRect() : null;
+    if (rect && (rect.width > 0 || rect.right > 0)) x = rect.right - pr.left - st.pre.clientLeft + st.pre.scrollLeft;
+  }
+  const y = tr.getBoundingClientRect().top - pr.top - st.pre.clientTop + st.pre.scrollTop;
+  return { x, y };
+}
+function refreshCaret() {
+  const sel = window.getSelection();
+  for (const st of states.values()) {
+    if (!st.caret) continue;
+    let show = false;
+    if (sel && sel.rangeCount > 0 && sel.isCollapsed && document.activeElement === st.pre) {
+      const p = posFromDom(st, sel.focusNode, sel.focusOffset);
+      if (p) {
+        if (!st.measured) measure(st);
+        const box = caretBox(st, p.line, p.col);
+        if (box) {
+          show = true;
+          const c = st.caret;
+          c.style.left = Math.round(box.x) - 1 + "px";
+          c.style.top = box.y + "px";
+          c.style.height = (st.rh || 20) + "px";
+          c.classList.remove("on");
+          void c.offsetWidth;
+        }
+      }
+    }
+    st.caret.classList.toggle("on", show);
+  }
+}
+let reapplyQueued = false;
+function refreshBraceHighlight() {
+  if (active) queueReapply();
+}
+function queueReapply() {
+  if (reapplyQueued) return;
+  reapplyQueued = true;
+  requestAnimationFrame(() => {
+    reapplyQueued = false;
+    paintActive();
+  });
+}
+function paintActive() {
+  const reg = globalThis.CSS?.highlights;
+  const HighlightCtor = globalThis.Highlight;
+  if (!reg || !HighlightCtor) return;
+  if (!active || active.st.code === null) {
+    reg.delete(HL);
+    return;
+  }
+  const { st, open, close } = active;
+  const ranges = [];
+  for (const off of [open, close]) {
+    const line = lineAtOffset(st, off);
+    const r = charRange(st, line, off - st.starts[line]);
+    if (r) ranges.push(r);
+  }
+  reg.set(HL, new HighlightCtor(...ranges));
+}
+function lineAtOffset(st, off) {
+  let lo = 0;
+  let hi = st.starts.length - 1;
+  while (lo < hi) {
+    const mid = lo + hi + 1 >> 1;
+    if (st.starts[mid] <= off) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+function setActive(next) {
+  if (active && next && active.st === next.st && active.open === next.open) return;
+  if (active) active.st.guideOf.get(active.open)?.classList.remove("active");
+  active = next;
+  if (active) active.st.guideOf.get(active.open)?.classList.add("active");
+  paintActive();
+}
+function braceAt(st, line, col) {
+  const code = st.code;
+  const base = st.starts[line];
+  for (const c of [col, col - 1]) {
+    if (c < 0 || c >= lineLen(st, line)) continue;
+    const off = base + c;
+    const ch = code.charCodeAt(off);
+    if (ch !== 123 && ch !== 125) continue;
+    const other = st.partner.get(off);
+    if (other === void 0) continue;
+    return ch === 123 ? { open: off, close: other } : { open: other, close: off };
+  }
+  return null;
+}
+function onSelectionChange() {
+  const sel = window.getSelection();
+  let st = null;
+  if (sel && sel.rangeCount > 0) {
+    for (const s of states.values()) if (s.code !== null && sel.focusNode && s.pre.contains(sel.focusNode)) st = s;
+  }
+  if (st && sel && sel.isCollapsed) {
+    const p = posFromDom(st, sel.focusNode, sel.focusOffset);
+    if (p) {
+      if (!expected || expected.st !== st || expected.line !== p.line || expected.col !== p.col) st.goalCol = null;
+      expected = null;
+      const b = braceAt(st, p.line, p.col);
+      setActive(b ? { st, ...b } : null);
+    }
+  }
+  refreshCaret();
+}
+const isWord = (c) => /[\w$À-￿]/.test(c);
+function onKey(st, e) {
+  if (st.code === null) return;
+  const sel = window.getSelection();
+  if (!sel) return;
+  const mod = e.ctrlKey || e.metaKey;
+  const last = st.starts.length - 1;
+  if (mod && (e.key === "a" || e.key === "A")) {
+    const a = domFromPos(st, 0, 0);
+    const b = domFromPos(st, last, lineLen(st, last));
+    if (a && b) {
+      sel.setBaseAndExtent(a.node, a.offset, b.node, b.offset);
+      e.preventDefault();
+    }
+    return;
+  }
+  const keys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"];
+  if (!keys.includes(e.key) || e.altKey) return;
+  const cur = sel.rangeCount > 0 ? posFromDom(st, sel.focusNode, sel.focusOffset) : null;
+  if (!cur) return;
+  e.preventDefault();
+  const shift = e.shiftKey;
+  let { line, col } = cur;
+  if (!shift && !sel.isCollapsed && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+    const r = sel.getRangeAt(0);
+    const edge = e.key === "ArrowLeft" ? posFromDom(st, r.startContainer, r.startOffset) : posFromDom(st, r.endContainer, r.endOffset);
+    if (edge) ({ line, col } = edge);
+  } else {
+    const text = st.code.slice(st.starts[line], lineEnd(st, line));
+    const vertical = e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "PageUp" || e.key === "PageDown";
+    if (vertical) {
+      const goal = st.goalCol ?? col;
+      const page = Math.max(1, Math.floor(st.pre.clientHeight / (st.rh || 20)) - 1);
+      const step = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : e.key === "PageUp" ? -page : page;
+      line = Math.max(0, Math.min(last, line + step));
+      col = Math.min(goal, lineLen(st, line));
+      st.goalCol = goal;
+    } else {
+      st.goalCol = null;
+      if (e.key === "ArrowLeft") {
+        if (col === 0) {
+          if (line > 0) {
+            line--;
+            col = lineLen(st, line);
+          }
+        } else if (mod) {
+          let c = col;
+          while (c > 0 && !isWord(text[c - 1])) c--;
+          while (c > 0 && isWord(text[c - 1])) c--;
+          col = c;
+        } else col--;
+      } else if (e.key === "ArrowRight") {
+        if (col >= text.length) {
+          if (line < last) {
+            line++;
+            col = 0;
+          }
+        } else if (mod) {
+          let c = col;
+          while (c < text.length && !isWord(text[c])) c++;
+          while (c < text.length && isWord(text[c])) c++;
+          col = c;
+        } else col++;
+      } else if (e.key === "Home") {
+        if (mod) {
+          line = 0;
+          col = 0;
+        } else {
+          const first = text.length - text.trimStart().length;
+          col = col === first ? 0 : first;
+        }
+      } else if (e.key === "End") {
+        if (mod) {
+          line = last;
+          col = lineLen(st, last);
+        } else col = text.length;
+      }
+    }
+  }
+  const to = domFromPos(st, line, col);
+  if (!to) return;
+  expected = { st, line, col };
+  if (shift && sel.anchorNode && st.pre.contains(sel.anchorNode)) sel.setBaseAndExtent(sel.anchorNode, sel.anchorOffset, to.node, to.offset);
+  else sel.collapse(to.node, to.offset);
+  ensureVisible(st, line, col);
+}
+function ensureVisible(st, line, col) {
+  const box = caretBox(st, line, col);
+  if (!box) return;
+  const pre = st.pre;
+  const rh = st.rh || 20;
+  if (box.y < pre.scrollTop) pre.scrollTop = box.y;
+  else if (box.y + rh > pre.scrollTop + pre.clientHeight) pre.scrollTop = box.y + rh - pre.clientHeight;
+  const gutter = Math.max(0, st.ox - 16);
+  if (box.x < pre.scrollLeft + gutter + 8) pre.scrollLeft = Math.max(0, box.x - gutter - 40);
+  else if (box.x > pre.scrollLeft + pre.clientWidth - 8) pre.scrollLeft = box.x - pre.clientWidth + 40;
+}
+function onCopy(e) {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed || !e.clipboardData) return;
+  const r = sel.getRangeAt(0);
+  for (const st of states.values()) {
+    if (st.code === null || !st.pre.contains(r.startContainer) || !st.pre.contains(r.endContainer)) continue;
+    const a = posFromDom(st, r.startContainer, r.startOffset);
+    const b = posFromDom(st, r.endContainer, r.endOffset);
+    if (!a || !b) return;
+    const from = st.starts[a.line] + Math.min(a.col, lineLen(st, a.line));
+    const to = st.starts[b.line] + Math.min(b.col, lineLen(st, b.line));
+    e.clipboardData.setData("text/plain", st.code.slice(from, to));
+    e.preventDefault();
+    return;
+  }
+}
+function activeBraces() {
+  if (!active) return null;
+  const { st, open, close } = active;
+  const lo = lineAtOffset(st, open);
+  const lc = lineAtOffset(st, close);
+  return { pane: st.pre.id, open: [lo, open - st.starts[lo]], close: [lc, close - st.starts[lc]] };
+}
 function startDrag(start, opts) {
   const shield = document.createElement("div");
   shield.className = "drag-shield";
@@ -194,7 +763,7 @@ function init() {
     renderDock();
   };
   let measured = false;
-  const measure = () => {
+  const measure2 = () => {
     const w = app.clientWidth;
     const h = app.clientHeight;
     if (w === 0 || h === 0) return;
@@ -223,10 +792,10 @@ function init() {
       () => {
         const prev = lastTop.get(src) ?? src.scrollTop;
         lastTop.set(src, src.scrollTop);
-        const expected = echo.get(src);
-        if (expected !== void 0) {
+        const expected2 = echo.get(src);
+        if (expected2 !== void 0) {
           echo.delete(src);
-          if (Math.abs(src.scrollTop - expected) <= 2) return;
+          if (Math.abs(src.scrollTop - expected2) <= 2) return;
         }
         wantTop.delete(src);
         if (!prefs.sync || codePanels.dataset.layout === "tabs" || codePanels.dataset.syncHold === "1") return;
@@ -304,7 +873,7 @@ function init() {
     renderSync();
     renderSidebar();
     renderEditors();
-    measure();
+    measure2();
   });
   dockResize.addEventListener("mousedown", (e) => {
     e.preventDefault();
@@ -412,8 +981,8 @@ function init() {
   });
   renderSync();
   renderDock();
-  measure();
-  const ro = new ResizeObserver(() => measure());
+  measure2();
+  const ro = new ResizeObserver(() => measure2());
   ro.observe(app);
   ro.observe(editors);
 }
@@ -1550,10 +2119,10 @@ function initManualPanel(ctx) {
     if (records.length > MAX_RECORDS_KEPT) records.length = MAX_RECORDS_KEPT;
     renderRecords();
   }
-  function syncMode(active) {
-    if (active === lastActive) return;
-    lastActive = active;
-    applyMode(active ? "auto" : "manual");
+  function syncMode(active2) {
+    if (active2 === lastActive) return;
+    lastActive = active2;
+    applyMode(active2 ? "auto" : "manual");
   }
   btnRefresh.addEventListener("click", () => {
     void refresh(false);
@@ -2656,6 +3225,7 @@ function renderCodeWithLineNumbers(pre, code) {
   }
   html += "</tbody></table>";
   pre.innerHTML = html;
+  codeRendered(pre, code);
 }
 let selHighlights = [];
 function clearSelHighlights() {
@@ -2667,6 +3237,7 @@ function clearSelHighlights() {
     }
   }
   selHighlights = [];
+  refreshBraceHighlight();
 }
 function highlightWordInPre(pre, word) {
   const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -2699,6 +3270,7 @@ function highlightWordInPre(pre, word) {
     }
     tn.parentNode.replaceChild(frag, tn);
   }
+  refreshBraceHighlight();
 }
 let selTimer = null;
 document.addEventListener("selectionchange", () => {
@@ -2799,6 +3371,7 @@ function doSearch(id) {
     }
     state.matches.push(...firsts.reverse());
   }
+  refreshBraceHighlight();
   state.total = total;
   if (state.matches.length === 0) {
     state.countEl.textContent = "无结果";
@@ -2833,6 +3406,7 @@ function clearSearch(id) {
   state.matches = [];
   state.marks = [];
   state.current = -1;
+  refreshBraceHighlight();
 }
 function navigateSearch(id, dir) {
   const state = searchStates[id];
@@ -3604,6 +4178,8 @@ globalThis.__obRecoverPanel = {
   getPauseDebug() {
     return [...pauseDebug];
   },
+  /** R 行：当前高亮的一对大括号（只读，供验收） */
+  activeBraces,
   /** 只读：对当前全部观测做一次验证与预检，返回候选数与拒绝原因计数（供验收与排查，不应用任何替换） */
   async dryRunSummary() {
     const scripts2 = currentValidationScripts();
