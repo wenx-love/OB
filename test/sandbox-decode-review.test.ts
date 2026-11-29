@@ -15,6 +15,10 @@ import {
   crossCheckSandbox,
   MIN_CROSS_CHECK,
 } from '../src/core/sandbox-decode.js';
+import { computeCapturePlan, type CdpPosition } from '../src/core/capture-plan.js';
+import { validateCaptures, type ValidationScript } from '../src/core/capture-validation.js';
+import { planManualCapture, buildManualCapture, MANUAL_SEQ_BASE } from '../src/core/manual-capture-convert.js';
+import type { DecoderCapture } from '../src/extension/debugger/capture-engine.js';
 
 const SCRIPT = 'test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/script.js';
 const SRC = readFileSync(SCRIPT, 'utf8');
@@ -27,6 +31,12 @@ function runSandbox(code: string): unknown[] {
 
 function source(...lines: string[]): string {
   return lines.join('\n');
+}
+
+function locate(sourceText: string, needle: string): CdpPosition {
+  const index = sourceText.indexOf(needle);
+  const before = sourceText.slice(0, index).split('\n');
+  return { lineNumber: before.length - 1, columnNumber: before[before.length - 1].length };
 }
 
 describe('T 正例：真实归档与普通核对', () => {
@@ -109,10 +119,52 @@ describe('T 反例：切出规则与核对绕过', () => {
       { expression: 'dec(1)', sandbox: values[1], runtime: rv(page[1]) },
       { expression: 'dec(0)', sandbox: values[2], runtime: rv(page[2]) },
     ]);
-    expect(check.trusted).toBe(true);
-    // 页面下一次调用是 pageNext，沙箱第四个值是 values[3]；两者不同，
-    // 但核对只看了前三个样本。
+    // 修复后同一调用表达式只算一次：这里只有 dec(0)、dec(1) 两个不同
+    // 调用，未达到 MIN_CROSS_CHECK，因此不能信任。
+    expect(check).toMatchObject({ matched: 2, trusted: false });
     expect(values[3]).not.toBe(pageNext);
+  });
+
+  it('三个不同实参可让核对通过，但状态型 sandbox 记录仍被验证层拒绝', () => {
+    const code = source(
+      'var arr = ["a", "b", "c"];',
+      'var n = 0;',
+      'function dec(i) { n++; return arr[i] + n; }',
+      'function later() { return dec(1); }',
+    );
+    const p = planSandboxProgram(code, 'dec');
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+
+    const pageCtx = vm.createContext({});
+    vm.runInContext(code, pageCtx);
+    const page = [pageCtx.dec(0), pageCtx.dec(1), pageCtx.dec(2)];
+    const values = runSandbox(buildSandboxEval(p, ['dec(0)', 'dec(1)', 'dec(2)', 'dec(0)']));
+    const check = crossCheckSandbox([
+      { expression: 'dec(0)', sandbox: values[0], runtime: rv(page[0]) },
+      { expression: 'dec(1)', sandbox: values[1], runtime: rv(page[1]) },
+      { expression: 'dec(2)', sandbox: values[2], runtime: rv(page[2]) },
+    ]);
+    expect(check).toMatchObject({ matched: 3, trusted: true });
+
+    const script: ValidationScript = { scriptId: 's', source: code, url: 'http://t/s.js', startLine: 0, startColumn: 0 };
+    const entry = computeCapturePlan(code, code.indexOf('function dec')).entry!;
+    const plan = planManualCapture(script, entry, 'dec', locate(code, 'dec(1)'));
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    const built = buildManualCapture(
+      plan,
+      { success: true, result: { type: 'string', value: plan.bindingFingerprint } },
+      { success: true, result: { type: 'string', value: 'a4' } },
+      { scriptUrl: script.url ?? '', seq: MANUAL_SEQ_BASE + 1, timestamp: 1 },
+    );
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    const capture: DecoderCapture = { ...built.capture, manualSource: 'sandbox', sandboxCrossChecked: 3 };
+    const report = validateCaptures([capture], [script]);
+    expect(report.groups).toHaveLength(1);
+    expect(report.groups[0].status).not.toBe('verified');
+    expect(report.groups[0].reasons.map((r) => r.code).join(' ')).toMatch(/dependency-suspected|outer-mutable-state/);
   });
 
   it('Math.random 被当作安全全局，沙箱无法复现页面随机值', () => {

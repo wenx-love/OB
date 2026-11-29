@@ -1,0 +1,94 @@
+{
+  "schema": "ob-recover.u-chunk-review/1",
+  "runNo": "20261129-U-review4",
+  "startedAt": "2026-11-29T05:55:49.002Z",
+  "dist": {
+    "background.js": "8ecd57a43ecde81f35133957915faf796d62bea0a589c4170a9d209ba93e6259",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "2bdae9efe3c3215a386e512419d5eec47c1e6692b6e7674481b3a797c4287019",
+    "sandbox.js": "5d3b279eff4215353f66f479be3ffe8ca0a37a1b28887af88f49993157649940"
+  },
+  "checks": [
+    {
+      "name": "分块渲染：1000 行切成多块且行 DOM 完整",
+      "pass": true,
+      "actual": {
+        "rows": 1000,
+        "chunks": 5,
+        "first": 4158.33349609375,
+        "scrollHeight": 20798,
+        "clientHeight": 350,
+        "row850": {
+          "top": 18069.083984375,
+          "bottom": 18089.875652313232,
+          "height": 20.791667938232422
+        }
+      }
+    },
+    {
+      "name": "跨块选区包含 5 行且不丢内容",
+      "pass": true,
+      "actual": {
+        "from": 198,
+        "to": 202,
+        "textHead": "line 0198 value-198\nline 0199 value-199\nline 0200 value-200\nline 0201 value-201\n"
+      }
+    },
+    {
+      "name": "跨块选区 Ctrl+C 复制的是无行号的原文 5 行",
+      "pass": true,
+      "actual": {
+        "copiedHead": "line 0198 value-198\nline 0199 value-199\nline 0200 value-200\nline 0201 value-201\nline 0202 value-202",
+        "expectedHead": "line 0198 value-198\nline 0199 value-199\nline 0200 value-200\nline 0201 value-201\nline 0202 value-202"
+      }
+    },
+    {
+      "name": "远块搜索跳转到第 850 行并滚入可视区",
+      "pass": true,
+      "actual": {
+        "count": "1/1",
+        "line": 850,
+        "text": "NEEDLE_FAR",
+        "visible": true,
+        "scrollTop": 17512,
+        "chunk": null
+      }
+    }
+  ],
+  "steps": {
+    "renderMs": 36,
+    "layout": {
+      "rows": 1000,
+      "chunks": 5,
+      "first": 4158.33349609375,
+      "scrollHeight": 20798,
+      "clientHeight": 350,
+      "row850": {
+        "top": 18069.083984375,
+        "bottom": 18089.875652313232,
+        "height": 20.791667938232422
+      }
+    },
+    "selection": {
+      "from": 198,
+      "to": 202,
+      "text": "line 0198 value-198\nline 0199 value-199\nline 0200 value-200\nline 0201 value-201\nline 0202 value-202",
+      "chunks": 5
+    },
+    "execCopy": true,
+    "copied": "line 0198 value-198\nline 0199 value-199\nline 0200 value-200\nline 0201 value-201\nline 0202 value-202",
+    "search": {
+      "search": 1,
+      "found": {
+        "count": "1/1",
+        "line": 850,
+        "text": "NEEDLE_FAR",
+        "visible": true,
+        "scrollTop": 17512,
+        "chunk": null
+      }
+    }
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "finishedAt": "2026-11-29T05:55:59.959Z"
+}
