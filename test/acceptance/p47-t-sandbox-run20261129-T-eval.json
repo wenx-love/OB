@@ -1,0 +1,305 @@
+{
+  "schema": "ob-recover.t-sandbox-accept/1",
+  "runNo": "20261129-T-eval",
+  "startedAt": "2026-11-29T06:05:55.630Z",
+  "note": "local controlled pages; no website access",
+  "dist": {
+    "background.js": "8ecd57a43ecde81f35133957915faf796d62bea0a589c4170a9d209ba93e6259",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "564f71e527abff2a9d2a46984fd50d54c83850fa822a610c0802d6b60cbfdd8d",
+    "sandbox.js": "533a73ba50d3cf29d2f8b59d1594a804eac23edbf83186cb3aa875ae2221a094"
+  },
+  "userActions": [
+    {
+      "t": "2026-11-29T06:06:07.199Z",
+      "what": "点「连接」"
+    },
+    {
+      "t": "2026-11-29T06:06:07.588Z",
+      "what": "正例：打开 multi-bp-case 并选中脚本"
+    },
+    {
+      "t": "2026-11-29T06:06:07.933Z",
+      "what": "正例：在 Sources 第 52 行下普通断点，操作页面"
+    },
+    {
+      "t": "2026-11-29T06:06:08.816Z",
+      "what": "正例：（不点任何按钮，只看面板）"
+    },
+    {
+      "t": "2026-11-29T06:06:12.960Z",
+      "what": "正例：在 Sources 点继续运行"
+    },
+    {
+      "t": "2026-11-29T06:06:13.048Z",
+      "what": "小页：打开 signature-case 并选中脚本"
+    },
+    {
+      "t": "2026-11-29T06:06:13.360Z",
+      "what": "小页：在 Sources 第 17 行下普通断点，操作页面"
+    },
+    {
+      "t": "2026-11-29T06:06:14.206Z",
+      "what": "小页：（不点任何按钮，只看面板）"
+    },
+    {
+      "t": "2026-11-29T06:06:15.443Z",
+      "what": "小页：在 Sources 点继续运行"
+    },
+    {
+      "t": "2026-11-29T06:06:15.523Z",
+      "what": "反例：打开 sandbox-mismatch-case 并选中脚本"
+    },
+    {
+      "t": "2026-11-29T06:06:15.850Z",
+      "what": "反例：在 Sources 第 14 行下普通断点，操作页面"
+    },
+    {
+      "t": "2026-11-29T06:06:16.715Z",
+      "what": "反例：（不点任何按钮，只看面板）"
+    },
+    {
+      "t": "2026-11-29T06:06:17.944Z",
+      "what": "反例：在 Sources 点继续运行"
+    }
+  ],
+  "checks": [
+    {
+      "name": "正例：选中脚本并完成静态分析",
+      "pass": true,
+      "actual": {
+        "analysed": "{\"kind\":\"ok\",\"scriptId\":\"8\"}",
+        "BP": 51
+      }
+    },
+    {
+      "name": "正例：页面停在用户的断点上",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "stepA",
+          "line": 51,
+          "col": 17
+        }
+      }
+    },
+    {
+      "name": "正例：沙箱预解码与运行时值核对一致（至少 3 个），补出还没执行过的调用",
+      "pass": true,
+      "actual": "沙箱预解码（_0x374d）：与 298 个运行时值核对一致，补出 1 个还没执行过的调用（31ms，右栏用虚线标出）；解码代码本身里的 12 个不补（例如旋转数组时每一圈返回不同的值）"
+    },
+    {
+      "name": "正例：断点之后才执行的 stepB 里 (475,\"Yjs6\") 在右栏显示 \"updateString\"",
+      "pass": true,
+      "actual": "    var _0x6b1 = \"updateString\";"
+    },
+    {
+      "name": "正例：这个值用虚线标出（来自沙箱）",
+      "pass": true,
+      "actual": [
+        "\"updateString\""
+      ]
+    },
+    {
+      "name": "正例：只有业务代码里的调用来自沙箱；解码代码本身（旋转数组）里的调用不补，面板写明",
+      "pass": true,
+      "actual": {
+        "marks": [
+          "\"updateString\""
+        ],
+        "sbLine": "沙箱预解码（_0x374d）：与 298 个运行时值核对一致，补出 1 个还没执行过的调用（31ms，右栏用虚线标出）；解码代码本身里的 12 个不补（例如旋转数组时每一圈返回不同的值）"
+      }
+    },
+    {
+      "name": "正例：左栏保留原调用 _0x2c12(475, \"Yjs6\")",
+      "pass": true,
+      "actual": "    var _0x6b1 = _0x2c12(475, \"Yjs6\");"
+    },
+    {
+      "name": "正例：页面缓存里读到的 \"Signature\" 照常显示，且不标虚线（不是沙箱值）",
+      "pass": true,
+      "actual": {
+        "recA": "    var _0x6a1 = \"Signature\";",
+        "marks": [
+          "\"updateString\""
+        ]
+      }
+    },
+    {
+      "name": "正例：分析之后页面仍停在断点上",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "stepA",
+          "line": 51,
+          "col": 17
+        }
+      }
+    },
+    {
+      "name": "正例：继续运行后页面结果与 node:vm 里运行同一份脚本一致（页面执行的仍是原始脚本）",
+      "pass": true,
+      "actual": {
+        "page": "a|Signature#b|updateString",
+        "vm": "a|Signature#b|updateString"
+      }
+    },
+    {
+      "name": "小页：选中脚本并完成静态分析",
+      "pass": true,
+      "actual": {
+        "analysed": "{\"kind\":\"ok\",\"scriptId\":\"33\"}",
+        "BP": 16
+      }
+    },
+    {
+      "name": "小页：页面停在用户的断点上",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "_0x12a8a3",
+          "line": 16,
+          "col": 36
+        }
+      }
+    },
+    {
+      "name": "小页：核对用的运行时值不足 3 个，不采用沙箱（面板写明原因）",
+      "pass": true,
+      "actual": "沙箱预解码没有采用（_0x374d）：可用于核对的运行时值只有 2 个（至少要 3 个）"
+    },
+    {
+      "name": "小页：(475,\"Yjs6\") 在右栏保留原调用，没有沙箱标记",
+      "pass": true,
+      "actual": {
+        "rec": "    var _0x4e7f01 = _0x29ae5c(475, \"Yjs6\");",
+        "marks": []
+      }
+    },
+    {
+      "name": "小页：分析之后页面仍停在断点上",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "_0x12a8a3",
+          "line": 16,
+          "col": 36
+        }
+      }
+    },
+    {
+      "name": "小页：继续运行后页面结果与 node:vm 里运行同一份脚本一致（页面执行的仍是原始脚本）",
+      "pass": true,
+      "actual": {
+        "page": "sig:SHA256withRSA|page2|updateString",
+        "vm": "sig:SHA256withRSA|page2|updateString"
+      }
+    },
+    {
+      "name": "反例：选中脚本并完成静态分析",
+      "pass": true,
+      "actual": {
+        "analysed": "{\"kind\":\"ok\",\"scriptId\":\"62\"}",
+        "BP": 13
+      }
+    },
+    {
+      "name": "反例：页面停在用户的断点上",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "step",
+          "line": 13,
+          "col": 17
+        }
+      }
+    },
+    {
+      "name": "反例：沙箱值与运行时值核对不一致，整体作废（面板写明不一致的例子）",
+      "pass": true,
+      "actual": "沙箱预解码不可信（_0x374d）：与运行时值核对，5 个不一致（例如 _0x374d(457, \"cR92\") 沙箱 \"xedRz\"、页面 \"|·?S3\"；_0x374d(871, \")VuD\") 沙箱 \"setPublicKey\"、页面 \"Â%r&N\"；_0x374d(795, \"yBNh\") 沙箱 \"iIBYf\"、页面 \"k~Âá¬\"），沙箱值全部作废"
+    },
+    {
+      "name": "反例：(475,\"Yjs6\") 在右栏保留原调用",
+      "pass": true,
+      "actual": "    var _0x7b3 = _0x2c(475, \"Yjs6\");"
+    },
+    {
+      "name": "反例：右栏没有任何沙箱标记",
+      "pass": true,
+      "actual": []
+    },
+    {
+      "name": "反例：分析之后页面仍停在断点上",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "step",
+          "line": 13,
+          "col": 17
+        }
+      }
+    },
+    {
+      "name": "反例：继续运行后页面结果与 node:vm 里运行同一份脚本一致（页面执行的仍是原始脚本）",
+      "pass": true,
+      "actual": {
+        "page": "t||·?S3|ÅÖÃ\u001c ",
+        "vm": "t||·?S3|ÅÖÃ\u001c "
+      }
+    }
+  ],
+  "steps": {
+    "multi-bp-case": {
+      "page": "multi-bp-case",
+      "sha": "72292271b88a72f5db57101ba6df11c88775fb92ab4a1dc99bc0df92971d91d7",
+      "breakpointLine": 52,
+      "vmReference": "a|Signature#b|updateString",
+      "setBreakpoint": {
+        "ok": true
+      },
+      "result": "断点命中后自动分析当前函数：1 个调用点，1 个取得已确认的值。\n✅ _0x2c11(732, \"APtb\") → \"Signature\"（从 _0x2c11 的缓存读取，未执行页面代码）\n\n脚本其他位置：823 个解码调用，810 个页面已解码过（从缓存读出），13 个还没执行过。\n\n沙箱预解码（_0x374d）：与 298 个运行时值核对一致，补出 1 个还没执行过的调用（31ms，右栏用虚线标出）；解码代码本身里的 12 个不补（例如旋转数组时每一圈返回不同的值）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: multi-bp-case.js [8]\n\n替换数量: 812 / 812\n拒绝数量: 0\n\n已替换：\n  1:20042: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  7:61: _0xa3e8(717,\"p341\") → \"otfFj\"\n  7:82: _0xa3e8(991,\"S%!N\") → \"App-Must-Login\"\n  7:103: _0xa3e8(908,\"bI8P\") → \"5|1|2|4|6|0|3\"\n  7:124: _0xa3e8(379,\"p341\") → \"straY\"\n  7:145: _0xa3e8(927,\"4sk3\") → \"Emwvt\"\n  7:166: _0xa3e8(708,\"SyKD\") → \"WvBBh\"\n  7:187: _0xa3e8(561,\"Ilzw\") → \"RdszK\"\n  7:208: _0xa3e8(583,\"iDPZ\") → \"jlorQ\"\n  7:229: _0xa3e8(1093,\"#V@t\") → \"lmrWS\"\n  …还有 802 处替换\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。",
+      "sandboxLine": "沙箱预解码（_0x374d）：与 298 个运行时值核对一致，补出 1 个还没执行过的调用（31ms，右栏用虚线标出）；解码代码本身里的 12 个不补（例如旋转数组时每一圈返回不同的值）",
+      "right": "    var _0x6b1 = \"updateString\";",
+      "left": "    var _0x6b1 = _0x2c12(475, \"Yjs6\");",
+      "rightA": "    var _0x6a1 = \"Signature\";",
+      "marks": [
+        "\"updateString\""
+      ]
+    },
+    "signature-case": {
+      "page": "signature-case",
+      "sha": "2c92961dd927aa193726d4e2f52d7f5587820b6b7c4be3638cb230cdf49b2f45",
+      "breakpointLine": 17,
+      "vmReference": "sig:SHA256withRSA|page2|updateString",
+      "setBreakpoint": {
+        "ok": true
+      },
+      "result": "断点命中后自动分析当前函数：2 个调用点，1 个取得已确认的值。\n⏳ _0x29ae5c(475, \"Yjs6\")：缓存里还没有这组实参的值（本页还没解码过它），保留原调用\n✅ _0x29ae5c(732, \"APtb\") → \"Signature\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n\n脚本其他位置：13 个解码调用，1 个页面已解码过（从缓存读出），12 个还没执行过。\n\n沙箱预解码没有采用（_0x374d）：可用于核对的运行时值只有 2 个（至少要 3 个）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: signature-case.js [33]\n\n替换数量: 2 / 2\n拒绝数量: 0\n\n已替换：\n  1:20042: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  14:44: _0x29ae5c(732, \"APtb\") → \"Signature\"\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。",
+      "sandboxLine": "沙箱预解码没有采用（_0x374d）：可用于核对的运行时值只有 2 个（至少要 3 个）",
+      "right": "    var _0x4e7f01 = _0x29ae5c(475, \"Yjs6\");",
+      "marks": []
+    },
+    "sandbox-mismatch-case": {
+      "page": "sandbox-mismatch-case",
+      "sha": "3450050a9593db8a7bcec6b6a632bf4ba2f62229925cc11d2c7c2e441359e3ca",
+      "breakpointLine": 14,
+      "vmReference": "t||·?S3|ÅÖÃ\u001c ",
+      "setBreakpoint": {
+        "ok": true
+      },
+      "result": "断点命中后自动分析当前函数：2 个调用点，1 个取得已确认的值。\n✅ _0x2c(457, \"cR92\") → \"|·?S3\"（从 _0x2c 的缓存读取，未执行页面代码）\n⏳ _0x2c(475, \"Yjs6\")：缓存里还没有这组实参的值（本页还没解码过它），保留原调用\n\n脚本其他位置：17 个解码调用，4 个页面已解码过（从缓存读出），13 个还没执行过。\n\n沙箱预解码不可信（_0x374d）：与运行时值核对，5 个不一致（例如 _0x374d(457, \"cR92\") 沙箱 \"xedRz\"、页面 \"|·?S3\"；_0x374d(871, \")VuD\") 沙箱 \"setPublicKey\"、页面 \"Â%r&N\"；_0x374d(795, \"yBNh\") 沙箱 \"iIBYf\"、页面 \"k~Âá¬\"），沙箱值全部作废\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: sandbox-mismatch-case.js [62]\n\n替换数量: 5 / 5\n拒绝数量: 0\n\n已替换：\n  10:21: _0x2b(732, \"APtb\") → \"{8\\xC8\\xC3N\"\n  10:41: _0x2b(403, \"oSVl\") → \"I\\xCB\\xD9\"\n  10:61: _0x2b(795, \"yBNh\") → \"k~\\xC2\\xE1\\xAC\"\n  10:81: _0x2b(871, \")VuD\") → \"\\xC2%r&N\"\n  13:18: _0x2c(457, \"cR92\") → \"|\\xB7?S3\"\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。",
+      "sandboxLine": "沙箱预解码不可信（_0x374d）：与运行时值核对，5 个不一致（例如 _0x374d(457, \"cR92\") 沙箱 \"xedRz\"、页面 \"|·?S3\"；_0x374d(871, \")VuD\") 沙箱 \"setPublicKey\"、页面 \"Â%r&N\"；_0x374d(795, \"yBNh\") 沙箱 \"iIBYf\"、页面 \"k~Âá¬\"），沙箱值全部作废",
+      "right": "    var _0x7b3 = _0x2c(475, \"Yjs6\");",
+      "marks": []
+    }
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "finishedAt": "2026-11-29T06:06:18.202Z"
+}

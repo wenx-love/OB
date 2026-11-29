@@ -1,5 +1,5 @@
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { n as analyzeCallDeterminism, o as isStaticValue, t as traverse$3, p as rec, l as generate, q as generateCode, u as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, w as literalTextOf, x as libExports$1, y as generateCodeWithLineOrigins } from "./chunks/__vite-browser-external-CB_6P7_0.js";
+import { o as analyzeCallDeterminism, p as isStaticValue, t as traverse$3, q as rec, l as generate, u as generateCode, w as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, x as literalTextOf, y as libExports$1, z as annotateEvalStrings, A as attachEvalAnnotations, B as generateCodeWithLineOrigins } from "./chunks/__vite-browser-external-DzlnF_Nl.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -2017,7 +2017,7 @@ const EXCLUDED_RULES = [
   { rule: "identifier-rename", reason: "重命名属于推测，会破坏与原文的对应" }
 ];
 const MAX_PASSES = 10;
-async function buildRestoredView(script, dry) {
+async function buildRestoredView(script, dry, opts = {}) {
   const source = script.source;
   const sourceHash = await computeScriptHash(source);
   const own = dry ? { ...dry, candidates: dry.candidates.filter((c) => c.scriptId === script.scriptId) } : { candidates: [] };
@@ -2118,6 +2118,15 @@ async function buildRestoredView(script, dry) {
     if (raws.length === before && dispatches.applied.length === 0) break;
   }
   guardDirectivePrologues(ast);
+  const orig = getScriptAst(script).ast;
+  if (orig) {
+    const notes = annotateEvalStrings(orig, own.candidates, opts.evalEvidence ?? []);
+    attachEvalAnnotations(ast, notes);
+    for (const a of notes) {
+      const pos = toLineCol(origLines, a.start);
+      changes.push({ kind: "static", rule: "eval-annotation", line: pos.line, column: pos.column, exact: true, original: "eval(" + JSON.stringify(a.code).slice(0, 120) + ")", replaced: "注释里显示 eval 执行的代码：还原 " + a.decoded + " 处" + (a.kept ? "，保留 " + a.kept + " 处" : "") });
+    }
+  }
   for (const r of raws) {
     if (r.start === null || r.end === null) {
       changes.push({ kind: "static", rule: r.rule, line: 0, column: -1, exact: false, original: r.derivedText, replaced: r.replaced });
@@ -2465,7 +2474,7 @@ window.addEventListener("message", async (event) => {
       const formatted = generateCodeWithLineOrigins(ast, params.code, { indent: "    " });
       port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins } });
     } else if (method === "restore-view") {
-      const view = await buildRestoredView(params.script, params.dryRunResult ?? null);
+      const view = await buildRestoredView(params.script, params.dryRunResult ?? null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [] });
       port.postMessage({ result: view });
     } else if (method === "sandbox-decode") {
       const t0 = performance.now();

@@ -1993,6 +1993,177 @@ function rec(node, original, replaced) {
     source: "ast-transform"
   };
 }
+function canonical(binding) {
+  const seen2 = /* @__PURE__ */ new Set();
+  let b = binding;
+  while (b && !seen2.has(b)) {
+    seen2.add(b);
+    if (!b.constant || !b.path.isVariableDeclarator()) return b;
+    const init = b.path.node.init;
+    if (!libExports$1.isIdentifier(init)) return b;
+    const next = b.path.scope.getBinding(init.name);
+    if (!next) return b;
+    b = next;
+  }
+  return b;
+}
+function literalArgs(call) {
+  const out = [];
+  for (const a of call.arguments) {
+    if (libExports$1.isStringLiteral(a) || libExports$1.isNumericLiteral(a) || libExports$1.isBooleanLiteral(a)) out.push(a.value);
+    else if (libExports$1.isNullLiteral(a)) out.push(null);
+    else if (libExports$1.isUnaryExpression(a, { operator: "-" }) && libExports$1.isNumericLiteral(a.argument)) out.push(-a.argument.value);
+    else return null;
+  }
+  return out;
+}
+function outerNameOf(q) {
+  let name = q.node.callee.name;
+  const seen2 = /* @__PURE__ */ new Set();
+  for (let ib = q.scope.getBinding(name); ib; ib = q.scope.getBinding(name)) {
+    if (seen2.has(name) || !ib.constant || !ib.path.isVariableDeclarator()) return "";
+    seen2.add(name);
+    const init = ib.path.node.init;
+    if (!libExports$1.isIdentifier(init)) return "";
+    name = init.name;
+  }
+  return name;
+}
+function eachEval(ast, visit) {
+  traverse(ast, {
+    CallExpression(p) {
+      const n = p.node;
+      if (!libExports$1.isIdentifier(n.callee, { name: "eval" }) || p.scope.getBinding("eval")) return;
+      if (n.arguments.length !== 1 || !libExports$1.isStringLiteral(n.arguments[0])) return;
+      const code = n.arguments[0].value;
+      let inner;
+      try {
+        inner = parseCode(code);
+      } catch {
+        return;
+      }
+      visit(p, code, inner);
+    }
+  });
+}
+function topLevelName(b) {
+  return b && b.scope.path.isProgram() ? b.identifier.name : null;
+}
+function listEvalDecoderCalls(ast) {
+  const out = /* @__PURE__ */ new Map();
+  eachEval(ast, (p, _code, inner) => {
+    traverse(inner, {
+      CallExpression(q) {
+        if (!libExports$1.isIdentifier(q.node.callee)) return;
+        const args = literalArgs(q.node);
+        const name = args ? outerNameOf(q) : "";
+        if (!args || !name) return;
+        const fn = topLevelName(canonical(p.scope.getBinding(name)));
+        if (!fn) return;
+        const expr = fn + "(" + args.map((x) => JSON.stringify(x)).join(", ") + ")";
+        out.set(expr, { fn, args, expr });
+      }
+    });
+  });
+  return [...out.values()];
+}
+const END = "*/";
+function annotateEvalStrings(ast, candidates, extra = []) {
+  const ids = /* @__PURE__ */ new Map();
+  const idOf = (b) => {
+    const k = b.path.node;
+    let i = ids.get(k);
+    if (i === void 0) {
+      i = ids.size;
+      ids.set(k, i);
+    }
+    return i;
+  };
+  const known = /* @__PURE__ */ new Map();
+  const conflict = /* @__PURE__ */ new Set();
+  for (const c of candidates) {
+    const hits = findCallPathsAt(ast, c.position);
+    if (hits.length !== 1) continue;
+    const call = hits[0].path.node;
+    if (!libExports$1.isIdentifier(call.callee)) continue;
+    const b = canonical(hits[0].path.scope.getBinding(call.callee.name));
+    const args = literalArgs(call);
+    if (!b || !args) continue;
+    const key = idOf(b) + "|" + JSON.stringify(args);
+    if (known.has(key) && known.get(key) !== c.value) conflict.add(key);
+    known.set(key, c.value);
+  }
+  const extraByKey = /* @__PURE__ */ new Map();
+  for (const e of extra) extraByKey.set(e.fn + "|" + JSON.stringify(e.args), e);
+  const out = [];
+  eachEval(ast, (p, code, inner) => {
+    let decoded = 0;
+    let kept = 0;
+    const by = { verified: 0, cache: 0, sandbox: 0 };
+    traverse(inner, {
+      CallExpression(q) {
+        if (!libExports$1.isIdentifier(q.node.callee)) return;
+        const args = literalArgs(q.node);
+        if (!args) return;
+        const name = outerNameOf(q);
+        if (!name) {
+          kept++;
+          return;
+        }
+        const outer = canonical(p.scope.getBinding(name));
+        const key = outer && ids.has(outer.path.node) ? ids.get(outer.path.node) + "|" + JSON.stringify(args) : null;
+        let v;
+        if (key && known.has(key) && !conflict.has(key)) {
+          v = known.get(key);
+          by.verified++;
+        } else {
+          const fn = topLevelName(outer);
+          const e = fn ? extraByKey.get(fn + "|" + JSON.stringify(args)) : void 0;
+          if (e) {
+            v = e.value;
+            by[e.source]++;
+          }
+        }
+        if (v === void 0) {
+          kept++;
+          return;
+        }
+        q.replaceWith(libExports$1.valueToNode(v));
+        decoded++;
+      }
+    });
+    if (decoded === 0 && kept === 0) return;
+    const body = generate$1(inner, { comments: false }).code.split(END).join("*\\/");
+    const from = [by.verified ? "同组已验证 " + by.verified : "", by.cache ? "页面缓存 " + by.cache : "", by.sandbox ? "沙箱 " + by.sandbox : ""].filter(Boolean).join("、");
+    const head = " eval 执行的代码（还原 " + decoded + " 处解码调用" + (from ? "：" + from : "") + (kept ? "；" + kept + " 处没有证据保留原样" : "") + "）：";
+    out.push({ start: p.node.start, code, comment: head + "\n" + body.split("\n").map((l) => "   " + l).join("\n") + "\n", decoded, kept });
+  });
+  return out;
+}
+function attachEvalAnnotations(ast, notes) {
+  if (notes.length === 0) return 0;
+  const byCode = /* @__PURE__ */ new Map();
+  for (const a of notes) {
+    if (!byCode.has(a.code)) byCode.set(a.code, []);
+    byCode.get(a.code).push(a);
+  }
+  let attached = 0;
+  traverse(ast, {
+    CallExpression(p) {
+      const n = p.node;
+      if (!libExports$1.isIdentifier(n.callee, { name: "eval" }) || n.arguments.length !== 1 || !libExports$1.isStringLiteral(n.arguments[0])) return;
+      const list = byCode.get(n.arguments[0].value);
+      if (!list || list.length === 0) return;
+      const note = list.shift();
+      let near = p.findParent((x) => x.isVariableDeclarator() || x.isStatement());
+      if (near?.isVariableDeclarator() && near.parent.declarations.length === 1) near = near.parentPath;
+      const host = (near ?? p).node;
+      libExports$1.addComment(host, "trailing", note.comment, false);
+      attached++;
+    }
+  });
+  return attached;
+}
 const generate = typeof _generate === "function" ? _generate : _generate.default;
 function generateCode(ast, options = {}) {
   const { comments = true, indent = "  " } = options;
@@ -2040,6 +2211,8 @@ const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Obje
   __proto__: null
 }, Symbol.toStringTag, { value: "Module" }));
 export {
+  attachEvalAnnotations as A,
+  generateCodeWithLineOrigins as B,
   MAX_HELPER_DEPTH as M,
   analyzeFunctionFeatures as a,
   findCallPathsAt as b,
@@ -2053,17 +2226,18 @@ export {
   resolveFunctionName as j,
   applyPrivateCache as k,
   generate$1 as l,
-  lineStartOffsets as m,
-  analyzeCallDeterminism as n,
-  isStaticValue as o,
-  rec as p,
-  generateCode as q,
+  listEvalDecoderCalls as m,
+  lineStartOffsets as n,
+  analyzeCallDeterminism as o,
+  isStaticValue as p,
+  rec as q,
   replacementOf as r,
   sha256 as s,
   traverse as t,
-  computeScriptHash as u,
+  generateCode as u,
   validateCaptures as v,
-  literalTextOf as w,
-  libExports as x,
-  generateCodeWithLineOrigins as y
+  computeScriptHash as w,
+  literalTextOf as x,
+  libExports as y,
+  annotateEvalStrings as z
 };

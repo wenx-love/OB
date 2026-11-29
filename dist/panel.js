@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-DTJ_Quub.js";
 import { _ as _traverse$1, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, m as lineStartOffsets } from "./chunks/__vite-browser-external-CB_6P7_0.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, m as listEvalDecoderCalls, n as lineStartOffsets } from "./chunks/__vite-browser-external-DzlnF_Nl.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -2216,8 +2216,74 @@ function initManualPanel(ctx) {
     if (!quiet) ctx.log("info", "断点暂停后从解码函数缓存读到：" + plan.callText + " → " + fmt(built.capture.returnValue));
     return { ok: true, line: "✅ " + plan.callText + " → " + fmt(built.capture.returnValue) + "（从 " + got.name + " 的缓存读取，未执行页面代码）" };
   }
+  async function evalEvidence(frame, script, perPause, trusted) {
+    if (!script.source) return { list: [], line: null };
+    let calls;
+    try {
+      calls = listEvalDecoderCalls(astOf(script));
+    } catch {
+      return { list: [], line: null };
+    }
+    if (calls.length === 0) return { list: [], line: null };
+    const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    const list = [];
+    const missing = [];
+    const recipeOf = /* @__PURE__ */ new Map();
+    for (const call of calls) {
+      if (!recipeOf.has(call.fn)) {
+        let recipe = null;
+        for (const c of allChoices) {
+          const pl = planManualCapture(vs, c.entry, c.cand.name, c.call);
+          if (!pl.ok || !pl.expression.startsWith(call.fn + "(")) continue;
+          const ek = script.scriptId + ":" + c.entry.lineNumber + ":" + c.entry.columnNumber;
+          if (!cachePlans.has(ek)) cachePlans.set(ek, cacheReadPlanFor(vs, c.entry));
+          recipe = cachePlans.get(ek)?.recipe ?? null;
+          break;
+        }
+        recipeOf.set(call.fn, recipe);
+      }
+      const r = recipeOf.get(call.fn);
+      if (!r) {
+        missing.push(call);
+        continue;
+      }
+      const k = call.fn + "|" + r.cacheName;
+      if (!perPause.has(k)) {
+        const resp = await request({ type: "manual-capture-read-cache", frameIndex: frame.index, pauseId: frame.pauseId, fnExpression: call.fn, cacheName: r.cacheName, arrayName: r.e && r.e.kind === "array" ? r.e.arrayName : void 0, arrayIndex: r.e && r.e.kind === "array" ? r.e.index : void 0 }, "manual-capture-read-cache-response");
+        perPause.set(k, resp && resp.data || { success: false });
+      }
+      const res = perPause.get(k);
+      const args = call.args.map((a) => ({ type: a === null ? "null" : typeof a, value: a }));
+      const key = res && res.success ? cacheKeyFor(r, args, res.element ?? null) : null;
+      const v = key !== null && res.entries ? res.entries[key] : void 0;
+      if (typeof v === "string") list.push({ fn: call.fn, args: call.args, value: v, source: "cache" });
+      else missing.push(call);
+    }
+    let fromSandbox = 0;
+    const byFn = /* @__PURE__ */ new Map();
+    for (const m of missing) {
+      if (!trusted.has(m.fn)) continue;
+      if (!byFn.has(m.fn)) byFn.set(m.fn, []);
+      byFn.get(m.fn).push(m);
+    }
+    for (const [fn, ms] of byFn) {
+      try {
+        const res = await ctx.sandboxDecode(buildSandboxEval(trusted.get(fn), ms.map((m) => m.expr)));
+        ms.forEach((m, i) => {
+          const v = res.values[i];
+          if (typeof v === "string" || typeof v === "number") {
+            list.push({ fn, args: m.args, value: v, source: "sandbox" });
+            fromSandbox++;
+          }
+        });
+      } catch {
+      }
+    }
+    const fromCache = list.length - fromSandbox;
+    return { list, line: "eval 字符串里的解码调用：" + calls.length + " 个，" + fromCache + " 个从页面缓存读出" + (fromSandbox ? "，" + fromSandbox + " 个来自已核对的沙箱" : "") + (calls.length - list.length ? "，" + (calls.length - list.length) + " 个没有值" : "") + "（显示在右栏 eval 后面的注释里）" };
+  }
   const sandboxPlans = /* @__PURE__ */ new Map();
-  async function sandboxFill(frame, script, waiting, perPause) {
+  async function sandboxFill(frame, script, waiting, perPause, trusted) {
     if (!ctx.sandboxDecode || waiting.length === 0 || !script.source) return { ok: 0, lines: [] };
     const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const groups = /* @__PURE__ */ new Map();
@@ -2275,6 +2341,7 @@ function initManualPanel(ctx) {
         lines.push(cc.mismatched > 0 ? "沙箱预解码不可信（" + rootName + "）：与运行时值核对，" + cc.mismatched + " 个不一致（例如 " + cc.samples.map((s) => s.expression + " 沙箱 " + JSON.stringify(s.sandbox) + "、页面 " + JSON.stringify(s.runtime)).join("；") + "），沙箱值全部作废" : "沙箱预解码没有采用（" + rootName + "）：可用于核对的运行时值只有 " + cc.matched + " 个（至少要 " + MIN_CROSS_CHECK + " 个）");
         continue;
       }
+      trusted.set(rootName, prog);
       const probeKey = "probe|" + rootName;
       if (!perPause.has(probeKey)) perPause.set(probeKey, await evalInFrame(frame, bindingProbeFor(rootName)));
       const probe = perPause.get(probeKey);
@@ -2378,13 +2445,20 @@ function initManualPanel(ctx) {
       ];
       if (restOk > 0) ctx.log("info", "断点暂停后从解码函数缓存读出脚本其他位置的 " + restOk + " 个值");
       const tRest = performance.now();
+      const trustedSandbox = /* @__PURE__ */ new Map();
       let sbOk = 0;
       let sbLines = [];
       if (!cut && live() && waiting.length > 0) {
         setResult("断点命中，正在沙箱里预解码还没执行过的 " + waiting.length + " 个调用 …");
-        const sb = await sandboxFill(pc.frame, pc.script, waiting, perPause);
+        const sb = await sandboxFill(pc.frame, pc.script, waiting, perPause, trustedSandbox);
         sbOk = sb.ok;
         sbLines = sb.lines.length ? ["", ...sb.lines] : [];
+      }
+      let evLines = [];
+      if (!cut && live() && ctx.setEvalEvidence) {
+        const ev = await evalEvidence(pc.frame, pc.script, perPause, trustedSandbox);
+        ctx.setEvalEvidence(pc.script.url, ev.list);
+        evLines = ev.line ? ["", ev.line] : [];
       }
       const tSandbox = performance.now();
       ctx.onCapturesChanged();
@@ -2399,9 +2473,9 @@ function initManualPanel(ctx) {
         ctx.log("info", "页面停在了下一处断点，上一处断点的分析提前结束（已取得 " + got + " 个值，随新断点的分析一起应用）");
         setResult("上一处断点的分析提前结束：页面已经停在下一处断点，已取得的 " + got + " 个值会随新断点的分析一起应用。正在分析新的断点…");
       } else if (cut) {
-        setResult(["执行已恢复，断点处的分析提前结束：已取得 " + got + " 个值。", ...lines, ...depLines, ...restLines, ...sbLines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
+        setResult(["执行已恢复，断点处的分析提前结束：已取得 " + got + " 个值。", ...lines, ...depLines, ...restLines, ...sbLines, ...evLines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
       } else {
-        setResult(["断点命中后自动分析当前函数：" + targets.length + " 个调用点，" + ok + " 个取得已确认的值。", ...lines, ...depLines, ...restLines, ...sbLines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
+        setResult(["断点命中后自动分析当前函数：" + targets.length + " 个调用点，" + ok + " 个取得已确认的值。", ...lines, ...depLines, ...restLines, ...sbLines, ...evLines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
       }
     } catch (e) {
       setResult(["❌ 自动分析出错：" + errText(e), ...lines].join(NL));
@@ -3309,7 +3383,7 @@ async function refreshRestoredView(script, rt) {
   const seq = ++viewSeq;
   viewSeqOf.set(script, seq);
   const runtime = rt ?? await runtimeForView(script);
-  const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry });
+  const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [] });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   script._recoveredOrigins = view.lineOrigins;
@@ -3513,6 +3587,7 @@ function esc(s) {
 }
 let pauseMark = null;
 const isPauseScript = (script) => !!pauseMark && !!script && script.url === pauseMark.url && script.source === pauseMark.source;
+const evalEvidenceByUrl = /* @__PURE__ */ new Map();
 const SANDBOX_HL = "ob-sandbox";
 function markSandboxValues(script) {
   const reg = globalThis.CSS?.highlights;
@@ -3617,6 +3692,25 @@ function markPauseRow(pre, lineIdx, scroll) {
   return true;
 }
 const pendingPauseScroll = /* @__PURE__ */ new Set();
+let visibleWait = 0;
+function waitPanelVisible() {
+  if (visibleWait) return;
+  const tick = () => {
+    visibleWait = 0;
+    pauseLog("visible-wait tick: pending=" + pendingPauseScroll.size + " Lh=" + codeOriginal.clientHeight);
+    if (pendingPauseScroll.size === 0) return;
+    let still = false;
+    for (const pre of [...pendingPauseScroll]) {
+      if (pre.clientHeight > 0) {
+        pauseLog(paneName(pre) + " visible again → scroll");
+        scrollToPauseRow(pre);
+      } else still = true;
+    }
+    if (still) visibleWait = requestAnimationFrame(tick);
+  };
+  visibleWait = requestAnimationFrame(tick);
+  pauseLog("visible-wait scheduled");
+}
 const pauseDebug = [];
 function pauseLog(msg) {
   pauseDebug.push(Math.round(performance.now()) + " " + msg);
@@ -3632,6 +3726,7 @@ function scrollToPauseRow(pre) {
   if (pre.clientHeight === 0) {
     pendingPauseScroll.add(pre);
     pauseLog(paneName(pre) + " scroll: hidden → pending");
+    waitPanelVisible();
     return;
   }
   pendingPauseScroll.delete(pre);
@@ -4610,6 +4705,10 @@ manualPanel = initManualPanel({
     pauseMark = null;
     pendingPauseScroll.clear();
     clearPauseRows();
+  },
+  // 第 3 项：断点时为 eval 字符串里的调用查到的值，按脚本 URL 记下，构建还原视图时带上
+  setEvalEvidence: (url, list) => {
+    evalEvidenceByUrl.set(url, list);
   },
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）
   sandboxDecode: (code) => callSandbox("sandbox-decode", { code }),

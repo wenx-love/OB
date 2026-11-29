@@ -373,7 +373,8 @@ async function refreshRestoredView(script: Script, rt?: RuntimeForView): Promise
   const seq = ++viewSeq;
   viewSeqOf.set(script, seq);
   const runtime = rt ?? await runtimeForView(script);
-  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry });
+  // 第 3 项：断点时为 eval 字符串里的调用查到的值（页面缓存或已核对的沙箱），用于 eval 后面的注释
+  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [] });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   (script as any)._recoveredOrigins = view.lineOrigins;
@@ -624,6 +625,8 @@ const isPauseScript = (script: Script | null): boolean =>
 
 /** 行映射里不晚于 offset 的最近一行（下标）；没有映射时为 -1 */
 // ── T 行：右栏里来自沙箱预解码的值用虚线标出（CSS Custom Highlight，不改 DOM） ──
+/** 第 3 项：每个脚本（按 URL）断点时为 eval 字符串里的调用查到的值 */
+const evalEvidenceByUrl = new Map<string, any[]>();
 const SANDBOX_HL = 'ob-sandbox';
 function markSandboxValues(script: Script): void {
   const reg = (globalThis as any).CSS?.highlights;
@@ -715,6 +718,27 @@ function markPauseRow(pre: HTMLPreElement, lineIdx: number, scroll: boolean): bo
  * 这时滚动无效；栏重新显示时 Chrome 还会把滚动位置清零。所以隐藏时只记下，重新显示时再滚（见下方 ResizeObserver）。
  */
 const pendingPauseScroll = new Set<HTMLPreElement>();
+/**
+ * 2026-11-29（DeepSeek 复核 U 行发现）：暂停时面板被隐藏（DevTools 切到了 Sources），两栏高度为 0，滚动挂起等显示出来再做。
+ * 只靠尺寸监听器不够：面板隐藏期间整个页面不渲染，监听器从没观察到高度 0，切回来时高度与隐藏前相同，它不会回调，挂起的滚动就一直不做。
+ * 这里另外排一个下一帧回调：隐藏期间浏览器不执行它，面板一显示就执行，此时高度已恢复，再滚到断点行
+ */
+let visibleWait = 0;
+function waitPanelVisible(): void {
+  if (visibleWait) return;
+  const tick = (): void => {
+    visibleWait = 0;
+    pauseLog('visible-wait tick: pending=' + pendingPauseScroll.size + ' Lh=' + codeOriginal.clientHeight);
+    if (pendingPauseScroll.size === 0) return;
+    let still = false;
+    for (const pre of [...pendingPauseScroll]) {
+      if (pre.clientHeight > 0) { pauseLog(paneName(pre) + ' visible again → scroll'); scrollToPauseRow(pre); } else still = true;
+    }
+    if (still) visibleWait = requestAnimationFrame(tick);
+  };
+  visibleWait = requestAnimationFrame(tick);
+  pauseLog('visible-wait scheduled');
+}
 
 /** 把这一栏里已标出的断点行滚到中间；栏不可见时记为待滚动 */
 /** 断点跳转的诊断记录（只读，供验收与排查；最多 60 条） */
@@ -728,7 +752,7 @@ const paneName = (pre: HTMLElement): string => (pre === codeOriginal ? 'L' : 'R'
 function scrollToPauseRow(pre: HTMLPreElement): void {
   const row = pre.querySelector<HTMLElement>('tr.code-row.pause-line');
   if (!row) { pauseLog(paneName(pre) + ' scroll: no marked row'); return; }
-  if (pre.clientHeight === 0) { pendingPauseScroll.add(pre); pauseLog(paneName(pre) + ' scroll: hidden → pending'); return; }
+  if (pre.clientHeight === 0) { pendingPauseScroll.add(pre); pauseLog(paneName(pre) + ' scroll: hidden → pending'); waitPanelVisible(); return; }
   pendingPauseScroll.delete(pre);
   const panels = document.getElementById('code-panels');
   if (panels) panels.dataset.syncHold = '1';
@@ -1961,6 +1985,8 @@ manualPanel = initManualPanel({
   // M 行：与点「应用已验证替换」完全相同的流程（脚本身份、源码版本、当前绑定、唯一调用位置的核对都在里面），完成后返回结果说明
   revealPause: (frame) => revealPause(frame),
   clearPause: () => { pauseMark = null; pendingPauseScroll.clear(); clearPauseRows(); },
+  // 第 3 项：断点时为 eval 字符串里的调用查到的值，按脚本 URL 记下，构建还原视图时带上
+  setEvalEvidence: (url, list) => { evalEvidenceByUrl.set(url, list); },
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）
   sandboxDecode: (code) => callSandbox('sandbox-decode', { code }),
   autoApply: () => new Promise<string>((resolve) => {

@@ -12,7 +12,8 @@ import type { CandidateDecoder, DiscoveryResult } from '../../core/decoder-disco
 import type { ValidationScript } from '../../core/capture-validation.js';
 import { planManualCapture, buildManualCapture, type ManualPlan, collectDecoderCallSites, rankCallSitesForPause, bindingProbeFor, objectLiteralRangesForPause, MANUAL_SEQ_BASE } from '../../core/manual-capture-convert.js';
 import { cacheReadPlanFor, cacheKeyFor, type CacheReadPlan } from '../../core/cache-read.js';
-import { planSandboxProgram, buildSandboxEval, crossCheckSandbox, MIN_CROSS_CHECK } from '../../core/sandbox-decode.js';
+import { planSandboxProgram, buildSandboxEval, crossCheckSandbox, MIN_CROSS_CHECK, type SandboxProgram as SandboxProgramOk } from '../../core/sandbox-decode.js';
+import { listEvalDecoderCalls, type EvalArgEvidence } from '../../core/eval-annotate.js';
 import type { DecoderCapture, RuntimeValue } from '../debugger/capture-engine.js';
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo } from '../debugger/manual-capture.js';
 import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js';
@@ -45,6 +46,8 @@ export interface ManualPanelContext {
   revealPause?(frame: { scriptId: string; location: { lineNumber: number; columnNumber: number } }): void;
   /** 执行恢复：清除断点行标记 */
   clearPause?(): void;
+  /** 第 3 项：断点时为 eval 字符串里的调用查到的值（按脚本 URL 交给还原视图） */
+  setEvalEvidence?(url: string, list: EvalArgEvidence[]): void;
   /** T 行：在扩展的沙箱页里运行一段切出的解码代码，返回每个表达式的值 */
   sandboxDecode?(code: string): Promise<{ values: unknown[]; ms: number }>;
 }
@@ -504,6 +507,60 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return { ok: true, line: '✅ ' + plan.callText + ' → ' + fmt(built.capture.returnValue) + '（从 ' + got.name + ' 的缓存读取，未执行页面代码）' };
   }
 
+  /**
+   * 第 3 项：eval 字符串里的解码调用（指向顶层解码函数、实参全是字面量）。按与缓存读取相同的规则查页面缓存；
+   * 缓存里没有、而这个解码函数的沙箱本次已核对通过的，用沙箱值。只用于 eval 后面的注释（eval 本身不动）
+   */
+  async function evalEvidence(frame: ManualFrameInfo, script: DiscoveredScript, perPause: Map<string, any>, trusted: Map<string, SandboxProgramOk>): Promise<{ list: EvalArgEvidence[]; line: string | null }> {
+    if (!script.source) return { list: [], line: null };
+    let calls: ReturnType<typeof listEvalDecoderCalls>;
+    try { calls = listEvalDecoderCalls(astOf(script) as any); } catch { return { list: [], line: null }; }
+    if (calls.length === 0) return { list: [], line: null };
+    const vs: ValidationScript = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    const list: EvalArgEvidence[] = [];
+    const missing: typeof calls = [];
+    // 每个解码函数（顶层名字）找一个调用点，借它的缓存规则
+    const recipeOf = new Map<string, CacheReadPlan['recipe'] | null>();
+    for (const call of calls) {
+      if (!recipeOf.has(call.fn)) {
+        let recipe: CacheReadPlan['recipe'] | null = null;
+        for (const c of allChoices) {
+          const pl = planManualCapture(vs, c.entry, c.cand.name as string, c.call);
+          if (!pl.ok || !pl.expression.startsWith(call.fn + '(')) continue;
+          const ek = script.scriptId + ':' + c.entry.lineNumber + ':' + c.entry.columnNumber;
+          if (!cachePlans.has(ek)) cachePlans.set(ek, cacheReadPlanFor(vs, c.entry));
+          recipe = cachePlans.get(ek)?.recipe ?? null;
+          break;
+        }
+        recipeOf.set(call.fn, recipe);
+      }
+      const r = recipeOf.get(call.fn);
+      if (!r) { missing.push(call); continue; }
+      const k = call.fn + '|' + r.cacheName;
+      if (!perPause.has(k)) {
+        const resp = await request({ type: 'manual-capture-read-cache', frameIndex: frame.index, pauseId: frame.pauseId, fnExpression: call.fn, cacheName: r.cacheName, arrayName: r.e && r.e.kind === 'array' ? r.e.arrayName : undefined, arrayIndex: r.e && r.e.kind === 'array' ? r.e.index : undefined }, 'manual-capture-read-cache-response');
+        perPause.set(k, (resp && resp.data) || { success: false });
+      }
+      const res = perPause.get(k);
+      const args = call.args.map((a) => ({ type: a === null ? 'null' : typeof a, value: a }) as RuntimeValue);
+      const key = res && res.success ? cacheKeyFor(r, args, res.element ?? null) : null;
+      const v = key !== null && res.entries ? res.entries[key] : undefined;
+      if (typeof v === 'string') list.push({ fn: call.fn, args: call.args, value: v, source: 'cache' });
+      else missing.push(call);
+    }
+    let fromSandbox = 0;
+    const byFn = new Map<string, typeof calls>();
+    for (const m of missing) { if (!trusted.has(m.fn)) continue; if (!byFn.has(m.fn)) byFn.set(m.fn, []); byFn.get(m.fn)!.push(m); }
+    for (const [fn, ms] of byFn) {
+      try {
+        const res = await ctx.sandboxDecode!(buildSandboxEval(trusted.get(fn)!, ms.map((m) => m.expr)));
+        ms.forEach((m, i) => { const v = res.values[i]; if (typeof v === 'string' || typeof v === 'number') { list.push({ fn, args: m.args, value: v, source: 'sandbox' }); fromSandbox++; } });
+      } catch { /* 沙箱出错：这些调用在注释里保留原样 */ }
+    }
+    const fromCache = list.length - fromSandbox;
+    return { list, line: 'eval 字符串里的解码调用：' + calls.length + ' 个，' + fromCache + ' 个从页面缓存读出' + (fromSandbox ? '，' + fromSandbox + ' 个来自已核对的沙箱' : '') + (calls.length - list.length ? '，' + (calls.length - list.length) + ' 个没有值' : '') + '（显示在右栏 eval 后面的注释里）' };
+  }
+
   /** 每个脚本、每个解码函数根名字的沙箱程序（null 表示不能在沙箱里运行，附原因） */
   const sandboxPlans = new Map<string, ReturnType<typeof planSandboxProgram>>();
 
@@ -512,7 +569,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
    * 只运行切出的解码代码；同一解码函数的沙箱值必须先与本次读到的运行时值逐一核对（至少 MIN_CROSS_CHECK 个一致、0 个不一致），
    * 通过后补出的记录标为 manualSource: 'sandbox'，与缓存读取的记录走同一套验证、预检和按位置替换，右栏单独标出。
    */
-  async function sandboxFill(frame: ManualFrameInfo, script: DiscoveredScript, waiting: CallSiteChoice[], perPause: Map<string, any>): Promise<{ ok: number; lines: string[] }> {
+  async function sandboxFill(frame: ManualFrameInfo, script: DiscoveredScript, waiting: CallSiteChoice[], perPause: Map<string, any>, trusted: Map<string, SandboxProgramOk>): Promise<{ ok: number; lines: string[] }> {
     if (!ctx.sandboxDecode || waiting.length === 0 || !script.source) return { ok: 0, lines: [] };
     const vs: ValidationScript = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const groups = new Map<string, CallSiteChoice[]>();
@@ -571,6 +628,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
           : '沙箱预解码没有采用（' + rootName + '）：可用于核对的运行时值只有 ' + cc.matched + ' 个（至少要 ' + MIN_CROSS_CHECK + ' 个）');
         continue;
       }
+      trusted.set(rootName, prog);
       // 解码函数的绑定指纹：在这一帧里探一次（只读，不调用它），与缓存读取共用
       const probeKey = 'probe|' + rootName;
       if (!perPause.has(probeKey)) perPause.set(probeKey, await evalInFrame(frame, bindingProbeFor(rootName)));
@@ -677,13 +735,21 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       if (restOk > 0) ctx.log('info', '断点暂停后从解码函数缓存读出脚本其他位置的 ' + restOk + ' 个值');
       const tRest = performance.now();
       // T 行：还没执行到的调用，在隔离沙箱里算（先用上面读到的运行时值核对）
+      const trustedSandbox = new Map<string, SandboxProgramOk>();
       let sbOk = 0;
       let sbLines: string[] = [];
       if (!cut && live() && waiting.length > 0) {
         setResult('断点命中，正在沙箱里预解码还没执行过的 ' + waiting.length + ' 个调用 …');
-        const sb = await sandboxFill(pc.frame, pc.script, waiting, perPause);
+        const sb = await sandboxFill(pc.frame, pc.script, waiting, perPause, trustedSandbox);
         sbOk = sb.ok;
         sbLines = sb.lines.length ? ['', ...sb.lines] : [];
+      }
+      // 第 3 项：eval 字符串里的解码调用，查页面缓存；缓存里没有、而沙箱已核对通过的用沙箱值。结果交给还原视图写进 eval 后面的注释
+      let evLines: string[] = [];
+      if (!cut && live() && ctx.setEvalEvidence) {
+        const ev = await evalEvidence(pc.frame, pc.script, perPause, trustedSandbox);
+        ctx.setEvalEvidence(pc.script.url, ev.list);
+        evLines = ev.line ? ['', ev.line] : [];
       }
       const tSandbox = performance.now();
       ctx.onCapturesChanged();
@@ -699,9 +765,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         ctx.log('info', '页面停在了下一处断点，上一处断点的分析提前结束（已取得 ' + got + ' 个值，随新断点的分析一起应用）');
         setResult('上一处断点的分析提前结束：页面已经停在下一处断点，已取得的 ' + got + ' 个值会随新断点的分析一起应用。正在分析新的断点…');
       } else if (cut) {
-        setResult(['执行已恢复，断点处的分析提前结束：已取得 ' + got + ' 个值。', ...lines, ...depLines, ...restLines, ...sbLines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
+        setResult(['执行已恢复，断点处的分析提前结束：已取得 ' + got + ' 个值。', ...lines, ...depLines, ...restLines, ...sbLines, ...evLines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
       } else {
-        setResult(['断点命中后自动分析当前函数：' + targets.length + ' 个调用点，' + ok + ' 个取得已确认的值。', ...lines, ...depLines, ...restLines, ...sbLines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
+        setResult(['断点命中后自动分析当前函数：' + targets.length + ' 个调用点，' + ok + ' 个取得已确认的值。', ...lines, ...depLines, ...restLines, ...sbLines, ...evLines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
       }
     } catch (e: any) {
       setResult(['❌ 自动分析出错：' + errText(e), ...lines].join(NL));

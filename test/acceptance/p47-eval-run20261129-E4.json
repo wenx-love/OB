@@ -1,0 +1,165 @@
+{
+  "schema": "ob-recover.eval-accept/1",
+  "runNo": "20261129-E4",
+  "startedAt": "2026-11-29T06:05:29.513Z",
+  "note": "local controlled pages; no website access",
+  "dist": {
+    "background.js": "8ecd57a43ecde81f35133957915faf796d62bea0a589c4170a9d209ba93e6259",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "564f71e527abff2a9d2a46984fd50d54c83850fa822a610c0802d6b60cbfdd8d",
+    "sandbox.js": "533a73ba50d3cf29d2f8b59d1594a804eac23edbf83186cb3aa875ae2221a094"
+  },
+  "userActions": [
+    {
+      "t": "2026-11-29T06:05:41.128Z",
+      "what": "点「连接」"
+    },
+    {
+      "t": "2026-11-29T06:05:41.497Z",
+      "what": "正例：打开 eval-case 并选中脚本"
+    },
+    {
+      "t": "2026-11-29T06:05:41.812Z",
+      "what": "正例：在 Sources 第 14 行下普通断点，操作页面"
+    },
+    {
+      "t": "2026-11-29T06:05:42.633Z",
+      "what": "正例：（不点任何按钮，只看面板）"
+    },
+    {
+      "t": "2026-11-29T06:05:43.927Z",
+      "what": "正例：在 Sources 点继续运行"
+    }
+  ],
+  "checks": [
+    {
+      "name": "正例：选中脚本并完成静态分析",
+      "pass": true,
+      "actual": {
+        "analysed": "{\"kind\":\"ok\",\"scriptId\":\"8\"}",
+        "BP": 13
+      }
+    },
+    {
+      "name": "正例：页面停在用户的断点上",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "stepE",
+          "line": 13,
+          "col": 17
+        }
+      }
+    },
+    {
+      "name": "面板写明 eval 字符串里的解码调用：2 个，1 个从页面缓存读出，1 个来自已核对的沙箱",
+      "pass": true,
+      "actual": {
+        "evLine": "eval 字符串里的解码调用：2 个，1 个从页面缓存读出，1 个来自已核对的沙箱（显示在右栏 eval 后面的注释里）",
+        "sbLine": "沙箱预解码（_0x374d）：与 5 个运行时值核对一致，补出 1 个还没执行过的调用（31ms，右栏用虚线标出）；解码代码本身里的 11 个不补（例如旋转数组时每一圈返回不同的值）"
+      }
+    },
+    {
+      "name": "右栏两处 eval 调用原样保留（字符串不变）",
+      "pass": true,
+      "actual": [
+        "// ↓ 第 3 项受控页（eval-case）：两处 eval 字符串仿照归档写法，一处在加载时执行，一处在断点之后执行。",
+        "    setPublicKey: function (k) {",
+        "  eval(\"var _0x3e3ec9 = _0x28f994;_0x4f6d27[_0x3e3ec9(871, ')VuD')](_0x41fe9b);\");",
+        "  /* eval 执行的代码（还原 1 处解码调用：页面缓存 1）：",
+        "     var _0x3e3ec9 = _0x28f994;",
+        "     _0x4f6d27[\"setPublicKey\"](_0x41fe9b);",
+        "    var _0x9c5 = eval(\"var _0x661125 = _0x28f994; _0x661125(457, 'cR92')\");",
+        "    /* eval 执行的代码（还原 1 处解码调用：沙箱 1）：",
+        "       var _0x661125 = _0x28f994;",
+        "       \"xedRz\";"
+      ]
+    },
+    {
+      "name": "加载时执行过的 eval：注释里 (871,\")VuD\") 还原成 \"setPublicKey\"，注明来自页面缓存",
+      "pass": true,
+      "actual": [
+        "// ↓ 第 3 项受控页（eval-case）：两处 eval 字符串仿照归档写法，一处在加载时执行，一处在断点之后执行。",
+        "    setPublicKey: function (k) {",
+        "  eval(\"var _0x3e3ec9 = _0x28f994;_0x4f6d27[_0x3e3ec9(871, ')VuD')](_0x41fe9b);\");",
+        "  /* eval 执行的代码（还原 1 处解码调用：页面缓存 1）：",
+        "     var _0x3e3ec9 = _0x28f994;",
+        "     _0x4f6d27[\"setPublicKey\"](_0x41fe9b);",
+        "    var _0x9c5 = eval(\"var _0x661125 = _0x28f994; _0x661125(457, 'cR92')\");",
+        "    /* eval 执行的代码（还原 1 处解码调用：沙箱 1）：",
+        "       var _0x661125 = _0x28f994;",
+        "       \"xedRz\";"
+      ]
+    },
+    {
+      "name": "断点之后才执行的 eval：注释里 (457,\"cR92\") 还原成沙箱值 \"xedRz\"，注明来自沙箱",
+      "pass": true,
+      "actual": [
+        "// ↓ 第 3 项受控页（eval-case）：两处 eval 字符串仿照归档写法，一处在加载时执行，一处在断点之后执行。",
+        "    setPublicKey: function (k) {",
+        "  eval(\"var _0x3e3ec9 = _0x28f994;_0x4f6d27[_0x3e3ec9(871, ')VuD')](_0x41fe9b);\");",
+        "  /* eval 执行的代码（还原 1 处解码调用：页面缓存 1）：",
+        "     var _0x3e3ec9 = _0x28f994;",
+        "     _0x4f6d27[\"setPublicKey\"](_0x41fe9b);",
+        "    var _0x9c5 = eval(\"var _0x661125 = _0x28f994; _0x661125(457, 'cR92')\");",
+        "    /* eval 执行的代码（还原 1 处解码调用：沙箱 1）：",
+        "       var _0x661125 = _0x28f994;",
+        "       \"xedRz\";"
+      ]
+    },
+    {
+      "name": "左栏原文里没有这些注释",
+      "pass": true,
+      "actual": null
+    },
+    {
+      "name": "正例：分析之后页面仍停在断点上",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "stepE",
+          "line": 13,
+          "col": 17
+        }
+      }
+    },
+    {
+      "name": "正例：继续运行后页面结果与 node:vm 里运行同一份脚本一致（页面执行的仍是原始脚本）",
+      "pass": true,
+      "actual": {
+        "page": "Signature|KEY-1|updateString|xedRz",
+        "vm": "Signature|KEY-1|updateString|xedRz"
+      }
+    }
+  ],
+  "steps": {
+    "eval-case": {
+      "page": "eval-case",
+      "sha": "488bf0efc366bed74d0b55128a03200ac3a5f86ec263a4984ab19d7a040c4779",
+      "breakpointLine": 14,
+      "vmReference": "Signature|KEY-1|updateString|xedRz",
+      "setBreakpoint": {
+        "ok": true
+      },
+      "result": "断点命中后自动分析当前函数：2 个调用点，1 个取得已确认的值。\n✅ _0x2d(732, \"APtb\") → \"Signature\"（从 _0x2d 的缓存读取，未执行页面代码）\n⏳ _0x2d(475, \"Yjs6\")：缓存里还没有这组实参的值（本页还没解码过它），保留原调用\n\n脚本其他位置：17 个解码调用，6 个页面已解码过（从缓存读出），11 个还没执行过。\n\n沙箱预解码（_0x374d）：与 5 个运行时值核对一致，补出 1 个还没执行过的调用（31ms，右栏用虚线标出）；解码代码本身里的 11 个不补（例如旋转数组时每一圈返回不同的值）\n\neval 字符串里的解码调用：2 个，1 个从页面缓存读出，1 个来自已核对的沙箱（显示在右栏 eval 后面的注释里）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: eval-case.js [8]\n\n替换数量: 8 / 8\n拒绝数量: 0\n\n已替换：\n  1:19615: _0x49481b(850,\"V5]P\") → \"37sCmDVJ\"\n  1:20042: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  7:20: _0x28f994(403, \"oSVl\") → \"init\"\n  7:44: _0x28f994(795, \"yBNh\") → \"iIBYf\"\n  7:68: _0x28f994(709, \"gCia\") → \"10260965kIoaCg\"\n  7:92: _0x28f994(850, \"V5]P\") → \"37sCmDVJ\"\n  13:18: _0x2d(732, \"APtb\") → \"Signature\"\n  15:18: _0x2d(475, \"Yjs6\") → \"updateString\"\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。",
+      "sandboxLine": "沙箱预解码（_0x374d）：与 5 个运行时值核对一致，补出 1 个还没执行过的调用（31ms，右栏用虚线标出）；解码代码本身里的 11 个不补（例如旋转数组时每一圈返回不同的值）",
+      "evalLine": "eval 字符串里的解码调用：2 个，1 个从页面缓存读出，1 个来自已核对的沙箱（显示在右栏 eval 后面的注释里）",
+      "rightEval": [
+        "// ↓ 第 3 项受控页（eval-case）：两处 eval 字符串仿照归档写法，一处在加载时执行，一处在断点之后执行。",
+        "    setPublicKey: function (k) {",
+        "  eval(\"var _0x3e3ec9 = _0x28f994;_0x4f6d27[_0x3e3ec9(871, ')VuD')](_0x41fe9b);\");",
+        "  /* eval 执行的代码（还原 1 处解码调用：页面缓存 1）：",
+        "     var _0x3e3ec9 = _0x28f994;",
+        "     _0x4f6d27[\"setPublicKey\"](_0x41fe9b);",
+        "    var _0x9c5 = eval(\"var _0x661125 = _0x28f994; _0x661125(457, 'cR92')\");",
+        "    /* eval 执行的代码（还原 1 处解码调用：沙箱 1）：",
+        "       var _0x661125 = _0x28f994;",
+        "       \"xedRz\";"
+      ]
+    }
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "finishedAt": "2026-11-29T06:05:44.198Z"
+}

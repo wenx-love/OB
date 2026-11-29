@@ -37,6 +37,8 @@ import {
 } from './transforms/control-flow-recovery.js';
 import { inlineReadOnlyObjects, type ObjectRejection } from './transforms/read-only-objects.js';
 import type { File } from '@babel/types';
+import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from './eval-annotate.js';
+import { getScriptAst } from './capture-validation.js';
 
 export type RestoredViewRule =
   | 'verified-call'
@@ -47,7 +49,8 @@ export type RestoredViewRule =
   | 'constant-branch'
   | 'fixed-dispatch'
   | 'object-constant'
-  | 'object-proxy-call';
+  | 'object-proxy-call'
+  | 'eval-annotation';
 
 export interface RestoredViewChange {
   kind: 'runtime' | 'static';
@@ -107,7 +110,7 @@ interface RawChange {
   replaced: string;
 }
 
-export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null): Promise<RestoredView> {
+export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[] } = {}): Promise<RestoredView> {
   const source = script.source;
   const sourceHash = await computeScriptHash(source);
 
@@ -208,6 +211,17 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     if (raws.length === before && dispatches.applied.length === 0) break;
   }
   guardDirectivePrologues(ast);
+
+  // 3. eval("…") 字符串里的代码：在 eval 后面加注释显示，能证明的解码调用换成已验证的值（eval 本身不动）
+  const orig = getScriptAst(script).ast;
+  if (orig) {
+    const notes = annotateEvalStrings(orig as any, own.candidates, opts.evalEvidence ?? []);
+    attachEvalAnnotations(ast as any, notes);
+    for (const a of notes) {
+      const pos = toLineCol(origLines, a.start);
+      changes.push({ kind: 'static', rule: 'eval-annotation', line: pos.line, column: pos.column, exact: true, original: 'eval(' + JSON.stringify(a.code).slice(0, 120) + ')', replaced: '注释里显示 eval 执行的代码：还原 ' + a.decoded + ' 处' + (a.kept ? '，保留 ' + a.kept + ' 处' : '') });
+    }
+  }
 
   for (const r of raws) {
     if (r.start === null || r.end === null) {
