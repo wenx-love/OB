@@ -63,6 +63,9 @@ const STOP = `(() => { window.__rec = false; const f = window.__frames.slice(1).
 // 两栏速度：每一帧记下两栏的 scrollTop，看两栏从开始到每一帧移动的距离是否相同
 const SPEED_START = `(() => { const L = document.getElementById('code-original'), R = document.getElementById('code-recovered'); window.__speed = [[L.scrollTop, R.scrollTop]]; window.__speedRec = true; const loop = () => { window.__speed.push([L.scrollTop, R.scrollTop]); if (window.__speedRec) requestAnimationFrame(loop); }; requestAnimationFrame(loop); return 1; })()`;
 const SPEED_STOP = `(() => { window.__speedRec = false; const s = window.__speed; const [l0, r0] = s[0]; let maxDiff = 0; for (const [l, r] of s) maxDiff = Math.max(maxDiff, Math.abs((l - l0) - (r - r0))); const [l1, r1] = s[s.length - 1]; return { frames: s.length, dl: Math.round(l1 - l0), dr: Math.round(r1 - r0), maxDiff: Math.round(maxDiff * 10) / 10 }; })()`;
+// 响应：每一帧记下两栏的位置，找出各自第一次、最后一次移动的帧；同时记下滚轮事件是否由面板接管（defaultPrevented）
+const RESP_START = `(() => { const L = document.getElementById('code-original'), R = document.getElementById('code-recovered'); window.__resp = { l0: L.scrollTop, r0: R.scrollTop, frames: [], prevented: [] }; if (!window.__respHooked) { window.__respHooked = true; document.addEventListener('wheel', (e) => { if (window.__resp) window.__resp.prevented.push(e.defaultPrevented); }, { passive: true }); } window.__respRec = true; const loop = () => { if (!window.__resp) return; window.__resp.frames.push([L.scrollTop, R.scrollTop]); if (window.__respRec) requestAnimationFrame(loop); }; requestAnimationFrame(loop); return 1; })()`;
+const RESP_STOP = `(() => { window.__respRec = false; const r = window.__resp; const f = r.frames; const first = (k, base) => f.findIndex((x) => Math.abs(x[k] - base) > 0.5); const lastMove = (k) => { let n = -1; for (let i = 1; i < f.length; i++) if (Math.abs(f[i][k] - f[i - 1][k]) > 0.5) n = i; return n; }; const out = { frames: f.length, firstL: first(0, r.l0), firstR: first(1, r.r0), lastL: lastMove(0), lastR: lastMove(1), wheels: r.prevented.length, prevented: r.prevented.filter(Boolean).length }; window.__resp = null; return out; })()`;
 
 async function main(): Promise<void> {
   if (existsSync(OUT)) { console.log('REFUSED: output exists ' + OUT); process.exit(2); }
@@ -229,6 +232,17 @@ async function main(): Promise<void> {
     await pn(`document.getElementById('code-original').scrollTop = 60000; document.getElementById('code-recovered').scrollTop = 64000; 1`);
     await sleep(500);
     await syncOn(true);
+    // 响应：同步开启时滚轮由面板接管，两栏在同一帧开始动、同一帧停下（不再是鼠标下那一栏先动、另一栏追）
+    const respRun = async (sel: string, n: number) => { await pn(RESP_START); await wheel(sel, n, 120, 30); return pn(RESP_STOP); };
+    const r1: any = await respRun('#code-original', 3);
+    const r2: any = await respRun('#code-recovered', 3);
+    out.steps.response = { r1, r2 };
+    check('同步开启时滚轮由面板接管（每个滚轮事件都 defaultPrevented），两栏在同一帧开始移动、同一帧停下', [r1, r2].every((r: any) => r && r.wheels > 0 && r.prevented === r.wheels && r.firstL >= 0 && r.firstL === r.firstR && r.lastL === r.lastR), { r1, r2 });
+    await syncOn(false);
+    const r3: any = await respRun('#code-original', 2);
+    await syncOn(true);
+    out.steps.responseOff = r3;
+    check('同步关闭时滚轮交给浏览器原生滚动（不接管），只动鼠标下那一栏', !!r3 && r3.wheels > 0 && r3.prevented === 0 && r3.firstL >= 0 && r3.firstR === -1, r3);
     const s1: any = await speedRun('#code-original', 20, 120, 30);
     out.steps.speedLeft = s1;
     check('滚左栏：右栏每一帧移动的距离与左栏相同（相差 ≤ 2px）', !!s1 && s1.dl > 1000 && Math.abs(s1.dl - s1.dr) <= 2 && s1.maxDiff <= 2, s1);

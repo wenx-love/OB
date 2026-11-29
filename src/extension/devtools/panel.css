@@ -224,6 +224,11 @@ body {
   vertical-align: top;
   border-right: 1px solid #e8e8e8;
   background: #f8f8f8;
+}
+
+/* 行号只在横向滚开时才吸附在左边：近万个吸附格子会让每次纵向滚动都重算它们的位置（实测每帧 37ms → 6ms）。
+   横向位置在最左边时行号本来就在左边，用不着吸附；layout.ts 按 scrollLeft 切换 hscrolled */
+.code-content.hscrolled .line-num {
   position: sticky;
   left: 0;
 }

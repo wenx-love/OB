@@ -784,6 +784,10 @@ function init() {
     renderEditors();
   };
   const lastTop = /* @__PURE__ */ new Map();
+  const snapPx = (v) => {
+    const d = window.devicePixelRatio || 1;
+    return Math.round(v * d) / d;
+  };
   const wantTop = /* @__PURE__ */ new Map();
   const echo = /* @__PURE__ */ new Map();
   const linkScroll = (src, dst) => {
@@ -804,7 +808,7 @@ function init() {
         const max = Math.max(0, dst.scrollHeight - dst.clientHeight);
         const want = Math.min(max, Math.max(0, (wantTop.get(dst) ?? dst.scrollTop) + delta));
         const before = dst.scrollTop;
-        dst.scrollTop = want;
+        dst.scrollTop = snapPx(want);
         wantTop.set(dst, want);
         lastTop.set(dst, dst.scrollTop);
         if (dst.scrollTop !== before) echo.set(dst, dst.scrollTop);
@@ -814,6 +818,72 @@ function init() {
   };
   linkScroll(codeOriginal2, codeRecovered2);
   linkScroll(codeRecovered2, codeOriginal2);
+  let wheelPending = 0;
+  let wheelRaf = 0;
+  let wheelLast = 0;
+  const wheelStep = (now) => {
+    wheelRaf = 0;
+    if (!prefs.sync || codePanels.dataset.layout === "tabs") {
+      wheelPending = 0;
+      return;
+    }
+    const dt = Math.min(64, wheelLast ? now - wheelLast : 16.7);
+    wheelLast = now;
+    const k = 1 - Math.pow(0.68, dt / 16.7);
+    let step = wheelPending * k;
+    if (Math.abs(wheelPending) <= 1 || Math.abs(step) < 0.5) step = wheelPending;
+    wheelPending -= step;
+    for (const pane of [codeOriginal2, codeRecovered2]) {
+      const max = Math.max(0, pane.scrollHeight - pane.clientHeight);
+      const want = Math.min(max, Math.max(0, (wantTop.get(pane) ?? pane.scrollTop) + step));
+      const before = pane.scrollTop;
+      pane.scrollTop = snapPx(want);
+      wantTop.set(pane, want);
+      lastTop.set(pane, pane.scrollTop);
+      if (pane.scrollTop !== before) echo.set(pane, pane.scrollTop);
+    }
+    if (wheelPending !== 0) wheelRaf = requestAnimationFrame(wheelStep);
+    else {
+      wheelLast = 0;
+      endWheelScroll();
+    }
+  };
+  let hitTimer = 0;
+  let hitOff = false;
+  const panes = [codeOriginal2, codeRecovered2];
+  const startWheelScroll = () => {
+    clearTimeout(hitTimer);
+    if (hitOff) return;
+    hitOff = true;
+    for (const p of panes) p.style.pointerEvents = "none";
+  };
+  const endWheelScroll = () => {
+    clearTimeout(hitTimer);
+    hitTimer = window.setTimeout(() => {
+      hitOff = false;
+      for (const p of panes) p.style.pointerEvents = "";
+    }, 120);
+  };
+  const onWheel = (e) => {
+    if (!prefs.sync || e.ctrlKey || codePanels.dataset.layout === "tabs" || codePanels.dataset.syncHold === "1") return;
+    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    const t = e.target;
+    const inPane = !!t && panes.some((p) => p.contains(t));
+    const inPanel = !!t && !!t.closest(".code-panel") && !t.closest(".code-header");
+    if (!inPane && !(hitOff && inPanel)) return;
+    const unit = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? codeOriginal2.clientHeight : 1;
+    e.preventDefault();
+    startWheelScroll();
+    wheelPending += e.deltaY * unit;
+    if (!wheelRaf) wheelRaf = requestAnimationFrame(wheelStep);
+  };
+  codePanels.addEventListener("wheel", onWheel, { passive: false });
+  for (const p of panes) {
+    p.addEventListener("scroll", () => {
+      const h = p.scrollLeft > 0;
+      if (h !== p.classList.contains("hscrolled")) p.classList.toggle("hscrolled", h);
+    }, { passive: true });
+  }
   const renderSync = () => {
     btnSync.classList.toggle("active", prefs.sync);
     btnSync.setAttribute("aria-pressed", String(prefs.sync));

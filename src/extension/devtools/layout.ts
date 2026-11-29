@@ -241,6 +241,9 @@ function init(): void {
   // 不按代码位置逐行对齐：右栏展开、内联后同一段代码占的行数和左栏不同，逐行对齐会让一栏快、一栏慢。
   // 也不按滚动比例对齐：两栏总行数不同，按比例会把用户已对好的位置拉偏。
   const lastTop = new Map<HTMLElement, number>();
+  // 写入滚动位置时对齐到设备像素：带小数的滚动位置会让浏览器无法直接平移已绘制的文字，每帧重绘两栏（实测帧间隔 p50 从 6ms 变成 61ms）。
+  // 累加仍按不取整的目标位置（wantTop），所以不会因取整慢慢偏开
+  const snapPx = (v: number): number => { const d = window.devicePixelRatio || 1; return Math.round(v * d) / d; };
   // 同步写入的目标位置（不取整）：浏览器会把 scrollTop 对齐到设备像素，每次按实际值累加会让两栏慢慢偏开
   const wantTop = new Map<HTMLElement, number>();
   // 同步写入对方栏后，对方栏会在下一帧触发一次滚动事件。
@@ -267,7 +270,7 @@ function init(): void {
         const max = Math.max(0, dst.scrollHeight - dst.clientHeight);
         const want = Math.min(max, Math.max(0, (wantTop.get(dst) ?? dst.scrollTop) + delta));
         const before = dst.scrollTop;
-        dst.scrollTop = want;
+        dst.scrollTop = snapPx(want);
         wantTop.set(dst, want);
         lastTop.set(dst, dst.scrollTop);
         // 对方栏已经到头、没有真的移动时不会有滚动事件，也就不记回声
@@ -278,6 +281,76 @@ function init(): void {
   };
   linkScroll(codeOriginal, codeRecovered);
   linkScroll(codeRecovered, codeOriginal);
+
+  // ── 同步开启时由面板接管滚轮（2026-11-29 用户反馈：两边响应速度不同） ──
+  // 浏览器原生的滚轮滚动在合成线程上进行：鼠标下的那一栏立刻开始平滑滚动，另一栏要等主线程收到 scroll 事件
+  // （同时在重绘近万行）才跟上，总是慢一到几帧、一顿一顿地追。这里改为在同一帧里给两栏写入同样的位移，
+  // 两栏同时起步、同时停下。拖滚动条、键盘翻页仍走上面的 scroll 事件同步。
+  let wheelPending = 0;
+  let wheelRaf = 0;
+  let wheelLast = 0;
+  const wheelStep = (now: number): void => {
+    wheelRaf = 0;
+    if (!prefs.sync || codePanels.dataset.layout === 'tabs') { wheelPending = 0; return; }
+    // 指数缓动：约 120ms 走完一次滚轮的距离（与浏览器原生平滑滚动的手感接近），按帧间隔换算，掉帧时不会变慢
+    const dt = Math.min(64, wheelLast ? now - wheelLast : 16.7);
+    wheelLast = now;
+    const k = 1 - Math.pow(0.68, dt / 16.7);
+    let step = wheelPending * k;
+    if (Math.abs(wheelPending) <= 1 || Math.abs(step) < 0.5) step = wheelPending;
+    wheelPending -= step;
+    for (const pane of [codeOriginal, codeRecovered]) {
+      const max = Math.max(0, pane.scrollHeight - pane.clientHeight);
+      const want = Math.min(max, Math.max(0, (wantTop.get(pane) ?? pane.scrollTop) + step));
+      const before = pane.scrollTop;
+      pane.scrollTop = snapPx(want);
+      wantTop.set(pane, want);
+      lastTop.set(pane, pane.scrollTop);
+      // 两栏都是这里写的：随后的 scroll 事件是回声，不再互相带动
+      if (pane.scrollTop !== before) echo.set(pane, pane.scrollTop);
+    }
+    if (wheelPending !== 0) wheelRaf = requestAnimationFrame(wheelStep);
+    else { wheelLast = 0; endWheelScroll(); }
+  };
+  // 脚本滚动时鼠标不动、代码在它下面移动：浏览器每帧都要重新命中测试、更新悬停行的底色，两张近万行的表格每帧重绘
+  // （实测命中测试、鼠标移动处理、预绘制和绘制占了绝大部分时间；浏览器原生滚动会把这一步推迟到滚完）。
+  // 动画期间暂时关掉两栏的指针命中，滚完 120ms 后恢复。pointer-events 是浏览器单独处理的继承属性，切换它不会让整栏重算样式
+  let hitTimer = 0;
+  let hitOff = false;
+  const panes = [codeOriginal, codeRecovered];
+  const startWheelScroll = (): void => {
+    clearTimeout(hitTimer);
+    if (hitOff) return;
+    hitOff = true;
+    for (const p of panes) p.style.pointerEvents = 'none';
+  };
+  const endWheelScroll = (): void => {
+    clearTimeout(hitTimer);
+    hitTimer = window.setTimeout(() => { hitOff = false; for (const p of panes) p.style.pointerEvents = ''; }, 120);
+  };
+  const onWheel = (e: WheelEvent): void => {
+    if (!prefs.sync || e.ctrlKey || codePanels.dataset.layout === 'tabs' || codePanels.dataset.syncHold === '1') return;
+    // 横向滚动（Shift+滚轮、触控板横扫）交给浏览器：两栏只同步纵向位置
+    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    // 只接管落在代码区上的滚轮；动画期间两栏关掉了指针命中，滚轮会落在代码栏外层，也算
+    const t = e.target as Element | null;
+    const inPane = !!t && panes.some((p) => p.contains(t));
+    const inPanel = !!t && !!t.closest('.code-panel') && !t.closest('.code-header');
+    if (!inPane && !(hitOff && inPanel)) return;
+    const unit = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? codeOriginal.clientHeight : 1;
+    e.preventDefault();
+    startWheelScroll();
+    wheelPending += e.deltaY * unit;
+    if (!wheelRaf) wheelRaf = requestAnimationFrame(wheelStep);
+  };
+  codePanels.addEventListener('wheel', onWheel, { passive: false });
+  // 行号栏只在横向滚开时吸附（见 panel.css 的 .hscrolled）：只在越过最左边时切换一次
+  for (const p of panes) {
+    p.addEventListener('scroll', () => {
+      const h = p.scrollLeft > 0;
+      if (h !== p.classList.contains('hscrolled')) p.classList.toggle('hscrolled', h);
+    }, { passive: true });
+  }
 
   const renderSync = (): void => {
     btnSync.classList.toggle('active', prefs.sync);
