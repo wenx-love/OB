@@ -299,6 +299,12 @@ function init(): void {
     let step = wheelPending * k;
     if (Math.abs(wheelPending) <= 1 || Math.abs(step) < 0.5) step = wheelPending;
     wheelPending -= step;
+    moveBoth(step);
+    if (wheelPending !== 0) wheelRaf = requestAnimationFrame(wheelStep);
+    else wheelLast = 0;
+  };
+  /** 给两栏写入同样的位移（同一帧） */
+  const moveBoth = (step: number): void => {
     for (const pane of [codeOriginal, codeRecovered]) {
       const max = Math.max(0, pane.scrollHeight - pane.clientHeight);
       const want = Math.min(max, Math.max(0, (wantTop.get(pane) ?? pane.scrollTop) + step));
@@ -309,39 +315,30 @@ function init(): void {
       // 两栏都是这里写的：随后的 scroll 事件是回声，不再互相带动
       if (pane.scrollTop !== before) echo.set(pane, pane.scrollTop);
     }
-    if (wheelPending !== 0) wheelRaf = requestAnimationFrame(wheelStep);
-    else { wheelLast = 0; endWheelScroll(); }
   };
-  // 脚本滚动时鼠标不动、代码在它下面移动：浏览器每帧都要重新命中测试、更新悬停行的底色，两张近万行的表格每帧重绘
-  // （实测命中测试、鼠标移动处理、预绘制和绘制占了绝大部分时间；浏览器原生滚动会把这一步推迟到滚完）。
-  // 动画期间暂时关掉两栏的指针命中，滚完 120ms 后恢复。pointer-events 是浏览器单独处理的继承属性，切换它不会让整栏重算样式
-  let hitTimer = 0;
-  let hitOff = false;
+  // 2026-11-29 用户反馈「慢慢滚时要先滚一小段代码才开始动」：以前滚动开始时关掉两栏的指针命中、停下 120ms 后再打开，
+  // 每切换一次浏览器都要遍历两栏近 19 万个元素；慢慢滚时每一格都是一次新的开始，每格开头都先卡这一下，
+  // 滚动刚停时的第一次点击也会落空。行号格子不再吸附之后命中测试已经不贵，这个开关去掉了。
   const panes = [codeOriginal, codeRecovered];
-  const startWheelScroll = (): void => {
-    clearTimeout(hitTimer);
-    if (hitOff) return;
-    hitOff = true;
-    for (const p of panes) p.style.pointerEvents = 'none';
-  };
-  const endWheelScroll = (): void => {
-    clearTimeout(hitTimer);
-    hitTimer = window.setTimeout(() => { hitOff = false; for (const p of panes) p.style.pointerEvents = ''; }, 120);
-  };
   const onWheel = (e: WheelEvent): void => {
     if (!prefs.sync || e.ctrlKey || codePanels.dataset.layout === 'tabs' || codePanels.dataset.syncHold === '1') return;
     // 横向滚动（Shift+滚轮、触控板横扫）交给浏览器：两栏只同步纵向位置
     if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-    // 只接管落在代码区上的滚轮；动画期间两栏关掉了指针命中，滚轮会落在代码栏外层，也算
+    // 只接管落在代码区上的滚轮
     const t = e.target as Element | null;
-    const inPane = !!t && panes.some((p) => p.contains(t));
-    const inPanel = !!t && !!t.closest('.code-panel') && !t.closest('.code-header');
-    if (!inPane && !(hitOff && inPanel)) return;
+    if (!t || !panes.some((p) => p.contains(t))) return;
     const unit = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? codeOriginal.clientHeight : 1;
     e.preventDefault();
-    startWheelScroll();
-    wheelPending += e.deltaY * unit;
-    if (!wheelRaf) wheelRaf = requestAnimationFrame(wheelStep);
+    const delta = e.deltaY * unit;
+    // 小幅滚动（高精度滚轮、慢慢拨、触控板：一次不到 50px）跟手：在事件里两栏立刻移动完整距离，不做缓动。
+    // 用户反馈：以前每一点都摊到约 120ms 里慢慢走，慢慢滚时手停了代码还在追，看起来跟不上；滚快时位移大，看不出来
+    if (Math.abs(delta) < 50 && !wheelRaf) {
+      moveBoth(delta);
+      return;
+    }
+    // 普通滚轮一格（约 100px）保留平滑；新一轮的第一步在事件里直接走，不等下一帧
+    wheelPending += delta;
+    if (!wheelRaf) wheelStep(performance.now());
   };
   codePanels.addEventListener('wheel', onWheel, { passive: false });
 

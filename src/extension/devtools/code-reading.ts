@@ -107,7 +107,14 @@ export function codeRendered(pre: HTMLPreElement, code: string): void {
   const nums: string[] = new Array(nLines);
   for (let i = 0; i < nLines; i++) nums[i] = String(i + 1).padStart(gw, ' ');
   gutter.textContent = nums.join('\n');
-  pre.append(layer, caret, gutter);
+  // 横向滚开时由浏览器把它固定在左边：外面包一个高度为 0、position: sticky; left: 0 的元素，放在表格前面。
+  // 2026-11-29 用户反馈：以前在 scroll 事件里用 transform 跟着移动，横向滚动由浏览器直接平滑处理、脚本总晚一帧，行号列抖动。
+  // 整栏只有这一个 sticky 元素，开销可以忽略（以前慢的是近万个各自 sticky 的行号格子）
+  const pin = document.createElement('div');
+  pin.className = 'gutter-pin';
+  pin.appendChild(gutter);
+  pre.insertBefore(pin, pre.firstChild);
+  pre.append(layer, caret);
   st.gutter = gutter;
   st.layer = layer;
   st.caret = caret;
@@ -138,7 +145,8 @@ function measure(st: PaneState): void {
   layer.style.setProperty('--rh', rh + 'px');
   layer.style.setProperty('--ox', st.ox + 'px');
   if (st.gutter) {
-    st.gutter.style.top = layer.style.top;
+    const pinTop = st.gutter.parentElement ? st.gutter.parentElement.getBoundingClientRect().top : pr.top;
+    st.gutter.style.top = (fr.top - pinTop) + 'px';
     st.gutter.style.lineHeight = rh + 'px';
     st.gutter.style.width = first.cells[0].getBoundingClientRect().width + 'px';
     syncGutter(st);
@@ -149,10 +157,8 @@ function measure(st: PaneState): void {
 function syncGutter(st: PaneState): void {
   const g = st.gutter;
   if (!g) return;
-  // 只改 visibility 和位移：切换 display 会让浏览器为整栏重新排版、重建无障碍树（3 万行时实测每次搜索跳转数百毫秒到数秒）
-  const x = st.pre.scrollLeft;
-  const on = x > 0;
-  if (on) g.style.transform = 'translateX(' + x + 'px)';
+  // 位置由外层 sticky 元素负责；这里只在越过最左边时切换 visibility（不切 display：那会让整栏重排、重建无障碍树）
+  const on = st.pre.scrollLeft > 0;
   if (on !== (g.dataset.on === '1')) {
     g.dataset.on = on ? '1' : '0';
     g.style.visibility = on ? 'visible' : 'hidden';

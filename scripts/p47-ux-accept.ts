@@ -10,6 +10,8 @@ import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import process from 'node:process';
+import { createHash } from 'node:crypto';
+import { inflateSync } from 'node:zlib';
 
 const ROOT = process.cwd();
 const env = process.env;
@@ -27,6 +29,46 @@ const RESOLVER_RULES = 'MAP * ~NOTFOUND , EXCLUDE 127.0.0.1';
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const FE = 'devtools://devtools/bundled/';
 const SHOW = (p: string) => `(async function(p){var m=await import('${FE}ui/legacy/legacy.js');var iv=m.InspectorView.InspectorView.instance();var id=iv.tabbedPane.tabIds().find(function(x){return x.indexOf(p)>=0});if(!id)return {error:'no tab '+p};await iv.showPanel(id);return {selected:iv.tabbedPane.selectedTabId}})(${JSON.stringify(p)})`;
+
+/** 最小的 PNG 解码（8 位、非隔行，灰度 / RGB / RGBA）：截图比较两栏像素用，返回 RGBA */
+function decodePng(buf: Buffer): { width: number; height: number; data: Buffer } {
+  let p = 8;
+  let width = 0, height = 0, colorType = 6;
+  const idat: Buffer[] = [];
+  while (p < buf.length) {
+    const len = buf.readUInt32BE(p);
+    const type = buf.toString('ascii', p + 4, p + 8);
+    const body = buf.subarray(p + 8, p + 8 + len);
+    if (type === 'IHDR') { width = body.readUInt32BE(0); height = body.readUInt32BE(4); colorType = body[9]; }
+    else if (type === 'IDAT') idat.push(body);
+    else if (type === 'IEND') break;
+    p += 12 + len;
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 1;
+  const stride = width * bpp;
+  const px = Buffer.alloc(height * stride);
+  for (let y = 0; y < height; y++) {
+    const f = raw[y * (stride + 1)];
+    const src = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    for (let i = 0; i < stride; i++) {
+      const a = i >= bpp ? px[y * stride + i - bpp] : 0;
+      const b = y > 0 ? px[(y - 1) * stride + i] : 0;
+      const c = i >= bpp && y > 0 ? px[(y - 1) * stride + i - bpp] : 0;
+      let v = src[i];
+      if (f === 1) v += a; else if (f === 2) v += b; else if (f === 3) v += (a + b) >> 1;
+      else if (f === 4) { const pp = a + b - c; const pa = Math.abs(pp - a), pb = Math.abs(pp - b), pc = Math.abs(pp - c); v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
+      px[y * stride + i] = v & 255;
+    }
+  }
+  const data = Buffer.alloc(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    if (bpp === 4) px.copy(data, i * 4, i * 4, i * 4 + 4);
+    else if (bpp === 3) { data[i * 4] = px[i * 3]; data[i * 4 + 1] = px[i * 3 + 1]; data[i * 4 + 2] = px[i * 3 + 2]; data[i * 4 + 3] = 255; }
+    else { data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = px[i]; data[i * 4 + 3] = 255; }
+  }
+  return { width, height, data };
+}
 
 function connect(wsUrl: string): Promise<any> {
   return new Promise((resolve, reject) => {
@@ -81,7 +123,7 @@ async function main(): Promise<void> {
   await new Promise<void>((r, j) => { server.once('error', j); server.listen(HTTP, '127.0.0.1', r); });
   const PROFILE = mkdtempSync((env.TEMP || ROOT) + '/ob-ux-');
   const child = spawn(CHROME, ['--remote-debugging-port=' + PORT, '--user-data-dir=' + PROFILE, '--no-first-run', '--no-default-browser-check',
-    '--window-size=1600,1000', '--host-resolver-rules=' + RESOLVER_RULES, '--enable-unsafe-extension-debugging', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+    '--window-size=1600,1000', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-features=CalculateNativeWinOcclusion', '--host-resolver-rules=' + RESOLVER_RULES, '--enable-unsafe-extension-debugging', 'about:blank'], { stdio: 'ignore', windowsHide: true });
   const kill = () => { if (child.pid && child.exitCode === null) { try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* gone */ } } };
   const watchdog = setTimeout(() => { out.abortedBy = 'global cap 8min'; save(); kill(); process.exit(3); }, 8 * 60000);
   let b: any;
@@ -276,6 +318,129 @@ async function main(): Promise<void> {
     const y1 = manual ? [await pn(ROWY('L', manual.left)), await pn(ROWY('R', manual.right))] : null;
     out.steps.manualAlign = { manual, y0, y1, s4 };
     check('关同步手动对齐后，再开同步滚动：对好的那一行在两栏里一起移动，仍在同一高度（相差 ≤ 2px）', !!manual && !!y0 && !!y1 && Math.abs(y0[0] - y0[1]) <= 2 && Math.abs(y1[0] - y1[1]) <= 2 && Math.abs(y1[0] - y0[0]) > 500, { manual, y0, y1, s4 });
+
+    // ③ 慢慢滚（2026-11-29 用户反馈：鼠标一点点滑动时代码明显跟不上，滑快一点就没事）
+    // 每隔 400ms 滚一小格：每一格之后，两栏在屏幕上都要已经移动（截两栏的图与上一格比较），
+    // 并且逐帧记录：从滚轮事件到两栏开始移动隔了几帧、何时走完这一格的距离
+    const SLOW_START = `(() => { const L = document.getElementById('code-original'), R = document.getElementById('code-recovered'); window.__slow = { ev: [], fr: [] }; if (!window.__slowHooked) { window.__slowHooked = true; document.addEventListener('wheel', (e) => { if (window.__slow) window.__slow.ev.push({ t: e.timeStamp, dy: e.deltaY }); }, { passive: true }); } window.__slowRec = true; const loop = (t) => { if (!window.__slow) return; window.__slow.fr.push([t, L.scrollTop, R.scrollTop]); if (window.__slowRec) requestAnimationFrame(loop); }; requestAnimationFrame(loop); return 1; })()`;
+    // 每个滚轮事件：之后第一帧两栏各移动了多少、第几帧走完全部距离（相对事件之前那一帧的位置）
+    const SLOW_STOP = `(() => { window.__slowRec = false; const s = window.__slow; window.__slow = null; const out = []; for (const e of s.ev) { const i0 = s.fr.findIndex((f) => f[0] >= e.t); if (i0 < 1) continue; const base = s.fr[i0 - 1]; let m = -1; for (let k = i0; k < s.fr.length; k++) if (s.fr[k][1] !== base[1] || s.fr[k][2] !== base[2]) { m = k; break; } if (m < 0) { out.push({ dy: e.dy, delay: -1 }); continue; } let done = -1; for (let k = m; k < s.fr.length; k++) if (Math.abs((s.fr[k][1] - base[1]) - e.dy) <= 1 && Math.abs((s.fr[k][2] - base[2]) - e.dy) <= 1) { done = k; break; } out.push({ dy: e.dy, delay: m - i0, firstL: Math.round((s.fr[m][1] - base[1]) * 10) / 10, firstR: Math.round((s.fr[m][2] - base[2]) * 10) / 10, doneMs: done < 0 ? -1 : Math.round(s.fr[done][0] - e.t) }); } return out; })()`;
+    // 面板是 DevTools 里的子框架，截图只能对 DevTools 顶层窗口截：先找到面板 iframe 在 DevTools 窗口里的位置（穿过 shadow root）
+    const frameAt: any = await ev(dsid, `(() => { const seen = []; const walk = (root) => { for (const el of root.querySelectorAll('*')) { if (el.tagName === 'IFRAME' && String(el.src).includes('/panel.html')) seen.push(el); if (el.shadowRoot) walk(el.shadowRoot); } }; walk(document); const f = seen.find((x) => x.getBoundingClientRect().width > 0); if (!f) return null; const r = f.getBoundingClientRect(); return { x: r.left, y: r.top }; })()`);
+    out.steps.panelFrameAt = frameAt;
+    const dpr: number = (await ev(dsid, 'window.devicePixelRatio')) || 1;
+    // 截整个 DevTools 窗口，按设备像素裁出这一栏的一块，返回这块像素的摘要（带裁剪参数截图在这里会超时）
+    const paneShot = async (id: string) => {
+      const r: any = await pn(`(() => { const b = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return { x: b.left + 60, y: b.top + 4, w: Math.min(300, b.width - 80), h: Math.min(300, b.height - 8) }; })()`);
+      const shot: any = await b.send('Page.captureScreenshot', { format: 'png' }, dsid);
+      const img = decodePng(Buffer.from(shot.data, 'base64'));
+      const x0 = Math.round(((frameAt?.x ?? 0) + r.x) * dpr), y0 = Math.round(((frameAt?.y ?? 0) + r.y) * dpr);
+      const w = Math.round(r.w * dpr), h = Math.round(r.h * dpr);
+      const hash = createHash('sha1');
+      for (let y = y0; y < Math.min(img.height, y0 + h); y++) hash.update(img.data.subarray((y * img.width + x0) * 4, (y * img.width + Math.min(img.width, x0 + w)) * 4));
+      return hash.digest('hex');
+    };
+    await syncOn(true);
+    await pn(`document.getElementById('code-original').scrollTop = 40000; document.getElementById('code-recovered').scrollTop = 41000; 1`);
+    await sleep(500);
+    for (const [label, dy] of [['高精度滚轮（每格 20px）', 20], ['普通滚轮（每格 100px）', 100]] as Array<[string, number]>) {
+      const r0: any = await pn(`document.getElementById('code-panels').getBoundingClientRect().top`);
+      void r0;
+      await pn(SLOW_START);
+      const changed: boolean[] = [];
+      let prevL = await paneShot('code-original');
+      let prevR = await paneShot('code-recovered');
+      const box: any = await pn(`(() => { const b = document.getElementById('code-recovered').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+      for (let n = 0; n < 5; n++) {
+        await b.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: box.x, y: box.y, deltaX: 0, deltaY: dy }, psid);
+        await sleep(400);
+        const l = await paneShot('code-original');
+        const rr = await paneShot('code-recovered');
+        changed.push(l !== prevL && rr !== prevR);
+        prevL = l; prevR = rr;
+      }
+      const per: any = await pn(SLOW_STOP);
+      out.steps['slow-' + dy] = { changed, per };
+      // delay：从事件之后的第一帧到两栏开始移动隔了几帧（浏览器派发滚轮事件本身约有 1 帧延迟）；first：开始移动的那一帧移动了多少
+      const smallOk = dy < 50
+        ? per.length === 5 && per.every((p: any) => p.delay >= 0 && p.delay <= 1 && Math.abs(p.firstL - dy) <= 1 && Math.abs(p.firstR - dy) <= 1)
+        : per.length === 5 && per.every((p: any) => p.delay >= 0 && p.delay <= 1 && p.firstL >= dy * 0.3 && Math.abs(p.firstL - p.firstR) <= 1 && p.doneMs >= 0 && p.doneMs <= 250);
+      check('慢慢滚 · ' + label + '：每一格之后两栏在屏幕上都已移动', changed.length === 5 && changed.every(Boolean), changed);
+      check('慢慢滚 · ' + label + (dy < 50 ? '：两栏在同一帧开始移动，一开始就移动这一格的全部距离（跟手，不再慢慢追）' : '：两栏在同一帧开始移动，第一步就走三成以上，250ms 内走完'), smallOk, per);
+    }
+
+    // ④ 滚动刚停就操作：第一次单击大括号、第一次拖选复制都要立即生效
+    const waitStill = async () => {
+      // 两栏位置连续 3 帧不变就算停了（不额外等待）
+      return pn(`new Promise((res) => { const L = document.getElementById('code-original'), R = document.getElementById('code-recovered'); let last = [L.scrollTop, R.scrollTop], same = 0, n = 0; const loop = () => { const cur = [L.scrollTop, R.scrollTop]; same = cur[0] === last[0] && cur[1] === last[1] ? same + 1 : 0; last = cur; if (same >= 3 || ++n > 300) res(n); else requestAnimationFrame(loop); }; requestAnimationFrame(loop); })`);
+    };
+    // 在左栏可视区里找一个看得见的 {（前面的拖动测试把右栏拖窄了），返回它在视口里的位置；找不到时带回这一栏的状态
+    const VISIBLE_BRACE = `(() => { const pre = document.getElementById('code-original'); const pr = pre.getBoundingClientRect(); const g = pre.querySelector('.gutter-overlay'); const left = pr.left + 70; let visible = 0; for (const tr of pre.querySelector('tbody').rows) { const rr = tr.getBoundingClientRect(); if (rr.bottom < pr.top + 10 || rr.top > pr.bottom - 10) continue; visible++; const td = tr.cells[1]; const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT); let acc = 0; for (let n = w.nextNode(); n; n = w.nextNode()) { for (let j = 0; j < n.data.length; j++) { if (n.data[j] !== '{') continue; const r = document.createRange(); r.setStart(n, j); r.setEnd(n, j + 1); const b = r.getBoundingClientRect(); if (b.left > left && b.right < pr.right - 20 && b.top > pr.top + 10 && b.bottom < pr.bottom - 10) return { line: Number(tr.dataset.ln), col: acc + j, x: b.left + b.width * 0.3, y: (b.top + b.bottom) / 2 }; } acc += n.data.length; } } return { none: true, visible, pr: [pr.left, pr.top, pr.width, pr.height].map(Math.round), sl: pre.scrollLeft, st: pre.scrollTop }; })()`;
+    const bx: any = await pn(`(() => { const b = document.getElementById('code-recovered').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+    // 先把左栏放到截图里那段 do { … }（行首附近就有 {），再往下滚 4 格、往上滚 4 格回来，停下的那一刻点
+    await pn(`(() => { const pre = document.getElementById('code-original'); const rows = pre.querySelector('tbody').rows; for (let i = 1; i < rows.length; i++) { if (rows[i].cells[1].textContent.trim() === 'do {' && /_0x1dd75d = /.test(rows[i - 1].cells[1].textContent)) { const pr = pre.getBoundingClientRect(), rr = rows[i].getBoundingClientRect(); pre.scrollTop += (rr.top - pr.top) - 120; pre.scrollLeft = 0; return i; } } return -1; })()`);
+    await sleep(400);
+    for (let n = 0; n < 4; n++) { await b.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: bx.x, y: bx.y, deltaX: 0, deltaY: 100 }, psid); await sleep(30); }
+    await waitStill();
+    for (let n = 0; n < 4; n++) { await b.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: bx.x, y: bx.y, deltaX: 0, deltaY: -100 }, psid); await sleep(30); }
+    await waitStill();
+    const br: any = await pn(VISIBLE_BRACE);
+    if (br && !br.none) {
+      await b.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: br.x, y: br.y, buttons: 0 }, psid);
+      await b.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: br.x, y: br.y, button: 'left', buttons: 1, clickCount: 1 }, psid);
+      await b.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: br.x, y: br.y, button: 'left', buttons: 0, clickCount: 1 }, psid);
+    }
+    const afterClick: any = await pn(`new Promise((res) => requestAnimationFrame(() => res({ braces: globalThis.__obRecoverPanel.activeBraces(), caret: !!document.querySelector('#code-original .code-caret.on'), hl: CSS.highlights.get('ob-brace') ? [...CSS.highlights.get('ob-brace')].map((r) => r.toString()).join('') : '' })))`);
+    out.steps.clickAfterScroll = { br, afterClick };
+    check('滚动刚停（鼠标在右栏滚）就单击左栏的 {：第一次单击就高亮这对括号、出现光标', !!br && !!afterClick.braces && afterClick.braces.open[0] === br.line && afterClick.braces.open[1] === br.col && afterClick.hl === '{}' && afterClick.caret, { br, afterClick });
+    for (let n = 0; n < 4; n++) { await b.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: bx.x, y: bx.y, deltaX: 0, deltaY: -100 }, psid); await sleep(30); }
+    await waitStill();
+    await pn(`(() => { window.__copied = null; if (!window.__copyHooked) { window.__copyHooked = true; window.addEventListener('copy', (e) => { window.__copied = e.clipboardData.getData('text/plain'); }); } return 1; })()`);
+    const dr: any = await pn(`(() => { const pre = document.getElementById('code-recovered'); const pr = pre.getBoundingClientRect(); const rows = [...pre.querySelector('tbody').rows].filter((tr) => { const r = tr.getBoundingClientRect(); return r.top > pr.top + 10 && r.bottom < pr.bottom - 10 && tr.cells[1].textContent.trim().length > 3; }); const a = rows[0], z = rows[3]; if (!a || !z) return { none: true, rows: rows.length, pr: [pr.left, pr.top, pr.width, pr.height].map(Math.round) }; const ta = a.cells[1], tz = z.cells[1]; const ra = document.createRange(); ra.selectNodeContents(ta); const rz = document.createRange(); rz.selectNodeContents(tz); const ba = ra.getBoundingClientRect(), bz = rz.getBoundingClientRect(); const x0 = Math.max(ba.left + 1, pr.left + 70); return { from: Number(a.dataset.ln), to: Number(z.dataset.ln), x0, y0: (ba.top + ba.bottom) / 2, x1: Math.max(x0 + 10, Math.min(bz.right - 1, pr.right - 24)), y1: (bz.top + bz.bottom) / 2 }; })()`);
+    if (dr && !dr.none) {
+      await b.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dr.x0, y: dr.y0, buttons: 0 }, psid);
+      await b.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: dr.x0, y: dr.y0, button: 'left', buttons: 1, clickCount: 1 }, psid);
+      for (let i = 1; i <= 6; i++) await b.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dr.x0 + ((dr.x1 - dr.x0) * i) / 6, y: dr.y0 + ((dr.y1 - dr.y0) * i) / 6, button: 'left', buttons: 1 }, psid);
+      await b.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dr.x1, y: dr.y1, button: 'left', buttons: 0, clickCount: 1 }, psid);
+      await b.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'c', code: 'KeyC', windowsVirtualKeyCode: 67, modifiers: 2, commands: ['copy'] }, psid);
+      await b.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'c', code: 'KeyC', windowsVirtualKeyCode: 67, modifiers: 2 }, psid);
+      await sleep(200);
+    }
+    const copied: any = await pn(`window.__copied`);
+    const expectHead: any = dr ? await pn(`document.getElementById('code-recovered').querySelector('tbody').rows[${dr.from}].cells[1].textContent`) : null;
+    out.steps.dragAfterScroll = { dr, copiedLines: typeof copied === 'string' ? copied.split('\n').length : null, copiedHead: typeof copied === 'string' ? copied.slice(0, 60) : copied };
+    check('滚动刚停就拖选几行并 Ctrl+C：第一次拖选就选中并复制到这几行代码', !!dr && typeof copied === 'string' && copied.split('\n').length === dr.to - dr.from + 1 && copied.split('\n')[0].length > 0 && String(expectHead).includes(copied.split('\n')[0]), out.steps.dragAfterScroll);
+
+    // ⑤ 横向滚动时行号列不抖（2026-11-29 用户反馈）：横向滚动进行中连续截图，
+    // 行号那一列的像素每一张都相同（固定在左边），代码区在变（确实在横向滚动）
+    const bands = async () => {
+      const r: any = await pn(`(() => { const pre = document.getElementById('code-original'); const b = pre.getBoundingClientRect(); const g = pre.querySelector('.gutter-overlay'); const gw = g ? g.getBoundingClientRect().width : 50; return { x: b.left, y: b.top + 20, gw: Math.max(20, gw - 4), h: Math.min(400, b.height - 40), cx: b.left + gw + 40, cw: Math.min(300, b.width - gw - 60), sl: pre.scrollLeft }; })()`);
+      const shot: any = await b.send('Page.captureScreenshot', { format: 'png' }, dsid);
+      const img = decodePng(Buffer.from(shot.data, 'base64'));
+      const crop = (cx: number, cw: number) => {
+        const x0 = Math.round(((frameAt?.x ?? 0) + cx) * dpr), y0 = Math.round(((frameAt?.y ?? 0) + r.y) * dpr);
+        const w = Math.round(cw * dpr), h = Math.round(r.h * dpr);
+        const hh = createHash('sha1');
+        for (let y = y0; y < Math.min(img.height, y0 + h); y++) hh.update(img.data.subarray((y * img.width + x0) * 4, (y * img.width + Math.min(img.width, x0 + w)) * 4));
+        return hh.digest('hex').slice(0, 12);
+      };
+      return { gutter: crop(r.x + 1, r.gw), code: crop(r.cx, r.cw), sl: r.sl };
+    };
+    await pn(`document.getElementById('code-original').scrollLeft = 0; 1`);
+    await sleep(300);
+    await pn(`document.getElementById('code-original').scrollLeft = 40; 1`);
+    await sleep(400);
+    const hb: any = await pn(`(() => { const b = document.getElementById('code-original').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+    const shots: any[] = [await bands()];
+    let sending = true;
+    const sender = (async () => { for (let n = 0; n < 40 && sending; n++) { await b.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: hb.x, y: hb.y, deltaX: 60, deltaY: 0 }, psid); await sleep(35); } })();
+    for (let n = 0; n < 8; n++) shots.push(await bands());
+    sending = false;
+    await sender;
+    out.steps.hscroll = shots;
+    const gutterSame = shots.every((s) => s.gutter === shots[0].gutter);
+    const codeMoved = new Set(shots.map((s) => s.code)).size >= 4 && shots[shots.length - 1].sl > shots[0].sl + 200;
+    check('横向滚动进行中连续截图：行号列每一张都相同（不抖），代码区在横向移动', gutterSame && codeMoved, { gutterSame, codeMoved, shots });
   } catch (e: any) {
     out.fatal = String(e && e.message ? e.message : e);
     console.log('FATAL ' + out.fatal);

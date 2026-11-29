@@ -255,7 +255,11 @@ function codeRendered(pre, code) {
   const nums = new Array(nLines);
   for (let i = 0; i < nLines; i++) nums[i] = String(i + 1).padStart(gw, " ");
   gutter.textContent = nums.join("\n");
-  pre.append(layer, caret, gutter);
+  const pin = document.createElement("div");
+  pin.className = "gutter-pin";
+  pin.appendChild(gutter);
+  pre.insertBefore(pin, pre.firstChild);
+  pre.append(layer, caret);
   st.gutter = gutter;
   st.layer = layer;
   st.caret = caret;
@@ -284,7 +288,8 @@ function measure(st) {
   layer.style.setProperty("--rh", rh + "px");
   layer.style.setProperty("--ox", st.ox + "px");
   if (st.gutter) {
-    st.gutter.style.top = layer.style.top;
+    const pinTop = st.gutter.parentElement ? st.gutter.parentElement.getBoundingClientRect().top : pr.top;
+    st.gutter.style.top = fr.top - pinTop + "px";
     st.gutter.style.lineHeight = rh + "px";
     st.gutter.style.width = first.cells[0].getBoundingClientRect().width + "px";
     syncGutter(st);
@@ -294,9 +299,7 @@ function measure(st) {
 function syncGutter(st) {
   const g2 = st.gutter;
   if (!g2) return;
-  const x = st.pre.scrollLeft;
-  const on = x > 0;
-  if (on) g2.style.transform = "translateX(" + x + "px)";
+  const on = st.pre.scrollLeft > 0;
   if (on !== (g2.dataset.on === "1")) {
     g2.dataset.on = on ? "1" : "0";
     g2.style.visibility = on ? "visible" : "hidden";
@@ -877,6 +880,11 @@ function init() {
     let step = wheelPending * k;
     if (Math.abs(wheelPending) <= 1 || Math.abs(step) < 0.5) step = wheelPending;
     wheelPending -= step;
+    moveBoth(step);
+    if (wheelPending !== 0) wheelRaf = requestAnimationFrame(wheelStep);
+    else wheelLast = 0;
+  };
+  const moveBoth = (step) => {
     for (const pane of [codeOriginal2, codeRecovered2]) {
       const max = Math.max(0, pane.scrollHeight - pane.clientHeight);
       const want = Math.min(max, Math.max(0, (wantTop.get(pane) ?? pane.scrollTop) + step));
@@ -886,40 +894,22 @@ function init() {
       lastTop.set(pane, pane.scrollTop);
       if (pane.scrollTop !== before) echo.set(pane, pane.scrollTop);
     }
-    if (wheelPending !== 0) wheelRaf = requestAnimationFrame(wheelStep);
-    else {
-      wheelLast = 0;
-      endWheelScroll();
-    }
   };
-  let hitTimer = 0;
-  let hitOff = false;
   const panes = [codeOriginal2, codeRecovered2];
-  const startWheelScroll = () => {
-    clearTimeout(hitTimer);
-    if (hitOff) return;
-    hitOff = true;
-    for (const p of panes) p.style.pointerEvents = "none";
-  };
-  const endWheelScroll = () => {
-    clearTimeout(hitTimer);
-    hitTimer = window.setTimeout(() => {
-      hitOff = false;
-      for (const p of panes) p.style.pointerEvents = "";
-    }, 120);
-  };
   const onWheel = (e) => {
     if (!prefs.sync || e.ctrlKey || codePanels.dataset.layout === "tabs" || codePanels.dataset.syncHold === "1") return;
     if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
     const t = e.target;
-    const inPane = !!t && panes.some((p) => p.contains(t));
-    const inPanel = !!t && !!t.closest(".code-panel") && !t.closest(".code-header");
-    if (!inPane && !(hitOff && inPanel)) return;
+    if (!t || !panes.some((p) => p.contains(t))) return;
     const unit = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? codeOriginal2.clientHeight : 1;
     e.preventDefault();
-    startWheelScroll();
-    wheelPending += e.deltaY * unit;
-    if (!wheelRaf) wheelRaf = requestAnimationFrame(wheelStep);
+    const delta = e.deltaY * unit;
+    if (Math.abs(delta) < 50 && !wheelRaf) {
+      moveBoth(delta);
+      return;
+    }
+    wheelPending += delta;
+    if (!wheelRaf) wheelStep(performance.now());
   };
   codePanels.addEventListener("wheel", onWheel, { passive: false });
   const renderSync = () => {
