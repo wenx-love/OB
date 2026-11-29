@@ -149,6 +149,44 @@ describe('fixedValues 相似反例', () => {
     expect(run(v.code)).toBe(run(src));
   });
 
+  it('switch 跨 case、带标签的块、if 块内声明后在块外读取：不能把声明当成必然执行', async () => {
+    const sw = [
+      '(function () {',
+      '  globalThis.kind = "b";',
+      '  switch (globalThis.kind) {',
+      '    case "a": var key = "switch-key"; break;',
+      '    case "b": globalThis.out = CryptoJS.AES.encrypt("d", CryptoJS.enc.Utf8.parse(key)).toString(); break;',
+      '  }',
+      '})();',
+    ].join(NL);
+    const sv = await view(sw, fixed(sw, 'key', 'switch-key'));
+    expect(sv.code).not.toContain('parse("switch-key")');
+    expect(run(sv.code)).toBe(run(sw));
+
+    const labeled = [
+      '(function () {',
+      '  label: {',
+      '    var key = "label-key";',
+      '    break label;',
+      '  }',
+      '  globalThis.out = CryptoJS.AES.encrypt("d", CryptoJS.enc.Utf8.parse(key)).toString();',
+      '})();',
+    ].join(NL);
+    const lv = await view(labeled, fixed(labeled, 'key', 'label-key'));
+    expect(lv.code).not.toContain('parse("label-key")');
+    expect(run(lv.code)).toBe(run(labeled));
+
+    const inIf = [
+      '(function () {',
+      '  if (globalThis.take) { var key = "if-key"; }',
+      '  globalThis.out = CryptoJS.AES.encrypt("d", CryptoJS.enc.Utf8.parse(key)).toString();',
+      '})();',
+    ].join(NL);
+    const iv = await view(inIf, fixed(inIf, 'key', 'if-key'));
+    expect(iv.code).not.toContain('parse("if-key")');
+    expect(run(iv.code)).toBe(run(inIf));
+  });
+
   it('IIFE 里箭头函数和 class 方法在赋值后读取定值：可替换且执行不变', async () => {
     const src = [
       '(function () {',
