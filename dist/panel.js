@@ -1,5 +1,5 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-DTJ_Quub.js";
-import { _ as _traverse$1, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
+import { _ as _traverse$1, l as libExports, p as parseCode, a as libExports$1 } from "./chunks/parser-DKIpJGbN.js";
 import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as extractWireFields, w as requestLabel, x as matchPauseValues, y as lineStartOffsets, z as planSemanticNames } from "./chunks/__vite-browser-external-BOxzysuU.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -144,7 +144,7 @@ function findBracePairs(code) {
   pairs.sort((a, b) => a.open - b.open);
   return pairs;
 }
-function lineStarts(code) {
+function lineStarts$1(code) {
   const out = [0];
   for (let i = code.indexOf("\n"); i >= 0; i = code.indexOf("\n", i + 1)) out.push(i + 1);
   return out;
@@ -225,7 +225,7 @@ function codeRendered(pre, code) {
   if (active && active.st === st) active = null;
   st.code = code;
   st.rows = null;
-  st.starts = lineStarts(code);
+  st.starts = lineStarts$1(code);
   st.partner.clear();
   st.guideOf.clear();
   st.goalCol = null;
@@ -394,14 +394,14 @@ function refreshCaret() {
   const sel = window.getSelection();
   for (const st of states.values()) {
     if (!st.caret) continue;
-    let show = false;
+    let show2 = false;
     if (sel && sel.rangeCount > 0 && sel.isCollapsed && document.activeElement === st.pre) {
       const p = posFromDom(st, sel.focusNode, sel.focusOffset);
       if (p) {
         if (!st.measured) measure(st);
         const box = caretBox(st, p.line, p.col);
         if (box) {
-          show = true;
+          show2 = true;
           const c = st.caret;
           c.style.left = Math.round(box.x) - 1 + "px";
           c.style.top = box.y + "px";
@@ -411,7 +411,7 @@ function refreshCaret() {
         }
       }
     }
-    st.caret.classList.toggle("on", show);
+    st.caret.classList.toggle("on", show2);
   }
 }
 let reapplyQueued = false;
@@ -1882,7 +1882,334 @@ function crossCheckSandbox(pairs) {
   }
   return { matched, mismatched, samples, trusted: matched >= MIN_CROSS_CHECK && mismatched === 0 };
 }
+const clip = (s, n = 80) => s.length > n ? s.slice(0, n) + "…" : s;
+const range = (n) => n && n.start != null && n.end != null ? [n.start, n.end] : void 0;
+const compact = (n) => generate(n, { compact: true }).code;
+const keyOf = (n) => n.type + ":" + n.start + ":" + n.end;
+function lineStarts(source) {
+  const out = [0];
+  for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) out.push(i + 1);
+  return out;
+}
+function innermostAt(ast, offset) {
+  let best = null;
+  traverse$1(ast, {
+    enter(p) {
+      const n = p.node;
+      if (n.start == null || n.end == null || offset < n.start || offset >= n.end) {
+        p.skip();
+        return;
+      }
+      best = p;
+    }
+  });
+  return best;
+}
+function hasDynamic(fn) {
+  let found = false;
+  fn.traverse({
+    CallExpression(q) {
+      if (libExports.isIdentifier(q.node.callee, { name: "eval" })) {
+        found = true;
+        q.stop();
+      }
+    },
+    WithStatement(q) {
+      found = true;
+      q.stop();
+    }
+  });
+  for (let p = fn.parentPath; p && !found; p = p.parentPath) if (p.isWithStatement()) found = true;
+  return found;
+}
+function usesArguments(fn) {
+  let found = false;
+  fn.traverse({
+    Function(q) {
+      if (!q.isArrowFunctionExpression()) q.skip();
+    },
+    Identifier(q) {
+      if (q.node.name === "arguments" && q.isReferencedIdentifier()) {
+        found = true;
+        q.stop();
+      }
+    }
+  });
+  return found;
+}
+function branchesOf(stmt) {
+  if (stmt.isIfStatement() || stmt.isSwitchStatement()) return [stmt];
+  const out = [];
+  const topExpr = (e) => {
+    if (e.isSequenceExpression()) for (const x of e.get("expressions")) topExpr(x);
+    else if (e.isConditionalExpression() || e.isLogicalExpression()) out.push(e);
+    else if (e.isAssignmentExpression()) topExpr(e.get("right"));
+  };
+  if (stmt.isExpressionStatement()) topExpr(stmt.get("expression"));
+  if (stmt.isVariableDeclaration()) for (const d of stmt.get("declarations")) {
+    const init2 = d.get("init");
+    if (init2.node) topExpr(init2);
+  }
+  return out;
+}
+function routeReport(ast, source, pos, conditionTexts = /* @__PURE__ */ new Map()) {
+  const pauseOffset = (lineStarts(source)[pos.lineNumber] ?? 0) + pos.columnNumber;
+  const at = innermostAt(ast, pauseOffset);
+  const fn = at ? at.isFunction() ? at : at.getFunctionParent() : null;
+  if (!at || !fn || fn.node.start == null || fn.node.end == null) return { status: "no-function", fnStart: -1, fnEnd: -1, pauseOffset, notes: [] };
+  const dynamic = hasDynamic(fn);
+  const argsUsed = usesArguments(fn);
+  const notes = [];
+  const text = (n) => n && n.start != null && n.end != null ? source.slice(n.start, n.end) : "";
+  const varsOf = (p) => {
+    const out = /* @__PURE__ */ new Set();
+    if (p.isIdentifier()) out.add(p.node.name);
+    p.traverse({ Function(q) {
+      q.skip();
+    }, Identifier(q) {
+      if (q.isReferencedIdentifier()) out.add(q.node.name);
+    } });
+    return [...out];
+  };
+  const stableSince = (testPath, evalText, from) => {
+    const reasons = [];
+    if (dynamic) reasons.push("函数里有 eval 或 with");
+    let expr = null;
+    try {
+      expr = libExports$1.parseExpression(evalText);
+    } catch {
+      reasons.push("条件写法解析不了");
+    }
+    if (expr) {
+      let impure = false;
+      const names = /* @__PURE__ */ new Set();
+      const walk = (n) => {
+        if (libExports.isIdentifier(n)) {
+          names.add(n.name);
+          return;
+        }
+        if (libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n) || libExports.isNullLiteral(n) || libExports.isBigIntLiteral(n)) return;
+        if (libExports.isUnaryExpression(n) && n.operator !== "delete") return walk(n.argument);
+        if (libExports.isBinaryExpression(n) || libExports.isLogicalExpression(n)) {
+          walk(n.left);
+          walk(n.right);
+          return;
+        }
+        if (libExports.isConditionalExpression(n)) {
+          walk(n.test);
+          walk(n.consequent);
+          walk(n.alternate);
+          return;
+        }
+        if (libExports.isParenthesizedExpression(n)) return walk(n.expression);
+        if (libExports.isTemplateLiteral(n)) {
+          n.expressions.forEach((e) => walk(e));
+          return;
+        }
+        impure = true;
+      };
+      walk(expr);
+      if (impure) reasons.push("条件里有成员读取或调用，断点时的结果不一定等于当时");
+      for (const name of names) {
+        if (name === "undefined" || name === "NaN" || name === "Infinity") continue;
+        const b = testPath.scope.getBinding(name);
+        if (!b) {
+          reasons.push(name + " 是全局变量");
+          continue;
+        }
+        if (b.scope.path.isProgram()) {
+          reasons.push(name + " 是脚本顶层变量（全局属性）");
+          continue;
+        }
+        const own = b.scope.getFunctionParent() === fn.scope || b.scope.getFunctionParent()?.path === fn;
+        if (b.constant) {
+          if (own && (b.identifier.start ?? 0) > from) reasons.push(name + " 在分支之后才声明");
+          continue;
+        }
+        if (!own) {
+          reasons.push(name + " 在外层函数里被重新赋值过，别的函数可能改它");
+          continue;
+        }
+        const captured = [...b.referencePaths, ...b.constantViolations].some((r) => r.getFunctionParent() !== fn);
+        if (captured) {
+          reasons.push(name + " 被嵌套函数引用，可能被改");
+          continue;
+        }
+        if (b.kind === "param" && argsUsed) {
+          reasons.push(name + " 是形参且函数用了 arguments");
+          continue;
+        }
+        const changed = b.constantViolations.some((v) => v.node.start != null && v.node.start >= from && v.node.start < pauseOffset);
+        if (changed) reasons.push(name + " 在分支之后、断点之前被改过");
+      }
+    }
+    return reasons;
+  };
+  const add = (p, structuralTaken) => {
+    const n = p.node;
+    if (n.start == null) return;
+    let kind;
+    let testPath;
+    const blocks = {};
+    let operator;
+    if (p.isIfStatement()) {
+      kind = "if";
+      testPath = p.get("test");
+      blocks.consequent = range(p.node.consequent);
+      blocks.alternate = range(p.node.alternate);
+    } else if (p.isConditionalExpression()) {
+      kind = "conditional";
+      testPath = p.get("test");
+      blocks.consequent = range(p.node.consequent);
+      blocks.alternate = range(p.node.alternate);
+    } else if (p.isLogicalExpression()) {
+      kind = "logical";
+      testPath = p.get("left");
+      blocks.right = range(p.node.right);
+      operator = p.node.operator;
+    } else if (p.isSwitchStatement()) {
+      kind = "switch";
+      testPath = p.get("discriminant");
+      blocks.cases = p.node.cases.map((c) => ({
+        label: c.test ? clip(text(c.test), 20) : "default",
+        test: c.test ? conditionTexts.get(keyOf(c)) ?? text(c.test) : null,
+        range: [c.consequent[0]?.start ?? c.end, c.end]
+      }));
+    } else return;
+    const evalText = structuralTaken === void 0 ? conditionTexts.get(keyOf(n)) ?? text(testPath.node) : null;
+    const reasons = evalText ? stableSince(testPath, evalText, n.start) : [];
+    let deciders;
+    if (evalText && reasons.length) {
+      let top = null;
+      try {
+        top = libExports$1.parseExpression(evalText);
+      } catch {
+        top = null;
+      }
+      while (top && libExports.isParenthesizedExpression(top)) top = top.expression;
+      if (top && libExports.isLogicalExpression(top) && (top.operator === "&&" || top.operator === "||")) {
+        const op = top.operator;
+        const parts = [];
+        const flat = (e) => {
+          if (libExports.isLogicalExpression(e) && e.operator === op) {
+            flat(e.left);
+            flat(e.right);
+          } else parts.push(e);
+        };
+        flat(top);
+        const texts = parts.map((x) => compact(x)).filter((x) => stableSince(testPath, x, n.start).length === 0);
+        if (texts.length) deciders = { op, texts };
+      }
+    }
+    notes.push({
+      kind,
+      start: n.start,
+      condition: clip(text(testPath.node)),
+      vars: varsOf(testPath),
+      certainty: structuralTaken !== void 0 ? "structural" : reasons.length ? "speculative" : "evaluable",
+      taken: structuralTaken,
+      evalText,
+      reasons,
+      blocks,
+      operator,
+      deciders
+    });
+  };
+  for (let p = at; p && p !== fn; p = p.parentPath) {
+    const parent = p.parentPath;
+    if (!parent) break;
+    if ((parent.isIfStatement() || parent.isConditionalExpression()) && (p.key === "consequent" || p.key === "alternate")) add(parent, p.key);
+    else if (parent.isLogicalExpression() && p.key === "right") add(parent, "right");
+    else if (parent.isSwitchCase() && p.listKey === "consequent") {
+      const sw = parent.parentPath;
+      if (sw?.isSwitchStatement()) add(sw, sw.node.cases.indexOf(parent.node));
+    }
+    if (p.listKey && typeof p.key === "number" && Array.isArray(parent.node[p.listKey])) {
+      for (let i = 0; i < p.key; i++) {
+        const sib = parent.get(p.listKey + "." + i);
+        if (sib.node && sib.isStatement()) for (const b of branchesOf(sib)) add(b);
+      }
+    }
+  }
+  notes.sort((a, b) => a.start - b.start);
+  return { status: "ok", fnStart: fn.node.start, fnEnd: fn.node.end, pauseOffset, notes };
+}
+function truthy(v) {
+  if (v.type === "undefined" || v.subtype === "null" || v.type === "null") return false;
+  if (v.type === "boolean") return v.value === true;
+  if (v.type === "number") return v.unserializable ? !["NaN", "-0"].includes(v.unserializable) : v.value !== 0;
+  if (v.type === "bigint") return v.unserializable !== "0n";
+  if (v.type === "string") return v.value !== "";
+  return true;
+}
+function show(v) {
+  if (v.unserializable) return v.unserializable;
+  if (v.type === "string") return JSON.stringify(v.value);
+  if (v.type === "undefined") return "undefined";
+  if (v.subtype === "null" || v.type === "null") return "null";
+  if (v.type === "object" || v.type === "function") return v.type;
+  return String(v.value);
+}
+function decides(op, v) {
+  return op === "&&" ? !truthy(v) : truthy(v);
+}
+function decideRoute(note, value, error, decider) {
+  if (decider && note.deciders && decides(note.deciders.op, decider.value)) {
+    const whole = { type: "boolean", value: note.deciders.op === "||" };
+    const proven = { ...note, certainty: "evaluable", reasons: [] };
+    const d = decideRoute(proven, whole);
+    const because = "（条件里的 " + clip(decider.text, 40) + " 在断点处为 " + show(decider.value) + "，整个 " + note.deciders.op + " 条件因此为 " + String(note.deciders.op === "||") + "；它用到的变量此后没变过）";
+    return { text: d.text.replace(/（条件在断点处为 [^）]*）$/, "") + because, dim: d.dim };
+  }
+  const b = note.blocks;
+  const sure = note.certainty !== "speculative";
+  const pre = note.certainty === "structural" ? "" : note.certainty === "evaluable" ? "" : "推测";
+  const why = note.certainty === "evaluable" && value ? "（条件在断点处为 " + show(value) + "，条件里的变量此后没变过）" : note.certainty === "speculative" && value ? "（条件在断点处为 " + show(value) + "；" + note.reasons.slice(0, 2).join("；") + "）" : "";
+  const dimIf = (r) => sure && r ? [r] : [];
+  if (note.kind === "if" || note.kind === "conditional") {
+    const words = note.kind === "if" ? ["走了 if", "走了 else", "没进 if 块"] : ["?: 走了前一项", "?: 走了后一项", ""];
+    let cons;
+    if (note.certainty === "structural") cons = note.taken === "consequent";
+    else if (value) cons = truthy(value);
+    else return { text: "这次走向不明（条件没法在断点处求值：" + (error ?? "未知") + "）", dim: [] };
+    if (note.certainty === "structural") return { text: "断点在" + (cons ? note.kind === "if" ? " if 块" : "前一项" : note.kind === "if" ? " else 块" : "后一项") + "里：这次" + (cons ? words[0] : words[1]), dim: dimIf(cons ? b.alternate : b.consequent) };
+    const word = cons ? words[0] : b.alternate ? words[1] : words[2];
+    return { text: pre + word + why, dim: dimIf(cons ? b.alternate : b.consequent) };
+  }
+  if (note.kind === "logical") {
+    const op = note.operator ?? "&&";
+    let right;
+    if (note.certainty === "structural") right = true;
+    else if (value) right = op === "&&" ? truthy(value) : op === "||" ? !truthy(value) : value.type === "undefined" || value.subtype === "null";
+    else return { text: "这次走向不明（" + op + " 左边没法在断点处求值：" + (error ?? "未知") + "）", dim: [] };
+    if (note.certainty === "structural") return { text: "断点在 " + op + " 右边：这次执行了右边", dim: [] };
+    return { text: pre + op + (right ? " 右边执行了" : " 右边没执行（短路）") + why, dim: right ? [] : dimIf(b.right) };
+  }
+  const cases = b.cases ?? [];
+  let idx = -1;
+  if (note.certainty === "structural" && typeof note.taken === "number") idx = note.taken;
+  else if (value) {
+    for (let i = 0; i < cases.length && idx < 0; i++) {
+      const tx = cases[i].test;
+      if (tx === null) continue;
+      let lit = null;
+      try {
+        lit = libExports$1.parseExpression(tx);
+      } catch {
+        lit = null;
+      }
+      const lv = lit && (libExports.isStringLiteral(lit) || libExports.isNumericLiteral(lit) || libExports.isBooleanLiteral(lit)) ? lit.value : void 0;
+      if (lv === void 0) return { text: "这次走向不明（case 的值不是字面量）", dim: [] };
+      if (lv === value.value && typeof lv === value.type) idx = i;
+    }
+    if (idx < 0) idx = cases.findIndex((c) => c.test === null);
+  } else return { text: "这次走向不明（switch 的值没法在断点处求值：" + (error ?? "未知") + "）", dim: [] };
+  if (idx < 0) return { text: pre + "没有匹配的 case" + why, dim: dimIf(void 0) };
+  const dim = sure ? cases.slice(0, idx).map((c) => c.range) : [];
+  return { text: note.certainty === "structural" ? "断点在 case " + cases[idx].label + " 里" : pre + "进入了 case " + cases[idx].label + why, dim };
+}
 const NL = String.fromCharCode(10);
+const MAX_ROUTE_NOTES = 40;
 const REQUEST_TIMEOUT_MS = 15e3;
 const MAX_CALLSITE_OPTIONS = 200;
 const MAX_BATCH_EVAL = 60;
@@ -2449,10 +2776,12 @@ function initManualPanel(ctx) {
     const targetSet = new Set(targets);
     const rest = allChoices.filter((c) => !targetSet.has(c) && !depSet.has(c)).slice(0, MAX_REST_READS);
     if (targets.length === 0 && deps.length === 0 && rest.length === 0) {
-      if (ctx.setPauseValues) void recordPauseValues2(pc.frame, pc.script).then((line) => {
+      void (async () => {
+        const line = ctx.setPauseValues ? await recordPauseValues2(pc.frame, pc.script).catch(() => null) : null;
         if (line) ctx.log("info", line);
-      }).catch(() => {
-      });
+        const br = live() && ctx.showBranches ? await recordBranches(pc.frame, pc.script).catch(() => []) : [];
+        if (br.length && live()) setResult(br.join(NL));
+      })();
       return;
     }
     autoRunning = true;
@@ -2464,6 +2793,7 @@ function initManualPanel(ctx) {
     const perPause = /* @__PURE__ */ new Map();
     const waiting = [];
     let pvLine = null;
+    let brLines = [];
     try {
       if (live() && ctx.setPauseValues) {
         try {
@@ -2556,6 +2886,13 @@ function initManualPanel(ctx) {
       const superseded = cut && paused;
       let applied = "";
       if (got > 0 && ctx.autoApply && !superseded) applied = await ctx.autoApply();
+      if (!cut && live() && ctx.showBranches) {
+        try {
+          brLines = await recordBranches(pc.frame, pc.script);
+        } catch {
+          brLines = [];
+        }
+      }
       const tApplied = performance.now();
       ctx.log("info", "自动分析耗时" + (cut ? "（被打断）" : "") + "：当前函数 " + Math.round(tTargets - t0) + "ms，对象映射 " + Math.round(tDeps - tTargets) + "ms，其他位置 " + Math.round(tRest - tDeps) + "ms，沙箱 " + Math.round(tSandbox - tRest) + "ms，通知 " + Math.round(tNotify - tSandbox) + "ms，验证与应用 " + Math.round(tApplied - tNotify) + "ms");
       if (superseded) {
@@ -2564,7 +2901,7 @@ function initManualPanel(ctx) {
       } else if (cut) {
         setResult(["执行已恢复，断点处的分析提前结束：已取得 " + got + " 个值。", ...lines, ...depLines, ...restLines, ...sbLines, ...evLines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
       } else {
-        setResult(["断点命中后自动分析当前函数：" + targets.length + " 个调用点，" + ok + " 个取得已确认的值。", ...lines, ...depLines, ...restLines, ...sbLines, ...evLines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
+        setResult(["断点命中后自动分析当前函数：" + targets.length + " 个调用点，" + ok + " 个取得已确认的值。", ...lines, ...depLines, ...restLines, ...sbLines, ...evLines, ...applied ? ["", "自动应用到右栏：", applied] : [], ...brLines.length ? ["", ...brLines] : []].join(NL));
       }
     } catch (e) {
       setResult(["❌ 自动分析出错：" + errText(e), ...lines].join(NL));
@@ -2604,8 +2941,9 @@ function initManualPanel(ctx) {
     const sl = script.startLine ?? 0;
     const sc = script.startColumn ?? 0;
     const pos = { lineNumber: frame.location.lineNumber - sl, columnNumber: frame.location.lineNumber === sl ? frame.location.columnNumber - sc : frame.location.columnNumber };
-    const range = pausedFunctionRange(ast, pos);
-    if (range && ctx.showPauseValues) ctx.showPauseValues(script.url, { ...range, values: shown });
+    const range2 = pausedFunctionRange(ast, pos);
+    if (range2 && ctx.showPauseValues) ctx.showPauseValues(script.url, { ...range2, values: shown });
+    lastShown = new Map(shown.map((x) => [x.name, x.text]));
     const resolved = resolvePauseBindings(ast, pos, values).filter((v) => v.fields ? Object.keys(v.fields).length >= 2 : informative(v.value));
     let structural = [];
     try {
@@ -2616,6 +2954,65 @@ function initManualPanel(ctx) {
     const matched = ctx.setPauseValues(script.url, { values: resolved, structural });
     if (resolved.length === 0 && structural.length === 0) return null;
     return "变量语义命名：断点处 " + resolved.length + " 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名" + (matched ? "，已对上 " + matched + " 处" : "") + "）" + (structural.length ? "；" + structural.length + " 个变量按代码结构推测名字（" + structural.slice(0, 6).map((x) => x.original + " → " + x.name).join("、") + (structural.length > 6 ? " …" : "") + "）" : "");
+  }
+  let lastShown = /* @__PURE__ */ new Map();
+  function scriptPos(frame, script) {
+    const sl = script.startLine ?? 0;
+    const sc = script.startColumn ?? 0;
+    return { lineNumber: frame.location.lineNumber - sl, columnNumber: frame.location.lineNumber === sl ? frame.location.columnNumber - sc : frame.location.columnNumber };
+  }
+  async function recordBranches(frame, script) {
+    if (!ctx.showBranches || !script.source) return [];
+    let ast;
+    try {
+      ast = astOf(script);
+    } catch {
+      return [];
+    }
+    const rep = routeReport(ast, script.source, scriptPos(frame, script), ctx.getConditionTexts?.(script.url) ?? /* @__PURE__ */ new Map());
+    if (rep.status !== "ok") return [];
+    const notes = rep.notes.slice(0, MAX_ROUTE_NOTES);
+    const shown = [];
+    const dims = [];
+    const lines = [];
+    const starts = [0];
+    for (let i = 0; i < script.source.length; i++) if (script.source.charCodeAt(i) === 10) starts.push(i + 1);
+    const lc = (o) => {
+      let lo = 0, hi = starts.length - 1;
+      while (lo < hi) {
+        const m = lo + hi + 1 >> 1;
+        if (starts[m] <= o) lo = m;
+        else hi = m - 1;
+      }
+      return "L" + (lo + 1 + (script.startLine ?? 0)) + ":" + (o - starts[lo] + 1);
+    };
+    for (const n of notes) {
+      let d;
+      if (n.certainty === "structural" || !n.evalText) d = decideRoute(n, null);
+      else {
+        let decided = null;
+        for (const tx of n.certainty === "speculative" ? (n.deciders?.texts ?? []).slice(0, 4) : []) {
+          const r0 = await evalInFrame(frame, tx);
+          if (r0.success && r0.result && decides(n.deciders.op, r0.result)) {
+            decided = { text: tx, value: r0.result };
+            break;
+          }
+        }
+        if (decided) d = decideRoute(n, null, void 0, decided);
+        else {
+          const r = await evalInFrame(frame, n.evalText);
+          d = r.success && r.result ? decideRoute(n, r.result) : decideRoute(n, null, r.error || "求值失败");
+        }
+      }
+      shown.push({ start: n.start, text: d.text });
+      dims.push(...d.dim);
+      const prim = (x) => /^("|-?\d|true$|false$|null$|undefined$|NaN$|-?Infinity$)/.test(x);
+      const vals = n.vars.filter((v) => lastShown.has(v) && prim(lastShown.get(v))).slice(0, 6).map((v) => v + " = " + lastShown.get(v));
+      lines.push("  " + lc(n.start) + " " + n.kind + " (" + n.condition + ") → " + d.text + (vals.length ? "；条件里的变量（断点处的值）：" + vals.join(", ") : ""));
+    }
+    ctx.showBranches(script.url, { notes: shown, dims });
+    if (notes.length === 0) return ["分支走向：断点所在函数里，断点之前没有这一次一定执行过的分支。"];
+    return ["分支走向（这一次调用；确定的在两栏把没走的块变暗，推测的不变暗，其他分支照原样保留）：", ...lines, ...rep.notes.length > notes.length ? ["  …另有 " + (rep.notes.length - notes.length) + " 处"] : []];
   }
   function inlineText(v) {
     if (v.type === "string") {
@@ -3534,6 +3931,7 @@ async function refreshRestoredView(script, rt) {
   script.recovered = view.code;
   script._recoveredOrigins = view.lineOrigins;
   script._semanticRenames = view.semanticRenames ?? [];
+  script._conditionTexts = view.conditionTexts ?? {};
   script.transforms = view.changes;
   script.stats = {
     runtime: view.runtime.applied.length,
@@ -3750,6 +4148,7 @@ function clearSemanticEvidence() {
   nameEvidenceByUrl.clear();
   structuralByUrl.clear();
   inlinePause = null;
+  branchPause = null;
 }
 function addNameEvidence(url, list) {
   let m = nameEvidenceByUrl.get(url);
@@ -3906,12 +4305,18 @@ function lineForOffset(origins, offset) {
 }
 let inlinePause = null;
 const INLINE_MAX = 6;
+let branchPause = null;
 function decorateInline() {
-  for (const pre of [codeOriginal, codeRecovered]) pre.querySelectorAll("td.line-code[data-inline]").forEach((td) => td.removeAttribute("data-inline"));
+  for (const pre of [codeOriginal, codeRecovered]) {
+    pre.querySelectorAll("td.line-code[data-inline]").forEach((td) => td.removeAttribute("data-inline"));
+    pre.querySelectorAll("tr.code-row.cov-skip").forEach((tr) => tr.classList.remove("cov-skip"));
+  }
   const sc = activeScript;
-  const ip = inlinePause;
-  if (!ip || !sc || sc.url !== ip.url) return;
-  const inRange = (o) => o >= ip.start && o < ip.end && !ip.nested.some(([a, b]) => o >= a && o < b);
+  if (!sc) return;
+  const ip = inlinePause && inlinePause.url === sc.url ? inlinePause : null;
+  const bp = branchPause && branchPause.url === sc.url ? branchPause : null;
+  if (!ip && !bp) return;
+  const inRange = (o) => !!ip && o >= ip.start && o < ip.end && !ip.nested.some(([x, y]) => o >= x && o < y);
   const renames = new Map((sc._semanticRenames ?? []).map((r) => [r.renamedTo, r.original]));
   const panes = [
     { pre: codeOriginal, origins: sc._formatted ? sc._formattedOrigins : lineStartOffsets(sc.source), renames: null },
@@ -3919,24 +4324,34 @@ function decorateInline() {
   ];
   for (const { pre, origins, renames: rn } of panes) {
     if (!Array.isArray(origins)) continue;
+    const tails = /* @__PURE__ */ new Map();
+    for (const n of bp?.notes ?? []) {
+      const i = lineForOffset(origins, n.start);
+      if (i < 0) continue;
+      if (!tails.has(i)) tails.set(i, []);
+      tails.get(i).push("⑂ " + n.text);
+    }
     pre.querySelectorAll("tr.code-row").forEach((row) => {
-      const o = origins[Number(row.dataset.ln)];
-      if (!(o >= 0) || !inRange(o)) return;
+      const ln = Number(row.dataset.ln);
+      const o = origins[ln];
+      if (bp && o >= 0 && bp.dims.some(([x, y]) => o >= x && o < y)) row.classList.add("cov-skip");
+      const parts = [...tails.get(ln) ?? []];
       const td = row.querySelector("td.line-code");
-      if (!td) return;
-      const text = (td.textContent || "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""').replace(/\/\/.*$/, "");
-      const parts = [];
-      const used = /* @__PURE__ */ new Set();
-      for (const m of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
-        const shown = m[0];
-        if (used.has(shown) || m.index > 0 && text[m.index - 1] === ".") continue;
-        const v = ip.map.get(rn?.get(shown) ?? shown);
-        if (v === void 0) continue;
-        used.add(shown);
-        parts.push(shown + " = " + v);
-        if (parts.length >= INLINE_MAX) break;
+      if (ip && td && o >= 0 && inRange(o)) {
+        const text = (td.textContent || "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""').replace(/\/\/.*$/, "");
+        const used = /* @__PURE__ */ new Set();
+        let k = 0;
+        for (const m of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
+          const shown = m[0];
+          if (used.has(shown) || m.index > 0 && text[m.index - 1] === ".") continue;
+          const v = ip.map.get(rn?.get(shown) ?? shown);
+          if (v === void 0) continue;
+          used.add(shown);
+          parts.push(shown + " = " + v);
+          if (++k >= INLINE_MAX) break;
+        }
       }
-      if (parts.length) td.setAttribute("data-inline", parts.join(", "));
+      if (td && parts.length) td.setAttribute("data-inline", parts.join(", "));
     });
   }
 }
@@ -4978,7 +5393,17 @@ manualPanel = initManualPanel({
     pendingPauseScroll.clear();
     clearPauseRows();
     inlinePause = null;
+    branchPause = null;
     decorateInline();
+  },
+  // Phase 6：这次走了哪些分支
+  showBranches: (url, info) => {
+    branchPause = { url, ...info };
+    decorateInline();
+  },
+  getConditionTexts: (url) => {
+    const sc = scripts.find((x) => x.url === url && x._conditionTexts);
+    return new Map(Object.entries(sc?._conditionTexts ?? {}));
   },
   // 第 3 项：断点时为 eval 字符串里的调用查到的值，按脚本 URL 记下，构建还原视图时带上
   setEvalEvidence: (url, list) => {

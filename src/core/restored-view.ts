@@ -91,6 +91,11 @@ export interface RestoredView {
   passes: number;
   /** Phase 5：右栏里实际改了名的变量（面板据此把右栏的新名字对回断点时读到的原名） */
   semanticRenames: { original: string; renamedTo: string; declStart: number }[];
+  /**
+   * Phase 6：分支条件的还原写法（解码调用已换成值、代理函数已内联，名字是原名），键是「节点类型:原文起点:原文终点」。
+   * 断点时在暂停帧里求值，判断这次走了哪一边（见 branch-route.ts）
+   */
+  conditionTexts: Record<string, string>;
 }
 
 export const EXCLUDED_RULES: { rule: string; reason: string }[] = [
@@ -227,6 +232,19 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     }
   }
 
+  // 3b. Phase 6：分支条件的还原写法（在语义改名之前取，名字还是原名）
+  const conditionTexts: Record<string, string> = {};
+  traverse(ast as any, {
+    'IfStatement|ConditionalExpression|LogicalExpression|SwitchStatement|SwitchCase'(q: any) {
+      const n = q.node;
+      const part = t.isIfStatement(n) || t.isConditionalExpression(n) ? n.test : t.isLogicalExpression(n) ? n.left : t.isSwitchStatement(n) ? n.discriminant : n.test;
+      if (!part || n.start == null || n.end == null) return;
+      const s0 = mapStart(n.start);
+      if (!s0.exact) return;
+      conditionTexts[n.type + ':' + s0.offset + ':' + mapEnd(n.end)] = generate(part as any, { compact: true }).code;
+    },
+  } as any);
+
   // 4. Phase 5：线上请求证据支持的变量改成字段名，声明处注明原名与证据；证据不足的只加注释（见 semantic-names.ts）
   const semanticRenames: RestoredView['semanticRenames'] = [];
   const semanticRecords = applySemanticNames(ast as any, opts.semanticPlan ?? [], mapStart);
@@ -276,6 +294,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     excludedRules: EXCLUDED_RULES,
     passes,
     semanticRenames,
+    conditionTexts,
   };
 }
 

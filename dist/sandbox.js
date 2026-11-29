@@ -2127,6 +2127,17 @@ async function buildRestoredView(script, dry, opts = {}) {
       changes.push({ kind: "static", rule: "eval-annotation", line: pos.line, column: pos.column, exact: true, original: "eval(" + JSON.stringify(a.code).slice(0, 120) + ")", replaced: "注释里显示 eval 执行的代码：还原 " + a.decoded + " 处" + (a.kept ? "，保留 " + a.kept + " 处" : "") });
     }
   }
+  const conditionTexts = {};
+  traverse$3(ast, {
+    "IfStatement|ConditionalExpression|LogicalExpression|SwitchStatement|SwitchCase"(q) {
+      const n = q.node;
+      const part = libExports.isIfStatement(n) || libExports.isConditionalExpression(n) ? n.test : libExports.isLogicalExpression(n) ? n.left : libExports.isSwitchStatement(n) ? n.discriminant : n.test;
+      if (!part || n.start == null || n.end == null) return;
+      const s0 = mapStart(n.start);
+      if (!s0.exact) return;
+      conditionTexts[n.type + ":" + s0.offset + ":" + mapEnd(n.end)] = generate(part, { compact: true }).code;
+    }
+  });
   const semanticRenames = [];
   const semanticRecords = applySemanticNames(ast, opts.semanticPlan ?? [], mapStart);
   for (const rec2 of semanticRecords) {
@@ -2176,7 +2187,8 @@ async function buildRestoredView(script, dry, opts = {}) {
     }),
     excludedRules: EXCLUDED_RULES,
     passes,
-    semanticRenames
+    semanticRenames,
+    conditionTexts
   };
 }
 function lineStarts(text) {

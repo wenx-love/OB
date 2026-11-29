@@ -1,0 +1,335 @@
+/**
+ * Phase 6（2026-11-29）：控制流——断点处说明这一次调用走了哪个分支。
+ *
+ * 只看断点所在函数里、这一次调用中「一定已经执行过」的分支：
+ *   - 断点在某个分支的块里（if 块 / else 块 / ?: 的一项 / && 右边 / 某个 case）：这次走的就是这一边（structural，结构上确定）；
+ *   - 断点所在语句及其各层外层语句「前面的兄弟语句」：控制流到了断点，它们一定执行完了。其中的 if、?:、switch、当语句用的 && / ||，
+ *     条件的值在断点处重新求一次（只读，throwOnSideEffect），条件里用到的变量证明从分支执行到断点都没变过时，
+ *     结果就是当时走的那一边（evaluable）；证明不了时只作推测（speculative）。
+ * 条件取右栏的还原写法（解码调用已换成值、代理函数已内联），名字用原名（语义改名之前）。
+ *
+ * 「变量没变过」的证明：
+ *   - 从未被重新赋值的绑定（Babel constant）。在断点所在函数里声明的，声明要在分支之前（否则可能被提升、当时还没赋值）；
+ *     脚本顶层的变量是全局属性，别的脚本可能改，不算；
+ *   - 否则：在断点所在函数里声明、没有被嵌套函数引用（别的函数改不了它）、不是 arguments 能改到的形参，
+ *     并且从分支开始到断点之间没有任何对它的赋值；
+ *   - 条件里有成员读取或调用（对象内容可能被改、调用可能每次结果不同）只作推测；函数里有 eval / with 时都只作推测。
+ *   - 例外（短路）：条件是 a && b && … 时，其中任何一项本身可证明（无调用、变量没变过）且在断点处为假，整个条件就是假；
+ *     || 同理（任何一项为真）。真实站点的 if (!_0x2e25c3 && 代理(…)) 走明文分支时，右边的调用这次根本没执行，靠这一条确定。
+ * 其他分支在右栏原样保留，只把这次没走的块变暗（Phase 6：一次观测只覆盖当次路径）。
+ */
+import * as t from '@babel/types';
+import type { NodePath, Binding } from '@babel/traverse';
+import type { File } from '@babel/types';
+import { parseExpression } from '@babel/parser';
+import { traverse, generate } from './transforms/_common.js';
+import type { CdpPosition } from './capture-plan.js';
+
+export type RouteKind = 'if' | 'conditional' | 'switch' | 'logical';
+export type Certainty = 'structural' | 'evaluable' | 'speculative';
+type Range = [number, number];
+
+export interface RouteNote {
+  kind: RouteKind;
+  /** 分支在原文里的起点（if 关键字、?: 的条件起点、switch、&& 表达式起点），面板把说明挂在这一行行尾 */
+  start: number;
+  /** 原文里的条件（截短，给人看） */
+  condition: string;
+  /** 条件里用到的变量名（面板配上断点处的值，作为「触发分支的输入」） */
+  vars: string[];
+  certainty: Certainty;
+  /** structural 时已知走向：'consequent' | 'alternate' | 'right' | case 下标 */
+  taken?: 'consequent' | 'alternate' | 'right' | number;
+  /** 要在断点处求值的条件（还原写法、原名）；structural 时为 null */
+  evalText: string | null;
+  /** 推测的原因 */
+  reasons: string[];
+  /** 各分支块在原文里的区间：if/?: 为 [consequent, alternate]，logical 为 [right]，switch 为每个 case 的语句区间 */
+  blocks: { consequent?: Range; alternate?: Range; right?: Range; cases?: { label: string; test: string | null; range: Range }[] };
+  operator?: string;
+  /** 整个条件只能推测时：同一运算符串起来的各项里、本身可证明的那些（断点处求它们，可能靠短路确定整个条件） */
+  deciders?: { op: '&&' | '||'; texts: string[] };
+}
+
+export interface RouteReport {
+  status: 'ok' | 'no-function';
+  fnStart: number;
+  fnEnd: number;
+  pauseOffset: number;
+  notes: RouteNote[];
+}
+
+const clip = (s: string, n = 80) => (s.length > n ? s.slice(0, n) + '…' : s);
+const range = (n: t.Node | null | undefined): Range | undefined => (n && n.start != null && n.end != null ? [n.start, n.end] : undefined);
+const compact = (n: t.Node) => generate(n as any, { compact: true }).code;
+/** 与还原视图 conditionTexts 相同的键：节点类型:原文起点:原文终点 */
+export const keyOf = (n: t.Node) => n.type + ':' + n.start + ':' + n.end;
+
+function lineStarts(source: string): number[] {
+  const out = [0];
+  for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) out.push(i + 1);
+  return out;
+}
+
+/** 包含 offset 的最内层节点 */
+function innermostAt(ast: File, offset: number): NodePath | null {
+  let best: NodePath | null = null;
+  traverse(ast, {
+    enter(p: NodePath) {
+      const n = p.node;
+      if (n.start == null || n.end == null || offset < n.start || offset >= n.end) { p.skip(); return; }
+      best = p;
+    },
+  } as any);
+  return best;
+}
+
+function hasDynamic(fn: NodePath): boolean {
+  let found = false;
+  fn.traverse({
+    CallExpression(q: NodePath<t.CallExpression>) { if (t.isIdentifier(q.node.callee, { name: 'eval' })) { found = true; q.stop(); } },
+    WithStatement(q: NodePath) { found = true; q.stop(); },
+  } as any);
+  for (let p = fn.parentPath; p && !found; p = p.parentPath) if (p.isWithStatement()) found = true;
+  return found;
+}
+
+function usesArguments(fn: NodePath<t.Function>): boolean {
+  let found = false;
+  fn.traverse({
+    Function(q: NodePath) { if (!q.isArrowFunctionExpression()) q.skip(); },
+    Identifier(q: NodePath<t.Identifier>) { if (q.node.name === 'arguments' && q.isReferencedIdentifier()) { found = true; q.stop(); } },
+  } as any);
+  return found;
+}
+
+/** 当语句用、在断点之前一定执行完的分支结构：语句本身，或表达式语句 / 声明里顶层的 ?: 与 && / || */
+function branchesOf(stmt: NodePath): NodePath[] {
+  if (stmt.isIfStatement() || stmt.isSwitchStatement()) return [stmt];
+  const out: NodePath[] = [];
+  const topExpr = (e: NodePath) => {
+    if (e.isSequenceExpression()) for (const x of e.get('expressions') as NodePath[]) topExpr(x);
+    else if (e.isConditionalExpression() || e.isLogicalExpression()) out.push(e);
+    else if (e.isAssignmentExpression()) topExpr(e.get('right') as NodePath);
+  };
+  if (stmt.isExpressionStatement()) topExpr(stmt.get('expression') as NodePath);
+  if (stmt.isVariableDeclaration()) for (const d of stmt.get('declarations')) { const init = d.get('init'); if (init.node) topExpr(init as NodePath); }
+  return out;
+}
+
+/**
+ * conditionTexts：还原视图给出的条件还原写法（键见 keyOf）；没有时用原文写法。
+ */
+export function routeReport(ast: File, source: string, pos: CdpPosition, conditionTexts: Map<string, string> = new Map()): RouteReport {
+  const pauseOffset = (lineStarts(source)[pos.lineNumber] ?? 0) + pos.columnNumber;
+  const at = innermostAt(ast, pauseOffset);
+  const fn = at ? ((at.isFunction() ? at : at.getFunctionParent()) as NodePath<t.Function> | null) : null;
+  if (!at || !fn || fn.node.start == null || fn.node.end == null) return { status: 'no-function', fnStart: -1, fnEnd: -1, pauseOffset, notes: [] };
+  const dynamic = hasDynamic(fn);
+  const argsUsed = usesArguments(fn);
+  const notes: RouteNote[] = [];
+  const text = (n: t.Node | null | undefined) => (n && n.start != null && n.end != null ? source.slice(n.start, n.end) : '');
+  const varsOf = (p: NodePath): string[] => {
+    const out = new Set<string>();
+    if (p.isIdentifier()) out.add(p.node.name);
+    p.traverse({ Function(q: NodePath) { q.skip(); }, Identifier(q: NodePath<t.Identifier>) { if (q.isReferencedIdentifier()) out.add(q.node.name); } } as any);
+    return [...out];
+  };
+
+  /** 条件里的变量从 from 到断点都没变过？返回推测原因（空数组 = 证明成立） */
+  const stableSince = (testPath: NodePath, evalText: string, from: number): string[] => {
+    const reasons: string[] = [];
+    if (dynamic) reasons.push('函数里有 eval 或 with');
+    let expr: t.Expression | null = null;
+    try { expr = parseExpression(evalText); } catch { reasons.push('条件写法解析不了'); }
+    if (expr) {
+      let impure = false;
+      const names = new Set<string>();
+      const walk = (n: t.Node): void => {
+        if (t.isIdentifier(n)) { names.add(n.name); return; }
+        if (t.isStringLiteral(n) || t.isNumericLiteral(n) || t.isBooleanLiteral(n) || t.isNullLiteral(n) || t.isBigIntLiteral(n)) return;
+        if (t.isUnaryExpression(n) && n.operator !== 'delete') return walk(n.argument);
+        if (t.isBinaryExpression(n) || t.isLogicalExpression(n)) { walk(n.left as t.Node); walk(n.right); return; }
+        if (t.isConditionalExpression(n)) { walk(n.test); walk(n.consequent); walk(n.alternate); return; }
+        if (t.isParenthesizedExpression(n)) return walk(n.expression);
+        if (t.isTemplateLiteral(n)) { n.expressions.forEach((e) => walk(e as t.Node)); return; }
+        impure = true;
+      };
+      walk(expr);
+      if (impure) reasons.push('条件里有成员读取或调用，断点时的结果不一定等于当时');
+      for (const name of names) {
+        if (name === 'undefined' || name === 'NaN' || name === 'Infinity') continue;
+        const b: Binding | undefined = testPath.scope.getBinding(name);
+        if (!b) { reasons.push(name + ' 是全局变量'); continue; }
+        if (b.scope.path.isProgram()) { reasons.push(name + ' 是脚本顶层变量（全局属性）'); continue; }
+        const own = b.scope.getFunctionParent() === fn.scope || b.scope.getFunctionParent()?.path === fn;
+        if (b.constant) {
+          if (own && (b.identifier.start ?? 0) > from) reasons.push(name + ' 在分支之后才声明');
+          continue;
+        }
+        if (!own) { reasons.push(name + ' 在外层函数里被重新赋值过，别的函数可能改它'); continue; }
+        const captured = [...b.referencePaths, ...b.constantViolations].some((r) => r.getFunctionParent() !== fn);
+        if (captured) { reasons.push(name + ' 被嵌套函数引用，可能被改'); continue; }
+        if (b.kind === 'param' && argsUsed) { reasons.push(name + ' 是形参且函数用了 arguments'); continue; }
+        const changed = b.constantViolations.some((v) => v.node.start != null && v.node.start >= from && v.node.start < pauseOffset);
+        if (changed) reasons.push(name + ' 在分支之后、断点之前被改过');
+      }
+    }
+    return reasons;
+  };
+
+  const add = (p: NodePath, structuralTaken?: RouteNote['taken']) => {
+    const n = p.node;
+    if (n.start == null) return;
+    let kind: RouteKind;
+    let testPath: NodePath;
+    const blocks: RouteNote['blocks'] = {};
+    let operator: string | undefined;
+    if (p.isIfStatement()) { kind = 'if'; testPath = p.get('test'); blocks.consequent = range(p.node.consequent); blocks.alternate = range(p.node.alternate); }
+    else if (p.isConditionalExpression()) { kind = 'conditional'; testPath = p.get('test'); blocks.consequent = range(p.node.consequent); blocks.alternate = range(p.node.alternate); }
+    else if (p.isLogicalExpression()) { kind = 'logical'; testPath = p.get('left') as NodePath; blocks.right = range(p.node.right); operator = p.node.operator; }
+    else if (p.isSwitchStatement()) {
+      kind = 'switch'; testPath = p.get('discriminant');
+      blocks.cases = p.node.cases.map((c) => ({
+        label: c.test ? clip(text(c.test), 20) : 'default',
+        test: c.test ? (conditionTexts.get(keyOf(c)) ?? text(c.test)) : null,
+        range: [c.consequent[0]?.start ?? c.end!, c.end!] as Range,
+      }));
+    } else return;
+    const evalText = structuralTaken === undefined ? (conditionTexts.get(keyOf(n)) ?? text(testPath.node)) : null;
+    const reasons = evalText ? stableSince(testPath, evalText, n.start) : [];
+    let deciders: RouteNote['deciders'];
+    if (evalText && reasons.length) {
+      let top: t.Expression | null = null;
+      try { top = parseExpression(evalText); } catch { top = null; }
+      while (top && t.isParenthesizedExpression(top)) top = top.expression;
+      if (top && t.isLogicalExpression(top) && (top.operator === '&&' || top.operator === '||')) {
+        const op = top.operator;
+        const parts: t.Expression[] = [];
+        const flat = (e: t.Expression): void => { if (t.isLogicalExpression(e) && e.operator === op) { flat(e.left); flat(e.right); } else parts.push(e); };
+        flat(top);
+        const texts = parts.map((x) => compact(x)).filter((x) => stableSince(testPath, x, n.start!).length === 0);
+        if (texts.length) deciders = { op, texts };
+      }
+    }
+    notes.push({
+      kind, start: n.start, condition: clip(text(testPath.node)), vars: varsOf(testPath),
+      certainty: structuralTaken !== undefined ? 'structural' : reasons.length ? 'speculative' : 'evaluable',
+      taken: structuralTaken, evalText, reasons, blocks, operator, deciders,
+    });
+  };
+
+  // 从断点处向外走到函数为止
+  for (let p: NodePath | null = at; p && p !== fn; p = p.parentPath) {
+    const parent = p.parentPath;
+    if (!parent) break;
+    if ((parent.isIfStatement() || parent.isConditionalExpression()) && (p.key === 'consequent' || p.key === 'alternate')) add(parent, p.key as 'consequent' | 'alternate');
+    else if (parent.isLogicalExpression() && p.key === 'right') add(parent, 'right');
+    else if (parent.isSwitchCase() && p.listKey === 'consequent') {
+      const sw = parent.parentPath;
+      if (sw?.isSwitchStatement()) add(sw, sw.node.cases.indexOf(parent.node));
+    }
+    if (p.listKey && typeof p.key === 'number' && Array.isArray((parent.node as any)[p.listKey])) {
+      for (let i = 0; i < p.key; i++) {
+        const sib = parent.get(p.listKey + '.' + i) as NodePath;
+        if (sib.node && sib.isStatement()) for (const b of branchesOf(sib)) add(b);
+      }
+    }
+  }
+  notes.sort((a, b) => a.start - b.start);
+  return { status: 'ok', fnStart: fn.node.start, fnEnd: fn.node.end, pauseOffset, notes };
+}
+
+/** 断点处求值的结果（只要类型与值；对象只要知道是对象） */
+export interface EvalValue { type: string; subtype?: string; value?: unknown; unserializable?: string }
+
+function truthy(v: EvalValue): boolean {
+  if (v.type === 'undefined' || v.subtype === 'null' || v.type === 'null') return false;
+  if (v.type === 'boolean') return v.value === true;
+  if (v.type === 'number') return v.unserializable ? !['NaN', '-0'].includes(v.unserializable) : v.value !== 0;
+  if (v.type === 'bigint') return v.unserializable !== '0n';
+  if (v.type === 'string') return v.value !== '';
+  return true;
+}
+
+function show(v: EvalValue): string {
+  if (v.unserializable) return v.unserializable;
+  if (v.type === 'string') return JSON.stringify(v.value);
+  if (v.type === 'undefined') return 'undefined';
+  if (v.subtype === 'null' || v.type === 'null') return 'null';
+  if (v.type === 'object' || v.type === 'function') return v.type;
+  return String(v.value);
+}
+
+export interface RouteDecision {
+  /** 行尾的一句话 */
+  text: string;
+  /** 这次没走、可以变暗的块（只在结构上确定或证明成立时给出） */
+  dim: Range[];
+}
+
+/** 断点处某一项（deciders 里的）能否靠短路决定整个条件：&& 链里有一项为假、|| 链里有一项为真 */
+export function decides(op: '&&' | '||', v: EvalValue): boolean {
+  return op === '&&' ? !truthy(v) : truthy(v);
+}
+
+/**
+ * 根据断点处条件的值（structural 时不需要）给出走向。value 为 null 表示没法求值（error 给原因）。
+ * decider：deciders 里某一项在断点处的值，且它按短路决定了整个条件（见 decides）；这时走向确定。
+ */
+export function decideRoute(note: RouteNote, value: EvalValue | null, error?: string, decider?: { text: string; value: EvalValue }): RouteDecision {
+  if (decider && note.deciders && decides(note.deciders.op, decider.value)) {
+    const whole: EvalValue = { type: 'boolean', value: note.deciders.op === '||' };
+    const proven: RouteNote = { ...note, certainty: 'evaluable', reasons: [] };
+    const d = decideRoute(proven, whole);
+    const because = '（条件里的 ' + clip(decider.text, 40) + ' 在断点处为 ' + show(decider.value) + '，整个 ' + note.deciders.op + ' 条件因此为 ' + String(note.deciders.op === '||') + '；它用到的变量此后没变过）';
+    return { text: d.text.replace(/（条件在断点处为 [^）]*）$/, '') + because, dim: d.dim };
+  }
+  const b = note.blocks;
+  const sure = note.certainty !== 'speculative';
+  const pre = note.certainty === 'structural' ? '' : note.certainty === 'evaluable' ? '' : '推测';
+  const why = note.certainty === 'evaluable' && value ? '（条件在断点处为 ' + show(value) + '，条件里的变量此后没变过）'
+    : note.certainty === 'speculative' && value ? '（条件在断点处为 ' + show(value) + '；' + note.reasons.slice(0, 2).join('；') + '）' : '';
+  const dimIf = (r?: Range) => (sure && r ? [r] : []);
+  if (note.kind === 'if' || note.kind === 'conditional') {
+    const words = note.kind === 'if' ? ['走了 if', '走了 else', '没进 if 块'] : ['?: 走了前一项', '?: 走了后一项', ''];
+    let cons: boolean;
+    if (note.certainty === 'structural') cons = note.taken === 'consequent';
+    else if (value) cons = truthy(value);
+    else return { text: '这次走向不明（条件没法在断点处求值：' + (error ?? '未知') + '）', dim: [] };
+    if (note.certainty === 'structural') return { text: '断点在' + (cons ? (note.kind === 'if' ? ' if 块' : '前一项') : (note.kind === 'if' ? ' else 块' : '后一项')) + '里：这次' + (cons ? words[0] : words[1]), dim: dimIf(cons ? b.alternate : b.consequent) };
+    const word = cons ? words[0] : (b.alternate ? words[1] : words[2]);
+    return { text: pre + word + why, dim: dimIf(cons ? b.alternate : b.consequent) };
+  }
+  if (note.kind === 'logical') {
+    const op = note.operator ?? '&&';
+    let right: boolean;
+    if (note.certainty === 'structural') right = true;
+    else if (value) right = op === '&&' ? truthy(value) : op === '||' ? !truthy(value) : value.type === 'undefined' || value.subtype === 'null';
+    else return { text: '这次走向不明（' + op + ' 左边没法在断点处求值：' + (error ?? '未知') + '）', dim: [] };
+    if (note.certainty === 'structural') return { text: '断点在 ' + op + ' 右边：这次执行了右边', dim: [] };
+    return { text: pre + op + (right ? ' 右边执行了' : ' 右边没执行（短路）') + why, dim: right ? [] : dimIf(b.right) };
+  }
+  // switch
+  const cases = b.cases ?? [];
+  let idx = -1;
+  if (note.certainty === 'structural' && typeof note.taken === 'number') idx = note.taken;
+  else if (value) {
+    for (let i = 0; i < cases.length && idx < 0; i++) {
+      const tx = cases[i].test;
+      if (tx === null) continue;
+      let lit: t.Expression | null = null;
+      try { lit = parseExpression(tx); } catch { lit = null; }
+      const lv = lit && (t.isStringLiteral(lit) || t.isNumericLiteral(lit) || t.isBooleanLiteral(lit)) ? lit.value : undefined;
+      if (lv === undefined) return { text: '这次走向不明（case 的值不是字面量）', dim: [] };
+      if (lv === value.value && typeof lv === value.type) idx = i;
+    }
+    if (idx < 0) idx = cases.findIndex((c) => c.test === null);
+  } else return { text: '这次走向不明（switch 的值没法在断点处求值：' + (error ?? '未知') + '）', dim: [] };
+  if (idx < 0) return { text: pre + '没有匹配的 case' + why, dim: dimIf(undefined) };
+  // 从匹配的 case 起会贯穿到 break 为止，这里只把它之前的 case 变暗
+  const dim = sure ? cases.slice(0, idx).map((c) => c.range) : [];
+  return { text: (note.certainty === 'structural' ? '断点在 case ' + cases[idx].label + ' 里' : pre + '进入了 case ' + cases[idx].label + why), dim };
+}
+
+export { compact as compactCondition };

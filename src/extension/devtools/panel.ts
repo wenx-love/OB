@@ -382,6 +382,7 @@ async function refreshRestoredView(script: Script, rt?: RuntimeForView): Promise
   script.recovered = view.code;
   (script as any)._recoveredOrigins = view.lineOrigins;
   (script as any)._semanticRenames = view.semanticRenames ?? [];
+  (script as any)._conditionTexts = view.conditionTexts ?? {};
   script.transforms = view.changes;
   script.stats = {
     runtime: view.runtime.applied.length, static: view.changes.length - view.runtime.applied.length,
@@ -651,6 +652,7 @@ function clearSemanticEvidence(): void {
   nameEvidenceByUrl.clear();
   structuralByUrl.clear();
   inlinePause = null;
+  branchPause = null;
 }
 
 /** 新证据加入后返回新增条数 */
@@ -784,12 +786,23 @@ function lineForOffset(origins: number[] | undefined, offset: number): number {
 // ── 断点时两栏行尾显示变量此刻的值（CSS ::after 画出，复制、搜索、光标都不受影响；继续运行后清除） ──
 let inlinePause: { url: string; start: number; end: number; nested: [number, number][]; map: Map<string, string> } | null = null;
 const INLINE_MAX = 6;
+/**
+ * Phase 6：断点所在函数这一次调用走了哪些分支（manual-panel 给出）。确定没走的块里的行变暗（class cov-skip），
+ * 分支所在行的行尾写走向（与「此刻的值」一起放在 data-inline 里）。继续运行时清除
+ */
+let branchPause: { url: string; notes: { start: number; text: string }[]; dims: [number, number][] } | null = null;
+
 function decorateInline(): void {
-  for (const pre of [codeOriginal, codeRecovered]) pre.querySelectorAll('td.line-code[data-inline]').forEach((td) => td.removeAttribute('data-inline'));
+  for (const pre of [codeOriginal, codeRecovered]) {
+    pre.querySelectorAll('td.line-code[data-inline]').forEach((td) => td.removeAttribute('data-inline'));
+    pre.querySelectorAll('tr.code-row.cov-skip').forEach((tr) => tr.classList.remove('cov-skip'));
+  }
   const sc: any = activeScript;
-  const ip = inlinePause;
-  if (!ip || !sc || sc.url !== ip.url) return;
-  const inRange = (o: number) => o >= ip.start && o < ip.end && !ip.nested.some(([a, b]) => o >= a && o < b);
+  if (!sc) return;
+  const ip = inlinePause && inlinePause.url === sc.url ? inlinePause : null;
+  const bp = branchPause && branchPause.url === sc.url ? branchPause : null;
+  if (!ip && !bp) return;
+  const inRange = (o: number) => !!ip && o >= ip.start && o < ip.end && !ip.nested.some(([x, y]) => o >= x && o < y);
   const renames = new Map<string, string>((sc._semanticRenames ?? []).map((r: any) => [r.renamedTo, r.original]));
   const panes: { pre: HTMLPreElement; origins: number[] | null; renames: Map<string, string> | null }[] = [
     { pre: codeOriginal, origins: sc._formatted ? sc._formattedOrigins : lineStartOffsets(sc.source), renames: null },
@@ -797,25 +810,36 @@ function decorateInline(): void {
   ];
   for (const { pre, origins, renames: rn } of panes) {
     if (!Array.isArray(origins)) continue;
+    // 分支说明挂在分支语句起点所在的那一行
+    const tails = new Map<number, string[]>();
+    for (const n of bp?.notes ?? []) {
+      const i = lineForOffset(origins, n.start);
+      if (i < 0) continue;
+      if (!tails.has(i)) tails.set(i, []);
+      tails.get(i)!.push('⑂ ' + n.text);
+    }
     pre.querySelectorAll<HTMLTableRowElement>('tr.code-row').forEach((row) => {
-      const o = origins[Number(row.dataset.ln)];
-      if (!(o >= 0) || !inRange(o)) return;
+      const ln = Number(row.dataset.ln);
+      const o = origins[ln];
+      if (bp && o >= 0 && bp.dims.some(([x, y]) => o >= x && o < y)) row.classList.add('cov-skip');
+      const parts: string[] = [...(tails.get(ln) ?? [])];
       const td = row.querySelector('td.line-code');
-      if (!td) return;
-      // 注释和字符串里的名字不算
-      const text = (td.textContent || '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""').replace(/\/\/.*$/, '');
-      const parts: string[] = [];
-      const used = new Set<string>();
-      for (const m of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
-        const shown = m[0];
-        if (used.has(shown) || (m.index! > 0 && text[m.index! - 1] === '.')) continue;
-        const v = ip.map.get(rn?.get(shown) ?? shown);
-        if (v === undefined) continue;
-        used.add(shown);
-        parts.push(shown + ' = ' + v);
-        if (parts.length >= INLINE_MAX) break;
+      if (ip && td && o >= 0 && inRange(o)) {
+        // 注释和字符串里的名字不算
+        const text = (td.textContent || '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""').replace(/\/\/.*$/, '');
+        const used = new Set<string>();
+        let k = 0;
+        for (const m of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
+          const shown = m[0];
+          if (used.has(shown) || (m.index! > 0 && text[m.index! - 1] === '.')) continue;
+          const v = ip.map.get(rn?.get(shown) ?? shown);
+          if (v === undefined) continue;
+          used.add(shown);
+          parts.push(shown + ' = ' + v);
+          if (++k >= INLINE_MAX) break;
+        }
       }
-      if (parts.length) td.setAttribute('data-inline', parts.join(', '));
+      if (td && parts.length) td.setAttribute('data-inline', parts.join(', '));
     });
   }
 }
@@ -2120,7 +2144,10 @@ manualPanel = initManualPanel({
   onCapturesChanged: () => scheduleCapRender(),
   // M 行：与点「应用已验证替换」完全相同的流程（脚本身份、源码版本、当前绑定、唯一调用位置的核对都在里面），完成后返回结果说明
   revealPause: (frame) => revealPause(frame),
-  clearPause: () => { pauseMark = null; pendingPauseScroll.clear(); clearPauseRows(); inlinePause = null; decorateInline(); },
+  clearPause: () => { pauseMark = null; pendingPauseScroll.clear(); clearPauseRows(); inlinePause = null; branchPause = null; decorateInline(); },
+  // Phase 6：这次走了哪些分支
+  showBranches: (url, info) => { branchPause = { url, ...info }; decorateInline(); },
+  getConditionTexts: (url) => { const sc: any = scripts.find((x) => x.url === url && (x as any)._conditionTexts); return new Map(Object.entries(sc?._conditionTexts ?? {})); },
   // 第 3 项：断点时为 eval 字符串里的调用查到的值，按脚本 URL 记下，构建还原视图时带上
   setEvalEvidence: (url, list) => { evalEvidenceByUrl.set(url, list); },
   // Phase 5：断点处的变量值，与页面发出的请求对照

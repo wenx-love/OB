@@ -15,11 +15,14 @@ import { cacheReadPlanFor, cacheKeyFor, type CacheReadPlan } from '../../core/ca
 import { planSandboxProgram, buildSandboxEval, crossCheckSandbox, MIN_CROSS_CHECK, type SandboxProgram as SandboxProgramOk } from '../../core/sandbox-decode.js';
 import { listEvalDecoderCalls, type EvalArgEvidence } from '../../core/eval-annotate.js';
 import { resolvePauseBindings, informative, structuralNamesAt, pausedFunctionRange, type PauseValue, type ResolvedPauseValue, type StructuralItem } from '../../core/semantic-names.js';
+import { routeReport, decideRoute, decides } from '../../core/branch-route.js';
 import type { DecoderCapture, RuntimeValue } from '../debugger/capture-engine.js';
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo } from '../debugger/manual-capture.js';
 import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js';
 
 const NL = String.fromCharCode(10);
+/** Phase 6：一次断点最多说明的分支数（每个要在暂停帧里求一次值） */
+const MAX_ROUTE_NOTES = 40;
 const REQUEST_TIMEOUT_MS = 15000;
 const MAX_CALLSITE_OPTIONS = 200;
 /** 「求值当前函数里的全部调用点」一次最多求值的个数 */
@@ -55,6 +58,10 @@ export interface ManualPanelContext {
   setPauseValues?(url: string, data: { values: ResolvedPauseValue[]; structural: StructuralItem[] }): number;
   /** 断点时两栏在断点所在函数的行尾显示变量此刻的值（原文区间 + 每个变量的显示文本）；继续运行时由 clearPause 清除 */
   showPauseValues?(url: string, info: { start: number; end: number; nested: [number, number][]; values: { name: string; text: string }[] }): void;
+  /** Phase 6：断点所在函数这一次调用走了哪些分支（行尾说明 + 确定没走、可以变暗的原文区间）；继续运行时由 clearPause 清除 */
+  showBranches?(url: string, info: { notes: { start: number; text: string }[]; dims: [number, number][] }): void;
+  /** Phase 6：还原视图给出的分支条件还原写法（键：节点类型:原文起点:原文终点） */
+  getConditionTexts?(url: string): Map<string, string>;
 }
 
 export interface ManualPanel {
@@ -686,7 +693,13 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const rest = allChoices.filter((c) => !targetSet.has(c) && !depSet.has(c)).slice(0, MAX_REST_READS);
     if (targets.length === 0 && deps.length === 0 && rest.length === 0) {
       // 脚本里没有解码调用：仍把断点处的变量值留作对照（Phase 5）
-      if (ctx.setPauseValues) void recordPauseValues(pc.frame, pc.script).then((line) => { if (line) ctx.log('info', line); }).catch(() => { /* 读不到就不留 */ });
+      // 分支走向同样显示（Phase 6）
+      void (async () => {
+        const line = ctx.setPauseValues ? await recordPauseValues(pc.frame, pc.script).catch(() => null) : null;
+        if (line) ctx.log('info', line);
+        const br = live() && ctx.showBranches ? await recordBranches(pc.frame, pc.script).catch(() => [] as string[]) : [];
+        if (br.length && live()) setResult(br.join(NL));
+      })();
       return;
     }
     autoRunning = true;
@@ -700,6 +713,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const waiting: CallSiteChoice[] = [];
     // Phase 5：先读断点处的变量值（两栏行尾马上显示此刻的值；与页面发出的请求对照、按代码结构推测名字）
     let pvLine: string | null = null;
+    let brLines: string[] = [];
     try {
       if (live() && ctx.setPauseValues) {
         try { pvLine = await recordPauseValues(pc.frame, pc.script); } catch { pvLine = null; }
@@ -778,6 +792,10 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       const superseded = cut && paused;
       let applied = '';
       if (got > 0 && ctx.autoApply && !superseded) applied = await ctx.autoApply();
+      // Phase 6：在应用了这次断点的解码值之后再看分支（条件用右栏的还原写法：解码调用已换成值、代理函数已内联）
+      if (!cut && live() && ctx.showBranches) {
+        try { brLines = await recordBranches(pc.frame, pc.script); } catch { brLines = []; }
+      }
       const tApplied = performance.now();
       ctx.log('info', '自动分析耗时' + (cut ? '（被打断）' : '') + '：当前函数 ' + Math.round(tTargets - t0) + 'ms，对象映射 ' + Math.round(tDeps - tTargets) + 'ms，其他位置 ' + Math.round(tRest - tDeps) + 'ms，沙箱 ' + Math.round(tSandbox - tRest) + 'ms，通知 ' + Math.round(tNotify - tSandbox) + 'ms，验证与应用 ' + Math.round(tApplied - tNotify) + 'ms');
       if (superseded) {
@@ -786,7 +804,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       } else if (cut) {
         setResult(['执行已恢复，断点处的分析提前结束：已取得 ' + got + ' 个值。', ...lines, ...depLines, ...restLines, ...sbLines, ...evLines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
       } else {
-        setResult(['断点命中后自动分析当前函数：' + targets.length + ' 个调用点，' + ok + ' 个取得已确认的值。', ...lines, ...depLines, ...restLines, ...sbLines, ...evLines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
+        setResult(['断点命中后自动分析当前函数：' + targets.length + ' 个调用点，' + ok + ' 个取得已确认的值。', ...lines, ...depLines, ...restLines, ...sbLines, ...evLines, ...(applied ? ['', '自动应用到右栏：', applied] : []), ...(brLines.length ? ['', ...brLines] : [])].join(NL));
       }
     } catch (e: any) {
       setResult(['❌ 自动分析出错：' + errText(e), ...lines].join(NL));
@@ -828,6 +846,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const pos = { lineNumber: frame.location.lineNumber - sl, columnNumber: frame.location.lineNumber === sl ? frame.location.columnNumber - sc : frame.location.columnNumber };
     const range = pausedFunctionRange(ast as any, pos);
     if (range && ctx.showPauseValues) ctx.showPauseValues(script.url, { ...range, values: shown });
+    lastShown = new Map(shown.map((x) => [x.name, x.text]));
     const resolved = resolvePauseBindings(ast as any, pos, values).filter((v) => (v.fields ? Object.keys(v.fields).length >= 2 : informative(v.value)));
     let structural: StructuralItem[] = [];
     try { structural = structuralNamesAt(ast as any, pos); } catch { structural = []; }
@@ -835,6 +854,61 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     if (resolved.length === 0 && structural.length === 0) return null;
     return '变量语义命名：断点处 ' + resolved.length + ' 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名' + (matched ? '，已对上 ' + matched + ' 处' : '') + '）' +
       (structural.length ? '；' + structural.length + ' 个变量按代码结构推测名字（' + structural.slice(0, 6).map((x) => x.original + ' → ' + x.name).join('、') + (structural.length > 6 ? ' …' : '') + '）' : '');
+  }
+
+  /** 最近一次断点读到的「此刻的值」（名字 → 显示文本） */
+  let lastShown = new Map<string, string>();
+
+  /** 帧位置换成相对脚本源码的位置（内联脚本的帧位置相对整个文档） */
+  function scriptPos(frame: ManualFrameInfo, script: DiscoveredScript): CdpPosition {
+    const sl = script.startLine ?? 0;
+    const sc = script.startColumn ?? 0;
+    return { lineNumber: frame.location.lineNumber - sl, columnNumber: frame.location.lineNumber === sl ? frame.location.columnNumber - sc : frame.location.columnNumber };
+  }
+
+  /**
+   * Phase 6：断点所在函数里，这一次调用一定执行过的分支各走了哪边。结构上确定的直接说；其余在暂停帧里只读地重新求条件
+   * （还原写法，throwOnSideEffect），条件里的变量证明此后没变过才算确定，否则只作推测。交给面板在两栏标出，返回结果区的文字。
+   */
+  async function recordBranches(frame: ManualFrameInfo, script: DiscoveredScript): Promise<string[]> {
+    if (!ctx.showBranches || !script.source) return [];
+    let ast: ReturnType<typeof astOf>;
+    try { ast = astOf(script); } catch { return []; }
+    const rep = routeReport(ast as any, script.source, scriptPos(frame, script), ctx.getConditionTexts?.(script.url) ?? new Map());
+    if (rep.status !== 'ok') return [];
+    const notes = rep.notes.slice(0, MAX_ROUTE_NOTES);
+    const shown: { start: number; text: string }[] = [];
+    const dims: [number, number][] = [];
+    const lines: string[] = [];
+    const starts = [0];
+    for (let i = 0; i < script.source.length; i++) if (script.source.charCodeAt(i) === 10) starts.push(i + 1);
+    const lc = (o: number) => { let lo = 0, hi = starts.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (starts[m] <= o) lo = m; else hi = m - 1; } return 'L' + (lo + 1 + (script.startLine ?? 0)) + ':' + (o - starts[lo] + 1); };
+    for (const n of notes) {
+      let d;
+      if (n.certainty === 'structural' || !n.evalText) d = decideRoute(n, null);
+      else {
+        // 只能推测的条件：先看可证明的那几项能否靠短路决定整个条件（&& 里有一项为假 / || 里有一项为真）
+        let decided: { text: string; value: any } | null = null;
+        for (const tx of n.certainty === 'speculative' ? (n.deciders?.texts ?? []).slice(0, 4) : []) {
+          const r0 = await evalInFrame(frame, tx);
+          if (r0.success && r0.result && decides(n.deciders!.op, r0.result as any)) { decided = { text: tx, value: r0.result }; break; }
+        }
+        if (decided) d = decideRoute(n, null, undefined, decided);
+        else {
+          const r = await evalInFrame(frame, n.evalText);
+          d = r.success && r.result ? decideRoute(n, r.result as any) : decideRoute(n, null, r.error || '求值失败');
+        }
+      }
+      shown.push({ start: n.start, text: d.text });
+      dims.push(...d.dim);
+      // 只列原始值（函数、对象说明不了走向）
+      const prim = (x: string) => /^("|-?\d|true$|false$|null$|undefined$|NaN$|-?Infinity$)/.test(x);
+      const vals = n.vars.filter((v) => lastShown.has(v) && prim(lastShown.get(v)!)).slice(0, 6).map((v) => v + ' = ' + lastShown.get(v));
+      lines.push('  ' + lc(n.start) + ' ' + n.kind + ' (' + n.condition + ') → ' + d.text + (vals.length ? '；条件里的变量（断点处的值）：' + vals.join(', ') : ''));
+    }
+    ctx.showBranches(script.url, { notes: shown, dims });
+    if (notes.length === 0) return ['分支走向：断点所在函数里，断点之前没有这一次一定执行过的分支。'];
+    return ['分支走向（这一次调用；确定的在两栏把没走的块变暗，推测的不变暗，其他分支照原样保留）：', ...lines, ...(rep.notes.length > notes.length ? ['  …另有 ' + (rep.notes.length - notes.length) + ' 处'] : [])];
   }
 
   /** 行尾显示的值：字符串加引号并截短，对象显示类型描述 */
