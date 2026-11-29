@@ -206,3 +206,14 @@ describe('Phase 6 短路：&& / || 链里可证明的一项决定整个条件', 
     expect(d.dim).toEqual([n.blocks.alternate]);
   });
 });
+
+describe('Phase 6 switch 贯穿（DeepSeek Y 复核 4518257 后补的对照）', () => {
+  it('断点在 case "b" 里：前面的 case "a" 以 break 结尾、不会贯穿进来 → 变暗；以贯穿结尾时不变暗', () => {
+    const mk = (aEnd: string) => ['function f(k) {', '  var r = "";', '  switch (k) {', '    case "a": r += "a";' + aEnd, '    case "b": ' + PAUSE + 'r += "b"; break;', '    default: r += "d";', '  }', '  return r;', '}'].join(NL);
+    const withBreak = route(mk(' break;'), 'f("b")');
+    const n1 = withBreak.out[0];
+    expect(n1.d.dim).toEqual([n1.note.blocks.cases![0].range]);
+    const through = route(mk(''), 'f("a")');
+    expect(through.out[0].d.dim).toEqual([]);
+  });
+});

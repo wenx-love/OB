@@ -2739,10 +2739,10 @@ export {
   replacementOf as r,
   sha256 as s,
   traverse as t,
-  extractWireFields as u,
+  lineStartOffsets as u,
   validateCaptures as v,
-  requestLabel as w,
-  matchPauseValues as x,
-  lineStartOffsets as y,
+  extractWireFields as w,
+  requestLabel as x,
+  matchPauseValues as y,
   planSemanticNames as z
 };

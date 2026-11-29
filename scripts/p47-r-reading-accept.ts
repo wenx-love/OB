@@ -390,6 +390,139 @@ async function main(): Promise<void> {
     out.steps.settings = { st1, lay2, st2 };
     check('齿轮打开设置页并占满整个插件；里面选「上下」布局生效；「命中后自动解码」默认开启；Esc 关闭；原来的布局按钮、清空记录、状态标签都已去掉', st1.open && st1.covers && st1.auto === true && st1.oldButtons === 0 && lay2 === 'col' && st2 === true, out.steps.settings);
 
+    // ⑧c 2026-11-29 用户改进 1–5：Ctrl+A 整栏选中、代码折叠、单栏切换对齐、搜索后点代码、搜索时另一栏跟随
+    {
+      const R = 'code-recovered';
+      const L = 'code-original';
+      const fr = out.steps[R].find;
+      // ── 改进 1：Ctrl+A ──
+      const ca: any = await pn(CHAR(R, fr.doLine, fr.dCol, true));
+      await click(ca.x, ca.y);
+      const t0 = Date.now();
+      await key('a', 'KeyA', 65, 2);
+      const a1: any = await pn("(() => { const td = document.querySelector('#code-recovered tr.code-row td.line-code'); const sel = getSelection(); return { pane: globalThis.__obRecoverPanel.allSelectedPane(), bg: getComputedStyle(td).backgroundColor, collapsed: sel.isCollapsed }; })()");
+      const aMs = Date.now() - t0;
+      const cp: any = await pn("(() => { const dt = new DataTransfer(); document.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true })); const want = [...document.querySelectorAll('#code-recovered .line-code')].map((e) => e.textContent).join('\\n'); const got = dt.getData('text/plain'); return { same: got === want, len: got.length, want: want.length }; })()");
+      const cb: any = await pn(CHAR(R, fr.doLine + 1, 2, false));
+      await click(cb.x, cb.y);
+      const a2: any = await pn('globalThis.__obRecoverPanel.allSelectedPane()');
+      out.steps.selectAll = { a1, aMs, cp, a2 };
+      check('改进 1：Ctrl+A 立即整栏标成蓝灰色（不建真实选区，不触发整栏排版），复制得到整栏代码，点代码后取消', a1.pane === R && a1.bg === 'rgb(221, 227, 236)' && a1.collapsed === true && aMs < 1500 && cp.same && cp.len > 1000 && a2 === null, out.steps.selectAll);
+
+      // ── 改进 2：折叠 ──
+      const fsR: any = await pn("globalThis.__obRecoverPanel.foldState('recovered')");
+      const fsL0: any = await pn("globalThis.__obRecoverPanel.foldState('original')");
+      // 选断点附近一个至少隐藏 3 行的块
+      const pick: any = await pn("(() => { const fs = globalThis.__obRecoverPanel.foldState('recovered'); const rows = document.querySelectorAll('#code-recovered tr.code-row'); for (const l of fs.foldable) { if (l < " + fr.doLine + " - 60) continue; const td = rows[l].querySelector('.line-code'); const lab = td.dataset.foldLabel || ''; const m = /⋯ (\\d+) 行/.exec(lab); if (m && +m[1] >= 3) return { line: l, n: +m[1], label: lab, text: td.textContent.trim().slice(0, 60) }; } return null; })()");
+      const nm: any = pick ? await pn("(() => { const td = document.querySelectorAll('#code-recovered tr.code-row')[" + (pick ? pick.line : 0) + "].querySelector('td.line-num'); td.scrollIntoView({ block: 'center' }); const r = td.getBoundingClientRect(); return { x: r.left + 6, y: r.top + r.height / 2 }; })()") : null;
+      if (nm) { await sleep(200); const nm2: any = await pn("(() => { const r = document.querySelectorAll('#code-recovered tr.code-row')[" + pick.line + "].querySelector('td.line-num').getBoundingClientRect(); return { x: r.left + 6, y: r.top + r.height / 2 }; })()"); await click(nm2.x, nm2.y); }
+      const f1: any = pick ? await pn("(() => { const rows = document.querySelectorAll('#code-recovered tr.code-row'); const l = " + pick.line + "; let hid = 0; for (let i = l + 1; i <= l + " + pick.n + "; i++) if (getComputedStyle(rows[i]).display === 'none') hid++; const hdr = rows[l]; const after = getComputedStyle(hdr.querySelector('.line-code'), '::after').content; const next = rows[l + " + pick.n + " + 1]; const hr = hdr.getBoundingClientRect(); const nr = next ? next.getBoundingClientRect() : null; return { folded: hdr.classList.contains('folded'), hid, after, gap: nr ? Math.round(nr.top - hr.bottom) : null, state: globalThis.__obRecoverPanel.foldState('recovered').folded, left: globalThis.__obRecoverPanel.foldState('original').folded, text: [...document.querySelectorAll('#code-recovered .line-code')].map((e) => e.textContent).join('\\n').length }; })()") : null;
+      // 折叠后的复制：拖选跨过折叠块的范围，复制结果仍含被折叠的行
+      const cpFold: any = pick ? await pn("(() => { const rows = document.querySelectorAll('#code-recovered tr.code-row'); const l = " + pick.line + "; const a = rows[l].querySelector('.line-code'); const b = rows[l + " + pick.n + " + 1].querySelector('.line-code'); const r = document.createRange(); r.setStart(a, 0); r.setEnd(b, b.childNodes.length); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); const dt = new DataTransfer(); document.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true })); const lines = dt.getData('text/plain').split('\\n').length; sel.removeAllRanges(); return { lines, want: " + pick.n + " + 2 }; })()") : null;
+      out.steps.fold = { foldableR: fsR?.foldable?.length, foldableL: fsL0?.foldable?.length, pick, f1, cpFold };
+      check('改进 2：所有跨行的 { } / [ ] 块可折叠（两栏都有）；点行号折叠后块内各行隐藏、下一行紧接在折叠行下面，行尾显示「⋯ N 行」；左栏不受影响（各折各的）；复制跨过折叠块的选区仍含被折叠的行', !!pick && fsR.foldable.length > 20 && fsL0.foldable.length > 20 && f1.folded && f1.hid === pick.n && /⋯ \d+ 行/.test(f1.after) && f1.gap !== null && Math.abs(f1.gap) <= 2 && f1.state.includes(pick.line) && f1.left.length === 0 && cpFold.lines === cpFold.want, out.steps.fold);
+      // 键盘下移跳过折叠的行
+      if (pick) {
+        const hp: any = await pn(CHAR(R, pick.line, 0, false));
+        await click(hp.x, hp.y);
+        await key('ArrowDown', 'ArrowDown', 40);
+        await sleep(150);
+      }
+      const kd: any = await pn("(() => { const s = getSelection(); const tr = s.focusNode && (s.focusNode.nodeType === 1 ? s.focusNode : s.focusNode.parentElement).closest('tr.code-row'); return tr ? Number(tr.dataset.ln) : null; })()");
+      check('改进 2：折叠后按 ↓ 光标跳过被折叠的行', !!pick && kd === pick.line + pick.n + 1, { kd, want: pick && pick.line + pick.n + 1 });
+      // 再点一次展开
+      if (pick) { const nm3: any = await pn("(() => { const r = document.querySelectorAll('#code-recovered tr.code-row')[" + pick.line + "].querySelector('td.line-num').getBoundingClientRect(); return { x: r.left + 6, y: r.top + r.height / 2 }; })()"); await click(nm3.x, nm3.y); }
+      const f2: any = pick ? await pn("(() => { const rows = document.querySelectorAll('#code-recovered tr.code-row'); let hid = 0; for (const r of rows) if (r.classList.contains('fold-hidden')) hid++; return { hid, folded: globalThis.__obRecoverPanel.foldState('recovered').folded }; })()") : null;
+      check('改进 2：再点一次展开，所有行恢复', !!f2 && f2.hid === 0 && f2.folded.length === 0, f2);
+      // 搜索跳到折叠块里的匹配：自动展开
+      if (pick) { const nm4: any = await pn("(() => { const r = document.querySelectorAll('#code-recovered tr.code-row')[" + pick.line + "].querySelector('td.line-num').getBoundingClientRect(); return { x: r.left + 6, y: r.top + r.height / 2 }; })()"); await click(nm4.x, nm4.y); }
+      const inner: any = pick ? await pn("(() => { const rows = document.querySelectorAll('#code-recovered tr.code-row'); for (let i = " + pick.line + " + 1; i <= " + pick.line + " + " + pick.n + "; i++) { const t = rows[i].querySelector('.line-code').textContent.trim(); if (t.length >= 12 && [...document.querySelectorAll('#code-recovered .line-code')].filter((e) => e.textContent.includes(t.slice(0, 40))).length === 1) return { line: i, text: t.slice(0, 40) }; } return null; })()") : null;
+      if (inner) {
+        const hc: any = await pn(CHAR(R, pick.line, 2, false));
+        await click(hc.x, hc.y);
+        await key('/', 'Slash', 191);
+        await b.send('Input.insertText', { text: inner.text }, psid);
+        await sleep(400);
+        await key('Enter', 'Enter', 13);
+        await sleep(500);
+      }
+      const rv: any = inner ? await pn("(() => { const which = document.getElementById('panel-recovered').classList.contains('searching') ? 'recovered' : document.getElementById('panel-original').classList.contains('searching') ? 'original' : 'none'; const tr = document.querySelectorAll('#code-recovered tr.code-row')[" + inner.line + "]; return { which, visible: getComputedStyle(tr).display !== 'none', folded: globalThis.__obRecoverPanel.foldState('recovered').folded }; })()") : null;
+      await pn("document.getElementById('search-recovered').focus(); 1");
+      await key('Escape', 'Escape', 27);
+      out.steps.foldReveal = { inner, rv };
+      check('改进 2：搜索跳到折叠块里的匹配时自动展开', !!rv && rv.visible && !rv.folded.includes(pick.line), out.steps.foldReveal);
+
+      // 折叠记忆：同一栏重新渲染（例如断点分析后刷新右栏）后按原文位置恢复折叠
+      const mem: any = await pn("(() => { const P = globalThis.__obRecoverPanel; const text = [...document.querySelectorAll('#code-recovered .line-code')].map((e) => e.textContent).join('\\n'); P.renderPaneForTest('recovered', text, 'acc|rec'); const l = P.foldState('recovered').foldable.find((x) => x > 100); const td = document.querySelectorAll('#code-recovered tr.code-row')[l].querySelector('td.line-num'); td.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })); const before = P.foldState('recovered').folded; P.renderPaneForTest('recovered', text, 'acc|rec'); const after = P.foldState('recovered').folded; const hid = document.querySelectorAll('#code-recovered tr.fold-hidden').length; td.isConnected; const td2 = document.querySelectorAll('#code-recovered tr.code-row')[l].querySelector('td.line-num'); td2.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })); return { l, before, after, hid, end: P.foldState('recovered').folded }; })()");
+      out.steps.foldMemory = mem;
+      check('改进 2：同一栏重新渲染后（例如断点后刷新右栏）折叠按原文位置恢复', mem.before.length === 1 && mem.before[0] === mem.l && mem.after.length === 1 && mem.after[0] === mem.l && mem.hid > 0 && mem.end.length === 0, mem);
+
+      // ── 改进 4：左栏整句搜索后点代码：搜索框与高亮都在（并列与单栏两种布局） ──
+      for (const mode of ['row', 'tabs']) {
+        await pn("(() => { document.querySelector('input[name=layout-mode][value=" + mode + "]').click(); return 1; })()");
+        await sleep(400);
+        if (mode === 'tabs') { await pn("(() => { document.querySelector('.ed-tab[data-target=original]').click(); return 1; })()"); await sleep(400); }
+        const fl = out.steps[L].find;
+        const q = String(await pn("document.querySelectorAll('#code-original tr.code-row')[" + fl.doLine + " + 2].querySelector('.line-code').textContent.trim()")).slice(0, 30);
+        const s1: any = await pn(CHAR(L, fl.doLine, fl.dCol, true));
+        await click(s1.x, s1.y);
+        await key('/', 'Slash', 191);
+        await b.send('Input.insertText', { text: q }, psid);
+        await sleep(300);
+        await key('Enter', 'Enter', 13);
+        await sleep(600);
+        const ST = "(() => ({ searching: document.getElementById('panel-original').classList.contains('searching'), marks: document.querySelectorAll('#code-original .search-highlight').length, layout: document.getElementById('code-panels').dataset.layout + '/' + document.getElementById('code-panels').dataset.active }))()";
+        const b4: any = await pn(ST);
+        const s2: any = await pn(CHAR(L, fl.doLine + 1, 4, false));
+        await click(s2.x, s2.y);
+        await sleep(700);
+        const af: any = await pn(ST);
+        out.steps['searchClick_' + mode] = { q, b4, af };
+        check('改进 4（' + (mode === 'row' ? '左右' : '单栏') + '）：左栏整句搜索后点代码别处，搜索框仍开着、高亮仍在、仍显示左栏', b4.searching && b4.marks > 0 && af.searching && af.marks === b4.marks && af.layout === b4.layout, out.steps['searchClick_' + mode]);
+        await pn("document.getElementById('search-original').focus(); 1");
+        await key('Escape', 'Escape', 27);
+        await sleep(200);
+      }
+
+      // ── 改进 3：单栏、开同步：切到另一栏时显示同一段代码 ──
+      await pn("(() => { document.querySelector('.ed-tab[data-target=original]').click(); return 1; })()");
+      await sleep(300);
+      await pn("(() => { const pre = document.getElementById('code-original'); pre.scrollTop = pre.scrollHeight * 0.6; return 1; })()");
+      await sleep(400);
+      const oTop = await pn("globalThis.__obRecoverPanel.rowOriginAt('original', 30)");
+      const want3 = await pn("globalThis.__obRecoverPanel.mappedOrigin('recovered', " + oTop + ")");
+      const tabRec: any = await pn("(() => { const r = document.querySelector('.ed-tab[data-target=recovered]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()");
+      await click(tabRec.x, tabRec.y);
+      await sleep(500);
+      const rTop = await pn("globalThis.__obRecoverPanel.rowOriginAt('recovered', 30)");
+      const rScroll = await pn("Math.round(document.getElementById('code-recovered').scrollTop)");
+      out.steps.tabsSync = { oTop, want3, rTop, rScroll };
+      check('改进 3：单栏开同步，从原始切到还原时，还原栏顶上显示的就是原始栏顶上那段代码（按原文位置对齐）', typeof oTop === 'number' && oTop > 0 && rTop === want3 && rScroll > 0, out.steps.tabsSync);
+      await pn("(() => { document.querySelector('input[name=layout-mode][value=row]').click(); return 1; })()");
+      await sleep(400);
+
+      // ── 改进 5：左右布局、开同步：在原始栏搜索，还原栏跳到解码后的同一位置 ──
+      const fl5 = out.steps[L].find;
+      const q5 = String(await pn("(() => { const rows = document.querySelectorAll('#code-original tr.code-row'); for (let i = rows.length - 40; i > rows.length / 2; i--) { const t = rows[i].querySelector('.line-code').textContent.trim(); if (t.length > 14 && [...document.querySelectorAll('#code-original .line-code')].filter((e) => e.textContent.includes(t.slice(0, 24))).length === 1) return t.slice(0, 24); } return ''; })()"));
+      await pn("(() => { document.getElementById('code-original').scrollTop = 0; document.getElementById('code-recovered').scrollTop = 0; return 1; })()");
+      await sleep(300);
+      const s5: any = await pn(CHAR(L, fl5.doLine, fl5.dCol, true));
+      await click(s5.x, s5.y);
+      await key('/', 'Slash', 191);
+      await b.send('Input.insertText', { text: q5 }, psid);
+      await sleep(300);
+      await key('Enter', 'Enter', 13);
+      await sleep(700);
+      const m5: any = await pn("(() => { const m = document.querySelector('#code-original .search-highlight.current'); const pre = document.getElementById('code-original'); const pr = pre.getBoundingClientRect(); const r = m.getBoundingClientRect(); return { dy: Math.round(r.top - pr.top + r.height / 2) }; })()");
+      const lo = await pn("globalThis.__obRecoverPanel.rowOriginAt('original', " + m5.dy + ")");
+      const want5 = await pn("globalThis.__obRecoverPanel.mappedOrigin('recovered', " + lo + ")");
+      const ro = await pn("globalThis.__obRecoverPanel.rowOriginAt('recovered', " + m5.dy + ")");
+      await pn("document.getElementById('search-original').focus(); 1");
+      await key('Escape', 'Escape', 27);
+      out.steps.searchSync = { q5, m5, lo, want5, ro };
+      check('改进 5：开着同步时在原始栏搜索，还原栏跟着跳到解码后的同一段代码，与匹配行同高', !!q5 && typeof lo === 'number' && lo > 0 && ro === want5, out.steps.searchSync);
+    }
+
     // ⑨ 同一个网站：选了第二个文件后刷新页面、再关掉重开 DevTools，都自动选中它（不是第一个）
     // 两个脚本到达的先后不固定：点选的是没被自动选中的那一个
     let PICK_B = ORIGIN + '/pick-b.js';

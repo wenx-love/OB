@@ -45,7 +45,7 @@ export interface RouteNote {
   /** 推测的原因 */
   reasons: string[];
   /** 各分支块在原文里的区间：if/?: 为 [consequent, alternate]，logical 为 [right]，switch 为每个 case 的语句区间 */
-  blocks: { consequent?: Range; alternate?: Range; right?: Range; cases?: { label: string; test: string | null; range: Range }[] };
+  blocks: { consequent?: Range; alternate?: Range; right?: Range; cases?: { label: string; test: string | null; range: Range; fallsThrough: boolean }[] };
   operator?: string;
   /** 整个条件只能推测时：同一运算符串起来的各项里、本身可证明的那些（断点处求它们，可能靠短路确定整个条件） */
   deciders?: { op: '&&' | '||'; texts: string[] };
@@ -194,6 +194,8 @@ export function routeReport(ast: File, source: string, pos: CdpPosition, conditi
         label: c.test ? clip(text(c.test), 20) : 'default',
         test: c.test ? (conditionTexts.get(keyOf(c)) ?? text(c.test)) : null,
         range: [c.consequent[0]?.start ?? c.end!, c.end!] as Range,
+        // 末尾不是 break / return / throw / continue 的 case 会贯穿到下一个 case（保守：其余写法都当作会贯穿）
+        fallsThrough: !(c.consequent.length && ['BreakStatement', 'ReturnStatement', 'ThrowStatement', 'ContinueStatement'].includes(c.consequent[c.consequent.length - 1].type) && !(t.isBreakStatement(c.consequent[c.consequent.length - 1]) && (c.consequent[c.consequent.length - 1] as t.BreakStatement).label)),
       }));
     } else return;
     const evalText = structuralTaken === undefined ? (conditionTexts.get(keyOf(n)) ?? text(testPath.node)) : null;
@@ -327,8 +329,12 @@ export function decideRoute(note: RouteNote, value: EvalValue | null, error?: st
     if (idx < 0) idx = cases.findIndex((c) => c.test === null);
   } else return { text: '这次走向不明（switch 的值没法在断点处求值：' + (error ?? '未知') + '）', dim: [] };
   if (idx < 0) return { text: pre + '没有匹配的 case' + why, dim: dimIf(undefined) };
-  // 从匹配的 case 起会贯穿到 break 为止，这里只把它之前的 case 变暗
-  const dim = sure ? cases.slice(0, idx).map((c) => c.range) : [];
+  // 按值进入：从匹配的 case 起执行（之后可能贯穿），它之前的 case 都没走。
+  // 断点在某个 case 里（结构确定）：可能是从前面贯穿进来的——前面连续会贯穿的那几个 case 可能执行过，不变暗；
+  // 再往前、隔着一个不会贯穿的 case 的，进去也走不到这里，这次没走（DeepSeek Y 复核 4518257）
+  let first = idx;
+  if (note.certainty === 'structural') while (first > 0 && cases[first - 1].fallsThrough) first--;
+  const dim = sure ? cases.slice(0, first).map((c) => c.range) : [];
   return { text: (note.certainty === 'structural' ? '断点在 case ' + cases[idx].label + ' 里' : pre + '进入了 case ' + cases[idx].label + why), dim };
 }
 

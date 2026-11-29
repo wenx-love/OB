@@ -7,7 +7,7 @@
  * Phase 2: 自动发现 OB 解码函数（通过 CDP Debugger.scriptParsed）
  */
 import { type CandidateDecoder, type DiscoveryResult } from '../../core/decoder-discovery.js';
-import { codeRendered, activeBraces, refreshBraceHighlight } from './code-reading.js';
+import { codeRendered, activeBraces, refreshBraceHighlight, revealLine, foldState, allSelectedPane } from './code-reading.js';
 import { computeCapturePlan } from '../../core/capture-plan.js';
 import { parseCode } from '../../core/parser.js';
 import './layout.js';
@@ -302,13 +302,13 @@ function selectScript(script: Script, li?: HTMLElement): void {
   if (li) li.classList.add('active');
 
   // 原始代码（先显示原始，后台格式化）
-  renderCodeWithLineNumbers(codeOriginal, script.source);
+  renderCodeWithLineNumbers(codeOriginal, script.source, { key: script.url + '|orig-raw', origins: lineStartOffsets(script.source) });
   statsOriginal.textContent = formatBytes(script.size);
   applyPauseMark(script, true);
 
   // 异步格式化原始代码（等 sandbox ready）
   if ((script as any)._formatted) {
-    renderCodeWithLineNumbers(codeOriginal, (script as any)._formatted);
+    renderCodeWithLineNumbers(codeOriginal, (script as any)._formatted, { key: script.url + '|orig', origins: (script as any)._formattedOrigins ?? null });
     statsOriginal.textContent = `${formatBytes((script as any)._formatted.length)} (已格式化)`;
     applyPauseMark(script, true);
   } else {
@@ -395,7 +395,7 @@ async function refreshRestoredView(script: Script, rt?: RuntimeForView): Promise
 
 function renderRestoredView(script: Script): void {
   const st = script.stats ?? {};
-  renderCodeWithLineNumbers(codeRecovered, script.recovered as string);
+  renderCodeWithLineNumbers(codeRecovered, script.recovered as string, { key: script.url + '|rec', origins: (script as any)._recoveredOrigins ?? null });
   markSandboxValues(script);
   decorateInline();
   statsRecovered.textContent = typeof st.runtime === 'number'
@@ -514,7 +514,7 @@ function formatOriginal(script: Script): void {
       (script as any)._formatted = res.code;
       (script as any)._formattedOrigins = Array.isArray(res.lineOrigins) ? res.lineOrigins : undefined;
       if (activeScript === script) {
-        renderCodeWithLineNumbers(codeOriginal, res.code);
+        renderCodeWithLineNumbers(codeOriginal, res.code, { key: script.url + '|orig', origins: (script as any)._formattedOrigins ?? null });
         statsOriginal.textContent = `${formatBytes(res.code.length)} (已格式化)`;
         applyPauseMark(script, true);
       }
@@ -853,6 +853,7 @@ function clearPauseRows(): void {
 /** 标出某一栏的第 lineIdx 行；scroll 时把它滚到这一栏的中间 */
 function markPauseRow(pre: HTMLPreElement, lineIdx: number, scroll: boolean): boolean {
   if (lineIdx < 0) return false;
+  revealLine(pre, lineIdx);
   const row = pre.querySelector<HTMLElement>(`tr.code-row[data-ln="${lineIdx}"]`);
   if (!row) return false;
   row.classList.add('pause-line');
@@ -970,7 +971,7 @@ const HIGHLIGHT_MAX_LINES = 20000;
 const CODE_CHUNK_ROWS = 200;
 const HIGHLIGHT_MAX_CHARS = 2_000_000;
 
-function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string): void {
+function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string, fold?: { key: string; origins: number[] | null }): void {
   // 重新渲染后旧的搜索高亮已不在页面上
   try { for (const st of Object.values(searchStates)) if (st.pre === pre) { st.matches = []; st.marks = []; st.current = -1; } } catch { /* 模块初始化期间 searchStates 尚未声明 */ }
   pauseLog(paneName(pre) + ' render: h=' + pre.clientHeight + ' top=' + Math.round(pre.scrollTop));
@@ -1007,7 +1008,7 @@ function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string): void {
   }
   pre.innerHTML = html;
   // R 行：作用域竖线、括号配对、只读光标都按这一栏显示的代码计算
-  codeRendered(pre, code);
+  codeRendered(pre, code, fold);
   // 2026-11-29 用户反馈「搜索完之后点一下代码，高亮就没了」：断点分析结束、左栏格式化完成等都会重新渲染代码栏，搜索高亮随之清掉。
   // 这一栏的搜索框还开着时，按原来的搜索词在后台重新标出（不跳到第一个匹配，不打断正在看的位置）
   try {
@@ -1193,8 +1194,75 @@ function renderSearchCount(state: SearchState): void {
 
 /** 立即跳到匹配处（不用平滑滚动：跨几万行的平滑动画很慢，也容易被同步滚动打断） */
 function revealMatch(mark: HTMLElement): void {
+  const pre = mark.closest('pre') as HTMLPreElement | null;
+  const row = mark.closest('tr.code-row') as HTMLElement | null;
+  if (pre && row) revealLine(pre, Number(row.dataset.ln));
   mark.scrollIntoView({ block: 'center', inline: 'center', behavior: 'auto' });
+  // 2026-11-29 用户改进 5：开着同步时，另一栏跳到同一段代码（还原后的对应位置），与匹配行放在同样的高度
+  if (pre && row && syncOn() && document.getElementById('code-panels')?.dataset.layout !== 'tabs') {
+    const other = pre === codeOriginal ? codeRecovered : codeOriginal;
+    const pr = pre.getBoundingClientRect();
+    alignPaneTo(other, rowOrigin(pre, Number(row.dataset.ln)), row.getBoundingClientRect().top - pr.top);
+  }
 }
+
+// ── 把另一栏对到同一段代码（改进 3：单栏切换时；改进 5：搜索跳转时） ──
+
+function syncOn(): boolean {
+  return document.getElementById('btn-sync-scroll')?.getAttribute('aria-pressed') === 'true';
+}
+
+/** 这一栏每行对应的原文偏移 */
+function originsOf(pre: HTMLPreElement): number[] | null {
+  const sc: any = activeScript;
+  if (!sc) return null;
+  if (pre === codeOriginal) return sc._formatted ? (sc._formattedOrigins ?? null) : lineStartOffsets(sc.source);
+  return typeof sc.recovered === 'string' ? (sc._recoveredOrigins ?? null) : null;
+}
+
+/** 第 ln 行（或它下面最近一行有位置的）在原文里的偏移 */
+function rowOrigin(pre: HTMLPreElement, ln: number): number {
+  const o = originsOf(pre);
+  if (!o) return -1;
+  for (let i = ln; i < Math.min(o.length, ln + 50); i++) if (o[i] >= 0) return o[i];
+  return -1;
+}
+
+/** 把 to 栏里与原文偏移 origin 对应的那一行，放到离栏顶 dy 像素的地方；返回是否对上 */
+function alignPaneTo(to: HTMLPreElement, origin: number, dy: number): boolean {
+  if (origin < 0 || to.clientHeight === 0 || pendingPauseScroll.has(to)) return false;
+  const o = originsOf(to);
+  const i = o ? lineForOffset(o, origin) : -1;
+  if (i < 0) return false;
+  revealLine(to, i);
+  const row = to.querySelector<HTMLElement>('tr.code-row[data-ln="' + i + '"]');
+  if (!row) return false;
+  const panels = document.getElementById('code-panels');
+  if (panels) panels.dataset.syncHold = '1';
+  const pr = to.getBoundingClientRect();
+  to.scrollTop += (row.getBoundingClientRect().top - pr.top) - dy;
+  // 两栏各自的滚动事件在下一帧派发，之后再恢复同步滚动
+  if (panels) requestAnimationFrame(() => requestAnimationFrame(() => { delete panels.dataset.syncHold; }));
+  return true;
+}
+
+/** 这一栏顶上第一行可见代码：原文偏移与它离栏顶的距离 */
+function paneAnchor(pre: HTMLPreElement): { origin: number; dy: number } | null {
+  if (pre.clientHeight === 0) return null;
+  const pr = pre.getBoundingClientRect();
+  const x = pr.left + Math.min(pr.width / 2, 120);
+  for (let y = pr.top + 2; y < pr.top + Math.min(pr.height, 200); y += 6) {
+    const row = document.elementsFromPoint(x, y).map((e) => e.closest('tr.code-row')).find((r) => !!r && pre.contains(r)) as HTMLElement | undefined;
+    if (!row) continue;
+    const origin = rowOrigin(pre, Number(row.dataset.ln));
+    if (origin < 0) continue;
+    return { origin, dy: row.getBoundingClientRect().top - pr.top };
+  }
+  return null;
+}
+// layout.ts 在单栏切换前后调用（同步开启时，切过去的那一栏显示同一段代码）
+(globalThis as any).__obPaneAnchor = paneAnchor;
+(globalThis as any).__obPaneAlign = (to: HTMLPreElement, a: { origin: number; dy: number }) => alignPaneTo(to, a.origin, a.dy);
 
 function clearSearch(id: string): void {
   const state = searchStates[id];
@@ -2280,11 +2348,29 @@ try {
   getPauseDebug() { return [...pauseDebug]; },
   /** R 行：当前高亮的一对大括号（只读，供验收） */
   activeBraces,
+  /** 改进 2：某一栏可折叠 / 已折叠的行（只读，供验收） */
+  foldState: (which: 'original' | 'recovered') => foldState(which === 'original' ? codeOriginal : codeRecovered),
+  /** 改进 1：处于 Ctrl+A 整栏选中的栏 */
+  allSelectedPane,
+  /** 改进 3、5：某一栏里离栏顶 dy 像素处那一行的原文偏移（只读，供验收） */
+  rowOriginAt(which: 'original' | 'recovered', dy: number): number {
+    const pre = which === 'original' ? codeOriginal : codeRecovered;
+    const pr = pre.getBoundingClientRect();
+    const row = document.elementsFromPoint(pr.left + Math.min(pr.width / 2, 120), pr.top + dy).map((e) => e.closest('tr.code-row')).find((r) => !!r && pre.contains(r)) as HTMLElement | undefined;
+    return row ? rowOrigin(pre, Number(row.dataset.ln)) : -1;
+  },
+  /** 改进 3、5：另一栏里与原文偏移 origin 对应的行（与对齐用的是同一个映射） */
+  mappedOrigin(which: 'original' | 'recovered', origin: number): number {
+    const pre = which === 'original' ? codeOriginal : codeRecovered;
+    const o = originsOf(pre);
+    const i = o ? lineForOffset(o, origin) : -1;
+    return i >= 0 ? rowOrigin(pre, i) : -1;
+  },
   /** 验收用：按正常流程把一段代码渲染进左栏或右栏（例如把大文件重复到 3 万行测搜索），返回渲染耗时（含排版） */
-  renderPaneForTest(which: 'original' | 'recovered', code: string): number {
+  renderPaneForTest(which: 'original' | 'recovered', code: string, foldKey?: string): number {
     const pre = which === 'original' ? codeOriginal : codeRecovered;
     const t0 = performance.now();
-    renderCodeWithLineNumbers(pre, code);
+    renderCodeWithLineNumbers(pre, code, foldKey ? { key: foldKey, origins: lineStartOffsets(code) } : undefined);
     pre.getBoundingClientRect();
     void pre.scrollHeight;
     return Math.round(performance.now() - t0);

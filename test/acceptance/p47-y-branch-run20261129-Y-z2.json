@@ -1,0 +1,430 @@
+{
+  "schema": "ob-recover.branch-accept/1",
+  "runNo": "20261129-Y-z2",
+  "startedAt": "2026-11-29T12:40:11.153Z",
+  "note": "local controlled pages; no website access",
+  "dist": {
+    "background.js": "729234f223038d2bae555ffd2e3b17d879ef381f2be7a6411e448dcff61c80b6",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "00f1a53a1bc6b9dc138ec3342b0ed26cacb2158b074741e859b16d1f422d29d4",
+    "sandbox.js": "7c15b38d67e1fbe0ed82be90968b6a4013debb94a5d72799abf034dbc5ad0824"
+  },
+  "userActions": [
+    {
+      "t": "2026-11-29T12:40:22.780Z",
+      "what": "点「连接」"
+    },
+    {
+      "t": "2026-11-29T12:40:23.156Z",
+      "what": "已连接；打开 branch-case 并选中脚本"
+    },
+    {
+      "t": "2026-11-29T12:40:23.474Z",
+      "what": "在 Sources 第 18 行下普通断点"
+    },
+    {
+      "t": "2026-11-29T12:40:24.286Z",
+      "what": "第一次（明文）：操作页面（window.runB(false)）"
+    },
+    {
+      "t": "2026-11-29T12:40:24.357Z",
+      "what": "第一次（明文）：（不点任何按钮，只看面板）"
+    },
+    {
+      "t": "2026-11-29T12:40:25.396Z",
+      "what": "第一次（明文）：在 Sources 点继续运行"
+    },
+    {
+      "t": "2026-11-29T12:40:25.418Z",
+      "what": "第二次（加密）：操作页面（window.runB(true)）"
+    },
+    {
+      "t": "2026-11-29T12:40:25.499Z",
+      "what": "第二次（加密）：（不点任何按钮，只看面板）"
+    },
+    {
+      "t": "2026-11-29T12:40:26.951Z",
+      "what": "第二次（加密）：在 Sources 点继续运行"
+    }
+  ],
+  "checks": [
+    {
+      "name": "选中脚本并完成静态分析",
+      "pass": true,
+      "actual": {
+        "analysed": "{\"kind\":\"ok\",\"scriptId\":\"9\"}",
+        "BP": 17
+      }
+    },
+    {
+      "name": "第一次（明文）：页面停在用户的断点上",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "_0x45d93a",
+          "line": 17,
+          "col": 20
+        }
+      }
+    },
+    {
+      "name": "第一次（明文）：结果区写明分支走向：原文位置、原文条件、走了哪边及依据（条件在断点处的值、变量此后没变过），以及条件里的变量在断点处的值",
+      "pass": true,
+      "actual": [
+        "分支走向（这一次调用；确定的在两栏把没走的块变暗，推测的不变暗，其他分支照原样保留）：",
+        "  L10:5 if (!_0x2e25c3 && _0x27a7e9[_0x28b023(624, \"rJMh\")](_0x33c494, 0)) → 走了 else（条件里的 !_0x2e25c3 在断点处为 false，整个 && 条件因此为 false；它用到的变量此后没变过）；条件里的变量（断点处的值）：_0x2e25c3 = true, _0x33c494 = 2",
+        "  L17:5 logical (_0x2e25c3) → && 右边执行了（条件在断点处为 true，条件里的变量此后没变过）；条件里的变量（断点处的值）：_0x2e25c3 = true"
+      ]
+    },
+    {
+      "name": "第一次（明文）：当语句用的 && 也说明右边执行了没有",
+      "pass": true,
+      "actual": [
+        "分支走向（这一次调用；确定的在两栏把没走的块变暗，推测的不变暗，其他分支照原样保留）：",
+        "  L10:5 if (!_0x2e25c3 && _0x27a7e9[_0x28b023(624, \"rJMh\")](_0x33c494, 0)) → 走了 else（条件里的 !_0x2e25c3 在断点处为 false，整个 && 条件因此为 false；它用到的变量此后没变过）；条件里的变量（断点处的值）：_0x2e25c3 = true, _0x33c494 = 2",
+        "  L17:5 logical (_0x2e25c3) → && 右边执行了（条件在断点处为 true，条件里的变量此后没变过）；条件里的变量（断点处的值）：_0x2e25c3 = true"
+      ]
+    },
+    {
+      "name": "第一次（明文）：左栏：if 行行尾写走向；这次没走的那一边变暗，走的那一边不暗；断点之后的 return 不标",
+      "pass": true,
+      "actual": {
+        "ifRow": {
+          "code": "if (!_0x2e25c3 && _0x27a7e9[_0x28b023(624, \"rJMh\")](_0x33c494, 0)) {",
+          "skip": false,
+          "tail": "⑂ 走了 else（条件里的 !_0x2e25c3 在断点处为 false，整个 && 条件因此为 false；它用到的变量此后没变过）, _0x2e25c3 = true, _0x27a7e9 = Object, _0x28b023 = ƒ, _0x33c494 = 2"
+        },
+        "dim": {
+          "code": "_0x500e87 = \"enc:\" + JSON.stringify(_0x35f4f4);",
+          "skip": true,
+          "tail": "_0x500e87 = undefined, _0x35f4f4 = Object"
+        },
+        "lit": {
+          "code": "_0x35f4f4.Ver = \"2026.10.21.1\", _0x1c0044 = _0x35f4f4;",
+          "skip": false,
+          "tail": "_0x35f4f4 = Object, _0x1c0044 = Object"
+        },
+        "after": {
+          "code": "return {",
+          "skip": false,
+          "tail": ""
+        }
+      }
+    },
+    {
+      "name": "第一次（明文）：右栏：if 行行尾写走向；这次没走的那一边变暗，走的那一边不暗；断点之后的 return 不标",
+      "pass": true,
+      "actual": {
+        "ifRow": {
+          "code": "if (!_0x2e25c3 && _0x27a7e9[_0x28b023(624, \"rJMh\")](_0x33c494, 0)) {",
+          "skip": false,
+          "tail": "⑂ 走了 else（条件里的 !_0x2e25c3 在断点处为 false，整个 && 条件因此为 false；它用到的变量此后没变过）, _0x2e25c3 = true, _0x27a7e9 = Object, _0x28b023 = ƒ, _0x33c494 = 2"
+        },
+        "dim": {
+          "code": "content = \"enc:\" + JSON.stringify(_0x35f4f4);",
+          "skip": true,
+          "tail": "content = undefined, _0x35f4f4 = Object"
+        },
+        "lit": {
+          "code": "_0x35f4f4.Ver = \"2026.10.21.1\", body = _0x35f4f4;",
+          "skip": false,
+          "tail": "_0x35f4f4 = Object, body = Object"
+        },
+        "after": {
+          "code": "return {",
+          "skip": false,
+          "tail": ""
+        }
+      }
+    },
+    {
+      "name": "第一次（明文）：走向说明不进代码文本（复制、搜索拿到的仍是代码）",
+      "pass": true,
+      "actual": null
+    },
+    {
+      "name": "第一次（明文）：继续运行后变暗和行尾说明清除",
+      "pass": true,
+      "actual": "cleared"
+    },
+    {
+      "name": "第一次（明文）：页面结果与 node:vm 运行原始脚本一致（页面执行的仍是原始脚本）",
+      "pass": true,
+      "actual": {
+        "page": "{\"body\":{\"q\":\"list\",\"Ver\":\"2026.10.21.1\"},\"ok\":true}",
+        "vm": "{\"body\":{\"q\":\"list\",\"Ver\":\"2026.10.21.1\"},\"ok\":true}"
+      }
+    },
+    {
+      "name": "第二次（加密）：页面停在用户的断点上",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "_0x45d93a",
+          "line": 17,
+          "col": 20
+        }
+      }
+    },
+    {
+      "name": "第二次（加密）：结果区写明分支走向：原文位置、原文条件、走了哪边及依据（条件在断点处的值、变量此后没变过），以及条件里的变量在断点处的值",
+      "pass": true,
+      "actual": [
+        "分支走向（这一次调用；确定的在两栏把没走的块变暗，推测的不变暗，其他分支照原样保留）：",
+        "  L10:5 if (!_0x2e25c3 && _0x27a7e9[_0x28b023(624, \"rJMh\")](_0x33c494, 0)) → 走了 if（条件在断点处为 true，条件里的变量此后没变过）；条件里的变量（断点处的值）：_0x2e25c3 = false, _0x33c494 = 2",
+        "  L17:5 logical (_0x2e25c3) → && 右边没执行（短路）（条件在断点处为 false，条件里的变量此后没变过）；条件里的变量（断点处的值）：_0x2e25c3 = false"
+      ]
+    },
+    {
+      "name": "第二次（加密）：当语句用的 && 也说明右边执行了没有",
+      "pass": true,
+      "actual": [
+        "分支走向（这一次调用；确定的在两栏把没走的块变暗，推测的不变暗，其他分支照原样保留）：",
+        "  L10:5 if (!_0x2e25c3 && _0x27a7e9[_0x28b023(624, \"rJMh\")](_0x33c494, 0)) → 走了 if（条件在断点处为 true，条件里的变量此后没变过）；条件里的变量（断点处的值）：_0x2e25c3 = false, _0x33c494 = 2",
+        "  L17:5 logical (_0x2e25c3) → && 右边没执行（短路）（条件在断点处为 false，条件里的变量此后没变过）；条件里的变量（断点处的值）：_0x2e25c3 = false"
+      ]
+    },
+    {
+      "name": "第二次（加密）：左栏：if 行行尾写走向；这次没走的那一边变暗，走的那一边不暗；断点之后的 return 不标",
+      "pass": true,
+      "actual": {
+        "ifRow": {
+          "code": "if (!_0x2e25c3 && _0x27a7e9[_0x28b023(624, \"rJMh\")](_0x33c494, 0)) {",
+          "skip": false,
+          "tail": "⑂ 走了 if（条件在断点处为 true，条件里的变量此后没变过）, _0x2e25c3 = false, _0x27a7e9 = Object, _0x28b023 = ƒ, _0x33c494 = 2"
+        },
+        "dim": {
+          "code": "_0x35f4f4.Ver = \"2026.10.21.1\", _0x1c0044 = _0x35f4f4;",
+          "skip": true,
+          "tail": "_0x35f4f4 = Object, _0x1c0044 = Object"
+        },
+        "lit": {
+          "code": "_0x500e87 = \"enc:\" + JSON.stringify(_0x35f4f4);",
+          "skip": false,
+          "tail": "_0x500e87 = \"enc:{\\\"q\\\":\\\"list\\\"}\", _0x35f4f4 = Object"
+        },
+        "after": {
+          "code": "return {",
+          "skip": false,
+          "tail": ""
+        }
+      }
+    },
+    {
+      "name": "第二次（加密）：右栏：if 行行尾写走向；这次没走的那一边变暗，走的那一边不暗；断点之后的 return 不标",
+      "pass": true,
+      "actual": {
+        "ifRow": {
+          "code": "if (!_0x2e25c3 && _0x33c494 > 0) {",
+          "skip": false,
+          "tail": "⑂ 走了 if（条件在断点处为 true，条件里的变量此后没变过）, _0x2e25c3 = false, _0x33c494 = 2"
+        },
+        "dim": {
+          "code": "_0x35f4f4.Ver = \"2026.10.21.1\", body = _0x35f4f4;",
+          "skip": true,
+          "tail": "_0x35f4f4 = Object, body = Object"
+        },
+        "lit": {
+          "code": "content = \"enc:\" + JSON.stringify(_0x35f4f4);",
+          "skip": false,
+          "tail": "content = \"enc:{\\\"q\\\":\\\"list\\\"}\", _0x35f4f4 = Object"
+        },
+        "after": {
+          "code": "return {",
+          "skip": false,
+          "tail": ""
+        }
+      }
+    },
+    {
+      "name": "第二次（加密）：走向说明不进代码文本（复制、搜索拿到的仍是代码）",
+      "pass": true,
+      "actual": null
+    },
+    {
+      "name": "第二次（加密）：继续运行后变暗和行尾说明清除",
+      "pass": true,
+      "actual": "cleared"
+    },
+    {
+      "name": "第二次（加密）：页面结果与 node:vm 运行原始脚本一致（页面执行的仍是原始脚本）",
+      "pass": true,
+      "actual": {
+        "page": "{\"body\":{\"Content\":\"enc:{\\\"q\\\":\\\"list\\\"}\",\"Sign\":\"Signature:16\"},\"ok\":true}",
+        "vm": "{\"body\":{\"Content\":\"enc:{\\\"q\\\":\\\"list\\\"}\",\"Sign\":\"Signature:16\"},\"ok\":true}"
+      }
+    }
+  ],
+  "steps": {
+    "branch-case": {
+      "page": "branch-case",
+      "sha": "be36c238eb67ef25f58bcab1ea9ea4bc53718ea3493fac93570c9e18df26e1a5",
+      "breakpointLine": 18,
+      "setBreakpoint": {
+        "ok": true
+      },
+      "第一次（明文）": {
+        "brLines": [
+          "分支走向（这一次调用；确定的在两栏把没走的块变暗，推测的不变暗，其他分支照原样保留）：",
+          "  L10:5 if (!_0x2e25c3 && _0x27a7e9[_0x28b023(624, \"rJMh\")](_0x33c494, 0)) → 走了 else（条件里的 !_0x2e25c3 在断点处为 false，整个 && 条件因此为 false；它用到的变量此后没变过）；条件里的变量（断点处的值）：_0x2e25c3 = true, _0x33c494 = 2",
+          "  L17:5 logical (_0x2e25c3) → && 右边执行了（条件在断点处为 true，条件里的变量此后没变过）；条件里的变量（断点处的值）：_0x2e25c3 = true"
+        ],
+        "result": "断点命中后自动分析当前函数：2 个调用点，0 个取得已确认的值。\n⏳ _0x28b023(732, \"APtb\")：缓存里还没有这组实参的值（本页还没解码过它），保留原调用\n⏳ _0x28b023(624, \"rJMh\")：缓存里还没有这组实参的值（本页还没解码过它），保留原调用\n\n脚本其他位置：13 个解码调用，1 个页面已解码过（从缓存读出），12 个还没执行过。\n\n沙箱预解码没有采用（_0x374d）：可用于核对的运行时值只有 1 个（至少要 3 个）\n\n变量语义命名：断点处 2 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名）；4 个变量按代码结构推测名字（_0x500e87 → content、_0x1c0044 → body、_0x3904ec → sign、_0x3c30f0 → ok）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: branch-case.js [9]\n\n替换数量: 1 / 1\n拒绝数量: 0\n\n已替换：\n  1:20042: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。\n\n分支走向（这一次调用；确定的在两栏把没走的块变暗，推测的不变暗，其他分支照原样保留）：\n  L10:5 if (!_0x2e25c3 && _0x27a7e9[_0x28b023(624, \"rJMh\")](_0x33c494, 0)) → 走了 else（条件里的 !_0x2e25c3 在断点处为 false，整个 && 条件因此为 false；它用到的变量此后没变过）；条件里的变量（断点处的值）：_0x2e25c3 = true, _0x33c494 = 2\n  L17:5 logical (_0x2e25c3) → && 右边执行了（条件在断点处为 true，条件里的变量此后没变过）；条件里的变量（断点处的值）：_0x2e25c3 = true",
+        "rows": {
+          "left": [
+            {
+              "code": "if (!_0x2e25c3 && _0x27a7e9[_0x28b023(624, \"rJMh\")](_0x33c494, 0)) {",
+              "skip": false,
+              "tail": "⑂ 走了 else（条件里的 !_0x2e25c3 在断点处为 false，整个 && 条件因此为 false；它用到的变量此后没变过）, _0x2e25c3 = true, _0x27a7e9 = Object, _0x28b023 = ƒ, _0x33c494 = 2"
+            },
+            {
+              "code": "_0x500e87 = \"enc:\" + JSON.stringify(_0x35f4f4);",
+              "skip": true,
+              "tail": "_0x500e87 = undefined, _0x35f4f4 = Object"
+            },
+            {
+              "code": "var _0x3904ec = _0x28b023(732, \"APtb\") + \":\" + _0x500e87.length;",
+              "skip": true,
+              "tail": "_0x3904ec = undefined, _0x28b023 = ƒ, _0x500e87 = undefined"
+            },
+            {
+              "code": "_0x1c0044 = {",
+              "skip": true,
+              "tail": "_0x1c0044 = Object"
+            },
+            {
+              "code": "Content: _0x500e87,",
+              "skip": true,
+              "tail": "_0x500e87 = undefined"
+            },
+            {
+              "code": "Sign: _0x3904ec",
+              "skip": true,
+              "tail": "_0x3904ec = undefined"
+            },
+            {
+              "code": "};",
+              "skip": true,
+              "tail": ""
+            },
+            {
+              "code": "} else {",
+              "skip": true,
+              "tail": ""
+            },
+            {
+              "code": "_0x2e25c3 && (window.__plain = (window.__plain || 0) + 1);",
+              "skip": false,
+              "tail": "⑂ && 右边执行了（条件在断点处为 true，条件里的变量此后没变过）, _0x2e25c3 = true"
+            }
+          ],
+          "right": [
+            {
+              "code": "if (!_0x2e25c3 && _0x27a7e9[_0x28b023(624, \"rJMh\")](_0x33c494, 0)) {",
+              "skip": false,
+              "tail": "⑂ 走了 else（条件里的 !_0x2e25c3 在断点处为 false，整个 && 条件因此为 false；它用到的变量此后没变过）, _0x2e25c3 = true, _0x27a7e9 = Object, _0x28b023 = ƒ, _0x33c494 = 2"
+            },
+            {
+              "code": "content = \"enc:\" + JSON.stringify(_0x35f4f4);",
+              "skip": true,
+              "tail": "content = undefined, _0x35f4f4 = Object"
+            },
+            {
+              "code": "var sign = _0x28b023(732, \"APtb\") + \":\" + content.length; // 原名 _0x3904ec，推测（按代码结构）：作为对象字段 Sign 的值（断点处没有观测到它随请求发出，未经请求核对）",
+              "skip": true,
+              "tail": "sign = undefined, _0x28b023 = ƒ, content = undefined"
+            },
+            {
+              "code": "body = {",
+              "skip": true,
+              "tail": "body = Object"
+            },
+            {
+              "code": "Content: content,",
+              "skip": true,
+              "tail": "content = undefined"
+            },
+            {
+              "code": "Sign: sign",
+              "skip": true,
+              "tail": "sign = undefined"
+            },
+            {
+              "code": "};",
+              "skip": true,
+              "tail": ""
+            },
+            {
+              "code": "} else {",
+              "skip": true,
+              "tail": ""
+            },
+            {
+              "code": "_0x2e25c3 && (window.__plain = (window.__plain || 0) + 1);",
+              "skip": false,
+              "tail": "⑂ && 右边执行了（条件在断点处为 true，条件里的变量此后没变过）, _0x2e25c3 = true"
+            }
+          ]
+        }
+      },
+      "第二次（加密）": {
+        "brLines": [
+          "分支走向（这一次调用；确定的在两栏把没走的块变暗，推测的不变暗，其他分支照原样保留）：",
+          "  L10:5 if (!_0x2e25c3 && _0x27a7e9[_0x28b023(624, \"rJMh\")](_0x33c494, 0)) → 走了 if（条件在断点处为 true，条件里的变量此后没变过）；条件里的变量（断点处的值）：_0x2e25c3 = false, _0x33c494 = 2",
+          "  L17:5 logical (_0x2e25c3) → && 右边没执行（短路）（条件在断点处为 false，条件里的变量此后没变过）；条件里的变量（断点处的值）：_0x2e25c3 = false"
+        ],
+        "result": "断点命中后自动分析当前函数：2 个调用点，2 个取得已确认的值。\n✅ _0x28b023(732, \"APtb\") → \"Signature\"（从 _0x28b023 的缓存读取，未执行页面代码）\n✅ _0x28b023(624, \"rJMh\") → \"BxLFD\"（从 _0x28b023 的缓存读取，未执行页面代码）\n\n脚本其他位置：13 个解码调用，1 个页面已解码过（从缓存读出），12 个还没执行过。\n\n沙箱预解码（_0x374d）：12 个未执行的调用在解码代码本身里（例如旋转数组），不补\n\n变量语义命名：断点处 3 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名）；4 个变量按代码结构推测名字（_0x500e87 → content、_0x1c0044 → body、_0x3904ec → sign、_0x3c30f0 → ok）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: branch-case.js [9]\n\n替换数量: 3 / 3\n拒绝数量: 0\n\n已替换：\n  1:20042: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  10:33: _0x28b023(624, \"rJMh\") → \"BxLFD\"\n  12:23: _0x28b023(732, \"APtb\") → \"Signature\"\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。\n\n分支走向（这一次调用；确定的在两栏把没走的块变暗，推测的不变暗，其他分支照原样保留）：\n  L10:5 if (!_0x2e25c3 && _0x27a7e9[_0x28b023(624, \"rJMh\")](_0x33c494, 0)) → 走了 if（条件在断点处为 true，条件里的变量此后没变过）；条件里的变量（断点处的值）：_0x2e25c3 = false, _0x33c494 = 2\n  L17:5 logical (_0x2e25c3) → && 右边没执行（短路）（条件在断点处为 false，条件里的变量此后没变过）；条件里的变量（断点处的值）：_0x2e25c3 = false",
+        "rows": {
+          "left": [
+            {
+              "code": "if (!_0x2e25c3 && _0x27a7e9[_0x28b023(624, \"rJMh\")](_0x33c494, 0)) {",
+              "skip": false,
+              "tail": "⑂ 走了 if（条件在断点处为 true，条件里的变量此后没变过）, _0x2e25c3 = false, _0x27a7e9 = Object, _0x28b023 = ƒ, _0x33c494 = 2"
+            },
+            {
+              "code": "_0x35f4f4.Ver = \"2026.10.21.1\", _0x1c0044 = _0x35f4f4;",
+              "skip": true,
+              "tail": "_0x35f4f4 = Object, _0x1c0044 = Object"
+            },
+            {
+              "code": "}",
+              "skip": true,
+              "tail": ""
+            },
+            {
+              "code": "_0x2e25c3 && (window.__plain = (window.__plain || 0) + 1);",
+              "skip": false,
+              "tail": "⑂ && 右边没执行（短路）（条件在断点处为 false，条件里的变量此后没变过）, _0x2e25c3 = false"
+            }
+          ],
+          "right": [
+            {
+              "code": "if (!_0x2e25c3 && _0x33c494 > 0) {",
+              "skip": false,
+              "tail": "⑂ 走了 if（条件在断点处为 true，条件里的变量此后没变过）, _0x2e25c3 = false, _0x33c494 = 2"
+            },
+            {
+              "code": "_0x35f4f4.Ver = \"2026.10.21.1\", body = _0x35f4f4;",
+              "skip": true,
+              "tail": "_0x35f4f4 = Object, body = Object"
+            },
+            {
+              "code": "}",
+              "skip": true,
+              "tail": ""
+            },
+            {
+              "code": "_0x2e25c3 && (window.__plain = (window.__plain || 0) + 1);",
+              "skip": false,
+              "tail": "⑂ && 右边没执行（短路）（条件在断点处为 false，条件里的变量此后没变过）, _0x2e25c3 = false"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "finishedAt": "2026-11-29T12:40:27.272Z"
+}

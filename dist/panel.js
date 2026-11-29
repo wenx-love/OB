@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-DTJ_Quub.js";
 import { _ as _traverse$1, l as libExports, p as parseCode, a as libExports$1 } from "./chunks/parser-DKIpJGbN.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as extractWireFields, w as requestLabel, x as matchPauseValues, y as lineStartOffsets, z as planSemanticNames } from "./chunks/__vite-browser-external-BOxzysuU.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as lineStartOffsets, w as extractWireFields, x as requestLabel, y as matchPauseValues, z as planSemanticNames } from "./chunks/__vite-browser-external-fSWW8VG_.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -179,6 +179,7 @@ function scopeGuides(code, pairs, starts, tabSize = 2) {
   });
   return out;
 }
+const foldMemory = /* @__PURE__ */ new Map();
 const HL = "ob-brace";
 const states = /* @__PURE__ */ new Map();
 let active = null;
@@ -187,10 +188,17 @@ let listening = false;
 function stateOf(pre) {
   let st = states.get(pre);
   if (st) return st;
-  st = { pre, code: null, starts: [0], partner: /* @__PURE__ */ new Map(), guideOf: /* @__PURE__ */ new Map(), layer: null, rows: null, gutter: null, caret: null, rh: 0, ox: 0, measured: false, goalCol: null };
+  st = { pre, code: null, starts: [0], partner: /* @__PURE__ */ new Map(), guideOf: /* @__PURE__ */ new Map(), layer: null, rows: null, gutter: null, caret: null, rh: 0, ox: 0, measured: false, goalCol: null, folds: /* @__PURE__ */ new Map(), folded: /* @__PURE__ */ new Set(), hidden: null, vis: null, foldKey: null, origins: null, allSel: false };
   states.set(pre, st);
   pre.tabIndex = 0;
   pre.addEventListener("keydown", (e) => onKey(st, e));
+  pre.addEventListener("mousedown", (e) => {
+    const td = e.target?.closest?.("td.line-num");
+    const tr = td?.parentElement;
+    if (!tr || !tr.classList.contains("foldable") || e.button !== 0) return;
+    e.preventDefault();
+    toggleFold(st, Number(tr.dataset.ln));
+  });
   pre.addEventListener("dblclick", () => trimWordSelection(st));
   pre.addEventListener("focus", refreshCaret);
   pre.addEventListener("scroll", () => syncGutter(st), { passive: true });
@@ -208,6 +216,7 @@ function stateOf(pre) {
     listening = true;
     document.addEventListener("selectionchange", onSelectionChange);
     document.addEventListener("copy", onCopy);
+    document.addEventListener("mousedown", () => clearAllSel(), true);
   }
   return st;
 }
@@ -220,8 +229,15 @@ function reset(st) {
   st.caret = null;
   if (active && active.st === st) setActive(null);
 }
-function codeRendered(pre, code) {
+function codeRendered(pre, code, fold) {
   const st = stateOf(pre);
+  clearAllSel();
+  st.folds.clear();
+  st.folded.clear();
+  st.hidden = null;
+  st.vis = null;
+  st.foldKey = fold?.key ?? null;
+  st.origins = fold?.origins ?? null;
   if (active && active.st === st) active = null;
   st.code = code;
   st.rows = null;
@@ -265,9 +281,176 @@ function codeRendered(pre, code) {
   st.layer = layer;
   st.caret = caret;
   st.measured = false;
+  setupFolds(st, pairs);
   measure(st);
   setActive(null);
   refreshCaret();
+}
+function setupFolds(st, pairs) {
+  const code = st.code;
+  for (const pr of pairs) {
+    const ch = code[pr.open];
+    if (ch !== "{" && ch !== "[") continue;
+    const lo = lineAtOffset(st, pr.open);
+    const lc = lineAtOffset(st, pr.close);
+    if (lc <= lo) continue;
+    const closeText = code.slice(st.starts[lc], lineEnd(st, lc)).trim();
+    const onlyCloser = /^[\]}][)\]};,]*$/.test(closeText);
+    const end = onlyCloser ? lc : lc - 1;
+    if (end <= lo) continue;
+    const prev = st.folds.get(lo);
+    if (prev && prev.end >= end) continue;
+    const n = end - lo;
+    st.folds.set(lo, { end, label: "⋯ " + n + " 行" + (onlyCloser ? " " + closeText : "") });
+  }
+  const rows = allRows(st);
+  for (const [line, f] of st.folds) {
+    const tr = rows[line];
+    if (!tr) continue;
+    tr.classList.add("foldable");
+    const td = tr.cells[1];
+    if (td) td.dataset.foldLabel = f.label;
+  }
+  const mem = st.foldKey ? foldMemory.get(st.foldKey) : void 0;
+  if (mem && mem.size && st.origins) {
+    for (const line of st.folds.keys()) {
+      const o = st.origins[line];
+      if (o !== void 0 && o >= 0 && mem.has(o)) st.folded.add(line);
+    }
+    if (st.folded.size) applyFolds(st);
+  }
+}
+function allRows(st) {
+  if (!st.rows || st.rows.length === 0 || !st.rows[0].isConnected) st.rows = Array.from(st.pre.querySelectorAll("tr.code-row"));
+  return st.rows;
+}
+function toggleFold(st, line) {
+  if (!st.folds.has(line)) return;
+  if (st.folded.has(line)) st.folded.delete(line);
+  else st.folded.add(line);
+  applyFolds(st);
+  rememberFolds(st);
+}
+function rememberFolds(st) {
+  if (!st.foldKey || !st.origins) return;
+  const set = /* @__PURE__ */ new Set();
+  for (const l of st.folded) {
+    const o = st.origins[l];
+    if (o !== void 0 && o >= 0) set.add(o);
+  }
+  foldMemory.set(st.foldKey, set);
+}
+function applyFolds(st) {
+  const n = st.starts.length;
+  const rows = allRows(st);
+  const hidden = new Uint8Array(n);
+  let any = false;
+  for (const line of [...st.folded].sort((a, b) => a - b)) {
+    if (hidden[line]) continue;
+    const f = st.folds.get(line);
+    if (!f) continue;
+    for (let i = line + 1; i <= f.end && i < n; i++) hidden[i] = 1;
+    any = true;
+  }
+  for (let i = 0; i < n; i++) {
+    const tr = rows[i];
+    if (!tr) continue;
+    const h = hidden[i] === 1;
+    if (h !== tr.classList.contains("fold-hidden")) tr.classList.toggle("fold-hidden", h);
+    const isFolded = st.folded.has(i) && !h;
+    if (isFolded !== tr.classList.contains("folded")) tr.classList.toggle("folded", isFolded);
+  }
+  st.hidden = any ? hidden : null;
+  if (any) {
+    const vis = new Int32Array(n + 1);
+    for (let i = 0; i < n; i++) vis[i + 1] = vis[i] + (hidden[i] ? 0 : 1);
+    st.vis = vis;
+  } else st.vis = null;
+  if (st.layer) {
+    for (const g2 of Array.from(st.layer.children)) {
+      const from = Number(g2.dataset.from);
+      const to = Number(g2.dataset.to);
+      if (!st.vis) {
+        g2.style.display = "";
+        g2.style.top = "calc(var(--rh) * " + from + ")";
+        g2.style.height = "calc(var(--rh) * " + (to - from + 1) + ")";
+        continue;
+      }
+      const top = st.vis[from];
+      const cnt = st.vis[to + 1] - st.vis[from];
+      if (hidden[from] || cnt <= 0) {
+        g2.style.display = "none";
+        continue;
+      }
+      g2.style.display = "";
+      g2.style.top = "calc(var(--rh) * " + top + ")";
+      g2.style.height = "calc(var(--rh) * " + cnt + ")";
+    }
+  }
+  if (st.gutter) {
+    const gw = String(n).length;
+    const nums = [];
+    for (let i = 0; i < n; i++) if (!hidden[i]) nums.push(String(i + 1).padStart(gw, " "));
+    st.gutter.textContent = nums.join("\n");
+  }
+  for (const chunk of Array.from(st.pre.querySelectorAll(":scope > .code-chunk"))) {
+    const rs = chunk.querySelectorAll("tr.code-row");
+    if (rs.length === 0) continue;
+    const a = Number(rs[0].dataset.ln);
+    const b = Number(rs[rs.length - 1].dataset.ln);
+    if (!st.vis) {
+      chunk.style.containIntrinsicBlockSize = "auto calc(" + rs.length + " * 1.6em)";
+      continue;
+    }
+    const v = st.vis[b + 1] - st.vis[a];
+    chunk.style.containIntrinsicBlockSize = "calc(" + v + " * 1.6em)";
+  }
+  st.measured = false;
+  measure(st);
+  refreshCaret();
+}
+function revealLine(pre, line) {
+  const st = states.get(pre);
+  if (!st || !st.hidden || !st.hidden[line]) return;
+  for (const f of [...st.folded]) {
+    const r = st.folds.get(f);
+    if (r && f < line && line <= r.end) st.folded.delete(f);
+  }
+  applyFolds(st);
+  rememberFolds(st);
+}
+function foldState(pre) {
+  const st = states.get(pre);
+  return st ? { foldable: [...st.folds.keys()].sort((a, b) => a - b), folded: [...st.folded].sort((a, b) => a - b) } : null;
+}
+function visibleLine(st, line, dir) {
+  if (!st.hidden) return line;
+  const last = st.starts.length - 1;
+  let l = line;
+  while (l >= 0 && l <= last && st.hidden[l]) l += dir < 0 ? -1 : 1;
+  if (l < 0 || l > last) {
+    l = line;
+    while (l >= 0 && l <= last && st.hidden[l]) l += dir < 0 ? 1 : -1;
+  }
+  return Math.max(0, Math.min(last, l));
+}
+function selectAll(st) {
+  clearAllSel();
+  st.allSel = true;
+  st.pre.classList.add("all-selected");
+  const sel = window.getSelection();
+  const a = domFromPos(st, 0, 0);
+  if (sel && a) sel.collapse(a.node, a.offset);
+}
+function clearAllSel() {
+  for (const st of states.values()) if (st.allSel) {
+    st.allSel = false;
+    st.pre.classList.remove("all-selected");
+  }
+}
+function allSelectedPane() {
+  for (const st of states.values()) if (st.allSel) return st.pre.id;
+  return null;
 }
 function measure(st) {
   const { pre, layer } = st;
@@ -281,7 +464,10 @@ function measure(st) {
   const pr = pre.getBoundingClientRect();
   const fr = first.getBoundingClientRect();
   const lr = last.getBoundingClientRect();
-  const rh = rows.length > 1 ? (lr.top - fr.top) / (rows.length - 1) : fr.height;
+  const fl = Number(first.dataset.ln);
+  const ll = Number(last.dataset.ln);
+  const span2 = st.vis ? st.vis[ll] - st.vis[fl] : rows.length - 1;
+  const rh = span2 > 0 && !last.classList.contains("fold-hidden") ? (lr.top - fr.top) / span2 : fr.height;
   const padL = parseFloat(getComputedStyle(td).paddingLeft) || 0;
   st.rh = rh;
   st.ox = td.getBoundingClientRect().left - pr.left - pre.clientLeft + pre.scrollLeft + padL;
@@ -476,6 +662,7 @@ function braceAt(st, line, col) {
 }
 function onSelectionChange() {
   const sel = window.getSelection();
+  if (sel && !sel.isCollapsed) clearAllSel();
   let st = null;
   if (sel && sel.rangeCount > 0) {
     for (const s of states.values()) if (s.code !== null && sel.focusNode && s.pre.contains(sel.focusNode)) st = s;
@@ -499,14 +686,15 @@ function onKey(st, e) {
   const mod = e.ctrlKey || e.metaKey;
   const last = st.starts.length - 1;
   if (mod && (e.key === "a" || e.key === "A")) {
-    const a = domFromPos(st, 0, 0);
-    const b = domFromPos(st, last, lineLen(st, last));
-    if (a && b) {
-      sel.setBaseAndExtent(a.node, a.offset, b.node, b.offset);
-      e.preventDefault();
-    }
+    e.preventDefault();
+    selectAll(st);
     return;
   }
+  if (e.key === "Escape" && st.allSel) {
+    clearAllSel();
+    return;
+  }
+  if (st.allSel && !mod && e.key !== "Shift" && e.key !== "Control" && e.key !== "Meta" && e.key !== "Alt") clearAllSel();
   const keys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"];
   if (!keys.includes(e.key) || e.altKey) return;
   const cur = sel.rangeCount > 0 ? posFromDom(st, sel.focusNode, sel.focusOffset) : null;
@@ -526,6 +714,7 @@ function onKey(st, e) {
       const page = Math.max(1, Math.floor(st.pre.clientHeight / (st.rh || 20)) - 1);
       const step = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : e.key === "PageUp" ? -page : page;
       line = Math.max(0, Math.min(last, line + step));
+      line = visibleLine(st, line, step);
       col = Math.min(goal, lineLen(st, line));
       st.goalCol = goal;
     } else {
@@ -533,7 +722,7 @@ function onKey(st, e) {
       if (e.key === "ArrowLeft") {
         if (col === 0) {
           if (line > 0) {
-            line--;
+            line = visibleLine(st, line - 1, -1);
             col = lineLen(st, line);
           }
         } else if (mod) {
@@ -545,7 +734,7 @@ function onKey(st, e) {
       } else if (e.key === "ArrowRight") {
         if (col >= text.length) {
           if (line < last) {
-            line++;
+            line = visibleLine(st, line + 1, 1);
             col = 0;
           }
         } else if (mod) {
@@ -604,6 +793,13 @@ function trimWordSelection(st) {
   if (s && e) sel.setBaseAndExtent(s.node, s.offset, e.node, e.offset);
 }
 function onCopy(e) {
+  for (const st of states.values()) {
+    if (st.allSel && st.code !== null && e.clipboardData) {
+      e.clipboardData.setData("text/plain", st.code);
+      e.preventDefault();
+      return;
+    }
+  }
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0 || sel.isCollapsed || !e.clipboardData) return;
   const r = sel.getRangeAt(0);
@@ -999,8 +1195,13 @@ function init() {
   });
   edTabs.forEach(
     (b) => b.addEventListener("click", () => {
-      activeEditor = b.dataset.target === "recovered" ? "recovered" : "original";
+      const next = b.dataset.target === "recovered" ? "recovered" : "original";
+      const from = activeEditor === "original" ? codeOriginal2 : codeRecovered2;
+      const to = next === "original" ? codeOriginal2 : codeRecovered2;
+      const anchor = next !== activeEditor && prefs.sync && codePanels.dataset.layout === "tabs" ? globalThis.__obPaneAnchor?.(from) : null;
+      activeEditor = next;
       renderEditors();
+      if (anchor) requestAnimationFrame(() => globalThis.__obPaneAlign?.(to, anchor));
     })
   );
   dockTabs.forEach((t) => t.addEventListener("click", () => activateDock(t.dataset.pane)));
@@ -1114,7 +1315,7 @@ function init() {
     manTab?.classList.toggle("live", t === "已暂停");
   });
   mirrorText("stats-recovered", (t) => {
-    if (t.includes("次转换") && codePanels.dataset.layout === "tabs") {
+    if (t.includes("次转换") && codePanels.dataset.layout === "tabs" && !panelOriginal2.classList.contains("searching")) {
       activeEditor = "recovered";
       renderEditors();
     }
@@ -2073,7 +2274,9 @@ function routeReport(ast, source, pos, conditionTexts = /* @__PURE__ */ new Map(
       blocks.cases = p.node.cases.map((c) => ({
         label: c.test ? clip(text(c.test), 20) : "default",
         test: c.test ? conditionTexts.get(keyOf(c)) ?? text(c.test) : null,
-        range: [c.consequent[0]?.start ?? c.end, c.end]
+        range: [c.consequent[0]?.start ?? c.end, c.end],
+        // 末尾不是 break / return / throw / continue 的 case 会贯穿到下一个 case（保守：其余写法都当作会贯穿）
+        fallsThrough: !(c.consequent.length && ["BreakStatement", "ReturnStatement", "ThrowStatement", "ContinueStatement"].includes(c.consequent[c.consequent.length - 1].type) && !(libExports.isBreakStatement(c.consequent[c.consequent.length - 1]) && c.consequent[c.consequent.length - 1].label))
       }));
     } else return;
     const evalText = structuralTaken === void 0 ? conditionTexts.get(keyOf(n)) ?? text(testPath.node) : null;
@@ -2205,7 +2408,9 @@ function decideRoute(note, value, error, decider) {
     if (idx < 0) idx = cases.findIndex((c) => c.test === null);
   } else return { text: "这次走向不明（switch 的值没法在断点处求值：" + (error ?? "未知") + "）", dim: [] };
   if (idx < 0) return { text: pre + "没有匹配的 case" + why, dim: dimIf(void 0) };
-  const dim = sure ? cases.slice(0, idx).map((c) => c.range) : [];
+  let first = idx;
+  if (note.certainty === "structural") while (first > 0 && cases[first - 1].fallsThrough) first--;
+  const dim = sure ? cases.slice(0, first).map((c) => c.range) : [];
   return { text: note.certainty === "structural" ? "断点在 case " + cases[idx].label + " 里" : pre + "进入了 case " + cases[idx].label + why, dim };
 }
 const NL = String.fromCharCode(10);
@@ -3880,11 +4085,11 @@ function selectScript(script, li) {
     el.classList.remove("active");
   }
   if (li) li.classList.add("active");
-  renderCodeWithLineNumbers(codeOriginal, script.source);
+  renderCodeWithLineNumbers(codeOriginal, script.source, { key: script.url + "|orig-raw", origins: lineStartOffsets(script.source) });
   statsOriginal.textContent = formatBytes(script.size);
   applyPauseMark(script, true);
   if (script._formatted) {
-    renderCodeWithLineNumbers(codeOriginal, script._formatted);
+    renderCodeWithLineNumbers(codeOriginal, script._formatted, { key: script.url + "|orig", origins: script._formattedOrigins ?? null });
     statsOriginal.textContent = `${formatBytes(script._formatted.length)} (已格式化)`;
     applyPauseMark(script, true);
   } else {
@@ -3948,7 +4153,7 @@ async function refreshRestoredView(script, rt) {
 }
 function renderRestoredView(script) {
   const st = script.stats ?? {};
-  renderCodeWithLineNumbers(codeRecovered, script.recovered);
+  renderCodeWithLineNumbers(codeRecovered, script.recovered, { key: script.url + "|rec", origins: script._recoveredOrigins ?? null });
   markSandboxValues(script);
   decorateInline();
   statsRecovered.textContent = typeof st.runtime === "number" ? `${formatBytes(script.recovered.length)} | 运行时替换 ${st.runtime} 处 · 静态化简 ${st.static} 处` : `${formatBytes(script.recovered.length)} | ${script.transforms?.length || 0} 次转换`;
@@ -4038,7 +4243,7 @@ function formatOriginal(script) {
       script._formatted = res.code;
       script._formattedOrigins = Array.isArray(res.lineOrigins) ? res.lineOrigins : void 0;
       if (activeScript === script) {
-        renderCodeWithLineNumbers(codeOriginal, res.code);
+        renderCodeWithLineNumbers(codeOriginal, res.code, { key: script.url + "|orig", origins: script._formattedOrigins ?? null });
         statsOriginal.textContent = `${formatBytes(res.code.length)} (已格式化)`;
         applyPauseMark(script, true);
       }
@@ -4362,6 +4567,7 @@ function clearPauseRows() {
 }
 function markPauseRow(pre, lineIdx, scroll) {
   if (lineIdx < 0) return false;
+  revealLine(pre, lineIdx);
   const row = pre.querySelector(`tr.code-row[data-ln="${lineIdx}"]`);
   if (!row) return false;
   row.classList.add("pause-line");
@@ -4478,7 +4684,7 @@ function revealPause(frame) {
 const HIGHLIGHT_MAX_LINES = 2e4;
 const CODE_CHUNK_ROWS = 200;
 const HIGHLIGHT_MAX_CHARS = 2e6;
-function renderCodeWithLineNumbers(pre, code) {
+function renderCodeWithLineNumbers(pre, code, fold) {
   try {
     for (const st of Object.values(searchStates)) if (st.pre === pre) {
       st.matches = [];
@@ -4512,7 +4718,7 @@ function renderCodeWithLineNumbers(pre, code) {
     html += "</tbody></table></div>";
   }
   pre.innerHTML = html;
-  codeRendered(pre, code);
+  codeRendered(pre, code, fold);
   try {
     for (const [id, st] of Object.entries(searchStates)) {
       if (st.pre === pre && st.input.value && st.input.closest(".code-panel")?.classList.contains("searching")) doSearch(id, false);
@@ -4660,8 +4866,63 @@ function renderSearchCount(state) {
   state.countEl.textContent = state.total > state.matches.length ? `${state.current + 1}/${state.matches.length}+（共 ${state.total}）` : `${state.current + 1}/${state.matches.length}`;
 }
 function revealMatch(mark) {
+  const pre = mark.closest("pre");
+  const row = mark.closest("tr.code-row");
+  if (pre && row) revealLine(pre, Number(row.dataset.ln));
   mark.scrollIntoView({ block: "center", inline: "center", behavior: "auto" });
+  if (pre && row && syncOn() && document.getElementById("code-panels")?.dataset.layout !== "tabs") {
+    const other = pre === codeOriginal ? codeRecovered : codeOriginal;
+    const pr = pre.getBoundingClientRect();
+    alignPaneTo(other, rowOrigin(pre, Number(row.dataset.ln)), row.getBoundingClientRect().top - pr.top);
+  }
 }
+function syncOn() {
+  return document.getElementById("btn-sync-scroll")?.getAttribute("aria-pressed") === "true";
+}
+function originsOf(pre) {
+  const sc = activeScript;
+  if (!sc) return null;
+  if (pre === codeOriginal) return sc._formatted ? sc._formattedOrigins ?? null : lineStartOffsets(sc.source);
+  return typeof sc.recovered === "string" ? sc._recoveredOrigins ?? null : null;
+}
+function rowOrigin(pre, ln) {
+  const o = originsOf(pre);
+  if (!o) return -1;
+  for (let i = ln; i < Math.min(o.length, ln + 50); i++) if (o[i] >= 0) return o[i];
+  return -1;
+}
+function alignPaneTo(to, origin, dy) {
+  if (origin < 0 || to.clientHeight === 0 || pendingPauseScroll.has(to)) return false;
+  const o = originsOf(to);
+  const i = o ? lineForOffset(o, origin) : -1;
+  if (i < 0) return false;
+  revealLine(to, i);
+  const row = to.querySelector('tr.code-row[data-ln="' + i + '"]');
+  if (!row) return false;
+  const panels = document.getElementById("code-panels");
+  if (panels) panels.dataset.syncHold = "1";
+  const pr = to.getBoundingClientRect();
+  to.scrollTop += row.getBoundingClientRect().top - pr.top - dy;
+  if (panels) requestAnimationFrame(() => requestAnimationFrame(() => {
+    delete panels.dataset.syncHold;
+  }));
+  return true;
+}
+function paneAnchor(pre) {
+  if (pre.clientHeight === 0) return null;
+  const pr = pre.getBoundingClientRect();
+  const x = pr.left + Math.min(pr.width / 2, 120);
+  for (let y = pr.top + 2; y < pr.top + Math.min(pr.height, 200); y += 6) {
+    const row = document.elementsFromPoint(x, y).map((e) => e.closest("tr.code-row")).find((r) => !!r && pre.contains(r));
+    if (!row) continue;
+    const origin = rowOrigin(pre, Number(row.dataset.ln));
+    if (origin < 0) continue;
+    return { origin, dy: row.getBoundingClientRect().top - pr.top };
+  }
+  return null;
+}
+globalThis.__obPaneAnchor = paneAnchor;
+globalThis.__obPaneAlign = (to, a) => alignPaneTo(to, a.origin, a.dy);
 function clearSearch(id) {
   const state = searchStates[id];
   state.total = 0;
@@ -5509,11 +5770,29 @@ globalThis.__obRecoverPanel = {
   },
   /** R 行：当前高亮的一对大括号（只读，供验收） */
   activeBraces,
+  /** 改进 2：某一栏可折叠 / 已折叠的行（只读，供验收） */
+  foldState: (which) => foldState(which === "original" ? codeOriginal : codeRecovered),
+  /** 改进 1：处于 Ctrl+A 整栏选中的栏 */
+  allSelectedPane,
+  /** 改进 3、5：某一栏里离栏顶 dy 像素处那一行的原文偏移（只读，供验收） */
+  rowOriginAt(which, dy) {
+    const pre = which === "original" ? codeOriginal : codeRecovered;
+    const pr = pre.getBoundingClientRect();
+    const row = document.elementsFromPoint(pr.left + Math.min(pr.width / 2, 120), pr.top + dy).map((e) => e.closest("tr.code-row")).find((r) => !!r && pre.contains(r));
+    return row ? rowOrigin(pre, Number(row.dataset.ln)) : -1;
+  },
+  /** 改进 3、5：另一栏里与原文偏移 origin 对应的行（与对齐用的是同一个映射） */
+  mappedOrigin(which, origin) {
+    const pre = which === "original" ? codeOriginal : codeRecovered;
+    const o = originsOf(pre);
+    const i = o ? lineForOffset(o, origin) : -1;
+    return i >= 0 ? rowOrigin(pre, i) : -1;
+  },
   /** 验收用：按正常流程把一段代码渲染进左栏或右栏（例如把大文件重复到 3 万行测搜索），返回渲染耗时（含排版） */
-  renderPaneForTest(which, code) {
+  renderPaneForTest(which, code, foldKey) {
     const pre = which === "original" ? codeOriginal : codeRecovered;
     const t0 = performance.now();
-    renderCodeWithLineNumbers(pre, code);
+    renderCodeWithLineNumbers(pre, code, foldKey ? { key: foldKey, origins: lineStartOffsets(code) } : void 0);
     pre.getBoundingClientRect();
     void pre.scrollHeight;
     return Math.round(performance.now() - t0);

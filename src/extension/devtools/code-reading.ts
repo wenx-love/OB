@@ -31,7 +31,23 @@ interface PaneState {
   measured: boolean;
   /** 上下移动时保持的目标列 */
   goalCol: number | null;
+  /** 2026-11-29 用户要求的代码折叠：可折叠的行 → 折叠后隐藏到哪一行（含）、行尾显示的提示 */
+  folds: Map<number, { end: number; label: string }>;
+  /** 已折叠的行 */
+  folded: Set<number>;
+  /** 每行是否被折叠隐藏（null = 没有折叠） */
+  hidden: Uint8Array | null;
+  /** 可见行前缀计数：vis[i] = 第 0..i-1 行里可见的行数（null = 全部可见） */
+  vis: Int32Array | null;
+  /** 折叠记忆：同一个脚本的同一栏重新渲染后按原文位置恢复 */
+  foldKey: string | null;
+  origins: number[] | null;
+  /** Ctrl+A：整栏选中（只改样式，不建真实选区；复制时输出整栏代码） */
+  allSel: boolean;
 }
+
+/** 折叠记忆：键（脚本 + 栏）→ 折叠行在原文里的偏移 */
+const foldMemory = new Map<string, Set<number>>();
 
 const HL = 'ob-brace';
 const states = new Map<HTMLPreElement, PaneState>();
@@ -43,10 +59,18 @@ let listening = false;
 function stateOf(pre: HTMLPreElement): PaneState {
   let st = states.get(pre);
   if (st) return st;
-  st = { pre, code: null, starts: [0], partner: new Map(), guideOf: new Map(), layer: null, rows: null, gutter: null, caret: null, rh: 0, ox: 0, measured: false, goalCol: null };
+  st = { pre, code: null, starts: [0], partner: new Map(), guideOf: new Map(), layer: null, rows: null, gutter: null, caret: null, rh: 0, ox: 0, measured: false, goalCol: null, folds: new Map(), folded: new Set(), hidden: null, vis: null, foldKey: null, origins: null, allSel: false };
   states.set(pre, st);
   pre.tabIndex = 0;
   pre.addEventListener('keydown', (e) => onKey(st!, e));
+  // 行号格上点一下：折叠 / 展开这一行开始的块
+  pre.addEventListener('mousedown', (e) => {
+    const td = (e.target as Element | null)?.closest?.('td.line-num');
+    const tr = td?.parentElement as HTMLTableRowElement | null;
+    if (!tr || !tr.classList.contains('foldable') || e.button !== 0) return;
+    e.preventDefault();
+    toggleFold(st!, Number(tr.dataset.ln));
+  });
   pre.addEventListener('dblclick', () => trimWordSelection(st!));
   pre.addEventListener('focus', refreshCaret);
   pre.addEventListener('scroll', () => syncGutter(st!), { passive: true });
@@ -61,6 +85,8 @@ function stateOf(pre: HTMLPreElement): PaneState {
     listening = true;
     document.addEventListener('selectionchange', onSelectionChange);
     document.addEventListener('copy', onCopy);
+    // 整栏选中：点到别处、按 Esc 就取消
+    document.addEventListener('mousedown', () => clearAllSel(), true);
   }
   return st;
 }
@@ -75,9 +101,19 @@ function reset(st: PaneState): void {
   if (active && active.st === st) setActive(null);
 }
 
-/** 代码栏重新渲染后调用：code 是这一栏显示的完整文本（每行一个 tr，与 code.split('\n') 一一对应） */
-export function codeRendered(pre: HTMLPreElement, code: string): void {
+/**
+ * 代码栏重新渲染后调用：code 是这一栏显示的完整文本（每行一个 tr，与 code.split('\n') 一一对应）。
+ * fold：折叠记忆的键（脚本 + 栏）与每行在原文里的偏移；同一个键重新渲染后按原文位置恢复折叠
+ */
+export function codeRendered(pre: HTMLPreElement, code: string, fold?: { key: string; origins: number[] | null }): void {
   const st = stateOf(pre);
+  clearAllSel();
+  st.folds.clear();
+  st.folded.clear();
+  st.hidden = null;
+  st.vis = null;
+  st.foldKey = fold?.key ?? null;
+  st.origins = fold?.origins ?? null;
   if (active && active.st === st) active = null;
   st.code = code;
   st.rows = null;
@@ -122,9 +158,175 @@ export function codeRendered(pre: HTMLPreElement, code: string): void {
   st.layer = layer;
   st.caret = caret;
   st.measured = false;
+  setupFolds(st, pairs);
   measure(st);
   setActive(null);
   refreshCaret();
+}
+
+// ── 代码折叠（2026-11-29 用户要求：所有跨行的 { } / [ ] 块，两栏各折各的） ──
+
+/** 找出可折叠的行：每行取它开始的、跨行最远的那一对括号；收尾行只有收尾符号时一起隐藏，否则（如 } else {）留着 */
+function setupFolds(st: PaneState, pairs: { open: number; close: number }[]): void {
+  const code = st.code!;
+  for (const pr of pairs) {
+    const ch = code[pr.open];
+    if (ch !== '{' && ch !== '[') continue;
+    const lo = lineAtOffset(st, pr.open);
+    const lc = lineAtOffset(st, pr.close);
+    if (lc <= lo) continue;
+    const closeText = code.slice(st.starts[lc], lineEnd(st, lc)).trim();
+    const onlyCloser = /^[\]}][)\]};,]*$/.test(closeText);
+    const end = onlyCloser ? lc : lc - 1;
+    if (end <= lo) continue;
+    const prev = st.folds.get(lo);
+    if (prev && prev.end >= end) continue;
+    const n = end - lo;
+    st.folds.set(lo, { end, label: '⋯ ' + n + ' 行' + (onlyCloser ? ' ' + closeText : '') });
+  }
+  const rows = allRows(st);
+  for (const [line, f] of st.folds) {
+    const tr = rows[line];
+    if (!tr) continue;
+    tr.classList.add('foldable');
+    const td = tr.cells[1];
+    if (td) td.dataset.foldLabel = f.label;
+  }
+  // 按原文位置恢复这一栏之前的折叠
+  const mem = st.foldKey ? foldMemory.get(st.foldKey) : undefined;
+  if (mem && mem.size && st.origins) {
+    for (const line of st.folds.keys()) { const o = st.origins[line]; if (o !== undefined && o >= 0 && mem.has(o)) st.folded.add(line); }
+    if (st.folded.size) applyFolds(st);
+  }
+}
+
+function allRows(st: PaneState): HTMLTableRowElement[] {
+  if (!st.rows || st.rows.length === 0 || !st.rows[0].isConnected) st.rows = Array.from(st.pre.querySelectorAll<HTMLTableRowElement>('tr.code-row'));
+  return st.rows;
+}
+
+function toggleFold(st: PaneState, line: number): void {
+  if (!st.folds.has(line)) return;
+  if (st.folded.has(line)) st.folded.delete(line); else st.folded.add(line);
+  applyFolds(st);
+  rememberFolds(st);
+}
+
+function rememberFolds(st: PaneState): void {
+  if (!st.foldKey || !st.origins) return;
+  const set = new Set<number>();
+  for (const l of st.folded) { const o = st.origins[l]; if (o !== undefined && o >= 0) set.add(o); }
+  foldMemory.set(st.foldKey, set);
+}
+
+/** 按 folded 重算每行是否隐藏，并更新行、作用域竖线、贴边行号、分块的占位高度 */
+function applyFolds(st: PaneState): void {
+  const n = st.starts.length;
+  const rows = allRows(st);
+  const hidden = new Uint8Array(n);
+  let any = false;
+  for (const line of [...st.folded].sort((a, b) => a - b)) {
+    if (hidden[line]) continue; // 外层已经折叠
+    const f = st.folds.get(line);
+    if (!f) continue;
+    for (let i = line + 1; i <= f.end && i < n; i++) hidden[i] = 1;
+    any = true;
+  }
+  for (let i = 0; i < n; i++) {
+    const tr = rows[i];
+    if (!tr) continue;
+    const h = hidden[i] === 1;
+    if (h !== tr.classList.contains('fold-hidden')) tr.classList.toggle('fold-hidden', h);
+    const isFolded = st.folded.has(i) && !h;
+    if (isFolded !== tr.classList.contains('folded')) tr.classList.toggle('folded', isFolded);
+  }
+  st.hidden = any ? hidden : null;
+  if (any) {
+    const vis = new Int32Array(n + 1);
+    for (let i = 0; i < n; i++) vis[i + 1] = vis[i] + (hidden[i] ? 0 : 1);
+    st.vis = vis;
+  } else st.vis = null;
+  // 作用域竖线：按可见行重新定位；起点被折叠的整条隐藏
+  if (st.layer) {
+    for (const g of Array.from(st.layer.children) as HTMLElement[]) {
+      const from = Number(g.dataset.from);
+      const to = Number(g.dataset.to);
+      if (!st.vis) { g.style.display = ''; g.style.top = 'calc(var(--rh) * ' + from + ')'; g.style.height = 'calc(var(--rh) * ' + (to - from + 1) + ')'; continue; }
+      const top = st.vis[from];
+      const cnt = st.vis[to + 1] - st.vis[from];
+      if (hidden[from] || cnt <= 0) { g.style.display = 'none'; continue; }
+      g.style.display = '';
+      g.style.top = 'calc(var(--rh) * ' + top + ')';
+      g.style.height = 'calc(var(--rh) * ' + cnt + ')';
+    }
+  }
+  // 贴边行号：只列可见行
+  if (st.gutter) {
+    const gw = String(n).length;
+    const nums: string[] = [];
+    for (let i = 0; i < n; i++) if (!hidden[i]) nums.push(String(i + 1).padStart(gw, ' '));
+    st.gutter.textContent = nums.join('\n');
+  }
+  // 分块（content-visibility）的占位高度：屏幕外的块按可见行数占位，否则折叠后下面会留出空白
+  for (const chunk of Array.from(st.pre.querySelectorAll<HTMLElement>(':scope > .code-chunk'))) {
+    const rs = chunk.querySelectorAll<HTMLTableRowElement>('tr.code-row');
+    if (rs.length === 0) continue;
+    const a = Number(rs[0].dataset.ln);
+    const b = Number(rs[rs.length - 1].dataset.ln);
+    if (!st.vis) { chunk.style.containIntrinsicBlockSize = 'auto calc(' + rs.length + ' * 1.6em)'; continue; }
+    const v = st.vis[b + 1] - st.vis[a];
+    chunk.style.containIntrinsicBlockSize = 'calc(' + v + ' * 1.6em)';
+  }
+  st.measured = false;
+  measure(st);
+  refreshCaret();
+}
+
+/** 断点跳转、搜索跳转等要显示某一行时：展开包住它的折叠 */
+export function revealLine(pre: HTMLPreElement, line: number): void {
+  const st = states.get(pre);
+  if (!st || !st.hidden || !st.hidden[line]) return;
+  for (const f of [...st.folded]) { const r = st.folds.get(f); if (r && f < line && line <= r.end) st.folded.delete(f); }
+  applyFolds(st);
+  rememberFolds(st);
+}
+
+/** 验收与调试用：某一栏可折叠的行与已折叠的行 */
+export function foldState(pre: HTMLPreElement): { foldable: number[]; folded: number[] } | null {
+  const st = states.get(pre);
+  return st ? { foldable: [...st.folds.keys()].sort((a, b) => a - b), folded: [...st.folded].sort((a, b) => a - b) } : null;
+}
+
+/** 从 line 起按方向找可见的行 */
+function visibleLine(st: PaneState, line: number, dir: number): number {
+  if (!st.hidden) return line;
+  const last = st.starts.length - 1;
+  let l = line;
+  while (l >= 0 && l <= last && st.hidden[l]) l += dir < 0 ? -1 : 1;
+  if (l < 0 || l > last) { l = line; while (l >= 0 && l <= last && st.hidden[l]) l += dir < 0 ? 1 : -1; }
+  return Math.max(0, Math.min(last, l));
+}
+
+// ── Ctrl+A 整栏选中（2026-11-29 用户反馈：全选时高亮出现得慢；颜色改成不太亮的蓝灰色） ──
+// 真实选区会让分块渲染（content-visibility）的全部块都被当作「与用户相关」而一次排版、绘制，长文件要卡一下；
+// 这里只给整栏加一个类、由 CSS 把代码行染成蓝灰色（立刻生效），复制时输出整栏代码（与真实全选复制的内容相同）
+function selectAll(st: PaneState): void {
+  clearAllSel();
+  st.allSel = true;
+  st.pre.classList.add('all-selected');
+  const sel = window.getSelection();
+  const a = domFromPos(st, 0, 0);
+  if (sel && a) sel.collapse(a.node, a.offset);
+}
+
+function clearAllSel(): void {
+  for (const st of states.values()) if (st.allSel) { st.allSel = false; st.pre.classList.remove('all-selected'); }
+}
+
+/** 验收与调试用：哪一栏处于整栏选中 */
+export function allSelectedPane(): string | null {
+  for (const st of states.values()) if (st.allSel) return st.pre.id;
+  return null;
 }
 
 /** 量出行高和代码文字起点，写到覆盖层上；栏被隐藏时等显示出来（ResizeObserver）再量 */
@@ -140,7 +342,11 @@ function measure(st: PaneState): void {
   const pr = pre.getBoundingClientRect();
   const fr = first.getBoundingClientRect();
   const lr = last.getBoundingClientRect();
-  const rh = rows.length > 1 ? (lr.top - fr.top) / (rows.length - 1) : fr.height;
+  // 折叠后首尾两行之间隔着的是可见行数，不是行号差
+  const fl = Number(first.dataset.ln);
+  const ll = Number(last.dataset.ln);
+  const span = st.vis ? st.vis[ll] - st.vis[fl] : rows.length - 1;
+  const rh = span > 0 && !last.classList.contains('fold-hidden') ? (lr.top - fr.top) / span : fr.height;
   const padL = parseFloat(getComputedStyle(td).paddingLeft) || 0;
   st.rh = rh;
   st.ox = td.getBoundingClientRect().left - pr.left - pre.clientLeft + pre.scrollLeft + padL;
@@ -358,6 +564,7 @@ function braceAt(st: PaneState, line: number, col: number): { open: number; clos
 
 function onSelectionChange(): void {
   const sel = window.getSelection();
+  if (sel && !sel.isCollapsed) clearAllSel();
   let st: PaneState | null = null;
   if (sel && sel.rangeCount > 0) for (const s of states.values()) if (s.code !== null && sel.focusNode && s.pre.contains(sel.focusNode)) st = s;
   if (st && sel && sel.isCollapsed) {
@@ -383,11 +590,12 @@ function onKey(st: PaneState, e: KeyboardEvent): void {
   const mod = e.ctrlKey || e.metaKey;
   const last = st.starts.length - 1;
   if (mod && (e.key === 'a' || e.key === 'A')) {
-    const a = domFromPos(st, 0, 0);
-    const b = domFromPos(st, last, lineLen(st, last));
-    if (a && b) { sel.setBaseAndExtent(a.node, a.offset, b.node, b.offset); e.preventDefault(); }
+    e.preventDefault();
+    selectAll(st);
     return;
   }
+  if (e.key === 'Escape' && st.allSel) { clearAllSel(); return; }
+  if (st.allSel && !mod && e.key !== 'Shift' && e.key !== 'Control' && e.key !== 'Meta' && e.key !== 'Alt') clearAllSel();
   const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'];
   if (!keys.includes(e.key) || e.altKey) return;
   const cur = sel.rangeCount > 0 ? posFromDom(st, sel.focusNode, sel.focusOffset) : null;
@@ -408,16 +616,17 @@ function onKey(st: PaneState, e: KeyboardEvent): void {
       const page = Math.max(1, Math.floor(st.pre.clientHeight / (st.rh || 20)) - 1);
       const step = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : e.key === 'PageUp' ? -page : page;
       line = Math.max(0, Math.min(last, line + step));
+      line = visibleLine(st, line, step);
       col = Math.min(goal, lineLen(st, line));
       st.goalCol = goal;
     } else {
       st.goalCol = null;
       if (e.key === 'ArrowLeft') {
-        if (col === 0) { if (line > 0) { line--; col = lineLen(st, line); } }
+        if (col === 0) { if (line > 0) { line = visibleLine(st, line - 1, -1); col = lineLen(st, line); } }
         else if (mod) { let c = col; while (c > 0 && !isWord(text[c - 1])) c--; while (c > 0 && isWord(text[c - 1])) c--; col = c; }
         else col--;
       } else if (e.key === 'ArrowRight') {
-        if (col >= text.length) { if (line < last) { line++; col = 0; } }
+        if (col >= text.length) { if (line < last) { line = visibleLine(st, line + 1, 1); col = 0; } }
         else if (mod) { let c = col; while (c < text.length && !isWord(text[c])) c++; while (c < text.length && isWord(text[c])) c++; col = c; }
         else col++;
       } else if (e.key === 'Home') {
@@ -471,6 +680,9 @@ function trimWordSelection(st: PaneState): void {
 // ── 复制：按显示的代码文本输出，不带行号，行与行之间用换行 ──
 
 function onCopy(e: ClipboardEvent): void {
+  for (const st of states.values()) {
+    if (st.allSel && st.code !== null && e.clipboardData) { e.clipboardData.setData('text/plain', st.code); e.preventDefault(); return; }
+  }
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0 || sel.isCollapsed || !e.clipboardData) return;
   const r = sel.getRangeAt(0);

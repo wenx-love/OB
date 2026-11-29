@@ -414,8 +414,14 @@ function init(): void {
 
   edTabs.forEach((b) =>
     b.addEventListener('click', () => {
-      activeEditor = b.dataset.target === 'recovered' ? 'recovered' : 'original';
+      const next: EditorId = b.dataset.target === 'recovered' ? 'recovered' : 'original';
+      // 2026-11-29 用户改进 3：单栏时开着同步，切过去的那一栏显示同一段代码（按原文位置对齐，与切换前那一栏顶上的代码同高）
+      const from = activeEditor === 'original' ? codeOriginal : codeRecovered;
+      const to = next === 'original' ? codeOriginal : codeRecovered;
+      const anchor = next !== activeEditor && prefs.sync && codePanels.dataset.layout === 'tabs' ? (globalThis as any).__obPaneAnchor?.(from) : null;
+      activeEditor = next;
       renderEditors();
+      if (anchor) requestAnimationFrame(() => (globalThis as any).__obPaneAlign?.(to, anchor));
     }),
   );
 
@@ -545,7 +551,8 @@ function init(): void {
   });
   // 单栏模式下还原完成后自动切到还原代码
   mirrorText('stats-recovered', (t) => {
-    if (t.includes('次转换') && codePanels.dataset.layout === 'tabs') {
+    // 正在原始代码里搜索时不切走（2026-11-29 用户反馈：搜索框和高亮不见了）
+    if (t.includes('次转换') && codePanels.dataset.layout === 'tabs' && !panelOriginal.classList.contains('searching')) {
       activeEditor = 'recovered';
       renderEditors();
     }
