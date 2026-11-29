@@ -240,6 +240,8 @@ export interface SemanticPlanItem {
   name: string | null;
   /** 证据摘要：字段、位置、请求、匹配方式、断点次数 */
   facts: string[];
+  /** structural 的依据（注释里写在原名后面），缺省为「推测（按代码结构）」 */
+  basis?: string;
 }
 
 const WHERE_LABEL: Record<WireWhere, string> = { body: '正文字段', form: '表单字段', query: '查询参数', header: '请求头', 'raw-body': '整段正文' };
@@ -497,7 +499,7 @@ export function applySemanticNames(ast: File, plan: SemanticPlanItem[], toOrigin
     const head = item.status === 'named'
       ? (renamedTo ? '原名 ' + item.original + '：' : '阅读名 ' + item.name + '（未改名：' + reason + '）：')
       : item.status === 'structural'
-        ? (renamedTo ? '原名 ' + item.original + '，推测（按代码结构）：' : '推测阅读名 ' + item.name + '（未改名：' + reason + '）：')
+        ? (renamedTo ? '原名 ' + item.original + '，' + (item.basis ?? '推测（按代码结构）') + '：' : '推测阅读名 ' + item.name + '（未改名：' + reason + '）：')
         : item.status === 'conflict' ? '不改名，' : '推测，不改名：';
     const note = head + item.facts.join('；');
     t.addComment(b.identifier, 'trailing', NOTE_MARK + out.length, false);

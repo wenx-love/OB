@@ -39,6 +39,7 @@ import { inlineReadOnlyObjects, type ObjectRejection } from './transforms/read-o
 import type { File } from '@babel/types';
 import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from './eval-annotate.js';
 import { applySemanticNames, moveNotesToLineEnd, type SemanticPlanItem } from './semantic-names.js';
+import { apiRoleNames } from './api-roles.js';
 import { getScriptAst } from './capture-validation.js';
 
 export type RestoredViewRule =
@@ -247,7 +248,17 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
 
   // 4. Phase 5：线上请求证据支持的变量改成字段名，声明处注明原名与证据；证据不足的只加注释（见 semantic-names.ts）
   const semanticRenames: RestoredView['semanticRenames'] = [];
-  const semanticRecords = applySemanticNames(ast as any, opts.semanticPlan ?? [], mapStart);
+  // 语义还原：按加密库的参数约定起名（整份脚本，不需要断点）。线上证据优先；同一个变量上的「按代码结构」推测让位给它
+  let apiItems: ReturnType<typeof apiRoleNames> = [];
+  try { apiItems = apiRoleNames(ast as any, mapStart); } catch { apiItems = []; }
+  const plan0 = opts.semanticPlan ?? [];
+  const wireAt = new Set(plan0.filter((p) => p.status !== 'structural').map((p) => p.declStart));
+  const apiAt = new Set(apiItems.map((a) => a.declStart));
+  const plan: SemanticPlanItem[] = [
+    ...plan0.filter((p) => !(p.status === 'structural' && apiAt.has(p.declStart))),
+    ...apiItems.filter((a) => !wireAt.has(a.declStart)).map((a) => ({ declStart: a.declStart, original: a.original, status: 'structural' as const, name: a.name, facts: a.facts, basis: '按加密库的参数约定' })),
+  ].sort((a, b) => a.declStart - b.declStart);
+  const semanticRecords = applySemanticNames(ast as any, plan, mapStart);
   for (const rec of semanticRecords) {
     if (rec.renamedTo) semanticRenames.push({ original: rec.item.original, renamedTo: rec.renamedTo, declStart: rec.item.declStart });
     const pos = toLineCol(origLines, rec.item.declStart);

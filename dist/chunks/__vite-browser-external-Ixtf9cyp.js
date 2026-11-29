@@ -2652,7 +2652,7 @@ function applySemanticNames(ast, plan, toOriginal) {
         renamedTo = n;
       }
     }
-    const head = item.status === "named" ? renamedTo ? "原名 " + item.original + "：" : "阅读名 " + item.name + "（未改名：" + reason + "）：" : item.status === "structural" ? renamedTo ? "原名 " + item.original + "，推测（按代码结构）：" : "推测阅读名 " + item.name + "（未改名：" + reason + "）：" : item.status === "conflict" ? "不改名，" : "推测，不改名：";
+    const head = item.status === "named" ? renamedTo ? "原名 " + item.original + "：" : "阅读名 " + item.name + "（未改名：" + reason + "）：" : item.status === "structural" ? renamedTo ? "原名 " + item.original + "，" + (item.basis ?? "推测（按代码结构）") + "：" : "推测阅读名 " + item.name + "（未改名：" + reason + "）：" : item.status === "conflict" ? "不改名，" : "推测，不改名：";
     const note = head + item.facts.join("；");
     libExports$1.addComment(b.identifier, "trailing", NOTE_MARK + out.length, false);
     out.push({ item, renamedTo, reason, derivedStart, note });

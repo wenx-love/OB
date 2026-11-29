@@ -1,5 +1,5 @@
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { A as analyzeCallDeterminism, B as isStaticValue, t as traverse$3, C as rec, l as generate, D as generateCode, E as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, F as literalTextOf, G as libExports$1, H as annotateEvalStrings, I as attachEvalAnnotations, J as applySemanticNames, K as generateCodeWithLineOrigins, L as moveNotesToLineEnd } from "./chunks/__vite-browser-external-fSWW8VG_.js";
+import { A as analyzeCallDeterminism, B as isStaticValue, t as traverse$3, C as rec, l as generate, D as generateCode, E as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, F as literalTextOf, G as libExports$1, H as annotateEvalStrings, I as attachEvalAnnotations, J as applySemanticNames, K as generateCodeWithLineOrigins, L as moveNotesToLineEnd } from "./chunks/__vite-browser-external-Ixtf9cyp.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -2009,6 +2009,208 @@ function inlineReadOnlyObjects(ast) {
   }
   return { applied, rejected, proven };
 }
+const CIPHERS = /* @__PURE__ */ new Set(["AES", "DES", "TripleDES", "RC4", "Rabbit", "RabbitLegacy", "SM4"]);
+const HASHES = /* @__PURE__ */ new Set(["MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA512", "SHA3", "RIPEMD160"]);
+const ENC_SUFFIX = { Utf8: "Text", Latin1: "Text", Utf16: "Text", Utf16LE: "Text", Hex: "Hex", Base64: "Base64", Base64url: "Base64url" };
+function pathOf(n) {
+  if (libExports.isIdentifier(n)) return n.name;
+  if (libExports.isMemberExpression(n)) {
+    const o = pathOf(n.object);
+    const p = !n.computed && libExports.isIdentifier(n.property) ? n.property.name : libExports.isStringLiteral(n.property) ? n.property.value : null;
+    return o && p ? o + "." + p : null;
+  }
+  return null;
+}
+function rootOf(n) {
+  let x = n;
+  while (libExports.isMemberExpression(x)) x = x.object;
+  return libExports.isIdentifier(x) ? x : null;
+}
+function globalRoot(p, name) {
+  const b = p.scope.getBinding(name);
+  return !b || b.scope.path.isProgram();
+}
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+function apiRoleNames(ast, toOriginal) {
+  const got = /* @__PURE__ */ new Map();
+  const record2 = (b, name, fact) => {
+    let e = got.get(b);
+    if (!e) {
+      e = { names: /* @__PURE__ */ new Set(), facts: [] };
+      got.set(b, e);
+    }
+    e.names.add(name);
+    if (!e.facts.includes(fact)) e.facts.push(fact);
+  };
+  const definition = (b) => {
+    if (b.path.isVariableDeclarator()) {
+      const init = b.path.get("init");
+      if (init.node && b.constantViolations.length === 0) return init;
+      if (!init.node && b.constantViolations.length === 1) {
+        const v = b.constantViolations[0];
+        if (v.isAssignmentExpression({ operator: "=" })) return v.get("right");
+      }
+    }
+    return null;
+  };
+  const give = (path, role, fact, depth = 0, seen = /* @__PURE__ */ new Set()) => {
+    if (depth > 8 || !path.node) return;
+    if (path.isIdentifier()) {
+      const b = path.scope.getBinding(path.node.name);
+      if (!b || seen.has(b)) return;
+      seen.add(b);
+      const def = definition(b);
+      if (def && def.isCallExpression() && pathOf(def.node.callee) === "CryptoJS.lib.CipherParams.create" && role === "ciphertext") {
+        record2(b, "cipherParams", fact + "（由 CryptoJS.lib.CipherParams.create 包装的密文）");
+        give(def, role, fact, depth + 1, seen);
+        return;
+      }
+      let extra = "";
+      if (/^(key|iv)/.test(role) && b.constant && !b.scope.path.isProgram()) {
+        const useFn = path.getFunctionParent();
+        const local = !!useFn && b.scope.getFunctionParent() === useFn.scope;
+        if (!local) extra = "；外层变量，从未重新赋值，固定不变";
+        else if (def && def.isCallExpression()) {
+          const a0 = def.node.arguments[0];
+          const src = libExports.isIdentifier(a0) ? def.scope.getBinding(a0.name) : void 0;
+          if (src && src.constant && !src.scope.path.isProgram() && src.scope.getFunctionParent() !== useFn.scope) extra = "；由固定不变的 " + a0.name + "（外层变量）转换而来，每次调用都一样";
+        }
+      }
+      record2(b, role, fact + extra);
+      if (def) give(def, role, fact, depth + 1, seen);
+      return;
+    }
+    if (path.isCallExpression()) {
+      const cp = pathOf(path.node.callee);
+      const root = rootOf(path.node.callee);
+      if (!cp || !root || root.name !== "CryptoJS" || !globalRoot(path, "CryptoJS")) return;
+      const arg0 = path.get("arguments.0");
+      let m = /^CryptoJS\.enc\.(\w+)\.parse$/.exec(cp);
+      if (m && ENC_SUFFIX[m[1]]) {
+        give(arg0, role + (ENC_SUFFIX[m[1]] === "Text" && /text$/i.test(role) ? "Str" : ENC_SUFFIX[m[1]]), fact + " 经 " + cp + " 转换前的" + (ENC_SUFFIX[m[1]] === "Text" ? "文本" : " " + m[1] + " 串"), depth + 1, seen);
+        return;
+      }
+      m = /^CryptoJS\.enc\.(\w+)\.stringify$/.exec(cp);
+      if (m && ENC_SUFFIX[m[1]]) {
+        const suf = ENC_SUFFIX[m[1]];
+        give(arg0, role.endsWith(suf) ? role.slice(0, -suf.length) : role, fact, depth + 1, seen);
+        return;
+      }
+      if (cp === "CryptoJS.lib.CipherParams.create" && role === "ciphertext") {
+        const obj = arg0;
+        if (obj && obj.isObjectExpression()) {
+          for (const prop of obj.get("properties")) {
+            if (!prop.isObjectProperty()) continue;
+            const k = libExports.isIdentifier(prop.node.key) ? prop.node.key.name : libExports.isStringLiteral(prop.node.key) ? prop.node.key.value : "";
+            if (k === "ciphertext" || k === "iv" || k === "key" || k === "salt") give(prop.get("value"), k, fact.replace(/ 的[^的]*$/, "") + " 的" + (k === "ciphertext" ? "密文" : " " + k) + "（CipherParams 里的 " + k + "）", depth + 1, seen);
+          }
+        }
+      }
+    }
+  };
+  const resultTarget = (call) => {
+    let c = call;
+    const par = c.parentPath;
+    if (par?.isMemberExpression() && par.node.object === c.node && libExports.isIdentifier(par.node.property, { name: "toString" }) && par.parentPath?.isCallExpression()) c = par.parentPath;
+    const p = c.parentPath;
+    if (p?.isVariableDeclarator() && p.node.init === c.node && libExports.isIdentifier(p.node.id)) return p.get("id");
+    if (p?.isAssignmentExpression({ operator: "=" }) && p.node.right === c.node && libExports.isIdentifier(p.node.left)) return p.get("left");
+    return null;
+  };
+  const giveResult = (call, name, fact) => {
+    const tgt = resultTarget(call);
+    if (!tgt) return;
+    const b = tgt.scope.getBinding(tgt.node.name);
+    if (b) record2(b, name, fact);
+  };
+  const nameFunction = (call, fname, fact) => {
+    const fn = call.getFunctionParent();
+    if (!fn) return;
+    const body = fn.node.body;
+    if (!libExports.isBlockStatement(body)) return;
+    const ret = body.body[body.body.length - 1];
+    if (!libExports.isReturnStatement(ret) || !ret.argument) return;
+    let r = ret.argument;
+    if (libExports.isCallExpression(r) && libExports.isMemberExpression(r.callee) && libExports.isIdentifier(r.callee.property, { name: "toString" })) r = r.callee.object;
+    const tgt = resultTarget(call);
+    const returnsIt = r === call.node || tgt && libExports.isIdentifier(r) && libExports.isIdentifier(tgt.node) && r.name === tgt.node.name;
+    if (!returnsIt) return;
+    let b;
+    const p = fn.parentPath;
+    if (fn.isFunctionDeclaration() && fn.node.id) b = fn.scope.parent?.getBinding(fn.node.id.name);
+    else if (p?.isVariableDeclarator() && libExports.isIdentifier(p.node.id)) b = p.scope.getBinding(p.node.id.name);
+    else if (p?.isAssignmentExpression({ operator: "=" }) && libExports.isIdentifier(p.node.left)) {
+      const bb = p.scope.getBinding(p.node.left.name);
+      if (bb && definition(bb)?.node === fn.node) b = bb;
+    }
+    if (b) record2(b, fname, fact);
+  };
+  traverse$3(ast, {
+    CallExpression(q) {
+      const cp = pathOf(q.node.callee);
+      if (!cp) return;
+      const root = rootOf(q.node.callee);
+      if (!root) return;
+      const args = q.get("arguments");
+      if (root.name === "CryptoJS" && globalRoot(q, "CryptoJS")) {
+        let m = /^CryptoJS\.(\w+)\.(encrypt|decrypt)$/.exec(cp);
+        if (m && CIPHERS.has(m[1])) {
+          const op = m[2];
+          if (args[0]) give(args[0], op === "encrypt" ? "plaintext" : "ciphertext", cp + " 的" + (op === "encrypt" ? "明文" : "密文") + "（第 1 个参数）");
+          if (args[1]) give(args[1], "key", cp + " 的 key（第 2 个参数）");
+          const cfg = args[2];
+          if (cfg && cfg.isObjectExpression()) {
+            for (const prop of cfg.get("properties")) {
+              if (prop.isObjectProperty() && (libExports.isIdentifier(prop.node.key, { name: "iv" }) || libExports.isStringLiteral(prop.node.key, { value: "iv" }))) give(prop.get("value"), "iv", cp + " 的 iv（配置 iv）");
+            }
+          }
+          giveResult(q, op === "encrypt" ? "encrypted" : "decrypted", cp + " 的结果（" + (op === "encrypt" ? "密文" : "解密后的明文") + "）");
+          nameFunction(q, m[1].toLowerCase() + cap(op), "函数体里调用 " + cp + " 并返回它的结果");
+          return;
+        }
+        m = /^CryptoJS\.(Hmac)?(\w+)$/.exec(cp);
+        if (m && HASHES.has(m[2])) {
+          if (args[0]) give(args[0], "message", cp + " 的输入（第 1 个参数）");
+          if (m[1] && args[1]) give(args[1], "hmacKey", cp + " 的密钥（第 2 个参数）");
+          giveResult(q, m[1] ? "hmac" : m[2].toLowerCase() + "Hash", cp + " 的结果");
+          return;
+        }
+        if (cp === "CryptoJS.PBKDF2") {
+          if (args[0]) give(args[0], "password", cp + " 的口令（第 1 个参数）");
+          if (args[1]) give(args[1], "salt", cp + " 的盐（第 2 个参数）");
+          giveResult(q, "derivedKey", cp + " 的结果（派生出的密钥）");
+        }
+        return;
+      }
+      const callee = q.node.callee;
+      if (libExports.isMemberExpression(callee) && libExports.isIdentifier(callee.object) && !callee.computed && libExports.isIdentifier(callee.property)) {
+        const ib = q.scope.getBinding(callee.object.name);
+        const def = ib ? definition(ib) : null;
+        if (!def || !def.isNewExpression() || !libExports.isIdentifier(def.node.callee, { name: "JSEncrypt" }) || !globalRoot(def, "JSEncrypt")) return;
+        const meth = callee.property.name;
+        if (ib) record2(ib, "rsa", "new JSEncrypt() 的实例");
+        if (meth === "setPublicKey" && args[0]) give(args[0], "publicKey", "JSEncrypt.setPublicKey 的公钥");
+        if (meth === "setPrivateKey" && args[0]) give(args[0], "privateKey", "JSEncrypt.setPrivateKey 的私钥");
+        if (meth === "encrypt") {
+          if (args[0]) give(args[0], "plaintext", "JSEncrypt.encrypt 的明文");
+          giveResult(q, "encrypted", "JSEncrypt.encrypt 的结果（RSA 密文）");
+        }
+        if (meth === "decrypt") {
+          if (args[0]) give(args[0], "ciphertext", "JSEncrypt.decrypt 的密文");
+          giveResult(q, "decrypted", "JSEncrypt.decrypt 的结果");
+        }
+      }
+    }
+  });
+  const out = [];
+  for (const [b, e] of got) {
+    if (e.names.size !== 1 || typeof b.identifier.start !== "number") continue;
+    const o = toOriginal(b.identifier.start);
+    if (!o.exact) continue;
+    out.push({ declStart: o.offset, original: b.identifier.name, name: [...e.names][0], facts: e.facts.slice(0, 3) });
+  }
+  return out.sort((a, b) => a.declStart - b.declStart);
+}
 const EXCLUDED_RULES = [
   { rule: "string-decoder", reason: "按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数" },
   { rule: "inline-proxy", reason: "代理函数内联改变调用形态，无法逐位置证明与原调用等价" },
@@ -2139,7 +2341,20 @@ async function buildRestoredView(script, dry, opts = {}) {
     }
   });
   const semanticRenames = [];
-  const semanticRecords = applySemanticNames(ast, opts.semanticPlan ?? [], mapStart);
+  let apiItems = [];
+  try {
+    apiItems = apiRoleNames(ast, mapStart);
+  } catch {
+    apiItems = [];
+  }
+  const plan0 = opts.semanticPlan ?? [];
+  const wireAt = new Set(plan0.filter((p) => p.status !== "structural").map((p) => p.declStart));
+  const apiAt = new Set(apiItems.map((a) => a.declStart));
+  const plan = [
+    ...plan0.filter((p) => !(p.status === "structural" && apiAt.has(p.declStart))),
+    ...apiItems.filter((a) => !wireAt.has(a.declStart)).map((a) => ({ declStart: a.declStart, original: a.original, status: "structural", name: a.name, facts: a.facts, basis: "按加密库的参数约定" }))
+  ].sort((a, b) => a.declStart - b.declStart);
+  const semanticRecords = applySemanticNames(ast, plan, mapStart);
   for (const rec2 of semanticRecords) {
     if (rec2.renamedTo) semanticRenames.push({ original: rec2.item.original, renamedTo: rec2.renamedTo, declStart: rec2.item.declStart });
     const pos = toLineCol(origLines, rec2.item.declStart);
