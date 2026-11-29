@@ -344,13 +344,6 @@ function init(): void {
     if (!wheelRaf) wheelRaf = requestAnimationFrame(wheelStep);
   };
   codePanels.addEventListener('wheel', onWheel, { passive: false });
-  // 行号栏只在横向滚开时吸附（见 panel.css 的 .hscrolled）：只在越过最左边时切换一次
-  for (const p of panes) {
-    p.addEventListener('scroll', () => {
-      const h = p.scrollLeft > 0;
-      if (h !== p.classList.contains('hscrolled')) p.classList.toggle('hscrolled', h);
-    }, { passive: true });
-  }
 
   const renderSync = (): void => {
     btnSync.classList.toggle('active', prefs.sync);

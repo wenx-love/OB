@@ -70,6 +70,37 @@ async function getCacheKey(): Promise<string> {
   });
 }
 
+// 2026-11-29 用户要求：同一个网站再打开插件时，自动选中上次分析的文件（不再总是第一个）。
+// 只记用户亲手点选的文件（自动选中的第一个不算），按网站（location.origin）分别记。
+let userPicked = false;
+async function lastPickKey(): Promise<string> {
+  return (await getCacheKey()).replace('ob_recover_scripts_', 'ob_recover_last_pick_');
+}
+async function rememberPick(url: string): Promise<void> {
+  try { await chrome.storage.local.set({ [await lastPickKey()]: { url, ts: Date.now() } }); } catch { /* 存不下也不影响使用 */ }
+}
+async function lastPickedUrl(): Promise<string | null> {
+  try {
+    const key = await lastPickKey();
+    const v = (await chrome.storage.local.get(key))[key];
+    return v && typeof v.url === 'string' ? v.url : null;
+  } catch { return null; }
+}
+function pickScript(script: Script, li?: HTMLElement): void {
+  userPicked = true;
+  void rememberPick(script.url);
+  selectScript(script, li);
+}
+/** 新捕获到的脚本正是这个网站上次分析的文件，而用户这次还没点选过：自动选中它 */
+async function restoreLastPick(script: Script, li: HTMLElement): Promise<void> {
+  if (userPicked || activeScript === script) return;
+  const url = await lastPickedUrl();
+  if (url && url === script.url && !userPicked && scripts.includes(script)) {
+    selectScript(script, li);
+    setStatus('已选中这个网站上次分析的文件：' + shortUrl(url));
+  }
+}
+
 async function saveScriptsToCache(): Promise<void> {
   const key = await getCacheKey();
   const data = scripts.map(s => ({
@@ -113,13 +144,13 @@ async function loadScriptsFromCache(): Promise<boolean> {
     const li = document.createElement('li');
     li.innerHTML = `<span class="script-name">${esc(shortUrl(s.url))}</span><span class="script-size">${formatBytes(s.size)}</span>`;
     li.title = s.url;
-    li.addEventListener('click', () => selectScript(s, li));
+    li.addEventListener('click', () => pickScript(s, li));
     scriptListEl.appendChild(li);
   }
   scriptCountEl.textContent = String(scripts.length);
 
-  // 选中上次选中的文件
-  const lastUrl = cached.lastSelectedUrl;
+  // 选中上次选中的文件（优先用用户亲手点选的记录）
+  const lastUrl = (await lastPickedUrl()) || cached.lastSelectedUrl;
   let target = scripts[0];
   if (lastUrl) {
     const found = scripts.find(s => s.url === lastUrl);
@@ -195,6 +226,7 @@ function refreshDocumentIdentity(): void {
 function resetForNewDocument(): void {
   scripts.length = 0;
   activeScript = null;
+  userPicked = false;
   scriptListEl.innerHTML = '';
   scriptCountEl.textContent = '0';
   codeOriginal.textContent = '';
@@ -245,10 +277,11 @@ function addScript(url: string, source: string): void {
   const li = document.createElement('li');
   li.innerHTML = `<span class="script-name">${esc(shortUrl(url))}</span><span class="script-size">${formatBytes(source.length)}</span>`;
   li.title = url;
-  li.addEventListener('click', () => selectScript(script, li));
+  li.addEventListener('click', () => pickScript(script, li));
   scriptListEl.appendChild(li);
 
   if (scripts.length === 1) selectScript(script, li);
+  void restoreLastPick(script, li);
   setStatus(`捕获: ${shortUrl(url)}`);
   saveScriptsToCache();
 }
@@ -722,58 +755,36 @@ function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string): void {
 
 // ── 双击选中高亮同名标识符 ──
 
-let selHighlights: HTMLElement[] = [];
+// 选中一个词时，两栏里同一个词的其他出现处标成灰底（选中的那一处本身是黄色选区）。
+// 用 CSS Custom Highlight，不改 DOM：以前把每处都包进 span，会拆掉选区所在的文本节点，也要在近万行里改 DOM
+const WORD_HL = 'ob-word';
 
 function clearSelHighlights(): void {
-  for (const el of selHighlights) {
-    const parent = el.parentNode;
-    if (parent) {
-      parent.replaceChild(document.createTextNode(el.textContent || ''), el);
-      parent.normalize();
-    }
-  }
-  selHighlights = [];
-  refreshBraceHighlight();
+  (globalThis as any).CSS?.highlights?.delete(WORD_HL);
 }
 
-function highlightWordInPre(pre: HTMLPreElement, word: string): void {
+function highlightWordInPre(pres: HTMLPreElement[], word: string): void {
+  const reg = (globalThis as any).CSS?.highlights;
+  const HighlightCtor = (globalThis as any).Highlight;
+  if (!reg || !HighlightCtor) return;
   const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = new RegExp(`(?<![a-zA-Z0-9_$])${escaped}(?![a-zA-Z0-9_$])`, 'g');
-
-  const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
-  const textNodes: Text[] = [];
-  let node: Text | null;
-  while ((node = walker.nextNode() as Text | null)) textNodes.push(node);
-
-  // 从后往前处理避免偏移错位
-  for (let i = textNodes.length - 1; i >= 0; i--) {
-    const tn = textNodes[i];
-    const text = tn.textContent || '';
-    re.lastIndex = 0;
-    const parts: (string | HTMLElement)[] = [];
-    let lastIdx = 0;
-    let m: RegExpExecArray | null;
-
-    while ((m = re.exec(text)) !== null) {
-      if (m.index > lastIdx) parts.push(text.slice(lastIdx, m.index));
-      const span = document.createElement('span');
-      span.className = 'sel-highlight';
-      span.textContent = m[0];
-      parts.push(span);
-      selHighlights.push(span);
-      lastIdx = m.index + m[0].length;
+  const ranges: Range[] = [];
+  for (const pre of pres) {
+    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+    for (let tn = walker.nextNode() as Text | null; tn; tn = walker.nextNode() as Text | null) {
+      const text = tn.data;
+      if (text.indexOf(word) < 0) continue;
+      re.lastIndex = 0;
+      for (let m = re.exec(text); m; m = re.exec(text)) {
+        const r = document.createRange();
+        r.setStart(tn, m.index);
+        r.setEnd(tn, m.index + m[0].length);
+        ranges.push(r);
+      }
     }
-
-    if (parts.length === 0) continue;
-    if (lastIdx < text.length) parts.push(text.slice(lastIdx));
-
-    const frag = document.createDocumentFragment();
-    for (const p of parts) {
-      frag.appendChild(typeof p === 'string' ? document.createTextNode(p) : p);
-    }
-    tn.parentNode!.replaceChild(frag, tn);
   }
-  refreshBraceHighlight();
+  if (ranges.length > 0) reg.set(WORD_HL, new HighlightCtor(...ranges));
 }
 
 // 监听选择变化
@@ -791,8 +802,7 @@ document.addEventListener('selectionchange', () => {
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
 
     // 在两个代码面板中都高亮
-    highlightWordInPre(codeOriginal, word);
-    highlightWordInPre(codeRecovered, word);
+    highlightWordInPre([codeOriginal, codeRecovered], word);
   }, 150);
 });
 
@@ -962,6 +972,15 @@ for (const [id, state] of Object.entries(searchStates)) {
   state.input.addEventListener('input', (e: Event) => {
     clearTimeout(timer);
     if ((e as InputEvent).isComposing) return;
+    // 超过 2 万行的大文件里只输入了 1 个字符时不自动搜索（单个字母有成千上万处匹配，一次要卡几百毫秒到一秒多）；
+    // 先清掉上一次的结果，按回车仍会搜
+    const v = state.input.value;
+    if (v.length === 1 && state.pre.querySelectorAll('tr.code-row').length > 20000) {
+      clearSearch(id);
+      searchedQuery.delete(id);
+      state.countEl.textContent = '';
+      return;
+    }
     timer = setTimeout(() => doSearch(id), 250);
   });
   state.input.addEventListener('compositionend', () => {
@@ -980,7 +999,11 @@ for (const [id, state] of Object.entries(searchStates)) {
       state.input.value = '';
       clearSearch(id);
       state.countEl.textContent = '';
+      // Esc 只用来关搜索框：不让它再传给 DevTools（DevTools 会用 Esc 开关控制台抽屉、把焦点带走）
+      e.preventDefault();
+      e.stopPropagation();
       state.input.blur();
+      closeSearchBox(id, true);
     }
   });
 }
@@ -995,23 +1018,35 @@ document.querySelectorAll('.search-nav').forEach((btn) => {
 });
 
 // / 快捷键打开搜索
+// 2026-11-29 用户要求：两栏顶上的标题、搜索一行默认不显示；按 / 或 Ctrl+F 在正在看的那一栏右上角弹出搜索框，Esc 关闭
+let lastPane: 'original' | 'recovered' | null = null;
+codeOriginal.addEventListener('focus', () => { lastPane = 'original'; });
+codeRecovered.addEventListener('focus', () => { lastPane = 'recovered'; });
+function openSearch(): void {
+  const recoveredVisible = codeRecovered.textContent && codeRecovered.textContent !== '点击 "还原" 按钮处理该脚本';
+  const id = lastPane ?? (recoveredVisible ? 'recovered' : 'original');
+  const other = id === 'recovered' ? 'original' : 'recovered';
+  closeSearchBox(other, false);
+  const target = searchStates[id];
+  target.input.closest('.code-panel')?.classList.add('searching');
+  target.input.focus();
+  target.input.select();
+}
+function closeSearchBox(id: string, refocus: boolean): void {
+  const state = searchStates[id];
+  const panel = state.input.closest('.code-panel');
+  if (!panel || !panel.classList.contains('searching')) return;
+  panel.classList.remove('searching');
+  if (refocus) setTimeout(() => state.pre.focus({ preventScroll: true }), 0);
+}
 document.addEventListener('keydown', (e: KeyboardEvent) => {
-  if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    const tag = (e.target as HTMLElement)?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-    e.preventDefault();
-    const recoveredVisible = codeRecovered.textContent && codeRecovered.textContent !== '点击 "还原" 按钮处理该脚本';
-    const target = recoveredVisible ? searchStates.recovered : searchStates.original;
-    target.input.focus();
-    target.input.select();
-  }
-  if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
-    e.preventDefault();
-    const recoveredVisible = codeRecovered.textContent && codeRecovered.textContent !== '点击 "还原" 按钮处理该脚本';
-    const target = recoveredVisible ? searchStates.recovered : searchStates.original;
-    target.input.focus();
-    target.input.select();
-  }
+  const isSlash = e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey;
+  const isFind = (e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F');
+  if (!isSlash && !isFind) return;
+  const tag = (e.target as HTMLElement)?.tagName;
+  if (isSlash && (tag === 'INPUT' || tag === 'TEXTAREA')) return;
+  e.preventDefault();
+  openSearch();
 });
 
 // ── 拖拽调节区域大小 ──
@@ -1030,22 +1065,26 @@ function setupResize(
 
   handle.addEventListener('mousedown', (e: MouseEvent) => {
     e.preventDefault();
-    startX = e.clientX;
+    // 两栏上下排列时（编辑区 data-layout=col）分隔条横放，按纵向拖动改两栏高度
+    const vert = !!siblingEl && handle.parentElement?.dataset.layout === 'col';
+    const pos = (ev: MouseEvent): number => (vert ? ev.clientY : ev.clientX);
+    const lo = vert ? 90 : min;
+    startX = pos(e);
     const target = getTarget();
-    startSize = target.getBoundingClientRect().width;
-    if (siblingEl) siblingStartSize = siblingEl.getBoundingClientRect().width;
+    startSize = vert ? target.getBoundingClientRect().height : target.getBoundingClientRect().width;
+    if (siblingEl) siblingStartSize = vert ? siblingEl.getBoundingClientRect().height : siblingEl.getBoundingClientRect().width;
     handle.classList.add('dragging');
 
     const total = startSize + siblingStartSize;
-    // 两栏模式下另一栏也至少保留 min
+    // 两栏模式下另一栏也至少保留最小尺寸
     const sizeAt = (ev: MouseEvent): number => {
-      const upper = siblingEl ? Math.min(max, total - min) : max;
-      return Math.max(min, Math.min(upper, startSize + (ev.clientX - startX)));
+      const upper = siblingEl ? Math.min(max, total - lo) : max;
+      return Math.max(lo, Math.min(upper, startSize + (pos(ev) - startX)));
     };
     // 拖动时只移动参考线，松手时才改尺寸（见 drag-shield.ts）
     startDrag(e, {
-      cursor: 'col-resize',
-      axis: 'x',
+      cursor: vert ? 'row-resize' : 'col-resize',
+      axis: vert ? 'y' : 'x',
       guideAt: (ev) => startX + (sizeAt(ev) - startSize),
       commit: (ev) => {
         const newSize = sizeAt(ev);

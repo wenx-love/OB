@@ -100,7 +100,9 @@ body { overflow: hidden; }
 .code-panel { flex: 1 1 0; min-width: 0; min-height: 0; }
 .code-panels[data-layout='col'] .code-panel { min-height: 90px; }
 .code-panels[data-layout='col'] .code-panel + .resize-handle + .code-panel { border-top: 1px solid var(--line); }
-.code-panels[data-layout='col'] #resize-panels,
+/* 上下排列时分隔条横放，可上下拖动（2026-11-29 用户要求） */
+.code-panels[data-layout='col'] #resize-panels { width: auto; min-width: 0; height: 5px; min-height: 5px; cursor: row-resize; }
+.code-panels[data-layout='col'] #resize-panels::after { left: 0; right: 0; top: -3px; bottom: -3px; }
 .code-panels[data-layout='tabs'] #resize-panels { display: none; }
 .code-panels[data-layout='tabs'][data-active='original'] #panel-recovered { display: none; }
 .code-panels[data-layout='tabs'][data-active='recovered'] #panel-original { display: none; }
@@ -190,7 +192,9 @@ body { overflow: hidden; }
 .code-row:hover { background: #f5f8fe; }
 .line-num { background: #f7f8fa; color: #a1a3ab; border-right: 1px solid #ebecf0; }
 .sel-highlight { background: #e1e6f0; }
-.code-content ::selection { background: #a6d2ff; }
+/* 2026-11-29 用户要求：选中（含双击选词）为黄色，同一个词的其他出现处为灰色 */
+.code-content ::selection { background: #ffe066; }
+::highlight(ob-word) { background-color: #dfe1e5; }
 .code-content::-webkit-scrollbar-track { background: #ffffff; }
 .code-content::-webkit-scrollbar-thumb { background: #d0d3d9; border-radius: 6px; }
 .code-content::-webkit-scrollbar-thumb:hover { background: #b6bac2; }
@@ -224,7 +228,6 @@ body { overflow: hidden; }
 .code-content { position: relative; }
 .code-content:focus { outline: none; }
 .line-code { cursor: text; }
-.line-num { z-index: 2; }
 .scope-guides { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; user-select: none; z-index: 1; }
 .scope-guide { position: absolute; width: 1px; background: #e3e6ec; }
 .scope-guide.active { background: #7f9fd3; }
@@ -232,3 +235,13 @@ body { overflow: hidden; }
 .code-caret.on { display: block; animation: code-caret-blink 1.06s steps(1) infinite; }
 @keyframes code-caret-blink { 50% { opacity: 0; } }
 ::highlight(ob-brace) { background-color: #d9dce2; }
+
+/* 2026-11-29 用户要求：两栏顶上的标题、搜索一行默认不显示；按 / 或 Ctrl+F 时在那一栏右上角弹出搜索框（panel.ts openSearch） */
+.code-panel { position: relative; }
+.code-panel > .code-header { display: none; }
+.code-panel.searching > .code-header { display: flex; position: absolute; top: 6px; right: 18px; z-index: 6; height: 32px; width: 300px; max-width: calc(100% - 60px); background: #ffffff; border: 1px solid #d0d3d9; border-radius: 6px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14); }
+.code-panel.searching > .code-header h4, .code-panel.searching > .code-header .code-stats { display: none; }
+.code-panel.searching > .code-header .search-box { justify-content: flex-start; }
+.code-panel.searching > .code-header .search-box input { max-width: none; }
+/* 横向滚开时贴在左边的行号覆盖层（code-reading.ts）：整栏一个元素，代替近万个 sticky 行号格子 */
+.gutter-overlay { position: absolute; left: 0; visibility: hidden; contain: layout paint; z-index: 2; box-sizing: border-box; padding: 0 12px 0 8px; white-space: pre; text-align: right; background: #f7f8fa; color: #a1a3ab; border-right: 1px solid #ebecf0; pointer-events: none; user-select: none; }

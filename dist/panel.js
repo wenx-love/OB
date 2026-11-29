@@ -187,11 +187,13 @@ let listening = false;
 function stateOf(pre) {
   let st = states.get(pre);
   if (st) return st;
-  st = { pre, code: null, starts: [0], partner: /* @__PURE__ */ new Map(), guideOf: /* @__PURE__ */ new Map(), layer: null, caret: null, rh: 0, ox: 0, measured: false, goalCol: null };
+  st = { pre, code: null, starts: [0], partner: /* @__PURE__ */ new Map(), guideOf: /* @__PURE__ */ new Map(), layer: null, gutter: null, caret: null, rh: 0, ox: 0, measured: false, goalCol: null };
   states.set(pre, st);
   pre.tabIndex = 0;
   pre.addEventListener("keydown", (e) => onKey(st, e));
+  pre.addEventListener("dblclick", () => trimWordSelection(st));
   pre.addEventListener("focus", refreshCaret);
+  pre.addEventListener("scroll", () => syncGutter(st), { passive: true });
   pre.addEventListener("blur", refreshCaret);
   new ResizeObserver(() => {
     if (st.code !== null) {
@@ -214,6 +216,7 @@ function reset(st) {
   st.partner.clear();
   st.guideOf.clear();
   st.layer = null;
+  st.gutter = null;
   st.caret = null;
   if (active && active.st === st) setActive(null);
 }
@@ -244,7 +247,16 @@ function codeRendered(pre, code) {
   const caret = document.createElement("div");
   caret.className = "code-caret";
   caret.setAttribute("aria-hidden", "true");
-  pre.append(layer, caret);
+  const gutter = document.createElement("div");
+  gutter.className = "gutter-overlay";
+  gutter.setAttribute("aria-hidden", "true");
+  const nLines = st.starts.length;
+  const gw = String(nLines).length;
+  const nums = new Array(nLines);
+  for (let i = 0; i < nLines; i++) nums[i] = String(i + 1).padStart(gw, " ");
+  gutter.textContent = nums.join("\n");
+  pre.append(layer, caret, gutter);
+  st.gutter = gutter;
   st.layer = layer;
   st.caret = caret;
   st.measured = false;
@@ -271,7 +283,24 @@ function measure(st) {
   layer.style.top = fr.top - pr.top - pre.clientTop + pre.scrollTop + "px";
   layer.style.setProperty("--rh", rh + "px");
   layer.style.setProperty("--ox", st.ox + "px");
+  if (st.gutter) {
+    st.gutter.style.top = layer.style.top;
+    st.gutter.style.lineHeight = rh + "px";
+    st.gutter.style.width = first.cells[0].getBoundingClientRect().width + "px";
+    syncGutter(st);
+  }
   st.measured = true;
+}
+function syncGutter(st) {
+  const g2 = st.gutter;
+  if (!g2) return;
+  const x = st.pre.scrollLeft;
+  const on = x > 0;
+  if (on) g2.style.transform = "translateX(" + x + "px)";
+  if (on !== (g2.dataset.on === "1")) {
+    g2.dataset.on = on ? "1" : "0";
+    g2.style.visibility = on ? "visible" : "hidden";
+  }
 }
 function rowOf(st, line) {
   const tb = st.pre.querySelector(".code-table tbody");
@@ -546,6 +575,21 @@ function ensureVisible(st, line, col) {
   const gutter = Math.max(0, st.ox - 16);
   if (box.x < pre.scrollLeft + gutter + 8) pre.scrollLeft = Math.max(0, box.x - gutter - 40);
   else if (box.x > pre.scrollLeft + pre.clientWidth - 8) pre.scrollLeft = box.x - pre.clientWidth + 40;
+}
+function trimWordSelection(st) {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed || st.code === null) return;
+  const r = sel.getRangeAt(0);
+  const a = posFromDom(st, r.startContainer, r.startOffset);
+  const b = posFromDom(st, r.endContainer, r.endOffset);
+  if (!a || !b || a.line !== b.line) return;
+  const text = st.code.slice(st.starts[a.line] + a.col, st.starts[b.line] + b.col);
+  const lead = text.length - text.trimStart().length;
+  const trail = text.length - text.trimEnd().length;
+  if (lead === 0 && trail === 0 || lead + trail >= text.length) return;
+  const s = domFromPos(st, a.line, a.col + lead);
+  const e = domFromPos(st, b.line, b.col - trail);
+  if (s && e) sel.setBaseAndExtent(s.node, s.offset, e.node, e.offset);
 }
 function onCopy(e) {
   const sel = window.getSelection();
@@ -878,12 +922,6 @@ function init() {
     if (!wheelRaf) wheelRaf = requestAnimationFrame(wheelStep);
   };
   codePanels.addEventListener("wheel", onWheel, { passive: false });
-  for (const p of panes) {
-    p.addEventListener("scroll", () => {
-      const h = p.scrollLeft > 0;
-      if (h !== p.classList.contains("hscrolled")) p.classList.toggle("hscrolled", h);
-    }, { passive: true });
-  }
   const renderSync = () => {
     btnSync.classList.toggle("active", prefs.sync);
     btnSync.setAttribute("aria-pressed", String(prefs.sync));
@@ -2743,6 +2781,38 @@ async function getCacheKey() {
     });
   });
 }
+let userPicked = false;
+async function lastPickKey() {
+  return (await getCacheKey()).replace("ob_recover_scripts_", "ob_recover_last_pick_");
+}
+async function rememberPick(url) {
+  try {
+    await chrome.storage.local.set({ [await lastPickKey()]: { url, ts: Date.now() } });
+  } catch {
+  }
+}
+async function lastPickedUrl() {
+  try {
+    const key = await lastPickKey();
+    const v = (await chrome.storage.local.get(key))[key];
+    return v && typeof v.url === "string" ? v.url : null;
+  } catch {
+    return null;
+  }
+}
+function pickScript(script, li) {
+  userPicked = true;
+  void rememberPick(script.url);
+  selectScript(script, li);
+}
+async function restoreLastPick(script, li) {
+  if (userPicked || activeScript === script) return;
+  const url = await lastPickedUrl();
+  if (url && url === script.url && !userPicked && scripts.includes(script)) {
+    selectScript(script, li);
+    setStatus("已选中这个网站上次分析的文件：" + shortUrl(url));
+  }
+}
 async function saveScriptsToCache() {
   const key = await getCacheKey();
   const data = scripts.map((s) => ({
@@ -2782,11 +2852,11 @@ async function loadScriptsFromCache() {
     const li = document.createElement("li");
     li.innerHTML = `<span class="script-name">${esc(shortUrl(s.url))}</span><span class="script-size">${formatBytes(s.size)}</span>`;
     li.title = s.url;
-    li.addEventListener("click", () => selectScript(s, li));
+    li.addEventListener("click", () => pickScript(s, li));
     scriptListEl.appendChild(li);
   }
   scriptCountEl.textContent = String(scripts.length);
-  const lastUrl = cached.lastSelectedUrl;
+  const lastUrl = await lastPickedUrl() || cached.lastSelectedUrl;
   let target = scripts[0];
   if (lastUrl) {
     const found = scripts.find((s) => s.url === lastUrl);
@@ -2855,6 +2925,7 @@ function refreshDocumentIdentity() {
 function resetForNewDocument() {
   scripts.length = 0;
   activeScript = null;
+  userPicked = false;
   scriptListEl.innerHTML = "";
   scriptCountEl.textContent = "0";
   codeOriginal.textContent = "";
@@ -2901,9 +2972,10 @@ function addScript(url, source) {
   const li = document.createElement("li");
   li.innerHTML = `<span class="script-name">${esc(shortUrl(url))}</span><span class="script-size">${formatBytes(source.length)}</span>`;
   li.title = url;
-  li.addEventListener("click", () => selectScript(script, li));
+  li.addEventListener("click", () => pickScript(script, li));
   scriptListEl.appendChild(li);
   if (scripts.length === 1) selectScript(script, li);
+  void restoreLastPick(script, li);
   setStatus(`捕获: ${shortUrl(url)}`);
   saveScriptsToCache();
 }
@@ -3297,50 +3369,32 @@ function renderCodeWithLineNumbers(pre, code) {
   pre.innerHTML = html;
   codeRendered(pre, code);
 }
-let selHighlights = [];
+const WORD_HL = "ob-word";
 function clearSelHighlights() {
-  for (const el of selHighlights) {
-    const parent = el.parentNode;
-    if (parent) {
-      parent.replaceChild(document.createTextNode(el.textContent || ""), el);
-      parent.normalize();
-    }
-  }
-  selHighlights = [];
-  refreshBraceHighlight();
+  globalThis.CSS?.highlights?.delete(WORD_HL);
 }
-function highlightWordInPre(pre, word) {
+function highlightWordInPre(pres, word) {
+  const reg = globalThis.CSS?.highlights;
+  const HighlightCtor = globalThis.Highlight;
+  if (!reg || !HighlightCtor) return;
   const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const re = new RegExp(`(?<![a-zA-Z0-9_$])${escaped}(?![a-zA-Z0-9_$])`, "g");
-  const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
-  const textNodes = [];
-  let node;
-  while (node = walker.nextNode()) textNodes.push(node);
-  for (let i = textNodes.length - 1; i >= 0; i--) {
-    const tn = textNodes[i];
-    const text = tn.textContent || "";
-    re.lastIndex = 0;
-    const parts = [];
-    let lastIdx = 0;
-    let m;
-    while ((m = re.exec(text)) !== null) {
-      if (m.index > lastIdx) parts.push(text.slice(lastIdx, m.index));
-      const span2 = document.createElement("span");
-      span2.className = "sel-highlight";
-      span2.textContent = m[0];
-      parts.push(span2);
-      selHighlights.push(span2);
-      lastIdx = m.index + m[0].length;
+  const ranges = [];
+  for (const pre of pres) {
+    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+    for (let tn = walker.nextNode(); tn; tn = walker.nextNode()) {
+      const text = tn.data;
+      if (text.indexOf(word) < 0) continue;
+      re.lastIndex = 0;
+      for (let m = re.exec(text); m; m = re.exec(text)) {
+        const r = document.createRange();
+        r.setStart(tn, m.index);
+        r.setEnd(tn, m.index + m[0].length);
+        ranges.push(r);
+      }
     }
-    if (parts.length === 0) continue;
-    if (lastIdx < text.length) parts.push(text.slice(lastIdx));
-    const frag = document.createDocumentFragment();
-    for (const p of parts) {
-      frag.appendChild(typeof p === "string" ? document.createTextNode(p) : p);
-    }
-    tn.parentNode.replaceChild(frag, tn);
   }
-  refreshBraceHighlight();
+  if (ranges.length > 0) reg.set(WORD_HL, new HighlightCtor(...ranges));
 }
 let selTimer = null;
 document.addEventListener("selectionchange", () => {
@@ -3353,8 +3407,7 @@ document.addEventListener("selectionchange", () => {
     if (!word || word.length < 2 || word.length > 60 || /\s/.test(word)) return;
     const ae = document.activeElement;
     if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA")) return;
-    highlightWordInPre(codeOriginal, word);
-    highlightWordInPre(codeRecovered, word);
+    highlightWordInPre([codeOriginal, codeRecovered], word);
   }, 150);
 });
 const searchStates = {
@@ -3500,6 +3553,13 @@ for (const [id, state] of Object.entries(searchStates)) {
   state.input.addEventListener("input", (e) => {
     clearTimeout(timer);
     if (e.isComposing) return;
+    const v = state.input.value;
+    if (v.length === 1 && state.pre.querySelectorAll("tr.code-row").length > 2e4) {
+      clearSearch(id);
+      searchedQuery.delete(id);
+      state.countEl.textContent = "";
+      return;
+    }
     timer = setTimeout(() => doSearch(id), 250);
   });
   state.input.addEventListener("compositionend", () => {
@@ -3518,7 +3578,10 @@ for (const [id, state] of Object.entries(searchStates)) {
       state.input.value = "";
       clearSearch(id);
       state.countEl.textContent = "";
+      e.preventDefault();
+      e.stopPropagation();
       state.input.blur();
+      closeSearchBox(id, true);
     }
   });
 }
@@ -3529,23 +3592,38 @@ document.querySelectorAll(".search-nav").forEach((btn) => {
     navigateSearch(target, dir);
   });
 });
+let lastPane = null;
+codeOriginal.addEventListener("focus", () => {
+  lastPane = "original";
+});
+codeRecovered.addEventListener("focus", () => {
+  lastPane = "recovered";
+});
+function openSearch() {
+  const recoveredVisible = codeRecovered.textContent && codeRecovered.textContent !== '点击 "还原" 按钮处理该脚本';
+  const id = lastPane ?? (recoveredVisible ? "recovered" : "original");
+  const other = id === "recovered" ? "original" : "recovered";
+  closeSearchBox(other, false);
+  const target = searchStates[id];
+  target.input.closest(".code-panel")?.classList.add("searching");
+  target.input.focus();
+  target.input.select();
+}
+function closeSearchBox(id, refocus) {
+  const state = searchStates[id];
+  const panel = state.input.closest(".code-panel");
+  if (!panel || !panel.classList.contains("searching")) return;
+  panel.classList.remove("searching");
+  if (refocus) setTimeout(() => state.pre.focus({ preventScroll: true }), 0);
+}
 document.addEventListener("keydown", (e) => {
-  if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    const tag = e.target?.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA") return;
-    e.preventDefault();
-    const recoveredVisible = codeRecovered.textContent && codeRecovered.textContent !== '点击 "还原" 按钮处理该脚本';
-    const target = recoveredVisible ? searchStates.recovered : searchStates.original;
-    target.input.focus();
-    target.input.select();
-  }
-  if ((e.ctrlKey || e.metaKey) && e.key === "f") {
-    e.preventDefault();
-    const recoveredVisible = codeRecovered.textContent && codeRecovered.textContent !== '点击 "还原" 按钮处理该脚本';
-    const target = recoveredVisible ? searchStates.recovered : searchStates.original;
-    target.input.focus();
-    target.input.select();
-  }
+  const isSlash = e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey;
+  const isFind = (e.ctrlKey || e.metaKey) && (e.key === "f" || e.key === "F");
+  if (!isSlash && !isFind) return;
+  const tag = e.target?.tagName;
+  if (isSlash && (tag === "INPUT" || tag === "TEXTAREA")) return;
+  e.preventDefault();
+  openSearch();
 });
 function setupResize(handle, getTarget, direction, min, max, siblingEl) {
   let startX = 0;
@@ -3553,19 +3631,22 @@ function setupResize(handle, getTarget, direction, min, max, siblingEl) {
   let siblingStartSize = 0;
   handle.addEventListener("mousedown", (e) => {
     e.preventDefault();
-    startX = e.clientX;
+    const vert = !!siblingEl && handle.parentElement?.dataset.layout === "col";
+    const pos = (ev) => vert ? ev.clientY : ev.clientX;
+    const lo = vert ? 90 : min;
+    startX = pos(e);
     const target = getTarget();
-    startSize = target.getBoundingClientRect().width;
-    if (siblingEl) siblingStartSize = siblingEl.getBoundingClientRect().width;
+    startSize = vert ? target.getBoundingClientRect().height : target.getBoundingClientRect().width;
+    if (siblingEl) siblingStartSize = vert ? siblingEl.getBoundingClientRect().height : siblingEl.getBoundingClientRect().width;
     handle.classList.add("dragging");
     const total = startSize + siblingStartSize;
     const sizeAt = (ev) => {
-      const upper = siblingEl ? Math.min(max, total - min) : max;
-      return Math.max(min, Math.min(upper, startSize + (ev.clientX - startX)));
+      const upper = siblingEl ? Math.min(max, total - lo) : max;
+      return Math.max(lo, Math.min(upper, startSize + (pos(ev) - startX)));
     };
     startDrag(e, {
-      cursor: "col-resize",
-      axis: "x",
+      cursor: vert ? "row-resize" : "col-resize",
+      axis: vert ? "y" : "x",
       guideAt: (ev) => startX + (sizeAt(ev) - startSize),
       commit: (ev) => {
         const newSize = sizeAt(ev);

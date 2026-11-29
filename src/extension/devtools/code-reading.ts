@@ -20,6 +20,8 @@ interface PaneState {
   /** `{` 的偏移 → 它的竖线元素（相邻行的代码块没有竖线） */
   guideOf: Map<number, HTMLElement>;
   layer: HTMLDivElement | null;
+  /** 横向滚开时贴在左边的行号覆盖层（整栏一个元素，代替近万个 sticky 行号格子） */
+  gutter: HTMLDivElement | null;
   caret: HTMLDivElement | null;
   /** 行高（按首尾两行的位置平均，避免逐行累加的取整误差）与代码文字起点 */
   rh: number;
@@ -39,11 +41,13 @@ let listening = false;
 function stateOf(pre: HTMLPreElement): PaneState {
   let st = states.get(pre);
   if (st) return st;
-  st = { pre, code: null, starts: [0], partner: new Map(), guideOf: new Map(), layer: null, caret: null, rh: 0, ox: 0, measured: false, goalCol: null };
+  st = { pre, code: null, starts: [0], partner: new Map(), guideOf: new Map(), layer: null, gutter: null, caret: null, rh: 0, ox: 0, measured: false, goalCol: null };
   states.set(pre, st);
   pre.tabIndex = 0;
   pre.addEventListener('keydown', (e) => onKey(st!, e));
+  pre.addEventListener('dblclick', () => trimWordSelection(st!));
   pre.addEventListener('focus', refreshCaret);
+  pre.addEventListener('scroll', () => syncGutter(st!), { passive: true });
   pre.addEventListener('blur', refreshCaret);
   new ResizeObserver(() => { if (st!.code !== null) { measure(st!); refreshCaret(); } }).observe(pre);
   // 整栏内容被换掉（例如换成「点击还原」的提示文字）：清掉这一栏的状态。只看直接子节点：
@@ -64,6 +68,7 @@ function reset(st: PaneState): void {
   st.partner.clear();
   st.guideOf.clear();
   st.layer = null;
+  st.gutter = null;
   st.caret = null;
   if (active && active.st === st) setActive(null);
 }
@@ -93,7 +98,17 @@ export function codeRendered(pre: HTMLPreElement, code: string): void {
   const caret = document.createElement('div');
   caret.className = 'code-caret';
   caret.setAttribute('aria-hidden', 'true');
-  pre.append(layer, caret);
+  // 行号覆盖层：与表格里的行号同样的文字与对齐，平时隐藏，横向滚开时贴在左边
+  const gutter = document.createElement('div');
+  gutter.className = 'gutter-overlay';
+  gutter.setAttribute('aria-hidden', 'true');
+  const nLines = st.starts.length;
+  const gw = String(nLines).length;
+  const nums: string[] = new Array(nLines);
+  for (let i = 0; i < nLines; i++) nums[i] = String(i + 1).padStart(gw, ' ');
+  gutter.textContent = nums.join('\n');
+  pre.append(layer, caret, gutter);
+  st.gutter = gutter;
   st.layer = layer;
   st.caret = caret;
   st.measured = false;
@@ -122,7 +137,26 @@ function measure(st: PaneState): void {
   layer.style.top = (fr.top - pr.top - pre.clientTop + pre.scrollTop) + 'px';
   layer.style.setProperty('--rh', rh + 'px');
   layer.style.setProperty('--ox', st.ox + 'px');
+  if (st.gutter) {
+    st.gutter.style.top = layer.style.top;
+    st.gutter.style.lineHeight = rh + 'px';
+    st.gutter.style.width = first.cells[0].getBoundingClientRect().width + 'px';
+    syncGutter(st);
+  }
   st.measured = true;
+}
+
+function syncGutter(st: PaneState): void {
+  const g = st.gutter;
+  if (!g) return;
+  // 只改 visibility 和位移：切换 display 会让浏览器为整栏重新排版、重建无障碍树（3 万行时实测每次搜索跳转数百毫秒到数秒）
+  const x = st.pre.scrollLeft;
+  const on = x > 0;
+  if (on) g.style.transform = 'translateX(' + x + 'px)';
+  if (on !== (g.dataset.on === '1')) {
+    g.dataset.on = on ? '1' : '0';
+    g.style.visibility = on ? 'visible' : 'hidden';
+  }
 }
 
 // ── 位置换算：DOM 位置 ↔（行，列） ──
@@ -395,6 +429,24 @@ function ensureVisible(st: PaneState, line: number, col: number): void {
   const gutter = Math.max(0, st.ox - 16);
   if (box.x < pre.scrollLeft + gutter + 8) pre.scrollLeft = Math.max(0, box.x - gutter - 40);
   else if (box.x > pre.scrollLeft + pre.clientWidth - 8) pre.scrollLeft = box.x - pre.clientWidth + 40;
+}
+
+// ── 双击选词：Windows 上浏览器会把词后面的空格一起选上（「智能选择」），这里收回到词本身 ──
+
+function trimWordSelection(st: PaneState): void {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed || st.code === null) return;
+  const r = sel.getRangeAt(0);
+  const a = posFromDom(st, r.startContainer, r.startOffset);
+  const b = posFromDom(st, r.endContainer, r.endOffset);
+  if (!a || !b || a.line !== b.line) return;
+  const text = st.code.slice(st.starts[a.line] + a.col, st.starts[b.line] + b.col);
+  const lead = text.length - text.trimStart().length;
+  const trail = text.length - text.trimEnd().length;
+  if ((lead === 0 && trail === 0) || lead + trail >= text.length) return;
+  const s = domFromPos(st, a.line, a.col + lead);
+  const e = domFromPos(st, b.line, b.col - trail);
+  if (s && e) sel.setBaseAndExtent(s.node, s.offset, e.node, e.offset);
 }
 
 // ── 复制：按显示的代码文本输出，不带行号，行与行之间用换行 ──

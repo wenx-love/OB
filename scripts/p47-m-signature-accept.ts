@@ -210,8 +210,15 @@ async function main(): Promise<void> {
     check('断点跳转后滚右栏：断点行在两栏里移动的距离相同（相差 ≤ 2px）', !!sd2 && sd2[1] < -300 && Math.abs(sd2[0] - sd2[1]) <= 2, { sd2 });
 
     // ③b 用户：在右栏搜索框逐字输入 Signature，看能否定位到那一行（用户反馈：输入卡、显示 1/1 却没跳过去）
-    act('在右栏「还原后代码」的搜索框逐字输入 Signature');
-    await pn(`(() => { window.__longTasks = []; try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__longTasks.push(Math.round(e.duration)); }).observe({ type: 'longtask', buffered: false }); } catch (e) {} const pre = document.getElementById('code-recovered'); pre.scrollTop = 0; const i = document.getElementById('search-recovered'); i.value = ''; i.focus(); return 1; })()`);
+    // 2026-11-29：两栏顶上的搜索行默认隐藏，像用户那样在要搜的那一栏里按 / 弹出搜索框
+    const slash = async () => {
+      await b.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: '/', code: 'Slash', windowsVirtualKeyCode: 191 }, psid);
+      await b.send('Input.dispatchKeyEvent', { type: 'keyUp', key: '/', code: 'Slash', windowsVirtualKeyCode: 191 }, psid);
+      await sleep(150);
+    };
+    act('在右栏「还原后代码」按 / 弹出搜索框，逐字输入 Signature');
+    await pn(`(() => { window.__longTasks = []; try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__longTasks.push(Math.round(e.duration)); }).observe({ type: 'longtask', buffered: false }); } catch (e) {} const pre = document.getElementById('code-recovered'); pre.scrollTop = 0; document.getElementById('search-recovered').value = ''; pre.focus({ preventScroll: true }); return 1; })()`);
+    await slash();
     for (const ch of 'Signature') {
       await b.send('Input.insertText', { text: ch }, psid);
       await sleep(90);
@@ -232,7 +239,19 @@ async function main(): Promise<void> {
     check('逐字输入期间没有超过 200ms 的卡顿', maxTask < 200, { maxLongTaskMs: maxTask, longTasks: found && found.longTasks });
     // 大文件：把左栏的行复制到 3 万行以上（真实脚本格式化后的量级），再逐字输入，测最长卡顿
     // 超过 2 万行的代码面板不加语法高亮：复制前先去掉高亮片段，与真实超大脚本的显示一致
-    const rows: any = await ev(psid, `(() => { const tb = document.querySelector('#code-original tbody'); for (const c of tb.querySelectorAll('.line-code')) c.textContent = c.textContent; const base = Array.from(tb.children); while (tb.children.length < 30000) { const f = document.createDocumentFragment(); for (const r of base) f.appendChild(r.cloneNode(true)); tb.appendChild(f); } window.__longTasks = []; const i = document.getElementById('search-original'); i.value = ''; i.focus(); return tb.children.length; })()`, 60000);
+    const rows: any = await ev(psid, `(() => { const tb = document.querySelector('#code-original tbody'); for (const c of tb.querySelectorAll('.line-code')) c.textContent = c.textContent; const base = Array.from(tb.children); while (tb.children.length < 30000) { const f = document.createDocumentFragment(); for (const r of base) f.appendChild(r.cloneNode(true)); tb.appendChild(f); } window.__longTasks = []; document.getElementById('search-original').value = ''; document.getElementById('code-original').focus({ preventScroll: true }); return tb.children.length; })()`, 60000);
+    // 复制出的 3 万行要由浏览器处理一阵（实测改动前后的构建都会让输入命令停顿十几秒，与面板代码无关）。
+    // 等浏览器对输入恢复正常响应（连续两次往返都很快）再开始打字，并从这里重新记录长任务：这一项测的是打字时的卡顿
+    const settleT0 = Date.now();
+    for (let quick = 0; quick < 2 && Date.now() - settleT0 < 90000;) {
+      const t = Date.now();
+      await b.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 }, psid);
+      quick = Date.now() - t < 100 ? quick + 1 : 0;
+      await sleep(200);
+    }
+    out.steps.bigSettleMs = Date.now() - settleT0;
+    await pn('window.__longTasks = []; 1');
+    await slash();
     for (const ch of 'Signature') {
       await b.send('Input.insertText', { text: ch }, psid);
       await sleep(90);

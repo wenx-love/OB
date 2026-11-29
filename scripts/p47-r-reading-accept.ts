@@ -108,6 +108,9 @@ async function main(): Promise<void> {
     const name = String(req.url || '/').split('?')[0].replace(/^\/+/, '');
     if (name === 'big.html') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end('<!doctype html><meta charset="utf-8"><script src="big.js"></script>'); return; }
     if (name === 'big.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); res.end(readFileSync(ARCH)); return; }
+    // 「记住上次分析的文件」用的两脚本页（同一网站）
+    if (name === 'pick.html') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end('<!doctype html><meta charset="utf-8"><script src="pick-a.js"></script><script src="pick-b.js"></script>'); return; }
+    if (name === 'pick-a.js' || name === 'pick-b.js') { res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' }); res.end('// ' + name + '\n' + 'var v_' + name.charAt(5) + ' = [' + Array.from({ length: 40 }, (_, i) => i).join(', ') + '];\nfunction f_' + name.charAt(5) + '() { return v_' + name.charAt(5) + '.length; }\n'); return; }
     res.writeHead(404); res.end('nf');
   });
   await new Promise<void>((r, j) => { server.once('error', j); server.listen(HTTP, '127.0.0.1', r); });
@@ -276,6 +279,84 @@ async function main(): Promise<void> {
     // 两栏各自独立：最后点过的是右栏，左栏不保留高亮
     const both: any = await pn(`({ ranges: CSS.highlights.get('ob-brace') ? [...CSS.highlights.get('ob-brace')].map((r) => r.startContainer.parentElement.closest('pre').id) : [], active: [...document.querySelectorAll('.scope-guide.active')].map((g) => g.closest('pre').id) })`);
     check('同一时间只有一对括号高亮（在最后点的那一栏）', both.active.length <= 1 && both.ranges.every((id: string) => id === 'code-recovered'), both);
+
+    // ⑥ 两栏顶上的标题、搜索一行默认不显示；在右栏里按 / 弹出搜索框，输入后有结果，Esc 关闭并回到代码栏
+    const hdr = async () => pn(`(() => { const v = (id) => { const h = document.getElementById(id).querySelector('.code-header'); const r = h.getBoundingClientRect(); return { shown: getComputedStyle(h).display !== 'none', w: Math.round(r.width), h: Math.round(r.height) }; }; return { orig: v('panel-original'), rec: v('panel-recovered'), active: document.activeElement && (document.activeElement.id || document.activeElement.tagName), q: document.getElementById('search-recovered').value, count: document.getElementById('search-count-recovered').textContent }; })()`);
+    const h0: any = await hdr();
+    const rIb: any = await pn(CHAR('code-recovered', out.steps['code-recovered'].find.doLine, out.steps['code-recovered'].find.dCol, true));
+    await click(rIb.x, rIb.y);
+    await key('/', 'Slash', 191);
+    const h1: any = await hdr();
+    for (const ch of '_0x1dd75d') { await b.send('Input.insertText', { text: ch }, psid); await sleep(40); }
+    await sleep(900);
+    const h2: any = await hdr();
+    await key('Escape', 'Escape', 27);
+    const h3: any = await hdr();
+    out.steps.searchBox = { h0, h1, h2, h3 };
+    check('两栏顶上的标题、搜索一行默认不显示', !h0.orig.shown && !h0.rec.shown, h0);
+    check('在右栏按 / 弹出右栏的搜索框并获得焦点；输入后有结果；Esc 关闭并回到代码栏', h1.rec.shown && !h1.orig.shown && h1.active === 'search-recovered' && h2.q === '_0x1dd75d' && /^\d+\//.test(String(h2.count)) && !h3.rec.shown && h3.active === 'code-recovered', { h1, h2, h3 });
+
+    // ⑦ 双击 function：只选中 function（不带后面的空格），选中为黄色；其他 function 灰色
+    const fnPos: any = await pn(`(() => { const rows = document.getElementById('code-recovered').querySelector('tbody').rows; for (let i = ${out.steps['code-recovered'].find.doLine} - 1; i > 0; i--) { const t = rows[i].cells[1].textContent; const c = t.indexOf('function '); if (c >= 0) return { line: i, col: c }; } return null; })()`);
+    const fr: any = fnPos ? await pn(CHAR('code-recovered', fnPos.line, fnPos.col + 3, true)) : null;
+    if (fr) {
+      await mouse('mouseMoved', fr.x, fr.y, { buttons: 0 });
+      await mouse('mousePressed', fr.x, fr.y, { buttons: 1, clickCount: 1 });
+      await mouse('mouseReleased', fr.x, fr.y, { buttons: 0, clickCount: 1 });
+      await mouse('mousePressed', fr.x, fr.y, { buttons: 1, clickCount: 2 });
+      await mouse('mouseReleased', fr.x, fr.y, { buttons: 0, clickCount: 2 });
+      await sleep(500);
+    }
+    const dbl: any = await pn(`(() => { const sel = getSelection(); const hl = CSS.highlights.get('ob-word'); const td = document.getElementById('code-recovered').querySelector('.line-code'); return { sel: JSON.stringify(sel.toString()), others: hl ? hl.size : 0, otherTexts: hl ? [...new Set([...hl].map((r) => r.toString()))] : [], selColor: getComputedStyle(td, '::selection').backgroundColor, otherColor: (() => { for (const sh of document.styleSheets) { try { for (const r of sh.cssRules) if (r.selectorText === '::highlight(ob-word)') return r.style.backgroundColor; } catch (e) {} } return null; })() }; })()`);
+    out.steps.doubleClick = { fnPos, dbl };
+    check('双击 function 只选中 function 本身（不带后面的空格）', dbl.sel === '"function"', dbl);
+    check('选中为黄色，文件里其他 function 标成灰色', /rgb\(255, 224, 102\)/.test(dbl.selColor) && dbl.others > 10 && dbl.otherTexts.length === 1 && dbl.otherTexts[0] === 'function' && /rgb\(223, 225, 229\)/.test(String(dbl.otherColor)), dbl);
+
+    // ⑧ 上下排列时可以拖动分隔条
+    let lay = '';
+    for (let i = 0; i < 6 && lay !== 'col'; i++) { await pn(`document.getElementById('btn-layout-mode').click();1`); await sleep(400); lay = await pn(`document.getElementById('code-panels').dataset.layout`); }
+    const sp0: any = await pn(`(() => { const h = document.getElementById('resize-panels').getBoundingClientRect(); return { x: h.left + h.width / 2, y: h.top + h.height / 2, w: Math.round(h.width), hh: Math.round(h.height), cursor: getComputedStyle(document.getElementById('resize-panels')).cursor, top: Math.round(document.getElementById('panel-original').getBoundingClientRect().height), bottom: Math.round(document.getElementById('panel-recovered').getBoundingClientRect().height) }; })()`);
+    await mouse('mouseMoved', sp0.x, sp0.y, { buttons: 0 });
+    await mouse('mousePressed', sp0.x, sp0.y, { buttons: 1 });
+    for (let i = 1; i <= 10; i++) await mouse('mouseMoved', sp0.x, sp0.y + 8 * i, { buttons: 1 });
+    await mouse('mouseReleased', sp0.x, sp0.y + 80, { buttons: 0 });
+    await sleep(500);
+    const sp1: any = await pn(`({ top: Math.round(document.getElementById('panel-original').getBoundingClientRect().height), bottom: Math.round(document.getElementById('panel-recovered').getBoundingClientRect().height) })`);
+    out.steps.colSplit = { lay, sp0, sp1 };
+    check('上下排列时分隔条可见（横放、上下拖动指针），往下拖 80px 后上栏变高 80px、下栏变矮 80px', lay === 'col' && sp0.hh >= 4 && sp0.w > 100 && sp0.cursor === 'row-resize' && Math.abs(sp1.top - sp0.top - 80) <= 2 && Math.abs(sp0.bottom - sp1.bottom - 80) <= 2, { lay, sp0, sp1 });
+    for (let i = 0; i < 6; i++) { if ((await pn(`document.getElementById('code-panels').dataset.layout`)) === 'row') break; await pn(`document.getElementById('btn-layout-mode').click();1`); await sleep(300); }
+
+    // ⑨ 同一个网站：选了第二个文件后刷新页面、再关掉重开 DevTools，都自动选中它（不是第一个）
+    // 两个脚本到达的先后不固定：点选的是没被自动选中的那一个
+    let PICK_B = ORIGIN + '/pick-b.js';
+    const activeTitle = `(() => { const a = document.querySelector('#script-list li.active'); return a ? a.title : null; })()`;
+    await b.send('Page.navigate', { url: ORIGIN + '/pick.html' }, pageSid);
+    await until(async () => (await pn(`Array.from(document.querySelectorAll('#script-list li')).map((li) => li.title).filter((t) => /pick-[ab]\\.js$/.test(t)).length`)) === 2 ? true : null, 20000);
+    const firstAuto = await pn(activeTitle);
+    if (firstAuto === PICK_B) PICK_B = ORIGIN + '/pick-a.js';
+    await pn(`(() => { const m = Array.from(document.querySelectorAll('#script-list li')).find((li) => li.title === ${JSON.stringify(PICK_B)}); m.click(); return 1; })()`);
+    await sleep(800);
+    await b.send('Page.navigate', { url: ORIGIN + '/pick.html' }, pageSid);
+    const afterReload = await until(async () => { const t = await pn(activeTitle); const n = await pn(`document.querySelectorAll('#script-list li').length`); return n >= 2 && t ? t : null; }, 20000, 300);
+    await sleep(1000);
+    const afterReloadSettled = await pn(activeTitle);
+    // 关掉 DevTools 再打开（新的面板实例）
+    await b.send('Target.closeTarget', { targetId: dt.targetId });
+    await sleep(1500);
+    await b.send('Target.openDevTools', { targetId: page.targetId });
+    await sleep(6000);
+    const tg2 = await b.send('Target.getTargets');
+    const dt2 = tg2.targetInfos.find((t: any) => t.type === 'page' && String(t.url).startsWith('devtools://'));
+    const dsid2: string = (await b.send('Target.attachToTarget', { targetId: dt2.targetId, flatten: true })).sessionId;
+    await ev(dsid2, SHOW('OB-Recover'));
+    await sleep(2500);
+    const tg3 = await b.send('Target.getTargets');
+    const pt2 = tg3.targetInfos.find((t: any) => String(t.url).indexOf(extId + '/panel.html') >= 0);
+    const psid2: string = (await b.send('Target.attachToTarget', { targetId: pt2.targetId, flatten: true })).sessionId;
+    const reopened = await until(async () => { const t = await ev(psid2, activeTitle); return t ? t : null; }, 15000, 300);
+    out.steps.rememberPick = { firstAuto, afterReload, afterReloadSettled, reopened };
+    check('同一网站：刷新页面后自动选中上次分析的文件（不是自动选中的那一个）', !!firstAuto && firstAuto !== PICK_B && afterReloadSettled === PICK_B, { ...out.steps.rememberPick, picked: PICK_B });
+    check('同一网站：关掉再打开 DevTools，插件仍选中上次分析的文件', reopened === PICK_B, { ...out.steps.rememberPick, picked: PICK_B });
   } catch (e: any) {
     out.fatal = String(e && e.message ? e.message : e);
     console.log('FATAL ' + out.fatal);

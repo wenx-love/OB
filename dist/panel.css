@@ -226,12 +226,8 @@ body {
   background: #f8f8f8;
 }
 
-/* 行号只在横向滚开时才吸附在左边：近万个吸附格子会让每次纵向滚动都重算它们的位置（实测每帧 37ms → 6ms）。
-   横向位置在最左边时行号本来就在左边，用不着吸附；layout.ts 按 scrollLeft 切换 hscrolled */
-.code-content.hscrolled .line-num {
-  position: sticky;
-  left: 0;
-}
+/* 行号格子不再用 position: sticky：近万个吸附格子让每次脚本滚动都重算它们的位置（实测每帧 37ms → 6ms），
+   搜索跳转带动横向滚动时 3 万行一次卡 15 秒。横向滚开时改由 code-reading.ts 的单个行号覆盖层贴在左边 */
 
 .line-code {
   padding: 0 16px;
