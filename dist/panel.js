@@ -4934,7 +4934,8 @@ function clearSearch(id) {
   for (const mark of state.marks) {
     const parent = mark.parentNode;
     if (parent && mark.isConnected) {
-      parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
+      while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+      parent.removeChild(mark);
       parent.normalize();
     }
   }
@@ -4996,6 +4997,20 @@ for (const [id, state] of Object.entries(searchStates)) {
       closeSearchBox(id, true);
     }
   });
+}
+{
+  document.addEventListener("mousedown", (e) => {
+    const row = e.target?.closest?.("tr.code-row");
+    if (e.button !== 0 || !row || !(codeOriginal.contains(row) || codeRecovered.contains(row))) return;
+    for (const [id, st] of Object.entries(searchStates)) {
+      if (!st.input.closest(".code-panel")?.classList.contains("searching")) continue;
+      st.input.value = "";
+      clearSearch(id);
+      searchedQuery.delete(id);
+      st.countEl.textContent = "";
+      closeSearchBox(id, false);
+    }
+  }, true);
 }
 document.querySelectorAll(".search-nav").forEach((btn) => {
   btn.addEventListener("click", () => {

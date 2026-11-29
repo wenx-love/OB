@@ -293,13 +293,12 @@ async function main(): Promise<void> {
     // 2026-11-29 用户反馈「搜索完之后点一下代码，高亮就没了」：断点分析结束等会重新渲染代码栏。搜索框开着时重新渲染后高亮应保留
     const SEARCH_STATE = `(() => ({ searching: document.getElementById('panel-recovered').classList.contains('searching'), marks: document.querySelectorAll('#code-recovered .search-highlight').length, count: document.getElementById('search-count-recovered').textContent, top: Math.round(document.getElementById('code-recovered').scrollTop) }))()`;
     const sr0: any = await pn(SEARCH_STATE);
-    const crow: any = await pn(CHAR('code-recovered', out.steps['code-recovered'].find.doLine + 1, 12, false));
-    await click(crow.x, crow.y);
+    // 2026-11-29 用户澄清改进 4：点代码 = 关闭搜索（见 ⑧c）。这里只验证「代码栏自己重新渲染」时开着的搜索保留
     await pn(`(() => { const pre = document.getElementById('code-recovered'); const text = [...pre.querySelectorAll('.line-code')].map((e) => e.textContent).join('\\n'); globalThis.__obRecoverPanel.renderPaneForTest('recovered', text); return 1; })()`);
     await sleep(300);
     const sr1: any = await pn(SEARCH_STATE);
     out.steps.searchKeep = { sr0, sr1 };
-    check('搜索后点代码、右栏重新渲染：搜索框仍开着，高亮数不变，不跳到第一个匹配', sr0.searching && sr0.marks > 0 && sr1.searching && sr1.marks === sr0.marks && Math.abs(sr1.top - sr0.top) <= 2, { sr0, sr1 });
+    check('搜索框开着时右栏重新渲染（例如断点后刷新）：搜索框仍开着，高亮数不变，不跳到第一个匹配', sr0.searching && sr0.marks > 0 && sr1.searching && sr1.marks === sr0.marks && Math.abs(sr1.top - sr0.top) <= 2, { sr0, sr1 });
     // 回到搜索框（下一步按 Esc 关闭它）
     await pn(`document.getElementById('search-recovered').focus(); 1`);
     await key('Escape', 'Escape', 27);
@@ -478,7 +477,7 @@ async function main(): Promise<void> {
         await sleep(700);
         const af: any = await pn(ST);
         out.steps['searchClick_' + mode] = { q, b4, af };
-        check('改进 4（' + (mode === 'row' ? '左右' : '单栏') + '）：左栏整句搜索后点代码别处，搜索框仍开着、高亮仍在、仍显示左栏', b4.searching && b4.marks > 0 && af.searching && af.marks === b4.marks && af.layout === b4.layout, out.steps['searchClick_' + mode]);
+        check('改进 4（' + (mode === 'row' ? '左右' : '单栏') + '）：左栏整句搜索后点代码别处，搜索框关闭、高亮清除（与 Esc 相同），仍显示左栏', b4.searching && b4.marks > 0 && !af.searching && af.marks === 0 && af.layout === b4.layout, out.steps['searchClick_' + mode]);
         await pn("document.getElementById('search-original').focus(); 1");
         await key('Escape', 'Escape', 27);
         await sleep(200);

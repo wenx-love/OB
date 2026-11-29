@@ -1269,10 +1269,13 @@ function clearSearch(id: string): void {
   state.total = 0;
   if (state.marks.length === 0) { state.matches = []; state.current = -1; return; }
   // 还原：用文本替换高亮片段，语法高亮的片段保留（代码栏重新渲染后旧高亮已不在页面上，跳过即可）
+  // 拆掉高亮外壳、保留里面原来的文本节点（不新建文本节点）：点代码关闭搜索时，浏览器正要把光标放进被点的那个文本节点，
+  // 换成新节点会让这次点击的光标和括号高亮丢失；合并相邻文本节点时选区随之调整（live range）
   for (const mark of state.marks) {
     const parent = mark.parentNode;
     if (parent && mark.isConnected) {
-      parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
+      while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+      parent.removeChild(mark);
       parent.normalize();
     }
   }
@@ -1339,6 +1342,24 @@ for (const [id, state] of Object.entries(searchStates)) {
       closeSearchBox(id, true);
     }
   });
+}
+
+// 2026-11-29 用户改进 4：搜索之后点一下代码（任何一栏、任何一行），搜索框关闭、高亮清除，与按 Esc 相同（焦点留在点到的代码上）。
+// 只看点在代码行上的：拖滚动条、点空白处不算。代码栏自己重新渲染（例如断点后刷新右栏）不关闭，仍按原词重新标出
+// 用文档级的捕获监听（不在代码栏上再挂一个 mousedown：实测会让「滚动刚停就单击」的第一次单击丢掉光标）
+{
+  document.addEventListener('mousedown', (e: MouseEvent) => {
+    const row = (e.target as Element | null)?.closest?.('tr.code-row');
+    if (e.button !== 0 || !row || !(codeOriginal.contains(row) || codeRecovered.contains(row))) return;
+    for (const [id, st] of Object.entries(searchStates)) {
+      if (!st.input.closest('.code-panel')?.classList.contains('searching')) continue;
+      st.input.value = '';
+      clearSearch(id);
+      searchedQuery.delete(id);
+      st.countEl.textContent = '';
+      closeSearchBox(id, false);
+    }
+  }, true);
 }
 
 // 导航按钮
