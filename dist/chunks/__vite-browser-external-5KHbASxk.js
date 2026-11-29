@@ -1993,11 +1993,12 @@ function rec(node, original, replaced) {
     source: "ast-transform"
   };
 }
-function canonical(binding) {
+function canonical(binding, written) {
   const seen2 = /* @__PURE__ */ new Set();
   let b = binding;
   while (b && !seen2.has(b)) {
     seen2.add(b);
+    if (written?.has(b.identifier.name)) return void 0;
     if (!b.constant || !b.path.isVariableDeclarator()) return b;
     const init = b.path.node.init;
     if (!libExports$1.isIdentifier(init)) return b;
@@ -2046,19 +2047,115 @@ function eachEval(ast, visit) {
     }
   });
 }
-function topLevelName(b) {
-  return b && b.scope.path.isProgram() ? b.identifier.name : null;
+function topLevelName(b, written) {
+  return b && b.scope.path.isProgram() && stableFunction(b, written) ? b.identifier.name : null;
+}
+function stableFunction(b, written) {
+  if (written.has(b.identifier.name)) return false;
+  const node = b.path.node;
+  const fn = libExports$1.isFunctionDeclaration(node) ? node : libExports$1.isVariableDeclarator(node) && (libExports$1.isFunctionExpression(node.init) || libExports$1.isArrowFunctionExpression(node.init)) ? node.init : null;
+  if (!fn) return false;
+  return b.constantViolations.every((v) => !!v.findParent((x) => x.node === fn));
+}
+function rewritesOwnScope(inner) {
+  let found = false;
+  traverse(inner, {
+    CallExpression(q) {
+      if (libExports$1.isIdentifier(q.node.callee, { name: "eval" }) && !q.scope.getBinding("eval")) {
+        found = true;
+        q.stop();
+      }
+    },
+    WithStatement(q) {
+      found = true;
+      q.stop();
+    }
+  });
+  return found;
+}
+function evalWrittenNames(ast) {
+  const out = /* @__PURE__ */ new Set();
+  eachEval(ast, (_p, _code, inner) => {
+    traverse(inner, {
+      Program(q) {
+        for (const [name, b] of Object.entries(q.scope.bindings)) if (b.kind === "var" || b.kind === "hoisted") out.add(name);
+      },
+      "AssignmentExpression|UpdateExpression"(q) {
+        const target = q.isAssignmentExpression() ? q.node.left : q.node.argument;
+        for (const name of Object.keys(libExports$1.getBindingIdentifiers(target))) {
+          const b = q.scope.getBinding(name);
+          if (!b || b.scope.path.isProgram()) out.add(name);
+        }
+      }
+    });
+  });
+  return out;
+}
+function readsOnlyFrozenState(b) {
+  const node = b.path.node;
+  const fn = libExports$1.isFunctionDeclaration(node) ? node : libExports$1.isVariableDeclarator(node) ? node.init : null;
+  if (!fn || !libExports$1.isFunction(fn)) return false;
+  const fnPath = libExports$1.isFunctionDeclaration(node) ? b.path : b.path.get("init");
+  const deps = /* @__PURE__ */ new Set();
+  let ok = true;
+  fnPath.traverse({
+    ReferencedIdentifier(q) {
+      const d = q.scope.getBinding(q.node.name);
+      if (!d || d === b) return;
+      if (d.path.findParent((x) => x.node === fn) || d.path.node === fn) return;
+      deps.add(d);
+    }
+  });
+  const readOnly = (r) => {
+    const m = r.parentPath;
+    if (!m?.isMemberExpression() || m.node.object !== r.node) return false;
+    const up = m.parentPath;
+    if (up?.isAssignmentExpression() && up.node.left === m.node) return false;
+    if (up?.isUpdateExpression() || up?.isUnaryExpression({ operator: "delete" })) return false;
+    if (up?.isCallExpression() && up.node.callee === m.node) return false;
+    return true;
+  };
+  for (const d of deps) {
+    if (!d.constant || !d.path.isVariableDeclarator()) {
+      ok = false;
+      break;
+    }
+    if (!d.referencePaths.every(readOnly)) {
+      ok = false;
+      break;
+    }
+  }
+  return ok;
+}
+function cacheProvenRoots(ast) {
+  const out = /* @__PURE__ */ new Set();
+  traverse(ast, {
+    Function(fp) {
+      const a = fp.parentPath;
+      if (!a?.isAssignmentExpression({ operator: "=" }) || !libExports$1.isIdentifier(a.node.left)) return;
+      const root = a.scope.getBinding(a.node.left.name);
+      if (!root || out.has(root.path.node)) return;
+      try {
+        const feats = applyPrivateCache(fp, analyzeFunctionFeatures(fp));
+        if ((feats.privateCaches ?? []).some((x) => x.ok)) out.add(root.path.node);
+      } catch {
+      }
+    }
+  });
+  return out;
 }
 function listEvalDecoderCalls(ast) {
   const out = /* @__PURE__ */ new Map();
+  const written = evalWrittenNames(ast);
   eachEval(ast, (p, _code, inner) => {
+    if (rewritesOwnScope(inner)) return;
     traverse(inner, {
       CallExpression(q) {
         if (!libExports$1.isIdentifier(q.node.callee)) return;
         const args = literalArgs(q.node);
         const name = args ? outerNameOf(q) : "";
         if (!args || !name) return;
-        const fn = topLevelName(canonical(p.scope.getBinding(name)));
+        const fn = topLevelName(canonical(p.scope.getBinding(name), written), written);
         if (!fn) return;
         const expr = fn + "(" + args.map((x) => JSON.stringify(x)).join(", ") + ")";
         out.set(expr, { fn, args, expr });
@@ -2095,31 +2192,35 @@ function annotateEvalStrings(ast, candidates, extra = []) {
   }
   const extraByKey = /* @__PURE__ */ new Map();
   for (const e of extra) extraByKey.set(e.fn + "|" + JSON.stringify(e.args), e);
+  const written = evalWrittenNames(ast);
+  const cacheRoots = extra.some((e) => e.source === "cache") ? cacheProvenRoots(ast) : /* @__PURE__ */ new Set();
   const out = [];
   eachEval(ast, (p, code, inner) => {
     let decoded = 0;
     let kept = 0;
     const by = { verified: 0, cache: 0, sandbox: 0 };
+    const dynamic = rewritesOwnScope(inner);
     traverse(inner, {
       CallExpression(q) {
         if (!libExports$1.isIdentifier(q.node.callee)) return;
         const args = literalArgs(q.node);
         if (!args) return;
-        const name = outerNameOf(q);
+        const name = dynamic ? "" : outerNameOf(q);
         if (!name) {
           kept++;
           return;
         }
-        const outer = canonical(p.scope.getBinding(name));
+        const c = canonical(p.scope.getBinding(name), written);
+        const outer = c && stableFunction(c, written) ? c : void 0;
         const key = outer && ids.has(outer.path.node) ? ids.get(outer.path.node) + "|" + JSON.stringify(args) : null;
         let v;
         if (key && known.has(key) && !conflict.has(key)) {
           v = known.get(key);
           by.verified++;
         } else {
-          const fn = topLevelName(outer);
+          const fn = topLevelName(outer, written);
           const e = fn ? extraByKey.get(fn + "|" + JSON.stringify(args)) : void 0;
-          if (e) {
+          if (e && (e.source !== "cache" || cacheRoots.has(outer.path.node) || readsOnlyFrozenState(outer))) {
             v = e.value;
             by[e.source]++;
           }
