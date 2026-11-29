@@ -2293,10 +2293,18 @@ function extractWireFields(req) {
     if (typeof value !== "string") return;
     out.push({ where, path, field, value });
   };
-  for (const h of req.headers ?? []) {
+  const kept = (req.headers ?? []).filter((h) => {
     const n = h.name.toLowerCase();
-    if (n.startsWith(":") || n.startsWith("sec-") || BROWSER_HEADERS.has(n)) continue;
-    add("header", h.name, h.name, h.value);
+    return !(n.startsWith(":") || n.startsWith("sec-") || BROWSER_HEADERS.has(n));
+  });
+  const combined = /* @__PURE__ */ new Map();
+  for (const h of kept) {
+    const n = h.name.toLowerCase();
+    combined.set(n, [...combined.get(n) ?? [], h.value]);
+  }
+  for (const h of kept) {
+    const n = h.name.toLowerCase();
+    add("header", n, h.name, combined.get(n).join(", "));
   }
   let query = req.queryString;
   if (!query) {
@@ -2401,7 +2409,16 @@ function resolvePauseBindings(ast, pos, values) {
 const MIN_PART = 16;
 function matchPauseValues(pauseId, values, request, fields) {
   const out = [];
+  const top = /* @__PURE__ */ new Map();
+  for (const f of fields) if ((f.where === "body" || f.where === "form") && f.path === f.field) top.set(f.field, f.value);
   for (const v of values) {
+    if (v.fields) {
+      const entries = Object.entries(v.fields);
+      if (top.size > 0 && entries.length >= 2 && entries.every(([k, x]) => top.get(k) === x) && entries.some(([, x]) => informative(x))) {
+        out.push({ declStart: v.declStart, original: v.name, where: "raw-body", path: RAW_BODY, field: RAW_BODY, request, match: "object-fields", length: entries.length, pauseId });
+      }
+      continue;
+    }
     if (!informative(v.value)) continue;
     for (const f of fields) {
       let match = null;
@@ -2422,12 +2439,12 @@ function readingName(e) {
   if (e.where === "raw-body") return "requestBody";
   const parts = e.field.split(/[^A-Za-z0-9_$]+/).filter(Boolean);
   if (parts.length === 0) return "";
-  let s = parts.map((p, i) => i === 0 ? p.charAt(0).toLowerCase() + p.slice(1) : p.charAt(0).toUpperCase() + p.slice(1)).join("");
+  let s = parts.map((p, i) => i === 0 ? /^[A-Z0-9]+$/.test(p) ? p.toLowerCase() : p.charAt(0).toLowerCase() + p.slice(1) : p.charAt(0).toUpperCase() + p.slice(1)).join("");
   if (/^\d/.test(s)) s = "_" + s;
   if (!libExports$1.isValidIdentifier(s, true) || ["arguments", "eval", "undefined", "NaN", "Infinity"].includes(s)) s = s + "_";
   return libExports$1.isValidIdentifier(s, true) ? s : "";
 }
-function planSemanticNames(evidence) {
+function planSemanticNames(evidence, structural = []) {
   const byBinding = /* @__PURE__ */ new Map();
   for (const e of evidence) {
     if (!byBinding.has(e.declStart)) byBinding.set(e.declStart, []);
@@ -2438,19 +2455,23 @@ function planSemanticNames(evidence) {
     const exact = /* @__PURE__ */ new Map();
     const partial = /* @__PURE__ */ new Map();
     for (const e of list) {
-      const m = e.match === "exact" ? exact : partial;
+      const m = e.match === "exact" || e.match === "object-fields" ? exact : partial;
       if (!m.has(fieldKey(e))) m.set(fieldKey(e), []);
       m.get(fieldKey(e)).push(e);
     }
     const pauses = (es) => new Set(es.map((e) => e.pauseId)).size;
     const original = list[0].original;
     const exactKeys = [...exact.keys()];
-    const distinctNames = new Set(exactKeys.map((k) => readingName(exact.get(k)[0])).filter(Boolean));
-    if (exactKeys.length > 0 && distinctNames.size === 1) {
-      const name = [...distinctNames][0];
+    const places = new Set(exactKeys.map((k) => {
+      const e = exact.get(k)[0];
+      return e.where + "|" + e.path;
+    }));
+    const name = exactKeys.length > 0 && places.size === 1 ? readingName(exact.get(exactKeys[0])[0]) : "";
+    if (name) {
       out.push({ declStart, original, status: "named", name, facts: exactKeys.map((k) => {
         const g = exact.get(k);
-        return "值等于 " + fieldText(g[0]) + "（" + g[0].length + " 字符，" + pauses(g) + " 次断点观测）";
+        const obj = g.find((e) => e.match === "object-fields");
+        return obj ? "对象的 " + obj.length + " 个字段与 " + obj.request + " 的正文字段逐一相等（" + pauses(g) + " 次断点观测）" : "值等于 " + fieldText(g[0]) + "（" + g[0].length + " 字符，" + pauses(g) + " 次断点观测）";
       }) });
     } else if (exactKeys.length > 0) {
       out.push({ declStart, original, status: "conflict", name: null, facts: exactKeys.map((k) => "值等于 " + fieldText(exact.get(k)[0])) });
@@ -2466,7 +2487,84 @@ function planSemanticNames(evidence) {
       });
     }
   }
+  const have = new Set(out.map((x) => x.declStart));
+  for (const st of structural) {
+    if (have.has(st.declStart)) continue;
+    have.add(st.declStart);
+    out.push({ declStart: st.declStart, original: st.original, status: "structural", name: st.name, facts: st.facts });
+  }
+  out.sort((a, b) => a.declStart - b.declStart);
   return out;
+}
+function meaningfulKey(k) {
+  if (k.length < 2 || /^_0x/i.test(k) || /^\d/.test(k)) return false;
+  if (/^[A-Za-z]{5}$/.test(k) && (k.replace(/[^A-Z]/g, "").length >= 2 || /^[a-z]/.test(k) && /[A-Z]/.test(k))) return false;
+  return true;
+}
+function propKey(n) {
+  const key = libExports$1.isObjectProperty(n) ? n.key : n.property;
+  if (!n.computed && libExports$1.isIdentifier(key)) return key.name;
+  if (libExports$1.isStringLiteral(key)) return key.value;
+  return null;
+}
+function roleKey(r) {
+  const parent = r.parentPath;
+  if (!parent) return null;
+  if (parent.isObjectProperty() && parent.node.value === r.node) {
+    const obj = parent.parentPath;
+    if (obj?.isObjectExpression() && obj.node.properties.some((q) => libExports$1.isObjectMethod(q) || libExports$1.isObjectProperty(q) && libExports$1.isFunction(q.value))) return null;
+    return propKey(parent.node);
+  }
+  if (parent.isAssignmentExpression({ operator: "=" }) && parent.node.right === r.node && libExports$1.isMemberExpression(parent.node.left)) return propKey(parent.node.left);
+  return null;
+}
+function structuralNamesAt(ast, pos) {
+  const at = innermostAt(ast, pos);
+  const fn = at ? at.isFunction() ? at : at.getFunctionParent() : null;
+  if (!fn) return [];
+  const found = /* @__PURE__ */ new Map();
+  fn.traverse({
+    Function(q) {
+      q.skip();
+    },
+    Identifier(q) {
+      if (!q.isReferencedIdentifier()) return;
+      const k = roleKey(q);
+      if (!k || !meaningfulKey(k)) return;
+      const b = q.scope.getBinding(q.node.name);
+      if (b && typeof b.identifier.start === "number" && !found.has(b)) found.set(b, k);
+    }
+  });
+  const out = [];
+  for (const [b, k] of found) {
+    if (b.kind === "module" || libExports$1.isFunctionDeclaration(b.path.node)) continue;
+    const keys = /* @__PURE__ */ new Set();
+    for (const r of b.referencePaths) {
+      const rk = roleKey(r);
+      if (rk && meaningfulKey(rk)) keys.add(rk);
+    }
+    const names = new Set([...keys].map((x) => readingName({ where: "body", field: x })).filter(Boolean));
+    if (names.size !== 1) continue;
+    const name = [...names][0];
+    out.push({
+      declStart: b.identifier.start,
+      original: b.identifier.name,
+      name,
+      facts: ["作为对象字段 " + [...keys].join(" / ") + " 的值（断点处没有观测到它随请求发出，未经请求核对）"]
+    });
+  }
+  return out.sort((a, b) => a.declStart - b.declStart);
+}
+function pausedFunctionRange(ast, pos) {
+  const at = innermostAt(ast, pos);
+  const fn = at ? at.isFunction() ? at : at.getFunctionParent() : null;
+  if (!fn || typeof fn.node.start !== "number" || typeof fn.node.end !== "number") return null;
+  const nested = [];
+  fn.traverse({ Function(q) {
+    if (typeof q.node.start === "number" && typeof q.node.end === "number") nested.push([q.node.start, q.node.end]);
+    q.skip();
+  } });
+  return { start: fn.node.start, end: fn.node.end, nested };
 }
 function hasDynamicScope(scopePath) {
   let found = false;
@@ -2491,8 +2589,9 @@ function applySemanticNames(ast, plan, toOriginal) {
   const found = /* @__PURE__ */ new Map();
   const used = /* @__PURE__ */ new Set();
   traverse(ast, {
+    // 只有变量引用与声明会与新名字冲突；对象的键、成员属性名（{ trace: x }、a.body）不会
     Identifier(p) {
-      used.add(p.node.name);
+      if (p.isReferencedIdentifier() || p.isBindingIdentifier()) used.add(p.node.name);
     },
     Scope(p) {
       for (const b of Object.values(p.scope.bindings)) {
@@ -2513,7 +2612,7 @@ function applySemanticNames(ast, plan, toOriginal) {
     const derivedStart = b.identifier.start ?? null;
     let renamedTo = null;
     let reason;
-    if (item.status === "named" && item.name) {
+    if ((item.status === "named" || item.status === "structural") && item.name) {
       if (b.scope.path.isProgram()) reason = "脚本顶层变量是全局属性，改名会影响按名字引用它的其他代码";
       else if (b.identifier.name !== item.original) reason = "还原视图里这个声明已不是原名";
       else if (hasDynamicScope(b.scope.path)) reason = "作用域里有 eval 或 with，可能按名字引用它";
@@ -2525,7 +2624,7 @@ function applySemanticNames(ast, plan, toOriginal) {
         renamedTo = n;
       }
     }
-    const head = item.status === "named" ? renamedTo ? "原名 " + item.original + "：" : "阅读名 " + item.name + "（未改名：" + reason + "）：" : item.status === "conflict" ? "不改名，" : "推测，不改名：";
+    const head = item.status === "named" ? renamedTo ? "原名 " + item.original + "：" : "阅读名 " + item.name + "（未改名：" + reason + "）：" : item.status === "structural" ? renamedTo ? "原名 " + item.original + "，推测（按代码结构）：" : "推测阅读名 " + item.name + "（未改名：" + reason + "）：" : item.status === "conflict" ? "不改名，" : "推测，不改名：";
     libExports$1.addComment(b.identifier, "trailing", " " + head + item.facts.join("；").replace(/\*\//g, "*\\/") + " ", false);
     out.push({ item, renamedTo, reason, derivedStart });
   }
@@ -2578,15 +2677,17 @@ const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Obje
   __proto__: null
 }, Symbol.toStringTag, { value: "Module" }));
 export {
-  rec as A,
-  generateCode as B,
-  computeScriptHash as C,
-  literalTextOf as D,
-  libExports as E,
-  annotateEvalStrings as F,
-  attachEvalAnnotations as G,
-  applySemanticNames as H,
-  generateCodeWithLineOrigins as I,
+  analyzeCallDeterminism as A,
+  isStaticValue as B,
+  rec as C,
+  generateCode as D,
+  computeScriptHash as E,
+  literalTextOf as F,
+  libExports as G,
+  annotateEvalStrings as H,
+  attachEvalAnnotations as I,
+  applySemanticNames as J,
+  generateCodeWithLineOrigins as K,
   MAX_HELPER_DEPTH as M,
   analyzeFunctionFeatures as a,
   findCallPathsAt as b,
@@ -2602,16 +2703,16 @@ export {
   generate$1 as l,
   resolvePauseBindings as m,
   informative as n,
-  listEvalDecoderCalls as o,
-  extractWireFields as p,
-  requestLabel as q,
+  structuralNamesAt as o,
+  pausedFunctionRange as p,
+  listEvalDecoderCalls as q,
   replacementOf as r,
   sha256 as s,
   traverse as t,
-  matchPauseValues as u,
+  extractWireFields as u,
   validateCaptures as v,
-  lineStartOffsets as w,
-  planSemanticNames as x,
-  analyzeCallDeterminism as y,
-  isStaticValue as z
+  requestLabel as w,
+  matchPauseValues as x,
+  lineStartOffsets as y,
+  planSemanticNames as z
 };

@@ -178,12 +178,25 @@ async function main(): Promise<void> {
       const panes: any = await pn(PANES);
       check('面板写明断点处的变量值已留作对照（变量语义命名）', /变量语义命名：断点处 \d+ 个变量的值留作对照/.test(String(result ?? '')), String(result ?? '').split('\n').filter((l) => l.includes('变量语义命名')));
       const recBefore = String(panes?.rec ?? '');
-      check('请求发出之前右栏不改名（还没有线上证据）', recBefore.includes('var _0x4e = ') && !/原名 _0x/.test(recBefore), recBefore.split('\n').filter((l) => /_0x4e =|_0x7a =/.test(l)));
+      // 2026-11-29 用户：没有值的就语义转换。断点时按代码结构推测的名字马上出现（注明推测、未经请求核对）
+      const recPaused = await until(async () => { const p: any = await pn(PANES); return p && /原名 _0xe1/.test(String(p.rec)) ? String(p.rec) : null; }, 15000, 300);
+      const RP = String(recPaused ?? recBefore);
+      st.rightPaused = RP.split('\n').filter((l) => /_0x4e|_0xe1|token|sign \/\*/.test(l)).slice(0, 8);
+      check('断点时（请求还没发出）按代码结构推测：没走到的分支里 _0xe1 → token、_0x4e → sign，注释写明推测、未经请求核对', /token \/\* 原名 _0xe1，推测（按代码结构）：作为对象字段 Token 的值（断点处没有观测到它随请求发出，未经请求核对） \*\//.test(RP) && /var sign \/\* 原名 _0x4e，推测（按代码结构）：作为对象字段 Sign 的值/.test(RP), st.rightPaused);
+      // 断点时两栏行尾显示变量此刻的值（生成内容，不在代码文本里）
+      const inl: any = await pn(`(() => { const pick = (id) => [...document.querySelectorAll('#' + id + ' td.line-code[data-inline]')].map((td) => ({ code: td.textContent.trim().slice(0, 60), inline: td.getAttribute('data-inline') })); return { left: pick('code-original'), right: pick('code-recovered') }; })()`);
+      st.inlinePaused = inl;
+      const hasInl = (list: any[], codeRe: RegExp, valRe: RegExp) => Array.isArray(list) && list.some((x) => codeRe.test(x.code) && valRe.test(x.inline));
+      check('断点时两栏在断点所在函数的行尾显示变量此刻的值（如 _0x8b = "unsent-…"、_0x2c = 时间戳；右栏改名后的 sign 也显示它的值）', hasInl(inl?.left, /var _0x8b = /, /_0x8b = "unsent-\d{13}"/) && hasInl(inl?.right, /var _0x8b = /, /_0x8b = "unsent-\d{13}", _0x2c = \d{13}/) && hasInl(inl?.right, /var sign /, /^sign = "q7Zp2LmN4xR8sT1v-\d{13}-Signature"/), { left: inl?.left?.slice(0, 4), right: inl?.right?.slice(0, 4) });
+      const panesP: any = await pn(PANES);
+      check('行尾的值不进代码文本（复制、搜索拿到的仍是代码）', !/unsent-\d{13}/.test(String(panesP?.rec ?? '')) && !/unsent-\d{13}/.test(String(panesP?.orig ?? '')), null);
       const still: any = await ev(dsid, FE_STATE, 5000);
       check(tag + '：分析之后页面仍停在断点上', !!still && still.paused === true && still.top?.line === BP, still);
       act(tag + '：在 Sources 点继续运行');
       await ev(dsid, FE_RESUME, 5000);
       const res = await until(async () => { const r = await ev(pageSid, sc.resultVar, 3000); return typeof r === 'string' ? r : null; }, 10000);
+      const inlLeft: any = await until(async () => { const n = await pn(`document.querySelectorAll('td.line-code[data-inline]').length`); return n === 0 ? 'cleared' : null; }, 5000, 200);
+      check('继续运行后行尾的值清除', inlLeft === 'cleared', inlLeft);
       const got = received[received.length - 1];
       const sign = got?.json?.Sign;
       const mask = (v: unknown) => String(v).replace(/\d{13}/, '<ts>');
@@ -194,9 +207,10 @@ async function main(): Promise<void> {
       const panes2: any = await pn(PANES);
       const R = String(rec ?? '');
       const lineOf = (re: RegExp) => R.split('\n').find((l) => re.test(l)) ?? null;
-      st.right = ['_0x4e', '_0x7a', '_0x6f', '_0x2c', '_0x5a1', '_0x9d', '_0x1b', '_0x8b', '_0x3d'].map((n) => lineOf(new RegExp(n + '\\b')));
+      st.right = ['_0x4e', '_0x7a', '_0xb0', '_0xe1', '_0x6f', '_0x2c', '_0x5a1', '_0x9d', '_0x1b', '_0x8b', '_0x3d'].map((n) => lineOf(new RegExp(n + '\\b')));
       check('请求发出后右栏自动更新：_0x4e 改名为 sign，注明原名和证据（POST /api/GetPageList 的正文字段 Sign）', /var sign \/\* 原名 _0x4e：值等于 POST \/api\/GetPageList 的正文字段 Sign（\d+ 字符，1 次断点观测） \*\/ =/.test(R) && /Sign: sign,/.test(R), st.right);
-      check('_0x7a 改名为 requestBody（整段正文），返回处也跟着改', /var requestBody \/\* 原名 _0x7a：值等于 POST \/api\/GetPageList 的整段正文/.test(R) && /body: requestBody,/.test(R), st.right);
+      check('对象变量 _0xb0 的 4 个字段与正文逐一相等 → requestBody；字符串 _0x7a 等于整段正文 → requestBody2，返回处也跟着改', /var requestBody \/\* 原名 _0xb0：对象的 4 个字段与 POST \/api\/GetPageList 的正文字段逐一相等（1 次断点观测） \*\//.test(R) && /var requestBody2 \/\* 原名 _0x7a：值等于 POST \/api\/GetPageList 的整段正文/.test(R) && /body: requestBody2,/.test(R) && /JSON\.stringify\(requestBody\)/.test(R), st.right);
+      check('请求发出后线上证据取代结构推测：sign 的注释改成「值等于 … 正文字段 Sign」；没发出的 _0xe1 仍是按结构推测的 token', !/原名 _0x4e，推测/.test(R) && /token \/\* 原名 _0xe1，推测（按代码结构）/.test(R), st.right);
       check('时间戳：实参 _0x2c 与 _0x6f 都以 TimesTamp 发出，分别叫 timesTamp、timesTamp2', /timesTamp \/\* 原名 _0x2c：值等于 POST \/api\/GetPageList 的正文字段 TimesTamp/.test(R) && /var timesTamp2 \/\* 原名 _0x6f/.test(R), st.right);
       check('闭包变量 _0x5a1 等于请求头 app-guestid：改名为 appGuestid，stepS 里的引用也跟着改', /var appGuestid \/\* 原名 _0x5a1：值等于 POST \/api\/GetPageList 的请求头 app-guestid/.test(R) && /key: appGuestid/.test(R), st.right);
       check('反例：_0x9d 同时等于查询参数 trace 和请求头 x-trace，不改名、注释里列出两处', /_0x9d \/\* 不改名，值等于 POST \/api\/GetPageList 的(查询参数 trace|请求头 x-trace)；值等于 POST \/api\/GetPageList 的(查询参数 trace|请求头 x-trace)/.test(R), st.right);

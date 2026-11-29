@@ -13,6 +13,11 @@
  *   speculative 只有包含关系（变量值是字段的一部分，或反之）：不改名，注释里标「推测」；
  *   conflict    值完全等于两个以上不同字段：不改名，注释里列出。
  * applySemanticNames 在还原视图的派生 AST 上执行；改名不改变程序行为（见各项拒绝条件），否则只加注释。
+ *
+ * 2026-11-29 用户要求（「没有值的就语义转换」）：
+ *   - 对象变量：断点时只读地取它自己的字段，字段与请求正文的同名字段逐一相等 → 叫 requestBody（object-fields，按完全相等处理）；
+ *   - 按代码结构（structural）：断点所在函数里，变量作为对象字段 K 的值（{ K: v }）或赋给 X.K（X.K = v），
+ *     全文件里它的这类用法都指向同一个名字时改名为 K，注释写「推测（按代码结构）」；线上证据（named/conflict/speculative）优先。
  */
 import * as t from '@babel/types';
 import type { NodePath, Binding, Scope } from '@babel/traverse';
@@ -58,11 +63,12 @@ export function extractWireFields(req: WireRequestLike): WireField[] {
     if (typeof value !== 'string') return;
     out.push({ where, path, field, value });
   };
-  for (const h of req.headers ?? []) {
-    const n = h.name.toLowerCase();
-    if (n.startsWith(':') || n.startsWith('sec-') || BROWSER_HEADERS.has(n)) continue;
-    add('header', h.name, h.name, h.value);
-  }
+  // 请求头名不分大小写；同名头出现多次时实际发出的是逗号连起来的一个值（DeepSeek X 复核 abe195e：X-Sign 与 x-sign 是同一个头）
+  // 每一行请求头各留一项（路径用小写名），值都取这个头实际合起来的值：只等于其中一行的变量不算完全相等
+  const kept = (req.headers ?? []).filter((h) => { const n = h.name.toLowerCase(); return !(n.startsWith(':') || n.startsWith('sec-') || BROWSER_HEADERS.has(n)); });
+  const combined = new Map<string, string[]>();
+  for (const h of kept) { const n = h.name.toLowerCase(); combined.set(n, [...(combined.get(n) ?? []), h.value]); }
+  for (const h of kept) { const n = h.name.toLowerCase(); add('header', n, h.name, combined.get(n)!.join(', ')); }
   let query = req.queryString;
   if (!query) {
     try { const sp = new URL(req.url).searchParams; const q: { name: string; value: string }[] = []; sp.forEach((value, name) => { q.push({ name, value }); }); query = q; } catch { query = []; }
@@ -119,6 +125,8 @@ export interface PauseValue {
   value: string;
   /** 值被截断（只能做前缀比较，不能当作完全相等） */
   truncated?: boolean;
+  /** 对象变量：断点时只读取到的自有字段（字符串、数字、布尔，转成文本） */
+  fields?: Record<string, string>;
 }
 
 export interface ResolvedPauseValue extends PauseValue {
@@ -175,7 +183,7 @@ export function resolvePauseBindings(ast: File, pos: CdpPosition, values: PauseV
 
 // ── 匹配 ──
 
-export type MatchKind = 'exact' | 'value-in-field' | 'field-in-value';
+export type MatchKind = 'exact' | 'value-in-field' | 'field-in-value' | 'object-fields';
 
 export interface NameEvidence {
   declStart: number;
@@ -194,7 +202,18 @@ const MIN_PART = 16;
 /** 一次暂停的变量值与一个请求的字段逐个比较 */
 export function matchPauseValues(pauseId: number, values: ResolvedPauseValue[], request: string, fields: WireField[]): NameEvidence[] {
   const out: NameEvidence[] = [];
+  // 正文顶层字段（JSON 或表单）：对象变量逐字段比较
+  const top = new Map<string, string>();
+  for (const f of fields) if ((f.where === 'body' || f.where === 'form') && f.path === f.field) top.set(f.field, f.value);
   for (const v of values) {
+    if (v.fields) {
+      const entries = Object.entries(v.fields);
+      // 对象的每个字段都在正文里且值相同（正文可以多出断点之后才加的字段），至少 2 个字段、其中有一个值有区分度
+      if (top.size > 0 && entries.length >= 2 && entries.every(([k, x]) => top.get(k) === x) && entries.some(([, x]) => informative(x))) {
+        out.push({ declStart: v.declStart, original: v.name, where: 'raw-body', path: RAW_BODY, field: RAW_BODY, request, match: 'object-fields', length: entries.length, pauseId });
+      }
+      continue;
+    }
     if (!informative(v.value)) continue;
     for (const f of fields) {
       let match: MatchKind | null = null;
@@ -211,7 +230,7 @@ export function matchPauseValues(pauseId: number, values: ResolvedPauseValue[], 
 
 // ── 命名计划 ──
 
-export type SemanticStatus = 'named' | 'speculative' | 'conflict';
+export type SemanticStatus = 'named' | 'speculative' | 'conflict' | 'structural';
 
 export interface SemanticPlanItem {
   declStart: number;
@@ -233,13 +252,14 @@ export function readingName(e: Pick<NameEvidence, 'where' | 'field'>): string {
   if (e.where === 'raw-body') return 'requestBody';
   const parts = e.field.split(/[^A-Za-z0-9_$]+/).filter(Boolean);
   if (parts.length === 0) return '';
-  let s = parts.map((p, i) => (i === 0 ? p.charAt(0).toLowerCase() + p.slice(1) : p.charAt(0).toUpperCase() + p.slice(1))).join('');
+  // 全大写的首段（KM、IV、URL）整段小写；其余首字母小写
+  let s = parts.map((p, i) => (i === 0 ? (/^[A-Z0-9]+$/.test(p) ? p.toLowerCase() : p.charAt(0).toLowerCase() + p.slice(1)) : p.charAt(0).toUpperCase() + p.slice(1))).join('');
   if (/^\d/.test(s)) s = '_' + s;
   if (!t.isValidIdentifier(s, true) || ['arguments', 'eval', 'undefined', 'NaN', 'Infinity'].includes(s)) s = s + '_';
   return t.isValidIdentifier(s, true) ? s : '';
 }
 
-export function planSemanticNames(evidence: NameEvidence[]): SemanticPlanItem[] {
+export function planSemanticNames(evidence: NameEvidence[], structural: StructuralItem[] = []): SemanticPlanItem[] {
   const byBinding = new Map<number, NameEvidence[]>();
   for (const e of evidence) { if (!byBinding.has(e.declStart)) byBinding.set(e.declStart, []); byBinding.get(e.declStart)!.push(e); }
   const out: SemanticPlanItem[] = [];
@@ -247,18 +267,25 @@ export function planSemanticNames(evidence: NameEvidence[]): SemanticPlanItem[] 
     const exact = new Map<string, NameEvidence[]>();
     const partial = new Map<string, NameEvidence[]>();
     for (const e of list) {
-      const m = e.match === 'exact' ? exact : partial;
+      const m = e.match === 'exact' || e.match === 'object-fields' ? exact : partial;
       if (!m.has(fieldKey(e))) m.set(fieldKey(e), []);
       m.get(fieldKey(e))!.push(e);
     }
     const pauses = (es: NameEvidence[]) => new Set(es.map((e) => e.pauseId)).size;
     const original = list[0].original;
-    // 同一个值也作为整段正文发出时（正文就是这一个值），按字段算，不算两个写入者
+    // 完全相等的字段必须是同一个位置的同一个路径（不同请求里的同一字段算一个）。
+    // DeepSeek X 复核（abe195e）：data.Sign 与 meta.Sign 是两个字段，最后一段同名也不能合并
     const exactKeys = [...exact.keys()];
-    const distinctNames = new Set(exactKeys.map((k) => readingName(exact.get(k)![0])).filter(Boolean));
-    if (exactKeys.length > 0 && distinctNames.size === 1) {
-      const name = [...distinctNames][0];
-      out.push({ declStart, original, status: 'named', name, facts: exactKeys.map((k) => { const g = exact.get(k)!; return '值等于 ' + fieldText(g[0]) + '（' + g[0].length + ' 字符，' + pauses(g) + ' 次断点观测）'; }) });
+    const places = new Set(exactKeys.map((k) => { const e = exact.get(k)![0]; return e.where + '|' + e.path; }));
+    const name = exactKeys.length > 0 && places.size === 1 ? readingName(exact.get(exactKeys[0])![0]) : '';
+    if (name) {
+      out.push({ declStart, original, status: 'named', name, facts: exactKeys.map((k) => {
+        const g = exact.get(k)!;
+        const obj = g.find((e) => e.match === 'object-fields');
+        return obj
+          ? '对象的 ' + obj.length + ' 个字段与 ' + obj.request + ' 的正文字段逐一相等（' + pauses(g) + ' 次断点观测）'
+          : '值等于 ' + fieldText(g[0]) + '（' + g[0].length + ' 字符，' + pauses(g) + ' 次断点观测）';
+      }) });
     } else if (exactKeys.length > 0) {
       out.push({ declStart, original, status: 'conflict', name: null, facts: exactKeys.map((k) => '值等于 ' + fieldText(exact.get(k)![0])) });
     } else {
@@ -271,7 +298,93 @@ export function planSemanticNames(evidence: NameEvidence[]): SemanticPlanItem[] 
       });
     }
   }
+  // 没有线上证据的变量：按代码结构推测
+  const have = new Set(out.map((x) => x.declStart));
+  for (const st of structural) {
+    if (have.has(st.declStart)) continue;
+    have.add(st.declStart);
+    out.push({ declStart: st.declStart, original: st.original, status: 'structural', name: st.name, facts: st.facts });
+  }
+  out.sort((a, b) => a.declStart - b.declStart);
   return out;
+}
+
+// ── 按代码结构推测（断点所在函数里的 { K: v } 与 X.K = v） ──
+
+export interface StructuralItem {
+  declStart: number;
+  original: string;
+  name: string;
+  facts: string[];
+}
+
+/** 混淆器的代理对象常用 5 个字母的随机键（PMgAD、tRTeS），不当作有含义的名字 */
+function meaningfulKey(k: string): boolean {
+  if (k.length < 2 || /^_0x/i.test(k) || /^\d/.test(k)) return false;
+  if (/^[A-Za-z]{5}$/.test(k) && (k.replace(/[^A-Z]/g, '').length >= 2 || (/^[a-z]/.test(k) && /[A-Z]/.test(k)))) return false;
+  return true;
+}
+
+function propKey(n: t.ObjectProperty | t.MemberExpression): string | null {
+  const key = t.isObjectProperty(n) ? n.key : n.property;
+  if (!n.computed && t.isIdentifier(key)) return key.name;
+  if (t.isStringLiteral(key)) return key.value;
+  return null;
+}
+
+/** 引用 r 处的结构角色：{ K: r } 或 X.K = r 时返回 K */
+function roleKey(r: NodePath): string | null {
+  const parent = r.parentPath;
+  if (!parent) return null;
+  if (parent.isObjectProperty() && parent.node.value === r.node) {
+    const obj = parent.parentPath;
+    if (obj?.isObjectExpression() && obj.node.properties.some((q) => t.isObjectMethod(q) || (t.isObjectProperty(q) && t.isFunction(q.value)))) return null;
+    return propKey(parent.node);
+  }
+  if (parent.isAssignmentExpression({ operator: '=' }) && parent.node.right === r.node && t.isMemberExpression(parent.node.left)) return propKey(parent.node.left);
+  return null;
+}
+
+/** 断点所在函数（不含嵌套函数）里作为对象字段值或成员赋值右侧出现的变量；全文件里这类用法都指向同一个名字才算 */
+export function structuralNamesAt(ast: File, pos: CdpPosition): StructuralItem[] {
+  const at = innermostAt(ast, pos);
+  const fn = at ? (at.isFunction() ? at : at.getFunctionParent()) : null;
+  if (!fn) return [];
+  const found = new Map<Binding, string>();
+  fn.traverse({
+    Function(q: NodePath) { q.skip(); },
+    Identifier(q: NodePath<t.Identifier>) {
+      if (!q.isReferencedIdentifier()) return;
+      const k = roleKey(q);
+      if (!k || !meaningfulKey(k)) return;
+      const b = q.scope.getBinding(q.node.name);
+      if (b && typeof b.identifier.start === 'number' && !found.has(b)) found.set(b, k);
+    },
+  } as any);
+  const out: StructuralItem[] = [];
+  for (const [b, k] of found) {
+    if (b.kind === 'module' || t.isFunctionDeclaration(b.path.node)) continue;
+    const keys = new Set<string>();
+    for (const r of b.referencePaths) { const rk = roleKey(r); if (rk && meaningfulKey(rk)) keys.add(rk); }
+    const names = new Set([...keys].map((x) => readingName({ where: 'body', field: x })).filter(Boolean));
+    if (names.size !== 1) continue;
+    const name = [...names][0];
+    out.push({
+      declStart: b.identifier.start!, original: b.identifier.name, name,
+      facts: ['作为对象字段 ' + [...keys].join(' / ') + ' 的值（断点处没有观测到它随请求发出，未经请求核对）'],
+    });
+  }
+  return out.sort((a, b) => a.declStart - b.declStart);
+}
+
+/** 断点所在函数在原文里的区间，以及其中嵌套函数的区间（右栏标运行时值只标这个函数自己的行） */
+export function pausedFunctionRange(ast: File, pos: CdpPosition): { start: number; end: number; nested: [number, number][] } | null {
+  const at = innermostAt(ast, pos);
+  const fn = at ? (at.isFunction() ? at : at.getFunctionParent()) : null;
+  if (!fn || typeof fn.node.start !== 'number' || typeof fn.node.end !== 'number') return null;
+  const nested: [number, number][] = [];
+  fn.traverse({ Function(q: NodePath) { if (typeof q.node.start === 'number' && typeof q.node.end === 'number') nested.push([q.node.start, q.node.end]); q.skip(); } } as any);
+  return { start: fn.node.start, end: fn.node.end, nested };
 }
 
 // ── 在还原视图的派生 AST 上执行 ──
@@ -308,7 +421,8 @@ export function applySemanticNames(ast: File, plan: SemanticPlanItem[], toOrigin
   const found = new Map<number, Binding>();
   const used = new Set<string>();
   traverse(ast, {
-    Identifier(p: NodePath<t.Identifier>) { used.add(p.node.name); },
+    // 只有变量引用与声明会与新名字冲突；对象的键、成员属性名（{ trace: x }、a.body）不会
+    Identifier(p: NodePath<t.Identifier>) { if (p.isReferencedIdentifier() || p.isBindingIdentifier()) used.add(p.node.name); },
     Scope(p: NodePath) {
       for (const b of Object.values(p.scope.bindings) as Binding[]) {
         const s = b.identifier.start;
@@ -325,7 +439,7 @@ export function applySemanticNames(ast: File, plan: SemanticPlanItem[], toOrigin
     const derivedStart = b.identifier.start ?? null;
     let renamedTo: string | null = null;
     let reason: string | undefined;
-    if (item.status === 'named' && item.name) {
+    if ((item.status === 'named' || item.status === 'structural') && item.name) {
       if (b.scope.path.isProgram()) reason = '脚本顶层变量是全局属性，改名会影响按名字引用它的其他代码';
       else if (b.identifier.name !== item.original) reason = '还原视图里这个声明已不是原名';
       else if (hasDynamicScope(b.scope.path)) reason = '作用域里有 eval 或 with，可能按名字引用它';
@@ -339,7 +453,9 @@ export function applySemanticNames(ast: File, plan: SemanticPlanItem[], toOrigin
     }
     const head = item.status === 'named'
       ? (renamedTo ? '原名 ' + item.original + '：' : '阅读名 ' + item.name + '（未改名：' + reason + '）：')
-      : item.status === 'conflict' ? '不改名，' : '推测，不改名：';
+      : item.status === 'structural'
+        ? (renamedTo ? '原名 ' + item.original + '，推测（按代码结构）：' : '推测阅读名 ' + item.name + '（未改名：' + reason + '）：')
+        : item.status === 'conflict' ? '不改名，' : '推测，不改名：';
     t.addComment(b.identifier, 'trailing', ' ' + head + item.facts.join('；').replace(/\*\//g, '*\\/') + ' ', false);
     out.push({ item, renamedTo, reason, derivedStart });
   }

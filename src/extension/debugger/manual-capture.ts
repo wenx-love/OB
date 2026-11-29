@@ -20,6 +20,9 @@ const STALE_PAUSE = '请求针对的那次暂停已经结束（执行已恢复�
 /** 读取进行中暂停发生了变化：结果可能来自另一次暂停，作废 */
 const PAUSE_CHANGED = '读取期间暂停发生了变化（执行已恢复或停在了下一处断点），结果作废';
 const MAX_SCOPE_VARIABLES = 1000;
+/** Phase 5：一次读作用域最多展开的对象变量个数、每个对象最多取的字段数 */
+const MAX_EXPANDED_OBJECTS = 40;
+const MAX_OBJECT_FIELDS = 60;
 /** 从缓存里最多读这么多条字符串值 */
 const MAX_CACHE_ENTRIES = 20000;
 
@@ -74,6 +77,8 @@ export interface ManualScopeInfo {
   type: string;
   name?: string;
   variables: Record<string, RuntimeValue>;
+  /** Phase 5：对象变量自己的字段（只读取，不调用 getter；字符串、数字、布尔转成文本） */
+  objectFields?: Record<string, Record<string, string>>;
   truncated?: boolean;
   skipped?: string;
 }
@@ -250,16 +255,16 @@ export class ManualCapture {
   }
 
   /** 读取指定帧的作用域链（Local / Closure / Block 等逐层展开，global 不展开） */
-  async getScopes(frameIndex: number, pauseId?: number): Promise<ManualScopesResult> {
+  async getScopes(frameIndex: number, pauseId?: number, expandObjects = false): Promise<ManualScopesResult> {
     // Phase 5：带 pauseId 时只在那一次暂停里读；读取期间暂停变了，结果作废（变量值要对到这次暂停的位置上）
     const seq = this.pauseSeq;
     if (pauseId !== undefined && pauseId !== null && pauseId !== seq) return { success: false, error: STALE_PAUSE };
-    const out = await this.getScopesNow(frameIndex);
+    const out = await this.getScopesNow(frameIndex, expandObjects);
     if (pauseId !== undefined && pauseId !== null && this.pauseSeq !== seq) return { success: false, error: PAUSE_CHANGED };
     return out;
   }
 
-  private async getScopesNow(frameIndex: number): Promise<ManualScopesResult> {
+  private async getScopesNow(frameIndex: number, expandObjects = false): Promise<ManualScopesResult> {
     const p = this.pick(frameIndex);
     if (!p.frame) return { success: false, error: p.error };
     const frame = p.frame;
@@ -271,8 +276,9 @@ export class ManualCapture {
         info.skipped = 'global 作用域不展开';
       } else if (s.object && s.object.objectId) {
         try {
-          const r = await this.readObject(s.object.objectId);
+          const r = await this.readObject(s.object.objectId, expandObjects);
           info.variables = r.variables;
+          if (r.objectFields) info.objectFields = r.objectFields;
           if (r.truncated) info.truncated = true;
         } catch (e: any) {
           info.skipped = '读取失败: ' + (e && e.message ? e.message : String(e));
@@ -462,13 +468,15 @@ export class ManualCapture {
     }
   }
 
-  private async readObject(objectId: string): Promise<{ variables: Record<string, RuntimeValue>; truncated: boolean }> {
+  private async readObject(objectId: string, expandObjects = false): Promise<{ variables: Record<string, RuntimeValue>; truncated: boolean; objectFields?: Record<string, Record<string, string>> }> {
     const res = await this.send('Runtime.getProperties', {
       objectId,
       ownProperties: true,
     });
     const variables: Record<string, RuntimeValue> = {};
+    let objectFields: Record<string, Record<string, string>> | undefined;
     let n = 0;
+    let expanded = 0;
     let truncated = false;
     for (const prop of res.result ?? []) {
       if (!prop.name || !prop.value) continue;
@@ -478,8 +486,25 @@ export class ManualCapture {
       }
       variables[prop.name] = this.toValue(prop.value);
       n++;
+      // Phase 5：普通对象（不含数组、函数、null）再读一层自有字段，只取数据属性的原始值；访问器属性没有 value，不调用 getter
+      const v = prop.value;
+      if (expandObjects && expanded < MAX_EXPANDED_OBJECTS && v.type === 'object' && v.objectId && !v.subtype) {
+        expanded++;
+        try {
+          const inner = await this.send('Runtime.getProperties', { objectId: v.objectId, ownProperties: true });
+          const fields: Record<string, string> = {};
+          let k = 0;
+          for (const f of inner.result ?? []) {
+            if (k >= MAX_OBJECT_FIELDS) break;
+            const fv = f.value;
+            if (!f.name || !fv || !f.enumerable) continue;
+            if ((fv.type === 'string' || fv.type === 'number' || fv.type === 'boolean') && 'value' in fv) { fields[f.name] = String(fv.value); k++; }
+          }
+          (objectFields ??= {})[prop.name] = fields;
+        } catch { /* 读不到就不比较这个对象 */ }
+      }
     }
-    return { variables, truncated };
+    return { variables, truncated, objectFields };
   }
 
   /** 将 CDP RemoteObject 转换为内部格式（与 CaptureEngine 一致） */

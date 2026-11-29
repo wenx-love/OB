@@ -1,0 +1,187 @@
+{
+  "schema": "ob-recover.q-multi-bp-accept/1",
+  "runNo": "20261129-Q-x7",
+  "startedAt": "2026-11-29T08:33:20.147Z",
+  "note": "local controlled page (scripts/make-multi-bp-case.mts); no website access",
+  "dist": {
+    "background.js": "729234f223038d2bae555ffd2e3b17d879ef381f2be7a6411e448dcff61c80b6",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "70e802e2fbb5728d40a8b5cd153b48e4e973af95e5d2751427926d09ffad542b",
+    "sandbox.js": "f579b39f50c3a54aa9c72404766f1db115f1de8273882a874646f0984878abe3"
+  },
+  "page": "72292271b88a72f5db57101ba6df11c88775fb92ab4a1dc99bc0df92971d91d7",
+  "breakpoints": [
+    52,
+    58
+  ],
+  "vmReference": "a|Signature#b|updateString",
+  "userActions": [
+    {
+      "t": "2026-11-29T08:33:31.790Z",
+      "what": "点「连接」"
+    },
+    {
+      "t": "2026-11-29T08:33:32.104Z",
+      "what": "打开受控页"
+    },
+    {
+      "t": "2026-11-29T08:33:32.435Z",
+      "what": "在脚本列表里选中 multi-bp-case.js"
+    },
+    {
+      "t": "2026-11-29T08:33:33.354Z",
+      "what": "在 Sources 第 52 行（stepA）和第 58 行（stepB）各下一个普通断点"
+    },
+    {
+      "t": "2026-11-29T08:33:34.172Z",
+      "what": "操作页面（调用 twoSteps）"
+    },
+    {
+      "t": "2026-11-29T08:33:35.668Z",
+      "what": "面板还在分析第一个断点，在 Sources 点继续"
+    },
+    {
+      "t": "2026-11-29T08:33:35.995Z",
+      "what": "（不悬停、不点求值或应用按钮，只看面板）"
+    },
+    {
+      "t": "2026-11-29T08:33:42.455Z",
+      "what": "同步滚动开着，在左栏往回滚"
+    }
+  ],
+  "checks": [
+    {
+      "name": "选中脚本并完成静态分析",
+      "pass": true,
+      "actual": "{\"kind\":\"ok\",\"scriptId\":\"6\"}"
+    },
+    {
+      "name": "页面停在第一个断点（stepA）",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "stepA",
+          "line": 51,
+          "col": 17
+        }
+      }
+    },
+    {
+      "name": "按继续时第一个断点的自动分析还没结束（复现了「分析途中继续」）",
+      "pass": true,
+      "actual": {
+        "busy": true,
+        "text": ""
+      }
+    },
+    {
+      "name": "页面接着停在第二个断点（stepB）",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "stepB",
+          "line": 57,
+          "col": 17
+        }
+      }
+    },
+    {
+      "name": "第二个断点也被自动分析（无需点击）",
+      "pass": true,
+      "actual": "断点命中后自动分析当前函数：1 个调用点，1 个取得已确认的值。\n✅ _0x2c12(475, \"Yjs6\") → \"updateString\"（从 _0x2c12 的缓存读取，未执行页面代码）\n\n脚本其他位置：823 个解码调用，811 个页面已解码过（从缓存读出），12 个还没执行过。\n\n沙箱预解码（_0x374d）：12 个未执行的调用在解码代码本身里（例如旋转数组），不补\n\n变量语义命名：断点处 1 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: multi-bp-case.js [6]\n\n替换数量: 812 / 812\n拒绝数量: 0\n\n已替换：\n  1:20042: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  7:61: _0xa3e8(717,\"p341\") → \"otfFj\"\n  7:82: _0xa3e8(991,\"S%!N\") → \"App-Must-Login\"\n  7:103: _0xa3e8(908,\"bI8P\") → \"5|1|2|4|6|0|3\"\n  7:124: _0xa3e8(379,\"p341\") → \"straY\"\n  7:145: _0xa3e8(927,\"4sk3\") → \"Emwvt\"\n  7:16"
+    },
+    {
+      "name": "第二个断点里的 (475,\"Yjs6\") 从缓存读到值",
+      "pass": true,
+      "actual": "断点命中后自动分析当前函数：1 个调用点，1 个取得已确认的值。\n✅ _0x2c12(475, \"Yjs6\") → \"updateString\"（从 _0x2c12 的缓存读取，未执行页面代码）\n\n脚本其他位置：823 个解码调用，811 个页面已解码过（从缓存读出），12 个还没执行过。\n\n沙箱预解码（_0x374d）：12 个未执行的调用在解码代码本身里（例如旋转数组），不补\n\n变量语义命名：断点处 1 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: multi-bp-case.js [6]\n\n替换数量: 812 / 812\n拒绝数量: 0\n\n已替换：\n  1:20042: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  7:61: _0xa3e8(717,\"p341\") → \"otfFj\"\n  7:82: _0xa3e8(991,\"S%!N\") → \"App-Must-Login\"\n  7:103: _0xa3e8(908,\"bI8P\") → \"5|1|2|4|6|0|3\"\n  7:124: _0xa3e8(379,\"p341\") → \"straY\"\n  7:145: _0xa3e8(927,\"4sk3\") → \"Emwvt\"\n  7:16"
+    },
+    {
+      "name": "右栏 stepB 自动显示解码值（第一个断点之后才执行的调用）",
+      "pass": true,
+      "actual": "    var _0x6b1 = \"updateString\";"
+    },
+    {
+      "name": "右栏 stepA 显示 \"Signature\"（第一个断点所在函数）",
+      "pass": true,
+      "actual": "    var _0x6a1 = \"Signature\";"
+    },
+    {
+      "name": "左栏保留原文 _0x2c12(475, \"Yjs6\")",
+      "pass": true,
+      "actual": "    var _0x6b1 = _0x2c12(475, \"Yjs6\");"
+    },
+    {
+      "name": "两栏跳到第二个断点并标出（只标一行）",
+      "pass": true,
+      "actual": {
+        "orig": {
+          "count": 1,
+          "text": "var _0x6b2 = _0x51b0 + \"|\" + _0x6b1;",
+          "y": 480.3,
+          "visible": true,
+          "scrollTop": 5177
+        },
+        "rec": {
+          "count": 1,
+          "text": "var _0x6b2 = _0x51b0 + \"|\" + _0x6b1;",
+          "y": 480.3,
+          "visible": true,
+          "scrollTop": 5177
+        }
+      }
+    },
+    {
+      "name": "自动分析之后页面仍停在第二个断点（何时继续由用户决定）",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "stepB",
+          "line": 57,
+          "col": 17
+        }
+      }
+    }
+  ],
+  "steps": {
+    "setBreakpoints": [
+      {
+        "ok": true
+      },
+      {
+        "ok": true
+      }
+    ],
+    "firstAnalysisWhenResumed": {
+      "busy": true,
+      "text": ""
+    },
+    "secondResult": "断点命中后自动分析当前函数：1 个调用点，1 个取得已确认的值。\n✅ _0x2c12(475, \"Yjs6\") → \"updateString\"（从 _0x2c12 的缓存读取，未执行页面代码）\n\n脚本其他位置：823 个解码调用，811 个页面已解码过（从缓存读出），12 个还没执行过。\n\n沙箱预解码（_0x374d）：12 个未执行的调用在解码代码本身里（例如旋转数组），不补\n\n变量语义命名：断点处 1 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: multi-bp-case.js [6]\n\n替换数量: 812 / 812\n拒绝数量: 0\n\n已替换：\n  1:20042: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  7:61: _0xa3e8(717,\"p341\") → \"otfFj\"\n  7:82: _0xa3e8(991,\"S%!N\") → \"App-Must-Login\"\n  7:103: _0xa3e8(908,\"bI8P\") → \"5|1|2|4|6|0|3\"\n  7:124: _0xa3e8(379,\"p341\") → \"straY\"\n  7:145: _0xa3e8(927,\"4sk3\") → \"Emwvt\"\n  7:166: _0xa3e8(708,\"SyKD\") → \"WvBBh\"\n  7:187: _0xa3e8(561,\"Ilzw\") → \"RdszK\"\n  7:208: _0xa3e8(583,\"iDPZ\") → \"jlorQ\"\n  7:229: _0xa3e8(1093,\"#V@t\") → \"lmrWS\"\n  …还有 802 处替换\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。",
+    "rightPane": {
+      "recA": "    var _0x6a1 = \"Signature\";",
+      "recB": "    var _0x6b1 = \"updateString\";",
+      "origB": "    var _0x6b1 = _0x2c12(475, \"Yjs6\");"
+    },
+    "jump": {
+      "orig": {
+        "count": 1,
+        "text": "var _0x6b2 = _0x51b0 + \"|\" + _0x6b1;",
+        "y": 480.3,
+        "visible": true,
+        "scrollTop": 5177
+      },
+      "rec": {
+        "count": 1,
+        "text": "var _0x6b2 = _0x51b0 + \"|\" + _0x6b1;",
+        "y": 480.3,
+        "visible": true,
+        "scrollTop": 5177
+      }
+    }
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "fatal": "CDP timeout: Input.dispatchMouseEvent",
+  "finishedAt": "2026-11-29T08:34:02.764Z"
+}

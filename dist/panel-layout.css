@@ -275,3 +275,5 @@ body { overflow: hidden; }
 .settings-body { flex: 1; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 18px; }
 .settings-group h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: #374151; }
 .settings-opt { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 13px; cursor: pointer; }
+/* 2026-11-29：断点时两栏行尾显示变量此刻的值（生成内容，不进复制、搜索、光标） */
+.line-code[data-inline]::after { content: attr(data-inline); margin-left: 3ch; padding: 0 6px; border-radius: 3px; background: rgba(250, 204, 21, 0.18); color: #6b5b12; font-style: italic; user-select: none; pointer-events: none; }

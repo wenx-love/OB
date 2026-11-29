@@ -89,6 +89,8 @@ export interface RestoredView {
   lineOrigins: number[];
   excludedRules: { rule: string; reason: string }[];
   passes: number;
+  /** Phase 5：右栏里实际改了名的变量（面板据此把右栏的新名字对回断点时读到的原名） */
+  semanticRenames: { original: string; renamedTo: string; declStart: number }[];
 }
 
 export const EXCLUDED_RULES: { rule: string; reason: string }[] = [
@@ -226,12 +228,14 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   }
 
   // 4. Phase 5：线上请求证据支持的变量改成字段名，声明处注明原名与证据；证据不足的只加注释（见 semantic-names.ts）
+  const semanticRenames: RestoredView['semanticRenames'] = [];
   for (const rec of applySemanticNames(ast as any, opts.semanticPlan ?? [], mapStart)) {
+    if (rec.renamedTo) semanticRenames.push({ original: rec.item.original, renamedTo: rec.renamedTo, declStart: rec.item.declStart });
     const pos = toLineCol(origLines, rec.item.declStart);
     changes.push({
       kind: 'static', rule: 'semantic-name', line: pos.line, column: pos.column, exact: rec.derivedStart !== null,
       original: rec.item.original,
-      replaced: (rec.renamedTo ? '改名为 ' + rec.renamedTo : rec.item.status === 'named' ? '未改名（' + rec.reason + '）' : rec.item.status === 'conflict' ? '不改名（多个字段）' : '推测，不改名') + '：' + rec.item.facts.join('；'),
+      replaced: (rec.renamedTo ? (rec.item.status === 'structural' ? '按代码结构推测，改名为 ' : '改名为 ') + rec.renamedTo : rec.item.status === 'named' || rec.item.status === 'structural' ? '未改名（' + rec.reason + '）' : rec.item.status === 'conflict' ? '不改名（多个字段）' : '推测，不改名') + '：' + rec.item.facts.join('；'),
     });
   }
 
@@ -269,6 +273,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     }),
     excludedRules: EXCLUDED_RULES,
     passes,
+    semanticRenames,
   };
 }
 

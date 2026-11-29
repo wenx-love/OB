@@ -2,7 +2,8 @@
 // 前半段与 signature-case.js 相同（hpailist-2 归档 0–20828 原文：字符串数组、旋转、解码函数 _0x374d）。
 // 后半段仿照归档的 GetPageList 请求：签名、时间戳、整段 JSON 正文由混淆名变量算出后 POST 出去。
 // 用户在 stepS 的 return 一行下断点；继续运行后页面发出 POST /api/GetPageList。
-//   正例：_0x4e → Sign、_0x6f → TimesTamp、_0x7a → 整段正文、_0x5a1 → 请求头 app-guestid（闭包变量，不在脚本顶层）；
+//   正例：_0x4e → Sign、_0x6f → TimesTamp、_0x7a → 整段正文、_0xb0（对象，字段与正文逐一相等）→ requestBody、_0x5a1 → 请求头 app-guestid（闭包变量）；
+//   没走到的分支：_0xe1 只出现在 { Token: _0xe1 } 里 → 按代码结构推测叫 token（2026-11-29 用户：没有值的就语义转换）；
 //   反例：_0x9d 同时作为查询参数 trace 和请求头 x-trace 发出（两个写入位置）→ 不改名；
 //         _0x1b 只是签名的一部分 → 推测，不改名；_0x8b 没有发出 → 不动。
 // 运行：npx tsx scripts/make-semantic-case.mts
@@ -24,7 +25,10 @@ const tail = [
   '    var _0x6f = String(_0x2c);',
   '    var _0x9d = "trace-" + _0x2c;',
   '    var _0x8b = "unsent-" + _0x2c;',
-  '    var _0x7a = JSON.stringify({ KM: "list", Sign: _0x4e, TimesTamp: _0x6f, Ver: "2026.10.21.1" });',
+  '    var _0xe1;',
+  '    if (_0x2c < 0) { _0xe1 = _0x1b + "-token"; window.__never = { Token: _0xe1 }; }',
+  '    var _0xb0 = { KM: "list", Sign: _0x4e, TimesTamp: _0x6f, Ver: "2026.10.21.1" };',
+  '    var _0x7a = JSON.stringify(_0xb0);',
   '    return { body: _0x7a, trace: _0x9d, key: _0x5a1 };',
   '  };',
   '  window.runS = function () {',

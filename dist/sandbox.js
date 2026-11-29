@@ -1,5 +1,5 @@
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { y as analyzeCallDeterminism, z as isStaticValue, t as traverse$3, A as rec, l as generate, B as generateCode, C as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, D as literalTextOf, E as libExports$1, F as annotateEvalStrings, G as attachEvalAnnotations, H as applySemanticNames, I as generateCodeWithLineOrigins } from "./chunks/__vite-browser-external-VLXR7h_H.js";
+import { A as analyzeCallDeterminism, B as isStaticValue, t as traverse$3, C as rec, l as generate, D as generateCode, E as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, F as literalTextOf, G as libExports$1, H as annotateEvalStrings, I as attachEvalAnnotations, J as applySemanticNames, K as generateCodeWithLineOrigins } from "./chunks/__vite-browser-external-_T5JXbRp.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -2127,7 +2127,9 @@ async function buildRestoredView(script, dry, opts = {}) {
       changes.push({ kind: "static", rule: "eval-annotation", line: pos.line, column: pos.column, exact: true, original: "eval(" + JSON.stringify(a.code).slice(0, 120) + ")", replaced: "注释里显示 eval 执行的代码：还原 " + a.decoded + " 处" + (a.kept ? "，保留 " + a.kept + " 处" : "") });
     }
   }
+  const semanticRenames = [];
   for (const rec2 of applySemanticNames(ast, opts.semanticPlan ?? [], mapStart)) {
+    if (rec2.renamedTo) semanticRenames.push({ original: rec2.item.original, renamedTo: rec2.renamedTo, declStart: rec2.item.declStart });
     const pos = toLineCol(origLines, rec2.item.declStart);
     changes.push({
       kind: "static",
@@ -2136,7 +2138,7 @@ async function buildRestoredView(script, dry, opts = {}) {
       column: pos.column,
       exact: rec2.derivedStart !== null,
       original: rec2.item.original,
-      replaced: (rec2.renamedTo ? "改名为 " + rec2.renamedTo : rec2.item.status === "named" ? "未改名（" + rec2.reason + "）" : rec2.item.status === "conflict" ? "不改名（多个字段）" : "推测，不改名") + "：" + rec2.item.facts.join("；")
+      replaced: (rec2.renamedTo ? (rec2.item.status === "structural" ? "按代码结构推测，改名为 " : "改名为 ") + rec2.renamedTo : rec2.item.status === "named" || rec2.item.status === "structural" ? "未改名（" + rec2.reason + "）" : rec2.item.status === "conflict" ? "不改名（多个字段）" : "推测，不改名") + "：" + rec2.item.facts.join("；")
     });
   }
   for (const r of raws) {
@@ -2171,7 +2173,8 @@ async function buildRestoredView(script, dry, opts = {}) {
       return { ...r, objectRange, ...pos };
     }),
     excludedRules: EXCLUDED_RULES,
-    passes
+    passes,
+    semanticRenames
   };
 }
 function lineStarts(text) {

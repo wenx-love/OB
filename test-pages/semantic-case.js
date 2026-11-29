@@ -11,7 +11,10 @@ window.QccJsWebInfo="read default WebSettings";window.QccJsWebVer="2026.11.4.1";
     var _0x6f = String(_0x2c);
     var _0x9d = "trace-" + _0x2c;
     var _0x8b = "unsent-" + _0x2c;
-    var _0x7a = JSON.stringify({ KM: "list", Sign: _0x4e, TimesTamp: _0x6f, Ver: "2026.10.21.1" });
+    var _0xe1;
+    if (_0x2c < 0) { _0xe1 = _0x1b + "-token"; window.__never = { Token: _0xe1 }; }
+    var _0xb0 = { KM: "list", Sign: _0x4e, TimesTamp: _0x6f, Ver: "2026.10.21.1" };
+    var _0x7a = JSON.stringify(_0xb0);
     return { body: _0x7a, trace: _0x9d, key: _0x5a1 };
   };
   window.runS = function () {

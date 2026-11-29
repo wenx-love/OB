@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-DTJ_Quub.js";
 import { _ as _traverse$1, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, m as resolvePauseBindings, n as informative, o as listEvalDecoderCalls, p as extractWireFields, q as requestLabel, u as matchPauseValues, w as lineStartOffsets, x as planSemanticNames } from "./chunks/__vite-browser-external-VLXR7h_H.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as extractWireFields, w as requestLabel, x as matchPauseValues, y as lineStartOffsets, z as planSemanticNames } from "./chunks/__vite-browser-external-_T5JXbRp.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -2463,7 +2463,15 @@ function initManualPanel(ctx) {
     const t0 = performance.now();
     const perPause = /* @__PURE__ */ new Map();
     const waiting = [];
+    let pvLine = null;
     try {
+      if (live() && ctx.setPauseValues) {
+        try {
+          pvLine = await recordPauseValues2(pc.frame, pc.script);
+        } catch {
+          pvLine = null;
+        }
+      }
       for (const c of targets) {
         if (!live()) {
           cut = true;
@@ -2540,10 +2548,7 @@ function initManualPanel(ctx) {
         ctx.setEvalEvidence(pc.script.url, ev.list);
         evLines = ev.line ? ["", ev.line] : [];
       }
-      if (!cut && live() && ctx.setPauseValues) {
-        const pv = await recordPauseValues2(pc.frame, pc.script);
-        if (pv) evLines = [...evLines, "", pv];
-      }
+      if (pvLine) evLines = [...evLines, "", pvLine];
       const tSandbox = performance.now();
       ctx.onCapturesChanged();
       const tNotify = performance.now();
@@ -2571,16 +2576,23 @@ function initManualPanel(ctx) {
   }
   async function recordPauseValues2(frame, script) {
     if (!ctx.setPauseValues || !script.source) return null;
-    const r = await request({ type: "manual-capture-get-scopes", frameIndex: frame.index, pauseId: frame.pauseId }, "manual-capture-scopes-response");
+    const r = await request({ type: "manual-capture-get-scopes", frameIndex: frame.index, pauseId: frame.pauseId, expandObjects: true }, "manual-capture-scopes-response");
     const d = r && r.data;
     if (!d || !d.success) return null;
     const values = [];
+    const shown = [];
+    const seen = /* @__PURE__ */ new Set();
     for (const s of d.scopes) {
       for (const [name, v] of Object.entries(s.variables)) {
         let value = "";
         if (v.type === "string" && typeof v.value === "string") value = v.value;
         else if (v.type === "number" && typeof v.value === "number" && Number.isFinite(v.value)) value = String(v.value);
-        values.push({ scope: s.type, name, value, truncated: !!v.truncated });
+        const fields = s.objectFields?.[name];
+        values.push({ scope: s.type, name, value, truncated: !!v.truncated, ...fields ? { fields } : {} });
+        if (!seen.has(name) && s.type !== "global" && s.type !== "script") {
+          seen.add(name);
+          shown.push({ name, text: inlineText(v) });
+        }
       }
     }
     let ast;
@@ -2589,10 +2601,33 @@ function initManualPanel(ctx) {
     } catch {
       return null;
     }
-    const resolved = resolvePauseBindings(ast, frame.location, values).filter((v) => informative(v.value));
-    if (resolved.length === 0) return null;
-    const matched = ctx.setPauseValues(script.url, resolved);
-    return "变量语义命名：断点处 " + resolved.length + " 个变量的值留作对照，页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名" + (matched ? "（已对上 " + matched + " 处）" : "");
+    const sl = script.startLine ?? 0;
+    const sc = script.startColumn ?? 0;
+    const pos = { lineNumber: frame.location.lineNumber - sl, columnNumber: frame.location.lineNumber === sl ? frame.location.columnNumber - sc : frame.location.columnNumber };
+    const range = pausedFunctionRange(ast, pos);
+    if (range && ctx.showPauseValues) ctx.showPauseValues(script.url, { ...range, values: shown });
+    const resolved = resolvePauseBindings(ast, pos, values).filter((v) => v.fields ? Object.keys(v.fields).length >= 2 : informative(v.value));
+    let structural = [];
+    try {
+      structural = structuralNamesAt(ast, pos);
+    } catch {
+      structural = [];
+    }
+    const matched = ctx.setPauseValues(script.url, { values: resolved, structural });
+    if (resolved.length === 0 && structural.length === 0) return null;
+    return "变量语义命名：断点处 " + resolved.length + " 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名" + (matched ? "，已对上 " + matched + " 处" : "") + "）" + (structural.length ? "；" + structural.length + " 个变量按代码结构推测名字（" + structural.slice(0, 6).map((x) => x.original + " → " + x.name).join("、") + (structural.length > 6 ? " …" : "") + "）" : "");
+  }
+  function inlineText(v) {
+    if (v.type === "string") {
+      const t = String(v.value ?? "");
+      return JSON.stringify(t.length > 40 ? t.slice(0, 40) + "…" : t);
+    }
+    if (v.type === "number" || v.type === "boolean" || v.type === "bigint") return v.unserializable ?? String(v.value);
+    if (v.type === "undefined") return "undefined";
+    if (v.type === "null" || v.subtype === "null") return "null";
+    if (v.type === "function") return "ƒ";
+    const d = v.description ?? v.subtype ?? v.type;
+    return d.length > 40 ? d.slice(0, 40) + "…" : d;
   }
   function pausedContextQuiet() {
     if (!paused || frames.length === 0) return null;
@@ -3498,6 +3533,7 @@ async function refreshRestoredView(script, rt) {
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   script._recoveredOrigins = view.lineOrigins;
+  script._semanticRenames = view.semanticRenames ?? [];
   script.transforms = view.changes;
   script.stats = {
     runtime: view.runtime.applied.length,
@@ -3516,6 +3552,7 @@ function renderRestoredView(script) {
   const st = script.stats ?? {};
   renderCodeWithLineNumbers(codeRecovered, script.recovered);
   markSandboxValues(script);
+  decorateInline();
   statsRecovered.textContent = typeof st.runtime === "number" ? `${formatBytes(script.recovered.length)} | 运行时替换 ${st.runtime} 处 · 静态化简 ${st.static} 处` : `${formatBytes(script.recovered.length)} | ${script.transforms?.length || 0} 次转换`;
   statsRecovered.title = st.excludedRules ? "未纳入视图的规则：\n" + st.excludedRules.map((r) => `${r.rule}：${r.reason}`).join("\n") + (st.note ? "\n\n" + st.note : "") : "";
   if (st.dispatchRejections?.length) {
@@ -3705,11 +3742,14 @@ let snapSeq = 0;
 const pauseSnaps = [];
 const wireRequests = [];
 const nameEvidenceByUrl = /* @__PURE__ */ new Map();
+const structuralByUrl = /* @__PURE__ */ new Map();
 let semanticRefresh = null;
 function clearSemanticEvidence() {
   pauseSnaps.length = 0;
   wireRequests.length = 0;
   nameEvidenceByUrl.clear();
+  structuralByUrl.clear();
+  inlinePause = null;
 }
 function addNameEvidence(url, list) {
   let m = nameEvidenceByUrl.get(url);
@@ -3738,7 +3778,9 @@ function scheduleSemanticRefresh(url) {
 }
 function semanticPlanFor(url) {
   const m = nameEvidenceByUrl.get(url);
-  return m && m.size ? planSemanticNames([...m.values()]) : [];
+  const st = structuralByUrl.get(url);
+  if ((!m || m.size === 0) && (!st || st.size === 0)) return [];
+  return planSemanticNames(m ? [...m.values()] : [], st ? [...st.values()] : []);
 }
 function recordWireRequest(entry) {
   const req = entry && entry.request;
@@ -3752,7 +3794,19 @@ function recordWireRequest(entry) {
   if (wireRequests.length > MAX_WIRE) wireRequests.shift();
   for (const snap of pauseSnaps) addNameEvidence(snap.url, matchPauseValues(snap.id, snap.values, label, fields));
 }
-function recordPauseValues(url, values) {
+function recordPauseValues(url, data) {
+  const values = data.values;
+  let st = structuralByUrl.get(url);
+  if (!st) {
+    st = /* @__PURE__ */ new Map();
+    structuralByUrl.set(url, st);
+  }
+  let newStructural = false;
+  for (const x of data.structural) if (!st.has(x.declStart)) {
+    st.set(x.declStart, x);
+    newStructural = true;
+  }
+  if (newStructural) scheduleSemanticRefresh(url);
   const snap = { url, id: ++snapSeq, values };
   pauseSnaps.push(snap);
   if (pauseSnaps.length > MAX_SNAPS) pauseSnaps.shift();
@@ -3850,6 +3904,42 @@ function lineForOffset(origins, offset) {
   }
   return best;
 }
+let inlinePause = null;
+const INLINE_MAX = 6;
+function decorateInline() {
+  for (const pre of [codeOriginal, codeRecovered]) pre.querySelectorAll("td.line-code[data-inline]").forEach((td) => td.removeAttribute("data-inline"));
+  const sc = activeScript;
+  const ip = inlinePause;
+  if (!ip || !sc || sc.url !== ip.url) return;
+  const inRange = (o) => o >= ip.start && o < ip.end && !ip.nested.some(([a, b]) => o >= a && o < b);
+  const renames = new Map((sc._semanticRenames ?? []).map((r) => [r.renamedTo, r.original]));
+  const panes = [
+    { pre: codeOriginal, origins: sc._formatted ? sc._formattedOrigins : lineStartOffsets(sc.source), renames: null },
+    { pre: codeRecovered, origins: typeof sc.recovered === "string" ? sc._recoveredOrigins : null, renames }
+  ];
+  for (const { pre, origins, renames: rn } of panes) {
+    if (!Array.isArray(origins)) continue;
+    pre.querySelectorAll("tr.code-row").forEach((row) => {
+      const o = origins[Number(row.dataset.ln)];
+      if (!(o >= 0) || !inRange(o)) return;
+      const td = row.querySelector("td.line-code");
+      if (!td) return;
+      const text = (td.textContent || "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""');
+      const parts = [];
+      const used = /* @__PURE__ */ new Set();
+      for (const m of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
+        const shown = m[0];
+        if (used.has(shown) || m.index > 0 && text[m.index - 1] === ".") continue;
+        const v = ip.map.get(rn?.get(shown) ?? shown);
+        if (v === void 0) continue;
+        used.add(shown);
+        parts.push(shown + " = " + v);
+        if (parts.length >= INLINE_MAX) break;
+      }
+      if (parts.length) td.setAttribute("data-inline", parts.join(", "));
+    });
+  }
+}
 function clearPauseRows() {
   for (const pre of [codeOriginal, codeRecovered]) {
     pre.querySelectorAll(".code-row.pause-line").forEach((r) => r.classList.remove("pause-line"));
@@ -3941,7 +4031,9 @@ function applyPauseMark(script, scroll) {
   if (s._formatted) leftLine = lineForOffset(s._formattedOrigins, offset);
   else leftLine = lineForOffset(lineStartOffsets(script.source), offset);
   const rightLine = typeof script.recovered === "string" ? lineForOffset(s._recoveredOrigins, offset) : -1;
-  return { original: markPauseRow(codeOriginal, leftLine, scroll), recovered: markPauseRow(codeRecovered, rightLine, scroll) };
+  const marked = { original: markPauseRow(codeOriginal, leftLine, scroll), recovered: markPauseRow(codeRecovered, rightLine, scroll) };
+  decorateInline();
+  return marked;
 }
 function revealPause(frame) {
   const script = discoveredScripts.get(frame.scriptId);
@@ -4885,13 +4977,20 @@ manualPanel = initManualPanel({
     pauseMark = null;
     pendingPauseScroll.clear();
     clearPauseRows();
+    inlinePause = null;
+    decorateInline();
   },
   // 第 3 项：断点时为 eval 字符串里的调用查到的值，按脚本 URL 记下，构建还原视图时带上
   setEvalEvidence: (url, list) => {
     evalEvidenceByUrl.set(url, list);
   },
   // Phase 5：断点处的变量值，与页面发出的请求对照
-  setPauseValues: (url, values) => recordPauseValues(url, values),
+  setPauseValues: (url, data) => recordPauseValues(url, data),
+  // 断点时两栏行尾显示变量此刻的值
+  showPauseValues: (url, info) => {
+    inlinePause = { url, start: info.start, end: info.end, nested: info.nested, map: new Map(info.values.map((v) => [v.name, v.text])) };
+    decorateInline();
+  },
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）
   sandboxDecode: (code) => callSandbox("sandbox-decode", { code }),
   autoApply: () => new Promise((resolve) => {
@@ -4978,7 +5077,7 @@ try {
 }
 globalThis.__obRecoverPanel = {
   // Phase 5：当前的命名证据与计划（只含字段名、请求、长度与匹配方式，不含原值）
-  semanticState: () => ({ snaps: pauseSnaps.length, wire: wireRequests.length, evidence: [...nameEvidenceByUrl].map(([url, m]) => ({ url, list: [...m.values()] })), plans: [...nameEvidenceByUrl.keys()].map((url) => ({ url, plan: semanticPlanFor(url) })) }),
+  semanticState: () => ({ snaps: pauseSnaps.length, wire: wireRequests.length, structural: [...structuralByUrl].map(([url, m]) => ({ url, list: [...m.values()] })), evidence: [...nameEvidenceByUrl].map(([url, m]) => ({ url, list: [...m.values()] })), plans: [...nameEvidenceByUrl.keys()].map((url) => ({ url, plan: semanticPlanFor(url) })) }),
   /** 断点跳转的诊断记录（只读） */
   getPauseDebug() {
     return [...pauseDebug];

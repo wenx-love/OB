@@ -21,7 +21,7 @@ import { initManualPanel, type ManualPanel } from './manual-panel.js';
 import { lineStartOffsets } from '../../core/generator.js';
 import { highlightLines } from './highlight.js';
 import { startDrag } from './drag-shield.js';
-import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence } from '../../core/semantic-names.js';
+import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
 import { DecoderAnalysisClient, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { makeScope, type ScopeSummary } from '../debugger/capture-scope.js';
 
@@ -381,6 +381,7 @@ async function refreshRestoredView(script: Script, rt?: RuntimeForView): Promise
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   (script as any)._recoveredOrigins = view.lineOrigins;
+  (script as any)._semanticRenames = view.semanticRenames ?? [];
   script.transforms = view.changes;
   script.stats = {
     runtime: view.runtime.applied.length, static: view.changes.length - view.runtime.applied.length,
@@ -395,6 +396,7 @@ function renderRestoredView(script: Script): void {
   const st = script.stats ?? {};
   renderCodeWithLineNumbers(codeRecovered, script.recovered as string);
   markSandboxValues(script);
+  decorateInline();
   statsRecovered.textContent = typeof st.runtime === 'number'
     ? `${formatBytes((script.recovered as string).length)} | 运行时替换 ${st.runtime} 处 · 静态化简 ${st.static} 处`
     : `${formatBytes((script.recovered as string).length)} | ${script.transforms?.length || 0} 次转换`;
@@ -639,12 +641,16 @@ let snapSeq = 0;
 const pauseSnaps: { url: string; id: number; values: ResolvedPauseValue[] }[] = [];
 const wireRequests: { label: string; fields: WireField[] }[] = [];
 const nameEvidenceByUrl = new Map<string, Map<string, NameEvidence>>();
+/** 按代码结构推测的名字（断点所在函数里的 { K: v } 与 X.K = v），按脚本 URL、声明位置记下 */
+const structuralByUrl = new Map<string, Map<number, StructuralItem>>();
 let semanticRefresh: ReturnType<typeof setTimeout> | null = null;
 
 function clearSemanticEvidence(): void {
   pauseSnaps.length = 0;
   wireRequests.length = 0;
   nameEvidenceByUrl.clear();
+  structuralByUrl.clear();
+  inlinePause = null;
 }
 
 /** 新证据加入后返回新增条数 */
@@ -671,7 +677,9 @@ function scheduleSemanticRefresh(url: string): void {
 
 function semanticPlanFor(url: string) {
   const m = nameEvidenceByUrl.get(url);
-  return m && m.size ? planSemanticNames([...m.values()]) : [];
+  const st = structuralByUrl.get(url);
+  if ((!m || m.size === 0) && (!st || st.size === 0)) return [];
+  return planSemanticNames(m ? [...m.values()] : [], st ? [...st.values()] : []);
 }
 
 /** DevTools 网络记录里的 XHR / fetch（以及带正文的其他请求）：拆成字段，与已有的断点值对照 */
@@ -689,7 +697,13 @@ function recordWireRequest(entry: any): void {
 }
 
 /** 断点处的变量值（manual-panel 已对到原文声明）：留作对照，并与已经发出的请求比一遍；返回新增的证据条数 */
-function recordPauseValues(url: string, values: ResolvedPauseValue[]): number {
+function recordPauseValues(url: string, data: { values: ResolvedPauseValue[]; structural: StructuralItem[] }): number {
+  const values = data.values;
+  let st = structuralByUrl.get(url);
+  if (!st) { st = new Map(); structuralByUrl.set(url, st); }
+  let newStructural = false;
+  for (const x of data.structural) if (!st.has(x.declStart)) { st.set(x.declStart, x); newStructural = true; }
+  if (newStructural) scheduleSemanticRefresh(url);
   const snap = { url, id: ++snapSeq, values };
   pauseSnaps.push(snap);
   if (pauseSnaps.length > MAX_SNAPS) pauseSnaps.shift();
@@ -765,6 +779,45 @@ function lineForOffset(origins: number[] | undefined, offset: number): number {
     if (o >= 0 && o <= offset && o > bestOff) { best = i; bestOff = o; }
   }
   return best;
+}
+
+// ── 断点时两栏行尾显示变量此刻的值（CSS ::after 画出，复制、搜索、光标都不受影响；继续运行后清除） ──
+let inlinePause: { url: string; start: number; end: number; nested: [number, number][]; map: Map<string, string> } | null = null;
+const INLINE_MAX = 6;
+function decorateInline(): void {
+  for (const pre of [codeOriginal, codeRecovered]) pre.querySelectorAll('td.line-code[data-inline]').forEach((td) => td.removeAttribute('data-inline'));
+  const sc: any = activeScript;
+  const ip = inlinePause;
+  if (!ip || !sc || sc.url !== ip.url) return;
+  const inRange = (o: number) => o >= ip.start && o < ip.end && !ip.nested.some(([a, b]) => o >= a && o < b);
+  const renames = new Map<string, string>((sc._semanticRenames ?? []).map((r: any) => [r.renamedTo, r.original]));
+  const panes: { pre: HTMLPreElement; origins: number[] | null; renames: Map<string, string> | null }[] = [
+    { pre: codeOriginal, origins: sc._formatted ? sc._formattedOrigins : lineStartOffsets(sc.source), renames: null },
+    { pre: codeRecovered, origins: typeof sc.recovered === 'string' ? sc._recoveredOrigins : null, renames },
+  ];
+  for (const { pre, origins, renames: rn } of panes) {
+    if (!Array.isArray(origins)) continue;
+    pre.querySelectorAll<HTMLTableRowElement>('tr.code-row').forEach((row) => {
+      const o = origins[Number(row.dataset.ln)];
+      if (!(o >= 0) || !inRange(o)) return;
+      const td = row.querySelector('td.line-code');
+      if (!td) return;
+      // 注释和字符串里的名字不算
+      const text = (td.textContent || '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""');
+      const parts: string[] = [];
+      const used = new Set<string>();
+      for (const m of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
+        const shown = m[0];
+        if (used.has(shown) || (m.index! > 0 && text[m.index! - 1] === '.')) continue;
+        const v = ip.map.get(rn?.get(shown) ?? shown);
+        if (v === undefined) continue;
+        used.add(shown);
+        parts.push(shown + ' = ' + v);
+        if (parts.length >= INLINE_MAX) break;
+      }
+      if (parts.length) td.setAttribute('data-inline', parts.join(', '));
+    });
+  }
 }
 
 function clearPauseRows(): void {
@@ -861,7 +914,9 @@ function applyPauseMark(script: Script | null, scroll: boolean): { original: boo
   if (s._formatted) leftLine = lineForOffset(s._formattedOrigins, offset);
   else leftLine = lineForOffset(lineStartOffsets(script.source), offset);
   const rightLine = typeof script.recovered === 'string' ? lineForOffset(s._recoveredOrigins, offset) : -1;
-  return { original: markPauseRow(codeOriginal, leftLine, scroll), recovered: markPauseRow(codeRecovered, rightLine, scroll) };
+  const marked = { original: markPauseRow(codeOriginal, leftLine, scroll), recovered: markPauseRow(codeRecovered, rightLine, scroll) };
+  decorateInline();
+  return marked;
 }
 
 /** 断点命中并分析完后调用：把帧位置（资源坐标）换成原文偏移，两栏跳过去 */
@@ -2065,11 +2120,16 @@ manualPanel = initManualPanel({
   onCapturesChanged: () => scheduleCapRender(),
   // M 行：与点「应用已验证替换」完全相同的流程（脚本身份、源码版本、当前绑定、唯一调用位置的核对都在里面），完成后返回结果说明
   revealPause: (frame) => revealPause(frame),
-  clearPause: () => { pauseMark = null; pendingPauseScroll.clear(); clearPauseRows(); },
+  clearPause: () => { pauseMark = null; pendingPauseScroll.clear(); clearPauseRows(); inlinePause = null; decorateInline(); },
   // 第 3 项：断点时为 eval 字符串里的调用查到的值，按脚本 URL 记下，构建还原视图时带上
   setEvalEvidence: (url, list) => { evalEvidenceByUrl.set(url, list); },
   // Phase 5：断点处的变量值，与页面发出的请求对照
-  setPauseValues: (url, values) => recordPauseValues(url, values),
+  setPauseValues: (url, data) => recordPauseValues(url, data),
+  // 断点时两栏行尾显示变量此刻的值
+  showPauseValues: (url, info) => {
+    inlinePause = { url, start: info.start, end: info.end, nested: info.nested, map: new Map(info.values.map((v) => [v.name, v.text])) };
+    decorateInline();
+  },
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）
   sandboxDecode: (code) => callSandbox('sandbox-decode', { code }),
   autoApply: () => new Promise<string>((resolve) => {
@@ -2188,7 +2248,7 @@ try {
 
 (globalThis as any).__obRecoverPanel = {
   // Phase 5：当前的命名证据与计划（只含字段名、请求、长度与匹配方式，不含原值）
-  semanticState: () => ({ snaps: pauseSnaps.length, wire: wireRequests.length, evidence: [...nameEvidenceByUrl].map(([url, m]) => ({ url, list: [...m.values()] })), plans: [...nameEvidenceByUrl.keys()].map((url) => ({ url, plan: semanticPlanFor(url) })) }),
+  semanticState: () => ({ snaps: pauseSnaps.length, wire: wireRequests.length, structural: [...structuralByUrl].map(([url, m]) => ({ url, list: [...m.values()] })), evidence: [...nameEvidenceByUrl].map(([url, m]) => ({ url, list: [...m.values()] })), plans: [...nameEvidenceByUrl.keys()].map((url) => ({ url, plan: semanticPlanFor(url) })) }),
   /** 断点跳转的诊断记录（只读） */
   getPauseDebug() { return [...pauseDebug]; },
   /** R 行：当前高亮的一对大括号（只读，供验收） */

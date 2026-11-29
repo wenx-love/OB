@@ -6,7 +6,7 @@ import { parseCode } from '../src/core/parser.js';
 import { buildRestoredView } from '../src/core/restored-view.js';
 import type { ValidationScript } from '../src/core/capture-validation.js';
 import {
-  extractWireFields, requestLabel, informative, resolvePauseBindings, matchPauseValues, planSemanticNames, readingName,
+  extractWireFields, requestLabel, informative, resolvePauseBindings, matchPauseValues, planSemanticNames, readingName, structuralNamesAt,
   type PauseValue, type WireRequestLike,
 } from '../src/core/semantic-names.js';
 
@@ -186,5 +186,73 @@ describe('Phase 5 反例', () => {
     const view = await buildRestoredView(script(src), null, { semanticPlan: plan });
     expect(() => parseCode(view.code)).not.toThrow();
     expect(view.code).toContain('return y;');
+  });
+});
+
+describe('Phase 5 补充（2026-11-29 用户：没有值的就语义转换）', () => {
+  const BODY_SRC = [
+    'function send(_0xp) {',
+    '  var _0xc, _0xs;',
+    '  if (_0xp.enc) {',
+    '    _0xc = "ENC:" + _0xp.q;',
+    '    _0xs = _0xc + "#sig";',
+    '    var _0xo = { KM: "list", Content: _0xc, Sign: _0xs, IV: _0xp.iv };',
+    '  } else {',
+    '    _0xp.Ver = "2026.10.21.1";',
+    '    _0xo = _0xp;',
+    '  }',
+    '  var _0xz = { PMgAD: _0xc, tRTeS: function () {} };',
+    '  return _0xo;',
+    '}',
+    'var out = JSON.stringify(send({ q: "abc", Ver: "x", page: 3, enc: false }));',
+  ].join(NL);
+  const PAUSE2 = { lineNumber: 11, columnNumber: 2 };
+
+  it('全大写的字段名整段小写', () => {
+    expect(readingName({ where: 'body', field: 'KM' })).toBe('km');
+    expect(readingName({ where: 'body', field: 'IV' })).toBe('iv');
+    expect(readingName({ where: 'body', field: 'RsaPubAes' })).toBe('rsaPubAes');
+  });
+
+  it('没走到的分支：按代码结构推测 content、sign（注明未经请求核对），混淆器的随机键不当名字', async () => {
+    const ast = parseCode(BODY_SRC) as any;
+    const st = structuralNamesAt(ast, PAUSE2);
+    const by = Object.fromEntries(st.map((x) => [x.original, x.name]));
+    expect(by).toMatchObject({ _0xc: 'content', _0xs: 'sign' });
+    // _0xz 里有函数值、键是 PMgAD 这类随机键：_0xc 不因它而冲突，也不会被叫成 pMgAD
+    expect(Object.values(by)).not.toContain('pMgAD');
+    const plan = planSemanticNames([], st);
+    const view = await buildRestoredView(script(BODY_SRC), null, { semanticPlan: plan });
+    expect(view.code).toMatch(/content \/\* 原名 _0xc，推测（按代码结构）：作为对象字段 Content 的值（断点处没有观测到它随请求发出，未经请求核对） \*\//);
+    expect(view.code).toContain('Sign: sign');
+    expect(view.semanticRenames.map((r) => r.renamedTo).sort()).toEqual(['content', 'sign']);
+    const runs = (code: string) => { const c: any = {}; vm.createContext(c); vm.runInContext(code, c); return c.out; };
+    expect(runs(view.code)).toBe(runs(BODY_SRC));
+  });
+
+  it('同一个变量在全文件里作为两个不同字段的值：不按结构命名', () => {
+    const src = ['function f(_0xv) {', '  var a = { Sign: _0xv };', '  var b = { Token: _0xv };', '  return [a, b];', '}', 'f("x");'].join(NL);
+    expect(structuralNamesAt(parseCode(src) as any, { lineNumber: 3, columnNumber: 2 })).toEqual([]);
+  });
+
+  it('对象变量：字段与请求正文的同名字段逐一相等 → requestBody；线上证据优先于结构推测', async () => {
+    const ast = parseCode(BODY_SRC) as any;
+    const vals: PauseValue[] = [
+      { scope: 'local', name: '_0xp', value: '', fields: { q: 'abc', Ver: '2026.10.21.1', page: '3' } },
+      { scope: 'local', name: '_0xo', value: '', fields: { q: 'abc', Ver: '2026.10.21.1', page: '3' } },
+      { scope: 'local', name: '_0xc', value: '' },
+    ];
+    const resolved = resolvePauseBindings(ast, PAUSE2, vals);
+    const req: WireRequestLike = { method: 'POST', url: 'https://h.test/api/GetPageList', postData: { text: JSON.stringify({ q: 'abc', Ver: '2026.10.21.1', page: 3, enc: false }) } };
+    const ev = matchPauseValues(1, resolved, requestLabel(req), extractWireFields(req));
+    expect(ev.filter((e) => e.match === 'object-fields').map((e) => e.original).sort()).toEqual(['_0xo', '_0xp']);
+    const plan = planSemanticNames(ev, structuralNamesAt(ast, PAUSE2));
+    const p = plan.find((x) => x.original === '_0xp')!;
+    expect(p).toMatchObject({ status: 'named', name: 'requestBody' });
+    expect(p.facts[0]).toBe('对象的 3 个字段与 POST /api/GetPageList 的正文字段逐一相等（1 次断点观测）');
+    expect(plan.find((x) => x.original === '_0xc')).toMatchObject({ status: 'structural', name: 'content' });
+    // 字段不全相等（正文里的 Ver 不同）就不算
+    const bad = matchPauseValues(1, resolved, 'POST /p', extractWireFields({ method: 'POST', url: 'https://h.test/p', postData: { text: JSON.stringify({ q: 'abc', Ver: 'other', page: 3 }) } }));
+    expect(bad.filter((e) => e.match === 'object-fields')).toEqual([]);
   });
 });

@@ -1100,6 +1100,8 @@ const NOT_PAUSED = "当前没有处于暂停状态的调用栈（未收到用户
 const STALE_PAUSE = "请求针对的那次暂停已经结束（执行已恢复或停在了下一处断点），没有在新的暂停里求值";
 const PAUSE_CHANGED = "读取期间暂停发生了变化（执行已恢复或停在了下一处断点），结果作废";
 const MAX_SCOPE_VARIABLES = 1e3;
+const MAX_EXPANDED_OBJECTS = 40;
+const MAX_OBJECT_FIELDS = 60;
 const MAX_CACHE_ENTRIES = 2e4;
 class ManualCapture {
   constructor(send, options = {}, resolveScriptUrl = () => "") {
@@ -1206,14 +1208,14 @@ class ManualCapture {
     };
   }
   /** 读取指定帧的作用域链（Local / Closure / Block 等逐层展开，global 不展开） */
-  async getScopes(frameIndex, pauseId) {
+  async getScopes(frameIndex, pauseId, expandObjects = false) {
     const seq = this.pauseSeq;
     if (pauseId !== void 0 && pauseId !== null && pauseId !== seq) return { success: false, error: STALE_PAUSE };
-    const out = await this.getScopesNow(frameIndex);
+    const out = await this.getScopesNow(frameIndex, expandObjects);
     if (pauseId !== void 0 && pauseId !== null && this.pauseSeq !== seq) return { success: false, error: PAUSE_CHANGED };
     return out;
   }
-  async getScopesNow(frameIndex) {
+  async getScopesNow(frameIndex, expandObjects = false) {
     const p = this.pick(frameIndex);
     if (!p.frame) return { success: false, error: p.error };
     const frame = p.frame;
@@ -1225,8 +1227,9 @@ class ManualCapture {
         info.skipped = "global 作用域不展开";
       } else if (s.object && s.object.objectId) {
         try {
-          const r = await this.readObject(s.object.objectId);
+          const r = await this.readObject(s.object.objectId, expandObjects);
           info.variables = r.variables;
+          if (r.objectFields) info.objectFields = r.objectFields;
           if (r.truncated) info.truncated = true;
         } catch (e) {
           info.skipped = "读取失败: " + (e && e.message ? e.message : String(e));
@@ -1399,13 +1402,15 @@ class ManualCapture {
       return { success: false, error: "读取闭包失败：" + (e && e.message ? e.message : String(e)) };
     }
   }
-  async readObject(objectId) {
+  async readObject(objectId, expandObjects = false) {
     const res = await this.send("Runtime.getProperties", {
       objectId,
       ownProperties: true
     });
     const variables = {};
+    let objectFields;
     let n = 0;
+    let expanded = 0;
     let truncated = false;
     for (const prop of res.result ?? []) {
       if (!prop.name || !prop.value) continue;
@@ -1415,8 +1420,28 @@ class ManualCapture {
       }
       variables[prop.name] = this.toValue(prop.value);
       n++;
+      const v = prop.value;
+      if (expandObjects && expanded < MAX_EXPANDED_OBJECTS && v.type === "object" && v.objectId && !v.subtype) {
+        expanded++;
+        try {
+          const inner = await this.send("Runtime.getProperties", { objectId: v.objectId, ownProperties: true });
+          const fields = {};
+          let k = 0;
+          for (const f of inner.result ?? []) {
+            if (k >= MAX_OBJECT_FIELDS) break;
+            const fv = f.value;
+            if (!f.name || !fv || !f.enumerable) continue;
+            if ((fv.type === "string" || fv.type === "number" || fv.type === "boolean") && "value" in fv) {
+              fields[f.name] = String(fv.value);
+              k++;
+            }
+          }
+          (objectFields ??= {})[prop.name] = fields;
+        } catch {
+        }
+      }
     }
-    return { variables, truncated };
+    return { variables, truncated, objectFields };
   }
   /** 将 CDP RemoteObject 转换为内部格式（与 CaptureEngine 一致） */
   toValue(r) {
@@ -2420,7 +2445,7 @@ async function handlePanelCommand(msg, port) {
       }
       case "manual-capture-get-scopes": {
         const mc = manualCaptures.get(msg.tabId);
-        const data = mc ? await mc.getScopes(msg.frameIndex, msg.pauseId) : { success: false, error: "当前没有处于暂停状态的调用栈（未收到用户断点暂停）" };
+        const data = mc ? await mc.getScopes(msg.frameIndex, msg.pauseId, msg.expandObjects === true) : { success: false, error: "当前没有处于暂停状态的调用栈（未收到用户断点暂停）" };
         port.postMessage({ type: "manual-capture-scopes-response", ok: true, data });
         break;
       }
