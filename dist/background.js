@@ -1206,7 +1206,14 @@ class ManualCapture {
     };
   }
   /** 读取指定帧的作用域链（Local / Closure / Block 等逐层展开，global 不展开） */
-  async getScopes(frameIndex) {
+  async getScopes(frameIndex, pauseId) {
+    const seq = this.pauseSeq;
+    if (pauseId !== void 0 && pauseId !== null && pauseId !== seq) return { success: false, error: STALE_PAUSE };
+    const out = await this.getScopesNow(frameIndex);
+    if (pauseId !== void 0 && pauseId !== null && this.pauseSeq !== seq) return { success: false, error: PAUSE_CHANGED };
+    return out;
+  }
+  async getScopesNow(frameIndex) {
     const p = this.pick(frameIndex);
     if (!p.frame) return { success: false, error: p.error };
     const frame = p.frame;
@@ -2413,7 +2420,7 @@ async function handlePanelCommand(msg, port) {
       }
       case "manual-capture-get-scopes": {
         const mc = manualCaptures.get(msg.tabId);
-        const data = mc ? await mc.getScopes(msg.frameIndex) : { success: false, error: "当前没有处于暂停状态的调用栈（未收到用户断点暂停）" };
+        const data = mc ? await mc.getScopes(msg.frameIndex, msg.pauseId) : { success: false, error: "当前没有处于暂停状态的调用栈（未收到用户断点暂停）" };
         port.postMessage({ type: "manual-capture-scopes-response", ok: true, data });
         break;
       }

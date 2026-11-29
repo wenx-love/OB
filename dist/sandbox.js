@@ -1,5 +1,5 @@
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { o as analyzeCallDeterminism, p as isStaticValue, t as traverse$3, q as rec, l as generate, u as generateCode, w as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, x as literalTextOf, y as libExports$1, z as annotateEvalStrings, A as attachEvalAnnotations, B as generateCodeWithLineOrigins } from "./chunks/__vite-browser-external-5KHbASxk.js";
+import { y as analyzeCallDeterminism, z as isStaticValue, t as traverse$3, A as rec, l as generate, B as generateCode, C as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, D as literalTextOf, E as libExports$1, F as annotateEvalStrings, G as attachEvalAnnotations, H as applySemanticNames, I as generateCodeWithLineOrigins } from "./chunks/__vite-browser-external-VLXR7h_H.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -2014,7 +2014,7 @@ const EXCLUDED_RULES = [
   { rule: "inline-proxy", reason: "代理函数内联改变调用形态，无法逐位置证明与原调用等价" },
   { rule: "object-mapping", reason: "CLI 的对象映射推断不检查对象是否被改写；本视图只替换证明为只读的对象（object-constant / object-proxy-call）" },
   { rule: "dead-decoder-removal", reason: "未观测的调用仍需要解码函数，不能删除" },
-  { rule: "identifier-rename", reason: "重命名属于推测，会破坏与原文的对应" }
+  { rule: "identifier-rename", reason: "按 _0x 形状批量改名属于推测，会破坏与原文的对应（只有线上请求证据支持的变量按 semantic-name 改名，声明处注明原名）" }
 ];
 const MAX_PASSES = 10;
 async function buildRestoredView(script, dry, opts = {}) {
@@ -2126,6 +2126,18 @@ async function buildRestoredView(script, dry, opts = {}) {
       const pos = toLineCol(origLines, a.start);
       changes.push({ kind: "static", rule: "eval-annotation", line: pos.line, column: pos.column, exact: true, original: "eval(" + JSON.stringify(a.code).slice(0, 120) + ")", replaced: "注释里显示 eval 执行的代码：还原 " + a.decoded + " 处" + (a.kept ? "，保留 " + a.kept + " 处" : "") });
     }
+  }
+  for (const rec2 of applySemanticNames(ast, opts.semanticPlan ?? [], mapStart)) {
+    const pos = toLineCol(origLines, rec2.item.declStart);
+    changes.push({
+      kind: "static",
+      rule: "semantic-name",
+      line: pos.line,
+      column: pos.column,
+      exact: rec2.derivedStart !== null,
+      original: rec2.item.original,
+      replaced: (rec2.renamedTo ? "改名为 " + rec2.renamedTo : rec2.item.status === "named" ? "未改名（" + rec2.reason + "）" : rec2.item.status === "conflict" ? "不改名（多个字段）" : "推测，不改名") + "：" + rec2.item.facts.join("；")
+    });
   }
   for (const r of raws) {
     if (r.start === null || r.end === null) {
@@ -2474,7 +2486,7 @@ window.addEventListener("message", async (event) => {
       const formatted = generateCodeWithLineOrigins(ast, params.code, { indent: "    " });
       port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins } });
     } else if (method === "restore-view") {
-      const view = await buildRestoredView(params.script, params.dryRunResult ?? null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [] });
+      const view = await buildRestoredView(params.script, params.dryRunResult ?? null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [], semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [] });
       port.postMessage({ result: view });
     } else if (method === "sandbox-decode") {
       const t0 = performance.now();

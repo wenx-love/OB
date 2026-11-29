@@ -21,6 +21,7 @@ import { initManualPanel, type ManualPanel } from './manual-panel.js';
 import { lineStartOffsets } from '../../core/generator.js';
 import { highlightLines } from './highlight.js';
 import { startDrag } from './drag-shield.js';
+import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence } from '../../core/semantic-names.js';
 import { DecoderAnalysisClient, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { makeScope, type ScopeSummary } from '../debugger/capture-scope.js';
 
@@ -224,6 +225,7 @@ function refreshDocumentIdentity(): void {
 }
 
 function resetForNewDocument(): void {
+  clearSemanticEvidence();
   scripts.length = 0;
   activeScript = null;
   userPicked = false;
@@ -237,6 +239,7 @@ function resetForNewDocument(): void {
 if (chrome.devtools?.network) {
   refreshDocumentIdentity();
   chrome.devtools.network.onRequestFinished.addListener((request: any) => {
+    recordWireRequest(request);
     const url = request.request.url;
     const mime = request.response?.content?.mimeType || '';
     const isJS = mime.includes('javascript') || mime.includes('ecmascript') || /\.js(\?|$)/i.test(url);
@@ -374,7 +377,7 @@ async function refreshRestoredView(script: Script, rt?: RuntimeForView): Promise
   viewSeqOf.set(script, seq);
   const runtime = rt ?? await runtimeForView(script);
   // 第 3 项：断点时为 eval 字符串里的调用查到的值（页面缓存或已核对的沙箱），用于 eval 后面的注释
-  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [] });
+  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url) });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   (script as any)._recoveredOrigins = view.lineOrigins;
@@ -628,6 +631,72 @@ const isPauseScript = (script: Script | null): boolean =>
 // ── T 行：右栏里来自沙箱预解码的值用虚线标出（CSS Custom Highlight，不改 DOM） ──
 /** 第 3 项：每个脚本（按 URL）断点时为 eval 字符串里的调用查到的值 */
 const evalEvidenceByUrl = new Map<string, any[]>();
+
+// ── Phase 5：变量语义命名。断点处的变量值与页面实际发出的请求字段对照（只在内存里比较，证据只记字段名、请求和长度） ──
+const MAX_SNAPS = 30;
+const MAX_WIRE = 200;
+let snapSeq = 0;
+const pauseSnaps: { url: string; id: number; values: ResolvedPauseValue[] }[] = [];
+const wireRequests: { label: string; fields: WireField[] }[] = [];
+const nameEvidenceByUrl = new Map<string, Map<string, NameEvidence>>();
+let semanticRefresh: ReturnType<typeof setTimeout> | null = null;
+
+function clearSemanticEvidence(): void {
+  pauseSnaps.length = 0;
+  wireRequests.length = 0;
+  nameEvidenceByUrl.clear();
+}
+
+/** 新证据加入后返回新增条数 */
+function addNameEvidence(url: string, list: NameEvidence[]): number {
+  let m = nameEvidenceByUrl.get(url);
+  if (!m) { m = new Map(); nameEvidenceByUrl.set(url, m); }
+  let added = 0;
+  for (const e of list) {
+    const k = [e.declStart, e.pauseId, e.request, e.where, e.path, e.match].join('|');
+    if (!m.has(k)) { m.set(k, e); added++; }
+  }
+  if (added > 0) scheduleSemanticRefresh(url);
+  return added;
+}
+
+function scheduleSemanticRefresh(url: string): void {
+  if (semanticRefresh) clearTimeout(semanticRefresh);
+  semanticRefresh = setTimeout(() => {
+    semanticRefresh = null;
+    // 只重算已经有还原视图的脚本；其余脚本下次打开时带上证据
+    for (const sc of scripts) if (sc.url === url && sc.recovered) void refreshRestoredView(sc).catch(() => { /* 下次刷新再算 */ });
+  }, 150);
+}
+
+function semanticPlanFor(url: string) {
+  const m = nameEvidenceByUrl.get(url);
+  return m && m.size ? planSemanticNames([...m.values()]) : [];
+}
+
+/** DevTools 网络记录里的 XHR / fetch（以及带正文的其他请求）：拆成字段，与已有的断点值对照 */
+function recordWireRequest(entry: any): void {
+  const req = entry && entry.request;
+  if (!req || typeof req.url !== 'string' || !/^https?:/i.test(req.url)) return;
+  const type = String(entry._resourceType || '').toLowerCase();
+  if (!(type === 'xhr' || type === 'fetch' || (req.postData && req.postData.text))) return;
+  const fields = extractWireFields(req);
+  if (fields.length === 0) return;
+  const label = requestLabel(req);
+  wireRequests.push({ label, fields });
+  if (wireRequests.length > MAX_WIRE) wireRequests.shift();
+  for (const snap of pauseSnaps) addNameEvidence(snap.url, matchPauseValues(snap.id, snap.values, label, fields));
+}
+
+/** 断点处的变量值（manual-panel 已对到原文声明）：留作对照，并与已经发出的请求比一遍；返回新增的证据条数 */
+function recordPauseValues(url: string, values: ResolvedPauseValue[]): number {
+  const snap = { url, id: ++snapSeq, values };
+  pauseSnaps.push(snap);
+  if (pauseSnaps.length > MAX_SNAPS) pauseSnaps.shift();
+  let n = 0;
+  for (const w of wireRequests) n += addNameEvidence(url, matchPauseValues(snap.id, values, w.label, w.fields));
+  return n;
+}
 const SANDBOX_HL = 'ob-sandbox';
 function markSandboxValues(script: Script): void {
   const reg = (globalThis as any).CSS?.highlights;
@@ -1999,6 +2068,8 @@ manualPanel = initManualPanel({
   clearPause: () => { pauseMark = null; pendingPauseScroll.clear(); clearPauseRows(); },
   // 第 3 项：断点时为 eval 字符串里的调用查到的值，按脚本 URL 记下，构建还原视图时带上
   setEvalEvidence: (url, list) => { evalEvidenceByUrl.set(url, list); },
+  // Phase 5：断点处的变量值，与页面发出的请求对照
+  setPauseValues: (url, values) => recordPauseValues(url, values),
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）
   sandboxDecode: (code) => callSandbox('sandbox-decode', { code }),
   autoApply: () => new Promise<string>((resolve) => {
@@ -2116,6 +2187,8 @@ try {
 } catch { /* 没有 commands 接口时保留静态提示 */ }
 
 (globalThis as any).__obRecoverPanel = {
+  // Phase 5：当前的命名证据与计划（只含字段名、请求、长度与匹配方式，不含原值）
+  semanticState: () => ({ snaps: pauseSnaps.length, wire: wireRequests.length, evidence: [...nameEvidenceByUrl].map(([url, m]) => ({ url, list: [...m.values()] })), plans: [...nameEvidenceByUrl.keys()].map((url) => ({ url, plan: semanticPlanFor(url) })) }),
   /** 断点跳转的诊断记录（只读） */
   getPauseDebug() { return [...pauseDebug]; },
   /** R 行：当前高亮的一对大括号（只读，供验收） */

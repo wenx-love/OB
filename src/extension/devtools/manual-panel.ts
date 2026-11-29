@@ -14,6 +14,7 @@ import { planManualCapture, buildManualCapture, type ManualPlan, collectDecoderC
 import { cacheReadPlanFor, cacheKeyFor, type CacheReadPlan } from '../../core/cache-read.js';
 import { planSandboxProgram, buildSandboxEval, crossCheckSandbox, MIN_CROSS_CHECK, type SandboxProgram as SandboxProgramOk } from '../../core/sandbox-decode.js';
 import { listEvalDecoderCalls, type EvalArgEvidence } from '../../core/eval-annotate.js';
+import { resolvePauseBindings, informative, type PauseValue, type ResolvedPauseValue } from '../../core/semantic-names.js';
 import type { DecoderCapture, RuntimeValue } from '../debugger/capture-engine.js';
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo } from '../debugger/manual-capture.js';
 import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js';
@@ -50,6 +51,8 @@ export interface ManualPanelContext {
   setEvalEvidence?(url: string, list: EvalArgEvidence[]): void;
   /** T 行：在扩展的沙箱页里运行一段切出的解码代码，返回每个表达式的值 */
   sandboxDecode?(code: string): Promise<{ values: unknown[]; ms: number }>;
+  /** Phase 5：断点处作用域里的值（已对到原文声明），交给面板与页面发出的请求对照 */
+  setPauseValues?(url: string, values: ResolvedPauseValue[]): number;
 }
 
 export interface ManualPanel {
@@ -677,7 +680,11 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     // 脚本其他位置的调用点：页面运行到断点时已经执行过的解码调用，值都在缓存里。只读缓存（不求值），汇总显示
     const depSet = new Set(deps);
     const rest = allChoices.filter((c) => c.rank !== 0 && !depSet.has(c)).slice(0, MAX_REST_READS);
-    if (targets.length === 0 && deps.length === 0 && rest.length === 0) return;
+    if (targets.length === 0 && deps.length === 0 && rest.length === 0) {
+      // 脚本里没有解码调用：仍把断点处的变量值留作对照（Phase 5）
+      if (ctx.setPauseValues) void recordPauseValues(pc.frame, pc.script).then((line) => { if (line) ctx.log('info', line); }).catch(() => { /* 读不到就不留 */ });
+      return;
+    }
     autoRunning = true;
     busy = true;
     updateControls();
@@ -753,6 +760,11 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         ctx.setEvalEvidence(pc.script.url, ev.list);
         evLines = ev.line ? ['', ev.line] : [];
       }
+      // Phase 5：断点处的变量值，与之后（及之前）页面发出的请求逐字段对照，值完全相等的变量在右栏改成字段名
+      if (!cut && live() && ctx.setPauseValues) {
+        const pv = await recordPauseValues(pc.frame, pc.script);
+        if (pv) evLines = [...evLines, '', pv];
+      }
       const tSandbox = performance.now();
       ctx.onCapturesChanged();
       const tNotify = performance.now();
@@ -778,6 +790,30 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       autoRunning = false;
       updateControls();
     }
+  }
+
+  /** Phase 5：读暂停帧的作用域（只读），字符串与数字值按 CDP 作用域链顺序对到原文的声明上 */
+  async function recordPauseValues(frame: ManualFrameInfo, script: DiscoveredScript): Promise<string | null> {
+    if (!ctx.setPauseValues || !script.source) return null;
+    const r = await request({ type: 'manual-capture-get-scopes', frameIndex: frame.index, pauseId: frame.pauseId }, 'manual-capture-scopes-response');
+    const d = r && r.data;
+    if (!d || !d.success) return null;
+    const values: PauseValue[] = [];
+    for (const s of d.scopes as ManualScopeInfo[]) {
+      for (const [name, v] of Object.entries(s.variables)) {
+        // 不是字符串或数字的也要留着：同名时内层遮蔽外层，按顺序判断
+        let value = '';
+        if (v.type === 'string' && typeof v.value === 'string') value = v.value;
+        else if (v.type === 'number' && typeof v.value === 'number' && Number.isFinite(v.value)) value = String(v.value);
+        values.push({ scope: s.type, name, value, truncated: !!(v as any).truncated });
+      }
+    }
+    let ast: ReturnType<typeof astOf>;
+    try { ast = astOf(script); } catch { return null; }
+    const resolved = resolvePauseBindings(ast as any, frame.location, values).filter((v) => informative(v.value));
+    if (resolved.length === 0) return null;
+    const matched = ctx.setPauseValues(script.url, resolved);
+    return '变量语义命名：断点处 ' + resolved.length + ' 个变量的值留作对照，页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名' + (matched ? '（已对上 ' + matched + ' 处）' : '');
   }
 
   function pausedContextQuiet(): { frame: ManualFrameInfo; script: DiscoveredScript } | null {

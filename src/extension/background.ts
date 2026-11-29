@@ -524,7 +524,7 @@ async function handlePanelCommand(
 
       case 'manual-capture-get-scopes': {
         const mc = manualCaptures.get(msg.tabId);
-        const data = mc ? await mc.getScopes(msg.frameIndex) : { success: false, error: '当前没有处于暂停状态的调用栈（未收到用户断点暂停）' };
+        const data = mc ? await mc.getScopes(msg.frameIndex, msg.pauseId) : { success: false, error: '当前没有处于暂停状态的调用栈（未收到用户断点暂停）' };
         port.postMessage({ type: 'manual-capture-scopes-response', ok: true, data });
         break;
       }

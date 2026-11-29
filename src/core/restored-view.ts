@@ -38,6 +38,7 @@ import {
 import { inlineReadOnlyObjects, type ObjectRejection } from './transforms/read-only-objects.js';
 import type { File } from '@babel/types';
 import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from './eval-annotate.js';
+import { applySemanticNames, type SemanticPlanItem } from './semantic-names.js';
 import { getScriptAst } from './capture-validation.js';
 
 export type RestoredViewRule =
@@ -50,7 +51,8 @@ export type RestoredViewRule =
   | 'fixed-dispatch'
   | 'object-constant'
   | 'object-proxy-call'
-  | 'eval-annotation';
+  | 'eval-annotation'
+  | 'semantic-name';
 
 export interface RestoredViewChange {
   kind: 'runtime' | 'static';
@@ -94,7 +96,7 @@ export const EXCLUDED_RULES: { rule: string; reason: string }[] = [
   { rule: 'inline-proxy', reason: '代理函数内联改变调用形态，无法逐位置证明与原调用等价' },
   { rule: 'object-mapping', reason: 'CLI 的对象映射推断不检查对象是否被改写；本视图只替换证明为只读的对象（object-constant / object-proxy-call）' },
   { rule: 'dead-decoder-removal', reason: '未观测的调用仍需要解码函数，不能删除' },
-  { rule: 'identifier-rename', reason: '重命名属于推测，会破坏与原文的对应' },
+  { rule: 'identifier-rename', reason: '按 _0x 形状批量改名属于推测，会破坏与原文的对应（只有线上请求证据支持的变量按 semantic-name 改名，声明处注明原名）' },
 ];
 
 const MAX_PASSES = 10;
@@ -110,7 +112,7 @@ interface RawChange {
   replaced: string;
 }
 
-export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[] } = {}): Promise<RestoredView> {
+export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[] } = {}): Promise<RestoredView> {
   const source = script.source;
   const sourceHash = await computeScriptHash(source);
 
@@ -221,6 +223,16 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
       const pos = toLineCol(origLines, a.start);
       changes.push({ kind: 'static', rule: 'eval-annotation', line: pos.line, column: pos.column, exact: true, original: 'eval(' + JSON.stringify(a.code).slice(0, 120) + ')', replaced: '注释里显示 eval 执行的代码：还原 ' + a.decoded + ' 处' + (a.kept ? '，保留 ' + a.kept + ' 处' : '') });
     }
+  }
+
+  // 4. Phase 5：线上请求证据支持的变量改成字段名，声明处注明原名与证据；证据不足的只加注释（见 semantic-names.ts）
+  for (const rec of applySemanticNames(ast as any, opts.semanticPlan ?? [], mapStart)) {
+    const pos = toLineCol(origLines, rec.item.declStart);
+    changes.push({
+      kind: 'static', rule: 'semantic-name', line: pos.line, column: pos.column, exact: rec.derivedStart !== null,
+      original: rec.item.original,
+      replaced: (rec.renamedTo ? '改名为 ' + rec.renamedTo : rec.item.status === 'named' ? '未改名（' + rec.reason + '）' : rec.item.status === 'conflict' ? '不改名（多个字段）' : '推测，不改名') + '：' + rec.item.facts.join('；'),
+    });
   }
 
   for (const r of raws) {

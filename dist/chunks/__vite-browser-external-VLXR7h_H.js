@@ -2265,6 +2265,272 @@ function attachEvalAnnotations(ast, notes) {
   });
   return attached;
 }
+const BROWSER_HEADERS = /* @__PURE__ */ new Set([
+  "cookie",
+  "user-agent",
+  "accept",
+  "accept-language",
+  "accept-encoding",
+  "referer",
+  "origin",
+  "host",
+  "connection",
+  "content-length",
+  "cache-control",
+  "pragma",
+  "priority",
+  "upgrade-insecure-requests",
+  "dnt",
+  "te"
+]);
+const MAX_FIELDS = 500;
+const RAW_BODY = "(正文)";
+function extractWireFields(req) {
+  const out = [];
+  const add = (where, path, field, value) => {
+    if (out.length >= MAX_FIELDS) return;
+    if (typeof value === "number" && Number.isFinite(value)) value = String(value);
+    if (typeof value !== "string") return;
+    out.push({ where, path, field, value });
+  };
+  for (const h of req.headers ?? []) {
+    const n = h.name.toLowerCase();
+    if (n.startsWith(":") || n.startsWith("sec-") || BROWSER_HEADERS.has(n)) continue;
+    add("header", h.name, h.name, h.value);
+  }
+  let query = req.queryString;
+  if (!query) {
+    try {
+      const sp = new URL(req.url).searchParams;
+      const q = [];
+      sp.forEach((value, name) => {
+        q.push({ name, value });
+      });
+      query = q;
+    } catch {
+      query = [];
+    }
+  }
+  for (const q of query) add("query", q.name, q.name, q.value);
+  const pd = req.postData;
+  const text = pd?.text;
+  if (typeof text === "string" && text.length > 0) {
+    add("raw-body", RAW_BODY, RAW_BODY, text);
+    let json = void 0;
+    const trimmed = text.trim();
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      try {
+        json = JSON.parse(trimmed);
+      } catch {
+      }
+    }
+    if (json !== void 0) {
+      const walk = (v, path, field, depth) => {
+        if (depth > 6 || out.length >= MAX_FIELDS) return;
+        if (Array.isArray(v)) v.forEach((x, i) => walk(x, path + "[" + i + "]", field, depth + 1));
+        else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, path ? path + "." + k : k, k, depth + 1);
+        else if (path) add("body", path, field, v);
+      };
+      walk(json, "", "", 0);
+    } else if (/x-www-form-urlencoded/i.test(pd?.mimeType ?? "") || /^[^=&\s]+=[^&]*(&[^=&\s]+=[^&]*)*$/.test(trimmed)) {
+      try {
+        new URLSearchParams(trimmed).forEach((v, k) => add("form", k, k, v));
+      } catch {
+      }
+    }
+  }
+  return out;
+}
+function requestLabel(req) {
+  let path = req.url;
+  try {
+    path = new URL(req.url).pathname;
+  } catch {
+  }
+  return req.method.toUpperCase() + " " + path;
+}
+const STOP_VALUES = /* @__PURE__ */ new Set(["undefined", "null", "true", "false", "object", "function", "string", "number", "NaN", "Infinity", "[object Object]"]);
+function informative(v) {
+  if (v.length < 6 || STOP_VALUES.has(v)) return false;
+  if (/^(.)\1*$/.test(v)) return false;
+  if (/^\d+$/.test(v) && v.length < 10) return false;
+  if (new Set(v).size < 4) return false;
+  return true;
+}
+const fnScope = (s) => s.getFunctionParent() ?? s.getProgramParent();
+function innermostAt(ast, pos) {
+  const line = pos.lineNumber + 1;
+  const col = pos.columnNumber;
+  const inside = (n) => {
+    const l = n.loc;
+    if (!l) return false;
+    const afterStart = line > l.start.line || line === l.start.line && col >= l.start.column;
+    const beforeEnd = line < l.end.line || line === l.end.line && col < l.end.column;
+    return afterStart && beforeEnd;
+  };
+  let best = null;
+  traverse(ast, {
+    enter(p) {
+      if (!inside(p.node)) {
+        p.skip();
+        return;
+      }
+      best = p;
+    }
+  });
+  return best;
+}
+function resolvePauseBindings(ast, pos, values) {
+  const at = innermostAt(ast, pos);
+  if (!at) return [];
+  const here = fnScope(at.scope);
+  const seen2 = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const v of values) {
+    if (seen2.has(v.name)) continue;
+    seen2.add(v.name);
+    if (v.scope === "global" || v.scope === "script" || v.scope === "with") continue;
+    const b = at.scope.getBinding(v.name);
+    if (!b || typeof b.identifier.start !== "number") continue;
+    const own = fnScope(b.scope);
+    if (v.scope === "closure" ? own === here : own !== here) continue;
+    out.push({ ...v, declStart: b.identifier.start });
+  }
+  return out;
+}
+const MIN_PART = 16;
+function matchPauseValues(pauseId, values, request, fields) {
+  const out = [];
+  for (const v of values) {
+    if (!informative(v.value)) continue;
+    for (const f of fields) {
+      let match = null;
+      if (!v.truncated && f.value === v.value) match = "exact";
+      else if (v.value.length >= MIN_PART && f.value.length > v.value.length && f.value.includes(v.value)) match = "value-in-field";
+      else if (!v.truncated && f.value.length >= MIN_PART && informative(f.value) && v.value.length > f.value.length && v.value.includes(f.value)) match = "field-in-value";
+      else if (v.truncated && v.value.length >= MIN_PART && f.value.startsWith(v.value)) match = "value-in-field";
+      if (!match) continue;
+      out.push({ declStart: v.declStart, original: v.name, where: f.where, path: f.path, field: f.field, request, match, length: f.value.length, pauseId });
+    }
+  }
+  return out;
+}
+const WHERE_LABEL = { body: "正文字段", form: "表单字段", query: "查询参数", header: "请求头", "raw-body": "整段正文" };
+const fieldKey = (e) => e.request + "|" + e.where + "|" + e.path;
+const fieldText = (e) => e.request + " 的" + WHERE_LABEL[e.where] + (e.where === "raw-body" ? "" : " " + e.path);
+function readingName(e) {
+  if (e.where === "raw-body") return "requestBody";
+  const parts = e.field.split(/[^A-Za-z0-9_$]+/).filter(Boolean);
+  if (parts.length === 0) return "";
+  let s = parts.map((p, i) => i === 0 ? p.charAt(0).toLowerCase() + p.slice(1) : p.charAt(0).toUpperCase() + p.slice(1)).join("");
+  if (/^\d/.test(s)) s = "_" + s;
+  if (!libExports$1.isValidIdentifier(s, true) || ["arguments", "eval", "undefined", "NaN", "Infinity"].includes(s)) s = s + "_";
+  return libExports$1.isValidIdentifier(s, true) ? s : "";
+}
+function planSemanticNames(evidence) {
+  const byBinding = /* @__PURE__ */ new Map();
+  for (const e of evidence) {
+    if (!byBinding.has(e.declStart)) byBinding.set(e.declStart, []);
+    byBinding.get(e.declStart).push(e);
+  }
+  const out = [];
+  for (const [declStart, list] of [...byBinding].sort((a, b) => a[0] - b[0])) {
+    const exact = /* @__PURE__ */ new Map();
+    const partial = /* @__PURE__ */ new Map();
+    for (const e of list) {
+      const m = e.match === "exact" ? exact : partial;
+      if (!m.has(fieldKey(e))) m.set(fieldKey(e), []);
+      m.get(fieldKey(e)).push(e);
+    }
+    const pauses = (es) => new Set(es.map((e) => e.pauseId)).size;
+    const original = list[0].original;
+    const exactKeys = [...exact.keys()];
+    const distinctNames = new Set(exactKeys.map((k) => readingName(exact.get(k)[0])).filter(Boolean));
+    if (exactKeys.length > 0 && distinctNames.size === 1) {
+      const name = [...distinctNames][0];
+      out.push({ declStart, original, status: "named", name, facts: exactKeys.map((k) => {
+        const g = exact.get(k);
+        return "值等于 " + fieldText(g[0]) + "（" + g[0].length + " 字符，" + pauses(g) + " 次断点观测）";
+      }) });
+    } else if (exactKeys.length > 0) {
+      out.push({ declStart, original, status: "conflict", name: null, facts: exactKeys.map((k) => "值等于 " + fieldText(exact.get(k)[0])) });
+    } else {
+      const groups = [...partial.values()];
+      const inField = new Set(groups.filter((g) => g[0].where !== "raw-body").map((g) => g[0].request));
+      out.push({
+        declStart,
+        original,
+        status: "speculative",
+        name: null,
+        facts: groups.filter((g) => !(g[0].where === "raw-body" && inField.has(g[0].request))).map((g) => (g[0].match === "value-in-field" ? "值出现在 " : "值包含 ") + fieldText(g[0]) + "（" + pauses(g) + " 次断点观测）")
+      });
+    }
+  }
+  return out;
+}
+function hasDynamicScope(scopePath) {
+  let found = false;
+  scopePath.traverse({
+    CallExpression(p) {
+      if (libExports$1.isIdentifier(p.node.callee, { name: "eval" })) {
+        found = true;
+        p.stop();
+      }
+    },
+    WithStatement(p) {
+      found = true;
+      p.stop();
+    }
+  });
+  return found;
+}
+function applySemanticNames(ast, plan, toOriginal) {
+  if (plan.length === 0) return [];
+  const want = /* @__PURE__ */ new Map();
+  for (const p of plan) want.set(p.declStart, p);
+  const found = /* @__PURE__ */ new Map();
+  const used = /* @__PURE__ */ new Set();
+  traverse(ast, {
+    Identifier(p) {
+      used.add(p.node.name);
+    },
+    Scope(p) {
+      for (const b of Object.values(p.scope.bindings)) {
+        const s = b.identifier.start;
+        if (typeof s !== "number") continue;
+        const o = toOriginal(s);
+        if (o.exact && want.has(o.offset) && !found.has(o.offset)) found.set(o.offset, b);
+      }
+    }
+  });
+  const out = [];
+  for (const item of plan) {
+    const b = found.get(item.declStart);
+    if (!b) {
+      out.push({ item, renamedTo: null, reason: "还原视图里找不到这个声明", derivedStart: null });
+      continue;
+    }
+    const derivedStart = b.identifier.start ?? null;
+    let renamedTo = null;
+    let reason;
+    if (item.status === "named" && item.name) {
+      if (b.scope.path.isProgram()) reason = "脚本顶层变量是全局属性，改名会影响按名字引用它的其他代码";
+      else if (b.identifier.name !== item.original) reason = "还原视图里这个声明已不是原名";
+      else if (hasDynamicScope(b.scope.path)) reason = "作用域里有 eval 或 with，可能按名字引用它";
+      else {
+        let n = item.name;
+        for (let i = 2; used.has(n); i++) n = item.name + i;
+        used.add(n);
+        b.scope.rename(item.original, n);
+        renamedTo = n;
+      }
+    }
+    const head = item.status === "named" ? renamedTo ? "原名 " + item.original + "：" : "阅读名 " + item.name + "（未改名：" + reason + "）：" : item.status === "conflict" ? "不改名，" : "推测，不改名：";
+    libExports$1.addComment(b.identifier, "trailing", " " + head + item.facts.join("；").replace(/\*\//g, "*\\/") + " ", false);
+    out.push({ item, renamedTo, reason, derivedStart });
+  }
+  return out;
+}
 const generate = typeof _generate === "function" ? _generate : _generate.default;
 function generateCode(ast, options = {}) {
   const { comments = true, indent = "  " } = options;
@@ -2312,8 +2578,15 @@ const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Obje
   __proto__: null
 }, Symbol.toStringTag, { value: "Module" }));
 export {
-  attachEvalAnnotations as A,
-  generateCodeWithLineOrigins as B,
+  rec as A,
+  generateCode as B,
+  computeScriptHash as C,
+  literalTextOf as D,
+  libExports as E,
+  annotateEvalStrings as F,
+  attachEvalAnnotations as G,
+  applySemanticNames as H,
+  generateCodeWithLineOrigins as I,
   MAX_HELPER_DEPTH as M,
   analyzeFunctionFeatures as a,
   findCallPathsAt as b,
@@ -2327,18 +2600,18 @@ export {
   resolveFunctionName as j,
   applyPrivateCache as k,
   generate$1 as l,
-  listEvalDecoderCalls as m,
-  lineStartOffsets as n,
-  analyzeCallDeterminism as o,
-  isStaticValue as p,
-  rec as q,
+  resolvePauseBindings as m,
+  informative as n,
+  listEvalDecoderCalls as o,
+  extractWireFields as p,
+  requestLabel as q,
   replacementOf as r,
   sha256 as s,
   traverse as t,
-  generateCode as u,
+  matchPauseValues as u,
   validateCaptures as v,
-  computeScriptHash as w,
-  literalTextOf as x,
-  libExports as y,
-  annotateEvalStrings as z
+  lineStartOffsets as w,
+  planSemanticNames as x,
+  analyzeCallDeterminism as y,
+  isStaticValue as z
 };

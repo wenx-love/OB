@@ -250,7 +250,16 @@ export class ManualCapture {
   }
 
   /** 读取指定帧的作用域链（Local / Closure / Block 等逐层展开，global 不展开） */
-  async getScopes(frameIndex: number): Promise<ManualScopesResult> {
+  async getScopes(frameIndex: number, pauseId?: number): Promise<ManualScopesResult> {
+    // Phase 5：带 pauseId 时只在那一次暂停里读；读取期间暂停变了，结果作废（变量值要对到这次暂停的位置上）
+    const seq = this.pauseSeq;
+    if (pauseId !== undefined && pauseId !== null && pauseId !== seq) return { success: false, error: STALE_PAUSE };
+    const out = await this.getScopesNow(frameIndex);
+    if (pauseId !== undefined && pauseId !== null && this.pauseSeq !== seq) return { success: false, error: PAUSE_CHANGED };
+    return out;
+  }
+
+  private async getScopesNow(frameIndex: number): Promise<ManualScopesResult> {
     const p = this.pick(frameIndex);
     if (!p.frame) return { success: false, error: p.error };
     const frame = p.frame;
