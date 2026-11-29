@@ -134,7 +134,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   const scopesEl = document.getElementById('man-scopes') as HTMLPreElement | null;
   const resultEl = document.getElementById('man-result') as HTMLDivElement | null;
   const recordsEl = document.getElementById('man-records') as HTMLDivElement | null;
-  if (!section || !modeSel || !stateEl || !btnRefresh || !btnClear || !frameSel || !btnScopes || !callSiteSel || !btnEval || !infoEl || !scopesEl || !resultEl || !recordsEl) {
+  // 2026-11-29 用户要求去掉手动断点页顶上那一栏：状态标签（工具栏里已有）和「清空记录」不再有，自动解码开关移到设置页
+  if (!section || !modeSel || !btnRefresh || !frameSel || !btnScopes || !callSiteSel || !btnEval || !infoEl || !scopesEl || !resultEl || !recordsEl) {
     return noopPanel();
   }
 
@@ -218,8 +219,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   }
 
   function renderState(): void {
-    stateEl!.textContent = paused ? '已暂停' : '运行中';
-    stateEl!.className = 'rt-value rt-badge ' + (paused ? 'paused' : 'running');
+    if (!stateEl) return;
+    stateEl.textContent = paused ? '已暂停' : '运行中';
+    stateEl.className = 'rt-value rt-badge ' + (paused ? 'paused' : 'running');
   }
 
   function updateControls(): void {
@@ -896,7 +898,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     scopesEl!.hidden = true;
     renderCallSites();
   });
-  btnClear.addEventListener('click', () => {
+  btnClear?.addEventListener('click', () => {
     table.clear();
     records.length = 0;
     renderRecords();

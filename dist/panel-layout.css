@@ -175,7 +175,8 @@ body { overflow: hidden; }
 
 /* ========== 小尺寸适配 ========== */
 #app[data-size='sm'] .tb-file { display: none; }
-#app[data-size='sm'] .tb-tools { display: none; }
+/* 窄尺寸只收起「同步」：布局选项已移到设置页，齿轮不能藏（2026-11-29） */
+#app[data-size='sm'] #btn-sync-scroll { display: none; }
 #app[data-size='sm'] .toolbar .btn { padding: 0 7px; }
 #app[data-size='sm'] .toolbar .btn-primary { padding: 0 10px; }
 #app[data-size='sm'] .dock-tab { padding: 0 8px; }
@@ -252,3 +253,25 @@ body { overflow: hidden; }
 .code-chunk { content-visibility: auto; min-width: var(--code-min-w, 100%); }
 /* 块比内容宽时（最小宽度取全文最长一行），表格会把多出的宽度分给每一列：行号列固定为内容宽度，多出的都给代码列 */
 .code-chunk .line-num { width: 1px; }
+/* 2026-11-29 用户要求：工具栏可收起；文件名截断、点击看完整；设置页占满整个插件 */
+.toolbar { position: relative; }
+.tb-file { max-width: min(28%, 220px); border: 0; background: transparent; padding: 0 4px; height: var(--ctl-h); cursor: pointer; font-family: inherit; border-radius: 4px; text-align: left; }
+.tb-file:hover { background: rgba(0, 0, 0, 0.06); }
+.tb-file-full { position: fixed; z-index: 60; max-width: min(70vw, 680px); padding: 6px 10px; background: #ffffff; color: #2b3640; border: 1px solid #d0d3d9; border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); font-size: 12px; line-height: 1.5; word-break: break-all; user-select: text; }
+/* 收起箭头：工具栏底边中间，平时半透明 */
+.toolbar-collapse { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); width: 34px; height: 11px; padding: 0; border: 1px solid #d6d8dd; border-bottom: 0; border-radius: 6px 6px 0 0; background: #f3f4f6; color: #6b7280; font-size: 10px; line-height: 9px; cursor: pointer; opacity: 0.55; z-index: 5; }
+.toolbar-collapse:hover { opacity: 1; color: #111827; }
+#app[data-toolbar='hidden'] .toolbar { display: none; }
+/* 收起后：顶端中间露出一小截箭头；鼠标进入附近区域时滑下来 */
+#main { position: relative; }
+.toolbar-peek-zone { position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: 140px; height: 22px; z-index: 40; }
+.toolbar-peek { position: absolute; left: 50%; top: 0; transform: translate(-50%, -12px); width: 44px; height: 18px; padding: 0; border: 1px solid #c9ccd3; border-top: 0; border-radius: 0 0 8px 8px; background: #f3f4f6; color: #374151; font-size: 11px; line-height: 14px; cursor: pointer; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12); transition: transform 0.15s ease; }
+.toolbar-peek-zone:hover .toolbar-peek, .toolbar-peek:focus-visible { transform: translate(-50%, 0); }
+.icon-gear { font-size: 15px; width: 30px; }
+.settings { position: absolute; inset: 0; z-index: 100; display: flex; flex-direction: column; background: #ffffff; color: #1f2937; }
+.settings[hidden] { display: none; }
+.settings-head { display: flex; align-items: center; justify-content: space-between; height: 44px; padding: 0 16px; border-bottom: 1px solid #e5e7eb; flex-shrink: 0; }
+.settings-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.settings-body { flex: 1; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 18px; }
+.settings-group h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: #374151; }
+.settings-opt { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 13px; cursor: pointer; }

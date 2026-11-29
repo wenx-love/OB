@@ -191,7 +191,7 @@ async function main(): Promise<void> {
     // 窄窗口下编辑区是上下排列，左右分隔条隐藏：切到左右排列再测分隔条
     for (let i = 0; i < 4; i++) {
       if ((await pn(`document.getElementById('code-panels').dataset.layout`)) === 'row') break;
-      await pn(`document.getElementById('btn-layout-mode').click();1`);
+      await pn(`[...document.querySelectorAll('input[name=layout-mode]')].find((r, i, a) => a[(a.findIndex((x) => x.checked) + 1) % a.length] === r).click();1`);
       await sleep(400);
     }
     out.steps.layout = await pn(`document.getElementById('code-panels').dataset.layout`);

@@ -668,7 +668,9 @@ const DEFAULT_PREFS = {
   sync: true,
   dockOpen: false,
   dockPane: "runtime",
-  dockHeight: null
+  dockHeight: null,
+  toolbarHidden: false,
+  autoDecode: true
 };
 const BREAK_LG = 1100;
 const BREAK_MD = 700;
@@ -690,7 +692,9 @@ function loadPrefs() {
         sync: p.sync !== false,
         dockOpen: p.dockOpen === true,
         dockPane: DOCK_PANES.includes(p.dockPane) ? p.dockPane : "runtime",
-        dockHeight: typeof p.dockHeight === "number" && p.dockHeight >= 100 ? p.dockHeight : null
+        dockHeight: typeof p.dockHeight === "number" && p.dockHeight >= 100 ? p.dockHeight : null,
+        toolbarHidden: p.toolbarHidden === true,
+        autoDecode: p.autoDecode !== false
       };
     }
   } catch {
@@ -715,9 +719,9 @@ function byId(id) {
   return el;
 }
 function shortName(url) {
-  const clean = url.split("#")[0].split("?")[0];
-  const last = clean.split("/").filter(Boolean).pop();
-  return last || url;
+  const [path, query] = url.split("#")[0].split("?");
+  const last = path.split("/").filter(Boolean).pop() || url;
+  return query ? last + "?" + query : last;
 }
 function init() {
   const app = byId("app");
@@ -739,7 +743,7 @@ function init() {
   const edTabs = Array.from(tabsBar.querySelectorAll(".ed-tab"));
   const btnSidebar = byId("btn-toggle-sidebar");
   const btnCollapse = byId("btn-collapse-sidebar");
-  const btnMode = byId("btn-layout-mode");
+  const modeRadios = Array.from(document.querySelectorAll('input[name="layout-mode"]'));
   const btnSync = byId("btn-sync-scroll");
   const btnReset = byId("btn-reset-layout");
   const btnDock = byId("btn-dock-toggle");
@@ -788,8 +792,9 @@ function init() {
     tabsBar.hidden = layout !== "tabs";
     codePanels.dataset.active = activeEditor;
     edTabs.forEach((b) => b.classList.toggle("active", b.dataset.target === activeEditor));
-    btnMode.textContent = MODE_LABEL[prefs.mode];
-    btnMode.title = prefs.mode === "auto" ? "编辑器布局：自动（当前" + LAYOUT_LABEL[layout] + "），点击切换" : "编辑器布局：" + MODE_LABEL[prefs.mode] + "，点击切换";
+    for (const r of modeRadios) r.checked = r.value === prefs.mode;
+    const autoLabel = modeRadios.find((r) => r.value === "auto")?.parentElement;
+    if (autoLabel) autoLabel.title = "自动：当前" + LAYOUT_LABEL[layout] + "（" + MODE_LABEL[prefs.mode] + "）";
   };
   const renderDock = () => {
     dock.dataset.open = String(dockOpen);
@@ -940,11 +945,53 @@ function init() {
       renderSidebar();
     }
   });
-  btnMode.addEventListener("click", () => {
-    prefs.mode = MODES[(MODES.indexOf(prefs.mode) + 1) % MODES.length];
+  for (const r of modeRadios) {
+    r.addEventListener("change", () => {
+      if (!r.checked || !MODES.includes(r.value)) return;
+      prefs.mode = r.value;
+      savePrefs(prefs);
+      renderEditors();
+    });
+  }
+  const settings = byId("settings");
+  const autoDecode = byId("man-auto");
+  autoDecode.checked = prefs.autoDecode;
+  autoDecode.addEventListener("change", () => {
+    prefs.autoDecode = autoDecode.checked;
     savePrefs(prefs);
-    renderEditors();
   });
+  const openSettings = () => {
+    settings.hidden = false;
+    byId("btn-settings-close").focus();
+  };
+  const closeSettings = () => {
+    settings.hidden = true;
+  };
+  byId("btn-settings").addEventListener("click", openSettings);
+  byId("btn-settings-close").addEventListener("click", closeSettings);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !settings.hidden) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSettings();
+    }
+  }, true);
+  const peekZone = byId("toolbar-peek-zone");
+  const renderToolbar = () => {
+    app.dataset.toolbar = prefs.toolbarHidden ? "hidden" : "shown";
+    peekZone.hidden = !prefs.toolbarHidden;
+  };
+  byId("btn-toolbar-collapse").addEventListener("click", () => {
+    prefs.toolbarHidden = true;
+    savePrefs(prefs);
+    renderToolbar();
+  });
+  byId("btn-toolbar-expand").addEventListener("click", () => {
+    prefs.toolbarHidden = false;
+    savePrefs(prefs);
+    renderToolbar();
+  });
+  renderToolbar();
   btnSync.addEventListener("click", () => {
     prefs.sync = !prefs.sync;
     savePrefs(prefs);
@@ -980,6 +1027,8 @@ function init() {
     renderSync();
     renderSidebar();
     renderEditors();
+    renderToolbar();
+    autoDecode.checked = prefs.autoDecode;
     measure2();
   });
   dockResize.addEventListener("mousedown", (e) => {
@@ -1074,12 +1123,35 @@ function init() {
     byId("status").title = t;
   });
   const tbFile = byId("tb-file");
+  const tbFileFull = byId("tb-file-full");
   const updateFile = () => {
     const li = scriptList.querySelector("li.active");
     const full = li?.title ?? "";
     tbFile.textContent = full ? shortName(full) : "";
-    tbFile.title = full;
+    tbFile.title = full ? "点击查看完整文件名" : "";
+    tbFile.dataset.full = full;
+    tbFileFull.hidden = true;
   };
+  tbFile.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const full = tbFile.dataset.full || "";
+    if (!full || !tbFileFull.hidden) {
+      tbFileFull.hidden = true;
+      return;
+    }
+    tbFileFull.textContent = full;
+    const r = tbFile.getBoundingClientRect();
+    tbFileFull.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 420)) + "px";
+    tbFileFull.style.top = r.bottom + 6 + "px";
+    tbFileFull.hidden = false;
+  });
+  tbFileFull.addEventListener("click", (e) => e.stopPropagation());
+  document.addEventListener("click", () => {
+    tbFileFull.hidden = true;
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") tbFileFull.hidden = true;
+  });
   new MutationObserver(updateFile).observe(scriptList, {
     subtree: true,
     childList: true,
@@ -1874,7 +1946,7 @@ function initManualPanel(ctx) {
   const scopesEl = document.getElementById("man-scopes");
   const resultEl = document.getElementById("man-result");
   const recordsEl = document.getElementById("man-records");
-  if (!section || !modeSel || !stateEl || !btnRefresh || !btnClear || !frameSel || !btnScopes || !callSiteSel || !btnEval || !infoEl || !scopesEl || !resultEl || !recordsEl) {
+  if (!section || !modeSel || !btnRefresh || !frameSel || !btnScopes || !callSiteSel || !btnEval || !infoEl || !scopesEl || !resultEl || !recordsEl) {
     return noopPanel();
   }
   let mode = "manual";
@@ -1944,6 +2016,7 @@ function initManualPanel(ctx) {
     infoEl.textContent = text;
   }
   function renderState() {
+    if (!stateEl) return;
     stateEl.textContent = paused ? "已暂停" : "运行中";
     stateEl.className = "rt-value rt-badge " + (paused ? "paused" : "running");
   }
@@ -2598,7 +2671,7 @@ function initManualPanel(ctx) {
     scopesEl.hidden = true;
     renderCallSites();
   });
-  btnClear.addEventListener("click", () => {
+  btnClear?.addEventListener("click", () => {
     table.clear();
     records.length = 0;
     renderRecords();
@@ -3563,7 +3636,7 @@ function simpleFormat(code) {
   return result;
 }
 function setStatus(text) {
-  statusEl.textContent = text;
+  statusEl.textContent = text.replace(/^✅\s*/, "");
 }
 function shortUrl(url) {
   try {

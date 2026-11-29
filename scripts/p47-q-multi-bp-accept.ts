@@ -147,7 +147,7 @@ async function main(): Promise<void> {
     // 面板布局切到左右两栏（窄窗口默认可能是上下排列），便于看两栏同步
     for (let i = 0; i < 4; i++) {
       if ((await pn(`document.getElementById('code-panels').dataset.layout`)) === 'row') break;
-      await pn(`document.getElementById('btn-layout-mode').click();1`);
+      await pn(`[...document.querySelectorAll('input[name=layout-mode]')].find((r, i, a) => a[(a.findIndex((x) => x.checked) + 1) % a.length] === r).click();1`);
       await sleep(400);
     }
 

@@ -588,7 +588,8 @@ function simpleFormat(code: string): string {
 // ── 工具 ──
 
 function setStatus(text: string): void {
-  statusEl.textContent = text;
+  // 2026-11-29 用户要求：工具栏状态前面不要对号
+  statusEl.textContent = text.replace(/^✅\s*/, '');
 }
 
 function shortUrl(url: string): string {

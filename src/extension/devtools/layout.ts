@@ -22,6 +22,10 @@ interface LayoutPrefs {
   dockOpen: boolean;
   dockPane: DockPane;
   dockHeight: number | null;
+  /** 2026-11-29 用户要求：工具栏可收起 */
+  toolbarHidden: boolean;
+  /** 手动断点命中后自动解码（设置页，默认开） */
+  autoDecode: boolean;
 }
 
 const STORAGE_KEY = 'ob_recover_layout_v1';
@@ -32,6 +36,8 @@ const DEFAULT_PREFS: LayoutPrefs = {
   dockOpen: false,
   dockPane: 'runtime',
   dockHeight: null,
+  toolbarHidden: false,
+  autoDecode: true,
 };
 
 const BREAK_LG = 1100; // 面板宽度 >= 此值：大尺寸，文件栏默认展开
@@ -57,6 +63,8 @@ function loadPrefs(): LayoutPrefs {
         dockOpen: p.dockOpen === true,
         dockPane: DOCK_PANES.includes(p.dockPane) ? p.dockPane : 'runtime',
         dockHeight: typeof p.dockHeight === 'number' && p.dockHeight >= 100 ? p.dockHeight : null,
+        toolbarHidden: p.toolbarHidden === true,
+        autoDecode: p.autoDecode !== false,
       };
     }
   } catch {
@@ -88,9 +96,9 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
 }
 
 function shortName(url: string): string {
-  const clean = url.split('#')[0].split('?')[0];
-  const last = clean.split('/').filter(Boolean).pop();
-  return last || url;
+  const [path, query] = url.split('#')[0].split('?');
+  const last = path.split('/').filter(Boolean).pop() || url;
+  return query ? last + '?' + query : last;
 }
 
 function init(): void {
@@ -113,7 +121,7 @@ function init(): void {
   const edTabs = Array.from(tabsBar.querySelectorAll<HTMLElement>('.ed-tab'));
   const btnSidebar = byId('btn-toggle-sidebar');
   const btnCollapse = byId('btn-collapse-sidebar');
-  const btnMode = byId('btn-layout-mode');
+  const modeRadios = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="layout-mode"]'));
   const btnSync = byId('btn-sync-scroll');
   const btnReset = byId('btn-reset-layout');
   const btnDock = byId('btn-dock-toggle');
@@ -171,11 +179,9 @@ function init(): void {
     tabsBar.hidden = layout !== 'tabs';
     codePanels.dataset.active = activeEditor;
     edTabs.forEach((b) => b.classList.toggle('active', b.dataset.target === activeEditor));
-    btnMode.textContent = MODE_LABEL[prefs.mode];
-    btnMode.title =
-      prefs.mode === 'auto'
-        ? '编辑器布局：自动（当前' + LAYOUT_LABEL[layout] + '），点击切换'
-        : '编辑器布局：' + MODE_LABEL[prefs.mode] + '，点击切换';
+    for (const r of modeRadios) r.checked = r.value === prefs.mode;
+    const autoLabel = modeRadios.find((r) => r.value === 'auto')?.parentElement;
+    if (autoLabel) autoLabel.title = '自动：当前' + LAYOUT_LABEL[layout] + '（' + MODE_LABEL[prefs.mode] + '）';
   };
 
   // ── 底部抽屉 ──
@@ -368,11 +374,37 @@ function init(): void {
     }
   });
 
-  btnMode.addEventListener('click', () => {
-    prefs.mode = MODES[(MODES.indexOf(prefs.mode) + 1) % MODES.length];
-    savePrefs(prefs);
-    renderEditors();
-  });
+  for (const r of modeRadios) {
+    r.addEventListener('change', () => {
+      if (!r.checked || !MODES.includes(r.value as LayoutMode)) return;
+      prefs.mode = r.value as LayoutMode;
+      savePrefs(prefs);
+      renderEditors();
+    });
+  }
+
+  // ── 设置页（占满整个插件）：布局、命中后自动解码、恢复默认布局 ──
+  const settings = byId('settings');
+  const autoDecode = byId<HTMLInputElement>('man-auto');
+  autoDecode.checked = prefs.autoDecode;
+  autoDecode.addEventListener('change', () => { prefs.autoDecode = autoDecode.checked; savePrefs(prefs); });
+  const openSettings = (): void => { settings.hidden = false; byId('btn-settings-close').focus(); };
+  const closeSettings = (): void => { settings.hidden = true; };
+  byId('btn-settings').addEventListener('click', openSettings);
+  byId('btn-settings-close').addEventListener('click', closeSettings);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !settings.hidden) { e.preventDefault(); e.stopPropagation(); closeSettings(); }
+  }, true);
+
+  // ── 工具栏收起 / 展开：收起后顶端中间露出一小截箭头，鼠标靠近时滑下来（CSS），点击展开 ──
+  const peekZone = byId('toolbar-peek-zone');
+  const renderToolbar = (): void => {
+    app.dataset.toolbar = prefs.toolbarHidden ? 'hidden' : 'shown';
+    peekZone.hidden = !prefs.toolbarHidden;
+  };
+  byId('btn-toolbar-collapse').addEventListener('click', () => { prefs.toolbarHidden = true; savePrefs(prefs); renderToolbar(); });
+  byId('btn-toolbar-expand').addEventListener('click', () => { prefs.toolbarHidden = false; savePrefs(prefs); renderToolbar(); });
+  renderToolbar();
 
   btnSync.addEventListener('click', () => {
     prefs.sync = !prefs.sync;
@@ -413,6 +445,8 @@ function init(): void {
     // 偏好已重置：尺寸档位没变时 measure() 不再重绘，这里直接按新偏好重绘侧栏与编辑区
     renderSidebar();
     renderEditors();
+    renderToolbar();
+    autoDecode.checked = prefs.autoDecode;
     measure();
   });
 
@@ -524,12 +558,28 @@ function init(): void {
 
   // 工具栏显示当前选中的文件
   const tbFile = byId('tb-file');
+  const tbFileFull = byId('tb-file-full');
   const updateFile = (): void => {
     const li = scriptList.querySelector('li.active') as HTMLElement | null;
     const full = li?.title ?? '';
     tbFile.textContent = full ? shortName(full) : '';
-    tbFile.title = full;
+    tbFile.title = full ? '点击查看完整文件名' : '';
+    tbFile.dataset.full = full;
+    tbFileFull.hidden = true;
   };
+  tbFile.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const full = tbFile.dataset.full || '';
+    if (!full || !tbFileFull.hidden) { tbFileFull.hidden = true; return; }
+    tbFileFull.textContent = full;
+    const r = tbFile.getBoundingClientRect();
+    tbFileFull.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 420)) + 'px';
+    tbFileFull.style.top = r.bottom + 6 + 'px';
+    tbFileFull.hidden = false;
+  });
+  tbFileFull.addEventListener('click', (e) => e.stopPropagation());
+  document.addEventListener('click', () => { tbFileFull.hidden = true; });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') tbFileFull.hidden = true; });
   new MutationObserver(updateFile).observe(scriptList, {
     subtree: true,
     childList: true,

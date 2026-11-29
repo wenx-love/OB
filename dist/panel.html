@@ -30,7 +30,8 @@
         <button id='btn-copy-original' class='btn btn-ghost' title='复制原始代码' disabled><span class='ic'>⎘</span><span class='lbl-long'>复制</span>原始</button>
         <button id='btn-copy-recovered' class='btn btn-ghost' title='复制还原代码' disabled><span class='ic'>⎘</span><span class='lbl-long'>复制</span>还原</button>
         <span class='tb-sep'></span>
-        <span id='tb-file' class='tb-file'></span>
+        <button id='tb-file' class='tb-file' title='点击查看完整文件名'></button>
+        <div id='tb-file-full' class='tb-file-full' hidden></div>
         <span id='status'>等待脚本...</span>
         <span id='tb-count' class='tb-count' title='已转换数量' hidden>0 处转换</span>
         <!-- 调试器状态与操作（原第二行 Runtime 状态栏并入这里）：一个状态标签合并连接与暂停，点它展开详情 -->
@@ -46,11 +47,16 @@
         </div>
         <span class='tb-sep'></span>
         <div class='tb-tools'>
-          <button id='btn-layout-mode' class='icon-btn' title='编辑器布局'>自动</button>
           <button id='btn-sync-scroll' class='icon-btn active' title='同步滚动' aria-pressed='true'>同步</button>
-          <button id='btn-reset-layout' class='icon-btn' title='恢复默认布局'>重置</button>
+          <button id='btn-settings' class='icon-btn icon-gear' title='设置' aria-label='设置'>⚙</button>
         </div>
+        <!-- 收起工具栏：底部中间的小箭头 -->
+        <button id='btn-toolbar-collapse' class='toolbar-collapse' title='收起工具栏' aria-label='收起工具栏'>︿</button>
       </header>
+      <!-- 工具栏收起后：顶端中间露出一小截箭头，鼠标靠近时滑下来，点击展开 -->
+      <div id='toolbar-peek-zone' class='toolbar-peek-zone' hidden>
+        <button id='btn-toolbar-expand' class='toolbar-peek' title='展开工具栏' aria-label='展开工具栏'>﹀</button>
+      </div>
 
       <!-- 代码编辑区（核心区域） -->
       <div class='editors' id='editors'>
@@ -184,12 +190,6 @@
 
           <!-- 手动断点模式 -->
           <section id='man-section' class='dock-pane man-section' data-pane='manual' hidden>
-            <div class='pane-bar'>
-              <span class='pane-title'>手动断点</span>
-              <span id='man-state' class='rt-value rt-badge running'>运行中</span>
-              <label class='man-auto' title='断点命中后自动分析当前函数里的解码调用，把已确认的值应用到右栏'><input type='checkbox' id='man-auto' checked> 断点命中后自动解码</label>
-              <button id='btn-man-clear' class='btn btn-sm' title='清空在断点处取得的解码记录'>清空记录</button>
-            </div>
             <div class='man-body'>
               <div id='man-info' class='cap-hint'></div>
               <div id='man-result' class='cap-notice' hidden></div>
@@ -240,6 +240,31 @@
         </div>
       </section>
     </main>
+
+    <!-- 设置：占满整个插件 -->
+    <section id='settings' class='settings' hidden role='dialog' aria-label='设置'>
+      <div class='settings-head'>
+        <h2>设置</h2>
+        <button id='btn-settings-close' class='icon-btn' title='关闭（Esc）' aria-label='关闭设置'>✕</button>
+      </div>
+      <div class='settings-body'>
+        <div class='settings-group'>
+          <h3>编辑器布局</h3>
+          <label class='settings-opt'><input type='radio' name='layout-mode' value='auto'> 自动（按窗口大小）</label>
+          <label class='settings-opt'><input type='radio' name='layout-mode' value='row'> 左右</label>
+          <label class='settings-opt'><input type='radio' name='layout-mode' value='col'> 上下</label>
+          <label class='settings-opt'><input type='radio' name='layout-mode' value='tabs'> 单栏</label>
+        </div>
+        <div class='settings-group'>
+          <h3>手动断点</h3>
+          <label class='settings-opt' title='断点命中后自动分析当前函数里的解码调用，把已确认的值应用到右栏'><input type='checkbox' id='man-auto' checked> 命中后自动解码</label>
+        </div>
+        <div class='settings-group'>
+          <h3>其他</h3>
+          <button id='btn-reset-layout' class='btn' title='布局、同步滚动、抽屉、宽度都恢复默认'>恢复默认布局</button>
+        </div>
+      </div>
+    </section>
   </div>
 
   <div id='eval-tooltip'></div>

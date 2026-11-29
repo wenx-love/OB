@@ -165,7 +165,7 @@ async function main(): Promise<void> {
     await sleep(2000);
     for (let i = 0; i < 4; i++) {
       if ((await pn(`document.getElementById('code-panels').dataset.layout`)) === 'row') break;
-      await pn(`document.getElementById('btn-layout-mode').click();1`);
+      await pn(`[...document.querySelectorAll('input[name=layout-mode]')].find((r, i, a) => a[(a.findIndex((x) => x.checked) + 1) % a.length] === r).click();1`);
       await sleep(400);
     }
     out.steps.rows = await pn(`[document.querySelectorAll('#code-original .line-code').length, document.querySelectorAll('#code-recovered .line-code').length]`);
@@ -326,7 +326,7 @@ async function main(): Promise<void> {
 
     // ⑧ 上下排列时可以拖动分隔条
     let lay = '';
-    for (let i = 0; i < 6 && lay !== 'col'; i++) { await pn(`document.getElementById('btn-layout-mode').click();1`); await sleep(400); lay = await pn(`document.getElementById('code-panels').dataset.layout`); }
+    for (let i = 0; i < 6 && lay !== 'col'; i++) { await pn(`[...document.querySelectorAll('input[name=layout-mode]')].find((r, i, a) => a[(a.findIndex((x) => x.checked) + 1) % a.length] === r).click();1`); await sleep(400); lay = await pn(`document.getElementById('code-panels').dataset.layout`); }
     const sp0: any = await pn(`(() => { const h = document.getElementById('resize-panels').getBoundingClientRect(); return { x: h.left + h.width / 2, y: h.top + h.height / 2, w: Math.round(h.width), hh: Math.round(h.height), cursor: getComputedStyle(document.getElementById('resize-panels')).cursor, top: Math.round(document.getElementById('panel-original').getBoundingClientRect().height), bottom: Math.round(document.getElementById('panel-recovered').getBoundingClientRect().height) }; })()`);
     await mouse('mouseMoved', sp0.x, sp0.y, { buttons: 0 });
     await mouse('mousePressed', sp0.x, sp0.y, { buttons: 1 });
@@ -336,7 +336,59 @@ async function main(): Promise<void> {
     const sp1: any = await pn(`({ top: Math.round(document.getElementById('panel-original').getBoundingClientRect().height), bottom: Math.round(document.getElementById('panel-recovered').getBoundingClientRect().height) })`);
     out.steps.colSplit = { lay, sp0, sp1 };
     check('上下排列时分隔条可见（横放、上下拖动指针），往下拖 80px 后上栏变高 80px、下栏变矮 80px', lay === 'col' && sp0.hh >= 4 && sp0.w > 100 && sp0.cursor === 'row-resize' && Math.abs(sp1.top - sp0.top - 80) <= 2 && Math.abs(sp0.bottom - sp1.bottom - 80) <= 2, { lay, sp0, sp1 });
-    for (let i = 0; i < 6; i++) { if ((await pn(`document.getElementById('code-panels').dataset.layout`)) === 'row') break; await pn(`document.getElementById('btn-layout-mode').click();1`); await sleep(300); }
+    for (let i = 0; i < 6; i++) { if ((await pn(`document.getElementById('code-panels').dataset.layout`)) === 'row') break; await pn(`[...document.querySelectorAll('input[name=layout-mode]')].find((r, i, a) => a[(a.findIndex((x) => x.checked) + 1) % a.length] === r).click();1`); await sleep(300); }
+
+    // ⑧b 2026-11-29 用户要求的界面：工具栏可收起、文件名截断可点开、状态不带对号、设置页
+    const rectOf = (sel: string) => pn(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, top: r.top, bottom: r.bottom, w: r.width, h: r.height, shown: getComputedStyle(e).display !== 'none' && r.width > 0 }; })()`);
+    const tb0: any = await rectOf('#toolbar');
+    const col: any = await rectOf('#btn-toolbar-collapse');
+    await click(col.x, col.y);
+    await sleep(300);
+    const tb1: any = await rectOf('#toolbar');
+    const peek0: any = await rectOf('#btn-toolbar-expand');
+    // 鼠标移到顶端中间附近（箭头露出的那一小截下方一点）
+    await mouse('mouseMoved', peek0.x, 12, { buttons: 0 });
+    await sleep(400);
+    const peek1: any = await rectOf('#btn-toolbar-expand');
+    await click(peek1.x, peek1.y);
+    await sleep(300);
+    const tb2: any = await rectOf('#toolbar');
+    out.steps.toolbarCollapse = { tb0, tb1, peek0, peek1, tb2 };
+    check('工具栏中间的小箭头收起工具栏；收起后顶端只露出一小截箭头，鼠标靠近时滑下来，点它工具栏又出现', tb0.shown && !tb1.shown && peek0.top < 0 && peek0.bottom > 0 && peek1.top >= -0.5 && tb2.shown, out.steps.toolbarCollapse);
+    // 窄尺寸（插件不到 700px 宽）下工具栏按原设计不显示文件名；DevTools 停靠在右侧，拉宽窗口也不会让插件变宽。
+    // 这一步把插件的尺寸档位临时设为宽（lg），检查文件名的显示与点击，之后恢复
+    const narrowGear: any = await rectOf('#btn-settings');
+    const sizeBefore = await pn("(() => { const a = document.getElementById('app'); const v = a.dataset.size; a.dataset.size = 'lg'; return v; })()");
+    await sleep(300);
+    const fileInfo: any = await pn(`(() => { const b = document.getElementById('tb-file'); return { text: b.textContent, full: b.dataset.full, status: document.getElementById('status').textContent }; })()`);
+    const fr0: any = await rectOf('#tb-file');
+    await click(fr0.x, fr0.y);
+    await sleep(200);
+    const pop: any = await pn(`(() => { const p = document.getElementById('tb-file-full'); return { hidden: p.hidden, text: p.textContent }; })()`);
+    await click(fr0.x, fr0.y + 200);
+    await sleep(200);
+    const pop2: any = await pn(`document.getElementById('tb-file-full').hidden`);
+    await pn("document.getElementById('app').dataset.size = " + JSON.stringify(sizeBefore) + '; 1');
+    await sleep(300);
+    out.steps.fileName = { fileInfo, pop, pop2, narrowGear };
+    check('窄尺寸下齿轮（设置入口）仍然可见', !!narrowGear && narrowGear.shown, narrowGear);
+    check('工具栏显示文件名（最后一段路径），点击在下方弹出完整地址，点别处关闭；状态文字前面没有对号', !!fileInfo.full && fileInfo.full.endsWith(fileInfo.text) && pop.hidden === false && pop.text === fileInfo.full && pop2 === true && !/✅/.test(fileInfo.status), out.steps.fileName);
+    const gear: any = await rectOf('#btn-settings');
+    await click(gear.x, gear.y);
+    await sleep(300);
+    const st1: any = await pn(`(() => { const s = document.getElementById('settings').getBoundingClientRect(); const a = document.getElementById('app').getBoundingClientRect(); return { open: !document.getElementById('settings').hidden, covers: Math.abs(s.width - a.width) < 1 && Math.abs(s.height - a.height) < 1, auto: document.getElementById('man-auto').checked, oldButtons: ['btn-layout-mode', 'btn-man-clear', 'man-state'].filter((id) => document.getElementById(id)).length }; })()`);
+    const colOpt: any = await rectOf('input[name=layout-mode][value=col]');
+    await click(colOpt.x, colOpt.y);
+    await sleep(400);
+    const lay2: any = await pn(`document.getElementById('code-panels').dataset.layout`);
+    await key('Escape', 'Escape', 27);
+    await sleep(200);
+    const st2: any = await pn(`document.getElementById('settings').hidden`);
+    // 恢复左右排列，后面的步骤按左右布局
+    await pn(`(() => { document.querySelector('input[name=layout-mode][value=row]').click(); return 1; })()`);
+    await sleep(300);
+    out.steps.settings = { st1, lay2, st2 };
+    check('齿轮打开设置页并占满整个插件；里面选「上下」布局生效；「命中后自动解码」默认开启；Esc 关闭；原来的布局按钮、清空记录、状态标签都已去掉', st1.open && st1.covers && st1.auto === true && st1.oldButtons === 0 && lay2 === 'col' && st2 === true, out.steps.settings);
 
     // ⑨ 同一个网站：选了第二个文件后刷新页面、再关掉重开 DevTools，都自动选中它（不是第一个）
     // 两个脚本到达的先后不固定：点选的是没被自动选中的那一个
