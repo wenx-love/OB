@@ -75,7 +75,7 @@ const FIND = (pane: string) => `(() => {
 // 把某行滚进可视区，并返回该行第 col 个字符在面板视口里的矩形
 const CHAR = (pane: string, line: number, col: number, scroll: boolean) => `(() => {
   const pre = document.getElementById(${JSON.stringify(pane)});
-  const tr = pre.querySelector('tbody').rows[${line}];
+  const tr = pre.querySelectorAll('tr.code-row')[${line}];
   if (${scroll}) { const pr = pre.getBoundingClientRect(), rr = tr.getBoundingClientRect(); pre.scrollTop += (rr.top - pr.top) - pre.clientHeight / 2; pre.scrollLeft = 0; }
   const td = tr.cells[1];
   const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
@@ -249,18 +249,18 @@ async function main(): Promise<void> {
       check(name + '：Shift+左 选中一个字符（} ）', s5.selText === '}' && !s5.collapsed && s5.caret === null, { selText: s5.selText });
 
       // ④ 只读：打字、退格、粘贴都不改代码
-      const before: any = await pn(`document.getElementById(${JSON.stringify(pane)}).querySelector('tbody').textContent.length`);
+      const before: any = await pn(`document.getElementById(${JSON.stringify(pane)}).textContent.length`);
       await click(ib.left + (ib.right - ib.left) * 0.8, ib.y);
       await b.send('Input.insertText', { text: 'XYZ' }, psid);
       await key('Backspace', 'Backspace', 8);
       await key('Delete', 'Delete', 46);
-      const after: any = await pn(`document.getElementById(${JSON.stringify(pane)}).querySelector('tbody').textContent.length`);
-      const lineAfter: any = await pn(`document.getElementById(${JSON.stringify(pane)}).querySelector('tbody').rows[${f.ifCloseLine}].cells[1].textContent`);
+      const after: any = await pn(`document.getElementById(${JSON.stringify(pane)}).textContent.length`);
+      const lineAfter: any = await pn(`document.getElementById(${JSON.stringify(pane)}).querySelectorAll('tr.code-row')[${f.ifCloseLine}].cells[1].textContent`);
       check(name + '：只读：打字、退格、删除后代码不变', before === after && lineAfter === f.ifCloseText, { before, after, lineAfter });
 
       // ⑤ 拖选 do 行到 while 行，Ctrl+C
       const from: any = await pn(CHAR(pane, f.doLine, f.dCol, false));
-      const wh: any = await pn(`(() => { const td = document.getElementById(${JSON.stringify(pane)}).querySelector('tbody').rows[${f.close}].cells[1]; const r = document.createRange(); r.selectNodeContents(td); const b = r.getBoundingClientRect(); const pr = document.getElementById(${JSON.stringify(pane)}).getBoundingClientRect(); return { right: Math.min(b.right, pr.right - 24), y: (b.top + b.bottom) / 2, text: td.textContent }; })()`);
+      const wh: any = await pn(`(() => { const td = document.getElementById(${JSON.stringify(pane)}).querySelectorAll('tr.code-row')[${f.close}].cells[1]; const r = document.createRange(); r.selectNodeContents(td); const b = r.getBoundingClientRect(); const pr = document.getElementById(${JSON.stringify(pane)}).getBoundingClientRect(); return { right: Math.min(b.right, pr.right - 24), y: (b.top + b.bottom) / 2, text: td.textContent }; })()`);
       await mouse('mouseMoved', from.left + 0.5, from.y, { buttons: 0 });
       await mouse('mousePressed', from.left + 0.5, from.y, { buttons: 1 });
       for (let i = 1; i <= 8; i++) await mouse('mouseMoved', from.left + ((wh.right - 1 - from.left) * i) / 8, from.y + ((wh.y - from.y) * i) / 8, { buttons: 1 });
@@ -269,7 +269,7 @@ async function main(): Promise<void> {
       await pn(`window.__copied = null; 1`);
       await key('c', 'KeyC', 67, 2, ['copy']);
       const copied: any = await pn(`window.__copied`);
-      const expectText: any = await pn(`(() => { const rows = document.getElementById(${JSON.stringify(pane)}).querySelector('tbody').rows; const out = []; for (let i = ${f.doLine}; i <= ${f.close}; i++) out.push(rows[i].cells[1].textContent); out[0] = out[0].slice(${f.dCol}); return out.join('\\n'); })()`);
+      const expectText: any = await pn(`(() => { const rows = document.getElementById(${JSON.stringify(pane)}).querySelectorAll('tr.code-row'); const out = []; for (let i = ${f.doLine}; i <= ${f.close}; i++) out.push(rows[i].cells[1].textContent); out[0] = out[0].slice(${f.dCol}); return out.join('\\n'); })()`);
       out.steps[pane].copy = { copied, expectText };
       const lastLen = String(wh.text).length;
       check(name + '：拖选 do … while 并 Ctrl+C，复制的是代码原文（含换行，不带行号）',
@@ -297,7 +297,7 @@ async function main(): Promise<void> {
     check('在右栏按 / 弹出右栏的搜索框并获得焦点；输入后有结果；Esc 关闭并回到代码栏', h1.rec.shown && !h1.orig.shown && h1.active === 'search-recovered' && h2.q === '_0x1dd75d' && /^\d+\//.test(String(h2.count)) && !h3.rec.shown && h3.active === 'code-recovered', { h1, h2, h3 });
 
     // ⑦ 双击 function：只选中 function（不带后面的空格），选中为黄色；其他 function 灰色
-    const fnPos: any = await pn(`(() => { const rows = document.getElementById('code-recovered').querySelector('tbody').rows; for (let i = ${out.steps['code-recovered'].find.doLine} - 1; i > 0; i--) { const t = rows[i].cells[1].textContent; const c = t.indexOf('function '); if (c >= 0) return { line: i, col: c }; } return null; })()`);
+    const fnPos: any = await pn(`(() => { const rows = document.getElementById('code-recovered').querySelectorAll('tr.code-row'); for (let i = ${out.steps['code-recovered'].find.doLine} - 1; i > 0; i--) { const t = rows[i].cells[1].textContent; const c = t.indexOf('function '); if (c >= 0) return { line: i, col: c }; } return null; })()`);
     const fr: any = fnPos ? await pn(CHAR('code-recovered', fnPos.line, fnPos.col + 3, true)) : null;
     if (fr) {
       await mouse('mouseMoved', fr.x, fr.y, { buttons: 0 });

@@ -1,0 +1,783 @@
+{
+  "schema": "ob-recover.ux-accept/1",
+  "runNo": "20261129-chunk-after",
+  "startedAt": "2026-11-29T05:42:26.398Z",
+  "checks": [
+    {
+      "name": "切到左右排列，分隔条可见",
+      "pass": true,
+      "actual": "row"
+    },
+    {
+      "name": "拖动流畅（文件开头）：抽屉与分隔条的正常 / 快速拖动，帧间隔 p95 ≤ 34ms",
+      "pass": true,
+      "actual": {
+        "dockN": {
+          "frames": 210,
+          "p50": 6,
+          "p95": 6,
+          "max": 6
+        },
+        "dockF": {
+          "frames": 213,
+          "p50": 6,
+          "p95": 6,
+          "max": 6
+        },
+        "splitN": {
+          "frames": 204,
+          "p50": 6,
+          "p95": 6,
+          "max": 30
+        },
+        "splitF": {
+          "frames": 104,
+          "p50": 6,
+          "p95": 6,
+          "max": 18
+        }
+      }
+    },
+    {
+      "name": "快速拖动后尺寸落在最后的鼠标位置（文件开头）",
+      "pass": true,
+      "actual": {
+        "afterDock": 104,
+        "expectDock": 104,
+        "afterSplit": 335.16668701171875,
+        "expectLeft": 335
+      }
+    },
+    {
+      "name": "拖动流畅（滚到文件中间）：抽屉与分隔条的正常 / 快速拖动，帧间隔 p95 ≤ 34ms",
+      "pass": true,
+      "actual": {
+        "dockN": {
+          "frames": 208,
+          "p50": 6,
+          "p95": 6,
+          "max": 36
+        },
+        "dockF": {
+          "frames": 213,
+          "p50": 6,
+          "p95": 6,
+          "max": 6
+        },
+        "splitN": {
+          "frames": 641,
+          "p50": 6,
+          "p95": 6,
+          "max": 12
+        },
+        "splitF": {
+          "frames": 427,
+          "p50": 6,
+          "p95": 6,
+          "max": 18
+        }
+      }
+    },
+    {
+      "name": "快速拖动后尺寸落在最后的鼠标位置（文件中间）",
+      "pass": true,
+      "actual": {
+        "afterDock": 100,
+        "expectDock": 100,
+        "afterSplit": 395.16668701171875,
+        "expectLeft": 395
+      }
+    },
+    {
+      "name": "同步开启时快速滚轮（每 30ms 滚 120px）：大部分帧流畅（p50 ≤ 17ms），偶发慢帧不超过 3 个刷新周期（p95 ≤ 50ms）",
+      "pass": true,
+      "actual": {
+        "wheelReal": {
+          "frames": 576,
+          "p50": 6,
+          "p95": 6,
+          "max": 24
+        },
+        "extreme": {
+          "frames": 409,
+          "p50": 6,
+          "p95": 6,
+          "max": 12
+        }
+      }
+    },
+    {
+      "name": "同步开启时滚轮由面板接管（每个滚轮事件都 defaultPrevented），两栏在同一帧开始移动、同一帧停下",
+      "pass": true,
+      "actual": {
+        "r1": {
+          "frames": 106,
+          "firstL": 2,
+          "firstR": 2,
+          "lastL": 46,
+          "lastR": 46,
+          "wheels": 3,
+          "prevented": 3
+        },
+        "r2": {
+          "frames": 214,
+          "firstL": 2,
+          "firstR": 2,
+          "lastL": 90,
+          "lastR": 90,
+          "wheels": 3,
+          "prevented": 3
+        }
+      }
+    },
+    {
+      "name": "同步关闭时滚轮交给浏览器原生滚动（不接管），只动鼠标下那一栏",
+      "pass": true,
+      "actual": {
+        "frames": 103,
+        "firstL": 3,
+        "firstR": -1,
+        "lastL": 11,
+        "lastR": -1,
+        "wheels": 2,
+        "prevented": 0
+      }
+    },
+    {
+      "name": "滚左栏：右栏每一帧移动的距离与左栏相同（相差 ≤ 2px）",
+      "pass": true,
+      "actual": {
+        "frames": 249,
+        "dl": 2400,
+        "dr": 2400,
+        "maxDiff": 0
+      }
+    },
+    {
+      "name": "滚右栏（往回滚）：左栏每一帧移动的距离与右栏相同（相差 ≤ 2px）",
+      "pass": true,
+      "actual": {
+        "frames": 513,
+        "dl": -2400,
+        "dr": -2400,
+        "maxDiff": 0
+      }
+    },
+    {
+      "name": "快速滚轮（每 16ms 滚 240px）两栏仍一样快（相差 ≤ 2px）",
+      "pass": true,
+      "actual": {
+        "frames": 273,
+        "dl": 7200,
+        "dr": 7200,
+        "maxDiff": 0
+      }
+    },
+    {
+      "name": "关同步手动对齐后，再开同步滚动：对好的那一行在两栏里一起移动，仍在同一高度（相差 ≤ 2px）",
+      "pass": true,
+      "actual": {
+        "manual": {
+          "probe": "case \"center-top\":",
+          "left": 5356,
+          "right": 5356
+        },
+        "y0": [
+          233.5,
+          233.5
+        ],
+        "y1": [
+          -1206.5,
+          -1206.5
+        ],
+        "s4": {
+          "frames": 190,
+          "dl": 1440,
+          "dr": 1440,
+          "maxDiff": 0
+        }
+      }
+    },
+    {
+      "name": "慢慢滚 · 高精度滚轮（每格 20px）：每一格之后两栏在屏幕上都已移动",
+      "pass": true,
+      "actual": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "name": "慢慢滚 · 高精度滚轮（每格 20px）：两栏在同一帧开始移动，一开始就移动这一格的全部距离（跟手，不再慢慢追）",
+      "pass": true,
+      "actual": [
+        {
+          "dy": 20,
+          "delay": 1,
+          "firstL": 20,
+          "firstR": 20,
+          "doneMs": 12
+        },
+        {
+          "dy": 20,
+          "delay": 1,
+          "firstL": 20,
+          "firstR": 20,
+          "doneMs": 9
+        },
+        {
+          "dy": 20,
+          "delay": 1,
+          "firstL": 20,
+          "firstR": 20,
+          "doneMs": 8
+        },
+        {
+          "dy": 20,
+          "delay": 0,
+          "firstL": 20,
+          "firstR": 20,
+          "doneMs": 6
+        },
+        {
+          "dy": 20,
+          "delay": 1,
+          "firstL": 20,
+          "firstR": 20,
+          "doneMs": 10
+        }
+      ]
+    },
+    {
+      "name": "慢慢滚 · 普通滚轮（每格 100px）：每一格之后两栏在屏幕上都已移动",
+      "pass": true,
+      "actual": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "name": "慢慢滚 · 普通滚轮（每格 100px）：两栏在同一帧开始移动，第一步就走三成以上，250ms 内走完",
+      "pass": true,
+      "actual": [
+        {
+          "dy": 100,
+          "delay": 1,
+          "firstL": 32,
+          "firstR": 32,
+          "doneMs": 149
+        },
+        {
+          "dy": 100,
+          "delay": 1,
+          "firstL": 32,
+          "firstR": 32,
+          "doneMs": 148
+        },
+        {
+          "dy": 100,
+          "delay": 1,
+          "firstL": 32,
+          "firstR": 32,
+          "doneMs": 149
+        },
+        {
+          "dy": 100,
+          "delay": 1,
+          "firstL": 32,
+          "firstR": 32,
+          "doneMs": 150
+        },
+        {
+          "dy": 100,
+          "delay": 1,
+          "firstL": 32,
+          "firstR": 32,
+          "doneMs": 148
+        }
+      ]
+    },
+    {
+      "name": "滚动刚停（鼠标在右栏滚）就单击左栏的 {：第一次单击就高亮这对括号、出现光标",
+      "pass": true,
+      "actual": {
+        "br": {
+          "line": 843,
+          "col": 13,
+          "x": 168.44375,
+          "y": 124.70833587646484
+        },
+        "afterClick": {
+          "braces": {
+            "pane": "code-original",
+            "open": [
+              843,
+              13
+            ],
+            "close": [
+              854,
+              6
+            ]
+          },
+          "caret": true,
+          "hl": "{}"
+        }
+      }
+    },
+    {
+      "name": "滚动刚停就拖选几行并 Ctrl+C：第一次拖选就选中并复制到这几行代码",
+      "pass": true,
+      "actual": {
+        "dr": {
+          "from": 822,
+          "to": 826,
+          "x0": 470.16668701171875,
+          "y0": 88.08333587646484,
+          "x1": 531.3333587646484,
+          "y1": 171.25000762939453
+        },
+        "copiedLines": 5,
+        "copiedHead": "          for (_0x29deda = 0; _0x29deda < _0x24d07f[_0x2e377"
+      }
+    },
+    {
+      "name": "横向滚动进行中连续截图：行号列每一张都相同（不抖），代码区在横向移动",
+      "pass": true,
+      "actual": {
+        "gutterSame": true,
+        "codeMoved": true,
+        "shots": [
+          {
+            "gutter": "9ae28f020c68",
+            "code": "c51b785ea719",
+            "sl": 40
+          },
+          {
+            "gutter": "9ae28f020c68",
+            "code": "1e68024dbf9b",
+            "sl": 40
+          },
+          {
+            "gutter": "9ae28f020c68",
+            "code": "c1a7d0590ac4",
+            "sl": 160
+          },
+          {
+            "gutter": "9ae28f020c68",
+            "code": "da40c160b006",
+            "sl": 220
+          },
+          {
+            "gutter": "9ae28f020c68",
+            "code": "691da818f15c",
+            "sl": 280
+          },
+          {
+            "gutter": "9ae28f020c68",
+            "code": "d72081a069c6",
+            "sl": 340
+          },
+          {
+            "gutter": "9ae28f020c68",
+            "code": "d03f8c1614db",
+            "sl": 400
+          },
+          {
+            "gutter": "9ae28f020c68",
+            "code": "e45632c7ec1c",
+            "sl": 520
+          },
+          {
+            "gutter": "9ae28f020c68",
+            "code": "9a3be0bd532e",
+            "sl": 580
+          }
+        ]
+      }
+    }
+  ],
+  "steps": {
+    "rows": [
+      8928,
+      8928
+    ],
+    "dockOpen": "true",
+    "layout": "row",
+    "split-probe-top": {
+      "handle": [
+        275,
+        36,
+        5,
+        545
+      ],
+      "layout": "row",
+      "flex": ""
+    },
+    "split-after-normal-top": {
+      "flex": "0 0 115.167px",
+      "w": 115.16667175292969,
+      "layout": "row"
+    },
+    "drag-top": {
+      "dockN": {
+        "frames": 210,
+        "p50": 6,
+        "p95": 6,
+        "max": 6
+      },
+      "dockF": {
+        "frames": 213,
+        "p50": 6,
+        "p95": 6,
+        "max": 6
+      },
+      "splitN": {
+        "frames": 204,
+        "p50": 6,
+        "p95": 6,
+        "max": 30
+      },
+      "splitF": {
+        "frames": 104,
+        "p50": 6,
+        "p95": 6,
+        "max": 18
+      },
+      "before": {
+        "dock": 164.0625,
+        "left": 275.16668701171875
+      },
+      "afterDock": 104,
+      "afterSplit": 335.16668701171875
+    },
+    "split-probe-middle": {
+      "handle": [
+        335,
+        36,
+        5,
+        549
+      ],
+      "layout": "row",
+      "flex": "0 0 335.167px"
+    },
+    "split-after-normal-middle": {
+      "flex": "0 0 175.167px",
+      "w": 175.1666717529297,
+      "layout": "row"
+    },
+    "drag-middle": {
+      "dockN": {
+        "frames": 208,
+        "p50": 6,
+        "p95": 6,
+        "max": 36
+      },
+      "dockF": {
+        "frames": 213,
+        "p50": 6,
+        "p95": 6,
+        "max": 6
+      },
+      "splitN": {
+        "frames": 641,
+        "p50": 6,
+        "p95": 6,
+        "max": 12
+      },
+      "splitF": {
+        "frames": 427,
+        "p50": 6,
+        "p95": 6,
+        "max": 18
+      },
+      "before": {
+        "dock": 104,
+        "left": 335.16668701171875
+      },
+      "afterDock": 100,
+      "afterSplit": 395.16668701171875
+    },
+    "wheelOff": {
+      "frames": 380,
+      "p50": 6,
+      "p95": 6,
+      "max": 6
+    },
+    "wheelExtreme": {
+      "frames": 409,
+      "p50": 6,
+      "p95": 6,
+      "max": 12
+    },
+    "wheelReal": {
+      "frames": 576,
+      "p50": 6,
+      "p95": 6,
+      "max": 24
+    },
+    "response": {
+      "r1": {
+        "frames": 106,
+        "firstL": 2,
+        "firstR": 2,
+        "lastL": 46,
+        "lastR": 46,
+        "wheels": 3,
+        "prevented": 3
+      },
+      "r2": {
+        "frames": 214,
+        "firstL": 2,
+        "firstR": 2,
+        "lastL": 90,
+        "lastR": 90,
+        "wheels": 3,
+        "prevented": 3
+      }
+    },
+    "responseOff": {
+      "frames": 103,
+      "firstL": 3,
+      "firstR": -1,
+      "lastL": 11,
+      "lastR": -1,
+      "wheels": 2,
+      "prevented": 0
+    },
+    "speedLeft": {
+      "frames": 249,
+      "dl": 2400,
+      "dr": 2400,
+      "maxDiff": 0
+    },
+    "speedRight": {
+      "frames": 513,
+      "dl": -2400,
+      "dr": -2400,
+      "maxDiff": 0
+    },
+    "speedFast": {
+      "frames": 273,
+      "dl": 7200,
+      "dr": 7200,
+      "maxDiff": 0
+    },
+    "manualAlign": {
+      "manual": {
+        "probe": "case \"center-top\":",
+        "left": 5356,
+        "right": 5356
+      },
+      "y0": [
+        233.5,
+        233.5
+      ],
+      "y1": [
+        -1206.5,
+        -1206.5
+      ],
+      "s4": {
+        "frames": 190,
+        "dl": 1440,
+        "dr": 1440,
+        "maxDiff": 0
+      }
+    },
+    "panelFrameAt": {
+      "x": 1031.666748046875,
+      "y": 125
+    },
+    "slow-20": {
+      "changed": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "per": [
+        {
+          "dy": 20,
+          "delay": 1,
+          "firstL": 20,
+          "firstR": 20,
+          "doneMs": 12
+        },
+        {
+          "dy": 20,
+          "delay": 1,
+          "firstL": 20,
+          "firstR": 20,
+          "doneMs": 9
+        },
+        {
+          "dy": 20,
+          "delay": 1,
+          "firstL": 20,
+          "firstR": 20,
+          "doneMs": 8
+        },
+        {
+          "dy": 20,
+          "delay": 0,
+          "firstL": 20,
+          "firstR": 20,
+          "doneMs": 6
+        },
+        {
+          "dy": 20,
+          "delay": 1,
+          "firstL": 20,
+          "firstR": 20,
+          "doneMs": 10
+        }
+      ]
+    },
+    "slow-100": {
+      "changed": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "per": [
+        {
+          "dy": 100,
+          "delay": 1,
+          "firstL": 32,
+          "firstR": 32,
+          "doneMs": 149
+        },
+        {
+          "dy": 100,
+          "delay": 1,
+          "firstL": 32,
+          "firstR": 32,
+          "doneMs": 148
+        },
+        {
+          "dy": 100,
+          "delay": 1,
+          "firstL": 32,
+          "firstR": 32,
+          "doneMs": 149
+        },
+        {
+          "dy": 100,
+          "delay": 1,
+          "firstL": 32,
+          "firstR": 32,
+          "doneMs": 150
+        },
+        {
+          "dy": 100,
+          "delay": 1,
+          "firstL": 32,
+          "firstR": 32,
+          "doneMs": 148
+        }
+      ]
+    },
+    "clickAfterScroll": {
+      "br": {
+        "line": 843,
+        "col": 13,
+        "x": 168.44375,
+        "y": 124.70833587646484
+      },
+      "afterClick": {
+        "braces": {
+          "pane": "code-original",
+          "open": [
+            843,
+            13
+          ],
+          "close": [
+            854,
+            6
+          ]
+        },
+        "caret": true,
+        "hl": "{}"
+      }
+    },
+    "dragAfterScroll": {
+      "dr": {
+        "from": 822,
+        "to": 826,
+        "x0": 470.16668701171875,
+        "y0": 88.08333587646484,
+        "x1": 531.3333587646484,
+        "y1": 171.25000762939453
+      },
+      "copiedLines": 5,
+      "copiedHead": "          for (_0x29deda = 0; _0x29deda < _0x24d07f[_0x2e377"
+    },
+    "hscroll": [
+      {
+        "gutter": "9ae28f020c68",
+        "code": "c51b785ea719",
+        "sl": 40
+      },
+      {
+        "gutter": "9ae28f020c68",
+        "code": "1e68024dbf9b",
+        "sl": 40
+      },
+      {
+        "gutter": "9ae28f020c68",
+        "code": "c1a7d0590ac4",
+        "sl": 160
+      },
+      {
+        "gutter": "9ae28f020c68",
+        "code": "da40c160b006",
+        "sl": 220
+      },
+      {
+        "gutter": "9ae28f020c68",
+        "code": "691da818f15c",
+        "sl": 280
+      },
+      {
+        "gutter": "9ae28f020c68",
+        "code": "d72081a069c6",
+        "sl": 340
+      },
+      {
+        "gutter": "9ae28f020c68",
+        "code": "d03f8c1614db",
+        "sl": 400
+      },
+      {
+        "gutter": "9ae28f020c68",
+        "code": "e45632c7ec1c",
+        "sl": 520
+      },
+      {
+        "gutter": "9ae28f020c68",
+        "code": "9a3be0bd532e",
+        "sl": 580
+      }
+    ],
+    "bigFilePerf": {
+      "perf1": {
+        "search:Si": 22,
+        "search:function": 20,
+        "search:Signature": 14
+      },
+      "perf2": {
+        "search:Si": 21,
+        "search:function": 20,
+        "search:Signature": 14
+      }
+    }
+  },
+  "finishedAt": "2026-11-29T05:43:39.825Z"
+}

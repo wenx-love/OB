@@ -20,6 +20,8 @@ interface PaneState {
   /** `{` 的偏移 → 它的竖线元素（相邻行的代码块没有竖线） */
   guideOf: Map<number, HTMLElement>;
   layer: HTMLDivElement | null;
+  /** 全部行（按行号）：代码分块渲染后不在同一个 tbody 里 */
+  rows: HTMLTableRowElement[] | null;
   /** 横向滚开时贴在左边的行号覆盖层（整栏一个元素，代替近万个 sticky 行号格子） */
   gutter: HTMLDivElement | null;
   caret: HTMLDivElement | null;
@@ -41,7 +43,7 @@ let listening = false;
 function stateOf(pre: HTMLPreElement): PaneState {
   let st = states.get(pre);
   if (st) return st;
-  st = { pre, code: null, starts: [0], partner: new Map(), guideOf: new Map(), layer: null, gutter: null, caret: null, rh: 0, ox: 0, measured: false, goalCol: null };
+  st = { pre, code: null, starts: [0], partner: new Map(), guideOf: new Map(), layer: null, rows: null, gutter: null, caret: null, rh: 0, ox: 0, measured: false, goalCol: null };
   states.set(pre, st);
   pre.tabIndex = 0;
   pre.addEventListener('keydown', (e) => onKey(st!, e));
@@ -53,7 +55,7 @@ function stateOf(pre: HTMLPreElement): PaneState {
   // 整栏内容被换掉（例如换成「点击还原」的提示文字）：清掉这一栏的状态。只看直接子节点：
   // 观察整棵子树的代价太大（搜索、选词高亮一次会改动上万个文本节点），那些改动由调用方用 refreshBraceHighlight() 通知
   new MutationObserver(() => {
-    if (st!.code !== null && !pre.querySelector(':scope > .code-table')) reset(st!);
+    if (st!.code !== null && !pre.querySelector(':scope > .code-chunk, :scope > .code-table')) reset(st!);
   }).observe(pre, { childList: true });
   if (!listening) {
     listening = true;
@@ -78,6 +80,7 @@ export function codeRendered(pre: HTMLPreElement, code: string): void {
   const st = stateOf(pre);
   if (active && active.st === st) active = null;
   st.code = code;
+  st.rows = null;
   st.starts = lineStarts(code);
   st.partner.clear();
   st.guideOf.clear();
@@ -168,8 +171,9 @@ function syncGutter(st: PaneState): void {
 // ── 位置换算：DOM 位置 ↔（行，列） ──
 
 function rowOf(st: PaneState, line: number): HTMLTableRowElement | null {
-  const tb = st.pre.querySelector('.code-table tbody') as HTMLTableSectionElement | null;
-  const tr = tb ? (tb.rows[line] as HTMLTableRowElement | undefined) : undefined;
+  // 代码分块渲染（每块一张表）：渲染时记下全部行，按行号直接取
+  if (!st.rows || st.rows.length === 0 || !st.rows[0].isConnected) st.rows = Array.from(st.pre.querySelectorAll<HTMLTableRowElement>('tr.code-row'));
+  const tr = st.rows[line];
   return tr && Number(tr.dataset.ln) === line ? tr : (st.pre.querySelector(`tr.code-row[data-ln="${line}"]`) as HTMLTableRowElement | null);
 }
 
@@ -184,7 +188,16 @@ function posFromDom(st: PaneState, node: Node | null, offset: number): { line: n
   if (!el) return null;
   let tr = el.closest('tr.code-row') as HTMLTableRowElement | null;
   if (!tr) {
-    // 选区端点落在 tbody / table 上：offset 指向第几个子节点
+    // 选区端点落在两块之间（分块容器或表格上）：取这一块的第一行或最后一行
+    if (el.classList.contains('code-chunk') || el.tagName === 'TABLE') {
+      const rs = el.querySelectorAll<HTMLTableRowElement>('tr.code-row');
+      if (rs.length === 0) return null;
+      const atEnd = offset >= el.childNodes.length;
+      const r = atEnd ? rs[rs.length - 1] : rs[0];
+      const line = Number(r.dataset.ln);
+      return atEnd ? { line, col: lineLen(st, line) } : { line, col: 0 };
+    }
+    // 选区端点落在 tbody 上：offset 指向第几个子节点
     if (el.tagName === 'TBODY') {
       const rows = (el as HTMLTableSectionElement).rows;
       const r = rows[Math.min(offset, rows.length - 1)];

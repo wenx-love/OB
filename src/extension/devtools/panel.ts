@@ -631,8 +631,8 @@ function markSandboxValues(script: Script): void {
   if (!reg || !HighlightCtor) return;
   const s: any = script;
   const caps = (manualPanel?.getCaptures() ?? []).filter((c) => c.manualSource === 'sandbox' && c.captureStatus === 'success' && c.scriptUrl === script.url);
-  const rows = (codeRecovered.querySelector('tbody') as HTMLTableSectionElement | null)?.rows;
-  if (caps.length === 0 || !rows || !Array.isArray(s._recoveredOrigins)) { reg.delete(SANDBOX_HL); return; }
+  const rows = codeRecovered.querySelectorAll<HTMLTableRowElement>('tr.code-row');
+  if (caps.length === 0 || rows.length === 0 || !Array.isArray(s._recoveredOrigins)) { reg.delete(SANDBOX_HL); return; }
   // 原文偏移 → 右栏行：按偏移排好序后二分（与 lineForOffset 同一规则：不超过该偏移的最大原文偏移、同偏移取最前面的行）
   const origins: number[] = s._recoveredOrigins;
   const idx: Array<[number, number]> = [];
@@ -790,6 +790,8 @@ function revealPause(frame: { scriptId: string; location: { lineNumber: number; 
 
 /** 超过这个规模的代码不加语法高亮（真实归档还原后约 9 千行、37 万字符，在范围内） */
 const HIGHLIGHT_MAX_LINES = 20000;
+/** 代码栏每块的行数：块外层用 content-visibility: auto，屏幕外的块不排版、不绘制 */
+const CODE_CHUNK_ROWS = 200;
 const HIGHLIGHT_MAX_CHARS = 2_000_000;
 
 function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string): void {
@@ -800,15 +802,33 @@ function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string): void {
   const gutterWidth = String(lines.length).length;
   // 语法高亮：只包标签、不改字符（textContent 与原行逐字相同）。超大的代码不加高亮：片段太多会让渲染、布局和搜索变卡
   const hl = lines.length <= HIGHLIGHT_MAX_LINES && code.length <= HIGHLIGHT_MAX_CHARS ? highlightLines(lines) : lines.map(esc);
-  let html = '<table class="code-table"><tbody>';
-  for (let i = 0; i < lines.length; i++) {
-    const num = String(i + 1).padStart(gutterWidth, ' ');
-    html += `<tr class="code-row" data-ln="${i}">` +
-      `<td class="line-num">${num}</td>` +
-      `<td class="line-code">${hl[i]}</td>` +
-      `</tr>`;
+  // 2026-11-29（性能第 2 项）：每 CODE_CHUNK_ROWS 行一块，每块外面一层 content-visibility: auto（见 panel-layout.css 的 .code-chunk）。
+  // 屏幕外的块由浏览器跳过排版、绘制和命中测试，DOM 仍然完整（搜索、复制、选区、括号配对照常工作）。
+  // 占位高度按行数给出（行高 1.6em），跳过的块与渲染出来时一样高，滚动条和每一行的位置都不变
+  // 每块各自一张表，宽度只由自己的行决定，屏幕外的块也不计入可滚动宽度：在短行区域就无法横向滚动，
+  // 上下滚过长短不一的区域时横向位置还会跳。所以每块的最小宽度设为全文最长一行的宽度（等宽字体按字符数算，制表符按 2 列），
+  // 与不分块时整张表一样宽
+  let maxCols = 0;
+  for (const l of lines) {
+    let cols = 0;
+    for (let k = 0; k < l.length; k++) { const ch = l.charCodeAt(k); cols += ch === 9 ? 2 - (cols % 2) : ch > 0x2e7f ? 2 : 1; }
+    if (cols > maxCols) maxCols = cols;
   }
-  html += '</tbody></table>';
+  // 行号格：左右内边距 8 + 12 与 1px 右边框；代码格：左右内边距各 16
+  pre.style.setProperty('--code-min-w', `calc(${gutterWidth}ch + 21px + ${maxCols}ch + 32px)`);
+  let html = '';
+  for (let c = 0; c < lines.length; c += CODE_CHUNK_ROWS) {
+    const n = Math.min(CODE_CHUNK_ROWS, lines.length - c);
+    html += `<div class="code-chunk" style="contain-intrinsic-block-size:auto calc(${n} * 1.6em)"><table class="code-table"><tbody>`;
+    for (let i = c; i < c + n; i++) {
+      const num = String(i + 1).padStart(gutterWidth, ' ');
+      html += `<tr class="code-row" data-ln="${i}">` +
+        `<td class="line-num">${num}</td>` +
+        `<td class="line-code">${hl[i]}</td>` +
+        `</tr>`;
+    }
+    html += '</tbody></table></div>';
+  }
   pre.innerHTML = html;
   // R 行：作用域竖线、括号配对、只读光标都按这一栏显示的代码计算
   codeRendered(pre, code);
@@ -2062,6 +2082,15 @@ try {
   getPauseDebug() { return [...pauseDebug]; },
   /** R 行：当前高亮的一对大括号（只读，供验收） */
   activeBraces,
+  /** 验收用：按正常流程把一段代码渲染进左栏或右栏（例如把大文件重复到 3 万行测搜索），返回渲染耗时（含排版） */
+  renderPaneForTest(which: 'original' | 'recovered', code: string): number {
+    const pre = which === 'original' ? codeOriginal : codeRecovered;
+    const t0 = performance.now();
+    renderCodeWithLineNumbers(pre, code);
+    pre.getBoundingClientRect();
+    void pre.scrollHeight;
+    return Math.round(performance.now() - t0);
+  },
   /** 只读：对当前全部观测做一次验证与预检，返回候选数与拒绝原因计数（供验收与排查，不应用任何替换） */
   async dryRunSummary() {
     const scripts = currentValidationScripts();

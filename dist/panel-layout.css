@@ -248,3 +248,7 @@ body { overflow: hidden; }
 .gutter-overlay { position: absolute; left: 0; visibility: hidden; contain: layout paint; z-index: 2; box-sizing: border-box; padding: 0 12px 0 8px; white-space: pre; text-align: right; background: #f7f8fa; color: #a1a3ab; border-right: 1px solid #ebecf0; pointer-events: none; user-select: none; }
 /* T 行：右栏里来自沙箱预解码（与运行时值核对过、但不是页面这次运行算出）的值 */
 ::highlight(ob-sandbox) { text-decoration-line: underline; text-decoration-style: dashed; text-decoration-color: #c07a00; text-decoration-thickness: 1.5px; }
+/* 性能第 2 项：代码栏分块（panel.ts 的 CODE_CHUNK_ROWS），屏幕外的块不排版、不绘制、不参与命中测试；占位高度由内联样式按行数给出 */
+.code-chunk { content-visibility: auto; min-width: var(--code-min-w, 100%); }
+/* 块比内容宽时（最小宽度取全文最长一行），表格会把多出的宽度分给每一列：行号列固定为内容宽度，多出的都给代码列 */
+.code-chunk .line-num { width: 1px; }

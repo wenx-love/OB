@@ -187,7 +187,7 @@ let listening = false;
 function stateOf(pre) {
   let st = states.get(pre);
   if (st) return st;
-  st = { pre, code: null, starts: [0], partner: /* @__PURE__ */ new Map(), guideOf: /* @__PURE__ */ new Map(), layer: null, gutter: null, caret: null, rh: 0, ox: 0, measured: false, goalCol: null };
+  st = { pre, code: null, starts: [0], partner: /* @__PURE__ */ new Map(), guideOf: /* @__PURE__ */ new Map(), layer: null, rows: null, gutter: null, caret: null, rh: 0, ox: 0, measured: false, goalCol: null };
   states.set(pre, st);
   pre.tabIndex = 0;
   pre.addEventListener("keydown", (e) => onKey(st, e));
@@ -202,7 +202,7 @@ function stateOf(pre) {
     }
   }).observe(pre);
   new MutationObserver(() => {
-    if (st.code !== null && !pre.querySelector(":scope > .code-table")) reset(st);
+    if (st.code !== null && !pre.querySelector(":scope > .code-chunk, :scope > .code-table")) reset(st);
   }).observe(pre, { childList: true });
   if (!listening) {
     listening = true;
@@ -224,6 +224,7 @@ function codeRendered(pre, code) {
   const st = stateOf(pre);
   if (active && active.st === st) active = null;
   st.code = code;
+  st.rows = null;
   st.starts = lineStarts(code);
   st.partner.clear();
   st.guideOf.clear();
@@ -306,8 +307,8 @@ function syncGutter(st) {
   }
 }
 function rowOf(st, line) {
-  const tb = st.pre.querySelector(".code-table tbody");
-  const tr = tb ? tb.rows[line] : void 0;
+  if (!st.rows || st.rows.length === 0 || !st.rows[0].isConnected) st.rows = Array.from(st.pre.querySelectorAll("tr.code-row"));
+  const tr = st.rows[line];
   return tr && Number(tr.dataset.ln) === line ? tr : st.pre.querySelector(`tr.code-row[data-ln="${line}"]`);
 }
 function lineEnd(st, line) {
@@ -320,6 +321,14 @@ function posFromDom(st, node, offset) {
   if (!el) return null;
   let tr = el.closest("tr.code-row");
   if (!tr) {
+    if (el.classList.contains("code-chunk") || el.tagName === "TABLE") {
+      const rs = el.querySelectorAll("tr.code-row");
+      if (rs.length === 0) return null;
+      const atEnd = offset >= el.childNodes.length;
+      const r2 = atEnd ? rs[rs.length - 1] : rs[0];
+      const line2 = Number(r2.dataset.ln);
+      return atEnd ? { line: line2, col: lineLen(st, line2) } : { line: line2, col: 0 };
+    }
     if (el.tagName === "TBODY") {
       const rows = el.rows;
       const r2 = rows[Math.min(offset, rows.length - 1)];
@@ -3488,8 +3497,8 @@ function markSandboxValues(script) {
   if (!reg || !HighlightCtor) return;
   const s = script;
   const caps = (manualPanel?.getCaptures() ?? []).filter((c) => c.manualSource === "sandbox" && c.captureStatus === "success" && c.scriptUrl === script.url);
-  const rows = codeRecovered.querySelector("tbody")?.rows;
-  if (caps.length === 0 || !rows || !Array.isArray(s._recoveredOrigins)) {
+  const rows = codeRecovered.querySelectorAll("tr.code-row");
+  if (caps.length === 0 || rows.length === 0 || !Array.isArray(s._recoveredOrigins)) {
     reg.delete(SANDBOX_HL);
     return;
   }
@@ -3668,6 +3677,7 @@ function revealPause(frame) {
   else if (!r.original || !r.recovered) rtLog("info", "断点行：" + (r.original ? "" : "左栏未能定位；") + (r.recovered ? "" : "右栏未能定位（还没有还原视图或这一行没有对应位置）"));
 }
 const HIGHLIGHT_MAX_LINES = 2e4;
+const CODE_CHUNK_ROWS = 200;
 const HIGHLIGHT_MAX_CHARS = 2e6;
 function renderCodeWithLineNumbers(pre, code) {
   try {
@@ -3682,12 +3692,26 @@ function renderCodeWithLineNumbers(pre, code) {
   const lines = code.split("\n");
   const gutterWidth = String(lines.length).length;
   const hl = lines.length <= HIGHLIGHT_MAX_LINES && code.length <= HIGHLIGHT_MAX_CHARS ? highlightLines(lines) : lines.map(esc);
-  let html = '<table class="code-table"><tbody>';
-  for (let i = 0; i < lines.length; i++) {
-    const num = String(i + 1).padStart(gutterWidth, " ");
-    html += `<tr class="code-row" data-ln="${i}"><td class="line-num">${num}</td><td class="line-code">${hl[i]}</td></tr>`;
+  let maxCols = 0;
+  for (const l of lines) {
+    let cols = 0;
+    for (let k = 0; k < l.length; k++) {
+      const ch = l.charCodeAt(k);
+      cols += ch === 9 ? 2 - cols % 2 : ch > 11903 ? 2 : 1;
+    }
+    if (cols > maxCols) maxCols = cols;
   }
-  html += "</tbody></table>";
+  pre.style.setProperty("--code-min-w", `calc(${gutterWidth}ch + 21px + ${maxCols}ch + 32px)`);
+  let html = "";
+  for (let c = 0; c < lines.length; c += CODE_CHUNK_ROWS) {
+    const n = Math.min(CODE_CHUNK_ROWS, lines.length - c);
+    html += `<div class="code-chunk" style="contain-intrinsic-block-size:auto calc(${n} * 1.6em)"><table class="code-table"><tbody>`;
+    for (let i = c; i < c + n; i++) {
+      const num = String(i + 1).padStart(gutterWidth, " ");
+      html += `<tr class="code-row" data-ln="${i}"><td class="line-num">${num}</td><td class="line-code">${hl[i]}</td></tr>`;
+    }
+    html += "</tbody></table></div>";
+  }
   pre.innerHTML = html;
   codeRendered(pre, code);
 }
@@ -4655,6 +4679,15 @@ globalThis.__obRecoverPanel = {
   },
   /** R 行：当前高亮的一对大括号（只读，供验收） */
   activeBraces,
+  /** 验收用：按正常流程把一段代码渲染进左栏或右栏（例如把大文件重复到 3 万行测搜索），返回渲染耗时（含排版） */
+  renderPaneForTest(which, code) {
+    const pre = which === "original" ? codeOriginal : codeRecovered;
+    const t0 = performance.now();
+    renderCodeWithLineNumbers(pre, code);
+    pre.getBoundingClientRect();
+    void pre.scrollHeight;
+    return Math.round(performance.now() - t0);
+  },
   /** 只读：对当前全部观测做一次验证与预检，返回候选数与拒绝原因计数（供验收与排查，不应用任何替换） */
   async dryRunSummary() {
     const scripts2 = currentValidationScripts();

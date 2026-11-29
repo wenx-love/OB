@@ -375,10 +375,10 @@ async function main(): Promise<void> {
       return pn(`new Promise((res) => { const L = document.getElementById('code-original'), R = document.getElementById('code-recovered'); let last = [L.scrollTop, R.scrollTop], same = 0, n = 0; const loop = () => { const cur = [L.scrollTop, R.scrollTop]; same = cur[0] === last[0] && cur[1] === last[1] ? same + 1 : 0; last = cur; if (same >= 3 || ++n > 300) res(n); else requestAnimationFrame(loop); }; requestAnimationFrame(loop); })`);
     };
     // 在左栏可视区里找一个看得见的 {（前面的拖动测试把右栏拖窄了），返回它在视口里的位置；找不到时带回这一栏的状态
-    const VISIBLE_BRACE = `(() => { const pre = document.getElementById('code-original'); const pr = pre.getBoundingClientRect(); const g = pre.querySelector('.gutter-overlay'); const left = pr.left + 70; let visible = 0; for (const tr of pre.querySelector('tbody').rows) { const rr = tr.getBoundingClientRect(); if (rr.bottom < pr.top + 10 || rr.top > pr.bottom - 10) continue; visible++; const td = tr.cells[1]; const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT); let acc = 0; for (let n = w.nextNode(); n; n = w.nextNode()) { for (let j = 0; j < n.data.length; j++) { if (n.data[j] !== '{') continue; const r = document.createRange(); r.setStart(n, j); r.setEnd(n, j + 1); const b = r.getBoundingClientRect(); if (b.left > left && b.right < pr.right - 20 && b.top > pr.top + 10 && b.bottom < pr.bottom - 10) return { line: Number(tr.dataset.ln), col: acc + j, x: b.left + b.width * 0.3, y: (b.top + b.bottom) / 2 }; } acc += n.data.length; } } return { none: true, visible, pr: [pr.left, pr.top, pr.width, pr.height].map(Math.round), sl: pre.scrollLeft, st: pre.scrollTop }; })()`;
+    const VISIBLE_BRACE = `(() => { const pre = document.getElementById('code-original'); const pr = pre.getBoundingClientRect(); const g = pre.querySelector('.gutter-overlay'); const left = pr.left + 70; let visible = 0; for (const tr of pre.querySelectorAll('tr.code-row')) { const rr = tr.getBoundingClientRect(); if (rr.bottom < pr.top + 10 || rr.top > pr.bottom - 10) continue; visible++; const td = tr.cells[1]; const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT); let acc = 0; for (let n = w.nextNode(); n; n = w.nextNode()) { for (let j = 0; j < n.data.length; j++) { if (n.data[j] !== '{') continue; const r = document.createRange(); r.setStart(n, j); r.setEnd(n, j + 1); const b = r.getBoundingClientRect(); if (b.left > left && b.right < pr.right - 20 && b.top > pr.top + 10 && b.bottom < pr.bottom - 10) return { line: Number(tr.dataset.ln), col: acc + j, x: b.left + b.width * 0.3, y: (b.top + b.bottom) / 2 }; } acc += n.data.length; } } return { none: true, visible, pr: [pr.left, pr.top, pr.width, pr.height].map(Math.round), sl: pre.scrollLeft, st: pre.scrollTop }; })()`;
     const bx: any = await pn(`(() => { const b = document.getElementById('code-recovered').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
     // 先把左栏放到截图里那段 do { … }（行首附近就有 {），再往下滚 4 格、往上滚 4 格回来，停下的那一刻点
-    await pn(`(() => { const pre = document.getElementById('code-original'); const rows = pre.querySelector('tbody').rows; for (let i = 1; i < rows.length; i++) { if (rows[i].cells[1].textContent.trim() === 'do {' && /_0x1dd75d = /.test(rows[i - 1].cells[1].textContent)) { const pr = pre.getBoundingClientRect(), rr = rows[i].getBoundingClientRect(); pre.scrollTop += (rr.top - pr.top) - 120; pre.scrollLeft = 0; return i; } } return -1; })()`);
+    await pn(`(() => { const pre = document.getElementById('code-original'); const rows = pre.querySelectorAll('tr.code-row'); for (let i = 1; i < rows.length; i++) { if (rows[i].cells[1].textContent.trim() === 'do {' && /_0x1dd75d = /.test(rows[i - 1].cells[1].textContent)) { const pr = pre.getBoundingClientRect(), rr = rows[i].getBoundingClientRect(); pre.scrollTop += (rr.top - pr.top) - 120; pre.scrollLeft = 0; return i; } } return -1; })()`);
     await sleep(400);
     for (let n = 0; n < 4; n++) { await b.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: bx.x, y: bx.y, deltaX: 0, deltaY: 100 }, psid); await sleep(30); }
     await waitStill();
@@ -396,7 +396,7 @@ async function main(): Promise<void> {
     for (let n = 0; n < 4; n++) { await b.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: bx.x, y: bx.y, deltaX: 0, deltaY: -100 }, psid); await sleep(30); }
     await waitStill();
     await pn(`(() => { window.__copied = null; if (!window.__copyHooked) { window.__copyHooked = true; window.addEventListener('copy', (e) => { window.__copied = e.clipboardData.getData('text/plain'); }); } return 1; })()`);
-    const dr: any = await pn(`(() => { const pre = document.getElementById('code-recovered'); const pr = pre.getBoundingClientRect(); const rows = [...pre.querySelector('tbody').rows].filter((tr) => { const r = tr.getBoundingClientRect(); return r.top > pr.top + 10 && r.bottom < pr.bottom - 10 && tr.cells[1].textContent.trim().length > 3; }); const a = rows[0], z = rows[3]; if (!a || !z) return { none: true, rows: rows.length, pr: [pr.left, pr.top, pr.width, pr.height].map(Math.round) }; const ta = a.cells[1], tz = z.cells[1]; const ra = document.createRange(); ra.selectNodeContents(ta); const rz = document.createRange(); rz.selectNodeContents(tz); const ba = ra.getBoundingClientRect(), bz = rz.getBoundingClientRect(); const x0 = Math.max(ba.left + 1, pr.left + 70); return { from: Number(a.dataset.ln), to: Number(z.dataset.ln), x0, y0: (ba.top + ba.bottom) / 2, x1: Math.max(x0 + 10, Math.min(bz.right - 1, pr.right - 24)), y1: (bz.top + bz.bottom) / 2 }; })()`);
+    const dr: any = await pn(`(() => { const pre = document.getElementById('code-recovered'); const pr = pre.getBoundingClientRect(); const rows = [...pre.querySelectorAll('tr.code-row')].filter((tr) => { const r = tr.getBoundingClientRect(); return r.top > pr.top + 10 && r.bottom < pr.bottom - 10 && tr.cells[1].textContent.trim().length > 3; }); const a = rows[0], z = rows[3]; if (!a || !z) return { none: true, rows: rows.length, pr: [pr.left, pr.top, pr.width, pr.height].map(Math.round) }; const ta = a.cells[1], tz = z.cells[1]; const ra = document.createRange(); ra.selectNodeContents(ta); const rz = document.createRange(); rz.selectNodeContents(tz); const ba = ra.getBoundingClientRect(), bz = rz.getBoundingClientRect(); const x0 = Math.max(ba.left + 1, pr.left + 70); return { from: Number(a.dataset.ln), to: Number(z.dataset.ln), x0, y0: (ba.top + ba.bottom) / 2, x1: Math.max(x0 + 10, Math.min(bz.right - 1, pr.right - 24)), y1: (bz.top + bz.bottom) / 2 }; })()`);
     if (dr && !dr.none) {
       await b.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dr.x0, y: dr.y0, buttons: 0 }, psid);
       await b.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: dr.x0, y: dr.y0, button: 'left', buttons: 1, clickCount: 1 }, psid);
@@ -407,7 +407,7 @@ async function main(): Promise<void> {
       await sleep(200);
     }
     const copied: any = await pn(`window.__copied`);
-    const expectHead: any = dr ? await pn(`document.getElementById('code-recovered').querySelector('tbody').rows[${dr.from}].cells[1].textContent`) : null;
+    const expectHead: any = dr ? await pn(`document.getElementById('code-recovered').querySelectorAll('tr.code-row')[${dr.from}].cells[1].textContent`) : null;
     out.steps.dragAfterScroll = { dr, copiedLines: typeof copied === 'string' ? copied.split('\n').length : null, copiedHead: typeof copied === 'string' ? copied.slice(0, 60) : copied };
     check('滚动刚停就拖选几行并 Ctrl+C：第一次拖选就选中并复制到这几行代码', !!dr && typeof copied === 'string' && copied.split('\n').length === dr.to - dr.from + 1 && copied.split('\n')[0].length > 0 && String(expectHead).includes(copied.split('\n')[0]), out.steps.dragAfterScroll);
 
@@ -441,6 +441,19 @@ async function main(): Promise<void> {
     const gutterSame = shots.every((s) => s.gutter === shots[0].gutter);
     const codeMoved = new Set(shots.map((s) => s.code)).size >= 4 && shots[shots.length - 1].sl > shots[0].sl + 200;
     check('横向滚动进行中连续截图：行号列每一张都相同（不抖），代码区在横向移动', gutterSame && codeMoved, { gutterSame, codeMoved, shots });
+    // 大文件性能（2026-11-29 第 2 项：代码栏分块、屏幕外不渲染）：只用新旧构建都有的操作，便于前后对比。
+    // 放在最后：搜索跳到匹配处会滚动面板所在的外层容器，放在截图检查之前会让截图的裁剪位置失准
+    // 搜索：在右栏搜索框里直接触发搜索，计到排版完成
+    const PERF = `(() => { const out = {}; const time = (f) => { const t0 = performance.now(); f(); document.body.getBoundingClientRect(); void document.getElementById('code-recovered').scrollHeight; return Math.round(performance.now() - t0); };
+      const i = document.getElementById('search-recovered');
+      for (const q of ['Si', 'function', 'Signature']) out['search:' + q] = time(() => { i.value = q; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+      i.value = ''; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      return out; })()`;
+    const perf1: any = await pn(PERF);
+    await sleep(500);
+    const perf2: any = await pn(PERF);
+    out.steps.bigFilePerf = { perf1, perf2 };
+    console.log('PERF ' + JSON.stringify({ perf1, perf2 }));
   } catch (e: any) {
     out.fatal = String(e && e.message ? e.message : e);
     console.log('FATAL ' + out.fatal);
