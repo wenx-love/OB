@@ -807,7 +807,10 @@ function revealPause(frame: { scriptId: string; location: { lineNumber: number; 
   if (line < 0 || line >= starts.length || col < 0) { pauseMark = null; clearPauseRows(); return; }
   pauseMark = { url: script.url, source: script.source, offset: starts[line] + col };
   pauseLog('reveal: Lh=' + codeOriginal.clientHeight + ' Rh=' + codeRecovered.clientHeight);
-  const r = applyPauseMark(activeScript, true);
+  // 搜索框开着时（用户正在看搜索结果）：只标出断点行，不自动跳过去，以免分析结束的那一刻把画面从搜索结果拉走
+  const searching = !!document.querySelector('.code-panel.searching');
+  const r = applyPauseMark(activeScript, !searching);
+  if (searching) rtLog('info', '搜索框开着：断点行已标出，没有自动跳转（关掉搜索框后可在 Sources 里继续操作）');
   if (!isPauseScript(activeScript)) rtLog('info', '断点所在脚本不是当前选中的脚本，未跳转（选中它后会自动标出断点行）');
   else if (!r.original || !r.recovered) rtLog('info', '断点行：' + (r.original ? '' : '左栏未能定位；') + (r.recovered ? '' : '右栏未能定位（还没有还原视图或这一行没有对应位置）'));
 }
@@ -856,6 +859,13 @@ function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string): void {
   pre.innerHTML = html;
   // R 行：作用域竖线、括号配对、只读光标都按这一栏显示的代码计算
   codeRendered(pre, code);
+  // 2026-11-29 用户反馈「搜索完之后点一下代码，高亮就没了」：断点分析结束、左栏格式化完成等都会重新渲染代码栏，搜索高亮随之清掉。
+  // 这一栏的搜索框还开着时，按原来的搜索词在后台重新标出（不跳到第一个匹配，不打断正在看的位置）
+  try {
+    for (const [id, st] of Object.entries(searchStates)) {
+      if (st.pre === pre && st.input.value && st.input.closest('.code-panel')?.classList.contains('searching')) doSearch(id, false);
+    }
+  } catch { /* 模块初始化期间 searchStates 尚未声明 */ }
 }
 
 // ── 双击选中高亮同名标识符 ──
@@ -955,7 +965,8 @@ const searchedQuery = new Map<string, string>();
  * 按行搜索：只在每行的代码单元格里找（不含行号，也不会跨行误配），只改动有匹配的行。
  * 旧实现每次都对整栏的几万个文本节点建偏移表，每个匹配再从头扫一遍，输入时主线程被占满。
  */
-function doSearch(id: string): void {
+/** reveal 为 false：只重新标出匹配、不滚动（代码栏重新渲染后恢复搜索高亮时用） */
+function doSearch(id: string, reveal = true): void {
   const state = searchStates[id];
   clearSearch(id);
   const query = state.input.value;
@@ -1021,7 +1032,7 @@ function doSearch(id: string): void {
   }
   state.current = 0;
   state.matches[0].classList.add('current');
-  revealMatch(state.matches[0]);
+  if (reveal) revealMatch(state.matches[0]);
   renderSearchCount(state);
 }
 

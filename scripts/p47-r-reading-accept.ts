@@ -290,6 +290,18 @@ async function main(): Promise<void> {
     for (const ch of '_0x1dd75d') { await b.send('Input.insertText', { text: ch }, psid); await sleep(40); }
     await sleep(900);
     const h2: any = await hdr();
+    // 2026-11-29 用户反馈「搜索完之后点一下代码，高亮就没了」：断点分析结束等会重新渲染代码栏。搜索框开着时重新渲染后高亮应保留
+    const SEARCH_STATE = `(() => ({ searching: document.getElementById('panel-recovered').classList.contains('searching'), marks: document.querySelectorAll('#code-recovered .search-highlight').length, count: document.getElementById('search-count-recovered').textContent, top: Math.round(document.getElementById('code-recovered').scrollTop) }))()`;
+    const sr0: any = await pn(SEARCH_STATE);
+    const crow: any = await pn(CHAR('code-recovered', out.steps['code-recovered'].find.doLine + 1, 12, false));
+    await click(crow.x, crow.y);
+    await pn(`(() => { const pre = document.getElementById('code-recovered'); const text = [...pre.querySelectorAll('.line-code')].map((e) => e.textContent).join('\\n'); globalThis.__obRecoverPanel.renderPaneForTest('recovered', text); return 1; })()`);
+    await sleep(300);
+    const sr1: any = await pn(SEARCH_STATE);
+    out.steps.searchKeep = { sr0, sr1 };
+    check('搜索后点代码、右栏重新渲染：搜索框仍开着，高亮数不变，不跳到第一个匹配', sr0.searching && sr0.marks > 0 && sr1.searching && sr1.marks === sr0.marks && Math.abs(sr1.top - sr0.top) <= 2, { sr0, sr1 });
+    // 回到搜索框（下一步按 Esc 关闭它）
+    await pn(`document.getElementById('search-recovered').focus(); 1`);
     await key('Escape', 'Escape', 27);
     const h3: any = await hdr();
     out.steps.searchBox = { h0, h1, h2, h3 };

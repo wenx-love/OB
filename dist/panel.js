@@ -3339,11 +3339,11 @@ function selectScript(script, li) {
   if (li) li.classList.add("active");
   renderCodeWithLineNumbers(codeOriginal, script.source);
   statsOriginal.textContent = formatBytes(script.size);
-  applyPauseMark(script);
+  applyPauseMark(script, true);
   if (script._formatted) {
     renderCodeWithLineNumbers(codeOriginal, script._formatted);
     statsOriginal.textContent = `${formatBytes(script._formatted.length)} (已格式化)`;
-    applyPauseMark(script);
+    applyPauseMark(script, true);
   } else {
     formatOriginal(script);
   }
@@ -3421,7 +3421,7 @@ function renderRestoredView(script) {
   }
   showTransforms(script.transforms || []);
   btnCopyRecovered.disabled = false;
-  applyPauseMark(script);
+  applyPauseMark(script, true);
 }
 btnRecover.addEventListener("click", async () => {
   if (!activeScript) return;
@@ -3494,7 +3494,7 @@ function formatOriginal(script) {
       if (activeScript === script) {
         renderCodeWithLineNumbers(codeOriginal, res.code);
         statsOriginal.textContent = `${formatBytes(res.code.length)} (已格式化)`;
-        applyPauseMark(script);
+        applyPauseMark(script, true);
       }
     }).catch((err) => {
       console.warn("[OB-Recover] Format failed, using simple format:", err.message);
@@ -3688,7 +3688,7 @@ function markPauseRow(pre, lineIdx, scroll) {
   const row = pre.querySelector(`tr.code-row[data-ln="${lineIdx}"]`);
   if (!row) return false;
   row.classList.add("pause-line");
-  scrollToPauseRow(pre);
+  if (scroll) scrollToPauseRow(pre);
   return true;
 }
 const pendingPauseScroll = /* @__PURE__ */ new Set();
@@ -3769,7 +3769,7 @@ function applyPauseMark(script, scroll) {
   if (s._formatted) leftLine = lineForOffset(s._formattedOrigins, offset);
   else leftLine = lineForOffset(lineStartOffsets(script.source), offset);
   const rightLine = typeof script.recovered === "string" ? lineForOffset(s._recoveredOrigins, offset) : -1;
-  return { original: markPauseRow(codeOriginal, leftLine), recovered: markPauseRow(codeRecovered, rightLine) };
+  return { original: markPauseRow(codeOriginal, leftLine, scroll), recovered: markPauseRow(codeRecovered, rightLine, scroll) };
 }
 function revealPause(frame) {
   const script = discoveredScripts.get(frame.scriptId);
@@ -3790,7 +3790,9 @@ function revealPause(frame) {
   }
   pauseMark = { url: script.url, source: script.source, offset: starts[line] + col };
   pauseLog("reveal: Lh=" + codeOriginal.clientHeight + " Rh=" + codeRecovered.clientHeight);
-  const r = applyPauseMark(activeScript);
+  const searching = !!document.querySelector(".code-panel.searching");
+  const r = applyPauseMark(activeScript, !searching);
+  if (searching) rtLog("info", "搜索框开着：断点行已标出，没有自动跳转（关掉搜索框后可在 Sources 里继续操作）");
   if (!isPauseScript(activeScript)) rtLog("info", "断点所在脚本不是当前选中的脚本，未跳转（选中它后会自动标出断点行）");
   else if (!r.original || !r.recovered) rtLog("info", "断点行：" + (r.original ? "" : "左栏未能定位；") + (r.recovered ? "" : "右栏未能定位（还没有还原视图或这一行没有对应位置）"));
 }
@@ -3832,6 +3834,12 @@ function renderCodeWithLineNumbers(pre, code) {
   }
   pre.innerHTML = html;
   codeRendered(pre, code);
+  try {
+    for (const [id, st] of Object.entries(searchStates)) {
+      if (st.pre === pre && st.input.value && st.input.closest(".code-panel")?.classList.contains("searching")) doSearch(id, false);
+    }
+  } catch {
+  }
 }
 const WORD_HL = "ob-word";
 function clearSelHighlights() {
@@ -3896,7 +3904,7 @@ const searchStates = {
 };
 const MAX_SEARCH_MARKS = 2e3;
 const searchedQuery = /* @__PURE__ */ new Map();
-function doSearch(id) {
+function doSearch(id, reveal = true) {
   const state = searchStates[id];
   clearSearch(id);
   const query = state.input.value;
@@ -3966,7 +3974,7 @@ function doSearch(id) {
   }
   state.current = 0;
   state.matches[0].classList.add("current");
-  revealMatch(state.matches[0]);
+  if (reveal) revealMatch(state.matches[0]);
   renderSearchCount(state);
 }
 function renderSearchCount(state) {
