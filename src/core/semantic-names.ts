@@ -383,7 +383,24 @@ export function pausedFunctionRange(ast: File, pos: CdpPosition): { start: numbe
   const fn = at ? (at.isFunction() ? at : at.getFunctionParent()) : null;
   if (!fn || typeof fn.node.start !== 'number' || typeof fn.node.end !== 'number') return null;
   const nested: [number, number][] = [];
-  fn.traverse({ Function(q: NodePath) { if (typeof q.node.start === 'number' && typeof q.node.end === 'number') nested.push([q.node.start, q.node.end]); q.skip(); } } as any);
+  // DeepSeek X 第二轮（58372b3）：行的偏移按行首算时，缩进的嵌套函数声明行行首落在函数 start 之前，会被当成外层行。
+  // 嵌套函数是独占这一行开头的语句（同一行前面只有空白）时，区间从行首算起
+  fn.traverse({
+    Function(q: NodePath) {
+      const n = q.node;
+      if (typeof n.start === 'number' && typeof n.end === 'number') {
+        let start = n.start;
+        if (q.isFunctionDeclaration() && n.loc) {
+          const prev = q.getPrevSibling();
+          const block = q.parentPath;
+          const ownsLine = prev.node ? !!prev.node.loc && prev.node.loc.end.line < n.loc.start.line : !!block?.node.loc && block.node.loc.start.line < n.loc.start.line;
+          if (ownsLine) start = n.start - n.loc.start.column;
+        }
+        nested.push([start, n.end]);
+      }
+      q.skip();
+    },
+  } as any);
   return { start: fn.node.start, end: fn.node.end, nested };
 }
 
@@ -397,6 +414,32 @@ export interface SemanticApplyRecord {
   reason?: string;
   /** 声明在派生 AST 里的偏移（找不到时为 null） */
   derivedStart: number | null;
+  /** 注释正文（生成代码后由 moveNotesToLineEnd 挪到这一行的最后） */
+  note?: string;
+}
+
+/** 声明处先放的占位注释；生成代码后换成行尾注释 */
+const NOTE_MARK = 'OBSN:';
+const NOTE_RE = /\s?\/\*OBSN:(\d+)\*\//g;
+
+/**
+ * 2026-11-29 用户要求：语义命名的注释放到整行代码的最后（`var sign = …; // 原名 _0x4e：…`）。
+ * 占位注释所在行的末尾若处在模板字符串或没闭合的块注释里，往行尾追加会改变代码或被吞进别的注释，这时就地写回块注释。
+ * 只改行内文字，不增减行，所以还原视图的行映射不受影响。
+ */
+export function moveNotesToLineEnd(code: string, notes: string[]): string {
+  if (notes.length === 0 || !code.includes('/*' + NOTE_MARK)) return code;
+  return code.split('\n').map((line) => {
+    if (!line.includes('/*' + NOTE_MARK)) return line;
+    const ids: number[] = [];
+    for (const m of line.matchAll(NOTE_RE)) ids.push(Number(m[1]));
+    const rest = line.slice(line.lastIndexOf('/*' + NOTE_MARK));
+    const tail = rest.slice(rest.indexOf('*/') + 2);
+    const unsafe = line.includes('`') || tail.lastIndexOf('/*') > tail.lastIndexOf('*/');
+    if (unsafe) return line.replace(NOTE_RE, (_m, k) => ' /* ' + (notes[Number(k)] ?? '').replace(/\*\//g, '*\\/') + ' */');
+    const text = ids.map((k) => notes[k]).filter(Boolean).join('；').replace(/[\r\n\u2028\u2029]/g, ' ');
+    return line.replace(NOTE_RE, '').replace(/\s+$/, '') + ' // ' + text;
+  }).join('\n');
 }
 
 /** 作用域内有直接 eval 或 with：字符串里的代码可能按名字引用这个变量，改名会改变行为 */
@@ -422,7 +465,7 @@ export function applySemanticNames(ast: File, plan: SemanticPlanItem[], toOrigin
   const used = new Set<string>();
   traverse(ast, {
     // 只有变量引用与声明会与新名字冲突；对象的键、成员属性名（{ trace: x }、a.body）不会
-    Identifier(p: NodePath<t.Identifier>) { if (p.isReferencedIdentifier() || p.isBindingIdentifier()) used.add(p.node.name); },
+    Identifier(p: NodePath<t.Identifier>) { if (p.isReferencedIdentifier() || (p as NodePath).isBindingIdentifier()) used.add(p.node.name); },
     Scope(p: NodePath) {
       for (const b of Object.values(p.scope.bindings) as Binding[]) {
         const s = b.identifier.start;
@@ -456,8 +499,9 @@ export function applySemanticNames(ast: File, plan: SemanticPlanItem[], toOrigin
       : item.status === 'structural'
         ? (renamedTo ? '原名 ' + item.original + '，推测（按代码结构）：' : '推测阅读名 ' + item.name + '（未改名：' + reason + '）：')
         : item.status === 'conflict' ? '不改名，' : '推测，不改名：';
-    t.addComment(b.identifier, 'trailing', ' ' + head + item.facts.join('；').replace(/\*\//g, '*\\/') + ' ', false);
-    out.push({ item, renamedTo, reason, derivedStart });
+    const note = head + item.facts.join('；');
+    t.addComment(b.identifier, 'trailing', NOTE_MARK + out.length, false);
+    out.push({ item, renamedTo, reason, derivedStart, note });
   }
   return out;
 }

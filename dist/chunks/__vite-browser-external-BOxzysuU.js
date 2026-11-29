@@ -2560,11 +2560,39 @@ function pausedFunctionRange(ast, pos) {
   const fn = at ? at.isFunction() ? at : at.getFunctionParent() : null;
   if (!fn || typeof fn.node.start !== "number" || typeof fn.node.end !== "number") return null;
   const nested = [];
-  fn.traverse({ Function(q) {
-    if (typeof q.node.start === "number" && typeof q.node.end === "number") nested.push([q.node.start, q.node.end]);
-    q.skip();
-  } });
+  fn.traverse({
+    Function(q) {
+      const n = q.node;
+      if (typeof n.start === "number" && typeof n.end === "number") {
+        let start = n.start;
+        if (q.isFunctionDeclaration() && n.loc) {
+          const prev = q.getPrevSibling();
+          const block = q.parentPath;
+          const ownsLine = prev.node ? !!prev.node.loc && prev.node.loc.end.line < n.loc.start.line : !!block?.node.loc && block.node.loc.start.line < n.loc.start.line;
+          if (ownsLine) start = n.start - n.loc.start.column;
+        }
+        nested.push([start, n.end]);
+      }
+      q.skip();
+    }
+  });
   return { start: fn.node.start, end: fn.node.end, nested };
+}
+const NOTE_MARK = "OBSN:";
+const NOTE_RE = /\s?\/\*OBSN:(\d+)\*\//g;
+function moveNotesToLineEnd(code, notes) {
+  if (notes.length === 0 || !code.includes("/*" + NOTE_MARK)) return code;
+  return code.split("\n").map((line) => {
+    if (!line.includes("/*" + NOTE_MARK)) return line;
+    const ids = [];
+    for (const m of line.matchAll(NOTE_RE)) ids.push(Number(m[1]));
+    const rest = line.slice(line.lastIndexOf("/*" + NOTE_MARK));
+    const tail = rest.slice(rest.indexOf("*/") + 2);
+    const unsafe = line.includes("`") || tail.lastIndexOf("/*") > tail.lastIndexOf("*/");
+    if (unsafe) return line.replace(NOTE_RE, (_m, k) => " /* " + (notes[Number(k)] ?? "").replace(/\*\//g, "*\\/") + " */");
+    const text = ids.map((k) => notes[k]).filter(Boolean).join("；").replace(/[\r\n\u2028\u2029]/g, " ");
+    return line.replace(NOTE_RE, "").replace(/\s+$/, "") + " // " + text;
+  }).join("\n");
 }
 function hasDynamicScope(scopePath) {
   let found = false;
@@ -2625,8 +2653,9 @@ function applySemanticNames(ast, plan, toOriginal) {
       }
     }
     const head = item.status === "named" ? renamedTo ? "原名 " + item.original + "：" : "阅读名 " + item.name + "（未改名：" + reason + "）：" : item.status === "structural" ? renamedTo ? "原名 " + item.original + "，推测（按代码结构）：" : "推测阅读名 " + item.name + "（未改名：" + reason + "）：" : item.status === "conflict" ? "不改名，" : "推测，不改名：";
-    libExports$1.addComment(b.identifier, "trailing", " " + head + item.facts.join("；").replace(/\*\//g, "*\\/") + " ", false);
-    out.push({ item, renamedTo, reason, derivedStart });
+    const note = head + item.facts.join("；");
+    libExports$1.addComment(b.identifier, "trailing", NOTE_MARK + out.length, false);
+    out.push({ item, renamedTo, reason, derivedStart, note });
   }
   return out;
 }
@@ -2688,6 +2717,7 @@ export {
   attachEvalAnnotations as I,
   applySemanticNames as J,
   generateCodeWithLineOrigins as K,
+  moveNotesToLineEnd as L,
   MAX_HELPER_DEPTH as M,
   analyzeFunctionFeatures as a,
   findCallPathsAt as b,

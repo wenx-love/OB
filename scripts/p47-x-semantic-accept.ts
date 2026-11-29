@@ -181,8 +181,8 @@ async function main(): Promise<void> {
       // 2026-11-29 用户：没有值的就语义转换。断点时按代码结构推测的名字马上出现（注明推测、未经请求核对）
       const recPaused = await until(async () => { const p: any = await pn(PANES); return p && /原名 _0xe1/.test(String(p.rec)) ? String(p.rec) : null; }, 15000, 300);
       const RP = String(recPaused ?? recBefore);
-      st.rightPaused = RP.split('\n').filter((l) => /_0x4e|_0xe1|token|sign \/\*/.test(l)).slice(0, 8);
-      check('断点时（请求还没发出）按代码结构推测：没走到的分支里 _0xe1 → token、_0x4e → sign，注释写明推测、未经请求核对', /token \/\* 原名 _0xe1，推测（按代码结构）：作为对象字段 Token 的值（断点处没有观测到它随请求发出，未经请求核对） \*\//.test(RP) && /var sign \/\* 原名 _0x4e，推测（按代码结构）：作为对象字段 Sign 的值/.test(RP), st.rightPaused);
+      st.rightPaused = RP.split('\n').filter((l) => /_0x4e|_0xe1|var token|var sign/.test(l)).slice(0, 8);
+      check('断点时（请求还没发出）按代码结构推测：没走到的分支里 _0xe1 → token、_0x4e → sign，注释在行尾、写明推测、未经请求核对', /var token; \/\/ 原名 _0xe1，推测（按代码结构）：作为对象字段 Token 的值（断点处没有观测到它随请求发出，未经请求核对）$/m.test(RP) && /var sign = [^\n]*; \/\/ 原名 _0x4e，推测（按代码结构）：作为对象字段 Sign 的值/.test(RP), st.rightPaused);
       // 断点时两栏行尾显示变量此刻的值（生成内容，不在代码文本里）
       const inl: any = await pn(`(() => { const pick = (id) => [...document.querySelectorAll('#' + id + ' td.line-code[data-inline]')].map((td) => ({ code: td.textContent.trim().slice(0, 60), inline: td.getAttribute('data-inline') })); return { left: pick('code-original'), right: pick('code-recovered') }; })()`);
       st.inlinePaused = inl;
@@ -208,13 +208,14 @@ async function main(): Promise<void> {
       const R = String(rec ?? '');
       const lineOf = (re: RegExp) => R.split('\n').find((l) => re.test(l)) ?? null;
       st.right = ['_0x4e', '_0x7a', '_0xb0', '_0xe1', '_0x6f', '_0x2c', '_0x5a1', '_0x9d', '_0x1b', '_0x8b', '_0x3d'].map((n) => lineOf(new RegExp(n + '\\b')));
-      check('请求发出后右栏自动更新：_0x4e 改名为 sign，注明原名和证据（POST /api/GetPageList 的正文字段 Sign）', /var sign \/\* 原名 _0x4e：值等于 POST \/api\/GetPageList 的正文字段 Sign（\d+ 字符，1 次断点观测） \*\/ =/.test(R) && /Sign: sign,/.test(R), st.right);
-      check('对象变量 _0xb0 的 4 个字段与正文逐一相等 → requestBody；字符串 _0x7a 等于整段正文 → requestBody2，返回处也跟着改', /var requestBody \/\* 原名 _0xb0：对象的 4 个字段与 POST \/api\/GetPageList 的正文字段逐一相等（1 次断点观测） \*\//.test(R) && /var requestBody2 \/\* 原名 _0x7a：值等于 POST \/api\/GetPageList 的整段正文/.test(R) && /body: requestBody2,/.test(R) && /JSON\.stringify\(requestBody\)/.test(R), st.right);
-      check('请求发出后线上证据取代结构推测：sign 的注释改成「值等于 … 正文字段 Sign」；没发出的 _0xe1 仍是按结构推测的 token', !/原名 _0x4e，推测/.test(R) && /token \/\* 原名 _0xe1，推测（按代码结构）/.test(R), st.right);
-      check('时间戳：实参 _0x2c 与 _0x6f 都以 TimesTamp 发出，分别叫 timesTamp、timesTamp2', /timesTamp \/\* 原名 _0x2c：值等于 POST \/api\/GetPageList 的正文字段 TimesTamp/.test(R) && /var timesTamp2 \/\* 原名 _0x6f/.test(R), st.right);
-      check('闭包变量 _0x5a1 等于请求头 app-guestid：改名为 appGuestid，stepS 里的引用也跟着改', /var appGuestid \/\* 原名 _0x5a1：值等于 POST \/api\/GetPageList 的请求头 app-guestid/.test(R) && /key: appGuestid/.test(R), st.right);
-      check('反例：_0x9d 同时等于查询参数 trace 和请求头 x-trace，不改名、注释里列出两处', /_0x9d \/\* 不改名，值等于 POST \/api\/GetPageList 的(查询参数 trace|请求头 x-trace)；值等于 POST \/api\/GetPageList 的(查询参数 trace|请求头 x-trace)/.test(R), st.right);
-      check('反例：实参 _0x1b 只是签名的一部分，标「推测，不改名」', /_0x1b \/\* 推测，不改名：值出现在 POST \/api\/GetPageList 的正文字段 Sign/.test(R), st.right);
+      check('请求发出后右栏自动更新：_0x4e 改名为 sign，原名和证据写在整行代码的最后', /var sign = _0x1b \+ "-" \+ timesTamp \+ "-" \+ _0x3d; \/\/ 原名 _0x4e：值等于 POST \/api\/GetPageList 的正文字段 Sign（\d+ 字符，1 次断点观测）$/m.test(R) && /Sign: sign,/.test(R), st.right);
+      check('语义命名的注释都在行尾，声明中间没有块注释', !/\/\* (原名|推测|不改名|阅读名)/.test(R), null);
+      check('对象变量 _0xb0 的 4 个字段与正文逐一相等 → requestBody；字符串 _0x7a 等于整段正文 → requestBody2，返回处也跟着改', /var requestBody = \{ \/\/ 原名 _0xb0：对象的 4 个字段与 POST \/api\/GetPageList 的正文字段逐一相等（1 次断点观测）$/m.test(R) && /var requestBody2 = JSON\.stringify\(requestBody\); \/\/ 原名 _0x7a：值等于 POST \/api\/GetPageList 的整段正文/.test(R) && /body: requestBody2,/.test(R), st.right);
+      check('请求发出后线上证据取代结构推测：sign 的注释改成「值等于 … 正文字段 Sign」；没发出的 _0xe1 仍是按结构推测的 token', !/原名 _0x4e，推测/.test(R) && /var token; \/\/ 原名 _0xe1，推测（按代码结构）/.test(R), st.right);
+      check('时间戳：实参 _0x2c 与 _0x6f 都以 TimesTamp 发出，分别叫 timesTamp、timesTamp2（同一行两个参数的注释在行尾用「；」隔开）', /function \(_0x1b, timesTamp\) \{ \/\/ 推测，不改名：值出现在 POST \/api\/GetPageList 的正文字段 Sign（1 次断点观测）；原名 _0x2c：值等于 POST \/api\/GetPageList 的正文字段 TimesTamp/.test(R) && /var timesTamp2 = String\(timesTamp\); \/\/ 原名 _0x6f/.test(R), st.right);
+      check('闭包变量 _0x5a1 等于请求头 app-guestid：改名为 appGuestid，stepS 里的引用也跟着改', /var appGuestid = "k-7Hq2pZx9"; \/\/ 原名 _0x5a1：值等于 POST \/api\/GetPageList 的请求头 app-guestid/.test(R) && /key: appGuestid/.test(R), st.right);
+      check('反例：_0x9d 同时等于查询参数 trace 和请求头 x-trace，不改名、行尾注释列出两处', /var _0x9d = "trace-" \+ timesTamp; \/\/ 不改名，值等于 POST \/api\/GetPageList 的(查询参数 trace|请求头 x-trace)；值等于 POST \/api\/GetPageList 的(查询参数 trace|请求头 x-trace)/.test(R), st.right);
+      check('反例：实参 _0x1b 只是签名的一部分，标「推测，不改名」', /\(_0x1b, timesTamp\) \{ \/\/ 推测，不改名：值出现在 POST \/api\/GetPageList 的正文字段 Sign/.test(R), st.right);
       check('反例：没有发出的 _0x8b 不动；解码值 "Signature" 照常显示', /var _0x8b = "unsent-" \+ timesTamp;/.test(R) && /var _0x3d = "Signature";/.test(R), st.right);
       check('左栏原文没有改名和注释', !/原名 _0x|推测，不改名/.test(String(panes2?.orig ?? '')) && String(panes2?.orig ?? '').includes('var _0x4e = _0x1b + "-" + _0x2c + "-" + _0x3d;'), null);
       let parses = false;

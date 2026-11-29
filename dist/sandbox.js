@@ -1,5 +1,5 @@
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { A as analyzeCallDeterminism, B as isStaticValue, t as traverse$3, C as rec, l as generate, D as generateCode, E as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, F as literalTextOf, G as libExports$1, H as annotateEvalStrings, I as attachEvalAnnotations, J as applySemanticNames, K as generateCodeWithLineOrigins } from "./chunks/__vite-browser-external-_T5JXbRp.js";
+import { A as analyzeCallDeterminism, B as isStaticValue, t as traverse$3, C as rec, l as generate, D as generateCode, E as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, F as literalTextOf, G as libExports$1, H as annotateEvalStrings, I as attachEvalAnnotations, J as applySemanticNames, K as generateCodeWithLineOrigins, L as moveNotesToLineEnd } from "./chunks/__vite-browser-external-BOxzysuU.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -2128,7 +2128,8 @@ async function buildRestoredView(script, dry, opts = {}) {
     }
   }
   const semanticRenames = [];
-  for (const rec2 of applySemanticNames(ast, opts.semanticPlan ?? [], mapStart)) {
+  const semanticRecords = applySemanticNames(ast, opts.semanticPlan ?? [], mapStart);
+  for (const rec2 of semanticRecords) {
     if (rec2.renamedTo) semanticRenames.push({ original: rec2.item.original, renamedTo: rec2.renamedTo, declStart: rec2.item.declStart });
     const pos = toLineCol(origLines, rec2.item.declStart);
     changes.push({
@@ -2153,6 +2154,7 @@ async function buildRestoredView(script, dry, opts = {}) {
     changes.push({ kind: "static", rule: r.rule, line: pos.line, column: pos.column, exact, original: exact ? source.slice(s.offset, e) : r.derivedText, replaced: r.replaced });
   }
   const generated = generateCodeWithLineOrigins(ast, derived);
+  generated.code = moveNotesToLineEnd(generated.code, semanticRecords.map((r) => r.note ?? ""));
   changes.sort((a, b) => a.line - b.line || a.column - b.column || (a.kind === b.kind ? 0 : a.kind === "runtime" ? -1 : 1));
   return {
     code: generated.code,

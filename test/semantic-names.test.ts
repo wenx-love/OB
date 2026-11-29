@@ -97,15 +97,16 @@ describe('Phase 5 正例：值完全等于实际发出的字段才改名', () =>
     expect(by._0xkey).toMatchObject({ status: 'named', name: 'appGuestid' });
 
     const view = await buildRestoredView(script(SRC), null, { semanticPlan: plan });
-    expect(view.code).toMatch(/var sign \/\* 原名 _0xa：值等于 POST \/api\/services\/app\/SearchFactory\/GetPageList 的正文字段 Sign（32 字符，1 次断点观测） \*\/ =/);
-    expect(view.code).toContain('timesTamp /* 原名 _0x2');
-    expect(view.code).toContain('var timesTamp2 /* 原名 _0xb');
-    expect(view.code).toMatch(/_0x1 \/\* 推测，不改名：值出现在 [^*]*正文字段 Sign（1 次断点观测） \*\//);
-    expect(view.code).toContain('var requestBody /* 原名 _0xc');
+    // 2026-11-29 用户要求：注释放在整行代码的最后
+    expect(view.code).toMatch(/^ *var sign = _0x1 \+ "f9c2e17b5d40c8"; \/\/ 原名 _0xa：值等于 POST \/api\/services\/app\/SearchFactory\/GetPageList 的正文字段 Sign（32 字符，1 次断点观测）$/m);
+    // 同一行两个变量的注释合在行尾，按出现顺序用「；」隔开
+    expect(view.code).toMatch(/^function _0xsend\(_0x1, timesTamp\) \{ \/\/ 推测，不改名：值出现在 [^；]*正文字段 Sign（1 次断点观测）；原名 _0x2：值等于 [^；]*正文字段 TimesTamp/m);
+    expect(view.code).toMatch(/^ *var timesTamp2 = String\(timesTamp\); \/\/ 原名 _0xb：/m);
+    expect(view.code).toMatch(/^ *var requestBody = JSON\.stringify\(\{ \/\/ 原名 _0xc：值等于 [^\n]*整段正文/m);
     expect(view.code).toContain('Sign: sign');
     expect(view.code).toContain('return requestBody;');
-    expect(view.code).toMatch(/_0x1 \/\* 推测，不改名：值出现在 .*正文字段 Sign/);
-    expect(view.code).toMatch(/var _0xkey \/\* 阅读名 appGuestid（未改名：脚本顶层变量是全局属性/);
+    expect(view.code).not.toContain('/*');
+    expect(view.code).toMatch(/^var _0xkey = "k-7Hq2pZ"; \/\/ 阅读名 appGuestid（未改名：脚本顶层变量是全局属性/m);
     const runs = (code: string) => { const c: any = {}; vm.createContext(c); vm.runInContext(code, c); return c.out; };
     expect(runs(view.code)).toBe(runs(SRC));
     const rec = view.changes.filter((c) => c.rule === 'semantic-name');
@@ -161,7 +162,7 @@ describe('Phase 5 反例', () => {
     const r = resolvePauseBindings(ast, { lineNumber: 2, columnNumber: 2 }, [{ scope: 'local', name: '_0xa', value: 'abcdef0123-signed-value' }]);
     const plan = planSemanticNames(matchPauseValues(1, r, 'POST /p', [{ where: 'body', path: 'Sign', field: 'Sign', value: 'abcdef0123-signed-value' }]));
     const view = await buildRestoredView(script(src), null, { semanticPlan: plan });
-    expect(view.code).toContain('var _0xa /* 阅读名 sign（未改名：作用域里有 eval 或 with');
+    expect(view.code).toContain('var _0xa = _0xs + "-signed-value"; // 阅读名 sign（未改名：作用域里有 eval 或 with');
     const runs = (code: string) => { const c: any = {}; vm.createContext(c); vm.runInContext(code, c); return c.out; };
     expect(runs(view.code)).toBe('abcdef0123-signed-value');
   });
@@ -172,7 +173,7 @@ describe('Phase 5 反例', () => {
     const r = resolvePauseBindings(ast, { lineNumber: 3, columnNumber: 2 }, [{ scope: 'local', name: '_0xa', value: 'abcdef0123456789' }]);
     const plan = planSemanticNames(matchPauseValues(1, r, 'POST /p', [{ where: 'body', path: 'sign', field: 'sign', value: 'abcdef0123456789' }]));
     const view = await buildRestoredView(script(src), null, { semanticPlan: plan });
-    expect(view.code).toContain('var sign2 /* 原名 _0xa');
+    expect(view.code).toContain('var sign2 = "abcdef0123456789"; // 原名 _0xa');
     expect(view.code).toContain('return sign + sign2;');
     const runs = (code: string) => { const c: any = {}; vm.createContext(c); vm.runInContext(code, c); return c.out; };
     expect(runs(view.code)).toBe(runs(src));
@@ -223,7 +224,7 @@ describe('Phase 5 补充（2026-11-29 用户：没有值的就语义转换）', 
     expect(Object.values(by)).not.toContain('pMgAD');
     const plan = planSemanticNames([], st);
     const view = await buildRestoredView(script(BODY_SRC), null, { semanticPlan: plan });
-    expect(view.code).toMatch(/content \/\* 原名 _0xc，推测（按代码结构）：作为对象字段 Content 的值（断点处没有观测到它随请求发出，未经请求核对） \*\//);
+    expect(view.code).toMatch(/^ *var content, sign; \/\/ 原名 _0xc，推测（按代码结构）：作为对象字段 Content 的值（断点处没有观测到它随请求发出，未经请求核对）；原名 _0xs，推测（按代码结构）：作为对象字段 Sign 的值/m);
     expect(view.code).toContain('Sign: sign');
     expect(view.semanticRenames.map((r) => r.renamedTo).sort()).toEqual(['content', 'sign']);
     const runs = (code: string) => { const c: any = {}; vm.createContext(c); vm.runInContext(code, c); return c.out; };
@@ -254,5 +255,15 @@ describe('Phase 5 补充（2026-11-29 用户：没有值的就语义转换）', 
     // 字段不全相等（正文里的 Ver 不同）就不算
     const bad = matchPauseValues(1, resolved, 'POST /p', extractWireFields({ method: 'POST', url: 'https://h.test/p', postData: { text: JSON.stringify({ q: 'abc', Ver: 'other', page: 3 }) } }));
     expect(bad.filter((e) => e.match === 'object-fields')).toEqual([]);
+  });
+});
+
+describe('Phase 5 注释放到行尾（2026-11-29 用户要求）', () => {
+  it('行尾在模板字符串或没闭合的块注释里时，就地写成块注释，代码不变', async () => {
+    const { moveNotesToLineEnd } = await import('../src/core/semantic-names.js');
+    expect(moveNotesToLineEnd('var a /*OBSN:0*/ = 1;', ['原名 x'])).toBe('var a = 1; // 原名 x');
+    expect(moveNotesToLineEnd('var a /*OBSN:0*/ = `x', ['原名 x'])).toBe('var a /* 原名 x */ = `x');
+    expect(moveNotesToLineEnd('f(a /*OBSN:0*/); /* eval 执行的代码：', ['原名 x'])).toBe('f(a /* 原名 x */); /* eval 执行的代码：');
+    expect(moveNotesToLineEnd('var a /*OBSN:0*/ = 1; // 已有注释', ['原名 */ x'])).toBe('var a = 1; // 已有注释 // 原名 */ x');
   });
 });

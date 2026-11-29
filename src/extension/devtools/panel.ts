@@ -803,7 +803,7 @@ function decorateInline(): void {
       const td = row.querySelector('td.line-code');
       if (!td) return;
       // 注释和字符串里的名字不算
-      const text = (td.textContent || '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""');
+      const text = (td.textContent || '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""').replace(/\/\/.*$/, '');
       const parts: string[] = [];
       const used = new Set<string>();
       for (const m of text.matchAll(/[A-Za-z_$][\w$]*/g)) {

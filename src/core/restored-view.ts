@@ -38,7 +38,7 @@ import {
 import { inlineReadOnlyObjects, type ObjectRejection } from './transforms/read-only-objects.js';
 import type { File } from '@babel/types';
 import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from './eval-annotate.js';
-import { applySemanticNames, type SemanticPlanItem } from './semantic-names.js';
+import { applySemanticNames, moveNotesToLineEnd, type SemanticPlanItem } from './semantic-names.js';
 import { getScriptAst } from './capture-validation.js';
 
 export type RestoredViewRule =
@@ -229,7 +229,8 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
 
   // 4. Phase 5：线上请求证据支持的变量改成字段名，声明处注明原名与证据；证据不足的只加注释（见 semantic-names.ts）
   const semanticRenames: RestoredView['semanticRenames'] = [];
-  for (const rec of applySemanticNames(ast as any, opts.semanticPlan ?? [], mapStart)) {
+  const semanticRecords = applySemanticNames(ast as any, opts.semanticPlan ?? [], mapStart);
+  for (const rec of semanticRecords) {
     if (rec.renamedTo) semanticRenames.push({ original: rec.item.original, renamedTo: rec.renamedTo, declStart: rec.item.declStart });
     const pos = toLineCol(origLines, rec.item.declStart);
     changes.push({
@@ -252,6 +253,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   }
 
   const generated = generateCodeWithLineOrigins(ast, derived);
+  generated.code = moveNotesToLineEnd(generated.code, semanticRecords.map((r) => r.note ?? ''));
   changes.sort((a, b) => a.line - b.line || a.column - b.column || (a.kind === b.kind ? 0 : a.kind === 'runtime' ? -1 : 1));
   return {
     code: generated.code,
