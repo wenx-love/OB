@@ -15,6 +15,10 @@ import type { CaptureTransport } from './capture-engine.js';
 import type { RuntimeValue } from './capture-engine.js';
 
 const NOT_PAUSED = '当前没有处于暂停状态的调用栈（未收到用户断点暂停，或执行已恢复）';
+/** 请求指明的暂停已经结束（继续执行了，或已经停在下一处断点）：按帧序号会取到另一次暂停的帧，所以拒绝 */
+const STALE_PAUSE = '请求针对的那次暂停已经结束（执行已恢复或停在了下一处断点），没有在新的暂停里求值';
+/** 读取进行中暂停发生了变化：结果可能来自另一次暂停，作废 */
+const PAUSE_CHANGED = '读取期间暂停发生了变化（执行已恢复或停在了下一处断点），结果作废';
 const MAX_SCOPE_VARIABLES = 1000;
 /** 从缓存里最多读这么多条字符串值 */
 const MAX_CACHE_ENTRIES = 20000;
@@ -56,6 +60,8 @@ export interface ManualCaptureOptions {
 
 export interface ManualFrameInfo {
   index: number;
+  /** 这一帧所属的暂停编号：求值、读缓存时带上它，后台只在同一次暂停里执行 */
+  pauseId: number;
   callFrameId: string;
   functionName: string;
   scriptId: string;
@@ -83,11 +89,15 @@ export interface ClosureCacheResult {
   /** 找到缓存变量的那个闭包的描述（例如 "Closure (_0x374d)"） */
   scope?: string;
   truncated?: boolean;
+  /** 请求针对的暂停已结束，或读取期间暂停变了：结果不可用 */
+  stalePause?: boolean;
 }
 
 export interface ManualFramesResult {
   success: boolean;
   frames?: ManualFrameInfo[];
+  /** 这次暂停的编号（与每一帧的 pauseId 相同） */
+  pauseId?: number;
   error?: string;
 }
 
@@ -110,6 +120,11 @@ export class ManualCapture {
   private options: ManualCaptureOptions;
   /** 当前暂停的完整 callFrames；恢复执行或页面重置后为 null */
   private pausedFrames: any[] | null = null;
+  /**
+   * 暂停编号：每次暂停、恢复、重置都加 1。帧序号只在一次暂停之内有意义，
+   * 用户连续按继续停到下一处断点时，同一个序号会指向另一次暂停的帧，所以求值和读缓存都核对这个编号。
+   */
+  private pauseSeq = 0;
 
   constructor(
     private send: CaptureTransport,
@@ -156,11 +171,13 @@ export class ManualCapture {
   /** Debugger.resumed：保存的调用栈失效 */
   onResumed(): void {
     this.pausedFrames = null;
+    this.pauseSeq++;
   }
 
   /** 页面刷新 / 调试器断开：保存的调用栈失效 */
   onReset(): void {
     this.pausedFrames = null;
+    this.pauseSeq++;
   }
 
   /**
@@ -174,6 +191,7 @@ export class ManualCapture {
     }
 
     const callFrames = params.callFrames || [];
+    this.pauseSeq++;
     if (callFrames.length === 0) {
       this.pausedFrames = null;
       return { handled: false };
@@ -226,6 +244,7 @@ export class ManualCapture {
     if (!this.pausedFrames) return { success: false, error: NOT_PAUSED };
     return {
       success: true,
+      pauseId: this.pauseSeq,
       frames: this.pausedFrames.map((cf, index) => this.frameInfo(cf, index)),
     };
   }
@@ -258,14 +277,18 @@ export class ManualCapture {
   /**
    * 在指定帧中求值表达式。
    * frameIndex 优先（按当前暂停调用栈解析出 callFrameId）；只给 callFrameId 时直接使用。
-   * 同时给出且互相矛盾时拒绝。
+   * 同时给出且互相矛盾时拒绝。给了 pauseId 时只在那一次暂停里求值；求值期间暂停变了，结果作废。
    */
   async evaluateOnFrame(
-    target: { callFrameId?: string; frameIndex?: number },
+    target: { callFrameId?: string; frameIndex?: number; pauseId?: number },
     expression: string,
-  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean }> {
+  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; stalePause?: boolean }> {
     if (typeof expression !== 'string' || expression.trim() === '') {
       return { success: false, error: '表达式不能为空' };
+    }
+    const seq = this.pauseSeq;
+    if (target.pauseId !== undefined && target.pauseId !== null && target.pauseId !== seq) {
+      return { success: false, error: STALE_PAUSE, stalePause: true };
     }
     let callFrameId = target.callFrameId;
     if (target.frameIndex !== undefined && target.frameIndex !== null) {
@@ -279,7 +302,9 @@ export class ManualCapture {
     if (!callFrameId) {
       return { success: false, error: '必须提供 callFrameId 或 frameIndex' };
     }
-    return this.evaluateOnCallFrame(callFrameId, expression);
+    const out = await this.evaluateOnCallFrame(callFrameId, expression);
+    if (this.pauseSeq !== seq) return { success: false, error: PAUSE_CHANGED, stalePause: true };
+    return out;
   }
 
   /**
@@ -334,6 +359,7 @@ export class ManualCapture {
     const scriptId = cf.location?.scriptId || '';
     return {
       index,
+      pauseId: this.pauseSeq,
       callFrameId: cf.callFrameId,
       functionName: cf.functionName || '(anonymous)',
       scriptId,
@@ -371,7 +397,16 @@ export class ManualCapture {
    * 读它的 [[Scopes]]，在闭包里找到缓存变量 cacheName 与（可选）数组变量 arrayName，读出 arrayName[arrayIndex] 与缓存的全部字符串值。
    * 全程只用 Runtime.getProperties 读属性：不调用 getter（访问器属性只返回描述），不执行页面任何代码。
    */
-  async readClosureCache(frameIndex: number, fnExpression: string, cacheName: string, arrayName?: string, arrayIndex?: number): Promise<ClosureCacheResult> {
+  async readClosureCache(frameIndex: number, fnExpression: string, cacheName: string, arrayName?: string, arrayIndex?: number, pauseId?: number): Promise<ClosureCacheResult> {
+    // 帧序号只在一次暂停之内有意义：请求指明的暂停已结束就不读；读取期间暂停变了，结果作废
+    const seq = this.pauseSeq;
+    if (pauseId !== undefined && pauseId !== null && pauseId !== seq) return { success: false, error: STALE_PAUSE, stalePause: true };
+    const out = await this.readClosureCacheNow(frameIndex, fnExpression, cacheName, arrayName, arrayIndex);
+    if (this.pauseSeq !== seq) return { success: false, error: PAUSE_CHANGED, stalePause: true };
+    return out;
+  }
+
+  private async readClosureCacheNow(frameIndex: number, fnExpression: string, cacheName: string, arrayName?: string, arrayIndex?: number): Promise<ClosureCacheResult> {
     if (!/^[A-Za-z_$][\w$]*$/.test(fnExpression) || !/^[A-Za-z_$][\w$]*$/.test(cacheName) || (arrayName !== undefined && !/^[A-Za-z_$][\w$]*$/.test(arrayName))) {
       return { success: false, error: '函数、缓存或数组名不是普通标识符' };
     }

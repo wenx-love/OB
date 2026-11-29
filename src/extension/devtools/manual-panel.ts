@@ -145,6 +145,12 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   /** 入口 -> 缓存读取规则（null 表示没有可证明的私有缓存） */
   const cachePlans = new Map<string, CacheReadPlan | null>();
   let autoRunning = false;
+  /** 面板收到的每次暂停和恢复都加 1：自动分析据此判断它分析的那次暂停是否还在 */
+  let pauseGen = 0;
+  /** 已经走完自动分析（读调用栈、分析、跳转）的那次暂停 */
+  let doneGen = -1;
+  /** 同一时间只有一轮自动分析；正在分析时到来的暂停，由这一轮结束后接着处理 */
+  let driving = false;
   /** 当前帧所在脚本里的全部调用点（不截断；下拉框 choices 只列离暂停位置最近的若干个） */
   let allChoices: CallSiteChoice[] = [];
 
@@ -188,8 +194,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     p.resolve(msg);
   }
 
-  async function evalInFrame(frameIndex: number, expression: string): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean }> {
-    const r = await request({ type: 'manual-capture-evaluate', frameIndex, expression }, 'manual-capture-evaluate-response');
+  // 带上帧所属的暂停编号：用户已经继续执行或停到了下一处断点时，后台拒绝，不会在另一次暂停的同序号帧里求值
+  async function evalInFrame(frame: ManualFrameInfo, expression: string): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean }> {
+    const r = await request({ type: 'manual-capture-evaluate', frameIndex: frame.index, pauseId: frame.pauseId, expression }, 'manual-capture-evaluate-response');
     return (r && r.data) || { success: false, error: 'Background 没有返回结果' };
   }
 
@@ -396,8 +403,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const vs: ValidationScript = { scriptId: script.scriptId, source: script.source as string, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const plan = planManualCapture(vs, choice.entry, choice.cand.name as string, choice.call);
     if (!plan.ok) return { ok: false, line: '❌ ' + choice.callText + '：' + plan.code + '：' + plan.message };
-    const probe = await evalInFrame(frame.index, plan.bindingProbe);
-    const evaluated = await evalInFrame(frame.index, plan.expression);
+    const probe = await evalInFrame(frame, plan.bindingProbe);
+    const evaluated = await evalInFrame(frame, plan.expression);
     const built = buildManualCapture(plan, probe, evaluated, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() });
     if (!built.ok) {
       if (built.blocked) {
@@ -445,6 +452,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     } finally {
       busy = false;
       updateControls();
+      void drive(); // 求值期间停到了新的断点：现在补上自动分析
     }
   }
 
@@ -466,7 +474,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const read = async (name: string) => {
       const k = name + '|' + r.cacheName;
       if (!perPause.has(k)) {
-        const resp = await request({ type: 'manual-capture-read-cache', frameIndex: frame.index, fnExpression: name, cacheName: r.cacheName, arrayName: r.e && r.e.kind === 'array' ? r.e.arrayName : undefined, arrayIndex: r.e && r.e.kind === 'array' ? r.e.index : undefined }, 'manual-capture-read-cache-response');
+        const resp = await request({ type: 'manual-capture-read-cache', frameIndex: frame.index, pauseId: frame.pauseId, fnExpression: name, cacheName: r.cacheName, arrayName: r.e && r.e.kind === 'array' ? r.e.arrayName : undefined, arrayIndex: r.e && r.e.kind === 'array' ? r.e.index : undefined }, 'manual-capture-read-cache-response');
         perPause.set(k, (resp && resp.data) || { success: false, error: 'Background 没有返回结果' });
       }
       return { name, res: perPause.get(k) };
@@ -481,7 +489,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     if (typeof value !== 'string') return { ok: false, waiting: true, line: '⏳ ' + plan.callText + '：缓存里还没有这组实参的值（本页还没解码过它），保留原调用' };
     // 同一次暂停里，同一个名字指向的函数只探一次指纹
     const pk = 'probe|' + got.name;
-    if (!perPause.has(pk)) perPause.set(pk, await evalInFrame(frame.index, bindingProbeFor(got.name)));
+    if (!perPause.has(pk)) perPause.set(pk, await evalInFrame(frame, bindingProbeFor(got.name)));
     const probe = perPause.get(pk);
     const built = buildManualCapture(plan, probe, { success: true, result: { type: 'string', value } }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() });
     if (!built.ok) return { ok: false, line: '❌ ' + plan.callText + '：' + built.code + '：' + built.message };
@@ -495,11 +503,17 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
    * M 行：用户断点命中后自动执行，不需要悬停或点按钮。对暂停所在函数里的调用点（★）：
    * 有可证明私有缓存的解码函数只读地取缓存值，其余用禁止副作用的方式求值；结果作为手动观测进入验证，
    * 随后对选中的脚本自动做一次验证、预检和应用，右栏随之刷新。何时继续执行仍由用户决定。
+   *
+   * gen 是这一轮分析的那次暂停。用户在分析途中按了继续（或已经停在下一处断点）时，这一轮在发下一个请求前停下：
+   * 已经取得的值保留（后台按暂停编号核对过，确实来自那次暂停）；停在了下一处断点就不在这里应用，接着分析新断点时一起应用；
+   * 只是继续执行、没有新的暂停，就把已取得的值应用到右栏。
    */
-  async function autoAnalyze(): Promise<void> {
+  async function autoAnalyze(gen: number): Promise<void> {
     if (autoRunning || busy || mode !== 'manual' || (autoBox && !autoBox.checked)) return;
     const pc = pausedContextQuiet();
     if (!pc) return;
+    const live = (): boolean => gen === pauseGen && paused;
+    let cut = false;
     const targets = choices.filter((c) => c.rank === 0).slice(0, MAX_BATCH_EVAL);
     // O 行：断点所在函数引用的对象映射（声明在外层，例如 OB 外层 IIFE 开头的 _0x27a7e9 = { … }）。
     // 其字面量里的解码调用在建立对象时已执行，只读地从缓存取值作为证据（不求值，不执行页面代码）
@@ -519,6 +533,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const perPause = new Map<string, any>();
     try {
       for (const c of targets) {
+        if (!live()) { cut = true; break; }
         const viaCache = await readFromCache(pc.frame, pc.script, c, perPause);
         const r = viaCache ?? await evalChoice(pc.frame, pc.script, c);
         if (r.ok) ok++;
@@ -529,7 +544,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       let depOk = 0;
       let depWait = 0;
       const depFail: string[] = [];
-      for (let i = 0; i < deps.length; i++) {
+      for (let i = 0; i < deps.length && !cut; i++) {
+        if (!live()) { cut = true; break; }
         const r = await readFromCache(pc.frame, pc.script, deps[i], perPause, true);
         if (r === null) continue; // 解码函数没有可证明的缓存：对象字面量里的调用不求值
         if (r.ok) depOk++;
@@ -547,7 +563,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       let restOk = 0;
       let restWait = 0;
       const restFail: string[] = [];
-      for (let i = 0; i < rest.length; i++) {
+      for (let i = 0; i < rest.length && !cut; i++) {
+        if (!live()) { cut = true; break; }
         const r = await readFromCache(pc.frame, pc.script, rest[i], perPause, true, true);
         if (r === null) continue;
         if (r.ok) restOk++;
@@ -564,11 +581,21 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       const tRest = performance.now();
       ctx.onCapturesChanged();
       const tNotify = performance.now();
+      const got = ok + depOk + restOk;
+      // 被打断时 paused 仍为 true，说明已经停在了下一处断点：那一轮分析会把这里取得的值一起应用
+      const superseded = cut && paused;
       let applied = '';
-      if (ok + depOk + restOk > 0 && ctx.autoApply) applied = await ctx.autoApply();
+      if (got > 0 && ctx.autoApply && !superseded) applied = await ctx.autoApply();
       const tApplied = performance.now();
-      ctx.log('info', '自动分析耗时：当前函数 ' + Math.round(tTargets - t0) + 'ms，对象映射 ' + Math.round(tDeps - tTargets) + 'ms，其他位置 ' + Math.round(tRest - tDeps) + 'ms，通知 ' + Math.round(tNotify - tRest) + 'ms，验证与应用 ' + Math.round(tApplied - tNotify) + 'ms');
-      setResult(['断点命中后自动分析当前函数：' + targets.length + ' 个调用点，' + ok + ' 个取得已确认的值。', ...lines, ...depLines, ...restLines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
+      ctx.log('info', '自动分析耗时' + (cut ? '（被打断）' : '') + '：当前函数 ' + Math.round(tTargets - t0) + 'ms，对象映射 ' + Math.round(tDeps - tTargets) + 'ms，其他位置 ' + Math.round(tRest - tDeps) + 'ms，通知 ' + Math.round(tNotify - tRest) + 'ms，验证与应用 ' + Math.round(tApplied - tNotify) + 'ms');
+      if (superseded) {
+        ctx.log('info', '页面停在了下一处断点，上一处断点的分析提前结束（已取得 ' + got + ' 个值，随新断点的分析一起应用）');
+        setResult('上一处断点的分析提前结束：页面已经停在下一处断点，已取得的 ' + got + ' 个值会随新断点的分析一起应用。正在分析新的断点…');
+      } else if (cut) {
+        setResult(['执行已恢复，断点处的分析提前结束：已取得 ' + got + ' 个值。', ...lines, ...depLines, ...restLines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
+      } else {
+        setResult(['断点命中后自动分析当前函数：' + targets.length + ' 个调用点，' + ok + ' 个取得已确认的值。', ...lines, ...depLines, ...restLines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
+      }
     } catch (e: any) {
       setResult(['❌ 自动分析出错：' + errText(e), ...lines].join(NL));
     } finally {
@@ -612,6 +639,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     } finally {
       busy = false;
       updateControls();
+      void drive(); // 求值期间停到了新的断点：现在补上自动分析
     }
   }
 
@@ -620,18 +648,42 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     modeSel!.value = next;
   }
 
+  /**
+   * 处理最新的一次暂停：读调用栈、自动分析、跳到断点。同一时间只跑一轮；
+   * 分析途中又停在下一处断点时，这一轮提前结束，循环接着处理最新的那次暂停（中间已经恢复执行的暂停不补）。
+   */
+  async function drive(): Promise<void> {
+    if (driving) return;
+    driving = true;
+    try {
+      while (paused && doneGen !== pauseGen && !busy) {
+        const gen = pauseGen;
+        await refresh(true);
+        if (gen !== pauseGen) continue;
+        await autoAnalyze(gen);
+        if (gen !== pauseGen) continue;
+        doneGen = gen;
+        // 分析（含自动应用、右栏刷新）完成后再跳转，避免右栏重绘把标记冲掉。
+        // 只在手动断点模式下跳转：自动捕获时引擎每次命中都会短暂暂停，不应让两栏跟着跳
+        if (paused && mode === 'manual' && frames.length > 0) ctx.revealPause?.(frames[0]);
+      }
+    } catch (e: any) {
+      ctx.log('error', '断点处的自动分析出错：' + errText(e));
+    } finally {
+      driving = false;
+    }
+  }
+
   function onPaused(info: DebuggerPausedInfo): void {
+    pauseGen++;
     paused = true;
     renderState();
     setInfo('收到暂停（' + info.reason + '），正在读取调用栈…');
-    // 分析（含自动应用、右栏刷新）完成后再跳转，避免右栏重绘把标记冲掉
-    void refresh(true).then(() => autoAnalyze()).finally(() => {
-      // 只在手动断点模式下跳转：自动捕获时引擎每次命中都会短暂暂停，不应让两栏跟着跳
-      if (paused && mode === 'manual' && frames.length > 0) ctx.revealPause?.(frames[0]);
-    });
+    void drive();
   }
 
   function onResumed(): void {
+    pauseGen++;
     ctx.clearPause?.();
     const was = paused || frames.length > 0;
     paused = false;

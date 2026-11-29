@@ -121,8 +121,8 @@ export type PanelCommand =
   | { type: 'manual-capture-clear'; tabId: number }
   | { type: 'manual-capture-get-frames'; tabId: number }
   | { type: 'manual-capture-get-scopes'; tabId: number; frameIndex: number }
-  | { type: 'manual-capture-evaluate'; tabId: number; callFrameId?: string; frameIndex?: number; expression: string }
-  | { type: 'manual-capture-read-cache'; tabId: number; frameIndex: number; fnExpression: string; cacheName: string; arrayName?: string; arrayIndex?: number }
+  | { type: 'manual-capture-evaluate'; tabId: number; callFrameId?: string; frameIndex?: number; pauseId?: number; expression: string }
+  | { type: 'manual-capture-read-cache'; tabId: number; frameIndex: number; pauseId?: number; fnExpression: string; cacheName: string; arrayName?: string; arrayIndex?: number }
   | { type: 'ping' };
 
 /** Background → Panel 命令响应 */

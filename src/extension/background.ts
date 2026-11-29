@@ -531,7 +531,7 @@ async function handlePanelCommand(
 
       case 'manual-capture-evaluate': {
         const mc = getOrCreateManualCapture(msg.tabId);
-        const result = await mc.evaluateOnFrame({ callFrameId: msg.callFrameId, frameIndex: msg.frameIndex }, msg.expression);
+        const result = await mc.evaluateOnFrame({ callFrameId: msg.callFrameId, frameIndex: msg.frameIndex, pauseId: msg.pauseId }, msg.expression);
         const response: PanelCommandResponse = { ok: true, data: result };
         port.postMessage({ type: 'manual-capture-evaluate-response', ...response });
         break;
@@ -540,7 +540,7 @@ async function handlePanelCommand(
       case 'manual-capture-read-cache': {
         const mc = manualCaptures.get(msg.tabId);
         const data = mc
-          ? await mc.readClosureCache(msg.frameIndex, msg.fnExpression, msg.cacheName, msg.arrayName, msg.arrayIndex)
+          ? await mc.readClosureCache(msg.frameIndex, msg.fnExpression, msg.cacheName, msg.arrayName, msg.arrayIndex, msg.pauseId)
           : { success: false, error: '当前没有处于暂停状态的调用栈（未收到用户断点暂停）' };
         port.postMessage({ type: 'manual-capture-read-cache-response', ok: true, data });
         break;
