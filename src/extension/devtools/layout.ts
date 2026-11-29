@@ -1,11 +1,5 @@
 import { startDrag } from './drag-shield.js';
 
-/** 同步滚动的位置对应：给出 src 当前位置时 dst 应滚到的 scrollTop；没有对应关系时返回 null */
-type ScrollMapper = (src: HTMLElement, dst: HTMLElement) => number | null;
-let scrollMapper: ScrollMapper | null = null;
-export function setScrollMapper(fn: ScrollMapper | null): void {
-  scrollMapper = fn;
-}
 /**
  * OB-Recover 面板布局控制
  *
@@ -242,13 +236,16 @@ function init(): void {
     renderEditors();
   };
 
-  // ── 同步滚动（2026-11-29 用户要求：按代码位置对齐，两栏一起动） ──
-  // 有位置对应时（scrollMapper，由面板按两栏的行号 ↔ 原文偏移提供），对方栏滚到同一段代码；
-  // 没有时两栏移动相同的距离。不再按滚动比例对齐：两栏行数不同，按比例会把用户已对好的位置拉偏。
-  let syncLock = false;
+  // ── 同步滚动（2026-11-29 用户要求：两栏速度一样） ──
+  // 一栏滚动多少像素，另一栏就滚动多少像素，两栏之间的相对位置（例如断点跳转、或用户手动对好的位置）保持不变。
+  // 不按代码位置逐行对齐：右栏展开、内联后同一段代码占的行数和左栏不同，逐行对齐会让一栏快、一栏慢。
+  // 也不按滚动比例对齐：两栏总行数不同，按比例会把用户已对好的位置拉偏。
   const lastTop = new Map<HTMLElement, number>();
-  // 同步写入对方栏后，对方栏会在下一帧触发一次滚动事件（此时 syncLock 已释放）。
-  // 这次「回声」若再按比例写回本栏，会打断本栏正在进行的滚动（例如搜索跳转），所以识别出来跳过。
+  // 同步写入的目标位置（不取整）：浏览器会把 scrollTop 对齐到设备像素，每次按实际值累加会让两栏慢慢偏开
+  const wantTop = new Map<HTMLElement, number>();
+  // 同步写入对方栏后，对方栏会在下一帧触发一次滚动事件。
+  // 这次「回声」若再写回本栏，会打断本栏正在进行的滚动（例如搜索跳转），所以识别出来跳过。
+  // 不用「写入后锁一帧」的办法：锁住期间本栏的滚动距离会被丢掉，两栏就不再一样快。
   const echo = new Map<HTMLElement, number>();
   const linkScroll = (src: HTMLElement, dst: HTMLElement): void => {
     src.addEventListener(
@@ -261,17 +258,20 @@ function init(): void {
           echo.delete(src);
           if (Math.abs(src.scrollTop - expected) <= 2) return;
         }
-        // syncHold：面板正在把两栏分别跳到各自的目标行（例如断点位置），这时不按比例互相带动
-        if (!prefs.sync || syncLock || codePanels.dataset.layout === 'tabs' || codePanels.dataset.syncHold === '1') return;
-        let target = scrollMapper ? scrollMapper(src, dst) : null;
-        if (target === null) target = dst.scrollTop + (src.scrollTop - prev);
-        syncLock = true;
-        dst.scrollTop = target;
-        echo.set(dst, dst.scrollTop);
+        // 本栏是自己动的（滚轮、拖滚动条、搜索或断点跳转）：之后再被同步写入时，从它的实际位置开始累加
+        wantTop.delete(src);
+        // syncHold：面板正在把两栏分别跳到各自的目标行（例如断点位置），这时不互相带动
+        if (!prefs.sync || codePanels.dataset.layout === 'tabs' || codePanels.dataset.syncHold === '1') return;
+        const delta = src.scrollTop - prev;
+        if (delta === 0) return;
+        const max = Math.max(0, dst.scrollHeight - dst.clientHeight);
+        const want = Math.min(max, Math.max(0, (wantTop.get(dst) ?? dst.scrollTop) + delta));
+        const before = dst.scrollTop;
+        dst.scrollTop = want;
+        wantTop.set(dst, want);
         lastTop.set(dst, dst.scrollTop);
-        requestAnimationFrame(() => {
-          syncLock = false;
-        });
+        // 对方栏已经到头、没有真的移动时不会有滚动事件，也就不记回声
+        if (dst.scrollTop !== before) echo.set(dst, dst.scrollTop);
       },
       { passive: true },
     );

@@ -187,6 +187,28 @@ async function main(): Promise<void> {
     check('分析完后左栏自动跳到断点行并标出', !!jump && jump.orig.text === BP_TEXT && jump.orig.visible === true && jump.orig.scrollTop > 0, jump && jump.orig);
     check('分析完后右栏（已替换、已按执行顺序展开）自动跳到同一条语句并标出', !!jump && jump.rec.text === BP_TEXT && jump.rec.visible === true && jump.rec.scrollTop > 0, jump && jump.rec);
 
+    // 断点跳转后滚动（2026-11-29 用户反馈：两栏一起动但一个快一个慢，要两边速度一样）。
+    // 右栏已按执行顺序展开，两栏行数不同；同步滚动时断点行在两栏里移动的距离应相同
+    const MARKY = `(() => { const one = (id) => { const pre = document.getElementById(id); const row = pre.querySelector('.code-row.pause-line'); return row ? Math.round((row.getBoundingClientRect().top - pre.getBoundingClientRect().top) * 10) / 10 : null; }; return { orig: one('code-original'), rec: one('code-recovered'), rows: [document.querySelectorAll('#code-original .code-row').length, document.querySelectorAll('#code-recovered .code-row').length], layout: document.getElementById('code-panels').dataset.layout, sync: document.getElementById('btn-sync-scroll').getAttribute('aria-pressed') }; })()`;
+    const wheelOn = async (sel: string, n: number, dy: number) => {
+      const r: any = await pn(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+      for (let i = 0; i < n; i++) { await b.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: r.x, y: r.y, deltaX: 0, deltaY: dy }, psid); await sleep(30); }
+      await sleep(600);
+    };
+    const w0: any = await pn(MARKY);
+    act('同步滚动开着，在左栏用滚轮往回滚');
+    await wheelOn('#code-original', 8, -120);
+    const w1: any = await pn(MARKY);
+    act('在右栏用滚轮往下滚');
+    await wheelOn('#code-recovered', 5, 120);
+    const w2: any = await pn(MARKY);
+    const dy = (a: any, c: any) => (a && c && a.orig !== null && c.orig !== null && a.rec !== null && c.rec !== null ? [Math.round((c.orig - a.orig) * 10) / 10, Math.round((c.rec - a.rec) * 10) / 10] : null);
+    const sd1 = dy(w0, w1);
+    const sd2 = dy(w1, w2);
+    out.steps.scrollAfterJump = { w0, w1, w2, sd1, sd2 };
+    check('断点跳转后滚左栏：断点行在两栏里移动的距离相同（两栏行数不同，相差 ≤ 2px）', !!sd1 && sd1[0] > 300 && Math.abs(sd1[0] - sd1[1]) <= 2, { sd1, rows: w0 && w0.rows, layout: w0 && w0.layout });
+    check('断点跳转后滚右栏：断点行在两栏里移动的距离相同（相差 ≤ 2px）', !!sd2 && sd2[1] < -300 && Math.abs(sd2[0] - sd2[1]) <= 2, { sd2 });
+
     // ③b 用户：在右栏搜索框逐字输入 Signature，看能否定位到那一行（用户反馈：输入卡、显示 1/1 却没跳过去）
     act('在右栏「还原后代码」的搜索框逐字输入 Signature');
     await pn(`(() => { window.__longTasks = []; try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__longTasks.push(Math.round(e.duration)); }).observe({ type: 'longtask', buffered: false }); } catch (e) {} const pre = document.getElementById('code-recovered'); pre.scrollTop = 0; const i = document.getElementById('search-recovered'); i.value = ''; i.focus(); return 1; })()`);

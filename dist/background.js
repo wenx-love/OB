@@ -1097,6 +1097,8 @@ class CaptureEngine {
   }
 }
 const NOT_PAUSED = "当前没有处于暂停状态的调用栈（未收到用户断点暂停，或执行已恢复）";
+const STALE_PAUSE = "请求针对的那次暂停已经结束（执行已恢复或停在了下一处断点），没有在新的暂停里求值";
+const PAUSE_CHANGED = "读取期间暂停发生了变化（执行已恢复或停在了下一处断点），结果作废";
 const MAX_SCOPE_VARIABLES = 1e3;
 const MAX_CACHE_ENTRIES = 2e4;
 class ManualCapture {
@@ -1114,6 +1116,11 @@ class ManualCapture {
   options;
   /** 当前暂停的完整 callFrames；恢复执行或页面重置后为 null */
   pausedFrames = null;
+  /**
+   * 暂停编号：每次暂停、恢复、重置都加 1。帧序号只在一次暂停之内有意义，
+   * 用户连续按继续停到下一处断点时，同一个序号会指向另一次暂停的帧，所以求值和读缓存都核对这个编号。
+   */
+  pauseSeq = 0;
   isEnabled() {
     return this.options.enabled;
   }
@@ -1139,10 +1146,12 @@ class ManualCapture {
   /** Debugger.resumed：保存的调用栈失效 */
   onResumed() {
     this.pausedFrames = null;
+    this.pauseSeq++;
   }
   /** 页面刷新 / 调试器断开：保存的调用栈失效 */
   onReset() {
     this.pausedFrames = null;
+    this.pauseSeq++;
   }
   /**
    * 处理用户手动断点触发的暂停事件（不会 resume，不会 step）
@@ -1154,6 +1163,7 @@ class ManualCapture {
       return { handled: false };
     }
     const callFrames = params.callFrames || [];
+    this.pauseSeq++;
     if (callFrames.length === 0) {
       this.pausedFrames = null;
       return { handled: false };
@@ -1191,6 +1201,7 @@ class ManualCapture {
     if (!this.pausedFrames) return { success: false, error: NOT_PAUSED };
     return {
       success: true,
+      pauseId: this.pauseSeq,
       frames: this.pausedFrames.map((cf, index) => this.frameInfo(cf, index))
     };
   }
@@ -1221,11 +1232,15 @@ class ManualCapture {
   /**
    * 在指定帧中求值表达式。
    * frameIndex 优先（按当前暂停调用栈解析出 callFrameId）；只给 callFrameId 时直接使用。
-   * 同时给出且互相矛盾时拒绝。
+   * 同时给出且互相矛盾时拒绝。给了 pauseId 时只在那一次暂停里求值；求值期间暂停变了，结果作废。
    */
   async evaluateOnFrame(target, expression) {
     if (typeof expression !== "string" || expression.trim() === "") {
       return { success: false, error: "表达式不能为空" };
+    }
+    const seq = this.pauseSeq;
+    if (target.pauseId !== void 0 && target.pauseId !== null && target.pauseId !== seq) {
+      return { success: false, error: STALE_PAUSE, stalePause: true };
     }
     let callFrameId = target.callFrameId;
     if (target.frameIndex !== void 0 && target.frameIndex !== null) {
@@ -1239,7 +1254,9 @@ class ManualCapture {
     if (!callFrameId) {
       return { success: false, error: "必须提供 callFrameId 或 frameIndex" };
     }
-    return this.evaluateOnCallFrame(callFrameId, expression);
+    const out = await this.evaluateOnCallFrame(callFrameId, expression);
+    if (this.pauseSeq !== seq) return { success: false, error: PAUSE_CHANGED, stalePause: true };
+    return out;
   }
   /**
    * 在指定 callFrameId 中求值表达式（不 resume，不 step）
@@ -1284,6 +1301,7 @@ class ManualCapture {
     const scriptId = cf.location?.scriptId || "";
     return {
       index,
+      pauseId: this.pauseSeq,
       callFrameId: cf.callFrameId,
       functionName: cf.functionName || "(anonymous)",
       scriptId,
@@ -1318,7 +1336,14 @@ class ManualCapture {
    * 读它的 [[Scopes]]，在闭包里找到缓存变量 cacheName 与（可选）数组变量 arrayName，读出 arrayName[arrayIndex] 与缓存的全部字符串值。
    * 全程只用 Runtime.getProperties 读属性：不调用 getter（访问器属性只返回描述），不执行页面任何代码。
    */
-  async readClosureCache(frameIndex, fnExpression, cacheName, arrayName, arrayIndex) {
+  async readClosureCache(frameIndex, fnExpression, cacheName, arrayName, arrayIndex, pauseId) {
+    const seq = this.pauseSeq;
+    if (pauseId !== void 0 && pauseId !== null && pauseId !== seq) return { success: false, error: STALE_PAUSE, stalePause: true };
+    const out = await this.readClosureCacheNow(frameIndex, fnExpression, cacheName, arrayName, arrayIndex);
+    if (this.pauseSeq !== seq) return { success: false, error: PAUSE_CHANGED, stalePause: true };
+    return out;
+  }
+  async readClosureCacheNow(frameIndex, fnExpression, cacheName, arrayName, arrayIndex) {
     if (!/^[A-Za-z_$][\w$]*$/.test(fnExpression) || !/^[A-Za-z_$][\w$]*$/.test(cacheName) || arrayName !== void 0 && !/^[A-Za-z_$][\w$]*$/.test(arrayName)) {
       return { success: false, error: "函数、缓存或数组名不是普通标识符" };
     }
@@ -2394,14 +2419,14 @@ async function handlePanelCommand(msg, port) {
       }
       case "manual-capture-evaluate": {
         const mc = getOrCreateManualCapture(msg.tabId);
-        const result = await mc.evaluateOnFrame({ callFrameId: msg.callFrameId, frameIndex: msg.frameIndex }, msg.expression);
+        const result = await mc.evaluateOnFrame({ callFrameId: msg.callFrameId, frameIndex: msg.frameIndex, pauseId: msg.pauseId }, msg.expression);
         const response = { ok: true, data: result };
         port.postMessage({ type: "manual-capture-evaluate-response", ...response });
         break;
       }
       case "manual-capture-read-cache": {
         const mc = manualCaptures.get(msg.tabId);
-        const data = mc ? await mc.readClosureCache(msg.frameIndex, msg.fnExpression, msg.cacheName, msg.arrayName, msg.arrayIndex) : { success: false, error: "当前没有处于暂停状态的调用栈（未收到用户断点暂停）" };
+        const data = mc ? await mc.readClosureCache(msg.frameIndex, msg.fnExpression, msg.cacheName, msg.arrayName, msg.arrayIndex, msg.pauseId) : { success: false, error: "当前没有处于暂停状态的调用栈（未收到用户断点暂停）" };
         port.postMessage({ type: "manual-capture-read-cache-response", ok: true, data });
         break;
       }

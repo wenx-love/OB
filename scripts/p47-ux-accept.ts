@@ -4,8 +4,8 @@
 // 检查：
 //   拖动：抽屉高度、两栏分隔条，在文件开头与滚到文件中间两种状态下各做正常拖动与快速拖动，帧间隔 p95 ≤ 34ms；
 //         快速拖动松手后尺寸正好落在最后的鼠标位置（参考线模式：松手才改尺寸）；
-//   同步：按代码位置对齐——滚左栏后右栏顶部是同一段代码；关掉同步手动对齐、再打开同步并滚动，两栏仍对齐；
-//         滚轮滚动期间帧间隔 p95 ≤ 34ms。
+//   同步（2026-11-29 用户要求「两边速度一样」）：滚左栏或右栏时，每一帧两栏移动的距离相同（相差不超过 2px）；
+//         关掉同步手动对齐、再打开同步并滚动，对好的那一行在两栏里仍在同一高度；快速滚轮时 p50 ≤ 17ms、p95 ≤ 50ms。
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -60,22 +60,9 @@ function connect(wsUrl: string): Promise<any> {
 // 帧记录器：rAF 间隔
 const START = `(() => { window.__frames = []; let last = performance.now(); window.__rec = true; const loop = (t) => { window.__frames.push(t - last); last = t; if (window.__rec) requestAnimationFrame(loop); }; requestAnimationFrame(loop); return 1; })()`;
 const STOP = `(() => { window.__rec = false; const f = window.__frames.slice(1).sort((a, b) => a - b); const p = (q) => f.length ? Math.round(f[Math.min(f.length - 1, Math.floor(q * f.length))]) : 0; return { frames: f.length, p50: p(0.5), p95: p(0.95), max: p(1) }; })()`;
-// 两栏顶部附近的对齐检查：在左栏顶部往下 0–15 行里找一行「两栏里都只出现一次」的代码，看它在右栏里离顶部的行数是否相同
-const ALIGN = `(() => {
-  const L = document.getElementById('code-original'), R = document.getElementById('code-recovered');
-  const lt = [...L.querySelectorAll('.line-code')].map((e) => e.textContent.trim());
-  const rt = [...R.querySelectorAll('.line-code')].map((e) => e.textContent.trim());
-  const lh = L.querySelector('tr.code-row').getBoundingClientRect().height, rh = R.querySelector('tr.code-row').getBoundingClientRect().height;
-  const ltop = Math.floor(L.scrollTop / lh + 1e-6), rtop = Math.floor(R.scrollTop / rh + 1e-6);
-  const count = (arr, s) => { let n = 0; for (const x of arr) if (x === s) n++; return n; };
-  for (let k = 0; k < 15; k++) {
-    const s = lt[ltop + k];
-    if (!s || s.length < 12 || count(lt, s) !== 1 || count(rt, s) !== 1) continue;
-    const ri = rt.indexOf(s);
-    return { probe: s.slice(0, 80), leftRow: k, rightRow: ri - rtop, ltop, rtop };
-  }
-  return { probe: null, ltop, rtop };
-})()`;
+// 两栏速度：每一帧记下两栏的 scrollTop，看两栏从开始到每一帧移动的距离是否相同
+const SPEED_START = `(() => { const L = document.getElementById('code-original'), R = document.getElementById('code-recovered'); window.__speed = [[L.scrollTop, R.scrollTop]]; window.__speedRec = true; const loop = () => { window.__speed.push([L.scrollTop, R.scrollTop]); if (window.__speedRec) requestAnimationFrame(loop); }; requestAnimationFrame(loop); return 1; })()`;
+const SPEED_STOP = `(() => { window.__speedRec = false; const s = window.__speed; const [l0, r0] = s[0]; let maxDiff = 0; for (const [l, r] of s) maxDiff = Math.max(maxDiff, Math.abs((l - l0) - (r - r0))); const [l1, r1] = s[s.length - 1]; return { frames: s.length, dl: Math.round(l1 - l0), dr: Math.round(r1 - r0), maxDiff: Math.round(maxDiff * 10) / 10 }; })()`;
 
 async function main(): Promise<void> {
   if (existsSync(OUT)) { console.log('REFUSED: output exists ' + OUT); process.exit(2); }
@@ -187,16 +174,16 @@ async function main(): Promise<void> {
       check(`快速拖动后尺寸落在最后的鼠标位置（${where === 'top' ? '文件开头' : '文件中间'}）`, Math.abs(afterDock - expectDock) <= 2 && Math.abs(afterSplit - expectLeft) <= 2, { afterDock, expectDock, afterSplit, expectLeft });
     }
 
-    // ② 同步：按代码位置对齐
+    // ② 同步：两栏移动相同的距离（2026-11-29 用户要求：两边速度一样）
     const syncOn = async (on: boolean) => {
       const cur = await pn(`document.getElementById('btn-sync-scroll').getAttribute('aria-pressed')`);
       if ((cur === 'true') !== on) await pn(`document.getElementById('btn-sync-scroll').click();1`);
       await sleep(200);
     };
     await syncOn(true);
-    const wheel = async (sel: string, n: number, dy: number) => {
+    const wheel = async (sel: string, n: number, dy: number, gap = 16) => {
       const r: any = await rect(sel);
-      for (let i = 0; i < n; i++) { await b.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: r.x, y: r.y, deltaX: 0, deltaY: dy }, psid); await sleep(16); }
+      for (let i = 0; i < n; i++) { await b.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: r.x, y: r.y, deltaX: 0, deltaY: dy }, psid); await sleep(gap); }
       await sleep(500);
     };
     await pn(`document.getElementById('code-original').scrollTop = 0; document.getElementById('code-recovered').scrollTop = 0; 1`);
@@ -227,8 +214,6 @@ async function main(): Promise<void> {
     }
     out.steps.wheelOff = wheelOff;
     console.log('WHEEL off ' + JSON.stringify(wheelOff) + ' on ' + JSON.stringify(wheelM));
-    const a1: any = await pn(ALIGN);
-    out.steps.wheel = { wheelM, a1 };
     // 每 16ms 滚 240px 远快于人手，只记录；判定用接近真实的快速滚动（每 30ms 滚 120px）
     out.steps.wheelExtreme = wheelM;
     await pn(`document.getElementById('code-original').scrollTop = 0; 1`);
@@ -238,11 +223,22 @@ async function main(): Promise<void> {
     console.log('WHEEL real ' + JSON.stringify(wheelReal));
     // 两栏各约 9 千行同时滚动、同时绘制：大部分帧流畅，约 5% 的帧达到 2–3 个刷新周期。彻底解决要改成只渲染可见行（虚拟列表），留作后续
     check('同步开启时快速滚轮（每 30ms 滚 120px）：大部分帧流畅（p50 ≤ 17ms），偶发慢帧不超过 3 个刷新周期（p95 ≤ 50ms）', wheelReal.p50 <= 17 && wheelReal.p95 <= 50, { wheelReal, extreme: wheelM });
-    check('滚左栏后右栏顶部是同一段代码（同一行在两栏离顶部的行数相差不超过 1）', !!a1.probe && Math.abs(a1.leftRow - a1.rightRow) <= 1, a1);
-    await wheel('#code-recovered', 25, 240);
-    const a2: any = await pn(ALIGN);
-    check('反过来滚右栏，左栏也跟到同一段代码', !!a2.probe && Math.abs(a2.leftRow - a2.rightRow) <= 1, a2);
-    // 用户的操作：关同步、把两栏手动对齐到同一行、再开同步并滚动
+    // 速度：从文件中间开始（两栏都离两端很远），两栏起点故意错开（像断点跳转后各自对准断点行那样），逐帧比较移动距离
+    const speedRun = async (sel: string, n: number, dy: number, gap: number) => { await pn(SPEED_START); await wheel(sel, n, dy, gap); return pn(SPEED_STOP); };
+    await syncOn(false);
+    await pn(`document.getElementById('code-original').scrollTop = 60000; document.getElementById('code-recovered').scrollTop = 64000; 1`);
+    await sleep(500);
+    await syncOn(true);
+    const s1: any = await speedRun('#code-original', 20, 120, 30);
+    out.steps.speedLeft = s1;
+    check('滚左栏：右栏每一帧移动的距离与左栏相同（相差 ≤ 2px）', !!s1 && s1.dl > 1000 && Math.abs(s1.dl - s1.dr) <= 2 && s1.maxDiff <= 2, s1);
+    const s2: any = await speedRun('#code-recovered', 20, -120, 30);
+    out.steps.speedRight = s2;
+    check('滚右栏（往回滚）：左栏每一帧移动的距离与右栏相同（相差 ≤ 2px）', !!s2 && s2.dr < -1000 && Math.abs(s2.dl - s2.dr) <= 2 && s2.maxDiff <= 2, s2);
+    const s3: any = await speedRun('#code-original', 30, 240, 16);
+    out.steps.speedFast = s3;
+    check('快速滚轮（每 16ms 滚 240px）两栏仍一样快（相差 ≤ 2px）', !!s3 && s3.dl > 3000 && Math.abs(s3.dl - s3.dr) <= 2 && s3.maxDiff <= 2, s3);
+    // 用户的操作：关同步、把两栏手动对齐到同一行、再开同步并滚动：对好的那一行在两栏里一起移动，仍在同一高度
     await syncOn(false);
     const manual: any = await pn(`(() => {
       const L = document.getElementById('code-original'), R = document.getElementById('code-recovered');
@@ -253,17 +249,19 @@ async function main(): Promise<void> {
       for (let i = Math.floor(lt.length * 0.6); i < lt.length; i++) {
         const s = lt[i];
         if (s.length < 15 || count(lt, s) !== 1 || count(rt, s) !== 1) continue;
-        L.scrollTop = i * lh; R.scrollTop = rt.indexOf(s) * rh;
+        L.scrollTop = i * lh - 200; R.scrollTop = rt.indexOf(s) * rh - 200;
         return { probe: s.slice(0, 80), left: i, right: rt.indexOf(s) };
       }
       return null;
     })()`);
     await sleep(500);
     await syncOn(true);
-    await wheel('#code-original', 12, 120);
-    const a3: any = await pn(ALIGN);
-    out.steps.manualAlign = { manual, a3 };
-    check('关同步手动对齐后，再开同步滚动：两栏仍对齐在同一段代码', !!manual && !!a3.probe && Math.abs(a3.leftRow - a3.rightRow) <= 1, { manual, a3 });
+    const ROWY = (side: 'L' | 'R', n: number) => `(() => { const pre = document.getElementById(${JSON.stringify(side === 'L' ? 'code-original' : 'code-recovered')}); const row = pre.querySelectorAll('tr.code-row')[${n}]; return Math.round((row.getBoundingClientRect().top - pre.getBoundingClientRect().top) * 10) / 10; })()`;
+    const y0 = manual ? [await pn(ROWY('L', manual.left)), await pn(ROWY('R', manual.right))] : null;
+    const s4: any = await speedRun('#code-original', 12, 120, 30);
+    const y1 = manual ? [await pn(ROWY('L', manual.left)), await pn(ROWY('R', manual.right))] : null;
+    out.steps.manualAlign = { manual, y0, y1, s4 };
+    check('关同步手动对齐后，再开同步滚动：对好的那一行在两栏里一起移动，仍在同一高度（相差 ≤ 2px）', !!manual && !!y0 && !!y1 && Math.abs(y0[0] - y0[1]) <= 2 && Math.abs(y1[0] - y1[1]) <= 2 && Math.abs(y1[0] - y0[0]) > 500, { manual, y0, y1, s4 });
   } catch (e: any) {
     out.fatal = String(e && e.message ? e.message : e);
     console.log('FATAL ' + out.fatal);

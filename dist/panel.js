@@ -36,10 +36,6 @@ function startDrag(start, opts) {
   document.addEventListener("mousemove", move);
   document.addEventListener("mouseup", up);
 }
-let scrollMapper = null;
-function setScrollMapper(fn) {
-  scrollMapper = fn;
-}
 const STORAGE_KEY = "ob_recover_layout_v1";
 const DEFAULT_PREFS = {
   sidebar: "auto",
@@ -218,8 +214,8 @@ function init() {
     renderSidebar();
     renderEditors();
   };
-  let syncLock = false;
   const lastTop = /* @__PURE__ */ new Map();
+  const wantTop = /* @__PURE__ */ new Map();
   const echo = /* @__PURE__ */ new Map();
   const linkScroll = (src, dst) => {
     src.addEventListener(
@@ -232,16 +228,17 @@ function init() {
           echo.delete(src);
           if (Math.abs(src.scrollTop - expected) <= 2) return;
         }
-        if (!prefs.sync || syncLock || codePanels.dataset.layout === "tabs" || codePanels.dataset.syncHold === "1") return;
-        let target = scrollMapper ? scrollMapper(src, dst) : null;
-        if (target === null) target = dst.scrollTop + (src.scrollTop - prev);
-        syncLock = true;
-        dst.scrollTop = target;
-        echo.set(dst, dst.scrollTop);
+        wantTop.delete(src);
+        if (!prefs.sync || codePanels.dataset.layout === "tabs" || codePanels.dataset.syncHold === "1") return;
+        const delta = src.scrollTop - prev;
+        if (delta === 0) return;
+        const max = Math.max(0, dst.scrollHeight - dst.clientHeight);
+        const want = Math.min(max, Math.max(0, (wantTop.get(dst) ?? dst.scrollTop) + delta));
+        const before = dst.scrollTop;
+        dst.scrollTop = want;
+        wantTop.set(dst, want);
         lastTop.set(dst, dst.scrollTop);
-        requestAnimationFrame(() => {
-          syncLock = false;
-        });
+        if (dst.scrollTop !== before) echo.set(dst, dst.scrollTop);
       },
       { passive: true }
     );
@@ -1035,6 +1032,9 @@ function initManualPanel(ctx) {
   const astCache = /* @__PURE__ */ new Map();
   const cachePlans = /* @__PURE__ */ new Map();
   let autoRunning = false;
+  let pauseGen = 0;
+  let doneGen = -1;
+  let driving = false;
   let allChoices = [];
   function request(msg, responseType) {
     const run = () => new Promise((resolve, reject2) => {
@@ -1073,8 +1073,8 @@ function initManualPanel(ctx) {
     pending = null;
     p.resolve(msg);
   }
-  async function evalInFrame(frameIndex, expression) {
-    const r = await request({ type: "manual-capture-evaluate", frameIndex, expression }, "manual-capture-evaluate-response");
+  async function evalInFrame(frame, expression) {
+    const r = await request({ type: "manual-capture-evaluate", frameIndex: frame.index, pauseId: frame.pauseId, expression }, "manual-capture-evaluate-response");
     return r && r.data || { success: false, error: "Background 没有返回结果" };
   }
   function setResult(text) {
@@ -1263,8 +1263,8 @@ function initManualPanel(ctx) {
     const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const plan = planManualCapture(vs, choice.entry, choice.cand.name, choice.call);
     if (!plan.ok) return { ok: false, line: "❌ " + choice.callText + "：" + plan.code + "：" + plan.message };
-    const probe = await evalInFrame(frame.index, plan.bindingProbe);
-    const evaluated = await evalInFrame(frame.index, plan.expression);
+    const probe = await evalInFrame(frame, plan.bindingProbe);
+    const evaluated = await evalInFrame(frame, plan.expression);
     const built = buildManualCapture(plan, probe, evaluated, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + ++seq, timestamp: Date.now() });
     if (!built.ok) {
       if (built.blocked) {
@@ -1318,6 +1318,7 @@ function initManualPanel(ctx) {
     } finally {
       busy = false;
       updateControls();
+      void drive();
     }
   }
   async function readFromCache(frame, script, choice, perPause, quiet = false, rootFirst = false) {
@@ -1333,7 +1334,7 @@ function initManualPanel(ctx) {
     const read = async (name) => {
       const k = name + "|" + r.cacheName;
       if (!perPause.has(k)) {
-        const resp = await request({ type: "manual-capture-read-cache", frameIndex: frame.index, fnExpression: name, cacheName: r.cacheName, arrayName: r.e && r.e.kind === "array" ? r.e.arrayName : void 0, arrayIndex: r.e && r.e.kind === "array" ? r.e.index : void 0 }, "manual-capture-read-cache-response");
+        const resp = await request({ type: "manual-capture-read-cache", frameIndex: frame.index, pauseId: frame.pauseId, fnExpression: name, cacheName: r.cacheName, arrayName: r.e && r.e.kind === "array" ? r.e.arrayName : void 0, arrayIndex: r.e && r.e.kind === "array" ? r.e.index : void 0 }, "manual-capture-read-cache-response");
         perPause.set(k, resp && resp.data || { success: false, error: "Background 没有返回结果" });
       }
       return { name, res: perPause.get(k) };
@@ -1347,7 +1348,7 @@ function initManualPanel(ctx) {
     const value = got.res.entries ? got.res.entries[key] : void 0;
     if (typeof value !== "string") return { ok: false, waiting: true, line: "⏳ " + plan.callText + "：缓存里还没有这组实参的值（本页还没解码过它），保留原调用" };
     const pk = "probe|" + got.name;
-    if (!perPause.has(pk)) perPause.set(pk, await evalInFrame(frame.index, bindingProbeFor(got.name)));
+    if (!perPause.has(pk)) perPause.set(pk, await evalInFrame(frame, bindingProbeFor(got.name)));
     const probe = perPause.get(pk);
     const built = buildManualCapture(plan, probe, { success: true, result: { type: "string", value } }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + ++seq, timestamp: Date.now() });
     if (!built.ok) return { ok: false, line: "❌ " + plan.callText + "：" + built.code + "：" + built.message };
@@ -1356,10 +1357,12 @@ function initManualPanel(ctx) {
     if (!quiet) ctx.log("info", "断点暂停后从解码函数缓存读到：" + plan.callText + " → " + fmt(built.capture.returnValue));
     return { ok: true, line: "✅ " + plan.callText + " → " + fmt(built.capture.returnValue) + "（从 " + got.name + " 的缓存读取，未执行页面代码）" };
   }
-  async function autoAnalyze() {
+  async function autoAnalyze(gen) {
     if (autoRunning || busy || mode !== "manual" || autoBox && !autoBox.checked) return;
     const pc = pausedContextQuiet();
     if (!pc) return;
+    const live = () => gen === pauseGen && paused;
+    let cut = false;
     const targets = choices.filter((c) => c.rank === 0).slice(0, MAX_BATCH_EVAL);
     const vsAll = { scriptId: pc.script.scriptId, source: pc.script.source, url: pc.script.url, startLine: pc.script.startLine, startColumn: pc.script.startColumn };
     const objRanges = objectLiteralRangesForPause(vsAll, pc.frame.location);
@@ -1376,6 +1379,10 @@ function initManualPanel(ctx) {
     const perPause = /* @__PURE__ */ new Map();
     try {
       for (const c of targets) {
+        if (!live()) {
+          cut = true;
+          break;
+        }
         const viaCache = await readFromCache(pc.frame, pc.script, c, perPause);
         const r = viaCache ?? await evalChoice(pc.frame, pc.script, c);
         if (r.ok) ok++;
@@ -1386,7 +1393,11 @@ function initManualPanel(ctx) {
       let depOk = 0;
       let depWait = 0;
       const depFail = [];
-      for (let i = 0; i < deps.length; i++) {
+      for (let i = 0; i < deps.length && !cut; i++) {
+        if (!live()) {
+          cut = true;
+          break;
+        }
         const r = await readFromCache(pc.frame, pc.script, deps[i], perPause, true);
         if (r === null) continue;
         if (r.ok) depOk++;
@@ -1404,7 +1415,11 @@ function initManualPanel(ctx) {
       let restOk = 0;
       let restWait = 0;
       const restFail = [];
-      for (let i = 0; i < rest.length; i++) {
+      for (let i = 0; i < rest.length && !cut; i++) {
+        if (!live()) {
+          cut = true;
+          break;
+        }
         const r = await readFromCache(pc.frame, pc.script, rest[i], perPause, true, true);
         if (r === null) continue;
         if (r.ok) restOk++;
@@ -1421,11 +1436,20 @@ function initManualPanel(ctx) {
       const tRest = performance.now();
       ctx.onCapturesChanged();
       const tNotify = performance.now();
+      const got = ok + depOk + restOk;
+      const superseded = cut && paused;
       let applied = "";
-      if (ok + depOk + restOk > 0 && ctx.autoApply) applied = await ctx.autoApply();
+      if (got > 0 && ctx.autoApply && !superseded) applied = await ctx.autoApply();
       const tApplied = performance.now();
-      ctx.log("info", "自动分析耗时：当前函数 " + Math.round(tTargets - t0) + "ms，对象映射 " + Math.round(tDeps - tTargets) + "ms，其他位置 " + Math.round(tRest - tDeps) + "ms，通知 " + Math.round(tNotify - tRest) + "ms，验证与应用 " + Math.round(tApplied - tNotify) + "ms");
-      setResult(["断点命中后自动分析当前函数：" + targets.length + " 个调用点，" + ok + " 个取得已确认的值。", ...lines, ...depLines, ...restLines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
+      ctx.log("info", "自动分析耗时" + (cut ? "（被打断）" : "") + "：当前函数 " + Math.round(tTargets - t0) + "ms，对象映射 " + Math.round(tDeps - tTargets) + "ms，其他位置 " + Math.round(tRest - tDeps) + "ms，通知 " + Math.round(tNotify - tRest) + "ms，验证与应用 " + Math.round(tApplied - tNotify) + "ms");
+      if (superseded) {
+        ctx.log("info", "页面停在了下一处断点，上一处断点的分析提前结束（已取得 " + got + " 个值，随新断点的分析一起应用）");
+        setResult("上一处断点的分析提前结束：页面已经停在下一处断点，已取得的 " + got + " 个值会随新断点的分析一起应用。正在分析新的断点…");
+      } else if (cut) {
+        setResult(["执行已恢复，断点处的分析提前结束：已取得 " + got + " 个值。", ...lines, ...depLines, ...restLines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
+      } else {
+        setResult(["断点命中后自动分析当前函数：" + targets.length + " 个调用点，" + ok + " 个取得已确认的值。", ...lines, ...depLines, ...restLines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
+      }
     } catch (e) {
       setResult(["❌ 自动分析出错：" + errText(e), ...lines].join(NL));
     } finally {
@@ -1469,21 +1493,41 @@ function initManualPanel(ctx) {
     } finally {
       busy = false;
       updateControls();
+      void drive();
     }
   }
   function applyMode(next) {
     mode = next;
     modeSel.value = next;
   }
+  async function drive() {
+    if (driving) return;
+    driving = true;
+    try {
+      while (paused && doneGen !== pauseGen && !busy) {
+        const gen = pauseGen;
+        await refresh(true);
+        if (gen !== pauseGen) continue;
+        await autoAnalyze(gen);
+        if (gen !== pauseGen) continue;
+        doneGen = gen;
+        if (paused && mode === "manual" && frames.length > 0) ctx.revealPause?.(frames[0]);
+      }
+    } catch (e) {
+      ctx.log("error", "断点处的自动分析出错：" + errText(e));
+    } finally {
+      driving = false;
+    }
+  }
   function onPaused(info) {
+    pauseGen++;
     paused = true;
     renderState();
     setInfo("收到暂停（" + info.reason + "），正在读取调用栈…");
-    void refresh(true).then(() => autoAnalyze()).finally(() => {
-      if (paused && mode === "manual" && frames.length > 0) ctx.revealPause?.(frames[0]);
-    });
+    void drive();
   }
   function onResumed() {
+    pauseGen++;
     ctx.clearPause?.();
     const was = paused || frames.length > 0;
     paused = false;
@@ -2555,69 +2599,6 @@ const pauseResizeObserver = new ResizeObserver((entries) => {
 });
 pauseResizeObserver.observe(codeOriginal);
 pauseResizeObserver.observe(codeRecovered);
-function paneOrigins(pre) {
-  const s = activeScript;
-  if (!s) return null;
-  if (pre === codeRecovered) return typeof s.recovered === "string" && Array.isArray(s._recoveredOrigins) ? s._recoveredOrigins : null;
-  if (s._formatted) return Array.isArray(s._formattedOrigins) ? s._formattedOrigins : null;
-  if (!s._rawOrigins) s._rawOrigins = lineStartOffsets(s.source);
-  return s._rawOrigins;
-}
-const originIndex = /* @__PURE__ */ new WeakMap();
-function indexOf(origins) {
-  let idx = originIndex.get(origins);
-  if (idx) return idx;
-  const pairs = [];
-  origins.forEach((o, i) => {
-    if (o >= 0) pairs.push([o, i]);
-  });
-  pairs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const offs = [];
-  const lines = [];
-  for (const [o, i] of pairs) {
-    if (offs.length && offs[offs.length - 1] === o) continue;
-    offs.push(o);
-    lines.push(i);
-  }
-  idx = { offs, lines };
-  originIndex.set(origins, idx);
-  return idx;
-}
-const rowHeightCache = /* @__PURE__ */ new WeakMap();
-function rowHeightOf(pre) {
-  const row = pre.querySelector("tr.code-row");
-  if (!row) return 0;
-  let h = rowHeightCache.get(row);
-  if (!h) {
-    h = row.getBoundingClientRect().height;
-    if (h) rowHeightCache.set(row, h);
-  }
-  return h || 0;
-}
-function mapPaneScroll(src, dst) {
-  const so = paneOrigins(src);
-  const dO = paneOrigins(dst);
-  if (!so || !dO) return null;
-  const sh = rowHeightOf(src);
-  const dh = rowHeightOf(dst);
-  if (!sh || !dh) return null;
-  const pos = src.scrollTop / sh;
-  const i0 = Math.min(so.length - 1, Math.floor(pos));
-  let k = i0;
-  while (k >= 0 && k > i0 - 200 && so[k] < 0) k--;
-  if (k < 0 || so[k] < 0) return null;
-  const { offs, lines } = indexOf(dO);
-  let lo = 0;
-  let hi = offs.length - 1;
-  if (hi < 0 || offs[0] > so[k]) return null;
-  while (lo < hi) {
-    const mid = lo + hi + 1 >> 1;
-    if (offs[mid] <= so[k]) lo = mid;
-    else hi = mid - 1;
-  }
-  return (lines[lo] + (pos - k)) * dh;
-}
-setScrollMapper((src, dst) => mapPaneScroll(src, dst));
 function applyPauseMark(script, scroll) {
   clearPauseRows();
   const none = { original: false, recovered: false };
