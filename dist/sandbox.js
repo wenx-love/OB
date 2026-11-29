@@ -2360,6 +2360,12 @@ async function buildRestoredView(script, dry, opts = {}) {
             want.delete(o.offset);
             const declFn = b.scope.getFunctionParent();
             const declEnd = b.path.parentPath?.node?.end ?? b.path.node.end;
+            const declStmt = b.path.parentPath?.isVariableDeclaration() ? b.path.parentPath : null;
+            const afterDecl = (p) => {
+              if (!declStmt || typeof declStmt.listKey !== "string") return false;
+              const holder = p.findParent((x) => x.parentPath === declStmt.parentPath && x.listKey === declStmt.listKey);
+              return !!holder && typeof holder.key === "number" && holder.key > declStmt.key;
+            };
             let count = 0;
             for (const r of b.referencePaths) {
               const rn = r.node;
@@ -2369,8 +2375,8 @@ async function buildRestoredView(script, dry, opts = {}) {
               if (fn && fn.scope !== declFn) {
                 let top = fn;
                 while (top.getFunctionParent() && top.getFunctionParent().scope !== declFn) top = top.getFunctionParent();
-                safe = !top.isFunctionDeclaration() && top.node.start > declEnd;
-              } else safe = rn.start > declEnd && !r.findParent((x) => x.isLoop() && x.node.start < declEnd);
+                safe = !top.isFunctionDeclaration() && top.node.start > declEnd && afterDecl(top);
+              } else safe = rn.start > declEnd && afterDecl(r) && !r.findParent((x) => x.isLoop() && x.node.start < declEnd);
               if (!safe) continue;
               r.replaceWith(f.kind === "number" ? libExports.numericLiteral(Number(f.value)) : libExports.stringLiteral(f.value));
               count++;

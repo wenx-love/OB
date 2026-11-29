@@ -203,7 +203,7 @@ async function main(): Promise<void> {
       const shapeOk = typeof sign === 'string' && sign === 'q7Zp2LmN4xR8sT1v-' + got.json.TimesTamp + '-Signature' && mask(refResult) === mask(sign);
       check(tag + '：继续运行后页面照常发出 POST /api/GetPageList，签名的形状与 node:vm 里运行同一份脚本一致（页面执行的仍是原始脚本）', !!res && received.length === 1 && shapeOk, { res, keys: got?.json ? Object.keys(got.json) : null, signShape: mask(sign), vm: mask(refResult) });
       act(tag + '：（请求发出后不点任何按钮，只看右栏）');
-      const rec = await until(async () => { const p: any = await pn(PANES); return p && /原名 _0x4e/.test(String(p.rec)) ? String(p.rec) : null; }, 20000, 400);
+      const rec = await until(async () => { const p: any = await pn(PANES); return p && /原名 _0x4e：值等于/.test(String(p.rec)) ? String(p.rec) : null; }, 20000, 400);
       const panes2: any = await pn(PANES);
       const R = String(rec ?? '');
       const lineOf = (re: RegExp) => R.split('\n').find((l) => re.test(l)) ?? null;
