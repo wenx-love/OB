@@ -192,6 +192,15 @@ function stateOf(pre) {
   states.set(pre, st);
   pre.tabIndex = 0;
   pre.addEventListener("keydown", (e) => onKey(st, e));
+  pre.addEventListener("click", (e) => {
+    const td = e.target?.closest?.("td.line-code");
+    const tr = td?.parentElement;
+    if (!td || !tr || !tr.classList.contains("folded") || e.button !== 0) return;
+    const r = document.createRange();
+    r.selectNodeContents(td);
+    if (e.clientX <= r.getBoundingClientRect().right + 2) return;
+    selectFoldBlock(st, Number(tr.dataset.ln));
+  });
   pre.addEventListener("mousedown", (e) => {
     const td = e.target?.closest?.("td.line-num");
     const tr = td?.parentElement;
@@ -408,6 +417,15 @@ function applyFolds(st) {
   st.measured = false;
   measure(st);
   refreshCaret();
+}
+function selectFoldBlock(st, line) {
+  const f = st.folds.get(line);
+  const sel = window.getSelection();
+  if (!f || !sel || st.code === null) return;
+  const text = st.code.slice(st.starts[line], lineEnd(st, line));
+  const a = domFromPos(st, line, text.length - text.trimStart().length);
+  const b = domFromPos(st, f.end, lineLen(st, f.end));
+  if (a && b) sel.setBaseAndExtent(a.node, a.offset, b.node, b.offset);
 }
 function revealLine(pre, line) {
   const st = states.get(pre);
@@ -806,8 +824,10 @@ function onCopy(e) {
   for (const st of states.values()) {
     if (st.code === null || !st.pre.contains(r.startContainer) || !st.pre.contains(r.endContainer)) continue;
     const a = posFromDom(st, r.startContainer, r.startOffset);
-    const b = posFromDom(st, r.endContainer, r.endOffset);
+    let b = posFromDom(st, r.endContainer, r.endOffset);
     if (!a || !b) return;
+    const fb = st.folded.has(b.line) ? st.folds.get(b.line) : void 0;
+    if (fb && b.col >= lineLen(st, b.line)) b = { line: fb.end, col: lineLen(st, fb.end) };
     const from = st.starts[a.line] + Math.min(a.col, lineLen(st, a.line));
     const to = st.starts[b.line] + Math.min(b.col, lineLen(st, b.line));
     e.clipboardData.setData("text/plain", st.code.slice(from, to));
@@ -4621,7 +4641,7 @@ for (const pre of [codeOriginal, codeRecovered]) {
   pre.addEventListener("click", (e) => {
     const td = e.target?.closest?.("td.line-code");
     const list = td ? constOfTd.get(td) : void 0;
-    if (!td || !list || !td.getAttribute("data-inline")) return;
+    if (!td || !list || !td.getAttribute("data-inline") || td.parentElement?.classList.contains("folded")) return;
     const r = document.createRange();
     r.selectNodeContents(td);
     if (e.clientX <= r.getBoundingClientRect().right + 2) return;

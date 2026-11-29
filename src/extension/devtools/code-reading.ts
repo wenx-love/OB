@@ -63,6 +63,16 @@ function stateOf(pre: HTMLPreElement): PaneState {
   states.set(pre, st);
   pre.tabIndex = 0;
   pre.addEventListener('keydown', (e) => onKey(st!, e));
+  // 点折叠行行尾的「⋯ N 行 }」：选中整个折叠块（从这一行开头到被折叠部分的最后一行），Ctrl+C 即可复制
+  pre.addEventListener('click', (e) => {
+    const td = (e.target as Element | null)?.closest?.('td.line-code');
+    const tr = td?.parentElement as HTMLTableRowElement | null;
+    if (!td || !tr || !tr.classList.contains('folded') || e.button !== 0) return;
+    const r = document.createRange();
+    r.selectNodeContents(td);
+    if (e.clientX <= r.getBoundingClientRect().right + 2) return;
+    selectFoldBlock(st!, Number(tr.dataset.ln));
+  });
   // 行号格上点一下：折叠 / 展开这一行开始的块
   pre.addEventListener('mousedown', (e) => {
     const td = (e.target as Element | null)?.closest?.('td.line-num');
@@ -280,6 +290,17 @@ function applyFolds(st: PaneState): void {
   st.measured = false;
   measure(st);
   refreshCaret();
+}
+
+/** 选中折叠行开始的整个块：从这一行的第一个非空白字符到被折叠部分最后一行的行尾 */
+function selectFoldBlock(st: PaneState, line: number): void {
+  const f = st.folds.get(line);
+  const sel = window.getSelection();
+  if (!f || !sel || st.code === null) return;
+  const text = st.code.slice(st.starts[line], lineEnd(st, line));
+  const a = domFromPos(st, line, text.length - text.trimStart().length);
+  const b = domFromPos(st, f.end, lineLen(st, f.end));
+  if (a && b) sel.setBaseAndExtent(a.node, a.offset, b.node, b.offset);
 }
 
 /** 断点跳转、搜索跳转等要显示某一行时：展开包住它的折叠 */
@@ -689,8 +710,12 @@ function onCopy(e: ClipboardEvent): void {
   for (const st of states.values()) {
     if (st.code === null || !st.pre.contains(r.startContainer) || !st.pre.contains(r.endContainer)) continue;
     const a = posFromDom(st, r.startContainer, r.startOffset);
-    const b = posFromDom(st, r.endContainer, r.endOffset);
+    let b = posFromDom(st, r.endContainer, r.endOffset);
     if (!a || !b) return;
+    // 2026-11-29 用户：折叠后光标只能到折叠行的 { 后面，复制不到被折叠的部分。
+    // 选区终点在折叠行的行尾时，复制一直延伸到被折叠部分的最后一行（含收尾的 }）
+    const fb = st.folded.has(b.line) ? st.folds.get(b.line) : undefined;
+    if (fb && b.col >= lineLen(st, b.line)) b = { line: fb.end, col: lineLen(st, fb.end) };
     const from = st.starts[a.line] + Math.min(a.col, lineLen(st, a.line));
     const to = st.starts[b.line] + Math.min(b.col, lineLen(st, b.line));
     e.clipboardData.setData('text/plain', st.code.slice(from, to));

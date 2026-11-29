@@ -903,7 +903,7 @@ for (const pre of [codeOriginal, codeRecovered]) {
   pre.addEventListener('click', (e: MouseEvent) => {
     const td = (e.target as Element | null)?.closest?.('td.line-code');
     const list = td ? constOfTd.get(td) : undefined;
-    if (!td || !list || !td.getAttribute('data-inline')) return;
+    if (!td || !list || !td.getAttribute('data-inline') || td.parentElement?.classList.contains('folded')) return;
     // 只认点在行尾说明上（代码文字右边）
     const r = document.createRange();
     r.selectNodeContents(td);
