@@ -377,7 +377,7 @@ async function refreshRestoredView(script: Script, rt?: RuntimeForView): Promise
   viewSeqOf.set(script, seq);
   const runtime = rt ?? await runtimeForView(script);
   // 第 3 项：断点时为 eval 字符串里的调用查到的值（页面缓存或已核对的沙箱），用于 eval 后面的注释
-  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url) });
+  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedValuesFor(script) });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   (script as any)._recoveredOrigins = view.lineOrigins;
@@ -677,6 +677,16 @@ function scheduleSemanticRefresh(url: string): void {
     // 只重算已经有还原视图的脚本；其余脚本下次打开时带上证据
     for (const sc of scripts) if (sc.url === url && sc.recovered) void refreshRestoredView(sc).catch(() => { /* 下次刷新再算 */ });
   }, 150);
+}
+
+/** 已读到值的加密相关定值（交给还原视图把读取处换成值；被截断的不换） */
+function fixedValuesFor(script: Script): { declStart: number; value: string; kind: 'string' | 'number' }[] {
+  const m = constValuesByUrl.get(script.url);
+  const cs = ((script as any)._cryptoConstants ?? []) as { declStart: number }[];
+  if (!m || !cs.length) return [];
+  const out: { declStart: number; value: string; kind: 'string' | 'number' }[] = [];
+  for (const c of cs) { const v = m.get(c.declStart); if (v && !v.truncated) out.push({ declStart: c.declStart, value: v.value, kind: v.kind }); }
+  return out;
 }
 
 function semanticPlanFor(url: string) {
@@ -2339,8 +2349,16 @@ manualPanel = initManualPanel({
   setConstValues: (url, list) => {
     let m = constValuesByUrl.get(url);
     if (!m) { m = new Map(); constValuesByUrl.set(url, m); }
-    for (const v of list) if (m.size < 5000 || m.has(v.declStart)) m.set(v.declStart, { value: v.value, kind: v.kind, truncated: v.truncated });
+    // 新读到某个加密相关定值时，重算还原视图把读取处换成值（用户：「定值能直接替换掉吗」）
+    const sc: any = scripts.find((x) => x.url === url && (x as any)._cryptoConstants);
+    const fixedAt = new Set<number>((sc?._cryptoConstants ?? []).map((c: any) => c.declStart));
+    let fresh = false;
+    for (const v of list) {
+      if (fixedAt.has(v.declStart) && !v.truncated && m.get(v.declStart)?.value !== v.value) fresh = true;
+      if (m.size < 5000 || m.has(v.declStart)) m.set(v.declStart, { value: v.value, kind: v.kind, truncated: v.truncated });
+    }
     decorateInline();
+    if (fresh) scheduleSemanticRefresh(url);
   },
   // 断点时两栏行尾显示变量此刻的值
   showPauseValues: (url, info) => {

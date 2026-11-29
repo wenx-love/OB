@@ -178,12 +178,17 @@ async function main(): Promise<void> {
       const KEY = 'k16-fixed-key-from-config-0123456789';
       const keyShort = JSON.stringify(KEY.slice(0, 28)).slice(0, -1) + '…"';
       const has = (list: any[], codeRe: RegExp, tail: string) => Array.isArray(list) && list.some((x) => codeRe.test(x.code) && x.tail.includes(tail));
-      check('断点时两栏出现 key 文本的行行尾显示定值，太长用省略号（右栏用阅读名 keyText，左栏用原名）', !!t1 && has(t1.right, /^var keyText = /, 'keyText = ' + keyShort + '（定值）') && has(t1.right, /^var key = CryptoJS\.enc\.Utf8\.parse\(keyText\)/, 'keyText = ' + keyShort + '（定值）') && has(t1.left, /_0x528173 = \[/, '_0x528173 = ' + keyShort + '（定值）') && has(t1.left, /CryptoJS\.enc\.Utf8\.parse\(_0x528173\)/, '_0x528173 = ' + keyShort + '（定值）'), t1);
-      check('短的定值（iv 文本 16 个字符）完整显示，不加省略号', !!t1 && has(t1.right, /^var iv = CryptoJS\.enc\.Utf8\.parse\(ivText\)/, 'ivText = "iv16-fixed-iv-xx"（定值）'), t1 && t1.right);
+      check('断点时两栏的定值显示：右栏声明行行尾 keyText = 值（太长用省略号），左栏出现 _0x528173 的行行尾都显示', !!t1 && has(t1.right, /^var keyText = /, 'keyText = ' + keyShort + '（定值）') && has(t1.left, /_0x528173 = \[/, '_0x528173 = ' + keyShort + '（定值）') && has(t1.left, /CryptoJS\.enc\.Utf8\.parse\(_0x528173\)/, '_0x528173 = ' + keyShort + '（定值）'), t1);
+      // 用户：「定值能直接替换掉吗」——右栏读取定值的地方直接换成值（断点读到值后右栏重算）
+      const recFixed: any = await until(async () => { const pz: any = await pn(PANES); const r = String(pz?.rec ?? ''); return r.includes('CryptoJS.enc.Utf8.parse(' + JSON.stringify(KEY) + ')') ? r : null; }, 15000, 400);
+      const R0 = String(recFixed ?? '');
+      st.replaced = R0.split('\n').filter((l) => /Utf8\.parse\(|var keyText|ivText =/.test(l)).map((l) => l.trim().slice(0, 140));
+      check('右栏把读取定值的地方直接换成值（parse("k16-…") 与 parse("iv16-…")），声明 var keyText = … 保留', !!recFixed && R0.includes('CryptoJS.enc.Utf8.parse("iv16-fixed-iv-xx")') && /var keyText = \["k16-fixed-key"/.test(R0) && !/parse\(keyText\)|parse\(ivText\)/.test(R0), st.replaced);
+      check('短的定值（iv 文本 16 个字符）完整显示，不加省略号', !!t1 && has(t1.right, /^ivText = /, 'ivText = "iv16-fixed-iv-xx"（定值）'), t1 && t1.right);
       // 点右栏 key 那一行行尾的说明：上方弹出完整值
       // 等断点分析结束（结束时会把两栏跳回断点行、横向滚回最左），再把那一行放进可视区（直接设滚动位置，不用 scrollIntoView 触发同步），量完立刻点
       await sleep(1500);
-      const pos: any = await pn("(() => { const td = [...document.querySelectorAll('#code-recovered td.line-code[data-inline]')].find((t) => /^\\s*var key = /.test(t.textContent)); const pre = document.getElementById('code-recovered'); const pr = pre.getBoundingClientRect(); pre.scrollTop += td.getBoundingClientRect().top - pr.top - 120; const r = document.createRange(); r.selectNodeContents(td); let rr = r.getBoundingClientRect(); if (rr.right + 80 > pr.right) { pre.scrollLeft += rr.right + 80 - pr.right + 20; rr = r.getBoundingClientRect(); } const tr = td.getBoundingClientRect(); return { x: rr.right + 30, y: tr.top + tr.height / 2, rowTop: tr.top }; })()");
+      const pos: any = await pn("(() => { const td = [...document.querySelectorAll('#code-recovered td.line-code[data-inline]')].find((t) => /^\\s*var keyText = /.test(t.textContent)); const pre = document.getElementById('code-recovered'); const pr = pre.getBoundingClientRect(); pre.scrollTop += td.getBoundingClientRect().top - pr.top - 120; const r = document.createRange(); r.selectNodeContents(td); let rr = r.getBoundingClientRect(); if (rr.right + 80 > pr.right) { pre.scrollLeft += rr.right + 80 - pr.right + 20; rr = r.getBoundingClientRect(); } const tr = td.getBoundingClientRect(); return { x: rr.right + 30, y: tr.top + tr.height / 2, rowTop: tr.top }; })()");
 
       await b.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pos.x, y: pos.y, buttons: 0 }, psid);
       await b.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pos.x, y: pos.y, button: 'left', buttons: 1, clickCount: 1 }, psid);
@@ -204,7 +209,7 @@ async function main(): Promise<void> {
       await sleep(600);
       const t2: any = await pn(TAILS);
       st.resumed = t2;
-      check('继续运行后定值仍显示（定值在整个页面期间不变）', !!t2 && has(t2.right, /^var key = /, 'keyText = ' + keyShort + '（定值）') && has(t2.left, /CryptoJS\.enc\.Utf8\.parse\(_0x528173\)/, '（定值）'), t2);
+      check('继续运行后定值仍显示（定值在整个页面期间不变），右栏仍是换成值的写法', !!t2 && has(t2.right, /^var keyText = /, 'keyText = ' + keyShort + '（定值）') && has(t2.left, /CryptoJS\.enc\.Utf8\.parse\(_0x528173\)/, '（定值）') && String((await pn(PANES))?.rec ?? '').includes('CryptoJS.enc.Utf8.parse(' + JSON.stringify(KEY) + ')'), t2);
       check('页面结果与 node:vm 运行原始脚本一致（页面执行的仍是原始脚本）', res === refResult, { page: res, vm: refResult });
     }
   } catch (e: any) {

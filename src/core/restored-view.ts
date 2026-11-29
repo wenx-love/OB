@@ -39,7 +39,7 @@ import { inlineReadOnlyObjects, type ObjectRejection } from './transforms/read-o
 import type { File } from '@babel/types';
 import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from './eval-annotate.js';
 import { applySemanticNames, moveNotesToLineEnd, type SemanticPlanItem } from './semantic-names.js';
-import { apiRoleNames } from './api-roles.js';
+import { apiRoleNames, isFixedBinding } from './api-roles.js';
 import { getScriptAst } from './capture-validation.js';
 
 export type RestoredViewRule =
@@ -53,7 +53,8 @@ export type RestoredViewRule =
   | 'object-constant'
   | 'object-proxy-call'
   | 'eval-annotation'
-  | 'semantic-name';
+  | 'semantic-name'
+  | 'fixed-value';
 
 export interface RestoredViewChange {
   kind: 'runtime' | 'static';
@@ -125,7 +126,7 @@ interface RawChange {
   replaced: string;
 }
 
-export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[] } = {}): Promise<RestoredView> {
+export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' }[] } = {}): Promise<RestoredView> {
   const source = script.source;
   const sourceHash = await computeScriptHash(source);
 
@@ -238,6 +239,56 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     }
   }
 
+  // 按加密库参数约定起名要在定值替换之前算（替换后 parse("值") 就看不出它来自哪个变量）
+  let apiItems: ReturnType<typeof apiRoleNames> = [];
+  try { apiItems = apiRoleNames(ast as any, mapStart); } catch { apiItems = []; }
+  // 3a. 2026-11-29 用户：「_0x528173 这些定值能直接替换掉吗」。断点时读到值的定值（从未重新赋值、不是形参、声明在只执行一次的 IIFE 里），
+  // 把读取它的地方换成值；声明保留（面板在行尾显示值）。只换不会早于赋值执行的位置：嵌套函数里的（IIFE 赋完值后才会被调用——
+  // 函数声明会被提升、可能在赋值前就被调用，里面的读取不换），以及同一函数里声明语句之后的。值过长（>120 字符）不换
+  const fixedApplied: { declStart: number; name: string; count: number }[] = [];
+  if (opts.fixedValues && opts.fixedValues.length) {
+    const want = new Map<number, { value: string; kind: 'string' | 'number' }>();
+    for (const f of opts.fixedValues) if (f.value.length <= 120) want.set(f.declStart, f);
+    if (want.size) {
+      traverse(ast as any, {
+        Scope(q: any) {
+          for (const b of Object.values(q.scope.bindings) as any[]) {
+            const st = b.identifier.start;
+            if (typeof st !== 'number') continue;
+            const o = mapStart(st);
+            const f = o.exact ? want.get(o.offset) : undefined;
+            if (!f || !isFixedBinding(b)) continue;
+            want.delete(o.offset);
+            const declFn = b.scope.getFunctionParent();
+            const declEnd = (b.path.parentPath?.node?.end ?? b.path.node.end) as number;
+            let count = 0;
+            for (const r of b.referencePaths) {
+              const rn = r.node;
+              if (r.parentPath?.isUnaryExpression({ operator: 'typeof' }) || typeof rn.start !== 'number') continue;
+              const fn = r.getFunctionParent();
+              let safe = false;
+              if (fn && fn.scope !== declFn) {
+                // 嵌套函数：包着它、直接属于声明作用域的那个函数要写在声明之后，或是函数表达式（赋值后才可能被调用）
+                let top = fn;
+                while (top.getFunctionParent() && top.getFunctionParent()!.scope !== declFn) top = top.getFunctionParent()!;
+                // 函数声明会被提升，写在后面也可能在赋值前被调用：不换；函数表达式要写在声明之后
+                safe = !top.isFunctionDeclaration() && (top.node.start as number) > declEnd;
+              } else safe = rn.start > declEnd && !r.findParent((x: any) => x.isLoop() && (x.node.start as number) < declEnd);
+              if (!safe) continue;
+              r.replaceWith(f.kind === 'number' ? t.numericLiteral(Number(f.value)) : t.stringLiteral(f.value));
+              count++;
+            }
+            if (count) fixedApplied.push({ declStart: o.offset, name: b.identifier.name, count });
+          }
+        },
+      } as any);
+      for (const a of fixedApplied) {
+        const pos = toLineCol(origLines, a.declStart);
+        changes.push({ kind: 'runtime', rule: 'fixed-value', line: pos.line, column: pos.column, exact: true, original: a.name, replaced: '定值（断点时读到），' + a.count + ' 处读取换成了值' });
+      }
+    }
+  }
+
   // 3b. Phase 6：分支条件的还原写法（在语义改名之前取，名字还是原名）
   const conditionTexts: Record<string, string> = {};
   traverse(ast as any, {
@@ -254,8 +305,6 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   // 4. Phase 5：线上请求证据支持的变量改成字段名，声明处注明原名与证据；证据不足的只加注释（见 semantic-names.ts）
   const semanticRenames: RestoredView['semanticRenames'] = [];
   // 语义还原：按加密库的参数约定起名（整份脚本，不需要断点）。线上证据优先；同一个变量上的「按代码结构」推测让位给它
-  let apiItems: ReturnType<typeof apiRoleNames> = [];
-  try { apiItems = apiRoleNames(ast as any, mapStart); } catch { apiItems = []; }
   const plan0 = opts.semanticPlan ?? [];
   const wireAt = new Set(plan0.filter((p) => p.status !== 'structural').map((p) => p.declStart));
   const apiAt = new Set(apiItems.map((a) => a.declStart));

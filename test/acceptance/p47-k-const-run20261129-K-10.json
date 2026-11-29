@@ -1,0 +1,314 @@
+{
+  "schema": "ob-recover.const-accept/1",
+  "runNo": "20261129-K-10",
+  "startedAt": "2026-11-29T15:54:39.312Z",
+  "note": "local controlled pages; no website access",
+  "dist": {
+    "background.js": "729234f223038d2bae555ffd2e3b17d879ef381f2be7a6411e448dcff61c80b6",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "38380e8e7c0550f7aef49d0a9ca63dc7b47687c44207be7120424fd5b1cdd68f",
+    "sandbox.js": "42bffbd61c941c0a012cadbef2e71a56bbf85b91702b3a8f8366f09b3e109306"
+  },
+  "userActions": [
+    {
+      "t": "2026-11-29T15:54:51.349Z",
+      "what": "点「连接」"
+    },
+    {
+      "t": "2026-11-29T15:54:51.660Z",
+      "what": "已连接；打开 crypto-case 并选中脚本"
+    },
+    {
+      "t": "2026-11-29T15:54:52.494Z",
+      "what": "点「还原」"
+    },
+    {
+      "t": "2026-11-29T15:54:52.919Z",
+      "what": "在 Sources 第 22 行下普通断点，操作页面"
+    },
+    {
+      "t": "2026-11-29T15:54:53.853Z",
+      "what": "（不点任何按钮，只看面板）"
+    },
+    {
+      "t": "2026-11-29T15:54:56.369Z",
+      "what": "在 Sources 点继续运行"
+    }
+  ],
+  "checks": [
+    {
+      "name": "选中脚本后还原视图认出加密相关的定值（key 文本、iv 文本），断点前还没有值",
+      "pass": true,
+      "actual": {
+        "analysed": "{\"kind\":\"ok\",\"scriptId\":\"8\"}",
+        "cs0": {
+          "consts": [
+            {
+              "declStart": 569,
+              "original": "_0x528173",
+              "name": "keyText"
+            },
+            {
+              "declStart": 636,
+              "original": "_0x33afe2",
+              "name": "ivText"
+            }
+          ],
+          "known": 0
+        }
+      }
+    },
+    {
+      "name": "页面停在用户的断点上",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "_0x2a5b01",
+          "line": 21,
+          "col": 21
+        }
+      }
+    },
+    {
+      "name": "断点时两栏的定值显示：右栏声明行行尾 keyText = 值（太长用省略号），左栏出现 _0x528173 的行行尾都显示",
+      "pass": true,
+      "actual": {
+        "left": [
+          {
+            "code": "var _0x528173 = [\"k16-fixed-key\", \"-from-config-0123456789\"].join(\"\"),",
+            "tail": "_0x528173 = \"k16-fixed-key-from-config-01…\"（定值）"
+          },
+          {
+            "code": "_0x33afe2 = [\"iv16-fixed\", \"-iv-xx\"].join(\"\");",
+            "tail": "_0x33afe2 = \"iv16-fixed-iv-xx\"（定值）"
+          },
+          {
+            "code": "var _0x500445 = CryptoJS.enc.Utf8.parse(_0x528173);",
+            "tail": "_0x528173 = \"k16-fixed-key-from-config-01…\"（定值）, _0x500445 = \"Utf8<k16-fixed-key-from-config-012345678…\""
+          },
+          {
+            "code": "var _0x112ea0 = CryptoJS.enc.Utf8.parse(_0x33afe2);",
+            "tail": "_0x33afe2 = \"iv16-fixed-iv-xx\"（定值）, _0x112ea0 = \"Utf8<iv16-fixed-iv-xx>\""
+          }
+        ],
+        "right": [
+          {
+            "code": "var keyText = [\"k16-fixed-key\", \"-from-config-0123456789\"].join(\"\"), /",
+            "tail": "keyText = \"k16-fixed-key-from-config-01…\"（定值）"
+          },
+          {
+            "code": "ivText = [\"iv16-fixed\", \"-iv-xx\"].join(\"\"); // 原名 _0x33afe2，按加密库的参数约定：",
+            "tail": "ivText = \"iv16-fixed-iv-xx\"（定值）"
+          },
+          {
+            "code": "var key = CryptoJS.enc.Utf8.parse(keyText); // 原名 _0x500445，按加密库的参数约定：",
+            "tail": "keyText = \"k16-fixed-key-from-config-01…\"（定值）, key = \"Utf8<k16-fixed-key-from-config-012345678…\""
+          },
+          {
+            "code": "var iv = CryptoJS.enc.Utf8.parse(ivText); // 原名 _0x112ea0，按加密库的参数约定：Cr",
+            "tail": "ivText = \"iv16-fixed-iv-xx\"（定值）, iv = \"Utf8<iv16-fixed-iv-xx>\""
+          }
+        ]
+      }
+    },
+    {
+      "name": "右栏把读取定值的地方直接换成值（parse(\"k16-…\") 与 parse(\"iv16-…\")），声明 var keyText = … 保留",
+      "pass": true,
+      "actual": [
+        "var keyText = [\"k16-fixed-key\", \"-from-config-0123456789\"].join(\"\"), // 原名 _0x528173，按加密库的参数约定：CryptoJS.AES.decrypt 的 key（第 2 个参数） 经 CryptoJ",
+        "ivText = [\"iv16-fixed\", \"-iv-xx\"].join(\"\"); // 原名 _0x33afe2，按加密库的参数约定：CryptoJS.AES.decrypt 的 iv（配置 iv） 经 CryptoJS.enc.Utf8.parse 转换前的文本；外层变量",
+        "var key = CryptoJS.enc.Utf8.parse(\"k16-fixed-key-from-config-0123456789\"); // 原名 _0x500445，按加密库的参数约定：CryptoJS.AES.decrypt 的 key（第 2 个参数）；由固定",
+        "var iv = CryptoJS.enc.Utf8.parse(\"iv16-fixed-iv-xx\"); // 原名 _0x112ea0，按加密库的参数约定：CryptoJS.AES.decrypt 的 iv（配置 iv）；由固定不变的 _0x33afe2（外层变量）转换而来，"
+      ]
+    },
+    {
+      "name": "短的定值（iv 文本 16 个字符）完整显示，不加省略号",
+      "pass": true,
+      "actual": [
+        {
+          "code": "var keyText = [\"k16-fixed-key\", \"-from-config-0123456789\"].join(\"\"), /",
+          "tail": "keyText = \"k16-fixed-key-from-config-01…\"（定值）"
+        },
+        {
+          "code": "ivText = [\"iv16-fixed\", \"-iv-xx\"].join(\"\"); // 原名 _0x33afe2，按加密库的参数约定：",
+          "tail": "ivText = \"iv16-fixed-iv-xx\"（定值）"
+        },
+        {
+          "code": "var key = CryptoJS.enc.Utf8.parse(keyText); // 原名 _0x500445，按加密库的参数约定：",
+          "tail": "keyText = \"k16-fixed-key-from-config-01…\"（定值）, key = \"Utf8<k16-fixed-key-from-config-012345678…\""
+        },
+        {
+          "code": "var iv = CryptoJS.enc.Utf8.parse(ivText); // 原名 _0x112ea0，按加密库的参数约定：Cr",
+          "tail": "ivText = \"iv16-fixed-iv-xx\"（定值）, iv = \"Utf8<iv16-fixed-iv-xx>\""
+        }
+      ]
+    },
+    {
+      "name": "点行尾的定值说明，在这一行上方弹出完整的值（含原名）",
+      "pass": true,
+      "actual": {
+        "pos": {
+          "x": 485.1251220703125,
+          "y": 493.2291774749756,
+          "rowTop": 482.8333435058594
+        },
+        "pop": {
+          "hidden": false,
+          "text": "keyText（原名 _0x528173） = \"k16-fixed-key-from-config-0123456789\"",
+          "bottom": 476.8333339691162
+        }
+      }
+    },
+    {
+      "name": "点别处关闭弹出的完整值",
+      "pass": true,
+      "actual": null
+    },
+    {
+      "name": "定值说明不进代码文本（复制、搜索拿到的仍是代码）",
+      "pass": true,
+      "actual": null
+    },
+    {
+      "name": "继续运行后定值仍显示（定值在整个页面期间不变），右栏仍是换成值的写法",
+      "pass": true,
+      "actual": {
+        "left": [
+          {
+            "code": "var _0x528173 = [\"k16-fixed-key\", \"-from-config-0123456789\"].join(\"\"),",
+            "tail": "_0x528173 = \"k16-fixed-key-from-config-01…\"（定值）"
+          },
+          {
+            "code": "_0x33afe2 = [\"iv16-fixed\", \"-iv-xx\"].join(\"\");",
+            "tail": "_0x33afe2 = \"iv16-fixed-iv-xx\"（定值）"
+          },
+          {
+            "code": "var _0x500445 = CryptoJS.enc.Utf8.parse(_0x528173);",
+            "tail": "_0x528173 = \"k16-fixed-key-from-config-01…\"（定值）"
+          },
+          {
+            "code": "var _0x112ea0 = CryptoJS.enc.Utf8.parse(_0x33afe2);",
+            "tail": "_0x33afe2 = \"iv16-fixed-iv-xx\"（定值）"
+          }
+        ],
+        "right": [
+          {
+            "code": "var keyText = [\"k16-fixed-key\", \"-from-config-0123456789\"].join(\"\"), /",
+            "tail": "keyText = \"k16-fixed-key-from-config-01…\"（定值）"
+          },
+          {
+            "code": "ivText = [\"iv16-fixed\", \"-iv-xx\"].join(\"\"); // 原名 _0x33afe2，按加密库的参数约定：",
+            "tail": "ivText = \"iv16-fixed-iv-xx\"（定值）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "页面结果与 node:vm 运行原始脚本一致（页面执行的仍是原始脚本）",
+      "pass": true,
+      "actual": {
+        "page": "dec(Base64<Base64[Hex<a1b2>]>,Utf8<k16-fixed-key-from-config-0123456789>,Utf8<iv16-fixed-iv-xx>)",
+        "vm": "dec(Base64<Base64[Hex<a1b2>]>,Utf8<k16-fixed-key-from-config-0123456789>,Utf8<iv16-fixed-iv-xx>)"
+      }
+    }
+  ],
+  "steps": {
+    "crypto-case": {
+      "page": "crypto-case",
+      "sha": "66d0300eb1ac3b31937b76023a43be23ad8f90fa2ccee9220e4b9f9c1b55e414",
+      "breakpointLine": 22,
+      "setBreakpoint": {
+        "ok": true
+      },
+      "paused": {
+        "left": [
+          {
+            "code": "var _0x528173 = [\"k16-fixed-key\", \"-from-config-0123456789\"].join(\"\"),",
+            "tail": "_0x528173 = \"k16-fixed-key-from-config-01…\"（定值）"
+          },
+          {
+            "code": "_0x33afe2 = [\"iv16-fixed\", \"-iv-xx\"].join(\"\");",
+            "tail": "_0x33afe2 = \"iv16-fixed-iv-xx\"（定值）"
+          },
+          {
+            "code": "var _0x500445 = CryptoJS.enc.Utf8.parse(_0x528173);",
+            "tail": "_0x528173 = \"k16-fixed-key-from-config-01…\"（定值）, _0x500445 = \"Utf8<k16-fixed-key-from-config-012345678…\""
+          },
+          {
+            "code": "var _0x112ea0 = CryptoJS.enc.Utf8.parse(_0x33afe2);",
+            "tail": "_0x33afe2 = \"iv16-fixed-iv-xx\"（定值）, _0x112ea0 = \"Utf8<iv16-fixed-iv-xx>\""
+          }
+        ],
+        "right": [
+          {
+            "code": "var keyText = [\"k16-fixed-key\", \"-from-config-0123456789\"].join(\"\"), /",
+            "tail": "keyText = \"k16-fixed-key-from-config-01…\"（定值）"
+          },
+          {
+            "code": "ivText = [\"iv16-fixed\", \"-iv-xx\"].join(\"\"); // 原名 _0x33afe2，按加密库的参数约定：",
+            "tail": "ivText = \"iv16-fixed-iv-xx\"（定值）"
+          },
+          {
+            "code": "var key = CryptoJS.enc.Utf8.parse(keyText); // 原名 _0x500445，按加密库的参数约定：",
+            "tail": "keyText = \"k16-fixed-key-from-config-01…\"（定值）, key = \"Utf8<k16-fixed-key-from-config-012345678…\""
+          },
+          {
+            "code": "var iv = CryptoJS.enc.Utf8.parse(ivText); // 原名 _0x112ea0，按加密库的参数约定：Cr",
+            "tail": "ivText = \"iv16-fixed-iv-xx\"（定值）, iv = \"Utf8<iv16-fixed-iv-xx>\""
+          }
+        ]
+      },
+      "replaced": [
+        "var keyText = [\"k16-fixed-key\", \"-from-config-0123456789\"].join(\"\"), // 原名 _0x528173，按加密库的参数约定：CryptoJS.AES.decrypt 的 key（第 2 个参数） 经 CryptoJ",
+        "ivText = [\"iv16-fixed\", \"-iv-xx\"].join(\"\"); // 原名 _0x33afe2，按加密库的参数约定：CryptoJS.AES.decrypt 的 iv（配置 iv） 经 CryptoJS.enc.Utf8.parse 转换前的文本；外层变量",
+        "var key = CryptoJS.enc.Utf8.parse(\"k16-fixed-key-from-config-0123456789\"); // 原名 _0x500445，按加密库的参数约定：CryptoJS.AES.decrypt 的 key（第 2 个参数）；由固定",
+        "var iv = CryptoJS.enc.Utf8.parse(\"iv16-fixed-iv-xx\"); // 原名 _0x112ea0，按加密库的参数约定：CryptoJS.AES.decrypt 的 iv（配置 iv）；由固定不变的 _0x33afe2（外层变量）转换而来，"
+      ],
+      "popup": {
+        "pos": {
+          "x": 485.1251220703125,
+          "y": 493.2291774749756,
+          "rowTop": 482.8333435058594
+        },
+        "pop": {
+          "hidden": false,
+          "text": "keyText（原名 _0x528173） = \"k16-fixed-key-from-config-0123456789\"",
+          "bottom": 476.8333339691162
+        }
+      },
+      "resumed": {
+        "left": [
+          {
+            "code": "var _0x528173 = [\"k16-fixed-key\", \"-from-config-0123456789\"].join(\"\"),",
+            "tail": "_0x528173 = \"k16-fixed-key-from-config-01…\"（定值）"
+          },
+          {
+            "code": "_0x33afe2 = [\"iv16-fixed\", \"-iv-xx\"].join(\"\");",
+            "tail": "_0x33afe2 = \"iv16-fixed-iv-xx\"（定值）"
+          },
+          {
+            "code": "var _0x500445 = CryptoJS.enc.Utf8.parse(_0x528173);",
+            "tail": "_0x528173 = \"k16-fixed-key-from-config-01…\"（定值）"
+          },
+          {
+            "code": "var _0x112ea0 = CryptoJS.enc.Utf8.parse(_0x33afe2);",
+            "tail": "_0x33afe2 = \"iv16-fixed-iv-xx\"（定值）"
+          }
+        ],
+        "right": [
+          {
+            "code": "var keyText = [\"k16-fixed-key\", \"-from-config-0123456789\"].join(\"\"), /",
+            "tail": "keyText = \"k16-fixed-key-from-config-01…\"（定值）"
+          },
+          {
+            "code": "ivText = [\"iv16-fixed\", \"-iv-xx\"].join(\"\"); // 原名 _0x33afe2，按加密库的参数约定：",
+            "tail": "ivText = \"iv16-fixed-iv-xx\"（定值）"
+          }
+        ]
+      }
+    }
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "finishedAt": "2026-11-29T15:54:57.307Z"
+}

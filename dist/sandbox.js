@@ -2338,6 +2338,53 @@ async function buildRestoredView(script, dry, opts = {}) {
       changes.push({ kind: "static", rule: "eval-annotation", line: pos.line, column: pos.column, exact: true, original: "eval(" + JSON.stringify(a.code).slice(0, 120) + ")", replaced: "注释里显示 eval 执行的代码：还原 " + a.decoded + " 处" + (a.kept ? "，保留 " + a.kept + " 处" : "") });
     }
   }
+  let apiItems = [];
+  try {
+    apiItems = apiRoleNames(ast, mapStart);
+  } catch {
+    apiItems = [];
+  }
+  const fixedApplied = [];
+  if (opts.fixedValues && opts.fixedValues.length) {
+    const want = /* @__PURE__ */ new Map();
+    for (const f of opts.fixedValues) if (f.value.length <= 120) want.set(f.declStart, f);
+    if (want.size) {
+      traverse$3(ast, {
+        Scope(q) {
+          for (const b of Object.values(q.scope.bindings)) {
+            const st = b.identifier.start;
+            if (typeof st !== "number") continue;
+            const o = mapStart(st);
+            const f = o.exact ? want.get(o.offset) : void 0;
+            if (!f || !isFixedBinding(b)) continue;
+            want.delete(o.offset);
+            const declFn = b.scope.getFunctionParent();
+            const declEnd = b.path.parentPath?.node?.end ?? b.path.node.end;
+            let count = 0;
+            for (const r of b.referencePaths) {
+              const rn = r.node;
+              if (r.parentPath?.isUnaryExpression({ operator: "typeof" }) || typeof rn.start !== "number") continue;
+              const fn = r.getFunctionParent();
+              let safe = false;
+              if (fn && fn.scope !== declFn) {
+                let top = fn;
+                while (top.getFunctionParent() && top.getFunctionParent().scope !== declFn) top = top.getFunctionParent();
+                safe = !top.isFunctionDeclaration() && top.node.start > declEnd;
+              } else safe = rn.start > declEnd && !r.findParent((x) => x.isLoop() && x.node.start < declEnd);
+              if (!safe) continue;
+              r.replaceWith(f.kind === "number" ? libExports.numericLiteral(Number(f.value)) : libExports.stringLiteral(f.value));
+              count++;
+            }
+            if (count) fixedApplied.push({ declStart: o.offset, name: b.identifier.name, count });
+          }
+        }
+      });
+      for (const a of fixedApplied) {
+        const pos = toLineCol(origLines, a.declStart);
+        changes.push({ kind: "runtime", rule: "fixed-value", line: pos.line, column: pos.column, exact: true, original: a.name, replaced: "定值（断点时读到），" + a.count + " 处读取换成了值" });
+      }
+    }
+  }
   const conditionTexts = {};
   traverse$3(ast, {
     "IfStatement|ConditionalExpression|LogicalExpression|SwitchStatement|SwitchCase"(q) {
@@ -2350,12 +2397,6 @@ async function buildRestoredView(script, dry, opts = {}) {
     }
   });
   const semanticRenames = [];
-  let apiItems = [];
-  try {
-    apiItems = apiRoleNames(ast, mapStart);
-  } catch {
-    apiItems = [];
-  }
   const plan0 = opts.semanticPlan ?? [];
   const wireAt = new Set(plan0.filter((p) => p.status !== "structural").map((p) => p.declStart));
   const apiAt = new Set(apiItems.map((a) => a.declStart));
@@ -2728,7 +2769,7 @@ window.addEventListener("message", async (event) => {
       const formatted = generateCodeWithLineOrigins(ast, params.code, { indent: "    " });
       port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins } });
     } else if (method === "restore-view") {
-      const view = await buildRestoredView(params.script, params.dryRunResult ?? null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [], semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [] });
+      const view = await buildRestoredView(params.script, params.dryRunResult ?? null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [], semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [], fixedValues: Array.isArray(params.fixedValues) ? params.fixedValues : [] });
       port.postMessage({ result: view });
     } else if (method === "sandbox-decode") {
       const t0 = performance.now();

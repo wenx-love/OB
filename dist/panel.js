@@ -4135,7 +4135,7 @@ async function refreshRestoredView(script, rt) {
   const seq = ++viewSeq;
   viewSeqOf.set(script, seq);
   const runtime = rt ?? await runtimeForView(script);
-  const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url) });
+  const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedValuesFor(script) });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   script._recoveredOrigins = view.lineOrigins;
@@ -4385,6 +4385,17 @@ function scheduleSemanticRefresh(url) {
     for (const sc of scripts) if (sc.url === url && sc.recovered) void refreshRestoredView(sc).catch(() => {
     });
   }, 150);
+}
+function fixedValuesFor(script) {
+  const m = constValuesByUrl.get(script.url);
+  const cs = script._cryptoConstants ?? [];
+  if (!m || !cs.length) return [];
+  const out = [];
+  for (const c of cs) {
+    const v = m.get(c.declStart);
+    if (v && !v.truncated) out.push({ declStart: c.declStart, value: v.value, kind: v.kind });
+  }
+  return out;
 }
 function semanticPlanFor(url) {
   const m = nameEvidenceByUrl.get(url);
@@ -5788,8 +5799,15 @@ manualPanel = initManualPanel({
       m = /* @__PURE__ */ new Map();
       constValuesByUrl.set(url, m);
     }
-    for (const v of list) if (m.size < 5e3 || m.has(v.declStart)) m.set(v.declStart, { value: v.value, kind: v.kind, truncated: v.truncated });
+    const sc = scripts.find((x) => x.url === url && x._cryptoConstants);
+    const fixedAt = new Set((sc?._cryptoConstants ?? []).map((c) => c.declStart));
+    let fresh = false;
+    for (const v of list) {
+      if (fixedAt.has(v.declStart) && !v.truncated && m.get(v.declStart)?.value !== v.value) fresh = true;
+      if (m.size < 5e3 || m.has(v.declStart)) m.set(v.declStart, { value: v.value, kind: v.kind, truncated: v.truncated });
+    }
     decorateInline();
+    if (fresh) scheduleSemanticRefresh(url);
   },
   // 断点时两栏行尾显示变量此刻的值
   showPauseValues: (url, info) => {

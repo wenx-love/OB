@@ -133,3 +133,44 @@ describe('定值（只赋一次值、整个页面期间不变）', () => {
     expect(by).toEqual({ _0xk: 'keyText' });
   });
 });
+
+describe('定值直接替换（2026-11-29 用户：「_0x528173 这些定值能直接替换掉吗」）', () => {
+  const at = (src: string, needle: string) => src.indexOf(needle);
+  it('断点时读到的 key / iv 文本：读取处换成值，声明保留；改名照常；执行结果不变', async () => {
+    const fixedValues = [
+      { declStart: at(CASE, '_0x528173 = "'), value: 'k16-fixed-key-xx', kind: 'string' as const },
+      { declStart: at(CASE, '_0x33afe2 = "'), value: 'iv16-fixed-iv-xx', kind: 'string' as const },
+    ];
+    const v = await buildRestoredView({ scriptId: 's', url: '', source: CASE } as any, null, { fixedValues });
+    expect(v.code).toMatch(/var key = CryptoJS\.enc\.Utf8\.parse\("k16-fixed-key-xx"\);/);
+    expect(v.code).toMatch(/var iv = CryptoJS\.enc\.Utf8\.parse\("iv16-fixed-iv-xx"\);/);
+    expect(v.code).toMatch(/var keyText = "k16-fixed-key-xx",/);
+    expect(v.changes.filter((c) => c.rule === 'fixed-value').map((c) => c.original).sort()).toEqual(['_0x33afe2', '_0x528173']);
+    expect(run(v.code)).toBe(run(CASE));
+  });
+
+  it('反例：赋值之前就会执行的读取、形参、过长的值都不换', async () => {
+    const src = [
+      '(function () {',
+      '  early();',
+      '  var _0xk = ["a", "b"].join("");',
+      '  function early() { globalThis.seen = typeof _0xk + ":" + _0xk; }',
+      '  globalThis.f = function (_0xd) { return CryptoJS.AES.encrypt(_0xd, CryptoJS.enc.Utf8.parse(_0xk)); };',
+      '  var _0xlong = "x";',
+      '  globalThis.g = function (_0xd) { return CryptoJS.AES.encrypt(_0xd, CryptoJS.enc.Utf8.parse(_0xlong)); };',
+      '})();',
+    ].join(NL);
+    const fixedValues = [
+      { declStart: at(src, '_0xk = ['), value: 'ab', kind: 'string' as const },
+      { declStart: at(src, '_0xd) { return CryptoJS.AES.encrypt(_0xd, CryptoJS.enc.Utf8.parse(_0xk'), value: 'P', kind: 'string' as const },
+      { declStart: at(src, '_0xlong = "'), value: 'y'.repeat(200), kind: 'string' as const },
+    ];
+    const c = (await buildRestoredView({ scriptId: 's', url: '', source: src } as any, null, { fixedValues })).code;
+    // 函数声明 early 在赋值之前被调用：里面的读取不换；赋值之后才会被调用的函数表达式里换
+    expect(c).toMatch(/typeof keyText \+ ":" \+ keyText/);
+    expect(c).toMatch(/CryptoJS\.enc\.Utf8\.parse\("ab"\)/);
+    // 形参不是定值：即使给了值也不换
+    expect(c).toContain('return CryptoJS.AES.encrypt(plaintext, CryptoJS.enc.Utf8.parse("ab"));');
+    expect(c).not.toContain('y'.repeat(200));
+  });
+});
