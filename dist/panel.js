@@ -1188,10 +1188,12 @@ function init() {
     renderToolbar();
   });
   renderToolbar();
+  btnSync.addEventListener("mousedown", (e) => e.preventDefault());
   btnSync.addEventListener("click", () => {
     prefs.sync = !prefs.sync;
     savePrefs(prefs);
     renderSync();
+    if (prefs.sync) requestAnimationFrame(() => globalThis.__obAlignToSearch?.());
   });
   edTabs.forEach(
     (b) => b.addEventListener("click", () => {
@@ -4908,8 +4910,34 @@ function alignPaneTo(to, origin, dy) {
   }));
   return true;
 }
+function searchAnchor(pre) {
+  if (pre.clientHeight === 0) return null;
+  for (const st of Object.values(searchStates)) {
+    if (st.pre !== pre || !st.input.closest(".code-panel")?.classList.contains("searching")) continue;
+    const m = st.matches[st.current];
+    const row = m && m.isConnected ? m.closest("tr.code-row") : null;
+    if (!row) continue;
+    const pr = pre.getBoundingClientRect();
+    const dy = row.getBoundingClientRect().top - pr.top;
+    if (dy < 0 || dy > pre.clientHeight) continue;
+    const origin = rowOrigin(pre, Number(row.dataset.ln));
+    if (origin >= 0) return { origin, dy };
+  }
+  return null;
+}
+function alignToSearch() {
+  if (document.getElementById("code-panels")?.dataset.layout === "tabs") return false;
+  for (const pre of [codeOriginal, codeRecovered]) {
+    const a = searchAnchor(pre);
+    if (a) return alignPaneTo(pre === codeOriginal ? codeRecovered : codeOriginal, a.origin, a.dy);
+  }
+  return false;
+}
+globalThis.__obAlignToSearch = alignToSearch;
 function paneAnchor(pre) {
   if (pre.clientHeight === 0) return null;
+  const sa = searchAnchor(pre);
+  if (sa) return sa;
   const pr = pre.getBoundingClientRect();
   const x = pr.left + Math.min(pr.width / 2, 120);
   for (let y = pr.top + 2; y < pr.top + Math.min(pr.height, 200); y += 6) {

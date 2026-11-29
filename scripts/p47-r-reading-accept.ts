@@ -520,6 +520,52 @@ async function main(): Promise<void> {
       await key('Escape', 'Escape', 27);
       out.steps.searchSync = { q5, m5, lo, want5, ro };
       check('改进 5：开着同步时在原始栏搜索，还原栏跟着跳到解码后的同一段代码，与匹配行同高', !!q5 && typeof lo === 'number' && lo > 0 && ro === want5, out.steps.searchSync);
+
+      // ── 用户反馈：搜索时忘了开同步，之后点「同步」再按回车，另一栏要跳到搜索的地方 ──
+      {
+        const sizeBefore = await pn("(() => { const a = document.getElementById('app'); const v = a.dataset.size; a.dataset.size = 'lg'; return v; })()");
+        await sleep(300);
+        const syncBtn = async () => pn("(() => { const b = document.getElementById('btn-sync-scroll'); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, on: b.getAttribute('aria-pressed') === 'true', shown: r.width > 0 }; })()");
+        let sb: any = await syncBtn();
+        if (sb.on) { await click(sb.x, sb.y); sb = await syncBtn(); }
+        const q6 = String(await pn("(() => { const rows = document.querySelectorAll('#code-original tr.code-row'); const out = []; for (let i = rows.length - 60; i > rows.length / 3 && out.length < 1; i--) { const t = rows[i].querySelector('.line-code').textContent.trim(); const k = t.slice(0, 18); if (t.length > 14 && /^[\w.(]/.test(t) && [...document.querySelectorAll('#code-original .line-code')].filter((e) => e.textContent.includes(k)).length >= 2) out.push(k); } return out[0] || ''; })()"));
+        await pn("(() => { document.getElementById('code-original').scrollTop = 0; document.getElementById('code-recovered').scrollTop = 0; return 1; })()");
+        await sleep(300);
+        const fl6 = out.steps[L].find;
+        const s6: any = await pn(CHAR(L, fl6.doLine, fl6.dCol, true));
+        await click(s6.x, s6.y);
+        await key('/', 'Slash', 191);
+        await b.send('Input.insertText', { text: q6 }, psid);
+        await sleep(300);
+        await key('Enter', 'Enter', 13);
+        await sleep(600);
+        const MATCH = "(() => { const m = document.querySelector('#code-original .search-highlight.current'); const pre = document.getElementById('code-original'); const pr = pre.getBoundingClientRect(); const r = m.getBoundingClientRect(); return { dy: Math.round(r.top - pr.top + r.height / 2), count: document.getElementById('search-count-original').textContent }; })()";
+        const m0: any = await pn(MATCH);
+        const lo0 = await pn("globalThis.__obRecoverPanel.rowOriginAt('original', " + m0.dy + ")");
+        const ro0 = await pn("globalThis.__obRecoverPanel.rowOriginAt('recovered', " + m0.dy + ")");
+        const want0 = await pn("globalThis.__obRecoverPanel.mappedOrigin('recovered', " + lo0 + ")");
+        // 想起来了：点「同步」
+        sb = await syncBtn();
+        await click(sb.x, sb.y);
+        await sleep(400);
+        const sbOn: any = await syncBtn();
+        const focus1 = await pn('document.activeElement && document.activeElement.id');
+        const ro1 = await pn("globalThis.__obRecoverPanel.rowOriginAt('recovered', " + m0.dy + ")");
+        // 再按回车：下一个匹配，另一栏跟着
+        await key('Enter', 'Enter', 13);
+        await sleep(600);
+        const m2: any = await pn(MATCH);
+        const lo2 = await pn("globalThis.__obRecoverPanel.rowOriginAt('original', " + m2.dy + ")");
+        const want2 = await pn("globalThis.__obRecoverPanel.mappedOrigin('recovered', " + lo2 + ")");
+        const ro2 = await pn("globalThis.__obRecoverPanel.rowOriginAt('recovered', " + m2.dy + ")");
+        const sbAfter: any = await syncBtn();
+        await pn("document.getElementById('search-original').focus(); 1");
+        await key('Escape', 'Escape', 27);
+        await pn("document.getElementById('app').dataset.size = " + JSON.stringify(sizeBefore) + '; 1');
+        await sleep(300);
+        out.steps.syncLater = { q6, sbShown: sb.shown, m0, lo0, ro0, want0, sbOn: sbOn.on, focus1, ro1, m2, lo2, want2, ro2, syncStill: sbAfter.on };
+        check('用户反馈：搜索时没开同步（另一栏不动），之后点「同步」：另一栏立即跳到匹配在还原代码里的位置，焦点仍在搜索框；再按回车到下一个匹配，另一栏跟着跳，同步仍开着', !!q6 && sb.shown && ro0 !== want0 && sbOn.on && focus1 === 'search-original' && ro1 === want0 && m2.count !== m0.count && ro2 === want2 && sbAfter.on, out.steps.syncLater);
+      }
     }
 
     // ⑨ 同一个网站：选了第二个文件后刷新页面、再关掉重开 DevTools，都自动选中它（不是第一个）

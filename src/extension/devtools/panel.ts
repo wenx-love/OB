@@ -1246,9 +1246,39 @@ function alignPaneTo(to: HTMLPreElement, origin: number, dy: number): boolean {
   return true;
 }
 
-/** 这一栏顶上第一行可见代码：原文偏移与它离栏顶的距离 */
+/** 这一栏正在搜索、当前匹配在屏幕上时：匹配所在行（原文偏移与它离栏顶的距离） */
+function searchAnchor(pre: HTMLPreElement): { origin: number; dy: number } | null {
+  if (pre.clientHeight === 0) return null;
+  for (const st of Object.values(searchStates)) {
+    if (st.pre !== pre || !st.input.closest('.code-panel')?.classList.contains('searching')) continue;
+    const m = st.matches[st.current];
+    const row = m && m.isConnected ? (m.closest('tr.code-row') as HTMLElement | null) : null;
+    if (!row) continue;
+    const pr = pre.getBoundingClientRect();
+    const dy = row.getBoundingClientRect().top - pr.top;
+    if (dy < 0 || dy > pre.clientHeight) continue;
+    const origin = rowOrigin(pre, Number(row.dataset.ln));
+    if (origin >= 0) return { origin, dy };
+  }
+  return null;
+}
+
+/** 搜索结果在屏幕上时把另一栏对到它（打开同步时调用）；返回是否对上 */
+function alignToSearch(): boolean {
+  if (document.getElementById('code-panels')?.dataset.layout === 'tabs') return false;
+  for (const pre of [codeOriginal, codeRecovered]) {
+    const a = searchAnchor(pre);
+    if (a) return alignPaneTo(pre === codeOriginal ? codeRecovered : codeOriginal, a.origin, a.dy);
+  }
+  return false;
+}
+(globalThis as any).__obAlignToSearch = alignToSearch;
+
+/** 这一栏顶上第一行可见代码：原文偏移与它离栏顶的距离（正在搜索时取当前匹配所在行） */
 function paneAnchor(pre: HTMLPreElement): { origin: number; dy: number } | null {
   if (pre.clientHeight === 0) return null;
+  const sa = searchAnchor(pre);
+  if (sa) return sa;
   const pr = pre.getBoundingClientRect();
   const x = pr.left + Math.min(pr.width / 2, 120);
   for (let y = pr.top + 2; y < pr.top + Math.min(pr.height, 200); y += 6) {

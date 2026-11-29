@@ -406,10 +406,15 @@ function init(): void {
   byId('btn-toolbar-expand').addEventListener('click', () => { prefs.toolbarHidden = false; savePrefs(prefs); renderToolbar(); });
   renderToolbar();
 
+  // 2026-11-29 用户反馈：搜索时忘了开同步，点了「同步」再按回车，另一栏没跳。原因是点按钮把焦点从搜索框拿走了，
+  // 回车变成再按一次「同步」（又关掉了）。按下时不抢焦点：焦点留在搜索框，回车仍是下一个匹配
+  btnSync.addEventListener('mousedown', (e) => e.preventDefault());
   btnSync.addEventListener('click', () => {
     prefs.sync = !prefs.sync;
     savePrefs(prefs);
     renderSync();
+    // 2026-11-29 用户：搜索时点了同步，两栏都要到搜索的地方（另一栏跳到解码后对应的位置）
+    if (prefs.sync) requestAnimationFrame(() => (globalThis as any).__obAlignToSearch?.());
   });
 
   edTabs.forEach((b) =>
