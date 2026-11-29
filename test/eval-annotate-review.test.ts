@@ -129,3 +129,47 @@ describe('V 反例：别名身份与值的来源', () => {
     expect(all.every((n) => n.decoded === 0)).toBe(true);
   });
 });
+
+describe('V e003191 修复补测', () => {
+  it('自替换的解码函数在自己函数体外被改写：不还原', () => {
+    const code = src(
+      'var arr = ["alpha", "beta"];',
+      'function R(a, b) { R = function (i, k) { return arr[i] + k; }; return R(a, b); }',
+      'R = function (i) { return "outside" + i; };',
+      'var out = eval("var a = R; a(1);");',
+    );
+    expect(listEvalDecoderCalls(parseCode(code) as any)).toEqual([]);
+    const all = notes(code, evidence('R', [1], 'WRONG'));
+    expect(all.every((n) => n.decoded === 0)).toBe(true);
+    expect(all.map((n) => n.comment).join('\n')).not.toContain('"WRONG"');
+    expect(runOut(code)).toBe('outside1');
+  });
+
+  it('eval 字符串顶层 function 声明遮蔽外层解码函数：不还原', () => {
+    const code = src(
+      ARR,
+      DEC,
+      "var out = eval(\"function dec(i) { return 'shadow' + i; } dec(1);\");",
+    );
+    expect(listEvalDecoderCalls(parseCode(code) as any)).toEqual([]);
+    const all = notes(code, evidence('dec', [1], 'WRONG'));
+    expect(all.every((n) => n.decoded === 0)).toBe(true);
+    expect(all.map((n) => n.comment).join('\n')).not.toContain('"WRONG"');
+    expect(runOut(code)).toBe('shadow1');
+  });
+
+  it('解码函数把数组传给别的函数：缓存证据不能证明值在 eval 时仍不变', () => {
+    const code = src(
+      'var arr = ["alpha", "beta"];',
+      'function touch(a) { return a; }',
+      'function dec(i) { touch(arr); return arr[i]; }',
+      'var d = dec;',
+      'var out = eval("var a = d; a(1);");',
+    );
+    expect(listEvalDecoderCalls(parseCode(code) as any)).toEqual([{ fn: 'dec', args: [1], expr: 'dec(1)' }]);
+    const all = notes(code, evidence('dec', [1], 'WRONG'));
+    expect(all.every((n) => n.decoded === 0)).toBe(true);
+    expect(all.map((n) => n.comment).join('\n')).not.toContain('"WRONG"');
+    expect(runOut(code)).toBe('beta');
+  });
+});
