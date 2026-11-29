@@ -390,6 +390,7 @@ async function refreshRestoredView(script: Script, rt?: RuntimeForView): Promise
 function renderRestoredView(script: Script): void {
   const st = script.stats ?? {};
   renderCodeWithLineNumbers(codeRecovered, script.recovered as string);
+  markSandboxValues(script);
   statsRecovered.textContent = typeof st.runtime === 'number'
     ? `${formatBytes((script.recovered as string).length)} | 运行时替换 ${st.runtime} 处 · 静态化简 ${st.static} 处`
     : `${formatBytes((script.recovered as string).length)} | ${script.transforms?.length || 0} 次转换`;
@@ -622,6 +623,66 @@ const isPauseScript = (script: Script | null): boolean =>
   !!pauseMark && !!script && script.url === pauseMark.url && script.source === pauseMark.source;
 
 /** 行映射里不晚于 offset 的最近一行（下标）；没有映射时为 -1 */
+// ── T 行：右栏里来自沙箱预解码的值用虚线标出（CSS Custom Highlight，不改 DOM） ──
+const SANDBOX_HL = 'ob-sandbox';
+function markSandboxValues(script: Script): void {
+  const reg = (globalThis as any).CSS?.highlights;
+  const HighlightCtor = (globalThis as any).Highlight;
+  if (!reg || !HighlightCtor) return;
+  const s: any = script;
+  const caps = (manualPanel?.getCaptures() ?? []).filter((c) => c.manualSource === 'sandbox' && c.captureStatus === 'success' && c.scriptUrl === script.url);
+  const rows = (codeRecovered.querySelector('tbody') as HTMLTableSectionElement | null)?.rows;
+  if (caps.length === 0 || !rows || !Array.isArray(s._recoveredOrigins)) { reg.delete(SANDBOX_HL); return; }
+  // 原文偏移 → 右栏行：按偏移排好序后二分（与 lineForOffset 同一规则：不超过该偏移的最大原文偏移、同偏移取最前面的行）
+  const origins: number[] = s._recoveredOrigins;
+  const idx: Array<[number, number]> = [];
+  origins.forEach((o, i) => { if (o >= 0) idx.push([o, i]); });
+  idx.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const firstOf: Array<[number, number]> = [];
+  for (const pair of idx) if (!firstOf.length || firstOf[firstOf.length - 1][0] !== pair[0]) firstOf.push(pair);
+  const lineAt = (off: number): number => {
+    let lo = 0, hi = firstOf.length - 1, best = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (firstOf[mid][0] <= off) { best = firstOf[mid][1]; lo = mid + 1; } else hi = mid - 1; }
+    return best;
+  };
+  const starts = lineStartOffsets(script.source);
+  const ranges: Range[] = [];
+  const findIn = (td: HTMLTableCellElement, needle: string): Range[] => {
+    const nodes: Text[] = [];
+    const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode() as Text | null; n; n = w.nextNode() as Text | null) nodes.push(n);
+    const text = nodes.map((n) => n.data).join('');
+    const out: Range[] = [];
+    for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) {
+      const r = document.createRange();
+      let acc = 0, setStart = false;
+      for (const n of nodes) {
+        const len = n.data.length;
+        if (!setStart && at < acc + len) { r.setStart(n, at - acc); setStart = true; }
+        if (setStart && at + needle.length <= acc + len) { r.setEnd(n, at + needle.length - acc); break; }
+        acc += len;
+      }
+      out.push(r);
+    }
+    return out;
+  };
+  for (const c of caps) {
+    const off = (starts[c.callLocation.lineNumber] ?? -1) + c.callLocation.columnNumber;
+    if (off < 0) continue;
+    const line = lineAt(off);
+    if (line < 0) continue;
+    const v = c.returnValue;
+    if (!v) continue;
+    const lit = v.type === 'string' ? JSON.stringify(v.value) : String(v.value);
+    for (let l = line; l < Math.min(rows.length, line + 3); l++) {
+      const found = findIn(rows[l].cells[1] as HTMLTableCellElement, lit);
+      if (found.length) { ranges.push(...found); break; }
+    }
+  }
+  if (ranges.length) reg.set(SANDBOX_HL, new HighlightCtor(...ranges));
+  else reg.delete(SANDBOX_HL);
+}
+
 function lineForOffset(origins: number[] | undefined, offset: number): number {
   if (!origins) return -1;
   let best = -1;
@@ -1880,6 +1941,8 @@ manualPanel = initManualPanel({
   // M 行：与点「应用已验证替换」完全相同的流程（脚本身份、源码版本、当前绑定、唯一调用位置的核对都在里面），完成后返回结果说明
   revealPause: (frame) => revealPause(frame),
   clearPause: () => { pauseMark = null; pendingPauseScroll.clear(); clearPauseRows(); },
+  // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）
+  sandboxDecode: (code) => callSandbox('sandbox-decode', { code }),
   autoApply: () => new Promise<string>((resolve) => {
     if (!activeScript || btnCapApply.disabled) { resolve(activeScript ? '' : '没有选中的脚本，未自动应用'); return; }
     // 应用流程结束时（见应用按钮处理函数的 finally）直接回调，不轮询

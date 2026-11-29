@@ -246,3 +246,5 @@ body { overflow: hidden; }
 /* 横向滚开时贴在左边的行号覆盖层（code-reading.ts）：整栏一个元素，代替近万个 sticky 行号格子 */
 .gutter-pin { position: sticky; left: 0; width: 0; height: 0; z-index: 2; }
 .gutter-overlay { position: absolute; left: 0; visibility: hidden; contain: layout paint; z-index: 2; box-sizing: border-box; padding: 0 12px 0 8px; white-space: pre; text-align: right; background: #f7f8fa; color: #a1a3ab; border-right: 1px solid #ebecf0; pointer-events: none; user-select: none; }
+/* T 行：右栏里来自沙箱预解码（与运行时值核对过、但不是页面这次运行算出）的值 */
+::highlight(ob-sandbox) { text-decoration-line: underline; text-decoration-style: dashed; text-decoration-color: #c07a00; text-decoration-thickness: 1.5px; }

@@ -11,6 +11,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import process from 'node:process';
+import vm from 'node:vm';
 
 const ROOT = process.cwd();
 const env = process.env;
@@ -99,7 +100,7 @@ async function main(): Promise<void> {
   await new Promise<void>((r, j) => { server.once('error', j); server.listen(HTTP, '127.0.0.1', r); });
   const PROFILE = mkdtempSync((env.TEMP || ROOT) + '/ob-o-object-');
   const child = spawn(CHROME, ['--remote-debugging-port=' + PORT, '--user-data-dir=' + PROFILE, '--no-first-run', '--no-default-browser-check',
-    '--disable-gpu', '--window-size=1600,1000', '--host-resolver-rules=' + RESOLVER_RULES, '--enable-unsafe-extension-debugging', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+    '--disable-gpu', '--window-size=1600,1000', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-features=CalculateNativeWinOcclusion', '--host-resolver-rules=' + RESOLVER_RULES, '--enable-unsafe-extension-debugging', 'about:blank'], { stdio: 'ignore', windowsHide: true });
   const kill = () => { if (child.pid && child.exitCode === null) { try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* gone */ } } };
   const watchdog = setTimeout(() => { out.abortedBy = 'global cap 5min'; save(); kill(); process.exit(3); }, 5 * 60000);
   let b: any;
@@ -216,7 +217,27 @@ async function main(): Promise<void> {
       const alias = (i: number) => '_0xa' + (1000 + i).toString(16) + '(';
       const actualLeft = genLines.map((l) => { const i = genIndex(l); return region(i).split(alias(i)).length - 1; });
       const mismatch = actualLeft.map((n, k) => (n === expectedLeft[k] ? null : { gen: genIndex(genLines[k]), expected: expectedLeft[k], actual: n })).filter(Boolean);
-      check('规模页：每个生成函数里剩下的原调用数正好等于没执行过的下标数（执行过的全部替换，没执行过的全部保留）', genLines.length > 0 && mismatch.length === 0, { mismatch: mismatch.slice(0, 5), totalExpectedLeft: expectedLeft.reduce((x, y) => x + y, 0), totalActualLeft: actualLeft.reduce((x, y) => x + y, 0) });
+      // 2026-11-29（T 行）：没执行过的调用由沙箱预解码补出（先与运行时值核对一致），不再保留原样。
+      // 预期：每个生成函数里剩下的原调用为 0；右栏这个函数里的值与 node:vm 独立运行同一个函数的结果逐个相同；沙箱补出的值用虚线标出
+      const totalExpectedLeft = expectedLeft.reduce((x, y) => x + y, 0);
+      const ref: any = {}; ref.window = ref;
+      vm.createContext(ref);
+      vm.runInContext(SRC, ref);
+      const litsOf = (text: string): string[] => { const out: string[] = []; const re = /"((?:[^"\\]|\\.)*)"/g; let mm: RegExpExecArray | null; while ((mm = re.exec(text))) out.push(JSON.parse('"' + mm[1] + '"')); return out; };
+      const valueMismatch: any[] = [];
+      for (const l of genLines) {
+        const i = genIndex(l);
+        // 生成函数在页面的立即执行函数里，vm 的全局拿不到：直接用顶层解码函数 _0x374d 逐个算这个函数里每个调用的值
+        const want: string[] = [];
+        const cre = /_0x[0-9a-f]{3,6}\(([0-9]+),("(?:[^"\\]|\\.)*")\)/g;
+        let cm: RegExpExecArray | null;
+        while ((cm = cre.exec(l))) want.push(ref._0x374d(Number(cm[1]), JSON.parse(cm[2])));
+        const got = litsOf(region(i).slice(region(i).indexOf('return')));
+        if (JSON.stringify(got.slice(0, want.length)) !== JSON.stringify(want)) valueMismatch.push({ gen: i, want: want.slice(0, 3), got: got.slice(0, 3) });
+      }
+      const sbMarks: any = await pn(`(() => { const h = CSS.highlights.get('ob-sandbox'); return h ? h.size : 0; })()`);
+      out.steps.sandboxFill = { totalExpectedLeft, totalActualLeft: actualLeft.reduce((x, y) => x + y, 0), valueMismatch: valueMismatch.slice(0, 5), sbMarks };
+      check('规模页：没执行过的调用由沙箱补出（剩余原调用 0），右栏每个生成函数的值与 node:vm 独立运行结果逐个相同，沙箱值都用虚线标出', genLines.length > 0 && actualLeft.every((n) => n === 0) && valueMismatch.length === 0 && Number(sbMarks) >= totalExpectedLeft, out.steps.sandboxFill);
     }
     check('右栏统计提示里 _0x27a7e9 不在「未替换的对象映射」中（已证明只读）', typeof tip === 'string' && !/未替换的对象映射[\s\S]*_0x27a7e9/.test(tip), String(tip).slice(-600));
 

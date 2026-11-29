@@ -414,7 +414,7 @@ function evaluateGroup(
       // 只限从解码函数缓存读取的记录（manualSource: cache-read，值是页面自己按这组实参算出的结果）；手动求值的记录仍按原规则。
       // 只有每个位置都有成功的手动记录、且每条记录恰好对应一个位置时才走这条路，否则仍按整组只能有一个位置处理。
       const perPosition = allowSingle && observations === 1 && autoObservations === 0 && locs.length > 1
-        && success.every((c) => c.origin === 'manual' && c.manualSource === 'cache-read' && (c.callLocations?.length ?? 0) === 1)
+        && success.every((c) => c.origin === 'manual' && (c.manualSource === 'cache-read' || c.manualSource === 'sandbox') && (c.callLocations?.length ?? 0) === 1)
         && locs.every((l) => success.some((c) => c.callLocations[0].lineNumber === l.lineNumber && c.callLocations[0].columnNumber === l.columnNumber));
       let fails: ValidationReason[] | null = null;
       const passingLocations: CdpPosition[] = [];

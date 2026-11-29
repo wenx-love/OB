@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-DTJ_Quub.js";
 import { _ as _traverse$1, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, l as lineStartOffsets } from "./chunks/__vite-browser-external-CJroRm59.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, m as lineStartOffsets } from "./chunks/__vite-browser-external-CB_6P7_0.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -1619,12 +1619,174 @@ function cacheKeyFor(recipe, args, e) {
   const sum = recipe.side === "P+E" ? pv + ev : ev + pv;
   return String(sum);
 }
+const SANDBOX_SAFE_GLOBALS = /* @__PURE__ */ new Set([
+  "undefined",
+  "NaN",
+  "Infinity",
+  "parseInt",
+  "parseFloat",
+  "isNaN",
+  "isFinite",
+  "String",
+  "Number",
+  "Boolean",
+  "Array",
+  "Object",
+  "Math",
+  "JSON",
+  "RegExp",
+  "Error",
+  "TypeError",
+  "RangeError",
+  "SyntaxError",
+  "atob",
+  "btoa",
+  "escape",
+  "unescape",
+  "encodeURIComponent",
+  "decodeURIComponent",
+  "encodeURI",
+  "decodeURI",
+  "Uint8Array",
+  "ArrayBuffer"
+]);
+const SANDBOX_LOOP_LIMIT = 5e6;
+const MIN_CROSS_CHECK = 3;
+function refsOf(stmt, programScope) {
+  const out = { top: /* @__PURE__ */ new Set(), globals: /* @__PURE__ */ new Set(), evalOrWith: false };
+  const visit = (p) => {
+    const name = p.node.name;
+    if (name === "arguments" && p.getFunctionParent()) return;
+    const b = p.scope.getBinding(name);
+    if (!b) out.globals.add(name);
+    else if (b.scope === programScope) out.top.add(name);
+  };
+  stmt.traverse({
+    ReferencedIdentifier(p) {
+      visit(p);
+    },
+    // 赋值目标里的标识符（x = …、x++）也算引用
+    AssignmentExpression(p) {
+      if (libExports.isIdentifier(p.node.left)) visit(p.get("left"));
+    },
+    UpdateExpression(p) {
+      if (libExports.isIdentifier(p.node.argument)) visit(p.get("argument"));
+    },
+    WithStatement() {
+      out.evalOrWith = true;
+    },
+    CallExpression(p) {
+      if (libExports.isIdentifier(p.node.callee, { name: "eval" })) out.evalOrWith = true;
+    }
+  });
+  return out;
+}
+function declaredNames(n) {
+  if (libExports.isFunctionDeclaration(n) && n.id) return [n.id.name];
+  if (libExports.isVariableDeclaration(n)) return n.declarations.flatMap((d) => libExports.isIdentifier(d.id) ? [d.id.name] : []);
+  return [];
+}
+function planSandboxProgram(source, rootName) {
+  let ast;
+  try {
+    ast = parseCode(source);
+  } catch (e) {
+    return { ok: false, code: "parse-failed", message: "脚本无法解析：" + String(e?.message ?? e) };
+  }
+  let prog = null;
+  traverse$1(ast, { Program(p) {
+    prog = p;
+    p.stop();
+  } });
+  if (!prog) return { ok: false, code: "parse-failed", message: "找不到程序节点" };
+  const programPath = prog;
+  const body = programPath.get("body");
+  const owner = /* @__PURE__ */ new Map();
+  body.forEach((s, i) => {
+    for (const n of declaredNames(s.node)) if (!owner.has(n)) owner.set(n, i);
+  });
+  const rootIdx = owner.get(rootName);
+  if (rootIdx === void 0) return { ok: false, code: "not-top-level", message: `解码函数 ${rootName} 不是脚本顶层声明，沙箱里没法按名字调用它` };
+  const refs = /* @__PURE__ */ new Map();
+  const refsAt = (i) => {
+    let r = refs.get(i);
+    if (!r) {
+      r = refsOf(body[i], programPath.scope);
+      refs.set(i, r);
+    }
+    return r;
+  };
+  const closure = /* @__PURE__ */ new Set([rootIdx]);
+  const queue = [rootIdx];
+  while (queue.length > 0) {
+    const i = queue.shift();
+    for (const name of refsAt(i).top) {
+      const j = owner.get(name);
+      if (j !== void 0 && !closure.has(j)) {
+        closure.add(j);
+        queue.push(j);
+      }
+    }
+  }
+  const closureNames = /* @__PURE__ */ new Set();
+  for (const i of closure) for (const n of declaredNames(body[i].node)) closureNames.add(n);
+  for (const i of closure) {
+    const r = refsAt(i);
+    if (r.evalOrWith) return { ok: false, code: "eval-or-with", message: `解码函数依赖的代码里有 eval 或 with（第 ${body[i].node.loc?.start.line ?? "?"} 行），执行的代码未知` };
+    const bad = [...r.globals].filter((g2) => !SANDBOX_SAFE_GLOBALS.has(g2));
+    if (bad.length > 0) return { ok: false, code: "unsafe-global", message: `解码函数依赖的代码引用了页面环境：${bad.slice(0, 5).join("、")}。沙箱里没有这些，算出的值不可信` };
+  }
+  const included = new Set(closure);
+  body.forEach((s, i) => {
+    if (included.has(i) || !libExports.isExpressionStatement(s.node)) return;
+    const r = refsAt(i);
+    if (r.evalOrWith || r.top.size === 0) return;
+    if (![...r.top].every((n) => closureNames.has(n))) return;
+    if (![...r.globals].every((g2) => SANDBOX_SAFE_GLOBALS.has(g2))) return;
+    included.add(i);
+  });
+  const order = [...included].sort((a, b) => a - b);
+  const statements = order.map((i) => ({ start: body[i].node.start, end: body[i].node.end, kind: body[i].node.type, names: declaredNames(body[i].node) }));
+  const text = statements.map((s) => source.slice(s.start, s.end)).join(";\n");
+  return { ok: true, rootName, statements, program: instrumentLoops(text) };
+}
+function instrumentLoops(code) {
+  const ast = parseCode(code);
+  const guard = () => parseCode(`if (++__ob_guard > ${SANDBOX_LOOP_LIMIT}) throw new Error("__ob_sandbox_loop_limit");`).program.body[0];
+  traverse$1(ast, {
+    Loop(p) {
+      const n = p.node;
+      if (libExports.isBlockStatement(n.body)) n.body.body.unshift(guard());
+      else n.body = libExports.blockStatement([guard(), n.body]);
+    }
+  });
+  return "var __ob_guard = 0;\n" + generate(ast, { compact: false }).code;
+}
+function buildSandboxEval(plan, expressions) {
+  const lines = expressions.map((e, i) => `try{__ob_r[${i}]=${e};}catch(__ob_e){__ob_r[${i}]=null;}`);
+  return plan.program + "\n;(function(){var __ob_r=[];\n" + lines.join("\n") + '\nreturn JSON.stringify(__ob_r.map(function(v){return typeof v==="string"||typeof v==="number"?v:null;}));})()';
+}
+function crossCheckSandbox(pairs) {
+  let matched = 0;
+  let mismatched = 0;
+  const samples = [];
+  for (const p of pairs) {
+    const rv = p.runtime.type === "string" || p.runtime.type === "number" ? p.runtime.value : void 0;
+    if (p.sandbox !== null && p.sandbox !== void 0 && rv !== void 0 && p.sandbox === rv) matched++;
+    else {
+      mismatched++;
+      if (samples.length < 3) samples.push({ expression: p.expression, sandbox: p.sandbox, runtime: rv ?? p.runtime.type });
+    }
+  }
+  return { matched, mismatched, samples, trusted: matched >= MIN_CROSS_CHECK && mismatched === 0 };
+}
 const NL = String.fromCharCode(10);
 const REQUEST_TIMEOUT_MS = 15e3;
 const MAX_CALLSITE_OPTIONS = 200;
 const MAX_BATCH_EVAL = 60;
 const MAX_DEP_READS = 2e3;
 const MAX_REST_READS = 5e3;
+const MAX_SANDBOX_CROSS_CHECK = 300;
 const MAX_RECORDS_SHOWN = 30;
 const MAX_RECORDS_KEPT = 100;
 function noopPanel() {
@@ -2024,6 +2186,83 @@ function initManualPanel(ctx) {
     if (!quiet) ctx.log("info", "断点暂停后从解码函数缓存读到：" + plan.callText + " → " + fmt(built.capture.returnValue));
     return { ok: true, line: "✅ " + plan.callText + " → " + fmt(built.capture.returnValue) + "（从 " + got.name + " 的缓存读取，未执行页面代码）" };
   }
+  const sandboxPlans = /* @__PURE__ */ new Map();
+  async function sandboxFill(frame, script, waiting, perPause) {
+    if (!ctx.sandboxDecode || waiting.length === 0 || !script.source) return { ok: 0, lines: [] };
+    const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    const groups = /* @__PURE__ */ new Map();
+    for (const c of waiting) {
+      const k = c.entry.lineNumber + ":" + c.entry.columnNumber;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(c);
+    }
+    const lines = [];
+    let total = 0;
+    for (const list of groups.values()) {
+      const plans = list.map((c) => planManualCapture(vs, c.entry, c.cand.name, c.call)).filter((p) => p.ok);
+      if (plans.length === 0) continue;
+      const rootName = plans[0].expression.slice(0, plans[0].expression.indexOf("("));
+      const same = plans.filter((p) => p.expression.startsWith(rootName + "("));
+      const pk = script.scriptId + ":" + script.source.length + ":" + rootName;
+      if (!sandboxPlans.has(pk)) sandboxPlans.set(pk, planSandboxProgram(script.source, rootName));
+      const prog = sandboxPlans.get(pk);
+      if (!prog.ok) {
+        lines.push("沙箱预解码没有运行（" + rootName + "）：" + prog.message);
+        continue;
+      }
+      const inSetup = (c) => prog.statements.some((s) => c.start >= s.start && c.start < s.end);
+      const business = new Set(list.filter((c) => !inSetup(c)));
+      const skippedSetup = list.length - business.size;
+      const sameBiz = same.filter((p) => list.some((c) => business.has(c) && c.call.lineNumber === p.callLocation.lineNumber && c.call.columnNumber === p.callLocation.columnNumber));
+      same.length = 0;
+      same.push(...sameBiz);
+      if (same.length === 0) {
+        if (skippedSetup) lines.push("沙箱预解码（" + rootName + "）：" + skippedSetup + " 个未执行的调用在解码代码本身里（例如旋转数组），不补");
+        continue;
+      }
+      const fl = plans[0].functionLocation;
+      const lit = (v) => v.type === "string" ? JSON.stringify(v.value) : v.type === "number" && typeof v.value === "number" && Number.isFinite(v.value) ? String(v.value) : null;
+      const runtime = Array.from(table.values()).filter((c) => c.origin === "manual" && c.manualSource === "cache-read" && c.captureStatus === "success" && c.scriptId === script.scriptId && c.functionLocation.lineNumber === fl.lineNumber && c.functionLocation.columnNumber === fl.columnNumber).slice(0, MAX_SANDBOX_CROSS_CHECK);
+      const crossExprs = [];
+      const crossRuntime = [];
+      for (const c of runtime) {
+        const parts = c.arguments.map(lit);
+        if (parts.some((x) => x === null) || !c.returnValue) continue;
+        crossExprs.push(rootName + "(" + parts.join(", ") + ")");
+        crossRuntime.push(c.returnValue);
+      }
+      let res;
+      try {
+        res = await ctx.sandboxDecode(buildSandboxEval(prog, [...crossExprs, ...same.map((p) => p.expression)]));
+      } catch (e) {
+        lines.push("沙箱预解码出错（" + rootName + "）：" + errText(e) + "。这些调用保留原样");
+        continue;
+      }
+      const cc = crossCheckSandbox(crossExprs.map((expression, i) => ({ expression, sandbox: res.values[i], runtime: crossRuntime[i] })));
+      if (!cc.trusted) {
+        lines.push(cc.mismatched > 0 ? "沙箱预解码不可信（" + rootName + "）：与运行时值核对，" + cc.mismatched + " 个不一致（例如 " + cc.samples.map((s) => s.expression + " 沙箱 " + JSON.stringify(s.sandbox) + "、页面 " + JSON.stringify(s.runtime)).join("；") + "），沙箱值全部作废" : "沙箱预解码没有采用（" + rootName + "）：可用于核对的运行时值只有 " + cc.matched + " 个（至少要 " + MIN_CROSS_CHECK + " 个）");
+        continue;
+      }
+      const probeKey = "probe|" + rootName;
+      if (!perPause.has(probeKey)) perPause.set(probeKey, await evalInFrame(frame, bindingProbeFor(rootName)));
+      const probe = perPause.get(probeKey);
+      let filled = 0;
+      same.forEach((plan, i) => {
+        const v = res.values[crossExprs.length + i];
+        if (typeof v !== "string" && typeof v !== "number") return;
+        const built = buildManualCapture(plan, probe, { success: true, result: { type: typeof v, value: v } }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + ++seq, timestamp: Date.now() });
+        if (!built.ok) return;
+        built.capture.manualSource = "sandbox";
+        built.capture.sandboxCrossChecked = cc.matched;
+        table.set(built.capture.key, built.capture);
+        filled++;
+      });
+      total += filled;
+      lines.push("沙箱预解码（" + rootName + "）：与 " + cc.matched + " 个运行时值核对一致，补出 " + filled + " 个还没执行过的调用（" + res.ms + "ms，右栏用虚线标出）" + (skippedSetup ? "；解码代码本身里的 " + skippedSetup + " 个不补（例如旋转数组时每一圈返回不同的值）" : ""));
+      if (filled > 0) ctx.log("info", "沙箱预解码：与 " + cc.matched + " 个运行时值核对一致，补出 " + filled + " 个还没执行过的调用");
+    }
+    return { ok: total, lines };
+  }
   async function autoAnalyze(gen) {
     if (autoRunning || busy || mode !== "manual" || autoBox && !autoBox.checked) return;
     const pc = pausedContextQuiet();
@@ -2044,6 +2283,7 @@ function initManualPanel(ctx) {
     let ok = 0;
     const t0 = performance.now();
     const perPause = /* @__PURE__ */ new Map();
+    const waiting = [];
     try {
       for (const c of targets) {
         if (!live()) {
@@ -2051,6 +2291,7 @@ function initManualPanel(ctx) {
           break;
         }
         const viaCache = await readFromCache(pc.frame, pc.script, c, perPause);
+        if (viaCache && viaCache.waiting) waiting.push(c);
         const r = viaCache ?? await evalChoice(pc.frame, pc.script, c);
         if (r.ok) ok++;
         lines.push(r.line);
@@ -2068,8 +2309,10 @@ function initManualPanel(ctx) {
         const r = await readFromCache(pc.frame, pc.script, deps[i], perPause, true);
         if (r === null) continue;
         if (r.ok) depOk++;
-        else if (r.waiting) depWait++;
-        else depFail.push(r.line);
+        else if (r.waiting) {
+          depWait++;
+          waiting.push(deps[i]);
+        } else depFail.push(r.line);
         if (i % 20 === 0) setResult("断点命中，正在读取对象映射里的解码值：" + (i + 1) + " / " + deps.length + " …");
       }
       const depLines = deps.length === 0 ? [] : [
@@ -2090,8 +2333,10 @@ function initManualPanel(ctx) {
         const r = await readFromCache(pc.frame, pc.script, rest[i], perPause, true, true);
         if (r === null) continue;
         if (r.ok) restOk++;
-        else if (r.waiting) restWait++;
-        else restFail.push(r.line);
+        else if (r.waiting) {
+          restWait++;
+          waiting.push(rest[i]);
+        } else restFail.push(r.line);
         if (i % 50 === 0) setResult("断点命中，正在读取脚本其他位置已解码过的值：" + (i + 1) + " / " + rest.length + " …");
       }
       const restLines = rest.length === 0 ? [] : [
@@ -2101,21 +2346,30 @@ function initManualPanel(ctx) {
       ];
       if (restOk > 0) ctx.log("info", "断点暂停后从解码函数缓存读出脚本其他位置的 " + restOk + " 个值");
       const tRest = performance.now();
+      let sbOk = 0;
+      let sbLines = [];
+      if (!cut && live() && waiting.length > 0) {
+        setResult("断点命中，正在沙箱里预解码还没执行过的 " + waiting.length + " 个调用 …");
+        const sb = await sandboxFill(pc.frame, pc.script, waiting, perPause);
+        sbOk = sb.ok;
+        sbLines = sb.lines.length ? ["", ...sb.lines] : [];
+      }
+      const tSandbox = performance.now();
       ctx.onCapturesChanged();
       const tNotify = performance.now();
-      const got = ok + depOk + restOk;
+      const got = ok + depOk + restOk + sbOk;
       const superseded = cut && paused;
       let applied = "";
       if (got > 0 && ctx.autoApply && !superseded) applied = await ctx.autoApply();
       const tApplied = performance.now();
-      ctx.log("info", "自动分析耗时" + (cut ? "（被打断）" : "") + "：当前函数 " + Math.round(tTargets - t0) + "ms，对象映射 " + Math.round(tDeps - tTargets) + "ms，其他位置 " + Math.round(tRest - tDeps) + "ms，通知 " + Math.round(tNotify - tRest) + "ms，验证与应用 " + Math.round(tApplied - tNotify) + "ms");
+      ctx.log("info", "自动分析耗时" + (cut ? "（被打断）" : "") + "：当前函数 " + Math.round(tTargets - t0) + "ms，对象映射 " + Math.round(tDeps - tTargets) + "ms，其他位置 " + Math.round(tRest - tDeps) + "ms，沙箱 " + Math.round(tSandbox - tRest) + "ms，通知 " + Math.round(tNotify - tSandbox) + "ms，验证与应用 " + Math.round(tApplied - tNotify) + "ms");
       if (superseded) {
         ctx.log("info", "页面停在了下一处断点，上一处断点的分析提前结束（已取得 " + got + " 个值，随新断点的分析一起应用）");
         setResult("上一处断点的分析提前结束：页面已经停在下一处断点，已取得的 " + got + " 个值会随新断点的分析一起应用。正在分析新的断点…");
       } else if (cut) {
-        setResult(["执行已恢复，断点处的分析提前结束：已取得 " + got + " 个值。", ...lines, ...depLines, ...restLines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
+        setResult(["执行已恢复，断点处的分析提前结束：已取得 " + got + " 个值。", ...lines, ...depLines, ...restLines, ...sbLines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
       } else {
-        setResult(["断点命中后自动分析当前函数：" + targets.length + " 个调用点，" + ok + " 个取得已确认的值。", ...lines, ...depLines, ...restLines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
+        setResult(["断点命中后自动分析当前函数：" + targets.length + " 个调用点，" + ok + " 个取得已确认的值。", ...lines, ...depLines, ...restLines, ...sbLines, ...applied ? ["", "自动应用到右栏：", applied] : []].join(NL));
       }
     } catch (e) {
       setResult(["❌ 自动分析出错：" + errText(e), ...lines].join(NL));
@@ -3044,6 +3298,7 @@ async function refreshRestoredView(script, rt) {
 function renderRestoredView(script) {
   const st = script.stats ?? {};
   renderCodeWithLineNumbers(codeRecovered, script.recovered);
+  markSandboxValues(script);
   statsRecovered.textContent = typeof st.runtime === "number" ? `${formatBytes(script.recovered.length)} | 运行时替换 ${st.runtime} 处 · 静态化简 ${st.static} 处` : `${formatBytes(script.recovered.length)} | ${script.transforms?.length || 0} 次转换`;
   statsRecovered.title = st.excludedRules ? "未纳入视图的规则：\n" + st.excludedRules.map((r) => `${r.rule}：${r.reason}`).join("\n") + (st.note ? "\n\n" + st.note : "") : "";
   if (st.dispatchRejections?.length) {
@@ -3226,6 +3481,83 @@ function esc(s) {
 }
 let pauseMark = null;
 const isPauseScript = (script) => !!pauseMark && !!script && script.url === pauseMark.url && script.source === pauseMark.source;
+const SANDBOX_HL = "ob-sandbox";
+function markSandboxValues(script) {
+  const reg = globalThis.CSS?.highlights;
+  const HighlightCtor = globalThis.Highlight;
+  if (!reg || !HighlightCtor) return;
+  const s = script;
+  const caps = (manualPanel?.getCaptures() ?? []).filter((c) => c.manualSource === "sandbox" && c.captureStatus === "success" && c.scriptUrl === script.url);
+  const rows = codeRecovered.querySelector("tbody")?.rows;
+  if (caps.length === 0 || !rows || !Array.isArray(s._recoveredOrigins)) {
+    reg.delete(SANDBOX_HL);
+    return;
+  }
+  const origins = s._recoveredOrigins;
+  const idx = [];
+  origins.forEach((o, i) => {
+    if (o >= 0) idx.push([o, i]);
+  });
+  idx.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const firstOf = [];
+  for (const pair of idx) if (!firstOf.length || firstOf[firstOf.length - 1][0] !== pair[0]) firstOf.push(pair);
+  const lineAt2 = (off) => {
+    let lo = 0, hi = firstOf.length - 1, best = -1;
+    while (lo <= hi) {
+      const mid = lo + hi >> 1;
+      if (firstOf[mid][0] <= off) {
+        best = firstOf[mid][1];
+        lo = mid + 1;
+      } else hi = mid - 1;
+    }
+    return best;
+  };
+  const starts = lineStartOffsets(script.source);
+  const ranges = [];
+  const findIn = (td, needle) => {
+    const nodes = [];
+    const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) nodes.push(n);
+    const text = nodes.map((n) => n.data).join("");
+    const out = [];
+    for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) {
+      const r = document.createRange();
+      let acc = 0, setStart = false;
+      for (const n of nodes) {
+        const len = n.data.length;
+        if (!setStart && at < acc + len) {
+          r.setStart(n, at - acc);
+          setStart = true;
+        }
+        if (setStart && at + needle.length <= acc + len) {
+          r.setEnd(n, at + needle.length - acc);
+          break;
+        }
+        acc += len;
+      }
+      out.push(r);
+    }
+    return out;
+  };
+  for (const c of caps) {
+    const off = (starts[c.callLocation.lineNumber] ?? -1) + c.callLocation.columnNumber;
+    if (off < 0) continue;
+    const line = lineAt2(off);
+    if (line < 0) continue;
+    const v = c.returnValue;
+    if (!v) continue;
+    const lit = v.type === "string" ? JSON.stringify(v.value) : String(v.value);
+    for (let l = line; l < Math.min(rows.length, line + 3); l++) {
+      const found = findIn(rows[l].cells[1], lit);
+      if (found.length) {
+        ranges.push(...found);
+        break;
+      }
+    }
+  }
+  if (ranges.length) reg.set(SANDBOX_HL, new HighlightCtor(...ranges));
+  else reg.delete(SANDBOX_HL);
+}
 function lineForOffset(origins, offset) {
   if (!origins) return -1;
   let best = -1;
@@ -4232,6 +4564,8 @@ manualPanel = initManualPanel({
     pendingPauseScroll.clear();
     clearPauseRows();
   },
+  // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）
+  sandboxDecode: (code) => callSandbox("sandbox-decode", { code }),
   autoApply: () => new Promise((resolve) => {
     if (!activeScript || btnCapApply.disabled) {
       resolve(activeScript ? "" : "没有选中的脚本，未自动应用");

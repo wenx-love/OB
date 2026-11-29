@@ -1,6 +1,6 @@
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { m as analyzeCallDeterminism, n as isStaticValue, _ as _generate, o as generateCode, p as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, q as literalTextOf, t as libExports$1, u as generateCodeWithLineOrigins } from "./chunks/__vite-browser-external-CJroRm59.js";
-const traverse$3 = typeof _traverse === "function" ? _traverse : _traverse.default;
+import { n as analyzeCallDeterminism, o as isStaticValue, t as traverse$3, p as rec, l as generate, q as generateCode, u as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, w as literalTextOf, x as libExports$1, y as generateCodeWithLineOrigins } from "./chunks/__vite-browser-external-CB_6P7_0.js";
+const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
   const stringArrays = /* @__PURE__ */ new Map();
@@ -83,7 +83,7 @@ async function buildDecoderMappings(decoder, ast, code, options) {
   const mappings = {};
   if (!options.sandboxEval) return mappings;
   const calls = /* @__PURE__ */ new Map();
-  traverse$3(ast, {
+  traverse$2(ast, {
     CallExpression(path) {
       const callee = path.node.callee;
       if (!libExports.isIdentifier(callee) || callee.name !== decoder.name) return;
@@ -149,12 +149,12 @@ __r`;
   }
   return mappings;
 }
-const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
+const traverse$1 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function transformCalls(ast, code, decoders, mappings) {
   const transforms = [];
   let resolved = 0;
   let skipped = 0;
-  traverse$2(ast, {
+  traverse$1(ast, {
     CallExpression(path) {
       const callee = path.node.callee;
       if (!libExports.isIdentifier(callee)) return;
@@ -204,7 +204,7 @@ function transformCalls(ast, code, decoders, mappings) {
   });
   return { transforms, resolved, skipped };
 }
-const traverse$1 = typeof _traverse === "function" ? _traverse : _traverse.default;
+const traverse = typeof _traverse === "function" ? _traverse : _traverse.default;
 const RESERVED$1 = /* @__PURE__ */ new Set([
   "break",
   "case",
@@ -249,7 +249,7 @@ const VALID_IDENT$1 = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/;
 function transformComputedToStatic(ast) {
   const transforms = [];
   let count = 0;
-  traverse$1(ast, {
+  traverse(ast, {
     MemberExpression(path) {
       if (!path.node.computed) return;
       const prop = path.node.property;
@@ -339,7 +339,7 @@ function inlineProxyFunctions(ast) {
       return;
     }
   }
-  traverse$1(ast, {
+  traverse(ast, {
     VariableDeclarator(path) {
       if (!libExports.isIdentifier(path.node.id)) return;
       const init = path.node.init;
@@ -353,7 +353,7 @@ function inlineProxyFunctions(ast) {
   });
   if (proxies.size === 0) return { transforms, count };
   const inlinedNames = /* @__PURE__ */ new Set();
-  traverse$1(ast, {
+  traverse(ast, {
     CallExpression(path) {
       if (!libExports.isIdentifier(path.node.callee)) return;
       const fnName = path.node.callee.name;
@@ -413,7 +413,7 @@ function inlineProxyFunctions(ast) {
   });
   if (inlinedNames.size > 0) {
     const stillReferenced = /* @__PURE__ */ new Set();
-    traverse$1(ast, {
+    traverse(ast, {
       Identifier(path) {
         if (!inlinedNames.has(path.node.name)) return;
         if (path.parentPath.isFunctionDeclaration() && path.parentPath.node.id === path.node) return;
@@ -422,7 +422,7 @@ function inlineProxyFunctions(ast) {
         stillReferenced.add(path.node.name);
       }
     });
-    traverse$1(ast, {
+    traverse(ast, {
       "FunctionDeclaration|VariableDeclarator"(path) {
         let fnName = null;
         if (path.isFunctionDeclaration() && path.node.id) {
@@ -457,7 +457,7 @@ function inlineProxyFunctions(ast) {
 }
 function inferObjectMappings(ast, manager) {
   const results = [];
-  traverse$1(ast, {
+  traverse(ast, {
     VariableDeclarator(path) {
       if (!libExports.isIdentifier(path.node.id)) return;
       if (!libExports.isObjectExpression(path.node.init)) return;
@@ -581,7 +581,7 @@ function applyObjectMappings(ast, manager) {
     objMap.set(m.obfuscatedName, m);
   }
   if (objMap.size === 0) return { transforms, count };
-  traverse$1(ast, {
+  traverse(ast, {
     MemberExpression(path) {
       const obj = path.node.object;
       if (!libExports.isIdentifier(obj)) return;
@@ -627,21 +627,10 @@ function applyObjectMappings(ast, manager) {
   });
   return { transforms, count };
 }
-const traverse = typeof _traverse === "function" ? _traverse : _traverse.default;
-const generate = typeof _generate === "function" ? _generate : _generate.default;
-function rec(node, original, replaced) {
-  return {
-    line: node.loc?.start.line ?? 0,
-    column: node.loc?.start.column ?? 0,
-    original,
-    replaced,
-    source: "ast-transform"
-  };
-}
 function deadCodeRemoval(ast) {
   const transforms = [];
   let count = 0;
-  traverse(ast, {
+  traverse$3(ast, {
     IfStatement(path) {
       const evaluated = path.get("test").evaluate();
       if (!evaluated.confident) return;
@@ -697,7 +686,7 @@ function deadCodeRemoval(ast) {
 function booleanRestore(ast) {
   const transforms = [];
   let count = 0;
-  traverse(ast, {
+  traverse$3(ast, {
     UnaryExpression(path) {
       if (path.node.operator !== "!") return;
       const arg = path.node.argument;
@@ -765,7 +754,7 @@ function booleanRestore(ast) {
 function constantFolding(ast) {
   const transforms = [];
   let count = 0;
-  traverse(ast, {
+  traverse$3(ast, {
     BinaryExpression(path) {
       const result = path.evaluate();
       if (!result.confident) return;
@@ -800,7 +789,7 @@ function constantFolding(ast) {
 function hexNumericRestore(ast) {
   const transforms = [];
   let count = 0;
-  traverse(ast, {
+  traverse$3(ast, {
     NumericLiteral(path) {
       const extra = path.node.extra;
       if (extra?.raw && /^0[xXoObB]/.test(extra.raw)) {
@@ -1073,7 +1062,7 @@ function apply(plan) {
   return record2;
 }
 function unflattenFixedDispatchers(ast) {
-  traverse.cache?.clear?.();
+  traverse$3.cache?.clear?.();
   const applied = [];
   const rejected = [];
   const seen = /* @__PURE__ */ new WeakSet();
@@ -1093,7 +1082,7 @@ function unflattenFixedDispatchers(ast) {
       rejected.push({ loop: range$1(loop), line: loop.loc?.start.line ?? 0, column: loop.loc?.start.column ?? -1, code: e.code, message: e.message });
     }
   };
-  traverse(ast, {
+  traverse$3(ast, {
     WhileStatement: { exit: onLoop },
     ForStatement: { exit: onLoop }
   });
@@ -1140,7 +1129,7 @@ function deadDecoderRemoval(ast, decoders) {
     infraNames.add(d.name);
     infraNames.add(d.arrayName);
   }
-  traverse(ast, {
+  traverse$3(ast, {
     Program(programPath) {
       programPath.scope.crawl();
       for (const decoder of decoders) {
@@ -1196,7 +1185,7 @@ function identifierRename(ast) {
   let varCounter = 0;
   let paramCounter = 0;
   const processed = /* @__PURE__ */ new WeakSet();
-  traverse(ast, {
+  traverse$3(ast, {
     Scope(path) {
       const names = Object.keys(path.scope.bindings);
       for (const name of names) {
@@ -1607,7 +1596,7 @@ function evalCodeProblem(code, name, ownKeys) {
     return "直接 eval 的字符串无法解析";
   }
   let problem = null;
-  traverse(ast, {
+  traverse$3(ast, {
     Program(p) {
       for (const [bn, b] of Object.entries(p.scope.bindings)) {
         if (bn === name && (b.kind === "var" || b.kind === "hoisted")) problem = "直接 eval 的代码声明了 " + name + "，会改写原绑定";
@@ -1936,12 +1925,12 @@ function prove(info) {
   }
 }
 function inlineReadOnlyObjects(ast) {
-  traverse.cache?.clear?.();
+  traverse$3.cache?.clear?.();
   const applied = [];
   const rejected = [];
   const proven = [];
   const candidates = [];
-  traverse(ast, {
+  traverse$3(ast, {
     VariableDeclarator(p) {
       if (libExports.isIdentifier(p.node.id) && libExports.isObjectExpression(p.node.init)) candidates.push(p);
     }
@@ -2219,7 +2208,7 @@ function literalNode(value) {
   return null;
 }
 function foldLiterals(ast, out) {
-  traverse(ast, {
+  traverse$3(ast, {
     BinaryExpression(path) {
       const v = evalLiteral(path);
       if (!v.ok) return;
@@ -2286,7 +2275,7 @@ const RESERVED = /* @__PURE__ */ new Set([
   "yield"
 ]);
 function staticMembers(ast, out) {
-  traverse(ast, {
+  traverse$3(ast, {
     MemberExpression(path) {
       const prop = path.node.property;
       if (!path.node.computed || !libExports.isStringLiteral(prop) || !VALID_IDENT.test(prop.value) || RESERVED.has(prop.value)) return;
@@ -2298,7 +2287,7 @@ function staticMembers(ast, out) {
   });
 }
 function radixNumbers(ast, out) {
-  traverse(ast, {
+  traverse$3(ast, {
     NumericLiteral(path) {
       const raw = path.node.extra?.raw;
       if (!raw || !/^0[xXoObB]/.test(raw)) return;
@@ -2345,7 +2334,7 @@ function constantBranches(ast, out) {
   libExports.traverseFast(ast.program, (n) => {
     if (libExports.isWithStatement(n)) withPresent = true;
   });
-  traverse(ast, {
+  traverse$3(ast, {
     IfStatement(path) {
       const truth = literalTruth(path.get("test"));
       if (truth === void 0) return;
@@ -2428,6 +2417,33 @@ async function sandboxEval(code) {
     }
   });
 }
+function evalInFreshFrame(code, timeoutMs = 2e4) {
+  return new Promise((resolve, reject) => {
+    const frame = document.createElement("iframe");
+    frame.style.display = "none";
+    const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    frame.srcdoc = '<!doctype html><meta charset="utf-8"><script>window.addEventListener("message",function(e){var d=e.data||{};var r;try{r={ok:true,value:(0,eval)(d.code)};}catch(err){r={ok:false,error:String(err&&err.message||err)};}e.source.postMessage({nonce:d.nonce,r:r},"*");});<\/script>';
+    let timer = 0;
+    const cleanup = () => {
+      clearTimeout(timer);
+      window.removeEventListener("message", onMsg);
+      frame.remove();
+    };
+    const onMsg = (e) => {
+      if (e.source !== frame.contentWindow || !e.data || e.data.nonce !== nonce) return;
+      cleanup();
+      if (e.data.r && e.data.r.ok) resolve(e.data.r.value);
+      else reject(new Error(e.data.r ? e.data.r.error : "沙箱没有返回结果"));
+    };
+    timer = window.setTimeout(() => {
+      cleanup();
+      reject(new Error("沙箱执行超时（" + timeoutMs / 1e3 + " 秒）"));
+    }, timeoutMs);
+    window.addEventListener("message", onMsg);
+    frame.onload = () => frame.contentWindow?.postMessage({ nonce, code }, "*");
+    document.body.appendChild(frame);
+  });
+}
 window.addEventListener("message", async (event) => {
   const { method, params } = event.data || {};
   const port = event.ports?.[0];
@@ -2451,6 +2467,12 @@ window.addEventListener("message", async (event) => {
     } else if (method === "restore-view") {
       const view = await buildRestoredView(params.script, params.dryRunResult ?? null);
       port.postMessage({ result: view });
+    } else if (method === "sandbox-decode") {
+      const t0 = performance.now();
+      const raw = await evalInFreshFrame(String(params.code));
+      const values = typeof raw === "string" ? JSON.parse(raw) : null;
+      if (!Array.isArray(values)) throw new Error("沙箱没有返回结果数组");
+      port.postMessage({ result: { values, ms: Math.round(performance.now() - t0) } });
     } else if (method === "apply-verified") {
       const dryRunResult = params.dryRunResult;
       const script = params.script;

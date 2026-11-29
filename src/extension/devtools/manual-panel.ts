@@ -10,8 +10,9 @@ import { computeCapturePlan, type CdpPosition } from '../../core/capture-plan.js
 import { parseCode } from '../../core/parser.js';
 import type { CandidateDecoder, DiscoveryResult } from '../../core/decoder-discovery.js';
 import type { ValidationScript } from '../../core/capture-validation.js';
-import { planManualCapture, buildManualCapture, collectDecoderCallSites, rankCallSitesForPause, bindingProbeFor, objectLiteralRangesForPause, MANUAL_SEQ_BASE } from '../../core/manual-capture-convert.js';
+import { planManualCapture, buildManualCapture, type ManualPlan, collectDecoderCallSites, rankCallSitesForPause, bindingProbeFor, objectLiteralRangesForPause, MANUAL_SEQ_BASE } from '../../core/manual-capture-convert.js';
 import { cacheReadPlanFor, cacheKeyFor, type CacheReadPlan } from '../../core/cache-read.js';
+import { planSandboxProgram, buildSandboxEval, crossCheckSandbox, MIN_CROSS_CHECK } from '../../core/sandbox-decode.js';
 import type { DecoderCapture, RuntimeValue } from '../debugger/capture-engine.js';
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo } from '../debugger/manual-capture.js';
 import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js';
@@ -25,6 +26,8 @@ const MAX_BATCH_EVAL = 60;
 const MAX_DEP_READS = 2000;
 /** 断点时最多读取多少个脚本其他位置的解码调用（只读缓存，不求值） */
 const MAX_REST_READS = 5000;
+/** 沙箱预解码时最多拿这么多个运行时值来核对 */
+const MAX_SANDBOX_CROSS_CHECK = 300;
 const MAX_RECORDS_SHOWN = 30;
 const MAX_RECORDS_KEPT = 100;
 
@@ -42,6 +45,8 @@ export interface ManualPanelContext {
   revealPause?(frame: { scriptId: string; location: { lineNumber: number; columnNumber: number } }): void;
   /** 执行恢复：清除断点行标记 */
   clearPause?(): void;
+  /** T 行：在扩展的沙箱页里运行一段切出的解码代码，返回每个表达式的值 */
+  sandboxDecode?(code: string): Promise<{ values: unknown[]; ms: number }>;
 }
 
 export interface ManualPanel {
@@ -499,6 +504,92 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return { ok: true, line: '✅ ' + plan.callText + ' → ' + fmt(built.capture.returnValue) + '（从 ' + got.name + ' 的缓存读取，未执行页面代码）' };
   }
 
+  /** 每个脚本、每个解码函数根名字的沙箱程序（null 表示不能在沙箱里运行，附原因） */
+  const sandboxPlans = new Map<string, ReturnType<typeof planSandboxProgram>>();
+
+  /**
+   * T 行：断点时还没执行到的调用（缓存里没有值），在与页面隔离的沙箱里算出来。
+   * 只运行切出的解码代码；同一解码函数的沙箱值必须先与本次读到的运行时值逐一核对（至少 MIN_CROSS_CHECK 个一致、0 个不一致），
+   * 通过后补出的记录标为 manualSource: 'sandbox'，与缓存读取的记录走同一套验证、预检和按位置替换，右栏单独标出。
+   */
+  async function sandboxFill(frame: ManualFrameInfo, script: DiscoveredScript, waiting: CallSiteChoice[], perPause: Map<string, any>): Promise<{ ok: number; lines: string[] }> {
+    if (!ctx.sandboxDecode || waiting.length === 0 || !script.source) return { ok: 0, lines: [] };
+    const vs: ValidationScript = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    const groups = new Map<string, CallSiteChoice[]>();
+    for (const c of waiting) {
+      const k = c.entry.lineNumber + ':' + c.entry.columnNumber;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k)!.push(c);
+    }
+    const lines: string[] = [];
+    let total = 0;
+    for (const list of groups.values()) {
+      const plans = list.map((c) => planManualCapture(vs, c.entry, c.cand.name as string, c.call)).filter((p): p is ManualPlan => p.ok);
+      if (plans.length === 0) continue;
+      const rootName = plans[0].expression.slice(0, plans[0].expression.indexOf('('));
+      const same = plans.filter((p) => p.expression.startsWith(rootName + '('));
+      const pk = script.scriptId + ':' + (script.source.length) + ':' + rootName;
+      if (!sandboxPlans.has(pk)) sandboxPlans.set(pk, planSandboxProgram(script.source, rootName));
+      const prog = sandboxPlans.get(pk)!;
+      if (!prog.ok) { lines.push('沙箱预解码没有运行（' + rootName + '）：' + prog.message); continue; }
+      // 切进沙箱的解码代码本身（解码函数、字符串数组、旋转数组的立即执行语句）里的调用不补：
+      // 旋转过程中同一个调用每一圈返回不同的值，沙箱只给得出旋转结束后的一个值，替换成常量会掩盖这一点
+      const inSetup = (c: CallSiteChoice): boolean => prog.statements.some((s) => c.start >= s.start && c.start < s.end);
+      const business = new Set(list.filter((c) => !inSetup(c)));
+      const skippedSetup = list.length - business.size;
+      const sameBiz = same.filter((p) => list.some((c) => business.has(c) && c.call.lineNumber === p.callLocation.lineNumber && c.call.columnNumber === p.callLocation.columnNumber));
+      same.length = 0;
+      same.push(...sameBiz);
+      if (same.length === 0) { if (skippedSetup) lines.push('沙箱预解码（' + rootName + '）：' + skippedSetup + ' 个未执行的调用在解码代码本身里（例如旋转数组），不补'); continue; }
+      // 核对用的运行时值：同一个解码函数、本脚本里从页面缓存读到的记录
+      const fl = plans[0].functionLocation;
+      const lit = (v: RuntimeValue): string | null => (v.type === 'string' ? JSON.stringify(v.value) : v.type === 'number' && typeof v.value === 'number' && Number.isFinite(v.value) ? String(v.value) : null);
+      const runtime = Array.from(table.values()).filter((c) => c.origin === 'manual' && c.manualSource === 'cache-read' && c.captureStatus === 'success' && c.scriptId === script.scriptId
+        && c.functionLocation.lineNumber === fl.lineNumber && c.functionLocation.columnNumber === fl.columnNumber).slice(0, MAX_SANDBOX_CROSS_CHECK);
+      const crossExprs: string[] = [];
+      const crossRuntime: RuntimeValue[] = [];
+      for (const c of runtime) {
+        const parts = c.arguments.map(lit);
+        if (parts.some((x) => x === null) || !c.returnValue) continue;
+        crossExprs.push(rootName + '(' + parts.join(', ') + ')');
+        crossRuntime.push(c.returnValue);
+      }
+      let res: { values: unknown[]; ms: number };
+      try {
+        res = await ctx.sandboxDecode(buildSandboxEval(prog, [...crossExprs, ...same.map((p) => p.expression)]));
+      } catch (e: any) {
+        lines.push('沙箱预解码出错（' + rootName + '）：' + errText(e) + '。这些调用保留原样');
+        continue;
+      }
+      const cc = crossCheckSandbox(crossExprs.map((expression, i) => ({ expression, sandbox: res.values[i], runtime: crossRuntime[i] })));
+      if (!cc.trusted) {
+        lines.push(cc.mismatched > 0
+          ? '沙箱预解码不可信（' + rootName + '）：与运行时值核对，' + cc.mismatched + ' 个不一致（例如 ' + cc.samples.map((s) => s.expression + ' 沙箱 ' + JSON.stringify(s.sandbox) + '、页面 ' + JSON.stringify(s.runtime)).join('；') + '），沙箱值全部作废'
+          : '沙箱预解码没有采用（' + rootName + '）：可用于核对的运行时值只有 ' + cc.matched + ' 个（至少要 ' + MIN_CROSS_CHECK + ' 个）');
+        continue;
+      }
+      // 解码函数的绑定指纹：在这一帧里探一次（只读，不调用它），与缓存读取共用
+      const probeKey = 'probe|' + rootName;
+      if (!perPause.has(probeKey)) perPause.set(probeKey, await evalInFrame(frame, bindingProbeFor(rootName)));
+      const probe = perPause.get(probeKey);
+      let filled = 0;
+      same.forEach((plan, i) => {
+        const v = res.values[crossExprs.length + i];
+        if (typeof v !== 'string' && typeof v !== 'number') return;
+        const built = buildManualCapture(plan, probe, { success: true, result: { type: typeof v, value: v } as RuntimeValue }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() });
+        if (!built.ok) return;
+        built.capture.manualSource = 'sandbox';
+        built.capture.sandboxCrossChecked = cc.matched;
+        table.set(built.capture.key, built.capture);
+        filled++;
+      });
+      total += filled;
+      lines.push('沙箱预解码（' + rootName + '）：与 ' + cc.matched + ' 个运行时值核对一致，补出 ' + filled + ' 个还没执行过的调用（' + res.ms + 'ms，右栏用虚线标出）' + (skippedSetup ? '；解码代码本身里的 ' + skippedSetup + ' 个不补（例如旋转数组时每一圈返回不同的值）' : ''));
+      if (filled > 0) ctx.log('info', '沙箱预解码：与 ' + cc.matched + ' 个运行时值核对一致，补出 ' + filled + ' 个还没执行过的调用');
+    }
+    return { ok: total, lines };
+  }
+
   /**
    * M 行：用户断点命中后自动执行，不需要悬停或点按钮。对暂停所在函数里的调用点（★）：
    * 有可证明私有缓存的解码函数只读地取缓存值，其余用禁止副作用的方式求值；结果作为手动观测进入验证，
@@ -531,10 +622,13 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     let ok = 0;
     const t0 = performance.now();
     const perPause = new Map<string, any>();
+    // 缓存里还没有值的调用点（页面还没执行到）：最后交给沙箱预解码（T 行）
+    const waiting: CallSiteChoice[] = [];
     try {
       for (const c of targets) {
         if (!live()) { cut = true; break; }
         const viaCache = await readFromCache(pc.frame, pc.script, c, perPause);
+        if (viaCache && viaCache.waiting) waiting.push(c);
         const r = viaCache ?? await evalChoice(pc.frame, pc.script, c);
         if (r.ok) ok++;
         lines.push(r.line);
@@ -549,7 +643,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         const r = await readFromCache(pc.frame, pc.script, deps[i], perPause, true);
         if (r === null) continue; // 解码函数没有可证明的缓存：对象字面量里的调用不求值
         if (r.ok) depOk++;
-        else if (r.waiting) depWait++;
+        else if (r.waiting) { depWait++; waiting.push(deps[i]); }
         else depFail.push(r.line);
         if (i % 20 === 0) setResult('断点命中，正在读取对象映射里的解码值：' + (i + 1) + ' / ' + deps.length + ' …');
       }
@@ -568,7 +662,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         const r = await readFromCache(pc.frame, pc.script, rest[i], perPause, true, true);
         if (r === null) continue;
         if (r.ok) restOk++;
-        else if (r.waiting) restWait++;
+        else if (r.waiting) { restWait++; waiting.push(rest[i]); }
         else restFail.push(r.line);
         if (i % 50 === 0) setResult('断点命中，正在读取脚本其他位置已解码过的值：' + (i + 1) + ' / ' + rest.length + ' …');
       }
@@ -579,22 +673,32 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       ];
       if (restOk > 0) ctx.log('info', '断点暂停后从解码函数缓存读出脚本其他位置的 ' + restOk + ' 个值');
       const tRest = performance.now();
+      // T 行：还没执行到的调用，在隔离沙箱里算（先用上面读到的运行时值核对）
+      let sbOk = 0;
+      let sbLines: string[] = [];
+      if (!cut && live() && waiting.length > 0) {
+        setResult('断点命中，正在沙箱里预解码还没执行过的 ' + waiting.length + ' 个调用 …');
+        const sb = await sandboxFill(pc.frame, pc.script, waiting, perPause);
+        sbOk = sb.ok;
+        sbLines = sb.lines.length ? ['', ...sb.lines] : [];
+      }
+      const tSandbox = performance.now();
       ctx.onCapturesChanged();
       const tNotify = performance.now();
-      const got = ok + depOk + restOk;
+      const got = ok + depOk + restOk + sbOk;
       // 被打断时 paused 仍为 true，说明已经停在了下一处断点：那一轮分析会把这里取得的值一起应用
       const superseded = cut && paused;
       let applied = '';
       if (got > 0 && ctx.autoApply && !superseded) applied = await ctx.autoApply();
       const tApplied = performance.now();
-      ctx.log('info', '自动分析耗时' + (cut ? '（被打断）' : '') + '：当前函数 ' + Math.round(tTargets - t0) + 'ms，对象映射 ' + Math.round(tDeps - tTargets) + 'ms，其他位置 ' + Math.round(tRest - tDeps) + 'ms，通知 ' + Math.round(tNotify - tRest) + 'ms，验证与应用 ' + Math.round(tApplied - tNotify) + 'ms');
+      ctx.log('info', '自动分析耗时' + (cut ? '（被打断）' : '') + '：当前函数 ' + Math.round(tTargets - t0) + 'ms，对象映射 ' + Math.round(tDeps - tTargets) + 'ms，其他位置 ' + Math.round(tRest - tDeps) + 'ms，沙箱 ' + Math.round(tSandbox - tRest) + 'ms，通知 ' + Math.round(tNotify - tSandbox) + 'ms，验证与应用 ' + Math.round(tApplied - tNotify) + 'ms');
       if (superseded) {
         ctx.log('info', '页面停在了下一处断点，上一处断点的分析提前结束（已取得 ' + got + ' 个值，随新断点的分析一起应用）');
         setResult('上一处断点的分析提前结束：页面已经停在下一处断点，已取得的 ' + got + ' 个值会随新断点的分析一起应用。正在分析新的断点…');
       } else if (cut) {
-        setResult(['执行已恢复，断点处的分析提前结束：已取得 ' + got + ' 个值。', ...lines, ...depLines, ...restLines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
+        setResult(['执行已恢复，断点处的分析提前结束：已取得 ' + got + ' 个值。', ...lines, ...depLines, ...restLines, ...sbLines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
       } else {
-        setResult(['断点命中后自动分析当前函数：' + targets.length + ' 个调用点，' + ok + ' 个取得已确认的值。', ...lines, ...depLines, ...restLines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
+        setResult(['断点命中后自动分析当前函数：' + targets.length + ' 个调用点，' + ok + ' 个取得已确认的值。', ...lines, ...depLines, ...restLines, ...sbLines, ...(applied ? ['', '自动应用到右栏：', applied] : [])].join(NL));
       }
     } catch (e: any) {
       setResult(['❌ 自动分析出错：' + errText(e), ...lines].join(NL));

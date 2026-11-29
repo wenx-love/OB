@@ -66,6 +66,33 @@ async function sandboxEval(code: string): Promise<unknown> {
   });
 }
 
+/**
+ * T 行：在一个全新的子 iframe 里执行一段代码，返回最后一个表达式的值。
+ * 扩展的沙箱页是隔离来源，它建出的子 iframe 也是跨源的，不能直接读写 contentWindow（上面的 sandboxEval 因此在扩展里不可用）。
+ * 这里改用 postMessage：子 iframe 里只有一小段「收到代码就执行、把结果发回」的脚本；每次求值一个新 iframe，用完即删，
+ * 代码即使改坏了内置对象也影响不到沙箱页和插件。超时兜底（循环已插计数上限，正常到不了这里）。
+ */
+function evalInFreshFrame(code: string, timeoutMs = 20000): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const frame = document.createElement('iframe');
+    frame.style.display = 'none';
+    const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    frame.srcdoc = '<!doctype html><meta charset="utf-8"><script>window.addEventListener("message",function(e){var d=e.data||{};var r;try{r={ok:true,value:(0,eval)(d.code)};}catch(err){r={ok:false,error:String(err&&err.message||err)};}e.source.postMessage({nonce:d.nonce,r:r},"*");});<\/script>';
+    let timer = 0;
+    const cleanup = (): void => { clearTimeout(timer); window.removeEventListener('message', onMsg); frame.remove(); };
+    const onMsg = (e: MessageEvent): void => {
+      if (e.source !== frame.contentWindow || !e.data || e.data.nonce !== nonce) return;
+      cleanup();
+      if (e.data.r && e.data.r.ok) resolve(e.data.r.value);
+      else reject(new Error(e.data.r ? e.data.r.error : '沙箱没有返回结果'));
+    };
+    timer = window.setTimeout(() => { cleanup(); reject(new Error('沙箱执行超时（' + timeoutMs / 1000 + ' 秒）')); }, timeoutMs);
+    window.addEventListener('message', onMsg);
+    frame.onload = () => frame.contentWindow?.postMessage({ nonce, code }, '*');
+    document.body.appendChild(frame);
+  });
+}
+
 window.addEventListener('message', async (event) => {
   const { method, params } = event.data || {};
   const port = event.ports?.[0];
@@ -92,6 +119,14 @@ window.addEventListener('message', async (event) => {
       // 同一份还原视图：不可变原文 + 本脚本的已验证替换 + 可证明的静态变换
       const view = await buildRestoredView(params.script as ValidationScript, (params.dryRunResult ?? null) as DryRunResult | null);
       port.postMessage({ result: view });
+    } else if (method === 'sandbox-decode') {
+      // T 行：在一次性的隔离 iframe 里运行切出的解码代码（planSandboxProgram / buildSandboxEval 生成，循环已插计数上限），
+      // 返回每个表达式的值（字符串、数字，其余为 null）。与被调试的页面完全隔离。
+      const t0 = performance.now();
+      const raw = await evalInFreshFrame(String(params.code));
+      const values = typeof raw === 'string' ? JSON.parse(raw) : null;
+      if (!Array.isArray(values)) throw new Error('沙箱没有返回结果数组');
+      port.postMessage({ result: { values, ms: Math.round(performance.now() - t0) } });
     } else if (method === 'apply-verified') {
       // Phase 4: 应用已验证的替换
       // params: { dryRunResult: DryRunResult, script: ValidationScript }
