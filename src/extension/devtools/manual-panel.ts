@@ -60,6 +60,8 @@ export interface ManualPanelContext {
   showPauseValues?(url: string, info: { start: number; end: number; nested: [number, number][]; values: { name: string; text: string }[] }): void;
   /** Phase 6：断点所在函数这一次调用走了哪些分支（行尾说明 + 确定没走、可以变暗的原文区间）；继续运行时由 clearPause 清除 */
   showBranches?(url: string, info: { notes: { start: number; text: string }[]; dims: [number, number][] }): void;
+  /** 断点处读到的变量值（已对到原文声明）：面板据此显示加密相关的定值（整个页面期间保留） */
+  setConstValues?(url: string, values: { declStart: number; value: string; kind: 'string' | 'number'; truncated: boolean }[]): void;
   /** Phase 6：还原视图给出的分支条件还原写法（键：节点类型:原文起点:原文终点） */
   getConditionTexts?(url: string): Map<string, string>;
 }
@@ -834,7 +836,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         if (v.type === 'string' && typeof v.value === 'string') value = v.value;
         else if (v.type === 'number' && typeof v.value === 'number' && Number.isFinite(v.value)) value = String(v.value);
         const fields = s.objectFields?.[name];
-        values.push({ scope: s.type, name, value, truncated: !!(v as any).truncated, ...(fields ? { fields } : {}) });
+        values.push({ scope: s.type, name, value, truncated: !!(v as any).truncated, ...(fields ? { fields } : {}), ...(v.type === 'string' || v.type === 'number' ? { kind: v.type as 'string' | 'number' } : {}) });
         if (!seen.has(name) && s.type !== 'global' && s.type !== 'script') { seen.add(name); shown.push({ name, text: inlineText(v) }); }
       }
     }
@@ -847,7 +849,10 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const range = pausedFunctionRange(ast as any, pos);
     if (range && ctx.showPauseValues) ctx.showPauseValues(script.url, { ...range, values: shown });
     lastShown = new Map(shown.map((x) => [x.name, x.text]));
-    const resolved = resolvePauseBindings(ast as any, pos, values).filter((v) => (v.fields ? Object.keys(v.fields).length >= 2 : informative(v.value)));
+    const all = resolvePauseBindings(ast as any, pos, values);
+    // 定值显示：字符串、数字值都交给面板，面板只取还原视图认出的加密相关定值
+    ctx.setConstValues?.(script.url, all.filter((v) => v.kind && !v.fields).map((v) => ({ declStart: v.declStart, value: v.value, kind: v.kind!, truncated: !!v.truncated })));
+    const resolved = all.filter((v) => (v.fields ? Object.keys(v.fields).length >= 2 : informative(v.value)));
     let structural: StructuralItem[] = [];
     try { structural = structuralNamesAt(ast as any, pos); } catch { structural = []; }
     const matched = ctx.setPauseValues(script.url, { values: resolved, structural });

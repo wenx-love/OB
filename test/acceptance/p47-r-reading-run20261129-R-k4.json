@@ -1,0 +1,1929 @@
+{
+  "schema": "ob-recover.r-reading-accept/1",
+  "runNo": "20261129-R-k4",
+  "startedAt": "2026-11-29T15:31:36.537Z",
+  "checks": [
+    {
+      "name": "左栏（源代码）：找到截图里的 do { … } while 与内层 if",
+      "pass": true,
+      "actual": {
+        "doLine": 845,
+        "doCol": 11,
+        "dCol": 8,
+        "close": 852,
+        "closeText": "} while (_0x27a7e9[_0x53ce99(9",
+        "ifLine": 847,
+        "ifOpenCol": 102,
+        "ifCloseLine": 849,
+        "ifCloseText": "          }",
+        "ifCloseCol": 10,
+        "mid": "break;",
+        "rows": 8928
+      }
+    },
+    {
+      "name": "左栏（源代码）：鼠标在代码上是 I 形文本指针；有淡色作用域竖线",
+      "pass": true,
+      "actual": {
+        "cursor": "text",
+        "faint": 2413,
+        "color": "rgb(227, 230, 236)"
+      }
+    },
+    {
+      "name": "左栏（源代码）：点 do 后的 {，它和 while 前的 } 一起高亮（只有这两个字符）",
+      "pass": true,
+      "actual": {
+        "braces": {
+          "pane": "code-original",
+          "open": [
+            845,
+            11
+          ],
+          "close": [
+            852,
+            8
+          ]
+        },
+        "ranges": [
+          {
+            "text": "{",
+            "line": 845,
+            "inPane": true
+          },
+          {
+            "text": "}",
+            "line": 852,
+            "inPane": true
+          }
+        ],
+        "close": 852,
+        "closeText": "} while (_0x27a7e9[_0x53ce99(9"
+      }
+    },
+    {
+      "name": "左栏（源代码）：只有连接这对括号的竖线变亮（从 do 下一行到 while 上一行，位于 do 的缩进列）",
+      "pass": true,
+      "actual": {
+        "active": [
+          {
+            "inPane": true,
+            "from": 846,
+            "to": 851,
+            "left": 127.7,
+            "color": "rgb(127, 159, 211)"
+          }
+        ],
+        "dLeft": 128.0729217529297,
+        "faintColor": "rgb(227, 230, 236)"
+      }
+    },
+    {
+      "name": "左栏（源代码）：点到的位置出现细竖线光标",
+      "pass": true,
+      "actual": {
+        "caret": {
+          "left": 150,
+          "top": 354.6,
+          "height": 20.8
+        },
+        "charLeft": 150.92709350585938,
+        "focused": true
+      }
+    },
+    {
+      "name": "左栏（源代码）：搜索高亮拆分文本后，括号高亮仍在 do 的 { 与 while 前的 }；清空搜索后也一样",
+      "pass": true,
+      "actual": {
+        "marks": 7,
+        "during": [
+          {
+            "text": "{",
+            "line": 845,
+            "inPane": true
+          },
+          {
+            "text": "}",
+            "line": 852,
+            "inPane": true
+          }
+        ],
+        "after": [
+          {
+            "text": "{",
+            "line": 845,
+            "inPane": true
+          },
+          {
+            "text": "}",
+            "line": 852,
+            "inPane": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "左栏（源代码）：再点内部 if 的 }，高亮切换到这个 if 的一对括号",
+      "pass": true,
+      "actual": {
+        "braces": {
+          "pane": "code-original",
+          "open": [
+            847,
+            102
+          ],
+          "close": [
+            849,
+            10
+          ]
+        },
+        "ranges": [
+          {
+            "text": "{",
+            "line": 847,
+            "inPane": true
+          },
+          {
+            "text": "}",
+            "line": 849,
+            "inPane": true
+          }
+        ],
+        "expect": [
+          847,
+          102,
+          849,
+          10
+        ]
+      }
+    },
+    {
+      "name": "左栏（源代码）：亮起的竖线换成 if 里的那一根（只覆盖 break; 一行），do 的竖线恢复淡色",
+      "pass": true,
+      "actual": [
+        {
+          "inPane": true,
+          "from": 848,
+          "to": 848,
+          "left": 143,
+          "color": "rgb(127, 159, 211)"
+        }
+      ]
+    },
+    {
+      "name": "左栏（源代码）：方向键上移一行，光标跟着上移、break; 一行没有括号，高亮消失",
+      "pass": true,
+      "actual": {
+        "before": {
+          "left": 150,
+          "top": 437.8,
+          "height": 20.8
+        },
+        "after": {
+          "left": 150,
+          "top": 417,
+          "height": 20.8
+        },
+        "braces": null
+      }
+    },
+    {
+      "name": "左栏（源代码）：方向键下移回到 }，高亮恢复",
+      "pass": true,
+      "actual": {
+        "caret": {
+          "left": 150,
+          "top": 437.8,
+          "height": 20.8
+        },
+        "braces": {
+          "pane": "code-original",
+          "open": [
+            847,
+            102
+          ],
+          "close": [
+            849,
+            10
+          ]
+        }
+      }
+    },
+    {
+      "name": "左栏（源代码）：Shift+左 选中一个字符（} ）",
+      "pass": true,
+      "actual": {
+        "selText": "}"
+      }
+    },
+    {
+      "name": "左栏（源代码）：只读：打字、退格、删除后代码不变",
+      "pass": true,
+      "actual": {
+        "before": 448383,
+        "after": 448383,
+        "lineAfter": "          }"
+      }
+    },
+    {
+      "name": "左栏（源代码）：拖选 do … while 并 Ctrl+C，复制的是代码原文（含换行，不带行号）",
+      "pass": true,
+      "actual": {
+        "copiedHead": "do {\n          _0x1dd75d = _0x462561[_0x53ce99(439, \"#V@t\")](_0x2a0b56);\n       ",
+        "copiedLen": 343,
+        "expectLen": 386
+      }
+    },
+    {
+      "name": "右栏（解混淆后）：找到截图里的 do { … } while 与内层 if",
+      "pass": true,
+      "actual": {
+        "doLine": 849,
+        "doCol": 11,
+        "dCol": 8,
+        "close": 856,
+        "closeText": "} while (_0x27a7e9[_0x53ce99(9",
+        "ifLine": 851,
+        "ifOpenCol": 102,
+        "ifCloseLine": 853,
+        "ifCloseText": "          }",
+        "ifCloseCol": 10,
+        "mid": "break;",
+        "rows": 8937
+      }
+    },
+    {
+      "name": "右栏（解混淆后）：鼠标在代码上是 I 形文本指针；有淡色作用域竖线",
+      "pass": true,
+      "actual": {
+        "cursor": "text",
+        "faint": 2413,
+        "color": "rgb(227, 230, 236)"
+      }
+    },
+    {
+      "name": "右栏（解混淆后）：点 do 后的 {，它和 while 前的 } 一起高亮（只有这两个字符）",
+      "pass": true,
+      "actual": {
+        "braces": {
+          "pane": "code-recovered",
+          "open": [
+            849,
+            11
+          ],
+          "close": [
+            856,
+            8
+          ]
+        },
+        "ranges": [
+          {
+            "text": "{",
+            "line": 849,
+            "inPane": true
+          },
+          {
+            "text": "}",
+            "line": 856,
+            "inPane": true
+          }
+        ],
+        "close": 856,
+        "closeText": "} while (_0x27a7e9[_0x53ce99(9"
+      }
+    },
+    {
+      "name": "右栏（解混淆后）：只有连接这对括号的竖线变亮（从 do 下一行到 while 上一行，位于 do 的缩进列）",
+      "pass": true,
+      "actual": {
+        "active": [
+          {
+            "inPane": true,
+            "from": 850,
+            "to": 855,
+            "left": 407.9,
+            "color": "rgb(127, 159, 211)"
+          }
+        ],
+        "dLeft": 408.2395935058594,
+        "faintColor": "rgb(227, 230, 236)"
+      }
+    },
+    {
+      "name": "右栏（解混淆后）：点到的位置出现细竖线光标",
+      "pass": true,
+      "actual": {
+        "caret": {
+          "left": 430.2,
+          "top": 354.5,
+          "height": 20.8
+        },
+        "charLeft": 431.09375,
+        "focused": true
+      }
+    },
+    {
+      "name": "右栏（解混淆后）：搜索高亮拆分文本后，括号高亮仍在 do 的 { 与 while 前的 }；清空搜索后也一样",
+      "pass": true,
+      "actual": {
+        "marks": 7,
+        "during": [
+          {
+            "text": "{",
+            "line": 849,
+            "inPane": true
+          },
+          {
+            "text": "}",
+            "line": 856,
+            "inPane": true
+          }
+        ],
+        "after": [
+          {
+            "text": "{",
+            "line": 849,
+            "inPane": true
+          },
+          {
+            "text": "}",
+            "line": 856,
+            "inPane": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "右栏（解混淆后）：再点内部 if 的 }，高亮切换到这个 if 的一对括号",
+      "pass": true,
+      "actual": {
+        "braces": {
+          "pane": "code-recovered",
+          "open": [
+            851,
+            102
+          ],
+          "close": [
+            853,
+            10
+          ]
+        },
+        "ranges": [
+          {
+            "text": "{",
+            "line": 851,
+            "inPane": true
+          },
+          {
+            "text": "}",
+            "line": 853,
+            "inPane": true
+          }
+        ],
+        "expect": [
+          851,
+          102,
+          853,
+          10
+        ]
+      }
+    },
+    {
+      "name": "右栏（解混淆后）：亮起的竖线换成 if 里的那一根（只覆盖 break; 一行），do 的竖线恢复淡色",
+      "pass": true,
+      "actual": [
+        {
+          "inPane": true,
+          "from": 852,
+          "to": 852,
+          "left": 423.1,
+          "color": "rgb(127, 159, 211)"
+        }
+      ]
+    },
+    {
+      "name": "右栏（解混淆后）：方向键上移一行，光标跟着上移、break; 一行没有括号，高亮消失",
+      "pass": true,
+      "actual": {
+        "before": {
+          "left": 430.2,
+          "top": 437.6,
+          "height": 20.8
+        },
+        "after": {
+          "left": 430.2,
+          "top": 416.8,
+          "height": 20.8
+        },
+        "braces": null
+      }
+    },
+    {
+      "name": "右栏（解混淆后）：方向键下移回到 }，高亮恢复",
+      "pass": true,
+      "actual": {
+        "caret": {
+          "left": 430.2,
+          "top": 437.6,
+          "height": 20.8
+        },
+        "braces": {
+          "pane": "code-recovered",
+          "open": [
+            851,
+            102
+          ],
+          "close": [
+            853,
+            10
+          ]
+        }
+      }
+    },
+    {
+      "name": "右栏（解混淆后）：Shift+左 选中一个字符（} ）",
+      "pass": true,
+      "actual": {
+        "selText": "}"
+      }
+    },
+    {
+      "name": "右栏（解混淆后）：只读：打字、退格、删除后代码不变",
+      "pass": true,
+      "actual": {
+        "before": 448389,
+        "after": 448389,
+        "lineAfter": "          }"
+      }
+    },
+    {
+      "name": "右栏（解混淆后）：拖选 do … while 并 Ctrl+C，复制的是代码原文（含换行，不带行号）",
+      "pass": true,
+      "actual": {
+        "copiedHead": "do {\n          _0x1dd75d = _0x462561[_0x53ce99(439, \"#V@t\")](_0x2a0b56);\n       ",
+        "copiedLen": 328,
+        "expectLen": 371
+      }
+    },
+    {
+      "name": "同一时间只有一对括号高亮（在最后点的那一栏）",
+      "pass": true,
+      "actual": {
+        "ranges": [],
+        "active": []
+      }
+    },
+    {
+      "name": "搜索框开着时右栏重新渲染（例如断点后刷新）：搜索框仍开着，高亮数不变，不跳到第一个匹配",
+      "pass": true,
+      "actual": {
+        "sr0": {
+          "searching": true,
+          "marks": 7,
+          "count": "1/7",
+          "top": 17329
+        },
+        "sr1": {
+          "searching": true,
+          "marks": 7,
+          "count": "1/7",
+          "top": 17329
+        }
+      }
+    },
+    {
+      "name": "两栏顶上的标题、搜索一行默认不显示",
+      "pass": true,
+      "actual": {
+        "orig": {
+          "shown": false,
+          "w": 0,
+          "h": 0
+        },
+        "rec": {
+          "shown": false,
+          "w": 0,
+          "h": 0
+        },
+        "active": "code-recovered",
+        "q": "",
+        "count": ""
+      }
+    },
+    {
+      "name": "在右栏按 / 弹出右栏的搜索框并获得焦点；输入后有结果；Esc 关闭并回到代码栏",
+      "pass": true,
+      "actual": {
+        "h1": {
+          "orig": {
+            "shown": false,
+            "w": 0,
+            "h": 0
+          },
+          "rec": {
+            "shown": true,
+            "w": 215,
+            "h": 32
+          },
+          "active": "search-recovered",
+          "q": "",
+          "count": ""
+        },
+        "h2": {
+          "orig": {
+            "shown": false,
+            "w": 0,
+            "h": 0
+          },
+          "rec": {
+            "shown": true,
+            "w": 215,
+            "h": 32
+          },
+          "active": "search-recovered",
+          "q": "_0x1dd75d",
+          "count": "1/7"
+        },
+        "h3": {
+          "orig": {
+            "shown": false,
+            "w": 0,
+            "h": 0
+          },
+          "rec": {
+            "shown": false,
+            "w": 0,
+            "h": 0
+          },
+          "active": "code-recovered",
+          "q": "",
+          "count": ""
+        }
+      }
+    },
+    {
+      "name": "双击 function 只选中 function 本身（不带后面的空格）",
+      "pass": true,
+      "actual": {
+        "sel": "\"function\"",
+        "others": 2419,
+        "otherTexts": [
+          "function"
+        ],
+        "selColor": "rgb(255, 224, 102)",
+        "otherColor": "rgb(223, 225, 229)"
+      }
+    },
+    {
+      "name": "选中为黄色，文件里其他 function 标成灰色",
+      "pass": true,
+      "actual": {
+        "sel": "\"function\"",
+        "others": 2419,
+        "otherTexts": [
+          "function"
+        ],
+        "selColor": "rgb(255, 224, 102)",
+        "otherColor": "rgb(223, 225, 229)"
+      }
+    },
+    {
+      "name": "上下排列时分隔条可见（横放、上下拖动指针），往下拖 80px 后上栏变高 80px、下栏变矮 80px",
+      "pass": true,
+      "actual": {
+        "lay": "col",
+        "sp0": {
+          "x": 277.66668701171875,
+          "y": 360,
+          "w": 555,
+          "hh": 5,
+          "cursor": "row-resize",
+          "top": 322,
+          "bottom": 322
+        },
+        "sp1": {
+          "top": 402,
+          "bottom": 242
+        }
+      }
+    },
+    {
+      "name": "工具栏中间的小箭头收起工具栏；收起后顶端只露出一小截箭头，鼠标靠近时滑下来，点它工具栏又出现",
+      "pass": true,
+      "actual": {
+        "tb0": {
+          "x": 277.66668701171875,
+          "y": 18,
+          "top": 0,
+          "bottom": 36,
+          "w": 555.3333740234375,
+          "h": 36,
+          "shown": true
+        },
+        "tb1": {
+          "x": 0,
+          "y": 0,
+          "top": 0,
+          "bottom": 0,
+          "w": 0,
+          "h": 0,
+          "shown": false
+        },
+        "peek0": {
+          "x": 277.6666717529297,
+          "y": -3,
+          "top": -12,
+          "bottom": 6,
+          "w": 44,
+          "h": 18,
+          "shown": true
+        },
+        "peek1": {
+          "x": 277.6666717529297,
+          "y": 9,
+          "top": 0,
+          "bottom": 18,
+          "w": 44,
+          "h": 18,
+          "shown": true
+        },
+        "tb2": {
+          "x": 277.66668701171875,
+          "y": 18,
+          "top": 0,
+          "bottom": 36,
+          "w": 555.3333740234375,
+          "h": 36,
+          "shown": true
+        }
+      }
+    },
+    {
+      "name": "窄尺寸下齿轮（设置入口）仍然可见",
+      "pass": true,
+      "actual": {
+        "x": 532.3333740234375,
+        "y": 17.666666984558105,
+        "top": 5.6666669845581055,
+        "bottom": 29.666666984558105,
+        "w": 30,
+        "h": 24,
+        "shown": true
+      }
+    },
+    {
+      "name": "工具栏显示文件名（最后一段路径），点击在下方弹出完整地址，点别处关闭；状态文字前面没有对号",
+      "pass": true,
+      "actual": {
+        "fileInfo": {
+          "text": "big.js",
+          "full": "http://127.0.0.1:8808/big.js",
+          "status": "还原视图 (4463ms) — 运行时替换 0 处，静态化简 445 处"
+        },
+        "pop": {
+          "hidden": false,
+          "text": "http://127.0.0.1:8808/big.js"
+        },
+        "pop2": true,
+        "narrowGear": {
+          "x": 532.3333740234375,
+          "y": 17.666666984558105,
+          "top": 5.6666669845581055,
+          "bottom": 29.666666984558105,
+          "w": 30,
+          "h": 24,
+          "shown": true
+        }
+      }
+    },
+    {
+      "name": "齿轮打开设置页并占满整个插件；里面选「上下」布局生效；「命中后自动解码」默认开启；Esc 关闭；原来的布局按钮、清空记录、状态标签都已去掉",
+      "pass": true,
+      "actual": {
+        "st1": {
+          "open": true,
+          "covers": true,
+          "auto": true,
+          "oldButtons": 0
+        },
+        "lay2": "col",
+        "st2": true
+      }
+    },
+    {
+      "name": "改进 1：Ctrl+A 立即整栏标成蓝灰色（不建真实选区，不触发整栏排版），复制得到整栏代码，点代码后取消",
+      "pass": true,
+      "actual": {
+        "a1": {
+          "pane": "code-recovered",
+          "bg": "rgb(221, 227, 236)",
+          "collapsed": true
+        },
+        "aMs": 227,
+        "cp": {
+          "same": true,
+          "len": 376893,
+          "want": 376893
+        },
+        "a2": null
+      }
+    },
+    {
+      "name": "改进 2：所有跨行的 { } / [ ] 块可折叠（两栏都有）；点行号折叠后块内各行隐藏、下一行紧接在折叠行下面，行尾显示「⋯ N 行」；左栏不受影响（各折各的）；复制跨过折叠块的选区仍含被折叠的行",
+      "pass": true,
+      "actual": {
+        "foldableR": 2413,
+        "foldableL": 2413,
+        "pick": {
+          "line": 797,
+          "n": 18,
+          "label": "⋯ 18 行 }",
+          "text": "if (_0x25a264 === _0x27a7e9[_0x2e3772(888, \"l97[\")]) {"
+        },
+        "f1": {
+          "folded": true,
+          "hid": 18,
+          "after": "\" ⋯ 18 行 }\"",
+          "gap": 0,
+          "state": [
+            797
+          ],
+          "left": [],
+          "text": 376893
+        },
+        "cpFold": {
+          "lines": 20,
+          "want": 20
+        }
+      }
+    },
+    {
+      "name": "改进 2：折叠后按 ↓ 光标跳过被折叠的行",
+      "pass": true,
+      "actual": {
+        "kd": 816,
+        "want": 816
+      }
+    },
+    {
+      "name": "改进 2：再点一次展开，所有行恢复",
+      "pass": true,
+      "actual": {
+        "hid": 0,
+        "folded": []
+      }
+    },
+    {
+      "name": "改进 2：搜索跳到折叠块里的匹配时自动展开",
+      "pass": true,
+      "actual": {
+        "inner": {
+          "line": 799,
+          "text": "_0x27a7e9[_0x2e3772(355, \"z0)z\")](_0x2e3"
+        },
+        "rv": {
+          "which": "recovered",
+          "visible": true,
+          "folded": []
+        }
+      }
+    },
+    {
+      "name": "改进 2：同一栏重新渲染后（例如断点后刷新右栏）折叠按原文位置恢复",
+      "pass": true,
+      "actual": {
+        "l": 102,
+        "before": [
+          102
+        ],
+        "after": [
+          102
+        ],
+        "hid": 2,
+        "end": []
+      }
+    },
+    {
+      "name": "改进 4（左右）：左栏整句搜索后点代码别处，搜索框关闭、高亮清除（与 Esc 相同），仍显示左栏",
+      "pass": true,
+      "actual": {
+        "q": "if (_0x27a7e9[_0x53ce99(679, \"",
+        "b4": {
+          "searching": true,
+          "marks": 7,
+          "layout": "row/original"
+        },
+        "af": {
+          "searching": false,
+          "marks": 0,
+          "layout": "row/original"
+        }
+      }
+    },
+    {
+      "name": "改进 4（单栏）：左栏整句搜索后点代码别处，搜索框关闭、高亮清除（与 Esc 相同），仍显示左栏",
+      "pass": true,
+      "actual": {
+        "q": "if (_0x27a7e9[_0x53ce99(679, \"",
+        "b4": {
+          "searching": true,
+          "marks": 7,
+          "layout": "tabs/original"
+        },
+        "af": {
+          "searching": false,
+          "marks": 0,
+          "layout": "tabs/original"
+        }
+      }
+    },
+    {
+      "name": "改进 3：单栏开同步，从原始切到还原时，还原栏顶上显示的就是原始栏顶上那段代码（按原文位置对齐）",
+      "pass": true,
+      "actual": {
+        "oTop": 164949,
+        "want3": 164949,
+        "rTop": 164949,
+        "rScroll": 111621
+      }
+    },
+    {
+      "name": "改进 5：开着同步时在原始栏搜索，还原栏跟着跳到解码后的同一段代码，与匹配行同高",
+      "pass": true,
+      "actual": {
+        "q5": "node.find(pbox).remove()",
+        "m5": {
+          "dy": 318
+        },
+        "lo": 255089,
+        "want5": 255089,
+        "ro": 255089
+      }
+    },
+    {
+      "name": "用户反馈：搜索时没开同步（另一栏不动），之后点「同步」：另一栏立即跳到匹配在还原代码里的位置，焦点仍在搜索框；再按回车到下一个匹配，另一栏跟着跳，同步仍开着",
+      "pass": true,
+      "actual": {
+        "q6": "w = l(E.getAsDataU",
+        "sbShown": true,
+        "m0": {
+          "dy": 318,
+          "count": "2/2"
+        },
+        "lo0": 199189,
+        "ro0": 590,
+        "want0": 199189,
+        "sbOn": true,
+        "focus1": "search-original",
+        "ro1": 199189,
+        "m2": {
+          "dy": 318,
+          "count": "1/2"
+        },
+        "lo2": 199128,
+        "want2": 199128,
+        "ro2": 199128,
+        "syncStill": true
+      }
+    },
+    {
+      "name": "同一网站：刷新页面后自动选中上次分析的文件（不是自动选中的那一个）",
+      "pass": true,
+      "actual": {
+        "firstAuto": "http://127.0.0.1:8808/pick-a.js",
+        "afterReload": "http://127.0.0.1:8808/pick-b.js",
+        "afterReloadSettled": "http://127.0.0.1:8808/pick-b.js",
+        "reopened": "http://127.0.0.1:8808/pick-b.js",
+        "picked": "http://127.0.0.1:8808/pick-b.js"
+      }
+    },
+    {
+      "name": "同一网站：关掉再打开 DevTools，插件仍选中上次分析的文件",
+      "pass": true,
+      "actual": {
+        "firstAuto": "http://127.0.0.1:8808/pick-a.js",
+        "afterReload": "http://127.0.0.1:8808/pick-b.js",
+        "afterReloadSettled": "http://127.0.0.1:8808/pick-b.js",
+        "reopened": "http://127.0.0.1:8808/pick-b.js",
+        "picked": "http://127.0.0.1:8808/pick-b.js"
+      }
+    }
+  ],
+  "steps": {
+    "rows": [
+      8928,
+      8937
+    ],
+    "code-original": {
+      "find": {
+        "doLine": 845,
+        "doCol": 11,
+        "dCol": 8,
+        "close": 852,
+        "closeText": "} while (_0x27a7e9[_0x53ce99(9",
+        "ifLine": 847,
+        "ifOpenCol": 102,
+        "ifCloseLine": 849,
+        "ifCloseText": "          }",
+        "ifCloseCol": 10,
+        "mid": "break;",
+        "rows": 8928
+      },
+      "clickDo": {
+        "ob": {
+          "ch": "{",
+          "left": 150.92709350585938,
+          "right": 158.55209350585938,
+          "top": 357.29168701171875,
+          "bottom": 372.625,
+          "x": 154.73959350585938,
+          "y": 364.9583435058594
+        },
+        "ob2": {
+          "ch": "{",
+          "left": 150.92709350585938,
+          "right": 158.55209350585938,
+          "top": 357.29168701171875,
+          "bottom": 372.625,
+          "x": 154.73959350585938,
+          "y": 364.9583435058594
+        },
+        "s1": {
+          "braces": {
+            "pane": "code-original",
+            "open": [
+              845,
+              11
+            ],
+            "close": [
+              852,
+              8
+            ]
+          },
+          "ranges": [
+            {
+              "text": "{",
+              "line": 845,
+              "inPane": true
+            },
+            {
+              "text": "}",
+              "line": 852,
+              "inPane": true
+            }
+          ],
+          "active": [
+            {
+              "inPane": true,
+              "from": 846,
+              "to": 851,
+              "left": 127.7,
+              "color": "rgb(127, 159, 211)"
+            }
+          ],
+          "faintCount": 2412,
+          "faintColor": "rgb(227, 230, 236)",
+          "caret": {
+            "left": 150,
+            "top": 354.6,
+            "height": 20.8
+          },
+          "focused": true,
+          "selText": "",
+          "collapsed": true,
+          "cursor": "text"
+        },
+        "dChar": {
+          "ch": "d",
+          "left": 128.0729217529297,
+          "right": 135.6979217529297,
+          "top": 357.29168701171875,
+          "bottom": 372.625,
+          "x": 131.8854217529297,
+          "y": 364.9583435058594
+        }
+      },
+      "search": {
+        "sS": {
+          "braces": {
+            "pane": "code-original",
+            "open": [
+              845,
+              11
+            ],
+            "close": [
+              852,
+              8
+            ]
+          },
+          "ranges": [
+            {
+              "text": "{",
+              "line": 845,
+              "inPane": true
+            },
+            {
+              "text": "}",
+              "line": 852,
+              "inPane": true
+            }
+          ],
+          "active": [
+            {
+              "inPane": true,
+              "from": 846,
+              "to": 851,
+              "left": 66.4,
+              "color": "rgb(127, 159, 211)"
+            }
+          ],
+          "faintCount": 2412,
+          "faintColor": "rgb(227, 230, 236)",
+          "caret": {
+            "left": 88.7,
+            "top": 364.6,
+            "height": 20.8
+          },
+          "focused": true,
+          "selText": "",
+          "collapsed": true,
+          "cursor": "text"
+        },
+        "marks": 7,
+        "sC": {
+          "braces": {
+            "pane": "code-original",
+            "open": [
+              845,
+              11
+            ],
+            "close": [
+              852,
+              8
+            ]
+          },
+          "ranges": [
+            {
+              "text": "{",
+              "line": 845,
+              "inPane": true
+            },
+            {
+              "text": "}",
+              "line": 852,
+              "inPane": true
+            }
+          ],
+          "active": [
+            {
+              "inPane": true,
+              "from": 846,
+              "to": 851,
+              "left": 127.7,
+              "color": "rgb(127, 159, 211)"
+            }
+          ],
+          "faintCount": 2412,
+          "faintColor": "rgb(227, 230, 236)",
+          "caret": {
+            "left": 150,
+            "top": 354.6,
+            "height": 20.8
+          },
+          "focused": true,
+          "selText": "",
+          "collapsed": true,
+          "cursor": "text"
+        }
+      },
+      "clickIf": {
+        "ib": {
+          "ch": "}",
+          "left": 143.30209350585938,
+          "right": 150.92709350585938,
+          "top": 440.4583435058594,
+          "bottom": 455.79168701171875,
+          "x": 147.11459350585938,
+          "y": 448.12501525878906
+        },
+        "s2": {
+          "braces": {
+            "pane": "code-original",
+            "open": [
+              847,
+              102
+            ],
+            "close": [
+              849,
+              10
+            ]
+          },
+          "ranges": [
+            {
+              "text": "{",
+              "line": 847,
+              "inPane": true
+            },
+            {
+              "text": "}",
+              "line": 849,
+              "inPane": true
+            }
+          ],
+          "active": [
+            {
+              "inPane": true,
+              "from": 848,
+              "to": 848,
+              "left": 143,
+              "color": "rgb(127, 159, 211)"
+            }
+          ],
+          "faintCount": 2412,
+          "faintColor": "rgb(227, 230, 236)",
+          "caret": {
+            "left": 150,
+            "top": 437.8,
+            "height": 20.8
+          },
+          "focused": true,
+          "selText": "",
+          "collapsed": true,
+          "cursor": "text"
+        }
+      },
+      "keys": {
+        "s3": {
+          "braces": null,
+          "ranges": [],
+          "active": [],
+          "faintCount": 2413,
+          "faintColor": "rgb(227, 230, 236)",
+          "caret": {
+            "left": 150,
+            "top": 417,
+            "height": 20.8
+          },
+          "focused": true,
+          "selText": "",
+          "collapsed": true,
+          "cursor": "text"
+        },
+        "s4": {
+          "braces": {
+            "pane": "code-original",
+            "open": [
+              847,
+              102
+            ],
+            "close": [
+              849,
+              10
+            ]
+          },
+          "ranges": [
+            {
+              "text": "{",
+              "line": 847,
+              "inPane": true
+            },
+            {
+              "text": "}",
+              "line": 849,
+              "inPane": true
+            }
+          ],
+          "active": [
+            {
+              "inPane": true,
+              "from": 848,
+              "to": 848,
+              "left": 143,
+              "color": "rgb(127, 159, 211)"
+            }
+          ],
+          "faintCount": 2412,
+          "faintColor": "rgb(227, 230, 236)",
+          "caret": {
+            "left": 150,
+            "top": 437.8,
+            "height": 20.8
+          },
+          "focused": true,
+          "selText": "",
+          "collapsed": true,
+          "cursor": "text"
+        },
+        "s5": {
+          "braces": {
+            "pane": "code-original",
+            "open": [
+              847,
+              102
+            ],
+            "close": [
+              849,
+              10
+            ]
+          },
+          "ranges": [
+            {
+              "text": "{",
+              "line": 847,
+              "inPane": true
+            },
+            {
+              "text": "}",
+              "line": 849,
+              "inPane": true
+            }
+          ],
+          "active": [
+            {
+              "inPane": true,
+              "from": 848,
+              "to": 848,
+              "left": 143,
+              "color": "rgb(127, 159, 211)"
+            }
+          ],
+          "faintCount": 2412,
+          "faintColor": "rgb(227, 230, 236)",
+          "caret": null,
+          "focused": true,
+          "selText": "}",
+          "collapsed": false,
+          "cursor": "text"
+        }
+      },
+      "copy": {
+        "copied": "do {\n          _0x1dd75d = _0x462561[_0x53ce99(439, \"#V@t\")](_0x2a0b56);\n          if (_0x27a7e9[_0x53ce99(679, \"EJZe\")](typeof _0x1dd75d, _0x27a7e9[_0x53ce99(633, \"SSOs\")])) {\n            break;\n          }\n          var _0x55915c = _0x1dd75d.slice(-2);\n          _0x27a7e9.MiVhO(_0x55915c, \"==\") && (_0x1dd75d = \"\");\n        } while (_0x27a7",
+        "expectText": "do {\n          _0x1dd75d = _0x462561[_0x53ce99(439, \"#V@t\")](_0x2a0b56);\n          if (_0x27a7e9[_0x53ce99(679, \"EJZe\")](typeof _0x1dd75d, _0x27a7e9[_0x53ce99(633, \"SSOs\")])) {\n            break;\n          }\n          var _0x55915c = _0x1dd75d.slice(-2);\n          _0x27a7e9.MiVhO(_0x55915c, \"==\") && (_0x1dd75d = \"\");\n        } while (_0x27a7e9[_0x53ce99(916, \"OchF\")](_0x1dd75d, \"\"));"
+      }
+    },
+    "code-recovered": {
+      "find": {
+        "doLine": 849,
+        "doCol": 11,
+        "dCol": 8,
+        "close": 856,
+        "closeText": "} while (_0x27a7e9[_0x53ce99(9",
+        "ifLine": 851,
+        "ifOpenCol": 102,
+        "ifCloseLine": 853,
+        "ifCloseText": "          }",
+        "ifCloseCol": 10,
+        "mid": "break;",
+        "rows": 8937
+      },
+      "clickDo": {
+        "ob": {
+          "ch": "{",
+          "left": 431.09375,
+          "right": 438.71875,
+          "top": 357.125,
+          "bottom": 372.4583435058594,
+          "x": 434.90625,
+          "y": 364.7916717529297
+        },
+        "ob2": {
+          "ch": "{",
+          "left": 431.09375,
+          "right": 438.71875,
+          "top": 357.125,
+          "bottom": 372.4583435058594,
+          "x": 434.90625,
+          "y": 364.7916717529297
+        },
+        "s1": {
+          "braces": {
+            "pane": "code-recovered",
+            "open": [
+              849,
+              11
+            ],
+            "close": [
+              856,
+              8
+            ]
+          },
+          "ranges": [
+            {
+              "text": "{",
+              "line": 849,
+              "inPane": true
+            },
+            {
+              "text": "}",
+              "line": 856,
+              "inPane": true
+            }
+          ],
+          "active": [
+            {
+              "inPane": true,
+              "from": 850,
+              "to": 855,
+              "left": 407.9,
+              "color": "rgb(127, 159, 211)"
+            }
+          ],
+          "faintCount": 2412,
+          "faintColor": "rgb(227, 230, 236)",
+          "caret": {
+            "left": 430.2,
+            "top": 354.5,
+            "height": 20.8
+          },
+          "focused": true,
+          "selText": "",
+          "collapsed": true,
+          "cursor": "text"
+        },
+        "dChar": {
+          "ch": "d",
+          "left": 408.2395935058594,
+          "right": 415.8645935058594,
+          "top": 357.125,
+          "bottom": 372.4583435058594,
+          "x": 412.0520935058594,
+          "y": 364.7916717529297
+        }
+      },
+      "search": {
+        "sS": {
+          "braces": {
+            "pane": "code-recovered",
+            "open": [
+              849,
+              11
+            ],
+            "close": [
+              856,
+              8
+            ]
+          },
+          "ranges": [
+            {
+              "text": "{",
+              "line": 849,
+              "inPane": true
+            },
+            {
+              "text": "}",
+              "line": 856,
+              "inPane": true
+            }
+          ],
+          "active": [
+            {
+              "inPane": true,
+              "from": 850,
+              "to": 855,
+              "left": 346.6,
+              "color": "rgb(127, 159, 211)"
+            }
+          ],
+          "faintCount": 2412,
+          "faintColor": "rgb(227, 230, 236)",
+          "caret": {
+            "left": 368.8,
+            "top": 364.5,
+            "height": 20.8
+          },
+          "focused": true,
+          "selText": "",
+          "collapsed": true,
+          "cursor": "text"
+        },
+        "marks": 7,
+        "sC": {
+          "braces": {
+            "pane": "code-recovered",
+            "open": [
+              849,
+              11
+            ],
+            "close": [
+              856,
+              8
+            ]
+          },
+          "ranges": [
+            {
+              "text": "{",
+              "line": 849,
+              "inPane": true
+            },
+            {
+              "text": "}",
+              "line": 856,
+              "inPane": true
+            }
+          ],
+          "active": [
+            {
+              "inPane": true,
+              "from": 850,
+              "to": 855,
+              "left": 407.9,
+              "color": "rgb(127, 159, 211)"
+            }
+          ],
+          "faintCount": 2412,
+          "faintColor": "rgb(227, 230, 236)",
+          "caret": {
+            "left": 430.2,
+            "top": 354.5,
+            "height": 20.8
+          },
+          "focused": true,
+          "selText": "",
+          "collapsed": true,
+          "cursor": "text"
+        }
+      },
+      "clickIf": {
+        "ib": {
+          "ch": "}",
+          "left": 423.46875,
+          "right": 431.09375,
+          "top": 440.29168701171875,
+          "bottom": 455.625,
+          "x": 427.28125,
+          "y": 447.9583435058594
+        },
+        "s2": {
+          "braces": {
+            "pane": "code-recovered",
+            "open": [
+              851,
+              102
+            ],
+            "close": [
+              853,
+              10
+            ]
+          },
+          "ranges": [
+            {
+              "text": "{",
+              "line": 851,
+              "inPane": true
+            },
+            {
+              "text": "}",
+              "line": 853,
+              "inPane": true
+            }
+          ],
+          "active": [
+            {
+              "inPane": true,
+              "from": 852,
+              "to": 852,
+              "left": 423.1,
+              "color": "rgb(127, 159, 211)"
+            }
+          ],
+          "faintCount": 2412,
+          "faintColor": "rgb(227, 230, 236)",
+          "caret": {
+            "left": 430.2,
+            "top": 437.6,
+            "height": 20.8
+          },
+          "focused": true,
+          "selText": "",
+          "collapsed": true,
+          "cursor": "text"
+        }
+      },
+      "keys": {
+        "s3": {
+          "braces": null,
+          "ranges": [],
+          "active": [],
+          "faintCount": 2413,
+          "faintColor": "rgb(227, 230, 236)",
+          "caret": {
+            "left": 430.2,
+            "top": 416.8,
+            "height": 20.8
+          },
+          "focused": true,
+          "selText": "",
+          "collapsed": true,
+          "cursor": "text"
+        },
+        "s4": {
+          "braces": {
+            "pane": "code-recovered",
+            "open": [
+              851,
+              102
+            ],
+            "close": [
+              853,
+              10
+            ]
+          },
+          "ranges": [
+            {
+              "text": "{",
+              "line": 851,
+              "inPane": true
+            },
+            {
+              "text": "}",
+              "line": 853,
+              "inPane": true
+            }
+          ],
+          "active": [
+            {
+              "inPane": true,
+              "from": 852,
+              "to": 852,
+              "left": 423.1,
+              "color": "rgb(127, 159, 211)"
+            }
+          ],
+          "faintCount": 2412,
+          "faintColor": "rgb(227, 230, 236)",
+          "caret": {
+            "left": 430.2,
+            "top": 437.6,
+            "height": 20.8
+          },
+          "focused": true,
+          "selText": "",
+          "collapsed": true,
+          "cursor": "text"
+        },
+        "s5": {
+          "braces": {
+            "pane": "code-recovered",
+            "open": [
+              851,
+              102
+            ],
+            "close": [
+              853,
+              10
+            ]
+          },
+          "ranges": [
+            {
+              "text": "{",
+              "line": 851,
+              "inPane": true
+            },
+            {
+              "text": "}",
+              "line": 853,
+              "inPane": true
+            }
+          ],
+          "active": [
+            {
+              "inPane": true,
+              "from": 852,
+              "to": 852,
+              "left": 423.1,
+              "color": "rgb(127, 159, 211)"
+            }
+          ],
+          "faintCount": 2412,
+          "faintColor": "rgb(227, 230, 236)",
+          "caret": null,
+          "focused": true,
+          "selText": "}",
+          "collapsed": false,
+          "cursor": "text"
+        }
+      },
+      "copy": {
+        "copied": "do {\n          _0x1dd75d = _0x462561[_0x53ce99(439, \"#V@t\")](_0x2a0b56);\n          if (_0x27a7e9[_0x53ce99(679, \"EJZe\")](typeof _0x1dd75d, _0x27a7e9[_0x53ce99(633, \"SSOs\")])) {\n            break;\n          }\n          var _0x55915c = _0x1dd75d.slice(-2);\n          _0x55915c == \"==\" && (_0x1dd75d = \"\");\n        } while (_0x27a7",
+        "expectText": "do {\n          _0x1dd75d = _0x462561[_0x53ce99(439, \"#V@t\")](_0x2a0b56);\n          if (_0x27a7e9[_0x53ce99(679, \"EJZe\")](typeof _0x1dd75d, _0x27a7e9[_0x53ce99(633, \"SSOs\")])) {\n            break;\n          }\n          var _0x55915c = _0x1dd75d.slice(-2);\n          _0x55915c == \"==\" && (_0x1dd75d = \"\");\n        } while (_0x27a7e9[_0x53ce99(916, \"OchF\")](_0x1dd75d, \"\"));"
+      }
+    },
+    "searchKeep": {
+      "sr0": {
+        "searching": true,
+        "marks": 7,
+        "count": "1/7",
+        "top": 17329
+      },
+      "sr1": {
+        "searching": true,
+        "marks": 7,
+        "count": "1/7",
+        "top": 17329
+      }
+    },
+    "searchBox": {
+      "h0": {
+        "orig": {
+          "shown": false,
+          "w": 0,
+          "h": 0
+        },
+        "rec": {
+          "shown": false,
+          "w": 0,
+          "h": 0
+        },
+        "active": "code-recovered",
+        "q": "",
+        "count": ""
+      },
+      "h1": {
+        "orig": {
+          "shown": false,
+          "w": 0,
+          "h": 0
+        },
+        "rec": {
+          "shown": true,
+          "w": 215,
+          "h": 32
+        },
+        "active": "search-recovered",
+        "q": "",
+        "count": ""
+      },
+      "h2": {
+        "orig": {
+          "shown": false,
+          "w": 0,
+          "h": 0
+        },
+        "rec": {
+          "shown": true,
+          "w": 215,
+          "h": 32
+        },
+        "active": "search-recovered",
+        "q": "_0x1dd75d",
+        "count": "1/7"
+      },
+      "h3": {
+        "orig": {
+          "shown": false,
+          "w": 0,
+          "h": 0
+        },
+        "rec": {
+          "shown": false,
+          "w": 0,
+          "h": 0
+        },
+        "active": "code-recovered",
+        "q": "",
+        "count": ""
+      }
+    },
+    "doubleClick": {
+      "fnPos": {
+        "line": 843,
+        "col": 18
+      },
+      "dbl": {
+        "sel": "\"function\"",
+        "others": 2419,
+        "otherTexts": [
+          "function"
+        ],
+        "selColor": "rgb(255, 224, 102)",
+        "otherColor": "rgb(223, 225, 229)"
+      }
+    },
+    "colSplit": {
+      "lay": "col",
+      "sp0": {
+        "x": 277.66668701171875,
+        "y": 360,
+        "w": 555,
+        "hh": 5,
+        "cursor": "row-resize",
+        "top": 322,
+        "bottom": 322
+      },
+      "sp1": {
+        "top": 402,
+        "bottom": 242
+      }
+    },
+    "toolbarCollapse": {
+      "tb0": {
+        "x": 277.66668701171875,
+        "y": 18,
+        "top": 0,
+        "bottom": 36,
+        "w": 555.3333740234375,
+        "h": 36,
+        "shown": true
+      },
+      "tb1": {
+        "x": 0,
+        "y": 0,
+        "top": 0,
+        "bottom": 0,
+        "w": 0,
+        "h": 0,
+        "shown": false
+      },
+      "peek0": {
+        "x": 277.6666717529297,
+        "y": -3,
+        "top": -12,
+        "bottom": 6,
+        "w": 44,
+        "h": 18,
+        "shown": true
+      },
+      "peek1": {
+        "x": 277.6666717529297,
+        "y": 9,
+        "top": 0,
+        "bottom": 18,
+        "w": 44,
+        "h": 18,
+        "shown": true
+      },
+      "tb2": {
+        "x": 277.66668701171875,
+        "y": 18,
+        "top": 0,
+        "bottom": 36,
+        "w": 555.3333740234375,
+        "h": 36,
+        "shown": true
+      }
+    },
+    "fileName": {
+      "fileInfo": {
+        "text": "big.js",
+        "full": "http://127.0.0.1:8808/big.js",
+        "status": "还原视图 (4463ms) — 运行时替换 0 处，静态化简 445 处"
+      },
+      "pop": {
+        "hidden": false,
+        "text": "http://127.0.0.1:8808/big.js"
+      },
+      "pop2": true,
+      "narrowGear": {
+        "x": 532.3333740234375,
+        "y": 17.666666984558105,
+        "top": 5.6666669845581055,
+        "bottom": 29.666666984558105,
+        "w": 30,
+        "h": 24,
+        "shown": true
+      }
+    },
+    "settings": {
+      "st1": {
+        "open": true,
+        "covers": true,
+        "auto": true,
+        "oldButtons": 0
+      },
+      "lay2": "col",
+      "st2": true
+    },
+    "selectAll": {
+      "a1": {
+        "pane": "code-recovered",
+        "bg": "rgb(221, 227, 236)",
+        "collapsed": true
+      },
+      "aMs": 227,
+      "cp": {
+        "same": true,
+        "len": 376893,
+        "want": 376893
+      },
+      "a2": null
+    },
+    "fold": {
+      "foldableR": 2413,
+      "foldableL": 2413,
+      "pick": {
+        "line": 797,
+        "n": 18,
+        "label": "⋯ 18 行 }",
+        "text": "if (_0x25a264 === _0x27a7e9[_0x2e3772(888, \"l97[\")]) {"
+      },
+      "f1": {
+        "folded": true,
+        "hid": 18,
+        "after": "\" ⋯ 18 行 }\"",
+        "gap": 0,
+        "state": [
+          797
+        ],
+        "left": [],
+        "text": 376893
+      },
+      "cpFold": {
+        "lines": 20,
+        "want": 20
+      }
+    },
+    "foldReveal": {
+      "inner": {
+        "line": 799,
+        "text": "_0x27a7e9[_0x2e3772(355, \"z0)z\")](_0x2e3"
+      },
+      "rv": {
+        "which": "recovered",
+        "visible": true,
+        "folded": []
+      }
+    },
+    "foldMemory": {
+      "l": 102,
+      "before": [
+        102
+      ],
+      "after": [
+        102
+      ],
+      "hid": 2,
+      "end": []
+    },
+    "searchClick_row": {
+      "q": "if (_0x27a7e9[_0x53ce99(679, \"",
+      "b4": {
+        "searching": true,
+        "marks": 7,
+        "layout": "row/original"
+      },
+      "af": {
+        "searching": false,
+        "marks": 0,
+        "layout": "row/original"
+      }
+    },
+    "searchClick_tabs": {
+      "q": "if (_0x27a7e9[_0x53ce99(679, \"",
+      "b4": {
+        "searching": true,
+        "marks": 7,
+        "layout": "tabs/original"
+      },
+      "af": {
+        "searching": false,
+        "marks": 0,
+        "layout": "tabs/original"
+      }
+    },
+    "tabsSync": {
+      "oTop": 164949,
+      "want3": 164949,
+      "rTop": 164949,
+      "rScroll": 111621
+    },
+    "searchSync": {
+      "q5": "node.find(pbox).remove()",
+      "m5": {
+        "dy": 318
+      },
+      "lo": 255089,
+      "want5": 255089,
+      "ro": 255089
+    },
+    "syncLater": {
+      "q6": "w = l(E.getAsDataU",
+      "sbShown": true,
+      "m0": {
+        "dy": 318,
+        "count": "2/2"
+      },
+      "lo0": 199189,
+      "ro0": 590,
+      "want0": 199189,
+      "sbOn": true,
+      "focus1": "search-original",
+      "ro1": 199189,
+      "m2": {
+        "dy": 318,
+        "count": "1/2"
+      },
+      "lo2": 199128,
+      "want2": 199128,
+      "ro2": 199128,
+      "syncStill": true
+    },
+    "rememberPick": {
+      "firstAuto": "http://127.0.0.1:8808/pick-a.js",
+      "afterReload": "http://127.0.0.1:8808/pick-b.js",
+      "afterReloadSettled": "http://127.0.0.1:8808/pick-b.js",
+      "reopened": "http://127.0.0.1:8808/pick-b.js"
+    }
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "finishedAt": "2026-11-29T15:33:05.005Z"
+}

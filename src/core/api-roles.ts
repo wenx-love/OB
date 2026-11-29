@@ -21,6 +21,8 @@ export interface ApiRoleItem {
   original: string;
   name: string;
   facts: string[];
+  /** 定值：从未重新赋值（且不是脚本顶层的全局属性）——断点时读到一次，整个页面期间都成立 */
+  constant: boolean;
 }
 
 const CIPHERS = new Set(['AES', 'DES', 'TripleDES', 'RC4', 'Rabbit', 'RabbitLegacy', 'SM4']);
@@ -52,6 +54,21 @@ function globalRoot(p: NodePath, name: string): boolean {
 }
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * 定值：整个页面期间只赋一次值的变量——从未重新赋值、不是形参，且声明在只执行一次的立即调用函数（IIFE）里
+ * （混淆脚本外层常见的 (function () { … })() / !function () { … }() / (function () { … }).call(this)）。
+ * 2026-11-29：形参、普通函数里的局部变量每次调用都可能不同，即使从未重新赋值也不算；脚本顶层变量是全局属性，别的脚本可能改，也不算
+ */
+export function isFixedBinding(b: Binding): boolean {
+  if (!b.constant || b.kind === 'param' || b.scope.path.isProgram()) return false;
+  const fn = b.scope.getFunctionParent()?.path;
+  if (!fn) return false;
+  const p = fn.parentPath;
+  if (p?.isCallExpression() && p.node.callee === fn.node) return true;
+  if (p?.isMemberExpression() && p.node.object === fn.node && t.isIdentifier(p.node.property) && ['call', 'apply'].includes(p.node.property.name) && p.parentPath?.isCallExpression() && p.parentPath.node.callee === p.node) return true;
+  return false;
+}
 
 /**
  * ast：还原视图的派生 AST；toOriginal：派生偏移 → 原文偏移（只用 exact 的）。
@@ -95,14 +112,14 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
       // key / iv 是否固定（用户：key 是不会变的）：外层函数里从未重新赋值的变量 → 固定不变；
       // 本函数里、每次由那样的固定变量直接转换而来 → 注明「由固定不变的 X 转换而来」
       let extra = '';
-      if (/^(key|iv)/.test(role) && b.constant && !b.scope.path.isProgram()) {
+      if (/^(key|iv)/.test(role) && b.constant && b.kind !== 'param' && !b.scope.path.isProgram()) {
         const useFn = path.getFunctionParent();
         const local = !!useFn && b.scope.getFunctionParent() === useFn.scope;
-        if (!local) extra = '；外层变量，从未重新赋值，固定不变';
+        if (!local && isFixedBinding(b)) extra = '；外层变量，从未重新赋值，固定不变';
         else if (def && def.isCallExpression()) {
           const a0 = def.node.arguments[0];
           const src = t.isIdentifier(a0) ? def.scope.getBinding(a0.name) : undefined;
-          if (src && src.constant && !src.scope.path.isProgram() && src.scope.getFunctionParent() !== useFn!.scope) extra = '；由固定不变的 ' + (a0 as t.Identifier).name + '（外层变量）转换而来，每次调用都一样';
+          if (src && isFixedBinding(src) && src.scope.getFunctionParent() !== useFn!.scope) extra = '；由固定不变的 ' + (a0 as t.Identifier).name + '（外层变量）转换而来，每次调用都一样';
         }
       }
       record(b, role, fact + extra);
@@ -231,7 +248,7 @@ export function apiRoleNames(ast: File, toOriginal: (d: number) => { offset: num
     if (e.names.size !== 1 || typeof b.identifier.start !== 'number') continue;
     const o = toOriginal(b.identifier.start);
     if (!o.exact) continue;
-    out.push({ declStart: o.offset, original: b.identifier.name, name: [...e.names][0], facts: e.facts.slice(0, 3) });
+    out.push({ declStart: o.offset, original: b.identifier.name, name: [...e.names][0], facts: e.facts.slice(0, 3), constant: isFixedBinding(b) });
   }
   return out.sort((a, b) => a.declStart - b.declStart);
 }

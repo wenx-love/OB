@@ -3132,7 +3132,7 @@ function initManualPanel(ctx) {
         if (v.type === "string" && typeof v.value === "string") value = v.value;
         else if (v.type === "number" && typeof v.value === "number" && Number.isFinite(v.value)) value = String(v.value);
         const fields = s.objectFields?.[name];
-        values.push({ scope: s.type, name, value, truncated: !!v.truncated, ...fields ? { fields } : {} });
+        values.push({ scope: s.type, name, value, truncated: !!v.truncated, ...fields ? { fields } : {}, ...v.type === "string" || v.type === "number" ? { kind: v.type } : {} });
         if (!seen.has(name) && s.type !== "global" && s.type !== "script") {
           seen.add(name);
           shown.push({ name, text: inlineText(v) });
@@ -3151,7 +3151,9 @@ function initManualPanel(ctx) {
     const range2 = pausedFunctionRange(ast, pos);
     if (range2 && ctx.showPauseValues) ctx.showPauseValues(script.url, { ...range2, values: shown });
     lastShown = new Map(shown.map((x) => [x.name, x.text]));
-    const resolved = resolvePauseBindings(ast, pos, values).filter((v) => v.fields ? Object.keys(v.fields).length >= 2 : informative(v.value));
+    const all = resolvePauseBindings(ast, pos, values);
+    ctx.setConstValues?.(script.url, all.filter((v) => v.kind && !v.fields).map((v) => ({ declStart: v.declStart, value: v.value, kind: v.kind, truncated: !!v.truncated })));
+    const resolved = all.filter((v) => v.fields ? Object.keys(v.fields).length >= 2 : informative(v.value));
     let structural = [];
     try {
       structural = structuralNamesAt(ast, pos);
@@ -4139,6 +4141,7 @@ async function refreshRestoredView(script, rt) {
   script._recoveredOrigins = view.lineOrigins;
   script._semanticRenames = view.semanticRenames ?? [];
   script._conditionTexts = view.conditionTexts ?? {};
+  script._cryptoConstants = view.cryptoConstants ?? [];
   script.transforms = view.changes;
   script.stats = {
     runtime: view.runtime.applied.length,
@@ -4356,6 +4359,7 @@ function clearSemanticEvidence() {
   structuralByUrl.clear();
   inlinePause = null;
   branchPause = null;
+  constValuesByUrl.clear();
 }
 function addNameEvidence(url, list) {
   let m = nameEvidenceByUrl.get(url);
@@ -4513,6 +4517,15 @@ function lineForOffset(origins, offset) {
 let inlinePause = null;
 const INLINE_MAX = 6;
 let branchPause = null;
+const constValuesByUrl = /* @__PURE__ */ new Map();
+const CONST_SHORT = 28;
+const constOfTd = /* @__PURE__ */ new WeakMap();
+function constDisplay(v) {
+  const full = v.kind === "string" ? JSON.stringify(v.value) + (v.truncated ? "（读到的值被截断在 2000 字符）" : "") : v.value;
+  const body = v.kind === "string" ? JSON.stringify(v.value.length > CONST_SHORT ? v.value.slice(0, CONST_SHORT) : v.value) : v.value;
+  const short = v.kind === "string" && v.value.length > CONST_SHORT ? body.slice(0, -1) + '…"' : body;
+  return { short, full };
+}
 function decorateInline() {
   for (const pre of [codeOriginal, codeRecovered]) {
     pre.querySelectorAll("td.line-code[data-inline]").forEach((td) => td.removeAttribute("data-inline"));
@@ -4522,9 +4535,12 @@ function decorateInline() {
   if (!sc) return;
   const ip = inlinePause && inlinePause.url === sc.url ? inlinePause : null;
   const bp = branchPause && branchPause.url === sc.url ? branchPause : null;
-  if (!ip && !bp) return;
+  const store = constValuesByUrl.get(sc.url);
+  const consts = store ? (sc._cryptoConstants ?? []).map((c) => ({ ...c, v: store.get(c.declStart) })).filter((c) => !!c.v) : [];
+  if (!ip && !bp && consts.length === 0) return;
   const inRange = (o) => !!ip && o >= ip.start && o < ip.end && !ip.nested.some(([x, y]) => o >= x && o < y);
   const renames = new Map((sc._semanticRenames ?? []).map((r) => [r.renamedTo, r.original]));
+  const renamedOf = new Map((sc._semanticRenames ?? []).map((r) => [r.original, r.renamedTo]));
   const panes = [
     { pre: codeOriginal, origins: sc._formatted ? sc._formattedOrigins : lineStartOffsets(sc.source), renames: null },
     { pre: codeRecovered, origins: typeof sc.recovered === "string" ? sc._recoveredOrigins : null, renames }
@@ -4538,15 +4554,30 @@ function decorateInline() {
       if (!tails.has(i)) tails.set(i, []);
       tails.get(i).push("⑂ " + n.text);
     }
+    const cs = consts.map((c) => ({ shown: rn ? renamedOf.get(c.original) ?? c.original : c.original, original: c.original, d: constDisplay(c.v) }));
     pre.querySelectorAll("tr.code-row").forEach((row) => {
       const ln = Number(row.dataset.ln);
       const o = origins[ln];
       if (bp && o >= 0 && bp.dims.some(([x, y]) => o >= x && o < y)) row.classList.add("cov-skip");
       const parts = [...tails.get(ln) ?? []];
       const td = row.querySelector("td.line-code");
-      if (ip && td && o >= 0 && inRange(o)) {
-        const text = (td.textContent || "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""').replace(/\/\/.*$/, "");
-        const used = /* @__PURE__ */ new Set();
+      if (!td) return;
+      const raw = td.textContent || "";
+      const needInline = ip && o >= 0 && inRange(o);
+      const hasConst = cs.some((c) => raw.includes(c.shown));
+      if (!needInline && !hasConst && parts.length === 0) return;
+      const text = needInline || hasConst ? raw.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""').replace(/\/\/.*$/, "") : "";
+      const used = /* @__PURE__ */ new Set();
+      const shownConsts = [];
+      if (hasConst) {
+        for (const c of cs) {
+          if (!new RegExp("(^|[^\\w$.])" + c.shown.replace(/\$/g, "\\$") + "(?![\\w$])").test(text)) continue;
+          used.add(c.shown);
+          parts.push(c.shown + " = " + c.d.short + "（定值）");
+          shownConsts.push({ name: c.shown + (c.shown !== c.original ? "（原名 " + c.original + "）" : ""), full: c.d.full });
+        }
+      }
+      if (needInline) {
         let k = 0;
         for (const m of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
           const shown = m[0];
@@ -4558,9 +4589,44 @@ function decorateInline() {
           if (++k >= INLINE_MAX) break;
         }
       }
-      if (td && parts.length) td.setAttribute("data-inline", parts.join(", "));
+      if (shownConsts.length) constOfTd.set(td, shownConsts);
+      else constOfTd.delete(td);
+      if (parts.length) td.setAttribute("data-inline", parts.join(", "));
     });
   }
+}
+const constPop = document.createElement("div");
+constPop.className = "const-full";
+constPop.hidden = true;
+document.body.appendChild(constPop);
+constPop.addEventListener("mousedown", (e) => e.stopPropagation());
+document.addEventListener("mousedown", () => {
+  constPop.hidden = true;
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") constPop.hidden = true;
+});
+for (const pre of [codeOriginal, codeRecovered]) {
+  pre.addEventListener("click", (e) => {
+    const td = e.target?.closest?.("td.line-code");
+    const list = td ? constOfTd.get(td) : void 0;
+    if (!td || !list || !td.getAttribute("data-inline")) return;
+    const r = document.createRange();
+    r.selectNodeContents(td);
+    if (e.clientX <= r.getBoundingClientRect().right + 2) return;
+    constPop.replaceChildren(...list.map((c) => {
+      const d = document.createElement("div");
+      d.className = "const-full-row";
+      d.textContent = c.name + " = " + c.full;
+      return d;
+    }));
+    constPop.hidden = false;
+    const rr = td.getBoundingClientRect();
+    const w = Math.min(window.innerWidth - 16, 640);
+    constPop.style.maxWidth = w + "px";
+    constPop.style.left = Math.max(8, Math.min(e.clientX - 40, window.innerWidth - w - 8)) + "px";
+    constPop.style.top = Math.max(8, rr.top - constPop.getBoundingClientRect().height - 6) + "px";
+  });
 }
 function clearPauseRows() {
   for (const pre of [codeOriginal, codeRecovered]) {
@@ -5715,6 +5781,16 @@ manualPanel = initManualPanel({
   },
   // Phase 5：断点处的变量值，与页面发出的请求对照
   setPauseValues: (url, data) => recordPauseValues(url, data),
+  // 定值：断点处读到的值按声明位置记下（整个页面期间保留），只显示还原视图认出的加密相关定值
+  setConstValues: (url, list) => {
+    let m = constValuesByUrl.get(url);
+    if (!m) {
+      m = /* @__PURE__ */ new Map();
+      constValuesByUrl.set(url, m);
+    }
+    for (const v of list) if (m.size < 5e3 || m.has(v.declStart)) m.set(v.declStart, { value: v.value, kind: v.kind, truncated: v.truncated });
+    decorateInline();
+  },
   // 断点时两栏行尾显示变量此刻的值
   showPauseValues: (url, info) => {
     inlinePause = { url, start: info.start, end: info.end, nested: info.nested, map: new Map(info.values.map((v) => [v.name, v.text])) };
@@ -5817,6 +5893,12 @@ globalThis.__obRecoverPanel = {
   foldState: (which) => foldState(which === "original" ? codeOriginal : codeRecovered),
   /** 改进 1：处于 Ctrl+A 整栏选中的栏 */
   allSelectedPane,
+  /** 定值：当前脚本认出的加密相关定值与已读到的值（只读，供验收） */
+  constState: () => {
+    const sc = activeScript;
+    const m = sc ? constValuesByUrl.get(sc.url) : null;
+    return { consts: sc?._cryptoConstants ?? [], known: (sc?._cryptoConstants ?? []).filter((c) => m?.has(c.declStart)).length };
+  },
   /** 改进 3、5：某一栏里离栏顶 dy 像素处那一行的原文偏移（只读，供验收） */
   rowOriginAt(which, dy) {
     const pre = which === "original" ? codeOriginal : codeRecovered;

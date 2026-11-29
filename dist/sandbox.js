@@ -2031,6 +2031,15 @@ function globalRoot(p, name) {
   return !b || b.scope.path.isProgram();
 }
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+function isFixedBinding(b) {
+  if (!b.constant || b.kind === "param" || b.scope.path.isProgram()) return false;
+  const fn = b.scope.getFunctionParent()?.path;
+  if (!fn) return false;
+  const p = fn.parentPath;
+  if (p?.isCallExpression() && p.node.callee === fn.node) return true;
+  if (p?.isMemberExpression() && p.node.object === fn.node && libExports.isIdentifier(p.node.property) && ["call", "apply"].includes(p.node.property.name) && p.parentPath?.isCallExpression() && p.parentPath.node.callee === p.node) return true;
+  return false;
+}
 function apiRoleNames(ast, toOriginal) {
   const got = /* @__PURE__ */ new Map();
   const record2 = (b, name, fact) => {
@@ -2066,14 +2075,14 @@ function apiRoleNames(ast, toOriginal) {
         return;
       }
       let extra = "";
-      if (/^(key|iv)/.test(role) && b.constant && !b.scope.path.isProgram()) {
+      if (/^(key|iv)/.test(role) && b.constant && b.kind !== "param" && !b.scope.path.isProgram()) {
         const useFn = path.getFunctionParent();
         const local = !!useFn && b.scope.getFunctionParent() === useFn.scope;
-        if (!local) extra = "；外层变量，从未重新赋值，固定不变";
+        if (!local && isFixedBinding(b)) extra = "；外层变量，从未重新赋值，固定不变";
         else if (def && def.isCallExpression()) {
           const a0 = def.node.arguments[0];
           const src = libExports.isIdentifier(a0) ? def.scope.getBinding(a0.name) : void 0;
-          if (src && src.constant && !src.scope.path.isProgram() && src.scope.getFunctionParent() !== useFn.scope) extra = "；由固定不变的 " + a0.name + "（外层变量）转换而来，每次调用都一样";
+          if (src && isFixedBinding(src) && src.scope.getFunctionParent() !== useFn.scope) extra = "；由固定不变的 " + a0.name + "（外层变量）转换而来，每次调用都一样";
         }
       }
       record2(b, role, fact + extra);
@@ -2207,7 +2216,7 @@ function apiRoleNames(ast, toOriginal) {
     if (e.names.size !== 1 || typeof b.identifier.start !== "number") continue;
     const o = toOriginal(b.identifier.start);
     if (!o.exact) continue;
-    out.push({ declStart: o.offset, original: b.identifier.name, name: [...e.names][0], facts: e.facts.slice(0, 3) });
+    out.push({ declStart: o.offset, original: b.identifier.name, name: [...e.names][0], facts: e.facts.slice(0, 3), constant: isFixedBinding(b) });
   }
   return out.sort((a, b) => a.declStart - b.declStart);
 }
@@ -2403,7 +2412,8 @@ async function buildRestoredView(script, dry, opts = {}) {
     excludedRules: EXCLUDED_RULES,
     passes,
     semanticRenames,
-    conditionTexts
+    conditionTexts,
+    cryptoConstants: apiItems.filter((a) => a.constant).map((a) => ({ declStart: a.declStart, original: a.original, name: a.name }))
   };
 }
 function lineStarts(text) {

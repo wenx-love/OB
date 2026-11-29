@@ -113,3 +113,23 @@ describe('语义还原：明文转换前的文本', () => {
     expect(c).toMatch(/var plaintext = CryptoJS\.enc\.Utf8\.parse\(plaintextStr\);/);
   });
 });
+
+describe('定值（只赋一次值、整个页面期间不变）', () => {
+  it('IIFE 里从未重新赋值的 key 文本是定值；形参、普通函数里的局部变量、脚本顶层变量都不算', async () => {
+    const src = [
+      'var _0xtop = "top-level-key-text";',
+      '(function () {',
+      '  var _0xk = ["a", "b"].join("");',
+      '  globalThis.f = function (_0xd, _0xp) {',
+      '    var _0xl = _0xp + "-local";',
+      '    CryptoJS.AES.encrypt(_0xd, CryptoJS.enc.Utf8.parse(_0xk));',
+      '    CryptoJS.AES.encrypt(_0xd, CryptoJS.enc.Utf8.parse(_0xl));',
+      '    return CryptoJS.AES.encrypt(_0xd, CryptoJS.enc.Utf8.parse(_0xtop));',
+      '  };',
+      '})();',
+    ].join(NL);
+    const v = await view(src);
+    const by = Object.fromEntries(v.cryptoConstants.map((c) => [c.original, c.name]));
+    expect(by).toEqual({ _0xk: 'keyText' });
+  });
+});

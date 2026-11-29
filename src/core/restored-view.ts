@@ -97,6 +97,11 @@ export interface RestoredView {
    * 断点时在暂停帧里求值，判断这次走了哪一边（见 branch-route.ts）
    */
   conditionTexts: Record<string, string>;
+  /**
+   * 2026-11-29 用户：「_0x528173 不是定值吗？哪些是定值显示出来」。按加密库参数约定认出的 key / iv / 密钥文本等里、从未重新赋值的变量
+   * （原文声明位置、原名、阅读名）。面板在断点时读到它们的值后一直显示（定值在整个页面期间不变）
+   */
+  cryptoConstants: { declStart: number; original: string; name: string }[];
 }
 
 export const EXCLUDED_RULES: { rule: string; reason: string }[] = [
@@ -306,6 +311,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     passes,
     semanticRenames,
     conditionTexts,
+    cryptoConstants: apiItems.filter((a) => a.constant).map((a) => ({ declStart: a.declStart, original: a.original, name: a.name })),
   };
 }
 

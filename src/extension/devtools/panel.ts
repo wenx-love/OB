@@ -383,6 +383,7 @@ async function refreshRestoredView(script: Script, rt?: RuntimeForView): Promise
   (script as any)._recoveredOrigins = view.lineOrigins;
   (script as any)._semanticRenames = view.semanticRenames ?? [];
   (script as any)._conditionTexts = view.conditionTexts ?? {};
+  (script as any)._cryptoConstants = view.cryptoConstants ?? [];
   script.transforms = view.changes;
   script.stats = {
     runtime: view.runtime.applied.length, static: view.changes.length - view.runtime.applied.length,
@@ -653,6 +654,7 @@ function clearSemanticEvidence(): void {
   structuralByUrl.clear();
   inlinePause = null;
   branchPause = null;
+  constValuesByUrl.clear();
 }
 
 /** 新证据加入后返回新增条数 */
@@ -792,6 +794,20 @@ const INLINE_MAX = 6;
  */
 let branchPause: { url: string; notes: { start: number; text: string }[]; dims: [number, number][] } | null = null;
 
+// ── 定值（2026-11-29 用户：「_0x528173 不是定值吗？哪些是定值显示出来，太长用省略号，点一下上方出现完整的值」） ──
+// 还原视图按加密库参数约定认出、且从未重新赋值的 key / iv / 密钥文本等（script._cryptoConstants）；
+// 断点时读到一次值后整个页面期间都显示（定值不会变），在两栏里出现这个名字的每一行行尾。点行尾在上方弹出完整的值
+const constValuesByUrl = new Map<string, Map<number, { value: string; kind: 'string' | 'number'; truncated: boolean }>>();
+const CONST_SHORT = 28;
+/** 行尾定值说明的完整内容（点击时弹出） */
+const constOfTd = new WeakMap<Element, { name: string; full: string }[]>();
+function constDisplay(v: { value: string; kind: 'string' | 'number'; truncated: boolean }): { short: string; full: string } {
+  const full = v.kind === 'string' ? JSON.stringify(v.value) + (v.truncated ? '（读到的值被截断在 2000 字符）' : '') : v.value;
+  const body = v.kind === 'string' ? JSON.stringify(v.value.length > CONST_SHORT ? v.value.slice(0, CONST_SHORT) : v.value) : v.value;
+  const short = v.kind === 'string' && v.value.length > CONST_SHORT ? body.slice(0, -1) + '…"' : body;
+  return { short, full };
+}
+
 function decorateInline(): void {
   for (const pre of [codeOriginal, codeRecovered]) {
     pre.querySelectorAll('td.line-code[data-inline]').forEach((td) => td.removeAttribute('data-inline'));
@@ -801,9 +817,13 @@ function decorateInline(): void {
   if (!sc) return;
   const ip = inlinePause && inlinePause.url === sc.url ? inlinePause : null;
   const bp = branchPause && branchPause.url === sc.url ? branchPause : null;
-  if (!ip && !bp) return;
+  // 已经读到值的定值
+  const store = constValuesByUrl.get(sc.url);
+  const consts = store ? ((sc._cryptoConstants ?? []) as { declStart: number; original: string; name: string }[]).map((c) => ({ ...c, v: store.get(c.declStart) })).filter((c) => !!c.v) : [];
+  if (!ip && !bp && consts.length === 0) return;
   const inRange = (o: number) => !!ip && o >= ip.start && o < ip.end && !ip.nested.some(([x, y]) => o >= x && o < y);
   const renames = new Map<string, string>((sc._semanticRenames ?? []).map((r: any) => [r.renamedTo, r.original]));
+  const renamedOf = new Map<string, string>((sc._semanticRenames ?? []).map((r: any) => [r.original, r.renamedTo]));
   const panes: { pre: HTMLPreElement; origins: number[] | null; renames: Map<string, string> | null }[] = [
     { pre: codeOriginal, origins: sc._formatted ? sc._formattedOrigins : lineStartOffsets(sc.source), renames: null },
     { pre: codeRecovered, origins: typeof sc.recovered === 'string' ? sc._recoveredOrigins : null, renames },
@@ -818,30 +838,74 @@ function decorateInline(): void {
       if (!tails.has(i)) tails.set(i, []);
       tails.get(i)!.push('⑂ ' + n.text);
     }
+    // 这一栏里定值显示成什么名字（右栏改过名的用新名字）
+    const cs = consts.map((c) => ({ shown: rn ? (renamedOf.get(c.original) ?? c.original) : c.original, original: c.original, d: constDisplay(c.v!) }));
     pre.querySelectorAll<HTMLTableRowElement>('tr.code-row').forEach((row) => {
       const ln = Number(row.dataset.ln);
       const o = origins[ln];
       if (bp && o >= 0 && bp.dims.some(([x, y]) => o >= x && o < y)) row.classList.add('cov-skip');
       const parts: string[] = [...(tails.get(ln) ?? [])];
       const td = row.querySelector('td.line-code');
-      if (ip && td && o >= 0 && inRange(o)) {
-        // 注释和字符串里的名字不算
-        const text = (td.textContent || '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""').replace(/\/\/.*$/, '');
-        const used = new Set<string>();
+      if (!td) return;
+      const raw = td.textContent || '';
+      const needInline = ip && o >= 0 && inRange(o);
+      const hasConst = cs.some((c) => raw.includes(c.shown));
+      if (!needInline && !hasConst && parts.length === 0) return;
+      // 注释和字符串里的名字不算
+      const text = (needInline || hasConst) ? raw.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""').replace(/\/\/.*$/, '') : '';
+      const used = new Set<string>();
+      const shownConsts: { name: string; full: string }[] = [];
+      if (hasConst) {
+        for (const c of cs) {
+          if (!new RegExp('(^|[^\\w$.])' + c.shown.replace(/\$/g, '\\$') + '(?![\\w$])').test(text)) continue;
+          used.add(c.shown);
+          parts.push(c.shown + ' = ' + c.d.short + '（定值）');
+          shownConsts.push({ name: c.shown + (c.shown !== c.original ? '（原名 ' + c.original + '）' : ''), full: c.d.full });
+        }
+      }
+      if (needInline) {
         let k = 0;
         for (const m of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
           const shown = m[0];
           if (used.has(shown) || (m.index! > 0 && text[m.index! - 1] === '.')) continue;
-          const v = ip.map.get(rn?.get(shown) ?? shown);
+          const v = ip!.map.get(rn?.get(shown) ?? shown);
           if (v === undefined) continue;
           used.add(shown);
           parts.push(shown + ' = ' + v);
           if (++k >= INLINE_MAX) break;
         }
       }
-      if (td && parts.length) td.setAttribute('data-inline', parts.join(', '));
+      if (shownConsts.length) constOfTd.set(td, shownConsts); else constOfTd.delete(td);
+      if (parts.length) td.setAttribute('data-inline', parts.join(', '));
     });
   }
+}
+
+// 点行尾的定值说明：在这一行上方弹出完整的值（可选中复制）；点别处或 Esc 关闭
+const constPop = document.createElement('div');
+constPop.className = 'const-full';
+constPop.hidden = true;
+document.body.appendChild(constPop);
+constPop.addEventListener('mousedown', (e) => e.stopPropagation());
+document.addEventListener('mousedown', () => { constPop.hidden = true; });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') constPop.hidden = true; });
+for (const pre of [codeOriginal, codeRecovered]) {
+  pre.addEventListener('click', (e: MouseEvent) => {
+    const td = (e.target as Element | null)?.closest?.('td.line-code');
+    const list = td ? constOfTd.get(td) : undefined;
+    if (!td || !list || !td.getAttribute('data-inline')) return;
+    // 只认点在行尾说明上（代码文字右边）
+    const r = document.createRange();
+    r.selectNodeContents(td);
+    if (e.clientX <= r.getBoundingClientRect().right + 2) return;
+    constPop.replaceChildren(...list.map((c) => { const d = document.createElement('div'); d.className = 'const-full-row'; d.textContent = c.name + ' = ' + c.full; return d; }));
+    constPop.hidden = false;
+    const rr = (td as HTMLElement).getBoundingClientRect();
+    const w = Math.min(window.innerWidth - 16, 640);
+    constPop.style.maxWidth = w + 'px';
+    constPop.style.left = Math.max(8, Math.min(e.clientX - 40, window.innerWidth - w - 8)) + 'px';
+    constPop.style.top = Math.max(8, rr.top - constPop.getBoundingClientRect().height - 6) + 'px';
+  });
 }
 
 function clearPauseRows(): void {
@@ -2271,6 +2335,13 @@ manualPanel = initManualPanel({
   setEvalEvidence: (url, list) => { evalEvidenceByUrl.set(url, list); },
   // Phase 5：断点处的变量值，与页面发出的请求对照
   setPauseValues: (url, data) => recordPauseValues(url, data),
+  // 定值：断点处读到的值按声明位置记下（整个页面期间保留），只显示还原视图认出的加密相关定值
+  setConstValues: (url, list) => {
+    let m = constValuesByUrl.get(url);
+    if (!m) { m = new Map(); constValuesByUrl.set(url, m); }
+    for (const v of list) if (m.size < 5000 || m.has(v.declStart)) m.set(v.declStart, { value: v.value, kind: v.kind, truncated: v.truncated });
+    decorateInline();
+  },
   // 断点时两栏行尾显示变量此刻的值
   showPauseValues: (url, info) => {
     inlinePause = { url, start: info.start, end: info.end, nested: info.nested, map: new Map(info.values.map((v) => [v.name, v.text])) };
@@ -2403,6 +2474,8 @@ try {
   foldState: (which: 'original' | 'recovered') => foldState(which === 'original' ? codeOriginal : codeRecovered),
   /** 改进 1：处于 Ctrl+A 整栏选中的栏 */
   allSelectedPane,
+  /** 定值：当前脚本认出的加密相关定值与已读到的值（只读，供验收） */
+  constState: () => { const sc: any = activeScript; const m = sc ? constValuesByUrl.get(sc.url) : null; return { consts: sc?._cryptoConstants ?? [], known: (sc?._cryptoConstants ?? []).filter((c: any) => m?.has(c.declStart)).length }; },
   /** 改进 3、5：某一栏里离栏顶 dy 像素处那一行的原文偏移（只读，供验收） */
   rowOriginAt(which: 'original' | 'recovered', dy: number): number {
     const pre = which === 'original' ? codeOriginal : codeRecovered;
