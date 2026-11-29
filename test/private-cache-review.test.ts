@@ -58,6 +58,13 @@ function analyze(code: string) {
 const reasons = (r: ReturnType<typeof analyze>) => r.proofs.map((p: any) => p.reason ?? 'ok').join(' | ');
 
 describe('e4115d6 private-cache proof bypasses', () => {
+  it('keeps the ordinary i + e key proof', () => {
+    const r = analyze(fixture());
+    expect(r.before).toBeGreaterThan(0);
+    expect(r.after).toBe(0);
+    expect(r.proofs[0]).toMatchObject({ ok: true, keyParam: 'i' });
+  });
+
   it('key is not injective when A[0] is mutated by a called script function', () => {
     const r = analyze(fixture({
       extraF: 'mutate(arr);',
