@@ -2446,7 +2446,8 @@ function initManualPanel(ctx) {
     const objRanges = objectLiteralRangesForPause(vsAll, pc.frame.location);
     const deps = objRanges.length === 0 ? [] : allChoices.filter((c) => c.rank !== 0 && objRanges.some((o) => c.start >= o.start && c.start < o.end)).slice(0, MAX_DEP_READS);
     const depSet = new Set(deps);
-    const rest = allChoices.filter((c) => c.rank !== 0 && !depSet.has(c)).slice(0, MAX_REST_READS);
+    const targetSet = new Set(targets);
+    const rest = allChoices.filter((c) => !targetSet.has(c) && !depSet.has(c)).slice(0, MAX_REST_READS);
     if (targets.length === 0 && deps.length === 0 && rest.length === 0) {
       if (ctx.setPauseValues) void recordPauseValues2(pc.frame, pc.script).then((line) => {
         if (line) ctx.log("info", line);

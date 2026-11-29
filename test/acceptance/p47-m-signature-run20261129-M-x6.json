@@ -1,0 +1,325 @@
+{
+  "schema": "ob-recover.m-signature-accept/1",
+  "runNo": "20261129-M-x6",
+  "startedAt": "2026-11-29T08:13:51.813Z",
+  "note": "local controlled page built from the hpailist-2 archive (run-20261128T0454Z, offsets 0-20828 verbatim) plus a signing flow modelled on _0x12a8a3; no website access",
+  "dist": {
+    "background.js": "58e78b8cd018d448ff5714abce459041f05d4d2a85da7bb42b28de6a31f38dd4",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "02a18eb574cc52fc23cf50648ed59520ca04b33dd316d76a9a602040aa3bfedc",
+    "sandbox.js": "2135e3b5b1f0060c79248ea436a75a26b11d187b021ac18278addebd7ac4f69e"
+  },
+  "page": "2c92961dd927aa193726d4e2f52d7f5587820b6b7c4be3638cb230cdf49b2f45",
+  "breakpointLine": 17,
+  "userActions": [
+    {
+      "t": "2026-11-29T08:14:03.730Z",
+      "what": "点「连接」"
+    },
+    {
+      "t": "2026-11-29T08:14:04.037Z",
+      "what": "打开受控页"
+    },
+    {
+      "t": "2026-11-29T08:14:04.367Z",
+      "what": "在脚本列表里选中 signature-case.js"
+    },
+    {
+      "t": "2026-11-29T08:14:04.377Z",
+      "what": "在 Sources 第 17 行（case \"5\" 里 break 上方）下普通断点"
+    },
+    {
+      "t": "2026-11-29T08:14:05.195Z",
+      "what": "操作页面（触发签名流程 nextPage）"
+    },
+    {
+      "t": "2026-11-29T08:14:05.257Z",
+      "what": "（不悬停、不点求值或应用按钮，只看面板）"
+    },
+    {
+      "t": "2026-11-29T08:14:06.440Z",
+      "what": "同步滚动开着，在左栏用滚轮往回滚"
+    },
+    {
+      "t": "2026-11-29T08:14:07.446Z",
+      "what": "在右栏用滚轮往下滚"
+    },
+    {
+      "t": "2026-11-29T08:14:08.309Z",
+      "what": "在右栏「还原后代码」按 / 弹出搜索框，逐字输入 Signature"
+    },
+    {
+      "t": "2026-11-29T08:14:14.556Z",
+      "what": "在 Sources 点继续运行"
+    }
+  ],
+  "checks": [
+    {
+      "name": "选中脚本并完成静态分析",
+      "pass": true,
+      "actual": "{\"kind\":\"ok\",\"scriptId\":\"8\"}"
+    },
+    {
+      "name": "页面停在用户自己的断点上",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "_0x12a8a3",
+          "line": 16,
+          "col": 36
+        }
+      }
+    },
+    {
+      "name": "断点命中后自动分析了当前函数（无需点击）",
+      "pass": true,
+      "actual": "断点命中后自动分析当前函数：2 个调用点，1 个取得已确认的值。\n⏳ _0x29ae5c(475, \"Yjs6\")：缓存里还没有这组实参的值（本页还没解码过它），保留原调用\n✅ _0x29ae5c(732, \"APtb\") → \"Signature\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n\n脚本其他位置：13 个解码调用，1 个页面已解码过（从缓存读出），12 个还没执行过。\n\n沙箱预解码没有采用（_0x374d）：可用于核对的运行时值只有 2 个（至少要 3 个）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: signature-case.js [8]\n\n替换数量: 2 / 2\n拒绝数量: 0\n\n已替换：\n  1:20042: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  14:44: _0x29ae5c(732, \"APtb\") → \"Signature\"\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。"
+    },
+    {
+      "name": "(732,\"APtb\") 从解码函数缓存读到 \"Signature\"",
+      "pass": true,
+      "actual": "断点命中后自动分析当前函数：2 个调用点，1 个取得已确认的值。\n⏳ _0x29ae5c(475, \"Yjs6\")：缓存里还没有这组实参的值（本页还没解码过它），保留原调用\n✅ _0x29ae5c(732, \"APtb\") → \"Signature\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n\n脚本其他位置：13 个解码调用，1 个页面已解码过（从缓存读出），12 个还没执行过。\n\n沙箱预解码没有采用（_0x374d）：可用于核对的运行时值只有 2 个（至少要 3 个）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: signature-case.js [8]\n\n替换数量: 2 / 2\n拒绝数量: 0\n\n已替换：\n  1:20042: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  14:44: _0x29ae5c(732, \"APtb\") → \"Signature\"\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。"
+    },
+    {
+      "name": "断点之后才执行的 (475,\"Yjs6\") 缓存里还没有，保留原调用",
+      "pass": true,
+      "actual": "断点命中后自动分析当前函数：2 个调用点，1 个取得已确认的值。\n⏳ _0x29ae5c(475, \"Yjs6\")：缓存里还没有这组实参的值（本页还没解码过它），保留原调用\n✅ _0x29ae5c(732, \"APtb\") → \"Signature\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n\n脚本其他位置：13 个解码调用，1 个页面已解码过（从缓存读出），12 个还没执行过。\n\n沙箱预解码没有采用（_0x374d）：可用于核对的运行时值只有 2 个（至少要 3 个）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: signature-case.js [8]\n\n替换数量: 2 / 2\n拒绝数量: 0\n\n已替换：\n  1:20042: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  14:44: _0x29ae5c(732, \"APtb\") → \"Signature\"\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。"
+    },
+    {
+      "name": "右栏自动显示 new KJUR.crypto[\"Signature\"]（或 .Signature）",
+      "pass": true,
+      "actual": "    var _0x5d5442 = new KJUR.crypto.Signature({"
+    },
+    {
+      "name": "左栏保留原文 new KJUR.crypto[(_0x29ae5c(732, \"APtb\"))]",
+      "pass": true,
+      "actual": "          var _0x5d5442 = new KJUR.crypto[_0x29ae5c(732, \"APtb\")]({"
+    },
+    {
+      "name": "右栏里 (475,\"Yjs6\") 仍是原调用（证据不足不替换）",
+      "pass": true,
+      "actual": "    var _0x4e7f01 = _0x29ae5c(475, \"Yjs6\");"
+    },
+    {
+      "name": "自动分析之后页面仍停在用户断点上（何时继续由用户决定）",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "_0x12a8a3",
+          "line": 16,
+          "col": 36
+        }
+      }
+    },
+    {
+      "name": "工具栏一行：调试器状态在工具栏里，显示「已暂停」，只露出「断开」和「恢复」",
+      "pass": true,
+      "actual": {
+        "stripInsideToolbar": true,
+        "pill": "已暂停",
+        "resumeShown": true,
+        "connectShown": false,
+        "disconnectShown": true,
+        "advancedOpen": false,
+        "evalShown": false,
+        "autoShown": false,
+        "autoInSettings": true,
+        "autoChecked": true
+      }
+    },
+    {
+      "name": "手动断点页：高级控件默认收起；「命中后自动解码」在设置页里、默认开启",
+      "pass": true,
+      "actual": {
+        "stripInsideToolbar": true,
+        "pill": "已暂停",
+        "resumeShown": true,
+        "connectShown": false,
+        "disconnectShown": true,
+        "advancedOpen": false,
+        "evalShown": false,
+        "autoShown": false,
+        "autoInSettings": true,
+        "autoChecked": true
+      }
+    },
+    {
+      "name": "分析完后左栏自动跳到断点行并标出",
+      "pass": true,
+      "actual": {
+        "count": 1,
+        "text": "var _0x31841d = _0x5d5442.sign() + \"|\" + _0x31598b;",
+        "visible": true,
+        "scrollTop": 2433
+      }
+    },
+    {
+      "name": "分析完后右栏（已替换、已按执行顺序展开）自动跳到同一条语句并标出",
+      "pass": true,
+      "actual": {
+        "count": 1,
+        "text": "var _0x31841d = _0x5d5442.sign() + \"|\" + _0x31598b;",
+        "visible": true,
+        "scrollTop": 2288
+      }
+    },
+    {
+      "name": "断点跳转后滚左栏：断点行在两栏里移动的距离相同（两栏行数不同，相差 ≤ 2px）",
+      "pass": true,
+      "actual": {
+        "sd1": [
+          960,
+          960
+        ],
+        "rows": [
+          137,
+          126
+        ],
+        "layout": "col"
+      }
+    },
+    {
+      "name": "断点跳转后滚右栏：断点行在两栏里移动的距离相同（相差 ≤ 2px）",
+      "pass": true,
+      "actual": {
+        "sd2": [
+          -600,
+          -600
+        ]
+      }
+    },
+    {
+      "name": "右栏搜索 Signature 定位到自动解码的那一行，且滚进可视区",
+      "pass": true,
+      "actual": {
+        "value": "Signature",
+        "count": "3/3",
+        "line": "    var _0x5d5442 = new KJUR.crypto.Signature({",
+        "visible": true,
+        "scrollTop": 2266.666748046875,
+        "longTasks": []
+      }
+    },
+    {
+      "name": "逐字输入期间没有超过 200ms 的卡顿",
+      "pass": true,
+      "actual": {
+        "maxLongTaskMs": 0,
+        "longTasks": []
+      }
+    },
+    {
+      "name": "3 万行以上时逐字输入，最长卡顿不超过 300ms，且有结果",
+      "pass": true,
+      "actual": {
+        "rows": 30003,
+        "count": "1/438",
+        "maxLongTaskMs": 0,
+        "longTasks": []
+      }
+    },
+    {
+      "name": "继续运行后页面结果不受影响（页面执行的仍是原始脚本）",
+      "pass": true,
+      "actual": "sig:SHA256withRSA|page2|updateString"
+    },
+    {
+      "name": "继续运行后断点行标记清除",
+      "pass": true,
+      "actual": true
+    }
+  ],
+  "steps": {
+    "rightPaneBefore": "",
+    "setBreakpoint": {
+      "ok": true
+    },
+    "autoResult": "断点命中后自动分析当前函数：2 个调用点，1 个取得已确认的值。\n⏳ _0x29ae5c(475, \"Yjs6\")：缓存里还没有这组实参的值（本页还没解码过它），保留原调用\n✅ _0x29ae5c(732, \"APtb\") → \"Signature\"（从 _0x29ae5c 的缓存读取，未执行页面代码）\n\n脚本其他位置：13 个解码调用，1 个页面已解码过（从缓存读出），12 个还没执行过。\n\n沙箱预解码没有采用（_0x374d）：可用于核对的运行时值只有 2 个（至少要 3 个）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: signature-case.js [8]\n\n替换数量: 2 / 2\n拒绝数量: 0\n\n已替换：\n  1:20042: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  14:44: _0x29ae5c(732, \"APtb\") → \"Signature\"\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。",
+    "rightPaneSignatureLine": "    var _0x5d5442 = new KJUR.crypto.Signature({",
+    "leftPaneSignatureLine": "          var _0x5d5442 = new KJUR.crypto[_0x29ae5c(732, \"APtb\")]({",
+    "ui": {
+      "stripInsideToolbar": true,
+      "pill": "已暂停",
+      "resumeShown": true,
+      "connectShown": false,
+      "disconnectShown": true,
+      "advancedOpen": false,
+      "evalShown": false,
+      "autoShown": false,
+      "autoInSettings": true,
+      "autoChecked": true
+    },
+    "jump": {
+      "orig": {
+        "count": 1,
+        "text": "var _0x31841d = _0x5d5442.sign() + \"|\" + _0x31598b;",
+        "visible": true,
+        "scrollTop": 2433
+      },
+      "rec": {
+        "count": 1,
+        "text": "var _0x31841d = _0x5d5442.sign() + \"|\" + _0x31598b;",
+        "visible": true,
+        "scrollTop": 2288
+      }
+    },
+    "scrollAfterJump": {
+      "w0": {
+        "orig": 144.8,
+        "rec": 144.6,
+        "rows": [
+          137,
+          126
+        ],
+        "layout": "col",
+        "sync": "true"
+      },
+      "w1": {
+        "orig": 1104.8,
+        "rec": 1104.6,
+        "rows": [
+          137,
+          126
+        ],
+        "layout": "col",
+        "sync": "true"
+      },
+      "w2": {
+        "orig": 504.8,
+        "rec": 504.6,
+        "rows": [
+          137,
+          126
+        ],
+        "layout": "col",
+        "sync": "true"
+      },
+      "sd1": [
+        960,
+        960
+      ],
+      "sd2": [
+        -600,
+        -600
+      ]
+    },
+    "search": {
+      "value": "Signature",
+      "count": "3/3",
+      "line": "    var _0x5d5442 = new KJUR.crypto.Signature({",
+      "visible": true,
+      "scrollTop": 2266.666748046875,
+      "longTasks": []
+    },
+    "bigSettleMs": 481,
+    "bigSearch": {
+      "rows": 30003,
+      "count": "1/438",
+      "longTasks": []
+    }
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "finishedAt": "2026-11-29T08:14:14.879Z"
+}

@@ -679,7 +679,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const deps = objRanges.length === 0 ? [] : allChoices.filter((c) => c.rank !== 0 && objRanges.some((o) => c.start >= o.start && c.start < o.end)).slice(0, MAX_DEP_READS);
     // 脚本其他位置的调用点：页面运行到断点时已经执行过的解码调用，值都在缓存里。只读缓存（不求值），汇总显示
     const depSet = new Set(deps);
-    const rest = allChoices.filter((c) => c.rank !== 0 && !depSet.has(c)).slice(0, MAX_REST_READS);
+    // 2026-11-29 用户实测 qccqcc：暂停所在函数有 80 个解码调用，求值上限 60，多出的 20 个原来既不读缓存也不进沙箱；现在和脚本其他位置一样只读缓存、没执行过的交给沙箱
+    const targetSet = new Set(targets);
+    const rest = allChoices.filter((c) => !targetSet.has(c) && !depSet.has(c)).slice(0, MAX_REST_READS);
     if (targets.length === 0 && deps.length === 0 && rest.length === 0) {
       // 脚本里没有解码调用：仍把断点处的变量值留作对照（Phase 5）
       if (ctx.setPauseValues) void recordPauseValues(pc.frame, pc.script).then((line) => { if (line) ctx.log('info', line); }).catch(() => { /* 读不到就不留 */ });
