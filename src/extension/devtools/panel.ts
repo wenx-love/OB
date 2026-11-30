@@ -377,14 +377,20 @@ async function refreshRestoredView(script: Script, rt?: RuntimeForView): Promise
   const seq = ++viewSeq;
   viewSeqOf.set(script, seq);
   const runtime = rt ?? await runtimeForView(script);
+  const fixedUsed = fixedValuesFor(script);
   // 第 3 项：断点时为 eval 字符串里的调用查到的值（页面缓存或已核对的沙箱），用于 eval 后面的注释
-  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedValuesFor(script) });
+  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   (script as any)._recoveredOrigins = view.lineOrigins;
   (script as any)._semanticRenames = view.semanticRenames ?? [];
   (script as any)._conditionTexts = view.conditionTexts ?? {};
   (script as any)._cryptoConstants = view.cryptoConstants ?? [];
+  // 2026-11-30 用户：行尾已显示 _0x528173 = "…"，右栏却没换。断点时先读到值，那时右栏还没解码，认不出它是 key 的来源，
+  // 不在 cryptoConstants 里；解码后的这次视图认出来了，但给值用的是上一份名单。新名单里有已读到值、这次没给的定值时，再算一次
+  // （第二次用的就是新名单，名单不再变，不会循环）
+  const usedAt = new Set(fixedUsed.map((f) => f.declStart));
+  if (fixedValuesFor(script).some((f) => !usedAt.has(f.declStart))) scheduleSemanticRefresh(script.url);
   script.transforms = view.changes;
   script.stats = {
     runtime: view.runtime.applied.length, static: view.changes.length - view.runtime.applied.length,

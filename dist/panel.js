@@ -4197,13 +4197,16 @@ async function refreshRestoredView(script, rt) {
   const seq = ++viewSeq;
   viewSeqOf.set(script, seq);
   const runtime = rt ?? await runtimeForView(script);
-  const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedValuesFor(script) });
+  const fixedUsed = fixedValuesFor(script);
+  const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   script._recoveredOrigins = view.lineOrigins;
   script._semanticRenames = view.semanticRenames ?? [];
   script._conditionTexts = view.conditionTexts ?? {};
   script._cryptoConstants = view.cryptoConstants ?? [];
+  const usedAt = new Set(fixedUsed.map((f) => f.declStart));
+  if (fixedValuesFor(script).some((f) => !usedAt.has(f.declStart))) scheduleSemanticRefresh(script.url);
   script.transforms = view.changes;
   script.stats = {
     runtime: view.runtime.applied.length,
