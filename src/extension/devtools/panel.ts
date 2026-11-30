@@ -1549,8 +1549,10 @@ function setupResize(
         if (direction === 'width') {
           target.style.width = newSize + 'px';
         } else if (siblingEl) {
-          target.style.flex = `0 0 ${newSize}px`;
-          siblingEl.style.flex = `0 0 ${total - newSize}px`;
+          // 按比例记住两栏的分配（flex-grow 取像素值、基准 0）：文件栏收起/展开、窗口变宽变窄时两栏按同一比例伸缩，
+          // 不会在右边留出空白（2026-11-30 用户：文件栏收起后最右边出现空白，原来是两栏固定像素宽）
+          target.style.flex = `${newSize} 1 0px`;
+          siblingEl.style.flex = `${total - newSize} 1 0px`;
         }
       },
       onEnd: () => handle.classList.remove('dragging'),

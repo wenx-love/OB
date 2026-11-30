@@ -55,9 +55,9 @@ describe('S 行：代理函数还原与独立参考逐处核对（hpailist-2 归
       parentType: 'x', observations: 1, notes: [], textKeyConflicts: [], callLocationsTruncated: false,
     }));
     const view = await buildRestoredView({ scriptId: 's1', url: 'u', source } as any, { candidates, rejections: [], summary: { candidates: candidates.length, rejections: 0, byReason: {} } } as any);
-    // 823 个中 1 个因同一位置有两个调用（AST 定位不唯一）被安全拒绝，其余都应用
-    expect(view.runtime.applied.length).toBe(822);
-    expect(view.runtime.rejected.map((r: any) => r.reasons[0].code)).toEqual(['ast-position-ambiguous']);
+    // 823 个全部应用（2026-11-30 A 行：同一起点的内外两层调用归到被调用者是标识符的里层，原来被拒的调度顺序串 _0x509bae(468,iDPZ) 现在也应用）
+    expect(view.runtime.applied.length).toBe(823);
+    expect(view.runtime.rejected).toEqual([]);
 
     const proxyAt = new Map<number, any>();
     for (const c of view.changes) if (c.rule === 'object-proxy-call' && c.line === 1) proxyAt.set(c.column, c);

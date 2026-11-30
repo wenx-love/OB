@@ -256,8 +256,8 @@ describe('S 行：代理函数还原的参考逐处复核（加强操作数与�
       parentType: 'x', observations: 1, notes: [], textKeyConflicts: [], callLocationsTruncated: false,
     }));
     const view = await buildRestoredView({ scriptId: 's1', url: 'u', source } as any, { candidates, rejections: [], summary: { candidates: candidates.length, rejections: 0, byReason: {} } } as any);
-    expect(view.runtime.applied.length).toBe(822);
-    expect(view.runtime.rejected.map((r: any) => r.reasons[0].code)).toEqual(['ast-position-ambiguous']);
+    expect(view.runtime.applied.length).toBe(823);
+    expect(view.runtime.rejected).toEqual([]);
 
     const proxyAt = new Map<number, any>();
     for (const c of view.changes) if (c.rule === 'object-proxy-call' && c.line === 1) proxyAt.set(c.column, c);

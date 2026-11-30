@@ -310,11 +310,12 @@ function validateLiterals(
 }
 
 /**
- * 生成字面量文本（使用 Babel）
+ * 生成字面量文本（使用 Babel）。minimal：中文等非 ASCII 字符原样写出（右栏要能读、能复制），
+ * 引号、反斜杠、行终止符（含 U+2028/2029）与孤立代理项仍转义（A 行复测：qccqcc 16 处中文提示原来写成 \uXXXX）
  */
 function generateLiteral(value: string | number | boolean | null): string {
   const node = t.valueToNode(value);
-  const result = generate(node, { concise: true });
+  const result = generate(node, { concise: true, jsescOption: { minimal: true } } as any);
   return result.code;
 }
 

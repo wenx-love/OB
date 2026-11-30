@@ -211,15 +211,33 @@ interface ProxySpec {
   conditional: Set<string>;
   /** 直接作为 typeof 操作数的参数：实参若是未声明的标识符，原调用会抛 ReferenceError，内联成 typeof x 就不抛了 */
   typeofParams: Set<string>;
+  /**
+   * return 之前的无用别名声明（`var _0x4feab6 = _0x28b023;`，新版 jsjiami 给包装函数加的一行）读取的外层名字。
+   * 内联会去掉这次读取，所以每个名字都必须解析到读取不会出错、也不会执行代码的绑定（见 aliasReadsSafe）
+   */
+  aliasReads: string[];
 }
 
 const proxyCache = new WeakMap<t.Node, ProxySpec | null>();
 
-function proxySpecOf(fn: t.Node): ProxySpec | null {
-  if (proxyCache.has(fn)) return proxyCache.get(fn)!;
-  const spec = computeProxySpec(fn);
-  proxyCache.set(fn, spec);
-  return spec;
+/** scope：对象字面量所在的作用域（包装函数的外层）。别名声明读取的名字在这里解析 */
+function proxySpecOf(fn: t.Node, scope: NodePath['scope']): ProxySpec | null {
+  if (!proxyCache.has(fn)) proxyCache.set(fn, computeProxySpec(fn));
+  const spec = proxyCache.get(fn)!;
+  return spec && aliasReadsSafe(spec, scope) ? spec : null;
+}
+
+/**
+ * 别名声明的初值只是读一个名字。去掉这次读取不改变行为的条件：名字是本函数的参数，
+ * 或在外层解析到 var / 函数声明 / 参数绑定（没有暂时性死区，读取不抛错；不是全局对象上的属性，不会触发 getter）。
+ * let / const / class、未声明的全局名字、import 绑定一律不认。
+ */
+function aliasReadsSafe(spec: ProxySpec, scope: NodePath['scope']): boolean {
+  return spec.aliasReads.every((name) => {
+    if (spec.params.includes(name)) return true;
+    const b = scope.getBinding(name);
+    return !!b && (b.kind === 'var' || b.kind === 'hoisted' || b.kind === 'param');
+  });
 }
 
 function computeProxySpec(fn: t.Node): ProxySpec | null {
@@ -229,8 +247,22 @@ function computeProxySpec(fn: t.Node): ProxySpec | null {
     if (!t.isIdentifier(p) || params.includes(p.name) || p.name === 'arguments') return null;
     params.push(p.name);
   }
-  if (fn.body.body.length !== 1 || (fn.body.directives && fn.body.directives.length > 0)) return null;
-  const ret = fn.body.body[0];
+  if (fn.body.body.length === 0 || (fn.body.directives && fn.body.directives.length > 0)) return null;
+  // return 之前只允许 `var X = Y` / `var X` 形式的别名声明（A 行复测：qccqcc 的 _0x45d93a 里 _0x259748 的包装函数都是这样）：
+  // X 不是参数（否则会改写实参），初值只能是标识符。
+  // X 是函数自己的局部变量；return 的表达式只能用参数（下面的 visit 拒绝其他名字），所以 X 没有被用到
+  const aliasReads: string[] = [];
+  for (const st of fn.body.body.slice(0, -1)) {
+    if (!t.isVariableDeclaration(st) || st.kind !== 'var') return null;
+    for (const d of st.declarations) {
+      if (!t.isIdentifier(d.id) || params.includes(d.id.name) || d.id.name === 'arguments') return null;
+      if (d.init == null) continue;
+      if (!t.isIdentifier(d.init)) return null;
+      // 读同一函数里的另一个别名：它在本函数里是 var（已提升，读到 undefined 不抛错），不必到外层解析
+      if (!fn.body.body.some((x) => t.isVariableDeclaration(x) && x.declarations.some((y) => t.isIdentifier(y.id) && y.id.name === (d.init as t.Identifier).name))) aliasReads.push(d.init.name);
+    }
+  }
+  const ret = fn.body.body[fn.body.body.length - 1];
   if (!t.isReturnStatement(ret) || !ret.argument) return null;
   const expr = ret.argument;
   const order: string[] = [];
@@ -289,7 +321,7 @@ function computeProxySpec(fn: t.Node): ProxySpec | null {
   if (!ok) return null;
   // 每个参数恰好一次，且按参数顺序依次求值
   if (order.length !== params.length || order.some((name, i) => name !== params[i])) return null;
-  return { params, expr, conditional, typeofParams };
+  return { params, expr, conditional, typeofParams, aliasReads };
 }
 
 /**
@@ -539,7 +571,7 @@ export function inlineReadOnlyObjects(ast: File): ReadOnlyObjectResult {
       const v = key === null ? undefined : plainKeys.get(key);
       if (!v) return false;
       const callee = m.parentPath?.isCallExpression() && m.parentPath.node.callee === m.node;
-      return callee ? proxySpecOf(v) !== null : isLiteralValue(v) && !isWriteContext(m);
+      return callee ? proxySpecOf(v, declPath.scope) !== null : isLiteralValue(v) && !isWriteContext(m);
     });
     if (work.length === 0) continue;
 
@@ -575,7 +607,7 @@ export function inlineReadOnlyObjects(ast: File): ReadOnlyObjectResult {
       const entry = info.props.get(key)!;
       const call = m.parentPath;
       if (call?.isCallExpression() && call.node.callee === m.node) {
-        const spec = proxySpecOf(entry.value);
+        const spec = proxySpecOf(entry.value, declPath.scope);
         if (!spec || call.node.optional || !attached(call)) continue;
         const args = call.node.arguments;
         if (args.length !== spec.params.length || !args.every((a) => t.isExpression(a))) continue;

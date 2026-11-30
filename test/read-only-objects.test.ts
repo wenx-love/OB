@@ -239,3 +239,41 @@ describe('随机生成的程序：只要替换了，V8 里的结果就必须一�
     expect(rejectedN).toBeGreaterThan(10);
   }, 60000);
 });
+
+// A 行复测（2026-11-30）：新版 jsjiami 的包装函数在 return 前多一行无用的别名声明（`var _0x4feab6 = _0x28b023;`）
+describe('包装函数 return 前的无用别名声明', () => {
+  it('正例：读外层 var、全局函数声明、参数的别名声明可以去掉，调用照常内联，执行不变', () => {
+    const src = [
+      'function gdec(n) { return "g" + n; }',
+      '(function (arg) {',
+      '  var dec = gdec, O = {',
+      '    ne: function (a, b) { var t1 = dec; return a !== b; },',
+      '    add: function (a, b) { var t2 = gdec, t3; return a + b; },',
+      '    call: function (f, x) { var t4 = f, t5 = t4; return f(x); },',
+      '  };',
+      '  return [O.ne("vPRct", "leiHA"), O.add(arg, 1), O.call(String, 2)].join(",");',
+      '})("A")',
+    ].join('\n');
+    const r = inline(src);
+    expect(r.applied.filter((a) => a.kind === 'object-proxy-call')).toHaveLength(3);
+    expect(r.code).toContain('"vPRct" !== "leiHA"');
+    expect(r.code).toContain('arg + 1');
+    expect(r.code).toContain('String(2)');
+    expect(run(r.code)).toBe(run(src));
+  });
+
+  const keeps = (name: string, props: string, call: string, pre = '') => it(name, () => {
+    const src = [pre, '(function (arg) {', '  var dec = function (n) { return n; }, O = { ' + props + ' };', '  return String(' + call + ');', '})("A")'].join('\n');
+    const r = inline(src);
+    expect(r.applied.filter((a) => a.kind === 'object-proxy-call')).toHaveLength(0);
+    expect(run(r.code)).toBe(run(src));
+  });
+  keeps('反例：读未声明的全局名字（原调用抛 ReferenceError）：不内联', 'f: function (a, b) { var t = notDeclared; return a + b; }', 'O.f(1, 2)');
+  keeps('反例：读全局对象上的 getter（读取会执行代码）：不内联', 'f: function (a, b) { var t = sideEffect; return a + b; }', 'O.f(1, 2)', 'var hits = 0; Object.defineProperty(globalThis, "sideEffect", { get: function () { hits++; return 1; } });');
+  keeps('反例：读暂时性死区里的 let（原调用抛错）：不内联', 'f: function (a, b) { var t = late; return a + b; }', '(function () { try { return O.f(1, 2); } catch (e) { return e.name; } })()');
+  keeps('反例：别名名字与参数同名（会改写实参）：不内联', 'f: function (a, b) { var a = arg; return a + b; }', 'O.f(1, 2)');
+  keeps('反例：初值不是名字（成员读取可能触发 getter）：不内联', 'f: function (a, b) { var t = dec.x; return a + b; }', 'O.f(1, 2)');
+  keeps('反例：return 前是表达式语句（可能有副作用）：不内联', 'f: function (a, b) { dec(1); return a + b; }', 'O.f(1, 2)');
+  keeps('反例：return 前是 let 声明：不内联', 'f: function (a, b) { let t = dec; return a + b; }', 'O.f(1, 2)');
+  keeps('反例：return 用到别名（自由变量）：不内联', 'f: function (a, b) { var t = dec; return t(a) + b; }', 'O.f(1, 2)');
+});

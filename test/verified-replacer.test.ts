@@ -306,11 +306,27 @@ describe('源码、位置与 AST 必须互相一致', () => {
     expect(codesOf(result)).toEqual(['g1:ast-position-not-found']);
   });
 
-  it('同一起点有多个调用表达式（dec(0).toString() 的内外两层）：无法唯一确定，保守拒绝', async () => {
+  // A 行复测（2026-11-30）：同一起点的内外两层里只有里层的被调用者是标识符，位置唯一对应里层（见 findCallPathsAt 的证明）
+  it('同一起点有多个调用表达式（dec(0).toString() 的内外两层）：归到被调用者是标识符的里层，只替换里层', async () => {
     const source = 'var s = dec(0).toString();';
     const result = await apply(source, [await makeCandidate(source, 'dec(0)', 0, 'A')]);
+    expect(result.code).toBe('var s = "A".toString();');
+    expect(codesOf(result)).toEqual([]);
+  });
+
+  it('同一起点的计算成员调用（调度顺序串 dec(0)[dec(1)]("|")）：里外层都能各自替换，外层 split 调用不动', async () => {
+    const source = 'var o = dec(0)[dec(1)]("|");';
+    const result = await apply(source, [await makeCandidate(source, 'dec(0)', 0, '1|0'), await makeCandidate(source, 'dec(1)', 0, 'split')]);
+    expect(result.code).toBe('var o = "1|0"["split"]("|");');
+    expect(codesOf(result)).toEqual([]);
+  });
+
+  it('同一起点、两层的被调用者都不是标识符（(0, dec)(0)(1)）：仍保守拒绝', async () => {
+    const source = 'var s = (0, dec)(0)(1);';
+    const inner = '(0, dec)(0)';
+    const result = await apply(source, [await makeCandidate(source, inner, 0, 'A')]);
     expect(result.code).toBe(source);
-    expect(codesOf(result)).toEqual(['g1:ast-position-ambiguous']);
+    expect(codesOf(result).length).toBe(1);
   });
 });
 

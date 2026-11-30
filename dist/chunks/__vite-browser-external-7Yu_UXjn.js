@@ -45,6 +45,12 @@ function resolveFunctionName(path) {
   return null;
 }
 function findCallPathsAt(ast, pos) {
+  const hits = findCallPathsAtRaw(ast, pos);
+  if (hits.length < 2 || hits.some((h) => h.kind !== "call-start")) return hits;
+  const plain = hits.filter((h) => libExports$1.isIdentifier(h.path.node.callee));
+  return plain.length === 1 ? plain : hits;
+}
+function findCallPathsAtRaw(ast, pos) {
   let idx = callIndex.get(ast);
   if (!idx) {
     const built = /* @__PURE__ */ new Map();

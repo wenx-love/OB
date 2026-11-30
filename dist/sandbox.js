@@ -1,5 +1,5 @@
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-DKIpJGbN.js";
-import { A as analyzeCallDeterminism, B as isStaticValue, t as traverse$3, C as rec, l as generate, D as generateCode, E as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, F as literalTextOf, G as libExports$1, H as annotateEvalStrings, I as attachEvalAnnotations, J as applySemanticNames, K as generateCodeWithLineOrigins, L as moveNotesToLineEnd } from "./chunks/__vite-browser-external-Ixtf9cyp.js";
+import { A as analyzeCallDeterminism, B as isStaticValue, t as traverse$3, C as rec, l as generate, D as generateCode, E as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, F as literalTextOf, G as libExports$1, H as annotateEvalStrings, I as attachEvalAnnotations, J as applySemanticNames, K as generateCodeWithLineOrigins, L as moveNotesToLineEnd } from "./chunks/__vite-browser-external-7Yu_UXjn.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -1523,7 +1523,7 @@ function validateLiterals(candidates, source) {
 }
 function generateLiteral(value) {
   const node = libExports.valueToNode(value);
-  const result = libExports$1.generate(node, { concise: true });
+  const result = libExports$1.generate(node, { concise: true, jsescOption: { minimal: true } });
   return result.code;
 }
 function buildStats(applied, rejected) {
@@ -1652,11 +1652,17 @@ function usesThis(fn) {
   return found;
 }
 const proxyCache = /* @__PURE__ */ new WeakMap();
-function proxySpecOf(fn) {
-  if (proxyCache.has(fn)) return proxyCache.get(fn);
-  const spec = computeProxySpec(fn);
-  proxyCache.set(fn, spec);
-  return spec;
+function proxySpecOf(fn, scope) {
+  if (!proxyCache.has(fn)) proxyCache.set(fn, computeProxySpec(fn));
+  const spec = proxyCache.get(fn);
+  return spec && aliasReadsSafe(spec, scope) ? spec : null;
+}
+function aliasReadsSafe(spec, scope) {
+  return spec.aliasReads.every((name) => {
+    if (spec.params.includes(name)) return true;
+    const b = scope.getBinding(name);
+    return !!b && (b.kind === "var" || b.kind === "hoisted" || b.kind === "param");
+  });
 }
 function computeProxySpec(fn) {
   if (!libExports.isFunctionExpression(fn) || fn.async || fn.generator) return null;
@@ -1665,8 +1671,18 @@ function computeProxySpec(fn) {
     if (!libExports.isIdentifier(p) || params.includes(p.name) || p.name === "arguments") return null;
     params.push(p.name);
   }
-  if (fn.body.body.length !== 1 || fn.body.directives && fn.body.directives.length > 0) return null;
-  const ret = fn.body.body[0];
+  if (fn.body.body.length === 0 || fn.body.directives && fn.body.directives.length > 0) return null;
+  const aliasReads = [];
+  for (const st of fn.body.body.slice(0, -1)) {
+    if (!libExports.isVariableDeclaration(st) || st.kind !== "var") return null;
+    for (const d of st.declarations) {
+      if (!libExports.isIdentifier(d.id) || params.includes(d.id.name) || d.id.name === "arguments") return null;
+      if (d.init == null) continue;
+      if (!libExports.isIdentifier(d.init)) return null;
+      if (!fn.body.body.some((x) => libExports.isVariableDeclaration(x) && x.declarations.some((y) => libExports.isIdentifier(y.id) && y.id.name === d.init.name))) aliasReads.push(d.init.name);
+    }
+  }
+  const ret = fn.body.body[fn.body.body.length - 1];
   if (!libExports.isReturnStatement(ret) || !ret.argument) return null;
   const expr = ret.argument;
   const order = [];
@@ -1743,7 +1759,7 @@ function computeProxySpec(fn) {
   visit(expr, false);
   if (!ok) return null;
   if (order.length !== params.length || order.some((name, i) => name !== params[i])) return null;
-  return { params, expr, conditional, typeofParams };
+  return { params, expr, conditional, typeofParams, aliasReads };
 }
 function isSafeArg(arg) {
   const n = arg.node;
@@ -1953,7 +1969,7 @@ function inlineReadOnlyObjects(ast) {
       const v = key === null ? void 0 : plainKeys.get(key);
       if (!v) return false;
       const callee = m.parentPath?.isCallExpression() && m.parentPath.node.callee === m.node;
-      return callee ? proxySpecOf(v) !== null : isLiteralValue(v) && !isWriteContext(m);
+      return callee ? proxySpecOf(v, declPath.scope) !== null : isLiteralValue(v) && !isWriteContext(m);
     });
     if (work.length === 0) continue;
     const objectRange = range(declPath.node);
@@ -1988,7 +2004,7 @@ function inlineReadOnlyObjects(ast) {
       const entry = info.props.get(key);
       const call = m.parentPath;
       if (call?.isCallExpression() && call.node.callee === m.node) {
-        const spec = proxySpecOf(entry.value);
+        const spec = proxySpecOf(entry.value, declPath.scope);
         if (!spec || call.node.optional || !attached(call)) continue;
         const args = call.node.arguments;
         if (args.length !== spec.params.length || !args.every((a) => libExports.isExpression(a))) continue;

@@ -219,6 +219,21 @@ async function main(): Promise<void> {
       check(`快速拖动后尺寸落在最后的鼠标位置（${where === 'top' ? '文件开头' : '文件中间'}）`, Math.abs(afterDock - expectDock) <= 2 && Math.abs(afterSplit - expectLeft) <= 2, { afterDock, expectDock, afterSplit, expectLeft });
     }
 
+    // ①b 2026-11-30 用户：拖过分隔条后收起文件栏，最右边出现空白。收起 / 展开后两栏仍铺满编辑区，比例不变
+    {
+      const geo = `(() => { const c = document.getElementById('code-panels').getBoundingClientRect(), a = document.getElementById('panel-original').getBoundingClientRect(), b = document.getElementById('panel-recovered').getBoundingClientRect(); return { sidebar: document.getElementById('app').dataset.sidebar, gap: Math.round(c.right - b.right), ratio: a.width / (a.width + b.width) }; })()`;
+      const g0: any = await pn(geo);
+      await pn(`document.getElementById('btn-toggle-sidebar').click();1`);
+      await sleep(500);
+      const g1: any = await pn(geo);
+      await pn(`document.getElementById('btn-toggle-sidebar').click();1`);
+      await sleep(500);
+      const g2: any = await pn(geo);
+      out.steps['sidebar-toggle-after-split'] = { g0, g1, g2 };
+      const fill = (g: any) => g && Math.abs(g.gap) <= 2 && Math.abs(g.ratio - g0.ratio) <= 0.02;
+      check('拖过分隔条后收起、再展开文件栏：两栏仍铺满编辑区（右边没有空白），左右比例不变', g0.sidebar !== g1.sidebar && fill(g0) && fill(g1) && fill(g2), { g0, g1, g2 });
+    }
+
     // ② 同步：两栏移动相同的距离（2026-11-29 用户要求：两边速度一样）
     const syncOn = async (on: boolean) => {
       const cur = await pn(`document.getElementById('btn-sync-scroll').getAttribute('aria-pressed')`);

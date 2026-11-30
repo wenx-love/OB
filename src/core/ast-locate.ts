@@ -78,8 +78,22 @@ export interface CallAtPosition {
  * 找出「调用位置」对应的 CallExpression。
  * 只接受两种精确命中：调用表达式起点，或非计算成员调用（obj.fn()）的属性名起点。
  * 不按调用文本匹配：文本相同的调用可能有多个，位置才是唯一依据。
+ *
+ * 同一起点有多个调用（`dec(1, "a")[dec(2, "b")]("|")`、`dec(0).toString()` 的内外两层）时，只留被调用者是普通标识符的那一个。
+ * 证明：起点相同的两个不同节点必然一层套一层；里层从外层起点开始，只能落在外层的被调用者里（实参在「(」之后）。
+ * 所以外层的被调用者含有一个调用，不是标识符；起点相同的调用里最多一个的被调用者是标识符。
+ * 所有使用方要的都是这种调用（解码函数或其别名的普通调用），外层原本就会被拒绝；运行时记录归到这一个调用后，
+ * 实参、被调用者身份、区间仍由各自的检查逐项核对。没有这样的调用、或命中里有成员属性形式时照旧全部返回（A 行复测：
+ * qccqcc 解密函数的调度顺序串 `_0x509bae(468,"iDPZ")[…]("|")` 原来因此保留，整段 while/switch 展不开）
  */
 export function findCallPathsAt(ast: File, pos: CdpPosition): CallAtPosition[] {
+  const hits = findCallPathsAtRaw(ast, pos);
+  if (hits.length < 2 || hits.some((h) => h.kind !== 'call-start')) return hits;
+  const plain = hits.filter((h) => t.isIdentifier(h.path.node.callee));
+  return plain.length === 1 ? plain : hits;
+}
+
+function findCallPathsAtRaw(ast: File, pos: CdpPosition): CallAtPosition[] {
   let idx = callIndex.get(ast);
   if (!idx) {
     const built = new Map<string, CallAtPosition[]>();
