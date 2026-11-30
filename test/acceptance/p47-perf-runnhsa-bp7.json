@@ -1,0 +1,2090 @@
+{
+  "schema": "ob-recover.perf-probe/1",
+  "runNo": "nhsa-bp7",
+  "script": {
+    "path": "test/fixtures/real-ob-sites/nhsa-fuwu/run-20261130T0531Z/script.js",
+    "bytes": 3444798,
+    "sha256": "1f73b9294084e6f1"
+  },
+  "dist": {
+    "panel.js": "a13ddbfcbe10",
+    "sandbox.js": "6f1d32c05a8a"
+  },
+  "steps": {
+    "phase:load-page": {
+      "action": {
+        "frameId": "5CFB2AC16575CA4490C3286B42AD27A8",
+        "loaderId": "4FAD8EF59263A5716B71AF45FDD1B6AD",
+        "isDownload": false
+      },
+      "done": true,
+      "wallMs": 758
+    },
+    "phase:select-and-analyze": {
+      "action": 1,
+      "done": true,
+      "wallMs": 2488
+    },
+    "phase:recover": {
+      "action": 1,
+      "done": true,
+      "wallMs": 21264
+    },
+    "phase:scroll": {
+      "action": 1,
+      "done": true,
+      "wallMs": 1514
+    },
+    "phase:tabs": {
+      "action": 1,
+      "done": true,
+      "wallMs": 10702
+    },
+    "exp-a11y": {
+      "axEnabled": true
+    },
+    "exp-V0": [
+      25,
+      27,
+      25,
+      33
+    ],
+    "exp-V0-tabs": {
+      "decoder": [
+        20,
+        19
+      ],
+      "runtime": [
+        8,
+        9
+      ],
+      "capture": [
+        7
+      ]
+    },
+    "exp-V2": [
+      28,
+      27,
+      27,
+      27
+    ],
+    "exp-V2-tabs": {
+      "decoder": [
+        19,
+        19
+      ],
+      "runtime": [
+        9,
+        8
+      ],
+      "capture": [
+        7
+      ]
+    },
+    "domStats": {
+      "all": 1021750,
+      "per": {
+        "code-original": {
+          "total": 502887,
+          "chunks": 423,
+          "chunksOff": 422,
+          "rows": 84493,
+          "tokens": 248057,
+          "layer": 0,
+          "gutter": 1,
+          "otherDirect": [
+            "gutter-pin:1",
+            "scope-guides:78",
+            "code-caret:0"
+          ]
+        },
+        "code-recovered": {
+          "total": 502928,
+          "chunks": 423,
+          "chunksOff": 422,
+          "rows": 84503,
+          "tokens": 248068,
+          "layer": 0,
+          "gutter": 1,
+          "otherDirect": [
+            "gutter-pin:1",
+            "scope-guides:78",
+            "code-caret:0"
+          ]
+        }
+      }
+    },
+    "bp-set": {
+      "ok": true,
+      "line": 0,
+      "col": 288856
+    },
+    "bp-paused": {
+      "paused": {
+        "paused": true,
+        "top": {
+          "fn": "_0x5a92b2",
+          "line": 0,
+          "col": 288856
+        }
+      },
+      "ms": 522
+    },
+    "bp-result": {
+      "ms": 49946,
+      "head": "断点命中后自动分析当前函数：5 个调用点，12 个取得已确认的值。",
+      "summary": [
+        "（当前函数里不同的解码调用只有 5 个，另从脚本其他位置取 7 个在暂停帧里求值，作为沙箱的核对样本）",
+        "脚本其他位置：63397 个解码调用，0 个页面已解码过（从缓存读出），63397 个的解码函数没有可读的缓存（交给沙箱）。",
+        "沙箱预解码（a4_0x3a5d）：与 8 个运行时值核对一致，补出 63387 个还没执行过的调用（184ms，右栏用虚线标出）；解码代码本身里的 10 个不补（例如旋转数组时每一圈返回不同的值）",
+        "eval 字符串里的解码调用：3 个，0 个从页面缓存读出，3 个来自已核对的沙箱（显示在右栏 eval 后面的注释里）",
+        "自动应用到右栏：",
+        "替换数量: 63392 / 63392",
+        "拒绝数量: 0"
+      ],
+      "firstLines": [
+        "✅ _0x496a87(0x1a6f) → \"exports\"  （按 a4_0x3a5d(0x1a6f) 求值）",
+        "✅ _0x496a87(0x1de6) → \"call\"  （按 a4_0x3a5d(0x1de6) 求值）",
+        "✅ _0x496a87(0x1a6f) → \"exports\"  （按 a4_0x3a5d(0x1a6f) 求值）",
+        "✅ _0x496a87(0x1a6f) → \"exports\"  （按 a4_0x3a5d(0x1a6f) 求值）",
+        "✅ _0x496a87(0x1a6f) → \"exports\"  （按 a4_0x3a5d(0x1a6f) 求值）",
+        "（当前函数里不同的解码调用只有 5 个，另从脚本其他位置取 7 个在暂停帧里求值，作为沙箱的核对样本）",
+        ""
+      ]
+    },
+    "bp-right": {
+      "lines": 74866,
+      "decoderLikeLeft": 171,
+      "sample": [
+        "_0x2062ce(5865)",
+        "_0x2062ce(10137)",
+        "_0x2062ce(9089)",
+        "_0x2062ce(1765)",
+        "_0x2062ce(1165)"
+      ]
+    },
+    "bp-log": [
+      "20:29:28脚本已解析: [69] (inline)",
+      "20:29:28手动求值已加入验证：_0xedd131(0x1bfe) → \"shift\"",
+      "20:29:28脚本已解析: [70] (inline)",
+      "20:29:28脚本已解析: [71] (inline)",
+      "20:29:28手动求值已加入验证：_0xedd131(0x1c1d) → \"length\"",
+      "20:29:28脚本已解析: [72] (inline)",
+      "20:29:28脚本已解析: [73] (inline)",
+      "20:29:28手动求值已加入验证：_0xedd131(0x1de6) → \"call\"",
+      "20:29:28脚本已解析: [74] (inline)",
+      "20:29:28脚本已解析: [75] (inline)",
+      "20:29:28手动求值已加入验证：_0xedd131(0x16c0) → \"hasOwnProperty\"",
+      "20:29:28脚本已解析: [76] (inline)",
+      "20:29:28脚本已解析: [77] (inline)",
+      "20:29:28手动求值已加入验证：_0xedd131(0x904) → \"prototype\"",
+      "20:29:28脚本已解析: [78] (inline)",
+      "20:29:28脚本已解析: [79] (inline)",
+      "20:29:28手动求值已加入验证：_0x54dacf(0x4d0) → \"JKdXC\"",
+      "20:29:28脚本已解析: [80] (inline)",
+      "20:29:29脚本已解析: [81] (inline)",
+      "20:29:29手动求值已加入验证：_0x54dacf(0x174d) → \"tFAMo\"",
+      "20:29:33脚本已解析: [82] (inline)",
+      "20:29:33沙箱预解码：与 8 个运行时值核对一致，补出 63387 个还没执行过的调用",
+      "20:30:02应用耗时：验证 646ms，预检 885ms，还原视图与渲染 26815ms",
+      "20:30:02自动分析耗时：当前函数 1210ms，对象映射 0ms，其他位置 1336ms，沙箱 3461ms，通知 3ms，验证与应用 28652ms",
+      "20:30:03脚本已解析: [83] (inline)"
+    ],
+    "bp-timing": [
+      "20:29:33沙箱预解码：与 8 个运行时值核对一致，补出 63387 个还没执行过的调用",
+      "20:30:02应用耗时：验证 646ms，预检 885ms，还原视图与渲染 26815ms",
+      "20:30:02自动分析耗时：当前函数 1210ms，对象映射 0ms，其他位置 1336ms，沙箱 3461ms，通知 3ms，验证与应用 28652ms"
+    ],
+    "post-apply-clicks": [
+      {
+        "tab": "runtime",
+        "ms": 5
+      },
+      {
+        "tab": "manual",
+        "ms": 1
+      },
+      {
+        "tab": "report",
+        "ms": 5
+      },
+      {
+        "tab": "decoder",
+        "ms": 1
+      },
+      {
+        "tab": "capture",
+        "ms": 6
+      },
+      {
+        "tab": "runtime",
+        "ms": 5
+      },
+      {
+        "tab": "manual",
+        "ms": 8
+      },
+      {
+        "tab": "report",
+        "ms": 3
+      },
+      {
+        "tab": "decoder",
+        "ms": 1
+      },
+      {
+        "tab": "capture",
+        "ms": 5
+      }
+    ],
+    "bp-right-after": {
+      "lines": 74866,
+      "decoderLikeLeft": 171,
+      "sample": [
+        "_0x2062ce(5865)",
+        "_0x2062ce(10137)",
+        "_0x2062ce(9089)",
+        "_0x2062ce(1765)",
+        "_0x2062ce(1165)"
+      ]
+    },
+    "clicks": [
+      {
+        "phase": "load-page",
+        "label": "load-page",
+        "ms": 25
+      },
+      {
+        "phase": "load-page",
+        "label": "load-page",
+        "ms": 4
+      },
+      {
+        "phase": "select-and-analyze",
+        "label": "select-and-analyze",
+        "ms": 3
+      },
+      {
+        "phase": "select-and-analyze",
+        "label": "select-and-analyze",
+        "ms": 6
+      },
+      {
+        "phase": "select-and-analyze",
+        "label": "select-and-analyze",
+        "ms": 30
+      },
+      {
+        "phase": "select-and-analyze",
+        "label": "select-and-analyze",
+        "ms": 60
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 0
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 0
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 0
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 0
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 34
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 0
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 2
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 0
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 6
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 4
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 6
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 5
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 6
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 5
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 6
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 4
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 5
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 5
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 5
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 6
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 4
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 6
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 6
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 4
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 4
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 5
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 5
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 5
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 6
+      },
+      {
+        "phase": "recover",
+        "label": "recover",
+        "ms": 1
+      },
+      {
+        "phase": "scroll",
+        "label": "scroll",
+        "ms": 0
+      },
+      {
+        "phase": "tabs",
+        "tab": "decoder",
+        "ms": 2
+      },
+      {
+        "phase": "tabs",
+        "tab": "capture",
+        "ms": 1
+      },
+      {
+        "phase": "tabs",
+        "tab": "manual",
+        "ms": 33
+      },
+      {
+        "phase": "tabs",
+        "tab": "report",
+        "ms": 2
+      },
+      {
+        "phase": "tabs",
+        "tab": "runtime",
+        "ms": 4
+      },
+      {
+        "phase": "tabs",
+        "tab": "report",
+        "ms": 3
+      },
+      {
+        "phase": "tabs",
+        "tab": "decoder",
+        "ms": 2
+      },
+      {
+        "phase": "tabs",
+        "label": "tabs",
+        "ms": 6
+      }
+    ],
+    "summary": {
+      "select-and-analyze": {
+        "tasks": 7,
+        "longest": 325,
+        "blockedMs": 1119,
+        "maxFrameGap": 406,
+        "frames": 163
+      },
+      "recover": {
+        "tasks": 4,
+        "longest": 380,
+        "blockedMs": 681,
+        "maxFrameGap": 442,
+        "frames": 2838
+      },
+      "scroll": {
+        "tasks": 2,
+        "longest": 126,
+        "blockedMs": 194,
+        "maxFrameGap": 188,
+        "frames": 105
+      },
+      "V0t-runtime": {
+        "tasks": 1,
+        "longest": 120,
+        "blockedMs": 120,
+        "maxFrameGap": 48,
+        "frames": 261
+      },
+      "bp-reload": {
+        "tasks": 2,
+        "longest": 79,
+        "blockedMs": 138,
+        "maxFrameGap": 91,
+        "frames": 15
+      },
+      "bp-analyse": {
+        "tasks": 28,
+        "longest": 2599,
+        "blockedMs": 10671,
+        "maxFrameGap": 2891,
+        "frames": 5579
+      },
+      "post-apply": {
+        "tasks": 11,
+        "longest": 873,
+        "blockedMs": 2726,
+        "maxFrameGap": 891,
+        "frames": 2620
+      },
+      "init": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 0,
+        "frames": 1
+      },
+      "connect": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 6,
+        "frames": 84
+      },
+      "load-page": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 18,
+        "frames": 117
+      },
+      "tabs": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 30,
+        "frames": 3
+      },
+      "tab-decoder": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 37,
+        "frames": 353
+      },
+      "tab-capture": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 43,
+        "frames": 93
+      },
+      "tab-manual": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 55,
+        "frames": 90
+      },
+      "tab-report": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 37,
+        "frames": 442
+      },
+      "tab-runtime": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 6,
+        "frames": 249
+      },
+      "V0-0": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 24,
+        "frames": 135
+      },
+      "V0-1": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 18,
+        "frames": 135
+      },
+      "V0-2": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 18,
+        "frames": 135
+      },
+      "V0-3": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 24,
+        "frames": 135
+      },
+      "V0t-decoder": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 12,
+        "frames": 270
+      },
+      "V0t-capture": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 6,
+        "frames": 134
+      },
+      "V2-0": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 115,
+        "frames": 136
+      },
+      "V2-1": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 18,
+        "frames": 135
+      },
+      "V2-2": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 18,
+        "frames": 135
+      },
+      "V2-3": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 18,
+        "frames": 134
+      },
+      "V2t-decoder": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 12,
+        "frames": 271
+      },
+      "V2t-runtime": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 194,
+        "frames": 287
+      },
+      "V2t-capture": {
+        "tasks": 0,
+        "longest": 0,
+        "blockedMs": 0,
+        "maxFrameGap": 6,
+        "frames": 134
+      }
+    },
+    "mutations": [
+      {
+        "mark": "tab-decoder",
+        "el": "#dock",
+        "attr": "data-open",
+        "old": "true",
+        "now": "true"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#dock",
+        "attr": "data-pane",
+        "old": "runtime",
+        "now": "decoder"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab",
+        "attr": "class",
+        "old": "dock-tab active",
+        "now": "dock-tab"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "true",
+        "now": "false"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab.active",
+        "attr": "class",
+        "old": "dock-tab",
+        "now": "dock-tab active"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab.active",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "true"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "null",
+        "now": ""
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": "null"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#man-section",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#transform-report",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#btn-dock-toggle",
+        "attr": "title",
+        "old": "折叠面板",
+        "now": "折叠面板"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#btn-rt-details",
+        "attr": "class",
+        "old": "rt-pill active",
+        "now": "rt-pill"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#tb-file-full",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#context-menu",
+        "attr": "class",
+        "old": "context-menu",
+        "now": "context-menu"
+      },
+      {
+        "mark": "tab-capture",
+        "el": "#dock",
+        "attr": "data-open",
+        "old": "true",
+        "now": "true"
+      },
+      {
+        "mark": "tab-capture",
+        "el": "#dock",
+        "attr": "data-pane",
+        "old": "decoder",
+        "now": "capture"
+      },
+      {
+        "mark": "tab-capture",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-capture",
+        "el": "button.dock-tab",
+        "attr": "class",
+        "old": "dock-tab active",
+        "now": "dock-tab"
+      },
+      {
+        "mark": "tab-capture",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "true",
+        "now": "false"
+      },
+      {
+        "mark": "tab-capture",
+        "el": "button.dock-tab.active",
+        "attr": "class",
+        "old": "dock-tab",
+        "now": "dock-tab active"
+      },
+      {
+        "mark": "tab-capture",
+        "el": "button.dock-tab.active",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "true"
+      },
+      {
+        "mark": "tab-capture",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-capture",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-capture",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-capture",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "null",
+        "now": ""
+      },
+      {
+        "mark": "tab-capture",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": "null"
+      },
+      {
+        "mark": "tab-capture",
+        "el": "#man-section",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-capture",
+        "el": "#transform-report",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-capture",
+        "el": "#btn-dock-toggle",
+        "attr": "title",
+        "old": "折叠面板",
+        "now": "折叠面板"
+      },
+      {
+        "mark": "tab-capture",
+        "el": "#tb-file-full",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-capture",
+        "el": "#context-menu",
+        "attr": "class",
+        "old": "context-menu",
+        "now": "context-menu"
+      },
+      {
+        "mark": "tab-manual",
+        "el": "#dock",
+        "attr": "data-open",
+        "old": "true",
+        "now": "true"
+      },
+      {
+        "mark": "tab-manual",
+        "el": "#dock",
+        "attr": "data-pane",
+        "old": "capture",
+        "now": "manual"
+      },
+      {
+        "mark": "tab-manual",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-manual",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-manual",
+        "el": "button.dock-tab",
+        "attr": "class",
+        "old": "dock-tab active",
+        "now": "dock-tab"
+      },
+      {
+        "mark": "tab-manual",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "true",
+        "now": "false"
+      },
+      {
+        "mark": "tab-manual",
+        "el": "button.dock-tab.active",
+        "attr": "class",
+        "old": "dock-tab",
+        "now": "dock-tab active"
+      },
+      {
+        "mark": "tab-manual",
+        "el": "button.dock-tab.active",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "true"
+      },
+      {
+        "mark": "tab-manual",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-manual",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-manual",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-manual",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "null",
+        "now": ""
+      },
+      {
+        "mark": "tab-manual",
+        "el": "#man-section",
+        "attr": "hidden",
+        "old": "",
+        "now": "null"
+      },
+      {
+        "mark": "tab-manual",
+        "el": "#transform-report",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-manual",
+        "el": "#btn-dock-toggle",
+        "attr": "title",
+        "old": "折叠面板",
+        "now": "折叠面板"
+      },
+      {
+        "mark": "tab-manual",
+        "el": "#tb-file-full",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-manual",
+        "el": "#context-menu",
+        "attr": "class",
+        "old": "context-menu",
+        "now": "context-menu"
+      },
+      {
+        "mark": "tab-report",
+        "el": "#dock",
+        "attr": "data-open",
+        "old": "true",
+        "now": "true"
+      },
+      {
+        "mark": "tab-report",
+        "el": "#dock",
+        "attr": "data-pane",
+        "old": "manual",
+        "now": "report"
+      },
+      {
+        "mark": "tab-report",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-report",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-report",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-report",
+        "el": "button.dock-tab",
+        "attr": "class",
+        "old": "dock-tab active",
+        "now": "dock-tab"
+      },
+      {
+        "mark": "tab-report",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "true",
+        "now": "false"
+      },
+      {
+        "mark": "tab-report",
+        "el": "button.dock-tab.active",
+        "attr": "class",
+        "old": "dock-tab",
+        "now": "dock-tab active"
+      },
+      {
+        "mark": "tab-report",
+        "el": "button.dock-tab.active",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "true"
+      },
+      {
+        "mark": "tab-report",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-report",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-report",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-report",
+        "el": "#man-section",
+        "attr": "hidden",
+        "old": "null",
+        "now": ""
+      },
+      {
+        "mark": "tab-report",
+        "el": "#transform-report",
+        "attr": "hidden",
+        "old": "",
+        "now": "null"
+      },
+      {
+        "mark": "tab-report",
+        "el": "#btn-dock-toggle",
+        "attr": "title",
+        "old": "折叠面板",
+        "now": "折叠面板"
+      },
+      {
+        "mark": "tab-report",
+        "el": "#tb-file-full",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-report",
+        "el": "#context-menu",
+        "attr": "class",
+        "old": "context-menu",
+        "now": "context-menu"
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "#dock",
+        "attr": "data-open",
+        "old": "true",
+        "now": "true"
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "#dock",
+        "attr": "data-pane",
+        "old": "report",
+        "now": "runtime"
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "button.dock-tab.active",
+        "attr": "class",
+        "old": "dock-tab",
+        "now": "dock-tab active"
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "button.dock-tab.active",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "true"
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "button.dock-tab",
+        "attr": "class",
+        "old": "dock-tab active",
+        "now": "dock-tab"
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "true",
+        "now": "false"
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": "null"
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "#man-section",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "#transform-report",
+        "attr": "hidden",
+        "old": "null",
+        "now": ""
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "#btn-dock-toggle",
+        "attr": "title",
+        "old": "折叠面板",
+        "now": "折叠面板"
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "#btn-rt-details",
+        "attr": "class",
+        "old": "rt-pill",
+        "now": "rt-pill active"
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "#tb-file-full",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-runtime",
+        "el": "#context-menu",
+        "attr": "class",
+        "old": "context-menu",
+        "now": "context-menu"
+      },
+      {
+        "mark": "tab-report",
+        "el": "#dock",
+        "attr": "data-open",
+        "old": "true",
+        "now": "true"
+      },
+      {
+        "mark": "tab-report",
+        "el": "#dock",
+        "attr": "data-pane",
+        "old": "runtime",
+        "now": "report"
+      },
+      {
+        "mark": "tab-report",
+        "el": "button.dock-tab",
+        "attr": "class",
+        "old": "dock-tab active",
+        "now": "dock-tab"
+      },
+      {
+        "mark": "tab-report",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "true",
+        "now": "false"
+      },
+      {
+        "mark": "tab-report",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-report",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-report",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-report",
+        "el": "button.dock-tab.active",
+        "attr": "class",
+        "old": "dock-tab",
+        "now": "dock-tab active"
+      },
+      {
+        "mark": "tab-report",
+        "el": "button.dock-tab.active",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "true"
+      },
+      {
+        "mark": "tab-report",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "null",
+        "now": ""
+      },
+      {
+        "mark": "tab-report",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-report",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-report",
+        "el": "#man-section",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-report",
+        "el": "#transform-report",
+        "attr": "hidden",
+        "old": "",
+        "now": "null"
+      },
+      {
+        "mark": "tab-report",
+        "el": "#btn-dock-toggle",
+        "attr": "title",
+        "old": "折叠面板",
+        "now": "折叠面板"
+      },
+      {
+        "mark": "tab-report",
+        "el": "#btn-rt-details",
+        "attr": "class",
+        "old": "rt-pill active",
+        "now": "rt-pill"
+      },
+      {
+        "mark": "tab-report",
+        "el": "#tb-file-full",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-report",
+        "el": "#context-menu",
+        "attr": "class",
+        "old": "context-menu",
+        "now": "context-menu"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#dock",
+        "attr": "data-open",
+        "old": "true",
+        "now": "true"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#dock",
+        "attr": "data-pane",
+        "old": "report",
+        "now": "decoder"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab.active",
+        "attr": "class",
+        "old": "dock-tab",
+        "now": "dock-tab active"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab.active",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "true"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab",
+        "attr": "class",
+        "old": "dock-tab active",
+        "now": "dock-tab"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "true",
+        "now": "false"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": "null"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#man-section",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#transform-report",
+        "attr": "hidden",
+        "old": "null",
+        "now": ""
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#btn-dock-toggle",
+        "attr": "title",
+        "old": "折叠面板",
+        "now": "折叠面板"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#tb-file-full",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#context-menu",
+        "attr": "class",
+        "old": "context-menu",
+        "now": "context-menu"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#dock",
+        "attr": "data-open",
+        "old": "true",
+        "now": "true"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#dock",
+        "attr": "data-pane",
+        "old": "decoder",
+        "now": "runtime"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab.active",
+        "attr": "class",
+        "old": "dock-tab",
+        "now": "dock-tab active"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab.active",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "true"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab",
+        "attr": "class",
+        "old": "dock-tab active",
+        "now": "dock-tab"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "true",
+        "now": "false"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": "null"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "null",
+        "now": ""
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#man-section",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#transform-report",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#btn-dock-toggle",
+        "attr": "title",
+        "old": "折叠面板",
+        "now": "折叠面板"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#btn-rt-details",
+        "attr": "class",
+        "old": "rt-pill",
+        "now": "rt-pill active"
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#tb-file-full",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "tab-decoder",
+        "el": "#context-menu",
+        "attr": "class",
+        "old": "context-menu",
+        "now": "context-menu"
+      },
+      {
+        "mark": "V0-0",
+        "el": "#dock",
+        "attr": "data-open",
+        "old": "true",
+        "now": "false"
+      },
+      {
+        "mark": "V0-0",
+        "el": "#dock",
+        "attr": "data-pane",
+        "old": "runtime",
+        "now": "runtime"
+      },
+      {
+        "mark": "V0-0",
+        "el": "button.dock-tab",
+        "attr": "class",
+        "old": "dock-tab active",
+        "now": "dock-tab"
+      },
+      {
+        "mark": "V0-0",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "true",
+        "now": "false"
+      },
+      {
+        "mark": "V0-0",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "V0-0",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "V0-0",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "V0-0",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "V0-0",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-0",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-0",
+        "el": "#man-section",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-0",
+        "el": "#transform-report",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-0",
+        "el": "#btn-dock-toggle",
+        "attr": "title",
+        "old": "折叠面板",
+        "now": "展开面板"
+      },
+      {
+        "mark": "V0-0",
+        "el": "#btn-rt-details",
+        "attr": "class",
+        "old": "rt-pill active",
+        "now": "rt-pill"
+      },
+      {
+        "mark": "V0-0",
+        "el": "#tb-file-full",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-0",
+        "el": "#context-menu",
+        "attr": "class",
+        "old": "context-menu",
+        "now": "context-menu"
+      },
+      {
+        "mark": "V0-1",
+        "el": "#dock",
+        "attr": "data-open",
+        "old": "false",
+        "now": "true"
+      },
+      {
+        "mark": "V0-1",
+        "el": "#dock",
+        "attr": "data-pane",
+        "old": "runtime",
+        "now": "runtime"
+      },
+      {
+        "mark": "V0-1",
+        "el": "button.dock-tab.active",
+        "attr": "class",
+        "old": "dock-tab",
+        "now": "dock-tab active"
+      },
+      {
+        "mark": "V0-1",
+        "el": "button.dock-tab.active",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "true"
+      },
+      {
+        "mark": "V0-1",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "V0-1",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "V0-1",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "V0-1",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "V0-1",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-1",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-1",
+        "el": "#man-section",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-1",
+        "el": "#transform-report",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-1",
+        "el": "#btn-dock-toggle",
+        "attr": "title",
+        "old": "展开面板",
+        "now": "折叠面板"
+      },
+      {
+        "mark": "V0-1",
+        "el": "#btn-rt-details",
+        "attr": "class",
+        "old": "rt-pill",
+        "now": "rt-pill active"
+      },
+      {
+        "mark": "V0-1",
+        "el": "#tb-file-full",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-1",
+        "el": "#context-menu",
+        "attr": "class",
+        "old": "context-menu",
+        "now": "context-menu"
+      },
+      {
+        "mark": "V0-2",
+        "el": "#dock",
+        "attr": "data-open",
+        "old": "true",
+        "now": "false"
+      },
+      {
+        "mark": "V0-2",
+        "el": "#dock",
+        "attr": "data-pane",
+        "old": "runtime",
+        "now": "runtime"
+      },
+      {
+        "mark": "V0-2",
+        "el": "button.dock-tab",
+        "attr": "class",
+        "old": "dock-tab active",
+        "now": "dock-tab"
+      },
+      {
+        "mark": "V0-2",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "true",
+        "now": "false"
+      },
+      {
+        "mark": "V0-2",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "V0-2",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "V0-2",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "V0-2",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "V0-2",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-2",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-2",
+        "el": "#man-section",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-2",
+        "el": "#transform-report",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-2",
+        "el": "#btn-dock-toggle",
+        "attr": "title",
+        "old": "折叠面板",
+        "now": "展开面板"
+      },
+      {
+        "mark": "V0-2",
+        "el": "#btn-rt-details",
+        "attr": "class",
+        "old": "rt-pill active",
+        "now": "rt-pill"
+      },
+      {
+        "mark": "V0-2",
+        "el": "#tb-file-full",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-2",
+        "el": "#context-menu",
+        "attr": "class",
+        "old": "context-menu",
+        "now": "context-menu"
+      },
+      {
+        "mark": "V0-3",
+        "el": "#dock",
+        "attr": "data-open",
+        "old": "false",
+        "now": "true"
+      },
+      {
+        "mark": "V0-3",
+        "el": "#dock",
+        "attr": "data-pane",
+        "old": "runtime",
+        "now": "runtime"
+      },
+      {
+        "mark": "V0-3",
+        "el": "button.dock-tab.active",
+        "attr": "class",
+        "old": "dock-tab",
+        "now": "dock-tab active"
+      },
+      {
+        "mark": "V0-3",
+        "el": "button.dock-tab.active",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "true"
+      },
+      {
+        "mark": "V0-3",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "V0-3",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "V0-3",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "V0-3",
+        "el": "button.dock-tab",
+        "attr": "aria-selected",
+        "old": "false",
+        "now": "false"
+      },
+      {
+        "mark": "V0-3",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-3",
+        "el": "section.dock-pane",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-3",
+        "el": "#man-section",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      },
+      {
+        "mark": "V0-3",
+        "el": "#transform-report",
+        "attr": "hidden",
+        "old": "",
+        "now": ""
+      }
+    ]
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "abortedNavigations": [
+    "https://fuwu.nhsa.gov.cn/ebus/fuwu/api/nthl/auc/gb/sso/loginTrust"
+  ]
+}

@@ -1773,7 +1773,7 @@ function evaluateGroup(allRecs, script, minObs, captureActive, allowSingle) {
       status = "insufficient";
       reasons.push({ code: "mixed-success-and-failed", message: `同参数既有成功观测（${observations} 次）也有失败捕获（${failedObservations} 次）：无法区分是函数行为还是捕获过程的问题` });
     } else if (observations < minObs || allowSingle && observations === 1) {
-      const perPosition = allowSingle && observations === 1 && autoObservations === 0 && locs.length > 1 && success.every((c) => c.origin === "manual" && (c.manualSource === "cache-read" || c.manualSource === "sandbox") && (c.callLocations?.length ?? 0) === 1) && locs.every((l) => success.some((c) => c.callLocations[0].lineNumber === l.lineNumber && c.callLocations[0].columnNumber === l.columnNumber));
+      const perPosition = allowSingle && observations === 1 && autoObservations === 0 && locs.length > 1 && success.every((c) => c.origin === "manual" && (c.manualSource === void 0 || c.manualSource === "evaluate" || c.manualSource === "cache-read" || c.manualSource === "sandbox") && (c.callLocations?.length ?? 0) === 1) && locs.every((l) => success.some((c) => c.callLocations[0].lineNumber === l.lineNumber && c.callLocations[0].columnNumber === l.columnNumber));
       let fails = null;
       const passingLocations = [];
       if (perPosition) {

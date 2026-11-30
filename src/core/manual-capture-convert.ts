@@ -367,32 +367,48 @@ export interface RankedCallSite extends DecoderCallSite {
 }
 
 /** 按暂停位置排序：先是暂停所在函数本身的调用点，再是它嵌套的函数里的，其余按字符距离由近到远 */
+/**
+ * 包住暂停位置的最内层函数，以及它里面嵌套的函数（同一份 AST、同一个暂停位置只算一次）。
+ * 2026-11-30 nhsa（3.4 MB）实测：原来每个候选解码函数都把整棵 AST 遍历两遍（第二遍本该只看暂停所在的函数），
+ * 一次断点 80 个候选就是 160 遍，面板主线程卡 6 秒。现在从根往下只进包住暂停位置的那个子节点（代价与深度成正比），
+ * 嵌套函数只在暂停所在函数里面找
+ */
+const pauseScopeCache = new WeakMap<object, Map<number, { inner: t.Function | null; nested: t.Function[] }>>();
+function pauseScope(ast: t.File, pauseOffset: number): { inner: t.Function | null; nested: t.Function[] } {
+  let m = pauseScopeCache.get(ast);
+  if (!m) { m = new Map(); pauseScopeCache.set(ast, m); }
+  const hit = m.get(pauseOffset);
+  if (hit) return hit;
+  let inner: t.Function | null = null;
+  let node: any = ast.program;
+  while (node) {
+    if (t.isFunction(node)) inner = node;
+    let next: any = null;
+    for (const key of (t.VISITOR_KEYS as any)[node.type] ?? []) {
+      const v = node[key];
+      const kids = Array.isArray(v) ? v : v ? [v] : [];
+      for (const k of kids) {
+        if (k && typeof k.start === 'number' && typeof k.end === 'number' && pauseOffset >= k.start && pauseOffset < k.end) { next = k; break; }
+      }
+      if (next) break;
+    }
+    node = next;
+  }
+  const nested: t.Function[] = [];
+  if (inner) {
+    const fnNode = inner as t.Function;
+    t.traverseFast(fnNode as any, (n: any) => { if (n !== fnNode && t.isFunction(n)) nested.push(n); });
+  }
+  const r = { inner, nested };
+  m.set(pauseOffset, r);
+  return r;
+}
+
 export function rankCallSitesForPause(script: ValidationScript, sites: DecoderCallSite[], pause: CdpPosition): RankedCallSite[] {
   const starts = lineStartsOf(script.source);
   const pauseOffset = (starts[pause.lineNumber] ?? 0) + pause.columnNumber;
   const { ast } = getScriptAst(script);
-  // 包住暂停位置的最内层函数
-  let inner: t.Function | null = null;
-  const fnRanges: t.Function[] = [];
-  if (ast) {
-    _traverse(ast, {
-      Function(p) {
-        const n = p.node;
-        if (n.start == null || n.end == null || pauseOffset < n.start || pauseOffset >= n.end) { p.skip(); return; }
-        inner = n;
-      },
-    });
-    if (inner) {
-      _traverse(ast, {
-        Function(p) {
-          const n = p.node;
-          if (n === inner) return;
-          if (n.start != null && n.end != null && n.start >= (inner as t.Function).start! && n.end <= (inner as t.Function).end!) fnRanges.push(n);
-        },
-      });
-    }
-  }
-  const innerFn = inner as t.Function | null;
+  const { inner: innerFn, nested: fnRanges } = ast ? pauseScope(ast as t.File, pauseOffset) : { inner: null, nested: [] as t.Function[] };
   return sites.map((s) => {
     let rank: 0 | 1 | 2 = 2;
     if (innerFn && s.start >= innerFn.start! && s.end <= innerFn.end!) {

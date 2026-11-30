@@ -1,5 +1,5 @@
 import { _ as _traverse, p as parseCode, l as libExports } from "./chunks/parser-BkVF2QPK.js";
-import { s as sourceMatchesScope, f as filterTargetsToScope, c as createScopeState, a as summarizeScope, o as onScopePageReset, h as handleInstrumentation$1, b as computeCapturePlan } from "./chunks/capture-scope-BMIt_JNj.js";
+import { s as sourceMatchesScope, f as filterTargetsToScope, c as createScopeState, a as summarizeScope, o as onScopePageReset, h as handleInstrumentation$1, b as computeCapturePlan } from "./chunks/capture-scope-BAM8Zm2t.js";
 const attachedTabs = /* @__PURE__ */ new Set();
 const tabStatus = /* @__PURE__ */ new Map();
 const eventListeners = /* @__PURE__ */ new Set();

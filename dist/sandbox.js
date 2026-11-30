@@ -1,5 +1,5 @@
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-BkVF2QPK.js";
-import { A as analyzeCallDeterminism, B as isStaticValue, t as traverse$3, C as rec, l as generate, D as generateCode, E as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, F as literalTextOf, G as libExports$1, H as annotateEvalStrings, I as attachEvalAnnotations, J as applySemanticNames, K as generateCodeWithLineOrigins, L as moveNotesToLineEnd } from "./chunks/__vite-browser-external-CtyxhN3M.js";
+import { A as analyzeCallDeterminism, B as isStaticValue, t as traverse$3, C as rec, l as generate, D as generateCode, E as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, F as literalTextOf, G as libExports$1, H as annotateEvalStrings, I as attachEvalAnnotations, J as applySemanticNames, K as generateCodeWithLineOrigins, L as moveNotesToLineEnd } from "./chunks/__vite-browser-external-eaGWsSH-.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -2297,6 +2297,7 @@ const EXCLUDED_RULES = [
   { rule: "identifier-rename", reason: "按 _0x 形状批量改名属于推测，会破坏与原文的对应（只有线上请求证据支持的变量按 semantic-name 改名，声明处注明原名）" }
 ];
 const MAX_PASSES = 10;
+const FIXED_INLINE_MAX = 120;
 async function buildRestoredView(script, dry, opts = {}) {
   const source = script.source;
   const sourceHash = await computeScriptHash(source);
@@ -2430,7 +2431,22 @@ async function buildRestoredView(script, dry, opts = {}) {
   const fixedApplied = [];
   if (opts.fixedValues && opts.fixedValues.length) {
     const want = /* @__PURE__ */ new Map();
-    for (const f of opts.fixedValues) if (f.value.length <= 120) want.set(f.declStart, f);
+    for (const f of opts.fixedValues) want.set(f.declStart, f);
+    const apiNameAt = new Map(apiItems.map((a) => [a.declStart, a.name]));
+    let usedNames = null;
+    const constNameFor = (declStart, original) => {
+      if (!usedNames) {
+        usedNames = /* @__PURE__ */ new Set();
+        libExports.traverseFast(ast, (n) => {
+          if (libExports.isIdentifier(n)) usedNames.add(n.name);
+        });
+      }
+      const base = (apiNameAt.get(declStart) ?? "fixed_" + original.replace(/^_0x/, "")).replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9_$]/g, "_").toUpperCase();
+      let name = /^[A-Z_$]/.test(base) ? base : "_" + base;
+      for (let k = 2; usedNames.has(name); k++) name = base + "_" + k;
+      usedNames.add(name);
+      return name;
+    };
     if (want.size) {
       traverse$3(ast, {
         Scope(q) {
@@ -2452,6 +2468,10 @@ async function buildRestoredView(script, dry, opts = {}) {
               return !!holder && typeof holder.key === "number" && holder.key > declStmt.key;
             };
             let count = 0;
+            const long = f.kind === "string" && f.value.length > FIXED_INLINE_MAX;
+            let constName;
+            if (long && (!declStmt || typeof declStmt.listKey !== "string")) continue;
+            const literal = () => long ? libExports.identifier(constName ??= constNameFor(o.offset, b.identifier.name)) : f.kind === "number" ? libExports.numericLiteral(Number(f.value)) : libExports.stringLiteral(f.value);
             for (const r of b.referencePaths) {
               const rn = r.node;
               if (r.parentPath?.isUnaryExpression({ operator: "typeof" }) || typeof rn.start !== "number") continue;
@@ -2463,16 +2483,21 @@ async function buildRestoredView(script, dry, opts = {}) {
                 safe = !top.isFunctionDeclaration() && afterDecl(top);
               } else safe = afterDecl(r) && !r.findParent((x) => x.isLoop() && x.node.start < declEnd);
               if (!safe) continue;
-              r.replaceWith(f.kind === "number" ? libExports.numericLiteral(Number(f.value)) : libExports.stringLiteral(f.value));
+              r.replaceWith(literal());
               count++;
             }
-            if (count) fixedApplied.push({ declStart: o.offset, name: b.identifier.name, count });
+            if (count && long && constName && declStmt) {
+              const c = libExports.variableDeclaration("const", [libExports.variableDeclarator(libExports.identifier(constName), libExports.stringLiteral(f.value))]);
+              libExports.addComment(c, "trailing", " " + b.identifier.name + " 的定值（断点时读到，" + f.value.length + " 个字符）", true);
+              declStmt.insertBefore(c);
+            }
+            if (count) fixedApplied.push({ declStart: o.offset, name: b.identifier.name, count, constName });
           }
         }
       });
       for (const a of fixedApplied) {
         const pos = toLineCol(origLines, a.declStart);
-        changes.push({ kind: "runtime", rule: "fixed-value", line: pos.line, column: pos.column, exact: true, original: a.name, replaced: "定值（断点时读到），" + a.count + " 处读取换成了值" });
+        changes.push({ kind: "runtime", rule: "fixed-value", line: pos.line, column: pos.column, exact: true, original: a.name, replaced: "定值（断点时读到），" + a.count + " 处读取换成了" + (a.constName ? "常量 " + a.constName + "（值太长，单独声明）" : "值") });
       }
     }
   }
@@ -2569,38 +2594,67 @@ function toLineCol(starts, offset) {
 }
 const compactCode = (node) => generate(node, { compact: true }).code;
 function removeUnusedAliases(ast, out) {
-  for (let round = 0; round < 10; round++) {
-    traverse$3.cache?.clear?.();
-    const victims = [];
-    traverse$3(ast, {
-      VariableDeclarator(path) {
-        const id = path.node.id;
-        const init = path.node.init;
-        const decl = path.parentPath;
-        if (!libExports.isIdentifier(id) || !decl?.isVariableDeclaration({ kind: "var" }) || typeof decl.listKey !== "string") return;
-        if (init != null && !libExports.isIdentifier(init)) return;
-        const b = path.scope.getBinding(id.name);
-        if (!b || b.path !== path || b.kind !== "var" || b.referenced || b.constantViolations.length > 0) return;
-        const fnScope = b.scope;
-        if (fnScope.path.isProgram() || !fnScope.path.isFunction()) return;
-        if (init) {
-          if (init.name === id.name || init.name === "arguments") return;
-          const src = path.scope.getBinding(init.name);
-          if (!src || !(src.kind === "var" || src.kind === "hoisted" || src.kind === "param")) return;
-        }
-        let dynamic = false;
-        libExports.traverseFast(fnScope.block, (n) => {
-          if (libExports.isWithStatement(n) || libExports.isIdentifier(n) && n.name === "eval") dynamic = true;
-        });
-        if (dynamic) return;
-        victims.push(path);
+  traverse$3.cache?.clear?.();
+  const dynamicFns = /* @__PURE__ */ new Set();
+  const fnStack = [];
+  const markDynamic = () => {
+    for (const f of fnStack) dynamicFns.add(f);
+  };
+  const candidates = [];
+  traverse$3(ast, {
+    Function: {
+      enter(path) {
+        fnStack.push(path.node);
+      },
+      exit() {
+        fnStack.pop();
       }
-    });
-    if (victims.length === 0) return;
-    for (const path of victims) {
-      if (!path.node) continue;
-      record(path, "unused-alias", "（删除：" + path.node.id.name + " 已没有引用）", out);
-      path.remove();
+    },
+    WithStatement() {
+      markDynamic();
+    },
+    Identifier(path) {
+      if (path.node.name === "eval") markDynamic();
+    },
+    VariableDeclarator(path) {
+      const id = path.node.id;
+      const init = path.node.init;
+      const decl = path.parentPath;
+      if (!libExports.isIdentifier(id) || !decl?.isVariableDeclaration({ kind: "var" }) || typeof decl.listKey !== "string") return;
+      if (init != null && !libExports.isIdentifier(init)) return;
+      candidates.push(path);
+    }
+  });
+  const removable = (path) => {
+    if (!path.node || !path.parentPath?.node) return false;
+    const id = path.node.id;
+    const init = path.node.init;
+    const b = path.scope.getBinding(id.name);
+    if (!b || b.path !== path || b.kind !== "var" || b.referenced || b.constantViolations.length > 0) return false;
+    const fnScope = b.scope;
+    if (fnScope.path.isProgram() || !fnScope.path.isFunction()) return false;
+    if (dynamicFns.has(fnScope.block)) return false;
+    if (init) {
+      if (init.name === id.name || init.name === "arguments") return false;
+      const src = path.scope.getBinding(init.name);
+      if (!src || !(src.kind === "var" || src.kind === "hoisted" || src.kind === "param")) return false;
+    }
+    return true;
+  };
+  const byPath = new Set(candidates);
+  const queue = candidates.filter(removable);
+  const done = /* @__PURE__ */ new Set();
+  while (queue.length) {
+    const path = queue.shift();
+    if (done.has(path) || !removable(path)) continue;
+    done.add(path);
+    const init = path.node.init;
+    const src = init ? path.scope.getBinding(init.name) : null;
+    record(path, "unused-alias", "（删除：" + path.node.id.name + " 已没有引用）", out);
+    path.remove();
+    if (src && src.references > 0) {
+      src.dereference();
+      if (!src.referenced && byPath.has(src.path)) queue.push(src.path);
     }
   }
 }

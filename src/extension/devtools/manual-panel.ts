@@ -278,8 +278,14 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return ast;
   }
 
+  /** 每个脚本、每个候选解码函数的入口与调用点（与暂停位置无关）；页面刷新时清空 */
+  const siteCache = new Map<string, { entry: CdpPosition | undefined; sites: ReturnType<typeof collectDecoderCallSites> }>();
+
   // 调用点来自静态发现的候选解码函数：只列字面量参数的直接调用，按离暂停行的距离排序。最终是否可用由 planManualCapture 再检查一遍
-  function renderCallSites(): void {
+  /** 每次重新列调用点加一：让出主线程之后发现又开始了新的一轮（例如新的暂停），这一轮就停下 */
+  let callSiteSeq = 0;
+  async function renderCallSites(): Promise<void> {
+    const mySeq = ++callSiteSeq;
     callSiteSel!.textContent = '';
     choices = [];
     allChoices = [];
@@ -290,7 +296,10 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     }
     const script = ctx.getScript(frame.scriptId);
     if (!script || !script.source) {
-      setInfo('帧所在脚本 ' + frame.scriptId + ' 不在已发现的脚本集合里，没有源码，无法静态定位调用点。');
+      // 2026-11-30：断点在页面加载期间命中（例如 webpack 的 __webpack_require__），面板还没收到这个脚本的源码。
+      // 记下这次暂停在等它；脚本取到源码、分析完成时（onScriptAnalyzed）补上自动解码，不用继续运行再命中一次
+      if (paused && frame.index === 0) waitingAnalysis = { scriptId: frame.scriptId, gen: pauseGen };
+      setInfo('帧所在脚本 ' + frame.scriptId + ' 的源码还没取到' + (paused ? '：取到并分析完成后自动解码当前断点，不用继续运行。' : '，无法静态定位调用点。'));
       updateControls();
       return;
     }
@@ -334,16 +343,31 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const vs: ValidationScript = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const seenCall = new Set<string>();
     const raw: Array<CallSiteChoice & { distance: number }> = [];
+    // 2026-11-30 nhsa：第一次断点要为每个候选解码函数找入口、收集调用点（共几秒）。超过 30ms 就让出一次主线程，点击、滚动不用等它
+    let sliceStart = performance.now();
     for (const cand of cands) {
-      let entry: CdpPosition | undefined;
-      try {
-        const plan = computeCapturePlan(script.source, cand.location.start, ast);
-        if (plan.supported && plan.entry) entry = plan.entry;
-      } catch {
-        entry = undefined;
+      if (performance.now() - sliceStart > 30) {
+        await yieldToUi();
+        if (mySeq !== callSiteSeq) return;
+        sliceStart = performance.now();
       }
+      // 入口与调用点只取决于脚本与候选函数，与暂停位置无关：按脚本缓存，之后的断点只重新排序（2026-11-30 nhsa：每次断点都重算，主线程卡 6 秒以上）
+      const ck = script.scriptId + ':' + script.source.length + ':' + cand.location.start;
+      let cached = siteCache.get(ck);
+      if (!cached) {
+        let entry: CdpPosition | undefined;
+        try {
+          const plan = computeCapturePlan(script.source, cand.location.start, ast);
+          if (plan.supported && plan.entry) entry = plan.entry;
+        } catch {
+          entry = undefined;
+        }
+        cached = { entry, sites: entry ? collectDecoderCallSites(vs, entry) : [] };
+        siteCache.set(ck, cached);
+      }
+      const entry = cached.entry;
       if (!entry) continue;
-      const ranked = rankCallSitesForPause(vs, collectDecoderCallSites(vs, entry), frame.location);
+      const ranked = rankCallSitesForPause(vs, cached.sites, frame.location);
       for (const cs of ranked) {
         const k = cs.call.lineNumber + ':' + cs.call.columnNumber;
         if (seenCall.has(k)) continue; // 外层包装与内层函数都是候选时，同一个调用点只列一次（先列门槛更高的候选）
@@ -376,7 +400,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     updateControls();
   }
 
-  function renderFrames(): void {
+  async function renderFrames(): Promise<void> {
     frameSel!.textContent = '';
     frames.forEach((f) => {
       const o = document.createElement('option');
@@ -384,7 +408,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       o.textContent = '#' + f.index + ' ' + f.functionName + ' @ ' + fileOf(f.scriptUrl, f.scriptId) + ':' + (f.location.lineNumber + 1) + ':' + (f.location.columnNumber + 1);
       frameSel!.appendChild(o);
     });
-    renderCallSites();
+    await renderCallSites();
     updateControls();
   }
 
@@ -410,12 +434,12 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       frames = d.frames as ManualFrameInfo[];
       paused = true;
       renderState();
-      renderFrames();
+      await renderFrames();
       if (!quiet) setResult('');
     } catch (e: any) {
       frames = [];
       choices = [];
-      renderFrames();
+      void renderFrames();
       if (quiet) {
         setInfo(mode === 'auto' ? '自动捕获模式下不读取暂停调用栈。' : '收到暂停，但没有保存到调用栈：' + errText(e));
       } else {
@@ -774,6 +798,27 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         lines.push(r.line);
         setResult('断点命中，正在自动分析当前函数：' + lines.length + ' / ' + targets.length + ' …');
       }
+      // 2026-11-30：暂停的函数里不同的解码调用太少（webpack 的 __webpack_require__ 只有 2 个），沙箱核对至少要 MIN_CROSS_CHECK 个不同的值，
+      // 否则整个沙箱不采用、别处一个也补不出来。没有可读缓存的解码函数在当前函数里取样不足 EVAL_SAMPLE 个时，从脚本其他位置再取几个
+      // 同一解码函数的调用，在暂停帧里按根名字求值（与当前函数里的求值相同：禁止副作用，结果只作运行时值进入验证）
+      if (!cut && live()) {
+        for (const [ek, n] of sampled) {
+          if (n >= EVAL_SAMPLE) continue;
+          const seenExpr = new Set<string>();
+          let got = n;
+          for (const c of rest) {
+            if (got >= EVAL_SAMPLE || !live()) break;
+            if (c.entry.lineNumber + ':' + c.entry.columnNumber !== ek) continue;
+            // 同样的实参只取一次（核对按不同的调用表达式计数）
+            const key = c.callText.slice(c.callText.indexOf('('));
+            if (seenExpr.has(key)) continue;
+            seenExpr.add(key);
+            const r = await evalChoice(pc.frame, pc.script, c);
+            if (r.ok) { ok++; got++; }
+          }
+          if (got > n) lines.push('（当前函数里不同的解码调用只有 ' + n + ' 个，另从脚本其他位置取 ' + (got - n) + ' 个在暂停帧里求值，作为沙箱的核对样本）');
+        }
+      }
       const tTargets = performance.now();
       let depOk = 0;
       let depWait = 0;
@@ -1102,7 +1147,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     frames = [];
     choices = [];
     renderState();
-    renderFrames();
+    void renderFrames();
     scopesEl!.hidden = true;
     scopesEl!.textContent = '';
     if (was) setInfo('执行已恢复，保存的调用栈已失效。');
@@ -1111,6 +1156,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   function onPageReset(): void {
     table.clear();
     astCache.clear();
+    siteCache.clear();
     onResumed();
     ctx.onCapturesChanged();
   }
@@ -1133,7 +1179,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   btnEvalAll?.addEventListener('click', () => { void evalAll(); });
   frameSel.addEventListener('change', () => {
     scopesEl!.hidden = true;
-    renderCallSites();
+    void renderCallSites();
   });
   function clearRecords(): void {
     table.clear();

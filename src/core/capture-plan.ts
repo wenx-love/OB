@@ -1,6 +1,7 @@
 import _traverse from '@babel/traverse';
 import * as t from '@babel/types';
 import type { File } from '@babel/types';
+import type { NodePath } from '@babel/traverse';
 import { parseCode } from './parser.js';
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
@@ -32,12 +33,46 @@ function pos(p: { line: number; column: number }): CdpPosition {
  * 根据候选函数的定义偏移（Phase 2 的 location.start）计算运行时断点位置。
  * ownerStart 可以是函数节点本身，或持有该函数的 VariableDeclarator / AssignmentExpression / ObjectProperty 的起点。
  */
+/**
+ * 起点偏移 → 函数路径（按遍历顺序）。键是函数节点自己的起点，以及 var X = function / X = function / { X: function } 外层节点的起点。
+ * 2026-11-30 nhsa（3.4 MB）：原来每个候选解码函数都从头遍历整棵 AST 找自己的函数，断点时 80 个候选就是 80 遍（主线程约 4 秒）。
+ * 每份 AST 只遍历一次建索引，取法与原来相同（按遍历顺序第一个满足条件的函数）
+ */
+const ownerIndexes = new WeakMap<File, Map<number, NodePath<t.Function>[]>>();
+function ownedFunctionPaths(file: File, ownerStart: number): NodePath<t.Function>[] {
+  let idx = ownerIndexes.get(file);
+  if (!idx) {
+    const built = new Map<number, NodePath<t.Function>[]>();
+    const add = (k: number | null | undefined, path: NodePath<t.Function>) => {
+      if (typeof k !== 'number') return;
+      const list = built.get(k);
+      if (!list) built.set(k, [path]);
+      else if (list[list.length - 1] !== path) list.push(path);
+    };
+    traverse(file, {
+      Function(path) {
+        const node = path.node;
+        const parent = path.parent;
+        add(node.start, path);
+        const holds =
+          (t.isVariableDeclarator(parent) && parent.init === node) ||
+          (t.isAssignmentExpression(parent) && parent.right === node) ||
+          (t.isObjectProperty(parent) && parent.value === node);
+        if (holds) add((parent as t.Node).start, path);
+      },
+    });
+    ownerIndexes.set(file, built);
+    idx = built;
+  }
+  return idx.get(ownerStart) ?? [];
+}
+
 export function computeCapturePlan(source: string, ownerStart: number, ast?: File): CapturePlan {
   const file = ast ?? parseCode(source);
   const found: { plan: CapturePlan | null } = { plan: null };
 
-  traverse(file, {
-    Function(path) {
+  const visitFn = (path: NodePath<t.Function>): void => {
+    {
       if (found.plan) {
         path.stop();
         return;
@@ -91,8 +126,12 @@ export function computeCapturePlan(source: string, ownerStart: number, ast?: Fil
         paramNames,
       };
       path.stop();
-    },
-  });
+    }
+  };
+  for (const fp of ownedFunctionPaths(file, ownerStart)) {
+    visitFn(fp);
+    if (found.plan) break;
+  }
 
   return found.plan ?? { supported: false, reason: 'function node not found at the given offset', returns: [], paramNames: [] };
 }

@@ -122,16 +122,18 @@ describe('只有手动记录：纯解码函数', () => {
     expect(applied.code).toBe(src(ARR, 'function dec(i) {', '  return _arr[i];', '}', `var p = "beta";`, 'var q = dec(1);', 'var r = dec(2);'));
   });
 
-  it('同参数的两个调用点只做手动求值：手动求值不叠加观测，单次观测只能对应一个调用点 → 证据不足，不替换', async () => {
+  // 2026-11-30 改规则（见 cache-read-positions.test.ts 同日说明）：手动求值仍不叠加观测（observations 仍是 1），
+  // 但每个位置各有一条求值记录时逐个位置做单次观测检查，都通过就都替换
+  it('同参数的两个调用点各做一次手动求值：不叠加观测，逐个位置通过单次观测检查 → 两处都替换', async () => {
     const c1 = manual(PURE_SCRIPT, 'dec', 'dec(1)', 0, 'beta', 1);
     const c2 = manual(PURE_SCRIPT, 'dec', 'dec(1)', 1, 'beta', 2);
     const { report, dry, applied } = await chain([c1, c2], PURE_SCRIPT);
     expect(report.groups).toHaveLength(1);
-    expect(report.groups[0].status).toBe('insufficient');
+    expect(report.groups[0].status).toBe('verified');
     expect(report.groups[0].observations).toBe(1);
-    expect(report.groups[0].reasons.map((r) => r.code)).toContain('single-obs:call-location');
-    expect(dry.candidates).toEqual([]);
-    expect(applied.code).toBe(PURE);
+    expect(report.groups[0].reasons.map((r) => r.code)).toContain('single-observation-per-position');
+    expect(dry.candidates).toHaveLength(2);
+    expect(applied.code).toBe(src(ARR, 'function dec(i) {', '  return _arr[i];', '}', 'var p = "beta";', 'var q = "beta";', 'var r = dec(2);'));
   });
 
   it('参数不同的两个调用点各求值一次：各自一组、各自通过严格检查，只替换这两处，未求值的同文本调用保持原样', async () => {

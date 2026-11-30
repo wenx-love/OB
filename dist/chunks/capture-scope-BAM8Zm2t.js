@@ -3,11 +3,36 @@ const traverse = typeof _traverse === "function" ? _traverse : _traverse.default
 function pos(p) {
   return { lineNumber: p.line - 1, columnNumber: p.column };
 }
+const ownerIndexes = /* @__PURE__ */ new WeakMap();
+function ownedFunctionPaths(file, ownerStart) {
+  let idx = ownerIndexes.get(file);
+  if (!idx) {
+    const built = /* @__PURE__ */ new Map();
+    const add = (k, path) => {
+      if (typeof k !== "number") return;
+      const list = built.get(k);
+      if (!list) built.set(k, [path]);
+      else if (list[list.length - 1] !== path) list.push(path);
+    };
+    traverse(file, {
+      Function(path) {
+        const node = path.node;
+        const parent = path.parent;
+        add(node.start, path);
+        const holds = libExports.isVariableDeclarator(parent) && parent.init === node || libExports.isAssignmentExpression(parent) && parent.right === node || libExports.isObjectProperty(parent) && parent.value === node;
+        if (holds) add(parent.start, path);
+      }
+    });
+    ownerIndexes.set(file, built);
+    idx = built;
+  }
+  return idx.get(ownerStart) ?? [];
+}
 function computeCapturePlan(source, ownerStart, ast) {
   const file = ast ?? parseCode(source);
   const found = { plan: null };
-  traverse(file, {
-    Function(path) {
+  const visitFn = (path) => {
+    {
       if (found.plan) {
         path.stop();
         return;
@@ -55,7 +80,11 @@ function computeCapturePlan(source, ownerStart, ast) {
       };
       path.stop();
     }
-  });
+  };
+  for (const fp of ownedFunctionPaths(file, ownerStart)) {
+    visitFn(fp);
+    if (found.plan) break;
+  }
   return found.plan ?? { supported: false, reason: "function node not found at the given offset", returns: [], paramNames: [] };
 }
 function sourceFingerprint(source) {

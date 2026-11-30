@@ -218,13 +218,38 @@ async function main(): Promise<void> {
       step('bp-paused', { paused, ms: Date.now() - tR });
       await ev(dsid, SHOW);
       await pn(MARK('bp-analyse'));
+      if (env.PROFILE_BP === '1') { await b.send('Profiler.enable', {}, psid); await b.send('Profiler.setSamplingInterval', { interval: 1000 }, psid); await b.send('Profiler.start', {}, psid); }
       const tA = Date.now();
       const res = await until(async () => { const t = await pn(`document.getElementById('man-result').textContent`, 10000); return typeof t === 'string' && t.startsWith('断点命中后自动分析当前函数') ? t : null; }, 300000, 1000);
       const lines = String(res ?? '').split(String.fromCharCode(10));
+      if (env.PROFILE_BP === '1') { const pr: any = await b.send('Profiler.stop', {}, psid); writeFileSync(OUT.replace(/.json$/, '.bp.cpuprofile'), JSON.stringify(pr.profile)); }
       step('bp-result', { ms: Date.now() - tA, head: lines[0], summary: lines.filter((l) => /^(脚本其他位置|沙箱|断点所在函数用到的|eval|自动应用|替换数量|拒绝数量|变量语义|自动分析)/.test(l) || /沙箱|超时|失败/.test(l)).slice(0, 30), firstLines: lines.slice(1, 8) });
       await sleep(5000);
       step('bp-right', await pn(`(() => { const t = [].map.call(document.querySelectorAll('#code-recovered .line-code'), (e) => e.textContent).join(String.fromCharCode(10)); const m = t.match(new RegExp('_0x[0-9a-f]+[(](?:0x[0-9a-f]+|[0-9]+)[)]', 'g')) || []; return { lines: t.split(String.fromCharCode(10)).length, decoderLikeLeft: m.length, sample: m.slice(0, 5) }; })()`, 60000));
       step('bp-log', await pn(`[].slice.call(document.querySelectorAll('#runtime-log .rt-log-entry')).slice(-25).map((e) => e.textContent.slice(0, 200))`));
+      step('bp-timing', await pn(`[].slice.call(document.querySelectorAll('#runtime-log .rt-log-entry')).map((e) => e.textContent).filter((t) => /自动分析耗时|沙箱预解码|应用耗时|按请求证据|刷新失败|超时/.test(t)).slice(-8).map((t) => t.slice(0, 260))`));
+      // 分析完成之后的 20 秒：每 2 秒点一次底部页签，记点击到下一帧的延迟与长任务
+      await pn(MARK('post-apply'));
+      const postTrace = env.TRACE_POST === '1';
+      const postEvents: any[] = [];
+      if (postTrace) { b.on((m: any) => { if (m.method === 'Tracing.dataCollected') postEvents.push(...m.params.value); }); await b.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.invalidationTracking', 'disabled-by-default-devtools.timeline.stack', 'blink', 'v8.execute'], recordMode: 'recordAsMuchAsPossible' } }); }
+      const post: any[] = [];
+      for (let i = 0; i < 10; i++) { const tab = ['runtime', 'manual', 'report', 'decoder', 'capture'][i % 5]; post.push({ tab, ...(await pn(CLICK_LATENCY('.dock-tab[data-pane=' + tab + ']'), 120000)) }); await sleep(2000); }
+      step('post-apply-clicks', post);
+      if (postTrace) {
+        const ended = new Promise<void>((r) => b.on((m: any) => { if (m.method === 'Tracing.tracingComplete') r(); }));
+        await b.send('Tracing.end');
+        await Promise.race([ended, sleep(30000)]);
+        const big = postEvents.filter((e) => e.ph === 'X' && e.dur > 30000 && /Layout|UpdateLayoutTree|Paint|PrePaint|FunctionCall|EventDispatch|TimerFire|FireAnimationFrame|HitTest|IntersectionObserver|ResizeObserver|UpdateLayer|Layerize|Commit|ParseHTML|v8.callFunction|RunMicrotasks/.test(e.name));
+        const agg: Record<string, { n: number; ms: number }> = {};
+        for (const e of big) { const k = e.name + ' ' + JSON.stringify(e.args?.data?.functionName ?? e.args?.beginData?.stackTrace?.[0]?.functionName ?? e.args?.data?.type ?? '').slice(0, 60); const x = agg[k] ??= { n: 0, ms: 0 }; x.n++; x.ms += Math.round(e.dur / 1000); }
+        out.postTrace = Object.entries(agg).sort((x, y) => y[1].ms - x[1].ms).slice(0, 25);
+        const forced: Record<string, { n: number; ms: number }> = {};
+        for (const e of postEvents) { if (e.ph !== 'X' || !/^(UpdateLayoutTree|Layout)$/.test(e.name)) continue; const st = e.args?.beginData?.stackTrace; const k = e.name + ' ← ' + (st && st.length ? st.slice(0, 3).map((f: any) => (f.functionName || '(anon)') + ':' + f.lineNumber).join(' ← ') : 'no-js') + ' dirty=' + (e.args?.beginData?.dirtyObjects ?? e.args?.beginData?.elementCount ?? ''); const x = forced[k] ??= { n: 0, ms: 0 }; x.n++; x.ms += Math.round(e.dur / 1000); }
+        out.postForced = Object.entries(forced).sort((x, y) => y[1].ms - x[1].ms).slice(0, 15);
+        save();
+      }
+      step('bp-right-after', await pn(`(() => { const t = [].map.call(document.querySelectorAll('#code-recovered .line-code'), (e) => e.textContent).join(String.fromCharCode(10)); const m = t.match(new RegExp('_0x[0-9a-f]+[(](?:0x[0-9a-f]+|[0-9]+)[)]', 'g')) || []; return { lines: t.split(String.fromCharCode(10)).length, decoderLikeLeft: m.length, sample: m.slice(0, 5) }; })()`, 60000));
     }
     step('clicks', clicks);
     step('summary', await pn(SUMMARY));

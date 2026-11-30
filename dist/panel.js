@@ -1,6 +1,6 @@
-import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-BMIt_JNj.js";
+import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-BAM8Zm2t.js";
 import { _ as _traverse$1, l as libExports, p as parseCode, a as libExports$1 } from "./chunks/parser-BkVF2QPK.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as extractWireFields, w as requestLabel, x as matchPauseValues, y as lineStartOffsets, z as planSemanticNames } from "./chunks/__vite-browser-external-CtyxhN3M.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as extractWireFields, w as requestLabel, x as matchPauseValues, y as lineStartOffsets, z as planSemanticNames } from "./chunks/__vite-browser-external-eaGWsSH-.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -1890,34 +1890,49 @@ function lineStartsOf(source) {
   }
   return starts;
 }
+const pauseScopeCache = /* @__PURE__ */ new WeakMap();
+function pauseScope(ast, pauseOffset) {
+  let m = pauseScopeCache.get(ast);
+  if (!m) {
+    m = /* @__PURE__ */ new Map();
+    pauseScopeCache.set(ast, m);
+  }
+  const hit = m.get(pauseOffset);
+  if (hit) return hit;
+  let inner = null;
+  let node = ast.program;
+  while (node) {
+    if (libExports.isFunction(node)) inner = node;
+    let next = null;
+    for (const key of libExports.VISITOR_KEYS[node.type] ?? []) {
+      const v = node[key];
+      const kids = Array.isArray(v) ? v : v ? [v] : [];
+      for (const k of kids) {
+        if (k && typeof k.start === "number" && typeof k.end === "number" && pauseOffset >= k.start && pauseOffset < k.end) {
+          next = k;
+          break;
+        }
+      }
+      if (next) break;
+    }
+    node = next;
+  }
+  const nested = [];
+  if (inner) {
+    const fnNode = inner;
+    libExports.traverseFast(fnNode, (n) => {
+      if (n !== fnNode && libExports.isFunction(n)) nested.push(n);
+    });
+  }
+  const r = { inner, nested };
+  m.set(pauseOffset, r);
+  return r;
+}
 function rankCallSitesForPause(script, sites, pause) {
   const starts = lineStartsOf(script.source);
   const pauseOffset = (starts[pause.lineNumber] ?? 0) + pause.columnNumber;
   const { ast } = getScriptAst(script);
-  let inner = null;
-  const fnRanges = [];
-  if (ast) {
-    _traverse(ast, {
-      Function(p) {
-        const n = p.node;
-        if (n.start == null || n.end == null || pauseOffset < n.start || pauseOffset >= n.end) {
-          p.skip();
-          return;
-        }
-        inner = n;
-      }
-    });
-    if (inner) {
-      _traverse(ast, {
-        Function(p) {
-          const n = p.node;
-          if (n === inner) return;
-          if (n.start != null && n.end != null && n.start >= inner.start && n.end <= inner.end) fnRanges.push(n);
-        }
-      });
-    }
-  }
-  const innerFn = inner;
+  const { inner: innerFn, nested: fnRanges } = ast ? pauseScope(ast, pauseOffset) : { inner: null, nested: [] };
   return sites.map((s) => {
     let rank = 2;
     if (innerFn && s.start >= innerFn.start && s.end <= innerFn.end) {
@@ -2688,7 +2703,10 @@ function initManualPanel(ctx) {
     }
     return ast;
   }
-  function renderCallSites() {
+  const siteCache = /* @__PURE__ */ new Map();
+  let callSiteSeq = 0;
+  async function renderCallSites() {
+    const mySeq = ++callSiteSeq;
     callSiteSel.textContent = "";
     choices = [];
     allChoices = [];
@@ -2699,7 +2717,8 @@ function initManualPanel(ctx) {
     }
     const script = ctx.getScript(frame.scriptId);
     if (!script || !script.source) {
-      setInfo("帧所在脚本 " + frame.scriptId + " 不在已发现的脚本集合里，没有源码，无法静态定位调用点。");
+      if (paused && frame.index === 0) waitingAnalysis = { scriptId: frame.scriptId, gen: pauseGen };
+      setInfo("帧所在脚本 " + frame.scriptId + " 的源码还没取到" + (paused ? "：取到并分析完成后自动解码当前断点，不用继续运行。" : "，无法静态定位调用点。"));
       updateControls();
       return;
     }
@@ -2739,16 +2758,29 @@ function initManualPanel(ctx) {
     const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const seenCall = /* @__PURE__ */ new Set();
     const raw = [];
+    let sliceStart = performance.now();
     for (const cand of cands) {
-      let entry;
-      try {
-        const plan = computeCapturePlan(script.source, cand.location.start, ast);
-        if (plan.supported && plan.entry) entry = plan.entry;
-      } catch {
-        entry = void 0;
+      if (performance.now() - sliceStart > 30) {
+        await yieldToUi();
+        if (mySeq !== callSiteSeq) return;
+        sliceStart = performance.now();
       }
+      const ck = script.scriptId + ":" + script.source.length + ":" + cand.location.start;
+      let cached = siteCache.get(ck);
+      if (!cached) {
+        let entry2;
+        try {
+          const plan = computeCapturePlan(script.source, cand.location.start, ast);
+          if (plan.supported && plan.entry) entry2 = plan.entry;
+        } catch {
+          entry2 = void 0;
+        }
+        cached = { entry: entry2, sites: entry2 ? collectDecoderCallSites(vs, entry2) : [] };
+        siteCache.set(ck, cached);
+      }
+      const entry = cached.entry;
       if (!entry) continue;
-      const ranked = rankCallSitesForPause(vs, collectDecoderCallSites(vs, entry), frame.location);
+      const ranked = rankCallSitesForPause(vs, cached.sites, frame.location);
       for (const cs of ranked) {
         const k = cs.call.lineNumber + ":" + cs.call.columnNumber;
         if (seenCall.has(k)) continue;
@@ -2778,7 +2810,7 @@ function initManualPanel(ctx) {
     setInfo(raw.length === 0 ? "该脚本里没有能证明指向候选解码函数、且实参全是字面量的调用点。" : "共 " + raw.length + " 个可求值的调用点（含别名调用），其中 " + inFn + " 个在暂停所在的函数里（★）" + (raw.length > choices.length ? "；列出离暂停位置最近的 " + choices.length + " 个" : "") + "。");
     updateControls();
   }
-  function renderFrames() {
+  async function renderFrames() {
     frameSel.textContent = "";
     frames.forEach((f) => {
       const o = document.createElement("option");
@@ -2786,7 +2818,7 @@ function initManualPanel(ctx) {
       o.textContent = "#" + f.index + " " + f.functionName + " @ " + fileOf(f.scriptUrl, f.scriptId) + ":" + (f.location.lineNumber + 1) + ":" + (f.location.columnNumber + 1);
       frameSel.appendChild(o);
     });
-    renderCallSites();
+    await renderCallSites();
     updateControls();
   }
   function renderRecords() {
@@ -2810,12 +2842,12 @@ function initManualPanel(ctx) {
       frames = d.frames;
       paused = true;
       renderState();
-      renderFrames();
+      await renderFrames();
       if (!quiet) setResult("");
     } catch (e) {
       frames = [];
       choices = [];
-      renderFrames();
+      void renderFrames();
       if (quiet) {
         setInfo(mode === "auto" ? "自动捕获模式下不读取暂停调用栈。" : "收到暂停，但没有保存到调用栈：" + errText(e));
       } else {
@@ -3160,6 +3192,26 @@ function initManualPanel(ctx) {
         lines.push(r.line);
         setResult("断点命中，正在自动分析当前函数：" + lines.length + " / " + targets.length + " …");
       }
+      if (!cut && live()) {
+        for (const [ek, n] of sampled) {
+          if (n >= EVAL_SAMPLE) continue;
+          const seenExpr = /* @__PURE__ */ new Set();
+          let got2 = n;
+          for (const c of rest) {
+            if (got2 >= EVAL_SAMPLE || !live()) break;
+            if (c.entry.lineNumber + ":" + c.entry.columnNumber !== ek) continue;
+            const key = c.callText.slice(c.callText.indexOf("("));
+            if (seenExpr.has(key)) continue;
+            seenExpr.add(key);
+            const r = await evalChoice(pc.frame, pc.script, c);
+            if (r.ok) {
+              ok++;
+              got2++;
+            }
+          }
+          if (got2 > n) lines.push("（当前函数里不同的解码调用只有 " + n + " 个，另从脚本其他位置取 " + (got2 - n) + " 个在暂停帧里求值，作为沙箱的核对样本）");
+        }
+      }
       const tTargets = performance.now();
       let depOk = 0;
       let depWait = 0;
@@ -3498,7 +3550,7 @@ function initManualPanel(ctx) {
     frames = [];
     choices = [];
     renderState();
-    renderFrames();
+    void renderFrames();
     scopesEl.hidden = true;
     scopesEl.textContent = "";
     if (was) setInfo("执行已恢复，保存的调用栈已失效。");
@@ -3506,6 +3558,7 @@ function initManualPanel(ctx) {
   function onPageReset() {
     table.clear();
     astCache.clear();
+    siteCache.clear();
     onResumed();
     ctx.onCapturesChanged();
   }
@@ -3533,7 +3586,7 @@ function initManualPanel(ctx) {
   });
   frameSel.addEventListener("change", () => {
     scopesEl.hidden = true;
-    renderCallSites();
+    void renderCallSites();
   });
   function clearRecords() {
     table.clear();
@@ -4250,6 +4303,7 @@ window.addEventListener("message", (e) => {
 });
 let documentIdentity = null;
 let navGate = Promise.resolve();
+let lastNavUrl = null;
 const navLog = [];
 function readDocumentIdentity() {
   return new Promise((resolve) => {
@@ -4308,7 +4362,10 @@ if (chrome.devtools?.network) {
   chrome.devtools.network.onNavigated.addListener((url) => {
     navGate = navGate.then(() => readDocumentIdentity()).then((now) => {
       const recorded = documentIdentity;
-      const same = !!now && !!recorded && now.href === url && now.timeOrigin === recorded.timeOrigin;
+      const noHash = (u) => u.split("#")[0];
+      const hashOnly = lastNavUrl !== null && lastNavUrl !== url && noHash(lastNavUrl) === noHash(url);
+      lastNavUrl = url;
+      const same = !!now && !!recorded && now.href === url && now.timeOrigin === recorded.timeOrigin || hashOnly && (!recorded || !now || now.timeOrigin === recorded.timeOrigin);
       navLog.push({ at: Date.now(), url, read: now, recorded, decision: same ? "same-document" : "new-document" });
       if (navLog.length > 20) navLog.shift();
       if (same) {
@@ -4901,21 +4958,22 @@ function markSandboxValues(script) {
     const text = nodes.map((n) => n.data).join("");
     const out = [];
     for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) {
-      const r = document.createRange();
-      let acc = 0, setStart = false;
+      let acc = 0;
+      let sn = null, so = 0, en = null, eo = 0;
       for (const n of nodes) {
         const len = n.data.length;
-        if (!setStart && at < acc + len) {
-          r.setStart(n, at - acc);
-          setStart = true;
+        if (!sn && at < acc + len) {
+          sn = n;
+          so = at - acc;
         }
-        if (setStart && at + needle.length <= acc + len) {
-          r.setEnd(n, at + needle.length - acc);
+        if (sn && at + needle.length <= acc + len) {
+          en = n;
+          eo = at + needle.length - acc;
           break;
         }
         acc += len;
       }
-      out.push(r);
+      if (sn && en) out.push(new StaticRange({ startContainer: sn, startOffset: so, endContainer: en, endOffset: eo }));
     }
     return out;
   };
@@ -4930,13 +4988,16 @@ function markSandboxValues(script) {
     for (let l = line; l < Math.min(rows.length, line + 3); l++) {
       const found = findIn(rows[l].cells[1], lit);
       if (found.length) {
-        ranges.push(...found);
+        for (const f of found) ranges.push(f);
         break;
       }
     }
   }
-  if (ranges.length) reg.set(SANDBOX_HL, new HighlightCtor(...ranges));
-  else reg.delete(SANDBOX_HL);
+  if (ranges.length) {
+    const h = new HighlightCtor();
+    for (const r of ranges) h.add(r);
+    reg.set(SANDBOX_HL, h);
+  } else reg.delete(SANDBOX_HL);
 }
 function lineForOffset(origins, offset) {
   if (!origins) return -1;
@@ -5325,15 +5386,14 @@ function highlightWordInPre(pres, word) {
       const text = tn.data;
       if (text.indexOf(word) < 0) continue;
       re.lastIndex = 0;
-      for (let m = re.exec(text); m; m = re.exec(text)) {
-        const r = document.createRange();
-        r.setStart(tn, m.index);
-        r.setEnd(tn, m.index + m[0].length);
-        ranges.push(r);
-      }
+      for (let m = re.exec(text); m; m = re.exec(text)) ranges.push(new StaticRange({ startContainer: tn, startOffset: m.index, endContainer: tn, endOffset: m.index + m[0].length }));
     }
   }
-  if (ranges.length > 0) reg.set(WORD_HL, new HighlightCtor(...ranges));
+  if (ranges.length > 0) {
+    const h = new HighlightCtor();
+    for (const r of ranges) h.add(r);
+    reg.set(WORD_HL, h);
+  }
 }
 let selTimer = null;
 document.addEventListener("selectionchange", () => {

@@ -115,6 +115,8 @@ export const EXCLUDED_RULES: { rule: string; reason: string }[] = [
 ];
 
 const MAX_PASSES = 10;
+/** 定值不超过这么多字符就直接写成字面量；更长的在声明前单独声明 const 常量再引用（2026-11-30） */
+const FIXED_INLINE_MAX = 120;
 
 /** 静态变换的原始记录：派生源码中的起止偏移（节点由前一步生成时取最近有位置的祖先，并标记 inexact） */
 interface RawChange {
@@ -255,10 +257,22 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   // 3a. 2026-11-29 用户：「_0x528173 这些定值能直接替换掉吗」。断点时读到值的定值（从未重新赋值、不是形参、声明在只执行一次的 IIFE 里），
   // 把读取它的地方换成值；声明保留（面板在行尾显示值）。只换不会早于赋值执行的位置：嵌套函数里的（IIFE 赋完值后才会被调用——
   // 函数声明会被提升、可能在赋值前就被调用，里面的读取不换），以及同一函数里声明语句之后的。值过长（>120 字符）不换
-  const fixedApplied: { declStart: number; name: string; count: number }[] = [];
+  // 2026-11-30 用户：「这些定值直接替换掉，太长可以自己声明 const」。超过 FIXED_INLINE_MAX 字符的值不再跳过：
+  // 在声明语句前面加一条 const 常量（名字取按加密库约定起的阅读名的大写形式，例如 keyText → KEY_TEXT，与全文已有名字不重），读取处换成这个常量
+  const fixedApplied: { declStart: number; name: string; count: number; constName?: string }[] = [];
   if (opts.fixedValues && opts.fixedValues.length) {
     const want = new Map<number, { value: string; kind: 'string' | 'number' }>();
-    for (const f of opts.fixedValues) if (f.value.length <= 120) want.set(f.declStart, f);
+    for (const f of opts.fixedValues) want.set(f.declStart, f);
+    const apiNameAt = new Map<number, string>(apiItems.map((a) => [a.declStart, a.name]));
+    let usedNames: Set<string> | null = null;
+    const constNameFor = (declStart: number, original: string): string => {
+      if (!usedNames) { usedNames = new Set(); t.traverseFast(ast as any, (n: any) => { if (t.isIdentifier(n)) usedNames!.add(n.name); }); }
+      const base = (apiNameAt.get(declStart) ?? 'fixed_' + original.replace(/^_0x/, '')).replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^A-Za-z0-9_$]/g, '_').toUpperCase();
+      let name = /^[A-Z_$]/.test(base) ? base : '_' + base;
+      for (let k = 2; usedNames.has(name); k++) name = base + '_' + k;
+      usedNames.add(name);
+      return name;
+    };
     if (want.size) {
       traverse(ast as any, {
         Scope(q: any) {
@@ -284,6 +298,11 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
               return !!holder && typeof holder.key === 'number' && holder.key > (declStmt.key as number);
             };
             let count = 0;
+            // 太长的值：先在声明语句前面放一条 const，再把读取换成它（声明语句要在语句列表里，否则不换）
+            const long = f.kind === 'string' && f.value.length > FIXED_INLINE_MAX;
+            let constName: string | undefined;
+            if (long && (!declStmt || typeof declStmt.listKey !== 'string')) continue;
+            const literal = (): t.Expression => (long ? t.identifier(constName ??= constNameFor(o.offset, b.identifier.name)) : f.kind === 'number' ? t.numericLiteral(Number(f.value)) : t.stringLiteral(f.value));
             for (const r of b.referencePaths) {
               const rn = r.node;
               if (r.parentPath?.isUnaryExpression({ operator: 'typeof' }) || typeof rn.start !== 'number') continue;
@@ -297,16 +316,21 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
                 safe = !top.isFunctionDeclaration() && afterDecl(top);
               } else safe = afterDecl(r) && !r.findParent((x: any) => x.isLoop() && (x.node.start as number) < declEnd);
               if (!safe) continue;
-              r.replaceWith(f.kind === 'number' ? t.numericLiteral(Number(f.value)) : t.stringLiteral(f.value));
+              r.replaceWith(literal());
               count++;
             }
-            if (count) fixedApplied.push({ declStart: o.offset, name: b.identifier.name, count });
+            if (count && long && constName && declStmt) {
+              const c = t.variableDeclaration('const', [t.variableDeclarator(t.identifier(constName), t.stringLiteral(f.value))]);
+              t.addComment(c, 'trailing', ' ' + b.identifier.name + ' 的定值（断点时读到，' + f.value.length + ' 个字符）', true);
+              declStmt.insertBefore(c);
+            }
+            if (count) fixedApplied.push({ declStart: o.offset, name: b.identifier.name, count, constName });
           }
         },
       } as any);
       for (const a of fixedApplied) {
         const pos = toLineCol(origLines, a.declStart);
-        changes.push({ kind: 'runtime', rule: 'fixed-value', line: pos.line, column: pos.column, exact: true, original: a.name, replaced: '定值（断点时读到），' + a.count + ' 处读取换成了值' });
+        changes.push({ kind: 'runtime', rule: 'fixed-value', line: pos.line, column: pos.column, exact: true, original: a.name, replaced: '定值（断点时读到），' + a.count + ' 处读取换成了' + (a.constName ? '常量 ' + a.constName + '（值太长，单独声明）' : '值') });
       }
     }
   }
@@ -422,38 +446,61 @@ const compactCode = (node: t.Node) => generate(node as any, { compact: true }).c
  * 删掉一个后，它的初值名字可能也没人用了，所以重复到没有可删的为止。
  */
 function removeUnusedAliases(ast: File, out: RawChange[]): void {
-  for (let round = 0; round < 10; round++) {
-    (traverse as any).cache?.clear?.();
-    const victims: any[] = [];
-    traverse(ast as any, {
-      VariableDeclarator(path: any) {
-        const id = path.node.id;
-        const init = path.node.init;
-        const decl = path.parentPath;
-        if (!t.isIdentifier(id) || !decl?.isVariableDeclaration({ kind: 'var' }) || typeof decl.listKey !== 'string') return;
-        if (init != null && !t.isIdentifier(init)) return;
-        const b = path.scope.getBinding(id.name);
-        if (!b || b.path !== path || b.kind !== 'var' || b.referenced || b.constantViolations.length > 0) return;
-        const fnScope = b.scope;
-        if (fnScope.path.isProgram() || !fnScope.path.isFunction()) return;
-        if (init) {
-          if (init.name === id.name || init.name === 'arguments') return;
-          const src = path.scope.getBinding(init.name);
-          if (!src || !(src.kind === 'var' || src.kind === 'hoisted' || src.kind === 'param')) return;
-        }
-        let dynamic = false;
-        t.traverseFast(fnScope.block, (n: any) => {
-          if (t.isWithStatement(n) || (t.isIdentifier(n) && n.name === 'eval')) dynamic = true;
-        });
-        if (dynamic) return;
-        victims.push(path);
-      },
-    } as any);
-    if (victims.length === 0) return;
-    for (const path of victims) {
-      if (!path.node) continue;
-      record(path, 'unused-alias', '（删除：' + path.node.id.name + ' 已没有引用）', out);
-      path.remove();
+  // 2026-11-30 nhsa（3.4 MB，几千条别名声明）：原来每条声明都把所在函数整个扫一遍找 eval / with（最外层的 webpack 函数几乎是整个应用，近似平方级），
+  // 链式别名还要整份重新遍历、重建作用域，最多 10 轮，这一步就要 8 秒。现在只遍历一次：顺带按函数栈标出含 eval / with 的函数；
+  // 链式别名用工作队列：删掉 var X = Y 之后把 Y 的绑定引用数减一，减到 0 且 Y 也是可删的别名就接着删。删除条件不变
+  (traverse as any).cache?.clear?.();
+  const dynamicFns = new Set<t.Node>();
+  const fnStack: t.Node[] = [];
+  const markDynamic = (): void => { for (const f of fnStack) dynamicFns.add(f); };
+  const candidates: any[] = [];
+  traverse(ast as any, {
+    Function: {
+      enter(path: any) { fnStack.push(path.node); },
+      exit() { fnStack.pop(); },
+    },
+    WithStatement() { markDynamic(); },
+    Identifier(path: any) { if (path.node.name === 'eval') markDynamic(); },
+    VariableDeclarator(path: any) {
+      const id = path.node.id;
+      const init = path.node.init;
+      const decl = path.parentPath;
+      if (!t.isIdentifier(id) || !decl?.isVariableDeclaration({ kind: 'var' }) || typeof decl.listKey !== 'string') return;
+      if (init != null && !t.isIdentifier(init)) return;
+      candidates.push(path);
+    },
+  } as any);
+  const removable = (path: any): boolean => {
+    if (!path.node || !path.parentPath?.node) return false;
+    const id = path.node.id;
+    const init = path.node.init;
+    const b = path.scope.getBinding(id.name);
+    if (!b || b.path !== path || b.kind !== 'var' || b.referenced || b.constantViolations.length > 0) return false;
+    const fnScope = b.scope;
+    if (fnScope.path.isProgram() || !fnScope.path.isFunction()) return false;
+    if (dynamicFns.has(fnScope.block)) return false;
+    if (init) {
+      if (init.name === id.name || init.name === 'arguments') return false;
+      const src = path.scope.getBinding(init.name);
+      if (!src || !(src.kind === 'var' || src.kind === 'hoisted' || src.kind === 'param')) return false;
+    }
+    return true;
+  };
+  const byPath = new Set<any>(candidates);
+  const queue: any[] = candidates.filter(removable);
+  const done = new Set<any>();
+  while (queue.length) {
+    const path = queue.shift();
+    if (done.has(path) || !removable(path)) continue;
+    done.add(path);
+    const init = path.node.init;
+    const src = init ? path.scope.getBinding(init.name) : null;
+    record(path, 'unused-alias', '（删除：' + path.node.id.name + ' 已没有引用）', out);
+    path.remove();
+    // 初值读的那个名字少了一处引用；减到没有引用、而且它本身也是候选的别名声明，就接着检查
+    if (src && src.references > 0) {
+      src.dereference();
+      if (!src.referenced && byPath.has(src.path)) queue.push(src.path);
     }
   }
 }

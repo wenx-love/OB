@@ -61,18 +61,21 @@ describe('同一组实参在多个位置，都从缓存读出', () => {
     expect(applied.code).toBe(src(ARR, 'function dec(i) {', '  return _arr[i];', '}', 'var p = "beta";', 'var q = "beta";', 'var r = dec(1);'));
   });
 
-  it('同样两处，记录来自手动求值（evaluate）：仍按原规则，单次观测只能对应一个调用点 → 不替换', async () => {
+  // 2026-11-30 改规则（nhsa，obfuscator.io 解码函数没有缓存）：帧内求值的记录也按这个位置的字面量实参取值、经静态计划绑定到这个位置，
+  // 与缓存读取一样逐个位置做单次观测检查；仍只算 1 次观测（不叠加）。原来判证据不足，axios 函数里出现 10 次的 headers 一个都不换
+  it('同样两处，记录来自手动求值（evaluate）：逐个位置通过单次观测检查 → 只替换这两处，第三处没有记录保持原样', async () => {
     const { report, dry, applied } = await chain([record(PURE_SCRIPT, 'dec(1)', 0, 'beta', 1, 'evaluate'), record(PURE_SCRIPT, 'dec(1)', 1, 'beta', 2, 'evaluate')], PURE_SCRIPT);
-    expect(report.groups[0].status).toBe('insufficient');
-    expect(report.groups[0].reasons.map((r) => r.code)).toContain('single-obs:call-location');
-    expect(dry.candidates).toEqual([]);
-    expect(applied.code).toBe(PURE);
+    expect(report.groups[0].status).toBe('verified');
+    expect(report.groups[0].observations).toBe(1);
+    expect(report.groups[0].reasons.map((r) => r.code)).toContain('single-observation-per-position');
+    expect(dry.candidates).toHaveLength(2);
+    expect(applied.code).toBe(src(ARR, 'function dec(i) {', '  return _arr[i];', '}', 'var p = "beta";', 'var q = "beta";', 'var r = dec(1);'));
   });
 
-  it('一处缓存读取、一处手动求值：不是全部来自缓存，按原规则 → 不替换', async () => {
+  it('一处缓存读取、一处手动求值：两处都有按位置取值的记录 → 都替换', async () => {
     const { report, dry } = await chain([record(PURE_SCRIPT, 'dec(1)', 0, 'beta', 1, 'cache-read'), record(PURE_SCRIPT, 'dec(1)', 1, 'beta', 2, 'evaluate')], PURE_SCRIPT);
-    expect(report.groups[0].status).toBe('insufficient');
-    expect(dry.candidates).toEqual([]);
+    expect(report.groups[0].status).toBe('verified');
+    expect(dry.candidates).toHaveLength(2);
   });
 
   it('两处缓存读取的值不同：同参不同值 → unstable，不替换', async () => {

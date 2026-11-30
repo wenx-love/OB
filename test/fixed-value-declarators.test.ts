@@ -110,3 +110,39 @@ describe('真实归档 hpailist-2：按面板的路径给定值（先取 cryptoC
     }
   }, 120000);
 });
+
+// 2026-11-30 用户：「这些定值直接替换掉，太长可以自己声明 const」
+describe('太长的定值：在声明前单独声明 const，读取处换成常量', () => {
+  it('超过 120 个字符的 key：声明前多一条 const KEY_TEXT = "…"，读取处换成 KEY_TEXT；短的 iv 照旧直接写成字面量；执行结果不变', async () => {
+    const LONG = 'K'.repeat(150);
+    const src = [
+      '(function () {',
+      '  var parts = ["' + LONG + '", "V16"];',
+      '  var key = "' + LONG + '", iv = "V16",',
+      '    enc = function (text) {',
+      '      return CryptoJS.AES.encrypt(CryptoJS.enc.Utf8.parse(text), CryptoJS.enc.Utf8.parse(key), { iv: CryptoJS.enc.Utf8.parse(iv) }).toString();',
+      '    };',
+      '  globalThis.out = enc("hello");',
+      '})();',
+    ].join(NL);
+    const v = await view(src, { key: LONG, iv: 'V16' });
+    expect(v.code).toMatch(/const KEY(_TEXT)? = "K{150}";/);
+    const constLine = v.code.indexOf('const KEY');
+    const declLine = v.code.indexOf('var key');
+    expect(constLine).toBeGreaterThanOrEqual(0);
+    expect(constLine).toBeLessThan(declLine >= 0 ? declLine : Infinity);
+    expect(v.code).toMatch(/CryptoJS\.enc\.Utf8\.parse\(KEY(_TEXT)?\)/);
+    expect(v.code).toContain('CryptoJS.enc.Utf8.parse("V16")');
+    expect(run(v.code)).toBe(run(src));
+  });
+
+  it('常量名不和已有名字重复', async () => {
+    const LONG = 'Z'.repeat(130);
+    const src = ['(function () {', '  var KEY_TEXT = 1, FIXED_KEY = 2;', '  var key = "' + LONG + '", f = function () { return CryptoJS.enc.Utf8.parse(key) + KEY_TEXT + FIXED_KEY; };', '  globalThis.out = f();', '})();'].join(NL);
+    const v = await view(src, { key: LONG });
+    const m = v.code.match(/const ([A-Z_0-9$]+) = "Z{130}";/);
+    expect(m).not.toBeNull();
+    expect(['KEY_TEXT', 'FIXED_KEY']).not.toContain(m![1]);
+    expect(run(v.code)).toBe(run(src));
+  });
+});

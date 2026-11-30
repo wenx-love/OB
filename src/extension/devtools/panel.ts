@@ -246,6 +246,8 @@ window.addEventListener('message', (e) => {
 interface DocIdentity { timeOrigin: number; href: string }
 let documentIdentity: DocIdentity | null = null;
 let navGate: Promise<void> = Promise.resolve();
+/** 上一次 onNavigated 报告的地址（判断是否只改了 # 后面） */
+let lastNavUrl: string | null = null;
 const navLog: Array<{ at: number; url: string; read: DocIdentity | null; recorded: DocIdentity | null; decision: 'same-document' | 'new-document' }> = [];
 function readDocumentIdentity(): Promise<DocIdentity | null> {
   return new Promise((resolve) => {
@@ -300,7 +302,14 @@ if (chrome.devtools?.network) {
   chrome.devtools.network.onNavigated.addListener((url: string) => {
     navGate = navGate.then(() => readDocumentIdentity()).then((now) => {
       const recorded = documentIdentity;
-      const same = !!now && !!recorded && now.href === url && now.timeOrigin === recorded.timeOrigin;
+      // 2026-11-30：页面刚加载完，Vue 路由马上把地址从 /big/ 改成 /big/#/（只改 # 后面）。那时还没记下文档身份（recorded 为 null），
+      // 原规则按新文档处理，把刚收进来的脚本清掉了。只改 # 后面的地址变化是同一文档里的片段跳转（重新加载不会只改 # 后面）：
+      // 没有记录可比时保留列表；有记录而 timeOrigin 不同，仍按新文档处理
+      const noHash = (u: string) => u.split('#')[0];
+      const hashOnly = lastNavUrl !== null && lastNavUrl !== url && noHash(lastNavUrl) === noHash(url);
+      lastNavUrl = url;
+      const same = (!!now && !!recorded && now.href === url && now.timeOrigin === recorded.timeOrigin)
+        || (hashOnly && (!recorded || !now || now.timeOrigin === recorded.timeOrigin));
       navLog.push({ at: Date.now(), url, read: now, recorded, decision: same ? 'same-document' : 'new-document' });
       if (navLog.length > 20) navLog.shift();
       if (same) {
@@ -955,23 +964,25 @@ function markSandboxValues(script: Script): void {
     return best;
   };
   const starts = lineStartOffsets(script.source);
-  const ranges: Range[] = [];
-  const findIn = (td: HTMLTableCellElement, needle: string): Range[] => {
+  // 2026-11-30 nhsa 实测：6 万处沙箱值各一个活动 Range 注册在 CSS 高亮里，文档里任何节点变动浏览器都要逐个调整这些 Range：
+  // 后台上色每换 200 行要 0.37 秒，分析完成后点一下页签也要 0.36 秒。改用 StaticRange（不随 DOM 变动调整），DOM 变了就重新标一次
+  const ranges: AbstractRange[] = [];
+  const findIn = (td: HTMLTableCellElement, needle: string): AbstractRange[] => {
     const nodes: Text[] = [];
     const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
     for (let n = w.nextNode() as Text | null; n; n = w.nextNode() as Text | null) nodes.push(n);
     const text = nodes.map((n) => n.data).join('');
-    const out: Range[] = [];
+    const out: AbstractRange[] = [];
     for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) {
-      const r = document.createRange();
-      let acc = 0, setStart = false;
+      let acc = 0;
+      let sn: Text | null = null, so = 0, en: Text | null = null, eo = 0;
       for (const n of nodes) {
         const len = n.data.length;
-        if (!setStart && at < acc + len) { r.setStart(n, at - acc); setStart = true; }
-        if (setStart && at + needle.length <= acc + len) { r.setEnd(n, at + needle.length - acc); break; }
+        if (!sn && at < acc + len) { sn = n; so = at - acc; }
+        if (sn && at + needle.length <= acc + len) { en = n; eo = at + needle.length - acc; break; }
         acc += len;
       }
-      out.push(r);
+      if (sn && en) out.push(new StaticRange({ startContainer: sn, startOffset: so, endContainer: en, endOffset: eo }));
     }
     return out;
   };
@@ -985,10 +996,10 @@ function markSandboxValues(script: Script): void {
     const lit = v.type === 'string' ? JSON.stringify(v.value) : String(v.value);
     for (let l = line; l < Math.min(rows.length, line + 3); l++) {
       const found = findIn(rows[l].cells[1] as HTMLTableCellElement, lit);
-      if (found.length) { ranges.push(...found); break; }
+      if (found.length) { for (const f of found) ranges.push(f); break; }
     }
   }
-  if (ranges.length) reg.set(SANDBOX_HL, new HighlightCtor(...ranges));
+  if (ranges.length) { const h = new HighlightCtor(); for (const r of ranges) h.add(r); reg.set(SANDBOX_HL, h); }
   else reg.delete(SANDBOX_HL);
 }
 
@@ -1404,22 +1415,18 @@ function highlightWordInPre(pres: HTMLPreElement[], word: string): void {
   if (!reg || !HighlightCtor) return;
   const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = new RegExp(`(?<![a-zA-Z0-9_$])${escaped}(?![a-zA-Z0-9_$])`, 'g');
-  const ranges: Range[] = [];
+  // 同上：一个常见名字在两栏里可能出现上万次，用 StaticRange，不让之后每次 DOM 变动都去调整它们
+  const ranges: AbstractRange[] = [];
   for (const pre of pres) {
     const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
     for (let tn = walker.nextNode() as Text | null; tn; tn = walker.nextNode() as Text | null) {
       const text = tn.data;
       if (text.indexOf(word) < 0) continue;
       re.lastIndex = 0;
-      for (let m = re.exec(text); m; m = re.exec(text)) {
-        const r = document.createRange();
-        r.setStart(tn, m.index);
-        r.setEnd(tn, m.index + m[0].length);
-        ranges.push(r);
-      }
+      for (let m = re.exec(text); m; m = re.exec(text)) ranges.push(new StaticRange({ startContainer: tn, startOffset: m.index, endContainer: tn, endOffset: m.index + m[0].length }));
     }
   }
-  if (ranges.length > 0) reg.set(WORD_HL, new HighlightCtor(...ranges));
+  if (ranges.length > 0) { const h = new HighlightCtor(); for (const r of ranges) h.add(r); reg.set(WORD_HL, h); }
 }
 
 // 监听选择变化

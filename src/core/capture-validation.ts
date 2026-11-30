@@ -411,10 +411,13 @@ function evaluateGroup(
     } else if (observations < minObs || (allowSingle && observations === 1)) {
       // 断点时按位置批量读缓存（O 行）：同一组实参出现在多个调用位置，每个位置各有一条手动记录、各有自己的静态调用计划。
       // 手动记录合起来仍只算 1 次观测（不当作多次一致观测）；单次观测检查逐个位置做，全部通过才算验证。
-      // 只限从解码函数缓存读取的记录（manualSource: cache-read，值是页面自己按这组实参算出的结果）；手动求值的记录仍按原规则。
+      // 限于按这个位置的字面量实参取值的手动记录：从解码函数缓存读取（cache-read）、已核对的沙箱补出（sandbox），
+      // 以及在暂停帧里按根名字求值（manualSource 缺省或 evaluate）。2026-11-30 nhsa（obfuscator.io，解码函数没有缓存）：
+      // 帧内求值原来不在此列，同一组实参出现在多个位置（axios 函数里 headers 出现 10 次）的整组判为证据不足、一个都不换。
+      // 帧内求值与缓存读取一样：页面按这组实参算出的值，经静态计划绑定到这个位置；仍只算 1 次观测，逐个位置做单次观测检查。
       // 只有每个位置都有成功的手动记录、且每条记录恰好对应一个位置时才走这条路，否则仍按整组只能有一个位置处理。
       const perPosition = allowSingle && observations === 1 && autoObservations === 0 && locs.length > 1
-        && success.every((c) => c.origin === 'manual' && (c.manualSource === 'cache-read' || c.manualSource === 'sandbox') && (c.callLocations?.length ?? 0) === 1)
+        && success.every((c) => c.origin === 'manual' && (c.manualSource === undefined || c.manualSource === 'evaluate' || c.manualSource === 'cache-read' || c.manualSource === 'sandbox') && (c.callLocations?.length ?? 0) === 1)
         && locs.every((l) => success.some((c) => c.callLocations[0].lineNumber === l.lineNumber && c.callLocations[0].columnNumber === l.columnNumber));
       let fails: ValidationReason[] | null = null;
       const passingLocations: CdpPosition[] = [];
