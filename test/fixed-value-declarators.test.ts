@@ -79,3 +79,34 @@ describe('同一条 var 语句里的定值', () => {
     expect(run(v.code)).toBe(run(src));
   });
 });
+
+describe('真实归档 hpailist-2：按面板的路径给定值（先取 cryptoConstants，再按其 declStart 给值）', () => {
+  it('_0x5c446b（加密）与 _0x2a5b01（解密）里的 _0x528173 / _0x33afe2 都换成断点读到的值', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { createHash } = await import('node:crypto');
+    const DIR = 'test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/';
+    const source = readFileSync(DIR + 'script.js', 'utf8');
+    const hash = createHash('sha256').update(source).digest('hex');
+    const sites = JSON.parse(readFileSync(DIR + 'reference/call-sites.json', 'utf8')).sites;
+    const candidates = sites.map((s: any) => ({
+      groupId: 'g' + s.callee, functionName: s.callee, scriptId: 's1', scriptUrl: 'u', scriptHash: hash,
+      position: { lineNumber: 0, columnNumber: s.columnNumber }, start: s.columnNumber, end: s.columnNumber + s.callText.length,
+      callText: s.callText, before: 'CallExpression', after: 'StringLiteral', replacement: JSON.stringify(s.returnValue.value), value: s.returnValue.value,
+      parentType: 'x', observations: 1, notes: [], textKeyConflicts: [], callLocationsTruncated: false,
+    }));
+    const dry = { candidates, rejections: [], summary: { candidates: candidates.length, rejections: 0, byReason: {} } } as any;
+    const first = await buildRestoredView({ scriptId: 's1', url: 'u', source } as any, dry);
+    const consts = first.cryptoConstants.filter((c: any) => c.original === '_0x528173' || c.original === '_0x33afe2');
+    expect(consts.map((c: any) => c.original).sort()).toEqual(['_0x33afe2', '_0x528173']);
+    // 与面板 fixedValuesFor 相同：只给 cryptoConstants 里的、断点时读到的值（这里用占位值，不是真实密钥）
+    const fixedValues = consts.map((c: any) => ({ declStart: c.declStart, value: c.original === '_0x528173' ? 'KEY-PLACEHOLDER' : 'IV-PLACEHOLDER', kind: 'string' as const }));
+    const v = await buildRestoredView({ scriptId: 's1', url: 'u', source } as any, dry, { fixedValues });
+    const fnBody = (name: string) => { const i = v.code.indexOf(name + ' = function'); return v.code.slice(i, v.code.indexOf('return', i)); };
+    for (const name of ['_0x5c446b', '_0x2a5b01']) {
+      const body = fnBody(name);
+      expect(body).toContain('CryptoJS.enc.Utf8.parse("KEY-PLACEHOLDER")');
+      expect(body).toContain('CryptoJS.enc.Utf8.parse("IV-PLACEHOLDER")');
+      expect(body).not.toMatch(/parse\(_0x528173\)|parse\(_0x33afe2\)/);
+    }
+  }, 120000);
+});
