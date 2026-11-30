@@ -9,6 +9,7 @@ import { generateCode } from '../src/core/generator.js';
 import { findCallPathsAt } from '../src/core/ast-locate.js';
 import { inlineReadOnlyObjects } from '../src/core/transforms/read-only-objects.js';
 import { applyVerifiedReplacements } from '../src/core/verified-replacer.js';
+import { buildRestoredView } from '../src/core/restored-view.js';
 import { computeScriptHash } from '../src/core/hash-utils.js';
 import type { ReplacementCandidate } from '../src/core/replacement-dryrun.js';
 
@@ -133,6 +134,41 @@ describe('AR 行：包装函数 return 前的别名声明', () => {
       const r = inline(source);
       expect(r.applied.filter((a: any) => a.kind === 'object-proxy-call')).toHaveLength(0);
       expect(run(r.code)).toBe(run(source));
+    }
+  });
+});
+
+
+describe('AR ????????????', () => {
+  const view = (source: string) => buildRestoredView({ scriptId: 's', url: '', source } as any, null);
+
+  it('??????????????????????????', async () => {
+    const source = [
+      'function dec(n) { return "v" + n; }',
+      'var f = function (p) {',
+      '  var a = dec, b = a, keep = 2;',
+      '  return keep + p;',
+      '};',
+      'out = f(3);',
+    ].join(NL);
+    const v = await view(source);
+    expect(v.code).not.toMatch(/var a = dec|var b = a/);
+    expect(v.code).toContain('var keep = 2');
+    expect(run(v.code)).toBe(run(source));
+  });
+
+  it('????? var?eval ??????????????????', async () => {
+    const cases = [
+      ['function dec() {}', 'var alias = dec;', 'out = typeof globalThis.alias;'],
+      ['function dec() { return 7; }', 'out = (function () { var x = dec; return eval("x()"); })();'],
+      ['function dec() { return 7; }', 'out = (function () { var x = dec; return x(); })();'],
+      ['out = (function () { try { (function () { var x = notDeclared; })(); return "no"; } catch (e) { return e.name; } })();'],
+    ];
+    for (const lines of cases) {
+      const source = lines.join(NL);
+      const v = await view(source);
+      expect(v.changes.some((c: any) => c.rule === 'unused-alias')).toBe(false);
+      expect(run(v.code)).toBe(run(source));
     }
   });
 });

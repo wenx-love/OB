@@ -1,0 +1,226 @@
+{
+  "schema": "ob-recover.s-proxy-accept/1",
+  "runNo": "20261130-A-review2-s",
+  "startedAt": "2026-11-30T00:58:32.306Z",
+  "note": "local controlled proxy page; no website access",
+  "dist": {
+    "background.js": "729234f223038d2bae555ffd2e3b17d879ef381f2be7a6411e448dcff61c80b6",
+    "devtools.js": "870b0b747d5bfbe54af0fe8d81581f27bac8eb2a4ecea433f78f295c18edae65",
+    "panel.js": "45932bee54c42fb69097220579a91714d8f4fad5e5800f73b0eef5e4c56c181e",
+    "sandbox.js": "ff8eb61e1937ceddceb0f796f001c27111d0566a08b75162c3b3087555a9f34c"
+  },
+  "userActions": [
+    {
+      "t": "2026-11-30T00:58:44.683Z",
+      "what": "点「连接」"
+    },
+    {
+      "t": "2026-11-30T00:58:45.013Z",
+      "what": "打开 proxy-case，选中脚本"
+    },
+    {
+      "t": "2026-11-30T00:58:47.421Z",
+      "what": "在 Sources 对 return { 行下普通断点，触发 runP()"
+    },
+    {
+      "t": "2026-11-30T00:58:48.674Z",
+      "what": "不点面板按钮，只看右栏"
+    },
+    {
+      "t": "2026-11-30T00:58:53.708Z",
+      "what": "在 Sources 点继续运行"
+    }
+  ],
+  "checks": [
+    {
+      "name": "选中脚本并完成静态分析",
+      "pass": true,
+      "actual": {
+        "analysed": "{\"kind\":\"ok\",\"scriptId\":\"21\"}",
+        "BP": 13
+      }
+    },
+    {
+      "name": "页面停在用户断点（return { 行）",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "top": {
+          "fn": "_0x45d93a",
+          "line": 12,
+          "col": 2
+        }
+      }
+    },
+    {
+      "name": "断点命中后自动分析完成",
+      "pass": true,
+      "actual": "断点命中后自动分析当前函数：1 个调用点，0 个取得已确认的值。\n⏳ _0x28b023(693, \"kFL$\")：缓存里还没有这组实参的值（本页还没解码过它），保留原调用\n\n断点所在函数用到的对象映射（_0x27a7e9）：165 个解码调用，165 个从缓存读出。\n\n脚本其他位置：13 个解码调用，1 个页面已解码过（从缓存读出），12 个还没执行过。\n\n沙箱预解码（_0x374d）：与 166 个运行时值核对一致，补出 1 个还没执行过的调用（176ms，右栏用虚线标出）；解码代码本身里的 12 个不补（例如旋转数组时每一圈返回不同的值）\n\n变量语义命名：断点处 2 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名）；1 个变量按代码结构推测名字（_0x59bf0d → joined）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: proxy-case.js [21]\n\n替换数量: 167 / 167\n拒绝数量: 0\n\n已替换：\n  4:891: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  7:438: _0x28f994(717,\"p341\") → \"otfFj\"\n  7:627: _0x28f994(991,\"S%!N\") → \"App-Must-Login\"\n  7:655: _"
+    },
+    {
+      "name": "右栏把动态方法名代理调用还原成 !== / == / + / parseInt 调用",
+      "pass": true,
+      "actual": [
+        "      proxyCmp: \"MEZsE\" !== _0x4bb30e,",
+        "      proxyEq: _0x35f4f4 == 41,",
+        "      proxySum: _0x35f4f4 + 1,",
+        "      proxyCall: parseInt(\"42\"),"
+      ]
+    },
+    {
+      "name": "右栏没有残留的代理调用（证据不足的位置单独记录）",
+      "pass": true,
+      "actual": {
+        "remaining": [],
+        "sandboxLine": "沙箱预解码（_0x374d）：与 166 个运行时值核对一致，补出 1 个还没执行过的调用（176ms，右栏用虚线标出）；解码代码本身里的 12 个不补（例如旋转数组时每一圈返回不同的值）"
+      }
+    },
+    {
+      "name": "右栏代码语法有效",
+      "pass": true,
+      "actual": null
+    },
+    {
+      "name": "继续运行后页面结果与 node:vm 运行原始脚本一致",
+      "pass": true,
+      "actual": {
+        "pageResult": {
+          "proxyCmp": false,
+          "proxyEq": true,
+          "proxySum": 42,
+          "proxyCall": 42,
+          "joined": "MEZsE:41"
+        },
+        "vmResult": {
+          "proxyCmp": false,
+          "proxyEq": true,
+          "proxySum": 42,
+          "proxyCall": 42,
+          "joined": "MEZsE:41"
+        }
+      }
+    },
+    {
+      "name": "页面结果四个代理调用的值与参考一致",
+      "pass": true,
+      "actual": {
+        "proxyCmp": false,
+        "proxyEq": true,
+        "proxySum": 42,
+        "proxyCall": 42,
+        "joined": "MEZsE:41"
+      }
+    }
+  ],
+  "steps": {
+    "breakpoint": {
+      "ok": true
+    },
+    "autoResult": "断点命中后自动分析当前函数：1 个调用点，0 个取得已确认的值。\n⏳ _0x28b023(693, \"kFL$\")：缓存里还没有这组实参的值（本页还没解码过它），保留原调用\n\n断点所在函数用到的对象映射（_0x27a7e9）：165 个解码调用，165 个从缓存读出。\n\n脚本其他位置：13 个解码调用，1 个页面已解码过（从缓存读出），12 个还没执行过。\n\n沙箱预解码（_0x374d）：与 166 个运行时值核对一致，补出 1 个还没执行过的调用（176ms，右栏用虚线标出）；解码代码本身里的 12 个不补（例如旋转数组时每一圈返回不同的值）\n\n变量语义命名：断点处 2 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名）；1 个变量按代码结构推测名字（_0x59bf0d → joined）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: proxy-case.js [21]\n\n替换数量: 167 / 167\n拒绝数量: 0\n\n已替换：\n  4:891: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  7:438: _0x28f994(717,\"p341\") → \"otfFj\"\n  7:627: _0x28f994(991,\"S%!N\") → \"App-Must-Login\"\n  7:655: _0x28f994(908,\"bI8P\") → \"5|1|2|4|6|0|3\"\n  7:1458: _0x28f994(379,\"p341\") → \"straY\"\n  7:1956: _0x28f994(927,\"4sk3\") → \"Emwvt\"\n  7:2116: _0x28f994(708,\"SyKD\") → \"WvBBh\"\n  7:2339: _0x28f994(561,\"Ilzw\") → \"RdszK\"\n  7:2367: _0x28f994(583,\"iDPZ\") → \"jlorQ\"\n  7:2395: _0x28f994(1093,\"#V@t\") → \"lmrWS\"\n  …还有 157 处替换\n\n\n注意：原始源码保持不变，替换结果仅用于查看和复制。\n\n分支走向：断点所在函数里，断点之前没有这一次一定执行过的分支。",
+    "sandboxLine": "沙箱预解码（_0x374d）：与 166 个运行时值核对一致，补出 1 个还没执行过的调用（176ms，右栏用虚线标出）；解码代码本身里的 12 个不补（例如旋转数组时每一圈返回不同的值）",
+    "rightPaused": [
+      "      proxyCmp: \"MEZsE\" !== _0x4bb30e,",
+      "      proxyEq: _0x35f4f4 == 41,",
+      "      proxySum: _0x35f4f4 + 1,",
+      "      proxyCall: parseInt(\"42\"),"
+    ],
+    "remainingProxy": [],
+    "pageResult": {
+      "proxyCmp": false,
+      "proxyEq": true,
+      "proxySum": 42,
+      "proxyCall": 42,
+      "joined": "MEZsE:41"
+    },
+    "checks": [
+      {
+        "name": "选中脚本并完成静态分析",
+        "pass": true,
+        "actual": {
+          "analysed": "{\"kind\":\"ok\",\"scriptId\":\"21\"}",
+          "BP": 13
+        }
+      },
+      {
+        "name": "页面停在用户断点（return { 行）",
+        "pass": true,
+        "actual": {
+          "paused": true,
+          "top": {
+            "fn": "_0x45d93a",
+            "line": 12,
+            "col": 2
+          }
+        }
+      },
+      {
+        "name": "断点命中后自动分析完成",
+        "pass": true,
+        "actual": "断点命中后自动分析当前函数：1 个调用点，0 个取得已确认的值。\n⏳ _0x28b023(693, \"kFL$\")：缓存里还没有这组实参的值（本页还没解码过它），保留原调用\n\n断点所在函数用到的对象映射（_0x27a7e9）：165 个解码调用，165 个从缓存读出。\n\n脚本其他位置：13 个解码调用，1 个页面已解码过（从缓存读出），12 个还没执行过。\n\n沙箱预解码（_0x374d）：与 166 个运行时值核对一致，补出 1 个还没执行过的调用（176ms，右栏用虚线标出）；解码代码本身里的 12 个不补（例如旋转数组时每一圈返回不同的值）\n\n变量语义命名：断点处 2 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名）；1 个变量按代码结构推测名字（_0x59bf0d → joined）\n\n自动应用到右栏：\n✅ Phase 4 位置级替换完成\n脚本: proxy-case.js [21]\n\n替换数量: 167 / 167\n拒绝数量: 0\n\n已替换：\n  4:891: _0x49481b(709,\"gCia\") → \"10260965kIoaCg\"\n  7:438: _0x28f994(717,\"p341\") → \"otfFj\"\n  7:627: _0x28f994(991,\"S%!N\") → \"App-Must-Login\"\n  7:655: _"
+      },
+      {
+        "name": "右栏把动态方法名代理调用还原成 !== / == / + / parseInt 调用",
+        "pass": true,
+        "actual": [
+          "      proxyCmp: \"MEZsE\" !== _0x4bb30e,",
+          "      proxyEq: _0x35f4f4 == 41,",
+          "      proxySum: _0x35f4f4 + 1,",
+          "      proxyCall: parseInt(\"42\"),"
+        ]
+      },
+      {
+        "name": "右栏没有残留的代理调用（证据不足的位置单独记录）",
+        "pass": true,
+        "actual": {
+          "remaining": [],
+          "sandboxLine": "沙箱预解码（_0x374d）：与 166 个运行时值核对一致，补出 1 个还没执行过的调用（176ms，右栏用虚线标出）；解码代码本身里的 12 个不补（例如旋转数组时每一圈返回不同的值）"
+        }
+      },
+      {
+        "name": "右栏代码语法有效",
+        "pass": true,
+        "actual": null
+      },
+      {
+        "name": "继续运行后页面结果与 node:vm 运行原始脚本一致",
+        "pass": true,
+        "actual": {
+          "pageResult": {
+            "proxyCmp": false,
+            "proxyEq": true,
+            "proxySum": 42,
+            "proxyCall": 42,
+            "joined": "MEZsE:41"
+          },
+          "vmResult": {
+            "proxyCmp": false,
+            "proxyEq": true,
+            "proxySum": 42,
+            "proxyCall": 42,
+            "joined": "MEZsE:41"
+          }
+        }
+      },
+      {
+        "name": "页面结果四个代理调用的值与参考一致",
+        "pass": true,
+        "actual": {
+          "proxyCmp": false,
+          "proxyEq": true,
+          "proxySum": 42,
+          "proxyCall": 42,
+          "joined": "MEZsE:41"
+        }
+      }
+    ]
+  },
+  "vmResult": {
+    "proxyCmp": false,
+    "proxyEq": true,
+    "proxySum": 42,
+    "proxyCall": 42,
+    "joined": "MEZsE:41"
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "finishedAt": "2026-11-30T00:58:54.336Z"
+}

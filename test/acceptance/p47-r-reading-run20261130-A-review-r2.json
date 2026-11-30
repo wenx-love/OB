@@ -873,6 +873,54 @@
         "want5": 255089,
         "ro": 255089
       }
+    },
+    {
+      "name": "用户反馈：搜索时没开同步（另一栏不动），之后点「同步」：另一栏立即跳到匹配在还原代码里的位置，焦点仍在搜索框；再按回车到下一个匹配，另一栏跟着跳，同步仍开着",
+      "pass": true,
+      "actual": {
+        "q6": "w = l(E.getAsDataU",
+        "sbShown": true,
+        "m0": {
+          "dy": 318,
+          "count": "2/2"
+        },
+        "lo0": 199189,
+        "ro0": 590,
+        "want0": 199189,
+        "sbOn": true,
+        "focus1": "search-original",
+        "ro1": 199189,
+        "m2": {
+          "dy": 318,
+          "count": "1/2"
+        },
+        "lo2": 199128,
+        "want2": 199128,
+        "ro2": 199128,
+        "syncStill": true
+      }
+    },
+    {
+      "name": "同一网站：刷新页面后自动选中上次分析的文件（不是自动选中的那一个）",
+      "pass": true,
+      "actual": {
+        "firstAuto": "http://127.0.0.1:8808/pick-a.js",
+        "afterReload": "http://127.0.0.1:8808/pick-b.js",
+        "afterReloadSettled": "http://127.0.0.1:8808/pick-b.js",
+        "reopened": "http://127.0.0.1:8808/pick-b.js",
+        "picked": "http://127.0.0.1:8808/pick-b.js"
+      }
+    },
+    {
+      "name": "同一网站：关掉再打开 DevTools，插件仍选中上次分析的文件",
+      "pass": true,
+      "actual": {
+        "firstAuto": "http://127.0.0.1:8808/pick-a.js",
+        "afterReload": "http://127.0.0.1:8808/pick-b.js",
+        "afterReloadSettled": "http://127.0.0.1:8808/pick-b.js",
+        "reopened": "http://127.0.0.1:8808/pick-b.js",
+        "picked": "http://127.0.0.1:8808/pick-b.js"
+      }
     }
   ],
   "steps": {
@@ -1870,7 +1918,36 @@
       "lo": 255089,
       "want5": 255089,
       "ro": 255089
+    },
+    "syncLater": {
+      "q6": "w = l(E.getAsDataU",
+      "sbShown": true,
+      "m0": {
+        "dy": 318,
+        "count": "2/2"
+      },
+      "lo0": 199189,
+      "ro0": 590,
+      "want0": 199189,
+      "sbOn": true,
+      "focus1": "search-original",
+      "ro1": 199189,
+      "m2": {
+        "dy": 318,
+        "count": "1/2"
+      },
+      "lo2": 199128,
+      "want2": 199128,
+      "ro2": 199128,
+      "syncStill": true
+    },
+    "rememberPick": {
+      "firstAuto": "http://127.0.0.1:8808/pick-a.js",
+      "afterReload": "http://127.0.0.1:8808/pick-b.js",
+      "afterReloadSettled": "http://127.0.0.1:8808/pick-b.js",
+      "reopened": "http://127.0.0.1:8808/pick-b.js"
     }
   },
-  "browser": "Chrome/155.0.8059.40"
+  "browser": "Chrome/155.0.8059.40",
+  "finishedAt": "2026-11-30T00:31:05.082Z"
 }
