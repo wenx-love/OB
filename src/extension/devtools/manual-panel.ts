@@ -33,6 +33,8 @@ const MAX_DEP_READS = 2000;
 const MAX_REST_READS = 100000;
 /** 长循环每隔这么多次让出主线程一次（2026-11-30 用户：「点击什么滑动什么立刻响应」） */
 const YIELD_EVERY = 500;
+/** 没有可读缓存的解码函数：当前函数里每个解码函数最多在页面里求值这么多个（沙箱的核对样本），其余交给沙箱 */
+const EVAL_SAMPLE = 12;
 const yieldToUi = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 /** 沙箱预解码时最多拿这么多个运行时值来核对 */
 const MAX_SANDBOX_CROSS_CHECK = 300;
@@ -639,9 +641,12 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       const inSetup = (c: CallSiteChoice): boolean => prog.statements.some((s) => c.start >= s.start && c.start < s.end);
       const business = new Set(list.filter((c) => !inSetup(c)));
       const skippedSetup = list.length - business.size;
-      const sameBiz = same.filter((p) => list.some((c) => business.has(c) && c.call.lineNumber === p.callLocation.lineNumber && c.call.columnNumber === p.callLocation.columnNumber));
+      // 2026-11-30 nhsa 实测：原来每个计划都在整张列表里找一遍（6 万 × 6 万），沙箱这一步用了 115 秒。改为按位置建集合
+      const bizAt = new Set<string>();
+      for (const c of business) bizAt.add(c.call.lineNumber + ':' + c.call.columnNumber);
+      const sameBiz = same.filter((p) => bizAt.has(p.callLocation.lineNumber + ':' + p.callLocation.columnNumber));
       same.length = 0;
-      same.push(...sameBiz);
+      for (const x of sameBiz) same.push(x);
       if (same.length === 0) { if (skippedSetup) lines.push('沙箱预解码（' + rootName + '）：' + skippedSetup + ' 个未执行的调用在解码代码本身里（例如旋转数组），不补'); continue; }
       // 核对用的运行时值：同一个解码函数、本脚本里从页面缓存读到的记录
       const fl = plans[0].functionLocation;
@@ -750,10 +755,20 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       if (live() && ctx.setPauseValues) {
         try { pvLine = await recordPauseValues(pc.frame, pc.script); } catch { pvLine = null; }
       }
+      // 2026-11-30 nhsa 实测：没有可读缓存的解码函数（obfuscator.io），当前函数里 60 个调用逐个在页面里求值用了 43 秒。
+      // 每个这样的解码函数只求值 EVAL_SAMPLE 个，作为沙箱的核对样本；其余交给沙箱。沙箱没补出来的（例如核对不通过），最后再逐个求值
+      const sampled = new Map<string, number>();
+      const deferred: CallSiteChoice[] = [];
       for (const c of targets) {
         if (!live()) { cut = true; break; }
         const viaCache = await readFromCache(pc.frame, pc.script, c, perPause);
         if (viaCache && viaCache.waiting) waiting.push(c);
+        if (!viaCache) {
+          const ek = c.entry.lineNumber + ':' + c.entry.columnNumber;
+          const n = sampled.get(ek) ?? 0;
+          if (n >= EVAL_SAMPLE) { deferred.push(c); waiting.push(c); continue; }
+          sampled.set(ek, n + 1);
+        }
         const r = viaCache ?? await evalChoice(pc.frame, pc.script, c);
         if (r.ok) ok++;
         lines.push(r.line);
@@ -812,6 +827,19 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         const sb = await sandboxFill(pc.frame, pc.script, waiting, perPause, trustedSandbox);
         sbOk = sb.ok;
         sbLines = sb.lines.length ? ['', ...sb.lines] : [];
+      }
+      if (deferred.length > 0 && !cut && live()) {
+        const filled = new Set<string>();
+        for (const cap of table.values()) if (cap.origin === 'manual' && cap.captureStatus === 'success') filled.add(cap.callLocation.lineNumber + ':' + cap.callLocation.columnNumber);
+        const left = deferred.filter((c) => !filled.has(c.call.lineNumber + ':' + c.call.columnNumber));
+        for (const c of left) {
+          if (!live()) { cut = true; break; }
+          const r = await evalChoice(pc.frame, pc.script, c);
+          if (r.ok) ok++;
+          lines.push(r.line);
+          setResult('沙箱没补出的调用，逐个求值：' + lines.length + ' …');
+        }
+        if (deferred.length > left.length) lines.push('（当前函数另有 ' + (deferred.length - left.length) + ' 个调用由已核对的沙箱补出，没有在页面里逐个求值）');
       }
       // 第 3 项：eval 字符串里的解码调用，查页面缓存；缓存里没有、而沙箱已核对通过的用沙箱值。结果交给还原视图写进 eval 后面的注释
       let evLines: string[] = [];
@@ -872,7 +900,13 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         else if (v.type === 'number' && typeof v.value === 'number' && Number.isFinite(v.value)) value = String(v.value);
         const fields = s.objectFields?.[name];
         values.push({ scope: s.type, name, value, truncated: !!(v as any).truncated, ...(fields ? { fields } : {}), ...(v.type === 'string' || v.type === 'number' ? { kind: v.type as 'string' | 'number' } : {}) });
-        if (!seen.has(name) && s.type !== 'global' && s.type !== 'script') { seen.add(name); shown.push({ name, text: inlineText(v) }); }
+        if (!seen.has(name) && s.type !== 'global' && s.type !== 'script') {
+          seen.add(name);
+          shown.push({ name, text: inlineText(v) });
+          // 2026-11-30 用户：`_0x37c213[_0x10c326(0x1250)]` 解出 url 后，希望行尾直接看到 _0x37c213.url 此刻的值。
+          // 断点时已经只读地取了对象自己的一层字段（不调用 getter），按「名字.字段」一并交给行尾显示
+          if (fields) for (const [k, fv] of Object.entries(fields)) shown.push({ name: name + '.' + k, text: fieldText(fv) });
+        }
       }
     }
     let ast: ReturnType<typeof astOf>;
@@ -952,6 +986,12 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   }
 
   /** 行尾显示的值：字符串加引号并截短，对象显示类型描述 */
+  /** 对象字段的显示文本：字段值读的时候已转成文字，数字与布尔原样，其余按字符串加引号（过长截断） */
+  function fieldText(v: string): string {
+    if (/^-?\d+(\.\d+)?$/.test(v) || v === 'true' || v === 'false') return v;
+    return JSON.stringify(v.length > 60 ? v.slice(0, 60) + '…' : v);
+  }
+
   function inlineText(v: RuntimeValue): string {
     if (v.type === 'string') { const t = String(v.value ?? ''); return JSON.stringify(t.length > 40 ? t.slice(0, 40) + '…' : t); }
     if (v.type === 'number' || v.type === 'boolean' || v.type === 'bigint') return v.unserializable ?? String(v.value);

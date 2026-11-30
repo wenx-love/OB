@@ -286,7 +286,11 @@ cdp.addEventListener((tabId, msg) => {
   if (msg.type === 'debugger-event' && msg.event.kind === 'script-parsed') {
     const collector = getOrCreateCollector(tabId);
     const script = collector.addScript(msg.event.info);
-    if (script) {
+    // 2026-11-30 nhsa 实测：断点时每次在帧里求值都会产生一段几十字符的匿名脚本，原来每段都取源码、交给面板做静态分析，
+    // 拖慢了逐个求值（每个约 0.7 秒）。没有 URL、只有一行、不到 500 个字符的脚本不可能是混淆解码器：记下但不取源码、不通知面板
+    const info = msg.event.info;
+    const tiny = !!script && info.url === '' && info.endLine === info.startLine && info.endColumn - info.startColumn < 500;
+    if (script && !tiny) {
       // 新脚本，自动获取源码
       cdp.getScriptSource(tabId, script.scriptId)
         .then(source => {

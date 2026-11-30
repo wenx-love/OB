@@ -2285,7 +2285,9 @@ addEventListener((tabId, msg) => {
   if (msg.type === "debugger-event" && msg.event.kind === "script-parsed") {
     const collector = getOrCreateCollector(tabId);
     const script = collector.addScript(msg.event.info);
-    if (script) {
+    const info = msg.event.info;
+    const tiny = !!script && info.url === "" && info.endLine === info.startLine && info.endColumn - info.startColumn < 500;
+    if (script && !tiny) {
       getScriptSource(tabId, script.scriptId).then((source) => {
         collector.setScriptSource(script.scriptId, source);
         script.source = source;

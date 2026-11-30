@@ -128,16 +128,32 @@ async function restoreLastPick(script: Script, li: HTMLElement): Promise<void> {
   }
 }
 
-async function saveScriptsToCache(): Promise<void> {
+/**
+ * 2026-11-30 nhsa：每次选脚本、重算都把 3.4 MB 源码、4 MB 还原结果和 14 万条转换记录写进 chrome.storage（主线程序列化，
+ * 而且超过 10 MB 的默认上限）。大脚本只存源码，还原结果与转换记录不存（重新打开时点「还原」或下一次断点重新生成）；同一秒内多次只写一次
+ */
+const CACHE_MAX_RECOVERED_CHARS = 1_000_000;
+const CACHE_MAX_TRANSFORMS = 5000;
+let saveCacheTimer: number | null = null;
+function saveScriptsToCache(): Promise<void> {
+  if (saveCacheTimer !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    saveCacheTimer = window.setTimeout(() => { saveCacheTimer = null; saveScriptsToCacheNow().catch(() => { /* 存不下不影响使用 */ }).finally(resolve); }, 1000);
+  });
+}
+async function saveScriptsToCacheNow(): Promise<void> {
   const key = await getCacheKey();
-  const data = scripts.map(s => ({
-    url: s.url,
-    source: s.source,
-    size: s.size,
-    recovered: s.recovered ?? null,
-    transforms: s.transforms || null,
-    stats: s.stats || null,
-  }));
+  const data = scripts.map(s => {
+    const small = (s.recovered ?? '').length <= CACHE_MAX_RECOVERED_CHARS && (s.transforms?.length ?? 0) <= CACHE_MAX_TRANSFORMS;
+    return {
+      url: s.url,
+      source: s.source,
+      size: s.size,
+      recovered: small ? s.recovered ?? null : null,
+      transforms: small ? s.transforms || null : null,
+      stats: small ? s.stats || null : null,
+    };
+  });
   await chrome.storage.local.set({
     [key]: {
       scripts: data,
@@ -667,7 +683,9 @@ function callSandbox(method: string, params: any): Promise<any> {
       return;
     }
     const ch = new MessageChannel();
-    const timer = setTimeout(() => reject(new Error('Sandbox 超时 (60s)')), 60000);
+    // 2026-11-30 nhsa：6 万处替换的还原视图在沙箱页里要算几十秒，60 秒上限会把结果丢掉；还原视图放宽到 5 分钟
+    const limit = method === 'restore-view' || method === 'sandbox-decode' ? 300000 : 60000;
+    const timer = setTimeout(() => reject(new Error('Sandbox 超时 (' + limit / 1000 + 's)')), limit);
     ch.port1.onmessage = (e) => {
       clearTimeout(timer);
       if (e.data.error) reject(new Error(e.data.error));
@@ -1065,7 +1083,18 @@ function decorateInline(): void {
       }
       if (needInline) {
         let k = 0;
+        // 对象字段：name.field（右栏解码后是点号写法），有断点时读到的字段值就显示
+        for (const m of text.matchAll(/(^|[^\w$.])([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)/g)) {
+          const shown = m[2] + '.' + m[3];
+          if (used.has(shown)) continue;
+          const v = ip!.map.get((rn?.get(m[2]) ?? m[2]) + '.' + m[3]);
+          if (v === undefined) continue;
+          used.add(shown);
+          parts.push(shown + ' = ' + v);
+          if (++k >= INLINE_MAX) break;
+        }
         for (const m of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
+          if (k >= INLINE_MAX) break;
           const shown = m[0];
           if (used.has(shown) || (m.index! > 0 && text[m.index! - 1] === '.')) continue;
           const v = ip!.map.get(rn?.get(shown) ?? shown);
@@ -2565,10 +2594,27 @@ function runValidation() {
 
 // 统计不依赖 requestAnimationFrame：面板被切走（例如 DevTools 跳到 Sources）时 rAF 不触发，但统计仍要更新
 let valStatsTimer: number | null = null;
+/**
+ * 2026-11-30 nhsa 实测：断点补出 6 万条记录后，页面每产生一段新脚本都会触发一次全量验证（主线程约 1 秒），面板一直一卡一卡的。
+ * 记录多（> HEAVY_STATS_RECORDS）时：Capture 页没显示就只记下「待算」，打开 Capture 页时再算；显示时也最多每 3 秒算一次
+ */
+const HEAVY_STATS_RECORDS = 5000;
+let valStatsPending = false;
+let valStatsLast = 0;
+const capPaneVisible = (): boolean => {
+  const pane = document.querySelector('.dock-pane[data-pane=capture]') as HTMLElement | null;
+  const dock = document.getElementById('dock');
+  return !!pane && !pane.hidden && dock?.dataset.open === 'true';
+};
+document.querySelector('.dock-tab[data-pane=capture]')?.addEventListener('click', () => { if (valStatsPending) { valStatsPending = false; scheduleValidationStats(); } });
 function scheduleValidationStats(): void {
   if (valStatsTimer !== null) return;
+  const heavy = capTable.size + (manualPanel ? manualPanel.getCaptures().length : 0) > HEAVY_STATS_RECORDS;
+  if (heavy && !capPaneVisible()) { valStatsPending = true; return; }
+  const wait = heavy ? Math.max(150, 3000 - (Date.now() - valStatsLast)) : 150;
   valStatsTimer = window.setTimeout(() => {
     valStatsTimer = null;
+    valStatsLast = Date.now();
     try {
       runValidation();
     } catch (e: any) {
@@ -2653,7 +2699,7 @@ manualPanel = initManualPanel({
     let settled = false;
     const finish = (text: string) => { if (!settled) { settled = true; resolve(text); } };
     applyWaiters.push(finish);
-    setTimeout(() => finish('自动应用超时（60 秒）'), 60000);
+    setTimeout(() => finish('自动应用超时（5 分钟）'), 300000);
     btnCapApply.click();
   }),
 });

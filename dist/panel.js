@@ -2527,6 +2527,7 @@ const MAX_BATCH_EVAL = 60;
 const MAX_DEP_READS = 2e3;
 const MAX_REST_READS = 1e5;
 const YIELD_EVERY = 500;
+const EVAL_SAMPLE = 12;
 const yieldToUi = () => new Promise((r) => setTimeout(r, 0));
 const MAX_SANDBOX_CROSS_CHECK = 300;
 const MAX_RECORDS_SHOWN = 30;
@@ -3040,9 +3041,11 @@ function initManualPanel(ctx) {
       const inSetup = (c) => prog.statements.some((s) => c.start >= s.start && c.start < s.end);
       const business = new Set(list.filter((c) => !inSetup(c)));
       const skippedSetup = list.length - business.size;
-      const sameBiz = same.filter((p) => list.some((c) => business.has(c) && c.call.lineNumber === p.callLocation.lineNumber && c.call.columnNumber === p.callLocation.columnNumber));
+      const bizAt = /* @__PURE__ */ new Set();
+      for (const c of business) bizAt.add(c.call.lineNumber + ":" + c.call.columnNumber);
+      const sameBiz = same.filter((p) => bizAt.has(p.callLocation.lineNumber + ":" + p.callLocation.columnNumber));
       same.length = 0;
-      same.push(...sameBiz);
+      for (const x of sameBiz) same.push(x);
       if (same.length === 0) {
         if (skippedSetup) lines.push("沙箱预解码（" + rootName + "）：" + skippedSetup + " 个未执行的调用在解码代码本身里（例如旋转数组），不补");
         continue;
@@ -3133,6 +3136,8 @@ function initManualPanel(ctx) {
           pvLine = null;
         }
       }
+      const sampled = /* @__PURE__ */ new Map();
+      const deferred = [];
       for (const c of targets) {
         if (!live()) {
           cut = true;
@@ -3140,6 +3145,16 @@ function initManualPanel(ctx) {
         }
         const viaCache = await readFromCache(pc.frame, pc.script, c, perPause);
         if (viaCache && viaCache.waiting) waiting.push(c);
+        if (!viaCache) {
+          const ek = c.entry.lineNumber + ":" + c.entry.columnNumber;
+          const n = sampled.get(ek) ?? 0;
+          if (n >= EVAL_SAMPLE) {
+            deferred.push(c);
+            waiting.push(c);
+            continue;
+          }
+          sampled.set(ek, n + 1);
+        }
         const r = viaCache ?? await evalChoice(pc.frame, pc.script, c);
         if (r.ok) ok++;
         lines.push(r.line);
@@ -3214,6 +3229,22 @@ function initManualPanel(ctx) {
         sbOk = sb.ok;
         sbLines = sb.lines.length ? ["", ...sb.lines] : [];
       }
+      if (deferred.length > 0 && !cut && live()) {
+        const filled = /* @__PURE__ */ new Set();
+        for (const cap of table.values()) if (cap.origin === "manual" && cap.captureStatus === "success") filled.add(cap.callLocation.lineNumber + ":" + cap.callLocation.columnNumber);
+        const left = deferred.filter((c) => !filled.has(c.call.lineNumber + ":" + c.call.columnNumber));
+        for (const c of left) {
+          if (!live()) {
+            cut = true;
+            break;
+          }
+          const r = await evalChoice(pc.frame, pc.script, c);
+          if (r.ok) ok++;
+          lines.push(r.line);
+          setResult("沙箱没补出的调用，逐个求值：" + lines.length + " …");
+        }
+        if (deferred.length > left.length) lines.push("（当前函数另有 " + (deferred.length - left.length) + " 个调用由已核对的沙箱补出，没有在页面里逐个求值）");
+      }
       let evLines = [];
       if (!cut && live() && ctx.setEvalEvidence) {
         const ev = await evalEvidence(pc.frame, pc.script, perPause, trustedSandbox);
@@ -3271,6 +3302,7 @@ function initManualPanel(ctx) {
         if (!seen.has(name) && s.type !== "global" && s.type !== "script") {
           seen.add(name);
           shown.push({ name, text: inlineText(v) });
+          if (fields) for (const [k, fv] of Object.entries(fields)) shown.push({ name: name + "." + k, text: fieldText(fv) });
         }
       }
     }
@@ -3357,6 +3389,10 @@ function initManualPanel(ctx) {
     ctx.showBranches(script.url, { notes: shown, dims });
     if (notes.length === 0) return ["分支走向：断点所在函数里，断点之前没有这一次一定执行过的分支。"];
     return ["分支走向（这一次调用；确定的在两栏把没走的块变暗，推测的不变暗，其他分支照原样保留）：", ...lines, ...rep.notes.length > notes.length ? ["  …另有 " + (rep.notes.length - notes.length) + " 处"] : []];
+  }
+  function fieldText(v) {
+    if (/^-?\d+(\.\d+)?$/.test(v) || v === "true" || v === "false") return v;
+    return JSON.stringify(v.length > 60 ? v.slice(0, 60) + "…" : v);
   }
   function inlineText(v) {
     if (v.type === "string") {
@@ -4115,16 +4151,32 @@ async function restoreLastPick(script, li) {
     setStatus("已选中这个网站上次分析的文件：" + shortUrl(url));
   }
 }
-async function saveScriptsToCache() {
+const CACHE_MAX_RECOVERED_CHARS = 1e6;
+const CACHE_MAX_TRANSFORMS = 5e3;
+let saveCacheTimer = null;
+function saveScriptsToCache() {
+  if (saveCacheTimer !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    saveCacheTimer = window.setTimeout(() => {
+      saveCacheTimer = null;
+      saveScriptsToCacheNow().catch(() => {
+      }).finally(resolve);
+    }, 1e3);
+  });
+}
+async function saveScriptsToCacheNow() {
   const key = await getCacheKey();
-  const data = scripts.map((s) => ({
-    url: s.url,
-    source: s.source,
-    size: s.size,
-    recovered: s.recovered ?? null,
-    transforms: s.transforms || null,
-    stats: s.stats || null
-  }));
+  const data = scripts.map((s) => {
+    const small = (s.recovered ?? "").length <= CACHE_MAX_RECOVERED_CHARS && (s.transforms?.length ?? 0) <= CACHE_MAX_TRANSFORMS;
+    return {
+      url: s.url,
+      source: s.source,
+      size: s.size,
+      recovered: small ? s.recovered ?? null : null,
+      transforms: small ? s.transforms || null : null,
+      stats: small ? s.stats || null : null
+    };
+  });
   await chrome.storage.local.set({
     [key]: {
       scripts: data,
@@ -4589,7 +4641,8 @@ function callSandbox(method, params) {
       return;
     }
     const ch = new MessageChannel();
-    const timer = setTimeout(() => reject2(new Error("Sandbox 超时 (60s)")), 6e4);
+    const limit = method === "restore-view" || method === "sandbox-decode" ? 3e5 : 6e4;
+    const timer = setTimeout(() => reject2(new Error("Sandbox 超时 (" + limit / 1e3 + "s)")), limit);
     ch.port1.onmessage = (e) => {
       clearTimeout(timer);
       if (e.data.error) reject2(new Error(e.data.error));
@@ -4963,7 +5016,17 @@ function decorateInline() {
       }
       if (needInline) {
         let k = 0;
+        for (const m of text.matchAll(/(^|[^\w$.])([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)/g)) {
+          const shown = m[2] + "." + m[3];
+          if (used.has(shown)) continue;
+          const v = ip.map.get((rn?.get(m[2]) ?? m[2]) + "." + m[3]);
+          if (v === void 0) continue;
+          used.add(shown);
+          parts.push(shown + " = " + v);
+          if (++k >= INLINE_MAX) break;
+        }
         for (const m of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
+          if (k >= INLINE_MAX) break;
           const shown = m[0];
           if (used.has(shown) || m.index > 0 && text[m.index - 1] === ".") continue;
           const v = ip.map.get(rn?.get(shown) ?? shown);
@@ -6169,8 +6232,26 @@ function runValidation() {
   return report;
 }
 let valStatsTimer = null;
+const HEAVY_STATS_RECORDS = 5e3;
+let valStatsPending = false;
+const capPaneVisible = () => {
+  const pane = document.querySelector(".dock-pane[data-pane=capture]");
+  const dock = document.getElementById("dock");
+  return !!pane && !pane.hidden && dock?.dataset.open === "true";
+};
+document.querySelector(".dock-tab[data-pane=capture]")?.addEventListener("click", () => {
+  if (valStatsPending) {
+    valStatsPending = false;
+    scheduleValidationStats();
+  }
+});
 function scheduleValidationStats() {
   if (valStatsTimer !== null) return;
+  const heavy = capTable.size + (manualPanel ? manualPanel.getCaptures().length : 0) > HEAVY_STATS_RECORDS;
+  if (heavy && !capPaneVisible()) {
+    valStatsPending = true;
+    return;
+  }
   valStatsTimer = window.setTimeout(() => {
     valStatsTimer = null;
     try {
@@ -6276,7 +6357,7 @@ manualPanel = initManualPanel({
       }
     };
     applyWaiters.push(finish);
-    setTimeout(() => finish("自动应用超时（60 秒）"), 6e4);
+    setTimeout(() => finish("自动应用超时（5 分钟）"), 3e5);
     btnCapApply.click();
   })
 });
