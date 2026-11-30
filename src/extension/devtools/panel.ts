@@ -21,6 +21,7 @@ import { initManualPanel, type ManualPanel } from './manual-panel.js';
 import { lineStartOffsets } from '../../core/generator.js';
 import { highlightLines, highlightLinesFrom, HIGHLIGHT_START } from './highlight.js';
 import { startDrag } from './drag-shield.js';
+import { recordFieldObservations, observedConstantFields, type FieldObservation, type ObservedField } from '../../core/observed-fields.js';
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
 import { DecoderAnalysisClient, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { makeScope, type ScopeSummary } from '../debugger/capture-scope.js';
@@ -521,7 +522,7 @@ async function refreshRestoredViewInner(script: Script, seq: number, rt?: Runtim
   const runtime = rt ?? await runtimeForView(script);
   const fixedUsed = fixedValuesFor(script);
   // 第 3 项：断点时为 eval 字符串里的调用查到的值（页面缓存或已核对的沙箱），用于 eval 后面的注释
-  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, readableNames: readableNamesOn() });
+  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url) });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   (script as any)._recoveredOrigins = view.lineOrigins;
@@ -854,6 +855,8 @@ const structuralByUrl = new Map<string, Map<number, StructuralItem>>();
 let semanticRefresh: ReturnType<typeof setTimeout> | null = null;
 
 function clearSemanticEvidence(): void {
+  fieldObsByUrl.clear();
+  observedKeyByUrl.clear();
   pauseSnaps.length = 0;
   wireRequests.length = 0;
   nameEvidenceByUrl.clear();
@@ -938,7 +941,25 @@ function recordWireRequest(entry: any): void {
 }
 
 /** 断点处的变量值（manual-panel 已对到原文声明）：留作对照，并与已经发出的请求比一遍；返回新增的证据条数 */
-function recordPauseValues(url: string, data: { values: ResolvedPauseValue[]; structural: StructuralItem[] }): number {
+/**
+ * 对象字段的累计观测（observed-fields.ts）：按脚本 URL，跨多次暂停；页面刷新或清理缓存时清空。
+ * 同一个字段在至少 2 次不同的暂停里读到同一个值（且从没读到别的值）时，右栏把读取换成常量（2026-11-30 用户：baseURL 这种定值自己定义一下）
+ */
+const fieldObsByUrl = new Map<string, Map<string, FieldObservation>>();
+const observedKeyByUrl = new Map<string, string>();
+function observedFieldsFor(url: string): ObservedField[] {
+  const acc = fieldObsByUrl.get(url);
+  return acc ? observedConstantFields(acc) : [];
+}
+
+function recordPauseValues(url: string, data: { values: ResolvedPauseValue[]; structural: StructuralItem[]; pause?: number }): number {
+  if (typeof data.pause === 'number') {
+    let acc = fieldObsByUrl.get(url);
+    if (!acc) { acc = new Map(); fieldObsByUrl.set(url, acc); }
+    recordFieldObservations(acc, data.pause, data.values);
+    const key = observedFieldsFor(url).map((f) => f.declStart + '|' + f.field + '|' + f.pauses).join(',');
+    if (key !== (observedKeyByUrl.get(url) ?? '')) { observedKeyByUrl.set(url, key); scheduleSemanticRefresh(url); }
+  }
   const values = data.values;
   let st = structuralByUrl.get(url);
   if (!st) { st = new Map(); structuralByUrl.set(url, st); }

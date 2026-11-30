@@ -41,6 +41,7 @@ import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from
 import { applySemanticNames, moveNotesToLineEnd, type SemanticPlanItem } from './semantic-names.js';
 import { apiRoleNames, isFixedBinding } from './api-roles.js';
 import { applyReadableNames } from './readable-names.js';
+import type { ObservedField } from './observed-fields.js';
 import { getScriptAst } from './capture-validation.js';
 
 export type RestoredViewRule =
@@ -57,7 +58,8 @@ export type RestoredViewRule =
   | 'semantic-name'
   | 'fixed-value'
   | 'unused-alias'
-  | 'readable-name';
+  | 'readable-name'
+  | 'observed-constant';
 
 export interface RestoredViewChange {
   kind: 'runtime' | 'static';
@@ -131,7 +133,7 @@ interface RawChange {
   replaced: string;
 }
 
-export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' }[]; readableNames?: boolean } = {}): Promise<RestoredView> {
+export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' }[]; readableNames?: boolean; observedFields?: ObservedField[] } = {}): Promise<RestoredView> {
   const source = script.source;
   const sourceHash = await computeScriptHash(source);
 
@@ -334,6 +336,71 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
         const pos = toLineCol(origLines, a.declStart);
         changes.push({ kind: 'runtime', rule: 'fixed-value', line: pos.line, column: pos.column, exact: true, original: a.name, replaced: '定值（断点时读到），' + a.count + ' 处读取换成了' + (a.constName ? '常量 ' + a.constName + '（值太长，单独声明）' : '值') });
       }
+    }
+  }
+
+  // 3a'. 2026-11-30 用户：「baseURL 这种经常出现、比较长的，反正是个定值，可以自己定义一下」。多次断点读到同一个值的对象字段
+  // （observed-fields.ts：至少 2 次不同的暂停、值完全相同、从没读到别的值、不少于 6 个字符的非数字字符串），而且所在函数里没有给这个字段赋值：
+  // 在函数体开头声明 const 常量，读取处换成它。按观测推断，不是证明，常量声明的注释里写明读到几次
+  if (opts.observedFields && opts.observedFields.length) {
+    const byDecl = new Map<number, ObservedField[]>();
+    for (const f of opts.observedFields) { const l = byDecl.get(f.declStart) ?? []; l.push(f); byDecl.set(f.declStart, l); }
+    const usedNames = new Set<string>();
+    t.traverseFast(ast as any, (n: any) => { if (t.isIdentifier(n)) usedNames.add(n.name); });
+    const constName = (field: string): string => {
+      const base = field.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^A-Za-z0-9_$]/g, '_').toUpperCase();
+      let name = /^[A-Z_$]/.test(base) ? base : '_' + base;
+      for (let k = 2; usedNames.has(name); k++) name = base + '_' + k;
+      usedNames.add(name);
+      return name;
+    };
+    const applied: { declStart: number; name: string; field: string; constName: string; count: number; pauses: number }[] = [];
+    const skipped: { declStart: number; name: string; field: string; reason: string }[] = [];
+    traverse(ast as any, {
+      Scope(q: any) {
+        for (const b of Object.values(q.scope.bindings) as any[]) {
+          const st = b.identifier.start;
+          if (typeof st !== 'number') continue;
+          const o = mapStart(st);
+          const fields = o.exact ? byDecl.get(o.offset) : undefined;
+          if (!fields) continue;
+          byDecl.delete(o.offset);
+          const fnPath = b.scope.getFunctionParent()?.path;
+          const body = fnPath?.get('body');
+          if (!fnPath || !body || !body.isBlockStatement()) continue;
+          for (const f of fields) {
+            const reads: any[] = [];
+            let written = false;
+            for (const r of b.referencePaths) {
+              const m = r.parentPath;
+              if (!m?.isMemberExpression() || m.node.object !== r.node) continue;
+              const key = !m.node.computed && t.isIdentifier(m.node.property) ? m.node.property.name : m.node.computed && t.isStringLiteral(m.node.property) ? m.node.property.value : null;
+              if (key !== f.field) continue;
+              const up = m.parentPath;
+              const isWrite = (up?.isAssignmentExpression() && up.node.left === m.node) || up?.isUpdateExpression() || (up?.isUnaryExpression({ operator: 'delete' })) || (up?.isForXStatement() && up.node.left === m.node);
+              if (isWrite) { written = true; break; }
+              reads.push(m);
+            }
+            // 变量本身被重新赋值（换成了别的对象）也不算定值
+            if (written || b.constantViolations.length > 0) { skipped.push({ declStart: o.offset, name: b.identifier.name, field: f.field, reason: written ? '函数里给这个字段赋了值' : '变量被重新赋值' }); continue; }
+            if (reads.length === 0) continue;
+            const name = constName(f.field);
+            const decl = t.variableDeclaration('const', [t.variableDeclarator(t.identifier(name), t.stringLiteral(f.value))]);
+            t.addComment(decl, 'trailing', ' ' + b.identifier.name + '.' + f.field + '：' + f.pauses + ' 次断点读到的值都相同（按观测当作定值，不是证明）', true);
+            (body as any).unshiftContainer('body', decl);
+            for (const m of reads) m.replaceWith(t.identifier(name));
+            applied.push({ declStart: o.offset, name: b.identifier.name, field: f.field, constName: name, count: reads.length, pauses: f.pauses });
+          }
+        }
+      },
+    } as any);
+    for (const a of applied) {
+      const pos = toLineCol(origLines, a.declStart);
+      changes.push({ kind: 'runtime', rule: 'observed-constant', line: pos.line, column: pos.column, exact: true, original: a.name + '.' + a.field, replaced: '常量 ' + a.constName + '（' + a.pauses + ' 次断点读到的值都相同），' + a.count + ' 处读取换成了它' });
+    }
+    for (const k of skipped) {
+      const pos = toLineCol(origLines, k.declStart);
+      changes.push({ kind: 'runtime', rule: 'observed-constant', line: pos.line, column: pos.column, exact: true, original: k.name + '.' + k.field, replaced: '不当作定值：' + k.reason });
     }
   }
 

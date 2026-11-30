@@ -3379,7 +3379,7 @@ function initManualPanel(ctx) {
     } catch {
       structural = [];
     }
-    const matched = ctx.setPauseValues(script.url, { values: resolved, structural });
+    const matched = ctx.setPauseValues(script.url, { values: resolved, structural, pause: pauseGen });
     if (resolved.length === 0 && structural.length === 0) return null;
     return "变量语义命名：断点处 " + resolved.length + " 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名" + (matched ? "，已对上 " + matched + " 处" : "") + "）" + (structural.length ? "；" + structural.length + " 个变量按代码结构推测名字（" + structural.slice(0, 6).map((x) => x.original + " → " + x.name).join("、") + (structural.length > 6 ? " …" : "") + "）" : "");
   }
@@ -3819,6 +3819,32 @@ function highlightLinesFrom(lines, start) {
     out.push(html);
   }
   return { html: out, state: { mode, prevEndsExpr, prevWasDot } };
+}
+const OBSERVED_MIN_PAUSES = 2;
+const OBSERVED_MIN_LENGTH = 6;
+function recordFieldObservations(acc, pause, values) {
+  for (const v of values) {
+    if (!v.fields) continue;
+    for (const [field, value] of Object.entries(v.fields)) {
+      const k = v.declStart + "|" + field;
+      const e = acc.get(k);
+      if (!e) acc.set(k, { declStart: v.declStart, field, value, pauses: /* @__PURE__ */ new Set([pause]), conflict: false });
+      else {
+        if (e.value !== value) e.conflict = true;
+        e.pauses.add(pause);
+      }
+    }
+  }
+}
+function observedConstantFields(acc) {
+  const out = [];
+  for (const e of acc.values()) {
+    if (e.conflict || e.pauses.size < OBSERVED_MIN_PAUSES) continue;
+    if (e.value.length < OBSERVED_MIN_LENGTH || /^-?\d+(\.\d+)?$/.test(e.value) || e.value === "true" || e.value === "false") continue;
+    if (!/^[A-Za-z_$][\w$]*$/.test(e.field)) continue;
+    out.push({ declStart: e.declStart, field: e.field, value: e.value, pauses: e.pauses.size });
+  }
+  return out.sort((a, b) => a.declStart - b.declStart || a.field.localeCompare(b.field));
 }
 const MAX_QUEUE = 64;
 const TIMEOUT_MS = 10 * 60 * 1e3;
@@ -4545,7 +4571,7 @@ async function refreshRestoredView(script, rt) {
 async function refreshRestoredViewInner(script, seq, rt) {
   const runtime = rt ?? await runtimeForView(script);
   const fixedUsed = fixedValuesFor(script);
-  const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, readableNames: readableNamesOn() });
+  const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url) });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   script._recoveredOrigins = view.lineOrigins;
@@ -4829,6 +4855,8 @@ const nameEvidenceByUrl = /* @__PURE__ */ new Map();
 const structuralByUrl = /* @__PURE__ */ new Map();
 let semanticRefresh = null;
 function clearSemanticEvidence() {
+  fieldObsByUrl.clear();
+  observedKeyByUrl.clear();
   pauseSnaps.length = 0;
   wireRequests.length = 0;
   nameEvidenceByUrl.clear();
@@ -4908,7 +4936,26 @@ function recordWireRequest(entry) {
   if (wireRequests.length > MAX_WIRE) wireRequests.shift();
   for (const snap of pauseSnaps) addNameEvidence(snap.url, matchPauseValues(snap.id, snap.values, label, fields));
 }
+const fieldObsByUrl = /* @__PURE__ */ new Map();
+const observedKeyByUrl = /* @__PURE__ */ new Map();
+function observedFieldsFor(url) {
+  const acc = fieldObsByUrl.get(url);
+  return acc ? observedConstantFields(acc) : [];
+}
 function recordPauseValues(url, data) {
+  if (typeof data.pause === "number") {
+    let acc = fieldObsByUrl.get(url);
+    if (!acc) {
+      acc = /* @__PURE__ */ new Map();
+      fieldObsByUrl.set(url, acc);
+    }
+    recordFieldObservations(acc, data.pause, data.values);
+    const key = observedFieldsFor(url).map((f) => f.declStart + "|" + f.field + "|" + f.pauses).join(",");
+    if (key !== (observedKeyByUrl.get(url) ?? "")) {
+      observedKeyByUrl.set(url, key);
+      scheduleSemanticRefresh(url);
+    }
+  }
   const values = data.values;
   let st = structuralByUrl.get(url);
   if (!st) {

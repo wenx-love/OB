@@ -2740,6 +2740,78 @@ async function buildRestoredView(script, dry, opts = {}) {
       }
     }
   }
+  if (opts.observedFields && opts.observedFields.length) {
+    const byDecl = /* @__PURE__ */ new Map();
+    for (const f of opts.observedFields) {
+      const l = byDecl.get(f.declStart) ?? [];
+      l.push(f);
+      byDecl.set(f.declStart, l);
+    }
+    const usedNames = /* @__PURE__ */ new Set();
+    libExports.traverseFast(ast, (n) => {
+      if (libExports.isIdentifier(n)) usedNames.add(n.name);
+    });
+    const constName = (field) => {
+      const base = field.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9_$]/g, "_").toUpperCase();
+      let name = /^[A-Z_$]/.test(base) ? base : "_" + base;
+      for (let k = 2; usedNames.has(name); k++) name = base + "_" + k;
+      usedNames.add(name);
+      return name;
+    };
+    const applied = [];
+    const skipped = [];
+    traverse$3(ast, {
+      Scope(q) {
+        for (const b of Object.values(q.scope.bindings)) {
+          const st = b.identifier.start;
+          if (typeof st !== "number") continue;
+          const o = mapStart(st);
+          const fields = o.exact ? byDecl.get(o.offset) : void 0;
+          if (!fields) continue;
+          byDecl.delete(o.offset);
+          const fnPath = b.scope.getFunctionParent()?.path;
+          const body = fnPath?.get("body");
+          if (!fnPath || !body || !body.isBlockStatement()) continue;
+          for (const f of fields) {
+            const reads = [];
+            let written = false;
+            for (const r of b.referencePaths) {
+              const m = r.parentPath;
+              if (!m?.isMemberExpression() || m.node.object !== r.node) continue;
+              const key = !m.node.computed && libExports.isIdentifier(m.node.property) ? m.node.property.name : m.node.computed && libExports.isStringLiteral(m.node.property) ? m.node.property.value : null;
+              if (key !== f.field) continue;
+              const up = m.parentPath;
+              const isWrite = up?.isAssignmentExpression() && up.node.left === m.node || up?.isUpdateExpression() || up?.isUnaryExpression({ operator: "delete" }) || up?.isForXStatement() && up.node.left === m.node;
+              if (isWrite) {
+                written = true;
+                break;
+              }
+              reads.push(m);
+            }
+            if (written || b.constantViolations.length > 0) {
+              skipped.push({ declStart: o.offset, name: b.identifier.name, field: f.field, reason: written ? "函数里给这个字段赋了值" : "变量被重新赋值" });
+              continue;
+            }
+            if (reads.length === 0) continue;
+            const name = constName(f.field);
+            const decl = libExports.variableDeclaration("const", [libExports.variableDeclarator(libExports.identifier(name), libExports.stringLiteral(f.value))]);
+            libExports.addComment(decl, "trailing", " " + b.identifier.name + "." + f.field + "：" + f.pauses + " 次断点读到的值都相同（按观测当作定值，不是证明）", true);
+            body.unshiftContainer("body", decl);
+            for (const m of reads) m.replaceWith(libExports.identifier(name));
+            applied.push({ declStart: o.offset, name: b.identifier.name, field: f.field, constName: name, count: reads.length, pauses: f.pauses });
+          }
+        }
+      }
+    });
+    for (const a of applied) {
+      const pos = toLineCol(origLines, a.declStart);
+      changes.push({ kind: "runtime", rule: "observed-constant", line: pos.line, column: pos.column, exact: true, original: a.name + "." + a.field, replaced: "常量 " + a.constName + "（" + a.pauses + " 次断点读到的值都相同），" + a.count + " 处读取换成了它" });
+    }
+    for (const k of skipped) {
+      const pos = toLineCol(origLines, k.declStart);
+      changes.push({ kind: "runtime", rule: "observed-constant", line: pos.line, column: pos.column, exact: true, original: k.name + "." + k.field, replaced: "不当作定值：" + k.reason });
+    }
+  }
   const conditionTexts = {};
   traverse$3(ast, {
     "IfStatement|ConditionalExpression|LogicalExpression|SwitchStatement|SwitchCase"(q) {
@@ -3197,7 +3269,7 @@ window.addEventListener("message", async (event) => {
       const formatted = generateCodeWithLineOrigins(ast, params.code, { indent: "    " });
       port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins } });
     } else if (method === "restore-view") {
-      const view = await buildRestoredView(params.script, params.dryRunResult ?? null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [], semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [], fixedValues: Array.isArray(params.fixedValues) ? params.fixedValues : [], readableNames: params.readableNames === true });
+      const view = await buildRestoredView(params.script, params.dryRunResult ?? null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [], semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [], fixedValues: Array.isArray(params.fixedValues) ? params.fixedValues : [], readableNames: params.readableNames === true, observedFields: Array.isArray(params.observedFields) ? params.observedFields : [] });
       port.postMessage({ result: view });
     } else if (method === "sandbox-decode") {
       const t0 = performance.now();
