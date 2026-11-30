@@ -1,0 +1,138 @@
+// AR 行独立复核：同起点嵌套调用定位 + 包装函数 return 前别名声明。
+// 不改 src/；每个可执行用例都在 node:vm 里比较原文和替换后的结果。
+//
+// Run: npx vitest run test/ar-review.test.ts
+import { describe, it, expect } from 'vitest';
+import vm from 'node:vm';
+import { parseCode } from '../src/core/parser.js';
+import { generateCode } from '../src/core/generator.js';
+import { findCallPathsAt } from '../src/core/ast-locate.js';
+import { inlineReadOnlyObjects } from '../src/core/transforms/read-only-objects.js';
+import { applyVerifiedReplacements } from '../src/core/verified-replacer.js';
+import { computeScriptHash } from '../src/core/hash-utils.js';
+import type { ReplacementCandidate } from '../src/core/replacement-dryrun.js';
+
+const NL = String.fromCharCode(10);
+const posAt = (source: string, needle: string, nth = 0) => {
+  let index = -1;
+  for (let i = 0; i <= nth; i++) index = source.indexOf(needle, index + 1);
+  if (index < 0) throw new Error('needle not found: ' + needle);
+  const before = source.slice(0, index).split(NL);
+  return { index, pos: { lineNumber: before.length - 1, columnNumber: before[before.length - 1].length } };
+};
+
+const inline = (source: string) => {
+  const ast = parseCode(source);
+  const r = inlineReadOnlyObjects(ast);
+  return { code: generateCode(ast), ...r };
+};
+const run = (code: string): string => {
+  try { return 'ok:' + String(vm.runInNewContext(code, {}, { timeout: 500 })); }
+  catch (e: any) { return 'throw:' + String(e && e.message ? e.message : e).replace(/\S+ is not a function/, 'X is not a function'); }
+};
+const wrap = (props: string, body: string) => [
+  '(function (arg) {',
+  '  var dec = function (n) { return "s" + n; }, O = { ' + props + ' };',
+  '  var trace = [];',
+  body,
+  '  return trace.join(",");',
+  '})("A")',
+].join(NL);
+
+async function candidate(source: string, start: number, end: number, callText: string, value: string, functionName = 'dec'): Promise<ReplacementCandidate> {
+  return {
+    groupId: 'g', functionName, scriptId: 's1', scriptUrl: 'http://test/s1.js', scriptHash: await computeScriptHash(source),
+    position: posAt(source, callText).pos, start, end, callText, before: 'CallExpression', after: 'StringLiteral',
+    replacement: JSON.stringify(value), value, parentType: 'VariableDeclarator', observations: 2, notes: [],
+    textKeyConflicts: [], callLocationsTruncated: false,
+  };
+}
+const dry = (c: ReplacementCandidate) => ({ candidates: [c], rejections: [], summary: { candidates: 1, rejections: 0, byReason: {} } });
+const script = (source: string) => ({ scriptId: 's1', url: 'http://test/s1.js', source, startLine: 0, startColumn: 0 });
+
+describe('AR 行：同一起点多层调用', () => {
+  it('dec(0).toString()：只留被调用者是标识符的里层；外层候选按范围拒绝', async () => {
+    const source = 'var s = dec(0).toString();';
+    const ast = parseCode(source);
+    const inner = posAt(source, 'dec(0)');
+    const outer = posAt(source, 'dec(0).toString()');
+    const hits = findCallPathsAt(ast, inner.pos);
+    expect(hits).toHaveLength(1);
+    expect(hits[0].path.node.callee).toMatchObject({ type: 'Identifier', name: 'dec' });
+    expect(hits[0].path.node.start).toBe(inner.index);
+    const c = await candidate(source, outer.index, outer.index + 'dec(0).toString()'.length, 'dec(0).toString()', 'A');
+    // position 指向外层起点，但 start/end 也是外层；收窄后对应里层，范围不一致必须拒绝。
+    const r = await applyVerifiedReplacements(dry({ ...c, position: inner.pos }), script(source));
+    expect(r.code).toBe(source);
+    expect(r.rejected.map((x) => x.reasons[0].code)).toEqual(['ast-range-mismatch']);
+  });
+
+  it('dec(0)[dec(1)]("|")：计算成员外层不抢先，内层两个解码调用各自可定位', () => {
+    const source = 'var o = dec(0)[dec(1)]("|");';
+    const ast = parseCode(source);
+    const zero = posAt(source, 'dec(0)');
+    const one = posAt(source, 'dec(1)');
+    const h0 = findCallPathsAt(ast, zero.pos);
+    const h1 = findCallPathsAt(ast, one.pos);
+    expect(h0).toHaveLength(1);
+    expect(h0[0].path.node.callee).toMatchObject({ type: 'Identifier', name: 'dec' });
+    expect(h1).toHaveLength(1);
+    expect(h1[0].path.node.arguments[0]).toMatchObject({ type: 'NumericLiteral', value: 1 });
+  });
+
+  it('(0, dec)(0)(1)：两层被调用者都不是标识符时仍保守返回全部，不挑一层', () => {
+    const source = 'var s = (0, dec)(0)(1);';
+    const ast = parseCode(source);
+    const at = posAt(source, '(0, dec)(0)');
+    const hits = findCallPathsAt(ast, at.pos);
+    expect(hits.length).toBeGreaterThanOrEqual(2);
+    expect(hits.some((h) => h.path.node.callee.type === 'Identifier')).toBe(false);
+  });
+});
+
+describe('AR 行：包装函数 return 前的别名声明', () => {
+  it('正例：外层 var、函数声明、参数和局部 var 别名可去掉，内联后执行一致', () => {
+    const source = [
+      'function gdec(n) { return "g" + n; }',
+      '(function (arg) {',
+      '  var dec = gdec, O = {',
+      '    compare: function (a, b) { var t = dec; return a !== b; },',
+      '    add: function (a, b) { var t = gdec, u; return a + b; },',
+      '    call: function (f, x) { var t = f, u = t; return f(x); },',
+      '  };',
+      '  return [O.compare("x", "y"), O.add(arg, 1), O.call(String, 2)].join(",");',
+      '})("A")',
+    ].join(NL);
+    const r = inline(source);
+    expect(r.applied.filter((a: any) => a.kind === 'object-proxy-call')).toHaveLength(3);
+    expect(run(r.code)).toBe(run(source));
+  });
+
+  it('反例：别名读到未声明的全局名、let 暂时性死区或全局 getter 时不内联', () => {
+    const cases = [
+      ['f: function (a, b) { var t = notDeclared; return a + b; }', 'O.f(1, 2)', ''],
+      ['f: function (a, b) { var t = late; return a + b; }', '(function () { try { return O.f(1, 2); } catch (e) { return e.name; } })()', 'let late = 1;'],
+      ['f: function (a, b) { var t = sideEffect; return a + b; }', 'O.f(1, 2)', 'var hits = 0; Object.defineProperty(globalThis, "sideEffect", { get: function () { hits++; return 1; } });'],
+    ];
+    for (const [props, call, pre] of cases) {
+      const source = [pre, '(function (arg) {', '  var dec = function (n) { return n; }, O = { ' + props + ' };', '  return String(' + call + ');', '})("A")'].join(NL);
+      const r = inline(source);
+      expect(r.applied.filter((a: any) => a.kind === 'object-proxy-call')).toHaveLength(0);
+      expect(run(r.code)).toBe(run(source));
+    }
+  });
+
+  it('反例：别名被 return 使用、别名与参数同名、初值是成员读取时不内联', () => {
+    const cases = [
+      'f: function (a, b) { var t = dec; return t(a) + b; }',
+      'f: function (a, b) { var a = arg; return a + b; }',
+      'f: function (a, b) { var t = dec.x; return a + b; }',
+    ];
+    for (const props of cases) {
+      const source = ['(function (arg) {', '  var dec = function (n) { return n; }, O = { ' + props + ' };', '  return String(O.f(1, 2));', '})("A")'].join(NL);
+      const r = inline(source);
+      expect(r.applied.filter((a: any) => a.kind === 'object-proxy-call')).toHaveLength(0);
+      expect(run(r.code)).toBe(run(source));
+    }
+  });
+});

@@ -54,7 +54,8 @@ export type RestoredViewRule =
   | 'object-proxy-call'
   | 'eval-annotation'
   | 'semantic-name'
-  | 'fixed-value';
+  | 'fixed-value'
+  | 'unused-alias';
 
 export interface RestoredViewChange {
   kind: 'runtime' | 'static';
@@ -226,6 +227,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     passes++;
     if (raws.length === before && dispatches.applied.length === 0) break;
   }
+  removeUnusedAliases(ast, raws);
   guardDirectivePrologues(ast);
 
   // 3. eval("…") 字符串里的代码：在 eval 后面加注释显示，能证明的解码调用换成已验证的值（eval 本身不动）
@@ -399,6 +401,51 @@ function toLineCol(starts: number[], offset: number): { line: number; column: nu
 const compactCode = (node: t.Node) => generate(node as any, { compact: true }).code;
 
 /** 在替换前记下节点（或最近有位置的祖先）的派生源码区间 */
+/**
+ * 2026-11-30 用户：「var _0xfa76e0 = _0x28f994 好像没有用了」。解码调用全部换成值以后，函数里的解码函数别名声明不再被用到，删掉。
+ * 只删能证明删掉不改变行为的：函数作用域里的 var（全局 var 是 window 的属性，别的脚本可能读）；
+ * 删之前已没有任何引用，也没有重新赋值；初值缺省或是一个名字，这个名字是参数或解析到 var / 函数声明 / 参数绑定
+ * （读取不抛错、不触发 getter；let / const / class 有暂时性死区，未声明的名字会抛错，都不删）；
+ * 所在函数里没有 eval、with（eval 字符串里的代码可能用到这个名字，作用域分析看不到）；声明在语句列表里（for 头部的不动）。
+ * 删掉一个后，它的初值名字可能也没人用了，所以重复到没有可删的为止。
+ */
+function removeUnusedAliases(ast: File, out: RawChange[]): void {
+  for (let round = 0; round < 10; round++) {
+    (traverse as any).cache?.clear?.();
+    const victims: any[] = [];
+    traverse(ast as any, {
+      VariableDeclarator(path: any) {
+        const id = path.node.id;
+        const init = path.node.init;
+        const decl = path.parentPath;
+        if (!t.isIdentifier(id) || !decl?.isVariableDeclaration({ kind: 'var' }) || typeof decl.listKey !== 'string') return;
+        if (init != null && !t.isIdentifier(init)) return;
+        const b = path.scope.getBinding(id.name);
+        if (!b || b.path !== path || b.kind !== 'var' || b.referenced || b.constantViolations.length > 0) return;
+        const fnScope = b.scope;
+        if (fnScope.path.isProgram() || !fnScope.path.isFunction()) return;
+        if (init) {
+          if (init.name === id.name || init.name === 'arguments') return;
+          const src = path.scope.getBinding(init.name);
+          if (!src || !(src.kind === 'var' || src.kind === 'hoisted' || src.kind === 'param')) return;
+        }
+        let dynamic = false;
+        t.traverseFast(fnScope.block, (n: any) => {
+          if (t.isWithStatement(n) || (t.isIdentifier(n) && n.name === 'eval')) dynamic = true;
+        });
+        if (dynamic) return;
+        victims.push(path);
+      },
+    } as any);
+    if (victims.length === 0) return;
+    for (const path of victims) {
+      if (!path.node) continue;
+      record(path, 'unused-alias', '（删除：' + path.node.id.name + ' 已没有引用）', out);
+      path.remove();
+    }
+  }
+}
+
 function record(path: any, rule: RestoredViewRule, replaced: string, out: RawChange[]): void {
   const n = path.node;
   if (typeof n.start === 'number' && typeof n.end === 'number') {

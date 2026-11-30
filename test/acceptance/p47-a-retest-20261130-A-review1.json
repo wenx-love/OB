@@ -1,0 +1,6735 @@
+{
+  "schema": "ob-recover.a-real-site-retest/1",
+  "runNo": "20261130-A-review1",
+  "cacheMode": "l1",
+  "archive": "run-20261128T0454Z",
+  "sourceSha256": "474a639f2432a1824dacc89498f0c397260f2a11e085535035b60fa326132b91",
+  "pause": {
+    "function": "_0x12a8a3",
+    "case": "\"2\"",
+    "offset": 52530
+  },
+  "baseline": {
+    "run": "j-20261128-06",
+    "correct": 90,
+    "insufficientEvidence": 733,
+    "safeRejection": 0,
+    "falseReplacement": 0,
+    "note": "L1 自动捕获：只替换捕获窗口里执行过的调用"
+  },
+  "pipeline": {
+    "decoderCandidatesHigh": [
+      "_0x374d",
+      "s",
+      "N",
+      "a",
+      "s",
+      "t",
+      "n",
+      "i",
+      "n",
+      "r",
+      "n",
+      "i",
+      "i",
+      "u",
+      "r",
+      "o",
+      "a",
+      "s",
+      "u",
+      "l",
+      "n",
+      "i",
+      "o",
+      "n",
+      "r",
+      "a",
+      "a",
+      "n",
+      "t",
+      "Uploader",
+      "h",
+      "s",
+      "a"
+    ],
+    "callSitesCollected": 847,
+    "rank0": 9,
+    "cutByCap": 0,
+    "pageCacheEntries": 89,
+    "fromCache": 91,
+    "waitingForSandbox": 732,
+    "fromSandbox": 719,
+    "sandbox": [
+      "沙箱（_0x374d）：与 89 个运行时值核对一致，补出 719 个（4779ms）"
+    ],
+    "validation": {
+      "verified": 799
+    },
+    "dryRun": {
+      "candidates": 810,
+      "rejections": {}
+    },
+    "applied": 810,
+    "applyRejections": {},
+    "evalCalls": 2,
+    "evalEvidence": {
+      "sandbox": 2
+    },
+    "elapsedMs": 62732,
+    "phasesMs": {
+      "collectAndSandbox": 55341,
+      "validate": 982,
+      "dryRun": 1807,
+      "restoredView": 4601
+    }
+  },
+  "result": {
+    "referenceSites": 823,
+    "verdicts": {
+      "safe-rejection": 13,
+      "correct": 810
+    },
+    "correctBySource": {
+      "sandbox": 719,
+      "cache-read": 91
+    },
+    "unresolvedReasons": {},
+    "safeRejectionReasons": {
+      "sandbox:in-decoder-setup": 13
+    },
+    "falseReplacements": 0
+  },
+  "staticChanges": {
+    "static-member": 565,
+    "boolean-literal": 325,
+    "verified-call": 810,
+    "fold-literals": 13,
+    "object-proxy-call": 182,
+    "object-constant": 305,
+    "constant-branch": 36,
+    "fixed-dispatch": 4,
+    "semantic-name": 14,
+    "eval-annotation": 2
+  },
+  "provenObjects": [
+    "_0x27a7e9",
+    "_0x153fbb",
+    "_0x3c0da6",
+    "_0x190227",
+    "_0x1a16ee",
+    "_0x259748",
+    "_0x153903"
+  ],
+  "objectRejections": {
+    "eval-or-with": 1,
+    "init-runs-local-code": 2
+  },
+  "dispatchRejections": {},
+  "rightPaneResidual": {
+    "unicodeEscapes": 4,
+    "cjkChars": 1277,
+    "sourceUnicodeEscapes": 4,
+    "decoderLikeCalls": 13,
+    "decoderLikeSamples": [
+      "_0x49481b(850, \"V5]P\")",
+      "_0x49481b(555, \"hoHi\")",
+      "_0x49481b(899, \"kscl\")",
+      "_0x49481b(480, \"uS#T\")",
+      "_0x49481b(614, \"i!6h\")",
+      "_0x49481b(627, \"YNd@\")",
+      "_0x49481b(506, \"C)]h\")",
+      "_0x49481b(658, \"rJMh\")"
+    ],
+    "proxyMemberCalls": 0,
+    "dispatchSplits": 1,
+    "parseError": null
+  },
+  "unresolvedSamples": [],
+  "rows": [
+    {
+      "position": "0:19614",
+      "callText": "_0x49481b(850,\"V5]P\")",
+      "expectCat": "safe-rejection",
+      "verdict": "safe-rejection",
+      "source": null,
+      "reason": "sandbox:in-decoder-setup"
+    },
+    {
+      "position": "0:19649",
+      "callText": "_0x49481b(555,\"hoHi\")",
+      "expectCat": "safe-rejection",
+      "verdict": "safe-rejection",
+      "source": null,
+      "reason": "sandbox:in-decoder-setup"
+    },
+    {
+      "position": "0:19684",
+      "callText": "_0x49481b(899,\"kscl\")",
+      "expectCat": "safe-rejection",
+      "verdict": "safe-rejection",
+      "source": null,
+      "reason": "sandbox:in-decoder-setup"
+    },
+    {
+      "position": "0:19719",
+      "callText": "_0x49481b(480,\"uS#T\")",
+      "expectCat": "safe-rejection",
+      "verdict": "safe-rejection",
+      "source": null,
+      "reason": "sandbox:in-decoder-setup"
+    },
+    {
+      "position": "0:19754",
+      "callText": "_0x49481b(614,\"i!6h\")",
+      "expectCat": "safe-rejection",
+      "verdict": "safe-rejection",
+      "source": null,
+      "reason": "sandbox:in-decoder-setup"
+    },
+    {
+      "position": "0:19790",
+      "callText": "_0x49481b(627,\"YNd@\")",
+      "expectCat": "safe-rejection",
+      "verdict": "safe-rejection",
+      "source": null,
+      "reason": "sandbox:in-decoder-setup"
+    },
+    {
+      "position": "0:19825",
+      "callText": "_0x49481b(506,\"C)]h\")",
+      "expectCat": "safe-rejection",
+      "verdict": "safe-rejection",
+      "source": null,
+      "reason": "sandbox:in-decoder-setup"
+    },
+    {
+      "position": "0:19861",
+      "callText": "_0x49481b(658,\"rJMh\")",
+      "expectCat": "safe-rejection",
+      "verdict": "safe-rejection",
+      "source": null,
+      "reason": "sandbox:in-decoder-setup"
+    },
+    {
+      "position": "0:19897",
+      "callText": "_0x49481b(774,\"rJMh\")",
+      "expectCat": "safe-rejection",
+      "verdict": "safe-rejection",
+      "source": null,
+      "reason": "sandbox:in-decoder-setup"
+    },
+    {
+      "position": "0:19932",
+      "callText": "_0x49481b(447,\"jH2b\")",
+      "expectCat": "safe-rejection",
+      "verdict": "safe-rejection",
+      "source": null,
+      "reason": "sandbox:in-decoder-setup"
+    },
+    {
+      "position": "0:19968",
+      "callText": "_0x49481b(1012,\"jJnQ\")",
+      "expectCat": "safe-rejection",
+      "verdict": "safe-rejection",
+      "source": null,
+      "reason": "sandbox:in-decoder-setup"
+    },
+    {
+      "position": "0:20005",
+      "callText": "_0x49481b(989,\"GCpU\")",
+      "expectCat": "safe-rejection",
+      "verdict": "safe-rejection",
+      "source": null,
+      "reason": "sandbox:in-decoder-setup"
+    },
+    {
+      "position": "0:20041",
+      "callText": "_0x49481b(709,\"gCia\")",
+      "expectCat": "safe-rejection",
+      "verdict": "safe-rejection",
+      "source": null,
+      "reason": "sandbox:in-decoder-setup"
+    },
+    {
+      "position": "0:21302",
+      "callText": "_0x28f994(717,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:21491",
+      "callText": "_0x28f994(991,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:21519",
+      "callText": "_0x28f994(908,\"bI8P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:22322",
+      "callText": "_0x28f994(379,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:22820",
+      "callText": "_0x28f994(927,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:22980",
+      "callText": "_0x28f994(708,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:23203",
+      "callText": "_0x28f994(561,\"Ilzw\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:23231",
+      "callText": "_0x28f994(583,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:23259",
+      "callText": "_0x28f994(1093,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:23420",
+      "callText": "_0x28f994(970,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:23448",
+      "callText": "_0x28f994(963,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:23476",
+      "callText": "_0x28f994(417,\"YNd@\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:23504",
+      "callText": "_0x28f994(817,\"GCpU\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:23532",
+      "callText": "_0x28f994(746,\"bI8P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:23560",
+      "callText": "_0x28f994(610,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:23655",
+      "callText": "_0x28f994(588,\"CMOe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:23683",
+      "callText": "_0x28f994(739,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:23778",
+      "callText": "_0x28f994(491,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:23938",
+      "callText": "_0x28f994(542,\"i!6h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:24031",
+      "callText": "_0x28f994(866,\"Ilzw\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:24073",
+      "callText": "_0x28f994(751,\"C)]h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:24101",
+      "callText": "_0x28f994(543,\"yBNh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:24129",
+      "callText": "_0x28f994(778,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:24157",
+      "callText": "_0x28f994(454,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:24185",
+      "callText": "_0x28f994(1083,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:24214",
+      "callText": "_0x28f994(704,\"jJnQ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:24307",
+      "callText": "_0x28f994(1015,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:24482",
+      "callText": "_0x28f994(367,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:24982",
+      "callText": "_0x28f994(763,\"GCpU\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:25076",
+      "callText": "_0x28f994(599,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:25171",
+      "callText": "_0x28f994(833,\"OchF\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:25278",
+      "callText": "_0x28f994(1116,\"51p5\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:25307",
+      "callText": "_0x28f994(494,\"bI8P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:25349",
+      "callText": "_0x28f994(1100,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:25378",
+      "callText": "_0x28f994(1003,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:25603",
+      "callText": "_0x28f994(607,\"C)]h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:25698",
+      "callText": "_0x28f994(706,\"YR#N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:25726",
+      "callText": "_0x28f994(652,\"OchF\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:25791",
+      "callText": "_0x28f994(612,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:25900",
+      "callText": "_0x28f994(1062,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:25929",
+      "callText": "_0x28f994(428,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:26023",
+      "callText": "_0x28f994(810,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:26051",
+      "callText": "_0x28f994(394,\")VuD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:26079",
+      "callText": "_0x28f994(829,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:26173",
+      "callText": "_0x28f994(769,\"V5]P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:26215",
+      "callText": "_0x28f994(360,\"Ilzw\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:26243",
+      "callText": "_0x28f994(399,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:26271",
+      "callText": "_0x28f994(305,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:26380",
+      "callText": "_0x28f994(740,\"YNd@\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:26408",
+      "callText": "_0x28f994(1079,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:26437",
+      "callText": "_0x28f994(1110,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:26466",
+      "callText": "_0x28f994(395,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:26494",
+      "callText": "_0x28f994(435,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:26589",
+      "callText": "_0x28f994(635,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:26748",
+      "callText": "_0x28f994(618,\"$gmP\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:26990",
+      "callText": "_0x28f994(1053,\"WPX)\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:27019",
+      "callText": "_0x28f994(587,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:27060",
+      "callText": "_0x28f994(761,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:27235",
+      "callText": "_0x28f994(754,\"51p5\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:27360",
+      "callText": "_0x28f994(537,\"gCia\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:27388",
+      "callText": "_0x28f994(425,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:27621",
+      "callText": "_0x28f994(535,\"YNd@\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:27695",
+      "callText": "_0x28f994(770,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:27788",
+      "callText": "_0x28f994(1063,\"$gmP\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:27817",
+      "callText": "_0x28f994(685,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:27845",
+      "callText": "_0x28f994(715,\"4vE2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:27873",
+      "callText": "_0x28f994(958,\"I)Gx\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:27901",
+      "callText": "_0x28f994(300,\"4vE2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:27999",
+      "callText": "_0x28f994(500,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28027",
+      "callText": "_0x28f994(851,\"bI8P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28055",
+      "callText": "_0x28f994(886,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28083",
+      "callText": "_0x28f994(345,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28111",
+      "callText": "_0x28f994(385,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28155",
+      "callText": "_0x28f994(930,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28183",
+      "callText": "_0x28f994(1045,\"AuR2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28212",
+      "callText": "_0x28f994(951,\"3yv$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28240",
+      "callText": "_0x28f994(742,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28311",
+      "callText": "_0x28f994(1089,\"gCia\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28360",
+      "callText": "_0x28f994(400,\"YNd@\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28404",
+      "callText": "_0x28f994(637,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28432",
+      "callText": "_0x28f994(875,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28460",
+      "callText": "_0x28f994(559,\"jH2b\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28488",
+      "callText": "_0x28f994(835,\"4vE2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28516",
+      "callText": "_0x28f994(406,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28576",
+      "callText": "_0x28f994(756,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28604",
+      "callText": "_0x28f994(302,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28655",
+      "callText": "_0x28f994(509,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28683",
+      "callText": "_0x28f994(822,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28744",
+      "callText": "_0x28f994(430,\"i!6h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28772",
+      "callText": "_0x28f994(953,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28815",
+      "callText": "_0x28f994(532,\"i!6h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28843",
+      "callText": "_0x28f994(336,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28871",
+      "callText": "_0x28f994(553,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28927",
+      "callText": "_0x28f994(764,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:28991",
+      "callText": "_0x28f994(441,\"bI8P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29035",
+      "callText": "_0x28f994(451,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29063",
+      "callText": "_0x28f994(438,\"yBNh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29091",
+      "callText": "_0x28f994(823,\"yBNh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29119",
+      "callText": "_0x28f994(800,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29147",
+      "callText": "_0x28f994(665,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29191",
+      "callText": "_0x28f994(592,\"uS#T\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29219",
+      "callText": "_0x28f994(1044,\"9YoY\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29248",
+      "callText": "_0x28f994(999,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29276",
+      "callText": "_0x28f994(980,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29320",
+      "callText": "_0x28f994(928,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29348",
+      "callText": "_0x28f994(824,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29392",
+      "callText": "_0x28f994(719,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29420",
+      "callText": "_0x28f994(926,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29448",
+      "callText": "_0x28f994(525,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29476",
+      "callText": "_0x28f994(347,\"EJZe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29504",
+      "callText": "_0x28f994(776,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29548",
+      "callText": "_0x28f994(551,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29576",
+      "callText": "_0x28f994(703,\"bI8P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29620",
+      "callText": "_0x28f994(508,\"uS#T\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29687",
+      "callText": "_0x28f994(504,\"YNd@\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29738",
+      "callText": "_0x28f994(518,\"Ilzw\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29766",
+      "callText": "_0x28f994(801,\"9YoY\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29807",
+      "callText": "_0x28f994(957,\"jJnQ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29835",
+      "callText": "_0x28f994(611,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29898",
+      "callText": "_0x28f994(750,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29926",
+      "callText": "_0x28f994(885,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29954",
+      "callText": "_0x28f994(1048,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:29983",
+      "callText": "_0x28f994(370,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30043",
+      "callText": "_0x28f994(533,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30071",
+      "callText": "_0x28f994(1001,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30100",
+      "callText": "_0x28f994(1112,\"C)]h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30129",
+      "callText": "_0x28f994(1067,\"GCpU\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30158",
+      "callText": "_0x28f994(910,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30186",
+      "callText": "_0x28f994(863,\"BV(K\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30214",
+      "callText": "_0x28f994(322,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30261",
+      "callText": "_0x28f994(488,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30351",
+      "callText": "_0x28f994(568,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30379",
+      "callText": "_0x28f994(339,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30407",
+      "callText": "_0x28f994(749,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30435",
+      "callText": "_0x28f994(493,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30463",
+      "callText": "_0x28f994(907,\"i!6h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30491",
+      "callText": "_0x28f994(797,\"51p5\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30519",
+      "callText": "_0x28f994(529,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30579",
+      "callText": "_0x28f994(805,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30631",
+      "callText": "_0x28f994(1064,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30673",
+      "callText": "_0x28f994(324,\"BV(K\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30717",
+      "callText": "_0x28f994(1017,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30762",
+      "callText": "_0x28f994(1000,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30807",
+      "callText": "_0x28f994(935,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30851",
+      "callText": "_0x28f994(1113,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30880",
+      "callText": "_0x28f994(659,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30908",
+      "callText": "_0x28f994(594,\"9YoY\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:30987",
+      "callText": "_0x28f994(911,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31015",
+      "callText": "_0x28f994(591,\")VuD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31043",
+      "callText": "_0x28f994(981,\"yBNh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31071",
+      "callText": "_0x28f994(781,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31131",
+      "callText": "_0x28f994(943,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31159",
+      "callText": "_0x28f994(919,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31187",
+      "callText": "_0x28f994(870,\"V5]P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31263",
+      "callText": "_0x28f994(873,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31291",
+      "callText": "_0x28f994(838,\"Ilzw\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31319",
+      "callText": "_0x28f994(775,\"bI8P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31347",
+      "callText": "_0x28f994(924,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31398",
+      "callText": "_0x28f994(966,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31426",
+      "callText": "_0x28f994(812,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31454",
+      "callText": "_0x28f994(1084,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31483",
+      "callText": "_0x28f994(925,\"$gmP\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31550",
+      "callText": "_0x28f994(969,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31610",
+      "callText": "_0x28f994(792,\")VuD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:31638",
+      "callText": "_0x28f994(323,\"9YoY\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:32082",
+      "callText": "_0x28f994(666,\"jH2b\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:32115",
+      "callText": "_0x28f994(341,\"9YoY\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:32148",
+      "callText": "_0x28f994(392,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:32199",
+      "callText": "_0x28f994(560,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:32242",
+      "callText": "_0x28f994(377,\"bI8P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:32379",
+      "callText": "_0x28f994(730,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:32574",
+      "callText": "_0x28f994(840,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:32597",
+      "callText": "_0x28f994(1118,\"YR#N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:32734",
+      "callText": "_0x31babe(1099,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:32778",
+      "callText": "_0x31babe(955,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:32828",
+      "callText": "_0x31babe(380,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:32879",
+      "callText": "_0x31babe(788,\"3yv$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:32912",
+      "callText": "_0x31babe(883,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:32993",
+      "callText": "_0x31babe(421,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33021",
+      "callText": "_0x31babe(459,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33054",
+      "callText": "_0x31babe(645,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33194",
+      "callText": "_0x470c26(352,\"yBNh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33259",
+      "callText": "_0x470c26(640,\"jJnQ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33309",
+      "callText": "_0x470c26(690,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33353",
+      "callText": "_0x470c26(501,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33376",
+      "callText": "_0x470c26(540,\"yBNh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33461",
+      "callText": "_0x28f994(519,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33494",
+      "callText": "_0x28f994(864,\"uS#T\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33527",
+      "callText": "_0x28f994(844,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33550",
+      "callText": "_0x28f994(1108,\"$gmP\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33584",
+      "callText": "_0x28f994(573,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33628",
+      "callText": "_0x28f994(1077,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33668",
+      "callText": "_0x28f994(845,\"4vE2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33727",
+      "callText": "_0x28f994(503,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33760",
+      "callText": "_0x28f994(372,\"gCia\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33807",
+      "callText": "_0x28f994(931,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33860",
+      "callText": "_0x28f994(699,\"I)Gx\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:33995",
+      "callText": "_0x28f994(613,\"9YoY\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34027",
+      "callText": "_0x28f994(1061,\"OchF\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34061",
+      "callText": "_0x28f994(595,\"51p5\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34094",
+      "callText": "_0x28f994(521,\"yBNh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34133",
+      "callText": "_0x28f994(628,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34197",
+      "callText": "_0x28f994(1073,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34231",
+      "callText": "_0x28f994(1028,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34265",
+      "callText": "_0x28f994(359,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34288",
+      "callText": "_0x28f994(986,\"4vE2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34310",
+      "callText": "_0x28f994(589,\"3yv$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34342",
+      "callText": "_0x28f994(806,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34365",
+      "callText": "_0x28f994(881,\"AuR2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34397",
+      "callText": "_0x28f994(961,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34430",
+      "callText": "_0x28f994(1041,\"gCia\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34474",
+      "callText": "_0x28f994(894,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34523",
+      "callText": "_0x28f994(369,\"GCpU\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34545",
+      "callText": "_0x28f994(389,\"i!6h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34597",
+      "callText": "_0x28f994(860,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34636",
+      "callText": "_0x28f994(397,\"WPX)\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34658",
+      "callText": "_0x28f994(390,\"AuR2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34706",
+      "callText": "_0x28f994(1025,\"bI8P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34740",
+      "callText": "_0x28f994(1021,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34764",
+      "callText": "_0x28f994(773,\"gCia\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34786",
+      "callText": "_0x28f994(453,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34818",
+      "callText": "_0x28f994(630,\"V5]P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34841",
+      "callText": "_0x28f994(1117,\")VuD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34874",
+      "callText": "_0x28f994(979,\"jJnQ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34907",
+      "callText": "_0x28f994(337,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34940",
+      "callText": "_0x28f994(1026,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:34964",
+      "callText": "_0x28f994(847,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35006",
+      "callText": "_0x28f994(1080,\")VuD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35030",
+      "callText": "_0x28f994(952,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35052",
+      "callText": "_0x28f994(567,\"$gmP\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35074",
+      "callText": "_0x28f994(779,\"i!6h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35106",
+      "callText": "_0x28f994(714,\"V5]P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35139",
+      "callText": "_0x28f994(357,\"jH2b\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35182",
+      "callText": "_0x28f994(1052,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35248",
+      "callText": "_0x28f994(1068,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35281",
+      "callText": "_0x28f994(728,\"bI8P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35320",
+      "callText": "_0x28f994(556,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35352",
+      "callText": "_0x28f994(474,\"OchF\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35385",
+      "callText": "_0x28f994(539,\"V5]P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35408",
+      "callText": "_0x28f994(442,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35440",
+      "callText": "_0x28f994(330,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35473",
+      "callText": "_0x28f994(1097,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35507",
+      "callText": "_0x28f994(1019,\"3yv$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35541",
+      "callText": "_0x28f994(868,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35574",
+      "callText": "_0x28f994(1119,\"YNd@\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35608",
+      "callText": "_0x28f994(808,\"3yv$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35631",
+      "callText": "_0x28f994(1109,\"yBNh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35687",
+      "callText": "_0x28f994(365,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35709",
+      "callText": "_0x28f994(486,\"3yv$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35741",
+      "callText": "_0x28f994(413,\"51p5\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35784",
+      "callText": "_0x28f994(947,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35817",
+      "callText": "_0x28f994(1016,\"BV(K\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35851",
+      "callText": "_0x28f994(584,\"YR#N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35926",
+      "callText": "_0x28f994(479,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35959",
+      "callText": "_0x28f994(445,\"OchF\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:35992",
+      "callText": "_0x28f994(420,\"i!6h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36015",
+      "callText": "_0x28f994(455,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36047",
+      "callText": "_0x28f994(785,\"WPX)\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36089",
+      "callText": "_0x28f994(1058,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36123",
+      "callText": "_0x28f994(818,\"CMOe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36156",
+      "callText": "_0x28f994(585,\"uS#T\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36189",
+      "callText": "_0x28f994(723,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36212",
+      "callText": "_0x28f994(1091,\"C)]h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36235",
+      "callText": "_0x28f994(672,\"YNd@\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36267",
+      "callText": "_0x28f994(329,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36306",
+      "callText": "_0x28f994(651,\"WPX)\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36328",
+      "callText": "_0x28f994(915,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36360",
+      "callText": "_0x28f994(572,\"CMOe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36393",
+      "callText": "_0x28f994(859,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36416",
+      "callText": "_0x28f994(965,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36448",
+      "callText": "_0x28f994(469,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36524",
+      "callText": "_0x28f994(1013,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36558",
+      "callText": "_0x28f994(655,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36591",
+      "callText": "_0x28f994(988,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36640",
+      "callText": "_0x28f994(903,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36688",
+      "callText": "_0x28f994(862,\"i!6h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36711",
+      "callText": "_0x28f994(976,\"uS#T\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36743",
+      "callText": "_0x28f994(331,\"EJZe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36776",
+      "callText": "_0x28f994(308,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36799",
+      "callText": "_0x28f994(485,\"GCpU\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36847",
+      "callText": "_0x28f994(694,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36880",
+      "callText": "_0x28f994(440,\"BV(K\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36913",
+      "callText": "_0x28f994(432,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36936",
+      "callText": "_0x28f994(609,\"EJZe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:36968",
+      "callText": "_0x28f994(853,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37006",
+      "callText": "_0x28f994(791,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37028",
+      "callText": "_0x28f994(902,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37060",
+      "callText": "_0x28f994(564,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37083",
+      "callText": "_0x28f994(297,\"I)Gx\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37115",
+      "callText": "_0x28f994(968,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37148",
+      "callText": "_0x28f994(744,\"CMOe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37181",
+      "callText": "_0x28f994(869,\"YR#N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37214",
+      "callText": "_0x28f994(419,\")VuD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37237",
+      "callText": "_0x28f994(318,\"V5]P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37276",
+      "callText": "_0x28f994(901,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37308",
+      "callText": "_0x28f994(363,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37347",
+      "callText": "_0x28f994(411,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37379",
+      "callText": "_0x28f994(962,\"gCia\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37412",
+      "callText": "_0x28f994(1050,\"Ilzw\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37436",
+      "callText": "_0x28f994(393,\"3yv$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37519",
+      "callText": "_0x28f994(921,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37568",
+      "callText": "_0x28f994(1107,\")VuD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37602",
+      "callText": "_0x28f994(1092,\"3yv$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37626",
+      "callText": "_0x28f994(695,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37658",
+      "callText": "_0x28f994(1085,\"C)]h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37682",
+      "callText": "_0x28f994(1069,\"yBNh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37715",
+      "callText": "_0x28f994(562,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37764",
+      "callText": "_0x28f994(786,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37796",
+      "callText": "_0x28f994(712,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37845",
+      "callText": "_0x28f994(983,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37878",
+      "callText": "_0x28f994(1090,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37902",
+      "callText": "_0x28f994(615,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37934",
+      "callText": "_0x28f994(1086,\")VuD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:37967",
+      "callText": "_0x28f994(476,\"AuR2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38015",
+      "callText": "_0x28f994(857,\"9YoY\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38048",
+      "callText": "_0x28f994(522,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38071",
+      "callText": "_0x28f994(601,\"3yv$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38093",
+      "callText": "_0x28f994(762,\"jH2b\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38115",
+      "callText": "_0x28f994(760,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38193",
+      "callText": "_0x28f994(819,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38226",
+      "callText": "_0x28f994(716,\"jH2b\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38249",
+      "callText": "_0x28f994(642,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38297",
+      "callText": "_0x28f994(757,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38378",
+      "callText": "_0x28f994(905,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38411",
+      "callText": "_0x28f994(874,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38460",
+      "callText": "_0x28f994(505,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38493",
+      "callText": "_0x28f994(436,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38526",
+      "callText": "_0x28f994(605,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38585",
+      "callText": "_0x28f994(727,\"4vE2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38634",
+      "callText": "_0x28f994(787,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38657",
+      "callText": "_0x28f994(490,\")VuD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38753",
+      "callText": "_0x28f994(1047,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38777",
+      "callText": "_0x28f994(995,\"yBNh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38799",
+      "callText": "_0x28f994(342,\"OchF\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38848",
+      "callText": "_0x28f994(836,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38881",
+      "callText": "_0x28f994(702,\"EJZe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38914",
+      "callText": "_0x28f994(366,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38947",
+      "callText": "_0x28f994(483,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:38980",
+      "callText": "_0x28f994(736,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39077",
+      "callText": "_0x28f994(362,\"jH2b\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39110",
+      "callText": "_0x28f994(358,\"WPX)\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39143",
+      "callText": "_0x28f994(328,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39176",
+      "callText": "_0x28f994(722,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39208",
+      "callText": "_0x28f994(950,\"jJnQ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39231",
+      "callText": "_0x28f994(1065,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39264",
+      "callText": "_0x28f994(1049,\"Ilzw\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39298",
+      "callText": "_0x28f994(696,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39347",
+      "callText": "_0x28f994(674,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39380",
+      "callText": "_0x28f994(1076,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39414",
+      "callText": "_0x28f994(811,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39463",
+      "callText": "_0x28f994(383,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39507",
+      "callText": "_0x28f994(566,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39540",
+      "callText": "_0x28f994(306,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39573",
+      "callText": "_0x28f994(1043,\"uS#T\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39613",
+      "callText": "_0x28f994(1114,\"V5]P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39636",
+      "callText": "_0x28f994(809,\"jH2b\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39684",
+      "callText": "_0x28f994(745,\"$gmP\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39716",
+      "callText": "_0x28f994(398,\"$gmP\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39749",
+      "callText": "_0x28f994(802,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39782",
+      "callText": "_0x28f994(880,\")VuD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39815",
+      "callText": "_0x28f994(409,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39838",
+      "callText": "_0x28f994(906,\"CMOe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39870",
+      "callText": "_0x28f994(424,\"YR#N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39903",
+      "callText": "_0x28f994(803,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39936",
+      "callText": "_0x28f994(1075,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39959",
+      "callText": "_0x28f994(356,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:39991",
+      "callText": "_0x28f994(536,\"bI8P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:40014",
+      "callText": "_0x28f994(971,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:40046",
+      "callText": "_0x28f994(867,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:40087",
+      "callText": "_0x28f994(731,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:40121",
+      "callText": "_0x28f994(528,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:40151",
+      "callText": "_0x28f994(598,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:40218",
+      "callText": "_0x28f994(563,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:40248",
+      "callText": "_0x28f994(598,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:40306",
+      "callText": "_0x28f994(683,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:40362",
+      "callText": "_0x28f994(327,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:40405",
+      "callText": "_0x28f994(922,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:40565",
+      "callText": "_0x3bec91(616,\"BV(K\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:40720",
+      "callText": "_0x3bec91(373,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:40809",
+      "callText": "_0x3bec91(758,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:40873",
+      "callText": "_0x3bec91(477,\"3yv$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:41074",
+      "callText": "_0x3bec91(443,\"51p5\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:41108",
+      "callText": "_0x3bec91(898,\"GCpU\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:41206",
+      "callText": "_0x3bec91(444,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:41466",
+      "callText": "_0x3bec91(998,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:41802",
+      "callText": "_0x109967(578,\"uS#T\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:41852",
+      "callText": "_0x581f3f(1101,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:41877",
+      "callText": "_0x581f3f(576,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:41913",
+      "callText": "_0x581f3f(654,\"BV(K\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:42014",
+      "callText": "_0x581f3f(622,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:42047",
+      "callText": "_0x581f3f(623,\"4vE2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:42070",
+      "callText": "_0x581f3f(967,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:42133",
+      "callText": "_0x581f3f(1070,\"WPX)\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:42175",
+      "callText": "_0x581f3f(502,\"bI8P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:42234",
+      "callText": "_0x581f3f(700,\"jJnQ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:42430",
+      "callText": "_0x581f3f(299,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:42528",
+      "callText": "_0x581f3f(920,\"i!6h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:42571",
+      "callText": "_0x581f3f(1060,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:42665",
+      "callText": "_0x581f3f(653,\")VuD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:42712",
+      "callText": "_0x581f3f(388,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:42745",
+      "callText": "_0x581f3f(889,\"OchF\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:42778",
+      "callText": "_0x581f3f(895,\"OchF\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:42853",
+      "callText": "_0x581f3f(876,\"gCia\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:42896",
+      "callText": "_0x581f3f(872,\"51p5\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:42929",
+      "callText": "_0x581f3f(499,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:43245",
+      "callText": "_0x581f3f(748,\"jH2b\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:43268",
+      "callText": "_0x581f3f(893,\"I)Gx\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:43291",
+      "callText": "_0x581f3f(644,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:43334",
+      "callText": "_0x581f3f(374,\"bI8P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:43357",
+      "callText": "_0x581f3f(772,\"V5]P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:43396",
+      "callText": "_0x581f3f(893,\"I)Gx\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:43439",
+      "callText": "_0x581f3f(697,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:43462",
+      "callText": "_0x581f3f(565,\"9YoY\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:43580",
+      "callText": "_0x1443d6(1005,\"jH2b\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:43618",
+      "callText": "_0x1443d6(964,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:43667",
+      "callText": "_0x1443d6(882,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:43716",
+      "callText": "_0x1443d6(434,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:43778",
+      "callText": "_0x1443d6(636,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:43828",
+      "callText": "_0x1443d6(619,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:43861",
+      "callText": "_0x1443d6(1071,\"3yv$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:43885",
+      "callText": "_0x1443d6(759,\"V5]P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:43935",
+      "callText": "_0x1443d6(713,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:44024",
+      "callText": "_0x1443d6(340,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:44276",
+      "callText": "_0x1443d6(498,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:44324",
+      "callText": "_0x1443d6(371,\"9YoY\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:44392",
+      "callText": "_0xdf0a75(726,\"EJZe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:44491",
+      "callText": "_0x1443d6(994,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:44546",
+      "callText": "_0x1443d6(840,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:44569",
+      "callText": "_0x1443d6(676,\"GCpU\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:44655",
+      "callText": "_0x1443d6(675,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:44678",
+      "callText": "_0x1443d6(1034,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:44702",
+      "callText": "_0x1443d6(820,\"jJnQ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:44877",
+      "callText": "_0x2e3772(606,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:44916",
+      "callText": "_0x2e3772(737,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:45020",
+      "callText": "_0x2e3772(298,\"YNd@\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:45057",
+      "callText": "_0x2e3772(692,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:45090",
+      "callText": "_0x2e3772(1036,\"OchF\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:45124",
+      "callText": "_0x2e3772(1036,\"OchF\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:45170",
+      "callText": "_0x2e3772(827,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:45203",
+      "callText": "_0x2e3772(530,\"EJZe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:45250",
+      "callText": "_0x2e3772(780,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:45293",
+      "callText": "_0x2e3772(448,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:45331",
+      "callText": "_0x2e3772(720,\"EJZe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:45364",
+      "callText": "_0x2e3772(664,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:45397",
+      "callText": "_0x2e3772(1022,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:45449",
+      "callText": "_0x2e3772(656,\"gCia\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:45492",
+      "callText": "_0x2e3772(1018,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:45540",
+      "callText": "_0x2e3772(648,\"CMOe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:45572",
+      "callText": "_0x2e3772(668,\"GCpU\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:45595",
+      "callText": "_0x2e3772(554,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:45722",
+      "callText": "_0x2e3772(382,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:45773",
+      "callText": "_0x2e3772(1059,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:45817",
+      "callText": "_0x2e3772(523,\"Ilzw\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:45864",
+      "callText": "_0x2e3772(391,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:45903",
+      "callText": "_0x2e3772(516,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:45936",
+      "callText": "_0x2e3772(387,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:45959",
+      "callText": "_0x2e3772(351,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:46011",
+      "callText": "_0x2e3772(839,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:46084",
+      "callText": "_0x2e3772(804,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:46154",
+      "callText": "_0x2e3772(741,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:46218",
+      "callText": "_0x2e3772(312,\"EJZe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:46251",
+      "callText": "_0x2e3772(923,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:46274",
+      "callText": "_0x2e3772(541,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:46350",
+      "callText": "_0x2e3772(499,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:46436",
+      "callText": "_0x2e3772(1095,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:46550",
+      "callText": "_0x2e3772(932,\"AuR2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:46623",
+      "callText": "_0x2e3772(909,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:46666",
+      "callText": "_0x2e3772(384,\"yBNh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:46752",
+      "callText": "_0x2e3772(465,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:46800",
+      "callText": "_0x2e3772(458,\"EJZe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:46866",
+      "callText": "_0x2e3772(361,\"yBNh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:46921",
+      "callText": "_0x2e3772(940,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:46995",
+      "callText": "_0x2e3772(641,\"GCpU\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:47029",
+      "callText": "_0x2e3772(660,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:47062",
+      "callText": "_0x2e3772(590,\"YR#N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:47135",
+      "callText": "_0x2e3772(604,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:47200",
+      "callText": "_0x2e3772(550,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:47233",
+      "callText": "_0x2e3772(657,\"AuR2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:47294",
+      "callText": "_0x2e3772(1010,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:47380",
+      "callText": "_0x2e3772(381,\"WPX)\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:47475",
+      "callText": "_0x2e3772(1032,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:47509",
+      "callText": "_0x2e3772(527,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:47588",
+      "callText": "_0x2e3772(888,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:47648",
+      "callText": "_0x2e3772(487,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:47694",
+      "callText": "_0x2e3772(355,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:47717",
+      "callText": "_0x2e3772(600,\"CMOe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:47749",
+      "callText": "_0x2e3772(314,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:47793",
+      "callText": "_0x2e3772(1072,\"OchF\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:47968",
+      "callText": "_0x2e3772(1024,\"bI8P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:48029",
+      "callText": "_0x2e3772(673,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:48176",
+      "callText": "_0x2e3772(701,\"BV(K\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:48301",
+      "callText": "_0x2e3772(507,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:48378",
+      "callText": "_0x2e3772(499,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:48464",
+      "callText": "_0x2e3772(789,\"i!6h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:48497",
+      "callText": "_0x2e3772(729,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:48656",
+      "callText": "_0x2e3772(841,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:48794",
+      "callText": "_0x28f994(489,\"uS#T\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:48817",
+      "callText": "_0x28f994(326,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:48871",
+      "callText": "_0x28f994(408,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:48948",
+      "callText": "_0x28f994(912,\"i!6h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:49004",
+      "callText": "_0x28f994(407,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:49048",
+      "callText": "_0x28f994(725,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:49081",
+      "callText": "_0x28f994(804,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:49114",
+      "callText": "_0x28f994(892,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:49147",
+      "callText": "_0x28f994(662,\"YR#N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:49202",
+      "callText": "_0x28f994(478,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:49295",
+      "callText": "_0x28f994(848,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:49352",
+      "callText": "_0x28f994(484,\"GCpU\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:49575",
+      "callText": "_0x28f994(581,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:49780",
+      "callText": "_0x53ce99(782,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:49884",
+      "callText": "_0x53ce99(439,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:49931",
+      "callText": "_0x53ce99(679,\"EJZe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:49981",
+      "callText": "_0x53ce99(633,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:50112",
+      "callText": "_0x53ce99(916,\"OchF\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:50355",
+      "callText": "_0xfa76e0(546,\"51p5\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:50378",
+      "callText": "_0xfa76e0(865,\"uS#T\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:50401",
+      "callText": "_0xfa76e0(464,\"51p5\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:50458",
+      "callText": "_0xfa76e0(974,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:50481",
+      "callText": "_0xfa76e0(821,\"OchF\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:50547",
+      "callText": "_0xfa76e0(325,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:50570",
+      "callText": "_0xfa76e0(734,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:50639",
+      "callText": "_0xfa76e0(620,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:50662",
+      "callText": "_0xfa76e0(333,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:50738",
+      "callText": "_0xfa76e0(404,\"uS#T\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:50778",
+      "callText": "_0xfa76e0(929,\"i!6h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:50801",
+      "callText": "_0xfa76e0(914,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:50836",
+      "callText": "_0xfa76e0(524,\"3yv$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:50859",
+      "callText": "_0xfa76e0(948,\"4vE2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:50964",
+      "callText": "_0x1ed08c(1057,\"51p5\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51099",
+      "callText": "_0x1ed08c(510,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51219",
+      "callText": "_0x1ed08c(1020,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51243",
+      "callText": "_0x1ed08c(386,\"BV(K\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51266",
+      "callText": "_0x1ed08c(517,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51302",
+      "callText": "_0x1ed08c(629,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51325",
+      "callText": "_0x1ed08c(933,\"BV(K\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51400",
+      "callText": "_0x1ed08c(320,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51487",
+      "callText": "_0x1ed08c(945,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51527",
+      "callText": "_0x1ed08c(608,\"C)]h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51595",
+      "callText": "_0x1ed08c(1011,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51632",
+      "callText": "_0x1ed08c(580,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51687",
+      "callText": "_0x1ed08c(332,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51710",
+      "callText": "_0x1ed08c(1035,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51734",
+      "callText": "_0x1ed08c(1033,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51809",
+      "callText": "_0x1ed08c(698,\"uS#T\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51832",
+      "callText": "_0x1ed08c(649,\"bI8P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:51968",
+      "callText": "_0x29ae5c(807,\"9YoY\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:51991",
+      "callText": "_0x29ae5c(643,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:52253",
+      "callText": "_0x29ae5c(557,\"jJnQ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:52389",
+      "callText": "_0x29ae5c(638,\"51p5\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:52444",
+      "callText": "_0x29ae5c(402,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:52561",
+      "callText": "_0x29ae5c(732,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:52635",
+      "callText": "_0x29ae5c(475,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:52696",
+      "callText": "_0x29ae5c(403,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:52771",
+      "callText": "_0x29ae5c(795,\"yBNh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:52872",
+      "callText": "_0x28f994(387,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53031",
+      "callText": "_0x302a77(972,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53156",
+      "callText": "_0x379c38(1104,\")VuD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53199",
+      "callText": "_0x379c38(378,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53253",
+      "callText": "_0x379c38(513,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53315",
+      "callText": "_0x379c38(349,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53348",
+      "callText": "_0x379c38(891,\"uS#T\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53393",
+      "callText": "_0x379c38(316,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53426",
+      "callText": "_0x379c38(1087,\"AuR2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53487",
+      "callText": "_0x379c38(547,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53542",
+      "callText": "_0x379c38(307,\"AuR2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53574",
+      "callText": "_0x379c38(354,\"uS#T\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53617",
+      "callText": "_0x379c38(344,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53685",
+      "callText": "_0x5ae6b3(313,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53721",
+      "callText": "_0x379c38(1034,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53762",
+      "callText": "_0x379c38(790,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53840",
+      "callText": "_0x254c0c(959,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53865",
+      "callText": "_0x254c0c(304,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:53920",
+      "callText": "_0x254c0c(1008,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:54088",
+      "callText": "_0x28f994(1002,\"Ilzw\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:54197",
+      "callText": "_0xaac48c(496,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:54266",
+      "callText": "_0xaac48c(579,\"uS#T\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:54323",
+      "callText": "_0xaac48c(917,\"CMOe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:54387",
+      "callText": "_0xaac48c(852,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:54410",
+      "callText": "_0xaac48c(473,\"9YoY\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:54467",
+      "callText": "_0xaac48c(570,\"C)]h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:54512",
+      "callText": "_0xaac48c(1111,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:54722",
+      "callText": "_0x243710(414,\"jH2b\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:54843",
+      "callText": "_0x5abe35(1066,\"$gmP\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:54987",
+      "callText": "_0x47f715(497,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:55108",
+      "callText": "_0x2cbacb(794,\"gCia\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:55192",
+      "callText": "_0x28b023(783,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:55313",
+      "callText": "_0x28b023(549,\"OchF\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:55418",
+      "callText": "_0x28b023(405,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:55518",
+      "callText": "_0x30f4f5(993,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:55580",
+      "callText": "_0x28b023(721,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:55619",
+      "callText": "_0x28b023(515,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:55719",
+      "callText": "_0x2f32b0(661,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:55781",
+      "callText": "_0x28b023(410,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:55820",
+      "callText": "_0x28b023(667,\"$gmP\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:55859",
+      "callText": "_0x28b023(755,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:55959",
+      "callText": "_0x141c1b(617,\"3yv$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:56021",
+      "callText": "_0x28b023(423,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:56209",
+      "callText": "_0x3799f6(937,\"C)]h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:56332",
+      "callText": "_0x4feab6(335,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:56384",
+      "callText": "_0x28b023(346,\"V5]P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:56443",
+      "callText": "_0x28b023(437,\"GCpU\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:56482",
+      "callText": "_0x28b023(843,\"YNd@\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:56796",
+      "callText": "_0x5ea7f3(682,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:56858",
+      "callText": "_0x28b023(837,\"yBNh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:56897",
+      "callText": "_0x28b023(531,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:56958",
+      "callText": "_0x28b023(954,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:57058",
+      "callText": "_0x33a10b(582,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:57110",
+      "callText": "_0x28b023(887,\")VuD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:57148",
+      "callText": "_0x28b023(890,\"gCia\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:57187",
+      "callText": "_0x28b023(832,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:57226",
+      "callText": "_0x28b023(450,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:57265",
+      "callText": "_0x28b023(1103,\"CMOe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:57391",
+      "callText": "_0x28b023(1105,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:57425",
+      "callText": "_0x28b023(427,\"jJnQ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:57458",
+      "callText": "_0x28b023(705,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:57501",
+      "callText": "_0x28b023(982,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:57535",
+      "callText": "_0x28b023(1029,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:57584",
+      "callText": "_0x28b023(854,\"jH2b\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:57703",
+      "callText": "_0x28b023(1039,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:57753",
+      "callText": "_0x28b023(784,\")VuD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:57800",
+      "callText": "_0x28b023(334,\"AuR2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:57837",
+      "callText": "_0x28b023(856,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:57860",
+      "callText": "_0x28b023(466,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:57895",
+      "callText": "_0x28b023(693,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:57936",
+      "callText": "_0x28b023(348,\"WPX)\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:57970",
+      "callText": "_0x28b023(984,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:58018",
+      "callText": "_0x28b023(575,\"gCia\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:58041",
+      "callText": "_0x28b023(449,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:58159",
+      "callText": "_0x28b023(353,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:58192",
+      "callText": "_0x28b023(626,\"51p5\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:58230",
+      "callText": "_0x28b023(777,\"jJnQ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:58265",
+      "callText": "_0x28b023(768,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:58334",
+      "callText": "_0x28b023(429,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:58367",
+      "callText": "_0x28b023(460,\"YNd@\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:58391",
+      "callText": "_0x28b023(492,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:58435",
+      "callText": "_0x28b023(813,\"i!6h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:58483",
+      "callText": "_0x28b023(511,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:58516",
+      "callText": "_0x28b023(771,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:58580",
+      "callText": "_0x28b023(624,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:58658",
+      "callText": "_0x28b023(766,\"EJZe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:58717",
+      "callText": "_0x28b023(433,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:58996",
+      "callText": "_0x28b023(646,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59044",
+      "callText": "_0x28b023(512,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59105",
+      "callText": "_0x28b023(900,\"gCia\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59139",
+      "callText": "_0x28b023(987,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59222",
+      "callText": "_0x28b023(934,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59270",
+      "callText": "_0x28b023(830,\"jH2b\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59303",
+      "callText": "_0x28b023(1115,\"WPX)\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59393",
+      "callText": "_0x28b023(793,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59465",
+      "callText": "_0x28b023(545,\"CMOe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59540",
+      "callText": "_0x28b023(1082,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59674",
+      "callText": "_0x2567f8(426,\"AuR2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59711",
+      "callText": "_0x2567f8(586,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59744",
+      "callText": "_0x2567f8(401,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59777",
+      "callText": "_0x2567f8(364,\"9YoY\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59812",
+      "callText": "_0x2567f8(896,\"jH2b\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59862",
+      "callText": "_0x2567f8(826,\"BV(K\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59941",
+      "callText": "_0x533565(879,\"OchF\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:59978",
+      "callText": "_0x533565(1088,\"I)Gx\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60070",
+      "callText": "_0x2567f8(724,\"i!6h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60136",
+      "callText": "_0x2567f8(461,\"OchF\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60159",
+      "callText": "_0x2567f8(767,\"uS#T\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60192",
+      "callText": "_0x2567f8(470,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60266",
+      "callText": "_0x2567f8(828,\"WPX)\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60359",
+      "callText": "_0x2567f8(691,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60381",
+      "callText": "_0x2567f8(317,\"GCpU\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60414",
+      "callText": "_0x2567f8(711,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60460",
+      "callText": "_0x2567f8(311,\"gCia\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60493",
+      "callText": "_0x2567f8(647,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60526",
+      "callText": "_0x2567f8(1098,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60571",
+      "callText": "_0x2567f8(978,\"bI8P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60609",
+      "callText": "_0x2567f8(309,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60678",
+      "callText": "_0x2567f8(680,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60779",
+      "callText": "_0x2567f8(913,\"V5]P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60812",
+      "callText": "_0x2567f8(973,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60855",
+      "callText": "_0x2567f8(1004,\"yBNh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60926",
+      "callText": "_0x2567f8(520,\"4sk3\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:60959",
+      "callText": "_0x2567f8(814,\"BV(K\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61011",
+      "callText": "_0x2567f8(942,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61056",
+      "callText": "_0x2567f8(376,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61079",
+      "callText": "_0x2567f8(319,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61147",
+      "callText": "_0x2567f8(990,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61180",
+      "callText": "_0x2567f8(735,\"51p5\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61250",
+      "callText": "_0x2567f8(861,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61273",
+      "callText": "_0x2567f8(1014,\"jJnQ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61337",
+      "callText": "_0x2567f8(422,\"S%!N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61368",
+      "callText": "_0x2567f8(452,\"yBNh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61410",
+      "callText": "_0x2567f8(877,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61481",
+      "callText": "_0x2567f8(343,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61504",
+      "callText": "_0x2567f8(625,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61539",
+      "callText": "_0x2567f8(904,\"YNd@\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61627",
+      "callText": "_0x2567f8(707,\"Ilzw\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61678",
+      "callText": "_0x2567f8(855,\"WPX)\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61701",
+      "callText": "_0x2567f8(1042,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61755",
+      "callText": "_0x2567f8(1009,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61806",
+      "callText": "_0x2567f8(1055,\"V5]P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61842",
+      "callText": "_0x2567f8(631,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61865",
+      "callText": "_0x2567f8(1023,\"CMOe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:61927",
+      "callText": "_0x2567f8(710,\"9YoY\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62005",
+      "callText": "_0x2567f8(670,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62028",
+      "callText": "_0x2567f8(752,\"YNd@\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62061",
+      "callText": "_0x2567f8(918,\"tkP&\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62084",
+      "callText": "_0x2567f8(639,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62127",
+      "callText": "_0x2567f8(677,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62150",
+      "callText": "_0x2567f8(1027,\"GCpU\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62189",
+      "callText": "_0x2567f8(1038,\"jJnQ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62213",
+      "callText": "_0x2567f8(897,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62246",
+      "callText": "_0x2567f8(534,\"I)Gx\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62284",
+      "callText": "_0x2567f8(1094,\"YR#N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62328",
+      "callText": "_0x2567f8(846,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62375",
+      "callText": "_0x2567f8(471,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62490",
+      "callText": "_0x509bae(956,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62539",
+      "callText": "_0x509bae(462,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62611",
+      "callText": "_0x509bae(799,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62643",
+      "callText": "_0x509bae(878,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62730",
+      "callText": "_0x509bae(688,\"V5]P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62781",
+      "callText": "_0x509bae(544,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62825",
+      "callText": "_0x509bae(514,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62869",
+      "callText": "_0x509bae(418,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62907",
+      "callText": "_0x509bae(621,\"Ilzw\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62940",
+      "callText": "_0x509bae(941,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62964",
+      "callText": "_0x509bae(1006,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:62999",
+      "callText": "_0x509bae(977,\"GCpU\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:63038",
+      "callText": "_0x509bae(593,\"jJnQ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:63119",
+      "callText": "_0x509bae(975,\"8oC!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:63220",
+      "callText": "_0x509bae(301,\"YNd@\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:63297",
+      "callText": "_0x509bae(743,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:63358",
+      "callText": "_0x509bae(796,\"WPX)\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:63401",
+      "callText": "_0x509bae(1074,\"z0)z\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:63449",
+      "callText": "_0x509bae(815,\"51p5\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:63499",
+      "callText": "_0x509bae(558,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:63533",
+      "callText": "_0x509bae(495,\"my9M\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:63624",
+      "callText": "_0x509bae(446,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:63647",
+      "callText": "_0x509bae(1106,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:63679",
+      "callText": "_0x509bae(1056,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:63735",
+      "callText": "_0x509bae(468,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:63757",
+      "callText": "_0x509bae(643,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:63876",
+      "callText": "_0x509bae(632,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:63960",
+      "callText": "_0x509bae(538,\"GCpU\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:63983",
+      "callText": "_0x509bae(949,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64006",
+      "callText": "_0x509bae(1054,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64078",
+      "callText": "_0x509bae(1037,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64102",
+      "callText": "_0x509bae(303,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64204",
+      "callText": "_0x509bae(375,\"Ilzw\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64227",
+      "callText": "_0x509bae(603,\"Ilzw\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64286",
+      "callText": "_0x509bae(834,\"p341\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64309",
+      "callText": "_0x509bae(310,\"C)]h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64412",
+      "callText": "_0x509bae(663,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64477",
+      "callText": "_0x28b023(481,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64655",
+      "callText": "_0x10ea33(472,\"oSVl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64678",
+      "callText": "_0x10ea33(681,\"CMOe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64720",
+      "callText": "_0x10ea33(1040,\"YR#N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64758",
+      "callText": "_0x10ea33(831,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64808",
+      "callText": "_0x10ea33(431,\"CMOe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64831",
+      "callText": "_0x10ea33(315,\"EJZe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64863",
+      "callText": "_0x10ea33(765,\"hoHi\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64897",
+      "callText": "_0x10ea33(992,\"YR#N\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64920",
+      "callText": "_0x10ea33(1102,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64964",
+      "callText": "_0x10ea33(858,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:64997",
+      "callText": "_0x10ea33(415,\"uS#T\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65041",
+      "callText": "_0x10ea33(338,\"AuR2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65064",
+      "callText": "_0x10ea33(467,\"kscl\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65109",
+      "callText": "_0x10ea33(849,\"rJMh\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65132",
+      "callText": "_0x10ea33(798,\"C)]h\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65162",
+      "callText": "_0x10ea33(1046,\"gCia\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65249",
+      "callText": "_0x10ea33(738,\"CMOe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65303",
+      "callText": "_0x10ea33(884,\"BV(K\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65337",
+      "callText": "_0x10ea33(321,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65377",
+      "callText": "_0x10ea33(368,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65424",
+      "callText": "_0x10ea33(574,\"CMOe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65459",
+      "callText": "_0x10ea33(733,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65492",
+      "callText": "_0x10ea33(577,\"V5]P\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65524",
+      "callText": "_0x10ea33(960,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65603",
+      "callText": "_0x28b023(726,\"EJZe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65637",
+      "callText": "_0x28b023(718,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65677",
+      "callText": "_0x28b023(1030,\"SSOs\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65711",
+      "callText": "_0x28b023(939,\"7Pr!\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65798",
+      "callText": "_0x31ddd3(669,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65850",
+      "callText": "_0x28b023(753,\"!sMV\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65914",
+      "callText": "_0x28b023(842,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65957",
+      "callText": "_0x28b023(1078,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:65997",
+      "callText": "_0x28b023(689,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:66052",
+      "callText": "_0x28b023(548,\"I)Gx\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:66084",
+      "callText": "_0x28b023(634,\"71F%\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:66188",
+      "callText": "_0x28b023(602,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:66252",
+      "callText": "_0x28b023(997,\"51p5\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:66291",
+      "callText": "_0x28b023(944,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:66315",
+      "callText": "_0x28b023(552,\")VuD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:66348",
+      "callText": "_0x28b023(747,\"cR92\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:66386",
+      "callText": "_0x28b023(463,\"jH2b\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:66449",
+      "callText": "_0x28b023(650,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:66513",
+      "callText": "_0x28b023(816,\"YNd@\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:66623",
+      "callText": "_0x28b023(1051,\"iDPZ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:66702",
+      "callText": "_0x28b023(678,\"#V@t\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:66909",
+      "callText": "_0x37ce10(597,\"I)Gx\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:66942",
+      "callText": "_0x37ce10(526,\"WPX)\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    },
+    {
+      "position": "0:66989",
+      "callText": "_0x37ce10(938,\"$gmP\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:67012",
+      "callText": "_0x37ce10(936,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:67034",
+      "callText": "_0x37ce10(482,\"SyKD\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:67094",
+      "callText": "_0x37ce10(825,\"Yjs6\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:67143",
+      "callText": "_0x37ce10(1007,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:67178",
+      "callText": "_0x37ce10(456,\"EJZe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:67211",
+      "callText": "_0x37ce10(1031,\"CMOe\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:67337",
+      "callText": "_0x37ce10(686,\"[jvn\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:67370",
+      "callText": "_0x37ce10(985,\"APtb\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:67393",
+      "callText": "_0x37ce10(412,\"l97[\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:67543",
+      "callText": "_0x37ce10(569,\"4vE2\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:67584",
+      "callText": "_0x37ce10(684,\"jJnQ\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:67635",
+      "callText": "_0x37ce10(671,\"kFL$\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "sandbox",
+      "reason": null
+    },
+    {
+      "position": "0:67672",
+      "callText": "_0x37ce10(996,\"51p5\")",
+      "expectCat": "correct-replacement",
+      "verdict": "correct",
+      "source": "cache-read",
+      "reason": null
+    }
+  ]
+}

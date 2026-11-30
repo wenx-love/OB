@@ -46,7 +46,6 @@ describe('受控页 object-dispatch-case.js', () => {
     const fn = view.code.slice(view.code.indexOf('var _0x12a8a3 = '), view.code.indexOf('window.nextPage'));
     expect(fn.replace(/\s+/g, ' ').trim()).toBe([
       'var _0x12a8a3 = function (_0x31598b) {',
-      'var _0x29ae5c = _0x28f994;',
       'var _0x530a75 = KEYUTIL.getKey(_0x1f3a57);',
       'var _0x5d5442 = new KJUR.crypto.Signature({ alg: "SHA1withRSA" });',
       '_0x5d5442.init(_0x530a75);',

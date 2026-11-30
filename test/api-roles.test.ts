@@ -57,8 +57,8 @@ describe('语义还原：CryptoJS.AES.decrypt 的 key、iv、密文', () => {
     expect(c).toContain('iv: iv,');
     expect(c).toContain('CryptoJS.AES.decrypt(cipherParams, key, {');
     expect(c).toContain('globalThis.out = aesDecrypt("a1b2");');
-    // 与解密无关的变量不动
-    expect(c).toContain('var _0x1ed08c = _0x28f994;');
+    // 解码函数别名：解码调用都换成值以后没人用，从右栏删掉（2026-11-30 unused-alias），不会被按加密库约定改名
+    expect(c).not.toContain('_0x1ed08c');
     expect(run(c)).toBe(run(CASE));
   });
 

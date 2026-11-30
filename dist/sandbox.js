@@ -2344,6 +2344,7 @@ async function buildRestoredView(script, dry, opts = {}) {
     passes++;
     if (raws.length === before && dispatches.applied.length === 0) break;
   }
+  removeUnusedAliases(ast, raws);
   guardDirectivePrologues(ast);
   const orig = getScriptAst(script).ast;
   if (orig) {
@@ -2499,6 +2500,42 @@ function toLineCol(starts, offset) {
   return { line: lo + 1, column: offset - starts[lo] };
 }
 const compactCode = (node) => generate(node, { compact: true }).code;
+function removeUnusedAliases(ast, out) {
+  for (let round = 0; round < 10; round++) {
+    traverse$3.cache?.clear?.();
+    const victims = [];
+    traverse$3(ast, {
+      VariableDeclarator(path) {
+        const id = path.node.id;
+        const init = path.node.init;
+        const decl = path.parentPath;
+        if (!libExports.isIdentifier(id) || !decl?.isVariableDeclaration({ kind: "var" }) || typeof decl.listKey !== "string") return;
+        if (init != null && !libExports.isIdentifier(init)) return;
+        const b = path.scope.getBinding(id.name);
+        if (!b || b.path !== path || b.kind !== "var" || b.referenced || b.constantViolations.length > 0) return;
+        const fnScope = b.scope;
+        if (fnScope.path.isProgram() || !fnScope.path.isFunction()) return;
+        if (init) {
+          if (init.name === id.name || init.name === "arguments") return;
+          const src = path.scope.getBinding(init.name);
+          if (!src || !(src.kind === "var" || src.kind === "hoisted" || src.kind === "param")) return;
+        }
+        let dynamic = false;
+        libExports.traverseFast(fnScope.block, (n) => {
+          if (libExports.isWithStatement(n) || libExports.isIdentifier(n) && n.name === "eval") dynamic = true;
+        });
+        if (dynamic) return;
+        victims.push(path);
+      }
+    });
+    if (victims.length === 0) return;
+    for (const path of victims) {
+      if (!path.node) continue;
+      record(path, "unused-alias", "（删除：" + path.node.id.name + " 已没有引用）", out);
+      path.remove();
+    }
+  }
+}
 function record(path, rule, replaced, out) {
   const n = path.node;
   if (typeof n.start === "number" && typeof n.end === "number") {
