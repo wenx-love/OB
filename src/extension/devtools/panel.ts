@@ -694,13 +694,33 @@ function addNameEvidence(url: string, list: NameEvidence[]): number {
   return added;
 }
 
+/**
+ * 2026-11-30 真实站点实测（x-20261130-02）：这个脚本每次重算 4–7 秒；请求接连到达时，每条新证据都发起一次重算，
+ * 新一轮会作废还没提交的上一轮，忙的页面上右栏迟迟不变（用户：「_0x1c0044 之前还原成 requestBody，怎么又没了」）。
+ * 改为同一脚本同时只跑一轮：跑的过程中又有新证据，只记下「还要再算」，这一轮照常提交（右栏先更新），结束后再带上全部新证据算一轮。
+ */
+const semanticBusy = new Set<Script>();
+const semanticAgain = new Set<Script>();
+function runSemanticRefresh(sc: Script): void {
+  if (semanticBusy.has(sc)) { semanticAgain.add(sc); return; }
+  semanticBusy.add(sc);
+  const t0 = Date.now();
+  void refreshRestoredView(sc)
+    .then((r) => { if (r.committed) rtLog('info', '按请求证据更新了右栏：' + (r.view.semanticRenames?.length ?? 0) + ' 个变量改了名（' + (Date.now() - t0) + 'ms）'); })
+    // 出错不再静默：记到 Runtime 日志，下次刷新再算
+    .catch((e: any) => { rtLog('warn', '变量命名的右栏刷新失败：' + String(e && e.message ? e.message : e)); })
+    .finally(() => {
+      semanticBusy.delete(sc);
+      if (semanticAgain.delete(sc)) runSemanticRefresh(sc);
+    });
+}
+
 function scheduleSemanticRefresh(url: string): void {
   if (semanticRefresh) clearTimeout(semanticRefresh);
   semanticRefresh = setTimeout(() => {
     semanticRefresh = null;
     // 只重算已经有还原视图的脚本；其余脚本下次打开时带上证据
-    // 出错不再静默（2026-11-30 诊断：真实站点请求发出后右栏没有改名）：记到 Runtime 日志，下次刷新再算
-    for (const sc of scripts) if (sc.url === url && sc.recovered) void refreshRestoredView(sc).catch((e: any) => { rtLog('warn', '变量命名的右栏刷新失败：' + String(e && e.message ? e.message : e)); });
+    for (const sc of scripts) if (sc.url === url && sc.recovered) runSemanticRefresh(sc);
   }, 150);
 }
 

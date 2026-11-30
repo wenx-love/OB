@@ -4460,13 +4460,29 @@ function addNameEvidence(url, list) {
   if (added > 0) scheduleSemanticRefresh(url);
   return added;
 }
+const semanticBusy = /* @__PURE__ */ new Set();
+const semanticAgain = /* @__PURE__ */ new Set();
+function runSemanticRefresh(sc) {
+  if (semanticBusy.has(sc)) {
+    semanticAgain.add(sc);
+    return;
+  }
+  semanticBusy.add(sc);
+  const t0 = Date.now();
+  void refreshRestoredView(sc).then((r) => {
+    if (r.committed) rtLog("info", "按请求证据更新了右栏：" + (r.view.semanticRenames?.length ?? 0) + " 个变量改了名（" + (Date.now() - t0) + "ms）");
+  }).catch((e) => {
+    rtLog("warn", "变量命名的右栏刷新失败：" + String(e && e.message ? e.message : e));
+  }).finally(() => {
+    semanticBusy.delete(sc);
+    if (semanticAgain.delete(sc)) runSemanticRefresh(sc);
+  });
+}
 function scheduleSemanticRefresh(url) {
   if (semanticRefresh) clearTimeout(semanticRefresh);
   semanticRefresh = setTimeout(() => {
     semanticRefresh = null;
-    for (const sc of scripts) if (sc.url === url && sc.recovered) void refreshRestoredView(sc).catch((e) => {
-      rtLog("warn", "变量命名的右栏刷新失败：" + String(e && e.message ? e.message : e));
-    });
+    for (const sc of scripts) if (sc.url === url && sc.recovered) runSemanticRefresh(sc);
   }, 150);
 }
 function fixedValuesFor(script) {
