@@ -107,10 +107,21 @@ function declaredNames(n: t.Statement): string[] {
  *   ②只引用这些名字和安全内置函数的顶层表达式语句（例如旋转字符串数组的立即执行函数）。
  * 切出的代码引用了其他全局名字（window、document、Date……）时拒绝。
  */
+/** 同一份源码的解析结果（只读使用）。断点时每个候选解码函数各做一次计划，大脚本（nhsa 3.4 MB）每次重新解析要几百毫秒 */
+const parsedRecently: { source: string; ast: t.File }[] = [];
+function parseCached(source: string): t.File {
+  const hit = parsedRecently.find((x) => x.source === source);
+  if (hit) return hit.ast;
+  const ast = parseCode(source) as t.File;
+  parsedRecently.unshift({ source, ast });
+  if (parsedRecently.length > 2) parsedRecently.pop();
+  return ast;
+}
+
 export function planSandboxProgram(source: string, rootName: string): SandboxProgram | SandboxReject {
   let ast: t.File;
   try {
-    ast = parseCode(source) as t.File;
+    ast = parseCached(source);
   } catch (e: any) {
     return { ok: false, code: 'parse-failed', message: '脚本无法解析：' + String(e?.message ?? e) };
   }

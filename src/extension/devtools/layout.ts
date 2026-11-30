@@ -448,9 +448,11 @@ function init(): void {
     sidebar.style.width = '';
     panelOriginal.style.flex = '';
     panelRecovered.style.flex = '';
-    reportQuery.value = '';
-    reportScope.value = 'all';
-    applyReportFilter();
+    // 报告的搜索框与范围也恢复默认；筛选在 panel.ts 里，改值后发 change 让它重算
+    byId<HTMLInputElement>('report-filter').value = '';
+    const scopeSel = byId<HTMLSelectElement>('report-scope');
+    scopeSel.value = 'all';
+    scopeSel.dispatchEvent(new Event('change'));
     renderDock();
     renderSync();
     // 偏好已重置：尺寸档位没变时 measure() 不再重绘，这里直接按新偏好重绘侧栏与编辑区
@@ -486,39 +488,7 @@ function init(): void {
     });
   });
 
-  // ── 转换报告：搜索 + 范围筛选 ──
-  const reportList = byId('transform-list');
-  const reportQuery = byId<HTMLInputElement>('report-filter');
-  const reportScope = byId<HTMLSelectElement>('report-scope');
-  const reportShown = byId('report-shown');
-
-  const applyReportFilter = (): void => {
-    const q = reportQuery.value.trim().toLowerCase();
-    const scope = reportScope.value;
-    const items = reportList.querySelectorAll<HTMLElement>('.transform-item');
-    let shown = 0;
-    items.forEach((it) => {
-      let text: string;
-      if (scope === 'orig') text = it.querySelector('.transform-orig')?.textContent ?? '';
-      else if (scope === 'new') text = it.querySelector('.transform-new')?.textContent ?? '';
-      else if (scope === 'loc') text = it.querySelector('.transform-loc')?.textContent ?? '';
-      else text = it.textContent ?? '';
-      const hit = !q || text.toLowerCase().includes(q);
-      it.hidden = !hit;
-      if (hit) shown++;
-    });
-    reportShown.textContent = q ? '(显示 ' + shown + '/' + items.length + ')' : '';
-  };
-
-  let filterTimer: number | undefined;
-  const scheduleFilter = (): void => {
-    window.clearTimeout(filterTimer);
-    filterTimer = window.setTimeout(applyReportFilter, 150);
-  };
-  reportQuery.addEventListener('input', scheduleFilter);
-  reportScope.addEventListener('change', applyReportFilter);
-  // showTransforms 用 innerHTML 整体重绘，重绘后重新套用当前过滤条件
-  new MutationObserver(applyReportFilter).observe(reportList, { childList: true });
+  // ── 转换报告：搜索与范围筛选已移到 panel.ts（2026-11-30：报告只渲染看得见的行，筛选按数据做，不再逐行改 DOM） ──
 
   // ── 与 panel.ts 状态同步（只读观察，不修改它的数据） ──
   const mirrorText = (srcId: string, apply: (text: string) => void): void => {

@@ -30,7 +30,10 @@ const MAX_BATCH_EVAL = 60;
 /** 断点时最多读取多少个对象映射里的解码调用（只读缓存，不求值） */
 const MAX_DEP_READS = 2000;
 /** 断点时最多读取多少个脚本其他位置的解码调用（只读缓存，不求值） */
-const MAX_REST_READS = 5000;
+const MAX_REST_READS = 100000;
+/** 长循环每隔这么多次让出主线程一次（2026-11-30 用户：「点击什么滑动什么立刻响应」） */
+const YIELD_EVERY = 500;
+const yieldToUi = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 /** 沙箱预解码时最多拿这么多个运行时值来核对 */
 const MAX_SANDBOX_CROSS_CHECK = 300;
 const MAX_RECORDS_SHOWN = 30;
@@ -637,7 +640,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       // 核对用的运行时值：同一个解码函数、本脚本里从页面缓存读到的记录
       const fl = plans[0].functionLocation;
       const lit = (v: RuntimeValue): string | null => (v.type === 'string' ? JSON.stringify(v.value) : v.type === 'number' && typeof v.value === 'number' && Number.isFinite(v.value) ? String(v.value) : null);
-      const runtime = Array.from(table.values()).filter((c) => c.origin === 'manual' && c.manualSource === 'cache-read' && c.captureStatus === 'success' && c.scriptId === script.scriptId
+      // 运行时值：从页面缓存读到的，或断点时在帧里求值得到的（两者都是页面这次运行算出的值；沙箱补出的不算）
+      const runtime = Array.from(table.values()).filter((c) => c.origin === 'manual' && (c.manualSource === 'cache-read' || c.manualSource === undefined) && c.captureStatus === 'success' && c.scriptId === script.scriptId
         && c.functionLocation.lineNumber === fl.lineNumber && c.functionLocation.columnNumber === fl.columnNumber).slice(0, MAX_SANDBOX_CROSS_CHECK);
       const crossExprs: string[] = [];
       const crossRuntime: RuntimeValue[] = [];
@@ -756,7 +760,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       for (let i = 0; i < deps.length && !cut; i++) {
         if (!live()) { cut = true; break; }
         const r = await readFromCache(pc.frame, pc.script, deps[i], perPause, true);
-        if (r === null) continue; // 解码函数没有可证明的缓存：对象字面量里的调用不求值
+        if (i % YIELD_EVERY === YIELD_EVERY - 1) await yieldToUi();
+        // 解码函数没有可证明的缓存（obfuscator.io 的字符串数组解码，2026-11-30 nhsa）：不在页面里求值，交给沙箱（先与断点处求值得到的运行时值核对）
+        if (r === null) { depWait++; waiting.push(deps[i]); continue; }
         if (r.ok) depOk++;
         else if (r.waiting) { depWait++; waiting.push(deps[i]); }
         else depFail.push(r.line);
@@ -771,11 +777,14 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       const tDeps = performance.now();
       let restOk = 0;
       let restWait = 0;
+      let restNoCache = 0;
       const restFail: string[] = [];
       for (let i = 0; i < rest.length && !cut; i++) {
         if (!live()) { cut = true; break; }
         const r = await readFromCache(pc.frame, pc.script, rest[i], perPause, true, true);
-        if (r === null) continue;
+        if (i % YIELD_EVERY === YIELD_EVERY - 1) await yieldToUi();
+        // 没有可证明缓存的解码函数：同上，交给沙箱
+        if (r === null) { restNoCache++; waiting.push(rest[i]); continue; }
         if (r.ok) restOk++;
         else if (r.waiting) { restWait++; waiting.push(rest[i]); }
         else restFail.push(r.line);
@@ -783,7 +792,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       }
       const restLines = rest.length === 0 ? [] : [
         '',
-        '脚本其他位置：' + rest.length + ' 个解码调用，' + restOk + ' 个页面已解码过（从缓存读出）' + (restWait ? '，' + restWait + ' 个还没执行过' : '') + (restFail.length ? '，' + restFail.length + ' 个失败' : '') + '。',
+        '脚本其他位置：' + rest.length + ' 个解码调用，' + restOk + ' 个页面已解码过（从缓存读出）' + (restWait ? '，' + restWait + ' 个还没执行过' : '') + (restNoCache ? '，' + restNoCache + ' 个的解码函数没有可读的缓存（交给沙箱）' : '') + (restFail.length ? '，' + restFail.length + ' 个失败' : '') + '。',
         ...restFail.slice(0, 3),
       ];
       if (restOk > 0) ctx.log('info', '断点暂停后从解码函数缓存读出脚本其他位置的 ' + restOk + ' 个值');

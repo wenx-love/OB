@@ -185,7 +185,11 @@ body { overflow: hidden; }
 #app[data-size='sm'] .toolbar .btn { padding: 0 7px; }
 #app[data-size='sm'] .toolbar .btn-primary { padding: 0 10px; }
 #app[data-size='sm'] .dock-tab { padding: 0 8px; }
-#app[data-size='sm'] .transform-item { flex-wrap: wrap; }
+/* 2026-11-30：报告只渲染看得见的行，每行固定高度、单行显示，过长的文本省略（悬停看完整） */
+#transform-list .transform-item { box-sizing: border-box; height: 26px; padding: 0 8px; align-items: center; white-space: nowrap; overflow: hidden; }
+#transform-list .transform-orig, #transform-list .transform-new { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#transform-list .report-spacer { position: relative; }
+#transform-list { padding: 0 8px; }
 .code-panels[data-layout='tabs'] .code-header h4 { display: none; }
 .code-panels[data-layout='tabs'] .search-box { justify-content: flex-start; }
 .btn .ic { margin-right: 3px; }

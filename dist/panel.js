@@ -1243,9 +1243,10 @@ function init() {
     sidebar.style.width = "";
     panelOriginal2.style.flex = "";
     panelRecovered2.style.flex = "";
-    reportQuery.value = "";
-    reportScope.value = "all";
-    applyReportFilter();
+    byId("report-filter").value = "";
+    const scopeSel = byId("report-scope");
+    scopeSel.value = "all";
+    scopeSel.dispatchEvent(new Event("change"));
     renderDock();
     renderSync();
     renderSidebar();
@@ -1276,35 +1277,6 @@ function init() {
       }
     });
   });
-  const reportList = byId("transform-list");
-  const reportQuery = byId("report-filter");
-  const reportScope = byId("report-scope");
-  const reportShown = byId("report-shown");
-  const applyReportFilter = () => {
-    const q = reportQuery.value.trim().toLowerCase();
-    const scope = reportScope.value;
-    const items = reportList.querySelectorAll(".transform-item");
-    let shown = 0;
-    items.forEach((it) => {
-      let text;
-      if (scope === "orig") text = it.querySelector(".transform-orig")?.textContent ?? "";
-      else if (scope === "new") text = it.querySelector(".transform-new")?.textContent ?? "";
-      else if (scope === "loc") text = it.querySelector(".transform-loc")?.textContent ?? "";
-      else text = it.textContent ?? "";
-      const hit = !q || text.toLowerCase().includes(q);
-      it.hidden = !hit;
-      if (hit) shown++;
-    });
-    reportShown.textContent = q ? "(显示 " + shown + "/" + items.length + ")" : "";
-  };
-  let filterTimer;
-  const scheduleFilter = () => {
-    window.clearTimeout(filterTimer);
-    filterTimer = window.setTimeout(applyReportFilter, 150);
-  };
-  reportQuery.addEventListener("input", scheduleFilter);
-  reportScope.addEventListener("change", applyReportFilter);
-  new MutationObserver(applyReportFilter).observe(reportList, { childList: true });
   const mirrorText = (srcId, apply) => {
     const src = document.getElementById(srcId);
     if (!src) return;
@@ -1998,10 +1970,19 @@ function declaredNames(n) {
   if (libExports.isVariableDeclaration(n)) return n.declarations.flatMap((d) => libExports.isIdentifier(d.id) ? [d.id.name] : []);
   return [];
 }
+const parsedRecently = [];
+function parseCached(source) {
+  const hit = parsedRecently.find((x) => x.source === source);
+  if (hit) return hit.ast;
+  const ast = parseCode(source);
+  parsedRecently.unshift({ source, ast });
+  if (parsedRecently.length > 2) parsedRecently.pop();
+  return ast;
+}
 function planSandboxProgram(source, rootName) {
   let ast;
   try {
-    ast = parseCode(source);
+    ast = parseCached(source);
   } catch (e) {
     return { ok: false, code: "parse-failed", message: "脚本无法解析：" + String(e?.message ?? e) };
   }
@@ -2441,7 +2422,9 @@ const REQUEST_TIMEOUT_MS = 15e3;
 const MAX_CALLSITE_OPTIONS = 200;
 const MAX_BATCH_EVAL = 60;
 const MAX_DEP_READS = 2e3;
-const MAX_REST_READS = 5e3;
+const MAX_REST_READS = 1e5;
+const YIELD_EVERY = 500;
+const yieldToUi = () => new Promise((r) => setTimeout(r, 0));
 const MAX_SANDBOX_CROSS_CHECK = 300;
 const MAX_RECORDS_SHOWN = 30;
 const MAX_RECORDS_KEPT = 100;
@@ -2958,7 +2941,7 @@ function initManualPanel(ctx) {
       }
       const fl = plans[0].functionLocation;
       const lit = (v) => v.type === "string" ? JSON.stringify(v.value) : v.type === "number" && typeof v.value === "number" && Number.isFinite(v.value) ? String(v.value) : null;
-      const runtime = Array.from(table.values()).filter((c) => c.origin === "manual" && c.manualSource === "cache-read" && c.captureStatus === "success" && c.scriptId === script.scriptId && c.functionLocation.lineNumber === fl.lineNumber && c.functionLocation.columnNumber === fl.columnNumber).slice(0, MAX_SANDBOX_CROSS_CHECK);
+      const runtime = Array.from(table.values()).filter((c) => c.origin === "manual" && (c.manualSource === "cache-read" || c.manualSource === void 0) && c.captureStatus === "success" && c.scriptId === script.scriptId && c.functionLocation.lineNumber === fl.lineNumber && c.functionLocation.columnNumber === fl.columnNumber).slice(0, MAX_SANDBOX_CROSS_CHECK);
       const crossExprs = [];
       const crossRuntime = [];
       for (const c of runtime) {
@@ -3064,7 +3047,12 @@ function initManualPanel(ctx) {
           break;
         }
         const r = await readFromCache(pc.frame, pc.script, deps[i], perPause, true);
-        if (r === null) continue;
+        if (i % YIELD_EVERY === YIELD_EVERY - 1) await yieldToUi();
+        if (r === null) {
+          depWait++;
+          waiting.push(deps[i]);
+          continue;
+        }
         if (r.ok) depOk++;
         else if (r.waiting) {
           depWait++;
@@ -3081,6 +3069,7 @@ function initManualPanel(ctx) {
       const tDeps = performance.now();
       let restOk = 0;
       let restWait = 0;
+      let restNoCache = 0;
       const restFail = [];
       for (let i = 0; i < rest.length && !cut; i++) {
         if (!live()) {
@@ -3088,7 +3077,12 @@ function initManualPanel(ctx) {
           break;
         }
         const r = await readFromCache(pc.frame, pc.script, rest[i], perPause, true, true);
-        if (r === null) continue;
+        if (i % YIELD_EVERY === YIELD_EVERY - 1) await yieldToUi();
+        if (r === null) {
+          restNoCache++;
+          waiting.push(rest[i]);
+          continue;
+        }
         if (r.ok) restOk++;
         else if (r.waiting) {
           restWait++;
@@ -3098,7 +3092,7 @@ function initManualPanel(ctx) {
       }
       const restLines = rest.length === 0 ? [] : [
         "",
-        "脚本其他位置：" + rest.length + " 个解码调用，" + restOk + " 个页面已解码过（从缓存读出）" + (restWait ? "，" + restWait + " 个还没执行过" : "") + (restFail.length ? "，" + restFail.length + " 个失败" : "") + "。",
+        "脚本其他位置：" + rest.length + " 个解码调用，" + restOk + " 个页面已解码过（从缓存读出）" + (restWait ? "，" + restWait + " 个还没执行过" : "") + (restNoCache ? "，" + restNoCache + " 个的解码函数没有可读的缓存（交给沙箱）" : "") + (restFail.length ? "，" + restFail.length + " 个失败" : "") + "。",
         ...restFail.slice(0, 3)
       ];
       if (restOk > 0) ctx.log("info", "断点暂停后从解码函数缓存读出脚本其他位置的 " + restOk + " 个值");
@@ -4173,6 +4167,9 @@ function selectScript(script, li) {
     codeRecovered.textContent = '点击 "还原" 按钮处理该脚本';
     statsRecovered.textContent = "";
     transformCountEl.textContent = "0";
+    reportAll = [];
+    reportView = [];
+    reportWindowKey = "";
     transformListEl.innerHTML = "";
     btnCopyRecovered.disabled = true;
   }
@@ -4360,16 +4357,79 @@ btnCopyRecovered.addEventListener("click", async () => {
     setStatus(`复制还原代码失败：${err instanceof Error ? err.message : String(err)}`);
   }
 });
+const REPORT_ROW_H = 26;
+const REPORT_OVERSCAN = 30;
+let reportAll = [];
+let reportView = [];
+const reportQueryEl = document.getElementById("report-filter");
+const reportScopeEl = document.getElementById("report-scope");
+const reportShownEl = document.getElementById("report-shown");
 function showTransforms(transforms) {
   transformCountEl.textContent = String(transforms.length);
-  transformListEl.innerHTML = transforms.map((t) => {
-    const loc = (t.line > 0 ? `L${t.line}:${t.column}` : "位置未知") + (t.exact === false ? "≈" : "");
-    const tag = t.kind === "runtime" ? "运行时" : t.kind === "static" ? "静态" : "";
+  reportAll = transforms.map((t) => {
+    const loc = (t.line > 0 ? "L" + t.line + ":" + t.column : "位置未知") + (t.exact === false ? "≈" : "");
     const orig = t.original.length > 120 ? t.original.slice(0, 117) + "..." : t.original;
-    const replaced = t.replaced.length > 120 ? t.replaced.slice(0, 117) + "..." : t.replaced;
-    return `<div class="transform-item"><span class="transform-loc" title="${t.exact === false ? "该变化落在前一步生成的节点上，位置取所在原文片段的起点" : "原文位置（行从 1、列从 0）"}">${esc(loc)}</span>` + (tag ? `<span class="transform-kind" title="${esc(t.rule || "")}">${tag}</span>` : "") + `<code class="transform-orig">${esc(orig)}</code><span class="transform-arrow">→</span><code class="transform-new">${esc(replaced)}</code></div>`;
-  }).join("");
+    const repl = t.replaced.length > 120 ? t.replaced.slice(0, 117) + "..." : t.replaced;
+    return { loc, exact: t.exact !== false, tag: t.kind === "runtime" ? "运行时" : t.kind === "static" ? "静态" : "", rule: t.rule || "", orig, repl };
+  });
+  transformListEl.scrollTop = 0;
+  applyReportFilter();
 }
+function applyReportFilter() {
+  const q = (reportQueryEl?.value ?? "").trim().toLowerCase();
+  const scope = reportScopeEl?.value ?? "all";
+  const text = (r) => scope === "orig" ? r.orig : scope === "new" ? r.repl : scope === "loc" ? r.loc : r.loc + " " + r.tag + " " + r.orig + " → " + r.repl;
+  reportView = q ? reportAll.filter((r) => text(r).toLowerCase().includes(q)) : reportAll;
+  if (reportShownEl) reportShownEl.textContent = q ? "(显示 " + reportView.length + "/" + reportAll.length + ")" : "";
+  reportWindowKey = "";
+  renderReportWindow();
+}
+function reportRowHtml(r) {
+  return '<div class="transform-item"><span class="transform-loc" title="' + (r.exact ? "原文位置（行从 1、列从 0）" : "该变化落在前一步生成的节点上，位置取所在原文片段的起点") + '">' + esc(r.loc) + "</span>" + (r.tag ? '<span class="transform-kind" title="' + esc(r.rule) + '">' + r.tag + "</span>" : "") + '<code class="transform-orig" title="' + esc(r.orig) + '">' + esc(r.orig) + '</code><span class="transform-arrow">→</span><code class="transform-new" title="' + esc(r.repl) + '">' + esc(r.repl) + "</code></div>";
+}
+let reportWindowKey = "";
+function renderReportWindow() {
+  const n = reportView.length;
+  if (n === 0) {
+    transformListEl.innerHTML = "";
+    reportWindowKey = "";
+    return;
+  }
+  const h = transformListEl.clientHeight || 400;
+  const top = transformListEl.scrollTop;
+  const first = Math.max(0, Math.floor(top / REPORT_ROW_H) - REPORT_OVERSCAN);
+  const last = Math.min(n, Math.ceil((top + h) / REPORT_ROW_H) + REPORT_OVERSCAN);
+  const key = n + ":" + first + ":" + last;
+  if (key === reportWindowKey && transformListEl.firstElementChild) return;
+  reportWindowKey = key;
+  let html = "";
+  for (let i = first; i < last; i++) html += reportRowHtml(reportView[i]);
+  transformListEl.innerHTML = '<div class="report-spacer" style="height:' + n * REPORT_ROW_H + 'px"><div class="report-window" style="transform:translateY(' + first * REPORT_ROW_H + 'px)">' + html + "</div></div>";
+}
+let reportScrollRaf = 0;
+transformListEl.addEventListener("scroll", () => {
+  if (reportScrollRaf) return;
+  reportScrollRaf = requestAnimationFrame(() => {
+    reportScrollRaf = 0;
+    renderReportWindow();
+  });
+});
+new ResizeObserver(() => {
+  reportWindowKey = "";
+  renderReportWindow();
+}).observe(transformListEl);
+let reportFilterTimer;
+reportQueryEl?.addEventListener("input", () => {
+  window.clearTimeout(reportFilterTimer);
+  reportFilterTimer = window.setTimeout(() => {
+    transformListEl.scrollTop = 0;
+    applyReportFilter();
+  }, 150);
+});
+reportScopeEl?.addEventListener("change", () => {
+  transformListEl.scrollTop = 0;
+  applyReportFilter();
+});
 function callSandbox(method, params) {
   return new Promise((resolve, reject2) => {
     if (!sandboxEl.contentWindow) {
