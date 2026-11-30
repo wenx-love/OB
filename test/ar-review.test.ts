@@ -11,6 +11,8 @@ import { inlineReadOnlyObjects } from '../src/core/transforms/read-only-objects.
 import { applyVerifiedReplacements } from '../src/core/verified-replacer.js';
 import { buildRestoredView } from '../src/core/restored-view.js';
 import { computeScriptHash } from '../src/core/hash-utils.js';
+import { DecoderAnalysisClient } from '../src/extension/devtools/decoder-analysis-client.js';
+import { discoverDecoders } from '../src/core/decoder-discovery.js';
 import type { ReplacementCandidate } from '../src/core/replacement-dryrun.js';
 
 const NL = String.fromCharCode(10);
@@ -170,5 +172,64 @@ describe('AR ????????????', () => {
       expect(v.changes.some((c: any) => c.rule === 'unused-alias')).toBe(false);
       expect(run(v.code)).toBe(run(source));
     }
+  });
+});
+
+class FakeAnalysisWorker {
+  static instances: FakeAnalysisWorker[] = [];
+  onmessage: ((ev: { data: any }) => void) | null = null;
+  onerror: ((ev: any) => void) | null = null;
+  onmessageerror: ((ev: any) => void) | null = null;
+  received: string[] = [];
+  terminated = false;
+  constructor() { FakeAnalysisWorker.instances.push(this); }
+  postMessage(msg: any): void {
+    this.received.push(msg.scriptId);
+    setTimeout(() => {
+      if (!this.terminated) {
+        this.onmessage?.({ data: { id: msg.id, ok: true, result: discoverDecoders(msg.source, msg.scriptId, msg.scriptUrl) } });
+      }
+    }, 0);
+  }
+  terminate(): void { this.terminated = true; }
+}
+
+describe('AR priority and fixed declarators', () => {
+  it('prioritize moves only queued scripts, keeps the running one and reports completed/unknown as false', async () => {
+    FakeAnalysisWorker.instances = [];
+    const client = new DecoderAnalysisClient({ createWorker: () => new FakeAnalysisWorker() as any });
+    const ps = ['a', 'b', 'c', 'd'].map((id) => client.analyze({ scriptId: id, source: 'var x = 1;' }));
+    expect(client.prioritize('d')).toBe(true);
+    expect(client.prioritize('a')).toBe(false);
+    expect(client.prioritize('missing')).toBe(false);
+    await Promise.all(ps);
+    expect(FakeAnalysisWorker.instances[0].received).toEqual(['a', 'd', 'b', 'c']);
+    expect(client.prioritize('a')).toBe(false);
+    client.dispose();
+  });
+
+  it('fixed value in a later declarator can be replaced, but an earlier function is not', async () => {
+    const src = [
+      '(function () {',
+      '  var key = "K", later = function () { return CryptoJS.enc.Utf8.parse(key); };',
+      '  globalThis.out = later();',
+      '})();',
+    ].join(NL);
+    const declStart = src.indexOf('key = "');
+    const stub = 'var CryptoJS = { enc: { Utf8: { parse: function (s) { return "U<" + s + ">"; } } } };';
+    const runner = (code: string) => { const c: any = {}; vm.createContext(c); vm.runInContext(stub + NL + code, c); return c.out; };
+    const v = await buildRestoredView({ scriptId: 's', url: '', source: src } as any, null, { fixedValues: [{ declStart, value: 'K', kind: 'string' }] });
+    expect(v.code).toContain('CryptoJS.enc.Utf8.parse("K")');
+    expect(runner(v.code)).toBe(runner(src));
+
+    const early = [
+      '(function () {',
+      '  var early = function () { return CryptoJS.enc.Utf8.parse(key); }, snap = early(), key = "K";',
+      '  globalThis.out = snap + "|" + early();',
+      '})();',
+    ].join(NL);
+    const ev = await buildRestoredView({ scriptId: 's', url: '', source: early } as any, null, { fixedValues: [{ declStart: early.indexOf('key = "'), value: 'K', kind: 'string' }] });
+    expect(ev.code).not.toContain('parse("K")');
+    expect(runner(ev.code)).toBe(runner(early));
   });
 });
