@@ -2118,13 +2118,24 @@ function planSandboxProgram(source, rootName) {
     if (bad.length > 0) return { ok: false, code: "unsafe-global", message: `解码函数依赖的代码引用了页面环境：${bad.slice(0, 5).join("、")}。沙箱里没有这些，算出的值不可信` };
   }
   const included = new Set(closure);
-  const qualifies = (i) => {
-    const s = body[i];
-    if (!libExports.isExpressionStatement(s.node)) return false;
-    const r = refsAt(i);
+  const refsQualify = (r) => {
     if (r.evalOrWith || r.top.size === 0) return false;
     if (![...r.top].every((n) => closureNames.has(n))) return false;
     return [...r.globals].every((g2) => SANDBOX_SAFE_GLOBALS.has(g2));
+  };
+  const qualifies = (i) => libExports.isExpressionStatement(body[i].node) && refsQualify(refsAt(i));
+  const partial = [];
+  const leadingItems = (i) => {
+    const st = body[i];
+    if (!st.isExpressionStatement() || !libExports.isSequenceExpression(st.node.expression)) return false;
+    const items = st.get("expression").get("expressions");
+    let n = 0;
+    for (const it of items) {
+      if (!refsQualify(refsOf(it, programPath.scope))) break;
+      partial.push({ start: it.node.start, end: it.node.end });
+      n++;
+    }
+    return n > 0;
   };
   const first = Math.min(...closure);
   const lastDecl = Math.max(...closure);
@@ -2134,11 +2145,15 @@ function planSandboxProgram(source, rootName) {
       included.add(i);
       continue;
     }
+    if (leadingItems(i)) break;
     if (i > lastDecl) break;
   }
   const order = [...included].sort((a, b) => a - b);
-  const statements = order.map((i) => ({ start: body[i].node.start, end: body[i].node.end, kind: body[i].node.type, names: declaredNames(body[i].node) }));
-  const text = statements.map((s) => source.slice(s.start, s.end)).join(";\n");
+  const statements = [
+    ...order.map((i) => ({ start: body[i].node.start, end: body[i].node.end, kind: body[i].node.type, names: declaredNames(body[i].node) })),
+    ...partial.map((x) => ({ start: x.start, end: x.end, kind: "SequenceExpressionItem", names: [] }))
+  ].sort((a, b) => a.start - b.start);
+  const text = statements.map((s) => s.kind === "SequenceExpressionItem" ? "(" + source.slice(s.start, s.end) + ")" : source.slice(s.start, s.end)).join(";\n");
   return { ok: true, rootName, statements, program: instrumentLoops(text) };
 }
 function instrumentLoops(code) {
@@ -3006,7 +3021,12 @@ function initManualPanel(ctx) {
     const lines = [];
     let total = 0;
     for (const list of groups.values()) {
-      const plans = list.map((c) => planManualCapture(vs, c.entry, c.cand.name, c.call)).filter((p) => p.ok);
+      const plans = [];
+      for (let k = 0; k < list.length; k++) {
+        const pl = planManualCapture(vs, list[k].entry, list[k].cand.name, list[k].call);
+        if (pl.ok) plans.push(pl);
+        if (k % YIELD_EVERY === YIELD_EVERY - 1) await yieldToUi();
+      }
       if (plans.length === 0) continue;
       const rootName = plans[0].expression.slice(0, plans[0].expression.indexOf("("));
       const same = plans.filter((p) => p.expression.startsWith(rootName + "("));
@@ -3561,11 +3581,15 @@ const esc$1 = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g
 const span = (cls, text) => text ? '<span class="' + cls + '">' + esc$1(text) + "</span>" : "";
 const isIdStart = (c) => /[A-Za-z_$\u0080-￿]/.test(c);
 const isIdPart = (c) => /[A-Za-z0-9_$\u0080-￿]/.test(c);
+const HIGHLIGHT_START = { mode: "code", prevEndsExpr: false, prevWasDot: false };
 function highlightLines(lines) {
+  return highlightLinesFrom(lines, HIGHLIGHT_START).html;
+}
+function highlightLinesFrom(lines, start) {
   const out = [];
-  let mode = "code";
-  let prevEndsExpr = false;
-  let prevWasDot = false;
+  let mode = start.mode;
+  let prevEndsExpr = start.prevEndsExpr;
+  let prevWasDot = start.prevWasDot;
   for (const line of lines) {
     let html = "";
     let i = 0;
@@ -3705,7 +3729,7 @@ function highlightLines(lines) {
     }
     out.push(html);
   }
-  return out;
+  return { html: out, state: { mode, prevEndsExpr, prevWasDot } };
 }
 const MAX_QUEUE = 64;
 const TIMEOUT_MS = 10 * 60 * 1e3;
@@ -5110,6 +5134,57 @@ function revealPause(frame) {
   else if (!r.original || !r.recovered) rtLog("info", "断点行：" + (r.original ? "" : "左栏未能定位；") + (r.recovered ? "" : "右栏未能定位（还没有还原视图或这一行没有对应位置）"));
 }
 const HIGHLIGHT_MAX_LINES = 2e4;
+const renderSeqOf = /* @__PURE__ */ new WeakMap();
+function highlightLater(pre, lines, seq) {
+  const live = () => renderSeqOf.get(pre) === seq && pre.isConnected;
+  const nChunks = Math.ceil(lines.length / CODE_CHUNK_ROWS);
+  const html = new Array(nChunks);
+  let state = HIGHLIGHT_START;
+  let c = 0;
+  const compute = () => {
+    if (!live()) return;
+    const t0 = performance.now();
+    while (c < nChunks && performance.now() - t0 < 30) {
+      const r = highlightLinesFrom(lines.slice(c * CODE_CHUNK_ROWS, (c + 1) * CODE_CHUNK_ROWS), state);
+      html[c] = r.html;
+      state = r.state;
+      c++;
+    }
+    if (c < nChunks) {
+      setTimeout(compute, 0);
+      return;
+    }
+    const chunks = pre.getElementsByClassName("code-chunk");
+    const rowH = pre.querySelector("tr.code-row")?.offsetHeight || 20;
+    const here = Math.floor(pre.scrollTop / rowH / CODE_CHUNK_ROWS);
+    const order = Array.from({ length: nChunks }, (_, i) => i).sort((x, y) => Math.abs(x - here) - Math.abs(y - here));
+    let k = 0;
+    const apply = () => {
+      if (!live()) return;
+      const t1 = performance.now();
+      while (k < order.length && performance.now() - t1 < 30) {
+        const ci = order[k++];
+        const tds = chunks[ci]?.getElementsByClassName("line-code");
+        const h = html[ci];
+        if (!tds || !h) continue;
+        for (let j = 0; j < tds.length && j < h.length; j++) tds[j].innerHTML = h[j];
+      }
+      if (k < order.length) {
+        setTimeout(apply, 0);
+        return;
+      }
+      try {
+        for (const [id, st] of Object.entries(searchStates)) {
+          if (st.pre === pre && st.input.value && st.input.closest(".code-panel")?.classList.contains("searching")) doSearch(id, false);
+        }
+      } catch {
+      }
+      if (pre === codeRecovered && activeScript) markSandboxValues(activeScript);
+    };
+    setTimeout(apply, 0);
+  };
+  setTimeout(compute, 0);
+}
 const CODE_CHUNK_ROWS = 200;
 const CHUNK_WATCH_MIN_ROWS = 3e3;
 const chunkWatchers = /* @__PURE__ */ new WeakMap();
@@ -5134,7 +5209,10 @@ function renderCodeWithLineNumbers(pre, code, fold) {
   pauseLog(paneName(pre) + " render: h=" + pre.clientHeight + " top=" + Math.round(pre.scrollTop));
   const lines = code.split("\n");
   const gutterWidth = String(lines.length).length;
-  const hl = lines.length <= HIGHLIGHT_MAX_LINES && code.length <= HIGHLIGHT_MAX_CHARS ? highlightLines(lines) : lines.map(esc);
+  const small = lines.length <= HIGHLIGHT_MAX_LINES && code.length <= HIGHLIGHT_MAX_CHARS;
+  const hl = small ? highlightLines(lines) : lines.map(esc);
+  const hlSeq = (renderSeqOf.get(pre) ?? 0) + 1;
+  renderSeqOf.set(pre, hlSeq);
   let maxCols = 0;
   for (const l of lines) {
     let cols = 0;
@@ -5159,6 +5237,7 @@ function renderCodeWithLineNumbers(pre, code, fold) {
   pre.innerHTML = html;
   if (big) watchChunks(pre);
   codeRendered(pre, code, fold);
+  if (!small) highlightLater(pre, lines, hlSeq);
   try {
     for (const [id, st] of Object.entries(searchStates)) {
       if (st.pre === pre && st.input.value && st.input.closest(".code-panel")?.classList.contains("searching")) doSearch(id, false);

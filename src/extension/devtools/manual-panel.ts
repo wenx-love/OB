@@ -620,7 +620,13 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const lines: string[] = [];
     let total = 0;
     for (const list of groups.values()) {
-      const plans = list.map((c) => planManualCapture(vs, c.entry, c.cand.name as string, c.call)).filter((p): p is ManualPlan => p.ok);
+      // 6 万个调用逐个做计划约 1 秒：每 YIELD_EVERY 个让出一次主线程
+      const plans: ManualPlan[] = [];
+      for (let k = 0; k < list.length; k++) {
+        const pl = planManualCapture(vs, list[k].entry, list[k].cand.name as string, list[k].call);
+        if (pl.ok) plans.push(pl);
+        if (k % YIELD_EVERY === YIELD_EVERY - 1) await yieldToUi();
+      }
       if (plans.length === 0) continue;
       const rootName = plans[0].expression.slice(0, plans[0].expression.indexOf('('));
       const same = plans.filter((p) => p.expression.startsWith(rootName + '('));

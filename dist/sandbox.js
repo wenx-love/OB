@@ -1382,7 +1382,9 @@ async function applyVerifiedReplacements(dryRunResult, script) {
   const sorted = [...literals.valid].sort((a, b) => b.start - a.start);
   const done = [];
   try {
-    let modified = script.source;
+    const src = script.source;
+    const pieces = [];
+    let tail = src.length;
     for (const c of sorted) {
       let text;
       try {
@@ -1391,10 +1393,13 @@ async function applyVerifiedReplacements(dryRunResult, script) {
         rejected.push(rejectionOf(c, [{ code: "literal-generation-failed", message: `字面量生成失败: ${err}` }]));
         continue;
       }
-      const original = modified.slice(c.start, c.end);
-      modified = modified.slice(0, c.start) + text + modified.slice(c.end);
+      const original = src.slice(c.start, c.end);
+      pieces.push(src.slice(c.end, tail), text);
+      tail = c.start;
       done.push({ candidate: c, record: { scriptId: c.scriptId, groupId: c.groupId, position: c.position, original, replaced: text, start: c.start, end: c.end } });
     }
+    pieces.push(src.slice(0, tail));
+    const modified = pieces.reverse().join("");
     try {
       parseCode(modified);
     } catch (parseErr) {
@@ -2305,28 +2310,41 @@ async function buildRestoredView(script, dry, opts = {}) {
     const pos = toLineCol(origLines, a.start);
     changes.push({ kind: "runtime", rule: "verified-call", line: pos.line, column: pos.column, exact: true, original: a.original, replaced: a.replaced });
   }
-  const mapStart = (d) => {
+  const dStarts = new Array(splices.length);
+  const deltaAfter = new Array(splices.length);
+  {
     let delta = 0;
-    for (const a of splices) {
-      const dStart = a.start + delta;
-      const dEnd = dStart + a.replaced.length;
-      if (d < dStart) break;
-      if (d === dStart) return { offset: a.start, exact: true };
-      if (d < dEnd) return { offset: a.start, exact: false };
+    splices.forEach((a, i) => {
+      dStarts[i] = a.start + delta;
       delta += a.replaced.length - (a.end - a.start);
+      deltaAfter[i] = delta;
+    });
+  }
+  const lastSpliceBefore = (d, strict) => {
+    let lo = 0, hi = splices.length - 1, ans = -1;
+    while (lo <= hi) {
+      const mid = lo + hi >> 1;
+      if (strict ? dStarts[mid] < d : dStarts[mid] <= d) {
+        ans = mid;
+        lo = mid + 1;
+      } else hi = mid - 1;
     }
-    return { offset: d - delta, exact: true };
+    return ans;
+  };
+  const mapStart = (d) => {
+    const i = lastSpliceBefore(d, false);
+    if (i < 0) return { offset: d, exact: true };
+    const a = splices[i];
+    if (d === dStarts[i]) return { offset: a.start, exact: true };
+    if (d < dStarts[i] + a.replaced.length) return { offset: a.start, exact: false };
+    return { offset: d - deltaAfter[i], exact: true };
   };
   const mapEnd = (d) => {
-    let delta = 0;
-    for (const a of splices) {
-      const dStart = a.start + delta;
-      const dEnd = dStart + a.replaced.length;
-      if (d <= dStart) break;
-      if (d <= dEnd) return a.end;
-      delta += a.replaced.length - (a.end - a.start);
-    }
-    return d - delta;
+    const i = lastSpliceBefore(d, true);
+    if (i < 0) return d;
+    const a = splices[i];
+    if (d <= dStarts[i] + a.replaced.length) return a.end;
+    return d - deltaAfter[i];
   };
   const originalRange = ({ start, end }) => ({
     start: start === null ? null : mapStart(start).offset,

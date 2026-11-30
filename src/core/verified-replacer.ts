@@ -127,10 +127,14 @@ export async function applyVerifiedReplacements(
   if (literals.valid.length === 0) return unchanged();
 
   // 5. 从后往前应用（按 start 降序），每一步都基于同一份原始源码的偏移
+  // 2026-11-30 nhsa（3.4 MB）：原来每处替换都把整份源码切开重拼一次，再从拼出的串里取原文，V8 每次都要摊平复制整份源码，
+  // 2000 处就用完 8 GB 内存。区间互不重叠（第 2 步已核对），按原文偏移收集片段，最后拼一次；原文直接从不可变的源码里取，结果相同
   const sorted = [...literals.valid].sort((a, b) => b.start - a.start);
   const done: { candidate: ReplacementCandidate; record: AppliedReplacement }[] = [];
   try {
-    let modified = script.source;
+    const src = script.source;
+    const pieces: string[] = [];
+    let tail = src.length;
     for (const c of sorted) {
       let text: string;
       try {
@@ -139,10 +143,13 @@ export async function applyVerifiedReplacements(
         rejected.push(rejectionOf(c, [{ code: 'literal-generation-failed', message: `字面量生成失败: ${err}` }]));
         continue;
       }
-      const original = modified.slice(c.start, c.end);
-      modified = modified.slice(0, c.start) + text + modified.slice(c.end);
+      const original = src.slice(c.start, c.end);
+      pieces.push(src.slice(c.end, tail), text);
+      tail = c.start;
       done.push({ candidate: c, record: { scriptId: c.scriptId, groupId: c.groupId, position: c.position, original, replaced: text, start: c.start, end: c.end } });
     }
+    pieces.push(src.slice(0, tail));
+    const modified = pieces.reverse().join('');
 
     // 6. 替换后整体重新解析：直接解析（不经过会吞掉解析错误的 getScriptAst，也不污染它的缓存）
     try {

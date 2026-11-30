@@ -34,6 +34,9 @@ const INSTALL = `(() => {
   requestAnimationFrame(tick);
   return 1;
 })()`;
+const SET_BP_TEXT = (url: string, text: string) => `(async function(url,text){var ws=await import('${FE}models/workspace/workspace.js');var u=ws.Workspace.WorkspaceImpl.instance().uiSourceCodes().find(function(x){return x.url()===url});if(!u)return {error:'uiSourceCode not found'};var c=await u.requestContentData();var s=c&&(c.text!==undefined?c.text:c.content);if(typeof s!=='string'){var r=await u.requestContent();s=r&&r.content;}var i=s.indexOf(text);if(i<0)return {error:'text not found'};var before=s.slice(0,i).split(String.fromCharCode(10));var line=before.length-1;var col=before[before.length-1].length;var bpm=await import('${FE}models/breakpoints/breakpoints.js');var m=bpm.BreakpointManager.BreakpointManager.instance();await m.setBreakpoint(u,line,col,'',true,false,(bpm.BreakpointManager.BreakpointOrigin||{}).USER_ACTION);return {ok:true,line:line,col:col}})(${JSON.stringify(url)},${JSON.stringify(text)})`;
+const DM = `var sdk=await import('${FE}core/sdk/sdk.js');var tm=sdk.TargetManager.TargetManager.instance();var tg=tm.primaryPageTarget();var dm=tg&&tg.model(sdk.DebuggerModel.DebuggerModel);`;
+const FE_STATE = `(async function(){${DM}var d=dm&&dm.debuggerPausedDetails();var top=d&&d.callFrames&&d.callFrames[0];var loc=top&&top.location();return {paused:!!(dm&&dm.isPaused()),top:top?{fn:top.functionName,line:loc.lineNumber,col:loc.columnNumber}:null}})()`;
 const MARK = (m: string) => `(() => { globalThis.__perf.mark = ${JSON.stringify(m)}; return 1; })()`;
 const SUMMARY = `(() => { const P = globalThis.__perf; const by = {}; for (const x of P.tasks) { const s = by[x.mark] ??= { tasks: 0, longest: 0, blockedMs: 0, maxFrameGap: 0, frames: 0 }; s.tasks++; s.longest = Math.max(s.longest, Math.round(x.d)); s.blockedMs += Math.round(x.d); } for (const f of P.frames) { const s = by[f.mark] ??= { tasks: 0, longest: 0, blockedMs: 0, maxFrameGap: 0, frames: 0 }; s.frames++; s.maxFrameGap = Math.max(s.maxFrameGap, Math.round(f.gap)); } return by; })()`;
 // 点击到下一帧：在面板里点，记到下一个 rAF 的时间（主线程被占住时会很长）
@@ -205,6 +208,24 @@ async function main(): Promise<void> {
     step('exp-V2', await toggleMs('V2'));
     step('exp-V2-tabs', await tabMs('V2t'));
     step('domStats', await pn(`(() => { const all = document.getElementsByTagName('*').length; const per = {}; for (const id of ['code-original', 'code-recovered']) { const pre = document.getElementById(id); if (!pre) continue; const q = (sel) => pre.querySelectorAll(sel).length; per[id] = { total: pre.getElementsByTagName('*').length, chunks: q('.code-chunk'), chunksOff: q('.code-chunk.cv-off'), rows: q('tr.code-row'), tokens: q('td.line-code *'), layer: (pre.querySelector('.scope-layer, .code-layer') || { getElementsByTagName: () => [] }).getElementsByTagName('*').length, gutter: (pre.querySelector('.gutter-pin') || { getElementsByTagName: () => [] }).getElementsByTagName('*').length, otherDirect: [...pre.children].map((c) => c.className + ':' + c.getElementsByTagName('*').length).filter((x) => !x.startsWith('code-chunk')).slice(0, 6) }; } return { all, per }; })()`));
+    if (env.BP_TEXT) {
+      // 断点：在大脚本里按文本下断点，重载本地页面（不访问网站），等断点命中后的自动分析
+      step('bp-set', await ev(dsid, SET_BP_TEXT(JS_URL, env.BP_TEXT), 60000));
+      await pn(MARK('bp-reload'));
+      const tR = Date.now();
+      await b.send('Page.reload', {}, pageSid);
+      const paused = await until(async () => { const st: any = await ev(dsid, FE_STATE, 5000); return st && st.paused ? st : null; }, 120000, 500);
+      step('bp-paused', { paused, ms: Date.now() - tR });
+      await ev(dsid, SHOW);
+      await pn(MARK('bp-analyse'));
+      const tA = Date.now();
+      const res = await until(async () => { const t = await pn(`document.getElementById('man-result').textContent`, 10000); return typeof t === 'string' && t.startsWith('断点命中后自动分析当前函数') ? t : null; }, 300000, 1000);
+      const lines = String(res ?? '').split(String.fromCharCode(10));
+      step('bp-result', { ms: Date.now() - tA, head: lines[0], summary: lines.filter((l) => /^(脚本其他位置|沙箱|断点所在函数用到的|eval|自动应用|替换数量|拒绝数量|变量语义|自动分析)/.test(l) || /沙箱|超时|失败/.test(l)).slice(0, 30), firstLines: lines.slice(1, 8) });
+      await sleep(5000);
+      step('bp-right', await pn(`(() => { const t = [].map.call(document.querySelectorAll('#code-recovered .line-code'), (e) => e.textContent).join(String.fromCharCode(10)); const m = t.match(new RegExp('_0x[0-9a-f]+[(](?:0x[0-9a-f]+|[0-9]+)[)]', 'g')) || []; return { lines: t.split(String.fromCharCode(10)).length, decoderLikeLeft: m.length, sample: m.slice(0, 5) }; })()`, 60000));
+      step('bp-log', await pn(`[].slice.call(document.querySelectorAll('#runtime-log .rt-log-entry')).slice(-25).map((e) => e.textContent.slice(0, 200))`));
+    }
     step('clicks', clicks);
     step('summary', await pn(SUMMARY));
     step('mutations', await pn(`globalThis.__perf.mut ? globalThis.__perf.mut.slice(0, 200) : null`));

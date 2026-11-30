@@ -112,3 +112,34 @@ describe('crossCheckSandbox：用运行时值核对', () => {
     expect(crossCheckSandbox([...['x', 'y', 'z'].map((v) => ({ expression: v, sandbox: v, runtime: rv(v) })), { expression: 'n', sandbox: null, runtime: rv('v') }]).trusted).toBe(false);
   });
 });
+
+// 2026-11-30 nhsa：obfuscator.io 把旋转数组的立即执行函数与 webpack 启动代码写在同一条逗号表达式里。
+// 逗号表达式逐项看：开头只碰解码函数与数组的几项切进沙箱（也只有这几项算解码代码本身），从第一项不满足的开始是业务代码
+describe('planSandboxProgram：旋转与业务代码在同一条逗号表达式里', () => {
+  const SEQ = [
+    "function dec(i) { var a = arr(); return dec = function (j) { j = j - 1; return a[j]; }, dec(i); }",
+    "function arr() { var x = ['c', 'a', 'b', 'd']; arr = function () { return x; }; return arr(); }",
+    "(function (f, target) { var d = dec, a = f(); while (true) { try { if (d(1) === target) break; a.push(a.shift()); } catch (e) { a.push(a.shift()); } } }(arr, 'b')), !function (w) { w.out = dec(1) + dec(2) + dec(3); }(globalThis);",
+  ].join('\n');
+
+  it('只切出开头的旋转一项；后面引用页面环境的 webpack 部分不进沙箱，也不算解码代码本身', () => {
+    const plan = planSandboxProgram(SEQ, 'dec');
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.statements.map((s) => s.kind)).toEqual(['FunctionDeclaration', 'FunctionDeclaration', 'SequenceExpressionItem']);
+    const rot = plan.statements[2];
+    expect(SEQ.slice(rot.start, rot.end)).toMatch(/^function \(f, target\)/);
+    expect(plan.program).not.toContain('globalThis');
+    // 业务部分里的 dec(1) 不落在任何切出的区间里
+    const biz = SEQ.indexOf('w.out = dec(1)') + 'w.out = '.length;
+    expect(plan.statements.some((s) => biz >= s.start && biz < s.end)).toBe(false);
+  });
+
+  it('沙箱值等于原文完整运行后的值', () => {
+    const plan = planSandboxProgram(SEQ, 'dec');
+    if (!plan.ok) throw new Error(plan.message);
+    const sbx = runSandbox(buildSandboxEval(plan, ['dec(1)', 'dec(2)', 'dec(3)']));
+    const ctx: any = {}; vm.createContext(ctx); vm.runInContext(SEQ, ctx);
+    expect(sbx.join('')).toBe(ctx.out);
+  });
+});

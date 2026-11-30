@@ -19,7 +19,7 @@ import { dryRunReplacements } from '../../core/replacement-dryrun.js';
 import type { RestoredView } from '../../core/restored-view.js';
 import { initManualPanel, type ManualPanel } from './manual-panel.js';
 import { lineStartOffsets } from '../../core/generator.js';
-import { highlightLines } from './highlight.js';
+import { highlightLines, highlightLinesFrom, HIGHLIGHT_START } from './highlight.js';
 import { startDrag } from './drag-shield.js';
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
 import { DecoderAnalysisClient, type AnalysisTaskInfo } from './decoder-analysis-client.js';
@@ -1231,6 +1231,60 @@ function revealPause(frame: { scriptId: string; location: { lineNumber: number; 
 
 /** 超过这个规模的代码不加语法高亮（真实归档还原后约 9 千行、37 万字符，在范围内） */
 const HIGHLIGHT_MAX_LINES = 20000;
+/** 每一栏的渲染序号：后台上色发现这一栏已经重新渲染过就停下 */
+const renderSeqOf = new WeakMap<HTMLElement, number>();
+
+/**
+ * 大文件后台分批上色（2026-11-30）：先按块（CODE_CHUNK_ROWS 行）从头到尾算出带颜色的 HTML（高亮有跨行状态，必须按顺序算），
+ * 每个任务约 30ms；再按离可见区由近到远把每块的代码格换成带颜色的写法（只换 td 里面，行与格子元素不变；文字逐字不变）。
+ * 换完后重新标出依赖文字节点的高亮：打开着的搜索、沙箱值的虚线。期间这一栏重新渲染了就作废。
+ */
+function highlightLater(pre: HTMLElement, lines: string[], seq: number): void {
+  const live = (): boolean => renderSeqOf.get(pre) === seq && pre.isConnected;
+  const nChunks = Math.ceil(lines.length / CODE_CHUNK_ROWS);
+  const html: string[][] = new Array(nChunks);
+  let state = HIGHLIGHT_START;
+  let c = 0;
+  const compute = (): void => {
+    if (!live()) return;
+    const t0 = performance.now();
+    while (c < nChunks && performance.now() - t0 < 30) {
+      const r = highlightLinesFrom(lines.slice(c * CODE_CHUNK_ROWS, (c + 1) * CODE_CHUNK_ROWS), state);
+      html[c] = r.html;
+      state = r.state;
+      c++;
+    }
+    if (c < nChunks) { setTimeout(compute, 0); return; }
+    // 由近到远：离当前滚动位置最近的块先上色
+    const chunks = pre.getElementsByClassName('code-chunk');
+    const rowH = (pre.querySelector('tr.code-row') as HTMLElement | null)?.offsetHeight || 20;
+    const here = Math.floor(pre.scrollTop / rowH / CODE_CHUNK_ROWS);
+    const order = Array.from({ length: nChunks }, (_, i) => i).sort((x, y) => Math.abs(x - here) - Math.abs(y - here));
+    let k = 0;
+    const apply = (): void => {
+      if (!live()) return;
+      const t1 = performance.now();
+      while (k < order.length && performance.now() - t1 < 30) {
+        const ci = order[k++];
+        const tds = chunks[ci]?.getElementsByClassName('line-code');
+        const h = html[ci];
+        if (!tds || !h) continue;
+        for (let j = 0; j < tds.length && j < h.length; j++) (tds[j] as HTMLElement).innerHTML = h[j];
+      }
+      if (k < order.length) { setTimeout(apply, 0); return; }
+      // 文字节点换过了：重新标出搜索结果与沙箱值的虚线
+      try {
+        for (const [id, st] of Object.entries(searchStates)) {
+          if (st.pre === pre && st.input.value && st.input.closest('.code-panel')?.classList.contains('searching')) doSearch(id, false);
+        }
+      } catch { /* 搜索状态尚未建立 */ }
+      if (pre === codeRecovered && activeScript) markSandboxValues(activeScript);
+    };
+    setTimeout(apply, 0);
+  };
+  setTimeout(compute, 0);
+}
+
 /** 代码栏每块的行数：块外层用 content-visibility: auto，屏幕外的块不排版、不绘制 */
 const CODE_CHUNK_ROWS = 200;
 /**
@@ -1257,7 +1311,11 @@ function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string, fold?: { k
   const lines = code.split('\n');
   const gutterWidth = String(lines.length).length;
   // 语法高亮：只包标签、不改字符（textContent 与原行逐字相同）。超大的代码不加高亮：片段太多会让渲染、布局和搜索变卡
-  const hl = lines.length <= HIGHLIGHT_MAX_LINES && code.length <= HIGHLIGHT_MAX_CHARS ? highlightLines(lines) : lines.map(esc);
+  // 2026-11-30 用户：「JS 文件代码的主题都没了（没有颜色）」。超大的代码先不带颜色显示，渲染完在后台分批上色（见 highlightLater）
+  const small = lines.length <= HIGHLIGHT_MAX_LINES && code.length <= HIGHLIGHT_MAX_CHARS;
+  const hl = small ? highlightLines(lines) : lines.map(esc);
+  const hlSeq = (renderSeqOf.get(pre) ?? 0) + 1;
+  renderSeqOf.set(pre, hlSeq);
   // 2026-11-29（性能第 2 项）：每 CODE_CHUNK_ROWS 行一块，每块外面一层 content-visibility: auto（见 panel-layout.css 的 .code-chunk）。
   // 屏幕外的块由浏览器跳过排版、绘制和命中测试，DOM 仍然完整（搜索、复制、选区、括号配对照常工作）。
   // 占位高度按行数给出（行高 1.6em），跳过的块与渲染出来时一样高，滚动条和每一行的位置都不变
@@ -1291,6 +1349,7 @@ function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string, fold?: { k
   if (big) watchChunks(pre);
   // R 行：作用域竖线、括号配对、只读光标都按这一栏显示的代码计算
   codeRendered(pre, code, fold);
+  if (!small) highlightLater(pre, lines, hlSeq);
   // 2026-11-29 用户反馈「搜索完之后点一下代码，高亮就没了」：断点分析结束、左栏格式化完成等都会重新渲染代码栏，搜索高亮随之清掉。
   // 这一栏的搜索框还开着时，按原来的搜索词在后台重新标出（不跳到第一个匹配，不打断正在看的位置）
   try {

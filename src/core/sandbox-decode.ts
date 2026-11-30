@@ -164,25 +164,45 @@ export function planSandboxProgram(source: string, rootName: string): SandboxPro
   // 否则业务代码里「只引用这些名字」的语句（例如 arr[0] = "X"，DeepSeek 复核问题 1）会被切进沙箱，算出页面断点时并不存在的状态。
   // 依赖声明之前的语句（例如页面配置 window.xxx = …）不在这一段里，跳过但不终止
   const included = new Set(closure);
-  const qualifies = (i: number): boolean => {
-    const s = body[i];
-    if (!t.isExpressionStatement(s.node)) return false;
-    const r = refsAt(i);
+  const refsQualify = (r: StmtRefs): boolean => {
     if (r.evalOrWith || r.top.size === 0) return false;
     if (![...r.top].every((n) => closureNames.has(n))) return false;
     return [...r.globals].every((g) => SANDBOX_SAFE_GLOBALS.has(g));
+  };
+  const qualifies = (i: number): boolean => t.isExpressionStatement(body[i].node) && refsQualify(refsAt(i));
+  // 2026-11-30 nhsa：旋转数组的立即执行函数与业务代码（webpack 启动代码）写在同一条逗号表达式里：
+  // (function(arr, n){ …旋转… }(a4_0x3c18, 0xe0555)), !function(e){ …webpack… }(…)。整条语句引用了页面环境而被拒，
+  // 旋转跟着丢了，沙箱用没旋转的数组算出的值全错（被运行时核对拦下，沙箱值作废）。逗号表达式改为逐项看：
+  // 开头只碰解码函数与数组的几项算解码代码（单独切进沙箱，也只有这几项算「解码代码本身」），遇到第一项不满足的就是业务代码开始
+  const partial: Array<{ start: number; end: number }> = [];
+  const leadingItems = (i: number): boolean => {
+    const st = body[i];
+    if (!st.isExpressionStatement() || !t.isSequenceExpression(st.node.expression)) return false;
+    const items = (st.get('expression') as NodePath<t.SequenceExpression>).get('expressions') as NodePath[];
+    let n = 0;
+    for (const it of items) {
+      if (!refsQualify(refsOf(it, programPath.scope))) break;
+      partial.push({ start: it.node.start!, end: it.node.end! });
+      n++;
+    }
+    return n > 0;
   };
   const first = Math.min(...closure);
   const lastDecl = Math.max(...closure);
   for (let i = first; i < body.length; i++) {
     if (closure.has(i)) continue;
     if (qualifies(i)) { included.add(i); continue; }
+    // 逗号表达式开头的几项是旋转：切进来，然后业务代码从这里开始
+    if (leadingItems(i)) break;
     if (i > lastDecl) break;
   }
 
   const order = [...included].sort((a, b) => a - b);
-  const statements = order.map((i) => ({ start: body[i].node.start!, end: body[i].node.end!, kind: body[i].node.type, names: declaredNames(body[i].node) }));
-  const text = statements.map((s) => source.slice(s.start, s.end)).join(';\n');
+  const statements = [
+    ...order.map((i) => ({ start: body[i].node.start!, end: body[i].node.end!, kind: body[i].node.type, names: declaredNames(body[i].node) })),
+    ...partial.map((x) => ({ start: x.start, end: x.end, kind: 'SequenceExpressionItem', names: [] as string[] })),
+  ].sort((a, b) => a.start - b.start);
+  const text = statements.map((s) => (s.kind === 'SequenceExpressionItem' ? '(' + source.slice(s.start, s.end) + ')' : source.slice(s.start, s.end))).join(';\n');
   return { ok: true, rootName, statements, program: instrumentLoops(text) };
 }
 

@@ -147,28 +147,36 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   }
 
   // 派生源码偏移 → 原文偏移。起点落在生成的字面量内部时取该调用的起点（不精确）；终点落在内部时取调用的终点
-  const mapStart = (d: number): { offset: number; exact: boolean } => {
+  // 2026-11-30 nhsa：6 万处替换时原来每次换算都从头扫一遍全部替换（平方级）。改为预先算好每处替换在派生源码里的起点与之后的累计偏移，二分查找，结果相同
+  const dStarts = new Array<number>(splices.length);
+  const deltaAfter = new Array<number>(splices.length);
+  {
     let delta = 0;
-    for (const a of splices) {
-      const dStart = a.start + delta;
-      const dEnd = dStart + a.replaced.length;
-      if (d < dStart) break;
-      if (d === dStart) return { offset: a.start, exact: true };
-      if (d < dEnd) return { offset: a.start, exact: false };
-      delta += a.replaced.length - (a.end - a.start);
+    splices.forEach((a, i) => { dStarts[i] = a.start + delta; delta += a.replaced.length - (a.end - a.start); deltaAfter[i] = delta; });
+  }
+  /** 派生起点 <= d（strict 为 false）或 < d（strict 为 true）的最后一处替换；没有时为 -1 */
+  const lastSpliceBefore = (d: number, strict: boolean): number => {
+    let lo = 0, hi = splices.length - 1, ans = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (strict ? dStarts[mid] < d : dStarts[mid] <= d) { ans = mid; lo = mid + 1; } else hi = mid - 1;
     }
-    return { offset: d - delta, exact: true };
+    return ans;
+  };
+  const mapStart = (d: number): { offset: number; exact: boolean } => {
+    const i = lastSpliceBefore(d, false);
+    if (i < 0) return { offset: d, exact: true };
+    const a = splices[i];
+    if (d === dStarts[i]) return { offset: a.start, exact: true };
+    if (d < dStarts[i] + a.replaced.length) return { offset: a.start, exact: false };
+    return { offset: d - deltaAfter[i], exact: true };
   };
   const mapEnd = (d: number): number => {
-    let delta = 0;
-    for (const a of splices) {
-      const dStart = a.start + delta;
-      const dEnd = dStart + a.replaced.length;
-      if (d <= dStart) break;
-      if (d <= dEnd) return a.end;
-      delta += a.replaced.length - (a.end - a.start);
-    }
-    return d - delta;
+    const i = lastSpliceBefore(d, true);
+    if (i < 0) return d;
+    const a = splices[i];
+    if (d <= dStarts[i] + a.replaced.length) return a.end;
+    return d - deltaAfter[i];
   };
   const originalRange = ({ start, end }: SourceRange): SourceRange => ({
     start: start === null ? null : mapStart(start).offset,

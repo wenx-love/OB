@@ -25,15 +25,24 @@ const span = (cls: string, text: string): string => (text ? '<span class="' + cl
 const isIdStart = (c: string): boolean => /[A-Za-z_$\u0080-￿]/.test(c);
 const isIdPart = (c: string): boolean => /[A-Za-z0-9_$\u0080-￿]/.test(c);
 
-type Mode = 'code' | 'block-comment' | 'template' | 'string-dq' | 'string-sq';
+export type Mode = 'code' | 'block-comment' | 'template' | 'string-dq' | 'string-sq';
+
+/** 跨行的高亮状态：分批高亮时上一批结束的状态交给下一批，结果与一次高亮全部行相同 */
+export interface HighlightState { mode: Mode; prevEndsExpr: boolean; prevWasDot: boolean }
+export const HIGHLIGHT_START: HighlightState = { mode: 'code', prevEndsExpr: false, prevWasDot: false };
 
 /** 逐行高亮；返回与输入行一一对应的 HTML */
 export function highlightLines(lines: string[]): string[] {
+  return highlightLinesFrom(lines, HIGHLIGHT_START).html;
+}
+
+/** 从给定状态开始高亮一段行，返回 HTML 与结束时的状态（2026-11-30：大文件分批高亮） */
+export function highlightLinesFrom(lines: string[], start: HighlightState): { html: string[]; state: HighlightState } {
   const out: string[] = [];
-  let mode: Mode = 'code';
+  let mode: Mode = start.mode;
   // 前一个有效记号能否结束一个表达式（决定 "/" 是除号还是正则开头）
-  let prevEndsExpr = false;
-  let prevWasDot = false;
+  let prevEndsExpr = start.prevEndsExpr;
+  let prevWasDot = start.prevWasDot;
   for (const line of lines) {
     let html = '';
     let i = 0;
@@ -147,5 +156,5 @@ export function highlightLines(lines: string[]): string[] {
     if (mode === 'string-dq' || mode === 'string-sq') { if (!line.endsWith('\\')) mode = 'code'; }
     out.push(html);
   }
-  return out;
+  return { html: out, state: { mode, prevEndsExpr, prevWasDot } };
 }
