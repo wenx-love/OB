@@ -1,0 +1,10 @@
+{
+  "siteId": "nhsa-fuwu",
+  "page": "https://fuwu.nhsa.gov.cn/nationalHallSt/#/search/medical?code=174000&message=serverUrl%20is%20null&gbFlag=true",
+  "script": "https://fuwu.nhsa.gov.cn/nationalHallSt/app.1792574043197.js",
+  "api": "https://fuwu.nhsa.gov.cn/ebus/fuwu/api/nthl/api/CommQuery/queryFixedHospital",
+  "providedBy": "user 2026-11-30",
+  "runs": {
+    "run-20261130T0531Z": { "method": "one GET of the script file (curl), no page load, no API call", "bytes": 3444798, "note": "obfuscator.io string array: decoder a4_0x3a5d (offset 0x110, no RC4, self-replacing), array a4_0x3c18; Vue/webpack bundle; never executed outside a browser" }
+  }
+}

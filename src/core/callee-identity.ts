@@ -508,7 +508,22 @@ export function isSelfReplacingWrapper(root: Binding, fn: NodePath<t.Function>):
 }
 
 /** 根绑定是否指向 fn（形状 1 或 3）；形状像自替换包装但条件不满足时给出原因 */
+/**
+ * 2026-11-30 nhsa 实测：63402 个调用点经别名指向同一个自替换包装，每个调用点都重做一次包装证明
+ * （pureHelperProblem 遍历 295 KB 的字符串数组函数），收集调用点用了 240 秒。证明只取决于根绑定和被捕获的函数，
+ * 与调用点无关，按（绑定，函数节点）缓存。绑定对象来自一次作用域分析，AST 改动后重新分析会得到新的绑定对象，不会命中旧结果。
+ */
+const rootMatchCache = new WeakMap<Binding, WeakMap<t.Node, ReturnType<typeof rootMatchesUncached>>>();
 function rootMatches(root: Binding, fn: NodePath<t.Function>): 'direct' | 'self-replacing' | Problem | null {
+  let m = rootMatchCache.get(root);
+  if (!m) { m = new WeakMap(); rootMatchCache.set(root, m); }
+  if (m.has(fn.node)) return m.get(fn.node)!;
+  const r = rootMatchesUncached(root, fn);
+  m.set(fn.node, r);
+  return r;
+}
+
+function rootMatchesUncached(root: Binding, fn: NodePath<t.Function>): 'direct' | 'self-replacing' | Problem | null {
   const target = functionOfBinding(root);
   if (target && target.node === fn.node) return reassignedOutside(root, target) ? null : 'direct';
   const w = checkWrapper(root, fn);

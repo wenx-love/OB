@@ -986,7 +986,19 @@ function checkWrapper(root, fn) {
 function isSelfReplacingWrapper(root, fn) {
   return checkWrapper(root, fn).ok;
 }
+const rootMatchCache = /* @__PURE__ */ new WeakMap();
 function rootMatches(root, fn) {
+  let m = rootMatchCache.get(root);
+  if (!m) {
+    m = /* @__PURE__ */ new WeakMap();
+    rootMatchCache.set(root, m);
+  }
+  if (m.has(fn.node)) return m.get(fn.node);
+  const r = rootMatchesUncached(root, fn);
+  m.set(fn.node, r);
+  return r;
+}
+function rootMatchesUncached(root, fn) {
   const target = functionOfBinding(root);
   if (target && target.node === fn.node) return reassignedOutside(root, target) ? null : "direct";
   const w = checkWrapper(root, fn);

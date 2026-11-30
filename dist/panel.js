@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-DTJ_Quub.js";
 import { _ as _traverse$1, l as libExports, p as parseCode, a as libExports$1 } from "./chunks/parser-DKIpJGbN.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as lineStartOffsets, w as extractWireFields, x as requestLabel, y as matchPauseValues, z as planSemanticNames } from "./chunks/__vite-browser-external-7Yu_UXjn.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as lineStartOffsets, w as extractWireFields, x as requestLabel, y as matchPauseValues, z as planSemanticNames } from "./chunks/__vite-browser-external-ByPZGePx.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -3779,7 +3779,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-BQ2oO2m1.js",
+        "/assets/decoder-analysis.worker-DzYyUy6o.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {

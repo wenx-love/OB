@@ -6,6 +6,7 @@
  */
 import _traverse from '@babel/traverse';
 import * as t from '@babel/types';
+import type { NodePath } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { parseCode } from './parser.js';
 
@@ -382,6 +383,47 @@ function analyzeFunction(
 // 调用位置收集
 // ─────────────────────────────────────────────────────────────
 
+/**
+ * 2026-11-30 nhsa 实测（3.4 MB、303 个候选）：原来每个候选各遍历一次整棵 AST 找调用、再遍历一次找函数自己的路径，
+ * 发现用了 180 秒。改为每份 AST 各遍历一次建索引：调用按「被调用的名字」（标识符名或非计算成员的属性名）分组，保持遍历顺序；
+ * 函数节点 → 路径。结果与逐个遍历相同（索引来自同一次遍历的同一批路径）。
+ */
+const callPathIndexes = new WeakMap<File, Map<string, NodePath<t.CallExpression>[]>>();
+function callPathsNamed(ast: File, name: string): NodePath<t.CallExpression>[] {
+  let idx = callPathIndexes.get(ast);
+  if (!idx) {
+    const built = new Map<string, NodePath<t.CallExpression>[]>();
+    traverse(ast, {
+      CallExpression(path) {
+        const callee = path.node.callee;
+        const k = t.isIdentifier(callee) ? callee.name
+          : t.isMemberExpression(callee) && t.isIdentifier(callee.property) && !callee.computed ? callee.property.name
+          : null;
+        if (k === null) return;
+        const list = built.get(k);
+        if (list) list.push(path); else built.set(k, [path]);
+      },
+    });
+    callPathIndexes.set(ast, built);
+    idx = built;
+  }
+  return idx.get(name) ?? [];
+}
+
+const functionPathIndexes = new WeakMap<File, Map<t.Node, NodePath<t.Function>>>();
+function functionPathOf(ast: File, node: t.Node): NodePath<t.Function> | undefined {
+  let idx = functionPathIndexes.get(ast);
+  if (!idx) {
+    const built = new Map<t.Node, NodePath<t.Function>>();
+    traverse(ast, {
+      Function(path: any) { if (!built.has(path.node)) built.set(path.node, path); },
+    });
+    functionPathIndexes.set(ast, built);
+    idx = built;
+  }
+  return idx.get(node);
+}
+
 function collectCallSites(
   ast: File,
   funcName: string,
@@ -391,8 +433,8 @@ function collectCallSites(
 ): CallSiteInfo[] {
   const sites: CallSiteInfo[] = [];
 
-  traverse(ast, {
-    CallExpression(path) {
+  for (const path of callPathsNamed(ast, funcName)) {
+    (function (path: NodePath<t.CallExpression>) {
       const callee = path.node.callee;
       let name: string | null = null;
 
@@ -447,8 +489,8 @@ function collectCallSites(
         args,
         parentNodeType,
       });
-    },
-  });
+    })(path);
+  }
 
   return sites;
 }
@@ -618,12 +660,10 @@ function detectMultipleReturn(body: t.Statement[]): boolean {
 function detectClosureVariables(funcNode: t.Node, ast: File, paramNames: string[]): string[] {
   const vars = new Set<string>();
 
-  // 找到该函数的 path 来使用 scope
-  traverse(ast, {
-    Function(path: any) {
-      const node = path.node as t.Function;
-      if (node !== funcNode) return;
-
+  // 找到该函数的 path 来使用 scope（按索引直接取，不再为每个候选遍历整棵 AST）
+  const found = functionPathOf(ast, funcNode);
+  if (found) {
+    (function (path: any) {
       const ownBindings = new Set<string>([...paramNames]);
       // 收集函数内部声明的变量
       for (const [name] of Object.entries(path.scope.bindings || {})) {
@@ -650,9 +690,8 @@ function detectClosureVariables(funcNode: t.Node, ast: File, paramNames: string[
         },
       });
 
-      path.skip();
-    },
-  });
+    })(found);
+  }
 
   return [...vars];
 }

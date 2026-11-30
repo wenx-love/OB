@@ -43538,11 +43538,46 @@ function analyzeFunction(fn, ast, source, callCounts, fnIndex) {
     callSites: []
   };
 }
+const callPathIndexes = /* @__PURE__ */ new WeakMap();
+function callPathsNamed(ast, name) {
+  let idx = callPathIndexes.get(ast);
+  if (!idx) {
+    const built = /* @__PURE__ */ new Map();
+    traverse(ast, {
+      CallExpression(path2) {
+        const callee = path2.node.callee;
+        const k = libExports$1.isIdentifier(callee) ? callee.name : libExports$1.isMemberExpression(callee) && libExports$1.isIdentifier(callee.property) && !callee.computed ? callee.property.name : null;
+        if (k === null) return;
+        const list = built.get(k);
+        if (list) list.push(path2);
+        else built.set(k, [path2]);
+      }
+    });
+    callPathIndexes.set(ast, built);
+    idx = built;
+  }
+  return idx.get(name) ?? [];
+}
+const functionPathIndexes = /* @__PURE__ */ new WeakMap();
+function functionPathOf(ast, node2) {
+  let idx = functionPathIndexes.get(ast);
+  if (!idx) {
+    const built = /* @__PURE__ */ new Map();
+    traverse(ast, {
+      Function(path2) {
+        if (!built.has(path2.node)) built.set(path2.node, path2);
+      }
+    });
+    functionPathIndexes.set(ast, built);
+    idx = built;
+  }
+  return idx.get(node2);
+}
 function collectCallSites(ast, funcName, source, scriptId, scriptUrl) {
   const sites = [];
-  traverse(ast, {
-    CallExpression(path2) {
-      const callee = path2.node.callee;
+  for (const path2 of callPathsNamed(ast, funcName)) {
+    (function(path22) {
+      const callee = path22.node.callee;
       let name = null;
       if (libExports$1.isIdentifier(callee)) {
         name = callee.name;
@@ -43551,10 +43586,10 @@ function collectCallSites(ast, funcName, source, scriptId, scriptUrl) {
       }
       if (name !== funcName) return;
       if (libExports$1.isIdentifier(callee)) {
-        const binding2 = path2.scope.getBinding(funcName);
+        const binding2 = path22.scope.getBinding(funcName);
         if (binding2 && !isFunctionBinding(binding2)) return;
       }
-      const args = path2.node.arguments.map((arg) => {
+      const args = path22.node.arguments.map((arg) => {
         if (libExports$1.isStringLiteral(arg)) {
           return { nodeType: "StringLiteral", value: arg.value, isLiteral: true };
         }
@@ -43569,19 +43604,19 @@ function collectCallSites(ast, funcName, source, scriptId, scriptUrl) {
         }
         return { nodeType: arg.type, isLiteral: false };
       });
-      const parentPath = path2.parentPath;
+      const parentPath = path22.parentPath;
       const parentNodeType = parentPath?.node.type ?? "Unknown";
-      const callText = safeSlice(source, path2.node.start, path2.node.end);
+      const callText = safeSlice(source, path22.node.start, path22.node.end);
       sites.push({
         scriptId,
         scriptUrl,
-        location: nodeToLoc(path2.node),
+        location: nodeToLoc(path22.node),
         callText,
         args,
         parentNodeType
       });
-    }
-  });
+    })(path2);
+  }
   return sites;
 }
 function detectIndexOffset(body, paramNames) {
@@ -43691,10 +43726,9 @@ function detectMultipleReturn(body) {
 }
 function detectClosureVariables(funcNode, ast, paramNames) {
   const vars = /* @__PURE__ */ new Set();
-  traverse(ast, {
-    Function(path2) {
-      const node2 = path2.node;
-      if (node2 !== funcNode) return;
+  const found = functionPathOf(ast, funcNode);
+  if (found) {
+    (function(path2) {
       const ownBindings = /* @__PURE__ */ new Set([...paramNames]);
       for (const [name] of Object.entries(path2.scope.bindings || {})) {
         ownBindings.add(name);
@@ -43712,9 +43746,8 @@ function detectClosureVariables(funcNode, ast, paramNames) {
           }
         }
       });
-      path2.skip();
-    }
-  });
+    })(found);
+  }
   return [...vars];
 }
 function countCallsPerName(ast) {
