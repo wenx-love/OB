@@ -53,3 +53,17 @@ describe('highlightLines', () => {
     expect(raw.every((l, i) => strip(rawHtml[i]) === l)).toBe(true);
   });
 });
+
+// 2026-11-30 用户：「太长就省略号」。右栏用 CSS 把 tk-long 收起成省略号；这里只确认标记对、字符一个不少
+describe('太长的字符串标成 tk-long', () => {
+  it('超过 80 个字符的普通字符串：除收尾引号外放进 tk-long，文本不变；短字符串、模板不标', () => {
+    const long = '"' + 'A'.repeat(100) + '"';
+    const line = 'var k = ' + long + ', s = "short", t = `' + 'B'.repeat(100) + '`;';
+    const [h] = highlightLines([line]);
+    expect(strip(h)).toBe(line);
+    const m = h.match(/<span class="tk-str tk-long"[^>]*>([^<]*)<\/span><span class="tk-str">"<\/span>/);
+    expect(m && m[1]).toBe('"' + 'A'.repeat(100));
+    expect(h.match(/tk-long/g)!.length).toBe(1);
+    expect(tokens(h, 'tk-str')).toContain('"short"');
+  });
+});

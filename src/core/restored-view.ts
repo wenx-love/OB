@@ -41,7 +41,7 @@ import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from
 import { applySemanticNames, moveNotesToLineEnd, type SemanticPlanItem } from './semantic-names.js';
 import { apiRoleNames, isFixedBinding } from './api-roles.js';
 import { applyReadableNames } from './readable-names.js';
-import type { ObservedField } from './observed-fields.js';
+import { fieldValueText, type ObservedField } from './observed-fields.js';
 import { getScriptAst } from './capture-validation.js';
 
 export type RestoredViewRule =
@@ -119,8 +119,6 @@ export const EXCLUDED_RULES: { rule: string; reason: string }[] = [
 ];
 
 const MAX_PASSES = 10;
-/** 定值不超过这么多字符就直接写成字面量；更长的在声明前单独声明 const 常量再引用（2026-11-30） */
-const FIXED_INLINE_MAX = 120;
 
 /** 静态变换的原始记录：派生源码中的起止偏移（节点由前一步生成时取最近有位置的祖先，并标记 inexact） */
 interface RawChange {
@@ -261,22 +259,12 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   // 3a. 2026-11-29 用户：「_0x528173 这些定值能直接替换掉吗」。断点时读到值的定值（从未重新赋值、不是形参、声明在只执行一次的 IIFE 里），
   // 把读取它的地方换成值；声明保留（面板在行尾显示值）。只换不会早于赋值执行的位置：嵌套函数里的（IIFE 赋完值后才会被调用——
   // 函数声明会被提升、可能在赋值前就被调用，里面的读取不换），以及同一函数里声明语句之后的。值过长（>120 字符）不换
-  // 2026-11-30 用户：「这些定值直接替换掉，太长可以自己声明 const」。超过 FIXED_INLINE_MAX 字符的值不再跳过：
-  // 在声明语句前面加一条 const 常量（名字取按加密库约定起的阅读名的大写形式，例如 keyText → KEY_TEXT，与全文已有名字不重），读取处换成这个常量
-  const fixedApplied: { declStart: number; name: string; count: number; constName?: string }[] = [];
+  // 2026-11-30 用户：「跟之前 key 的值和 iv 的值一样，就直接替换，如果太长就省略号」。长值也直接写成字面量，不再单独声明 const；
+  // 右栏显示时太长的字符串用省略号收起（点一下展开，复制仍是完整的值，见 highlight.ts 的 tk-long）
+  const fixedApplied: { declStart: number; name: string; count: number }[] = [];
   if (opts.fixedValues && opts.fixedValues.length) {
     const want = new Map<number, { value: string; kind: 'string' | 'number' }>();
     for (const f of opts.fixedValues) want.set(f.declStart, f);
-    const apiNameAt = new Map<number, string>(apiItems.map((a) => [a.declStart, a.name]));
-    let usedNames: Set<string> | null = null;
-    const constNameFor = (declStart: number, original: string): string => {
-      if (!usedNames) { usedNames = new Set(); t.traverseFast(ast as any, (n: any) => { if (t.isIdentifier(n)) usedNames!.add(n.name); }); }
-      const base = (apiNameAt.get(declStart) ?? 'fixed_' + original.replace(/^_0x/, '')).replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^A-Za-z0-9_$]/g, '_').toUpperCase();
-      let name = /^[A-Z_$]/.test(base) ? base : '_' + base;
-      for (let k = 2; usedNames.has(name); k++) name = base + '_' + k;
-      usedNames.add(name);
-      return name;
-    };
     if (want.size) {
       traverse(ast as any, {
         Scope(q: any) {
@@ -302,11 +290,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
               return !!holder && typeof holder.key === 'number' && holder.key > (declStmt.key as number);
             };
             let count = 0;
-            // 太长的值：先在声明语句前面放一条 const，再把读取换成它（声明语句要在语句列表里，否则不换）
-            const long = f.kind === 'string' && f.value.length > FIXED_INLINE_MAX;
-            let constName: string | undefined;
-            if (long && (!declStmt || typeof declStmt.listKey !== 'string')) continue;
-            const literal = (): t.Expression => (long ? t.identifier(constName ??= constNameFor(o.offset, b.identifier.name)) : f.kind === 'number' ? t.numericLiteral(Number(f.value)) : t.stringLiteral(f.value));
+            const literal = (): t.Expression => (f.kind === 'number' ? (t.valueToNode(Number(f.value)) as t.Expression) : t.stringLiteral(f.value));
             for (const r of b.referencePaths) {
               const rn = r.node;
               if (r.parentPath?.isUnaryExpression({ operator: 'typeof' }) || typeof rn.start !== 'number') continue;
@@ -323,18 +307,13 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
               r.replaceWith(literal());
               count++;
             }
-            if (count && long && constName && declStmt) {
-              const c = t.variableDeclaration('const', [t.variableDeclarator(t.identifier(constName), t.stringLiteral(f.value))]);
-              t.addComment(c, 'trailing', ' ' + b.identifier.name + ' 的定值（断点时读到，' + f.value.length + ' 个字符）', true);
-              declStmt.insertBefore(c);
-            }
-            if (count) fixedApplied.push({ declStart: o.offset, name: b.identifier.name, count, constName });
+            if (count) fixedApplied.push({ declStart: o.offset, name: b.identifier.name, count });
           }
         },
       } as any);
       for (const a of fixedApplied) {
         const pos = toLineCol(origLines, a.declStart);
-        changes.push({ kind: 'runtime', rule: 'fixed-value', line: pos.line, column: pos.column, exact: true, original: a.name, replaced: '定值（断点时读到），' + a.count + ' 处读取换成了' + (a.constName ? '常量 ' + a.constName + '（值太长，单独声明）' : '值') });
+        changes.push({ kind: 'runtime', rule: 'fixed-value', line: pos.line, column: pos.column, exact: true, original: a.name, replaced: '定值（断点时读到），' + a.count + ' 处读取换成了值' });
       }
     }
   }
@@ -385,25 +364,91 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     }
   }
 
-  // 4c（原 3a'，移到可读名字之后：先按全部属性起名，再把 baseURL 换成常量，名字不会因此从 config 变成 arg1）。2026-11-30 用户：「baseURL 这种经常出现、比较长的，反正是个定值，可以自己定义一下」。多次断点读到同一个值的对象字段
-  // （observed-fields.ts：至少 2 次不同的暂停、值完全相同、从没读到别的值、非空的非数字字符串），而且所在函数里没有给这个字段赋值：
-  // 在函数体开头声明 const 常量，读取处换成它。按观测推断，不是证明，常量声明的注释里写明读到几次
+  // 4c. 断点读到的对象字段值，读取处直接换成值（observed-fields.ts）。2026-11-30 用户：「config.method 的值是 post，第一次就能定下来，
+  // 跟之前 key、iv 的值一样直接替换，太长就省略号」「我要的是对所有网站都适用的插件」。
+  // 放在可读名字之后：名字先按全部属性起好（config 不会因为字段换成值、只剩一个属性而变成 arg1）。
+  // 只看代码结构与断点证据，与网站无关。不替换的情况（转换报告写明原因）：
+  //   - 变量在脚本顶层（别的脚本能改）、被重新赋值，或所在作用域里有 with / 直接 eval（看不到的代码可能改写）；
+  //     形参所在函数里用到 arguments（可经 arguments[0] 换掉或改写这个对象）；
+  //   - 这个字段在任何地方被写（赋值、复合赋值、自增、delete、解构目标、for-in/of 目标），或者有动态键写入 X[k] = …；
+  //   - 变量交给了 Object.assign / defineProperty / extend / merge 这类会改写参数的函数，或调用了它自己的方法 X.f()（方法可经 this 改写字段）；
+  //     直接把它赋给另一个变量时，同样检查那个变量（一层）；
+  //   - 作为方法调用的读取 X.f() / new X.f() / X.f`…` 不换。
+  // 读取处直接写成字面量（长值也一样，右栏显示时太长的字符串用省略号收起）；所在函数开头加一行注释，列出按断点读到替换的字段。
+  // 一次断点只说明「这次读到的是这个值」：以后某次暂停读到不同的值，面板会撤回、右栏恢复成读取。
   if (opts.observedFields && opts.observedFields.length) {
     (traverse as any).cache?.clear?.();
-    const originalNameAt = new Map<number, string>(semanticRenames.map((r) => [r.declStart, r.original]));
     const byDecl = new Map<number, ObservedField[]>();
     for (const f of opts.observedFields) { const l = byDecl.get(f.declStart) ?? []; l.push(f); byDecl.set(f.declStart, l); }
-    const usedNames = new Set<string>();
-    t.traverseFast(ast as any, (n: any) => { if (t.isIdentifier(n)) usedNames.add(n.name); });
-    const constName = (field: string): string => {
-      const base = field.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^A-Za-z0-9_$]/g, '_').toUpperCase();
-      let name = /^[A-Z_$]/.test(base) ? base : '_' + base;
-      for (let k = 2; usedNames.has(name); k++) name = base + '_' + k;
-      usedNames.add(name);
-      return name;
+    const MUTATORS = new Set(['assign', 'defineProperty', 'defineProperties', 'deleteProperty', 'set', 'extend', 'merge', 'mergeWith', 'mixin', 'setPrototypeOf', 'defaults', 'defaultsDeep']);
+    const dynamicCache = new WeakMap<t.Node, boolean>();
+    const hasDynamicCode = (block: t.Node): boolean => {
+      let r = dynamicCache.get(block);
+      if (r === undefined) {
+        r = false;
+        t.traverseFast(block, (n: any) => { if (t.isWithStatement(n) || (t.isCallExpression(n) && t.isIdentifier(n.callee, { name: 'eval' }))) r = true; });
+        dynamicCache.set(block, r);
+      }
+      return r;
     };
-    const applied: { declStart: number; name: string; field: string; constName: string; count: number; pauses: number }[] = [];
+    const usesArguments = (fn: t.Node): boolean => {
+      let r = false;
+      t.traverseFast(fn, (n: any) => { if (t.isIdentifier(n, { name: 'arguments' })) r = true; });
+      return r;
+    };
+    const keyOf = (m: any): string | null => (!m.node.computed && t.isIdentifier(m.node.property) ? m.node.property.name : m.node.computed && t.isStringLiteral(m.node.property) ? m.node.property.value : m.node.computed && t.isNumericLiteral(m.node.property) ? String(m.node.property.value) : null);
+    /** 成员表达式处在被写的位置 */
+    const isWriteTarget = (m: any): boolean => {
+      const up = m.parentPath;
+      if (!up) return false;
+      if (up.isAssignmentExpression() && up.node.left === m.node) return true;
+      if (up.isUpdateExpression() || up.isUnaryExpression({ operator: 'delete' })) return true;
+      if (up.isForXStatement() && up.node.left === m.node) return true;
+      // 解构赋值的目标：({ a: X.f } = o)、[X.f] = a、[X.f = 1] = a、[...X.f] = a
+      if (up.isObjectProperty() && up.node.value === m.node && up.parentPath?.isObjectPattern()) return true;
+      if (up.isArrayPattern() || up.isRestElement() || (up.isAssignmentPattern() && up.node.left === m.node)) return true;
+      return false;
+    };
+    /** 一个变量的所有引用：哪些字段被写、有没有动态键写入或可能整体被改写、每个字段可替换的读取 */
+    const scanRefs = (b: any) => {
+      const written = new Set<string>();
+      let anyField = '';
+      const reads = new Map<string, any[]>();
+      const kept = new Map<string, number>();
+      const aliases: any[] = [];
+      for (const r of b.referencePaths) {
+        const m = r.parentPath;
+        if (m && (m.isMemberExpression() || m.isOptionalMemberExpression()) && m.node.object === r.node) {
+          const key = keyOf(m);
+          if (key === null) { if (isWriteTarget(m)) anyField ||= '有动态键写入（' + b.identifier.name + '[…] = …）'; continue; }
+          if (isWriteTarget(m)) { written.add(key); continue; }
+          const up = m.parentPath;
+          if ((up?.isCallExpression() || up?.isOptionalCallExpression() || up?.isNewExpression()) && up.node.callee === m.node) { anyField ||= '调用了它自己的方法 ' + b.identifier.name + '.' + key + '()（方法可经 this 改写字段）'; continue; }
+          if (up?.isTaggedTemplateExpression() && up.node.tag === m.node) { kept.set(key, (kept.get(key) ?? 0) + 1); continue; }
+          if (m.isOptionalMemberExpression()) { kept.set(key, (kept.get(key) ?? 0) + 1); continue; }
+          const l = reads.get(key) ?? [];
+          l.push(m);
+          reads.set(key, l);
+          continue;
+        }
+        const up = r.parentPath;
+        if ((up?.isCallExpression() || up?.isNewExpression()) && up.node.arguments.includes(r.node)) {
+          const c = up.node.callee;
+          const name = t.isIdentifier(c) ? c.name : t.isMemberExpression(c) && !c.computed && t.isIdentifier(c.property) ? c.property.name : t.isMemberExpression(c) && t.isStringLiteral(c.property) ? c.property.value : '';
+          if (MUTATORS.has(name)) anyField ||= '交给了 ' + name + '()，可能被改写';
+          continue;
+        }
+        // 存进了别的对象或数组（a.b = X、{ k: X }、[X]、module.exports = X）：别处的代码拿得到它、可能改写
+        if ((up?.isAssignmentExpression() && up.node.right === r.node && !t.isIdentifier(up.node.left)) || (up?.isObjectProperty() && up.node.value === r.node && up.parentPath?.isObjectExpression()) || up?.isArrayExpression()) { anyField ||= '存进了别的对象或数组，别处可能改写'; continue; }
+        if (up?.isVariableDeclarator() && up.node.init === r.node && t.isIdentifier(up.node.id)) { const ab = up.scope.getBinding(up.node.id.name); if (ab) aliases.push(ab); continue; }
+        if (up?.isAssignmentExpression({ operator: '=' }) && up.node.right === r.node && t.isIdentifier(up.node.left)) { const ab = up.scope.getBinding(up.node.left.name); if (ab) aliases.push(ab); continue; }
+      }
+      return { written, anyField, reads, kept, aliases };
+    };
+    const literalOf = (f: ObservedField): t.Expression => (f.kind === 'string' ? t.stringLiteral(f.value) : f.kind === 'boolean' ? t.booleanLiteral(f.value === 'true') : (t.valueToNode(Number(f.value)) as t.Expression));
+    const applied: { declStart: number; name: string; field: string; value: string; kind: ObservedField['kind']; count: number; pauses: number }[] = [];
     const skipped: { declStart: number; name: string; field: string; reason: string }[] = [];
+    const notes = new Map<any, string[]>();
     traverse(ast as any, {
       Scope(q: any) {
         for (const b of Object.values(q.scope.bindings) as any[]) {
@@ -413,43 +458,59 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
           const fields = o.exact ? byDecl.get(o.offset) : undefined;
           if (!fields) continue;
           byDecl.delete(o.offset);
+          const name = b.identifier.name;
+          const skipAll = (reason: string) => { for (const f of fields) skipped.push({ declStart: o.offset, name, field: f.field, reason }); };
           const fnPath = b.scope.getFunctionParent()?.path;
-          const body = fnPath?.get('body');
-          if (!fnPath || !body || !body.isBlockStatement()) continue;
+          if (!fnPath || b.scope.path.isProgram()) { skipAll('变量在脚本顶层，别的脚本也能改写'); continue; }
+          if (b.constantViolations.length > 0) { skipAll('变量被重新赋值'); continue; }
+          if (hasDynamicCode(b.scope.block)) { skipAll('所在作用域里有 with 或直接 eval'); continue; }
+          if (b.kind === 'param' && usesArguments(fnPath.node)) { skipAll('所在函数用到 arguments，可能经它换掉或改写这个对象'); continue; }
+          const own = scanRefs(b);
+          let anyField = own.anyField;
+          const written = new Set(own.written);
+          for (const ab of own.aliases) {
+            if (ab === b) continue;
+            const ar = scanRefs(ab);
+            if (ar.anyField) anyField ||= '经变量 ' + ab.identifier.name + '：' + ar.anyField;
+            for (const k of ar.written) written.add(k);
+            if (ab.scope.path.isProgram() || hasDynamicCode(ab.scope.block)) anyField ||= '赋给了变量 ' + ab.identifier.name + '（看不全它的用法）';
+          }
+          if (anyField) { skipAll(anyField); continue; }
           for (const f of fields) {
-            const reads: any[] = [];
-            let written = false;
-            for (const r of b.referencePaths) {
-              const m = r.parentPath;
-              if (!m?.isMemberExpression() || m.node.object !== r.node) continue;
-              const key = !m.node.computed && t.isIdentifier(m.node.property) ? m.node.property.name : m.node.computed && t.isStringLiteral(m.node.property) ? m.node.property.value : null;
-              if (key !== f.field) continue;
-              const up = m.parentPath;
-              const isWrite = (up?.isAssignmentExpression() && up.node.left === m.node) || up?.isUpdateExpression() || (up?.isUnaryExpression({ operator: 'delete' })) || (up?.isForXStatement() && up.node.left === m.node);
-              if (isWrite) { written = true; break; }
-              reads.push(m);
-            }
-            // 变量本身被重新赋值（换成了别的对象）也不算定值
-            if (written || b.constantViolations.length > 0) { skipped.push({ declStart: o.offset, name: b.identifier.name, field: f.field, reason: written ? '函数里给这个字段赋了值' : '变量被重新赋值' }); continue; }
+            if (written.has(f.field)) { skipped.push({ declStart: o.offset, name, field: f.field, reason: '这个字段在代码里被写过' }); continue; }
+            const reads = own.reads.get(f.field) ?? [];
             if (reads.length === 0) continue;
-            const name = constName(f.field);
-            const decl = t.variableDeclaration('const', [t.variableDeclarator(t.identifier(name), t.stringLiteral(f.value))]);
-            const orig = originalNameAt.get(o.offset);
-            t.addComment(decl, 'trailing', ' ' + b.identifier.name + '.' + f.field + (orig && orig !== b.identifier.name ? '（原名 ' + orig + '）' : '') + '：' + f.pauses + ' 次断点读到的值都相同（按观测当作定值，不是证明）', true);
-            (body as any).unshiftContainer('body', decl);
-            for (const m of reads) m.replaceWith(t.identifier(name));
-            applied.push({ declStart: o.offset, name: b.identifier.name, field: f.field, constName: name, count: reads.length, pauses: f.pauses });
+            for (const m of reads) {
+              const up = m.parentPath;
+              // X.headers[X.method] → X.headers.post（值是合法的标识符时写成点号形式）
+              if (f.kind === 'string' && up?.isMemberExpression() && up.node.computed && up.node.property === m.node && t.isValidIdentifier(f.value, false)) {
+                up.node.computed = false;
+                up.node.property = t.identifier(f.value);
+              } else m.replaceWith(literalOf(f));
+            }
+            applied.push({ declStart: o.offset, name, field: f.field, value: f.value, kind: f.kind, count: reads.length, pauses: f.pauses });
+            const body = fnPath.get('body');
+            if (body && !Array.isArray(body) && body.isBlockStatement()) {
+              const l = notes.get(body.node) ?? [];
+              l.push(name + (t.isValidIdentifier(f.field, false) ? '.' + f.field : '[' + JSON.stringify(f.field) + ']') + ' = ' + fieldValueText(f.value, f.kind));
+              notes.set(body.node, l);
+            }
           }
         }
       },
     } as any);
+    for (const [body, items] of notes) {
+      const text = ' 断点读到的值，已直接替换：' + items.join('、') + '（以后读到不同的值会自动撤回）';
+      if (body.body.length > 0) t.addComment(body.body[0], 'leading', text, true);
+      else t.addComment(body, 'inner', text, true);
+    }
     for (const a of applied) {
       const pos = toLineCol(origLines, a.declStart);
-      changes.push({ kind: 'runtime', rule: 'observed-constant', line: pos.line, column: pos.column, exact: true, original: a.name + '.' + a.field, replaced: '常量 ' + a.constName + '（' + a.pauses + ' 次断点读到的值都相同），' + a.count + ' 处读取换成了它' });
+      changes.push({ kind: 'runtime', rule: 'observed-constant', line: pos.line, column: pos.column, exact: true, original: a.name + '.' + a.field, replaced: '断点读到的值 ' + fieldValueText(a.value, a.kind) + '（读到 ' + a.pauses + ' 次，以后读到不同的值会撤回），' + a.count + ' 处读取直接替换' });
     }
     for (const k of skipped) {
       const pos = toLineCol(origLines, k.declStart);
-      changes.push({ kind: 'runtime', rule: 'observed-constant', line: pos.line, column: pos.column, exact: true, original: k.name + '.' + k.field, replaced: '不当作定值：' + k.reason });
+      changes.push({ kind: 'runtime', rule: 'observed-constant', line: pos.line, column: pos.column, exact: true, original: k.name + '.' + k.field, replaced: '不替换：' + k.reason });
     }
   }
 

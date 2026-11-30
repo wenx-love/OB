@@ -21,7 +21,7 @@ import { initManualPanel, type ManualPanel } from './manual-panel.js';
 import { lineStartOffsets } from '../../core/generator.js';
 import { highlightLines, highlightLinesFrom, HIGHLIGHT_START } from './highlight.js';
 import { startDrag } from './drag-shield.js';
-import { recordFieldObservations, observedConstantFields, OBSERVED_MIN_PAUSES, OBSERVED_MIN_LENGTH, type FieldObservation, type ObservedField } from '../../core/observed-fields.js';
+import { recordFieldObservations, observedConstantFields, fieldValueText, type FieldObservation, type ObservedField } from '../../core/observed-fields.js';
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
 import { DecoderAnalysisClient, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { makeScope, type ScopeSummary } from '../debugger/capture-scope.js';
@@ -217,6 +217,14 @@ const btnCopyRecovered = document.getElementById('btn-copy-recovered') as HTMLBu
 const statusEl = document.getElementById('status') as HTMLSpanElement;
 const codeOriginal = document.getElementById('code-original') as HTMLPreElement;
 const codeRecovered = document.getElementById('code-recovered') as HTMLPreElement;
+// 右栏收起的长字符串（tk-long）：点一下展开 / 收起；拖选文字时不切换
+codeRecovered.addEventListener('click', (e) => {
+  const el = (e.target as Element | null)?.closest?.('.tk-long');
+  if (!el || e.button !== 0) return;
+  const sel = window.getSelection();
+  if (sel && !sel.isCollapsed) return;
+  el.classList.toggle('open');
+});
 const statsOriginal = document.getElementById('stats-original') as HTMLSpanElement;
 const statsRecovered = document.getElementById('stats-recovered') as HTMLSpanElement;
 const transformCountEl = document.getElementById('transform-count') as HTMLSpanElement;
@@ -948,38 +956,49 @@ function recordWireRequest(entry: any): void {
 const fieldObsByUrl = new Map<string, Map<string, FieldObservation>>();
 const observedKeyByUrl = new Map<string, string>();
 function observedFieldsFor(url: string): ObservedField[] {
+  if (!observedFieldsOn()) return [];
   const acc = fieldObsByUrl.get(url);
   return acc ? observedConstantFields(acc) : [];
 }
 
-function recordPauseValues(url: string, data: { values: ResolvedPauseValue[]; structural: StructuralItem[]; pause?: number }): number {
+/** 设置「断点读到的字段值直接替换」（2026-11-30，默认打开）；切换后重算当前脚本的还原视图 */
+const OBSERVED_KEY = 'ob_recover_observed_fields';
+const observedBox = document.getElementById('opt-observed-fields') as HTMLInputElement | null;
+if (observedBox) observedBox.checked = localStorage.getItem(OBSERVED_KEY) !== '0';
+function observedFieldsOn(): boolean { return observedBox ? observedBox.checked : true; }
+observedBox?.addEventListener('change', () => {
+  localStorage.setItem(OBSERVED_KEY, observedBox.checked ? '1' : '0');
+  observedKeyByUrl.clear();
+  if (activeScript && typeof activeScript.recovered === 'string') void refreshRestoredView(activeScript).catch((e: any) => rtLog('warn', '切换字段值替换后重算失败：' + String(e?.message ?? e)));
+});
+
+function recordPauseValues(url: string, data: { values: ResolvedPauseValue[]; structural: StructuralItem[]; pause?: number; fieldValues?: ResolvedPauseValue[] }): number {
   if (typeof data.pause === 'number') {
+    // 2026-11-30 用户：「config.method 的值是 post，第一次就能定下来，直接替换」。读到 1 次就在右栏直接替换，以后读到不同的值撤回；
+    // Runtime 日志写明哪些字段换了、哪些撤回了（过程看得见）
+    const fv = data.fieldValues ?? data.values;
     let acc = fieldObsByUrl.get(url);
     if (!acc) { acc = new Map(); fieldObsByUrl.set(url, acc); }
-    // 记下这次之前的状态，好在 Runtime 日志里说清楚每个候选字段走到了哪一步（2026-11-30 用户真机没看到常量，过程要看得见）
-    const before = new Map<string, { pauses: number; conflict: boolean }>();
-    for (const [k, e] of acc) before.set(k, { pauses: e.pauses.size, conflict: e.conflict });
-    recordFieldObservations(acc, data.pause, data.values);
-    const qualified = observedFieldsFor(url);
-    const key = qualified.map((f) => f.declStart + '|' + f.field + '|' + f.pauses).join(',');
-    if (key !== (observedKeyByUrl.get(url) ?? '')) { observedKeyByUrl.set(url, key); scheduleSemanticRefresh(url); }
-    const nameAt = new Map<number, string>();
-    for (const v of data.values) nameAt.set(v.declStart, v.name);
-    const label = (e: FieldObservation) => (nameAt.get(e.declStart) ?? '?') + '.' + e.field;
-    const candidate = (e: FieldObservation) => e.value.length >= OBSERVED_MIN_LENGTH && !/^-?\d+(\.\d+)?$/.test(e.value) && e.value !== 'true' && e.value !== 'false';
-    const firstSeen: string[] = [];
-    const nowQualified: string[] = [];
-    const nowConflict: string[] = [];
-    for (const [k, e] of acc) {
-      if (!candidate(e) || !nameAt.has(e.declStart)) continue;
-      const b0 = before.get(k);
-      if (e.conflict && !(b0 && b0.conflict)) nowConflict.push(label(e));
-      else if (!e.conflict && e.pauses.size >= OBSERVED_MIN_PAUSES && (!b0 || b0.pauses < OBSERVED_MIN_PAUSES)) nowQualified.push(label(e) + ' = ' + JSON.stringify(e.value.length > 60 ? e.value.slice(0, 60) + '…' : e.value));
-      else if (!b0 && e.pauses.size === 1) firstSeen.push(label(e));
+    const fkey = (f: { declStart: number; field: string }) => f.declStart + '|' + f.field;
+    const before = new Map(observedConstantFields(acc).map((f) => [fkey(f), f]));
+    recordFieldObservations(acc, data.pause, fv);
+    const nowList = observedConstantFields(acc);
+    const now = new Map(nowList.map((f) => [fkey(f), f]));
+    // 读到的次数变了不重算（只有替换的字段或值变了才重算右栏）
+    const key = nowList.map((f) => fkey(f) + '|' + f.kind + '|' + f.value).join(',');
+    if (observedFieldsOn() && key !== (observedKeyByUrl.get(url) ?? '')) { observedKeyByUrl.set(url, key); scheduleSemanticRefresh(url); }
+    if (observedFieldsOn()) {
+      const nameAt = new Map<number, string>();
+      for (const v of fv) nameAt.set(v.declStart, v.name);
+      const label = (f: { declStart: number; field: string }) => (nameAt.get(f.declStart) ?? '?') + '.' + f.field;
+      const added: string[] = [];
+      const withdrawn: string[] = [];
+      for (const [k, f] of now) if (!before.has(k) && nameAt.has(f.declStart)) added.push(label(f) + ' = ' + fieldValueText(f.value, f.kind, 40));
+      for (const [k, f] of before) if (!now.has(k)) withdrawn.push(label(f));
+      const list = (xs: string[]) => xs.slice(0, 6).join('、') + (xs.length > 6 ? ' 等 ' + xs.length + ' 个' : '');
+      if (added.length) rtLog('info', '字段值：' + list(added) + ' 按断点读到的值在右栏直接替换（代码里写过这个字段、或对象可能被别处改写的除外，见转换报告；以后读到不同的值会撤回）');
+      if (withdrawn.length) rtLog('info', '字段值：' + list(withdrawn) + ' 这次读到的值与之前不同，撤回替换，右栏恢复成读取');
     }
-    if (nowQualified.length) rtLog('info', '对象字段：' + nowQualified.slice(0, 6).join('、') + (nowQualified.length > 6 ? ' 等 ' + nowQualified.length + ' 个' : '') + ' 在 ' + OBSERVED_MIN_PAUSES + ' 次以上的暂停里读到相同的值，右栏换成常量（所在函数里给它赋过值的除外）');
-    if (nowConflict.length) rtLog('info', '对象字段：' + nowConflict.slice(0, 6).join('、') + (nowConflict.length > 6 ? ' 等' : '') + ' 这次读到的值与之前不同，不当作常量');
-    if (firstSeen.length) rtLog('info', '对象字段：' + firstSeen.slice(0, 6).join('、') + (firstSeen.length > 6 ? ' 等 ' + firstSeen.length + ' 个' : '') + ' 第一次读到；同一处再命中一次、值相同就换成常量（刷新页面会重新计数）');
   }
   const values = data.values;
   let st = structuralByUrl.get(url);

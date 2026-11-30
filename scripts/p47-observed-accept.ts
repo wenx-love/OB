@@ -1,6 +1,6 @@
 // 2026-11-30：按观测当作定值的字段（observed-fields.ts）在真实 DevTools 里走一遍：本地页 test-pages/observed-case（axios 形状），
-// 选脚本 → 点「还原」→ 在 dispatch 里下断点 → 点 go（第 1 次命中）→ 继续 → 再点 go（第 2 次命中，url 不同、baseURL 相同）
-// → 右栏函数开头应出现 const BASE_URL，url 仍是读取。不访问任何网站。
+// 选脚本 → 点「还原」→ 在 dispatch 里下断点 → 点 go 三次（各命中一次）
+// 第 1 次命中就把 baseURL、method 等直接换成值；第 3 次 method 变成 get 时撤回 method。长字符串收起成省略号。不访问任何网站。
 // 运行：RUN_NO=<编号> npx tsx scripts/p47-observed-accept.ts
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
@@ -82,24 +82,36 @@ async function main(): Promise<void> {
     out.steps.bp = await ev(dsid, SET_BP(JS, bpLine));
     await sleep(800);
     const clickGo = async () => { for (const type of ['mousePressed', 'mouseReleased']) b.send('Input.dispatchMouseEvent', { type, x: 80, y: 80, button: 'left', clickCount: 1 }, pageSid).catch(() => null); };
-    for (let k = 1; k <= 2; k++) {
+    const BASE_LIT = /"https:\/\/api\.example\.cn\/ebus\/fuwu\/api" \+ \w+\.url/;
+    // 第 1 次命中时 url 也换成这次读到的值（测试页的函数里没写 url），第 2 次 url 不同就撤回
+    const BASE_FIRST = /"https:\/\/api\.example\.cn\/ebus\/fuwu\/api" \+ "\/nthl\/api\/q1"/;
+    // 第 1、2 次 method 是 post，第 3 次是 get
+    for (let k = 1; k <= 3; k++) {
       await clickGo();
       const p = await until(async () => { const s: any = await ev(dsid, FE_STATE); return s && s.paused ? s : null; }, 15000);
       check('第 ' + k + ' 次命中断点', !!p, p);
       await ev(dsid, SHOW);
-      await sleep(4000);
-      out.steps['inline' + k] = await pn(`[].slice.call(document.querySelectorAll('#code-recovered td.line-code[data-inline]')).map(function (td) { return td.getAttribute('data-inline'); })`);
-      out.steps['obs' + k] = await pn(`JSON.stringify(globalThis.__obRecoverPanel.semanticDebug().snaps.length)`);
-      if (k === 2) {
-        const right = await until(async () => { const r: any = await pn(RIGHT); return Array.isArray(r) && r.some((l: string) => /const BASE_URL/.test(l)) ? r : null; }, 20000, 500);
+      if (k === 1) {
+        // 第一次命中就直接替换：baseURL、method、timeout、url 都换成这次读到的值（函数里没写它们）
+        const right = await until(async () => { const r: any = await pn(RIGHT); return Array.isArray(r) && r.some((l: string) => BASE_FIRST.test(l)) && r.some((l: string) => /"post"/.test(l)) ? r : null; }, 20000, 400);
         const lines: any = right ?? (await pn(RIGHT));
-        out.steps.right = lines;
-        check('第 2 次命中后右栏函数开头出现 const BASE_URL，baseURL 的读取换成常量，url 仍是读取', !!right && lines.some((l: string) => /BASE_URL \+ \w+\.url/.test(l)), lines.filter((l: string) => /BASE_URL|\.url|baseURL/.test(l)));
+        out.steps.right1 = lines;
+        check('第 1 次命中后右栏：baseURL、method 直接换成值，函数开头有注释', !!right && lines.some((l: string) => /断点读到的值，已直接替换/.test(l)), lines.filter((l: string) => /api\.example|"post"|断点读到|method/.test(l)).map((l: string) => l.slice(0, 200)));
+        out.steps.long = await pn(`(() => { const el = document.querySelector('#code-recovered .tk-long'); if (!el) return null; return { text: el.textContent.length, clipped: el.scrollWidth > el.clientWidth + 1, width: el.clientWidth }; })()`);
+        check('120 个字符的 token 在右栏收起成省略号（DOM 里文本完整）', !!out.steps.long && out.steps.long.clipped && out.steps.long.text >= 121, out.steps.long);
       }
+      if (k === 3) {
+        // method 读到 get，与前两次不同：撤回，右栏恢复成读取；baseURL 仍是值
+        const right = await until(async () => { const r: any = await pn(RIGHT); return Array.isArray(r) && r.some((l: string) => /\w+\.method/.test(l.replace(/\/\/.*$/, ''))) ? r : null; }, 20000, 400);
+        const lines: any = right ?? (await pn(RIGHT));
+        out.steps.right3 = lines;
+        check('第 3 次 method 变成 get：method 撤回成读取，baseURL 仍直接替换', !!right && lines.some((l: string) => BASE_LIT.test(l)) && !lines.some((l: string) => /"post"/.test(l.replace(/\/\/.*$/, ''))), lines.filter((l: string) => /api\.example|method|"post"|"get"/.test(l)).map((l: string) => l.slice(0, 200)));
+      }
+      await sleep(1500);
       await ev(dsid, FE_RESUME);
       await sleep(1000);
     }
-    out.steps.log = await pn(`[].slice.call(document.querySelectorAll('#runtime-log .rt-log-entry')).slice(-15).map(function (e) { return e.textContent.slice(0, 160); })`);
+    out.steps.log = await pn(`[].slice.call(document.querySelectorAll('#runtime-log .rt-log-entry')).slice(-25).map(function (e) { return e.textContent.slice(0, 160); })`);
     save();
     b.close();
   } catch (e: any) {

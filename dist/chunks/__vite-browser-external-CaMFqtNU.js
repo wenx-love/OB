@@ -2737,23 +2737,60 @@ function generateCodeWithLineOrigins(ast, input, options = {}) {
   }
   return { code, lineOrigins };
 }
+const OBSERVED_MIN_PAUSES = 1;
+function recordFieldObservations(acc, pause, values) {
+  for (const v of values) {
+    if (!v.fields) continue;
+    for (const [field, value] of Object.entries(v.fields)) {
+      const kind = v.fieldKinds?.[field] ?? "string";
+      const k = v.declStart + "|" + field;
+      const e = acc.get(k);
+      if (!e) acc.set(k, { declStart: v.declStart, field, value, kind, pauses: /* @__PURE__ */ new Set([pause]), conflict: false });
+      else {
+        if (e.value !== value || e.kind !== kind) e.conflict = true;
+        e.pauses.add(pause);
+      }
+    }
+  }
+}
+function usableFieldValue(value, kind) {
+  if (kind === "string") return value.length > 0;
+  if (kind === "boolean") return value === "true" || value === "false";
+  return /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(value) && Number.isFinite(Number(value));
+}
+function observedConstantFields(acc) {
+  const out = [];
+  for (const e of acc.values()) {
+    if (e.conflict || e.pauses.size < OBSERVED_MIN_PAUSES) continue;
+    if (!usableFieldValue(e.value, e.kind) || !e.field) continue;
+    out.push({ declStart: e.declStart, field: e.field, value: e.value, kind: e.kind, pauses: e.pauses.size });
+  }
+  return out.sort((a, b) => a.declStart - b.declStart || a.field.localeCompare(b.field));
+}
+function fieldValueText(value, kind, max = 60) {
+  if (kind !== "string") return value;
+  return JSON.stringify(value.length > max ? value.slice(0, max) + "…" : value);
+}
 const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
   __proto__: null
 }, Symbol.toStringTag, { value: "Module" }));
 export {
-  analyzeCallDeterminism as A,
-  isStaticValue as B,
-  rec as C,
-  generateCode as D,
-  computeScriptHash as E,
-  literalTextOf as F,
-  libExports as G,
-  annotateEvalStrings as H,
-  attachEvalAnnotations as I,
-  applySemanticNames as J,
-  generateCodeWithLineOrigins as K,
-  moveNotesToLineEnd as L,
+  observedConstantFields as A,
+  recordFieldObservations as B,
+  fieldValueText as C,
+  analyzeCallDeterminism as D,
+  isStaticValue as E,
+  rec as F,
+  generateCode as G,
+  computeScriptHash as H,
+  literalTextOf as I,
+  libExports as J,
+  annotateEvalStrings as K,
+  attachEvalAnnotations as L,
   MAX_HELPER_DEPTH as M,
+  applySemanticNames as N,
+  generateCodeWithLineOrigins as O,
+  moveNotesToLineEnd as P,
   analyzeFunctionFeatures as a,
   findCallPathsAt as b,
   resolveCalleeIdentity as c,

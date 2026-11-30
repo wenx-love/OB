@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-BAM8Zm2t.js";
 import { _ as _traverse$1, l as libExports, p as parseCode, a as libExports$1 } from "./chunks/parser-BkVF2QPK.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as extractWireFields, w as requestLabel, x as matchPauseValues, y as lineStartOffsets, z as planSemanticNames } from "./chunks/__vite-browser-external-eaGWsSH-.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as extractWireFields, w as requestLabel, x as matchPauseValues, y as lineStartOffsets, z as planSemanticNames, A as observedConstantFields, B as recordFieldObservations, C as fieldValueText } from "./chunks/__vite-browser-external-CaMFqtNU.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -3350,7 +3350,8 @@ function initManualPanel(ctx) {
         if (v.type === "string" && typeof v.value === "string") value = v.value;
         else if (v.type === "number" && typeof v.value === "number" && Number.isFinite(v.value)) value = String(v.value);
         const fields = s.objectFields?.[name];
-        values.push({ scope: s.type, name, value, truncated: !!v.truncated, ...fields ? { fields } : {}, ...v.type === "string" || v.type === "number" ? { kind: v.type } : {} });
+        const fieldKinds = s.objectFieldKinds?.[name];
+        values.push({ scope: s.type, name, value, truncated: !!v.truncated, ...fields ? { fields } : {}, ...fieldKinds ? { fieldKinds } : {}, ...v.type === "string" || v.type === "number" ? { kind: v.type } : {} });
         if (!seen.has(name) && s.type !== "global" && s.type !== "script") {
           seen.add(name);
           shown.push({ name, text: inlineText(v) });
@@ -3379,7 +3380,7 @@ function initManualPanel(ctx) {
     } catch {
       structural = [];
     }
-    const matched = ctx.setPauseValues(script.url, { values: resolved, structural, pause: pauseGen });
+    const matched = ctx.setPauseValues(script.url, { values: resolved, structural, pause: pauseGen, fieldValues: all.filter((v) => v.fields && Object.keys(v.fields).length > 0) });
     if (resolved.length === 0 && structural.length === 0) return null;
     return "变量语义命名：断点处 " + resolved.length + " 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名" + (matched ? "，已对上 " + matched + " 处" : "") + "）" + (structural.length ? "；" + structural.length + " 个变量按代码结构推测名字（" + structural.slice(0, 6).map((x) => x.original + " → " + x.name).join("、") + (structural.length > 6 ? " …" : "") + "）" : "");
   }
@@ -3670,6 +3671,7 @@ const esc$1 = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g
 const span = (cls, text) => text ? '<span class="' + cls + '">' + esc$1(text) + "</span>" : "";
 const isIdStart = (c) => /[A-Za-z_$\u0080-￿]/.test(c);
 const isIdPart = (c) => /[A-Za-z0-9_$\u0080-￿]/.test(c);
+const LONG_STRING = 80;
 const HIGHLIGHT_START = { mode: "code", prevEndsExpr: false, prevWasDot: false };
 function highlightLines(lines) {
   return highlightLinesFrom(lines, HIGHLIGHT_START).html;
@@ -3710,7 +3712,9 @@ function highlightLinesFrom(lines, start) {
           }
           j++;
         }
-        html += span("tk-str", line.slice(strFrom >= 0 ? strFrom : i, Math.min(j, n)));
+        const tok = line.slice(strFrom >= 0 ? strFrom : i, Math.min(j, n));
+        if (closed && strFrom >= 0 && mode !== "template" && tok.length > LONG_STRING) html += '<span class="tk-str tk-long" title="太长的字符串已收起（' + (tok.length - 2) + ' 个字符），点一下展开；复制时是完整的值">' + esc$1(tok.slice(0, -1)) + "</span>" + span("tk-str", tok.slice(-1));
+        else html += span("tk-str", tok);
         strFrom = -1;
         i = Math.min(j, n);
         if (closed) {
@@ -3819,32 +3823,6 @@ function highlightLinesFrom(lines, start) {
     out.push(html);
   }
   return { html: out, state: { mode, prevEndsExpr, prevWasDot } };
-}
-const OBSERVED_MIN_PAUSES = 2;
-const OBSERVED_MIN_LENGTH = 1;
-function recordFieldObservations(acc, pause, values) {
-  for (const v of values) {
-    if (!v.fields) continue;
-    for (const [field, value] of Object.entries(v.fields)) {
-      const k = v.declStart + "|" + field;
-      const e = acc.get(k);
-      if (!e) acc.set(k, { declStart: v.declStart, field, value, pauses: /* @__PURE__ */ new Set([pause]), conflict: false });
-      else {
-        if (e.value !== value) e.conflict = true;
-        e.pauses.add(pause);
-      }
-    }
-  }
-}
-function observedConstantFields(acc) {
-  const out = [];
-  for (const e of acc.values()) {
-    if (e.conflict || e.pauses.size < OBSERVED_MIN_PAUSES) continue;
-    if (e.value.length < OBSERVED_MIN_LENGTH || /^-?\d+(\.\d+)?$/.test(e.value) || e.value === "true" || e.value === "false") continue;
-    if (!/^[A-Za-z_$][\w$]*$/.test(e.field)) continue;
-    out.push({ declStart: e.declStart, field: e.field, value: e.value, pauses: e.pauses.size });
-  }
-  return out.sort((a, b) => a.declStart - b.declStart || a.field.localeCompare(b.field));
 }
 const MAX_QUEUE = 64;
 const TIMEOUT_MS = 10 * 60 * 1e3;
@@ -4312,6 +4290,13 @@ const btnCopyRecovered = document.getElementById("btn-copy-recovered");
 const statusEl = document.getElementById("status");
 const codeOriginal = document.getElementById("code-original");
 const codeRecovered = document.getElementById("code-recovered");
+codeRecovered.addEventListener("click", (e) => {
+  const el = e.target?.closest?.(".tk-long");
+  if (!el || e.button !== 0) return;
+  const sel = window.getSelection();
+  if (sel && !sel.isCollapsed) return;
+  el.classList.toggle("open");
+});
 const statsOriginal = document.getElementById("stats-original");
 const statsRecovered = document.getElementById("stats-recovered");
 const transformCountEl = document.getElementById("transform-count");
@@ -4939,42 +4924,51 @@ function recordWireRequest(entry) {
 const fieldObsByUrl = /* @__PURE__ */ new Map();
 const observedKeyByUrl = /* @__PURE__ */ new Map();
 function observedFieldsFor(url) {
+  if (!observedFieldsOn()) return [];
   const acc = fieldObsByUrl.get(url);
   return acc ? observedConstantFields(acc) : [];
 }
+const OBSERVED_KEY = "ob_recover_observed_fields";
+const observedBox = document.getElementById("opt-observed-fields");
+if (observedBox) observedBox.checked = localStorage.getItem(OBSERVED_KEY) !== "0";
+function observedFieldsOn() {
+  return observedBox ? observedBox.checked : true;
+}
+observedBox?.addEventListener("change", () => {
+  localStorage.setItem(OBSERVED_KEY, observedBox.checked ? "1" : "0");
+  observedKeyByUrl.clear();
+  if (activeScript && typeof activeScript.recovered === "string") void refreshRestoredView(activeScript).catch((e) => rtLog("warn", "切换字段值替换后重算失败：" + String(e?.message ?? e)));
+});
 function recordPauseValues(url, data) {
   if (typeof data.pause === "number") {
+    const fv = data.fieldValues ?? data.values;
     let acc = fieldObsByUrl.get(url);
     if (!acc) {
       acc = /* @__PURE__ */ new Map();
       fieldObsByUrl.set(url, acc);
     }
-    const before = /* @__PURE__ */ new Map();
-    for (const [k, e] of acc) before.set(k, { pauses: e.pauses.size, conflict: e.conflict });
-    recordFieldObservations(acc, data.pause, data.values);
-    const qualified = observedFieldsFor(url);
-    const key = qualified.map((f) => f.declStart + "|" + f.field + "|" + f.pauses).join(",");
-    if (key !== (observedKeyByUrl.get(url) ?? "")) {
+    const fkey = (f) => f.declStart + "|" + f.field;
+    const before = new Map(observedConstantFields(acc).map((f) => [fkey(f), f]));
+    recordFieldObservations(acc, data.pause, fv);
+    const nowList = observedConstantFields(acc);
+    const now = new Map(nowList.map((f) => [fkey(f), f]));
+    const key = nowList.map((f) => fkey(f) + "|" + f.kind + "|" + f.value).join(",");
+    if (observedFieldsOn() && key !== (observedKeyByUrl.get(url) ?? "")) {
       observedKeyByUrl.set(url, key);
       scheduleSemanticRefresh(url);
     }
-    const nameAt = /* @__PURE__ */ new Map();
-    for (const v of data.values) nameAt.set(v.declStart, v.name);
-    const label = (e) => (nameAt.get(e.declStart) ?? "?") + "." + e.field;
-    const candidate = (e) => e.value.length >= OBSERVED_MIN_LENGTH && !/^-?\d+(\.\d+)?$/.test(e.value) && e.value !== "true" && e.value !== "false";
-    const firstSeen = [];
-    const nowQualified = [];
-    const nowConflict = [];
-    for (const [k, e] of acc) {
-      if (!candidate(e) || !nameAt.has(e.declStart)) continue;
-      const b0 = before.get(k);
-      if (e.conflict && !(b0 && b0.conflict)) nowConflict.push(label(e));
-      else if (!e.conflict && e.pauses.size >= OBSERVED_MIN_PAUSES && (!b0 || b0.pauses < OBSERVED_MIN_PAUSES)) nowQualified.push(label(e) + " = " + JSON.stringify(e.value.length > 60 ? e.value.slice(0, 60) + "…" : e.value));
-      else if (!b0 && e.pauses.size === 1) firstSeen.push(label(e));
+    if (observedFieldsOn()) {
+      const nameAt = /* @__PURE__ */ new Map();
+      for (const v of fv) nameAt.set(v.declStart, v.name);
+      const label = (f) => (nameAt.get(f.declStart) ?? "?") + "." + f.field;
+      const added = [];
+      const withdrawn = [];
+      for (const [k, f] of now) if (!before.has(k) && nameAt.has(f.declStart)) added.push(label(f) + " = " + fieldValueText(f.value, f.kind, 40));
+      for (const [k, f] of before) if (!now.has(k)) withdrawn.push(label(f));
+      const list = (xs) => xs.slice(0, 6).join("、") + (xs.length > 6 ? " 等 " + xs.length + " 个" : "");
+      if (added.length) rtLog("info", "字段值：" + list(added) + " 按断点读到的值在右栏直接替换（代码里写过这个字段、或对象可能被别处改写的除外，见转换报告；以后读到不同的值会撤回）");
+      if (withdrawn.length) rtLog("info", "字段值：" + list(withdrawn) + " 这次读到的值与之前不同，撤回替换，右栏恢复成读取");
     }
-    if (nowQualified.length) rtLog("info", "对象字段：" + nowQualified.slice(0, 6).join("、") + (nowQualified.length > 6 ? " 等 " + nowQualified.length + " 个" : "") + " 在 " + OBSERVED_MIN_PAUSES + " 次以上的暂停里读到相同的值，右栏换成常量（所在函数里给它赋过值的除外）");
-    if (nowConflict.length) rtLog("info", "对象字段：" + nowConflict.slice(0, 6).join("、") + (nowConflict.length > 6 ? " 等" : "") + " 这次读到的值与之前不同，不当作常量");
-    if (firstSeen.length) rtLog("info", "对象字段：" + firstSeen.slice(0, 6).join("、") + (firstSeen.length > 6 ? " 等 " + firstSeen.length + " 个" : "") + " 第一次读到；同一处再命中一次、值相同就换成常量（刷新页面会重新计数）");
   }
   const values = data.values;
   let st = structuralByUrl.get(url);

@@ -149,7 +149,7 @@ describe('定值直接替换（2026-11-29 用户：「_0x528173 这些定值能�
     expect(run(v.code)).toBe(run(CASE));
   });
 
-  it('反例：赋值之前就会执行的读取、形参不换；过长的值单独声明 const 再引用', async () => {
+  it('反例：赋值之前就会执行的读取、形参不换；过长的值也直接写成字面量', async () => {
     const src = [
       '(function () {',
       '  early();',
@@ -171,10 +171,8 @@ describe('定值直接替换（2026-11-29 用户：「_0x528173 这些定值能�
     expect(c).toMatch(/CryptoJS\.enc\.Utf8\.parse\("ab"\)/);
     // 形参不是定值：即使给了值也不换
     expect(c).toContain('return CryptoJS.AES.encrypt(plaintext, CryptoJS.enc.Utf8.parse("ab"));');
-    // 2026-11-30 用户改要求：「太长可以自己声明 const」。200 个字符的值只在一条 const 里出现一次，读取处引用这个常量
-    const m = c.match(/const ([A-Z_0-9]+) = "y{200}";/);
-    expect(m).not.toBeNull();
-    expect(c.split('y'.repeat(200)).length - 1).toBe(1);
-    expect(c).toContain('CryptoJS.enc.Utf8.parse(' + m![1] + ')');
+    // 2026-11-30 用户再改要求：「跟 key、iv 一样直接替换，太长就省略号」。200 个字符的值也直接写在读取处（右栏显示时收起成省略号），不再单独声明 const
+    expect(c).not.toMatch(/const [A-Z_0-9]+ = "y{200}";/);
+    expect(c).toContain('CryptoJS.enc.Utf8.parse("' + 'y'.repeat(200) + '")');
   });
 });

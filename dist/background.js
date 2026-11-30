@@ -1230,6 +1230,7 @@ class ManualCapture {
           const r = await this.readObject(s.object.objectId, expandObjects);
           info.variables = r.variables;
           if (r.objectFields) info.objectFields = r.objectFields;
+          if (r.objectFieldKinds) info.objectFieldKinds = r.objectFieldKinds;
           if (r.truncated) info.truncated = true;
         } catch (e) {
           info.skipped = "读取失败: " + (e && e.message ? e.message : String(e));
@@ -1409,6 +1410,7 @@ class ManualCapture {
     });
     const variables = {};
     let objectFields;
+    let objectFieldKinds;
     let n = 0;
     let expanded = 0;
     let truncated = false;
@@ -1426,6 +1428,7 @@ class ManualCapture {
         try {
           const inner = await this.send("Runtime.getProperties", { objectId: v.objectId, ownProperties: true });
           const fields = {};
+          const kinds = {};
           let k = 0;
           for (const f of inner.result ?? []) {
             if (k >= MAX_OBJECT_FIELDS) break;
@@ -1433,15 +1436,17 @@ class ManualCapture {
             if (!f.name || !fv || !f.enumerable) continue;
             if ((fv.type === "string" || fv.type === "number" || fv.type === "boolean") && "value" in fv) {
               fields[f.name] = String(fv.value);
+              if (fv.type !== "string") kinds[f.name] = fv.type;
               k++;
             }
           }
           (objectFields ??= {})[prop.name] = fields;
+          if (Object.keys(kinds).length) (objectFieldKinds ??= {})[prop.name] = kinds;
         } catch {
         }
       }
     }
-    return { variables, truncated, objectFields };
+    return { variables, truncated, objectFields, objectFieldKinds };
   }
   /** 将 CDP RemoteObject 转换为内部格式（与 CaptureEngine 一致） */
   toValue(r) {

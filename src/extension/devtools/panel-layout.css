@@ -309,3 +309,8 @@ tr.code-row.folded td.line-code[data-inline]::after { content: ' ' attr(data-fol
 /* 定值的完整值：点行尾说明时在这一行上方弹出（可选中复制） */
 .const-full { position: fixed; z-index: 70; padding: 6px 10px; background: #ffffff; color: #2b3640; border: 1px solid #d0d3d9; border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); font: 12px/1.5 var(--code-font, monospace); word-break: break-all; white-space: pre-wrap; user-select: text; }
 .const-full[hidden] { display: none; }
+
+/* 2026-11-30 用户：「太长就省略号」。右栏里太长的字符串（highlight.ts 标成 tk-long）收起成省略号，点一下展开 / 收起。
+   只改显示：DOM 里仍是完整文本，选中、复制、行列定位都按完整的值。左栏保留原文，不收起 */
+#code-recovered .tk-long { display: inline-block; max-width: 60ch; overflow: hidden; text-overflow: ellipsis; white-space: pre; vertical-align: top; cursor: pointer; }
+#code-recovered .tk-long.open { display: inline; max-width: none; overflow: visible; cursor: text; }

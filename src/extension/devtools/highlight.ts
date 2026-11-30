@@ -25,6 +25,9 @@ const span = (cls: string, text: string): string => (text ? '<span class="' + cl
 const isIdStart = (c: string): boolean => /[A-Za-z_$\u0080-￿]/.test(c);
 const isIdPart = (c: string): boolean => /[A-Za-z0-9_$\u0080-￿]/.test(c);
 
+/** 普通字符串（含引号）超过这么多字符时右栏收起成省略号 */
+export const LONG_STRING = 80;
+
 export type Mode = 'code' | 'block-comment' | 'template' | 'string-dq' | 'string-sq';
 
 /** 跨行的高亮状态：分批高亮时上一批结束的状态交给下一批，结果与一次高亮全部行相同 */
@@ -68,7 +71,11 @@ export function highlightLinesFrom(lines: string[], start: HighlightState): { ht
           if (c === q) { j++; closed = true; break; }
           j++;
         }
-        html += span('tk-str', line.slice(strFrom >= 0 ? strFrom : i, Math.min(j, n)));
+        const tok = line.slice(strFrom >= 0 ? strFrom : i, Math.min(j, n));
+        // 2026-11-30 用户：「太长就省略号」。同一行里开始又结束的普通字符串（不含模板：模板里可能有 ${…} 代码）超过 LONG_STRING 个字符时，
+        // 除收尾的引号外放进 tk-long：右栏用 CSS 收起成省略号、点一下展开。只改显示，DOM 里仍是完整文本，选中、复制、定位都按完整的值
+        if (closed && strFrom >= 0 && mode !== 'template' && tok.length > LONG_STRING) html += '<span class="tk-str tk-long" title="太长的字符串已收起（' + (tok.length - 2) + ' 个字符），点一下展开；复制时是完整的值">' + esc(tok.slice(0, -1)) + '</span>' + span('tk-str', tok.slice(-1));
+        else html += span('tk-str', tok);
         strFrom = -1;
         i = Math.min(j, n);
         if (closed) { mode = 'code'; prevEndsExpr = true; prevWasDot = false; }

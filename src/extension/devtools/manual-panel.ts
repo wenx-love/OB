@@ -60,7 +60,7 @@ export interface ManualPanelContext {
   /** T 行：在扩展的沙箱页里运行一段切出的解码代码，返回每个表达式的值 */
   sandboxDecode?(code: string): Promise<{ values: unknown[]; ms: number }>;
   /** Phase 5：断点处作用域里的值（已对到原文声明）与按代码结构推测的名字，交给面板与页面发出的请求对照；返回新对上的证据条数 */
-  setPauseValues?(url: string, data: { values: ResolvedPauseValue[]; structural: StructuralItem[]; pause?: number }): number;
+  setPauseValues?(url: string, data: { values: ResolvedPauseValue[]; structural: StructuralItem[]; pause?: number; fieldValues?: ResolvedPauseValue[] }): number;
   /** 断点时两栏在断点所在函数的行尾显示变量此刻的值（原文区间 + 每个变量的显示文本）；继续运行时由 clearPause 清除 */
   showPauseValues?(url: string, info: { start: number; end: number; nested: [number, number][]; values: { name: string; text: string }[] }): void;
   /** Phase 6：断点所在函数这一次调用走了哪些分支（行尾说明 + 确定没走、可以变暗的原文区间）；继续运行时由 clearPause 清除 */
@@ -944,7 +944,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         if (v.type === 'string' && typeof v.value === 'string') value = v.value;
         else if (v.type === 'number' && typeof v.value === 'number' && Number.isFinite(v.value)) value = String(v.value);
         const fields = s.objectFields?.[name];
-        values.push({ scope: s.type, name, value, truncated: !!(v as any).truncated, ...(fields ? { fields } : {}), ...(v.type === 'string' || v.type === 'number' ? { kind: v.type as 'string' | 'number' } : {}) });
+        const fieldKinds = s.objectFieldKinds?.[name];
+        values.push({ scope: s.type, name, value, truncated: !!(v as any).truncated, ...(fields ? { fields } : {}), ...(fieldKinds ? { fieldKinds } : {}), ...(v.type === 'string' || v.type === 'number' ? { kind: v.type as 'string' | 'number' } : {}) });
         if (!seen.has(name) && s.type !== 'global' && s.type !== 'script') {
           seen.add(name);
           shown.push({ name, text: inlineText(v) });
@@ -970,7 +971,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     let structural: StructuralItem[] = [];
     try { structural = structuralNamesAt(ast as any, pos); } catch { structural = []; }
     // pause：这次暂停的编号（同一次暂停重复分析时相同），面板按它判断对象字段是不是在不同的暂停里读到同一个值
-    const matched = ctx.setPauseValues(script.url, { values: resolved, structural, pause: pauseGen });
+    // fieldValues：所有读到对象字段的变量（不受「至少 2 个字段」的限制），面板按它累计字段值，读到 1 次就在右栏直接替换
+    const matched = ctx.setPauseValues(script.url, { values: resolved, structural, pause: pauseGen, fieldValues: all.filter((v) => v.fields && Object.keys(v.fields).length > 0) });
     if (resolved.length === 0 && structural.length === 0) return null;
     return '变量语义命名：断点处 ' + resolved.length + ' 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名' + (matched ? '，已对上 ' + matched + ' 处' : '') + '）' +
       (structural.length ? '；' + structural.length + ' 个变量按代码结构推测名字（' + structural.slice(0, 6).map((x) => x.original + ' → ' + x.name).join('、') + (structural.length > 6 ? ' …' : '') + '）' : '');

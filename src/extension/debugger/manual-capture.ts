@@ -79,6 +79,8 @@ export interface ManualScopeInfo {
   variables: Record<string, RuntimeValue>;
   /** Phase 5：对象变量自己的字段（只读取，不调用 getter；字符串、数字、布尔转成文本） */
   objectFields?: Record<string, Record<string, string>>;
+  /** objectFields 里数字、布尔字段原来的类型（没标的是字符串） */
+  objectFieldKinds?: Record<string, Record<string, 'number' | 'boolean'>>;
   truncated?: boolean;
   skipped?: string;
 }
@@ -279,6 +281,7 @@ export class ManualCapture {
           const r = await this.readObject(s.object.objectId, expandObjects);
           info.variables = r.variables;
           if (r.objectFields) info.objectFields = r.objectFields;
+          if (r.objectFieldKinds) info.objectFieldKinds = r.objectFieldKinds;
           if (r.truncated) info.truncated = true;
         } catch (e: any) {
           info.skipped = '读取失败: ' + (e && e.message ? e.message : String(e));
@@ -468,13 +471,14 @@ export class ManualCapture {
     }
   }
 
-  private async readObject(objectId: string, expandObjects = false): Promise<{ variables: Record<string, RuntimeValue>; truncated: boolean; objectFields?: Record<string, Record<string, string>> }> {
+  private async readObject(objectId: string, expandObjects = false): Promise<{ variables: Record<string, RuntimeValue>; truncated: boolean; objectFields?: Record<string, Record<string, string>>; objectFieldKinds?: Record<string, Record<string, 'number' | 'boolean'>> }> {
     const res = await this.send('Runtime.getProperties', {
       objectId,
       ownProperties: true,
     });
     const variables: Record<string, RuntimeValue> = {};
     let objectFields: Record<string, Record<string, string>> | undefined;
+    let objectFieldKinds: Record<string, Record<string, 'number' | 'boolean'>> | undefined;
     let n = 0;
     let expanded = 0;
     let truncated = false;
@@ -493,18 +497,24 @@ export class ManualCapture {
         try {
           const inner = await this.send('Runtime.getProperties', { objectId: v.objectId, ownProperties: true });
           const fields: Record<string, string> = {};
+          const kinds: Record<string, 'number' | 'boolean'> = {};
           let k = 0;
           for (const f of inner.result ?? []) {
             if (k >= MAX_OBJECT_FIELDS) break;
             const fv = f.value;
             if (!f.name || !fv || !f.enumerable) continue;
-            if ((fv.type === 'string' || fv.type === 'number' || fv.type === 'boolean') && 'value' in fv) { fields[f.name] = String(fv.value); k++; }
+            if ((fv.type === 'string' || fv.type === 'number' || fv.type === 'boolean') && 'value' in fv) {
+              fields[f.name] = String(fv.value);
+              if (fv.type !== 'string') kinds[f.name] = fv.type;
+              k++;
+            }
           }
           (objectFields ??= {})[prop.name] = fields;
+          if (Object.keys(kinds).length) (objectFieldKinds ??= {})[prop.name] = kinds;
         } catch { /* 读不到就不比较这个对象 */ }
       }
     }
-    return { variables, truncated, objectFields };
+    return { variables, truncated, objectFields, objectFieldKinds };
   }
 
   /** 将 CDP RemoteObject 转换为内部格式（与 CaptureEngine 一致） */

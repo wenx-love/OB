@@ -1,5 +1,5 @@
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-BkVF2QPK.js";
-import { A as analyzeCallDeterminism, B as isStaticValue, t as traverse$3, C as rec, l as generate, D as generateCode, E as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, F as literalTextOf, G as libExports$1, H as annotateEvalStrings, I as attachEvalAnnotations, J as applySemanticNames, K as generateCodeWithLineOrigins, L as moveNotesToLineEnd } from "./chunks/__vite-browser-external-eaGWsSH-.js";
+import { D as analyzeCallDeterminism, E as isStaticValue, t as traverse$3, F as rec, l as generate, G as generateCode, H as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, I as literalTextOf, J as libExports$1, K as annotateEvalStrings, L as attachEvalAnnotations, N as applySemanticNames, C as fieldValueText, O as generateCodeWithLineOrigins, P as moveNotesToLineEnd } from "./chunks/__vite-browser-external-CaMFqtNU.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -2536,7 +2536,6 @@ const EXCLUDED_RULES = [
   { rule: "identifier-rename", reason: "按 _0x 形状批量改名属于推测，会破坏与原文的对应（只有线上请求证据支持的变量按 semantic-name 改名，声明处注明原名）；设置里打开「可读名字」时改由 readable-name 按用法起名，原名记在转换报告里" }
 ];
 const MAX_PASSES = 10;
-const FIXED_INLINE_MAX = 120;
 async function buildRestoredView(script, dry, opts = {}) {
   const source = script.source;
   const sourceHash = await computeScriptHash(source);
@@ -2671,21 +2670,6 @@ async function buildRestoredView(script, dry, opts = {}) {
   if (opts.fixedValues && opts.fixedValues.length) {
     const want = /* @__PURE__ */ new Map();
     for (const f of opts.fixedValues) want.set(f.declStart, f);
-    const apiNameAt = new Map(apiItems.map((a) => [a.declStart, a.name]));
-    let usedNames = null;
-    const constNameFor = (declStart, original) => {
-      if (!usedNames) {
-        usedNames = /* @__PURE__ */ new Set();
-        libExports.traverseFast(ast, (n) => {
-          if (libExports.isIdentifier(n)) usedNames.add(n.name);
-        });
-      }
-      const base = (apiNameAt.get(declStart) ?? "fixed_" + original.replace(/^_0x/, "")).replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9_$]/g, "_").toUpperCase();
-      let name = /^[A-Z_$]/.test(base) ? base : "_" + base;
-      for (let k = 2; usedNames.has(name); k++) name = base + "_" + k;
-      usedNames.add(name);
-      return name;
-    };
     if (want.size) {
       traverse$3(ast, {
         Scope(q) {
@@ -2707,10 +2691,7 @@ async function buildRestoredView(script, dry, opts = {}) {
               return !!holder && typeof holder.key === "number" && holder.key > declStmt.key;
             };
             let count = 0;
-            const long = f.kind === "string" && f.value.length > FIXED_INLINE_MAX;
-            let constName;
-            if (long && (!declStmt || typeof declStmt.listKey !== "string")) continue;
-            const literal = () => long ? libExports.identifier(constName ??= constNameFor(o.offset, b.identifier.name)) : f.kind === "number" ? libExports.numericLiteral(Number(f.value)) : libExports.stringLiteral(f.value);
+            const literal = () => f.kind === "number" ? libExports.valueToNode(Number(f.value)) : libExports.stringLiteral(f.value);
             for (const r of b.referencePaths) {
               const rn = r.node;
               if (r.parentPath?.isUnaryExpression({ operator: "typeof" }) || typeof rn.start !== "number") continue;
@@ -2725,18 +2706,13 @@ async function buildRestoredView(script, dry, opts = {}) {
               r.replaceWith(literal());
               count++;
             }
-            if (count && long && constName && declStmt) {
-              const c = libExports.variableDeclaration("const", [libExports.variableDeclarator(libExports.identifier(constName), libExports.stringLiteral(f.value))]);
-              libExports.addComment(c, "trailing", " " + b.identifier.name + " 的定值（断点时读到，" + f.value.length + " 个字符）", true);
-              declStmt.insertBefore(c);
-            }
-            if (count) fixedApplied.push({ declStart: o.offset, name: b.identifier.name, count, constName });
+            if (count) fixedApplied.push({ declStart: o.offset, name: b.identifier.name, count });
           }
         }
       });
       for (const a of fixedApplied) {
         const pos = toLineCol(origLines, a.declStart);
-        changes.push({ kind: "runtime", rule: "fixed-value", line: pos.line, column: pos.column, exact: true, original: a.name, replaced: "定值（断点时读到），" + a.count + " 处读取换成了" + (a.constName ? "常量 " + a.constName + "（值太长，单独声明）" : "值") });
+        changes.push({ kind: "runtime", rule: "fixed-value", line: pos.line, column: pos.column, exact: true, original: a.name, replaced: "定值（断点时读到），" + a.count + " 处读取换成了值" });
       }
     }
   }
@@ -2783,26 +2759,107 @@ async function buildRestoredView(script, dry, opts = {}) {
   }
   if (opts.observedFields && opts.observedFields.length) {
     traverse$3.cache?.clear?.();
-    const originalNameAt = new Map(semanticRenames.map((r) => [r.declStart, r.original]));
     const byDecl = /* @__PURE__ */ new Map();
     for (const f of opts.observedFields) {
       const l = byDecl.get(f.declStart) ?? [];
       l.push(f);
       byDecl.set(f.declStart, l);
     }
-    const usedNames = /* @__PURE__ */ new Set();
-    libExports.traverseFast(ast, (n) => {
-      if (libExports.isIdentifier(n)) usedNames.add(n.name);
-    });
-    const constName = (field) => {
-      const base = field.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9_$]/g, "_").toUpperCase();
-      let name = /^[A-Z_$]/.test(base) ? base : "_" + base;
-      for (let k = 2; usedNames.has(name); k++) name = base + "_" + k;
-      usedNames.add(name);
-      return name;
+    const MUTATORS = /* @__PURE__ */ new Set(["assign", "defineProperty", "defineProperties", "deleteProperty", "set", "extend", "merge", "mergeWith", "mixin", "setPrototypeOf", "defaults", "defaultsDeep"]);
+    const dynamicCache = /* @__PURE__ */ new WeakMap();
+    const hasDynamicCode = (block) => {
+      let r = dynamicCache.get(block);
+      if (r === void 0) {
+        r = false;
+        libExports.traverseFast(block, (n) => {
+          if (libExports.isWithStatement(n) || libExports.isCallExpression(n) && libExports.isIdentifier(n.callee, { name: "eval" })) r = true;
+        });
+        dynamicCache.set(block, r);
+      }
+      return r;
     };
+    const usesArguments = (fn) => {
+      let r = false;
+      libExports.traverseFast(fn, (n) => {
+        if (libExports.isIdentifier(n, { name: "arguments" })) r = true;
+      });
+      return r;
+    };
+    const keyOf = (m) => !m.node.computed && libExports.isIdentifier(m.node.property) ? m.node.property.name : m.node.computed && libExports.isStringLiteral(m.node.property) ? m.node.property.value : m.node.computed && libExports.isNumericLiteral(m.node.property) ? String(m.node.property.value) : null;
+    const isWriteTarget = (m) => {
+      const up = m.parentPath;
+      if (!up) return false;
+      if (up.isAssignmentExpression() && up.node.left === m.node) return true;
+      if (up.isUpdateExpression() || up.isUnaryExpression({ operator: "delete" })) return true;
+      if (up.isForXStatement() && up.node.left === m.node) return true;
+      if (up.isObjectProperty() && up.node.value === m.node && up.parentPath?.isObjectPattern()) return true;
+      if (up.isArrayPattern() || up.isRestElement() || up.isAssignmentPattern() && up.node.left === m.node) return true;
+      return false;
+    };
+    const scanRefs = (b) => {
+      const written = /* @__PURE__ */ new Set();
+      let anyField = "";
+      const reads = /* @__PURE__ */ new Map();
+      const kept = /* @__PURE__ */ new Map();
+      const aliases = [];
+      for (const r of b.referencePaths) {
+        const m = r.parentPath;
+        if (m && (m.isMemberExpression() || m.isOptionalMemberExpression()) && m.node.object === r.node) {
+          const key = keyOf(m);
+          if (key === null) {
+            if (isWriteTarget(m)) anyField ||= "有动态键写入（" + b.identifier.name + "[…] = …）";
+            continue;
+          }
+          if (isWriteTarget(m)) {
+            written.add(key);
+            continue;
+          }
+          const up2 = m.parentPath;
+          if ((up2?.isCallExpression() || up2?.isOptionalCallExpression() || up2?.isNewExpression()) && up2.node.callee === m.node) {
+            anyField ||= "调用了它自己的方法 " + b.identifier.name + "." + key + "()（方法可经 this 改写字段）";
+            continue;
+          }
+          if (up2?.isTaggedTemplateExpression() && up2.node.tag === m.node) {
+            kept.set(key, (kept.get(key) ?? 0) + 1);
+            continue;
+          }
+          if (m.isOptionalMemberExpression()) {
+            kept.set(key, (kept.get(key) ?? 0) + 1);
+            continue;
+          }
+          const l = reads.get(key) ?? [];
+          l.push(m);
+          reads.set(key, l);
+          continue;
+        }
+        const up = r.parentPath;
+        if ((up?.isCallExpression() || up?.isNewExpression()) && up.node.arguments.includes(r.node)) {
+          const c = up.node.callee;
+          const name = libExports.isIdentifier(c) ? c.name : libExports.isMemberExpression(c) && !c.computed && libExports.isIdentifier(c.property) ? c.property.name : libExports.isMemberExpression(c) && libExports.isStringLiteral(c.property) ? c.property.value : "";
+          if (MUTATORS.has(name)) anyField ||= "交给了 " + name + "()，可能被改写";
+          continue;
+        }
+        if (up?.isAssignmentExpression() && up.node.right === r.node && !libExports.isIdentifier(up.node.left) || up?.isObjectProperty() && up.node.value === r.node && up.parentPath?.isObjectExpression() || up?.isArrayExpression()) {
+          anyField ||= "存进了别的对象或数组，别处可能改写";
+          continue;
+        }
+        if (up?.isVariableDeclarator() && up.node.init === r.node && libExports.isIdentifier(up.node.id)) {
+          const ab = up.scope.getBinding(up.node.id.name);
+          if (ab) aliases.push(ab);
+          continue;
+        }
+        if (up?.isAssignmentExpression({ operator: "=" }) && up.node.right === r.node && libExports.isIdentifier(up.node.left)) {
+          const ab = up.scope.getBinding(up.node.left.name);
+          if (ab) aliases.push(ab);
+          continue;
+        }
+      }
+      return { written, anyField, reads, kept, aliases };
+    };
+    const literalOf = (f) => f.kind === "string" ? libExports.stringLiteral(f.value) : f.kind === "boolean" ? libExports.booleanLiteral(f.value === "true") : libExports.valueToNode(Number(f.value));
     const applied = [];
     const skipped = [];
+    const notes = /* @__PURE__ */ new Map();
     traverse$3(ast, {
       Scope(q) {
         for (const b of Object.values(q.scope.bindings)) {
@@ -2812,48 +2869,78 @@ async function buildRestoredView(script, dry, opts = {}) {
           const fields = o.exact ? byDecl.get(o.offset) : void 0;
           if (!fields) continue;
           byDecl.delete(o.offset);
+          const name = b.identifier.name;
+          const skipAll = (reason) => {
+            for (const f of fields) skipped.push({ declStart: o.offset, name, field: f.field, reason });
+          };
           const fnPath = b.scope.getFunctionParent()?.path;
-          const body = fnPath?.get("body");
-          if (!fnPath || !body || !body.isBlockStatement()) continue;
+          if (!fnPath || b.scope.path.isProgram()) {
+            skipAll("变量在脚本顶层，别的脚本也能改写");
+            continue;
+          }
+          if (b.constantViolations.length > 0) {
+            skipAll("变量被重新赋值");
+            continue;
+          }
+          if (hasDynamicCode(b.scope.block)) {
+            skipAll("所在作用域里有 with 或直接 eval");
+            continue;
+          }
+          if (b.kind === "param" && usesArguments(fnPath.node)) {
+            skipAll("所在函数用到 arguments，可能经它换掉或改写这个对象");
+            continue;
+          }
+          const own2 = scanRefs(b);
+          let anyField = own2.anyField;
+          const written = new Set(own2.written);
+          for (const ab of own2.aliases) {
+            if (ab === b) continue;
+            const ar = scanRefs(ab);
+            if (ar.anyField) anyField ||= "经变量 " + ab.identifier.name + "：" + ar.anyField;
+            for (const k of ar.written) written.add(k);
+            if (ab.scope.path.isProgram() || hasDynamicCode(ab.scope.block)) anyField ||= "赋给了变量 " + ab.identifier.name + "（看不全它的用法）";
+          }
+          if (anyField) {
+            skipAll(anyField);
+            continue;
+          }
           for (const f of fields) {
-            const reads = [];
-            let written = false;
-            for (const r of b.referencePaths) {
-              const m = r.parentPath;
-              if (!m?.isMemberExpression() || m.node.object !== r.node) continue;
-              const key = !m.node.computed && libExports.isIdentifier(m.node.property) ? m.node.property.name : m.node.computed && libExports.isStringLiteral(m.node.property) ? m.node.property.value : null;
-              if (key !== f.field) continue;
-              const up = m.parentPath;
-              const isWrite = up?.isAssignmentExpression() && up.node.left === m.node || up?.isUpdateExpression() || up?.isUnaryExpression({ operator: "delete" }) || up?.isForXStatement() && up.node.left === m.node;
-              if (isWrite) {
-                written = true;
-                break;
-              }
-              reads.push(m);
-            }
-            if (written || b.constantViolations.length > 0) {
-              skipped.push({ declStart: o.offset, name: b.identifier.name, field: f.field, reason: written ? "函数里给这个字段赋了值" : "变量被重新赋值" });
+            if (written.has(f.field)) {
+              skipped.push({ declStart: o.offset, name, field: f.field, reason: "这个字段在代码里被写过" });
               continue;
             }
+            const reads = own2.reads.get(f.field) ?? [];
             if (reads.length === 0) continue;
-            const name = constName(f.field);
-            const decl = libExports.variableDeclaration("const", [libExports.variableDeclarator(libExports.identifier(name), libExports.stringLiteral(f.value))]);
-            const orig2 = originalNameAt.get(o.offset);
-            libExports.addComment(decl, "trailing", " " + b.identifier.name + "." + f.field + (orig2 && orig2 !== b.identifier.name ? "（原名 " + orig2 + "）" : "") + "：" + f.pauses + " 次断点读到的值都相同（按观测当作定值，不是证明）", true);
-            body.unshiftContainer("body", decl);
-            for (const m of reads) m.replaceWith(libExports.identifier(name));
-            applied.push({ declStart: o.offset, name: b.identifier.name, field: f.field, constName: name, count: reads.length, pauses: f.pauses });
+            for (const m of reads) {
+              const up = m.parentPath;
+              if (f.kind === "string" && up?.isMemberExpression() && up.node.computed && up.node.property === m.node && libExports.isValidIdentifier(f.value, false)) {
+                up.node.computed = false;
+                up.node.property = libExports.identifier(f.value);
+              } else m.replaceWith(literalOf(f));
+            }
+            applied.push({ declStart: o.offset, name, field: f.field, value: f.value, kind: f.kind, count: reads.length, pauses: f.pauses });
+            const body = fnPath.get("body");
+            if (body && !Array.isArray(body) && body.isBlockStatement()) {
+              const l = notes.get(body.node) ?? [];
+              l.push(name + (libExports.isValidIdentifier(f.field, false) ? "." + f.field : "[" + JSON.stringify(f.field) + "]") + " = " + fieldValueText(f.value, f.kind));
+              notes.set(body.node, l);
+            }
           }
         }
       }
     });
+    for (const [body, items] of notes) {
+      const text = " 断点读到的值，已直接替换：" + items.join("、") + "（以后读到不同的值会自动撤回）";
+      if (body.body.length > 0) libExports.addComment(body.body[0], "leading", text, true);
+      else libExports.addComment(body, "inner", text, true);
+    }
     for (const a of applied) {
       const pos = toLineCol(origLines, a.declStart);
-      changes.push({ kind: "runtime", rule: "observed-constant", line: pos.line, column: pos.column, exact: true, original: a.name + "." + a.field, replaced: "常量 " + a.constName + "（" + a.pauses + " 次断点读到的值都相同），" + a.count + " 处读取换成了它" });
+      changes.push({ kind: "runtime", rule: "observed-constant", line: pos.line, column: pos.column, exact: true, original: a.name + "." + a.field, replaced: "断点读到的值 " + fieldValueText(a.value, a.kind) + "（读到 " + a.pauses + " 次，以后读到不同的值会撤回），" + a.count + " 处读取直接替换" });
     }
     for (const k of skipped) {
       const pos = toLineCol(origLines, k.declStart);
-      changes.push({ kind: "runtime", rule: "observed-constant", line: pos.line, column: pos.column, exact: true, original: k.name + "." + k.field, replaced: "不当作定值：" + k.reason });
+      changes.push({ kind: "runtime", rule: "observed-constant", line: pos.line, column: pos.column, exact: true, original: k.name + "." + k.field, replaced: "不替换：" + k.reason });
     }
   }
   for (const r of raws) {

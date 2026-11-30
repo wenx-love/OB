@@ -127,6 +127,8 @@ export interface PauseValue {
   truncated?: boolean;
   /** 对象变量：断点时只读取到的自有字段（字符串、数字、布尔，转成文本） */
   fields?: Record<string, string>;
+  /** fields 里数字、布尔字段原来的类型（没标的是字符串）；断点读到的字段值直接替换时按它写字面量 */
+  fieldKinds?: Record<string, 'number' | 'boolean'>;
   /** value 原来的类型（显示定值时用） */
   kind?: 'string' | 'number';
 }
