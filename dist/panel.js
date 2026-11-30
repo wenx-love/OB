@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-DTJ_Quub.js";
 import { _ as _traverse$1, l as libExports, p as parseCode, a as libExports$1 } from "./chunks/parser-DKIpJGbN.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as lineStartOffsets, w as extractWireFields, x as requestLabel, y as matchPauseValues, z as planSemanticNames } from "./chunks/__vite-browser-external-ByPZGePx.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as extractWireFields, w as requestLabel, x as matchPauseValues, y as lineStartOffsets, z as planSemanticNames } from "./chunks/__vite-browser-external-BdSUAoWP.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -210,7 +210,10 @@ function stateOf(pre) {
   });
   pre.addEventListener("dblclick", () => trimWordSelection(st));
   pre.addEventListener("focus", refreshCaret);
-  pre.addEventListener("scroll", () => syncGutter(st), { passive: true });
+  pre.addEventListener("scroll", () => {
+    syncGutter(st);
+    scheduleGuides(st);
+  }, { passive: true });
   pre.addEventListener("blur", refreshCaret);
   new ResizeObserver(() => {
     if (st.code !== null) {
@@ -254,22 +257,12 @@ function codeRendered(pre, code, fold) {
   st.partner.clear();
   st.guideOf.clear();
   st.goalCol = null;
-  const pairs = findBracePairs(code);
-  for (const p of pairs) {
-    st.partner.set(p.open, p.close);
-    st.partner.set(p.close, p.open);
-  }
-  const tab = parseInt(getComputedStyle(pre).tabSize, 10) || 2;
-  const guides = scopeGuides(code, pairs, st.starts, tab);
+  st.guides = [];
+  st.guideKey = "";
+  const seq = st.renderSeq = (st.renderSeq ?? 0) + 1;
   const layer = document.createElement("div");
   layer.className = "scope-guides";
   layer.setAttribute("aria-hidden", "true");
-  let html = "";
-  for (const g2 of guides) {
-    html += `<div class="scope-guide" data-from="${g2.fromLine}" data-to="${g2.toLine}" style="top:calc(var(--rh) * ${g2.fromLine});height:calc(var(--rh) * ${g2.toLine - g2.fromLine + 1});left:calc(var(--ox) + ${g2.col}ch)"></div>`;
-  }
-  layer.innerHTML = html;
-  guides.forEach((g2, i) => st.guideOf.set(pairs[g2.pair].open, layer.children[i]));
   const caret = document.createElement("div");
   caret.className = "code-caret";
   caret.setAttribute("aria-hidden", "true");
@@ -280,7 +273,8 @@ function codeRendered(pre, code, fold) {
   const gw = String(nLines).length;
   const nums = new Array(nLines);
   for (let i = 0; i < nLines; i++) nums[i] = String(i + 1).padStart(gw, " ");
-  gutter.textContent = nums.join("\n");
+  st.gutterText = nums.join("\n");
+  st.gutterShown = false;
   const pin = document.createElement("div");
   pin.className = "gutter-pin";
   pin.appendChild(gutter);
@@ -290,11 +284,28 @@ function codeRendered(pre, code, fold) {
   st.layer = layer;
   st.caret = caret;
   st.measured = false;
-  setupFolds(st, pairs);
-  measure(st);
+  st.applied = {};
   setActive(null);
-  refreshCaret();
+  const analyse = () => {
+    if (st.renderSeq !== seq || st.code !== code) return;
+    const pairs = findBracePairs(code);
+    for (const p of pairs) {
+      st.partner.set(p.open, p.close);
+      st.partner.set(p.close, p.open);
+    }
+    const tab = parseInt(getComputedStyle(pre).tabSize, 10) || 2;
+    st.guides = scopeGuides(code, pairs, st.starts, tab).map((g2) => ({ from: g2.fromLine, to: g2.toLine, col: g2.col, open: pairs[g2.pair].open }));
+    st.guideKey = "";
+    setupFolds(st, pairs);
+    scheduleMeasure(st);
+    refreshCaret();
+  };
+  if (code.length > DEFER_ANALYSIS_CHARS) {
+    scheduleMeasure(st);
+    setTimeout(analyse, 0);
+  } else analyse();
 }
+const DEFER_ANALYSIS_CHARS = 3e5;
 function setupFolds(st, pairs) {
   const code = st.code;
   for (const pr of pairs) {
@@ -375,32 +386,14 @@ function applyFolds(st) {
     for (let i = 0; i < n; i++) vis[i + 1] = vis[i] + (hidden[i] ? 0 : 1);
     st.vis = vis;
   } else st.vis = null;
-  if (st.layer) {
-    for (const g2 of Array.from(st.layer.children)) {
-      const from = Number(g2.dataset.from);
-      const to = Number(g2.dataset.to);
-      if (!st.vis) {
-        g2.style.display = "";
-        g2.style.top = "calc(var(--rh) * " + from + ")";
-        g2.style.height = "calc(var(--rh) * " + (to - from + 1) + ")";
-        continue;
-      }
-      const top = st.vis[from];
-      const cnt = st.vis[to + 1] - st.vis[from];
-      if (hidden[from] || cnt <= 0) {
-        g2.style.display = "none";
-        continue;
-      }
-      g2.style.display = "";
-      g2.style.top = "calc(var(--rh) * " + top + ")";
-      g2.style.height = "calc(var(--rh) * " + cnt + ")";
-    }
-  }
+  st.guideKey = "";
+  renderGuides(st);
   if (st.gutter) {
     const gw = String(n).length;
     const nums = [];
     for (let i = 0; i < n; i++) if (!hidden[i]) nums.push(String(i + 1).padStart(gw, " "));
-    st.gutter.textContent = nums.join("\n");
+    st.gutterText = nums.join("\n");
+    if (st.gutterShown) st.gutter.textContent = st.gutterText;
   }
   for (const chunk of Array.from(st.pre.querySelectorAll(":scope > .code-chunk"))) {
     const rs = chunk.querySelectorAll("tr.code-row");
@@ -414,9 +407,7 @@ function applyFolds(st) {
     const v = st.vis[b + 1] - st.vis[a];
     chunk.style.containIntrinsicBlockSize = "calc(" + v + " * 1.6em)";
   }
-  st.measured = false;
-  measure(st);
-  refreshCaret();
+  scheduleMeasure(st);
 }
 function selectFoldBlock(st, line) {
   const f = st.folds.get(line);
@@ -473,38 +464,83 @@ function allSelectedPane() {
 function measure(st) {
   const { pre, layer } = st;
   if (!layer || pre.clientHeight === 0) return;
-  const rows = pre.querySelectorAll("tr.code-row");
-  if (rows.length === 0) return;
-  const first = rows[0];
-  const last = rows[rows.length - 1];
+  const first = pre.querySelector("tr.code-row");
+  const chunks = pre.getElementsByClassName("code-chunk");
+  const lastBody = chunks.length ? chunks[chunks.length - 1].querySelector("tbody") : null;
+  const last = lastBody?.lastElementChild ?? first;
+  if (!first || !last) return;
   const td = first.cells[1];
   if (!td) return;
   const pr = pre.getBoundingClientRect();
   const fr = first.getBoundingClientRect();
   const lr = last.getBoundingClientRect();
+  const padL = parseFloat(getComputedStyle(td).paddingLeft) || 0;
+  const tdLeft = td.getBoundingClientRect().left;
+  const pinTop = st.gutter ? st.gutter.parentElement ? st.gutter.parentElement.getBoundingClientRect().top : pr.top : 0;
+  const gutterW = st.gutter ? first.cells[0].getBoundingClientRect().width : 0;
+  const scrollTop = pre.scrollTop, scrollLeft = pre.scrollLeft, clientTop = pre.clientTop, clientLeft = pre.clientLeft;
   const fl = Number(first.dataset.ln);
   const ll = Number(last.dataset.ln);
-  const span2 = st.vis ? st.vis[ll] - st.vis[fl] : rows.length - 1;
+  const span2 = st.vis ? st.vis[ll] - st.vis[fl] : ll - fl;
   const rh = span2 > 0 && !last.classList.contains("fold-hidden") ? (lr.top - fr.top) / span2 : fr.height;
-  const padL = parseFloat(getComputedStyle(td).paddingLeft) || 0;
+  const ox = tdLeft - pr.left - clientLeft + scrollLeft + padL;
+  const top = fr.top - pr.top - clientTop + scrollTop + "px";
+  const prev = st.applied ?? (st.applied = {});
   st.rh = rh;
-  st.ox = td.getBoundingClientRect().left - pr.left - pre.clientLeft + pre.scrollLeft + padL;
-  layer.style.top = fr.top - pr.top - pre.clientTop + pre.scrollTop + "px";
-  layer.style.setProperty("--rh", rh + "px");
-  layer.style.setProperty("--ox", st.ox + "px");
+  st.ox = ox;
+  if (prev.top !== top) {
+    layer.style.top = top;
+    prev.top = top;
+  }
+  if (prev.rh !== rh) {
+    layer.style.setProperty("--rh", rh + "px");
+    prev.rh = rh;
+  }
+  if (prev.ox !== ox) {
+    layer.style.setProperty("--ox", ox + "px");
+    prev.ox = ox;
+  }
   if (st.gutter) {
-    const pinTop = st.gutter.parentElement ? st.gutter.parentElement.getBoundingClientRect().top : pr.top;
-    st.gutter.style.top = fr.top - pinTop + "px";
-    st.gutter.style.lineHeight = rh + "px";
-    st.gutter.style.width = first.cells[0].getBoundingClientRect().width + "px";
+    const gTop = fr.top - pinTop + "px";
+    const gW = gutterW + "px";
+    if (prev.gTop !== gTop) {
+      st.gutter.style.top = gTop;
+      prev.gTop = gTop;
+    }
+    if (prev.gLh !== rh) {
+      st.gutter.style.lineHeight = rh + "px";
+      prev.gLh = rh;
+    }
+    if (prev.gW !== gW) {
+      st.gutter.style.width = gW;
+      prev.gW = gW;
+    }
     syncGutter(st);
   }
   st.measured = true;
+  if (prev.guideRh !== rh) {
+    prev.guideRh = rh;
+    st.guideKey = "";
+  }
+  scheduleGuides(st);
+}
+function scheduleMeasure(st) {
+  st.measured = false;
+  if (st.measureRaf) return;
+  st.measureRaf = requestAnimationFrame(() => {
+    st.measureRaf = 0;
+    if (!st.measured) measure(st);
+    refreshCaret();
+  });
 }
 function syncGutter(st) {
   const g2 = st.gutter;
   if (!g2) return;
   const on = st.pre.scrollLeft > 0;
+  if (on && !st.gutterShown) {
+    g2.textContent = st.gutterText ?? "";
+    st.gutterShown = true;
+  }
   if (on !== (g2.dataset.on === "1")) {
     g2.dataset.on = on ? "1" : "0";
     g2.style.visibility = on ? "visible" : "hidden";
@@ -656,6 +692,58 @@ function lineAtOffset(st, off) {
     else hi = mid - 1;
   }
   return lo;
+}
+const GUIDE_MARGIN = 300;
+function renderGuides(st) {
+  const layer = st.layer;
+  const list = st.guides;
+  if (!layer || !list) return;
+  if (!st.rh) {
+    if (st.guideKey !== "none") {
+      layer.textContent = "";
+      st.guideOf.clear();
+      st.guideKey = "none";
+    }
+    return;
+  }
+  const firstVis = Math.max(0, Math.floor(st.pre.scrollTop / st.rh) - GUIDE_MARGIN);
+  const lastVis = Math.ceil((st.pre.scrollTop + st.pre.clientHeight) / st.rh) + GUIDE_MARGIN;
+  const step = Math.max(1, Math.floor(GUIDE_MARGIN / 3));
+  const key = Math.floor(firstVis / step) + ":" + Math.ceil(lastVis / step) + ":" + (st.vis ? "f" : "n");
+  if (key === st.guideKey) return;
+  st.guideKey = key;
+  const lo = Math.floor(firstVis / step) * step;
+  const hi = Math.ceil(lastVis / step) * step;
+  let html = "";
+  const shown = [];
+  for (let i = 0; i < list.length; i++) {
+    const g2 = list[i];
+    let top;
+    let cnt;
+    if (st.vis) {
+      if (st.hidden && st.hidden[g2.from]) continue;
+      top = st.vis[g2.from];
+      cnt = st.vis[g2.to + 1] - st.vis[g2.from];
+      if (cnt <= 0) continue;
+    } else {
+      top = g2.from;
+      cnt = g2.to - g2.from + 1;
+    }
+    if (top > hi || top + cnt < lo) continue;
+    html += '<div class="scope-guide" data-from="' + g2.from + '" data-to="' + g2.to + '" style="top:calc(var(--rh) * ' + top + ");height:calc(var(--rh) * " + cnt + ");left:calc(var(--ox) + " + g2.col + 'ch)"></div>';
+    shown.push(i);
+  }
+  layer.innerHTML = html;
+  st.guideOf.clear();
+  shown.forEach((gi, k) => st.guideOf.set(list[gi].open, layer.children[k]));
+  if (active && active.st === st) st.guideOf.get(active.open)?.classList.add("active");
+}
+function scheduleGuides(st) {
+  if (st.guideRaf) return;
+  st.guideRaf = requestAnimationFrame(() => {
+    st.guideRaf = 0;
+    renderGuides(st);
+  });
 }
 function setActive(next) {
   if (active && next && active.st === next.st && active.open === next.open) return;
@@ -3961,16 +4049,45 @@ async function lastPickedUrl() {
     return null;
   }
 }
+const HUGE_LINE_CHARS = 2e4;
+function longestLine(text) {
+  let max = 0;
+  let from = 0;
+  for (; ; ) {
+    const i = text.indexOf("\n", from);
+    const end = i < 0 ? text.length : i;
+    if (end - from > max) max = end - from;
+    if (i < 0) return max;
+    from = i + 1;
+  }
+}
+const DEFER_SELECT_BYTES = 5e5;
+let pickSeq = 0;
 function pickScript(script, li) {
   userPicked = true;
   void rememberPick(script.url);
-  selectScript(script, li);
+  selectScriptSoon(script, li);
+}
+function selectScriptSoon(script, li) {
+  if (script.size <= DEFER_SELECT_BYTES) {
+    ++pickSeq;
+    selectScript(script, li);
+    return;
+  }
+  const seq = ++pickSeq;
+  for (const el of scriptListEl.children) el.classList.toggle("active", el === li);
+  codeOriginal.textContent = "正在加载 " + shortUrl(script.url) + "（" + formatBytes(script.size) + "）…";
+  codeRecovered.textContent = typeof script.recovered === "string" ? "正在加载…" : "";
+  setStatus("正在加载 " + shortUrl(script.url) + " …");
+  requestAnimationFrame(() => setTimeout(() => {
+    if (seq === pickSeq) selectScript(script, li);
+  }, 0));
 }
 async function restoreLastPick(script, li) {
   if (userPicked || activeScript === script) return;
   const url = await lastPickedUrl();
   if (url && url === script.url && !userPicked && scripts.includes(script)) {
-    selectScript(script, li);
+    selectScriptSoon(script, li);
     setStatus("已选中这个网站上次分析的文件：" + shortUrl(url));
   }
 }
@@ -4137,7 +4254,7 @@ function addScript(url, source) {
   li.title = url;
   li.addEventListener("click", () => pickScript(script, li));
   scriptListEl.appendChild(li);
-  if (scripts.length === 1) selectScript(script, li);
+  if (scripts.length === 1) selectScriptSoon(script, li);
   void restoreLastPick(script, li);
   setStatus(`捕获: ${shortUrl(url)}`);
   saveScriptsToCache();
@@ -4151,9 +4268,20 @@ function selectScript(script, li) {
     el.classList.remove("active");
   }
   if (li) li.classList.add("active");
-  renderCodeWithLineNumbers(codeOriginal, script.source, { key: script.url + "|orig-raw", origins: lineStartOffsets(script.source) });
-  statsOriginal.textContent = formatBytes(script.size);
-  applyPauseMark(script, true);
+  if (!script._formatted) {
+    const renderRaw = () => {
+      renderCodeWithLineNumbers(codeOriginal, script.source, { key: script.url + "|orig-raw", origins: lineStartOffsets(script.source) });
+      statsOriginal.textContent = formatBytes(script.size);
+      applyPauseMark(script, true);
+    };
+    if (script.size > DEFER_SELECT_BYTES && longestLine(script.source) > HUGE_LINE_CHARS) {
+      codeOriginal.textContent = "正在格式化原始代码…（压缩过的大文件，一行很长，格式化完成后显示）";
+      statsOriginal.textContent = formatBytes(script.size) + "（格式化中）";
+      setTimeout(() => {
+        if (activeScript === script && !script._formatted) renderRaw();
+      }, 15e3);
+    } else renderRaw();
+  }
   if (script._formatted) {
     renderCodeWithLineNumbers(codeOriginal, script._formatted, { key: script.url + "|orig", origins: script._formattedOrigins ?? null });
     statsOriginal.textContent = `${formatBytes(script._formatted.length)} (已格式化)`;
@@ -4983,6 +5111,16 @@ function revealPause(frame) {
 }
 const HIGHLIGHT_MAX_LINES = 2e4;
 const CODE_CHUNK_ROWS = 200;
+const CHUNK_WATCH_MIN_ROWS = 3e3;
+const chunkWatchers = /* @__PURE__ */ new WeakMap();
+function watchChunks(pre) {
+  chunkWatchers.get(pre)?.disconnect();
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) e.target.classList.toggle("cv-off", !e.isIntersecting);
+  }, { root: pre, rootMargin: "2000px 0px 2000px 0px" });
+  for (const c of pre.getElementsByClassName("code-chunk")) io.observe(c);
+  chunkWatchers.set(pre, io);
+}
 const HIGHLIGHT_MAX_CHARS = 2e6;
 function renderCodeWithLineNumbers(pre, code, fold) {
   try {
@@ -5008,9 +5146,10 @@ function renderCodeWithLineNumbers(pre, code, fold) {
   }
   pre.style.setProperty("--code-min-w", `calc(${gutterWidth}ch + 21px + ${maxCols}ch + 32px)`);
   let html = "";
+  const big = lines.length > CHUNK_WATCH_MIN_ROWS;
   for (let c = 0; c < lines.length; c += CODE_CHUNK_ROWS) {
     const n = Math.min(CODE_CHUNK_ROWS, lines.length - c);
-    html += `<div class="code-chunk" style="contain-intrinsic-block-size:auto calc(${n} * 1.6em)"><table class="code-table"><tbody>`;
+    html += `<div class="code-chunk${big ? " cv-off" : ""}" style="contain-intrinsic-block-size:auto calc(${n} * 1.6em)"><table class="code-table"><tbody>`;
     for (let i = c; i < c + n; i++) {
       const num = String(i + 1).padStart(gutterWidth, " ");
       html += `<tr class="code-row" data-ln="${i}"><td class="line-num">${num}</td><td class="line-code">${hl[i]}</td></tr>`;
@@ -5018,6 +5157,7 @@ function renderCodeWithLineNumbers(pre, code, fold) {
     html += "</tbody></table></div>";
   }
   pre.innerHTML = html;
+  if (big) watchChunks(pre);
   codeRendered(pre, code, fold);
   try {
     for (const [id, st] of Object.entries(searchStates)) {

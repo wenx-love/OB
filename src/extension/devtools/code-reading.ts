@@ -17,8 +17,20 @@ interface PaneState {
   starts: number[];
   /** 括号偏移 → 配对括号的偏移 */
   partner: Map<number, number>;
-  /** `{` 的偏移 → 它的竖线元素（相邻行的代码块没有竖线） */
+  /** `{` 的偏移 → 它的竖线元素（只有当前渲染出来的；相邻行的代码块没有竖线） */
   guideOf: Map<number, HTMLElement>;
+  /**
+   * 2026-11-30：全部竖线的数据（nhsa 一栏 19151 条）。只把可见区上下 GUIDE_MARGIN 行内的画出来，
+   * 原来全部写进 DOM，每次样式重算都要过一遍，选脚本、还原时各卡几百毫秒
+   */
+  guides?: { from: number; to: number; col: number; open: number }[];
+  guideKey?: string;
+  guideRaf?: number;
+  /** 每次渲染加一：放到下一个任务的分析发现已经重新渲染过就作废 */
+  renderSeq?: number;
+  /** 贴边行号的文字：第一次横向滚开时才写进 DOM */
+  gutterText?: string;
+  gutterShown?: boolean;
   layer: HTMLDivElement | null;
   /** 全部行（按行号）：代码分块渲染后不在同一个 tbody 里 */
   rows: HTMLTableRowElement[] | null;
@@ -29,6 +41,10 @@ interface PaneState {
   rh: number;
   ox: number;
   measured: boolean;
+  /** 上一次 measure 写进 DOM 的值（没变就不写，免得样式整体重算） */
+  applied?: { top?: string; rh?: number; ox?: number; gTop?: string; gLh?: number; gW?: string; guideRh?: number };
+  /** 合并到下一帧的 measure */
+  measureRaf?: number;
   /** 上下移动时保持的目标列 */
   goalCol: number | null;
   /** 2026-11-29 用户要求的代码折叠：可折叠的行 → 折叠后隐藏到哪一行（含）、行尾显示的提示 */
@@ -83,7 +99,7 @@ function stateOf(pre: HTMLPreElement): PaneState {
   });
   pre.addEventListener('dblclick', () => trimWordSelection(st!));
   pre.addEventListener('focus', refreshCaret);
-  pre.addEventListener('scroll', () => syncGutter(st!), { passive: true });
+  pre.addEventListener('scroll', () => { syncGutter(st!); scheduleGuides(st!); }, { passive: true });
   pre.addEventListener('blur', refreshCaret);
   new ResizeObserver(() => { if (st!.code !== null) { measure(st!); refreshCaret(); } }).observe(pre);
   // 整栏内容被换掉（例如换成「点击还原」的提示文字）：清掉这一栏的状态。只看直接子节点：
@@ -131,19 +147,12 @@ export function codeRendered(pre: HTMLPreElement, code: string, fold?: { key: st
   st.partner.clear();
   st.guideOf.clear();
   st.goalCol = null;
-  const pairs = findBracePairs(code);
-  for (const p of pairs) { st.partner.set(p.open, p.close); st.partner.set(p.close, p.open); }
-  const tab = parseInt(getComputedStyle(pre).tabSize, 10) || 2;
-  const guides = scopeGuides(code, pairs, st.starts, tab);
+  st.guides = [];
+  st.guideKey = '';
+  const seq = (st.renderSeq = (st.renderSeq ?? 0) + 1);
   const layer = document.createElement('div');
   layer.className = 'scope-guides';
   layer.setAttribute('aria-hidden', 'true');
-  let html = '';
-  for (const g of guides) {
-    html += `<div class="scope-guide" data-from="${g.fromLine}" data-to="${g.toLine}" style="top:calc(var(--rh) * ${g.fromLine});height:calc(var(--rh) * ${g.toLine - g.fromLine + 1});left:calc(var(--ox) + ${g.col}ch)"></div>`;
-  }
-  layer.innerHTML = html;
-  guides.forEach((g, i) => st.guideOf.set(pairs[g.pair].open, layer.children[i] as HTMLElement));
   const caret = document.createElement('div');
   caret.className = 'code-caret';
   caret.setAttribute('aria-hidden', 'true');
@@ -155,7 +164,9 @@ export function codeRendered(pre: HTMLPreElement, code: string, fold?: { key: st
   const gw = String(nLines).length;
   const nums: string[] = new Array(nLines);
   for (let i = 0; i < nLines; i++) nums[i] = String(i + 1).padStart(gw, ' ');
-  gutter.textContent = nums.join('\n');
+  // 2026-11-30：行号文字等到第一次横向滚开、要显示时才写进去（nhsa 7.5 万行，写进去就要多一次上百毫秒的排版）
+  st.gutterText = nums.join('\n');
+  st.gutterShown = false;
   // 横向滚开时由浏览器把它固定在左边：外面包一个高度为 0、position: sticky; left: 0 的元素，放在表格前面。
   // 2026-11-29 用户反馈：以前在 scroll 事件里用 transform 跟着移动，横向滚动由浏览器直接平滑处理、脚本总晚一帧，行号列抖动。
   // 整栏只有这一个 sticky 元素，开销可以忽略（以前慢的是近万个各自 sticky 的行号格子）
@@ -168,11 +179,27 @@ export function codeRendered(pre: HTMLPreElement, code: string, fold?: { key: st
   st.layer = layer;
   st.caret = caret;
   st.measured = false;
-  setupFolds(st, pairs);
-  measure(st);
+  st.applied = {};
   setActive(null);
-  refreshCaret();
+  // 括号配对、作用域竖线、折叠：要扫一遍整份代码。2026-11-30 nhsa（3.4 MB）这一步要几百毫秒，
+  // 大文件放到下一个任务做：代码先显示出来，点击、滚动不用等它；期间又重新渲染了就作废
+  const analyse = (): void => {
+    if (st.renderSeq !== seq || st.code !== code) return;
+    const pairs = findBracePairs(code);
+    for (const p of pairs) { st.partner.set(p.open, p.close); st.partner.set(p.close, p.open); }
+    const tab = parseInt(getComputedStyle(pre).tabSize, 10) || 2;
+    st.guides = scopeGuides(code, pairs, st.starts, tab).map((g) => ({ from: g.fromLine, to: g.toLine, col: g.col, open: pairs[g.pair].open }));
+    st.guideKey = '';
+    setupFolds(st, pairs);
+    scheduleMeasure(st);
+    refreshCaret();
+  };
+  if (code.length > DEFER_ANALYSIS_CHARS) { scheduleMeasure(st); setTimeout(analyse, 0); }
+  else analyse();
 }
+
+/** 超过这么多字符的代码，括号配对、竖线和折叠放到下一个任务（见 codeRendered） */
+const DEFER_ANALYSIS_CHARS = 300_000;
 
 // ── 代码折叠（2026-11-29 用户要求：所有跨行的 { } / [ ] 块，两栏各折各的） ──
 
@@ -256,26 +283,16 @@ function applyFolds(st: PaneState): void {
     for (let i = 0; i < n; i++) vis[i + 1] = vis[i] + (hidden[i] ? 0 : 1);
     st.vis = vis;
   } else st.vis = null;
-  // 作用域竖线：按可见行重新定位；起点被折叠的整条隐藏
-  if (st.layer) {
-    for (const g of Array.from(st.layer.children) as HTMLElement[]) {
-      const from = Number(g.dataset.from);
-      const to = Number(g.dataset.to);
-      if (!st.vis) { g.style.display = ''; g.style.top = 'calc(var(--rh) * ' + from + ')'; g.style.height = 'calc(var(--rh) * ' + (to - from + 1) + ')'; continue; }
-      const top = st.vis[from];
-      const cnt = st.vis[to + 1] - st.vis[from];
-      if (hidden[from] || cnt <= 0) { g.style.display = 'none'; continue; }
-      g.style.display = '';
-      g.style.top = 'calc(var(--rh) * ' + top + ')';
-      g.style.height = 'calc(var(--rh) * ' + cnt + ')';
-    }
-  }
+  // 作用域竖线：按可见行重新定位；起点被折叠的整条隐藏（只画可见区附近的）
+  st.guideKey = '';
+  renderGuides(st);
   // 贴边行号：只列可见行
   if (st.gutter) {
     const gw = String(n).length;
     const nums: string[] = [];
     for (let i = 0; i < n; i++) if (!hidden[i]) nums.push(String(i + 1).padStart(gw, ' '));
-    st.gutter.textContent = nums.join('\n');
+    st.gutterText = nums.join('\n');
+    if (st.gutterShown) st.gutter.textContent = st.gutterText;
   }
   // 分块（content-visibility）的占位高度：屏幕外的块按可见行数占位，否则折叠后下面会留出空白
   for (const chunk of Array.from(st.pre.querySelectorAll<HTMLElement>(':scope > .code-chunk'))) {
@@ -287,9 +304,7 @@ function applyFolds(st: PaneState): void {
     const v = st.vis[b + 1] - st.vis[a];
     chunk.style.containIntrinsicBlockSize = 'calc(' + v + ' * 1.6em)';
   }
-  st.measured = false;
-  measure(st);
-  refreshCaret();
+  scheduleMeasure(st);
 }
 
 /** 选中折叠行开始的整个块：从这一行的第一个非空白字符到被折叠部分最后一行的行尾 */
@@ -351,37 +366,63 @@ export function allSelectedPane(): string | null {
 }
 
 /** 量出行高和代码文字起点，写到覆盖层上；栏被隐藏时等显示出来（ResizeObserver）再量 */
+/**
+ * 量行高与代码起点，定位覆盖层（作用域竖线、括号配对）与行号列。
+ * 2026-11-30 nhsa（3.4 MB）实测：原来读、写交替（写了覆盖层的 --rh / --ox 再读行号列的位置），每次都逼浏览器同步重算样式与排版，
+ * 选一个大脚本时一次点击里调用 5 次、强制排版共约 2.8 秒，面板卡住。现在先把要读的位置全部读完，再写；值没变就不写。
+ * 首尾两行直接按块取，不再 querySelectorAll 全部十几万行。
+ */
 function measure(st: PaneState): void {
   const { pre, layer } = st;
   if (!layer || pre.clientHeight === 0) return;
-  const rows = pre.querySelectorAll<HTMLTableRowElement>('tr.code-row');
-  if (rows.length === 0) return;
-  const first = rows[0];
-  const last = rows[rows.length - 1];
+  const first = pre.querySelector<HTMLTableRowElement>('tr.code-row');
+  const chunks = pre.getElementsByClassName('code-chunk');
+  const lastBody = chunks.length ? chunks[chunks.length - 1].querySelector('tbody') : null;
+  const last = (lastBody?.lastElementChild as HTMLTableRowElement | null) ?? first;
+  if (!first || !last) return;
   const td = first.cells[1];
   if (!td) return;
+  // ── 只读 ──
   const pr = pre.getBoundingClientRect();
   const fr = first.getBoundingClientRect();
   const lr = last.getBoundingClientRect();
+  const padL = parseFloat(getComputedStyle(td).paddingLeft) || 0;
+  const tdLeft = td.getBoundingClientRect().left;
+  const pinTop = st.gutter ? (st.gutter.parentElement ? st.gutter.parentElement.getBoundingClientRect().top : pr.top) : 0;
+  const gutterW = st.gutter ? first.cells[0].getBoundingClientRect().width : 0;
+  const scrollTop = pre.scrollTop, scrollLeft = pre.scrollLeft, clientTop = pre.clientTop, clientLeft = pre.clientLeft;
   // 折叠后首尾两行之间隔着的是可见行数，不是行号差
   const fl = Number(first.dataset.ln);
   const ll = Number(last.dataset.ln);
-  const span = st.vis ? st.vis[ll] - st.vis[fl] : rows.length - 1;
+  const span = st.vis ? st.vis[ll] - st.vis[fl] : ll - fl;
   const rh = span > 0 && !last.classList.contains('fold-hidden') ? (lr.top - fr.top) / span : fr.height;
-  const padL = parseFloat(getComputedStyle(td).paddingLeft) || 0;
+  const ox = tdLeft - pr.left - clientLeft + scrollLeft + padL;
+  const top = (fr.top - pr.top - clientTop + scrollTop) + 'px';
+  // ── 只写变了的 ──
+  const prev = st.applied ?? (st.applied = {});
   st.rh = rh;
-  st.ox = td.getBoundingClientRect().left - pr.left - pre.clientLeft + pre.scrollLeft + padL;
-  layer.style.top = (fr.top - pr.top - pre.clientTop + pre.scrollTop) + 'px';
-  layer.style.setProperty('--rh', rh + 'px');
-  layer.style.setProperty('--ox', st.ox + 'px');
+  st.ox = ox;
+  if (prev.top !== top) { layer.style.top = top; prev.top = top; }
+  if (prev.rh !== rh) { layer.style.setProperty('--rh', rh + 'px'); prev.rh = rh; }
+  if (prev.ox !== ox) { layer.style.setProperty('--ox', ox + 'px'); prev.ox = ox; }
   if (st.gutter) {
-    const pinTop = st.gutter.parentElement ? st.gutter.parentElement.getBoundingClientRect().top : pr.top;
-    st.gutter.style.top = (fr.top - pinTop) + 'px';
-    st.gutter.style.lineHeight = rh + 'px';
-    st.gutter.style.width = first.cells[0].getBoundingClientRect().width + 'px';
+    const gTop = (fr.top - pinTop) + 'px';
+    const gW = gutterW + 'px';
+    if (prev.gTop !== gTop) { st.gutter.style.top = gTop; prev.gTop = gTop; }
+    if (prev.gLh !== rh) { st.gutter.style.lineHeight = rh + 'px'; prev.gLh = rh; }
+    if (prev.gW !== gW) { st.gutter.style.width = gW; prev.gW = gW; }
     syncGutter(st);
   }
   st.measured = true;
+  if (prev.guideRh !== rh) { prev.guideRh = rh; st.guideKey = ''; }
+  scheduleGuides(st);
+}
+
+/** 渲染、折叠之后要重新量：合并到下一帧做一次（同一帧里多次请求只量一次）；需要立即用到的地方看 st.measured 自己量 */
+function scheduleMeasure(st: PaneState): void {
+  st.measured = false;
+  if (st.measureRaf) return;
+  st.measureRaf = requestAnimationFrame(() => { st.measureRaf = 0; if (!st.measured) measure(st); refreshCaret(); });
 }
 
 function syncGutter(st: PaneState): void {
@@ -389,6 +430,7 @@ function syncGutter(st: PaneState): void {
   if (!g) return;
   // 位置由外层 sticky 元素负责；这里只在越过最左边时切换 visibility（不切 display：那会让整栏重排、重建无障碍树）
   const on = st.pre.scrollLeft > 0;
+  if (on && !st.gutterShown) { g.textContent = st.gutterText ?? ''; st.gutterShown = true; }
   if (on !== (g.dataset.on === '1')) {
     g.dataset.on = on ? '1' : '0';
     g.style.visibility = on ? 'visible' : 'hidden';
@@ -557,6 +599,51 @@ function lineAtOffset(st: PaneState, off: number): number {
     if (st.starts[mid] <= off) lo = mid; else hi = mid - 1;
   }
   return lo;
+}
+
+/** 竖线只画可见区上下这么多行（按可见行计） */
+const GUIDE_MARGIN = 300;
+
+/** 按当前滚动位置画出与可见区（上下各 GUIDE_MARGIN 行）相交的竖线；窗口没变就不动 DOM */
+function renderGuides(st: PaneState): void {
+  const layer = st.layer;
+  const list = st.guides;
+  if (!layer || !list) return;
+  if (!st.rh) { if (st.guideKey !== 'none') { layer.textContent = ''; st.guideOf.clear(); st.guideKey = 'none'; } return; }
+  const firstVis = Math.max(0, Math.floor(st.pre.scrollTop / st.rh) - GUIDE_MARGIN);
+  const lastVis = Math.ceil((st.pre.scrollTop + st.pre.clientHeight) / st.rh) + GUIDE_MARGIN;
+  // 窗口按 GUIDE_MARGIN / 3 取整：小幅滚动不重画
+  const step = Math.max(1, Math.floor(GUIDE_MARGIN / 3));
+  const key = Math.floor(firstVis / step) + ':' + Math.ceil(lastVis / step) + ':' + (st.vis ? 'f' : 'n');
+  if (key === st.guideKey) return;
+  st.guideKey = key;
+  const lo = Math.floor(firstVis / step) * step;
+  const hi = Math.ceil(lastVis / step) * step;
+  let html = '';
+  const shown: number[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const g = list[i];
+    let top: number;
+    let cnt: number;
+    if (st.vis) {
+      if (st.hidden && st.hidden[g.from]) continue;
+      top = st.vis[g.from];
+      cnt = st.vis[g.to + 1] - st.vis[g.from];
+      if (cnt <= 0) continue;
+    } else { top = g.from; cnt = g.to - g.from + 1; }
+    if (top > hi || top + cnt < lo) continue;
+    html += '<div class="scope-guide" data-from="' + g.from + '" data-to="' + g.to + '" style="top:calc(var(--rh) * ' + top + ');height:calc(var(--rh) * ' + cnt + ');left:calc(var(--ox) + ' + g.col + 'ch)"></div>';
+    shown.push(i);
+  }
+  layer.innerHTML = html;
+  st.guideOf.clear();
+  shown.forEach((gi, k) => st.guideOf.set(list[gi].open, layer.children[k] as HTMLElement));
+  if (active && active.st === st) st.guideOf.get(active.open)?.classList.add('active');
+}
+
+function scheduleGuides(st: PaneState): void {
+  if (st.guideRaf) return;
+  st.guideRaf = requestAnimationFrame(() => { st.guideRaf = 0; renderGuides(st); });
 }
 
 function setActive(next: { st: PaneState; open: number; close: number } | null): void {

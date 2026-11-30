@@ -87,17 +87,43 @@ async function lastPickedUrl(): Promise<string | null> {
     return v && typeof v.url === 'string' ? v.url : null;
   } catch { return null; }
 }
+/** 一行超过这么多字符就算「压缩过的长行」：原文排版很慢，等格式化结果 */
+const HUGE_LINE_CHARS = 20_000;
+function longestLine(text: string): number {
+  let max = 0;
+  let from = 0;
+  for (;;) {
+    const i = text.indexOf('\n', from);
+    const end = i < 0 ? text.length : i;
+    if (end - from > max) max = end - from;
+    if (i < 0) return max;
+    from = i + 1;
+  }
+}
+/** 超过这个大小的脚本：点了先显示「正在加载」，下一帧再渲染（2026-11-30 用户：「点击什么立刻响应，内容可以是正在加载」） */
+const DEFER_SELECT_BYTES = 500_000;
+let pickSeq = 0;
 function pickScript(script: Script, li?: HTMLElement): void {
   userPicked = true;
   void rememberPick(script.url);
-  selectScript(script, li);
+  selectScriptSoon(script, li);
+}
+function selectScriptSoon(script: Script, li?: HTMLElement): void {
+  if (script.size <= DEFER_SELECT_BYTES) { ++pickSeq; selectScript(script, li); return; }
+  const seq = ++pickSeq;
+  for (const el of scriptListEl.children) (el as HTMLElement).classList.toggle('active', el === li);
+  codeOriginal.textContent = '正在加载 ' + shortUrl(script.url) + '（' + formatBytes(script.size) + '）…';
+  codeRecovered.textContent = typeof script.recovered === 'string' ? '正在加载…' : '';
+  setStatus('正在加载 ' + shortUrl(script.url) + ' …');
+  // 先让这一帧画出来，再做重活；期间又点了别的脚本就只渲染最后一个
+  requestAnimationFrame(() => setTimeout(() => { if (seq === pickSeq) selectScript(script, li); }, 0));
 }
 /** 新捕获到的脚本正是这个网站上次分析的文件，而用户这次还没点选过：自动选中它 */
 async function restoreLastPick(script: Script, li: HTMLElement): Promise<void> {
   if (userPicked || activeScript === script) return;
   const url = await lastPickedUrl();
   if (url && url === script.url && !userPicked && scripts.includes(script)) {
-    selectScript(script, li);
+    selectScriptSoon(script, li);
     setStatus('已选中这个网站上次分析的文件：' + shortUrl(url));
   }
 }
@@ -283,7 +309,8 @@ function addScript(url: string, source: string): void {
   li.addEventListener('click', () => pickScript(script, li));
   scriptListEl.appendChild(li);
 
-  if (scripts.length === 1) selectScript(script, li);
+  // 第一个捕获到的脚本自动选中；大文件与手动点选一样先显示「正在加载」再渲染
+  if (scripts.length === 1) selectScriptSoon(script, li);
   void restoreLastPick(script, li);
   setStatus(`捕获: ${shortUrl(url)}`);
   saveScriptsToCache();
@@ -302,10 +329,22 @@ function selectScript(script: Script, li?: HTMLElement): void {
   }
   if (li) li.classList.add('active');
 
-  // 原始代码（先显示原始，后台格式化）
-  renderCodeWithLineNumbers(codeOriginal, script.source, { key: script.url + '|orig-raw', origins: lineStartOffsets(script.source) });
-  statsOriginal.textContent = formatBytes(script.size);
-  applyPauseMark(script, true);
+  // 原始代码：已经格式化过的直接显示格式化结果（原来先渲染一遍原文再渲染格式化结果，大文件要多花一倍时间）；
+  // 没有格式化结果时先显示原文，后台格式化
+  if (!(script as any)._formatted) {
+    const renderRaw = (): void => {
+      renderCodeWithLineNumbers(codeOriginal, script.source, { key: script.url + '|orig-raw', origins: lineStartOffsets(script.source) });
+      statsOriginal.textContent = formatBytes(script.size);
+      applyPauseMark(script, true);
+    };
+    // 2026-11-30 nhsa：压缩过的大文件一行几百 KB，原文直接排版一次就要半秒以上，格式化结果紧接着又会替换它。
+    // 这种文件先显示「正在格式化」，格式化（或失败后的简单格式化）完成再显示；15 秒还没有结果就退回显示原文
+    if (script.size > DEFER_SELECT_BYTES && longestLine(script.source) > HUGE_LINE_CHARS) {
+      codeOriginal.textContent = '正在格式化原始代码…（压缩过的大文件，一行很长，格式化完成后显示）';
+      statsOriginal.textContent = formatBytes(script.size) + '（格式化中）';
+      setTimeout(() => { if (activeScript === script && !(script as any)._formatted) renderRaw(); }, 15000);
+    } else renderRaw();
+  }
 
   // 异步格式化原始代码（等 sandbox ready）
   if ((script as any)._formatted) {
@@ -1194,6 +1233,21 @@ function revealPause(frame: { scriptId: string; location: { lineNumber: number; 
 const HIGHLIGHT_MAX_LINES = 20000;
 /** 代码栏每块的行数：块外层用 content-visibility: auto，屏幕外的块不排版、不绘制 */
 const CODE_CHUNK_ROWS = 200;
+/**
+ * 2026-11-30 nhsa（3.4 MB）实测：content-visibility: auto 只跳过屏幕外的排版，样式仍按整栏几十万个元素计算，
+ * 选脚本、还原时一次就要几百毫秒到一秒，面板卡住。超过这么多行的代码，屏幕外的块用 content-visibility: hidden（连样式都不算），
+ * 进入可见区上下 2000px 时改成 auto，离开后再关上。DOM 仍完整（搜索、复制、折叠照常），占位高度不变，滚动位置不变。
+ */
+const CHUNK_WATCH_MIN_ROWS = 3000;
+const chunkWatchers = new WeakMap<HTMLElement, IntersectionObserver>();
+function watchChunks(pre: HTMLElement): void {
+  chunkWatchers.get(pre)?.disconnect();
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) (e.target as HTMLElement).classList.toggle('cv-off', !e.isIntersecting);
+  }, { root: pre, rootMargin: '2000px 0px 2000px 0px' });
+  for (const c of pre.getElementsByClassName('code-chunk')) io.observe(c);
+  chunkWatchers.set(pre, io);
+}
 const HIGHLIGHT_MAX_CHARS = 2_000_000;
 
 function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string, fold?: { key: string; origins: number[] | null }): void {
@@ -1219,9 +1273,11 @@ function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string, fold?: { k
   // 行号格：左右内边距 8 + 12 与 1px 右边框；代码格：左右内边距各 16
   pre.style.setProperty('--code-min-w', `calc(${gutterWidth}ch + 21px + ${maxCols}ch + 32px)`);
   let html = '';
+  const big = lines.length > CHUNK_WATCH_MIN_ROWS;
   for (let c = 0; c < lines.length; c += CODE_CHUNK_ROWS) {
     const n = Math.min(CODE_CHUNK_ROWS, lines.length - c);
-    html += `<div class="code-chunk" style="contain-intrinsic-block-size:auto calc(${n} * 1.6em)"><table class="code-table"><tbody>`;
+    // 2026-11-30：大文件的块先以 cv-off（content-visibility: hidden）插入，浏览器连样式都不算；靠近可见区时由 watchChunks 打开
+    html += `<div class="code-chunk${big ? ' cv-off' : ''}" style="contain-intrinsic-block-size:auto calc(${n} * 1.6em)"><table class="code-table"><tbody>`;
     for (let i = c; i < c + n; i++) {
       const num = String(i + 1).padStart(gutterWidth, ' ');
       html += `<tr class="code-row" data-ln="${i}">` +
@@ -1232,6 +1288,7 @@ function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string, fold?: { k
     html += '</tbody></table></div>';
   }
   pre.innerHTML = html;
+  if (big) watchChunks(pre);
   // R 行：作用域竖线、括号配对、只读光标都按这一栏显示的代码计算
   codeRendered(pre, code, fold);
   // 2026-11-29 用户反馈「搜索完之后点一下代码，高亮就没了」：断点分析结束、左栏格式化完成等都会重新渲染代码栏，搜索高亮随之清掉。

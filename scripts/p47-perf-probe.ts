@@ -159,6 +159,16 @@ async function main(): Promise<void> {
           const k = e.name + ' | ' + (d.reason ?? d.invalidationSet?.[0]?.id ?? '') + ' | ' + (st ? st.functionName + '@' + String(st.url).split('/').pop() + ':' + st.lineNumber : 'no-js-stack') + ' | ' + String(d.nodeName ?? '').slice(0, 40);
           inv[k] = (inv[k] || 0) + 1;
         }
+        // 强制同步排版：UpdateLayoutTree / Layout 带 JS 栈的，按栈上前三个函数汇总耗时
+        const forced: Record<string, { n: number; ms: number }> = {};
+        for (const e of traceEvents) {
+          if (e.ph !== 'X' || !/^(UpdateLayoutTree|Layout)$/.test(e.name)) continue;
+          const st = e.args?.beginData?.stackTrace;
+          if (!st || !st.length) continue;
+          const k = e.name + ' ← ' + st.slice(0, 3).map((f: any) => (f.functionName || '(anon)') + ':' + f.lineNumber).join(' ← ');
+          const x = forced[k] ??= { n: 0, ms: 0 }; x.n++; x.ms += Math.round(e.dur / 1000);
+        }
+        out.forced = Object.entries(forced).sort((x, y) => y[1].ms - x[1].ms).slice(0, 25);
         out.invalidations = Object.entries(inv).sort((a, b) => b[1] - a[1]).slice(0, 40);
         // 每个长任务里的 JS 顶层调用（函数名 + 文件:行）
         const longTasks = traceEvents.filter((e) => e.ph === 'X' && e.name === 'RunTask' && e.dur > 500000);
@@ -194,6 +204,7 @@ async function main(): Promise<void> {
     await pn(`(() => { const vis = (el) => { const r = el.getBoundingClientRect(); const p = el.closest('.code-panel').getBoundingClientRect(); return r.bottom > p.top - 2000 && r.top < p.bottom + 2000; }; let h = 0; for (const c of document.querySelectorAll('.code-chunk')) { if (!vis(c)) { c.style.contentVisibility = 'hidden'; h++; } } return h; })()`);
     step('exp-V2', await toggleMs('V2'));
     step('exp-V2-tabs', await tabMs('V2t'));
+    step('domStats', await pn(`(() => { const all = document.getElementsByTagName('*').length; const per = {}; for (const id of ['code-original', 'code-recovered']) { const pre = document.getElementById(id); if (!pre) continue; const q = (sel) => pre.querySelectorAll(sel).length; per[id] = { total: pre.getElementsByTagName('*').length, chunks: q('.code-chunk'), chunksOff: q('.code-chunk.cv-off'), rows: q('tr.code-row'), tokens: q('td.line-code *'), layer: (pre.querySelector('.scope-layer, .code-layer') || { getElementsByTagName: () => [] }).getElementsByTagName('*').length, gutter: (pre.querySelector('.gutter-pin') || { getElementsByTagName: () => [] }).getElementsByTagName('*').length, otherDirect: [...pre.children].map((c) => c.className + ':' + c.getElementsByTagName('*').length).filter((x) => !x.startsWith('code-chunk')).slice(0, 6) }; } return { all, per }; })()`));
     step('clicks', clicks);
     step('summary', await pn(SUMMARY));
     step('mutations', await pn(`globalThis.__perf.mut ? globalThis.__perf.mut.slice(0, 200) : null`));

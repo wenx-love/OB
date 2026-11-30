@@ -260,6 +260,8 @@ body { overflow: hidden; }
 ::highlight(ob-sandbox) { text-decoration-line: underline; text-decoration-style: dashed; text-decoration-color: #c07a00; text-decoration-thickness: 1.5px; }
 /* 性能第 2 项：代码栏分块（panel.ts 的 CODE_CHUNK_ROWS），屏幕外的块不排版、不绘制、不参与命中测试；占位高度由内联样式按行数给出 */
 .code-chunk { content-visibility: auto; min-width: var(--code-min-w, 100%); }
+/* 2026-11-30：大文件离可见区远的块完全跳过（样式也不算），见 panel.ts 的 watchChunks */
+.code-chunk.cv-off { content-visibility: hidden; }
 /* 块比内容宽时（最小宽度取全文最长一行），表格会把多出的宽度分给每一列：行号列固定为内容宽度，多出的都给代码列 */
 .code-chunk .line-num { width: 1px; }
 /* 2026-11-29 用户要求：工具栏可收起；文件名截断、点击看完整；设置页占满整个插件 */
