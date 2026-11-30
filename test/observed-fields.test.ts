@@ -71,3 +71,16 @@ describe('还原视图：常量声明与替换', () => {
     expect(run(v.code)).toBe(run(src3));
   });
 });
+
+describe('与可读名字一起：名字按全部属性取，不因 baseURL 换成常量而变', () => {
+  it('仍叫 config，常量注释写现在的名字并注明原名', async () => {
+    const BASE = 'https://fuwu.example.cn/ebus/api';
+    const src = ['(function () {', '  var dispatch = function (_0x37c213) { return _0x37c213.baseURL + _0x37c213.url + _0x37c213.method; };', '  globalThis.out = dispatch({ baseURL: "' + BASE + '", url: "/a", method: "post" });', '})();'].join(NL);
+    const v = await buildRestoredView({ scriptId: 's', url: '', source: src } as any, null, { readableNames: true, observedFields: [{ declStart: src.indexOf('_0x37c213)'), field: 'baseURL', value: BASE, pauses: 2 }] });
+    expect(v.code).toMatch(/function \(config\) \{\s*const BASE_URL = "[^"]+"; \/\/ config\.baseURL（原名 _0x37c213）：2 次断点读到的值都相同/);
+    expect(v.code).toContain('return BASE_URL + config.url + config.method;');
+    const c: any = {}; vm.createContext(c); vm.runInContext(v.code, c);
+    const d: any = {}; vm.createContext(d); vm.runInContext(src, d);
+    expect(c.out).toBe(d.out);
+  });
+});

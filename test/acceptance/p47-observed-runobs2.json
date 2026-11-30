@@ -1,0 +1,88 @@
+{
+  "runNo": "obs2",
+  "checks": [
+    {
+      "name": "点「还原」后右栏有代码",
+      "pass": true,
+      "actual": 16
+    },
+    {
+      "name": "第 1 次命中断点",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "fn": "dispatch"
+      }
+    },
+    {
+      "name": "第 2 次命中断点",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "fn": "dispatch"
+      }
+    },
+    {
+      "name": "第 2 次命中后右栏函数开头出现 const BASE_URL，baseURL 的读取换成常量，url 仍是读取",
+      "pass": true,
+      "actual": [
+        "    const BASE_URL = \"https://api.example.cn/ebus/fuwu/api\"; // config.baseURL（原名 _0x37c213）：2 次断点读到的值都相同（按观测当作定值，不是证明）",
+        "    var __last = BASE_URL + config.url; // 原名 full，推测（按代码结构）：作为对象字段 __last 的值（断点处没有观测到它随请求发出，未经请求核对）",
+        "      baseURL: 'https://api.example.cn/ebus/fuwu/api',"
+      ]
+    }
+  ],
+  "steps": {
+    "bp": {
+      "ok": true
+    },
+    "inline1": [
+      "config.baseURL = \"https://api.example.cn/ebus/fuwu/api\", config.url = \"/nthl/api/q1\", __last = undefined, config = Object",
+      "__last = undefined",
+      "__last = undefined"
+    ],
+    "obs1": "1",
+    "inline2": [
+      "config.url = \"/nthl/api/q2\", __last = undefined, config = Object",
+      "__last = undefined",
+      "__last = undefined"
+    ],
+    "obs2": "2",
+    "right": [
+      "(function () {",
+      "  var n = 0;",
+      "  var dispatch = function (config) {",
+      "    const BASE_URL = \"https://api.example.cn/ebus/fuwu/api\"; // config.baseURL（原名 _0x37c213）：2 次断点读到的值都相同（按观测当作定值，不是证明）",
+      "    var __last = BASE_URL + config.url; // 原名 full，推测（按代码结构）：作为对象字段 __last 的值（断点处没有观测到它随请求发出，未经请求核对）",
+      "    window.__last = __last;",
+      "    return __last;",
+      "  };",
+      "  document.addEventListener('click', function (e) {",
+      "    if (e.target && e.target.id === 'go') dispatch({",
+      "      baseURL: 'https://api.example.cn/ebus/fuwu/api',",
+      "      url: '/nthl/api/q' + ++n,",
+      "      method: 'post',",
+      "      timeout: 30000",
+      "    });",
+      "  });",
+      "})();"
+    ],
+    "log": [
+      "22:38:47⏸ 已暂停 (other)",
+      "22:38:47  ▶ dispatch @ script:9 L4:C25",
+      "22:38:47    (anonymous) @ script:9 L9:C42",
+      "22:38:47变量语义命名：断点处 1 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名）；1 个变量按代码结构推测名字（full → __last）",
+      "22:38:48按请求证据更新了右栏：2 个变量改了名（37ms）",
+      "22:38:49脚本已解析: [27] (inline)",
+      "22:38:52▶ 执行已恢复",
+      "22:38:53已暂停 (other)",
+      "22:38:53⏸ 已暂停 (other)",
+      "22:38:53  ▶ dispatch @ script:9 L4:C25",
+      "22:38:53    (anonymous) @ script:9 L9:C42",
+      "22:38:53变量语义命名：断点处 1 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名）；1 个变量按代码结构推测名字（full → __last）",
+      "22:38:53按请求证据更新了右栏：2 个变量改了名（19ms）",
+      "22:38:54脚本已解析: [30] (inline)",
+      "22:38:57▶ 执行已恢复"
+    ]
+  }
+}

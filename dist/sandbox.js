@@ -2740,7 +2740,50 @@ async function buildRestoredView(script, dry, opts = {}) {
       }
     }
   }
+  const conditionTexts = {};
+  traverse$3(ast, {
+    "IfStatement|ConditionalExpression|LogicalExpression|SwitchStatement|SwitchCase"(q) {
+      const n = q.node;
+      const part = libExports.isIfStatement(n) || libExports.isConditionalExpression(n) ? n.test : libExports.isLogicalExpression(n) ? n.left : libExports.isSwitchStatement(n) ? n.discriminant : n.test;
+      if (!part || n.start == null || n.end == null) return;
+      const s0 = mapStart(n.start);
+      if (!s0.exact) return;
+      conditionTexts[n.type + ":" + s0.offset + ":" + mapEnd(n.end)] = generate(part, { compact: true }).code;
+    }
+  });
+  const semanticRenames = [];
+  const plan0 = opts.semanticPlan ?? [];
+  const wireAt = new Set(plan0.filter((p) => p.status !== "structural").map((p) => p.declStart));
+  const apiAt = new Set(apiItems.map((a) => a.declStart));
+  const plan = [
+    ...plan0.filter((p) => !(p.status === "structural" && apiAt.has(p.declStart))),
+    ...apiItems.filter((a) => !wireAt.has(a.declStart)).map((a) => ({ declStart: a.declStart, original: a.original, status: "structural", name: a.name, facts: a.facts, basis: "按加密库的参数约定" }))
+  ].sort((a, b) => a.declStart - b.declStart);
+  const semanticRecords = applySemanticNames(ast, plan, mapStart);
+  for (const rec2 of semanticRecords) {
+    if (rec2.renamedTo) semanticRenames.push({ original: rec2.item.original, renamedTo: rec2.renamedTo, declStart: rec2.item.declStart });
+    const pos = toLineCol(origLines, rec2.item.declStart);
+    changes.push({
+      kind: "static",
+      rule: "semantic-name",
+      line: pos.line,
+      column: pos.column,
+      exact: rec2.derivedStart !== null,
+      original: rec2.item.original,
+      replaced: (rec2.renamedTo ? (rec2.item.status === "structural" ? "按代码结构推测，改名为 " : "改名为 ") + rec2.renamedTo : rec2.item.status === "named" || rec2.item.status === "structural" ? "未改名（" + rec2.reason + "）" : rec2.item.status === "conflict" ? "不改名（多个字段）" : "推测，不改名") + "：" + rec2.item.facts.join("；")
+    });
+  }
+  if (opts.readableNames) {
+    for (const r of applyReadableNames(ast)) {
+      const o = r.derivedStart === null ? null : mapStart(r.derivedStart);
+      if (o && o.exact) semanticRenames.push({ original: r.original, renamedTo: r.renamedTo, declStart: o.offset });
+      const pos = o ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
+      changes.push({ kind: "static", rule: "readable-name", line: pos.line, column: pos.column, exact: !!o?.exact, original: r.original, replaced: "可读名字（按用法推测）：" + r.renamedTo });
+    }
+  }
   if (opts.observedFields && opts.observedFields.length) {
+    traverse$3.cache?.clear?.();
+    const originalNameAt = new Map(semanticRenames.map((r) => [r.declStart, r.original]));
     const byDecl = /* @__PURE__ */ new Map();
     for (const f of opts.observedFields) {
       const l = byDecl.get(f.declStart) ?? [];
@@ -2795,7 +2838,8 @@ async function buildRestoredView(script, dry, opts = {}) {
             if (reads.length === 0) continue;
             const name = constName(f.field);
             const decl = libExports.variableDeclaration("const", [libExports.variableDeclarator(libExports.identifier(name), libExports.stringLiteral(f.value))]);
-            libExports.addComment(decl, "trailing", " " + b.identifier.name + "." + f.field + "：" + f.pauses + " 次断点读到的值都相同（按观测当作定值，不是证明）", true);
+            const orig2 = originalNameAt.get(o.offset);
+            libExports.addComment(decl, "trailing", " " + b.identifier.name + "." + f.field + (orig2 && orig2 !== b.identifier.name ? "（原名 " + orig2 + "）" : "") + "：" + f.pauses + " 次断点读到的值都相同（按观测当作定值，不是证明）", true);
             body.unshiftContainer("body", decl);
             for (const m of reads) m.replaceWith(libExports.identifier(name));
             applied.push({ declStart: o.offset, name: b.identifier.name, field: f.field, constName: name, count: reads.length, pauses: f.pauses });
@@ -2810,47 +2854,6 @@ async function buildRestoredView(script, dry, opts = {}) {
     for (const k of skipped) {
       const pos = toLineCol(origLines, k.declStart);
       changes.push({ kind: "runtime", rule: "observed-constant", line: pos.line, column: pos.column, exact: true, original: k.name + "." + k.field, replaced: "不当作定值：" + k.reason });
-    }
-  }
-  const conditionTexts = {};
-  traverse$3(ast, {
-    "IfStatement|ConditionalExpression|LogicalExpression|SwitchStatement|SwitchCase"(q) {
-      const n = q.node;
-      const part = libExports.isIfStatement(n) || libExports.isConditionalExpression(n) ? n.test : libExports.isLogicalExpression(n) ? n.left : libExports.isSwitchStatement(n) ? n.discriminant : n.test;
-      if (!part || n.start == null || n.end == null) return;
-      const s0 = mapStart(n.start);
-      if (!s0.exact) return;
-      conditionTexts[n.type + ":" + s0.offset + ":" + mapEnd(n.end)] = generate(part, { compact: true }).code;
-    }
-  });
-  const semanticRenames = [];
-  const plan0 = opts.semanticPlan ?? [];
-  const wireAt = new Set(plan0.filter((p) => p.status !== "structural").map((p) => p.declStart));
-  const apiAt = new Set(apiItems.map((a) => a.declStart));
-  const plan = [
-    ...plan0.filter((p) => !(p.status === "structural" && apiAt.has(p.declStart))),
-    ...apiItems.filter((a) => !wireAt.has(a.declStart)).map((a) => ({ declStart: a.declStart, original: a.original, status: "structural", name: a.name, facts: a.facts, basis: "按加密库的参数约定" }))
-  ].sort((a, b) => a.declStart - b.declStart);
-  const semanticRecords = applySemanticNames(ast, plan, mapStart);
-  for (const rec2 of semanticRecords) {
-    if (rec2.renamedTo) semanticRenames.push({ original: rec2.item.original, renamedTo: rec2.renamedTo, declStart: rec2.item.declStart });
-    const pos = toLineCol(origLines, rec2.item.declStart);
-    changes.push({
-      kind: "static",
-      rule: "semantic-name",
-      line: pos.line,
-      column: pos.column,
-      exact: rec2.derivedStart !== null,
-      original: rec2.item.original,
-      replaced: (rec2.renamedTo ? (rec2.item.status === "structural" ? "按代码结构推测，改名为 " : "改名为 ") + rec2.renamedTo : rec2.item.status === "named" || rec2.item.status === "structural" ? "未改名（" + rec2.reason + "）" : rec2.item.status === "conflict" ? "不改名（多个字段）" : "推测，不改名") + "：" + rec2.item.facts.join("；")
-    });
-  }
-  if (opts.readableNames) {
-    for (const r of applyReadableNames(ast)) {
-      const o = r.derivedStart === null ? null : mapStart(r.derivedStart);
-      if (o && o.exact) semanticRenames.push({ original: r.original, renamedTo: r.renamedTo, declStart: o.offset });
-      const pos = o ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
-      changes.push({ kind: "static", rule: "readable-name", line: pos.line, column: pos.column, exact: !!o?.exact, original: r.original, replaced: "可读名字（按用法推测）：" + r.renamedTo });
     }
   }
   for (const r of raws) {
