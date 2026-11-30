@@ -277,6 +277,56 @@ async function main(): Promise<void> {
       const res = await until(async () => { const r = await ev(pageSid, 'window.__cResult', 3000); return typeof r === 'string' ? r : null; }, 10000);
       check('混淆页页面结果与 node:vm 原始脚本一致', res === refResult, { page: res, vm: refResult });
     }
+
+    {
+      // 2026-11-30 setting page: clearing this site's cache must survive the
+      // 1-second delayed save and must leave other origins' keys untouched.
+      const page = 'crypto-obf-case';
+      const JS = ORIGIN + '/' + page + '.js';
+      const SRC = readFileSync(ROOT + '/test-pages/' + page + '.js', 'utf8');
+      const BP = SRC.split('\n').findIndex((l) => l.trim() === 'return _0x23c803.toString(CryptoJS.enc.Utf8);');
+      const storage = async () => await pn("new Promise(function (resolve) { chrome.storage.local.get(null, function (v) { resolve(v); }); })");
+      const other = 'http://cache-other.test:9999';
+      const otherKey = 'ob_recover_scripts_' + other;
+      const pickOther = 'ob_recover_last_pick_' + other;
+      const currentPick = 'ob_recover_last_pick_' + ORIGIN;
+      await pn("new Promise(function (resolve) { chrome.storage.local.set({ " + JSON.stringify(otherKey) + ": { scripts: [{ url: 'other' }], ts: Date.now() }, " + JSON.stringify(pickOther) + ": { url: 'other', ts: Date.now() }, " + JSON.stringify(currentPick) + ": { url: " + JSON.stringify(JS) + ", ts: Date.now() } }, function () { resolve(1); }); })");
+      await sleep(2200);
+      const before: any = await storage();
+      const currentKeys = Object.keys(before).filter((k: string) => /ob_recover_(scripts|last_pick)_http:\/\/127\.0\.0\.1:8815$/.test(k));
+      const msgBefore = await pn("document.getElementById('code-recovered')?.textContent || ''");
+      act('点一次清理按钮（应只进入确认态）');
+      await pn("document.getElementById('btn-clear-site-cache').click();1");
+      const label1 = await pn("document.getElementById('btn-clear-site-cache').textContent");
+      const afterOne: any = await storage();
+      check('清理按钮第一次只进入确认态，缓存键仍存在', label1 === '再点一次确认清理' && currentKeys.length === 2 && currentKeys.every((k: string) => Object.prototype.hasOwnProperty.call(afterOne, k)), { label1, currentKeys, keys: Object.keys(afterOne).filter((k: string) => k.indexOf('127.0.0.1:8815') >= 0) });
+      act('再点一次确认清理');
+      await pn("document.getElementById('btn-clear-site-cache').click();1");
+      await until(async () => (await pn("document.getElementById('btn-clear-site-cache').disabled")) === false ? true : null, 15000, 250);
+      const afterTwo: any = await storage();
+      const label2 = await pn("document.getElementById('btn-clear-site-cache').textContent");
+      const msg: any = await pn("({ hidden: document.getElementById('clear-site-cache-msg')?.hidden, text: document.getElementById('clear-site-cache-msg')?.textContent })");
+      const recAfter: any = await pn("document.getElementById('code-recovered')?.textContent || ''");
+      check('第二次确认后当前网站的两个缓存键消失', label2 === '清理这个网站的缓存' && currentKeys.length === 2 && currentKeys.every((k: string) => !Object.prototype.hasOwnProperty.call(afterTwo, k)) && !msg.hidden, { label2, currentKeys, msg, keys: Object.keys(afterTwo).filter((k: string) => k.indexOf('127.0.0.1:8815') >= 0) });
+      check('其他网站的缓存键保留', Object.prototype.hasOwnProperty.call(afterTwo, otherKey) && Object.prototype.hasOwnProperty.call(afterTwo, pickOther), Object.keys(afterTwo).filter((k: string) => k.indexOf('cache-other.test') >= 0));
+      check('清理后右栏回到未还原状态，页面脚本仍在列表', /还原/.test(String(recAfter)) && !!msgBefore, { recAfter: String(recAfter).slice(0, 120), msgBefore: String(msgBefore).slice(0, 80) });
+      await sleep(1600);
+      const afterLate: any = await storage();
+      check('清理后 1.6 秒不会因延迟保存重新写回当前网站缓存', currentKeys.every((k: string) => !Object.prototype.hasOwnProperty.call(afterLate, k)), { keys: Object.keys(afterLate).filter((k: string) => k.indexOf('127.0.0.1:8815') >= 0) });
+      act('清理后重新下断点，检查当前页面还能重新解码');
+      await ev(dsid, REMOVE_BPS);
+      {
+        const st: any = { page, breakpointLine: BP + 1 }; out.steps[page + '-after-clear'] = st;
+        st.setBreakpoint = await ev(dsid, SET_BP(JS, BP));
+        await sleep(800);
+        await ev(pageSid, 'setTimeout(function () { window.runC(); }, 0); 1', 5000);
+        const p3 = await until(async () => { const s: any = await ev(dsid, FE_STATE, 5000); return s && s.paused && s.top && s.top.line === BP ? s : null; }, 15000, 200);
+        st.paused = p3;
+        const rec: any = await until(async () => { const pz: any = await pn(PANES); const t = String(pz?.rec ?? ''); return t.indexOf('parse("k16-fixed-key-from-config-0123456789")') >= 0 ? t : null; }, 30000, 500);
+        check('清理后再下断点仍能自动解码右栏', !!p3 && !!rec && String(rec).indexOf('parse("iv16-fixed-iv-xx")') >= 0, { paused: p3, hasKey: !!rec });
+        await ev(dsid, FE_RESUME, 5000);
+      }
+    }
   } catch (e: any) {
     out.fatal = String(e && e.message ? e.message : e);
     console.log('FATAL ' + out.fatal);
