@@ -3821,7 +3821,7 @@ function highlightLinesFrom(lines, start) {
   return { html: out, state: { mode, prevEndsExpr, prevWasDot } };
 }
 const OBSERVED_MIN_PAUSES = 2;
-const OBSERVED_MIN_LENGTH = 6;
+const OBSERVED_MIN_LENGTH = 1;
 function recordFieldObservations(acc, pause, values) {
   for (const v of values) {
     if (!v.fields) continue;

@@ -3,7 +3,7 @@
  *
  * 一次断点证明不了一个字段是定值（axios 的 config 每个请求都经过同一个函数，url 每次不同）。所以按多次断点累计：
  *   同一个变量（按声明位置）的同一个字段，在至少 MIN_PAUSES 次不同的暂停里读到的值完全相同、而且从来没有读到过别的值，
- *   值是不少于 MIN_LENGTH 个字符的非数字字符串，才当作定值。还原视图另外要求所在函数里没有给这个字段赋值（见 restored-view.ts）。
+ *   值是非空、非数字、非布尔的字符串，才当作定值。还原视图另外要求所在函数里没有给这个字段赋值（见 restored-view.ts）。
  * 这是按观测的推断，不是证明：右栏的常量声明上写明读到几次。
  */
 
@@ -25,7 +25,9 @@ export interface ObservedField {
 }
 
 export const OBSERVED_MIN_PAUSES = 2;
-export const OBSERVED_MIN_LENGTH = 6;
+/** 2026-11-30 用户：「config.method 的值是 post，这种也该定下来」。原来要求不少于 6 个字符，短值（post、json）被排除；
+ * 判断是不是定值靠的是「多次暂停都相同、从没读到别的值、所在函数不写它」，与长短无关，所以只排除空字符串 */
+export const OBSERVED_MIN_LENGTH = 1;
 
 /** 把一次暂停读到的对象字段并入累计（按「声明位置|字段名」） */
 export function recordFieldObservations(acc: Map<string, FieldObservation>, pause: number, values: { declStart: number; fields?: Record<string, string> }[]): void {

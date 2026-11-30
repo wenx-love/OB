@@ -15,15 +15,15 @@ describe('按观测当作定值的字段', () => {
     recordFieldObservations(acc, 1, [{ declStart: 10, fields: { baseURL: BASE, url: '/a', method: 'post' } }]);
     expect(observedConstantFields(acc)).toEqual([]);
     recordFieldObservations(acc, 2, [{ declStart: 10, fields: { baseURL: BASE, url: '/b', method: 'post' } }]);
-    // url 两次不同；method 太短；只有 baseURL
-    expect(observedConstantFields(acc)).toEqual([{ declStart: 10, field: 'baseURL', value: BASE, pauses: 2 }]);
+    // url 两次不同，不算；baseURL 与 method（短值也算）两次相同
+    expect(observedConstantFields(acc)).toEqual([{ declStart: 10, field: 'baseURL', value: BASE, pauses: 2 }, { declStart: 10, field: 'method', value: 'post', pauses: 2 }]);
   });
 
-  it('某次读到过别的值：不再当作定值；数字、布尔、太短的不算', () => {
+  it('某次读到过别的值：不再当作定值；数字、布尔、空字符串不算', () => {
     const acc = new Map<string, FieldObservation>();
-    recordFieldObservations(acc, 1, [{ declStart: 10, fields: { baseURL: BASE, timeout: '30000', flag: 'true', key: 'abcdef' } }]);
-    recordFieldObservations(acc, 2, [{ declStart: 10, fields: { baseURL: BASE, timeout: '30000', flag: 'true', key: 'abcdef' } }]);
-    recordFieldObservations(acc, 3, [{ declStart: 10, fields: { baseURL: 'https://other', timeout: '30000', flag: 'true', key: 'abcdef' } }]);
+    recordFieldObservations(acc, 1, [{ declStart: 10, fields: { baseURL: BASE, timeout: '30000', flag: 'true', key: 'abcdef', empty: '' } }]);
+    recordFieldObservations(acc, 2, [{ declStart: 10, fields: { baseURL: BASE, timeout: '30000', flag: 'true', key: 'abcdef', empty: '' } }]);
+    recordFieldObservations(acc, 3, [{ declStart: 10, fields: { baseURL: 'https://other', timeout: '30000', flag: 'true', key: 'abcdef', empty: '' } }]);
     expect(observedConstantFields(acc).map((f) => f.field)).toEqual(['key']);
   });
 });

@@ -386,7 +386,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   }
 
   // 4c（原 3a'，移到可读名字之后：先按全部属性起名，再把 baseURL 换成常量，名字不会因此从 config 变成 arg1）。2026-11-30 用户：「baseURL 这种经常出现、比较长的，反正是个定值，可以自己定义一下」。多次断点读到同一个值的对象字段
-  // （observed-fields.ts：至少 2 次不同的暂停、值完全相同、从没读到别的值、不少于 6 个字符的非数字字符串），而且所在函数里没有给这个字段赋值：
+  // （observed-fields.ts：至少 2 次不同的暂停、值完全相同、从没读到别的值、非空的非数字字符串），而且所在函数里没有给这个字段赋值：
   // 在函数体开头声明 const 常量，读取处换成它。按观测推断，不是证明，常量声明的注释里写明读到几次
   if (opts.observedFields && opts.observedFields.length) {
     (traverse as any).cache?.clear?.();
