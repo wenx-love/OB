@@ -376,3 +376,29 @@ describe('分析客户端：队列、去重、失败与取消', () => {
     client.dispose();
   });
 });
+
+// 2026-11-30 用户：「每次都要等 Decoder 跑完吗」。选中的脚本、断点停在的脚本排到分析队列最前面
+describe('分析客户端：优先分析某个脚本', () => {
+  it('排队中的脚本移到队首；正在执行的不打断，其余保持原来的相对顺序', async () => {
+    const { client } = makeClient();
+    const all = ['a', 'b', 'c', 'd'].map((id) => client.analyze({ scriptId: id, source: SRC }));
+    // a 已经开始执行（并发上限 1），b、c、d 在排队
+    expect(client.prioritize('d')).toBe(true);
+    expect(client.prioritize('a')).toBe(false); // 正在执行，不在队列里
+    expect(client.prioritize('zzz')).toBe(false);
+    const r = await Promise.all(all);
+    expect(r.every((x) => x.kind === 'result')).toBe(true);
+    expect(FakeWorker.instances[0].received.map((m) => m.scriptId)).toEqual(['a', 'd', 'b', 'c']);
+    client.dispose();
+  });
+
+  it('已经在队首时不改变顺序；已完成的脚本返回 false', async () => {
+    const { client } = makeClient();
+    const all = ['a', 'b', 'c'].map((id) => client.analyze({ scriptId: id, source: SRC }));
+    expect(client.prioritize('b')).toBe(true);
+    await Promise.all(all);
+    expect(FakeWorker.instances[0].received.map((m) => m.scriptId)).toEqual(['a', 'b', 'c']);
+    expect(client.prioritize('b')).toBe(false);
+    client.dispose();
+  });
+});

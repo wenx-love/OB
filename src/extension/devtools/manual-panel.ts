@@ -64,6 +64,8 @@ export interface ManualPanelContext {
   setConstValues?(url: string, values: { declStart: number; value: string; kind: 'string' | 'number'; truncated: boolean }[]): void;
   /** Phase 6：还原视图给出的分支条件还原写法（键：节点类型:原文起点:原文终点） */
   getConditionTexts?(url: string): Map<string, string>;
+  /** 断点停在还没分析完的脚本里：把它排到分析队列最前面（返回 false 表示它不在队列里） */
+  prioritizeAnalysis?(scriptId: string): boolean;
 }
 
 export interface ManualPanel {
@@ -75,6 +77,8 @@ export interface ManualPanel {
   syncMode(captureActive: boolean): void;
   onRecord(record: ManualCaptureRecord): void;
   getCaptures(): DecoderCapture[];
+  /** 某个脚本的静态分析刚完成：若断点正停在它里面、当时因为没有分析结果没能解码，现在补上 */
+  onScriptAnalyzed(scriptId: string): void;
 }
 
 interface CallSiteChoice {
@@ -107,6 +111,7 @@ function noopPanel(): ManualPanel {
     syncMode() {},
     onRecord() {},
     getCaptures: () => [],
+    onScriptAnalyzed() {},
   };
 }
 
@@ -170,6 +175,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   let autoRunning = false;
   /** 面板收到的每次暂停和恢复都加 1：自动分析据此判断它分析的那次暂停是否还在 */
   let pauseGen = 0;
+  /** 等待静态分析的那次暂停（断点命中时脚本还没分析完） */
+  let waitingAnalysis: { scriptId: string; gen: number } | null = null;
+  let rerunPending = false;
   /** 已经走完自动分析（读调用栈、分析、跳转）的那次暂停 */
   let doneGen = -1;
   /** 同一时间只有一轮自动分析；正在分析时到来的暂停，由这一轮结束后接着处理 */
@@ -285,7 +293,16 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     }
     const res = script.discoveryResult as DiscoveryResult | undefined;
     if (!res || !res.analyzed) {
-      setInfo('脚本 ' + script.scriptId + ' 还没有可用的静态分析结果。');
+      // 2026-11-30 用户：「每次都要等 Decoder 跑完吗」。断点停在还没分析完的脚本里：把它排到分析队列最前面，
+      // 记下这次暂停；分析完成时（onScriptAnalyzed）对同一次暂停补上自动解码，不用继续运行再命中一次
+      const failed = script.analysisError;
+      if (!failed && paused) {
+        waitingAnalysis = { scriptId: script.scriptId, gen: pauseGen };
+        ctx.prioritizeAnalysis?.(script.scriptId);
+        setInfo('脚本 ' + script.scriptId + ' 的静态分析还没完成，已排到最前面；分析完成后自动解码当前断点，不用继续运行。');
+      } else {
+        setInfo('脚本 ' + script.scriptId + ' 还没有可用的静态分析结果' + (failed ? '（分析失败：' + failed + '）' : '') + '。');
+      }
       updateControls();
       return;
     }
@@ -980,11 +997,13 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     try {
       while (paused && doneGen !== pauseGen && !busy) {
         const gen = pauseGen;
+        rerunPending = false; // 这一轮开始之后才到的分析结果，结束时再跑一轮
         await refresh(true);
         if (gen !== pauseGen) continue;
         await autoAnalyze(gen);
         if (gen !== pauseGen) continue;
         doneGen = gen;
+        if (rerunPending) { doneGen = -1; continue; }
         // 分析（含自动应用、右栏刷新）完成后再跳转，避免右栏重绘把标记冲掉。
         // 只在手动断点模式下跳转：自动捕获时引擎每次命中都会短暂暂停，不应让两栏跟着跳
         if (paused && mode === 'manual' && frames.length > 0) ctx.revealPause?.(frames[0]);
@@ -1004,7 +1023,20 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     void drive();
   }
 
+  function onScriptAnalyzed(scriptId: string): void {
+    const w = waitingAnalysis;
+    if (!w || w.scriptId !== scriptId) return;
+    waitingAnalysis = null;
+    // 已经继续运行或停到了别处：那次暂停作废，不补
+    if (!paused || w.gen !== pauseGen) return;
+    ctx.log('info', '脚本 ' + scriptId + ' 分析完成，补上当前断点的自动解码');
+    doneGen = -1;
+    rerunPending = true; // 正在跑这次暂停的分析时，drive 的循环结束前会再跑一轮
+    void drive();
+  }
+
   function onResumed(): void {
+    waitingAnalysis = null;
     pauseGen++;
     ctx.clearPause?.();
     const was = paused || frames.length > 0;
@@ -1071,5 +1103,6 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     syncMode,
     onRecord,
     getCaptures: () => Array.from(table.values()),
+    onScriptAnalyzed,
   };
 }

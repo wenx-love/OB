@@ -291,6 +291,7 @@ function addScript(url: string, source: string): void {
 
 function selectScript(script: Script, li?: HTMLElement): void {
   activeScript = script;
+  prioritizeActiveAnalysis();
   saveScriptsToCache();
   // 捕获进行中切换脚本只切换预览，捕获目标保持不变（标签会提示当前预览的是其他脚本）
   renderCaptureTarget();
@@ -2008,6 +2009,14 @@ function handleScriptDiscovered(script: DiscoveredScript): void {
 
   // 静态分析（Worker 线程；同一 scriptId 只分析一次）
   void analyzeAndMerge(script, false);
+  // 选中的脚本排到分析队列最前面，不用等页面上其他脚本分析完
+  if (activeScript && activeScript.url === script.url) analysisClient.prioritize(script.scriptId);
+}
+
+/** 2026-11-30：面板里选中的脚本优先分析（排在页面上其他脚本前面） */
+function prioritizeActiveAnalysis(): void {
+  if (!activeScript) return;
+  for (const d of discoveredScripts.values()) if (d.url === activeScript.url && !d.analyzed) analysisClient.prioritize(d.scriptId);
 }
 
 /**
@@ -2060,6 +2069,8 @@ async function analyzeAndMerge(script: DiscoveredScript, force: boolean): Promis
   rtLog('info', `分析完成: ${result.candidates.length} 个候选解码器`);
   updateDecoderStats();
   renderDecoderList();
+  // 断点停在这个脚本里、当时还没分析完：现在补上这次暂停的自动解码
+  manualPanel?.onScriptAnalyzed(script.scriptId);
 }
 
 /**
@@ -2331,6 +2342,7 @@ capMinConfEl.addEventListener('change', () => {
 // 面板重新打开时同步引擎已有状态
 manualPanel = initManualPanel({
   tabId: inspectedTabId,
+  prioritizeAnalysis: (scriptId) => analysisClient.prioritize(scriptId),
   getPort: () => rtPort,
   getScript: (id) => discoveredScripts.get(id),
   isRetired: (id) => retiredScriptIds.has(id),

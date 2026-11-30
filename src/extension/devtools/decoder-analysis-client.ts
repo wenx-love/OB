@@ -159,6 +159,20 @@ export class DecoderAnalysisClient {
     });
   }
 
+  /**
+   * 2026-11-30 用户：「每次都要等 Decoder 跑完吗」。把还在排队的这个脚本移到队首（不打断正在执行的任务，不改变其他任务的相对顺序）。
+   * 用于面板里选中的脚本、断点停在的脚本。返回 true：已在队首或已移过去；false：不在队列里（已完成、正在执行或从未提交）。
+   */
+  prioritize(scriptId: string): boolean {
+    const i = this.queue.findIndex((p) => p.job.scriptId === scriptId);
+    if (i < 0) return false;
+    if (i > 0) {
+      const [p] = this.queue.splice(i, 1);
+      this.queue.unshift(p);
+    }
+    return true;
+  }
+
   /** 同一 scriptId+源码的并发调用合并到队列里已存在的那一项上 */
   private attachToActive(key: string): Promise<AnalysisOutcome> {
     const inQueue = this.queue.find((p) => p.key === key);

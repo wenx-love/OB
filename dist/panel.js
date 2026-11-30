@@ -2461,7 +2461,9 @@ function noopPanel() {
     },
     onRecord() {
     },
-    getCaptures: () => []
+    getCaptures: () => [],
+    onScriptAnalyzed() {
+    }
   };
 }
 function errText(e) {
@@ -2518,6 +2520,8 @@ function initManualPanel(ctx) {
   const cachePlans = /* @__PURE__ */ new Map();
   let autoRunning = false;
   let pauseGen = 0;
+  let waitingAnalysis = null;
+  let rerunPending = false;
   let doneGen = -1;
   let driving = false;
   let allChoices = [];
@@ -2617,7 +2621,14 @@ function initManualPanel(ctx) {
     }
     const res = script.discoveryResult;
     if (!res || !res.analyzed) {
-      setInfo("脚本 " + script.scriptId + " 还没有可用的静态分析结果。");
+      const failed = script.analysisError;
+      if (!failed && paused) {
+        waitingAnalysis = { scriptId: script.scriptId, gen: pauseGen };
+        ctx.prioritizeAnalysis?.(script.scriptId);
+        setInfo("脚本 " + script.scriptId + " 的静态分析还没完成，已排到最前面；分析完成后自动解码当前断点，不用继续运行。");
+      } else {
+        setInfo("脚本 " + script.scriptId + " 还没有可用的静态分析结果" + (failed ? "（分析失败：" + failed + "）" : "") + "。");
+      }
       updateControls();
       return;
     }
@@ -3303,11 +3314,16 @@ function initManualPanel(ctx) {
     try {
       while (paused && doneGen !== pauseGen && !busy) {
         const gen = pauseGen;
+        rerunPending = false;
         await refresh(true);
         if (gen !== pauseGen) continue;
         await autoAnalyze(gen);
         if (gen !== pauseGen) continue;
         doneGen = gen;
+        if (rerunPending) {
+          doneGen = -1;
+          continue;
+        }
         if (paused && mode === "manual" && frames.length > 0) ctx.revealPause?.(frames[0]);
       }
     } catch (e) {
@@ -3323,7 +3339,18 @@ function initManualPanel(ctx) {
     setInfo("收到暂停（" + info.reason + "），正在读取调用栈…");
     void drive();
   }
+  function onScriptAnalyzed(scriptId) {
+    const w = waitingAnalysis;
+    if (!w || w.scriptId !== scriptId) return;
+    waitingAnalysis = null;
+    if (!paused || w.gen !== pauseGen) return;
+    ctx.log("info", "脚本 " + scriptId + " 分析完成，补上当前断点的自动解码");
+    doneGen = -1;
+    rerunPending = true;
+    void drive();
+  }
   function onResumed() {
+    waitingAnalysis = null;
     pauseGen++;
     ctx.clearPause?.();
     const was = paused || frames.length > 0;
@@ -3391,7 +3418,8 @@ function initManualPanel(ctx) {
     onModeChanged: applyMode,
     syncMode,
     onRecord,
-    getCaptures: () => Array.from(table.values())
+    getCaptures: () => Array.from(table.values()),
+    onScriptAnalyzed
   };
 }
 const KEYWORDS = /* @__PURE__ */ new Set([
@@ -3668,6 +3696,19 @@ class DecoderAnalysisClient {
       this.publish(p, true);
       this.pump();
     });
+  }
+  /**
+   * 2026-11-30 用户：「每次都要等 Decoder 跑完吗」。把还在排队的这个脚本移到队首（不打断正在执行的任务，不改变其他任务的相对顺序）。
+   * 用于面板里选中的脚本、断点停在的脚本。返回 true：已在队首或已移过去；false：不在队列里（已完成、正在执行或从未提交）。
+   */
+  prioritize(scriptId) {
+    const i = this.queue.findIndex((p) => p.job.scriptId === scriptId);
+    if (i < 0) return false;
+    if (i > 0) {
+      const [p] = this.queue.splice(i, 1);
+      this.queue.unshift(p);
+    }
+    return true;
   }
   /** 同一 scriptId+源码的并发调用合并到队列里已存在的那一项上 */
   attachToActive(key) {
@@ -4103,6 +4144,7 @@ function addScript(url, source) {
 }
 function selectScript(script, li) {
   activeScript = script;
+  prioritizeActiveAnalysis();
   saveScriptsToCache();
   renderCaptureTarget();
   for (const el of scriptListEl.children) {
@@ -5534,6 +5576,11 @@ function handleScriptDiscovered(script) {
     return;
   }
   void analyzeAndMerge(script, false);
+  if (activeScript && activeScript.url === script.url) analysisClient.prioritize(script.scriptId);
+}
+function prioritizeActiveAnalysis() {
+  if (!activeScript) return;
+  for (const d of discoveredScripts.values()) if (d.url === activeScript.url && !d.analyzed) analysisClient.prioritize(d.scriptId);
 }
 async function analyzeAndMerge(script, force) {
   const outcome = await analysisClient.analyze(
@@ -5569,6 +5616,7 @@ async function analyzeAndMerge(script, force) {
   rtLog("info", `分析完成: ${result.candidates.length} 个候选解码器`);
   updateDecoderStats();
   renderDecoderList();
+  manualPanel?.onScriptAnalyzed(script.scriptId);
 }
 function updateDecoderStats() {
   const analyzed = Array.from(discoveredScripts.values()).filter((s) => s.analyzed).length;
@@ -5781,6 +5829,7 @@ capMinConfEl.addEventListener("change", () => {
 });
 manualPanel = initManualPanel({
   tabId: inspectedTabId,
+  prioritizeAnalysis: (scriptId) => analysisClient.prioritize(scriptId),
   getPort: () => rtPort,
   getScript: (id) => discoveredScripts.get(id),
   isRetired: (id) => retiredScriptIds.has(id),
