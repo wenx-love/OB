@@ -488,6 +488,16 @@ let viewSeq = 0;
 const viewSeqOf = new WeakMap<Script, number>();
 
 /** 计算并提交视图；同一脚本只有最后一次发起的计算会被提交，切走的脚本只保存不渲染 */
+/** 设置「可读名字」（2026-11-30，默认打开）：右栏把剩下的 _0x… 局部变量改成英文名；切换后重算当前脚本的还原视图 */
+const READABLE_KEY = 'ob_recover_readable_names';
+const readableBox = document.getElementById('opt-readable-names') as HTMLInputElement | null;
+if (readableBox) readableBox.checked = localStorage.getItem(READABLE_KEY) !== '0';
+function readableNamesOn(): boolean { return readableBox ? readableBox.checked : true; }
+readableBox?.addEventListener('change', () => {
+  localStorage.setItem(READABLE_KEY, readableBox.checked ? '1' : '0');
+  if (activeScript && typeof activeScript.recovered === 'string') void refreshRestoredView(activeScript).catch((e: any) => rtLog('warn', '切换可读名字后重算失败：' + String(e?.message ?? e)));
+});
+
 /** 还原视图每次重算的记录（诊断用，只含时间、是否提交、是否出错与改名个数，最多 60 条） */
 const viewLog: { seq: number; url: string; t0: number; t1?: number; committed?: boolean; error?: string; renames?: number; plan?: number }[] = [];
 
@@ -511,7 +521,7 @@ async function refreshRestoredViewInner(script: Script, seq: number, rt?: Runtim
   const runtime = rt ?? await runtimeForView(script);
   const fixedUsed = fixedValuesFor(script);
   // 第 3 项：断点时为 eval 字符串里的调用查到的值（页面缓存或已核对的沙箱），用于 eval 后面的注释
-  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed });
+  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, readableNames: readableNamesOn() });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   (script as any)._recoveredOrigins = view.lineOrigins;
@@ -1051,9 +1061,27 @@ function decorateInline(): void {
   const consts = store ? ((sc._cryptoConstants ?? []) as { declStart: number; original: string; name: string }[]).map((c) => ({ ...c, v: store.get(c.declStart) })).filter((c) => !!c.v) : [];
   if (!ip && !bp && consts.length === 0) return;
   const inRange = (o: number) => !!ip && o >= ip.start && o < ip.end && !ip.nested.some(([x, y]) => o >= x && o < y);
-  const renames = new Map<string, string>((sc._semanticRenames ?? []).map((r: any) => [r.renamedTo, r.original]));
+  // 新名字 → 原名。可读名字会在不同函数里重复（item、config……）：同名的按声明位置排好，查的时候取这一行之前最近的那个声明
+  const renameList = new Map<string, { original: string; declStart: number }[]>();
+  for (const r of (sc._semanticRenames ?? []) as { original: string; renamedTo: string; declStart: number }[]) {
+    const list = renameList.get(r.renamedTo) ?? [];
+    list.push({ original: r.original, declStart: r.declStart });
+    renameList.set(r.renamedTo, list);
+  }
+  for (const list of renameList.values()) list.sort((a, b) => a.declStart - b.declStart);
+  let lineOrigin = -1;
+  const renames = {
+    get(name: string): string | undefined {
+      const list = renameList.get(name);
+      if (!list) return undefined;
+      if (list.length === 1 || lineOrigin < 0) return list[0].original;
+      let lo = 0, hi = list.length - 1, ans = 0;
+      while (lo <= hi) { const mid = (lo + hi) >> 1; if (list[mid].declStart <= lineOrigin) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
+      return list[ans].original;
+    },
+  };
   const renamedOf = new Map<string, string>((sc._semanticRenames ?? []).map((r: any) => [r.original, r.renamedTo]));
-  const panes: { pre: HTMLPreElement; origins: number[] | null; renames: Map<string, string> | null }[] = [
+  const panes: { pre: HTMLPreElement; origins: number[] | null; renames: { get(name: string): string | undefined } | null }[] = [
     { pre: codeOriginal, origins: sc._formatted ? sc._formattedOrigins : lineStartOffsets(sc.source), renames: null },
     { pre: codeRecovered, origins: typeof sc.recovered === 'string' ? sc._recoveredOrigins : null, renames },
   ];
@@ -1072,6 +1100,7 @@ function decorateInline(): void {
     pre.querySelectorAll<HTMLTableRowElement>('tr.code-row').forEach((row) => {
       const ln = Number(row.dataset.ln);
       const o = origins[ln];
+      lineOrigin = typeof o === 'number' ? o : -1;
       if (bp && o >= 0 && bp.dims.some(([x, y]) => o >= x && o < y)) row.classList.add('cov-skip');
       const parts: string[] = [...(tails.get(ln) ?? [])];
       const td = row.querySelector('td.line-code');

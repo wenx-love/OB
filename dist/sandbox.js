@@ -205,7 +205,7 @@ function transformCalls(ast, code, decoders, mappings) {
   return { transforms, resolved, skipped };
 }
 const traverse = typeof _traverse === "function" ? _traverse : _traverse.default;
-const RESERVED$1 = /* @__PURE__ */ new Set([
+const RESERVED$2 = /* @__PURE__ */ new Set([
   "break",
   "case",
   "catch",
@@ -255,7 +255,7 @@ function transformComputedToStatic(ast) {
       const prop = path.node.property;
       if (!libExports.isStringLiteral(prop)) return;
       if (!VALID_IDENT$1.test(prop.value)) return;
-      if (RESERVED$1.has(prop.value)) return;
+      if (RESERVED$2.has(prop.value)) return;
       const loc = path.node.loc?.start;
       transforms.push({
         line: loc?.line ?? 0,
@@ -2289,12 +2289,251 @@ function apiRoleNames(ast, toOriginal) {
   }
   return out.sort((a, b) => a.declStart - b.declStart);
 }
+const OBF = /^(?:[A-Za-z]\d*_)?_0x[0-9a-fA-F]{2,}$/;
+const RESERVED$1 = new Set("break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return super switch this throw true try typeof var void while with yield let static implements interface package private protected public await arguments eval undefined NaN Infinity".split(" "));
+const ITER_METHODS = /* @__PURE__ */ new Set(["forEach", "map", "filter", "some", "every", "find", "findIndex", "flatMap", "findLast", "findLastIndex"]);
+const lowerFirst = (s) => s ? s[0].toLowerCase() + s.slice(1) : s;
+const readable = (s) => !!s && /^[A-Za-z][A-Za-z0-9]{1,30}$/.test(s) && !OBF.test(s) && !/^_0x/.test(s);
+const lastName = (n) => {
+  if (!n) return null;
+  if (libExports.isIdentifier(n)) return n.name;
+  if (libExports.isMemberExpression(n) && !n.computed && libExports.isIdentifier(n.property)) return n.property.name;
+  if (libExports.isMemberExpression(n) && n.computed && libExports.isStringLiteral(n.property)) return n.property.value;
+  return null;
+};
+const ABBR = /* @__PURE__ */ new Map([["XMLHttpRequest", "xhr"], ["RegExp", "re"], ["HTMLElement", "el"], ["FormData", "formData"], ["URLSearchParams", "params"]]);
+function propsOf(b) {
+  const props = /* @__PURE__ */ new Set();
+  let index = false, called = false, numericCalls = 0, otherCalls = 0;
+  for (const r of b.referencePaths) {
+    const p = r.parentPath;
+    if (!p) continue;
+    if (p.isMemberExpression() && p.node.object === r.node) {
+      if (!p.node.computed && libExports.isIdentifier(p.node.property)) props.add(p.node.property.name);
+      else if (p.node.computed && libExports.isStringLiteral(p.node.property)) props.add(p.node.property.value);
+      else if (p.node.computed) index = true;
+    } else if ((p.isCallExpression() || p.isNewExpression()) && p.node.callee === r.node) {
+      called = true;
+      if (p.node.arguments.length > 0 && p.node.arguments.every((a) => libExports.isNumericLiteral(a) || libExports.isStringLiteral(a))) numericCalls++;
+      else otherCalls++;
+    }
+  }
+  return { props, index, called, calledWithNumbersOnly: numericCalls > 0 && otherCalls === 0 };
+}
+function callbackParamName(fn, idx) {
+  const parent = fn.parentPath;
+  if (!parent) return null;
+  if (parent.isNewExpression() && libExports.isIdentifier(parent.node.callee, { name: "Promise" })) return ["resolve", "reject"][idx] ?? null;
+  if (!parent.isCallExpression() || !parent.node.arguments.includes(fn.node)) return null;
+  const argIdx = parent.node.arguments.indexOf(fn.node);
+  const m = lastName(parent.node.callee);
+  if (!m) return null;
+  if (m === "then") return argIdx === 0 ? ["result"][idx] ?? null : ["error"][idx] ?? null;
+  if (m === "catch") return ["error"][idx] ?? null;
+  if (m === "finally") return null;
+  if (ITER_METHODS.has(m)) return ["item", "index", "list"][idx] ?? null;
+  if (m === "reduce" || m === "reduceRight") return ["acc", "item", "index", "list"][idx] ?? null;
+  if (m === "sort") return ["a", "b"][idx] ?? null;
+  if (m === "addEventListener" || m === "on" || m === "once" || m === "off") return ["event"][idx] ?? null;
+  if (m === "replace" || m === "replaceAll") return ["match"][idx] ?? null;
+  if (m === "setTimeout" || m === "setInterval" || m === "requestAnimationFrame") return null;
+  return null;
+}
+function roleFromProps(info) {
+  const p = info.props;
+  if (p.has("exports")) return "module";
+  if (p.has("url") && (p.has("method") || p.has("headers") || p.has("baseURL"))) return "config";
+  if (p.has("data") && (p.has("status") || p.has("headers")) && !p.has("url")) return "response";
+  if (p.has("response") || p.has("message") && p.has("stack")) return "error";
+  if (p.has("length") && (info.index || p.has("push") || p.has("pop") || p.has("shift") || p.has("slice") || p.has("splice") || p.has("forEach") || p.has("map") || p.has("join"))) return "list";
+  if (p.has("then") && p.size <= 2) return "promise";
+  if (p.has("prototype")) return "ctor";
+  if (p.has("preventDefault") || p.has("stopPropagation") || p.has("target") && p.has("type")) return "event";
+  return null;
+}
+function nameFromInit(init) {
+  if (!init) return null;
+  if (libExports.isNewExpression(init)) {
+    const c = lastName(init.callee);
+    if (c && ABBR.has(c)) return ABBR.get(c);
+    return readable(c) ? lowerFirst(c) : null;
+  }
+  if (libExports.isCallExpression(init)) {
+    const callee = init.callee;
+    if (libExports.isIdentifier(callee) && /^(require|requireModule|__webpack_require__)$/.test(callee.name) && init.arguments.length === 1 && (libExports.isNumericLiteral(init.arguments[0]) || libExports.isStringLiteral(init.arguments[0]))) return "mod";
+    const m = lastName(callee);
+    const obj = libExports.isMemberExpression(callee) ? lastName(callee.object) : null;
+    if (obj === "JSON" && m === "parse") return "data";
+    if (obj === "JSON" && m === "stringify") return "json";
+    if (m === "create" && readable(obj)) return lowerFirst(obj);
+    if (m && /^get[A-Z]\w*$/.test(m)) return lowerFirst(m.slice(3));
+    if (m && /^(querySelector|getElementById|createElement|closest)$/.test(m)) return "el";
+    if (m && /^(querySelectorAll|getElementsByClassName|getElementsByTagName)$/.test(m)) return "els";
+    if (m === "split") return "parts";
+    if (m && /^(join|toString|toLowerCase|toUpperCase|trim|substring|substr|slice|replace|padStart|padEnd)$/.test(m)) return "str";
+    if (m && /^(filter|map|concat|keys|values|entries|from)$/.test(m)) return "list";
+    if (m === "then") return "promise";
+    if (m === "bind") return "fn";
+    if (readable(m) && libExports.isMemberExpression(callee)) return lowerFirst(m) + "Result";
+    return null;
+  }
+  if (libExports.isMemberExpression(init)) {
+    const n = lastName(init);
+    return readable(n) ? lowerFirst(n) : null;
+  }
+  if (libExports.isStringLiteral(init) || libExports.isTemplateLiteral(init)) return "str";
+  if (libExports.isNumericLiteral(init)) return "num";
+  if (libExports.isBooleanLiteral(init)) return "flag";
+  if (libExports.isArrayExpression(init)) return "list";
+  if (libExports.isObjectExpression(init)) return "obj";
+  if (libExports.isFunctionExpression(init) || libExports.isArrowFunctionExpression(init)) return "fn";
+  if (libExports.isThisExpression(init)) return "self";
+  if (libExports.isIdentifier(init) && readable(init.name)) return init.name === "window" ? "win" : lowerFirst(init.name.replace(/_?\d+$/, "")) || "val";
+  return null;
+}
+function functionDeclName(b) {
+  for (const r of b.referencePaths) {
+    const p = r.parentPath;
+    if (p?.isAssignmentExpression() && p.node.right === r.node) {
+      const n = lastName(p.node.left);
+      if (readable(n)) return lowerFirst(n);
+    }
+    if (p?.isObjectProperty() && p.node.value === r.node) {
+      const k = libExports.isIdentifier(p.node.key) ? p.node.key.name : libExports.isStringLiteral(p.node.key) ? p.node.key.value : null;
+      if (readable(k)) return lowerFirst(k);
+    }
+  }
+  return null;
+}
+function hintFor(b) {
+  const kind = b.kind;
+  if (kind === "param") {
+    const fn = b.scope.path;
+    const params = fn.node.params;
+    const idx = params ? params.findIndex((p) => p === b.identifier || libExports.isAssignmentPattern(p) && p.left === b.identifier) : -1;
+    if (idx >= 0) {
+      const cb = callbackParamName(fn, idx);
+      if (cb) return cb;
+      const first = params && libExports.isIdentifier(params[0]) ? b.scope.getBinding(params[0].name) : void 0;
+      if (first && idx <= 2 && propsOf(first).props.has("exports")) return ["module", "exports", "require"][idx];
+    }
+    const info2 = propsOf(b);
+    if (info2.calledWithNumbersOnly && !info2.props.size) return "require";
+    const role2 = roleFromProps(info2);
+    if (role2) return role2;
+    if (info2.called && !info2.props.size) return "callback";
+    return "arg" + (idx >= 0 ? idx + 1 : "");
+  }
+  if (b.path.parentPath?.isCatchClause() || b.path.isCatchClause()) return "err";
+  if (kind === "hoisted" || b.path.isFunctionDeclaration()) return functionDeclName(b) ?? (propsOf(b).calledWithNumbersOnly ? "requireModule" : "fn");
+  if (kind === "local") return "fn";
+  const info = propsOf(b);
+  const role = roleFromProps(info);
+  if (role) return role;
+  if (b.path.isVariableDeclarator()) {
+    const n = nameFromInit(b.path.node.init);
+    if (n) return n;
+    if (!b.path.node.init && b.constantViolations.length === 1) {
+      const v = b.constantViolations[0];
+      if (v.isAssignmentExpression({ operator: "=" })) {
+        const m = nameFromInit(v.node.right);
+        if (m) return m;
+      }
+    }
+  }
+  if (info.called) return "fn";
+  return "val";
+}
+const inside = (n, block) => !!n && typeof n.start === "number" && typeof n.end === "number" && typeof block.start === "number" && typeof block.end === "number" && n.start >= block.start && n.end <= block.end;
+function usable(name, b, freeNames) {
+  if (RESERVED$1.has(name) || freeNames.has(name)) return false;
+  if (b.scope.hasOwnBinding(name)) return false;
+  const block = b.scope.block;
+  const outer = b.scope.parent?.getBinding(name);
+  if (outer) {
+    if (outer.referencePaths.some((r) => inside(r.node, block))) return false;
+    if (outer.constantViolations.some((v) => inside(v.node, block))) return false;
+  }
+  const shadowedAt = (sc) => {
+    const f = sc.getBinding(name);
+    return !!f && f !== outer && f.scope !== b.scope;
+  };
+  for (const r of b.referencePaths) if (shadowedAt(r.scope)) return false;
+  for (const v of b.constantViolations) if (shadowedAt(v.scope)) return false;
+  return true;
+}
+function renameBinding(b, from, to) {
+  const fix = (id, path) => {
+    if (id.name !== from) return;
+    const parent = path?.parentPath;
+    if (parent?.isObjectProperty() && parent.node.shorthand && parent.node.value === id) {
+      parent.node.shorthand = false;
+      parent.node.key = libExports.identifier(from);
+    }
+    id.name = to;
+  };
+  fix(b.identifier, b.path);
+  for (const r of b.referencePaths) if (libExports.isIdentifier(r.node)) fix(r.node, r);
+  for (const v of b.constantViolations) {
+    const ids = v.getBindingIdentifiers?.();
+    const got = ids?.[from];
+    for (const id of Array.isArray(got) ? got : got ? [got] : []) fix(id, null);
+    if (v.isVariableDeclarator() && libExports.isIdentifier(v.node.id)) fix(v.node.id, v);
+  }
+  const scope = b.scope;
+  delete scope.bindings[from];
+  scope.bindings[to] = b;
+}
+function applyReadableNames(ast) {
+  traverse$3.cache?.clear?.();
+  const dynamicFns = /* @__PURE__ */ new Set();
+  const fnStack = [];
+  const freeNames = /* @__PURE__ */ new Set();
+  const scopes = [];
+  const seenScopes = /* @__PURE__ */ new Set();
+  traverse$3(ast, {
+    Function: { enter(p) {
+      fnStack.push(p.node);
+    }, exit() {
+      fnStack.pop();
+    } },
+    WithStatement() {
+      for (const f of fnStack) dynamicFns.add(f);
+    },
+    Identifier(p) {
+      if (p.node.name === "eval") for (const f of fnStack) dynamicFns.add(f);
+      if (p.isReferencedIdentifier() && !p.scope.getBinding(p.node.name)) freeNames.add(p.node.name);
+    },
+    Scopable(p) {
+      if (!seenScopes.has(p.scope)) {
+        seenScopes.add(p.scope);
+        scopes.push(p.scope);
+      }
+    }
+  });
+  const out = [];
+  for (const scope of scopes) {
+    if (scope.path.isProgram()) continue;
+    const fnBlock = scope.getFunctionParent()?.block ?? null;
+    if (!fnBlock || dynamicFns.has(fnBlock)) continue;
+    for (const [name, b] of Object.entries(scope.bindings)) {
+      if (!OBF.test(name) || b.identifier.name !== name) continue;
+      const base = hintFor(b);
+      let candidate = base;
+      for (let k = 2; !usable(candidate, b, freeNames); k++) candidate = base + (/\d$/.test(base) ? "_" : "") + k;
+      const derivedStart = typeof b.identifier.start === "number" ? b.identifier.start : null;
+      renameBinding(b, name, candidate);
+      out.push({ original: name, renamedTo: candidate, derivedStart });
+    }
+  }
+  return out;
+}
 const EXCLUDED_RULES = [
   { rule: "string-decoder", reason: "按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数" },
   { rule: "inline-proxy", reason: "代理函数内联改变调用形态，无法逐位置证明与原调用等价" },
   { rule: "object-mapping", reason: "CLI 的对象映射推断不检查对象是否被改写；本视图只替换证明为只读的对象（object-constant / object-proxy-call）" },
   { rule: "dead-decoder-removal", reason: "未观测的调用仍需要解码函数，不能删除" },
-  { rule: "identifier-rename", reason: "按 _0x 形状批量改名属于推测，会破坏与原文的对应（只有线上请求证据支持的变量按 semantic-name 改名，声明处注明原名）" }
+  { rule: "identifier-rename", reason: "按 _0x 形状批量改名属于推测，会破坏与原文的对应（只有线上请求证据支持的变量按 semantic-name 改名，声明处注明原名）；设置里打开「可读名字」时改由 readable-name 按用法起名，原名记在转换报告里" }
 ];
 const MAX_PASSES = 10;
 const FIXED_INLINE_MAX = 120;
@@ -2534,6 +2773,14 @@ async function buildRestoredView(script, dry, opts = {}) {
       replaced: (rec2.renamedTo ? (rec2.item.status === "structural" ? "按代码结构推测，改名为 " : "改名为 ") + rec2.renamedTo : rec2.item.status === "named" || rec2.item.status === "structural" ? "未改名（" + rec2.reason + "）" : rec2.item.status === "conflict" ? "不改名（多个字段）" : "推测，不改名") + "：" + rec2.item.facts.join("；")
     });
   }
+  if (opts.readableNames) {
+    for (const r of applyReadableNames(ast)) {
+      const o = r.derivedStart === null ? null : mapStart(r.derivedStart);
+      if (o && o.exact) semanticRenames.push({ original: r.original, renamedTo: r.renamedTo, declStart: o.offset });
+      const pos = o ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
+      changes.push({ kind: "static", rule: "readable-name", line: pos.line, column: pos.column, exact: !!o?.exact, original: r.original, replaced: "可读名字（按用法推测）：" + r.renamedTo });
+    }
+  }
   for (const r of raws) {
     if (r.start === null || r.end === null) {
       changes.push({ kind: "static", rule: r.rule, line: 0, column: -1, exact: false, original: r.derivedText, replaced: r.replaced });
@@ -2566,7 +2813,7 @@ async function buildRestoredView(script, dry, opts = {}) {
       const pos = objectRange.start === null ? { line: 0, column: -1 } : toLineCol(origLines, objectRange.start);
       return { ...r, objectRange, ...pos };
     }),
-    excludedRules: EXCLUDED_RULES,
+    excludedRules: opts.readableNames ? EXCLUDED_RULES.filter((r) => r.rule !== "identifier-rename") : EXCLUDED_RULES,
     passes,
     semanticRenames,
     conditionTexts,
@@ -2950,7 +3197,7 @@ window.addEventListener("message", async (event) => {
       const formatted = generateCodeWithLineOrigins(ast, params.code, { indent: "    " });
       port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins } });
     } else if (method === "restore-view") {
-      const view = await buildRestoredView(params.script, params.dryRunResult ?? null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [], semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [], fixedValues: Array.isArray(params.fixedValues) ? params.fixedValues : [] });
+      const view = await buildRestoredView(params.script, params.dryRunResult ?? null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [], semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [], fixedValues: Array.isArray(params.fixedValues) ? params.fixedValues : [], readableNames: params.readableNames === true });
       port.postMessage({ result: view });
     } else if (method === "sandbox-decode") {
       const t0 = performance.now();

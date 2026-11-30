@@ -249,6 +249,7 @@ async function main(): Promise<void> {
         out.postForced = Object.entries(forced).sort((x, y) => y[1].ms - x[1].ms).slice(0, 15);
         save();
       }
+      step('bp-axios', await pn(`(() => { const rows = [].map.call(document.querySelectorAll('#code-recovered .line-code'), (e) => e.textContent); const i = rows.findIndex((l) => l.includes('.baseURL &&')); return i < 0 ? null : rows.slice(Math.max(0, i - 2), i + 16); })()`, 60000));
       step('bp-right-after', await pn(`(() => { const t = [].map.call(document.querySelectorAll('#code-recovered .line-code'), (e) => e.textContent).join(String.fromCharCode(10)); const m = t.match(new RegExp('_0x[0-9a-f]+[(](?:0x[0-9a-f]+|[0-9]+)[)]', 'g')) || []; return { lines: t.split(String.fromCharCode(10)).length, decoderLikeLeft: m.length, sample: m.slice(0, 5) }; })()`, 60000));
     }
     step('clicks', clicks);

@@ -40,6 +40,7 @@ import type { File } from '@babel/types';
 import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from './eval-annotate.js';
 import { applySemanticNames, moveNotesToLineEnd, type SemanticPlanItem } from './semantic-names.js';
 import { apiRoleNames, isFixedBinding } from './api-roles.js';
+import { applyReadableNames } from './readable-names.js';
 import { getScriptAst } from './capture-validation.js';
 
 export type RestoredViewRule =
@@ -55,7 +56,8 @@ export type RestoredViewRule =
   | 'eval-annotation'
   | 'semantic-name'
   | 'fixed-value'
-  | 'unused-alias';
+  | 'unused-alias'
+  | 'readable-name';
 
 export interface RestoredViewChange {
   kind: 'runtime' | 'static';
@@ -111,7 +113,7 @@ export const EXCLUDED_RULES: { rule: string; reason: string }[] = [
   { rule: 'inline-proxy', reason: '代理函数内联改变调用形态，无法逐位置证明与原调用等价' },
   { rule: 'object-mapping', reason: 'CLI 的对象映射推断不检查对象是否被改写；本视图只替换证明为只读的对象（object-constant / object-proxy-call）' },
   { rule: 'dead-decoder-removal', reason: '未观测的调用仍需要解码函数，不能删除' },
-  { rule: 'identifier-rename', reason: '按 _0x 形状批量改名属于推测，会破坏与原文的对应（只有线上请求证据支持的变量按 semantic-name 改名，声明处注明原名）' },
+  { rule: 'identifier-rename', reason: '按 _0x 形状批量改名属于推测，会破坏与原文的对应（只有线上请求证据支持的变量按 semantic-name 改名，声明处注明原名）；设置里打开「可读名字」时改由 readable-name 按用法起名，原名记在转换报告里' },
 ];
 
 const MAX_PASSES = 10;
@@ -129,7 +131,7 @@ interface RawChange {
   replaced: string;
 }
 
-export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' }[] } = {}): Promise<RestoredView> {
+export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' }[]; readableNames?: boolean } = {}): Promise<RestoredView> {
   const source = script.source;
   const sourceHash = await computeScriptHash(source);
 
@@ -369,6 +371,18 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     });
   }
 
+  // 4b. 2026-11-30 用户：「尽量少出现 _0x… 这种，变成能看懂的，看不懂的就换个英文」。设置里「可读名字」打开时（面板默认打开），
+  // 把剩下的 _0x… 局部变量按用法起英文名（readable-names.ts；是推测，不是证据）。原名记在转换报告里（readable-name），
+  // 也并入 semanticRenames：面板按它把右栏的新名字对回断点时读到的原名
+  if (opts.readableNames) {
+    for (const r of applyReadableNames(ast as any)) {
+      const o = r.derivedStart === null ? null : mapStart(r.derivedStart);
+      if (o && o.exact) semanticRenames.push({ original: r.original, renamedTo: r.renamedTo, declStart: o.offset });
+      const pos = o ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
+      changes.push({ kind: 'static', rule: 'readable-name', line: pos.line, column: pos.column, exact: !!o?.exact, original: r.original, replaced: '可读名字（按用法推测）：' + r.renamedTo });
+    }
+  }
+
   for (const r of raws) {
     if (r.start === null || r.end === null) {
       changes.push({ kind: 'static', rule: r.rule, line: 0, column: -1, exact: false, original: r.derivedText, replaced: r.replaced });
@@ -402,7 +416,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
       const pos = objectRange.start === null ? { line: 0, column: -1 } : toLineCol(origLines, objectRange.start);
       return { ...r, objectRange, ...pos };
     }),
-    excludedRules: EXCLUDED_RULES,
+    excludedRules: opts.readableNames ? EXCLUDED_RULES.filter((r) => r.rule !== 'identifier-rename') : EXCLUDED_RULES,
     passes,
     semanticRenames,
     conditionTexts,

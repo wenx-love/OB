@@ -4513,6 +4513,16 @@ async function runtimeForView(script) {
 }
 let viewSeq = 0;
 const viewSeqOf = /* @__PURE__ */ new WeakMap();
+const READABLE_KEY = "ob_recover_readable_names";
+const readableBox = document.getElementById("opt-readable-names");
+if (readableBox) readableBox.checked = localStorage.getItem(READABLE_KEY) !== "0";
+function readableNamesOn() {
+  return readableBox ? readableBox.checked : true;
+}
+readableBox?.addEventListener("change", () => {
+  localStorage.setItem(READABLE_KEY, readableBox.checked ? "1" : "0");
+  if (activeScript && typeof activeScript.recovered === "string") void refreshRestoredView(activeScript).catch((e) => rtLog("warn", "切换可读名字后重算失败：" + String(e?.message ?? e)));
+});
 const viewLog = [];
 async function refreshRestoredView(script, rt) {
   const seq = ++viewSeq;
@@ -4535,7 +4545,7 @@ async function refreshRestoredView(script, rt) {
 async function refreshRestoredViewInner(script, seq, rt) {
   const runtime = rt ?? await runtimeForView(script);
   const fixedUsed = fixedValuesFor(script);
-  const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed });
+  const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, readableNames: readableNamesOn() });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   script._recoveredOrigins = view.lineOrigins;
@@ -5037,7 +5047,30 @@ function decorateInline() {
   const consts = store ? (sc._cryptoConstants ?? []).map((c) => ({ ...c, v: store.get(c.declStart) })).filter((c) => !!c.v) : [];
   if (!ip && !bp && consts.length === 0) return;
   const inRange = (o) => !!ip && o >= ip.start && o < ip.end && !ip.nested.some(([x, y]) => o >= x && o < y);
-  const renames = new Map((sc._semanticRenames ?? []).map((r) => [r.renamedTo, r.original]));
+  const renameList = /* @__PURE__ */ new Map();
+  for (const r of sc._semanticRenames ?? []) {
+    const list = renameList.get(r.renamedTo) ?? [];
+    list.push({ original: r.original, declStart: r.declStart });
+    renameList.set(r.renamedTo, list);
+  }
+  for (const list of renameList.values()) list.sort((a, b) => a.declStart - b.declStart);
+  let lineOrigin = -1;
+  const renames = {
+    get(name) {
+      const list = renameList.get(name);
+      if (!list) return void 0;
+      if (list.length === 1 || lineOrigin < 0) return list[0].original;
+      let lo = 0, hi = list.length - 1, ans = 0;
+      while (lo <= hi) {
+        const mid = lo + hi >> 1;
+        if (list[mid].declStart <= lineOrigin) {
+          ans = mid;
+          lo = mid + 1;
+        } else hi = mid - 1;
+      }
+      return list[ans].original;
+    }
+  };
   const renamedOf = new Map((sc._semanticRenames ?? []).map((r) => [r.original, r.renamedTo]));
   const panes = [
     { pre: codeOriginal, origins: sc._formatted ? sc._formattedOrigins : lineStartOffsets(sc.source), renames: null },
@@ -5056,6 +5089,7 @@ function decorateInline() {
     pre.querySelectorAll("tr.code-row").forEach((row) => {
       const ln = Number(row.dataset.ln);
       const o = origins[ln];
+      lineOrigin = typeof o === "number" ? o : -1;
       if (bp && o >= 0 && bp.dims.some(([x, y]) => o >= x && o < y)) row.classList.add("cov-skip");
       const parts = [...tails.get(ln) ?? []];
       const td = row.querySelector("td.line-code");
