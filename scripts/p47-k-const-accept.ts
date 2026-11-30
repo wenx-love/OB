@@ -90,7 +90,7 @@ async function main(): Promise<void> {
       return;
     }
     const file = ROOT + '/test-pages/' + name;
-    if (!/^(crypto-case)\.(html|js)$/.test(name) || !existsSync(file)) { res.writeHead(404); res.end('nf'); return; }
+    if (!/^(crypto-case|crypto-obf-case)\.(html|js)$/.test(name) || !existsSync(file)) { res.writeHead(404); res.end('nf'); return; }
     res.writeHead(200, { 'Content-Type': name.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(readFileSync(file));
   });
@@ -211,6 +211,71 @@ async function main(): Promise<void> {
       st.resumed = t2;
       check('继续运行后定值仍显示（定值在整个页面期间不变），右栏仍是换成值的写法', !!t2 && has(t2.right, /^var keyText = /, 'keyText = ' + keyShort + '（定值）') && has(t2.left, /CryptoJS\.enc\.Utf8\.parse\(_0x528173\)/, '（定值）') && String((await pn(PANES))?.rec ?? '').includes('CryptoJS.enc.Utf8.parse(' + JSON.stringify(KEY) + ')'), t2);
       check('页面结果与 node:vm 运行原始脚本一致（页面执行的仍是原始脚本）', res === refResult, { page: res, vm: refResult });
+    }
+
+    {
+      // User 2026-11-30: the CryptoJS member chain itself is obfuscated, so the
+      // fixed key/iv names are not visible until the decoder calls are replaced.
+      // The breakpoint must show the values without clicking the recover button.
+      const page = 'crypto-obf-case';
+      const JS = ORIGIN + '/' + page + '.js';
+      const SRC = readFileSync(ROOT + '/test-pages/' + page + '.js', 'utf8');
+      const BP = SRC.split('\n').findIndex((l) => l.trim() === 'return _0x23c803.toString(CryptoJS.enc.Utf8);');
+      const ref: any = {}; ref.window = ref;
+      vm.createContext(ref);
+      vm.runInContext(SRC, ref);
+      const refResult = String(vm.runInContext('runC()', ref));
+      const st: any = { page, sha: sha(SRC), breakpointLine: BP + 1 };
+      out.steps[page] = st;
+      await ev(dsid, REMOVE_BPS);
+      act('打开混淆的加密库受控页 ' + page + ' 并选中脚本');
+      await b.send('Page.navigate', { url: ORIGIN + '/' + page + '.html' }, pageSid);
+      await until(async () => (await pn("Array.from(document.querySelectorAll('#script-list li')).filter(li => li.title === " + JSON.stringify(JS) + ").length")) === 1 ? true : null, 20000);
+      await pn("(() => { const m = Array.from(document.querySelectorAll('#script-list li')).find(li => li.title === " + JSON.stringify(JS) + "); if (m && !m.classList.contains('active')) m.click(); return 1; })()");
+      const analysed = await until(async () => { const r = await pn('JSON.stringify(globalThis.__obRecoverPanel.resolveSelected())'); return typeof r === 'string' && /"kind":"ok"/.test(r) ? r : null; }, 60000, 500);
+      const decoded = await until(async () => {
+        const names = await pn("Array.from(document.querySelectorAll('#decoder-list .decoder-name')).map((x) => x.textContent).join('|')");
+        return typeof names === 'string' && names.indexOf('_0x3b2e') >= 0 ? names : null;
+      }, 30000, 400);
+      check('混淆的加密库受控页识别出字符串解码函数 _0x3b2e', !!analysed && !!decoded, { analysed, decoded });
+      // Build the right pane before the breakpoint, as in the user's report: the
+      // breakpoint itself must update it without another button click.
+      act('先点还原生成右栏（断点后不再点按钮）');
+      await until(async () => (await pn("!document.getElementById('btn-recover').disabled")) === true ? true : null, 20000, 300);
+      const rb0: any = await pn("(() => { const r = document.getElementById('btn-recover').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()");
+      await b.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: rb0.x, y: rb0.y, button: 'left', buttons: 1, clickCount: 1 }, psid);
+      await b.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: rb0.x, y: rb0.y, button: 'left', buttons: 0, clickCount: 1 }, psid);
+      const csBefore: any = await until(async () => { const r: any = await pn('globalThis.__obRecoverPanel.constState()'); return r && Array.isArray(r.consts) ? r : null; }, 20000, 400);
+      st.before = { consts: csBefore };
+      act('在 Sources 第 ' + (BP + 1) + ' 行下普通断点，操作页面（断点后不点还原）');
+      st.setBreakpoint = await ev(dsid, SET_BP(JS, BP));
+      await sleep(800);
+      await ev(pageSid, 'setTimeout(function () { window.runC(); }, 0); 1', 5000);
+      const p2 = await until(async () => { const s: any = await ev(dsid, FE_STATE, 5000); return s && s.paused && s.top && s.top.line === BP ? s : null; }, 15000, 200);
+      check('混淆页停在用户的断点上', !!p2, p2);
+      await ev(dsid, SHOW('OB-Recover'));
+      await sleep(2500);
+      const diag = await pn("({ info: document.getElementById('man-info')?.textContent, mode: document.getElementById('man-mode')?.value, auto: document.getElementById('man-auto')?.checked, cap: document.getElementById('cap-status')?.textContent, capActive: !document.getElementById('btn-cap-stop')?.disabled, consts: globalThis.__obRecoverPanel?.constState?.(), result: document.getElementById('man-result')?.textContent?.slice(0, 1200), records: document.getElementById('man-records')?.textContent?.slice(0, 800), rec: (document.getElementById('code-recovered')?.textContent || '').slice(0, 240) })");
+      st.diag = diag;
+      console.log('DIAG crypto-obf-case ' + JSON.stringify(diag).slice(0, 1000));
+      act('断点命中后不点还原按钮，等右栏自动刷新');
+      const KEY = 'k16-fixed-key-from-config-0123456789';
+      const IV = 'iv16-fixed-iv-xx';
+      const rec = await until(async () => {
+        const pz: any = await pn(PANES);
+        const text = String(pz?.rec ?? '');
+        return text.indexOf('parse(' + JSON.stringify(KEY) + ')') >= 0 && text.indexOf('parse(' + JSON.stringify(IV) + ')') >= 0 ? text : null;
+      }, 30000, 500);
+      const R = String(rec ?? '');
+      st.auto = { replaced: R.split('\n').filter((l) => /parse\(|keyText|ivText/.test(l)).map((l) => l.trim().slice(0, 160)) };
+      check('不点还原按钮，断点命中后右栏自动把混淆的 CryptoJS 调用换成值（key / iv）', !!rec && R.indexOf('parse(' + JSON.stringify(KEY) + ')') >= 0 && R.indexOf('parse(' + JSON.stringify(IV) + ')') >= 0 && R.indexOf('parse(_0x528173)') < 0 && R.indexOf('parse(_0x33afe2)') < 0, st.auto);
+      const t2: any = await pn("(() => { const pick = (id) => [...document.querySelectorAll('#' + id + ' td.line-code[data-inline]')].map((td) => ({ code: td.textContent.trim().slice(0, 70), tail: td.getAttribute('data-inline') })).filter((x) => x.tail.includes('（定值）')); return { left: pick('code-original'), right: pick('code-recovered') }; })()");
+      st.paused = t2;
+      check('混淆页断点时两栏的定值说明仍在', !!t2 && Array.isArray(t2.right) && t2.right.length >= 2 && Array.isArray(t2.left) && t2.left.length >= 2, t2);
+      act('继续运行，检查页面结果');
+      await ev(dsid, FE_RESUME, 5000);
+      const res = await until(async () => { const r = await ev(pageSid, 'window.__cResult', 3000); return typeof r === 'string' ? r : null; }, 10000);
+      check('混淆页页面结果与 node:vm 原始脚本一致', res === refResult, { page: res, vm: refResult });
     }
   } catch (e: any) {
     out.fatal = String(e && e.message ? e.message : e);
