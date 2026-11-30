@@ -4193,9 +4193,26 @@ async function runtimeForView(script) {
 }
 let viewSeq = 0;
 const viewSeqOf = /* @__PURE__ */ new WeakMap();
+const viewLog = [];
 async function refreshRestoredView(script, rt) {
   const seq = ++viewSeq;
   viewSeqOf.set(script, seq);
+  const logEntry = { seq, url: script.url, t0: Date.now(), plan: semanticPlanFor(script.url).length };
+  viewLog.push(logEntry);
+  if (viewLog.length > 60) viewLog.shift();
+  try {
+    const r = await refreshRestoredViewInner(script, seq, rt);
+    logEntry.t1 = Date.now();
+    logEntry.committed = r.committed;
+    logEntry.renames = r.view.semanticRenames?.length ?? 0;
+    return r;
+  } catch (e) {
+    logEntry.t1 = Date.now();
+    logEntry.error = String(e && e.message ? e.message : e).slice(0, 200);
+    throw e;
+  }
+}
+async function refreshRestoredViewInner(script, seq, rt) {
   const runtime = rt ?? await runtimeForView(script);
   const fixedUsed = fixedValuesFor(script);
   const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed });
@@ -4447,7 +4464,8 @@ function scheduleSemanticRefresh(url) {
   if (semanticRefresh) clearTimeout(semanticRefresh);
   semanticRefresh = setTimeout(() => {
     semanticRefresh = null;
-    for (const sc of scripts) if (sc.url === url && sc.recovered) void refreshRestoredView(sc).catch(() => {
+    for (const sc of scripts) if (sc.url === url && sc.recovered) void refreshRestoredView(sc).catch((e) => {
+      rtLog("warn", "变量命名的右栏刷新失败：" + String(e && e.message ? e.message : e));
     });
   }, 150);
 }
@@ -5973,6 +5991,24 @@ try {
 globalThis.__obRecoverPanel = {
   // Phase 5：当前的命名证据与计划（只含字段名、请求、长度与匹配方式，不含原值）
   semanticState: () => ({ snaps: pauseSnaps.length, wire: wireRequests.length, structural: [...structuralByUrl].map(([url, m]) => ({ url, list: [...m.values()] })), evidence: [...nameEvidenceByUrl].map(([url, m]) => ({ url, list: [...m.values()] })), plans: [...nameEvidenceByUrl.keys()].map((url) => ({ url, plan: semanticPlanFor(url) })) }),
+  /**
+   * 2026-11-30 诊断（用户：真实站点 _0x1c0044 不再改名 requestBody）：断点快照与记下的请求的形状，以及对象字段与请求正文顶层字段是否逐一相等。
+   * 只返回变量名、字段名、长度与布尔结果，不返回任何值（真实站点的值不离开面板）。
+   */
+  semanticDebug: () => {
+    const top = (w) => new Map(w.fields.filter((f) => (f.where === "body" || f.where === "form") && f.path === f.field).map((f) => [f.field, f.value]));
+    return {
+      snaps: pauseSnaps.map((s) => ({ id: s.id, url: s.url, vars: s.values.map((v) => ({ name: v.name, scope: v.scope, declStart: v.declStart, len: v.value.length, truncated: !!v.truncated, fields: v.fields ? Object.keys(v.fields) : void 0 })) })),
+      wire: wireRequests.map((w) => ({ label: w.label, fields: w.fields.map((f) => ({ where: f.where, path: f.path, len: f.value.length })) })),
+      compare: pauseSnaps.flatMap((s) => s.values.filter((v) => v.fields).flatMap((v) => wireRequests.map((w) => {
+        const t = top(w);
+        return { snap: s.id, name: v.name, request: w.label, fields: Object.entries(v.fields).map(([k, x]) => ({ k, inWire: t.has(k), equal: t.get(k) === x, len: x.length, wireLen: t.has(k) ? t.get(k).length : null })) };
+      }))),
+      scalarHits: pauseSnaps.flatMap((s) => s.values.filter((v) => !v.fields && v.value.length >= 8).flatMap((v) => wireRequests.flatMap((w) => w.fields.filter((f) => f.value === v.value).map((f) => ({ snap: s.id, name: v.name, request: w.label, where: f.where, path: f.path })))))
+    };
+  },
+  /** 还原视图每次重算的记录（诊断用） */
+  viewLog: () => viewLog.map((x) => ({ ...x })),
   /** 断点跳转的诊断记录（只读） */
   getPauseDebug() {
     return [...pauseDebug];

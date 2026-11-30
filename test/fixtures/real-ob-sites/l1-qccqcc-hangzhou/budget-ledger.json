@@ -3,8 +3,8 @@
   "siteId": "l1-qccqcc-hangzhou",
   "unit": "page navigation (original counting rule, unchanged)",
   "budget": 100,
-  "used": 26,
-  "remaining": 74,
+  "used": 28,
+  "remaining": 72,
   "entries": [
     {
       "id": "l1-report-runs",
@@ -76,6 +76,15 @@
       "recordedBy": "runner",
       "stop": "completed-with-anomalies",
       "evidenceFile": "run-20261128T0454Z/observed/raw-run.j-20261128-06.json"
+    },
+    {
+      "id": "x-probe-x-20261130-01",
+      "units": 2,
+      "source": "written by scripts/p47-x-real-probe.ts at the end of the run from its own counters: pageLoads 1, clicks 1",
+      "recordedBy": "runner",
+      "stop": null,
+      "evidenceFile": "run-20261128T0454Z/observed/x-probe.x-20261130-01.json",
+      "approvedBy": "user 2026-11-30: 同意授权 (max 2 units)"
     }
   ],
   "plannedNextRun": {
