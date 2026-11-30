@@ -2049,12 +2049,60 @@ function globalRoot(p, name) {
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 function isFixedBinding(b) {
   if (!b.constant || b.kind === "param" || b.scope.path.isProgram()) return false;
+  if (evalMayWrite(b.scope.block, b.identifier.name)) return false;
   const fn = b.scope.getFunctionParent()?.path;
   if (!fn) return false;
   const p = fn.parentPath;
   if (p?.isCallExpression() && p.node.callee === fn.node) return true;
   if (p?.isMemberExpression() && p.node.object === fn.node && libExports.isIdentifier(p.node.property) && ["call", "apply"].includes(p.node.property.name) && p.parentPath?.isCallExpression() && p.parentPath.node.callee === p.node) return true;
   return false;
+}
+const evalScanCache = /* @__PURE__ */ new WeakMap();
+function evalMayWrite(block, name) {
+  let r = evalScanCache.get(block);
+  if (!r) {
+    const res = { unknown: false, written: /* @__PURE__ */ new Set() };
+    libExports.traverseFast(block, (n) => {
+      if (res.unknown) return;
+      if (libExports.isWithStatement(n)) {
+        res.unknown = true;
+        return;
+      }
+      if (!libExports.isCallExpression(n) || !libExports.isIdentifier(n.callee, { name: "eval" })) return;
+      if (n.arguments.length !== 1 || !libExports.isStringLiteral(n.arguments[0])) {
+        res.unknown = true;
+        return;
+      }
+      let inner;
+      try {
+        inner = parseCode(n.arguments[0].value);
+      } catch {
+        res.unknown = true;
+        return;
+      }
+      traverse$3(inner, {
+        Program(q) {
+          for (const [k, ib] of Object.entries(q.scope.bindings)) if (ib.kind === "var" || ib.kind === "hoisted") res.written.add(k);
+        },
+        WithStatement() {
+          res.unknown = true;
+        },
+        CallExpression(q) {
+          if (libExports.isIdentifier(q.node.callee, { name: "eval" })) res.unknown = true;
+        },
+        "AssignmentExpression|UpdateExpression"(q) {
+          const target = q.isAssignmentExpression() ? q.node.left : q.node.argument;
+          for (const k of Object.keys(libExports.getBindingIdentifiers(target))) {
+            const ib = q.scope.getBinding(k);
+            if (!ib || ib.scope.path.isProgram()) res.written.add(k);
+          }
+        }
+      });
+    });
+    r = res;
+    evalScanCache.set(block, r);
+  }
+  return r.unknown || r.written.has(name);
 }
 function apiRoleNames(ast, toOriginal) {
   const got = /* @__PURE__ */ new Map();
@@ -2380,6 +2428,8 @@ async function buildRestoredView(script, dry, opts = {}) {
             const declStmt = b.path.parentPath?.isVariableDeclaration() ? b.path.parentPath : null;
             const afterDecl = (p) => {
               if (!declStmt || typeof declStmt.listKey !== "string") return false;
+              const later = p.findParent((x) => x.parentPath === declStmt && x.listKey === "declarations");
+              if (later && typeof later.key === "number" && later.key > b.path.key) return true;
               const holder = p.findParent((x) => x.parentPath === declStmt.parentPath && x.listKey === declStmt.listKey);
               return !!holder && typeof holder.key === "number" && holder.key > declStmt.key;
             };
@@ -2392,8 +2442,8 @@ async function buildRestoredView(script, dry, opts = {}) {
               if (fn && fn.scope !== declFn) {
                 let top = fn;
                 while (top.getFunctionParent() && top.getFunctionParent().scope !== declFn) top = top.getFunctionParent();
-                safe = !top.isFunctionDeclaration() && top.node.start > declEnd && afterDecl(top);
-              } else safe = rn.start > declEnd && afterDecl(r) && !r.findParent((x) => x.isLoop() && x.node.start < declEnd);
+                safe = !top.isFunctionDeclaration() && afterDecl(top);
+              } else safe = afterDecl(r) && !r.findParent((x) => x.isLoop() && x.node.start < declEnd);
               if (!safe) continue;
               r.replaceWith(f.kind === "number" ? libExports.numericLiteral(Number(f.value)) : libExports.stringLiteral(f.value));
               count++;

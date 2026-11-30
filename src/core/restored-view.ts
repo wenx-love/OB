@@ -268,6 +268,10 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
             const declStmt = b.path.parentPath?.isVariableDeclaration() ? b.path.parentPath : null;
             const afterDecl = (p: any): boolean => {
               if (!declStmt || typeof declStmt.listKey !== 'string') return false;
+              // 同一条 var 语句里写在后面的声明项：声明项从左到右执行，走到那一项时这个变量已经赋了值
+              // （2026-11-30 用户：qccqcc 的 var _0x528173 = …, _0x33afe2 = …, …, _0x5c446b = function () { …_0x528173… } 没有替换）
+              const later = p.findParent((x: any) => x.parentPath === declStmt && x.listKey === 'declarations');
+              if (later && typeof later.key === 'number' && later.key > (b.path.key as number)) return true;
               const holder = p.findParent((x: any) => x.parentPath === declStmt.parentPath && x.listKey === declStmt.listKey);
               return !!holder && typeof holder.key === 'number' && holder.key > (declStmt.key as number);
             };
@@ -282,8 +286,8 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
                 let top = fn;
                 while (top.getFunctionParent() && top.getFunctionParent()!.scope !== declFn) top = top.getFunctionParent()!;
                 // 函数声明会被提升，写在后面也可能在赋值前被调用：不换；函数表达式要写在声明之后
-                safe = !top.isFunctionDeclaration() && (top.node.start as number) > declEnd && afterDecl(top);
-              } else safe = rn.start > declEnd && afterDecl(r) && !r.findParent((x: any) => x.isLoop() && (x.node.start as number) < declEnd);
+                safe = !top.isFunctionDeclaration() && afterDecl(top);
+              } else safe = afterDecl(r) && !r.findParent((x: any) => x.isLoop() && (x.node.start as number) < declEnd);
               if (!safe) continue;
               r.replaceWith(f.kind === 'number' ? t.numericLiteral(Number(f.value)) : t.stringLiteral(f.value));
               count++;

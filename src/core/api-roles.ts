@@ -14,6 +14,7 @@ import * as t from '@babel/types';
 import type { NodePath, Binding } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
+import { parseCode } from './parser.js';
 
 export interface ApiRoleItem {
   /** 声明在原文里的偏移 */
@@ -62,12 +63,47 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
  */
 export function isFixedBinding(b: Binding): boolean {
   if (!b.constant || b.kind === 'param' || b.scope.path.isProgram()) return false;
+  if (evalMayWrite(b.scope.block, b.identifier.name)) return false;
   const fn = b.scope.getFunctionParent()?.path;
   if (!fn) return false;
   const p = fn.parentPath;
   if (p?.isCallExpression() && p.node.callee === fn.node) return true;
   if (p?.isMemberExpression() && p.node.object === fn.node && t.isIdentifier(p.node.property) && ['call', 'apply'].includes(p.node.property.name) && p.parentPath?.isCallExpression() && p.parentPath.node.callee === p.node) return true;
   return false;
+}
+
+/**
+ * 2026-11-30：作用域分析看不到 eval 字符串里的代码。所在函数（含嵌套函数）里有直接 eval 时：
+ * 实参不是字符串字面量、字符串解析失败、字符串里还有 eval / with，或者有 with 语句——执行的代码未知，按「可能改写」处理；
+ * 字符串字面量里顶层声明了这个名字（var / function 会泄漏到调用处），或对它赋值、自增（字符串里没有自己的同名绑定）——会改写。
+ * 结果按函数节点缓存（同一个函数里的多个变量共用一次扫描）。
+ */
+const evalScanCache = new WeakMap<t.Node, { unknown: boolean; written: Set<string> }>();
+function evalMayWrite(block: t.Node, name: string): boolean {
+  let r = evalScanCache.get(block);
+  if (!r) {
+    const res = { unknown: false, written: new Set<string>() };
+    t.traverseFast(block, (n: any) => {
+      if (res.unknown) return;
+      if (t.isWithStatement(n)) { res.unknown = true; return; }
+      if (!t.isCallExpression(n) || !t.isIdentifier(n.callee, { name: 'eval' })) return;
+      if (n.arguments.length !== 1 || !t.isStringLiteral(n.arguments[0])) { res.unknown = true; return; }
+      let inner: File;
+      try { inner = parseCode((n.arguments[0] as t.StringLiteral).value) as File; } catch { res.unknown = true; return; }
+      traverse(inner as any, {
+        Program(q: any) { for (const [k, ib] of Object.entries(q.scope.bindings) as any) if (ib.kind === 'var' || ib.kind === 'hoisted') res.written.add(k); },
+        WithStatement() { res.unknown = true; },
+        CallExpression(q: any) { if (t.isIdentifier(q.node.callee, { name: 'eval' })) res.unknown = true; },
+        'AssignmentExpression|UpdateExpression'(q: any) {
+          const target = q.isAssignmentExpression() ? q.node.left : q.node.argument;
+          for (const k of Object.keys(t.getBindingIdentifiers(target))) { const ib = q.scope.getBinding(k); if (!ib || ib.scope.path.isProgram()) res.written.add(k); }
+        },
+      } as any);
+    });
+    r = res;
+    evalScanCache.set(block, r);
+  }
+  return r.unknown || r.written.has(name);
 }
 
 /**
