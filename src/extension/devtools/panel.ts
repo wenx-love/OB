@@ -21,7 +21,7 @@ import { initManualPanel, type ManualPanel } from './manual-panel.js';
 import { lineStartOffsets } from '../../core/generator.js';
 import { highlightLines, highlightLinesFrom, HIGHLIGHT_START } from './highlight.js';
 import { startDrag } from './drag-shield.js';
-import { recordFieldObservations, observedConstantFields, type FieldObservation, type ObservedField } from '../../core/observed-fields.js';
+import { recordFieldObservations, observedConstantFields, OBSERVED_MIN_PAUSES, OBSERVED_MIN_LENGTH, type FieldObservation, type ObservedField } from '../../core/observed-fields.js';
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
 import { DecoderAnalysisClient, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { makeScope, type ScopeSummary } from '../debugger/capture-scope.js';
@@ -956,9 +956,30 @@ function recordPauseValues(url: string, data: { values: ResolvedPauseValue[]; st
   if (typeof data.pause === 'number') {
     let acc = fieldObsByUrl.get(url);
     if (!acc) { acc = new Map(); fieldObsByUrl.set(url, acc); }
+    // 记下这次之前的状态，好在 Runtime 日志里说清楚每个候选字段走到了哪一步（2026-11-30 用户真机没看到常量，过程要看得见）
+    const before = new Map<string, { pauses: number; conflict: boolean }>();
+    for (const [k, e] of acc) before.set(k, { pauses: e.pauses.size, conflict: e.conflict });
     recordFieldObservations(acc, data.pause, data.values);
-    const key = observedFieldsFor(url).map((f) => f.declStart + '|' + f.field + '|' + f.pauses).join(',');
+    const qualified = observedFieldsFor(url);
+    const key = qualified.map((f) => f.declStart + '|' + f.field + '|' + f.pauses).join(',');
     if (key !== (observedKeyByUrl.get(url) ?? '')) { observedKeyByUrl.set(url, key); scheduleSemanticRefresh(url); }
+    const nameAt = new Map<number, string>();
+    for (const v of data.values) nameAt.set(v.declStart, v.name);
+    const label = (e: FieldObservation) => (nameAt.get(e.declStart) ?? '?') + '.' + e.field;
+    const candidate = (e: FieldObservation) => e.value.length >= OBSERVED_MIN_LENGTH && !/^-?\d+(\.\d+)?$/.test(e.value) && e.value !== 'true' && e.value !== 'false';
+    const firstSeen: string[] = [];
+    const nowQualified: string[] = [];
+    const nowConflict: string[] = [];
+    for (const [k, e] of acc) {
+      if (!candidate(e) || !nameAt.has(e.declStart)) continue;
+      const b0 = before.get(k);
+      if (e.conflict && !(b0 && b0.conflict)) nowConflict.push(label(e));
+      else if (!e.conflict && e.pauses.size >= OBSERVED_MIN_PAUSES && (!b0 || b0.pauses < OBSERVED_MIN_PAUSES)) nowQualified.push(label(e) + ' = ' + JSON.stringify(e.value.length > 60 ? e.value.slice(0, 60) + '…' : e.value));
+      else if (!b0 && e.pauses.size === 1) firstSeen.push(label(e));
+    }
+    if (nowQualified.length) rtLog('info', '对象字段：' + nowQualified.slice(0, 6).join('、') + (nowQualified.length > 6 ? ' 等 ' + nowQualified.length + ' 个' : '') + ' 在 ' + OBSERVED_MIN_PAUSES + ' 次以上的暂停里读到相同的值，右栏换成常量（所在函数里给它赋过值的除外）');
+    if (nowConflict.length) rtLog('info', '对象字段：' + nowConflict.slice(0, 6).join('、') + (nowConflict.length > 6 ? ' 等' : '') + ' 这次读到的值与之前不同，不当作常量');
+    if (firstSeen.length) rtLog('info', '对象字段：' + firstSeen.slice(0, 6).join('、') + (firstSeen.length > 6 ? ' 等 ' + firstSeen.length + ' 个' : '') + ' 第一次读到；同一处再命中一次、值相同就换成常量（刷新页面会重新计数）');
   }
   const values = data.values;
   let st = structuralByUrl.get(url);

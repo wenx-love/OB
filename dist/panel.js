@@ -4949,12 +4949,32 @@ function recordPauseValues(url, data) {
       acc = /* @__PURE__ */ new Map();
       fieldObsByUrl.set(url, acc);
     }
+    const before = /* @__PURE__ */ new Map();
+    for (const [k, e] of acc) before.set(k, { pauses: e.pauses.size, conflict: e.conflict });
     recordFieldObservations(acc, data.pause, data.values);
-    const key = observedFieldsFor(url).map((f) => f.declStart + "|" + f.field + "|" + f.pauses).join(",");
+    const qualified = observedFieldsFor(url);
+    const key = qualified.map((f) => f.declStart + "|" + f.field + "|" + f.pauses).join(",");
     if (key !== (observedKeyByUrl.get(url) ?? "")) {
       observedKeyByUrl.set(url, key);
       scheduleSemanticRefresh(url);
     }
+    const nameAt = /* @__PURE__ */ new Map();
+    for (const v of data.values) nameAt.set(v.declStart, v.name);
+    const label = (e) => (nameAt.get(e.declStart) ?? "?") + "." + e.field;
+    const candidate = (e) => e.value.length >= OBSERVED_MIN_LENGTH && !/^-?\d+(\.\d+)?$/.test(e.value) && e.value !== "true" && e.value !== "false";
+    const firstSeen = [];
+    const nowQualified = [];
+    const nowConflict = [];
+    for (const [k, e] of acc) {
+      if (!candidate(e) || !nameAt.has(e.declStart)) continue;
+      const b0 = before.get(k);
+      if (e.conflict && !(b0 && b0.conflict)) nowConflict.push(label(e));
+      else if (!e.conflict && e.pauses.size >= OBSERVED_MIN_PAUSES && (!b0 || b0.pauses < OBSERVED_MIN_PAUSES)) nowQualified.push(label(e) + " = " + JSON.stringify(e.value.length > 60 ? e.value.slice(0, 60) + "…" : e.value));
+      else if (!b0 && e.pauses.size === 1) firstSeen.push(label(e));
+    }
+    if (nowQualified.length) rtLog("info", "对象字段：" + nowQualified.slice(0, 6).join("、") + (nowQualified.length > 6 ? " 等 " + nowQualified.length + " 个" : "") + " 在 " + OBSERVED_MIN_PAUSES + " 次以上的暂停里读到相同的值，右栏换成常量（所在函数里给它赋过值的除外）");
+    if (nowConflict.length) rtLog("info", "对象字段：" + nowConflict.slice(0, 6).join("、") + (nowConflict.length > 6 ? " 等" : "") + " 这次读到的值与之前不同，不当作常量");
+    if (firstSeen.length) rtLog("info", "对象字段：" + firstSeen.slice(0, 6).join("、") + (firstSeen.length > 6 ? " 等 " + firstSeen.length + " 个" : "") + " 第一次读到；同一处再命中一次、值相同就换成常量（刷新页面会重新计数）");
   }
   const values = data.values;
   let st = structuralByUrl.get(url);
