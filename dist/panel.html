@@ -132,16 +132,16 @@
 
           <!-- Decoder Discovery -->
           <section class='dock-pane' data-pane='decoder' hidden>
-            <div class='pane-bar'>
-              <span class='pane-title'>🔍 Decoder Discovery</span>
+            <div class='pane-bar dec-bar'>
+              <span class='dec-desc'>自动找出页面脚本里的字符串解码函数和调用位置，断点命中后据此自动解码</span>
+              <div class='decoder-stats'>
+                <div class='dec-stat'><span class='label'>脚本总数:</span> <span id='dec-total'>0</span></div>
+                <div class='dec-stat'><span class='label'>已分析:</span> <span id='dec-analyzed'>0</span></div>
+                <div class='dec-stat'><span class='label'>候选解码器:</span> <span id='dec-candidates'>0</span></div>
+                <div class='dec-stat'><span class='label'>高可信度:</span> <span id='dec-high'>0</span></div>
+                <div class='dec-stat'><span class='label'>调用位置:</span> <span id='dec-calls'>0</span></div>
+              </div>
               <button id='btn-refresh-discovery' class='btn btn-sm'>刷新</button>
-            </div>
-            <div class='decoder-stats'>
-              <div class='dec-stat'><span class='label'>脚本总数:</span> <span id='dec-total'>0</span></div>
-              <div class='dec-stat'><span class='label'>已分析:</span> <span id='dec-analyzed'>0</span></div>
-              <div class='dec-stat'><span class='label'>候选解码器:</span> <span id='dec-candidates'>0</span></div>
-              <div class='dec-stat'><span class='label'>高可信度:</span> <span id='dec-high'>0</span></div>
-              <div class='dec-stat'><span class='label'>调用位置:</span> <span id='dec-calls'>0</span></div>
             </div>
             <div id='decoder-list' class='decoder-list'>
               <div class='empty-state'>连接后自动发现解码函数...</div>
