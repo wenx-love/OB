@@ -1,4 +1,4 @@
-import { _ as _traverse, l as libExports$1, a as libExports$2, p as parseCode, r as requireLib, g as getDefaultExportFromCjs } from "./parser-DKIpJGbN.js";
+import { _ as _traverse, l as libExports$1, a as libExports$2, p as parseCode, r as requireLib, g as getDefaultExportFromCjs, b as requireNodes } from "./parser-BkVF2QPK.js";
 const traverse$3 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function entryPositionOf(fn) {
   if (!libExports$1.isBlockStatement(fn.body) || !fn.body.loc) return null;
@@ -2677,7 +2677,24 @@ function applySemanticNames(ast, plan, toOriginal) {
   }
   return out;
 }
+var nodesExports = requireNodes();
 const generate = typeof _generate === "function" ? _generate : _generate.default;
+{
+  const infos = nodesExports.generatorInfosMap;
+  const seq = infos?.get("SequenceExpression");
+  if (seq && typeof seq[0] === "function") {
+    const original = seq[0];
+    seq[0] = function(node, parent) {
+      const inForHead = !!parent && (parent.type === "ForStatement" || parent.type === "ForInStatement" || parent.type === "ForOfStatement");
+      const thisIdiom = node.expressions?.length === 2 && node.expressions[0].type === "NumericLiteral";
+      if (inForHead || thisIdiom || !node.expressions || node.expressions.length < 2 || typeof this.printList !== "function") return original.call(this, node, parent);
+      this.printList(node.expressions, false, false, true, function(occurrenceCount, last) {
+        this.tokenChar(44, occurrenceCount);
+        if (!last) this.newline(1);
+      });
+    };
+  }
+}
 function generateCode(ast, options = {}) {
   const { comments = true, indent = "  " } = options;
   const result = generate(ast, {

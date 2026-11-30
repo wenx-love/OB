@@ -1,7 +1,34 @@
 import _generate from '@babel/generator';
 import type { File } from '@babel/types';
+import * as generatorNodes from '@babel/generator/lib/nodes.js';
 
 const generate = (typeof _generate === 'function' ? _generate : (_generate as any).default) as typeof _generate;
+
+/**
+ * 2026-11-30 用户：「把逗号表达式每一项放一行」。像 Chrome Sources 的格式化那样，`a(), b(), c()` 写成
+ *   a(),
+ *     b(),
+ *     c()
+ * 后面各项比语句多缩进一级。for (…; …; …) 头部里的保持一行。只改换行和缩进，不增删任何记号；紧凑模式下换行照常变成空格。
+ * Babel 7.29 按节点类型从 generatorInfosMap 取打印函数（以 printMethod.bind(printer, node, parent) 调用），这里替换逗号表达式的那一个。
+ */
+{
+  const infos: Map<string, any[]> | undefined = (generatorNodes as any).generatorInfosMap;
+  const seq = infos?.get('SequenceExpression');
+  if (seq && typeof seq[0] === 'function') {
+    const original = seq[0];
+    seq[0] = function (this: any, node: any, parent: any) {
+      const inForHead = !!parent && (parent.type === 'ForStatement' || parent.type === 'ForInStatement' || parent.type === 'ForOfStatement');
+      // (0, obj.m)(…) / (0, eval)(…)：改变 this 或间接调用的惯用写法，保持一行
+      const thisIdiom = node.expressions?.length === 2 && node.expressions[0].type === 'NumericLiteral';
+      if (inForHead || thisIdiom || !node.expressions || node.expressions.length < 2 || typeof this.printList !== 'function') return original.call(this, node, parent);
+      this.printList(node.expressions, false, false, true, function (this: any, occurrenceCount: number, last: boolean) {
+        this.tokenChar(44, occurrenceCount);
+        if (!last) this.newline(1);
+      });
+    };
+  }
+}
 
 export interface GenerateOptions {
   /** 是否保留注释（默认 true） */

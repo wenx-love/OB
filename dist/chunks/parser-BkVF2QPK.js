@@ -43326,6 +43326,7 @@ function parseCode(code, options2) {
 export {
   _traverse as _,
   libExports as a,
+  requireNodes as b,
   getDefaultExportFromCjs as g,
   libExports$1 as l,
   parseCode as p,
