@@ -2463,6 +2463,8 @@ function noopPanel() {
     },
     getCaptures: () => [],
     onScriptAnalyzed() {
+    },
+    clearRecords() {
     }
   };
 }
@@ -3395,14 +3397,17 @@ function initManualPanel(ctx) {
     scopesEl.hidden = true;
     renderCallSites();
   });
-  btnClear?.addEventListener("click", () => {
+  function clearRecords() {
     table.clear();
     records.length = 0;
+    cachePlans.clear();
+    sandboxPlans.clear();
     renderRecords();
     setResult("");
     ctx.getPort()?.postMessage({ type: "manual-capture-clear", tabId: ctx.tabId });
     ctx.onCapturesChanged();
-  });
+  }
+  btnClear?.addEventListener("click", clearRecords);
   modeSel.addEventListener("change", () => {
     const next = modeSel.value === "auto" ? "auto" : "manual";
     ctx.getPort()?.postMessage({ type: "capture-set-mode", tabId: ctx.tabId, mode: next });
@@ -3419,7 +3424,8 @@ function initManualPanel(ctx) {
     syncMode,
     onRecord,
     getCaptures: () => Array.from(table.values()),
-    onScriptAnalyzed
+    onScriptAnalyzed,
+    clearRecords
   };
 }
 const KEYWORDS = /* @__PURE__ */ new Set([
@@ -4173,6 +4179,62 @@ function selectScript(script, li) {
   btnRecover.disabled = false;
   btnCopyOriginal.disabled = false;
 }
+const btnClearSite = document.getElementById("btn-clear-site-cache");
+const clearSiteMsg = document.getElementById("clear-site-cache-msg");
+const CLEAR_SITE_LABEL = "清理这个网站的缓存";
+let clearSiteArmed = null;
+async function clearSiteCache() {
+  const keys = [await getCacheKey(), await lastPickKey()];
+  await chrome.storage.local.remove(keys);
+  const origin = keys[0].replace("ob_recover_scripts_", "");
+  clearSemanticEvidence();
+  evalEvidenceByUrl.clear();
+  capTable.clear();
+  capExpanded.clear();
+  capStabilityFull = [];
+  capDryrunEl.hidden = true;
+  rtPort?.postMessage({ type: "capture-clear", tabId: inspectedTabId });
+  manualPanel?.clearRecords();
+  for (const s of scripts) {
+    s.recovered = void 0;
+    s.transforms = void 0;
+    s.stats = void 0;
+    for (const k of ["_recoveredOrigins", "_semanticRenames", "_conditionTexts", "_cryptoConstants"]) delete s[k];
+  }
+  userPicked = false;
+  if (activeScript) selectScript(activeScript);
+  scheduleCapRender();
+  rtLog("info", "已清理 " + origin + " 的插件缓存");
+  return "已清理 " + origin + " 的插件缓存：保存的脚本与还原结果、上次选中的文件，以及这次取得的解码值、断点值和请求证据。页面当前加载的脚本仍在列表里，下次断点或点「还原」会重新生成。";
+}
+btnClearSite?.addEventListener("click", async () => {
+  if (!clearSiteArmed) {
+    btnClearSite.textContent = "再点一次确认清理";
+    clearSiteArmed = setTimeout(() => {
+      clearSiteArmed = null;
+      btnClearSite.textContent = CLEAR_SITE_LABEL;
+    }, 4e3);
+    return;
+  }
+  clearTimeout(clearSiteArmed);
+  clearSiteArmed = null;
+  btnClearSite.textContent = CLEAR_SITE_LABEL;
+  btnClearSite.disabled = true;
+  try {
+    const msg = await clearSiteCache();
+    if (clearSiteMsg) {
+      clearSiteMsg.textContent = msg;
+      clearSiteMsg.hidden = false;
+    }
+  } catch (e) {
+    if (clearSiteMsg) {
+      clearSiteMsg.textContent = "清理失败：" + String(e && e.message ? e.message : e);
+      clearSiteMsg.hidden = false;
+    }
+  } finally {
+    btnClearSite.disabled = false;
+  }
+});
 (async () => {
   if (scripts.length === 0) {
     await loadScriptsFromCache();

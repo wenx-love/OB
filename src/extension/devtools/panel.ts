@@ -331,6 +331,57 @@ function selectScript(script: Script, li?: HTMLElement): void {
   btnCopyOriginal.disabled = false;
 }
 
+// ── 设置页：清理这个网站的缓存（2026-11-30 用户要求） ──
+// 插件为当前网站（location.origin）保存的：脚本列表与还原结果、上次选中的文件；以及这次会话里为它取得的解码值、断点值、请求证据。
+// 不动浏览器自己的缓存与 Cookie，也不动其他网站的记录。点两次才执行（第一次只变成「再点一次确认」，4 秒后复原）。
+const btnClearSite = document.getElementById('btn-clear-site-cache') as HTMLButtonElement | null;
+const clearSiteMsg = document.getElementById('clear-site-cache-msg') as HTMLElement | null;
+const CLEAR_SITE_LABEL = '清理这个网站的缓存';
+let clearSiteArmed: ReturnType<typeof setTimeout> | null = null;
+async function clearSiteCache(): Promise<string> {
+  const keys = [await getCacheKey(), await lastPickKey()];
+  await chrome.storage.local.remove(keys);
+  const origin = keys[0].replace('ob_recover_scripts_', '');
+  // 这次会话里取得的值与证据
+  clearSemanticEvidence();
+  evalEvidenceByUrl.clear();
+  capTable.clear();
+  capExpanded.clear();
+  capStabilityFull = [];
+  capDryrunEl.hidden = true;
+  rtPort?.postMessage({ type: 'capture-clear', tabId: inspectedTabId });
+  manualPanel?.clearRecords();
+  // 还原结果：脚本本身（页面当前加载的）保留，右栏回到未还原
+  for (const s of scripts) {
+    s.recovered = undefined; s.transforms = undefined; s.stats = undefined;
+    for (const k of ['_recoveredOrigins', '_semanticRenames', '_conditionTexts', '_cryptoConstants']) delete (s as any)[k];
+  }
+  userPicked = false;
+  if (activeScript) selectScript(activeScript);
+  scheduleCapRender();
+  rtLog('info', '已清理 ' + origin + ' 的插件缓存');
+  return '已清理 ' + origin + ' 的插件缓存：保存的脚本与还原结果、上次选中的文件，以及这次取得的解码值、断点值和请求证据。页面当前加载的脚本仍在列表里，下次断点或点「还原」会重新生成。';
+}
+btnClearSite?.addEventListener('click', async () => {
+  if (!clearSiteArmed) {
+    btnClearSite.textContent = '再点一次确认清理';
+    clearSiteArmed = setTimeout(() => { clearSiteArmed = null; btnClearSite.textContent = CLEAR_SITE_LABEL; }, 4000);
+    return;
+  }
+  clearTimeout(clearSiteArmed);
+  clearSiteArmed = null;
+  btnClearSite.textContent = CLEAR_SITE_LABEL;
+  btnClearSite.disabled = true;
+  try {
+    const msg = await clearSiteCache();
+    if (clearSiteMsg) { clearSiteMsg.textContent = msg; clearSiteMsg.hidden = false; }
+  } catch (e: any) {
+    if (clearSiteMsg) { clearSiteMsg.textContent = '清理失败：' + String(e && e.message ? e.message : e); clearSiteMsg.hidden = false; }
+  } finally {
+    btnClearSite.disabled = false;
+  }
+});
+
 // ── 初始化：尝试从缓存加载 ──
 
 (async () => {

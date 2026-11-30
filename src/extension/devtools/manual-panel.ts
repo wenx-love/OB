@@ -79,6 +79,8 @@ export interface ManualPanel {
   getCaptures(): DecoderCapture[];
   /** 某个脚本的静态分析刚完成：若断点正停在它里面、当时因为没有分析结果没能解码，现在补上 */
   onScriptAnalyzed(scriptId: string): void;
+  /** 设置页「清理这个网站的缓存」：清掉手动断点取得的值（不改变当前的暂停状态） */
+  clearRecords(): void;
 }
 
 interface CallSiteChoice {
@@ -112,6 +114,7 @@ function noopPanel(): ManualPanel {
     onRecord() {},
     getCaptures: () => [],
     onScriptAnalyzed() {},
+    clearRecords() {},
   };
 }
 
@@ -1077,14 +1080,17 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     scopesEl!.hidden = true;
     renderCallSites();
   });
-  btnClear?.addEventListener('click', () => {
+  function clearRecords(): void {
     table.clear();
     records.length = 0;
+    cachePlans.clear();
+    sandboxPlans.clear();
     renderRecords();
     setResult('');
     ctx.getPort()?.postMessage({ type: 'manual-capture-clear', tabId: ctx.tabId });
     ctx.onCapturesChanged();
-  });
+  }
+  btnClear?.addEventListener('click', clearRecords);
   modeSel.addEventListener('change', () => {
     const next: PanelMode = modeSel!.value === 'auto' ? 'auto' : 'manual';
     ctx.getPort()?.postMessage({ type: 'capture-set-mode', tabId: ctx.tabId, mode: next });
@@ -1104,5 +1110,6 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     onRecord,
     getCaptures: () => Array.from(table.values()),
     onScriptAnalyzed,
+    clearRecords,
   };
 }
