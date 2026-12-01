@@ -237,6 +237,28 @@ async function main(): Promise<void> {
         }
         await ev(dsid, SHOW);
         await sleep(400);
+        // 2026-12-01 用户：左栏右键「定位到还原后代码」、右栏右键「定位到原始代码」：目标行高亮并在中间
+        for (const [fromId, toId, needle, item, wantRow, wantSel] of [
+          ['code-original', 'code-recovered', '_0x37c213.baseURL + _0x37c213.url', 'ctx-to-recovered', /var full = /, null],
+          ['code-recovered', 'code-original', 'var tag', 'ctx-to-original', /var tag = _0x37c213\.method;/, 'var tag'],
+        ] as [string, string, string, string, RegExp, string | null][]) {
+          const at: any = await pn(SELECT_IN(fromId, needle));
+          await pn(`(() => { const pre = document.getElementById('${toId}'); pre.scrollTop = 0; return 1; })()`);
+          const menu: any = await pn(`(() => { const pre = document.getElementById('${fromId}'); pre.dispatchEvent(new MouseEvent('contextmenu', { clientX: ${at ? at.x : 0}, clientY: ${at ? at.y : 0}, bubbles: true, cancelable: true })); const m = document.getElementById('context-menu'); return Array.from(m.querySelectorAll('.context-item')).filter((x) => !x.hidden).map((x) => x.textContent); })()`);
+          await pn(`(() => { document.getElementById('${item}').click(); return 1; })()`);
+          await sleep(500);
+          const res: any = await pn(`(() => {
+            const pre = document.getElementById('${toId}');
+            const row = pre.querySelector('tr.code-row.jump-line');
+            if (!row) return { row: null };
+            const pr = pre.getBoundingClientRect(); const rr = row.getBoundingClientRect();
+            const ratio = Math.round(((rr.top + rr.height / 2) - pr.top) / pre.clientHeight * 100) / 100;
+            const sel = getSelection();
+            return { row: (row.cells[1].textContent || '').trim().slice(0, 80), ratio, selected: sel && sel.rangeCount && pre.contains(sel.anchorNode) ? sel.toString() : null };
+          })()`);
+          const oneItem = fromId === 'code-original' ? menu.some((x: string) => /定位到还原后代码/.test(x)) && !menu.some((x: string) => /定位到原始代码/.test(x)) : menu.some((x: string) => /定位到原始代码/.test(x)) && !menu.some((x: string) => /定位到还原后代码/.test(x));
+          check('右键「' + (fromId === 'code-original' ? '定位到还原后代码' : '定位到原始代码') + '」：对应行高亮、在中间' + (wantSel ? '、选中同样的文字' : ''), oneItem && !!res && typeof res.row === 'string' && wantRow.test(res.row) && res.ratio > 0.3 && res.ratio < 0.7 && (!wantSel || res.selected === wantSel), { menu, res });
+        }
         // 2026-12-01 用户：选中后按 / 自动搜索选中的，不要立刻跳到第一个
         const slash: any = await pn(`(() => {
           const word = '_0x37c213';

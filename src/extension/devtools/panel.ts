@@ -1544,7 +1544,7 @@ function revealOffset(sc: Script, offset: number): { left: boolean; right: boole
   const rightLine = typeof sc.recovered === 'string' ? lineForOffset(s._recoveredOrigins, offset) : -1;
   return { left: flashRow(codeOriginal, leftLine), right: flashRow(codeRecovered, rightLine) };
 }
-function flashRow(pre: HTMLPreElement, line: number): boolean {
+function flashRow(pre: HTMLPreElement, line: number, sticky = false): boolean {
   if (line < 0) return false;
   revealLine(pre, line);
   const row = pre.querySelector<HTMLElement>(`tr.code-row[data-ln="${line}"]`);
@@ -1552,8 +1552,13 @@ function flashRow(pre: HTMLPreElement, line: number): boolean {
   pre.querySelectorAll('tr.code-row.jump-line').forEach((r) => r.classList.remove('jump-line'));
   row.classList.add('jump-line');
   scrollRowToCenter(pre, row);
-  setTimeout(() => row.classList.remove('jump-line'), 2500);
+  // sticky：一直高亮，直到在这一栏里点一下（两栏互相定位用）；否则闪 2.5 秒
+  if (!sticky) setTimeout(() => row.classList.remove('jump-line'), 2500);
   return true;
+}
+// 在代码栏里按下鼠标：清掉这一栏的定位高亮
+for (const pre of [codeOriginal, codeRecovered]) {
+  pre.addEventListener('mousedown', () => { pre.querySelectorAll('tr.code-row.jump-line').forEach((r) => r.classList.remove('jump-line')); });
 }
 /** 定位到函数定义：在别的脚本里就先切过去，等左栏换好再滚。返回不能跳的原因（能跳返回空字符串） */
 async function jumpToFunction(loc: FnLoc): Promise<string> {
@@ -2394,6 +2399,8 @@ setupResize(resizePanels, () => panelOriginal, 'flex', 100, 2000, panelRecovered
 const contextMenu = document.getElementById('context-menu') as HTMLElement;
 const ctxLocate = document.getElementById('ctx-locate') as HTMLElement;
 const ctxCopy = document.getElementById('ctx-copy') as HTMLElement;
+const ctxToRecovered = document.getElementById('ctx-to-recovered') as HTMLElement;
+const ctxToOriginal = document.getElementById('ctx-to-original') as HTMLElement;
 let ctxPane: HTMLPreElement | null = null;
 
 codeOriginal.addEventListener('contextmenu', handleContextMenu);
@@ -2407,6 +2414,10 @@ function handleContextMenu(e: MouseEvent): void {
   e.preventDefault();
   ctxPane = pre;
   hideSelTip();
+  // 2026-12-01 用户：左栏多一项「定位到还原后代码」，右栏多一项「定位到原始代码」
+  ctxToRecovered.hidden = pre !== codeOriginal;
+  ctxToOriginal.hidden = pre !== codeRecovered;
+  ctxToRecovered.classList.toggle('disabled', !(activeScript && typeof activeScript.recovered === 'string'));
   contextMenu.classList.add('visible');
   const w = contextMenu.offsetWidth || 160;
   const h = contextMenu.offsetHeight || 60;
@@ -2500,6 +2511,64 @@ ctxLocate.addEventListener('click', () => {
   if (!r) { setStatus('没能把选中的位置对应到原文'); return; }
   openInSources(r.sc, r.offset, r.exact);
 });
+/**
+ * 两栏之间互相定位（2026-12-01 用户）：选区起点换成原文偏移（selectionToOriginal），再按目标栏的「行 → 原文偏移」表找到那一行，
+ * 滚到中间、整行高亮（点这一栏时消失）；选中的文字在那一行（或往下几行）里出现时，把它选中，看得出对上的是哪一段
+ */
+function locateInOtherPane(from: HTMLPreElement): void {
+  const sel = paneSelection(from);
+  const r = selectionToOriginal(from);
+  if (!r || !sel) { setStatus('没能把选中的位置对应到原文'); return; }
+  const sc = r.sc as any;
+  const to = from === codeOriginal ? codeRecovered : codeOriginal;
+  let line = -1;
+  if (to === codeRecovered) {
+    if (typeof sc.recovered !== 'string') { setStatus('还没有还原后的代码：先点「还原」或在断点处自动解码'); return; }
+    line = lineForOffset(sc._recoveredOrigins, r.offset);
+  } else line = sc._formatted ? lineForOffset(sc._formattedOrigins, r.offset) : lineForOffset(lineStartOffsets(sc.source), r.offset);
+  if (line < 0 || !flashRow(to, line, true)) { setStatus('没能在' + (to === codeRecovered ? '还原后代码' : '原始代码') + '里找到对应的行'); return; }
+  // 选中的文字（去掉首尾空白）在目标行或往下 5 行里出现：选中它
+  const want = sel.text.trim();
+  if (want && !want.includes('\n')) {
+    for (let ln = line; ln <= line + 5; ln++) {
+      const row = to.querySelector<HTMLTableRowElement>(`tr.code-row[data-ln="${ln}"]`);
+      const td = row?.cells[1];
+      if (!td) continue;
+      const i = (td.textContent || '').indexOf(want);
+      if (i < 0) continue;
+      const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+      let pos = 0;
+      let sN: Text | null = null, sO = 0, eN: Text | null = null, eO = 0;
+      for (let n = w.nextNode() as Text | null; n; n = w.nextNode() as Text | null) {
+        const L = n.data.length;
+        if (!sN && i < pos + L) { sN = n; sO = i - pos; }
+        if (!eN && i + want.length <= pos + L) { eN = n; eO = i + want.length - pos; }
+        pos += L;
+        if (eN) break;
+      }
+      if (sN && eN) {
+        const range = document.createRange();
+        range.setStart(sN, sO);
+        range.setEnd(eN, eO);
+        const ds = window.getSelection();
+        ds?.removeAllRanges();
+        ds?.addRange(range);
+        to.focus({ preventScroll: true });
+      }
+      break;
+    }
+  }
+  setStatus('已在' + (to === codeRecovered ? '还原后代码' : '原始代码') + '定位到第 ' + (line + 1) + ' 行' + (r.exact ? '' : '（按这一行对应的原文位置）'));
+}
+ctxToRecovered.addEventListener('click', () => {
+  contextMenu.classList.remove('visible');
+  if (ctxPane === codeOriginal && !ctxToRecovered.classList.contains('disabled')) locateInOtherPane(codeOriginal);
+});
+ctxToOriginal.addEventListener('click', () => {
+  contextMenu.classList.remove('visible');
+  if (ctxPane === codeRecovered) locateInOtherPane(codeRecovered);
+});
+
 ctxCopy.addEventListener('click', () => {
   contextMenu.classList.remove('visible');
   // 走代码栏自己的复制（按显示的代码文本，不带行号；折叠的部分一并复制）

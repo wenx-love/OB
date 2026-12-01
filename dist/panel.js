@@ -5800,7 +5800,7 @@ function revealOffset(sc, offset) {
   const rightLine = typeof sc.recovered === "string" ? lineForOffset(s._recoveredOrigins, offset) : -1;
   return { left: flashRow(codeOriginal, leftLine), right: flashRow(codeRecovered, rightLine) };
 }
-function flashRow(pre, line) {
+function flashRow(pre, line, sticky = false) {
   if (line < 0) return false;
   revealLine(pre, line);
   const row = pre.querySelector(`tr.code-row[data-ln="${line}"]`);
@@ -5808,8 +5808,13 @@ function flashRow(pre, line) {
   pre.querySelectorAll("tr.code-row.jump-line").forEach((r) => r.classList.remove("jump-line"));
   row.classList.add("jump-line");
   scrollRowToCenter(pre, row);
-  setTimeout(() => row.classList.remove("jump-line"), 2500);
+  if (!sticky) setTimeout(() => row.classList.remove("jump-line"), 2500);
   return true;
+}
+for (const pre of [codeOriginal, codeRecovered]) {
+  pre.addEventListener("mousedown", () => {
+    pre.querySelectorAll("tr.code-row.jump-line").forEach((r) => r.classList.remove("jump-line"));
+  });
 }
 async function jumpToFunction(loc) {
   const ds = discoveredScripts.get(loc.scriptId);
@@ -6538,6 +6543,8 @@ setupResize(resizePanels, () => panelOriginal, "flex", 100, 2e3, panelRecovered)
 const contextMenu = document.getElementById("context-menu");
 const ctxLocate = document.getElementById("ctx-locate");
 const ctxCopy = document.getElementById("ctx-copy");
+const ctxToRecovered = document.getElementById("ctx-to-recovered");
+const ctxToOriginal = document.getElementById("ctx-to-original");
 let ctxPane = null;
 codeOriginal.addEventListener("contextmenu", handleContextMenu);
 codeRecovered.addEventListener("contextmenu", handleContextMenu);
@@ -6552,6 +6559,9 @@ function handleContextMenu(e) {
   e.preventDefault();
   ctxPane = pre;
   hideSelTip();
+  ctxToRecovered.hidden = pre !== codeOriginal;
+  ctxToOriginal.hidden = pre !== codeRecovered;
+  ctxToRecovered.classList.toggle("disabled", !(activeScript && typeof activeScript.recovered === "string"));
   contextMenu.classList.add("visible");
   const w = contextMenu.offsetWidth || 160;
   const h = contextMenu.offsetHeight || 60;
@@ -6647,6 +6657,73 @@ ctxLocate.addEventListener("click", () => {
     return;
   }
   openInSources(r.sc, r.offset, r.exact);
+});
+function locateInOtherPane(from) {
+  const sel = paneSelection(from);
+  const r = selectionToOriginal(from);
+  if (!r || !sel) {
+    setStatus("没能把选中的位置对应到原文");
+    return;
+  }
+  const sc = r.sc;
+  const to = from === codeOriginal ? codeRecovered : codeOriginal;
+  let line = -1;
+  if (to === codeRecovered) {
+    if (typeof sc.recovered !== "string") {
+      setStatus("还没有还原后的代码：先点「还原」或在断点处自动解码");
+      return;
+    }
+    line = lineForOffset(sc._recoveredOrigins, r.offset);
+  } else line = sc._formatted ? lineForOffset(sc._formattedOrigins, r.offset) : lineForOffset(lineStartOffsets(sc.source), r.offset);
+  if (line < 0 || !flashRow(to, line, true)) {
+    setStatus("没能在" + (to === codeRecovered ? "还原后代码" : "原始代码") + "里找到对应的行");
+    return;
+  }
+  const want = sel.text.trim();
+  if (want && !want.includes("\n")) {
+    for (let ln = line; ln <= line + 5; ln++) {
+      const row = to.querySelector(`tr.code-row[data-ln="${ln}"]`);
+      const td = row?.cells[1];
+      if (!td) continue;
+      const i = (td.textContent || "").indexOf(want);
+      if (i < 0) continue;
+      const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+      let pos = 0;
+      let sN = null, sO = 0, eN = null, eO = 0;
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        const L = n.data.length;
+        if (!sN && i < pos + L) {
+          sN = n;
+          sO = i - pos;
+        }
+        if (!eN && i + want.length <= pos + L) {
+          eN = n;
+          eO = i + want.length - pos;
+        }
+        pos += L;
+        if (eN) break;
+      }
+      if (sN && eN) {
+        const range2 = document.createRange();
+        range2.setStart(sN, sO);
+        range2.setEnd(eN, eO);
+        const ds = window.getSelection();
+        ds?.removeAllRanges();
+        ds?.addRange(range2);
+        to.focus({ preventScroll: true });
+      }
+      break;
+    }
+  }
+  setStatus("已在" + (to === codeRecovered ? "还原后代码" : "原始代码") + "定位到第 " + (line + 1) + " 行" + (r.exact ? "" : "（按这一行对应的原文位置）"));
+}
+ctxToRecovered.addEventListener("click", () => {
+  contextMenu.classList.remove("visible");
+  if (ctxPane === codeOriginal && !ctxToRecovered.classList.contains("disabled")) locateInOtherPane(codeOriginal);
+});
+ctxToOriginal.addEventListener("click", () => {
+  contextMenu.classList.remove("visible");
+  if (ctxPane === codeRecovered) locateInOtherPane(codeRecovered);
 });
 ctxCopy.addEventListener("click", () => {
   contextMenu.classList.remove("visible");
