@@ -1583,8 +1583,84 @@ async function runSelEval(): Promise<void> {
   mine.text = res.text;
   mine.fn = res.functionLocation;
   mine.fnSource = (res as any).functionSource;
+  // 2026-12-01 用户：在还原后的代码里选中 J.rsaDecrypt 悬停，显示的却是没还原的函数（跳到定义看到的是还原后的）。
+  // 右栏的选区：换成右栏里还原后的同一个函数；对不上时仍显示页面给的原文
+  if (r.key.startsWith('R|') && mine.fn && mine.fnSource) {
+    const restored = restoredFunctionText(mine.fn, mine.fnSource);
+    if (restored) {
+      mine.fnSource = restored;
+      fnFormatCache.set(restored, restored); // 已是右栏的排版（带「原名」注释），不再送去重新格式化
+    }
+  }
   // 已经显示着「求值中…」就原地换成结果（位置不动）；还没显示就等鼠标停到选区上
   if (!selTip.hidden) { renderSelTip(); positionSelTip(); } else maybeShowSelTip();
+}
+
+/** 右栏代码解析一次后缓存（只在页面给的函数文本被截断、要按语法树找函数结尾时用） */
+let restoredAstCache: { code: string; ast: any } | null = null;
+
+/**
+ * 页面给的函数文本（Function.prototype.toString，原文）在右栏里对应的还原后函数。
+ * 按函数位置在原文里找到这段文本（位置落在函数开头或参数处，取它之前最近的一处），用位置映射对到右栏；
+ * 截出来的必须能当一个完整的函数（函数表达式或对象方法）解析，再去掉整体缩进。别的脚本、右栏不是当前的还原结果、对不上时返回 null
+ */
+function restoredFunctionText(loc: FnLoc, original: string): string | null {
+  const sc = activeScript;
+  if (!sc || typeof sc.recovered !== 'string' || !original) return null;
+  const ds = discoveredScripts.get(loc.scriptId);
+  if (!ds || ds.url !== sc.url || ds.source !== sc.source) return null;
+  const sl = ds.startLine ?? 0;
+  const scol = ds.startColumn ?? 0;
+  const line = loc.lineNumber - sl;
+  const col = loc.lineNumber === sl ? loc.columnNumber - scol : loc.columnNumber;
+  const starts = lineStartOffsets(sc.source);
+  if (line < 0 || line >= starts.length || col < 0) return null;
+  const offset = starts[line] + col;
+  const code = paneCodeText(codeRecovered);
+  if (code === null || code !== sc.recovered) return null;
+  const parses = (src: string): boolean => { try { parseCode(src); return true; } catch { return false; } };
+  const wholeFunction = (text: string): boolean => parses('(' + text + ')') || parses('({' + text + '})');
+  // 页面只给前 4000 个字符：截断时按开头找到起点，结尾从右栏的语法树里取
+  const truncated = original.length >= 4000;
+  const needle = truncated ? original.slice(0, 200) : original;
+  const s0 = sc.source.lastIndexOf(needle, offset);
+  if (s0 < 0 || (!truncated && offset >= s0 + original.length)) return null;
+  let start: number;
+  let end: number;
+  if (!truncated) {
+    const m = originalRangeInPane(codeRecovered, sc, s0, s0 + original.length);
+    if (!m || m.end <= m.start) return null;
+    start = m.start;
+    end = m.end;
+  } else {
+    const m = originalRangeInPane(codeRecovered, sc, s0, s0 + needle.length);
+    if (!m) return null;
+    if (!restoredAstCache || restoredAstCache.code !== code) {
+      try { restoredAstCache = { code, ast: parseCode(code) }; } catch { return null; }
+    }
+    let found: any = null;
+    const visit = (n: any): void => {
+      if (found || !n || typeof n.type !== 'string') return;
+      if (/Function|ObjectMethod|ClassMethod/.test(n.type) && n.start === m.start) { found = n; return; }
+      for (const k of Object.keys(n)) {
+        if (k === 'loc' || k === 'leadingComments' || k === 'trailingComments' || k === 'innerComments') continue;
+        const v = n[k];
+        if (Array.isArray(v)) { for (const x of v) if (x && typeof x === 'object' && x.start <= m.start && x.end > m.start) visit(x); }
+        else if (v && typeof v === 'object' && v.start <= m.start && v.end > m.start) visit(v);
+      }
+    };
+    visit(restoredAstCache.ast.program);
+    if (!found) return null;
+    start = found.start;
+    end = found.end;
+  }
+  let text = code.slice(start, end).trim();
+  if (!wholeFunction(text)) return null;
+  // 去掉整体缩进：第一行之后每行减去函数起点所在行的缩进
+  const lineStart = code.lastIndexOf('\n', start - 1) + 1;
+  const indent = /^[ \t]*/.exec(code.slice(lineStart, start))?.[0] ?? '';
+  if (indent) text = text.split('\n').map((l, i) => (i > 0 && l.startsWith(indent) ? l.slice(indent.length) : l)).join('\n');
+  return text;
 }
 
 /** 鼠标在选区上 */

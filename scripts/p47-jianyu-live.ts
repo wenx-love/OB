@@ -66,6 +66,40 @@ const FE_STATE = `(async function(){${DM}for(var i=0;i<dms.length;i++){var dm=dm
 const FE_RESUME = `(async function(){${DM}for(var i=0;i<dms.length;i++){if(dms[i].isPaused())await dms[i].resume();}return 1})()`;
 const SET_BP_AT = (tail: string, needle: string) => `(async function(tail,needle){var ws=await import('${FE}models/workspace/workspace.js');var u=ws.Workspace.WorkspaceImpl.instance().uiSourceCodes().find(function(x){return x.url().endsWith(tail)});if(!u)return {error:'no uiSourceCode'};var c=await u.requestContentData();var text=c&&(c.text!==undefined?c.text:c.content);if(typeof text!=='string'){var cc=await u.requestContent();text=cc&&cc.content}if(typeof text!=='string')return {error:'no content'};var col=text.indexOf(needle);if(col<0)return {error:'needle not found',len:text.length};var bpm=await import('${FE}models/breakpoints/breakpoints.js');await bpm.BreakpointManager.BreakpointManager.instance().setBreakpoint(u,0,col,'',true,false,(bpm.BreakpointManager.BreakpointOrigin||{}).USER_ACTION);return {ok:true,url:u.url(),col:col,len:text.length}})(${JSON.stringify(tail)},${JSON.stringify(needle)})`;
 const RIGHT = `[].map.call(document.querySelectorAll('#code-recovered .line-code'), function (e) { return e.textContent; })`;
+// 在某一栏里选中第一处 needle（模拟用户：松开鼠标后再动一下才算悬停），单栏布局时先切到那一栏
+const SELECT_IN = (paneId: string, needle: string) => `(() => {
+  const cp = document.getElementById('code-panels');
+  const tab = '${paneId}' === 'code-recovered' ? 'recovered' : 'original';
+  if (cp && cp.dataset.layout === 'tabs' && cp.dataset.active !== tab) document.querySelector(".ed-tab[data-target='" + tab + "']").click();
+  const pre = document.getElementById('${paneId}');
+  const want = ${JSON.stringify(needle)};
+  for (const td of Array.from(pre.querySelectorAll('td.line-code'))) {
+    const t = td.textContent || '';
+    const i = t.indexOf(want);
+    if (i < 0) continue;
+    const j = i + want.length;
+    const walker = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+    let pos = 0, sN = null, sO = 0, eN = null, eO = 0;
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const L = n.nodeValue.length;
+      if (!sN && i < pos + L) { sN = n; sO = i - pos; }
+      if (!eN && j <= pos + L) { eN = n; eO = j - pos; }
+      pos += L;
+      if (eN) break;
+    }
+    td.scrollIntoView({ block: 'center' });
+    const r = document.createRange();
+    r.setStart(sN, sO); r.setEnd(eN, eO);
+    const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    const rc = r.getClientRects()[0];
+    const x = rc.left + Math.min(rc.width / 2, 20), y = rc.top + rc.height / 2;
+    pre.dispatchEvent(new MouseEvent('mouseup', { clientX: x, clientY: y, bubbles: true }));
+    setTimeout(() => pre.dispatchEvent(new MouseEvent('mousemove', { clientX: x + 5, clientY: y, bubbles: true })), 50);
+    return { x: Math.round(x + 5), y: Math.round(y), line: t.trim().slice(0, 80) };
+  }
+  return null;
+})()`;
+const TIP = `(() => { const el = document.querySelector('.sel-eval-tip'); if (!el || el.hidden) return null; return { body: (el.querySelector('.sel-eval-body, .sel-eval-code') || {}).textContent || '', buttons: Array.from(el.querySelectorAll('button')).map((b) => b.textContent) }; })()`;
 const redact = (s: string): string => s.replace(/"(?:[^"\\]|\\.){25,}"/g, '"…"').replace(/'(?:[^'\\]|\\.){25,}'/g, "'…'");
 
 function connect(wsUrl: string): Promise<any> {
@@ -204,6 +238,11 @@ async function main(): Promise<void> {
     if (LOCAL) out.steps.handlerExcerpt = lines.filter((l) => /n\.data\.type|window === n\.source|base64Key|cipherText/.test(l)).slice(0, 8).map((l) => l.slice(0, 160));
     check('对象映射内联、守卫条件还原：if (n.data.type !== "decrypt") return; / if (window === n.source) return …', guardType && guardSource && !out.steps.objectMap.stillETQHiX, out.steps.objectMap);
     check('没有两个 if 挤在同一行', sameLineIf === 0, sameLineIf);
+    // 2026-12-01 用户：右栏选中 J.rsaDecrypt 悬停，显示的是没还原的函数（跳到定义看到的是还原后的）
+    const selAt = await pn(SELECT_IN('code-recovered', 'J.rsaDecrypt'));
+    const tip: any = await until(async () => { const tt: any = await pn(TIP); return tt && tt.body && !/求值中/.test(tt.body) ? tt : null; }, 20000, 400);
+    out.steps.hoverRsa = tip ? { restored: /setPrivateKey/.test(tip.body), obfuscated: /W\(\d+,/.test(tip.body), lines: tip.body.split('\n').length, head: LOCAL ? tip.body.split('\n').slice(0, 6) : undefined, buttons: tip.buttons } : { selAt };
+    check('右栏选中 J.rsaDecrypt 悬停：显示还原后的函数（与跳到定义一致）', !!tip && out.steps.hoverRsa.restored && !out.steps.hoverRsa.obfuscated, out.steps.hoverRsa);
     await ev(dsid, FE_RESUME);
   } finally {
     save();

@@ -6138,10 +6138,89 @@ async function runSelEval() {
   mine.text = res.text;
   mine.fn = res.functionLocation;
   mine.fnSource = res.functionSource;
+  if (r.key.startsWith("R|") && mine.fn && mine.fnSource) {
+    const restored = restoredFunctionText(mine.fn, mine.fnSource);
+    if (restored) {
+      mine.fnSource = restored;
+      fnFormatCache.set(restored, restored);
+    }
+  }
   if (!selTip.hidden) {
     renderSelTip();
     positionSelTip();
   } else maybeShowSelTip();
+}
+let restoredAstCache = null;
+function restoredFunctionText(loc, original) {
+  const sc = activeScript;
+  if (!sc || typeof sc.recovered !== "string" || !original) return null;
+  const ds = discoveredScripts.get(loc.scriptId);
+  if (!ds || ds.url !== sc.url || ds.source !== sc.source) return null;
+  const sl = ds.startLine ?? 0;
+  const scol = ds.startColumn ?? 0;
+  const line = loc.lineNumber - sl;
+  const col = loc.lineNumber === sl ? loc.columnNumber - scol : loc.columnNumber;
+  const starts = lineStartOffsets(sc.source);
+  if (line < 0 || line >= starts.length || col < 0) return null;
+  const offset = starts[line] + col;
+  const code = paneCodeText(codeRecovered);
+  if (code === null || code !== sc.recovered) return null;
+  const parses = (src) => {
+    try {
+      parseCode(src);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const wholeFunction = (text2) => parses("(" + text2 + ")") || parses("({" + text2 + "})");
+  const truncated = original.length >= 4e3;
+  const needle = truncated ? original.slice(0, 200) : original;
+  const s0 = sc.source.lastIndexOf(needle, offset);
+  if (s0 < 0 || !truncated && offset >= s0 + original.length) return null;
+  let start;
+  let end;
+  if (!truncated) {
+    const m = originalRangeInPane(codeRecovered, sc, s0, s0 + original.length);
+    if (!m || m.end <= m.start) return null;
+    start = m.start;
+    end = m.end;
+  } else {
+    const m = originalRangeInPane(codeRecovered, sc, s0, s0 + needle.length);
+    if (!m) return null;
+    if (!restoredAstCache || restoredAstCache.code !== code) {
+      try {
+        restoredAstCache = { code, ast: parseCode(code) };
+      } catch {
+        return null;
+      }
+    }
+    let found = null;
+    const visit = (n) => {
+      if (found || !n || typeof n.type !== "string") return;
+      if (/Function|ObjectMethod|ClassMethod/.test(n.type) && n.start === m.start) {
+        found = n;
+        return;
+      }
+      for (const k of Object.keys(n)) {
+        if (k === "loc" || k === "leadingComments" || k === "trailingComments" || k === "innerComments") continue;
+        const v = n[k];
+        if (Array.isArray(v)) {
+          for (const x of v) if (x && typeof x === "object" && x.start <= m.start && x.end > m.start) visit(x);
+        } else if (v && typeof v === "object" && v.start <= m.start && v.end > m.start) visit(v);
+      }
+    };
+    visit(restoredAstCache.ast.program);
+    if (!found) return null;
+    start = found.start;
+    end = found.end;
+  }
+  let text = code.slice(start, end).trim();
+  if (!wholeFunction(text)) return null;
+  const lineStart = code.lastIndexOf("\n", start - 1) + 1;
+  const indent = /^[ \t]*/.exec(code.slice(lineStart, start))?.[0] ?? "";
+  if (indent) text = text.split("\n").map((l, i) => i > 0 && l.startsWith(indent) ? l.slice(indent.length) : l).join("\n");
+  return text;
 }
 function mouseOnSelection(x, y) {
   const sel = window.getSelection();
