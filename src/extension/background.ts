@@ -387,6 +387,11 @@ async function handlePanelCommand(
         break;
       }
 
+      case 'debugger-set-skip-statements': {
+        cdp.setSkipDebuggerStatements(msg.tabId, msg.enabled);
+        break;
+      }
+
       case 'debugger-get-source': {
         const source = await cdp.getScriptSource(msg.tabId, msg.scriptId);
         const response: PanelCommandResponse = { ok: true, data: { source } };

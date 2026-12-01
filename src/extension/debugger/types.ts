@@ -106,6 +106,8 @@ export type PanelCommand =
   | { type: 'debugger-connect'; tabId: number }
   | { type: 'debugger-disconnect'; tabId: number }
   | { type: 'debugger-resume'; tabId: number }
+  /** 2026-12-01：自动跳过页面里的 debugger 语句（无限 debugger），默认开 */
+  | { type: 'debugger-set-skip-statements'; tabId: number; enabled: boolean }
   | { type: 'debugger-get-source'; tabId: number; scriptId: string }
   | { type: 'debugger-get-status'; tabId: number }
   | { type: 'debugger-list-scripts'; tabId: number }

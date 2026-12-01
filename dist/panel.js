@@ -5500,6 +5500,21 @@ function observedFieldsFor(url) {
   const acc = fieldObsByUrl.get(url);
   return acc ? observedConstantFields(acc) : [];
 }
+const SKIP_DEBUGGER_KEY = "ob_recover_skip_debugger";
+const skipDebuggerBox = document.getElementById("opt-skip-debugger");
+if (skipDebuggerBox) skipDebuggerBox.checked = localStorage.getItem(SKIP_DEBUGGER_KEY) !== "0";
+function sendSkipDebuggerSetting() {
+  if (!rtPort) return;
+  try {
+    rtPort.postMessage({ type: "debugger-set-skip-statements", tabId: inspectedTabId, enabled: skipDebuggerBox ? skipDebuggerBox.checked : true });
+  } catch {
+  }
+}
+skipDebuggerBox?.addEventListener("change", () => {
+  localStorage.setItem(SKIP_DEBUGGER_KEY, skipDebuggerBox.checked ? "1" : "0");
+  sendSkipDebuggerSetting();
+  rtLog("info", skipDebuggerBox.checked ? "已打开：自动跳过页面里的 debugger 语句" : "已关闭：页面里的 debugger 语句照常暂停");
+});
 const OBSERVED_KEY = "ob_recover_observed_fields";
 const observedBox = document.getElementById("opt-observed-fields");
 if (observedBox) observedBox.checked = localStorage.getItem(OBSERVED_KEY) !== "0";
@@ -7170,6 +7185,7 @@ function handleDebuggerEvent(msg) {
     case "status-changed": {
       rtStatus = ev.status;
       ev.status === "connected";
+      if (ev.status === "connected") sendSkipDebuggerSetting();
       updateRtStatusUI();
       if (ev.error) rtLog("error", `状态: ${ev.status} — ${ev.error}`);
       else rtLog("info", `状态: ${ev.status}`);

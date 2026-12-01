@@ -2,6 +2,7 @@
  * CDP 客户端 - 封装 chrome.debugger API
  * 在 Background Service Worker 中运行
  */
+import { isDebuggerStatementAt, muteBreakpointParams } from '../../core/debugger-statement.js';
 import type {
   DebuggerConnectionStatus,
   DebuggerPausedInfo,
@@ -47,6 +48,95 @@ export interface CaptureHooks {
 let hooks: CaptureHooks = {};
 // 每个 tab 由本插件创建的插桩断点编号，detach 时只移除这一个
 const instrumentationBps = new Map<number, string>();
+// ── 2026-12-01 无限 debugger：自动跳过页面里的 debugger 语句（见 src/core/debugger-statement.ts）──
+/** 每个 tab 是否自动跳过（默认开；面板设置可关） */
+const skipDebuggerOff = new Set<number>();
+/** 脚本编号 → 哈希、URL、起始行列（判断暂停位置、设「这里不再暂停」断点用）；页面重置、断开时清空 */
+const scriptMeta = new Map<number, Map<string, { hash?: string; url: string; startLine: number; startColumn: number }>>();
+/** 已设的「这里不再暂停」断点：key → breakpointId */
+const mutedDebugger = new Map<number, Map<string, string>>();
+/** 最近暂停过的脚本源码（每个 tab 最多 8 段）：你自己的断点再次命中时不用每次重新取源码 */
+const pausedSourceCache = new Map<number, Map<string, string>>();
+async function pausedSource(tabId: number, scriptId: string): Promise<string> {
+  let m = pausedSourceCache.get(tabId);
+  const hit = m?.get(scriptId);
+  if (hit !== undefined) return hit;
+  const src = await getScriptSource(tabId, scriptId);
+  if (!src) return src; // 取源码失败不缓存
+  if (!m) { m = new Map(); pausedSourceCache.set(tabId, m); }
+  m.set(scriptId, src);
+  if (m.size > 8) m.delete(m.keys().next().value as string);
+  return src;
+}
+/** 跳过的次数（日志：第 1 次和每 100 次） */
+const skippedDebugger = new Map<number, number>();
+/** 每次恢复运行加一：判断期间别人（DevTools）已经恢复了，就什么都不做 */
+const resumeSeq = new Map<number, number>();
+/** 我们自己发的 resume 带来的 resumed 事件不转给面板（面板没收到那次暂停） */
+const swallowResumed = new Map<number, number>();
+
+export function setSkipDebuggerStatements(tabId: number, enabled: boolean): void {
+  if (enabled) { skipDebuggerOff.delete(tabId); return; }
+  skipDebuggerOff.add(tabId);
+  // 关掉：撤掉已设的「这里不再暂停」断点，debugger 语句照常暂停
+  const m = mutedDebugger.get(tabId);
+  mutedDebugger.delete(tabId);
+  if (m && attachedTabs.has(tabId)) for (const id of m.values()) void sendCommand(tabId, 'Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined);
+}
+
+function clearDebuggerSkipState(tabId: number, keepMutes: boolean): void {
+  scriptMeta.delete(tabId);
+  pausedSourceCache.delete(tabId);
+  if (!keepMutes) mutedDebugger.delete(tabId);
+  skippedDebugger.delete(tabId);
+  swallowResumed.delete(tabId);
+}
+
+/** 暂停在 debugger 语句上：设「这里不再暂停」并继续运行，返回 true（这次暂停不交给面板）。不是 debugger 语句返回 false */
+async function skipIfDebuggerStatement(tabId: number, params: any): Promise<boolean> {
+  const top = params?.callFrames?.[0];
+  const loc = top?.location;
+  if (!loc || !loc.scriptId) return false;
+  const seq = resumeSeq.get(tabId) ?? 0;
+  const meta = scriptMeta.get(tabId)?.get(loc.scriptId);
+  let source = '';
+  try { source = await pausedSource(tabId, loc.scriptId); } catch { return false; }
+  if (!isDebuggerStatementAt(source, loc.lineNumber ?? 0, loc.columnNumber ?? 0, meta?.startLine ?? 0, meta?.startColumn ?? 0)) return false;
+  // 判断期间已经被别人恢复：不再恢复，也不交给面板
+  if ((resumeSeq.get(tabId) ?? 0) !== seq) return true;
+  const mute = muteBreakpointParams({ scriptId: loc.scriptId, lineNumber: loc.lineNumber ?? 0, columnNumber: loc.columnNumber ?? 0 }, meta);
+  let muted = mutedDebugger.get(tabId);
+  if (!muted) { muted = new Map(); mutedDebugger.set(tabId, muted); }
+  if (!muted.has(mute.key)) {
+    muted.set(mute.key, '');
+    try {
+      const r = await sendCommand(tabId, mute.method, mute.params);
+      if (r && r.breakpointId) muted.set(mute.key, r.breakpointId);
+    } catch (err: any) {
+      // 同一位置已有断点等：不影响继续运行
+      log(tabId, 'warn', '给 debugger 语句设「这里不再暂停」失败：' + (err?.message ?? err));
+    }
+  }
+  const n = (skippedDebugger.get(tabId) ?? 0) + 1;
+  skippedDebugger.set(tabId, n);
+  if (n === 1 || n % 100 === 0) {
+    log(tabId, 'info', `已跳过页面里的 debugger 语句 ${n} 次（反调试；${meta?.url || '匿名脚本'} 第 ${(loc.lineNumber ?? 0) + 1} 行）。同一位置、同样内容的脚本以后不再暂停；设置里可关`);
+  }
+  swallowResumed.set(tabId, (swallowResumed.get(tabId) ?? 0) + 1);
+  try {
+    await sendCommand(tabId, 'Debugger.resume', {});
+  } catch {
+    swallowResumed.set(tabId, Math.max(0, (swallowResumed.get(tabId) ?? 1) - 1));
+  }
+  return true;
+}
+
+/** 普通暂停：捕获钩子先处理，不属于它的交给面板 */
+function deliverPaused(tabId: number, params: any): void {
+  if (hooks.onPaused && hooks.onPaused(tabId, params)) return;
+  handlePaused(tabId, params as any);
+}
+
 export function setHooks(h: CaptureHooks): void {
   hooks = h;
 }
@@ -70,6 +160,8 @@ const resetAwaitingDocument = new Set<number>();
 function pageResetEvent(tabId: number): void {
   if (resetAwaitingDocument.has(tabId)) return;
   resetAwaitingDocument.add(tabId);
+  // 「这里不再暂停」断点按哈希、URL 设，刷新后仍然有效（同样内容的脚本）；脚本编号作废
+  clearDebuggerSkipState(tabId, true);
   hooks.onReset?.(tabId, 'page navigated or reloaded');
 }
 
@@ -82,9 +174,20 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       void handleInstrumentation(tabId, params);
       return;
     }
-    if (hooks.onPaused && hooks.onPaused(tabId, params)) return;
-    handlePaused(tabId, params as any);
+    // 2026-12-01 无限 debugger：暂停在页面的 debugger 语句上（不是本插件的断点）→ 这里不再暂停、继续运行，不交给面板
+    const p = params as any;
+    if (!skipDebuggerOff.has(tabId) && p?.reason === 'other' && !(Array.isArray(p.hitBreakpoints) && p.hitBreakpoints.length)) {
+      void skipIfDebuggerStatement(tabId, p).then(
+        (skipped) => { if (!skipped && attachedTabs.has(tabId)) deliverPaused(tabId, p); },
+        () => { if (attachedTabs.has(tabId)) deliverPaused(tabId, p); },
+      );
+      return;
+    }
+    deliverPaused(tabId, p);
   } else if (method === 'Debugger.resumed') {
+    resumeSeq.set(tabId, (resumeSeq.get(tabId) ?? 0) + 1);
+    const sw = swallowResumed.get(tabId) ?? 0;
+    if (sw > 0) { swallowResumed.set(tabId, sw - 1); return; }
     hooks.onResumed?.(tabId);
     emit(tabId, { type: 'debugger-event', event: { kind: 'resumed' } });
   } else if (method === 'Debugger.globalObjectCleared' || method === 'Runtime.executionContextsCleared') {
@@ -109,6 +212,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   hooks.onReset?.(tabId, 'debugger detached: ' + reason);
   attachedTabs.delete(tabId);
   resetAwaitingDocument.delete(tabId);
+  clearDebuggerSkipState(tabId, false);
   rejectPending(tabId, '调试器已断开: ' + reason);
   // 外部断开（用户取消调试、目标关闭）时插桩断点已随目标失效：不清理这个编号，重新连接后 setInstrumentation 会以为已经设置过而不再布置插桩断点
   instrumentationBps.delete(tabId);
@@ -217,6 +321,7 @@ export async function detach(tabId: number): Promise<void> {
     });
 
     attachedTabs.delete(tabId);
+    clearDebuggerSkipState(tabId, false);
     rejectPending(tabId, '调试器已断开（主动断开）');
     tabStatus.set(tabId, 'disconnected');
     emit(tabId, { type: 'debugger-event', event: { kind: 'status-changed', status: 'disconnected' } });
@@ -355,6 +460,9 @@ function handlePaused(tabId: number, params: any): void {
 }
 
 function handleScriptParsed(tabId: number, params: any): void {
+  let metas = scriptMeta.get(tabId);
+  if (!metas) { metas = new Map(); scriptMeta.set(tabId, metas); }
+  metas.set(String(params.scriptId), { ...(params.hash ? { hash: String(params.hash) } : {}), url: params.url || '', startLine: params.startLine || 0, startColumn: params.startColumn || 0 });
   const info: ScriptParsedInfo = {
     scriptId: params.scriptId,
     url: params.url || '',

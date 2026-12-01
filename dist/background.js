@@ -1,5 +1,29 @@
 import { _ as _traverse, p as parseCode, l as libExports } from "./chunks/parser-BkVF2QPK.js";
 import { s as sourceMatchesScope, f as filterTargetsToScope, c as createScopeState, a as summarizeScope, o as onScopePageReset, h as handleInstrumentation$1, b as computeCapturePlan } from "./chunks/capture-scope-BAM8Zm2t.js";
+function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
+  const line = lineNumber - startLine;
+  if (line < 0) return -1;
+  let off = 0;
+  for (let i = 0; i < line; i++) {
+    const nl = source.indexOf("\n", off);
+    if (nl < 0) return -1;
+    off = nl + 1;
+  }
+  const col = line === 0 ? columnNumber - startColumn : columnNumber;
+  if (col < 0) return -1;
+  return off + col;
+}
+function isDebuggerStatementAt(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
+  const off = offsetInScript(source, lineNumber, columnNumber, startLine, startColumn);
+  if (off < 0 || off > source.length) return false;
+  return /^[ \t]{0,8}debugger(?![\w$])/.test(source.slice(off, off + 24));
+}
+function muteBreakpointParams(loc, meta) {
+  const at = { lineNumber: loc.lineNumber, columnNumber: loc.columnNumber };
+  if (meta?.hash) return { method: "Debugger.setBreakpointByUrl", params: { scriptHash: meta.hash, ...at, condition: "false" }, key: "h:" + meta.hash + ":" + at.lineNumber + ":" + at.columnNumber };
+  if (meta?.url) return { method: "Debugger.setBreakpointByUrl", params: { url: meta.url, ...at, condition: "false" }, key: "u:" + meta.url + ":" + at.lineNumber + ":" + at.columnNumber };
+  return { method: "Debugger.setBreakpoint", params: { location: { scriptId: loc.scriptId, ...at }, condition: "false" }, key: "s:" + loc.scriptId + ":" + at.lineNumber + ":" + at.columnNumber };
+}
 const attachedTabs = /* @__PURE__ */ new Set();
 const tabStatus = /* @__PURE__ */ new Map();
 const eventListeners = /* @__PURE__ */ new Set();
@@ -17,6 +41,90 @@ function rejectPending(tabId, reason) {
 }
 let hooks = {};
 const instrumentationBps = /* @__PURE__ */ new Map();
+const skipDebuggerOff = /* @__PURE__ */ new Set();
+const scriptMeta = /* @__PURE__ */ new Map();
+const mutedDebugger = /* @__PURE__ */ new Map();
+const pausedSourceCache = /* @__PURE__ */ new Map();
+async function pausedSource(tabId, scriptId) {
+  let m = pausedSourceCache.get(tabId);
+  const hit = m?.get(scriptId);
+  if (hit !== void 0) return hit;
+  const src = await getScriptSource(tabId, scriptId);
+  if (!src) return src;
+  if (!m) {
+    m = /* @__PURE__ */ new Map();
+    pausedSourceCache.set(tabId, m);
+  }
+  m.set(scriptId, src);
+  if (m.size > 8) m.delete(m.keys().next().value);
+  return src;
+}
+const skippedDebugger = /* @__PURE__ */ new Map();
+const resumeSeq = /* @__PURE__ */ new Map();
+const swallowResumed = /* @__PURE__ */ new Map();
+function setSkipDebuggerStatements(tabId, enabled) {
+  if (enabled) {
+    skipDebuggerOff.delete(tabId);
+    return;
+  }
+  skipDebuggerOff.add(tabId);
+  const m = mutedDebugger.get(tabId);
+  mutedDebugger.delete(tabId);
+  if (m && attachedTabs.has(tabId)) for (const id of m.values()) void sendCommand(tabId, "Debugger.removeBreakpoint", { breakpointId: id }).catch(() => void 0);
+}
+function clearDebuggerSkipState(tabId, keepMutes) {
+  scriptMeta.delete(tabId);
+  pausedSourceCache.delete(tabId);
+  if (!keepMutes) mutedDebugger.delete(tabId);
+  skippedDebugger.delete(tabId);
+  swallowResumed.delete(tabId);
+}
+async function skipIfDebuggerStatement(tabId, params) {
+  const top = params?.callFrames?.[0];
+  const loc = top?.location;
+  if (!loc || !loc.scriptId) return false;
+  const seq = resumeSeq.get(tabId) ?? 0;
+  const meta = scriptMeta.get(tabId)?.get(loc.scriptId);
+  let source = "";
+  try {
+    source = await pausedSource(tabId, loc.scriptId);
+  } catch {
+    return false;
+  }
+  if (!isDebuggerStatementAt(source, loc.lineNumber ?? 0, loc.columnNumber ?? 0, meta?.startLine ?? 0, meta?.startColumn ?? 0)) return false;
+  if ((resumeSeq.get(tabId) ?? 0) !== seq) return true;
+  const mute = muteBreakpointParams({ scriptId: loc.scriptId, lineNumber: loc.lineNumber ?? 0, columnNumber: loc.columnNumber ?? 0 }, meta);
+  let muted = mutedDebugger.get(tabId);
+  if (!muted) {
+    muted = /* @__PURE__ */ new Map();
+    mutedDebugger.set(tabId, muted);
+  }
+  if (!muted.has(mute.key)) {
+    muted.set(mute.key, "");
+    try {
+      const r = await sendCommand(tabId, mute.method, mute.params);
+      if (r && r.breakpointId) muted.set(mute.key, r.breakpointId);
+    } catch (err) {
+      log(tabId, "warn", "给 debugger 语句设「这里不再暂停」失败：" + (err?.message ?? err));
+    }
+  }
+  const n = (skippedDebugger.get(tabId) ?? 0) + 1;
+  skippedDebugger.set(tabId, n);
+  if (n === 1 || n % 100 === 0) {
+    log(tabId, "info", `已跳过页面里的 debugger 语句 ${n} 次（反调试；${meta?.url || "匿名脚本"} 第 ${(loc.lineNumber ?? 0) + 1} 行）。同一位置、同样内容的脚本以后不再暂停；设置里可关`);
+  }
+  swallowResumed.set(tabId, (swallowResumed.get(tabId) ?? 0) + 1);
+  try {
+    await sendCommand(tabId, "Debugger.resume", {});
+  } catch {
+    swallowResumed.set(tabId, Math.max(0, (swallowResumed.get(tabId) ?? 1) - 1));
+  }
+  return true;
+}
+function deliverPaused(tabId, params) {
+  if (hooks.onPaused && hooks.onPaused(tabId, params)) return;
+  handlePaused(tabId, params);
+}
 function setHooks(h) {
   hooks = h;
 }
@@ -24,6 +132,7 @@ const resetAwaitingDocument = /* @__PURE__ */ new Set();
 function pageResetEvent(tabId) {
   if (resetAwaitingDocument.has(tabId)) return;
   resetAwaitingDocument.add(tabId);
+  clearDebuggerSkipState(tabId, true);
   hooks.onReset?.(tabId, "page navigated or reloaded");
 }
 chrome.debugger.onEvent.addListener((source, method, params) => {
@@ -34,9 +143,26 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       void handleInstrumentation(tabId, params);
       return;
     }
-    if (hooks.onPaused && hooks.onPaused(tabId, params)) return;
-    handlePaused(tabId, params);
+    const p = params;
+    if (!skipDebuggerOff.has(tabId) && p?.reason === "other" && !(Array.isArray(p.hitBreakpoints) && p.hitBreakpoints.length)) {
+      void skipIfDebuggerStatement(tabId, p).then(
+        (skipped) => {
+          if (!skipped && attachedTabs.has(tabId)) deliverPaused(tabId, p);
+        },
+        () => {
+          if (attachedTabs.has(tabId)) deliverPaused(tabId, p);
+        }
+      );
+      return;
+    }
+    deliverPaused(tabId, p);
   } else if (method === "Debugger.resumed") {
+    resumeSeq.set(tabId, (resumeSeq.get(tabId) ?? 0) + 1);
+    const sw = swallowResumed.get(tabId) ?? 0;
+    if (sw > 0) {
+      swallowResumed.set(tabId, sw - 1);
+      return;
+    }
     hooks.onResumed?.(tabId);
     emit(tabId, { type: "debugger-event", event: { kind: "resumed" } });
   } else if (method === "Debugger.globalObjectCleared" || method === "Runtime.executionContextsCleared") {
@@ -58,6 +184,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   hooks.onReset?.(tabId, "debugger detached: " + reason);
   attachedTabs.delete(tabId);
   resetAwaitingDocument.delete(tabId);
+  clearDebuggerSkipState(tabId, false);
   rejectPending(tabId, "调试器已断开: " + reason);
   instrumentationBps.delete(tabId);
   tabStatus.set(tabId, "disconnected");
@@ -143,6 +270,7 @@ async function detach(tabId) {
       });
     });
     attachedTabs.delete(tabId);
+    clearDebuggerSkipState(tabId, false);
     rejectPending(tabId, "调试器已断开（主动断开）");
     tabStatus.set(tabId, "disconnected");
     emit(tabId, { type: "debugger-event", event: { kind: "status-changed", status: "disconnected" } });
@@ -246,6 +374,12 @@ function handlePaused(tabId, params) {
   emit(tabId, { type: "debugger-event", event: { kind: "paused", info } });
 }
 function handleScriptParsed(tabId, params) {
+  let metas = scriptMeta.get(tabId);
+  if (!metas) {
+    metas = /* @__PURE__ */ new Map();
+    scriptMeta.set(tabId, metas);
+  }
+  metas.set(String(params.scriptId), { ...params.hash ? { hash: String(params.hash) } : {}, url: params.url || "", startLine: params.startLine || 0, startColumn: params.startColumn || 0 });
   const info = {
     scriptId: params.scriptId,
     url: params.url || "",
@@ -2407,6 +2541,10 @@ async function handlePanelCommand(msg, port) {
       }
       case "debugger-resume": {
         await resume(msg.tabId);
+        break;
+      }
+      case "debugger-set-skip-statements": {
+        setSkipDebuggerStatements(msg.tabId, msg.enabled);
         break;
       }
       case "debugger-get-source": {

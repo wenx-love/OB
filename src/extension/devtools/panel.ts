@@ -1100,6 +1100,20 @@ function observedFieldsFor(url: string): ObservedField[] {
   return acc ? observedConstantFields(acc) : [];
 }
 
+/** 2026-12-01 设置「自动跳过页面里的 debugger 语句」（无限 debugger；默认打开）：连接时、切换时告诉后台 */
+const SKIP_DEBUGGER_KEY = 'ob_recover_skip_debugger';
+const skipDebuggerBox = document.getElementById('opt-skip-debugger') as HTMLInputElement | null;
+if (skipDebuggerBox) skipDebuggerBox.checked = localStorage.getItem(SKIP_DEBUGGER_KEY) !== '0';
+function sendSkipDebuggerSetting(): void {
+  if (!rtPort) return;
+  try { rtPort.postMessage({ type: 'debugger-set-skip-statements', tabId: inspectedTabId, enabled: skipDebuggerBox ? skipDebuggerBox.checked : true }); } catch { /* 端口已断开 */ }
+}
+skipDebuggerBox?.addEventListener('change', () => {
+  localStorage.setItem(SKIP_DEBUGGER_KEY, skipDebuggerBox.checked ? '1' : '0');
+  sendSkipDebuggerSetting();
+  rtLog('info', skipDebuggerBox.checked ? '已打开：自动跳过页面里的 debugger 语句' : '已关闭：页面里的 debugger 语句照常暂停');
+});
+
 /** 设置「断点读到的字段值直接替换」（2026-11-30，默认打开）；切换后重算当前脚本的还原视图 */
 const OBSERVED_KEY = 'ob_recover_observed_fields';
 const observedBox = document.getElementById('opt-observed-fields') as HTMLInputElement | null;
@@ -2872,6 +2886,7 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
     case 'status-changed': {
       rtStatus = ev.status;
       rtRuntimeEnabled = (ev.status === 'connected');
+      if (ev.status === 'connected') sendSkipDebuggerSetting();
       updateRtStatusUI();
       if (ev.error) rtLog('error', `状态: ${ev.status} — ${ev.error}`);
       else          rtLog('info', `状态: ${ev.status}`);
