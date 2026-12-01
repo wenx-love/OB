@@ -4263,7 +4263,7 @@ class DecoderAnalysisClient {
     if (this.disposed) return Promise.resolve({ kind: "error", error: "分析客户端已关闭" });
     const key = jobKey(job);
     if (!opts.force && this.active.has(key)) {
-      if (opts.priority) this.prioritize(job.scriptId);
+      if (opts.priority) this.prioritize(job.scriptId, true);
       return this.attachToActive(key);
     }
     if (!opts.force) {
@@ -4312,8 +4312,10 @@ class DecoderAnalysisClient {
         done: false,
         ...opts.priority ? { priority: true } : {}
       };
-      if (opts.priority) this.queue.unshift(p);
-      else this.queue.push(p);
+      if (opts.priority) {
+        this.preemptInflight();
+        this.queue.unshift(p);
+      } else this.queue.push(p);
       this.active.add(key);
       this.publish(p, true);
       this.pump();
@@ -4323,14 +4325,14 @@ class DecoderAnalysisClient {
    * 2026-11-30 用户：「每次都要等 Decoder 跑完吗」。把还在排队的这个脚本移到队首（不打断正在执行的任务，不改变其他任务的相对顺序）。
    * 用于面板里选中的脚本、断点停在的脚本。返回 true：已在队首或已移过去；false：不在队列里（已完成、正在执行或从未提交）。
    */
-  prioritize(scriptId) {
-    const i = this.queue.findIndex((p) => p.job.scriptId === scriptId);
+  prioritize(scriptId, preempt = false) {
+    const i = this.queue.findIndex((p2) => p2.job.scriptId === scriptId);
     if (i < 0) return false;
-    this.queue[i].priority = true;
-    if (i > 0) {
-      const [p] = this.queue.splice(i, 1);
-      this.queue.unshift(p);
-    }
+    const [p] = this.queue.splice(i, 1);
+    p.priority = true;
+    if (preempt) this.preemptInflight();
+    this.queue.unshift(p);
+    if (preempt) this.pump();
     return true;
   }
   /** 同一 scriptId+源码的并发调用合并到队列里已存在的那一项上 */
@@ -4539,6 +4541,27 @@ class DecoderAnalysisClient {
     };
   }
   /** 只读观测：队列状态，供测试与进度显示使用 */
+  /**
+   * 打断正在分析的普通任务：结束当前 Worker（迟到的回复被忽略），任务回到队首（随后的优先任务排在它前面），重新分析时从头开始。
+   * 正在分析的是优先任务时不打断
+   */
+  preemptInflight() {
+    const cur = this.inflight;
+    if (!cur || cur.priority || cur.done) return;
+    if (cur.timer) g.clearTimeout(cur.timer);
+    cur.timer = 0;
+    this.inflight = null;
+    const w = this.worker;
+    this.worker = null;
+    try {
+      w?.terminate();
+    } catch {
+    }
+    cur.info.status = "queued";
+    delete cur.info.startedAt;
+    this.queue.unshift(cur);
+    this.publish(cur);
+  }
   /** 这个脚本正在 Worker 里分析 */
   isRunning(scriptId) {
     return !!this.inflight && this.inflight.job.scriptId === scriptId;
@@ -4566,6 +4589,8 @@ const analysisClient = new DecoderAnalysisClient({
   }
 });
 const overflowWaiting = /* @__PURE__ */ new Map();
+const anonSourceFirst = /* @__PURE__ */ new Map();
+let anonDuplicates = 0;
 let overflowTimer = 0;
 function scheduleOverflowPump() {
   if (overflowTimer) return;
@@ -4581,7 +4606,7 @@ function scheduleOverflowPump() {
   }, 0);
 }
 function bringAnalysisToFront(scriptId) {
-  if (analysisClient.prioritize(scriptId) || analysisClient.isRunning(scriptId)) return true;
+  if (analysisClient.prioritize(scriptId, true) || analysisClient.isRunning(scriptId)) return true;
   const d = discoveredScripts.get(scriptId);
   if (!d || d.analyzed || !d.source) return false;
   overflowWaiting.delete(scriptId);
@@ -7326,7 +7351,18 @@ function handleScriptDiscovered(script) {
     updateDecoderStats();
     return;
   }
-  void analyzeAndMerge(script, false, !!activeScript && activeScript.url === script.url);
+  const selected = !!activeScript && activeScript.url === script.url;
+  if (!script.url && !selected) {
+    const first = anonSourceFirst.get(script.source);
+    if (first !== void 0 && first !== script.scriptId && discoveredScripts.has(first)) {
+      anonDuplicates++;
+      if (anonDuplicates === 1 || anonDuplicates % 100 === 0) rtLog("info", `匿名脚本 ${script.scriptId} 与脚本 ${first} 内容相同，不重复分析（已跳过 ${anonDuplicates} 段；选中或断点停在里面时再分析）`);
+      updateDecoderStats();
+      return;
+    }
+    anonSourceFirst.set(script.source, script.scriptId);
+  }
+  void analyzeAndMerge(script, false, selected);
 }
 function prioritizeActiveAnalysis() {
   if (!activeScript) return;
@@ -7964,6 +8000,8 @@ function handleCaptureState(ev) {
     if (ev.resetReason.startsWith("page") && !ev.active) {
       discoveredScripts.clear();
       overflowWaiting.clear();
+      anonSourceFirst.clear();
+      anonDuplicates = 0;
       allCandidates.length = 0;
       updateDecoderStats();
       renderDecoderList();

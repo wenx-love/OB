@@ -66,6 +66,12 @@ const analysisClient = new DecoderAnalysisClient({
  * 记在这里，按发现顺序，队列空出位置就重排
  */
 const overflowWaiting = new Map<string, DiscoveredScript>();
+/**
+ * 2026-12-01 用户：「不单单是这个网站，如果类似的网站呢」。反调试、定时 eval 会反复生成内容完全相同的匿名脚本（可能超过 500 字符，后台按长度跳不过）。
+ * 匿名脚本按内容只自动分析第一段；同样内容的后几段记下不排队，选中或断点停在里面时再按优先分析（bringAnalysisToFront）
+ */
+const anonSourceFirst = new Map<string, string>();
+let anonDuplicates = 0;
 let overflowTimer = 0;
 function scheduleOverflowPump(): void {
   if (overflowTimer) return;
@@ -85,7 +91,7 @@ function scheduleOverflowPump(): void {
  * 返回 true：已在分析或已排到最前面
  */
 function bringAnalysisToFront(scriptId: string): boolean {
-  if (analysisClient.prioritize(scriptId) || analysisClient.isRunning(scriptId)) return true;
+  if (analysisClient.prioritize(scriptId, true) || analysisClient.isRunning(scriptId)) return true;
   const d = discoveredScripts.get(scriptId);
   if (!d || d.analyzed || !d.source) return false;
   overflowWaiting.delete(scriptId);
@@ -3100,8 +3106,19 @@ function handleScriptDiscovered(script: DiscoveredScript): void {
     return;
   }
 
+  const selected = !!activeScript && activeScript.url === script.url;
+  if (!script.url && !selected) {
+    const first = anonSourceFirst.get(script.source);
+    if (first !== undefined && first !== script.scriptId && discoveredScripts.has(first)) {
+      anonDuplicates++;
+      if (anonDuplicates === 1 || anonDuplicates % 100 === 0) rtLog('info', `匿名脚本 ${script.scriptId} 与脚本 ${first} 内容相同，不重复分析（已跳过 ${anonDuplicates} 段；选中或断点停在里面时再分析）`);
+      updateDecoderStats();
+      return;
+    }
+    anonSourceFirst.set(script.source, script.scriptId);
+  }
   // 静态分析（Worker 线程；同一 scriptId 只分析一次）；选中的脚本作为优先任务排到最前面（队列满也收下），不用等页面上其他脚本分析完
-  void analyzeAndMerge(script, false, !!activeScript && activeScript.url === script.url);
+  void analyzeAndMerge(script, false, selected);
 }
 
 /** 2026-11-30：面板里选中的脚本优先分析（排在页面上其他脚本前面） */
@@ -3832,6 +3849,8 @@ function handleCaptureState(ev: Extract<DebuggerPanelMessage['event'], { kind: '
     if (ev.resetReason.startsWith('page') && !ev.active) {
       discoveredScripts.clear();
       overflowWaiting.clear();
+      anonSourceFirst.clear();
+      anonDuplicates = 0;
       allCandidates.length = 0;
       updateDecoderStats();
       renderDecoderList();

@@ -413,27 +413,55 @@ describe('分析客户端：队列满时优先任务不被拒', () => {
     expect(client.room()).toBe(0);
     const plain = await client.analyze({ scriptId: 'plain', source: SRC });
     expect(plain.kind === 'error' && plain.error).toContain('队列已满');
+    expect(client.isRunning('full-0')).toBe(true);
+    FakeWorker.mode = 'ok';
     const target = client.analyze({ scriptId: 'target', source: SRC + '//t' }, { priority: true });
     // 让位的是最后一个排队的普通任务 full-63
     const evicted = await ps[63];
     expect(evicted.kind === 'error' && evicted.error).toContain('让位给选中的脚本');
-    expect(client.stats().queued + (client.stats().inflight ? 1 : 0)).toBe(64);
-    // 正在执行的 full-0 不打断；target 排在队首，紧接着执行
-    expect(client.isRunning('full-0')).toBe(true);
-    FakeWorker.mode = 'ok';
-    FakeWorker.instances[0].onmessage?.({ data: { id: FakeWorker.instances[0].received[0].id, ok: true, result: discoverDecoders(SRC, 'full-0') } });
-    expect(FakeWorker.instances[0].received[1].scriptId).toBe('target');
+    // 正在分析的普通任务 full-0 被打断（旧 Worker 结束），target 立刻在新 Worker 上执行，full-0 排在它后面从头分析
+    expect(client.isRunning('target')).toBe(true);
+    expect(FakeWorker.instances[0].terminated).toBe(true);
     expect((await target).kind).toBe('result');
+    expect((await ps[0]).kind).toBe('result');
+    expect(FakeWorker.instances[1].received.slice(0, 2).map((m) => m.scriptId)).toEqual(['target', 'full-0']);
     client.cancelAll('测试结束');
   });
 
-  it('已在排队的脚本再按优先提交：挪到队首，不重复排队', async () => {
+  it('优先任务打断正在分析的普通任务；不打断正在分析的优先任务；prioritize 默认不打断', async () => {
+    const { client } = makeClient();
+    FakeWorker.mode = 'silent';
+    const big = client.analyze({ scriptId: 'big', source: SRC + '//big' });
+    const q = client.analyze({ scriptId: 'q', source: SRC + '//q' });
+    // prioritize 默认（不带 preempt）只挪队列，不打断 big
+    expect(client.prioritize('q')).toBe(true);
+    expect(client.isRunning('big')).toBe(true);
+    // 带 preempt：q 打断 big
+    expect(client.prioritize('q', true)).toBe(true);
+    expect(client.isRunning('q')).toBe(true);
+    expect(FakeWorker.instances[0].terminated).toBe(true);
+    // 另一个优先任务不打断正在分析的优先任务 q，排在队首等它
+    const p2 = client.analyze({ scriptId: 'p2', source: SRC + '//p2' }, { priority: true });
+    expect(client.isRunning('q')).toBe(true);
+    expect(FakeWorker.instances.length).toBe(2);
+    FakeWorker.mode = 'ok';
+    const w = FakeWorker.instances[1];
+    w.onmessage?.({ data: { id: w.received[0].id, ok: true, result: discoverDecoders(SRC + '//q', 'q') } });
+    const r = await Promise.all([q, p2, big]);
+    expect(r.every((x) => x.kind === 'result')).toBe(true);
+    expect(w.received.map((m) => m.scriptId)).toEqual(['q', 'p2', 'big']);
+    client.dispose();
+  });
+
+  it('已在排队的脚本再按优先提交：挪到队首、打断正在分析的普通任务，不重复排队', async () => {
     const { client } = makeClient();
     const all = ['a', 'b', 'c'].map((id) => client.analyze({ scriptId: id, source: SRC + '//' + id }));
     const again = client.analyze({ scriptId: 'c', source: SRC + '//c' }, { priority: true });
     const r = await Promise.all([...all, again]);
     expect(r.every((x) => x.kind === 'result')).toBe(true);
-    expect(FakeWorker.instances[0].received.map((m) => m.scriptId)).toEqual(['a', 'c', 'b']);
+    // a 正在分析时被打断（旧 Worker 结束），新 Worker 上依次是 c、a（从头分析）、b；c 只分析一次
+    expect(FakeWorker.instances[0].terminated).toBe(true);
+    expect(FakeWorker.instances[1].received.map((m) => m.scriptId)).toEqual(['c', 'a', 'b']);
     client.dispose();
   });
 });

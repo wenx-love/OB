@@ -124,7 +124,7 @@ export class DecoderAnalysisClient {
     const key = jobKey(job);
     // 去重一：同一脚本+源码已在排队或执行中，挂到同一结果上
     if (!opts.force && this.active.has(key)) {
-      if (opts.priority) this.prioritize(job.scriptId);
+      if (opts.priority) this.prioritize(job.scriptId, true);
       return this.attachToActive(key);
     }
     // 去重二：只复用成功结果；错误是可重试的，不能永久缓存
@@ -172,8 +172,11 @@ export class DecoderAnalysisClient {
         done: false,
         ...(opts.priority ? { priority: true } : {}),
       };
-      if (opts.priority) this.queue.unshift(p);
-      else this.queue.push(p);
+      if (opts.priority) {
+        // 2026-12-01：正在分析的是普通脚本（例如几百 KB 的库，要分析几分钟）时打断它，选中的脚本不用等
+        this.preemptInflight();
+        this.queue.unshift(p);
+      } else this.queue.push(p);
       this.active.add(key);
       this.publish(p, true);
       this.pump();
@@ -184,14 +187,15 @@ export class DecoderAnalysisClient {
    * 2026-11-30 用户：「每次都要等 Decoder 跑完吗」。把还在排队的这个脚本移到队首（不打断正在执行的任务，不改变其他任务的相对顺序）。
    * 用于面板里选中的脚本、断点停在的脚本。返回 true：已在队首或已移过去；false：不在队列里（已完成、正在执行或从未提交）。
    */
-  prioritize(scriptId: string): boolean {
+  prioritize(scriptId: string, preempt = false): boolean {
     const i = this.queue.findIndex((p) => p.job.scriptId === scriptId);
     if (i < 0) return false;
-    this.queue[i].priority = true;
-    if (i > 0) {
-      const [p] = this.queue.splice(i, 1);
-      this.queue.unshift(p);
-    }
+    const [p] = this.queue.splice(i, 1);
+    p.priority = true;
+    // preempt：用户选中、断点停在这个脚本——正在分析的普通脚本让出 Worker（2026-12-01）
+    if (preempt) this.preemptInflight();
+    this.queue.unshift(p);
+    if (preempt) this.pump();
     return true;
   }
 
@@ -394,6 +398,25 @@ export class DecoderAnalysisClient {
   }
 
   /** 只读观测：队列状态，供测试与进度显示使用 */
+  /**
+   * 打断正在分析的普通任务：结束当前 Worker（迟到的回复被忽略），任务回到队首（随后的优先任务排在它前面），重新分析时从头开始。
+   * 正在分析的是优先任务时不打断
+   */
+  private preemptInflight(): void {
+    const cur = this.inflight;
+    if (!cur || cur.priority || cur.done) return;
+    if (cur.timer) g.clearTimeout(cur.timer);
+    cur.timer = 0;
+    this.inflight = null;
+    const w = this.worker;
+    this.worker = null;
+    try { w?.terminate(); } catch { /* ignore */ }
+    cur.info.status = 'queued';
+    delete cur.info.startedAt;
+    this.queue.unshift(cur);
+    this.publish(cur);
+  }
+
   /** 这个脚本正在 Worker 里分析 */
   isRunning(scriptId: string): boolean {
     return !!this.inflight && this.inflight.job.scriptId === scriptId;
