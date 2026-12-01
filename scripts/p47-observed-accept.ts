@@ -159,6 +159,20 @@ async function main(): Promise<void> {
         const rightIf = await until(async () => { const r: any = await pn(RIGHT); return Array.isArray(r) && r.some((l: string) => /if \(!\w+\) \{/.test(l)) && r.some((l: string) => /来自页面提供的 location\.protocol（运行时输入）/.test(l)) ? r : null; }, 20000, 400);
         check('第一次加载：字面量 _0x33c494 换成 2，来自页面的 _0x2e25c3 不换（声明后写明），条件化简成 if (!_0x2e25c3)', !!rightIf, ((rightIf ?? (await pn(RIGHT))) as string[]).filter((l: string) => /if \(|_0x2e25c3|_0x33c494/.test(l)).map((l: string) => l.slice(0, 200)));
         // 2026-12-01：左栏选中表达式、鼠标停在上面显示此刻的值
+        // 2026-12-01 用户：数组、对象也显示内容（只要值）
+        await pn(SHOW_PANE('code-original'));
+        const arrInline = await pn("(() => { const td = Array.from(document.querySelectorAll('#code-original td.line-code')).find((x) => (x.textContent || '').indexOf('window.__order = _0x554df5.length') >= 0); return td ? td.getAttribute('data-inline') : null; })()");
+        check('数组在行尾显示内容：(7) ["0", "2", …]', typeof arrInline === 'string' && arrInline.indexOf('_0x554df5 = (7) ["0", "2", "4", "3", "5", "1", "6"]') >= 0, arrInline);
+        // 数组：整段相同；对象：开头相同（后面还有 remark、timeout）
+        for (const [needle, wantStart] of [['_0x554df5', '(7) ["0", "2", "4", "3", "5", "1", "6"]'], ['_0x37c213', '{baseURL: "https://api.example.cn/ebus/fuwu/api", url: "/nthl/api/q1", method: "post"']] as [string, string][]) {
+          const want = { test: (b: string) => (needle === '_0x554df5' ? b === wantStart : b.startsWith(wantStart)) };
+          await pn(`(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 1; })()`);
+          const at = await pn(SELECT_LEFT(needle));
+          const tip = await until(async () => { const tt: any = await pn(TIP); return tt && !/求值中/.test(tt.body) ? tt : null; }, 15000, 300);
+          const themed = await pn("document.querySelectorAll('.sel-eval-tip pre.sel-eval-struct span[class^=tk-]').length");
+          check('悬停显示' + (needle === '_0x554df5' ? '数组' : '对象') + '的内容并按代码配色（「' + needle + '」）', !!tip && want.test(tip.body) && Number(themed) > 0, { at, body: tip && tip.body.slice(0, 160), themed });
+        }
+        await pn(`(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 1; })()`);
         // 2026-12-01 用户：双击选中那一下不出现值，鼠标再停到上面（动一下）才出现
         await pn(SHOW_PANE('code-original'));
         const still: any = await pn(`(() => { const pre = document.getElementById('code-original'); const td = Array.from(pre.querySelectorAll('td.line-code')).find((x) => (x.textContent || '').indexOf('var tag = _0x37c213.method') >= 0); if (!td) return null; td.scrollIntoView({ block: 'center' }); const t = td.textContent || ''; const i = t.indexOf('tag'); const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT); let pos = 0, sN = null, sO = 0, eN = null, eO = 0; for (let n = w.nextNode(); n; n = w.nextNode()) { const L = n.nodeValue.length; if (!sN && i < pos + L) { sN = n; sO = i - pos; } if (!eN && i + 3 <= pos + L) { eN = n; eO = i + 3 - pos; } pos += L; if (eN) break; } const r = document.createRange(); r.setStart(sN, sO); r.setEnd(eN, eO); const s = getSelection(); s.removeAllRanges(); s.addRange(r); const rc = r.getClientRects()[0]; const x = rc.left + 2, y = rc.top + rc.height / 2; pre.dispatchEvent(new MouseEvent('mousemove', { clientX: x, clientY: y, bubbles: true })); pre.dispatchEvent(new MouseEvent('mouseup', { clientX: x, clientY: y, bubbles: true })); return { x, y }; })()`);

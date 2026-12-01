@@ -149,12 +149,13 @@
 // 填充行 上149：让文件够长，验收「定位到源代码」时目标行在「源代码」面板中间
 // 填充行 上150：让文件够长，验收「定位到源代码」时目标行在「源代码」面板中间
 (function () {
-  var n = 0, _0x2e25c3 = location.protocol === 'never:', _0x33c494 = 2;
+  var n = 0, _0x2e25c3 = location.protocol === 'never:', _0x33c494 = 2, _0x554df5 = '0|2|4|3|5|1|6'.split('|');
   var dispatch = function (_0x37c213) {
     var full = _0x37c213.baseURL + _0x37c213.url;
     var tag = _0x37c213.method; // 请求方法（测试：黄色说明写在这条注释前面）
     if (!_0x2e25c3 && _0x33c494 != 0) { full = full + ''; }
     window.__last = [full + tag, _0x37c213.method, _0x37c213.remark, _0x37c213.timeout];
+    window.__order = _0x554df5.length; // 2026-12-01：数组的值（行尾、悬停显示内容）
     return full;
   };
   document.addEventListener('click', function (e) {

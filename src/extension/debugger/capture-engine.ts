@@ -9,6 +9,8 @@ export interface RuntimeValue {
   unserializable?: string;
   description?: string;
   truncated?: boolean;
+  /** 2026-12-01：数组、对象的内容预览（V8 的 ObjectPreview 拼成的文字，例如 (7) ["0", "2", …]、{url: "/a", …}；不调用 getter） */
+  preview?: string;
 }
 
 export interface CaptureTarget {

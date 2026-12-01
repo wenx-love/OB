@@ -1278,7 +1278,8 @@ class ManualCapture {
         callFrameId,
         expression,
         silent: true,
-        throwOnSideEffect: true
+        throwOnSideEffect: true,
+        generatePreview: true
       });
       if (res.exceptionDetails) {
         const description = String(res.exceptionDetails.exception?.description || res.exceptionDetails.text || "evaluation threw");
@@ -1426,7 +1427,8 @@ class ManualCapture {
   async readObject(objectId, expandObjects = false) {
     const res = await this.send("Runtime.getProperties", {
       objectId,
-      ownProperties: true
+      ownProperties: true,
+      generatePreview: true
     });
     const variables = {};
     let objectFields;
@@ -1483,13 +1485,42 @@ class ManualCapture {
     if ("value" in r) return { type: r.type, value: r.value };
     if (r.unserializableValue) return { type: r.type, unserializable: r.unserializableValue };
     const d = r.description ? String(r.description) : void 0;
+    const pv = r.type === "object" && r.preview ? previewText(r.preview, d) : null;
     return {
       type: r.type,
       subtype: r.subtype,
       description: d && d.length > 200 ? d.slice(0, 200) : d,
-      ...d && d.length > 200 ? { truncated: true } : {}
+      ...d && d.length > 200 ? { truncated: true } : {},
+      ...pv ? { preview: pv } : {}
     };
   }
+}
+function previewText(p, description) {
+  if (!p || !Array.isArray(p.properties)) return null;
+  const isArr = p.subtype === "array" || p.subtype === "typedarray";
+  if (p.subtype && !isArr && !["map", "set", "weakmap", "weakset"].includes(p.subtype)) return null;
+  const one = (x) => {
+    if (x.type === "string") return JSON.stringify(String(x.value ?? ""));
+    if (x.type === "function") return "ƒ";
+    if (x.type === "accessor") return "(…)";
+    if (x.type === "object") return x.subtype === "null" ? "null" : String(x.value || x.subtype || "Object");
+    if (x.type === "undefined") return "undefined";
+    return String(x.value);
+  };
+  let body;
+  if (Array.isArray(p.entries) && p.entries.length) {
+    body = "{" + p.entries.map((e) => (e.key ? one(e.key.properties ? { type: "object", value: e.key.description } : e.key) + " => " : "") + one(e.value?.properties ? { type: "object", value: e.value.description } : e.value ?? {})).join(", ") + (p.overflow ? ", …" : "") + "}";
+  } else if (isArr) {
+    body = "[" + p.properties.map(one).join(", ") + (p.overflow ? ", …" : "") + "]";
+  } else {
+    const key = (k) => /^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k);
+    body = "{" + p.properties.map((x) => key(String(x.name)) + ": " + one(x)).join(", ") + (p.overflow ? ", …" : "") + "}";
+  }
+  const d = String(description ?? "");
+  const lenM = /^\w*Array\((\d+)\)$/.exec(d);
+  const head = isArr ? lenM ? "(" + lenM[1] + ") " : "" : d && d !== "Object" ? d + " " : "";
+  const out = head + body;
+  return out.length > 2e3 ? out.slice(0, 2e3) + "…" : out;
 }
 const traverse = typeof _traverse === "function" ? _traverse : _traverse.default;
 function discoverDecoders(source, scriptId, scriptUrl) {

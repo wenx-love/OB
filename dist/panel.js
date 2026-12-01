@@ -2827,6 +2827,7 @@ function fmt(v) {
   if (v.type === "string") return JSON.stringify(v.value) + (v.truncated ? " …(已截断)" : "");
   if (v.unserializable) return v.unserializable;
   if (v.value !== void 0) return String(v.value);
+  if (v.preview) return v.preview;
   const d = v.description ? String(v.description) : v.type;
   return d.length > 120 ? d.slice(0, 120) + "…" : d;
 }
@@ -3700,6 +3701,7 @@ function initManualPanel(ctx) {
     if (v.type === "number" || v.type === "boolean" || v.type === "bigint") return v.unserializable ?? String(v.value);
     if (v.type === "undefined") return "undefined";
     if (v.type === "null" || v.subtype === "null") return "null";
+    if (v.preview) return v.preview;
     return (v.description ?? v.subtype ?? v.type) + (v.truncated ? "…" : "");
   }
   function inlineText(v) {
@@ -3711,6 +3713,7 @@ function initManualPanel(ctx) {
     if (v.type === "undefined") return "undefined";
     if (v.type === "null" || v.subtype === "null") return "null";
     if (v.type === "function") return "ƒ";
+    if (v.preview) return v.preview.length > 50 ? v.preview.slice(0, 50) + "…" : v.preview;
     const d = v.description ?? v.subtype ?? v.type;
     return d.length > 40 ? d.slice(0, 40) + "…" : d;
   }
@@ -5938,7 +5941,12 @@ function renderSelTip() {
   if (!selEval) return;
   let body;
   const fnSrc = selEval.done && selEval.ok ? selEval.fnSource : void 0;
-  if (fnSrc) {
+  const isStruct = !fnSrc && selEval.done && selEval.ok && /^(\(\d+\) \[|\[|\{|[A-Za-z_$][\w$]* \{)/.test(selEval.text);
+  if (isStruct) {
+    body = document.createElement("pre");
+    body.className = "sel-eval-code sel-eval-struct";
+    showCodeValue(body, selEval.text);
+  } else if (fnSrc) {
     body = document.createElement("pre");
     body.className = "sel-eval-code";
     showCodeValue(body, fnSrc, positionSelTip);

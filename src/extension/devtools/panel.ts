@@ -1551,7 +1551,13 @@ function renderSelTip(): void {
   if (!selEval) return;
   let body: HTMLElement;
   const fnSrc = selEval.done && selEval.ok ? selEval.fnSource : undefined;
-  if (fnSrc) {
+  // 2026-12-01：数组、对象（(7) ["0", …]、{url: …}）也按代码配色
+  const isStruct = !fnSrc && selEval.done && selEval.ok && /^(\(\d+\) \[|\[|\{|[A-Za-z_$][\w$]* \{)/.test(selEval.text);
+  if (isStruct) {
+    body = document.createElement('pre');
+    body.className = 'sel-eval-code sel-eval-struct';
+    showCodeValue(body, selEval.text);
+  } else if (fnSrc) {
     // 2026-12-01 用户：悬停显示的是函数时，代码按代码栏的配色显示（先按原样上色，格式化好了再换成格式化的）
     body = document.createElement('pre');
     body.className = 'sel-eval-code';

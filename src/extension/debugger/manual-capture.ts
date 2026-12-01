@@ -339,6 +339,7 @@ export class ManualCapture {
         expression,
         silent: true,
         throwOnSideEffect: true,
+        generatePreview: true,
       });
 
       if (res.exceptionDetails) {
@@ -491,9 +492,11 @@ export class ManualCapture {
   }
 
   private async readObject(objectId: string, expandObjects = false): Promise<{ variables: Record<string, RuntimeValue>; truncated: boolean; objectFields?: Record<string, Record<string, string>>; objectFieldKinds?: Record<string, Record<string, 'number' | 'boolean'>> }> {
+    // generatePreview：数组、对象带上 V8 的内容预览（行尾、点开、悬停显示内容；预览不调用 getter）
     const res = await this.send('Runtime.getProperties', {
       objectId,
       ownProperties: true,
+      generatePreview: true,
     });
     const variables: Record<string, RuntimeValue> = {};
     let objectFields: Record<string, Record<string, string>> | undefined;
@@ -551,11 +554,46 @@ export class ManualCapture {
     if ('value' in r) return { type: r.type, value: r.value };
     if (r.unserializableValue) return { type: r.type, unserializable: r.unserializableValue };
     const d = r.description ? String(r.description) : undefined;
+    const pv = r.type === 'object' && r.preview ? previewText(r.preview, d) : null;
     return {
       type: r.type,
       subtype: r.subtype,
       description: d && d.length > 200 ? d.slice(0, 200) : d,
       ...(d && d.length > 200 ? { truncated: true } : {}),
+      ...(pv ? { preview: pv } : {}),
     };
   }
+}
+
+/**
+ * 2026-12-01 用户：「像数组、对象这些能不能也显示出来……只要值就行」。V8 的 ObjectPreview 拼成一行文字：
+ * 数组 (7) ["0", "2", …]，对象 {url: "/a", method: "post", …}（类实例前面带类名）；超出预览的部分用 …；最多 2000 个字符
+ */
+function previewText(p: any, description: string | undefined): string | null {
+  if (!p || !Array.isArray(p.properties)) return null;
+  const isArr = p.subtype === 'array' || p.subtype === 'typedarray';
+  // Date、RegExp、Error、Promise、节点……：说明本身就够；数组、类型化数组、Map / Set、普通对象（没有 subtype）才拼内容
+  if (p.subtype && !isArr && !['map', 'set', 'weakmap', 'weakset'].includes(p.subtype)) return null;
+  const one = (x: any): string => {
+    if (x.type === 'string') return JSON.stringify(String(x.value ?? ''));
+    if (x.type === 'function') return 'ƒ';
+    if (x.type === 'accessor') return '(…)';
+    if (x.type === 'object') return x.subtype === 'null' ? 'null' : String(x.value || x.subtype || 'Object');
+    if (x.type === 'undefined') return 'undefined';
+    return String(x.value);
+  };
+  let body: string;
+  if (Array.isArray(p.entries) && p.entries.length) {
+    body = '{' + p.entries.map((e: any) => (e.key ? one(e.key.properties ? { type: 'object', value: e.key.description } : e.key) + ' => ' : '') + one(e.value?.properties ? { type: 'object', value: e.value.description } : e.value ?? {})).join(', ') + (p.overflow ? ', …' : '') + '}';
+  } else if (isArr) {
+    body = '[' + p.properties.map(one).join(', ') + (p.overflow ? ', …' : '') + ']';
+  } else {
+    const key = (k: string) => (/^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k));
+    body = '{' + p.properties.map((x: any) => key(String(x.name)) + ': ' + one(x)).join(', ') + (p.overflow ? ', …' : '') + '}';
+  }
+  const d = String(description ?? '');
+  const lenM = /^\w*Array\((\d+)\)$/.exec(d);
+  const head = isArr ? (lenM ? '(' + lenM[1] + ') ' : '') : d && d !== 'Object' ? d + ' ' : '';
+  const out = head + body;
+  return out.length > 2000 ? out.slice(0, 2000) + '…' : out;
 }

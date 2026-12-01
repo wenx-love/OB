@@ -141,6 +141,8 @@ function fmt(v: RuntimeValue | undefined): string {
   if (v.type === 'string') return JSON.stringify(v.value) + (v.truncated ? ' …(已截断)' : '');
   if (v.unserializable) return v.unserializable;
   if (v.value !== undefined) return String(v.value);
+  // 2026-12-01：数组、对象显示内容（V8 预览）
+  if (v.preview) return v.preview;
   const d = v.description ? String(v.description) : v.type;
   return d.length > 120 ? d.slice(0, 120) + '…' : d;
 }
@@ -1055,6 +1057,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     if (v.type === 'number' || v.type === 'boolean' || v.type === 'bigint') return v.unserializable ?? String(v.value);
     if (v.type === 'undefined') return 'undefined';
     if (v.type === 'null' || v.subtype === 'null') return 'null';
+    if (v.preview) return v.preview;
     return (v.description ?? v.subtype ?? v.type) + ((v as any).truncated ? '…' : '');
   }
 
@@ -1064,6 +1067,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     if (v.type === 'undefined') return 'undefined';
     if (v.type === 'null' || v.subtype === 'null') return 'null';
     if (v.type === 'function') return 'ƒ';
+    // 2026-12-01：数组、对象在行尾显示内容的开头（点开看全部）
+    if (v.preview) return v.preview.length > 50 ? v.preview.slice(0, 50) + '…' : v.preview;
     const d = v.description ?? v.subtype ?? v.type;
     return d.length > 40 ? d.slice(0, 40) + '…' : d;
   }

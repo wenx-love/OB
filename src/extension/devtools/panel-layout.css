@@ -336,6 +336,7 @@ tr.code-row.folded td.line-code:hover::after { background: #e3e9f2; border-color
 /* 悬停显示的是函数：代码按代码栏的配色（tk-* 类）显示 */
 .sel-eval-code { margin: 0; max-height: 45vh; overflow: auto; white-space: pre; font: 12.5px/1.5 "Cascadia Code", "Fira Code", Consolas, monospace; color: #6b6b6b; user-select: text; }
 /* 两栏互相定位：对上的那一段 */
+.sel-eval-code.sel-eval-struct { white-space: pre-wrap; word-break: break-all; }
 ::highlight(ob-locate) { background-color: rgba(255, 193, 7, 0.55); }
 .sel-eval-actions { display: flex; gap: 6px; margin-top: 5px; user-select: none; }
 /* 跳到定义：目标行闪一下 */
