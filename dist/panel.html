@@ -53,6 +53,12 @@
         <!-- 收起工具栏：底部中间的小箭头 -->
         <button id='btn-toolbar-collapse' class='toolbar-collapse' title='收起工具栏' aria-label='收起工具栏'>︿</button>
       </header>
+      <div id='antidebug-banner' class='antidebug-banner' hidden>
+        <b>页面在反复生成 debugger（反调试）</b>：每一次都会让 DevTools 停一下，页面几乎走不动，你的断点也等不到。
+        请在 DevTools 设置（F1）→ <b>忽略列表</b> → 勾选 <b>「来自 eval 或控制台的匿名脚本」</b>（Anonymous scripts from eval or console），然后刷新页面。
+        插件这边已经忽略匿名脚本；两边都忽略后这些 debugger 不再暂停，页面照常运行，你下的断点照常自动解码。
+        <button id='antidebug-banner-close' class='btn btn-ghost' title='关闭提示'>知道了</button>
+      </div>
       <!-- 工具栏收起后：顶端中间露出一小截箭头，鼠标靠近时滑下来，点击展开 -->
       <div id='toolbar-peek-zone' class='toolbar-peek-zone' hidden>
         <button id='btn-toolbar-expand' class='toolbar-peek' title='展开工具栏' aria-label='展开工具栏'>﹀</button>
@@ -258,7 +264,7 @@
         <div class='settings-group'>
           <h3>手动断点</h3>
           <label class='settings-opt' title='断点命中后自动分析当前函数里的解码调用，把已确认的值应用到右栏'><input type='checkbox' id='man-auto' checked> 命中后自动解码</label>
-          <label class='settings-opt' title='页面反复执行 debugger 语句（无限 debugger 反调试）时，在那个位置设「这里不再暂停」（与 DevTools 的 Never pause here 相同）并继续运行；Function、eval 生成的同样内容的脚本以后也不再暂停。你自己下的断点照常暂停、自动解码。关掉后 debugger 语句照常暂停'><input type='checkbox' id='opt-skip-debugger' checked> 自动跳过页面里的 debugger 语句</label>
+          <label class='settings-opt' title='页面执行 debugger 语句（无限 debugger 反调试）时直接继续运行：有 URL 的脚本在那个位置设「这里不再暂停」（与 DevTools 的 Never pause here 相同）；Function、eval 生成的匿名脚本已列入插件的忽略列表，页面反复生成时会提示你在 DevTools 设置里也忽略匿名脚本。你自己下的断点照常暂停、自动解码。关掉后 debugger 语句照常暂停'><input type='checkbox' id='opt-skip-debugger' checked> 自动跳过页面里的 debugger 语句</label>
         </div>
         <div class='settings-group'>
           <h3>还原视图</h3>

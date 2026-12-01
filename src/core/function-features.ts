@@ -89,9 +89,39 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
     return false;
   };
 
+  /**
+   * 2026-12-01 jianyu360：obfuscator.io 的 self-defending 在解码函数里定义 const d=function(a){this.x=a,…}、d.prototype.m=function(){…this…}，
+   * 再 new d(l).m()。这里的 this 是函数内 new 出来的对象，写它不影响函数外部。条件：this 所在的（非箭头）函数在被分析的函数里面，
+   * 它是局部绑定 d 的值或 d.prototype.m 的值，而 d 在被分析的函数里只出现在 new d(…) 和 d.prototype 里（没有被当普通函数调用、没有传出去）
+   */
+  const localClassOf = (fn: NodePath<any>): boolean => {
+    if (fn.node === fnPath.node || !fn.findParent((q) => q.node === fnPath.node)) return false;
+    let name: string | null = null;
+    let scope = fn.scope.parent;
+    const par = fn.parentPath;
+    if (fn.isFunctionDeclaration() && fn.node.id) { name = fn.node.id.name; scope = fn.parentPath?.scope ?? scope; }
+    else if (par?.isVariableDeclarator() && par.node.init === fn.node && t.isIdentifier(par.node.id)) { name = par.node.id.name; scope = par.scope; }
+    else if (par?.isAssignmentExpression({ operator: '=' }) && par.node.right === fn.node && t.isMemberExpression(par.node.left)) {
+      const obj = par.node.left.object;
+      if (t.isMemberExpression(obj) && t.isIdentifier(obj.object) && t.isIdentifier(obj.property, { name: 'prototype' }) && !obj.computed) { name = obj.object.name; scope = par.scope; }
+    }
+    if (!name || !scope) return false;
+    const b = scope.getBinding(name);
+    if (!b || !isLocal(b) || b.constantViolations.length > 0) return false;
+    return b.referencePaths.every((r) => {
+      const pp = r.parentPath;
+      if (pp?.isNewExpression() && pp.node.callee === r.node) return true;
+      return !!pp?.isMemberExpression() && pp.node.object === r.node && !pp.node.computed && t.isIdentifier(pp.node.property, { name: 'prototype' });
+    });
+  };
   const checkWrite = (root: t.Identifier | t.ThisExpression | null, viaMember: boolean, p: NodePath<any>, node: t.Node, how: string): void => {
     if (!root) return;
     if (t.isThisExpression(root)) {
+      const owner = p.findParent((q) => q.isFunction() && !q.isArrowFunctionExpression());
+      if (owner && localClassOf(owner)) {
+        add(notes, 'self-memoization', `${how}：写入函数内 new 出来的对象（局部构造函数的 this），不影响函数外部`, node);
+        return;
+      }
       add(blocking, 'outer-state-write', `${how}：写入 this 上的状态`, node);
       return;
     }

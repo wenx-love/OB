@@ -78,6 +78,8 @@ export interface DebuggerPanelMessage {
     | { kind: 'script-parsed'; info: ScriptParsedInfo }
     | { kind: 'context-created'; context: any }
     | { kind: 'log'; level: 'info' | 'warn' | 'error'; message: string }
+    /** 2026-12-01：页面在短时间内反复执行匿名脚本（Function/eval 生成）里的 debugger（反调试风暴），提示用户在 DevTools 里忽略匿名脚本 */
+    | { kind: 'antidebug-storm'; count: number; seconds: number }
     | { kind: 'script-source'; scriptId: string; source: string | null; error?: string }
     | { kind: 'script-discovered'; script: DiscoveredScript }
     | { kind: 'capture-event'; event: CaptureEvent }

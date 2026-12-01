@@ -114,9 +114,41 @@ function analyzeFunctionFeatures(fnPath) {
     }
     return false;
   };
+  const localClassOf = (fn) => {
+    if (fn.node === fnPath.node || !fn.findParent((q) => q.node === fnPath.node)) return false;
+    let name = null;
+    let scope = fn.scope.parent;
+    const par = fn.parentPath;
+    if (fn.isFunctionDeclaration() && fn.node.id) {
+      name = fn.node.id.name;
+      scope = fn.parentPath?.scope ?? scope;
+    } else if (par?.isVariableDeclarator() && par.node.init === fn.node && libExports$1.isIdentifier(par.node.id)) {
+      name = par.node.id.name;
+      scope = par.scope;
+    } else if (par?.isAssignmentExpression({ operator: "=" }) && par.node.right === fn.node && libExports$1.isMemberExpression(par.node.left)) {
+      const obj = par.node.left.object;
+      if (libExports$1.isMemberExpression(obj) && libExports$1.isIdentifier(obj.object) && libExports$1.isIdentifier(obj.property, { name: "prototype" }) && !obj.computed) {
+        name = obj.object.name;
+        scope = par.scope;
+      }
+    }
+    if (!name || !scope) return false;
+    const b = scope.getBinding(name);
+    if (!b || !isLocal(b) || b.constantViolations.length > 0) return false;
+    return b.referencePaths.every((r) => {
+      const pp = r.parentPath;
+      if (pp?.isNewExpression() && pp.node.callee === r.node) return true;
+      return !!pp?.isMemberExpression() && pp.node.object === r.node && !pp.node.computed && libExports$1.isIdentifier(pp.node.property, { name: "prototype" });
+    });
+  };
   const checkWrite = (root, viaMember, p, node, how) => {
     if (!root) return;
     if (libExports$1.isThisExpression(root)) {
+      const owner = p.findParent((q) => q.isFunction() && !q.isArrowFunctionExpression());
+      if (owner && localClassOf(owner)) {
+        add(notes, "self-memoization", `${how}：写入函数内 new 出来的对象（局部构造函数的 this），不影响函数外部`, node);
+        return;
+      }
       add(blocking, "outer-state-write", `${how}：写入 this 上的状态`, node);
       return;
     }
@@ -1726,7 +1758,9 @@ function evaluateGroup(allRecs, script, minObs, captureActive, allowSingle) {
     warnings.push({ code: "script-offset", message: "脚本在文档中有起始偏移（内联脚本），运行时位置与源码位置的换算未验证，不会进入可替换候选" });
   }
   const info = script && success.length > 0 ? getFunctionInfo(script, first.functionLocation) : null;
-  const blocking = info?.features?.blocking ?? [];
+  const rawBlocking = info?.features?.blocking ?? [];
+  const blocking = effectiveBlocking(rawBlocking, success);
+  if (blocking.length < rawBlocking.length) warnings.push({ code: "sandbox-random-guarded", message: "解码函数里出现了 Math.random，但这组值全部由沙箱算出：沙箱里 Math.random 一调用就抛错，算出值的路径上没有用到随机数" });
   let status;
   let evidence = "none";
   let verifiedLocations;
@@ -1854,6 +1888,11 @@ function evaluateGroup(allRecs, script, minObs, captureActive, allowSingle) {
 function emptyCounts() {
   return { pending: 0, verified: 0, unstable: 0, failed: 0, insufficient: 0 };
 }
+function effectiveBlocking(blocking, recs) {
+  const ok = recs.filter((c) => c.captureStatus === "success");
+  if (ok.length === 0 || !ok.every((c) => c.origin === "manual" && c.manualSource === "sandbox")) return blocking;
+  return blocking.filter((f) => !(f.category === "random-source" && /Math\.random/.test(f.message)));
+}
 function validateCaptures(captures, scripts, options = {}) {
   const minObs = Math.max(1, options.minObservations ?? DEFAULT_MIN_OBSERVATIONS);
   const byId = new Map(scripts.map((s) => [s.scriptId, s]));
@@ -1866,6 +1905,13 @@ function validateCaptures(captures, scripts, options = {}) {
   }
   const groups = [];
   const infos = /* @__PURE__ */ new Map();
+  const recsByFn = /* @__PURE__ */ new Map();
+  for (const c of captures) {
+    const k = functionKey(c);
+    const a = recsByFn.get(k);
+    if (a) a.push(c);
+    else recsByFn.set(k, [c]);
+  }
   for (const recs of buckets.values()) {
     const { group, info } = evaluateGroup(recs, byId.get(recs[0].scriptId), minObs, !!options.captureActive, options.allowSingleObservation !== false);
     groups.push(group);
@@ -1880,7 +1926,7 @@ function validateCaptures(captures, scripts, options = {}) {
   const functions = [];
   for (const [fid, gs] of byFn) {
     const info = infos.get(fid) ?? null;
-    const blocking = info?.features?.blocking ?? [];
+    const blocking = effectiveBlocking(info?.features?.blocking ?? [], recsByFn.get(fid) ?? []);
     const conflicted = gs.filter((g) => g.conflict);
     const suspect = conflicted.length > 0 || blocking.length > 0;
     const reasons = [];
@@ -2872,24 +2918,25 @@ const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Obje
   __proto__: null
 }, Symbol.toStringTag, { value: "Module" }));
 export {
-  observedConstantFields as A,
-  recordFieldObservations as B,
-  fieldValueText as C,
-  analyzeCallDeterminism as D,
-  isStaticValue as E,
-  rec as F,
-  generateCode as G,
-  computeScriptHash as H,
-  literalTextOf as I,
-  libExports as J,
-  isDirectEvalCall as K,
-  evalStringInfo as L,
+  planSemanticNames as A,
+  observedConstantFields as B,
+  recordFieldObservations as C,
+  fieldValueText as D,
+  analyzeCallDeterminism as E,
+  isStaticValue as F,
+  rec as G,
+  generateCode as H,
+  computeScriptHash as I,
+  literalTextOf as J,
+  libExports as K,
+  isDirectEvalCall as L,
   MAX_HELPER_DEPTH as M,
-  annotateEvalStrings as N,
-  attachEvalAnnotations as O,
-  applySemanticNames as P,
-  generateCodeWithLineOrigins as Q,
-  moveNotesToLineEndMapped as R,
+  evalStringInfo as N,
+  annotateEvalStrings as O,
+  attachEvalAnnotations as P,
+  applySemanticNames as Q,
+  generateCodeWithLineOrigins as R,
+  moveNotesToLineEndMapped as S,
   analyzeFunctionFeatures as a,
   findCallPathsAt as b,
   resolveCalleeIdentity as c,
@@ -2900,20 +2947,20 @@ export {
   helperReportFor as h,
   functionOfBinding as i,
   resolveFunctionName as j,
-  applyPrivateCache as k,
-  generate$1 as l,
-  resolvePauseBindings as m,
-  informative as n,
-  structuralNamesAt as o,
+  isSelfReplacingWrapper as k,
+  applyPrivateCache as l,
+  generate$1 as m,
+  resolvePauseBindings as n,
+  informative as o,
   pausedFunctionRange as p,
-  listEvalDecoderCalls as q,
+  structuralNamesAt as q,
   replacementOf as r,
   sha256 as s,
   traverse as t,
-  extractWireFields as u,
+  listEvalDecoderCalls as u,
   validateCaptures as v,
-  requestLabel as w,
-  matchPauseValues as x,
-  lineStartOffsets as y,
-  planSemanticNames as z
+  extractWireFields as w,
+  requestLabel as x,
+  matchPauseValues as y,
+  lineStartOffsets as z
 };

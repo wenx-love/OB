@@ -6,6 +6,10 @@
  *
  * 期望：A 收到的暂停只在开头几次（每个位置、每种内容一次），之后页面一直跑（计数器在涨）；A 自己下的普通断点照常暂停。
  * 对照组（B 只继续、不设断点）：暂停一直不停。只访问 127.0.0.1 上的本地测试页。
+ *
+ * 2026-12-01 补记：这里只验证了定时触发的 debugger。递归生成 Function("debugger") 的反调试（obfuscator.io 的 debugProtection，
+ * jianyu360）下按哈希给匿名脚本设断点会让页面卡死（scripts/p47-antidebug-cost-probe.ts），插件已改为：匿名脚本只继续运行、
+ * 列入本会话的忽略列表并在风暴时提示用户在 DevTools 里也忽略匿名脚本；有 URL 的脚本仍设「这里不再暂停」。
  */
 import { createServer } from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';

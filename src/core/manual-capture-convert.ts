@@ -16,7 +16,7 @@ import type { CdpPosition } from './capture-plan.js';
 import type { DecoderCapture, RuntimeValue } from '../extension/debugger/capture-engine.js';
 import { findCallPathsAt, findFunctionPathsByEntry, resolveFunctionName } from './ast-locate.js';
 import { getScriptAst, type ValidationScript } from './capture-validation.js';
-import { resolveCalleeIdentity } from './callee-identity.js';
+import { resolveCalleeIdentity, isSelfReplacingWrapper } from './callee-identity.js';
 import _traverseModule from '@babel/traverse';
 
 const _traverse = (typeof _traverseModule === 'function' ? _traverseModule : (_traverseModule as any).default) as typeof _traverseModule;
@@ -75,6 +75,12 @@ export interface ManualPlan {
   bindingProbe: string;
   /** 静态分析得到的解码函数文本指纹，探针结果必须与它完全相等 */
   bindingFingerprint: string;
+  /**
+   * 2026-12-01 jianyu360：解码函数是可证明的自替换包装（function l(n,x){…return l=function(e,o){…},l(n,x)}）时，
+   * 第一次调用之后 l 指向内层函数、之前指向外层函数，两者对同样的实参返回同样的值（isSelfReplacingWrapper 证明了委托形状）。
+   * 这里放另一层函数的指纹，探针结果与 bindingFingerprint 或它相等都算同一个解码函数
+   */
+  altFingerprints?: string[];
   /** 调用点怎样指向解码函数：direct 为直接调用；alias / self-replacing / alias+self-replacing 由 resolveCalleeIdentity 证明 */
   via: 'direct' | 'alias' | 'self-replacing' | 'alias+self-replacing';
   /** 调用点处的原调用文本（别名调用时与 expression 不同） */
@@ -209,6 +215,7 @@ export function planManualCapture(
   }
   const fingerprint = fingerprintOf(script.source.slice(fn.node.start, fn.node.end));
   const probe = bindingProbeFor(evalName);
+  const alt = wrapperPartnerFingerprints(script.source, fn);
 
   return {
     ok: true,
@@ -220,9 +227,41 @@ export function planManualCapture(
     args,
     bindingProbe: probe,
     bindingFingerprint: fingerprint,
+    ...(alt.length ? { altFingerprints: alt } : {}),
     via,
     callText,
   };
+}
+
+/**
+ * 自替换包装的另一层函数的指纹：fn 是外层函数声明 R 时，找它里面 R = function… 且能证明是自替换包装的内层函数；
+ * fn 是内层函数时，取外层 R 的声明。证明不成立时返回空数组（探针仍只认 fn 本身）
+ */
+function wrapperPartnerFingerprints(source: string, fn: any): string[] {
+  const out: string[] = [];
+  const text = (n: t.Node): string | null => (n.start == null || n.end == null ? null : source.slice(n.start, n.end));
+  if (t.isFunctionDeclaration(fn.node) && fn.node.id) {
+    const name = fn.node.id.name;
+    const root = fn.parentPath?.scope.getBinding(name);
+    if (!root || root.path.node !== fn.node) return out;
+    for (const v of root.constantViolations) {
+      if (!v.isAssignmentExpression({ operator: '=' }) || !t.isIdentifier(v.node.left, { name })) continue;
+      const inner = v.get('right');
+      if (!inner.isFunctionExpression() || !isSelfReplacingWrapper(root, inner as any)) continue;
+      const s = text(inner.node);
+      if (s) out.push(fingerprintOf(s));
+    }
+  } else {
+    const assign = fn.parentPath;
+    if (assign?.isAssignmentExpression({ operator: '=' }) && t.isIdentifier(assign.node.left)) {
+      const root = assign.scope.getBinding(assign.node.left.name);
+      if (root && root.path.isFunctionDeclaration() && isSelfReplacingWrapper(root, fn)) {
+        const s = text(root.path.node);
+        if (s) out.push(fingerprintOf(s));
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -239,7 +278,7 @@ export function buildManualCapture(
   if (!pv || pv.type !== 'string' || typeof pv.value !== 'string') {
     return reject('probe-failed', `无法在该帧确认 ${plan.functionName} 的绑定：${probe.error ?? '没有返回值'}`);
   }
-  if (pv.truncated || pv.value !== plan.bindingFingerprint) {
+  if (pv.truncated || (pv.value !== plan.bindingFingerprint && !(plan.altFingerprints ?? []).includes(pv.value))) {
     return reject('probe-mismatch', `该帧里的 ${plan.functionName} 与静态分析的解码函数不是同一个（函数文本指纹不一致）：可能被遮蔽、被重新赋值，或脚本已变化`);
   }
   if (evaluated.sideEffectBlocked === true) {

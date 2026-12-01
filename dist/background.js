@@ -59,6 +59,10 @@ async function pausedSource(tabId, scriptId) {
   if (m.size > 8) m.delete(m.keys().next().value);
   return src;
 }
+const anonDebuggerTimes = /* @__PURE__ */ new Map();
+const stormNotified = /* @__PURE__ */ new Set();
+const STORM_COUNT = 10;
+const STORM_WINDOW_MS = 3e3;
 const skippedDebugger = /* @__PURE__ */ new Map();
 const resumeSeq = /* @__PURE__ */ new Map();
 const swallowResumed = /* @__PURE__ */ new Map();
@@ -78,6 +82,8 @@ function clearDebuggerSkipState(tabId, keepMutes) {
   if (!keepMutes) mutedDebugger.delete(tabId);
   skippedDebugger.delete(tabId);
   swallowResumed.delete(tabId);
+  anonDebuggerTimes.delete(tabId);
+  stormNotified.delete(tabId);
 }
 async function skipIfDebuggerStatement(tabId, params) {
   const top = params?.callFrames?.[0];
@@ -93,13 +99,24 @@ async function skipIfDebuggerStatement(tabId, params) {
   }
   if (!isDebuggerStatementAt(source, loc.lineNumber ?? 0, loc.columnNumber ?? 0, meta?.startLine ?? 0, meta?.startColumn ?? 0)) return false;
   if ((resumeSeq.get(tabId) ?? 0) !== seq) return true;
+  const anonymous = !meta?.url;
+  if (anonymous) {
+    const now = Date.now();
+    const times = (anonDebuggerTimes.get(tabId) ?? []).filter((x) => now - x < STORM_WINDOW_MS);
+    times.push(now);
+    anonDebuggerTimes.set(tabId, times);
+    if (times.length >= STORM_COUNT && !stormNotified.has(tabId)) {
+      stormNotified.add(tabId);
+      emit(tabId, { type: "debugger-event", event: { kind: "antidebug-storm", count: times.length, seconds: STORM_WINDOW_MS / 1e3 } });
+    }
+  }
   const mute = muteBreakpointParams({ scriptId: loc.scriptId, lineNumber: loc.lineNumber ?? 0, columnNumber: loc.columnNumber ?? 0 }, meta);
   let muted = mutedDebugger.get(tabId);
   if (!muted) {
     muted = /* @__PURE__ */ new Map();
     mutedDebugger.set(tabId, muted);
   }
-  if (!muted.has(mute.key)) {
+  if (!anonymous && !muted.has(mute.key)) {
     muted.set(mute.key, "");
     try {
       const r = await sendCommand(tabId, mute.method, mute.params);
@@ -111,7 +128,7 @@ async function skipIfDebuggerStatement(tabId, params) {
   const n = (skippedDebugger.get(tabId) ?? 0) + 1;
   skippedDebugger.set(tabId, n);
   if (n === 1 || n % 100 === 0) {
-    log(tabId, "info", `已跳过页面里的 debugger 语句 ${n} 次（反调试；${meta?.url || "匿名脚本"} 第 ${(loc.lineNumber ?? 0) + 1} 行）。同一位置、同样内容的脚本以后不再暂停；设置里可关`);
+    log(tabId, "info", anonymous ? `已跳过页面里的 debugger 语句 ${n} 次（反调试；Function/eval 生成的匿名脚本 第 ${(loc.lineNumber ?? 0) + 1} 行，直接继续运行）；设置里可关` : `已跳过页面里的 debugger 语句 ${n} 次（反调试；${meta?.url} 第 ${(loc.lineNumber ?? 0) + 1} 行）。这个位置以后不再暂停；设置里可关`);
   }
   swallowResumed.set(tabId, (swallowResumed.get(tabId) ?? 0) + 1);
   try {
@@ -213,6 +230,7 @@ async function attach(tabId, opts = {}) {
     attachedTabs.add(tabId);
     resetAwaitingDocument.delete(tabId);
     await sendCommand(tabId, "Debugger.enable", {});
+    await sendCommand(tabId, "Debugger.setBlackboxPatterns", { patterns: [], skipAnonymous: true }).catch(() => void 0);
     if (opts.instrumentation) await setInstrumentation(tabId, true);
     await sendCommand(tabId, "Runtime.enable", {});
     tabStatus.set(tabId, "connected");

@@ -1,0 +1,20 @@
+scripts/p47-antidebug-cost-probe.ts, 2026-12-01 (headless Chrome, 127.0.0.1 only; A = DevTools-like session, B = plugin-like session).
+Lines copied verbatim from the runs in the 2026-12-01 session (STRATEGY / PAGE / SECONDS as shown).
+
+PAGE=jianyu (real page_decrypt files served locally; parent posts {type:"decrypt"} every 2 s; "user" breakpoint in the message handler):
+{"strategy":"mute","seconds":15,"responsive":0,"unresponsive2s":6,"medianMs":null,"scriptsParsedPerSec":0,"pausesA":1,"pausesB":1,"mutes":1,"userBreakpointHits":0,"decryptReplies":"timeout"}
+{"strategy":"resume","seconds":15,"responsive":28,"unresponsive2s":0,"medianMs":28,"scriptsParsedPerSec":16,"pausesA":315,"pausesB":315,"mutes":0,"userBreakpointHits":0,"decryptReplies":0}
+{"strategy":"none","seconds":15,"responsive":30,"unresponsive2s":0,"medianMs":3,"scriptsParsedPerSec":2,"pausesA":1,"pausesB":0,"mutes":0,"userBreakpointHits":0,"decryptReplies":0}
+{"strategy":"blackbox","seconds":15,"responsive":30,"unresponsive2s":0,"medianMs":3,"scriptsParsedPerSec":2,"pausesA":8,"pausesB":8,"mutes":0,"userBreakpointHits":8,"decryptReplies":0}
+{"strategy":"blackboxB","seconds":15,"responsive":28,"unresponsive2s":0,"medianMs":30,"scriptsParsedPerSec":16,"pausesA":312,"pausesB":312,"mutes":0,"userBreakpointHits":0,"decryptReplies":0}
+{"strategy":"mute","seconds":60,"responsive":0,"unresponsive2s":24,"medianMs":null,"scriptsParsedPerSec":0,"pausesA":1,"pausesB":1,"mutes":1,"userBreakpointHits":0,"decryptReplies":"timeout"}
+
+Synthetic recursion pages (own code):
+{"strategy":"mute","page":"url-recursion","seconds":15,"responsive":24,"unresponsive2s":1,"medianMs":3,"scriptsParsedPerSec":687,"pausesA":1,"pausesB":1,"mutes":1,"userBreakpointHits":0,"decryptReplies":0}
+{"strategy":"mute","page":"anon-recursion","seconds":15,"responsive":0,"unresponsive2s":6,"medianMs":null,"scriptsParsedPerSec":1361,"pausesA":1,"pausesB":1,"mutes":1,"userBreakpointHits":0,"decryptReplies":0}
+(userBreakpointHits is 0 on the synthetic pages because the probe's breakpoint column targets line 0 while the synthetic handler is on line 1; these two runs only compare responsiveness.)
+
+Conclusions used by the plugin (cdp-client.ts):
+- Muting Function/eval-generated anonymous debugger scripts by script hash hangs the page when they are generated recursively (obfuscator.io debugProtection): never mute anonymous scripts.
+- Muting a debugger statement inside a URL script stays responsive, even in deep recursion: keep "never pause here" for URL scripts.
+- Only ignore-listing anonymous scripts in every debugger session skips them at native speed (8 pauses = exactly the user's breakpoint hits). The plugin ignore-lists them in its own session and asks the user to tick DevTools Settings > Ignore list > "Anonymous scripts from eval or console" when it sees a storm (>= 10 anonymous debugger pauses within 3 s).

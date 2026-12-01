@@ -1100,6 +1100,8 @@ function observedFieldsFor(url: string): ObservedField[] {
   return acc ? observedConstantFields(acc) : [];
 }
 
+document.getElementById('antidebug-banner-close')?.addEventListener('click', () => { const b = document.getElementById('antidebug-banner'); if (b) b.hidden = true; });
+
 /** 2026-12-01 设置「自动跳过页面里的 debugger 语句」（无限 debugger；默认打开）：连接时、切换时告诉后台 */
 const SKIP_DEBUGGER_KEY = 'ob_recover_skip_debugger';
 const skipDebuggerBox = document.getElementById('opt-skip-debugger') as HTMLInputElement | null;
@@ -2933,6 +2935,14 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
 
     case 'log': {
       rtLog(ev.level, ev.message);
+      break;
+    }
+
+    case 'antidebug-storm': {
+      // 2026-12-01：反调试风暴。插件已忽略匿名脚本，DevTools 那边要用户勾选一次（扩展改不了 DevTools 的设置）
+      rtLog('warn', `页面在 ${ev.seconds} 秒内 ${ev.count} 次执行匿名脚本里的 debugger（反调试）。请在 DevTools 设置 → 忽略列表 → 勾选「来自 eval 或控制台的匿名脚本」，然后刷新页面`);
+      const banner = document.getElementById('antidebug-banner');
+      if (banner) banner.hidden = false;
       break;
     }
 

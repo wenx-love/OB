@@ -68,6 +68,12 @@ async function pausedSource(tabId: number, scriptId: string): Promise<string> {
   if (m.size > 8) m.delete(m.keys().next().value as string);
   return src;
 }
+/** 匿名脚本里的 debugger 暂停时刻（判断反调试风暴）；每个 tab 每次页面加载只提示一次 */
+const anonDebuggerTimes = new Map<number, number[]>();
+const stormNotified = new Set<number>();
+/** 3 秒内匿名脚本里的 debugger 暂停到这么多次，就当作反调试风暴提示用户 */
+const STORM_COUNT = 10;
+const STORM_WINDOW_MS = 3000;
 /** 跳过的次数（日志：第 1 次和每 100 次） */
 const skippedDebugger = new Map<number, number>();
 /** 每次恢复运行加一：判断期间别人（DevTools）已经恢复了，就什么都不做 */
@@ -90,6 +96,8 @@ function clearDebuggerSkipState(tabId: number, keepMutes: boolean): void {
   if (!keepMutes) mutedDebugger.delete(tabId);
   skippedDebugger.delete(tabId);
   swallowResumed.delete(tabId);
+  anonDebuggerTimes.delete(tabId);
+  stormNotified.delete(tabId);
 }
 
 /** 暂停在 debugger 语句上：设「这里不再暂停」并继续运行，返回 true（这次暂停不交给面板）。不是 debugger 语句返回 false */
@@ -104,10 +112,24 @@ async function skipIfDebuggerStatement(tabId: number, params: any): Promise<bool
   if (!isDebuggerStatementAt(source, loc.lineNumber ?? 0, loc.columnNumber ?? 0, meta?.startLine ?? 0, meta?.startColumn ?? 0)) return false;
   // 判断期间已经被别人恢复：不再恢复，也不交给面板
   if ((resumeSeq.get(tabId) ?? 0) !== seq) return true;
+  // 2026-12-01 jianyu360 本地副本实测（scripts/p47-antidebug-cost-probe.ts）：Function/eval 生成的匿名脚本按哈希设「这里不再暂停」，
+  // 遇到递归生成（obfuscator.io 的 debugProtection）时每段新脚本都要套一次断点，页面主线程卡死 60 秒以上；有 URL 的脚本里的 debugger
+  // 即使在递归里设也不卡。所以匿名脚本只继续运行、不设断点，短时间内反复出现时提示用户在 DevTools 里忽略匿名脚本
+  const anonymous = !meta?.url;
+  if (anonymous) {
+    const now = Date.now();
+    const times = (anonDebuggerTimes.get(tabId) ?? []).filter((x) => now - x < STORM_WINDOW_MS);
+    times.push(now);
+    anonDebuggerTimes.set(tabId, times);
+    if (times.length >= STORM_COUNT && !stormNotified.has(tabId)) {
+      stormNotified.add(tabId);
+      emit(tabId, { type: 'debugger-event', event: { kind: 'antidebug-storm', count: times.length, seconds: STORM_WINDOW_MS / 1000 } });
+    }
+  }
   const mute = muteBreakpointParams({ scriptId: loc.scriptId, lineNumber: loc.lineNumber ?? 0, columnNumber: loc.columnNumber ?? 0 }, meta);
   let muted = mutedDebugger.get(tabId);
   if (!muted) { muted = new Map(); mutedDebugger.set(tabId, muted); }
-  if (!muted.has(mute.key)) {
+  if (!anonymous && !muted.has(mute.key)) {
     muted.set(mute.key, '');
     try {
       const r = await sendCommand(tabId, mute.method, mute.params);
@@ -120,7 +142,9 @@ async function skipIfDebuggerStatement(tabId: number, params: any): Promise<bool
   const n = (skippedDebugger.get(tabId) ?? 0) + 1;
   skippedDebugger.set(tabId, n);
   if (n === 1 || n % 100 === 0) {
-    log(tabId, 'info', `已跳过页面里的 debugger 语句 ${n} 次（反调试；${meta?.url || '匿名脚本'} 第 ${(loc.lineNumber ?? 0) + 1} 行）。同一位置、同样内容的脚本以后不再暂停；设置里可关`);
+    log(tabId, 'info', anonymous
+      ? `已跳过页面里的 debugger 语句 ${n} 次（反调试；Function/eval 生成的匿名脚本 第 ${(loc.lineNumber ?? 0) + 1} 行，直接继续运行）；设置里可关`
+      : `已跳过页面里的 debugger 语句 ${n} 次（反调试；${meta?.url} 第 ${(loc.lineNumber ?? 0) + 1} 行）。这个位置以后不再暂停；设置里可关`);
   }
   swallowResumed.set(tabId, (swallowResumed.get(tabId) ?? 0) + 1);
   try {
@@ -250,6 +274,10 @@ export async function attach(tabId: number, opts: { instrumentation?: boolean } 
 
     // 启用 Debugger 和 Runtime 域
     await sendCommand(tabId, 'Debugger.enable', {});
+    // 2026-12-01 jianyu360：obfuscator.io 的 debugProtection 在页面启动时递归生成几千段 Function("debugger")。
+    // V8 只有在所有调试会话都把匿名脚本列入忽略列表时才跳过这些 debugger（几乎不花时间）；本会话先列入，
+    // DevTools 那边由用户在设置 → 忽略列表里勾选「来自 eval 或控制台的匿名脚本」（插件提示）。旧版 Chrome 不支持时忽略
+    await sendCommand(tabId, 'Debugger.setBlackboxPatterns', { patterns: [], skipAnonymous: true }).catch(() => undefined);
     // 插桩断点只在自动捕获引擎激活期间才需要；手动断点模式不设置，避免页面每执行一个脚本就被暂停一次
     if (opts.instrumentation) await setInstrumentation(tabId, true);
     await sendCommand(tabId, 'Runtime.enable', {});

@@ -71,24 +71,51 @@ const parsed = (scriptId: string, hash: string, url = '') => ({ scriptId, url, s
 describe('cdp-client：自动跳过页面里的 debugger 语句（无限 debugger）', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('停在 Function("debugger") 上：按哈希设「这里不再暂停」并继续运行，面板收不到这次暂停和随后的恢复', async () => {
+  it('连接时把匿名脚本列入本会话的忽略列表（V8 要所有调试会话都忽略才跳过）', async () => {
+    const { sent } = await load({});
+    expect(sent.find((x) => x.method === 'Debugger.setBlackboxPatterns')?.params).toEqual({ patterns: [], skipAnonymous: true });
+  });
+
+  it('停在 Function("debugger") 生成的匿名脚本上：直接继续运行、不设断点（按哈希设会让递归生成的反调试卡死页面），面板收不到这次暂停和恢复', async () => {
     const { fire, sent, events, settle } = await load({ '50': FN_SRC, '51': FN_SRC });
     fire('Debugger.scriptParsed', parsed('50', 'h50'));
     fire('Debugger.paused', paused('50', 2, 0));
     await settle();
-    const mute = sent.find((x) => x.method === 'Debugger.setBreakpointByUrl');
-    expect(mute?.params).toEqual({ scriptHash: 'h50', lineNumber: 2, columnNumber: 0, condition: 'false' });
+    expect(sent.some((x) => x.method === 'Debugger.setBreakpointByUrl' || x.method === 'Debugger.setBreakpoint')).toBe(false);
     expect(sent.some((x) => x.method === 'Debugger.resume')).toBe(true);
     fire('Debugger.resumed');
-    expect(events.filter((e) => e.kind === 'paused' || e.kind === 'resumed')).toEqual([]);
-    // 同样内容的下一段匿名脚本（新编号、同一哈希）万一又停：不重复设断点，照样继续运行
     fire('Debugger.scriptParsed', parsed('51', 'h50'));
     fire('Debugger.paused', paused('51', 2, 0));
     await settle();
     fire('Debugger.resumed');
-    expect(sent.filter((x) => x.method === 'Debugger.setBreakpointByUrl').length).toBe(1);
     expect(sent.filter((x) => x.method === 'Debugger.resume').length).toBe(2);
     expect(events.filter((e) => e.kind === 'paused' || e.kind === 'resumed')).toEqual([]);
+  });
+
+  it('有 URL 的脚本里的 debugger：在那个位置设「这里不再暂停」（按哈希）并继续运行', async () => {
+    const SRC_URL = 'var a = 1;\nfunction f() { debugger; return a; }';
+    const { fire, sent, events, settle } = await load({ '9': SRC_URL });
+    fire('Debugger.scriptParsed', parsed('9', 'h9', 'https://x/a.js'));
+    fire('Debugger.paused', paused('9', 1, 15));
+    await settle();
+    expect(sent.find((x) => x.method === 'Debugger.setBreakpointByUrl')?.params).toEqual({ scriptHash: 'h9', lineNumber: 1, columnNumber: 15, condition: 'false' });
+    expect(sent.some((x) => x.method === 'Debugger.resume')).toBe(true);
+    expect(events.filter((e) => e.kind === 'paused').length).toBe(0);
+  });
+
+  it('3 秒内匿名脚本里的 debugger 暂停 10 次：发出一次反调试风暴提示（同一次页面加载只提示一次）', async () => {
+    const src: Record<string, string> = {};
+    for (let i = 0; i < 15; i++) src[String(100 + i)] = FN_SRC;
+    const { fire, events, settle } = await load(src);
+    for (let i = 0; i < 15; i++) {
+      fire('Debugger.scriptParsed', parsed(String(100 + i), 'h'));
+      fire('Debugger.paused', paused(String(100 + i), 2, 0));
+      await settle();
+      fire('Debugger.resumed');
+    }
+    const storms = events.filter((e) => e.kind === 'antidebug-storm');
+    expect(storms.length).toBe(1);
+    expect(storms[0]).toMatchObject({ count: 10, seconds: 3 });
   });
 
   it('你自己的断点（不是 debugger 语句）照常交给面板，不自动继续', async () => {
@@ -112,15 +139,16 @@ describe('cdp-client：自动跳过页面里的 debugger 语句（无限 debugge
   });
 
   it('设置里关掉：debugger 语句照常暂停，已设的「这里不再暂停」撤掉', async () => {
-    const { cdp, fire, sent, events, settle } = await load({ '50': FN_SRC });
-    fire('Debugger.scriptParsed', parsed('50', 'h50'));
-    fire('Debugger.paused', paused('50', 2, 0));
+    const SRC_URL = 'var a = 1;\nfunction f() { debugger; return a; }';
+    const { cdp, fire, sent, events, settle } = await load({ '50': SRC_URL });
+    fire('Debugger.scriptParsed', parsed('50', 'h50', 'https://x/a.js'));
+    fire('Debugger.paused', paused('50', 1, 15));
     await settle();
     fire('Debugger.resumed');
     cdp.setSkipDebuggerStatements(1, false);
     await settle();
     expect(sent.some((x) => x.method === 'Debugger.removeBreakpoint')).toBe(true);
-    fire('Debugger.paused', paused('50', 2, 0));
+    fire('Debugger.paused', paused('50', 1, 15));
     await settle();
     expect(events.filter((e) => e.kind === 'paused').length).toBe(1);
   });

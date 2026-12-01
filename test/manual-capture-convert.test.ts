@@ -245,3 +245,44 @@ describe('manual-capture-convert：手动求值转验证流程', () => {
     expect(lines[5]).toBe('var q = _0xdec(1);');
   });
 });
+
+// 2026-12-01 jianyu360：自替换包装的解码函数（function l(n,x){…return l=function(e,o){…},l(n,x)}）。第一次调用之后 l 指向内层函数，
+// 断点时绑定探针读到的是内层函数的文本；原来只认外层声明的指纹，47 个调用全部 probe-mismatch，沙箱补出的 545 个值也全被拒
+describe('自替换包装：探针读到内层或外层函数都算同一个解码函数', () => {
+  // 与 obfuscator.io / jianyu360 同形：委托之前只调用自替换的字符串数组函数 C
+  const WRAP = [
+    'function C() { const n = ["a", "b", "c"]; return C = function () { return n; }, C(); }',
+    'function l(n, x) {',
+    '  const W = C();',
+    '  return l = function (e, o) { e = e - 1; return W[e] + o; }, l(n, x);',
+    '}',
+    'const _ = l;',
+    'function run() { const x = _; return x(2, "k"); }',
+    'run();',
+  ].join(NL);
+  const wrapEntry = (): CdpPosition => { const p = computeCapturePlan(WRAP, WRAP.indexOf('function l')); if (!p.entry) throw new Error(String(p.reason)); return p.entry; };
+
+  it('外层声明的计划带上内层函数的指纹；两种探针结果都通过，别的函数文本不通过', () => {
+    const plan = planManualCapture(mk(WRAP), wrapEntry(), 'l', posOf(WRAP, 'x(2, "k")'));
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.expression).toBe('l(2, "k")');
+    // 页面里真实的探针结果：调用之前是外层，调用之后是内层
+    const before = vm.runInNewContext(WRAP.replace('run();', '') + NL + ';' + plan.bindingProbe) as string;
+    const after = evalIn(WRAP, plan.bindingProbe);
+    expect(before).toBe(plan.bindingFingerprint);
+    expect(after).not.toBe(plan.bindingFingerprint);
+    expect(plan.altFingerprints).toEqual([after]);
+    const val: ManualEvalOutcome = { success: true, result: { type: 'string', value: 'bk' } };
+    for (const v of [before, after]) expect(buildManualCapture(plan, { success: true, result: { type: 'string', value: v } }, val, META).ok).toBe(true);
+    const other = buildManualCapture(plan, { success: true, result: { type: 'string', value: fingerprintOf('function (e, o) { return "x"; }') } }, val, META);
+    expect(other).toMatchObject({ ok: false, code: 'probe-mismatch' });
+  });
+
+  it('不是可证明的自替换包装（l 在别处也被改写）：不加另一层的指纹', () => {
+    const src = WRAP + NL + 'l = function (e, o) { return "z"; };';
+    const plan = planManualCapture(mk(src), (() => { const p = computeCapturePlan(src, src.indexOf('function l')); return p.entry!; })(), 'l', posOf(src, 'x(2, "k")'));
+    if (plan.ok) expect(plan.altFingerprints ?? []).toEqual([]);
+    else expect(plan.code).toBe('callee-identity');
+  });
+});

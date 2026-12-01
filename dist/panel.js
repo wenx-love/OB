@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-BAM8Zm2t.js";
 import { _ as _traverse$1, l as libExports, p as parseCode, a as libExports$1 } from "./chunks/parser-BkVF2QPK.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as extractWireFields, w as requestLabel, x as matchPauseValues, y as lineStartOffsets, z as planSemanticNames, A as observedConstantFields, B as recordFieldObservations, C as fieldValueText } from "./chunks/__vite-browser-external-sWTAVibe.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as isSelfReplacingWrapper, l as applyPrivateCache, t as traverse$1, m as generate, p as pausedFunctionRange, n as resolvePauseBindings, o as informative, q as structuralNamesAt, u as listEvalDecoderCalls, w as extractWireFields, x as requestLabel, y as matchPauseValues, z as lineStartOffsets, A as planSemanticNames, B as observedConstantFields, C as recordFieldObservations, D as fieldValueText } from "./chunks/__vite-browser-external-CpYGmp6L.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -1893,6 +1893,7 @@ function planManualCapture(script, functionEntry, functionName, callLocation) {
   }
   const fingerprint = fingerprintOf(script.source.slice(fn.node.start, fn.node.end));
   const probe = bindingProbeFor(evalName);
+  const alt = wrapperPartnerFingerprints(script.source, fn);
   return {
     ok: true,
     scriptId: script.scriptId,
@@ -1903,16 +1904,43 @@ function planManualCapture(script, functionEntry, functionName, callLocation) {
     args,
     bindingProbe: probe,
     bindingFingerprint: fingerprint,
+    ...alt.length ? { altFingerprints: alt } : {},
     via,
     callText
   };
+}
+function wrapperPartnerFingerprints(source, fn) {
+  const out = [];
+  const text = (n) => n.start == null || n.end == null ? null : source.slice(n.start, n.end);
+  if (libExports.isFunctionDeclaration(fn.node) && fn.node.id) {
+    const name = fn.node.id.name;
+    const root = fn.parentPath?.scope.getBinding(name);
+    if (!root || root.path.node !== fn.node) return out;
+    for (const v of root.constantViolations) {
+      if (!v.isAssignmentExpression({ operator: "=" }) || !libExports.isIdentifier(v.node.left, { name })) continue;
+      const inner = v.get("right");
+      if (!inner.isFunctionExpression() || !isSelfReplacingWrapper(root, inner)) continue;
+      const s = text(inner.node);
+      if (s) out.push(fingerprintOf(s));
+    }
+  } else {
+    const assign = fn.parentPath;
+    if (assign?.isAssignmentExpression({ operator: "=" }) && libExports.isIdentifier(assign.node.left)) {
+      const root = assign.scope.getBinding(assign.node.left.name);
+      if (root && root.path.isFunctionDeclaration() && isSelfReplacingWrapper(root, fn)) {
+        const s = text(root.path.node);
+        if (s) out.push(fingerprintOf(s));
+      }
+    }
+  }
+  return out;
 }
 function buildManualCapture(plan, probe, evaluated, meta) {
   const pv = probe.success ? probe.result : void 0;
   if (!pv || pv.type !== "string" || typeof pv.value !== "string") {
     return reject("probe-failed", `无法在该帧确认 ${plan.functionName} 的绑定：${probe.error ?? "没有返回值"}`);
   }
-  if (pv.truncated || pv.value !== plan.bindingFingerprint) {
+  if (pv.truncated || pv.value !== plan.bindingFingerprint && !(plan.altFingerprints ?? []).includes(pv.value)) {
     return reject("probe-mismatch", `该帧里的 ${plan.functionName} 与静态分析的解码函数不是同一个（函数文本指纹不一致）：可能被遮蔽、被重新赋值，或脚本已变化`);
   }
   if (evaluated.sideEffectBlocked === true) {
@@ -5590,6 +5618,10 @@ function observedFieldsFor(url) {
   const acc = fieldObsByUrl.get(url);
   return acc ? observedConstantFields(acc) : [];
 }
+document.getElementById("antidebug-banner-close")?.addEventListener("click", () => {
+  const b = document.getElementById("antidebug-banner");
+  if (b) b.hidden = true;
+});
 const SKIP_DEBUGGER_KEY = "ob_recover_skip_debugger";
 const skipDebuggerBox = document.getElementById("opt-skip-debugger");
 if (skipDebuggerBox) skipDebuggerBox.checked = localStorage.getItem(SKIP_DEBUGGER_KEY) !== "0";
@@ -7316,6 +7348,12 @@ function handleDebuggerEvent(msg) {
     }
     case "log": {
       rtLog(ev.level, ev.message);
+      break;
+    }
+    case "antidebug-storm": {
+      rtLog("warn", `页面在 ${ev.seconds} 秒内 ${ev.count} 次执行匿名脚本里的 debugger（反调试）。请在 DevTools 设置 → 忽略列表 → 勾选「来自 eval 或控制台的匿名脚本」，然后刷新页面`);
+      const banner = document.getElementById("antidebug-banner");
+      if (banner) banner.hidden = false;
       break;
     }
     case "script-discovered": {

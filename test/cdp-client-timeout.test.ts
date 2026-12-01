@@ -32,7 +32,8 @@ async function load() {
         callback();
       },
       sendCommand: (_target: unknown, method: string, _params: unknown, callback: SendCallback) => {
-        if (method === 'Debugger.enable' || method === 'Runtime.enable') {
+        // 2026-12-01：连接时还会把匿名脚本列入忽略列表（Debugger.setBlackboxPatterns），与 enable 一样立即回复
+        if (method === 'Debugger.enable' || method === 'Runtime.enable' || method === 'Debugger.setBlackboxPatterns') {
           callback({});
           return;
         }

@@ -21,7 +21,7 @@ import type { DecoderCapture, RuntimeValue } from '../extension/debugger/capture
 import type { CdpPosition } from './capture-plan.js';
 import { parseCode } from './parser.js';
 import { findCallPathsAt, findFunctionPathsByEntry, resolveFunctionName } from './ast-locate.js';
-import { analyzeFunctionFeatures, type FunctionFeatures } from './function-features.js';
+import { analyzeFunctionFeatures, type FunctionFeatures, type FunctionFeature } from './function-features.js';
 import { checkArg, fmtValue, helperReportFor, MAX_HELPER_DEPTH, outerMutableReadsFor, replacementOf, type HelperReport } from './replacement-safety.js';
 import { resolveCalleeIdentity } from './callee-identity.js';
 import { applyPrivateCache } from './private-cache.js';
@@ -357,7 +357,9 @@ function evaluateGroup(
   }
 
   const info = script && success.length > 0 ? getFunctionInfo(script, first.functionLocation) : null;
-  const blocking = info?.features?.blocking ?? [];
+  const rawBlocking = info?.features?.blocking ?? [];
+  const blocking = effectiveBlocking(rawBlocking, success);
+  if (blocking.length < rawBlocking.length) warnings.push({ code: 'sandbox-random-guarded', message: '解码函数里出现了 Math.random，但这组值全部由沙箱算出：沙箱里 Math.random 一调用就抛错，算出值的路径上没有用到随机数' });
   let status: ValidationStatus;
   let evidence: GroupValidation['evidence'] = 'none';
   let verifiedLocations: CdpPosition[] | undefined;
@@ -497,6 +499,17 @@ function emptyCounts(): Record<ValidationStatus, number> {
  * 验证一批捕获记录。scripts 是「当前」脚本集合：记录里的 scriptId 不在其中，视为过期（页面刷新后的旧记录）。
  * 纯函数：不修改 captures、scripts，也不执行任何目标代码。
  */
+/**
+ * 2026-12-01 jianyu360：沙箱补出的值（manualSource: 'sandbox'）是在 Math.random 一调用就抛错的环境里算出来的（sandbox-decode.ts），
+ * 算出值的那条路径上没有用到随机数。所以一组（或一个函数）的成功记录全部来自沙箱时，「调用了 Math.random」这条静态特征不拦截；
+ * 其他特征（时间、环境、外部状态写入……）照常拦截。页面求值、读缓存得到的记录不受影响
+ */
+function effectiveBlocking(blocking: FunctionFeature[], recs: DecoderCapture[]): FunctionFeature[] {
+  const ok = recs.filter((c) => c.captureStatus === 'success');
+  if (ok.length === 0 || !ok.every((c) => c.origin === 'manual' && c.manualSource === 'sandbox')) return blocking;
+  return blocking.filter((f) => !(f.category === 'random-source' && /Math\.random/.test(f.message)));
+}
+
 export function validateCaptures(captures: DecoderCapture[], scripts: ValidationScript[], options: ValidationOptions = {}): ValidationReport {
   const minObs = Math.max(1, options.minObservations ?? DEFAULT_MIN_OBSERVATIONS);
   const byId = new Map(scripts.map((s) => [s.scriptId, s] as const));
@@ -510,6 +523,9 @@ export function validateCaptures(captures: DecoderCapture[], scripts: Validation
 
   const groups: GroupValidation[] = [];
   const infos = new Map<string, FunctionInfo | null>();
+  /** 每个函数的全部记录（判断是否全部来自沙箱） */
+  const recsByFn = new Map<string, DecoderCapture[]>();
+  for (const c of captures) { const k = functionKey(c); const a = recsByFn.get(k); if (a) a.push(c); else recsByFn.set(k, [c]); }
   for (const recs of buckets.values()) {
     const { group, info } = evaluateGroup(recs, byId.get(recs[0].scriptId), minObs, !!options.captureActive, options.allowSingleObservation !== false);
     groups.push(group);
@@ -526,7 +542,7 @@ export function validateCaptures(captures: DecoderCapture[], scripts: Validation
   const functions: FunctionValidation[] = [];
   for (const [fid, gs] of byFn) {
     const info = infos.get(fid) ?? null;
-    const blocking = info?.features?.blocking ?? [];
+    const blocking = effectiveBlocking(info?.features?.blocking ?? [], recsByFn.get(fid) ?? []);
     const conflicted = gs.filter((g) => g.conflict);
     const suspect = conflicted.length > 0 || blocking.length > 0;
     const reasons: ValidationReason[] = [];
