@@ -121,7 +121,9 @@ async function main(): Promise<void> {
     const bpLine = SRC.split('\n').findIndex((l) => l.includes('var full = '));
     out.steps.bp = await ev(dsid, SET_BP(JS, bpLine));
     await sleep(800);
-    const clickGo = async () => { for (const type of ['mousePressed', 'mouseReleased']) b.send('Input.dispatchMouseEvent', { type, x: 80, y: 80, button: 'left', clickCount: 1 }, pageSid).catch(() => null); };
+    // 2026-12-01：模拟鼠标（Input.dispatchMouseEvent）偶尔到不了页面（诊断：按钮就在点击处、断点在、但点击处理函数没跑）。
+    // 改成在页面里排一个 click：求值立刻返回，点击在下一轮执行、停在断点上，不会让这次求值等断点
+    const clickGo = async () => { b.send('Runtime.evaluate', { expression: "setTimeout(function () { document.getElementById('go').click(); }, 0)" }, pageSid).catch(() => null); };
     const BASE_LIT = /"https:\/\/api\.example\.cn\/ebus\/fuwu\/api" \+ \w+\.url/;
     // 第 1 次命中时 url 也换成这次读到的值（测试页的函数里没写 url），第 2 次 url 不同就撤回
     // 2026-12-01 起两个字面量相加会再折叠成一个字符串（substitute-fold.ts）
@@ -170,6 +172,24 @@ async function main(): Promise<void> {
           return { rows: rows.length, ok: before.length, sample: sample ? Array.from(sample.childNodes).map((n) => n.nodeType === 1 && n.classList.contains('inl') ? '[黄色:' + n.getAttribute('data-inline').slice(0, 30) + ']' : (n.textContent || '')).join('').slice(0, 200) : null };
         })()`);
         check('黄色说明写在行尾 // 注释前面（两栏）', inl && inl.rows > 0 && inl.ok === inl.rows, inl);
+        // 2026-12-01 用户：横向滚动后行号那一列的断点紫色高亮不要消失
+        for (const paneId of ['code-original', 'code-recovered']) {
+          await pn(`(() => { const pre = document.getElementById('${paneId}'); const row = pre.querySelector('tr.code-row.pause-line'); if (row) row.scrollIntoView({ block: 'center' }); pre.scrollLeft = 400; return pre.scrollLeft; })()`);
+          await sleep(500);
+          const gm: any = await pn(`(() => {
+            const pre = document.getElementById('${paneId}');
+            const row = pre.querySelector('tr.code-row.pause-line');
+            const ov = pre.querySelector('.gutter-overlay');
+            const mk = pre.querySelector('.gutter-marks .gm-pause');
+            if (!row) return { row: false };
+            const rr = row.getBoundingClientRect();
+            const mr = mk ? mk.getBoundingClientRect() : null;
+            const res = { scrollLeft: pre.scrollLeft, overlayVisible: !!ov && getComputedStyle(ov).visibility === 'visible', mark: !!mk, dTop: mr ? Math.round(mr.top - rr.top) : null, markLeft: mr ? Math.round(mr.left - pre.getBoundingClientRect().left) : null, bg: mk ? getComputedStyle(mk).backgroundColor : null, text: mk ? mk.textContent.trim() : null, ln: Number(row.dataset.ln) + 1 };
+            pre.scrollLeft = 0;
+            return res;
+          })()`);
+          check('横向滚动后贴边行号上仍有断点紫色高亮（' + paneId + '）', !!gm && gm.scrollLeft > 0 && gm.overlayVisible && gm.mark && Math.abs(gm.dTop) <= 2 && gm.markLeft <= 2 && /246, 231, 248/.test(String(gm.bg)) && Number(gm.text) === gm.ln, gm);
+        }
         const exp: any = await pn(`(() => {
           const td = Array.from(document.querySelectorAll('#code-original td.line-code')).find((x) => (x.getAttribute('data-inline') || '').indexOf('.remark') >= 0);
           if (!td) return null;

@@ -7,7 +7,7 @@
  * Phase 2: 自动发现 OB 解码函数（通过 CDP Debugger.scriptParsed）
  */
 import { type CandidateDecoder, type DiscoveryResult } from '../../core/decoder-discovery.js';
-import { codeRendered, activeBraces, refreshBraceHighlight, revealLine, foldState, allSelectedPane, paneSelection, paneCodeText } from './code-reading.js';
+import { codeRendered, activeBraces, refreshBraceHighlight, revealLine, foldState, allSelectedPane, paneSelection, paneCodeText, refreshGutterMarks } from './code-reading.js';
 import { computeCapturePlan } from '../../core/capture-plan.js';
 import { parseCode } from '../../core/parser.js';
 import './layout.js';
@@ -1599,6 +1599,7 @@ function updateBackToPause(): void { manBack.hidden = !pauseMark; }
 function clearPauseRows(): void {
   for (const pre of [codeOriginal, codeRecovered]) {
     pre.querySelectorAll('.code-row.pause-line').forEach((r) => r.classList.remove('pause-line'));
+    refreshGutterMarks(pre);
   }
 }
 
@@ -1609,6 +1610,7 @@ function markPauseRow(pre: HTMLPreElement, lineIdx: number, scroll: boolean): bo
   const row = pre.querySelector<HTMLElement>(`tr.code-row[data-ln="${lineIdx}"]`);
   if (!row) return false;
   row.classList.add('pause-line');
+  refreshGutterMarks(pre);
   if (scroll) scrollToPauseRow(pre);
   return true;
 }

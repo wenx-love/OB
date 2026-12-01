@@ -238,6 +238,7 @@ function reset(st) {
   st.guideOf.clear();
   st.layer = null;
   st.gutter = null;
+  st.gmarks = null;
   st.caret = null;
   if (active && active.st === st) setActive(null);
 }
@@ -278,9 +279,14 @@ function codeRendered(pre, code, fold) {
   const pin = document.createElement("div");
   pin.className = "gutter-pin";
   pin.appendChild(gutter);
+  const gmarks = document.createElement("div");
+  gmarks.className = "gutter-marks";
+  gmarks.setAttribute("aria-hidden", "true");
+  pin.appendChild(gmarks);
   pre.insertBefore(pin, pre.firstChild);
   pre.append(layer, caret);
   st.gutter = gutter;
+  st.gmarks = gmarks;
   st.layer = layer;
   st.caret = caret;
   st.measured = false;
@@ -516,6 +522,7 @@ function measure(st) {
       prev.gW = gW;
     }
     syncGutter(st);
+    renderGutterMarks(st);
   }
   st.measured = true;
   if (prev.guideRh !== rh) {
@@ -544,7 +551,39 @@ function syncGutter(st) {
   if (on !== (g2.dataset.on === "1")) {
     g2.dataset.on = on ? "1" : "0";
     g2.style.visibility = on ? "visible" : "hidden";
+    renderGutterMarks(st);
   }
+}
+function renderGutterMarks(st) {
+  const box = st.gmarks;
+  const g2 = st.gutter;
+  if (!box || !g2) return;
+  if (g2.dataset.on !== "1" || !st.rh) {
+    if (box.childElementCount) box.replaceChildren();
+    return;
+  }
+  const rows = st.pre.querySelectorAll("tr.code-row.pause-line");
+  const gw = String(st.starts.length).length;
+  const kids = [];
+  for (const row of Array.from(rows)) {
+    const ln = Number(row.dataset.ln);
+    if (row.classList.contains("fold-hidden")) continue;
+    const idx = st.vis ? st.vis[ln] : ln;
+    const d = document.createElement("div");
+    d.className = "gm gm-pause";
+    d.textContent = String(ln + 1).padStart(gw, " ");
+    d.style.top = idx * st.rh + "px";
+    d.style.height = st.rh + "px";
+    d.style.lineHeight = st.rh + "px";
+    kids.push(d);
+  }
+  box.replaceChildren(...kids);
+  box.style.top = g2.style.top;
+  box.style.width = g2.style.width;
+}
+function refreshGutterMarks(pre) {
+  const st = states.get(pre);
+  if (st) renderGutterMarks(st);
 }
 function rowOf(st, line) {
   if (!st.rows || st.rows.length === 0 || !st.rows[0].isConnected) st.rows = Array.from(st.pre.querySelectorAll("tr.code-row"));
@@ -5818,6 +5857,7 @@ function updateBackToPause() {
 function clearPauseRows() {
   for (const pre of [codeOriginal, codeRecovered]) {
     pre.querySelectorAll(".code-row.pause-line").forEach((r) => r.classList.remove("pause-line"));
+    refreshGutterMarks(pre);
   }
 }
 function markPauseRow(pre, lineIdx, scroll) {
@@ -5826,6 +5866,7 @@ function markPauseRow(pre, lineIdx, scroll) {
   const row = pre.querySelector(`tr.code-row[data-ln="${lineIdx}"]`);
   if (!row) return false;
   row.classList.add("pause-line");
+  refreshGutterMarks(pre);
   if (scroll) scrollToPauseRow(pre);
   return true;
 }

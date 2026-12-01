@@ -36,6 +36,8 @@ interface PaneState {
   rows: HTMLTableRowElement[] | null;
   /** 横向滚开时贴在左边的行号覆盖层（整栏一个元素，代替近万个 sticky 行号格子） */
   gutter: HTMLDivElement | null;
+  /** 贴边行号上的高亮（断点行），与 gutter 同位置叠在上面 */
+  gmarks?: HTMLDivElement | null;
   caret: HTMLDivElement | null;
   /** 行高（按首尾两行的位置平均，避免逐行累加的取整误差）与代码文字起点 */
   rh: number;
@@ -123,6 +125,7 @@ function reset(st: PaneState): void {
   st.guideOf.clear();
   st.layer = null;
   st.gutter = null;
+  st.gmarks = null;
   st.caret = null;
   if (active && active.st === st) setActive(null);
 }
@@ -173,9 +176,16 @@ export function codeRendered(pre: HTMLPreElement, code: string, fold?: { key: st
   const pin = document.createElement('div');
   pin.className = 'gutter-pin';
   pin.appendChild(gutter);
+  // 2026-12-01 用户：横向滚动后行号那一列的断点紫色高亮消失了（贴边行号是一整块纯文字，盖住了表格里带高亮的行号格）。
+  // 在它上面再叠一层，按断点行所在的可见行画同样的紫色块
+  const gmarks = document.createElement('div');
+  gmarks.className = 'gutter-marks';
+  gmarks.setAttribute('aria-hidden', 'true');
+  pin.appendChild(gmarks);
   pre.insertBefore(pin, pre.firstChild);
   pre.append(layer, caret);
   st.gutter = gutter;
+  st.gmarks = gmarks;
   st.layer = layer;
   st.caret = caret;
   st.measured = false;
@@ -412,6 +422,7 @@ function measure(st: PaneState): void {
     if (prev.gLh !== rh) { st.gutter.style.lineHeight = rh + 'px'; prev.gLh = rh; }
     if (prev.gW !== gW) { st.gutter.style.width = gW; prev.gW = gW; }
     syncGutter(st);
+    renderGutterMarks(st);
   }
   st.measured = true;
   if (prev.guideRh !== rh) { prev.guideRh = rh; st.guideKey = ''; }
@@ -434,7 +445,40 @@ function syncGutter(st: PaneState): void {
   if (on !== (g.dataset.on === '1')) {
     g.dataset.on = on ? '1' : '0';
     g.style.visibility = on ? 'visible' : 'hidden';
+    renderGutterMarks(st);
   }
+}
+
+/** 贴边行号显示时，在断点行的位置画紫色块（与表格里断点行的行号格同样式）；不显示时清空 */
+function renderGutterMarks(st: PaneState): void {
+  const box = st.gmarks;
+  const g = st.gutter;
+  if (!box || !g) return;
+  if (g.dataset.on !== '1' || !st.rh) { if (box.childElementCount) box.replaceChildren(); return; }
+  const rows = st.pre.querySelectorAll<HTMLTableRowElement>('tr.code-row.pause-line');
+  const gw = String(st.starts.length).length;
+  const kids: HTMLElement[] = [];
+  for (const row of Array.from(rows)) {
+    const ln = Number(row.dataset.ln);
+    if (row.classList.contains('fold-hidden')) continue;
+    const idx = st.vis ? st.vis[ln] : ln;
+    const d = document.createElement('div');
+    d.className = 'gm gm-pause';
+    d.textContent = String(ln + 1).padStart(gw, ' ');
+    d.style.top = idx * st.rh + 'px';
+    d.style.height = st.rh + 'px';
+    d.style.lineHeight = st.rh + 'px';
+    kids.push(d);
+  }
+  box.replaceChildren(...kids);
+  box.style.top = g.style.top;
+  box.style.width = g.style.width;
+}
+
+/** 断点行标出或清掉后调用：贴边行号上的高亮跟着更新 */
+export function refreshGutterMarks(pre: HTMLPreElement): void {
+  const st = states.get(pre);
+  if (st) renderGutterMarks(st);
 }
 
 // ── 位置换算：DOM 位置 ↔（行，列） ──
