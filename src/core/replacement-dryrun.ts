@@ -25,8 +25,8 @@ import type { RuntimeValue } from '../extension/debugger/capture-engine.js';
 import { findCallPathsAt, findFunctionPathsByEntry } from './ast-locate.js';
 import { analyzeFunctionFeatures } from './function-features.js';
 import { fmtValue, getScriptAst, type GroupValidation, type ValidationReason, type ValidationReport, type ValidationScript, type ValidationStatus } from './capture-validation.js';
-import { MAX_HELPER_DEPTH, checkArg, functionOfBinding, helperReportFor, replacementOf, replacementParentProblem, type ArgCheck, type HelperReport } from './replacement-safety.js';
-import { resolveCalleeIdentity } from './callee-identity.js';
+import { MAX_HELPER_DEPTH, checkArg, checkArgValues, functionOfBinding, helperReportFor, replacementOf, replacementParentProblem, type ArgCheck, type HelperReport } from './replacement-safety.js';
+import { resolveCalleeIdentity, resolveWrappedCall } from './callee-identity.js';
 
 import { sha256 } from './hash-utils.js';
 
@@ -241,18 +241,25 @@ export async function dryRunReplacements(report: ValidationReport, scripts: Vali
       // 被调用者身份：运行时证据是「这次调用从 loc 进入了被捕获的函数」（loc 来自调用方栈帧）；
       // 静态上还要证明 loc 的被调用者在任何一次执行中都只能指向它：直接绑定、函数作用域内未改写的别名链，或可证明的自替换包装（见 callee-identity.ts）
       const identity = resolveCalleeIdentity(path, fnPath);
-      if (!identity.ok) {
+      // 2026-12-01：经包装函数的调用——身份由 resolveWrappedCall 证明，实参按包装函数算出后与记录比较
+      const wrapped = identity.ok ? null : resolveWrappedCall(path, fnPath);
+      if (!identity.ok && !(wrapped && wrapped.ok)) {
         reject(g, loc, [{ code: identity.code, message: identity.message }]);
         continue;
       }
-      if (node.arguments.length > g.arguments.length) {
-        reject(g, loc, [{ code: 'extra-arguments', message: `调用传了 ${node.arguments.length} 个参数，函数只有 ${g.arguments.length} 个形参：多出的参数可能通过 arguments 被读取，无法验证` }]);
-        continue;
-      }
       let bad: Extract<ArgCheck, { ok: false }> | null = null;
-      for (let i = 0; i < g.arguments.length && !bad; i++) {
-        const r = checkArg(node.arguments[i], g.arguments[i], i);
+      if (wrapped && wrapped.ok) {
+        const r = checkArgValues(wrapped.args, g.arguments);
         if (!r.ok) bad = r;
+      } else {
+        if (node.arguments.length > g.arguments.length) {
+          reject(g, loc, [{ code: 'extra-arguments', message: `调用传了 ${node.arguments.length} 个参数，函数只有 ${g.arguments.length} 个形参：多出的参数可能通过 arguments 被读取，无法验证` }]);
+          continue;
+        }
+        for (let i = 0; i < g.arguments.length && !bad; i++) {
+          const r = checkArg(node.arguments[i], g.arguments[i], i);
+          if (!r.ok) bad = r;
+        }
       }
       if (bad) {
         reject(g, loc, [{ code: bad.code, message: bad.message }]);
@@ -280,7 +287,8 @@ export async function dryRunReplacements(report: ValidationReport, scripts: Vali
       if (helpers.analyzed.length > 0) notes.push({ code: 'helpers-analyzed', message: `已静态分析的辅助函数：${helpers.analyzed.join(', ')}` });
       if (helpers.unresolved.length > 0) notes.push({ code: 'helpers-unresolved', message: `未能分析的辅助函数（已按选项放行）：${helpers.unresolved.join('；')}` });
       if (feats.notes.some((f) => f.category === 'self-memoization')) notes.push({ code: 'removes-self-memoization', message: '函数内有对自身的缓存写入：替换后这些写入不再发生，若缓存在别处被读取需人工确认' });
-      if (identity.via !== 'direct') notes.push({ code: 'callee-' + identity.via, message: `被调用者经 ${identity.chain.join(' → ')} 解析到被捕获的函数（${identity.via}），该位置的调用方栈帧已观测到进入该函数` });
+      if (!identity.ok && wrapped && wrapped.ok) notes.push({ code: 'callee-wrapper', message: `被调用者经包装函数 ${wrapped.chain.join(' → ')} 调用被捕获的函数，实参按包装函数算出后与记录一致` });
+      else if (identity.ok && identity.via !== 'direct') notes.push({ code: 'callee-' + identity.via, message: `被调用者经 ${identity.chain.join(' → ')} 解析到被捕获的函数（${identity.via}），该位置的调用方栈帧已观测到进入该函数` });
 
       candidates.push({
         groupId: g.id,

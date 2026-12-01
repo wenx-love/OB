@@ -592,3 +592,138 @@ export function resolveCalleeIdentity(callPath: NodePath<t.CallExpression>, fn: 
   }
   return { ok: false, code: 'callee-alias-too-deep', message: `别名链超过 ${MAX_ALIAS_DEPTH} 层：${chain.slice(0, 5).join(' → ')} …` };
 }
+
+// ── 2026-12-01 chinabgao：解码包装函数（obfuscator.io 4.x 的 stringArrayWrappersType: 'function'）──
+
+export type WrapperArg = string | number | boolean | null | undefined;
+export type WrappedCall =
+  | { ok: true; args: WrapperArg[]; chain: string[]; root: CalleeIdentity & { ok: true } }
+  | { ok: false; code: string; message: string };
+
+const MAX_WRAPPER_DEPTH = 8;
+const BINARY_OPS = new Set(['+', '-', '*', '/', '%', '|', '&', '^', '<<', '>>', '>>>']);
+
+/** 包装函数里的实参表达式：只含它自己的参数、数字 / 字符串字面量和算术运算；按调用点的字面量代入求值，不能求值返回 undefined 标记 */
+const NOT_STATIC = Symbol('not-static');
+function evalWrapperExpr(n: t.Node, params: Map<string, WrapperArg>): WrapperArg | typeof NOT_STATIC {
+  if (t.isNumericLiteral(n) || t.isStringLiteral(n) || t.isBooleanLiteral(n)) return n.value;
+  if (t.isNullLiteral(n)) return null;
+  if (t.isIdentifier(n)) return params.has(n.name) ? params.get(n.name) : NOT_STATIC;
+  if (t.isUnaryExpression(n) && (n.operator === '-' || n.operator === '+' || n.operator === '~' || n.operator === '!')) {
+    const v = evalWrapperExpr(n.argument, params);
+    if (v === NOT_STATIC) return NOT_STATIC;
+    const x: any = v;
+    return n.operator === '-' ? -x : n.operator === '+' ? +x : n.operator === '~' ? ~x : !x;
+  }
+  if (t.isBinaryExpression(n) && BINARY_OPS.has(n.operator) && !t.isPrivateName(n.left)) {
+    const a: any = evalWrapperExpr(n.left, params);
+    const b: any = evalWrapperExpr(n.right, params);
+    if (a === NOT_STATIC || b === NOT_STATIC) return NOT_STATIC;
+    switch (n.operator) {
+      case '+': return a + b;
+      case '-': return a - b;
+      case '*': return a * b;
+      case '/': return a / b;
+      case '%': return a % b;
+      case '|': return a | b;
+      case '&': return a & b;
+      case '^': return a ^ b;
+      case '<<': return a << b;
+      case '>>': return a >> b;
+      case '>>>': return a >>> b;
+    }
+  }
+  return NOT_STATIC;
+}
+
+/** 字面量实参的值；不是字面量返回 NOT_STATIC */
+function literalArg(n: t.Node): WrapperArg | typeof NOT_STATIC {
+  return evalWrapperExpr(n, new Map());
+}
+
+/**
+ * 包装函数的形状：参数都是普通标识符（函数里没有被改写），函数体只有一句 return F(…)，实参只由参数、字面量和算术组成；
+ * 不是 async / 生成器，不读 arguments、this。符合时返回内层调用的路径
+ */
+function wrapperInnerCall(fnPath: NodePath<t.Function>): NodePath<t.CallExpression> | null {
+  const f = fnPath.node;
+  if (f.async || f.generator || !f.params.every((p) => t.isIdentifier(p))) return null;
+  if (!t.isBlockStatement(f.body) || f.body.body.length !== 1) return null;
+  const ret = f.body.body[0];
+  if (!t.isReturnStatement(ret) || !t.isCallExpression(ret.argument) || !t.isIdentifier(ret.argument.callee)) return null;
+  const names = new Set(f.params.map((p) => (p as t.Identifier).name));
+  for (const name of names) {
+    const b = fnPath.scope.getBinding(name);
+    if (!b || b.kind !== 'param' || b.constantViolations.length > 0) return null;
+  }
+  const okArg = (a: t.Node): boolean => {
+    if (t.isNumericLiteral(a) || t.isStringLiteral(a) || t.isBooleanLiteral(a) || t.isNullLiteral(a)) return true;
+    if (t.isIdentifier(a)) return names.has(a.name);
+    if (t.isUnaryExpression(a)) return ['-', '+', '~', '!'].includes(a.operator) && okArg(a.argument);
+    if (t.isBinaryExpression(a)) return BINARY_OPS.has(a.operator) && !t.isPrivateName(a.left) && okArg(a.left) && okArg(a.right);
+    return false;
+  };
+  if (!ret.argument.arguments.every((a) => okArg(a))) return null;
+  // 混淆器的包装函数至少转发一个参数（function sU(a,b,d,e){return j(a- -0xb8,b);}）；不用参数的 function f(){return j(1);} 是普通函数，不当包装函数
+  let usesParam = false;
+  for (const a of ret.argument.arguments) t.traverseFast(a, (n) => { if (t.isIdentifier(n) && names.has(n.name)) usesParam = true; });
+  if (!usesParam) return null;
+  return (fnPath.get('body.body.0.argument') as unknown) as NodePath<t.CallExpression>;
+}
+
+/** 调用点的被调用者若是包装函数，返回它的函数路径（函数声明，或 const/let/var 声明的函数表达式；绑定没有被改写） */
+function wrapperFunctionOf(callPath: NodePath<t.CallExpression>): { fn: NodePath<t.Function>; name: string; binding: Binding } | null {
+  const callee = callPath.node.callee;
+  if (!t.isIdentifier(callee)) return null;
+  const b = callPath.scope.getBinding(callee.name);
+  if (!b || b.constantViolations.length > 0) return null;
+  let fn: NodePath | null = null;
+  if (b.path.isFunctionDeclaration()) fn = b.path;
+  else if (b.path.isVariableDeclarator() && t.isFunctionExpression(b.path.node.init)) fn = b.path.get('init') as NodePath;
+  if (!fn || !fn.isFunction()) return null;
+  return { fn: fn as NodePath<t.Function>, name: callee.name, binding: b };
+}
+
+/**
+ * 调用 W(字面量…) 经过一个或多个包装函数最终调用 fn 时，算出 fn 实际收到的实参（都是字面量值）。
+ * 每一层都要能证明：包装函数的绑定没被改写、不在 with / 直接 eval 能改写它的作用域里、函数体只有 return F(算术…)；
+ * 最内层的 F 由 resolveCalleeIdentity 证明指向 fn。证明不了返回原因
+ */
+export function resolveWrappedCall(callPath: NodePath<t.CallExpression>, fn: NodePath<t.Function>): WrappedCall {
+  let call = callPath;
+  let values: WrapperArg[] = [];
+  for (const a of call.node.arguments) {
+    const v = t.isSpreadElement(a) || t.isArgumentPlaceholder(a) ? NOT_STATIC : literalArg(a);
+    if (v === NOT_STATIC) return { ok: false, code: 'wrapper-dynamic-arguments', message: '包装函数的调用实参不全是字面量' };
+    values.push(v);
+  }
+  const chain: string[] = [];
+  for (let depth = 0; depth < MAX_WRAPPER_DEPTH; depth++) {
+    const w = wrapperFunctionOf(call);
+    if (!w) return { ok: false, code: 'wrapper-not-function', message: '被调用者不是可证明的包装函数（函数声明或未改写的函数表达式变量）' };
+    const dyn = dynamicScopeProblem(call.get('callee') as NodePath, w.binding, w.name, 'callee-alias-reassigned');
+    if (dyn) return { ok: false, ...dyn };
+    if (w.fn.node === fn.node) return { ok: false, code: 'wrapper-is-root', message: '被调用者就是解码函数本身' };
+    const inner = wrapperInnerCall(w.fn);
+    if (!inner) return { ok: false, code: 'wrapper-shape', message: `${w.name} 的函数体不是只有一句 return F(参数的算术运算)` };
+    chain.push(w.name);
+    const params = new Map<string, WrapperArg>();
+    (w.fn.node.params as t.Identifier[]).forEach((p, i) => params.set(p.name, values[i]));
+    const next: WrapperArg[] = [];
+    for (const a of inner.node.arguments) {
+      const v = evalWrapperExpr(a, params);
+      if (v === NOT_STATIC) return { ok: false, code: 'wrapper-shape', message: `${w.name} 的内层实参不能按字面量求值` };
+      next.push(v);
+    }
+    values = next;
+    const id = resolveCalleeIdentity(inner, fn);
+    if (id.ok) return { ok: true, args: values, chain: [...chain, ...id.chain], root: id };
+    call = inner;
+  }
+  return { ok: false, code: 'wrapper-too-deep', message: `包装函数超过 ${MAX_WRAPPER_DEPTH} 层` };
+}
+
+/** 函数是不是包装函数（函数体只有一句 return F(参数的算术运算)），是则返回内层调用（收集调用点时沿包装函数往外找用） */
+export function wrapperInnerCallOf(fnPath: NodePath<t.Function>): NodePath<t.CallExpression> | null {
+  return wrapperInnerCall(fnPath);
+}

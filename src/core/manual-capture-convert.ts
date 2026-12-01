@@ -16,7 +16,7 @@ import type { CdpPosition } from './capture-plan.js';
 import type { DecoderCapture, RuntimeValue } from '../extension/debugger/capture-engine.js';
 import { findCallPathsAt, findFunctionPathsByEntry, resolveFunctionName } from './ast-locate.js';
 import { getScriptAst, type ValidationScript } from './capture-validation.js';
-import { resolveCalleeIdentity, isSelfReplacingWrapper } from './callee-identity.js';
+import { resolveCalleeIdentity, isSelfReplacingWrapper, resolveWrappedCall, wrapperInnerCallOf, type WrapperArg, type CalleeIdentity } from './callee-identity.js';
 import _traverseModule from '@babel/traverse';
 
 const _traverse = (typeof _traverseModule === 'function' ? _traverseModule : (_traverseModule as any).default) as typeof _traverseModule;
@@ -82,7 +82,7 @@ export interface ManualPlan {
    */
   altFingerprints?: string[];
   /** 调用点怎样指向解码函数：direct 为直接调用；alias / self-replacing / alias+self-replacing 由 resolveCalleeIdentity 证明 */
-  via: 'direct' | 'alias' | 'self-replacing' | 'alias+self-replacing';
+  via: 'direct' | 'alias' | 'self-replacing' | 'alias+self-replacing' | 'wrapper';
   /** 调用点处的原调用文本（别名调用时与 expression 不同） */
   callText: string;
 }
@@ -176,16 +176,25 @@ export function planManualCapture(
       return reject('binding-mismatch', `该调用点处的 ${functionName} 没有绑定到已分析的解码函数（被局部或闭包变量遮蔽，或不是 function / var 声明）`);
     }
   } else {
-    const identity = resolveCalleeIdentity(hit.path as any, fn);
-    if (!identity.ok) return reject('callee-identity', `${call.callee.name} 不能证明指向 ${functionName}：${identity.message}`);
+    let identity: CalleeIdentity = resolveCalleeIdentity(hit.path as any, fn);
+    // 2026-12-01 chinabgao：经包装函数（function sU(a,b,d,e){return j(a- -0xb8,b);}）调用解码函数：按根名字和算出的实参求值
+    let wrapped: WrapperArg[] | null = null;
+    if (!identity.ok) {
+      const w = resolveWrappedCall(hit.path as any, fn);
+      if (!w.ok) return reject('callee-identity', `${call.callee.name} 不能证明指向 ${functionName}：${identity.message}；按包装函数也不成立：${w.message}`);
+      identity = w.root;
+      wrapped = w.args;
+    }
+    if (!identity.ok) return reject('callee-identity', identity.message);
     const rootName = identity.chain[identity.chain.length - 1];
     // 根名字在函数定义处的外层作用域里解析：函数声明、var f = function、自替换的 R = F 三种形状都适用
     const rootBinding = fn.parentPath?.scope.getBinding(rootName);
     if (!rootBinding || !rootBinding.scope.path.isProgram()) {
       return reject('root-not-global', `别名链的根 ${rootName} 不在全局作用域，暂停帧里不一定能按名字访问到它`);
     }
-    via = identity.via;
+    via = wrapped ? 'wrapper' : identity.via;
     evalName = rootName;
+    if (wrapped) return wrapperPlan(script, functionEntry, functionName, callLocation, call, fn, rootName, wrapped);
   }
 
   const args: RuntimeValue[] = [];
@@ -262,6 +271,49 @@ function wrapperPartnerFingerprints(source: string, fn: any): string[] {
     }
   }
   return out;
+}
+
+/** 字面量值写回成源码 */
+function literalText(v: WrapperArg): string {
+  if (v === undefined) return 'undefined';
+  if (typeof v === 'string') return JSON.stringify(v);
+  if (typeof v === 'number' && Object.is(v, -0)) return '-0';
+  return String(v);
+}
+
+/** 经包装函数的调用：表达式是根名字加算出的实参，记录的实参也是算出的（解码函数实际收到的） */
+function wrapperPlan(script: ValidationScript, functionEntry: CdpPosition, functionName: string, callLocation: CdpPosition, call: t.CallExpression, fn: any, rootName: string, values: WrapperArg[]): ManualPlan | ManualReject {
+  const args: RuntimeValue[] = [];
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (typeof v === 'string') {
+      if (v.length > MAX_STRING_ARG) return reject('argument-too-long', `参数[${i}] 超过 ${MAX_STRING_ARG} 个字符`);
+      args.push({ type: 'string', value: v });
+    } else if (typeof v === 'number') {
+      if (!Number.isFinite(v)) return reject('non-literal-argument', `参数[${i}] 算出 ${v}，不能表示为普通数字字面量`);
+      args.push({ type: 'number', value: v });
+    } else if (typeof v === 'boolean') args.push({ type: 'boolean', value: v });
+    else if (v === null) args.push({ type: 'null', value: null } as RuntimeValue);
+    else args.push({ type: 'undefined' } as RuntimeValue);
+  }
+  if (call.start == null || call.end == null || fn.node.start == null || fn.node.end == null) return reject('invalid-input', 'AST 节点缺少偏移信息');
+  const expression = rootName + '(' + values.map(literalText).join(', ') + ')';
+  if (expression.length > MAX_EXPRESSION) return reject('expression-too-long', `调用表达式长度 ${expression.length} 超出允许范围`);
+  const alt = wrapperPartnerFingerprints(script.source, fn);
+  return {
+    ok: true,
+    scriptId: script.scriptId,
+    functionName,
+    functionLocation: { lineNumber: functionEntry.lineNumber, columnNumber: functionEntry.columnNumber },
+    callLocation: { lineNumber: callLocation.lineNumber, columnNumber: callLocation.columnNumber },
+    expression,
+    args,
+    bindingProbe: bindingProbeFor(rootName),
+    bindingFingerprint: fingerprintOf(script.source.slice(fn.node.start, fn.node.end)),
+    ...(alt.length ? { altFingerprints: alt } : {}),
+    via: 'wrapper',
+    callText: script.source.slice(call.start, call.end),
+  };
 }
 
 /**
@@ -360,6 +412,8 @@ export function collectDecoderCallSites(script: ValidationScript, functionEntry:
   const queue = [root];
   const out: DecoderCallSite[] = [];
   const seen = new Set<t.Node>();
+  const literal = (a: t.Node) => t.isStringLiteral(a) || t.isNumericLiteral(a) || t.isBooleanLiteral(a)
+    || (t.isUnaryExpression(a, { operator: '-' }) && t.isNumericLiteral(a.argument));
   while (queue.length) {
     const b = queue.shift()!;
     for (const ref of b.referencePaths) {
@@ -370,21 +424,36 @@ export function collectDecoderCallSites(script: ValidationScript, functionEntry:
         continue;
       }
       if (!par.isCallExpression() || par.node.callee !== ref.node || seen.has(par.node)) continue;
+      // 2026-12-01 chinabgao：这个调用是包装函数（函数体只有 return F(参数的算术)）的全部内容：包装函数的调用也通往解码函数，沿它往外找
+      const owner = par.parentPath?.isReturnStatement() ? par.getFunctionParent() : null;
+      if (owner && wrapperInnerCallOf(owner as any)?.node === par.node) {
+        const wb = owner.isFunctionDeclaration() && owner.node.id ? owner.parentPath?.scope.getBinding(owner.node.id.name)
+          : owner.parentPath?.isVariableDeclarator() && t.isIdentifier(owner.parentPath.node.id) ? owner.parentPath.scope.getBinding(owner.parentPath.node.id.name) : undefined;
+        if (wb && wb.path.node === (owner.isFunctionDeclaration() ? owner.node : owner.parentPath!.node) && !family.has(wb)) { family.add(wb); queue.push(wb); }
+        // 内层调用本身实参全是字面量时，它也是一个调用点（下面照常判断）
+      }
       seen.add(par.node);
       const call = par.node;
-      if (!call.arguments.every((a) => t.isStringLiteral(a) || t.isNumericLiteral(a) || t.isBooleanLiteral(a))) continue;
+      if (!call.arguments.every((x) => literal(x))) continue;
+      let via: ManualPlan['via'];
       const identity = resolveCalleeIdentity(par as any, fn);
-      if (!identity.ok || call.loc == null || call.start == null || call.end == null) continue;
+      if (identity.ok) via = identity.via;
+      else {
+        const w = resolveWrappedCall(par as any, fn);
+        if (!w.ok) continue;
+        via = 'wrapper';
+      }
+      if (call.loc == null || call.start == null || call.end == null) continue;
       out.push({
         call: { lineNumber: call.loc.start.line - 1, columnNumber: call.loc.start.column },
         start: call.start,
         end: call.end,
         callText: script.source.slice(call.start, call.end),
-        via: identity.via,
+        via,
       });
     }
   }
-  return out.sort((a, b) => a.start - b.start);
+  return out.sort((x, y) => x.start - y.start);
 }
 
 /** 与 V8 一致的行终止符（\r\n、\n、\r、 、 ）下，每一行的起始偏移 */

@@ -1,5 +1,5 @@
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-BkVF2QPK.js";
-import { E as analyzeCallDeterminism, F as isStaticValue, t as traverse$3, G as rec, m as generate, H as generateCode, I as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, J as literalTextOf, K as libExports$1, L as isDirectEvalCall, N as evalStringInfo, O as annotateEvalStrings, P as attachEvalAnnotations, Q as applySemanticNames, D as fieldValueText, R as generateCodeWithLineOrigins, S as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-BkFDvVvW.js";
+import { H as analyzeCallDeterminism, I as isStaticValue, t as traverse$3, J as rec, o as generate, K as generateCode, L as computeScriptHash, g as getScriptAst, b as findCallPathsAt, j as replacementParentProblem, N as literalTextOf, O as libExports$1, P as isDirectEvalCall, Q as evalStringInfo, R as annotateEvalStrings, S as attachEvalAnnotations, T as applySemanticNames, G as fieldValueText, U as generateCodeWithLineOrigins, V as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-BTOsqI9x.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -3138,6 +3138,7 @@ async function buildRestoredView(script, dry, opts = {}) {
       provenObjects.set(p.object + "@" + start, { object: p.object, start, assumptions: p.assumptions });
     }
     radixNumbers(ast, raws);
+    plainStrings(ast);
     constantBranches(ast, raws);
     const dispatches = unflattenFixedDispatchers(ast);
     for (const record2 of dispatches.applied) {
@@ -3816,6 +3817,15 @@ function staticMembers(ast, out) {
       path.node.computed = false;
       path.node.property = libExports.identifier(prop.value);
     }
+  });
+}
+function plainStrings(ast) {
+  libExports.traverseFast(ast.program, (n) => {
+    if (n.type !== "StringLiteral") return;
+    const raw = n.extra?.raw;
+    if (!raw || !/\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[0-9a-fA-F]+\})/.test(raw)) return;
+    if (/[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028\u2029\ufeff]/.test(String(n.value))) return;
+    delete n.extra;
   });
 }
 function radixNumbers(ast, out) {

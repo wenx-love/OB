@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-BAM8Zm2t.js";
 import { _ as _traverse$1, l as libExports, p as parseCode, a as libExports$1 } from "./chunks/parser-BkVF2QPK.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as isSelfReplacingWrapper, l as applyPrivateCache, t as traverse$1, m as generate, p as pausedFunctionRange, n as resolvePauseBindings, o as informative, q as structuralNamesAt, u as listEvalDecoderCalls, w as extractWireFields, x as requestLabel, y as matchPauseValues, z as lineStartOffsets, A as planSemanticNames, B as observedConstantFields, C as recordFieldObservations, D as fieldValueText } from "./chunks/__vite-browser-external-BkFDvVvW.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as checkArgValues, i as checkArg, j as replacementParentProblem, k as functionOfBinding, M as MAX_HELPER_DEPTH, w as wrapperInnerCallOf, l as resolveFunctionName, m as isSelfReplacingWrapper, n as applyPrivateCache, t as traverse$1, o as generate, p as pausedFunctionRange, q as resolvePauseBindings, u as informative, x as structuralNamesAt, y as listEvalDecoderCalls, z as extractWireFields, A as requestLabel, B as matchPauseValues, C as lineStartOffsets, D as planSemanticNames, E as observedConstantFields, F as recordFieldObservations, G as fieldValueText } from "./chunks/__vite-browser-external-BTOsqI9x.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -1726,18 +1726,24 @@ async function dryRunReplacements(report, scripts2, options = {}) {
         continue;
       }
       const identity = resolveCalleeIdentity(path, fnPath);
-      if (!identity.ok) {
+      const wrapped = identity.ok ? null : resolveWrappedCall(path, fnPath);
+      if (!identity.ok && !(wrapped && wrapped.ok)) {
         reject2(g2, loc, [{ code: identity.code, message: identity.message }]);
         continue;
       }
-      if (node.arguments.length > g2.arguments.length) {
-        reject2(g2, loc, [{ code: "extra-arguments", message: `调用传了 ${node.arguments.length} 个参数，函数只有 ${g2.arguments.length} 个形参：多出的参数可能通过 arguments 被读取，无法验证` }]);
-        continue;
-      }
       let bad = null;
-      for (let i = 0; i < g2.arguments.length && !bad; i++) {
-        const r = checkArg(node.arguments[i], g2.arguments[i], i);
+      if (wrapped && wrapped.ok) {
+        const r = checkArgValues(wrapped.args, g2.arguments);
         if (!r.ok) bad = r;
+      } else {
+        if (node.arguments.length > g2.arguments.length) {
+          reject2(g2, loc, [{ code: "extra-arguments", message: `调用传了 ${node.arguments.length} 个参数，函数只有 ${g2.arguments.length} 个形参：多出的参数可能通过 arguments 被读取，无法验证` }]);
+          continue;
+        }
+        for (let i = 0; i < g2.arguments.length && !bad; i++) {
+          const r = checkArg(node.arguments[i], g2.arguments[i], i);
+          if (!r.ok) bad = r;
+        }
       }
       if (bad) {
         reject2(g2, loc, [{ code: bad.code, message: bad.message }]);
@@ -1761,7 +1767,8 @@ async function dryRunReplacements(report, scripts2, options = {}) {
       if (helpers.analyzed.length > 0) notes.push({ code: "helpers-analyzed", message: `已静态分析的辅助函数：${helpers.analyzed.join(", ")}` });
       if (helpers.unresolved.length > 0) notes.push({ code: "helpers-unresolved", message: `未能分析的辅助函数（已按选项放行）：${helpers.unresolved.join("；")}` });
       if (feats.notes.some((f) => f.category === "self-memoization")) notes.push({ code: "removes-self-memoization", message: "函数内有对自身的缓存写入：替换后这些写入不再发生，若缓存在别处被读取需人工确认" });
-      if (identity.via !== "direct") notes.push({ code: "callee-" + identity.via, message: `被调用者经 ${identity.chain.join(" → ")} 解析到被捕获的函数（${identity.via}），该位置的调用方栈帧已观测到进入该函数` });
+      if (!identity.ok && wrapped && wrapped.ok) notes.push({ code: "callee-wrapper", message: `被调用者经包装函数 ${wrapped.chain.join(" → ")} 调用被捕获的函数，实参按包装函数算出后与记录一致` });
+      else if (identity.ok && identity.via !== "direct") notes.push({ code: "callee-" + identity.via, message: `被调用者经 ${identity.chain.join(" → ")} 解析到被捕获的函数（${identity.via}），该位置的调用方栈帧已观测到进入该函数` });
       candidates.push({
         groupId: g2.id,
         functionName: g2.functionName,
@@ -1859,15 +1866,23 @@ function planManualCapture(script, functionEntry, functionName, callLocation) {
       return reject("binding-mismatch", `该调用点处的 ${functionName} 没有绑定到已分析的解码函数（被局部或闭包变量遮蔽，或不是 function / var 声明）`);
     }
   } else {
-    const identity = resolveCalleeIdentity(hit.path, fn);
-    if (!identity.ok) return reject("callee-identity", `${call.callee.name} 不能证明指向 ${functionName}：${identity.message}`);
+    let identity = resolveCalleeIdentity(hit.path, fn);
+    let wrapped = null;
+    if (!identity.ok) {
+      const w = resolveWrappedCall(hit.path, fn);
+      if (!w.ok) return reject("callee-identity", `${call.callee.name} 不能证明指向 ${functionName}：${identity.message}；按包装函数也不成立：${w.message}`);
+      identity = w.root;
+      wrapped = w.args;
+    }
+    if (!identity.ok) return reject("callee-identity", identity.message);
     const rootName = identity.chain[identity.chain.length - 1];
     const rootBinding = fn.parentPath?.scope.getBinding(rootName);
     if (!rootBinding || !rootBinding.scope.path.isProgram()) {
       return reject("root-not-global", `别名链的根 ${rootName} 不在全局作用域，暂停帧里不一定能按名字访问到它`);
     }
-    via = identity.via;
+    via = wrapped ? "wrapper" : identity.via;
     evalName = rootName;
+    if (wrapped) return wrapperPlan(script, functionEntry, functionName, callLocation, call, fn, rootName, wrapped);
   }
   const args = [];
   for (let i = 0; i < call.arguments.length; i++) {
@@ -1935,6 +1950,45 @@ function wrapperPartnerFingerprints(source, fn) {
   }
   return out;
 }
+function literalText(v) {
+  if (v === void 0) return "undefined";
+  if (typeof v === "string") return JSON.stringify(v);
+  if (typeof v === "number" && Object.is(v, -0)) return "-0";
+  return String(v);
+}
+function wrapperPlan(script, functionEntry, functionName, callLocation, call, fn, rootName, values) {
+  const args = [];
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (typeof v === "string") {
+      if (v.length > MAX_STRING_ARG) return reject("argument-too-long", `参数[${i}] 超过 ${MAX_STRING_ARG} 个字符`);
+      args.push({ type: "string", value: v });
+    } else if (typeof v === "number") {
+      if (!Number.isFinite(v)) return reject("non-literal-argument", `参数[${i}] 算出 ${v}，不能表示为普通数字字面量`);
+      args.push({ type: "number", value: v });
+    } else if (typeof v === "boolean") args.push({ type: "boolean", value: v });
+    else if (v === null) args.push({ type: "null", value: null });
+    else args.push({ type: "undefined" });
+  }
+  if (call.start == null || call.end == null || fn.node.start == null || fn.node.end == null) return reject("invalid-input", "AST 节点缺少偏移信息");
+  const expression = rootName + "(" + values.map(literalText).join(", ") + ")";
+  if (expression.length > MAX_EXPRESSION) return reject("expression-too-long", `调用表达式长度 ${expression.length} 超出允许范围`);
+  const alt = wrapperPartnerFingerprints(script.source, fn);
+  return {
+    ok: true,
+    scriptId: script.scriptId,
+    functionName,
+    functionLocation: { lineNumber: functionEntry.lineNumber, columnNumber: functionEntry.columnNumber },
+    callLocation: { lineNumber: callLocation.lineNumber, columnNumber: callLocation.columnNumber },
+    expression,
+    args,
+    bindingProbe: bindingProbeFor(rootName),
+    bindingFingerprint: fingerprintOf(script.source.slice(fn.node.start, fn.node.end)),
+    ...alt.length ? { altFingerprints: alt } : {},
+    via: "wrapper",
+    callText: script.source.slice(call.start, call.end)
+  };
+}
 function buildManualCapture(plan, probe, evaluated, meta) {
   const pv = probe.success ? probe.result : void 0;
   if (!pv || pv.type !== "string" || typeof pv.value !== "string") {
@@ -1999,6 +2053,7 @@ function collectDecoderCallSites(script, functionEntry) {
   const queue = [root];
   const out = [];
   const seen = /* @__PURE__ */ new Set();
+  const literal = (a) => libExports.isStringLiteral(a) || libExports.isNumericLiteral(a) || libExports.isBooleanLiteral(a) || libExports.isUnaryExpression(a, { operator: "-" }) && libExports.isNumericLiteral(a.argument);
   while (queue.length) {
     const b = queue.shift();
     for (const ref of b.referencePaths) {
@@ -2012,21 +2067,36 @@ function collectDecoderCallSites(script, functionEntry) {
         continue;
       }
       if (!par.isCallExpression() || par.node.callee !== ref.node || seen.has(par.node)) continue;
+      const owner = par.parentPath?.isReturnStatement() ? par.getFunctionParent() : null;
+      if (owner && wrapperInnerCallOf(owner)?.node === par.node) {
+        const wb = owner.isFunctionDeclaration() && owner.node.id ? owner.parentPath?.scope.getBinding(owner.node.id.name) : owner.parentPath?.isVariableDeclarator() && libExports.isIdentifier(owner.parentPath.node.id) ? owner.parentPath.scope.getBinding(owner.parentPath.node.id.name) : void 0;
+        if (wb && wb.path.node === (owner.isFunctionDeclaration() ? owner.node : owner.parentPath.node) && !family.has(wb)) {
+          family.add(wb);
+          queue.push(wb);
+        }
+      }
       seen.add(par.node);
       const call = par.node;
-      if (!call.arguments.every((a) => libExports.isStringLiteral(a) || libExports.isNumericLiteral(a) || libExports.isBooleanLiteral(a))) continue;
+      if (!call.arguments.every((x) => literal(x))) continue;
+      let via;
       const identity = resolveCalleeIdentity(par, fn);
-      if (!identity.ok || call.loc == null || call.start == null || call.end == null) continue;
+      if (identity.ok) via = identity.via;
+      else {
+        const w = resolveWrappedCall(par, fn);
+        if (!w.ok) continue;
+        via = "wrapper";
+      }
+      if (call.loc == null || call.start == null || call.end == null) continue;
       out.push({
         call: { lineNumber: call.loc.start.line - 1, columnNumber: call.loc.start.column },
         start: call.start,
         end: call.end,
         callText: script.source.slice(call.start, call.end),
-        via: identity.via
+        via
       });
     }
   }
-  return out.sort((a, b) => a.start - b.start);
+  return out.sort((x, y) => x.start - y.start);
 }
 function lineStartsOf(source) {
   const starts = [0];

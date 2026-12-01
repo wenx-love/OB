@@ -199,7 +199,7 @@ export function outerMutableReads(fn: NodePath<t.Function>): string[] {
   return Array.from(found.values());
 }
 
-export type ArgCheck = { ok: true } | { ok: false; code: 'dynamic-arguments' | 'argument-mismatch'; message: string };
+export type ArgCheck = { ok: true } | { ok: false; code: 'dynamic-arguments' | 'argument-mismatch' | 'extra-arguments'; message: string };
 
 const STATIC_TYPES = ['string', 'number', 'boolean', 'null', 'undefined'];
 
@@ -208,6 +208,21 @@ function showStatic(v: unknown): string {
 }
 
 /** 源码里第 i 个实参必须是字面量，并且与运行时捕获到的第 i 个参数一致 */
+/**
+ * 2026-12-01：经包装函数的调用（resolveWrappedCall 算出的根实参）与运行时记录的实参逐个比较；个数不同也不行
+ */
+export function checkArgValues(values: Array<string | number | boolean | null | undefined>, rts: RuntimeValue[]): ArgCheck {
+  if (values.length > rts.length) return { ok: false, code: 'extra-arguments', message: `经包装函数算出 ${values.length} 个实参，记录里只有 ${rts.length} 个` };
+  for (let i = 0; i < rts.length; i++) {
+    const sv = values[i];
+    const st = sv === null ? 'null' : typeof sv;
+    const rt = rts[i];
+    const rv = rt.type === 'undefined' ? undefined : rt.type === 'null' ? null : rt.value;
+    if (rt.type !== st || !Object.is(rv, sv)) return { ok: false, code: 'argument-mismatch', message: `参数[${i}] 经包装函数算出 ${showStatic(sv)}，记录里是 ${fmtValue(rt)}：参数与调用点不匹配` };
+  }
+  return { ok: true };
+}
+
 /** 源码里的实参（静态可求值的字面量）是否等于运行时记录的实参（验证与预检共用） */
 export function checkArg(node: t.Node | undefined, rt: RuntimeValue, i: number): ArgCheck {
   let sv: unknown;

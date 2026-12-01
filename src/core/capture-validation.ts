@@ -22,8 +22,8 @@ import type { CdpPosition } from './capture-plan.js';
 import { parseCode } from './parser.js';
 import { findCallPathsAt, findFunctionPathsByEntry, resolveFunctionName } from './ast-locate.js';
 import { analyzeFunctionFeatures, type FunctionFeatures, type FunctionFeature } from './function-features.js';
-import { checkArg, fmtValue, helperReportFor, MAX_HELPER_DEPTH, outerMutableReadsFor, replacementOf, type HelperReport } from './replacement-safety.js';
-import { resolveCalleeIdentity } from './callee-identity.js';
+import { checkArg, checkArgValues, fmtValue, helperReportFor, MAX_HELPER_DEPTH, outerMutableReadsFor, replacementOf, type HelperReport } from './replacement-safety.js';
+import { resolveCalleeIdentity, resolveWrappedCall, type WrapperArg } from './callee-identity.js';
 import { applyPrivateCache } from './private-cache.js';
 
 export type ValidationStatus = 'pending' | 'verified' | 'unstable' | 'failed' | 'insufficient';
@@ -276,6 +276,7 @@ function checkSingleObservation(
   }
   const fns = findFunctionPathsByEntry(ast, rec.functionLocation);
   const fnUnique = info.found === 'found' && fns.length === 1;
+  let wrappedArgs: WrapperArg[] | null = null;
   if (locs.length !== 1) {
     bad('call-location', locs.length === 0 ? '没有可用的调用位置，无法绑定到源码中的调用点' : `有 ${locs.length} 个调用位置，单次观测只能对应一个调用点`);
   } else {
@@ -285,13 +286,21 @@ function checkSingleObservation(
     } else if (hits[0].kind !== 'call-start') {
       bad('call-site', '调用位置对应的是成员调用或其他形式，不是对解码函数（或其别名）的普通调用，无法确认等价');
     } else if (fnUnique) {
-      // 与 dry-run 相同的被调用者身份判定：直接绑定、函数作用域内未改写的别名链，或可证明的自替换包装
+      // 与 dry-run 相同的被调用者身份判定：直接绑定、函数作用域内未改写的别名链，或可证明的自替换包装；
+      // 2026-12-01：还有经包装函数的调用（实参按包装函数算出）
       const identity = resolveCalleeIdentity(hits[0].path, fns[0]);
-      if (!identity.ok) bad('call-site', identity.message);
+      if (!identity.ok) {
+        const w = resolveWrappedCall(hits[0].path, fns[0]);
+        if (w.ok) wrappedArgs = w.args;
+        else bad('call-site', identity.message);
+      }
     }
     // 逐位置路径：调用位置的源码实参必须逐个等于记录里的实参（与预检同一判定），也不能多传。
     // 普通单次观测路径仍由预检核对实参（见 single-observation.test.ts）
-    if (checkArguments && hits.length === 1 && hits[0].kind === 'call-start') {
+    if (checkArguments && wrappedArgs) {
+      const ac = checkArgValues(wrappedArgs, rec.arguments);
+      if (!ac.ok) bad('call-arguments', ac.message);
+    } else if (checkArguments && hits.length === 1 && hits[0].kind === 'call-start') {
       const callNode = hits[0].path.node as any;
       if (callNode.arguments.length > rec.arguments.length) bad('call-arguments', `调用位置传了 ${callNode.arguments.length} 个参数，记录里只有 ${rec.arguments.length} 个`);
       for (let i = 0; i < rec.arguments.length; i++) {

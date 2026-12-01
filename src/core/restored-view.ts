@@ -232,6 +232,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
       provenObjects.set(p.object + '@' + start, { object: p.object, start, assumptions: p.assumptions });
     }
     radixNumbers(ast, raws);
+    plainStrings(ast);
     constantBranches(ast, raws);
     const dispatches = unflattenFixedDispatchers(ast);
     for (const record of dispatches.applied) {
@@ -882,6 +883,20 @@ function staticMembers(ast: File, out: RawChange[]): void {
 }
 
 /** 0x / 0o / 0b 数字写成十进制 */
+/**
+ * 2026-12-01 chinabgao：obfuscator.io 把字符串写成 '='、'iaVUN' 这种转义。右栏按值重新写出（"="、"iaVUN"），
+ * 与 0x 数字改十进制同理；值里有控制字符、不可见字符时保留原写法。只改写法不改值，不进转换报告（几千个数组元素会淹没报告）
+ */
+function plainStrings(ast: File): void {
+  t.traverseFast(ast.program, (n: any) => {
+    if (n.type !== 'StringLiteral') return;
+    const raw = n.extra?.raw;
+    if (!raw || !/\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[0-9a-fA-F]+\})/.test(raw)) return;
+    if (/[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028\u2029\ufeff]/.test(String(n.value))) return;
+    delete n.extra;
+  });
+}
+
 function radixNumbers(ast: File, out: RawChange[]): void {
   traverse(ast, {
     NumericLiteral(path) {

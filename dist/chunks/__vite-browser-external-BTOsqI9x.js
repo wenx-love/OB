@@ -551,6 +551,17 @@ const STATIC_TYPES = ["string", "number", "boolean", "null", "undefined"];
 function showStatic(v) {
   return typeof v === "string" ? JSON.stringify(v) : String(v);
 }
+function checkArgValues(values, rts) {
+  if (values.length > rts.length) return { ok: false, code: "extra-arguments", message: `经包装函数算出 ${values.length} 个实参，记录里只有 ${rts.length} 个` };
+  for (let i = 0; i < rts.length; i++) {
+    const sv = values[i];
+    const st = sv === null ? "null" : typeof sv;
+    const rt = rts[i];
+    const rv = rt.type === "undefined" ? void 0 : rt.type === "null" ? null : rt.value;
+    if (rt.type !== st || !Object.is(rv, sv)) return { ok: false, code: "argument-mismatch", message: `参数[${i}] 经包装函数算出 ${showStatic(sv)}，记录里是 ${fmtValue(rt)}：参数与调用点不匹配` };
+  }
+  return { ok: true };
+}
 function checkArg(node, rt, i) {
   let sv;
   let st;
@@ -1091,6 +1102,126 @@ function resolveCalleeIdentity(callPath, fn) {
     binding = nb;
   }
   return { ok: false, code: "callee-alias-too-deep", message: `别名链超过 ${MAX_ALIAS_DEPTH} 层：${chain.slice(0, 5).join(" → ")} …` };
+}
+const MAX_WRAPPER_DEPTH = 8;
+const BINARY_OPS = /* @__PURE__ */ new Set(["+", "-", "*", "/", "%", "|", "&", "^", "<<", ">>", ">>>"]);
+const NOT_STATIC = Symbol("not-static");
+function evalWrapperExpr(n, params) {
+  if (libExports$1.isNumericLiteral(n) || libExports$1.isStringLiteral(n) || libExports$1.isBooleanLiteral(n)) return n.value;
+  if (libExports$1.isNullLiteral(n)) return null;
+  if (libExports$1.isIdentifier(n)) return params.has(n.name) ? params.get(n.name) : NOT_STATIC;
+  if (libExports$1.isUnaryExpression(n) && (n.operator === "-" || n.operator === "+" || n.operator === "~" || n.operator === "!")) {
+    const v = evalWrapperExpr(n.argument, params);
+    if (v === NOT_STATIC) return NOT_STATIC;
+    const x = v;
+    return n.operator === "-" ? -x : n.operator === "+" ? +x : n.operator === "~" ? ~x : !x;
+  }
+  if (libExports$1.isBinaryExpression(n) && BINARY_OPS.has(n.operator) && !libExports$1.isPrivateName(n.left)) {
+    const a = evalWrapperExpr(n.left, params);
+    const b = evalWrapperExpr(n.right, params);
+    if (a === NOT_STATIC || b === NOT_STATIC) return NOT_STATIC;
+    switch (n.operator) {
+      case "+":
+        return a + b;
+      case "-":
+        return a - b;
+      case "*":
+        return a * b;
+      case "/":
+        return a / b;
+      case "%":
+        return a % b;
+      case "|":
+        return a | b;
+      case "&":
+        return a & b;
+      case "^":
+        return a ^ b;
+      case "<<":
+        return a << b;
+      case ">>":
+        return a >> b;
+      case ">>>":
+        return a >>> b;
+    }
+  }
+  return NOT_STATIC;
+}
+function literalArg(n) {
+  return evalWrapperExpr(n, /* @__PURE__ */ new Map());
+}
+function wrapperInnerCall(fnPath) {
+  const f = fnPath.node;
+  if (f.async || f.generator || !f.params.every((p) => libExports$1.isIdentifier(p))) return null;
+  if (!libExports$1.isBlockStatement(f.body) || f.body.body.length !== 1) return null;
+  const ret = f.body.body[0];
+  if (!libExports$1.isReturnStatement(ret) || !libExports$1.isCallExpression(ret.argument) || !libExports$1.isIdentifier(ret.argument.callee)) return null;
+  const names = new Set(f.params.map((p) => p.name));
+  for (const name of names) {
+    const b = fnPath.scope.getBinding(name);
+    if (!b || b.kind !== "param" || b.constantViolations.length > 0) return null;
+  }
+  const okArg = (a) => {
+    if (libExports$1.isNumericLiteral(a) || libExports$1.isStringLiteral(a) || libExports$1.isBooleanLiteral(a) || libExports$1.isNullLiteral(a)) return true;
+    if (libExports$1.isIdentifier(a)) return names.has(a.name);
+    if (libExports$1.isUnaryExpression(a)) return ["-", "+", "~", "!"].includes(a.operator) && okArg(a.argument);
+    if (libExports$1.isBinaryExpression(a)) return BINARY_OPS.has(a.operator) && !libExports$1.isPrivateName(a.left) && okArg(a.left) && okArg(a.right);
+    return false;
+  };
+  if (!ret.argument.arguments.every((a) => okArg(a))) return null;
+  let usesParam = false;
+  for (const a of ret.argument.arguments) libExports$1.traverseFast(a, (n) => {
+    if (libExports$1.isIdentifier(n) && names.has(n.name)) usesParam = true;
+  });
+  if (!usesParam) return null;
+  return fnPath.get("body.body.0.argument");
+}
+function wrapperFunctionOf(callPath) {
+  const callee = callPath.node.callee;
+  if (!libExports$1.isIdentifier(callee)) return null;
+  const b = callPath.scope.getBinding(callee.name);
+  if (!b || b.constantViolations.length > 0) return null;
+  let fn = null;
+  if (b.path.isFunctionDeclaration()) fn = b.path;
+  else if (b.path.isVariableDeclarator() && libExports$1.isFunctionExpression(b.path.node.init)) fn = b.path.get("init");
+  if (!fn || !fn.isFunction()) return null;
+  return { fn, name: callee.name, binding: b };
+}
+function resolveWrappedCall(callPath, fn) {
+  let call = callPath;
+  let values = [];
+  for (const a of call.node.arguments) {
+    const v = libExports$1.isSpreadElement(a) || libExports$1.isArgumentPlaceholder(a) ? NOT_STATIC : literalArg(a);
+    if (v === NOT_STATIC) return { ok: false, code: "wrapper-dynamic-arguments", message: "包装函数的调用实参不全是字面量" };
+    values.push(v);
+  }
+  const chain = [];
+  for (let depth = 0; depth < MAX_WRAPPER_DEPTH; depth++) {
+    const w = wrapperFunctionOf(call);
+    if (!w) return { ok: false, code: "wrapper-not-function", message: "被调用者不是可证明的包装函数（函数声明或未改写的函数表达式变量）" };
+    const dyn = dynamicScopeProblem(call.get("callee"), w.binding, w.name, "callee-alias-reassigned");
+    if (dyn) return { ok: false, ...dyn };
+    if (w.fn.node === fn.node) return { ok: false, code: "wrapper-is-root", message: "被调用者就是解码函数本身" };
+    const inner = wrapperInnerCall(w.fn);
+    if (!inner) return { ok: false, code: "wrapper-shape", message: `${w.name} 的函数体不是只有一句 return F(参数的算术运算)` };
+    chain.push(w.name);
+    const params = /* @__PURE__ */ new Map();
+    w.fn.node.params.forEach((p, i) => params.set(p.name, values[i]));
+    const next = [];
+    for (const a of inner.node.arguments) {
+      const v = evalWrapperExpr(a, params);
+      if (v === NOT_STATIC) return { ok: false, code: "wrapper-shape", message: `${w.name} 的内层实参不能按字面量求值` };
+      next.push(v);
+    }
+    values = next;
+    const id = resolveCalleeIdentity(inner, fn);
+    if (id.ok) return { ok: true, args: values, chain: [...chain, ...id.chain], root: id };
+    call = inner;
+  }
+  return { ok: false, code: "wrapper-too-deep", message: `包装函数超过 ${MAX_WRAPPER_DEPTH} 层` };
+}
+function wrapperInnerCallOf(fnPath) {
+  return wrapperInnerCall(fnPath);
 }
 const traverse$1 = typeof _traverse === "function" ? _traverse : _traverse.default;
 const isLit = (n) => libExports$1.isStringLiteral(n) || libExports$1.isNumericLiteral(n) || libExports$1.isBooleanLiteral(n) || libExports$1.isNullLiteral(n);
@@ -1693,6 +1824,7 @@ function checkSingleObservation(script, rec2, locs, info, warnings, checkArgumen
   }
   const fns = findFunctionPathsByEntry(ast, rec2.functionLocation);
   const fnUnique = info.found === "found" && fns.length === 1;
+  let wrappedArgs = null;
   if (locs.length !== 1) {
     bad("call-location", locs.length === 0 ? "没有可用的调用位置，无法绑定到源码中的调用点" : `有 ${locs.length} 个调用位置，单次观测只能对应一个调用点`);
   } else {
@@ -1703,9 +1835,16 @@ function checkSingleObservation(script, rec2, locs, info, warnings, checkArgumen
       bad("call-site", "调用位置对应的是成员调用或其他形式，不是对解码函数（或其别名）的普通调用，无法确认等价");
     } else if (fnUnique) {
       const identity = resolveCalleeIdentity(hits[0].path, fns[0]);
-      if (!identity.ok) bad("call-site", identity.message);
+      if (!identity.ok) {
+        const w = resolveWrappedCall(hits[0].path, fns[0]);
+        if (w.ok) wrappedArgs = w.args;
+        else bad("call-site", identity.message);
+      }
     }
-    if (checkArguments && hits.length === 1 && hits[0].kind === "call-start") {
+    if (checkArguments && wrappedArgs) {
+      const ac = checkArgValues(wrappedArgs, rec2.arguments);
+      if (!ac.ok) bad("call-arguments", ac.message);
+    } else if (checkArguments && hits.length === 1 && hits[0].kind === "call-start") {
       const callNode = hits[0].path.node;
       if (callNode.arguments.length > rec2.arguments.length) bad("call-arguments", `调用位置传了 ${callNode.arguments.length} 个参数，记录里只有 ${rec2.arguments.length} 个`);
       for (let i = 0; i < rec2.arguments.length; i++) {
@@ -3014,49 +3153,52 @@ const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Obje
   __proto__: null
 }, Symbol.toStringTag, { value: "Module" }));
 export {
-  planSemanticNames as A,
-  observedConstantFields as B,
-  recordFieldObservations as C,
-  fieldValueText as D,
-  analyzeCallDeterminism as E,
-  isStaticValue as F,
-  rec as G,
-  generateCode as H,
-  computeScriptHash as I,
-  literalTextOf as J,
-  libExports as K,
-  isDirectEvalCall as L,
+  requestLabel as A,
+  matchPauseValues as B,
+  lineStartOffsets as C,
+  planSemanticNames as D,
+  observedConstantFields as E,
+  recordFieldObservations as F,
+  fieldValueText as G,
+  analyzeCallDeterminism as H,
+  isStaticValue as I,
+  rec as J,
+  generateCode as K,
+  computeScriptHash as L,
   MAX_HELPER_DEPTH as M,
-  evalStringInfo as N,
-  annotateEvalStrings as O,
-  attachEvalAnnotations as P,
-  applySemanticNames as Q,
-  generateCodeWithLineOrigins as R,
-  moveNotesToLineEndMapped as S,
+  literalTextOf as N,
+  libExports as O,
+  isDirectEvalCall as P,
+  evalStringInfo as Q,
+  annotateEvalStrings as R,
+  attachEvalAnnotations as S,
+  applySemanticNames as T,
+  generateCodeWithLineOrigins as U,
+  moveNotesToLineEndMapped as V,
   analyzeFunctionFeatures as a,
   findCallPathsAt as b,
   resolveCalleeIdentity as c,
-  checkArg as d,
-  replacementParentProblem as e,
+  resolveWrappedCall as d,
+  checkArgValues as e,
   findFunctionPathsByEntry as f,
   getScriptAst as g,
   helperReportFor as h,
-  functionOfBinding as i,
-  resolveFunctionName as j,
-  isSelfReplacingWrapper as k,
-  applyPrivateCache as l,
-  generate$1 as m,
-  resolvePauseBindings as n,
-  informative as o,
+  checkArg as i,
+  replacementParentProblem as j,
+  functionOfBinding as k,
+  resolveFunctionName as l,
+  isSelfReplacingWrapper as m,
+  applyPrivateCache as n,
+  generate$1 as o,
   pausedFunctionRange as p,
-  structuralNamesAt as q,
+  resolvePauseBindings as q,
   replacementOf as r,
   sha256 as s,
   traverse as t,
-  listEvalDecoderCalls as u,
+  informative as u,
   validateCaptures as v,
-  extractWireFields as w,
-  requestLabel as x,
-  matchPauseValues as y,
-  lineStartOffsets as z
+  wrapperInnerCallOf as w,
+  structuralNamesAt as x,
+  listEvalDecoderCalls as y,
+  extractWireFields as z
 };
