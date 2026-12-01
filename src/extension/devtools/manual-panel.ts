@@ -63,7 +63,7 @@ export interface ManualPanelContext {
   /** Phase 5：断点处作用域里的值（已对到原文声明）与按代码结构推测的名字，交给面板与页面发出的请求对照；返回新对上的证据条数 */
   setPauseValues?(url: string, data: { values: ResolvedPauseValue[]; structural: StructuralItem[]; pause?: number; fieldValues?: ResolvedPauseValue[] }): number;
   /** 断点时两栏在断点所在函数的行尾显示变量此刻的值（原文区间 + 每个变量的显示文本）；继续运行时由 clearPause 清除 */
-  showPauseValues?(url: string, info: { start: number; end: number; nested: [number, number][]; values: { name: string; text: string }[] }): void;
+  showPauseValues?(url: string, info: { start: number; end: number; nested: [number, number][]; values: { name: string; text: string; full?: string }[] }): void;
   /** Phase 6：断点所在函数这一次调用走了哪些分支（行尾说明 + 确定没走、可以变暗的原文区间）；继续运行时由 clearPause 清除 */
   showBranches?(url: string, info: { notes: { start: number; text: string }[]; dims: [number, number][] }): void;
   /** 断点处读到的变量值（已对到原文声明）：面板据此显示加密相关的定值（整个页面期间保留） */
@@ -942,7 +942,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const d = r && r.data;
     if (!d || !d.success) return null;
     const values: PauseValue[] = [];
-    const shown: { name: string; text: string }[] = [];
+    const shown: { name: string; text: string; full?: string }[] = [];
     const seen = new Set<string>();
     for (const s of d.scopes as ManualScopeInfo[]) {
       for (const [name, v] of Object.entries(s.variables)) {
@@ -957,10 +957,10 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         values.push({ scope: s.type, name, value, truncated: !!(v as any).truncated, ...(fields ? { fields } : {}), ...(fieldKinds ? { fieldKinds } : {}), ...(v.type === 'string' || v.type === 'number' || v.type === 'boolean' ? { kind: v.type as 'string' | 'number' | 'boolean' } : {}) });
         if (!seen.has(name) && s.type !== 'global' && s.type !== 'script') {
           seen.add(name);
-          shown.push({ name, text: inlineText(v) });
+          shown.push({ name, text: inlineText(v), full: fullText(v) });
           // 2026-11-30 用户：`_0x37c213[_0x10c326(0x1250)]` 解出 url 后，希望行尾直接看到 _0x37c213.url 此刻的值。
           // 断点时已经只读地取了对象自己的一层字段（不调用 getter），按「名字.字段」一并交给行尾显示
-          if (fields) for (const [k, fv] of Object.entries(fields)) shown.push({ name: name + '.' + k, text: fieldText(fv) });
+          if (fields) for (const [k, fv] of Object.entries(fields)) shown.push({ name: name + '.' + k, text: fieldText(fv), full: fieldKinds && fieldKinds[k] ? fv : JSON.stringify(fv) });
         }
       }
     }
@@ -1047,6 +1047,15 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   function fieldText(v: string): string {
     if (/^-?\d+(\.\d+)?$/.test(v) || v === 'true' || v === 'false') return v;
     return JSON.stringify(v.length > 60 ? v.slice(0, 60) + '…' : v);
+  }
+
+  /** 2026-12-01 用户：点行尾黄色的值可以展开。完整的值（读到时就被截断的注明） */
+  function fullText(v: RuntimeValue): string {
+    if (v.type === 'string') return JSON.stringify(String(v.value ?? '')) + ((v as any).truncated ? '（读到的值被截断）' : '');
+    if (v.type === 'number' || v.type === 'boolean' || v.type === 'bigint') return v.unserializable ?? String(v.value);
+    if (v.type === 'undefined') return 'undefined';
+    if (v.type === 'null' || v.subtype === 'null') return 'null';
+    return v.description ?? v.subtype ?? v.type;
   }
 
   function inlineText(v: RuntimeValue): string {

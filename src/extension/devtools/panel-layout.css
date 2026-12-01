@@ -289,7 +289,10 @@ body { overflow: hidden; }
 .settings-group .btn + .btn { margin-left: 8px; }
 .settings-note { margin-top: 8px; font-size: 12px; line-height: 1.5; color: #4b5563; }
 /* 2026-11-29：断点时两栏行尾显示变量此刻的值（生成内容，不进复制、搜索、光标） */
-.line-code[data-inline]::after { content: attr(data-inline); margin-left: 3ch; padding: 0 6px; border-radius: 3px; background: rgba(250, 204, 21, 0.18); color: #6b5b12; font-style: italic; user-select: none; pointer-events: none; }
+/* 2026-12-01 用户：黄色写在行尾 // 注释前面、点开看完整的值。.inl 是插在注释前的空元素，文字由 ::before 画（不进复制、搜索、光标） */
+.line-code .inl { margin: 0 1ch 0 2ch; cursor: pointer; user-select: none; }
+.line-code .inl::before { content: attr(data-inline); padding: 0 6px; border-radius: 3px; background: rgba(250, 204, 21, 0.18); color: #6b5b12; font-style: italic; }
+.line-code .inl:hover::before { background: rgba(250, 204, 21, 0.34); }
 /* Phase 6：断点所在函数里，这一次调用确定没走的块变暗；其他分支照原样保留 */
 .code-row.cov-skip .line-code { opacity: 0.42; }
 .code-row.cov-skip .line-num { box-shadow: inset -3px 0 0 #c9ccd3; }
@@ -304,10 +307,10 @@ pre:hover tr.code-row.foldable td.line-num::before, tr.code-row.folded td.line-n
 tr.code-row.folded td.line-num::before { content: '▸'; color: #4a6fa5; }
 tr.code-row.foldable td.line-num:hover::before { color: #1f2937; }
 tr.code-row.folded td.line-code::after { content: ' ' attr(data-fold-label); margin-left: 1ch; padding: 0 6px; border: 1px solid #d6dbe3; border-radius: 4px; background: #f1f4f8; color: #5b6472; font-style: normal; user-select: none; pointer-events: none; }
-tr.code-row.folded td.line-code[data-inline]::after { content: ' ' attr(data-fold-label) '   ' attr(data-inline); }
+/* 折叠行：折叠标签仍在行尾，黄色说明由 .inl 显示在注释前 */
 
 /* 定值的完整值：点行尾说明时在这一行上方弹出（可选中复制） */
-.const-full { position: fixed; z-index: 70; padding: 6px 10px; background: #ffffff; color: #2b3640; border: 1px solid #d0d3d9; border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); font: 12px/1.5 var(--code-font, monospace); word-break: break-all; white-space: pre-wrap; user-select: text; }
+.const-full { position: fixed; z-index: 70; max-height: 50vh; overflow: auto; padding: 6px 10px; background: #ffffff; color: #2b3640; border: 1px solid #d0d3d9; border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); font: 12px/1.5 var(--code-font, monospace); word-break: break-all; white-space: pre-wrap; user-select: text; }
 .const-full[hidden] { display: none; }
 
 /* 2026-11-30 用户：「太长就省略号」。右栏里太长的字符串（highlight.ts 标成 tk-long）收起成省略号，点一下展开 / 收起。

@@ -1173,7 +1173,7 @@ function lineForOffset(origins: number[] | undefined, offset: number): number {
 }
 
 // ── 断点时两栏行尾显示变量此刻的值（CSS ::after 画出，复制、搜索、光标都不受影响；继续运行后清除） ──
-let inlinePause: { url: string; start: number; end: number; nested: [number, number][]; map: Map<string, string> } | null = null;
+let inlinePause: { url: string; start: number; end: number; nested: [number, number][]; map: Map<string, string>; full: Map<string, string> } | null = null;
 const INLINE_MAX = 6;
 /**
  * Phase 6：断点所在函数这一次调用走了哪些分支（manual-panel 给出）。确定没走的块里的行变暗（class cov-skip），
@@ -1187,8 +1187,6 @@ let branchPause: { url: string; notes: { start: number; text: string }[]; dims: 
 type ConstKind = 'string' | 'number' | 'boolean';
 const constValuesByUrl = new Map<string, Map<number, { value: string; kind: ConstKind; truncated: boolean }>>();
 const CONST_SHORT = 28;
-/** 行尾定值说明的完整内容（点击时弹出） */
-const constOfTd = new WeakMap<Element, { name: string; full: string }[]>();
 function constDisplay(v: { value: string; kind: ConstKind; truncated: boolean }): { short: string; full: string } {
   const full = v.kind === 'string' ? JSON.stringify(v.value) + (v.truncated ? '（读到的值被截断在 2000 字符）' : '') : v.value;
   const body = v.kind === 'string' ? JSON.stringify(v.value.length > CONST_SHORT ? v.value.slice(0, CONST_SHORT) : v.value) : v.value;
@@ -1196,8 +1194,36 @@ function constDisplay(v: { value: string; kind: ConstKind; truncated: boolean })
   return { short, full };
 }
 
+/**
+ * 2026-12-01 用户：「代码最后的黄色写在注释 // 原名… 的前面，点击黄色的那些值可以展开」。
+ * 黄色说明不再用整行的 ::after（只能排在行尾、注释后面），改成在行尾 // 注释前面插一个空元素，文字用它的 ::before 画：
+ * 元素里没有文字节点，复制、搜索、光标、行列换算都不受影响。行被重新上色（innerHTML 换掉）后由 placeInlineMarker 补回。
+ * 点它弹出这一行每一项的完整值（可选中复制）。
+ */
+const inlineItemsOfTd = new WeakMap<Element, { name: string; full: string }[]>();
+function placeInlineMarker(td: Element): void {
+  const text = td.getAttribute('data-inline');
+  let m = td.querySelector(':scope > .inl') as HTMLElement | null;
+  if (!text) { m?.remove(); return; }
+  if (!m) { m = document.createElement('span'); m.className = 'inl'; m.title = '点开看完整的值'; }
+  m.setAttribute('data-inline', text);
+  // 行尾的 // 注释前面；整行只有注释、或注释后面还有代码时放在行尾
+  let before: Node | null = null;
+  const coms = td.querySelectorAll(':scope > .tk-com');
+  const last = coms[coms.length - 1] as HTMLElement | undefined;
+  if (last && (last.textContent || '').startsWith('//')) {
+    let tail = true;
+    for (let n = last.nextSibling; n; n = n.nextSibling) if (n !== m && (n.textContent || '').trim()) { tail = false; break; }
+    let head = false;
+    for (let n = td.firstChild; n && n !== last; n = n.nextSibling) if (n !== m && (n.textContent || '').trim()) { head = true; break; }
+    if (tail && head) before = last;
+  }
+  if (m.parentNode !== td || m.nextSibling !== before) td.insertBefore(m, before);
+}
+
 function decorateInline(): void {
   for (const pre of [codeOriginal, codeRecovered]) {
+    pre.querySelectorAll('td.line-code > .inl').forEach((m) => m.remove());
     pre.querySelectorAll('td.line-code[data-inline]').forEach((td) => td.removeAttribute('data-inline'));
     pre.querySelectorAll('tr.code-row.cov-skip').forEach((tr) => tr.classList.remove('cov-skip'));
   }
@@ -1244,6 +1270,7 @@ function decorateInline(): void {
       if (!tails.has(i)) tails.set(i, []);
       tails.get(i)!.push('⑂ ' + n.text);
     }
+    const full = (name: string, short: string) => (ip ? ip.full.get(name) ?? short : short);
     // 这一栏里定值显示成什么名字（右栏改过名的用新名字）
     const cs = consts.map((c) => ({ shown: rn ? (renamedOf.get(c.original) ?? c.original) : c.original, original: c.original, d: constDisplay(c.v!) }));
     pre.querySelectorAll<HTMLTableRowElement>('tr.code-row').forEach((row) => {
@@ -1261,7 +1288,7 @@ function decorateInline(): void {
       // 注释和字符串里的名字不算
       const text = (needInline || hasConst) ? raw.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""').replace(/\/\/.*$/, '') : '';
       const used = new Set<string>();
-      const shownConsts: { name: string; full: string }[] = [];
+      const shownConsts: { name: string; full: string }[] = (tails.get(ln) ?? []).map((t) => ({ name: '分支', full: t.replace(/^⑂ /, '') }));
       if (hasConst) {
         for (const c of cs) {
           if (!new RegExp('(^|[^\\w$.])' + c.shown.replace(/\$/g, '\\$') + '(?![\\w$])').test(text)) continue;
@@ -1276,25 +1303,29 @@ function decorateInline(): void {
         for (const m of text.matchAll(/(^|[^\w$.])([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)/g)) {
           const shown = m[2] + '.' + m[3];
           if (used.has(shown)) continue;
-          const v = ip!.map.get((rn?.get(m[2]) ?? m[2]) + '.' + m[3]);
+          const key = (rn?.get(m[2]) ?? m[2]) + '.' + m[3];
+          const v = ip!.map.get(key);
           if (v === undefined) continue;
           used.add(shown);
           parts.push(shown + ' = ' + v);
+          shownConsts.push({ name: shown, full: full(key, v) });
           if (++k >= INLINE_MAX) break;
         }
         for (const m of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
           if (k >= INLINE_MAX) break;
           const shown = m[0];
           if (used.has(shown) || (m.index! > 0 && text[m.index! - 1] === '.')) continue;
-          const v = ip!.map.get(rn?.get(shown) ?? shown);
+          const key = rn?.get(shown) ?? shown;
+          const v = ip!.map.get(key);
           if (v === undefined) continue;
           used.add(shown);
           parts.push(shown + ' = ' + v);
+          shownConsts.push({ name: shown + (key !== shown ? '（原名 ' + key + '）' : ''), full: full(key, v) });
           if (++k >= INLINE_MAX) break;
         }
       }
-      if (shownConsts.length) constOfTd.set(td, shownConsts); else constOfTd.delete(td);
-      if (parts.length) td.setAttribute('data-inline', parts.join(', '));
+      if (shownConsts.length) inlineItemsOfTd.set(td, shownConsts); else inlineItemsOfTd.delete(td);
+      if (parts.length) { td.setAttribute('data-inline', parts.join(', ')); placeInlineMarker(td); }
     });
   }
 }
@@ -1308,21 +1339,22 @@ constPop.addEventListener('mousedown', (e) => e.stopPropagation());
 document.addEventListener('mousedown', () => { constPop.hidden = true; });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') constPop.hidden = true; });
 for (const pre of [codeOriginal, codeRecovered]) {
+  // 按在黄色说明上不移动光标、不开始选中
+  pre.addEventListener('mousedown', (e: MouseEvent) => { if ((e.target as Element | null)?.closest?.('.inl')) e.preventDefault(); });
   pre.addEventListener('click', (e: MouseEvent) => {
-    const td = (e.target as Element | null)?.closest?.('td.line-code');
-    const list = td ? constOfTd.get(td) : undefined;
-    if (!td || !list || !td.getAttribute('data-inline') || td.parentElement?.classList.contains('folded')) return;
-    // 只认点在行尾说明上（代码文字右边）
-    const r = document.createRange();
-    r.selectNodeContents(td);
-    if (e.clientX <= r.getBoundingClientRect().right + 2) return;
-    constPop.replaceChildren(...list.map((c) => { const d = document.createElement('div'); d.className = 'const-full-row'; d.textContent = c.name + ' = ' + c.full; return d; }));
+    const mk = (e.target as Element | null)?.closest?.('.inl') as HTMLElement | null;
+    const td = mk?.closest('td.line-code');
+    const list = td ? inlineItemsOfTd.get(td) : undefined;
+    if (!mk || !td || !list || !list.length) return;
+    constPop.replaceChildren(...list.map((c) => { const d = document.createElement('div'); d.className = 'const-full-row'; d.textContent = c.name === '分支' ? '⑂ ' + c.full : c.name + ' = ' + c.full; return d; }));
     constPop.hidden = false;
-    const rr = (td as HTMLElement).getBoundingClientRect();
+    const rr = mk.getBoundingClientRect();
     const w = Math.min(window.innerWidth - 16, 640);
     constPop.style.maxWidth = w + 'px';
-    constPop.style.left = Math.max(8, Math.min(e.clientX - 40, window.innerWidth - w - 8)) + 'px';
-    constPop.style.top = Math.max(8, rr.top - constPop.getBoundingClientRect().height - 6) + 'px';
+    const ph = constPop.getBoundingClientRect().height;
+    constPop.style.left = Math.max(8, Math.min(rr.left, window.innerWidth - w - 8)) + 'px';
+    // 默认在这一行下面展开，下面放不下再放上面
+    constPop.style.top = (rr.bottom + 4 + ph > window.innerHeight - 8 ? Math.max(8, rr.top - ph - 4) : rr.bottom + 4) + 'px';
   });
 }
 
@@ -1611,7 +1643,11 @@ function highlightLater(pre: HTMLElement, lines: string[], seq: number): void {
         const tds = chunks[ci]?.getElementsByClassName('line-code');
         const h = html[ci];
         if (!tds || !h) continue;
-        for (let j = 0; j < tds.length && j < h.length; j++) (tds[j] as HTMLElement).innerHTML = h[j];
+        for (let j = 0; j < tds.length && j < h.length; j++) {
+          const td = tds[j] as HTMLElement;
+          td.innerHTML = h[j];
+          if (td.hasAttribute('data-inline')) placeInlineMarker(td);
+        }
       }
       if (k < order.length) { setTimeout(apply, 0); return; }
       // 文字节点换过了：重新标出搜索结果与沙箱值的虚线
@@ -3000,7 +3036,7 @@ manualPanel = initManualPanel({
   },
   // 断点时两栏行尾显示变量此刻的值
   showPauseValues: (url, info) => {
-    inlinePause = { url, start: info.start, end: info.end, nested: info.nested, map: new Map(info.values.map((v) => [v.name, v.text])) };
+    inlinePause = { url, start: info.start, end: info.end, nested: info.nested, map: new Map(info.values.map((v) => [v.name, v.text])), full: new Map(info.values.map((v) => [v.name, v.full ?? v.text])) };
     decorateInline();
   },
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）

@@ -3497,8 +3497,8 @@ function initManualPanel(ctx) {
         values.push({ scope: s.type, name, value, truncated: !!v.truncated, ...fields ? { fields } : {}, ...fieldKinds ? { fieldKinds } : {}, ...v.type === "string" || v.type === "number" || v.type === "boolean" ? { kind: v.type } : {} });
         if (!seen.has(name) && s.type !== "global" && s.type !== "script") {
           seen.add(name);
-          shown.push({ name, text: inlineText(v) });
-          if (fields) for (const [k, fv] of Object.entries(fields)) shown.push({ name: name + "." + k, text: fieldText(fv) });
+          shown.push({ name, text: inlineText(v), full: fullText(v) });
+          if (fields) for (const [k, fv] of Object.entries(fields)) shown.push({ name: name + "." + k, text: fieldText(fv), full: fieldKinds && fieldKinds[k] ? fv : JSON.stringify(fv) });
         }
       }
     }
@@ -3589,6 +3589,13 @@ function initManualPanel(ctx) {
   function fieldText(v) {
     if (/^-?\d+(\.\d+)?$/.test(v) || v === "true" || v === "false") return v;
     return JSON.stringify(v.length > 60 ? v.slice(0, 60) + "…" : v);
+  }
+  function fullText(v) {
+    if (v.type === "string") return JSON.stringify(String(v.value ?? "")) + (v.truncated ? "（读到的值被截断）" : "");
+    if (v.type === "number" || v.type === "boolean" || v.type === "bigint") return v.unserializable ?? String(v.value);
+    if (v.type === "undefined") return "undefined";
+    if (v.type === "null" || v.subtype === "null") return "null";
+    return v.description ?? v.subtype ?? v.type;
   }
   function inlineText(v) {
     if (v.type === "string") {
@@ -5371,15 +5378,47 @@ const INLINE_MAX = 6;
 let branchPause = null;
 const constValuesByUrl = /* @__PURE__ */ new Map();
 const CONST_SHORT = 28;
-const constOfTd = /* @__PURE__ */ new WeakMap();
 function constDisplay(v) {
   const full = v.kind === "string" ? JSON.stringify(v.value) + (v.truncated ? "（读到的值被截断在 2000 字符）" : "") : v.value;
   const body = v.kind === "string" ? JSON.stringify(v.value.length > CONST_SHORT ? v.value.slice(0, CONST_SHORT) : v.value) : v.value;
   const short = v.kind === "string" && v.value.length > CONST_SHORT ? body.slice(0, -1) + '…"' : body;
   return { short, full };
 }
+const inlineItemsOfTd = /* @__PURE__ */ new WeakMap();
+function placeInlineMarker(td) {
+  const text = td.getAttribute("data-inline");
+  let m = td.querySelector(":scope > .inl");
+  if (!text) {
+    m?.remove();
+    return;
+  }
+  if (!m) {
+    m = document.createElement("span");
+    m.className = "inl";
+    m.title = "点开看完整的值";
+  }
+  m.setAttribute("data-inline", text);
+  let before = null;
+  const coms = td.querySelectorAll(":scope > .tk-com");
+  const last = coms[coms.length - 1];
+  if (last && (last.textContent || "").startsWith("//")) {
+    let tail = true;
+    for (let n = last.nextSibling; n; n = n.nextSibling) if (n !== m && (n.textContent || "").trim()) {
+      tail = false;
+      break;
+    }
+    let head = false;
+    for (let n = td.firstChild; n && n !== last; n = n.nextSibling) if (n !== m && (n.textContent || "").trim()) {
+      head = true;
+      break;
+    }
+    if (tail && head) before = last;
+  }
+  if (m.parentNode !== td || m.nextSibling !== before) td.insertBefore(m, before);
+}
 function decorateInline() {
   for (const pre of [codeOriginal, codeRecovered]) {
+    pre.querySelectorAll("td.line-code > .inl").forEach((m) => m.remove());
     pre.querySelectorAll("td.line-code[data-inline]").forEach((td) => td.removeAttribute("data-inline"));
     pre.querySelectorAll("tr.code-row.cov-skip").forEach((tr) => tr.classList.remove("cov-skip"));
   }
@@ -5429,6 +5468,7 @@ function decorateInline() {
       if (!tails.has(i)) tails.set(i, []);
       tails.get(i).push("⑂ " + n.text);
     }
+    const full = (name, short) => ip ? ip.full.get(name) ?? short : short;
     const cs = consts.map((c) => ({ shown: rn ? renamedOf.get(c.original) ?? c.original : c.original, original: c.original, d: constDisplay(c.v) }));
     pre.querySelectorAll("tr.code-row").forEach((row) => {
       const ln = Number(row.dataset.ln);
@@ -5444,7 +5484,7 @@ function decorateInline() {
       if (!needInline && !hasConst && parts.length === 0) return;
       const text = needInline || hasConst ? raw.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""').replace(/\/\/.*$/, "") : "";
       const used = /* @__PURE__ */ new Set();
-      const shownConsts = [];
+      const shownConsts = (tails.get(ln) ?? []).map((t) => ({ name: "分支", full: t.replace(/^⑂ /, "") }));
       if (hasConst) {
         for (const c of cs) {
           if (!new RegExp("(^|[^\\w$.])" + c.shown.replace(/\$/g, "\\$") + "(?![\\w$])").test(text)) continue;
@@ -5458,26 +5498,33 @@ function decorateInline() {
         for (const m of text.matchAll(/(^|[^\w$.])([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)/g)) {
           const shown = m[2] + "." + m[3];
           if (used.has(shown)) continue;
-          const v = ip.map.get((rn?.get(m[2]) ?? m[2]) + "." + m[3]);
+          const key = (rn?.get(m[2]) ?? m[2]) + "." + m[3];
+          const v = ip.map.get(key);
           if (v === void 0) continue;
           used.add(shown);
           parts.push(shown + " = " + v);
+          shownConsts.push({ name: shown, full: full(key, v) });
           if (++k >= INLINE_MAX) break;
         }
         for (const m of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
           if (k >= INLINE_MAX) break;
           const shown = m[0];
           if (used.has(shown) || m.index > 0 && text[m.index - 1] === ".") continue;
-          const v = ip.map.get(rn?.get(shown) ?? shown);
+          const key = rn?.get(shown) ?? shown;
+          const v = ip.map.get(key);
           if (v === void 0) continue;
           used.add(shown);
           parts.push(shown + " = " + v);
+          shownConsts.push({ name: shown + (key !== shown ? "（原名 " + key + "）" : ""), full: full(key, v) });
           if (++k >= INLINE_MAX) break;
         }
       }
-      if (shownConsts.length) constOfTd.set(td, shownConsts);
-      else constOfTd.delete(td);
-      if (parts.length) td.setAttribute("data-inline", parts.join(", "));
+      if (shownConsts.length) inlineItemsOfTd.set(td, shownConsts);
+      else inlineItemsOfTd.delete(td);
+      if (parts.length) {
+        td.setAttribute("data-inline", parts.join(", "));
+        placeInlineMarker(td);
+      }
     });
   }
 }
@@ -5493,25 +5540,27 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") constPop.hidden = true;
 });
 for (const pre of [codeOriginal, codeRecovered]) {
+  pre.addEventListener("mousedown", (e) => {
+    if (e.target?.closest?.(".inl")) e.preventDefault();
+  });
   pre.addEventListener("click", (e) => {
-    const td = e.target?.closest?.("td.line-code");
-    const list = td ? constOfTd.get(td) : void 0;
-    if (!td || !list || !td.getAttribute("data-inline") || td.parentElement?.classList.contains("folded")) return;
-    const r = document.createRange();
-    r.selectNodeContents(td);
-    if (e.clientX <= r.getBoundingClientRect().right + 2) return;
+    const mk = e.target?.closest?.(".inl");
+    const td = mk?.closest("td.line-code");
+    const list = td ? inlineItemsOfTd.get(td) : void 0;
+    if (!mk || !td || !list || !list.length) return;
     constPop.replaceChildren(...list.map((c) => {
       const d = document.createElement("div");
       d.className = "const-full-row";
-      d.textContent = c.name + " = " + c.full;
+      d.textContent = c.name === "分支" ? "⑂ " + c.full : c.name + " = " + c.full;
       return d;
     }));
     constPop.hidden = false;
-    const rr = td.getBoundingClientRect();
+    const rr = mk.getBoundingClientRect();
     const w = Math.min(window.innerWidth - 16, 640);
     constPop.style.maxWidth = w + "px";
-    constPop.style.left = Math.max(8, Math.min(e.clientX - 40, window.innerWidth - w - 8)) + "px";
-    constPop.style.top = Math.max(8, rr.top - constPop.getBoundingClientRect().height - 6) + "px";
+    const ph = constPop.getBoundingClientRect().height;
+    constPop.style.left = Math.max(8, Math.min(rr.left, window.innerWidth - w - 8)) + "px";
+    constPop.style.top = (rr.bottom + 4 + ph > window.innerHeight - 8 ? Math.max(8, rr.top - ph - 4) : rr.bottom + 4) + "px";
   });
 }
 const decodedSpansOf = /* @__PURE__ */ new WeakMap();
@@ -5803,7 +5852,11 @@ function highlightLater(pre, lines, seq) {
         const tds = chunks[ci]?.getElementsByClassName("line-code");
         const h = html[ci];
         if (!tds || !h) continue;
-        for (let j = 0; j < tds.length && j < h.length; j++) tds[j].innerHTML = h[j];
+        for (let j = 0; j < tds.length && j < h.length; j++) {
+          const td = tds[j];
+          td.innerHTML = h[j];
+          if (td.hasAttribute("data-inline")) placeInlineMarker(td);
+        }
       }
       if (k < order.length) {
         setTimeout(apply, 0);
@@ -6914,7 +6967,7 @@ manualPanel = initManualPanel({
   },
   // 断点时两栏行尾显示变量此刻的值
   showPauseValues: (url, info) => {
-    inlinePause = { url, start: info.start, end: info.end, nested: info.nested, map: new Map(info.values.map((v) => [v.name, v.text])) };
+    inlinePause = { url, start: info.start, end: info.end, nested: info.nested, map: new Map(info.values.map((v) => [v.name, v.text])), full: new Map(info.values.map((v) => [v.name, v.full ?? v.text])) };
     decorateInline();
   },
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）

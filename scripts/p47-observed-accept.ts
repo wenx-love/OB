@@ -62,7 +62,7 @@ function connect(wsUrl: string): Promise<any> {
     const ws = new WebSocket(wsUrl); let id = 0; const pending = new Map<number, any>();
     ws.onmessage = (ev: any) => { const m = JSON.parse(String(ev.data)); if (!m.id) return; const p = pending.get(m.id); if (p) { pending.delete(m.id); m.error ? p.reject(new Error(m.error.message)) : p.resolve(m.result); } };
     ws.onerror = () => reject(new Error('ws error'));
-    ws.onopen = () => resolve({ send(method: string, params: any = {}, sessionId?: string) { return new Promise((res, rej) => { const i = ++id; pending.set(i, { resolve: res, reject: rej }); const msg: any = { id: i, method, params }; if (sessionId) msg.sessionId = sessionId; ws.send(JSON.stringify(msg)); }); }, close() { ws.close(); } });
+    ws.onopen = () => resolve({ send(method: string, params: any = {}, sessionId?: string) { return new Promise((res, rej) => { const i = ++id; const timer = setTimeout(() => { if (pending.has(i)) { pending.delete(i); rej(new Error("CDP timeout: " + method)); } }, 30000); pending.set(i, { resolve: (v: any) => { clearTimeout(timer); res(v); }, reject: (e: any) => { clearTimeout(timer); rej(e); } }); const msg: any = { id: i, method, params }; if (sessionId) msg.sessionId = sessionId; ws.send(JSON.stringify(msg)); }); }, close() { ws.close(); } });
   });
 }
 
@@ -70,6 +70,7 @@ async function main(): Promise<void> {
   if (existsSync(OUT)) { console.log('REFUSED: output exists'); process.exit(2); }
   const out: any = { runNo: RUN_NO, checks: [], steps: {} };
   const save = () => writeFileSync(OUT, JSON.stringify(out, null, 2));
+  const mark = (step: string) => { out.lastStep = step; save(); };
   const check = (name: string, pass: boolean, actual: any) => { out.checks.push({ name, pass, actual }); console.log((pass ? 'PASS ' : 'FAIL ') + name + ' ' + JSON.stringify(actual).slice(0, 600)); save(); };
   const server = createServer((req: any, res: any) => {
     const name = String(req.url || '/').split('?')[0].replace(/^\/+/, '');
@@ -97,13 +98,16 @@ async function main(): Promise<void> {
     const dsid: string = ((await b.send('Target.attachToTarget', { targetId: dt.targetId, flatten: true })) as any).sessionId;
     const ev = async (sid: string, expression: string) => { const r: any = await b.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true }, sid); return r.exceptionDetails ? { error: r.exceptionDetails.text } : r.result.value; };
     const until = async (fn: () => Promise<any>, ms: number, stepMs = 300) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { let v: any = null; try { v = await fn(); } catch { v = null; } if (v) return v; await sleep(stepMs); } return null; };
+    mark('show-panel');
     await ev(dsid, SHOW);
     await sleep(2500);
     const pt = ((await b.send('Target.getTargets')) as any).targetInfos.find((x: any) => String(x.url).indexOf(extId + '/panel.html') >= 0);
     const psid: string = ((await b.send('Target.attachToTarget', { targetId: pt.targetId, flatten: true })) as any).sessionId;
     const pn = (e: string) => ev(psid, e);
+    mark('connect');
     await pn(`document.getElementById('btn-rt-connect').click();1`);
     await until(async () => { const t = await pn(`document.getElementById('rt-debugger-status').textContent`); return typeof t === 'string' && t !== '未连接' && !/连接中/.test(t); }, 20000);
+    mark('navigate');
     await b.send('Page.navigate', { url: ORIGIN + '/observed-case.html' }, pageSid);
     await until(async () => (await pn(`Array.from(document.querySelectorAll('#script-list li')).filter(li => li.title === ${JSON.stringify(JS)}).length`)) === 1, 20000);
     await pn(`(() => { const m = Array.from(document.querySelectorAll('#script-list li')).find(li => li.title === ${JSON.stringify(JS)}); m.click(); return 1; })()`);
@@ -144,6 +148,27 @@ async function main(): Promise<void> {
           const tip = await until(async () => { const t: any = await pn(TIP); return t && !/求值中/.test(t.head) ? t : null; }, 15000, 300);
           check('左栏选中「' + needle + '」后鼠标停在上面显示值', !!tip && want.test(tip.body) && /断点此刻的值/.test(tip.head), { at, tip });
         }
+        // 2026-12-01 用户：「代码最后的黄色写在注释 // 原名… 的前面，点击黄色的那些值可以展开」
+        const inl: any = await pn(`(() => {
+          const rows = Array.from(document.querySelectorAll('#code-original td.line-code, #code-recovered td.line-code')).filter((td) => td.querySelector(':scope > .inl') && td.querySelector(':scope > .tk-com'));
+          const before = rows.filter((td) => { const m = td.querySelector(':scope > .inl'); const cs = td.querySelectorAll(':scope > .tk-com'); const c = cs[cs.length - 1]; const head = (td.textContent || '').slice(0, (td.textContent || '').lastIndexOf(c.textContent || '')).trim(); return !head || !!(m.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING); });
+          const sample = rows.find((td) => (td.textContent || '').trim().indexOf('//') > 0);
+          return { rows: rows.length, ok: before.length, sample: sample ? Array.from(sample.childNodes).map((n) => n.nodeType === 1 && n.classList.contains('inl') ? '[黄色:' + n.getAttribute('data-inline').slice(0, 30) + ']' : (n.textContent || '')).join('').slice(0, 200) : null };
+        })()`);
+        check('黄色说明写在行尾 // 注释前面（两栏）', inl && inl.rows > 0 && inl.ok === inl.rows, inl);
+        const exp: any = await pn(`(() => {
+          const td = Array.from(document.querySelectorAll('#code-original td.line-code')).find((x) => (x.getAttribute('data-inline') || '').indexOf('.remark') >= 0);
+          if (!td) return null;
+          const m = td.querySelector(':scope > .inl');
+          if (!m) return { noMarker: true };
+          m.scrollIntoView({ block: 'center' });
+          m.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          const pop = document.querySelector('.const-full');
+          const shown = td.getAttribute('data-inline');
+          const text = pop && !pop.hidden ? pop.textContent : null;
+          return { yellowHasFull: shown.indexOf('TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT') >= 0, popupHasFull: !!text && text.indexOf('TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT') >= 0, popupLines: pop ? pop.children.length : 0 };
+        })()`);
+        check('点左栏黄色说明展开完整的值（行尾只显示前 40 个字符）', !!exp && exp.popupHasFull && !exp.yellowHasFull, exp);
       }
       if (k === 3) {
         // method 读到 get，与前两次不同：撤回，右栏恢复成读取；baseURL 仍是值
