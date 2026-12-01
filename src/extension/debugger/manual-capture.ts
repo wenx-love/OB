@@ -300,7 +300,7 @@ export class ManualCapture {
   async evaluateOnFrame(
     target: { callFrameId?: string; frameIndex?: number; pauseId?: number },
     expression: string,
-  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; stalePause?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number } }> {
+  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; stalePause?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string }> {
     if (typeof expression !== 'string' || expression.trim() === '') {
       return { success: false, error: '表达式不能为空' };
     }
@@ -331,7 +331,7 @@ export class ManualCapture {
   async evaluateOnCallFrame(
     callFrameId: string,
     expression: string,
-  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number } }> {
+  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string }> {
     try {
       // throwOnSideEffect 固定为 true，没有任何降级为 false 的路径：V8 拒绝就是拒绝，调用方把它当作无法安全求值（insufficient），不得绕过
       const res = await this.send('Debugger.evaluateOnCallFrame', {
@@ -350,11 +350,13 @@ export class ManualCapture {
         return { success: false, error: description };
       }
 
-      const out: { success: boolean; result?: RuntimeValue; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number } } = {
+      const out: { success: boolean; result?: RuntimeValue; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string } = {
         success: true,
         result: this.toValue(res.result),
       };
       // 2026-12-01 用户：悬停发现是个函数，点一下定位到它。只读地取函数对象的内部属性 [[FunctionLocation]]（bind 出来的跟着 [[TargetFunction]] 找）
+      // 函数的源码文字（悬停时按代码栏的配色显示；CDP 给的 description 就是函数源码），最多 4000 个字符
+      if (res.result && res.result.type === 'function' && typeof res.result.description === 'string') out.functionSource = res.result.description.slice(0, 4000);
       if (res.result && res.result.type === 'function' && res.result.objectId) {
         try { const loc = await this.functionLocationOf(res.result.objectId, 0); if (loc) out.functionLocation = loc; } catch { /* 取不到就不给位置 */ }
       }
@@ -553,6 +555,7 @@ export class ManualCapture {
       type: r.type,
       subtype: r.subtype,
       description: d && d.length > 200 ? d.slice(0, 200) : d,
+      ...(d && d.length > 200 ? { truncated: true } : {}),
     };
   }
 }

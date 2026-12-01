@@ -1291,6 +1291,7 @@ class ManualCapture {
         success: true,
         result: this.toValue(res.result)
       };
+      if (res.result && res.result.type === "function" && typeof res.result.description === "string") out.functionSource = res.result.description.slice(0, 4e3);
       if (res.result && res.result.type === "function" && res.result.objectId) {
         try {
           const loc = await this.functionLocationOf(res.result.objectId, 0);
@@ -1485,7 +1486,8 @@ class ManualCapture {
     return {
       type: r.type,
       subtype: r.subtype,
-      description: d && d.length > 200 ? d.slice(0, 200) : d
+      description: d && d.length > 200 ? d.slice(0, 200) : d,
+      ...d && d.length > 200 ? { truncated: true } : {}
     };
   }
 }

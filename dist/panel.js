@@ -1,12 +1,22 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-BAM8Zm2t.js";
 import { _ as _traverse$1, l as libExports, p as parseCode, a as libExports$1 } from "./chunks/parser-BkVF2QPK.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as extractWireFields, w as requestLabel, x as matchPauseValues, y as lineStartOffsets, z as planSemanticNames, A as observedConstantFields, B as recordFieldObservations, C as fieldValueText } from "./chunks/__vite-browser-external-CaMFqtNU.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as extractWireFields, w as requestLabel, x as matchPauseValues, y as lineStartOffsets, z as planSemanticNames, A as observedConstantFields, B as recordFieldObservations, C as fieldValueText } from "./chunks/__vite-browser-external-CQNUb-sE.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
 const isDigit = (c) => c >= 48 && c <= 57;
 function findBracePairs(code) {
+  return scanPairs(code, null);
+}
+function findParenPairs(code) {
+  const out = { opens: [], closes: [] };
+  scanPairs(code, out);
+  return { opens: Int32Array.from(out.opens), closes: Int32Array.from(out.closes) };
+}
+function scanPairs(code, parens) {
   const pairs = [];
+  const pStack = [];
+  const bStack = [];
   const stack = [];
   const n = code.length;
   let i = 0;
@@ -138,6 +148,17 @@ function findBracePairs(code) {
       i++;
       continue;
     }
+    if (parens) {
+      if (c === 40) pStack.push(i);
+      else if (c === 91) bStack.push(i);
+      else if (c === 41 && pStack.length) {
+        parens.opens.push(pStack.pop());
+        parens.closes.push(i);
+      } else if (c === 93 && bStack.length) {
+        parens.opens.push(bStack.pop());
+        parens.closes.push(i);
+      }
+    }
     regexOk = !(c === 41 || c === 93);
     i++;
   }
@@ -235,6 +256,7 @@ function stateOf(pre) {
 function reset(st) {
   st.code = null;
   st.partner.clear();
+  st.parens = null;
   st.guideOf.clear();
   st.layer = null;
   st.gutter = null;
@@ -256,6 +278,7 @@ function codeRendered(pre, code, fold) {
   st.rows = null;
   st.starts = lineStarts$1(code);
   st.partner.clear();
+  st.parens = null;
   st.guideOf.clear();
   st.goalCol = null;
   st.guides = [];
@@ -299,6 +322,9 @@ function codeRendered(pre, code, fold) {
       st.partner.set(p.open, p.close);
       st.partner.set(p.close, p.open);
     }
+    const pp = findParenPairs(code);
+    const order = Array.from({ length: pp.opens.length }, (_, k) => k).sort((a, b) => pp.opens[a] - pp.opens[b]);
+    st.parens = { closes: pp.closes, opensByClose: pp.opens, opens: Int32Array.from(order, (k) => pp.opens[k]), closesByOpen: Int32Array.from(order, (k) => pp.closes[k]) };
     const tab = parseInt(getComputedStyle(pre).tabSize, 10) || 2;
     st.guides = scopeGuides(code, pairs, st.starts, tab).map((g2) => ({ from: g2.fromLine, to: g2.toLine, col: g2.col, open: pairs[g2.pair].open }));
     st.guideKey = "";
@@ -791,6 +817,16 @@ function setActive(next) {
   if (active) active.st.guideOf.get(active.open)?.classList.add("active");
   paintActive();
 }
+function findSorted(a, x) {
+  let lo = 0, hi = a.length - 1;
+  while (lo <= hi) {
+    const mid = lo + hi >> 1;
+    if (a[mid] === x) return mid;
+    if (a[mid] < x) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return -1;
+}
 function braceAt(st, line, col) {
   const code = st.code;
   const base = st.starts[line];
@@ -798,10 +834,20 @@ function braceAt(st, line, col) {
     if (c < 0 || c >= lineLen(st, line)) continue;
     const off = base + c;
     const ch = code.charCodeAt(off);
-    if (ch !== 123 && ch !== 125) continue;
-    const other = st.partner.get(off);
-    if (other === void 0) continue;
-    return ch === 123 ? { open: off, close: other } : { open: other, close: off };
+    if (ch === 123 || ch === 125) {
+      const other = st.partner.get(off);
+      if (other === void 0) continue;
+      return ch === 123 ? { open: off, close: other } : { open: other, close: off };
+    }
+    const pr = st.parens;
+    if (!pr) continue;
+    if (ch === 40 || ch === 91) {
+      const k = findSorted(pr.opens, off);
+      if (k >= 0) return { open: off, close: pr.closesByOpen[k] };
+    } else if (ch === 41 || ch === 93) {
+      const k = findSorted(pr.closes, off);
+      if (k >= 0) return { open: pr.opensByClose[k], close: off };
+    }
   }
   return null;
 }
@@ -976,7 +1022,31 @@ function paneSelection(pre) {
   const to = st.starts[b.line] + Math.min(b.col, lineLen(st, b.line));
   if (to <= from) return null;
   const ls = st.starts[a.line];
-  return { from: a, to: b, text: st.code.slice(from, to), code: st.code, fromLineText: st.code.slice(ls, ls + lineLen(st, a.line)), origins: st.origins };
+  return { from: a, to: b, fromOffset: from, toOffset: to, text: st.code.slice(from, to), code: st.code, fromLineText: st.code.slice(ls, ls + lineLen(st, a.line)), origins: st.origins };
+}
+function paneRanges(pre, start, end) {
+  const st = states.get(pre);
+  if (!st || st.code === null || end <= start) return [];
+  const out = [];
+  const la = lineAtOffset(st, start);
+  const lb = lineAtOffset(st, Math.max(start, end - 1));
+  for (let ln = la; ln <= lb && ln - la < 400; ln++) {
+    const a = ln === la ? start - st.starts[ln] : 0;
+    const b = ln === lb ? end - st.starts[ln] : lineLen(st, ln);
+    if (b <= a) continue;
+    const s1 = domFromPos(st, ln, a);
+    const e1 = domFromPos(st, ln, b);
+    if (!s1 || !e1) continue;
+    const r = document.createRange();
+    r.setStart(s1.node, s1.offset);
+    r.setEnd(e1.node, e1.offset);
+    out.push(r);
+  }
+  return out;
+}
+function paneLineAt(pre, offset) {
+  const st = states.get(pre);
+  return st && st.code !== null ? lineAtOffset(st, offset) : -1;
 }
 function paneCodeText(pre) {
   const st = states.get(pre);
@@ -3638,7 +3708,7 @@ function initManualPanel(ctx) {
     if (v.type === "number" || v.type === "boolean" || v.type === "bigint") return v.unserializable ?? String(v.value);
     if (v.type === "undefined") return "undefined";
     if (v.type === "null" || v.subtype === "null") return "null";
-    return v.description ?? v.subtype ?? v.type;
+    return (v.description ?? v.subtype ?? v.type) + (v.truncated ? "…" : "");
   }
   function inlineText(v) {
     if (v.type === "string") {
@@ -3767,7 +3837,7 @@ function initManualPanel(ctx) {
     if (!frame) return null;
     const where = "帧 #" + frame.index + " " + (frame.functionName || "(匿名函数)");
     const r = await evalInFrame(frame, plan.expression);
-    if (r.success) return { ok: true, text: fmt(r.result), frame: where, ...r.functionLocation ? { functionLocation: r.functionLocation } : {} };
+    if (r.success) return { ok: true, text: fmt(r.result), frame: where, ...r.functionLocation ? { functionLocation: r.functionLocation } : {}, ...r.functionSource ? { functionSource: r.functionSource } : {} };
     if (r.sideEffectBlocked) return { ok: false, text: "这段代码可能有副作用，V8 拒绝了只读求值（插件不会为了看值去执行有副作用的代码）", frame: where };
     if (r.stalePause) return { ok: false, text: "暂停已经变了，请重新选中" };
     return { ok: false, text: "求值出错：" + (r.error ?? "未知错误"), frame: where };
@@ -4071,6 +4141,89 @@ function highlightLinesFrom(lines, start) {
     out.push(html);
   }
   return { html: out, state: { mode, prevEndsExpr, prevWasDot } };
+}
+function tokenEnd(text, i) {
+  const c = text[i];
+  if (c === void 0) return i;
+  if (c === '"' || c === "'" || c === "`") {
+    let j = i + 1;
+    while (j < text.length) {
+      const d = text[j];
+      if (d === "\\") {
+        j += 2;
+        continue;
+      }
+      if (d === c) return j + 1;
+      if (d === "\n" && c !== "`") return j;
+      j++;
+    }
+    return text.length;
+  }
+  const word = /[A-Za-z0-9_$\u0080-￿]/;
+  if (word.test(c)) {
+    const num = /[0-9]/.test(c);
+    let j = i + 1;
+    while (j < text.length && (word.test(text[j]) || num && text[j] === ".")) j++;
+    return j;
+  }
+  return i + 1;
+}
+function closeBrackets(text, start, end, limit = 5e3) {
+  const pairs = { "(": ")", "[": "]", "{": "}" };
+  const stack = [];
+  const step = (i2) => {
+    const c = text[i2];
+    if (c === '"' || c === "'" || c === "`") return tokenEnd(text, i2);
+    if (pairs[c]) stack.push(pairs[c]);
+    else if (c === ")" || c === "]" || c === "}") {
+      if (stack.length && stack[stack.length - 1] === c) stack.pop();
+    }
+    return i2 + 1;
+  };
+  let i = start;
+  while (i < end) i = step(i);
+  const cap = Math.min(text.length, end + limit);
+  let j = Math.max(end, i);
+  while (stack.length && j < cap) j = step(j);
+  return stack.length ? end : j;
+}
+function mapRange(pairs, dir, s, e, toText, extendAt) {
+  const fromI = dir === "gen-to-input" ? 0 : 1;
+  const toI = 1 - fromI;
+  let first = Infinity;
+  let last = -1;
+  const hits = [];
+  for (let k = 0; k < pairs.length; k += 2) {
+    const f = pairs[k + fromI];
+    if (f < s || f >= e) continue;
+    const t = pairs[k + toI];
+    hits.push(t);
+    if (t < first) first = t;
+    if (t > last) last = t;
+  }
+  let exact = true;
+  if (hits.length === 0) {
+    let bestF = -1;
+    let bestT = -1;
+    for (let k = 0; k < pairs.length; k += 2) {
+      const f = pairs[k + fromI];
+      if (f <= s && f > bestF) {
+        bestF = f;
+        bestT = pairs[k + toI];
+      }
+    }
+    if (bestT < 0) return null;
+    first = last = bestT;
+    hits.push(bestT);
+    exact = false;
+  }
+  let end = tokenEnd(toText, last);
+  if (extendAt) for (const t of hits) {
+    const x = extendAt.get(t);
+    if (x !== void 0 && x > end) end = x;
+  }
+  end = closeBrackets(toText, first, end);
+  return { start: first, end, exact };
 }
 const MAX_QUEUE = 64;
 const TIMEOUT_MS = 10 * 60 * 1e3;
@@ -4554,9 +4707,15 @@ sandboxEl.style.display = "none";
 sandboxEl.src = "sandbox.html";
 document.body.appendChild(sandboxEl);
 let sandboxReady = false;
+let sandboxReadyResolve = () => {
+};
+const sandboxReadyP = new Promise((r) => {
+  sandboxReadyResolve = r;
+});
 window.addEventListener("message", (e) => {
-  if (e.data && e.data.type === "sandbox-ready") {
+  if (e.data && e.data.type === "sandbox-ready" && e.source === sandboxEl.contentWindow) {
     sandboxReady = true;
+    sandboxReadyResolve();
     setStatus("就绪");
   }
 });
@@ -4809,6 +4968,8 @@ async function refreshRestoredViewInner(script, seq, rt) {
   const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url) });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
+  if (view.posMap) restoredPosOf.set(script, view.posMap);
+  if (view.posExtend) restoredExtendOf.set(script, view.posExtend);
   decodedSpansOf.set(script, runtime.dry ? runtime.dry.candidates.filter((c) => c.scriptId === runtime.script.scriptId).map((c) => ({ start: c.start, end: c.end, text: c.replacement })) : []);
   script._recoveredOrigins = view.lineOrigins;
   script._semanticRenames = view.semanticRenames ?? [];
@@ -4869,6 +5030,7 @@ btnRecover.addEventListener("click", async () => {
     setStatus(`${head} (${(performance.now() - t0).toFixed(0)}ms) — 运行时替换 ${runtimeN} 处，静态化简 ${view.changes.length - runtimeN} 处${rt.note ? "；" + rt.note : ""}`);
   } catch (err) {
     setStatus(`❌ ${shortUrl(script.url)} 还原失败: ${err.message}`);
+    rtLog("warn", "还原失败：" + shortUrl(script.url) + "：" + String(err?.message ?? err));
     if (activeScript === script && typeof script.recovered !== "string") codeRecovered.textContent = `错误:
 ${err.message}`;
   } finally {
@@ -4965,7 +5127,8 @@ reportScopeEl?.addEventListener("change", () => {
   applyReportFilter();
 });
 function callSandbox(method, params) {
-  return new Promise((resolve, reject2) => {
+  const ready = sandboxReady ? Promise.resolve() : Promise.race([sandboxReadyP, new Promise((_, rej) => setTimeout(() => rej(new Error("沙箱页 20 秒内没有加载好（请关掉 DevTools 再打开）")), 2e4))]);
+  return ready.then(() => new Promise((resolve, reject2) => {
     if (!sandboxEl.contentWindow) {
       reject2(new Error("Sandbox not loaded"));
       return;
@@ -4979,13 +5142,14 @@ function callSandbox(method, params) {
       else resolve(e.data.result);
     };
     sandboxEl.contentWindow.postMessage({ method, params }, "*", [ch.port2]);
-  });
+  }));
 }
 function formatOriginal(script) {
   const doFormat = () => {
     callSandbox("format", { code: script.source }).then((res) => {
       script._formatted = res.code;
       script._formattedOrigins = Array.isArray(res.lineOrigins) ? res.lineOrigins : void 0;
+      if (res.posMap) formattedPosOf.set(script, res.posMap);
       if (activeScript === script) {
         renderCodeWithLineNumbers(codeOriginal, res.code, { key: script.url + "|orig", origins: script._formattedOrigins ?? null });
         statsOriginal.textContent = `${formatBytes(res.code.length)} (已格式化)`;
@@ -5571,6 +5735,55 @@ function decorateInline() {
     });
   }
 }
+function constRow(c) {
+  const d = document.createElement("div");
+  d.className = "const-full-row";
+  if (c.name === "分支") {
+    d.textContent = "⑂ " + c.full;
+    return d;
+  }
+  const k = c.name.indexOf("（");
+  const nm = document.createElement("b");
+  nm.className = "const-full-name";
+  nm.textContent = k > 0 ? c.name.slice(0, k) : c.name;
+  d.appendChild(nm);
+  if (k > 0) {
+    const o = document.createElement("span");
+    o.className = "const-full-orig";
+    o.textContent = c.name.slice(k);
+    d.appendChild(o);
+  }
+  d.appendChild(document.createTextNode(" = "));
+  const val = document.createElement("span");
+  val.className = "const-full-val";
+  showCodeValue(val, c.full);
+  d.appendChild(val);
+  return d;
+}
+function showCodeValue(el, text, onFormatted) {
+  const show2 = (code) => {
+    el.innerHTML = highlightLines(code.split("\n")).join("\n");
+  };
+  const isFn = /^(async\s+)?function\b|^class\b|^\(?[\w$,\s]*\)?\s*=>/.test(text) && !text.endsWith("…");
+  const hit = isFn ? fnFormatCache.get(text) : void 0;
+  show2(hit ?? text);
+  if (!isFn || hit !== void 0) return;
+  void callSandbox("format", { code: "var __ob_fn__ = " + text + ";" }).then((res) => {
+    const c = String(res?.code ?? "");
+    if (!c.startsWith("var __ob_fn__ = ")) {
+      fnFormatCache.set(text, text);
+      return;
+    }
+    const code = c.slice("var __ob_fn__ = ".length).replace(/;\s*$/, "");
+    fnFormatCache.set(text, code);
+    if (el.isConnected) {
+      show2(code);
+      onFormatted?.();
+    }
+  }).catch(() => {
+    fnFormatCache.set(text, text);
+  });
+}
 const constPop = document.createElement("div");
 constPop.className = "const-full";
 constPop.hidden = true;
@@ -5591,12 +5804,7 @@ for (const pre of [codeOriginal, codeRecovered]) {
     const td = mk?.closest("td.line-code");
     const list = td ? inlineItemsOfTd.get(td) : void 0;
     if (!mk || !td || !list || !list.length) return;
-    constPop.replaceChildren(...list.map((c) => {
-      const d = document.createElement("div");
-      d.className = "const-full-row";
-      d.textContent = c.name === "分支" ? "⑂ " + c.full : c.name + " = " + c.full;
-      return d;
-    }));
+    constPop.replaceChildren(...list.map((c) => constRow(c)));
     constPop.hidden = false;
     const rr = mk.getBoundingClientRect();
     const w = Math.min(window.innerWidth - 16, 640);
@@ -5607,17 +5815,54 @@ for (const pre of [codeOriginal, codeRecovered]) {
   });
 }
 const decodedSpansOf = /* @__PURE__ */ new WeakMap();
+const restoredPosOf = /* @__PURE__ */ new WeakMap();
+const formattedPosOf = /* @__PURE__ */ new WeakMap();
+const restoredExtendOf = /* @__PURE__ */ new WeakMap();
+const decodedExtendCache = /* @__PURE__ */ new WeakMap();
+function decodedExtendOf(sc) {
+  const spans = decodedSpansOf.get(sc);
+  const ext = restoredExtendOf.get(sc);
+  const key = spans ?? ext;
+  if (!key) return void 0;
+  let m = decodedExtendCache.get(key);
+  if (!m) {
+    m = new Map((spans ?? []).map((x) => [x.start, x.end]));
+    if (ext) {
+      for (let i = 0; i < ext.length; i += 2) if (!m.has(ext[i]) || m.get(ext[i]) < ext[i + 1]) m.set(ext[i], ext[i + 1]);
+    }
+    decodedExtendCache.set(key, m);
+  }
+  return m;
+}
 const selTip = document.createElement("div");
 selTip.className = "sel-eval-tip";
 selTip.hidden = true;
 document.body.appendChild(selTip);
 let selPauseGen = 0;
 let selEval = null;
+let selAnchor = null;
+const TIP_POS_KEY = "ob_recover_tip_pos";
+const tipPosSel = document.getElementById("opt-tip-pos");
+if (tipPosSel) tipPosSel.value = localStorage.getItem(TIP_POS_KEY) || "above";
+tipPosSel?.addEventListener("change", () => localStorage.setItem(TIP_POS_KEY, tipPosSel.value));
+function tipPos() {
+  const v = tipPosSel?.value || localStorage.getItem(TIP_POS_KEY) || "above";
+  return v === "below" || v === "auto" ? v : "above";
+}
+const fnFormatCache = /* @__PURE__ */ new Map();
 let selEvalTimer = null;
 let selMouse = null;
-function leftSelectionRequest() {
+function selectionRequest() {
   const sc = activeScript;
   if (!sc) return null;
+  if (!paneSelection(codeOriginal)) {
+    const rs = paneSelection(codeRecovered);
+    if (!rs || rs.text.trim() === "" || rs.text.length > 4e3) return null;
+    const r = selectionOriginalRange(codeRecovered);
+    if (!r || r.e <= r.s || r.e - r.s > 4e3) return null;
+    const req2 = { text: sc.source.slice(r.s, r.e), approxStart: r.s, windowStart: r.s, windowEnd: r.e };
+    return { key: "R|" + sc.url + "|" + selPauseGen + "|" + r.s + "|" + r.e, req: req2 };
+  }
   const sel = paneSelection(codeOriginal);
   if (!sel || sel.text.trim() === "" || sel.text.length > 4e3) return null;
   const origins = sel.origins;
@@ -5650,7 +5895,7 @@ function scheduleSelEval() {
 }
 async function runSelEval() {
   const sc = activeScript;
-  const r = leftSelectionRequest();
+  const r = selectionRequest();
   if (!sc || !r || !manualPanel) {
     hideSelTip();
     return;
@@ -5678,14 +5923,17 @@ async function runSelEval() {
   mine.ok = res.ok;
   mine.text = res.text;
   mine.fn = res.functionLocation;
-  if (!selTip.hidden) renderSelTip();
-  else maybeShowSelTip();
+  mine.fnSource = res.functionSource;
+  if (!selTip.hidden) {
+    renderSelTip();
+    positionSelTip();
+  } else maybeShowSelTip();
 }
 function mouseOnSelection(x, y) {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
   const range2 = sel.getRangeAt(0);
-  if (!codeOriginal.contains(range2.commonAncestorContainer)) return false;
+  if (!codeOriginal.contains(range2.commonAncestorContainer) && !codeRecovered.contains(range2.commonAncestorContainer)) return false;
   for (const rc of Array.from(range2.getClientRects())) if (x >= rc.left - 2 && x <= rc.right + 2 && y >= rc.top - 2 && y <= rc.bottom + 2) return true;
   return false;
 }
@@ -5694,10 +5942,18 @@ function hideSelTip() {
 }
 function renderSelTip() {
   if (!selEval) return;
-  const body = document.createElement("div");
-  body.className = "sel-eval-body" + (selEval.done && !selEval.ok ? " sel-eval-err" : "");
-  const t = selEval.done ? selEval.text : "求值中…";
-  body.textContent = t.length > 4e3 ? t.slice(0, 4e3) + "…" : t;
+  let body;
+  const fnSrc = selEval.done && selEval.ok ? selEval.fnSource : void 0;
+  if (fnSrc) {
+    body = document.createElement("pre");
+    body.className = "sel-eval-code";
+    showCodeValue(body, fnSrc, positionSelTip);
+  } else {
+    body = document.createElement("div");
+    body.className = "sel-eval-body" + (selEval.done && !selEval.ok ? " sel-eval-err" : "");
+    const t = selEval.done ? selEval.text : "求值中…";
+    body.textContent = t.length > 4e3 ? t.slice(0, 4e3) + "…" : t;
+  }
   const kids = [body];
   if (selEval.done && selEval.ok) {
     const bar = document.createElement("div");
@@ -5705,7 +5961,7 @@ function renderSelTip() {
     const copy = document.createElement("button");
     copy.className = "btn btn-sm";
     copy.textContent = "复制";
-    const text = selEval.text;
+    const text = fnSrc ?? selEval.text;
     copy.addEventListener("click", () => {
       void navigator.clipboard.writeText(text).then(() => {
         copy.textContent = "已复制";
@@ -5739,28 +5995,43 @@ function maybeShowSelTip() {
   const sel = window.getSelection();
   const rects = sel && sel.rangeCount ? Array.from(sel.getRangeAt(0).getClientRects()) : [];
   if (!rects.length) return;
+  selAnchor = { first: rects[0], last: rects[rects.length - 1] };
   selTip.hidden = false;
-  const w = Math.min(window.innerWidth - 16, 560);
-  selTip.style.maxWidth = w + "px";
-  const first = rects[0];
-  const last = rects[rects.length - 1];
-  const tr = selTip.getBoundingClientRect();
-  selTip.style.left = Math.max(8, Math.min(first.left, window.innerWidth - tr.width - 8)) + "px";
-  const below = last.bottom + 4;
-  selTip.style.top = (below + tr.height > window.innerHeight - 8 ? Math.max(8, first.top - tr.height - 4) : below) + "px";
+  positionSelTip();
 }
-codeOriginal.addEventListener("mouseup", () => scheduleSelEval());
-codeOriginal.addEventListener("keyup", (e) => {
-  if (e.shiftKey || e.key === "Shift") scheduleSelEval();
-});
-codeOriginal.addEventListener("mousemove", (e) => {
-  selMouse = { x: e.clientX, y: e.clientY };
-  if (selEval && selTip.hidden) maybeShowSelTip();
-});
-codeOriginal.addEventListener("mouseleave", () => {
-  selMouse = null;
-});
-codeOriginal.addEventListener("scroll", hideSelTip, { passive: true });
+function positionSelTip() {
+  const a = selAnchor;
+  if (!a || selTip.hidden) return;
+  const w = Math.min(window.innerWidth - 16, 640);
+  selTip.style.maxWidth = w + "px";
+  const tr = selTip.getBoundingClientRect();
+  selTip.style.left = Math.max(8, Math.min(a.first.left, window.innerWidth - tr.width - 8)) + "px";
+  const h = tr.height;
+  const aboveTop = a.first.top - h - 4;
+  const belowTop = a.last.bottom + 4;
+  const spaceAbove = a.first.top - 4 - 8;
+  const spaceBelow = window.innerHeight - 8 - (a.last.bottom + 4);
+  const mode = tipPos();
+  let top;
+  if (mode === "auto") top = spaceAbove >= spaceBelow ? h <= spaceAbove ? aboveTop : 8 : h <= spaceBelow ? belowTop : Math.max(8, window.innerHeight - 8 - h);
+  else if (mode === "below") top = h <= spaceBelow ? belowTop : h <= spaceAbove ? aboveTop : Math.max(8, window.innerHeight - 8 - h);
+  else top = h <= spaceAbove ? aboveTop : h <= spaceBelow ? belowTop : 8;
+  selTip.style.top = Math.max(8, top) + "px";
+}
+for (const pane of [codeOriginal, codeRecovered]) {
+  pane.addEventListener("mouseup", () => scheduleSelEval());
+  pane.addEventListener("keyup", (e) => {
+    if (e.shiftKey || e.key === "Shift") scheduleSelEval();
+  });
+  pane.addEventListener("mousemove", (e) => {
+    selMouse = { x: e.clientX, y: e.clientY };
+    if (selEval && selTip.hidden) maybeShowSelTip();
+  });
+  pane.addEventListener("mouseleave", () => {
+    selMouse = null;
+  });
+  pane.addEventListener("scroll", hideSelTip, { passive: true });
+}
 document.addEventListener("mousedown", (e) => {
   if (!selTip.hidden && !selTip.contains(e.target)) hideSelTip();
 }, true);
@@ -5771,7 +6042,7 @@ document.addEventListener("selectionchange", () => {
   if (!selEval) return;
   const ds = window.getSelection();
   if (ds && ds.anchorNode && selTip.contains(ds.anchorNode)) return;
-  const r = leftSelectionRequest();
+  const r = selectionRequest();
   if (!r || r.key !== selEval.key) {
     selEval = null;
     hideSelTip();
@@ -5781,7 +6052,7 @@ function selEvalPauseChanged() {
   selPauseGen++;
   selEval = null;
   hideSelTip();
-  if (paneSelection(codeOriginal)) scheduleSelEval();
+  if (paneSelection(codeOriginal) || paneSelection(codeRecovered)) scheduleSelEval();
 }
 const waitUntil = async (fn, ms) => {
   const t0 = Date.now();
@@ -5814,6 +6085,7 @@ function flashRow(pre, line, sticky = false) {
 for (const pre of [codeOriginal, codeRecovered]) {
   pre.addEventListener("mousedown", () => {
     pre.querySelectorAll("tr.code-row.jump-line").forEach((r) => r.classList.remove("jump-line"));
+    clearLocate(pre);
   });
 }
 async function jumpToFunction(loc) {
@@ -5832,6 +6104,7 @@ async function jumpToFunction(loc) {
     const ok = await waitUntil(() => activeScript === sc && paneCodeText(codeOriginal) === (sc._formatted ?? sc.source), 2e4);
     if (!ok) return "脚本还在加载，稍后再点一次";
   }
+  await ensurePaneVisible(codeOriginal);
   const r = revealOffset(sc, offset);
   return r.left || r.right ? "" : "没能在两栏里找到这一行";
 }
@@ -6621,6 +6894,59 @@ function selectionToOriginal(pre) {
   const hit = strippedFind(sc.source, ws, we, sel.text, near);
   return hit >= 0 ? { sc, offset: hit, exact: true } : { sc, offset: near, exact: false };
 }
+function selectionOriginalRange(pre) {
+  const sc = activeScript;
+  if (!sc) return null;
+  const sel = paneSelection(pre);
+  if (!sel || !sel.text.trim()) return null;
+  const lead = sel.text.length - sel.text.trimStart().length;
+  const trail = sel.text.length - sel.text.trimEnd().length;
+  const fs0 = sel.fromOffset + lead;
+  const fe0 = sel.toOffset - trail;
+  if (pre === codeOriginal && sel.code === sc.source) return { sc, s: fs0, e: fe0, exact: true };
+  const pm = pre === codeOriginal ? formattedPosOf.get(sc) : restoredPosOf.get(sc);
+  const current = pre === codeOriginal ? sel.code === sc._formatted : sel.code === sc.recovered;
+  if (pm && current) {
+    const r = mapRange(pm, "gen-to-input", fs0, fe0, sc.source, pre === codeRecovered ? decodedExtendOf(sc) : void 0);
+    if (r) return { sc, s: r.start, e: r.end, exact: r.exact };
+  }
+  const o = selectionToOriginal(pre);
+  return o ? { sc, s: o.offset, e: o.offset + Math.max(1, fe0 - fs0), exact: false } : null;
+}
+function originalRangeInPane(to, sc, s, e) {
+  const code = paneCodeText(to);
+  if (code === null) return null;
+  if (to === codeOriginal && code === sc.source) return { start: s, end: e, exact: true };
+  const pm = to === codeOriginal ? formattedPosOf.get(sc) : restoredPosOf.get(sc);
+  const current = to === codeOriginal ? code === sc._formatted : code === sc.recovered;
+  if (!pm || !current) return null;
+  return mapRange(pm, "input-to-gen", s, e, code);
+}
+const LOCATE_HL = "ob-locate";
+let locatePane = null;
+function markLocate(pre, start, end) {
+  const reg = globalThis.CSS?.highlights;
+  const HighlightCtor = globalThis.Highlight;
+  const ranges = paneRanges(pre, start, end);
+  if (!ranges.length) return false;
+  if (reg && HighlightCtor) {
+    reg.set(LOCATE_HL, new HighlightCtor(...ranges.map((r) => new StaticRange({ startContainer: r.startContainer, startOffset: r.startOffset, endContainer: r.endContainer, endOffset: r.endOffset }))));
+    locatePane = pre;
+  }
+  const rect = ranges[0].getBoundingClientRect();
+  const pr = pre.getBoundingClientRect();
+  const gutter = pre.querySelector("td.line-num")?.getBoundingClientRect().width ?? 0;
+  const left = pr.left + gutter;
+  if (rect.width > 0 && (rect.left < left || rect.right > pr.left + pre.clientWidth)) {
+    pre.scrollLeft += rect.left + rect.width / 2 - (left + (pre.clientWidth - gutter) / 2);
+  }
+  return true;
+}
+function clearLocate(pre) {
+  if (pre && locatePane !== pre) return;
+  globalThis.CSS?.highlights?.delete(LOCATE_HL);
+  locatePane = null;
+}
 function openInSources(sc, offset, exact) {
   const starts = lineStartOffsets(sc.source);
   let lo = 0;
@@ -6651,79 +6977,52 @@ ctxLocate.addEventListener("click", () => {
   contextMenu.classList.remove("visible");
   const pre = ctxPane;
   if (!pre) return;
-  const r = selectionToOriginal(pre);
+  const r = selectionOriginalRange(pre);
   if (!r) {
     setStatus("没能把选中的位置对应到原文");
     return;
   }
-  openInSources(r.sc, r.offset, r.exact);
+  openInSources(r.sc, r.s, r.exact);
 });
-function locateInOtherPane(from) {
-  const sel = paneSelection(from);
-  const r = selectionToOriginal(from);
-  if (!r || !sel) {
+async function ensurePaneVisible(pre) {
+  const panels = document.getElementById("code-panels");
+  if (!panels || pre.clientHeight > 0) return;
+  const id = pre === codeOriginal ? "original" : "recovered";
+  if (panels.dataset.layout === "tabs") document.querySelector(`.ed-tab[data-target='${id}']`)?.click();
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+}
+async function locateInOtherPane(from) {
+  const r = selectionOriginalRange(from);
+  if (!r) {
     setStatus("没能把选中的位置对应到原文");
     return;
   }
   const sc = r.sc;
   const to = from === codeOriginal ? codeRecovered : codeOriginal;
-  let line = -1;
-  if (to === codeRecovered) {
-    if (typeof sc.recovered !== "string") {
-      setStatus("还没有还原后的代码：先点「还原」或在断点处自动解码");
-      return;
-    }
-    line = lineForOffset(sc._recoveredOrigins, r.offset);
-  } else line = sc._formatted ? lineForOffset(sc._formattedOrigins, r.offset) : lineForOffset(lineStartOffsets(sc.source), r.offset);
-  if (line < 0 || !flashRow(to, line, true)) {
-    setStatus("没能在" + (to === codeRecovered ? "还原后代码" : "原始代码") + "里找到对应的行");
+  const toName = to === codeRecovered ? "还原后代码" : "原始代码";
+  if (to === codeRecovered && typeof sc.recovered !== "string") {
+    setStatus("还没有还原后的代码：先点「还原」或在断点处自动解码");
     return;
   }
-  const want = sel.text.trim();
-  if (want && !want.includes("\n")) {
-    for (let ln = line; ln <= line + 5; ln++) {
-      const row = to.querySelector(`tr.code-row[data-ln="${ln}"]`);
-      const td = row?.cells[1];
-      if (!td) continue;
-      const i = (td.textContent || "").indexOf(want);
-      if (i < 0) continue;
-      const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
-      let pos = 0;
-      let sN = null, sO = 0, eN = null, eO = 0;
-      for (let n = w.nextNode(); n; n = w.nextNode()) {
-        const L = n.data.length;
-        if (!sN && i < pos + L) {
-          sN = n;
-          sO = i - pos;
-        }
-        if (!eN && i + want.length <= pos + L) {
-          eN = n;
-          eO = i + want.length - pos;
-        }
-        pos += L;
-        if (eN) break;
-      }
-      if (sN && eN) {
-        const range2 = document.createRange();
-        range2.setStart(sN, sO);
-        range2.setEnd(eN, eO);
-        const ds = window.getSelection();
-        ds?.removeAllRanges();
-        ds?.addRange(range2);
-        to.focus({ preventScroll: true });
-      }
-      break;
-    }
+  await ensurePaneVisible(to);
+  const range2 = originalRangeInPane(to, r.sc, r.s, r.e);
+  let line = range2 ? paneLineAt(to, range2.start) : -1;
+  if (line < 0) line = to === codeRecovered ? lineForOffset(sc._recoveredOrigins, r.s) : sc._formatted ? lineForOffset(sc._formattedOrigins, r.s) : lineForOffset(lineStartOffsets(sc.source), r.s);
+  if (line < 0 || !flashRow(to, line, true)) {
+    setStatus("没能在" + toName + "里找到对应的行");
+    return;
   }
-  setStatus("已在" + (to === codeRecovered ? "还原后代码" : "原始代码") + "定位到第 " + (line + 1) + " 行" + (r.exact ? "" : "（按这一行对应的原文位置）"));
+  clearLocate();
+  const marked = !!range2 && markLocate(to, range2.start, range2.end);
+  setStatus("已在" + toName + "定位到第 " + (line + 1) + " 行" + (marked ? r.exact && range2.exact ? "，对应的代码已高亮" : "，高亮的是包含它的那一段" : "（按这一行对应的原文位置）"));
 }
 ctxToRecovered.addEventListener("click", () => {
   contextMenu.classList.remove("visible");
-  if (ctxPane === codeOriginal && !ctxToRecovered.classList.contains("disabled")) locateInOtherPane(codeOriginal);
+  if (ctxPane === codeOriginal && !ctxToRecovered.classList.contains("disabled")) void locateInOtherPane(codeOriginal);
 });
 ctxToOriginal.addEventListener("click", () => {
   contextMenu.classList.remove("visible");
-  if (ctxPane === codeRecovered) locateInOtherPane(codeRecovered);
+  if (ctxPane === codeRecovered) void locateInOtherPane(codeRecovered);
 });
 ctxCopy.addEventListener("click", () => {
   contextMenu.classList.remove("visible");

@@ -114,7 +114,8 @@ window.addEventListener('message', async (event) => {
       const ast = parseCode(params.code);
       // 同时给出每一行对应的原文偏移：断点命中后左栏据此跳到断点所在行
       const formatted = generateCodeWithLineOrigins(ast, params.code, { indent: '    ' });
-      port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins } });
+      // posMap：[格式化后偏移, 原文偏移, …]，两栏互相定位时把左栏的选区准确对回原文（2026-12-01）
+      port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins, posMap: formatted.positions } });
     } else if (method === 'restore-view') {
       // 同一份还原视图：不可变原文 + 本脚本的已验证替换 + 可证明的静态变换
       const view = await buildRestoredView(params.script as ValidationScript, (params.dryRunResult ?? null) as DryRunResult | null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [], semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [], fixedValues: Array.isArray(params.fixedValues) ? params.fixedValues : [], readableNames: params.readableNames === true, observedFields: Array.isArray(params.observedFields) ? params.observedFields : [] });

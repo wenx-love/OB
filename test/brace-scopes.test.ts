@@ -87,3 +87,15 @@ describe('scopeGuides', () => {
     expect(g).toEqual([{ pair: 0, col: 4, fromLine: 1, toLine: 1 }]);
   });
 });
+
+// 2026-12-01 用户：点前或后一个括号加阴影，() [] 与 {} 一样
+import { findParenPairs } from '../src/core/brace-scopes.js';
+describe('圆括号、方括号配对', () => {
+  it('嵌套配对；字符串、注释、正则、模板文字里的不算', () => {
+    const code = 'f(a[1], "(", /\)/, `[${g(2)}`) // ) ]\n';
+    const { opens, closes } = findParenPairs(code);
+    const pairs = Array.from(opens, (o, k) => code[o] + o + '-' + code[closes[k]] + closes[k]);
+    // 按右括号的位置排：a[1]、g(2)、f(…)
+    expect(pairs).toEqual(['[3-]5', '(23-)25', '(1-)28']);
+  });
+});

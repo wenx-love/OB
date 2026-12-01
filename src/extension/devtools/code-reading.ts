@@ -9,7 +9,7 @@
  * - 括号高亮：光标紧挨着一个已配对的 `{` 或 `}` 时，两个括号字符用 CSS Custom Highlight 着色（不改 DOM），
  *   这对括号之间的竖线加深。只有一对是当前的，换一对时上一对恢复。
  */
-import { findBracePairs, lineStarts, scopeGuides } from '../../core/brace-scopes.js';
+import { findBracePairs, findParenPairs, lineStarts, scopeGuides } from '../../core/brace-scopes.js';
 
 interface PaneState {
   pre: HTMLPreElement;
@@ -36,6 +36,8 @@ interface PaneState {
   rows: HTMLTableRowElement[] | null;
   /** 横向滚开时贴在左边的行号覆盖层（整栏一个元素，代替近万个 sticky 行号格子） */
   gutter: HTMLDivElement | null;
+  /** 配对的 ( ) [ ]：按右括号升序（closes / opensByClose），另按左括号升序（opens / closesByOpen），二分查找 */
+  parens?: { closes: Int32Array; opensByClose: Int32Array; opens: Int32Array; closesByOpen: Int32Array } | null;
   /** 贴边行号上的高亮（断点行），与 gutter 同位置叠在上面 */
   gmarks?: HTMLDivElement | null;
   caret: HTMLDivElement | null;
@@ -122,6 +124,7 @@ function stateOf(pre: HTMLPreElement): PaneState {
 function reset(st: PaneState): void {
   st.code = null;
   st.partner.clear();
+  st.parens = null;
   st.guideOf.clear();
   st.layer = null;
   st.gutter = null;
@@ -148,6 +151,7 @@ export function codeRendered(pre: HTMLPreElement, code: string, fold?: { key: st
   st.rows = null;
   st.starts = lineStarts(code);
   st.partner.clear();
+  st.parens = null;
   st.guideOf.clear();
   st.goalCol = null;
   st.guides = [];
@@ -197,6 +201,10 @@ export function codeRendered(pre: HTMLPreElement, code: string, fold?: { key: st
     if (st.renderSeq !== seq || st.code !== code) return;
     const pairs = findBracePairs(code);
     for (const p of pairs) { st.partner.set(p.open, p.close); st.partner.set(p.close, p.open); }
+    // 2026-12-01：圆括号、方括号也配对（光标紧挨着时与大括号一样加阴影）
+    const pp = findParenPairs(code);
+    const order = Array.from({ length: pp.opens.length }, (_, k) => k).sort((a, b) => pp.opens[a] - pp.opens[b]);
+    st.parens = { closes: pp.closes, opensByClose: pp.opens, opens: Int32Array.from(order, (k) => pp.opens[k]), closesByOpen: Int32Array.from(order, (k) => pp.closes[k]) };
     const tab = parseInt(getComputedStyle(pre).tabSize, 10) || 2;
     st.guides = scopeGuides(code, pairs, st.starts, tab).map((g) => ({ from: g.fromLine, to: g.toLine, col: g.col, open: pairs[g.pair].open }));
     st.guideKey = '';
@@ -698,7 +706,14 @@ function setActive(next: { st: PaneState; open: number; close: number } | null):
   paintActive();
 }
 
-/** 光标紧挨着的已配对大括号：先看光标右边的字符，再看左边的 */
+/** 有序数组里等于 x 的下标（没有返回 -1） */
+function findSorted(a: Int32Array, x: number): number {
+  let lo = 0, hi = a.length - 1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (a[mid] === x) return mid; if (a[mid] < x) lo = mid + 1; else hi = mid - 1; }
+  return -1;
+}
+
+/** 光标紧挨着的已配对括号（{ } 以及 2026-12-01 起的 ( ) [ ]）：先看光标右边的字符，再看左边的 */
 function braceAt(st: PaneState, line: number, col: number): { open: number; close: number } | null {
   const code = st.code!;
   const base = st.starts[line];
@@ -706,10 +721,15 @@ function braceAt(st: PaneState, line: number, col: number): { open: number; clos
     if (c < 0 || c >= lineLen(st, line)) continue;
     const off = base + c;
     const ch = code.charCodeAt(off);
-    if (ch !== 123 && ch !== 125) continue;
-    const other = st.partner.get(off);
-    if (other === undefined) continue;
-    return ch === 123 ? { open: off, close: other } : { open: other, close: off };
+    if (ch === 123 || ch === 125) {
+      const other = st.partner.get(off);
+      if (other === undefined) continue;
+      return ch === 123 ? { open: off, close: other } : { open: other, close: off };
+    }
+    const pr = st.parens;
+    if (!pr) continue;
+    if (ch === 40 || ch === 91) { const k = findSorted(pr.opens, off); if (k >= 0) return { open: off, close: pr.closesByOpen[k] }; }
+    else if (ch === 41 || ch === 93) { const k = findSorted(pr.closes, off); if (k >= 0) return { open: pr.opensByClose[k], close: off }; }
   }
   return null;
 }
@@ -859,7 +879,7 @@ function onCopy(e: ClipboardEvent): void {
  * 左栏选中表达式求值用（2026-12-01 用户：选中后鼠标悬停显示值）：这一栏当前选区的起止行列、选中的文字，
  * 以及这一栏的代码与「行 → 原文偏移」表。没有选区、选区不在这一栏、或是 Ctrl+A 全选时返回 null
  */
-export function paneSelection(pre: HTMLPreElement): { from: { line: number; col: number }; to: { line: number; col: number }; text: string; code: string; fromLineText: string; origins: number[] | null } | null {
+export function paneSelection(pre: HTMLPreElement): { from: { line: number; col: number }; to: { line: number; col: number }; fromOffset: number; toOffset: number; text: string; code: string; fromLineText: string; origins: number[] | null } | null {
   const st = states.get(pre);
   if (!st || st.code === null || st.allSel) return null;
   const sel = window.getSelection();
@@ -873,7 +893,35 @@ export function paneSelection(pre: HTMLPreElement): { from: { line: number; col:
   const to = st.starts[b.line] + Math.min(b.col, lineLen(st, b.line));
   if (to <= from) return null;
   const ls = st.starts[a.line];
-  return { from: a, to: b, text: st.code.slice(from, to), code: st.code, fromLineText: st.code.slice(ls, ls + lineLen(st, a.line)), origins: st.origins };
+  return { from: a, to: b, fromOffset: from, toOffset: to, text: st.code.slice(from, to), code: st.code, fromLineText: st.code.slice(ls, ls + lineLen(st, a.line)), origins: st.origins };
+}
+
+/** 这一栏代码里 [start, end) 对应的文字范围（跨行时按行分段；被折叠的行跳过）。两栏互相定位时高亮用 */
+export function paneRanges(pre: HTMLPreElement, start: number, end: number): Range[] {
+  const st = states.get(pre);
+  if (!st || st.code === null || end <= start) return [];
+  const out: Range[] = [];
+  const la = lineAtOffset(st, start);
+  const lb = lineAtOffset(st, Math.max(start, end - 1));
+  for (let ln = la; ln <= lb && ln - la < 400; ln++) {
+    const a = ln === la ? start - st.starts[ln] : 0;
+    const b = ln === lb ? end - st.starts[ln] : lineLen(st, ln);
+    if (b <= a) continue;
+    const s1 = domFromPos(st, ln, a);
+    const e1 = domFromPos(st, ln, b);
+    if (!s1 || !e1) continue;
+    const r = document.createRange();
+    r.setStart(s1.node, s1.offset);
+    r.setEnd(e1.node, e1.offset);
+    out.push(r);
+  }
+  return out;
+}
+
+/** 这一栏代码里偏移所在的行 */
+export function paneLineAt(pre: HTMLPreElement, offset: number): number {
+  const st = states.get(pre);
+  return st && st.code !== null ? lineAtOffset(st, offset) : -1;
 }
 
 /** 这一栏现在显示的代码（还没渲染代码时为 null）：跳转到别的脚本时用来等左栏换好 */

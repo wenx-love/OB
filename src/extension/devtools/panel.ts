@@ -7,7 +7,7 @@
  * Phase 2: 自动发现 OB 解码函数（通过 CDP Debugger.scriptParsed）
  */
 import { type CandidateDecoder, type DiscoveryResult } from '../../core/decoder-discovery.js';
-import { codeRendered, activeBraces, refreshBraceHighlight, revealLine, foldState, allSelectedPane, paneSelection, paneCodeText, refreshGutterMarks } from './code-reading.js';
+import { codeRendered, activeBraces, refreshBraceHighlight, revealLine, foldState, allSelectedPane, paneSelection, paneCodeText, refreshGutterMarks, paneRanges, paneLineAt } from './code-reading.js';
 import { computeCapturePlan } from '../../core/capture-plan.js';
 import { parseCode } from '../../core/parser.js';
 import './layout.js';
@@ -23,6 +23,7 @@ import { highlightLines, highlightLinesFrom, HIGHLIGHT_START } from './highlight
 import { startDrag } from './drag-shield.js';
 import { recordFieldObservations, observedConstantFields, fieldValueText, type FieldObservation, type ObservedField } from '../../core/observed-fields.js';
 import type { LoadStability } from '../../core/restored-view.js';
+import { mapRange } from '../../core/pos-map.js';
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
 import { DecoderAnalysisClient, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { makeScope, type ScopeSummary } from '../debugger/capture-scope.js';
@@ -238,9 +239,16 @@ sandboxEl.src = 'sandbox.html';
 document.body.appendChild(sandboxEl);
 
 let sandboxReady = false;
+/**
+ * 2026-12-01：沙箱页加载好之前发过去的请求会丢（它还没开始听消息），面板会一直「处理中」到 5 分钟超时。
+ * 验收里两次「第一次点还原右栏没出来」就是这个：刚打开面板、机器忙时点「还原」。所有请求等它报告就绪再发
+ */
+let sandboxReadyResolve: () => void = () => {};
+const sandboxReadyP = new Promise<void>((r) => { sandboxReadyResolve = r; });
 window.addEventListener('message', (e) => {
-  if (e.data && e.data.type === 'sandbox-ready') {
+  if (e.data && e.data.type === 'sandbox-ready' && e.source === sandboxEl.contentWindow) {
     sandboxReady = true;
+    sandboxReadyResolve();
     setStatus('就绪');
   }
 });
@@ -537,6 +545,8 @@ async function refreshRestoredViewInner(script: Script, seq: number, rt?: Runtim
   const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url) });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
+  if (view.posMap) restoredPosOf.set(script, view.posMap);
+  if (view.posExtend) restoredExtendOf.set(script, view.posExtend);
   decodedSpansOf.set(script, runtime.dry ? runtime.dry.candidates.filter((c) => c.scriptId === runtime.script.scriptId).map((c) => ({ start: c.start, end: c.end, text: c.replacement })) : []);
   (script as any)._recoveredOrigins = view.lineOrigins;
   (script as any)._semanticRenames = view.semanticRenames ?? [];
@@ -605,6 +615,7 @@ btnRecover.addEventListener('click', async () => {
     setStatus(`${head} (${(performance.now() - t0).toFixed(0)}ms) — 运行时替换 ${runtimeN} 处，静态化简 ${view.changes.length - runtimeN} 处${rt.note ? '；' + rt.note : ''}`);
   } catch (err: any) {
     setStatus(`❌ ${shortUrl(script.url)} 还原失败: ${err.message}`);
+    rtLog('warn', '还原失败：' + shortUrl(script.url) + '：' + String(err?.message ?? err));
     if (activeScript === script && typeof script.recovered !== 'string') codeRecovered.textContent = `错误:\n${err.message}`;
   } finally {
     btnRecover.disabled = false;
@@ -711,7 +722,8 @@ reportScopeEl?.addEventListener('change', () => { transformListEl.scrollTop = 0;
 // ── Sandbox 通信 ──
 
 function callSandbox(method: string, params: any): Promise<any> {
-  return new Promise((resolve, reject) => {
+  const ready = sandboxReady ? Promise.resolve() : Promise.race([sandboxReadyP, new Promise<void>((_, rej) => setTimeout(() => rej(new Error('沙箱页 20 秒内没有加载好（请关掉 DevTools 再打开）')), 20000))]);
+  return ready.then(() => new Promise((resolve, reject) => {
     if (!sandboxEl.contentWindow) {
       reject(new Error('Sandbox not loaded'));
       return;
@@ -726,7 +738,7 @@ function callSandbox(method: string, params: any): Promise<any> {
       else resolve(e.data.result);
     };
     sandboxEl.contentWindow!.postMessage({ method, params }, '*', [ch.port2]);
-  });
+  }));
 }
 
 /** 等 sandbox ready 后再格式化原始代码 */
@@ -735,6 +747,7 @@ function formatOriginal(script: Script): void {
     callSandbox('format', { code: script.source }).then((res: any) => {
       (script as any)._formatted = res.code;
       (script as any)._formattedOrigins = Array.isArray(res.lineOrigins) ? res.lineOrigins : undefined;
+      if (res.posMap) formattedPosOf.set(script, res.posMap);
       if (activeScript === script) {
         renderCodeWithLineNumbers(codeOriginal, res.code, { key: script.url + '|orig', origins: (script as any)._formattedOrigins ?? null });
         statsOriginal.textContent = `${formatBytes(res.code.length)} (已格式化)`;
@@ -1330,6 +1343,43 @@ function decorateInline(): void {
   }
 }
 
+/**
+ * 2026-12-01 用户：「点击黄色高亮显示的这些函数要用主题，然后前面的这些变量加粗，这样可以分清楚」。
+ * 一行：变量名加粗（「（原名 …）」淡一点）＝ 值按代码栏配色；函数先按原样上色，格式化好了换成分行的写法
+ */
+function constRow(c: { name: string; full: string }): HTMLElement {
+  const d = document.createElement('div');
+  d.className = 'const-full-row';
+  if (c.name === '分支') { d.textContent = '⑂ ' + c.full; return d; }
+  const k = c.name.indexOf('（');
+  const nm = document.createElement('b');
+  nm.className = 'const-full-name';
+  nm.textContent = k > 0 ? c.name.slice(0, k) : c.name;
+  d.appendChild(nm);
+  if (k > 0) { const o = document.createElement('span'); o.className = 'const-full-orig'; o.textContent = c.name.slice(k); d.appendChild(o); }
+  d.appendChild(document.createTextNode(' = '));
+  const val = document.createElement('span');
+  val.className = 'const-full-val';
+  showCodeValue(val, c.full);
+  d.appendChild(val);
+  return d;
+}
+/** 值按代码栏配色显示；是函数时（完整的，没被截断）在沙箱里格式化后换成分行的写法 */
+function showCodeValue(el: HTMLElement, text: string, onFormatted?: () => void): void {
+  const show = (code: string) => { el.innerHTML = highlightLines(code.split('\n')).join('\n'); };
+  const isFn = /^(async\s+)?function\b|^class\b|^\(?[\w$,\s]*\)?\s*=>/.test(text) && !text.endsWith('…');
+  const hit = isFn ? fnFormatCache.get(text) : undefined;
+  show(hit ?? text);
+  if (!isFn || hit !== undefined) return;
+  void callSandbox('format', { code: 'var __ob_fn__ = ' + text + ';' }).then((res: any) => {
+    const c = String(res?.code ?? '');
+    if (!c.startsWith('var __ob_fn__ = ')) { fnFormatCache.set(text, text); return; }
+    const code = c.slice('var __ob_fn__ = '.length).replace(/;\s*$/, '');
+    fnFormatCache.set(text, code);
+    if (el.isConnected) { show(code); onFormatted?.(); }
+  }).catch(() => { fnFormatCache.set(text, text); });
+}
+
 // 点行尾的定值说明：在这一行上方弹出完整的值（可选中复制）；点别处或 Esc 关闭
 const constPop = document.createElement('div');
 constPop.className = 'const-full';
@@ -1346,7 +1396,7 @@ for (const pre of [codeOriginal, codeRecovered]) {
     const td = mk?.closest('td.line-code');
     const list = td ? inlineItemsOfTd.get(td) : undefined;
     if (!mk || !td || !list || !list.length) return;
-    constPop.replaceChildren(...list.map((c) => { const d = document.createElement('div'); d.className = 'const-full-row'; d.textContent = c.name === '分支' ? '⑂ ' + c.full : c.name + ' = ' + c.full; return d; }));
+    constPop.replaceChildren(...list.map((c) => constRow(c)));
     constPop.hidden = false;
     const rr = mk.getBoundingClientRect();
     const w = Math.min(window.innerWidth - 16, 640);
@@ -1363,6 +1413,26 @@ for (const pre of [codeOriginal, codeRecovered]) {
 // 已解码的调用先换成值；求什么、在哪一帧求见 selection-eval.ts。没暂停时不显示 ──
 /** 右栏用的已验证替换（原文 [start, end) → 值的写法），不写进缓存 */
 const decodedSpansOf = new WeakMap<Script, { start: number; end: number; text: string }[]>();
+/** 位置映射 [生成代码偏移, 原文偏移, …]：还原后代码（还原视图给出）、格式化后的原文（格式化时给出）。两栏互相定位用，不写进缓存 */
+const restoredPosOf = new WeakMap<Script, Int32Array>();
+const formattedPosOf = new WeakMap<Script, Int32Array>();
+/** 还原视图里代入的值在原文里换掉的整段 [起点, 终点, …] */
+const restoredExtendOf = new WeakMap<Script, Int32Array>();
+/** 原文里解码调用的起点 → 终点（右栏的解码值对回整个调用） */
+const decodedExtendCache = new WeakMap<object, Map<number, number>>();
+function decodedExtendOf(sc: Script): Map<number, number> | undefined {
+  const spans = decodedSpansOf.get(sc);
+  const ext = restoredExtendOf.get(sc);
+  const key: object | undefined = spans ?? ext;
+  if (!key) return undefined;
+  let m = decodedExtendCache.get(key);
+  if (!m) {
+    m = new Map((spans ?? []).map((x) => [x.start, x.end]));
+    if (ext) for (let i = 0; i < ext.length; i += 2) if (!m.has(ext[i]) || m.get(ext[i])! < ext[i + 1]) m.set(ext[i], ext[i + 1]);
+    decodedExtendCache.set(key, m);
+  }
+  return m;
+}
 const selTip = document.createElement('div');
 selTip.className = 'sel-eval-tip';
 selTip.hidden = true;
@@ -1370,14 +1440,36 @@ document.body.appendChild(selTip);
 /** 暂停或继续一次加一：换了暂停，之前的结果作废 */
 let selPauseGen = 0;
 type FnLoc = { scriptId: string; lineNumber: number; columnNumber: number };
-let selEval: { key: string; done: boolean; ok: boolean; text: string; fn?: FnLoc } | null = null;
+let selEval: { key: string; done: boolean; ok: boolean; text: string; fn?: FnLoc; fnSource?: string } | null = null;
+/** 提示框的锚点（选区第一段与最后一段的位置）：内容变了（函数代码格式化完）重新摆放时用 */
+let selAnchor: { first: DOMRect; last: DOMRect } | null = null;
+/** 设置「悬停显示位置」（2026-12-01 用户）：above 上方（默认）、below 下方、auto 哪边空间大放哪边 */
+const TIP_POS_KEY = 'ob_recover_tip_pos';
+const tipPosSel = document.getElementById('opt-tip-pos') as HTMLSelectElement | null;
+if (tipPosSel) tipPosSel.value = localStorage.getItem(TIP_POS_KEY) || 'above';
+tipPosSel?.addEventListener('change', () => localStorage.setItem(TIP_POS_KEY, tipPosSel.value));
+function tipPos(): 'above' | 'below' | 'auto' { const v = tipPosSel?.value || localStorage.getItem(TIP_POS_KEY) || 'above'; return v === 'below' || v === 'auto' ? v : 'above'; }
+/** 函数代码格式化后的结果（按源码缓存） */
+const fnFormatCache = new Map<string, string>();
 let selEvalTimer: ReturnType<typeof setTimeout> | null = null;
 let selMouse: { x: number; y: number } | null = null;
 
-/** 左栏的选区换成原文里的查找范围：左栏显示原文时是准确位置；显示格式化后的原文时，按行对应的原文偏移圈出范围 */
-function leftSelectionRequest(): { key: string; req: { text: string; approxStart: number; windowStart: number; windowEnd: number } } | null {
+/**
+ * 选区换成原文里的查找范围。左栏：显示原文时是准确位置；显示格式化后的原文时，按行对应的原文偏移圈出范围。
+ * 2026-12-01 用户：「在还原后的代码这里选中后悬停也要和原始代码那里一样」。右栏（解码、改过名）：按位置映射对回原文的那一段
+ * （"post" → _0x37c213.method、config → _0x37c213），在暂停帧里求的是原文
+ */
+function selectionRequest(): { key: string; req: { text: string; approxStart: number; windowStart: number; windowEnd: number } } | null {
   const sc = activeScript;
   if (!sc) return null;
+  if (!paneSelection(codeOriginal)) {
+    const rs = paneSelection(codeRecovered);
+    if (!rs || rs.text.trim() === '' || rs.text.length > 4000) return null;
+    const r = selectionOriginalRange(codeRecovered);
+    if (!r || r.e <= r.s || r.e - r.s > 4000) return null;
+    const req = { text: sc.source.slice(r.s, r.e), approxStart: r.s, windowStart: r.s, windowEnd: r.e };
+    return { key: 'R|' + sc.url + '|' + selPauseGen + '|' + r.s + '|' + r.e, req };
+  }
   const sel = paneSelection(codeOriginal);
   if (!sel || sel.text.trim() === '' || sel.text.length > 4000) return null;
   const origins = sel.origins;
@@ -1410,14 +1502,14 @@ function scheduleSelEval(): void {
 
 async function runSelEval(): Promise<void> {
   const sc = activeScript;
-  const r = leftSelectionRequest();
+  const r = selectionRequest();
   if (!sc || !r || !manualPanel) { hideSelTip(); return; }
   if (selEval && selEval.key === r.key) { maybeShowSelTip(); return; }
   hideSelTip();
   const mine = { key: r.key, done: false, ok: false, text: '' } as NonNullable<typeof selEval>;
   selEval = mine;
   maybeShowSelTip();
-  let res: { ok: boolean; text: string; functionLocation?: FnLoc } | null = null;
+  let res: { ok: boolean; text: string; functionLocation?: FnLoc; functionSource?: string } | null = null;
   try {
     res = await manualPanel.evaluateSelection({ url: sc.url, source: sc.source, scriptId: sc.scriptId }, r.req, decodedSpansOf.get(sc) ?? []);
   } catch (e: any) {
@@ -1429,8 +1521,9 @@ async function runSelEval(): Promise<void> {
   mine.ok = res.ok;
   mine.text = res.text;
   mine.fn = res.functionLocation;
+  mine.fnSource = (res as any).functionSource;
   // 已经显示着「求值中…」就原地换成结果（位置不动）；还没显示就等鼠标停到选区上
-  if (!selTip.hidden) renderSelTip(); else maybeShowSelTip();
+  if (!selTip.hidden) { renderSelTip(); positionSelTip(); } else maybeShowSelTip();
 }
 
 /** 鼠标在选区上 */
@@ -1438,7 +1531,7 @@ function mouseOnSelection(x: number, y: number): boolean {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
   const range = sel.getRangeAt(0);
-  if (!codeOriginal.contains(range.commonAncestorContainer)) return false;
+  if (!codeOriginal.contains(range.commonAncestorContainer) && !codeRecovered.contains(range.commonAncestorContainer)) return false;
   for (const rc of Array.from(range.getClientRects())) if (x >= rc.left - 2 && x <= rc.right + 2 && y >= rc.top - 2 && y <= rc.bottom + 2) return true;
   return false;
 }
@@ -1450,10 +1543,19 @@ function hideSelTip(): void {
 /** 提示框里的内容：只有值（不能求值时是原因）、复制、函数的「跳到定义」 */
 function renderSelTip(): void {
   if (!selEval) return;
-  const body = document.createElement('div');
-  body.className = 'sel-eval-body' + (selEval.done && !selEval.ok ? ' sel-eval-err' : '');
-  const t = selEval.done ? selEval.text : '求值中…';
-  body.textContent = t.length > 4000 ? t.slice(0, 4000) + '…' : t;
+  let body: HTMLElement;
+  const fnSrc = selEval.done && selEval.ok ? selEval.fnSource : undefined;
+  if (fnSrc) {
+    // 2026-12-01 用户：悬停显示的是函数时，代码按代码栏的配色显示（先按原样上色，格式化好了再换成格式化的）
+    body = document.createElement('pre');
+    body.className = 'sel-eval-code';
+    showCodeValue(body, fnSrc, positionSelTip);
+  } else {
+    body = document.createElement('div');
+    body.className = 'sel-eval-body' + (selEval.done && !selEval.ok ? ' sel-eval-err' : '');
+    const t = selEval.done ? selEval.text : '求值中…';
+    body.textContent = t.length > 4000 ? t.slice(0, 4000) + '…' : t;
+  }
   const kids: HTMLElement[] = [body];
   if (selEval.done && selEval.ok) {
     const bar = document.createElement('div');
@@ -1461,7 +1563,7 @@ function renderSelTip(): void {
     const copy = document.createElement('button');
     copy.className = 'btn btn-sm';
     copy.textContent = '复制';
-    const text = selEval.text;
+    const text = fnSrc ?? selEval.text;
     copy.addEventListener('click', () => { void navigator.clipboard.writeText(text).then(() => { copy.textContent = '已复制'; }, () => { copy.textContent = '复制失败'; }); });
     bar.appendChild(copy);
     const fn = selEval.fn;
@@ -1490,25 +1592,42 @@ function maybeShowSelTip(): void {
   const sel = window.getSelection();
   const rects = sel && sel.rangeCount ? Array.from(sel.getRangeAt(0).getClientRects()) : [];
   if (!rects.length) return;
+  selAnchor = { first: rects[0], last: rects[rects.length - 1] };
   selTip.hidden = false;
-  const w = Math.min(window.innerWidth - 16, 560);
-  selTip.style.maxWidth = w + 'px';
-  const first = rects[0];
-  const last = rects[rects.length - 1];
-  const tr = selTip.getBoundingClientRect();
-  selTip.style.left = Math.max(8, Math.min(first.left, window.innerWidth - tr.width - 8)) + 'px';
-  const below = last.bottom + 4;
-  selTip.style.top = (below + tr.height > window.innerHeight - 8 ? Math.max(8, first.top - tr.height - 4) : below) + 'px';
+  positionSelTip();
 }
 
-codeOriginal.addEventListener('mouseup', () => scheduleSelEval());
-codeOriginal.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') scheduleSelEval(); });
-codeOriginal.addEventListener('mousemove', (e) => {
-  selMouse = { x: e.clientX, y: e.clientY };
-  if (selEval && selTip.hidden) maybeShowSelTip();
-});
-codeOriginal.addEventListener('mouseleave', () => { selMouse = null; });
-codeOriginal.addEventListener('scroll', hideSelTip, { passive: true });
+/** 按设置摆在选区上方 / 下方 / 空间大的一边；放不下就放另一边，都放不下贴着窗口边 */
+function positionSelTip(): void {
+  const a = selAnchor;
+  if (!a || selTip.hidden) return;
+  const w = Math.min(window.innerWidth - 16, 640);
+  selTip.style.maxWidth = w + 'px';
+  const tr = selTip.getBoundingClientRect();
+  selTip.style.left = Math.max(8, Math.min(a.first.left, window.innerWidth - tr.width - 8)) + 'px';
+  const h = tr.height;
+  const aboveTop = a.first.top - h - 4;
+  const belowTop = a.last.bottom + 4;
+  const spaceAbove = a.first.top - 4 - 8;
+  const spaceBelow = window.innerHeight - 8 - (a.last.bottom + 4);
+  const mode = tipPos();
+  let top: number;
+  if (mode === 'auto') top = spaceAbove >= spaceBelow ? (h <= spaceAbove ? aboveTop : 8) : (h <= spaceBelow ? belowTop : Math.max(8, window.innerHeight - 8 - h));
+  else if (mode === 'below') top = h <= spaceBelow ? belowTop : h <= spaceAbove ? aboveTop : Math.max(8, window.innerHeight - 8 - h);
+  else top = h <= spaceAbove ? aboveTop : h <= spaceBelow ? belowTop : 8;
+  selTip.style.top = Math.max(8, top) + 'px';
+}
+
+for (const pane of [codeOriginal, codeRecovered]) {
+  pane.addEventListener('mouseup', () => scheduleSelEval());
+  pane.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') scheduleSelEval(); });
+  pane.addEventListener('mousemove', (e) => {
+    selMouse = { x: e.clientX, y: e.clientY };
+    if (selEval && selTip.hidden) maybeShowSelTip();
+  });
+  pane.addEventListener('mouseleave', () => { selMouse = null; });
+  pane.addEventListener('scroll', hideSelTip, { passive: true });
+}
 // 点提示框外面：关掉（点在提示框里不关，好选中文字、点按钮）
 document.addEventListener('mousedown', (e) => { if (!selTip.hidden && !selTip.contains(e.target as Node)) hideSelTip(); }, true);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideSelTip(); });
@@ -1517,15 +1636,15 @@ document.addEventListener('selectionchange', () => {
   if (!selEval) return;
   const ds = window.getSelection();
   if (ds && ds.anchorNode && selTip.contains(ds.anchorNode)) return;
-  const r = leftSelectionRequest();
+  const r = selectionRequest();
   if (!r || r.key !== selEval.key) { selEval = null; hideSelTip(); }
 });
 function selEvalPauseChanged(): void {
   selPauseGen++;
   selEval = null;
   hideSelTip();
-  // 停在断点时左栏已有选区：直接求
-  if (paneSelection(codeOriginal)) scheduleSelEval();
+  // 停在断点时已有选区：直接求
+  if (paneSelection(codeOriginal) || paneSelection(codeRecovered)) scheduleSelEval();
 }
 
 // ── 跳到函数定义、回到断点（2026-12-01 用户：「悬停发现是个函数，点击一下就定位到那个函数那边，然后通过点击手动断点来回到断点的位置」）──
@@ -1558,7 +1677,7 @@ function flashRow(pre: HTMLPreElement, line: number, sticky = false): boolean {
 }
 // 在代码栏里按下鼠标：清掉这一栏的定位高亮
 for (const pre of [codeOriginal, codeRecovered]) {
-  pre.addEventListener('mousedown', () => { pre.querySelectorAll('tr.code-row.jump-line').forEach((r) => r.classList.remove('jump-line')); });
+  pre.addEventListener('mousedown', () => { pre.querySelectorAll('tr.code-row.jump-line').forEach((r) => r.classList.remove('jump-line')); clearLocate(pre); });
 }
 /** 定位到函数定义：在别的脚本里就先切过去，等左栏换好再滚。返回不能跳的原因（能跳返回空字符串） */
 async function jumpToFunction(loc: FnLoc): Promise<string> {
@@ -1577,6 +1696,7 @@ async function jumpToFunction(loc: FnLoc): Promise<string> {
     const ok = await waitUntil(() => activeScript === sc && paneCodeText(codeOriginal) === ((sc as any)._formatted ?? sc.source), 20000);
     if (!ok) return '脚本还在加载，稍后再点一次';
   }
+  await ensurePaneVisible(codeOriginal);
   const r = revealOffset(sc, offset);
   return r.left || r.right ? '' : '没能在两栏里找到这一行';
 }
@@ -2479,6 +2599,68 @@ function selectionToOriginal(pre: HTMLPreElement): { sc: Script; offset: number;
   return hit >= 0 ? { sc, offset: hit, exact: true } : { sc, offset: near, exact: false };
 }
 
+/**
+ * 2026-12-01：选区在原文里的范围 [s, e)。左栏显示原文：就是选区；格式化后的原文、右栏：按位置映射（posMap）对回原文——
+ * 选区里每个有位置的记号对回原文，取最前到最后一个记号的末尾、补齐括号；右栏的解码值对回整个解码调用。没有映射时退回按文字比对
+ */
+function selectionOriginalRange(pre: HTMLPreElement): { sc: Script; s: number; e: number; exact: boolean } | null {
+  const sc = activeScript;
+  if (!sc) return null;
+  const sel = paneSelection(pre);
+  if (!sel || !sel.text.trim()) return null;
+  const lead = sel.text.length - sel.text.trimStart().length;
+  const trail = sel.text.length - sel.text.trimEnd().length;
+  const fs0 = sel.fromOffset + lead;
+  const fe0 = sel.toOffset - trail;
+  if (pre === codeOriginal && sel.code === sc.source) return { sc, s: fs0, e: fe0, exact: true };
+  const pm = pre === codeOriginal ? formattedPosOf.get(sc) : restoredPosOf.get(sc);
+  const current = pre === codeOriginal ? sel.code === (sc as any)._formatted : sel.code === sc.recovered;
+  if (pm && current) {
+    const r = mapRange(pm, 'gen-to-input', fs0, fe0, sc.source, pre === codeRecovered ? decodedExtendOf(sc) : undefined);
+    if (r) return { sc, s: r.start, e: r.end, exact: r.exact };
+  }
+  const o = selectionToOriginal(pre);
+  return o ? { sc, s: o.offset, e: o.offset + Math.max(1, fe0 - fs0), exact: false } : null;
+}
+
+/** 原文 [s, e) 在某一栏代码里的范围（左栏显示原文时就是它；否则按这一栏的位置映射）；对不上返回 null */
+function originalRangeInPane(to: HTMLPreElement, sc: Script, s: number, e: number): { start: number; end: number; exact: boolean } | null {
+  const code = paneCodeText(to);
+  if (code === null) return null;
+  if (to === codeOriginal && code === sc.source) return { start: s, end: e, exact: true };
+  const pm = to === codeOriginal ? formattedPosOf.get(sc) : restoredPosOf.get(sc);
+  const current = to === codeOriginal ? code === (sc as any)._formatted : code === sc.recovered;
+  if (!pm || !current) return null;
+  return mapRange(pm, 'input-to-gen', s, e, code);
+}
+
+/** 两栏互相定位：把对上的那一段高亮（黄色，点这一栏时消失），横向看不到时滚到中间 */
+const LOCATE_HL = 'ob-locate';
+let locatePane: HTMLPreElement | null = null;
+function markLocate(pre: HTMLPreElement, start: number, end: number): boolean {
+  const reg = (globalThis as any).CSS?.highlights;
+  const HighlightCtor = (globalThis as any).Highlight;
+  const ranges = paneRanges(pre, start, end);
+  if (!ranges.length) return false;
+  if (reg && HighlightCtor) {
+    reg.set(LOCATE_HL, new HighlightCtor(...ranges.map((r) => new StaticRange({ startContainer: r.startContainer, startOffset: r.startOffset, endContainer: r.endContainer, endOffset: r.endOffset }))));
+    locatePane = pre;
+  }
+  const rect = ranges[0].getBoundingClientRect();
+  const pr = pre.getBoundingClientRect();
+  const gutter = (pre.querySelector('td.line-num') as HTMLElement | null)?.getBoundingClientRect().width ?? 0;
+  const left = pr.left + gutter;
+  if (rect.width > 0 && (rect.left < left || rect.right > pr.left + pre.clientWidth)) {
+    pre.scrollLeft += (rect.left + rect.width / 2) - (left + (pre.clientWidth - gutter) / 2);
+  }
+  return true;
+}
+function clearLocate(pre?: HTMLPreElement): void {
+  if (pre && locatePane !== pre) return;
+  (globalThis as any).CSS?.highlights?.delete(LOCATE_HL);
+  locatePane = null;
+}
+
 /** 在 DevTools 的「源代码」面板里打开脚本并滚到这个原文偏移（行号、列号从 0 开始；内联脚本加上它在页面里的起点） */
 function openInSources(sc: Script, offset: number, exact: boolean): void {
   const starts = lineStartOffsets(sc.source);
@@ -2507,66 +2689,50 @@ ctxLocate.addEventListener('click', () => {
   contextMenu.classList.remove('visible');
   const pre = ctxPane;
   if (!pre) return;
-  const r = selectionToOriginal(pre);
+  const r = selectionOriginalRange(pre);
   if (!r) { setStatus('没能把选中的位置对应到原文'); return; }
-  openInSources(r.sc, r.offset, r.exact);
+  openInSources(r.sc, r.s, r.exact);
 });
 /**
  * 两栏之间互相定位（2026-12-01 用户）：选区起点换成原文偏移（selectionToOriginal），再按目标栏的「行 → 原文偏移」表找到那一行，
  * 滚到中间、整行高亮（点这一栏时消失）；选中的文字在那一行（或往下几行）里出现时，把它选中，看得出对上的是哪一段
  */
-function locateInOtherPane(from: HTMLPreElement): void {
-  const sel = paneSelection(from);
-  const r = selectionToOriginal(from);
-  if (!r || !sel) { setStatus('没能把选中的位置对应到原文'); return; }
+/**
+ * 单栏布局（两栏放不下时只显示一栏、上面有标签切换）里目标栏可能看不见：先切过去，等两帧让布局与切换自带的对齐做完，再定位。
+ * 2026-12-01 验收：面板窄时「定位到还原后代码」把行高亮了、却停在原始代码那一栏
+ */
+async function ensurePaneVisible(pre: HTMLPreElement): Promise<void> {
+  const panels = document.getElementById('code-panels');
+  if (!panels || pre.clientHeight > 0) return;
+  const id = pre === codeOriginal ? 'original' : 'recovered';
+  if (panels.dataset.layout === 'tabs') (document.querySelector(`.ed-tab[data-target='${id}']`) as HTMLElement | null)?.click();
+  await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+}
+
+async function locateInOtherPane(from: HTMLPreElement): Promise<void> {
+  const r = selectionOriginalRange(from);
+  if (!r) { setStatus('没能把选中的位置对应到原文'); return; }
   const sc = r.sc as any;
   const to = from === codeOriginal ? codeRecovered : codeOriginal;
-  let line = -1;
-  if (to === codeRecovered) {
-    if (typeof sc.recovered !== 'string') { setStatus('还没有还原后的代码：先点「还原」或在断点处自动解码'); return; }
-    line = lineForOffset(sc._recoveredOrigins, r.offset);
-  } else line = sc._formatted ? lineForOffset(sc._formattedOrigins, r.offset) : lineForOffset(lineStartOffsets(sc.source), r.offset);
-  if (line < 0 || !flashRow(to, line, true)) { setStatus('没能在' + (to === codeRecovered ? '还原后代码' : '原始代码') + '里找到对应的行'); return; }
-  // 选中的文字（去掉首尾空白）在目标行或往下 5 行里出现：选中它
-  const want = sel.text.trim();
-  if (want && !want.includes('\n')) {
-    for (let ln = line; ln <= line + 5; ln++) {
-      const row = to.querySelector<HTMLTableRowElement>(`tr.code-row[data-ln="${ln}"]`);
-      const td = row?.cells[1];
-      if (!td) continue;
-      const i = (td.textContent || '').indexOf(want);
-      if (i < 0) continue;
-      const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
-      let pos = 0;
-      let sN: Text | null = null, sO = 0, eN: Text | null = null, eO = 0;
-      for (let n = w.nextNode() as Text | null; n; n = w.nextNode() as Text | null) {
-        const L = n.data.length;
-        if (!sN && i < pos + L) { sN = n; sO = i - pos; }
-        if (!eN && i + want.length <= pos + L) { eN = n; eO = i + want.length - pos; }
-        pos += L;
-        if (eN) break;
-      }
-      if (sN && eN) {
-        const range = document.createRange();
-        range.setStart(sN, sO);
-        range.setEnd(eN, eO);
-        const ds = window.getSelection();
-        ds?.removeAllRanges();
-        ds?.addRange(range);
-        to.focus({ preventScroll: true });
-      }
-      break;
-    }
-  }
-  setStatus('已在' + (to === codeRecovered ? '还原后代码' : '原始代码') + '定位到第 ' + (line + 1) + ' 行' + (r.exact ? '' : '（按这一行对应的原文位置）'));
+  const toName = to === codeRecovered ? '还原后代码' : '原始代码';
+  if (to === codeRecovered && typeof sc.recovered !== 'string') { setStatus('还没有还原后的代码：先点「还原」或在断点处自动解码'); return; }
+  await ensurePaneVisible(to);
+  // 2026-12-01 用户：「定位到的代码一整行蓝色亮一下做的很好，然后高亮一下选中的解码或者原始代码的位置并显示在中间」
+  const range = originalRangeInPane(to, r.sc, r.s, r.e);
+  let line = range ? paneLineAt(to, range.start) : -1;
+  if (line < 0) line = to === codeRecovered ? lineForOffset(sc._recoveredOrigins, r.s) : sc._formatted ? lineForOffset(sc._formattedOrigins, r.s) : lineForOffset(lineStartOffsets(sc.source), r.s);
+  if (line < 0 || !flashRow(to, line, true)) { setStatus('没能在' + toName + '里找到对应的行'); return; }
+  clearLocate();
+  const marked = !!range && markLocate(to, range.start, range.end);
+  setStatus('已在' + toName + '定位到第 ' + (line + 1) + ' 行' + (marked ? (r.exact && range!.exact ? '，对应的代码已高亮' : '，高亮的是包含它的那一段') : '（按这一行对应的原文位置）'));
 }
 ctxToRecovered.addEventListener('click', () => {
   contextMenu.classList.remove('visible');
-  if (ctxPane === codeOriginal && !ctxToRecovered.classList.contains('disabled')) locateInOtherPane(codeOriginal);
+  if (ctxPane === codeOriginal && !ctxToRecovered.classList.contains('disabled')) void locateInOtherPane(codeOriginal);
 });
 ctxToOriginal.addEventListener('click', () => {
   contextMenu.classList.remove('visible');
-  if (ctxPane === codeRecovered) locateInOtherPane(codeRecovered);
+  if (ctxPane === codeRecovered) void locateInOtherPane(codeRecovered);
 });
 
 ctxCopy.addEventListener('click', () => {

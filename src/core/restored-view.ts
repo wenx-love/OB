@@ -38,7 +38,7 @@ import {
 import { inlineReadOnlyObjects, type ObjectRejection } from './transforms/read-only-objects.js';
 import type { File } from '@babel/types';
 import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from './eval-annotate.js';
-import { applySemanticNames, moveNotesToLineEnd, type SemanticPlanItem } from './semantic-names.js';
+import { applySemanticNames, moveNotesToLineEndMapped, type SemanticPlanItem } from './semantic-names.js';
 import { apiRoleNames, isFixedBinding } from './api-roles.js';
 import { applyReadableNames } from './readable-names.js';
 import { fieldValueText, type ObservedField } from './observed-fields.js';
@@ -100,6 +100,10 @@ export interface RestoredView {
    * 展开的调度语句保留原节点，所以被移动的语句也能对回原文。用于把断点等原文位置对到右栏的行。
    */
   lineOrigins: number[];
+  /** 2026-12-01：位置映射，成对排列 [还原后代码偏移, 原文偏移, …]（按还原后代码的顺序；每个能准确对回原文的节点起点一对） */
+  posMap: Int32Array;
+  /** 代入的值（定值、断点字段、折叠结果）在原文里换掉的整段：[原文起点, 原文终点, …]；从右栏对回左栏时把这一段整个算进来 */
+  posExtend: Int32Array;
   excludedRules: { rule: string; reason: string }[];
   passes: number;
   /** Phase 5：右栏里实际改了名的变量（面板据此把右栏的新名字对回断点时读到的原名） */
@@ -130,6 +134,7 @@ export const EXCLUDED_RULES: { rule: string; reason: string }[] = [
 ];
 
 const MAX_PASSES = 10;
+
 
 /** 静态变换的原始记录：派生源码中的起止偏移（节点由前一步生成时取最近有位置的祖先，并标记 inexact） */
 interface RawChange {
@@ -272,6 +277,12 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   // 函数声明会被提升、可能在赋值前就被调用，里面的读取不换），以及同一函数里声明语句之后的。值过长（>120 字符）不换
   // 2026-11-30 用户：「跟之前 key 的值和 iv 的值一样，就直接替换，如果太长就省略号」。长值也直接写成字面量，不再单独声明 const；
   // 右栏显示时太长的字符串用省略号收起（点一下展开，复制仍是完整的值，见 highlight.ts 的 tk-long）
+  // 2026-12-01：代入的值沿用被换掉的节点在派生源码里的位置（生成代码的位置映射里能对回原文），并记下被换掉的整段（只有起点的映射不知道它多长）
+  const locSpans: number[] = [];
+  const keepLoc = <T extends t.Node>(n: T, from: t.Node): T => {
+    if (typeof from.start === 'number' && typeof from.end === 'number' && n.start == null) { n.start = from.start; n.end = from.end; n.loc = from.loc; locSpans.push(from.start, from.end); }
+    return n;
+  };
   const fixedApplied: { declStart: number; name: string; count: number }[] = [];
   /** 读到了值、但按来源不换的定值（原因写在声明后面与转换报告里） */
   const fixedHeld: { declStart: number; name: string; why: string }[] = [];
@@ -287,7 +298,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   const foldReplaced = () => {
     const recs: NonNullable<ReturnType<typeof foldAround>>[] = [];
     for (const np of replacedLiterals.splice(0)) {
-      const rec = foldAround(np, (n) => generate(n as any, { compact: false, comments: false }).code);
+      const rec = foldAround(np, (n) => generate(n as any, { compact: false, comments: false }).code, (a, b) => locSpans.push(a, b));
       if (!rec) continue;
       // 同一个条件分几次折完（!false && 2 != 0 → 2 != 0，再 2 != 0 → true）：并成一条
       const prev = recs.find((x) => x.after === rec.before);
@@ -359,7 +370,9 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
                 safe = !top.isFunctionDeclaration() && afterDecl(top);
               } else safe = afterDecl(r) && !r.findParent((x: any) => x.isLoop() && (x.node.start as number) < declEnd);
               if (!safe) continue;
-              const [np] = r.replaceWith(literal()) as any[];
+              const lit = literal();
+              keepLoc(lit, rn);
+              const [np] = r.replaceWith(lit) as any[];
               if (np) replacedLiterals.push(np);
               count++;
             }
@@ -571,7 +584,9 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
                 up.node.computed = false;
                 up.node.property = t.identifier(f.value);
               } else {
-                const [np] = m.replaceWith(literalOf(f)) as any[];
+                const lit = literalOf(f);
+                keepLoc(lit, m.node);
+                const [np] = m.replaceWith(lit) as any[];
                 if (np) replacedLiterals.push(np);
               }
             }
@@ -616,11 +631,28 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   }
 
   const generated = generateCodeWithLineOrigins(ast, derived);
-  generated.code = moveNotesToLineEnd(generated.code, semanticRecords.map((r) => r.note ?? ''));
+  const moved = moveNotesToLineEndMapped(generated.code, semanticRecords.map((r) => r.note ?? ''));
+  generated.code = moved.code;
+  // 2026-12-01：两栏互相定位用的位置映射 [还原后代码偏移, 原文偏移, …]：只留能准确对回原文的（解码出的值对回原来调用的起点）
+  const gp = generated.positions;
+  const posMap = new Int32Array(gp.length);
+  let pn = 0;
+  for (let i = 0; i < gp.length; i += 2) {
+    const o = mapStart(gp[i + 1]);
+    if (!o.exact) continue;
+    posMap[pn++] = moved.mapOffset(gp[i]);
+    posMap[pn++] = o.offset;
+  }
   changes.sort((a, b) => a.line - b.line || a.column - b.column || (a.kind === b.kind ? 0 : a.kind === 'runtime' ? -1 : 1));
   return {
     code: generated.code,
     lineOrigins: generated.lineOrigins.map((d) => (d < 0 ? -1 : mapStart(d).offset)),
+    posMap: posMap.slice(0, pn),
+    posExtend: (() => {
+      const out: number[] = [];
+      for (let i = 0; i < locSpans.length; i += 2) { const o = mapStart(locSpans[i]); if (o.exact) out.push(o.offset, Math.max(o.offset, mapEnd(locSpans[i + 1]))); }
+      return Int32Array.from(out);
+    })(),
     sourceHash,
     scriptId: script.scriptId,
     runtime,

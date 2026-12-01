@@ -2598,6 +2598,51 @@ function pausedFunctionRange(ast, pos) {
 }
 const NOTE_MARK = "OBSN:";
 const NOTE_RE = /\s?\/\*OBSN:(\d+)\*\//g;
+function moveNotesToLineEndMapped(code, notes) {
+  const out = moveNotesToLineEnd(code, notes);
+  if (out === code) return { code, mapOffset: (o) => o };
+  const oldLines = code.split("\n");
+  const newLines = out.split("\n");
+  const oldStarts = [];
+  const newStarts = [];
+  let a = 0, b = 0;
+  for (let i = 0; i < oldLines.length; i++) {
+    oldStarts.push(a);
+    newStarts.push(b);
+    a += oldLines[i].length + 1;
+    b += (newLines[i] ?? "").length + 1;
+  }
+  const edits = /* @__PURE__ */ new Map();
+  for (let i = 0; i < oldLines.length; i++) {
+    const line = oldLines[i];
+    if (!line.includes("/*" + NOTE_MARK)) continue;
+    const rest = line.slice(line.lastIndexOf("/*" + NOTE_MARK));
+    const tail = rest.slice(rest.indexOf("*/") + 2);
+    const unsafe = line.includes("`") || tail.lastIndexOf("/*") > tail.lastIndexOf("*/");
+    const list = [];
+    for (const m of line.matchAll(NOTE_RE)) {
+      const repl = unsafe ? " /* " + (notes[Number(m[1])] ?? "").replace(/\*\//g, "*\\/") + " */" : "";
+      list.push([m.index ?? 0, m[0].length, repl.length]);
+    }
+    edits.set(i, list);
+  }
+  const mapOffset = (o) => {
+    let lo = 0, hi = oldStarts.length - 1;
+    while (lo < hi) {
+      const mid = lo + hi + 1 >> 1;
+      if (oldStarts[mid] <= o) lo = mid;
+      else hi = mid - 1;
+    }
+    const col = o - oldStarts[lo];
+    let shift = 0;
+    for (const [c, oldLen, newLen] of edits.get(lo) ?? []) {
+      if (c + oldLen <= col) shift += newLen - oldLen;
+      else if (c < col) shift += c - col;
+    }
+    return newStarts[lo] + Math.min(col + shift, (newLines[lo] ?? "").length);
+  };
+  return { code: out, mapOffset };
+}
 function moveNotesToLineEnd(code, notes) {
   if (notes.length === 0 || !code.includes("/*" + NOTE_MARK)) return code;
   return code.split("\n").map((line) => {
@@ -2728,14 +2773,25 @@ function generateCodeWithLineOrigins(ast, input, options = {}) {
   const starts = lineStartOffsets(input);
   const lineCount = lineStartOffsets(code).length;
   const lineOrigins = new Array(lineCount).fill(-1);
-  for (const m of result.rawMappings ?? []) {
+  const genStarts = lineStartOffsets(code);
+  const raw = result.rawMappings ?? [];
+  const positions = new Int32Array(raw.length * 2);
+  let n = 0;
+  let lastGen = -1;
+  for (const m of raw) {
     const gi = m.generated.line - 1;
-    if (gi < 0 || gi >= lineCount || lineOrigins[gi] !== -1 || !m.original) continue;
+    if (gi < 0 || gi >= lineCount || !m.original) continue;
     const base = starts[m.original.line - 1];
     if (base === void 0) continue;
-    lineOrigins[gi] = base + m.original.column;
+    const inputOffset = base + m.original.column;
+    if (lineOrigins[gi] === -1) lineOrigins[gi] = inputOffset;
+    const gen = genStarts[gi] + m.generated.column;
+    if (gen === lastGen) continue;
+    lastGen = gen;
+    positions[n++] = gen;
+    positions[n++] = inputOffset;
   }
-  return { code, lineOrigins };
+  return { code, lineOrigins, positions: positions.slice(0, n) };
 }
 const OBSERVED_MIN_PAUSES = 1;
 function recordFieldObservations(acc, pause, values) {
@@ -2790,7 +2846,7 @@ export {
   MAX_HELPER_DEPTH as M,
   applySemanticNames as N,
   generateCodeWithLineOrigins as O,
-  moveNotesToLineEnd as P,
+  moveNotesToLineEndMapped as P,
   analyzeFunctionFeatures as a,
   findCallPathsAt as b,
   resolveCalleeIdentity as c,

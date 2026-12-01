@@ -55,7 +55,9 @@ const SELECT_LEFT = (needle: string) => `(() => {
   }
   return null;
 })()`;
-const TIP = `(() => { const el = document.querySelector('.sel-eval-tip'); if (!el || el.hidden) return null; const r = el.getBoundingClientRect(); return { text: el.textContent || '', body: (el.querySelector('.sel-eval-body') || {}).textContent || '', buttons: Array.from(el.querySelectorAll('button')).map((b) => b.textContent), left: Math.round(r.left), top: Math.round(r.top) }; })()`;
+const TIP = `(() => { const el = document.querySelector('.sel-eval-tip'); if (!el || el.hidden) return null; const r = el.getBoundingClientRect(); const s = getSelection(); const sr = s && s.rangeCount ? s.getRangeAt(0).getBoundingClientRect() : null; return { text: el.textContent || '', body: (el.querySelector('.sel-eval-body, .sel-eval-code') || {}).textContent || '', buttons: Array.from(el.querySelectorAll('button')).map((b) => b.textContent), left: Math.round(r.left), top: Math.round(r.top), bottom: Math.round(r.bottom), selTop: sr ? Math.round(sr.top) : null, selBottom: sr ? Math.round(sr.bottom) : null, codeKw: el.querySelectorAll('pre.sel-eval-code .tk-kw').length }; })()`;
+const SET_TIP_POS = (v: string) => `(() => { const s = document.getElementById('opt-tip-pos'); s.value = '${v}'; s.dispatchEvent(new Event('change')); return s.value; })()`;
+const LOCATE_TEXT = `(() => { const h = CSS.highlights.get('ob-locate'); if (!h) return null; return Array.from(h).map((sr) => { const r = document.createRange(); r.setStart(sr.startContainer, sr.startOffset); r.setEnd(sr.endContainer, sr.endOffset); return r.toString(); }).join('\\n'); })()`;
 const SOURCES_AT = `(async function(){var m=await import('${FE}ui/legacy/legacy.js');var iv=m.InspectorView.InspectorView.instance();var tab=iv.tabbedPane.selectedTabId;var sp=await import('${FE}panels/sources/sources.js');var panel=sp.SourcesPanel.SourcesPanel.instance();var frame=null;try{var sv=typeof panel.sourcesView==='function'?panel.sourcesView():panel.sourcesViewInternal;frame=sv&&sv.currentSourceFrame?sv.currentSourceFrame():null}catch(e){}var url=null,line=null,col=null,err=null;try{url=frame.uiSourceCode().url()}catch(e){err='url:'+e.message}try{var ed=frame.textEditor;var st=ed.state;var pos=st.selection.main.head;var ln=st.doc.lineAt(pos);line=ln.number-1;col=pos-ln.from;var view=ed.editor||ed;var c=view.coordsAtPos(pos);var r=view.scrollDOM.getBoundingClientRect();var ratio=c?Math.round((c.top-r.top)/r.height*100)/100:null}catch(e){err=(err?err+' ':'')+'pos:'+e.message}return {tab:tab,url:url,line:line,col:col,ratio:typeof ratio==='number'?ratio:null,err:err}})()`;
 const RIGHT = `[].map.call(document.querySelectorAll('#code-recovered .line-code'), function (e) { return e.textContent; })`;
 
@@ -155,7 +157,12 @@ async function main(): Promise<void> {
         const rightIf = await until(async () => { const r: any = await pn(RIGHT); return Array.isArray(r) && r.some((l: string) => /if \(!\w+\) \{/.test(l)) && r.some((l: string) => /来自页面提供的 location\.protocol（运行时输入）/.test(l)) ? r : null; }, 20000, 400);
         check('第一次加载：字面量 _0x33c494 换成 2，来自页面的 _0x2e25c3 不换（声明后写明），条件化简成 if (!_0x2e25c3)', !!rightIf, ((rightIf ?? (await pn(RIGHT))) as string[]).filter((l: string) => /if \(|_0x2e25c3|_0x33c494/.test(l)).map((l: string) => l.slice(0, 200)));
         // 2026-12-01：左栏选中表达式、鼠标停在上面显示此刻的值
+        let tipRound = 0;
         for (const [needle, want] of [['!_0x2e25c3 && _0x33c494 != 0', /^true$/], ['_0x37c213.baseURL + _0x37c213.url', /^"https:\/\/api\.example\.cn\/ebus\/fuwu\/api\/nthl\/api\/q1"$/]] as [string, RegExp][]) {
+          // 2026-12-01 用户：设置里悬停位置上方（默认）/ 下方 / 自动。第一个用默认（上方），第二个改成下方
+          const mode = tipRound++ === 0 ? 'above' : 'below';
+          await pn(SET_TIP_POS(mode));
+          await pn(`(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 1; })()`);
           const at = await pn(SELECT_LEFT(needle));
           const tip = await until(async () => { const t: any = await pn(TIP); return t && !/求值中/.test(t.body) ? t : null; }, 15000, 300);
           check('左栏选中「' + needle + '」后鼠标停在上面显示值（只有值，没有「断点此刻的值（帧…）」）', !!tip && want.test(tip.body) && !/断点此刻的值|帧 #/.test(tip.text) && tip.buttons.includes('复制'), { at, tip });
@@ -163,6 +170,7 @@ async function main(): Promise<void> {
           const moved: any = await pn(`(() => { const pre = document.getElementById('code-original'); pre.dispatchEvent(new MouseEvent('mousemove', { clientX: ${at.x + 6}, clientY: ${at.y + 1}, bubbles: true })); return 1; })()`);
           const tip2: any = await pn(TIP);
           check('提示框不跟随鼠标移动（「' + needle + '」）', !!moved && !!tip2 && tip2.left === tip.left && tip2.top === tip.top, { before: tip && { left: tip.left, top: tip.top }, after: tip2 && { left: tip2.left, top: tip2.top } });
+          check('悬停显示位置：' + (mode === 'above' ? '上方（默认）' : '下方') + '（「' + needle + '」）', !!tip && (mode === 'above' ? tip.bottom <= tip.selTop + 1 : tip.top >= tip.selBottom - 1), tip && { mode, top: tip.top, bottom: tip.bottom, selTop: tip.selTop, selBottom: tip.selBottom });
         }
         // 2026-12-01 用户：「代码最后的黄色写在注释 // 原名… 的前面，点击黄色的那些值可以展开」
         const inl: any = await pn(`(() => {
@@ -200,13 +208,20 @@ async function main(): Promise<void> {
           const pop = document.querySelector('.const-full');
           const shown = td.getAttribute('data-inline');
           const text = pop && !pop.hidden ? pop.textContent : null;
-          return { yellowHasFull: shown.indexOf('TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT') >= 0, popupHasFull: !!text && text.indexOf('TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT') >= 0, popupLines: pop ? pop.children.length : 0 };
+          return { yellowHasFull: shown.indexOf('TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT') >= 0, popupHasFull: !!text && text.indexOf('TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT') >= 0, popupLines: pop ? pop.children.length : 0, boldNames: pop ? pop.querySelectorAll('b.const-full-name').length : 0, themedStr: pop ? pop.querySelectorAll('.const-full-val .tk-str').length : 0 };
         })()`);
-        check('点左栏黄色说明展开完整的值（行尾只显示前 40 个字符）', !!exp && exp.popupHasFull && !exp.yellowHasFull, exp);
+        check('点左栏黄色说明展开完整的值（行尾只显示前 40 个字符），变量名加粗、值按代码栏配色', !!exp && exp.popupHasFull && !exp.yellowHasFull && exp.boldNames === exp.popupLines && exp.themedStr > 0, exp);
+        // 2026-12-01 用户：在还原后的代码这里选中后悬停也要和原始代码那里一样（右栏的 "post" 对回原文 _0x37c213.method 求值）
+        await pn(`(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 1; })()`);
+        const rAt: any = await pn(`(() => { const pre = document.getElementById('code-recovered'); const td = Array.from(pre.querySelectorAll('td.line-code')).find((x) => (x.textContent || '').trim().startsWith('var tag = "post"')); if (!td) return null; const t = td.textContent || ''; const i = t.indexOf('"post"'); const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT); let pos = 0, sN = null, sO = 0, eN = null, eO = 0; for (let n = w.nextNode(); n; n = w.nextNode()) { const L = n.nodeValue.length; if (!sN && i < pos + L) { sN = n; sO = i - pos; } if (!eN && i + 6 <= pos + L) { eN = n; eO = i + 6 - pos; } pos += L; if (eN) break; } td.scrollIntoView({ block: 'center' }); const r = document.createRange(); r.setStart(sN, sO); r.setEnd(eN, eO); const s = getSelection(); s.removeAllRanges(); s.addRange(r); const rc = r.getClientRects()[0]; const x = rc.left + 3, y = rc.top + rc.height / 2; pre.dispatchEvent(new MouseEvent('mousemove', { clientX: x, clientY: y, bubbles: true })); pre.dispatchEvent(new MouseEvent('mouseup', { clientX: x, clientY: y, bubbles: true })); return { x: Math.round(x), y: Math.round(y) }; })()`);
+        const rTip = await until(async () => { const tt: any = await pn(TIP); return tt && !/求值中/.test(tt.body) ? tt : null; }, 15000, 300);
+        check('右栏选中 "post" 悬停：对回原文 _0x37c213.method 求值，显示 "post"', !!rTip && rTip.body === '"post"', { rAt, rTip });
         // 2026-12-01 用户：悬停发现是函数，点一下定位到那个函数；点「手动断点」回到断点
+        await pn(SET_TIP_POS('above'));
+        await pn(`(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 1; })()`);
         const atFn = await pn(SELECT_LEFT('dispatch'));
         const fnTip = await until(async () => { const t: any = await pn(TIP); return t && !/求值中/.test(t.body) ? t : null; }, 15000, 300);
-        check('选中函数名：提示框给出「跳到定义」', !!fnTip && fnTip.buttons.includes('跳到定义') && /function/.test(fnTip.body), { atFn, fnTip: fnTip && { body: fnTip.body.slice(0, 80), buttons: fnTip.buttons } });
+        check('选中函数名：提示框给出「跳到定义」，函数代码按代码栏配色显示', !!fnTip && fnTip.buttons.includes('跳到定义') && /function/.test(fnTip.body) && fnTip.codeKw > 0, { atFn, fnTip: fnTip && { body: fnTip.body.slice(0, 80), buttons: fnTip.buttons, codeKw: fnTip.codeKw } });
         await pn(`(() => { const b = Array.from(document.querySelectorAll('.sel-eval-tip button')).find((x) => x.textContent === '跳到定义'); if (b) b.click(); return !!b; })()`);
         const jumped = await until(async () => { const r: any = await pn(`(() => { const row = document.querySelector('#code-original tr.code-row.jump-line'); return row ? row.textContent.slice(0, 80) : null; })()`); return r; }, 10000, 200);
         check('点「跳到定义」后左栏定位到函数定义那一行（闪一下）', typeof jumped === 'string' && /function \(_0x37c213\)/.test(jumped), jumped);
@@ -236,13 +251,18 @@ async function main(): Promise<void> {
           check('「定位到源代码」（' + paneId + '）：切到「源代码」面板、打开这个脚本、光标在原文对应的行' + (exactCol ? '列' : '') + '，且在面板中间', lineOk && colOk && centered, { want, got: got ?? await ev(dsid, SOURCES_AT) });
         }
         await ev(dsid, SHOW);
-        await sleep(400);
+        // 从「源代码」面板切回来：等两栏真正显示出来（负载高时 400ms 不够，两栏高度还是 0）
+        await until(async () => (await pn("document.getElementById('code-panels').clientHeight > 0")) === true, 10000, 200);
         // 2026-12-01 用户：左栏右键「定位到还原后代码」、右栏右键「定位到原始代码」：目标行高亮并在中间
         for (const [fromId, toId, needle, item, wantRow, wantSel] of [
-          ['code-original', 'code-recovered', '_0x37c213.baseURL + _0x37c213.url', 'ctx-to-recovered', /var full = /, null],
+          ['code-original', 'code-recovered', '_0x37c213.baseURL + _0x37c213.url', 'ctx-to-recovered', /var full = /, '"https://api.example.cn/ebus/fuwu/api/nthl/api/q1"'],
           ['code-recovered', 'code-original', 'var tag', 'ctx-to-original', /var tag = _0x37c213\.method;/, 'var tag'],
+          ['code-recovered', 'code-original', 'TAG_POST', 'ctx-to-original', /var tag = _0x37c213\.method;/, '_0x37c213.method'],
         ] as [string, string, string, string, RegExp, string | null][]) {
-          const at: any = await pn(SELECT_IN(fromId, needle));
+          // TAG_POST：右栏 var tag = "post"; 这一行里的 "post"（断点读到的值换上去的），定位到原文应高亮 _0x37c213.method
+          const at: any = needle === 'TAG_POST'
+            ? await pn(`(() => { const pre = document.getElementById('code-recovered'); const td = Array.from(pre.querySelectorAll('td.line-code')).find((x) => (x.textContent || '').trim().startsWith('var tag = "post"')); if (!td) return null; const t = td.textContent || ''; const i = t.indexOf('"post"'); const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT); let pos = 0, sN = null, sO = 0, eN = null, eO = 0; for (let n = w.nextNode(); n; n = w.nextNode()) { const L = n.nodeValue.length; if (!sN && i < pos + L) { sN = n; sO = i - pos; } if (!eN && i + 6 <= pos + L) { eN = n; eO = i + 6 - pos; } pos += L; if (eN) break; } td.scrollIntoView({ block: 'center' }); const r = document.createRange(); r.setStart(sN, sO); r.setEnd(eN, eO); const s = getSelection(); s.removeAllRanges(); s.addRange(r); const rc = r.getClientRects()[0]; return { x: Math.round(rc.left + 2), y: Math.round(rc.top + rc.height / 2) }; })()`)
+            : await pn(SELECT_IN(fromId, needle));
           await pn(`(() => { const pre = document.getElementById('${toId}'); pre.scrollTop = 0; return 1; })()`);
           const menu: any = await pn(`(() => { const pre = document.getElementById('${fromId}'); pre.dispatchEvent(new MouseEvent('contextmenu', { clientX: ${at ? at.x : 0}, clientY: ${at ? at.y : 0}, bubbles: true, cancelable: true })); const m = document.getElementById('context-menu'); return Array.from(m.querySelectorAll('.context-item')).filter((x) => !x.hidden).map((x) => x.textContent); })()`);
           await pn(`(() => { document.getElementById('${item}').click(); return 1; })()`);
@@ -254,11 +274,30 @@ async function main(): Promise<void> {
             const pr = pre.getBoundingClientRect(); const rr = row.getBoundingClientRect();
             const ratio = Math.round(((rr.top + rr.height / 2) - pr.top) / pre.clientHeight * 100) / 100;
             const sel = getSelection();
-            return { row: (row.cells[1].textContent || '').trim().slice(0, 80), ratio, selected: sel && sel.rangeCount && pre.contains(sel.anchorNode) ? sel.toString() : null };
+            return { row: (row.cells[1].textContent || '').trim().slice(0, 80), ratio, layout: document.getElementById('code-panels').dataset.layout, active: document.getElementById('code-panels').dataset.active };
           })()`);
+          const hl = await pn(LOCATE_TEXT);
           const oneItem = fromId === 'code-original' ? menu.some((x: string) => /定位到还原后代码/.test(x)) && !menu.some((x: string) => /定位到原始代码/.test(x)) : menu.some((x: string) => /定位到原始代码/.test(x)) && !menu.some((x: string) => /定位到还原后代码/.test(x));
-          check('右键「' + (fromId === 'code-original' ? '定位到还原后代码' : '定位到原始代码') + '」：对应行高亮、在中间' + (wantSel ? '、选中同样的文字' : ''), oneItem && !!res && typeof res.row === 'string' && wantRow.test(res.row) && res.ratio > 0.3 && res.ratio < 0.7 && (!wantSel || res.selected === wantSel), { menu, res });
+          check('右键「' + (fromId === 'code-original' ? '定位到还原后代码' : '定位到原始代码') + '」（' + needle + '）：对应行蓝色、在中间，对上的那一段黄色高亮「' + wantSel + '」', oneItem && !!res && typeof res.row === 'string' && wantRow.test(res.row) && res.ratio > 0.3 && res.ratio < 0.7 && hl === wantSel, { menu, res, hl });
         }
+        // 2026-12-01 用户：点击括号前或后有阴影，() [] 也一样
+        const paren: any = await pn(`(() => {
+          const pre = document.getElementById('code-original');
+          const td = Array.from(pre.querySelectorAll('td.line-code')).find((x) => (x.textContent || '').indexOf('var dispatch = function (_0x37c213) {') >= 0);
+          if (!td) return null;
+          td.scrollIntoView({ block: 'center' });
+          const t = td.textContent || '';
+          const i = t.indexOf('function (') + 'function ('.length;
+          const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+          let pos = 0; let node = null; let off = 0;
+          for (let n = w.nextNode(); n; n = w.nextNode()) { const L = n.nodeValue.length; if (i <= pos + L) { node = n; off = i - pos; break; } pos += L; }
+          pre.focus();
+          const s = getSelection(); s.removeAllRanges(); const r = document.createRange(); r.setStart(node, off); r.collapse(true); s.addRange(r);
+          return 1;
+        })()`);
+        await sleep(300);
+        const braces: any = await pn(`(() => { const h = CSS.highlights.get('ob-brace'); if (!h) return null; return Array.from(h).map((sr) => { const r = document.createRange(); r.setStart(sr.startContainer, sr.startOffset); r.setEnd(sr.endContainer, sr.endOffset); return r.toString(); }); })()`);
+        check('光标紧挨着 ( 时，( 与配对的 ) 都有阴影', !!paren && Array.isArray(braces) && braces.length === 2 && braces[0] === '(' && braces[1] === ')', braces);
         // 2026-12-01 用户：选中后按 / 自动搜索选中的，不要立刻跳到第一个
         const slash: any = await pn(`(() => {
           const word = '_0x37c213';

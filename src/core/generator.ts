@@ -71,6 +71,11 @@ export interface GeneratedWithOrigins {
    * 用于把输入源码里的位置（例如断点）对到生成代码的行。
    */
   lineOrigins: number[];
+  /**
+   * 2026-12-01：完整的位置映射，成对排列 [生成代码偏移, 输入源码偏移, …]（按生成顺序，来自 Babel 的位置映射：每个有位置的节点的起点）。
+   * 两栏互相定位时用它找到选中的那一段在另一栏的确切位置
+   */
+  positions: Int32Array;
 }
 
 /**
@@ -92,12 +97,24 @@ export function generateCodeWithLineOrigins(ast: File, input: string, options: G
   const starts = lineStartOffsets(input);
   const lineCount = lineStartOffsets(code).length;
   const lineOrigins = new Array<number>(lineCount).fill(-1);
-  for (const m of (result.rawMappings ?? []) as { generated: { line: number }; original?: { line: number; column: number } }[]) {
+  const genStarts = lineStartOffsets(code);
+  const raw = (result.rawMappings ?? []) as { generated: { line: number; column: number }; original?: { line: number; column: number } }[];
+  const positions = new Int32Array(raw.length * 2);
+  let n = 0;
+  let lastGen = -1;
+  for (const m of raw) {
     const gi = m.generated.line - 1;
-    if (gi < 0 || gi >= lineCount || lineOrigins[gi] !== -1 || !m.original) continue;
+    if (gi < 0 || gi >= lineCount || !m.original) continue;
     const base = starts[m.original.line - 1];
     if (base === undefined) continue;
-    lineOrigins[gi] = base + m.original.column;
+    const inputOffset = base + m.original.column;
+    if (lineOrigins[gi] === -1) lineOrigins[gi] = inputOffset;
+    const gen = genStarts[gi] + m.generated.column;
+    // 同一个生成位置只留第一条
+    if (gen === lastGen) continue;
+    lastGen = gen;
+    positions[n++] = gen;
+    positions[n++] = inputOffset;
   }
-  return { code, lineOrigins };
+  return { code, lineOrigins, positions: positions.slice(0, n) };
 }

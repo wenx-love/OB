@@ -91,7 +91,7 @@ export interface ManualPanel {
    * 左栏选中的表达式：在暂停帧里只读求值（见 selection-eval.ts；2026-12-01 用户：选中后鼠标悬停显示值）。
    * 没有暂停时返回 null（不显示）；decoded 为右栏用的已验证替换（原文偏移 → 值的写法）
    */
-  evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number } } | null>;
+  evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string } | null>;
 }
 
 interface CallSiteChoice {
@@ -241,7 +241,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   }
 
   // 带上帧所属的暂停编号：用户已经继续执行或停到了下一处断点时，后台拒绝，不会在另一次暂停的同序号帧里求值
-  async function evalInFrame(frame: ManualFrameInfo, expression: string): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number } }> {
+  async function evalInFrame(frame: ManualFrameInfo, expression: string): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string }> {
     const r = await request({ type: 'manual-capture-evaluate', frameIndex: frame.index, pauseId: frame.pauseId, expression }, 'manual-capture-evaluate-response');
     return (r && r.data) || { success: false, error: 'Background 没有返回结果' };
   }
@@ -1055,7 +1055,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     if (v.type === 'number' || v.type === 'boolean' || v.type === 'bigint') return v.unserializable ?? String(v.value);
     if (v.type === 'undefined') return 'undefined';
     if (v.type === 'null' || v.subtype === 'null') return 'null';
-    return v.description ?? v.subtype ?? v.type;
+    return (v.description ?? v.subtype ?? v.type) + ((v as any).truncated ? '…' : '');
   }
 
   function inlineText(v: RuntimeValue): string {
@@ -1154,7 +1154,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   }
   let selAst: { key: string; ast: ReturnType<typeof parseCode> } | null = null;
 
-  async function evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number } } | null> {
+  async function evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string } | null> {
     if (!paused) return null;
     let fr = frames;
     if (fr.length === 0) {
@@ -1191,7 +1191,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const where = '帧 #' + frame.index + ' ' + (frame.functionName || '(匿名函数)');
     const r = await evalInFrame(frame, plan.expression);
     // 函数：带上定义位置，面板给出「跳到定义」
-    if (r.success) return { ok: true, text: fmt(r.result), frame: where, ...(r.functionLocation ? { functionLocation: r.functionLocation } : {}) };
+    if (r.success) return { ok: true, text: fmt(r.result), frame: where, ...(r.functionLocation ? { functionLocation: r.functionLocation } : {}), ...(r.functionSource ? { functionSource: r.functionSource } : {}) };
     if (r.sideEffectBlocked) return { ok: false, text: '这段代码可能有副作用，V8 拒绝了只读求值（插件不会为了看值去执行有副作用的代码）', frame: where };
     if ((r as any).stalePause) return { ok: false, text: '暂停已经变了，请重新选中' };
     return { ok: false, text: '求值出错：' + (r.error ?? '未知错误'), frame: where };

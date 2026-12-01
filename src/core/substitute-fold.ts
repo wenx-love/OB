@@ -95,7 +95,7 @@ export interface FoldRecord {
  * 从 p（刚换成字面量的位置）往外折叠。返回折叠记录（没折就是 null）。
  * gen：把节点打印成文字（记录用）。
  */
-export function foldAround(p: NodePath, gen: (n: t.Node) => string): FoldRecord | null {
+export function foldAround(p: NodePath, gen: (n: t.Node) => string, onKeepLoc?: (start: number, end: number) => void): FoldRecord | null {
   if (!attached(p)) return null;
   // 折叠前先记下外层各级运算的写法（记录里给出折叠前最外层那一级）
   const chain: { start: number | null; text: string }[] = [];
@@ -139,6 +139,8 @@ export function foldAround(p: NodePath, gen: (n: t.Node) => string): FoldRecord 
     }
     if (!next) break;
     depth++;
+    // 折出来的新值沿用被折掉的整个表达式的位置（两栏互相定位按位置映射找）
+    if (next.start == null && typeof pn.start === 'number') { next.start = pn.start; next.end = pn.end; next.loc = pn.loc; if (typeof pn.end === 'number') onKeepLoc?.(pn.start, pn.end); }
     const [np] = par.replaceWith(next) as NodePath[];
     cur = np;
     // 选出来的一边不是字面量（true && x → x）：再往外就有变量了，停

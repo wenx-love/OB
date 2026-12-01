@@ -433,6 +433,48 @@ const NOTE_RE = /\s?\/\*OBSN:(\d+)\*\//g;
  * 占位注释所在行的末尾若处在模板字符串或没闭合的块注释里，往行尾追加会改变代码或被吞进别的注释，这时就地写回块注释。
  * 只改行内文字，不增减行，所以还原视图的行映射不受影响。
  */
+/**
+ * 与 moveNotesToLineEnd 相同的结果，另给出「挪动前的偏移 → 挪动后的偏移」（2026-12-01：两栏互相定位用的位置映射要跟着改）。
+ * 挪动只在同一行里删掉（或替换）注释标记、在行尾加注释：行数不变，只有同一行里标记后面的位置往前移
+ */
+export function moveNotesToLineEndMapped(code: string, notes: string[]): { code: string; mapOffset(o: number): number } {
+  const out = moveNotesToLineEnd(code, notes);
+  if (out === code) return { code, mapOffset: (o) => o };
+  const oldLines = code.split('\n');
+  const newLines = out.split('\n');
+  const oldStarts: number[] = [];
+  const newStarts: number[] = [];
+  let a = 0, b = 0;
+  for (let i = 0; i < oldLines.length; i++) { oldStarts.push(a); newStarts.push(b); a += oldLines[i].length + 1; b += (newLines[i] ?? '').length + 1; }
+  // 每一行里被删掉 / 替换的标记：[原列, 原长度, 新长度]
+  const edits = new Map<number, [number, number, number][]>();
+  for (let i = 0; i < oldLines.length; i++) {
+    const line = oldLines[i];
+    if (!line.includes('/*' + NOTE_MARK)) continue;
+    const rest = line.slice(line.lastIndexOf('/*' + NOTE_MARK));
+    const tail = rest.slice(rest.indexOf('*/') + 2);
+    const unsafe = line.includes('`') || tail.lastIndexOf('/*') > tail.lastIndexOf('*/');
+    const list: [number, number, number][] = [];
+    for (const m of line.matchAll(NOTE_RE)) {
+      const repl = unsafe ? ' /* ' + (notes[Number(m[1])] ?? '').replace(/\*\//g, '*\\/') + ' */' : '';
+      list.push([m.index ?? 0, m[0].length, repl.length]);
+    }
+    edits.set(i, list);
+  }
+  const mapOffset = (o: number): number => {
+    let lo = 0, hi = oldStarts.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (oldStarts[mid] <= o) lo = mid; else hi = mid - 1; }
+    const col = o - oldStarts[lo];
+    let shift = 0;
+    for (const [c, oldLen, newLen] of edits.get(lo) ?? []) {
+      if (c + oldLen <= col) shift += newLen - oldLen;
+      else if (c < col) shift += c - col; // 落在标记里面：挪到标记开头
+    }
+    return newStarts[lo] + Math.min(col + shift, (newLines[lo] ?? '').length);
+  };
+  return { code: out, mapOffset };
+}
+
 export function moveNotesToLineEnd(code: string, notes: string[]): string {
   if (notes.length === 0 || !code.includes('/*' + NOTE_MARK)) return code;
   return code.split('\n').map((line) => {

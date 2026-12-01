@@ -265,6 +265,16 @@
           <label class='settings-opt' title='断点时读到的对象字段值（例如 config.method = "post"），在右栏把读取处直接换成值，太长的用省略号显示。以后读到不同的值会自动撤回；代码里写过这个字段的不换。页面执行的仍是原始脚本'><input type='checkbox' id='opt-observed-fields' checked> 断点读到的字段值直接替换</label>
         </div>
         <div class='settings-group'>
+          <h3>选中后悬停</h3>
+          <label class='settings-opt' title='断点暂停时，在原始代码里选中一段、鼠标停在上面显示它此刻的值，提示框放在选区的哪一边'>悬停显示位置
+            <select id='opt-tip-pos' class='cap-select'>
+              <option value='above'>上方（默认）</option>
+              <option value='below'>下方</option>
+              <option value='auto'>自动（上下哪边空间大放哪边）</option>
+            </select>
+          </label>
+        </div>
+        <div class='settings-group'>
           <h3>其他</h3>
           <button id='btn-reset-layout' class='btn' title='布局、同步滚动、抽屉、宽度都恢复默认'>恢复默认布局</button>
           <button id='btn-clear-site-cache' class='btn' title='清掉插件为当前网站保存的脚本、还原结果、上次选中的文件，以及这次取得的解码值、断点值、请求证据。不动浏览器自己的缓存和 Cookie'>清理这个网站的缓存</button>

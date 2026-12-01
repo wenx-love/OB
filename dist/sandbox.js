@@ -1,5 +1,5 @@
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-BkVF2QPK.js";
-import { D as analyzeCallDeterminism, E as isStaticValue, t as traverse$3, F as rec, l as generate, G as generateCode, H as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, I as literalTextOf, J as libExports$1, K as annotateEvalStrings, L as attachEvalAnnotations, N as applySemanticNames, C as fieldValueText, O as generateCodeWithLineOrigins, P as moveNotesToLineEnd } from "./chunks/__vite-browser-external-CaMFqtNU.js";
+import { D as analyzeCallDeterminism, E as isStaticValue, t as traverse$3, F as rec, l as generate, G as generateCode, H as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, I as literalTextOf, J as libExports$1, K as annotateEvalStrings, L as attachEvalAnnotations, N as applySemanticNames, C as fieldValueText, O as generateCodeWithLineOrigins, P as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-CQNUb-sE.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -2616,7 +2616,7 @@ function attached(p) {
   }
   return true;
 }
-function foldAround(p, gen) {
+function foldAround(p, gen, onKeepLoc) {
   if (!attached(p)) return null;
   const chain = [];
   for (let q = p.parentPath; q && chain.length < 24 && (q.isUnaryExpression() || q.isBinaryExpression() || q.isLogicalExpression()); q = q.parentPath) {
@@ -2657,6 +2657,12 @@ function foldAround(p, gen) {
     }
     if (!next) break;
     depth++;
+    if (next.start == null && typeof pn.start === "number") {
+      next.start = pn.start;
+      next.end = pn.end;
+      next.loc = pn.loc;
+      if (typeof pn.end === "number") onKeepLoc?.(pn.start, pn.end);
+    }
     const [np] = par.replaceWith(next);
     cur = np;
     if (!literalValue(cur.node)) break;
@@ -2897,6 +2903,16 @@ async function buildRestoredView(script, dry, opts = {}) {
   } catch {
     apiItems = [];
   }
+  const locSpans = [];
+  const keepLoc = (n, from) => {
+    if (typeof from.start === "number" && typeof from.end === "number" && n.start == null) {
+      n.start = from.start;
+      n.end = from.end;
+      n.loc = from.loc;
+      locSpans.push(from.start, from.end);
+    }
+    return n;
+  };
   const fixedApplied = [];
   const fixedHeld = [];
   const sourceCache = /* @__PURE__ */ new Map();
@@ -2909,7 +2925,7 @@ async function buildRestoredView(script, dry, opts = {}) {
   const foldReplaced = () => {
     const recs = [];
     for (const np of replacedLiterals.splice(0)) {
-      const rec2 = foldAround(np, (n) => generate(n, { compact: false, comments: false }).code);
+      const rec2 = foldAround(np, (n) => generate(n, { compact: false, comments: false }).code, (a, b) => locSpans.push(a, b));
       if (!rec2) continue;
       const prev = recs.find((x) => x.after === rec2.before);
       if (prev) prev.after = rec2.after;
@@ -2967,7 +2983,9 @@ async function buildRestoredView(script, dry, opts = {}) {
                 safe = !top.isFunctionDeclaration() && afterDecl(top);
               } else safe = afterDecl(r) && !r.findParent((x) => x.isLoop() && x.node.start < declEnd);
               if (!safe) continue;
-              const [np] = r.replaceWith(literal());
+              const lit = literal();
+              keepLoc(lit, rn);
+              const [np] = r.replaceWith(lit);
               if (np) replacedLiterals.push(np);
               count++;
             }
@@ -3211,7 +3229,9 @@ async function buildRestoredView(script, dry, opts = {}) {
                 up.node.computed = false;
                 up.node.property = libExports.identifier(f.value);
               } else {
-                const [np] = m.replaceWith(literalOf(f));
+                const lit = literalOf(f);
+                keepLoc(lit, m.node);
+                const [np] = m.replaceWith(lit);
                 if (np) replacedLiterals.push(np);
               }
             }
@@ -3253,11 +3273,30 @@ async function buildRestoredView(script, dry, opts = {}) {
     changes.push({ kind: "static", rule: r.rule, line: pos.line, column: pos.column, exact, original: exact ? source.slice(s.offset, e) : r.derivedText, replaced: r.replaced });
   }
   const generated = generateCodeWithLineOrigins(ast, derived);
-  generated.code = moveNotesToLineEnd(generated.code, semanticRecords.map((r) => r.note ?? ""));
+  const moved = moveNotesToLineEndMapped(generated.code, semanticRecords.map((r) => r.note ?? ""));
+  generated.code = moved.code;
+  const gp = generated.positions;
+  const posMap = new Int32Array(gp.length);
+  let pn = 0;
+  for (let i = 0; i < gp.length; i += 2) {
+    const o = mapStart(gp[i + 1]);
+    if (!o.exact) continue;
+    posMap[pn++] = moved.mapOffset(gp[i]);
+    posMap[pn++] = o.offset;
+  }
   changes.sort((a, b) => a.line - b.line || a.column - b.column || (a.kind === b.kind ? 0 : a.kind === "runtime" ? -1 : 1));
   return {
     code: generated.code,
     lineOrigins: generated.lineOrigins.map((d) => d < 0 ? -1 : mapStart(d).offset),
+    posMap: posMap.slice(0, pn),
+    posExtend: (() => {
+      const out = [];
+      for (let i = 0; i < locSpans.length; i += 2) {
+        const o = mapStart(locSpans[i]);
+        if (o.exact) out.push(o.offset, Math.max(o.offset, mapEnd(locSpans[i + 1])));
+      }
+      return Int32Array.from(out);
+    })(),
     sourceHash,
     scriptId: script.scriptId,
     runtime,
@@ -3656,7 +3695,7 @@ window.addEventListener("message", async (event) => {
     } else if (method === "format") {
       const ast = parseCode(params.code);
       const formatted = generateCodeWithLineOrigins(ast, params.code, { indent: "    " });
-      port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins } });
+      port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins, posMap: formatted.positions } });
     } else if (method === "restore-view") {
       const view = await buildRestoredView(params.script, params.dryRunResult ?? null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [], semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [], fixedValues: Array.isArray(params.fixedValues) ? params.fixedValues : [], readableNames: params.readableNames === true, observedFields: Array.isArray(params.observedFields) ? params.observedFields : [] });
       port.postMessage({ result: view });

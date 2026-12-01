@@ -22,7 +22,23 @@ const isDigit = (c: number): boolean => c >= 48 && c <= 57;
 
 /** 找出代码里所有配对的 `{ }`，按 `{` 的位置升序 */
 export function findBracePairs(code: string): BracePair[] {
+  return scanPairs(code, null);
+}
+
+/**
+ * 2026-12-01 用户：「点击前或者后一个大括号会有阴影，把 ()、[] 也改成一样」。配对的 ( ) 与 [ ]（字符串、注释、正则、模板文字里的不算），
+ * 按右括号的位置升序，成对放在两个数组里：opens[k] 与 closes[k] 是一对。大文件里圆括号很多，用定长数组而不是对象
+ */
+export function findParenPairs(code: string): { opens: Int32Array; closes: Int32Array } {
+  const out = { opens: [] as number[], closes: [] as number[] };
+  scanPairs(code, out);
+  return { opens: Int32Array.from(out.opens), closes: Int32Array.from(out.closes) };
+}
+
+function scanPairs(code: string, parens: { opens: number[]; closes: number[] } | null): BracePair[] {
   const pairs: BracePair[] = [];
+  const pStack: number[] = [];
+  const bStack: number[] = [];
   // 栈：数字为代码块 `{` 的偏移；-1 表示模板字符串插值 `${` 的边界
   const stack: number[] = [];
   const n = code.length;
@@ -100,6 +116,12 @@ export function findBracePairs(code: string): BracePair[] {
       regexOk = false;
       i++;
       continue;
+    }
+    if (parens) {
+      if (c === 40) pStack.push(i);
+      else if (c === 91) bStack.push(i);
+      else if (c === 41 && pStack.length) { parens.opens.push(pStack.pop()!); parens.closes.push(i); }
+      else if (c === 93 && bStack.length) { parens.opens.push(bStack.pop()!); parens.closes.push(i); }
     }
     regexOk = !(c === 41 || c === 93);
     i++;
