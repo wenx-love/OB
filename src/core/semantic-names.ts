@@ -19,6 +19,7 @@
  *   - 按代码结构（structural）：断点所在函数里，变量作为对象字段 K 的值（{ K: v }）或赋给 X.K（X.K = v），
  *     全文件里它的这类用法都指向同一个名字时改名为 K，注释写「推测（按代码结构）」；线上证据（named/conflict/speculative）优先。
  */
+import { evalScopeInfo } from './eval-scope.js';
 import * as t from '@babel/types';
 import type { NodePath, Binding, Scope } from '@babel/traverse';
 import type { File } from '@babel/types';
@@ -490,14 +491,13 @@ export function moveNotesToLineEnd(code: string, notes: string[]): string {
   }).join('\n');
 }
 
-/** 作用域内有直接 eval 或 with：字符串里的代码可能按名字引用这个变量，改名会改变行为 */
-function hasDynamicScope(scopePath: NodePath): boolean {
-  let found = false;
-  scopePath.traverse({
-    CallExpression(p: NodePath<t.CallExpression>) { if (t.isIdentifier(p.node.callee, { name: 'eval' })) { found = true; p.stop(); } },
-    WithStatement(p: NodePath) { found = true; p.stop(); },
-  } as any);
-  return found;
+/**
+ * 作用域内的 eval / with：看不清的（非字面量的直接 eval、with）整个作用域不改名；字面量 eval 字符串里出现的名字不改、也不当新名字
+ * （2026-12-01：qccqcc 的 IIFE 里只有字面量 eval 与间接 eval，原来一律不改名，key、iv、加密函数都停在 _0x…；见 eval-scope.ts）
+ */
+function evalBlocks(scopePath: NodePath, name: string, newName?: string): boolean {
+  const info = evalScopeInfo(scopePath.node);
+  return info.unknown || info.names.has(name) || (!!newName && info.names.has(newName));
 }
 
 /**
@@ -533,7 +533,7 @@ export function applySemanticNames(ast: File, plan: SemanticPlanItem[], toOrigin
     if ((item.status === 'named' || item.status === 'structural') && item.name) {
       if (b.scope.path.isProgram()) reason = '脚本顶层变量是全局属性，改名会影响按名字引用它的其他代码';
       else if (b.identifier.name !== item.original) reason = '还原视图里这个声明已不是原名';
-      else if (hasDynamicScope(b.scope.path)) reason = '作用域里有 eval 或 with，可能按名字引用它';
+      else if (evalBlocks(b.scope.path, item.original, item.name)) reason = '作用域里有 eval 或 with，可能按名字引用它';
       else {
         let n = item.name;
         for (let i = 2; used.has(n); i++) n = item.name + i;

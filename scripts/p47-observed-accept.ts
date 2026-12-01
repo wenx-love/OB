@@ -21,6 +21,7 @@ const SHOW = `(async function(){var m=await import('${FE}ui/legacy/legacy.js');v
 const FE_STATE = `(async function(){${DM}var d=dm&&dm.debuggerPausedDetails();var top=d&&d.callFrames&&d.callFrames[0];return {paused:!!(dm&&dm.isPaused()),fn:top?top.functionName:null}})()`;
 const FE_RESUME = `(async function(){${DM}await dm.resume();return 1})()`;
 const SET_BP = (url: string, line: number) => `(async function(url,line){var ws=await import('${FE}models/workspace/workspace.js');var u=ws.Workspace.WorkspaceImpl.instance().uiSourceCodes().find(function(x){return x.url()===url});if(!u)return {error:'no uiSourceCode'};var bpm=await import('${FE}models/breakpoints/breakpoints.js');await bpm.BreakpointManager.BreakpointManager.instance().setBreakpoint(u,line,undefined,'',true,false,(bpm.BreakpointManager.BreakpointOrigin||{}).USER_ACTION);return {ok:true}})(${JSON.stringify(url)},${line})`;
+const SHOW_PANE = (paneId: string) => `(() => { const cp = document.getElementById('code-panels'); const id = '${paneId}' === 'code-recovered' ? 'recovered' : 'original'; if (cp.dataset.layout === 'tabs' && cp.dataset.active !== id) document.querySelector(".ed-tab[data-target='" + id + "']").click(); return cp.dataset.layout + '/' + cp.dataset.active; })()`;
 const SELECT_IN = (paneId: string, needle: string) => SELECT_LEFT(needle).replace("'#code-original td.line-code'", "'#" + paneId + " td.line-code'").replace("getElementById('code-original')", "getElementById('" + paneId + "')");
 const SELECT_LEFT = (needle: string) => `(() => {
   const want = ${JSON.stringify(needle)};
@@ -49,9 +50,10 @@ const SELECT_LEFT = (needle: string) => `(() => {
     const rc = r.getClientRects()[0];
     const x = rc.left + Math.min(rc.width / 2, 20), y = rc.top + rc.height / 2;
     const pre = document.getElementById('code-original');
-    pre.dispatchEvent(new MouseEvent('mousemove', { clientX: x, clientY: y, bubbles: true }));
     pre.dispatchEvent(new MouseEvent('mouseup', { clientX: x, clientY: y, bubbles: true }));
-    return { x: Math.round(x), y: Math.round(y) };
+    // 2026-12-01 用户：选完那一下不显示，鼠标再动一下（悬停）才显示
+    setTimeout(() => pre.dispatchEvent(new MouseEvent('mousemove', { clientX: x + 5, clientY: y, bubbles: true })), 50);
+    return { x: Math.round(x + 5), y: Math.round(y) };
   }
   return null;
 })()`;
@@ -84,7 +86,7 @@ async function main(): Promise<void> {
     res.end(readFileSync(file));
   });
   await new Promise<void>((r) => server.listen(HTTP, '127.0.0.1', r));
-  const child = spawn(CHROME, ['--remote-debugging-port=' + PORT, '--user-data-dir=' + mkdtempSync((env.TEMP || ROOT) + '/ob-obs-'), '--no-first-run', '--no-default-browser-check', '--window-size=1400,900', '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1', '--enable-unsafe-extension-debugging', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+  const child = spawn(CHROME, ['--remote-debugging-port=' + PORT, '--user-data-dir=' + mkdtempSync((env.TEMP || ROOT) + '/ob-obs-'), '--no-first-run', '--no-default-browser-check', '--window-size=1400,900', '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-features=CalculateNativeWinOcclusion', '--enable-unsafe-extension-debugging', 'about:blank'], { stdio: 'ignore', windowsHide: true });
   const kill = () => { try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* gone */ } };
   try {
     let ver: any = null;
@@ -157,6 +159,15 @@ async function main(): Promise<void> {
         const rightIf = await until(async () => { const r: any = await pn(RIGHT); return Array.isArray(r) && r.some((l: string) => /if \(!\w+\) \{/.test(l)) && r.some((l: string) => /来自页面提供的 location\.protocol（运行时输入）/.test(l)) ? r : null; }, 20000, 400);
         check('第一次加载：字面量 _0x33c494 换成 2，来自页面的 _0x2e25c3 不换（声明后写明），条件化简成 if (!_0x2e25c3)', !!rightIf, ((rightIf ?? (await pn(RIGHT))) as string[]).filter((l: string) => /if \(|_0x2e25c3|_0x33c494/.test(l)).map((l: string) => l.slice(0, 200)));
         // 2026-12-01：左栏选中表达式、鼠标停在上面显示此刻的值
+        // 2026-12-01 用户：双击选中那一下不出现值，鼠标再停到上面（动一下）才出现
+        await pn(SHOW_PANE('code-original'));
+        const still: any = await pn(`(() => { const pre = document.getElementById('code-original'); const td = Array.from(pre.querySelectorAll('td.line-code')).find((x) => (x.textContent || '').indexOf('var tag = _0x37c213.method') >= 0); if (!td) return null; td.scrollIntoView({ block: 'center' }); const t = td.textContent || ''; const i = t.indexOf('tag'); const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT); let pos = 0, sN = null, sO = 0, eN = null, eO = 0; for (let n = w.nextNode(); n; n = w.nextNode()) { const L = n.nodeValue.length; if (!sN && i < pos + L) { sN = n; sO = i - pos; } if (!eN && i + 3 <= pos + L) { eN = n; eO = i + 3 - pos; } pos += L; if (eN) break; } const r = document.createRange(); r.setStart(sN, sO); r.setEnd(eN, eO); const s = getSelection(); s.removeAllRanges(); s.addRange(r); const rc = r.getClientRects()[0]; const x = rc.left + 2, y = rc.top + rc.height / 2; pre.dispatchEvent(new MouseEvent('mousemove', { clientX: x, clientY: y, bubbles: true })); pre.dispatchEvent(new MouseEvent('mouseup', { clientX: x, clientY: y, bubbles: true })); return { x, y }; })()`);
+        await sleep(2500);
+        const noTip = await pn(TIP);
+        await pn(`(() => { const pre = document.getElementById('code-original'); pre.dispatchEvent(new MouseEvent('mousemove', { clientX: ${still ? still.x + 6 : 0}, clientY: ${still ? still.y : 0}, bubbles: true })); return 1; })()`);
+        const yesTip = await until(async () => { const tt: any = await pn(TIP); return tt && !/求值中/.test(tt.body) ? tt : null; }, 10000, 300);
+        check('双击（松开）选中那一下不显示值，鼠标再动一下才显示', !!still && noTip === null && !!yesTip, { noTip, yesTip: yesTip && yesTip.body });
+        await pn(`(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 1; })()`);
         let tipRound = 0;
         for (const [needle, want] of [['!_0x2e25c3 && _0x33c494 != 0', /^true$/], ['_0x37c213.baseURL + _0x37c213.url', /^"https:\/\/api\.example\.cn\/ebus\/fuwu\/api\/nthl\/api\/q1"$/]] as [string, RegExp][]) {
           // 2026-12-01 用户：设置里悬停位置上方（默认）/ 下方 / 自动。第一个用默认（上方），第二个改成下方
@@ -213,7 +224,9 @@ async function main(): Promise<void> {
         check('点左栏黄色说明展开完整的值（行尾只显示前 40 个字符），变量名加粗、值按代码栏配色', !!exp && exp.popupHasFull && !exp.yellowHasFull && exp.boldNames === exp.popupLines && exp.themedStr > 0, exp);
         // 2026-12-01 用户：在还原后的代码这里选中后悬停也要和原始代码那里一样（右栏的 "post" 对回原文 _0x37c213.method 求值）
         await pn(`(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 1; })()`);
-        const rAt: any = await pn(`(() => { const pre = document.getElementById('code-recovered'); const td = Array.from(pre.querySelectorAll('td.line-code')).find((x) => (x.textContent || '').trim().startsWith('var tag = "post"')); if (!td) return null; const t = td.textContent || ''; const i = t.indexOf('"post"'); const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT); let pos = 0, sN = null, sO = 0, eN = null, eO = 0; for (let n = w.nextNode(); n; n = w.nextNode()) { const L = n.nodeValue.length; if (!sN && i < pos + L) { sN = n; sO = i - pos; } if (!eN && i + 6 <= pos + L) { eN = n; eO = i + 6 - pos; } pos += L; if (eN) break; } td.scrollIntoView({ block: 'center' }); const r = document.createRange(); r.setStart(sN, sO); r.setEnd(eN, eO); const s = getSelection(); s.removeAllRanges(); s.addRange(r); const rc = r.getClientRects()[0]; const x = rc.left + 3, y = rc.top + rc.height / 2; pre.dispatchEvent(new MouseEvent('mousemove', { clientX: x, clientY: y, bubbles: true })); pre.dispatchEvent(new MouseEvent('mouseup', { clientX: x, clientY: y, bubbles: true })); return { x: Math.round(x), y: Math.round(y) }; })()`);
+        await pn(SHOW_PANE('code-recovered'));
+        await sleep(200);
+        const rAt: any = await pn(`(() => { const pre = document.getElementById('code-recovered'); const td = Array.from(pre.querySelectorAll('td.line-code')).find((x) => (x.textContent || '').trim().startsWith('var tag = "post"')); if (!td) return null; const t = td.textContent || ''; const i = t.indexOf('"post"'); const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT); let pos = 0, sN = null, sO = 0, eN = null, eO = 0; for (let n = w.nextNode(); n; n = w.nextNode()) { const L = n.nodeValue.length; if (!sN && i < pos + L) { sN = n; sO = i - pos; } if (!eN && i + 6 <= pos + L) { eN = n; eO = i + 6 - pos; } pos += L; if (eN) break; } td.scrollIntoView({ block: 'center' }); const r = document.createRange(); r.setStart(sN, sO); r.setEnd(eN, eO); const s = getSelection(); s.removeAllRanges(); s.addRange(r); const rc = r.getClientRects()[0]; const x = rc.left + 3, y = rc.top + rc.height / 2; pre.dispatchEvent(new MouseEvent('mouseup', { clientX: x, clientY: y, bubbles: true })); setTimeout(() => pre.dispatchEvent(new MouseEvent('mousemove', { clientX: x + 5, clientY: y, bubbles: true })), 50); return { x: Math.round(x + 5), y: Math.round(y) }; })()`);
         const rTip = await until(async () => { const tt: any = await pn(TIP); return tt && !/求值中/.test(tt.body) ? tt : null; }, 15000, 300);
         check('右栏选中 "post" 悬停：对回原文 _0x37c213.method 求值，显示 "post"', !!rTip && rTip.body === '"post"', { rAt, rTip });
         // 2026-12-01 用户：悬停发现是函数，点一下定位到那个函数；点「手动断点」回到断点
@@ -238,17 +251,23 @@ async function main(): Promise<void> {
         for (const [paneId, needle, origNeedle, exactCol] of [['code-original', '_0x37c213.baseURL + _0x37c213.url', '_0x37c213.baseURL + _0x37c213.url', true], ['code-recovered', 'if (!val)', 'if (!_0x2e25c3 && _0x33c494 != 0)', false]] as [string, string, string, boolean][]) {
           await ev(dsid, SHOW);
           await sleep(400);
-          const at: any = await pn(SELECT_IN(paneId, needle));
-          const menu: any = await pn(`(() => { const pre = document.getElementById('${paneId}'); pre.dispatchEvent(new MouseEvent('contextmenu', { clientX: ${at ? at.x : 0}, clientY: ${at ? at.y : 0}, bubbles: true, cancelable: true })); const m = document.getElementById('context-menu'); return { visible: m.classList.contains('visible'), items: Array.from(m.querySelectorAll('.context-item')).filter((x) => !x.hidden).map((x) => x.textContent) }; })()`);
+          await pn(SHOW_PANE(paneId));
+          await sleep(200);
+          // 右栏这个条件里的变量名随可读名字的规则变（val → flag……）：按实际显示的 if (!名字) 选
+          const realNeedle = needle === 'if (!val)' ? String(await pn(`(() => { const td = Array.from(document.querySelectorAll('#code-recovered td.line-code')).find((x) => /^if \\(!\\w+\\) \\{/.test((x.textContent || '').trim())); const m = td && /if \\(!\\w+\\)/.exec(td.textContent || ''); return m ? m[0] : ''; })()`)) : needle;
+          const at: any = await pn(SELECT_IN(paneId, realNeedle));
+          const menu: any = await pn(`(() => { const pre = document.getElementById('${paneId}'); pre.dispatchEvent(new MouseEvent('contextmenu', { clientX: ${at ? at.x : 0}, clientY: ${at ? at.y : 0}, bubbles: true, cancelable: true })); const m = document.getElementById('context-menu'); return { visible: m.classList.contains('visible'), items: Array.from(m.querySelectorAll('.context-item')).filter((x) => !x.hidden).map((x) => x.textContent), diag: (() => { const pre = document.getElementById('code-recovered'); const s = getSelection(); const cp = document.getElementById('code-panels'); return { h: pre.clientHeight, layout: cp.dataset.layout, active: cp.dataset.active, inPre: !!(s && s.anchorNode && pre.contains(s.anchorNode)), selText: s ? s.toString().slice(0, 30) : null, ps: (globalThis.__obRecoverPanel && globalThis.__obRecoverPanel.paneSel) ? globalThis.__obRecoverPanel.paneSel('recovered') : 'n/a' }; })() }; })()`);
           check('右键菜单（' + paneId + '）：只有「定位到源代码」「复制」，没有「求值」', !!menu && menu.visible && menu.items.some((x: string) => /定位到源代码/.test(x)) && !menu.items.some((x: string) => /求值/.test(x)), menu);
+          const selBefore = await pn(`JSON.stringify(globalThis.__obRecoverPanel.paneSel('${paneId === 'code-recovered' ? 'recovered' : 'original'}'))`);
           await pn(`(() => { document.getElementById('ctx-locate').click(); return 1; })()`);
+          const statusAfter = await pn(`(document.getElementById('status') || document.querySelector('.status') || {}).textContent || ''`);
           const want = { line: expectLine(origNeedle), col: SRC_LINES[expectLine(origNeedle)].indexOf(exactCol ? origNeedle : origNeedle.trim()) };
           const got: any = await until(async () => { const r: any = await ev(dsid, SOURCES_AT); return r && r.tab === 'sources' && r.url === JS && typeof r.line === 'number' ? r : null; }, 15000, 300);
           const lineOk = !!got && got.line === want.line;
           // 2026-12-01 用户：源代码跳到最中间方便查看。目标行在编辑器可见区域的纵向位置（0 顶部、1 底部）
           const centered = !!got && typeof got.ratio === 'number' && got.ratio > 0.3 && got.ratio < 0.7;
           const colOk = !exactCol || (!!got && got.col === want.col);
-          check('「定位到源代码」（' + paneId + '）：切到「源代码」面板、打开这个脚本、光标在原文对应的行' + (exactCol ? '列' : '') + '，且在面板中间', lineOk && colOk && centered, { want, got: got ?? await ev(dsid, SOURCES_AT) });
+          check('「定位到源代码」（' + paneId + '）：切到「源代码」面板、打开这个脚本、光标在原文对应的行' + (exactCol ? '列' : '') + '，且在面板中间', lineOk && colOk && centered, { want, got: got ?? await ev(dsid, SOURCES_AT), selBefore, statusAfter });
         }
         await ev(dsid, SHOW);
         // 从「源代码」面板切回来：等两栏真正显示出来（负载高时 400ms 不够，两栏高度还是 0）
@@ -260,6 +279,8 @@ async function main(): Promise<void> {
           ['code-recovered', 'code-original', 'TAG_POST', 'ctx-to-original', /var tag = _0x37c213\.method;/, '_0x37c213.method'],
         ] as [string, string, string, string, RegExp, string | null][]) {
           // TAG_POST：右栏 var tag = "post"; 这一行里的 "post"（断点读到的值换上去的），定位到原文应高亮 _0x37c213.method
+          await pn(SHOW_PANE(fromId));
+          await sleep(200);
           const at: any = needle === 'TAG_POST'
             ? await pn(`(() => { const pre = document.getElementById('code-recovered'); const td = Array.from(pre.querySelectorAll('td.line-code')).find((x) => (x.textContent || '').trim().startsWith('var tag = "post"')); if (!td) return null; const t = td.textContent || ''; const i = t.indexOf('"post"'); const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT); let pos = 0, sN = null, sO = 0, eN = null, eO = 0; for (let n = w.nextNode(); n; n = w.nextNode()) { const L = n.nodeValue.length; if (!sN && i < pos + L) { sN = n; sO = i - pos; } if (!eN && i + 6 <= pos + L) { eN = n; eO = i + 6 - pos; } pos += L; if (eN) break; } td.scrollIntoView({ block: 'center' }); const r = document.createRange(); r.setStart(sN, sO); r.setEnd(eN, eO); const s = getSelection(); s.removeAllRanges(); s.addRange(r); const rc = r.getClientRects()[0]; return { x: Math.round(rc.left + 2), y: Math.round(rc.top + rc.height / 2) }; })()`)
             : await pn(SELECT_IN(fromId, needle));
@@ -280,6 +301,22 @@ async function main(): Promise<void> {
           const oneItem = fromId === 'code-original' ? menu.some((x: string) => /定位到还原后代码/.test(x)) && !menu.some((x: string) => /定位到原始代码/.test(x)) : menu.some((x: string) => /定位到原始代码/.test(x)) && !menu.some((x: string) => /定位到还原后代码/.test(x));
           check('右键「' + (fromId === 'code-original' ? '定位到还原后代码' : '定位到原始代码') + '」（' + needle + '）：对应行蓝色、在中间，对上的那一段黄色高亮「' + wantSel + '」', oneItem && !!res && typeof res.row === 'string' && wantRow.test(res.row) && res.ratio > 0.3 && res.ratio < 0.7 && hl === wantSel, { menu, res, hl });
         }
+        // 2026-12-01 用户：代码收起来之后点省略号可以展开
+        const fold: any = await pn(`(() => {
+          const pre = document.getElementById('code-original');
+          const tr = Array.from(pre.querySelectorAll('tr.code-row.foldable')).find((x) => (x.textContent || '').indexOf('var dispatch = function') >= 0);
+          if (!tr) return { row: false };
+          tr.scrollIntoView({ block: 'center' });
+          const num = tr.cells[0];
+          num.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+          const folded = tr.classList.contains('folded');
+          const td = tr.cells[1];
+          const r = document.createRange(); r.selectNodeContents(td);
+          const rr = r.getBoundingClientRect();
+          td.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, clientX: rr.right + 30, clientY: rr.top + rr.height / 2 }));
+          return { row: true, foldedAfterGutterClick: folded, foldedAfterLabelClick: tr.classList.contains('folded') };
+        })()`);
+        check('折叠后点行尾的「⋯ N 行」展开', !!fold && fold.row && fold.foldedAfterGutterClick && !fold.foldedAfterLabelClick, fold);
         // 2026-12-01 用户：点击括号前或后有阴影，() [] 也一样
         const paren: any = await pn(`(() => {
           const pre = document.getElementById('code-original');

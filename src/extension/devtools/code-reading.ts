@@ -83,7 +83,8 @@ function stateOf(pre: HTMLPreElement): PaneState {
   states.set(pre, st);
   pre.tabIndex = 0;
   pre.addEventListener('keydown', (e) => onKey(st!, e));
-  // 点折叠行行尾的「⋯ N 行 }」：选中整个折叠块（从这一行开头到被折叠部分的最后一行），Ctrl+C 即可复制
+  // 点折叠行行尾的「⋯ N 行 }」：展开（2026-12-01 用户：「代码收起来之后点省略号可以展开」；原来是选中整个折叠块，
+  // 复制折叠的部分仍可以选到这一行行尾后 Ctrl+C，见 onCopy）
   pre.addEventListener('click', (e) => {
     const td = (e.target as Element | null)?.closest?.('td.line-code');
     const tr = td?.parentElement as HTMLTableRowElement | null;
@@ -91,7 +92,8 @@ function stateOf(pre: HTMLPreElement): PaneState {
     const r = document.createRange();
     r.selectNodeContents(td);
     if (e.clientX <= r.getBoundingClientRect().right + 2) return;
-    selectFoldBlock(st!, Number(tr.dataset.ln));
+    e.preventDefault();
+    toggleFold(st!, Number(tr.dataset.ln));
   });
   // 行号格上点一下：折叠 / 展开这一行开始的块
   pre.addEventListener('mousedown', (e) => {
@@ -323,17 +325,6 @@ function applyFolds(st: PaneState): void {
     chunk.style.containIntrinsicBlockSize = 'calc(' + v + ' * 1.6em)';
   }
   scheduleMeasure(st);
-}
-
-/** 选中折叠行开始的整个块：从这一行的第一个非空白字符到被折叠部分最后一行的行尾 */
-function selectFoldBlock(st: PaneState, line: number): void {
-  const f = st.folds.get(line);
-  const sel = window.getSelection();
-  if (!f || !sel || st.code === null) return;
-  const text = st.code.slice(st.starts[line], lineEnd(st, line));
-  const a = domFromPos(st, line, text.length - text.trimStart().length);
-  const b = domFromPos(st, f.end, lineLen(st, f.end));
-  if (a && b) sel.setBaseAndExtent(a.node, a.offset, b.node, b.offset);
 }
 
 /** 断点跳转、搜索跳转等要显示某一行时：展开包住它的折叠 */

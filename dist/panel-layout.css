@@ -310,7 +310,8 @@ tr.code-row.foldable td.line-num::before { content: '▾'; position: absolute; l
 pre:hover tr.code-row.foldable td.line-num::before, tr.code-row.folded td.line-num::before { opacity: 1; }
 tr.code-row.folded td.line-num::before { content: '▸'; color: #4a6fa5; }
 tr.code-row.foldable td.line-num:hover::before { color: #1f2937; }
-tr.code-row.folded td.line-code::after { content: ' ' attr(data-fold-label); margin-left: 1ch; padding: 0 6px; border: 1px solid #d6dbe3; border-radius: 4px; background: #f1f4f8; color: #5b6472; font-style: normal; user-select: none; pointer-events: none; }
+tr.code-row.folded td.line-code::after { content: ' ' attr(data-fold-label); margin-left: 1ch; padding: 0 6px; border: 1px solid #d6dbe3; border-radius: 4px; background: #f1f4f8; color: #5b6472; font-style: normal; user-select: none; cursor: pointer; }
+tr.code-row.folded td.line-code:hover::after { background: #e3e9f2; border-color: #b9c3d2; }
 /* 折叠行：折叠标签仍在行尾，黄色说明由 .inl 显示在注释前 */
 
 /* 定值的完整值：点行尾说明时在这一行上方弹出（可选中复制） */

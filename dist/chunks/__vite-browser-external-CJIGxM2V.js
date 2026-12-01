@@ -2283,6 +2283,55 @@ function attachEvalAnnotations(ast, notes) {
   });
   return attached;
 }
+const literalCache = /* @__PURE__ */ new Map();
+function evalStringInfo(code) {
+  const hit = literalCache.get(code);
+  if (hit) return hit;
+  const out = { unknown: false, names: /* @__PURE__ */ new Set() };
+  try {
+    const ast = parseCode(code);
+    libExports$1.traverseFast(ast, (n) => {
+      if (libExports$1.isWithStatement(n)) out.unknown = true;
+      else if (libExports$1.isCallExpression(n) && libExports$1.isIdentifier(n.callee, { name: "eval" })) out.unknown = true;
+      else if (libExports$1.isIdentifier(n)) out.names.add(n.name);
+    });
+  } catch {
+    out.unknown = true;
+  }
+  if (literalCache.size > 500) literalCache.clear();
+  literalCache.set(code, out);
+  return out;
+}
+function isDirectEvalCall(n) {
+  return libExports$1.isCallExpression(n) && libExports$1.isIdentifier(n.callee, { name: "eval" });
+}
+const nodeCache = /* @__PURE__ */ new WeakMap();
+function evalScopeInfo(node) {
+  const hit = nodeCache.get(node);
+  if (hit) return hit;
+  const out = { unknown: false, names: /* @__PURE__ */ new Set() };
+  libExports$1.traverseFast(node, (n) => {
+    if (out.unknown) return;
+    if (libExports$1.isWithStatement(n)) {
+      out.unknown = true;
+      return;
+    }
+    if (!isDirectEvalCall(n)) return;
+    const arg = n.arguments[0];
+    if (n.arguments.length !== 1 || !libExports$1.isStringLiteral(arg)) {
+      out.unknown = true;
+      return;
+    }
+    const info = evalStringInfo(arg.value);
+    if (info.unknown) {
+      out.unknown = true;
+      return;
+    }
+    for (const x of info.names) out.names.add(x);
+  });
+  nodeCache.set(node, out);
+  return out;
+}
 const BROWSER_HEADERS = /* @__PURE__ */ new Set([
   "cookie",
   "user-agent",
@@ -2657,21 +2706,9 @@ function moveNotesToLineEnd(code, notes) {
     return line.replace(NOTE_RE, "").replace(/\s+$/, "") + " // " + text;
   }).join("\n");
 }
-function hasDynamicScope(scopePath) {
-  let found = false;
-  scopePath.traverse({
-    CallExpression(p) {
-      if (libExports$1.isIdentifier(p.node.callee, { name: "eval" })) {
-        found = true;
-        p.stop();
-      }
-    },
-    WithStatement(p) {
-      found = true;
-      p.stop();
-    }
-  });
-  return found;
+function evalBlocks(scopePath, name, newName) {
+  const info = evalScopeInfo(scopePath.node);
+  return info.unknown || info.names.has(name) || !!newName && info.names.has(newName);
 }
 function applySemanticNames(ast, plan, toOriginal) {
   if (plan.length === 0) return [];
@@ -2706,7 +2743,7 @@ function applySemanticNames(ast, plan, toOriginal) {
     if ((item.status === "named" || item.status === "structural") && item.name) {
       if (b.scope.path.isProgram()) reason = "脚本顶层变量是全局属性，改名会影响按名字引用它的其他代码";
       else if (b.identifier.name !== item.original) reason = "还原视图里这个声明已不是原名";
-      else if (hasDynamicScope(b.scope.path)) reason = "作用域里有 eval 或 with，可能按名字引用它";
+      else if (evalBlocks(b.scope.path, item.original, item.name)) reason = "作用域里有 eval 或 with，可能按名字引用它";
       else {
         let n = item.name;
         for (let i = 2; used.has(n); i++) n = item.name + i;
@@ -2841,12 +2878,14 @@ export {
   computeScriptHash as H,
   literalTextOf as I,
   libExports as J,
-  annotateEvalStrings as K,
-  attachEvalAnnotations as L,
+  isDirectEvalCall as K,
+  evalStringInfo as L,
   MAX_HELPER_DEPTH as M,
-  applySemanticNames as N,
-  generateCodeWithLineOrigins as O,
-  moveNotesToLineEndMapped as P,
+  annotateEvalStrings as N,
+  attachEvalAnnotations as O,
+  applySemanticNames as P,
+  generateCodeWithLineOrigins as Q,
+  moveNotesToLineEndMapped as R,
   analyzeFunctionFeatures as a,
   findCallPathsAt as b,
   resolveCalleeIdentity as c,

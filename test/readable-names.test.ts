@@ -87,3 +87,55 @@ describe('可读名字', () => {
     expect(v.code).toContain('_0xabcd');
   });
 });
+
+// 2026-12-01 用户：「这个 val 之前不是 requestBody 吗……转义成 val 根本看不懂」「语义转换还得改进，多参考 Skill」。
+// 按值流向哪里（发请求的位置、对象字段）、所有赋值、读取键的调用、加解密起名；作用域里只有字面量 eval 时只保留 eval 用到的名字
+describe('可读名字：按用法起名（请求、加解密）', () => {
+  it('jQuery 风格的请求函数：requestBody、requestOptions、url、params、options、guestId、dataVer、isAsync、success 的参数、aesEncrypt、rsaSign；字面量 eval 用到的名字不改', async () => {
+    const { parseCode } = await import('../src/core/parser.js');
+    const { generateCode } = await import('../src/core/generator.js');
+    const { applyReadableNames } = await import('../src/core/readable-names.js');
+    const src = [
+      '(function ($) {',
+      '  var _0x9a = window.cfgKeys && window.cfgKeys[0] == "1",',
+      '    _0x11 = window.cfgKeys ? window.cfgKeys[1] : "",',
+      '    _0x5e = (0, eval)("1+1"),',
+      '    _0x7c = function (_0x1a) { return CryptoJS.AES.encrypt(_0x1a, "k").toString(); },',
+      '    _0x8d = function (_0x2b) { var _0x2c = new KJUR.crypto.Signature({ alg: "SHA1withRSA" }); _0x2c.updateString(_0x2b); return _0x2c.sign(); };',
+      '  eval("var _0xe1 = _0x11;");',
+      '  globalThis.req = function (_0x3c, _0x4d, _0x5f, _0x6a) {',
+      '    var _0x40 = 0;',
+      '    _0x6a && _0x6a.dataVer > 0 && (_0x40 = _0x6a.dataVer);',
+      '    var _0x21 = $.cookie("GuestId"), _0x22 = null;',
+      '    if (!_0x9a) { var _0x23 = _0x7c(JSON.stringify(_0x4d)); _0x22 = { Content: _0x23, Sign: _0x8d(_0x23) }; } else _0x22 = _0x4d;',
+      '    if (_0x40 > 1) _0x4d.v = 1;',
+      '    var _0x24 = true;',
+      '    if (_0x6a && _0x6a.async === false) _0x24 = false;',
+      '    var _0x25 = { type: "POST", url: _0x3c, async: _0x24, data: JSON.stringify(_0x22), success: function (_0x30, _0x31, _0x32) { _0x5f(_0x30); } };',
+      '    $.ajax(_0x25);',
+      '  };',
+      '})(jQuery);',
+    ].join('\n');
+    const ast = parseCode(src);
+    const renames = applyReadableNames(ast as any);
+    const to = new Map(renames.map((r) => [r.original, r.renamedTo]));
+    expect(Object.fromEntries(['_0x22', '_0x25', '_0x3c', '_0x4d', '_0x5f', '_0x6a', '_0x21', '_0x40', '_0x24', '_0x30', '_0x31', '_0x32', '_0x7c', '_0x8d', '_0x23', '_0x9a'].map((k) => [k, to.get(k)]))).toEqual({
+      _0x22: 'requestBody', _0x25: 'requestOptions', _0x3c: 'url', _0x4d: 'params', _0x5f: 'callback', _0x6a: 'options',
+      _0x21: 'guestId', _0x40: 'dataVer', _0x24: 'isAsync', _0x30: 'response', _0x31: 'textStatus', _0x32: 'xhr',
+      _0x7c: 'aesEncrypt', _0x8d: 'rsaSign', _0x23: 'content', _0x9a: 'flag',
+    });
+    // 字面量 eval 字符串里用到的 _0x11 不改；间接 eval（(0, eval)）不影响别的变量改名
+    expect(to.has('_0x11')).toBe(false);
+    const out = generateCode(ast as any);
+    expect(out).toContain('eval("var _0xe1 = _0x11;")');
+    expect(out).toContain('_0x11 = window.cfgKeys');
+    expect(() => parseCode(out)).not.toThrow();
+  });
+
+  it('作用域里有非字面量的直接 eval：整个函数照旧不改名', async () => {
+    const { parseCode } = await import('../src/core/parser.js');
+    const { applyReadableNames } = await import('../src/core/readable-names.js');
+    const ast = parseCode('(function (code) { var _0x22 = null; eval(code); globalThis.x = { data: JSON.stringify(_0x22), url: "/a", type: "POST" }; })("1");');
+    expect(applyReadableNames(ast as any).map((r) => r.original)).not.toContain('_0x22');
+  });
+});

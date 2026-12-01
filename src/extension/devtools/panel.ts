@@ -1453,6 +1453,12 @@ function tipPos(): 'above' | 'below' | 'auto' { const v = tipPosSel?.value || lo
 const fnFormatCache = new Map<string, string>();
 let selEvalTimer: ReturnType<typeof setTimeout> | null = null;
 let selMouse: { x: number; y: number } | null = null;
+/**
+ * 2026-12-01 用户：「双击选择悬停在上面出现值，不要一双击选中就出现值」。选完（松开鼠标、Shift+方向键）之后鼠标要再动一下（离开松开处 4 像素以上）
+ * 才算悬停，才显示；选完那一下即使鼠标正停在选区上也不显示
+ */
+let selArmed = false;
+let selDoneAt: { x: number; y: number } | null = null;
 
 /**
  * 选区换成原文里的查找范围。左栏：显示原文时是准确位置；显示格式化后的原文时，按行对应的原文偏移圈出范围。
@@ -1587,7 +1593,7 @@ function renderSelTip(): void {
  */
 function maybeShowSelTip(): void {
   const m = selMouse;
-  if (!selEval || !selTip.hidden || !m || !mouseOnSelection(m.x, m.y)) return;
+  if (!selEval || !selTip.hidden || !selArmed || !m || !mouseOnSelection(m.x, m.y)) return;
   renderSelTip();
   const sel = window.getSelection();
   const rects = sel && sel.rangeCount ? Array.from(sel.getRangeAt(0).getClientRects()) : [];
@@ -1619,10 +1625,11 @@ function positionSelTip(): void {
 }
 
 for (const pane of [codeOriginal, codeRecovered]) {
-  pane.addEventListener('mouseup', () => scheduleSelEval());
-  pane.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') scheduleSelEval(); });
+  pane.addEventListener('mouseup', (e) => { selArmed = false; selDoneAt = { x: e.clientX, y: e.clientY }; scheduleSelEval(); });
+  pane.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') { selArmed = false; selDoneAt = selMouse; scheduleSelEval(); } });
   pane.addEventListener('mousemove', (e) => {
     selMouse = { x: e.clientX, y: e.clientY };
+    if (!selArmed && (!selDoneAt || Math.abs(e.clientX - selDoneAt.x) + Math.abs(e.clientY - selDoneAt.y) >= 4)) selArmed = true;
     if (selEval && selTip.hidden) maybeShowSelTip();
   });
   pane.addEventListener('mouseleave', () => { selMouse = null; });
@@ -3567,6 +3574,8 @@ try {
    * 2026-11-30 诊断（用户：真实站点 _0x1c0044 不再改名 requestBody）：断点快照与记下的请求的形状，以及对象字段与请求正文顶层字段是否逐一相等。
    * 只返回变量名、字段名、长度与布尔结果，不返回任何值（真实站点的值不离开面板）。
    */
+  /** 验收用：某一栏的选区（paneSelection 的结果摘要） */
+  paneSel: (w: string) => { const s2 = paneSelection(w === 'recovered' ? codeRecovered : codeOriginal); return s2 ? { text: s2.text.slice(0, 30), from: s2.from, to: s2.to } : null; },
   semanticDebug: () => {
     const top = (w: { fields: WireField[] }) => new Map(w.fields.filter((f) => (f.where === 'body' || f.where === 'form') && f.path === f.field).map((f) => [f.field, f.value]));
     return {

@@ -110,9 +110,10 @@ describe('真实归档 hpailist-2：按面板的路径给定值（先取 cryptoC
     expect(once.code).toContain('来自页面提供的 qccppm（运行时输入）：重新加载页面后读到同一个值才换成值');
     // 两次页面加载读到同一个值（面板报告 stable）：换
     const v = await buildRestoredView({ scriptId: 's1', url: 'u', source } as any, dry, { fixedValues: valuesWith('stable') });
-    const fnBody = (name: string) => { const i = v.code.indexOf(name + ' = function'); return v.code.slice(i, v.code.indexOf('return', i)); };
-    for (const name of ['_0x5c446b', '_0x2a5b01']) {
-      const body = fnBody(name);
+    // 2026-12-01 起作用域里只有字面量 eval 时也改名：加密、解密函数可能已改成 aesEncrypt / aesDecrypt
+    const fnBody = (names: string[]) => { for (const n of names) { const i = v.code.indexOf(n + ' = function'); if (i >= 0) return v.code.slice(i, v.code.indexOf('return', i)); } return ''; };
+    for (const names of [['_0x5c446b', 'aesEncrypt'], ['_0x2a5b01', 'aesDecrypt']]) {
+      const body = fnBody(names);
       expect(body).toContain('CryptoJS.enc.Utf8.parse("KEY-PLACEHOLDER")');
       expect(body).toContain('CryptoJS.enc.Utf8.parse("IV-PLACEHOLDER")');
       expect(body).not.toMatch(/parse\(_0x528173\)|parse\(_0x33afe2\)/);

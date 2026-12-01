@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-BAM8Zm2t.js";
 import { _ as _traverse$1, l as libExports, p as parseCode, a as libExports$1 } from "./chunks/parser-BkVF2QPK.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as extractWireFields, w as requestLabel, x as matchPauseValues, y as lineStartOffsets, z as planSemanticNames, A as observedConstantFields, B as recordFieldObservations, C as fieldValueText } from "./chunks/__vite-browser-external-CQNUb-sE.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as extractWireFields, w as requestLabel, x as matchPauseValues, y as lineStartOffsets, z as planSemanticNames, A as observedConstantFields, B as recordFieldObservations, C as fieldValueText } from "./chunks/__vite-browser-external-CJIGxM2V.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -220,7 +220,8 @@ function stateOf(pre) {
     const r = document.createRange();
     r.selectNodeContents(td);
     if (e.clientX <= r.getBoundingClientRect().right + 2) return;
-    selectFoldBlock(st, Number(tr.dataset.ln));
+    e.preventDefault();
+    toggleFold(st, Number(tr.dataset.ln));
   });
   pre.addEventListener("mousedown", (e) => {
     const td = e.target?.closest?.("td.line-num");
@@ -440,15 +441,6 @@ function applyFolds(st) {
     chunk.style.containIntrinsicBlockSize = "calc(" + v + " * 1.6em)";
   }
   scheduleMeasure(st);
-}
-function selectFoldBlock(st, line) {
-  const f = st.folds.get(line);
-  const sel = window.getSelection();
-  if (!f || !sel || st.code === null) return;
-  const text = st.code.slice(st.starts[line], lineEnd(st, line));
-  const a = domFromPos(st, line, text.length - text.trimStart().length);
-  const b = domFromPos(st, f.end, lineLen(st, f.end));
-  if (a && b) sel.setBaseAndExtent(a.node, a.offset, b.node, b.offset);
 }
 function revealLine(pre, line) {
   const st = states.get(pre);
@@ -5852,6 +5844,8 @@ function tipPos() {
 const fnFormatCache = /* @__PURE__ */ new Map();
 let selEvalTimer = null;
 let selMouse = null;
+let selArmed = false;
+let selDoneAt = null;
 function selectionRequest() {
   const sc = activeScript;
   if (!sc) return null;
@@ -5990,7 +5984,7 @@ function renderSelTip() {
 }
 function maybeShowSelTip() {
   const m = selMouse;
-  if (!selEval || !selTip.hidden || !m || !mouseOnSelection(m.x, m.y)) return;
+  if (!selEval || !selTip.hidden || !selArmed || !m || !mouseOnSelection(m.x, m.y)) return;
   renderSelTip();
   const sel = window.getSelection();
   const rects = sel && sel.rangeCount ? Array.from(sel.getRangeAt(0).getClientRects()) : [];
@@ -6019,12 +6013,21 @@ function positionSelTip() {
   selTip.style.top = Math.max(8, top) + "px";
 }
 for (const pane of [codeOriginal, codeRecovered]) {
-  pane.addEventListener("mouseup", () => scheduleSelEval());
+  pane.addEventListener("mouseup", (e) => {
+    selArmed = false;
+    selDoneAt = { x: e.clientX, y: e.clientY };
+    scheduleSelEval();
+  });
   pane.addEventListener("keyup", (e) => {
-    if (e.shiftKey || e.key === "Shift") scheduleSelEval();
+    if (e.shiftKey || e.key === "Shift") {
+      selArmed = false;
+      selDoneAt = selMouse;
+      scheduleSelEval();
+    }
   });
   pane.addEventListener("mousemove", (e) => {
     selMouse = { x: e.clientX, y: e.clientY };
+    if (!selArmed && (!selDoneAt || Math.abs(e.clientX - selDoneAt.x) + Math.abs(e.clientY - selDoneAt.y) >= 4)) selArmed = true;
     if (selEval && selTip.hidden) maybeShowSelTip();
   });
   pane.addEventListener("mouseleave", () => {
@@ -7679,6 +7682,11 @@ globalThis.__obRecoverPanel = {
    * 2026-11-30 诊断（用户：真实站点 _0x1c0044 不再改名 requestBody）：断点快照与记下的请求的形状，以及对象字段与请求正文顶层字段是否逐一相等。
    * 只返回变量名、字段名、长度与布尔结果，不返回任何值（真实站点的值不离开面板）。
    */
+  /** 验收用：某一栏的选区（paneSelection 的结果摘要） */
+  paneSel: (w) => {
+    const s2 = paneSelection(w === "recovered" ? codeRecovered : codeOriginal);
+    return s2 ? { text: s2.text.slice(0, 30), from: s2.from, to: s2.to } : null;
+  },
   semanticDebug: () => {
     const top = (w) => new Map(w.fields.filter((f) => (f.where === "body" || f.where === "form") && f.path === f.field).map((f) => [f.field, f.value]));
     return {
