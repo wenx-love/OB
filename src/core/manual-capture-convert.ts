@@ -16,7 +16,7 @@ import type { CdpPosition } from './capture-plan.js';
 import type { DecoderCapture, RuntimeValue } from '../extension/debugger/capture-engine.js';
 import { findCallPathsAt, findFunctionPathsByEntry, resolveFunctionName } from './ast-locate.js';
 import { getScriptAst, type ValidationScript } from './capture-validation.js';
-import { resolveCalleeIdentity, isSelfReplacingWrapper, resolveWrappedCall, wrapperInnerCallOf, type WrapperArg, type CalleeIdentity } from './callee-identity.js';
+import { resolveCalleeIdentity, isSelfReplacingWrapper, resolveWrappedCall, wrapperInnerCallOf, callArgValues, hasConstMemberArgs, type WrapperArg, type CalleeIdentity } from './callee-identity.js';
 import _traverseModule from '@babel/traverse';
 
 const _traverse = (typeof _traverseModule === 'function' ? _traverseModule : (_traverseModule as any).default) as typeof _traverseModule;
@@ -127,6 +127,39 @@ export function fingerprintOf(text: string): string {
   return JSON.stringify([text.length, text.slice(0, FINGERPRINT_EDGE), text.slice(-FINGERPRINT_EDGE)]);
 }
 
+/**
+ * 2026-12-01 政采云实测：页面改写了 Function.prototype.toString（常见于给 XHR 等挂钩子后伪装成原生函数），
+ * 断点处调用它就是执行页面代码，V8 按副作用拒绝绑定探针。这时由面板只读地取函数对象的 [[FunctionLocation]]
+ * （V8 给的是函数头里参数表的位置），在本脚本源码里找到函数头包含这个位置的函数，按它的源码文字算指纹——
+ * Function.prototype.toString 原本返回的正是这段源码，指纹算法与探针相同，之后照常与 bindingFingerprint 比对。
+ * 位置不在这个脚本里、找不到函数时返回 null（照旧当作探针失败）
+ */
+export function fingerprintAtFunctionLocation(script: ValidationScript, loc: { scriptId: string; lineNumber: number; columnNumber: number }): string | null {
+  if (loc.scriptId !== script.scriptId) return null;
+  const { ast } = getScriptAst(script);
+  if (!ast) return null;
+  const sl = script.startLine ?? 0;
+  const line = loc.lineNumber - sl;
+  const col = loc.lineNumber === sl ? loc.columnNumber - (script.startColumn ?? 0) : loc.columnNumber;
+  if (line < 0 || col < 0) return null;
+  const src = script.source;
+  let off = 0;
+  for (let l = 0; l < line; l++) { const i = src.indexOf('\n', off); if (i < 0) return null; off = i + 1; }
+  off += col;
+  let best: t.Function | null = null;
+  _traverse(ast, {
+    Function(p: any) {
+      const n = p.node;
+      if (n.start == null || n.end == null || n.body.start == null) return;
+      if (n.start > off || n.end <= off) { p.skip(); return; }
+      if (off < n.body.start && (!best || n.start >= (best.start ?? 0))) best = n;
+    },
+  } as any);
+  const fn = best as t.Function | null;
+  if (!fn || fn.start == null || fn.end == null) return null;
+  return fingerprintOf(src.slice(fn.start, fn.end));
+}
+
 function bindsTo(declNode: t.Node, fn: t.Function): boolean {
   if (declNode === fn) return true;
   return t.isVariableDeclarator(declNode) && declNode.init === fn;
@@ -188,13 +221,19 @@ export function planManualCapture(
     if (!identity.ok) return reject('callee-identity', identity.message);
     const rootName = identity.chain[identity.chain.length - 1];
     // 根名字在函数定义处的外层作用域里解析：函数声明、var f = function、自替换的 R = F 三种形状都适用
+    // 2026-12-01 政采云：解码函数声明在函数体里（整段 OB 包在 (function(){…})() 里），根名字不在全局作用域。
+    // 照样按根名字求值：暂停帧看不见它就求值失败（不会算错）；看得见同名的别的函数时，绑定指纹（bindingProbe）对不上会拒绝
     const rootBinding = fn.parentPath?.scope.getBinding(rootName);
-    if (!rootBinding || !rootBinding.scope.path.isProgram()) {
-      return reject('root-not-global', `别名链的根 ${rootName} 不在全局作用域，暂停帧里不一定能按名字访问到它`);
-    }
+    if (!rootBinding) return reject('root-not-global', `别名链的根 ${rootName} 在解码函数所在的作用域里找不到`);
     via = wrapped ? 'wrapper' : identity.via;
     evalName = rootName;
     if (wrapped) return wrapperPlan(script, functionEntry, functionName, callLocation, call, fn, rootName, wrapped);
+  }
+  // 实参里有只读常量对象的属性：按根名字和算出的值求值（暂停帧不一定看得见那个对象）
+  if (hasConstMemberArgs(hit.path as any)) {
+    const vals = callArgValues(hit.path as any)!;
+    const plan = wrapperPlan(script, functionEntry, functionName, callLocation, call, fn, evalName, vals);
+    return plan.ok ? { ...plan, via } : plan;
   }
 
   const args: RuntimeValue[] = [];
@@ -434,7 +473,8 @@ export function collectDecoderCallSites(script: ValidationScript, functionEntry:
       }
       seen.add(par.node);
       const call = par.node;
-      if (!call.arguments.every((x) => literal(x))) continue;
+      // 2026-12-01 政采云：实参也可以是只读常量对象的属性（_0x4050d5(_0x2f5ce2._0x59eb48)）
+      if (!call.arguments.every((x) => literal(x)) && !callArgValues(par as any)) continue;
       let via: ManualPlan['via'];
       const identity = resolveCalleeIdentity(par as any, fn);
       if (identity.ok) via = identity.via;

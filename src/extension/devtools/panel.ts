@@ -10,6 +10,7 @@ import { type CandidateDecoder, type DiscoveryResult } from '../../core/decoder-
 import { codeRendered, activeBraces, refreshBraceHighlight, revealLine, foldState, allSelectedPane, paneSelection, paneCodeText, refreshGutterMarks, paneRanges, paneLineAt } from './code-reading.js';
 import { computeCapturePlan } from '../../core/capture-plan.js';
 import { parseCode } from '../../core/parser.js';
+import { splitObjectPreview, objectPreviewLines, type ObjectPreviewParts } from './object-preview.js';
 import './layout.js';
 import type { File as BabelFile } from '@babel/types';
 import type { CaptureTarget, DecoderCapture, RuntimeValue, CaptureEvent } from '../debugger/capture-engine.js';
@@ -147,7 +148,7 @@ const DEFER_SELECT_BYTES = 500_000;
 let pickSeq = 0;
 function pickScript(script: Script, li?: HTMLElement): void {
   userPicked = true;
-  void rememberPick(script.url);
+  if (script.url) void rememberPick(script.url);
   selectScriptSoon(script, li);
 }
 function selectScriptSoon(script: Script, li?: HTMLElement): void {
@@ -185,7 +186,7 @@ function saveScriptsToCache(): Promise<void> {
 }
 async function saveScriptsToCacheNow(): Promise<void> {
   const key = await getCacheKey();
-  const data = scripts.map(s => {
+  const data = scripts.filter((s) => !!s.url).map(s => {
     const small = (s.recovered ?? '').length <= CACHE_MAX_RECOVERED_CHARS && (s.transforms?.length ?? 0) <= CACHE_MAX_TRANSFORMS;
     return {
       url: s.url,
@@ -382,22 +383,43 @@ if (chrome.devtools?.network) {
   });
 }
 
-function addScript(url: string, source: string): void {
-  const script: Script = { url, source, size: source.length };
+function addScript(url: string, source: string, dynamicId?: string): Script {
+  const script: Script = { url, source, size: source.length, ...(dynamicId ? { scriptId: dynamicId } : {}) };
   scripts.push(script);
   scriptCountEl.textContent = String(scripts.length);
 
   const li = document.createElement('li');
-  li.innerHTML = `<span class="script-name">${esc(shortUrl(url))}</span><span class="script-size">${formatBytes(source.length)}</span>`;
-  li.title = url;
+  // 2026-12-01 政采云：eval / new Function 动态执行的脚本没有地址，按 DevTools 的叫法显示成 VM 编号
+  const label = url ? shortUrl(url) : 'VM' + (dynamicId ?? '?') + '（动态执行）';
+  li.innerHTML = `<span class="script-name">${esc(label)}</span><span class="script-size">${formatBytes(source.length)}</span>`;
+  li.title = url || label;
+  (li as any).__obScript = script;
   li.addEventListener('click', () => pickScript(script, li));
   scriptListEl.appendChild(li);
 
   // 第一个捕获到的脚本自动选中；大文件与手动点选一样先显示「正在加载」再渲染
   if (scripts.length === 1) selectScriptSoon(script, li);
-  void restoreLastPick(script, li);
-  setStatus(`捕获: ${shortUrl(url)}`);
+  if (url) void restoreLastPick(script, li);
+  setStatus(`捕获: ${url ? shortUrl(url) : '动态执行的脚本'}`);
   saveScriptsToCache();
+  return script;
+}
+
+/**
+ * 2026-12-01 政采云：OB 代码以字符串存在 webpack 模块里，运行时 (0,eval)(…) 执行，成了没有地址的动态脚本，文件列表（来自网络请求）里没有它，
+ * 右栏也就没法显示。分析出高可信的解码函数、或断点停在里面时，把它加进列表（地址为空、按源码区分；不进脚本缓存，刷新后内容可能不同）
+ */
+function ensureDynamicListed(d: DiscoveredScript): Script | null {
+  if (d.url || typeof d.source !== 'string' || d.source.length < 200) return null;
+  const hit = scripts.find((s) => !s.url && s.source === d.source);
+  if (hit) return hit;
+  return addScript('', d.source, d.scriptId);
+}
+function selectPausedDynamicScript(scriptId: string): void {
+  const d = discoveredScripts.get(scriptId);
+  if (!d || d.url) return;
+  const sc = ensureDynamicListed(d);
+  if (sc && activeScript !== sc) { rtLog('info', '断点停在动态执行的脚本 VM' + scriptId + ' 里：已加进文件列表并选中'); selectScriptSoon(sc, scriptLi(sc)); }
 }
 
 function selectScript(script: Script, li?: HTMLElement): void {
@@ -1419,8 +1441,26 @@ function constRow(c: { name: string; full: string }): HTMLElement {
   d.appendChild(val);
   return d;
 }
-/** 值按代码栏配色显示；是函数时（完整的，没被截断）在沙箱里格式化后换成分行的写法 */
+/**
+ * 2026-12-01 用户：「对象改成一行就一个值，键加粗」。对象预览一行一个「键: 值」，键加粗，值按代码栏配色；
+ * 长字符串折行时接着缩进（悬挂缩进），不和下一个键混在一起
+ */
+function showObjectRows(el: HTMLElement, p: ObjectPreviewParts): void {
+  const row = (html: string, cls: string): HTMLElement => { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; return d; };
+  const kids: HTMLElement[] = [row(esc((p.head ? p.head + ' ' : '') + '{'), 'obj-brace')];
+  p.entries.forEach((e, i) => {
+    const comma = i < p.entries.length - 1 || p.more ? ',' : '';
+    kids.push(row('<b class="obj-key">' + esc(e.key) + '</b>' + esc(e.sep) + highlightLines([e.value])[0] + comma, 'obj-row'));
+  });
+  if (p.more) kids.push(row('…', 'obj-row'));
+  kids.push(row('}', 'obj-brace'));
+  el.classList.add('obj-rows');
+  el.replaceChildren(...kids);
+}
+/** 值按代码栏配色显示；对象一行一个键；是函数时（完整的，没被截断）在沙箱里格式化后换成分行的写法 */
 function showCodeValue(el: HTMLElement, text: string, onFormatted?: () => void): void {
+  const obj = splitObjectPreview(text);
+  if (obj) { showObjectRows(el, obj); return; }
   const show = (code: string) => { el.innerHTML = highlightLines(code.split('\n')).join('\n'); };
   const isFn = /^(async\s+)?function\b|^class\b|^\(?[\w$,\s]*\)?\s*=>/.test(text) && !text.endsWith('…');
   const hit = isFn ? fnFormatCache.get(text) : undefined;
@@ -1706,7 +1746,9 @@ function renderSelTip(): void {
     const copy = document.createElement('button');
     copy.className = 'btn btn-sm';
     copy.textContent = '复制';
-    const text = fnSrc ?? selEval.text;
+    // 对象：复制与看到的一样，一行一个键
+    const objParts = fnSrc ? null : splitObjectPreview(selEval.text);
+    const text = fnSrc ?? (objParts ? objectPreviewLines(objParts) : selEval.text);
     copy.addEventListener('click', () => { void navigator.clipboard.writeText(text).then(() => { copy.textContent = '已复制'; }, () => { copy.textContent = '复制失败'; }); });
     bar.appendChild(copy);
     const fn = selEval.fn;
@@ -1798,7 +1840,8 @@ const waitUntil = async (fn: () => boolean, ms: number): Promise<boolean> => {
   return fn();
 };
 function scriptLi(sc: Script): HTMLElement | undefined {
-  return Array.from(scriptListEl.children).find((el) => (el as HTMLElement).title === sc.url) as HTMLElement | undefined;
+  const kids = Array.from(scriptListEl.children) as HTMLElement[];
+  return kids.find((el) => (el as any).__obScript === sc) ?? (sc.url ? kids.find((el) => el.title === sc.url) : undefined);
 }
 /** 把原文偏移在两栏里对应的行滚到中间，闪一下 */
 function revealOffset(sc: Script, offset: number): { left: boolean; right: boolean } {
@@ -3264,6 +3307,7 @@ async function analyzeAndMerge(script: DiscoveredScript, force: boolean, priorit
 
   const result = outcome.result;
   script.discoveryResult = result;
+  if (!script.url && Array.isArray(result?.candidates) && result.candidates.some((c: any) => c.confidence === 'high')) ensureDynamicListed(script);
 
   // 「已分析」只计成功的分析：解析失败（analyzed: false）记为失败并保留原因，合法的零候选仍算成功
   if (!result.analyzed) {
@@ -3615,6 +3659,7 @@ manualPanel = initManualPanel({
   },
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）
   sandboxDecode: (code) => callSandbox('sandbox-decode', { code }),
+  selectPausedDynamicScript: (scriptId) => selectPausedDynamicScript(scriptId),
   autoApply: () => new Promise<string>((resolve) => {
     if (!activeScript || btnCapApply.disabled) { resolve(activeScript ? '' : '没有选中的脚本，未自动应用'); return; }
     // 应用流程结束时（见应用按钮处理函数的 finally）直接回调，不轮询
@@ -3736,6 +3781,12 @@ try {
    * 2026-11-30 诊断（用户：真实站点 _0x1c0044 不再改名 requestBody）：断点快照与记下的请求的形状，以及对象字段与请求正文顶层字段是否逐一相等。
    * 只返回变量名、字段名、长度与布尔结果，不返回任何值（真实站点的值不离开面板）。
    */
+  /** 2026-12-01 诊断：CDP 发现的脚本摘要（编号、地址、大小、是否动态、分析状态、候选数、看起来是否 OB 混淆；不含源码内容） */
+  discovered: () => [...discoveredScripts.values()].map((d) => ({
+    scriptId: d.scriptId, url: d.url, size: d.source ? d.source.length : 0, dynamic: d.isDynamic, analyzed: d.analyzed,
+    error: d.analysisError ?? null, candidates: d.discoveryResult?.candidates?.length ?? null,
+    ob: !!d.source && /_0x[0-9a-f]{4,}\(/.test(d.source.slice(0, 200000)), inList: scripts.some((s) => s.url === d.url && s.source === d.source),
+  })),
   /** 验收用：某一栏的选区（paneSelection 的结果摘要） */
   paneSel: (w: string) => { const s2 = paneSelection(w === 'recovered' ? codeRecovered : codeOriginal); return s2 ? { text: s2.text.slice(0, 30), from: s2.from, to: s2.to } : null; },
   semanticDebug: () => {

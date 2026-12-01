@@ -243,6 +243,14 @@ async function main(): Promise<void> {
     const tip: any = await until(async () => { const tt: any = await pn(TIP); return tt && tt.body && !/求值中/.test(tt.body) ? tt : null; }, 20000, 400);
     out.steps.hoverRsa = tip ? { restored: /setPrivateKey/.test(tip.body), obfuscated: /W\(\d+,/.test(tip.body), lines: tip.body.split('\n').length, head: LOCAL ? tip.body.split('\n').slice(0, 6) : undefined, buttons: tip.buttons } : { selAt };
     check('右栏选中 J.rsaDecrypt 悬停：显示还原后的函数（与跳到定义一致）', !!tip && out.steps.hoverRsa.restored && !out.steps.hoverRsa.obfuscated, out.steps.hoverRsa);
+    // 2026-12-01 用户：「对象改成一行就一个值，键加粗」。先点别处关掉上一个提示框，再选中 n.data 悬停
+    await pn(`(() => { document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); getSelection().removeAllRanges(); return 1; })()`);
+    await new Promise((r) => setTimeout(r, 400));
+    const selObj = await pn(SELECT_IN('code-recovered', 'n.data'));
+    const OBJ_TIP = `(() => { const el = document.querySelector('.sel-eval-tip'); if (!el || el.hidden) return null; const rows = el.querySelectorAll('.obj-row'); if (!rows.length) { const b = el.querySelector('.sel-eval-body, .sel-eval-code'); return b && !/求值中/.test(b.textContent || '') ? { rows: 0, text: (b.textContent || '').slice(0, 80) } : null; } const keys = Array.from(el.querySelectorAll('b.obj-key')).map((b) => b.textContent); const bold = getComputedStyle(el.querySelector('b.obj-key')).fontWeight; const tops = Array.from(rows).map((r) => Math.round(r.getBoundingClientRect().top)); return { rows: rows.length, keys, bold, distinctTops: new Set(tops).size }; })()`;
+    const objTip: any = await until(async () => pn(OBJ_TIP), 20000, 400);
+    out.steps.hoverObject = objTip ?? { selObj };
+    check('右栏选中对象（n.data）悬停：一行一个键、键加粗', !!objTip && objTip.rows >= 2 && objTip.keys.length === objTip.rows && Number(objTip.bold) >= 600 && objTip.distinctTops === objTip.rows, out.steps.hoverObject);
     await ev(dsid, FE_RESUME);
   } finally {
     save();

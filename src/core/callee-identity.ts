@@ -691,12 +691,9 @@ function wrapperFunctionOf(callPath: NodePath<t.CallExpression>): { fn: NodePath
  */
 export function resolveWrappedCall(callPath: NodePath<t.CallExpression>, fn: NodePath<t.Function>): WrappedCall {
   let call = callPath;
-  let values: WrapperArg[] = [];
-  for (const a of call.node.arguments) {
-    const v = t.isSpreadElement(a) || t.isArgumentPlaceholder(a) ? NOT_STATIC : literalArg(a);
-    if (v === NOT_STATIC) return { ok: false, code: 'wrapper-dynamic-arguments', message: '包装函数的调用实参不全是字面量' };
-    values.push(v);
-  }
+  const first = callArgValues(call);
+  if (!first) return { ok: false, code: 'wrapper-dynamic-arguments', message: '包装函数的调用实参不全是字面量（或只读常量对象的属性）' };
+  let values: WrapperArg[] = first;
   const chain: string[] = [];
   for (let depth = 0; depth < MAX_WRAPPER_DEPTH; depth++) {
     const w = wrapperFunctionOf(call);
@@ -726,4 +723,78 @@ export function resolveWrappedCall(callPath: NodePath<t.CallExpression>, fn: Nod
 /** 函数是不是包装函数（函数体只有一句 return F(参数的算术运算)），是则返回内层调用（收集调用点时沿包装函数往外找用） */
 export function wrapperInnerCallOf(fnPath: NodePath<t.Function>): NodePath<t.CallExpression> | null {
   return wrapperInnerCall(fnPath);
+}
+
+// ── 2026-12-01 政采云：实参是只读常量对象的属性（obfuscator.io 4.x 的 stringArrayCallsTransform）──
+// var _0x2f5ce2 = { _0x59eb48: 0x2e4, … }, _0x4050d5 = _0x4967; … _0x4050d5(_0x2f5ce2._0x59eb48)
+
+const constObjectCache = new WeakMap<Binding, Map<string, WrapperArg> | null>();
+
+/** 只读常量对象：对象字面量初值、值全是数字 / 字符串 / 布尔 / null 字面量（可带负号）、绑定没被改写、每处引用都是按固定键的读取 */
+function constObjectOf(b: Binding): Map<string, WrapperArg> | null {
+  if (constObjectCache.has(b)) return constObjectCache.get(b)!;
+  const result = ((): Map<string, WrapperArg> | null => {
+    if (!b.path.isVariableDeclarator() || !t.isObjectExpression(b.path.node.init) || b.constantViolations.length > 0) return null;
+    const map = new Map<string, WrapperArg>();
+    for (const p of b.path.node.init.properties) {
+      if (!t.isObjectProperty(p) || p.computed) return null;
+      const k = t.isIdentifier(p.key) ? p.key.name : t.isStringLiteral(p.key) ? p.key.value : null;
+      if (k === null || k === '__proto__' || map.has(k)) return null;
+      const v = literalArg(p.value as t.Node);
+      if (v === NOT_STATIC) return null;
+      map.set(k, v);
+    }
+    for (const r of b.referencePaths) {
+      const m = r.parentPath;
+      if (!m?.isMemberExpression() || m.node.object !== r.node) return null;
+      const key = !m.node.computed && t.isIdentifier(m.node.property) ? m.node.property.name : m.node.computed && t.isStringLiteral(m.node.property) ? m.node.property.value : null;
+      if (key === null) return null;
+      const mp = m.parentPath;
+      if (mp?.isAssignmentExpression() && mp.node.left === m.node) return null;
+      if (mp?.isUpdateExpression() || mp?.isUnaryExpression({ operator: 'delete' })) return null;
+      if ((mp?.isCallExpression() || mp?.isNewExpression()) && (mp.node as any).callee === m.node) return null;
+      if (mp?.isForXStatement() && mp.node.left === m.node) return null;
+    }
+    return map;
+  })();
+  constObjectCache.set(b, result);
+  return result;
+}
+
+/** 实参的静态值：字面量，或只读常量对象的属性（读的时候对象已经建好：同一函数里在声明之后，或在内层函数里）。求不出返回 NOT_STATIC */
+function staticArg(argPath: NodePath): WrapperArg | typeof NOT_STATIC {
+  const n = argPath.node;
+  const lit = literalArg(n);
+  if (lit !== NOT_STATIC) return lit;
+  if (!t.isMemberExpression(n) || !t.isIdentifier(n.object)) return NOT_STATIC;
+  const key = !n.computed && t.isIdentifier(n.property) ? n.property.name : n.computed && t.isStringLiteral(n.property) ? n.property.value : null;
+  if (key === null) return NOT_STATIC;
+  const b = argPath.scope.getBinding(n.object.name);
+  if (!b) return NOT_STATIC;
+  const map = constObjectOf(b);
+  if (!map || !map.has(key)) return NOT_STATIC;
+  const decl = b.path.node;
+  const sameFn = argPath.getFunctionParent()?.node === b.path.getFunctionParent()?.node;
+  if (sameFn && (n.start == null || decl.end == null || n.start < decl.end)) return NOT_STATIC;
+  return map.get(key)!;
+}
+
+/**
+ * 调用的实参是否都能静态求值（字面量，或只读常量对象的属性）。能则返回值列表，否则 null。
+ * 收集调用点、求值计划、单次观测验证与预检共用
+ */
+export function callArgValues(callPath: NodePath<t.CallExpression>): WrapperArg[] | null {
+  const out: WrapperArg[] = [];
+  for (const a of callPath.get('arguments') as NodePath[]) {
+    if (a.isSpreadElement() || a.isArgumentPlaceholder()) return null;
+    const v = staticArg(a);
+    if (v === NOT_STATIC) return null;
+    out.push(v);
+  }
+  return out;
+}
+
+/** 实参里有只读常量对象的属性（不全是字面量）：求值与核对要按算出的值来 */
+export function hasConstMemberArgs(callPath: NodePath<t.CallExpression>): boolean {
+  return callPath.node.arguments.some((a) => literalArg(a) === NOT_STATIC) && callArgValues(callPath) !== null;
 }

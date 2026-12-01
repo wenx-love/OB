@@ -1189,12 +1189,9 @@ function wrapperFunctionOf(callPath) {
 }
 function resolveWrappedCall(callPath, fn) {
   let call = callPath;
-  let values = [];
-  for (const a of call.node.arguments) {
-    const v = libExports$1.isSpreadElement(a) || libExports$1.isArgumentPlaceholder(a) ? NOT_STATIC : literalArg(a);
-    if (v === NOT_STATIC) return { ok: false, code: "wrapper-dynamic-arguments", message: "包装函数的调用实参不全是字面量" };
-    values.push(v);
-  }
+  const first = callArgValues(call);
+  if (!first) return { ok: false, code: "wrapper-dynamic-arguments", message: "包装函数的调用实参不全是字面量（或只读常量对象的属性）" };
+  let values = first;
   const chain = [];
   for (let depth = 0; depth < MAX_WRAPPER_DEPTH; depth++) {
     const w = wrapperFunctionOf(call);
@@ -1222,6 +1219,65 @@ function resolveWrappedCall(callPath, fn) {
 }
 function wrapperInnerCallOf(fnPath) {
   return wrapperInnerCall(fnPath);
+}
+const constObjectCache = /* @__PURE__ */ new WeakMap();
+function constObjectOf(b) {
+  if (constObjectCache.has(b)) return constObjectCache.get(b);
+  const result = (() => {
+    if (!b.path.isVariableDeclarator() || !libExports$1.isObjectExpression(b.path.node.init) || b.constantViolations.length > 0) return null;
+    const map = /* @__PURE__ */ new Map();
+    for (const p of b.path.node.init.properties) {
+      if (!libExports$1.isObjectProperty(p) || p.computed) return null;
+      const k = libExports$1.isIdentifier(p.key) ? p.key.name : libExports$1.isStringLiteral(p.key) ? p.key.value : null;
+      if (k === null || k === "__proto__" || map.has(k)) return null;
+      const v = literalArg(p.value);
+      if (v === NOT_STATIC) return null;
+      map.set(k, v);
+    }
+    for (const r of b.referencePaths) {
+      const m = r.parentPath;
+      if (!m?.isMemberExpression() || m.node.object !== r.node) return null;
+      const key = !m.node.computed && libExports$1.isIdentifier(m.node.property) ? m.node.property.name : m.node.computed && libExports$1.isStringLiteral(m.node.property) ? m.node.property.value : null;
+      if (key === null) return null;
+      const mp = m.parentPath;
+      if (mp?.isAssignmentExpression() && mp.node.left === m.node) return null;
+      if (mp?.isUpdateExpression() || mp?.isUnaryExpression({ operator: "delete" })) return null;
+      if ((mp?.isCallExpression() || mp?.isNewExpression()) && mp.node.callee === m.node) return null;
+      if (mp?.isForXStatement() && mp.node.left === m.node) return null;
+    }
+    return map;
+  })();
+  constObjectCache.set(b, result);
+  return result;
+}
+function staticArg(argPath) {
+  const n = argPath.node;
+  const lit = literalArg(n);
+  if (lit !== NOT_STATIC) return lit;
+  if (!libExports$1.isMemberExpression(n) || !libExports$1.isIdentifier(n.object)) return NOT_STATIC;
+  const key = !n.computed && libExports$1.isIdentifier(n.property) ? n.property.name : n.computed && libExports$1.isStringLiteral(n.property) ? n.property.value : null;
+  if (key === null) return NOT_STATIC;
+  const b = argPath.scope.getBinding(n.object.name);
+  if (!b) return NOT_STATIC;
+  const map = constObjectOf(b);
+  if (!map || !map.has(key)) return NOT_STATIC;
+  const decl = b.path.node;
+  const sameFn = argPath.getFunctionParent()?.node === b.path.getFunctionParent()?.node;
+  if (sameFn && (n.start == null || decl.end == null || n.start < decl.end)) return NOT_STATIC;
+  return map.get(key);
+}
+function callArgValues(callPath) {
+  const out = [];
+  for (const a of callPath.get("arguments")) {
+    if (a.isSpreadElement() || a.isArgumentPlaceholder()) return null;
+    const v = staticArg(a);
+    if (v === NOT_STATIC) return null;
+    out.push(v);
+  }
+  return out;
+}
+function hasConstMemberArgs(callPath) {
+  return callPath.node.arguments.some((a) => literalArg(a) === NOT_STATIC) && callArgValues(callPath) !== null;
 }
 const traverse$1 = typeof _traverse === "function" ? _traverse : _traverse.default;
 const isLit = (n) => libExports$1.isStringLiteral(n) || libExports$1.isNumericLiteral(n) || libExports$1.isBooleanLiteral(n) || libExports$1.isNullLiteral(n);
@@ -1839,7 +1895,7 @@ function checkSingleObservation(script, rec2, locs, info, warnings, checkArgumen
         const w = resolveWrappedCall(hits[0].path, fns[0]);
         if (w.ok) wrappedArgs = w.args;
         else bad("call-site", identity.message);
-      }
+      } else if (hasConstMemberArgs(hits[0].path)) wrappedArgs = callArgValues(hits[0].path);
     }
     if (checkArguments && wrappedArgs) {
       const ac = checkArgValues(wrappedArgs, rec2.arguments);
@@ -3153,52 +3209,54 @@ const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Obje
   __proto__: null
 }, Symbol.toStringTag, { value: "Module" }));
 export {
-  requestLabel as A,
-  matchPauseValues as B,
-  lineStartOffsets as C,
-  planSemanticNames as D,
-  observedConstantFields as E,
-  recordFieldObservations as F,
-  fieldValueText as G,
-  analyzeCallDeterminism as H,
-  isStaticValue as I,
-  rec as J,
-  generateCode as K,
-  computeScriptHash as L,
+  listEvalDecoderCalls as A,
+  extractWireFields as B,
+  requestLabel as C,
+  matchPauseValues as D,
+  lineStartOffsets as E,
+  planSemanticNames as F,
+  observedConstantFields as G,
+  recordFieldObservations as H,
+  fieldValueText as I,
+  analyzeCallDeterminism as J,
+  isStaticValue as K,
+  rec as L,
   MAX_HELPER_DEPTH as M,
-  literalTextOf as N,
-  libExports as O,
-  isDirectEvalCall as P,
-  evalStringInfo as Q,
-  annotateEvalStrings as R,
-  attachEvalAnnotations as S,
-  applySemanticNames as T,
-  generateCodeWithLineOrigins as U,
-  moveNotesToLineEndMapped as V,
+  generateCode as N,
+  computeScriptHash as O,
+  literalTextOf as P,
+  libExports as Q,
+  isDirectEvalCall as R,
+  evalStringInfo as S,
+  annotateEvalStrings as T,
+  attachEvalAnnotations as U,
+  applySemanticNames as V,
+  generateCodeWithLineOrigins as W,
+  moveNotesToLineEndMapped as X,
   analyzeFunctionFeatures as a,
   findCallPathsAt as b,
   resolveCalleeIdentity as c,
   resolveWrappedCall as d,
-  checkArgValues as e,
+  hasConstMemberArgs as e,
   findFunctionPathsByEntry as f,
   getScriptAst as g,
   helperReportFor as h,
-  checkArg as i,
-  replacementParentProblem as j,
-  functionOfBinding as k,
-  resolveFunctionName as l,
-  isSelfReplacingWrapper as m,
-  applyPrivateCache as n,
-  generate$1 as o,
-  pausedFunctionRange as p,
-  resolvePauseBindings as q,
+  callArgValues as i,
+  checkArgValues as j,
+  checkArg as k,
+  replacementParentProblem as l,
+  functionOfBinding as m,
+  resolveFunctionName as n,
+  isSelfReplacingWrapper as o,
+  applyPrivateCache as p,
+  generate$1 as q,
   replacementOf as r,
   sha256 as s,
   traverse as t,
-  informative as u,
+  pausedFunctionRange as u,
   validateCaptures as v,
   wrapperInnerCallOf as w,
-  structuralNamesAt as x,
-  listEvalDecoderCalls as y,
-  extractWireFields as z
+  resolvePauseBindings as x,
+  informative as y,
+  structuralNamesAt as z
 };

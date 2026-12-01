@@ -26,7 +26,7 @@ import { findCallPathsAt, findFunctionPathsByEntry } from './ast-locate.js';
 import { analyzeFunctionFeatures } from './function-features.js';
 import { fmtValue, getScriptAst, type GroupValidation, type ValidationReason, type ValidationReport, type ValidationScript, type ValidationStatus } from './capture-validation.js';
 import { MAX_HELPER_DEPTH, checkArg, checkArgValues, functionOfBinding, helperReportFor, replacementOf, replacementParentProblem, type ArgCheck, type HelperReport } from './replacement-safety.js';
-import { resolveCalleeIdentity, resolveWrappedCall } from './callee-identity.js';
+import { resolveCalleeIdentity, resolveWrappedCall, hasConstMemberArgs, callArgValues } from './callee-identity.js';
 
 import { sha256 } from './hash-utils.js';
 
@@ -248,8 +248,12 @@ export async function dryRunReplacements(report: ValidationReport, scripts: Vali
         continue;
       }
       let bad: Extract<ArgCheck, { ok: false }> | null = null;
+      const constArgs = identity.ok && hasConstMemberArgs(path) ? callArgValues(path) : null;
       if (wrapped && wrapped.ok) {
         const r = checkArgValues(wrapped.args, g.arguments);
+        if (!r.ok) bad = r;
+      } else if (constArgs) {
+        const r = checkArgValues(constArgs, g.arguments);
         if (!r.ok) bad = r;
       } else {
         if (node.arguments.length > g.arguments.length) {

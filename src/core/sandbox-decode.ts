@@ -76,6 +76,7 @@ interface StmtRefs {
 }
 
 function refsOf(stmt: NodePath, programScope: any): StmtRefs {
+  const inside = (p: NodePath | null | undefined): boolean => { for (let q: NodePath | null | undefined = p; q; q = q.parentPath) if (q.node === stmt.node) return true; return false; };
   const out: StmtRefs = { top: new Set(), globals: new Set(), evalOrWith: false };
   const visit = (p: NodePath): void => {
     const name = (p.node as t.Identifier).name;
@@ -83,7 +84,10 @@ function refsOf(stmt: NodePath, programScope: any): StmtRefs {
     if (name === 'arguments' && p.getFunctionParent()) return;
     const b = p.scope.getBinding(name);
     if (!b) out.globals.add(name);
-    else if (b.scope === programScope) out.top.add(name);
+    // 切出的是函数体时：那个函数的参数、函数表达式自己的名字不是函数体里的声明，沙箱里没有
+    else if (b.scope === programScope) { if (b.kind === 'param' || b.kind === 'local') out.globals.add(name); else out.top.add(name); }
+    // 2026-12-01：解码函数在函数体里（政采云：整段 OB 包在 (function(){…})() 里）时，外层函数的变量不在沙箱里，按外部引用处理
+    else if (!inside(b.scope.path)) out.globals.add(name);
   };
   stmt.traverse({
     ReferencedIdentifier(p: NodePath) {
@@ -131,7 +135,7 @@ function parseCached(source: string): t.File {
   return ast;
 }
 
-export function planSandboxProgram(source: string, rootName: string): SandboxProgram | SandboxReject {
+export function planSandboxProgram(source: string, rootName: string, at?: number): SandboxProgram | SandboxReject {
   let ast: t.File;
   try {
     ast = parseCached(source);
@@ -141,12 +145,37 @@ export function planSandboxProgram(source: string, rootName: string): SandboxPro
   let prog: NodePath<t.Program> | null = null;
   traverse(ast, { Program(p: NodePath<t.Program>) { prog = p; p.stop(); } } as any);
   if (!prog) return { ok: false, code: 'parse-failed', message: '找不到程序节点' };
-  const programPath = prog as NodePath<t.Program>;
-  const body = programPath.get('body') as NodePath<t.Statement>[];
-  const owner = new Map<string, number>();
-  body.forEach((s, i) => { for (const n of declaredNames(s.node)) if (!owner.has(n)) owner.set(n, i); });
+  const programPath0 = prog as NodePath<t.Program>;
+  // 2026-12-01 政采云：解码函数声明在函数体里（整段 OB 包在 (function(){ … })() 里）。不在脚本顶层时，按解码函数的位置 at
+  // 找到它所在的函数体，把那个函数体当作「程序」切出依赖（外层函数的变量算外部引用，照样拒绝）
+  let container: { body: NodePath<t.Statement>[]; scope: any; strict: boolean } = {
+    body: programPath0.get('body') as NodePath<t.Statement>[], scope: programPath0.scope,
+    strict: programPath0.node.sourceType === 'module' || (programPath0.node.directives ?? []).some((d) => d.value.value === 'use strict'),
+  };
+  const ownerOf = (body: NodePath<t.Statement>[]) => { const m = new Map<string, number>(); body.forEach((s, i) => { for (const n of declaredNames(s.node)) if (!m.has(n)) m.set(n, i); }); return m; };
+  let owner = ownerOf(container.body);
+  if (!owner.has(rootName) && typeof at === 'number') {
+    let found: NodePath | null = null;
+    traverse(ast, {
+      FunctionDeclaration(p: NodePath<t.FunctionDeclaration>) {
+        if (found || p.node.id?.name !== rootName || p.node.start == null || p.node.end == null || at < p.node.start || at > p.node.end) return;
+        found = p;
+      },
+    } as any);
+    const decl = found as NodePath | null;
+    const block = decl?.parentPath;
+    if (decl && block?.isBlockStatement() && block.parentPath?.isFunction()) {
+      const fnBlock = block as NodePath<t.BlockStatement>;
+      const strictHere = (fnBlock.node.directives ?? []).some((d) => d.value.value === 'use strict')
+        || !!fnBlock.findParent((q) => (q.isFunction() && t.isBlockStatement((q.node as any).body) && ((q.node as any).body.directives ?? []).some((d: t.Directive) => d.value.value === 'use strict')) || (q.isProgram() && container.strict));
+      container = { body: fnBlock.get('body') as NodePath<t.Statement>[], scope: fnBlock.parentPath!.scope, strict: strictHere };
+      owner = ownerOf(container.body);
+    }
+  }
+  const body = container.body;
+  const programPath = { scope: container.scope } as unknown as NodePath<t.Program>;
   const rootIdx = owner.get(rootName);
-  if (rootIdx === undefined) return { ok: false, code: 'not-top-level', message: `解码函数 ${rootName} 不是脚本顶层声明，沙箱里没法按名字调用它` };
+  if (rootIdx === undefined) return { ok: false, code: 'not-top-level', message: `解码函数 ${rootName} 不是脚本顶层声明，也找不到它所在的函数体，沙箱里没法按名字调用它` };
 
   const refs = new Map<number, StmtRefs>();
   const refsAt = (i: number): StmtRefs => {
@@ -232,9 +261,8 @@ export function planSandboxProgram(source: string, rootName: string): SandboxPro
     ...partial.map((x) => ({ start: x.start, end: x.end, kind: 'SequenceExpressionItem', names: [] as string[] })),
   ].sort((a, b) => a.start - b.start);
   const text = statements.map((s) => (s.kind === 'SequenceExpressionItem' ? '(' + source.slice(s.start, s.end) + ')' : source.slice(s.start, s.end))).join(';\n');
-  const progNode = programPath.node;
-  const module = progNode.sourceType === 'module';
-  const strict = module || (progNode.directives ?? []).some((d) => d.value.value === 'use strict');
+  const module = programPath0.node.sourceType === 'module';
+  const strict = container.strict;
   return { ok: true, rootName, statements, program: instrumentLoops(text), stateExpr: arrayStateExpr(body, closure), strict, module };
 }
 

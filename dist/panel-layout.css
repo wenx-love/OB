@@ -337,6 +337,11 @@ tr.code-row.folded td.line-code:hover::after { background: #e3e9f2; border-color
 .sel-eval-code { margin: 0; max-height: 45vh; overflow: auto; white-space: pre; font: 12.5px/1.5 "Cascadia Code", "Fira Code", Consolas, monospace; color: #6b6b6b; user-select: text; }
 /* 两栏互相定位：对上的那一段 */
 .sel-eval-code.sel-eval-struct { white-space: pre-wrap; word-break: break-all; }
+/* 2026-12-01 用户：「对象改成一行就一个值，键加粗」。一行一个键；长值折行时悬挂缩进 */
+.obj-rows { white-space: pre-wrap; word-break: break-all; }
+span.obj-rows { display: inline-block; vertical-align: top; }
+.obj-rows .obj-row { padding-left: 4ch; text-indent: -2ch; }
+.obj-rows .obj-key { font-weight: 700; color: #1f2937; }
 ::highlight(ob-locate) { background-color: rgba(255, 193, 7, 0.55); }
 .sel-eval-actions { display: flex; gap: 6px; margin-top: 5px; user-select: none; }
 /* 跳到定义：目标行闪一下 */

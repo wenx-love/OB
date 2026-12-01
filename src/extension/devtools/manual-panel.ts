@@ -10,7 +10,7 @@ import { computeCapturePlan, type CdpPosition } from '../../core/capture-plan.js
 import { parseCode } from '../../core/parser.js';
 import type { CandidateDecoder, DiscoveryResult } from '../../core/decoder-discovery.js';
 import type { ValidationScript } from '../../core/capture-validation.js';
-import { planManualCapture, buildManualCapture, type ManualPlan, collectDecoderCallSites, rankCallSitesForPause, bindingProbeFor, objectLiteralRangesForPause, MANUAL_SEQ_BASE } from '../../core/manual-capture-convert.js';
+import { planManualCapture, buildManualCapture, type ManualPlan, collectDecoderCallSites, rankCallSitesForPause, bindingProbeFor, objectLiteralRangesForPause, MANUAL_SEQ_BASE, fingerprintAtFunctionLocation } from '../../core/manual-capture-convert.js';
 import { cacheReadPlanFor, cacheKeyFor, type CacheReadPlan } from '../../core/cache-read.js';
 import { planSandboxProgram, buildSandboxEval, buildSandboxCheck, stateDigestExpression, crossCheckSandbox, MIN_CROSS_CHECK, type SandboxProgram as SandboxProgramOk } from '../../core/sandbox-decode.js';
 import { listEvalDecoderCalls, type EvalArgEvidence } from '../../core/eval-annotate.js';
@@ -52,6 +52,8 @@ export interface ManualPanelContext {
   onCapturesChanged(): void;
   /** M 行：手动记录加入后，对当前选中的脚本做一次与「应用已验证替换」相同的验证、预检和应用，返回结果说明 */
   autoApply?(): Promise<string>;
+  /** 2026-12-01 政采云：断点停在动态执行的脚本（没有地址）里时，把它加进文件列表并选中（应用解码值之前调用） */
+  selectPausedDynamicScript?(scriptId: string): void;
   /** 断点命中并分析完后：两栏跳到断点所在位置并标出该行（位置是调用栈帧的资源坐标） */
   revealPause?(frame: { scriptId: string; location: { lineNumber: number; columnNumber: number } }): void;
   /** 执行恢复：清除断点行标记 */
@@ -151,6 +153,12 @@ function fileOf(url: string, scriptId: string): string {
   return url ? (url.split('/').pop() || url) : 'script:' + scriptId;
 }
 
+/** 每一行开头的偏移（\n 分行；只用于把解码函数入口位置换成偏移） */
+function lineStartsOf(text: string): number[] {
+  const out = [0];
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) out.push(i + 1);
+  return out;
+}
 export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   const section = document.getElementById('man-section');
   const modeSel = document.getElementById('man-mode') as HTMLSelectElement | null;
@@ -246,6 +254,21 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   async function evalInFrame(frame: ManualFrameInfo, expression: string): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string }> {
     const r = await request({ type: 'manual-capture-evaluate', frameIndex: frame.index, pauseId: frame.pauseId, expression }, 'manual-capture-evaluate-response');
     return (r && r.data) || { success: false, error: 'Background 没有返回结果' };
+  }
+
+  /**
+   * 绑定指纹探针。2026-12-01 政采云实测：页面改写了 Function.prototype.toString，探针调用它被 V8 按副作用拒绝（全部 probe-failed）。
+   * 只在被 V8 拒绝时：只读地读这个名字（不调用）取函数对象的定义位置，按本脚本源码在那个位置的函数算指纹，交给同一套指纹比对
+   */
+  async function probeBinding(frame: ManualFrameInfo, script: DiscoveredScript, probeExpr: string): Promise<Awaited<ReturnType<typeof evalInFrame>>> {
+    const r = await evalInFrame(frame, probeExpr);
+    if (r.success || !r.sideEffectBlocked || typeof script.source !== 'string') return r;
+    const name = /\)\(([A-Za-z_$][\w$]*)\)$/.exec(probeExpr)?.[1];
+    if (!name) return r;
+    const f = await evalInFrame(frame, name);
+    if (!f.success || !f.functionLocation) return r;
+    const fp = fingerprintAtFunctionLocation({ scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn }, f.functionLocation);
+    return fp ? { success: true, result: { type: 'string', value: fp } as RuntimeValue } : r;
   }
 
   function setResult(text: string): void {
@@ -485,7 +508,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const vs: ValidationScript = { scriptId: script.scriptId, source: script.source as string, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const plan = planManualCapture(vs, choice.entry, choice.cand.name as string, choice.call);
     if (!plan.ok) return { ok: false, line: '❌ ' + choice.callText + '：' + plan.code + '：' + plan.message };
-    const probe = await evalInFrame(frame, plan.bindingProbe);
+    const probe = await probeBinding(frame, script, plan.bindingProbe);
     const evaluated = await evalInFrame(frame, plan.expression);
     const built = buildManualCapture(plan, probe, evaluated, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() });
     if (!built.ok) {
@@ -571,7 +594,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     if (typeof value !== 'string') return { ok: false, waiting: true, line: '⏳ ' + plan.callText + '：缓存里还没有这组实参的值（本页还没解码过它），保留原调用' };
     // 同一次暂停里，同一个名字指向的函数只探一次指纹
     const pk = 'probe|' + got.name;
-    if (!perPause.has(pk)) perPause.set(pk, await evalInFrame(frame, bindingProbeFor(got.name)));
+    if (!perPause.has(pk)) perPause.set(pk, await probeBinding(frame, script, bindingProbeFor(got.name)));
     const probe = perPause.get(pk);
     const built = buildManualCapture(plan, probe, { success: true, result: { type: 'string', value } }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() });
     if (!built.ok) return { ok: false, line: '❌ ' + plan.callText + '：' + built.code + '：' + built.message };
@@ -665,8 +688,12 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       if (plans.length === 0) continue;
       const rootName = plans[0].expression.slice(0, plans[0].expression.indexOf('('));
       const same = plans.filter((p) => p.expression.startsWith(rootName + '('));
-      const pk = script.scriptId + ':' + (script.source.length) + ':' + rootName;
-      if (!sandboxPlans.has(pk)) sandboxPlans.set(pk, planSandboxProgram(script.source, rootName));
+      // 解码函数可能声明在函数体里（不在脚本顶层）：带上它的位置，让切出程序找到所在的函数体
+      const fl0 = plans[0].functionLocation;
+      const lineStarts = lineStartsOf(script.source);
+      const at = (lineStarts[fl0.lineNumber - (script.startLine ?? 0)] ?? 0) + (fl0.lineNumber === (script.startLine ?? 0) ? fl0.columnNumber - (script.startColumn ?? 0) : fl0.columnNumber);
+      const pk = script.scriptId + ':' + (script.source.length) + ':' + rootName + ':' + at;
+      if (!sandboxPlans.has(pk)) sandboxPlans.set(pk, planSandboxProgram(script.source, rootName, at));
       const prog = sandboxPlans.get(pk)!;
       if (!prog.ok) { lines.push('沙箱预解码没有运行（' + rootName + '）：' + prog.message); continue; }
       // 切进沙箱的解码代码本身（解码函数、字符串数组、旋转数组的立即执行语句）里的调用不补：
@@ -737,7 +764,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       trusted.set(rootName, prog);
       // 解码函数的绑定指纹：在这一帧里探一次（只读，不调用它），与缓存读取共用
       const probeKey = 'probe|' + rootName;
-      if (!perPause.has(probeKey)) perPause.set(probeKey, await evalInFrame(frame, bindingProbeFor(rootName)));
+      if (!perPause.has(probeKey)) perPause.set(probeKey, await probeBinding(frame, script, bindingProbeFor(rootName)));
       const probe = perPause.get(probeKey);
       let filled = 0;
       same.forEach((plan, i) => {
@@ -944,6 +971,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       // 被打断时 paused 仍为 true，说明已经停在了下一处断点：那一轮分析会把这里取得的值一起应用
       const superseded = cut && paused;
       let applied = '';
+      if (!superseded) ctx.selectPausedDynamicScript?.(pc.script.scriptId);
       if (got > 0 && ctx.autoApply && !superseded) applied = await ctx.autoApply();
       // Phase 6：在应用了这次断点的解码值之后再看分支（条件用右栏的还原写法：解码调用已换成值、代理函数已内联）
       if (!cut && live() && ctx.showBranches) {

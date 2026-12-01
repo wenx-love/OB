@@ -23,7 +23,7 @@ import { parseCode } from './parser.js';
 import { findCallPathsAt, findFunctionPathsByEntry, resolveFunctionName } from './ast-locate.js';
 import { analyzeFunctionFeatures, type FunctionFeatures, type FunctionFeature } from './function-features.js';
 import { checkArg, checkArgValues, fmtValue, helperReportFor, MAX_HELPER_DEPTH, outerMutableReadsFor, replacementOf, type HelperReport } from './replacement-safety.js';
-import { resolveCalleeIdentity, resolveWrappedCall, type WrapperArg } from './callee-identity.js';
+import { resolveCalleeIdentity, resolveWrappedCall, hasConstMemberArgs, callArgValues, type WrapperArg } from './callee-identity.js';
 import { applyPrivateCache } from './private-cache.js';
 
 export type ValidationStatus = 'pending' | 'verified' | 'unstable' | 'failed' | 'insufficient';
@@ -293,7 +293,7 @@ function checkSingleObservation(
         const w = resolveWrappedCall(hits[0].path, fns[0]);
         if (w.ok) wrappedArgs = w.args;
         else bad('call-site', identity.message);
-      }
+      } else if (hasConstMemberArgs(hits[0].path)) wrappedArgs = callArgValues(hits[0].path);
     }
     // 逐位置路径：调用位置的源码实参必须逐个等于记录里的实参（与预检同一判定），也不能多传。
     // 普通单次观测路径仍由预检核对实参（见 single-observation.test.ts）

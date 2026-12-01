@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-BAM8Zm2t.js";
 import { _ as _traverse$1, l as libExports, p as parseCode, a as libExports$1 } from "./chunks/parser-BkVF2QPK.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as checkArgValues, i as checkArg, j as replacementParentProblem, k as functionOfBinding, M as MAX_HELPER_DEPTH, w as wrapperInnerCallOf, l as resolveFunctionName, m as isSelfReplacingWrapper, n as applyPrivateCache, t as traverse$1, o as generate, p as pausedFunctionRange, q as resolvePauseBindings, u as informative, x as structuralNamesAt, y as listEvalDecoderCalls, z as extractWireFields, A as requestLabel, B as matchPauseValues, C as lineStartOffsets, D as planSemanticNames, E as observedConstantFields, F as recordFieldObservations, G as fieldValueText } from "./chunks/__vite-browser-external-BTOsqI9x.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as hasConstMemberArgs, i as callArgValues, j as checkArgValues, k as checkArg, l as replacementParentProblem, m as functionOfBinding, M as MAX_HELPER_DEPTH, w as wrapperInnerCallOf, n as resolveFunctionName, o as isSelfReplacingWrapper, p as applyPrivateCache, t as traverse$1, q as generate, u as pausedFunctionRange, x as resolvePauseBindings, y as informative, z as structuralNamesAt, A as listEvalDecoderCalls, B as extractWireFields, C as requestLabel, D as matchPauseValues, E as lineStartOffsets, F as planSemanticNames, G as observedConstantFields, H as recordFieldObservations, I as fieldValueText } from "./chunks/__vite-browser-external-DJ3sGR9o.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -1051,6 +1051,76 @@ function activeBraces() {
   const lc = lineAtOffset(st, close);
   return { pane: st.pre.id, open: [lo, open - st.starts[lo]], close: [lc, close - st.starts[lc]] };
 }
+function splitTop(s) {
+  const out = [];
+  let depth = 0;
+  let quote = "";
+  let from = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+    else if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") {
+      if (--depth < 0) return null;
+    } else if (ch === "," && depth === 0) {
+      out.push(s.slice(from, i));
+      from = i + 1;
+    }
+  }
+  if (quote || depth !== 0) return null;
+  out.push(s.slice(from));
+  return out;
+}
+function splitEntry(part) {
+  let depth = 0;
+  let quote = "";
+  for (let i = 0; i < part.length; i++) {
+    const ch = part[i];
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+    else if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") depth--;
+    else if (depth === 0 && ch === ":" && part[i + 1] === " ") return { key: part.slice(0, i), sep: ": ", value: part.slice(i + 2) };
+    else if (depth === 0 && part.startsWith(" => ", i)) return { key: part.slice(0, i), sep: " => ", value: part.slice(i + 4) };
+  }
+  return null;
+}
+function splitObjectPreview(text) {
+  const m = /^(?:([A-Za-z_$][\w$.]*) )?\{/.exec(text);
+  if (!m || !text.endsWith("}")) return null;
+  const inner = text.slice(m[0].length, -1);
+  if (!inner.trim()) return null;
+  const parts = splitTop(inner);
+  if (!parts) return null;
+  const entries = [];
+  let more = false;
+  for (const raw of parts) {
+    const p = raw.trim();
+    if (p === "…") {
+      more = true;
+      continue;
+    }
+    const e = splitEntry(p);
+    if (!e || !e.key) return null;
+    entries.push(e);
+  }
+  if (entries.length === 0) return null;
+  return { head: m[1] ?? "", entries, more };
+}
+function objectPreviewLines(p) {
+  const rows = p.entries.map((e, i) => "  " + e.key + e.sep + e.value + (i < p.entries.length - 1 || p.more ? "," : ""));
+  if (p.more) rows.push("  …");
+  return (p.head ? p.head + " " : "") + "{\n" + rows.join("\n") + "\n}";
+}
 function startDrag(start, opts) {
   const shield = document.createElement("div");
   shield.className = "drag-shield";
@@ -1732,8 +1802,12 @@ async function dryRunReplacements(report, scripts2, options = {}) {
         continue;
       }
       let bad = null;
+      const constArgs = identity.ok && hasConstMemberArgs(path) ? callArgValues(path) : null;
       if (wrapped && wrapped.ok) {
         const r = checkArgValues(wrapped.args, g2.arguments);
+        if (!r.ok) bad = r;
+      } else if (constArgs) {
+        const r = checkArgValues(constArgs, g2.arguments);
         if (!r.ok) bad = r;
       } else {
         if (node.arguments.length > g2.arguments.length) {
@@ -1831,6 +1905,38 @@ function blockedCapture(plan, detail, meta) {
 function fingerprintOf(text) {
   return JSON.stringify([text.length, text.slice(0, FINGERPRINT_EDGE), text.slice(-FINGERPRINT_EDGE)]);
 }
+function fingerprintAtFunctionLocation(script, loc) {
+  if (loc.scriptId !== script.scriptId) return null;
+  const { ast } = getScriptAst(script);
+  if (!ast) return null;
+  const sl = script.startLine ?? 0;
+  const line = loc.lineNumber - sl;
+  const col = loc.lineNumber === sl ? loc.columnNumber - (script.startColumn ?? 0) : loc.columnNumber;
+  if (line < 0 || col < 0) return null;
+  const src = script.source;
+  let off = 0;
+  for (let l = 0; l < line; l++) {
+    const i = src.indexOf("\n", off);
+    if (i < 0) return null;
+    off = i + 1;
+  }
+  off += col;
+  let best = null;
+  _traverse(ast, {
+    Function(p) {
+      const n = p.node;
+      if (n.start == null || n.end == null || n.body.start == null) return;
+      if (n.start > off || n.end <= off) {
+        p.skip();
+        return;
+      }
+      if (off < n.body.start && (!best || n.start >= (best.start ?? 0))) best = n;
+    }
+  });
+  const fn = best;
+  if (!fn || fn.start == null || fn.end == null) return null;
+  return fingerprintOf(src.slice(fn.start, fn.end));
+}
 function bindsTo(declNode, fn) {
   if (declNode === fn) return true;
   return libExports.isVariableDeclarator(declNode) && declNode.init === fn;
@@ -1877,12 +1983,15 @@ function planManualCapture(script, functionEntry, functionName, callLocation) {
     if (!identity.ok) return reject("callee-identity", identity.message);
     const rootName = identity.chain[identity.chain.length - 1];
     const rootBinding = fn.parentPath?.scope.getBinding(rootName);
-    if (!rootBinding || !rootBinding.scope.path.isProgram()) {
-      return reject("root-not-global", `别名链的根 ${rootName} 不在全局作用域，暂停帧里不一定能按名字访问到它`);
-    }
+    if (!rootBinding) return reject("root-not-global", `别名链的根 ${rootName} 在解码函数所在的作用域里找不到`);
     via = wrapped ? "wrapper" : identity.via;
     evalName = rootName;
     if (wrapped) return wrapperPlan(script, functionEntry, functionName, callLocation, call, fn, rootName, wrapped);
+  }
+  if (hasConstMemberArgs(hit.path)) {
+    const vals = callArgValues(hit.path);
+    const plan = wrapperPlan(script, functionEntry, functionName, callLocation, call, fn, evalName, vals);
+    return plan.ok ? { ...plan, via } : plan;
   }
   const args = [];
   for (let i = 0; i < call.arguments.length; i++) {
@@ -2077,7 +2186,7 @@ function collectDecoderCallSites(script, functionEntry) {
       }
       seen.add(par.node);
       const call = par.node;
-      if (!call.arguments.every((x) => literal(x))) continue;
+      if (!call.arguments.every((x) => literal(x)) && !callArgValues(par)) continue;
       let via;
       const identity = resolveCalleeIdentity(par, fn);
       if (identity.ok) via = identity.via;
@@ -2098,7 +2207,7 @@ function collectDecoderCallSites(script, functionEntry) {
   }
   return out.sort((x, y) => x.start - y.start);
 }
-function lineStartsOf(source) {
+function lineStartsOf$1(source) {
   const starts = [0];
   for (let i = 0; i < source.length; i++) {
     const c = source.charCodeAt(i);
@@ -2148,7 +2257,7 @@ function pauseScope(ast, pauseOffset) {
   return r;
 }
 function rankCallSitesForPause(script, sites, pause) {
-  const starts = lineStartsOf(script.source);
+  const starts = lineStartsOf$1(script.source);
   const pauseOffset = (starts[pause.lineNumber] ?? 0) + pause.columnNumber;
   const { ast } = getScriptAst(script);
   const { inner: innerFn, nested: fnRanges } = ast ? pauseScope(ast, pauseOffset) : { inner: null, nested: [] };
@@ -2163,7 +2272,7 @@ function rankCallSitesForPause(script, sites, pause) {
 function objectLiteralRangesForPause(script, pause) {
   const { ast } = getScriptAst(script);
   if (!ast) return [];
-  const starts = lineStartsOf(script.source);
+  const starts = lineStartsOf$1(script.source);
   const pauseOffset = (starts[pause.lineNumber] ?? 0) + pause.columnNumber;
   let inner = null;
   _traverse(ast, {
@@ -2251,13 +2360,20 @@ const SANDBOX_SAFE_GLOBALS = /* @__PURE__ */ new Set([
 const SANDBOX_LOOP_LIMIT = 2e7;
 const MIN_CROSS_CHECK = 3;
 function refsOf(stmt, programScope) {
+  const inside = (p) => {
+    for (let q = p; q; q = q.parentPath) if (q.node === stmt.node) return true;
+    return false;
+  };
   const out = { top: /* @__PURE__ */ new Set(), globals: /* @__PURE__ */ new Set(), evalOrWith: false };
   const visit = (p) => {
     const name = p.node.name;
     if (name === "arguments" && p.getFunctionParent()) return;
     const b = p.scope.getBinding(name);
     if (!b) out.globals.add(name);
-    else if (b.scope === programScope) out.top.add(name);
+    else if (b.scope === programScope) {
+      if (b.kind === "param" || b.kind === "local") out.globals.add(name);
+      else out.top.add(name);
+    } else if (!inside(b.scope.path)) out.globals.add(name);
   };
   stmt.traverse({
     ReferencedIdentifier(p) {
@@ -2293,7 +2409,7 @@ function parseCached(source) {
   if (parsedRecently.length > 2) parsedRecently.pop();
   return ast;
 }
-function planSandboxProgram(source, rootName) {
+function planSandboxProgram(source, rootName, at) {
   let ast;
   try {
     ast = parseCached(source);
@@ -2306,14 +2422,41 @@ function planSandboxProgram(source, rootName) {
     p.stop();
   } });
   if (!prog) return { ok: false, code: "parse-failed", message: "找不到程序节点" };
-  const programPath = prog;
-  const body = programPath.get("body");
-  const owner = /* @__PURE__ */ new Map();
-  body.forEach((s, i) => {
-    for (const n of declaredNames(s.node)) if (!owner.has(n)) owner.set(n, i);
-  });
+  const programPath0 = prog;
+  let container = {
+    body: programPath0.get("body"),
+    scope: programPath0.scope,
+    strict: programPath0.node.sourceType === "module" || (programPath0.node.directives ?? []).some((d) => d.value.value === "use strict")
+  };
+  const ownerOf = (body2) => {
+    const m = /* @__PURE__ */ new Map();
+    body2.forEach((s, i) => {
+      for (const n of declaredNames(s.node)) if (!m.has(n)) m.set(n, i);
+    });
+    return m;
+  };
+  let owner = ownerOf(container.body);
+  if (!owner.has(rootName) && typeof at === "number") {
+    let found = null;
+    traverse$1(ast, {
+      FunctionDeclaration(p) {
+        if (found || p.node.id?.name !== rootName || p.node.start == null || p.node.end == null || at < p.node.start || at > p.node.end) return;
+        found = p;
+      }
+    });
+    const decl = found;
+    const block = decl?.parentPath;
+    if (decl && block?.isBlockStatement() && block.parentPath?.isFunction()) {
+      const fnBlock = block;
+      const strictHere = (fnBlock.node.directives ?? []).some((d) => d.value.value === "use strict") || !!fnBlock.findParent((q) => q.isFunction() && libExports.isBlockStatement(q.node.body) && (q.node.body.directives ?? []).some((d) => d.value.value === "use strict") || q.isProgram() && container.strict);
+      container = { body: fnBlock.get("body"), scope: fnBlock.parentPath.scope, strict: strictHere };
+      owner = ownerOf(container.body);
+    }
+  }
+  const body = container.body;
+  const programPath = { scope: container.scope };
   const rootIdx = owner.get(rootName);
-  if (rootIdx === void 0) return { ok: false, code: "not-top-level", message: `解码函数 ${rootName} 不是脚本顶层声明，沙箱里没法按名字调用它` };
+  if (rootIdx === void 0) return { ok: false, code: "not-top-level", message: `解码函数 ${rootName} 不是脚本顶层声明，也找不到它所在的函数体，沙箱里没法按名字调用它` };
   const refs = /* @__PURE__ */ new Map();
   const refsAt = (i) => {
     let r = refs.get(i);
@@ -2395,9 +2538,8 @@ function planSandboxProgram(source, rootName) {
     ...partial.map((x) => ({ start: x.start, end: x.end, kind: "SequenceExpressionItem", names: [] }))
   ].sort((a, b) => a.start - b.start);
   const text = statements.map((s) => s.kind === "SequenceExpressionItem" ? "(" + source.slice(s.start, s.end) + ")" : source.slice(s.start, s.end)).join(";\n");
-  const progNode = programPath.node;
-  const module = progNode.sourceType === "module";
-  const strict = module || (progNode.directives ?? []).some((d) => d.value.value === "use strict");
+  const module = programPath0.node.sourceType === "module";
+  const strict = container.strict;
   return { ok: true, rootName, statements, program: instrumentLoops(text), stateExpr: arrayStateExpr(body, closure), strict, module };
 }
 function rotationLike(expr, names) {
@@ -2998,6 +3140,11 @@ function fmt(v) {
 function fileOf(url, scriptId) {
   return url ? url.split("/").pop() || url : "script:" + scriptId;
 }
+function lineStartsOf(text) {
+  const out = [0];
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) out.push(i + 1);
+  return out;
+}
 function initManualPanel(ctx) {
   const section = document.getElementById("man-section");
   const modeSel = document.getElementById("man-mode");
@@ -3081,6 +3228,16 @@ function initManualPanel(ctx) {
   async function evalInFrame(frame, expression) {
     const r = await request({ type: "manual-capture-evaluate", frameIndex: frame.index, pauseId: frame.pauseId, expression }, "manual-capture-evaluate-response");
     return r && r.data || { success: false, error: "Background 没有返回结果" };
+  }
+  async function probeBinding(frame, script, probeExpr) {
+    const r = await evalInFrame(frame, probeExpr);
+    if (r.success || !r.sideEffectBlocked || typeof script.source !== "string") return r;
+    const name = /\)\(([A-Za-z_$][\w$]*)\)$/.exec(probeExpr)?.[1];
+    if (!name) return r;
+    const f = await evalInFrame(frame, name);
+    if (!f.success || !f.functionLocation) return r;
+    const fp = fingerprintAtFunctionLocation({ scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn }, f.functionLocation);
+    return fp ? { success: true, result: { type: "string", value: fp } } : r;
   }
   function setResult(text) {
     resultEl.textContent = text;
@@ -3292,7 +3449,7 @@ function initManualPanel(ctx) {
     const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const plan = planManualCapture(vs, choice.entry, choice.cand.name, choice.call);
     if (!plan.ok) return { ok: false, line: "❌ " + choice.callText + "：" + plan.code + "：" + plan.message };
-    const probe = await evalInFrame(frame, plan.bindingProbe);
+    const probe = await probeBinding(frame, script, plan.bindingProbe);
     const evaluated = await evalInFrame(frame, plan.expression);
     const built = buildManualCapture(plan, probe, evaluated, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + ++seq, timestamp: Date.now() });
     if (!built.ok) {
@@ -3377,7 +3534,7 @@ function initManualPanel(ctx) {
     const value = got.res.entries ? got.res.entries[key] : void 0;
     if (typeof value !== "string") return { ok: false, waiting: true, line: "⏳ " + plan.callText + "：缓存里还没有这组实参的值（本页还没解码过它），保留原调用" };
     const pk = "probe|" + got.name;
-    if (!perPause.has(pk)) perPause.set(pk, await evalInFrame(frame, bindingProbeFor(got.name)));
+    if (!perPause.has(pk)) perPause.set(pk, await probeBinding(frame, script, bindingProbeFor(got.name)));
     const probe = perPause.get(pk);
     const built = buildManualCapture(plan, probe, { success: true, result: { type: "string", value } }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + ++seq, timestamp: Date.now() });
     if (!built.ok) return { ok: false, line: "❌ " + plan.callText + "：" + built.code + "：" + built.message };
@@ -3474,8 +3631,11 @@ function initManualPanel(ctx) {
       if (plans.length === 0) continue;
       const rootName = plans[0].expression.slice(0, plans[0].expression.indexOf("("));
       const same = plans.filter((p) => p.expression.startsWith(rootName + "("));
-      const pk = script.scriptId + ":" + script.source.length + ":" + rootName;
-      if (!sandboxPlans.has(pk)) sandboxPlans.set(pk, planSandboxProgram(script.source, rootName));
+      const fl0 = plans[0].functionLocation;
+      const lineStarts2 = lineStartsOf(script.source);
+      const at = (lineStarts2[fl0.lineNumber - (script.startLine ?? 0)] ?? 0) + (fl0.lineNumber === (script.startLine ?? 0) ? fl0.columnNumber - (script.startColumn ?? 0) : fl0.columnNumber);
+      const pk = script.scriptId + ":" + script.source.length + ":" + rootName + ":" + at;
+      if (!sandboxPlans.has(pk)) sandboxPlans.set(pk, planSandboxProgram(script.source, rootName, at));
       const prog = sandboxPlans.get(pk);
       if (!prog.ok) {
         lines.push("沙箱预解码没有运行（" + rootName + "）：" + prog.message);
@@ -3534,7 +3694,7 @@ function initManualPanel(ctx) {
       }
       trusted.set(rootName, prog);
       const probeKey = "probe|" + rootName;
-      if (!perPause.has(probeKey)) perPause.set(probeKey, await evalInFrame(frame, bindingProbeFor(rootName)));
+      if (!perPause.has(probeKey)) perPause.set(probeKey, await probeBinding(frame, script, bindingProbeFor(rootName)));
       const probe = perPause.get(probeKey);
       let filled = 0;
       same.forEach((plan, i) => {
@@ -3745,6 +3905,7 @@ function initManualPanel(ctx) {
       const got = ok + depOk + restOk + sbOk;
       const superseded = cut && paused;
       let applied = "";
+      if (!superseded) ctx.selectPausedDynamicScript?.(pc.script.scriptId);
       if (got > 0 && ctx.autoApply && !superseded) applied = await ctx.autoApply();
       if (!cut && live() && ctx.showBranches) {
         try {
@@ -4846,7 +5007,7 @@ const DEFER_SELECT_BYTES = 5e5;
 let pickSeq = 0;
 function pickScript(script, li) {
   userPicked = true;
-  void rememberPick(script.url);
+  if (script.url) void rememberPick(script.url);
   selectScriptSoon(script, li);
 }
 function selectScriptSoon(script, li) {
@@ -4887,7 +5048,7 @@ function saveScriptsToCache() {
 }
 async function saveScriptsToCacheNow() {
   const key = await getCacheKey();
-  const data = scripts.map((s) => {
+  const data = scripts.filter((s) => !!s.url).map((s) => {
     const small = (s.recovered ?? "").length <= CACHE_MAX_RECOVERED_CHARS && (s.transforms?.length ?? 0) <= CACHE_MAX_TRANSFORMS;
     return {
       url: s.url,
@@ -5060,19 +5221,37 @@ if (chrome.devtools?.network) {
     });
   });
 }
-function addScript(url, source) {
-  const script = { url, source, size: source.length };
+function addScript(url, source, dynamicId) {
+  const script = { url, source, size: source.length, ...dynamicId ? { scriptId: dynamicId } : {} };
   scripts.push(script);
   scriptCountEl.textContent = String(scripts.length);
   const li = document.createElement("li");
-  li.innerHTML = `<span class="script-name">${esc(shortUrl(url))}</span><span class="script-size">${formatBytes(source.length)}</span>`;
-  li.title = url;
+  const label = url ? shortUrl(url) : "VM" + (dynamicId ?? "?") + "（动态执行）";
+  li.innerHTML = `<span class="script-name">${esc(label)}</span><span class="script-size">${formatBytes(source.length)}</span>`;
+  li.title = url || label;
+  li.__obScript = script;
   li.addEventListener("click", () => pickScript(script, li));
   scriptListEl.appendChild(li);
   if (scripts.length === 1) selectScriptSoon(script, li);
-  void restoreLastPick(script, li);
-  setStatus(`捕获: ${shortUrl(url)}`);
+  if (url) void restoreLastPick(script, li);
+  setStatus(`捕获: ${url ? shortUrl(url) : "动态执行的脚本"}`);
   saveScriptsToCache();
+  return script;
+}
+function ensureDynamicListed(d) {
+  if (d.url || typeof d.source !== "string" || d.source.length < 200) return null;
+  const hit = scripts.find((s) => !s.url && s.source === d.source);
+  if (hit) return hit;
+  return addScript("", d.source, d.scriptId);
+}
+function selectPausedDynamicScript(scriptId) {
+  const d = discoveredScripts.get(scriptId);
+  if (!d || d.url) return;
+  const sc = ensureDynamicListed(d);
+  if (sc && activeScript !== sc) {
+    rtLog("info", "断点停在动态执行的脚本 VM" + scriptId + " 里：已加进文件列表并选中");
+    selectScriptSoon(sc, scriptLi(sc));
+  }
 }
 function selectScript(script, li) {
   activeScript = script;
@@ -6042,7 +6221,29 @@ function constRow(c) {
   d.appendChild(val);
   return d;
 }
+function showObjectRows(el, p) {
+  const row = (html, cls) => {
+    const d = document.createElement("div");
+    d.className = cls;
+    d.innerHTML = html;
+    return d;
+  };
+  const kids = [row(esc((p.head ? p.head + " " : "") + "{"), "obj-brace")];
+  p.entries.forEach((e, i) => {
+    const comma = i < p.entries.length - 1 || p.more ? "," : "";
+    kids.push(row('<b class="obj-key">' + esc(e.key) + "</b>" + esc(e.sep) + highlightLines([e.value])[0] + comma, "obj-row"));
+  });
+  if (p.more) kids.push(row("…", "obj-row"));
+  kids.push(row("}", "obj-brace"));
+  el.classList.add("obj-rows");
+  el.replaceChildren(...kids);
+}
 function showCodeValue(el, text, onFormatted) {
+  const obj = splitObjectPreview(text);
+  if (obj) {
+    showObjectRows(el, obj);
+    return;
+  }
   const show2 = (code) => {
     el.innerHTML = highlightLines(code.split("\n")).join("\n");
   };
@@ -6329,7 +6530,8 @@ function renderSelTip() {
     const copy = document.createElement("button");
     copy.className = "btn btn-sm";
     copy.textContent = "复制";
-    const text = fnSrc ?? selEval.text;
+    const objParts = fnSrc ? null : splitObjectPreview(selEval.text);
+    const text = fnSrc ?? (objParts ? objectPreviewLines(objParts) : selEval.text);
     copy.addEventListener("click", () => {
       void navigator.clipboard.writeText(text).then(() => {
         copy.textContent = "已复制";
@@ -6440,7 +6642,8 @@ const waitUntil = async (fn, ms) => {
   return fn();
 };
 function scriptLi(sc) {
-  return Array.from(scriptListEl.children).find((el) => el.title === sc.url);
+  const kids = Array.from(scriptListEl.children);
+  return kids.find((el) => el.__obScript === sc) ?? (sc.url ? kids.find((el) => el.title === sc.url) : void 0);
 }
 function revealOffset(sc, offset) {
   const s = sc;
@@ -7685,6 +7888,7 @@ async function analyzeAndMerge(script, force, priority = false) {
   }
   const result = outcome.result;
   script.discoveryResult = result;
+  if (!script.url && Array.isArray(result?.candidates) && result.candidates.some((c) => c.confidence === "high")) ensureDynamicListed(script);
   if (!result.analyzed) {
     script.analyzed = false;
     script.analysisError = result.error ?? "分析失败（未给出原因）";
@@ -7990,6 +8194,7 @@ manualPanel = initManualPanel({
   },
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）
   sandboxDecode: (code) => callSandbox("sandbox-decode", { code }),
+  selectPausedDynamicScript: (scriptId) => selectPausedDynamicScript(scriptId),
   autoApply: () => new Promise((resolve) => {
     if (!activeScript || btnCapApply.disabled) {
       resolve(activeScript ? "" : "没有选中的脚本，未自动应用");
@@ -8079,6 +8284,18 @@ globalThis.__obRecoverPanel = {
    * 2026-11-30 诊断（用户：真实站点 _0x1c0044 不再改名 requestBody）：断点快照与记下的请求的形状，以及对象字段与请求正文顶层字段是否逐一相等。
    * 只返回变量名、字段名、长度与布尔结果，不返回任何值（真实站点的值不离开面板）。
    */
+  /** 2026-12-01 诊断：CDP 发现的脚本摘要（编号、地址、大小、是否动态、分析状态、候选数、看起来是否 OB 混淆；不含源码内容） */
+  discovered: () => [...discoveredScripts.values()].map((d) => ({
+    scriptId: d.scriptId,
+    url: d.url,
+    size: d.source ? d.source.length : 0,
+    dynamic: d.isDynamic,
+    analyzed: d.analyzed,
+    error: d.analysisError ?? null,
+    candidates: d.discoveryResult?.candidates?.length ?? null,
+    ob: !!d.source && /_0x[0-9a-f]{4,}\(/.test(d.source.slice(0, 2e5)),
+    inList: scripts.some((s) => s.url === d.url && s.source === d.source)
+  })),
   /** 验收用：某一栏的选区（paneSelection 的结果摘要） */
   paneSel: (w) => {
     const s2 = paneSelection(w === "recovered" ? codeRecovered : codeOriginal);

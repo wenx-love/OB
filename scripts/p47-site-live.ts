@@ -21,6 +21,15 @@ const SCRIPT_TAIL = String(env.SCRIPT_TAIL || '');
 const NEEDLE = String(env.NEEDLE || '');
 const NEEDLE_SHIFT = Number(env.NEEDLE_SHIFT || 0);
 const RELOAD = env.RELOAD === '1';
+/** 探查模式：加载一次后等 EXPLORE_WAIT 秒，报告面板发现的脚本、DevTools 里文本含 MARK 的源码，然后结束 */
+const EXPLORE = env.EXPLORE === '1';
+const MARK = String(env.MARK || '');
+/**
+ * 动态脚本模式（政采云：OB 代码由 (0,eval) 执行，没有地址）：SCRIPT_TAIL 留空，按 NEEDLE 在 DevTools 里没有 http 地址的源码中找到它下断点；
+ * 刷新后动态脚本是新的，断点不保留，所以不刷新，改为断点下好后在页面里执行 TRIGGER（由测试者给出、不发请求的表达式）让断点所在的代码运行
+ */
+const DYNAMIC = env.DYNAMIC === '1';
+const TRIGGER = String(env.TRIGGER || '');
 const SITE_HOST = (() => { try { return new URL(PAGE_URL).hostname.split('.').slice(-2).join('.'); } catch { return ''; } })();
 const DIR = ROOT + '/test/fixtures/real-ob-sites/' + SITE;
 const OUT = DIR + '/live-' + RUN_NO + '.json';
@@ -38,7 +47,7 @@ const SHOW = `(async function(){var m=await import('${FE}ui/legacy/legacy.js');v
 /** 任一 DebuggerModel（主页面、iframe）暂停时，顶帧的脚本与位置 */
 const FE_STATE = `(async function(){${DM}for(var i=0;i<dms.length;i++){var dm=dms[i];if(!dm.isPaused())continue;var d=dm.debuggerPausedDetails();var top=d&&d.callFrames&&d.callFrames[0];if(!top)continue;var loc=top.location();var sc=loc.script();return {paused:true,url:sc?sc.sourceURL:null,line:loc.lineNumber,col:loc.columnNumber,fn:top.functionName}}return null})()`;
 const FE_RESUME = `(async function(){${DM}for(var i=0;i<dms.length;i++){if(dms[i].isPaused())await dms[i].resume();}return 1})()`;
-const SET_BP_AT = (tail: string, needle: string, shift = 0) => `(async function(tail,needle,shift){var ws=await import('${FE}models/workspace/workspace.js');var u=ws.Workspace.WorkspaceImpl.instance().uiSourceCodes().find(function(x){return x.url().endsWith(tail)});if(!u)return {error:'no uiSourceCode'};var c=await u.requestContentData();var text=c&&(c.text!==undefined?c.text:c.content);if(typeof text!=='string'){var cc=await u.requestContent();text=cc&&cc.content}if(typeof text!=='string')return {error:'no content'};var col=text.indexOf(needle);if(col<0)return {error:'needle not found',len:text.length};col+=shift;var before=text.slice(0,col);var line=before.split(String.fromCharCode(10)).length-1;var lc=col-(before.lastIndexOf(String.fromCharCode(10))+1);var bpm=await import('${FE}models/breakpoints/breakpoints.js');await bpm.BreakpointManager.BreakpointManager.instance().setBreakpoint(u,line,lc,'',true,false,(bpm.BreakpointManager.BreakpointOrigin||{}).USER_ACTION);return {ok:true,url:u.url(),line:line,col:lc,offset:col,len:text.length}})(${JSON.stringify(tail)},${JSON.stringify(needle)},${shift})`;
+const SET_BP_AT = (tail: string, needle: string, shift = 0) => `(async function(tail,needle,shift){var ws=await import('${FE}models/workspace/workspace.js');var readText=async function(x){try{var c=await x.requestContentData();var t=c&&(c.text!==undefined?c.text:c.content);if(typeof t!=='string'){var cc=await x.requestContent();t=cc&&cc.content}return typeof t==='string'?t:null}catch(e){return null}};var u=null,text=null;if(tail){u=ws.Workspace.WorkspaceImpl.instance().uiSourceCodes().find(function(x){return x.url().endsWith(tail)});if(!u)return {error:'no uiSourceCode'};text=await readText(u)}else{var hits=[];for(const x of ws.Workspace.WorkspaceImpl.instance().uiSourceCodes()){if(/^https?:/.test(x.url()))continue;var tx=await readText(x);if(tx&&tx.indexOf(needle)>=0)hits.push({x:x,t:tx})}var vm=hits.filter(function(h){return /^debugger:/.test(h.x.url())});var schemes=hits.map(function(h){return (h.x.url().match(/^[a-z-]+:/)||['(none)'])[0]+h.t.length});if(vm.length)hits=vm;if(hits.length<1)return {error:'dynamic sources with needle: 0'};if(hits.length>1){var bpm0=await import('${FE}models/breakpoints/breakpoints.js');var extra=[];for(var k=1;k<hits.length;k++){var t2=hits[k].t;var c2=t2.indexOf(needle)+shift;var b2=t2.slice(0,c2);var l2=b2.split(String.fromCharCode(10)).length-1;var lc2=c2-(b2.lastIndexOf(String.fromCharCode(10))+1);await bpm0.BreakpointManager.BreakpointManager.instance().setBreakpoint(hits[k].x,l2,lc2,'',true,false,(bpm0.BreakpointManager.BreakpointOrigin||{}).USER_ACTION);extra.push(l2+':'+lc2)}}u=hits[0].x;text=hits[0].t}if(typeof text!=='string')return {error:'no content'};var col=text.indexOf(needle);if(col<0)return {error:'needle not found',len:text.length};col+=shift;var before=text.slice(0,col);var line=before.split(String.fromCharCode(10)).length-1;var lc=col-(before.lastIndexOf(String.fromCharCode(10))+1);var bpm=await import('${FE}models/breakpoints/breakpoints.js');await bpm.BreakpointManager.BreakpointManager.instance().setBreakpoint(u,line,lc,'',true,false,(bpm.BreakpointManager.BreakpointOrigin||{}).USER_ACTION);return {ok:true,url:u.url(),line:line,col:lc,offset:col,len:text.length,schemes:typeof schemes!=='undefined'?schemes:null,extra:typeof extra!=='undefined'?extra:null}})(${JSON.stringify(tail)},${JSON.stringify(needle)},${shift})`;
 const RIGHT = `[].map.call(document.querySelectorAll('#code-recovered .line-code'), function (e) { return e.textContent; })`;
 // 在某一栏里选中第一处 needle（模拟用户：松开鼠标后再动一下才算悬停），单栏布局时先切到那一栏
 const SELECT_IN = (paneId: string, needle: string) => `(() => {
@@ -86,7 +95,7 @@ function connect(wsUrl: string): Promise<any> {
 }
 
 async function main(): Promise<void> {
-  if (!APPROVED || !SITE || !PAGE_URL || !SCRIPT_TAIL || !NEEDLE) { console.log('REFUSED: 需要 APPROVED_NOTE、SITE、PAGE_URL、SCRIPT_TAIL、NEEDLE'); process.exit(2); }
+  if (!APPROVED || !SITE || !PAGE_URL || (!EXPLORE && ((!SCRIPT_TAIL && !DYNAMIC) || !NEEDLE))) { console.log('REFUSED: 需要 APPROVED_NOTE、SITE、PAGE_URL、SCRIPT_TAIL、NEEDLE'); process.exit(2); }
   if (existsSync(OUT)) { console.log('REFUSED: output exists'); process.exit(2); }
   const out: any = { runNo: RUN_NO, at: new Date().toISOString(), approved: APPROVED, site: SITE, page: PAGE_URL.split('?')[0], script: SCRIPT_TAIL, loads: 0, steps: {}, checks: [] };
   const save = () => writeFileSync(OUT, JSON.stringify(out, null, 2));
@@ -139,9 +148,25 @@ async function main(): Promise<void> {
       return true;
     };
     await load();
+    if (EXPLORE) {
+      await sleep(Number(env.EXPLORE_WAIT || 25) * 1000);
+      const disc: any[] = (await pn(`JSON.stringify(globalThis.__obRecoverPanel.discovered())`).then((x: any) => JSON.parse(x))) || [];
+      out.steps.discovered = disc.filter((d) => env.EXPLORE_ALL === '1' ? d.size > 300 : (d.ob || d.size > 50000)).map((d) => ({ ...d, url: String(d.url).split('?')[0] }));
+      out.steps.uiSources = await ev(dsid, `(async function(mark){var ws=await import('${FE}models/workspace/workspace.js');var out=[];for(const u of ws.Workspace.WorkspaceImpl.instance().uiSourceCodes()){var url=u.url();if(!/^(debugger:|https?:)/.test(url))continue;var text=null;try{var c=await u.requestContentData();text=c&&(c.text!==undefined?c.text:c.content)}catch(e){text=null}if(typeof text!=='string')continue;if(mark&&text.indexOf(mark)<0)continue;out.push({url:url.split('?')[0],len:text.length})}return out.slice(0,40)})(${JSON.stringify(MARK)})`);
+      out.steps.banner = await pn(`!document.getElementById('antidebug-banner').hidden`);
+      out.steps.finalPage = await Promise.race([ev(pageSid, `({ path: location.pathname, title: document.title.slice(0, 40), scripts: document.scripts.length })`), new Promise((r) => setTimeout(() => r('timeout'), 5000))]);
+      console.log('FINAL PAGE ' + JSON.stringify(out.steps.finalPage));
+      out.steps.rtLogTail = await pn(`Array.from(document.querySelectorAll('.rt-log-entry')).slice(-25).map(e => e.textContent)`);
+      console.log('DISCOVERED(ob or >50KB) ' + JSON.stringify(out.steps.discovered, null, 1).slice(0, 5000));
+      console.log('UISOURCES with MARK ' + JSON.stringify(out.steps.uiSources));
+      console.log('BANNER ' + out.steps.banner);
+      return;
+    }
     // 页面与 page_decrypt iframe 里的脚本出现在面板列表里
-    const listed = await until(async () => pn(`(() => { const li = Array.from(document.querySelectorAll('#script-list li')).find(li => (li.title || '').endsWith(${JSON.stringify(SCRIPT_TAIL)})); return li ? li.title : null; })()`), 60000, 600);
-    check('面板列出目标脚本 ' + SCRIPT_TAIL, !!listed, listed);
+    const listed = DYNAMIC
+      ? await until(async () => pn(`(() => { const li = Array.from(document.querySelectorAll('#script-list li')).find(li => /^VM\\d+（动态执行）$/.test(li.title || '')); return li ? li.title : null; })()`), 90000, 800)
+      : await until(async () => pn(`(() => { const li = Array.from(document.querySelectorAll('#script-list li')).find(li => (li.title || '').endsWith(${JSON.stringify(SCRIPT_TAIL)})); return li ? li.title : null; })()`), 60000, 600);
+    check('面板列出目标脚本 ' + (DYNAMIC ? '（动态执行的脚本）' : SCRIPT_TAIL), !!listed, listed);
     if (!listed) {
       // 诊断（只记资源地址，不记页面数据）：DevTools 看到的暂停位置、面板 Runtime 日志末尾、顶层地址（是否被转去登录）、各 frame 的地址、面板列出的本站脚本。
       // 页面主线程可能停住（暂停或死循环），对页面的求值加 5 秒上限
@@ -160,17 +185,22 @@ async function main(): Promise<void> {
       console.log('DIAG ' + JSON.stringify(out.steps.diag).slice(0, 3000));
       return;
     }
-    await pn(`(() => { const li = Array.from(document.querySelectorAll('#script-list li')).find(li => (li.title || '').endsWith(${JSON.stringify(SCRIPT_TAIL)})); li.click(); return 1; })()`);
-    const analyzed = await until(async () => { const r = await pn(`JSON.stringify(globalThis.__obRecoverPanel.resolveSelected())`); return typeof r === 'string' && /"kind":"ok"/.test(r) ? r : null; }, 90000, 800);
-    check('选中脚本的静态分析完成', !!analyzed, analyzed ? 'ok' : await pn(`JSON.stringify(globalThis.__obRecoverPanel.resolveSelected())`));
+    if (!DYNAMIC) await pn(`(() => { const li = Array.from(document.querySelectorAll('#script-list li')).find(li => (li.title || '').endsWith(${JSON.stringify(SCRIPT_TAIL)})); li.click(); return 1; })()`);
+    const analyzed = DYNAMIC ? 'dynamic' : await until(async () => { const r = await pn(`JSON.stringify(globalThis.__obRecoverPanel.resolveSelected())`); return typeof r === 'string' && /"kind":"ok"/.test(r) ? r : null; }, 90000, 800);
+    if (!DYNAMIC) check('选中脚本的静态分析完成', !!analyzed, analyzed ? 'ok' : await pn(`JSON.stringify(globalThis.__obRecoverPanel.resolveSelected())`));
 
     const bp: any = await until(async () => { const r: any = await ev(dsid, SET_BP_AT(SCRIPT_TAIL, NEEDLE, NEEDLE_SHIFT)); return r && r.ok ? r : null; }, 20000, 1000);
     check('在 Sources 里下断点', !!bp, bp ?? await ev(dsid, SET_BP_AT(SCRIPT_TAIL, NEEDLE, NEEDLE_SHIFT)));
     if (!bp) return;
     // 只认停在目标脚本、断点附近的暂停（页面自己的 debugger 语句由插件跳过）
-    const atBp = async () => { const s: any = await ev(dsid, FE_STATE); return s && s.paused && String(s.url || '').endsWith(SCRIPT_TAIL) && Number(s.line) === bp.line && Math.abs(Number(s.col) - bp.col) < 2000 ? s : null; };
+    const atBp = async () => { const s: any = await ev(dsid, FE_STATE); return s && s.paused && (DYNAMIC ? !/^https?:/.test(String(s.url || '')) : String(s.url || '').endsWith(SCRIPT_TAIL)) && [bp.line, ...((bp.extra || []) as string[]).map((x) => Number(x.split(':')[0]))].includes(Number(s.line)) && (DYNAMIC || Math.abs(Number(s.col) - bp.col) < 2000) ? s : null; };
+    if (DYNAMIC && TRIGGER) {
+      // 在页面里异步执行触发表达式（马上返回；暂停时页面主线程停住，求值要等恢复）
+      await ev(pageSid, 'setTimeout(function(){try{' + TRIGGER + '}catch(e){}},0);1');
+      out.steps.trigger = TRIGGER;
+    }
     let hit = RELOAD ? null : await until(atBp, 30000, 500);
-    if (!hit && await load()) hit = await until(atBp, 90000, 500);
+    if (!hit && !DYNAMIC && await load()) hit = await until(atBp, 90000, 500);
     out.steps.pausedAt = hit;
     out.steps.banner = await pn(`!document.getElementById('antidebug-banner').hidden`);
     check('命中断点', !!hit, hit ?? await ev(dsid, FE_STATE));
@@ -206,8 +236,15 @@ async function main(): Promise<void> {
     const rightLines: string[] = ((await pn(RIGHT)) as any) || [];
     const leftLines: string[] = ((await pn(`[].map.call(document.querySelectorAll('#code-original .line-code'), function (e) { return e.textContent; })`)) as any) || [];
     const shaped = (ls: string[]) => ls.reduce((n, l) => n + ((l.match(DECODER_SHAPED) || []).length), 0);
-    out.steps.panes = { leftLines: leftLines.length, rightLines: rightLines.length, leftShaped: shaped(leftLines), rightShaped: shaped(rightLines) };
-    check('右栏有还原代码，解码形调用比原文少', rightLines.length > 0 && out.steps.panes.rightShaped < out.steps.panes.leftShaped, out.steps.panes);
+    const MEMBER_SHAPED = /(?<![\w$.])_0x[0-9a-f]+\(\s*_0x[0-9a-f]+\._0x[0-9a-f]+\s*\)/g;
+    const shapedM = (ls: string[]) => ls.reduce((n, l) => n + ((l.match(MEMBER_SHAPED) || []).length), 0);
+    out.steps.panes = { leftLines: leftLines.length, rightLines: rightLines.length, leftShaped: shaped(leftLines), rightShaped: shaped(rightLines), leftMemberShaped: shapedM(leftLines), rightMemberShaped: shapedM(rightLines) };
+    if (DYNAMIC) {
+      const active = await pn(`(() => { const li = document.querySelector('#script-list li.active'); return li ? li.title : null; })()`);
+      out.steps.activeScript = active;
+      check('断点命中后面板自动选中动态脚本', /^VM\d+（动态执行）$/.test(String(active || '')), active);
+    }
+    check('右栏有还原代码，解码形调用比原文少', rightLines.length > 0 && out.steps.panes.rightShaped + out.steps.panes.rightMemberShaped < out.steps.panes.leftShaped + out.steps.panes.leftMemberShaped, out.steps.panes);
     await ev(dsid, FE_RESUME);
   } finally {
     save();
