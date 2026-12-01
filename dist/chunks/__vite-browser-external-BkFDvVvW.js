@@ -2050,6 +2050,103 @@ async function sha256(text) {
 const computeScriptHash = sha256;
 var libExports = requireLib();
 const _generate = /* @__PURE__ */ getDefaultExportFromCjs(libExports);
+var nodesExports = requireNodes();
+const COMPOUND = /* @__PURE__ */ new Set([
+  "IfStatement",
+  "ForStatement",
+  "ForInStatement",
+  "ForOfStatement",
+  "WhileStatement",
+  "DoWhileStatement",
+  "SwitchStatement",
+  "TryStatement",
+  "LabeledStatement",
+  "WithStatement"
+]);
+const isCompound = (n) => !!n && COMPOUND.has(n.type);
+function lastStatement(s) {
+  const body = s?.body;
+  return body && libExports$1.isStatement(body) ? lastStatement(body) : s;
+}
+const PRINTER_METHODS = ["printAndIndentOnComments", "word", "space", "tokenChar", "print", "newline", "indent", "dedent", "endsWith"];
+function patchPrintBlock(printer) {
+  const proto = Object.getPrototypeOf(printer);
+  if (!proto || proto.__obPrintBlockPatched || typeof proto.printBlock !== "function") return;
+  const original = proto.printBlock;
+  proto.printBlock = function(body) {
+    if (isCompound(body)) {
+      this.newline();
+      this.indent();
+      this.print(body);
+      this.dedent();
+      return;
+    }
+    return original.call(this, body);
+  };
+  proto.__obPrintBlockPatched = true;
+}
+function ifStatement(node) {
+  this.word("if");
+  this.space();
+  this.tokenChar(40);
+  this.print(node.test);
+  this.tokenChar(41);
+  this.space();
+  const needsBlock = !!node.alternate && libExports$1.isIfStatement(lastStatement(node.consequent));
+  const ownLine = !needsBlock && isCompound(node.consequent);
+  if (needsBlock) {
+    this.tokenChar(123);
+    this.newline();
+    this.indent();
+  }
+  if (ownLine) {
+    this.newline();
+    this.indent();
+  }
+  this.printAndIndentOnComments(node.consequent);
+  if (ownLine) this.dedent();
+  if (needsBlock) {
+    this.dedent();
+    this.newline();
+    this.tokenChar(125);
+  }
+  if (node.alternate) {
+    if (ownLine) this.newline();
+    else this.space();
+    this.word("else");
+    this.space();
+    const altOwnLine = isCompound(node.alternate) && !libExports$1.isIfStatement(node.alternate);
+    if (altOwnLine) {
+      this.newline();
+      this.indent();
+    }
+    this.printAndIndentOnComments(node.alternate);
+    if (altOwnLine) this.dedent();
+  }
+}
+(() => {
+  const infos = nodesExports.generatorInfosMap;
+  const ifInfo = infos?.get("IfStatement");
+  if (!infos || !ifInfo || typeof ifInfo[0] !== "function") return false;
+  if (ifInfo[0].__obNestedBody) return true;
+  const originalIf = ifInfo[0];
+  const patchedIf = function(node, parent) {
+    if (!PRINTER_METHODS.every((m) => typeof this[m] === "function")) return originalIf.call(this, node, parent);
+    return ifStatement.call(this, node);
+  };
+  patchedIf.__obNestedBody = true;
+  ifInfo[0] = patchedIf;
+  for (const type of ["ForStatement", "WhileStatement", "ForInStatement", "ForOfStatement", "WithStatement"]) {
+    const info = infos.get(type);
+    if (!info || typeof info[0] !== "function") continue;
+    const original = info[0];
+    info[0] = function(node, parent) {
+      patchPrintBlock(this);
+      return original.call(this, node, parent);
+    };
+  }
+  return true;
+})();
 const traverse = typeof _traverse === "function" ? _traverse : _traverse.default;
 const generate$1 = typeof _generate === "function" ? _generate : _generate.default;
 function rec(node, original, replaced) {
@@ -2809,7 +2906,6 @@ function applySemanticNames(ast, plan, toOriginal) {
   }
   return out;
 }
-var nodesExports = requireNodes();
 const generate = typeof _generate === "function" ? _generate : _generate.default;
 {
   const infos = nodesExports.generatorInfosMap;

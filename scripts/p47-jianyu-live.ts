@@ -196,6 +196,14 @@ async function main(): Promise<void> {
     // 本地副本（假数据）才保存几行还原代码作对照；线上只记是否出现
     if (LOCAL) out.steps.rightExcerpt = lines.filter((l) => /rsaDecrypt|AESDecrypt|sendPostMessage|addEventListener/.test(l)).slice(0, 12).map((l) => l.slice(0, 200));
     check('右栏出还原代码：J.AESDecrypt、J.rsaDecrypt 等解码后的名字', !!right && out.steps.right.rsaDecrypt && !out.steps.right.stillX724, out.steps.right);
+    // 2026-12-01 用户：e.tQHiX 等对象映射没解出来、两个 if 挤在一行
+    const guardType = has(/if \(n\.data\.type !== "decrypt"\) return/);
+    const guardSource = has(/if \(window === n\.source\) return/);
+    const sameLineIf = lines.filter((l) => /\) if \(/.test(l)).length;
+    out.steps.objectMap = { guardType, guardSource, sameLineIf, stillETQHiX: has(/e\.tQHiX/) };
+    if (LOCAL) out.steps.handlerExcerpt = lines.filter((l) => /n\.data\.type|window === n\.source|base64Key|cipherText/.test(l)).slice(0, 8).map((l) => l.slice(0, 160));
+    check('对象映射内联、守卫条件还原：if (n.data.type !== "decrypt") return; / if (window === n.source) return …', guardType && guardSource && !out.steps.objectMap.stillETQHiX, out.steps.objectMap);
+    check('没有两个 if 挤在同一行', sameLineIf === 0, sameLineIf);
     await ev(dsid, FE_RESUME);
   } finally {
     save();

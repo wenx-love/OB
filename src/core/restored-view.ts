@@ -59,6 +59,7 @@ export type RestoredViewRule =
   | 'fixed-dispatch'
   | 'object-constant'
   | 'object-proxy-call'
+  | 'object-assembly'
   | 'eval-annotation'
   | 'semantic-name'
   | 'fixed-value'

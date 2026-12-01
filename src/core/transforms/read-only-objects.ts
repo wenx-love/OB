@@ -34,6 +34,20 @@
  *     实参是 eval 时写成 (0, eval)(…)，保持原来的间接 eval（直接 eval 能读写本地变量）。
  *
  * 替换出来的字面量与表达式骨架不带位置（不会把右栏的行对到对象字面量所在处）；实参节点是原节点，保留位置。
+ *
+ * 2026-12-01 jianyu360：obfuscator.io 的 transformObjectKeys 不写对象字面量，而是先建空对象再逐个赋值、最后取别名：
+ *
+ *   const x = _, W = {};
+ *   W["tQHiX"] = "decrypt", W["xzWSE"] = function (d, a) { return d !== a; }, …;
+ *   const e = W;
+ *   if (e.xzWSE(n.data.type, e.tQHiX)) …
+ *
+ * foldObjectAssembly 先把这种写法并回对象字面量，再走上面同一套只读证明。并入的条件（不满足就原样保留）：
+ *   - W 的初值是空对象 {}，W 是所在声明语句的最后一个声明（后面没有别的初值会在中间执行）；
+ *   - 紧接着的语句只由 W["k"] = 值 / W.k = 值 组成（可用逗号连写），键是字符串或标识符、互不重复、不是 __proto__；
+ *   - 值没有副作用、不读任何绑定：字面量、只含字面量的运算、函数表达式（函数体里引用什么都行，调用时才执行）；
+ *   - 这时提前到声明处求值，结果与逐个赋值完全相同。
+ * 之后若 W 只在紧随其后的 const e = W 里用到一次，直接写成 const e = {…}（去掉中间变量 W），只读证明就落在 e 上。
  */
 import * as t from '@babel/types';
 import type { File } from '@babel/types';
@@ -42,7 +56,7 @@ import { traverse, generate } from './_common.js';
 import { parseCode } from '../parser.js';
 import type { SourceRange } from './control-flow-recovery.js';
 
-export type ObjectInlineKind = 'object-constant' | 'object-proxy-call';
+export type ObjectInlineKind = 'object-constant' | 'object-proxy-call' | 'object-assembly';
 
 export interface ObjectInlineRecord {
   kind: ObjectInlineKind;
@@ -540,9 +554,113 @@ function prove(info: ObjectInfo): void {
  * 证明只读的对象上，把字面量属性读取换成字面量，把包装函数调用内联（原地修改 AST）。
  * 每次调用都会重新建立作用域信息（此前的变换可能已经改动了 AST）。
  */
+/** 作对象键时写成标识符没问题，但为了读起来不歧义仍加引号的词 */
+const RESERVED_KEY_WORDS = new Set(['__proto__', 'constructor']);
+
+/** 值是否可以提前到对象声明处求值：没有副作用、不读任何绑定（函数表达式只创建、不执行） */
+function inertValue(n: t.Node): boolean {
+  if (t.isStringLiteral(n) || t.isNumericLiteral(n) || t.isBooleanLiteral(n) || t.isNullLiteral(n) || t.isBigIntLiteral(n)) return true;
+  if (t.isTemplateLiteral(n)) return n.expressions.length === 0;
+  if (t.isFunctionExpression(n) || t.isArrowFunctionExpression(n)) return true;
+  if (t.isUnaryExpression(n)) return n.operator !== 'delete' && n.operator !== 'typeof' && inertValue(n.argument);
+  if (t.isBinaryExpression(n)) return !t.isPrivateName(n.left) && n.operator !== 'in' && n.operator !== 'instanceof' && inertValue(n.left) && inertValue(n.right);
+  if (t.isLogicalExpression(n)) return inertValue(n.left) && inertValue(n.right);
+  return false;
+}
+
+/** W["k"] = v / W.k = v 的键（W 必须是 name 这个标识符），不是这种写法返回 null */
+function assemblyKey(a: t.Node, name: string): string | null {
+  if (!t.isAssignmentExpression(a, { operator: '=' }) || !t.isMemberExpression(a.left) || !t.isIdentifier(a.left.object, { name })) return null;
+  const m = a.left;
+  const k = m.computed ? (t.isStringLiteral(m.property) ? m.property.value : null) : (t.isIdentifier(m.property) ? m.property.name : null);
+  return k === null || k === '__proto__' ? null : k;
+}
+
+/**
+ * 把「空对象 + 紧接着逐个赋值（+ 紧接着取别名）」并回对象字面量（原地修改 AST），返回并入的记录。条件见文件头注释。
+ */
+export function foldObjectAssembly(ast: File): ObjectInlineRecord[] {
+  // 先只收集（遍历过程中改语句列表会让 Babel 跳过或重复访问节点），遍历结束后再逐个改写
+  interface Plan { name: string; decl: t.VariableDeclaration; dp: t.VariableDeclarator; block: t.BlockStatement; assembled: t.Statement[]; props: t.ObjectProperty[]; keys: string[]; alias: t.VariableDeclarator | null }
+  const plans: Plan[] = [];
+  traverse(ast, {
+    VariableDeclarator(dp) {
+      const id = dp.node.id;
+      const init = dp.node.init;
+      if (!t.isIdentifier(id) || !t.isObjectExpression(init) || init.properties.length > 0) return;
+      const decl = dp.parentPath;
+      if (!decl?.isVariableDeclaration() || decl.node.declarations[decl.node.declarations.length - 1] !== dp.node) return;
+      const block = decl.parentPath;
+      if (!block?.isBlockStatement() || !block.parentPath?.isFunction() || typeof decl.key !== 'number') return;
+      const name = id.name;
+      const binding = dp.scope.getBinding(name);
+      if (!binding || binding.path.node !== dp.node || binding.constantViolations.length > 0) return;
+      const stmts = block.node.body;
+      const props: t.ObjectProperty[] = [];
+      const keys: string[] = [];
+      let i = decl.key + 1;
+      for (; i < stmts.length; i++) {
+        const st = stmts[i];
+        if (!t.isExpressionStatement(st)) break;
+        const parts = t.isSequenceExpression(st.expression) ? st.expression.expressions : [st.expression];
+        const ks = parts.map((a) => assemblyKey(a, name));
+        if (ks.some((k) => k === null)) break;
+        for (let j = 0; j < parts.length; j++) {
+          const k = ks[j] as string;
+          const v = (parts[j] as t.AssignmentExpression).right;
+          if (keys.includes(k) || !inertValue(v)) return; // 重复的键或可能有副作用的值：整段不并
+          keys.push(k);
+          props.push(t.objectProperty(/^[A-Za-z_$][\w$]*$/.test(k) && !RESERVED_KEY_WORDS.has(k) ? t.identifier(k) : t.stringLiteral(k), v));
+        }
+      }
+      if (props.length === 0) return;
+      const assembled = stmts.slice(decl.key + 1, i);
+      const inside = (n: t.Node) => assembled.some((x) => n.start != null && x.start != null && x.end != null && n.start >= x.start && n.end! <= x.end);
+      // 赋值目标 W[…] 之外，组装语句里还引用 W（例如某个值是读 W 的函数）：保留 W 这个名字，不做别名改写
+      const valueRefs = binding.referencePaths.filter((r) => inside(r.node) && !(r.parentPath?.isMemberExpression() && r.parentPath.parentPath?.isAssignmentExpression() && r.parentPath.parentPath.node.left === r.parentPath.node));
+      const outsideRefs = binding.referencePaths.filter((r) => !inside(r.node));
+      let alias: t.VariableDeclarator | null = null;
+      const next = stmts[i];
+      if (valueRefs.length === 0 && outsideRefs.length === 1 && t.isVariableDeclaration(next) && next.declarations.length === 1) {
+        const ad = next.declarations[0];
+        if (t.isIdentifier(ad.id) && t.isIdentifier(ad.init, { name }) && outsideRefs[0].node === ad.init) alias = ad;
+      }
+      plans.push({ name, decl: decl.node, dp: dp.node, block: block.node, assembled, props, keys, alias });
+    },
+  });
+  const out: ObjectInlineRecord[] = [];
+  for (const p of plans) {
+    const body = p.block.body;
+    const di = body.indexOf(p.decl);
+    if (di < 0 || p.assembled.some((x, k) => body[di + 1 + k] !== x)) continue;
+    const init = p.dp.init as t.ObjectExpression;
+    init.properties.push(...p.props);
+    const first = p.assembled[0];
+    const last = p.assembled[p.assembled.length - 1];
+    let objectName = p.name;
+    if (p.alias && body[di + 1 + p.assembled.length] && (body[di + 1 + p.assembled.length] as t.VariableDeclaration).declarations?.[0] === p.alias) {
+      p.alias.init = init;
+      p.decl.declarations.pop();
+      objectName = (p.alias.id as t.Identifier).name;
+    }
+    body.splice(di + 1, p.assembled.length);
+    if (p.decl.declarations.length === 0) body.splice(di, 1);
+    out.push({
+      kind: 'object-assembly', object: objectName, key: p.keys.slice(0, 6).join(',') + (p.keys.length > 6 ? ',…' : ''),
+      range: { start: first.start ?? null, end: last.end ?? null },
+      original: compact(first).slice(0, 120),
+      replaced: '并入对象字面量 ' + objectName + ' = {…}（' + p.keys.length + ' 个属性' + (objectName !== p.name ? '，去掉中间变量 ' + p.name : '') + '）',
+      objectRange: range(init), propertyRange: range(init),
+    });
+  }
+  if (out.length) (traverse as any).cache?.clear?.();
+  return out;
+}
+
 export function inlineReadOnlyObjects(ast: File): ReadOnlyObjectResult {
   (traverse as any).cache?.clear?.();
-  const applied: ObjectInlineRecord[] = [];
+  const applied: ObjectInlineRecord[] = [...foldObjectAssembly(ast)];
+  if (applied.length) (traverse as any).cache?.clear?.();
   const rejected: ObjectRejection[] = [];
   const proven: ReadOnlyObjectResult['proven'] = [];
   const candidates: NodePath<t.VariableDeclarator>[] = [];

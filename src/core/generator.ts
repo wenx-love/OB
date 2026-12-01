@@ -1,4 +1,6 @@
 import _generate from '@babel/generator';
+// 没有花括号的语句体又是 if / 循环等时换行缩进（与 DevTools 格式化一致）
+import './printer-patch.js';
 import type { File } from '@babel/types';
 import * as generatorNodes from '@babel/generator/lib/nodes.js';
 

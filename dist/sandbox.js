@@ -1,5 +1,5 @@
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-BkVF2QPK.js";
-import { E as analyzeCallDeterminism, F as isStaticValue, t as traverse$3, G as rec, m as generate, H as generateCode, I as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, J as literalTextOf, K as libExports$1, L as isDirectEvalCall, N as evalStringInfo, O as annotateEvalStrings, P as attachEvalAnnotations, Q as applySemanticNames, D as fieldValueText, R as generateCodeWithLineOrigins, S as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-CpYGmp6L.js";
+import { E as analyzeCallDeterminism, F as isStaticValue, t as traverse$3, G as rec, m as generate, H as generateCode, I as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, J as literalTextOf, K as libExports$1, L as isDirectEvalCall, N as evalStringInfo, O as annotateEvalStrings, P as attachEvalAnnotations, Q as applySemanticNames, D as fieldValueText, R as generateCodeWithLineOrigins, S as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-BkFDvVvW.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -1945,9 +1945,103 @@ function prove(info) {
     }
   }
 }
+const RESERVED_KEY_WORDS = /* @__PURE__ */ new Set(["__proto__", "constructor"]);
+function inertValue(n) {
+  if (libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n) || libExports.isNullLiteral(n) || libExports.isBigIntLiteral(n)) return true;
+  if (libExports.isTemplateLiteral(n)) return n.expressions.length === 0;
+  if (libExports.isFunctionExpression(n) || libExports.isArrowFunctionExpression(n)) return true;
+  if (libExports.isUnaryExpression(n)) return n.operator !== "delete" && n.operator !== "typeof" && inertValue(n.argument);
+  if (libExports.isBinaryExpression(n)) return !libExports.isPrivateName(n.left) && n.operator !== "in" && n.operator !== "instanceof" && inertValue(n.left) && inertValue(n.right);
+  if (libExports.isLogicalExpression(n)) return inertValue(n.left) && inertValue(n.right);
+  return false;
+}
+function assemblyKey(a, name) {
+  if (!libExports.isAssignmentExpression(a, { operator: "=" }) || !libExports.isMemberExpression(a.left) || !libExports.isIdentifier(a.left.object, { name })) return null;
+  const m = a.left;
+  const k = m.computed ? libExports.isStringLiteral(m.property) ? m.property.value : null : libExports.isIdentifier(m.property) ? m.property.name : null;
+  return k === null || k === "__proto__" ? null : k;
+}
+function foldObjectAssembly(ast) {
+  const plans = [];
+  traverse$3(ast, {
+    VariableDeclarator(dp) {
+      const id = dp.node.id;
+      const init = dp.node.init;
+      if (!libExports.isIdentifier(id) || !libExports.isObjectExpression(init) || init.properties.length > 0) return;
+      const decl = dp.parentPath;
+      if (!decl?.isVariableDeclaration() || decl.node.declarations[decl.node.declarations.length - 1] !== dp.node) return;
+      const block = decl.parentPath;
+      if (!block?.isBlockStatement() || !block.parentPath?.isFunction() || typeof decl.key !== "number") return;
+      const name = id.name;
+      const binding = dp.scope.getBinding(name);
+      if (!binding || binding.path.node !== dp.node || binding.constantViolations.length > 0) return;
+      const stmts = block.node.body;
+      const props = [];
+      const keys = [];
+      let i = decl.key + 1;
+      for (; i < stmts.length; i++) {
+        const st = stmts[i];
+        if (!libExports.isExpressionStatement(st)) break;
+        const parts = libExports.isSequenceExpression(st.expression) ? st.expression.expressions : [st.expression];
+        const ks = parts.map((a) => assemblyKey(a, name));
+        if (ks.some((k) => k === null)) break;
+        for (let j = 0; j < parts.length; j++) {
+          const k = ks[j];
+          const v = parts[j].right;
+          if (keys.includes(k) || !inertValue(v)) return;
+          keys.push(k);
+          props.push(libExports.objectProperty(/^[A-Za-z_$][\w$]*$/.test(k) && !RESERVED_KEY_WORDS.has(k) ? libExports.identifier(k) : libExports.stringLiteral(k), v));
+        }
+      }
+      if (props.length === 0) return;
+      const assembled = stmts.slice(decl.key + 1, i);
+      const inside2 = (n) => assembled.some((x) => n.start != null && x.start != null && x.end != null && n.start >= x.start && n.end <= x.end);
+      const valueRefs = binding.referencePaths.filter((r) => inside2(r.node) && !(r.parentPath?.isMemberExpression() && r.parentPath.parentPath?.isAssignmentExpression() && r.parentPath.parentPath.node.left === r.parentPath.node));
+      const outsideRefs = binding.referencePaths.filter((r) => !inside2(r.node));
+      let alias = null;
+      const next = stmts[i];
+      if (valueRefs.length === 0 && outsideRefs.length === 1 && libExports.isVariableDeclaration(next) && next.declarations.length === 1) {
+        const ad = next.declarations[0];
+        if (libExports.isIdentifier(ad.id) && libExports.isIdentifier(ad.init, { name }) && outsideRefs[0].node === ad.init) alias = ad;
+      }
+      plans.push({ name, decl: decl.node, dp: dp.node, block: block.node, assembled, props, keys, alias });
+    }
+  });
+  const out = [];
+  for (const p of plans) {
+    const body = p.block.body;
+    const di = body.indexOf(p.decl);
+    if (di < 0 || p.assembled.some((x, k) => body[di + 1 + k] !== x)) continue;
+    const init = p.dp.init;
+    init.properties.push(...p.props);
+    const first = p.assembled[0];
+    const last = p.assembled[p.assembled.length - 1];
+    let objectName = p.name;
+    if (p.alias && body[di + 1 + p.assembled.length] && body[di + 1 + p.assembled.length].declarations?.[0] === p.alias) {
+      p.alias.init = init;
+      p.decl.declarations.pop();
+      objectName = p.alias.id.name;
+    }
+    body.splice(di + 1, p.assembled.length);
+    if (p.decl.declarations.length === 0) body.splice(di, 1);
+    out.push({
+      kind: "object-assembly",
+      object: objectName,
+      key: p.keys.slice(0, 6).join(",") + (p.keys.length > 6 ? ",…" : ""),
+      range: { start: first.start ?? null, end: last.end ?? null },
+      original: compact(first).slice(0, 120),
+      replaced: "并入对象字面量 " + objectName + " = {…}（" + p.keys.length + " 个属性" + (objectName !== p.name ? "，去掉中间变量 " + p.name : "") + "）",
+      objectRange: range(init),
+      propertyRange: range(init)
+    });
+  }
+  if (out.length) traverse$3.cache?.clear?.();
+  return out;
+}
 function inlineReadOnlyObjects(ast) {
   traverse$3.cache?.clear?.();
-  const applied = [];
+  const applied = [...foldObjectAssembly(ast)];
+  if (applied.length) traverse$3.cache?.clear?.();
   const rejected = [];
   const proven = [];
   const candidates = [];
