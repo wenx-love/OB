@@ -1,0 +1,48 @@
+{
+  "schema": "ob-recover.qcc-field-stability/1",
+  "runId": "fs-20261201-03",
+  "startedAt": "2026-12-01T00:48:16.110Z",
+  "approved": "user 2026-12-01: 批准 7 个单位（max 7 units）；用户追加批准 1 个（共 8 个）；本次用 2 个：两个新访客各加载一次（fs-20261201-01 用 4 个、-02 用 2 个）",
+  "recordsNoValues": true,
+  "budget": {
+    "pageLoads": 1,
+    "clicks": 0,
+    "ledgerRemainingBefore": 64,
+    "unitsConsumed": 1,
+    "ledgerWritten": true,
+    "ledgerRemainingAfter": 63
+  },
+  "visits": [
+    {
+      "label": "C",
+      "newVisitor": true,
+      "document": null,
+      "apiRequests": [],
+      "clicks": [],
+      "navigateMs": 907
+    }
+  ],
+  "blockedNavigations": [
+    {
+      "visit": "C",
+      "host": "www.17qcc.com"
+    }
+  ],
+  "stop": {
+    "gate": "navigation-failed-C",
+    "detail": "net::ERR_ABORTED"
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "plan": [
+    {
+      "label": "C",
+      "clicks": 0
+    },
+    {
+      "label": "D",
+      "clicks": 0
+    }
+  ],
+  "finishedAt": "2026-12-01T00:48:18.255Z",
+  "fields": []
+}

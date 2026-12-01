@@ -1,0 +1,819 @@
+{
+  "schema": "ob-recover.qcc-field-stability/1",
+  "runId": "fs-20261201-01",
+  "startedAt": "2026-12-01T00:29:56.579Z",
+  "approved": "user 2026-12-01: 批准 7 个单位（max 7 units）",
+  "recordsNoValues": true,
+  "budget": {
+    "pageLoads": 2,
+    "clicks": 2,
+    "ledgerRemainingBefore": 70,
+    "unitsConsumed": 4,
+    "ledgerWritten": true,
+    "ledgerRemainingAfter": 66
+  },
+  "visits": [
+    {
+      "label": "A",
+      "newVisitor": false,
+      "document": {
+        "host": "hangzhou.qccqcc.com",
+        "path": "/list.html",
+        "ready": "complete"
+      },
+      "apiRequests": [
+        {
+          "idx": 1,
+          "path": "/api/services/app/SearchFactory/GetPageList",
+          "phase": "load",
+          "headerNames": [
+            "app-guestid",
+            "data-version",
+            "data-label",
+            "app-version",
+            "qcc-pc-referer"
+          ],
+          "bodyFields": [
+            "KM",
+            "Ver",
+            "Content",
+            "Sign",
+            "RsaPubAes",
+            "IV",
+            "TimesTamp"
+          ],
+          "bodyKind": "json"
+        },
+        {
+          "idx": 2,
+          "path": "/api/services/app/ProductFactory/GetShopProductsAndShopsRankByMonthSale",
+          "phase": "load",
+          "headerNames": [
+            "app-guestid",
+            "data-version",
+            "data-label",
+            "app-version",
+            "qcc-pc-referer"
+          ],
+          "bodyFields": [
+            "KM",
+            "Ver",
+            "Content",
+            "Sign",
+            "RsaPubAes",
+            "IV",
+            "TimesTamp"
+          ],
+          "bodyKind": "json"
+        },
+        {
+          "idx": 3,
+          "path": "/api/services/app/Cart/GetCartCount",
+          "phase": "load",
+          "headerNames": [
+            "app-guestid",
+            "data-version",
+            "data-label",
+            "app-version",
+            "qcc-pc-referer"
+          ],
+          "bodyFields": [
+            "KM",
+            "Ver",
+            "Content",
+            "Sign",
+            "RsaPubAes",
+            "IV",
+            "TimesTamp"
+          ],
+          "bodyKind": "json"
+        },
+        {
+          "idx": 4,
+          "path": "/api/services/app/SearchFactory/GetPageList",
+          "phase": "click1",
+          "headerNames": [
+            "app-guestid",
+            "data-version",
+            "data-label",
+            "app-version",
+            "qcc-pc-referer"
+          ],
+          "bodyFields": [
+            "KM",
+            "Ver",
+            "Content",
+            "Sign",
+            "RsaPubAes",
+            "IV",
+            "TimesTamp"
+          ],
+          "bodyKind": "json"
+        },
+        {
+          "idx": 5,
+          "path": "/api/services/app/SearchFactory/GetPageList",
+          "phase": "click2",
+          "headerNames": [
+            "app-guestid",
+            "data-version",
+            "data-label",
+            "app-version",
+            "qcc-pc-referer"
+          ],
+          "bodyFields": [
+            "KM",
+            "Ver",
+            "Content",
+            "Sign",
+            "RsaPubAes",
+            "IV",
+            "TimesTamp"
+          ],
+          "bodyKind": "json"
+        }
+      ],
+      "clicks": [
+        {
+          "k": 1,
+          "probe": {
+            "found": true,
+            "covered": false,
+            "disabled": false
+          },
+          "getPageListSent": true
+        },
+        {
+          "k": 2,
+          "probe": {
+            "found": true,
+            "covered": false,
+            "disabled": false
+          },
+          "getPageListSent": true
+        }
+      ],
+      "scriptEqualsArchive": true,
+      "globals": {
+        "qccppmSegments": 3,
+        "qccrkeysLength": 8,
+        "guestCookie": true
+      }
+    },
+    {
+      "label": "B",
+      "newVisitor": false,
+      "document": null,
+      "apiRequests": [],
+      "clicks": []
+    }
+  ],
+  "blockedNavigations": [],
+  "stop": {
+    "gate": "error",
+    "detail": "CDP timeout: Page.navigate"
+  },
+  "browser": "Chrome/155.0.8059.40",
+  "finishedAt": "2026-12-01T00:30:36.294Z",
+  "fields": [
+    {
+      "key": "body:Content",
+      "observations": 5,
+      "labels": [
+        {
+          "at": "A1/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A2/GetShopProductsAndShopsRankByMonthSale",
+          "label": "v2"
+        },
+        {
+          "at": "A3/GetCartCount",
+          "label": "v3"
+        },
+        {
+          "at": "A4/GetPageList",
+          "label": "v4"
+        },
+        {
+          "at": "A5/GetPageList",
+          "label": "v5"
+        }
+      ],
+      "boundary": "per-request（同一次加载里各请求不同）",
+      "shape": {
+        "length": 224,
+        "cls": "hex",
+        "time": null
+      },
+      "equalsGlobal": []
+    },
+    {
+      "key": "body:IV",
+      "observations": 5,
+      "labels": [
+        {
+          "at": "A1/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A2/GetShopProductsAndShopsRankByMonthSale",
+          "label": "v1"
+        },
+        {
+          "at": "A3/GetCartCount",
+          "label": "v1"
+        },
+        {
+          "at": "A4/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A5/GetPageList",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 16,
+        "cls": "base64",
+        "time": null
+      },
+      "equalsGlobal": [
+        "qccppm[1]"
+      ]
+    },
+    {
+      "key": "body:KM",
+      "observations": 5,
+      "labels": [
+        {
+          "at": "A1/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A2/GetShopProductsAndShopsRankByMonthSale",
+          "label": "v1"
+        },
+        {
+          "at": "A3/GetCartCount",
+          "label": "v1"
+        },
+        {
+          "at": "A4/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A5/GetPageList",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 32,
+        "cls": "hex",
+        "time": null
+      },
+      "equalsGlobal": [
+        "qccrkeys[1]"
+      ]
+    },
+    {
+      "key": "body:RsaPubAes",
+      "observations": 5,
+      "labels": [
+        {
+          "at": "A1/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A2/GetShopProductsAndShopsRankByMonthSale",
+          "label": "v1"
+        },
+        {
+          "at": "A3/GetCartCount",
+          "label": "v1"
+        },
+        {
+          "at": "A4/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A5/GetPageList",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 172,
+        "cls": "base64",
+        "time": null
+      },
+      "equalsGlobal": []
+    },
+    {
+      "key": "body:Sign",
+      "observations": 5,
+      "labels": [
+        {
+          "at": "A1/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A2/GetShopProductsAndShopsRankByMonthSale",
+          "label": "v2"
+        },
+        {
+          "at": "A3/GetCartCount",
+          "label": "v3"
+        },
+        {
+          "at": "A4/GetPageList",
+          "label": "v4"
+        },
+        {
+          "at": "A5/GetPageList",
+          "label": "v5"
+        }
+      ],
+      "boundary": "per-request（同一次加载里各请求不同）",
+      "shape": {
+        "length": 172,
+        "cls": "other",
+        "time": null
+      },
+      "equalsGlobal": []
+    },
+    {
+      "key": "body:TimesTamp",
+      "observations": 5,
+      "labels": [
+        {
+          "at": "A1/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A2/GetShopProductsAndShopsRankByMonthSale",
+          "label": "v1"
+        },
+        {
+          "at": "A3/GetCartCount",
+          "label": "v1"
+        },
+        {
+          "at": "A4/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A5/GetPageList",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 32,
+        "cls": "hex",
+        "time": null
+      },
+      "equalsGlobal": [
+        "qccppm[2]"
+      ]
+    },
+    {
+      "key": "body:Ver",
+      "observations": 5,
+      "labels": [
+        {
+          "at": "A1/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A2/GetShopProductsAndShopsRankByMonthSale",
+          "label": "v1"
+        },
+        {
+          "at": "A3/GetCartCount",
+          "label": "v1"
+        },
+        {
+          "at": "A4/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A5/GetPageList",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 1,
+        "cls": "digits",
+        "time": null
+      },
+      "equalsGlobal": [
+        "qccrkeys[7]"
+      ]
+    },
+    {
+      "key": "global:cookie:GuestId",
+      "observations": 1,
+      "labels": [
+        {
+          "at": "A0",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 32,
+        "cls": "hex",
+        "time": null
+      },
+      "equalsGlobal": []
+    },
+    {
+      "key": "global:QccJsWebVer",
+      "observations": 1,
+      "labels": [
+        {
+          "at": "A0",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 11,
+        "cls": "alnum",
+        "time": null
+      },
+      "equalsGlobal": []
+    },
+    {
+      "key": "global:qccppm[0]",
+      "observations": 1,
+      "labels": [
+        {
+          "at": "A0",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 32,
+        "cls": "base64",
+        "time": null
+      },
+      "equalsGlobal": []
+    },
+    {
+      "key": "global:qccppm[1]",
+      "observations": 1,
+      "labels": [
+        {
+          "at": "A0",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 16,
+        "cls": "base64",
+        "time": null
+      },
+      "equalsGlobal": []
+    },
+    {
+      "key": "global:qccppm[2]",
+      "observations": 1,
+      "labels": [
+        {
+          "at": "A0",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 32,
+        "cls": "hex",
+        "time": null
+      },
+      "equalsGlobal": []
+    },
+    {
+      "key": "global:qccrkeys[0]",
+      "observations": 1,
+      "labels": [
+        {
+          "at": "A0",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 1,
+        "cls": "digits",
+        "time": null
+      },
+      "equalsGlobal": [
+        "qccrkeys[4]"
+      ]
+    },
+    {
+      "key": "global:qccrkeys[1]",
+      "observations": 1,
+      "labels": [
+        {
+          "at": "A0",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 32,
+        "cls": "hex",
+        "time": null
+      },
+      "equalsGlobal": []
+    },
+    {
+      "key": "global:qccrkeys[2]",
+      "observations": 1,
+      "labels": [
+        {
+          "at": "A0",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 1,
+        "cls": "digits",
+        "time": null
+      },
+      "equalsGlobal": []
+    },
+    {
+      "key": "global:qccrkeys[3]",
+      "observations": 1,
+      "labels": [
+        {
+          "at": "A0",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 6,
+        "cls": "digits",
+        "time": null
+      },
+      "equalsGlobal": []
+    },
+    {
+      "key": "global:qccrkeys[4]",
+      "observations": 1,
+      "labels": [
+        {
+          "at": "A0",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 1,
+        "cls": "digits",
+        "time": null
+      },
+      "equalsGlobal": [
+        "qccrkeys[0]"
+      ]
+    },
+    {
+      "key": "global:qccrkeys[5]",
+      "observations": 1,
+      "labels": [
+        {
+          "at": "A0",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 848,
+        "cls": "other",
+        "time": null
+      },
+      "equalsGlobal": []
+    },
+    {
+      "key": "global:qccrkeys[6]",
+      "observations": 1,
+      "labels": [
+        {
+          "at": "A0",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 216,
+        "cls": "other",
+        "time": null
+      },
+      "equalsGlobal": []
+    },
+    {
+      "key": "global:qccrkeys[7]",
+      "observations": 1,
+      "labels": [
+        {
+          "at": "A0",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 1,
+        "cls": "digits",
+        "time": null
+      },
+      "equalsGlobal": []
+    },
+    {
+      "key": "header:app-guestid",
+      "observations": 5,
+      "labels": [
+        {
+          "at": "A1/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A2/GetShopProductsAndShopsRankByMonthSale",
+          "label": "v1"
+        },
+        {
+          "at": "A3/GetCartCount",
+          "label": "v1"
+        },
+        {
+          "at": "A4/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A5/GetPageList",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 32,
+        "cls": "hex",
+        "time": null
+      },
+      "equalsGlobal": [
+        "cookie:GuestId"
+      ]
+    },
+    {
+      "key": "header:app-version",
+      "observations": 5,
+      "labels": [
+        {
+          "at": "A1/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A2/GetShopProductsAndShopsRankByMonthSale",
+          "label": "v1"
+        },
+        {
+          "at": "A3/GetCartCount",
+          "label": "v1"
+        },
+        {
+          "at": "A4/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A5/GetPageList",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 1,
+        "cls": "digits",
+        "time": null
+      },
+      "equalsGlobal": [
+        "qccrkeys[0]",
+        "qccrkeys[4]"
+      ]
+    },
+    {
+      "key": "header:data-label",
+      "observations": 5,
+      "labels": [
+        {
+          "at": "A1/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A2/GetShopProductsAndShopsRankByMonthSale",
+          "label": "v1"
+        },
+        {
+          "at": "A3/GetCartCount",
+          "label": "v1"
+        },
+        {
+          "at": "A4/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A5/GetPageList",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 10,
+        "cls": "digits",
+        "time": {
+          "unit": "s",
+          "nearNow": "far"
+        }
+      },
+      "equalsGlobal": []
+    },
+    {
+      "key": "header:data-version",
+      "observations": 5,
+      "labels": [
+        {
+          "at": "A1/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A2/GetShopProductsAndShopsRankByMonthSale",
+          "label": "v1"
+        },
+        {
+          "at": "A3/GetCartCount",
+          "label": "v1"
+        },
+        {
+          "at": "A4/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A5/GetPageList",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 1,
+        "cls": "digits",
+        "time": null
+      },
+      "equalsGlobal": [
+        "qccrkeys[7]"
+      ]
+    },
+    {
+      "key": "header:qcc-pc-referer",
+      "observations": 5,
+      "labels": [
+        {
+          "at": "A1/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A2/GetShopProductsAndShopsRankByMonthSale",
+          "label": "v1"
+        },
+        {
+          "at": "A3/GetCartCount",
+          "label": "v1"
+        },
+        {
+          "at": "A4/GetPageList",
+          "label": "v1"
+        },
+        {
+          "at": "A5/GetPageList",
+          "label": "v1"
+        }
+      ],
+      "boundary": "unknown",
+      "shape": {
+        "length": 37,
+        "cls": "other",
+        "time": null
+      },
+      "equalsGlobal": []
+    }
+  ]
+}

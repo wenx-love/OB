@@ -98,9 +98,18 @@ describe('真实归档 hpailist-2：按面板的路径给定值（先取 cryptoC
     const first = await buildRestoredView({ scriptId: 's1', url: 'u', source } as any, dry);
     const consts = first.cryptoConstants.filter((c: any) => c.original === '_0x528173' || c.original === '_0x33afe2');
     expect(consts.map((c: any) => c.original).sort()).toEqual(['_0x33afe2', '_0x528173']);
-    // 与面板 fixedValuesFor 相同：只给 cryptoConstants 里的、断点时读到的值（这里用占位值，不是真实密钥）
-    const fixedValues = consts.map((c: any) => ({ declStart: c.declStart, value: c.original === '_0x528173' ? 'KEY-PLACEHOLDER' : 'IV-PLACEHOLDER', kind: 'string' as const }));
-    const v = await buildRestoredView({ scriptId: 's1', url: 'u', source } as any, dry, { fixedValues });
+    // 2026-12-01：来源。key、iv、TimesTamp 都来自页面给的 qccppm.split("|")（运行时输入）；_0x33c494 = 2 是代码里的字面量
+    const fb = first.fixedBindings;
+    for (const name of ['_0x528173', '_0x33afe2', '_0x23f8ec']) expect(fb.find((b: any) => b.declStart === source.indexOf(name + '=_0x42088e['))).toMatchObject({ source: 'page', input: 'qccppm' });
+    expect(fb.find((b: any) => b.declStart === source.indexOf('_0x33c494=2'))).toMatchObject({ source: 'code' });
+    // 与面板 fixedValuesFor 相同：只给断点时读到的值（这里用占位值，不是真实密钥）
+    const valuesWith = (loads: any) => consts.map((c: any) => ({ declStart: c.declStart, value: c.original === '_0x528173' ? 'KEY-PLACEHOLDER' : 'IV-PLACEHOLDER', kind: 'string' as const, loads }));
+    // 只在一次页面加载里读到：不换，声明后面写明原因
+    const once = await buildRestoredView({ scriptId: 's1', url: 'u', source } as any, dry, { fixedValues: valuesWith('unconfirmed') });
+    expect(once.code).not.toContain('KEY-PLACEHOLDER');
+    expect(once.code).toContain('来自页面提供的 qccppm（运行时输入）：重新加载页面后读到同一个值才换成值');
+    // 两次页面加载读到同一个值（面板报告 stable）：换
+    const v = await buildRestoredView({ scriptId: 's1', url: 'u', source } as any, dry, { fixedValues: valuesWith('stable') });
     const fnBody = (name: string) => { const i = v.code.indexOf(name + ' = function'); return v.code.slice(i, v.code.indexOf('return', i)); };
     for (const name of ['_0x5c446b', '_0x2a5b01']) {
       const body = fnBody(name);
@@ -108,7 +117,16 @@ describe('真实归档 hpailist-2：按面板的路径给定值（先取 cryptoC
       expect(body).toContain('CryptoJS.enc.Utf8.parse("IV-PLACEHOLDER")');
       expect(body).not.toMatch(/parse\(_0x528173\)|parse\(_0x33afe2\)/);
     }
-  }, 120000);
+    // TimesTamp（_0x23f8ec）：请求证据里是正文字段 TimesTamp，即使两次加载读到同一个值（页面被缓存）也不换
+    const d23 = source.indexOf('_0x23f8ec=_0x42088e[2]');
+    const TS = '0123456789abcdef0123456789abcdef';
+    const ts = await buildRestoredView({ scriptId: 's1', url: 'u', source } as any, dry, {
+      fixedValues: [{ declStart: d23, value: TS, kind: 'string', loads: 'stable' }],
+      semanticPlan: [{ declStart: d23, original: '_0x23f8ec', status: 'named', name: 'timesTamp', facts: ['值等于 POST /api/services/app/SearchFactory/GetPageList 的正文字段 TimesTamp（32 字符，1 次断点观测）'] } as any],
+    });
+    expect(ts.code).not.toContain(TS);
+    expect(ts.code).toMatch(/看起来是每次生成的值（名字 (timesTamp|TimesTamp)），来自 qccppm，不换成值/);
+  }, 180000);
 });
 
 // 2026-11-30 用户：「这些定值直接替换掉，太长可以自己声明 const」

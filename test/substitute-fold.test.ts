@@ -23,8 +23,9 @@ describe('定值代入后折叠：if (true)', () => {
     '  globalThis.out = send("abc");',
     '})();',
   ].join(NL);
-  const fv = () => [
-    { declStart: src.indexOf('_0x2e25c3 ='), value: 'false', kind: 'boolean' as const },
+  // _0x2e25c3 由 typeof window 算出（运行时输入）：两次页面加载读到同一个值（stable）才换；_0x33c494 = 2 是字面量，直接换
+  const fv = (loads: 'stable' | 'unconfirmed' = 'stable') => [
+    { declStart: src.indexOf('_0x2e25c3 ='), value: 'false', kind: 'boolean' as const, loads },
     { declStart: src.indexOf('_0x33c494 ='), value: '2', kind: 'number' as const },
   ];
 
@@ -39,11 +40,22 @@ describe('定值代入后折叠：if (true)', () => {
     expect(run(v.code)).toBe(run(src));
   });
 
-  it('还原视图给出代码证明不变的变量（面板据此交回读到的值）', async () => {
+  it('还原视图给出代码证明不变的变量与来源（面板据此交回读到的值、跨页面加载比较）', async () => {
     const v = await view(src, []);
-    for (const name of ['_0x50a076 =', '_0x2e25c3 =', '_0x33c494 =']) expect(v.fixedBindings).toContain(src.indexOf(name));
+    const at = (name: string) => v.fixedBindings.find((b: any) => b.declStart === src.indexOf(name));
+    expect(at('_0x50a076 =')).toEqual({ declStart: src.indexOf('_0x50a076 ='), source: 'page', input: 'window' });
+    expect(at('_0x2e25c3 =')).toMatchObject({ source: 'page', input: 'window' });
+    expect(at('_0x33c494 =')).toEqual({ declStart: src.indexOf('_0x33c494 ='), source: 'code' });
     // 形参、函数里的局部变量不算
-    expect(v.fixedBindings).not.toContain(src.indexOf('out;'));
+    expect(at('out;')).toBeUndefined();
+  });
+
+  it('来自页面的值只读到一次：不换，声明后写明；字面量照换，条件里 X && true 化简成 X', async () => {
+    const v = await view(src, fv('unconfirmed'));
+    expect(v.code).toContain('if (!_0x2e25c3) {');
+    expect(v.code).toContain('来自页面提供的 window（运行时输入）：重新加载页面后读到同一个值才换成值');
+    expect(v.code).toContain('return [out, _0x2e25c3 || body, 7, !_0x2e25c3 && check(body)];');
+    expect(run(v.code)).toBe(run(src));
   });
 
   it('不是 IIFE 里的变量：读到值也不换', async () => {

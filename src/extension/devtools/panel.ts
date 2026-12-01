@@ -22,6 +22,7 @@ import { lineStartOffsets } from '../../core/generator.js';
 import { highlightLines, highlightLinesFrom, HIGHLIGHT_START } from './highlight.js';
 import { startDrag } from './drag-shield.js';
 import { recordFieldObservations, observedConstantFields, fieldValueText, type FieldObservation, type ObservedField } from '../../core/observed-fields.js';
+import type { LoadStability } from '../../core/restored-view.js';
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
 import { DecoderAnalysisClient, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { makeScope, type ScopeSummary } from '../debugger/capture-scope.js';
@@ -278,6 +279,8 @@ function refreshDocumentIdentity(): void {
 }
 
 function resetForNewDocument(): void {
+  // 新的一次页面加载：跨加载比较定值用新的编号（之前加载里记下的哈希保留在存储里）
+  pageLoadId = randomId();
   clearSemanticEvidence();
   scripts.length = 0;
   activeScript = null;
@@ -412,8 +415,9 @@ const clearSiteMsg = document.getElementById('clear-site-cache-msg') as HTMLElem
 const CLEAR_SITE_LABEL = '清理这个网站的缓存';
 let clearSiteArmed: ReturnType<typeof setTimeout> | null = null;
 async function clearSiteCache(): Promise<string> {
-  const keys = [await getCacheKey(), await lastPickKey()];
+  const keys = [await getCacheKey(), await lastPickKey(), await loadStoreKey()];
   await chrome.storage.local.remove(keys);
+  loadStore = null;
   const origin = keys[0].replace('ob_recover_scripts_', '');
   // 这次会话里取得的值与证据
   clearSemanticEvidence();
@@ -924,19 +928,90 @@ function scheduleSemanticRefresh(url: string): void {
  * （script._fixedBindings，只赋值一次、在只执行一次的 IIFE 里）都算，例如 qccqcc 的 _0x2e25c3 = false、_0x33c494 = 2，
  * 换成值后 if (!false && 2 != 0) 折成 if (true)
  */
+type FixedBinding = { declStart: number; source: 'code' | 'page'; input?: string };
+function fixedBindingsOf(script: Script): FixedBinding[] {
+  // 旧缓存里可能还是数字列表（只有声明位置）：按来源未知处理，当作来自页面
+  return (((script as any)._fixedBindings ?? []) as (FixedBinding | number)[]).map((x) => (typeof x === 'number' ? { declStart: x, source: 'page' as const } : x));
+}
 function fixedDeclsOf(script: Script): Set<number> {
   const out = new Set<number>();
   for (const c of ((script as any)._cryptoConstants ?? []) as { declStart: number }[]) out.add(c.declStart);
-  for (const d of ((script as any)._fixedBindings ?? []) as number[]) out.add(d);
+  for (const d of fixedBindingsOf(script)) out.add(d.declStart);
   return out;
 }
-function fixedValuesFor(script: Script): { declStart: number; value: string; kind: ConstKind }[] {
+/** 来自页面（运行时输入）的定值：要跨页面加载比较 */
+function pageFixedDeclsOf(script: Script): Set<number> {
+  const out = new Set<number>();
+  const src = new Map(fixedBindingsOf(script).map((b) => [b.declStart, b.source]));
+  for (const d of fixedDeclsOf(script)) if (src.get(d) !== 'code') out.add(d);
+  return out;
+}
+function fixedValuesFor(script: Script): { declStart: number; value: string; kind: ConstKind; loads: LoadStability }[] {
   const m = constValuesByUrl.get(script.url);
   const fixed = fixedDeclsOf(script);
   if (!m || !fixed.size) return [];
-  const out: { declStart: number; value: string; kind: ConstKind }[] = [];
-  for (const d of fixed) { const v = m.get(d); if (v && !v.truncated) out.push({ declStart: d, value: v.value, kind: v.kind }); }
+  const out: { declStart: number; value: string; kind: ConstKind; loads: LoadStability }[] = [];
+  for (const d of fixed) { const v = m.get(d); if (v && !v.truncated) out.push({ declStart: d, value: v.value, kind: v.kind, loads: loadStatus(loadKeyOf(script, d)) }); }
   return out;
+}
+
+// ── 跨页面加载比较定值（2026-12-01 用户：「TimeStamp 要还原算法，不能变成定值；key、iv 这种固定的可以」）──
+// qccqcc 实测（scripts/p47-qcc-field-stability.ts）：key、IV、TimesTamp 都来自页面给的 qccppm，同一次加载里都不变，只看一次分不出哪些能写死。
+// 来自页面的定值（value-source.ts 判断来源）：每次断点读到，按「脚本 URL|源码长度|声明位置」记下值的加盐哈希（不存值）和读到它的页面加载编号；
+// 至少两次不同的加载读到同一个哈希 → stable，右栏才写成字面量；读到过不同的 → differs，不再换、声明后写明。
+// 按网站存在 chrome.storage.local，「清理这个网站的缓存」一并清掉
+type LoadRec = { h: string; loads: string[]; differs: boolean };
+const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(8))).map((x) => x.toString(16).padStart(2, '0')).join('');
+let pageLoadId = randomId();
+let loadStore: { key: string; recs: Record<string, LoadRec> } | null = null;
+let loadStoreSave: ReturnType<typeof setTimeout> | null = null;
+let valueSalt: string | null = null;
+async function loadStoreKey(): Promise<string> { return 'ob_recover_loads_' + (await getCacheKey()).replace('ob_recover_scripts_', ''); }
+async function ensureLoadStore(): Promise<Record<string, LoadRec>> {
+  const key = await loadStoreKey();
+  if (loadStore && loadStore.key === key) return loadStore.recs;
+  const got = await chrome.storage.local.get([key, 'ob_recover_value_salt']);
+  valueSalt = typeof got.ob_recover_value_salt === 'string' ? got.ob_recover_value_salt : null;
+  if (!valueSalt) { valueSalt = randomId() + randomId() + randomId() + randomId(); await chrome.storage.local.set({ ob_recover_value_salt: valueSalt }); }
+  loadStore = { key, recs: (got[key] && typeof got[key] === 'object') ? got[key] : {} };
+  return loadStore.recs;
+}
+async function hashValue(v: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(valueSalt + '\u0000' + v));
+  return Array.from(new Uint8Array(d)).slice(0, 16).map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+function loadKeyOf(script: Script, declStart: number): string { return script.url + '|' + script.source.length + '|' + declStart; }
+function loadStatus(key: string): LoadStability {
+  const r = loadStore?.recs[key];
+  if (!r) return 'unconfirmed';
+  if (r.differs) return 'differs';
+  return r.loads.length >= 2 ? 'stable' : 'unconfirmed';
+}
+/** 断点读到来自页面的定值：记下这次加载的哈希；结论变了（unconfirmed → stable / differs）时重算右栏 */
+async function noteLoadValues(script: Script, list: { declStart: number; value: string; truncated: boolean }[]): Promise<void> {
+  const want = pageFixedDeclsOf(script);
+  const vals = list.filter((v) => want.has(v.declStart) && !v.truncated);
+  if (!vals.length) return;
+  // 「之前」取在读入存储之前：面板刚打开时右栏按 unconfirmed 算的，存储里已是 stable 的也要重算一次
+  const befores = new Map(vals.map((v) => [loadKeyOf(script, v.declStart), loadStatus(loadKeyOf(script, v.declStart))]));
+  const recs = await ensureLoadStore();
+  let changed = false;
+  for (const v of vals) {
+    const key = loadKeyOf(script, v.declStart);
+    const before = befores.get(key);
+    const hv = await hashValue(v.value);
+    const r = recs[key];
+    if (!r) recs[key] = { h: hv, loads: [pageLoadId], differs: false };
+    else if (r.h !== hv) { r.differs = true; r.h = hv; if (!r.loads.includes(pageLoadId)) r.loads.push(pageLoadId); }
+    else if (!r.loads.includes(pageLoadId)) { r.loads.push(pageLoadId); if (r.loads.length > 5) r.loads.shift(); }
+    if (loadStatus(key) !== before) changed = true;
+  }
+  const keys = Object.keys(recs);
+  if (keys.length > 3000) for (const k of keys.slice(0, keys.length - 3000)) delete recs[k];
+  if (loadStoreSave) clearTimeout(loadStoreSave);
+  const store = loadStore;
+  loadStoreSave = setTimeout(() => { loadStoreSave = null; if (store) void chrome.storage.local.set({ [store.key]: store.recs }); }, 800);
+  if (changed) scheduleSemanticRefresh(script.url);
 }
 
 function semanticPlanFor(url: string) {
@@ -2921,6 +2996,7 @@ manualPanel = initManualPanel({
     }
     decorateInline();
     if (fresh) scheduleSemanticRefresh(url);
+    if (sc) void noteLoadValues(sc, list).catch((e: any) => rtLog('warn', '跨页面加载比较定值失败：' + String(e?.message ?? e)));
   },
   // 断点时两栏行尾显示变量此刻的值
   showPauseValues: (url, info) => {

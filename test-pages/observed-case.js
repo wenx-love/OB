@@ -3,10 +3,10 @@
   var dispatch = function (_0x37c213) {
     var full = _0x37c213.baseURL + _0x37c213.url;
     if (!_0x2e25c3 && _0x33c494 != 0) { full = full + ''; }
-    window.__last = [full, _0x37c213.method, _0x37c213.token, _0x37c213.timeout];
+    window.__last = [full, _0x37c213.method, _0x37c213.remark, _0x37c213.timeout];
     return full;
   };
   document.addEventListener('click', function (e) {
-    if (e.target && e.target.id === 'go') { n++; dispatch({ baseURL: 'https://api.example.cn/ebus/fuwu/api', url: '/nthl/api/q' + n, method: n >= 3 ? 'get' : 'post', token: 'T'.repeat(120), timeout: 30000 }); }
+    if (e.target && e.target.id === 'go') { n++; dispatch({ baseURL: 'https://api.example.cn/ebus/fuwu/api', url: '/nthl/api/q' + n, method: n >= 3 ? 'get' : 'post', remark: 'T'.repeat(120), timeout: 30000 }); }
   });
 })();

@@ -43,6 +43,10 @@ import { apiRoleNames, isFixedBinding } from './api-roles.js';
 import { applyReadableNames } from './readable-names.js';
 import { fieldValueText, type ObservedField } from './observed-fields.js';
 import { foldAround } from './substitute-fold.js';
+import { valueSourceOf, generatedName, looksLikeTime, type ValueSource } from './value-source.js';
+
+/** 面板跨页面加载比较的结果：stable = 至少两次加载读到同一个值；differs = 读到过不同的值；unconfirmed = 还只在一次加载里读到 */
+export type LoadStability = 'stable' | 'differs' | 'unconfirmed';
 import { getScriptAst } from './capture-validation.js';
 
 export type RestoredViewRule =
@@ -114,7 +118,7 @@ export interface RestoredView {
    * 2026-12-01：代码能证明整个页面期间不变的变量（只赋值一次、从未重新赋值、声明在只执行一次的 IIFE 里，见 isFixedBinding）的原文声明位置。
    * 面板把断点时读到的这些变量的值交回来（不再只限加密相关的），读取处直接换成值，再折叠常量（if (!false && 2 != 0) → if (true)）
    */
-  fixedBindings: number[];
+  fixedBindings: { declStart: number; source: 'code' | 'page'; input?: string }[];
 }
 
 export const EXCLUDED_RULES: { rule: string; reason: string }[] = [
@@ -138,7 +142,7 @@ interface RawChange {
   replaced: string;
 }
 
-export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' | 'boolean' }[]; readableNames?: boolean; observedFields?: ObservedField[] } = {}): Promise<RestoredView> {
+export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' | 'boolean'; loads?: LoadStability }[]; readableNames?: boolean; observedFields?: ObservedField[] } = {}): Promise<RestoredView> {
   const source = script.source;
   const sourceHash = await computeScriptHash(source);
 
@@ -269,6 +273,15 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   // 2026-11-30 用户：「跟之前 key 的值和 iv 的值一样，就直接替换，如果太长就省略号」。长值也直接写成字面量，不再单独声明 const；
   // 右栏显示时太长的字符串用省略号收起（点一下展开，复制仍是完整的值，见 highlight.ts 的 tk-long）
   const fixedApplied: { declStart: number; name: string; count: number }[] = [];
+  /** 读到了值、但按来源不换的定值（原因写在声明后面与转换报告里） */
+  const fixedHeld: { declStart: number; name: string; why: string }[] = [];
+  const sourceCache = new Map<any, ValueSource>();
+  /** 线上请求证据里与这个变量对上的字段名（例如 _0x23f8ec → TimesTamp），用来判断「像每次生成的」 */
+  const evidenceNamesAt = new Map<number, string[]>();
+  for (const it of opts.semanticPlan ?? []) {
+    const names = [...(it.name ? [it.name] : []), ...it.facts.flatMap((x) => [...x.matchAll(/(?:字段|请求头|参数) ([A-Za-z0-9_.-]+)/g)].map((m) => m[1]))];
+    if (names.length) evidenceNamesAt.set(it.declStart, names);
+  }
   /** 刚换成值的位置：替换完之后从这里往外折叠常量（substitute-fold.ts） */
   const replacedLiterals: any[] = [];
   const foldReplaced = () => {
@@ -288,7 +301,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     }
   };
   if (opts.fixedValues && opts.fixedValues.length) {
-    const want = new Map<number, { value: string; kind: 'string' | 'number' | 'boolean' }>();
+    const want = new Map<number, { value: string; kind: 'string' | 'number' | 'boolean'; loads?: LoadStability }>();
     for (const f of opts.fixedValues) want.set(f.declStart, f);
     if (want.size) {
       traverse(ast as any, {
@@ -300,6 +313,23 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
             const f = o.exact ? want.get(o.offset) : undefined;
             if (!f || !isFixedBinding(b)) continue;
             want.delete(o.offset);
+            // 2026-12-01 用户：「TimeStamp 要还原算法，不能变成定值；key、iv 这种固定的可以」。来源决定能不能写成字面量（value-source.ts）：
+            // 只由代码里的字面量算出的直接换；来自页面或运行环境的（qccppm、window.xxx、cookie、时间、随机……）要面板报告「重新加载页面也读到同一个值」才换；
+            // 名字或值像每次生成的（时间戳、签名、token……，含请求证据里的字段名）不换。没换的在声明后面写明原因
+            const src = valueSourceOf(b, sourceCache);
+            const evidenceNames = evidenceNamesAt.get(o.offset) ?? [];
+            const genName = [b.identifier.name, ...evidenceNames].find((x) => generatedName(x));
+            const genValue = (f.kind === 'string' || f.kind === 'number') && looksLikeTime(f.value);
+            if (src.kind === 'page' && (genName || genValue || f.loads !== 'stable')) {
+              const why = genName || genValue
+                ? '看起来是每次生成的值（' + (genName ? '名字 ' + genName : '值像时间') + '），来自 ' + src.input + '，不换成值：要拿数据得按来源重新取'
+                : f.loads === 'differs'
+                  ? '每次加载页面都不同（来自 ' + src.input + '），不换成值：要拿数据得按来源重新取'
+                  : '来自页面提供的 ' + src.input + '（运行时输入）：重新加载页面后读到同一个值才换成值';
+              fixedHeld.push({ declStart: o.offset, name: b.identifier.name, why });
+              if (b.path.isVariableDeclarator()) t.addComment(b.path.node, 'trailing', ' ' + why, true);
+              continue;
+            }
             const declFn = b.scope.getFunctionParent();
             const declEnd = (b.path.parentPath?.node?.end ?? b.path.node.end) as number;
             // 写在后面不等于执行在后面（try 里抛错后 catch 读取、switch 跳到后面的 case）。要求读取位于声明语句所在语句列表里、
@@ -342,11 +372,15 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
         const pos = toLineCol(origLines, a.declStart);
         changes.push({ kind: 'runtime', rule: 'fixed-value', line: pos.line, column: pos.column, exact: true, original: a.name, replaced: '定值（断点时读到），' + a.count + ' 处读取换成了值' });
       }
+      for (const a of fixedHeld) {
+        const pos = toLineCol(origLines, a.declStart);
+        changes.push({ kind: 'runtime', rule: 'fixed-value', line: pos.line, column: pos.column, exact: true, original: a.name, replaced: '没有换成值：' + a.why });
+      }
     }
   }
 
   // 3a'. 代码能证明不变的变量（面板据此把断点时读到的值交回来）
-  const fixedBindings: number[] = [];
+  const fixedBindings: RestoredView['fixedBindings'] = [];
   traverse(ast as any, {
     Scope(q: any) {
       for (const b of Object.values(q.scope.bindings) as any[]) {
@@ -356,7 +390,9 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
         try { fixed = isFixedBinding(b); } catch { fixed = false; }
         if (!fixed) continue;
         const o = mapStart(st);
-        if (o.exact) fixedBindings.push(o.offset);
+        if (!o.exact) continue;
+        const src = valueSourceOf(b, sourceCache);
+        fixedBindings.push(src.kind === 'code' ? { declStart: o.offset, source: 'code' } : { declStart: o.offset, source: 'page', input: src.input });
       }
     },
   } as any);
@@ -521,6 +557,11 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
           if (anyField) { skipAll(anyField); continue; }
           for (const f of fields) {
             if (written.has(f.field)) { skipped.push({ declStart: o.offset, name, field: f.field, reason: '这个字段在代码里被写过' }); continue; }
+            // 2026-12-01 用户：时间戳这类要还原算法的值不能变成定值。字段名或值像每次生成的（时间戳、签名、token……）不换
+            if (generatedName(f.field) || ((f.kind === 'string' || f.kind === 'number') && looksLikeTime(f.value))) {
+              skipped.push({ declStart: o.offset, name, field: f.field, reason: '看起来是每次生成的值（' + (generatedName(f.field) ? '字段名 ' + f.field : '值像时间') + '），要拿数据得按来源重新取' });
+              continue;
+            }
             const reads = own.reads.get(f.field) ?? [];
             if (reads.length === 0) continue;
             for (const m of reads) {

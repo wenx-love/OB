@@ -133,10 +133,11 @@ async function main(): Promise<void> {
         out.steps.right1 = lines;
         check('第 1 次命中后右栏：baseURL、method 直接换成值，函数开头有注释', !!right && lines.some((l: string) => /断点读到的值，已直接替换/.test(l)), lines.filter((l: string) => /api\.example|"post"|断点读到|method/.test(l)).map((l: string) => l.slice(0, 200)));
         out.steps.long = await pn(`(() => { const el = document.querySelector('#code-recovered .tk-long'); if (!el) return null; return { text: el.textContent.length, clipped: el.scrollWidth > el.clientWidth + 1, width: el.clientWidth }; })()`);
-        check('120 个字符的 token 在右栏收起成省略号（DOM 里文本完整）', !!out.steps.long && out.steps.long.clipped && out.steps.long.text >= 121, out.steps.long);
-        // 2026-12-01：IIFE 顶部只赋值一次的 _0x2e25c3（false）、_0x33c494（2）断点时读到值 → 读取处换成值，条件折成 if (true)
-        const rightIf = await until(async () => { const r: any = await pn(RIGHT); return Array.isArray(r) && r.some((l: string) => /if \(true\) \{/.test(l)) ? r : null; }, 20000, 400);
-        check('IIFE 里只赋值一次的变量换成值，if (!_0x2e25c3 && _0x33c494 != 0) 折成 if (true)', !!rightIf, ((rightIf ?? (await pn(RIGHT))) as string[]).filter((l: string) => /if \(|_0x2e25c3|_0x33c494/.test(l)).map((l: string) => l.slice(0, 160)));
+        check('120 个字符的 remark 在右栏收起成省略号（DOM 里文本完整）', !!out.steps.long && out.steps.long.clipped && out.steps.long.text >= 121, out.steps.long);
+        // 2026-12-01：IIFE 顶部只赋值一次。_0x33c494 = 2 是代码里的字面量 → 直接换；_0x2e25c3 由 location.protocol 算出（运行时输入）→
+        // 第一次加载不换、声明后写明，条件化简成 if (!_0x2e25c3)；重新加载页面后读到同一个值才换（见下面「重新加载」）
+        const rightIf = await until(async () => { const r: any = await pn(RIGHT); return Array.isArray(r) && r.some((l: string) => /if \(!\w+\) \{/.test(l)) && r.some((l: string) => /来自页面提供的 location\.protocol（运行时输入）/.test(l)) ? r : null; }, 20000, 400);
+        check('第一次加载：字面量 _0x33c494 换成 2，来自页面的 _0x2e25c3 不换（声明后写明），条件化简成 if (!_0x2e25c3)', !!rightIf, ((rightIf ?? (await pn(RIGHT))) as string[]).filter((l: string) => /if \(|_0x2e25c3|_0x33c494/.test(l)).map((l: string) => l.slice(0, 200)));
         // 2026-12-01：左栏选中表达式、鼠标停在上面显示此刻的值
         for (const [needle, want] of [['!_0x2e25c3 && _0x33c494 != 0', /^true$/], ['_0x37c213.baseURL + _0x37c213.url', /^"https:\/\/api\.example\.cn\/ebus\/fuwu\/api\/nthl\/api\/q1"$/]] as [string, RegExp][]) {
           const at = await pn(SELECT_LEFT(needle));
@@ -155,7 +156,22 @@ async function main(): Promise<void> {
       await ev(dsid, FE_RESUME);
       await sleep(1000);
     }
-    out.steps.log = await pn(`[].slice.call(document.querySelectorAll('#runtime-log .rt-log-entry')).slice(-25).map(function (e) { return e.textContent.slice(0, 160); })`);
+    // ── 重新加载页面：同一个值在第二次加载里又读到 → 跨加载确认（面板只存加盐哈希），_0x2e25c3 换成值，条件折成 if (true) ──
+    await b.send('Page.navigate', { url: ORIGIN + '/observed-case.html' }, pageSid);
+    await until(async () => (await pn(`Array.from(document.querySelectorAll('#script-list li')).filter(li => li.title === ${JSON.stringify(JS)}).length`)) === 1, 20000);
+    await pn(`(() => { const m = Array.from(document.querySelectorAll('#script-list li')).find(li => li.title === ${JSON.stringify(JS)}); m.click(); return 1; })()`);
+    await until(async () => { const r = await pn(`JSON.stringify(globalThis.__obRecoverPanel.resolveSelected())`); return typeof r === 'string' && /"kind":"ok"/.test(r); }, 30000);
+    await pn(`document.getElementById('btn-recover').click();1`);
+    await until(async () => { const r: any = await pn(RIGHT); return Array.isArray(r) && r.some((l: string) => /dispatch/.test(l)) ? r : null; }, 30000);
+    await sleep(800);
+    await clickGo();
+    const p2 = await until(async () => { const s2: any = await ev(dsid, FE_STATE); return s2 && s2.paused ? s2 : null; }, 15000);
+    check('重新加载后命中断点', !!p2, p2);
+    await ev(dsid, SHOW);
+    const rightTrue = await until(async () => { const r: any = await pn(RIGHT); return Array.isArray(r) && r.some((l: string) => /if \(true\) \{/.test(l)) ? r : null; }, 20000, 400);
+    check('重新加载后同一个值又读到：_0x2e25c3 换成值，条件折成 if (true)', !!rightTrue, ((rightTrue ?? (await pn(RIGHT))) as string[]).filter((l: string) => /if \(|_0x2e25c3/.test(l)).map((l: string) => l.slice(0, 200)));
+    await ev(dsid, FE_RESUME);
+    out.steps.log = await pn(`[].slice.call(document.querySelectorAll('#runtime-log .rt-log-entry')).slice(-80).map(function (e) { return e.textContent.slice(0, 160); })`);
     save();
     b.close();
   } catch (e: any) {

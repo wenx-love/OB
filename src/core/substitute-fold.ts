@@ -65,6 +65,15 @@ function binary(op: string, a: any, b: any): { v: unknown } | null {
   }
 }
 
+/** 表达式的值只用来判断真假：if / ?: / while / do-while / for 的条件，或 ! 的操作数 */
+function inTestPosition(p: NodePath): boolean {
+  const up = p.parentPath;
+  if (!up) return false;
+  const un: any = up.node;
+  if ((up.isIfStatement() || up.isConditionalExpression() || up.isWhileStatement() || up.isDoWhileStatement() || up.isForStatement()) && un.test === p.node) return true;
+  return up.isUnaryExpression({ operator: '!' });
+}
+
 /** 路径还挂在树上（外层已被别的折叠换掉时不再处理） */
 function attached(p: NodePath): boolean {
   for (let q: NodePath | null = p; q && q.parentPath; q = q.parentPath) {
@@ -122,6 +131,10 @@ export function foldAround(p: NodePath, gen: (n: t.Node) => string): FoldRecord 
       if (a && b) {
         const pickLeft = pn.operator === '&&' ? !a.v : pn.operator === '||' ? !!a.v : a.v !== null && a.v !== undefined;
         next = pickLeft ? pn.left : pn.right;
+      } else if (b && inTestPosition(par)) {
+        // 只看真假的位置（if / ?: / 循环的条件、! 的操作数）：X && 真值、X || 假值 与 X 的真假相同（2026-12-01：
+        // qccqcc 第一次加载时 _0x2e25c3 来自页面、还没换成值，_0x33c494 换成 2 后是 !_0x2e25c3 && true → !_0x2e25c3）
+        if ((pn.operator === '&&' && b.v) || (pn.operator === '||' && !b.v)) next = pn.left;
       }
     }
     if (!next) break;

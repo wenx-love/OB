@@ -2601,6 +2601,13 @@ function binary(op, a, b) {
       return null;
   }
 }
+function inTestPosition(p) {
+  const up = p.parentPath;
+  if (!up) return false;
+  const un = up.node;
+  if ((up.isIfStatement() || up.isConditionalExpression() || up.isWhileStatement() || up.isDoWhileStatement() || up.isForStatement()) && un.test === p.node) return true;
+  return up.isUnaryExpression({ operator: "!" });
+}
 function attached(p) {
   for (let q = p; q && q.parentPath; q = q.parentPath) {
     const c = q.container;
@@ -2644,6 +2651,8 @@ function foldAround(p, gen) {
       if (a && b) {
         const pickLeft = pn.operator === "&&" ? !a.v : pn.operator === "||" ? !!a.v : a.v !== null && a.v !== void 0;
         next = pickLeft ? pn.left : pn.right;
+      } else if (b && inTestPosition(par)) {
+        if (pn.operator === "&&" && b.v || pn.operator === "||" && !b.v) next = pn.left;
       }
     }
     if (!next) break;
@@ -2655,6 +2664,100 @@ function foldAround(p, gen) {
   if (depth === 0) return null;
   const top = chain[Math.min(depth, chain.length) - 1];
   return { start: top ? top.start : null, before: top ? top.text : "", after: gen(cur.node) };
+}
+const PURE_STRING_METHODS = /* @__PURE__ */ new Set(["split", "slice", "substr", "substring", "join", "concat", "toUpperCase", "toLowerCase", "replace", "charAt", "charCodeAt", "trim", "padStart", "padEnd", "repeat", "indexOf", "lastIndexOf", "reverse", "toString", "toFixed", "at", "startsWith", "endsWith", "includes"]);
+const PURE_GLOBAL_FUNCTIONS = /* @__PURE__ */ new Set(["parseInt", "parseFloat", "Number", "String", "Boolean", "encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI", "escape", "unescape", "atob", "btoa", "isNaN", "isFinite"]);
+const PURE_STATIC = {
+  Math: /* @__PURE__ */ new Set(["abs", "ceil", "floor", "round", "max", "min", "pow", "sqrt", "trunc", "sign", "log", "exp"]),
+  JSON: /* @__PURE__ */ new Set(["parse", "stringify"]),
+  String: /* @__PURE__ */ new Set(["fromCharCode"]),
+  Number: /* @__PURE__ */ new Set(["parseInt", "parseFloat"])
+};
+const PURE_GLOBAL_VALUES = /* @__PURE__ */ new Set(["undefined", "NaN", "Infinity"]);
+function describe(n) {
+  if (libExports.isIdentifier(n)) return n.name;
+  if (libExports.isMemberExpression(n) && !n.computed && libExports.isIdentifier(n.property)) return describe(n.object) + "." + n.property.name;
+  if (libExports.isMemberExpression(n)) return describe(n.object) + "[…]";
+  if (libExports.isCallExpression(n) || libExports.isNewExpression(n)) return (libExports.isNewExpression(n) ? "new " : "") + describe(n.callee) + "()";
+  if (libExports.isThisExpression(n)) return "this";
+  return n.type;
+}
+function valueSourceOf(b, cache = /* @__PURE__ */ new Map()) {
+  const hit = cache.get(b);
+  if (hit) return hit;
+  cache.set(b, { kind: "page", input: b.identifier.name });
+  let r;
+  if (!b.constant || b.kind === "param" || !b.path.isVariableDeclarator()) r = { kind: "page", input: b.kind === "param" ? "形参 " + b.identifier.name : b.identifier.name };
+  else {
+    const init = b.path.get("init");
+    r = init.node ? exprSource(init, cache) : { kind: "page", input: b.identifier.name };
+  }
+  cache.set(b, r);
+  return r;
+}
+function exprSource(p, cache) {
+  const n = p.node;
+  const page = (x) => ({ kind: "page", input: describe(x) });
+  const all = (ps) => {
+    for (const q of ps) {
+      const s = exprSource(q, cache);
+      if (s.kind === "page") return s;
+    }
+    return { kind: "code" };
+  };
+  if (libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n) || libExports.isNullLiteral(n) || libExports.isRegExpLiteral(n)) return { kind: "code" };
+  if (libExports.isTemplateLiteral(n)) return all(p.get("expressions"));
+  if (libExports.isIdentifier(n)) {
+    const b = p.scope.getBinding(n.name);
+    if (!b) return PURE_GLOBAL_VALUES.has(n.name) ? { kind: "code" } : page(n);
+    return valueSourceOf(b, cache);
+  }
+  if (libExports.isUnaryExpression(n)) return n.operator === "delete" ? page(n) : exprSource(p.get("argument"), cache);
+  if (libExports.isBinaryExpression(n) || libExports.isLogicalExpression(n)) return all([p.get("left"), p.get("right")]);
+  if (libExports.isConditionalExpression(n)) return all([p.get("test"), p.get("consequent"), p.get("alternate")]);
+  if (libExports.isSequenceExpression(n)) return all(p.get("expressions"));
+  if (libExports.isParenthesizedExpression(n)) return exprSource(p.get("expression"), cache);
+  if (libExports.isArrayExpression(n)) return all(p.get("elements").filter((q) => q.node));
+  if (libExports.isObjectExpression(n)) {
+    const parts = [];
+    for (const q of p.get("properties")) {
+      if (!q.isObjectProperty() || q.node.computed && !libExports.isStringLiteral(q.node.key)) return page(n);
+      parts.push(q.get("value"));
+    }
+    return all(parts);
+  }
+  if (libExports.isMemberExpression(n)) {
+    const obj = exprSource(p.get("object"), cache);
+    if (obj.kind === "page") return libExports.isIdentifier(n.object) && !p.scope.getBinding(n.object.name) ? page(n) : obj;
+    return n.computed ? exprSource(p.get("property"), cache) : { kind: "code" };
+  }
+  if (libExports.isCallExpression(n)) {
+    const callee = n.callee;
+    const args = p.get("arguments");
+    if (libExports.isIdentifier(callee) && !p.scope.getBinding(callee.name) && PURE_GLOBAL_FUNCTIONS.has(callee.name)) return all(args);
+    if (libExports.isMemberExpression(callee) && !callee.computed && libExports.isIdentifier(callee.property)) {
+      const m = callee.property.name;
+      if (libExports.isIdentifier(callee.object) && !p.scope.getBinding(callee.object.name) && PURE_STATIC[callee.object.name]?.has(m)) return all(args);
+      if (PURE_STRING_METHODS.has(m)) return all([p.get("callee.object"), ...args]);
+    }
+    return page(n);
+  }
+  return page(n);
+}
+function generatedName(name) {
+  if (!name) return false;
+  const lower = name.toLowerCase();
+  if (/timestamp|nonce|captcha|uuid|guid|traceid|signature|csrf|xsrf/.test(lower)) return true;
+  const words = name.split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])/).map((w) => w.toLowerCase()).filter(Boolean);
+  const GEN = /* @__PURE__ */ new Set(["time", "ts", "t", "stamp", "sign", "sig", "token", "ticket", "session", "sid", "rand", "random", "expire", "expires", "nonce", "salt", "now", "date"]);
+  return words.some((w) => GEN.has(w));
+}
+function looksLikeTime(value) {
+  if (/^\d{10}$|^\d{13}$/.test(value)) {
+    const ms = value.length === 10 ? Number(value) * 1e3 : Number(value);
+    return Math.abs(ms - Date.now()) < 366 * 86400 * 1e3;
+  }
+  return /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(value);
 }
 const EXCLUDED_RULES = [
   { rule: "string-decoder", reason: "按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数" },
@@ -2795,6 +2898,13 @@ async function buildRestoredView(script, dry, opts = {}) {
     apiItems = [];
   }
   const fixedApplied = [];
+  const fixedHeld = [];
+  const sourceCache = /* @__PURE__ */ new Map();
+  const evidenceNamesAt = /* @__PURE__ */ new Map();
+  for (const it of opts.semanticPlan ?? []) {
+    const names = [...it.name ? [it.name] : [], ...it.facts.flatMap((x) => [...x.matchAll(/(?:字段|请求头|参数) ([A-Za-z0-9_.-]+)/g)].map((m) => m[1]))];
+    if (names.length) evidenceNamesAt.set(it.declStart, names);
+  }
   const replacedLiterals = [];
   const foldReplaced = () => {
     const recs = [];
@@ -2824,6 +2934,16 @@ async function buildRestoredView(script, dry, opts = {}) {
             const f = o.exact ? want.get(o.offset) : void 0;
             if (!f || !isFixedBinding(b)) continue;
             want.delete(o.offset);
+            const src = valueSourceOf(b, sourceCache);
+            const evidenceNames = evidenceNamesAt.get(o.offset) ?? [];
+            const genName = [b.identifier.name, ...evidenceNames].find((x) => generatedName(x));
+            const genValue = (f.kind === "string" || f.kind === "number") && looksLikeTime(f.value);
+            if (src.kind === "page" && (genName || genValue || f.loads !== "stable")) {
+              const why = genName || genValue ? "看起来是每次生成的值（" + (genName ? "名字 " + genName : "值像时间") + "），来自 " + src.input + "，不换成值：要拿数据得按来源重新取" : f.loads === "differs" ? "每次加载页面都不同（来自 " + src.input + "），不换成值：要拿数据得按来源重新取" : "来自页面提供的 " + src.input + "（运行时输入）：重新加载页面后读到同一个值才换成值";
+              fixedHeld.push({ declStart: o.offset, name: b.identifier.name, why });
+              if (b.path.isVariableDeclarator()) libExports.addComment(b.path.node, "trailing", " " + why, true);
+              continue;
+            }
             const declFn = b.scope.getFunctionParent();
             const declEnd = b.path.parentPath?.node?.end ?? b.path.node.end;
             const declStmt = b.path.parentPath?.isVariableDeclaration() ? b.path.parentPath : null;
@@ -2860,6 +2980,10 @@ async function buildRestoredView(script, dry, opts = {}) {
         const pos = toLineCol(origLines, a.declStart);
         changes.push({ kind: "runtime", rule: "fixed-value", line: pos.line, column: pos.column, exact: true, original: a.name, replaced: "定值（断点时读到），" + a.count + " 处读取换成了值" });
       }
+      for (const a of fixedHeld) {
+        const pos = toLineCol(origLines, a.declStart);
+        changes.push({ kind: "runtime", rule: "fixed-value", line: pos.line, column: pos.column, exact: true, original: a.name, replaced: "没有换成值：" + a.why });
+      }
     }
   }
   const fixedBindings = [];
@@ -2876,7 +3000,9 @@ async function buildRestoredView(script, dry, opts = {}) {
         }
         if (!fixed) continue;
         const o = mapStart(st);
-        if (o.exact) fixedBindings.push(o.offset);
+        if (!o.exact) continue;
+        const src = valueSourceOf(b, sourceCache);
+        fixedBindings.push(src.kind === "code" ? { declStart: o.offset, source: "code" } : { declStart: o.offset, source: "page", input: src.input });
       }
     }
   });
@@ -3071,6 +3197,10 @@ async function buildRestoredView(script, dry, opts = {}) {
           for (const f of fields) {
             if (written.has(f.field)) {
               skipped.push({ declStart: o.offset, name, field: f.field, reason: "这个字段在代码里被写过" });
+              continue;
+            }
+            if (generatedName(f.field) || (f.kind === "string" || f.kind === "number") && looksLikeTime(f.value)) {
+              skipped.push({ declStart: o.offset, name, field: f.field, reason: "看起来是每次生成的值（" + (generatedName(f.field) ? "字段名 " + f.field : "值像时间") + "），要拿数据得按来源重新取" });
               continue;
             }
             const reads = own2.reads.get(f.field) ?? [];
