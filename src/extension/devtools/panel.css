@@ -198,7 +198,7 @@ body {
   overflow: auto;
   padding: 0;
   font-family: "Cascadia Code", "Fira Code", "Consolas", monospace;
-  font-size: 13px;
+  font-size: 14px; /* 2026-12-01 用户：代码字体再大一点点（原 13px） */
   line-height: 1.6;
   white-space: pre;
   tab-size: 2;
