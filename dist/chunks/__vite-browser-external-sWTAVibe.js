@@ -1035,7 +1035,11 @@ function resolveCalleeIdentity(callPath, fn) {
     seen2.add(binding);
     const p = binding.path;
     if (p.isVariableDeclarator() && binding.scope.path.isProgram()) {
-      return { ok: false, code: "callee-alias-global", message: `别名 ${name} 声明在全局作用域：其他脚本可以改写同名的 window 属性，无法确认它指向被捕获的函数` };
+      const kind = p.parentPath?.node?.kind ?? "var";
+      const isModule = binding.scope.path.node.sourceType === "module";
+      if (!isModule && kind !== "const") {
+        return { ok: false, code: "callee-alias-global", message: `别名 ${name} 用 ${kind} 声明在经典脚本的全局作用域：其他脚本可以改写它（var 是 window 属性，let 是各脚本共享的全局绑定），无法确认它指向被捕获的函数` };
+      }
     }
     if (!p.isVariableDeclarator() || !libExports$1.isIdentifier(p.node.init)) {
       return {

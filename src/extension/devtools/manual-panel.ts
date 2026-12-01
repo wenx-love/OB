@@ -12,7 +12,7 @@ import type { CandidateDecoder, DiscoveryResult } from '../../core/decoder-disco
 import type { ValidationScript } from '../../core/capture-validation.js';
 import { planManualCapture, buildManualCapture, type ManualPlan, collectDecoderCallSites, rankCallSitesForPause, bindingProbeFor, objectLiteralRangesForPause, MANUAL_SEQ_BASE } from '../../core/manual-capture-convert.js';
 import { cacheReadPlanFor, cacheKeyFor, type CacheReadPlan } from '../../core/cache-read.js';
-import { planSandboxProgram, buildSandboxEval, crossCheckSandbox, MIN_CROSS_CHECK, type SandboxProgram as SandboxProgramOk } from '../../core/sandbox-decode.js';
+import { planSandboxProgram, buildSandboxEval, buildSandboxCheck, stateDigestExpression, crossCheckSandbox, MIN_CROSS_CHECK, type SandboxProgram as SandboxProgramOk } from '../../core/sandbox-decode.js';
 import { listEvalDecoderCalls, type EvalArgEvidence } from '../../core/eval-annotate.js';
 import { resolvePauseBindings, informative, structuralNamesAt, pausedFunctionRange, type PauseValue, type ResolvedPauseValue, type StructuralItem } from '../../core/semantic-names.js';
 import { routeReport, decideRoute, decides } from '../../core/branch-route.js';
@@ -59,7 +59,7 @@ export interface ManualPanelContext {
   /** 第 3 项：断点时为 eval 字符串里的调用查到的值（按脚本 URL 交给还原视图） */
   setEvalEvidence?(url: string, list: EvalArgEvidence[]): void;
   /** T 行：在扩展的沙箱页里运行一段切出的解码代码，返回每个表达式的值 */
-  sandboxDecode?(code: string): Promise<{ values: unknown[]; ms: number }>;
+  sandboxDecode?(code: string): Promise<{ values: unknown[]; ms: number; state?: string | null; orderDependent?: number }>;
   /** Phase 5：断点处作用域里的值（已对到原文声明）与按代码结构推测的名字，交给面板与页面发出的请求对照；返回新对上的证据条数 */
   setPauseValues?(url: string, data: { values: ResolvedPauseValue[]; structural: StructuralItem[]; pause?: number; fieldValues?: ResolvedPauseValue[] }): number;
   /** 断点时两栏在断点所在函数的行尾显示变量此刻的值（原文区间 + 每个变量的显示文本）；继续运行时由 clearPause 清除 */
@@ -481,7 +481,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   }
 
   /** 对一个调用点求值并加入验证；返回一行结果说明（不改 busy 状态） */
-  async function evalChoice(frame: ManualFrameInfo, script: DiscoveredScript, choice: CallSiteChoice): Promise<{ ok: boolean; line: string }> {
+  async function evalChoice(frame: ManualFrameInfo, script: DiscoveredScript, choice: CallSiteChoice): Promise<{ ok: boolean; line: string; blocked?: boolean }> {
     const vs: ValidationScript = { scriptId: script.scriptId, source: script.source as string, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const plan = planManualCapture(vs, choice.entry, choice.cand.name as string, choice.call);
     if (!plan.ok) return { ok: false, line: '❌ ' + choice.callText + '：' + plan.code + '：' + plan.message };
@@ -493,7 +493,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         // V8 的 throwOnSideEffect 不允许这次求值：记为证据不足，不自动降级重试，不进入替换候选
         table.set(built.blocked.key, built.blocked);
         ctx.log('warn', '手动求值被 V8 拒绝（可能有副作用），已记为证据不足：' + plan.expression);
-        return { ok: false, line: '⛔ ' + plan.callText + '：证据不足（V8 拒绝了可能有副作用的求值；jsjiami 第一次解码某个字符串时会写缓存，这种情况读不到）' };
+        return { ok: false, blocked: true, line: '⛔ ' + plan.callText + '：证据不足（V8 拒绝了可能有副作用的求值；jsjiami 第一次解码某个字符串时会写缓存，这种情况读不到）' };
       }
       return { ok: false, line: '❌ ' + plan.callText + '：' + built.code + '：' + built.message };
     }
@@ -698,18 +698,40 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         crossExprs.push(expr);
         crossRuntime.push(c.returnValue);
       }
-      let res: { values: unknown[]; ms: number };
+      let res: { values: unknown[]; ms: number; state?: string | null; orderDependent?: number };
       try {
-        res = await ctx.sandboxDecode(buildSandboxEval(prog, [...crossExprs, ...same.map((p) => p.expression)]));
+        // 2026-12-01：两个全新实例正序、倒序各算一遍（值不同说明解码函数有内部状态），并带回旋转后字符串数组的摘要
+        res = await ctx.sandboxDecode(buildSandboxCheck(prog, [...crossExprs, ...same.map((p) => p.expression)]));
       } catch (e: any) {
         lines.push('沙箱预解码出错（' + rootName + '）：' + errText(e) + '。这些调用保留原样');
         continue;
       }
       const cc = crossCheckSandbox(crossExprs.map((expression, i) => ({ expression, sandbox: res.values[i], runtime: crossRuntime[i] })));
-      if (!cc.trusted) {
+      const orderDep = res.orderDependent ?? 0;
+      // 信任来源：① 与页面这次算出的值核对（至少 MIN_CROSS_CHECK 个一致、0 个不一致）；
+      // ② 2026-12-01 jianyu360：页面里一个解码值也读不到（调用解码函数会重新赋值它自己，V8 一律按副作用拒绝）时，
+      //    断点处只读地取页面字符串数组的摘要，与沙箱旋转后的数组相同、且正序倒序算出的值相同，才信任
+      let trustBy: 'runtime' | 'state' | null = null;
+      let stateNote = '';
+      if (cc.mismatched === 0 && orderDep === 0) {
+        if (cc.trusted) trustBy = 'runtime';
+        else if (prog.stateExpr && typeof res.state === 'string') {
+          const sk = 'state|' + rootName + '|' + prog.stateExpr;
+          if (!perPause.has(sk)) perPause.set(sk, await evalInFrame(frame, stateDigestExpression(prog.stateExpr)));
+          const ps = perPause.get(sk);
+          const pageState = ps && ps.success && ps.result && ps.result.type === 'string' ? String(ps.result.value) : null;
+          if (pageState !== null && pageState === res.state) trustBy = 'state';
+          else stateNote = pageState === null
+            ? '；断点处读不到页面的字符串数组 ' + prog.stateExpr + '（' + (ps && ps.error ? String(ps.error).slice(0, 80) : '不是全由字符串组成的数组') + '）'
+            : '；页面的字符串数组 ' + prog.stateExpr + ' 与沙箱旋转后的不同（页面 ' + pageState + '，沙箱 ' + res.state + '）';
+        } else if (!prog.stateExpr) stateNote = '；也找不到可与页面比对的字符串数组';
+      }
+      if (!trustBy) {
         lines.push(cc.mismatched > 0
           ? '沙箱预解码不可信（' + rootName + '）：与运行时值核对，' + cc.mismatched + ' 个不一致（例如 ' + cc.samples.map((s) => s.expression + ' 沙箱 ' + JSON.stringify(s.sandbox) + '、页面 ' + JSON.stringify(s.runtime)).join('；') + '），沙箱值全部作废'
-          : '沙箱预解码没有采用（' + rootName + '）：可用于核对的运行时值只有 ' + cc.matched + ' 个（至少要 ' + MIN_CROSS_CHECK + ' 个）');
+          : orderDep > 0
+            ? '沙箱预解码不可信（' + rootName + '）：同样的调用按不同顺序算出的值不同（' + orderDep + ' 个），解码函数有内部状态，沙箱值全部作废'
+            : '沙箱预解码没有采用（' + rootName + '）：可用于核对的运行时值只有 ' + cc.matched + ' 个（至少要 ' + MIN_CROSS_CHECK + ' 个）' + stateNote);
         continue;
       }
       trusted.set(rootName, prog);
@@ -725,12 +747,16 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         if (!built.ok) return;
         built.capture.manualSource = 'sandbox';
         built.capture.sandboxCrossChecked = cc.matched;
+        built.capture.sandboxTrust = trustBy!;
         table.set(built.capture.key, built.capture);
         filled++;
       });
       total += filled;
-      lines.push('沙箱预解码（' + rootName + '）：与 ' + cc.matched + ' 个运行时值核对一致，补出 ' + filled + ' 个还没执行过的调用（' + res.ms + 'ms，右栏用虚线标出）' + (skippedSetup ? '；解码代码本身里的 ' + skippedSetup + ' 个不补（例如旋转数组时每一圈返回不同的值）' : ''));
-      if (filled > 0) ctx.log('info', '沙箱预解码：与 ' + cc.matched + ' 个运行时值核对一致，补出 ' + filled + ' 个还没执行过的调用');
+      const how = trustBy === 'state'
+        ? '页面此刻的字符串数组与沙箱旋转后的完全相同（' + String(res.state).split(':')[0] + ' 项），正序倒序算出的值相同'
+        : '与 ' + cc.matched + ' 个运行时值核对一致';
+      lines.push('沙箱预解码（' + rootName + '）：' + how + '，补出 ' + filled + ' 个调用（' + res.ms + 'ms，右栏用虚线标出）' + (skippedSetup ? '；解码代码本身里的 ' + skippedSetup + ' 个不补（例如旋转数组时每一圈返回不同的值）' : ''));
+      if (filled > 0) ctx.log('info', '沙箱预解码：' + how + '，补出 ' + filled + ' 个调用');
     }
     return { ok: total, lines };
   }
@@ -792,6 +818,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       // 每个这样的解码函数只求值 EVAL_SAMPLE 个，作为沙箱的核对样本；其余交给沙箱。沙箱没补出来的（例如核对不通过），最后再逐个求值
       const sampled = new Map<string, number>();
       const deferred: CallSiteChoice[] = [];
+      let blockedToSandbox = 0;
       for (const c of targets) {
         if (!live()) { cut = true; break; }
         const viaCache = await readFromCache(pc.frame, pc.script, c, perPause);
@@ -804,9 +831,12 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         }
         const r = viaCache ?? await evalChoice(pc.frame, pc.script, c);
         if (r.ok) ok++;
-        lines.push(r.line);
-        setResult('断点命中，正在自动分析当前函数：' + lines.length + ' / ' + targets.length + ' …');
+        // 2026-12-01 jianyu360：调用解码函数会改写页面状态（重新赋值解码函数本身、写缓存），V8 按副作用拒绝——交给沙箱，不当失败
+        if (!viaCache && !r.ok && (r as { blocked?: boolean }).blocked) { waiting.push(c); blockedToSandbox++; }
+        else lines.push(r.line);
+        setResult('断点命中，正在自动分析当前函数：' + (lines.length + blockedToSandbox) + ' / ' + targets.length + ' …');
       }
+      if (blockedToSandbox > 0) lines.push('⛔ 当前函数里 ' + blockedToSandbox + ' 个调用在页面里求值被 V8 拒绝（调用解码函数会改写页面状态，例如重新赋值解码函数、写缓存），交给沙箱');
       // 2026-11-30：暂停的函数里不同的解码调用太少（webpack 的 __webpack_require__ 只有 2 个），沙箱核对至少要 MIN_CROSS_CHECK 个不同的值，
       // 否则整个沙箱不采用、别处一个也补不出来。没有可读缓存的解码函数在当前函数里取样不足 EVAL_SAMPLE 个时，从脚本其他位置再取几个
       // 同一解码函数的调用，在暂停帧里按根名字求值（与当前函数里的求值相同：禁止副作用，结果只作运行时值进入验证）
@@ -886,13 +916,17 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         const filled = new Set<string>();
         for (const cap of table.values()) if (cap.origin === 'manual' && cap.captureStatus === 'success') filled.add(cap.callLocation.lineNumber + ':' + cap.callLocation.columnNumber);
         const left = deferred.filter((c) => !filled.has(c.call.lineNumber + ':' + c.call.columnNumber));
+        let blockedLeft = 0;
         for (const c of left) {
           if (!live()) { cut = true; break; }
           const r = await evalChoice(pc.frame, pc.script, c);
           if (r.ok) ok++;
-          lines.push(r.line);
-          setResult('沙箱没补出的调用，逐个求值：' + lines.length + ' …');
+          // 被 V8 按副作用拒绝的只计数（2026-12-01：几十个同样的 ⛔ 行没有信息量）
+          if (r.blocked) blockedLeft++;
+          else lines.push(r.line);
+          setResult('沙箱没补出的调用，逐个求值：' + (lines.length + blockedLeft) + ' …');
         }
+        if (blockedLeft > 0) lines.push('⛔ 另有 ' + blockedLeft + ' 个调用在页面里求值被 V8 拒绝（可能有副作用），沙箱也没补出，保留原样');
         if (deferred.length > left.length) lines.push('（当前函数另有 ' + (deferred.length - left.length) + ' 个调用由已核对的沙箱补出，没有在页面里逐个求值）');
       }
       // 第 3 项：eval 字符串里的解码调用，查页面缓存；缓存里没有、而沙箱已核对通过的用沙箱值。结果交给还原视图写进 eval 后面的注释

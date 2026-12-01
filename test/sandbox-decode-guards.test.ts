@@ -2,7 +2,7 @@
 //  ① 切出规则只在解码代码那一段里找表达式语句：业务代码开始之后的语句（哪怕只引用解码名字）不切进沙箱；
 //    依赖声明之前的页面配置语句跳过但不终止（真实归档的结构）；
 //  ② 核对按不同的调用表达式计数；
-//  ③ Math.random 与无法静态确定的 Math 成员访问拒绝，Math.floor 等照常；
+//  ③ 随机源：2026-12-01 起不再按「代码里出现过 Math.random」拒绝，改为沙箱里一调用就抛错（算出的值不可能来自随机数），Math.floor 等照常；
 //  ④ 状态型解码函数（每次调用改外部计数）：沙箱值即使核对「通过」，进入验证时也被单次观测的静态检查拒绝，不会被替换。
 import { describe, it, expect } from 'vitest';
 import vm from 'node:vm';
@@ -50,12 +50,16 @@ describe('② 核对按不同的调用表达式计数', () => {
 });
 
 describe('③ 随机源', () => {
-  it('Math.random、Math[计算出的名字] 拒绝；Math.floor 照常', () => {
-    expect(planSandboxProgram('var a=["x"]; function dec(i){ return a[Math.floor(i)]; }', 'dec')).toMatchObject({ ok: true });
+  it('Math.random、Math[计算出的名字] 一调用就抛错：值为 null（不会来自随机数）；Math.floor 照常', () => {
+    const p0 = planSandboxProgram('var a=["x"]; function dec(i){ return a[Math.floor(i)]; }', 'dec');
+    expect(p0).toMatchObject({ ok: true });
+    if (p0.ok) expect(run(buildSandboxEval(p0, ['dec(0.5)']))).toEqual(['x']);
     const r1 = planSandboxProgram('var a=["x"]; function dec(i){ return a[i] + Math.random(); }', 'dec');
-    expect(r1).toMatchObject({ ok: false, code: 'unsafe-global' });
-    expect(r1.ok === false && r1.message).toContain('Math.random');
-    expect(planSandboxProgram('var a=["x"]; var k="ran"+"dom"; function dec(i){ return a[i] + Math[k](); }', 'dec')).toMatchObject({ ok: false, code: 'unsafe-global' });
+    expect(r1.ok).toBe(true);
+    if (r1.ok) expect(run(buildSandboxEval(r1, ['dec(0)']))).toEqual([null]);
+    const r2 = planSandboxProgram('var a=["x"]; var k="ran"+"dom"; function dec(i){ return a[i] + Math[k](); }', 'dec');
+    expect(r2.ok).toBe(true);
+    if (r2.ok) expect(run(buildSandboxEval(r2, ['dec(0)']))).toEqual([null]);
   });
 });
 

@@ -1,5 +1,5 @@
 import { _ as _traverse, l as libExports, p as parseCode } from "./chunks/parser-BkVF2QPK.js";
-import { D as analyzeCallDeterminism, E as isStaticValue, t as traverse$3, F as rec, l as generate, G as generateCode, H as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, I as literalTextOf, J as libExports$1, K as isDirectEvalCall, L as evalStringInfo, N as annotateEvalStrings, O as attachEvalAnnotations, P as applySemanticNames, C as fieldValueText, Q as generateCodeWithLineOrigins, R as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-CJIGxM2V.js";
+import { D as analyzeCallDeterminism, E as isStaticValue, t as traverse$3, F as rec, l as generate, G as generateCode, H as computeScriptHash, g as getScriptAst, b as findCallPathsAt, e as replacementParentProblem, I as literalTextOf, J as libExports$1, K as isDirectEvalCall, L as evalStringInfo, N as annotateEvalStrings, O as attachEvalAnnotations, P as applySemanticNames, C as fieldValueText, Q as generateCodeWithLineOrigins, R as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-sWTAVibe.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -3908,9 +3908,11 @@ window.addEventListener("message", async (event) => {
     } else if (method === "sandbox-decode") {
       const t0 = performance.now();
       const raw = await evalInFreshFrame(String(params.code));
-      const values = typeof raw === "string" ? JSON.parse(raw) : null;
-      if (!Array.isArray(values)) throw new Error("沙箱没有返回结果数组");
-      port.postMessage({ result: { values, ms: Math.round(performance.now() - t0) } });
+      const parsed = typeof raw === "string" ? JSON.parse(raw) : null;
+      const values = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.values) ? parsed.values : null;
+      if (!values) throw new Error("沙箱没有返回结果数组");
+      const extra = parsed && !Array.isArray(parsed) ? { state: typeof parsed.state === "string" ? parsed.state : null, orderDependent: Number(parsed.orderDependent) || 0 } : {};
+      port.postMessage({ result: { values, ms: Math.round(performance.now() - t0), ...extra } });
     } else if (method === "apply-verified") {
       const dryRunResult = params.dryRunResult;
       const script = params.script;

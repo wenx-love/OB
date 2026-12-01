@@ -173,7 +173,10 @@ describe('T 反例：切出规则与核对绕过', () => {
       'function dec() { return Math.random() + arr[0]; }',
     );
     const p = planSandboxProgram(code, 'dec');
-    // 期望：依赖随机源的解码函数不能作为确定性沙箱程序接受。
-    expect(p.ok).toBe(false);
+    // 期望：依赖随机源的解码函数在沙箱里算不出值（不能用沙箱里的随机数冒充页面的值）。
+    // 2026-12-01 起由「代码里出现就拒绝」改为运行时拦截：沙箱里的 Math.random 一调用就抛错，这个调用的值是 null
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+    expect(JSON.parse(vm.runInContext(buildSandboxEval(p, ['dec()']), vm.createContext({}), { timeout: 5000 }))).toEqual([null]);
   });
 });

@@ -6,15 +6,22 @@
  * 在与页面隔离的沙箱里运行，算出这些调用的值。业务代码一行也不放进沙箱。
  *
  * 沙箱值不是页面这次运行亲自算出的，所以：
- *   - 只在切出的代码只引用这些顶层名字和确定性的内置函数时才运行（不碰 window、document、Date、Math.random 等）；
+ *   - 只在切出的代码只引用这些顶层名字和确定性的内置函数时才运行（不碰 window、document、Date 等）；
+ *     Math.random 不再按「代码里出现过」拒绝（2026-12-01 jianyu360：obfuscator.io 的 self-defending 把它写在解码函数里，
+ *     只有代码被改过格式时才会走到），改为沙箱里一调用就抛错：算出的值不可能来自随机数；
+ *   - 切出的代码按原文逐字运行（只在循环体开头插计数保护，不重排格式）：self-defending 会用 toString() 检查函数原文的格式，
+ *     重排格式后会掉进它的死循环（Skill：web-protocol-recovery obfuscation-guide「Run the three surfaces verbatim」）；
  *   - 所有循环插入计数上限，反调试的死循环会抛错而不是卡住面板；
  *   - 调用方必须用运行时值核对（crossCheckSandbox）：同一调用点的沙箱值与页面缓存里读到的值逐一比较，
  *     至少一致 MIN_CROSS_CHECK 个、不一致 0 个，才信任这个解码函数的沙箱结果；
+ *     页面里一个解码值也读不到时（2026-12-01 jianyu360：调用解码函数会重新赋值它自己，V8 一律按副作用拒绝），
+ *     改用状态核对（buildSandboxCheck + stateDigestExpression）：同样的调用正序、倒序在两个全新实例里算出的值必须相同，
+ *     并且断点处页面的字符串数组（只读地取摘要）与沙箱旋转后的数组完全相同；
  *   - 进入验证和替换时标为 manualSource: 'sandbox'，右栏单独标出。
  */
 import * as t from '@babel/types';
 import type { NodePath } from '@babel/traverse';
-import { traverse, generate } from './transforms/_common.js';
+import { traverse } from './transforms/_common.js';
 import { parseCode } from './parser.js';
 import type { RuntimeValue } from '../extension/debugger/capture-engine.js';
 
@@ -27,8 +34,11 @@ export const SANDBOX_SAFE_GLOBALS = new Set([
   'Uint8Array', 'ArrayBuffer',
 ]);
 
-/** 循环计数上限：正常的解码与旋转远低于此；超过就当作死循环，抛错终止 */
-export const SANDBOX_LOOP_LIMIT = 5_000_000;
+/**
+ * 循环计数上限（每个沙箱实例）：正常的解码与旋转远低于此；超过就当作死循环，抛错终止。
+ * 2026-12-01 jianyu360：obfuscator.io 的旋转每一圈解码 10 次（每次约 600 次循环），543 项的数组最坏约 330 万次，原来的 500 万太紧
+ */
+export const SANDBOX_LOOP_LIMIT = 20_000_000;
 /** 至少要有这么多个调用点的沙箱值与运行时值一致，才信任沙箱 */
 export const MIN_CROSS_CHECK = 3;
 
@@ -40,8 +50,17 @@ export interface SandboxProgram {
   rootName: string;
   /** 切出的顶层语句在原文里的区间（按原顺序） */
   statements: Array<{ start: number; end: number; kind: string; names: string[] }>;
-  /** 插好循环保护、可以直接执行的程序文本 */
+  /** 插好循环保护、可以直接执行的程序文本（原文逐字，只在循环体开头多了计数保护） */
   program: string;
+  /**
+   * 取字符串数组的表达式（例如 C() 或 _0xarr）：页面与沙箱各算一次摘要（stateDigestExpression），相同才说明沙箱复现了页面此刻的数组。
+   * 找不到唯一的字符串数组时为 null
+   */
+  stateExpr: string | null;
+  /** 原脚本是 ES module 或顶层写了 "use strict"：沙箱里也按严格模式运行 */
+  strict: boolean;
+  /** 原脚本是 ES module：顶层 this 是 undefined */
+  module: boolean;
 }
 
 export interface SandboxReject {
@@ -69,15 +88,9 @@ function refsOf(stmt: NodePath, programScope: any): StmtRefs {
   stmt.traverse({
     ReferencedIdentifier(p: NodePath) {
       visit(p);
-      // Math 整体放行（解码函数常用 Math.floor 等），但随机源与无法静态确定的成员访问不行（DeepSeek 复核问题 3）
-      const name = (p.node as t.Identifier).name;
-      const par = p.parentPath;
-      if (name === 'Math' && !p.scope.getBinding('Math') && par?.isMemberExpression() && (par.node as t.MemberExpression).object === p.node) {
-        const m = par.node as t.MemberExpression;
-        const key = !m.computed && t.isIdentifier(m.property) ? m.property.name : t.isStringLiteral(m.property) ? m.property.value : null;
-        if (key === null) out.globals.add('Math[…]');
-        else if (key === 'random') out.globals.add('Math.random');
-      }
+      // Math 整体放行（解码函数常用 Math.floor 等）。随机源（DeepSeek 复核问题 3）原来在这里按「代码里出现过 Math.random」拒绝；
+      // 2026-12-01 jianyu360 起改为运行时拦截：沙箱里的 Math.random（包括 Math["ran"+"dom"]）一调用就抛错（buildSandboxEval），
+      // 只出现在 self-defending 死循环分支里、正常解码根本不走到的写法不再连累整个解码函数
     },
     // 赋值目标里的标识符（x = …、x++）也算引用
     AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
@@ -189,6 +202,22 @@ export function planSandboxProgram(source: string, rootName: string): SandboxPro
   };
   const first = Math.min(...closure);
   const lastDecl = Math.max(...closure);
+  // 2026-12-01 jianyu360：函数声明会提升，obfuscator.io 把旋转数组的立即执行函数写在字符串数组函数、解码函数的声明之前：
+  // (function(n,x){const W=l,e=n();for(;[];)…})(C,862971); … function C(){…} … function l(n,x){…}。
+  // 原来只从第一条依赖声明往后找，旋转丢了，沙箱用没旋转的数组。声明之前的语句只收「旋转」形状的：
+  // 立即调用的函数表达式、实参里有依赖声明的名字、函数体里有循环（与 Skill 的 string_table_recover.js 相同）
+  for (let i = 0; i < first; i++) {
+    const st = body[i];
+    if (!st.isExpressionStatement()) continue;
+    if (rotationLike(st.node.expression, closureNames) && qualifies(i)) { included.add(i); continue; }
+    if (t.isSequenceExpression(st.node.expression)) {
+      const items = (st.get('expression') as NodePath<t.SequenceExpression>).get('expressions') as NodePath[];
+      for (const it of items) {
+        if (!rotationLike(it.node as t.Expression, closureNames) || !refsQualify(refsOf(it, programPath.scope))) break;
+        partial.push({ start: it.node.start!, end: it.node.end! });
+      }
+    }
+  }
   for (let i = first; i < body.length; i++) {
     if (closure.has(i)) continue;
     if (qualifies(i)) { included.add(i); continue; }
@@ -203,31 +232,122 @@ export function planSandboxProgram(source: string, rootName: string): SandboxPro
     ...partial.map((x) => ({ start: x.start, end: x.end, kind: 'SequenceExpressionItem', names: [] as string[] })),
   ].sort((a, b) => a.start - b.start);
   const text = statements.map((s) => (s.kind === 'SequenceExpressionItem' ? '(' + source.slice(s.start, s.end) + ')' : source.slice(s.start, s.end))).join(';\n');
-  return { ok: true, rootName, statements, program: instrumentLoops(text) };
+  const progNode = programPath.node;
+  const module = progNode.sourceType === 'module';
+  const strict = module || (progNode.directives ?? []).some((d) => d.value.value === 'use strict');
+  return { ok: true, rootName, statements, program: instrumentLoops(text), stateExpr: arrayStateExpr(body, closure), strict, module };
 }
 
-/** 给每个循环体开头插入计数保护：超过上限抛错 */
+/** 立即调用的函数表达式（可带 ! 等一元运算），实参里有 names 里的名字，函数体里有循环：旋转字符串数组的写法 */
+function rotationLike(expr: t.Expression | null | undefined, names: Set<string>): boolean {
+  let e: any = expr;
+  while (e && (t.isUnaryExpression(e) || t.isParenthesizedExpression(e))) e = t.isUnaryExpression(e) ? e.argument : e.expression;
+  if (!t.isCallExpression(e)) return false;
+  const callee: any = e.callee;
+  if (!t.isFunctionExpression(callee) && !t.isArrowFunctionExpression(callee)) return false;
+  if (!e.arguments.some((a) => t.isIdentifier(a) && names.has(a.name))) return false;
+  let loop = false;
+  t.traverseFast(callee.body as any, (n: any) => { if (t.isLoop(n)) loop = true; });
+  return loop;
+}
+
+/**
+ * 依赖声明里唯一的字符串数组：自替换的数组函数（function C(){const n=[…];return C=function(){return n},C()}，jsjiami 的 _0x3a3a 同形）
+ * 取 C()，顶层数组变量（var _0xarr=[…]）取变量名。至少 16 个字符串字面量才算；找到多个或没有就是 null（不做状态核对）
+ */
+function arrayStateExpr(body: NodePath<t.Statement>[], closure: Set<number>): string | null {
+  const bigArray = (n: t.Node): boolean => {
+    let big = false;
+    t.traverseFast(n as any, (x: any) => { if (!big && t.isArrayExpression(x) && x.elements.filter((e) => t.isStringLiteral(e)).length >= 16) big = true; });
+    return big;
+  };
+  const found: string[] = [];
+  for (const i of closure) {
+    const n = body[i].node;
+    if (t.isFunctionDeclaration(n) && n.id && n.params.length === 0 && bigArray(n.body)) {
+      const name = n.id.name;
+      let selfAssign = false;
+      t.traverseFast(n.body as any, (x: any) => { if (t.isAssignmentExpression(x) && t.isIdentifier(x.left, { name }) && t.isFunction(x.right)) selfAssign = true; });
+      if (selfAssign) found.push(name + '()');
+    } else if (t.isVariableDeclaration(n)) {
+      for (const d of n.declarations) if (t.isIdentifier(d.id) && t.isArrayExpression(d.init) && bigArray(d.init)) found.push(d.id.name);
+    }
+  }
+  return found.length === 1 ? found[0] : null;
+}
+
+/**
+ * 字符串数组的摘要：页面里（断点处只读求值）和沙箱里用同一段代码算，相同才说明两边的数组逐项相同。
+ * 只用 Array.isArray、Math.imul、charCodeAt 和局部变量：V8 的 throwOnSideEffect 允许；不是全由字符串组成的数组返回 null
+ */
+export const STATE_DIGEST_FN = 'function(a){if(!Array.isArray(a))return null;var h=0,g=7;for(var i=0;i<a.length;i++){var s=a[i];if(typeof s!=="string")return null;for(var j=0;j<s.length;j++){var c=s.charCodeAt(j);h=(Math.imul(h,31)+c)|0;g=(Math.imul(g,131)+c)|0}h=(Math.imul(h,31)+1)|0;g=(Math.imul(g,131)+1)|0}return a.length+":"+(h>>>0).toString(16)+":"+(g>>>0).toString(16)}';
+
+/** 在断点帧里求值的摘要表达式 */
+export function stateDigestExpression(stateExpr: string): string {
+  return '(' + STATE_DIGEST_FN + ')(' + stateExpr + ')';
+}
+
+/**
+ * 给每个循环体开头插入计数保护：超过上限抛错。
+ * 2026-12-01：直接在原文里插（不经 Babel 重新生成），其余字符逐字不变、不加换行——obfuscator.io 的 self-defending
+ * 用 toString() 检查函数原文的格式，重排格式后会掉进它的死循环（jianyu360 的解码函数就是这样）
+ */
 export function instrumentLoops(code: string): string {
   const ast = parseCode(code) as t.File;
-  const guard = (): t.Statement => (parseCode(`if (++__ob_guard > ${SANDBOX_LOOP_LIMIT}) throw new Error("__ob_sandbox_loop_limit");`) as t.File).program.body[0];
-  traverse(ast, {
-    Loop(p: NodePath<t.Loop>) {
-      const n = p.node as any;
-      if (t.isBlockStatement(n.body)) n.body.body.unshift(guard());
-      else n.body = t.blockStatement([guard(), n.body]);
-    },
-  } as any);
-  return 'var __ob_guard = 0;\n' + generate(ast as any, { compact: false }).code;
+  const guard = `if(++__ob_guard>${SANDBOX_LOOP_LIMIT})throw new Error("__ob_sandbox_loop_limit");`;
+  const edits: Array<{ at: number; text: string }> = [];
+  t.traverseFast(ast.program as any, (n: any) => {
+    if (!t.isLoop(n)) return;
+    const b: any = (n as any).body;
+    if (t.isBlockStatement(b)) edits.push({ at: b.start! + 1, text: guard });
+    else { edits.push({ at: b.start!, text: '{' + guard }); edits.push({ at: b.end!, text: '}' }); }
+  });
+  edits.sort((a, b) => b.at - a.at);
+  let out = code;
+  for (const e of edits) out = out.slice(0, e.at) + e.text + out.slice(e.at);
+  return 'var __ob_guard = 0;\n' + out;
 }
+
+/**
+ * 一个沙箱实例：切出的程序包在函数里（可以建出互不影响的两个实例），里面的 Math 是拦截了 random 的副本。
+ * 返回 { f: 每个表达式一个求值函数, state: 字符串数组摘要 }
+ */
+function instanceSource(plan: SandboxProgram, expressions: string[]): string {
+  const fns = expressions.map((e) => 'function(){return ' + e + ';}').join(',\n');
+  const state = plan.stateExpr ? 'function(){return (' + STATE_DIGEST_FN + ')(' + plan.stateExpr + ');}' : 'null';
+  return 'var __ob_M=Object.create(Math,{random:{value:function(){throw new Error("__ob_sandbox_random");}}});\n' +
+    'function __ob_inst(){' + (plan.strict ? '"use strict";' : '') + 'var Math=__ob_M;\n' + plan.program +
+    '\n;return {f:[' + fns + '],state:' + state + '};}\n';
+}
+
+const PRIM = 'function(v){return typeof v==="string"||(typeof v==="number"&&isFinite(v))?v:null;}';
 
 /**
  * 组装在沙箱里执行的完整代码：程序 + 对每个表达式求值，返回 JSON 数组（字符串或数字，其余为 null）。
  * 表达式来自 planManualCapture（根名字加原文字面量实参），不含页面的任何其他代码。
  */
 export function buildSandboxEval(plan: SandboxProgram, expressions: string[]): string {
-  const lines = expressions.map((e, i) => `try{__ob_r[${i}]=${e};}catch(__ob_e){__ob_r[${i}]=null;}`);
-  return plan.program + '\n;(function(){var __ob_r=[];\n' + lines.join('\n') +
-    '\nreturn JSON.stringify(__ob_r.map(function(v){return typeof v==="string"||typeof v==="number"?v:null;}));})()';
+  return instanceSource(plan, expressions) +
+    ';(function(){var A=__ob_inst.call(' + (plan.module ? 'void 0' : 'this') + '),r=[],p=' + PRIM + ';\n' +
+    'for(var i=0;i<A.f.length;i++){try{r[i]=p(A.f[i]());}catch(e){r[i]=null;}}\n' +
+    'return JSON.stringify(r);})()';
+}
+
+/**
+ * 带核对信息的沙箱求值（Skill 的 string_table_recover 同样做法）：两个全新实例，一个按顺序、一个倒序求值，
+ * 同一个调用两次的值不同就作废并计数（解码函数有内部状态）；另外返回旋转结束后字符串数组的摘要（与页面比对用）。
+ * 结果：JSON { values, state, orderDependent }
+ */
+export function buildSandboxCheck(plan: SandboxProgram, expressions: string[]): string {
+  const self = plan.module ? 'void 0' : 'this';
+  return instanceSource(plan, expressions) +
+    ';(function(){var A=__ob_inst.call(' + self + '),B=__ob_inst.call(' + self + '),p=' + PRIM + ',st=null;\n' +
+    'try{st=A.state?A.state():null;}catch(e){st=null;}\n' +
+    'var n=A.f.length,r=[],r2=[],out=[],od=0;\n' +
+    'for(var i=0;i<n;i++){try{r[i]=p(A.f[i]());}catch(e){r[i]=null;}}\n' +
+    'for(var j=n-1;j>=0;j--){try{r2[j]=p(B.f[j]());}catch(e){r2[j]=null;}}\n' +
+    'for(var k=0;k<n;k++){if(r[k]!==r2[k]){od++;out[k]=null;}else out[k]=r[k];}\n' +
+    'return JSON.stringify({values:out,state:st,orderDependent:od});})()';
 }
 
 export interface CrossCheck {

@@ -566,7 +566,13 @@ export function resolveCalleeIdentity(callPath: NodePath<t.CallExpression>, fn: 
     seen.add(binding);
     const p: NodePath = binding.path;
     if (p.isVariableDeclarator() && binding.scope.path.isProgram()) {
-      return { ok: false, code: 'callee-alias-global', message: `别名 ${name} 声明在全局作用域：其他脚本可以改写同名的 window 属性，无法确认它指向被捕获的函数` };
+      // 2026-12-01 jianyu360：ES module 里顶层的 const _=l 是模块私有的，别的脚本碰不到；经典脚本的顶层 const 也不能被任何脚本重新赋值
+      // （同名的 window 属性遮不住它）。只有经典脚本的顶层 var（window 属性）和 let（各脚本共享的全局绑定）可能被别的脚本改写
+      const kind = (p.parentPath?.node as t.VariableDeclaration | undefined)?.kind ?? 'var';
+      const isModule = (binding.scope.path.node as t.Program).sourceType === 'module';
+      if (!isModule && kind !== 'const') {
+        return { ok: false, code: 'callee-alias-global', message: `别名 ${name} 用 ${kind} 声明在经典脚本的全局作用域：其他脚本可以改写它（var 是 window 属性，let 是各脚本共享的全局绑定），无法确认它指向被捕获的函数` };
+      }
     }
     if (!p.isVariableDeclarator() || !t.isIdentifier(p.node.init)) {
       return { ok: false, code: functionOfBinding(binding) ? 'callee-binding-mismatch' : 'callee-binding-unresolved',

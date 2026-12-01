@@ -125,9 +125,12 @@ window.addEventListener('message', async (event) => {
       // 返回每个表达式的值（字符串、数字，其余为 null）。与被调试的页面完全隔离。
       const t0 = performance.now();
       const raw = await evalInFreshFrame(String(params.code));
-      const values = typeof raw === 'string' ? JSON.parse(raw) : null;
-      if (!Array.isArray(values)) throw new Error('沙箱没有返回结果数组');
-      port.postMessage({ result: { values, ms: Math.round(performance.now() - t0) } });
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : null;
+      // buildSandboxEval 返回数组；buildSandboxCheck 返回 { values, state, orderDependent }（2026-12-01）
+      const values = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.values) ? parsed.values : null;
+      if (!values) throw new Error('沙箱没有返回结果数组');
+      const extra = parsed && !Array.isArray(parsed) ? { state: typeof parsed.state === 'string' ? parsed.state : null, orderDependent: Number(parsed.orderDependent) || 0 } : {};
+      port.postMessage({ result: { values, ms: Math.round(performance.now() - t0), ...extra } });
     } else if (method === 'apply-verified') {
       // Phase 4: 应用已验证的替换
       // params: { dryRunResult: DryRunResult, script: ValidationScript }

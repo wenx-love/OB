@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-BAM8Zm2t.js";
 import { _ as _traverse$1, l as libExports, p as parseCode, a as libExports$1 } from "./chunks/parser-BkVF2QPK.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as extractWireFields, w as requestLabel, x as matchPauseValues, y as lineStartOffsets, z as planSemanticNames, A as observedConstantFields, B as recordFieldObservations, C as fieldValueText } from "./chunks/__vite-browser-external-CJIGxM2V.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as checkArg, e as replacementParentProblem, i as functionOfBinding, M as MAX_HELPER_DEPTH, j as resolveFunctionName, k as applyPrivateCache, t as traverse$1, l as generate, p as pausedFunctionRange, m as resolvePauseBindings, n as informative, o as structuralNamesAt, q as listEvalDecoderCalls, u as extractWireFields, w as requestLabel, x as matchPauseValues, y as lineStartOffsets, z as planSemanticNames, A as observedConstantFields, B as recordFieldObservations, C as fieldValueText } from "./chunks/__vite-browser-external-sWTAVibe.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -2150,7 +2150,7 @@ const SANDBOX_SAFE_GLOBALS = /* @__PURE__ */ new Set([
   "Uint8Array",
   "ArrayBuffer"
 ]);
-const SANDBOX_LOOP_LIMIT = 5e6;
+const SANDBOX_LOOP_LIMIT = 2e7;
 const MIN_CROSS_CHECK = 3;
 function refsOf(stmt, programScope) {
   const out = { top: /* @__PURE__ */ new Set(), globals: /* @__PURE__ */ new Set(), evalOrWith: false };
@@ -2164,14 +2164,6 @@ function refsOf(stmt, programScope) {
   stmt.traverse({
     ReferencedIdentifier(p) {
       visit(p);
-      const name = p.node.name;
-      const par = p.parentPath;
-      if (name === "Math" && !p.scope.getBinding("Math") && par?.isMemberExpression() && par.node.object === p.node) {
-        const m = par.node;
-        const key = !m.computed && libExports.isIdentifier(m.property) ? m.property.name : libExports.isStringLiteral(m.property) ? m.property.value : null;
-        if (key === null) out.globals.add("Math[…]");
-        else if (key === "random") out.globals.add("Math.random");
-      }
     },
     // 赋值目标里的标识符（x = …、x++）也算引用
     AssignmentExpression(p) {
@@ -2275,6 +2267,21 @@ function planSandboxProgram(source, rootName) {
   };
   const first = Math.min(...closure);
   const lastDecl = Math.max(...closure);
+  for (let i = 0; i < first; i++) {
+    const st = body[i];
+    if (!st.isExpressionStatement()) continue;
+    if (rotationLike(st.node.expression, closureNames) && qualifies(i)) {
+      included.add(i);
+      continue;
+    }
+    if (libExports.isSequenceExpression(st.node.expression)) {
+      const items = st.get("expression").get("expressions");
+      for (const it of items) {
+        if (!rotationLike(it.node, closureNames) || !refsQualify(refsOf(it, programPath.scope))) break;
+        partial.push({ start: it.node.start, end: it.node.end });
+      }
+    }
+  }
   for (let i = first; i < body.length; i++) {
     if (closure.has(i)) continue;
     if (qualifies(i)) {
@@ -2290,23 +2297,82 @@ function planSandboxProgram(source, rootName) {
     ...partial.map((x) => ({ start: x.start, end: x.end, kind: "SequenceExpressionItem", names: [] }))
   ].sort((a, b) => a.start - b.start);
   const text = statements.map((s) => s.kind === "SequenceExpressionItem" ? "(" + source.slice(s.start, s.end) + ")" : source.slice(s.start, s.end)).join(";\n");
-  return { ok: true, rootName, statements, program: instrumentLoops(text) };
+  const progNode = programPath.node;
+  const module = progNode.sourceType === "module";
+  const strict = module || (progNode.directives ?? []).some((d) => d.value.value === "use strict");
+  return { ok: true, rootName, statements, program: instrumentLoops(text), stateExpr: arrayStateExpr(body, closure), strict, module };
+}
+function rotationLike(expr, names) {
+  let e = expr;
+  while (e && (libExports.isUnaryExpression(e) || libExports.isParenthesizedExpression(e))) e = libExports.isUnaryExpression(e) ? e.argument : e.expression;
+  if (!libExports.isCallExpression(e)) return false;
+  const callee = e.callee;
+  if (!libExports.isFunctionExpression(callee) && !libExports.isArrowFunctionExpression(callee)) return false;
+  if (!e.arguments.some((a) => libExports.isIdentifier(a) && names.has(a.name))) return false;
+  let loop = false;
+  libExports.traverseFast(callee.body, (n) => {
+    if (libExports.isLoop(n)) loop = true;
+  });
+  return loop;
+}
+function arrayStateExpr(body, closure) {
+  const bigArray = (n) => {
+    let big = false;
+    libExports.traverseFast(n, (x) => {
+      if (!big && libExports.isArrayExpression(x) && x.elements.filter((e) => libExports.isStringLiteral(e)).length >= 16) big = true;
+    });
+    return big;
+  };
+  const found = [];
+  for (const i of closure) {
+    const n = body[i].node;
+    if (libExports.isFunctionDeclaration(n) && n.id && n.params.length === 0 && bigArray(n.body)) {
+      const name = n.id.name;
+      let selfAssign = false;
+      libExports.traverseFast(n.body, (x) => {
+        if (libExports.isAssignmentExpression(x) && libExports.isIdentifier(x.left, { name }) && libExports.isFunction(x.right)) selfAssign = true;
+      });
+      if (selfAssign) found.push(name + "()");
+    } else if (libExports.isVariableDeclaration(n)) {
+      for (const d of n.declarations) if (libExports.isIdentifier(d.id) && libExports.isArrayExpression(d.init) && bigArray(d.init)) found.push(d.id.name);
+    }
+  }
+  return found.length === 1 ? found[0] : null;
+}
+const STATE_DIGEST_FN = 'function(a){if(!Array.isArray(a))return null;var h=0,g=7;for(var i=0;i<a.length;i++){var s=a[i];if(typeof s!=="string")return null;for(var j=0;j<s.length;j++){var c=s.charCodeAt(j);h=(Math.imul(h,31)+c)|0;g=(Math.imul(g,131)+c)|0}h=(Math.imul(h,31)+1)|0;g=(Math.imul(g,131)+1)|0}return a.length+":"+(h>>>0).toString(16)+":"+(g>>>0).toString(16)}';
+function stateDigestExpression(stateExpr) {
+  return "(" + STATE_DIGEST_FN + ")(" + stateExpr + ")";
 }
 function instrumentLoops(code) {
   const ast = parseCode(code);
-  const guard = () => parseCode(`if (++__ob_guard > ${SANDBOX_LOOP_LIMIT}) throw new Error("__ob_sandbox_loop_limit");`).program.body[0];
-  traverse$1(ast, {
-    Loop(p) {
-      const n = p.node;
-      if (libExports.isBlockStatement(n.body)) n.body.body.unshift(guard());
-      else n.body = libExports.blockStatement([guard(), n.body]);
+  const guard = `if(++__ob_guard>${SANDBOX_LOOP_LIMIT})throw new Error("__ob_sandbox_loop_limit");`;
+  const edits = [];
+  libExports.traverseFast(ast.program, (n) => {
+    if (!libExports.isLoop(n)) return;
+    const b = n.body;
+    if (libExports.isBlockStatement(b)) edits.push({ at: b.start + 1, text: guard });
+    else {
+      edits.push({ at: b.start, text: "{" + guard });
+      edits.push({ at: b.end, text: "}" });
     }
   });
-  return "var __ob_guard = 0;\n" + generate(ast, { compact: false }).code;
+  edits.sort((a, b) => b.at - a.at);
+  let out = code;
+  for (const e of edits) out = out.slice(0, e.at) + e.text + out.slice(e.at);
+  return "var __ob_guard = 0;\n" + out;
 }
+function instanceSource(plan, expressions) {
+  const fns = expressions.map((e) => "function(){return " + e + ";}").join(",\n");
+  const state = plan.stateExpr ? "function(){return (" + STATE_DIGEST_FN + ")(" + plan.stateExpr + ");}" : "null";
+  return 'var __ob_M=Object.create(Math,{random:{value:function(){throw new Error("__ob_sandbox_random");}}});\nfunction __ob_inst(){' + (plan.strict ? '"use strict";' : "") + "var Math=__ob_M;\n" + plan.program + "\n;return {f:[" + fns + "],state:" + state + "};}\n";
+}
+const PRIM = 'function(v){return typeof v==="string"||(typeof v==="number"&&isFinite(v))?v:null;}';
 function buildSandboxEval(plan, expressions) {
-  const lines = expressions.map((e, i) => `try{__ob_r[${i}]=${e};}catch(__ob_e){__ob_r[${i}]=null;}`);
-  return plan.program + "\n;(function(){var __ob_r=[];\n" + lines.join("\n") + '\nreturn JSON.stringify(__ob_r.map(function(v){return typeof v==="string"||typeof v==="number"?v:null;}));})()';
+  return instanceSource(plan, expressions) + ";(function(){var A=__ob_inst.call(" + (plan.module ? "void 0" : "this") + "),r=[],p=" + PRIM + ";\nfor(var i=0;i<A.f.length;i++){try{r[i]=p(A.f[i]());}catch(e){r[i]=null;}}\nreturn JSON.stringify(r);})()";
+}
+function buildSandboxCheck(plan, expressions) {
+  const self = plan.module ? "void 0" : "this";
+  return instanceSource(plan, expressions) + ";(function(){var A=__ob_inst.call(" + self + "),B=__ob_inst.call(" + self + "),p=" + PRIM + ",st=null;\ntry{st=A.state?A.state():null;}catch(e){st=null;}\nvar n=A.f.length,r=[],r2=[],out=[],od=0;\nfor(var i=0;i<n;i++){try{r[i]=p(A.f[i]());}catch(e){r[i]=null;}}\nfor(var j=n-1;j>=0;j--){try{r2[j]=p(B.f[j]());}catch(e){r2[j]=null;}}\nfor(var k=0;k<n;k++){if(r[k]!==r2[k]){od++;out[k]=null;}else out[k]=r[k];}\nreturn JSON.stringify({values:out,state:st,orderDependent:od});})()";
 }
 function crossCheckSandbox(pairs) {
   let matched = 0;
@@ -3135,7 +3201,7 @@ function initManualPanel(ctx) {
       if (built.blocked) {
         table.set(built.blocked.key, built.blocked);
         ctx.log("warn", "手动求值被 V8 拒绝（可能有副作用），已记为证据不足：" + plan.expression);
-        return { ok: false, line: "⛔ " + plan.callText + "：证据不足（V8 拒绝了可能有副作用的求值；jsjiami 第一次解码某个字符串时会写缓存，这种情况读不到）" };
+        return { ok: false, blocked: true, line: "⛔ " + plan.callText + "：证据不足（V8 拒绝了可能有副作用的求值；jsjiami 第一次解码某个字符串时会写缓存，这种情况读不到）" };
       }
       return { ok: false, line: "❌ " + plan.callText + "：" + built.code + "：" + built.message };
     }
@@ -3344,14 +3410,28 @@ function initManualPanel(ctx) {
       }
       let res;
       try {
-        res = await ctx.sandboxDecode(buildSandboxEval(prog, [...crossExprs, ...same.map((p) => p.expression)]));
+        res = await ctx.sandboxDecode(buildSandboxCheck(prog, [...crossExprs, ...same.map((p) => p.expression)]));
       } catch (e) {
         lines.push("沙箱预解码出错（" + rootName + "）：" + errText(e) + "。这些调用保留原样");
         continue;
       }
       const cc = crossCheckSandbox(crossExprs.map((expression, i) => ({ expression, sandbox: res.values[i], runtime: crossRuntime[i] })));
-      if (!cc.trusted) {
-        lines.push(cc.mismatched > 0 ? "沙箱预解码不可信（" + rootName + "）：与运行时值核对，" + cc.mismatched + " 个不一致（例如 " + cc.samples.map((s) => s.expression + " 沙箱 " + JSON.stringify(s.sandbox) + "、页面 " + JSON.stringify(s.runtime)).join("；") + "），沙箱值全部作废" : "沙箱预解码没有采用（" + rootName + "）：可用于核对的运行时值只有 " + cc.matched + " 个（至少要 " + MIN_CROSS_CHECK + " 个）");
+      const orderDep = res.orderDependent ?? 0;
+      let trustBy = null;
+      let stateNote = "";
+      if (cc.mismatched === 0 && orderDep === 0) {
+        if (cc.trusted) trustBy = "runtime";
+        else if (prog.stateExpr && typeof res.state === "string") {
+          const sk = "state|" + rootName + "|" + prog.stateExpr;
+          if (!perPause.has(sk)) perPause.set(sk, await evalInFrame(frame, stateDigestExpression(prog.stateExpr)));
+          const ps = perPause.get(sk);
+          const pageState = ps && ps.success && ps.result && ps.result.type === "string" ? String(ps.result.value) : null;
+          if (pageState !== null && pageState === res.state) trustBy = "state";
+          else stateNote = pageState === null ? "；断点处读不到页面的字符串数组 " + prog.stateExpr + "（" + (ps && ps.error ? String(ps.error).slice(0, 80) : "不是全由字符串组成的数组") + "）" : "；页面的字符串数组 " + prog.stateExpr + " 与沙箱旋转后的不同（页面 " + pageState + "，沙箱 " + res.state + "）";
+        } else if (!prog.stateExpr) stateNote = "；也找不到可与页面比对的字符串数组";
+      }
+      if (!trustBy) {
+        lines.push(cc.mismatched > 0 ? "沙箱预解码不可信（" + rootName + "）：与运行时值核对，" + cc.mismatched + " 个不一致（例如 " + cc.samples.map((s) => s.expression + " 沙箱 " + JSON.stringify(s.sandbox) + "、页面 " + JSON.stringify(s.runtime)).join("；") + "），沙箱值全部作废" : orderDep > 0 ? "沙箱预解码不可信（" + rootName + "）：同样的调用按不同顺序算出的值不同（" + orderDep + " 个），解码函数有内部状态，沙箱值全部作废" : "沙箱预解码没有采用（" + rootName + "）：可用于核对的运行时值只有 " + cc.matched + " 个（至少要 " + MIN_CROSS_CHECK + " 个）" + stateNote);
         continue;
       }
       trusted.set(rootName, prog);
@@ -3366,12 +3446,14 @@ function initManualPanel(ctx) {
         if (!built.ok) return;
         built.capture.manualSource = "sandbox";
         built.capture.sandboxCrossChecked = cc.matched;
+        built.capture.sandboxTrust = trustBy;
         table.set(built.capture.key, built.capture);
         filled++;
       });
       total += filled;
-      lines.push("沙箱预解码（" + rootName + "）：与 " + cc.matched + " 个运行时值核对一致，补出 " + filled + " 个还没执行过的调用（" + res.ms + "ms，右栏用虚线标出）" + (skippedSetup ? "；解码代码本身里的 " + skippedSetup + " 个不补（例如旋转数组时每一圈返回不同的值）" : ""));
-      if (filled > 0) ctx.log("info", "沙箱预解码：与 " + cc.matched + " 个运行时值核对一致，补出 " + filled + " 个还没执行过的调用");
+      const how = trustBy === "state" ? "页面此刻的字符串数组与沙箱旋转后的完全相同（" + String(res.state).split(":")[0] + " 项），正序倒序算出的值相同" : "与 " + cc.matched + " 个运行时值核对一致";
+      lines.push("沙箱预解码（" + rootName + "）：" + how + "，补出 " + filled + " 个调用（" + res.ms + "ms，右栏用虚线标出）" + (skippedSetup ? "；解码代码本身里的 " + skippedSetup + " 个不补（例如旋转数组时每一圈返回不同的值）" : ""));
+      if (filled > 0) ctx.log("info", "沙箱预解码：" + how + "，补出 " + filled + " 个调用");
     }
     return { ok: total, lines };
   }
@@ -3417,6 +3499,7 @@ function initManualPanel(ctx) {
       }
       const sampled = /* @__PURE__ */ new Map();
       const deferred = [];
+      let blockedToSandbox = 0;
       for (const c of targets) {
         if (!live()) {
           cut = true;
@@ -3436,9 +3519,13 @@ function initManualPanel(ctx) {
         }
         const r = viaCache ?? await evalChoice(pc.frame, pc.script, c);
         if (r.ok) ok++;
-        lines.push(r.line);
-        setResult("断点命中，正在自动分析当前函数：" + lines.length + " / " + targets.length + " …");
+        if (!viaCache && !r.ok && r.blocked) {
+          waiting.push(c);
+          blockedToSandbox++;
+        } else lines.push(r.line);
+        setResult("断点命中，正在自动分析当前函数：" + (lines.length + blockedToSandbox) + " / " + targets.length + " …");
       }
+      if (blockedToSandbox > 0) lines.push("⛔ 当前函数里 " + blockedToSandbox + " 个调用在页面里求值被 V8 拒绝（调用解码函数会改写页面状态，例如重新赋值解码函数、写缓存），交给沙箱");
       if (!cut && live()) {
         for (const [ek, n] of sampled) {
           if (n >= EVAL_SAMPLE) continue;
@@ -3532,6 +3619,7 @@ function initManualPanel(ctx) {
         const filled = /* @__PURE__ */ new Set();
         for (const cap of table.values()) if (cap.origin === "manual" && cap.captureStatus === "success") filled.add(cap.callLocation.lineNumber + ":" + cap.callLocation.columnNumber);
         const left = deferred.filter((c) => !filled.has(c.call.lineNumber + ":" + c.call.columnNumber));
+        let blockedLeft = 0;
         for (const c of left) {
           if (!live()) {
             cut = true;
@@ -3539,9 +3627,11 @@ function initManualPanel(ctx) {
           }
           const r = await evalChoice(pc.frame, pc.script, c);
           if (r.ok) ok++;
-          lines.push(r.line);
-          setResult("沙箱没补出的调用，逐个求值：" + lines.length + " …");
+          if (r.blocked) blockedLeft++;
+          else lines.push(r.line);
+          setResult("沙箱没补出的调用，逐个求值：" + (lines.length + blockedLeft) + " …");
         }
+        if (blockedLeft > 0) lines.push("⛔ 另有 " + blockedLeft + " 个调用在页面里求值被 V8 拒绝（可能有副作用），沙箱也没补出，保留原样");
         if (deferred.length > left.length) lines.push("（当前函数另有 " + (deferred.length - left.length) + " 个调用由已核对的沙箱补出，没有在页面里逐个求值）");
       }
       let evLines = [];
