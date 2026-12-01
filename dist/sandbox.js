@@ -3108,6 +3108,17 @@ async function buildRestoredView(script, dry, opts = {}) {
   const fixedApplied = [];
   const fixedHeld = [];
   const sourceCache = /* @__PURE__ */ new Map();
+  const fieldKeysOf = (b) => {
+    const out = [];
+    for (const r of b.referencePaths) {
+      const q = r.parentPath;
+      if (q?.isObjectProperty() && q.node.value === r.node) {
+        const k = libExports.isIdentifier(q.node.key) && !q.node.computed ? q.node.key.name : libExports.isStringLiteral(q.node.key) ? q.node.key.value : null;
+        if (k) out.push(k);
+      }
+    }
+    return out;
+  };
   const evidenceNamesAt = /* @__PURE__ */ new Map();
   for (const it of opts.semanticPlan ?? []) {
     const names = [...it.name ? [it.name] : [], ...it.facts.flatMap((x) => [...x.matchAll(/(?:字段|请求头|参数) ([A-Za-z0-9_.-]+)/g)].map((m) => m[1]))];
@@ -3144,13 +3155,16 @@ async function buildRestoredView(script, dry, opts = {}) {
             want.delete(o.offset);
             const src = valueSourceOf(b, sourceCache);
             const evidenceNames = evidenceNamesAt.get(o.offset) ?? [];
-            const genName = [b.identifier.name, ...evidenceNames].find((x) => generatedName(x));
+            const genName = [b.identifier.name, ...evidenceNames, ...fieldKeysOf(b)].find((x) => generatedName(x));
             const genValue = (f.kind === "string" || f.kind === "number") && looksLikeTime(f.value);
-            if (src.kind === "page" && (genName || genValue || f.loads !== "stable")) {
-              const why = genName || genValue ? "看起来是每次生成的值（" + (genName ? "名字 " + genName : "值像时间") + "），来自 " + src.input + "，不换成值：要拿数据得按来源重新取" : f.loads === "differs" ? "每次加载页面都不同（来自 " + src.input + "），不换成值：要拿数据得按来源重新取" : "来自页面提供的 " + src.input + "（运行时输入）：重新加载页面后读到同一个值才换成值";
+            if (src.kind === "page" && (genName || genValue || f.loads === "differs")) {
+              const why = genName || genValue ? "看起来是每次生成的值（" + (genName ? "名字 " + genName : "值像时间") + "），来自 " + src.input + "，不换成值：要拿数据得按来源重新取" : "每次加载页面都不同（来自 " + src.input + "），不换成值：要拿数据得按来源重新取";
               fixedHeld.push({ declStart: o.offset, name: b.identifier.name, why });
               if (b.path.isVariableDeclarator()) libExports.addComment(b.path.node, "trailing", " " + why, true);
               continue;
+            }
+            if (src.kind === "page" && f.loads !== "stable" && b.path.isVariableDeclarator()) {
+              libExports.addComment(b.path.node, "trailing", " 来自页面提供的 " + src.input + "：按断点读到的值直接替换（重新加载页面读到不同的值会撤回）", true);
             }
             const declFn = b.scope.getFunctionParent();
             const declEnd = b.path.parentPath?.node?.end ?? b.path.node.end;

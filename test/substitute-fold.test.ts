@@ -24,7 +24,7 @@ describe('定值代入后折叠：if (true)', () => {
     '})();',
   ].join(NL);
   // _0x2e25c3 由 typeof window 算出（运行时输入）：两次页面加载读到同一个值（stable）才换；_0x33c494 = 2 是字面量，直接换
-  const fv = (loads: 'stable' | 'unconfirmed' = 'stable') => [
+  const fv = (loads: 'stable' | 'unconfirmed' | 'differs' = 'stable') => [
     { declStart: src.indexOf('_0x2e25c3 ='), value: 'false', kind: 'boolean' as const, loads },
     { declStart: src.indexOf('_0x33c494 ='), value: '2', kind: 'number' as const },
   ];
@@ -50,10 +50,17 @@ describe('定值代入后折叠：if (true)', () => {
     expect(at('out;')).toBeUndefined();
   });
 
-  it('来自页面的值只读到一次：不换，声明后写明；字面量照换，条件里 X && true 化简成 X', async () => {
+  it('来自页面的值只读到一次：照换（第一次命中就替换），声明后写明会撤回', async () => {
     const v = await view(src, fv('unconfirmed'));
+    expect(v.code).toContain('if (true) {');
+    expect(v.code).toContain('来自页面提供的 window：按断点读到的值直接替换（重新加载页面读到不同的值会撤回）');
+    expect(run(v.code)).toBe(run(src));
+  });
+
+  it('重新加载页面读到不同的值：不换，声明后写明；字面量照换，条件里 X && true 化简成 X', async () => {
+    const v = await view(src, fv('differs'));
     expect(v.code).toContain('if (!_0x2e25c3) {');
-    expect(v.code).toContain('来自页面提供的 window（运行时输入）：重新加载页面后读到同一个值才换成值');
+    expect(v.code).toContain('每次加载页面都不同（来自 window），不换成值');
     expect(v.code).toContain('return [out, _0x2e25c3 || body, 7, !_0x2e25c3 && check(body)];');
     expect(run(v.code)).toBe(run(src));
   });

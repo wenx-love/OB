@@ -104,10 +104,14 @@ describe('真实归档 hpailist-2：按面板的路径给定值（先取 cryptoC
     expect(fb.find((b: any) => b.declStart === source.indexOf('_0x33c494=2'))).toMatchObject({ source: 'code' });
     // 与面板 fixedValuesFor 相同：只给断点时读到的值（这里用占位值，不是真实密钥）
     const valuesWith = (loads: any) => consts.map((c: any) => ({ declStart: c.declStart, value: c.original === '_0x528173' ? 'KEY-PLACEHOLDER' : 'IV-PLACEHOLDER', kind: 'string' as const, loads }));
-    // 只在一次页面加载里读到：不换，声明后面写明原因
+    // 2026-12-01 用户选「第一次命中就直接替换，错了再撤回」：只在一次页面加载里读到也换，声明后写明
     const once = await buildRestoredView({ scriptId: 's1', url: 'u', source } as any, dry, { fixedValues: valuesWith('unconfirmed') });
-    expect(once.code).not.toContain('KEY-PLACEHOLDER');
-    expect(once.code).toContain('来自页面提供的 qccppm（运行时输入）：重新加载页面后读到同一个值才换成值');
+    expect(once.code).toContain('CryptoJS.enc.Utf8.parse("KEY-PLACEHOLDER")');
+    expect(once.code).toContain('来自页面提供的 qccppm：按断点读到的值直接替换（重新加载页面读到不同的值会撤回）');
+    // 重新加载页面读到了不同的值：撤回，不换
+    const differs = await buildRestoredView({ scriptId: 's1', url: 'u', source } as any, dry, { fixedValues: valuesWith('differs') });
+    expect(differs.code).not.toContain('KEY-PLACEHOLDER');
+    expect(differs.code).toContain('每次加载页面都不同（来自 qccppm），不换成值');
     // 两次页面加载读到同一个值（面板报告 stable）：换
     const v = await buildRestoredView({ scriptId: 's1', url: 'u', source } as any, dry, { fixedValues: valuesWith('stable') });
     // 2026-12-01 起作用域里只有字面量 eval 时也改名：加密、解密函数可能已改成 aesEncrypt / aesDecrypt
@@ -127,6 +131,10 @@ describe('真实归档 hpailist-2：按面板的路径给定值（先取 cryptoC
     });
     expect(ts.code).not.toContain(TS);
     expect(ts.code).toMatch(/看起来是每次生成的值（名字 (timesTamp|TimesTamp)），来自 qccppm，不换成值/);
+    // 第一次断点：还没有请求证据、名字还是 _0x23f8ec，按它被放进的字段 TimesTamp 判断，同样不换
+    const ts1 = await buildRestoredView({ scriptId: 's1', url: 'u', source } as any, dry, { fixedValues: [{ declStart: d23, value: TS, kind: 'string', loads: 'unconfirmed' }] });
+    expect(ts1.code).not.toContain(TS);
+    expect(ts1.code).toContain('看起来是每次生成的值（名字 TimesTamp），来自 qccppm，不换成值');
   }, 180000);
 });
 

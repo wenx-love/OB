@@ -156,8 +156,9 @@ async function main(): Promise<void> {
         check('120 个字符的 remark 在右栏收起成省略号（DOM 里文本完整）', !!out.steps.long && out.steps.long.clipped && out.steps.long.text >= 121, out.steps.long);
         // 2026-12-01：IIFE 顶部只赋值一次。_0x33c494 = 2 是代码里的字面量 → 直接换；_0x2e25c3 由 location.protocol 算出（运行时输入）→
         // 第一次加载不换、声明后写明，条件化简成 if (!_0x2e25c3)；重新加载页面后读到同一个值才换（见下面「重新加载」）
-        const rightIf = await until(async () => { const r: any = await pn(RIGHT); return Array.isArray(r) && r.some((l: string) => /if \(!\w+\) \{/.test(l)) && r.some((l: string) => /来自页面提供的 location\.protocol（运行时输入）/.test(l)) ? r : null; }, 20000, 400);
-        check('第一次加载：字面量 _0x33c494 换成 2，来自页面的 _0x2e25c3 不换（声明后写明），条件化简成 if (!_0x2e25c3)', !!rightIf, ((rightIf ?? (await pn(RIGHT))) as string[]).filter((l: string) => /if \(|_0x2e25c3|_0x33c494/.test(l)).map((l: string) => l.slice(0, 200)));
+        // 2026-12-01 用户选「第一次命中就直接替换，错了再撤回」：来自页面的 _0x2e25c3 第一次断点就换，条件折成 if (true)，声明后写明会撤回
+        const rightIf = await until(async () => { const r: any = await pn(RIGHT); return Array.isArray(r) && r.some((l: string) => /if \(true\) \{/.test(l)) && r.some((l: string) => /来自页面提供的 location\.protocol：按断点读到的值直接替换/.test(l)) ? r : null; }, 20000, 400);
+        check('第一次加载：来自页面的 _0x2e25c3 第一次断点就换成值、条件折成 if (true)，声明后写明会撤回', !!rightIf, ((rightIf ?? (await pn(RIGHT))) as string[]).filter((l: string) => /if \(|_0x2e25c3|_0x33c494/.test(l)).map((l: string) => l.slice(0, 200)));
         // 2026-12-01：左栏选中表达式、鼠标停在上面显示此刻的值
         // 2026-12-01 用户：数组、对象也显示内容（只要值）
         await pn(SHOW_PANE('code-original'));
@@ -268,7 +269,7 @@ async function main(): Promise<void> {
           await pn(SHOW_PANE(paneId));
           await sleep(200);
           // 右栏这个条件里的变量名随可读名字的规则变（val → flag……）：按实际显示的 if (!名字) 选
-          const realNeedle = needle === 'if (!val)' ? String(await pn(`(() => { const td = Array.from(document.querySelectorAll('#code-recovered td.line-code')).find((x) => /^if \\(!\\w+\\) \\{/.test((x.textContent || '').trim())); const m = td && /if \\(!\\w+\\)/.exec(td.textContent || ''); return m ? m[0] : ''; })()`)) : needle;
+          const realNeedle = needle === 'if (!val)' ? String(await pn(`(() => { const td = Array.from(document.querySelectorAll('#code-recovered td.line-code')).find((x) => /^if \\((true|!\\w+)\\) \\{/.test((x.textContent || '').trim())); const m = td && /if \\((true|!\\w+)\\)/.exec(td.textContent || ''); return m ? m[0] : ''; })()`)) : needle;
           const at: any = await pn(SELECT_IN(paneId, realNeedle));
           const menu: any = await pn(`(() => { const pre = document.getElementById('${paneId}'); pre.dispatchEvent(new MouseEvent('contextmenu', { clientX: ${at ? at.x : 0}, clientY: ${at ? at.y : 0}, bubbles: true, cancelable: true })); const m = document.getElementById('context-menu'); return { visible: m.classList.contains('visible'), items: Array.from(m.querySelectorAll('.context-item')).filter((x) => !x.hidden).map((x) => x.textContent), diag: (() => { const pre = document.getElementById('code-recovered'); const s = getSelection(); const cp = document.getElementById('code-panels'); return { h: pre.clientHeight, layout: cp.dataset.layout, active: cp.dataset.active, inPre: !!(s && s.anchorNode && pre.contains(s.anchorNode)), selText: s ? s.toString().slice(0, 30) : null, ps: (globalThis.__obRecoverPanel && globalThis.__obRecoverPanel.paneSel) ? globalThis.__obRecoverPanel.paneSel('recovered') : 'n/a' }; })() }; })()`);
           check('右键菜单（' + paneId + '）：只有「定位到源代码」「复制」，没有「求值」', !!menu && menu.visible && menu.items.some((x: string) => /定位到源代码/.test(x)) && !menu.items.some((x: string) => /求值/.test(x)), menu);

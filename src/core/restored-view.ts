@@ -287,6 +287,18 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   /** 读到了值、但按来源不换的定值（原因写在声明后面与转换报告里） */
   const fixedHeld: { declStart: number; name: string; why: string }[] = [];
   const sourceCache = new Map<any, ValueSource>();
+  /** 这个变量的值被放进了哪些对象字段（{ TimesTamp: x }） */
+  const fieldKeysOf = (b: any): string[] => {
+    const out: string[] = [];
+    for (const r of b.referencePaths) {
+      const q = r.parentPath;
+      if (q?.isObjectProperty() && q.node.value === r.node) {
+        const k = t.isIdentifier(q.node.key) && !q.node.computed ? q.node.key.name : t.isStringLiteral(q.node.key) ? q.node.key.value : null;
+        if (k) out.push(k);
+      }
+    }
+    return out;
+  };
   /** 线上请求证据里与这个变量对上的字段名（例如 _0x23f8ec → TimesTamp），用来判断「像每次生成的」 */
   const evidenceNamesAt = new Map<number, string[]>();
   for (const it of opts.semanticPlan ?? []) {
@@ -329,17 +341,21 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
             // 名字或值像每次生成的（时间戳、签名、token……，含请求证据里的字段名）不换。没换的在声明后面写明原因
             const src = valueSourceOf(b, sourceCache);
             const evidenceNames = evidenceNamesAt.get(o.offset) ?? [];
-            const genName = [b.identifier.name, ...evidenceNames].find((x) => generatedName(x));
+            // 2026-12-01：第一次断点时还没有请求证据、变量也还是 _0x… 原名——再看值被放进了哪个对象字段（TimesTamp: x 的字段名就说明它像每次生成的）
+            const genName = [b.identifier.name, ...evidenceNames, ...fieldKeysOf(b)].find((x) => generatedName(x));
             const genValue = (f.kind === 'string' || f.kind === 'number') && looksLikeTime(f.value);
-            if (src.kind === 'page' && (genName || genValue || f.loads !== 'stable')) {
+            // 2026-12-01 用户选「第一次命中就直接替换，错了再撤回」：来自页面的值（km、ver、iv……）第一次断点就换；
+            // 名字或值像每次生成的（TimesTamp、Sign、token……）不换；重新加载页面读到不同的值（loads: differs）撤回、不再换
+            if (src.kind === 'page' && (genName || genValue || f.loads === 'differs')) {
               const why = genName || genValue
                 ? '看起来是每次生成的值（' + (genName ? '名字 ' + genName : '值像时间') + '），来自 ' + src.input + '，不换成值：要拿数据得按来源重新取'
-                : f.loads === 'differs'
-                  ? '每次加载页面都不同（来自 ' + src.input + '），不换成值：要拿数据得按来源重新取'
-                  : '来自页面提供的 ' + src.input + '（运行时输入）：重新加载页面后读到同一个值才换成值';
+                : '每次加载页面都不同（来自 ' + src.input + '），不换成值：要拿数据得按来源重新取';
               fixedHeld.push({ declStart: o.offset, name: b.identifier.name, why });
               if (b.path.isVariableDeclarator()) t.addComment(b.path.node, 'trailing', ' ' + why, true);
               continue;
+            }
+            if (src.kind === 'page' && f.loads !== 'stable' && b.path.isVariableDeclarator()) {
+              t.addComment(b.path.node, 'trailing', ' 来自页面提供的 ' + src.input + '：按断点读到的值直接替换（重新加载页面读到不同的值会撤回）', true);
             }
             const declFn = b.scope.getFunctionParent();
             const declEnd = (b.path.parentPath?.node?.end ?? b.path.node.end) as number;
