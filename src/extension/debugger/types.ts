@@ -45,6 +45,8 @@ export interface ScriptParsedInfo {
   sourceMapURL?: string;
   executionContextId?: number;
   hash?: string;
+  /** CDP scriptParsed 的 length：脚本字符数（不取源码就能判断是不是很短的匿名脚本） */
+  length?: number;
 }
 
 /** Phase 2 — 已发现脚本的完整记录 */

@@ -2978,10 +2978,9 @@ function initManualPanel(ctx) {
     const res = script.discoveryResult;
     if (!res || !res.analyzed) {
       const failed = script.analysisError;
-      if (!failed && paused) {
+      if (paused && ctx.prioritizeAnalysis?.(script.scriptId)) {
         waitingAnalysis = { scriptId: script.scriptId, gen: pauseGen };
-        ctx.prioritizeAnalysis?.(script.scriptId);
-        setInfo("脚本 " + script.scriptId + " 的静态分析还没完成，已排到最前面；分析完成后自动解码当前断点，不用继续运行。");
+        setInfo("脚本 " + script.scriptId + " 的静态分析" + (failed ? "之前没完成（" + failed + "），已重新" : "还没完成，已") + "排到最前面；分析完成后自动解码当前断点，不用继续运行。");
       } else {
         setInfo("脚本 " + script.scriptId + " 还没有可用的静态分析结果" + (failed ? "（分析失败：" + failed + "）" : "") + "。");
       }
@@ -4221,6 +4220,7 @@ function mapRange(pairs, dir, s, e, toText, extendAt) {
   return { start: first, end, exact };
 }
 const MAX_QUEUE = 64;
+const QUEUE_FULL = `分析队列已满（上限 ${MAX_QUEUE}），该脚本未分析`;
 const TIMEOUT_MS = 10 * 60 * 1e3;
 const g = globalThis;
 function sourceVersion(source) {
@@ -4262,7 +4262,10 @@ class DecoderAnalysisClient {
   analyze(job, opts = {}) {
     if (this.disposed) return Promise.resolve({ kind: "error", error: "分析客户端已关闭" });
     const key = jobKey(job);
-    if (!opts.force && this.active.has(key)) return this.attachToActive(key);
+    if (!opts.force && this.active.has(key)) {
+      if (opts.priority) this.prioritize(job.scriptId);
+      return this.attachToActive(key);
+    }
     if (!opts.force) {
       const hit = this.cache.get(key);
       if (hit && hit.kind === "result") return Promise.resolve(hit);
@@ -4272,7 +4275,23 @@ class DecoderAnalysisClient {
       return Promise.resolve({ kind: "error", error: "分析 Worker 不可用" });
     }
     if (this.queue.length + (this.inflight ? 1 : 0) >= MAX_QUEUE) {
-      return Promise.resolve({ kind: "error", error: `分析队列已满（上限 ${MAX_QUEUE}），该脚本未分析` });
+      let evict = -1;
+      if (opts.priority) {
+        for (let i = this.queue.length - 1; i >= 0; i--) if (!this.queue[i].priority) {
+          evict = i;
+          break;
+        }
+      }
+      if (evict < 0) return Promise.resolve({ kind: "error", error: QUEUE_FULL });
+      const [out] = this.queue.splice(evict, 1);
+      out.done = true;
+      out.info.status = "canceled";
+      out.info.finishedAt = Date.now();
+      out.info.elapsedMs = 0;
+      out.info.error = QUEUE_FULL + "（让位给选中的脚本）";
+      this.active.delete(out.key);
+      this.publish(out, true);
+      out.resolve({ kind: "error", error: out.info.error });
     }
     return new Promise((resolve) => {
       const id = this.nextId++;
@@ -4290,9 +4309,11 @@ class DecoderAnalysisClient {
         },
         resolve,
         timer: 0,
-        done: false
+        done: false,
+        ...opts.priority ? { priority: true } : {}
       };
-      this.queue.push(p);
+      if (opts.priority) this.queue.unshift(p);
+      else this.queue.push(p);
       this.active.add(key);
       this.publish(p, true);
       this.pump();
@@ -4305,6 +4326,7 @@ class DecoderAnalysisClient {
   prioritize(scriptId) {
     const i = this.queue.findIndex((p) => p.job.scriptId === scriptId);
     if (i < 0) return false;
+    this.queue[i].priority = true;
     if (i > 0) {
       const [p] = this.queue.splice(i, 1);
       this.queue.unshift(p);
@@ -4517,6 +4539,14 @@ class DecoderAnalysisClient {
     };
   }
   /** 只读观测：队列状态，供测试与进度显示使用 */
+  /** 这个脚本正在 Worker 里分析 */
+  isRunning(scriptId) {
+    return !!this.inflight && this.inflight.job.scriptId === scriptId;
+  }
+  /** 队列还能收几个普通任务 */
+  room() {
+    return Math.max(0, MAX_QUEUE - this.queue.length - (this.inflight ? 1 : 0));
+  }
   stats() {
     return { queued: this.queue.length, inflight: this.inflight !== null, cached: this.cache.size, workerBroken: this.workerBroken };
   }
@@ -4532,8 +4562,33 @@ const analysisClient = new DecoderAnalysisClient({
   onTaskUpdate: (task) => {
     const prev = latestAnalysisTask.get(task.scriptId);
     if (!prev || task.requestId >= prev.requestId) latestAnalysisTask.set(task.scriptId, task);
+    if (task.status !== "queued" && task.status !== "running" && overflowWaiting.size) scheduleOverflowPump();
   }
 });
+const overflowWaiting = /* @__PURE__ */ new Map();
+let overflowTimer = 0;
+function scheduleOverflowPump() {
+  if (overflowTimer) return;
+  overflowTimer = window.setTimeout(() => {
+    overflowTimer = 0;
+    for (const [id, s] of Array.from(overflowWaiting)) {
+      if (analysisClient.room() <= 0) break;
+      overflowWaiting.delete(id);
+      if (discoveredScripts.get(id) !== s || s.analyzed) continue;
+      s.analysisError = void 0;
+      void analyzeAndMerge(s, false);
+    }
+  }, 0);
+}
+function bringAnalysisToFront(scriptId) {
+  if (analysisClient.prioritize(scriptId) || analysisClient.isRunning(scriptId)) return true;
+  const d = discoveredScripts.get(scriptId);
+  if (!d || d.analyzed || !d.source) return false;
+  overflowWaiting.delete(scriptId);
+  d.analysisError = void 0;
+  void analyzeAndMerge(d, false, true);
+  return true;
+}
 const scripts = [];
 let activeScript = null;
 async function getCacheKey() {
@@ -7271,17 +7326,16 @@ function handleScriptDiscovered(script) {
     updateDecoderStats();
     return;
   }
-  void analyzeAndMerge(script, false);
-  if (activeScript && activeScript.url === script.url) analysisClient.prioritize(script.scriptId);
+  void analyzeAndMerge(script, false, !!activeScript && activeScript.url === script.url);
 }
 function prioritizeActiveAnalysis() {
   if (!activeScript) return;
-  for (const d of discoveredScripts.values()) if (d.url === activeScript.url && !d.analyzed) analysisClient.prioritize(d.scriptId);
+  for (const d of discoveredScripts.values()) if (d.url === activeScript.url && !d.analyzed) bringAnalysisToFront(d.scriptId);
 }
-async function analyzeAndMerge(script, force) {
+async function analyzeAndMerge(script, force, priority = false) {
   const outcome = await analysisClient.analyze(
     { scriptId: script.scriptId, source: script.source, scriptUrl: script.url },
-    { force }
+    { force, priority }
   );
   if (discoveredScripts.get(script.scriptId) !== script) return;
   for (let i = allCandidates.length - 1; i >= 0; i--) {
@@ -7290,6 +7344,12 @@ async function analyzeAndMerge(script, force) {
   script.analyzed = false;
   if (outcome.kind === "error") {
     script.analysisError = outcome.error;
+    if (outcome.error.startsWith(QUEUE_FULL)) {
+      overflowWaiting.set(script.scriptId, script);
+      rtLog("info", `脚本 ${script.scriptId} 分析队列已满，空出位置后自动分析`);
+      updateDecoderStats();
+      return;
+    }
     rtLog("error", `脚本 ${script.scriptId} 分析失败: ${outcome.error}`);
     updateDecoderStats();
     return;
@@ -7543,7 +7603,7 @@ capMinConfEl.addEventListener("change", () => {
 });
 manualPanel = initManualPanel({
   tabId: inspectedTabId,
-  prioritizeAnalysis: (scriptId) => analysisClient.prioritize(scriptId),
+  prioritizeAnalysis: (scriptId) => bringAnalysisToFront(scriptId),
   getPort: () => rtPort,
   getScript: (id) => discoveredScripts.get(id),
   isRetired: (id) => retiredScriptIds.has(id),
@@ -7903,6 +7963,7 @@ function handleCaptureState(ev) {
     }
     if (ev.resetReason.startsWith("page") && !ev.active) {
       discoveredScripts.clear();
+      overflowWaiting.clear();
       allCandidates.length = 0;
       updateDecoderStats();
       renderDecoderList();

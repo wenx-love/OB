@@ -363,6 +363,7 @@ function handleScriptParsed(tabId: number, params: any): void {
     endLine: params.endLine || 0,
     endColumn: params.endColumn || 0,
     sourceMapURL: params.sourceMapURL,
+    ...(typeof params.length === 'number' ? { length: params.length } : {}),
   };
 
   emit(tabId, { type: 'debugger-event', event: { kind: 'script-parsed', info } });

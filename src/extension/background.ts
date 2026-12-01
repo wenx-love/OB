@@ -289,7 +289,11 @@ cdp.addEventListener((tabId, msg) => {
     // 2026-11-30 nhsa 实测：断点时每次在帧里求值都会产生一段几十字符的匿名脚本，原来每段都取源码、交给面板做静态分析，
     // 拖慢了逐个求值（每个约 0.7 秒）。没有 URL、只有一行、不到 500 个字符的脚本不可能是混淆解码器：记下但不取源码、不通知面板
     const info = msg.event.info;
-    const tiny = !!script && info.url === '' && info.endLine === info.startLine && info.endColumn - info.startColumn < 500;
+    // 2026-12-01 jianyu360：反调试每隔一会儿 Function("debugger") 生成一段 3、4 行的匿名脚本，原来只看「一行」放过了它们，
+    // 几千段排进分析队列把上限 64 占满，用户选中的脚本反而被拒。按 CDP 给的长度判断，不看行数
+    const tiny = !!script && info.url === '' && (typeof info.length === 'number'
+      ? info.length < 500
+      : info.endLine === info.startLine && info.endColumn - info.startColumn < 500);
     if (script && !tiny) {
       // 新脚本，自动获取源码
       cdp.getScriptSource(tabId, script.scriptId)

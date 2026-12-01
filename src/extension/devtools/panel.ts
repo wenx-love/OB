@@ -25,7 +25,7 @@ import { recordFieldObservations, observedConstantFields, fieldValueText, type F
 import type { LoadStability } from '../../core/restored-view.js';
 import { mapRange } from '../../core/pos-map.js';
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
-import { DecoderAnalysisClient, type AnalysisTaskInfo } from './decoder-analysis-client.js';
+import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { makeScope, type ScopeSummary } from '../debugger/capture-scope.js';
 
 interface Script {
@@ -58,8 +58,41 @@ const analysisClient = new DecoderAnalysisClient({
   onTaskUpdate: (task) => {
     const prev = latestAnalysisTask.get(task.scriptId);
     if (!prev || task.requestId >= prev.requestId) latestAnalysisTask.set(task.scriptId, task);
+    if (task.status !== 'queued' && task.status !== 'running' && overflowWaiting.size) scheduleOverflowPump();
   },
 });
+/**
+ * 2026-12-01 jianyu360：页面上的脚本超过队列上限（64）时，多出来的被拒（「分析队列已满」）后再也没人分析。
+ * 记在这里，按发现顺序，队列空出位置就重排
+ */
+const overflowWaiting = new Map<string, DiscoveredScript>();
+let overflowTimer = 0;
+function scheduleOverflowPump(): void {
+  if (overflowTimer) return;
+  overflowTimer = window.setTimeout(() => {
+    overflowTimer = 0;
+    for (const [id, s] of Array.from(overflowWaiting)) {
+      if (analysisClient.room() <= 0) break;
+      overflowWaiting.delete(id);
+      if (discoveredScripts.get(id) !== s || s.analyzed) continue;
+      s.analysisError = undefined;
+      void analyzeAndMerge(s, false);
+    }
+  }, 0);
+}
+/**
+ * 选中的、断点停在的脚本排到分析队列最前面：在排队就挪到队首；正在分析就等它；没在队列里（被拒、失败、还没提交）就重新提交为优先任务。
+ * 返回 true：已在分析或已排到最前面
+ */
+function bringAnalysisToFront(scriptId: string): boolean {
+  if (analysisClient.prioritize(scriptId) || analysisClient.isRunning(scriptId)) return true;
+  const d = discoveredScripts.get(scriptId);
+  if (!d || d.analyzed || !d.source) return false;
+  overflowWaiting.delete(scriptId);
+  d.analysisError = undefined;
+  void analyzeAndMerge(d, false, true);
+  return true;
+}
 
 const scripts: Script[] = [];
 let activeScript: Script | null = null;
@@ -3067,25 +3100,23 @@ function handleScriptDiscovered(script: DiscoveredScript): void {
     return;
   }
 
-  // 静态分析（Worker 线程；同一 scriptId 只分析一次）
-  void analyzeAndMerge(script, false);
-  // 选中的脚本排到分析队列最前面，不用等页面上其他脚本分析完
-  if (activeScript && activeScript.url === script.url) analysisClient.prioritize(script.scriptId);
+  // 静态分析（Worker 线程；同一 scriptId 只分析一次）；选中的脚本作为优先任务排到最前面（队列满也收下），不用等页面上其他脚本分析完
+  void analyzeAndMerge(script, false, !!activeScript && activeScript.url === script.url);
 }
 
 /** 2026-11-30：面板里选中的脚本优先分析（排在页面上其他脚本前面） */
 function prioritizeActiveAnalysis(): void {
   if (!activeScript) return;
-  for (const d of discoveredScripts.values()) if (d.url === activeScript.url && !d.analyzed) analysisClient.prioritize(d.scriptId);
+  for (const d of discoveredScripts.values()) if (d.url === activeScript.url && !d.analyzed) bringAnalysisToFront(d.scriptId);
 }
 
 /**
  * 取回分析结果并合并。结果回来时校验脚本身份，避免页面刷新后把旧结果写进新状态。
  */
-async function analyzeAndMerge(script: DiscoveredScript, force: boolean): Promise<void> {
+async function analyzeAndMerge(script: DiscoveredScript, force: boolean, priority = false): Promise<void> {
   const outcome = await analysisClient.analyze(
     { scriptId: script.scriptId, source: script.source as string, scriptUrl: script.url },
-    { force },
+    { force, priority },
   );
 
   // 陈旧结果：脚本已被重置或被替换，丢弃
@@ -3101,6 +3132,13 @@ async function analyzeAndMerge(script: DiscoveredScript, force: boolean): Promis
   if (outcome.kind === 'error') {
     // Worker 失败 / 超时 / 取消：显式失败，绝不标记为已分析
     script.analysisError = outcome.error;
+    // 队列满被拒：记下，空出位置后自动重排（不算真正失败）
+    if (outcome.error.startsWith(QUEUE_FULL)) {
+      overflowWaiting.set(script.scriptId, script);
+      rtLog('info', `脚本 ${script.scriptId} 分析队列已满，空出位置后自动分析`);
+      updateDecoderStats();
+      return;
+    }
     rtLog('error', `脚本 ${script.scriptId} 分析失败: ${outcome.error}`);
     updateDecoderStats();
     return;
@@ -3419,7 +3457,7 @@ capMinConfEl.addEventListener('change', () => {
 // 面板重新打开时同步引擎已有状态
 manualPanel = initManualPanel({
   tabId: inspectedTabId,
-  prioritizeAnalysis: (scriptId) => analysisClient.prioritize(scriptId),
+  prioritizeAnalysis: (scriptId) => bringAnalysisToFront(scriptId),
   getPort: () => rtPort,
   getScript: (id) => discoveredScripts.get(id),
   isRetired: (id) => retiredScriptIds.has(id),
@@ -3793,6 +3831,7 @@ function handleCaptureState(ev: Extract<DebuggerPanelMessage['event'], { kind: '
     // 页面刷新后 scriptId 变化，候选需重新发现；但捕获仍在进行时保留候选列表
     if (ev.resetReason.startsWith('page') && !ev.active) {
       discoveredScripts.clear();
+      overflowWaiting.clear();
       allCandidates.length = 0;
       updateDecoderStats();
       renderDecoderList();

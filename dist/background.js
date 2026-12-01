@@ -253,7 +253,8 @@ function handleScriptParsed(tabId, params) {
     startColumn: params.startColumn || 0,
     endLine: params.endLine || 0,
     endColumn: params.endColumn || 0,
-    sourceMapURL: params.sourceMapURL
+    sourceMapURL: params.sourceMapURL,
+    ...typeof params.length === "number" ? { length: params.length } : {}
   };
   emit(tabId, { type: "debugger-event", event: { kind: "script-parsed", info } });
 }
@@ -2343,7 +2344,7 @@ addEventListener((tabId, msg) => {
     const collector = getOrCreateCollector(tabId);
     const script = collector.addScript(msg.event.info);
     const info = msg.event.info;
-    const tiny = !!script && info.url === "" && info.endLine === info.startLine && info.endColumn - info.startColumn < 500;
+    const tiny = !!script && info.url === "" && (typeof info.length === "number" ? info.length < 500 : info.endLine === info.startLine && info.endColumn - info.startColumn < 500);
     if (script && !tiny) {
       getScriptSource(tabId, script.scriptId).then((source) => {
         collector.setScriptSource(script.scriptId, source);

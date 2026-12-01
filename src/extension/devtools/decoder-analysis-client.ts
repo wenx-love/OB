@@ -54,6 +54,8 @@ export interface AnalysisClientHooks {
 
 /** 队列上限：超出后新任务显式失败，不静默丢弃、不伪装成功 */
 const MAX_QUEUE = 64;
+/** 队列已满的错误文字（面板据此在空出位置后自动重排） */
+export const QUEUE_FULL = `分析队列已满（上限 ${MAX_QUEUE}），该脚本未分析`;
 /**
  * 超时是「挂死检测」而不是性能上限。
  * 实测 512 KB 脚本同步分析需约 145 s，因此阈值取得远高于它：只在 Worker 真的不再回应时触发。
@@ -86,6 +88,8 @@ interface Pending {
   resolve: (o: AnalysisOutcome) => void;
   timer: number;
   done: boolean;
+  /** 选中的、断点停在的脚本：排在队首，队列满时也收下 */
+  priority?: boolean;
 }
 
 export class DecoderAnalysisClient {
@@ -114,12 +118,15 @@ export class DecoderAnalysisClient {
    * 分析一个脚本。同一 scriptId 重复调用复用同一结果（force=true 时重新分析）。
    * 永远不 reject：结果与错误都通过 resolve 返回，调用方按显式分支处理。
    */
-  analyze(job: AnalysisJob, opts: { force?: boolean } = {}): Promise<AnalysisOutcome> {
+  analyze(job: AnalysisJob, opts: { force?: boolean; priority?: boolean } = {}): Promise<AnalysisOutcome> {
     if (this.disposed) return Promise.resolve({ kind: 'error', error: '分析客户端已关闭' });
 
     const key = jobKey(job);
     // 去重一：同一脚本+源码已在排队或执行中，挂到同一结果上
-    if (!opts.force && this.active.has(key)) return this.attachToActive(key);
+    if (!opts.force && this.active.has(key)) {
+      if (opts.priority) this.prioritize(job.scriptId);
+      return this.attachToActive(key);
+    }
     // 去重二：只复用成功结果；错误是可重试的，不能永久缓存
     if (!opts.force) {
       const hit = this.cache.get(key);
@@ -131,7 +138,19 @@ export class DecoderAnalysisClient {
       return Promise.resolve({ kind: 'error', error: '分析 Worker 不可用' });
     }
     if (this.queue.length + (this.inflight ? 1 : 0) >= MAX_QUEUE) {
-      return Promise.resolve({ kind: 'error', error: `分析队列已满（上限 ${MAX_QUEUE}），该脚本未分析` });
+      // 2026-12-01：优先任务不被拒——排在最后的一个普通任务让位（显式失败，调用方空出位置后重排）
+      let evict = -1;
+      if (opts.priority) for (let i = this.queue.length - 1; i >= 0; i--) if (!this.queue[i].priority) { evict = i; break; }
+      if (evict < 0) return Promise.resolve({ kind: 'error', error: QUEUE_FULL });
+      const [out] = this.queue.splice(evict, 1);
+      out.done = true;
+      out.info.status = 'canceled';
+      out.info.finishedAt = Date.now();
+      out.info.elapsedMs = 0;
+      out.info.error = QUEUE_FULL + '（让位给选中的脚本）';
+      this.active.delete(out.key);
+      this.publish(out, true);
+      out.resolve({ kind: 'error', error: out.info.error });
     }
 
     return new Promise<AnalysisOutcome>((resolve) => {
@@ -151,8 +170,10 @@ export class DecoderAnalysisClient {
         resolve,
         timer: 0,
         done: false,
+        ...(opts.priority ? { priority: true } : {}),
       };
-      this.queue.push(p);
+      if (opts.priority) this.queue.unshift(p);
+      else this.queue.push(p);
       this.active.add(key);
       this.publish(p, true);
       this.pump();
@@ -166,6 +187,7 @@ export class DecoderAnalysisClient {
   prioritize(scriptId: string): boolean {
     const i = this.queue.findIndex((p) => p.job.scriptId === scriptId);
     if (i < 0) return false;
+    this.queue[i].priority = true;
     if (i > 0) {
       const [p] = this.queue.splice(i, 1);
       this.queue.unshift(p);
@@ -372,6 +394,16 @@ export class DecoderAnalysisClient {
   }
 
   /** 只读观测：队列状态，供测试与进度显示使用 */
+  /** 这个脚本正在 Worker 里分析 */
+  isRunning(scriptId: string): boolean {
+    return !!this.inflight && this.inflight.job.scriptId === scriptId;
+  }
+
+  /** 队列还能收几个普通任务 */
+  room(): number {
+    return Math.max(0, MAX_QUEUE - this.queue.length - (this.inflight ? 1 : 0));
+  }
+
   stats(): { queued: number; inflight: boolean; cached: number; workerBroken: boolean } {
     return { queued: this.queue.length, inflight: this.inflight !== null, cached: this.cache.size, workerBroken: this.workerBroken };
   }

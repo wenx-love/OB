@@ -322,10 +322,10 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       // 2026-11-30 用户：「每次都要等 Decoder 跑完吗」。断点停在还没分析完的脚本里：把它排到分析队列最前面，
       // 记下这次暂停；分析完成时（onScriptAnalyzed）对同一次暂停补上自动解码，不用继续运行再命中一次
       const failed = script.analysisError;
-      if (!failed && paused) {
+      // 2026-12-01 jianyu360：分析曾被拒（队列已满）或失败的脚本，断点停在里面时也重新排到最前面（不再只显示失败）
+      if (paused && ctx.prioritizeAnalysis?.(script.scriptId)) {
         waitingAnalysis = { scriptId: script.scriptId, gen: pauseGen };
-        ctx.prioritizeAnalysis?.(script.scriptId);
-        setInfo('脚本 ' + script.scriptId + ' 的静态分析还没完成，已排到最前面；分析完成后自动解码当前断点，不用继续运行。');
+        setInfo('脚本 ' + script.scriptId + ' 的静态分析' + (failed ? '之前没完成（' + failed + '），已重新' : '还没完成，已') + '排到最前面；分析完成后自动解码当前断点，不用继续运行。');
       } else {
         setInfo('脚本 ' + script.scriptId + ' 还没有可用的静态分析结果' + (failed ? '（分析失败：' + failed + '）' : '') + '。');
       }
