@@ -923,6 +923,22 @@ function onCopy(e) {
     return;
   }
 }
+function paneSelection(pre) {
+  const st = states.get(pre);
+  if (!st || st.code === null || st.allSel) return null;
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+  const r = sel.getRangeAt(0);
+  if (!pre.contains(r.startContainer) || !pre.contains(r.endContainer)) return null;
+  const a = posFromDom(st, r.startContainer, r.startOffset);
+  const b = posFromDom(st, r.endContainer, r.endOffset);
+  if (!a || !b) return null;
+  const from = st.starts[a.line] + Math.min(a.col, lineLen(st, a.line));
+  const to = st.starts[b.line] + Math.min(b.col, lineLen(st, b.line));
+  if (to <= from) return null;
+  const ls = st.starts[a.line];
+  return { from: a, to: b, text: st.code.slice(from, to), code: st.code, fromLineText: st.code.slice(ls, ls + lineLen(st, a.line)), origins: st.origins };
+}
 function activeBraces() {
   if (!active) return null;
   const { st, open, close } = active;
@@ -2206,7 +2222,7 @@ function crossCheckSandbox(pairs) {
 }
 const clip = (s, n = 80) => s.length > n ? s.slice(0, n) + "…" : s;
 const range = (n) => n && n.start != null && n.end != null ? [n.start, n.end] : void 0;
-const compact = (n) => generate(n, { compact: true }).code;
+const compact$1 = (n) => generate(n, { compact: true }).code;
 const keyOf = (n) => n.type + ":" + n.start + ":" + n.end;
 function lineStarts(source) {
   const out = [0];
@@ -2421,7 +2437,7 @@ function routeReport(ast, source, pos, conditionTexts = /* @__PURE__ */ new Map(
           } else parts.push(e);
         };
         flat(top);
-        const texts = parts.map((x) => compact(x)).filter((x) => stableSince(testPath, x, n.start).length === 0);
+        const texts = parts.map((x) => compact$1(x)).filter((x) => stableSince(testPath, x, n.start).length === 0);
         if (texts.length) deciders = { op, texts };
       }
     }
@@ -2534,6 +2550,131 @@ function decideRoute(note, value, error, decider) {
   const dim = sure ? cases.slice(0, first).map((c) => c.range) : [];
   return { text: note.certainty === "structural" ? "断点在 case " + cases[idx].label + " 里" : pre + "进入了 case " + cases[idx].label + why, dim };
 }
+const MAX_TEXT = 4e3;
+const MAX_NODES = 5e4;
+const compact = (n) => generate(n, { compact: true, comments: false }).code;
+function parseSelection(text) {
+  const s = text.trim().replace(/[;,]+$/, "").trim();
+  if (!s || s.length > MAX_TEXT) return null;
+  try {
+    return libExports$1.parseExpression(s, { sourceType: "script", allowReturnOutsideFunction: true });
+  } catch {
+    return null;
+  }
+}
+function findNode(ast, req, type, want) {
+  let best = null;
+  let bestD = Infinity;
+  let budget = MAX_NODES;
+  traverse$1(ast, {
+    enter(p) {
+      const n = p.node;
+      if (n.start == null || n.end == null) return;
+      if (n.end <= req.windowStart || n.start >= req.windowEnd) {
+        p.skip();
+        return;
+      }
+      if (--budget < 0) {
+        p.stop();
+        return;
+      }
+      if (n.type !== type || n.start < req.windowStart || n.end > req.windowEnd) return;
+      if (compact(n) !== want) return;
+      const d = Math.abs(n.start - req.approxStart);
+      if (d < bestD) {
+        bestD = d;
+        best = p;
+      }
+    }
+  });
+  return best;
+}
+function scopeAt(ast, offset) {
+  let found = null;
+  traverse$1(ast, {
+    enter(p) {
+      const n = p.node;
+      if (n.start == null || n.end == null || offset < n.start || offset >= n.end) {
+        p.skip();
+        return;
+      }
+      if (p.isScopable() || p.isProgram()) found = p;
+    }
+  });
+  return found;
+}
+function planSelectionEval(ast, source, req, frames, decoded) {
+  const expr = parseSelection(req.text);
+  if (!expr) return { ok: false, reason: req.text.trim().length > MAX_TEXT ? "选中的太长了" : "选中的不是一个完整的表达式（例如少了括号，或选到了半个名字）" };
+  if (libExports.isAssignmentExpression(expr) || libExports.isUpdateExpression(expr) || libExports.isUnaryExpression(expr) && expr.operator === "delete") {
+    return { ok: false, reason: "选中的是赋值、自增或 delete，求值会改变页面状态，不求" };
+  }
+  const p = findNode(ast, req, expr.type, compact(expr));
+  if (!p) return { ok: false, reason: "在原文里没找到选中的这段（请选中一个完整的表达式）" };
+  const node = p.node;
+  const start = node.start;
+  const end = node.end;
+  const ids = [];
+  let usesThis = false;
+  const visit = (q) => {
+    if (q.isIdentifier() && q.isReferencedIdentifier()) ids.push(q);
+    if (q.isThisExpression() || q.isIdentifier({ name: "arguments" })) usesThis = true;
+  };
+  visit(p);
+  p.traverse({
+    enter(q) {
+      visit(q);
+    },
+    Function(q) {
+      if (!q.isArrowFunctionExpression()) {
+        q.traverse({ enter(r) {
+          if (r.isIdentifier() && r.isReferencedIdentifier() && r.node.name !== "arguments") ids.push(r);
+        } });
+        q.skip();
+      }
+    }
+  });
+  const outer = ids.filter((q) => {
+    const b = q.scope.getBinding(q.node.name);
+    return !(b && b.scope.block.start >= start && b.scope.block.end <= end);
+  });
+  const allGlobal = !usesThis && outer.every((q) => !q.scope.getBinding(q.node.name));
+  const exprFn = p.getFunctionParent();
+  let lastWhy = "";
+  for (const f of frames) {
+    if (f.offset === null) continue;
+    const S = scopeAt(ast, f.offset);
+    if (!S) continue;
+    const bad = outer.find((q) => S.scope.getBinding(q.node.name) !== q.scope.getBinding(q.node.name));
+    if (bad) {
+      lastWhy = "变量 " + bad.node.name + " 在暂停的帧里看不到（它属于此刻没在执行的函数，或被同名变量遮蔽）";
+      continue;
+    }
+    const frameFn = S.isFunction() ? S : S.getFunctionParent();
+    if (usesThis && (exprFn ? exprFn.node : null) !== (frameFn ? frameFn.node : null)) {
+      lastWhy = "用到了 this / arguments，只能在它所在的函数正暂停时求值";
+      continue;
+    }
+    return { ok: true, start, end, frameIndex: f.index, ...substitute(source, start, end, decoded) };
+  }
+  if (allGlobal && frames.length > 0) return { ok: true, start, end, frameIndex: frames[0].index, ...substitute(source, start, end, decoded) };
+  if (!frames.some((f) => f.offset !== null)) return { ok: false, reason: "暂停的调用栈里没有这个脚本的帧（断点停在别的脚本里）" };
+  return { ok: false, reason: lastWhy || "暂停的帧里看不到这段代码用到的变量" };
+}
+function substitute(source, start, end, decoded) {
+  const inside = decoded.filter((d) => d.start >= start && d.end <= end).sort((a, b) => a.start - b.start || b.end - a.end);
+  let out = "";
+  let at = start;
+  let n = 0;
+  for (const d of inside) {
+    if (d.start < at) continue;
+    out += source.slice(at, d.start) + "(" + d.text + ")";
+    at = d.end;
+    n++;
+  }
+  out += source.slice(at, end);
+  return { expression: "(" + out + ")", substituted: n };
+}
 const NL = String.fromCharCode(10);
 const MAX_ROUTE_NOTES = 40;
 const REQUEST_TIMEOUT_MS = 15e3;
@@ -2567,7 +2708,8 @@ function noopPanel() {
     onScriptAnalyzed() {
     },
     clearRecords() {
-    }
+    },
+    evaluateSelection: async () => null
   };
 }
 function errText(e) {
@@ -3349,9 +3491,10 @@ function initManualPanel(ctx) {
         let value = "";
         if (v.type === "string" && typeof v.value === "string") value = v.value;
         else if (v.type === "number" && typeof v.value === "number" && Number.isFinite(v.value)) value = String(v.value);
+        else if (v.type === "boolean" && typeof v.value === "boolean") value = String(v.value);
         const fields = s.objectFields?.[name];
         const fieldKinds = s.objectFieldKinds?.[name];
-        values.push({ scope: s.type, name, value, truncated: !!v.truncated, ...fields ? { fields } : {}, ...fieldKinds ? { fieldKinds } : {}, ...v.type === "string" || v.type === "number" ? { kind: v.type } : {} });
+        values.push({ scope: s.type, name, value, truncated: !!v.truncated, ...fields ? { fields } : {}, ...fieldKinds ? { fieldKinds } : {}, ...v.type === "string" || v.type === "number" || v.type === "boolean" ? { kind: v.type } : {} });
         if (!seen.has(name) && s.type !== "global" && s.type !== "script") {
           seen.add(name);
           shown.push({ name, text: inlineText(v) });
@@ -3525,6 +3668,60 @@ function initManualPanel(ctx) {
       driving = false;
     }
   }
+  const lineStartsCache = /* @__PURE__ */ new Map();
+  function offsetIn(key, source, pos) {
+    let starts = lineStartsCache.get(key);
+    if (!starts) {
+      starts = [0];
+      for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) starts.push(i + 1);
+      if (lineStartsCache.size > 8) lineStartsCache.clear();
+      lineStartsCache.set(key, starts);
+    }
+    const ls = starts[pos.lineNumber];
+    return ls === void 0 ? -1 : ls + pos.columnNumber;
+  }
+  let selAst = null;
+  async function evaluateSelection(target, req, decoded) {
+    if (!paused) return null;
+    let fr = frames;
+    if (fr.length === 0) {
+      try {
+        const r2 = await request({ type: "manual-capture-get-frames" }, "manual-capture-frames-response");
+        if (r2 && r2.data && r2.data.success) fr = r2.data.frames;
+      } catch {
+      }
+    }
+    if (!paused || fr.length === 0) return null;
+    let doc;
+    const framesAt = fr.map((f) => {
+      const sc = ctx.getScript(f.scriptId);
+      if (!sc || typeof sc.source !== "string" || sc.url !== target.url || sc.source !== target.source) return { index: f.index, offset: null };
+      doc ??= sc;
+      const o = offsetIn(sc.scriptId + ":" + sc.source.length, sc.source, scriptPos(f, sc));
+      return { index: f.index, offset: o >= 0 ? o : null };
+    });
+    let ast;
+    try {
+      if (doc) ast = astOf(doc);
+      else {
+        const key = target.url + ":" + target.source.length;
+        if (!selAst || selAst.key !== key) selAst = { key, ast: parseCode(target.source) };
+        ast = selAst.ast;
+      }
+    } catch {
+      return { ok: false, text: "脚本解析失败，不能求值" };
+    }
+    const plan = planSelectionEval(ast, target.source, req, framesAt, decoded);
+    if (!plan.ok) return { ok: false, text: plan.reason };
+    const frame = fr.find((f) => f.index === plan.frameIndex);
+    if (!frame) return null;
+    const where = "帧 #" + frame.index + " " + (frame.functionName || "(匿名函数)");
+    const r = await evalInFrame(frame, plan.expression);
+    if (r.success) return { ok: true, text: fmt(r.result), frame: where };
+    if (r.sideEffectBlocked) return { ok: false, text: "这段代码可能有副作用，V8 拒绝了只读求值（插件不会为了看值去执行有副作用的代码）", frame: where };
+    if (r.stalePause) return { ok: false, text: "暂停已经变了，请重新选中" };
+    return { ok: false, text: "求值出错：" + (r.error ?? "未知错误"), frame: where };
+  }
   function onPaused(info) {
     pauseGen++;
     paused = true;
@@ -3617,7 +3814,8 @@ function initManualPanel(ctx) {
     onRecord,
     getCaptures: () => Array.from(table.values()),
     onScriptAnalyzed,
-    clearRecords
+    clearRecords,
+    evaluateSelection
   };
 }
 const KEYWORDS = /* @__PURE__ */ new Set([
@@ -4468,7 +4666,7 @@ async function clearSiteCache() {
     s.recovered = void 0;
     s.transforms = void 0;
     s.stats = void 0;
-    for (const k of ["_recoveredOrigins", "_semanticRenames", "_conditionTexts", "_cryptoConstants"]) delete s[k];
+    for (const k of ["_recoveredOrigins", "_semanticRenames", "_conditionTexts", "_cryptoConstants", "_fixedBindings"]) delete s[k];
   }
   userPicked = false;
   if (activeScript) selectScript(activeScript);
@@ -4559,10 +4757,12 @@ async function refreshRestoredViewInner(script, seq, rt) {
   const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url) });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
+  decodedSpansOf.set(script, runtime.dry ? runtime.dry.candidates.filter((c) => c.scriptId === runtime.script.scriptId).map((c) => ({ start: c.start, end: c.end, text: c.replacement })) : []);
   script._recoveredOrigins = view.lineOrigins;
   script._semanticRenames = view.semanticRenames ?? [];
   script._conditionTexts = view.conditionTexts ?? {};
   script._cryptoConstants = view.cryptoConstants ?? [];
+  script._fixedBindings = view.fixedBindings ?? [];
   const usedAt = new Set(fixedUsed.map((f) => f.declStart));
   if (fixedValuesFor(script).some((f) => !usedAt.has(f.declStart))) scheduleSemanticRefresh(script.url);
   script.transforms = view.changes;
@@ -4892,14 +5092,20 @@ function scheduleSemanticRefresh(url) {
     for (const sc of scripts) if (sc.url === url && sc.recovered) runSemanticRefresh(sc);
   }, 150);
 }
+function fixedDeclsOf(script) {
+  const out = /* @__PURE__ */ new Set();
+  for (const c of script._cryptoConstants ?? []) out.add(c.declStart);
+  for (const d of script._fixedBindings ?? []) out.add(d);
+  return out;
+}
 function fixedValuesFor(script) {
   const m = constValuesByUrl.get(script.url);
-  const cs = script._cryptoConstants ?? [];
-  if (!m || !cs.length) return [];
+  const fixed = fixedDeclsOf(script);
+  if (!m || !fixed.size) return [];
   const out = [];
-  for (const c of cs) {
-    const v = m.get(c.declStart);
-    if (v && !v.truncated) out.push({ declStart: c.declStart, value: v.value, kind: v.kind });
+  for (const d of fixed) {
+    const v = m.get(d);
+    if (v && !v.truncated) out.push({ declStart: d, value: v.value, kind: v.kind });
   }
   return out;
 }
@@ -5230,6 +5436,140 @@ for (const pre of [codeOriginal, codeRecovered]) {
     constPop.style.left = Math.max(8, Math.min(e.clientX - 40, window.innerWidth - w - 8)) + "px";
     constPop.style.top = Math.max(8, rr.top - constPop.getBoundingClientRect().height - 6) + "px";
   });
+}
+const decodedSpansOf = /* @__PURE__ */ new WeakMap();
+const selTip = document.createElement("div");
+selTip.className = "sel-eval-tip";
+selTip.hidden = true;
+document.body.appendChild(selTip);
+let selPauseGen = 0;
+let selEval = null;
+let selEvalTimer = null;
+let selMouse = null;
+function leftSelectionRequest() {
+  const sc = activeScript;
+  if (!sc) return null;
+  const sel = paneSelection(codeOriginal);
+  if (!sel || sel.text.trim() === "" || sel.text.length > 4e3) return null;
+  const origins = sel.origins;
+  if (!Array.isArray(origins)) return null;
+  let req;
+  if (sel.code === sc.source) {
+    const a = (origins[sel.from.line] ?? -1) + sel.from.col;
+    const b = (origins[sel.to.line] ?? -1) + sel.to.col;
+    if (a < 0 || b < a) return null;
+    req = { text: sel.text, approxStart: a, windowStart: a, windowEnd: b };
+  } else {
+    let i = sel.from.line;
+    while (i >= 0 && !(origins[i] >= 0)) i--;
+    if (i < 0) return null;
+    let j = sel.to.line + 1;
+    while (j < origins.length && !(origins[j] >= 0)) j++;
+    const ws = origins[i];
+    const we = j < origins.length ? origins[j] : sc.source.length;
+    const before = sel.fromLineText.slice(0, sel.from.col).replace(/\s+/g, "").length;
+    req = { text: sel.text, approxStart: ws + before, windowStart: ws, windowEnd: Math.max(we, ws + 1) };
+  }
+  return { key: sc.url + "|" + selPauseGen + "|" + req.windowStart + "|" + req.approxStart + "|" + req.text, req };
+}
+function scheduleSelEval() {
+  if (selEvalTimer) clearTimeout(selEvalTimer);
+  selEvalTimer = setTimeout(() => {
+    selEvalTimer = null;
+    void runSelEval();
+  }, 120);
+}
+async function runSelEval() {
+  const sc = activeScript;
+  const r = leftSelectionRequest();
+  if (!sc || !r || !manualPanel) {
+    selEval = null;
+    selTip.hidden = true;
+    return;
+  }
+  if (selEval && selEval.key === r.key) {
+    showSelTip();
+    return;
+  }
+  const mine = { key: r.key, done: false, ok: false, text: "求值中…" };
+  selEval = mine;
+  showSelTip();
+  let res = null;
+  try {
+    res = await manualPanel.evaluateSelection({ url: sc.url, source: sc.source, scriptId: sc.scriptId }, r.req, decodedSpansOf.get(sc) ?? []);
+  } catch (e) {
+    res = { ok: false, text: "求值失败：" + String(e?.message ?? e) };
+  }
+  if (selEval !== mine) return;
+  if (!res) {
+    selEval = null;
+    selTip.hidden = true;
+    return;
+  }
+  mine.done = true;
+  mine.ok = res.ok;
+  mine.text = res.text;
+  mine.frame = res.frame;
+  showSelTip();
+}
+function mouseOnSelection(x, y) {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
+  const range2 = sel.getRangeAt(0);
+  if (!codeOriginal.contains(range2.commonAncestorContainer)) return false;
+  for (const rc of Array.from(range2.getClientRects())) if (x >= rc.left - 2 && x <= rc.right + 2 && y >= rc.top - 2 && y <= rc.bottom + 2) return true;
+  return false;
+}
+function showSelTip() {
+  const m = selMouse;
+  if (!selEval || !m || !mouseOnSelection(m.x, m.y)) {
+    selTip.hidden = true;
+    return;
+  }
+  const head = document.createElement("div");
+  head.className = "sel-eval-head";
+  head.textContent = selEval.done ? (selEval.ok ? "断点此刻的值" : "不能求值") + (selEval.frame ? "（" + selEval.frame + "）" : "") : "求值中…";
+  const body = document.createElement("div");
+  body.className = "sel-eval-body" + (selEval.done && !selEval.ok ? " sel-eval-err" : "");
+  const t = selEval.done ? selEval.text : "";
+  body.textContent = t.length > 600 ? t.slice(0, 600) + "…" : t;
+  selTip.replaceChildren(head, ...t ? [body] : []);
+  selTip.hidden = false;
+  const w = Math.min(window.innerWidth - 16, 560);
+  selTip.style.maxWidth = w + "px";
+  const tr = selTip.getBoundingClientRect();
+  selTip.style.left = Math.max(8, Math.min(m.x + 12, window.innerWidth - tr.width - 8)) + "px";
+  const below = m.y + 18;
+  selTip.style.top = (below + tr.height > window.innerHeight - 8 ? Math.max(8, m.y - tr.height - 10) : below) + "px";
+}
+codeOriginal.addEventListener("mouseup", () => scheduleSelEval());
+codeOriginal.addEventListener("keyup", (e) => {
+  if (e.shiftKey || e.key === "Shift") scheduleSelEval();
+});
+codeOriginal.addEventListener("mousemove", (e) => {
+  selMouse = { x: e.clientX, y: e.clientY };
+  if (selEval) showSelTip();
+});
+codeOriginal.addEventListener("mouseleave", () => {
+  selMouse = null;
+  selTip.hidden = true;
+});
+codeOriginal.addEventListener("scroll", () => {
+  selTip.hidden = true;
+}, { passive: true });
+document.addEventListener("selectionchange", () => {
+  if (!selEval) return;
+  const r = leftSelectionRequest();
+  if (!r || r.key !== selEval.key) {
+    selEval = null;
+    selTip.hidden = true;
+  }
+});
+function selEvalPauseChanged() {
+  selPauseGen++;
+  selEval = null;
+  selTip.hidden = true;
+  if (paneSelection(codeOriginal)) scheduleSelEval();
 }
 function clearPauseRows() {
   for (const pre of [codeOriginal, codeRecovered]) {
@@ -6001,6 +6341,7 @@ function handleDebuggerEvent(msg) {
       rtIsPaused = true;
       updateRtPauseUI(ev.info);
       manualPanel?.onPaused(ev.info);
+      selEvalPauseChanged();
       break;
     }
     case "resumed": {
@@ -6015,6 +6356,7 @@ function handleDebuggerEvent(msg) {
       updateRtStatusUI();
       rtLog("event", "▶ 执行已恢复");
       manualPanel?.onResumed();
+      selEvalPauseChanged();
       break;
     }
     case "script-parsed": {
@@ -6482,8 +6824,8 @@ manualPanel = initManualPanel({
       m = /* @__PURE__ */ new Map();
       constValuesByUrl.set(url, m);
     }
-    const sc = scripts.find((x) => x.url === url && x._cryptoConstants);
-    const fixedAt = new Set((sc?._cryptoConstants ?? []).map((c) => c.declStart));
+    const sc = scripts.find((x) => x.url === url && (x._cryptoConstants || x._fixedBindings));
+    const fixedAt = sc ? fixedDeclsOf(sc) : /* @__PURE__ */ new Set();
     let fresh = false;
     for (const v of list) {
       if (fixedAt.has(v.declStart) && !v.truncated && m.get(v.declStart)?.value !== v.value) fresh = true;

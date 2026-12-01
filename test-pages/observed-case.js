@@ -1,7 +1,8 @@
 (function () {
-  var n = 0;
+  var n = 0, _0x2e25c3 = location.protocol === 'never:', _0x33c494 = 2;
   var dispatch = function (_0x37c213) {
     var full = _0x37c213.baseURL + _0x37c213.url;
+    if (!_0x2e25c3 && _0x33c494 != 0) { full = full + ''; }
     window.__last = [full, _0x37c213.method, _0x37c213.token, _0x37c213.timeout];
     return full;
   };

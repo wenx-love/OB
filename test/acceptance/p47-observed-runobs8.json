@@ -1,0 +1,194 @@
+{
+  "runNo": "obs8",
+  "checks": [
+    {
+      "name": "点「还原」后右栏有代码",
+      "pass": true,
+      "actual": 25
+    },
+    {
+      "name": "第 1 次命中断点",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "fn": "dispatch"
+      }
+    },
+    {
+      "name": "第 1 次命中后右栏：baseURL、method 直接换成值，函数开头有注释",
+      "pass": true,
+      "actual": [
+        "    // 断点读到的值，已直接替换：config.baseURL = \"https://api.example.cn/ebus/fuwu/api\"、config.method = \"post\"、config.timeout = 30000、config.token = \"TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT…\"",
+        "    var full = \"https://api.example.cn/ebus/fuwu/api/nthl/api/q1\";",
+        "    window.__last = [full, \"post\", \"TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT\", 30000];",
+        "        baseURL: 'https://api.example.cn/ebus/fuwu/api',",
+        "        method: n >= 3 ? 'get' : 'post',"
+      ]
+    },
+    {
+      "name": "120 个字符的 token 在右栏收起成省略号（DOM 里文本完整）",
+      "pass": true,
+      "actual": {
+        "text": 121,
+        "clipped": true,
+        "width": 457
+      }
+    },
+    {
+      "name": "IIFE 里只赋值一次的变量换成值，if (!_0x2e25c3 && _0x33c494 != 0) 折成 if (true)",
+      "pass": true,
+      "actual": [
+        "    if (true) {",
+        "    if (e.target && e.target.id === 'go') {"
+      ]
+    },
+    {
+      "name": "左栏选中「!_0x2e25c3 && _0x33c494 != 0」后鼠标停在上面显示值",
+      "pass": true,
+      "actual": {
+        "at": {
+          "x": 98,
+          "y": 166
+        },
+        "tip": {
+          "head": "断点此刻的值（帧 #0 dispatch）",
+          "body": "true"
+        }
+      }
+    },
+    {
+      "name": "左栏选中「_0x37c213.baseURL + _0x37c213.url」后鼠标停在上面显示值",
+      "pass": true,
+      "actual": {
+        "at": {
+          "x": 151,
+          "y": 150
+        },
+        "tip": {
+          "head": "断点此刻的值（帧 #0 dispatch）",
+          "body": "\"https://api.example.cn/ebus/fuwu/api/nthl/api/q1\""
+        }
+      }
+    },
+    {
+      "name": "第 2 次命中断点",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "fn": "dispatch"
+      }
+    },
+    {
+      "name": "第 3 次命中断点",
+      "pass": true,
+      "actual": {
+        "paused": true,
+        "fn": "dispatch"
+      }
+    },
+    {
+      "name": "第 3 次 method 变成 get：method 撤回成读取，baseURL 仍直接替换",
+      "pass": true,
+      "actual": [
+        "    // 断点读到的值，已直接替换：config.baseURL = \"https://api.example.cn/ebus/fuwu/api\"、config.timeout = 30000、config.token = \"TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT…\"（以后读到不同的值会自动撤回）",
+        "    var full = \"https://api.example.cn/ebus/fuwu/api\" + config.url;",
+        "    window.__last = [full, config.method, \"TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT\", 30000];",
+        "        baseURL: 'https://api.example.cn/ebus/fuwu/api',",
+        "        method: n >= 3 ? 'get' : 'post',"
+      ]
+    }
+  ],
+  "steps": {
+    "bp": {
+      "ok": true
+    },
+    "right1": [
+      "(function () {",
+      "  var n = 0,",
+      "    val = location.protocol === 'never:',",
+      "    num = 2;",
+      "  var dispatch = function (config) {",
+      "    // 断点读到的值，已直接替换：config.baseURL = \"https://api.example.cn/ebus/fuwu/api\"、config.method = \"post\"、config.timeout = 30000、config.token = \"TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT…\"、config.url = \"/nthl/api/q1\"（以后读到不同的值会自动撤回）",
+      "    var full = \"https://api.example.cn/ebus/fuwu/api/nthl/api/q1\";",
+      "    if (true) {",
+      "      full = full + '';",
+      "    }",
+      "    window.__last = [full, \"post\", \"TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT\", 30000];",
+      "    return full;",
+      "  };",
+      "  document.addEventListener('click', function (e) {",
+      "    if (e.target && e.target.id === 'go') {",
+      "      n++;",
+      "      dispatch({",
+      "        baseURL: 'https://api.example.cn/ebus/fuwu/api',",
+      "        url: '/nthl/api/q' + n,",
+      "        method: n >= 3 ? 'get' : 'post',",
+      "        token: 'T'.repeat(120),",
+      "        timeout: 30000",
+      "      });",
+      "    }",
+      "  });",
+      "})();"
+    ],
+    "long": {
+      "text": 121,
+      "clipped": true,
+      "width": 457
+    },
+    "right3": [
+      "(function () {",
+      "  var n = 0,",
+      "    val = location.protocol === 'never:',",
+      "    num = 2;",
+      "  var dispatch = function (config) {",
+      "    // 断点读到的值，已直接替换：config.baseURL = \"https://api.example.cn/ebus/fuwu/api\"、config.timeout = 30000、config.token = \"TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT…\"（以后读到不同的值会自动撤回）",
+      "    var full = \"https://api.example.cn/ebus/fuwu/api\" + config.url;",
+      "    if (true) {",
+      "      full = full + '';",
+      "    }",
+      "    window.__last = [full, config.method, \"TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT\", 30000];",
+      "    return full;",
+      "  };",
+      "  document.addEventListener('click', function (e) {",
+      "    if (e.target && e.target.id === 'go') {",
+      "      n++;",
+      "      dispatch({",
+      "        baseURL: 'https://api.example.cn/ebus/fuwu/api',",
+      "        url: '/nthl/api/q' + n,",
+      "        method: n >= 3 ? 'get' : 'post',",
+      "        token: 'T'.repeat(120),",
+      "        timeout: 30000",
+      "      });",
+      "    }",
+      "  });",
+      "})();"
+    ],
+    "log": [
+      "08:07:13按请求证据更新了右栏：3 个变量改了名（26ms）",
+      "08:07:13脚本已解析: [26] (inline)",
+      "08:07:13脚本已解析: [27] (inline)",
+      "08:07:14脚本已解析: [28] (inline)",
+      "08:07:15▶ 执行已恢复",
+      "08:07:16已暂停 (other)",
+      "08:07:16⏸ 已暂停 (other)",
+      "08:07:16  ▶ dispatch @ script:9 L4:C25",
+      "08:07:16    (anonymous) @ script:9 L10:C49",
+      "08:07:16字段值：_0x37c213.url 这次读到的值与之前不同，撤回替换，右栏恢复成读取",
+      "08:07:16变量语义命名：断点处 1 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名）",
+      "08:07:16脚本已解析: [32] (inline)",
+      "08:07:16按请求证据更新了右栏：3 个变量改了名（37ms）",
+      "08:07:17脚本已解析: [33] (inline)",
+      "08:07:18▶ 执行已恢复",
+      "08:07:19已暂停 (other)",
+      "08:07:19⏸ 已暂停 (other)",
+      "08:07:19  ▶ dispatch @ script:9 L4:C25",
+      "08:07:19    (anonymous) @ script:9 L10:C49",
+      "08:07:19字段值：_0x37c213.method 这次读到的值与之前不同，撤回替换，右栏恢复成读取",
+      "08:07:19变量语义命名：断点处 1 个变量的值留作对照（页面发出的请求里有字段与它们的值相同时，右栏把变量改成字段名）",
+      "08:07:19脚本已解析: [35] (inline)",
+      "08:07:19按请求证据更新了右栏：3 个变量改了名（21ms）",
+      "08:07:20脚本已解析: [36] (inline)",
+      "08:07:21▶ 执行已恢复"
+    ]
+  }
+}

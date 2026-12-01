@@ -63,13 +63,14 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
  */
 export function isFixedBinding(b: Binding): boolean {
   if (!b.constant || b.kind === 'param' || b.scope.path.isProgram()) return false;
-  if (evalMayWrite(b.scope.block, b.identifier.name)) return false;
   const fn = b.scope.getFunctionParent()?.path;
   if (!fn) return false;
+  // 先看是不是只执行一次的 IIFE（便宜），再扫 eval（2026-12-01：还原视图对每个变量都要问一遍，顺序调换，结果不变）
   const p = fn.parentPath;
-  if (p?.isCallExpression() && p.node.callee === fn.node) return true;
-  if (p?.isMemberExpression() && p.node.object === fn.node && t.isIdentifier(p.node.property) && ['call', 'apply'].includes(p.node.property.name) && p.parentPath?.isCallExpression() && p.parentPath.node.callee === p.node) return true;
-  return false;
+  const iife = (p?.isCallExpression() && p.node.callee === fn.node)
+    || (p?.isMemberExpression() && p.node.object === fn.node && t.isIdentifier(p.node.property) && ['call', 'apply'].includes(p.node.property.name) && p.parentPath?.isCallExpression() && p.parentPath.node.callee === p.node);
+  if (!iife) return false;
+  return !evalMayWrite(b.scope.block, b.identifier.name);
 }
 
 /**

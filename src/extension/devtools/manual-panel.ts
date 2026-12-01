@@ -16,6 +16,7 @@ import { planSandboxProgram, buildSandboxEval, crossCheckSandbox, MIN_CROSS_CHEC
 import { listEvalDecoderCalls, type EvalArgEvidence } from '../../core/eval-annotate.js';
 import { resolvePauseBindings, informative, structuralNamesAt, pausedFunctionRange, type PauseValue, type ResolvedPauseValue, type StructuralItem } from '../../core/semantic-names.js';
 import { routeReport, decideRoute, decides } from '../../core/branch-route.js';
+import { planSelectionEval, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
 import type { DecoderCapture, RuntimeValue } from '../debugger/capture-engine.js';
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo } from '../debugger/manual-capture.js';
 import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js';
@@ -66,7 +67,7 @@ export interface ManualPanelContext {
   /** Phase 6：断点所在函数这一次调用走了哪些分支（行尾说明 + 确定没走、可以变暗的原文区间）；继续运行时由 clearPause 清除 */
   showBranches?(url: string, info: { notes: { start: number; text: string }[]; dims: [number, number][] }): void;
   /** 断点处读到的变量值（已对到原文声明）：面板据此显示加密相关的定值（整个页面期间保留） */
-  setConstValues?(url: string, values: { declStart: number; value: string; kind: 'string' | 'number'; truncated: boolean }[]): void;
+  setConstValues?(url: string, values: { declStart: number; value: string; kind: 'string' | 'number' | 'boolean'; truncated: boolean }[]): void;
   /** Phase 6：还原视图给出的分支条件还原写法（键：节点类型:原文起点:原文终点） */
   getConditionTexts?(url: string): Map<string, string>;
   /** 断点停在还没分析完的脚本里：把它排到分析队列最前面（返回 false 表示它不在队列里） */
@@ -86,6 +87,11 @@ export interface ManualPanel {
   onScriptAnalyzed(scriptId: string): void;
   /** 设置页「清理这个网站的缓存」：清掉手动断点取得的值（不改变当前的暂停状态） */
   clearRecords(): void;
+  /**
+   * 左栏选中的表达式：在暂停帧里只读求值（见 selection-eval.ts；2026-12-01 用户：选中后鼠标悬停显示值）。
+   * 没有暂停时返回 null（不显示）；decoded 为右栏用的已验证替换（原文偏移 → 值的写法）
+   */
+  evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string } | null>;
 }
 
 interface CallSiteChoice {
@@ -120,6 +126,7 @@ function noopPanel(): ManualPanel {
     getCaptures: () => [],
     onScriptAnalyzed() {},
     clearRecords() {},
+    evaluateSelection: async () => null,
   };
 }
 
@@ -943,9 +950,11 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         let value = '';
         if (v.type === 'string' && typeof v.value === 'string') value = v.value;
         else if (v.type === 'number' && typeof v.value === 'number' && Number.isFinite(v.value)) value = String(v.value);
+        // 2026-12-01：布尔也交给定值（qccqcc 的 _0x2e25c3 = false）；太短，不参与按值对照请求
+        else if (v.type === 'boolean' && typeof v.value === 'boolean') value = String(v.value);
         const fields = s.objectFields?.[name];
         const fieldKinds = s.objectFieldKinds?.[name];
-        values.push({ scope: s.type, name, value, truncated: !!(v as any).truncated, ...(fields ? { fields } : {}), ...(fieldKinds ? { fieldKinds } : {}), ...(v.type === 'string' || v.type === 'number' ? { kind: v.type as 'string' | 'number' } : {}) });
+        values.push({ scope: s.type, name, value, truncated: !!(v as any).truncated, ...(fields ? { fields } : {}), ...(fieldKinds ? { fieldKinds } : {}), ...(v.type === 'string' || v.type === 'number' || v.type === 'boolean' ? { kind: v.type as 'string' | 'number' | 'boolean' } : {}) });
         if (!seen.has(name) && s.type !== 'global' && s.type !== 'script') {
           seen.add(name);
           shown.push({ name, text: inlineText(v) });
@@ -1121,6 +1130,63 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     }
   }
 
+  // ── 左栏选中表达式求值（2026-12-01） ──
+  const lineStartsCache = new Map<string, number[]>();
+  function offsetIn(key: string, source: string, pos: CdpPosition): number {
+    let starts = lineStartsCache.get(key);
+    if (!starts) {
+      starts = [0];
+      for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) starts.push(i + 1);
+      if (lineStartsCache.size > 8) lineStartsCache.clear();
+      lineStartsCache.set(key, starts);
+    }
+    const ls = starts[pos.lineNumber];
+    return ls === undefined ? -1 : ls + pos.columnNumber;
+  }
+  let selAst: { key: string; ast: ReturnType<typeof parseCode> } | null = null;
+
+  async function evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string } | null> {
+    if (!paused) return null;
+    let fr = frames;
+    if (fr.length === 0) {
+      try {
+        const r = await request({ type: 'manual-capture-get-frames' }, 'manual-capture-frames-response');
+        if (r && r.data && r.data.success) fr = r.data.frames as ManualFrameInfo[];
+      } catch { /* 读不到调用栈就不显示 */ }
+    }
+    if (!paused || fr.length === 0) return null;
+    // 这个脚本：调用栈里 URL 与源码都和左栏相同的帧
+    let doc: DiscoveredScript | undefined;
+    const framesAt: FrameAt[] = fr.map((f) => {
+      const sc = ctx.getScript(f.scriptId);
+      if (!sc || typeof sc.source !== 'string' || sc.url !== target.url || sc.source !== target.source) return { index: f.index, offset: null };
+      doc ??= sc;
+      const o = offsetIn(sc.scriptId + ':' + sc.source.length, sc.source, scriptPos(f, sc));
+      return { index: f.index, offset: o >= 0 ? o : null };
+    });
+    let ast: ReturnType<typeof parseCode>;
+    try {
+      if (doc) ast = astOf(doc);
+      else {
+        const key = target.url + ':' + target.source.length;
+        if (!selAst || selAst.key !== key) selAst = { key, ast: parseCode(target.source) };
+        ast = selAst.ast;
+      }
+    } catch {
+      return { ok: false, text: '脚本解析失败，不能求值' };
+    }
+    const plan = planSelectionEval(ast, target.source, req, framesAt, decoded);
+    if (!plan.ok) return { ok: false, text: plan.reason };
+    const frame = fr.find((f) => f.index === plan.frameIndex);
+    if (!frame) return null;
+    const where = '帧 #' + frame.index + ' ' + (frame.functionName || '(匿名函数)');
+    const r = await evalInFrame(frame, plan.expression);
+    if (r.success) return { ok: true, text: fmt(r.result), frame: where };
+    if (r.sideEffectBlocked) return { ok: false, text: '这段代码可能有副作用，V8 拒绝了只读求值（插件不会为了看值去执行有副作用的代码）', frame: where };
+    if ((r as any).stalePause) return { ok: false, text: '暂停已经变了，请重新选中' };
+    return { ok: false, text: '求值出错：' + (r.error ?? '未知错误'), frame: where };
+  }
+
   function onPaused(info: DebuggerPausedInfo): void {
     pauseGen++;
     paused = true;
@@ -1215,5 +1281,6 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     getCaptures: () => Array.from(table.values()),
     onScriptAnalyzed,
     clearRecords,
+    evaluateSelection,
   };
 }

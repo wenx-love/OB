@@ -1998,19 +1998,19 @@ function inlineReadOnlyObjects(ast) {
       return c?.isCallExpression() && c.node.callee === m.node ? c : m;
     };
     const refs = work.map((r) => ({ r, d: depth(target(r)) })).sort((a, b) => b.d - a.d).map((x) => x.r);
-    const attached = (p) => {
+    const attached2 = (p) => {
       const c = p.container;
       return !!c && (Array.isArray(c) ? c[p.key] === p.node : c[p.key] === p.node);
     };
     for (const r of refs) {
       const m = r.parentPath;
-      if (!m.node || m.node.object !== r.node || !attached(m)) continue;
+      if (!m.node || m.node.object !== r.node || !attached2(m)) continue;
       const key = staticKey(m.node);
       const entry = info.props.get(key);
       const call = m.parentPath;
       if (call?.isCallExpression() && call.node.callee === m.node) {
         const spec = proxySpecOf(entry.value, declPath.scope);
-        if (!spec || call.node.optional || !attached(call)) continue;
+        if (!spec || call.node.optional || !attached2(call)) continue;
         const args = call.node.arguments;
         if (args.length !== spec.params.length || !args.every((a) => libExports.isExpression(a))) continue;
         const argPaths = call.get("arguments");
@@ -2054,13 +2054,12 @@ function globalRoot(p, name) {
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 function isFixedBinding(b) {
   if (!b.constant || b.kind === "param" || b.scope.path.isProgram()) return false;
-  if (evalMayWrite(b.scope.block, b.identifier.name)) return false;
   const fn = b.scope.getFunctionParent()?.path;
   if (!fn) return false;
   const p = fn.parentPath;
-  if (p?.isCallExpression() && p.node.callee === fn.node) return true;
-  if (p?.isMemberExpression() && p.node.object === fn.node && libExports.isIdentifier(p.node.property) && ["call", "apply"].includes(p.node.property.name) && p.parentPath?.isCallExpression() && p.parentPath.node.callee === p.node) return true;
-  return false;
+  const iife = p?.isCallExpression() && p.node.callee === fn.node || p?.isMemberExpression() && p.node.object === fn.node && libExports.isIdentifier(p.node.property) && ["call", "apply"].includes(p.node.property.name) && p.parentPath?.isCallExpression() && p.parentPath.node.callee === p.node;
+  if (!iife) return false;
+  return !evalMayWrite(b.scope.block, b.identifier.name);
 }
 const evalScanCache = /* @__PURE__ */ new WeakMap();
 function evalMayWrite(block, name) {
@@ -2528,6 +2527,135 @@ function applyReadableNames(ast) {
   }
   return out;
 }
+function literalValue(n) {
+  if (!n) return null;
+  if (libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n)) return { v: n.value };
+  if (libExports.isNullLiteral(n)) return { v: null };
+  if (libExports.isUnaryExpression(n, { operator: "-" }) && libExports.isNumericLiteral(n.argument)) return { v: -n.argument.value };
+  return null;
+}
+function toNode(v) {
+  if (typeof v === "string") return libExports.stringLiteral(v);
+  if (typeof v === "boolean") return libExports.booleanLiteral(v);
+  if (v === null) return libExports.nullLiteral();
+  if (typeof v === "number" && Number.isFinite(v) && !Object.is(v, -0)) return libExports.valueToNode(v);
+  return null;
+}
+function unary(op, a) {
+  switch (op) {
+    case "!":
+      return { v: !a };
+    case "-":
+      return { v: -a };
+    case "+":
+      return { v: +a };
+    case "~":
+      return { v: ~a };
+    case "typeof":
+      return { v: typeof a };
+    default:
+      return null;
+  }
+}
+function binary(op, a, b) {
+  switch (op) {
+    case "==":
+      return { v: a == b };
+    case "!=":
+      return { v: a != b };
+    case "===":
+      return { v: a === b };
+    case "!==":
+      return { v: a !== b };
+    case "<":
+      return { v: a < b };
+    case "<=":
+      return { v: a <= b };
+    case ">":
+      return { v: a > b };
+    case ">=":
+      return { v: a >= b };
+    case "+":
+      return { v: a + b };
+    case "-":
+      return { v: a - b };
+    case "*":
+      return { v: a * b };
+    case "/":
+      return { v: a / b };
+    case "%":
+      return { v: a % b };
+    case "&":
+      return { v: a & b };
+    case "|":
+      return { v: a | b };
+    case "^":
+      return { v: a ^ b };
+    case "<<":
+      return { v: a << b };
+    case ">>":
+      return { v: a >> b };
+    case ">>>":
+      return { v: a >>> b };
+    default:
+      return null;
+  }
+}
+function attached(p) {
+  for (let q = p; q && q.parentPath; q = q.parentPath) {
+    const c = q.container;
+    const cur = Array.isArray(c) ? c[q.key] : c?.[q.key];
+    if (cur !== q.node) return false;
+  }
+  return true;
+}
+function foldAround(p, gen) {
+  if (!attached(p)) return null;
+  const chain = [];
+  for (let q = p.parentPath; q && chain.length < 24 && (q.isUnaryExpression() || q.isBinaryExpression() || q.isLogicalExpression()); q = q.parentPath) {
+    chain.push({ start: typeof q.node.start === "number" ? q.node.start : null, text: gen(q.node) });
+  }
+  let cur = p;
+  let depth = 0;
+  for (; ; ) {
+    const par = cur.parentPath;
+    if (!par) break;
+    const pn = par.node;
+    let next = null;
+    if (par.isUnaryExpression() && pn.argument === cur.node) {
+      const a = literalValue(pn.argument);
+      if (pn.operator === "-" && libExports.isNumericLiteral(pn.argument)) break;
+      const r = a ? unary(pn.operator, a.v) : null;
+      next = r ? toNode(r.v) : null;
+    } else if (par.isBinaryExpression()) {
+      const a = literalValue(pn.left);
+      const b = literalValue(pn.right);
+      const r = a && b ? binary(pn.operator, a.v, b.v) : null;
+      next = r ? toNode(r.v) : null;
+    } else if (par.isLogicalExpression() && pn.left === cur.node) {
+      const a = literalValue(pn.left);
+      if (a) {
+        const pickLeft = pn.operator === "&&" ? !a.v : pn.operator === "||" ? !!a.v : a.v !== null && a.v !== void 0;
+        next = pickLeft ? pn.left : pn.right;
+      }
+    } else if (par.isLogicalExpression() && pn.right === cur.node) {
+      const a = literalValue(pn.left);
+      const b = literalValue(pn.right);
+      if (a && b) {
+        const pickLeft = pn.operator === "&&" ? !a.v : pn.operator === "||" ? !!a.v : a.v !== null && a.v !== void 0;
+        next = pickLeft ? pn.left : pn.right;
+      }
+    }
+    if (!next) break;
+    depth++;
+    const [np] = par.replaceWith(next);
+    cur = np;
+    if (!literalValue(cur.node)) break;
+  }
+  if (depth === 0) return null;
+  const top = chain[Math.min(depth, chain.length) - 1];
+  return { start: top ? top.start : null, before: top ? top.text : "", after: gen(cur.node) };
+}
 const EXCLUDED_RULES = [
   { rule: "string-decoder", reason: "按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数" },
   { rule: "inline-proxy", reason: "代理函数内联改变调用形态，无法逐位置证明与原调用等价" },
@@ -2667,6 +2795,22 @@ async function buildRestoredView(script, dry, opts = {}) {
     apiItems = [];
   }
   const fixedApplied = [];
+  const replacedLiterals = [];
+  const foldReplaced = () => {
+    const recs = [];
+    for (const np of replacedLiterals.splice(0)) {
+      const rec2 = foldAround(np, (n) => generate(n, { compact: false, comments: false }).code);
+      if (!rec2) continue;
+      const prev = recs.find((x) => x.after === rec2.before);
+      if (prev) prev.after = rec2.after;
+      else recs.push(rec2);
+    }
+    for (const rec2 of recs) {
+      const o = rec2.start === null ? null : mapStart(rec2.start);
+      const pos = o && o.exact ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
+      changes.push({ kind: "static", rule: "constant-fold", line: pos.line, column: pos.column, exact: !!(o && o.exact), original: rec2.before, replaced: "代入断点读到的定值后化简为 " + rec2.after });
+    }
+  };
   if (opts.fixedValues && opts.fixedValues.length) {
     const want = /* @__PURE__ */ new Map();
     for (const f of opts.fixedValues) want.set(f.declStart, f);
@@ -2691,7 +2835,7 @@ async function buildRestoredView(script, dry, opts = {}) {
               return !!holder && typeof holder.key === "number" && holder.key > declStmt.key;
             };
             let count = 0;
-            const literal = () => f.kind === "number" ? libExports.valueToNode(Number(f.value)) : libExports.stringLiteral(f.value);
+            const literal = () => f.kind === "number" ? libExports.valueToNode(Number(f.value)) : f.kind === "boolean" ? libExports.booleanLiteral(f.value === "true") : libExports.stringLiteral(f.value);
             for (const r of b.referencePaths) {
               const rn = r.node;
               if (r.parentPath?.isUnaryExpression({ operator: "typeof" }) || typeof rn.start !== "number") continue;
@@ -2703,19 +2847,39 @@ async function buildRestoredView(script, dry, opts = {}) {
                 safe = !top.isFunctionDeclaration() && afterDecl(top);
               } else safe = afterDecl(r) && !r.findParent((x) => x.isLoop() && x.node.start < declEnd);
               if (!safe) continue;
-              r.replaceWith(literal());
+              const [np] = r.replaceWith(literal());
+              if (np) replacedLiterals.push(np);
               count++;
             }
             if (count) fixedApplied.push({ declStart: o.offset, name: b.identifier.name, count });
           }
         }
       });
+      foldReplaced();
       for (const a of fixedApplied) {
         const pos = toLineCol(origLines, a.declStart);
         changes.push({ kind: "runtime", rule: "fixed-value", line: pos.line, column: pos.column, exact: true, original: a.name, replaced: "定值（断点时读到），" + a.count + " 处读取换成了值" });
       }
     }
   }
+  const fixedBindings = [];
+  traverse$3(ast, {
+    Scope(q) {
+      for (const b of Object.values(q.scope.bindings)) {
+        const st = b.identifier.start;
+        if (typeof st !== "number" || b.kind === "param") continue;
+        let fixed = false;
+        try {
+          fixed = isFixedBinding(b);
+        } catch {
+          fixed = false;
+        }
+        if (!fixed) continue;
+        const o = mapStart(st);
+        if (o.exact) fixedBindings.push(o.offset);
+      }
+    }
+  });
   const conditionTexts = {};
   traverse$3(ast, {
     "IfStatement|ConditionalExpression|LogicalExpression|SwitchStatement|SwitchCase"(q) {
@@ -2916,7 +3080,10 @@ async function buildRestoredView(script, dry, opts = {}) {
               if (f.kind === "string" && up?.isMemberExpression() && up.node.computed && up.node.property === m.node && libExports.isValidIdentifier(f.value, false)) {
                 up.node.computed = false;
                 up.node.property = libExports.identifier(f.value);
-              } else m.replaceWith(literalOf(f));
+              } else {
+                const [np] = m.replaceWith(literalOf(f));
+                if (np) replacedLiterals.push(np);
+              }
             }
             applied.push({ declStart: o.offset, name, field: f.field, value: f.value, kind: f.kind, count: reads.length, pauses: f.pauses });
             const body = fnPath.get("body");
@@ -2929,6 +3096,7 @@ async function buildRestoredView(script, dry, opts = {}) {
         }
       }
     });
+    foldReplaced();
     for (const [body, items] of notes) {
       const text = " 断点读到的值，已直接替换：" + items.join("、") + "（以后读到不同的值会自动撤回）";
       if (body.body.length > 0) libExports.addComment(body.body[0], "leading", text, true);
@@ -2979,7 +3147,8 @@ async function buildRestoredView(script, dry, opts = {}) {
     passes,
     semanticRenames,
     conditionTexts,
-    cryptoConstants: apiItems.filter((a) => a.constant).map((a) => ({ declStart: a.declStart, original: a.original, name: a.name }))
+    cryptoConstants: apiItems.filter((a) => a.constant).map((a) => ({ declStart: a.declStart, original: a.original, name: a.name })),
+    fixedBindings
   };
 }
 function lineStarts(text) {

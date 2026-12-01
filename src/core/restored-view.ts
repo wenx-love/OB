@@ -42,6 +42,7 @@ import { applySemanticNames, moveNotesToLineEnd, type SemanticPlanItem } from '.
 import { apiRoleNames, isFixedBinding } from './api-roles.js';
 import { applyReadableNames } from './readable-names.js';
 import { fieldValueText, type ObservedField } from './observed-fields.js';
+import { foldAround } from './substitute-fold.js';
 import { getScriptAst } from './capture-validation.js';
 
 export type RestoredViewRule =
@@ -59,7 +60,8 @@ export type RestoredViewRule =
   | 'fixed-value'
   | 'unused-alias'
   | 'readable-name'
-  | 'observed-constant';
+  | 'observed-constant'
+  | 'constant-fold';
 
 export interface RestoredViewChange {
   kind: 'runtime' | 'static';
@@ -108,6 +110,11 @@ export interface RestoredView {
    * （原文声明位置、原名、阅读名）。面板在断点时读到它们的值后一直显示（定值在整个页面期间不变）
    */
   cryptoConstants: { declStart: number; original: string; name: string }[];
+  /**
+   * 2026-12-01：代码能证明整个页面期间不变的变量（只赋值一次、从未重新赋值、声明在只执行一次的 IIFE 里，见 isFixedBinding）的原文声明位置。
+   * 面板把断点时读到的这些变量的值交回来（不再只限加密相关的），读取处直接换成值，再折叠常量（if (!false && 2 != 0) → if (true)）
+   */
+  fixedBindings: number[];
 }
 
 export const EXCLUDED_RULES: { rule: string; reason: string }[] = [
@@ -131,7 +138,7 @@ interface RawChange {
   replaced: string;
 }
 
-export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' }[]; readableNames?: boolean; observedFields?: ObservedField[] } = {}): Promise<RestoredView> {
+export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' | 'boolean' }[]; readableNames?: boolean; observedFields?: ObservedField[] } = {}): Promise<RestoredView> {
   const source = script.source;
   const sourceHash = await computeScriptHash(source);
 
@@ -262,8 +269,26 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   // 2026-11-30 用户：「跟之前 key 的值和 iv 的值一样，就直接替换，如果太长就省略号」。长值也直接写成字面量，不再单独声明 const；
   // 右栏显示时太长的字符串用省略号收起（点一下展开，复制仍是完整的值，见 highlight.ts 的 tk-long）
   const fixedApplied: { declStart: number; name: string; count: number }[] = [];
+  /** 刚换成值的位置：替换完之后从这里往外折叠常量（substitute-fold.ts） */
+  const replacedLiterals: any[] = [];
+  const foldReplaced = () => {
+    const recs: NonNullable<ReturnType<typeof foldAround>>[] = [];
+    for (const np of replacedLiterals.splice(0)) {
+      const rec = foldAround(np, (n) => generate(n as any, { compact: false, comments: false }).code);
+      if (!rec) continue;
+      // 同一个条件分几次折完（!false && 2 != 0 → 2 != 0，再 2 != 0 → true）：并成一条
+      const prev = recs.find((x) => x.after === rec.before);
+      if (prev) prev.after = rec.after;
+      else recs.push(rec);
+    }
+    for (const rec of recs) {
+      const o = rec.start === null ? null : mapStart(rec.start);
+      const pos = o && o.exact ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
+      changes.push({ kind: 'static', rule: 'constant-fold', line: pos.line, column: pos.column, exact: !!(o && o.exact), original: rec.before, replaced: '代入断点读到的定值后化简为 ' + rec.after });
+    }
+  };
   if (opts.fixedValues && opts.fixedValues.length) {
-    const want = new Map<number, { value: string; kind: 'string' | 'number' }>();
+    const want = new Map<number, { value: string; kind: 'string' | 'number' | 'boolean' }>();
     for (const f of opts.fixedValues) want.set(f.declStart, f);
     if (want.size) {
       traverse(ast as any, {
@@ -290,7 +315,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
               return !!holder && typeof holder.key === 'number' && holder.key > (declStmt.key as number);
             };
             let count = 0;
-            const literal = (): t.Expression => (f.kind === 'number' ? (t.valueToNode(Number(f.value)) as t.Expression) : t.stringLiteral(f.value));
+            const literal = (): t.Expression => (f.kind === 'number' ? (t.valueToNode(Number(f.value)) as t.Expression) : f.kind === 'boolean' ? t.booleanLiteral(f.value === 'true') : t.stringLiteral(f.value));
             for (const r of b.referencePaths) {
               const rn = r.node;
               if (r.parentPath?.isUnaryExpression({ operator: 'typeof' }) || typeof rn.start !== 'number') continue;
@@ -304,19 +329,37 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
                 safe = !top.isFunctionDeclaration() && afterDecl(top);
               } else safe = afterDecl(r) && !r.findParent((x: any) => x.isLoop() && (x.node.start as number) < declEnd);
               if (!safe) continue;
-              r.replaceWith(literal());
+              const [np] = r.replaceWith(literal()) as any[];
+              if (np) replacedLiterals.push(np);
               count++;
             }
             if (count) fixedApplied.push({ declStart: o.offset, name: b.identifier.name, count });
           }
         },
       } as any);
+      foldReplaced();
       for (const a of fixedApplied) {
         const pos = toLineCol(origLines, a.declStart);
         changes.push({ kind: 'runtime', rule: 'fixed-value', line: pos.line, column: pos.column, exact: true, original: a.name, replaced: '定值（断点时读到），' + a.count + ' 处读取换成了值' });
       }
     }
   }
+
+  // 3a'. 代码能证明不变的变量（面板据此把断点时读到的值交回来）
+  const fixedBindings: number[] = [];
+  traverse(ast as any, {
+    Scope(q: any) {
+      for (const b of Object.values(q.scope.bindings) as any[]) {
+        const st = b.identifier.start;
+        if (typeof st !== 'number' || b.kind === 'param') continue;
+        let fixed = false;
+        try { fixed = isFixedBinding(b); } catch { fixed = false; }
+        if (!fixed) continue;
+        const o = mapStart(st);
+        if (o.exact) fixedBindings.push(o.offset);
+      }
+    },
+  } as any);
 
   // 3b. Phase 6：分支条件的还原写法（在语义改名之前取，名字还是原名）
   const conditionTexts: Record<string, string> = {};
@@ -486,7 +529,10 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
               if (f.kind === 'string' && up?.isMemberExpression() && up.node.computed && up.node.property === m.node && t.isValidIdentifier(f.value, false)) {
                 up.node.computed = false;
                 up.node.property = t.identifier(f.value);
-              } else m.replaceWith(literalOf(f));
+              } else {
+                const [np] = m.replaceWith(literalOf(f)) as any[];
+                if (np) replacedLiterals.push(np);
+              }
             }
             applied.push({ declStart: o.offset, name, field: f.field, value: f.value, kind: f.kind, count: reads.length, pauses: f.pauses });
             const body = fnPath.get('body');
@@ -499,6 +545,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
         }
       },
     } as any);
+    foldReplaced();
     for (const [body, items] of notes) {
       const text = ' 断点读到的值，已直接替换：' + items.join('、') + '（以后读到不同的值会自动撤回）';
       if (body.body.length > 0) t.addComment(body.body[0], 'leading', text, true);
@@ -553,6 +600,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     semanticRenames,
     conditionTexts,
     cryptoConstants: apiItems.filter((a) => a.constant).map((a) => ({ declStart: a.declStart, original: a.original, name: a.name })),
+    fixedBindings,
   };
 }
 

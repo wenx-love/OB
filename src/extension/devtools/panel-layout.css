@@ -314,3 +314,10 @@ tr.code-row.folded td.line-code[data-inline]::after { content: ' ' attr(data-fol
    只改显示：DOM 里仍是完整文本，选中、复制、行列定位都按完整的值。左栏保留原文，不收起 */
 #code-recovered .tk-long { display: inline-block; max-width: 60ch; overflow: hidden; text-overflow: ellipsis; white-space: pre; vertical-align: top; cursor: pointer; }
 #code-recovered .tk-long.open { display: inline; max-width: none; overflow: visible; cursor: text; }
+
+/* 2026-12-01 左栏选中表达式、鼠标停在上面显示此刻的值 */
+.sel-eval-tip { position: fixed; z-index: 75; padding: 5px 9px; background: #ffffff; color: #2b3640; border: 1px solid #d0d3d9; border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); font: 12px/1.5 var(--code-font, monospace); pointer-events: none; }
+.sel-eval-tip[hidden] { display: none; }
+.sel-eval-head { color: var(--muted); font-size: 11px; }
+.sel-eval-body { white-space: pre-wrap; word-break: break-all; color: #1a1aa6; }
+.sel-eval-body.sel-eval-err { color: #8a4b00; }

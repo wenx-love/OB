@@ -811,6 +811,27 @@ function onCopy(e: ClipboardEvent): void {
   }
 }
 
+/**
+ * 左栏选中表达式求值用（2026-12-01 用户：选中后鼠标悬停显示值）：这一栏当前选区的起止行列、选中的文字，
+ * 以及这一栏的代码与「行 → 原文偏移」表。没有选区、选区不在这一栏、或是 Ctrl+A 全选时返回 null
+ */
+export function paneSelection(pre: HTMLPreElement): { from: { line: number; col: number }; to: { line: number; col: number }; text: string; code: string; fromLineText: string; origins: number[] | null } | null {
+  const st = states.get(pre);
+  if (!st || st.code === null || st.allSel) return null;
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+  const r = sel.getRangeAt(0);
+  if (!pre.contains(r.startContainer) || !pre.contains(r.endContainer)) return null;
+  const a = posFromDom(st, r.startContainer, r.startOffset);
+  const b = posFromDom(st, r.endContainer, r.endOffset);
+  if (!a || !b) return null;
+  const from = st.starts[a.line] + Math.min(a.col, lineLen(st, a.line));
+  const to = st.starts[b.line] + Math.min(b.col, lineLen(st, b.line));
+  if (to <= from) return null;
+  const ls = st.starts[a.line];
+  return { from: a, to: b, text: st.code.slice(from, to), code: st.code, fromLineText: st.code.slice(ls, ls + lineLen(st, a.line)), origins: st.origins };
+}
+
 /** 验收与调试用：当前高亮的一对括号所在的行列 */
 export function activeBraces(): { pane: string; open: [number, number]; close: [number, number] } | null {
   if (!active) return null;

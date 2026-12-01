@@ -63,7 +63,8 @@ describe('还原视图：读取处直接换成值', () => {
   it('第一次断点：method、baseURL、数字、布尔直接换成值；headers[method] 写成 headers.post；函数里被改写的 url 不换；执行结果不变', async () => {
     const v = await view(src, obs());
     const code = stripComments(v.code);
-    expect(code).toContain('"' + BASE + '" && (_0x37c213.url = "' + BASE + '" + _0x37c213.url)');
+    // baseURL 换成值后 "/ebus/fuwu/api" && (…) 折叠成右边的赋值（非空字符串为真，substitute-fold.ts）
+    expect(code).toContain('_0x37c213.url = "' + BASE + '" + _0x37c213.url;');
     expect(code).toContain('return ["post", _0x37c213.headers.post, _0x37c213.url, 30000, false]');
     expect(code).not.toMatch(/_0x37c213\.(method|baseURL|timeout|withCredentials)/);
     expect(code).not.toMatch(/const [A-Z_]+ =/);
@@ -82,10 +83,10 @@ describe('还原视图：读取处直接换成值', () => {
     expect(run(v.code)).toBe(run(src));
   });
 
-  it('负数写成 -5', async () => {
+  it('负数写成 -5（再与字面量运算时折叠：-5 * 2 → -10）', async () => {
     const s2 = '(function () { var f = function (_0xa) { return _0xa.size * 2; }; globalThis.out = f({ size: -5 }); })();';
     const v = await view(s2, fieldsAt(s2, '_0xa)', { size: ['-5', 'number'] }));
-    expect(stripComments(v.code)).toContain('return -5 * 2;');
+    expect(stripComments(v.code)).toContain('return -10;');
     expect(run(v.code)).toBe(run(s2));
   });
 

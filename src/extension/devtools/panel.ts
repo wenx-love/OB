@@ -7,7 +7,7 @@
  * Phase 2: 自动发现 OB 解码函数（通过 CDP Debugger.scriptParsed）
  */
 import { type CandidateDecoder, type DiscoveryResult } from '../../core/decoder-discovery.js';
-import { codeRendered, activeBraces, refreshBraceHighlight, revealLine, foldState, allSelectedPane } from './code-reading.js';
+import { codeRendered, activeBraces, refreshBraceHighlight, revealLine, foldState, allSelectedPane, paneSelection } from './code-reading.js';
 import { computeCapturePlan } from '../../core/capture-plan.js';
 import { parseCode } from '../../core/parser.js';
 import './layout.js';
@@ -427,7 +427,7 @@ async function clearSiteCache(): Promise<string> {
   // 还原结果：脚本本身（页面当前加载的）保留，右栏回到未还原
   for (const s of scripts) {
     s.recovered = undefined; s.transforms = undefined; s.stats = undefined;
-    for (const k of ['_recoveredOrigins', '_semanticRenames', '_conditionTexts', '_cryptoConstants']) delete (s as any)[k];
+    for (const k of ['_recoveredOrigins', '_semanticRenames', '_conditionTexts', '_cryptoConstants', '_fixedBindings']) delete (s as any)[k];
   }
   userPicked = false;
   if (activeScript) selectScript(activeScript);
@@ -533,10 +533,12 @@ async function refreshRestoredViewInner(script: Script, seq: number, rt?: Runtim
   const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url) });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
+  decodedSpansOf.set(script, runtime.dry ? runtime.dry.candidates.filter((c) => c.scriptId === runtime.script.scriptId).map((c) => ({ start: c.start, end: c.end, text: c.replacement })) : []);
   (script as any)._recoveredOrigins = view.lineOrigins;
   (script as any)._semanticRenames = view.semanticRenames ?? [];
   (script as any)._conditionTexts = view.conditionTexts ?? {};
   (script as any)._cryptoConstants = view.cryptoConstants ?? [];
+  (script as any)._fixedBindings = view.fixedBindings ?? [];
   // 2026-11-30 用户：行尾已显示 _0x528173 = "…"，右栏却没换。断点时先读到值，那时右栏还没解码，认不出它是 key 的来源，
   // 不在 cryptoConstants 里；解码后的这次视图认出来了，但给值用的是上一份名单。新名单里有已读到值、这次没给的定值时，再算一次
   // （第二次用的就是新名单，名单不再变，不会循环）
@@ -917,13 +919,23 @@ function scheduleSemanticRefresh(url: string): void {
   }, 150);
 }
 
-/** 已读到值的加密相关定值（交给还原视图把读取处换成值；被截断的不换） */
-function fixedValuesFor(script: Script): { declStart: number; value: string; kind: 'string' | 'number' }[] {
+/**
+ * 已读到值的定值（交给还原视图把读取处换成值；被截断的不换）。2026-12-01 起不只加密相关的：还原视图证明整个页面期间不变的变量
+ * （script._fixedBindings，只赋值一次、在只执行一次的 IIFE 里）都算，例如 qccqcc 的 _0x2e25c3 = false、_0x33c494 = 2，
+ * 换成值后 if (!false && 2 != 0) 折成 if (true)
+ */
+function fixedDeclsOf(script: Script): Set<number> {
+  const out = new Set<number>();
+  for (const c of ((script as any)._cryptoConstants ?? []) as { declStart: number }[]) out.add(c.declStart);
+  for (const d of ((script as any)._fixedBindings ?? []) as number[]) out.add(d);
+  return out;
+}
+function fixedValuesFor(script: Script): { declStart: number; value: string; kind: ConstKind }[] {
   const m = constValuesByUrl.get(script.url);
-  const cs = ((script as any)._cryptoConstants ?? []) as { declStart: number }[];
-  if (!m || !cs.length) return [];
-  const out: { declStart: number; value: string; kind: 'string' | 'number' }[] = [];
-  for (const c of cs) { const v = m.get(c.declStart); if (v && !v.truncated) out.push({ declStart: c.declStart, value: v.value, kind: v.kind }); }
+  const fixed = fixedDeclsOf(script);
+  if (!m || !fixed.size) return [];
+  const out: { declStart: number; value: string; kind: ConstKind }[] = [];
+  for (const d of fixed) { const v = m.get(d); if (v && !v.truncated) out.push({ declStart: d, value: v.value, kind: v.kind }); }
   return out;
 }
 
@@ -1097,11 +1109,12 @@ let branchPause: { url: string; notes: { start: number; text: string }[]; dims: 
 // ── 定值（2026-11-29 用户：「_0x528173 不是定值吗？哪些是定值显示出来，太长用省略号，点一下上方出现完整的值」） ──
 // 还原视图按加密库参数约定认出、且从未重新赋值的 key / iv / 密钥文本等（script._cryptoConstants）；
 // 断点时读到一次值后整个页面期间都显示（定值不会变），在两栏里出现这个名字的每一行行尾。点行尾在上方弹出完整的值
-const constValuesByUrl = new Map<string, Map<number, { value: string; kind: 'string' | 'number'; truncated: boolean }>>();
+type ConstKind = 'string' | 'number' | 'boolean';
+const constValuesByUrl = new Map<string, Map<number, { value: string; kind: ConstKind; truncated: boolean }>>();
 const CONST_SHORT = 28;
 /** 行尾定值说明的完整内容（点击时弹出） */
 const constOfTd = new WeakMap<Element, { name: string; full: string }[]>();
-function constDisplay(v: { value: string; kind: 'string' | 'number'; truncated: boolean }): { short: string; full: string } {
+function constDisplay(v: { value: string; kind: ConstKind; truncated: boolean }): { short: string; full: string } {
   const full = v.kind === 'string' ? JSON.stringify(v.value) + (v.truncated ? '（读到的值被截断在 2000 字符）' : '') : v.value;
   const body = v.kind === 'string' ? JSON.stringify(v.value.length > CONST_SHORT ? v.value.slice(0, CONST_SHORT) : v.value) : v.value;
   const short = v.kind === 'string' && v.value.length > CONST_SHORT ? body.slice(0, -1) + '…"' : body;
@@ -1236,6 +1249,130 @@ for (const pre of [codeOriginal, codeRecovered]) {
     constPop.style.left = Math.max(8, Math.min(e.clientX - 40, window.innerWidth - w - 8)) + 'px';
     constPop.style.top = Math.max(8, rr.top - constPop.getBoundingClientRect().height - 6) + 'px';
   });
+}
+
+// ── 左栏选中表达式，鼠标停在上面显示此刻的值（2026-12-01 用户：「左边源代码选中后鼠标悬停在上面就能显示值，
+// 比如 _0x27a7e9[_0x28b023(624, "rJMh")](_0x33c494, 0) 显示为 true」）。只在断点暂停时求：在暂停帧里只读求值（throwOnSideEffect），
+// 已解码的调用先换成值；求什么、在哪一帧求见 selection-eval.ts。没暂停时不显示 ──
+/** 右栏用的已验证替换（原文 [start, end) → 值的写法），不写进缓存 */
+const decodedSpansOf = new WeakMap<Script, { start: number; end: number; text: string }[]>();
+const selTip = document.createElement('div');
+selTip.className = 'sel-eval-tip';
+selTip.hidden = true;
+document.body.appendChild(selTip);
+/** 暂停或继续一次加一：换了暂停，之前的结果作废 */
+let selPauseGen = 0;
+let selEval: { key: string; done: boolean; ok: boolean; text: string; frame?: string } | null = null;
+let selEvalTimer: ReturnType<typeof setTimeout> | null = null;
+let selMouse: { x: number; y: number } | null = null;
+
+/** 左栏的选区换成原文里的查找范围：左栏显示原文时是准确位置；显示格式化后的原文时，按行对应的原文偏移圈出范围 */
+function leftSelectionRequest(): { key: string; req: { text: string; approxStart: number; windowStart: number; windowEnd: number } } | null {
+  const sc = activeScript;
+  if (!sc) return null;
+  const sel = paneSelection(codeOriginal);
+  if (!sel || sel.text.trim() === '' || sel.text.length > 4000) return null;
+  const origins = sel.origins;
+  if (!Array.isArray(origins)) return null;
+  let req: { text: string; approxStart: number; windowStart: number; windowEnd: number };
+  if (sel.code === sc.source) {
+    const a = (origins[sel.from.line] ?? -1) + sel.from.col;
+    const b = (origins[sel.to.line] ?? -1) + sel.to.col;
+    if (a < 0 || b < a) return null;
+    req = { text: sel.text, approxStart: a, windowStart: a, windowEnd: b };
+  } else {
+    let i = sel.from.line;
+    while (i >= 0 && !(origins[i] >= 0)) i--;
+    if (i < 0) return null;
+    let j = sel.to.line + 1;
+    while (j < origins.length && !(origins[j] >= 0)) j++;
+    const ws = origins[i];
+    const we = j < origins.length ? origins[j] : sc.source.length;
+    // 原文压缩时空白很少：用这一行选区前面的非空白字符数估计选区在原文里的位置（同一行里有相同写法时取最近的）
+    const before = sel.fromLineText.slice(0, sel.from.col).replace(/\s+/g, '').length;
+    req = { text: sel.text, approxStart: ws + before, windowStart: ws, windowEnd: Math.max(we, ws + 1) };
+  }
+  return { key: sc.url + '|' + selPauseGen + '|' + req.windowStart + '|' + req.approxStart + '|' + req.text, req };
+}
+
+function scheduleSelEval(): void {
+  if (selEvalTimer) clearTimeout(selEvalTimer);
+  selEvalTimer = setTimeout(() => { selEvalTimer = null; void runSelEval(); }, 120);
+}
+
+async function runSelEval(): Promise<void> {
+  const sc = activeScript;
+  const r = leftSelectionRequest();
+  if (!sc || !r || !manualPanel) { selEval = null; selTip.hidden = true; return; }
+  if (selEval && selEval.key === r.key) { showSelTip(); return; }
+  const mine = { key: r.key, done: false, ok: false, text: '求值中…' } as NonNullable<typeof selEval>;
+  selEval = mine;
+  showSelTip();
+  let res: { ok: boolean; text: string; frame?: string } | null = null;
+  try {
+    res = await manualPanel.evaluateSelection({ url: sc.url, source: sc.source, scriptId: sc.scriptId }, r.req, decodedSpansOf.get(sc) ?? []);
+  } catch (e: any) {
+    res = { ok: false, text: '求值失败：' + String(e?.message ?? e) };
+  }
+  if (selEval !== mine) return;
+  if (!res) { selEval = null; selTip.hidden = true; return; }
+  mine.done = true;
+  mine.ok = res.ok;
+  mine.text = res.text;
+  mine.frame = res.frame;
+  showSelTip();
+}
+
+/** 鼠标在选区上时显示（选中后鼠标通常就停在选区上） */
+function mouseOnSelection(x: number, y: number): boolean {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
+  const range = sel.getRangeAt(0);
+  if (!codeOriginal.contains(range.commonAncestorContainer)) return false;
+  for (const rc of Array.from(range.getClientRects())) if (x >= rc.left - 2 && x <= rc.right + 2 && y >= rc.top - 2 && y <= rc.bottom + 2) return true;
+  return false;
+}
+
+function showSelTip(): void {
+  const m = selMouse;
+  if (!selEval || !m || !mouseOnSelection(m.x, m.y)) { selTip.hidden = true; return; }
+  const head = document.createElement('div');
+  head.className = 'sel-eval-head';
+  head.textContent = selEval.done ? (selEval.ok ? '断点此刻的值' : '不能求值') + (selEval.frame ? '（' + selEval.frame + '）' : '') : '求值中…';
+  const body = document.createElement('div');
+  body.className = 'sel-eval-body' + (selEval.done && !selEval.ok ? ' sel-eval-err' : '');
+  const t = selEval.done ? selEval.text : '';
+  body.textContent = t.length > 600 ? t.slice(0, 600) + '…' : t;
+  selTip.replaceChildren(head, ...(t ? [body] : []));
+  selTip.hidden = false;
+  const w = Math.min(window.innerWidth - 16, 560);
+  selTip.style.maxWidth = w + 'px';
+  const tr = selTip.getBoundingClientRect();
+  selTip.style.left = Math.max(8, Math.min(m.x + 12, window.innerWidth - tr.width - 8)) + 'px';
+  const below = m.y + 18;
+  selTip.style.top = (below + tr.height > window.innerHeight - 8 ? Math.max(8, m.y - tr.height - 10) : below) + 'px';
+}
+
+codeOriginal.addEventListener('mouseup', () => scheduleSelEval());
+codeOriginal.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') scheduleSelEval(); });
+codeOriginal.addEventListener('mousemove', (e) => {
+  selMouse = { x: e.clientX, y: e.clientY };
+  if (selEval) showSelTip();
+});
+codeOriginal.addEventListener('mouseleave', () => { selMouse = null; selTip.hidden = true; });
+codeOriginal.addEventListener('scroll', () => { selTip.hidden = true; }, { passive: true });
+document.addEventListener('selectionchange', () => {
+  // 选区没了或换了：旧结果不再显示（新选区在松开鼠标后再求）
+  if (!selEval) return;
+  const r = leftSelectionRequest();
+  if (!r || r.key !== selEval.key) { selEval = null; selTip.hidden = true; }
+});
+function selEvalPauseChanged(): void {
+  selPauseGen++;
+  selEval = null;
+  selTip.hidden = true;
+  // 停在断点时左栏已有选区：直接求
+  if (paneSelection(codeOriginal)) scheduleSelEval();
 }
 
 function clearPauseRows(): void {
@@ -2177,6 +2314,7 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       rtIsPaused = true;
       updateRtPauseUI(ev.info);
       manualPanel?.onPaused(ev.info);
+      selEvalPauseChanged();
       break;
     }
 
@@ -2192,6 +2330,7 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       updateRtStatusUI();
       rtLog('event', '▶ 执行已恢复');
       manualPanel?.onResumed();
+      selEvalPauseChanged();
       break;
     }
 
@@ -2772,9 +2911,9 @@ manualPanel = initManualPanel({
   setConstValues: (url, list) => {
     let m = constValuesByUrl.get(url);
     if (!m) { m = new Map(); constValuesByUrl.set(url, m); }
-    // 新读到某个加密相关定值时，重算还原视图把读取处换成值（用户：「定值能直接替换掉吗」）
-    const sc: any = scripts.find((x) => x.url === url && (x as any)._cryptoConstants);
-    const fixedAt = new Set<number>((sc?._cryptoConstants ?? []).map((c: any) => c.declStart));
+    // 新读到某个定值时，重算还原视图把读取处换成值（用户：「定值能直接替换掉吗」；2026-12-01 起包括所有代码证明不变的变量）
+    const sc: any = scripts.find((x) => x.url === url && ((x as any)._cryptoConstants || (x as any)._fixedBindings));
+    const fixedAt = sc ? fixedDeclsOf(sc) : new Set<number>();
     let fresh = false;
     for (const v of list) {
       if (fixedAt.has(v.declStart) && !v.truncated && m.get(v.declStart)?.value !== v.value) fresh = true;

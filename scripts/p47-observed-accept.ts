@@ -21,6 +21,40 @@ const SHOW = `(async function(){var m=await import('${FE}ui/legacy/legacy.js');v
 const FE_STATE = `(async function(){${DM}var d=dm&&dm.debuggerPausedDetails();var top=d&&d.callFrames&&d.callFrames[0];return {paused:!!(dm&&dm.isPaused()),fn:top?top.functionName:null}})()`;
 const FE_RESUME = `(async function(){${DM}await dm.resume();return 1})()`;
 const SET_BP = (url: string, line: number) => `(async function(url,line){var ws=await import('${FE}models/workspace/workspace.js');var u=ws.Workspace.WorkspaceImpl.instance().uiSourceCodes().find(function(x){return x.url()===url});if(!u)return {error:'no uiSourceCode'};var bpm=await import('${FE}models/breakpoints/breakpoints.js');await bpm.BreakpointManager.BreakpointManager.instance().setBreakpoint(u,line,undefined,'',true,false,(bpm.BreakpointManager.BreakpointOrigin||{}).USER_ACTION);return {ok:true}})(${JSON.stringify(url)},${line})`;
+const SELECT_LEFT = (needle: string) => `(() => {
+  const want = ${JSON.stringify(needle)};
+  const tds = Array.from(document.querySelectorAll('#code-original td.line-code'));
+  for (const td of tds) {
+    const t = td.textContent || '';
+    const i = t.indexOf(want);
+    if (i < 0) continue;
+    const j = i + want.length;
+    const walker = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+    let pos = 0, sN = null, sO = 0, eN = null, eO = 0;
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const L = n.nodeValue.length;
+      if (!sN && i < pos + L) { sN = n; sO = i - pos; }
+      if (!eN && j <= pos + L) { eN = n; eO = j - pos; }
+      pos += L;
+      if (eN) break;
+    }
+    td.scrollIntoView({ block: 'center' });
+    const r = document.createRange();
+    r.setStart(sN, sO);
+    r.setEnd(eN, eO);
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+    const rc = r.getClientRects()[0];
+    const x = rc.left + Math.min(rc.width / 2, 20), y = rc.top + rc.height / 2;
+    const pre = document.getElementById('code-original');
+    pre.dispatchEvent(new MouseEvent('mousemove', { clientX: x, clientY: y, bubbles: true }));
+    pre.dispatchEvent(new MouseEvent('mouseup', { clientX: x, clientY: y, bubbles: true }));
+    return { x: Math.round(x), y: Math.round(y) };
+  }
+  return null;
+})()`;
+const TIP = `(() => { const el = document.querySelector('.sel-eval-tip'); if (!el || el.hidden) return null; const h = el.querySelector('.sel-eval-head'); return { head: h ? h.textContent : '', body: (el.querySelector('.sel-eval-body') || {}).textContent || '' }; })()`;
 const RIGHT = `[].map.call(document.querySelectorAll('#code-recovered .line-code'), function (e) { return e.textContent; })`;
 
 function connect(wsUrl: string): Promise<any> {
@@ -84,7 +118,8 @@ async function main(): Promise<void> {
     const clickGo = async () => { for (const type of ['mousePressed', 'mouseReleased']) b.send('Input.dispatchMouseEvent', { type, x: 80, y: 80, button: 'left', clickCount: 1 }, pageSid).catch(() => null); };
     const BASE_LIT = /"https:\/\/api\.example\.cn\/ebus\/fuwu\/api" \+ \w+\.url/;
     // 第 1 次命中时 url 也换成这次读到的值（测试页的函数里没写 url），第 2 次 url 不同就撤回
-    const BASE_FIRST = /"https:\/\/api\.example\.cn\/ebus\/fuwu\/api" \+ "\/nthl\/api\/q1"/;
+    // 2026-12-01 起两个字面量相加会再折叠成一个字符串（substitute-fold.ts）
+    const BASE_FIRST = /var full = "https:\/\/api\.example\.cn\/ebus\/fuwu\/api\/nthl\/api\/q1";/;
     // 第 1、2 次 method 是 post，第 3 次是 get
     for (let k = 1; k <= 3; k++) {
       await clickGo();
@@ -99,6 +134,15 @@ async function main(): Promise<void> {
         check('第 1 次命中后右栏：baseURL、method 直接换成值，函数开头有注释', !!right && lines.some((l: string) => /断点读到的值，已直接替换/.test(l)), lines.filter((l: string) => /api\.example|"post"|断点读到|method/.test(l)).map((l: string) => l.slice(0, 200)));
         out.steps.long = await pn(`(() => { const el = document.querySelector('#code-recovered .tk-long'); if (!el) return null; return { text: el.textContent.length, clipped: el.scrollWidth > el.clientWidth + 1, width: el.clientWidth }; })()`);
         check('120 个字符的 token 在右栏收起成省略号（DOM 里文本完整）', !!out.steps.long && out.steps.long.clipped && out.steps.long.text >= 121, out.steps.long);
+        // 2026-12-01：IIFE 顶部只赋值一次的 _0x2e25c3（false）、_0x33c494（2）断点时读到值 → 读取处换成值，条件折成 if (true)
+        const rightIf = await until(async () => { const r: any = await pn(RIGHT); return Array.isArray(r) && r.some((l: string) => /if \(true\) \{/.test(l)) ? r : null; }, 20000, 400);
+        check('IIFE 里只赋值一次的变量换成值，if (!_0x2e25c3 && _0x33c494 != 0) 折成 if (true)', !!rightIf, ((rightIf ?? (await pn(RIGHT))) as string[]).filter((l: string) => /if \(|_0x2e25c3|_0x33c494/.test(l)).map((l: string) => l.slice(0, 160)));
+        // 2026-12-01：左栏选中表达式、鼠标停在上面显示此刻的值
+        for (const [needle, want] of [['!_0x2e25c3 && _0x33c494 != 0', /^true$/], ['_0x37c213.baseURL + _0x37c213.url', /^"https:\/\/api\.example\.cn\/ebus\/fuwu\/api\/nthl\/api\/q1"$/]] as [string, RegExp][]) {
+          const at = await pn(SELECT_LEFT(needle));
+          const tip = await until(async () => { const t: any = await pn(TIP); return t && !/求值中/.test(t.head) ? t : null; }, 15000, 300);
+          check('左栏选中「' + needle + '」后鼠标停在上面显示值', !!tip && want.test(tip.body) && /断点此刻的值/.test(tip.head), { at, tip });
+        }
       }
       if (k === 3) {
         // method 读到 get，与前两次不同：撤回，右栏恢复成读取；baseURL 仍是值
