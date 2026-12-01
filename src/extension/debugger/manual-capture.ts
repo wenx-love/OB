@@ -300,7 +300,7 @@ export class ManualCapture {
   async evaluateOnFrame(
     target: { callFrameId?: string; frameIndex?: number; pauseId?: number },
     expression: string,
-  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; stalePause?: boolean }> {
+  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; stalePause?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number } }> {
     if (typeof expression !== 'string' || expression.trim() === '') {
       return { success: false, error: '表达式不能为空' };
     }
@@ -331,7 +331,7 @@ export class ManualCapture {
   async evaluateOnCallFrame(
     callFrameId: string,
     expression: string,
-  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean }> {
+  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number } }> {
     try {
       // throwOnSideEffect 固定为 true，没有任何降级为 false 的路径：V8 拒绝就是拒绝，调用方把它当作无法安全求值（insufficient），不得绕过
       const res = await this.send('Debugger.evaluateOnCallFrame', {
@@ -350,16 +350,33 @@ export class ManualCapture {
         return { success: false, error: description };
       }
 
-      return {
+      const out: { success: boolean; result?: RuntimeValue; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number } } = {
         success: true,
         result: this.toValue(res.result),
       };
+      // 2026-12-01 用户：悬停发现是个函数，点一下定位到它。只读地取函数对象的内部属性 [[FunctionLocation]]（bind 出来的跟着 [[TargetFunction]] 找）
+      if (res.result && res.result.type === 'function' && res.result.objectId) {
+        try { const loc = await this.functionLocationOf(res.result.objectId, 0); if (loc) out.functionLocation = loc; } catch { /* 取不到就不给位置 */ }
+      }
+      return out;
     } catch (e: any) {
       return {
         success: false,
         error: e && e.message ? e.message : String(e),
       };
     }
+  }
+
+  /** 函数定义的位置（CDP 坐标）；原生函数没有。只读：Runtime.getProperties 不执行页面代码 */
+  private async functionLocationOf(objectId: string, depth: number): Promise<{ scriptId: string; lineNumber: number; columnNumber: number } | null> {
+    if (depth > 3) return null;
+    const r = await this.send('Runtime.getProperties', { objectId, ownProperties: true });
+    const internal: any[] = r.internalProperties ?? [];
+    const loc = internal.find((p) => p.name === '[[FunctionLocation]]')?.value?.value;
+    if (loc && typeof loc.scriptId === 'string') return { scriptId: loc.scriptId, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber };
+    const target = internal.find((p) => p.name === '[[TargetFunction]]')?.value;
+    if (target && target.objectId) return this.functionLocationOf(target.objectId, depth + 1);
+    return null;
   }
 
   private pick(frameIndex: unknown): { frame?: any; error?: string } {

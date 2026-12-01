@@ -939,6 +939,10 @@ function paneSelection(pre) {
   const ls = st.starts[a.line];
   return { from: a, to: b, text: st.code.slice(from, to), code: st.code, fromLineText: st.code.slice(ls, ls + lineLen(st, a.line)), origins: st.origins };
 }
+function paneCodeText(pre) {
+  const st = states.get(pre);
+  return st && st.code !== null && pre.querySelector("tr.code-row") ? st.code : null;
+}
 function activeBraces() {
   if (!active) return null;
   const { st, open, close } = active;
@@ -3724,7 +3728,7 @@ function initManualPanel(ctx) {
     if (!frame) return null;
     const where = "帧 #" + frame.index + " " + (frame.functionName || "(匿名函数)");
     const r = await evalInFrame(frame, plan.expression);
-    if (r.success) return { ok: true, text: fmt(r.result), frame: where };
+    if (r.success) return { ok: true, text: fmt(r.result), frame: where, ...r.functionLocation ? { functionLocation: r.functionLocation } : {} };
     if (r.sideEffectBlocked) return { ok: false, text: "这段代码可能有副作用，V8 拒绝了只读求值（插件不会为了看值去执行有副作用的代码）", frame: where };
     if (r.stalePause) return { ok: false, text: "暂停已经变了，请重新选中" };
     return { ok: false, text: "求值出错：" + (r.error ?? "未知错误"), frame: where };
@@ -5609,17 +5613,17 @@ async function runSelEval() {
   const sc = activeScript;
   const r = leftSelectionRequest();
   if (!sc || !r || !manualPanel) {
-    selEval = null;
-    selTip.hidden = true;
+    hideSelTip();
     return;
   }
   if (selEval && selEval.key === r.key) {
-    showSelTip();
+    maybeShowSelTip();
     return;
   }
-  const mine = { key: r.key, done: false, ok: false, text: "求值中…" };
+  hideSelTip();
+  const mine = { key: r.key, done: false, ok: false, text: "" };
   selEval = mine;
-  showSelTip();
+  maybeShowSelTip();
   let res = null;
   try {
     res = await manualPanel.evaluateSelection({ url: sc.url, source: sc.source, scriptId: sc.scriptId }, r.req, decodedSpansOf.get(sc) ?? []);
@@ -5628,15 +5632,15 @@ async function runSelEval() {
   }
   if (selEval !== mine) return;
   if (!res) {
-    selEval = null;
-    selTip.hidden = true;
+    hideSelTip();
     return;
   }
   mine.done = true;
   mine.ok = res.ok;
   mine.text = res.text;
-  mine.frame = res.frame;
-  showSelTip();
+  mine.fn = res.functionLocation;
+  if (!selTip.hidden) renderSelTip();
+  else maybeShowSelTip();
 }
 function mouseOnSelection(x, y) {
   const sel = window.getSelection();
@@ -5646,27 +5650,65 @@ function mouseOnSelection(x, y) {
   for (const rc of Array.from(range2.getClientRects())) if (x >= rc.left - 2 && x <= rc.right + 2 && y >= rc.top - 2 && y <= rc.bottom + 2) return true;
   return false;
 }
-function showSelTip() {
-  const m = selMouse;
-  if (!selEval || !m || !mouseOnSelection(m.x, m.y)) {
-    selTip.hidden = true;
-    return;
-  }
-  const head = document.createElement("div");
-  head.className = "sel-eval-head";
-  head.textContent = selEval.done ? (selEval.ok ? "断点此刻的值" : "不能求值") + (selEval.frame ? "（" + selEval.frame + "）" : "") : "求值中…";
+function hideSelTip() {
+  selTip.hidden = true;
+}
+function renderSelTip() {
+  if (!selEval) return;
   const body = document.createElement("div");
   body.className = "sel-eval-body" + (selEval.done && !selEval.ok ? " sel-eval-err" : "");
-  const t = selEval.done ? selEval.text : "";
-  body.textContent = t.length > 600 ? t.slice(0, 600) + "…" : t;
-  selTip.replaceChildren(head, ...t ? [body] : []);
+  const t = selEval.done ? selEval.text : "求值中…";
+  body.textContent = t.length > 4e3 ? t.slice(0, 4e3) + "…" : t;
+  const kids = [body];
+  if (selEval.done && selEval.ok) {
+    const bar = document.createElement("div");
+    bar.className = "sel-eval-actions";
+    const copy = document.createElement("button");
+    copy.className = "btn btn-sm";
+    copy.textContent = "复制";
+    const text = selEval.text;
+    copy.addEventListener("click", () => {
+      void navigator.clipboard.writeText(text).then(() => {
+        copy.textContent = "已复制";
+      }, () => {
+        copy.textContent = "复制失败";
+      });
+    });
+    bar.appendChild(copy);
+    const fn = selEval.fn;
+    if (fn) {
+      const go = document.createElement("button");
+      go.className = "btn btn-sm";
+      go.textContent = "跳到定义";
+      go.title = "在两栏里定位到这个函数的定义；点下方「手动断点」回到断点位置";
+      go.addEventListener("click", () => {
+        hideSelTip();
+        void jumpToFunction(fn).then((why) => {
+          if (why) rtLog("info", "跳到定义：" + why);
+        });
+      });
+      bar.appendChild(go);
+    }
+    kids.push(bar);
+  }
+  selTip.replaceChildren(...kids);
+}
+function maybeShowSelTip() {
+  const m = selMouse;
+  if (!selEval || !selTip.hidden || !m || !mouseOnSelection(m.x, m.y)) return;
+  renderSelTip();
+  const sel = window.getSelection();
+  const rects = sel && sel.rangeCount ? Array.from(sel.getRangeAt(0).getClientRects()) : [];
+  if (!rects.length) return;
   selTip.hidden = false;
   const w = Math.min(window.innerWidth - 16, 560);
   selTip.style.maxWidth = w + "px";
+  const first = rects[0];
+  const last = rects[rects.length - 1];
   const tr = selTip.getBoundingClientRect();
-  selTip.style.left = Math.max(8, Math.min(m.x + 12, window.innerWidth - tr.width - 8)) + "px";
-  const below = m.y + 18;
-  selTip.style.top = (below + tr.height > window.innerHeight - 8 ? Math.max(8, m.y - tr.height - 10) : below) + "px";
+  selTip.style.left = Math.max(8, Math.min(first.left, window.innerWidth - tr.width - 8)) + "px";
+  const below = last.bottom + 4;
+  selTip.style.top = (below + tr.height > window.innerHeight - 8 ? Math.max(8, first.top - tr.height - 4) : below) + "px";
 }
 codeOriginal.addEventListener("mouseup", () => scheduleSelEval());
 codeOriginal.addEventListener("keyup", (e) => {
@@ -5674,28 +5716,104 @@ codeOriginal.addEventListener("keyup", (e) => {
 });
 codeOriginal.addEventListener("mousemove", (e) => {
   selMouse = { x: e.clientX, y: e.clientY };
-  if (selEval) showSelTip();
+  if (selEval && selTip.hidden) maybeShowSelTip();
 });
 codeOriginal.addEventListener("mouseleave", () => {
   selMouse = null;
-  selTip.hidden = true;
 });
-codeOriginal.addEventListener("scroll", () => {
-  selTip.hidden = true;
-}, { passive: true });
+codeOriginal.addEventListener("scroll", hideSelTip, { passive: true });
+document.addEventListener("mousedown", (e) => {
+  if (!selTip.hidden && !selTip.contains(e.target)) hideSelTip();
+}, true);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") hideSelTip();
+});
 document.addEventListener("selectionchange", () => {
   if (!selEval) return;
+  const ds = window.getSelection();
+  if (ds && ds.anchorNode && selTip.contains(ds.anchorNode)) return;
   const r = leftSelectionRequest();
   if (!r || r.key !== selEval.key) {
     selEval = null;
-    selTip.hidden = true;
+    hideSelTip();
   }
 });
 function selEvalPauseChanged() {
   selPauseGen++;
   selEval = null;
-  selTip.hidden = true;
+  hideSelTip();
   if (paneSelection(codeOriginal)) scheduleSelEval();
+}
+const waitUntil = async (fn, ms) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (fn()) return true;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return fn();
+};
+function scriptLi(sc) {
+  return Array.from(scriptListEl.children).find((el) => el.title === sc.url);
+}
+function revealOffset(sc, offset) {
+  const s = sc;
+  const leftLine = s._formatted ? lineForOffset(s._formattedOrigins, offset) : lineForOffset(lineStartOffsets(sc.source), offset);
+  const rightLine = typeof sc.recovered === "string" ? lineForOffset(s._recoveredOrigins, offset) : -1;
+  return { left: flashRow(codeOriginal, leftLine), right: flashRow(codeRecovered, rightLine) };
+}
+function flashRow(pre, line) {
+  if (line < 0) return false;
+  revealLine(pre, line);
+  const row = pre.querySelector(`tr.code-row[data-ln="${line}"]`);
+  if (!row) return false;
+  pre.querySelectorAll("tr.code-row.jump-line").forEach((r) => r.classList.remove("jump-line"));
+  row.classList.add("jump-line");
+  scrollRowToCenter(pre, row);
+  setTimeout(() => row.classList.remove("jump-line"), 2500);
+  return true;
+}
+async function jumpToFunction(loc) {
+  const ds = discoveredScripts.get(loc.scriptId);
+  const sc = ds && typeof ds.source === "string" ? scripts.find((x) => x.url === ds.url && x.source === ds.source) : scripts.find((x) => x.scriptId === loc.scriptId);
+  if (!sc) return "这个函数所在的脚本不在左侧列表里（可能是页面动态生成的代码）";
+  const sl = ds?.startLine ?? sc.startLine ?? 0;
+  const scol = ds?.startColumn ?? sc.startColumn ?? 0;
+  const line = loc.lineNumber - sl;
+  const col = loc.lineNumber === sl ? loc.columnNumber - scol : loc.columnNumber;
+  const starts = lineStartOffsets(sc.source);
+  if (line < 0 || line >= starts.length || col < 0) return "位置不在这个脚本里";
+  const offset = starts[line] + col;
+  if (activeScript !== sc) {
+    selectScriptSoon(sc, scriptLi(sc));
+    const ok = await waitUntil(() => activeScript === sc && paneCodeText(codeOriginal) === (sc._formatted ?? sc.source), 2e4);
+    if (!ok) return "脚本还在加载，稍后再点一次";
+  }
+  const r = revealOffset(sc, offset);
+  return r.left || r.right ? "" : "没能在两栏里找到这一行";
+}
+function backToPause() {
+  const pm = pauseMark;
+  if (!pm) return false;
+  const sc = scripts.find((x) => x.url === pm.url && x.source === pm.source);
+  if (!sc) return false;
+  if (activeScript !== sc) selectScriptSoon(sc, scriptLi(sc));
+  else applyPauseMark(sc, true);
+  return true;
+}
+document.querySelector(".dock-tab[data-pane='manual']")?.addEventListener("click", () => {
+  backToPause();
+});
+const manBack = document.createElement("button");
+manBack.className = "btn btn-sm man-back";
+manBack.textContent = "⏸ 回到断点";
+manBack.title = "两栏回到断点所在的行";
+manBack.hidden = true;
+manBack.addEventListener("click", () => {
+  backToPause();
+});
+document.querySelector("#man-section .man-body")?.prepend(manBack);
+function updateBackToPause() {
+  manBack.hidden = !pauseMark;
 }
 function clearPauseRows() {
   for (const pre of [codeOriginal, codeRecovered]) {
@@ -5750,6 +5868,9 @@ function scrollToPauseRow(pre) {
     return;
   }
   pendingPauseScroll.delete(pre);
+  scrollRowToCenter(pre, row);
+}
+function scrollRowToCenter(pre, row) {
   const panels = document.getElementById("code-panels");
   if (panels) panels.dataset.syncHold = "1";
   const pr = pre.getBoundingClientRect();
@@ -5811,6 +5932,7 @@ function revealPause(frame) {
     return;
   }
   pauseMark = { url: script.url, source: script.source, offset: starts[line] + col };
+  updateBackToPause();
   pauseLog("reveal: Lh=" + codeOriginal.clientHeight + " Rh=" + codeRecovered.clientHeight);
   const searching = !!document.querySelector(".code-panel.searching");
   const r = applyPauseMark(activeScript, !searching);
@@ -6926,6 +7048,7 @@ manualPanel = initManualPanel({
   revealPause: (frame) => revealPause(frame),
   clearPause: () => {
     pauseMark = null;
+    updateBackToPause();
     pendingPauseScroll.clear();
     clearPauseRows();
     inlinePause = null;

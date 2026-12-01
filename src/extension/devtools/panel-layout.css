@@ -318,9 +318,12 @@ tr.code-row.folded td.line-code::after { content: ' ' attr(data-fold-label); mar
 #code-recovered .tk-long { display: inline-block; max-width: 60ch; overflow: hidden; text-overflow: ellipsis; white-space: pre; vertical-align: top; cursor: pointer; }
 #code-recovered .tk-long.open { display: inline; max-width: none; overflow: visible; cursor: text; }
 
-/* 2026-12-01 左栏选中表达式、鼠标停在上面显示此刻的值 */
-.sel-eval-tip { position: fixed; z-index: 75; padding: 5px 9px; background: #ffffff; color: #2b3640; border: 1px solid #d0d3d9; border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); font: 12px/1.5 var(--code-font, monospace); pointer-events: none; }
+/* 2026-12-01 左栏选中表达式、鼠标停到选区上显示值：固定在选区下面不跟随鼠标，可以选中复制；函数可跳到定义 */
+.sel-eval-tip { position: fixed; z-index: 75; max-height: 50vh; overflow: auto; padding: 5px 9px; background: #ffffff; color: #2b3640; border: 1px solid #d0d3d9; border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); font: 12px/1.5 var(--code-font, monospace); user-select: text; }
 .sel-eval-tip[hidden] { display: none; }
-.sel-eval-head { color: var(--muted); font-size: 11px; }
 .sel-eval-body { white-space: pre-wrap; word-break: break-all; color: #1a1aa6; }
 .sel-eval-body.sel-eval-err { color: #8a4b00; }
+.sel-eval-actions { display: flex; gap: 6px; margin-top: 5px; user-select: none; }
+/* 跳到定义：目标行闪一下 */
+tr.code-row.jump-line td.line-code { background: rgba(59, 130, 246, 0.16); transition: background 0.6s; }
+.man-back { margin-bottom: 6px; }

@@ -7,7 +7,7 @@
  * Phase 2: 自动发现 OB 解码函数（通过 CDP Debugger.scriptParsed）
  */
 import { type CandidateDecoder, type DiscoveryResult } from '../../core/decoder-discovery.js';
-import { codeRendered, activeBraces, refreshBraceHighlight, revealLine, foldState, allSelectedPane, paneSelection } from './code-reading.js';
+import { codeRendered, activeBraces, refreshBraceHighlight, revealLine, foldState, allSelectedPane, paneSelection, paneCodeText } from './code-reading.js';
 import { computeCapturePlan } from '../../core/capture-plan.js';
 import { parseCode } from '../../core/parser.js';
 import './layout.js';
@@ -1369,7 +1369,8 @@ selTip.hidden = true;
 document.body.appendChild(selTip);
 /** 暂停或继续一次加一：换了暂停，之前的结果作废 */
 let selPauseGen = 0;
-let selEval: { key: string; done: boolean; ok: boolean; text: string; frame?: string } | null = null;
+type FnLoc = { scriptId: string; lineNumber: number; columnNumber: number };
+let selEval: { key: string; done: boolean; ok: boolean; text: string; fn?: FnLoc } | null = null;
 let selEvalTimer: ReturnType<typeof setTimeout> | null = null;
 let selMouse: { x: number; y: number } | null = null;
 
@@ -1410,27 +1411,29 @@ function scheduleSelEval(): void {
 async function runSelEval(): Promise<void> {
   const sc = activeScript;
   const r = leftSelectionRequest();
-  if (!sc || !r || !manualPanel) { selEval = null; selTip.hidden = true; return; }
-  if (selEval && selEval.key === r.key) { showSelTip(); return; }
-  const mine = { key: r.key, done: false, ok: false, text: '求值中…' } as NonNullable<typeof selEval>;
+  if (!sc || !r || !manualPanel) { hideSelTip(); return; }
+  if (selEval && selEval.key === r.key) { maybeShowSelTip(); return; }
+  hideSelTip();
+  const mine = { key: r.key, done: false, ok: false, text: '' } as NonNullable<typeof selEval>;
   selEval = mine;
-  showSelTip();
-  let res: { ok: boolean; text: string; frame?: string } | null = null;
+  maybeShowSelTip();
+  let res: { ok: boolean; text: string; functionLocation?: FnLoc } | null = null;
   try {
     res = await manualPanel.evaluateSelection({ url: sc.url, source: sc.source, scriptId: sc.scriptId }, r.req, decodedSpansOf.get(sc) ?? []);
   } catch (e: any) {
     res = { ok: false, text: '求值失败：' + String(e?.message ?? e) };
   }
   if (selEval !== mine) return;
-  if (!res) { selEval = null; selTip.hidden = true; return; }
+  if (!res) { hideSelTip(); return; }
   mine.done = true;
   mine.ok = res.ok;
   mine.text = res.text;
-  mine.frame = res.frame;
-  showSelTip();
+  mine.fn = res.functionLocation;
+  // 已经显示着「求值中…」就原地换成结果（位置不动）；还没显示就等鼠标停到选区上
+  if (!selTip.hidden) renderSelTip(); else maybeShowSelTip();
 }
 
-/** 鼠标在选区上时显示（选中后鼠标通常就停在选区上） */
+/** 鼠标在选区上 */
 function mouseOnSelection(x: number, y: number): boolean {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
@@ -1440,47 +1443,158 @@ function mouseOnSelection(x: number, y: number): boolean {
   return false;
 }
 
-function showSelTip(): void {
-  const m = selMouse;
-  if (!selEval || !m || !mouseOnSelection(m.x, m.y)) { selTip.hidden = true; return; }
-  const head = document.createElement('div');
-  head.className = 'sel-eval-head';
-  head.textContent = selEval.done ? (selEval.ok ? '断点此刻的值' : '不能求值') + (selEval.frame ? '（' + selEval.frame + '）' : '') : '求值中…';
+function hideSelTip(): void {
+  selTip.hidden = true;
+}
+
+/** 提示框里的内容：只有值（不能求值时是原因）、复制、函数的「跳到定义」 */
+function renderSelTip(): void {
+  if (!selEval) return;
   const body = document.createElement('div');
   body.className = 'sel-eval-body' + (selEval.done && !selEval.ok ? ' sel-eval-err' : '');
-  const t = selEval.done ? selEval.text : '';
-  body.textContent = t.length > 600 ? t.slice(0, 600) + '…' : t;
-  selTip.replaceChildren(head, ...(t ? [body] : []));
+  const t = selEval.done ? selEval.text : '求值中…';
+  body.textContent = t.length > 4000 ? t.slice(0, 4000) + '…' : t;
+  const kids: HTMLElement[] = [body];
+  if (selEval.done && selEval.ok) {
+    const bar = document.createElement('div');
+    bar.className = 'sel-eval-actions';
+    const copy = document.createElement('button');
+    copy.className = 'btn btn-sm';
+    copy.textContent = '复制';
+    const text = selEval.text;
+    copy.addEventListener('click', () => { void navigator.clipboard.writeText(text).then(() => { copy.textContent = '已复制'; }, () => { copy.textContent = '复制失败'; }); });
+    bar.appendChild(copy);
+    const fn = selEval.fn;
+    if (fn) {
+      const go = document.createElement('button');
+      go.className = 'btn btn-sm';
+      go.textContent = '跳到定义';
+      go.title = '在两栏里定位到这个函数的定义；点下方「手动断点」回到断点位置';
+      go.addEventListener('click', () => { hideSelTip(); void jumpToFunction(fn).then((why) => { if (why) rtLog('info', '跳到定义：' + why); }); });
+      bar.appendChild(go);
+    }
+    kids.push(bar);
+  }
+  selTip.replaceChildren(...kids);
+}
+
+/**
+ * 2026-12-01 用户：「选中鼠标悬停查看时，不要跟随光标移动，因为我可能要复制」「也不要出现『断点此刻的值（帧…）』这句话」。
+ * 鼠标停到选区上时在选区下面显示，之后位置不动；可以把鼠标移进去选中文字复制，或点「复制」。
+ * 点别处、按 Esc、换了选区、滚动这一栏、断点变了就关掉
+ */
+function maybeShowSelTip(): void {
+  const m = selMouse;
+  if (!selEval || !selTip.hidden || !m || !mouseOnSelection(m.x, m.y)) return;
+  renderSelTip();
+  const sel = window.getSelection();
+  const rects = sel && sel.rangeCount ? Array.from(sel.getRangeAt(0).getClientRects()) : [];
+  if (!rects.length) return;
   selTip.hidden = false;
   const w = Math.min(window.innerWidth - 16, 560);
   selTip.style.maxWidth = w + 'px';
+  const first = rects[0];
+  const last = rects[rects.length - 1];
   const tr = selTip.getBoundingClientRect();
-  selTip.style.left = Math.max(8, Math.min(m.x + 12, window.innerWidth - tr.width - 8)) + 'px';
-  const below = m.y + 18;
-  selTip.style.top = (below + tr.height > window.innerHeight - 8 ? Math.max(8, m.y - tr.height - 10) : below) + 'px';
+  selTip.style.left = Math.max(8, Math.min(first.left, window.innerWidth - tr.width - 8)) + 'px';
+  const below = last.bottom + 4;
+  selTip.style.top = (below + tr.height > window.innerHeight - 8 ? Math.max(8, first.top - tr.height - 4) : below) + 'px';
 }
 
 codeOriginal.addEventListener('mouseup', () => scheduleSelEval());
 codeOriginal.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') scheduleSelEval(); });
 codeOriginal.addEventListener('mousemove', (e) => {
   selMouse = { x: e.clientX, y: e.clientY };
-  if (selEval) showSelTip();
+  if (selEval && selTip.hidden) maybeShowSelTip();
 });
-codeOriginal.addEventListener('mouseleave', () => { selMouse = null; selTip.hidden = true; });
-codeOriginal.addEventListener('scroll', () => { selTip.hidden = true; }, { passive: true });
+codeOriginal.addEventListener('mouseleave', () => { selMouse = null; });
+codeOriginal.addEventListener('scroll', hideSelTip, { passive: true });
+// 点提示框外面：关掉（点在提示框里不关，好选中文字、点按钮）
+document.addEventListener('mousedown', (e) => { if (!selTip.hidden && !selTip.contains(e.target as Node)) hideSelTip(); }, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideSelTip(); });
 document.addEventListener('selectionchange', () => {
-  // 选区没了或换了：旧结果不再显示（新选区在松开鼠标后再求）
+  // 选区没了或换了：旧结果作废（新选区在松开鼠标后再求）；在提示框里选文字不算
   if (!selEval) return;
+  const ds = window.getSelection();
+  if (ds && ds.anchorNode && selTip.contains(ds.anchorNode)) return;
   const r = leftSelectionRequest();
-  if (!r || r.key !== selEval.key) { selEval = null; selTip.hidden = true; }
+  if (!r || r.key !== selEval.key) { selEval = null; hideSelTip(); }
 });
 function selEvalPauseChanged(): void {
   selPauseGen++;
   selEval = null;
-  selTip.hidden = true;
+  hideSelTip();
   // 停在断点时左栏已有选区：直接求
   if (paneSelection(codeOriginal)) scheduleSelEval();
 }
+
+// ── 跳到函数定义、回到断点（2026-12-01 用户：「悬停发现是个函数，点击一下就定位到那个函数那边，然后通过点击手动断点来回到断点的位置」）──
+const waitUntil = async (fn: () => boolean, ms: number): Promise<boolean> => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { if (fn()) return true; await new Promise((r) => setTimeout(r, 100)); }
+  return fn();
+};
+function scriptLi(sc: Script): HTMLElement | undefined {
+  return Array.from(scriptListEl.children).find((el) => (el as HTMLElement).title === sc.url) as HTMLElement | undefined;
+}
+/** 把原文偏移在两栏里对应的行滚到中间，闪一下 */
+function revealOffset(sc: Script, offset: number): { left: boolean; right: boolean } {
+  const s: any = sc;
+  const leftLine = s._formatted ? lineForOffset(s._formattedOrigins, offset) : lineForOffset(lineStartOffsets(sc.source), offset);
+  const rightLine = typeof sc.recovered === 'string' ? lineForOffset(s._recoveredOrigins, offset) : -1;
+  return { left: flashRow(codeOriginal, leftLine), right: flashRow(codeRecovered, rightLine) };
+}
+function flashRow(pre: HTMLPreElement, line: number): boolean {
+  if (line < 0) return false;
+  revealLine(pre, line);
+  const row = pre.querySelector<HTMLElement>(`tr.code-row[data-ln="${line}"]`);
+  if (!row) return false;
+  pre.querySelectorAll('tr.code-row.jump-line').forEach((r) => r.classList.remove('jump-line'));
+  row.classList.add('jump-line');
+  scrollRowToCenter(pre, row);
+  setTimeout(() => row.classList.remove('jump-line'), 2500);
+  return true;
+}
+/** 定位到函数定义：在别的脚本里就先切过去，等左栏换好再滚。返回不能跳的原因（能跳返回空字符串） */
+async function jumpToFunction(loc: FnLoc): Promise<string> {
+  const ds = discoveredScripts.get(loc.scriptId);
+  const sc = ds && typeof ds.source === 'string' ? scripts.find((x) => x.url === ds.url && x.source === ds.source) : scripts.find((x) => x.scriptId === loc.scriptId);
+  if (!sc) return '这个函数所在的脚本不在左侧列表里（可能是页面动态生成的代码）';
+  const sl = ds?.startLine ?? sc.startLine ?? 0;
+  const scol = ds?.startColumn ?? sc.startColumn ?? 0;
+  const line = loc.lineNumber - sl;
+  const col = loc.lineNumber === sl ? loc.columnNumber - scol : loc.columnNumber;
+  const starts = lineStartOffsets(sc.source);
+  if (line < 0 || line >= starts.length || col < 0) return '位置不在这个脚本里';
+  const offset = starts[line] + col;
+  if (activeScript !== sc) {
+    selectScriptSoon(sc, scriptLi(sc));
+    const ok = await waitUntil(() => activeScript === sc && paneCodeText(codeOriginal) === ((sc as any)._formatted ?? sc.source), 20000);
+    if (!ok) return '脚本还在加载，稍后再点一次';
+  }
+  const r = revealOffset(sc, offset);
+  return r.left || r.right ? '' : '没能在两栏里找到这一行';
+}
+/** 回到断点：断点在别的脚本里就先切回去（切换后会自动标出并滚到断点行） */
+function backToPause(): boolean {
+  const pm = pauseMark;
+  if (!pm) return false;
+  const sc = scripts.find((x) => x.url === pm.url && x.source === pm.source);
+  if (!sc) return false;
+  if (activeScript !== sc) selectScriptSoon(sc, scriptLi(sc));
+  else applyPauseMark(sc, true);
+  return true;
+}
+// 点下方的「手动断点」标签：断点暂停着就回到断点位置；手动断点页里也有一个「回到断点」
+document.querySelector(".dock-tab[data-pane='manual']")?.addEventListener('click', () => { backToPause(); });
+const manBack = document.createElement('button');
+manBack.className = 'btn btn-sm man-back';
+manBack.textContent = '⏸ 回到断点';
+manBack.title = '两栏回到断点所在的行';
+manBack.hidden = true;
+manBack.addEventListener('click', () => { backToPause(); });
+document.querySelector('#man-section .man-body')?.prepend(manBack);
+function updateBackToPause(): void { manBack.hidden = !pauseMark; }
 
 function clearPauseRows(): void {
   for (const pre of [codeOriginal, codeRecovered]) {
@@ -1540,6 +1654,11 @@ function scrollToPauseRow(pre: HTMLPreElement): void {
   if (!row) { pauseLog(paneName(pre) + ' scroll: no marked row'); return; }
   if (pre.clientHeight === 0) { pendingPauseScroll.add(pre); pauseLog(paneName(pre) + ' scroll: hidden → pending'); waitPanelVisible(); return; }
   pendingPauseScroll.delete(pre);
+  scrollRowToCenter(pre, row);
+}
+
+/** 把某一行滚到这一栏中间（滚动期间暂停两栏同步） */
+function scrollRowToCenter(pre: HTMLPreElement, row: HTMLElement): void {
   const panels = document.getElementById('code-panels');
   if (panels) panels.dataset.syncHold = '1';
   const pr = pre.getBoundingClientRect();
@@ -1594,6 +1713,7 @@ function revealPause(frame: { scriptId: string; location: { lineNumber: number; 
   const starts = lineStartOffsets(script.source);
   if (line < 0 || line >= starts.length || col < 0) { pauseMark = null; clearPauseRows(); return; }
   pauseMark = { url: script.url, source: script.source, offset: starts[line] + col };
+  updateBackToPause();
   pauseLog('reveal: Lh=' + codeOriginal.clientHeight + ' Rh=' + codeRecovered.clientHeight);
   // 搜索框开着时（用户正在看搜索结果）：只标出断点行，不自动跳过去，以免分析结束的那一刻把画面从搜索结果拉走
   const searching = !!document.querySelector('.code-panel.searching');
@@ -3010,7 +3130,7 @@ manualPanel = initManualPanel({
   onCapturesChanged: () => scheduleCapRender(),
   // M 行：与点「应用已验证替换」完全相同的流程（脚本身份、源码版本、当前绑定、唯一调用位置的核对都在里面），完成后返回结果说明
   revealPause: (frame) => revealPause(frame),
-  clearPause: () => { pauseMark = null; pendingPauseScroll.clear(); clearPauseRows(); inlinePause = null; branchPause = null; decorateInline(); },
+  clearPause: () => { pauseMark = null; updateBackToPause(); pendingPauseScroll.clear(); clearPauseRows(); inlinePause = null; branchPause = null; decorateInline(); },
   // Phase 6：这次走了哪些分支
   showBranches: (url, info) => { branchPause = { url, ...info }; decorateInline(); },
   getConditionTexts: (url) => { const sc: any = scripts.find((x) => x.url === url && (x as any)._conditionTexts); return new Map(Object.entries(sc?._conditionTexts ?? {})); },

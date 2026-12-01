@@ -1287,16 +1287,35 @@ class ManualCapture {
         }
         return { success: false, error: description };
       }
-      return {
+      const out = {
         success: true,
         result: this.toValue(res.result)
       };
+      if (res.result && res.result.type === "function" && res.result.objectId) {
+        try {
+          const loc = await this.functionLocationOf(res.result.objectId, 0);
+          if (loc) out.functionLocation = loc;
+        } catch {
+        }
+      }
+      return out;
     } catch (e) {
       return {
         success: false,
         error: e && e.message ? e.message : String(e)
       };
     }
+  }
+  /** 函数定义的位置（CDP 坐标）；原生函数没有。只读：Runtime.getProperties 不执行页面代码 */
+  async functionLocationOf(objectId, depth) {
+    if (depth > 3) return null;
+    const r = await this.send("Runtime.getProperties", { objectId, ownProperties: true });
+    const internal = r.internalProperties ?? [];
+    const loc = internal.find((p) => p.name === "[[FunctionLocation]]")?.value?.value;
+    if (loc && typeof loc.scriptId === "string") return { scriptId: loc.scriptId, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber };
+    const target = internal.find((p) => p.name === "[[TargetFunction]]")?.value;
+    if (target && target.objectId) return this.functionLocationOf(target.objectId, depth + 1);
+    return null;
   }
   pick(frameIndex) {
     if (!this.pausedFrames) return { error: NOT_PAUSED };

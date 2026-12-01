@@ -54,7 +54,7 @@ const SELECT_LEFT = (needle: string) => `(() => {
   }
   return null;
 })()`;
-const TIP = `(() => { const el = document.querySelector('.sel-eval-tip'); if (!el || el.hidden) return null; const h = el.querySelector('.sel-eval-head'); return { head: h ? h.textContent : '', body: (el.querySelector('.sel-eval-body') || {}).textContent || '' }; })()`;
+const TIP = `(() => { const el = document.querySelector('.sel-eval-tip'); if (!el || el.hidden) return null; const r = el.getBoundingClientRect(); return { text: el.textContent || '', body: (el.querySelector('.sel-eval-body') || {}).textContent || '', buttons: Array.from(el.querySelectorAll('button')).map((b) => b.textContent), left: Math.round(r.left), top: Math.round(r.top) }; })()`;
 const RIGHT = `[].map.call(document.querySelectorAll('#code-recovered .line-code'), function (e) { return e.textContent; })`;
 
 function connect(wsUrl: string): Promise<any> {
@@ -145,8 +145,12 @@ async function main(): Promise<void> {
         // 2026-12-01：左栏选中表达式、鼠标停在上面显示此刻的值
         for (const [needle, want] of [['!_0x2e25c3 && _0x33c494 != 0', /^true$/], ['_0x37c213.baseURL + _0x37c213.url', /^"https:\/\/api\.example\.cn\/ebus\/fuwu\/api\/nthl\/api\/q1"$/]] as [string, RegExp][]) {
           const at = await pn(SELECT_LEFT(needle));
-          const tip = await until(async () => { const t: any = await pn(TIP); return t && !/求值中/.test(t.head) ? t : null; }, 15000, 300);
-          check('左栏选中「' + needle + '」后鼠标停在上面显示值', !!tip && want.test(tip.body) && /断点此刻的值/.test(tip.head), { at, tip });
+          const tip = await until(async () => { const t: any = await pn(TIP); return t && !/求值中/.test(t.body) ? t : null; }, 15000, 300);
+          check('左栏选中「' + needle + '」后鼠标停在上面显示值（只有值，没有「断点此刻的值（帧…）」）', !!tip && want.test(tip.body) && !/断点此刻的值|帧 #/.test(tip.text) && tip.buttons.includes('复制'), { at, tip });
+          // 2026-12-01 用户：不要跟随光标移动（要复制）。鼠标在选区上移动，提示框位置不变
+          const moved: any = await pn(`(() => { const pre = document.getElementById('code-original'); pre.dispatchEvent(new MouseEvent('mousemove', { clientX: ${at.x + 6}, clientY: ${at.y + 1}, bubbles: true })); return 1; })()`);
+          const tip2: any = await pn(TIP);
+          check('提示框不跟随鼠标移动（「' + needle + '」）', !!moved && !!tip2 && tip2.left === tip.left && tip2.top === tip.top, { before: tip && { left: tip.left, top: tip.top }, after: tip2 && { left: tip2.left, top: tip2.top } });
         }
         // 2026-12-01 用户：「代码最后的黄色写在注释 // 原名… 的前面，点击黄色的那些值可以展开」
         const inl: any = await pn(`(() => {
@@ -169,6 +173,20 @@ async function main(): Promise<void> {
           return { yellowHasFull: shown.indexOf('TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT') >= 0, popupHasFull: !!text && text.indexOf('TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT') >= 0, popupLines: pop ? pop.children.length : 0 };
         })()`);
         check('点左栏黄色说明展开完整的值（行尾只显示前 40 个字符）', !!exp && exp.popupHasFull && !exp.yellowHasFull, exp);
+        // 2026-12-01 用户：悬停发现是函数，点一下定位到那个函数；点「手动断点」回到断点
+        const atFn = await pn(SELECT_LEFT('dispatch'));
+        const fnTip = await until(async () => { const t: any = await pn(TIP); return t && !/求值中/.test(t.body) ? t : null; }, 15000, 300);
+        check('选中函数名：提示框给出「跳到定义」', !!fnTip && fnTip.buttons.includes('跳到定义') && /function/.test(fnTip.body), { atFn, fnTip: fnTip && { body: fnTip.body.slice(0, 80), buttons: fnTip.buttons } });
+        await pn(`(() => { const b = Array.from(document.querySelectorAll('.sel-eval-tip button')).find((x) => x.textContent === '跳到定义'); if (b) b.click(); return !!b; })()`);
+        const jumped = await until(async () => { const r: any = await pn(`(() => { const row = document.querySelector('#code-original tr.code-row.jump-line'); return row ? row.textContent.slice(0, 80) : null; })()`); return r; }, 10000, 200);
+        check('点「跳到定义」后左栏定位到函数定义那一行（闪一下）', typeof jumped === 'string' && /function \(_0x37c213\)/.test(jumped), jumped);
+        // 先把左栏滚到别处，再点「手动断点」标签
+        await pn(`(() => { const pre = document.getElementById('code-original'); pre.scrollTop = pre.scrollHeight; return 1; })()`);
+        await sleep(300);
+        await pn(`(() => { const t = document.querySelector(".dock-tab[data-pane='manual']"); t.click(); return 1; })()`);
+        await sleep(600);
+        const back: any = await pn(`(() => { const pre = document.getElementById('code-original'); const row = pre.querySelector('tr.code-row.pause-line'); if (!row) return { row: false }; const pr = pre.getBoundingClientRect(); const rr = row.getBoundingClientRect(); const btn = document.querySelector('.man-back'); return { row: true, visible: rr.top >= pr.top && rr.bottom <= pr.bottom, text: row.textContent.slice(0, 60), backButton: !!btn && !btn.hidden }; })()`);
+        check('点「手动断点」回到断点所在的行（左栏可见），手动断点页有「回到断点」', !!back && back.row && back.visible && back.backButton, back);
       }
       if (k === 3) {
         // method 读到 get，与前两次不同：撤回，右栏恢复成读取；baseURL 仍是值

@@ -832,6 +832,12 @@ export function paneSelection(pre: HTMLPreElement): { from: { line: number; col:
   return { from: a, to: b, text: st.code.slice(from, to), code: st.code, fromLineText: st.code.slice(ls, ls + lineLen(st, a.line)), origins: st.origins };
 }
 
+/** 这一栏现在显示的代码（还没渲染代码时为 null）：跳转到别的脚本时用来等左栏换好 */
+export function paneCodeText(pre: HTMLPreElement): string | null {
+  const st = states.get(pre);
+  return st && st.code !== null && pre.querySelector('tr.code-row') ? st.code : null;
+}
+
 /** 验收与调试用：当前高亮的一对括号所在的行列 */
 export function activeBraces(): { pane: string; open: [number, number]; close: [number, number] } | null {
   if (!active) return null;
