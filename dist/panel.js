@@ -6398,6 +6398,50 @@ function closeSearchBox(id, refocus) {
   panel.classList.remove("searching");
   if (refocus) setTimeout(() => state.pre.focus({ preventScroll: true }), 0);
 }
+function openSearchWithSelection() {
+  for (const [id, pre] of [["original", codeOriginal], ["recovered", codeRecovered]]) {
+    const sel = paneSelection(pre);
+    if (!sel) continue;
+    const text = sel.text;
+    if (!text.trim() || text.includes("\n") || text.length > 200) return false;
+    closeSearchBox(id === "recovered" ? "original" : "recovered", false);
+    const st = searchStates[id];
+    st.input.closest(".code-panel")?.classList.add("searching");
+    st.input.value = text;
+    lastPane = id;
+    hideSelTip();
+    doSearch(id, false);
+    const at = matchAtPosition(st, sel.from.line, sel.from.col);
+    if (at >= 0 && at !== st.current) {
+      st.matches[st.current]?.classList.remove("current");
+      st.current = at;
+      st.matches[at].classList.add("current");
+      renderSearchCount(st);
+    }
+    st.input.focus({ preventScroll: true });
+    st.input.select();
+    return true;
+  }
+  return false;
+}
+function matchAtPosition(st, line, col) {
+  let after = -1;
+  for (let i = 0; i < st.matches.length; i++) {
+    const m = st.matches[i];
+    const row = m.closest("tr.code-row");
+    if (!row) continue;
+    const ln = Number(row.dataset.ln);
+    if (ln < line) continue;
+    const td = row.cells[1];
+    const r = document.createRange();
+    r.setStart(td, 0);
+    r.setEnd(m, 0);
+    const c = r.toString().length;
+    if (ln === line && c === col) return i;
+    if (after < 0 && (ln > line || c > col)) after = i;
+  }
+  return after;
+}
 document.addEventListener("keydown", (e) => {
   const isSlash = e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey;
   const isFind = (e.ctrlKey || e.metaKey) && (e.key === "f" || e.key === "F");
@@ -6405,7 +6449,7 @@ document.addEventListener("keydown", (e) => {
   const tag = e.target?.tagName;
   if (isSlash && (tag === "INPUT" || tag === "TEXTAREA")) return;
   e.preventDefault();
-  openSearch();
+  if (!openSearchWithSelection()) openSearch();
 });
 function setupResize(handle, getTarget, direction, min, max, siblingEl) {
   let startX = 0;
@@ -6451,87 +6495,121 @@ const panelRecovered = document.getElementById("panel-recovered");
 const resizePanels = document.getElementById("resize-panels");
 setupResize(resizePanels, () => panelOriginal, "flex", 100, 2e3, panelRecovered);
 const contextMenu = document.getElementById("context-menu");
-const ctxEval = document.getElementById("ctx-eval");
-const ctxAddMapping = document.getElementById("ctx-add-mapping");
-const evalTooltip = document.getElementById("eval-tooltip");
-let lastSelectedText = "";
-let lastEvalResult = null;
+const ctxLocate = document.getElementById("ctx-locate");
+const ctxCopy = document.getElementById("ctx-copy");
+let ctxPane = null;
 codeOriginal.addEventListener("contextmenu", handleContextMenu);
 codeRecovered.addEventListener("contextmenu", handleContextMenu);
 function handleContextMenu(e) {
-  const sel = window.getSelection();
-  const text = sel?.toString().trim() || "";
-  lastSelectedText = text;
-  if (!text || text.length < 3 || text.length > 200) {
+  const pre = e.currentTarget;
+  const sel = paneSelection(pre);
+  if (!sel || !sel.text.trim()) {
     contextMenu.classList.remove("visible");
+    ctxPane = null;
     return;
   }
   e.preventDefault();
-  ctxEval.classList.toggle("disabled", false);
-  ctxAddMapping.classList.add("disabled");
-  lastEvalResult = null;
-  contextMenu.style.left = e.clientX + "px";
-  contextMenu.style.top = e.clientY + "px";
+  ctxPane = pre;
+  hideSelTip();
   contextMenu.classList.add("visible");
+  const w = contextMenu.offsetWidth || 160;
+  const h = contextMenu.offsetHeight || 60;
+  contextMenu.style.left = Math.min(e.clientX, window.innerWidth - w - 4) + "px";
+  contextMenu.style.top = Math.min(e.clientY, window.innerHeight - h - 4) + "px";
 }
+contextMenu.addEventListener("mousedown", (e) => e.preventDefault());
 document.addEventListener("click", () => {
   contextMenu.classList.remove("visible");
 });
-ctxEval.addEventListener("click", async () => {
-  contextMenu.classList.remove("visible");
-  if (!lastSelectedText) return;
-  const expr = lastSelectedText;
-  setStatus(`求值: ${expr.slice(0, 50)}...`);
-  try {
-    const result = await new Promise((resolve) => {
-      chrome.devtools.inspectedWindow.eval(
-        `(function(){
-          try {
-            var __v = eval(${JSON.stringify(expr)});
-            var __t = typeof __v;
-            if (__v === null) return {v:"null",t:"null"};
-            if (__v === undefined) return {v:"undefined",t:"undefined"};
-            if (__t === "function") return {v:__v.toString().substring(0,300),t:"function"};
-            if (__t === "object") {
-              try { return {v:JSON.stringify(__v,null,2).substring(0,1500),t:(__v.constructor&&__v.constructor.name)||"object"}; }
-              catch(e) { return {v:String(__v),t:"object"}; }
-            }
-            return {v:String(__v),t:__t};
-          } catch(e) { return {v:e.message,t:"error"}; }
-        })()`,
-        (res, exInfo) => {
-          if (exInfo) resolve({ v: exInfo.value || "eval error", t: "error" });
-          else resolve(res || { v: "undefined", t: "undefined" });
-        }
-      );
-    });
-    lastEvalResult = { expr, value: result.v, type: result.t };
-    showEvalTooltip(expr, result);
-    setStatus(`求值完成: ${result.t}`);
-  } catch (err) {
-    setStatus(`求值失败: ${err.message}`);
-  }
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") contextMenu.classList.remove("visible");
 });
-function showEvalTooltip(expr, result) {
-  result.t === "string";
-  evalTooltip.innerHTML = `<div class="eval-expr">${esc(expr)}</div><div class="eval-type">${esc(result.t)}</div><div class="eval-result">${esc(result.v)}</div><div class="eval-actions"><button class="eval-dismiss" id="eval-close">关闭</button></div>`;
-  evalTooltip.classList.add("visible");
-  evalTooltip.style.left = "50%";
-  evalTooltip.style.top = "30%";
-  evalTooltip.style.transform = "translate(-50%, -50%)";
-  document.getElementById("eval-close")?.addEventListener("click", () => {
-    evalTooltip.classList.remove("visible");
+function strippedFind(source, ws, we, text, near) {
+  const want = text.replace(/\s+/g, "");
+  if (!want) return -1;
+  const idx = [];
+  let stripped = "";
+  const end = Math.min(source.length, we);
+  for (let i = Math.max(0, ws); i < end; i++) {
+    const c = source.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) continue;
+    stripped += source[i];
+    idx.push(i);
+  }
+  let best = -1;
+  let bestD = Infinity;
+  for (let p = stripped.indexOf(want); p >= 0; p = stripped.indexOf(want, p + 1)) {
+    const d = Math.abs(idx[p] - near);
+    if (d < bestD) {
+      bestD = d;
+      best = idx[p];
+    }
+  }
+  return best;
+}
+function selectionToOriginal(pre) {
+  const sc = activeScript;
+  if (!sc) return null;
+  const sel = paneSelection(pre);
+  if (!sel || !sel.text.trim()) return null;
+  const origins = sel.origins;
+  if (!Array.isArray(origins)) return null;
+  const lead = sel.text.length - sel.text.trimStart().length;
+  if (pre === codeOriginal && sel.code === sc.source) {
+    const o = (origins[sel.from.line] ?? -1) + sel.from.col;
+    return o >= 0 ? { sc, offset: o + lead, exact: true } : null;
+  }
+  let i = sel.from.line;
+  while (i >= 0 && !(origins[i] >= 0)) i--;
+  if (i < 0) return null;
+  let j = sel.to.line + 1;
+  while (j < origins.length && !(origins[j] >= 0)) j++;
+  const ws = origins[i];
+  const we = Math.min(Math.max(j < origins.length ? origins[j] : sc.source.length, ws + 1), ws + 2e5);
+  const near = pre === codeOriginal && i === sel.from.line ? ws + sel.fromLineText.slice(0, sel.from.col).replace(/\s+/g, "").length : ws;
+  const hit = strippedFind(sc.source, ws, we, sel.text, near);
+  return hit >= 0 ? { sc, offset: hit, exact: true } : { sc, offset: near, exact: false };
+}
+function openInSources(sc, offset, exact) {
+  const starts = lineStartOffsets(sc.source);
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = lo + hi + 1 >> 1;
+    if (starts[mid] <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  const line = lo;
+  const col = Math.max(0, offset - starts[lo]);
+  const sl = sc.startLine ?? 0;
+  const scol = sc.startColumn ?? 0;
+  const docLine = sl + line;
+  const docCol = line === 0 ? scol + col : col;
+  if (!sc.url) {
+    setStatus("这段代码是动态执行的（没有 URL），「源代码」面板里没有对应的文件");
+    rtLog("info", "定位到源代码：这段脚本没有 URL（eval 等动态执行的代码），打不开");
+    return;
+  }
+  chrome.devtools.panels.openResource(sc.url, docLine, docCol, () => {
+    const where = shortUrl(sc.url) + ":" + (docLine + 1) + ":" + (docCol + 1);
+    setStatus("已在「源代码」面板定位到 " + where + (exact ? "" : "（这一行对应的位置）"));
+    rtLog("info", "定位到源代码：" + where + (exact ? "" : "（右栏这段解码或改过名，按这一行对应的原文位置定位）"));
   });
 }
-ctxAddMapping.addEventListener("click", () => {
+ctxLocate.addEventListener("click", () => {
   contextMenu.classList.remove("visible");
-  ctxEval.click();
-});
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") {
-    evalTooltip.classList.remove("visible");
-    contextMenu.classList.remove("visible");
+  const pre = ctxPane;
+  if (!pre) return;
+  const r = selectionToOriginal(pre);
+  if (!r) {
+    setStatus("没能把选中的位置对应到原文");
+    return;
   }
+  openInSources(r.sc, r.offset, r.exact);
+});
+ctxCopy.addEventListener("click", () => {
+  contextMenu.classList.remove("visible");
+  document.execCommand("copy");
 });
 const rtTabIdEl = document.getElementById("rt-tab-id");
 const rtDebuggerEl = document.getElementById("rt-debugger-status");

@@ -2258,6 +2258,56 @@ function closeSearchBox(id: string, refocus: boolean): void {
   panel.classList.remove('searching');
   if (refocus) setTimeout(() => state.pre.focus({ preventScroll: true }), 0);
 }
+/**
+ * 2026-12-01 用户：「选中后按 / 就自动搜索选中的，然后不要立刻跳到第一个值」。
+ * 代码栏里有选中的文字（一行以内、不超过 200 个字符）时，按 / 或 Ctrl+F：在选区所在的那一栏打开搜索框、填入选中的文字，
+ * 标出全部匹配但不滚动；当前匹配定为选中的这一处（计数显示它是第几个），回车从它往后找。返回是否这样处理了
+ */
+function openSearchWithSelection(): boolean {
+  for (const [id, pre] of [['original', codeOriginal], ['recovered', codeRecovered]] as const) {
+    const sel = paneSelection(pre);
+    if (!sel) continue;
+    const text = sel.text;
+    if (!text.trim() || text.includes('\n') || text.length > 200) return false;
+    closeSearchBox(id === 'recovered' ? 'original' : 'recovered', false);
+    const st = searchStates[id];
+    st.input.closest('.code-panel')?.classList.add('searching');
+    st.input.value = text;
+    lastPane = id;
+    hideSelTip();
+    doSearch(id, false);
+    const at = matchAtPosition(st, sel.from.line, sel.from.col);
+    if (at >= 0 && at !== st.current) {
+      st.matches[st.current]?.classList.remove('current');
+      st.current = at;
+      st.matches[at].classList.add('current');
+      renderSearchCount(st);
+    }
+    st.input.focus({ preventScroll: true });
+    st.input.select();
+    return true;
+  }
+  return false;
+}
+/** 第 line 行第 col 列开始的那个匹配；没有就取它后面的第一个 */
+function matchAtPosition(st: SearchState, line: number, col: number): number {
+  let after = -1;
+  for (let i = 0; i < st.matches.length; i++) {
+    const m = st.matches[i];
+    const row = m.closest('tr.code-row') as HTMLTableRowElement | null;
+    if (!row) continue;
+    const ln = Number(row.dataset.ln);
+    if (ln < line) continue;
+    const td = row.cells[1];
+    const r = document.createRange();
+    r.setStart(td, 0);
+    r.setEnd(m, 0);
+    const c = r.toString().length;
+    if (ln === line && c === col) return i;
+    if (after < 0 && (ln > line || c > col)) after = i;
+  }
+  return after;
+}
 document.addEventListener('keydown', (e: KeyboardEvent) => {
   const isSlash = e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey;
   const isFind = (e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F');
@@ -2265,7 +2315,7 @@ document.addEventListener('keydown', (e: KeyboardEvent) => {
   const tag = (e.target as HTMLElement)?.tagName;
   if (isSlash && (tag === 'INPUT' || tag === 'TEXTAREA')) return;
   e.preventDefault();
-  openSearch();
+  if (!openSearchWithSelection()) openSearch();
 });
 
 // ── 拖拽调节区域大小 ──
@@ -2334,126 +2384,124 @@ setupResize(resizePanels, () => panelOriginal, 'flex', 100, 2000, panelRecovered
 
 // 转换报告改为底部抽屉（#dock），高度与折叠由 layout.ts 管理
 
-// ── 第四阶段：运行时表达式求值 ──
+// ── 右键菜单：定位到源代码、复制（2026-12-01 用户：「选中后右键不要出现求值选中表达式，改成『定位到源代码』，源代码跳到最中间方便查看，
+// 包括原始代码这里也一样」）。原来的「求值选中表达式」用 inspectedWindow.eval 在页面里直接 eval 选中的文字（有副作用），已去掉；
+// 只读地看值用「选中后鼠标停在上面」（断点暂停时，throwOnSideEffect）。
+// 「源代码」是 DevTools 的 Sources 面板：选中的位置换成原文里的偏移，用 chrome.devtools.panels.openResource 在那里打开并滚过去 ──
 
 const contextMenu = document.getElementById('context-menu') as HTMLElement;
-const ctxEval = document.getElementById('ctx-eval') as HTMLElement;
-const ctxAddMapping = document.getElementById('ctx-add-mapping') as HTMLElement;
-const evalTooltip = document.getElementById('eval-tooltip') as HTMLElement;
+const ctxLocate = document.getElementById('ctx-locate') as HTMLElement;
+const ctxCopy = document.getElementById('ctx-copy') as HTMLElement;
+let ctxPane: HTMLPreElement | null = null;
 
-let lastSelectedText = '';
-let lastEvalResult: { expr: string; value: string; type: string } | null = null;
-
-// 右键菜单
 codeOriginal.addEventListener('contextmenu', handleContextMenu);
 codeRecovered.addEventListener('contextmenu', handleContextMenu);
 
 function handleContextMenu(e: MouseEvent): void {
-  const sel = window.getSelection();
-  const text = sel?.toString().trim() || '';
-  lastSelectedText = text;
+  const pre = e.currentTarget as HTMLPreElement;
+  const sel = paneSelection(pre);
+  // 没有选中文字：用浏览器自己的菜单
+  if (!sel || !sel.text.trim()) { contextMenu.classList.remove('visible'); ctxPane = null; return; }
+  e.preventDefault();
+  ctxPane = pre;
+  hideSelTip();
+  contextMenu.classList.add('visible');
+  const w = contextMenu.offsetWidth || 160;
+  const h = contextMenu.offsetHeight || 60;
+  contextMenu.style.left = Math.min(e.clientX, window.innerWidth - w - 4) + 'px';
+  contextMenu.style.top = Math.min(e.clientY, window.innerHeight - h - 4) + 'px';
+}
+// 点菜单时不让选区丢掉（复制、定位都要用到选区）
+contextMenu.addEventListener('mousedown', (e) => e.preventDefault());
+document.addEventListener('click', () => { contextMenu.classList.remove('visible'); });
+document.addEventListener('keydown', (e: KeyboardEvent) => { if (e.key === 'Escape') contextMenu.classList.remove('visible'); });
 
-  if (!text || text.length < 3 || text.length > 200) {
-    contextMenu.classList.remove('visible');
+/** 原文 [ws, we) 里「去掉空白后与 text 相同」的那一段的起点，多处时取离 near 最近的；找不到返回 -1（格式化只改空白，能精确对上） */
+function strippedFind(source: string, ws: number, we: number, text: string, near: number): number {
+  const want = text.replace(/\s+/g, '');
+  if (!want) return -1;
+  const idx: number[] = [];
+  let stripped = '';
+  const end = Math.min(source.length, we);
+  for (let i = Math.max(0, ws); i < end; i++) {
+    const c = source.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) continue;
+    stripped += source[i];
+    idx.push(i);
+  }
+  let best = -1;
+  let bestD = Infinity;
+  for (let p = stripped.indexOf(want); p >= 0; p = stripped.indexOf(want, p + 1)) {
+    const d = Math.abs(idx[p] - near);
+    if (d < bestD) { bestD = d; best = idx[p]; }
+  }
+  return best;
+}
+
+/**
+ * 选区起点在原文里的偏移。左栏显示原文：准确位置；左栏显示格式化后的原文：在这几行对应的原文范围里去掉空白比对（准确）。
+ * 右栏（还原后代码，解码、改名后文字不同）：先同样比对，对不上就取这一行对应的原文位置（行级）
+ */
+function selectionToOriginal(pre: HTMLPreElement): { sc: Script; offset: number; exact: boolean } | null {
+  const sc = activeScript;
+  if (!sc) return null;
+  const sel = paneSelection(pre);
+  if (!sel || !sel.text.trim()) return null;
+  const origins = sel.origins;
+  if (!Array.isArray(origins)) return null;
+  const lead = sel.text.length - sel.text.trimStart().length;
+  if (pre === codeOriginal && sel.code === sc.source) {
+    const o = (origins[sel.from.line] ?? -1) + sel.from.col;
+    return o >= 0 ? { sc, offset: o + lead, exact: true } : null;
+  }
+  let i = sel.from.line;
+  while (i >= 0 && !(origins[i] >= 0)) i--;
+  if (i < 0) return null;
+  let j = sel.to.line + 1;
+  while (j < origins.length && !(origins[j] >= 0)) j++;
+  const ws = origins[i];
+  const we = Math.min(Math.max(j < origins.length ? origins[j] : sc.source.length, ws + 1), ws + 200000);
+  const near = pre === codeOriginal && i === sel.from.line ? ws + sel.fromLineText.slice(0, sel.from.col).replace(/\s+/g, '').length : ws;
+  const hit = strippedFind(sc.source, ws, we, sel.text, near);
+  return hit >= 0 ? { sc, offset: hit, exact: true } : { sc, offset: near, exact: false };
+}
+
+/** 在 DevTools 的「源代码」面板里打开脚本并滚到这个原文偏移（行号、列号从 0 开始；内联脚本加上它在页面里的起点） */
+function openInSources(sc: Script, offset: number, exact: boolean): void {
+  const starts = lineStartOffsets(sc.source);
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= offset) lo = mid; else hi = mid - 1; }
+  const line = lo;
+  const col = Math.max(0, offset - starts[lo]);
+  const sl = sc.startLine ?? 0;
+  const scol = sc.startColumn ?? 0;
+  const docLine = sl + line;
+  const docCol = line === 0 ? scol + col : col;
+  if (!sc.url) {
+    setStatus('这段代码是动态执行的（没有 URL），「源代码」面板里没有对应的文件');
+    rtLog('info', '定位到源代码：这段脚本没有 URL（eval 等动态执行的代码），打不开');
     return;
   }
-
-  e.preventDefault();
-  ctxEval.classList.toggle('disabled', false);
-  ctxAddMapping.classList.add('disabled');
-  lastEvalResult = null;
-
-  contextMenu.style.left = e.clientX + 'px';
-  contextMenu.style.top = e.clientY + 'px';
-  contextMenu.classList.add('visible');
-}
-
-document.addEventListener('click', () => {
-  contextMenu.classList.remove('visible');
-});
-
-// 求值
-ctxEval.addEventListener('click', async () => {
-  contextMenu.classList.remove('visible');
-  if (!lastSelectedText) return;
-
-  const expr = lastSelectedText;
-  setStatus(`求值: ${expr.slice(0, 50)}...`);
-
-  try {
-    const result = await new Promise<any>((resolve) => {
-      chrome.devtools.inspectedWindow.eval(
-        `(function(){
-          try {
-            var __v = eval(${JSON.stringify(expr)});
-            var __t = typeof __v;
-            if (__v === null) return {v:"null",t:"null"};
-            if (__v === undefined) return {v:"undefined",t:"undefined"};
-            if (__t === "function") return {v:__v.toString().substring(0,300),t:"function"};
-            if (__t === "object") {
-              try { return {v:JSON.stringify(__v,null,2).substring(0,1500),t:(__v.constructor&&__v.constructor.name)||"object"}; }
-              catch(e) { return {v:String(__v),t:"object"}; }
-            }
-            return {v:String(__v),t:__t};
-          } catch(e) { return {v:e.message,t:"error"}; }
-        })()`,
-        (res: any, exInfo: any) => {
-          if (exInfo) resolve({ v: exInfo.value || 'eval error', t: 'error' });
-          else resolve(res || { v: 'undefined', t: 'undefined' });
-        },
-      );
-    });
-
-    lastEvalResult = { expr, value: result.v, type: result.t };
-    showEvalTooltip(expr, result);
-    setStatus(`求值完成: ${result.t}`);
-  } catch (err: any) {
-    setStatus(`求值失败: ${err.message}`);
-  }
-});
-
-function showEvalTooltip(expr: string, result: { v: string; t: string }): void {
-  const isString = result.t === 'string';
-  // 按调用文本加入映射会扩散到未观测的同文本调用和被遮蔽的同名函数，已停用；按位置取证请用手动断点模式
-  const canAdd = false;
-  void isString;
-
-  evalTooltip.innerHTML =
-    `<div class="eval-expr">${esc(expr)}</div>` +
-    `<div class="eval-type">${esc(result.t)}</div>` +
-    `<div class="eval-result">${esc(result.v)}</div>` +
-    (canAdd
-      ? `<div class="eval-actions">` +
-        `<button class="eval-confirm" id="eval-add">✅ 加入映射</button>` +
-        `<button class="eval-dismiss" id="eval-close">关闭</button>` +
-        `</div>`
-      : `<div class="eval-actions"><button class="eval-dismiss" id="eval-close">关闭</button></div>`);
-
-  evalTooltip.classList.add('visible');
-
-  // 定位在视口中央偏上
-  evalTooltip.style.left = '50%';
-  evalTooltip.style.top = '30%';
-  evalTooltip.style.transform = 'translate(-50%, -50%)';
-
-  document.getElementById('eval-close')?.addEventListener('click', () => {
-    evalTooltip.classList.remove('visible');
+  chrome.devtools.panels.openResource(sc.url, docLine, docCol, () => {
+    const where = shortUrl(sc.url) + ':' + (docLine + 1) + ':' + (docCol + 1);
+    setStatus('已在「源代码」面板定位到 ' + where + (exact ? '' : '（这一行对应的位置）'));
+    rtLog('info', '定位到源代码：' + where + (exact ? '' : '（右栏这段解码或改过名，按这一行对应的原文位置定位）'));
   });
-
 }
 
-// 右键菜单的「加入映射」已隐藏（按文本映射已停用），保留为求值入口
-ctxAddMapping.addEventListener('click', () => {
+ctxLocate.addEventListener('click', () => {
   contextMenu.classList.remove('visible');
-  ctxEval.click();
+  const pre = ctxPane;
+  if (!pre) return;
+  const r = selectionToOriginal(pre);
+  if (!r) { setStatus('没能把选中的位置对应到原文'); return; }
+  openInSources(r.sc, r.offset, r.exact);
 });
-
-// Esc 关闭 tooltip
-document.addEventListener('keydown', (e: KeyboardEvent) => {
-  if (e.key === 'Escape') {
-    evalTooltip.classList.remove('visible');
-    contextMenu.classList.remove('visible');
-  }
+ctxCopy.addEventListener('click', () => {
+  contextMenu.classList.remove('visible');
+  // 走代码栏自己的复制（按显示的代码文本，不带行号；折叠的部分一并复制）
+  document.execCommand('copy');
 });
 
 // ─────────────────────────────────────────────────────────────

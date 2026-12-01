@@ -21,6 +21,7 @@ const SHOW = `(async function(){var m=await import('${FE}ui/legacy/legacy.js');v
 const FE_STATE = `(async function(){${DM}var d=dm&&dm.debuggerPausedDetails();var top=d&&d.callFrames&&d.callFrames[0];return {paused:!!(dm&&dm.isPaused()),fn:top?top.functionName:null}})()`;
 const FE_RESUME = `(async function(){${DM}await dm.resume();return 1})()`;
 const SET_BP = (url: string, line: number) => `(async function(url,line){var ws=await import('${FE}models/workspace/workspace.js');var u=ws.Workspace.WorkspaceImpl.instance().uiSourceCodes().find(function(x){return x.url()===url});if(!u)return {error:'no uiSourceCode'};var bpm=await import('${FE}models/breakpoints/breakpoints.js');await bpm.BreakpointManager.BreakpointManager.instance().setBreakpoint(u,line,undefined,'',true,false,(bpm.BreakpointManager.BreakpointOrigin||{}).USER_ACTION);return {ok:true}})(${JSON.stringify(url)},${line})`;
+const SELECT_IN = (paneId: string, needle: string) => SELECT_LEFT(needle).replace("'#code-original td.line-code'", "'#" + paneId + " td.line-code'").replace("getElementById('code-original')", "getElementById('" + paneId + "')");
 const SELECT_LEFT = (needle: string) => `(() => {
   const want = ${JSON.stringify(needle)};
   const tds = Array.from(document.querySelectorAll('#code-original td.line-code'));
@@ -55,6 +56,7 @@ const SELECT_LEFT = (needle: string) => `(() => {
   return null;
 })()`;
 const TIP = `(() => { const el = document.querySelector('.sel-eval-tip'); if (!el || el.hidden) return null; const r = el.getBoundingClientRect(); return { text: el.textContent || '', body: (el.querySelector('.sel-eval-body') || {}).textContent || '', buttons: Array.from(el.querySelectorAll('button')).map((b) => b.textContent), left: Math.round(r.left), top: Math.round(r.top) }; })()`;
+const SOURCES_AT = `(async function(){var m=await import('${FE}ui/legacy/legacy.js');var iv=m.InspectorView.InspectorView.instance();var tab=iv.tabbedPane.selectedTabId;var sp=await import('${FE}panels/sources/sources.js');var panel=sp.SourcesPanel.SourcesPanel.instance();var frame=null;try{var sv=typeof panel.sourcesView==='function'?panel.sourcesView():panel.sourcesViewInternal;frame=sv&&sv.currentSourceFrame?sv.currentSourceFrame():null}catch(e){}var url=null,line=null,col=null,err=null;try{url=frame.uiSourceCode().url()}catch(e){err='url:'+e.message}try{var ed=frame.textEditor;var st=ed.state;var pos=st.selection.main.head;var ln=st.doc.lineAt(pos);line=ln.number-1;col=pos-ln.from;var view=ed.editor||ed;var c=view.coordsAtPos(pos);var r=view.scrollDOM.getBoundingClientRect();var ratio=c?Math.round((c.top-r.top)/r.height*100)/100:null}catch(e){err=(err?err+' ':'')+'pos:'+e.message}return {tab:tab,url:url,line:line,col:col,ratio:typeof ratio==='number'?ratio:null,err:err}})()`;
 const RIGHT = `[].map.call(document.querySelectorAll('#code-recovered .line-code'), function (e) { return e.textContent; })`;
 
 function connect(wsUrl: string): Promise<any> {
@@ -129,6 +131,14 @@ async function main(): Promise<void> {
       await clickGo();
       const p = await until(async () => { const s: any = await ev(dsid, FE_STATE); return s && s.paused ? s : null; }, 15000);
       check('第 ' + k + ' 次命中断点', !!p, p);
+      if (!p) {
+        // 没停下来：记下点击有没有触发页面代码、点到的是什么、断点在哪里（2026-12-01 补齐文件后两次复现）
+        out.steps['diag' + k] = await ev(pageSid, `JSON.stringify({ last: window.__last ? String(window.__last[0]).slice(0, 40) : null, under: (document.elementFromPoint(80, 80) || {}).id || null, go: document.getElementById('go').getBoundingClientRect().toJSON(), scrollY: window.scrollY })`);
+        out.steps['bpState' + k] = await ev(dsid, `(async function(){var bpm=await import('${FE}models/breakpoints/breakpoints.js');var m=bpm.BreakpointManager.BreakpointManager.instance();return m.allBreakpointLocations().map(function(b){return {url:b.uiLocation.uiSourceCode.url(),line:b.uiLocation.lineNumber,col:b.uiLocation.columnNumber,enabled:b.breakpoint.enabled()}})})()`);
+        save();
+        console.log('DIAG', JSON.stringify(out.steps['diag' + k]), JSON.stringify(out.steps['bpState' + k]));
+        break;
+      }
       await ev(dsid, SHOW);
       if (k === 1) {
         // 第一次命中就直接替换：baseURL、method、timeout、url 都换成这次读到的值（函数里没写它们）
@@ -187,6 +197,49 @@ async function main(): Promise<void> {
         await sleep(600);
         const back: any = await pn(`(() => { const pre = document.getElementById('code-original'); const row = pre.querySelector('tr.code-row.pause-line'); if (!row) return { row: false }; const pr = pre.getBoundingClientRect(); const rr = row.getBoundingClientRect(); const btn = document.querySelector('.man-back'); return { row: true, visible: rr.top >= pr.top && rr.bottom <= pr.bottom, text: row.textContent.slice(0, 60), backButton: !!btn && !btn.hidden }; })()`);
         check('点「手动断点」回到断点所在的行（左栏可见），手动断点页有「回到断点」', !!back && back.row && back.visible && back.backButton, back);
+        // 2026-12-01 用户：右键不要「求值选中表达式」，改成「定位到源代码」，源代码跳到中间；两栏都一样
+        const SRC_LINES = SRC.split('\n');
+        const expectLine = (needle: string) => SRC_LINES.findIndex((l) => l.includes(needle));
+        for (const [paneId, needle, origNeedle, exactCol] of [['code-original', '_0x37c213.baseURL + _0x37c213.url', '_0x37c213.baseURL + _0x37c213.url', true], ['code-recovered', 'if (!val)', 'if (!_0x2e25c3 && _0x33c494 != 0)', false]] as [string, string, string, boolean][]) {
+          await ev(dsid, SHOW);
+          await sleep(400);
+          const at: any = await pn(SELECT_IN(paneId, needle));
+          const menu: any = await pn(`(() => { const pre = document.getElementById('${paneId}'); pre.dispatchEvent(new MouseEvent('contextmenu', { clientX: ${at ? at.x : 0}, clientY: ${at ? at.y : 0}, bubbles: true, cancelable: true })); const m = document.getElementById('context-menu'); return { visible: m.classList.contains('visible'), items: Array.from(m.querySelectorAll('.context-item')).filter((x) => !x.hidden).map((x) => x.textContent) }; })()`);
+          check('右键菜单（' + paneId + '）：只有「定位到源代码」「复制」，没有「求值」', !!menu && menu.visible && menu.items.some((x: string) => /定位到源代码/.test(x)) && !menu.items.some((x: string) => /求值/.test(x)), menu);
+          await pn(`(() => { document.getElementById('ctx-locate').click(); return 1; })()`);
+          const want = { line: expectLine(origNeedle), col: SRC_LINES[expectLine(origNeedle)].indexOf(exactCol ? origNeedle : origNeedle.trim()) };
+          const got: any = await until(async () => { const r: any = await ev(dsid, SOURCES_AT); return r && r.tab === 'sources' && r.url === JS && typeof r.line === 'number' ? r : null; }, 15000, 300);
+          const lineOk = !!got && got.line === want.line;
+          // 2026-12-01 用户：源代码跳到最中间方便查看。目标行在编辑器可见区域的纵向位置（0 顶部、1 底部）
+          const centered = !!got && typeof got.ratio === 'number' && got.ratio > 0.3 && got.ratio < 0.7;
+          const colOk = !exactCol || (!!got && got.col === want.col);
+          check('「定位到源代码」（' + paneId + '）：切到「源代码」面板、打开这个脚本、光标在原文对应的行' + (exactCol ? '列' : '') + '，且在面板中间', lineOk && colOk && centered, { want, got: got ?? await ev(dsid, SOURCES_AT) });
+        }
+        await ev(dsid, SHOW);
+        await sleep(400);
+        // 2026-12-01 用户：选中后按 / 自动搜索选中的，不要立刻跳到第一个
+        const slash: any = await pn(`(() => {
+          const word = '_0x37c213';
+          const pre = document.getElementById('code-original');
+          const tds = Array.from(pre.querySelectorAll('td.line-code')).filter((td) => (td.textContent || '').indexOf(word + '.') >= 0);
+          const td = tds[tds.length - 1];
+          td.scrollIntoView({ block: 'center' });
+          const t = td.textContent || '';
+          const i = t.lastIndexOf(word);
+          const w = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+          let pos = 0, sN = null, sO = 0, eN = null, eO = 0;
+          for (let n = w.nextNode(); n; n = w.nextNode()) { const L = n.nodeValue.length; if (!sN && i < pos + L) { sN = n; sO = i - pos; } if (!eN && i + word.length <= pos + L) { eN = n; eO = i + word.length - pos; } pos += L; if (eN) break; }
+          const r = document.createRange(); r.setStart(sN, sO); r.setEnd(eN, eO);
+          const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+          const before = pre.scrollTop;
+          pre.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }));
+          const input = document.getElementById('search-original');
+          const res = { value: input.value, searching: !!input.closest('.code-panel.searching'), count: document.getElementById('search-count-original').textContent, scrolled: pre.scrollTop !== before, focusInInput: document.activeElement === input };
+          input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          return res;
+        })()`);
+        const cm = /^(\d+)\/(\d+)/.exec(String(slash && slash.count));
+        check('选中后按 /：搜索框填入选中的文字，当前匹配是选中的那一处（不是第一处），不滚动', !!slash && slash.value === '_0x37c213' && slash.searching && !!cm && Number(cm[1]) === Number(cm[2]) && Number(cm[2]) > 1 && !slash.scrolled && slash.focusInInput, slash);
       }
       if (k === 3) {
         // method 读到 get，与前两次不同：撤回，右栏恢复成读取；baseURL 仍是值
