@@ -8431,7 +8431,7 @@ function handleScriptDiscovered(script) {
   }
   if (!script.source) {
     rtLog("warn", `脚本 ${script.scriptId} 源码为空`);
-    updateDecoderStats();
+    scheduleDecoderList();
     return;
   }
   const selected = !!activeScript && activeScript.url === script.url;
@@ -8440,7 +8440,7 @@ function handleScriptDiscovered(script) {
     if (first !== void 0 && first !== script.scriptId && discoveredScripts.has(first)) {
       anonDuplicates++;
       if (anonDuplicates === 1 || anonDuplicates % 100 === 0) rtLog("info", `匿名脚本 ${script.scriptId} 与脚本 ${first} 内容相同，不重复分析（已跳过 ${anonDuplicates} 段；选中或断点停在里面时再分析）`);
-      updateDecoderStats();
+      scheduleDecoderList();
       return;
     }
     anonSourceFirst.set(script.source, script.scriptId);
@@ -8466,11 +8466,11 @@ async function analyzeAndMerge(script, force, priority = false) {
     if (outcome.error.startsWith(QUEUE_FULL)) {
       overflowWaiting.set(script.scriptId, script);
       rtLog("info", `脚本 ${script.scriptId} 分析队列已满，空出位置后自动分析`);
-      updateDecoderStats();
+      scheduleDecoderList();
       return;
     }
     rtLog("error", `脚本 ${script.scriptId} 分析失败: ${outcome.error}`);
-    updateDecoderStats();
+    scheduleDecoderList();
     return;
   }
   const result = outcome.result;
@@ -8480,7 +8480,7 @@ async function analyzeAndMerge(script, force, priority = false) {
     script.analyzed = false;
     script.analysisError = result.error ?? "分析失败（未给出原因）";
     rtLog("error", `脚本 ${script.scriptId} 分析失败: ${result.error}`);
-    updateDecoderStats();
+    scheduleDecoderList();
     return;
   }
   script.analyzed = true;
@@ -8490,10 +8490,39 @@ async function analyzeAndMerge(script, force, priority = false) {
     candidateScript.set(cand, script);
   }
   rtLog("info", `分析完成: ${result.candidates.length} 个候选解码器`);
-  updateDecoderStats();
-  renderDecoderList();
+  scheduleDecoderList();
   manualPanel?.onScriptAnalyzed(script.scriptId);
   tryDecodeWithoutPause();
+}
+let decoderDirty = false;
+let decoderTimer = null;
+const DECODER_LIST_MAX = 200;
+function decoderPaneVisible() {
+  const dock = document.getElementById("dock");
+  const pane = document.querySelector(".dock-pane[data-pane=decoder]");
+  return !!dock && !!pane && !pane.hidden && dock.dataset.open === "true";
+}
+function scheduleDecoderList() {
+  decoderDirty = true;
+  if (decoderTimer !== null) return;
+  decoderTimer = window.setTimeout(() => {
+    decoderTimer = null;
+    updateDecoderStats();
+    if (decoderPaneVisible()) {
+      decoderDirty = false;
+      renderDecoderList();
+    }
+  }, 800);
+}
+{
+  const dock = document.getElementById("dock");
+  if (dock) new MutationObserver(() => {
+    if (decoderDirty && decoderPaneVisible()) {
+      decoderDirty = false;
+      updateDecoderStats();
+      renderDecoderList();
+    }
+  }).observe(dock, { attributes: true, subtree: true, attributeFilter: ["data-open", "data-pane", "hidden"] });
 }
 function updateDecoderStats() {
   const analyzed = Array.from(discoveredScripts.values()).filter((s) => s.analyzed).length;
@@ -8515,12 +8544,19 @@ function renderDecoderList() {
     const order = { high: 3, medium: 2, low: 1 };
     return order[b.confidence] - order[a.confidence];
   });
-  for (const cand of sorted) {
+  for (const cand of sorted.slice(0, DECODER_LIST_MAX)) {
     const card = document.createElement("div");
     card.className = "decoder-card";
     const header = document.createElement("div");
     header.className = "decoder-card-header";
-    header.onclick = () => card.classList.toggle("open");
+    let built = false;
+    header.onclick = () => {
+      if (!built) {
+        card.appendChild(decoderCardBody(cand));
+        built = true;
+      }
+      card.classList.toggle("open");
+    };
     const left = document.createElement("div");
     left.className = "decoder-card-left";
     const name = document.createElement("span");
@@ -8545,65 +8581,72 @@ function renderDecoderList() {
     toggle.textContent = "▶";
     header.appendChild(left);
     header.appendChild(toggle);
-    const body = document.createElement("div");
-    body.className = "decoder-card-body";
-    body.innerHTML += `
+    card.appendChild(header);
+    decoderListEl.appendChild(card);
+  }
+  if (sorted.length > DECODER_LIST_MAX) {
+    const more = document.createElement("div");
+    more.className = "empty-state";
+    more.textContent = "只列出可信度最高的 " + DECODER_LIST_MAX + " 个，还有 " + (sorted.length - DECODER_LIST_MAX) + " 个候选没有列出";
+    decoderListEl.appendChild(more);
+  }
+}
+function decoderCardBody(cand) {
+  const body = document.createElement("div");
+  body.className = "decoder-card-body";
+  body.innerHTML += `
       <div class="decoder-info-row"><strong>类型:</strong> ${cand.kind}</div>
       <div class="decoder-info-row"><strong>参数:</strong> ${cand.paramCount} (${cand.paramNames.join(", ")})</div>
       <div class="decoder-info-row"><strong>位置:</strong> ${cand.location.startLine}:${cand.location.startColumn}</div>
     `;
-    if (cand.evidence.length > 0) {
-      const evSection = document.createElement("div");
-      evSection.className = "decoder-evidence";
-      evSection.innerHTML = '<div class="decoder-evidence-title">识别依据:</div>';
-      const evList = document.createElement("ul");
-      evList.className = "evidence-list";
-      for (const ev of cand.evidence) {
-        const li = document.createElement("li");
-        li.textContent = ev;
-        evList.appendChild(li);
-      }
-      evSection.appendChild(evList);
-      body.appendChild(evSection);
+  if (cand.evidence.length > 0) {
+    const evSection = document.createElement("div");
+    evSection.className = "decoder-evidence";
+    evSection.innerHTML = '<div class="decoder-evidence-title">识别依据:</div>';
+    const evList = document.createElement("ul");
+    evList.className = "evidence-list";
+    for (const ev of cand.evidence) {
+      const li = document.createElement("li");
+      li.textContent = ev;
+      evList.appendChild(li);
     }
-    if (cand.dependencies.length > 0) {
-      const depsSection = document.createElement("div");
-      depsSection.className = "decoder-deps";
-      depsSection.innerHTML = '<div class="decoder-evidence-title">依赖:</div>';
-      for (const dep of cand.dependencies) {
-        const depItem = document.createElement("div");
-        depItem.className = "dep-item";
-        depItem.innerHTML = `<code>${dep.name}</code> — ${dep.description}`;
-        depsSection.appendChild(depItem);
-      }
-      body.appendChild(depsSection);
-    }
-    if (cand.callSites.length > 0) {
-      const callsSection = document.createElement("div");
-      callsSection.className = "decoder-calls";
-      callsSection.innerHTML = `<div class="decoder-evidence-title">调用位置 (${cand.callSites.length}):</div>`;
-      const limit = Math.min(5, cand.callSites.length);
-      for (let i = 0; i < limit; i++) {
-        const site = cand.callSites[i];
-        const callItem = document.createElement("div");
-        callItem.className = "call-item";
-        callItem.innerHTML = `${site.location.startLine}:${site.location.startColumn} — <code>${site.callText}</code>`;
-        callsSection.appendChild(callItem);
-      }
-      if (cand.callSites.length > 5) {
-        callsSection.innerHTML += `<div class="call-item" style="color:#606060">... 还有 ${cand.callSites.length - 5} 个</div>`;
-      }
-      body.appendChild(callsSection);
-    }
-    card.appendChild(header);
-    card.appendChild(body);
-    decoderListEl.appendChild(card);
+    evSection.appendChild(evList);
+    body.appendChild(evSection);
   }
+  if (cand.dependencies.length > 0) {
+    const depsSection = document.createElement("div");
+    depsSection.className = "decoder-deps";
+    depsSection.innerHTML = '<div class="decoder-evidence-title">依赖:</div>';
+    for (const dep of cand.dependencies) {
+      const depItem = document.createElement("div");
+      depItem.className = "dep-item";
+      depItem.innerHTML = `<code>${dep.name}</code> — ${dep.description}`;
+      depsSection.appendChild(depItem);
+    }
+    body.appendChild(depsSection);
+  }
+  if (cand.callSites.length > 0) {
+    const callsSection = document.createElement("div");
+    callsSection.className = "decoder-calls";
+    callsSection.innerHTML = `<div class="decoder-evidence-title">调用位置 (${cand.callSites.length}):</div>`;
+    const limit = Math.min(5, cand.callSites.length);
+    for (let i = 0; i < limit; i++) {
+      const site = cand.callSites[i];
+      const callItem = document.createElement("div");
+      callItem.className = "call-item";
+      callItem.innerHTML = `${site.location.startLine}:${site.location.startColumn} — <code>${site.callText}</code>`;
+      callsSection.appendChild(callItem);
+    }
+    if (cand.callSites.length > 5) {
+      callsSection.innerHTML += `<div class="call-item" style="color:#606060">... 还有 ${cand.callSites.length - 5} 个</div>`;
+    }
+    body.appendChild(callsSection);
+  }
+  return body;
 }
 async function refreshDecoderDiscovery() {
   allCandidates.length = 0;
-  updateDecoderStats();
-  renderDecoderList();
+  scheduleDecoderList();
   for (const script of discoveredScripts.values()) {
     if (script.source) {
       script.analyzed = false;
@@ -8611,8 +8654,7 @@ async function refreshDecoderDiscovery() {
       await analyzeAndMerge(script, true);
     }
   }
-  updateDecoderStats();
-  renderDecoderList();
+  scheduleDecoderList();
   rtLog("info", "已刷新解码器发现列表");
 }
 const retiredScriptIds = /* @__PURE__ */ new Set();
@@ -8678,8 +8720,7 @@ function handlePageReset(reason) {
   anonSourceFirst.clear();
   anonDuplicates = 0;
   allCandidates.length = 0;
-  updateDecoderStats();
-  renderDecoderList();
+  scheduleDecoderList();
 }
 manualPanel = initManualPanel({
   tabId: inspectedTabId,

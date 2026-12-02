@@ -3350,7 +3350,7 @@ function handleScriptDiscovered(script: DiscoveredScript): void {
 
   if (!script.source) {
     rtLog('warn', `脚本 ${script.scriptId} 源码为空`);
-    updateDecoderStats();
+    scheduleDecoderList();
     return;
   }
 
@@ -3360,7 +3360,7 @@ function handleScriptDiscovered(script: DiscoveredScript): void {
     if (first !== undefined && first !== script.scriptId && discoveredScripts.has(first)) {
       anonDuplicates++;
       if (anonDuplicates === 1 || anonDuplicates % 100 === 0) rtLog('info', `匿名脚本 ${script.scriptId} 与脚本 ${first} 内容相同，不重复分析（已跳过 ${anonDuplicates} 段；选中或断点停在里面时再分析）`);
-      updateDecoderStats();
+      scheduleDecoderList();
       return;
     }
     anonSourceFirst.set(script.source, script.scriptId);
@@ -3401,11 +3401,11 @@ async function analyzeAndMerge(script: DiscoveredScript, force: boolean, priorit
     if (outcome.error.startsWith(QUEUE_FULL)) {
       overflowWaiting.set(script.scriptId, script);
       rtLog('info', `脚本 ${script.scriptId} 分析队列已满，空出位置后自动分析`);
-      updateDecoderStats();
+      scheduleDecoderList();
       return;
     }
     rtLog('error', `脚本 ${script.scriptId} 分析失败: ${outcome.error}`);
-    updateDecoderStats();
+    scheduleDecoderList();
     return;
   }
 
@@ -3418,7 +3418,7 @@ async function analyzeAndMerge(script: DiscoveredScript, force: boolean, priorit
     script.analyzed = false;
     script.analysisError = result.error ?? '分析失败（未给出原因）';
     rtLog('error', `脚本 ${script.scriptId} 分析失败: ${result.error}`);
-    updateDecoderStats();
+    scheduleDecoderList();
     return;
   }
 
@@ -3431,12 +3431,41 @@ async function analyzeAndMerge(script: DiscoveredScript, force: boolean, priorit
   }
 
   rtLog('info', `分析完成: ${result.candidates.length} 个候选解码器`);
-  updateDecoderStats();
-  renderDecoderList();
+  scheduleDecoderList();
   // 断点停在这个脚本里、当时还没分析完：现在补上这次暂停的自动解码
   manualPanel?.onScriptAnalyzed(script.scriptId);
   // 2026-12-02 不下断点也能解码：分析完的正是选中的脚本
   tryDecodeWithoutPause();
+}
+
+/**
+ * 2026-12-02 用户：「剑鱼标讯这个案例我下断点解析完后有点卡」。真实网站实测：页面的反调试不停生成匿名脚本，每个分析完都把 Decoder 页的
+ * 候选列表整张重建（几百张卡片、十几万个节点），Decoder 页没打开也建：暂停中空闲 8 秒里 4.2 秒在重建它，滚动右栏时单次卡顿到 748ms。
+ * 改为：分析完只记下「要更新」，统计最多每 800ms 更新一次；列表只在 Decoder 页显示时画（打开它时补画），最多列 DECODER_LIST_MAX 个候选，
+ * 卡片的详情（识别依据、依赖、调用位置）点开时才生成
+ */
+let decoderDirty = false;
+let decoderTimer: number | null = null;
+const DECODER_LIST_MAX = 200;
+function decoderPaneVisible(): boolean {
+  const dock = document.getElementById('dock');
+  const pane = document.querySelector('.dock-pane[data-pane=decoder]') as HTMLElement | null;
+  return !!dock && !!pane && !pane.hidden && dock.dataset.open === 'true';
+}
+function scheduleDecoderList(): void {
+  decoderDirty = true;
+  if (decoderTimer !== null) return;
+  decoderTimer = window.setTimeout(() => {
+    decoderTimer = null;
+    updateDecoderStats();
+    if (decoderPaneVisible()) { decoderDirty = false; renderDecoderList(); }
+  }, 800);
+}
+{
+  const dock = document.getElementById('dock');
+  // 打开底部面板、切到 Decoder 页：有没画的更新就马上画
+  if (dock) new MutationObserver(() => { if (decoderDirty && decoderPaneVisible()) { decoderDirty = false; updateDecoderStats(); renderDecoderList(); } })
+    .observe(dock, { attributes: true, subtree: true, attributeFilter: ['data-open', 'data-pane', 'hidden'] });
 }
 
 /**
@@ -3471,13 +3500,17 @@ function renderDecoderList(): void {
     return order[b.confidence] - order[a.confidence];
   });
 
-  for (const cand of sorted) {
+  for (const cand of sorted.slice(0, DECODER_LIST_MAX)) {
     const card = document.createElement('div');
     card.className = 'decoder-card';
 
     const header = document.createElement('div');
     header.className = 'decoder-card-header';
-    header.onclick = () => card.classList.toggle('open');
+    let built = false;
+    header.onclick = () => {
+      if (!built) { card.appendChild(decoderCardBody(cand)); built = true; }
+      card.classList.toggle('open');
+    };
 
     const left = document.createElement('div');
     left.className = 'decoder-card-left';
@@ -3512,6 +3545,19 @@ function renderDecoderList(): void {
     header.appendChild(left);
     header.appendChild(toggle);
 
+    card.appendChild(header);
+    decoderListEl.appendChild(card);
+  }
+  if (sorted.length > DECODER_LIST_MAX) {
+    const more = document.createElement('div');
+    more.className = 'empty-state';
+    more.textContent = '只列出可信度最高的 ' + DECODER_LIST_MAX + ' 个，还有 ' + (sorted.length - DECODER_LIST_MAX) + ' 个候选没有列出';
+    decoderListEl.appendChild(more);
+  }
+}
+
+/** 一张候选卡片的详情（点开时才生成） */
+function decoderCardBody(cand: CandidateDecoder): HTMLElement {
     const body = document.createElement('div');
     body.className = 'decoder-card-body';
 
@@ -3570,11 +3616,7 @@ function renderDecoderList(): void {
       }
       body.appendChild(callsSection);
     }
-
-    card.appendChild(header);
-    card.appendChild(body);
-    decoderListEl.appendChild(card);
-  }
+    return body;
 }
 
 /**
@@ -3582,8 +3624,7 @@ function renderDecoderList(): void {
  */
 async function refreshDecoderDiscovery(): Promise<void> {
   allCandidates.length = 0;
-  updateDecoderStats();
-  renderDecoderList();
+  scheduleDecoderList();
   for (const script of discoveredScripts.values()) {
     if (script.source) {
       script.analyzed = false;
@@ -3591,8 +3632,7 @@ async function refreshDecoderDiscovery(): Promise<void> {
       await analyzeAndMerge(script, true);
     }
   }
-  updateDecoderStats();
-  renderDecoderList();
+  scheduleDecoderList();
   rtLog('info', '已刷新解码器发现列表');
 }
 
@@ -3690,8 +3730,7 @@ function handlePageReset(reason: string): void {
   anonSourceFirst.clear();
   anonDuplicates = 0;
   allCandidates.length = 0;
-  updateDecoderStats();
-  renderDecoderList();
+  scheduleDecoderList();
 }
 
 manualPanel = initManualPanel({
