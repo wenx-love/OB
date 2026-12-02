@@ -91,7 +91,7 @@ npm run build      # 输出到 dist/
 1. 打开 `chrome://extensions`（Edge 为 `edge://extensions`），开启「开发者模式」。
 2. 选择「加载已解压的扩展程序」，指向本仓库的 `dist/` 目录。
 3. 打开目标页面，按 F12 打开 DevTools，切换到 **OB-Recover** 面板。
-4. 在左侧选择脚本，按上面的「使用方法」解码。
+4. 在左侧选择脚本，按下面的「使用方法」解码。
 
 `dist/` 已随仓库提供，仅使用扩展时不必重新构建。
 
