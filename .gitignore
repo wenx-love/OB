@@ -12,3 +12,25 @@ test-output.txt
 Thumbs.db
 .idea/
 .vscode/
+
+# 不上传：早期 Phase 0 写入审计的过程产物（含本机路径、账户 SID、文件系统快照），产品与测试都不用
+phase4.7/
+
+# 不上传：一次性调试脚本
+/analyze-all-test-positions.cjs
+/analyze-test-positions.cjs
+/check-ast.cjs
+/check-ast.mjs
+/check-pos.js
+/check-positions.cjs
+/debug-ast-locate.cjs
+/debug-find-call.cjs
+/fix-test-positions.ts
+/test-debug.ts
+
+# 不上传：真实网站的第三方脚本与线上运行记录（测试不依赖）
+test/fixtures/real-ob-sites/jianyu360/
+test/fixtures/real-ob-sites/chinabgao/
+test/fixtures/real-ob-sites/zcygov/
+test/fixtures/real-ob-sites/zcygov-hunan/
+test/fixtures/real-ob-sites/cnvd/
