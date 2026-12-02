@@ -14,7 +14,7 @@ import type { ValidationScript } from './capture-validation.js';
 import { getScriptAst } from './capture-validation.js';
 import { findFunctionPathsByEntry } from './ast-locate.js';
 import { analyzeFunctionFeatures } from './function-features.js';
-import { applyPrivateCache, type CacheKeyRecipe } from './private-cache.js';
+import { applyPrivateCache, cacheShapeRecipe, type CacheKeyRecipe } from './private-cache.js';
 import type { RuntimeValue } from '../extension/debugger/capture-engine.js';
 
 export type { CacheKeyRecipe };
@@ -34,6 +34,14 @@ export function cacheReadPlanFor(script: ValidationScript, functionEntry: CdpPos
   const feats: any = applyPrivateCache(fns[0], analyzeFunctionFeatures(fns[0]));
   const proof = (feats.privateCaches ?? []).find((p: any) => p.ok);
   return proof ? { recipe: proof.recipe as CacheKeyRecipe, assumptions: proof.assumptions ?? [] } : null;
+}
+
+/** 2026-12-02：只按形状推出的缓存键规则（cacheShapeRecipe），读出的值只用来核对沙箱，不直接替换 */
+export function cacheEvidenceRecipeFor(script: ValidationScript, functionEntry: CdpPosition): CacheKeyRecipe | null {
+  const { ast } = getScriptAst(script);
+  if (!ast) return null;
+  const fns = findFunctionPathsByEntry(ast, functionEntry);
+  return fns.length === 1 ? cacheShapeRecipe(fns[0]) : null;
 }
 
 /**

@@ -135,6 +135,8 @@ export function discoverDecoders(
       if (candidate) candidates.push(candidate);
     }
 
+    addSelfReplacingOuters(ast, functions, candidates);
+
     // 对每个候选：补全调用位置
     for (const c of candidates) {
       if (c.name) {
@@ -155,6 +157,51 @@ export function discoverDecoders(
       error: err.message,
     };
   }
+}
+
+/**
+ * 2026-12-02 政采云湖南站（o.alicdn.com …/jquery.min.js）：自替换解码函数
+ * function d(I,a){var B=E();return d=function(F,y){…解码…},d(I,a);}。解码特征都在内层函数里，外层只取数组、把自己换掉；
+ * 调用全经局部别名（var w8 = d; w8(fn.CS)），按名字数不到调用次数，外层评不上候选，只有内层（中等）是候选，
+ * 而别名指向的是外层声明的绑定，调用点证明不了。内层赋值改写的正是外层自己的名字时，把外层也列为候选，特征沿用内层；
+ * 内层有字符串数组访问和索引偏移时外层记为高可信（obfuscator.io 自替换解码函数的形状）
+ */
+function addSelfReplacingOuters(ast: File, functions: DiscoveredFunction[], candidates: CandidateDecoder[]): void {
+  const inner = candidates.filter((c) => c.kind === 'AssignedExpression' && c.name);
+  if (inner.length === 0) return;
+  const byStart = new Map(inner.map((c) => [c.location.start, c]));
+  const rank = (c: DecoderConfidence): number => (c === 'high' ? 2 : c === 'medium' ? 1 : 0);
+  traverse(ast, {
+    AssignmentExpression(p) {
+      const c = p.node.start == null ? undefined : byStart.get(p.node.start);
+      if (!c || !t.isIdentifier(p.node.left) || p.node.left.name !== c.name) return;
+      const outer = p.getFunctionParent();
+      if (!outer) return;
+      const on = outer.node;
+      let kind: DiscoveredFunction['kind'] | null = null;
+      let declNode: t.Node | null = null;
+      if (t.isFunctionDeclaration(on) && on.id?.name === c.name) { kind = 'FunctionDeclaration'; declNode = on; }
+      else if (t.isFunctionExpression(on) && outer.parentPath?.isVariableDeclarator() && t.isIdentifier(outer.parentPath.node.id) && outer.parentPath.node.id.name === c.name) {
+        kind = 'FunctionExpression';
+        declNode = outer.parentPath.node;
+      }
+      if (!kind || !declNode || declNode.start == null) return;
+      // 内层赋值改写的必须正是外层声明的那个绑定
+      const b = p.scope.getBinding(c.name);
+      if (!b || b.path.node !== declNode) return;
+      const fn = functions.find((x) => x.kind === kind && x.location.start === declNode!.start);
+      if (!fn) return;
+      const conf: DecoderConfidence = c.hasStringArrayAccess && c.hasIndexOffset ? 'high' : c.confidence;
+      const ev = '自替换解码函数：第一次调用时把自己换成内层函数（' + c.name + ' = function …），内层有解码特征；别名调用都指向这个声明';
+      const existing = candidates.find((x) => x.kind === fn.kind && x.location.start === fn.location.start);
+      if (existing) {
+        if (rank(conf) > rank(existing.confidence)) existing.confidence = conf;
+        if (!existing.evidence.includes(ev)) existing.evidence.push(ev);
+        return;
+      }
+      candidates.push({ ...c, ...fn, confidence: conf, evidence: [ev, ...c.evidence] });
+    },
+  });
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -587,10 +634,12 @@ function detectBase64(body: t.Statement[]): boolean {
         found = true;
         return;
       }
+      // String.fromCharCode 或 String['fromCharCode']（2026-12-02 政采云湖南站：成员名写成字符串）
       if (
         t.isMemberExpression(node.callee) &&
         t.isIdentifier(node.callee.object, { name: 'String' }) &&
-        t.isIdentifier(node.callee.property, { name: 'fromCharCode' })
+        ((!node.callee.computed && t.isIdentifier(node.callee.property, { name: 'fromCharCode' })) ||
+          (node.callee.computed && t.isStringLiteral(node.callee.property, { value: 'fromCharCode' })))
       ) {
         found = true;
       }
@@ -740,10 +789,12 @@ function safeSlice(source: string, start: number, end: number): string {
 
 /** 数值常量（含负号）：索引偏移必须是常量；`param + 变量` 是普通运算，不是偏移 */
 function isNumericConst(node: t.Node): boolean {
-  return (
-    t.isNumericLiteral(node) ||
-    (t.isUnaryExpression(node, { operator: '-' }) && t.isNumericLiteral(node.argument))
-  );
+  if (t.isNumericLiteral(node)) return true;
+  if (t.isUnaryExpression(node, { operator: '-' }) || t.isUnaryExpression(node, { operator: '+' })) return isNumericConst(node.argument);
+  if (t.isParenthesizedExpression(node)) return isNumericConst(node.expression);
+  // 2026-12-02 政采云湖南站：obfuscator.io 的 numbersToExpressions 把常量写成 -0x1fcc+0x72f+0x1*0x19ba，仍是常量
+  if (t.isBinaryExpression(node) && (node.operator === '+' || node.operator === '-' || node.operator === '*')) return isNumericConst(node.left) && isNumericConst(node.right);
+  return false;
 }
 
 /**

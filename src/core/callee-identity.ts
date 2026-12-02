@@ -507,6 +507,22 @@ export function isSelfReplacingWrapper(root: Binding, fn: NodePath<t.Function>):
   return checkWrapper(root, fn).ok;
 }
 
+/**
+ * 2026-12-02 政采云湖南站：只回答「运行时这个名字指向的，是外层声明本身，或是它在第一次调用时换上的这个内层函数」——绑定指纹比对用。
+ * 条件：外层是函数声明，内层是外层里 name = function … 的赋值，而且这是这个绑定唯一的一次改写。
+ * 不像 isSelfReplacingWrapper 那样要求外层先执行的语句没有副作用（湖南站外层的 var B = E() 里夹着完整性校验）：
+ * 那些条件关乎「调用外层等于调用内层」，这里只问页面上的函数是不是这两个之一
+ */
+export function isSelfReplacementOf(root: Binding, fn: NodePath<t.Function>): boolean {
+  const outer = root.path;
+  if (!outer.isFunctionDeclaration() || !outer.node.id) return false;
+  const name = outer.node.id.name;
+  const assign = fn.parentPath;
+  if (!assign || !assign.isAssignmentExpression({ operator: '=' }) || !t.isIdentifier(assign.node.left, { name }) || assign.scope.getBinding(name) !== root) return false;
+  if (!assign.findParent((p) => p.node === outer.node)) return false;
+  return root.constantViolations.length === 1 && root.constantViolations[0].node === assign.node;
+}
+
 /** 根绑定是否指向 fn（形状 1 或 3）；形状像自替换包装但条件不满足时给出原因 */
 /**
  * 2026-11-30 nhsa 实测：63402 个调用点经别名指向同一个自替换包装，每个调用点都重做一次包装证明

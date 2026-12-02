@@ -446,6 +446,31 @@ function functionOfBinding(binding) {
 function reassignedOutside(binding, fn) {
   return binding.constantViolations.some((v) => !v.findParent((p) => p.node === fn.node));
 }
+function initOnlyHost(wBinding) {
+  if (!wBinding || !wBinding.path.isFunctionDeclaration() || wBinding.constantViolations.length > 0) return null;
+  let host = null;
+  for (const ref of wBinding.referencePaths) {
+    const par = ref.parentPath;
+    if (par?.isUnaryExpression({ operator: "typeof" })) continue;
+    if (!par?.isCallExpression() || par.node.callee !== ref.node) return null;
+    const fp = ref.getFunctionParent();
+    if (!fp) return null;
+    if (!host) host = fp;
+    else if (host.node !== fp.node) return null;
+  }
+  if (!host || !host.isFunctionDeclaration() || !host.node.id) return null;
+  const name = host.node.id.name;
+  const hb = host.parentPath?.scope.getBinding(name);
+  if (!hb || hb.path.node !== host.node || hb.constantViolations.length !== 1) return null;
+  const v = hb.constantViolations[0];
+  if (!v.isAssignmentExpression({ operator: "=" }) || !libExports$1.isFunction(v.node.right) || v.getFunctionParent()?.node !== host.node) return null;
+  return name;
+}
+function writtenOnlyAtInit(v) {
+  const wf = v.getFunctionParent();
+  if (!wf || !wf.isFunctionDeclaration() || !wf.node.id) return false;
+  return initOnlyHost(wf.parentPath?.scope.getBinding(wf.node.id.name)) !== null;
+}
 function helperProblems(fn, depth, seen2, out) {
   const feats = analyzeFunctionFeatures(fn);
   for (const name of feats.calledUnboundFunctions) out.unresolved.push(`${name}（未声明的全局函数，无法分析其行为）`);
@@ -462,6 +487,11 @@ function helperProblems(fn, depth, seen2, out) {
     }
     if (seen2.has(hp.node)) continue;
     seen2.add(hp.node);
+    const host = initOnlyHost(binding);
+    if (host !== null && libExports$1.isFunctionDeclaration(fn.node) && fn.node.id?.name === host) {
+      out.analyzed.push(`${name}（只在 ${host} 第一次调用时执行一次）`);
+      continue;
+    }
     const hf = analyzeFunctionFeatures(hp);
     if (hf.blocking.length > 0) {
       out.blocking.push(`${name}：${hf.blocking[0].message}`);
@@ -518,7 +548,7 @@ function outerMutableReads(fn) {
       const owner = functionOfBinding(b);
       const exempt = (x) => insideFn(x, fn) || owner !== null && insideFn(x, owner);
       for (const v of b.constantViolations) {
-        if (!exempt(v)) {
+        if (!exempt(v) && !writtenOnlyAtInit(v)) {
           found.set(name, `外部变量 ${name} 在函数外被重新赋值`);
           return;
         }
@@ -1028,6 +1058,15 @@ function checkWrapper(root, fn) {
 }
 function isSelfReplacingWrapper(root, fn) {
   return checkWrapper(root, fn).ok;
+}
+function isSelfReplacementOf(root, fn) {
+  const outer = root.path;
+  if (!outer.isFunctionDeclaration() || !outer.node.id) return false;
+  const name = outer.node.id.name;
+  const assign = fn.parentPath;
+  if (!assign || !assign.isAssignmentExpression({ operator: "=" }) || !libExports$1.isIdentifier(assign.node.left, { name }) || assign.scope.getBinding(name) !== root) return false;
+  if (!assign.findParent((p) => p.node === outer.node)) return false;
+  return root.constantViolations.length === 1 && root.constantViolations[0].node === assign.node;
 }
 const rootMatchCache = /* @__PURE__ */ new WeakMap();
 function rootMatches(root, fn) {
@@ -1743,6 +1782,111 @@ function collectCalls(root, outer) {
     if (failure) return { ok: false, reason: failure };
   }
   return { ok: true, sites };
+}
+function constNumber(n) {
+  if (!n) return null;
+  if (libExports$1.isNumericLiteral(n)) return n.value;
+  if (libExports$1.isParenthesizedExpression(n)) return constNumber(n.expression);
+  if (libExports$1.isUnaryExpression(n) && (n.operator === "-" || n.operator === "+")) {
+    const v = constNumber(n.argument);
+    return v === null ? null : n.operator === "-" ? -v : v;
+  }
+  if (libExports$1.isBinaryExpression(n) && (n.operator === "+" || n.operator === "-" || n.operator === "*")) {
+    const a = constNumber(n.left);
+    const b = constNumber(n.right);
+    if (a === null || b === null) return null;
+    return n.operator === "+" ? a + b : n.operator === "-" ? a - b : a * b;
+  }
+  return null;
+}
+function cacheShapeRecipe(entryFn) {
+  let fn = null;
+  let root = null;
+  if (entryFn.isFunctionDeclaration() && entryFn.node.id) {
+    const b = entryFn.parentPath?.scope.getBinding(entryFn.node.id.name);
+    if (!b || b.path.node !== entryFn.node || b.constantViolations.length !== 1) return null;
+    const v = b.constantViolations[0];
+    if (!v.isAssignmentExpression({ operator: "=" }) || !isWithin(v, entryFn)) return null;
+    const right = v.get("right");
+    if (!right.isFunctionExpression()) return null;
+    fn = right;
+    root = b;
+  } else {
+    const assign = entryFn.parentPath;
+    if (!assign?.isAssignmentExpression({ operator: "=" }) || !libExports$1.isIdentifier(assign.node.left)) return null;
+    const b = assign.scope.getBinding(assign.node.left.name);
+    if (!b || !isSelfReplacementOf(b, entryFn)) return null;
+    fn = entryFn;
+    root = b;
+  }
+  const outerScope = root.path.scope;
+  const inner = fn;
+  const caches = /* @__PURE__ */ new Set();
+  const reads = [];
+  inner.traverse({
+    Function(p) {
+      p.skip();
+    },
+    AssignmentExpression(p) {
+      const r = p.node.right;
+      if (!libExports$1.isIdentifier(p.node.left) || !(libExports$1.isIdentifier(r, { name: "arguments" }) || libExports$1.isObjectExpression(r) && r.properties.length === 0 || libExports$1.isArrayExpression(r) && r.elements.length === 0)) return;
+      const b = p.scope.getBinding(p.node.left.name);
+      if (b && b.scope === outerScope && b !== root) caches.add(b);
+    },
+    VariableDeclarator(p) {
+      const init = p.node.init;
+      if (!libExports$1.isMemberExpression(init) || !init.computed || !libExports$1.isIdentifier(init.object) || !libExports$1.isIdentifier(init.property)) return;
+      const b = p.scope.getBinding(init.object.name);
+      if (b) reads.push({ cache: b, key: init.property });
+    }
+  });
+  for (const rd of reads) {
+    if (!caches.has(rd.cache)) continue;
+    const kb = inner.scope.getBinding(rd.key.name);
+    if (!kb || kb.scope !== inner.scope || !kb.path.isVariableDeclarator() || kb.constantViolations.length > 0) continue;
+    const init = kb.path.node.init;
+    let pId = null;
+    let other = null;
+    if (libExports$1.isIdentifier(init)) pId = init;
+    else if (libExports$1.isBinaryExpression(init, { operator: "+" })) {
+      if (libExports$1.isIdentifier(init.left) && inner.scope.getBinding(init.left.name)?.kind === "param") {
+        pId = init.left;
+        other = init.right;
+      } else if (libExports$1.isIdentifier(init.right) && inner.scope.getBinding(init.right.name)?.kind === "param") {
+        pId = init.right;
+        other = init.left;
+      }
+    }
+    const pb = pId ? inner.scope.getBinding(pId.name) : void 0;
+    if (!pId || !pb || pb.kind !== "param" || pb.scope !== inner.scope) continue;
+    const side = libExports$1.isIdentifier(init) || libExports$1.isBinaryExpression(init) && init.left === pId ? "P+E" : "E+P";
+    let e = null;
+    if (other) {
+      if (libExports$1.isNumericLiteral(other) || libExports$1.isStringLiteral(other)) e = { kind: "literal", value: other.value };
+      else if (libExports$1.isIdentifier(other)) {
+        const eb = inner.scope.getBinding(other.name);
+        const einit = eb?.path.isVariableDeclarator() ? eb.path.node.init : null;
+        if (!eb || eb.scope !== inner.scope || eb.constantViolations.length > 0 || !libExports$1.isMemberExpression(einit) || !einit.computed || !libExports$1.isIdentifier(einit.object)) continue;
+        const ab = inner.scope.getBinding(einit.object.name);
+        const idx = constNumber(einit.property);
+        if (!ab || ab.scope !== outerScope || idx === null || !Number.isInteger(idx) || idx < 0) continue;
+        e = { kind: "array", arrayName: einit.object.name, index: idx };
+      } else continue;
+    }
+    let delta = 0;
+    if (pb.constantViolations.length > 1) continue;
+    if (pb.constantViolations.length === 1) {
+      const n = pb.constantViolations[0].node;
+      if (!libExports$1.isAssignmentExpression(n, { operator: "=" }) || !libExports$1.isBinaryExpression(n.right) || n.right.operator !== "-" && n.right.operator !== "+" || !libExports$1.isIdentifier(n.right.left, { name: pId.name })) continue;
+      const c = constNumber(n.right.right);
+      if (c === null) continue;
+      delta = (n.right.operator === "-" ? -1 : 1) * c;
+    }
+    const j = inner.node.params.findIndex((p) => libExports$1.isIdentifier(p, { name: pId.name }));
+    if (j < 0) continue;
+    return { cacheName: rd.cache.identifier.name, paramIndex: j, delta, side, e };
+  }
+  return null;
 }
 function applyPrivateCache(fn, feats) {
   if (!feats.blocking.some((f) => f.category === "outer-state-write")) return feats;
@@ -3209,30 +3353,31 @@ const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Obje
   __proto__: null
 }, Symbol.toStringTag, { value: "Module" }));
 export {
-  listEvalDecoderCalls as A,
-  extractWireFields as B,
-  requestLabel as C,
-  matchPauseValues as D,
-  lineStartOffsets as E,
-  planSemanticNames as F,
-  observedConstantFields as G,
-  recordFieldObservations as H,
-  fieldValueText as I,
-  analyzeCallDeterminism as J,
-  isStaticValue as K,
-  rec as L,
+  structuralNamesAt as A,
+  listEvalDecoderCalls as B,
+  extractWireFields as C,
+  requestLabel as D,
+  matchPauseValues as E,
+  lineStartOffsets as F,
+  planSemanticNames as G,
+  observedConstantFields as H,
+  recordFieldObservations as I,
+  fieldValueText as J,
+  analyzeCallDeterminism as K,
+  isStaticValue as L,
   MAX_HELPER_DEPTH as M,
-  generateCode as N,
-  computeScriptHash as O,
-  literalTextOf as P,
-  libExports as Q,
-  isDirectEvalCall as R,
-  evalStringInfo as S,
-  annotateEvalStrings as T,
-  attachEvalAnnotations as U,
-  applySemanticNames as V,
-  generateCodeWithLineOrigins as W,
-  moveNotesToLineEndMapped as X,
+  rec as N,
+  generateCode as O,
+  computeScriptHash as P,
+  literalTextOf as Q,
+  libExports as R,
+  isDirectEvalCall as S,
+  evalStringInfo as T,
+  annotateEvalStrings as U,
+  attachEvalAnnotations as V,
+  applySemanticNames as W,
+  generateCodeWithLineOrigins as X,
+  moveNotesToLineEndMapped as Y,
   analyzeFunctionFeatures as a,
   findCallPathsAt as b,
   resolveCalleeIdentity as c,
@@ -3247,16 +3392,16 @@ export {
   replacementParentProblem as l,
   functionOfBinding as m,
   resolveFunctionName as n,
-  isSelfReplacingWrapper as o,
+  isSelfReplacementOf as o,
   applyPrivateCache as p,
-  generate$1 as q,
+  cacheShapeRecipe as q,
   replacementOf as r,
   sha256 as s,
   traverse as t,
-  pausedFunctionRange as u,
+  generate$1 as u,
   validateCaptures as v,
   wrapperInnerCallOf as w,
-  resolvePauseBindings as x,
-  informative as y,
-  structuralNamesAt as z
+  pausedFunctionRange as x,
+  resolvePauseBindings as y,
+  informative as z
 };

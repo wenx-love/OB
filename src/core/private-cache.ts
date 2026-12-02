@@ -28,7 +28,7 @@ import * as t from '@babel/types';
 import { parse } from '@babel/parser';
 import _traverse from '@babel/traverse';
 import type { FunctionFeatures, FunctionFeature } from './function-features.js';
-import { isSelfReplacingWrapper, programIndex, evalWrites, isWithin } from './callee-identity.js';
+import { isSelfReplacingWrapper, isSelfReplacementOf, programIndex, evalWrites, isWithin } from './callee-identity.js';
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -543,6 +543,112 @@ function collectCalls(root: Binding, outer: NodePath<t.FunctionDeclaration>): Ca
     if (failure) return { ok: false, reason: failure };
   }
   return { ok: true, sites };
+}
+
+/** 常量算术表达式的值（数字字面量与 + - * 、正负号、括号）；不是常量返回 null */
+function constNumber(n: t.Node | null | undefined): number | null {
+  if (!n) return null;
+  if (t.isNumericLiteral(n)) return n.value;
+  if (t.isParenthesizedExpression(n)) return constNumber(n.expression);
+  if (t.isUnaryExpression(n) && (n.operator === '-' || n.operator === '+')) { const v = constNumber(n.argument); return v === null ? null : n.operator === '-' ? -v : v; }
+  if (t.isBinaryExpression(n) && (n.operator === '+' || n.operator === '-' || n.operator === '*')) {
+    const a = constNumber(n.left as t.Node); const b = constNumber(n.right);
+    if (a === null || b === null) return null;
+    return n.operator === '+' ? a + b : n.operator === '-' ? a - b : a * b;
+  }
+  return null;
+}
+
+/**
+ * 2026-12-02 政采云湖南站：只按形状推出缓存键规则，不做私有、键单射、调用方覆盖这些证明。
+ * 结果只用来核对沙箱：按这条规则从页面缓存读出已解码的值，与沙箱对同一调用算出的值比较，一致的够多、没有不一致才信任沙箱；
+ * 不直接当解码值替换（规则错了只会造成不一致，沙箱作废，偏向保守）。
+ * 湖南站：字符串数组里夹着值静态未知的完整性校验元素，外层先执行的语句也不纯，proveCache 必然不成立；
+ * 偏移与下标写成常量表达式（F=F-(-0x1fcc+0x72f+0x1*0x19ba)、B[0xb*0x3a+0x28*0x10+-0x4fe]）。
+ * 形状：外层 R 在函数体里把自己换成内层 F；F 里 C = arguments | {} | []（C 是 R 的形参或局部变量），L = C[K]，
+ * K 的初值为 P、P + E 或 E + P（P 是 F 的形参，最多在前面被 P = P ± 常量 改写一次；E 是字面量或 A[常量]，A 是 R 的局部变量）
+ */
+export function cacheShapeRecipe(entryFn: NodePath<t.Function>): CacheKeyRecipe | null {
+  let fn: NodePath<t.Function> | null = null;
+  let root: Binding | null = null;
+  if (entryFn.isFunctionDeclaration() && entryFn.node.id) {
+    const b = entryFn.parentPath?.scope.getBinding(entryFn.node.id.name);
+    if (!b || b.path.node !== entryFn.node || b.constantViolations.length !== 1) return null;
+    const v = b.constantViolations[0];
+    if (!v.isAssignmentExpression({ operator: '=' }) || !isWithin(v, entryFn)) return null;
+    const right = v.get('right') as NodePath;
+    if (!right.isFunctionExpression()) return null;
+    fn = right as unknown as NodePath<t.Function>;
+    root = b;
+  } else {
+    const assign = entryFn.parentPath;
+    if (!assign?.isAssignmentExpression({ operator: '=' }) || !t.isIdentifier(assign.node.left)) return null;
+    const b = assign.scope.getBinding(assign.node.left.name);
+    if (!b || !isSelfReplacementOf(b, entryFn)) return null;
+    fn = entryFn;
+    root = b;
+  }
+  const outerScope = root.path.scope;
+  const inner = fn;
+  const caches = new Set<Binding>();
+  const reads: Array<{ cache: Binding; key: t.Identifier }> = [];
+  inner.traverse({
+    Function(p) { p.skip(); },
+    AssignmentExpression(p) {
+      const r = p.node.right;
+      if (!t.isIdentifier(p.node.left) || !(t.isIdentifier(r, { name: 'arguments' }) || (t.isObjectExpression(r) && r.properties.length === 0) || (t.isArrayExpression(r) && r.elements.length === 0))) return;
+      const b = p.scope.getBinding(p.node.left.name);
+      if (b && b.scope === outerScope && b !== root) caches.add(b);
+    },
+    VariableDeclarator(p) {
+      const init = p.node.init;
+      if (!t.isMemberExpression(init) || !init.computed || !t.isIdentifier(init.object) || !t.isIdentifier(init.property)) return;
+      const b = p.scope.getBinding(init.object.name);
+      if (b) reads.push({ cache: b, key: init.property });
+    },
+  });
+  for (const rd of reads) {
+    if (!caches.has(rd.cache)) continue;
+    const kb = inner.scope.getBinding(rd.key.name);
+    if (!kb || kb.scope !== inner.scope || !kb.path.isVariableDeclarator() || kb.constantViolations.length > 0) continue;
+    const init = kb.path.node.init;
+    let pId: t.Identifier | null = null;
+    let other: t.Node | null = null;
+    if (t.isIdentifier(init)) pId = init;
+    else if (t.isBinaryExpression(init, { operator: '+' })) {
+      if (t.isIdentifier(init.left) && inner.scope.getBinding(init.left.name)?.kind === 'param') { pId = init.left; other = init.right; }
+      else if (t.isIdentifier(init.right) && inner.scope.getBinding(init.right.name)?.kind === 'param') { pId = init.right; other = init.left as t.Node; }
+    }
+    const pb = pId ? inner.scope.getBinding(pId.name) : undefined;
+    if (!pId || !pb || pb.kind !== 'param' || pb.scope !== inner.scope) continue;
+    const side: 'P+E' | 'E+P' = t.isIdentifier(init) || (t.isBinaryExpression(init) && init.left === pId) ? 'P+E' : 'E+P';
+    let e: CacheKeyRecipe['e'] = null;
+    if (other) {
+      if (t.isNumericLiteral(other) || t.isStringLiteral(other)) e = { kind: 'literal', value: other.value };
+      else if (t.isIdentifier(other)) {
+        const eb = inner.scope.getBinding(other.name);
+        const einit = eb?.path.isVariableDeclarator() ? eb.path.node.init : null;
+        if (!eb || eb.scope !== inner.scope || eb.constantViolations.length > 0 || !t.isMemberExpression(einit) || !einit.computed || !t.isIdentifier(einit.object)) continue;
+        const ab = inner.scope.getBinding(einit.object.name);
+        const idx = constNumber(einit.property);
+        if (!ab || ab.scope !== outerScope || idx === null || !Number.isInteger(idx) || idx < 0) continue;
+        e = { kind: 'array', arrayName: einit.object.name, index: idx };
+      } else continue;
+    }
+    let delta = 0;
+    if (pb.constantViolations.length > 1) continue;
+    if (pb.constantViolations.length === 1) {
+      const n = pb.constantViolations[0].node;
+      if (!t.isAssignmentExpression(n, { operator: '=' }) || !t.isBinaryExpression(n.right) || (n.right.operator !== '-' && n.right.operator !== '+') || !t.isIdentifier(n.right.left, { name: pId.name })) continue;
+      const c = constNumber(n.right.right);
+      if (c === null) continue;
+      delta = (n.right.operator === '-' ? -1 : 1) * c;
+    }
+    const j = inner.node.params.findIndex((p) => t.isIdentifier(p, { name: pId!.name }));
+    if (j < 0) continue;
+    return { cacheName: rd.cache.identifier.name, paramIndex: j, delta, side, e };
+  }
+  return null;
 }
 
 /**

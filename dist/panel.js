@@ -1,6 +1,6 @@
 import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-BAM8Zm2t.js";
 import { _ as _traverse$1, l as libExports, p as parseCode, a as libExports$1 } from "./chunks/parser-BkVF2QPK.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as hasConstMemberArgs, i as callArgValues, j as checkArgValues, k as checkArg, l as replacementParentProblem, m as functionOfBinding, M as MAX_HELPER_DEPTH, w as wrapperInnerCallOf, n as resolveFunctionName, o as isSelfReplacingWrapper, p as applyPrivateCache, t as traverse$1, q as generate, u as pausedFunctionRange, x as resolvePauseBindings, y as informative, z as structuralNamesAt, A as listEvalDecoderCalls, B as extractWireFields, C as requestLabel, D as matchPauseValues, E as lineStartOffsets, F as planSemanticNames, G as observedConstantFields, H as recordFieldObservations, I as fieldValueText } from "./chunks/__vite-browser-external-DJ3sGR9o.js";
+import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as hasConstMemberArgs, i as callArgValues, j as checkArgValues, k as checkArg, l as replacementParentProblem, m as functionOfBinding, M as MAX_HELPER_DEPTH, w as wrapperInnerCallOf, n as resolveFunctionName, o as isSelfReplacementOf, p as applyPrivateCache, q as cacheShapeRecipe, t as traverse$1, u as generate, x as pausedFunctionRange, y as resolvePauseBindings, z as informative, A as structuralNamesAt, B as listEvalDecoderCalls, C as extractWireFields, D as requestLabel, E as matchPauseValues, F as lineStartOffsets, G as planSemanticNames, H as observedConstantFields, I as recordFieldObservations, J as fieldValueText } from "./chunks/__vite-browser-external-B-2gIxev.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -2043,7 +2043,7 @@ function wrapperPartnerFingerprints(source, fn) {
     for (const v of root.constantViolations) {
       if (!v.isAssignmentExpression({ operator: "=" }) || !libExports.isIdentifier(v.node.left, { name })) continue;
       const inner = v.get("right");
-      if (!inner.isFunctionExpression() || !isSelfReplacingWrapper(root, inner)) continue;
+      if (!inner.isFunctionExpression() || !isSelfReplacementOf(root, inner)) continue;
       const s = text(inner.node);
       if (s) out.push(fingerprintOf(s));
     }
@@ -2051,7 +2051,7 @@ function wrapperPartnerFingerprints(source, fn) {
     const assign = fn.parentPath;
     if (assign?.isAssignmentExpression({ operator: "=" }) && libExports.isIdentifier(assign.node.left)) {
       const root = assign.scope.getBinding(assign.node.left.name);
-      if (root && root.path.isFunctionDeclaration() && isSelfReplacingWrapper(root, fn)) {
+      if (root && root.path.isFunctionDeclaration() && isSelfReplacementOf(root, fn)) {
         const s = text(root.path.node);
         if (s) out.push(fingerprintOf(s));
       }
@@ -2312,6 +2312,12 @@ function cacheReadPlanFor(script, functionEntry) {
   const proof = (feats.privateCaches ?? []).find((p) => p.ok);
   return proof ? { recipe: proof.recipe, assumptions: proof.assumptions ?? [] } : null;
 }
+function cacheEvidenceRecipeFor(script, functionEntry) {
+  const { ast } = getScriptAst(script);
+  if (!ast) return null;
+  const fns = findFunctionPathsByEntry(ast, functionEntry);
+  return fns.length === 1 ? cacheShapeRecipe(fns[0]) : null;
+}
 function cacheKeyFor(recipe, args, e) {
   const p = args[recipe.paramIndex];
   if (!p || p.type !== "number" || typeof p.value !== "number" || !Number.isFinite(p.value)) return null;
@@ -2410,6 +2416,14 @@ function parseCached(source) {
   return ast;
 }
 function planSandboxProgram(source, rootName, at) {
+  const loc = locateDecoder(source, rootName, at);
+  if (!loc.ok) return loc;
+  const { programPath0, body, owner, rootIdx } = loc;
+  const container = { strict: loc.strict };
+  const programPath = { scope: loc.scope };
+  return planFromContainer(source, rootName, programPath0, body, owner, rootIdx, container, programPath);
+}
+function locateDecoder(source, rootName, at) {
   let ast;
   try {
     ast = parseCached(source);
@@ -2428,9 +2442,9 @@ function planSandboxProgram(source, rootName, at) {
     scope: programPath0.scope,
     strict: programPath0.node.sourceType === "module" || (programPath0.node.directives ?? []).some((d) => d.value.value === "use strict")
   };
-  const ownerOf = (body2) => {
+  const ownerOf = (body) => {
     const m = /* @__PURE__ */ new Map();
-    body2.forEach((s, i) => {
+    body.forEach((s, i) => {
       for (const n of declaredNames(s.node)) if (!m.has(n)) m.set(n, i);
     });
     return m;
@@ -2453,10 +2467,11 @@ function planSandboxProgram(source, rootName, at) {
       owner = ownerOf(container.body);
     }
   }
-  const body = container.body;
-  const programPath = { scope: container.scope };
   const rootIdx = owner.get(rootName);
   if (rootIdx === void 0) return { ok: false, code: "not-top-level", message: `解码函数 ${rootName} 不是脚本顶层声明，也找不到它所在的函数体，沙箱里没法按名字调用它` };
+  return { ok: true, programPath0, body: container.body, scope: container.scope, strict: container.strict, owner, rootIdx };
+}
+function planFromContainer(source, rootName, programPath0, body, owner, rootIdx, container, programPath) {
   const refs = /* @__PURE__ */ new Map();
   const refsAt = (i) => {
     let r = refs.get(i);
@@ -2541,6 +2556,104 @@ function planSandboxProgram(source, rootName, at) {
   const module = programPath0.node.sourceType === "module";
   const strict = container.strict;
   return { ok: true, rootName, statements, program: instrumentLoops(text), stateExpr: arrayStateExpr(body, closure), strict, module };
+}
+function isArrayFunction(n, name) {
+  if (!libExports.isFunctionDeclaration(n) || n.id?.name !== name || n.params.length !== 0) return false;
+  let big = false;
+  let selfAssign = false;
+  libExports.traverseFast(n.body, (x) => {
+    if (!big && libExports.isArrayExpression(x) && x.elements.filter((e) => libExports.isStringLiteral(e)).length >= 16) big = true;
+    if (libExports.isAssignmentExpression(x) && libExports.isIdentifier(x.left, { name }) && libExports.isFunction(x.right)) selfAssign = true;
+  });
+  return big && selfAssign;
+}
+function planSandboxFromPage(source, rootName, at) {
+  const loc = locateDecoder(source, rootName, at);
+  if (!loc.ok) return loc;
+  const { body, owner, rootIdx } = loc;
+  const refs = /* @__PURE__ */ new Map();
+  const refsAt = (i) => {
+    let r = refs.get(i);
+    if (!r) {
+      r = refsOf(body[i], loc.scope);
+      refs.set(i, r);
+    }
+    return r;
+  };
+  const arrays = [...refsAt(rootIdx).top].filter((n) => {
+    const j = owner.get(n);
+    return j !== void 0 && isArrayFunction(body[j].node, n);
+  });
+  if (arrays.length !== 1) return { ok: false, code: "unsafe-global", message: `解码函数 ${rootName} 没有直接调用唯一的字符串数组函数，不能改用页面此刻的数组` };
+  const arrayFn = arrays[0];
+  const included = /* @__PURE__ */ new Set([rootIdx]);
+  const vars = /* @__PURE__ */ new Set();
+  const queue = [rootIdx];
+  while (queue.length > 0) {
+    const i = queue.shift();
+    const r = refsAt(i);
+    if (r.evalOrWith) return { ok: false, code: "eval-or-with", message: `解码函数依赖的代码里有 eval 或 with（第 ${body[i].node.loc?.start.line ?? "?"} 行），执行的代码未知` };
+    const bad = [...r.globals].filter((g2) => !SANDBOX_SAFE_GLOBALS.has(g2));
+    if (bad.length > 0) return { ok: false, code: "unsafe-global", message: `解码函数本身引用了页面环境：${bad.slice(0, 5).join("、")}` };
+    for (const name of r.top) {
+      if (name === arrayFn || vars.has(name)) continue;
+      const j = owner.get(name);
+      if (j === void 0 || included.has(j)) continue;
+      const decl = body[j].node;
+      if (libExports.isFunctionDeclaration(decl)) {
+        included.add(j);
+        queue.push(j);
+        continue;
+      }
+      const d = libExports.isVariableDeclaration(decl) ? decl.declarations.find((x) => libExports.isIdentifier(x.id, { name })) : void 0;
+      if (d && (!d.init || libExports.isNumericLiteral(d.init) || libExports.isStringLiteral(d.init) || libExports.isBooleanLiteral(d.init) || libExports.isNullLiteral(d.init))) {
+        vars.add(name);
+        continue;
+      }
+      return { ok: false, code: "unsafe-global", message: `解码函数依赖的 ${name} 既不是函数声明、也不是普通变量，不能改用页面此刻的值` };
+    }
+  }
+  const arrNames = /* @__PURE__ */ new Set([arrayFn]);
+  const rotation = [];
+  body.forEach((st, i) => {
+    if (included.has(i) || !st.isExpressionStatement()) return;
+    const e = st.node.expression;
+    const items = libExports.isSequenceExpression(e) ? e.expressions : [e];
+    for (const it of items) if (rotationLike(it, arrNames)) rotation.push({ start: it.start, end: it.end, kind: "RotationNotRun", names: [] });
+  });
+  const order = [...included].sort((a, b) => a - b);
+  const statements = order.map((i) => ({ start: body[i].node.start, end: body[i].node.end, kind: body[i].node.type, names: declaredNames(body[i].node) }));
+  const text = statements.map((x) => source.slice(x.start, x.end)).join(";\n");
+  return {
+    ok: true,
+    rootName,
+    arrayFn,
+    vars: [...vars],
+    statements: [...statements, ...rotation].sort((a, b) => a.start - b.start),
+    text,
+    strict: loc.strict,
+    module: loc.programPath0.node.sourceType === "module"
+  };
+}
+function pageArrayExpression(arrayFn) {
+  return '(function(a){if(!Array.isArray(a))return null;for(var i=0;i<a.length;i++)if(typeof a[i]!=="string")return null;return JSON.stringify(a)})(' + arrayFn + "())";
+}
+function pageVarExpression(name) {
+  return '(function(v){var t=typeof v;if(t==="number"&&!isFinite(v))return null;return t==="number"||t==="string"||t==="boolean"||v===null||t==="undefined"?JSON.stringify({t:t,v:t==="undefined"?null:v}):null})(' + name + ")";
+}
+function bindPageInputs(pp, arr, values) {
+  const lit = (v) => v === void 0 ? "void 0" : JSON.stringify(v);
+  const prelude = (pp.vars.length ? "var " + pp.vars.map((v) => v + "=" + lit(values[v])).join(",") + ";\n" : "") + "var __ob_page_arr=" + JSON.stringify(arr) + ";\nfunction " + pp.arrayFn + "(){return __ob_page_arr;}\n";
+  return {
+    ok: true,
+    rootName: pp.rootName,
+    statements: pp.statements,
+    program: instrumentLoops(prelude + pp.text),
+    stateExpr: null,
+    strict: pp.strict,
+    module: pp.module,
+    pageInputs: { arrayFn: pp.arrayFn, vars: pp.vars, arrayLength: arr.length }
+  };
 }
 function rotationLike(expr, names) {
   let e = expr;
@@ -3610,6 +3723,61 @@ function initManualPanel(ctx) {
     return { list, line: "eval 字符串里的解码调用：" + calls.length + " 个，" + fromCache + " 个从页面缓存读出" + (fromSandbox ? "，" + fromSandbox + " 个来自已核对的沙箱" : "") + (calls.length - list.length ? "，" + (calls.length - list.length) + " 个没有值" : "") + "（显示在右栏 eval 后面的注释里）" };
   }
   const sandboxPlans = /* @__PURE__ */ new Map();
+  const pagePlans = /* @__PURE__ */ new Map();
+  const evidenceRecipes = /* @__PURE__ */ new Map();
+  async function readPageInputs(frame, pp, perPause) {
+    const key = "pagein|" + pp.arrayFn + "|" + pp.vars.join(",");
+    if (perPause.has(key)) return perPause.get(key);
+    const done = (v) => {
+      perPause.set(key, v);
+      return v;
+    };
+    const expr = pageArrayExpression(pp.arrayFn);
+    const num = (r) => r && r.success && r.result && r.result.type === "number" && typeof r.result.value === "number" ? r.result.value : null;
+    const lenR = await evalInFrame(frame, "(function(s){return s===null?-1:s.length})(" + expr + ")");
+    const total = num(lenR);
+    if (total === null || total < 0) return done("断点处读不到字符串数组 " + pp.arrayFn + "()" + (lenR && lenR.error ? "（" + String(lenR.error).slice(0, 80) + "）" : "（不是全由字符串组成的数组）"));
+    if (total > 4e6) return done("字符串数组太大（" + total + " 个字符）");
+    const CHUNK = 1900;
+    let json = "";
+    for (let i = 0; i < total; i += CHUNK) {
+      const r = await evalInFrame(frame, "(function(s){return s.slice(" + i + "," + (i + CHUNK) + ")})(" + expr + ")");
+      if (!r || !r.success || !r.result || r.result.type !== "string" || r.result.truncated) return done("分段读取字符串数组失败（第 " + (i / CHUNK + 1) + " 段）");
+      json += String(r.result.value);
+    }
+    let arr;
+    try {
+      arr = JSON.parse(json);
+    } catch {
+      return done("读到的字符串数组无法解析");
+    }
+    const countR = await evalInFrame(frame, pp.arrayFn + "().length");
+    if (json.length !== total || !Array.isArray(arr) || arr.length !== num(countR) || !arr.every((x) => typeof x === "string")) return done("读到的字符串数组与页面的长度不一致");
+    const values = {};
+    for (const v of pp.vars) {
+      const r = await evalInFrame(frame, pageVarExpression(v));
+      const j = r && r.success && r.result && r.result.type === "string" ? String(r.result.value) : null;
+      if (!j) return done("断点处读不到变量 " + v + "（或它不是有限数字、字符串、布尔值、null）");
+      const o = JSON.parse(j);
+      values[v] = o.t === "undefined" ? void 0 : o.v;
+    }
+    return done(bindPageInputs(pp, arr, values));
+  }
+  async function cacheEvidence(frame, script, entry, rootName, perPause) {
+    const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    const ek = script.scriptId + ":" + entry.lineNumber + ":" + entry.columnNumber;
+    if (!evidenceRecipes.has(ek)) evidenceRecipes.set(ek, cacheEvidenceRecipeFor(vs, entry));
+    const r = evidenceRecipes.get(ek);
+    if (!r) return null;
+    const k = "evidence|" + rootName + "|" + r.cacheName;
+    if (!perPause.has(k)) {
+      const resp = await request({ type: "manual-capture-read-cache", frameIndex: frame.index, pauseId: frame.pauseId, fnExpression: rootName, cacheName: r.cacheName, arrayName: r.e && r.e.kind === "array" ? r.e.arrayName : void 0, arrayIndex: r.e && r.e.kind === "array" ? r.e.index : void 0 }, "manual-capture-read-cache-response");
+      perPause.set(k, resp && resp.data || { success: false });
+    }
+    const res = perPause.get(k);
+    if (!res || !res.success || !res.entries) return null;
+    return { recipe: r, entries: res.entries, element: res.element ?? null };
+  }
   async function sandboxFill(frame, script, waiting, perPause, trusted) {
     if (!ctx.sandboxDecode || waiting.length === 0 || !script.source) return { ok: 0, lines: [] };
     const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
@@ -3636,11 +3804,26 @@ function initManualPanel(ctx) {
       const at = (lineStarts2[fl0.lineNumber - (script.startLine ?? 0)] ?? 0) + (fl0.lineNumber === (script.startLine ?? 0) ? fl0.columnNumber - (script.startColumn ?? 0) : fl0.columnNumber);
       const pk = script.scriptId + ":" + script.source.length + ":" + rootName + ":" + at;
       if (!sandboxPlans.has(pk)) sandboxPlans.set(pk, planSandboxProgram(script.source, rootName, at));
-      const prog = sandboxPlans.get(pk);
-      if (!prog.ok) {
-        lines.push("沙箱预解码没有运行（" + rootName + "）：" + prog.message);
+      const planned = sandboxPlans.get(pk);
+      let resolved = planned;
+      if (!planned.ok && planned.code === "unsafe-global") {
+        const ppk = "page|" + pk;
+        if (!pagePlans.has(ppk)) pagePlans.set(ppk, planSandboxFromPage(script.source, rootName, at));
+        const pp = pagePlans.get(ppk);
+        if (pp.ok) {
+          const bound = await readPageInputs(frame, pp, perPause);
+          if (typeof bound === "string") {
+            lines.push("沙箱预解码没有运行（" + rootName + "）：" + planned.message + "；改用页面此刻的字符串数组也不行：" + bound);
+            continue;
+          }
+          resolved = bound;
+        }
+      }
+      if (!resolved.ok) {
+        lines.push("沙箱预解码没有运行（" + rootName + "）：" + resolved.message);
         continue;
       }
+      const prog = resolved;
       const inSetup = (c) => prog.statements.some((s) => c.start >= s.start && c.start < s.end);
       const business = new Set(list.filter((c) => !inSetup(c)));
       const skippedSetup = list.length - business.size;
@@ -3676,6 +3859,7 @@ function initManualPanel(ctx) {
       const cc = crossCheckSandbox(crossExprs.map((expression, i) => ({ expression, sandbox: res.values[i], runtime: crossRuntime[i] })));
       const orderDep = res.orderDependent ?? 0;
       let trustBy = null;
+      let cacheMatched = 0;
       let stateNote = "";
       if (cc.mismatched === 0 && orderDep === 0) {
         if (cc.trusted) trustBy = "runtime";
@@ -3686,7 +3870,28 @@ function initManualPanel(ctx) {
           const pageState = ps && ps.success && ps.result && ps.result.type === "string" ? String(ps.result.value) : null;
           if (pageState !== null && pageState === res.state) trustBy = "state";
           else stateNote = pageState === null ? "；断点处读不到页面的字符串数组 " + prog.stateExpr + "（" + (ps && ps.error ? String(ps.error).slice(0, 80) : "不是全由字符串组成的数组") + "）" : "；页面的字符串数组 " + prog.stateExpr + " 与沙箱旋转后的不同（页面 " + pageState + "，沙箱 " + res.state + "）";
-        } else if (!prog.stateExpr) stateNote = "；也找不到可与页面比对的字符串数组";
+        } else if (prog.pageInputs) stateNote = "；用的是页面此刻的字符串数组" + (prog.pageInputs.vars.length ? "和变量 " + prog.pageInputs.vars.join("、") : "") + "，只能靠运行时值核对";
+        else if (!prog.stateExpr) stateNote = "；也找不到可与页面比对的字符串数组";
+      }
+      if (!trustBy && cc.mismatched === 0 && orderDep === 0) {
+        const ev = await cacheEvidence(frame, script, list[0].entry, rootName, perPause);
+        if (ev) {
+          const pairs = [];
+          same.forEach((p, i) => {
+            const key = cacheKeyFor(ev.recipe, p.args, ev.element);
+            const v = key === null ? void 0 : ev.entries[key];
+            if (typeof v === "string") pairs.push({ expression: p.expression, sandbox: res.values[crossExprs.length + i], runtime: { type: "string", value: v } });
+          });
+          const cc2 = crossCheckSandbox(pairs);
+          if (cc2.mismatched > 0) {
+            lines.push("沙箱预解码不可信（" + rootName + "）：与页面缓存里已解码的值核对，" + cc2.mismatched + " 个不一致（例如 " + cc2.samples.map((s) => s.expression + " 沙箱 " + JSON.stringify(s.sandbox) + "、页面缓存 " + JSON.stringify(s.runtime)).join("；") + "），沙箱值全部作废");
+            continue;
+          }
+          if (cc2.trusted) {
+            trustBy = "cache";
+            cacheMatched = cc2.matched;
+          } else stateNote += "；页面缓存里能对上的已解码值只有 " + cc2.matched + " 个";
+        }
       }
       if (!trustBy) {
         lines.push(cc.mismatched > 0 ? "沙箱预解码不可信（" + rootName + "）：与运行时值核对，" + cc.mismatched + " 个不一致（例如 " + cc.samples.map((s) => s.expression + " 沙箱 " + JSON.stringify(s.sandbox) + "、页面 " + JSON.stringify(s.runtime)).join("；") + "），沙箱值全部作废" : orderDep > 0 ? "沙箱预解码不可信（" + rootName + "）：同样的调用按不同顺序算出的值不同（" + orderDep + " 个），解码函数有内部状态，沙箱值全部作废" : "沙箱预解码没有采用（" + rootName + "）：可用于核对的运行时值只有 " + cc.matched + " 个（至少要 " + MIN_CROSS_CHECK + " 个）" + stateNote);
@@ -3709,7 +3914,7 @@ function initManualPanel(ctx) {
         filled++;
       });
       total += filled;
-      const how = trustBy === "state" ? "页面此刻的字符串数组与沙箱旋转后的完全相同（" + String(res.state).split(":")[0] + " 项），正序倒序算出的值相同" : "与 " + cc.matched + " 个运行时值核对一致";
+      const how = trustBy === "cache" ? "与页面缓存里 " + cacheMatched + " 个已解码的值核对一致（缓存键按解码函数的形状推出，缓存值只用来核对）" + (prog.pageInputs ? "（解码函数用页面此刻的字符串数组 " + prog.pageInputs.arrayLength + " 项" + (prog.pageInputs.vars.length ? "、变量 " + prog.pageInputs.vars.join("、") : "") + "）" : "") : trustBy === "state" ? "页面此刻的字符串数组与沙箱旋转后的完全相同（" + String(res.state).split(":")[0] + " 项），正序倒序算出的值相同" : "与 " + cc.matched + " 个运行时值核对一致" + (prog.pageInputs ? "（解码函数用页面此刻的字符串数组 " + prog.pageInputs.arrayLength + " 项" + (prog.pageInputs.vars.length ? "、变量 " + prog.pageInputs.vars.join("、") : "") + "）" : "");
       lines.push("沙箱预解码（" + rootName + "）：" + how + "，补出 " + filled + " 个调用（" + res.ms + "ms，右栏用虚线标出）" + (skippedSetup ? "；解码代码本身里的 " + skippedSetup + " 个不补（例如旋转数组时每一圈返回不同的值）" : ""));
       if (filled > 0) ctx.log("info", "沙箱预解码：" + how + "，补出 " + filled + " 个调用");
     }
@@ -3789,12 +3994,14 @@ function initManualPanel(ctx) {
           if (n >= EVAL_SAMPLE) continue;
           const seenExpr = /* @__PURE__ */ new Set();
           let got2 = n;
+          let tried = 0;
           for (const c of rest) {
-            if (got2 >= EVAL_SAMPLE || !live()) break;
+            if (got2 >= EVAL_SAMPLE || !live() || tried >= EVAL_SAMPLE * 5) break;
             if (c.entry.lineNumber + ":" + c.entry.columnNumber !== ek) continue;
             const key = c.callText.slice(c.callText.indexOf("("));
             if (seenExpr.has(key)) continue;
             seenExpr.add(key);
+            tried++;
             const r = await evalChoice(pc.frame, pc.script, c);
             if (r.ok) {
               ok++;
@@ -4747,7 +4954,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-DzYyUy6o.js",
+        "/assets/decoder-analysis.worker-CWZ4j_Do.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {

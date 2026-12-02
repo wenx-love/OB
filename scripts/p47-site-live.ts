@@ -244,7 +244,12 @@ async function main(): Promise<void> {
       out.steps.activeScript = active;
       check('断点命中后面板自动选中动态脚本', /^VM\d+（动态执行）$/.test(String(active || '')), active);
     }
-    check('右栏有还原代码，解码形调用比原文少', rightLines.length > 0 && out.steps.panes.rightShaped + out.steps.panes.rightMemberShaped < out.steps.panes.leftShaped + out.steps.panes.leftMemberShaped, out.steps.panes);
+    // 2026-12-02 湖南站：别名与常量对象都是短名（wI(fb.CS)），按形状数不准；面板报告的替换数也算（全部替换、0 拒绝）
+    const applied = /替换数量: (\d+) \/ (\d+)/.exec(result);
+    const rejectedN = /拒绝数量: (\d+)/.exec(result);
+    out.steps.applied = applied ? { replaced: Number(applied[1]), of: Number(applied[2]), rejected: rejectedN ? Number(rejectedN[1]) : null } : null;
+    const allApplied = !!applied && Number(applied[1]) > 0 && Number(applied[1]) === Number(applied[2]) && (!rejectedN || rejectedN[1] === '0');
+    check('右栏有还原代码，解码形调用比原文少（或面板报告全部替换）', rightLines.length > 0 && (allApplied || out.steps.panes.rightShaped + out.steps.panes.rightMemberShaped < out.steps.panes.leftShaped + out.steps.panes.leftMemberShaped), { ...out.steps.panes, applied: out.steps.applied });
     await ev(dsid, FE_RESUME);
   } finally {
     save();

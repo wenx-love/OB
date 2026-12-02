@@ -84,6 +84,41 @@ export function reassignedOutside(binding: Binding, fn: NodePath<t.Function>): b
   return binding.constantViolations.some((v) => !v.findParent((p) => p.node === fn.node));
 }
 
+/**
+ * 2026-12-02 政采云湖南站：只在自替换函数 A 第一次调用时执行的函数 W。字符串数组函数 E 的数组字面量里夹着完整性校验
+ * typeof zQ===[]+[][[]]?'…':zQ()，zQ 写外部变量 zu（解码函数的 base64 循环要用它）。
+ * 条件：W 是函数声明、绑定从不改写；W 的每一处引用都是调用 W(…)（直接写在 A 的函数体里，不在 A 换上的新函数等嵌套函数里）或 typeof W；
+ * A 是函数声明，它的绑定唯一的一次改写就是 A 自己函数体里的 A = function …。满足时返回 A 的名字，否则 null。
+ * A 换掉自己之后 W 不会再执行，W 写的外部变量从此不变。沿用字符串数组的既有前提：数组函数第一次调用发生在初始化（旋转）里
+ */
+export function initOnlyHost(wBinding: Binding | undefined): string | null {
+  if (!wBinding || !wBinding.path.isFunctionDeclaration() || wBinding.constantViolations.length > 0) return null;
+  let host: NodePath<t.Function> | null = null;
+  for (const ref of wBinding.referencePaths) {
+    const par = ref.parentPath;
+    if (par?.isUnaryExpression({ operator: 'typeof' })) continue;
+    if (!par?.isCallExpression() || par.node.callee !== ref.node) return null;
+    const fp = ref.getFunctionParent();
+    if (!fp) return null;
+    if (!host) host = fp;
+    else if (host.node !== fp.node) return null;
+  }
+  if (!host || !host.isFunctionDeclaration() || !host.node.id) return null;
+  const name = host.node.id.name;
+  const hb = host.parentPath?.scope.getBinding(name);
+  if (!hb || hb.path.node !== host.node || hb.constantViolations.length !== 1) return null;
+  const v = hb.constantViolations[0];
+  if (!v.isAssignmentExpression({ operator: '=' }) || !t.isFunction(v.node.right) || v.getFunctionParent()?.node !== host.node) return null;
+  return name;
+}
+
+/** 改写发生在只在初始化时执行一次的函数里（initOnlyHost） */
+function writtenOnlyAtInit(v: NodePath<any>): boolean {
+  const wf = v.getFunctionParent();
+  if (!wf || !wf.isFunctionDeclaration() || !wf.node.id) return false;
+  return initOnlyHost(wf.parentPath?.scope.getBinding(wf.node.id.name)) !== null;
+}
+
 export interface HelperReport {
   analyzed: string[];
   unresolved: string[];
@@ -106,6 +141,12 @@ export function helperProblems(fn: NodePath<t.Function>, depth: number, seen: Se
     }
     if (seen.has(hp.node)) continue;
     seen.add(hp.node);
+    // 只在调用方（自替换的字符串数组函数）第一次调用时执行一次：之后的解码不会再执行它，不算解码的副作用
+    const host = initOnlyHost(binding);
+    if (host !== null && t.isFunctionDeclaration(fn.node) && fn.node.id?.name === host) {
+      out.analyzed.push(`${name}（只在 ${host} 第一次调用时执行一次）`);
+      continue;
+    }
     const hf = analyzeFunctionFeatures(hp);
     if (hf.blocking.length > 0) {
       out.blocking.push(`${name}：${hf.blocking[0].message}`);
@@ -169,7 +210,8 @@ export function outerMutableReads(fn: NodePath<t.Function>): string[] {
       const owner = functionOfBinding(b);
       const exempt = (x: NodePath<any>): boolean => insideFn(x, fn) || (owner !== null && insideFn(x, owner));
       for (const v of b.constantViolations) {
-        if (!exempt(v)) {
+        // 2026-12-02：只在初始化时执行一次的函数里写的（完整性校验结果 zu），之后不再变化
+        if (!exempt(v) && !writtenOnlyAtInit(v)) {
           found.set(name, `外部变量 ${name} 在函数外被重新赋值`);
           return;
         }

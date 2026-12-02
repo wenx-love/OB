@@ -1688,6 +1688,7 @@ function discoverDecoders(source, scriptId, scriptUrl) {
       const candidate = analyzeFunction(fn, ast, source, callCounts, fnIndex);
       if (candidate) candidates.push(candidate);
     }
+    addSelfReplacingOuters(ast, functions, candidates);
     for (const c of candidates) {
       if (c.name) {
         c.callSites = collectCallSites(ast, c.name, source, scriptId, scriptUrl);
@@ -1705,6 +1706,44 @@ function discoverDecoders(source, scriptId, scriptUrl) {
       error: err.message
     };
   }
+}
+function addSelfReplacingOuters(ast, functions, candidates) {
+  const inner = candidates.filter((c) => c.kind === "AssignedExpression" && c.name);
+  if (inner.length === 0) return;
+  const byStart = new Map(inner.map((c) => [c.location.start, c]));
+  const rank = (c) => c === "high" ? 2 : c === "medium" ? 1 : 0;
+  traverse(ast, {
+    AssignmentExpression(p) {
+      const c = p.node.start == null ? void 0 : byStart.get(p.node.start);
+      if (!c || !libExports.isIdentifier(p.node.left) || p.node.left.name !== c.name) return;
+      const outer = p.getFunctionParent();
+      if (!outer) return;
+      const on = outer.node;
+      let kind = null;
+      let declNode = null;
+      if (libExports.isFunctionDeclaration(on) && on.id?.name === c.name) {
+        kind = "FunctionDeclaration";
+        declNode = on;
+      } else if (libExports.isFunctionExpression(on) && outer.parentPath?.isVariableDeclarator() && libExports.isIdentifier(outer.parentPath.node.id) && outer.parentPath.node.id.name === c.name) {
+        kind = "FunctionExpression";
+        declNode = outer.parentPath.node;
+      }
+      if (!kind || !declNode || declNode.start == null) return;
+      const b = p.scope.getBinding(c.name);
+      if (!b || b.path.node !== declNode) return;
+      const fn = functions.find((x) => x.kind === kind && x.location.start === declNode.start);
+      if (!fn) return;
+      const conf = c.hasStringArrayAccess && c.hasIndexOffset ? "high" : c.confidence;
+      const ev = "自替换解码函数：第一次调用时把自己换成内层函数（" + c.name + " = function …），内层有解码特征；别名调用都指向这个声明";
+      const existing = candidates.find((x) => x.kind === fn.kind && x.location.start === fn.location.start);
+      if (existing) {
+        if (rank(conf) > rank(existing.confidence)) existing.confidence = conf;
+        if (!existing.evidence.includes(ev)) existing.evidence.push(ev);
+        return;
+      }
+      candidates.push({ ...c, ...fn, confidence: conf, evidence: [ev, ...c.evidence] });
+    }
+  });
 }
 function collectFunctions(ast, source) {
   const results = [];
@@ -2021,7 +2060,7 @@ function detectBase64(body) {
         found = true;
         return;
       }
-      if (libExports.isMemberExpression(node.callee) && libExports.isIdentifier(node.callee.object, { name: "String" }) && libExports.isIdentifier(node.callee.property, { name: "fromCharCode" })) {
+      if (libExports.isMemberExpression(node.callee) && libExports.isIdentifier(node.callee.object, { name: "String" }) && (!node.callee.computed && libExports.isIdentifier(node.callee.property, { name: "fromCharCode" }) || node.callee.computed && libExports.isStringLiteral(node.callee.property, { value: "fromCharCode" }))) {
         found = true;
       }
     }
@@ -2131,7 +2170,11 @@ function safeSlice(source, start, end) {
   return s.length > 200 ? s.slice(0, 197) + "..." : s;
 }
 function isNumericConst(node) {
-  return libExports.isNumericLiteral(node) || libExports.isUnaryExpression(node, { operator: "-" }) && libExports.isNumericLiteral(node.argument);
+  if (libExports.isNumericLiteral(node)) return true;
+  if (libExports.isUnaryExpression(node, { operator: "-" }) || libExports.isUnaryExpression(node, { operator: "+" })) return isNumericConst(node.argument);
+  if (libExports.isParenthesizedExpression(node)) return isNumericConst(node.expression);
+  if (libExports.isBinaryExpression(node) && (node.operator === "+" || node.operator === "-" || node.operator === "*")) return isNumericConst(node.left) && isNumericConst(node.right);
+  return false;
 }
 function isIndexExpression(node, paramNames) {
   if (!expressionUsesParams(node, paramNames)) return false;

@@ -11,8 +11,9 @@ import { parseCode } from '../../core/parser.js';
 import type { CandidateDecoder, DiscoveryResult } from '../../core/decoder-discovery.js';
 import type { ValidationScript } from '../../core/capture-validation.js';
 import { planManualCapture, buildManualCapture, type ManualPlan, collectDecoderCallSites, rankCallSitesForPause, bindingProbeFor, objectLiteralRangesForPause, MANUAL_SEQ_BASE, fingerprintAtFunctionLocation } from '../../core/manual-capture-convert.js';
-import { cacheReadPlanFor, cacheKeyFor, type CacheReadPlan } from '../../core/cache-read.js';
-import { planSandboxProgram, buildSandboxEval, buildSandboxCheck, stateDigestExpression, crossCheckSandbox, MIN_CROSS_CHECK, type SandboxProgram as SandboxProgramOk } from '../../core/sandbox-decode.js';
+import { cacheReadPlanFor, cacheKeyFor, type CacheReadPlan, cacheEvidenceRecipeFor, type CacheKeyRecipe } from '../../core/cache-read.js';
+import { planSandboxProgram, buildSandboxEval, buildSandboxCheck, stateDigestExpression, crossCheckSandbox, MIN_CROSS_CHECK, type SandboxProgram as SandboxProgramOk, type SandboxReject,
+  planSandboxFromPage, pageArrayExpression, pageVarExpression, bindPageInputs, type SandboxPagePlan, type PagePrimitive } from '../../core/sandbox-decode.js';
 import { listEvalDecoderCalls, type EvalArgEvidence } from '../../core/eval-annotate.js';
 import { resolvePauseBindings, informative, structuralNamesAt, pausedFunctionRange, type PauseValue, type ResolvedPauseValue, type StructuralItem } from '../../core/semantic-names.js';
 import { routeReport, decideRoute, decides } from '../../core/branch-route.js';
@@ -660,12 +661,70 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
 
   /** 每个脚本、每个解码函数根名字的沙箱程序（null 表示不能在沙箱里运行，附原因） */
   const sandboxPlans = new Map<string, ReturnType<typeof planSandboxProgram>>();
+  const pagePlans = new Map<string, SandboxPagePlan | SandboxReject>();
+  const evidenceRecipes = new Map<string, CacheKeyRecipe | null>();
 
   /**
    * T 行：断点时还没执行到的调用（缓存里没有值），在与页面隔离的沙箱里算出来。
    * 只运行切出的解码代码；同一解码函数的沙箱值必须先与本次读到的运行时值逐一核对（至少 MIN_CROSS_CHECK 个一致、0 个不一致），
    * 通过后补出的记录标为 manualSource: 'sandbox'，与缓存读取的记录走同一套验证、预检和按位置替换，右栏单独标出。
    */
+  /**
+   * 2026-12-02 政采云湖南站：整套切出被拒时（字符串数组里夹着完整性校验）只切解码函数，字符串数组和外层变量读页面断点此刻的值。
+   * 求值结果最多 2000 个字符：数组按 JSON 分段读（每段只读地重新算一次 JSON，暂停期间数组不变），拼好后核对总长与项数
+   */
+  async function readPageInputs(frame: ManualFrameInfo, pp: SandboxPagePlan, perPause: Map<string, any>): Promise<SandboxProgramOk | string> {
+    const key = 'pagein|' + pp.arrayFn + '|' + pp.vars.join(',');
+    if (perPause.has(key)) return perPause.get(key);
+    const done = (v: SandboxProgramOk | string): SandboxProgramOk | string => { perPause.set(key, v); return v; };
+    const expr = pageArrayExpression(pp.arrayFn);
+    const num = (r: any): number | null => (r && r.success && r.result && r.result.type === 'number' && typeof r.result.value === 'number' ? r.result.value : null);
+    const lenR = await evalInFrame(frame, '(function(s){return s===null?-1:s.length})(' + expr + ')');
+    const total = num(lenR);
+    if (total === null || total < 0) return done('断点处读不到字符串数组 ' + pp.arrayFn + '()' + (lenR && lenR.error ? '（' + String(lenR.error).slice(0, 80) + '）' : '（不是全由字符串组成的数组）'));
+    if (total > 4_000_000) return done('字符串数组太大（' + total + ' 个字符）');
+    const CHUNK = 1900;
+    let json = '';
+    for (let i = 0; i < total; i += CHUNK) {
+      const r = await evalInFrame(frame, '(function(s){return s.slice(' + i + ',' + (i + CHUNK) + ')})(' + expr + ')');
+      if (!r || !r.success || !r.result || r.result.type !== 'string' || (r.result as any).truncated) return done('分段读取字符串数组失败（第 ' + (i / CHUNK + 1) + ' 段）');
+      json += String(r.result.value);
+    }
+    let arr: unknown;
+    try { arr = JSON.parse(json); } catch { return done('读到的字符串数组无法解析'); }
+    const countR = await evalInFrame(frame, pp.arrayFn + '().length');
+    if (json.length !== total || !Array.isArray(arr) || arr.length !== num(countR) || !arr.every((x) => typeof x === 'string')) return done('读到的字符串数组与页面的长度不一致');
+    const values: Record<string, PagePrimitive> = {};
+    for (const v of pp.vars) {
+      const r = await evalInFrame(frame, pageVarExpression(v));
+      const j = r && r.success && r.result && r.result.type === 'string' ? String(r.result.value) : null;
+      if (!j) return done('断点处读不到变量 ' + v + '（或它不是有限数字、字符串、布尔值、null）');
+      const o = JSON.parse(j);
+      values[v] = o.t === 'undefined' ? undefined : o.v;
+    }
+    return done(bindPageInputs(pp, arr as string[], values));
+  }
+
+  /**
+   * 2026-12-02 政采云湖南站：解码函数里有写闭包变量的语句（I = arguments），V8 在帧里一律拒绝调用它，页面这次算出的值一个也求不到；
+   * 缓存的私有证明也不成立（数组里夹着完整性校验）。按形状推出的键规则读页面缓存里已解码的值，只用来核对沙箱
+   */
+  async function cacheEvidence(frame: ManualFrameInfo, script: DiscoveredScript, entry: CdpPosition, rootName: string, perPause: Map<string, any>): Promise<{ recipe: CacheKeyRecipe; entries: Record<string, string>; element: RuntimeValue | null } | null> {
+    const vs: ValidationScript = { scriptId: script.scriptId, source: script.source as string, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    const ek = script.scriptId + ':' + entry.lineNumber + ':' + entry.columnNumber;
+    if (!evidenceRecipes.has(ek)) evidenceRecipes.set(ek, cacheEvidenceRecipeFor(vs, entry));
+    const r = evidenceRecipes.get(ek);
+    if (!r) return null;
+    const k = 'evidence|' + rootName + '|' + r.cacheName;
+    if (!perPause.has(k)) {
+      const resp = await request({ type: 'manual-capture-read-cache', frameIndex: frame.index, pauseId: frame.pauseId, fnExpression: rootName, cacheName: r.cacheName, arrayName: r.e && r.e.kind === 'array' ? r.e.arrayName : undefined, arrayIndex: r.e && r.e.kind === 'array' ? r.e.index : undefined }, 'manual-capture-read-cache-response');
+      perPause.set(k, (resp && resp.data) || { success: false });
+    }
+    const res = perPause.get(k);
+    if (!res || !res.success || !res.entries) return null;
+    return { recipe: r, entries: res.entries, element: res.element ?? null };
+  }
+
   async function sandboxFill(frame: ManualFrameInfo, script: DiscoveredScript, waiting: CallSiteChoice[], perPause: Map<string, any>, trusted: Map<string, SandboxProgramOk>): Promise<{ ok: number; lines: string[] }> {
     if (!ctx.sandboxDecode || waiting.length === 0 || !script.source) return { ok: 0, lines: [] };
     const vs: ValidationScript = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
@@ -694,8 +753,21 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       const at = (lineStarts[fl0.lineNumber - (script.startLine ?? 0)] ?? 0) + (fl0.lineNumber === (script.startLine ?? 0) ? fl0.columnNumber - (script.startColumn ?? 0) : fl0.columnNumber);
       const pk = script.scriptId + ':' + (script.source.length) + ':' + rootName + ':' + at;
       if (!sandboxPlans.has(pk)) sandboxPlans.set(pk, planSandboxProgram(script.source, rootName, at));
-      const prog = sandboxPlans.get(pk)!;
-      if (!prog.ok) { lines.push('沙箱预解码没有运行（' + rootName + '）：' + prog.message); continue; }
+      const planned = sandboxPlans.get(pk)!;
+      let resolved: SandboxProgramOk | SandboxReject = planned;
+      // 2026-12-02 政采云湖南站：整套切出因为引用了页面环境被拒时，只切解码函数，字符串数组和外层变量用页面此刻的值（只能靠运行时值核对信任）
+      if (!planned.ok && planned.code === 'unsafe-global') {
+        const ppk = 'page|' + pk;
+        if (!pagePlans.has(ppk)) pagePlans.set(ppk, planSandboxFromPage(script.source, rootName, at));
+        const pp = pagePlans.get(ppk)!;
+        if (pp.ok) {
+          const bound = await readPageInputs(frame, pp, perPause);
+          if (typeof bound === 'string') { lines.push('沙箱预解码没有运行（' + rootName + '）：' + planned.message + '；改用页面此刻的字符串数组也不行：' + bound); continue; }
+          resolved = bound;
+        }
+      }
+      if (!resolved.ok) { lines.push('沙箱预解码没有运行（' + rootName + '）：' + resolved.message); continue; }
+      const prog = resolved;
       // 切进沙箱的解码代码本身（解码函数、字符串数组、旋转数组的立即执行语句）里的调用不补：
       // 旋转过程中同一个调用每一圈返回不同的值，沙箱只给得出旋转结束后的一个值，替换成常量会掩盖这一点
       const inSetup = (c: CallSiteChoice): boolean => prog.statements.some((s) => c.start >= s.start && c.start < s.end);
@@ -738,7 +810,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       // 信任来源：① 与页面这次算出的值核对（至少 MIN_CROSS_CHECK 个一致、0 个不一致）；
       // ② 2026-12-01 jianyu360：页面里一个解码值也读不到（调用解码函数会重新赋值它自己，V8 一律按副作用拒绝）时，
       //    断点处只读地取页面字符串数组的摘要，与沙箱旋转后的数组相同、且正序倒序算出的值相同，才信任
-      let trustBy: 'runtime' | 'state' | null = null;
+      let trustBy: 'runtime' | 'state' | 'cache' | null = null;
+      let cacheMatched = 0;
       let stateNote = '';
       if (cc.mismatched === 0 && orderDep === 0) {
         if (cc.trusted) trustBy = 'runtime';
@@ -751,7 +824,27 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
           else stateNote = pageState === null
             ? '；断点处读不到页面的字符串数组 ' + prog.stateExpr + '（' + (ps && ps.error ? String(ps.error).slice(0, 80) : '不是全由字符串组成的数组') + '）'
             : '；页面的字符串数组 ' + prog.stateExpr + ' 与沙箱旋转后的不同（页面 ' + pageState + '，沙箱 ' + res.state + '）';
-        } else if (!prog.stateExpr) stateNote = '；也找不到可与页面比对的字符串数组';
+        } else if (prog.pageInputs) stateNote = '；用的是页面此刻的字符串数组' + (prog.pageInputs.vars.length ? '和变量 ' + prog.pageInputs.vars.join('、') : '') + '，只能靠运行时值核对';
+        else if (!prog.stateExpr) stateNote = '；也找不到可与页面比对的字符串数组';
+      }
+      // 2026-12-02 政采云湖南站：页面这次算出的值一个也求不到、数组摘要又用不了（数组读自页面）时，与页面缓存里已解码的值核对
+      if (!trustBy && cc.mismatched === 0 && orderDep === 0) {
+        const ev = await cacheEvidence(frame, script, list[0].entry, rootName, perPause);
+        if (ev) {
+          const pairs: Array<{ expression: string; sandbox: unknown; runtime: RuntimeValue }> = [];
+          same.forEach((p, i) => {
+            const key = cacheKeyFor(ev.recipe, p.args, ev.element);
+            const v = key === null ? undefined : ev.entries[key];
+            if (typeof v === 'string') pairs.push({ expression: p.expression, sandbox: res.values[crossExprs.length + i], runtime: { type: 'string', value: v } });
+          });
+          const cc2 = crossCheckSandbox(pairs);
+          if (cc2.mismatched > 0) {
+            lines.push('沙箱预解码不可信（' + rootName + '）：与页面缓存里已解码的值核对，' + cc2.mismatched + ' 个不一致（例如 ' + cc2.samples.map((s) => s.expression + ' 沙箱 ' + JSON.stringify(s.sandbox) + '、页面缓存 ' + JSON.stringify(s.runtime)).join('；') + '），沙箱值全部作废');
+            continue;
+          }
+          if (cc2.trusted) { trustBy = 'cache'; cacheMatched = cc2.matched; }
+          else stateNote += '；页面缓存里能对上的已解码值只有 ' + cc2.matched + ' 个';
+        }
       }
       if (!trustBy) {
         lines.push(cc.mismatched > 0
@@ -779,9 +872,11 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         filled++;
       });
       total += filled;
-      const how = trustBy === 'state'
+      const how = trustBy === 'cache'
+        ? '与页面缓存里 ' + cacheMatched + ' 个已解码的值核对一致（缓存键按解码函数的形状推出，缓存值只用来核对）' + (prog.pageInputs ? '（解码函数用页面此刻的字符串数组 ' + prog.pageInputs.arrayLength + ' 项' + (prog.pageInputs.vars.length ? '、变量 ' + prog.pageInputs.vars.join('、') : '') + '）' : '')
+        : trustBy === 'state'
         ? '页面此刻的字符串数组与沙箱旋转后的完全相同（' + String(res.state).split(':')[0] + ' 项），正序倒序算出的值相同'
-        : '与 ' + cc.matched + ' 个运行时值核对一致';
+        : '与 ' + cc.matched + ' 个运行时值核对一致' + (prog.pageInputs ? '（解码函数用页面此刻的字符串数组 ' + prog.pageInputs.arrayLength + ' 项' + (prog.pageInputs.vars.length ? '、变量 ' + prog.pageInputs.vars.join('、') : '') + '）' : '');
       lines.push('沙箱预解码（' + rootName + '）：' + how + '，补出 ' + filled + ' 个调用（' + res.ms + 'ms，右栏用虚线标出）' + (skippedSetup ? '；解码代码本身里的 ' + skippedSetup + ' 个不补（例如旋转数组时每一圈返回不同的值）' : ''));
       if (filled > 0) ctx.log('info', '沙箱预解码：' + how + '，补出 ' + filled + ' 个调用');
     }
@@ -872,13 +967,15 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
           if (n >= EVAL_SAMPLE) continue;
           const seenExpr = new Set<string>();
           let got = n;
+          let tried = 0;
           for (const c of rest) {
-            if (got >= EVAL_SAMPLE || !live()) break;
+            if (got >= EVAL_SAMPLE || !live() || tried >= EVAL_SAMPLE * 5) break;
             if (c.entry.lineNumber + ':' + c.entry.columnNumber !== ek) continue;
             // 同样的实参只取一次（核对按不同的调用表达式计数）
             const key = c.callText.slice(c.callText.indexOf('('));
             if (seenExpr.has(key)) continue;
             seenExpr.add(key);
+            tried++;
             const r = await evalChoice(pc.frame, pc.script, c);
             if (r.ok) { ok++; got++; }
           }

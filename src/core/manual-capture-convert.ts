@@ -16,7 +16,7 @@ import type { CdpPosition } from './capture-plan.js';
 import type { DecoderCapture, RuntimeValue } from '../extension/debugger/capture-engine.js';
 import { findCallPathsAt, findFunctionPathsByEntry, resolveFunctionName } from './ast-locate.js';
 import { getScriptAst, type ValidationScript } from './capture-validation.js';
-import { resolveCalleeIdentity, isSelfReplacingWrapper, resolveWrappedCall, wrapperInnerCallOf, callArgValues, hasConstMemberArgs, type WrapperArg, type CalleeIdentity } from './callee-identity.js';
+import { resolveCalleeIdentity, isSelfReplacingWrapper, isSelfReplacementOf, resolveWrappedCall, wrapperInnerCallOf, callArgValues, hasConstMemberArgs, type WrapperArg, type CalleeIdentity } from './callee-identity.js';
 import _traverseModule from '@babel/traverse';
 
 const _traverse = (typeof _traverseModule === 'function' ? _traverseModule : (_traverseModule as any).default) as typeof _traverseModule;
@@ -77,8 +77,9 @@ export interface ManualPlan {
   bindingFingerprint: string;
   /**
    * 2026-12-01 jianyu360：解码函数是可证明的自替换包装（function l(n,x){…return l=function(e,o){…},l(n,x)}）时，
-   * 第一次调用之后 l 指向内层函数、之前指向外层函数，两者对同样的实参返回同样的值（isSelfReplacingWrapper 证明了委托形状）。
-   * 这里放另一层函数的指纹，探针结果与 bindingFingerprint 或它相等都算同一个解码函数
+   * 第一次调用之后 l 指向内层函数、之前指向外层函数。这里放另一层函数的指纹，探针结果与 bindingFingerprint 或它相等都算同一个解码函数。
+   * 2026-12-02 政采云湖南站：条件放宽为 isSelfReplacementOf（l 唯一的一次改写就是外层里的 l = function …），不再要求外层先执行的语句
+   * 没有副作用——指纹只用来认出页面上的函数是这两个之一；值来自页面帧里的求值或经运行时值核对的沙箱，不靠「外层等于内层」的推理
    */
   altFingerprints?: string[];
   /** 调用点怎样指向解码函数：direct 为直接调用；alias / self-replacing / alias+self-replacing 由 resolveCalleeIdentity 证明 */
@@ -295,7 +296,7 @@ function wrapperPartnerFingerprints(source: string, fn: any): string[] {
     for (const v of root.constantViolations) {
       if (!v.isAssignmentExpression({ operator: '=' }) || !t.isIdentifier(v.node.left, { name })) continue;
       const inner = v.get('right');
-      if (!inner.isFunctionExpression() || !isSelfReplacingWrapper(root, inner as any)) continue;
+      if (!inner.isFunctionExpression() || !isSelfReplacementOf(root, inner as any)) continue;
       const s = text(inner.node);
       if (s) out.push(fingerprintOf(s));
     }
@@ -303,7 +304,7 @@ function wrapperPartnerFingerprints(source: string, fn: any): string[] {
     const assign = fn.parentPath;
     if (assign?.isAssignmentExpression({ operator: '=' }) && t.isIdentifier(assign.node.left)) {
       const root = assign.scope.getBinding(assign.node.left.name);
-      if (root && root.path.isFunctionDeclaration() && isSelfReplacingWrapper(root, fn)) {
+      if (root && root.path.isFunctionDeclaration() && isSelfReplacementOf(root, fn)) {
         const s = text(root.path.node);
         if (s) out.push(fingerprintOf(s));
       }

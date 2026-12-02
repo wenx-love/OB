@@ -61,6 +61,8 @@ export interface SandboxProgram {
   strict: boolean;
   /** 原脚本是 ES module：顶层 this 是 undefined */
   module: boolean;
+  /** 2026-12-02：字符串数组和外层变量用的是页面断点此刻的值（planSandboxFromPage）；只能靠运行时值核对信任 */
+  pageInputs?: { arrayFn: string; vars: string[]; arrayLength: number };
 }
 
 export interface SandboxReject {
@@ -135,7 +137,27 @@ function parseCached(source: string): t.File {
   return ast;
 }
 
+interface DecoderContainer {
+  ok: true;
+  programPath0: NodePath<t.Program>;
+  body: NodePath<t.Statement>[];
+  scope: any;
+  strict: boolean;
+  owner: Map<string, number>;
+  rootIdx: number;
+}
+
 export function planSandboxProgram(source: string, rootName: string, at?: number): SandboxProgram | SandboxReject {
+  const loc = locateDecoder(source, rootName, at);
+  if (!loc.ok) return loc;
+  const { programPath0, body, owner, rootIdx } = loc;
+  const container = { strict: loc.strict };
+  const programPath = { scope: loc.scope } as unknown as NodePath<t.Program>;
+  return planFromContainer(source, rootName, programPath0, body, owner, rootIdx, container, programPath);
+}
+
+/** 解码函数所在的「程序」：脚本顶层，或（解码函数声明在函数体里时）按位置 at 找到的那个函数体 */
+function locateDecoder(source: string, rootName: string, at?: number): DecoderContainer | SandboxReject {
   let ast: t.File;
   try {
     ast = parseCached(source);
@@ -172,10 +194,13 @@ export function planSandboxProgram(source: string, rootName: string, at?: number
       owner = ownerOf(container.body);
     }
   }
-  const body = container.body;
-  const programPath = { scope: container.scope } as unknown as NodePath<t.Program>;
   const rootIdx = owner.get(rootName);
   if (rootIdx === undefined) return { ok: false, code: 'not-top-level', message: `解码函数 ${rootName} 不是脚本顶层声明，也找不到它所在的函数体，沙箱里没法按名字调用它` };
+  return { ok: true, programPath0, body: container.body, scope: container.scope, strict: container.strict, owner, rootIdx };
+}
+
+function planFromContainer(source: string, rootName: string, programPath0: NodePath<t.Program>, body: NodePath<t.Statement>[], owner: Map<string, number>, rootIdx: number,
+  container: { strict: boolean }, programPath: NodePath<t.Program>): SandboxProgram | SandboxReject {
 
   const refs = new Map<number, StmtRefs>();
   const refsAt = (i: number): StmtRefs => {
@@ -264,6 +289,110 @@ export function planSandboxProgram(source: string, rootName: string, at?: number
   const module = programPath0.node.sourceType === 'module';
   const strict = container.strict;
   return { ok: true, rootName, statements, program: instrumentLoops(text), stateExpr: arrayStateExpr(body, closure), strict, module };
+}
+
+/**
+ * 2026-12-02 政采云湖南站（o.alicdn.com …/common-lib/jquery.min.js）：字符串数组函数的数组字面量里夹着完整性校验
+ * （typeof zQ===[]+[][[]]?'…':zQ()，zQ 用脚本自身的 toString 和 window 算出 zu），解码函数的 base64 循环又用到 zu。
+ * 这段校验在沙箱里没法复现（切出的代码与原文不同、沙箱里没有 window），整套切出被拒（unsafe-global）。
+ * 这时只切解码函数本身（和它调用的、能在沙箱里运行的辅助函数），它依赖的两样东西改用页面断点此刻的值：
+ *   字符串数组函数 → 返回页面此刻（已经旋转好）的数组；外层的普通变量（如 zu）→ 页面此刻的值（只接受有限数字、字符串、布尔、null、undefined）。
+ * 这些值读自页面、无法自证，所以只能靠与页面这次算出的值核对才信任（stateExpr 为 null，不做数组摘要核对）
+ */
+export interface SandboxPagePlan {
+  ok: true;
+  rootName: string;
+  /** 解码函数直接调用的字符串数组函数 */
+  arrayFn: string;
+  /** 从页面读值的外层变量 */
+  vars: string[];
+  /** 切出的语句，加上旋转数组的语句（不执行，只用来认出「解码代码本身」里的调用、不补它们） */
+  statements: SandboxProgram['statements'];
+  /** 切出的程序原文（未插循环保护） */
+  text: string;
+  strict: boolean;
+  module: boolean;
+}
+
+/** 字符串数组函数：无参函数声明，里面有至少 16 个字符串字面量的数组（允许夹几个别的元素），并把自己换成别的函数 */
+function isArrayFunction(n: t.Node, name: string): boolean {
+  if (!t.isFunctionDeclaration(n) || n.id?.name !== name || n.params.length !== 0) return false;
+  let big = false;
+  let selfAssign = false;
+  t.traverseFast(n.body as any, (x: any) => {
+    if (!big && t.isArrayExpression(x) && x.elements.filter((e) => t.isStringLiteral(e)).length >= 16) big = true;
+    if (t.isAssignmentExpression(x) && t.isIdentifier(x.left, { name }) && t.isFunction(x.right)) selfAssign = true;
+  });
+  return big && selfAssign;
+}
+
+export function planSandboxFromPage(source: string, rootName: string, at?: number): SandboxPagePlan | SandboxReject {
+  const loc = locateDecoder(source, rootName, at);
+  if (!loc.ok) return loc;
+  const { body, owner, rootIdx } = loc;
+  const refs = new Map<number, StmtRefs>();
+  const refsAt = (i: number): StmtRefs => { let r = refs.get(i); if (!r) { r = refsOf(body[i], loc.scope); refs.set(i, r); } return r; };
+  const arrays = [...refsAt(rootIdx).top].filter((n) => { const j = owner.get(n); return j !== undefined && isArrayFunction(body[j].node, n); });
+  if (arrays.length !== 1) return { ok: false, code: 'unsafe-global', message: `解码函数 ${rootName} 没有直接调用唯一的字符串数组函数，不能改用页面此刻的数组` };
+  const arrayFn = arrays[0];
+  const included = new Set<number>([rootIdx]);
+  const vars = new Set<string>();
+  const queue = [rootIdx];
+  while (queue.length > 0) {
+    const i = queue.shift()!;
+    const r = refsAt(i);
+    if (r.evalOrWith) return { ok: false, code: 'eval-or-with', message: `解码函数依赖的代码里有 eval 或 with（第 ${body[i].node.loc?.start.line ?? '?'} 行），执行的代码未知` };
+    const bad = [...r.globals].filter((g) => !SANDBOX_SAFE_GLOBALS.has(g));
+    if (bad.length > 0) return { ok: false, code: 'unsafe-global', message: `解码函数本身引用了页面环境：${bad.slice(0, 5).join('、')}` };
+    for (const name of r.top) {
+      if (name === arrayFn || vars.has(name)) continue;
+      const j = owner.get(name);
+      if (j === undefined || included.has(j)) continue;
+      const decl = body[j].node;
+      if (t.isFunctionDeclaration(decl)) { included.add(j); queue.push(j); continue; }
+      // 只声明、不带初值（或初值是字面量）的变量：用页面此刻的值
+      const d = t.isVariableDeclaration(decl) ? decl.declarations.find((x) => t.isIdentifier(x.id, { name })) : undefined;
+      if (d && (!d.init || t.isNumericLiteral(d.init) || t.isStringLiteral(d.init) || t.isBooleanLiteral(d.init) || t.isNullLiteral(d.init))) { vars.add(name); continue; }
+      return { ok: false, code: 'unsafe-global', message: `解码函数依赖的 ${name} 既不是函数声明、也不是普通变量，不能改用页面此刻的值` };
+    }
+  }
+  // 旋转数组的语句（实参里有字符串数组函数、函数体里有循环）：不执行，但其中的调用算「解码代码本身」，不补
+  const arrNames = new Set([arrayFn]);
+  const rotation: SandboxProgram['statements'] = [];
+  body.forEach((st, i) => {
+    if (included.has(i) || !st.isExpressionStatement()) return;
+    const e = st.node.expression;
+    const items = t.isSequenceExpression(e) ? e.expressions : [e];
+    for (const it of items) if (rotationLike(it, arrNames)) rotation.push({ start: it.start!, end: it.end!, kind: 'RotationNotRun', names: [] });
+  });
+  const order = [...included].sort((a, b) => a - b);
+  const statements = order.map((i) => ({ start: body[i].node.start!, end: body[i].node.end!, kind: body[i].node.type, names: declaredNames(body[i].node) }));
+  const text = statements.map((x) => source.slice(x.start, x.end)).join(';\n');
+  return {
+    ok: true, rootName, arrayFn, vars: [...vars], statements: [...statements, ...rotation].sort((a, b) => a.start - b.start), text,
+    strict: loc.strict, module: loc.programPath0.node.sourceType === 'module',
+  };
+}
+
+/** 断点帧里读字符串数组（只读调用已经换成 return 数组 的数组函数；不是全由字符串组成就返回 null） */
+export function pageArrayExpression(arrayFn: string): string {
+  return '(function(a){if(!Array.isArray(a))return null;for(var i=0;i<a.length;i++)if(typeof a[i]!=="string")return null;return JSON.stringify(a)})(' + arrayFn + '())';
+}
+/** 断点帧里读一个外层变量：有限数字、字符串、布尔、null、undefined 才给值 */
+export function pageVarExpression(name: string): string {
+  return '(function(v){var t=typeof v;if(t==="number"&&!isFinite(v))return null;return t==="number"||t==="string"||t==="boolean"||v===null||t==="undefined"?JSON.stringify({t:t,v:t==="undefined"?null:v}):null})(' + name + ')';
+}
+export type PagePrimitive = string | number | boolean | null | undefined;
+
+/** 用页面此刻的数组与变量值组装沙箱程序：数组函数换成返回这份数组，变量换成这些值；解码函数等原文逐字不变 */
+export function bindPageInputs(pp: SandboxPagePlan, arr: string[], values: Record<string, PagePrimitive>): SandboxProgram {
+  const lit = (v: PagePrimitive): string => (v === undefined ? 'void 0' : JSON.stringify(v));
+  const prelude = (pp.vars.length ? 'var ' + pp.vars.map((v) => v + '=' + lit(values[v])).join(',') + ';\n' : '') +
+    'var __ob_page_arr=' + JSON.stringify(arr) + ';\nfunction ' + pp.arrayFn + '(){return __ob_page_arr;}\n';
+  return {
+    ok: true, rootName: pp.rootName, statements: pp.statements, program: instrumentLoops(prelude + pp.text), stateExpr: null,
+    strict: pp.strict, module: pp.module, pageInputs: { arrayFn: pp.arrayFn, vars: pp.vars, arrayLength: arr.length },
+  };
 }
 
 /** 立即调用的函数表达式（可带 ! 等一元运算），实参里有 names 里的名字，函数体里有循环：旋转字符串数组的写法 */
