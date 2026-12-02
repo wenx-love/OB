@@ -105,11 +105,31 @@ function callbackParamName(fn: NodePath, idx: number): string | null {
   return null;
 }
 
+/** 只有页面元素（DOM 节点）才有的属性和方法 */
+const DOM_NODE_PROPS = ['parentNode', 'appendChild', 'removeChild', 'insertBefore', 'setAttribute', 'getAttribute', 'removeAttribute', 'clearAttributes', 'classList', 'innerHTML', 'childNodes', 'nodeType', 'tagName'];
+
+/** 初始值是 document.createElement("script") 这类：按标签起名（script、img、iframe；a 叫 anchor）；标签不是字面量或不能当名字时叫 el；不是这类初始值时 null */
+function elementName(values: t.Node[]): string | null {
+  if (values.length === 0) return null;
+  let tag: string | null | undefined;
+  for (const v of values) {
+    if (!t.isCallExpression(v) || !t.isMemberExpression(v.callee) || lastName(v.callee) !== 'createElement') return null;
+    const a = v.arguments[0];
+    const name = t.isStringLiteral(a) ? a.value.toLowerCase() : null;
+    tag = tag === undefined ? name : tag === name ? tag : null;
+  }
+  if (tag === 'a') return 'anchor';
+  return tag && /^[a-z][a-z0-9]+$/.test(tag) && t.isValidIdentifier(tag) ? tag : 'el';
+}
+
 function roleFromProps(info: ReturnType<typeof propsOf>): string | null {
   const p = info.props;
   if (p.has('exports')) return 'module';
   // jQuery（$）：读 .ajax，或同时读 .extend 与 .each（2026-12-01）
   if (p.has('ajax') || (p.has('extend') && p.has('each'))) return 'jq';
+  // 2026-12-02（3conline 的 JSONP）：<script> 元素也有 onreadystatechange（旧 IE）、readyState、onload，同时读 parentNode、clearAttributes 这类
+  // 节点属性又不调 open / send 的是页面元素，不是 XMLHttpRequest
+  if (!(p.has('open') && p.has('send')) && DOM_NODE_PROPS.some((k) => p.has(k))) return 'el';
   // 2026-12-02（weiling）：XMLHttpRequest 也读 .response，原来被当成 axios 的错误对象叫 error
   if ((p.has('open') && p.has('send')) || p.has('setRequestHeader') || p.has('onreadystatechange') || p.has('getResponseHeader') || p.has('responseText')) return 'xhr';
   if (p.has('url') && (p.has('method') || p.has('headers') || p.has('baseURL'))) return 'config';
@@ -394,6 +414,9 @@ function hintFor(b: Binding): string {
   const use = usageOf(b);
   if (use.strong) return use.strong;
   const values = b.path.isVariableDeclarator() ? assignedValues(b) : [];
+  // 2026-12-02：初始值直接说明是什么元素（document.createElement("script")），比按读取的属性猜（onreadystatechange → xhr）可靠
+  const elem = elementName(values);
+  if (elem) return elem;
   // 按读取的属性（config、response……）比「看起来像请求选项」更具体，放前面
   const role = roleFromProps(info);
   if (role) return role;

@@ -2676,10 +2676,24 @@ function callbackParamName(fn, idx) {
   if (m === "setTimeout" || m === "setInterval" || m === "requestAnimationFrame") return null;
   return null;
 }
+const DOM_NODE_PROPS = ["parentNode", "appendChild", "removeChild", "insertBefore", "setAttribute", "getAttribute", "removeAttribute", "clearAttributes", "classList", "innerHTML", "childNodes", "nodeType", "tagName"];
+function elementName(values) {
+  if (values.length === 0) return null;
+  let tag;
+  for (const v of values) {
+    if (!libExports.isCallExpression(v) || !libExports.isMemberExpression(v.callee) || lastName(v.callee) !== "createElement") return null;
+    const a = v.arguments[0];
+    const name = libExports.isStringLiteral(a) ? a.value.toLowerCase() : null;
+    tag = tag === void 0 ? name : tag === name ? tag : null;
+  }
+  if (tag === "a") return "anchor";
+  return tag && /^[a-z][a-z0-9]+$/.test(tag) && libExports.isValidIdentifier(tag) ? tag : "el";
+}
 function roleFromProps(info) {
   const p = info.props;
   if (p.has("exports")) return "module";
   if (p.has("ajax") || p.has("extend") && p.has("each")) return "jq";
+  if (!(p.has("open") && p.has("send")) && DOM_NODE_PROPS.some((k) => p.has(k))) return "el";
   if (p.has("open") && p.has("send") || p.has("setRequestHeader") || p.has("onreadystatechange") || p.has("getResponseHeader") || p.has("responseText")) return "xhr";
   if (p.has("url") && (p.has("method") || p.has("headers") || p.has("baseURL"))) return "config";
   if (p.has("data") && (p.has("status") || p.has("headers")) && !p.has("url")) return "response";
@@ -2944,6 +2958,8 @@ function hintFor(b) {
   const use = usageOf(b);
   if (use.strong) return use.strong;
   const values = b.path.isVariableDeclarator() ? assignedValues(b) : [];
+  const elem = elementName(values);
+  if (elem) return elem;
   const role = roleFromProps(info);
   if (role) return role;
   if (values.some((v) => libExports.isObjectExpression(v) && isRequestOptions(v))) return "requestOptions";
