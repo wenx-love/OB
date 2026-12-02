@@ -250,6 +250,35 @@ async function loadScriptsFromCache(): Promise<boolean> {
 // DOM
 const scriptListEl = document.getElementById('script-list') as HTMLUListElement;
 const scriptCountEl = document.getElementById('script-count') as HTMLSpanElement;
+
+// ── 2026-12-02 用户：「文件可以搜索，搜索框放在文件这两个字的右边」──
+// 按文件地址（列表项的 title，动态脚本是「VM 编号（动态执行）」）搜，不分大小写，空格分开的几个词都要出现；
+// 搜索时数量显示成「匹配 / 全部」；新加进列表的文件同样按当前的词过滤（用户：不需要快捷键）
+const scriptSearchEl = document.getElementById('script-search') as HTMLInputElement | null;
+const scriptEmptyEl = document.createElement('div');
+scriptEmptyEl.className = 'script-empty';
+scriptEmptyEl.textContent = '没有匹配的文件';
+scriptEmptyEl.hidden = true;
+scriptListEl.after(scriptEmptyEl);
+function scriptMatches(li: HTMLElement, words: string[]): boolean {
+  const hay = ((li.title || '') + ' ' + (li.textContent || '')).toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
+function applyScriptFilter(): void {
+  const words = (scriptSearchEl?.value ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const items = Array.from(scriptListEl.children) as HTMLElement[];
+  let shown = 0;
+  for (const li of items) {
+    const ok = words.length === 0 || scriptMatches(li, words);
+    li.classList.toggle('search-hidden', !ok);
+    if (ok) shown++;
+  }
+  scriptCountEl.textContent = words.length ? shown + '/' + items.length : String(items.length);
+  scriptEmptyEl.hidden = !(words.length && items.length && shown === 0);
+}
+scriptSearchEl?.addEventListener('input', applyScriptFilter);
+// 列表在别处增删（抓到新脚本、页面刷新清空、从缓存恢复）：重新按当前的词过滤，数量跟着改
+new MutationObserver(() => applyScriptFilter()).observe(scriptListEl, { childList: true });
 const btnRecover = document.getElementById('btn-recover') as HTMLButtonElement;
 const btnCopyOriginal = document.getElementById('btn-copy-original') as HTMLButtonElement;
 const btnCopyRecovered = document.getElementById('btn-copy-recovered') as HTMLButtonElement;

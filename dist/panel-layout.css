@@ -18,7 +18,12 @@ body { overflow: hidden; }
 /* ========== 文件列表 ========== */
 #sidebar { width: 220px; min-width: 160px; max-width: min(45%, 480px); }
 .sidebar-header { height: var(--bar-h); padding: 0 6px 0 12px; gap: 6px; }
-.sidebar-header h3 { font-size: 11px; flex: 1; }
+.sidebar-header h3 { font-size: 11px; flex: none; }
+/* 2026-12-02 用户：文件可以搜索，搜索框放在「文件」右边 */
+#script-search { flex: 1; min-width: 0; height: 22px; padding: 0 6px; background: #ffffff; border: 1px solid #d0d0d0; border-radius: 3px; color: #333333; font-size: 12px; font-family: inherit; outline: none; }
+#script-search:focus { border-color: var(--accent); }
+#script-list li.search-hidden { display: none; }
+#script-list .script-empty { padding: 8px 12px; color: #888888; font-size: 12px; }
 #script-list li { padding: 5px 12px; }
 #script-list li .script-name { min-width: 0; }
 

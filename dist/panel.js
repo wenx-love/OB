@@ -5607,6 +5607,30 @@ async function loadScriptsFromCache() {
 }
 const scriptListEl = document.getElementById("script-list");
 const scriptCountEl = document.getElementById("script-count");
+const scriptSearchEl = document.getElementById("script-search");
+const scriptEmptyEl = document.createElement("div");
+scriptEmptyEl.className = "script-empty";
+scriptEmptyEl.textContent = "没有匹配的文件";
+scriptEmptyEl.hidden = true;
+scriptListEl.after(scriptEmptyEl);
+function scriptMatches(li, words) {
+  const hay = ((li.title || "") + " " + (li.textContent || "")).toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
+function applyScriptFilter() {
+  const words = (scriptSearchEl?.value ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const items = Array.from(scriptListEl.children);
+  let shown = 0;
+  for (const li of items) {
+    const ok = words.length === 0 || scriptMatches(li, words);
+    li.classList.toggle("search-hidden", !ok);
+    if (ok) shown++;
+  }
+  scriptCountEl.textContent = words.length ? shown + "/" + items.length : String(items.length);
+  scriptEmptyEl.hidden = !(words.length && items.length && shown === 0);
+}
+scriptSearchEl?.addEventListener("input", applyScriptFilter);
+new MutationObserver(() => applyScriptFilter()).observe(scriptListEl, { childList: true });
 const btnRecover = document.getElementById("btn-recover");
 const btnCopyOriginal = document.getElementById("btn-copy-original");
 const btnCopyRecovered = document.getElementById("btn-copy-recovered");
