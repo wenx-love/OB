@@ -16,6 +16,8 @@ export interface RuntimeValue {
    * （字符串不截断、嵌套对象与数组展开；不调用 getter），格式与 preview 相同
    */
   full?: string;
+  /** 2026-12-02：断点读到的变量是对象时的句柄（只在这一次暂停里有效），点开行尾的值时按它取完整写法 */
+  objectId?: string;
 }
 
 export interface CaptureTarget {

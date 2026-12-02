@@ -1280,6 +1280,8 @@ class ManualCapture {
    * 用户连续按继续停到下一处断点时，同一个序号会指向另一次暂停的帧，所以求值和读缓存都核对这个编号。
    */
   pauseSeq = 0;
+  /** 这一次暂停里读到的变量对象（objectId → RemoteObject，带 V8 的预览）；暂停变了就清空 */
+  remoteById = /* @__PURE__ */ new Map();
   isEnabled() {
     return this.options.enabled;
   }
@@ -1306,11 +1308,13 @@ class ManualCapture {
   onResumed() {
     this.pausedFrames = null;
     this.pauseSeq++;
+    this.remoteById.clear();
   }
   /** 页面刷新 / 调试器断开：保存的调用栈失效 */
   onReset() {
     this.pausedFrames = null;
     this.pauseSeq++;
+    this.remoteById.clear();
   }
   /**
    * 处理用户手动断点触发的暂停事件（不会 resume，不会 step）
@@ -1323,6 +1327,7 @@ class ManualCapture {
     }
     const callFrames = params.callFrames || [];
     this.pauseSeq++;
+    this.remoteById.clear();
     if (callFrames.length === 0) {
       this.pausedFrames = null;
       return { handled: false };
@@ -1536,6 +1541,20 @@ class ManualCapture {
     const head = desc && desc !== "Object" ? desc + " " : "";
     return head + "{" + parts.join(", ") + "}";
   }
+  /** 这一次暂停里读到的变量对象的完整写法（与悬停相同的 fullText）；暂停变了、句柄不是这次读到的就不给 */
+  async fullObject(objectId, pauseId) {
+    if (pauseId !== this.pauseSeq) return { success: false, error: STALE_PAUSE, stalePause: true };
+    const o = this.remoteById.get(objectId);
+    if (!o) return { success: false, error: "这个对象不是本次暂停读到的变量" };
+    const seq = this.pauseSeq;
+    try {
+      const text = await this.fullText(o, 0, { chars: FULL_MAX_CHARS, objects: FULL_MAX_OBJECTS });
+      if (this.pauseSeq !== seq) return { success: false, error: PAUSE_CHANGED, stalePause: true };
+      return text === null ? { success: false, error: "对象太大，只显示预览" } : { success: true, text };
+    } catch (e) {
+      return { success: false, error: e && e.message ? e.message : String(e) };
+    }
+  }
   /** 函数定义的位置（CDP 坐标）；原生函数没有。只读：Runtime.getProperties 不执行页面代码 */
   async functionLocationOf(objectId, depth) {
     if (depth > 3) return null;
@@ -1672,6 +1691,12 @@ class ManualCapture {
       }
       variables[prop.name] = this.toValue(prop.value);
       n++;
+      if (prop.value.type === "object" && prop.value.objectId && prop.value.subtype !== "null") {
+        this.remoteById.set(prop.value.objectId, prop.value);
+        variables[prop.name].objectId = prop.value.objectId;
+      } else if (prop.value.type === "string" && typeof prop.value.value === "string" && prop.value.value.length > 2e3 && prop.value.value.length <= FULL_MAX_CHARS) {
+        variables[prop.name].full = JSON.stringify(prop.value.value);
+      }
       const v = prop.value;
       if (expandObjects && expanded < MAX_EXPANDED_OBJECTS && v.type === "object" && v.objectId && !v.subtype) {
         expanded++;
@@ -2821,6 +2846,13 @@ async function handlePanelCommand(msg, port) {
         const result = await mc.evaluateOnFrame({ callFrameId: msg.callFrameId, frameIndex: msg.frameIndex, pauseId: msg.pauseId }, msg.expression, { full: msg.full === true });
         const response = { ok: true, data: result };
         port.postMessage({ type: "manual-capture-evaluate-response", ...response });
+        break;
+      }
+      // 2026-12-02 用户：点开行尾黄色的值，对象也要完整（按断点时读到的对象句柄取完整写法，只在同一次暂停里有效）
+      case "manual-capture-full-object": {
+        const mc = manualCaptures.get(msg.tabId);
+        const data = mc ? await mc.fullObject(msg.objectId, msg.pauseId) : { success: false, error: "当前没有处于暂停状态的调用栈" };
+        port.postMessage({ type: "manual-capture-full-object-response", ok: true, data });
         break;
       }
       case "manual-capture-read-cache": {

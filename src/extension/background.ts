@@ -550,6 +550,14 @@ async function handlePanelCommand(
         break;
       }
 
+      // 2026-12-02 用户：点开行尾黄色的值，对象也要完整（按断点时读到的对象句柄取完整写法，只在同一次暂停里有效）
+      case 'manual-capture-full-object': {
+        const mc = manualCaptures.get(msg.tabId);
+        const data = mc ? await mc.fullObject(msg.objectId, msg.pauseId) : { success: false, error: '当前没有处于暂停状态的调用栈' };
+        port.postMessage({ type: 'manual-capture-full-object-response', ok: true, data });
+        break;
+      }
+
       case 'manual-capture-read-cache': {
         const mc = manualCaptures.get(msg.tabId);
         const data = mc

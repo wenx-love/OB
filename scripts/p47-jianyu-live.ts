@@ -259,6 +259,13 @@ async function main(): Promise<void> {
     const paramTip: any = await until(async () => { const tt: any = await pn(TIP); return tt && tt.body && !/求值中/.test(tt.body) ? tt : null; }, 20000, 400);
     out.steps.hoverParam = paramTip ? { line: selParam?.line, body: String(paramTip.body).slice(0, 200) } : { selParam };
     check('右栏选中没在执行的函数的形参（ciphertext，原名 n）：不拿断点处的同名变量充数，说明原因', !!paramTip && /没在执行/.test(paramTip.body) && /另一个同名变量/.test(paramTip.body) && /右栏里写作 ciphertext/.test(paramTip.body), out.steps.hoverParam);
+    // 2026-12-02 用户：点开行尾黄色的值，对象也要完整、不用省略号。点 J（加密库对象）那一行的黄色说明，看弹框里 J 这一项
+    await pn(`(() => { document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); getSelection().removeAllRanges(); return 1; })()`);
+    const clickInl = await pn(`(() => { const tds = Array.from(document.querySelectorAll('#code-recovered td.line-code')); const td = tds.find((x) => /(^|, )J = /.test(x.getAttribute('data-inline') || '')); if (!td) return null; td.scrollIntoView({ block: 'center' }); const mk = td.querySelector('.inl'); if (!mk) return 'no-marker'; mk.dispatchEvent(new MouseEvent('click', { bubbles: true })); return (td.getAttribute('data-inline') || '').slice(0, 160); })()`);
+    const INL_J = `(() => { const pop = document.querySelector('.const-full'); if (!pop || pop.hidden) return null; const row = Array.from(pop.querySelectorAll('.const-full-row')).find((r) => (r.querySelector('.const-full-name') || {}).textContent === 'J'); if (!row) return { noJ: true, names: Array.from(pop.querySelectorAll('.const-full-name')).map((b) => b.textContent).slice(0, 12) }; const keys = Array.from(row.querySelectorAll('b.obj-key')).map((b) => b.textContent); return { rows: row.querySelectorAll('.obj-row').length, keys: keys.slice(0, 20), keyCount: keys.length, ellipsis: (row.textContent || '').indexOf('…') >= 0 }; })()`;
+    const inlJ: any = await until(async () => { const v: any = await pn(INL_J); return v && (v.noJ || (v.keyCount > 0 && !v.ellipsis)) ? v : null; }, 15000, 400) ?? await pn(INL_J);
+    out.steps.inlineFull = { clicked: clickInl, j: inlJ };
+    check('点开行尾黄色的值：对象 J 完整显示（一行一个键、没有省略号）', !!inlJ && !inlJ.noJ && inlJ.keyCount >= 2 && inlJ.ellipsis === false, out.steps.inlineFull);
     await ev(dsid, FE_RESUME);
   } finally {
     save();

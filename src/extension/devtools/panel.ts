@@ -1263,7 +1263,7 @@ function lineForOffset(origins: number[] | undefined, offset: number): number {
 }
 
 // ── 断点时两栏行尾显示变量此刻的值（CSS ::after 画出，复制、搜索、光标都不受影响；继续运行后清除） ──
-let inlinePause: { url: string; start: number; end: number; nested: [number, number][]; map: Map<string, string>; full: Map<string, string> } | null = null;
+let inlinePause: { url: string; start: number; end: number; nested: [number, number][]; map: Map<string, string>; full: Map<string, string>; refs: Map<string, { objectId: string; pauseId: number }> } | null = null;
 const INLINE_MAX = 6;
 /**
  * Phase 6：断点所在函数这一次调用走了哪些分支（manual-panel 给出）。确定没走的块里的行变暗（class cov-skip），
@@ -1290,7 +1290,7 @@ function constDisplay(v: { value: string; kind: ConstKind; truncated: boolean })
  * 元素里没有文字节点，复制、搜索、光标、行列换算都不受影响。行被重新上色（innerHTML 换掉）后由 placeInlineMarker 补回。
  * 点它弹出这一行每一项的完整值（可选中复制）。
  */
-const inlineItemsOfTd = new WeakMap<Element, { name: string; full: string }[]>();
+const inlineItemsOfTd = new WeakMap<Element, { name: string; full: string; ref?: { objectId: string; pauseId: number } }[]>();
 function placeInlineMarker(td: Element): void {
   const text = td.getAttribute('data-inline');
   let m = td.querySelector(':scope > .inl') as HTMLElement | null;
@@ -1378,7 +1378,7 @@ function decorateInline(): void {
       // 注释和字符串里的名字不算
       const text = (needInline || hasConst) ? raw.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""').replace(/\/\/.*$/, '') : '';
       const used = new Set<string>();
-      const shownConsts: { name: string; full: string }[] = (tails.get(ln) ?? []).map((t) => ({ name: '分支', full: t.replace(/^⑂ /, '') }));
+      const shownConsts: { name: string; full: string; ref?: { objectId: string; pauseId: number } }[] = (tails.get(ln) ?? []).map((t) => ({ name: '分支', full: t.replace(/^⑂ /, '') }));
       if (hasConst) {
         for (const c of cs) {
           if (!new RegExp('(^|[^\\w$.])' + c.shown.replace(/\$/g, '\\$') + '(?![\\w$])').test(text)) continue;
@@ -1410,7 +1410,8 @@ function decorateInline(): void {
           if (v === undefined) continue;
           used.add(shown);
           parts.push(shown + ' = ' + v);
-          shownConsts.push({ name: shown + (key !== shown ? '（原名 ' + key + '）' : ''), full: full(key, v) });
+          const ref = ip!.refs.get(key);
+          shownConsts.push({ name: shown + (key !== shown ? '（原名 ' + key + '）' : ''), full: full(key, v), ...(ref ? { ref } : {}) });
           if (++k >= INLINE_MAX) break;
         }
       }
@@ -1424,7 +1425,7 @@ function decorateInline(): void {
  * 2026-12-01 用户：「点击黄色高亮显示的这些函数要用主题，然后前面的这些变量加粗，这样可以分清楚」。
  * 一行：变量名加粗（「（原名 …）」淡一点）＝ 值按代码栏配色；函数先按原样上色，格式化好了换成分行的写法
  */
-function constRow(c: { name: string; full: string }): HTMLElement {
+function constRow(c: { name: string; full: string; ref?: { objectId: string; pauseId: number } }, onFull?: () => void): HTMLElement {
   const d = document.createElement('div');
   d.className = 'const-full-row';
   if (c.name === '分支') { d.textContent = '⑂ ' + c.full; return d; }
@@ -1439,6 +1440,12 @@ function constRow(c: { name: string; full: string }): HTMLElement {
   val.className = 'const-full-val';
   showCodeValue(val, c.full);
   d.appendChild(val);
+  // 2026-12-02 用户：点开行尾黄色的值，对象也要完整、不用省略号。断点时读到的是 V8 的预览；按对象句柄取完整写法（同一次暂停里有效）
+  if (c.ref && manualPanel) {
+    void manualPanel.fullObject(c.ref.objectId, c.ref.pauseId).then((t) => {
+      if (t && val.isConnected) { showCodeValue(val, t); onFull?.(); }
+    }).catch(() => { /* 取不到就留着预览 */ });
+  }
   return d;
 }
 /**
@@ -1510,15 +1517,19 @@ for (const pre of [codeOriginal, codeRecovered]) {
     const td = mk?.closest('td.line-code');
     const list = td ? inlineItemsOfTd.get(td) : undefined;
     if (!mk || !td || !list || !list.length) return;
-    constPop.replaceChildren(...list.map((c) => constRow(c)));
+    const place = (): void => {
+      const rr = mk.getBoundingClientRect();
+      const w = Math.min(window.innerWidth - 16, 640);
+      constPop.style.maxWidth = w + 'px';
+      const ph = constPop.getBoundingClientRect().height;
+      constPop.style.left = Math.max(8, Math.min(rr.left, window.innerWidth - w - 8)) + 'px';
+      // 默认在这一行下面展开，下面放不下再放上面
+      constPop.style.top = (rr.bottom + 4 + ph > window.innerHeight - 8 ? Math.max(8, rr.top - ph - 4) : rr.bottom + 4) + 'px';
+    };
+    // 取到完整写法后内容变高：重新摆放（弹框还开着时）
+    constPop.replaceChildren(...list.map((c) => constRow(c, () => { if (!constPop.hidden) place(); })));
     constPop.hidden = false;
-    const rr = mk.getBoundingClientRect();
-    const w = Math.min(window.innerWidth - 16, 640);
-    constPop.style.maxWidth = w + 'px';
-    const ph = constPop.getBoundingClientRect().height;
-    constPop.style.left = Math.max(8, Math.min(rr.left, window.innerWidth - w - 8)) + 'px';
-    // 默认在这一行下面展开，下面放不下再放上面
-    constPop.style.top = (rr.bottom + 4 + ph > window.innerHeight - 8 ? Math.max(8, rr.top - ph - 4) : rr.bottom + 4) + 'px';
+    place();
   });
 }
 
@@ -3678,7 +3689,8 @@ manualPanel = initManualPanel({
   },
   // 断点时两栏行尾显示变量此刻的值
   showPauseValues: (url, info) => {
-    inlinePause = { url, start: info.start, end: info.end, nested: info.nested, map: new Map(info.values.map((v) => [v.name, v.text])), full: new Map(info.values.map((v) => [v.name, v.full ?? v.text])) };
+    inlinePause = { url, start: info.start, end: info.end, nested: info.nested, map: new Map(info.values.map((v) => [v.name, v.text])), full: new Map(info.values.map((v) => [v.name, v.full ?? v.text])),
+      refs: new Map(info.values.filter((v) => v.objectId && typeof v.pauseId === 'number').map((v) => [v.name, { objectId: v.objectId!, pauseId: v.pauseId! }])) };
     decorateInline();
   },
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）

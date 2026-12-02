@@ -3293,7 +3293,8 @@ function noopPanel() {
     },
     clearRecords() {
     },
-    evaluateSelection: async () => null
+    evaluateSelection: async () => null,
+    fullObject: async () => null
   };
 }
 function errText(e) {
@@ -4218,7 +4219,7 @@ function initManualPanel(ctx) {
         values.push({ scope: s.type, name, value, truncated: !!v.truncated, ...fields ? { fields } : {}, ...fieldKinds ? { fieldKinds } : {}, ...v.type === "string" || v.type === "number" || v.type === "boolean" ? { kind: v.type } : {} });
         if (!seen.has(name) && s.type !== "global" && s.type !== "script") {
           seen.add(name);
-          shown.push({ name, text: inlineText(v), full: fullText(v) });
+          shown.push({ name, text: inlineText(v), full: fullText(v), ...v.objectId ? { objectId: v.objectId, pauseId: frame.pauseId } : {} });
           if (fields) for (const [k, fv] of Object.entries(fields)) shown.push({ name: name + "." + k, text: fieldText(fv), full: fieldKinds && fieldKinds[k] ? fv : JSON.stringify(fv) });
         }
       }
@@ -4312,6 +4313,7 @@ function initManualPanel(ctx) {
     return JSON.stringify(v.length > 60 ? v.slice(0, 60) + "…" : v);
   }
   function fullText(v) {
+    if (v.full) return v.full;
     if (v.type === "string") return JSON.stringify(String(v.value ?? "")) + (v.truncated ? "（读到的值被截断）" : "");
     if (v.type === "number" || v.type === "boolean" || v.type === "bigint") return v.unserializable ?? String(v.value);
     if (v.type === "undefined") return "undefined";
@@ -4545,7 +4547,12 @@ function initManualPanel(ctx) {
     getCaptures: () => Array.from(table.values()),
     onScriptAnalyzed,
     clearRecords,
-    evaluateSelection
+    evaluateSelection,
+    fullObject: async (objectId, pauseId) => {
+      const r = await request({ type: "manual-capture-full-object", objectId, pauseId }, "manual-capture-full-object-response");
+      const d = r && r.data;
+      return d && d.success && typeof d.text === "string" ? d.text : null;
+    }
   };
 }
 const KEYWORDS = /* @__PURE__ */ new Set([
@@ -6450,7 +6457,8 @@ function decorateInline() {
           if (v === void 0) continue;
           used.add(shown);
           parts.push(shown + " = " + v);
-          shownConsts.push({ name: shown + (key !== shown ? "（原名 " + key + "）" : ""), full: full(key, v) });
+          const ref = ip.refs.get(key);
+          shownConsts.push({ name: shown + (key !== shown ? "（原名 " + key + "）" : ""), full: full(key, v), ...ref ? { ref } : {} });
           if (++k >= INLINE_MAX) break;
         }
       }
@@ -6463,7 +6471,7 @@ function decorateInline() {
     });
   }
 }
-function constRow(c) {
+function constRow(c, onFull) {
   const d = document.createElement("div");
   d.className = "const-full-row";
   if (c.name === "分支") {
@@ -6486,6 +6494,15 @@ function constRow(c) {
   val.className = "const-full-val";
   showCodeValue(val, c.full);
   d.appendChild(val);
+  if (c.ref && manualPanel) {
+    void manualPanel.fullObject(c.ref.objectId, c.ref.pauseId).then((t) => {
+      if (t && val.isConnected) {
+        showCodeValue(val, t);
+        onFull?.();
+      }
+    }).catch(() => {
+    });
+  }
   return d;
 }
 function structRow(html, depth, brace) {
@@ -6563,14 +6580,19 @@ for (const pre of [codeOriginal, codeRecovered]) {
     const td = mk?.closest("td.line-code");
     const list = td ? inlineItemsOfTd.get(td) : void 0;
     if (!mk || !td || !list || !list.length) return;
-    constPop.replaceChildren(...list.map((c) => constRow(c)));
+    const place = () => {
+      const rr = mk.getBoundingClientRect();
+      const w = Math.min(window.innerWidth - 16, 640);
+      constPop.style.maxWidth = w + "px";
+      const ph = constPop.getBoundingClientRect().height;
+      constPop.style.left = Math.max(8, Math.min(rr.left, window.innerWidth - w - 8)) + "px";
+      constPop.style.top = (rr.bottom + 4 + ph > window.innerHeight - 8 ? Math.max(8, rr.top - ph - 4) : rr.bottom + 4) + "px";
+    };
+    constPop.replaceChildren(...list.map((c) => constRow(c, () => {
+      if (!constPop.hidden) place();
+    })));
     constPop.hidden = false;
-    const rr = mk.getBoundingClientRect();
-    const w = Math.min(window.innerWidth - 16, 640);
-    constPop.style.maxWidth = w + "px";
-    const ph = constPop.getBoundingClientRect().height;
-    constPop.style.left = Math.max(8, Math.min(rr.left, window.innerWidth - w - 8)) + "px";
-    constPop.style.top = (rr.bottom + 4 + ph > window.innerHeight - 8 ? Math.max(8, rr.top - ph - 4) : rr.bottom + 4) + "px";
+    place();
   });
 }
 const decodedSpansOf = /* @__PURE__ */ new WeakMap();
@@ -8469,7 +8491,15 @@ manualPanel = initManualPanel({
   },
   // 断点时两栏行尾显示变量此刻的值
   showPauseValues: (url, info) => {
-    inlinePause = { url, start: info.start, end: info.end, nested: info.nested, map: new Map(info.values.map((v) => [v.name, v.text])), full: new Map(info.values.map((v) => [v.name, v.full ?? v.text])) };
+    inlinePause = {
+      url,
+      start: info.start,
+      end: info.end,
+      nested: info.nested,
+      map: new Map(info.values.map((v) => [v.name, v.text])),
+      full: new Map(info.values.map((v) => [v.name, v.full ?? v.text])),
+      refs: new Map(info.values.filter((v) => v.objectId && typeof v.pauseId === "number").map((v) => [v.name, { objectId: v.objectId, pauseId: v.pauseId }]))
+    };
     decorateInline();
   },
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）
