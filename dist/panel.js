@@ -1,4 +1,4 @@
-import { _ as _traverse$1, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as hasConstMemberArgs, i as callArgValues, j as checkArgValues, k as checkArg, l as replacementParentProblem, m as functionOfBinding, M as MAX_HELPER_DEPTH, n as libExports, p as parseCode, o as resolveFunctionName, w as wrapperInnerCallOf, q as isSelfReplacementOf, t as applyPrivateCache, u as cacheShapeRecipe, v as traverse$2, x as libExports$1, y as generate, z as pausedFunctionRange, A as resolvePauseBindings, B as informative, C as structuralNamesAt, D as listEvalDecoderCalls, E as extractWireFields, F as requestLabel, G as matchPauseValues, H as validateCaptures, I as lineStartOffsets, J as planSemanticNames, K as observedConstantFields, L as recordFieldObservations, N as fieldValueText } from "./chunks/__vite-browser-external-DjRxdmGh.js";
+import { _ as _traverse$1, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as hasConstMemberArgs, i as callArgValues, j as checkArgValues, k as checkArg, l as replacementParentProblem, m as functionOfBinding, M as MAX_HELPER_DEPTH, n as libExports, p as parseCode, o as resolveFunctionName, w as wrapperInnerCallOf, q as isSelfReplacementOf, t as applyPrivateCache, u as cacheShapeRecipe, v as traverse$2, x as libExports$1, y as generate, z as standardVectorMatch, A as pausedFunctionRange, B as resolvePauseBindings, C as informative, D as structuralNamesAt, E as listEvalDecoderCalls, F as extractWireFields, G as requestLabel, H as matchPauseValues, I as validateCaptures, J as lineStartOffsets, K as planSemanticNames, L as guessByShape, N as observedConstantFields, O as recordFieldObservations, P as fieldValueText } from "./chunks/__vite-browser-external-PfilVRUI.js";
 import { F as FN_SOURCE_MAX } from "./chunks/capture-types-BA-Xpugn.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -3872,7 +3872,8 @@ function noopPanel() {
     },
     evaluateSelection: async () => null,
     fullObject: async () => null,
-    exportProbe: async () => null
+    exportProbe: async () => null,
+    checkHashVectors: async () => []
   };
 }
 function errText(e) {
@@ -5024,6 +5025,63 @@ function initManualPanel(ctx) {
     if (v.truncated && !v.full) return { reason: "值太大（超过 30 万个字符），没有写进文件" };
     return { json: v.full ? JSON.parse(v.full) : String(v.value) };
   }
+  async function checkHashVectors(target, items) {
+    const same = (sc) => !!sc && typeof sc.source === "string" && sc.url === target.url && sc.source === target.source;
+    let fr = [];
+    if (paused) {
+      fr = frames;
+      if (fr.length === 0) {
+        try {
+          const r = await request({ type: "manual-capture-get-frames" }, "manual-capture-frames-response");
+          if (r && r.data && r.data.success) fr = r.data.frames;
+        } catch {
+        }
+      }
+      fr = fr.filter((f) => same(ctx.getScript(f.scriptId)));
+    }
+    const ds = target.scriptId ? ctx.getScript(target.scriptId) : void 0;
+    const where = [...fr];
+    if (ds && typeof ds.executionContextId === "number") {
+      const g2 = { index: -1, pauseId: -1, callFrameId: "", functionName: "", scriptId: ds.scriptId, scriptUrl: ds.url, location: { lineNumber: 0, columnNumber: 0 }, scopeTypes: [], contextId: ds.executionContextId };
+      where.push(g2);
+    }
+    const out = [];
+    for (const it of items) {
+      const base = { at: it.at, label: it.label, algo: it.algo };
+      let res = null;
+      for (const f of where) {
+        let expr;
+        if (it.expression) expr = it.expression;
+        else {
+          if (!it.name || !it.fn) break;
+          const g2 = await evalInFrame(f, it.name);
+          const loc = g2.success ? g2.functionLocation : void 0;
+          const lsc = loc ? ctx.getScript(loc.scriptId) : void 0;
+          if (!loc || !same(lsc)) continue;
+          const sl = lsc.startLine ?? 0;
+          const o = offsetIn(lsc.scriptId + ":" + lsc.source.length, lsc.source, { lineNumber: loc.lineNumber - sl, columnNumber: loc.lineNumber === sl ? loc.columnNumber - (lsc.startColumn ?? 0) : loc.columnNumber });
+          if (o < it.fn.start || o > it.fn.end) continue;
+          expr = it.name + '("abc")';
+        }
+        const r = await evalInFrame(f, expr, true);
+        if (!r.success) {
+          if (/is not defined/.test(r.error ?? "")) continue;
+          res = { ...base, result: "failed", reason: r.sideEffectBlocked ? "V8 的只读检查没让调用（函数里有它确认不了安全的写法，例如回调里改外层变量；插件不在页面里执行可能有副作用的代码）" : (r.error ?? "调用失败").split("\n")[0].slice(0, 120) };
+          break;
+        }
+        const v = r.result;
+        if (!v || v.type !== "string") {
+          res = { ...base, result: "failed", reason: "结果不是字符串（" + (v ? v.type : "无") + "）" };
+          break;
+        }
+        const got = v.full ? JSON.parse(v.full) : String(v.value);
+        res = standardVectorMatch(it.algo, got) ? { ...base, result: "standard" } : { ...base, result: "different", got: got.slice(0, 130) };
+        break;
+      }
+      out.push(res ?? { ...base, result: "failed", reason: "pending" });
+    }
+    return out;
+  }
   async function exportProbe(target, start, end, reads) {
     if (!paused) return null;
     let fr = frames;
@@ -5096,7 +5154,7 @@ function initManualPanel(ctx) {
     }
     const call = await readJson(own, "(" + fn.ref + ").apply(" + fn.thisRef + ", " + out.args + ")");
     if ("json" in call) out.expected = call.json;
-    else out.expectedError = /副作用/.test(call.reason) ? "这个函数会改动页面里的状态（V8 拒绝了只读调用），插件不在页面里调用它；结果请自己核对" : "页面里调用它没有得到纯数据结果：" + call.reason;
+    else out.expectedError = /副作用/.test(call.reason) ? "V8 的只读检查没让调用这个函数（里面有它确认不了安全的写法，例如回调里改外层变量）；插件不在页面里执行可能有副作用的代码，结果请自己核对" : "页面里调用它没有得到纯数据结果：" + call.reason;
     return out;
   }
   async function evaluateSelection(target, req, decoded) {
@@ -5308,6 +5366,7 @@ function initManualPanel(ctx) {
     clearRecords,
     evaluateSelection,
     exportProbe,
+    checkHashVectors,
     fullObject: async (objectId, pauseId) => {
       const r = await request({ type: "manual-capture-full-object", objectId, pauseId }, "manual-capture-full-object-response");
       const d = r && r.data;
@@ -6603,7 +6662,7 @@ async function refreshRestoredView(script, rt) {
 async function refreshRestoredViewInner(script, seq, rt) {
   const runtime = rt ?? await runtimeForView(script);
   const fixedUsed = fixedValuesFor(script);
-  const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url) });
+  const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url), cryptoVectors: cryptoVectorsFor(script) });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   if (view.posMap) restoredPosOf.set(script, view.posMap);
@@ -6628,7 +6687,32 @@ async function refreshRestoredViewInner(script, seq, rt) {
   };
   saveScriptsToCache();
   if (activeScript === script) renderRestoredView(script);
+  if (view.hashCandidates?.length) void checkHashVectorsSoon(script, view.hashCandidates);
   return { view, rt: runtime, committed: true };
+}
+const cryptoVectorsBy = /* @__PURE__ */ new Map();
+const hashCheckBusy = /* @__PURE__ */ new Set();
+const cvKey = (s) => s.url + ":" + s.source.length;
+function cryptoVectorsFor(s) {
+  return cryptoVectorsBy.get(cvKey(s)) ?? [];
+}
+async function checkHashVectorsSoon(script, cands) {
+  const key = cvKey(script);
+  const todo = cands.filter((c) => !cryptoVectorsFor(script).some((h) => h.at === c.at && h.label === c.label));
+  if (!manualPanel || todo.length === 0 || hashCheckBusy.has(key)) return;
+  hashCheckBusy.add(key);
+  try {
+    const items = todo.map((c) => ({ ...c, name: c.expression ? null : /^[\p{L}_$][\p{L}\p{N}_$]*/u.exec(script.source.slice(c.at, c.at + 200))?.[0] ?? null }));
+    const live = [...discoveredScripts.values()].find((d) => !retiredScriptIds.has(d.scriptId) && d.url === script.url && d.source === script.source);
+    const res = await manualPanel.checkHashVectors({ url: script.url, source: script.source, scriptId: live?.scriptId ?? script.scriptId }, items);
+    const fresh = res.filter((r) => r.reason !== "pending");
+    if (fresh.length === 0) return;
+    cryptoVectorsBy.set(key, [...cryptoVectorsFor(script), ...fresh]);
+    for (const r of fresh) rtLog(r.result === "different" ? "warn" : "info", "摘要核对：" + r.label + '("abc") ' + (r.result === "standard" ? "与标准 " + r.algo + " 相同" : r.result === "different" ? "= " + r.got + "，与标准 " + r.algo + " 不同" : "没做成：" + r.reason));
+    void refreshRestoredView(script);
+  } finally {
+    hashCheckBusy.delete(key);
+  }
 }
 function renderRestoredView(script) {
   const st = script.stats ?? {};
@@ -8164,6 +8248,8 @@ async function showFieldProvenance(r, f, out) {
   const vals = requests.filter((x) => requestLabel({ method: x.method, url: x.url }) === label).flatMap((x) => wireFieldsOf(x).filter((g2) => g2.where === f.where && g2.path === f.path).map((g2) => g2.value));
   const shapes = fieldShapes(vals);
   lines.push(provLine("info", label + " 记录到 " + vals.length + " 个值：" + shapes.map((s) => s.shape + " ×" + s.count).join("；")));
+  const guess = guessByShape(f.value);
+  if (guess) lines.push(provLine("info", "按形状推测：" + guess + "（只是推测，用固定输入核对之后才算数）"));
   if (new Set(shapes.map((s) => s.shape.split(" · ")[0])).size > 1) {
     lines.push(provLine("warn", "同一字段有不止一种长度：可能有不止一条写入路径（例如签名后又被包装函数改写、重试时换了值）。每一种都要对到实际发出的请求，再决定用哪一种"));
   }
@@ -9864,6 +9950,7 @@ function handlePageReset(reason) {
   if (!reason.startsWith("page")) return;
   rtLog("warn", "页面已刷新或跳转：刷新前的脚本编号作废，等新文档的脚本重新发现");
   clearRequests();
+  cryptoVectorsBy.clear();
   for (const id of discoveredScripts.keys()) retiredScriptIds.add(id);
   manualPanel?.onPageReset();
   analysisClient.cancelAll("页面已刷新，分析任务已取消");

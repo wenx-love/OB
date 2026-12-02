@@ -40,6 +40,7 @@ import type { File } from '@babel/types';
 import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from './eval-annotate.js';
 import { applySemanticNames, moveNotesToLineEndMapped, addLineNote, type SemanticPlanItem } from './semantic-names.js';
 import { removeDeadDecoders, implicitGlobalAssignments } from './dead-decoder.js';
+import { detectCryptoConstants, findingNote, hashCandidates, STANDARD_VECTORS } from './crypto-detect.js';
 import { isDirectEvalCall } from './eval-scope.js';
 import { apiRoleNames, isFixedBinding } from './api-roles.js';
 import { applyReadableNames } from './readable-names.js';
@@ -70,7 +71,8 @@ export type RestoredViewRule =
   | 'observed-constant'
   | 'constant-fold'
   | 'dead-decoder'
-  | 'implicit-global';
+  | 'implicit-global'
+  | 'crypto-algorithm';
 
 export interface RestoredViewChange {
   kind: 'runtime' | 'static';
@@ -128,6 +130,22 @@ export interface RestoredView {
    * 面板把断点时读到的这些变量的值交回来（不再只限加密相关的），读取处直接换成值，再折叠常量（if (!false && 2 != 0) → if (true)）
    */
   fixedBindings: { declStart: number; source: 'code' | 'page'; input?: string }[];
+  /**
+   * 2026-12-02 路线第 3 项：名字像标准摘要的函数与 CryptoJS 的摘要（原文位置）。面板在页面里用 "abc" 只读调用一次，
+   * 把结果（cryptoVectors）交回来重建视图，右栏那一行写明与标准相同还是改过
+   */
+  hashCandidates: { label: string; algo: string; at: number; fn: { start: number; end: number } | null; expression: string | null }[];
+}
+
+/** 面板在页面里用 "abc" 核对名字像标准摘要的函数的结果（at 为原文位置） */
+export interface CryptoVectorResult {
+  at: number;
+  label: string;
+  algo: string;
+  result: 'standard' | 'different' | 'failed';
+  /** 页面算出的值（截到 130 个字符） */
+  got?: string;
+  reason?: string;
 }
 
 export const EXCLUDED_RULES: { rule: string; reason: string }[] = [
@@ -152,7 +170,7 @@ interface RawChange {
   replaced: string;
 }
 
-export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' | 'boolean'; loads?: LoadStability }[]; readableNames?: boolean; observedFields?: ObservedField[] } = {}): Promise<RestoredView> {
+export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' | 'boolean'; loads?: LoadStability }[]; readableNames?: boolean; observedFields?: ObservedField[]; cryptoVectors?: CryptoVectorResult[] } = {}): Promise<RestoredView> {
   const source = script.source;
   const sourceHash = await computeScriptHash(source);
 
@@ -655,6 +673,37 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     changes.push({ kind: 'static', rule: 'implicit-global', line: pos.line, column: pos.column, exact: !!(o && o.exact), original: g.name, replaced: text });
   }
 
+  // 2026-12-02 路线第 3 项：加密算法的魔数（Skill：crypto-patterns.md「Modified standard algorithms」）——标准的、改过的、只找到一部分的，都在那一行末尾说明
+  const nodeAt = new Map<number, t.Node>();
+  t.traverseFast(ast as any, (n: any) => { if (typeof n.start === 'number' && (t.isNumericLiteral(n) || t.isUnaryExpression(n) || t.isArrayExpression(n) || t.isStringLiteral(n) || t.isIdentifier(n) || t.isMemberExpression(n)) && !nodeAt.has(n.start)) nodeAt.set(n.start, n); });
+  for (const f of detectCryptoConstants(ast as any)) {
+    const text = findingNote(f);
+    const node = nodeAt.get(f.anchor);
+    if (node) addLineNote(node, lineNotes, text);
+    const o = mapStart(f.anchor);
+    const pos = o.exact ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
+    changes.push({ kind: 'static', rule: 'crypto-algorithm', line: pos.line, column: pos.column, exact: o.exact, original: f.algo + ' · ' + f.part, replaced: text });
+  }
+  // 名字像标准摘要的函数：交给面板在页面里核对；已经核对过的写明结果（Skill：crypto-patterns.md「Fixed-input validation loop」）
+  const hashCands: RestoredView['hashCandidates'] = [];
+  for (const c of hashCandidates(ast as any)) {
+    const o = mapStart(c.at);
+    if (!o.exact) continue;
+    const fn = c.fn ? (() => { const s0 = mapStart(c.fn!.start); return s0.exact ? { start: s0.offset, end: Math.max(s0.offset, mapEnd(c.fn!.end)) } : null; })() : null;
+    if (c.fn && !fn) continue;
+    hashCands.push({ label: c.label, algo: c.algo, at: o.offset, fn, expression: c.expression });
+    const v = (opts.cryptoVectors ?? []).find((x) => x.at === o.offset && x.label === c.label);
+    const node = nodeAt.get(c.at);
+    if (!v || !node) continue;
+    const call = c.label + '("abc")';
+    const text = v.result === 'standard' ? '页面里核对：' + call + ' 与标准 ' + c.algo + ' 相同（' + STANDARD_VECTORS[c.algo].slice(0, 12) + '…），可以用标准库'
+      : v.result === 'different' ? '页面里核对：' + call + ' = ' + (v.got ?? '') + '，与标准 ' + c.algo + ' 不同——名字是 ' + c.algo + '，实际改过或另有处理，不能直接用标准库'
+      : '页面里核对 ' + call + ' 没做成：' + (v.reason ?? '');
+    addLineNote(node, lineNotes, text);
+    const pos = toLineCol(origLines, o.offset);
+    changes.push({ kind: 'runtime', rule: 'crypto-algorithm', line: pos.line, column: pos.column, exact: true, original: c.label, replaced: text });
+  }
+
   for (const r of raws) {
     if (r.start === null || r.end === null) {
       changes.push({ kind: 'static', rule: r.rule, line: 0, column: -1, exact: false, original: r.derivedText, replaced: r.replaced });
@@ -713,6 +762,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     conditionTexts,
     cryptoConstants: apiItems.filter((a) => a.constant).map((a) => ({ declStart: a.declStart, original: a.original, name: a.name })),
     fixedBindings,
+    hashCandidates: hashCands,
   };
 }
 

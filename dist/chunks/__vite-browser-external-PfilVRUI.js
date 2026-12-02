@@ -35337,8 +35337,8 @@ function requireJsesc() {
       callback(array[index]);
     }
   };
-  const fourHexEscape = (hex) => {
-    return "\\u" + ("0000" + hex).slice(-4);
+  const fourHexEscape = (hex2) => {
+    return "\\u" + ("0000" + hex2).slice(-4);
   };
   const hexadecimal = (code, lowercase2) => {
     let hexadecimal2 = code.toString(16);
@@ -35539,8 +35539,8 @@ function requireJsesc() {
         const second = pair.charCodeAt(1);
         if (options2.es6) {
           const codePoint = (first - 55296) * 1024 + second - 56320 + 65536;
-          const hex2 = hexadecimal(codePoint, lowercaseHex);
-          return "\\u{" + hex2 + "}";
+          const hex3 = hexadecimal(codePoint, lowercaseHex);
+          return "\\u{" + hex3 + "}";
         }
         return fourHexEscape(hexadecimal(first, lowercaseHex)) + fourHexEscape(hexadecimal(second, lowercaseHex));
       }
@@ -35562,11 +35562,11 @@ function requireJsesc() {
       if (options2.minimal && !regexWhitespace.test(char)) {
         return char;
       }
-      const hex = hexadecimal(char.charCodeAt(0), lowercaseHex);
-      if (json || hex.length > 2) {
-        return fourHexEscape(hex);
+      const hex2 = hexadecimal(char.charCodeAt(0), lowercaseHex);
+      if (json || hex2.length > 2) {
+        return fourHexEscape(hex2);
       }
-      return "\\x" + ("00" + hex).slice(-2);
+      return "\\x" + ("00" + hex2).slice(-2);
     });
     if (quote == "`") {
       result = result.replace(/\$\{/g, "\\${");
@@ -46084,9 +46084,9 @@ function attachEvalAnnotations(ast, notes) {
       const list = byCode.get(n.arguments[0].value);
       if (!list || list.length === 0) return;
       const note = list.shift();
-      let near = p.findParent((x) => x.isVariableDeclarator() || x.isStatement());
-      if (near?.isVariableDeclarator() && near.parent.declarations.length === 1) near = near.parentPath;
-      const host = (near ?? p).node;
+      let near2 = p.findParent((x) => x.isVariableDeclarator() || x.isStatement());
+      if (near2?.isVariableDeclarator() && near2.parent.declarations.length === 1) near2 = near2.parentPath;
+      const host = (near2 ?? p).node;
       libExports$1.addComment(host, "trailing", note.comment, false);
       attached++;
     }
@@ -46573,6 +46573,350 @@ function applySemanticNames(ast, plan, toOriginal) {
   }
   return out;
 }
+const PRIMES = (() => {
+  const out = [];
+  for (let n = 2; out.length < 80; n++) if (out.every((p) => n % p !== 0)) out.push(n);
+  return out;
+})();
+function iroot(x, k) {
+  let r = BigInt(Math.floor(Number(x) ** (1 / Number(k))));
+  if (r < 1n) r = 1n;
+  for (; ; ) {
+    const next = ((k - 1n) * r + x / r ** (k - 1n)) / k;
+    if (next >= r) break;
+    r = next;
+  }
+  while ((r + 1n) ** k <= x) r++;
+  while (r ** k > x) r--;
+  return r;
+}
+const M32 = 0xffffffffn;
+const fracRoot = (p, k, bits2) => iroot(BigInt(p) << BigInt(bits2) * k, k) & (1n << BigInt(bits2)) - 1n;
+const MD5_T = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32) >>> 0);
+const MD5_INIT = [1732584193, 4023233417, 2562383102, 271733878];
+const SHA1_INIT = [...MD5_INIT, 3285377520];
+const SHA1_K = [1518500249, 1859775393, 2400959708, 3395469782];
+const SHA256_INIT = PRIMES.slice(0, 8).map((p) => Number(fracRoot(p, 2n, 32)));
+const SHA256_K = PRIMES.slice(0, 64).map((p) => Number(fracRoot(p, 3n, 32)));
+const SHA224_INIT = PRIMES.slice(8, 16).map((p) => Number(fracRoot(p, 2n, 64) & M32));
+const SHA512_INIT_LO = PRIMES.slice(0, 8).map((p) => Number(fracRoot(p, 2n, 64) & M32));
+const SHA512_K_LO = PRIMES.slice(0, 80).map((p) => Number(fracRoot(p, 3n, 64) & M32));
+const SM3_IV = [1937774191, 1226093241, 388252375, 3666478592, 2842636476, 372324522, 3817729613, 2969243214];
+const SM3_T = [2043430169, 2055708042];
+const SM4_FK = [2746333894, 1453994832, 1736282519, 2993693404];
+const SM4_CK = Array.from({ length: 32 }, (_, i) => [0, 1, 2, 3].reduce((w, j) => (w << 8 | (4 * i + j) * 7 & 255) >>> 0, 0));
+const RIPEMD160_K = [1352829926, 1548603684, 1836072691, 2053994217, 2400959708, 2840853838];
+const MURMUR3 = [3432918353, 461845907, 3864292196, 2246822507, 3266489909];
+const CHACHA = [1634760805, 857760878, 2036477234, 1797285236];
+const CRC32_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? (3988292384 ^ c >>> 1) >>> 0 : c >>> 1;
+  return c >>> 0;
+});
+const AES_SBOX = (() => {
+  const mul = (a, b) => {
+    let r = 0;
+    for (let i = 0; i < 8; i++) {
+      if (b & 1) r ^= a;
+      const hi = a & 128;
+      a = a << 1 & 255;
+      if (hi) a ^= 27;
+      b >>= 1;
+    }
+    return r;
+  };
+  const inv = (a) => {
+    if (a === 0) return 0;
+    for (let b = 1; b < 256; b++) if (mul(a, b) === 1) return b;
+    return 0;
+  };
+  const rot = (x, s) => (x << s | x >> 8 - s) & 255;
+  return Array.from({ length: 256 }, (_, i) => {
+    const b = inv(i);
+    return b ^ rot(b, 1) ^ rot(b, 2) ^ rot(b, 3) ^ rot(b, 4) ^ 99;
+  });
+})();
+const AES_INV_SBOX = (() => {
+  const o = new Array(256);
+  AES_SBOX.forEach((v, i) => {
+    o[v] = i;
+  });
+  return o;
+})();
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64URL = B64.slice(0, 62) + "-_";
+const B64_OBFUSCATOR = B64.slice(26, 52) + B64.slice(0, 26) + B64.slice(52);
+const GROUPS = [
+  { algo: "MD5", part: "64 个轮常量", values: MD5_T, min: 8 },
+  { algo: "SHA-1", part: "轮常量", values: SHA1_K, min: 3 },
+  { algo: "SHA-256", part: "64 个轮常量", values: SHA256_K, min: 8 },
+  { algo: "SHA-256", part: "初始值", values: SHA256_INIT, min: 5 },
+  { algo: "SHA-224", part: "初始值", values: SHA224_INIT, min: 5 },
+  { algo: "SHA-512", part: "初始值（低 32 位）", values: SHA512_INIT_LO, min: 5 },
+  { algo: "SHA-512", part: "80 个轮常量（低 32 位）", values: SHA512_K_LO, min: 8 },
+  { algo: "SM3", part: "初始值", values: SM3_IV, min: 5 },
+  { algo: "SM3", part: "常量 T", values: SM3_T, min: 2 },
+  { algo: "SM4", part: "系统参数 FK", values: SM4_FK, min: 3 },
+  { algo: "SM4", part: "固定参数 CK", values: SM4_CK, min: 8 },
+  { algo: "RIPEMD-160", part: "轮常量", values: RIPEMD160_K, min: 4 },
+  { algo: "MurmurHash3", part: "常量", values: MURMUR3, min: 3 },
+  { algo: "ChaCha20 / Salsa20", part: '常量 "expand 32-byte k"', values: CHACHA, min: 3 },
+  { algo: "HMAC", part: "内外填充 0x36 / 0x5c", values: [909522486, 1549556828], min: 2 },
+  { algo: "CRC32", part: "多项式", values: [3988292384], min: 1 },
+  { algo: "FNV-1 / FNV-1a（32 位）", part: "初始值与素数", values: [2166136261, 16777619], min: 1 },
+  { algo: "TEA / XTEA（也可能是黄金分割散列）", part: "常量 delta", values: [2654435769], min: 1 }
+];
+const SHA1_INIT_GROUP = { algo: "SHA-1", part: "初始值", values: SHA1_INIT, min: 4 };
+const MD5_INIT_GROUP = { algo: "MD5", part: "初始值", values: MD5_INIT, min: 3 };
+const TABLES = [
+  { algo: "AES", part: "S 盒", values: AES_SBOX },
+  { algo: "AES", part: "逆 S 盒", values: AES_INV_SBOX },
+  { algo: "CRC32", part: "查表", values: CRC32_TABLE }
+];
+const hex = (n) => "0x" + (n >>> 0).toString(16).padStart(8, "0");
+const bits = (x) => {
+  let c = 0;
+  x >>>= 0;
+  while (x) {
+    c += x & 1;
+    x >>>= 1;
+  }
+  return c;
+};
+const near = (a, b) => a !== b && (bits((a ^ b) >>> 0) <= 2 || Math.abs((a >>> 0) - (b >>> 0)) <= 16);
+function fnName(f) {
+  const n = f.node;
+  if (n.id && libExports$1.isIdentifier(n.id)) return n.id.name;
+  const p = f.parentPath;
+  if (p?.isVariableDeclarator() && libExports$1.isIdentifier(p.node.id)) return p.node.id.name;
+  if (p?.isAssignmentExpression() && libExports$1.isIdentifier(p.node.left)) return p.node.left.name;
+  if (p?.isAssignmentExpression() && libExports$1.isMemberExpression(p.node.left) && libExports$1.isIdentifier(p.node.left.property)) return p.node.left.property.name;
+  if (p?.isObjectProperty() && libExports$1.isIdentifier(p.node.key)) return p.node.key.name;
+  if ((f.isObjectMethod() || f.isClassMethod()) && libExports$1.isIdentifier(n.key)) return n.key.name;
+  return "";
+}
+function intValue(p) {
+  const v = p.node.value;
+  if (!Number.isInteger(v)) return null;
+  const neg = p.parentPath.isUnaryExpression({ operator: "-" });
+  const signed = neg ? -v : v;
+  if (signed < -2147483648 || signed > 4294967295) return null;
+  return { value: signed >>> 0, node: neg ? p.parentPath.node : p.node };
+}
+function detectCryptoConstants(ast) {
+  const lits = [];
+  const arrays = [];
+  const strings = [];
+  const fnOf = (p) => {
+    const f = p.getFunctionParent();
+    return f && f.node.start != null && f.node.end != null ? { key: f.node.start, fn: { start: f.node.start, end: f.node.end, name: fnName(f) } } : { key: -1, fn: null };
+  };
+  traverse(ast, {
+    NumericLiteral(p) {
+      const iv = intValue(p);
+      if (!iv || iv.node.start == null) return;
+      const { key, fn } = fnOf(p);
+      lits.push({ value: iv.value, start: iv.node.start, node: iv.node, fnKey: key, fn });
+    },
+    ArrayExpression(p) {
+      const els = p.node.elements;
+      if (els.length < 64 || p.node.start == null) return;
+      const vals = els.map((e) => libExports$1.isNumericLiteral(e) && Number.isInteger(e.value) ? e.value : null);
+      if (vals.filter((v) => v !== null).length < 64) return;
+      arrays.push({ values: vals, start: p.node.start, fn: fnOf(p).fn });
+    },
+    StringLiteral(p) {
+      const v = p.node.value;
+      if ((v.length === 64 || v.length === 65) && p.node.start != null) strings.push({ value: v, start: p.node.start, fn: fnOf(p).fn });
+    }
+  });
+  const byFn = /* @__PURE__ */ new Map();
+  for (const l of lits) {
+    const a = byFn.get(l.fnKey) ?? [];
+    a.push(l);
+    byFn.set(l.fnKey, a);
+  }
+  const out = [];
+  const used = /* @__PURE__ */ new Set();
+  const groupIn = (g, list) => {
+    const want = new Set(g.values.map((v) => v >>> 0));
+    const hits = list.filter((l) => want.has(l.value));
+    const distinct = new Set(hits.map((h) => h.value));
+    if (distinct.size < g.min) return null;
+    const missing = g.values.filter((v) => !distinct.has(v >>> 0));
+    const modified = [];
+    const spare = list.filter((l) => !want.has(l.value) && !used.has(l) && l.value >= 65536);
+    for (const m of missing) {
+      const c = spare.find((l) => near(l.value, m >>> 0) && !modified.some((x) => x.start === l.start));
+      if (c) modified.push({ expected: m >>> 0, found: c.value, start: c.start });
+    }
+    hits.forEach((h) => used.add(h));
+    const first = hits.reduce((a, b) => a.start <= b.start ? a : b);
+    return {
+      algo: g.algo,
+      part: g.part,
+      status: modified.length ? "modified" : missing.length ? "partial" : "standard",
+      matched: distinct.size,
+      total: g.values.length,
+      modified,
+      fn: first.fn,
+      anchor: first.start
+    };
+  };
+  for (const list of byFn.values()) {
+    const before = out.length;
+    for (const g of GROUPS) {
+      const f = groupIn(g, list);
+      if (f) out.push(f);
+    }
+    const sha1Here = list.some((l) => l.value === 3285377520) || out.slice(before).some((f) => f.algo === "SHA-1");
+    const init = groupIn(sha1Here ? SHA1_INIT_GROUP : MD5_INIT_GROUP, list.filter((l) => !used.has(l)));
+    if (init) out.push(init);
+  }
+  for (const a of arrays) {
+    for (const tb of TABLES) {
+      if (a.values.length < tb.values.length) continue;
+      let same = 0;
+      const modified = [];
+      tb.values.forEach((v, i) => {
+        const x = a.values[i];
+        if (x === null) return;
+        if (x >>> 0 === v) same++;
+        else modified.push({ expected: v, found: x >>> 0, start: a.start });
+      });
+      if (same < tb.values.length / 2) continue;
+      out.push({ algo: tb.algo, part: tb.part + "（" + tb.values.length + " 项）", status: modified.length ? "modified" : "standard", matched: same, total: tb.values.length, modified: modified.slice(0, 8), fn: a.fn, anchor: a.start });
+    }
+  }
+  for (const s of strings) {
+    const alpha = s.value.length === 65 ? s.value.slice(0, 64) : s.value;
+    if (new Set(alpha).size !== 64 || !/^[\x21-\x7e]+$/.test(alpha)) continue;
+    const sameSet = [...alpha].every((c) => B64.includes(c));
+    const sameSetUrl = [...alpha].every((c) => B64URL.includes(c));
+    if (!sameSet && !sameSetUrl && [...alpha].filter((c) => B64.includes(c)).length < 56) continue;
+    if (alpha === B64_OBFUSCATOR) {
+      out.push({
+        algo: "Base64",
+        part: "字母表（小写在前）",
+        status: "modified",
+        matched: 64,
+        total: 64,
+        modified: [],
+        fn: s.fn,
+        anchor: s.start,
+        note: "识别：Base64 字母表，小写字母在前——obfuscator.io 解码字符串数组用的写法，不是业务加密（用标准 Base64 解不对）"
+      });
+      continue;
+    }
+    const std = alpha === B64 ? "standard" : alpha === B64URL ? "url" : null;
+    out.push({
+      algo: std === "url" ? "Base64（URL 安全）" : "Base64",
+      part: std ? "字母表" : "字母表（与标准不同：" + (sameSet || sameSetUrl ? "字符相同、顺序打乱" : "换了字符") + "）",
+      status: std ? "standard" : "modified",
+      matched: 64,
+      total: 64,
+      modified: [],
+      fn: s.fn,
+      anchor: s.start
+    });
+  }
+  return out.sort((a, b) => a.anchor - b.anchor);
+}
+function findingNote(f) {
+  if (f.note) return f.note;
+  if (f.status === "standard") return "识别：" + f.algo + " 的" + f.part + "（" + f.matched + "/" + f.total + " 与标准相同）";
+  if (f.status === "partial") return "识别：像 " + f.algo + " 的" + f.part + "（只找到 " + f.matched + "/" + f.total + " 个，其余可能是运行时算的或被拆开写的）";
+  const diff = f.modified.slice(0, 3).map((m) => hex(m.found) + "（标准 " + hex(m.expected) + "）").join("、");
+  return "识别：像 " + f.algo + " 的" + f.part + "，但改过" + (diff ? "：" + diff + (f.modified.length > 3 ? " 等 " + f.modified.length + " 处" : "") : "") + "——标准库算不出同样的结果，要照这里的常量实现";
+}
+const HEX_LEN = {
+  8: "CRC32 / FNV-32 等 32 位散列",
+  16: "64 位散列（FNV-64 等）或 8 字节分组密文",
+  32: "MD5（或其他 128 位摘要）",
+  40: "SHA-1（或 RIPEMD-160）",
+  56: "SHA-224",
+  64: "SHA-256（或 SM3、SHA3-256）",
+  96: "SHA-384",
+  128: "SHA-512（或 SHA3-512）",
+  256: "RSA-1024 密文或签名",
+  512: "RSA-2048 密文或签名"
+};
+const B64_BYTES = {
+  16: "MD5（Base64）或单块 AES 密文",
+  20: "SHA-1 / HMAC-SHA1（Base64）",
+  32: "SHA-256 / HMAC-SHA256（Base64）",
+  64: "SHA-512 / HMAC-SHA512（Base64）",
+  128: "RSA-1024 密文或签名（Base64）",
+  256: "RSA-2048 密文或签名（Base64）"
+};
+function guessByShape(v) {
+  if (v.length < 8) return null;
+  if (/^[0-9a-f]+$/i.test(v)) {
+    if (HEX_LEN[v.length]) return HEX_LEN[v.length] + "（十六进制）";
+    if (v.length % 32 === 0) return "AES 等 16 字节分组密文（十六进制，" + v.length / 32 + " 块）";
+    return null;
+  }
+  if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/.test(v)) return "JWT（三段 Base64URL 用点连接）";
+  const b64 = /^[A-Za-z0-9+/]+={0,2}$/.test(v) || /^[A-Za-z0-9_-]+={0,2}$/.test(v);
+  if (b64 && (v.length % 4 === 0 || !v.includes("="))) {
+    const pad = (v.match(/=+$/) ?? [""])[0].length;
+    const bytes = Math.floor(v.length * 3 / 4) - pad;
+    if (B64_BYTES[bytes]) return B64_BYTES[bytes];
+    if (bytes % 16 === 0 && v.length % 4 === 0) return "AES 等分组密文（Base64，" + bytes / 16 + " 块）";
+    return "Base64 编码（" + bytes + " 字节；长度随输入变化时多半是加密或自定义编码）";
+  }
+  if (/[|,;:]/.test(v)) return "拼接格式（含分隔符，按段分别看）";
+  return null;
+}
+const STANDARD_VECTORS = {
+  MD5: "900150983cd24fb0d6963f7d28e17f72",
+  "SHA-1": "a9993e364706816aba3e25717850c26c9cd0d89d",
+  "SHA-224": "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7",
+  "SHA-256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  "SHA-512": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+  SM3: "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0"
+};
+const hexToB64 = (h) => {
+  let bin = "";
+  for (let i = 0; i < h.length; i += 2) bin += String.fromCharCode(parseInt(h.slice(i, i + 2), 16));
+  return btoa(bin);
+};
+function standardVectorMatch(algo, got) {
+  const want = STANDARD_VECTORS[algo];
+  if (!want || typeof got !== "string") return false;
+  return got.toLowerCase() === want || got === hexToB64(want) || got.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "") === hexToB64(want).replace(/=+$/, "");
+}
+const NAME_ALGO = [
+  [/^(hex_?|b64_?|str_?)?md5$/i, "MD5"],
+  [/^(hex_?|b64_?|str_?)?sha_?1$/i, "SHA-1"],
+  [/^(hex_?|b64_?)?sha_?224$/i, "SHA-224"],
+  [/^(hex_?|b64_?|str_?)?sha_?256$/i, "SHA-256"],
+  [/^(hex_?|b64_?)?sha_?512$/i, "SHA-512"],
+  [/^sm3$/i, "SM3"]
+];
+const CRYPTOJS_HASH = { MD5: "MD5", SHA1: "SHA-1", SHA224: "SHA-224", SHA256: "SHA-256", SHA512: "SHA-512" };
+function hashCandidates(ast) {
+  const out = [];
+  const seenCjs = /* @__PURE__ */ new Set();
+  traverse(ast, {
+    Function(p) {
+      const name = fnName(p);
+      const hit = NAME_ALGO.find(([re]) => re.test(name));
+      if (!hit || p.node.params.length > 2 || p.node.start == null || p.node.end == null) return;
+      const id = p.node.id ?? (p.parentPath?.isVariableDeclarator() ? p.parentPath.node.id : p.parentPath?.isAssignmentExpression() ? p.parentPath.node.left : null);
+      out.push({ label: name, algo: hit[1], at: id?.start ?? p.node.start, fn: { start: p.node.start, end: p.node.end }, expression: null });
+    },
+    MemberExpression(p) {
+      const n = p.node;
+      if (!libExports$1.isIdentifier(n.object, { name: "CryptoJS" }) || n.computed || !libExports$1.isIdentifier(n.property)) return;
+      const algo = CRYPTOJS_HASH[n.property.name];
+      if (!algo || seenCjs.has(algo) || p.scope.getBinding("CryptoJS") || n.start == null) return;
+      seenCjs.add(algo);
+      out.push({ label: "CryptoJS." + n.property.name, algo, at: n.start, fn: null, expression: "CryptoJS." + n.property.name + '("abc").toString()' });
+    }
+  });
+  return out;
+}
 const generate = typeof _generate === "function" ? _generate : _generate.default;
 {
   const infos = nodesExports.generatorInfosMap;
@@ -46681,37 +47025,43 @@ const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Obje
   __proto__: null
 }, Symbol.toStringTag, { value: "Module" }));
 export {
-  addLineNote as $,
-  resolvePauseBindings as A,
-  informative as B,
-  structuralNamesAt as C,
-  listEvalDecoderCalls as D,
-  extractWireFields as E,
-  requestLabel as F,
-  matchPauseValues as G,
-  validateCaptures as H,
-  lineStartOffsets as I,
-  planSemanticNames as J,
-  observedConstantFields as K,
-  recordFieldObservations as L,
+  attachEvalAnnotations as $,
+  pausedFunctionRange as A,
+  resolvePauseBindings as B,
+  informative as C,
+  structuralNamesAt as D,
+  listEvalDecoderCalls as E,
+  extractWireFields as F,
+  requestLabel as G,
+  matchPauseValues as H,
+  validateCaptures as I,
+  lineStartOffsets as J,
+  planSemanticNames as K,
+  guessByShape as L,
   MAX_HELPER_DEPTH as M,
-  fieldValueText as N,
-  analyzeCallDeterminism as O,
-  isStaticValue as P,
-  rec as Q,
-  generateCode as R,
-  computeScriptHash as S,
-  literalTextOf as T,
-  libExports as U,
-  isDirectEvalCall as V,
-  evalStringInfo as W,
-  annotateEvalStrings as X,
-  attachEvalAnnotations as Y,
-  applySemanticNames as Z,
+  observedConstantFields as N,
+  recordFieldObservations as O,
+  fieldValueText as P,
+  analyzeCallDeterminism as Q,
+  isStaticValue as R,
+  rec as S,
+  generateCode as T,
+  computeScriptHash as U,
+  literalTextOf as V,
+  libExports as W,
+  isDirectEvalCall as X,
+  evalStringInfo as Y,
+  annotateEvalStrings as Z,
   _traverse as _,
   analyzeFunctionFeatures as a,
-  generateCodeWithLineOrigins as a0,
-  moveNotesToLineEndMapped as a1,
+  applySemanticNames as a0,
+  addLineNote as a1,
+  detectCryptoConstants as a2,
+  findingNote as a3,
+  hashCandidates as a4,
+  STANDARD_VECTORS as a5,
+  generateCodeWithLineOrigins as a6,
+  moveNotesToLineEndMapped as a7,
   findCallPathsAt as b,
   resolveCalleeIdentity as c,
   resolveWrappedCall as d,
@@ -46736,5 +47086,5 @@ export {
   wrapperInnerCallOf as w,
   libExports$3 as x,
   generate$1 as y,
-  pausedFunctionRange as z
+  standardVectorMatch as z
 };

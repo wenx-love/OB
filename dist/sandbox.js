@@ -1,4 +1,4 @@
-import { _ as _traverse, n as libExports, O as analyzeCallDeterminism, P as isStaticValue, v as traverse$3, Q as rec, y as generate, p as parseCode, R as generateCode, S as computeScriptHash, g as getScriptAst, b as findCallPathsAt, l as replacementParentProblem, T as literalTextOf, U as libExports$1, V as isDirectEvalCall, W as evalStringInfo, X as annotateEvalStrings, Y as attachEvalAnnotations, Z as applySemanticNames, N as fieldValueText, $ as addLineNote, a0 as generateCodeWithLineOrigins, a1 as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-DjRxdmGh.js";
+import { _ as _traverse, n as libExports, Q as analyzeCallDeterminism, R as isStaticValue, v as traverse$3, S as rec, y as generate, p as parseCode, T as generateCode, U as computeScriptHash, g as getScriptAst, b as findCallPathsAt, l as replacementParentProblem, V as literalTextOf, W as libExports$1, X as isDirectEvalCall, Y as evalStringInfo, Z as annotateEvalStrings, $ as attachEvalAnnotations, a0 as applySemanticNames, P as fieldValueText, a1 as addLineNote, a2 as detectCryptoConstants, a3 as findingNote, a4 as hashCandidates, a5 as STANDARD_VECTORS, a6 as generateCodeWithLineOrigins, a7 as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-PfilVRUI.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -3861,6 +3861,37 @@ async function buildRestoredView(script, dry, opts = {}) {
     const pos = o && o.exact ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
     changes.push({ kind: "static", rule: "implicit-global", line: pos.line, column: pos.column, exact: !!(o && o.exact), original: g.name, replaced: text });
   }
+  const nodeAt = /* @__PURE__ */ new Map();
+  libExports.traverseFast(ast, (n) => {
+    if (typeof n.start === "number" && (libExports.isNumericLiteral(n) || libExports.isUnaryExpression(n) || libExports.isArrayExpression(n) || libExports.isStringLiteral(n) || libExports.isIdentifier(n) || libExports.isMemberExpression(n)) && !nodeAt.has(n.start)) nodeAt.set(n.start, n);
+  });
+  for (const f of detectCryptoConstants(ast)) {
+    const text = findingNote(f);
+    const node = nodeAt.get(f.anchor);
+    if (node) addLineNote(node, lineNotes, text);
+    const o = mapStart(f.anchor);
+    const pos = o.exact ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
+    changes.push({ kind: "static", rule: "crypto-algorithm", line: pos.line, column: pos.column, exact: o.exact, original: f.algo + " · " + f.part, replaced: text });
+  }
+  const hashCands = [];
+  for (const c of hashCandidates(ast)) {
+    const o = mapStart(c.at);
+    if (!o.exact) continue;
+    const fn = c.fn ? (() => {
+      const s0 = mapStart(c.fn.start);
+      return s0.exact ? { start: s0.offset, end: Math.max(s0.offset, mapEnd(c.fn.end)) } : null;
+    })() : null;
+    if (c.fn && !fn) continue;
+    hashCands.push({ label: c.label, algo: c.algo, at: o.offset, fn, expression: c.expression });
+    const v = (opts.cryptoVectors ?? []).find((x) => x.at === o.offset && x.label === c.label);
+    const node = nodeAt.get(c.at);
+    if (!v || !node) continue;
+    const call = c.label + '("abc")';
+    const text = v.result === "standard" ? "页面里核对：" + call + " 与标准 " + c.algo + " 相同（" + STANDARD_VECTORS[c.algo].slice(0, 12) + "…），可以用标准库" : v.result === "different" ? "页面里核对：" + call + " = " + (v.got ?? "") + "，与标准 " + c.algo + " 不同——名字是 " + c.algo + "，实际改过或另有处理，不能直接用标准库" : "页面里核对 " + call + " 没做成：" + (v.reason ?? "");
+    addLineNote(node, lineNotes, text);
+    const pos = toLineCol(origLines, o.offset);
+    changes.push({ kind: "runtime", rule: "crypto-algorithm", line: pos.line, column: pos.column, exact: true, original: c.label, replaced: text });
+  }
   for (const r of raws) {
     if (r.start === null || r.end === null) {
       changes.push({ kind: "static", rule: r.rule, line: 0, column: -1, exact: false, original: r.derivedText, replaced: r.replaced });
@@ -3918,7 +3949,8 @@ async function buildRestoredView(script, dry, opts = {}) {
     semanticRenames,
     conditionTexts,
     cryptoConstants: apiItems.filter((a) => a.constant).map((a) => ({ declStart: a.declStart, original: a.original, name: a.name })),
-    fixedBindings
+    fixedBindings,
+    hashCandidates: hashCands
   };
 }
 function lineStarts(text) {
@@ -4308,7 +4340,7 @@ window.addEventListener("message", async (event) => {
       const formatted = generateCodeWithLineOrigins(ast, params.code, { indent: "    " });
       port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins, posMap: formatted.positions } });
     } else if (method === "restore-view") {
-      const view = await buildRestoredView(params.script, params.dryRunResult ?? null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [], semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [], fixedValues: Array.isArray(params.fixedValues) ? params.fixedValues : [], readableNames: params.readableNames === true, observedFields: Array.isArray(params.observedFields) ? params.observedFields : [] });
+      const view = await buildRestoredView(params.script, params.dryRunResult ?? null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [], semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [], fixedValues: Array.isArray(params.fixedValues) ? params.fixedValues : [], readableNames: params.readableNames === true, observedFields: Array.isArray(params.observedFields) ? params.observedFields : [], cryptoVectors: Array.isArray(params.cryptoVectors) ? params.cryptoVectors : [] });
       port.postMessage({ result: view });
     } else if (method === "sandbox-decode") {
       const t0 = performance.now();

@@ -19,6 +19,8 @@ import { resolvePauseBindings, informative, structuralNamesAt, pausedFunctionRan
 import { routeReport, decideRoute, decides } from '../../core/branch-route.js';
 import { planSelectionEval, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
 import { pageFunctionAt, offsetDirectlyIn, pageJsonExpression } from '../../core/function-export.js';
+import { standardVectorMatch } from '../../core/crypto-detect.js';
+import type { CryptoVectorResult } from '../../core/restored-view.js';
 import type { DecoderCapture, RuntimeValue } from '../debugger/capture-types.js';
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo } from '../debugger/manual-capture.js';
 import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js';
@@ -105,6 +107,22 @@ export interface ManualPanel {
    * 得到页面算出的结果。[start, end) 是函数在原文里的范围（右栏对回来的）；reads 用原名，closure 只在这个函数自己的帧里读。没有暂停时返回 null
    */
   exportProbe(target: { url: string; source: string }, start: number, end: number, reads: Array<{ name: string; kind: 'closure' | 'global' }>): Promise<ExportProbe | null>;
+  /**
+   * 2026-12-02 路线第 3 项：名字像标准摘要的函数（与 CryptoJS 的摘要）用 "abc" 在页面里只读调用一次，与标准结果比。
+   * 暂停时先在这个脚本的帧里调用，再在脚本所在的执行上下文里（只有全局读得到的函数）；按名字取到的必须是同一个函数（看定义位置）。
+   * 这次没法调用的（闭包里的函数又没有暂停）reason 为 'pending'，面板下次再试
+   */
+  checkHashVectors(target: { url: string; source: string; scriptId?: string }, items: HashVectorItem[]): Promise<CryptoVectorResult[]>;
+}
+
+/** 要核对的摘要函数：at、fn 为原文位置；name 为原文里的名字（CryptoJS 用 expression） */
+export interface HashVectorItem {
+  label: string;
+  algo: string;
+  at: number;
+  fn: { start: number; end: number } | null;
+  expression: string | null;
+  name: string | null;
 }
 
 /** 导出函数时在页面里读到的东西（都是 JSON 文本） */
@@ -156,6 +174,7 @@ function noopPanel(): ManualPanel {
     evaluateSelection: async () => null,
     fullObject: async () => null,
     exportProbe: async () => null,
+    checkHashVectors: async () => [],
   };
 }
 
@@ -1380,6 +1399,58 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return { json: v.full ? (JSON.parse(v.full) as string) : String(v.value) };
   }
 
+  async function checkHashVectors(target: { url: string; source: string; scriptId?: string }, items: HashVectorItem[]): Promise<CryptoVectorResult[]> {
+    const same = (sc: DiscoveredScript | undefined): sc is DiscoveredScript => !!sc && typeof sc.source === 'string' && sc.url === target.url && sc.source === target.source;
+    let fr: ManualFrameInfo[] = [];
+    if (paused) {
+      fr = frames;
+      if (fr.length === 0) {
+        try { const r = await request({ type: 'manual-capture-get-frames' }, 'manual-capture-frames-response'); if (r && r.data && r.data.success) fr = r.data.frames as ManualFrameInfo[]; } catch { /* 读不到调用栈 */ }
+      }
+      fr = fr.filter((f) => same(ctx.getScript(f.scriptId)));
+    }
+    const ds = target.scriptId ? ctx.getScript(target.scriptId) : undefined;
+    const where: ManualFrameInfo[] = [...fr];
+    if (ds && typeof ds.executionContextId === 'number') {
+      const g: GlobalFrame = { index: -1, pauseId: -1, callFrameId: '', functionName: '', scriptId: ds.scriptId, scriptUrl: ds.url, location: { lineNumber: 0, columnNumber: 0 }, scopeTypes: [], contextId: ds.executionContextId } as GlobalFrame;
+      where.push(g);
+    }
+    const out: CryptoVectorResult[] = [];
+    for (const it of items) {
+      const base = { at: it.at, label: it.label, algo: it.algo };
+      let res: CryptoVectorResult | null = null;
+      for (const f of where) {
+        let expr: string;
+        if (it.expression) expr = it.expression;
+        else {
+          if (!it.name || !it.fn) break;
+          // 按名字取到的必须是这个函数
+          const g = await evalInFrame(f, it.name);
+          const loc = g.success ? g.functionLocation : undefined;
+          const lsc = loc ? ctx.getScript(loc.scriptId) : undefined;
+          if (!loc || !same(lsc)) continue;
+          const sl = lsc.startLine ?? 0;
+          const o = offsetIn(lsc.scriptId + ':' + lsc.source!.length, lsc.source!, { lineNumber: loc.lineNumber - sl, columnNumber: loc.lineNumber === sl ? loc.columnNumber - (lsc.startColumn ?? 0) : loc.columnNumber });
+          if (o < it.fn.start || o > it.fn.end) continue;
+          expr = it.name + '("abc")';
+        }
+        const r = await evalInFrame(f, expr, true);
+        if (!r.success) {
+          if (/is not defined/.test(r.error ?? '')) continue;
+          res = { ...base, result: 'failed', reason: r.sideEffectBlocked ? 'V8 的只读检查没让调用（函数里有它确认不了安全的写法，例如回调里改外层变量；插件不在页面里执行可能有副作用的代码）' : (r.error ?? '调用失败').split('\n')[0].slice(0, 120) };
+          break;
+        }
+        const v = r.result;
+        if (!v || v.type !== 'string') { res = { ...base, result: 'failed', reason: '结果不是字符串（' + (v ? v.type : '无') + '）' }; break; }
+        const got = v.full ? (JSON.parse(v.full) as string) : String(v.value);
+        res = standardVectorMatch(it.algo, got) ? { ...base, result: 'standard' } : { ...base, result: 'different', got: got.slice(0, 130) };
+        break;
+      }
+      out.push(res ?? { ...base, result: 'failed', reason: 'pending' });
+    }
+    return out;
+  }
+
   async function exportProbe(target: { url: string; source: string }, start: number, end: number, reads: Array<{ name: string; kind: 'closure' | 'global' }>): Promise<ExportProbe | null> {
     if (!paused) return null;
     let fr = frames;
@@ -1427,7 +1498,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     if (lo < 0 || !offsetDirectlyIn(ast, fn.start, fn.end, lo)) { out.expectedError = '在页面里按 ' + fn.ref + ' 取到的不是这个函数，没有调用'; return out; }
     const call = await readJson(own, '(' + fn.ref + ').apply(' + fn.thisRef + ', ' + out.args + ')');
     if ('json' in call) out.expected = call.json;
-    else out.expectedError = /副作用/.test(call.reason) ? '这个函数会改动页面里的状态（V8 拒绝了只读调用），插件不在页面里调用它；结果请自己核对' : '页面里调用它没有得到纯数据结果：' + call.reason;
+    else out.expectedError = /副作用/.test(call.reason) ? 'V8 的只读检查没让调用这个函数（里面有它确认不了安全的写法，例如回调里改外层变量）；插件不在页面里执行可能有副作用的代码，结果请自己核对' : '页面里调用它没有得到纯数据结果：' + call.reason;
     return out;
   }
 
@@ -1653,6 +1724,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     clearRecords,
     evaluateSelection,
     exportProbe,
+    checkHashVectors,
     fullObject: async (objectId: string, pauseId: number): Promise<string | null> => {
       const r = await request({ type: 'manual-capture-full-object', objectId, pauseId }, 'manual-capture-full-object-response');
       const d = r && r.data;

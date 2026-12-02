@@ -1,0 +1,346 @@
+/**
+ * 2026-12-02 路线第 3 项（docs/ROADMAP.md）：加密算法识别加强。
+ *
+ * Skill：references/crypto-patterns.md「Fast recognition checklist」「Modified standard algorithms: verify magic constants」
+ * 「Fixed-input validation loop」；references/jsvmp-analysis-playbook.md「Algorithm fingerprint table」。
+ *   - 按输出形状推测算法（32 位十六进制 → MD5……），只是推测；
+ *   - 核对实现里的魔数：MD5 轮常量、SHA 初始值与轮常量、SM3 / SM4、CRC32、FNV、MurmurHash3、TEA、ChaCha、AES S 盒、HMAC 填充、Base64 字母表。
+ *     长得像标准算法、但有常量和标准差一点（差几个比特、差得很小）时，标出改过的常量——这种实现用标准库算不出同样的结果；
+ *   - 名字像标准摘要的函数（md5、hex_sha1、CryptoJS.MD5……）：面板在页面里用固定输入 "abc" 只读调用一次，与标准结果比（standardVectorMatch）。
+ * 常量表按定义算出来（正弦、平方根与立方根的小数部分、GF(2^8) 求逆、CRC 多项式），不手抄。
+ */
+import * as t from '@babel/types';
+import type { NodePath } from '@babel/traverse';
+import type { File } from '@babel/types';
+import { traverse } from './transforms/_common.js';
+
+// ── 常量表（按定义算） ──
+
+const PRIMES = (() => { const out: number[] = []; for (let n = 2; out.length < 80; n++) if (out.every((p) => n % p !== 0)) out.push(n); return out; })();
+function iroot(x: bigint, k: 2n | 3n): bigint {
+  // 整数 k 次方根（向下取整），牛顿迭代
+  let r = BigInt(Math.floor(Number(x) ** (1 / Number(k))));
+  if (r < 1n) r = 1n;
+  for (;;) {
+    const next = ((k - 1n) * r + x / r ** (k - 1n)) / k;
+    if (next >= r) break;
+    r = next;
+  }
+  while ((r + 1n) ** k <= x) r++;
+  while (r ** k > x) r--;
+  return r;
+}
+const M32 = 0xffffffffn;
+/** p 的 k 次方根小数部分的前 bits 位 */
+const fracRoot = (p: number, k: 2n | 3n, bits: number): bigint => iroot(BigInt(p) << (BigInt(bits) * k), k) & ((1n << BigInt(bits)) - 1n);
+
+const MD5_T = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32) >>> 0);
+const MD5_INIT = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
+const SHA1_INIT = [...MD5_INIT, 0xc3d2e1f0];
+const SHA1_K = [0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xca62c1d6];
+const SHA256_INIT = PRIMES.slice(0, 8).map((p) => Number(fracRoot(p, 2n, 32)));
+const SHA256_K = PRIMES.slice(0, 64).map((p) => Number(fracRoot(p, 3n, 32)));
+const SHA224_INIT = PRIMES.slice(8, 16).map((p) => Number(fracRoot(p, 2n, 64) & M32));
+const SHA512_INIT_LO = PRIMES.slice(0, 8).map((p) => Number(fracRoot(p, 2n, 64) & M32));
+const SHA512_K_LO = PRIMES.slice(0, 80).map((p) => Number(fracRoot(p, 3n, 64) & M32));
+const SM3_IV = [0x7380166f, 0x4914b2b9, 0x172442d7, 0xda8a0600, 0xa96f30bc, 0x163138aa, 0xe38dee4d, 0xb0fb0e4e];
+const SM3_T = [0x79cc4519, 0x7a879d8a];
+const SM4_FK = [0xa3b1bac6, 0x56aa3350, 0x677d9197, 0xb27022dc];
+const SM4_CK = Array.from({ length: 32 }, (_, i) => [0, 1, 2, 3].reduce((w, j) => ((w << 8) | (((4 * i + j) * 7) & 0xff)) >>> 0, 0));
+const RIPEMD160_K = [0x50a28be6, 0x5c4dd124, 0x6d703ef3, 0x7a6d76e9, 0x8f1bbcdc, 0xa953fd4e];
+const MURMUR3 = [0xcc9e2d51, 0x1b873593, 0xe6546b64, 0x85ebca6b, 0xc2b2ae35];
+const CHACHA = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574];
+const CRC32_TABLE = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? (0xedb88320 ^ (c >>> 1)) >>> 0 : c >>> 1; return c >>> 0; });
+const AES_SBOX = (() => {
+  // GF(2^8) 乘法逆元 + 仿射变换
+  const mul = (a: number, b: number): number => { let r = 0; for (let i = 0; i < 8; i++) { if (b & 1) r ^= a; const hi = a & 0x80; a = (a << 1) & 0xff; if (hi) a ^= 0x1b; b >>= 1; } return r; };
+  const inv = (a: number): number => { if (a === 0) return 0; for (let b = 1; b < 256; b++) if (mul(a, b) === 1) return b; return 0; };
+  const rot = (x: number, s: number): number => ((x << s) | (x >> (8 - s))) & 0xff;
+  return Array.from({ length: 256 }, (_, i) => { const b = inv(i); return b ^ rot(b, 1) ^ rot(b, 2) ^ rot(b, 3) ^ rot(b, 4) ^ 0x63; });
+})();
+const AES_INV_SBOX = (() => { const o = new Array<number>(256); AES_SBOX.forEach((v, i) => { o[v] = i; }); return o; })();
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const B64URL = B64.slice(0, 62) + '-_';
+/** obfuscator.io 解码字符串数组时用的字母表：小写字母在前 */
+const B64_OBFUSCATOR = B64.slice(26, 52) + B64.slice(0, 26) + B64.slice(52);
+
+/** 一组常量：至少 min 个出现在同一个函数（或脚本顶层）里才算 */
+interface Group { algo: string; part: string; values: number[]; min: number }
+const GROUPS: Group[] = [
+  { algo: 'MD5', part: '64 个轮常量', values: MD5_T, min: 8 },
+  { algo: 'SHA-1', part: '轮常量', values: SHA1_K, min: 3 },
+  { algo: 'SHA-256', part: '64 个轮常量', values: SHA256_K, min: 8 },
+  { algo: 'SHA-256', part: '初始值', values: SHA256_INIT, min: 5 },
+  { algo: 'SHA-224', part: '初始值', values: SHA224_INIT, min: 5 },
+  { algo: 'SHA-512', part: '初始值（低 32 位）', values: SHA512_INIT_LO, min: 5 },
+  { algo: 'SHA-512', part: '80 个轮常量（低 32 位）', values: SHA512_K_LO, min: 8 },
+  { algo: 'SM3', part: '初始值', values: SM3_IV, min: 5 },
+  { algo: 'SM3', part: '常量 T', values: SM3_T, min: 2 },
+  { algo: 'SM4', part: '系统参数 FK', values: SM4_FK, min: 3 },
+  { algo: 'SM4', part: '固定参数 CK', values: SM4_CK, min: 8 },
+  { algo: 'RIPEMD-160', part: '轮常量', values: RIPEMD160_K, min: 4 },
+  { algo: 'MurmurHash3', part: '常量', values: MURMUR3, min: 3 },
+  { algo: 'ChaCha20 / Salsa20', part: '常量 "expand 32-byte k"', values: CHACHA, min: 3 },
+  { algo: 'HMAC', part: '内外填充 0x36 / 0x5c', values: [0x36363636, 0x5c5c5c5c], min: 2 },
+  { algo: 'CRC32', part: '多项式', values: [0xedb88320], min: 1 },
+  { algo: 'FNV-1 / FNV-1a（32 位）', part: '初始值与素数', values: [0x811c9dc5, 0x01000193], min: 1 },
+  { algo: 'TEA / XTEA（也可能是黄金分割散列）', part: '常量 delta', values: [0x9e3779b9], min: 1 },
+];
+/** MD5 的初始值就是 SHA-1 的前四个：同一函数里有 SHA-1 的第五个初始值或轮常量时算 SHA-1，否则算 MD5 */
+const SHA1_INIT_GROUP: Group = { algo: 'SHA-1', part: '初始值', values: SHA1_INIT, min: 4 };
+const MD5_INIT_GROUP: Group = { algo: 'MD5', part: '初始值', values: MD5_INIT, min: 3 };
+/** 常量表（数组字面量）：按下标逐项比 */
+const TABLES: { algo: string; part: string; values: number[] }[] = [
+  { algo: 'AES', part: 'S 盒', values: AES_SBOX },
+  { algo: 'AES', part: '逆 S 盒', values: AES_INV_SBOX },
+  { algo: 'CRC32', part: '查表', values: CRC32_TABLE },
+];
+
+export interface CryptoFinding {
+  algo: string;
+  part: string;
+  /** standard：全部与标准相同；modified：有和标准差一点的常量（标准库算不出同样的结果）；partial：只找到一部分（其余可能是运行时算出来的） */
+  status: 'standard' | 'modified' | 'partial';
+  matched: number;
+  total: number;
+  /** 改过的常量：标准值、代码里的值、位置 */
+  modified: { expected: number; found: number; start: number }[];
+  /** 所在函数（脚本顶层为 null） */
+  fn: { start: number; end: number; name: string } | null;
+  /** 写说明的位置：第一个对上的常量 */
+  anchor: number;
+  /** 说明另写（不用 findingNote 的通用写法） */
+  note?: string;
+}
+
+const hex = (n: number): string => '0x' + (n >>> 0).toString(16).padStart(8, '0');
+const bits = (x: number): number => { let c = 0; x >>>= 0; while (x) { c += x & 1; x >>>= 1; } return c; };
+/** 和标准值「差一点」：差 1～2 个比特，或差值不超过 16（Skill：FNV 初始值 0x811C9DC4 与标准差 1） */
+const near = (a: number, b: number): boolean => a !== b && (bits((a ^ b) >>> 0) <= 2 || Math.abs((a >>> 0) - (b >>> 0)) <= 16);
+
+function fnName(f: NodePath<t.Function>): string {
+  const n = f.node as any;
+  if (n.id && t.isIdentifier(n.id)) return n.id.name;
+  const p = f.parentPath;
+  if (p?.isVariableDeclarator() && t.isIdentifier(p.node.id)) return p.node.id.name;
+  if (p?.isAssignmentExpression() && t.isIdentifier(p.node.left)) return p.node.left.name;
+  if (p?.isAssignmentExpression() && t.isMemberExpression(p.node.left) && t.isIdentifier(p.node.left.property)) return p.node.left.property.name;
+  if (p?.isObjectProperty() && t.isIdentifier(p.node.key)) return p.node.key.name;
+  if ((f.isObjectMethod() || f.isClassMethod()) && t.isIdentifier(n.key)) return n.key.name;
+  return '';
+}
+
+interface Lit { value: number; start: number; node: t.Node; fnKey: number; fn: CryptoFinding['fn'] }
+
+/** 整数字面量（含 -123 这种写法），换成 32 位无符号 */
+function intValue(p: NodePath<t.NumericLiteral>): { value: number; node: t.Node } | null {
+  const v = p.node.value;
+  if (!Number.isInteger(v)) return null;
+  const neg = p.parentPath.isUnaryExpression({ operator: '-' });
+  const signed = neg ? -v : v;
+  if (signed < -0x80000000 || signed > 0xffffffff) return null;
+  return { value: signed >>> 0, node: neg ? p.parentPath.node : p.node };
+}
+
+/** 代码里的加密算法常量（见文件开头） */
+export function detectCryptoConstants(ast: File): CryptoFinding[] {
+  const lits: Lit[] = [];
+  const arrays: { values: (number | null)[]; start: number; fn: CryptoFinding['fn'] }[] = [];
+  const strings: { value: string; start: number; fn: CryptoFinding['fn'] }[] = [];
+  const fnOf = (p: NodePath): { key: number; fn: CryptoFinding['fn'] } => {
+    const f = p.getFunctionParent() as NodePath<t.Function> | null;
+    return f && f.node.start != null && f.node.end != null ? { key: f.node.start, fn: { start: f.node.start, end: f.node.end, name: fnName(f) } } : { key: -1, fn: null };
+  };
+  traverse(ast, {
+    NumericLiteral(p: NodePath<t.NumericLiteral>) {
+      const iv = intValue(p);
+      if (!iv || iv.node.start == null) return;
+      const { key, fn } = fnOf(p);
+      lits.push({ value: iv.value, start: iv.node.start, node: iv.node, fnKey: key, fn });
+    },
+    ArrayExpression(p: NodePath<t.ArrayExpression>) {
+      const els = p.node.elements;
+      if (els.length < 64 || p.node.start == null) return;
+      const vals = els.map((e) => (t.isNumericLiteral(e) && Number.isInteger(e.value) ? e.value : null));
+      if (vals.filter((v) => v !== null).length < 64) return;
+      arrays.push({ values: vals, start: p.node.start, fn: fnOf(p).fn });
+    },
+    StringLiteral(p: NodePath<t.StringLiteral>) {
+      const v = p.node.value;
+      if ((v.length === 64 || v.length === 65) && p.node.start != null) strings.push({ value: v, start: p.node.start, fn: fnOf(p).fn });
+    },
+  } as any);
+  const byFn = new Map<number, Lit[]>();
+  for (const l of lits) { const a = byFn.get(l.fnKey) ?? []; a.push(l); byFn.set(l.fnKey, a); }
+  const out: CryptoFinding[] = [];
+  const used = new Set<Lit>();
+  const groupIn = (g: Group, list: Lit[]): CryptoFinding | null => {
+    const want = new Set(g.values.map((v) => v >>> 0));
+    const hits = list.filter((l) => want.has(l.value));
+    const distinct = new Set(hits.map((h) => h.value));
+    if (distinct.size < g.min) return null;
+    const missing = g.values.filter((v) => !distinct.has(v >>> 0));
+    // 同一函数里、没对上任何一组的大数，和缺的标准值差一点：改过的常量
+    const modified: CryptoFinding['modified'] = [];
+    const spare = list.filter((l) => !want.has(l.value) && !used.has(l) && l.value >= 0x10000);
+    for (const m of missing) {
+      const c = spare.find((l) => near(l.value, m >>> 0) && !modified.some((x) => x.start === l.start));
+      if (c) modified.push({ expected: m >>> 0, found: c.value, start: c.start });
+    }
+    hits.forEach((h) => used.add(h));
+    const first = hits.reduce((a, b) => (a.start <= b.start ? a : b));
+    return {
+      algo: g.algo, part: g.part, status: modified.length ? 'modified' : missing.length ? 'partial' : 'standard',
+      matched: distinct.size, total: g.values.length, modified, fn: first.fn, anchor: first.start,
+    };
+  };
+  for (const list of byFn.values()) {
+    const before = out.length;
+    for (const g of GROUPS) { const f = groupIn(g, list); if (f) out.push(f); }
+    const sha1Here = list.some((l) => l.value === 0xc3d2e1f0) || out.slice(before).some((f) => f.algo === 'SHA-1');
+    const init = groupIn(sha1Here ? SHA1_INIT_GROUP : MD5_INIT_GROUP, list.filter((l) => !used.has(l)));
+    if (init) out.push(init);
+  }
+  // 常量表：数组字面量按下标比（至少一半对上才算）
+  for (const a of arrays) {
+    for (const tb of TABLES) {
+      if (a.values.length < tb.values.length) continue;
+      let same = 0;
+      const modified: CryptoFinding['modified'] = [];
+      tb.values.forEach((v, i) => { const x = a.values[i]; if (x === null) return; if ((x >>> 0) === v) same++; else modified.push({ expected: v, found: x >>> 0, start: a.start }); });
+      if (same < tb.values.length / 2) continue;
+      out.push({ algo: tb.algo, part: tb.part + '（' + tb.values.length + ' 项）', status: modified.length ? 'modified' : 'standard', matched: same, total: tb.values.length, modified: modified.slice(0, 8), fn: a.fn, anchor: a.start });
+    }
+  }
+  // Base64 字母表：64 个不同的字符
+  for (const s of strings) {
+    const alpha = s.value.length === 65 ? s.value.slice(0, 64) : s.value;
+    if (new Set(alpha).size !== 64 || !/^[\x21-\x7e]+$/.test(alpha)) continue;
+    const sameSet = [...alpha].every((c) => B64.includes(c));
+    const sameSetUrl = [...alpha].every((c) => B64URL.includes(c));
+    if (!sameSet && !sameSetUrl && [...alpha].filter((c) => B64.includes(c)).length < 56) continue;
+    if (alpha === B64_OBFUSCATOR) {
+      out.push({ algo: 'Base64', part: '字母表（小写在前）', status: 'modified', matched: 64, total: 64, modified: [], fn: s.fn, anchor: s.start,
+        note: '识别：Base64 字母表，小写字母在前——obfuscator.io 解码字符串数组用的写法，不是业务加密（用标准 Base64 解不对）' });
+      continue;
+    }
+    const std = alpha === B64 ? 'standard' : alpha === B64URL ? 'url' : null;
+    out.push({
+      algo: std === 'url' ? 'Base64（URL 安全）' : 'Base64', part: std ? '字母表' : '字母表（与标准不同：' + (sameSet || sameSetUrl ? '字符相同、顺序打乱' : '换了字符') + '）',
+      status: std ? 'standard' : 'modified', matched: 64, total: 64, modified: [], fn: s.fn, anchor: s.start,
+    });
+  }
+  return out.sort((a, b) => a.anchor - b.anchor);
+}
+
+/** 写在右栏行末的说明 */
+export function findingNote(f: CryptoFinding): string {
+  if (f.note) return f.note;
+  if (f.status === 'standard') return '识别：' + f.algo + ' 的' + f.part + '（' + f.matched + '/' + f.total + ' 与标准相同）';
+  if (f.status === 'partial') return '识别：像 ' + f.algo + ' 的' + f.part + '（只找到 ' + f.matched + '/' + f.total + ' 个，其余可能是运行时算的或被拆开写的）';
+  const diff = f.modified.slice(0, 3).map((m) => hex(m.found) + '（标准 ' + hex(m.expected) + '）').join('、');
+  return '识别：像 ' + f.algo + ' 的' + f.part + '，但改过' + (diff ? '：' + diff + (f.modified.length > 3 ? ' 等 ' + f.modified.length + ' 处' : '') : '') + '——标准库算不出同样的结果，要照这里的常量实现';
+}
+
+// ── 按输出形状推测（只是推测：要用固定输入核对） ──
+
+const HEX_LEN: Record<number, string> = {
+  8: 'CRC32 / FNV-32 等 32 位散列', 16: '64 位散列（FNV-64 等）或 8 字节分组密文', 32: 'MD5（或其他 128 位摘要）', 40: 'SHA-1（或 RIPEMD-160）',
+  56: 'SHA-224', 64: 'SHA-256（或 SM3、SHA3-256）', 96: 'SHA-384', 128: 'SHA-512（或 SHA3-512）', 256: 'RSA-1024 密文或签名', 512: 'RSA-2048 密文或签名',
+};
+const B64_BYTES: Record<number, string> = {
+  16: 'MD5（Base64）或单块 AES 密文', 20: 'SHA-1 / HMAC-SHA1（Base64）', 32: 'SHA-256 / HMAC-SHA256（Base64）', 64: 'SHA-512 / HMAC-SHA512（Base64）',
+  128: 'RSA-1024 密文或签名（Base64）', 256: 'RSA-2048 密文或签名（Base64）',
+};
+
+/** 按值的形状推测算法；看不出来时返回 null */
+export function guessByShape(v: string): string | null {
+  if (v.length < 8) return null;
+  if (/^[0-9a-f]+$/i.test(v)) {
+    if (HEX_LEN[v.length]) return HEX_LEN[v.length] + '（十六进制）';
+    if (v.length % 32 === 0) return 'AES 等 16 字节分组密文（十六进制，' + v.length / 32 + ' 块）';
+    return null;
+  }
+  if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/.test(v)) return 'JWT（三段 Base64URL 用点连接）';
+  const b64 = /^[A-Za-z0-9+/]+={0,2}$/.test(v) || /^[A-Za-z0-9_-]+={0,2}$/.test(v);
+  if (b64 && (v.length % 4 === 0 || !v.includes('='))) {
+    const pad = (v.match(/=+$/) ?? [''])[0].length;
+    const bytes = Math.floor((v.length * 3) / 4) - pad;
+    if (B64_BYTES[bytes]) return B64_BYTES[bytes];
+    if (bytes % 16 === 0 && v.length % 4 === 0) return 'AES 等分组密文（Base64，' + bytes / 16 + ' 块）';
+    return 'Base64 编码（' + bytes + ' 字节；长度随输入变化时多半是加密或自定义编码）';
+  }
+  if (/[|,;:]/.test(v)) return '拼接格式（含分隔符，按段分别看）';
+  return null;
+}
+
+// ── 固定输入核对（名字像标准摘要的函数） ──
+
+/** 标准算法对 "abc" 的结果（十六进制） */
+export const STANDARD_VECTORS: Record<string, string> = {
+  MD5: '900150983cd24fb0d6963f7d28e17f72',
+  'SHA-1': 'a9993e364706816aba3e25717850c26c9cd0d89d',
+  'SHA-224': '23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7',
+  'SHA-256': 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+  'SHA-512': 'ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f',
+  SM3: '66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0',
+};
+
+const hexToB64 = (h: string): string => {
+  let bin = '';
+  for (let i = 0; i < h.length; i += 2) bin += String.fromCharCode(parseInt(h.slice(i, i + 2), 16));
+  return btoa(bin);
+};
+
+/** 页面算出的结果与标准是否相同（十六进制不分大小写，或 Base64） */
+export function standardVectorMatch(algo: string, got: string): boolean {
+  const want = STANDARD_VECTORS[algo];
+  if (!want || typeof got !== 'string') return false;
+  return got.toLowerCase() === want || got === hexToB64(want) || got.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '') === hexToB64(want).replace(/=+$/, '');
+}
+
+/** 名字像标准摘要的函数（与 CryptoJS 的摘要）：面板在页面里用 "abc" 核对 */
+export interface HashCandidate {
+  /** 显示用的名字 */
+  label: string;
+  algo: string;
+  /** 函数的名字在代码里的位置（CryptoJS 是第一次用到的位置） */
+  at: number;
+  /** 函数的范围（CryptoJS 为 null：不核对是不是同一个函数） */
+  fn: { start: number; end: number } | null;
+  /** CryptoJS：页面里直接求值的写法；否则 null（面板按原名调用） */
+  expression: string | null;
+}
+
+const NAME_ALGO: [RegExp, string][] = [
+  [/^(hex_?|b64_?|str_?)?md5$/i, 'MD5'], [/^(hex_?|b64_?|str_?)?sha_?1$/i, 'SHA-1'], [/^(hex_?|b64_?)?sha_?224$/i, 'SHA-224'],
+  [/^(hex_?|b64_?|str_?)?sha_?256$/i, 'SHA-256'], [/^(hex_?|b64_?)?sha_?512$/i, 'SHA-512'], [/^sm3$/i, 'SM3'],
+];
+const CRYPTOJS_HASH: Record<string, string> = { MD5: 'MD5', SHA1: 'SHA-1', SHA224: 'SHA-224', SHA256: 'SHA-256', SHA512: 'SHA-512' };
+
+export function hashCandidates(ast: File): HashCandidate[] {
+  const out: HashCandidate[] = [];
+  const seenCjs = new Set<string>();
+  traverse(ast, {
+    Function(p: NodePath<t.Function>) {
+      const name = fnName(p);
+      // b64_ / str_ 开头的不是十六进制输出：仍然核对（standardVectorMatch 认 Base64）；只收一个参数以内的
+      const hit = NAME_ALGO.find(([re]) => re.test(name));
+      if (!hit || p.node.params.length > 2 || p.node.start == null || p.node.end == null) return;
+      const id = (p.node as any).id ?? (p.parentPath?.isVariableDeclarator() ? p.parentPath.node.id : p.parentPath?.isAssignmentExpression() ? p.parentPath.node.left : null);
+      out.push({ label: name, algo: hit[1], at: id?.start ?? p.node.start, fn: { start: p.node.start, end: p.node.end }, expression: null });
+    },
+    MemberExpression(p: NodePath<t.MemberExpression>) {
+      const n = p.node;
+      if (!t.isIdentifier(n.object, { name: 'CryptoJS' }) || n.computed || !t.isIdentifier(n.property)) return;
+      const algo = CRYPTOJS_HASH[n.property.name];
+      if (!algo || seenCjs.has(algo) || p.scope.getBinding('CryptoJS') || n.start == null) return;
+      seenCjs.add(algo);
+      out.push({ label: 'CryptoJS.' + n.property.name, algo, at: n.start, fn: null, expression: 'CryptoJS.' + n.property.name + '("abc").toString()' });
+    },
+  } as any);
+  return out;
+}
+
+/** 单元测试核对算出来的常量表用 */
+export const _tablesForTest = { MD5_T, MD5_INIT, SHA1_K, SHA256_INIT, SHA256_K, SHA224_INIT, SHA512_INIT_LO, SHA512_K_LO, SM4_CK, AES_SBOX, AES_INV_SBOX, CRC32_TABLE };

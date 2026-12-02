@@ -26,6 +26,8 @@ import { mapRange } from '../../core/pos-map.js';
 import { planFunctionExport, buildExportFile, buildExportCheck, missingExternals, exportFileName, type ExportValues, type ExportCase, type ExportExternal } from '../../core/function-export.js';
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
 import { findFieldWriters, relateWritersToStack, fieldShapes, type RelatedWriter, type StackOffset } from '../../core/field-writers.js';
+import { guessByShape } from '../../core/crypto-detect.js';
+import type { CryptoVectorResult } from '../../core/restored-view.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 
 interface Script {
@@ -625,7 +627,7 @@ async function refreshRestoredViewInner(script: Script, seq: number, rt?: Runtim
   const runtime = rt ?? await runtimeForView(script);
   const fixedUsed = fixedValuesFor(script);
   // 第 3 项：断点时为 eval 字符串里的调用查到的值（页面缓存或已核对的沙箱），用于 eval 后面的注释
-  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url) });
+  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url), cryptoVectors: cryptoVectorsFor(script) });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   if (view.posMap) restoredPosOf.set(script, view.posMap);
@@ -648,8 +650,37 @@ async function refreshRestoredViewInner(script: Script, seq: number, rt?: Runtim
   };
   saveScriptsToCache();
   if (activeScript === script) renderRestoredView(script);
+  // 2026-12-02 路线第 3 项：名字像标准摘要的函数，在页面里用 "abc" 核对（结果交回来再生成一次，右栏那一行写明）
+  if (view.hashCandidates?.length) void checkHashVectorsSoon(script, view.hashCandidates);
   return { view, rt: runtime, committed: true };
 }
+
+// ── 2026-12-02 路线第 3 项（docs/ROADMAP.md）：名字像标准摘要的函数用固定输入核对（Skill：crypto-patterns.md「Fixed-input validation loop」） ──
+// 结果按脚本记下（页面刷新时清空）；这次没法调用的（闭包里的函数、没有暂停）不记，下次生成还原视图时再试
+const cryptoVectorsBy = new Map<string, CryptoVectorResult[]>();
+const hashCheckBusy = new Set<string>();
+const cvKey = (s: Script): string => s.url + ':' + s.source.length;
+function cryptoVectorsFor(s: Script): CryptoVectorResult[] { return cryptoVectorsBy.get(cvKey(s)) ?? []; }
+async function checkHashVectorsSoon(script: Script, cands: RestoredView['hashCandidates']): Promise<void> {
+  const key = cvKey(script);
+  const todo = cands.filter((c) => !cryptoVectorsFor(script).some((h) => h.at === c.at && h.label === c.label));
+  if (!manualPanel || todo.length === 0 || hashCheckBusy.has(key)) return;
+  hashCheckBusy.add(key);
+  try {
+    const items = todo.map((c) => ({ ...c, name: c.expression ? null : (/^[\p{L}_$][\p{L}\p{N}_$]*/u.exec(script.source.slice(c.at, c.at + 200))?.[0] ?? null) }));
+    // 调试器看到的这个脚本（与 resolveSelectedRuntimeScript 一样按 URL 与源码对，不用 Script 自己记的编号：从网络收进来的脚本没有）
+    const live = [...discoveredScripts.values()].find((d) => !retiredScriptIds.has(d.scriptId) && d.url === script.url && d.source === script.source);
+    const res = await manualPanel.checkHashVectors({ url: script.url, source: script.source, scriptId: live?.scriptId ?? script.scriptId }, items);
+    const fresh = res.filter((r) => r.reason !== 'pending');
+    if (fresh.length === 0) return;
+    cryptoVectorsBy.set(key, [...cryptoVectorsFor(script), ...fresh]);
+    for (const r of fresh) rtLog(r.result === 'different' ? 'warn' : 'info', '摘要核对：' + r.label + '("abc") ' + (r.result === 'standard' ? '与标准 ' + r.algo + ' 相同' : r.result === 'different' ? '= ' + r.got + '，与标准 ' + r.algo + ' 不同' : '没做成：' + r.reason));
+    void refreshRestoredView(script);
+  } finally {
+    hashCheckBusy.delete(key);
+  }
+}
+
 
 function renderRestoredView(script: Script): void {
   const st = script.stats ?? {};
@@ -2201,6 +2232,9 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   const vals = requests.filter((x) => requestLabel({ method: x.method, url: x.url }) === label).flatMap((x) => wireFieldsOf(x).filter((g) => g.where === f.where && g.path === f.path).map((g) => g.value));
   const shapes = fieldShapes(vals);
   lines.push(provLine('info', label + ' 记录到 ' + vals.length + ' 个值：' + shapes.map((s) => s.shape + ' ×' + s.count).join('；')));
+  // 2026-12-02 路线第 3 项：按形状推测算法（Skill：jsvmp-analysis-playbook.md「Algorithm fingerprint table」），只是推测
+  const guess = guessByShape(f.value);
+  if (guess) lines.push(provLine('info', '按形状推测：' + guess + '（只是推测，用固定输入核对之后才算数）'));
   if (new Set(shapes.map((s) => s.shape.split(' · ')[0])).size > 1) {
     lines.push(provLine('warn', '同一字段有不止一种长度：可能有不止一条写入路径（例如签名后又被包装函数改写、重试时换了值）。每一种都要对到实际发出的请求，再决定用哪一种'));
   }
@@ -4169,6 +4203,8 @@ function handlePageReset(reason: string): void {
   if (!reason.startsWith('page')) return;
   rtLog('warn', '页面已刷新或跳转：刷新前的脚本编号作废，等新文档的脚本重新发现');
   clearRequests();
+  // 页面换了文档：摘要核对的结果（页面加载的 CryptoJS 可能不同）重新做
+  cryptoVectorsBy.clear();
   for (const id of discoveredScripts.keys()) retiredScriptIds.add(id);
   manualPanel?.onPageReset();
   analysisClient.cancelAll('页面已刷新，分析任务已取消');
