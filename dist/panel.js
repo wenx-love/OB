@@ -8558,6 +8558,8 @@ globalThis.__obRecoverPanel = {
   getNavigationLog() {
     return navLog.map((e) => ({ ...e }));
   },
+  /** 验收用（只读）：当前脚本还原视图的全部转换（种类、原文、替换结果、行列），与转换报告同源、不截断 */
+  transforms: () => (activeScript?.transforms ?? []).map((t) => ({ kind: t.kind ?? "", rule: t.rule ?? "", original: String(t.original), replaced: String(t.replaced), line: t.line, column: t.column })),
   /** 选中的脚本是否已唯一对上当前文档的运行时脚本、静态分析是否完成（验收脚本等它就绪） */
   resolveSelected() {
     const r = resolveSelectedRuntimeScript(activeScript);
