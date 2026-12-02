@@ -1225,7 +1225,7 @@ const SHORT_H = 500;
 const NARROW_EDITORS = 560;
 const MIN_COL_H = 440;
 const MODES = ["auto", "row", "col", "tabs"];
-const DOCK_PANES = ["runtime", "decoder", "report", "manual"];
+const DOCK_PANES = ["runtime", "decoder", "report", "manual", "requests"];
 const MODE_LABEL = { auto: "自动", row: "左右", col: "上下", tabs: "单栏" };
 const LAYOUT_LABEL = { row: "左右", col: "上下", tabs: "单栏" };
 function loadPrefs() {
@@ -7308,6 +7308,177 @@ document.querySelector("#man-section .man-body")?.prepend(manBack);
 function updateBackToPause() {
   manBack.hidden = !pauseMark;
 }
+const REQ_MAX = 300;
+const requests = [];
+let reqSelected = null;
+let reqDirty = false;
+let reqTimer = null;
+const reqListEl = document.getElementById("req-list");
+const reqDetailEl = document.getElementById("req-detail");
+const reqCountEl = document.getElementById("req-count");
+const reqBadgeEl = document.getElementById("dock-req-badge");
+const reqFilterEl = document.getElementById("req-filter");
+const LIB_URL = /(jquery|zepto|axios|vendors?[.~-]|polyfill|chunk-vendors|vue(\.runtime)?([.-]\w+)*\.js|react(-dom)?[.-]|lodash|underscore|sentry|gtag|analytics|\/hm\.js|umi\.|framework[.-])/i;
+function reqPaneVisible() {
+  const dock = document.getElementById("dock");
+  const pane = document.querySelector(".dock-pane[data-pane=requests]");
+  return !!dock && !!pane && !pane.hidden && dock.dataset.open === "true";
+}
+function scheduleRequests() {
+  reqDirty = true;
+  if (reqTimer !== null) return;
+  reqTimer = window.setTimeout(() => {
+    reqTimer = null;
+    if (reqCountEl) reqCountEl.textContent = String(requests.length);
+    if (reqBadgeEl) reqBadgeEl.textContent = requests.length ? String(requests.length) : "";
+    if (reqPaneVisible()) {
+      reqDirty = false;
+      renderRequestList();
+    }
+  }, 300);
+}
+{
+  const dock = document.getElementById("dock");
+  if (dock) new MutationObserver(() => {
+    if (reqDirty && reqPaneVisible()) {
+      reqDirty = false;
+      renderRequestList();
+    }
+  }).observe(dock, { attributes: true, subtree: true, attributeFilter: ["data-open", "data-pane", "hidden"] });
+}
+reqFilterEl?.addEventListener("input", () => renderRequestList());
+function onNetworkRequest(r) {
+  requests.push(r);
+  if (requests.length > REQ_MAX) requests.splice(0, requests.length - REQ_MAX);
+  scheduleRequests();
+}
+function clearRequests() {
+  requests.length = 0;
+  reqSelected = null;
+  if (reqDetailEl) reqDetailEl.replaceChildren(reqEmpty("点左边的一个请求，看它是哪段代码发出的"));
+  scheduleRequests();
+}
+function reqEmpty(text) {
+  const d = document.createElement("div");
+  d.className = "empty-state";
+  d.textContent = text;
+  return d;
+}
+function reqTypeLabel(type) {
+  return type === "Script" ? "脚本" : type === "Image" ? "图片" : type === "Ping" ? "Beacon" : type === "EventSource" ? "SSE" : type === "Other" ? "其他" : "";
+}
+function shortReqUrl(u) {
+  try {
+    const x = new URL(u);
+    return x.pathname + (x.search.length > 60 ? x.search.slice(0, 57) + "…" : x.search);
+  } catch {
+    return u;
+  }
+}
+function renderRequestList() {
+  if (!reqListEl) return;
+  const words = (reqFilterEl?.value ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = requests.filter((r) => words.every((w) => (r.method + " " + reqTypeLabel(r.type) + " " + r.url).toLowerCase().includes(w))).reverse();
+  if (shown.length === 0) {
+    reqListEl.replaceChildren(reqEmpty(requests.length ? "没有匹配的请求" : "连接调试器后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里"));
+    return;
+  }
+  reqListEl.replaceChildren(...shown.map((r) => {
+    const row = document.createElement("div");
+    row.className = "req-row" + (r.requestId === reqSelected ? " active" : "");
+    row.title = r.method + " " + r.url;
+    const m = document.createElement("span");
+    m.className = "req-method";
+    m.textContent = r.method;
+    const u = document.createElement("span");
+    u.className = "req-url";
+    u.textContent = shortReqUrl(r.url);
+    row.append(m);
+    const kind = reqTypeLabel(r.type);
+    if (kind) {
+      const k = document.createElement("span");
+      k.className = "req-kind";
+      k.textContent = kind;
+      row.append(k);
+    }
+    row.append(u);
+    row.addEventListener("click", () => {
+      reqSelected = r.requestId;
+      reqListEl.querySelectorAll(".req-row.active").forEach((x) => x.classList.remove("active"));
+      row.classList.add("active");
+      renderRequestDetail(r);
+    });
+    return row;
+  }));
+}
+function renderRequestDetail(r) {
+  if (!reqDetailEl) return;
+  const kids = [];
+  const head = document.createElement("div");
+  head.className = "req-head";
+  head.textContent = r.method + (reqTypeLabel(r.type) ? "（" + reqTypeLabel(r.type) + "）" : "") + " " + r.url;
+  kids.push(head);
+  if (r.frames.length === 0) {
+    kids.push(reqEmpty("没有调用栈：不是页面脚本发出的，或调试器连接之前就发出了"));
+    reqDetailEl.replaceChildren(...kids);
+    return;
+  }
+  const hint = document.createElement("div");
+  hint.className = "req-hint";
+  hint.textContent = "点一帧在还原后代码里定位；「Sources」在源代码面板里打开这一行，在那里下断点，下次发这个请求时停下，插件会解码那个函数。";
+  kids.push(hint);
+  const biz = r.frames.findIndex((fr) => !!fr.url && !LIB_URL.test(fr.url));
+  r.frames.forEach((fr, i) => {
+    if (fr.async) {
+      const a = document.createElement("div");
+      a.className = "req-async";
+      a.textContent = "—— 异步（" + fr.async + "）之前 ——";
+      kids.push(a);
+    }
+    const row = document.createElement("div");
+    row.className = "req-frame";
+    const tags = [];
+    if (i === 0) tags.push(["发出请求", "req-tag"]);
+    if (i === biz) tags.push(["业务代码", "req-tag"]);
+    if (fr.url && LIB_URL.test(fr.url)) tags.push(["库", "req-tag lib"]);
+    for (const [t, c] of tags) {
+      const sp = document.createElement("span");
+      sp.className = c;
+      sp.textContent = t;
+      row.appendChild(sp);
+    }
+    const fn = document.createElement("span");
+    fn.className = "req-fn";
+    fn.textContent = fr.functionName || "(匿名)";
+    const loc = document.createElement("span");
+    loc.className = "req-loc";
+    loc.textContent = (fr.url ? shortUrl(fr.url) : "VM" + fr.scriptId) + ":" + (fr.lineNumber + 1) + ":" + (fr.columnNumber + 1);
+    loc.title = fr.url;
+    row.append(fn, loc);
+    row.title = "在还原后代码里定位这一行";
+    row.addEventListener("click", () => {
+      void jumpToFunction({ scriptId: fr.scriptId, lineNumber: fr.lineNumber, columnNumber: fr.columnNumber }, true).then((why) => {
+        if (why) {
+          setStatus("定位请求的调用栈：" + why);
+          rtLog("info", "定位请求的调用栈：" + why);
+        }
+      });
+    });
+    if (fr.url) {
+      const src = document.createElement("button");
+      src.className = "btn btn-sm req-src";
+      src.textContent = "Sources";
+      src.title = "在 DevTools 的源代码面板里打开这一行（在那里下断点）";
+      src.addEventListener("click", (e) => {
+        e.stopPropagation();
+        chrome.devtools.panels.openResource(fr.url, fr.lineNumber, fr.columnNumber, () => setStatus("已在「源代码」面板打开 " + shortUrl(fr.url) + ":" + (fr.lineNumber + 1) + "，可以在这里下断点"));
+      });
+      row.appendChild(src);
+    }
+    kids.push(row);
+  });
+  reqDetailEl.replaceChildren(...kids);
+}
 function clearPauseRows() {
   for (const pre of [codeOriginal, codeRecovered]) {
     pre.querySelectorAll(".code-row.pause-line").forEach((r) => r.classList.remove("pause-line"));
@@ -8308,6 +8479,10 @@ function handleDebuggerEvent(msg) {
       handleScriptDiscovered(ev.script);
       break;
     }
+    case "network-request": {
+      onNetworkRequest(ev.request);
+      break;
+    }
     case "page-reset": {
       handlePageReset(ev.reason);
       break;
@@ -8712,6 +8887,7 @@ function tryDecodeWithoutPause() {
 function handlePageReset(reason) {
   if (!reason.startsWith("page")) return;
   rtLog("warn", "页面已刷新或跳转：刷新前的脚本编号作废，等新文档的脚本重新发现");
+  clearRequests();
   for (const id of discoveredScripts.keys()) retiredScriptIds.add(id);
   manualPanel?.onPageReset();
   analysisClient.cancelAll("页面已刷新，分析任务已取消");

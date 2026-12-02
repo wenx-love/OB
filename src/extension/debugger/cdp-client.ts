@@ -8,6 +8,8 @@ import type {
   DebuggerPausedInfo,
   ScriptParsedInfo,
   DebuggerPanelMessage,
+  NetworkRequestInfo,
+  RequestFrame,
 } from './types.js';
 
 // ── 全局状态（Service Worker 生命周期内有效）──
@@ -210,6 +212,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     emit(tabId, { type: 'debugger-event', event: { kind: 'resumed' } });
   } else if (method === 'Debugger.globalObjectCleared' || method === 'Runtime.executionContextsCleared') {
     pageResetEvent(tabId);
+  } else if (method === 'Network.requestWillBeSent') {
+    const req = networkRequestOf(params as any);
+    if (req) emit(tabId, { type: 'debugger-event', event: { kind: 'network-request', request: req } });
   } else if (method === 'Debugger.scriptParsed') {
     handleScriptParsed(tabId, params as any);
   } else if (method === 'Runtime.executionContextCreated') {
@@ -271,6 +276,9 @@ export async function attach(tabId: number): Promise<void> {
     // DevTools 那边由用户在设置 → 忽略列表里勾选「来自 eval 或控制台的匿名脚本」（插件提示）。旧版 Chrome 不支持时忽略
     await sendCommand(tabId, 'Debugger.setBlackboxPatterns', { patterns: [], skipAnonymous: true }).catch(() => undefined);
     await sendCommand(tabId, 'Runtime.enable', {});
+    // 2026-12-02 路线第 1 项：请求发出时的调用栈（Network.requestWillBeSent 的 initiator.stack），异步调用栈一起带上（Promise、setTimeout 之前的那一段）
+    await sendCommand(tabId, 'Debugger.setAsyncCallStackDepth', { maxDepth: 16 }).catch(() => undefined);
+    await sendCommand(tabId, 'Network.enable', { maxPostDataSize: 0 }).catch(() => undefined);
 
     tabStatus.set(tabId, 'connected');
     emit(tabId, { type: 'debugger-event', event: { kind: 'status-changed', status: 'connected' } });
@@ -388,6 +396,30 @@ export function removeEventListener(listener: (tabId: number, msg: DebuggerPanel
 }
 
 // ── 内部工具 ──
+
+/**
+ * 只转发页面脚本发出的请求：XHR、fetch、sendBeacon，以及脚本插入的 <script>（JSONP）、脚本设置的图片地址（打点）、EventSource。
+ * 带方法、地址、类型、发出时的调用栈（含异步之前的部分，最多 40 帧）；请求体不转发。HTML 里直接写的 <script>、<img> 没有调用栈，不列
+ */
+function networkRequestOf(p: any): NetworkRequestInfo | null {
+  if (!p || !p.request) return null;
+  const t = String(p.type || '');
+  const byScript = !!(p.initiator && p.initiator.type === 'script' && p.initiator.stack);
+  if (!(t === 'XHR' || t === 'Fetch' || t === 'Ping' || (byScript && (t === 'Script' || t === 'Image' || t === 'EventSource' || t === 'Other')))) return null;
+  const frames: RequestFrame[] = [];
+  let st = p.initiator && p.initiator.stack;
+  let asyncDesc = '';
+  while (st && frames.length < 40) {
+    for (const f of st.callFrames || []) {
+      if (frames.length >= 40) break;
+      frames.push({ functionName: String(f.functionName || ''), scriptId: String(f.scriptId), url: String(f.url || ''), lineNumber: f.lineNumber, columnNumber: f.columnNumber, ...(asyncDesc ? { async: asyncDesc } : {}) });
+      asyncDesc = '';
+    }
+    asyncDesc = st.parent ? String(st.parent.description || '异步') : '';
+    st = st.parent;
+  }
+  return { requestId: String(p.requestId), method: String(p.request.method || ''), url: String(p.request.url || ''), type: String(p.type), time: typeof p.wallTime === 'number' ? Math.round(p.wallTime * 1000) : Date.now(), frames };
+}
 
 function emit(tabId: number, msg: DebuggerPanelMessage): void {
   for (const listener of eventListeners) {

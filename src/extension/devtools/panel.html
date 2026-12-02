@@ -115,6 +115,7 @@
           <button class='dock-tab' data-pane='runtime' role='tab'>Runtime</button>
           <button class='dock-tab' data-pane='decoder' role='tab'>Decoder<span class='dock-badge' id='dock-dec-badge'></span></button>
           <button class='dock-tab' data-pane='manual' role='tab' title='手动断点模式：读取你在 Sources 里触发的暂停'>手动断点</button>
+          <button class='dock-tab' data-pane='requests' role='tab' title='页面脚本发出的请求（XHR、fetch、JSONP、打点）：点一个看是哪段代码发出的，再点一帧在还原后代码里定位'>请求<span class='dock-badge' id='dock-req-badge'></span></button>
           <button class='dock-tab' data-pane='report' role='tab'>转换报告<span class='dock-badge' id='dock-rep-badge'></span></button>
           <span class='dock-spacer'></span>
           <button id='btn-dock-toggle' class='icon-btn' title='展开面板'>▴</button>
@@ -179,6 +180,18 @@
                 <pre id='man-scopes' class='man-pre' hidden></pre>
               </details>
               <div id='man-records'></div>
+            </div>
+          </section>
+
+          <!-- 请求：页面脚本发出的请求与发出时的调用栈（路线第 1 项） -->
+          <section class='dock-pane' data-pane='requests' hidden>
+            <div class='pane-bar'>
+              <span class='pane-title'>请求 (<span id='req-count'>0</span>)</span>
+              <input id='req-filter' type='search' placeholder='按地址筛选' spellcheck='false' autocomplete='off'>
+            </div>
+            <div class='req-body'>
+              <div id='req-list' class='req-list'><div class='empty-state'>连接调试器后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里</div></div>
+              <div id='req-detail' class='req-detail'><div class='empty-state'>点左边的一个请求，看它是哪段代码发出的</div></div>
             </div>
           </section>
 

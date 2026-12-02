@@ -66,6 +66,27 @@ export interface DiscoveredScript {
   discoveryResult?: any;
 }
 
+/** 请求发出时调用栈里的一帧（行列从 0 开始；async 表示这一帧之前隔了一次异步，例如 Promise.then、setTimeout） */
+export interface RequestFrame {
+  functionName: string;
+  scriptId: string;
+  url: string;
+  lineNumber: number;
+  columnNumber: number;
+  async?: string;
+}
+
+/** 页面脚本发出的一个请求：方法、地址、类型（CDP 的 ResourceType：XHR、Fetch、Script、Image、Ping 等）与发出时的调用栈；不带请求体 */
+export interface NetworkRequestInfo {
+  requestId: string;
+  method: string;
+  url: string;
+  type: string;
+  /** 毫秒时间戳 */
+  time: number;
+  frames: RequestFrame[];
+}
+
 /** Background → Panel 消息 */
 export interface DebuggerPanelMessage {
   type: 'debugger-event';
@@ -80,6 +101,8 @@ export interface DebuggerPanelMessage {
     | { kind: 'antidebug-storm'; count: number; seconds: number }
     | { kind: 'script-source'; scriptId: string; source: string | null; error?: string }
     | { kind: 'script-discovered'; script: DiscoveredScript }
+    /** 2026-12-02 路线第 1 项：页面脚本发出的请求（XHR、fetch、JSONP、打点等）与发出时的调用栈（不含请求体） */
+    | { kind: 'network-request'; request: NetworkRequestInfo }
     /** 页面刷新、导航或调试器断开：旧 scriptId 全部失效（reason 以 page 开头表示页面换了文档） */
     | { kind: 'page-reset'; reason: string }
     | { kind: 'manual-capture'; record: ManualCaptureRecord };

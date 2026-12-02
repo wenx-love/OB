@@ -24,6 +24,28 @@ body { overflow: hidden; }
 #script-search:focus { border-color: var(--accent); }
 #script-list li.search-hidden { display: none; }
 #script-list .script-empty { padding: 8px 12px; color: #888888; font-size: 12px; }
+/* 2026-12-02 路线第 1 项：请求页 */
+#req-filter { width: 200px; max-width: 40%; height: 22px; padding: 0 6px; background: #ffffff; border: 1px solid #d0d0d0; border-radius: 3px; color: #333333; font-size: 12px; font-family: inherit; outline: none; margin-left: auto; }
+#req-filter:focus { border-color: var(--accent); }
+.req-body { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.req-list { width: 42%; min-width: 200px; overflow: auto; border-right: 1px solid #dbdbdd; }
+.req-detail { flex: 1; overflow: auto; padding: 6px 10px; font-size: 12px; }
+.req-row { display: flex; gap: 8px; padding: 3px 8px; cursor: pointer; white-space: nowrap; font-size: 12px; border-bottom: 1px solid #ececec; }
+.req-row:hover { background: rgba(127, 127, 127, 0.1); }
+.req-row.active { background: #dbe8f7; }
+.req-row .req-method { width: 44px; flex: none; font-weight: 600; color: #555555; }
+.req-row .req-url { overflow: hidden; text-overflow: ellipsis; }
+.req-row .req-kind { flex: none; font-size: 11px; padding: 0 5px; border-radius: 8px; background: #f3ecdc; color: #8a5a00; }
+.req-head { font-weight: 600; word-break: break-all; margin-bottom: 6px; }
+.req-hint { color: #666666; margin-bottom: 6px; }
+.req-frame { display: flex; gap: 8px; align-items: baseline; padding: 3px 4px; cursor: pointer; border-radius: 3px; }
+.req-frame:hover { background: rgba(127, 127, 127, 0.12); }
+.req-frame .req-fn { font-weight: 600; }
+.req-frame .req-loc { color: #666666; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.req-frame .req-tag { flex: none; font-size: 11px; padding: 0 5px; border-radius: 8px; background: #e6eefb; color: #1a56b8; }
+.req-frame .req-tag.lib { background: #eeeeee; color: #777777; }
+.req-frame .req-src { margin-left: auto; flex: none; font-size: 11px; }
+.req-async { color: #999999; font-size: 11px; padding: 2px 4px; }
 #script-list li { padding: 5px 12px; }
 #script-list li .script-name { min-width: 0; }
 

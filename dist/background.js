@@ -179,6 +179,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     emit(tabId, { type: "debugger-event", event: { kind: "resumed" } });
   } else if (method === "Debugger.globalObjectCleared" || method === "Runtime.executionContextsCleared") {
     pageResetEvent(tabId);
+  } else if (method === "Network.requestWillBeSent") {
+    const req = networkRequestOf(params);
+    if (req) emit(tabId, { type: "debugger-event", event: { kind: "network-request", request: req } });
   } else if (method === "Debugger.scriptParsed") {
     handleScriptParsed(tabId, params);
   } else if (method === "Runtime.executionContextCreated") {
@@ -226,6 +229,8 @@ async function attach(tabId) {
     await sendCommand(tabId, "Debugger.enable", {});
     await sendCommand(tabId, "Debugger.setBlackboxPatterns", { patterns: [], skipAnonymous: true }).catch(() => void 0);
     await sendCommand(tabId, "Runtime.enable", {});
+    await sendCommand(tabId, "Debugger.setAsyncCallStackDepth", { maxDepth: 16 }).catch(() => void 0);
+    await sendCommand(tabId, "Network.enable", { maxPostDataSize: 0 }).catch(() => void 0);
     tabStatus.set(tabId, "connected");
     emit(tabId, { type: "debugger-event", event: { kind: "status-changed", status: "connected" } });
     log(tabId, "info", "已连接");
@@ -314,6 +319,25 @@ async function getScriptSource(tabId, scriptId) {
 }
 function addEventListener(listener) {
   eventListeners.add(listener);
+}
+function networkRequestOf(p) {
+  if (!p || !p.request) return null;
+  const t = String(p.type || "");
+  const byScript = !!(p.initiator && p.initiator.type === "script" && p.initiator.stack);
+  if (!(t === "XHR" || t === "Fetch" || t === "Ping" || byScript && (t === "Script" || t === "Image" || t === "EventSource" || t === "Other"))) return null;
+  const frames = [];
+  let st = p.initiator && p.initiator.stack;
+  let asyncDesc = "";
+  while (st && frames.length < 40) {
+    for (const f of st.callFrames || []) {
+      if (frames.length >= 40) break;
+      frames.push({ functionName: String(f.functionName || ""), scriptId: String(f.scriptId), url: String(f.url || ""), lineNumber: f.lineNumber, columnNumber: f.columnNumber, ...asyncDesc ? { async: asyncDesc } : {} });
+      asyncDesc = "";
+    }
+    asyncDesc = st.parent ? String(st.parent.description || "异步") : "";
+    st = st.parent;
+  }
+  return { requestId: String(p.requestId), method: String(p.request.method || ""), url: String(p.request.url || ""), type: String(p.type), time: typeof p.wallTime === "number" ? Math.round(p.wallTime * 1e3) : Date.now(), frames };
 }
 function emit(tabId, msg) {
   for (const listener of eventListeners) {
