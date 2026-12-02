@@ -1843,8 +1843,9 @@ function isWriteContext(m) {
   if (p.isObjectProperty() && p.parentPath?.isObjectPattern() && p.node.value === m.node) return true;
   return false;
 }
-function checkInert(stmt, fnScope) {
-  stmt.traverse({
+function checkInert(stmt, fnScope, upTo) {
+  const roots = upTo !== void 0 && stmt.isVariableDeclaration() ? stmt.get("declarations").slice(0, upTo + 1) : [stmt];
+  for (const root of roots) root.traverse({
     Function(p) {
       let q = p;
       while (q && q.parentPath && (q.parentPath.isObjectProperty() || q.parentPath.isObjectExpression() || q.parentPath.isArrayExpression())) q = q.parentPath;
@@ -1913,9 +1914,14 @@ function prove(info) {
       checkInert(s, fn.scope);
       continue;
     }
-    throw new Reject2("not-function-top", name + " 的声明之前还有会执行的语句（第 " + (i + 1) + " 条）");
+    try {
+      checkInert(s, fn.scope);
+    } catch (e) {
+      if (e instanceof Reject2) throw new Reject2("not-function-top", name + " 的声明之前有会执行的语句（第 " + (i + 1) + " 条），它能碰到本函数里的东西：" + e.message.replace(/^对象建好之前，声明里/, ""));
+      throw e;
+    }
   }
-  checkInert(stmt, fn.scope);
+  checkInert(stmt, fn.scope, stmt.node.declarations.indexOf(declPath.node));
   const obj = declPath.node.init;
   for (const p of obj.properties) {
     if (!libExports.isObjectProperty(p) || p.computed) throw new Reject2("non-plain-literal", "对象字面量里有计算键、方法、getter/setter 或展开");

@@ -450,9 +450,13 @@ function isWriteContext(m: NodePath): boolean {
 /**
  * 声明语句里会不会在对象建好之前运行能看到它的代码：
  * 不进入函数体；本函数自己的绑定只允许参数，以及被调用的「外层函数的别名」。
+ * 2026-12-02（3conline：顺序字符串放在代理对象里，控制流平坦化没展开）：upTo 给出时只查到第 upTo 个声明项（对象自己的那一项）为止——
+ * 同一条 var 语句里写在它后面的声明项在对象建好之后才执行，与之后的语句一样由「之后只读」检查；
+ * 也用来查对象声明之前的任意语句（不只是声明）：它们看不到本函数里的绑定，就读不到这个对象，也调不了会读它的本地函数
  */
-function checkInert(stmt: NodePath<t.VariableDeclaration>, fnScope: any): void {
-  stmt.traverse({
+function checkInert(stmt: NodePath<t.Statement>, fnScope: any, upTo?: number): void {
+  const roots: NodePath[] = upTo !== undefined && stmt.isVariableDeclaration() ? (stmt.get('declarations') as NodePath[]).slice(0, upTo + 1) : [stmt];
+  for (const root of roots) root.traverse({
     Function(p) {
       // 函数表达式只能直接作为变量初值，或作为对象 / 数组字面量的元素（再直接作为变量初值）。
       // 放在别处（例如作为实参传给外部函数：[1].map(function () { … O.k … })）就可能在对象建好之前被调用
@@ -508,15 +512,20 @@ function prove(info: ObjectInfo): void {
   const evalProblem = evalBlocksProof(fn.node, name, ownKeys);
   if (evalProblem) throw new Reject('eval-or-with', evalProblem + '，绑定分析不可信');
   if (!fn.node.params.every((p) => t.isIdentifier(p))) throw new Reject('non-simple-params', '函数参数有默认值、解构或剩余参数');
-  // 声明之前只能是函数声明或同样惰性的声明
+  // 声明之前：函数声明，或看不到本函数里任何绑定的语句（2026-12-02：原来只允许惰性的声明；
+  // 控制流平坦化展开后，对象声明前面常有 if (window.x) return; 这类只读全局的语句，它们碰不到这个对象）
   const siblings = (body.get('body') as NodePath<t.Statement>[]);
   for (let i = 0; i < stmt.key; i++) {
     const s = siblings[i];
     if (s.isFunctionDeclaration()) continue;
     if (s.isVariableDeclaration()) { checkInert(s, fn.scope); continue; }
-    throw new Reject('not-function-top', name + ' 的声明之前还有会执行的语句（第 ' + (i + 1) + ' 条）');
+    try { checkInert(s, fn.scope); } catch (e) {
+      if (e instanceof Reject) throw new Reject('not-function-top', name + ' 的声明之前有会执行的语句（第 ' + (i + 1) + ' 条），它能碰到本函数里的东西：' + e.message.replace(/^对象建好之前，声明里/, ''));
+      throw e;
+    }
   }
-  checkInert(stmt, fn.scope);
+  // 对象自己这条声明只查到它这一项为止（后面的声明项在对象建好之后才执行）
+  checkInert(stmt, fn.scope, (stmt.node.declarations as t.Node[]).indexOf(declPath.node));
 
   // 字面量本身
   const obj = declPath.node.init as t.ObjectExpression;
