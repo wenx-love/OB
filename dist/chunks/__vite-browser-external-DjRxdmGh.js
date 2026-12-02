@@ -46502,6 +46502,10 @@ function moveNotesToLineEndMapped(code, notes) {
   };
   return { code: out, mapOffset };
 }
+function addLineNote(node2, notes, text) {
+  libExports$1.addComment(node2, "trailing", NOTE_MARK + notes.length, false);
+  notes.push(text);
+}
 function moveNotesToLineEnd(code, notes) {
   if (notes.length === 0 || !code.includes("/*" + NOTE_MARK)) return code;
   return code.split("\n").map((line) => {
@@ -46677,7 +46681,7 @@ const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Obje
   __proto__: null
 }, Symbol.toStringTag, { value: "Module" }));
 export {
-  generateCodeWithLineOrigins as $,
+  addLineNote as $,
   resolvePauseBindings as A,
   informative as B,
   structuralNamesAt as C,
@@ -46706,7 +46710,8 @@ export {
   applySemanticNames as Z,
   _traverse as _,
   analyzeFunctionFeatures as a,
-  moveNotesToLineEndMapped as a0,
+  generateCodeWithLineOrigins as a0,
+  moveNotesToLineEndMapped as a1,
   findCallPathsAt as b,
   resolveCalleeIdentity as c,
   resolveWrappedCall as d,

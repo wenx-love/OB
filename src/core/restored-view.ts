@@ -38,7 +38,9 @@ import {
 import { inlineReadOnlyObjects, type ObjectRejection } from './transforms/read-only-objects.js';
 import type { File } from '@babel/types';
 import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from './eval-annotate.js';
-import { applySemanticNames, moveNotesToLineEndMapped, type SemanticPlanItem } from './semantic-names.js';
+import { applySemanticNames, moveNotesToLineEndMapped, addLineNote, type SemanticPlanItem } from './semantic-names.js';
+import { removeDeadDecoders, implicitGlobalAssignments } from './dead-decoder.js';
+import { isDirectEvalCall } from './eval-scope.js';
 import { apiRoleNames, isFixedBinding } from './api-roles.js';
 import { applyReadableNames } from './readable-names.js';
 import { fieldValueText, type ObservedField } from './observed-fields.js';
@@ -66,7 +68,9 @@ export type RestoredViewRule =
   | 'unused-alias'
   | 'readable-name'
   | 'observed-constant'
-  | 'constant-fold';
+  | 'constant-fold'
+  | 'dead-decoder'
+  | 'implicit-global';
 
 export interface RestoredViewChange {
   kind: 'runtime' | 'static';
@@ -130,7 +134,7 @@ export const EXCLUDED_RULES: { rule: string; reason: string }[] = [
   { rule: 'string-decoder', reason: '按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数' },
   { rule: 'inline-proxy', reason: '代理函数内联改变调用形态，无法逐位置证明与原调用等价' },
   { rule: 'object-mapping', reason: 'CLI 的对象映射推断不检查对象是否被改写；本视图只替换证明为只读的对象（object-constant / object-proxy-call）' },
-  { rule: 'dead-decoder-removal', reason: '未观测的调用仍需要解码函数，不能删除' },
+  { rule: 'dead-decoder-removal', reason: 'CLI 按名字删解码函数，未观测的调用仍需要它；本视图只在解码调用全部换成值、字符串数组与解码函数别处已没有引用时删（dead-decoder）' },
   { rule: 'identifier-rename', reason: '按 _0x 形状批量改名属于推测，会破坏与原文的对应（只有线上请求证据支持的变量按 semantic-name 改名，声明处注明原名）；设置里打开「可读名字」时改由 readable-name 按用法起名，原名记在转换报告里' },
 ];
 
@@ -258,6 +262,10 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     if (raws.length === before && dispatches.applied.length === 0) break;
   }
   removeUnusedAliases(ast, raws);
+  // 2026-12-02（DeepSeek 复核 weiling）：解码调用全部换成值以后，只剩互相引用的字符串数组、解码函数与旋转代码一起删（dead-decoder.ts）
+  for (const d of removeDeadDecoders(ast)) {
+    for (const x of d.removed) raws.push({ rule: 'dead-decoder', start: x.start, end: x.end, inexact: false, derivedText: d.names.join('、'), replaced: x.text + (d.global ? '（在脚本顶层：页面上别的脚本若按名字调用它，以原文为准）' : '') });
+  }
   guardDirectivePrologues(ast);
 
   // 3. eval("…") 字符串里的代码：在 eval 后面加注释显示，能证明的解码调用换成已验证的值（eval 本身不动）
@@ -636,6 +644,17 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   }
 
 
+  // 2026-12-02（DeepSeek 复核 weiling：weilingURL = … 没有 var）：隐式全局只在第一次赋值那一行末尾说明，不替它补声明
+  // （补了以后「名字 in window」在赋值前就为真，别的脚本用 let 声明的同名全局也不再被赋值，行为就变了）
+  const lineNotes = semanticRecords.map((r) => r.note ?? '');
+  for (const g of implicitGlobalAssignments(ast as any)) {
+    const text = '隐式全局：' + g.name + ' 在本脚本里没有声明，这里的赋值写到全局对象上（原文如此；严格模式下若没有这个全局变量会报错）';
+    addLineNote(g.id, lineNotes, text);
+    const o = typeof g.id.start === 'number' ? mapStart(g.id.start) : null;
+    const pos = o && o.exact ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
+    changes.push({ kind: 'static', rule: 'implicit-global', line: pos.line, column: pos.column, exact: !!(o && o.exact), original: g.name, replaced: text });
+  }
+
   for (const r of raws) {
     if (r.start === null || r.end === null) {
       changes.push({ kind: 'static', rule: r.rule, line: 0, column: -1, exact: false, original: r.derivedText, replaced: r.replaced });
@@ -645,11 +664,13 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     const e = Math.max(s.offset, mapEnd(r.end));
     const pos = toLineCol(origLines, s.offset);
     const exact = s.exact && !r.inexact;
-    changes.push({ kind: 'static', rule: r.rule, line: pos.line, column: pos.column, exact, original: exact ? source.slice(s.offset, e) : r.derivedText, replaced: r.replaced });
+    // 删掉的整段（字符串数组可能有几十万字）：转换报告里只留开头
+    const text = exact ? source.slice(s.offset, e) : r.derivedText;
+    changes.push({ kind: 'static', rule: r.rule, line: pos.line, column: pos.column, exact, original: r.rule === 'dead-decoder' && text.length > 200 ? text.slice(0, 200) + '…' : text, replaced: r.replaced });
   }
 
   const generated = generateCodeWithLineOrigins(ast, derived);
-  const moved = moveNotesToLineEndMapped(generated.code, semanticRecords.map((r) => r.note ?? ''));
+  const moved = moveNotesToLineEndMapped(generated.code, lineNotes);
   generated.code = moved.code;
   // 2026-12-01：两栏互相定位用的位置映射 [还原后代码偏移, 原文偏移, …]：只留能准确对回原文的（解码出的值对回原来调用的起点）
   const gp = generated.positions;
@@ -727,7 +748,7 @@ const compactCode = (node: t.Node) => generate(node as any, { compact: true }).c
  * 只删能证明删掉不改变行为的：函数作用域里的 var（全局 var 是 window 的属性，别的脚本可能读）；
  * 删之前已没有任何引用，也没有重新赋值；初值缺省或是一个名字，这个名字是参数或解析到 var / 函数声明 / 参数绑定
  * （读取不抛错、不触发 getter；let / const / class 有暂时性死区，未声明的名字会抛错，都不删）；
- * 所在函数里没有 eval、with（eval 字符串里的代码可能用到这个名字，作用域分析看不到）；声明在语句列表里（for 头部的不动）。
+ * 所在函数里没有直接 eval、with（eval 字符串里的代码可能用到这个名字，作用域分析看不到；(0, eval)(…) 这类间接 eval 在全局执行，不算）；声明在语句列表里（for 头部的不动）。
  * 删掉一个后，它的初值名字可能也没人用了，所以重复到没有可删的为止。
  */
 function removeUnusedAliases(ast: File, out: RawChange[]): void {
@@ -745,7 +766,8 @@ function removeUnusedAliases(ast: File, out: RawChange[]): void {
       exit() { fnStack.pop(); },
     },
     WithStatement() { markDynamic(); },
-    Identifier(path: any) { if (path.node.name === 'eval') markDynamic(); },
+    // 2026-12-02（weiling）：原来出现 eval 这个名字就不删，(0, eval)("this") 这类间接 eval 也算上了。间接 eval 在全局执行，看不到局部变量；只有直接 eval 算
+    CallExpression(path: any) { if (isDirectEvalCall(path.node) && !path.scope.getBinding('eval')) markDynamic(); },
     VariableDeclarator(path: any) {
       const id = path.node.id;
       const init = path.node.init;

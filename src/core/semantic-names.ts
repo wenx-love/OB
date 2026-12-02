@@ -476,6 +476,12 @@ export function moveNotesToLineEndMapped(code: string, notes: string[]): { code:
   return { code: out, mapOffset };
 }
 
+/** 在节点后放一个占位注释，生成代码后由 moveNotesToLineEnd 换成这一行末尾的注释（notes 与 applySemanticNames 的记录共用编号） */
+export function addLineNote(node: t.Node, notes: string[], text: string): void {
+  t.addComment(node, 'trailing', NOTE_MARK + notes.length, false);
+  notes.push(text);
+}
+
 export function moveNotesToLineEnd(code: string, notes: string[]): string {
   if (notes.length === 0 || !code.includes('/*' + NOTE_MARK)) return code;
   return code.split('\n').map((line) => {

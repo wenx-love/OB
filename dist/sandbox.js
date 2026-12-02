@@ -1,4 +1,4 @@
-import { _ as _traverse, n as libExports, O as analyzeCallDeterminism, P as isStaticValue, v as traverse$3, Q as rec, y as generate, p as parseCode, R as generateCode, S as computeScriptHash, g as getScriptAst, b as findCallPathsAt, l as replacementParentProblem, T as literalTextOf, U as libExports$1, V as isDirectEvalCall, W as evalStringInfo, X as annotateEvalStrings, Y as attachEvalAnnotations, Z as applySemanticNames, N as fieldValueText, $ as generateCodeWithLineOrigins, a0 as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-64uYxvfU.js";
+import { _ as _traverse, n as libExports, O as analyzeCallDeterminism, P as isStaticValue, v as traverse$3, Q as rec, y as generate, p as parseCode, R as generateCode, S as computeScriptHash, g as getScriptAst, b as findCallPathsAt, l as replacementParentProblem, T as literalTextOf, U as libExports$1, V as isDirectEvalCall, W as evalStringInfo, X as annotateEvalStrings, Y as attachEvalAnnotations, Z as applySemanticNames, N as fieldValueText, $ as addLineNote, a0 as generateCodeWithLineOrigins, a1 as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-DjRxdmGh.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -2123,6 +2123,237 @@ function inlineReadOnlyObjects(ast) {
   }
   return { applied, rejected, proven };
 }
+const PURE_GLOBALS = /* @__PURE__ */ new Set([
+  "parseInt",
+  "parseFloat",
+  "String",
+  "Number",
+  "Boolean",
+  "Math",
+  "Array",
+  "RegExp",
+  "isNaN",
+  "isFinite",
+  "decodeURIComponent",
+  "encodeURIComponent",
+  "decodeURI",
+  "encodeURI",
+  "escape",
+  "unescape",
+  "atob",
+  "btoa",
+  "undefined",
+  "NaN",
+  "Infinity",
+  "arguments"
+]);
+const within = (n, outer) => !!n && typeof n.start === "number" && typeof n.end === "number" && typeof outer.start === "number" && typeof outer.end === "number" && n.start >= outer.start && n.end <= outer.end;
+const insideAny = (n, outers) => outers.some((o) => within(n, o));
+const stringArray = (n) => libExports.isArrayExpression(n) && n.elements.length >= 2 && n.elements.every((e) => libExports.isStringLiteral(e));
+function functionNode(b) {
+  if (b.path.isFunctionDeclaration()) return b.path.node;
+  if (b.kind === "var" && b.path.isVariableDeclarator() && (libExports.isFunctionExpression(b.path.node.init) || libExports.isArrowFunctionExpression(b.path.node.init))) return b.path.node.init;
+  return null;
+}
+function arrayHolder(b) {
+  if (b.path.isFunctionDeclaration()) {
+    let found = false;
+    libExports.traverseFast(b.path.node.body, (x) => {
+      if (!found && stringArray(x)) found = true;
+    });
+    return found ? b.path.node : null;
+  }
+  if (b.kind === "var" && b.path.isVariableDeclarator() && stringArray(b.path.node.init)) return b.path.node;
+  return null;
+}
+function rotationCallOf(call, aName) {
+  const callee = call.node.callee;
+  if (!libExports.isFunctionExpression(callee)) return false;
+  const args = call.node.arguments;
+  if (args.length < 1 || !libExports.isIdentifier(args[0], { name: aName })) return false;
+  if (!args.slice(1).every((a) => libExports.isNumericLiteral(a) || libExports.isStringLiteral(a) || libExports.isUnaryExpression(a, { operator: "-" }) && libExports.isNumericLiteral(a.argument))) return false;
+  let push = false, shift = false;
+  libExports.traverseFast(callee.body, (x) => {
+    if (!libExports.isCallExpression(x) || !libExports.isMemberExpression(x.callee)) return;
+    const p = x.callee.property;
+    const name = libExports.isIdentifier(p) && !x.callee.computed ? p.name : libExports.isStringLiteral(p) ? p.value : "";
+    if (name === "push") push = true;
+    if (name === "shift") shift = true;
+  });
+  return push && shift;
+}
+function selfContained(root, allowed) {
+  const node = root.node;
+  let ok = true;
+  const own = (b) => !!b && within(b.path.node, node);
+  const rootOf2 = (n) => {
+    let cur = n;
+    while (libExports.isMemberExpression(cur) || libExports.isOptionalMemberExpression(cur)) cur = cur.object;
+    return libExports.isIdentifier(cur) ? cur : null;
+  };
+  const writableOk = (p, target) => {
+    const id = rootOf2(target);
+    if (!id) return false;
+    const b = p.scope.getBinding(id.name);
+    return own(b) || !!b && allowed.has(b);
+  };
+  root.traverse({
+    ThisExpression(p) {
+      ok = false;
+      p.stop();
+    },
+    Identifier(p) {
+      if (!p.isReferencedIdentifier()) return;
+      const b = p.scope.getBinding(p.node.name);
+      if (b ? own(b) || allowed.has(b) : PURE_GLOBALS.has(p.node.name)) return;
+      ok = false;
+      p.stop();
+    },
+    AssignmentExpression(p) {
+      if (!writableOk(p, p.node.left)) {
+        ok = false;
+        p.stop();
+      }
+    },
+    UpdateExpression(p) {
+      if (!writableOk(p, p.node.argument)) {
+        ok = false;
+        p.stop();
+      }
+    },
+    UnaryExpression(p) {
+      if (p.node.operator === "delete" && !writableOk(p, p.node.argument)) {
+        ok = false;
+        p.stop();
+      }
+    }
+  });
+  return ok;
+}
+function dynamicCodeOutside(ast, skip) {
+  let risk = false;
+  traverse$3(ast, {
+    "Identifier|MemberExpression"(p) {
+      if (risk || insideAny(p.node, skip)) return;
+      let name = "";
+      if (p.isIdentifier()) {
+        if (!p.isReferencedIdentifier() || p.scope.getBinding(p.node.name)) return;
+        name = p.node.name;
+      } else if (p.isMemberExpression()) {
+        const pr = p.node.property;
+        name = libExports.isIdentifier(pr) && !p.node.computed ? pr.name : libExports.isStringLiteral(pr) ? pr.value : "";
+      }
+      if (name !== "eval" && name !== "Function") return;
+      let callee = p;
+      if (p.parentPath?.isSequenceExpression() && p.parentPath.node.expressions[p.parentPath.node.expressions.length - 1] === p.node) callee = p.parentPath;
+      const call = callee.parentPath;
+      if (call && (call.isCallExpression() || call.isNewExpression()) && call.node.callee === callee.node) {
+        if (call.node.arguments.every((a) => libExports.isStringLiteral(a))) return;
+      }
+      risk = true;
+    }
+  });
+  return risk;
+}
+function namedInStrings(ast, names, skip) {
+  let hit = false;
+  libExports.traverseFast(ast, (x) => {
+    if (hit || insideAny(x, skip)) return;
+    const s = libExports.isStringLiteral(x) ? x.value : libExports.isTemplateElement(x) ? x.value.cooked ?? x.value.raw : null;
+    if (s && names.some((n) => s.includes(n))) hit = true;
+  });
+  return hit;
+}
+function removeDeadDecoders(ast) {
+  traverse$3.cache?.clear?.();
+  const out = [];
+  const arrays = [];
+  traverse$3(ast, {
+    Scope(p) {
+      for (const b of Object.values(p.scope.bindings)) {
+        if (b.scope === p.scope && arrayHolder(b) && !arrays.includes(b)) arrays.push(b);
+      }
+    }
+  });
+  for (const A of arrays) {
+    const holder = arrayHolder(A);
+    if (!holder || !A.path.node) continue;
+    const rotations = [];
+    for (const r of A.referencePaths) {
+      const call = r.parentPath;
+      if (call?.isCallExpression() && call.node.arguments[0] === r.node && rotationCallOf(call, A.identifier.name)) {
+        const host = call.parentPath;
+        const stmt = host?.isExpressionStatement() ? host : host?.isSequenceExpression() && host.parentPath?.isExpressionStatement() ? host.parentPath : null;
+        if (stmt) rotations.push(call);
+      }
+    }
+    const Ds = [];
+    const nodes = () => [holder, ...rotations.map((r) => r.node), ...Ds.map((d) => functionNode(d)).filter(Boolean), ...Ds.map((d) => d.path.node)];
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const X of Object.values(A.scope.bindings)) {
+        if (X === A || Ds.includes(X)) continue;
+        const fn = functionNode(X);
+        if (!fn) continue;
+        const declNode = X.path.node;
+        const usesMachinery = [A, ...Ds].some((m) => m.referencePaths.some((r) => within(r.node, declNode)));
+        if (!usesMachinery) continue;
+        const inside2 = [...nodes(), declNode];
+        if (!X.referencePaths.every((r) => insideAny(r.node, inside2))) continue;
+        if (!X.constantViolations.every((v) => insideAny(v.node, inside2))) continue;
+        Ds.push(X);
+        grew = true;
+      }
+    }
+    if (Ds.length === 0) continue;
+    const all = nodes();
+    if (!A.referencePaths.every((r) => insideAny(r.node, all)) || !A.constantViolations.every((v) => insideAny(v.node, all))) continue;
+    const allowed = /* @__PURE__ */ new Set([A, ...Ds]);
+    const holderPath = A.path;
+    if (!selfContained(holderPath, allowed)) continue;
+    if (!Ds.every((d) => selfContained(d.path, allowed))) continue;
+    if (!rotations.every((r) => selfContained(r, allowed))) continue;
+    const names = [A.identifier.name, ...Ds.map((d) => d.identifier.name)];
+    if (namedInStrings(ast, names, all)) continue;
+    if (dynamicCodeOutside(ast, all)) continue;
+    const global = A.scope.path.isProgram();
+    const rec2 = { removed: [], names, global };
+    const note = (n, what) => {
+      rec2.removed.push({ start: n.start ?? null, end: n.end ?? null, text: what, what });
+    };
+    for (const r of rotations) {
+      note(r.node, "（删除：旋转字符串数组 " + A.identifier.name + " 的代码，只改动这个数组）");
+      const host = r.parentPath;
+      if (host.isSequenceExpression() && host.node.expressions.length > 1) r.remove();
+      else (host.isExpressionStatement() ? host : r).remove();
+    }
+    for (const d of Ds) {
+      note(d.path.node, "（删除：解码函数 " + d.identifier.name + "，解码调用都已换成值，别处没有引用）");
+      d.path.remove();
+    }
+    note(holder, "（删除：字符串数组 " + A.identifier.name + "，只有解码函数和旋转代码用它）");
+    holderPath.remove();
+    out.push(rec2);
+  }
+  return out;
+}
+const WINDOW_PROPS = /* @__PURE__ */ new Set(["location", "name", "status", "defaultStatus", "opener", "length", "origin", "closed", "top", "parent", "self", "frames", "document", "history", "navigator"]);
+function implicitGlobalAssignments(ast) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  traverse$3(ast, {
+    AssignmentExpression(p) {
+      const left = p.node.left;
+      if (p.node.operator !== "=" || !libExports.isIdentifier(left)) return;
+      const name = left.name;
+      if (seen.has(name) || /^on[a-z]+$/.test(name) || WINDOW_PROPS.has(name) || p.scope.getBinding(name)) return;
+      seen.add(name);
+      out.push({ name, id: left });
+    }
+  });
+  return out;
+}
 const CIPHERS = /* @__PURE__ */ new Set(["AES", "DES", "TripleDES", "RC4", "Rabbit", "RabbitLegacy", "SM4"]);
 const HASHES = /* @__PURE__ */ new Set(["MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA512", "SHA3", "RIPEMD160"]);
 const ENC_SUFFIX = { Utf8: "Text", Latin1: "Text", Utf16: "Text", Utf16LE: "Text", Hex: "Hex", Base64: "Base64", Base64url: "Base64url" };
@@ -2415,6 +2646,14 @@ function propsOf(b) {
 function callbackParamName(fn, idx) {
   const parent = fn.parentPath;
   if (!parent) return null;
+  if (parent.isAssignmentExpression({ operator: "=" }) && parent.node.right === fn.node && libExports.isMemberExpression(parent.node.left)) {
+    const prop = lastName(parent.node.left);
+    if (prop && /^on[a-z]+$/.test(prop)) {
+      const obj = lastName(parent.node.left.object);
+      if (prop === "onerror" && (obj === "window" || obj === "self" || obj === "globalThis")) return ["message", "source", "lineno", "colno", "error"][idx] ?? null;
+      return idx === 0 ? "event" : null;
+    }
+  }
   if (parent.isNewExpression() && libExports.isIdentifier(parent.node.callee, { name: "Promise" })) return ["resolve", "reject"][idx] ?? null;
   if (!parent.isCallExpression() || !parent.node.arguments.includes(fn.node)) return null;
   const argIdx = parent.node.arguments.indexOf(fn.node);
@@ -2435,6 +2674,7 @@ function roleFromProps(info) {
   const p = info.props;
   if (p.has("exports")) return "module";
   if (p.has("ajax") || p.has("extend") && p.has("each")) return "jq";
+  if (p.has("open") && p.has("send") || p.has("setRequestHeader") || p.has("onreadystatechange") || p.has("getResponseHeader") || p.has("responseText")) return "xhr";
   if (p.has("url") && (p.has("method") || p.has("headers") || p.has("baseURL"))) return "config";
   if (p.has("data") && (p.has("status") || p.has("headers")) && !p.has("url")) return "response";
   if (p.has("response") || p.has("message") && p.has("stack")) return "error";
@@ -2665,6 +2905,13 @@ function hintFor(b) {
     if (idx >= 0) {
       const cb = callbackParamName(fn, idx) ?? ajaxCallbackParamName(fn, idx);
       if (cb) return cb;
+      const call = fn.parentPath;
+      if (call?.isCallExpression() && call.node.callee === fn.node) {
+        const arg = call.node.arguments[idx];
+        if (libExports.isIdentifier(arg, { name: "window" })) return "win";
+        const n = libExports.isMemberExpression(arg) ? lastName(arg) : null;
+        if (readable(n)) return lowerFirst(n);
+      }
       const first = params && libExports.isIdentifier(params[0]) ? b.scope.getBinding(params[0].name) : void 0;
       if (first && idx <= 2 && propsOf(first).props.has("exports")) return ["module", "exports", "require"][idx];
     }
@@ -2702,6 +2949,16 @@ function hintFor(b) {
     const fk = keyToName(use.fieldKey, values.length > 0 && values.every((v) => libExports.isBooleanLiteral(v)));
     if (fk) return fk;
   }
+  const objInit = values.length === 1 && libExports.isObjectExpression(values[0]) && values[0].properties.length > 0 ? values[0] : null;
+  if (objInit) {
+    if (objInit.properties.every((p) => libExports.isObjectMethod(p) || libExports.isObjectProperty(p) && (libExports.isFunctionExpression(p.value) || libExports.isArrowFunctionExpression(p.value)))) return "api";
+    if (b.referencePaths.some((r) => {
+      const m = r.parentPath;
+      if (!m?.isMemberExpression() || m.node.object !== r.node) return false;
+      const up = m.parentPath;
+      return !!up && (up.isAssignmentExpression() && up.node.left === m.node || up.isUpdateExpression());
+    })) return "state";
+  }
   let generic = null;
   for (const v of values) {
     const n = nameFromInit(v);
@@ -2714,10 +2971,12 @@ function hintFor(b) {
   return "val";
 }
 const inside = (n, block) => !!n && typeof n.start === "number" && typeof n.end === "number" && typeof block.start === "number" && typeof block.end === "number" && n.start >= block.start && n.end <= block.end;
-function usable(name, b, freeNames) {
+function usable(name, b, freeNames, keptNames) {
   if (RESERVED$1.has(name) || freeNames.has(name)) return false;
   if (b.scope.hasOwnBinding(name)) return false;
+  if (b.scope.parent?.getBinding(name)) return false;
   const block = b.scope.block;
+  for (const k of keptNames.get(name) ?? []) if (k !== block && inside(k, block)) return false;
   const outer = b.scope.parent?.getBinding(name);
   if (outer) {
     if (outer.referencePaths.some((r) => inside(r.node, block))) return false;
@@ -2761,6 +3020,7 @@ function applyReadableNames(ast) {
   const freeNames = /* @__PURE__ */ new Set();
   const scopes = [];
   const seenScopes = /* @__PURE__ */ new Set();
+  const keptNames = /* @__PURE__ */ new Map();
   traverse$3(ast, {
     Function: { enter(p) {
       fnStack.push(p.node);
@@ -2788,9 +3048,14 @@ function applyReadableNames(ast) {
       if (p.isReferencedIdentifier() && !p.scope.getBinding(p.node.name)) freeNames.add(p.node.name);
     },
     Scopable(p) {
-      if (!seenScopes.has(p.scope)) {
-        seenScopes.add(p.scope);
-        scopes.push(p.scope);
+      if (seenScopes.has(p.scope)) return;
+      seenScopes.add(p.scope);
+      scopes.push(p.scope);
+      for (const name of Object.keys(p.scope.bindings)) {
+        if (OBF.test(name)) continue;
+        const l = keptNames.get(name);
+        if (l) l.push(p.scope.block);
+        else keptNames.set(name, [p.scope.block]);
       }
     }
   });
@@ -2804,7 +3069,7 @@ function applyReadableNames(ast) {
       if (!OBF.test(name) || b.identifier.name !== name || pinned?.has(name)) continue;
       const base = hintFor(b);
       let candidate = base;
-      for (let k = 2; !usable(candidate, b, freeNames) || pinned?.has(candidate); k++) candidate = base + (/\d$/.test(base) ? "_" : "") + k;
+      for (let k = 2; !usable(candidate, b, freeNames, keptNames) || pinned?.has(candidate); k++) candidate = base + (/\d$/.test(base) ? "_" : "") + k;
       const derivedStart = typeof b.identifier.start === "number" ? b.identifier.start : null;
       renameBinding(b, name, candidate);
       out.push({ original: name, renamedTo: candidate, derivedStart });
@@ -3054,7 +3319,7 @@ const EXCLUDED_RULES = [
   { rule: "string-decoder", reason: "按调用文本静态求值并替换，会扩散到未观测的同文本调用和被遮蔽的同名函数" },
   { rule: "inline-proxy", reason: "代理函数内联改变调用形态，无法逐位置证明与原调用等价" },
   { rule: "object-mapping", reason: "CLI 的对象映射推断不检查对象是否被改写；本视图只替换证明为只读的对象（object-constant / object-proxy-call）" },
-  { rule: "dead-decoder-removal", reason: "未观测的调用仍需要解码函数，不能删除" },
+  { rule: "dead-decoder-removal", reason: "CLI 按名字删解码函数，未观测的调用仍需要它；本视图只在解码调用全部换成值、字符串数组与解码函数别处已没有引用时删（dead-decoder）" },
   { rule: "identifier-rename", reason: "按 _0x 形状批量改名属于推测，会破坏与原文的对应（只有线上请求证据支持的变量按 semantic-name 改名，声明处注明原名）；设置里打开「可读名字」时改由 readable-name 按用法起名，原名记在转换报告里" }
 ];
 const MAX_PASSES = 10;
@@ -3173,6 +3438,9 @@ async function buildRestoredView(script, dry, opts = {}) {
     if (raws.length === before && dispatches.applied.length === 0) break;
   }
   removeUnusedAliases(ast, raws);
+  for (const d of removeDeadDecoders(ast)) {
+    for (const x of d.removed) raws.push({ rule: "dead-decoder", start: x.start, end: x.end, inexact: false, derivedText: d.names.join("、"), replaced: x.text + (d.global ? "（在脚本顶层：页面上别的脚本若按名字调用它，以原文为准）" : "") });
+  }
   guardDirectivePrologues(ast);
   const orig = getScriptAst(script).ast;
   if (orig) {
@@ -3561,6 +3829,14 @@ async function buildRestoredView(script, dry, opts = {}) {
       changes.push({ kind: "runtime", rule: "observed-constant", line: pos.line, column: pos.column, exact: true, original: k.name + "." + k.field, replaced: "不替换：" + k.reason });
     }
   }
+  const lineNotes = semanticRecords.map((r) => r.note ?? "");
+  for (const g of implicitGlobalAssignments(ast)) {
+    const text = "隐式全局：" + g.name + " 在本脚本里没有声明，这里的赋值写到全局对象上（原文如此；严格模式下若没有这个全局变量会报错）";
+    addLineNote(g.id, lineNotes, text);
+    const o = typeof g.id.start === "number" ? mapStart(g.id.start) : null;
+    const pos = o && o.exact ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
+    changes.push({ kind: "static", rule: "implicit-global", line: pos.line, column: pos.column, exact: !!(o && o.exact), original: g.name, replaced: text });
+  }
   for (const r of raws) {
     if (r.start === null || r.end === null) {
       changes.push({ kind: "static", rule: r.rule, line: 0, column: -1, exact: false, original: r.derivedText, replaced: r.replaced });
@@ -3570,10 +3846,11 @@ async function buildRestoredView(script, dry, opts = {}) {
     const e = Math.max(s.offset, mapEnd(r.end));
     const pos = toLineCol(origLines, s.offset);
     const exact = s.exact && !r.inexact;
-    changes.push({ kind: "static", rule: r.rule, line: pos.line, column: pos.column, exact, original: exact ? source.slice(s.offset, e) : r.derivedText, replaced: r.replaced });
+    const text = exact ? source.slice(s.offset, e) : r.derivedText;
+    changes.push({ kind: "static", rule: r.rule, line: pos.line, column: pos.column, exact, original: r.rule === "dead-decoder" && text.length > 200 ? text.slice(0, 200) + "…" : text, replaced: r.replaced });
   }
   const generated = generateCodeWithLineOrigins(ast, derived);
-  const moved = moveNotesToLineEndMapped(generated.code, semanticRecords.map((r) => r.note ?? ""));
+  const moved = moveNotesToLineEndMapped(generated.code, lineNotes);
   generated.code = moved.code;
   const gp = generated.positions;
   const posMap = new Int32Array(gp.length);
@@ -3660,8 +3937,9 @@ function removeUnusedAliases(ast, out) {
     WithStatement() {
       markDynamic();
     },
-    Identifier(path) {
-      if (path.node.name === "eval") markDynamic();
+    // 2026-12-02（weiling）：原来出现 eval 这个名字就不删，(0, eval)("this") 这类间接 eval 也算上了。间接 eval 在全局执行，看不到局部变量；只有直接 eval 算
+    CallExpression(path) {
+      if (isDirectEvalCall(path.node) && !path.scope.getBinding("eval")) markDynamic();
     },
     VariableDeclarator(path) {
       const id = path.node.id;

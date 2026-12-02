@@ -21,7 +21,9 @@
  *   作为对象字段的值（Sign: x → sign，async: x → isAsync）；所有赋值里取最有信息的那个（= 0 之后 = options.dataVer → dataVer）；
  *   交给 JSON.stringify 的参数 → params；加解密：.encrypt(…) → encrypted，.decrypt(…) → decrypted，md5 / sha* / hmac → digest，btoa → base64Str。
  * 安全条件：脚本顶层的变量不动（是全局属性）；所在函数里有直接 eval 或 with 的不动（可能按名字引用）；
- * 新名字在这个作用域及上层都没有同名绑定、在每一处引用的位置都不会被内层同名绑定遮蔽、也不是代码里用到的全局名字或保留字。
+ * 新名字在这个作用域及上层都没有同名绑定、在每一处引用的位置都不会被内层同名绑定遮蔽、也不是代码里用到的全局名字或保留字；
+ * 2026-12-02（DeepSeek 复核 weiling：外层模块对象与 init 里的状态对象都叫 obj2，三个不同的参数都叫 arg1）：也不与外层已有的名字、
+ * 内层不改名的变量同名——同一条作用域链上不出现两个同名变量，读的人不用分辨指的是哪一个。
  * 只改这个绑定自己的声明、引用与赋值处，代价与引用数成正比（不用 scope.rename，它每次都要遍历整个作用域）。
  */
 import * as t from '@babel/types';
@@ -77,6 +79,15 @@ function propsOf(b: Binding): { props: Set<string>; index: boolean; called: bool
 function callbackParamName(fn: NodePath, idx: number): string | null {
   const parent = fn.parentPath;
   if (!parent) return null;
+  // 2026-12-02（weiling）：x.onload = function (e) {…}、xhr.onerror = …：事件处理函数的参数是事件；window.onerror 的参数是 (message, source, lineno, colno, error)
+  if (parent.isAssignmentExpression({ operator: '=' }) && parent.node.right === fn.node && t.isMemberExpression(parent.node.left)) {
+    const prop = lastName(parent.node.left);
+    if (prop && /^on[a-z]+$/.test(prop)) {
+      const obj = lastName(parent.node.left.object);
+      if (prop === 'onerror' && (obj === 'window' || obj === 'self' || obj === 'globalThis')) return ['message', 'source', 'lineno', 'colno', 'error'][idx] ?? null;
+      return idx === 0 ? 'event' : null;
+    }
+  }
   if (parent.isNewExpression() && t.isIdentifier(parent.node.callee, { name: 'Promise' })) return ['resolve', 'reject'][idx] ?? null;
   if (!parent.isCallExpression() || !(parent.node.arguments as t.Node[]).includes(fn.node)) return null;
   const argIdx = (parent.node.arguments as t.Node[]).indexOf(fn.node);
@@ -99,6 +110,8 @@ function roleFromProps(info: ReturnType<typeof propsOf>): string | null {
   if (p.has('exports')) return 'module';
   // jQuery（$）：读 .ajax，或同时读 .extend 与 .each（2026-12-01）
   if (p.has('ajax') || (p.has('extend') && p.has('each'))) return 'jq';
+  // 2026-12-02（weiling）：XMLHttpRequest 也读 .response，原来被当成 axios 的错误对象叫 error
+  if ((p.has('open') && p.has('send')) || p.has('setRequestHeader') || p.has('onreadystatechange') || p.has('getResponseHeader') || p.has('responseText')) return 'xhr';
   if (p.has('url') && (p.has('method') || p.has('headers') || p.has('baseURL'))) return 'config';
   if (p.has('data') && (p.has('status') || p.has('headers')) && !p.has('url')) return 'response';
   if (p.has('response') || (p.has('message') && p.has('stack'))) return 'error';
@@ -347,6 +360,14 @@ function hintFor(b: Binding): string {
     if (idx >= 0) {
       const cb = callbackParamName(fn, idx) ?? ajaxCallbackParamName(fn, idx);
       if (cb) return cb;
+      // 2026-12-02：立即调用的函数，参数按传进来的实参起名：(function (x) {…})(window.history) → history，(window) → win
+      const call = fn.parentPath;
+      if (call?.isCallExpression() && call.node.callee === fn.node) {
+        const arg = call.node.arguments[idx] as t.Node | undefined;
+        if (t.isIdentifier(arg, { name: 'window' })) return 'win';
+        const n = t.isMemberExpression(arg) ? lastName(arg) : null;
+        if (readable(n)) return lowerFirst(n);
+      }
       // webpack 模块工厂 function (module, exports, require)：第一个参数读 .exports
       const first = params && t.isIdentifier(params[0]) ? b.scope.getBinding((params[0] as t.Identifier).name) : undefined;
       if (first && idx <= 2 && propsOf(first).props.has('exports')) return ['module', 'exports', 'require'][idx];
@@ -384,6 +405,18 @@ function hintFor(b: Binding): string {
     const fk = keyToName(use.fieldKey, values.length > 0 && values.every((v) => t.isBooleanLiteral(v)));
     if (fk) return fk;
   }
+  // 2026-12-02（DeepSeek 复核 weiling：外层 { init, getQrCodeUrl } 与 init 里的 { name, stay_time, … } 都叫 obj2）：对象字面量按用法区分——
+  // 属性全是函数的是一组接口（api），之后改写它字段的是状态（state）
+  const objInit = values.length === 1 && t.isObjectExpression(values[0]) && values[0].properties.length > 0 ? values[0] : null;
+  if (objInit) {
+    if (objInit.properties.every((p) => t.isObjectMethod(p) || (t.isObjectProperty(p) && (t.isFunctionExpression(p.value) || t.isArrowFunctionExpression(p.value))))) return 'api';
+    if (b.referencePaths.some((r) => {
+      const m = r.parentPath;
+      if (!m?.isMemberExpression() || m.node.object !== r.node) return false;
+      const up = m.parentPath;
+      return !!up && ((up.isAssignmentExpression() && up.node.left === m.node) || up.isUpdateExpression());
+    })) return 'state';
+  }
   // 所有赋值里取最有信息的：= null / 0 之后又赋了 options.dataVer → dataVer
   let generic: string | null = null;
   for (const v of values) {
@@ -406,10 +439,13 @@ const inside = (n: t.Node | null | undefined, block: t.Node): boolean =>
  * 上层的同名绑定可以被遮蔽，但它在这个作用域里不能有引用或赋值（否则那些地方会改指到这个绑定）；
  * 这个绑定的每处引用、赋值所在的位置，不能有更内层的同名绑定（否则会被遮蔽）
  */
-function usable(name: string, b: Binding, freeNames: Set<string>): boolean {
+function usable(name: string, b: Binding, freeNames: Set<string>, keptNames: Map<string, t.Node[]>): boolean {
   if (RESERVED.has(name) || freeNames.has(name)) return false;
   if (b.scope.hasOwnBinding(name)) return false;
+  // 2026-12-02：外层（由外到内取名，外层已经改好）有同名的、内层有不改名的同名变量，都不用
+  if (b.scope.parent?.getBinding(name)) return false;
   const block = b.scope.block;
+  for (const k of keptNames.get(name) ?? []) if (k !== block && inside(k, block)) return false;
   const outer = b.scope.parent?.getBinding(name);
   if (outer) {
     if (outer.referencePaths.some((r) => inside(r.node, block))) return false;
@@ -456,6 +492,8 @@ export function applyReadableNames(ast: File): ReadableRename[] {
   const freeNames = new Set<string>();
   const scopes: Scope[] = [];
   const seenScopes = new Set<Scope>();
+  /** 不改名的变量（不是 _0x… 形状）：名字 → 所在作用域的节点 */
+  const keptNames = new Map<string, t.Node[]>();
   traverse(ast as any, {
     Function: { enter(p: any) { fnStack.push(p.node); }, exit() { fnStack.pop(); } },
     WithStatement() { for (const f of fnStack) dynamicFns.add(f); },
@@ -474,7 +512,16 @@ export function applyReadableNames(ast: File): ReadableRename[] {
     Identifier(p: any) {
       if (p.isReferencedIdentifier() && !p.scope.getBinding(p.node.name)) freeNames.add(p.node.name);
     },
-    Scopable(p: any) { if (!seenScopes.has(p.scope)) { seenScopes.add(p.scope); scopes.push(p.scope); } },
+    Scopable(p: any) {
+      if (seenScopes.has(p.scope)) return;
+      seenScopes.add(p.scope);
+      scopes.push(p.scope);
+      for (const name of Object.keys(p.scope.bindings)) {
+        if (OBF.test(name)) continue;
+        const l = keptNames.get(name);
+        if (l) l.push(p.scope.block); else keptNames.set(name, [p.scope.block]);
+      }
+    },
   } as any);
   const out: ReadableRename[] = [];
   // 由外到内：外层先取名，内层取名时能看到外层已用的名字
@@ -487,7 +534,7 @@ export function applyReadableNames(ast: File): ReadableRename[] {
       if (!OBF.test(name) || b.identifier.name !== name || pinned?.has(name)) continue;
       const base = hintFor(b);
       let candidate = base;
-      for (let k = 2; !usable(candidate, b, freeNames) || pinned?.has(candidate); k++) candidate = base + (/\d$/.test(base) ? '_' : '') + k;
+      for (let k = 2; !usable(candidate, b, freeNames, keptNames) || pinned?.has(candidate); k++) candidate = base + (/\d$/.test(base) ? '_' : '') + k;
       const derivedStart = typeof b.identifier.start === 'number' ? b.identifier.start : null;
       renameBinding(b, name, candidate);
       out.push({ original: name, renamedTo: candidate, derivedStart });
