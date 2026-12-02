@@ -25,6 +25,11 @@ const MAX_EXPANDED_OBJECTS = 40;
 const MAX_OBJECT_FIELDS = 60;
 /** 从缓存里最多读这么多条字符串值 */
 const MAX_CACHE_ENTRIES = 20000;
+/** 悬停显示完整对象的上限：展开层数、总字数、读取的对象个数、单个对象或数组的项数（超出就用 V8 的预览） */
+const FULL_DEPTH = 6;
+const FULL_MAX_CHARS = 300_000;
+const FULL_MAX_OBJECTS = 400;
+const FULL_MAX_ITEMS = 5000;
 
 export interface ManualCaptureRecord {
   /** 捕获时间戳 */
@@ -300,6 +305,7 @@ export class ManualCapture {
   async evaluateOnFrame(
     target: { callFrameId?: string; frameIndex?: number; pauseId?: number },
     expression: string,
+    opts: { full?: boolean } = {},
   ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; stalePause?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string }> {
     if (typeof expression !== 'string' || expression.trim() === '') {
       return { success: false, error: '表达式不能为空' };
@@ -320,7 +326,7 @@ export class ManualCapture {
     if (!callFrameId) {
       return { success: false, error: '必须提供 callFrameId 或 frameIndex' };
     }
-    const out = await this.evaluateOnCallFrame(callFrameId, expression);
+    const out = await this.evaluateOnCallFrame(callFrameId, expression, opts);
     if (this.pauseSeq !== seq) return { success: false, error: PAUSE_CHANGED, stalePause: true };
     return out;
   }
@@ -331,6 +337,7 @@ export class ManualCapture {
   async evaluateOnCallFrame(
     callFrameId: string,
     expression: string,
+    opts: { full?: boolean } = {},
   ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string }> {
     try {
       // throwOnSideEffect 固定为 true，没有任何降级为 false 的路径：V8 拒绝就是拒绝，调用方把它当作无法安全求值（insufficient），不得绕过
@@ -358,6 +365,17 @@ export class ManualCapture {
       // 2026-12-01 用户：悬停发现是个函数，点一下定位到它。只读地取函数对象的内部属性 [[FunctionLocation]]（bind 出来的跟着 [[TargetFunction]] 找）
       // 函数的源码文字（悬停时按代码栏的配色显示；CDP 给的 description 就是函数源码），最多 4000 个字符
       if (res.result && res.result.type === 'function' && typeof res.result.description === 'string') out.functionSource = res.result.description.slice(0, 4000);
+      // 2026-12-02 用户：悬停时对象显示完整、不用省略号（V8 的预览会截断长字符串、只列前几个属性、嵌套对象写成 {…}）
+      if (opts.full && out.result) {
+        try {
+          if (res.result && res.result.type === 'object' && res.result.objectId) {
+            const full = await this.fullText(res.result, 0, { chars: FULL_MAX_CHARS, objects: FULL_MAX_OBJECTS });
+            if (full !== null) out.result.full = full;
+          } else if (res.result && res.result.type === 'string' && typeof res.result.value === 'string' && res.result.value.length > 2000 && res.result.value.length <= FULL_MAX_CHARS) {
+            out.result.full = JSON.stringify(res.result.value);
+          }
+        } catch { /* 读不完整就用预览 */ }
+      }
       if (res.result && res.result.type === 'function' && res.result.objectId) {
         try { const loc = await this.functionLocationOf(res.result.objectId, 0); if (loc) out.functionLocation = loc; } catch { /* 取不到就不给位置 */ }
       }
@@ -368,6 +386,66 @@ export class ManualCapture {
         error: e && e.message ? e.message : String(e),
       };
     }
+  }
+
+  /**
+   * 对象的完整写法：只用 Runtime.getProperties 读自己的可枚举属性（访问器写成 (…)，不调用 getter），字符串完整，
+   * 普通对象与数组最多展开 FULL_DEPTH 层（更深的写成类名或 Array(n)）；Date、正则、节点、Map/Set 等用 V8 的说明或预览。
+   * 写法与 previewText 相同（{key: value, …}、(n) [a, b]），面板再排成一行一个键。超过字数或对象个数上限返回 null（改用预览）
+   */
+  private async fullText(o: any, depth: number, budget: { chars: number; objects: number }): Promise<string | null> {
+    if (o.subtype === 'null') return 'null';
+    const isArr = o.subtype === 'array' || o.subtype === 'typedarray';
+    const desc = String(o.description ?? '');
+    if (o.subtype && !isArr) return o.preview ? (previewText(o.preview, desc) ?? desc) : desc;
+    if (depth >= FULL_DEPTH) return isArr ? desc : (desc && desc !== 'Object' ? desc + ' {…}' : '{…}');
+    if (--budget.objects < 0 || !o.objectId) return null;
+    // generatePreview：下一层的对象带上 V8 的预览（用来判断它是不是平铺的数据对象）
+    const r = await this.send('Runtime.getProperties', { objectId: o.objectId, ownProperties: true, generatePreview: true });
+    const props: any[] = (r.result ?? []).filter((p: any) => !p.symbol && typeof p.name === 'string');
+    // 节点、事件等平台对象的字段大多来自原型上的访问器（V8 的预览里有、自己的属性里没有）：只展开预览里的字段全是自己数据属性的对象，其余用预览
+    if (!isArr && o.preview && Array.isArray(o.preview.properties)) {
+      const ownData = new Set(props.filter((p) => p.enumerable !== false && 'value' in p).map((p) => p.name));
+      if (!o.preview.properties.every((pp: any) => ownData.has(String(pp.name)))) return previewText(o.preview, desc) ?? desc;
+    }
+    const one = async (p: any): Promise<string | null> => {
+      if (!p.value) return p.get || p.set ? '(…)' : 'undefined';
+      const v = p.value;
+      if (v.type === 'string') return JSON.stringify(String(v.value ?? ''));
+      if (v.type === 'object') return this.fullText(v, depth + 1, budget);
+      if (v.type === 'function') return 'ƒ';
+      if (v.type === 'undefined') return 'undefined';
+      if (v.unserializableValue) return String(v.unserializableValue);
+      if (v.type === 'symbol') return String(v.description ?? 'Symbol()');
+      return String(v.value);
+    };
+    const parts: string[] = [];
+    const spend = (s: string): boolean => { budget.chars -= s.length + 2; return budget.chars >= 0; };
+    if (isArr) {
+      const lenM = /\((\d+)\)$/.exec(desc);
+      const len = lenM ? Number(lenM[1]) : props.filter((p) => /^\d+$/.test(p.name)).length;
+      if (len > FULL_MAX_ITEMS) return null;
+      const byIndex = new Map(props.filter((p) => /^\d+$/.test(p.name)).map((p) => [Number(p.name), p] as const));
+      for (let i = 0; i < len; i++) {
+        const p = byIndex.get(i);
+        const s = p ? await one(p) : 'empty';
+        if (s === null || !spend(s)) return null;
+        parts.push(s);
+      }
+      return '(' + len + ') [' + parts.join(', ') + ']';
+    }
+    const key = (k: string) => (/^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k));
+    const own = props.filter((p) => p.enumerable !== false);
+    if (own.length > FULL_MAX_ITEMS) return null;
+    for (const p of own) {
+      const s = await one(p);
+      if (s === null) return null;
+      const kv = key(p.name) + ': ' + s;
+      if (!spend(kv)) return null;
+      parts.push(kv);
+    }
+    const head = desc && desc !== 'Object' ? desc + ' ' : '';
+    return head + '{' + parts.join(', ') + '}';
   }
 
   /** 函数定义的位置（CDP 坐标）；原生函数没有。只读：Runtime.getProperties 不执行页面代码 */

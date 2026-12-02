@@ -1256,6 +1256,10 @@ const MAX_SCOPE_VARIABLES = 1e3;
 const MAX_EXPANDED_OBJECTS = 40;
 const MAX_OBJECT_FIELDS = 60;
 const MAX_CACHE_ENTRIES = 2e4;
+const FULL_DEPTH = 6;
+const FULL_MAX_CHARS = 3e5;
+const FULL_MAX_OBJECTS = 400;
+const FULL_MAX_ITEMS = 5e3;
 class ManualCapture {
   constructor(send, options = {}, resolveScriptUrl = () => "") {
     this.send = send;
@@ -1398,7 +1402,7 @@ class ManualCapture {
    * frameIndex 优先（按当前暂停调用栈解析出 callFrameId）；只给 callFrameId 时直接使用。
    * 同时给出且互相矛盾时拒绝。给了 pauseId 时只在那一次暂停里求值；求值期间暂停变了，结果作废。
    */
-  async evaluateOnFrame(target, expression) {
+  async evaluateOnFrame(target, expression, opts = {}) {
     if (typeof expression !== "string" || expression.trim() === "") {
       return { success: false, error: "表达式不能为空" };
     }
@@ -1418,14 +1422,14 @@ class ManualCapture {
     if (!callFrameId) {
       return { success: false, error: "必须提供 callFrameId 或 frameIndex" };
     }
-    const out = await this.evaluateOnCallFrame(callFrameId, expression);
+    const out = await this.evaluateOnCallFrame(callFrameId, expression, opts);
     if (this.pauseSeq !== seq) return { success: false, error: PAUSE_CHANGED, stalePause: true };
     return out;
   }
   /**
    * 在指定 callFrameId 中求值表达式（不 resume，不 step）
    */
-  async evaluateOnCallFrame(callFrameId, expression) {
+  async evaluateOnCallFrame(callFrameId, expression, opts = {}) {
     try {
       const res = await this.send("Debugger.evaluateOnCallFrame", {
         callFrameId,
@@ -1446,6 +1450,17 @@ class ManualCapture {
         result: this.toValue(res.result)
       };
       if (res.result && res.result.type === "function" && typeof res.result.description === "string") out.functionSource = res.result.description.slice(0, 4e3);
+      if (opts.full && out.result) {
+        try {
+          if (res.result && res.result.type === "object" && res.result.objectId) {
+            const full = await this.fullText(res.result, 0, { chars: FULL_MAX_CHARS, objects: FULL_MAX_OBJECTS });
+            if (full !== null) out.result.full = full;
+          } else if (res.result && res.result.type === "string" && typeof res.result.value === "string" && res.result.value.length > 2e3 && res.result.value.length <= FULL_MAX_CHARS) {
+            out.result.full = JSON.stringify(res.result.value);
+          }
+        } catch {
+        }
+      }
       if (res.result && res.result.type === "function" && res.result.objectId) {
         try {
           const loc = await this.functionLocationOf(res.result.objectId, 0);
@@ -1460,6 +1475,66 @@ class ManualCapture {
         error: e && e.message ? e.message : String(e)
       };
     }
+  }
+  /**
+   * 对象的完整写法：只用 Runtime.getProperties 读自己的可枚举属性（访问器写成 (…)，不调用 getter），字符串完整，
+   * 普通对象与数组最多展开 FULL_DEPTH 层（更深的写成类名或 Array(n)）；Date、正则、节点、Map/Set 等用 V8 的说明或预览。
+   * 写法与 previewText 相同（{key: value, …}、(n) [a, b]），面板再排成一行一个键。超过字数或对象个数上限返回 null（改用预览）
+   */
+  async fullText(o, depth, budget) {
+    if (o.subtype === "null") return "null";
+    const isArr = o.subtype === "array" || o.subtype === "typedarray";
+    const desc = String(o.description ?? "");
+    if (o.subtype && !isArr) return o.preview ? previewText(o.preview, desc) ?? desc : desc;
+    if (depth >= FULL_DEPTH) return isArr ? desc : desc && desc !== "Object" ? desc + " {…}" : "{…}";
+    if (--budget.objects < 0 || !o.objectId) return null;
+    const r = await this.send("Runtime.getProperties", { objectId: o.objectId, ownProperties: true, generatePreview: true });
+    const props = (r.result ?? []).filter((p) => !p.symbol && typeof p.name === "string");
+    if (!isArr && o.preview && Array.isArray(o.preview.properties)) {
+      const ownData = new Set(props.filter((p) => p.enumerable !== false && "value" in p).map((p) => p.name));
+      if (!o.preview.properties.every((pp) => ownData.has(String(pp.name)))) return previewText(o.preview, desc) ?? desc;
+    }
+    const one = async (p) => {
+      if (!p.value) return p.get || p.set ? "(…)" : "undefined";
+      const v = p.value;
+      if (v.type === "string") return JSON.stringify(String(v.value ?? ""));
+      if (v.type === "object") return this.fullText(v, depth + 1, budget);
+      if (v.type === "function") return "ƒ";
+      if (v.type === "undefined") return "undefined";
+      if (v.unserializableValue) return String(v.unserializableValue);
+      if (v.type === "symbol") return String(v.description ?? "Symbol()");
+      return String(v.value);
+    };
+    const parts = [];
+    const spend = (s) => {
+      budget.chars -= s.length + 2;
+      return budget.chars >= 0;
+    };
+    if (isArr) {
+      const lenM = /\((\d+)\)$/.exec(desc);
+      const len = lenM ? Number(lenM[1]) : props.filter((p) => /^\d+$/.test(p.name)).length;
+      if (len > FULL_MAX_ITEMS) return null;
+      const byIndex = new Map(props.filter((p) => /^\d+$/.test(p.name)).map((p) => [Number(p.name), p]));
+      for (let i = 0; i < len; i++) {
+        const p = byIndex.get(i);
+        const s = p ? await one(p) : "empty";
+        if (s === null || !spend(s)) return null;
+        parts.push(s);
+      }
+      return "(" + len + ") [" + parts.join(", ") + "]";
+    }
+    const key = (k) => /^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k);
+    const own = props.filter((p) => p.enumerable !== false);
+    if (own.length > FULL_MAX_ITEMS) return null;
+    for (const p of own) {
+      const s = await one(p);
+      if (s === null) return null;
+      const kv = key(p.name) + ": " + s;
+      if (!spend(kv)) return null;
+      parts.push(kv);
+    }
+    const head = desc && desc !== "Object" ? desc + " " : "";
+    return head + "{" + parts.join(", ") + "}";
   }
   /** 函数定义的位置（CDP 坐标）；原生函数没有。只读：Runtime.getProperties 不执行页面代码 */
   async functionLocationOf(objectId, depth) {
@@ -2743,7 +2818,7 @@ async function handlePanelCommand(msg, port) {
       }
       case "manual-capture-evaluate": {
         const mc = getOrCreateManualCapture(msg.tabId);
-        const result = await mc.evaluateOnFrame({ callFrameId: msg.callFrameId, frameIndex: msg.frameIndex, pauseId: msg.pauseId }, msg.expression);
+        const result = await mc.evaluateOnFrame({ callFrameId: msg.callFrameId, frameIndex: msg.frameIndex, pauseId: msg.pauseId }, msg.expression, { full: msg.full === true });
         const response = { ok: true, data: result };
         port.postMessage({ type: "manual-capture-evaluate-response", ...response });
         break;

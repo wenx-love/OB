@@ -53,3 +53,26 @@ describe('选中的表达式：在哪一帧、求什么', () => {
     expect(r.ok && r.frameIndex).toBe(0);
   });
 });
+
+describe('选中声明处的名字（2026-12-02 用户：function aY(BS, BH) 的形参 BS 悬停显示的是别处的 BS）', () => {
+  // 断点停在 f 里；g 的形参 x、g 里的 var y 都属于没在执行的 g。f 能看到外层的 x（"outer"），看不到 y
+  const SRC2 = '(function(){var x="outer";var f=function(){debugger;return x};var g=function(x){var y=x+1;return y};f();})();';
+  const at2 = (s: string) => SRC2.indexOf(s);
+  const paused: FrameAt[] = [{ index: 0, offset: at2('debugger') }];
+  it('没在执行的函数的形参：不求（不拿断点处的同名变量充数），说明是谁的参数、断点停在哪、Sources 显示的是另一个', () => {
+    const r = planSelectionEval(parseCode(SRC2), SRC2, { text: 'x', approxStart: at2('function(x)') + 9, windowStart: at2('function(x)'), windowEnd: at2('function(x)') + 11 }, paused, []);
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.reason).toMatch(/x 在暂停的帧里看不到：它是 g 的参数，g 此刻没在执行（断点停在 f 里）/);
+    expect(!r.ok && r.reason).toMatch(/另一个同名变量/);
+  });
+  it('没在执行的函数里的 var 名字：同样不求', () => {
+    const r = planSelectionEval(parseCode(SRC2), SRC2, { text: 'y', approxStart: at2('y=x+1'), windowStart: at2('var y'), windowEnd: at2('var y') + 5 }, paused, []);
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.reason).toMatch(/y 在暂停的帧里看不到：它是 g 的局部变量/);
+  });
+  it('断点就停在那个函数里时，形参照常求值', () => {
+    const inG: FrameAt[] = [{ index: 0, offset: at2('var y') }];
+    const r = planSelectionEval(parseCode(SRC2), SRC2, { text: 'x', approxStart: at2('function(x)') + 9, windowStart: at2('function(x)'), windowEnd: at2('function(x)') + 11 }, inG, []);
+    expect(r).toMatchObject({ ok: true, frameIndex: 0, expression: '(x)' });
+  });
+});

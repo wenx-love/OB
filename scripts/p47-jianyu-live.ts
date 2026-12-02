@@ -43,7 +43,7 @@ function localServer() {
     '/page_decrypt/decrypt-pre1-242b92b6.js': readFileSync(ARCHIVE + 'decrypt-pre1-242b92b6.js', 'utf8'),
     '/page_decrypt/decrypt-pre2-cdc17915.js': readFileSync(ARCHIVE + 'decrypt-pre2-cdc17915.js', 'utf8'),
     '/parent.html': '<!doctype html><meta charset="utf-8"><title>page_decrypt local</title><iframe id="f" src="/page_decrypt/index.html" style="width:600px;height:200px"></iframe>' +
-      '<script>setInterval(function(){try{document.getElementById("f").contentWindow.postMessage({type:"decrypt",base64Key:"QUJD",cipherText:"QUJDREVGR0hJSktMTU5PUFFSU1RVVldY",fromOrigin:"*"},"*")}catch(e){}},2000);</script>',
+      '<script>setInterval(function(){try{document.getElementById("f").contentWindow.postMessage({type:"decrypt",base64Key:"QUJD".repeat(100),cipherText:"QUJDREVGR0hJSktMTU5PUFFSU1RVVldY",fromOrigin:"*",f1:1,f2:2,f3:3,meta:{a:1,list:[1,2,{c:3}]}},"*")}catch(e){}},2000);</script>',
   };
   return createServer((req, res) => {
     const p = String(req.url || '/').split('?')[0];
@@ -247,10 +247,18 @@ async function main(): Promise<void> {
     await pn(`(() => { document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); getSelection().removeAllRanges(); return 1; })()`);
     await new Promise((r) => setTimeout(r, 400));
     const selObj = await pn(SELECT_IN('code-recovered', 'n.data'));
-    const OBJ_TIP = `(() => { const el = document.querySelector('.sel-eval-tip'); if (!el || el.hidden) return null; const rows = el.querySelectorAll('.obj-row'); if (!rows.length) { const b = el.querySelector('.sel-eval-body, .sel-eval-code'); return b && !/求值中/.test(b.textContent || '') ? { rows: 0, text: (b.textContent || '').slice(0, 80) } : null; } const keys = Array.from(el.querySelectorAll('b.obj-key')).map((b) => b.textContent); const bold = getComputedStyle(el.querySelector('b.obj-key')).fontWeight; const tops = Array.from(rows).map((r) => Math.round(r.getBoundingClientRect().top)); return { rows: rows.length, keys, bold, distinctTops: new Set(tops).size }; })()`;
+    const OBJ_TIP = `(() => { const el = document.querySelector('.sel-eval-tip'); if (!el || el.hidden) return null; const rows = el.querySelectorAll('.obj-row'); if (!rows.length) { const b = el.querySelector('.sel-eval-body, .sel-eval-code'); return b && !/求值中/.test(b.textContent || '') ? { rows: 0, text: (b.textContent || '').slice(0, 80) } : null; } const keys = Array.from(el.querySelectorAll('b.obj-key')).map((b) => b.textContent); const bold = getComputedStyle(el.querySelector('b.obj-key')).fontWeight; const tops = Array.from(rows).map((r) => Math.round(r.getBoundingClientRect().top)); const txt = el.textContent || ''; const m = /base64Key: "([^"]*)"/.exec(txt); return { rows: rows.length, keys, bold, distinctTops: new Set(tops).size, ellipsis: txt.indexOf('…') >= 0, base64KeyLen: m ? m[1].length : -1, nestedList: /list: \\(3\\) \\[/.test(txt) }; })()`;
     const objTip: any = await until(async () => pn(OBJ_TIP), 20000, 400);
     out.steps.hoverObject = objTip ?? { selObj };
-    check('右栏选中对象（n.data）悬停：一行一个键、键加粗', !!objTip && objTip.rows >= 2 && objTip.keys.length === objTip.rows && Number(objTip.bold) >= 600 && objTip.distinctTops === objTip.rows, out.steps.hoverObject);
+    check('右栏选中对象（n.data）悬停：完整显示，没有省略号（长字符串完整、超过 5 个键、嵌套对象展开）', !!objTip && objTip.ellipsis === false && objTip.base64KeyLen === 400 && objTip.nestedList === true, objTip);
+    check('右栏选中对象（n.data）悬停：一行一个键、键加粗', !!objTip && objTip.rows >= 2 && objTip.keys.includes('base64Key') && Number(objTip.bold) >= 600 && objTip.distinctTops === objTip.rows, out.steps.hoverObject);
+    // 2026-12-02 用户：形参 BS 悬停显示的是别处的同名变量。rsaDecrypt 的形参 ciphertext 原名 n，断点所在的消息处理函数里也有 n（事件对象）
+    await pn(`(() => { document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); getSelection().removeAllRanges(); return 1; })()`);
+    await new Promise((r) => setTimeout(r, 400));
+    const selParam = await pn(SELECT_IN('code-recovered', 'ciphertext'));
+    const paramTip: any = await until(async () => { const tt: any = await pn(TIP); return tt && tt.body && !/求值中/.test(tt.body) ? tt : null; }, 20000, 400);
+    out.steps.hoverParam = paramTip ? { line: selParam?.line, body: String(paramTip.body).slice(0, 200) } : { selParam };
+    check('右栏选中没在执行的函数的形参（ciphertext，原名 n）：不拿断点处的同名变量充数，说明原因', !!paramTip && /没在执行/.test(paramTip.body) && /另一个同名变量/.test(paramTip.body) && /右栏里写作 ciphertext/.test(paramTip.body), out.steps.hoverParam);
     await ev(dsid, FE_RESUME);
   } finally {
     save();

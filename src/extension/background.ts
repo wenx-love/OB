@@ -544,7 +544,7 @@ async function handlePanelCommand(
 
       case 'manual-capture-evaluate': {
         const mc = getOrCreateManualCapture(msg.tabId);
-        const result = await mc.evaluateOnFrame({ callFrameId: msg.callFrameId, frameIndex: msg.frameIndex, pauseId: msg.pauseId }, msg.expression);
+        const result = await mc.evaluateOnFrame({ callFrameId: msg.callFrameId, frameIndex: msg.frameIndex, pauseId: msg.pauseId }, msg.expression, { full: msg.full === true });
         const response: PanelCommandResponse = { ok: true, data: result };
         port.postMessage({ type: 'manual-capture-evaluate-response', ...response });
         break;

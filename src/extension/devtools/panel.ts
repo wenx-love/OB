@@ -10,7 +10,7 @@ import { type CandidateDecoder, type DiscoveryResult } from '../../core/decoder-
 import { codeRendered, activeBraces, refreshBraceHighlight, revealLine, foldState, allSelectedPane, paneSelection, paneCodeText, refreshGutterMarks, paneRanges, paneLineAt } from './code-reading.js';
 import { computeCapturePlan } from '../../core/capture-plan.js';
 import { parseCode } from '../../core/parser.js';
-import { splitObjectPreview, objectPreviewLines, type ObjectPreviewParts } from './object-preview.js';
+import { parseStruct, arrayNeedsRows, structLines } from './object-preview.js';
 import './layout.js';
 import type { File as BabelFile } from '@babel/types';
 import type { CaptureTarget, DecoderCapture, RuntimeValue, CaptureEvent } from '../debugger/capture-engine.js';
@@ -1445,22 +1445,41 @@ function constRow(c: { name: string; full: string }): HTMLElement {
  * 2026-12-01 用户：「对象改成一行就一个值，键加粗」。对象预览一行一个「键: 值」，键加粗，值按代码栏配色；
  * 长字符串折行时接着缩进（悬挂缩进），不和下一个键混在一起
  */
-function showObjectRows(el: HTMLElement, p: ObjectPreviewParts): void {
-  const row = (html: string, cls: string): HTMLElement => { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; return d; };
-  const kids: HTMLElement[] = [row(esc((p.head ? p.head + ' ' : '') + '{'), 'obj-brace')];
-  p.entries.forEach((e, i) => {
-    const comma = i < p.entries.length - 1 || p.more ? ',' : '';
-    kids.push(row('<b class="obj-key">' + esc(e.key) + '</b>' + esc(e.sep) + highlightLines([e.value])[0] + comma, 'obj-row'));
-  });
-  if (p.more) kids.push(row('…', 'obj-row'));
-  kids.push(row('}', 'obj-brace'));
-  el.classList.add('obj-rows');
-  el.replaceChildren(...kids);
+/** 一行：depth 层缩进（每层两格）；内容行折行时悬挂缩进两格，括号行与它所属的键对齐 */
+function structRow(html: string, depth: number, brace: boolean): HTMLElement {
+  const d = document.createElement('div');
+  d.className = brace ? 'obj-brace' : 'obj-row';
+  d.style.paddingLeft = (brace ? 2 * depth : 2 * depth + 2) + 'ch';
+  d.style.textIndent = brace ? '0' : '-2ch';
+  d.innerHTML = html;
+  return d;
+}
+/**
+ * 2026-12-02 用户：「悬停在上面时，对象的话能不能显示完整，不用省略号」。完整写法里有嵌套的对象和数组：
+ * 每一层对象都一行一个键（键加粗），数组里有对象或数组时一行一个元素，只有简单值的数组留在一行。
+ * prefix 是这一层开头的「键: 」（HTML），suffix 是结尾的逗号；排不成多行（不是对象、简单数组）返回 false
+ */
+function structRows(text: string, depth: number, prefix: string, suffix: string, out: HTMLElement[]): boolean {
+  const st = parseStruct(text);
+  if (!st || (st.kind === 'array' && !arrayNeedsRows(st))) return false;
+  const [open, close] = st.kind === 'object' ? ['{', '}'] : ['[', ']'];
+  out.push(structRow(prefix + esc((st.head ? st.head + ' ' : '') + open), depth, depth === 0 && prefix === ''));
+  const n = st.kind === 'object' ? st.entries.length : st.items.length;
+  for (let i = 0; i < n; i++) {
+    const comma = i < n - 1 || st.more ? ',' : '';
+    const e = st.kind === 'object' ? st.entries[i] : null;
+    const pre = e ? '<b class="obj-key">' + esc(e.key) + '</b>' + esc(e.sep) : '';
+    const value = e ? e.value : (st as { items: string[] }).items[i];
+    if (!structRows(value, depth + 1, pre, comma, out)) out.push(structRow(pre + highlightLines([value])[0] + comma, depth + 1, false));
+  }
+  if (st.more) out.push(structRow('…', depth + 1, false));
+  out.push(structRow(esc(close) + suffix, depth, true));
+  return true;
 }
 /** 值按代码栏配色显示；对象一行一个键；是函数时（完整的，没被截断）在沙箱里格式化后换成分行的写法 */
 function showCodeValue(el: HTMLElement, text: string, onFormatted?: () => void): void {
-  const obj = splitObjectPreview(text);
-  if (obj) { showObjectRows(el, obj); return; }
+  const rows: HTMLElement[] = [];
+  if (structRows(text, 0, '', '', rows)) { el.classList.add('obj-rows'); el.replaceChildren(...rows); return; }
   const show = (code: string) => { el.innerHTML = highlightLines(code.split('\n')).join('\n'); };
   const isFn = /^(async\s+)?function\b|^class\b|^\(?[\w$,\s]*\)?\s*=>/.test(text) && !text.endsWith('…');
   const hit = isFn ? fnFormatCache.get(text) : undefined;
@@ -1621,6 +1640,12 @@ async function runSelEval(): Promise<void> {
   mine.done = true;
   mine.ok = res.ok;
   mine.text = res.text;
+  // 右栏里的名字是还原后起的（ciphertext），说明里用的是原文的名字（n）：两个都写上，免得对不上
+  if (!res.ok && r.key.startsWith('R|')) {
+    const shown = (paneSelection(codeRecovered)?.text ?? '').trim();
+    const orig = r.req.text.trim();
+    if (shown && shown !== orig && /^[A-Za-z_$][\w$]*$/.test(shown)) mine.text = mine.text.replace('变量 ' + orig + ' ', '变量 ' + orig + '（右栏里写作 ' + shown + '）');
+  }
   mine.fn = res.functionLocation;
   mine.fnSource = (res as any).functionSource;
   // 2026-12-01 用户：在还原后的代码里选中 J.rsaDecrypt 悬停，显示的却是没还原的函数（跳到定义看到的是还原后的）。
@@ -1747,8 +1772,7 @@ function renderSelTip(): void {
     copy.className = 'btn btn-sm';
     copy.textContent = '复制';
     // 对象：复制与看到的一样，一行一个键
-    const objParts = fnSrc ? null : splitObjectPreview(selEval.text);
-    const text = fnSrc ?? (objParts ? objectPreviewLines(objParts) : selEval.text);
+    const text = fnSrc ?? structLines(selEval.text);
     copy.addEventListener('click', () => { void navigator.clipboard.writeText(text).then(() => { copy.textContent = '已复制'; }, () => { copy.textContent = '复制失败'; }); });
     bar.appendChild(copy);
     const fn = selEval.fn;

@@ -31,3 +31,30 @@ describe('对象预览一行一个值（2026-12-01 用户：对象改成一行�
     expect(splitObjectPreview('{a: "unterminated…')).toBeNull();
   });
 });
+
+describe('完整写法里的嵌套对象与数组（2026-12-02 用户：悬停对象显示完整，不用省略号）', () => {
+  it('嵌套对象每层一行一个键；有对象的数组一行一个元素；简单数组留在一行', async () => {
+    const { parseStruct, structLines, arrayNeedsRows } = await import('../src/extension/devtools/object-preview');
+    const text = '{id: "a,b", data: {type: "decrypt", list: (2) [{k: 1}, {k: 2}]}, tags: (3) ["x", "y", "z"]}';
+    expect(structLines(text)).toBe([
+      '{',
+      '  id: "a,b",',
+      '  data: {',
+      '    type: "decrypt",',
+      '    list: (2) [',
+      '      {',
+      '        k: 1',
+      '      },',
+      '      {',
+      '        k: 2',
+      '      }',
+      '    ]',
+      '  },',
+      '  tags: (3) ["x", "y", "z"]',
+      '}',
+    ].join('\n'));
+    const arr = parseStruct('(3) ["x", "y", "z"]')!;
+    expect(arr).toEqual({ kind: 'array', head: '(3)', items: ['"x"', '"y"', '"z"'], more: false });
+    expect(arrayNeedsRows(arr)).toBe(false);
+  });
+});

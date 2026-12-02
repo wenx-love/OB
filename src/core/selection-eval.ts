@@ -112,7 +112,9 @@ export function planSelectionEval(ast: File, source: string, req: SelectionReque
   const ids: NodePath<t.Identifier>[] = [];
   let usesThis = false;
   const visit = (q: NodePath) => {
-    if (q.isIdentifier() && (q as any).isReferencedIdentifier()) ids.push(q as NodePath<t.Identifier>);
+    // 2026-12-02 用户：选中 function aY(BS, BH) 里的形参 BS 悬停，显示的却是断点处另一个同名的 BS。
+    // 选中的就是声明处的名字（形参、var 的名字、函数名）时，按它自己的绑定检查，与选中函数体里的 BS 同一判定
+    if (q.isIdentifier() && ((q as any).isReferencedIdentifier() || (q === p && (q as any).isBindingIdentifier()))) ids.push(q as NodePath<t.Identifier>);
     if (q.isThisExpression() || q.isIdentifier({ name: 'arguments' })) usesThis = true;
   };
   visit(p);
@@ -139,7 +141,7 @@ export function planSelectionEval(ast: File, source: string, req: SelectionReque
     const S = scopeAt(ast, f.offset);
     if (!S) continue;
     const bad = outer.find((q) => S.scope.getBinding(q.node.name) !== q.scope.getBinding(q.node.name));
-    if (bad) { lastWhy = '变量 ' + bad.node.name + ' 在暂停的帧里看不到（它属于此刻没在执行的函数，或被同名变量遮蔽）'; continue; }
+    if (bad) { lastWhy = invisibleWhy(bad, S, f.offset); continue; }
     const frameFn = S.isFunction() ? S : S.getFunctionParent();
     if (usesThis && (exprFn ? exprFn.node : null) !== (frameFn ? frameFn.node : null)) { lastWhy = '用到了 this / arguments，只能在它所在的函数正暂停时求值'; continue; }
     return { ok: true, start, end, frameIndex: f.index, ...substitute(source, start, end, decoded) };
@@ -147,6 +149,39 @@ export function planSelectionEval(ast: File, source: string, req: SelectionReque
   if (allGlobal && frames.length > 0) return { ok: true, start, end, frameIndex: frames[0].index, ...substitute(source, start, end, decoded) };
   if (!frames.some((f) => f.offset !== null)) return { ok: false, reason: '暂停的调用栈里没有这个脚本的帧（断点停在别的脚本里）' };
   return { ok: false, reason: lastWhy || '暂停的帧里看不到这段代码用到的变量' };
+}
+
+/** 函数的名字：函数声明或表达式自己的名字、赋给的变量名或属性名 */
+function fnName(fp: NodePath | null): string {
+  if (!fp) return '顶层代码';
+  const n: any = fp.node;
+  if (n.id && t.isIdentifier(n.id)) return n.id.name;
+  const par: any = fp.parentPath?.node;
+  if (t.isVariableDeclarator(par) && t.isIdentifier(par.id)) return par.id.name;
+  if ((t.isObjectProperty(par) || t.isObjectMethod(n)) && t.isIdentifier((par ?? n).key)) return ((par ?? n).key as t.Identifier).name;
+  if (t.isAssignmentExpression(par) && t.isIdentifier(par.left)) return par.left.name;
+  return '匿名函数';
+}
+
+/**
+ * 变量在暂停的帧里看不到的原因（2026-12-02 用户：「明明都是 BS 为什么那个就没有值，而且我在源代码面板看过都有值的」）：
+ * 它属于此刻没在执行的函数时，说明是谁的什么、断点停在哪；断点处另有同名变量时说明 DevTools 悬停显示的是那一个
+ */
+function invisibleWhy(q: NodePath<t.Identifier>, S: NodePath, offset: number): string {
+  const name = q.node.name;
+  const b = q.scope.getBinding(name);
+  const head = '变量 ' + name + ' 在暂停的帧里看不到';
+  if (!b) return head;
+  const owner = b.scope.path;
+  const ownerFn = owner.isFunction() ? owner : owner.getFunctionParent();
+  const ownerName = fnName(ownerFn);
+  const kind = b.kind === 'param' ? '参数' : b.kind === 'hoisted' ? '函数' : '局部变量';
+  const pausedFn = fnName(S.isFunction() ? S : S.getFunctionParent());
+  const other = S.scope.getBinding(name) ? '；断点处能看到的 ' + name + ' 是另一个同名变量（Sources 面板悬停显示的是它）' : '';
+  const ob = owner.node as any;
+  const running = ob.start != null && ob.end != null && offset >= ob.start && offset < ob.end;
+  if (running) return head + '：它是 ' + ownerName + ' 的' + kind + '，被断点处的同名变量遮蔽' + other;
+  return head + '：它是 ' + ownerName + ' 的' + kind + '，' + ownerName + ' 此刻没在执行（断点停在 ' + pausedFn + ' 里），没有值' + other + '。要看它的值，在 ' + ownerName + ' 里下断点';
 }
 
 /** 原文 [start, end) 里已解码的调用换成值（只取最外层、不重叠的） */

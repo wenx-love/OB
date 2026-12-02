@@ -11,6 +11,11 @@ export interface RuntimeValue {
   truncated?: boolean;
   /** 2026-12-01：数组、对象的内容预览（V8 的 ObjectPreview 拼成的文字，例如 (7) ["0", "2", …]、{url: "/a", …}；不调用 getter） */
   preview?: string;
+  /**
+   * 2026-12-02 用户：「悬停在上面时，对象的话能不能显示完整，不用省略号」。只在悬停求值时给：按对象自己的属性拼出的完整写法
+   * （字符串不截断、嵌套对象与数组展开；不调用 getter），格式与 preview 相同
+   */
+  full?: string;
 }
 
 export interface CaptureTarget {

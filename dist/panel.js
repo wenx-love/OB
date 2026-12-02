@@ -1116,10 +1116,44 @@ function splitObjectPreview(text) {
   if (entries.length === 0) return null;
   return { head: m[1] ?? "", entries, more };
 }
-function objectPreviewLines(p) {
-  const rows = p.entries.map((e, i) => "  " + e.key + e.sep + e.value + (i < p.entries.length - 1 || p.more ? "," : ""));
-  if (p.more) rows.push("  …");
-  return (p.head ? p.head + " " : "") + "{\n" + rows.join("\n") + "\n}";
+function splitArrayPreview(text) {
+  const m = /^(?:\((\d+)\) )?\[/.exec(text);
+  if (!m || !text.endsWith("]")) return null;
+  const inner = text.slice(m[0].length, -1);
+  if (!inner.trim()) return null;
+  const parts = splitTop(inner);
+  if (!parts) return null;
+  const items = [];
+  let more = false;
+  for (const raw of parts) {
+    const p = raw.trim();
+    if (p === "…") {
+      more = true;
+      continue;
+    }
+    if (!p) return null;
+    items.push(p);
+  }
+  return { head: m[1] ? "(" + m[1] + ")" : "", items, more };
+}
+function parseStruct(text) {
+  const o = splitObjectPreview(text);
+  if (o) return { kind: "object", ...o };
+  const a = splitArrayPreview(text);
+  return a ? { kind: "array", ...a } : null;
+}
+function arrayNeedsRows(s) {
+  return s.kind === "array" && s.items.some((x) => parseStruct(x) !== null);
+}
+function structLines(text, indent = "") {
+  const s = parseStruct(text);
+  if (!s || s.kind === "array" && !arrayNeedsRows(s)) return text;
+  const inner = indent + "  ";
+  const vals = s.kind === "object" ? s.entries.map((e) => e.key + e.sep + structLines(e.value, inner)) : s.items.map((x) => structLines(x, inner));
+  if (s.more) vals.push("…");
+  const head = s.head ? s.head + " " : "";
+  const [open, close] = s.kind === "object" ? ["{", "}"] : ["[", "]"];
+  return head + open + "\n" + vals.map((v) => inner + v).join(",\n") + "\n" + indent + close;
 }
 function startDrag(start, opts) {
   const shield = document.createElement("div");
@@ -3141,7 +3175,7 @@ function planSelectionEval(ast, source, req, frames, decoded) {
   const ids = [];
   let usesThis = false;
   const visit = (q) => {
-    if (q.isIdentifier() && q.isReferencedIdentifier()) ids.push(q);
+    if (q.isIdentifier() && (q.isReferencedIdentifier() || q === p && q.isBindingIdentifier())) ids.push(q);
     if (q.isThisExpression() || q.isIdentifier({ name: "arguments" })) usesThis = true;
   };
   visit(p);
@@ -3171,7 +3205,7 @@ function planSelectionEval(ast, source, req, frames, decoded) {
     if (!S) continue;
     const bad = outer.find((q) => S.scope.getBinding(q.node.name) !== q.scope.getBinding(q.node.name));
     if (bad) {
-      lastWhy = "变量 " + bad.node.name + " 在暂停的帧里看不到（它属于此刻没在执行的函数，或被同名变量遮蔽）";
+      lastWhy = invisibleWhy(bad, S, f.offset);
       continue;
     }
     const frameFn = S.isFunction() ? S : S.getFunctionParent();
@@ -3184,6 +3218,32 @@ function planSelectionEval(ast, source, req, frames, decoded) {
   if (allGlobal && frames.length > 0) return { ok: true, start, end, frameIndex: frames[0].index, ...substitute(source, start, end, decoded) };
   if (!frames.some((f) => f.offset !== null)) return { ok: false, reason: "暂停的调用栈里没有这个脚本的帧（断点停在别的脚本里）" };
   return { ok: false, reason: lastWhy || "暂停的帧里看不到这段代码用到的变量" };
+}
+function fnName(fp) {
+  if (!fp) return "顶层代码";
+  const n = fp.node;
+  if (n.id && libExports.isIdentifier(n.id)) return n.id.name;
+  const par = fp.parentPath?.node;
+  if (libExports.isVariableDeclarator(par) && libExports.isIdentifier(par.id)) return par.id.name;
+  if ((libExports.isObjectProperty(par) || libExports.isObjectMethod(n)) && libExports.isIdentifier((par ?? n).key)) return (par ?? n).key.name;
+  if (libExports.isAssignmentExpression(par) && libExports.isIdentifier(par.left)) return par.left.name;
+  return "匿名函数";
+}
+function invisibleWhy(q, S, offset) {
+  const name = q.node.name;
+  const b = q.scope.getBinding(name);
+  const head = "变量 " + name + " 在暂停的帧里看不到";
+  if (!b) return head;
+  const owner = b.scope.path;
+  const ownerFn = owner.isFunction() ? owner : owner.getFunctionParent();
+  const ownerName = fnName(ownerFn);
+  const kind = b.kind === "param" ? "参数" : b.kind === "hoisted" ? "函数" : "局部变量";
+  const pausedFn = fnName(S.isFunction() ? S : S.getFunctionParent());
+  const other = S.scope.getBinding(name) ? "；断点处能看到的 " + name + " 是另一个同名变量（Sources 面板悬停显示的是它）" : "";
+  const ob = owner.node;
+  const running = ob.start != null && ob.end != null && offset >= ob.start && offset < ob.end;
+  if (running) return head + "：它是 " + ownerName + " 的" + kind + "，被断点处的同名变量遮蔽" + other;
+  return head + "：它是 " + ownerName + " 的" + kind + "，" + ownerName + " 此刻没在执行（断点停在 " + pausedFn + " 里），没有值" + other + "。要看它的值，在 " + ownerName + " 里下断点";
 }
 function substitute(source, start, end, decoded) {
   const inside = decoded.filter((d) => d.start >= start && d.end <= end).sort((a, b) => a.start - b.start || b.end - a.end);
@@ -3338,8 +3398,8 @@ function initManualPanel(ctx) {
     pending = null;
     p.resolve(msg);
   }
-  async function evalInFrame(frame, expression) {
-    const r = await request({ type: "manual-capture-evaluate", frameIndex: frame.index, pauseId: frame.pauseId, expression }, "manual-capture-evaluate-response");
+  async function evalInFrame(frame, expression, full = false) {
+    const r = await request({ type: "manual-capture-evaluate", frameIndex: frame.index, pauseId: frame.pauseId, expression, ...full ? { full: true } : {} }, "manual-capture-evaluate-response");
     return r && r.data || { success: false, error: "Background 没有返回结果" };
   }
   async function probeBinding(frame, script, probeExpr) {
@@ -4386,8 +4446,8 @@ function initManualPanel(ctx) {
     const frame = fr.find((f) => f.index === plan.frameIndex);
     if (!frame) return null;
     const where = "帧 #" + frame.index + " " + (frame.functionName || "(匿名函数)");
-    const r = await evalInFrame(frame, plan.expression);
-    if (r.success) return { ok: true, text: fmt(r.result), frame: where, ...r.functionLocation ? { functionLocation: r.functionLocation } : {}, ...r.functionSource ? { functionSource: r.functionSource } : {} };
+    const r = await evalInFrame(frame, plan.expression, true);
+    if (r.success) return { ok: true, text: r.result?.full ?? fmt(r.result), frame: where, ...r.functionLocation ? { functionLocation: r.functionLocation } : {}, ...r.functionSource ? { functionSource: r.functionSource } : {} };
     if (r.sideEffectBlocked) return { ok: false, text: "这段代码可能有副作用，V8 拒绝了只读求值（插件不会为了看值去执行有副作用的代码）", frame: where };
     if (r.stalePause) return { ok: false, text: "暂停已经变了，请重新选中" };
     return { ok: false, text: "求值出错：" + (r.error ?? "未知错误"), frame: where };
@@ -6428,27 +6488,36 @@ function constRow(c) {
   d.appendChild(val);
   return d;
 }
-function showObjectRows(el, p) {
-  const row = (html, cls) => {
-    const d = document.createElement("div");
-    d.className = cls;
-    d.innerHTML = html;
-    return d;
-  };
-  const kids = [row(esc((p.head ? p.head + " " : "") + "{"), "obj-brace")];
-  p.entries.forEach((e, i) => {
-    const comma = i < p.entries.length - 1 || p.more ? "," : "";
-    kids.push(row('<b class="obj-key">' + esc(e.key) + "</b>" + esc(e.sep) + highlightLines([e.value])[0] + comma, "obj-row"));
-  });
-  if (p.more) kids.push(row("…", "obj-row"));
-  kids.push(row("}", "obj-brace"));
-  el.classList.add("obj-rows");
-  el.replaceChildren(...kids);
+function structRow(html, depth, brace) {
+  const d = document.createElement("div");
+  d.className = brace ? "obj-brace" : "obj-row";
+  d.style.paddingLeft = (brace ? 2 * depth : 2 * depth + 2) + "ch";
+  d.style.textIndent = brace ? "0" : "-2ch";
+  d.innerHTML = html;
+  return d;
+}
+function structRows(text, depth, prefix, suffix, out) {
+  const st = parseStruct(text);
+  if (!st || st.kind === "array" && !arrayNeedsRows(st)) return false;
+  const [open, close] = st.kind === "object" ? ["{", "}"] : ["[", "]"];
+  out.push(structRow(prefix + esc((st.head ? st.head + " " : "") + open), depth, depth === 0 && prefix === ""));
+  const n = st.kind === "object" ? st.entries.length : st.items.length;
+  for (let i = 0; i < n; i++) {
+    const comma = i < n - 1 || st.more ? "," : "";
+    const e = st.kind === "object" ? st.entries[i] : null;
+    const pre = e ? '<b class="obj-key">' + esc(e.key) + "</b>" + esc(e.sep) : "";
+    const value = e ? e.value : st.items[i];
+    if (!structRows(value, depth + 1, pre, comma, out)) out.push(structRow(pre + highlightLines([value])[0] + comma, depth + 1, false));
+  }
+  if (st.more) out.push(structRow("…", depth + 1, false));
+  out.push(structRow(esc(close) + suffix, depth, true));
+  return true;
 }
 function showCodeValue(el, text, onFormatted) {
-  const obj = splitObjectPreview(text);
-  if (obj) {
-    showObjectRows(el, obj);
+  const rows = [];
+  if (structRows(text, 0, "", "", rows)) {
+    el.classList.add("obj-rows");
+    el.replaceChildren(...rows);
     return;
   }
   const show2 = (code) => {
@@ -6614,6 +6683,11 @@ async function runSelEval() {
   mine.done = true;
   mine.ok = res.ok;
   mine.text = res.text;
+  if (!res.ok && r.key.startsWith("R|")) {
+    const shown = (paneSelection(codeRecovered)?.text ?? "").trim();
+    const orig = r.req.text.trim();
+    if (shown && shown !== orig && /^[A-Za-z_$][\w$]*$/.test(shown)) mine.text = mine.text.replace("变量 " + orig + " ", "变量 " + orig + "（右栏里写作 " + shown + "）");
+  }
   mine.fn = res.functionLocation;
   mine.fnSource = res.functionSource;
   if (r.key.startsWith("R|") && mine.fn && mine.fnSource) {
@@ -6737,8 +6811,7 @@ function renderSelTip() {
     const copy = document.createElement("button");
     copy.className = "btn btn-sm";
     copy.textContent = "复制";
-    const objParts = fnSrc ? null : splitObjectPreview(selEval.text);
-    const text = fnSrc ?? (objParts ? objectPreviewLines(objParts) : selEval.text);
+    const text = fnSrc ?? structLines(selEval.text);
     copy.addEventListener("click", () => {
       void navigator.clipboard.writeText(text).then(() => {
         copy.textContent = "已复制";

@@ -252,8 +252,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   }
 
   // 带上帧所属的暂停编号：用户已经继续执行或停到了下一处断点时，后台拒绝，不会在另一次暂停的同序号帧里求值
-  async function evalInFrame(frame: ManualFrameInfo, expression: string): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string }> {
-    const r = await request({ type: 'manual-capture-evaluate', frameIndex: frame.index, pauseId: frame.pauseId, expression }, 'manual-capture-evaluate-response');
+  async function evalInFrame(frame: ManualFrameInfo, expression: string, full = false): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string }> {
+    const r = await request({ type: 'manual-capture-evaluate', frameIndex: frame.index, pauseId: frame.pauseId, expression, ...(full ? { full: true } : {}) }, 'manual-capture-evaluate-response');
     return (r && r.data) || { success: false, error: 'Background 没有返回结果' };
   }
 
@@ -1353,9 +1353,10 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const frame = fr.find((f) => f.index === plan.frameIndex);
     if (!frame) return null;
     const where = '帧 #' + frame.index + ' ' + (frame.functionName || '(匿名函数)');
-    const r = await evalInFrame(frame, plan.expression);
+    // 2026-12-02 用户：悬停时对象显示完整、不用省略号（full：按对象自己的属性拼出完整写法）
+    const r = await evalInFrame(frame, plan.expression, true);
     // 函数：带上定义位置，面板给出「跳到定义」
-    if (r.success) return { ok: true, text: fmt(r.result), frame: where, ...(r.functionLocation ? { functionLocation: r.functionLocation } : {}), ...(r.functionSource ? { functionSource: r.functionSource } : {}) };
+    if (r.success) return { ok: true, text: r.result?.full ?? fmt(r.result), frame: where, ...(r.functionLocation ? { functionLocation: r.functionLocation } : {}), ...(r.functionSource ? { functionSource: r.functionSource } : {}) };
     if (r.sideEffectBlocked) return { ok: false, text: '这段代码可能有副作用，V8 拒绝了只读求值（插件不会为了看值去执行有副作用的代码）', frame: where };
     if ((r as any).stalePause) return { ok: false, text: '暂停已经变了，请重新选中' };
     return { ok: false, text: '求值出错：' + (r.error ?? '未知错误'), frame: where };
