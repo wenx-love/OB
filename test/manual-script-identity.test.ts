@@ -4,7 +4,7 @@ import { validateCaptures, type ValidationScript } from '../src/core/capture-val
 import { dryRunReplacements } from '../src/core/replacement-dryrun.js';
 import { applyVerifiedReplacements } from '../src/core/verified-replacer.js';
 import { planManualCapture, buildManualCapture, MANUAL_SEQ_BASE } from '../src/core/manual-capture-convert.js';
-import type { DecoderCapture } from '../src/extension/debugger/capture-engine.js';
+import type { DecoderCapture } from '../src/extension/debugger/capture-types.js';
 
 // Phase 4.6：手动记录的脚本身份。页面刷新后旧记录失效、相同 URL 和相同源码但 scriptId 不同、同一 scriptId 的源码变化后，
 // 旧记录或旧候选都必须被拒绝，源码保持原样；断言的是完整源码和拒绝原因，不只是没有抛异常。

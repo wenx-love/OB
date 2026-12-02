@@ -4,7 +4,7 @@
  * 只读取用户自己的暂停：调用栈、作用域，并在指定帧里对调用点求值，
  * 把结果转成 DecoderCapture 交给现有的 Phase 3.2 验证和 Phase 4 位置级替换。
  * 不设置断点，不 resume，不 step，不切换面板；页面传来的值一律只用 textContent 渲染。
- * 求值记录单独存放，不写进自动捕获的 capTable；能不能替换完全由验证层决定。
+ * 求值记录单独存放；能不能替换完全由验证层决定。
  */
 import { computeCapturePlan, type CdpPosition } from '../../core/capture-plan.js';
 import { parseCode } from '../../core/parser.js';
@@ -18,7 +18,7 @@ import { listEvalDecoderCalls, type EvalArgEvidence } from '../../core/eval-anno
 import { resolvePauseBindings, informative, structuralNamesAt, pausedFunctionRange, type PauseValue, type ResolvedPauseValue, type StructuralItem } from '../../core/semantic-names.js';
 import { routeReport, decideRoute, decides } from '../../core/branch-route.js';
 import { planSelectionEval, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
-import type { DecoderCapture, RuntimeValue } from '../debugger/capture-engine.js';
+import type { DecoderCapture, RuntimeValue } from '../debugger/capture-types.js';
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo } from '../debugger/manual-capture.js';
 import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js';
 
@@ -50,7 +50,6 @@ export interface ManualPanelContext {
   isRetired(scriptId: string): boolean;
   getMinConfidence(): 'high' | 'medium';
   log(level: 'info' | 'warn' | 'error', message: string): void;
-  onCapturesChanged(): void;
   /** M 行：手动记录加入后，对当前选中的脚本做一次与「应用已验证替换」相同的验证、预检和应用，返回结果说明 */
   autoApply?(): Promise<string>;
   /** 2026-12-01 政采云：断点停在动态执行的脚本（没有地址）里时，把它加进文件列表并选中（应用解码值之前调用） */
@@ -82,8 +81,6 @@ export interface ManualPanel {
   onPaused(info: DebuggerPausedInfo): void;
   onResumed(): void;
   onPageReset(): void;
-  onModeChanged(mode: 'auto' | 'manual'): void;
-  syncMode(captureActive: boolean): void;
   onRecord(record: ManualCaptureRecord): void;
   getCaptures(): DecoderCapture[];
   /** 某个脚本的静态分析刚完成：若断点正停在它里面、当时因为没有分析结果没能解码，现在补上 */
@@ -117,16 +114,12 @@ interface PendingRequest {
   resolve: (m: any) => void;
 }
 
-type PanelMode = 'auto' | 'manual';
-
 function noopPanel(): ManualPanel {
   return {
     handleResponse() {},
     onPaused() {},
     onResumed() {},
     onPageReset() {},
-    onModeChanged() {},
-    syncMode() {},
     onRecord() {},
     getCaptures: () => [],
     onScriptAnalyzed() {},
@@ -165,7 +158,6 @@ function lineStartsOf(text: string): number[] {
 }
 export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   const section = document.getElementById('man-section');
-  const modeSel = document.getElementById('man-mode') as HTMLSelectElement | null;
   const stateEl = document.getElementById('man-state') as HTMLSpanElement | null;
   const btnRefresh = document.getElementById('btn-man-refresh') as HTMLButtonElement | null;
   const btnClear = document.getElementById('btn-man-clear') as HTMLButtonElement | null;
@@ -183,12 +175,10 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   const resultEl = document.getElementById('man-result') as HTMLDivElement | null;
   const recordsEl = document.getElementById('man-records') as HTMLDivElement | null;
   // 2026-11-29 用户要求去掉手动断点页顶上那一栏：状态标签（工具栏里已有）和「清空记录」不再有，自动解码开关移到设置页
-  if (!section || !modeSel || !btnRefresh || !frameSel || !btnScopes || !callSiteSel || !btnEval || !infoEl || !scopesEl || !resultEl || !recordsEl) {
+  if (!section || !btnRefresh || !frameSel || !btnScopes || !callSiteSel || !btnEval || !infoEl || !scopesEl || !resultEl || !recordsEl) {
     return noopPanel();
   }
 
-  let mode: PanelMode = 'manual';
-  let lastActive = false;
   let paused = false;
   let busy = false;
   let frames: ManualFrameInfo[] = [];
@@ -362,7 +352,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const min = ctx.getMinConfidence();
     const cands = res.candidates.filter((c) => !!c.name && (c.confidence === 'high' || (min === 'medium' && c.confidence === 'medium')));
     if (cands.length === 0) {
-      setInfo('该脚本没有满足当前门槛（' + min + '）的候选解码函数。门槛在 Capture 面板里切换，默认 high。');
+      setInfo('该脚本没有满足当前门槛（' + min + '）的候选解码函数。门槛在设置 → 手动断点里切换，默认只用高可信度。');
       updateControls();
       return;
     }
@@ -477,7 +467,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       choices = [];
       void renderFrames();
       if (quiet) {
-        setInfo(mode === 'auto' ? '自动捕获模式下不读取暂停调用栈。' : '收到暂停，但没有保存到调用栈：' + errText(e));
+        setInfo('收到暂停，但没有保存到调用栈：' + errText(e));
       } else {
         setResult('读取调用栈失败：' + errText(e));
       }
@@ -551,7 +541,6 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     updateControls();
     try {
       const r = await evalChoice(pc.frame, pc.script, choice);
-      ctx.onCapturesChanged();
       setResult([
         r.line,
         r.ok ? '已加入验证（手动求值，只算 1 次观测）。这是在暂停时重新执行一次调用，不是读取原调用当时的返回值；能否替换由验证和替换前检查决定。' : '未加入验证。',
@@ -896,7 +885,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
    * 只是继续执行、没有新的暂停，就把已取得的值应用到右栏。
    */
   async function autoAnalyze(gen: number): Promise<void> {
-    if (autoRunning || busy || mode !== 'manual' || (autoBox && !autoBox.checked)) return;
+    if (autoRunning || busy || (autoBox && !autoBox.checked)) return;
     const pc = pausedContextQuiet();
     if (!pc) return;
     const live = (): boolean => gen === pauseGen && paused;
@@ -1065,8 +1054,6 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       }
       if (pvLine) evLines = [...evLines, '', pvLine];
       const tSandbox = performance.now();
-      ctx.onCapturesChanged();
-      const tNotify = performance.now();
       const got = ok + depOk + restOk + sbOk;
       // 被打断时 paused 仍为 true，说明已经停在了下一处断点：那一轮分析会把这里取得的值一起应用
       const superseded = cut && paused;
@@ -1078,7 +1065,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         try { brLines = await recordBranches(pc.frame, pc.script); } catch { brLines = []; }
       }
       const tApplied = performance.now();
-      ctx.log('info', '自动分析耗时' + (cut ? '（被打断）' : '') + '：当前函数 ' + Math.round(tTargets - t0) + 'ms，对象映射 ' + Math.round(tDeps - tTargets) + 'ms，其他位置 ' + Math.round(tRest - tDeps) + 'ms，沙箱 ' + Math.round(tSandbox - tRest) + 'ms，通知 ' + Math.round(tNotify - tSandbox) + 'ms，验证与应用 ' + Math.round(tApplied - tNotify) + 'ms');
+      ctx.log('info', '自动分析耗时' + (cut ? '（被打断）' : '') + '：当前函数 ' + Math.round(tTargets - t0) + 'ms，对象映射 ' + Math.round(tDeps - tTargets) + 'ms，其他位置 ' + Math.round(tRest - tDeps) + 'ms，沙箱 ' + Math.round(tSandbox - tRest) + 'ms，验证与应用 ' + Math.round(tApplied - tSandbox) + 'ms');
       if (superseded) {
         ctx.log('info', '页面停在了下一处断点，上一处断点的分析提前结束（已取得 ' + got + ' 个值，随新断点的分析一起应用）');
         setResult('上一处断点的分析提前结束：页面已经停在下一处断点，已取得的 ' + got + ' 个值会随新断点的分析一起应用。正在分析新的断点…');
@@ -1264,7 +1251,6 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         lines.push(r.line);
         setResult('正在求值 ' + lines.length + ' / ' + targets.length + ' …');
       }
-      ctx.onCapturesChanged();
       setResult(['暂停所在函数里的 ' + targets.length + ' 个调用点：' + ok + ' 个已加入验证（每个只算 1 次观测），' + (targets.length - ok) + ' 个没有。', ...lines].join(NL));
     } catch (e: any) {
       setResult(['❌ 求值出错：' + errText(e), ...lines].join(NL));
@@ -1273,11 +1259,6 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       updateControls();
       void drive(); // 求值期间停到了新的断点：现在补上自动分析
     }
-  }
-
-  function applyMode(next: PanelMode): void {
-    mode = next;
-    modeSel!.value = next;
   }
 
   /**
@@ -1297,9 +1278,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         if (gen !== pauseGen) continue;
         doneGen = gen;
         if (rerunPending) { doneGen = -1; continue; }
-        // 分析（含自动应用、右栏刷新）完成后再跳转，避免右栏重绘把标记冲掉。
-        // 只在手动断点模式下跳转：自动捕获时引擎每次命中都会短暂暂停，不应让两栏跟着跳
-        if (paused && mode === 'manual' && frames.length > 0) ctx.revealPause?.(frames[0]);
+        // 分析（含自动应用、右栏刷新）完成后再跳转，避免右栏重绘把标记冲掉
+        if (paused && frames.length > 0) ctx.revealPause?.(frames[0]);
       }
     } catch (e: any) {
       ctx.log('error', '断点处的自动分析出错：' + errText(e));
@@ -1407,19 +1387,12 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     astCache.clear();
     siteCache.clear();
     onResumed();
-    ctx.onCapturesChanged();
   }
 
   function onRecord(record: ManualCaptureRecord): void {
     records.unshift(record);
     if (records.length > MAX_RECORDS_KEPT) records.length = MAX_RECORDS_KEPT;
     renderRecords();
-  }
-
-  function syncMode(active: boolean): void {
-    if (active === lastActive) return;
-    lastActive = active;
-    applyMode(active ? 'auto' : 'manual');
   }
 
   btnRefresh.addEventListener('click', () => { void refresh(false); });
@@ -1438,25 +1411,17 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     renderRecords();
     setResult('');
     ctx.getPort()?.postMessage({ type: 'manual-capture-clear', tabId: ctx.tabId });
-    ctx.onCapturesChanged();
   }
   btnClear?.addEventListener('click', clearRecords);
-  modeSel.addEventListener('change', () => {
-    const next: PanelMode = modeSel!.value === 'auto' ? 'auto' : 'manual';
-    ctx.getPort()?.postMessage({ type: 'capture-set-mode', tabId: ctx.tabId, mode: next });
-  });
 
   renderState();
   updateControls();
-  ctx.getPort()?.postMessage({ type: 'capture-get-mode', tabId: ctx.tabId });
 
   return {
     handleResponse,
     onPaused,
     onResumed,
     onPageReset,
-    onModeChanged: applyMode,
-    syncMode,
     onRecord,
     getCaptures: () => Array.from(table.values()),
     onScriptAnalyzed,

@@ -3,7 +3,7 @@
  * 面板上的 verified / unstable / failed / insufficient / pending 数量全部来自 Phase 3.2 验证结果（validateCaptures），
  * 不使用 Phase 3.1 引擎 getStability() 的 unstable 数量。统计单位是验证组（脚本 + 函数 + 参数），不是捕获记录条数。
  */
-import type { DecoderCapture } from '../extension/debugger/capture-engine.js';
+import type { DecoderCapture } from '../extension/debugger/capture-types.js';
 import { validateCaptures, type ValidationOptions, type ValidationReport, type ValidationScript, type ValidationStatus } from './capture-validation.js';
 
 export interface ValidationStats {

@@ -11,8 +11,8 @@
  * 4. 执行恢复或页面重置后立即丢弃保存的调用栈，绝不使用失效的 callFrameId
  */
 
-import type { CaptureTransport } from './capture-engine.js';
-import type { RuntimeValue } from './capture-engine.js';
+import type { CaptureTransport } from './capture-types.js';
+import type { RuntimeValue } from './capture-types.js';
 
 const NOT_PAUSED = '当前没有处于暂停状态的调用栈（未收到用户断点暂停，或执行已恢复）';
 /** 请求指明的暂停已经结束（继续执行了，或已经停在下一处断点）：按帧序号会取到另一次暂停的帧，所以拒绝 */

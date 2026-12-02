@@ -4,7 +4,7 @@ import { validateCaptures, type ValidationScript } from '../src/core/capture-val
 import { dryRunReplacements } from '../src/core/replacement-dryrun.js';
 import { applyVerifiedReplacements } from '../src/core/verified-replacer.js';
 import { planManualCapture, buildManualCapture, MANUAL_SEQ_BASE } from '../src/core/manual-capture-convert.js';
-import type { DecoderCapture } from '../src/extension/debugger/capture-engine.js';
+import type { DecoderCapture } from '../src/extension/debugger/capture-types.js';
 import { drive } from './helpers/capture-driver.js';
 
 // Phase 4.6：手动断点（Phase 4.5）产生的记录与自动捕获记录合并后，仍然完整经过 validateCaptures → dryRun → applyVerified。

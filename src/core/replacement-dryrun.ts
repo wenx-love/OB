@@ -21,7 +21,7 @@ import type { NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import type { File } from '@babel/types';
 import type { CdpPosition } from './capture-plan.js';
-import type { RuntimeValue } from '../extension/debugger/capture-engine.js';
+import type { RuntimeValue } from '../extension/debugger/capture-types.js';
 import { findCallPathsAt, findFunctionPathsByEntry } from './ast-locate.js';
 import { analyzeFunctionFeatures } from './function-features.js';
 import { fmtValue, getScriptAst, type GroupValidation, type ValidationReason, type ValidationReport, type ValidationScript, type ValidationStatus } from './capture-validation.js';

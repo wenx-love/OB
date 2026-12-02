@@ -8,14 +8,11 @@
  */
 import { type CandidateDecoder, type DiscoveryResult } from '../../core/decoder-discovery.js';
 import { codeRendered, activeBraces, refreshBraceHighlight, revealLine, foldState, allSelectedPane, paneSelection, paneCodeText, refreshGutterMarks, paneRanges, paneLineAt } from './code-reading.js';
-import { computeCapturePlan } from '../../core/capture-plan.js';
 import { parseCode } from '../../core/parser.js';
 import { parseStruct, arrayNeedsRows, structLines } from './object-preview.js';
 import './layout.js';
-import type { File as BabelFile } from '@babel/types';
-import type { CaptureTarget, DecoderCapture, RuntimeValue, CaptureEvent } from '../debugger/capture-engine.js';
-import { validateCaptures, type GroupValidation, type ValidationScript, type ValidationStatus } from '../../core/capture-validation.js';
-import { computeValidationStats } from '../../core/validation-stats.js';
+import type { DecoderCapture } from '../debugger/capture-types.js';
+import { validateCaptures, type ValidationScript } from '../../core/capture-validation.js';
 import { dryRunReplacements } from '../../core/replacement-dryrun.js';
 import type { RestoredView } from '../../core/restored-view.js';
 import { initManualPanel, type ManualPanel } from './manual-panel.js';
@@ -27,7 +24,6 @@ import type { LoadStability } from '../../core/restored-view.js';
 import { mapRange } from '../../core/pos-map.js';
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
-import { makeScope, type ScopeSummary } from '../debugger/capture-scope.js';
 
 interface Script {
   url: string;
@@ -50,7 +46,7 @@ const candidateScript = new WeakMap<CandidateDecoder, DiscoveredScript>();
 
 // Phase 4.7 性能修复：静态分析在 Worker 里执行，面板主线程只做记账与渲染。
 // 分析函数本身未变（同一个 discoverDecoders），只是换了执行线程。
-// 任务 A：每个 scriptId 最近一次分析任务（请求编号、源码版本、状态、耗时），供捕获目标与验收脚本关联
+// 每个 scriptId 最近一次分析任务（请求编号、源码版本、状态、耗时），说明「分析还没完成」时给出当前状态
 const latestAnalysisTask = new Map<string, AnalysisTaskInfo>();
 const analysisClient = new DecoderAnalysisClient({
   onWorkerUnavailable: (reason) => {
@@ -426,8 +422,6 @@ function selectScript(script: Script, li?: HTMLElement): void {
   activeScript = script;
   prioritizeActiveAnalysis();
   saveScriptsToCache();
-  // 捕获进行中切换脚本只切换预览，捕获目标保持不变（标签会提示当前预览的是其他脚本）
-  renderCaptureTarget();
 
   // 侧栏高亮
   for (const el of scriptListEl.children) {
@@ -491,11 +485,6 @@ async function clearSiteCache(): Promise<string> {
   // 这次会话里取得的值与证据
   clearSemanticEvidence();
   evalEvidenceByUrl.clear();
-  capTable.clear();
-  capExpanded.clear();
-  capStabilityFull = [];
-  capDryrunEl.hidden = true;
-  rtPort?.postMessage({ type: 'capture-clear', tabId: inspectedTabId });
   manualPanel?.clearRecords();
   // 还原结果：脚本本身（页面当前加载的）保留，右栏回到未还原
   for (const s of scripts) {
@@ -504,7 +493,6 @@ async function clearSiteCache(): Promise<string> {
   }
   userPicked = false;
   if (activeScript) selectScript(activeScript);
-  scheduleCapRender();
   rtLog('info', '已清理 ' + origin + ' 的插件缓存');
   return '已清理 ' + origin + ' 的插件缓存：保存的脚本与还原结果、上次选中的文件，以及这次取得的解码值、断点值和请求证据。页面当前加载的脚本仍在列表里，下次断点或点「还原」会重新生成。';
 }
@@ -562,7 +550,7 @@ async function runtimeForView(script: Script): Promise<RuntimeForView> {
         : `有 ${matches.length} 个 URL 与源码都相同的运行时脚本，无法唯一确定，视图只含静态化简`,
     };
   }
-  const report = validateCaptures(allCaptures(), live, { captureActive: capIsActive });
+  const report = validateCaptures(allCaptures(), live);
   return { script: matches[0], dry: await dryRunReplacements(report, live), note: '' };
 }
 
@@ -3106,18 +3094,8 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       break;
     }
 
-    case 'capture-event': {
-      handleCaptureEvent(ev.event);
-      break;
-    }
-
-    case 'capture-state': {
-      handleCaptureState(ev);
-      break;
-    }
-
-    case 'mode-changed': {
-      manualPanel?.onModeChanged(ev.mode);
+    case 'page-reset': {
+      handlePageReset(ev.reason);
       break;
     }
 
@@ -3268,7 +3246,6 @@ btnRefreshEl.addEventListener('click', () => { void refreshDecoderDiscovery(); }
 function handleScriptDiscovered(script: DiscoveredScript): void {
   discoveredScripts.set(script.scriptId, script);
   retiredScriptIds.delete(script.scriptId);
-  scheduleValidationStats();
   rtLog('info', `发现脚本 [${script.scriptId}]: ${script.url || '(inline)'}`);
 
   // 找到对应的 Script 对象并同步字段
@@ -3523,145 +3500,103 @@ async function refreshDecoderDiscovery(): Promise<void> {
   updateDecoderStats();
   renderDecoderList();
   rtLog('info', '已刷新解码器发现列表');
-  scheduleValidationStats();
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Phase 3: Runtime Capture（运行时捕获解码函数的真实参数与返回值）
-// 页面传来的值一律视为不可信：只用 textContent 渲染，绝不用 innerHTML
+// 断点取得的解码值：Phase 3.2 验证 + Phase 4 位置级替换
+// 2026-12-02 用户：「capture这个模块我感觉用不到，能不能不要了」——Capture 页（自动捕获）已去掉。
+// 手动断点面板取得的值照常经过验证、预检，按位置替换进右栏；页面传来的值一律视为不可信：只用 textContent 渲染，绝不用 innerHTML
 // ═══════════════════════════════════════════════════════════════════════════
 
-const capStatusEl  = document.getElementById('cap-status')  as HTMLSpanElement;
-const capBpsEl     = document.getElementById('cap-bps')     as HTMLSpanElement;
-const capHitsEl    = document.getElementById('cap-hits')    as HTMLSpanElement;
-const capSuccessEl = document.getElementById('cap-success') as HTMLSpanElement;
-const capFailedEl  = document.getElementById('cap-failed')  as HTMLSpanElement;
-const capNoticeEl  = document.getElementById('cap-notice')  as HTMLDivElement;
-const capListEl    = document.getElementById('cap-list')    as HTMLDivElement;
-const btnCapStart  = document.getElementById('btn-cap-start') as HTMLButtonElement;
-const btnCapStop   = document.getElementById('btn-cap-stop')  as HTMLButtonElement;
-const btnCapClear  = document.getElementById('btn-cap-clear') as HTMLButtonElement;
-const capUnstableEl = document.getElementById('cap-unstable') as HTMLSpanElement;
-const capMinConfEl  = document.getElementById('cap-min-confidence') as HTMLSelectElement;
-
-const capVerifiedEl = document.getElementById('cap-verified') as HTMLSpanElement;
-const capVUnstableEl = document.getElementById('cap-v-unstable') as HTMLSpanElement;
-const capVFailedEl = document.getElementById('cap-v-failed') as HTMLSpanElement;
-const capVInsufficientEl = document.getElementById('cap-v-insufficient') as HTMLSpanElement;
-const capVPendingEl = document.getElementById('cap-v-pending') as HTMLSpanElement;
-const capVTotalEl = document.getElementById('cap-v-total') as HTMLSpanElement;
-const capDryrunEl = document.getElementById('cap-dryrun') as HTMLDivElement;
-const btnCapDryrun = document.getElementById('btn-cap-dryrun') as HTMLButtonElement;
-const capApplyResultEl = document.getElementById('cap-apply-result') as HTMLDivElement;
-const btnCapApply = document.getElementById('btn-cap-apply') as HTMLButtonElement;
-// Phase 3.2：结果验证。只读 capTable 与已发现脚本，不发送任何调试器命令
-const VALIDATION_LABEL: Record<ValidationStatus, string> = { pending: '等待验证', verified: '已验证', unstable: '不稳定', failed: '验证失败', insufficient: '证据不足' };
-let capIsActive = false;
-let capValidationErrorLogged = false;
-// 页面刷新后，刷新前发现的脚本不再是「当前脚本」：这些 scriptId 上的旧捕获记录会被判为 stale-script
+// 页面刷新后，刷新前发现的脚本不再是「当前脚本」：这些 scriptId 上的旧记录会被判为 stale-script
 const retiredScriptIds = new Set<string>();
-// 任务 A 返工：后台因歧义或迟到撤销了证据的脚本，不进入验证、预检和应用
-const revokedScriptIds = new Set<string>();
 
 function currentValidationScripts(): ValidationScript[] {
   const out: ValidationScript[] = [];
   for (const s of discoveredScripts.values()) {
-    if (!s.source || retiredScriptIds.has(s.scriptId) || revokedScriptIds.has(s.scriptId)) continue;
+    if (!s.source || retiredScriptIds.has(s.scriptId)) continue;
     out.push({ scriptId: s.scriptId, source: s.source, url: s.url, startLine: s.startLine, startColumn: s.startColumn });
   }
   return out;
 }
 
-const capTable = new Map<string, DecoderCapture>();
-// Phase 4.5：手动断点模式的求值记录单独存放（handleCaptureState 会整体重建 capTable），验证和替换时再合并
+// Phase 4.5：手动断点模式的求值记录（解码值、页面缓存、沙箱）
 let manualPanel: ManualPanel | null = null;
 function allCaptures(): DecoderCapture[] {
-  return Array.from(capTable.values()).concat(manualPanel ? manualPanel.getCaptures() : []);
+  return manualPanel ? manualPanel.getCaptures() : [];
 }
 
-/** 验证统计的唯一入口：面板上所有验证数量都来自这次 Phase 3.2 验证结果，不使用引擎的 getStability 统计 */
-function runValidation() {
-  const { report, stats } = computeValidationStats(allCaptures(), currentValidationScripts(), { captureActive: capIsActive });
-  capVerifiedEl.textContent = String(stats.byStatus.verified);
-  capVUnstableEl.textContent = String(stats.byStatus.unstable);
-  capVFailedEl.textContent = String(stats.byStatus.failed);
-  capVInsufficientEl.textContent = String(stats.byStatus.insufficient);
-  capVPendingEl.textContent = String(stats.byStatus.pending);
-  capVTotalEl.textContent = String(stats.groups) + (stats.consistent ? '' : '（统计不一致！）');
-  capVTotalEl.title = `验证组 ${stats.groups}，对应捕获记录 ${stats.records} 条；单次观测通过 ${stats.byEvidence.single} 组，多次一致观测通过 ${stats.byEvidence.multiple} 组，脚本已过期 ${stats.staleGroups} 组`;
-  return report;
-}
+/** 解码函数门槛（设置 → 手动断点；原来在 Capture 页）：默认只用高可信度，下一次断点起生效 */
+const MIN_CONF_KEY = 'ob_recover_min_confidence';
+const minConfSel = document.getElementById('opt-min-confidence') as HTMLSelectElement | null;
+let minConfidence: 'high' | 'medium' = localStorage.getItem(MIN_CONF_KEY) === 'medium' ? 'medium' : 'high';
+if (minConfSel) minConfSel.value = minConfidence;
+minConfSel?.addEventListener('change', () => {
+  minConfidence = minConfSel.value === 'medium' ? 'medium' : 'high';
+  localStorage.setItem(MIN_CONF_KEY, minConfidence);
+  rtLog('info', '解码函数门槛：' + (minConfidence === 'medium' ? '高和中等可信度' : '只用高可信度') + '（下一次断点起生效）');
+});
 
-// 统计不依赖 requestAnimationFrame：面板被切走（例如 DevTools 跳到 Sources）时 rAF 不触发，但统计仍要更新
-let valStatsTimer: number | null = null;
+type RuntimeResolution =
+  | { kind: 'ok'; runtime: DiscoveredScript }
+  | { kind: 'none-selected' | 'missing' | 'ambiguous' | 'not-analyzed' | 'analysis-failed'; message: string };
+
 /**
- * 2026-11-30 nhsa 实测：断点补出 6 万条记录后，页面每产生一段新脚本都会触发一次全量验证（主线程约 1 秒），面板一直一卡一卡的。
- * 记录多（> HEAVY_STATS_RECORDS）时：Capture 页没显示就只记下「待算」，打开 Capture 页时再算；显示时也最多每 3 秒算一次
+ * 面板左侧脚本只有 URL 和源码：在当前文档内仍然有效的运行时脚本里按「URL + 源码完全相等」唯一匹配。
+ * 过期（已退役）、缺失、重名且源码相同都给出具体状态，不猜。验收脚本经 __obRecoverPanel.resolveSelected 读它
  */
-const HEAVY_STATS_RECORDS = 5000;
-let valStatsPending = false;
-let valStatsLast = 0;
-const capPaneVisible = (): boolean => {
-  const pane = document.querySelector('.dock-pane[data-pane=capture]') as HTMLElement | null;
-  const dock = document.getElementById('dock');
-  return !!pane && !pane.hidden && dock?.dataset.open === 'true';
-};
-document.querySelector('.dock-tab[data-pane=capture]')?.addEventListener('click', () => { if (valStatsPending) { valStatsPending = false; scheduleValidationStats(); } });
-function scheduleValidationStats(): void {
-  if (valStatsTimer !== null) return;
-  const heavy = capTable.size + (manualPanel ? manualPanel.getCaptures().length : 0) > HEAVY_STATS_RECORDS;
-  if (heavy && !capPaneVisible()) { valStatsPending = true; return; }
-  const wait = heavy ? Math.max(150, 3000 - (Date.now() - valStatsLast)) : 150;
-  valStatsTimer = window.setTimeout(() => {
-    valStatsTimer = null;
-    valStatsLast = Date.now();
-    try {
-      runValidation();
-    } catch (e: any) {
-      if (!capValidationErrorLogged) {
-        capValidationErrorLogged = true;
-        rtLog('error', `结果验证出错：${e?.message ?? e}`);
-      }
-    }
-  }, 150);
+function resolveSelectedRuntimeScript(script: Script | null): RuntimeResolution {
+  if (!script) return { kind: 'none-selected', message: '请先在左侧选择脚本。' };
+  const live = Array.from(discoveredScripts.values()).filter((d) => !retiredScriptIds.has(d.scriptId) && d.url === script.url);
+  const same = live.filter((d) => d.source === script.source);
+  if (same.length === 0) {
+    const retired = Array.from(discoveredScripts.values()).some((d) => retiredScriptIds.has(d.scriptId) && d.url === script.url && d.source === script.source);
+    return {
+      kind: 'missing',
+      message: retired
+        ? `所选脚本 ${shortUrl(script.url)} 属于刷新前的旧文档，已过期。请等待新文档中的脚本被调试器发现后重新选择。`
+        : live.length > 0
+          ? `当前文档中 ${shortUrl(script.url)} 的运行时源码与所选内容不一致（同 URL 不同源码）。`
+          : `调试器尚未在当前文档中看到 ${shortUrl(script.url)}。请确认已连接调试器，必要时刷新页面。`,
+    };
+  }
+  if (same.length > 1) {
+    return { kind: 'ambiguous', message: `当前文档中有 ${same.length} 个 URL 与源码都相同的脚本（${same.map((d) => d.scriptId).join('、')}），无法唯一确定。` };
+  }
+  const runtime = same[0];
+  if (runtime.analysisError) return { kind: 'analysis-failed', message: `所选脚本 ${runtime.scriptId} 静态分析失败：${runtime.analysisError}。可点击刷新重新分析。` };
+  if (!runtime.analyzed) {
+    const t = latestAnalysisTask.get(runtime.scriptId);
+    return { kind: 'not-analyzed', message: `所选脚本 ${runtime.scriptId} 尚未完成静态分析（${t ? t.status : '未提交'}）。` };
+  }
+  return { kind: 'ok', runtime };
 }
-const capExpanded = new Set<string>();
-const CAP_RENDER_LIMIT = 300;
-let capRenderQueued = false;
-let capPollTimer: number | null = null;
-// 稳定性：按 key 关联对应参数组合的 stable 判定（由 background 的 getStability 提供）
-let capStabilityFull: import('../debugger/capture-engine.js').StabilityRecord[] = [];
-// 自动捕获门槛：默认 high，可切换 medium
-let capMinConfidence: 'high' | 'medium' = 'high';
 
-btnCapStart.addEventListener('click', startRuntimeCapture);
-btnCapStop.addEventListener('click', () => {
-  rtPort?.postMessage({ type: 'capture-stop', tabId: inspectedTabId });
-});
-btnCapClear.addEventListener('click', () => {
-  capTable.clear();
-  capExpanded.clear();
-  capStabilityFull = [];
-  capDryrunEl.hidden = true;
-  rtPort?.postMessage({ type: 'capture-clear', tabId: inspectedTabId });
-  scheduleCapRender();
-});
-capMinConfEl.addEventListener('change', () => {
-  capMinConfidence = capMinConfEl.value === 'medium' ? 'medium' : 'high';
-  rtLog('info', `捕获门槛已切换为 ${capMinConfidence}（下次开始捕获时生效）`);
-});
+/** 页面刷新或跳转：旧 scriptId 全部失效，在飞行与排队的分析任务作废，候选等新文档的脚本重新发现（调试器断开不用处理：后台已记日志） */
+function handlePageReset(reason: string): void {
+  if (!reason.startsWith('page')) return;
+  rtLog('warn', '页面已刷新或跳转：刷新前的脚本编号作废，等新文档的脚本重新发现');
+  for (const id of discoveredScripts.keys()) retiredScriptIds.add(id);
+  manualPanel?.onPageReset();
+  analysisClient.cancelAll('页面已刷新，分析任务已取消');
+  discoveredScripts.clear();
+  overflowWaiting.clear();
+  anonSourceFirst.clear();
+  anonDuplicates = 0;
+  allCandidates.length = 0;
+  updateDecoderStats();
+  renderDecoderList();
+}
 
-// 面板重新打开时同步引擎已有状态
 manualPanel = initManualPanel({
   tabId: inspectedTabId,
   prioritizeAnalysis: (scriptId) => bringAnalysisToFront(scriptId),
   getPort: () => rtPort,
   getScript: (id) => discoveredScripts.get(id),
   isRetired: (id) => retiredScriptIds.has(id),
-  getMinConfidence: () => capMinConfidence,
+  getMinConfidence: () => minConfidence,
   log: (level, message) => rtLog(level, message),
-  onCapturesChanged: () => scheduleCapRender(),
-  // M 行：与点「应用已验证替换」完全相同的流程（脚本身份、源码版本、当前绑定、唯一调用位置的核对都在里面），完成后返回结果说明
+  // M 行：验证、预检、位置级替换（脚本身份、源码版本、当前绑定、唯一调用位置的核对都在 applyVerified 里），完成后返回结果说明
   revealPause: (frame) => revealPause(frame),
   clearPause: () => { pauseMark = null; updateBackToPause(); pendingPauseScroll.clear(); clearPauseRows(); inlinePause = null; branchPause = null; decorateInline(); },
   // Phase 6：这次走了哪些分支
@@ -3696,119 +3631,8 @@ manualPanel = initManualPanel({
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）
   sandboxDecode: (code) => callSandbox('sandbox-decode', { code }),
   selectPausedDynamicScript: (scriptId) => selectPausedDynamicScript(scriptId),
-  autoApply: () => new Promise<string>((resolve) => {
-    if (!activeScript || btnCapApply.disabled) { resolve(activeScript ? '' : '没有选中的脚本，未自动应用'); return; }
-    // 应用流程结束时（见应用按钮处理函数的 finally）直接回调，不轮询
-    let settled = false;
-    const finish = (text: string) => { if (!settled) { settled = true; resolve(text); } };
-    applyWaiters.push(finish);
-    setTimeout(() => finish('自动应用超时（5 分钟）'), 300000);
-    btnCapApply.click();
-  }),
+  autoApply: () => applyVerified(),
 });
-rtPort?.postMessage({ type: 'capture-get-state', tabId: inspectedTabId });
-
-function setCapNotice(text: string): void {
-  capNoticeEl.textContent = text;
-  capNoticeEl.hidden = text === '';
-}
-
-// ── 任务 A：一次捕获固定一个目标 ──
-
-interface CaptureTargetInfo {
-  requestId: string;
-  /** 左侧脚本列表里被选中的对象（预览可以切走，目标不跟着变） */
-  script: Script;
-  /** 开始时解析到的当前文档内运行时脚本 */
-  runtime: DiscoveredScript;
-  sourceHash: string;
-  /** 后台回报的目标状态；未开始前为 null */
-  remote: ScopeSummary | null;
-  breakpointsByScript: Record<string, number>;
-}
-let captureTarget: CaptureTargetInfo | null = null;
-let captureRequestSeq = 0;
-const capTargetEl = document.getElementById('cap-target') as HTMLSpanElement | null;
-
-type RuntimeResolution =
-  | { kind: 'ok'; runtime: DiscoveredScript }
-  | { kind: 'none-selected' | 'missing' | 'ambiguous' | 'not-analyzed' | 'analysis-failed'; message: string };
-
-/**
- * 面板左侧脚本只有 URL 和源码：在当前文档内仍然有效的运行时脚本里按「URL + 源码完全相等」唯一匹配。
- * 过期（已退役）、缺失、重名且源码相同都给出具体状态，不猜。
- */
-function resolveSelectedRuntimeScript(script: Script | null): RuntimeResolution {
-  if (!script) return { kind: 'none-selected', message: '请先在左侧选择要捕获的脚本。' };
-  const live = Array.from(discoveredScripts.values()).filter((d) => !retiredScriptIds.has(d.scriptId) && d.url === script.url);
-  const same = live.filter((d) => d.source === script.source);
-  if (same.length === 0) {
-    const retired = Array.from(discoveredScripts.values()).some((d) => retiredScriptIds.has(d.scriptId) && d.url === script.url && d.source === script.source);
-    return {
-      kind: 'missing',
-      message: retired
-        ? `所选脚本 ${shortUrl(script.url)} 属于刷新前的旧文档，已过期。请等待新文档中的脚本被调试器发现后重新选择。`
-        : live.length > 0
-          ? `当前文档中 ${shortUrl(script.url)} 的运行时源码与所选内容不一致（同 URL 不同源码），不能开始捕获。`
-          : `调试器尚未在当前文档中看到 ${shortUrl(script.url)}。请确认已连接调试器，必要时刷新页面。`,
-    };
-  }
-  if (same.length > 1) {
-    return { kind: 'ambiguous', message: `当前文档中有 ${same.length} 个 URL 与源码都相同的脚本（${same.map((d) => d.scriptId).join('、')}），无法唯一确定目标，不开始捕获。` };
-  }
-  const runtime = same[0];
-  if (runtime.analysisError) return { kind: 'analysis-failed', message: `所选脚本 ${runtime.scriptId} 静态分析失败：${runtime.analysisError}。可点击刷新重新分析。` };
-  if (!runtime.analyzed) {
-    const t = latestAnalysisTask.get(runtime.scriptId);
-    return { kind: 'not-analyzed', message: `所选脚本 ${runtime.scriptId} 尚未完成静态分析（${t ? t.status : '未提交'}），请稍后再开始捕获。` };
-  }
-  return { kind: 'ok', runtime };
-}
-
-function renderCaptureTarget(): void {
-  if (!capTargetEl) return;
-  const t = captureTarget;
-  if (!t) {
-    capTargetEl.textContent = '未选择';
-    capTargetEl.title = '';
-    return;
-  }
-  const r = t.remote;
-  const lastBound = r ? r.lastBoundScriptId : t.runtime.scriptId;
-  let id: string;
-  let state: string;
-  if (!capIsActive) {
-    // 停止后指明最后一次有效绑定；歧义结束的捕获没有有效绑定
-    id = r?.status === 'ambiguous' ? '无有效绑定' : (lastBound ?? '无有效绑定');
-    state = r?.status === 'ambiguous' ? '（已停止；新文档中有多份同源码脚本，临时证据已撤销）' : '（已停止，最后一次有效绑定）';
-  } else {
-    id = r ? (r.scriptId ?? (r.status === 'ambiguous' ? '无有效绑定' : '等待重新绑定')) : t.runtime.scriptId;
-    state = !r ? ''
-      : r.status === 'awaiting-rebind' ? '（页面已刷新，等待新文档中唯一的同源码脚本）'
-      : r.status === 'ambiguous' ? '（新文档中有多份同源码脚本，无法唯一辨认：已撤销临时证据，停止追加布点）'
-      : '';
-  }
-  const preview = activeScript && activeScript !== t.script ? ' · 当前预览的是其他脚本' : '';
-  capTargetEl.textContent = `${shortUrl(t.script.url)} [${id}]${state}${preview}`;
-  capTargetEl.title = `请求 ${t.requestId}
-URL: ${t.script.url}
-源码指纹: ${t.sourceHash}`;
-}
-
-/**
- * 供任务 C 的验收脚本读取（只读）：本次捕获目标的身份、请求编号、后台绑定状态、
- * 按脚本的实际断点数，以及目标脚本最近一次分析任务的真实状态与耗时。
- */
-// 2026-11-28：捕获提示里显示停止捕获的全局快捷键实际是哪个键（用户可能改过，也可能因冲突没有分配）
-try {
-  chrome.commands?.getAll?.((cmds: Array<{ name?: string; shortcut?: string }>) => {
-    const c = (cmds || []).find((x) => x.name === 'stop-capture');
-    const el = document.getElementById('cap-hint');
-    if (!el || !c) return;
-    const key = c.shortcut ? c.shortcut : '（未分配，请在 chrome://extensions/shortcuts 设置）';
-    el.textContent = '捕获期间 DevTools 可能自动切换到 Sources。捕获后请切回 OB-Recover 查看记录。停不下来时按全局快捷键 ' + key + ' 停止所有标签页的自动捕获，或点网页顶部提示条上的“取消”。';
-  });
-} catch { /* 没有 commands 接口时保留静态提示 */ }
 
 (globalThis as any).__obRecoverPanel = {
   // Phase 5：当前的命名证据与计划（只含字段名、请求、长度与匹配方式，不含原值）
@@ -3876,7 +3700,7 @@ try {
   async dryRunSummary() {
     const scripts = currentValidationScripts();
     const caps = allCaptures();
-    const report = validateCaptures(caps, scripts, { captureActive: capIsActive });
+    const report = validateCaptures(caps, scripts);
     const dry = await dryRunReplacements(report, scripts);
     const codes: Record<string, number> = {};
     const samples: string[] = [];
@@ -3887,264 +3711,33 @@ try {
   getNavigationLog() {
     return navLog.map((e) => ({ ...e }));
   },
-  getCaptureTarget() {
-    const t = captureTarget;
-    if (!t) return null;
-    const boundId = t.remote ? t.remote.scriptId : t.runtime.scriptId;
-    const lastBoundScriptId = t.remote ? t.remote.lastBoundScriptId : t.runtime.scriptId;
-    return {
-      requestId: t.requestId,
-      active: capIsActive,
-      scriptUrl: t.script.url,
-      originalScriptId: t.runtime.scriptId,
-      scriptId: boundId,
-      lastBoundScriptId,
-      revokedScriptIds: Array.from(revokedScriptIds),
-      sourceHash: t.sourceHash,
-      sourceLength: t.script.source.length,
-      remote: t.remote,
-      breakpointsByScript: { ...t.breakpointsByScript },
-      analysis: boundId ? latestAnalysisTask.get(boundId) ?? null : null,
-      previewIsTarget: activeScript === t.script,
-    };
-  },
+  /** 选中的脚本是否已唯一对上当前文档的运行时脚本、静态分析是否完成（验收脚本等它就绪） */
   resolveSelected() {
     const r = resolveSelectedRuntimeScript(activeScript);
     return r.kind === 'ok' ? { kind: 'ok', scriptId: r.runtime.scriptId } : r;
   },
 };
 
-function startRuntimeCapture(): void {
-  if (rtStatus !== 'connected') {
-    setCapNotice('调试器尚未连接，无法开始捕获。请先点击“连接”；若连接失败，请查看上方日志中的具体错误。');
-    return;
-  }
-  if (capIsActive) {
-    setCapNotice('已有进行中的捕获。一次捕获固定一个目标，请先停止再开始新的捕获。');
-    return;
-  }
-  const resolved = resolveSelectedRuntimeScript(activeScript);
-  if (resolved.kind !== 'ok') {
-    setCapNotice(resolved.message);
-    rtLog('warn', '未开始捕获：' + resolved.message);
-    return;
-  }
-  const runtime = resolved.runtime;
-  const selected = activeScript!;
-  let ast: BabelFile | undefined;
-  const targets: CaptureTarget[] = [];
-  const unusable: string[] = [];
-  for (const cand of allCandidates) {
-    // 普通面板入口只捕获所选脚本：其他脚本的候选不进入本次请求
-    if (candidateScript.get(cand) !== runtime) continue;
-    if (!passesConfidence(cand.confidence, capMinConfidence)) continue;
-    if (!cand.name || !runtime.source) {
-      unusable.push((cand.name || '(anonymous)') + ': 缺少名称或脚本源码');
-      continue;
-    }
-    if (!ast) {
-      try {
-        ast = parseCode(runtime.source);
-      } catch (e: any) {
-        unusable.push(cand.name + ': 源码解析失败 ' + (e?.message ?? e));
-        break;
-      }
-    }
-    const plan = computeCapturePlan(runtime.source, cand.location.start, ast);
-    targets.push({ scriptId: runtime.scriptId, scriptUrl: runtime.url, functionName: cand.name, plan });
-  }
-  if (targets.length === 0) {
-    setCapNotice(`所选脚本 ${shortUrl(selected.url)} [${runtime.scriptId}] 没有可捕获的候选解码函数（当前门槛：${capMinConfidence}）。` + (unusable.length ? '\n' + unusable.join('\n') : '可把捕获门槛切换为 medium 后重试。'));
-    return;
-  }
-  const requestId = `cap-${Date.now().toString(36)}-${++captureRequestSeq}`;
-  const scope = makeScope(requestId, runtime.scriptId, runtime.url, runtime.source as string);
-  captureTarget = { requestId, script: selected, runtime, sourceHash: scope.sourceHash, remote: null, breakpointsByScript: {} };
-  renderCaptureTarget();
-  setCapNotice(unusable.length ? '未纳入捕获：\n' + unusable.join('\n') : '');
-  rtLog('info', `开始运行时捕获 ${requestId}：目标 ${shortUrl(runtime.url)} [${runtime.scriptId}]，${targets.length} 个候选（门槛 ${capMinConfidence}）`);
-  rtPort?.postMessage({ type: 'capture-start', tabId: inspectedTabId, targets, autoCaptureMinConfidence: capMinConfidence, scope });
-}
-
-/** high > medium > low 的置信度比较 */
-function passesConfidence(conf: 'high' | 'medium' | 'low', min: 'high' | 'medium' | 'low'): boolean {
-  const rank = { low: 0, medium: 1, high: 2 };
-  return rank[conf] >= rank[min];
-}
-
-function handleCaptureEvent(e: CaptureEvent): void {
-  switch (e.kind) {
-    case 'capture':
-      capTable.set(e.capture.key, e.capture);
-      scheduleCapRender();
-      break;
-    case 'log':
-      rtLog(e.level, e.message);
-      break;
-    case 'limit-reached':
-      rtLog('warn', `捕获达到上限 (${e.limit})，已自动停止`);
-      setCapNotice(`捕获达到上限 (${e.limit})，已自动停止并移除本插件的断点。可清空记录后重新开始。`);
-      break;
-    case 'foreign-pause':
-      rtLog('warn', '检测到非本插件触发的暂停（例如你自己的断点，或页面自带的 debugger 反调试语句）：已保留，不会自动恢复，请在 DevTools 中手动继续或点击“▶ 恢复”');
-      break;
-  }
-}
-
-function handleCaptureState(ev: Extract<DebuggerPanelMessage['event'], { kind: 'capture-state' }>): void {
-  capTable.clear();
-  for (const c of ev.captures) capTable.set(c.key, c);
-  capStabilityFull = ev.stability ?? [];
-  if (ev.autoCaptureMinConfidence) capMinConfidence = ev.autoCaptureMinConfidence === 'medium' ? 'medium' : 'high';
-
-  capIsActive = ev.active;
-  manualPanel?.syncMode(ev.active);
-  if (captureTarget) {
-    // 停止后后台不再回报 scope：保留最后一次回报，目标栏据此指明最后一次有效绑定
-    if (ev.scope && ev.scope.requestId === captureTarget.requestId) captureTarget.remote = ev.scope;
-    captureTarget.breakpointsByScript = ev.breakpointsByScript ?? {};
-  }
-  // 因歧义或迟到被撤销的脚本：证据退出预检和应用
-  for (const id of ev.scope?.revokedScriptIds ?? []) revokedScriptIds.add(id);
-  renderCaptureTarget();
-  capStatusEl.textContent = ev.active ? (captureTarget ? `正在捕获 ${shortUrl(captureTarget.script.url)}` : '正在捕获') : '已停止';
-  capStatusEl.className = 'rt-value rt-badge ' + (ev.active ? 'enabled' : 'running');
-  capBpsEl.textContent = String(ev.breakpoints);
-  capHitsEl.textContent = String(ev.stats?.hits ?? 0);
-  capSuccessEl.textContent = String(ev.stats?.success ?? 0);
-  capFailedEl.textContent = String(ev.stats?.failed ?? 0);
-  capUnstableEl.textContent = String(capStabilityFull.filter((s) => !s.stable).length);
-  btnCapStart.disabled = ev.active;
-  btnCapStop.disabled = !ev.active;
-
-  if (ev.skipped !== undefined || ev.errors !== undefined) {
-    const lines: string[] = [];
-    for (const s of ev.skipped ?? []) lines.push(`跳过 ${s.functionName}: ${s.reason}`);
-    for (const err of ev.errors ?? []) lines.push(`断点设置失败: ${err}`);
-    if (ev.active && (ev.breakpoints === 0)) lines.push('没有成功设置任何断点，捕获不会产生数据。');
-    setCapNotice(lines.join('\n'));
-  }
-  if (ev.resetReason) {
-    rtLog('warn', `运行时捕获已重置: ${ev.resetReason}`);
-    if (ev.resetReason.startsWith('page')) for (const id of discoveredScripts.keys()) retiredScriptIds.add(id);
-    if (ev.resetReason.startsWith('page')) manualPanel?.onPageReset();
-    // 页面已刷新：在飞行与排队的分析任务连同去重缓存一并作废，结果不再合并
-    if (ev.resetReason.startsWith('page')) analysisClient.cancelAll('页面已刷新，分析任务已取消');
-    if (!ev.active) {
-      setCapNotice('捕获已重置：' + ev.resetReason);
-    }
-    // 页面刷新后 scriptId 变化，候选需重新发现；但捕获仍在进行时保留候选列表
-    if (ev.resetReason.startsWith('page') && !ev.active) {
-      discoveredScripts.clear();
-      overflowWaiting.clear();
-      anonSourceFirst.clear();
-      anonDuplicates = 0;
-      allCandidates.length = 0;
-      updateDecoderStats();
-      renderDecoderList();
-    }
-  }
-
-  // 捕获中每秒同步一次统计；停止后不再轮询
-  if (ev.active && capPollTimer === null) {
-    capPollTimer = window.setInterval(() => {
-      rtPort?.postMessage({ type: 'capture-get-state', tabId: inspectedTabId });
-    }, 1000);
-  } else if (!ev.active && capPollTimer !== null) {
-    window.clearInterval(capPollTimer);
-    capPollTimer = null;
-  }
-  scheduleCapRender();
-}
-
-function scheduleCapRender(): void {
-  scheduleValidationStats();
-  if (capRenderQueued) return;
-  capRenderQueued = true;
-  requestAnimationFrame(renderCaptureList);
-}
-
-function fmtVal(v?: RuntimeValue): string {
-  if (!v) return '—';
-  if (v.type === 'undefined') return 'undefined';
-  if (v.type === 'null') return 'null';
-  if (v.type === 'string') return JSON.stringify(v.value) + (v.truncated ? ' …(已截断)' : '');
-  if (v.unserializable) return v.unserializable;
-  if (v.value !== undefined) return String(v.value);
-  return v.description ?? v.type;
-}
-
 function fmtPos(p: { lineNumber: number; columnNumber: number }): string {
   return p.lineNumber < 0 ? '未知' : `${p.lineNumber + 1}:${p.columnNumber + 1}`;
 }
 
-function capRow(label: string, text: string): HTMLDivElement {
-  const row = document.createElement('div');
-  row.className = 'decoder-info-row';
-  const strong = document.createElement('strong');
-  strong.textContent = label;
-  const span = document.createElement('span');
-  span.textContent = text;
-  row.appendChild(strong);
-  row.appendChild(span);
-  return row;
-}
-
-function appendValidationRows(body: HTMLElement, g: GroupValidation): void {
-  body.appendChild(capRow('验证状态:', `${VALIDATION_LABEL[g.status]}（${g.status}）`));
-  for (const r of g.reasons) body.appendChild(capRow(g.status === 'verified' ? '通过依据:' : '原因:', r.message));
-  for (const w of g.warnings) body.appendChild(capRow('提示:', w.message));
-  body.appendChild(capRow('验证次数:', `成功 ${g.observations} 次，失败 ${g.failedObservations} 次`));
-  body.appendChild(capRow('参数样本:', '(' + g.arguments.map(fmtVal).join(', ') + ')'));
-  body.appendChild(capRow('返回值样本:', g.returnSamples.map((s) => `${fmtVal(s.value)} ×${s.count}`).join(' | ') || '—'));
-  body.appendChild(capRow('冲突:', g.conflict ? `是（${g.distinctReturns} 个不同返回值）` : '否'));
-  const locs = g.callLocations.slice(0, 8).map(fmtPos).join(', ');
-  body.appendChild(capRow('全部调用位置:', g.callLocations.length === 0 ? '未知' : locs + (g.callLocations.length > 8 ? ` …共 ${g.callLocations.length} 个` : '') + (g.callLocationsTruncated ? '（位置列表被截断，不是全部）' : '')));
-}
-
-btnCapDryrun.addEventListener('click', async () => {
-  try {
-    const scripts = currentValidationScripts();
-    const report = validateCaptures(allCaptures(), scripts, { captureActive: capIsActive });
-    const r = await dryRunReplacements(report, scripts);
-    const lines: string[] = [`替换前检查（dry-run，只检查，不修改任何代码）：可替换候选 ${r.summary.candidates} 个调用点，拒绝 ${r.summary.rejections} 项`];
-    for (const c of r.candidates.slice(0, 5)) lines.push(`  可替换 ${c.callText} → ${c.replacement}（${fmtPos(c.position)}，已观测 ${c.observations} 次）`);
-    if (r.candidates.length > 5) lines.push(`  …还有 ${r.candidates.length - 5} 个候选`);
-    for (const [code, n] of Object.entries(r.summary.byReason)) lines.push(`  拒绝 ${n} 项：${code}`);
-    for (const rj of r.rejections.slice(0, 5)) lines.push(`  ${rj.functionName}${rj.position ? ' ' + fmtPos(rj.position) : ''}：${(rj.reasons[1] ?? rj.reasons[0])?.message ?? ''}`);
-    if (r.candidates.some((c) => c.textKeyConflicts.length > 0)) lines.push('注意：部分候选存在同文本但没有证据支持的调用，后续替换必须按位置进行，不能按调用文本');
-    capDryrunEl.textContent = lines.join('\n');
-    capDryrunEl.style.whiteSpace = 'pre-wrap';
-    capDryrunEl.hidden = false;
-  } catch (e: any) {
-    capDryrunEl.textContent = `替换前检查出错：${e?.message ?? e}`;
-    capDryrunEl.hidden = false;
-  }
-});
-
-// Phase 4: 应用已验证的替换
-/** 等待「应用已验证替换」这一次完成的回调（自动应用用） */
-const applyWaiters: ((text: string) => void)[] = [];
-
-btnCapApply.addEventListener('click', async () => {
-  if (!activeScript) {
-    capApplyResultEl.textContent = '请先选择一个脚本';
-    capApplyResultEl.hidden = false;
-    return;
-  }
+// Phase 4: 应用已验证的替换（断点自动解码后调用）
+let applying = false;
+/** 对当前选中的脚本做一次验证、预检和位置级替换，返回结果说明 */
+async function applyVerified(): Promise<string> {
+  if (!activeScript) return '没有选中的脚本，未自动应用';
+  // 上一次还没完成：这次不重复做（与原来按钮处于「应用中」时相同）
+  if (applying) return '';
 
   // 应用期间用户可能切换脚本：从这里起只使用发起时的脚本
   const script = activeScript;
+  applying = true;
   try {
-    btnCapApply.disabled = true;
-    btnCapApply.textContent = '⏳ 应用中...';
-    capApplyResultEl.textContent = '正在执行验证和替换...';
-    capApplyResultEl.hidden = false;
-
     // 重新验证并执行 dry-run（不能复用过期结果）
     const tA0 = performance.now();
     const scripts = currentValidationScripts();
-    const report = validateCaptures(allCaptures(), scripts, { captureActive: capIsActive });
+    const report = validateCaptures(allCaptures(), scripts);
     const tA1 = performance.now();
     const dryRunResult = await dryRunReplacements(report, scripts);
     const tA2 = performance.now();
@@ -4152,12 +3745,9 @@ btnCapApply.addEventListener('click', async () => {
     // script.scriptId 按 URL 回填，存在竞态，页面刷新后也会过期：这里在当前有效的已发现脚本里按 URL + 源码完全相等重新解析，恰好命中一个才继续，否则不做任何替换
     const resolvedScripts = scripts.filter((s) => s.url === script.url && s.source === script.source);
     if (resolvedScripts.length !== 1) {
-      capApplyResultEl.textContent = resolvedScripts.length === 0
+      return resolvedScripts.length === 0
         ? '当前选中的脚本没有对应的运行时脚本（URL 与源码都相同的已发现脚本）：可能调试器未连接、页面已刷新，或脚本内容与运行时不一致。不做任何替换，请连接调试器并刷新页面后重试。'
         : `当前选中的脚本对应 ${resolvedScripts.length} 个运行时脚本（URL 与源码都相同），无法唯一确定，不做任何替换。`;
-      capApplyResultEl.style.whiteSpace = 'pre-wrap';
-      capApplyResultEl.hidden = false;
-      return;
     }
     script.scriptId = resolvedScripts[0].scriptId;
     script.startLine = resolvedScripts[0].startLine;
@@ -4182,10 +3772,7 @@ btnCapApply.addEventListener('click', async () => {
           lines.push(`  ${code}: ${count} 项`);
         }
       }
-      capApplyResultEl.textContent = lines.join('\n');
-      capApplyResultEl.style.whiteSpace = 'pre-wrap';
-      capApplyResultEl.hidden = false;
-      return;
+      return lines.join('\n');
     }
 
     // 准备 ValidationScript
@@ -4245,134 +3832,13 @@ btnCapApply.addEventListener('click', async () => {
     lines.push('');
     lines.push('注意：原始源码保持不变，替换结果仅用于查看和复制。');
 
-    capApplyResultEl.textContent = lines.join('\n');
-    capApplyResultEl.style.whiteSpace = 'pre-wrap';
-    capApplyResultEl.hidden = false;
-
     setStatus(`✅ 已替换 ${result.applied.length} 处`);
     saveScriptsToCache();
+    return lines.join('\n');
   } catch (e: any) {
-    capApplyResultEl.textContent = `应用替换失败：${e?.message ?? e}`;
-    capApplyResultEl.hidden = false;
     setStatus(`❌ Phase 4 替换失败: ${e?.message ?? e}`);
+    return `应用替换失败：${e?.message ?? e}`;
   } finally {
-    btnCapApply.disabled = false;
-    btnCapApply.textContent = '应用已验证替换';
-    // 通知等待这次应用完成的自动应用（不用定时器轮询：面板隐藏时定时器会被压到约每秒一次）
-    const text = capApplyResultEl.textContent || '';
-    for (const done of applyWaiters.splice(0)) done(text);
-  }
-});
-
-function renderCaptureList(): void {
-  capRenderQueued = false;
-  capListEl.textContent = '';
-  const rows = allCaptures().sort((a, b) => b.timestamp - a.timestamp);
-  const vByKey = new Map<string, GroupValidation>();
-  try {
-    const report = runValidation();
-    for (const g of report.groups) for (const k of g.captureKeys) vByKey.set(k, g);
-    // 验证数量由 runValidation() 统一更新
-    // 不再单独计算「未验证」，避免与统一统计分叉
-  } catch (e: any) {
-    if (!capValidationErrorLogged) {
-      capValidationErrorLogged = true;
-      rtLog('error', `结果验证出错：${e?.message ?? e}`);
-    }
-  }
-  if (rows.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'empty-state';
-    empty.textContent = '暂无捕获记录';
-    capListEl.appendChild(empty);
-    return;
-  }
-  // 稳定性查找表：与引擎的分组键一致（脚本 + 函数位置 + 函数名 + 参数）
-  const stab = new Map<string, { stable: boolean; distinctReturnCount: number }>();
-  for (const s of capStabilityFull) {
-    const k = [s.scriptId, s.functionLocation.lineNumber, s.functionLocation.columnNumber, s.functionName, JSON.stringify(s.arguments)].join('|');
-    stab.set(k, { stable: s.stable, distinctReturnCount: s.distinctReturnCount });
-  }
-  for (const cap of rows.slice(0, CAP_RENDER_LIMIT)) {
-    const ok = cap.captureStatus === 'success';
-    const sk = [cap.scriptId, cap.functionLocation.lineNumber, cap.functionLocation.columnNumber, cap.functionName, JSON.stringify(cap.arguments)].join('|');
-    const st = stab.get(sk);
-    const card = document.createElement('div');
-    card.className = 'decoder-card' + (capExpanded.has(cap.key) ? ' open' : '');
-
-    const header = document.createElement('div');
-    header.className = 'decoder-card-header';
-    header.onclick = () => {
-      card.classList.toggle('open');
-      if (card.classList.contains('open')) capExpanded.add(cap.key); else capExpanded.delete(cap.key);
-    };
-    const left = document.createElement('div');
-    left.className = 'decoder-card-left';
-    const name = document.createElement('span');
-    name.className = 'decoder-name';
-    name.textContent = cap.functionName;
-    const badge = document.createElement('span');
-    badge.className = 'decoder-badge ' + (ok ? 'high' : 'cap-fail');
-    badge.textContent = ok ? '成功' : '失败';
-    const cnt = document.createElement('span');
-    cnt.className = 'decoder-badge cap-count';
-    cnt.textContent = '×' + cap.count;
-    const summary = document.createElement('span');
-    summary.className = 'cap-summary';
-    summary.textContent = `(${cap.arguments.map(fmtVal).join(', ')}) → ${ok ? fmtVal(cap.returnValue) : '捕获失败'}`;
-    const vg = vByKey.get(cap.key);
-    left.append(name, badge, cnt);
-    if (vg) {
-      const vb = document.createElement('span');
-      vb.className = 'decoder-badge val-' + vg.status;
-      vb.textContent = VALIDATION_LABEL[vg.status];
-      vb.title = vg.reasons.map((r) => r.message).join('\n');
-      left.appendChild(vb);
-    }
-    if (ok && st && !st.stable) {
-      const ub = document.createElement('span');
-      ub.className = 'decoder-badge cap-unstable-badge';
-      ub.textContent = `引擎:同参多值×${st.distinctReturnCount}`;
-      ub.title = 'Phase 3.1 引擎的原始统计，不是 Phase 3.2 验证状态';
-      left.appendChild(ub);
-    }
-    left.appendChild(summary);
-    const toggle = document.createElement('span');
-    toggle.className = 'decoder-toggle';
-    toggle.textContent = '▶';
-    header.append(left, toggle);
-
-    const body = document.createElement('div');
-    body.className = 'decoder-card-body';
-    cap.arguments.forEach((a, i) => body.appendChild(capRow(`参数[${i}]:`, `${a.type}  ${fmtVal(a)}`)));
-    body.appendChild(capRow('返回值:', ok ? `${cap.returnValue?.type ?? ''}  ${fmtVal(cap.returnValue)}` : '—'));
-    body.appendChild(capRow('状态:', ok ? 'success' : 'capture-failed'));
-    if (cap.reason) body.appendChild(capRow('失败原因:', cap.reason));
-    if (st && ok) {
-      body.appendChild(capRow('引擎稳定性(3.1原始):', st.stable ? 'stable（同参数始终同结果）' : `unstable（同参数出现 ${st.distinctReturnCount} 个不同结果，不可直接用于替换）`));
-      const rec = capStabilityFull.find((s) => [s.scriptId, s.functionLocation.lineNumber, s.functionLocation.columnNumber, s.functionName, JSON.stringify(s.arguments)].join('|') === sk);
-      if (rec && !rec.stable) body.appendChild(capRow('历史值:', rec.values.map(fmtVal).join(' | ')));
-    }
-    if (vg) appendValidationRows(body, vg);
-    const shortUrl = cap.scriptUrl ? (cap.scriptUrl.split('/').pop() || cap.scriptUrl) : '(inline/eval)';
-    body.appendChild(capRow('函数位置:', `${shortUrl}:${fmtPos(cap.functionLocation)}  [scriptId ${cap.scriptId}]`));
-    body.appendChild(capRow('调用位置:', `${shortUrl}:${fmtPos(cap.callLocation)}`));
-    body.appendChild(capRow('捕获次数:', String(cap.count)));
-    if (cap.scriptUrl) {
-      const btn = document.createElement('button');
-      btn.className = 'btn btn-sm';
-      btn.textContent = '查看源码位置';
-      btn.onclick = () => chrome.devtools.panels.openResource(cap.scriptUrl, cap.functionLocation.lineNumber + 1, () => {});
-      body.appendChild(btn);
-    }
-    card.append(header, body);
-    capListEl.appendChild(card);
-  }
-  if (rows.length > CAP_RENDER_LIMIT) {
-    const more = document.createElement('div');
-    more.className = 'empty-state';
-    more.textContent = `仅显示最近 ${CAP_RENDER_LIMIT} 条，共 ${rows.length} 条`;
-    capListEl.appendChild(more);
+    applying = false;
   }
 }
-

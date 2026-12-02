@@ -2,7 +2,7 @@ import _traverse from '@babel/traverse';
 import { parse, parseExpression } from '@babel/parser';
 import * as t from '@babel/types';
 import type { CdpPosition } from '../../src/core/capture-plan.js';
-import type { DecoderCapture } from '../../src/extension/debugger/capture-engine.js';
+import type { DecoderCapture } from '../../src/extension/debugger/capture-types.js';
 import { validateCaptures, type ValidationReport, type ValidationScript } from '../../src/core/capture-validation.js';
 import { dryRunReplacements, type DryRunResult } from '../../src/core/replacement-dryrun.js';
 import { applyVerifiedReplacements, type ApplyResult } from '../../src/core/verified-replacer.js';

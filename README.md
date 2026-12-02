@@ -2,7 +2,7 @@
 
 面向 **Obfuscator.io（OB）/ jsjiami 类混淆** JavaScript 的静态 AST 还原工具，提供两种形态：
 
-- **Chrome DevTools 扩展**：在真实页面里自动定位解码器、用断点在运行时捕获真实参数与返回值、验证后按 AST 节点精确替换，并给出原始/还原双栏对比与转换报告。
+- **Chrome DevTools 扩展**：在真实页面里自动定位解码器，你在 Sources 里下的断点命中后自动取得真实的解码值，验证后按 AST 节点精确替换，并给出原始/还原双栏对比与转换报告。
 - **可复用的 Node 核心与 CLI**：纯静态的解析、解码、结构还原流水线，方便脚本化处理单个 JS 文件。
 
 核心原则：**同样的调用文本出现在多个位置时，只替换经过验证的那个 AST 节点；宁可少替换，不可错替换。**
@@ -12,11 +12,11 @@
 ## 功能特性
 
 - **解码器自动发现**：识别字符串数组、解码函数、别名与旋转/偏移等常见 OB 结构。
-- **运行时捕获**：通过 `chrome.debugger` 在入口/return 断点读取真实参数与返回值，**不重新执行目标函数**。
+- **断点取值**：命中你在 Sources 里下的普通断点后自动取值（只读求值、读页面缓存、隔离沙箱，见下文「断点即解码」），插件自己不设断点，页面执行原始脚本。
 - **结果验证**：`pending / verified / unstable / failed / insufficient` 五态；证据不足一律不进入替换。
 - **AST 精确替换**：按唯一节点位置替换为字面量，带只读 dry-run 预检与拒绝原因统计。
 - **结构还原变换**：字符串解码、代理函数内联、对象映射推断、成员访问静态化、常量折叠、十六进制数字还原、布尔还原、死代码/死解码器清理、控制流还原、标识符重命名。
-- **DevTools 面板**：脚本列表、原始/还原双栏 diff、转换报告、捕获卡片、验证徽章、手动断点模式。
+- **DevTools 面板**：脚本列表、原始/还原双栏 diff、转换报告、手动断点（命中后自动解码）。
 - **CLI**：无需浏览器即可对单个混淆文件跑完整静态流水线。
 
 ## 核心技术（自研）
@@ -75,12 +75,12 @@
    │
    ├─ Phase 1  字符串解码      detectDecoders → buildDecoderMappings → transformCalls
    ├─ Phase 2  结构还原        inlineProxyFunctions → inferObjectMappings → transformComputedToStatic
-   ├─ Phase 3  运行时捕获      chrome.debugger 断点读取参数/返回值 → 验证 → 映射
+   ├─ Phase 3  断点取值        你下的断点处只读取得解码值 → 验证 → 映射
    ├─ Phase 4  AST 自动替换    唯一节点定位 → dry-run → verified 替换 → 生成代码
    └─ Phase 5+ 语义/控制流还原（规划中）
 ```
 
-扩展侧的捕获与验证完全复用 `src/core/` 的静态分析能力；`src/extension/debugger/capture-engine.ts` 通过注入的 `send` 与 `chrome.debugger` 解耦，便于用桩传输层做单元测试。
+扩展侧的取值与验证完全复用 `src/core/` 的静态分析能力；`src/extension/debugger/manual-capture.ts` 通过注入的 `send` 与 `chrome.debugger` 解耦，便于用桩传输层或 Node 内置的 `node:inspector` 做单元测试。
 
 ## 目录结构
 
@@ -97,7 +97,7 @@ ob-recover/
 │  │  ├─ pipeline.ts
 │  │  └─ transforms/         # 常量折叠、死代码、控制流、标识符重命名等
 │  ├─ extension/             # MV3 DevTools 扩展
-│  │  ├─ debugger/           # CDP 客户端、脚本收集、捕获引擎、手动捕获
+│  │  ├─ debugger/           # CDP 客户端、脚本收集、断点取值
 │  │  ├─ devtools/           # DevTools 面板 UI
 │  │  ├─ sandbox/            # 隔离沙箱页
 │  │  └─ workers/            # 解码分析 Worker
@@ -132,7 +132,7 @@ npm run build      # 输出到 dist/
 1. 打开 `chrome://extensions`（Edge 为 `edge://extensions`），开启「开发者模式」。
 2. 选择「加载已解压的扩展程序」，指向本仓库的 `dist/` 目录。
 3. 打开目标页面，按 F12 打开 DevTools，切换到 **OB-Recover** 面板。
-4. 选择脚本 → 发现解码器 → 开始捕获（命中断点时 DevTools 可能自动跳到 Sources，手动切回即可）→ 查看验证结果 → dry-run → 应用替换。
+4. 在左侧选择脚本 → 在 Sources 里给它下普通断点 → 断点命中后，右栏自动显示解码后的代码（左栏原文，右栏可复制）。
 
 `dist/` 已随仓库提供，仅使用扩展时不必重新构建。
 
@@ -150,7 +150,7 @@ npx tsx scripts/cli.ts <input.js> [output.js]
 npx vitest run
 ```
 
-测试覆盖解析/解码/映射/替换安全、捕获引擎（桩 CDP 传输层）、面板逻辑与真实样本回放。`test/acceptance/` 下保留了各阶段的验收报告与证据（部分为真实浏览器运行产生）。
+测试覆盖解析/解码/映射/替换安全、断点取值（桩 CDP 传输层与 Node 内置 V8 调试器）、面板逻辑与真实样本回放。`test/acceptance/` 下保留了各阶段的验收报告与证据（部分为真实浏览器运行产生）。
 
 ## 文档
 

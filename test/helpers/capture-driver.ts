@@ -1,6 +1,6 @@
 import vm from 'node:vm';
 import _traverse from '@babel/traverse';
-import { CaptureEngine, type CaptureTarget, type DecoderCapture } from '../../src/extension/debugger/capture-engine.js';
+import { CaptureEngine, type CaptureTarget, type DecoderCapture } from './capture-engine.js';
 import { computeCapturePlan, type CdpPosition } from '../../src/core/capture-plan.js';
 import { parseCode } from '../../src/core/parser.js';
 import { resolveFunctionName } from '../../src/core/ast-locate.js';

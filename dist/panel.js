@@ -1,6 +1,4 @@
-import { b as computeCapturePlan, m as makeScope } from "./chunks/capture-scope-BAM8Zm2t.js";
-import { _ as _traverse$1, l as libExports, p as parseCode, a as libExports$1 } from "./chunks/parser-BkVF2QPK.js";
-import { v as validateCaptures, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as hasConstMemberArgs, i as callArgValues, j as checkArgValues, k as checkArg, l as replacementParentProblem, m as functionOfBinding, M as MAX_HELPER_DEPTH, w as wrapperInnerCallOf, n as resolveFunctionName, o as isSelfReplacementOf, p as applyPrivateCache, q as cacheShapeRecipe, t as traverse$1, u as generate, x as pausedFunctionRange, y as resolvePauseBindings, z as informative, A as structuralNamesAt, B as listEvalDecoderCalls, C as extractWireFields, D as requestLabel, E as matchPauseValues, F as lineStartOffsets, G as planSemanticNames, H as observedConstantFields, I as recordFieldObservations, J as fieldValueText } from "./chunks/__vite-browser-external-B-2gIxev.js";
+import { _ as _traverse$1, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as hasConstMemberArgs, i as callArgValues, j as checkArgValues, k as checkArg, l as replacementParentProblem, m as functionOfBinding, M as MAX_HELPER_DEPTH, n as libExports, p as parseCode, w as wrapperInnerCallOf, o as resolveFunctionName, q as isSelfReplacementOf, t as applyPrivateCache, u as cacheShapeRecipe, v as traverse$2, x as libExports$1, y as generate, z as pausedFunctionRange, A as resolvePauseBindings, B as informative, C as structuralNamesAt, D as listEvalDecoderCalls, E as extractWireFields, F as requestLabel, G as matchPauseValues, H as validateCaptures, I as lineStartOffsets, J as planSemanticNames, K as observedConstantFields, L as recordFieldObservations, N as fieldValueText } from "./chunks/__vite-browser-external-64uYxvfU.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -1207,7 +1205,7 @@ const SHORT_H = 500;
 const NARROW_EDITORS = 560;
 const MIN_COL_H = 440;
 const MODES = ["auto", "row", "col", "tabs"];
-const DOCK_PANES = ["runtime", "decoder", "capture", "report", "manual"];
+const DOCK_PANES = ["runtime", "decoder", "report", "manual"];
 const MODE_LABEL = { auto: "自动", row: "左右", col: "上下", tabs: "单栏" };
 const LAYOUT_LABEL = { row: "左右", col: "上下", tabs: "单栏" };
 function loadPrefs() {
@@ -1600,8 +1598,6 @@ function init() {
   const tbCount = byId("tb-count");
   const badgeReport = byId("dock-rep-badge");
   const badgeDecoder = byId("dock-dec-badge");
-  const badgeCapture = byId("dock-cap-badge");
-  const capTab = dockTabs.find((t) => t.dataset.pane === "capture");
   mirrorText("transform-count", (t) => {
     const has = t !== "" && t !== "0";
     badgeReport.textContent = has ? t : "";
@@ -1610,12 +1606,6 @@ function init() {
   });
   mirrorText("dec-candidates", (t) => {
     badgeDecoder.textContent = t !== "" && t !== "0" ? t : "";
-  });
-  mirrorText("cap-hits", (t) => {
-    badgeCapture.textContent = t !== "" && t !== "0" ? t : "";
-  });
-  mirrorText("cap-status", (t) => {
-    capTab?.classList.toggle("live", t === "正在捕获");
   });
   const manTab = dockTabs.find((t) => t.dataset.pane === "manual");
   mirrorText("man-state", (t) => {
@@ -1678,37 +1668,10 @@ try {
 } catch (err) {
   console.error("[OB-Recover] layout init failed:", err);
 }
-function summarizeValidation(report, inputRecords) {
-  const byStatus = { pending: 0, verified: 0, unstable: 0, failed: 0, insufficient: 0 };
-  let records = 0;
-  let single = 0;
-  let multiple = 0;
-  let stale = 0;
-  for (const g2 of report.groups) {
-    byStatus[g2.status]++;
-    records += g2.captureKeys.length;
-    if (g2.evidence === "single-observation") single++;
-    else if (g2.evidence === "multiple-observations") multiple++;
-    if (g2.reasons.some((r) => r.code === "stale-script")) stale++;
-  }
-  const sum = byStatus.pending + byStatus.verified + byStatus.unstable + byStatus.failed + byStatus.insufficient;
-  return {
-    groups: report.groups.length,
-    records,
-    byStatus,
-    byEvidence: { multiple, single },
-    staleGroups: stale,
-    consistent: sum === report.groups.length && (inputRecords === void 0 || records === inputRecords)
-  };
-}
-function computeValidationStats(captures, scripts2, options = {}) {
-  const report = validateCaptures(captures, scripts2, options);
-  return { report, stats: summarizeValidation(report, captures.length) };
-}
-const traverse = typeof _traverse$1 === "function" ? _traverse$1 : _traverse$1.default;
+const traverse$1 = typeof _traverse$1 === "function" ? _traverse$1 : _traverse$1.default;
 function buildTextIndex(ast, source, names) {
   const idx = /* @__PURE__ */ new Map();
-  traverse(ast, {
+  traverse$1(ast, {
     CallExpression(path) {
       const n = path.node;
       if (!libExports.isIdentifier(n.callee) || !names.has(n.callee.name) || n.start == null || n.end == null || !n.loc) return;
@@ -1905,6 +1868,94 @@ async function dryRunReplacements(report, scripts2, options = {}) {
     byReason[code] = (byReason[code] ?? 0) + 1;
   }
   return { candidates, rejections, summary: { candidates: candidates.length, rejections: rejections.length, byReason } };
+}
+const traverse = typeof _traverse$1 === "function" ? _traverse$1 : _traverse$1.default;
+function pos(p) {
+  return { lineNumber: p.line - 1, columnNumber: p.column };
+}
+const ownerIndexes = /* @__PURE__ */ new WeakMap();
+function ownedFunctionPaths(file, ownerStart) {
+  let idx = ownerIndexes.get(file);
+  if (!idx) {
+    const built = /* @__PURE__ */ new Map();
+    const add = (k, path) => {
+      if (typeof k !== "number") return;
+      const list = built.get(k);
+      if (!list) built.set(k, [path]);
+      else if (list[list.length - 1] !== path) list.push(path);
+    };
+    traverse(file, {
+      Function(path) {
+        const node = path.node;
+        const parent = path.parent;
+        add(node.start, path);
+        const holds = libExports.isVariableDeclarator(parent) && parent.init === node || libExports.isAssignmentExpression(parent) && parent.right === node || libExports.isObjectProperty(parent) && parent.value === node;
+        if (holds) add(parent.start, path);
+      }
+    });
+    ownerIndexes.set(file, built);
+    idx = built;
+  }
+  return idx.get(ownerStart) ?? [];
+}
+function computeCapturePlan(source, ownerStart, ast) {
+  const file = ast ?? parseCode(source);
+  const found = { plan: null };
+  const visitFn = (path) => {
+    {
+      if (found.plan) {
+        path.stop();
+        return;
+      }
+      const node = path.node;
+      const parent = path.parent;
+      let owned = node.start === ownerStart;
+      if (!owned) {
+        const holds = libExports.isVariableDeclarator(parent) && parent.init === node || libExports.isAssignmentExpression(parent) && parent.right === node || libExports.isObjectProperty(parent) && parent.value === node;
+        owned = holds && parent.start === ownerStart;
+      }
+      if (!owned) return;
+      const paramNames = [];
+      for (const p of node.params) {
+        if (libExports.isIdentifier(p)) paramNames.push(p.name);
+        else {
+          found.plan = { supported: false, reason: "non-identifier parameter (destructuring/default/rest) is not supported", returns: [], paramNames };
+          path.stop();
+          return;
+        }
+      }
+      if (!libExports.isBlockStatement(node.body) || !node.loc || !node.body.loc) {
+        found.plan = { supported: false, reason: "expression-bodied function has no block body to place return/closing breakpoints", returns: [], paramNames };
+        path.stop();
+        return;
+      }
+      const returns = [];
+      path.traverse({
+        Function(inner) {
+          inner.skip();
+        },
+        ReturnStatement(r) {
+          if (r.node.loc) returns.push(pos(r.node.loc.start));
+        }
+      });
+      const end = node.body.loc.end;
+      const firstStmt = node.body.body[0];
+      const entryLoc = firstStmt && firstStmt.loc ? firstStmt.loc.start : { line: end.line, column: Math.max(0, end.column - 1) };
+      found.plan = {
+        supported: true,
+        entry: pos(entryLoc),
+        returns,
+        closing: pos({ line: end.line, column: Math.max(0, end.column - 1) }),
+        paramNames
+      };
+      path.stop();
+    }
+  };
+  for (const fp of ownedFunctionPaths(file, ownerStart)) {
+    visitFn(fp);
+    if (found.plan) break;
+  }
+  return found.plan ?? { supported: false, reason: "function node not found at the given offset", returns: [], paramNames: [] };
 }
 const _traverse = typeof _traverse$1 === "function" ? _traverse$1 : _traverse$1.default;
 const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -2465,7 +2516,7 @@ function locateDecoder(source, rootName, at) {
     return { ok: false, code: "parse-failed", message: "脚本无法解析：" + String(e?.message ?? e) };
   }
   let prog = null;
-  traverse$1(ast, { Program(p) {
+  traverse$2(ast, { Program(p) {
     prog = p;
     p.stop();
   } });
@@ -2486,7 +2537,7 @@ function locateDecoder(source, rootName, at) {
   let owner = ownerOf(container.body);
   if (!owner.has(rootName) && typeof at === "number") {
     let found = null;
-    traverse$1(ast, {
+    traverse$2(ast, {
       FunctionDeclaration(p) {
         if (found || p.node.id?.name !== rootName || p.node.start == null || p.node.end == null || at < p.node.start || at > p.node.end) return;
         found = p;
@@ -2789,7 +2840,7 @@ function lineStarts(source) {
 }
 function innermostAt(ast, offset) {
   let best = null;
-  traverse$1(ast, {
+  traverse$2(ast, {
     enter(p) {
       const n = p.node;
       if (n.start == null || n.end == null || offset < n.start || offset >= n.end) {
@@ -2848,8 +2899,8 @@ function branchesOf(stmt) {
   }
   return out;
 }
-function routeReport(ast, source, pos, conditionTexts = /* @__PURE__ */ new Map()) {
-  const pauseOffset = (lineStarts(source)[pos.lineNumber] ?? 0) + pos.columnNumber;
+function routeReport(ast, source, pos2, conditionTexts = /* @__PURE__ */ new Map()) {
+  const pauseOffset = (lineStarts(source)[pos2.lineNumber] ?? 0) + pos2.columnNumber;
   const at = innermostAt(ast, pauseOffset);
   const fn = at ? at.isFunction() ? at : at.getFunctionParent() : null;
   if (!at || !fn || fn.node.start == null || fn.node.end == null) return { status: "no-function", fnStart: -1, fnEnd: -1, pauseOffset, notes: [] };
@@ -3124,7 +3175,7 @@ function findNode(ast, req, type, want) {
   let best = null;
   let bestD = Infinity;
   let budget = MAX_NODES;
-  traverse$1(ast, {
+  traverse$2(ast, {
     enter(p) {
       const n = p.node;
       if (n.start == null || n.end == null) return;
@@ -3149,7 +3200,7 @@ function findNode(ast, req, type, want) {
 }
 function scopeAt(ast, offset) {
   let found = null;
-  traverse$1(ast, {
+  traverse$2(ast, {
     enter(p) {
       const n = p.node;
       if (n.start == null || n.end == null || offset < n.start || offset >= n.end) {
@@ -3282,10 +3333,6 @@ function noopPanel() {
     },
     onPageReset() {
     },
-    onModeChanged() {
-    },
-    syncMode() {
-    },
     onRecord() {
     },
     getCaptures: () => [],
@@ -3321,7 +3368,6 @@ function lineStartsOf(text) {
 }
 function initManualPanel(ctx) {
   const section = document.getElementById("man-section");
-  const modeSel = document.getElementById("man-mode");
   const stateEl = document.getElementById("man-state");
   const btnRefresh = document.getElementById("btn-man-refresh");
   const btnClear = document.getElementById("btn-man-clear");
@@ -3339,11 +3385,9 @@ function initManualPanel(ctx) {
   const scopesEl = document.getElementById("man-scopes");
   const resultEl = document.getElementById("man-result");
   const recordsEl = document.getElementById("man-records");
-  if (!section || !modeSel || !btnRefresh || !frameSel || !btnScopes || !callSiteSel || !btnEval || !infoEl || !scopesEl || !resultEl || !recordsEl) {
+  if (!section || !btnRefresh || !frameSel || !btnScopes || !callSiteSel || !btnEval || !infoEl || !scopesEl || !resultEl || !recordsEl) {
     return noopPanel();
   }
-  let mode = "manual";
-  let lastActive = false;
   let paused = false;
   let busy = false;
   let frames = [];
@@ -3485,7 +3529,7 @@ function initManualPanel(ctx) {
     const min = ctx.getMinConfidence();
     const cands = res.candidates.filter((c) => !!c.name && (c.confidence === "high" || min === "medium" && c.confidence === "medium"));
     if (cands.length === 0) {
-      setInfo("该脚本没有满足当前门槛（" + min + "）的候选解码函数。门槛在 Capture 面板里切换，默认 high。");
+      setInfo("该脚本没有满足当前门槛（" + min + "）的候选解码函数。门槛在设置 → 手动断点里切换，默认只用高可信度。");
       updateControls();
       return;
     }
@@ -3591,7 +3635,7 @@ function initManualPanel(ctx) {
       choices = [];
       void renderFrames();
       if (quiet) {
-        setInfo(mode === "auto" ? "自动捕获模式下不读取暂停调用栈。" : "收到暂停，但没有保存到调用栈：" + errText(e));
+        setInfo("收到暂停，但没有保存到调用栈：" + errText(e));
       } else {
         setResult("读取调用栈失败：" + errText(e));
       }
@@ -3668,7 +3712,6 @@ function initManualPanel(ctx) {
     updateControls();
     try {
       const r = await evalChoice(pc.frame, pc.script, choice);
-      ctx.onCapturesChanged();
       setResult([
         r.line,
         r.ok ? "已加入验证（手动求值，只算 1 次观测）。这是在暂停时重新执行一次调用，不是读取原调用当时的返回值；能否替换由验证和替换前检查决定。" : "未加入验证。"
@@ -3982,7 +4025,7 @@ function initManualPanel(ctx) {
     return { ok: total, lines };
   }
   async function autoAnalyze(gen) {
-    if (autoRunning || busy || mode !== "manual" || autoBox && !autoBox.checked) return;
+    if (autoRunning || busy || autoBox && !autoBox.checked) return;
     const pc = pausedContextQuiet();
     if (!pc) return;
     const live = () => gen === pauseGen && paused;
@@ -4168,8 +4211,6 @@ function initManualPanel(ctx) {
       }
       if (pvLine) evLines = [...evLines, "", pvLine];
       const tSandbox = performance.now();
-      ctx.onCapturesChanged();
-      const tNotify = performance.now();
       const got = ok + depOk + restOk + sbOk;
       const superseded = cut && paused;
       let applied = "";
@@ -4183,7 +4224,7 @@ function initManualPanel(ctx) {
         }
       }
       const tApplied = performance.now();
-      ctx.log("info", "自动分析耗时" + (cut ? "（被打断）" : "") + "：当前函数 " + Math.round(tTargets - t0) + "ms，对象映射 " + Math.round(tDeps - tTargets) + "ms，其他位置 " + Math.round(tRest - tDeps) + "ms，沙箱 " + Math.round(tSandbox - tRest) + "ms，通知 " + Math.round(tNotify - tSandbox) + "ms，验证与应用 " + Math.round(tApplied - tNotify) + "ms");
+      ctx.log("info", "自动分析耗时" + (cut ? "（被打断）" : "") + "：当前函数 " + Math.round(tTargets - t0) + "ms，对象映射 " + Math.round(tDeps - tTargets) + "ms，其他位置 " + Math.round(tRest - tDeps) + "ms，沙箱 " + Math.round(tSandbox - tRest) + "ms，验证与应用 " + Math.round(tApplied - tSandbox) + "ms");
       if (superseded) {
         ctx.log("info", "页面停在了下一处断点，上一处断点的分析提前结束（已取得 " + got + " 个值，随新断点的分析一起应用）");
         setResult("上一处断点的分析提前结束：页面已经停在下一处断点，已取得的 " + got + " 个值会随新断点的分析一起应用。正在分析新的断点…");
@@ -4232,16 +4273,16 @@ function initManualPanel(ctx) {
     }
     const sl = script.startLine ?? 0;
     const sc = script.startColumn ?? 0;
-    const pos = { lineNumber: frame.location.lineNumber - sl, columnNumber: frame.location.lineNumber === sl ? frame.location.columnNumber - sc : frame.location.columnNumber };
-    const range2 = pausedFunctionRange(ast, pos);
+    const pos2 = { lineNumber: frame.location.lineNumber - sl, columnNumber: frame.location.lineNumber === sl ? frame.location.columnNumber - sc : frame.location.columnNumber };
+    const range2 = pausedFunctionRange(ast, pos2);
     if (range2 && ctx.showPauseValues) ctx.showPauseValues(script.url, { ...range2, values: shown });
     lastShown = new Map(shown.map((x) => [x.name, x.text]));
-    const all = resolvePauseBindings(ast, pos, values);
+    const all = resolvePauseBindings(ast, pos2, values);
     ctx.setConstValues?.(script.url, all.filter((v) => v.kind && !v.fields).map((v) => ({ declStart: v.declStart, value: v.value, kind: v.kind, truncated: !!v.truncated })));
     const resolved = all.filter((v) => v.fields ? Object.keys(v.fields).length >= 2 : informative(v.value));
     let structural = [];
     try {
-      structural = structuralNamesAt(ast, pos);
+      structural = structuralNamesAt(ast, pos2);
     } catch {
       structural = [];
     }
@@ -4362,7 +4403,6 @@ function initManualPanel(ctx) {
         lines.push(r.line);
         setResult("正在求值 " + lines.length + " / " + targets.length + " …");
       }
-      ctx.onCapturesChanged();
       setResult(["暂停所在函数里的 " + targets.length + " 个调用点：" + ok + " 个已加入验证（每个只算 1 次观测），" + (targets.length - ok) + " 个没有。", ...lines].join(NL));
     } catch (e) {
       setResult(["❌ 求值出错：" + errText(e), ...lines].join(NL));
@@ -4371,10 +4411,6 @@ function initManualPanel(ctx) {
       updateControls();
       void drive();
     }
-  }
-  function applyMode(next) {
-    mode = next;
-    modeSel.value = next;
   }
   async function drive() {
     if (driving) return;
@@ -4392,7 +4428,7 @@ function initManualPanel(ctx) {
           doneGen = -1;
           continue;
         }
-        if (paused && mode === "manual" && frames.length > 0) ctx.revealPause?.(frames[0]);
+        if (paused && frames.length > 0) ctx.revealPause?.(frames[0]);
       }
     } catch (e) {
       ctx.log("error", "断点处的自动分析出错：" + errText(e));
@@ -4401,7 +4437,7 @@ function initManualPanel(ctx) {
     }
   }
   const lineStartsCache = /* @__PURE__ */ new Map();
-  function offsetIn(key, source, pos) {
+  function offsetIn(key, source, pos2) {
     let starts = lineStartsCache.get(key);
     if (!starts) {
       starts = [0];
@@ -4409,8 +4445,8 @@ function initManualPanel(ctx) {
       if (lineStartsCache.size > 8) lineStartsCache.clear();
       lineStartsCache.set(key, starts);
     }
-    const ls = starts[pos.lineNumber];
-    return ls === void 0 ? -1 : ls + pos.columnNumber;
+    const ls = starts[pos2.lineNumber];
+    return ls === void 0 ? -1 : ls + pos2.columnNumber;
   }
   let selAst = null;
   async function evaluateSelection(target, req, decoded) {
@@ -4490,17 +4526,11 @@ function initManualPanel(ctx) {
     astCache.clear();
     siteCache.clear();
     onResumed();
-    ctx.onCapturesChanged();
   }
   function onRecord(record) {
     records.unshift(record);
     if (records.length > MAX_RECORDS_KEPT) records.length = MAX_RECORDS_KEPT;
     renderRecords();
-  }
-  function syncMode(active2) {
-    if (active2 === lastActive) return;
-    lastActive = active2;
-    applyMode(active2 ? "auto" : "manual");
   }
   btnRefresh.addEventListener("click", () => {
     void refresh(false);
@@ -4526,23 +4556,15 @@ function initManualPanel(ctx) {
     renderRecords();
     setResult("");
     ctx.getPort()?.postMessage({ type: "manual-capture-clear", tabId: ctx.tabId });
-    ctx.onCapturesChanged();
   }
   btnClear?.addEventListener("click", clearRecords);
-  modeSel.addEventListener("change", () => {
-    const next = modeSel.value === "auto" ? "auto" : "manual";
-    ctx.getPort()?.postMessage({ type: "capture-set-mode", tabId: ctx.tabId, mode: next });
-  });
   renderState();
   updateControls();
-  ctx.getPort()?.postMessage({ type: "capture-get-mode", tabId: ctx.tabId });
   return {
     handleResponse,
     onPaused,
     onResumed,
     onPageReset,
-    onModeChanged: applyMode,
-    syncMode,
     onRecord,
     getCaptures: () => Array.from(table.values()),
     onScriptAnalyzed,
@@ -5531,7 +5553,6 @@ function selectScript(script, li) {
   activeScript = script;
   prioritizeActiveAnalysis();
   saveScriptsToCache();
-  renderCaptureTarget();
   for (const el of scriptListEl.children) {
     el.classList.remove("active");
   }
@@ -5583,11 +5604,6 @@ async function clearSiteCache() {
   const origin = keys[0].replace("ob_recover_scripts_", "");
   clearSemanticEvidence();
   evalEvidenceByUrl.clear();
-  capTable.clear();
-  capExpanded.clear();
-  capStabilityFull = [];
-  capDryrunEl.hidden = true;
-  rtPort?.postMessage({ type: "capture-clear", tabId: inspectedTabId });
   manualPanel?.clearRecords();
   for (const s of scripts) {
     s.recovered = void 0;
@@ -5597,7 +5613,6 @@ async function clearSiteCache() {
   }
   userPicked = false;
   if (activeScript) selectScript(activeScript);
-  scheduleCapRender();
   rtLog("info", "已清理 " + origin + " 的插件缓存");
   return "已清理 " + origin + " 的插件缓存：保存的脚本与还原结果、上次选中的文件，以及这次取得的解码值、断点值和请求证据。页面当前加载的脚本仍在列表里，下次断点或点「还原」会重新生成。";
 }
@@ -5644,7 +5659,7 @@ async function runtimeForView(script) {
       note: matches.length === 0 ? "没有对应的运行时脚本（URL 与源码都相同），视图只含静态化简" : `有 ${matches.length} 个 URL 与源码都相同的运行时脚本，无法唯一确定，视图只含静态化简`
     };
   }
-  const report = validateCaptures(allCaptures(), live, { captureActive: capIsActive });
+  const report = validateCaptures(allCaptures(), live);
   return { script: matches[0], dry: await dryRunReplacements(report, live), note: "" };
 }
 let viewSeq = 0;
@@ -7659,9 +7674,9 @@ function setupResize(handle, getTarget, direction, min, max, siblingEl) {
   handle.addEventListener("mousedown", (e) => {
     e.preventDefault();
     const vert = !!siblingEl && handle.parentElement?.dataset.layout === "col";
-    const pos = (ev) => vert ? ev.clientY : ev.clientX;
+    const pos2 = (ev) => vert ? ev.clientY : ev.clientX;
     const lo = vert ? 90 : min;
-    startX = pos(e);
+    startX = pos2(e);
     const target = getTarget();
     startSize = vert ? target.getBoundingClientRect().height : target.getBoundingClientRect().width;
     if (siblingEl) siblingStartSize = vert ? siblingEl.getBoundingClientRect().height : siblingEl.getBoundingClientRect().width;
@@ -7669,7 +7684,7 @@ function setupResize(handle, getTarget, direction, min, max, siblingEl) {
     const total = startSize + siblingStartSize;
     const sizeAt = (ev) => {
       const upper = siblingEl ? Math.min(max, total - lo) : max;
-      return Math.max(lo, Math.min(upper, startSize + (pos(ev) - startX)));
+      return Math.max(lo, Math.min(upper, startSize + (pos2(ev) - startX)));
     };
     startDrag(e, {
       cursor: vert ? "row-resize" : "col-resize",
@@ -8014,16 +8029,8 @@ function handleDebuggerEvent(msg) {
       handleScriptDiscovered(ev.script);
       break;
     }
-    case "capture-event": {
-      handleCaptureEvent(ev.event);
-      break;
-    }
-    case "capture-state": {
-      handleCaptureState(ev);
-      break;
-    }
-    case "mode-changed": {
-      manualPanel?.onModeChanged(ev.mode);
+    case "page-reset": {
+      handlePageReset(ev.reason);
       break;
     }
     case "manual-capture": {
@@ -8136,7 +8143,6 @@ btnRefreshEl.addEventListener("click", () => {
 function handleScriptDiscovered(script) {
   discoveredScripts.set(script.scriptId, script);
   retiredScriptIds.delete(script.scriptId);
-  scheduleValidationStats();
   rtLog("info", `发现脚本 [${script.scriptId}]: ${script.url || "(inline)"}`);
   const existingScript = scripts.find((s) => s.url === script.url);
   if (existingScript) {
@@ -8328,124 +8334,74 @@ async function refreshDecoderDiscovery() {
   updateDecoderStats();
   renderDecoderList();
   rtLog("info", "已刷新解码器发现列表");
-  scheduleValidationStats();
 }
-const capStatusEl = document.getElementById("cap-status");
-const capBpsEl = document.getElementById("cap-bps");
-const capHitsEl = document.getElementById("cap-hits");
-const capSuccessEl = document.getElementById("cap-success");
-const capFailedEl = document.getElementById("cap-failed");
-const capNoticeEl = document.getElementById("cap-notice");
-const capListEl = document.getElementById("cap-list");
-const btnCapStart = document.getElementById("btn-cap-start");
-const btnCapStop = document.getElementById("btn-cap-stop");
-const btnCapClear = document.getElementById("btn-cap-clear");
-const capUnstableEl = document.getElementById("cap-unstable");
-const capMinConfEl = document.getElementById("cap-min-confidence");
-const capVerifiedEl = document.getElementById("cap-verified");
-const capVUnstableEl = document.getElementById("cap-v-unstable");
-const capVFailedEl = document.getElementById("cap-v-failed");
-const capVInsufficientEl = document.getElementById("cap-v-insufficient");
-const capVPendingEl = document.getElementById("cap-v-pending");
-const capVTotalEl = document.getElementById("cap-v-total");
-const capDryrunEl = document.getElementById("cap-dryrun");
-const btnCapDryrun = document.getElementById("btn-cap-dryrun");
-const capApplyResultEl = document.getElementById("cap-apply-result");
-const btnCapApply = document.getElementById("btn-cap-apply");
-const VALIDATION_LABEL = { pending: "等待验证", verified: "已验证", unstable: "不稳定", failed: "验证失败", insufficient: "证据不足" };
-let capIsActive = false;
-let capValidationErrorLogged = false;
 const retiredScriptIds = /* @__PURE__ */ new Set();
-const revokedScriptIds = /* @__PURE__ */ new Set();
 function currentValidationScripts() {
   const out = [];
   for (const s of discoveredScripts.values()) {
-    if (!s.source || retiredScriptIds.has(s.scriptId) || revokedScriptIds.has(s.scriptId)) continue;
+    if (!s.source || retiredScriptIds.has(s.scriptId)) continue;
     out.push({ scriptId: s.scriptId, source: s.source, url: s.url, startLine: s.startLine, startColumn: s.startColumn });
   }
   return out;
 }
-const capTable = /* @__PURE__ */ new Map();
 let manualPanel = null;
 function allCaptures() {
-  return Array.from(capTable.values()).concat(manualPanel ? manualPanel.getCaptures() : []);
+  return manualPanel ? manualPanel.getCaptures() : [];
 }
-function runValidation() {
-  const { report, stats } = computeValidationStats(allCaptures(), currentValidationScripts(), { captureActive: capIsActive });
-  capVerifiedEl.textContent = String(stats.byStatus.verified);
-  capVUnstableEl.textContent = String(stats.byStatus.unstable);
-  capVFailedEl.textContent = String(stats.byStatus.failed);
-  capVInsufficientEl.textContent = String(stats.byStatus.insufficient);
-  capVPendingEl.textContent = String(stats.byStatus.pending);
-  capVTotalEl.textContent = String(stats.groups) + (stats.consistent ? "" : "（统计不一致！）");
-  capVTotalEl.title = `验证组 ${stats.groups}，对应捕获记录 ${stats.records} 条；单次观测通过 ${stats.byEvidence.single} 组，多次一致观测通过 ${stats.byEvidence.multiple} 组，脚本已过期 ${stats.staleGroups} 组`;
-  return report;
-}
-let valStatsTimer = null;
-const HEAVY_STATS_RECORDS = 5e3;
-let valStatsPending = false;
-const capPaneVisible = () => {
-  const pane = document.querySelector(".dock-pane[data-pane=capture]");
-  const dock = document.getElementById("dock");
-  return !!pane && !pane.hidden && dock?.dataset.open === "true";
-};
-document.querySelector(".dock-tab[data-pane=capture]")?.addEventListener("click", () => {
-  if (valStatsPending) {
-    valStatsPending = false;
-    scheduleValidationStats();
+const MIN_CONF_KEY = "ob_recover_min_confidence";
+const minConfSel = document.getElementById("opt-min-confidence");
+let minConfidence = localStorage.getItem(MIN_CONF_KEY) === "medium" ? "medium" : "high";
+if (minConfSel) minConfSel.value = minConfidence;
+minConfSel?.addEventListener("change", () => {
+  minConfidence = minConfSel.value === "medium" ? "medium" : "high";
+  localStorage.setItem(MIN_CONF_KEY, minConfidence);
+  rtLog("info", "解码函数门槛：" + (minConfidence === "medium" ? "高和中等可信度" : "只用高可信度") + "（下一次断点起生效）");
+});
+function resolveSelectedRuntimeScript(script) {
+  if (!script) return { kind: "none-selected", message: "请先在左侧选择脚本。" };
+  const live = Array.from(discoveredScripts.values()).filter((d) => !retiredScriptIds.has(d.scriptId) && d.url === script.url);
+  const same = live.filter((d) => d.source === script.source);
+  if (same.length === 0) {
+    const retired = Array.from(discoveredScripts.values()).some((d) => retiredScriptIds.has(d.scriptId) && d.url === script.url && d.source === script.source);
+    return {
+      kind: "missing",
+      message: retired ? `所选脚本 ${shortUrl(script.url)} 属于刷新前的旧文档，已过期。请等待新文档中的脚本被调试器发现后重新选择。` : live.length > 0 ? `当前文档中 ${shortUrl(script.url)} 的运行时源码与所选内容不一致（同 URL 不同源码）。` : `调试器尚未在当前文档中看到 ${shortUrl(script.url)}。请确认已连接调试器，必要时刷新页面。`
+    };
   }
-});
-function scheduleValidationStats() {
-  if (valStatsTimer !== null) return;
-  const heavy = capTable.size + (manualPanel ? manualPanel.getCaptures().length : 0) > HEAVY_STATS_RECORDS;
-  if (heavy && !capPaneVisible()) {
-    valStatsPending = true;
-    return;
+  if (same.length > 1) {
+    return { kind: "ambiguous", message: `当前文档中有 ${same.length} 个 URL 与源码都相同的脚本（${same.map((d) => d.scriptId).join("、")}），无法唯一确定。` };
   }
-  valStatsTimer = window.setTimeout(() => {
-    valStatsTimer = null;
-    try {
-      runValidation();
-    } catch (e) {
-      if (!capValidationErrorLogged) {
-        capValidationErrorLogged = true;
-        rtLog("error", `结果验证出错：${e?.message ?? e}`);
-      }
-    }
-  }, 150);
+  const runtime = same[0];
+  if (runtime.analysisError) return { kind: "analysis-failed", message: `所选脚本 ${runtime.scriptId} 静态分析失败：${runtime.analysisError}。可点击刷新重新分析。` };
+  if (!runtime.analyzed) {
+    const t = latestAnalysisTask.get(runtime.scriptId);
+    return { kind: "not-analyzed", message: `所选脚本 ${runtime.scriptId} 尚未完成静态分析（${t ? t.status : "未提交"}）。` };
+  }
+  return { kind: "ok", runtime };
 }
-const capExpanded = /* @__PURE__ */ new Set();
-const CAP_RENDER_LIMIT = 300;
-let capRenderQueued = false;
-let capPollTimer = null;
-let capStabilityFull = [];
-let capMinConfidence = "high";
-btnCapStart.addEventListener("click", startRuntimeCapture);
-btnCapStop.addEventListener("click", () => {
-  rtPort?.postMessage({ type: "capture-stop", tabId: inspectedTabId });
-});
-btnCapClear.addEventListener("click", () => {
-  capTable.clear();
-  capExpanded.clear();
-  capStabilityFull = [];
-  capDryrunEl.hidden = true;
-  rtPort?.postMessage({ type: "capture-clear", tabId: inspectedTabId });
-  scheduleCapRender();
-});
-capMinConfEl.addEventListener("change", () => {
-  capMinConfidence = capMinConfEl.value === "medium" ? "medium" : "high";
-  rtLog("info", `捕获门槛已切换为 ${capMinConfidence}（下次开始捕获时生效）`);
-});
+function handlePageReset(reason) {
+  if (!reason.startsWith("page")) return;
+  rtLog("warn", "页面已刷新或跳转：刷新前的脚本编号作废，等新文档的脚本重新发现");
+  for (const id of discoveredScripts.keys()) retiredScriptIds.add(id);
+  manualPanel?.onPageReset();
+  analysisClient.cancelAll("页面已刷新，分析任务已取消");
+  discoveredScripts.clear();
+  overflowWaiting.clear();
+  anonSourceFirst.clear();
+  anonDuplicates = 0;
+  allCandidates.length = 0;
+  updateDecoderStats();
+  renderDecoderList();
+}
 manualPanel = initManualPanel({
   tabId: inspectedTabId,
   prioritizeAnalysis: (scriptId) => bringAnalysisToFront(scriptId),
   getPort: () => rtPort,
   getScript: (id) => discoveredScripts.get(id),
   isRetired: (id) => retiredScriptIds.has(id),
-  getMinConfidence: () => capMinConfidence,
+  getMinConfidence: () => minConfidence,
   log: (level, message) => rtLog(level, message),
-  onCapturesChanged: () => scheduleCapRender(),
-  // M 行：与点「应用已验证替换」完全相同的流程（脚本身份、源码版本、当前绑定、唯一调用位置的核对都在里面），完成后返回结果说明
+  // M 行：验证、预检、位置级替换（脚本身份、源码版本、当前绑定、唯一调用位置的核对都在 applyVerified 里），完成后返回结果说明
   revealPause: (frame) => revealPause(frame),
   clearPause: () => {
     pauseMark = null;
@@ -8505,88 +8461,8 @@ manualPanel = initManualPanel({
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）
   sandboxDecode: (code) => callSandbox("sandbox-decode", { code }),
   selectPausedDynamicScript: (scriptId) => selectPausedDynamicScript(scriptId),
-  autoApply: () => new Promise((resolve) => {
-    if (!activeScript || btnCapApply.disabled) {
-      resolve(activeScript ? "" : "没有选中的脚本，未自动应用");
-      return;
-    }
-    let settled = false;
-    const finish = (text) => {
-      if (!settled) {
-        settled = true;
-        resolve(text);
-      }
-    };
-    applyWaiters.push(finish);
-    setTimeout(() => finish("自动应用超时（5 分钟）"), 3e5);
-    btnCapApply.click();
-  })
+  autoApply: () => applyVerified()
 });
-rtPort?.postMessage({ type: "capture-get-state", tabId: inspectedTabId });
-function setCapNotice(text) {
-  capNoticeEl.textContent = text;
-  capNoticeEl.hidden = text === "";
-}
-let captureTarget = null;
-let captureRequestSeq = 0;
-const capTargetEl = document.getElementById("cap-target");
-function resolveSelectedRuntimeScript(script) {
-  if (!script) return { kind: "none-selected", message: "请先在左侧选择要捕获的脚本。" };
-  const live = Array.from(discoveredScripts.values()).filter((d) => !retiredScriptIds.has(d.scriptId) && d.url === script.url);
-  const same = live.filter((d) => d.source === script.source);
-  if (same.length === 0) {
-    const retired = Array.from(discoveredScripts.values()).some((d) => retiredScriptIds.has(d.scriptId) && d.url === script.url && d.source === script.source);
-    return {
-      kind: "missing",
-      message: retired ? `所选脚本 ${shortUrl(script.url)} 属于刷新前的旧文档，已过期。请等待新文档中的脚本被调试器发现后重新选择。` : live.length > 0 ? `当前文档中 ${shortUrl(script.url)} 的运行时源码与所选内容不一致（同 URL 不同源码），不能开始捕获。` : `调试器尚未在当前文档中看到 ${shortUrl(script.url)}。请确认已连接调试器，必要时刷新页面。`
-    };
-  }
-  if (same.length > 1) {
-    return { kind: "ambiguous", message: `当前文档中有 ${same.length} 个 URL 与源码都相同的脚本（${same.map((d) => d.scriptId).join("、")}），无法唯一确定目标，不开始捕获。` };
-  }
-  const runtime = same[0];
-  if (runtime.analysisError) return { kind: "analysis-failed", message: `所选脚本 ${runtime.scriptId} 静态分析失败：${runtime.analysisError}。可点击刷新重新分析。` };
-  if (!runtime.analyzed) {
-    const t = latestAnalysisTask.get(runtime.scriptId);
-    return { kind: "not-analyzed", message: `所选脚本 ${runtime.scriptId} 尚未完成静态分析（${t ? t.status : "未提交"}），请稍后再开始捕获。` };
-  }
-  return { kind: "ok", runtime };
-}
-function renderCaptureTarget() {
-  if (!capTargetEl) return;
-  const t = captureTarget;
-  if (!t) {
-    capTargetEl.textContent = "未选择";
-    capTargetEl.title = "";
-    return;
-  }
-  const r = t.remote;
-  const lastBound = r ? r.lastBoundScriptId : t.runtime.scriptId;
-  let id;
-  let state;
-  if (!capIsActive) {
-    id = r?.status === "ambiguous" ? "无有效绑定" : lastBound ?? "无有效绑定";
-    state = r?.status === "ambiguous" ? "（已停止；新文档中有多份同源码脚本，临时证据已撤销）" : "（已停止，最后一次有效绑定）";
-  } else {
-    id = r ? r.scriptId ?? (r.status === "ambiguous" ? "无有效绑定" : "等待重新绑定") : t.runtime.scriptId;
-    state = !r ? "" : r.status === "awaiting-rebind" ? "（页面已刷新，等待新文档中唯一的同源码脚本）" : r.status === "ambiguous" ? "（新文档中有多份同源码脚本，无法唯一辨认：已撤销临时证据，停止追加布点）" : "";
-  }
-  const preview = activeScript && activeScript !== t.script ? " · 当前预览的是其他脚本" : "";
-  capTargetEl.textContent = `${shortUrl(t.script.url)} [${id}]${state}${preview}`;
-  capTargetEl.title = `请求 ${t.requestId}
-URL: ${t.script.url}
-源码指纹: ${t.sourceHash}`;
-}
-try {
-  chrome.commands?.getAll?.((cmds) => {
-    const c = (cmds || []).find((x) => x.name === "stop-capture");
-    const el = document.getElementById("cap-hint");
-    if (!el || !c) return;
-    const key = c.shortcut ? c.shortcut : "（未分配，请在 chrome://extensions/shortcuts 设置）";
-    el.textContent = "捕获期间 DevTools 可能自动切换到 Sources。捕获后请切回 OB-Recover 查看记录。停不下来时按全局快捷键 " + key + " 停止所有标签页的自动捕获，或点网页顶部提示条上的“取消”。";
-  });
-} catch {
-}
 globalThis.__obRecoverPanel = {
   // Phase 5：当前的命名证据与计划（只含字段名、请求、长度与匹配方式，不含原值）
   semanticState: () => ({ snaps: pauseSnaps.length, wire: wireRequests.length, structural: [...structuralByUrl].map(([url, m]) => ({ url, list: [...m.values()] })), evidence: [...nameEvidenceByUrl].map(([url, m]) => ({ url, list: [...m.values()] })), plans: [...nameEvidenceByUrl.keys()].map((url) => ({ url, plan: semanticPlanFor(url) })) }),
@@ -8668,7 +8544,7 @@ globalThis.__obRecoverPanel = {
   async dryRunSummary() {
     const scripts2 = currentValidationScripts();
     const caps = allCaptures();
-    const report = validateCaptures(caps, scripts2, { captureActive: capIsActive });
+    const report = validateCaptures(caps, scripts2);
     const dry = await dryRunReplacements(report, scripts2);
     const codes = {};
     const samples = [];
@@ -8682,245 +8558,31 @@ globalThis.__obRecoverPanel = {
   getNavigationLog() {
     return navLog.map((e) => ({ ...e }));
   },
-  getCaptureTarget() {
-    const t = captureTarget;
-    if (!t) return null;
-    const boundId = t.remote ? t.remote.scriptId : t.runtime.scriptId;
-    const lastBoundScriptId = t.remote ? t.remote.lastBoundScriptId : t.runtime.scriptId;
-    return {
-      requestId: t.requestId,
-      active: capIsActive,
-      scriptUrl: t.script.url,
-      originalScriptId: t.runtime.scriptId,
-      scriptId: boundId,
-      lastBoundScriptId,
-      revokedScriptIds: Array.from(revokedScriptIds),
-      sourceHash: t.sourceHash,
-      sourceLength: t.script.source.length,
-      remote: t.remote,
-      breakpointsByScript: { ...t.breakpointsByScript },
-      analysis: boundId ? latestAnalysisTask.get(boundId) ?? null : null,
-      previewIsTarget: activeScript === t.script
-    };
-  },
+  /** 选中的脚本是否已唯一对上当前文档的运行时脚本、静态分析是否完成（验收脚本等它就绪） */
   resolveSelected() {
     const r = resolveSelectedRuntimeScript(activeScript);
     return r.kind === "ok" ? { kind: "ok", scriptId: r.runtime.scriptId } : r;
   }
 };
-function startRuntimeCapture() {
-  if (rtStatus !== "connected") {
-    setCapNotice("调试器尚未连接，无法开始捕获。请先点击“连接”；若连接失败，请查看上方日志中的具体错误。");
-    return;
-  }
-  if (capIsActive) {
-    setCapNotice("已有进行中的捕获。一次捕获固定一个目标，请先停止再开始新的捕获。");
-    return;
-  }
-  const resolved = resolveSelectedRuntimeScript(activeScript);
-  if (resolved.kind !== "ok") {
-    setCapNotice(resolved.message);
-    rtLog("warn", "未开始捕获：" + resolved.message);
-    return;
-  }
-  const runtime = resolved.runtime;
-  const selected = activeScript;
-  let ast;
-  const targets = [];
-  const unusable = [];
-  for (const cand of allCandidates) {
-    if (candidateScript.get(cand) !== runtime) continue;
-    if (!passesConfidence(cand.confidence, capMinConfidence)) continue;
-    if (!cand.name || !runtime.source) {
-      unusable.push((cand.name || "(anonymous)") + ": 缺少名称或脚本源码");
-      continue;
-    }
-    if (!ast) {
-      try {
-        ast = parseCode(runtime.source);
-      } catch (e) {
-        unusable.push(cand.name + ": 源码解析失败 " + (e?.message ?? e));
-        break;
-      }
-    }
-    const plan = computeCapturePlan(runtime.source, cand.location.start, ast);
-    targets.push({ scriptId: runtime.scriptId, scriptUrl: runtime.url, functionName: cand.name, plan });
-  }
-  if (targets.length === 0) {
-    setCapNotice(`所选脚本 ${shortUrl(selected.url)} [${runtime.scriptId}] 没有可捕获的候选解码函数（当前门槛：${capMinConfidence}）。` + (unusable.length ? "\n" + unusable.join("\n") : "可把捕获门槛切换为 medium 后重试。"));
-    return;
-  }
-  const requestId = `cap-${Date.now().toString(36)}-${++captureRequestSeq}`;
-  const scope = makeScope(requestId, runtime.scriptId, runtime.url, runtime.source);
-  captureTarget = { requestId, script: selected, runtime, sourceHash: scope.sourceHash, remote: null, breakpointsByScript: {} };
-  renderCaptureTarget();
-  setCapNotice(unusable.length ? "未纳入捕获：\n" + unusable.join("\n") : "");
-  rtLog("info", `开始运行时捕获 ${requestId}：目标 ${shortUrl(runtime.url)} [${runtime.scriptId}]，${targets.length} 个候选（门槛 ${capMinConfidence}）`);
-  rtPort?.postMessage({ type: "capture-start", tabId: inspectedTabId, targets, autoCaptureMinConfidence: capMinConfidence, scope });
-}
-function passesConfidence(conf, min) {
-  const rank = { low: 0, medium: 1, high: 2 };
-  return rank[conf] >= rank[min];
-}
-function handleCaptureEvent(e) {
-  switch (e.kind) {
-    case "capture":
-      capTable.set(e.capture.key, e.capture);
-      scheduleCapRender();
-      break;
-    case "log":
-      rtLog(e.level, e.message);
-      break;
-    case "limit-reached":
-      rtLog("warn", `捕获达到上限 (${e.limit})，已自动停止`);
-      setCapNotice(`捕获达到上限 (${e.limit})，已自动停止并移除本插件的断点。可清空记录后重新开始。`);
-      break;
-    case "foreign-pause":
-      rtLog("warn", "检测到非本插件触发的暂停（例如你自己的断点，或页面自带的 debugger 反调试语句）：已保留，不会自动恢复，请在 DevTools 中手动继续或点击“▶ 恢复”");
-      break;
-  }
-}
-function handleCaptureState(ev) {
-  capTable.clear();
-  for (const c of ev.captures) capTable.set(c.key, c);
-  capStabilityFull = ev.stability ?? [];
-  if (ev.autoCaptureMinConfidence) capMinConfidence = ev.autoCaptureMinConfidence === "medium" ? "medium" : "high";
-  capIsActive = ev.active;
-  manualPanel?.syncMode(ev.active);
-  if (captureTarget) {
-    if (ev.scope && ev.scope.requestId === captureTarget.requestId) captureTarget.remote = ev.scope;
-    captureTarget.breakpointsByScript = ev.breakpointsByScript ?? {};
-  }
-  for (const id of ev.scope?.revokedScriptIds ?? []) revokedScriptIds.add(id);
-  renderCaptureTarget();
-  capStatusEl.textContent = ev.active ? captureTarget ? `正在捕获 ${shortUrl(captureTarget.script.url)}` : "正在捕获" : "已停止";
-  capStatusEl.className = "rt-value rt-badge " + (ev.active ? "enabled" : "running");
-  capBpsEl.textContent = String(ev.breakpoints);
-  capHitsEl.textContent = String(ev.stats?.hits ?? 0);
-  capSuccessEl.textContent = String(ev.stats?.success ?? 0);
-  capFailedEl.textContent = String(ev.stats?.failed ?? 0);
-  capUnstableEl.textContent = String(capStabilityFull.filter((s) => !s.stable).length);
-  btnCapStart.disabled = ev.active;
-  btnCapStop.disabled = !ev.active;
-  if (ev.skipped !== void 0 || ev.errors !== void 0) {
-    const lines = [];
-    for (const s of ev.skipped ?? []) lines.push(`跳过 ${s.functionName}: ${s.reason}`);
-    for (const err of ev.errors ?? []) lines.push(`断点设置失败: ${err}`);
-    if (ev.active && ev.breakpoints === 0) lines.push("没有成功设置任何断点，捕获不会产生数据。");
-    setCapNotice(lines.join("\n"));
-  }
-  if (ev.resetReason) {
-    rtLog("warn", `运行时捕获已重置: ${ev.resetReason}`);
-    if (ev.resetReason.startsWith("page")) for (const id of discoveredScripts.keys()) retiredScriptIds.add(id);
-    if (ev.resetReason.startsWith("page")) manualPanel?.onPageReset();
-    if (ev.resetReason.startsWith("page")) analysisClient.cancelAll("页面已刷新，分析任务已取消");
-    if (!ev.active) {
-      setCapNotice("捕获已重置：" + ev.resetReason);
-    }
-    if (ev.resetReason.startsWith("page") && !ev.active) {
-      discoveredScripts.clear();
-      overflowWaiting.clear();
-      anonSourceFirst.clear();
-      anonDuplicates = 0;
-      allCandidates.length = 0;
-      updateDecoderStats();
-      renderDecoderList();
-    }
-  }
-  if (ev.active && capPollTimer === null) {
-    capPollTimer = window.setInterval(() => {
-      rtPort?.postMessage({ type: "capture-get-state", tabId: inspectedTabId });
-    }, 1e3);
-  } else if (!ev.active && capPollTimer !== null) {
-    window.clearInterval(capPollTimer);
-    capPollTimer = null;
-  }
-  scheduleCapRender();
-}
-function scheduleCapRender() {
-  scheduleValidationStats();
-  if (capRenderQueued) return;
-  capRenderQueued = true;
-  requestAnimationFrame(renderCaptureList);
-}
-function fmtVal(v) {
-  if (!v) return "—";
-  if (v.type === "undefined") return "undefined";
-  if (v.type === "null") return "null";
-  if (v.type === "string") return JSON.stringify(v.value) + (v.truncated ? " …(已截断)" : "");
-  if (v.unserializable) return v.unserializable;
-  if (v.value !== void 0) return String(v.value);
-  return v.description ?? v.type;
-}
 function fmtPos(p) {
   return p.lineNumber < 0 ? "未知" : `${p.lineNumber + 1}:${p.columnNumber + 1}`;
 }
-function capRow(label, text) {
-  const row = document.createElement("div");
-  row.className = "decoder-info-row";
-  const strong = document.createElement("strong");
-  strong.textContent = label;
-  const span2 = document.createElement("span");
-  span2.textContent = text;
-  row.appendChild(strong);
-  row.appendChild(span2);
-  return row;
-}
-function appendValidationRows(body, g2) {
-  body.appendChild(capRow("验证状态:", `${VALIDATION_LABEL[g2.status]}（${g2.status}）`));
-  for (const r of g2.reasons) body.appendChild(capRow(g2.status === "verified" ? "通过依据:" : "原因:", r.message));
-  for (const w of g2.warnings) body.appendChild(capRow("提示:", w.message));
-  body.appendChild(capRow("验证次数:", `成功 ${g2.observations} 次，失败 ${g2.failedObservations} 次`));
-  body.appendChild(capRow("参数样本:", "(" + g2.arguments.map(fmtVal).join(", ") + ")"));
-  body.appendChild(capRow("返回值样本:", g2.returnSamples.map((s) => `${fmtVal(s.value)} ×${s.count}`).join(" | ") || "—"));
-  body.appendChild(capRow("冲突:", g2.conflict ? `是（${g2.distinctReturns} 个不同返回值）` : "否"));
-  const locs = g2.callLocations.slice(0, 8).map(fmtPos).join(", ");
-  body.appendChild(capRow("全部调用位置:", g2.callLocations.length === 0 ? "未知" : locs + (g2.callLocations.length > 8 ? ` …共 ${g2.callLocations.length} 个` : "") + (g2.callLocationsTruncated ? "（位置列表被截断，不是全部）" : "")));
-}
-btnCapDryrun.addEventListener("click", async () => {
-  try {
-    const scripts2 = currentValidationScripts();
-    const report = validateCaptures(allCaptures(), scripts2, { captureActive: capIsActive });
-    const r = await dryRunReplacements(report, scripts2);
-    const lines = [`替换前检查（dry-run，只检查，不修改任何代码）：可替换候选 ${r.summary.candidates} 个调用点，拒绝 ${r.summary.rejections} 项`];
-    for (const c of r.candidates.slice(0, 5)) lines.push(`  可替换 ${c.callText} → ${c.replacement}（${fmtPos(c.position)}，已观测 ${c.observations} 次）`);
-    if (r.candidates.length > 5) lines.push(`  …还有 ${r.candidates.length - 5} 个候选`);
-    for (const [code, n] of Object.entries(r.summary.byReason)) lines.push(`  拒绝 ${n} 项：${code}`);
-    for (const rj of r.rejections.slice(0, 5)) lines.push(`  ${rj.functionName}${rj.position ? " " + fmtPos(rj.position) : ""}：${(rj.reasons[1] ?? rj.reasons[0])?.message ?? ""}`);
-    if (r.candidates.some((c) => c.textKeyConflicts.length > 0)) lines.push("注意：部分候选存在同文本但没有证据支持的调用，后续替换必须按位置进行，不能按调用文本");
-    capDryrunEl.textContent = lines.join("\n");
-    capDryrunEl.style.whiteSpace = "pre-wrap";
-    capDryrunEl.hidden = false;
-  } catch (e) {
-    capDryrunEl.textContent = `替换前检查出错：${e?.message ?? e}`;
-    capDryrunEl.hidden = false;
-  }
-});
-const applyWaiters = [];
-btnCapApply.addEventListener("click", async () => {
-  if (!activeScript) {
-    capApplyResultEl.textContent = "请先选择一个脚本";
-    capApplyResultEl.hidden = false;
-    return;
-  }
+let applying = false;
+async function applyVerified() {
+  if (!activeScript) return "没有选中的脚本，未自动应用";
+  if (applying) return "";
   const script = activeScript;
+  applying = true;
   try {
-    btnCapApply.disabled = true;
-    btnCapApply.textContent = "⏳ 应用中...";
-    capApplyResultEl.textContent = "正在执行验证和替换...";
-    capApplyResultEl.hidden = false;
     const tA0 = performance.now();
     const scripts2 = currentValidationScripts();
-    const report = validateCaptures(allCaptures(), scripts2, { captureActive: capIsActive });
+    const report = validateCaptures(allCaptures(), scripts2);
     const tA1 = performance.now();
     const dryRunResult = await dryRunReplacements(report, scripts2);
     const tA2 = performance.now();
     const resolvedScripts = scripts2.filter((s) => s.url === script.url && s.source === script.source);
     if (resolvedScripts.length !== 1) {
-      capApplyResultEl.textContent = resolvedScripts.length === 0 ? "当前选中的脚本没有对应的运行时脚本（URL 与源码都相同的已发现脚本）：可能调试器未连接、页面已刷新，或脚本内容与运行时不一致。不做任何替换，请连接调试器并刷新页面后重试。" : `当前选中的脚本对应 ${resolvedScripts.length} 个运行时脚本（URL 与源码都相同），无法唯一确定，不做任何替换。`;
-      capApplyResultEl.style.whiteSpace = "pre-wrap";
-      capApplyResultEl.hidden = false;
-      return;
+      return resolvedScripts.length === 0 ? "当前选中的脚本没有对应的运行时脚本（URL 与源码都相同的已发现脚本）：可能调试器未连接、页面已刷新，或脚本内容与运行时不一致。不做任何替换，请连接调试器并刷新页面后重试。" : `当前选中的脚本对应 ${resolvedScripts.length} 个运行时脚本（URL 与源码都相同），无法唯一确定，不做任何替换。`;
     }
     script.scriptId = resolvedScripts[0].scriptId;
     script.startLine = resolvedScripts[0].startLine;
@@ -8942,10 +8604,7 @@ btnCapApply.addEventListener("click", async () => {
           lines2.push(`  ${code}: ${count} 项`);
         }
       }
-      capApplyResultEl.textContent = lines2.join("\n");
-      capApplyResultEl.style.whiteSpace = "pre-wrap";
-      capApplyResultEl.hidden = false;
-      return;
+      return lines2.join("\n");
     }
     const validationScript = {
       scriptId: script.scriptId,
@@ -8995,127 +8654,13 @@ btnCapApply.addEventListener("click", async () => {
     }
     lines.push("");
     lines.push("注意：原始源码保持不变，替换结果仅用于查看和复制。");
-    capApplyResultEl.textContent = lines.join("\n");
-    capApplyResultEl.style.whiteSpace = "pre-wrap";
-    capApplyResultEl.hidden = false;
     setStatus(`✅ 已替换 ${result.applied.length} 处`);
     saveScriptsToCache();
+    return lines.join("\n");
   } catch (e) {
-    capApplyResultEl.textContent = `应用替换失败：${e?.message ?? e}`;
-    capApplyResultEl.hidden = false;
     setStatus(`❌ Phase 4 替换失败: ${e?.message ?? e}`);
+    return `应用替换失败：${e?.message ?? e}`;
   } finally {
-    btnCapApply.disabled = false;
-    btnCapApply.textContent = "应用已验证替换";
-    const text = capApplyResultEl.textContent || "";
-    for (const done of applyWaiters.splice(0)) done(text);
-  }
-});
-function renderCaptureList() {
-  capRenderQueued = false;
-  capListEl.textContent = "";
-  const rows = allCaptures().sort((a, b) => b.timestamp - a.timestamp);
-  const vByKey = /* @__PURE__ */ new Map();
-  try {
-    const report = runValidation();
-    for (const g2 of report.groups) for (const k of g2.captureKeys) vByKey.set(k, g2);
-  } catch (e) {
-    if (!capValidationErrorLogged) {
-      capValidationErrorLogged = true;
-      rtLog("error", `结果验证出错：${e?.message ?? e}`);
-    }
-  }
-  if (rows.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    empty.textContent = "暂无捕获记录";
-    capListEl.appendChild(empty);
-    return;
-  }
-  const stab = /* @__PURE__ */ new Map();
-  for (const s of capStabilityFull) {
-    const k = [s.scriptId, s.functionLocation.lineNumber, s.functionLocation.columnNumber, s.functionName, JSON.stringify(s.arguments)].join("|");
-    stab.set(k, { stable: s.stable, distinctReturnCount: s.distinctReturnCount });
-  }
-  for (const cap of rows.slice(0, CAP_RENDER_LIMIT)) {
-    const ok = cap.captureStatus === "success";
-    const sk = [cap.scriptId, cap.functionLocation.lineNumber, cap.functionLocation.columnNumber, cap.functionName, JSON.stringify(cap.arguments)].join("|");
-    const st = stab.get(sk);
-    const card = document.createElement("div");
-    card.className = "decoder-card" + (capExpanded.has(cap.key) ? " open" : "");
-    const header = document.createElement("div");
-    header.className = "decoder-card-header";
-    header.onclick = () => {
-      card.classList.toggle("open");
-      if (card.classList.contains("open")) capExpanded.add(cap.key);
-      else capExpanded.delete(cap.key);
-    };
-    const left = document.createElement("div");
-    left.className = "decoder-card-left";
-    const name = document.createElement("span");
-    name.className = "decoder-name";
-    name.textContent = cap.functionName;
-    const badge = document.createElement("span");
-    badge.className = "decoder-badge " + (ok ? "high" : "cap-fail");
-    badge.textContent = ok ? "成功" : "失败";
-    const cnt = document.createElement("span");
-    cnt.className = "decoder-badge cap-count";
-    cnt.textContent = "×" + cap.count;
-    const summary = document.createElement("span");
-    summary.className = "cap-summary";
-    summary.textContent = `(${cap.arguments.map(fmtVal).join(", ")}) → ${ok ? fmtVal(cap.returnValue) : "捕获失败"}`;
-    const vg = vByKey.get(cap.key);
-    left.append(name, badge, cnt);
-    if (vg) {
-      const vb = document.createElement("span");
-      vb.className = "decoder-badge val-" + vg.status;
-      vb.textContent = VALIDATION_LABEL[vg.status];
-      vb.title = vg.reasons.map((r) => r.message).join("\n");
-      left.appendChild(vb);
-    }
-    if (ok && st && !st.stable) {
-      const ub = document.createElement("span");
-      ub.className = "decoder-badge cap-unstable-badge";
-      ub.textContent = `引擎:同参多值×${st.distinctReturnCount}`;
-      ub.title = "Phase 3.1 引擎的原始统计，不是 Phase 3.2 验证状态";
-      left.appendChild(ub);
-    }
-    left.appendChild(summary);
-    const toggle = document.createElement("span");
-    toggle.className = "decoder-toggle";
-    toggle.textContent = "▶";
-    header.append(left, toggle);
-    const body = document.createElement("div");
-    body.className = "decoder-card-body";
-    cap.arguments.forEach((a, i) => body.appendChild(capRow(`参数[${i}]:`, `${a.type}  ${fmtVal(a)}`)));
-    body.appendChild(capRow("返回值:", ok ? `${cap.returnValue?.type ?? ""}  ${fmtVal(cap.returnValue)}` : "—"));
-    body.appendChild(capRow("状态:", ok ? "success" : "capture-failed"));
-    if (cap.reason) body.appendChild(capRow("失败原因:", cap.reason));
-    if (st && ok) {
-      body.appendChild(capRow("引擎稳定性(3.1原始):", st.stable ? "stable（同参数始终同结果）" : `unstable（同参数出现 ${st.distinctReturnCount} 个不同结果，不可直接用于替换）`));
-      const rec = capStabilityFull.find((s) => [s.scriptId, s.functionLocation.lineNumber, s.functionLocation.columnNumber, s.functionName, JSON.stringify(s.arguments)].join("|") === sk);
-      if (rec && !rec.stable) body.appendChild(capRow("历史值:", rec.values.map(fmtVal).join(" | ")));
-    }
-    if (vg) appendValidationRows(body, vg);
-    const shortUrl2 = cap.scriptUrl ? cap.scriptUrl.split("/").pop() || cap.scriptUrl : "(inline/eval)";
-    body.appendChild(capRow("函数位置:", `${shortUrl2}:${fmtPos(cap.functionLocation)}  [scriptId ${cap.scriptId}]`));
-    body.appendChild(capRow("调用位置:", `${shortUrl2}:${fmtPos(cap.callLocation)}`));
-    body.appendChild(capRow("捕获次数:", String(cap.count)));
-    if (cap.scriptUrl) {
-      const btn = document.createElement("button");
-      btn.className = "btn btn-sm";
-      btn.textContent = "查看源码位置";
-      btn.onclick = () => chrome.devtools.panels.openResource(cap.scriptUrl, cap.functionLocation.lineNumber + 1, () => {
-      });
-      body.appendChild(btn);
-    }
-    card.append(header, body);
-    capListEl.appendChild(card);
-  }
-  if (rows.length > CAP_RENDER_LIMIT) {
-    const more = document.createElement("div");
-    more.className = "empty-state";
-    more.textContent = `仅显示最近 ${CAP_RENDER_LIMIT} 条，共 ${rows.length} 条`;
-    capListEl.appendChild(more);
+    applying = false;
   }
 }

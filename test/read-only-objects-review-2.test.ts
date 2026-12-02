@@ -10,7 +10,7 @@ import { validateCaptures, type ValidationScript } from '../src/core/capture-val
 import { planManualCapture, buildManualCapture, MANUAL_SEQ_BASE } from '../src/core/manual-capture-convert.js';
 import { dryRunReplacements } from '../src/core/replacement-dryrun.js';
 import { applyVerifiedReplacements } from '../src/core/verified-replacer.js';
-import type { DecoderCapture } from '../src/extension/debugger/capture-engine.js';
+import type { DecoderCapture } from '../src/extension/debugger/capture-types.js';
 
 function inline(source: string) {
   const ast = parseCode(source);

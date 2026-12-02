@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { discoverDecoders } from '../src/core/decoder-discovery.js';
 import { computeCapturePlan } from '../src/core/capture-plan.js';
-import { selectTargets, DEFAULT_STRATEGY } from '../src/core/capture-strategy.js';
+
 
 // 逐个函数核对每个环节：识别 -> 置信度 -> 捕获计划 -> 自动捕获选择
 const files = process.argv.slice(2);
@@ -24,8 +24,8 @@ for (const f of files) {
       planSupported: plan.supported,
       planReason: plan.reason,
       returns: plan.returns.length,
-      selectedByDefault: selectTargets([c], DEFAULT_STRATEGY).length > 0,
-      selectedMedium: selectTargets([c], { autoCaptureMinConfidence: 'medium' }).length > 0,
+      selectedByDefault: !!c.name && c.confidence === 'high',
+      selectedMedium: !!c.name && c.confidence !== 'low',
     });
   }
   // 记录所有函数声明（含非候选），用于标记"未被识别"

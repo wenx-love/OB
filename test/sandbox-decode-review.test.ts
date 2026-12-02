@@ -18,7 +18,7 @@ import {
 import { computeCapturePlan, type CdpPosition } from '../src/core/capture-plan.js';
 import { validateCaptures, type ValidationScript } from '../src/core/capture-validation.js';
 import { planManualCapture, buildManualCapture, MANUAL_SEQ_BASE } from '../src/core/manual-capture-convert.js';
-import type { DecoderCapture } from '../src/extension/debugger/capture-engine.js';
+import type { DecoderCapture } from '../src/extension/debugger/capture-types.js';
 
 const SCRIPT = 'test/fixtures/real-ob-sites/l1-qccqcc-hangzhou/run-20261128T0454Z/script.js';
 const SRC = readFileSync(SCRIPT, 'utf8');

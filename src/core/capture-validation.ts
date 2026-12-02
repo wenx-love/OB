@@ -17,7 +17,7 @@
  */
 import type { File } from '@babel/types';
 // 仅类型引用：core 不依赖扩展运行时代码
-import type { DecoderCapture, RuntimeValue } from '../extension/debugger/capture-engine.js';
+import type { DecoderCapture, RuntimeValue } from '../extension/debugger/capture-types.js';
 import type { CdpPosition } from './capture-plan.js';
 import { parseCode } from './parser.js';
 import { findCallPathsAt, findFunctionPathsByEntry, resolveFunctionName } from './ast-locate.js';

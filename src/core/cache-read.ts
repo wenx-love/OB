@@ -15,7 +15,7 @@ import { getScriptAst } from './capture-validation.js';
 import { findFunctionPathsByEntry } from './ast-locate.js';
 import { analyzeFunctionFeatures } from './function-features.js';
 import { applyPrivateCache, cacheShapeRecipe, type CacheKeyRecipe } from './private-cache.js';
-import type { RuntimeValue } from '../extension/debugger/capture-engine.js';
+import type { RuntimeValue } from '../extension/debugger/capture-types.js';
 
 export type { CacheKeyRecipe };
 

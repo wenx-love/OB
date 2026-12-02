@@ -1,6 +1,6 @@
 import type { Binding, NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
-import type { RuntimeValue } from '../extension/debugger/capture-engine.js';
+import type { RuntimeValue } from '../extension/debugger/capture-types.js';
 import { analyzeFunctionFeatures, MUTATING_METHODS } from './function-features.js';
 import { tryStaticEval } from './deterministic.js';
 

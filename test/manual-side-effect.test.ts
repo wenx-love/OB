@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { ManualCapture } from '../src/extension/debugger/manual-capture.js';
-import type { CaptureTransport, DecoderCapture } from '../src/extension/debugger/capture-engine.js';
+import type { CaptureTransport, DecoderCapture } from '../src/extension/debugger/capture-types.js';
 import { computeCapturePlan, type CdpPosition } from '../src/core/capture-plan.js';
 import { validateCaptures, type ValidationScript } from '../src/core/capture-validation.js';
 import { dryRunReplacements } from '../src/core/replacement-dryrun.js';

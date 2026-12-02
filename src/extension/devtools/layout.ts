@@ -11,7 +11,7 @@ import { startDrag } from './drag-shield.js';
 type LayoutMode = 'auto' | 'row' | 'col' | 'tabs';
 type ResolvedLayout = 'row' | 'col' | 'tabs';
 type SidebarPref = 'auto' | 'open' | 'closed';
-type DockPane = 'runtime' | 'decoder' | 'capture' | 'report' | 'manual';
+type DockPane = 'runtime' | 'decoder' | 'report' | 'manual';
 type SizeClass = 'lg' | 'md' | 'sm';
 type EditorId = 'original' | 'recovered';
 
@@ -47,7 +47,7 @@ const NARROW_EDITORS = 560; // 自动模式下，编辑区宽度 < 此值就不�
 const MIN_COL_H = 440; // 自动模式下，上下布局至少需要的编辑区高度，不足则改单栏
 
 const MODES: LayoutMode[] = ['auto', 'row', 'col', 'tabs'];
-const DOCK_PANES: DockPane[] = ['runtime', 'decoder', 'capture', 'report', 'manual'];
+const DOCK_PANES: DockPane[] = ['runtime', 'decoder', 'report', 'manual'];
 const MODE_LABEL: Record<LayoutMode, string> = { auto: '自动', row: '左右', col: '上下', tabs: '单栏' };
 const LAYOUT_LABEL: Record<ResolvedLayout, string> = { row: '左右', col: '上下', tabs: '单栏' };
 
@@ -502,8 +502,6 @@ function init(): void {
   const tbCount = byId('tb-count');
   const badgeReport = byId('dock-rep-badge');
   const badgeDecoder = byId('dock-dec-badge');
-  const badgeCapture = byId('dock-cap-badge');
-  const capTab = dockTabs.find((t) => t.dataset.pane === 'capture');
 
   mirrorText('transform-count', (t) => {
     const has = t !== '' && t !== '0';
@@ -513,12 +511,6 @@ function init(): void {
   });
   mirrorText('dec-candidates', (t) => {
     badgeDecoder.textContent = t !== '' && t !== '0' ? t : '';
-  });
-  mirrorText('cap-hits', (t) => {
-    badgeCapture.textContent = t !== '' && t !== '0' ? t : '';
-  });
-  mirrorText('cap-status', (t) => {
-    capTab?.classList.toggle('live', t === '正在捕获');
   });
   const manTab = dockTabs.find((t) => t.dataset.pane === 'manual');
   mirrorText('man-state', (t) => {

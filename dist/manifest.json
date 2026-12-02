@@ -21,14 +21,5 @@
     "16": "icon16.png",
     "48": "icon48.png",
     "128": "icon128.png"
-  },
-  "commands": {
-    "stop-capture": {
-      "suggested_key": {
-        "default": "Ctrl+Shift+9"
-      },
-      "description": "停止 OB-Recover 的自动捕获（所有标签页）",
-      "global": true
-    }
   }
 }

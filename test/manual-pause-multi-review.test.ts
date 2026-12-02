@@ -2,7 +2,7 @@
 // 真实 V8 部分用 node:inspector；桩传输部分模拟分析途中暂停/重置。
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { ManualCapture } from '../src/extension/debugger/manual-capture.js';
-import type { CaptureTransport } from '../src/extension/debugger/capture-engine.js';
+import type { CaptureTransport } from '../src/extension/debugger/capture-types.js';
 import { computeCapturePlan, type CdpPosition } from '../src/core/capture-plan.js';
 import { planManualCapture, buildManualCapture, MANUAL_SEQ_BASE } from '../src/core/manual-capture-convert.js';
 import { validateCaptures, type ValidationScript } from '../src/core/capture-validation.js';

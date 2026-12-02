@@ -55,7 +55,7 @@ async function load(sources: Record<string, string>) {
   const cdp = await import('../src/extension/debugger/cdp-client.js');
   const events: any[] = [];
   cdp.addEventListener((_tab, msg: any) => { if (msg.event && msg.event.kind !== 'log') events.push(msg.event); });
-  await cdp.attach(1, { instrumentation: false });
+  await cdp.attach(1);
   const fire = (method: string, params: unknown = {}) => listeners.forEach((l) => l({ tabId: 1 }, method, params));
   const settle = () => new Promise((r) => setTimeout(r, 20));
   return { cdp, fire, sent, events, settle };

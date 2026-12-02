@@ -5,7 +5,7 @@
 // 结果只说明「产品在这份源码上会怎么判」，不是 L1 真机证据。逐位置的值与 reference/call-sites.json 对照（该参考由 Skill 在真实 Chrome 中取得）。
 // Usage: RUN_NO=<id> MODE=inner|outer|both|discovered-high|discovered-medium npx tsx scripts/p47-qcc-offline-capture.mts
 import { spawn } from 'node:child_process';
-import { CaptureEngine } from '../src/extension/debugger/capture-engine.ts';
+import { CaptureEngine } from '../test/helpers/capture-engine.ts';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { computeCapturePlan } from '../src/core/capture-plan.ts';
 import { discoverDecoders } from '../src/core/decoder-discovery.ts';

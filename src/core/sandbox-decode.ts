@@ -23,7 +23,7 @@ import * as t from '@babel/types';
 import type { NodePath } from '@babel/traverse';
 import { traverse } from './transforms/_common.js';
 import { parseCode } from './parser.js';
-import type { RuntimeValue } from '../extension/debugger/capture-engine.js';
+import type { RuntimeValue } from '../extension/debugger/capture-types.js';
 
 /** 沙箱里允许引用的全局名字：只有确定性的内置对象与函数（没有 Date、Math.random 以外的随机源也不行——Math 整体放行，但运行时核对会兜底） */
 export const SANDBOX_SAFE_GLOBALS = new Set([

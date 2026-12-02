@@ -25,7 +25,7 @@ async function load() {
   const cdp = await import('../src/extension/debugger/cdp-client.js');
   const resets: string[] = [];
   cdp.setHooks({ onReset: (_tab: number, reason: string) => resets.push(reason) } as any);
-  await cdp.attach(1, { instrumentation: false });
+  await cdp.attach(1);
   const fire = (method: string, params: unknown = {}) => listeners.forEach((l) => l({ tabId: 1 }, method, params));
   return { fire, resets };
 }

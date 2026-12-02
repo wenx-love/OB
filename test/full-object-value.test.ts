@@ -3,7 +3,7 @@
 // V8 的预览会把长字符串截在中间、只列前 5 个属性、嵌套对象写成 {…}；完整写法要全都给出，且不调用 getter。
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { ManualCapture } from '../src/extension/debugger/manual-capture.js';
-import type { CaptureTransport } from '../src/extension/debugger/capture-engine.js';
+import type { CaptureTransport } from '../src/extension/debugger/capture-types.js';
 
 type Json = Record<string, unknown>;
 interface InspectorSessionLike {

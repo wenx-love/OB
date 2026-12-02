@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { ManualCapture } from '../src/extension/debugger/manual-capture.js';
-import type { CaptureTransport } from '../src/extension/debugger/capture-engine.js';
+import type { CaptureTransport } from '../src/extension/debugger/capture-types.js';
 
 // Q 行（2026-11-29）：用户下了好几个断点、连续按继续时，帧序号只在一次暂停之内有意义。
 // 面板的请求带上暂停编号：编号对不上就不发 CDP 命令；CDP 命令在途中暂停变了（恢复、又停在下一处断点），结果作废。

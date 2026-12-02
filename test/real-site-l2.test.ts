@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import type { DecoderCapture } from '../src/extension/debugger/capture-engine.js';
+import type { DecoderCapture } from '../src/extension/debugger/capture-types.js';
 import type { ValidationScript } from '../src/core/capture-validation.js';
 import { computeScriptHash } from '../src/core/hash-utils.js';
 import { CATEGORIES, ORACLE_REASONS, buildOracleReference, bytesOf, compareRun, coverageAcrossRuns, loadFs, persistRun, projectRoot, runPipeline, windowOutcome, writeJsonFile, type BusinessParity, type CompareInput, type CompareResult, type OracleReference, type PipelineRun } from './helpers/real-site-compare.js';

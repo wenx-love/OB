@@ -7,7 +7,7 @@ import { validateCaptures, type ValidationScript } from '../src/core/capture-val
 import { dryRunReplacements } from '../src/core/replacement-dryrun.js';
 import { applyVerifiedReplacements } from '../src/core/verified-replacer.js';
 import { planManualCapture, buildManualCapture, MANUAL_SEQ_BASE } from '../src/core/manual-capture-convert.js';
-import type { DecoderCapture } from '../src/extension/debugger/capture-engine.js';
+import type { DecoderCapture } from '../src/extension/debugger/capture-types.js';
 
 const NL = String.fromCharCode(10);
 const src = (...lines: string[]): string => lines.join(NL);

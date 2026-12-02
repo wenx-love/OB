@@ -107,13 +107,12 @@
         </div>
       </div>
 
-      <!-- 底部抽屉：Runtime / Decoder / Capture / 转换报告，默认折叠 -->
+      <!-- 底部抽屉：Runtime / Decoder / 手动断点 / 转换报告，默认折叠 -->
       <section id='dock' data-open='false' data-pane='runtime'>
         <div class='dock-resize' id='resize-dock' title='拖动调整面板高度（可选）'></div>
         <div class='dock-tabs' role='tablist'>
           <button class='dock-tab' data-pane='runtime' role='tab'>Runtime</button>
           <button class='dock-tab' data-pane='decoder' role='tab'>Decoder<span class='dock-badge' id='dock-dec-badge'></span></button>
-          <button class='dock-tab' data-pane='capture' role='tab'>Capture<span class='dock-badge' id='dock-cap-badge'></span></button>
           <button class='dock-tab' data-pane='manual' role='tab' title='手动断点模式：读取你在 Sources 里触发的暂停'>手动断点</button>
           <button class='dock-tab' data-pane='report' role='tab'>转换报告<span class='dock-badge' id='dock-rep-badge'></span></button>
           <span class='dock-spacer'></span>
@@ -154,46 +153,6 @@
             </div>
           </section>
 
-          <!-- Runtime Capture -->
-          <section class='dock-pane' data-pane='capture' hidden>
-            <div class='pane-bar'>
-              <span class='pane-title'>⏺ Runtime Capture</span>
-              <div class='pane-actions'>
-                <button id='btn-cap-start' class='btn btn-success btn-sm'>开始捕获</button>
-                <button id='btn-cap-stop' class='btn btn-sm' disabled>停止捕获</button>
-                <button id='btn-cap-clear' class='btn btn-sm'>清空记录</button>
-                <button id='btn-cap-dryrun' class='btn btn-sm' title='只检查哪些映射可以安全替换，不修改任何代码'>替换前检查</button>
-                <button id='btn-cap-apply' class='btn btn-primary btn-sm' title='Phase 4: 应用已验证的替换（位置级 AST 替换）'>应用已验证替换</button>
-              </div>
-            </div>
-            <div class='decoder-stats'>
-              <div class='dec-stat'><span class='label'>状态:</span> <span id='cap-status' class='rt-value rt-badge running'>已停止</span></div>
-              <div class='dec-stat'><span class='label' title='一次捕获固定一个目标；捕获期间点选其他脚本只切换预览'>目标:</span> <span id='cap-target'>未选择</span></div>
-              <div class='dec-stat'><span class='label'>断点:</span> <span id='cap-bps'>0</span></div>
-              <div class='dec-stat'><span class='label'>触发:</span> <span id='cap-hits'>0</span></div>
-              <div class='dec-stat'><span class='label'>成功:</span> <span id='cap-success'>0</span></div>
-              <div class='dec-stat'><span class='label'>失败:</span> <span id='cap-failed'>0</span></div>
-              <div class='dec-stat'><span class='label' title='Phase 3.1 引擎的原始统计：同参数出现多个返回值的参数组数。不是 Phase 3.2 验证状态'>引擎·同参多值:</span> <span id='cap-unstable'>0</span></div>
-              <div class='dec-stat'><span class='label'>已验证:</span> <span id='cap-verified'>0</span></div>
-              <div class='dec-stat'><span class='label' title='Phase 3.2 验证状态：同参数观测不一致，或静态检查发现状态、时间、随机依赖'>不稳定:</span> <span id='cap-v-unstable'>0</span></div>
-              <div class='dec-stat'><span class='label' title='Phase 3.2 验证状态：数据不完整、脚本已过期或函数身份对不上'>验证失败:</span> <span id='cap-v-failed'>0</span></div>
-              <div class='dec-stat'><span class='label' title='Phase 3.2 验证状态：观测不足以判断，或单次观测未通过严格静态检查'>证据不足:</span> <span id='cap-v-insufficient'>0</span></div>
-              <div class='dec-stat'><span class='label' title='Phase 3.2 验证状态：捕获仍在进行，证据暂时不够'>等待验证:</span> <span id='cap-v-pending'>0</span></div>
-              <div class='dec-stat'><span class='label' title='验证组 = 脚本 + 函数 + 参数；上面各验证状态之和等于它'>验证组合计:</span> <span id='cap-v-total'>0</span></div>
-              <div class='dec-stat'><span class='label'>门槛:</span>
-                <select id='cap-min-confidence' class='cap-select'>
-                  <option value='high'>high</option>
-                  <option value='medium'>medium</option>
-                </select>
-              </div>
-            </div>
-            <div id='cap-hint' class='cap-hint'>捕获期间 DevTools 可能自动切换到 Sources。捕获后请切回 OB-Recover 查看记录。停不下来时按全局快捷键 Ctrl+Shift+9（可在 chrome://extensions/shortcuts 修改），或点网页顶部提示条上的“取消”。</div>
-            <div id='cap-notice' class='cap-notice' hidden></div>
-            <div id='cap-dryrun' class='cap-notice' hidden></div>
-            <div id='cap-apply-result' class='cap-notice' hidden></div>
-            <div id='cap-list' class='decoder-list'><div class='empty-state'>暂无捕获记录</div></div>
-          </section>
-
           <!-- 手动断点模式 -->
           <section id='man-section' class='dock-pane man-section' data-pane='manual' hidden>
             <div class='man-body'>
@@ -202,11 +161,6 @@
               <details id='man-advanced' class='man-adv'>
                 <summary>高级：手动选择调用栈帧和调用点</summary>
                 <div class='man-row'>
-                  <span class='label'>模式:</span>
-                  <select id='man-mode' class='cap-select' title='手动断点模式不设置任何断点；点击开始捕获会自动切到自动捕获'>
-                    <option value='manual'>手动断点（默认，不设置任何断点）</option>
-                    <option value='auto'>自动捕获（开始捕获时自动切换）</option>
-                  </select>
                   <button id='btn-man-refresh' class='btn btn-sm' title='重新读取当前暂停的调用栈（只读）'>重新读取调用栈</button>
                 </div>
                 <div class='man-row'>
@@ -264,6 +218,12 @@
         <div class='settings-group'>
           <h3>手动断点</h3>
           <label class='settings-opt' title='断点命中后自动分析当前函数里的解码调用，把已确认的值应用到右栏'><input type='checkbox' id='man-auto' checked> 命中后自动解码</label>
+          <label class='settings-opt' title='断点时只对达到这个可信度的候选解码函数自动解码（Decoder 页列出每个候选的可信度）。中等可信度的候选也算时，解码出的值同样要通过验证才会替换'>解码函数门槛
+            <select id='opt-min-confidence' class='cap-select'>
+              <option value='high'>只用高可信度（默认）</option>
+              <option value='medium'>高和中等可信度</option>
+            </select>
+          </label>
           <label class='settings-opt' title='页面执行 debugger 语句（无限 debugger 反调试）时直接继续运行：有 URL 的脚本在那个位置设「这里不再暂停」（与 DevTools 的 Never pause here 相同）；Function、eval 生成的匿名脚本已列入插件的忽略列表，页面反复生成时会提示你在 DevTools 设置里也忽略匿名脚本。你自己下的断点照常暂停、自动解码。关掉后 debugger 语句照常暂停'><input type='checkbox' id='opt-skip-debugger' checked> 自动跳过页面里的 debugger 语句</label>
         </div>
         <div class='settings-group'>

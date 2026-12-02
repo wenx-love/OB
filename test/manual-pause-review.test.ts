@@ -17,7 +17,7 @@ import {
   MANUAL_SEQ_BASE,
   type ManualPlan,
 } from '../src/core/manual-capture-convert.js';
-import type { DecoderCapture } from '../src/extension/debugger/capture-engine.js';
+import type { DecoderCapture } from '../src/extension/debugger/capture-types.js';
 
 const NL = String.fromCharCode(10);
 

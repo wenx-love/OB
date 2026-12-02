@@ -36,18 +36,14 @@ function rejectPending(tabId: number, reason: string): void {
   set.clear();
 }
 
-// ── Phase 3: 运行时捕获钩子（由 background 注册）──
+// ── 暂停、恢复、页面重置钩子（由 background 注册）──
 export interface CaptureHooks {
-  /** 返回 true 表示这次暂停属于运行时捕获，不再转发给面板 */
+  /** 返回 true 表示这次暂停已被处理，不再转发给面板 */
   onPaused?: (tabId: number, params: any) => boolean;
-  /** beforeScriptExecution 插桩暂停：在目标脚本执行前布置断点。无论成功或抛异常，cdp-client 都会随后 resume */
-  onInstrumentation?: (tabId: number, params: any) => Promise<void>;
   onResumed?: (tabId: number) => void;
   onReset?: (tabId: number, reason: string) => void;
 }
 let hooks: CaptureHooks = {};
-// 每个 tab 由本插件创建的插桩断点编号，detach 时只移除这一个
-const instrumentationBps = new Map<number, string>();
 // ── 2026-12-01 无限 debugger：自动跳过页面里的 debugger 语句（见 src/core/debugger-statement.ts）──
 /** 每个 tab 是否自动跳过（默认开；面板设置可关） */
 const skipDebuggerOff = new Set<number>();
@@ -194,10 +190,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   if (tabId === undefined || !attachedTabs.has(tabId)) return;
 
   if (method === 'Debugger.paused') {
-    if ((params as any)?.reason === 'instrumentation') {
-      void handleInstrumentation(tabId, params);
-      return;
-    }
+    // 插桩暂停（本插件不设插桩断点，是 DevTools 等其他客户端设的，例如为 source map 布断点）：不是用户的断点，不交给面板，由设它的客户端恢复
+    if ((params as any)?.reason === 'instrumentation') return;
     // 2026-12-01 无限 debugger：暂停在页面的 debugger 语句上（不是本插件的断点）→ 这里不再暂停、继续运行，不交给面板
     const p = params as any;
     if (!skipDebuggerOff.has(tabId) && p?.reason === 'other' && !(Array.isArray(p.hitBreakpoints) && p.hitBreakpoints.length)) {
@@ -238,8 +232,6 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   resetAwaitingDocument.delete(tabId);
   clearDebuggerSkipState(tabId, false);
   rejectPending(tabId, '调试器已断开: ' + reason);
-  // 外部断开（用户取消调试、目标关闭）时插桩断点已随目标失效：不清理这个编号，重新连接后 setInstrumentation 会以为已经设置过而不再布置插桩断点
-  instrumentationBps.delete(tabId);
   tabStatus.set(tabId, 'disconnected');
   emit(tabId, {
     type: 'debugger-event',
@@ -249,7 +241,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 
 // ── 公开 API ──
 
-export async function attach(tabId: number, opts: { instrumentation?: boolean } = {}): Promise<void> {
+export async function attach(tabId: number): Promise<void> {
   if (attachedTabs.has(tabId)) {
     log(tabId, 'info', '已连接');
     return;
@@ -278,8 +270,6 @@ export async function attach(tabId: number, opts: { instrumentation?: boolean } 
     // V8 只有在所有调试会话都把匿名脚本列入忽略列表时才跳过这些 debugger（几乎不花时间）；本会话先列入，
     // DevTools 那边由用户在设置 → 忽略列表里勾选「来自 eval 或控制台的匿名脚本」（插件提示）。旧版 Chrome 不支持时忽略
     await sendCommand(tabId, 'Debugger.setBlackboxPatterns', { patterns: [], skipAnonymous: true }).catch(() => undefined);
-    // 插桩断点只在自动捕获引擎激活期间才需要；手动断点模式不设置，避免页面每执行一个脚本就被暂停一次
-    if (opts.instrumentation) await setInstrumentation(tabId, true);
     await sendCommand(tabId, 'Runtime.enable', {});
 
     tabStatus.set(tabId, 'connected');
@@ -297,45 +287,8 @@ export async function attach(tabId: number, opts: { instrumentation?: boolean } 
   }
 }
 
-/**
- * 开关 beforeScriptExecution 插桩断点（幂等）。
- * 仅自动捕获引擎激活期间需要；手动断点模式下不设置，避免页面每执行一个脚本就被暂停一次。
- */
-export async function setInstrumentation(tabId: number, enabled: boolean): Promise<void> {
-  if (!attachedTabs.has(tabId)) return;
-  const existing = instrumentationBps.get(tabId);
-  if (enabled && !existing) {
-    try {
-      const r = await sendCommand(tabId, 'Debugger.setInstrumentationBreakpoint', { instrumentation: 'beforeScriptExecution' });
-      if (r && r.breakpointId) instrumentationBps.set(tabId, r.breakpointId);
-      log(tabId, 'info', '已启用 beforeScriptExecution 插桩断点（自动捕获）');
-    } catch (err: any) {
-      log(tabId, 'warn', '插桩断点不可用，顶层立即执行的调用可能漏捕获: ' + err.message);
-    }
-  } else if (!enabled && existing) {
-    instrumentationBps.delete(tabId);
-    try {
-      await sendCommand(tabId, 'Debugger.removeBreakpoint', { breakpointId: existing });
-      log(tabId, 'info', '已移除 beforeScriptExecution 插桩断点');
-    } catch {
-      // 调试器已断开或页面已销毁时断点自然失效
-    }
-  }
-}
-
 export async function detach(tabId: number): Promise<void> {
   if (!attachedTabs.has(tabId)) return;
-
-  // 尽力移除本插件的插桩断点，避免 DevTools 等其他客户端继续被我们的插桩暂停打扰
-  const instrId = instrumentationBps.get(tabId);
-  instrumentationBps.delete(tabId);
-  if (instrId) {
-    try {
-      await sendCommand(tabId, 'Debugger.removeBreakpoint', { breakpointId: instrId });
-    } catch {
-      // detach 本身会让断点失效，忽略
-    }
-  }
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -435,25 +388,6 @@ export function removeEventListener(listener: (tabId: number, msg: DebuggerPanel
 }
 
 // ── 内部工具 ──
-
-/**
- * 插桩暂停：脚本即将执行。先让 background 分析并布置断点，然后无条件恢复。
- * resume 放在 finally 里：分析抛异常、超时或没有注册钩子时，页面都不会被卡住。
- */
-async function handleInstrumentation(tabId: number, params: any): Promise<void> {
-  try {
-    if (hooks.onInstrumentation) await hooks.onInstrumentation(tabId, params);
-  } catch (err: any) {
-    log(tabId, 'error', `插桩处理失败（已恢复页面执行）: ${err && err.message ? err.message : String(err)}`);
-  } finally {
-    try {
-      await sendCommand(tabId, 'Debugger.resume', {});
-    } catch (err: any) {
-      const msg = err && err.message ? String(err.message) : String(err);
-      if (!msg.includes('while paused') && !msg.includes('未连接')) log(tabId, 'error', `插桩暂停恢复失败: ${msg}`);
-    }
-  }
-}
 
 function emit(tabId: number, msg: DebuggerPanelMessage): void {
   for (const listener of eventListeners) {
