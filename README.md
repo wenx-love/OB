@@ -70,51 +70,6 @@
 - `eval` / `new Function` 执行的脚本（没有地址，DevTools 里是 `VM…`）：分析出解码函数时加进文件列表，断点停在里面时自动选中。
 - 无限 `debugger`：本扩展的调试会话忽略匿名脚本，停在 `debugger` 语句上立刻恢复，短时间内大量出现时提示用户在 DevTools 里忽略匿名脚本；不对匿名脚本按哈希设静默断点（会让页面卡死）。
 
-## 工作流程
-
-用户的首要需求是**断点命中后自动解码**。用户已实测确认 M 行的效果。在 Sources 给选中的混淆 JS 下普通断点后，页面暂停时，插件会在右栏对应的调用位置显示能确认的值，例如 `_0x29ae5c(732, "APtb")` 解码为 `"Signature"`。左栏可对照原文，右栏可复制。[开发任务表「用户最初的要求」](docs/AI-WORKPLAN.md#用户最初的要求)
-
-```text
-目标脚本
-   │
-   ├─ Phase 1  字符串解码      detectDecoders → buildDecoderMappings → transformCalls
-   ├─ Phase 2  结构还原        inlineProxyFunctions → inferObjectMappings → transformComputedToStatic
-   ├─ Phase 3  断点取值        你下的断点处只读取得解码值 → 验证 → 映射
-   ├─ Phase 4  AST 自动替换    唯一节点定位 → dry-run → verified 替换 → 生成代码
-   └─ Phase 5+ 语义/控制流还原（规划中）
-```
-
-扩展侧的取值与验证完全复用 `src/core/` 的静态分析能力；`src/extension/debugger/manual-capture.ts` 通过注入的 `send` 与 `chrome.debugger` 解耦，便于用桩传输层或 Node 内置的 `node:inspector` 做单元测试。
-
-## 目录结构
-
-```text
-ob-recover/
-├─ src/
-│  ├─ core/                  # 解析、解码、验证、替换、生成（与浏览器无关）
-│  │  ├─ parser.ts
-│  │  ├─ decoder-discovery.ts
-│  │  ├─ string-decoder.ts
-│  │  ├─ mapping.ts
-│  │  ├─ replacement-dryrun.ts
-│  │  ├─ verified-replacer.ts
-│  │  ├─ pipeline.ts
-│  │  └─ transforms/         # 常量折叠、死代码、控制流、标识符重命名等
-│  ├─ extension/             # MV3 DevTools 扩展
-│  │  ├─ debugger/           # CDP 客户端、脚本收集、断点取值
-│  │  ├─ devtools/           # DevTools 面板 UI
-│  │  ├─ sandbox/            # 隔离沙箱页
-│  │  └─ workers/            # 解码分析 Worker
-│  └─ types/
-├─ scripts/                  # CLI 与开发/验收脚本（真实浏览器 E2E、面板验收等）
-├─ test/                     # vitest 单测、验收报告、真实 OB 样本与证据
-├─ test-pages/               # 受控测试页面
-├─ docs/                     # 各阶段设计、交接与验收文档
-├─ dist/                     # 已构建扩展（可直接加载）
-├─ vite.config.ts
-└─ package.json
-```
-
 ## 快速开始
 
 ### 环境
@@ -136,7 +91,7 @@ npm run build      # 输出到 dist/
 1. 打开 `chrome://extensions`（Edge 为 `edge://extensions`），开启「开发者模式」。
 2. 选择「加载已解压的扩展程序」，指向本仓库的 `dist/` 目录。
 3. 打开目标页面，按 F12 打开 DevTools，切换到 **OB-Recover** 面板。
-4. 在左侧选择脚本 → 在 Sources 里给它下普通断点 → 断点命中后，右栏自动显示解码后的代码（左栏原文，右栏可复制）。
+4. 在左侧选择脚本，按上面的「使用方法」解码。
 
 `dist/` 已随仓库提供，仅使用扩展时不必重新构建。
 
@@ -148,39 +103,46 @@ npx tsx scripts/cli.ts <input.js> [output.js]
 
 不指定输出路径时默认写出 `<input>.recovered.js`，并在终端打印解码器、映射数量、替换统计与前 20 条转换明细。
 
-## 测试
+## 使用方法
 
-```bash
-npx vitest run
+1. 打开目标网页，按 F12 打开 DevTools，切到 **OB-Recover** 面板，点「连接」。
+2. 在左侧选中要还原的脚本。左栏是原文，右栏是还原后的代码（可复制）；页面执行的始终是原始脚本。
+3. 解码：
+   - 解码函数和字符串数组在脚本顶层时，选中脚本就会自动解码，不用下断点；
+   - 解码函数在闭包里时，在 DevTools 的 Sources 里给这个脚本下一个普通断点（位置不限，包括解码函数本身），断点命中后自动解码，解码出的值写进右栏对应的位置。
+4. 断点暂停时，在代码里选中一段、鼠标停在上面能看到它此刻的值；行尾黄色的值点开能看完整内容。
+5. 工具栏的 ⚙ 设置里可以切换解码函数门槛、可读名字、自动跳过页面的 `debugger` 语句等。
+
+## 目录结构
+
+```text
+ob-recover/
+├─ src/
+│  ├─ core/                  # 解析、解码、验证、替换、生成（与浏览器无关）
+│  │  ├─ parser.ts
+│  │  ├─ decoder-discovery.ts
+│  │  ├─ string-decoder.ts
+│  │  ├─ mapping.ts
+│  │  ├─ replacement-dryrun.ts
+│  │  ├─ verified-replacer.ts
+│  │  ├─ pipeline.ts
+│  │  └─ transforms/         # 常量折叠、死代码、控制流、标识符重命名等
+│  ├─ extension/             # MV3 DevTools 扩展
+│  │  ├─ debugger/           # CDP 客户端、脚本收集、断点取值
+│  │  ├─ devtools/           # DevTools 面板 UI
+│  │  ├─ sandbox/            # 隔离沙箱页
+│  │  └─ workers/            # 解码分析 Worker
+│  └─ types/
+├─ scripts/cli.ts            # 命令行工具（不用浏览器，纯静态还原单个文件）
+├─ dist/                     # 已构建扩展（可直接加载）
+├─ vite.config.ts
+└─ package.json
 ```
 
-测试覆盖解析/解码/映射/替换安全、断点取值（桩 CDP 传输层与 Node 内置 V8 调试器）、面板逻辑与真实样本回放。`test/acceptance/` 下保留了各阶段的验收报告与证据（部分为真实浏览器运行产生）。
+## 已验证与已知限制
 
-真实网站回归：已归档的真实网站脚本（`test/fixtures/real-ob-sites/`，不随仓库上传）在装了扩展的真实 Chrome 里离线按用户流程逐个复现，报告替换数、拒绝数和与页面真值不一致的个数：
-
-```bash
-npm run build
-npx tsx scripts/p47-real-regression.ts          # 全部场景；ONLY=3conline 只跑名字里带这段文字的
-```
-
-## 文档
-
-| 文档 | 内容 |
-| --- | --- |
-| `docs/PHASE4-HANDOFF.md` | Phase 1–4 架构、状态与已知限制的完整交接 |
-| `docs/PHASE4.6-P0-REVIEW.md` | P0 缺陷审查 |
-| `docs/PHASE4.6.1-STABILITY-REPORT.md` | 运行时安全与稳定性修复报告 |
-| `docs/MANUAL-MODE-QUICK-TEST.md` | 手动断点模式快速测试 |
-| `docs/MANUAL-MODE-VERIFICATION.md` | 手动断点模式验证记录 |
-| `docs/PHASE4.7-REAL-SITE-PLAN.md` | 真实网站验收计划与指标定义 |
-| `docs/PHASE4.7-L1-QCCQCC-REPORT.md` | 真实站点 L1 验收报告 |
-| `docs/PHASE4.7-*.md` | L1 排查、面板性能、离线连接等专题记录 |
-
-## 当前进度与已知限制
-
-- Phase 1–4 已完成；「断点即解码」是当前的主流程，开发记录与每一轮的验证命令见 [`docs/AI-WORKPLAN.md`](docs/AI-WORKPLAN.md)。
 - 已在多个真实网站上按用户流程（真实 Chrome + 扩展 + DevTools，在 Sources 下断点）端到端验证：包括 obfuscator.io 4.x 包装函数、`eval` 执行的签名库、带完整性校验的反自动化脚本等形态，断点命中后自动应用的替换全部通过预检（0 拒绝）。真实网站的第三方脚本与线上运行记录不随仓库提供。
-- 已知限制：遇到验证码页面不做绕过；右栏还保留完整性校验参与的算式（如 `-535 + zu`），没有折成常量；纯内置函数白名单为人工列定；`tsc` 在 `src/` 下仍有历史类型错误。
+- 已知限制：遇到验证码页面不做绕过；右栏还保留完整性校验参与的算式（如 `-535 + zu`），没有折成常量；纯内置函数白名单为人工列定。
 - 变量语义恢复、控制流还原已有部分实现（变量按页面请求字段命名、分支走向标注），仍在迭代。
 
 ## 免责声明

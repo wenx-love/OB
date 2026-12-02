@@ -28,12 +28,12 @@ phase4.7/
 /fix-test-positions.ts
 /test-debug.ts
 
-# 不上传：真实网站的第三方脚本与线上运行记录（测试不依赖）
-test/fixtures/real-ob-sites/jianyu360/
-test/fixtures/real-ob-sites/chinabgao/
-test/fixtures/real-ob-sites/zcygov/
-test/fixtures/real-ob-sites/zcygov-hunan/
-test/fixtures/real-ob-sites/cnvd/
-test/fixtures/real-ob-sites/weiling-qrcode/
-test/fixtures/real-ob-sites/3conline-locate/
-test/fixtures/real-ob-sites/_regression/
+
+# 不上传：开发流程与测试（只留在本机）。仓库只放用户用得上的：扩展（dist）、源码、构建配置、命令行工具、README
+AGENTS.md
+docs/
+reviews/
+test/
+test-pages/
+scripts/*
+!scripts/cli.ts

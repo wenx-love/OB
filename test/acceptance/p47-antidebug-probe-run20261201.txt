@@ -1,3 +1,0 @@
-WITH-MUTE {"mute":true,"pausesA":52,"pausesB":52,"mutes":2,"steadyPausesIn2s":0,"ticksMoved":202,"userBpHitsA":50}
-CONTROL   {"mute":false,"pausesA":483,"pausesB":483,"mutes":0,"steadyPausesIn2s":134,"ticksMoved":200,"userBpHitsA":50}
-PASS 设「这里不再暂停」后无限 debugger 不再暂停、页面照常运行、用户断点照常命中（对照组一直暂停）
