@@ -269,6 +269,14 @@ async function handlePanelCommand(
         break;
       }
 
+      // 2026-12-02 不下断点也能解码：解码函数和字符串数组声明在脚本顶层时，在脚本所在的执行上下文里只读求值
+      case 'manual-capture-evaluate-global': {
+        const mc = getOrCreateManualCapture(msg.tabId);
+        const data = await mc.evaluateGlobal(msg.contextId, msg.expression, { full: msg.full === true });
+        port.postMessage({ type: 'manual-capture-evaluate-global-response', ok: true, data });
+        break;
+      }
+
       // 2026-12-02 用户：点开行尾黄色的值，对象也要完整（按断点时读到的对象句柄取完整写法，只在同一次暂停里有效）
       case 'manual-capture-full-object': {
         const mc = manualCaptures.get(msg.tabId);

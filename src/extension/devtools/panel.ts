@@ -422,6 +422,8 @@ function selectScript(script: Script, li?: HTMLElement): void {
   activeScript = script;
   prioritizeActiveAnalysis();
   saveScriptsToCache();
+  // 2026-12-02 不下断点也能解码：选中的脚本已分析完时马上试（没分析完的等分析完成时再试）
+  setTimeout(tryDecodeWithoutPause, 0);
 
   // 侧栏高亮
   for (const el of scriptListEl.children) {
@@ -3343,6 +3345,8 @@ async function analyzeAndMerge(script: DiscoveredScript, force: boolean, priorit
   renderDecoderList();
   // 断点停在这个脚本里、当时还没分析完：现在补上这次暂停的自动解码
   manualPanel?.onScriptAnalyzed(script.scriptId);
+  // 2026-12-02 不下断点也能解码：分析完的正是选中的脚本
+  tryDecodeWithoutPause();
 }
 
 /**
@@ -3570,6 +3574,18 @@ function resolveSelectedRuntimeScript(script: Script | null): RuntimeResolution 
     return { kind: 'not-analyzed', message: `所选脚本 ${runtime.scriptId} 尚未完成静态分析（${t ? t.status : '未提交'}）。` };
   }
   return { kind: 'ok', runtime };
+}
+
+/**
+ * 2026-12-02 不下断点也能解码：调试器已连接、选中的脚本唯一对上当前文档里的运行时脚本时，让手动断点面板试一次
+ * （解码函数在脚本顶层才行；页面正暂停、分析没完成、做过的脚本，面板那边直接跳过）
+ */
+function tryDecodeWithoutPause(): void {
+  try {
+    if (rtStatus !== 'connected') return;
+    const r = resolveSelectedRuntimeScript(activeScript);
+    if (r.kind === 'ok') manualPanel?.decodeWithoutPause(r.runtime.scriptId);
+  } catch { /* 面板还在初始化 */ }
 }
 
 /** 页面刷新或跳转：旧 scriptId 全部失效，在飞行与排队的分析任务作废，候选等新文档的脚本重新发现（调试器断开不用处理：后台已记日志） */

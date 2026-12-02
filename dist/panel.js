@@ -1,4 +1,4 @@
-import { _ as _traverse$1, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as hasConstMemberArgs, i as callArgValues, j as checkArgValues, k as checkArg, l as replacementParentProblem, m as functionOfBinding, M as MAX_HELPER_DEPTH, n as libExports, p as parseCode, w as wrapperInnerCallOf, o as resolveFunctionName, q as isSelfReplacementOf, t as applyPrivateCache, u as cacheShapeRecipe, v as traverse$2, x as libExports$1, y as generate, z as pausedFunctionRange, A as resolvePauseBindings, B as informative, C as structuralNamesAt, D as listEvalDecoderCalls, E as extractWireFields, F as requestLabel, G as matchPauseValues, H as validateCaptures, I as lineStartOffsets, J as planSemanticNames, K as observedConstantFields, L as recordFieldObservations, N as fieldValueText } from "./chunks/__vite-browser-external-DjRxdmGh.js";
+import { _ as _traverse$1, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as hasConstMemberArgs, i as callArgValues, j as checkArgValues, k as checkArg, l as replacementParentProblem, m as functionOfBinding, M as MAX_HELPER_DEPTH, n as libExports, p as parseCode, o as resolveFunctionName, w as wrapperInnerCallOf, q as isSelfReplacementOf, t as applyPrivateCache, u as cacheShapeRecipe, v as traverse$2, x as libExports$1, y as generate, z as pausedFunctionRange, A as resolvePauseBindings, B as informative, C as structuralNamesAt, D as listEvalDecoderCalls, E as extractWireFields, F as requestLabel, G as matchPauseValues, H as validateCaptures, I as lineStartOffsets, J as planSemanticNames, K as observedConstantFields, L as recordFieldObservations, N as fieldValueText } from "./chunks/__vite-browser-external-DjRxdmGh.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -3402,6 +3402,8 @@ function noopPanel() {
     getCaptures: () => [],
     onScriptAnalyzed() {
     },
+    decodeWithoutPause() {
+    },
     clearRecords() {
     },
     evaluateSelection: async () => null,
@@ -3508,6 +3510,11 @@ function initManualPanel(ctx) {
     p.resolve(msg);
   }
   async function evalInFrame(frame, expression, full = false) {
+    const contextId = frame.contextId;
+    if (typeof contextId === "number") {
+      const g2 = await request({ type: "manual-capture-evaluate-global", contextId, expression, ...full ? { full: true } : {} }, "manual-capture-evaluate-global-response");
+      return g2 && g2.data || { success: false, error: "Background 没有返回结果" };
+    }
     const r = await request({ type: "manual-capture-evaluate", frameIndex: frame.index, pauseId: frame.pauseId, expression, ...full ? { full: true } : {} }, "manual-capture-evaluate-response");
     return r && r.data || { success: false, error: "Background 没有返回结果" };
   }
@@ -3555,6 +3562,22 @@ function initManualPanel(ctx) {
     return ast;
   }
   const siteCache = /* @__PURE__ */ new Map();
+  function sitesOf(script, cand, ast, vs) {
+    const ck = script.scriptId + ":" + script.source.length + ":" + cand.location.start;
+    let cached = siteCache.get(ck);
+    if (!cached) {
+      let entry;
+      try {
+        const plan = computeCapturePlan(script.source, cand.location.start, ast);
+        if (plan.supported && plan.entry) entry = plan.entry;
+      } catch {
+        entry = void 0;
+      }
+      cached = { entry, sites: entry ? collectDecoderCallSites(vs, entry) : [] };
+      siteCache.set(ck, cached);
+    }
+    return cached;
+  }
   let callSiteSeq = 0;
   async function renderCallSites() {
     const mySeq = ++callSiteSeq;
@@ -3615,19 +3638,7 @@ function initManualPanel(ctx) {
         if (mySeq !== callSiteSeq) return;
         sliceStart = performance.now();
       }
-      const ck = script.scriptId + ":" + script.source.length + ":" + cand.location.start;
-      let cached = siteCache.get(ck);
-      if (!cached) {
-        let entry2;
-        try {
-          const plan = computeCapturePlan(script.source, cand.location.start, ast);
-          if (plan.supported && plan.entry) entry2 = plan.entry;
-        } catch {
-          entry2 = void 0;
-        }
-        cached = { entry: entry2, sites: entry2 ? collectDecoderCallSites(vs, entry2) : [] };
-        siteCache.set(ck, cached);
-      }
+      const cached = sitesOf(script, cand, ast, vs);
       const entry = cached.entry;
       if (!entry) continue;
       const ranked = rankCallSitesForPause(vs, cached.sites, frame.location);
@@ -3933,6 +3944,7 @@ function initManualPanel(ctx) {
     return done(bindPageInputs(pp, arr, values));
   }
   async function cacheEvidence(frame, script, entry, rootName, perPause) {
+    if (typeof frame.contextId === "number") return null;
     const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const ek = script.scriptId + ":" + entry.lineNumber + ":" + entry.columnNumber;
     if (!evidenceRecipes.has(ek)) evidenceRecipes.set(ek, cacheEvidenceRecipeFor(vs, entry));
@@ -4103,6 +4115,12 @@ function initManualPanel(ctx) {
   }
   async function autoAnalyze(gen) {
     if (autoRunning || busy || autoBox && !autoBox.checked) return;
+    if (globalTask) {
+      try {
+        await globalTask;
+      } catch {
+      }
+    }
     const pc = pausedContextQuiet();
     if (!pc) return;
     const live = () => gen === pauseGen && paused;
@@ -4574,6 +4592,91 @@ function initManualPanel(ctx) {
     setInfo("收到暂停（" + info.reason + "），正在读取调用栈…");
     void drive();
   }
+  const globalDone = /* @__PURE__ */ new Set();
+  let globalTask = null;
+  const GLOBAL_SAMPLE = 8;
+  function decodeWithoutPause(scriptId) {
+    if (globalTask || paused) return;
+    globalTask = runWithoutPause(scriptId).catch((e) => ctx.log("warn", "不下断点解码出错：" + errText(e))).finally(() => {
+      globalTask = null;
+    });
+  }
+  async function runWithoutPause(scriptId) {
+    if (paused || !ctx.sandboxDecode || autoBox && !autoBox.checked) return;
+    const script = ctx.getScript(scriptId);
+    if (!script || typeof script.source !== "string" || ctx.isRetired(scriptId) || typeof script.executionContextId !== "number") return;
+    const res = script.discoveryResult;
+    if (!res || !res.analyzed) return;
+    const key = scriptId + ":" + script.source.length;
+    if (globalDone.has(key)) return;
+    globalDone.add(key);
+    const min = ctx.getMinConfidence();
+    const cands = res.candidates.filter((c) => !!c.name && (c.confidence === "high" || min === "medium" && c.confidence === "medium"));
+    if (cands.length === 0) return;
+    const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    let ast;
+    try {
+      ast = astOf(script);
+    } catch {
+      return;
+    }
+    const frame = { index: -1, pauseId: -1, scriptUrl: script.url, contextId: script.executionContextId };
+    const waiting = [];
+    const notTop = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const cand of cands) {
+      await yieldToUi();
+      if (paused) return;
+      const pk0 = "top|" + key + ":" + cand.name;
+      if (!sandboxPlans.has(pk0)) sandboxPlans.set(pk0, planSandboxProgram(script.source, cand.name));
+      const top = sandboxPlans.get(pk0);
+      if (!top.ok) {
+        notTop.push(cand.name);
+        continue;
+      }
+      const cached = sitesOf(script, cand, ast, vs);
+      if (!cached.entry) continue;
+      const setup = (start) => top.statements.some((st) => start >= st.start && start < st.end);
+      for (const cs of cached.sites) {
+        const k = cs.call.lineNumber + ":" + cs.call.columnNumber;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        waiting.push({ cand, entry: cached.entry, call: cs.call, callText: cs.callText, rank: setup(cs.start) ? 1 : 2, start: cs.start, label: cs.callText.slice(0, 80) });
+      }
+    }
+    if (waiting.length === 0) {
+      if (notTop.length) ctx.log("info", "解码函数 " + notTop.join("、") + " 不在脚本顶层（全局读不到）：要在 Sources 里下断点才能解码");
+      return;
+    }
+    setResult("没有断点：解码函数在脚本顶层，正在页面里只读核对（不暂停页面）…");
+    const sampleLines = [];
+    const blockedRoots = /* @__PURE__ */ new Set();
+    const tried = /* @__PURE__ */ new Set();
+    let sampled = 0;
+    for (const c of waiting) {
+      if (sampled >= GLOBAL_SAMPLE || paused) break;
+      if (c.rank !== 2 || blockedRoots.has(c.cand.name) || tried.has(c.callText)) continue;
+      tried.add(c.callText);
+      const r = await evalChoice(frame, script, c);
+      sampled++;
+      if (r.blocked) blockedRoots.add(c.cand.name);
+      else sampleLines.push(r.line);
+    }
+    if (paused) return;
+    const perPause = /* @__PURE__ */ new Map();
+    const trusted = /* @__PURE__ */ new Map();
+    const sb = await sandboxFill(frame, script, waiting, perPause, trusted);
+    if (paused) return;
+    const okSamples = sampleLines.filter((l) => l.startsWith("✅")).length;
+    const lines = ["没有断点：解码函数在脚本顶层，在页面里只读核对（不暂停页面，求值同样禁止副作用）。", ...okSamples ? ["页面里直接求出 " + okSamples + " 个值作为核对样本" + (blockedRoots.size ? "（" + [...blockedRoots].join("、") + " 调用时会写缓存，页面拒绝求值）" : "")] : blockedRoots.size ? ["在页面里直接求值被拒绝（" + [...blockedRoots].join("、") + " 调用时会写缓存），改用字符串数组核对"] : [], ...sb.lines];
+    if (notTop.length) lines.push("解码函数 " + notTop.join("、") + " 不在脚本顶层：要在 Sources 里下断点才能解码它的调用");
+    let applied = "";
+    if ((sb.ok > 0 || okSamples > 0) && ctx.autoApply) applied = await ctx.autoApply();
+    if (paused) return;
+    if (applied) lines.push("", "自动应用到右栏：", applied);
+    setResult(lines.join(NL));
+    ctx.log("info", "不下断点解码：" + (sb.ok + okSamples) + " 个值" + (applied ? "，已应用到右栏" : ""));
+  }
   function onScriptAnalyzed(scriptId) {
     const w = waitingAnalysis;
     if (!w || w.scriptId !== scriptId) return;
@@ -4599,6 +4702,7 @@ function initManualPanel(ctx) {
     if (was) setInfo("执行已恢复，保存的调用栈已失效。");
   }
   function onPageReset() {
+    globalDone.clear();
     table.clear();
     astCache.clear();
     siteCache.clear();
@@ -4645,6 +4749,7 @@ function initManualPanel(ctx) {
     onRecord,
     getCaptures: () => Array.from(table.values()),
     onScriptAnalyzed,
+    decodeWithoutPause,
     clearRecords,
     evaluateSelection,
     fullObject: async (objectId, pauseId) => {
@@ -5630,6 +5735,7 @@ function selectScript(script, li) {
   activeScript = script;
   prioritizeActiveAnalysis();
   saveScriptsToCache();
+  setTimeout(tryDecodeWithoutPause, 0);
   for (const el of scriptListEl.children) {
     el.classList.remove("active");
   }
@@ -8291,6 +8397,7 @@ async function analyzeAndMerge(script, force, priority = false) {
   updateDecoderStats();
   renderDecoderList();
   manualPanel?.onScriptAnalyzed(script.scriptId);
+  tryDecodeWithoutPause();
 }
 function updateDecoderStats() {
   const analyzed = Array.from(discoveredScripts.values()).filter((s) => s.analyzed).length;
@@ -8455,6 +8562,14 @@ function resolveSelectedRuntimeScript(script) {
     return { kind: "not-analyzed", message: `所选脚本 ${runtime.scriptId} 尚未完成静态分析（${t ? t.status : "未提交"}）。` };
   }
   return { kind: "ok", runtime };
+}
+function tryDecodeWithoutPause() {
+  try {
+    if (rtStatus !== "connected") return;
+    const r = resolveSelectedRuntimeScript(activeScript);
+    if (r.kind === "ok") manualPanel?.decodeWithoutPause(r.runtime.scriptId);
+  } catch {
+  }
 }
 function handlePageReset(reason) {
   if (!reason.startsWith("page")) return;

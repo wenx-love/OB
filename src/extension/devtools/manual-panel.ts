@@ -85,6 +85,11 @@ export interface ManualPanel {
   getCaptures(): DecoderCapture[];
   /** 某个脚本的静态分析刚完成：若断点正停在它里面、当时因为没有分析结果没能解码，现在补上 */
   onScriptAnalyzed(scriptId: string): void;
+  /**
+   * 2026-12-02 不下断点也能解码：选中的脚本分析完成、页面没有暂停时调用。解码函数和字符串数组声明在脚本顶层（全局读得到）时，
+   * 在脚本所在的执行上下文里只读核对后用沙箱补出全部调用并应用到右栏；解码函数在闭包里的仍要下断点
+   */
+  decodeWithoutPause(scriptId: string): void;
   /** 设置页「清理这个网站的缓存」：清掉手动断点取得的值（不改变当前的暂停状态） */
   clearRecords(): void;
   /**
@@ -108,6 +113,9 @@ interface CallSiteChoice {
   start: number;
 }
 
+/** 2026-12-02 不下断点也能解码：没有暂停时用脚本所在的执行上下文代替暂停帧（evalInFrame 据 contextId 改用全局求值） */
+type GlobalFrame = ManualFrameInfo & { contextId?: number };
+
 interface PendingRequest {
   type: string;
   timer: number;
@@ -123,6 +131,7 @@ function noopPanel(): ManualPanel {
     onRecord() {},
     getCaptures: () => [],
     onScriptAnalyzed() {},
+    decodeWithoutPause() {},
     clearRecords() {},
     evaluateSelection: async () => null,
     fullObject: async () => null,
@@ -246,6 +255,12 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
 
   // 带上帧所属的暂停编号：用户已经继续执行或停到了下一处断点时，后台拒绝，不会在另一次暂停的同序号帧里求值
   async function evalInFrame(frame: ManualFrameInfo, expression: string, full = false): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string }> {
+    // 2026-12-02 不下断点也能解码：没有暂停时传进来的是 globalFrame，在脚本所在的执行上下文里只读求值（throwOnSideEffect 同样固定为 true）
+    const contextId = (frame as GlobalFrame).contextId;
+    if (typeof contextId === 'number') {
+      const g = await request({ type: 'manual-capture-evaluate-global', contextId, expression, ...(full ? { full: true } : {}) }, 'manual-capture-evaluate-global-response');
+      return (g && g.data) || { success: false, error: 'Background 没有返回结果' };
+    }
     const r = await request({ type: 'manual-capture-evaluate', frameIndex: frame.index, pauseId: frame.pauseId, expression, ...(full ? { full: true } : {}) }, 'manual-capture-evaluate-response');
     return (r && r.data) || { success: false, error: 'Background 没有返回结果' };
   }
@@ -306,6 +321,23 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
 
   /** 每个脚本、每个候选解码函数的入口与调用点（与暂停位置无关）；页面刷新时清空 */
   const siteCache = new Map<string, { entry: CdpPosition | undefined; sites: ReturnType<typeof collectDecoderCallSites> }>();
+  /** 入口与调用点只取决于脚本与候选函数，与暂停位置无关：按脚本缓存（2026-11-30 nhsa：每次断点都重算，主线程卡 6 秒以上） */
+  function sitesOf(script: DiscoveredScript, cand: CandidateDecoder, ast: ReturnType<typeof parseCode>, vs: ValidationScript): { entry: CdpPosition | undefined; sites: ReturnType<typeof collectDecoderCallSites> } {
+    const ck = script.scriptId + ':' + (script.source as string).length + ':' + cand.location.start;
+    let cached = siteCache.get(ck);
+    if (!cached) {
+      let entry: CdpPosition | undefined;
+      try {
+        const plan = computeCapturePlan(script.source as string, cand.location.start, ast);
+        if (plan.supported && plan.entry) entry = plan.entry;
+      } catch {
+        entry = undefined;
+      }
+      cached = { entry, sites: entry ? collectDecoderCallSites(vs, entry) : [] };
+      siteCache.set(ck, cached);
+    }
+    return cached;
+  }
 
   // 调用点来自静态发现的候选解码函数：只列字面量参数的直接调用，按离暂停行的距离排序。最终是否可用由 planManualCapture 再检查一遍
   /** 每次重新列调用点加一：让出主线程之后发现又开始了新的一轮（例如新的暂停），这一轮就停下 */
@@ -377,20 +409,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         if (mySeq !== callSiteSeq) return;
         sliceStart = performance.now();
       }
-      // 入口与调用点只取决于脚本与候选函数，与暂停位置无关：按脚本缓存，之后的断点只重新排序（2026-11-30 nhsa：每次断点都重算，主线程卡 6 秒以上）
-      const ck = script.scriptId + ':' + script.source.length + ':' + cand.location.start;
-      let cached = siteCache.get(ck);
-      if (!cached) {
-        let entry: CdpPosition | undefined;
-        try {
-          const plan = computeCapturePlan(script.source, cand.location.start, ast);
-          if (plan.supported && plan.entry) entry = plan.entry;
-        } catch {
-          entry = undefined;
-        }
-        cached = { entry, sites: entry ? collectDecoderCallSites(vs, entry) : [] };
-        siteCache.set(ck, cached);
-      }
+      const cached = sitesOf(script, cand, ast, vs);
       const entry = cached.entry;
       if (!entry) continue;
       const ranked = rankCallSitesForPause(vs, cached.sites, frame.location);
@@ -704,6 +723,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
    * 缓存的私有证明也不成立（数组里夹着完整性校验）。按形状推出的键规则读页面缓存里已解码的值，只用来核对沙箱
    */
   async function cacheEvidence(frame: ManualFrameInfo, script: DiscoveredScript, entry: CdpPosition, rootName: string, perPause: Map<string, any>): Promise<{ recipe: CacheKeyRecipe; entries: Record<string, string>; element: RuntimeValue | null } | null> {
+    if (typeof (frame as GlobalFrame).contextId === 'number') return null;
     const vs: ValidationScript = { scriptId: script.scriptId, source: script.source as string, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const ek = script.scriptId + ':' + entry.lineNumber + ':' + entry.columnNumber;
     if (!evidenceRecipes.has(ek)) evidenceRecipes.set(ek, cacheEvidenceRecipeFor(vs, entry));
@@ -904,6 +924,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
    */
   async function autoAnalyze(gen: number): Promise<void> {
     if (autoRunning || busy || (autoBox && !autoBox.checked)) return;
+    if (globalTask) { try { await globalTask; } catch { /* 那一轮自己记日志 */ } }
     const pc = pausedContextQuiet();
     if (!pc) return;
     const live = (): boolean => gen === pauseGen && paused;
@@ -1373,6 +1394,101 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     void drive();
   }
 
+  /** 不下断点就解码过的脚本（脚本编号 + 源码长度）；页面刷新后清空 */
+  const globalDone = new Set<string>();
+  let globalTask: Promise<void> | null = null;
+  /** 没有暂停时最多在页面里直接求值几个调用（作为核对沙箱的运行时值） */
+  const GLOBAL_SAMPLE = 8;
+
+  function decodeWithoutPause(scriptId: string): void {
+    if (globalTask || paused) return;
+    globalTask = runWithoutPause(scriptId)
+      .catch((e: any) => ctx.log('warn', '不下断点解码出错：' + errText(e)))
+      .finally(() => { globalTask = null; });
+  }
+
+  /**
+   * 2026-12-02（接「不下断点也能解码」）：解码函数声明在经典脚本的顶层时，它和字符串数组就是页面的全局函数，不用暂停也读得到。
+   * 在脚本所在的执行上下文里只读求值（Runtime.evaluate，throwOnSideEffect 固定为 true，也不会停在断点上）：
+   *   1. 先在页面里直接求值几个业务调用（解码函数不写缓存的能求出来，作为运行时值）；
+   *   2. 交给与断点相同的沙箱步骤：探解码函数的绑定指纹（与静态分析的是同一个函数），核对运行时值或字符串数组摘要，补出全部调用；
+   *   3. 应用到右栏。
+   * 解码函数在闭包里（全局读不到，切不出顶层的沙箱程序）、模块脚本、页面正暂停时不走这里，仍按断点流程。
+   */
+  async function runWithoutPause(scriptId: string): Promise<void> {
+    if (paused || !ctx.sandboxDecode || (autoBox && !autoBox.checked)) return;
+    const script = ctx.getScript(scriptId);
+    if (!script || typeof script.source !== 'string' || ctx.isRetired(scriptId) || typeof script.executionContextId !== 'number') return;
+    const res = script.discoveryResult as DiscoveryResult | undefined;
+    if (!res || !res.analyzed) return; // 分析完成时（面板转来 onScriptAnalyzed 之后）再来
+    const key = scriptId + ':' + script.source.length;
+    if (globalDone.has(key)) return;
+    globalDone.add(key);
+    const min = ctx.getMinConfidence();
+    const cands = res.candidates.filter((c) => !!c.name && (c.confidence === 'high' || (min === 'medium' && c.confidence === 'medium')));
+    if (cands.length === 0) return;
+    const vs: ValidationScript = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    let ast: ReturnType<typeof parseCode>;
+    try { ast = astOf(script); } catch { return; }
+    const frame: GlobalFrame = { index: -1, pauseId: -1, callFrameId: '', functionName: '', scriptId, scriptUrl: script.url, location: { lineNumber: 0, columnNumber: 0 }, scopeTypes: [], contextId: script.executionContextId };
+    const waiting: CallSiteChoice[] = [];
+    const notTop: string[] = [];
+    const seen = new Set<string>();
+    for (const cand of cands) {
+      await yieldToUi();
+      if (paused) return;
+      // 只处理顶层的解码函数：能切出顶层的沙箱程序（字符串数组、旋转代码也在顶层），全局读得到
+      const pk0 = 'top|' + key + ':' + cand.name;
+      if (!sandboxPlans.has(pk0)) sandboxPlans.set(pk0, planSandboxProgram(script.source, cand.name as string));
+      const top = sandboxPlans.get(pk0)!;
+      if (!top.ok) { notTop.push(cand.name as string); continue; }
+      const cached = sitesOf(script, cand, ast, vs);
+      if (!cached.entry) continue;
+      const setup = (start: number): boolean => top.statements.some((st) => start >= st.start && start < st.end);
+      for (const cs of cached.sites) {
+        const k = cs.call.lineNumber + ':' + cs.call.columnNumber;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        waiting.push({ cand, entry: cached.entry, call: cs.call, callText: cs.callText, rank: setup(cs.start) ? 1 : 2, start: cs.start, label: cs.callText.slice(0, 80) });
+      }
+    }
+    if (waiting.length === 0) {
+      if (notTop.length) ctx.log('info', '解码函数 ' + notTop.join('、') + ' 不在脚本顶层（全局读不到）：要在 Sources 里下断点才能解码');
+      return;
+    }
+    setResult('没有断点：解码函数在脚本顶层，正在页面里只读核对（不暂停页面）…');
+    // 1. 几个业务调用在页面里直接求值（rank 2 = 不在解码代码本身里），同样的实参只试一次；被拒（解码函数会写缓存）就不再试这个解码函数
+    const sampleLines: string[] = [];
+    const blockedRoots = new Set<string>();
+    const tried = new Set<string>();
+    let sampled = 0;
+    for (const c of waiting) {
+      if (sampled >= GLOBAL_SAMPLE || paused) break;
+      if (c.rank !== 2 || blockedRoots.has(c.cand.name as string) || tried.has(c.callText)) continue;
+      tried.add(c.callText);
+      const r = await evalChoice(frame, script, c);
+      sampled++;
+      if (r.blocked) blockedRoots.add(c.cand.name as string);
+      else sampleLines.push(r.line);
+    }
+    if (paused) return; // 停在了断点上：交给断点流程（已取得的值在记录里，随它一起应用）
+    // 2. 与断点相同的沙箱步骤
+    const perPause = new Map<string, any>();
+    const trusted = new Map<string, SandboxProgramOk>();
+    const sb = await sandboxFill(frame, script, waiting, perPause, trusted);
+    if (paused) return;
+    const okSamples = sampleLines.filter((l) => l.startsWith('✅')).length;
+    const lines = ['没有断点：解码函数在脚本顶层，在页面里只读核对（不暂停页面，求值同样禁止副作用）。', ...(okSamples ? ['页面里直接求出 ' + okSamples + ' 个值作为核对样本' + (blockedRoots.size ? '（' + [...blockedRoots].join('、') + ' 调用时会写缓存，页面拒绝求值）' : '')] : blockedRoots.size ? ['在页面里直接求值被拒绝（' + [...blockedRoots].join('、') + ' 调用时会写缓存），改用字符串数组核对'] : []), ...sb.lines];
+    if (notTop.length) lines.push('解码函数 ' + notTop.join('、') + ' 不在脚本顶层：要在 Sources 里下断点才能解码它的调用');
+    // 3. 应用到右栏
+    let applied = '';
+    if ((sb.ok > 0 || okSamples > 0) && ctx.autoApply) applied = await ctx.autoApply();
+    if (paused) return;
+    if (applied) lines.push('', '自动应用到右栏：', applied);
+    setResult(lines.join(NL));
+    ctx.log('info', '不下断点解码：' + (sb.ok + okSamples) + ' 个值' + (applied ? '，已应用到右栏' : ''));
+  }
+
   function onScriptAnalyzed(scriptId: string): void {
     const w = waitingAnalysis;
     if (!w || w.scriptId !== scriptId) return;
@@ -1401,6 +1517,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   }
 
   function onPageReset(): void {
+    globalDone.clear();
     table.clear();
     astCache.clear();
     siteCache.clear();
@@ -1443,6 +1560,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     onRecord,
     getCaptures: () => Array.from(table.values()),
     onScriptAnalyzed,
+    decodeWithoutPause,
     clearRecords,
     evaluateSelection,
     fullObject: async (objectId: string, pauseId: number): Promise<string | null> => {

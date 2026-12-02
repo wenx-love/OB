@@ -353,7 +353,47 @@ export class ManualCapture {
         throwOnSideEffect: true,
         generatePreview: true,
       });
+      return await this.evalResult(res, opts);
+    } catch (e: any) {
+      return {
+        success: false,
+        error: e && e.message ? e.message : String(e),
+      };
+    }
+  }
 
+  /**
+   * 2026-12-02 不下断点也能解码（解码函数和字符串数组声明在脚本顶层时）：在脚本所在的执行上下文里求值，不需要暂停。
+   * 与帧里求值一样 throwOnSideEffect 固定为 true（V8 同时不会停在断点上），结果处理相同；用完释放这次求值留下的对象句柄
+   */
+  async evaluateGlobal(
+    contextId: number,
+    expression: string,
+    opts: { full?: boolean } = {},
+  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string }> {
+    if (typeof expression !== 'string' || expression.trim() === '') return { success: false, error: '表达式不能为空' };
+    if (typeof contextId !== 'number') return { success: false, error: '没有执行上下文' };
+    const objectGroup = 'ob-recover-global';
+    try {
+      const res = await this.send('Runtime.evaluate', {
+        expression,
+        contextId,
+        objectGroup,
+        silent: true,
+        throwOnSideEffect: true,
+        generatePreview: true,
+      });
+      return await this.evalResult(res, opts);
+    } catch (e: any) {
+      return { success: false, error: e && e.message ? e.message : String(e) };
+    } finally {
+      try { await this.send('Runtime.releaseObjectGroup', { objectGroup }); } catch { /* 上下文已没了 */ }
+    }
+  }
+
+  /** 求值结果（Debugger.evaluateOnCallFrame 或 Runtime.evaluate 的返回）→ 内部格式：副作用拒绝、函数位置与源码、完整写法 */
+  private async evalResult(res: any, opts: { full?: boolean }): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string }> {
+    {
       if (res.exceptionDetails) {
         const description: string = String(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'evaluation threw');
         // V8 的拒绝信息是 EvalError: Possible side-effect in debug-evaluate；以 V8 实际返回为准，不靠静态猜测
@@ -385,11 +425,6 @@ export class ManualCapture {
         try { const loc = await this.functionLocationOf(res.result.objectId, 0); if (loc) out.functionLocation = loc; } catch { /* 取不到就不给位置 */ }
       }
       return out;
-    } catch (e: any) {
-      return {
-        success: false,
-        error: e && e.message ? e.message : String(e),
-      };
     }
   }
 

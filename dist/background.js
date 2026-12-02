@@ -356,7 +356,10 @@ function handleScriptParsed(tabId, params) {
     endLine: params.endLine || 0,
     endColumn: params.endColumn || 0,
     sourceMapURL: params.sourceMapURL,
-    ...typeof params.length === "number" ? { length: params.length } : {}
+    ...typeof params.length === "number" ? { length: params.length } : {},
+    // 2026-12-02 不下断点也能解码：脚本所在的执行上下文（没有暂停时在这里只读求值），原来没有转过来
+    ...typeof params.executionContextId === "number" ? { executionContextId: params.executionContextId } : {},
+    ...params.hash ? { hash: String(params.hash) } : {}
   };
   emit(tabId, { type: "debugger-event", event: { kind: "script-parsed", info } });
 }
@@ -660,6 +663,44 @@ class ManualCapture {
         throwOnSideEffect: true,
         generatePreview: true
       });
+      return await this.evalResult(res, opts);
+    } catch (e) {
+      return {
+        success: false,
+        error: e && e.message ? e.message : String(e)
+      };
+    }
+  }
+  /**
+   * 2026-12-02 不下断点也能解码（解码函数和字符串数组声明在脚本顶层时）：在脚本所在的执行上下文里求值，不需要暂停。
+   * 与帧里求值一样 throwOnSideEffect 固定为 true（V8 同时不会停在断点上），结果处理相同；用完释放这次求值留下的对象句柄
+   */
+  async evaluateGlobal(contextId, expression, opts = {}) {
+    if (typeof expression !== "string" || expression.trim() === "") return { success: false, error: "表达式不能为空" };
+    if (typeof contextId !== "number") return { success: false, error: "没有执行上下文" };
+    const objectGroup = "ob-recover-global";
+    try {
+      const res = await this.send("Runtime.evaluate", {
+        expression,
+        contextId,
+        objectGroup,
+        silent: true,
+        throwOnSideEffect: true,
+        generatePreview: true
+      });
+      return await this.evalResult(res, opts);
+    } catch (e) {
+      return { success: false, error: e && e.message ? e.message : String(e) };
+    } finally {
+      try {
+        await this.send("Runtime.releaseObjectGroup", { objectGroup });
+      } catch {
+      }
+    }
+  }
+  /** 求值结果（Debugger.evaluateOnCallFrame 或 Runtime.evaluate 的返回）→ 内部格式：副作用拒绝、函数位置与源码、完整写法 */
+  async evalResult(res, opts) {
+    {
       if (res.exceptionDetails) {
         const description = String(res.exceptionDetails.exception?.description || res.exceptionDetails.text || "evaluation threw");
         if (description.includes("Possible side-effect in debug-evaluate")) {
@@ -691,11 +732,6 @@ class ManualCapture {
         }
       }
       return out;
-    } catch (e) {
-      return {
-        success: false,
-        error: e && e.message ? e.message : String(e)
-      };
     }
   }
   /**
@@ -1178,6 +1214,13 @@ async function handlePanelCommand(msg, port) {
         const result = await mc.evaluateOnFrame({ callFrameId: msg.callFrameId, frameIndex: msg.frameIndex, pauseId: msg.pauseId }, msg.expression, { full: msg.full === true });
         const response = { ok: true, data: result };
         port.postMessage({ type: "manual-capture-evaluate-response", ...response });
+        break;
+      }
+      // 2026-12-02 不下断点也能解码：解码函数和字符串数组声明在脚本顶层时，在脚本所在的执行上下文里只读求值
+      case "manual-capture-evaluate-global": {
+        const mc = getOrCreateManualCapture(msg.tabId);
+        const data = await mc.evaluateGlobal(msg.contextId, msg.expression, { full: msg.full === true });
+        port.postMessage({ type: "manual-capture-evaluate-global-response", ok: true, data });
         break;
       }
       // 2026-12-02 用户：点开行尾黄色的值，对象也要完整（按断点时读到的对象句柄取完整写法，只在同一次暂停里有效）

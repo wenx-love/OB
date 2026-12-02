@@ -434,6 +434,9 @@ function handleScriptParsed(tabId: number, params: any): void {
     endColumn: params.endColumn || 0,
     sourceMapURL: params.sourceMapURL,
     ...(typeof params.length === 'number' ? { length: params.length } : {}),
+    // 2026-12-02 不下断点也能解码：脚本所在的执行上下文（没有暂停时在这里只读求值），原来没有转过来
+    ...(typeof params.executionContextId === 'number' ? { executionContextId: params.executionContextId } : {}),
+    ...(params.hash ? { hash: String(params.hash) } : {}),
   };
 
   emit(tabId, { type: 'debugger-event', event: { kind: 'script-parsed', info } });

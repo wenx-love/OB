@@ -101,6 +101,8 @@ export type PanelCommand =
   | { type: 'manual-capture-get-scopes'; tabId: number; frameIndex: number; pauseId?: number; expandObjects?: boolean }
   | { type: 'manual-capture-evaluate'; tabId: number; callFrameId?: string; frameIndex?: number; pauseId?: number; expression: string; full?: boolean }
   | { type: 'manual-capture-full-object'; tabId: number; objectId: string; pauseId: number }
+  /** 2026-12-02 不下断点也能解码：在脚本所在的执行上下文里只读求值（不需要暂停） */
+  | { type: 'manual-capture-evaluate-global'; tabId: number; contextId: number; expression: string; full?: boolean }
   | { type: 'manual-capture-read-cache'; tabId: number; frameIndex: number; pauseId?: number; fnExpression: string; cacheName: string; arrayName?: string; arrayIndex?: number }
   | { type: 'ping' };
 

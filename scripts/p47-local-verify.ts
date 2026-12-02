@@ -5,6 +5,7 @@
  * 命中后等自动分析结束 → 点「复制还原」拿到右栏全文；把转换列表里每个被替换的解码调用与页面自己的解码函数（DECODER，页面加载后可直接调用）
  * 算出的值逐个比较；数一数右栏还剩多少解码调用。
  * SERVE_PATH：页面里加载脚本用的路径（默认是文件名），可以与真实网站相同。
+ * DECODER 可以不给（解码函数在闭包里、全局读不到）：只看替换数、拒绝数、剩余调用与能否解析。
  * 运行：SITE=3conline-locate FILE=run-20261202/plugin-locate.js NEEDLE='…' [NEEDLE_SHIFT=0] [RELOAD=1 | TRIGGER='…'] DECODER=a0_0x2b09 RUN_NO=<编号> npx tsx scripts/p47-local-verify.ts
  */
 import { spawn, execFileSync } from 'node:child_process';
@@ -35,6 +36,8 @@ const NEEDLE = String(env.NEEDLE || '');
 const NEEDLE_SHIFT = Number(env.NEEDLE_SHIFT || 0);
 const RELOAD = env.RELOAD === '1';
 const TRIGGER = String(env.TRIGGER || '');
+/** 2026-12-02 不下断点也能解码：NO_BREAKPOINT=1 时不下断点、不触发，只选中脚本，等面板自己解码（解码函数在脚本顶层时） */
+const NO_BREAKPOINT = env.NO_BREAKPOINT === '1';
 const DECODER = String(env.DECODER || '');
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 // ── 以下与 scripts/p47-site-live.ts 相同 ──
@@ -75,7 +78,7 @@ function strLit(code: string): string | null {
 }
 
 async function main(): Promise<void> {
-  if (!NEEDLE || !DECODER || (!RELOAD && !TRIGGER)) { console.log('REFUSED: 需要 NEEDLE、DECODER，以及 RELOAD=1 或 TRIGGER'); process.exit(2); }
+  if (!NO_BREAKPOINT && (!NEEDLE || (!RELOAD && !TRIGGER))) { console.log('REFUSED: 需要 NO_BREAKPOINT=1，或 NEEDLE + RELOAD=1 / TRIGGER'); process.exit(2); }
   if (existsSync(OUT)) { console.log('REFUSED: output exists'); process.exit(2); }
   const out: any = { runNo: RUN_NO, at: new Date().toISOString(), site: SITE, file: FILE, bytes: ORIGINAL.length, steps: {}, checks: [] };
   const save = () => writeFileSync(OUT, JSON.stringify(out, null, 2));
@@ -124,18 +127,31 @@ async function main(): Promise<void> {
     const pick = `(() => { const li = Array.from(document.querySelectorAll('#script-list li')).find(li => (li.title || '').endsWith(${JSON.stringify(TAIL)})); if (!li) return null; li.click(); return li.title; })()`;
     const listed = await until(async () => pn(pick), 60000, 600);
     check('面板列出目标脚本', !!listed, listed);
-    if (!listed) return;
+    if (!listed) {
+      out.steps.rtLogTail = await pn(`Array.from(document.querySelectorAll('.rt-log-entry')).slice(-30).map(e => e.textContent)`);
+      out.steps.listed = await pn(`Array.from(document.querySelectorAll('#script-list li')).map(li => li.title)`);
+      out.steps.feState = await ev(dsid, FE_STATE);
+      out.steps.pageErrors = pageErrors.slice(0, 10);
+      console.log('DIAG ' + JSON.stringify({ listed: out.steps.listed, fe: out.steps.feState, errors: out.steps.pageErrors, log: out.steps.rtLogTail }).slice(0, 3000));
+      return;
+    }
     const analyzed = await until(async () => { const r = await pn(`JSON.stringify(globalThis.__obRecoverPanel.resolveSelected())`); return typeof r === 'string' && /"kind":"ok"/.test(r) ? r : null; }, 120000, 800);
     check('选中脚本的静态分析完成', !!analyzed, analyzed ?? await pn(`JSON.stringify(globalThis.__obRecoverPanel.resolveSelected())`));
-    const bp: any = await until(async () => { const r: any = await ev(dsid, SET_BP_AT(TAIL, NEEDLE, NEEDLE_SHIFT)); return r && r.ok ? r : null; }, 20000, 1000);
-    check('在 Sources 里下断点', !!bp, bp);
-    if (!bp) return;
-    if (RELOAD) await b.send('Page.reload', { ignoreCache: true }, pageSid);
-    else await ev(pageSid, 'setTimeout(function(){' + TRIGGER + '}, 0); 1');
-    const hit = await until(async () => { const s: any = await ev(dsid, FE_STATE); return s && s.paused && String(s.url || '').endsWith(TAIL) ? s : null; }, 60000, 500);
-    check('命中断点', !!hit, hit);
-    if (!hit) return;
-    if (RELOAD) await until(async () => pn(pick), 30000, 600);
+    if (!NO_BREAKPOINT) {
+      const bp: any = await until(async () => { const r: any = await ev(dsid, SET_BP_AT(TAIL, NEEDLE, NEEDLE_SHIFT)); return r && r.ok ? r : null; }, 20000, 1000);
+      check('在 Sources 里下断点', !!bp, bp);
+      if (!bp) return;
+      if (RELOAD) await b.send('Page.reload', { ignoreCache: true }, pageSid);
+      else await ev(pageSid, 'setTimeout(function(){' + TRIGGER + '}, 0); 1');
+      const hit = await until(async () => { const s: any = await ev(dsid, FE_STATE); return s && s.paused && String(s.url || '').endsWith(TAIL) ? s : null; }, 60000, 500);
+      check('命中断点', !!hit, hit);
+      if (!hit) return;
+      if (RELOAD) await until(async () => pn(pick), 30000, 600);
+    } else {
+      // 整个过程中页面不能停下
+      const st: any = await ev(dsid, FE_STATE);
+      check('没有下断点，页面没有暂停', !(st && st.paused), st);
+    }
     await ev(dsid, SHOW);
     let lastText = '';
     let lastChange = Date.now();
@@ -143,7 +159,7 @@ async function main(): Promise<void> {
       const t = await pn(`document.getElementById('man-result').textContent`);
       if (typeof t !== 'string') return null;
       if (t !== lastText) { lastText = t; lastChange = Date.now(); return null; }
-      return /沙箱预解码|自动应用到右栏/.test(t) && !/^断点命中，正在/.test(t) && Date.now() - lastChange >= 8000 ? t : null;
+      return (NO_BREAKPOINT ? /^没有断点：/.test(t) && /自动应用到右栏|沙箱预解码/.test(t) && !/正在页面里只读核对/.test(t) : /沙箱预解码|自动应用到右栏/.test(t) && !/^断点命中，正在/.test(t)) && Date.now() - lastChange >= 8000 ? t : null;
     }, 240000, 1000);
     const result: string = done ?? (await pn(`document.getElementById('man-result').textContent`)) ?? '';
     out.steps.info = await pn(`document.getElementById('man-info').textContent`);
@@ -173,15 +189,17 @@ async function main(): Promise<void> {
       return { t, idx: Number(m[2]), key: m[3] !== undefined ? strLit(m[3]) : null };
     });
     const argsList = calls.map((c) => [c.idx, c.key]);
-    const truth: any[] = await ev(pageSid, `(() => ${JSON.stringify(argsList)}.map(([a, k]) => { try { return { v: k === null ? ${DECODER}(a) : ${DECODER}(a, k) }; } catch (e) { return { err: String(e) }; } }))()`) as any;
+    // 解码函数在闭包里（全局读不到）时不给 DECODER：只看替换数、拒绝数、剩余调用与能否解析
+    if (!DECODER) { out.steps.values = { skipped: '没有全局可调用的解码函数' }; console.log('VALUES skipped (no DECODER)'); }
+    const truth: any[] = !DECODER ? [] : await ev(pageSid, `(() => ${JSON.stringify(argsList)}.map(([a, k]) => { try { return { v: k === null ? ${DECODER}(a) : ${DECODER}(a, k) }; } catch (e) { return { err: String(e) }; } }))()`) as any;
     const mism: any[] = [];
-    calls.forEach((c, i) => {
+    if (DECODER) calls.forEach((c, i) => {
       const want = truth?.[i];
       const got = literalValue(c.t.replaced);
       if (!want || 'err' in want || got !== want.v) mism.push({ at: 'L' + c.t.line + ':' + c.t.column, original: String(c.t.original).slice(0, 60), replaced: String(c.t.replaced).slice(0, 60), pageValue: want });
     });
-    out.steps.values = { decoderCallsReplaced: calls.length, mismatches: mism.slice(0, 30), mismatchCount: mism.length };
-    check('右栏每个替换掉的解码调用都等于页面自己算出的值', calls.length > 0 && mism.length === 0, { replaced: calls.length, mismatches: mism.length, sample: mism.slice(0, 5) });
+    if (DECODER) out.steps.values = { decoderCallsReplaced: calls.length, mismatches: mism.slice(0, 30), mismatchCount: mism.length };
+    if (DECODER) check('右栏每个替换掉的解码调用都等于页面自己算出的值', calls.length > 0 && mism.length === 0, { replaced: calls.length, mismatches: mism.length, sample: mism.slice(0, 5) });
     // 右栏还剩多少解码形调用（数字或数字 + 字符串参数）
     const SHAPED = /(?<![\w$.])[A-Za-z_$][\w$]*\(\s*-?(?:0x[0-9a-fA-F]+|\d+)\s*(?:,\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"))?\s*\)/g;
     const leftShaped = (ORIGINAL.match(SHAPED) || []).length;
@@ -191,7 +209,10 @@ async function main(): Promise<void> {
     let parses = true;
     try { parseCode(restored); } catch (e: any) { parses = false; out.steps.parseError = String(e?.message ?? e); }
     check('还原代码是合法的 JavaScript', parses, parses ? 'ok' : out.steps.parseError);
-    check('右栏的解码调用基本都换掉了（剩余少于原文的 5%）', rightShaped < leftShaped * 0.05, out.steps.coverage);
+    // 面板报告全部替换、0 拒绝；原文里「名字(数字…)」形状的调用够多时（至少 20 个），右栏剩下的还要少于 5%（湖南站的调用是 wI(fb.CS) 这种，数形状没意义）
+    const ap = out.steps.applied;
+    const allApplied = !!ap && ap.replaced > 0 && ap.replaced === ap.of && ap.rejected === 0;
+    check('解码调用全部换掉（面板报告全部替换、0 拒绝' + (leftShaped >= 20 ? '，右栏剩余少于原文的 5%' : '') + '）', allApplied && (leftShaped < 20 || rightShaped < leftShaped * 0.05), out.steps.coverage);
   } catch (e: any) {
     out.fatal = String(e && e.stack ? e.stack : e);
     console.log('FATAL ' + out.fatal);
