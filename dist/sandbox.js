@@ -2676,6 +2676,7 @@ function callbackParamName(fn, idx) {
   if (m === "setTimeout" || m === "setInterval" || m === "requestAnimationFrame") return null;
   return null;
 }
+const STRING_ONLY_PROPS = ["charCodeAt", "charAt", "codePointAt", "toUpperCase", "toLowerCase", "substr", "substring", "trim", "trimStart", "trimEnd", "padStart", "padEnd", "localeCompare", "normalize"];
 const DOM_NODE_PROPS = ["parentNode", "appendChild", "removeChild", "insertBefore", "setAttribute", "getAttribute", "removeAttribute", "clearAttributes", "classList", "innerHTML", "childNodes", "nodeType", "tagName"];
 function elementName(values) {
   if (values.length === 0) return null;
@@ -2698,6 +2699,7 @@ function roleFromProps(info) {
   if (p.has("url") && (p.has("method") || p.has("headers") || p.has("baseURL"))) return "config";
   if (p.has("data") && (p.has("status") || p.has("headers")) && !p.has("url")) return "response";
   if (p.has("response") || p.has("message") && p.has("stack")) return "error";
+  if (STRING_ONLY_PROPS.some((k) => p.has(k))) return "str";
   if (p.has("length") && (info.index || p.has("push") || p.has("pop") || p.has("shift") || p.has("slice") || p.has("splice") || p.has("forEach") || p.has("map") || p.has("join"))) return "list";
   if (p.has("then") && p.size <= 2) return "promise";
   if (p.has("prototype")) return "ctor";
@@ -4316,6 +4318,9 @@ window.addEventListener("message", async (event) => {
       if (!values) throw new Error("沙箱没有返回结果数组");
       const extra = parsed && !Array.isArray(parsed) ? { state: typeof parsed.state === "string" ? parsed.state : null, hashes: typeof parsed.hashes === "string" ? parsed.hashes : null, orderDependent: Number(parsed.orderDependent) || 0 } : {};
       port.postMessage({ result: { values, ms: Math.round(performance.now() - t0), ...extra } });
+    } else if (method === "export-run") {
+      const raw = await evalInFreshFrame(String(params.code));
+      port.postMessage({ result: typeof raw === "string" ? JSON.parse(raw) : null });
     } else if (method === "apply-verified") {
       const dryRunResult = params.dryRunResult;
       const script = params.script;

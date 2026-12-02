@@ -23,6 +23,7 @@ import { startDrag } from './drag-shield.js';
 import { recordFieldObservations, observedConstantFields, fieldValueText, type FieldObservation, type ObservedField } from '../../core/observed-fields.js';
 import type { LoadStability } from '../../core/restored-view.js';
 import { mapRange } from '../../core/pos-map.js';
+import { planFunctionExport, buildExportFile, buildExportCheck, missingExternals, exportFileName, type ExportValues, type ExportCase, type ExportExternal } from '../../core/function-export.js';
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 
@@ -2979,6 +2980,7 @@ const ctxLocate = document.getElementById('ctx-locate') as HTMLElement;
 const ctxCopy = document.getElementById('ctx-copy') as HTMLElement;
 const ctxToRecovered = document.getElementById('ctx-to-recovered') as HTMLElement;
 const ctxToOriginal = document.getElementById('ctx-to-original') as HTMLElement;
+const ctxExport = document.getElementById('ctx-export') as HTMLElement;
 let ctxPane: HTMLPreElement | null = null;
 
 codeOriginal.addEventListener('contextmenu', handleContextMenu);
@@ -2995,6 +2997,8 @@ function handleContextMenu(e: MouseEvent): void {
   // 2026-12-01 用户：左栏多一项「定位到还原后代码」，右栏多一项「定位到原始代码」
   ctxToRecovered.hidden = pre !== codeOriginal;
   ctxToOriginal.hidden = pre !== codeRecovered;
+  // 2026-12-02 路线第 4 项：右栏导出选中位置所在的函数
+  ctxExport.hidden = pre !== codeRecovered;
   ctxToRecovered.classList.toggle('disabled', !(activeScript && typeof activeScript.recovered === 'string'));
   contextMenu.classList.add('visible');
   const w = contextMenu.offsetWidth || 160;
@@ -3192,6 +3196,120 @@ ctxToOriginal.addEventListener('click', () => {
   contextMenu.classList.remove('visible');
   if (ctxPane === codeRecovered) void locateInOtherPane(codeRecovered);
 });
+
+ctxExport.addEventListener('click', () => {
+  contextMenu.classList.remove('visible');
+  if (ctxPane !== codeRecovered) return;
+  const sel = paneSelection(codeRecovered);
+  const sc = activeScript;
+  if (!sel || !sc || sel.code !== sc.recovered) { setStatus('右栏的代码已经变了，请重新选中'); return; }
+  void exportFunctionAt(sc, sel.fromOffset + (sel.text.length - sel.text.trimStart().length));
+});
+
+// ── 2026-12-02 路线第 4 项（docs/ROADMAP.md）：导出这个函数，用断点读到的输入输出核对 ──
+// 切出（function-export.ts）→ 对回原文 → 暂停时在这个函数的帧里读输入与外部名字的值、页面里只读调用得到结果（manual-panel.exportProbe）
+// → 沙箱里运行导出的代码（没读到值的页面名字遮成 undefined）→ 结果相同才算通过
+const exportDialog = document.getElementById('export-dialog') as HTMLDivElement;
+const exportTitle = document.getElementById('export-title') as HTMLElement;
+const exportStatus = document.getElementById('export-status') as HTMLDivElement;
+const exportCode = document.getElementById('export-code') as HTMLPreElement;
+let exportFile: { name: string; text: string } | null = null;
+let exportSeq = 0;
+type ExportLine = { kind: 'ok' | 'bad' | 'warn' | 'info'; text: string };
+function showExport(title: string, lines: ExportLine[], file: { name: string; text: string } | null): void {
+  exportTitle.textContent = title;
+  exportStatus.replaceChildren(...lines.map((l) => { const d = document.createElement('div'); d.className = l.kind; d.textContent = l.text; return d; }));
+  exportFile = file;
+  exportCode.textContent = file ? file.text : '';
+  (document.getElementById('export-copy') as HTMLButtonElement).disabled = !file;
+  (document.getElementById('export-download') as HTMLButtonElement).disabled = !file;
+  exportDialog.hidden = false;
+}
+document.getElementById('export-close')!.addEventListener('click', () => { exportDialog.hidden = true; exportSeq++; });
+exportDialog.addEventListener('mousedown', (e) => { if (e.target === exportDialog) { exportDialog.hidden = true; exportSeq++; } });
+document.getElementById('export-copy')!.addEventListener('click', () => {
+  if (!exportFile) return;
+  void navigator.clipboard.writeText(exportFile.text).then(() => setStatus('已复制导出的文件'), () => {
+    const r = document.createRange();
+    r.selectNodeContents(exportCode);
+    const s = window.getSelection();
+    s?.removeAllRanges();
+    s?.addRange(r);
+    document.execCommand('copy');
+    setStatus('已复制导出的文件');
+  });
+});
+document.getElementById('export-download')!.addEventListener('click', () => {
+  if (!exportFile) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([exportFile.text], { type: 'text/javascript' }));
+  a.download = exportFile.name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+});
+function describeExternal(x: ExportExternal): string {
+  return x.uses.length && x.uses[0] !== x.name ? x.name + '（' + x.uses.join('、') + '）' : x.name;
+}
+async function exportFunctionAt(sc: Script, offset: number): Promise<void> {
+  const seq = ++exportSeq;
+  const code = sc.recovered as string;
+  const plan = planFunctionExport(code, offset);
+  if (!plan.ok) { showExport('导出函数', [{ kind: 'bad', text: plan.message }], null); return; }
+  const title = '导出 ' + plan.target.label;
+  showExport(title, [{ kind: 'info', text: '正在切出代码、读取断点时的值…' }], null);
+  const pm = restoredPosOf.get(sc);
+  const fnR = pm ? mapRange(pm, 'gen-to-input', plan.target.start, plan.target.end, sc.source) : null;
+  // 外部名字在页面里的原名：右栏改过名的，按声明位置对回原文取那里的名字
+  const origOf = (x: ExportExternal): string => {
+    if (x.kind === 'global' || !pm || x.declStart < 0) return x.name;
+    const r = mapRange(pm, 'gen-to-input', x.declStart, x.declStart + 1, sc.source);
+    const m = r ? /^[\p{L}_$][\p{L}\p{N}_$]*/u.exec(sc.source.slice(r.start, r.start + 200)) : null;
+    return m ? m[0] : x.name;
+  };
+  const reads = plan.externals.map((x) => ({ x, orig: origOf(x) }));
+  const probe = fnR && manualPanel ? await manualPanel.exportProbe({ url: sc.url, source: sc.source }, fnR.start, fnR.end, reads.map((r) => ({ name: r.orig, kind: r.x.kind }))) : null;
+  if (seq !== exportSeq) return;
+  const values: ExportValues = {};
+  const reasons = new Map<string, string>();
+  for (const r of reads) {
+    const v = probe?.values[r.orig];
+    if (v && 'json' in v) values[r.x.name] = v.json;
+    else if (v) reasons.set(r.x.name, v.reason);
+  }
+  const cases: ExportCase[] = probe && probe.args !== null ? [{ args: probe.args, ...(probe.expected !== null ? { expected: probe.expected } : {}) }] : [];
+  const line = fnR ? sc.source.slice(0, fnR.start).split('\n').length : 0;
+  const text = buildExportFile(plan, values, cases, sc.url + (line ? ' 第 ' + line + ' 行' : ''));
+  const file = { name: exportFileName(plan), text };
+  const lines: ExportLine[] = [];
+  const deps = plan.pieces.filter((p) => p.name !== plan.target.label && p.name !== plan.target.methodKey).map((p) => p.name);
+  lines.push({ kind: 'info', text: '切出 ' + plan.pieces.length + ' 段代码' + (deps.length ? '（依赖：' + deps.slice(0, 12).join('、') + (deps.length > 12 ? ' 等' : '') + '）' : '') + (plan.renamed.length ? '；同名改名：' + plan.renamed.map((r) => r.from + ' → ' + r.to).join('、') : '') });
+  const got = plan.externals.filter((x) => x.name in values);
+  if (got.length) lines.push({ kind: 'info', text: '断点时页面里的值写进了文件：' + got.map((x) => x.name).join('、') });
+  const missing = missingExternals(plan, values);
+  if (missing.length) lines.push({ kind: 'warn', text: '缺页面环境，导出的代码还不能单独运行：' + missing.map((x) => describeExternal(x) + (reasons.has(x.name) ? '——' + reasons.get(x.name) : '')).join('；') });
+  if (!fnR) lines.push({ kind: 'warn', text: '右栏这段对不回原文，没法在页面里读值核对' });
+  else if (!probe) lines.push({ kind: 'warn', text: '没有暂停：在这个函数里下断点，停下后再导出，插件会读这次调用的输入、在页面里算出结果来核对' });
+  else {
+    if (probe.argsError) lines.push({ kind: 'warn', text: probe.argsError });
+    if (probe.expectedError) lines.push({ kind: 'warn', text: probe.expectedError });
+  }
+  if (probe && probe.args !== null && probe.expected !== null) {
+    try {
+      const res: any = await callSandbox('export-run', { code: buildExportCheck(plan, values, [probe.args]) });
+      if (seq !== exportSeq) return;
+      const r0 = Array.isArray(res) ? res[0] : null;
+      if (!r0) lines.push({ kind: 'bad', text: '沙箱没有返回结果' });
+      else if (!r0.ok) lines.push({ kind: 'bad', text: '❌ 导出的代码在沙箱里报错：' + String(r0.error).slice(0, 200) + (missing.length ? '（缺的页面环境见上）' : '') });
+      else if ((r0.value ?? 'undefined') === probe.expected) lines.push({ kind: 'ok', text: '✅ 核对通过：' + (probe.frame ?? '') + ' 这次调用的输入，导出的代码在沙箱里算出的结果与页面一致' });
+      else lines.push({ kind: 'bad', text: '❌ 结果不一致：页面 ' + probe.expected.slice(0, 120) + '，导出的代码 ' + String(r0.value).slice(0, 120) });
+    } catch (e: any) {
+      lines.push({ kind: 'bad', text: '沙箱运行失败：' + String(e?.message ?? e) });
+    }
+  }
+  showExport(title, lines, file);
+  rtLog('info', title + '：' + lines.map((l) => l.text).join(' / '));
+}
 
 ctxCopy.addEventListener('click', () => {
   contextMenu.classList.remove('visible');

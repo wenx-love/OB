@@ -18,6 +18,7 @@ import { listEvalDecoderCalls, type EvalArgEvidence } from '../../core/eval-anno
 import { resolvePauseBindings, informative, structuralNamesAt, pausedFunctionRange, type PauseValue, type ResolvedPauseValue, type StructuralItem } from '../../core/semantic-names.js';
 import { routeReport, decideRoute, decides } from '../../core/branch-route.js';
 import { planSelectionEval, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
+import { pageFunctionAt, offsetDirectlyIn, pageJsonExpression } from '../../core/function-export.js';
 import type { DecoderCapture, RuntimeValue } from '../debugger/capture-types.js';
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo } from '../debugger/manual-capture.js';
 import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js';
@@ -99,6 +100,25 @@ export interface ManualPanel {
   evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string } | null>;
   /** 2026-12-02：断点读到的对象变量的完整写法（点开行尾的值时用）；暂停变了或取不到返回 null */
   fullObject(objectId: string, pauseId: number): Promise<string | null>;
+  /**
+   * 2026-12-02 路线第 4 项：导出函数时，在暂停帧里读这次调用的输入、外部名字的值（只收纯数据），再用同样的输入在页面里只读调用它，
+   * 得到页面算出的结果。[start, end) 是函数在原文里的范围（右栏对回来的）；reads 用原名，closure 只在这个函数自己的帧里读。没有暂停时返回 null
+   */
+  exportProbe(target: { url: string; source: string }, start: number, end: number, reads: Array<{ name: string; kind: 'closure' | 'global' }>): Promise<ExportProbe | null>;
+}
+
+/** 导出函数时在页面里读到的东西（都是 JSON 文本） */
+export interface ExportProbe {
+  /** 用的哪一帧（调用栈里没有这个函数时 null） */
+  frame: string | null;
+  /** 这次调用的输入（JSON 数组） */
+  args: string | null;
+  argsError?: string;
+  /** 按原名：读到的 JSON 文本，或读不了的原因 */
+  values: Record<string, { json: string } | { reason: string }>;
+  /** 页面里用同样的输入算出的结果（JSON；返回 undefined 时是 undefined） */
+  expected: string | null;
+  expectedError?: string;
 }
 
 interface CallSiteChoice {
@@ -135,6 +155,7 @@ function noopPanel(): ManualPanel {
     clearRecords() {},
     evaluateSelection: async () => null,
     fullObject: async () => null,
+    exportProbe: async () => null,
   };
 }
 
@@ -1342,6 +1363,74 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   }
   let selAst: { key: string; ast: ReturnType<typeof parseCode> } | null = null;
 
+  /** 只读地把 expr 的值写成 JSON（pageJsonExpression：遇到函数、类实例、页面对象就不收） */
+  async function readJson(frame: ManualFrameInfo, expr: string): Promise<{ json: string } | { reason: string }> {
+    const r = await evalInFrame(frame, pageJsonExpression(expr), true);
+    if (!r.success) {
+      const e = r.error ?? '';
+      if (r.sideEffectBlocked) return { reason: 'V8 认为读它会有副作用，没有读' };
+      if (/ob-not-data/.test(e)) return { reason: '不是纯数据（函数、类实例或页面对象），属于页面环境' };
+      if (/is not defined/.test(e)) return { reason: '这里读不到这个名字' };
+      return { reason: e.split('\n')[0].slice(0, 160) || '读取失败' };
+    }
+    const v = r.result;
+    if (!v || v.type === 'undefined') return { json: 'undefined' };
+    if (v.type !== 'string') return { reason: '读取结果不是文本' };
+    if (v.truncated && !v.full) return { reason: '值太大（超过 30 万个字符），没有写进文件' };
+    return { json: v.full ? (JSON.parse(v.full) as string) : String(v.value) };
+  }
+
+  async function exportProbe(target: { url: string; source: string }, start: number, end: number, reads: Array<{ name: string; kind: 'closure' | 'global' }>): Promise<ExportProbe | null> {
+    if (!paused) return null;
+    let fr = frames;
+    if (fr.length === 0) {
+      try {
+        const r = await request({ type: 'manual-capture-get-frames' }, 'manual-capture-frames-response');
+        if (r && r.data && r.data.success) fr = r.data.frames as ManualFrameInfo[];
+      } catch { /* 读不到调用栈 */ }
+    }
+    if (!paused || fr.length === 0) return null;
+    const out: ExportProbe = { frame: null, args: null, values: {}, expected: null };
+    const same = (sc: DiscoveredScript | undefined): sc is DiscoveredScript => !!sc && typeof sc.source === 'string' && sc.url === target.url && sc.source === target.source;
+    const doc = fr.map((f) => ctx.getScript(f.scriptId)).find(same);
+    let ast: ReturnType<typeof parseCode>;
+    try { ast = doc ? astOf(doc) : parseCode(target.source); } catch { out.argsError = '脚本解析失败'; return out; }
+    const fn = pageFunctionAt(ast, target.source, start, end);
+    // 这个函数自己的帧（暂停位置直接在它里面，不在嵌套的函数里）
+    const own = fn ? fr.find((f) => {
+      const sc = ctx.getScript(f.scriptId);
+      if (!same(sc)) return false;
+      const o = offsetIn(sc.scriptId + ':' + sc.source!.length, sc.source!, scriptPos(f, sc));
+      return o >= 0 && offsetDirectlyIn(ast, fn.start, fn.end, o);
+    }) : undefined;
+    for (const r of reads) {
+      if (r.kind === 'closure' && !own) { out.values[r.name] = { reason: '调用栈里没有这个函数，读不到它外层的变量' }; continue; }
+      out.values[r.name] = await readJson(own ?? fr[0], r.name);
+    }
+    if (!fn) { out.argsError = '原文里找不到这个函数'; return out; }
+    if (!own) { out.argsError = '调用栈里没有这个函数：在它里面下断点，停下后再导出'; return out; }
+    out.frame = '帧 #' + own.index + ' ' + (own.functionName || '(匿名函数)');
+    if (!fn.argsExpr) { out.argsError = '箭头函数的参数不是简单的名字，读不了这次调用的输入'; return out; }
+    const a = await readJson(own, fn.argsExpr);
+    if ('reason' in a) { out.argsError = '这次调用的输入读不成纯数据：' + a.reason; return out; }
+    out.args = a.json;
+    if (!fn.ref) { out.expectedError = '这个函数在页面里没有名字可以引用，插件没法在页面里调用它'; return out; }
+    // 按名字取到的必须就是这个函数（看函数对象的定义位置）
+    const f = await evalInFrame(own, fn.ref);
+    const loc = f.success ? f.functionLocation : undefined;
+    const lsc = loc ? ctx.getScript(loc.scriptId) : undefined;
+    let lo = -1;
+    if (loc && same(lsc)) {
+      const sl = lsc.startLine ?? 0;
+      lo = offsetIn(lsc.scriptId + ':' + lsc.source!.length, lsc.source!, { lineNumber: loc.lineNumber - sl, columnNumber: loc.lineNumber === sl ? loc.columnNumber - (lsc.startColumn ?? 0) : loc.columnNumber });
+    }
+    if (lo < 0 || !offsetDirectlyIn(ast, fn.start, fn.end, lo)) { out.expectedError = '在页面里按 ' + fn.ref + ' 取到的不是这个函数，没有调用'; return out; }
+    const call = await readJson(own, '(' + fn.ref + ').apply(' + fn.thisRef + ', ' + out.args + ')');
+    if ('json' in call) out.expected = call.json;
+    else out.expectedError = /副作用/.test(call.reason) ? '这个函数会改动页面里的状态（V8 拒绝了只读调用），插件不在页面里调用它；结果请自己核对' : '页面里调用它没有得到纯数据结果：' + call.reason;
+    return out;
+  }
+
   async function evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string } | null> {
     if (!paused) return null;
     let fr = frames;
@@ -1563,6 +1652,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     decodeWithoutPause,
     clearRecords,
     evaluateSelection,
+    exportProbe,
     fullObject: async (objectId: string, pauseId: number): Promise<string | null> => {
       const r = await request({ type: 'manual-capture-full-object', objectId, pauseId }, 'manual-capture-full-object-response');
       const d = r && r.data;

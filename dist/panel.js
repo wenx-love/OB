@@ -2471,7 +2471,7 @@ const SANDBOX_SAFE_GLOBALS = /* @__PURE__ */ new Set([
 const SANDBOX_LOOP_LIMIT = 2e7;
 const MIN_CROSS_CHECK = 3;
 function refsOf(stmt, programScope) {
-  const inside = (p) => {
+  const inside2 = (p) => {
     for (let q = p; q; q = q.parentPath) if (q.node === stmt.node) return true;
     return false;
   };
@@ -2484,7 +2484,7 @@ function refsOf(stmt, programScope) {
     else if (b.scope === programScope) {
       if (b.kind === "param" || b.kind === "local") out.globals.add(name);
       else out.top.add(name);
-    } else if (!inside(b.scope.path)) out.globals.add(name);
+    } else if (!inside2(b.scope.path)) out.globals.add(name);
   };
   stmt.traverse({
     ReferencedIdentifier(p) {
@@ -3381,11 +3381,11 @@ function invisibleWhy(q, S, offset) {
   return head + "：它是 " + ownerName + " 的" + kind + "，" + ownerName + " 此刻没在执行（断点停在 " + pausedFn + " 里），没有值" + other + "。要看它的值，在 " + ownerName + " 里下断点";
 }
 function substitute(source, start, end, decoded) {
-  const inside = decoded.filter((d) => d.start >= start && d.end <= end).sort((a, b) => a.start - b.start || b.end - a.end);
+  const inside2 = decoded.filter((d) => d.start >= start && d.end <= end).sort((a, b) => a.start - b.start || b.end - a.end);
   let out = "";
   let at = start;
   let n = 0;
-  for (const d of inside) {
+  for (const d of inside2) {
     if (d.start < at) continue;
     out += source.slice(at, d.start) + "(" + d.text + ")";
     at = d.end;
@@ -3393,6 +3393,450 @@ function substitute(source, start, end, decoded) {
   }
   out += source.slice(at, end);
   return { expression: "(" + out + ")", substituted: n };
+}
+const EXPORT_BUILTINS = /* @__PURE__ */ new Set([
+  ...SANDBOX_SAFE_GLOBALS,
+  "Date",
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "Symbol",
+  "Promise",
+  "Proxy",
+  "Reflect",
+  "BigInt",
+  "Function",
+  "EvalError",
+  "ReferenceError",
+  "URIError",
+  "AggregateError",
+  "Int8Array",
+  "Uint8ClampedArray",
+  "Int16Array",
+  "Uint16Array",
+  "Int32Array",
+  "Uint32Array",
+  "Float32Array",
+  "Float64Array",
+  "BigInt64Array",
+  "BigUint64Array",
+  "DataView",
+  "TextEncoder",
+  "TextDecoder",
+  "URL",
+  "URLSearchParams",
+  "console",
+  "setTimeout",
+  "clearTimeout",
+  "setInterval",
+  "clearInterval",
+  "queueMicrotask",
+  "structuredClone"
+]);
+const inside = (n, outer) => typeof n.start === "number" && typeof n.end === "number" && typeof outer.start === "number" && typeof outer.end === "number" && n.start >= outer.start && n.end <= outer.end;
+function ownThis(fn) {
+  const out = [];
+  fn.traverse({
+    ThisExpression(p) {
+      out.push(p);
+    },
+    Function(p) {
+      if (!p.isArrowFunctionExpression()) p.skip();
+    }
+  });
+  return out;
+}
+function propKey(p) {
+  if (p.computed) return libExports.isStringLiteral(p.key) ? p.key.value : null;
+  if (libExports.isIdentifier(p.key)) return p.key.name;
+  if (libExports.isStringLiteral(p.key)) return p.key.value;
+  if (libExports.isNumericLiteral(p.key)) return String(p.key.value);
+  return null;
+}
+function staticMember(ref) {
+  const m = ref.parentPath;
+  if (!m || !m.isMemberExpression() || m.node.object !== ref.node) return null;
+  if (!m.node.computed && libExports.isIdentifier(m.node.property)) return m.node.property.name;
+  if (m.node.computed && libExports.isStringLiteral(m.node.property)) return m.node.property.value;
+  return null;
+}
+function findTarget(ast, at) {
+  const hits = [];
+  traverse$2(ast, {
+    Function(p) {
+      const n = p.node;
+      if (typeof n.start === "number" && typeof n.end === "number" && at >= n.start && at <= n.end) hits.push(p);
+    }
+  });
+  if (hits.length === 0) return { ok: false, message: "选中的位置不在任何函数里：在要导出的函数里面点右键" };
+  for (let i = hits.length - 1; i >= 0; i--) {
+    const fn = hits[i];
+    const parent = fn.parentPath;
+    if (fn.isFunctionDeclaration() && fn.node.id) return { fn, form: "declaration", name: fn.node.id.name };
+    if (parent?.isVariableDeclarator() && libExports.isIdentifier(parent.node.id) && parent.node.init === fn.node) return { fn, form: "variable", name: parent.node.id.name };
+    if (parent?.isAssignmentExpression() && parent.node.right === fn.node && libExports.isIdentifier(parent.node.left)) return { fn, form: "assignment", name: parent.node.left.name };
+    if (fn.isFunctionExpression() && fn.node.id && !parent?.isObjectProperty()) return { fn, form: "variable", name: fn.node.id.name };
+    const prop = fn.isObjectMethod() ? fn : parent?.isObjectProperty() && parent.node.value === fn.node ? parent : null;
+    if (prop) {
+      const key = propKey(prop.node);
+      if (key === null || !libExports.isValidIdentifier(key)) continue;
+      const obj = prop.parentPath;
+      const decl = obj?.parentPath;
+      const owner = obj?.isObjectExpression() && decl?.isVariableDeclarator() && libExports.isIdentifier(decl.node.id) && decl.node.init === obj.node ? decl : void 0;
+      return { fn, form: "method", name: key, owner, key };
+    }
+    if (parent?.isAssignmentExpression() && parent.node.right === fn.node && libExports.isMemberExpression(parent.node.left)) {
+      const key = !parent.node.left.computed && libExports.isIdentifier(parent.node.left.property) ? parent.node.left.property.name : libExports.isStringLiteral(parent.node.left.property) ? parent.node.left.property.value : null;
+      if (key && libExports.isValidIdentifier(key)) return { fn, form: "method", name: key, key };
+    }
+  }
+  return { ok: false, message: "选中位置所在的函数都没有名字（例如回调），导出后没法按名字调用：在有名字的函数（声明、赋给变量或对象成员的函数）里点右键" };
+}
+function isStrictAt(p, ast) {
+  if (ast.program.sourceType === "module") return true;
+  if ((ast.program.directives ?? []).some((d) => d.value.value === "use strict")) return true;
+  return !!p.findParent((q) => q.isFunction() && libExports.isBlockStatement(q.node.body) && (q.node.body.directives ?? []).some((d) => d.value.value === "use strict"));
+}
+const MAX_PIECES = 400;
+function planFunctionExport(code, at) {
+  let ast;
+  try {
+    ast = parseCode(code);
+  } catch (e) {
+    return { ok: false, message: "还原后的代码解析失败：" + String(e?.message ?? e) };
+  }
+  const found = findTarget(ast, at);
+  if ("ok" in found) return found;
+  const { fn, form } = found;
+  const usesThis = ownThis(fn).length > 0 && !fn.isArrowFunctionExpression();
+  const targetBinding = form === "method" ? void 0 : (fn.parentPath?.scope ?? fn.scope).getBinding(found.name);
+  const pieces = /* @__PURE__ */ new Map();
+  const externals = /* @__PURE__ */ new Map();
+  const queue = [];
+  const objectOf = /* @__PURE__ */ new Map();
+  const addExternal = (key, name, kind, declStart, ref) => {
+    let ex = externals.get(key);
+    if (!ex) {
+      ex = { name, kind, declStart, uses: [] };
+      externals.set(key, ex);
+    }
+    let path = name;
+    let q = ref;
+    for (let i = 0; i < 3; i++) {
+      const m = q.parentPath;
+      if (!m || !m.isMemberExpression() || m.node.object !== q.node) break;
+      const k = !m.node.computed && libExports.isIdentifier(m.node.property) ? m.node.property.name : libExports.isStringLiteral(m.node.property) ? m.node.property.value : null;
+      if (k === null) break;
+      path += "." + k;
+      q = m;
+    }
+    if (!ex.uses.includes(path) && ex.uses.length < 8) ex.uses.push(path);
+  };
+  const addObjectKey = (o, key) => {
+    const props = o.path.node.init.properties;
+    if (key === null) {
+      if (o.whole) return;
+      o.whole = true;
+      for (const p of o.path.get("init").get("properties")) queue.push(p);
+      return;
+    }
+    if (o.whole || o.keys.has(key)) return;
+    const idx = props.findIndex((p) => !libExports.isSpreadElement(p) && propKey(p) === key);
+    if (idx < 0) {
+      addObjectKey(o, null);
+      return;
+    }
+    o.keys.add(key);
+    queue.push(o.path.get("init").get("properties")[idx]);
+  };
+  const useBinding = (b, ref) => {
+    const bp = b.path;
+    if (pieces.has(bp.node)) {
+      const o = objectOf.get(b);
+      if (o) addObjectKey(o, staticMember(ref));
+      return;
+    }
+    if (b.kind === "hoisted" && bp.isFunctionDeclaration()) {
+      pieces.set(bp.node, { kind: "decl", binding: b, path: bp });
+      queue.push(bp);
+      return;
+    }
+    if (bp.isClassDeclaration() && b.constantViolations.length === 0) {
+      pieces.set(bp.node, { kind: "decl", binding: b, path: bp });
+      queue.push(bp);
+      return;
+    }
+    const decl = bp.isVariableDeclarator() ? bp : null;
+    const loopHead = decl && decl.parentPath?.parentPath && (decl.parentPath.parentPath.isForInStatement() || decl.parentPath.parentPath.isForOfStatement() || decl.parentPath.parentPath.isForStatement() && decl.parentPath.parentPath.node.init === decl.parentPath.node);
+    if (decl && libExports.isIdentifier(decl.node.id) && decl.node.init && b.constantViolations.length === 0 && !loopHead) {
+      if (libExports.isObjectExpression(decl.node.init)) {
+        const o = { kind: "object", binding: b, path: decl, keys: /* @__PURE__ */ new Set(), whole: false };
+        pieces.set(bp.node, o);
+        objectOf.set(b, o);
+        addObjectKey(o, staticMember(ref));
+        return;
+      }
+      pieces.set(bp.node, { kind: "var", binding: b, path: decl });
+      queue.push(decl.get("init"));
+      return;
+    }
+    addExternal(b, b.identifier.name, "closure", b.identifier.start ?? -1, ref);
+  };
+  const scan = (root) => {
+    const visit = (p, name) => {
+      if (name === "arguments" && p.getFunctionParent() && !p.getFunctionParent().isArrowFunctionExpression()) return;
+      if (name === "undefined" && !p.scope.getBinding(name)) return;
+      const b = p.scope.getBinding(name);
+      if (!b) {
+        if (EXPORT_BUILTINS.has(name)) return;
+        if (name === found.name && form === "assignment") return;
+        addExternal(name, name, "global", -1, p);
+        return;
+      }
+      if (inside(b.path.node, root.node) || b.path.node === root.node) return;
+      if (b === targetBinding || b.path.node === fn.node || b.path.isVariableDeclarator() && b.path.node.init === fn.node) return;
+      useBinding(b, p);
+    };
+    if (root.isIdentifier()) {
+      visit(root, root.node.name);
+      return;
+    }
+    root.traverse({
+      ReferencedIdentifier(p) {
+        if (p.isIdentifier()) visit(p, p.node.name);
+      },
+      AssignmentExpression(p) {
+        if (libExports.isIdentifier(p.node.left)) visit(p.get("left"), p.node.left.name);
+      },
+      UpdateExpression(p) {
+        if (libExports.isIdentifier(p.node.argument)) visit(p.get("argument"), p.node.argument.name);
+      }
+    });
+    const prop = root.isObjectProperty() || root.isObjectMethod() ? root : null;
+    const fnNode = prop ? prop.isObjectMethod() ? prop : prop.get("value") : null;
+    if (prop && fnNode && fnNode.isFunction() && !fnNode.isArrowFunctionExpression()) {
+      const decl = prop.parentPath?.parentPath;
+      const o = decl ? [...objectOf.values()].find((x) => x.path.node === decl.node) : void 0;
+      if (o) for (const th of ownThis(fnNode)) addObjectKey(o, staticMember(th));
+    }
+  };
+  let thisArg = null;
+  let callee = found.name;
+  if (form === "method" && usesThis) {
+    const owner = found.owner;
+    if (!owner) return { ok: false, message: "方法 " + found.name + " 里用到了 this，但它所在的对象不是一个变量（例如直接写在调用参数里），导出后没法还原 this" };
+    const b = owner.scope.getBinding(owner.node.id.name);
+    if (!b || b.path.node !== owner.node || b.constantViolations.length > 0) return { ok: false, message: "方法 " + found.name + " 里用到了 this，它所在的对象会被重新赋值，导出后没法还原 this" };
+    const o = { kind: "object", binding: b, path: owner, keys: /* @__PURE__ */ new Set(), whole: false };
+    pieces.set(owner.node, o);
+    objectOf.set(b, o);
+    addObjectKey(o, found.key);
+    thisArg = b.identifier.name;
+    callee = thisArg + "." + found.key;
+  } else {
+    pieces.set(fn.node, { kind: "target", path: fn });
+    queue.push(fn);
+  }
+  while (queue.length > 0) {
+    if (pieces.size > MAX_PIECES) return { ok: false, message: "依赖的代码超过 " + MAX_PIECES + " 段，太大了，不适合单独导出（可以选更小的函数）" };
+    scan(queue.shift());
+  }
+  const used = /* @__PURE__ */ new Set();
+  traverse$2(ast, { Identifier(p) {
+    used.add(p.node.name);
+  } });
+  const taken = /* @__PURE__ */ new Map();
+  for (const ex of externals.values()) if (ex.kind === "global") taken.set(ex.name, "global");
+  if (thisArg === null) taken.set(found.name, "target");
+  const renamed = [];
+  const fresh = (base) => {
+    let i = 2;
+    while (used.has(base + i) || taken.has(base + i)) i++;
+    used.add(base + i);
+    return base + i;
+  };
+  const owned = [];
+  for (const pc of pieces.values()) if (pc.kind !== "target") owned.push({ binding: pc.binding, start: pc.binding.identifier.start ?? 0 });
+  for (const [key, ex] of externals) if (ex.kind === "closure") owned.push({ binding: key, start: ex.declStart });
+  owned.sort((a, b) => a.start - b.start);
+  for (const o of owned) {
+    const name = o.binding.identifier.name;
+    const prev = taken.get(name);
+    if (prev === void 0 || prev === o.binding) {
+      taken.set(name, o.binding);
+      continue;
+    }
+    const to = fresh(name);
+    o.binding.scope.rename(name, to);
+    taken.set(to, o.binding);
+    renamed.push({ from: name, to });
+    const ex = externals.get(o.binding);
+    if (ex) ex.name = to;
+    if (thisArg === name) {
+      thisArg = to;
+      callee = to + "." + found.key;
+    }
+  }
+  const gen = (n) => generate(n, { comments: true, jsescOption: { minimal: true } }).code;
+  const out = [];
+  for (const pc of pieces.values()) {
+    if (pc.kind === "decl") out.push({ name: pc.path.node.id.name, code: gen(pc.path.node), start: pc.path.node.start ?? 0 });
+    else if (pc.kind === "var") {
+      const kind = pc.path.parentPath.node.kind;
+      out.push({ name: pc.path.node.id.name, code: gen(libExports.variableDeclaration(kind, [pc.path.node])), start: pc.path.node.start ?? 0 });
+    } else if (pc.kind === "object") {
+      const init2 = pc.path.node.init;
+      const props = pc.whole ? init2.properties : init2.properties.filter((p) => !libExports.isSpreadElement(p) && pc.keys.has(propKey(p) ?? "\0"));
+      const kind = pc.path.parentPath.node.kind;
+      out.push({ name: pc.path.node.id.name, code: gen(libExports.variableDeclaration(kind, [libExports.variableDeclarator(pc.path.node.id, libExports.objectExpression(props))])), start: pc.path.node.start ?? 0 });
+    } else {
+      const n = pc.path.node;
+      if (libExports.isFunctionDeclaration(n)) out.push({ name: found.name, code: gen(n), start: n.start ?? 0 });
+      else {
+        const expr = libExports.isObjectMethod(n) ? libExports.functionExpression(null, n.params, n.body, n.generator, n.async) : n;
+        out.push({ name: found.name, code: gen(libExports.variableDeclaration("var", [libExports.variableDeclarator(libExports.identifier(found.name), expr)])), start: n.start ?? 0 });
+      }
+    }
+  }
+  out.sort((a, b) => a.start - b.start);
+  return {
+    ok: true,
+    target: { label: form === "method" && thisArg ? callee : found.name, callee, thisArg, form, ...found.key ? { methodKey: found.key } : {}, start: fn.node.start ?? 0, end: fn.node.end ?? 0 },
+    pieces: out,
+    externals: [...externals.values()].sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "closure" ? -1 : 1),
+    strict: isStrictAt(fn, ast),
+    renamed
+  };
+}
+function missingExternals(plan, values) {
+  return plan.externals.filter((x) => !(x.name in values));
+}
+function exportFileName(plan) {
+  return plan.target.label.replace(/[^\w$.-]+/g, "_") + ".js";
+}
+const CASES_VAR = "__obRecoverCases";
+function buildExportFile(plan, values, cases, origin) {
+  const L = [];
+  const missing = missingExternals(plan, values);
+  L.push("// OB-Recover 导出：" + plan.target.label);
+  if (origin) L.push("// 来源：" + origin);
+  if (plan.renamed.length) L.push("// 不同作用域里的同名变量放到同一层时改了名：" + plan.renamed.map((r) => r.from + " → " + r.to).join("、"));
+  if (missing.length) {
+    L.push("// 还不能单独运行：缺页面环境 " + missing.map((m) => m.uses.length && m.uses[0] !== m.name ? m.name + "（" + m.uses.join("、") + "）" : m.name).join("、") + "。");
+    L.push("// 在 Node 里要先补上这些（或换成同功能的库），否则运行会报错。");
+  }
+  const withCases = cases.filter((c) => c.expected !== void 0);
+  if (withCases.length) L.push("// 直接运行（node " + exportFileName(plan) + "）会用断点时读到的 " + withCases.length + " 组输入核对，结果与页面一致时打印 PASS。");
+  else if (cases.length) L.push("// 断点时读到了输入，但没能在页面里算出结果（见文件末尾），运行时只打印导出的代码算出的值。");
+  else L.push("// 没有断点时的输入：在这个函数里下断点，停下后再导出，插件会读输入、在页面里算出结果写进来。");
+  if (plan.strict) L.push("'use strict';");
+  L.push("");
+  const vals = plan.externals.filter((x) => x.name in values);
+  if (vals.length) {
+    for (const x of vals) L.push("var " + x.name + " = " + values[x.name] + "; // 断点时页面里的值" + (x.kind === "global" ? "（页面全局）" : ""));
+    L.push("");
+  }
+  for (const p of plan.pieces) {
+    L.push(p.code);
+    L.push("");
+  }
+  L.push("// 断点时读到的输入，以及页面里用同样的输入算出的结果");
+  L.push("var " + CASES_VAR + " = [");
+  for (const c of cases) L.push("  { args: " + c.args + (c.expected !== void 0 ? ", expected: " + c.expected : "") + " },");
+  L.push("];");
+  L.push("");
+  const call = plan.target.callee + ".apply(" + (plan.target.thisArg ?? "undefined") + ", c.args)";
+  L.push("if (typeof module !== 'undefined') module.exports = { " + JSON.stringify(plan.target.methodKey ?? plan.target.callee) + ": " + plan.target.callee + " };");
+  L.push("if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {");
+  L.push("  var failed = 0;");
+  L.push("  " + CASES_VAR + ".forEach(function (c, i) {");
+  L.push("    var got = " + call + ";");
+  L.push("    if (!('expected' in c)) { console.log('#' + (i + 1) + ' ' + JSON.stringify(got)); return; }");
+  L.push("    var same = JSON.stringify(got) === JSON.stringify(c.expected);");
+  L.push("    if (!same) failed++;");
+  L.push("    console.log((same ? 'PASS' : 'FAIL') + ' #' + (i + 1) + ' ' + JSON.stringify(got));");
+  L.push("  });");
+  L.push("  if (failed) process.exitCode = 1;");
+  L.push("}");
+  return L.join("\n") + "\n";
+}
+function buildExportCheck(plan, values, args) {
+  const missing = missingExternals(plan, values).map((m) => m.name).filter((n) => libExports.isValidIdentifier(n));
+  const body = [];
+  if (plan.strict) body.push('"use strict";');
+  const shadow = [.../* @__PURE__ */ new Set([...missing, "window", "self", "globalThis", "document", "navigator", "location", "top", "parent", "frames", "localStorage", "sessionStorage", "XMLHttpRequest", "fetch"])].filter((n) => !(n in values) && !plan.pieces.some((p) => p.name === n));
+  body.push("var " + shadow.join(", ") + ";");
+  for (const x of plan.externals) if (x.name in values) body.push("var " + x.name + " = " + values[x.name] + ";");
+  for (const p of plan.pieces) body.push(p.code);
+  body.push("var __ob_out = [], __ob_cases = [" + args.join(",") + "];");
+  body.push("for (var __ob_i = 0; __ob_i < __ob_cases.length; __ob_i++) {");
+  body.push("  try { var __ob_v = " + plan.target.callee + ".apply(" + (plan.target.thisArg ?? "undefined") + ", __ob_cases[__ob_i]); var __ob_j = JSON.stringify(__ob_v); __ob_out.push({ ok: true, value: __ob_j === undefined ? null : __ob_j }); }");
+  body.push("  catch (__ob_e) { __ob_out.push({ ok: false, error: String(__ob_e && __ob_e.message || __ob_e) }); }");
+  body.push("}");
+  body.push("return JSON.stringify(__ob_out);");
+  const fnText = "(function () {\n" + body.join("\n") + "\n})()";
+  const inst = instrumentLoops(fnText);
+  const head = "var __ob_guard = 0;\n";
+  const rest = inst.startsWith(head) ? inst.slice(head.length) : inst;
+  return "(function () { var __ob_guard = 0; return " + rest + "; })()";
+}
+function pageFunctionAt(ast, source, s, e) {
+  let within = null;
+  let around = null;
+  traverse$2(ast, {
+    Function(p) {
+      const n2 = p.node;
+      if (n2.start == null || n2.end == null) return;
+      if (n2.start >= s && n2.end <= e) {
+        if (!within || n2.start < within.node.start) within = p;
+        return;
+      }
+      if (n2.start <= s && n2.end >= s) around = p;
+    }
+  });
+  const fn = within ?? around;
+  if (!fn) return null;
+  const n = fn.node;
+  const parent = fn.parentPath;
+  const text = (x) => source.slice(x.start, x.end);
+  let ref = null;
+  let thisRef = "undefined";
+  if (fn.isFunctionDeclaration() && n.id) ref = n.id.name;
+  else if (parent?.isVariableDeclarator() && libExports.isIdentifier(parent.node.id) && parent.node.init === n) ref = parent.node.id.name;
+  else if (parent?.isAssignmentExpression() && parent.node.right === n && libExports.isIdentifier(parent.node.left)) ref = parent.node.left.name;
+  else if (parent?.isAssignmentExpression() && parent.node.right === n && libExports.isMemberExpression(parent.node.left)) {
+    ref = text(parent.node.left);
+    thisRef = text(parent.node.left.object);
+  } else if (fn.isObjectMethod() || parent?.isObjectProperty() && parent.node.value === n) {
+    const key = propKey(fn.isObjectMethod() ? n : parent.node);
+    if (key !== null) {
+      ref = "this[" + JSON.stringify(key) + "]";
+      thisRef = "this";
+    }
+  } else if (fn.isFunctionExpression() && n.id) ref = n.id.name;
+  let argsExpr = null;
+  if (!fn.isArrowFunctionExpression()) argsExpr = "Array.prototype.slice.call(arguments)";
+  else if (n.params.every((x) => libExports.isIdentifier(x))) argsExpr = "[" + n.params.map((x) => x.name).join(", ") + "]";
+  return { start: n.start, end: n.end, ref, thisRef, argsExpr };
+}
+function offsetDirectlyIn(ast, start, end, offset) {
+  if (offset < start || offset > end) return false;
+  let nested = false;
+  traverse$2(ast, {
+    Function(p) {
+      const n = p.node;
+      if (n.start == null || n.end == null || nested) return;
+      if (n.start > start && n.end <= end && offset >= n.start && offset <= n.end) {
+        nested = true;
+        p.stop();
+      }
+    }
+  });
+  return !nested;
+}
+function pageJsonExpression(expr) {
+  return "JSON.stringify(" + expr + ', function (k, v) { if (typeof v === "function" || typeof v === "symbol" || typeof v === "bigint") throw new Error("ob-not-data"); if (v && typeof v === "object" && !Array.isArray(v)) { var p = Object.getPrototypeOf(v); if (p !== Object.prototype && p !== null) throw new Error("ob-not-data"); } return v; })';
 }
 const NL = String.fromCharCode(10);
 const MAX_ROUTE_NOTES = 40;
@@ -3427,7 +3871,8 @@ function noopPanel() {
     clearRecords() {
     },
     evaluateSelection: async () => null,
-    fullObject: async () => null
+    fullObject: async () => null,
+    exportProbe: async () => null
   };
 }
 function errText(e) {
@@ -4564,6 +5009,96 @@ function initManualPanel(ctx) {
     return ls === void 0 ? -1 : ls + pos2.columnNumber;
   }
   let selAst = null;
+  async function readJson(frame, expr) {
+    const r = await evalInFrame(frame, pageJsonExpression(expr), true);
+    if (!r.success) {
+      const e = r.error ?? "";
+      if (r.sideEffectBlocked) return { reason: "V8 认为读它会有副作用，没有读" };
+      if (/ob-not-data/.test(e)) return { reason: "不是纯数据（函数、类实例或页面对象），属于页面环境" };
+      if (/is not defined/.test(e)) return { reason: "这里读不到这个名字" };
+      return { reason: e.split("\n")[0].slice(0, 160) || "读取失败" };
+    }
+    const v = r.result;
+    if (!v || v.type === "undefined") return { json: "undefined" };
+    if (v.type !== "string") return { reason: "读取结果不是文本" };
+    if (v.truncated && !v.full) return { reason: "值太大（超过 30 万个字符），没有写进文件" };
+    return { json: v.full ? JSON.parse(v.full) : String(v.value) };
+  }
+  async function exportProbe(target, start, end, reads) {
+    if (!paused) return null;
+    let fr = frames;
+    if (fr.length === 0) {
+      try {
+        const r = await request({ type: "manual-capture-get-frames" }, "manual-capture-frames-response");
+        if (r && r.data && r.data.success) fr = r.data.frames;
+      } catch {
+      }
+    }
+    if (!paused || fr.length === 0) return null;
+    const out = { frame: null, args: null, values: {}, expected: null };
+    const same = (sc) => !!sc && typeof sc.source === "string" && sc.url === target.url && sc.source === target.source;
+    const doc = fr.map((f2) => ctx.getScript(f2.scriptId)).find(same);
+    let ast;
+    try {
+      ast = doc ? astOf(doc) : parseCode(target.source);
+    } catch {
+      out.argsError = "脚本解析失败";
+      return out;
+    }
+    const fn = pageFunctionAt(ast, target.source, start, end);
+    const own = fn ? fr.find((f2) => {
+      const sc = ctx.getScript(f2.scriptId);
+      if (!same(sc)) return false;
+      const o = offsetIn(sc.scriptId + ":" + sc.source.length, sc.source, scriptPos(f2, sc));
+      return o >= 0 && offsetDirectlyIn(ast, fn.start, fn.end, o);
+    }) : void 0;
+    for (const r of reads) {
+      if (r.kind === "closure" && !own) {
+        out.values[r.name] = { reason: "调用栈里没有这个函数，读不到它外层的变量" };
+        continue;
+      }
+      out.values[r.name] = await readJson(own ?? fr[0], r.name);
+    }
+    if (!fn) {
+      out.argsError = "原文里找不到这个函数";
+      return out;
+    }
+    if (!own) {
+      out.argsError = "调用栈里没有这个函数：在它里面下断点，停下后再导出";
+      return out;
+    }
+    out.frame = "帧 #" + own.index + " " + (own.functionName || "(匿名函数)");
+    if (!fn.argsExpr) {
+      out.argsError = "箭头函数的参数不是简单的名字，读不了这次调用的输入";
+      return out;
+    }
+    const a = await readJson(own, fn.argsExpr);
+    if ("reason" in a) {
+      out.argsError = "这次调用的输入读不成纯数据：" + a.reason;
+      return out;
+    }
+    out.args = a.json;
+    if (!fn.ref) {
+      out.expectedError = "这个函数在页面里没有名字可以引用，插件没法在页面里调用它";
+      return out;
+    }
+    const f = await evalInFrame(own, fn.ref);
+    const loc = f.success ? f.functionLocation : void 0;
+    const lsc = loc ? ctx.getScript(loc.scriptId) : void 0;
+    let lo = -1;
+    if (loc && same(lsc)) {
+      const sl = lsc.startLine ?? 0;
+      lo = offsetIn(lsc.scriptId + ":" + lsc.source.length, lsc.source, { lineNumber: loc.lineNumber - sl, columnNumber: loc.lineNumber === sl ? loc.columnNumber - (lsc.startColumn ?? 0) : loc.columnNumber });
+    }
+    if (lo < 0 || !offsetDirectlyIn(ast, fn.start, fn.end, lo)) {
+      out.expectedError = "在页面里按 " + fn.ref + " 取到的不是这个函数，没有调用";
+      return out;
+    }
+    const call = await readJson(own, "(" + fn.ref + ").apply(" + fn.thisRef + ", " + out.args + ")");
+    if ("json" in call) out.expected = call.json;
+    else out.expectedError = /副作用/.test(call.reason) ? "这个函数会改动页面里的状态（V8 拒绝了只读调用），插件不在页面里调用它；结果请自己核对" : "页面里调用它没有得到纯数据结果：" + call.reason;
+    return out;
+  }
   async function evaluateSelection(target, req, decoded) {
     if (!paused) return null;
     let fr = frames;
@@ -4772,6 +5307,7 @@ function initManualPanel(ctx) {
     decodeWithoutPause,
     clearRecords,
     evaluateSelection,
+    exportProbe,
     fullObject: async (objectId, pauseId) => {
       const r = await request({ type: "manual-capture-full-object", objectId, pauseId }, "manual-capture-full-object-response");
       const d = r && r.data;
@@ -8165,6 +8701,7 @@ const ctxLocate = document.getElementById("ctx-locate");
 const ctxCopy = document.getElementById("ctx-copy");
 const ctxToRecovered = document.getElementById("ctx-to-recovered");
 const ctxToOriginal = document.getElementById("ctx-to-original");
+const ctxExport = document.getElementById("ctx-export");
 let ctxPane = null;
 codeOriginal.addEventListener("contextmenu", handleContextMenu);
 codeRecovered.addEventListener("contextmenu", handleContextMenu);
@@ -8181,6 +8718,7 @@ function handleContextMenu(e) {
   hideSelTip();
   ctxToRecovered.hidden = pre !== codeOriginal;
   ctxToOriginal.hidden = pre !== codeRecovered;
+  ctxExport.hidden = pre !== codeRecovered;
   ctxToRecovered.classList.toggle("disabled", !(activeScript && typeof activeScript.recovered === "string"));
   contextMenu.classList.add("visible");
   const w = contextMenu.offsetWidth || 160;
@@ -8371,6 +8909,135 @@ ctxToOriginal.addEventListener("click", () => {
   contextMenu.classList.remove("visible");
   if (ctxPane === codeRecovered) void locateInOtherPane(codeRecovered);
 });
+ctxExport.addEventListener("click", () => {
+  contextMenu.classList.remove("visible");
+  if (ctxPane !== codeRecovered) return;
+  const sel = paneSelection(codeRecovered);
+  const sc = activeScript;
+  if (!sel || !sc || sel.code !== sc.recovered) {
+    setStatus("右栏的代码已经变了，请重新选中");
+    return;
+  }
+  void exportFunctionAt(sc, sel.fromOffset + (sel.text.length - sel.text.trimStart().length));
+});
+const exportDialog = document.getElementById("export-dialog");
+const exportTitle = document.getElementById("export-title");
+const exportStatus = document.getElementById("export-status");
+const exportCode = document.getElementById("export-code");
+let exportFile = null;
+let exportSeq = 0;
+function showExport(title, lines, file) {
+  exportTitle.textContent = title;
+  exportStatus.replaceChildren(...lines.map((l) => {
+    const d = document.createElement("div");
+    d.className = l.kind;
+    d.textContent = l.text;
+    return d;
+  }));
+  exportFile = file;
+  exportCode.textContent = file ? file.text : "";
+  document.getElementById("export-copy").disabled = !file;
+  document.getElementById("export-download").disabled = !file;
+  exportDialog.hidden = false;
+}
+document.getElementById("export-close").addEventListener("click", () => {
+  exportDialog.hidden = true;
+  exportSeq++;
+});
+exportDialog.addEventListener("mousedown", (e) => {
+  if (e.target === exportDialog) {
+    exportDialog.hidden = true;
+    exportSeq++;
+  }
+});
+document.getElementById("export-copy").addEventListener("click", () => {
+  if (!exportFile) return;
+  void navigator.clipboard.writeText(exportFile.text).then(() => setStatus("已复制导出的文件"), () => {
+    const r = document.createRange();
+    r.selectNodeContents(exportCode);
+    const s = window.getSelection();
+    s?.removeAllRanges();
+    s?.addRange(r);
+    document.execCommand("copy");
+    setStatus("已复制导出的文件");
+  });
+});
+document.getElementById("export-download").addEventListener("click", () => {
+  if (!exportFile) return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([exportFile.text], { type: "text/javascript" }));
+  a.download = exportFile.name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(a.href);
+    a.remove();
+  }, 1e3);
+});
+function describeExternal(x) {
+  return x.uses.length && x.uses[0] !== x.name ? x.name + "（" + x.uses.join("、") + "）" : x.name;
+}
+async function exportFunctionAt(sc, offset) {
+  const seq = ++exportSeq;
+  const code = sc.recovered;
+  const plan = planFunctionExport(code, offset);
+  if (!plan.ok) {
+    showExport("导出函数", [{ kind: "bad", text: plan.message }], null);
+    return;
+  }
+  const title = "导出 " + plan.target.label;
+  showExport(title, [{ kind: "info", text: "正在切出代码、读取断点时的值…" }], null);
+  const pm = restoredPosOf.get(sc);
+  const fnR = pm ? mapRange(pm, "gen-to-input", plan.target.start, plan.target.end, sc.source) : null;
+  const origOf = (x) => {
+    if (x.kind === "global" || !pm || x.declStart < 0) return x.name;
+    const r = mapRange(pm, "gen-to-input", x.declStart, x.declStart + 1, sc.source);
+    const m = r ? /^[\p{L}_$][\p{L}\p{N}_$]*/u.exec(sc.source.slice(r.start, r.start + 200)) : null;
+    return m ? m[0] : x.name;
+  };
+  const reads = plan.externals.map((x) => ({ x, orig: origOf(x) }));
+  const probe = fnR && manualPanel ? await manualPanel.exportProbe({ url: sc.url, source: sc.source }, fnR.start, fnR.end, reads.map((r) => ({ name: r.orig, kind: r.x.kind }))) : null;
+  if (seq !== exportSeq) return;
+  const values = {};
+  const reasons = /* @__PURE__ */ new Map();
+  for (const r of reads) {
+    const v = probe?.values[r.orig];
+    if (v && "json" in v) values[r.x.name] = v.json;
+    else if (v) reasons.set(r.x.name, v.reason);
+  }
+  const cases = probe && probe.args !== null ? [{ args: probe.args, ...probe.expected !== null ? { expected: probe.expected } : {} }] : [];
+  const line = fnR ? sc.source.slice(0, fnR.start).split("\n").length : 0;
+  const text = buildExportFile(plan, values, cases, sc.url + (line ? " 第 " + line + " 行" : ""));
+  const file = { name: exportFileName(plan), text };
+  const lines = [];
+  const deps = plan.pieces.filter((p) => p.name !== plan.target.label && p.name !== plan.target.methodKey).map((p) => p.name);
+  lines.push({ kind: "info", text: "切出 " + plan.pieces.length + " 段代码" + (deps.length ? "（依赖：" + deps.slice(0, 12).join("、") + (deps.length > 12 ? " 等" : "") + "）" : "") + (plan.renamed.length ? "；同名改名：" + plan.renamed.map((r) => r.from + " → " + r.to).join("、") : "") });
+  const got = plan.externals.filter((x) => x.name in values);
+  if (got.length) lines.push({ kind: "info", text: "断点时页面里的值写进了文件：" + got.map((x) => x.name).join("、") });
+  const missing = missingExternals(plan, values);
+  if (missing.length) lines.push({ kind: "warn", text: "缺页面环境，导出的代码还不能单独运行：" + missing.map((x) => describeExternal(x) + (reasons.has(x.name) ? "——" + reasons.get(x.name) : "")).join("；") });
+  if (!fnR) lines.push({ kind: "warn", text: "右栏这段对不回原文，没法在页面里读值核对" });
+  else if (!probe) lines.push({ kind: "warn", text: "没有暂停：在这个函数里下断点，停下后再导出，插件会读这次调用的输入、在页面里算出结果来核对" });
+  else {
+    if (probe.argsError) lines.push({ kind: "warn", text: probe.argsError });
+    if (probe.expectedError) lines.push({ kind: "warn", text: probe.expectedError });
+  }
+  if (probe && probe.args !== null && probe.expected !== null) {
+    try {
+      const res = await callSandbox("export-run", { code: buildExportCheck(plan, values, [probe.args]) });
+      if (seq !== exportSeq) return;
+      const r0 = Array.isArray(res) ? res[0] : null;
+      if (!r0) lines.push({ kind: "bad", text: "沙箱没有返回结果" });
+      else if (!r0.ok) lines.push({ kind: "bad", text: "❌ 导出的代码在沙箱里报错：" + String(r0.error).slice(0, 200) + (missing.length ? "（缺的页面环境见上）" : "") });
+      else if ((r0.value ?? "undefined") === probe.expected) lines.push({ kind: "ok", text: "✅ 核对通过：" + (probe.frame ?? "") + " 这次调用的输入，导出的代码在沙箱里算出的结果与页面一致" });
+      else lines.push({ kind: "bad", text: "❌ 结果不一致：页面 " + probe.expected.slice(0, 120) + "，导出的代码 " + String(r0.value).slice(0, 120) });
+    } catch (e) {
+      lines.push({ kind: "bad", text: "沙箱运行失败：" + String(e?.message ?? e) });
+    }
+  }
+  showExport(title, lines, file);
+  rtLog("info", title + "：" + lines.map((l) => l.text).join(" / "));
+}
 ctxCopy.addEventListener("click", () => {
   contextMenu.classList.remove("visible");
   document.execCommand("copy");

@@ -24,6 +24,19 @@ body { overflow: hidden; }
 #script-search:focus { border-color: var(--accent); }
 #script-list li.search-hidden { display: none; }
 #script-list .script-empty { padding: 8px 12px; color: #888888; font-size: 12px; }
+/* 2026-12-02 路线第 4 项：导出函数 */
+.export-dialog { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.25); display: flex; align-items: center; justify-content: center; }
+.export-dialog[hidden] { display: none; }
+.export-box { width: min(980px, 92vw); height: min(720px, 88vh); display: flex; flex-direction: column; background: #ffffff; border: 1px solid #c8c8c8; border-radius: 6px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.2); overflow: hidden; }
+.export-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid #e0e0e0; }
+.export-title { font-weight: 600; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.export-status { padding: 6px 12px; font-size: 12px; border-bottom: 1px solid #eeeeee; max-height: 34%; overflow: auto; }
+.export-status div { padding: 2px 0; }
+.export-status .ok { color: #1a7f37; }
+.export-status .bad { color: #c62828; }
+.export-status .warn { color: #8a5a00; }
+.export-status .info { color: #555555; }
+.export-code { flex: 1; margin: 0; padding: 8px 12px; overflow: auto; font-family: var(--mono, Menlo, Consolas, monospace); font-size: 12px; line-height: 1.5; white-space: pre; background: #fafafa; }
 /* 2026-12-02 路线第 1 项：请求页 */
 #req-filter { width: 200px; max-width: 40%; height: 22px; padding: 0 6px; background: #ffffff; border: 1px solid #d0d0d0; border-radius: 3px; color: #333333; font-size: 12px; font-family: inherit; outline: none; margin-left: auto; }
 #req-filter:focus { border-color: var(--accent); }

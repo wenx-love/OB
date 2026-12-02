@@ -269,7 +269,22 @@
     <div class='context-item' id='ctx-locate' title='在 DevTools 的「源代码」面板里打开这个脚本，滚到选中的位置'>📍 定位到源代码</div>
     <div class='context-item' id='ctx-to-recovered' title='在右栏还原后的代码里找到对应的位置，高亮并滚到中间'>↦ 定位到还原后代码</div>
     <div class='context-item' id='ctx-to-original' title='在左栏原始代码里找到对应的位置，高亮并滚到中间'>↤ 定位到原始代码</div>
+    <div class='context-item' id='ctx-export' title='切出选中位置所在的函数和它依赖的代码，做成能单独运行的文件；暂停在这个函数里时，用这次调用的输入和页面算出的结果核对'>⇪ 导出这个函数</div>
     <div class='context-item' id='ctx-copy'>⎘ 复制</div>
+  </div>
+
+  <!-- 2026-12-02 路线第 4 项：导出这个函数 -->
+  <div id='export-dialog' class='export-dialog' hidden role='dialog' aria-labelledby='export-title'>
+    <div class='export-box'>
+      <div class='export-head'>
+        <span id='export-title' class='export-title'>导出函数</span>
+        <button id='export-copy' class='btn btn-sm' title='复制导出的文件内容'>复制</button>
+        <button id='export-download' class='btn btn-sm' title='保存为 .js 文件，可以用 node 直接运行'>下载 .js</button>
+        <button id='export-close' class='btn btn-sm'>关闭</button>
+      </div>
+      <div id='export-status' class='export-status'></div>
+      <pre id='export-code' class='export-code'></pre>
+    </div>
   </div>
 
   <script type='module' src='panel.js'></script>

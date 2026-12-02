@@ -105,6 +105,9 @@ function callbackParamName(fn: NodePath, idx: number): string | null {
   return null;
 }
 
+/** 只有字符串才有的方法（slice、indexOf、split 数组也有，不算） */
+const STRING_ONLY_PROPS = ['charCodeAt', 'charAt', 'codePointAt', 'toUpperCase', 'toLowerCase', 'substr', 'substring', 'trim', 'trimStart', 'trimEnd', 'padStart', 'padEnd', 'localeCompare', 'normalize'];
+
 /** 只有页面元素（DOM 节点）才有的属性和方法 */
 const DOM_NODE_PROPS = ['parentNode', 'appendChild', 'removeChild', 'insertBefore', 'setAttribute', 'getAttribute', 'removeAttribute', 'clearAttributes', 'classList', 'innerHTML', 'childNodes', 'nodeType', 'tagName'];
 
@@ -135,6 +138,8 @@ function roleFromProps(info: ReturnType<typeof propsOf>): string | null {
   if (p.has('url') && (p.has('method') || p.has('headers') || p.has('baseURL'))) return 'config';
   if (p.has('data') && (p.has('status') || p.has('headers')) && !p.has('url')) return 'response';
   if (p.has('response') || (p.has('message') && p.has('stack'))) return 'error';
+  // 2026-12-02（导出函数时看到 function _0x1a3f(options) { … options.charCodeAt(i) … }）：调字符串才有的方法的是字符串
+  if (STRING_ONLY_PROPS.some((k) => p.has(k))) return 'str';
   if (p.has('length') && (info.index || p.has('push') || p.has('pop') || p.has('shift') || p.has('slice') || p.has('splice') || p.has('forEach') || p.has('map') || p.has('join'))) return 'list';
   if (p.has('then') && p.size <= 2) return 'promise';
   if (p.has('prototype')) return 'ctor';

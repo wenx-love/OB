@@ -131,6 +131,10 @@ window.addEventListener('message', async (event) => {
       if (!values) throw new Error('沙箱没有返回结果数组');
       const extra = parsed && !Array.isArray(parsed) ? { state: typeof parsed.state === 'string' ? parsed.state : null, hashes: typeof parsed.hashes === 'string' ? parsed.hashes : null, orderDependent: Number(parsed.orderDependent) || 0 } : {};
       port.postMessage({ result: { values, ms: Math.round(performance.now() - t0), ...extra } });
+    } else if (method === 'export-run') {
+      // 2026-12-02 路线第 4 项：在一次性的隔离 iframe 里运行导出函数的核对程序（buildExportCheck 生成：没读到值的页面名字都遮成 undefined，循环有上限）
+      const raw = await evalInFreshFrame(String(params.code));
+      port.postMessage({ result: typeof raw === 'string' ? JSON.parse(raw) : null });
     } else if (method === 'apply-verified') {
       // Phase 4: 应用已验证的替换
       // params: { dryRunResult: DryRunResult, script: ValidationScript }
