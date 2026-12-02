@@ -92,7 +92,7 @@ export interface DecoderCapture {
   /** sandbox 记录：核对时与运行时值一致的调用点个数 */
   sandboxCrossChecked?: number;
   /** 2026-12-01：沙箱值的信任来源——runtime：与页面求值、缓存读到的值核对；state：页面此刻的字符串数组与沙箱旋转后的数组相同（页面里读不到解码值时） */
-  sandboxTrust?: 'runtime' | 'state' | 'cache';
+  sandboxTrust?: 'runtime' | 'state' | 'cache' | 'rotating';
   /** 全局捕获序号（首次/最近一次出现），用于区分数组旋转阶段与稳定阶段 */
   firstSeq: number;
   lastSeq: number;

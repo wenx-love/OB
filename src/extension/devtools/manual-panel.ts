@@ -12,7 +12,7 @@ import type { CandidateDecoder, DiscoveryResult } from '../../core/decoder-disco
 import type { ValidationScript } from '../../core/capture-validation.js';
 import { planManualCapture, buildManualCapture, type ManualPlan, collectDecoderCallSites, rankCallSitesForPause, bindingProbeFor, objectLiteralRangesForPause, MANUAL_SEQ_BASE, fingerprintAtFunctionLocation } from '../../core/manual-capture-convert.js';
 import { cacheReadPlanFor, cacheKeyFor, type CacheReadPlan, cacheEvidenceRecipeFor, type CacheKeyRecipe } from '../../core/cache-read.js';
-import { planSandboxProgram, buildSandboxEval, buildSandboxCheck, stateDigestExpression, crossCheckSandbox, MIN_CROSS_CHECK, type SandboxProgram as SandboxProgramOk, type SandboxReject,
+import { planSandboxProgram, buildSandboxEval, buildSandboxCheck, stateDigestExpression, stateHashesExpression, initialArrayHashes, rotationProgress, crossCheckSandbox, MIN_CROSS_CHECK, type SandboxProgram as SandboxProgramOk, type SandboxReject,
   planSandboxFromPage, pageArrayExpression, pageVarExpression, bindPageInputs, type SandboxPagePlan, type PagePrimitive } from '../../core/sandbox-decode.js';
 import { listEvalDecoderCalls, type EvalArgEvidence } from '../../core/eval-annotate.js';
 import { resolvePauseBindings, informative, structuralNamesAt, pausedFunctionRange, type PauseValue, type ResolvedPauseValue, type StructuralItem } from '../../core/semantic-names.js';
@@ -655,6 +655,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   const sandboxPlans = new Map<string, ReturnType<typeof planSandboxProgram>>();
   const pagePlans = new Map<string, SandboxPagePlan | SandboxReject>();
   const evidenceRecipes = new Map<string, CacheKeyRecipe | null>();
+  /** 原文里字符串数组旋转之前的逐项哈希（按脚本、数组表达式），判断断点是不是停在旋转数组的过程中 */
+  const initialHashes = new Map<string, string[] | null>();
 
   /**
    * T 行：断点时还没执行到的调用（缓存里没有值），在与页面隔离的沙箱里算出来。
@@ -789,7 +791,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         crossExprs.push(expr);
         crossRuntime.push(c.returnValue);
       }
-      let res: { values: unknown[]; ms: number; state?: string | null; orderDependent?: number };
+      let res: { values: unknown[]; ms: number; state?: string | null; hashes?: string | null; orderDependent?: number };
       try {
         // 2026-12-01：两个全新实例正序、倒序各算一遍（值不同说明解码函数有内部状态），并带回旋转后字符串数组的摘要
         res = await ctx.sandboxDecode(buildSandboxCheck(prog, [...crossExprs, ...same.map((p) => p.expression)]));
@@ -802,7 +804,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       // 信任来源：① 与页面这次算出的值核对（至少 MIN_CROSS_CHECK 个一致、0 个不一致）；
       // ② 2026-12-01 jianyu360：页面里一个解码值也读不到（调用解码函数会重新赋值它自己，V8 一律按副作用拒绝）时，
       //    断点处只读地取页面字符串数组的摘要，与沙箱旋转后的数组相同、且正序倒序算出的值相同，才信任
-      let trustBy: 'runtime' | 'state' | 'cache' | null = null;
+      let trustBy: 'runtime' | 'state' | 'cache' | 'rotating' | null = null;
+      let rotating: { done: number; total: number } | null = null;
       let cacheMatched = 0;
       let stateNote = '';
       if (cc.mismatched === 0 && orderDep === 0) {
@@ -813,7 +816,20 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
           const ps = perPause.get(sk);
           const pageState = ps && ps.success && ps.result && ps.result.type === 'string' ? String(ps.result.value) : null;
           if (pageState !== null && pageState === res.state) trustBy = 'state';
-          else stateNote = pageState === null
+          else if (pageState !== null && typeof res.hashes === 'string') {
+            // 2026-12-02 3conline plugin-locate（用户在解码函数里下断点）：第一次停下时页面还在旋转数组。页面此刻的数组是沙箱结果的循环移位
+            // （同一组字符串）、并且还没转过沙箱停下的位置时，页面接着转会停在同一处（结束条件只看数组内容），沙箱的值就是旋转结束后页面会算出的值
+            const hk = 'hashes|' + rootName + '|' + prog.stateExpr;
+            if (!perPause.has(hk)) perPause.set(hk, await evalInFrame(frame, stateHashesExpression(prog.stateExpr), true));
+            const ph = perPause.get(hk);
+            const text = ph && ph.success && ph.result && ph.result.type === 'string' ? (ph.result.full ? JSON.parse(ph.result.full) : ph.result.truncated ? null : String(ph.result.value)) : null;
+            const ik = 'initial|' + script.scriptId + '|' + prog.stateExpr;
+            if (!initialHashes.has(ik)) initialHashes.set(ik, typeof script.source === 'string' ? initialArrayHashes(script.source, prog.stateExpr) : null);
+            const initial = initialHashes.get(ik) ?? null;
+            rotating = typeof text === 'string' && initial ? rotationProgress(initial, res.hashes.split(','), text.split(',')) : null;
+            if (rotating) trustBy = 'rotating';
+          }
+          if (!trustBy) stateNote = pageState === null
             ? '；断点处读不到页面的字符串数组 ' + prog.stateExpr + '（' + (ps && ps.error ? String(ps.error).slice(0, 80) : '不是全由字符串组成的数组') + '）'
             : '；页面的字符串数组 ' + prog.stateExpr + ' 与沙箱旋转后的不同（页面 ' + pageState + '，沙箱 ' + res.state + '）';
         } else if (prog.pageInputs) stateNote = '；用的是页面此刻的字符串数组' + (prog.pageInputs.vars.length ? '和变量 ' + prog.pageInputs.vars.join('、') : '') + '，只能靠运行时值核对';
@@ -868,6 +884,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         ? '与页面缓存里 ' + cacheMatched + ' 个已解码的值核对一致（缓存键按解码函数的形状推出，缓存值只用来核对）' + (prog.pageInputs ? '（解码函数用页面此刻的字符串数组 ' + prog.pageInputs.arrayLength + ' 项' + (prog.pageInputs.vars.length ? '、变量 ' + prog.pageInputs.vars.join('、') : '') + '）' : '')
         : trustBy === 'state'
         ? '页面此刻的字符串数组与沙箱旋转后的完全相同（' + String(res.state).split(':')[0] + ' 项），正序倒序算出的值相同'
+        : trustBy === 'rotating' && rotating
+        ? '断点停在旋转字符串数组的过程中（页面已转 ' + rotating.done + ' 格，原文数组共要转 ' + rotating.total + ' 格）：页面此刻的数组与沙箱旋转后的是同一组字符串、只差还没转完的 ' + (rotating.total - rotating.done) + ' 格，正序倒序算出的值相同；值是旋转结束后页面会算出的'
         : '与 ' + cc.matched + ' 个运行时值核对一致' + (prog.pageInputs ? '（解码函数用页面此刻的字符串数组 ' + prog.pageInputs.arrayLength + ' 项' + (prog.pageInputs.vars.length ? '、变量 ' + prog.pageInputs.vars.join('、') : '') + '）' : '');
       lines.push('沙箱预解码（' + rootName + '）：' + how + '，补出 ' + filled + ' 个调用（' + res.ms + 'ms，右栏用虚线标出）' + (skippedSetup ? '；解码代码本身里的 ' + skippedSetup + ' 个不补（例如旋转数组时每一圈返回不同的值）' : ''));
       if (filled > 0) ctx.log('info', '沙箱预解码：' + how + '，补出 ' + filled + ' 个调用');

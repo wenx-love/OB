@@ -126,10 +126,10 @@ window.addEventListener('message', async (event) => {
       const t0 = performance.now();
       const raw = await evalInFreshFrame(String(params.code));
       const parsed = typeof raw === 'string' ? JSON.parse(raw) : null;
-      // buildSandboxEval 返回数组；buildSandboxCheck 返回 { values, state, orderDependent }（2026-12-01）
+      // buildSandboxEval 返回数组；buildSandboxCheck 返回 { values, state, hashes, orderDependent }（2026-12-01；hashes 2026-12-02：旋转后数组的逐项哈希）
       const values = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.values) ? parsed.values : null;
       if (!values) throw new Error('沙箱没有返回结果数组');
-      const extra = parsed && !Array.isArray(parsed) ? { state: typeof parsed.state === 'string' ? parsed.state : null, orderDependent: Number(parsed.orderDependent) || 0 } : {};
+      const extra = parsed && !Array.isArray(parsed) ? { state: typeof parsed.state === 'string' ? parsed.state : null, hashes: typeof parsed.hashes === 'string' ? parsed.hashes : null, orderDependent: Number(parsed.orderDependent) || 0 } : {};
       port.postMessage({ result: { values, ms: Math.round(performance.now() - t0), ...extra } });
     } else if (method === 'apply-verified') {
       // Phase 4: 应用已验证的替换

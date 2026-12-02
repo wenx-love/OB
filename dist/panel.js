@@ -2781,6 +2781,69 @@ const STATE_DIGEST_FN = 'function(a){if(!Array.isArray(a))return null;var h=0,g=
 function stateDigestExpression(stateExpr) {
   return "(" + STATE_DIGEST_FN + ")(" + stateExpr + ")";
 }
+const STATE_HASHES_FN = 'function(a){if(!Array.isArray(a))return null;var o=[];for(var i=0;i<a.length;i++){var s=a[i];if(typeof s!=="string")return null;var h=0;for(var j=0;j<s.length;j++)h=(Math.imul(h,31)+s.charCodeAt(j))|0;o.push((h>>>0).toString(36));}return o.join(",");}';
+function stateHashesExpression(stateExpr) {
+  return "(" + STATE_HASHES_FN + ")(" + stateExpr + ")";
+}
+function itemHash(str) {
+  let h = 0;
+  for (let j = 0; j < str.length; j++) h = Math.imul(h, 31) + str.charCodeAt(j) | 0;
+  return (h >>> 0).toString(36);
+}
+function initialArrayHashes(source, stateExpr) {
+  const name = stateExpr.replace(/\(\)$/, "");
+  if (!/^[A-Za-z_$][\w$]*$/.test(name)) return null;
+  let ast;
+  try {
+    ast = parseCode(source);
+  } catch {
+    return null;
+  }
+  const arrays = [];
+  let leftRotation = false;
+  const isMember = (n, prop) => libExports.isCallExpression(n) && libExports.isMemberExpression(n.callee) && (!n.callee.computed && libExports.isIdentifier(n.callee.property, { name: prop }) || libExports.isStringLiteral(n.callee.property, { value: prop }));
+  for (const st of ast.program.body) {
+    if (libExports.isFunctionDeclaration(st) && st.id?.name === name) {
+      libExports.traverseFast(st.body, (x) => {
+        if (libExports.isArrayExpression(x) && x.elements.length >= 16) arrays.push(x);
+      });
+    } else if (libExports.isVariableDeclaration(st)) {
+      for (const d of st.declarations) if (libExports.isIdentifier(d.id, { name }) && libExports.isArrayExpression(d.init)) arrays.push(d.init);
+    } else if (libExports.isExpressionStatement(st)) {
+      const items = libExports.isSequenceExpression(st.expression) ? st.expression.expressions : [st.expression];
+      for (const it of items) {
+        if (!rotationLike(it, /* @__PURE__ */ new Set([name]))) continue;
+        libExports.traverseFast(it, (x) => {
+          if (isMember(x, "push") && x.arguments.length === 1 && isMember(x.arguments[0], "shift")) leftRotation = true;
+        });
+      }
+    }
+  }
+  if (arrays.length !== 1 || !leftRotation) return null;
+  const out = [];
+  for (const e of arrays[0].elements) {
+    if (!libExports.isStringLiteral(e)) return null;
+    out.push(itemHash(e.value));
+  }
+  return out;
+}
+function rotationProgress(initial, final, page) {
+  const L = initial.length;
+  if (L === 0 || final.length !== L || page.length !== L) return null;
+  const shiftOf = (from, to) => {
+    for (let k = 0; k < L; k++) {
+      if (from[k] !== to[0]) continue;
+      let ok = true;
+      for (let i = 1; i < L && ok; i++) if (from[(i + k) % L] !== to[i]) ok = false;
+      if (ok) return k;
+    }
+    return null;
+  };
+  const total = shiftOf(initial, final);
+  const done = shiftOf(initial, page);
+  if (total === null || done === null || done > total) return null;
+  return { done, total };
+}
 function instrumentLoops(code) {
   const ast = parseCode(code);
   const guard = `if(++__ob_guard>${SANDBOX_LOOP_LIMIT})throw new Error("__ob_sandbox_loop_limit");`;
@@ -2802,7 +2865,8 @@ function instrumentLoops(code) {
 function instanceSource(plan, expressions) {
   const fns = expressions.map((e) => "function(){return " + e + ";}").join(",\n");
   const state = plan.stateExpr ? "function(){return (" + STATE_DIGEST_FN + ")(" + plan.stateExpr + ");}" : "null";
-  return 'var __ob_M=Object.create(Math,{random:{value:function(){throw new Error("__ob_sandbox_random");}}});\nfunction __ob_inst(){' + (plan.strict ? '"use strict";' : "") + "var Math=__ob_M;\n" + plan.program + "\n;return {f:[" + fns + "],state:" + state + "};}\n";
+  const hashes = plan.stateExpr ? "function(){return (" + STATE_HASHES_FN + ")(" + plan.stateExpr + ");}" : "null";
+  return 'var __ob_M=Object.create(Math,{random:{value:function(){throw new Error("__ob_sandbox_random");}}});\nfunction __ob_inst(){' + (plan.strict ? '"use strict";' : "") + "var Math=__ob_M;\n" + plan.program + "\n;return {f:[" + fns + "],state:" + state + ",hashes:" + hashes + "};}\n";
 }
 const PRIM = 'function(v){return typeof v==="string"||(typeof v==="number"&&isFinite(v))?v:null;}';
 function buildSandboxEval(plan, expressions) {
@@ -2810,7 +2874,7 @@ function buildSandboxEval(plan, expressions) {
 }
 function buildSandboxCheck(plan, expressions) {
   const self = plan.module ? "void 0" : "this";
-  return instanceSource(plan, expressions) + ";(function(){var A=__ob_inst.call(" + self + "),B=__ob_inst.call(" + self + "),p=" + PRIM + ",st=null;\ntry{st=A.state?A.state():null;}catch(e){st=null;}\nvar n=A.f.length,r=[],r2=[],out=[],od=0;\nfor(var i=0;i<n;i++){try{r[i]=p(A.f[i]());}catch(e){r[i]=null;}}\nfor(var j=n-1;j>=0;j--){try{r2[j]=p(B.f[j]());}catch(e){r2[j]=null;}}\nfor(var k=0;k<n;k++){if(r[k]!==r2[k]){od++;out[k]=null;}else out[k]=r[k];}\nreturn JSON.stringify({values:out,state:st,orderDependent:od});})()";
+  return instanceSource(plan, expressions) + ";(function(){var A=__ob_inst.call(" + self + "),B=__ob_inst.call(" + self + "),p=" + PRIM + ",st=null;\nvar hs=null;try{st=A.state?A.state():null;hs=A.hashes?A.hashes():null;}catch(e){st=null;hs=null;}\nvar n=A.f.length,r=[],r2=[],out=[],od=0;\nfor(var i=0;i<n;i++){try{r[i]=p(A.f[i]());}catch(e){r[i]=null;}}\nfor(var j=n-1;j>=0;j--){try{r2[j]=p(B.f[j]());}catch(e){r2[j]=null;}}\nfor(var k=0;k<n;k++){if(r[k]!==r2[k]){od++;out[k]=null;}else out[k]=r[k];}\nreturn JSON.stringify({values:out,state:st,hashes:hs,orderDependent:od});})()";
 }
 function crossCheckSandbox(pairs) {
   let matched = 0;
@@ -3829,6 +3893,7 @@ function initManualPanel(ctx) {
   const sandboxPlans = /* @__PURE__ */ new Map();
   const pagePlans = /* @__PURE__ */ new Map();
   const evidenceRecipes = /* @__PURE__ */ new Map();
+  const initialHashes = /* @__PURE__ */ new Map();
   async function readPageInputs(frame, pp, perPause) {
     const key = "pagein|" + pp.arrayFn + "|" + pp.vars.join(",");
     if (perPause.has(key)) return perPause.get(key);
@@ -3963,6 +4028,7 @@ function initManualPanel(ctx) {
       const cc = crossCheckSandbox(crossExprs.map((expression, i) => ({ expression, sandbox: res.values[i], runtime: crossRuntime[i] })));
       const orderDep = res.orderDependent ?? 0;
       let trustBy = null;
+      let rotating = null;
       let cacheMatched = 0;
       let stateNote = "";
       if (cc.mismatched === 0 && orderDep === 0) {
@@ -3973,7 +4039,18 @@ function initManualPanel(ctx) {
           const ps = perPause.get(sk);
           const pageState = ps && ps.success && ps.result && ps.result.type === "string" ? String(ps.result.value) : null;
           if (pageState !== null && pageState === res.state) trustBy = "state";
-          else stateNote = pageState === null ? "；断点处读不到页面的字符串数组 " + prog.stateExpr + "（" + (ps && ps.error ? String(ps.error).slice(0, 80) : "不是全由字符串组成的数组") + "）" : "；页面的字符串数组 " + prog.stateExpr + " 与沙箱旋转后的不同（页面 " + pageState + "，沙箱 " + res.state + "）";
+          else if (pageState !== null && typeof res.hashes === "string") {
+            const hk = "hashes|" + rootName + "|" + prog.stateExpr;
+            if (!perPause.has(hk)) perPause.set(hk, await evalInFrame(frame, stateHashesExpression(prog.stateExpr), true));
+            const ph = perPause.get(hk);
+            const text = ph && ph.success && ph.result && ph.result.type === "string" ? ph.result.full ? JSON.parse(ph.result.full) : ph.result.truncated ? null : String(ph.result.value) : null;
+            const ik = "initial|" + script.scriptId + "|" + prog.stateExpr;
+            if (!initialHashes.has(ik)) initialHashes.set(ik, typeof script.source === "string" ? initialArrayHashes(script.source, prog.stateExpr) : null);
+            const initial = initialHashes.get(ik) ?? null;
+            rotating = typeof text === "string" && initial ? rotationProgress(initial, res.hashes.split(","), text.split(",")) : null;
+            if (rotating) trustBy = "rotating";
+          }
+          if (!trustBy) stateNote = pageState === null ? "；断点处读不到页面的字符串数组 " + prog.stateExpr + "（" + (ps && ps.error ? String(ps.error).slice(0, 80) : "不是全由字符串组成的数组") + "）" : "；页面的字符串数组 " + prog.stateExpr + " 与沙箱旋转后的不同（页面 " + pageState + "，沙箱 " + res.state + "）";
         } else if (prog.pageInputs) stateNote = "；用的是页面此刻的字符串数组" + (prog.pageInputs.vars.length ? "和变量 " + prog.pageInputs.vars.join("、") : "") + "，只能靠运行时值核对";
         else if (!prog.stateExpr) stateNote = "；也找不到可与页面比对的字符串数组";
       }
@@ -4018,7 +4095,7 @@ function initManualPanel(ctx) {
         filled++;
       });
       total += filled;
-      const how = trustBy === "cache" ? "与页面缓存里 " + cacheMatched + " 个已解码的值核对一致（缓存键按解码函数的形状推出，缓存值只用来核对）" + (prog.pageInputs ? "（解码函数用页面此刻的字符串数组 " + prog.pageInputs.arrayLength + " 项" + (prog.pageInputs.vars.length ? "、变量 " + prog.pageInputs.vars.join("、") : "") + "）" : "") : trustBy === "state" ? "页面此刻的字符串数组与沙箱旋转后的完全相同（" + String(res.state).split(":")[0] + " 项），正序倒序算出的值相同" : "与 " + cc.matched + " 个运行时值核对一致" + (prog.pageInputs ? "（解码函数用页面此刻的字符串数组 " + prog.pageInputs.arrayLength + " 项" + (prog.pageInputs.vars.length ? "、变量 " + prog.pageInputs.vars.join("、") : "") + "）" : "");
+      const how = trustBy === "cache" ? "与页面缓存里 " + cacheMatched + " 个已解码的值核对一致（缓存键按解码函数的形状推出，缓存值只用来核对）" + (prog.pageInputs ? "（解码函数用页面此刻的字符串数组 " + prog.pageInputs.arrayLength + " 项" + (prog.pageInputs.vars.length ? "、变量 " + prog.pageInputs.vars.join("、") : "") + "）" : "") : trustBy === "state" ? "页面此刻的字符串数组与沙箱旋转后的完全相同（" + String(res.state).split(":")[0] + " 项），正序倒序算出的值相同" : trustBy === "rotating" && rotating ? "断点停在旋转字符串数组的过程中（页面已转 " + rotating.done + " 格，原文数组共要转 " + rotating.total + " 格）：页面此刻的数组与沙箱旋转后的是同一组字符串、只差还没转完的 " + (rotating.total - rotating.done) + " 格，正序倒序算出的值相同；值是旋转结束后页面会算出的" : "与 " + cc.matched + " 个运行时值核对一致" + (prog.pageInputs ? "（解码函数用页面此刻的字符串数组 " + prog.pageInputs.arrayLength + " 项" + (prog.pageInputs.vars.length ? "、变量 " + prog.pageInputs.vars.join("、") : "") + "）" : "");
       lines.push("沙箱预解码（" + rootName + "）：" + how + "，补出 " + filled + " 个调用（" + res.ms + "ms，右栏用虚线标出）" + (skippedSetup ? "；解码代码本身里的 " + skippedSetup + " 个不补（例如旋转数组时每一圈返回不同的值）" : ""));
       if (filled > 0) ctx.log("info", "沙箱预解码：" + how + "，补出 " + filled + " 个调用");
     }

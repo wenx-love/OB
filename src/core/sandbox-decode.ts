@@ -445,6 +445,82 @@ export function stateDigestExpression(stateExpr: string): string {
 }
 
 /**
+ * 2026-12-02 3conline plugin-locate（用户在解码函数里下断点，第一次停下时旋转数组还没做完）：每一项字符串的 32 位哈希（36 进制）用逗号连起来，
+ * 用来判断页面此刻的数组是不是沙箱旋转结果的循环移位。同样只用局部变量（push 的是这次求值里新建的数组），V8 的 throwOnSideEffect 允许
+ */
+export const STATE_HASHES_FN = 'function(a){if(!Array.isArray(a))return null;var o=[];for(var i=0;i<a.length;i++){var s=a[i];if(typeof s!=="string")return null;var h=0;for(var j=0;j<s.length;j++)h=(Math.imul(h,31)+s.charCodeAt(j))|0;o.push((h>>>0).toString(36));}return o.join(",");}';
+
+export function stateHashesExpression(stateExpr: string): string {
+  return '(' + STATE_HASHES_FN + ')(' + stateExpr + ')';
+}
+
+/** 与 STATE_HASHES_FN 相同的单项哈希 */
+function itemHash(str: string): string {
+  let h = 0;
+  for (let j = 0; j < str.length; j++) h = (Math.imul(h, 31) + str.charCodeAt(j)) | 0;
+  return (h >>> 0).toString(36);
+}
+
+/**
+ * 原文里字符串数组旋转之前的内容（逐项哈希）：stateExpr 指向的数组函数 / 数组变量里唯一的大字符串数组字面量（全是字符串），
+ * 并且脚本顶层有用 push(shift()) 旋转它的代码（每一圈向左转一格）。取不到、或旋转方向不是这样的返回 null
+ */
+export function initialArrayHashes(source: string, stateExpr: string): string[] | null {
+  const name = stateExpr.replace(/\(\)$/, '');
+  if (!/^[A-Za-z_$][\w$]*$/.test(name)) return null;
+  let ast: t.File;
+  try { ast = parseCode(source) as t.File; } catch { return null; }
+  const arrays: t.ArrayExpression[] = [];
+  let leftRotation = false;
+  const isMember = (n: t.Node, prop: string): boolean => t.isCallExpression(n) && t.isMemberExpression(n.callee) &&
+    ((!n.callee.computed && t.isIdentifier(n.callee.property, { name: prop })) || t.isStringLiteral(n.callee.property, { value: prop }));
+  for (const st of ast.program.body) {
+    if (t.isFunctionDeclaration(st) && st.id?.name === name) {
+      t.traverseFast(st.body as any, (x: any) => { if (t.isArrayExpression(x) && x.elements.length >= 16) arrays.push(x); });
+    } else if (t.isVariableDeclaration(st)) {
+      for (const d of st.declarations) if (t.isIdentifier(d.id, { name }) && t.isArrayExpression(d.init)) arrays.push(d.init);
+    } else if (t.isExpressionStatement(st)) {
+      const items = t.isSequenceExpression(st.expression) ? st.expression.expressions : [st.expression];
+      for (const it of items) {
+        if (!rotationLike(it, new Set([name]))) continue;
+        t.traverseFast(it as any, (x: any) => { if (isMember(x, 'push') && x.arguments.length === 1 && isMember(x.arguments[0], 'shift')) leftRotation = true; });
+      }
+    }
+  }
+  if (arrays.length !== 1 || !leftRotation) return null;
+  const out: string[] = [];
+  for (const e of arrays[0].elements) {
+    if (!t.isStringLiteral(e)) return null;
+    out.push(itemHash(e.value));
+  }
+  return out;
+}
+
+/**
+ * 页面数组旋转到哪了（数组每一圈向左转一格：push(shift())）。沙箱从原文数组转 total 格停下；页面此刻是原文数组转了 done 格。
+ * 三份都是同一组字符串的循环移位、并且 done ≤ total 时返回进度：页面接着转，结束条件只看数组内容，会停在与沙箱相同的位置。
+ * 不是循环移位、或页面已经转过了沙箱停下的位置（说明两边算出的结束条件不同）都返回 null
+ */
+export function rotationProgress(initial: string[], final: string[], page: string[]): { done: number; total: number } | null {
+  const L = initial.length;
+  if (L === 0 || final.length !== L || page.length !== L) return null;
+  /** to[i] = from[(i + k) % L] 的 k */
+  const shiftOf = (from: string[], to: string[]): number | null => {
+    for (let k = 0; k < L; k++) {
+      if (from[k] !== to[0]) continue;
+      let ok = true;
+      for (let i = 1; i < L && ok; i++) if (from[(i + k) % L] !== to[i]) ok = false;
+      if (ok) return k;
+    }
+    return null;
+  };
+  const total = shiftOf(initial, final);
+  const done = shiftOf(initial, page);
+  if (total === null || done === null || done > total) return null;
+  return { done, total };
+}
+
+/**
  * 给每个循环体开头插入计数保护：超过上限抛错。
  * 2026-12-01：直接在原文里插（不经 Babel 重新生成），其余字符逐字不变、不加换行——obfuscator.io 的 self-defending
  * 用 toString() 检查函数原文的格式，重排格式后会掉进它的死循环（jianyu360 的解码函数就是这样）
@@ -472,9 +548,10 @@ export function instrumentLoops(code: string): string {
 function instanceSource(plan: SandboxProgram, expressions: string[]): string {
   const fns = expressions.map((e) => 'function(){return ' + e + ';}').join(',\n');
   const state = plan.stateExpr ? 'function(){return (' + STATE_DIGEST_FN + ')(' + plan.stateExpr + ');}' : 'null';
+  const hashes = plan.stateExpr ? 'function(){return (' + STATE_HASHES_FN + ')(' + plan.stateExpr + ');}' : 'null';
   return 'var __ob_M=Object.create(Math,{random:{value:function(){throw new Error("__ob_sandbox_random");}}});\n' +
     'function __ob_inst(){' + (plan.strict ? '"use strict";' : '') + 'var Math=__ob_M;\n' + plan.program +
-    '\n;return {f:[' + fns + '],state:' + state + '};}\n';
+    '\n;return {f:[' + fns + '],state:' + state + ',hashes:' + hashes + '};}\n';
 }
 
 const PRIM = 'function(v){return typeof v==="string"||(typeof v==="number"&&isFinite(v))?v:null;}';
@@ -499,12 +576,12 @@ export function buildSandboxCheck(plan: SandboxProgram, expressions: string[]): 
   const self = plan.module ? 'void 0' : 'this';
   return instanceSource(plan, expressions) +
     ';(function(){var A=__ob_inst.call(' + self + '),B=__ob_inst.call(' + self + '),p=' + PRIM + ',st=null;\n' +
-    'try{st=A.state?A.state():null;}catch(e){st=null;}\n' +
+    'var hs=null;try{st=A.state?A.state():null;hs=A.hashes?A.hashes():null;}catch(e){st=null;hs=null;}\n' +
     'var n=A.f.length,r=[],r2=[],out=[],od=0;\n' +
     'for(var i=0;i<n;i++){try{r[i]=p(A.f[i]());}catch(e){r[i]=null;}}\n' +
     'for(var j=n-1;j>=0;j--){try{r2[j]=p(B.f[j]());}catch(e){r2[j]=null;}}\n' +
     'for(var k=0;k<n;k++){if(r[k]!==r2[k]){od++;out[k]=null;}else out[k]=r[k];}\n' +
-    'return JSON.stringify({values:out,state:st,orderDependent:od});})()';
+    'return JSON.stringify({values:out,state:st,hashes:hs,orderDependent:od});})()';
 }
 
 export interface CrossCheck {

@@ -4292,7 +4292,7 @@ window.addEventListener("message", async (event) => {
       const parsed = typeof raw === "string" ? JSON.parse(raw) : null;
       const values = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.values) ? parsed.values : null;
       if (!values) throw new Error("沙箱没有返回结果数组");
-      const extra = parsed && !Array.isArray(parsed) ? { state: typeof parsed.state === "string" ? parsed.state : null, orderDependent: Number(parsed.orderDependent) || 0 } : {};
+      const extra = parsed && !Array.isArray(parsed) ? { state: typeof parsed.state === "string" ? parsed.state : null, hashes: typeof parsed.hashes === "string" ? parsed.hashes : null, orderDependent: Number(parsed.orderDependent) || 0 } : {};
       port.postMessage({ result: { values, ms: Math.round(performance.now() - t0), ...extra } });
     } else if (method === "apply-verified") {
       const dryRunResult = params.dryRunResult;
