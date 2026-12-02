@@ -1,3 +1,4 @@
+import { F as FN_SOURCE_MAX } from "./chunks/capture-types-BA-Xpugn.js";
 function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
   const line = lineNumber - startLine;
   if (line < 0) return -1;
@@ -712,7 +713,7 @@ class ManualCapture {
         success: true,
         result: this.toValue(res.result)
       };
-      if (res.result && res.result.type === "function" && typeof res.result.description === "string") out.functionSource = res.result.description.slice(0, 4e3);
+      if (res.result && res.result.type === "function" && typeof res.result.description === "string") out.functionSource = res.result.description.slice(0, FN_SOURCE_MAX);
       if (opts.full && out.result) {
         try {
           if (res.result && res.result.type === "object" && res.result.objectId) {

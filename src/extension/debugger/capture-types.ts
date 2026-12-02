@@ -109,3 +109,6 @@ export interface DecoderCapture {
 }
 
 export type CaptureTransport = (method: string, params?: Record<string, unknown>) => Promise<any>;
+
+/** 悬停时函数源码最多给这么多字符（超过的截断；截断的不格式化）。2026-12-02 原来是 4000，别的脚本里的长函数挤在一行 */
+export const FN_SOURCE_MAX = 200_000;

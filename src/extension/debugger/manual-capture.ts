@@ -13,6 +13,7 @@
 
 import type { CaptureTransport } from './capture-types.js';
 import type { RuntimeValue } from './capture-types.js';
+import { FN_SOURCE_MAX } from './capture-types.js';
 
 const NOT_PAUSED = '当前没有处于暂停状态的调用栈（未收到用户断点暂停，或执行已恢复）';
 /** 请求指明的暂停已经结束（继续执行了，或已经停在下一处断点）：按帧序号会取到另一次暂停的帧，所以拒绝 */
@@ -408,8 +409,9 @@ export class ManualCapture {
         result: this.toValue(res.result),
       };
       // 2026-12-01 用户：悬停发现是个函数，点一下定位到它。只读地取函数对象的内部属性 [[FunctionLocation]]（bind 出来的跟着 [[TargetFunction]] 找）
-      // 函数的源码文字（悬停时按代码栏的配色显示；CDP 给的 description 就是函数源码），最多 4000 个字符
-      if (res.result && res.result.type === 'function' && typeof res.result.description === 'string') out.functionSource = res.result.description.slice(0, 4000);
+      // 函数的源码文字（悬停时按代码栏的配色显示；CDP 给的 description 就是函数源码），最多 FN_SOURCE_MAX 个字符。
+      // 2026-12-02 用户（qccqcc）：别的脚本里的长函数（jsrsasign 的 KJUR.crypto.Signature）原来只给前 4000 个字符，截断的代码格式化不了，挤在一行
+      if (res.result && res.result.type === 'function' && typeof res.result.description === 'string') out.functionSource = res.result.description.slice(0, FN_SOURCE_MAX);
       // 2026-12-02 用户：悬停时对象显示完整、不用省略号（V8 的预览会截断长字符串、只列前几个属性、嵌套对象写成 {…}）
       if (opts.full && out.result) {
         try {

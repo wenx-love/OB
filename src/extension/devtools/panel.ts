@@ -9,13 +9,14 @@
 import { type CandidateDecoder, type DiscoveryResult } from '../../core/decoder-discovery.js';
 import { codeRendered, activeBraces, refreshBraceHighlight, revealLine, foldState, allSelectedPane, paneSelection, paneCodeText, refreshGutterMarks, paneRanges, paneLineAt } from './code-reading.js';
 import { parseCode } from '../../core/parser.js';
-import { parseStruct, arrayNeedsRows, structLines } from './object-preview.js';
+import { parseStruct, arrayNeedsRows, structLines, structSummary, type StructParts } from './object-preview.js';
 import './layout.js';
 import type { DecoderCapture } from '../debugger/capture-types.js';
 import { validateCaptures, type ValidationScript } from '../../core/capture-validation.js';
 import { dryRunReplacements } from '../../core/replacement-dryrun.js';
 import type { RestoredView } from '../../core/restored-view.js';
 import { initManualPanel, type ManualPanel } from './manual-panel.js';
+import { FN_SOURCE_MAX } from '../debugger/capture-types.js';
 import { lineStartOffsets } from '../../core/generator.js';
 import { highlightLines, highlightLinesFrom, HIGHLIGHT_START } from './highlight.js';
 import { startDrag } from './drag-shield.js';
@@ -1428,12 +1429,12 @@ function constRow(c: { name: string; full: string; ref?: { objectId: string; pau
   d.appendChild(document.createTextNode(' = '));
   const val = document.createElement('span');
   val.className = 'const-full-val';
-  showCodeValue(val, c.full);
+  showCodeValue(val, c.full, onFull);
   d.appendChild(val);
   // 2026-12-02 用户：点开行尾黄色的值，对象也要完整、不用省略号。断点时读到的是 V8 的预览；按对象句柄取完整写法（同一次暂停里有效）
   if (c.ref && manualPanel) {
     void manualPanel.fullObject(c.ref.objectId, c.ref.pauseId).then((t) => {
-      if (t && val.isConnected) { showCodeValue(val, t); onFull?.(); }
+      if (t && val.isConnected) { showCodeValue(val, t, onFull); onFull?.(); }
     }).catch(() => { /* 取不到就留着预览 */ });
   }
   return d;
@@ -1454,29 +1455,72 @@ function structRow(html: string, depth: number, brace: boolean): HTMLElement {
 /**
  * 2026-12-02 用户：「悬停在上面时，对象的话能不能显示完整，不用省略号」。完整写法里有嵌套的对象和数组：
  * 每一层对象都一行一个键（键加粗），数组里有对象或数组时一行一个元素，只有简单值的数组留在一行。
- * prefix 是这一层开头的「键: 」（HTML），suffix 是结尾的逗号；排不成多行（不是对象、简单数组）返回 false
+ * 2026-12-02 用户：「对象里面的对象、数组这些显示的时候先收起来，点击才能查看」。最外层展开；里面的对象、数组（排得成多行的）
+ * 先收成一行「▸ 键: {前几项, …}」，点一下展开（▾），再点收起；展开后里面的对象、数组同样先收着。
+ * prefix 是这一层开头的「键: 」（HTML），suffix 是结尾的逗号；onResize 在展开、收起后调用（提示框重新摆放）。
+ * 排不成多行（不是对象、简单数组）返回 false
  */
-function structRows(text: string, depth: number, prefix: string, suffix: string, out: HTMLElement[]): boolean {
+function structRows(text: string, depth: number, prefix: string, suffix: string, out: HTMLElement[], onResize?: () => void, collapsed = false): boolean {
   const st = parseStruct(text);
   if (!st || (st.kind === 'array' && !arrayNeedsRows(st))) return false;
+  if (collapsed) { out.push(structNode(st, depth, prefix, suffix, onResize)); return true; }
   const [open, close] = st.kind === 'object' ? ['{', '}'] : ['[', ']'];
   out.push(structRow(prefix + esc((st.head ? st.head + ' ' : '') + open), depth, depth === 0 && prefix === ''));
+  structChildren(st, depth, out, onResize);
+  out.push(structRow(esc(close) + suffix, depth, true));
+  return true;
+}
+/** 一层对象或数组的内容：一行一个键或元素，里面的对象、数组先收着 */
+function structChildren(st: StructParts, depth: number, out: HTMLElement[], onResize?: () => void): void {
   const n = st.kind === 'object' ? st.entries.length : st.items.length;
   for (let i = 0; i < n; i++) {
     const comma = i < n - 1 || st.more ? ',' : '';
     const e = st.kind === 'object' ? st.entries[i] : null;
     const pre = e ? '<b class="obj-key">' + esc(e.key) + '</b>' + esc(e.sep) : '';
     const value = e ? e.value : (st as { items: string[] }).items[i];
-    if (!structRows(value, depth + 1, pre, comma, out)) out.push(structRow(pre + highlightLines([value])[0] + comma, depth + 1, false));
+    if (!structRows(value, depth + 1, pre, comma, out, onResize, true)) out.push(structRow(pre + highlightLines([value])[0] + comma, depth + 1, false));
   }
   if (st.more) out.push(structRow('…', depth + 1, false));
-  out.push(structRow(esc(close) + suffix, depth, true));
-  return true;
+}
+/** 收起的对象或数组：一行摘要，点一下展开成一行一个键（第一次展开时才排），再点收起 */
+function structNode(st: StructParts, depth: number, prefix: string, suffix: string, onResize?: () => void): HTMLElement {
+  const box = document.createElement('div');
+  box.className = 'obj-node';
+  const [open, close] = st.kind === 'object' ? ['{', '}'] : ['[', ']'];
+  const collapsedHtml = '<span class="obj-toggle">▸</span>' + prefix + '<span class="obj-summary">' + highlightLines([structSummary(st)])[0] + '</span>' + suffix;
+  const openHtml = '<span class="obj-toggle">▾</span>' + prefix + esc((st.head ? st.head + ' ' : '') + open);
+  const head = structRow(collapsedHtml, depth, false);
+  head.classList.add('obj-head');
+  head.title = '点击展开';
+  const kids = document.createElement('div');
+  kids.className = 'obj-kids';
+  kids.hidden = true;
+  let built = false;
+  // 按下时不挪动选区（悬停提示是按代码里的选区显示的）
+  head.addEventListener('mousedown', (e) => e.preventDefault());
+  head.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const opening = kids.hidden;
+    if (opening && !built) {
+      const rows: HTMLElement[] = [];
+      structChildren(st, depth, rows, onResize);
+      rows.push(structRow(esc(close) + suffix, depth, true));
+      kids.replaceChildren(...rows);
+      built = true;
+    }
+    kids.hidden = !opening;
+    head.innerHTML = opening ? openHtml : collapsedHtml;
+    head.title = opening ? '点击收起' : '点击展开';
+    box.classList.toggle('open', opening);
+    onResize?.();
+  });
+  box.append(head, kids);
+  return box;
 }
 /** 值按代码栏配色显示；对象一行一个键；是函数时（完整的，没被截断）在沙箱里格式化后换成分行的写法 */
 function showCodeValue(el: HTMLElement, text: string, onFormatted?: () => void): void {
   const rows: HTMLElement[] = [];
-  if (structRows(text, 0, '', '', rows)) { el.classList.add('obj-rows'); el.replaceChildren(...rows); return; }
+  if (structRows(text, 0, '', '', rows, onFormatted)) { el.classList.add('obj-rows'); el.replaceChildren(...rows); return; }
   const show = (code: string) => { el.innerHTML = highlightLines(code.split('\n')).join('\n'); };
   const isFn = /^(async\s+)?function\b|^class\b|^\(?[\w$,\s]*\)?\s*=>/.test(text) && !text.endsWith('…');
   const hit = isFn ? fnFormatCache.get(text) : undefined;
@@ -1686,8 +1730,8 @@ function restoredFunctionText(loc: FnLoc, original: string): string | null {
   if (code === null || code !== sc.recovered) return null;
   const parses = (src: string): boolean => { try { parseCode(src); return true; } catch { return false; } };
   const wholeFunction = (text: string): boolean => parses('(' + text + ')') || parses('({' + text + '})');
-  // 页面只给前 4000 个字符：截断时按开头找到起点，结尾从右栏的语法树里取
-  const truncated = original.length >= 4000;
+  // 页面只给前 FN_SOURCE_MAX 个字符：截断时按开头找到起点，结尾从右栏的语法树里取
+  const truncated = original.length >= FN_SOURCE_MAX;
   const needle = truncated ? original.slice(0, 200) : original;
   const s0 = sc.source.lastIndexOf(needle, offset);
   if (s0 < 0 || (!truncated && offset >= s0 + original.length)) return null;
@@ -1753,7 +1797,7 @@ function renderSelTip(): void {
   if (isStruct) {
     body = document.createElement('pre');
     body.className = 'sel-eval-code sel-eval-struct';
-    showCodeValue(body, selEval.text);
+    showCodeValue(body, selEval.text, positionSelTip);
   } else if (fnSrc) {
     // 2026-12-01 用户：悬停显示的是函数时，代码按代码栏的配色显示（先按原样上色，格式化好了再换成格式化的）
     body = document.createElement('pre');
@@ -1782,7 +1826,9 @@ function renderSelTip(): void {
       go.className = 'btn btn-sm';
       go.textContent = '跳到定义';
       go.title = '在两栏里定位到这个函数的定义；点下方「手动断点」回到断点位置';
-      go.addEventListener('click', () => { hideSelTip(); void jumpToFunction(fn).then((why) => { if (why) rtLog('info', '跳到定义：' + why); }); });
+      // 2026-12-02 用户（qccqcc）：在还原后代码里点跳到定义，却跳到了原始代码那栏。在哪一栏选的就在哪一栏显示定义
+      const fromRight = !!selEval && selEval.key.startsWith('R|');
+      go.addEventListener('click', () => { hideSelTip(); void jumpToFunction(fn, fromRight).then((why) => { if (why) rtLog('info', '跳到定义：' + why); }); });
       bar.appendChild(go);
     }
     kids.push(bar);
@@ -1891,8 +1937,12 @@ function flashRow(pre: HTMLPreElement, line: number, sticky = false): boolean {
 for (const pre of [codeOriginal, codeRecovered]) {
   pre.addEventListener('mousedown', () => { pre.querySelectorAll('tr.code-row.jump-line').forEach((r) => r.classList.remove('jump-line')); clearLocate(pre); });
 }
-/** 定位到函数定义：在别的脚本里就先切过去，等左栏换好再滚。返回不能跳的原因（能跳返回空字符串） */
-async function jumpToFunction(loc: FnLoc): Promise<string> {
+/**
+ * 定位到函数定义：在别的脚本里就先切过去，等左栏换好再滚。返回不能跳的原因（能跳返回空字符串）。
+ * 2026-12-02 用户（qccqcc）：「我点击跳转，为什么跳到原始混淆代码那边了，我再点击还原后代码竟然什么都没了」。
+ * fromRight（在还原后代码里选的）：在还原后代码那栏显示；目标脚本还没有还原视图就先生成（与点「还原」相同），再滚过去
+ */
+async function jumpToFunction(loc: FnLoc, fromRight = false): Promise<string> {
   const ds = discoveredScripts.get(loc.scriptId);
   const sc = ds && typeof ds.source === 'string' ? scripts.find((x) => x.url === ds.url && x.source === ds.source) : scripts.find((x) => x.scriptId === loc.scriptId);
   if (!sc) return '这个函数所在的脚本不在左侧列表里（可能是页面动态生成的代码）';
@@ -1908,9 +1958,20 @@ async function jumpToFunction(loc: FnLoc): Promise<string> {
     const ok = await waitUntil(() => activeScript === sc && paneCodeText(codeOriginal) === ((sc as any)._formatted ?? sc.source), 20000);
     if (!ok) return '脚本还在加载，稍后再点一次';
   }
-  await ensurePaneVisible(codeOriginal);
+  if (fromRight && typeof sc.recovered !== 'string') {
+    setStatus('正在生成 ' + shortUrl(sc.url) + ' 的还原视图…');
+    try {
+      const { view, committed } = await refreshRestoredView(sc);
+      if (committed) setStatus('✅ ' + shortUrl(sc.url) + ' 的还原视图（跳到定义时自动生成）— 运行时替换 ' + view.runtime.applied.length + ' 处，静态化简 ' + (view.changes.length - view.runtime.applied.length) + ' 处');
+    } catch (e: any) {
+      rtLog('warn', '跳到定义：生成还原视图失败：' + String(e?.message ?? e));
+    }
+    await waitUntil(() => activeScript === sc && typeof sc.recovered === 'string' && paneCodeText(codeRecovered) === sc.recovered, 20000);
+  }
+  const showRight = fromRight && typeof sc.recovered === 'string';
+  await ensurePaneVisible(showRight ? codeRecovered : codeOriginal);
   const r = revealOffset(sc, offset);
-  return r.left || r.right ? '' : '没能在两栏里找到这一行';
+  return (showRight ? r.right : r.left || r.right) ? '' : '没能在' + (showRight ? '还原后代码' : '两栏') + '里找到这一行';
 }
 /** 回到断点：断点在别的脚本里就先切回去（切换后会自动标出并滚到断点行） */
 function backToPause(): boolean {

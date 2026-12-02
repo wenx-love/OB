@@ -137,3 +137,29 @@ export function structLines(text: string, indent = ''): string {
   const [open, close] = s.kind === 'object' ? ['{', '}'] : ['[', ']'];
   return head + open + '\n' + vals.map((v) => inner + v).join(',\n') + '\n' + indent + close;
 }
+
+/** 收起时显示的短值：里面的对象写成 {…}、数组写成 (n) […]，长字符串和长值截短 */
+function shortValue(v: string): string {
+  const s = parseStruct(v);
+  if (s) return (s.head ? s.head + ' ' : '') + (s.kind === 'object' ? '{…}' : '[…]');
+  if (/^["']/.test(v) && v.length > 26) return v.slice(0, 22) + '…' + v[0];
+  return v.length > 30 ? v.slice(0, 27) + '…' : v;
+}
+
+/**
+ * 2026-12-02 用户：「对象里面的对象、数组这些显示的时候先收起来，点击才能查看」。收起时那一行显示的摘要（与 DevTools 相同的写法）：
+ * {键: 值, 键: 值, …}、(n) [值, 值, …]，里面的对象、数组写成 {…} / […]，总长约 maxLen 个字符，放不下的写成 …
+ */
+export function structSummary(s: StructParts, maxLen = 60): string {
+  const parts = s.kind === 'object' ? s.entries.map((e) => e.key + e.sep + shortValue(e.value)) : s.items.map(shortValue);
+  let body = '';
+  let i = 0;
+  for (; i < parts.length; i++) {
+    const next = (body ? body + ', ' : '') + parts[i];
+    if (next.length > maxLen && i > 0) break;
+    body = next;
+  }
+  const more = i < parts.length || s.more;
+  const [open, close] = s.kind === 'object' ? ['{', '}'] : ['[', ']'];
+  return (s.head ? s.head + ' ' : '') + open + body + (more ? (body ? ', …' : '…') : '') + close;
+}

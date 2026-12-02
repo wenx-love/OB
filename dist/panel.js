@@ -1,4 +1,5 @@
 import { _ as _traverse$1, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as hasConstMemberArgs, i as callArgValues, j as checkArgValues, k as checkArg, l as replacementParentProblem, m as functionOfBinding, M as MAX_HELPER_DEPTH, n as libExports, p as parseCode, o as resolveFunctionName, w as wrapperInnerCallOf, q as isSelfReplacementOf, t as applyPrivateCache, u as cacheShapeRecipe, v as traverse$2, x as libExports$1, y as generate, z as pausedFunctionRange, A as resolvePauseBindings, B as informative, C as structuralNamesAt, D as listEvalDecoderCalls, E as extractWireFields, F as requestLabel, G as matchPauseValues, H as validateCaptures, I as lineStartOffsets, J as planSemanticNames, K as observedConstantFields, L as recordFieldObservations, N as fieldValueText } from "./chunks/__vite-browser-external-DjRxdmGh.js";
+import { F as FN_SOURCE_MAX } from "./chunks/capture-types-BA-Xpugn.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -1152,6 +1153,25 @@ function structLines(text, indent = "") {
   const head = s.head ? s.head + " " : "";
   const [open, close] = s.kind === "object" ? ["{", "}"] : ["[", "]"];
   return head + open + "\n" + vals.map((v) => inner + v).join(",\n") + "\n" + indent + close;
+}
+function shortValue(v) {
+  const s = parseStruct(v);
+  if (s) return (s.head ? s.head + " " : "") + (s.kind === "object" ? "{…}" : "[…]");
+  if (/^["']/.test(v) && v.length > 26) return v.slice(0, 22) + "…" + v[0];
+  return v.length > 30 ? v.slice(0, 27) + "…" : v;
+}
+function structSummary(s, maxLen = 60) {
+  const parts = s.kind === "object" ? s.entries.map((e) => e.key + e.sep + shortValue(e.value)) : s.items.map(shortValue);
+  let body = "";
+  let i = 0;
+  for (; i < parts.length; i++) {
+    const next = (body ? body + ", " : "") + parts[i];
+    if (next.length > maxLen && i > 0) break;
+    body = next;
+  }
+  const more = i < parts.length || s.more;
+  const [open, close] = s.kind === "object" ? ["{", "}"] : ["[", "]"];
+  return (s.head ? s.head + " " : "") + open + body + (more ? body ? ", …" : "…" : "") + close;
 }
 function startDrag(start, opts) {
   const shield = document.createElement("div");
@@ -6690,12 +6710,12 @@ function constRow(c, onFull) {
   d.appendChild(document.createTextNode(" = "));
   const val = document.createElement("span");
   val.className = "const-full-val";
-  showCodeValue(val, c.full);
+  showCodeValue(val, c.full, onFull);
   d.appendChild(val);
   if (c.ref && manualPanel) {
     void manualPanel.fullObject(c.ref.objectId, c.ref.pauseId).then((t) => {
       if (t && val.isConnected) {
-        showCodeValue(val, t);
+        showCodeValue(val, t, onFull);
         onFull?.();
       }
     }).catch(() => {
@@ -6711,26 +6731,66 @@ function structRow(html, depth, brace) {
   d.innerHTML = html;
   return d;
 }
-function structRows(text, depth, prefix, suffix, out) {
+function structRows(text, depth, prefix, suffix, out, onResize, collapsed = false) {
   const st = parseStruct(text);
   if (!st || st.kind === "array" && !arrayNeedsRows(st)) return false;
+  if (collapsed) {
+    out.push(structNode(st, depth, prefix, suffix, onResize));
+    return true;
+  }
   const [open, close] = st.kind === "object" ? ["{", "}"] : ["[", "]"];
   out.push(structRow(prefix + esc((st.head ? st.head + " " : "") + open), depth, depth === 0 && prefix === ""));
+  structChildren(st, depth, out, onResize);
+  out.push(structRow(esc(close) + suffix, depth, true));
+  return true;
+}
+function structChildren(st, depth, out, onResize) {
   const n = st.kind === "object" ? st.entries.length : st.items.length;
   for (let i = 0; i < n; i++) {
     const comma = i < n - 1 || st.more ? "," : "";
     const e = st.kind === "object" ? st.entries[i] : null;
     const pre = e ? '<b class="obj-key">' + esc(e.key) + "</b>" + esc(e.sep) : "";
     const value = e ? e.value : st.items[i];
-    if (!structRows(value, depth + 1, pre, comma, out)) out.push(structRow(pre + highlightLines([value])[0] + comma, depth + 1, false));
+    if (!structRows(value, depth + 1, pre, comma, out, onResize, true)) out.push(structRow(pre + highlightLines([value])[0] + comma, depth + 1, false));
   }
   if (st.more) out.push(structRow("…", depth + 1, false));
-  out.push(structRow(esc(close) + suffix, depth, true));
-  return true;
+}
+function structNode(st, depth, prefix, suffix, onResize) {
+  const box = document.createElement("div");
+  box.className = "obj-node";
+  const [open, close] = st.kind === "object" ? ["{", "}"] : ["[", "]"];
+  const collapsedHtml = '<span class="obj-toggle">▸</span>' + prefix + '<span class="obj-summary">' + highlightLines([structSummary(st)])[0] + "</span>" + suffix;
+  const openHtml = '<span class="obj-toggle">▾</span>' + prefix + esc((st.head ? st.head + " " : "") + open);
+  const head = structRow(collapsedHtml, depth, false);
+  head.classList.add("obj-head");
+  head.title = "点击展开";
+  const kids = document.createElement("div");
+  kids.className = "obj-kids";
+  kids.hidden = true;
+  let built = false;
+  head.addEventListener("mousedown", (e) => e.preventDefault());
+  head.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const opening = kids.hidden;
+    if (opening && !built) {
+      const rows = [];
+      structChildren(st, depth, rows, onResize);
+      rows.push(structRow(esc(close) + suffix, depth, true));
+      kids.replaceChildren(...rows);
+      built = true;
+    }
+    kids.hidden = !opening;
+    head.innerHTML = opening ? openHtml : collapsedHtml;
+    head.title = opening ? "点击收起" : "点击展开";
+    box.classList.toggle("open", opening);
+    onResize?.();
+  });
+  box.append(head, kids);
+  return box;
 }
 function showCodeValue(el, text, onFormatted) {
   const rows = [];
-  if (structRows(text, 0, "", "", rows)) {
+  if (structRows(text, 0, "", "", rows, onFormatted)) {
     el.classList.add("obj-rows");
     el.replaceChildren(...rows);
     return;
@@ -6946,7 +7006,7 @@ function restoredFunctionText(loc, original) {
     }
   };
   const wholeFunction = (text2) => parses("(" + text2 + ")") || parses("({" + text2 + "})");
-  const truncated = original.length >= 4e3;
+  const truncated = original.length >= FN_SOURCE_MAX;
   const needle = truncated ? original.slice(0, 200) : original;
   const s0 = sc.source.lastIndexOf(needle, offset);
   if (s0 < 0 || !truncated && offset >= s0 + original.length) return null;
@@ -7013,7 +7073,7 @@ function renderSelTip() {
   if (isStruct) {
     body = document.createElement("pre");
     body.className = "sel-eval-code sel-eval-struct";
-    showCodeValue(body, selEval.text);
+    showCodeValue(body, selEval.text, positionSelTip);
   } else if (fnSrc) {
     body = document.createElement("pre");
     body.className = "sel-eval-code";
@@ -7046,9 +7106,10 @@ function renderSelTip() {
       go.className = "btn btn-sm";
       go.textContent = "跳到定义";
       go.title = "在两栏里定位到这个函数的定义；点下方「手动断点」回到断点位置";
+      const fromRight = !!selEval && selEval.key.startsWith("R|");
       go.addEventListener("click", () => {
         hideSelTip();
-        void jumpToFunction(fn).then((why) => {
+        void jumpToFunction(fn, fromRight).then((why) => {
           if (why) rtLog("info", "跳到定义：" + why);
         });
       });
@@ -7168,7 +7229,7 @@ for (const pre of [codeOriginal, codeRecovered]) {
     clearLocate(pre);
   });
 }
-async function jumpToFunction(loc) {
+async function jumpToFunction(loc, fromRight = false) {
   const ds = discoveredScripts.get(loc.scriptId);
   const sc = ds && typeof ds.source === "string" ? scripts.find((x) => x.url === ds.url && x.source === ds.source) : scripts.find((x) => x.scriptId === loc.scriptId);
   if (!sc) return "这个函数所在的脚本不在左侧列表里（可能是页面动态生成的代码）";
@@ -7184,9 +7245,20 @@ async function jumpToFunction(loc) {
     const ok = await waitUntil(() => activeScript === sc && paneCodeText(codeOriginal) === (sc._formatted ?? sc.source), 2e4);
     if (!ok) return "脚本还在加载，稍后再点一次";
   }
-  await ensurePaneVisible(codeOriginal);
+  if (fromRight && typeof sc.recovered !== "string") {
+    setStatus("正在生成 " + shortUrl(sc.url) + " 的还原视图…");
+    try {
+      const { view, committed } = await refreshRestoredView(sc);
+      if (committed) setStatus("✅ " + shortUrl(sc.url) + " 的还原视图（跳到定义时自动生成）— 运行时替换 " + view.runtime.applied.length + " 处，静态化简 " + (view.changes.length - view.runtime.applied.length) + " 处");
+    } catch (e) {
+      rtLog("warn", "跳到定义：生成还原视图失败：" + String(e?.message ?? e));
+    }
+    await waitUntil(() => activeScript === sc && typeof sc.recovered === "string" && paneCodeText(codeRecovered) === sc.recovered, 2e4);
+  }
+  const showRight = fromRight && typeof sc.recovered === "string";
+  await ensurePaneVisible(showRight ? codeRecovered : codeOriginal);
   const r = revealOffset(sc, offset);
-  return r.left || r.right ? "" : "没能在两栏里找到这一行";
+  return (showRight ? r.right : r.left || r.right) ? "" : "没能在" + (showRight ? "还原后代码" : "两栏") + "里找到这一行";
 }
 function backToPause() {
   const pm = pauseMark;

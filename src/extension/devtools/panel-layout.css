@@ -342,6 +342,11 @@ tr.code-row.folded td.line-code:hover::after { background: #e3e9f2; border-color
 span.obj-rows { display: inline-block; vertical-align: top; }
 .obj-rows .obj-row { padding-left: 4ch; text-indent: -2ch; }
 .obj-rows .obj-key { font-weight: 700; color: #1f2937; }
+/* 2026-12-02 用户：对象里面的对象、数组先收起来，点击才能查看 */
+.obj-rows .obj-head { cursor: pointer; }
+.obj-rows .obj-head:hover { background: rgba(127, 127, 127, 0.12); }
+.obj-rows .obj-toggle { display: inline-block; width: 2ch; margin-left: -2ch; text-indent: 0; color: #6b7280; user-select: none; }
+.obj-rows .obj-summary { opacity: 0.85; }
 ::highlight(ob-locate) { background-color: rgba(255, 193, 7, 0.55); }
 .sel-eval-actions { display: flex; gap: 6px; margin-top: 5px; user-select: none; }
 /* 跳到定义：目标行闪一下 */
