@@ -230,7 +230,7 @@ async function attach(tabId) {
     await sendCommand(tabId, "Debugger.setBlackboxPatterns", { patterns: [], skipAnonymous: true }).catch(() => void 0);
     await sendCommand(tabId, "Runtime.enable", {});
     await sendCommand(tabId, "Debugger.setAsyncCallStackDepth", { maxDepth: 16 }).catch(() => void 0);
-    await sendCommand(tabId, "Network.enable", { maxPostDataSize: 0 }).catch(() => void 0);
+    await sendCommand(tabId, "Network.enable", { maxPostDataSize: 65536 }).catch(() => void 0);
     tabStatus.set(tabId, "connected");
     emit(tabId, { type: "debugger-event", event: { kind: "status-changed", status: "connected" } });
     log(tabId, "info", "已连接");
@@ -320,6 +320,7 @@ async function getScriptSource(tabId, scriptId) {
 function addEventListener(listener) {
   eventListeners.add(listener);
 }
+const POST_DATA_MAX = 32768;
 function networkRequestOf(p) {
   if (!p || !p.request) return null;
   const t = String(p.type || "");
@@ -337,7 +338,18 @@ function networkRequestOf(p) {
     asyncDesc = st.parent ? String(st.parent.description || "异步") : "";
     st = st.parent;
   }
-  return { requestId: String(p.requestId), method: String(p.request.method || ""), url: String(p.request.url || ""), type: String(p.type), time: typeof p.wallTime === "number" ? Math.round(p.wallTime * 1e3) : Date.now(), frames };
+  const headers = p.request.headers && typeof p.request.headers === "object" ? Object.entries(p.request.headers).map(([name, value]) => ({ name, value: String(value) })) : [];
+  const body = typeof p.request.postData === "string" ? p.request.postData : null;
+  return {
+    requestId: String(p.requestId),
+    method: String(p.request.method || ""),
+    url: String(p.request.url || ""),
+    type: String(p.type),
+    time: typeof p.wallTime === "number" ? Math.round(p.wallTime * 1e3) : Date.now(),
+    frames,
+    headers,
+    ...body !== null ? { postData: body.slice(0, POST_DATA_MAX), ...body.length > POST_DATA_MAX ? { postDataTruncated: true } : {} } : p.request.hasPostData ? { postDataTruncated: true } : {}
+  };
 }
 function emit(tabId, msg) {
   for (const listener of eventListeners) {

@@ -76,7 +76,7 @@ export interface RequestFrame {
   async?: string;
 }
 
-/** 页面脚本发出的一个请求：方法、地址、类型（CDP 的 ResourceType：XHR、Fetch、Script、Image、Ping 等）与发出时的调用栈；不带请求体 */
+/** 页面脚本发出的一个请求：方法、地址、类型（CDP 的 ResourceType：XHR、Fetch、Script、Image、Ping 等）、发出时的调用栈、请求头与正文 */
 export interface NetworkRequestInfo {
   requestId: string;
   method: string;
@@ -85,6 +85,12 @@ export interface NetworkRequestInfo {
   /** 毫秒时间戳 */
   time: number;
   frames: RequestFrame[];
+  /** 2026-12-02 路线第 2 项：页面脚本设的请求头（Cookie 等浏览器加的不在这里） */
+  headers?: { name: string; value: string }[];
+  /** 请求正文（最多 32 KB） */
+  postData?: string;
+  /** 正文超过上限被截断，或太大没有随事件给出 */
+  postDataTruncated?: boolean;
 }
 
 /** Background → Panel 消息 */

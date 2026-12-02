@@ -2916,7 +2916,7 @@ function crossCheckSandbox(pairs) {
 const clip = (s, n = 80) => s.length > n ? s.slice(0, n) + "…" : s;
 const range = (n) => n && n.start != null && n.end != null ? [n.start, n.end] : void 0;
 const compact$1 = (n) => generate(n, { compact: true }).code;
-const keyOf = (n) => n.type + ":" + n.start + ":" + n.end;
+const keyOf$1 = (n) => n.type + ":" + n.start + ":" + n.end;
 function lineStarts(source) {
   const out = [0];
   for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) out.push(i + 1);
@@ -3103,13 +3103,13 @@ function routeReport(ast, source, pos2, conditionTexts = /* @__PURE__ */ new Map
       testPath = p.get("discriminant");
       blocks.cases = p.node.cases.map((c) => ({
         label: c.test ? clip(text(c.test), 20) : "default",
-        test: c.test ? conditionTexts.get(keyOf(c)) ?? text(c.test) : null,
+        test: c.test ? conditionTexts.get(keyOf$1(c)) ?? text(c.test) : null,
         range: [c.consequent[0]?.start ?? c.end, c.end],
         // 末尾不是 break / return / throw / continue 的 case 会贯穿到下一个 case（保守：其余写法都当作会贯穿）
         fallsThrough: !(c.consequent.length && ["BreakStatement", "ReturnStatement", "ThrowStatement", "ContinueStatement"].includes(c.consequent[c.consequent.length - 1].type) && !(libExports.isBreakStatement(c.consequent[c.consequent.length - 1]) && c.consequent[c.consequent.length - 1].label))
       }));
     } else return;
-    const evalText = structuralTaken === void 0 ? conditionTexts.get(keyOf(n)) ?? text(testPath.node) : null;
+    const evalText = structuralTaken === void 0 ? conditionTexts.get(keyOf$1(n)) ?? text(testPath.node) : null;
     const reasons = evalText ? stableSince(testPath, evalText, n.start) : [];
     let deciders;
     if (evalText && reasons.length) {
@@ -3354,7 +3354,7 @@ function planSelectionEval(ast, source, req, frames, decoded) {
   if (!frames.some((f) => f.offset !== null)) return { ok: false, reason: "暂停的调用栈里没有这个脚本的帧（断点停在别的脚本里）" };
   return { ok: false, reason: lastWhy || "暂停的帧里看不到这段代码用到的变量" };
 }
-function fnName(fp) {
+function fnName$1(fp) {
   if (!fp) return "顶层代码";
   const n = fp.node;
   if (n.id && libExports.isIdentifier(n.id)) return n.id.name;
@@ -3371,9 +3371,9 @@ function invisibleWhy(q, S, offset) {
   if (!b) return head;
   const owner = b.scope.path;
   const ownerFn = owner.isFunction() ? owner : owner.getFunctionParent();
-  const ownerName = fnName(ownerFn);
+  const ownerName = fnName$1(ownerFn);
   const kind = b.kind === "param" ? "参数" : b.kind === "hoisted" ? "函数" : "局部变量";
-  const pausedFn = fnName(S.isFunction() ? S : S.getFunctionParent());
+  const pausedFn = fnName$1(S.isFunction() ? S : S.getFunctionParent());
   const other = S.scope.getBinding(name) ? "；断点处能看到的 " + name + " 是另一个同名变量（Sources 面板悬停显示的是它）" : "";
   const ob = owner.node;
   const running = ob.start != null && ob.end != null && offset >= ob.start && offset < ob.end;
@@ -5601,6 +5601,150 @@ function mapRange(pairs, dir, s, e, toText, extendAt) {
   }
   end = closeBrackets(toText, first, end);
   return { start: first, end, exact };
+}
+function conditionalArms(p) {
+  const out = [];
+  for (let q = p; q && q.parentPath && !q.isFunction(); q = q.parentPath) {
+    const par = q.parentPath;
+    const n = q.node;
+    const arm = par.isIfStatement() && (n === par.node.consequent || n === par.node.alternate) || par.isConditionalExpression() && (n === par.node.consequent || n === par.node.alternate) || par.isLogicalExpression() && n === par.node.right || par.isSwitchCase() || par.isCatchClause() || (par.isWhileStatement() || par.isForStatement() || par.isForInStatement() || par.isForOfStatement() || par.isDoWhileStatement()) && n === par.node.body;
+    if (arm && n.start != null && n.end != null) out.push({ start: n.start, end: n.end });
+  }
+  return out;
+}
+const keyOf = (k, computed) => {
+  if (!computed && libExports.isIdentifier(k)) return k.name;
+  if (libExports.isStringLiteral(k)) return k.value;
+  if (libExports.isNumericLiteral(k)) return String(k.value);
+  return null;
+};
+function fnName(f) {
+  const n = f.node;
+  if (n.id && libExports.isIdentifier(n.id)) return n.id.name;
+  const p = f.parentPath;
+  if (p?.isVariableDeclarator() && libExports.isIdentifier(p.node.id)) return p.node.id.name;
+  if (p?.isAssignmentExpression()) {
+    const l = p.node.left;
+    if (libExports.isIdentifier(l)) return l.name;
+    if (libExports.isMemberExpression(l)) {
+      const k = keyOf(l.property, l.computed);
+      if (k) return k;
+    }
+  }
+  if (f.isObjectMethod() || f.isClassMethod()) {
+    const k = keyOf(n.key, n.computed);
+    if (k) return k;
+  }
+  if (p?.isObjectProperty()) {
+    const k = keyOf(p.node.key, p.node.computed);
+    if (k) return k;
+  }
+  return "";
+}
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function findFieldWriters(ast, code, field, ignoreCase = false) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const same = (k) => k !== null && (ignoreCase ? k.toLowerCase() === field.toLowerCase() : k === field);
+  const lineText = (pos2) => {
+    const a = code.lastIndexOf("\n", pos2 - 1) + 1;
+    let b = code.indexOf("\n", pos2);
+    if (b < 0) b = code.length;
+    return code.slice(a, b).trim().slice(0, 160);
+  };
+  const add = (kind, node, p) => {
+    if (node.start == null || node.end == null || seen.has(node.start)) return;
+    seen.add(node.start);
+    const f = p.getFunctionParent();
+    out.push({
+      kind,
+      start: node.start,
+      end: node.end,
+      line: node.loc?.start.line ?? 0,
+      text: lineText(node.start),
+      fn: f && f.node.start != null && f.node.end != null ? { start: f.node.start, end: f.node.end, name: fnName(f) } : null,
+      conds: conditionalArms(p)
+    });
+  };
+  const inQuery = new RegExp("(^|[?&])" + escapeRe(field) + "=", ignoreCase ? "i" : "");
+  traverse$2(ast, {
+    ObjectProperty(p) {
+      if (p.parentPath.isObjectPattern()) return;
+      if (same(keyOf(p.node.key, p.node.computed))) add("object-key", p.node, p);
+    },
+    AssignmentExpression(p) {
+      const l = p.node.left;
+      if (libExports.isMemberExpression(l) && same(keyOf(l.property, l.computed))) add("assign", p.node, p);
+    },
+    CallExpression(p) {
+      const c = p.node.callee;
+      if (!libExports.isMemberExpression(c)) return;
+      const m = keyOf(c.property, c.computed);
+      const a0 = p.node.arguments[0];
+      if (!libExports.isStringLiteral(a0)) return;
+      if ((m === "append" || m === "set") && same(a0.value)) add("append", p.node, p);
+      else if (m === "setRequestHeader" && a0.value.toLowerCase() === field.toLowerCase()) add("header", p.node, p);
+    },
+    StringLiteral(p) {
+      if (inQuery.test(p.node.value)) add("query-string", p.node, p);
+    },
+    TemplateLiteral(p) {
+      if (p.node.quasis.some((q) => inQuery.test(q.value.cooked ?? q.value.raw))) add("query-string", p.node, p);
+    }
+  });
+  return out.sort((a, b) => a.start - b.start);
+}
+const ROLE_ORDER = { last: 0, "on-stack": 1, branch: 2, "called-before": 3, "after-call": 4, elsewhere: 5 };
+function relateWritersToStack(ast, writers, stack) {
+  const fns = [];
+  traverse$2(ast, { Function(p) {
+    if (p.node.start != null && p.node.end != null) fns.push({ start: p.node.start, end: p.node.end, name: fnName(p), path: p });
+  } });
+  const innermost = (o) => {
+    let best = null;
+    for (const f of fns) if (o >= f.start && o <= f.end && (!best || f.start >= best.start)) best = f;
+    return best;
+  };
+  const frames = stack.map((s) => ({ ...s, fn: innermost(s.offset) }));
+  const out = writers.map((w) => {
+    const mine = frames.filter((f) => f.fn ? !!w.fn && f.fn.start === w.fn.start && f.fn.end === w.fn.end : !w.fn).sort((a, b) => a.frame - b.frame);
+    if (mine.length) {
+      const f = mine[0];
+      if (w.start > f.offset) return { ...w, role: "after-call", frame: f.frame };
+      const certain = w.conds.every((c) => f.offset >= c.start && f.offset <= c.end);
+      return { ...w, role: certain ? "on-stack" : "branch", frame: f.frame };
+    }
+    if (w.fn && w.fn.name) {
+      const name = w.fn.name;
+      for (const f of [...frames].sort((a, b) => a.frame - b.frame)) {
+        if (!f.fn) continue;
+        let hit = false;
+        f.fn.path.traverse({
+          CallExpression(p) {
+            if (hit || p.node.start == null || p.node.start >= f.offset) return;
+            const c = p.node.callee;
+            const n = libExports.isIdentifier(c) ? c.name : libExports.isMemberExpression(c) ? keyOf(c.property, c.computed) : null;
+            if (n === name && p.getFunctionParent()?.node === f.fn.path.node) hit = true;
+          }
+        });
+        if (hit) return { ...w, role: "called-before", frame: f.frame, via: f.fn.name || "(匿名函数)" };
+      }
+    }
+    return { ...w, role: "elsewhere", frame: null };
+  });
+  let last = null;
+  for (const w of out) if (w.role === "on-stack" && (!last || w.frame < last.frame || w.frame === last.frame && w.start > last.start)) last = w;
+  if (last) last.role = "last";
+  return out.sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role] || (a.frame ?? 99) - (b.frame ?? 99) || b.start - a.start);
+}
+function shapeOf(v) {
+  const kind = v === "" ? "空" : /^\d+$/.test(v) ? "数字" : /^[0-9a-f]+$/i.test(v) ? "十六进制" : /^[A-Za-z0-9]+$/.test(v) ? "字母数字" : /^[A-Za-z0-9+/]+=*$/.test(v) ? "base64" : /^[A-Za-z0-9_-]+=*$/.test(v) ? "base64url" : "其他";
+  return "长度 " + v.length + " · " + kind;
+}
+function fieldShapes(values) {
+  const m = /* @__PURE__ */ new Map();
+  for (const v of values) m.set(shapeOf(v), (m.get(shapeOf(v)) ?? 0) + 1);
+  return [...m].map(([shape, count]) => ({ shape, count })).sort((a, b) => b.count - a.count);
 }
 const MAX_QUEUE = 64;
 const QUEUE_FULL = `分析队列已满（上限 ${MAX_QUEUE}），该脚本未分析`;
@@ -7947,6 +8091,170 @@ function renderRequestList() {
     return row;
   }));
 }
+let provSeq = 0;
+const provAst = /* @__PURE__ */ new Map();
+function wireFieldsOf(r) {
+  const ct = (r.headers ?? []).find((h) => h.name.toLowerCase() === "content-type")?.value;
+  const req = { method: r.method, url: r.url, headers: r.headers ?? [], ...r.postData !== void 0 ? { postData: { text: r.postData, ...ct ? { mimeType: ct } : {} } } : {} };
+  return extractWireFields(req).filter((f) => f.where !== "raw-body");
+}
+const WHERE_LABEL = { query: "查询串", body: "正文", form: "表单", header: "请求头" };
+function provLine(cls, text) {
+  const d = document.createElement("div");
+  d.className = "req-prov-line " + cls;
+  d.textContent = text;
+  return d;
+}
+function renderRequestFields(r) {
+  const box = document.createElement("div");
+  box.className = "req-fields";
+  const fields = wireFieldsOf(r);
+  const title = document.createElement("div");
+  title.className = "req-hint";
+  title.textContent = fields.length ? "字段（点一个，看是哪里写的）" + (r.postDataTruncated ? "；正文太大，只拆了前 32 KB" : "") : "没有可以拆开的字段（查询串、JSON 或表单正文、脚本设的请求头）" + (r.postDataTruncated ? "；正文太大，没有随请求记录下来" : "");
+  box.appendChild(title);
+  const chips = document.createElement("div");
+  chips.className = "req-field-list";
+  const out = document.createElement("div");
+  out.className = "req-prov";
+  for (const f of fields.slice(0, 80)) {
+    const b = document.createElement("button");
+    b.className = "req-field";
+    b.textContent = f.path;
+    const w = document.createElement("span");
+    w.className = "req-field-where";
+    w.textContent = WHERE_LABEL[f.where] ?? f.where;
+    b.appendChild(w);
+    b.title = f.value.length > 300 ? f.value.slice(0, 300) + "…（共 " + f.value.length + " 个字符）" : f.value;
+    b.addEventListener("click", () => {
+      chips.querySelectorAll(".req-field.active").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      void showFieldProvenance(r, f, out);
+    });
+    chips.appendChild(b);
+  }
+  if (fields.length > 80) chips.appendChild(provLine("info", "……共 " + fields.length + " 个字段，只列前 80 个"));
+  box.append(chips, out);
+  return box;
+}
+function frameScriptOffset(fr) {
+  const ds = discoveredScripts.get(fr.scriptId);
+  const sc = ds && typeof ds.source === "string" ? scripts.find((x) => x.url === ds.url && x.source === ds.source) : scripts.find((x) => x.scriptId === fr.scriptId);
+  if (!sc) return null;
+  const sl = ds?.startLine ?? sc.startLine ?? 0;
+  const line = fr.lineNumber - sl;
+  const col = fr.lineNumber === sl ? fr.columnNumber - (ds?.startColumn ?? sc.startColumn ?? 0) : fr.columnNumber;
+  const starts = lineStartOffsets(sc.source);
+  if (line < 0 || line >= starts.length || col < 0) return null;
+  return { sc, offset: starts[line] + col };
+}
+const ROLE_TEXT = {
+  last: "调用栈上最后一次写入",
+  "on-stack": "在调用栈上",
+  branch: "在调用栈上的分支里（这次走没走要断点确认）",
+  "called-before": "发请求前调用过（静态推断）",
+  "after-call": "在发请求那一行之后（这次还没执行到）",
+  elsewhere: "这次的调用栈上没有"
+};
+async function showFieldProvenance(r, f, out) {
+  const seq = ++provSeq;
+  out.replaceChildren(provLine("info", "正在找写「" + f.path + "」的位置…"));
+  const lines = [];
+  const label = requestLabel({ method: r.method, url: r.url });
+  const vals = requests.filter((x) => requestLabel({ method: x.method, url: x.url }) === label).flatMap((x) => wireFieldsOf(x).filter((g2) => g2.where === f.where && g2.path === f.path).map((g2) => g2.value));
+  const shapes = fieldShapes(vals);
+  lines.push(provLine("info", label + " 记录到 " + vals.length + " 个值：" + shapes.map((s) => s.shape + " ×" + s.count).join("；")));
+  if (new Set(shapes.map((s) => s.shape.split(" · ")[0])).size > 1) {
+    lines.push(provLine("warn", "同一字段有不止一种长度：可能有不止一条写入路径（例如签名后又被包装函数改写、重试时换了值）。每一种都要对到实际发出的请求，再决定用哪一种"));
+  }
+  for (const snap of pauseSnaps) {
+    const sc = scripts.find((x) => x.url === snap.url);
+    for (const e of matchPauseValues(snap.id, snap.values, label, [f])) {
+      const ln = sc && e.declStart >= 0 ? sc.source.slice(0, e.declStart).split("\n").length : 0;
+      const how = e.match === "exact" ? "与它相同" : e.match === "value-in-field" ? "是它的一部分" : "包含它";
+      lines.push(provLine("ok", "断点时变量 " + e.original + "（" + shortUrl(snap.url) + (ln ? " 第 " + ln + " 行声明" : "") + "）的值" + how));
+    }
+  }
+  const byScript = /* @__PURE__ */ new Map();
+  r.frames.forEach((fr, i) => {
+    const at = frameScriptOffset(fr);
+    if (!at) return;
+    const e = byScript.get(at.sc) ?? { scriptId: fr.scriptId, stack: [] };
+    e.stack.push({ frame: i, offset: at.offset });
+    byScript.set(at.sc, e);
+  });
+  const found = [];
+  for (const [sc, e] of [...byScript].slice(0, 6)) {
+    if (typeof sc.recovered !== "string") {
+      out.replaceChildren(provLine("info", "正在生成 " + shortUrl(sc.url) + " 的还原视图（混淆的字段名要先解码）…"));
+      try {
+        await refreshRestoredView(sc);
+      } catch (err) {
+        rtLog("warn", "字段溯源：生成还原视图失败：" + String(err?.message ?? err));
+      }
+      if (seq !== provSeq) return;
+    }
+    const pm = restoredPosOf.get(sc);
+    const restored = typeof sc.recovered === "string" && !!pm;
+    const code = restored ? sc.recovered : sc.source;
+    const key = sc.url + ":" + code.length + (restored ? ":r" : ":o");
+    let ast = provAst.get(key);
+    if (!ast) {
+      try {
+        ast = parseCode(code);
+      } catch {
+        continue;
+      }
+      if (provAst.size >= 4) provAst.delete(provAst.keys().next().value);
+      provAst.set(key, ast);
+    }
+    const stack = e.stack.map((s) => ({ frame: s.frame, offset: restored ? mapRange(pm, "input-to-gen", s.offset, s.offset + 1, code)?.start ?? -1 : s.offset })).filter((s) => s.offset >= 0);
+    for (const w of relateWritersToStack(ast, findFieldWriters(ast, code, f.field, f.where === "header"), stack)) found.push({ sc, scriptId: e.scriptId, w, restored });
+  }
+  if (seq !== provSeq) return;
+  const lasts = found.filter((x) => x.w.role === "last").sort((a, b) => (a.w.frame ?? 99) - (b.w.frame ?? 99));
+  for (const x of lasts.slice(1)) x.w = { ...x.w, role: "on-stack" };
+  const order = { last: 0, "on-stack": 1, branch: 2, "called-before": 3, "after-call": 4, elsewhere: 5 };
+  found.sort((a, b) => order[a.w.role] - order[b.w.role] || (a.w.frame ?? 99) - (b.w.frame ?? 99));
+  if (byScript.size === 0) lines.push(provLine("warn", "这次请求调用栈上的脚本都不在左侧列表里，找不到写入位置"));
+  else if (found.length === 0) lines.push(provLine("warn", "在调用栈上的 " + byScript.size + " 个脚本里没找到写「" + f.field + "」的代码：字段名可能是运行时拼出来的、还没解码（在发请求的位置下断点，解码后再看），也可能是浏览器或别的脚本加的"));
+  else lines.push(provLine("info", "写「" + f.field + "」的位置（在这次请求调用栈上的 " + byScript.size + " 个脚本里找；点一行在还原后代码里定位）："));
+  for (const x of found.slice(0, 40)) {
+    const row = document.createElement("div");
+    row.className = "req-writer role-" + x.w.role;
+    const tag = document.createElement("span");
+    tag.className = "req-tag" + (x.w.role === "elsewhere" || x.w.role === "after-call" ? " lib" : "");
+    tag.textContent = ROLE_TEXT[x.w.role] + (x.w.frame !== null && x.w.role !== "last" && x.w.role !== "elsewhere" ? "（帧 #" + x.w.frame + (x.w.via ? " " + x.w.via : "") + "）" : x.w.role === "last" ? "（帧 #" + x.w.frame + "）" : "");
+    const loc = document.createElement("span");
+    loc.className = "req-loc";
+    loc.textContent = shortUrl(x.sc.url) + (x.restored ? " 还原后第 " : " 第 ") + x.w.line + " 行" + (x.w.fn ? " · " + (x.w.fn.name || "(匿名函数)") : " · 顶层");
+    const code = document.createElement("code");
+    code.className = "req-writer-code";
+    code.textContent = x.w.text;
+    row.append(tag, loc, code);
+    row.title = "在还原后代码里定位这一行";
+    row.addEventListener("click", () => {
+      const pm = restoredPosOf.get(x.sc);
+      const o = x.restored && pm ? mapRange(pm, "gen-to-input", x.w.start, x.w.start + 1, x.sc.source)?.start ?? -1 : x.w.start;
+      if (o < 0) {
+        setStatus("这一处对不回原文");
+        return;
+      }
+      const starts = lineStartOffsets(x.sc.source);
+      let ln = 0;
+      while (ln + 1 < starts.length && starts[ln + 1] <= o) ln++;
+      const ds = discoveredScripts.get(x.scriptId);
+      const sl = ds?.startLine ?? x.sc.startLine ?? 0;
+      const col = o - starts[ln] + (ln === 0 ? ds?.startColumn ?? x.sc.startColumn ?? 0 : 0);
+      void jumpToFunction({ scriptId: x.scriptId, lineNumber: ln + sl, columnNumber: col }, true).then((why) => {
+        if (why) setStatus("定位写入位置：" + why);
+      });
+    });
+    lines.push(row);
+  }
+  if (found.length > 40) lines.push(provLine("info", "……共 " + found.length + " 处，只列前 40 处"));
+  out.replaceChildren(...lines);
+}
 function renderRequestDetail(r) {
   if (!reqDetailEl) return;
   const kids = [];
@@ -7954,6 +8262,7 @@ function renderRequestDetail(r) {
   head.className = "req-head";
   head.textContent = r.method + (reqTypeLabel(r.type) ? "（" + reqTypeLabel(r.type) + "）" : "") + " " + r.url;
   kids.push(head);
+  kids.push(renderRequestFields(r));
   if (r.frames.length === 0) {
     kids.push(reqEmpty("没有调用栈：不是页面脚本发出的，或调试器连接之前就发出了"));
     reqDetailEl.replaceChildren(...kids);

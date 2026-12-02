@@ -278,7 +278,8 @@ export async function attach(tabId: number): Promise<void> {
     await sendCommand(tabId, 'Runtime.enable', {});
     // 2026-12-02 路线第 1 项：请求发出时的调用栈（Network.requestWillBeSent 的 initiator.stack），异步调用栈一起带上（Promise、setTimeout 之前的那一段）
     await sendCommand(tabId, 'Debugger.setAsyncCallStackDepth', { maxDepth: 16 }).catch(() => undefined);
-    await sendCommand(tabId, 'Network.enable', { maxPostDataSize: 0 }).catch(() => undefined);
+    // 2026-12-02 路线第 2 项（字段溯源）：请求正文也要（sign 常在 JSON 正文里），每个最多 64 KB，转给面板时再截到 32 KB
+    await sendCommand(tabId, 'Network.enable', { maxPostDataSize: 65536 }).catch(() => undefined);
 
     tabStatus.set(tabId, 'connected');
     emit(tabId, { type: 'debugger-event', event: { kind: 'status-changed', status: 'connected' } });
@@ -397,9 +398,12 @@ export function removeEventListener(listener: (tabId: number, msg: DebuggerPanel
 
 // ── 内部工具 ──
 
+/** 转给面板的请求正文最多这么多个字符 */
+const POST_DATA_MAX = 32768;
+
 /**
  * 只转发页面脚本发出的请求：XHR、fetch、sendBeacon，以及脚本插入的 <script>（JSONP）、脚本设置的图片地址（打点）、EventSource。
- * 带方法、地址、类型、发出时的调用栈（含异步之前的部分，最多 40 帧）；请求体不转发。HTML 里直接写的 <script>、<img> 没有调用栈，不列
+ * 带方法、地址、类型、发出时的调用栈（含异步之前的部分，最多 40 帧）、请求头与正文（最多 32 KB）。HTML 里直接写的 <script>、<img> 没有调用栈，不列
  */
 function networkRequestOf(p: any): NetworkRequestInfo | null {
   if (!p || !p.request) return null;
@@ -418,7 +422,13 @@ function networkRequestOf(p: any): NetworkRequestInfo | null {
     asyncDesc = st.parent ? String(st.parent.description || '异步') : '';
     st = st.parent;
   }
-  return { requestId: String(p.requestId), method: String(p.request.method || ''), url: String(p.request.url || ''), type: String(p.type), time: typeof p.wallTime === 'number' ? Math.round(p.wallTime * 1000) : Date.now(), frames };
+  // 2026-12-02 路线第 2 项：请求头（页面脚本设的，Cookie 不在这里）与正文，给「请求」页拆字段、查是哪里写的
+  const headers = p.request.headers && typeof p.request.headers === 'object' ? Object.entries(p.request.headers as Record<string, unknown>).map(([name, value]) => ({ name, value: String(value) })) : [];
+  const body = typeof p.request.postData === 'string' ? p.request.postData : null;
+  return {
+    requestId: String(p.requestId), method: String(p.request.method || ''), url: String(p.request.url || ''), type: String(p.type), time: typeof p.wallTime === 'number' ? Math.round(p.wallTime * 1000) : Date.now(), frames, headers,
+    ...(body !== null ? { postData: body.slice(0, POST_DATA_MAX), ...(body.length > POST_DATA_MAX ? { postDataTruncated: true } : {}) } : p.request.hasPostData ? { postDataTruncated: true } : {}),
+  };
 }
 
 function emit(tabId: number, msg: DebuggerPanelMessage): void {

@@ -25,6 +25,7 @@ import type { LoadStability } from '../../core/restored-view.js';
 import { mapRange } from '../../core/pos-map.js';
 import { planFunctionExport, buildExportFile, buildExportCheck, missingExternals, exportFileName, type ExportValues, type ExportCase, type ExportExternal } from '../../core/function-export.js';
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
+import { findFieldWriters, relateWritersToStack, fieldShapes, type RelatedWriter, type StackOffset } from '../../core/field-writers.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 
 interface Script {
@@ -2119,6 +2120,169 @@ function renderRequestList(): void {
     return row;
   }));
 }
+// ── 2026-12-02 路线第 2 项（docs/ROADMAP.md）：字段溯源 ──
+// 点请求里的一个字段：①同一接口记录到的值按形状分组（两种长度时可能有不止一条写入路径）；②断点时哪个变量的值就是它；
+// ③在这次请求调用栈上的脚本（还原后代码，混淆的键已经解码）里找所有写这个字段的位置，按调用栈排出先后，标出调用栈上最后一次写入。
+// Skill：references/multi-writer-field-playbook.md（每一类写入都要对到发请求时的调用栈；发出的值与调用栈比只在源码里找到的候选更可信）
+let provSeq = 0;
+const provAst = new Map<string, ReturnType<typeof parseCode>>();
+function wireFieldsOf(r: NetworkRequestInfo): WireField[] {
+  const ct = (r.headers ?? []).find((h) => h.name.toLowerCase() === 'content-type')?.value;
+  const req = { method: r.method, url: r.url, headers: r.headers ?? [], ...(r.postData !== undefined ? { postData: { text: r.postData, ...(ct ? { mimeType: ct } : {}) } } : {}) };
+  return extractWireFields(req).filter((f) => f.where !== 'raw-body');
+}
+const WHERE_LABEL: Record<string, string> = { query: '查询串', body: '正文', form: '表单', header: '请求头' };
+function provLine(cls: string, text: string): HTMLDivElement {
+  const d = document.createElement('div');
+  d.className = 'req-prov-line ' + cls;
+  d.textContent = text;
+  return d;
+}
+function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
+  const box = document.createElement('div');
+  box.className = 'req-fields';
+  const fields = wireFieldsOf(r);
+  const title = document.createElement('div');
+  title.className = 'req-hint';
+  title.textContent = fields.length
+    ? '字段（点一个，看是哪里写的）' + (r.postDataTruncated ? '；正文太大，只拆了前 32 KB' : '')
+    : '没有可以拆开的字段（查询串、JSON 或表单正文、脚本设的请求头）' + (r.postDataTruncated ? '；正文太大，没有随请求记录下来' : '');
+  box.appendChild(title);
+  const chips = document.createElement('div');
+  chips.className = 'req-field-list';
+  const out = document.createElement('div');
+  out.className = 'req-prov';
+  for (const f of fields.slice(0, 80)) {
+    const b = document.createElement('button');
+    b.className = 'req-field';
+    b.textContent = f.path;
+    const w = document.createElement('span');
+    w.className = 'req-field-where';
+    w.textContent = WHERE_LABEL[f.where] ?? f.where;
+    b.appendChild(w);
+    b.title = f.value.length > 300 ? f.value.slice(0, 300) + '…（共 ' + f.value.length + ' 个字符）' : f.value;
+    b.addEventListener('click', () => {
+      chips.querySelectorAll('.req-field.active').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      void showFieldProvenance(r, f, out);
+    });
+    chips.appendChild(b);
+  }
+  if (fields.length > 80) chips.appendChild(provLine('info', '……共 ' + fields.length + ' 个字段，只列前 80 个'));
+  box.append(chips, out);
+  return box;
+}
+/** 调用栈一帧所在的脚本（左侧列表里的）与它在原文里的偏移 */
+function frameScriptOffset(fr: { scriptId: string; lineNumber: number; columnNumber: number }): { sc: Script; offset: number } | null {
+  const ds = discoveredScripts.get(fr.scriptId);
+  const sc = ds && typeof ds.source === 'string' ? scripts.find((x) => x.url === ds.url && x.source === ds.source) : scripts.find((x) => x.scriptId === fr.scriptId);
+  if (!sc) return null;
+  const sl = ds?.startLine ?? sc.startLine ?? 0;
+  const line = fr.lineNumber - sl;
+  const col = fr.lineNumber === sl ? fr.columnNumber - (ds?.startColumn ?? sc.startColumn ?? 0) : fr.columnNumber;
+  const starts = lineStartOffsets(sc.source);
+  if (line < 0 || line >= starts.length || col < 0) return null;
+  return { sc, offset: starts[line] + col };
+}
+const ROLE_TEXT: Record<RelatedWriter['role'], string> = {
+  last: '调用栈上最后一次写入',
+  'on-stack': '在调用栈上',
+  branch: '在调用栈上的分支里（这次走没走要断点确认）',
+  'called-before': '发请求前调用过（静态推断）',
+  'after-call': '在发请求那一行之后（这次还没执行到）',
+  elsewhere: '这次的调用栈上没有',
+};
+async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTMLElement): Promise<void> {
+  const seq = ++provSeq;
+  out.replaceChildren(provLine('info', '正在找写「' + f.path + '」的位置…'));
+  const lines: HTMLElement[] = [];
+  // ① 同一接口记录到的值
+  const label = requestLabel({ method: r.method, url: r.url });
+  const vals = requests.filter((x) => requestLabel({ method: x.method, url: x.url }) === label).flatMap((x) => wireFieldsOf(x).filter((g) => g.where === f.where && g.path === f.path).map((g) => g.value));
+  const shapes = fieldShapes(vals);
+  lines.push(provLine('info', label + ' 记录到 ' + vals.length + ' 个值：' + shapes.map((s) => s.shape + ' ×' + s.count).join('；')));
+  if (new Set(shapes.map((s) => s.shape.split(' · ')[0])).size > 1) {
+    lines.push(provLine('warn', '同一字段有不止一种长度：可能有不止一条写入路径（例如签名后又被包装函数改写、重试时换了值）。每一种都要对到实际发出的请求，再决定用哪一种'));
+  }
+  // ② 断点时变量的值
+  for (const snap of pauseSnaps) {
+    const sc = scripts.find((x) => x.url === snap.url);
+    for (const e of matchPauseValues(snap.id, snap.values, label, [f])) {
+      const ln = sc && e.declStart >= 0 ? sc.source.slice(0, e.declStart).split('\n').length : 0;
+      const how = e.match === 'exact' ? '与它相同' : e.match === 'value-in-field' ? '是它的一部分' : '包含它';
+      lines.push(provLine('ok', '断点时变量 ' + e.original + '（' + shortUrl(snap.url) + (ln ? ' 第 ' + ln + ' 行声明' : '') + '）的值' + how));
+    }
+  }
+  // ③ 写入位置：这次请求调用栈上的脚本
+  const byScript = new Map<Script, { scriptId: string; stack: StackOffset[] }>();
+  r.frames.forEach((fr, i) => {
+    const at = frameScriptOffset(fr);
+    if (!at) return;
+    const e = byScript.get(at.sc) ?? { scriptId: fr.scriptId, stack: [] };
+    e.stack.push({ frame: i, offset: at.offset });
+    byScript.set(at.sc, e);
+  });
+  const found: { sc: Script; scriptId: string; w: RelatedWriter; restored: boolean }[] = [];
+  for (const [sc, e] of [...byScript].slice(0, 6)) {
+    if (typeof sc.recovered !== 'string') {
+      out.replaceChildren(provLine('info', '正在生成 ' + shortUrl(sc.url) + ' 的还原视图（混淆的字段名要先解码）…'));
+      try { await refreshRestoredView(sc); } catch (err: any) { rtLog('warn', '字段溯源：生成还原视图失败：' + String(err?.message ?? err)); }
+      if (seq !== provSeq) return;
+    }
+    const pm = restoredPosOf.get(sc);
+    const restored = typeof sc.recovered === 'string' && !!pm;
+    const code = restored ? (sc.recovered as string) : sc.source;
+    const key = sc.url + ':' + code.length + (restored ? ':r' : ':o');
+    let ast = provAst.get(key);
+    if (!ast) {
+      try { ast = parseCode(code); } catch { continue; }
+      if (provAst.size >= 4) provAst.delete(provAst.keys().next().value as string);
+      provAst.set(key, ast);
+    }
+    const stack = e.stack.map((s) => ({ frame: s.frame, offset: restored ? (mapRange(pm!, 'input-to-gen', s.offset, s.offset + 1, code)?.start ?? -1) : s.offset })).filter((s) => s.offset >= 0);
+    for (const w of relateWritersToStack(ast as any, findFieldWriters(ast as any, code, f.field, f.where === 'header'), stack)) found.push({ sc, scriptId: e.scriptId, w, restored });
+  }
+  if (seq !== provSeq) return;
+  // 每个脚本各自排出了一个「最后一次写入」：跨脚本只留离发请求最近（帧号最小）的那个，其余的就是在调用栈上
+  const lasts = found.filter((x) => x.w.role === 'last').sort((a, b) => (a.w.frame ?? 99) - (b.w.frame ?? 99));
+  for (const x of lasts.slice(1)) x.w = { ...x.w, role: 'on-stack' };
+  const order: Record<RelatedWriter['role'], number> = { last: 0, 'on-stack': 1, branch: 2, 'called-before': 3, 'after-call': 4, elsewhere: 5 };
+  found.sort((a, b) => order[a.w.role] - order[b.w.role] || (a.w.frame ?? 99) - (b.w.frame ?? 99));
+  if (byScript.size === 0) lines.push(provLine('warn', '这次请求调用栈上的脚本都不在左侧列表里，找不到写入位置'));
+  else if (found.length === 0) lines.push(provLine('warn', '在调用栈上的 ' + byScript.size + ' 个脚本里没找到写「' + f.field + '」的代码：字段名可能是运行时拼出来的、还没解码（在发请求的位置下断点，解码后再看），也可能是浏览器或别的脚本加的'));
+  else lines.push(provLine('info', '写「' + f.field + '」的位置（在这次请求调用栈上的 ' + byScript.size + ' 个脚本里找；点一行在还原后代码里定位）：'));
+  for (const x of found.slice(0, 40)) {
+    const row = document.createElement('div');
+    row.className = 'req-writer role-' + x.w.role;
+    const tag = document.createElement('span');
+    tag.className = 'req-tag' + (x.w.role === 'elsewhere' || x.w.role === 'after-call' ? ' lib' : '');
+    tag.textContent = ROLE_TEXT[x.w.role] + (x.w.frame !== null && x.w.role !== 'last' && x.w.role !== 'elsewhere' ? '（帧 #' + x.w.frame + (x.w.via ? ' ' + x.w.via : '') + '）' : x.w.role === 'last' ? '（帧 #' + x.w.frame + '）' : '');
+    const loc = document.createElement('span');
+    loc.className = 'req-loc';
+    loc.textContent = shortUrl(x.sc.url) + (x.restored ? ' 还原后第 ' : ' 第 ') + x.w.line + ' 行' + (x.w.fn ? ' · ' + (x.w.fn.name || '(匿名函数)') : ' · 顶层');
+    const code = document.createElement('code');
+    code.className = 'req-writer-code';
+    code.textContent = x.w.text;
+    row.append(tag, loc, code);
+    row.title = '在还原后代码里定位这一行';
+    row.addEventListener('click', () => {
+      const pm = restoredPosOf.get(x.sc);
+      const o = x.restored && pm ? mapRange(pm, 'gen-to-input', x.w.start, x.w.start + 1, x.sc.source)?.start ?? -1 : x.w.start;
+      if (o < 0) { setStatus('这一处对不回原文'); return; }
+      const starts = lineStartOffsets(x.sc.source);
+      let ln = 0;
+      while (ln + 1 < starts.length && starts[ln + 1] <= o) ln++;
+      const ds = discoveredScripts.get(x.scriptId);
+      const sl = ds?.startLine ?? x.sc.startLine ?? 0;
+      const col = o - starts[ln] + (ln === 0 ? (ds?.startColumn ?? x.sc.startColumn ?? 0) : 0);
+      void jumpToFunction({ scriptId: x.scriptId, lineNumber: ln + sl, columnNumber: col }, true).then((why) => { if (why) setStatus('定位写入位置：' + why); });
+    });
+    lines.push(row);
+  }
+  if (found.length > 40) lines.push(provLine('info', '……共 ' + found.length + ' 处，只列前 40 处'));
+  out.replaceChildren(...lines);
+}
+
 function renderRequestDetail(r: NetworkRequestInfo): void {
   if (!reqDetailEl) return;
   const kids: HTMLElement[] = [];
@@ -2126,6 +2290,8 @@ function renderRequestDetail(r: NetworkRequestInfo): void {
   head.className = 'req-head';
   head.textContent = r.method + (reqTypeLabel(r.type) ? '（' + reqTypeLabel(r.type) + '）' : '') + ' ' + r.url;
   kids.push(head);
+  // 2026-12-02 路线第 2 项：请求里的字段，点一个看是哪里写的
+  kids.push(renderRequestFields(r));
   if (r.frames.length === 0) {
     kids.push(reqEmpty('没有调用栈：不是页面脚本发出的，或调试器连接之前就发出了'));
     reqDetailEl.replaceChildren(...kids);

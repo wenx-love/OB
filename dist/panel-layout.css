@@ -59,6 +59,23 @@ body { overflow: hidden; }
 .req-frame .req-tag.lib { background: #eeeeee; color: #777777; }
 .req-frame .req-src { margin-left: auto; flex: none; font-size: 11px; }
 .req-async { color: #999999; font-size: 11px; padding: 2px 4px; }
+/* 2026-12-02 路线第 2 项：字段溯源 */
+.req-fields { margin: 4px 0 8px; padding-bottom: 6px; border-bottom: 1px solid #ececec; }
+.req-field-list { display: flex; flex-wrap: wrap; gap: 4px; }
+.req-field { font: inherit; font-size: 12px; padding: 1px 6px; border: 1px solid #d0d7e2; border-radius: 10px; background: #f6f8fb; color: #24415f; cursor: pointer; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.req-field:hover { background: #e9eff8; }
+.req-field.active { background: #dbe8f7; border-color: var(--accent); }
+.req-field-where { margin-left: 4px; font-size: 10px; color: #7a8899; }
+.req-prov { margin-top: 6px; }
+.req-prov-line { padding: 2px 0; }
+.req-prov-line.info { color: #555555; }
+.req-prov-line.warn { color: #8a5a00; }
+.req-prov-line.ok { color: #1a7f37; }
+.req-writer { display: flex; gap: 8px; align-items: baseline; padding: 3px 4px; cursor: pointer; border-radius: 3px; }
+.req-writer:hover { background: rgba(127, 127, 127, 0.12); }
+.req-writer.role-last { background: #eef6ee; }
+.req-writer .req-loc { flex: none; }
+.req-writer-code { font-family: var(--mono, Menlo, Consolas, monospace); font-size: 11px; color: #333333; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #script-list li { padding: 5px 12px; }
 #script-list li .script-name { min-width: 0; }
 
