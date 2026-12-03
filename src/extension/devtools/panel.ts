@@ -27,6 +27,7 @@ import { planFunctionExport, buildExportFile, buildExportCheck, missingExternals
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
 import { findFieldWriters, relateWritersToStack, fieldShapes, type RelatedWriter, type StackOffset } from '../../core/field-writers.js';
 import { guessByShape } from '../../core/crypto-detect.js';
+import { classifyPayload, readablePlain, decryptCandidates, sha256Hex, type DecryptCandidate } from '../../core/response-decode.js';
 import type { CryptoVectorResult } from '../../core/restored-view.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 
@@ -2317,6 +2318,178 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   out.replaceChildren(...lines);
 }
 
+// ── 2026-12-03 路线第 8 项（docs/ROADMAP.md）：返回数据解密 ──
+// 先固定原始返回内容的身份（状态、类型、长度、SHA-256），分出看起来加密的部分；再在调用栈上的脚本和当前脚本的还原后代码里找解密函数，
+// 在页面里只读地对加密的部分各试一次（outsideRefFor 取到的必须就是这个函数），解出明文的显示在请求旁边，可以导出解密函数（第 4 项，带上这组输入输出核对）。
+// Skill：references/response-decode-playbook.md（先固定原始内容；按层还原；别把「只是编码」当成加密）
+let respSeq = 0;
+/** 调试器看到的这个脚本的编号（按 URL 与源码对；从网络收进来的脚本自己没记） */
+function liveScriptId(sc: Script): string | undefined {
+  const live = [...discoveredScripts.values()].find((d) => !retiredScriptIds.has(d.scriptId) && d.url === sc.url && d.source === sc.source);
+  return live?.scriptId ?? sc.scriptId;
+}
+/** 页面里只读调用被拒绝时：切出这个解密函数（第 4 项），读它用到的页面里的值，在沙箱里解一次 */
+async function decryptInSandbox(sc: Script, o: { start: number; end: number }, rStart: number | undefined, value: string): Promise<{ out?: string; reason?: string }> {
+  if (typeof sc.recovered !== 'string') { try { await refreshRestoredView(sc); } catch { /* 下面说明 */ } }
+  const pm = restoredPosOf.get(sc);
+  if (typeof sc.recovered !== 'string' || !pm) return { reason: '没有还原视图' };
+  const rs = rStart ?? mapRange(pm, 'input-to-gen', o.start, o.start + 1, sc.recovered)?.start;
+  if (rs === undefined) return { reason: '在还原后代码里找不到这个函数' };
+  const plan = planFunctionExport(sc.recovered, rs + 1);
+  if (!plan.ok) return { reason: plan.message };
+  const args = JSON.stringify([value]);
+  const { values } = await exportValuesFor(sc, plan, { args, expected: 'null' });
+  const missing = missingExternals(plan, values).map((x) => x.name);
+  const res: any = await callSandbox('export-run', { code: buildExportCheck(plan, values, [args]) });
+  const r0 = Array.isArray(res) ? res[0] : null;
+  if (!r0) return { reason: '沙箱没有返回结果' };
+  if (!r0.ok) return { reason: '沙箱里报错：' + String(r0.error).slice(0, 120) + (missing.length ? '（缺 ' + missing.join('、') + '）' : '') };
+  return { out: r0.value ?? 'undefined' };
+}
+
+function renderResponseSection(r: NetworkRequestInfo): HTMLElement {
+  const box = document.createElement('div');
+  box.className = 'req-resp';
+  const title = document.createElement('div');
+  title.className = 'req-hint';
+  title.textContent = '返回内容';
+  const out = document.createElement('div');
+  out.className = 'req-prov';
+  box.append(title, out);
+  void showResponse(r, out);
+  return box;
+}
+async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<void> {
+  const seq = ++respSeq;
+  if (!manualPanel) { out.replaceChildren(provLine('warn', '没有连接调试器')); return; }
+  out.replaceChildren(provLine('info', '正在读取返回内容…'));
+  const got = await manualPanel.responseBody(r.requestId, r.url);
+  if (seq !== respSeq) return;
+  if ('error' in got) { out.replaceChildren(provLine('warn', '读不到返回内容：' + got.error.split('\n')[0].slice(0, 160) + '（请求还没完成；XHR 要等处理函数执行完浏览器才交出，停在处理函数里时继续执行后再看；或者浏览器已经丢掉了较早的返回内容）')); return; }
+  const lines: HTMLElement[] = [];
+  const sha = await sha256Hex(got.body);
+  lines.push(provLine('info', [r.status ? '状态 ' + r.status : '', r.mimeType || '', (got.base64Encoded ? '二进制 ' : '') + got.body.length + ' 个字符' + (got.truncated ? '（只取了前 2 MB）' : ''), 'SHA-256 ' + sha.slice(0, 16) + '…'].filter(Boolean).join(' · ')));
+  if (got.via) lines.push(provLine('info', '返回内容：' + got.via));
+  if (got.base64Encoded) { lines.push(provLine('info', '二进制内容（图片、压缩包、protobuf 等），不在这里解')); out.replaceChildren(...lines); return; }
+  const info = classifyPayload(got.body);
+  const pre = document.createElement('pre');
+  pre.className = 'req-body-text';
+  pre.textContent = got.body.length > 1200 ? got.body.slice(0, 1200) + '…' : got.body;
+  lines.push(pre);
+  if (info.encoded.length === 0) {
+    lines.push(provLine('info', info.kind === 'json' ? '是普通 JSON，没有看起来加密的字段' : info.kind === 'empty' ? '返回内容是空的' : '是普通文本'));
+    out.replaceChildren(...lines);
+    return;
+  }
+  lines.push(provLine('warn', '看起来加密或编码过的部分：' + info.encoded.slice(0, 4).map((e) => e.path + '（' + e.guess + '，' + e.value.length + ' 个字符）').join('；')));
+  out.replaceChildren(...lines, provLine('info', '正在找页面里的解密函数…'));
+  // 解密函数的候选：调用栈上的脚本 + 当前选中的脚本，在还原后代码里找（混淆的名字已经解码）
+  const near: Script[] = [];
+  for (const fr of r.frames) { const at = frameScriptOffset(fr); if (at && !near.includes(at.sc)) near.push(at.sc); }
+  if (activeScript && !near.includes(activeScript)) near.push(activeScript);
+  const others = scripts.filter((s) => !near.includes(s) && s.source.length <= 3_000_000);
+  const cands: { sc: Script; c: DecryptCandidate; o: { start: number; end: number }; rStart?: number }[] = [];
+  for (const sc of [...near.slice(0, 6), ...others]) {
+    const isNear = near.includes(sc);
+    if (isNear && typeof sc.recovered !== 'string') {
+      try { await refreshRestoredView(sc); } catch (err: any) { rtLog('warn', '返回数据解密：生成还原视图失败：' + String(err?.message ?? err)); }
+      if (seq !== respSeq) return;
+    }
+    const pm = restoredPosOf.get(sc);
+    const restored = typeof sc.recovered === 'string' && !!pm;
+    let ast: ReturnType<typeof parseCode>;
+    try { ast = parseCode(restored ? (sc.recovered as string) : sc.source); } catch { continue; }
+    for (const c of decryptCandidates(ast as any)) {
+      const o = restored ? mapRange(pm!, 'gen-to-input', c.start, c.end, sc.source) : { start: c.start, end: c.end };
+      if (o) cands.push({ sc, c, o, ...(restored ? { rStart: c.start } : {}) });
+    }
+    if (cands.length >= 16) break;
+  }
+  if (seq !== respSeq) return;
+  if (cands.length === 0) {
+    out.replaceChildren(...lines, provLine('warn', '在调用栈上的脚本和当前脚本里没找到解密函数（名字像 decrypt / decode，或里面调用了 AES.decrypt 一类的函数）。可以在处理返回内容的地方下断点，看是哪个函数把它变成明文的'));
+    return;
+  }
+  // 对最长的那一段逐个试（最多 12 个候选），第一个解出明文的为准
+  const value = info.encoded[0].value;
+  if (value.length > 512 * 1024) { out.replaceChildren(...lines, provLine('warn', '加密的部分太大（超过 512 KB），不在页面里试')); return; }
+  const tries: string[] = [];
+  let hit: { sc: Script; c: DecryptCandidate; o: { start: number; end: number }; rStart?: number; out: string; plain: string; json?: unknown; where: string; ref: string; source: 'page' | 'sandbox' } | null = null;
+  const byScript = new Map<Script, typeof cands>();
+  for (const x of cands.slice(0, 16)) byScript.set(x.sc, [...(byScript.get(x.sc) ?? []), x]);
+  for (const [sc, list] of byScript) {
+    const res = await manualPanel.tryDecrypt({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, list.map((x) => ({ label: x.c.label, start: x.o.start, end: x.o.end })), value);
+    if (seq !== respSeq) return;
+    for (let i = 0; i < res.length && !hit; i++) {
+      const t = res[i];
+      const x = list[i];
+      let source: 'page' | 'sandbox' = 'page';
+      // 页面里的只读调用被 V8 拒绝（atob、btoa 这类浏览器自带函数它确认不了）：在沙箱里用导出的这个函数解
+      if (t.out === undefined && /副作用/.test(t.reason ?? '')) {
+        const sb = await decryptInSandbox(sc, x.o, x.rStart, value);
+        if (seq !== respSeq) return;
+        if (sb.out !== undefined) { t.out = sb.out; t.where = '沙箱（页面里只读调用被 V8 拒绝，例如用了 atob；读了它用到的页面里的值）'; source = 'sandbox'; }
+        else t.reason = (t.reason ?? '') + '；沙箱里也没解成：' + sb.reason;
+      }
+      if (t.out === undefined) { tries.push(x.c.label + '：' + (t.reason ?? '没做成')); continue; }
+      let v: unknown;
+      try { v = JSON.parse(t.out); } catch { v = undefined; }
+      const plain = typeof v === 'string' ? v : v !== undefined ? JSON.stringify(v) : '';
+      const rd = readablePlain(plain, value);
+      if (!rd.readable) { tries.push(x.c.label + '：解出来的不像明文' + (source === 'sandbox' ? '（沙箱）' : '')); continue; }
+      hit = { sc, c: x.c, o: x.o, rStart: x.rStart, out: t.out, plain, json: typeof v === 'string' ? rd.json : v, where: t.where ?? '', ref: t.ref ?? x.c.label, source };
+    }
+    if (hit) break;
+  }
+  if (!hit) {
+    out.replaceChildren(...lines, provLine('warn', '试了 ' + Math.min(cands.length, 16) + ' 个候选，都没解出明文：' + tries.slice(0, 6).join('；')));
+    return;
+  }
+  const h = hit as NonNullable<typeof hit>;
+  lines.push(provLine('ok', h.source === 'page'
+    ? '明文（页面里用 ' + h.ref + ' 解 ' + info.encoded[0].path + ' 得到，' + h.where + '；' + shortUrl(h.sc.url) + ' · ' + h.c.why + '）：'
+    : '明文（在沙箱里用导出的 ' + h.ref + ' 解 ' + info.encoded[0].path + ' 得到：页面里只读调用被 V8 拒绝，例如用了 atob；它用到的页面里的值已读取。' + shortUrl(h.sc.url) + ' · ' + h.c.why + '）：'));
+  const plainPre = document.createElement('pre');
+  plainPre.className = 'req-body-text plain';
+  const shown = h.json !== undefined ? JSON.stringify(h.json, null, 2) : h.plain;
+  plainPre.textContent = shown.length > 4000 ? shown.slice(0, 4000) + '…' : shown;
+  lines.push(plainPre);
+  // 与断点时的值配对（页面在断点时算出的明文：沙箱算的结果由它核对）
+  let paired: string | null = null;
+  for (const snap of pauseSnaps) {
+    const sc = scripts.find((x) => x.url === snap.url);
+    for (const v of snap.values) {
+      const same = v.fields && h.json && typeof h.json === 'object' && !Array.isArray(h.json)
+        ? Object.keys(v.fields).length >= 2 && Object.entries(v.fields).every(([k, x]) => String((h.json as any)[k]) === x)
+        : !v.truncated && v.value === h.plain;
+      if (!same) continue;
+      const ln = sc && v.declStart >= 0 ? sc.source.slice(0, v.declStart).split('\n').length : 0;
+      lines.push(provLine('ok', '断点时变量 ' + v.name + '（' + shortUrl(snap.url) + (ln ? ' 第 ' + ln + ' 行声明' : '') + '）的值就是这段明文' + (h.source === 'sandbox' ? '：沙箱解出的与页面一致' : '')));
+      if (!paired && !v.fields) paired = '断点时变量 ' + v.name;
+    }
+  }
+  const btn = document.createElement('button');
+  btn.className = 'btn btn-sm';
+  btn.textContent = '导出解密函数';
+  btn.title = '导出 ' + h.ref + ' 和它依赖的代码；用这次的返回内容和页面解出的明文核对';
+  btn.addEventListener('click', () => {
+    void (async () => {
+      // 候选是在原文里找到的（这个脚本还没有还原视图）：先生成，再按位置映射找到还原后代码里的这个函数
+      if (typeof h.sc.recovered !== 'string') {
+        setStatus('正在生成 ' + shortUrl(h.sc.url) + ' 的还原视图…');
+        try { await refreshRestoredView(h.sc); } catch (err: any) { setStatus('生成还原视图失败：' + String(err?.message ?? err)); return; }
+      }
+      const pm = restoredPosOf.get(h.sc);
+      const rs = h.rStart ?? (pm && typeof h.sc.recovered === 'string' ? mapRange(pm, 'input-to-gen', h.o.start, h.o.start + 1, h.sc.recovered)?.start : undefined);
+      if (rs === undefined || typeof h.sc.recovered !== 'string') { setStatus('在还原后代码里找不到这个函数'); return; }
+      void exportFunctionAt(h.sc, rs + 1, { args: JSON.stringify([value]), expected: h.out, source: h.source === 'page' ? 'page' : paired ? 'pause' : 'sandbox', ...(paired ? { note: paired } : {}) });
+    })();
+  });
+  lines.push(btn);
+  if (tries.length) lines.push(provLine('info', '其他候选：' + tries.slice(0, 6).join('；')));
+  out.replaceChildren(...lines);
+}
+
 function renderRequestDetail(r: NetworkRequestInfo): void {
   if (!reqDetailEl) return;
   const kids: HTMLElement[] = [];
@@ -2326,6 +2499,8 @@ function renderRequestDetail(r: NetworkRequestInfo): void {
   kids.push(head);
   // 2026-12-02 路线第 2 项：请求里的字段，点一个看是哪里写的
   kids.push(renderRequestFields(r));
+  // 2026-12-03 路线第 8 项：返回内容，看不懂时用页面里的解密函数解一次
+  kids.push(renderResponseSection(r));
   if (r.frames.length === 0) {
     kids.push(reqEmpty('没有调用栈：不是页面脚本发出的，或调试器连接之前就发出了'));
     reqDetailEl.replaceChildren(...kids);
@@ -3451,13 +3626,11 @@ document.getElementById('export-download')!.addEventListener('click', () => {
 function describeExternal(x: ExportExternal): string {
   return x.uses.length && x.uses[0] !== x.name ? x.name + '（' + x.uses.join('、') + '）' : x.name;
 }
-async function exportFunctionAt(sc: Script, offset: number): Promise<void> {
-  const seq = ++exportSeq;
-  const code = sc.recovered as string;
-  const plan = planFunctionExport(code, offset);
-  if (!plan.ok) { showExport('导出函数', [{ kind: 'bad', text: plan.message }], null); return; }
-  const title = '导出 ' + plan.target.label;
-  showExport(title, [{ kind: 'info', text: '正在切出代码、读取断点时的值…' }], null);
+/** 导出时已知的一组输入输出与它的来源：page 页面里只读调用算的；pause 断点时变量的值；sandbox 沙箱里算的（没在页面里核对过） */
+type KnownCase = { args: string; expected: string; source: 'page' | 'pause' | 'sandbox'; note?: string };
+
+/** 导出函数要用的页面里的值：右栏函数与外部名字对回原文（取原名），再在页面里只读地读 */
+async function exportValuesFor(sc: Script, plan: Extract<ReturnType<typeof planFunctionExport>, { ok: true }>, known?: { args: string; expected: string }) {
   const pm = restoredPosOf.get(sc);
   const fnR = pm ? mapRange(pm, 'gen-to-input', plan.target.start, plan.target.end, sc.source) : null;
   // 外部名字在页面里的原名：右栏改过名的，按声明位置对回原文取那里的名字
@@ -3468,8 +3641,8 @@ async function exportFunctionAt(sc: Script, offset: number): Promise<void> {
     return m ? m[0] : x.name;
   };
   const reads = plan.externals.map((x) => ({ x, orig: origOf(x) }));
-  const probe = fnR && manualPanel ? await manualPanel.exportProbe({ url: sc.url, source: sc.source }, fnR.start, fnR.end, reads.map((r) => ({ name: r.orig, kind: r.x.kind }))) : null;
-  if (seq !== exportSeq) return;
+  // 2026-12-03 路线第 8 项：known 是返回内容与解出的明文（导出解密函数时），没有暂停在这个函数里也能核对
+  const probe = fnR && manualPanel ? await manualPanel.exportProbe({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, fnR.start, fnR.end, reads.map((r) => ({ name: r.orig, kind: r.x.kind })), known) : null;
   const values: ExportValues = {};
   const reasons = new Map<string, string>();
   for (const r of reads) {
@@ -3477,6 +3650,18 @@ async function exportFunctionAt(sc: Script, offset: number): Promise<void> {
     if (v && 'json' in v) values[r.x.name] = v.json;
     else if (v) reasons.set(r.x.name, v.reason);
   }
+  return { fnR, probe, values, reasons };
+}
+
+async function exportFunctionAt(sc: Script, offset: number, known?: KnownCase): Promise<void> {
+  const seq = ++exportSeq;
+  const code = sc.recovered as string;
+  const plan = planFunctionExport(code, offset);
+  if (!plan.ok) { showExport('导出函数', [{ kind: 'bad', text: plan.message }], null); return; }
+  const title = '导出 ' + plan.target.label;
+  showExport(title, [{ kind: 'info', text: '正在切出代码、读取断点时的值…' }], null);
+  const { fnR, probe, values, reasons } = await exportValuesFor(sc, plan, known);
+  if (seq !== exportSeq) return;
   const cases: ExportCase[] = probe && probe.args !== null ? [{ args: probe.args, ...(probe.expected !== null ? { expected: probe.expected } : {}) }] : [];
   const line = fnR ? sc.source.slice(0, fnR.start).split('\n').length : 0;
   const text = buildExportFile(plan, values, cases, sc.url + (line ? ' 第 ' + line + ' 行' : ''));
@@ -3501,6 +3686,8 @@ async function exportFunctionAt(sc: Script, offset: number): Promise<void> {
       const r0 = Array.isArray(res) ? res[0] : null;
       if (!r0) lines.push({ kind: 'bad', text: '沙箱没有返回结果' });
       else if (!r0.ok) lines.push({ kind: 'bad', text: '❌ 导出的代码在沙箱里报错：' + String(r0.error).slice(0, 200) + (missing.length ? '（缺的页面环境见上）' : '') });
+      else if ((r0.value ?? 'undefined') === probe.expected && known?.source === 'sandbox') lines.push({ kind: 'warn', text: '这组输入输出是沙箱算的（页面里只读调用解密函数被 V8 拒绝，例如用了 atob），不是页面算的：这里只说明导出的文件能单独算出同样的结果。在处理返回的地方下断点，断点时的变量与这段明文一致时，才算与页面核对过' });
+      else if ((r0.value ?? 'undefined') === probe.expected && known?.source === 'pause') lines.push({ kind: 'ok', text: '✅ 核对通过：' + (known.note ?? '断点时的变量') + '（页面算出的明文）与导出的代码在沙箱里算出的结果一致' });
       else if ((r0.value ?? 'undefined') === probe.expected) lines.push({ kind: 'ok', text: '✅ 核对通过：' + (probe.frame ?? '') + ' 这次调用的输入，导出的代码在沙箱里算出的结果与页面一致' });
       else lines.push({ kind: 'bad', text: '❌ 结果不一致：页面 ' + probe.expected.slice(0, 120) + '，导出的代码 ' + String(r0.value).slice(0, 120) });
     } catch (e: any) {
@@ -3570,7 +3757,7 @@ function connectPort(): void {
       handleDebuggerEvent(msg as DebuggerPanelMessage);
     } else if (msg.type === 'pong') {
       // keep-alive confirmed
-    } else if (typeof msg.type === 'string' && msg.type.startsWith('manual-capture-') && msg.type.endsWith('-response')) {
+    } else if (typeof msg.type === 'string' && (msg.type.startsWith('manual-capture-') || msg.type.startsWith('network-')) && msg.type.endsWith('-response')) {
       manualPanel?.handleResponse(msg);
     }
   });
@@ -3663,6 +3850,13 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
 
     case 'network-request': {
       onNetworkRequest(ev.request);
+      break;
+    }
+
+    case 'network-response': {
+      // 2026-12-03 路线第 8 项：返回头到了，记下状态码与类型
+      const r = requests.find((x) => x.requestId === ev.requestId);
+      if (r) { r.status = ev.status; r.mimeType = ev.mimeType; }
       break;
     }
 

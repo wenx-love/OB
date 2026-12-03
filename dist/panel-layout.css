@@ -75,6 +75,9 @@ body { overflow: hidden; }
 .req-writer:hover { background: rgba(127, 127, 127, 0.12); }
 .req-writer.role-last { background: #eef6ee; }
 .req-writer .req-loc { flex: none; }
+.req-resp { margin: 4px 0 8px; padding-bottom: 6px; border-bottom: 1px solid #ececec; }
+.req-body-text { margin: 4px 0; padding: 6px 8px; max-height: 180px; overflow: auto; background: #fafafa; border: 1px solid #eeeeee; border-radius: 3px; font-family: var(--mono, Menlo, Consolas, monospace); font-size: 11px; white-space: pre-wrap; word-break: break-all; }
+.req-body-text.plain { background: #f2f8f2; border-color: #cfe6cf; max-height: 320px; }
 .req-writer-code { font-family: var(--mono, Menlo, Consolas, monospace); font-size: 11px; color: #333333; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #script-list li { padding: 5px 12px; }
 #script-list li .script-name { min-width: 0; }

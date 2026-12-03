@@ -1,4 +1,4 @@
-import { _ as _traverse$1, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as hasConstMemberArgs, i as callArgValues, j as checkArgValues, k as checkArg, l as replacementParentProblem, m as functionOfBinding, M as MAX_HELPER_DEPTH, n as libExports, p as parseCode, o as resolveFunctionName, w as wrapperInnerCallOf, q as isSelfReplacementOf, t as applyPrivateCache, u as cacheShapeRecipe, v as traverse$2, x as libExports$1, y as generate, z as standardVectorMatch, A as pausedFunctionRange, B as resolvePauseBindings, C as informative, D as structuralNamesAt, E as listEvalDecoderCalls, F as extractWireFields, G as requestLabel, H as matchPauseValues, I as validateCaptures, J as lineStartOffsets, K as planSemanticNames, L as guessByShape, N as observedConstantFields, O as recordFieldObservations, P as fieldValueText } from "./chunks/__vite-browser-external-PfilVRUI.js";
+import { _ as _traverse$1, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as hasConstMemberArgs, i as callArgValues, j as checkArgValues, k as checkArg, l as replacementParentProblem, m as functionOfBinding, M as MAX_HELPER_DEPTH, n as libExports, p as parseCode, o as resolveFunctionName, w as wrapperInnerCallOf, q as isSelfReplacementOf, t as applyPrivateCache, u as cacheShapeRecipe, v as traverse$2, x as libExports$1, y as generate, z as guessByShape, A as standardVectorMatch, B as pausedFunctionRange, C as resolvePauseBindings, D as informative, E as structuralNamesAt, F as listEvalDecoderCalls, G as extractWireFields, H as requestLabel, I as matchPauseValues, J as validateCaptures, K as lineStartOffsets, L as planSemanticNames, N as observedConstantFields, O as recordFieldObservations, P as fieldValueText } from "./chunks/__vite-browser-external-D_UThXpU.js";
 import { F as FN_SOURCE_MAX } from "./chunks/capture-types-BA-Xpugn.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -3354,7 +3354,7 @@ function planSelectionEval(ast, source, req, frames, decoded) {
   if (!frames.some((f) => f.offset !== null)) return { ok: false, reason: "暂停的调用栈里没有这个脚本的帧（断点停在别的脚本里）" };
   return { ok: false, reason: lastWhy || "暂停的帧里看不到这段代码用到的变量" };
 }
-function fnName$1(fp) {
+function fnName$2(fp) {
   if (!fp) return "顶层代码";
   const n = fp.node;
   if (n.id && libExports.isIdentifier(n.id)) return n.id.name;
@@ -3371,9 +3371,9 @@ function invisibleWhy(q, S, offset) {
   if (!b) return head;
   const owner = b.scope.path;
   const ownerFn = owner.isFunction() ? owner : owner.getFunctionParent();
-  const ownerName = fnName$1(ownerFn);
+  const ownerName = fnName$2(ownerFn);
   const kind = b.kind === "param" ? "参数" : b.kind === "hoisted" ? "函数" : "局部变量";
-  const pausedFn = fnName$1(S.isFunction() ? S : S.getFunctionParent());
+  const pausedFn = fnName$2(S.isFunction() ? S : S.getFunctionParent());
   const other = S.scope.getBinding(name) ? "；断点处能看到的 " + name + " 是另一个同名变量（Sources 面板悬停显示的是它）" : "";
   const ob = owner.node;
   const running = ob.start != null && ob.end != null && offset >= ob.start && offset < ob.end;
@@ -3838,6 +3838,142 @@ function offsetDirectlyIn(ast, start, end, offset) {
 function pageJsonExpression(expr) {
   return "JSON.stringify(" + expr + ', function (k, v) { if (typeof v === "function" || typeof v === "symbol" || typeof v === "bigint") throw new Error("ob-not-data"); if (v && typeof v === "object" && !Array.isArray(v)) { var p = Object.getPrototypeOf(v); if (p !== Object.prototype && p !== null) throw new Error("ob-not-data"); } return v; })';
 }
+const WHOLE = "(正文)";
+function looksEncoded(v) {
+  if (v.length < 24 || /\s/.test(v)) return false;
+  if (/^https?:|^\/|\.(js|css|png|jpg|html?)$/i.test(v)) return false;
+  const hex = /^[0-9a-f]+$/i.test(v) && v.length % 2 === 0;
+  const b64 = /^[A-Za-z0-9+/]+={0,2}$/.test(v) || /^[A-Za-z0-9_-]+={0,2}$/.test(v);
+  if (!hex && !b64) return false;
+  if (!hex && /^[A-Za-z_]+$/.test(v)) return false;
+  if (!hex && !(/[A-Z]/.test(v) && /[a-z]/.test(v) && /\d/.test(v))) return false;
+  return true;
+}
+function classifyPayload(text) {
+  const s = text.trim();
+  if (!s) return { kind: "empty", encoded: [] };
+  if (s.startsWith("{") || s.startsWith("[")) {
+    try {
+      const json = JSON.parse(s);
+      const encoded = [];
+      const walk = (v, path, depth) => {
+        if (depth > 6 || encoded.length >= 20) return;
+        if (typeof v === "string") {
+          if (looksEncoded(v)) encoded.push({ path: path || WHOLE, value: v, guess: guessByShape(v) ?? "编码过的数据" });
+          return;
+        }
+        if (Array.isArray(v)) {
+          v.slice(0, 50).forEach((x, i) => walk(x, path + "[" + i + "]", depth + 1));
+          return;
+        }
+        if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, path ? path + "." + k : k, depth + 1);
+      };
+      walk(json, "", 0);
+      encoded.sort((a, b) => b.value.length - a.value.length);
+      return { kind: "json", encoded };
+    } catch {
+    }
+  }
+  const unq = s.length > 1 && s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1) : s;
+  if (looksEncoded(unq)) return { kind: "encoded", encoded: [{ path: WHOLE, value: unq, guess: guessByShape(unq) ?? "编码过的数据" }] };
+  return { kind: "text", encoded: [] };
+}
+function readablePlain(out, input) {
+  if (typeof out !== "string" || !out || out === input) return { readable: false };
+  const s = out.trim();
+  if (s.startsWith("{") || s.startsWith("[")) {
+    try {
+      const json = JSON.parse(s);
+      if (json && typeof json === "object") return { readable: true, json };
+    } catch {
+    }
+  }
+  let ok = 0;
+  for (const ch of out) {
+    const c = ch.codePointAt(0);
+    if (c >= 32 && c < 127 || c === 9 || c === 10 || c === 13 || c >= 19968 && c <= 40959 || c >= 12288 && c <= 12351 || c >= 65280 && c <= 65519) ok++;
+  }
+  const chars = [...out].length;
+  return { readable: chars >= 4 && ok / chars >= 0.95 && !looksEncoded(out) };
+}
+const DECRYPT_NAME = /(de(crypt|cipher|code)|unseal|unpack|解密)/i;
+const NOT_DECRYPT = /^(decodeURI|decodeURIComponent|decode_?uri|htmlDecode|decodeHtml|unescape)$/i;
+const CIPHERS = /^(AES|DES|TripleDES|SM4|RC4|Rabbit|RabbitLegacy|Blowfish)$/;
+function fnName$1(f) {
+  const n = f.node;
+  if (n.id && libExports.isIdentifier(n.id)) return { name: n.id.name, at: n.id.start };
+  const p = f.parentPath;
+  if (p?.isVariableDeclarator() && libExports.isIdentifier(p.node.id)) return { name: p.node.id.name, at: p.node.id.start };
+  if (p?.isAssignmentExpression()) {
+    const l = p.node.left;
+    if (libExports.isIdentifier(l)) return { name: l.name, at: l.start };
+    if (libExports.isMemberExpression(l) && !l.computed && libExports.isIdentifier(l.property)) return { name: l.property.name, at: l.property.start };
+    if (libExports.isMemberExpression(l) && libExports.isStringLiteral(l.property)) return { name: l.property.value, at: l.property.start };
+  }
+  const key = f.isObjectMethod() ? n.key : p?.isObjectProperty() ? p.node.key : null;
+  if (key && libExports.isIdentifier(key)) return { name: key.name, at: key.start ?? 0 };
+  if (key && libExports.isStringLiteral(key)) return { name: key.value, at: key.start ?? 0 };
+  return null;
+}
+function decryptCandidates(ast) {
+  const out = /* @__PURE__ */ new Map();
+  const add = (f, why) => {
+    const nm = fnName$1(f);
+    if (!nm || f.node.params.length === 0 || f.node.start == null || f.node.end == null || NOT_DECRYPT.test(nm.name)) return;
+    if (!out.has(f.node.start)) out.set(f.node.start, { label: nm.name, at: nm.at, start: f.node.start, end: f.node.end, why });
+  };
+  traverse$2(ast, {
+    Function(p) {
+      const nm = fnName$1(p);
+      if (nm && DECRYPT_NAME.test(nm.name)) add(p, "名字像解密函数");
+    },
+    CallExpression(p) {
+      const c = p.node.callee;
+      if (!libExports.isMemberExpression(c) || c.computed || !libExports.isIdentifier(c.property, { name: "decrypt" })) return;
+      const lib = libExports.isMemberExpression(c.object) && !c.object.computed && libExports.isIdentifier(c.object.property) && CIPHERS.test(c.object.property.name) ? c.object.property.name : null;
+      for (let f = p.getFunctionParent(); f; f = f.parentPath?.getFunctionParent() ?? null) {
+        if (fnName$1(f)) {
+          add(f, lib ? "里面调用了 " + lib + ".decrypt" : "里面调用了 .decrypt(…)");
+          break;
+        }
+      }
+    }
+  });
+  return [...out.values()].sort((a, b) => a.start - b.start);
+}
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function outsideRefFor(ast, source, s, e) {
+  let fn = null;
+  traverse$2(ast, {
+    Function(p2) {
+      const n2 = p2.node;
+      if (n2.start != null && n2.end != null && n2.start >= s && n2.end <= e && (!fn || n2.start < fn.node.start)) fn = p2;
+    }
+  });
+  const f = fn;
+  if (!f) return null;
+  const n = f.node;
+  const text = (x) => source.slice(x.start, x.end);
+  const p = f.parentPath;
+  if (f.isFunctionDeclaration() && n.id) return n.id.name;
+  if (p?.isVariableDeclarator() && libExports.isIdentifier(p.node.id) && p.node.init === n) return p.node.id.name;
+  if (p?.isAssignmentExpression() && p.node.right === n) return libExports.isIdentifier(p.node.left) || libExports.isMemberExpression(p.node.left) ? text(p.node.left) : null;
+  const prop = f.isObjectMethod() ? f : p?.isObjectProperty() && p.node.value === n ? p : null;
+  if (!prop) return null;
+  const pn = prop.node;
+  const key = !pn.computed && libExports.isIdentifier(pn.key) ? pn.key.name : libExports.isStringLiteral(pn.key) ? pn.key.value : null;
+  if (key === null) return null;
+  const obj = prop.parentPath;
+  const holder = obj?.parentPath;
+  let base = null;
+  if (holder?.isVariableDeclarator() && libExports.isIdentifier(holder.node.id) && holder.node.init === obj.node) base = holder.node.id.name;
+  else if (holder?.isAssignmentExpression() && holder.node.right === obj.node && (libExports.isIdentifier(holder.node.left) || libExports.isMemberExpression(holder.node.left))) base = text(holder.node.left);
+  if (!base) return null;
+  return libExports.isValidIdentifier(key) ? base + "." + key : base + "[" + JSON.stringify(key) + "]";
+}
 const NL = String.fromCharCode(10);
 const MAX_ROUTE_NOTES = 40;
 const REQUEST_TIMEOUT_MS = 15e3;
@@ -3873,7 +4009,9 @@ function noopPanel() {
     evaluateSelection: async () => null,
     fullObject: async () => null,
     exportProbe: async () => null,
-    checkHashVectors: async () => []
+    checkHashVectors: async () => [],
+    responseBody: async () => ({ error: "没有连接调试器" }),
+    tryDecrypt: async () => []
   };
 }
 function errText(e) {
@@ -5025,6 +5163,65 @@ function initManualPanel(ctx) {
     if (v.truncated && !v.full) return { reason: "值太大（超过 30 万个字符），没有写进文件" };
     return { json: v.full ? JSON.parse(v.full) : String(v.value) };
   }
+  async function evalPlaces(target) {
+    let fr = [];
+    if (paused) {
+      fr = frames;
+      if (fr.length === 0) {
+        try {
+          const r = await request({ type: "manual-capture-get-frames" }, "manual-capture-frames-response");
+          if (r && r.data && r.data.success) fr = r.data.frames;
+        } catch {
+        }
+      }
+    }
+    const mine = (f) => {
+      const sc = ctx.getScript(f.scriptId);
+      return !!sc && sc.url === target.url && sc.source === target.source;
+    };
+    const out = [...fr.filter(mine), ...fr.filter((f) => !mine(f))];
+    const ds = target.scriptId ? ctx.getScript(target.scriptId) : void 0;
+    if (ds && typeof ds.executionContextId === "number") out.push({ index: -1, pauseId: -1, callFrameId: "", functionName: "", scriptId: ds.scriptId, scriptUrl: ds.url, location: { lineNumber: 0, columnNumber: 0 }, scopeTypes: [], contextId: ds.executionContextId });
+    return out;
+  }
+  async function resolvesTo(f, ref, target, ast, start, end) {
+    const g2 = await evalInFrame(f, ref);
+    const loc = g2.success ? g2.functionLocation : void 0;
+    const lsc = loc ? ctx.getScript(loc.scriptId) : void 0;
+    if (!loc || !lsc || typeof lsc.source !== "string" || lsc.url !== target.url || lsc.source !== target.source) return false;
+    const sl = lsc.startLine ?? 0;
+    const o = offsetIn(lsc.scriptId + ":" + lsc.source.length, lsc.source, { lineNumber: loc.lineNumber - sl, columnNumber: loc.lineNumber === sl ? loc.columnNumber - (lsc.startColumn ?? 0) : loc.columnNumber });
+    return o >= 0 && offsetDirectlyIn(ast, start, end, o);
+  }
+  function placeLabel(f) {
+    return typeof f.contextId === "number" ? "全局" : "帧 #" + f.index + " " + (f.functionName || "(匿名函数)");
+  }
+  async function tryDecrypt(target, items, value) {
+    const where = await evalPlaces(target);
+    let ast;
+    try {
+      ast = parseCode(target.source);
+    } catch {
+      return items.map((it) => ({ label: it.label, ref: null, reason: "脚本解析失败" }));
+    }
+    const out = [];
+    for (const it of items) {
+      const ref = outsideRefFor(ast, target.source, it.start, it.end);
+      if (!ref) {
+        out.push({ label: it.label, ref: null, reason: "从函数外面取不到它（比如是直接写在调用参数里的对象的方法）" });
+        continue;
+      }
+      let res = null;
+      for (const f of where) {
+        if (!await resolvesTo(f, ref, target, ast, it.start, it.end)) continue;
+        const r = await readJson(f, "(" + ref + ")(" + JSON.stringify(value) + ")");
+        res = "json" in r ? { label: it.label, ref, out: r.json, where: placeLabel(f) } : { label: it.label, ref, reason: r.reason, where: placeLabel(f) };
+        break;
+      }
+      out.push(res ?? { label: it.label, ref, reason: paused ? "暂停的各帧里都取不到这个函数" : "全局取不到这个函数：它在闭包里，在这个脚本里下断点、停下后再试" });
+    }
+    return out;
+  }
   async function checkHashVectors(target, items) {
     const same = (sc) => !!sc && typeof sc.source === "string" && sc.url === target.url && sc.source === target.source;
     let fr = [];
@@ -5082,17 +5279,20 @@ function initManualPanel(ctx) {
     }
     return out;
   }
-  async function exportProbe(target, start, end, reads) {
-    if (!paused) return null;
-    let fr = frames;
-    if (fr.length === 0) {
-      try {
-        const r = await request({ type: "manual-capture-get-frames" }, "manual-capture-frames-response");
-        if (r && r.data && r.data.success) fr = r.data.frames;
-      } catch {
+  async function exportProbe(target, start, end, reads, known) {
+    if (!paused && !known) return null;
+    let fr = [];
+    if (paused) {
+      fr = frames;
+      if (fr.length === 0) {
+        try {
+          const r = await request({ type: "manual-capture-get-frames" }, "manual-capture-frames-response");
+          if (r && r.data && r.data.success) fr = r.data.frames;
+        } catch {
+        }
       }
     }
-    if (!paused || fr.length === 0) return null;
+    if (!known && (!paused || fr.length === 0)) return null;
     const out = { frame: null, args: null, values: {}, expected: null };
     const same = (sc) => !!sc && typeof sc.source === "string" && sc.url === target.url && sc.source === target.source;
     const doc = fr.map((f2) => ctx.getScript(f2.scriptId)).find(same);
@@ -5110,15 +5310,34 @@ function initManualPanel(ctx) {
       const o = offsetIn(sc.scriptId + ":" + sc.source.length, sc.source, scriptPos(f2, sc));
       return o >= 0 && offsetDirectlyIn(ast, fn.start, fn.end, o);
     }) : void 0;
+    let scope = own;
+    const outside = fn ? outsideRefFor(ast, target.source, fn.start, fn.end) : null;
+    if (!scope && known && fn && outside) {
+      for (const f2 of await evalPlaces(target)) if (await resolvesTo(f2, outside, target, ast, fn.start, fn.end)) {
+        scope = f2;
+        break;
+      }
+    }
     for (const r of reads) {
-      if (r.kind === "closure" && !own) {
+      if (r.kind === "closure" && !scope) {
         out.values[r.name] = { reason: "调用栈里没有这个函数，读不到它外层的变量" };
         continue;
       }
-      out.values[r.name] = await readJson(own ?? fr[0], r.name);
+      const rf = scope ?? fr[0];
+      if (!rf) {
+        out.values[r.name] = { reason: "没有暂停，也取不到这个函数" };
+        continue;
+      }
+      out.values[r.name] = await readJson(rf, r.name);
     }
     if (!fn) {
       out.argsError = "原文里找不到这个函数";
+      return out;
+    }
+    if (!own && known && scope) {
+      out.frame = placeLabel(scope) + "（按 " + outside + " 取到这个函数）";
+      out.args = known.args;
+      out.expected = known.expected;
       return out;
     }
     if (!own) {
@@ -5367,6 +5586,28 @@ function initManualPanel(ctx) {
     evaluateSelection,
     exportProbe,
     checkHashVectors,
+    tryDecrypt,
+    responseBody: async (requestId, url) => {
+      const r = await request({ type: "network-response-body", requestId }, "network-response-body-response");
+      const d = r && r.data;
+      if (d && d.success) return { body: String(d.body ?? ""), base64Encoded: !!d.base64Encoded, truncated: !!d.truncated };
+      if (paused) {
+        let fr = frames;
+        if (fr.length === 0) {
+          try {
+            const q = await request({ type: "manual-capture-get-frames" }, "manual-capture-frames-response");
+            if (q && q.data && q.data.success) fr = q.data.frames;
+          } catch {
+          }
+        }
+        for (const f of fr.slice(0, 16)) {
+          const e = await evalInFrame(f, "(this instanceof XMLHttpRequest && this.responseURL === " + JSON.stringify(url) + ") ? this.responseText : null", true);
+          const v = e.success ? e.result : void 0;
+          if (v && v.type === "string") return { body: v.full ? JSON.parse(v.full) : String(v.value), base64Encoded: false, truncated: !!(v.truncated && !v.full), via: "浏览器还没交出（XHR 的处理函数没执行完），从暂停的帧 #" + f.index + " 的 XHR 读的" };
+        }
+      }
+      return { error: d && d.error || "后台没有返回结果" };
+    },
     fullObject: async (objectId, pauseId) => {
       const r = await request({ type: "manual-capture-full-object", objectId, pauseId }, "manual-capture-full-object-response");
       const d = r && r.data;
@@ -8341,6 +8582,211 @@ async function showFieldProvenance(r, f, out) {
   if (found.length > 40) lines.push(provLine("info", "……共 " + found.length + " 处，只列前 40 处"));
   out.replaceChildren(...lines);
 }
+let respSeq = 0;
+function liveScriptId(sc) {
+  const live = [...discoveredScripts.values()].find((d) => !retiredScriptIds.has(d.scriptId) && d.url === sc.url && d.source === sc.source);
+  return live?.scriptId ?? sc.scriptId;
+}
+async function decryptInSandbox(sc, o, rStart, value) {
+  if (typeof sc.recovered !== "string") {
+    try {
+      await refreshRestoredView(sc);
+    } catch {
+    }
+  }
+  const pm = restoredPosOf.get(sc);
+  if (typeof sc.recovered !== "string" || !pm) return { reason: "没有还原视图" };
+  const rs = rStart ?? mapRange(pm, "input-to-gen", o.start, o.start + 1, sc.recovered)?.start;
+  if (rs === void 0) return { reason: "在还原后代码里找不到这个函数" };
+  const plan = planFunctionExport(sc.recovered, rs + 1);
+  if (!plan.ok) return { reason: plan.message };
+  const args = JSON.stringify([value]);
+  const { values } = await exportValuesFor(sc, plan, { args, expected: "null" });
+  const missing = missingExternals(plan, values).map((x) => x.name);
+  const res = await callSandbox("export-run", { code: buildExportCheck(plan, values, [args]) });
+  const r0 = Array.isArray(res) ? res[0] : null;
+  if (!r0) return { reason: "沙箱没有返回结果" };
+  if (!r0.ok) return { reason: "沙箱里报错：" + String(r0.error).slice(0, 120) + (missing.length ? "（缺 " + missing.join("、") + "）" : "") };
+  return { out: r0.value ?? "undefined" };
+}
+function renderResponseSection(r) {
+  const box = document.createElement("div");
+  box.className = "req-resp";
+  const title = document.createElement("div");
+  title.className = "req-hint";
+  title.textContent = "返回内容";
+  const out = document.createElement("div");
+  out.className = "req-prov";
+  box.append(title, out);
+  void showResponse(r, out);
+  return box;
+}
+async function showResponse(r, out) {
+  const seq = ++respSeq;
+  if (!manualPanel) {
+    out.replaceChildren(provLine("warn", "没有连接调试器"));
+    return;
+  }
+  out.replaceChildren(provLine("info", "正在读取返回内容…"));
+  const got = await manualPanel.responseBody(r.requestId, r.url);
+  if (seq !== respSeq) return;
+  if ("error" in got) {
+    out.replaceChildren(provLine("warn", "读不到返回内容：" + got.error.split("\n")[0].slice(0, 160) + "（请求还没完成；XHR 要等处理函数执行完浏览器才交出，停在处理函数里时继续执行后再看；或者浏览器已经丢掉了较早的返回内容）"));
+    return;
+  }
+  const lines = [];
+  const sha = await sha256Hex(got.body);
+  lines.push(provLine("info", [r.status ? "状态 " + r.status : "", r.mimeType || "", (got.base64Encoded ? "二进制 " : "") + got.body.length + " 个字符" + (got.truncated ? "（只取了前 2 MB）" : ""), "SHA-256 " + sha.slice(0, 16) + "…"].filter(Boolean).join(" · ")));
+  if (got.via) lines.push(provLine("info", "返回内容：" + got.via));
+  if (got.base64Encoded) {
+    lines.push(provLine("info", "二进制内容（图片、压缩包、protobuf 等），不在这里解"));
+    out.replaceChildren(...lines);
+    return;
+  }
+  const info = classifyPayload(got.body);
+  const pre = document.createElement("pre");
+  pre.className = "req-body-text";
+  pre.textContent = got.body.length > 1200 ? got.body.slice(0, 1200) + "…" : got.body;
+  lines.push(pre);
+  if (info.encoded.length === 0) {
+    lines.push(provLine("info", info.kind === "json" ? "是普通 JSON，没有看起来加密的字段" : info.kind === "empty" ? "返回内容是空的" : "是普通文本"));
+    out.replaceChildren(...lines);
+    return;
+  }
+  lines.push(provLine("warn", "看起来加密或编码过的部分：" + info.encoded.slice(0, 4).map((e) => e.path + "（" + e.guess + "，" + e.value.length + " 个字符）").join("；")));
+  out.replaceChildren(...lines, provLine("info", "正在找页面里的解密函数…"));
+  const near = [];
+  for (const fr of r.frames) {
+    const at = frameScriptOffset(fr);
+    if (at && !near.includes(at.sc)) near.push(at.sc);
+  }
+  if (activeScript && !near.includes(activeScript)) near.push(activeScript);
+  const others = scripts.filter((s) => !near.includes(s) && s.source.length <= 3e6);
+  const cands = [];
+  for (const sc of [...near.slice(0, 6), ...others]) {
+    const isNear = near.includes(sc);
+    if (isNear && typeof sc.recovered !== "string") {
+      try {
+        await refreshRestoredView(sc);
+      } catch (err) {
+        rtLog("warn", "返回数据解密：生成还原视图失败：" + String(err?.message ?? err));
+      }
+      if (seq !== respSeq) return;
+    }
+    const pm = restoredPosOf.get(sc);
+    const restored = typeof sc.recovered === "string" && !!pm;
+    let ast;
+    try {
+      ast = parseCode(restored ? sc.recovered : sc.source);
+    } catch {
+      continue;
+    }
+    for (const c of decryptCandidates(ast)) {
+      const o = restored ? mapRange(pm, "gen-to-input", c.start, c.end, sc.source) : { start: c.start, end: c.end };
+      if (o) cands.push({ sc, c, o, ...restored ? { rStart: c.start } : {} });
+    }
+    if (cands.length >= 16) break;
+  }
+  if (seq !== respSeq) return;
+  if (cands.length === 0) {
+    out.replaceChildren(...lines, provLine("warn", "在调用栈上的脚本和当前脚本里没找到解密函数（名字像 decrypt / decode，或里面调用了 AES.decrypt 一类的函数）。可以在处理返回内容的地方下断点，看是哪个函数把它变成明文的"));
+    return;
+  }
+  const value = info.encoded[0].value;
+  if (value.length > 512 * 1024) {
+    out.replaceChildren(...lines, provLine("warn", "加密的部分太大（超过 512 KB），不在页面里试"));
+    return;
+  }
+  const tries = [];
+  let hit = null;
+  const byScript = /* @__PURE__ */ new Map();
+  for (const x of cands.slice(0, 16)) byScript.set(x.sc, [...byScript.get(x.sc) ?? [], x]);
+  for (const [sc, list] of byScript) {
+    const res = await manualPanel.tryDecrypt({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, list.map((x) => ({ label: x.c.label, start: x.o.start, end: x.o.end })), value);
+    if (seq !== respSeq) return;
+    for (let i = 0; i < res.length && !hit; i++) {
+      const t = res[i];
+      const x = list[i];
+      let source = "page";
+      if (t.out === void 0 && /副作用/.test(t.reason ?? "")) {
+        const sb = await decryptInSandbox(sc, x.o, x.rStart, value);
+        if (seq !== respSeq) return;
+        if (sb.out !== void 0) {
+          t.out = sb.out;
+          t.where = "沙箱（页面里只读调用被 V8 拒绝，例如用了 atob；读了它用到的页面里的值）";
+          source = "sandbox";
+        } else t.reason = (t.reason ?? "") + "；沙箱里也没解成：" + sb.reason;
+      }
+      if (t.out === void 0) {
+        tries.push(x.c.label + "：" + (t.reason ?? "没做成"));
+        continue;
+      }
+      let v;
+      try {
+        v = JSON.parse(t.out);
+      } catch {
+        v = void 0;
+      }
+      const plain = typeof v === "string" ? v : v !== void 0 ? JSON.stringify(v) : "";
+      const rd = readablePlain(plain, value);
+      if (!rd.readable) {
+        tries.push(x.c.label + "：解出来的不像明文" + (source === "sandbox" ? "（沙箱）" : ""));
+        continue;
+      }
+      hit = { sc, c: x.c, o: x.o, rStart: x.rStart, out: t.out, plain, json: typeof v === "string" ? rd.json : v, where: t.where ?? "", ref: t.ref ?? x.c.label, source };
+    }
+    if (hit) break;
+  }
+  if (!hit) {
+    out.replaceChildren(...lines, provLine("warn", "试了 " + Math.min(cands.length, 16) + " 个候选，都没解出明文：" + tries.slice(0, 6).join("；")));
+    return;
+  }
+  const h = hit;
+  lines.push(provLine("ok", h.source === "page" ? "明文（页面里用 " + h.ref + " 解 " + info.encoded[0].path + " 得到，" + h.where + "；" + shortUrl(h.sc.url) + " · " + h.c.why + "）：" : "明文（在沙箱里用导出的 " + h.ref + " 解 " + info.encoded[0].path + " 得到：页面里只读调用被 V8 拒绝，例如用了 atob；它用到的页面里的值已读取。" + shortUrl(h.sc.url) + " · " + h.c.why + "）："));
+  const plainPre = document.createElement("pre");
+  plainPre.className = "req-body-text plain";
+  const shown = h.json !== void 0 ? JSON.stringify(h.json, null, 2) : h.plain;
+  plainPre.textContent = shown.length > 4e3 ? shown.slice(0, 4e3) + "…" : shown;
+  lines.push(plainPre);
+  let paired = null;
+  for (const snap of pauseSnaps) {
+    const sc = scripts.find((x) => x.url === snap.url);
+    for (const v of snap.values) {
+      const same = v.fields && h.json && typeof h.json === "object" && !Array.isArray(h.json) ? Object.keys(v.fields).length >= 2 && Object.entries(v.fields).every(([k, x]) => String(h.json[k]) === x) : !v.truncated && v.value === h.plain;
+      if (!same) continue;
+      const ln = sc && v.declStart >= 0 ? sc.source.slice(0, v.declStart).split("\n").length : 0;
+      lines.push(provLine("ok", "断点时变量 " + v.name + "（" + shortUrl(snap.url) + (ln ? " 第 " + ln + " 行声明" : "") + "）的值就是这段明文" + (h.source === "sandbox" ? "：沙箱解出的与页面一致" : "")));
+      if (!paired && !v.fields) paired = "断点时变量 " + v.name;
+    }
+  }
+  const btn = document.createElement("button");
+  btn.className = "btn btn-sm";
+  btn.textContent = "导出解密函数";
+  btn.title = "导出 " + h.ref + " 和它依赖的代码；用这次的返回内容和页面解出的明文核对";
+  btn.addEventListener("click", () => {
+    void (async () => {
+      if (typeof h.sc.recovered !== "string") {
+        setStatus("正在生成 " + shortUrl(h.sc.url) + " 的还原视图…");
+        try {
+          await refreshRestoredView(h.sc);
+        } catch (err) {
+          setStatus("生成还原视图失败：" + String(err?.message ?? err));
+          return;
+        }
+      }
+      const pm = restoredPosOf.get(h.sc);
+      const rs = h.rStart ?? (pm && typeof h.sc.recovered === "string" ? mapRange(pm, "input-to-gen", h.o.start, h.o.start + 1, h.sc.recovered)?.start : void 0);
+      if (rs === void 0 || typeof h.sc.recovered !== "string") {
+        setStatus("在还原后代码里找不到这个函数");
+        return;
+      }
+      void exportFunctionAt(h.sc, rs + 1, { args: JSON.stringify([value]), expected: h.out, source: h.source === "page" ? "page" : paired ? "pause" : "sandbox", ...paired ? { note: paired } : {} });
+    })();
+  });
+  lines.push(btn);
+  if (tries.length) lines.push(provLine("info", "其他候选：" + tries.slice(0, 6).join("；")));
+  out.replaceChildren(...lines);
+}
 function renderRequestDetail(r) {
   if (!reqDetailEl) return;
   const kids = [];
@@ -8349,6 +8795,7 @@ function renderRequestDetail(r) {
   head.textContent = r.method + (reqTypeLabel(r.type) ? "（" + reqTypeLabel(r.type) + "）" : "") + " " + r.url;
   kids.push(head);
   kids.push(renderRequestFields(r));
+  kids.push(renderResponseSection(r));
   if (r.frames.length === 0) {
     kids.push(reqEmpty("没有调用栈：不是页面脚本发出的，或调试器连接之前就发出了"));
     reqDetailEl.replaceChildren(...kids);
@@ -9372,16 +9819,7 @@ document.getElementById("export-download").addEventListener("click", () => {
 function describeExternal(x) {
   return x.uses.length && x.uses[0] !== x.name ? x.name + "（" + x.uses.join("、") + "）" : x.name;
 }
-async function exportFunctionAt(sc, offset) {
-  const seq = ++exportSeq;
-  const code = sc.recovered;
-  const plan = planFunctionExport(code, offset);
-  if (!plan.ok) {
-    showExport("导出函数", [{ kind: "bad", text: plan.message }], null);
-    return;
-  }
-  const title = "导出 " + plan.target.label;
-  showExport(title, [{ kind: "info", text: "正在切出代码、读取断点时的值…" }], null);
+async function exportValuesFor(sc, plan, known) {
   const pm = restoredPosOf.get(sc);
   const fnR = pm ? mapRange(pm, "gen-to-input", plan.target.start, plan.target.end, sc.source) : null;
   const origOf = (x) => {
@@ -9391,8 +9829,7 @@ async function exportFunctionAt(sc, offset) {
     return m ? m[0] : x.name;
   };
   const reads = plan.externals.map((x) => ({ x, orig: origOf(x) }));
-  const probe = fnR && manualPanel ? await manualPanel.exportProbe({ url: sc.url, source: sc.source }, fnR.start, fnR.end, reads.map((r) => ({ name: r.orig, kind: r.x.kind }))) : null;
-  if (seq !== exportSeq) return;
+  const probe = fnR && manualPanel ? await manualPanel.exportProbe({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, fnR.start, fnR.end, reads.map((r) => ({ name: r.orig, kind: r.x.kind })), known) : null;
   const values = {};
   const reasons = /* @__PURE__ */ new Map();
   for (const r of reads) {
@@ -9400,6 +9837,20 @@ async function exportFunctionAt(sc, offset) {
     if (v && "json" in v) values[r.x.name] = v.json;
     else if (v) reasons.set(r.x.name, v.reason);
   }
+  return { fnR, probe, values, reasons };
+}
+async function exportFunctionAt(sc, offset, known) {
+  const seq = ++exportSeq;
+  const code = sc.recovered;
+  const plan = planFunctionExport(code, offset);
+  if (!plan.ok) {
+    showExport("导出函数", [{ kind: "bad", text: plan.message }], null);
+    return;
+  }
+  const title = "导出 " + plan.target.label;
+  showExport(title, [{ kind: "info", text: "正在切出代码、读取断点时的值…" }], null);
+  const { fnR, probe, values, reasons } = await exportValuesFor(sc, plan, known);
+  if (seq !== exportSeq) return;
   const cases = probe && probe.args !== null ? [{ args: probe.args, ...probe.expected !== null ? { expected: probe.expected } : {} }] : [];
   const line = fnR ? sc.source.slice(0, fnR.start).split("\n").length : 0;
   const text = buildExportFile(plan, values, cases, sc.url + (line ? " 第 " + line + " 行" : ""));
@@ -9424,6 +9875,8 @@ async function exportFunctionAt(sc, offset) {
       const r0 = Array.isArray(res) ? res[0] : null;
       if (!r0) lines.push({ kind: "bad", text: "沙箱没有返回结果" });
       else if (!r0.ok) lines.push({ kind: "bad", text: "❌ 导出的代码在沙箱里报错：" + String(r0.error).slice(0, 200) + (missing.length ? "（缺的页面环境见上）" : "") });
+      else if ((r0.value ?? "undefined") === probe.expected && known?.source === "sandbox") lines.push({ kind: "warn", text: "这组输入输出是沙箱算的（页面里只读调用解密函数被 V8 拒绝，例如用了 atob），不是页面算的：这里只说明导出的文件能单独算出同样的结果。在处理返回的地方下断点，断点时的变量与这段明文一致时，才算与页面核对过" });
+      else if ((r0.value ?? "undefined") === probe.expected && known?.source === "pause") lines.push({ kind: "ok", text: "✅ 核对通过：" + (known.note ?? "断点时的变量") + "（页面算出的明文）与导出的代码在沙箱里算出的结果一致" });
       else if ((r0.value ?? "undefined") === probe.expected) lines.push({ kind: "ok", text: "✅ 核对通过：" + (probe.frame ?? "") + " 这次调用的输入，导出的代码在沙箱里算出的结果与页面一致" });
       else lines.push({ kind: "bad", text: "❌ 结果不一致：页面 " + probe.expected.slice(0, 120) + "，导出的代码 " + String(r0.value).slice(0, 120) });
     } catch (e) {
@@ -9468,7 +9921,7 @@ function connectPort() {
     if (msg.type === "debugger-event") {
       handleDebuggerEvent(msg);
     } else if (msg.type === "pong") ;
-    else if (typeof msg.type === "string" && msg.type.startsWith("manual-capture-") && msg.type.endsWith("-response")) {
+    else if (typeof msg.type === "string" && (msg.type.startsWith("manual-capture-") || msg.type.startsWith("network-")) && msg.type.endsWith("-response")) {
       manualPanel?.handleResponse(msg);
     }
   });
@@ -9543,6 +9996,14 @@ function handleDebuggerEvent(msg) {
     }
     case "network-request": {
       onNetworkRequest(ev.request);
+      break;
+    }
+    case "network-response": {
+      const r = requests.find((x) => x.requestId === ev.requestId);
+      if (r) {
+        r.status = ev.status;
+        r.mimeType = ev.mimeType;
+      }
       break;
     }
     case "page-reset": {

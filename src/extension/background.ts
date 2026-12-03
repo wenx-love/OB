@@ -277,6 +277,20 @@ async function handlePanelCommand(
         break;
       }
 
+      // 2026-12-03 路线第 8 项：一个请求的返回内容（页面已经收到的；浏览器只留最近的一部分，太早的可能取不到）。超过 2 MB 截断
+      case 'network-response-body': {
+        let data: { success: boolean; body?: string; base64Encoded?: boolean; truncated?: boolean; error?: string };
+        try {
+          const r: any = await cdp.sendCommand(msg.tabId, 'Network.getResponseBody', { requestId: msg.requestId });
+          const body = String(r?.body ?? '');
+          data = { success: true, body: body.slice(0, 2_000_000), base64Encoded: !!r?.base64Encoded, ...(body.length > 2_000_000 ? { truncated: true } : {}) };
+        } catch (e: any) {
+          data = { success: false, error: String(e?.message ?? e) };
+        }
+        port.postMessage({ type: 'network-response-body-response', ok: true, data });
+        break;
+      }
+
       // 2026-12-02 用户：点开行尾黄色的值，对象也要完整（按断点时读到的对象句柄取完整写法，只在同一次暂停里有效）
       case 'manual-capture-full-object': {
         const mc = manualCaptures.get(msg.tabId);

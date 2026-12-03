@@ -212,6 +212,12 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     emit(tabId, { type: 'debugger-event', event: { kind: 'resumed' } });
   } else if (method === 'Debugger.globalObjectCleared' || method === 'Runtime.executionContextsCleared') {
     pageResetEvent(tabId);
+  } else if (method === 'Network.responseReceived') {
+    // 2026-12-03 路线第 8 项：返回的状态码与类型（只给页面脚本发出的那几类）
+    const p = params as any;
+    if (p && p.response && /^(XHR|Fetch|Script|Ping|EventSource|Other)$/.test(String(p.type))) {
+      emit(tabId, { type: 'debugger-event', event: { kind: 'network-response', requestId: String(p.requestId), status: Number(p.response.status) || 0, mimeType: String(p.response.mimeType || '') } });
+    }
   } else if (method === 'Network.requestWillBeSent') {
     const req = networkRequestOf(params as any);
     if (req) emit(tabId, { type: 'debugger-event', event: { kind: 'network-request', request: req } });

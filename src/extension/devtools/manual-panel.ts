@@ -20,6 +20,7 @@ import { routeReport, decideRoute, decides } from '../../core/branch-route.js';
 import { planSelectionEval, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
 import { pageFunctionAt, offsetDirectlyIn, pageJsonExpression } from '../../core/function-export.js';
 import { standardVectorMatch } from '../../core/crypto-detect.js';
+import { outsideRefFor } from '../../core/response-decode.js';
 import type { CryptoVectorResult } from '../../core/restored-view.js';
 import type { DecoderCapture, RuntimeValue } from '../debugger/capture-types.js';
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo } from '../debugger/manual-capture.js';
@@ -106,13 +107,30 @@ export interface ManualPanel {
    * 2026-12-02 路线第 4 项：导出函数时，在暂停帧里读这次调用的输入、外部名字的值（只收纯数据），再用同样的输入在页面里只读调用它，
    * 得到页面算出的结果。[start, end) 是函数在原文里的范围（右栏对回来的）；reads 用原名，closure 只在这个函数自己的帧里读。没有暂停时返回 null
    */
-  exportProbe(target: { url: string; source: string }, start: number, end: number, reads: Array<{ name: string; kind: 'closure' | 'global' }>): Promise<ExportProbe | null>;
+  exportProbe(target: { url: string; source: string; scriptId?: string }, start: number, end: number, reads: Array<{ name: string; kind: 'closure' | 'global' }>, known?: { args: string; expected: string }): Promise<ExportProbe | null>;
   /**
    * 2026-12-02 路线第 3 项：名字像标准摘要的函数（与 CryptoJS 的摘要）用 "abc" 在页面里只读调用一次，与标准结果比。
    * 暂停时先在这个脚本的帧里调用，再在脚本所在的执行上下文里（只有全局读得到的函数）；按名字取到的必须是同一个函数（看定义位置）。
    * 这次没法调用的（闭包里的函数又没有暂停）reason 为 'pending'，面板下次再试
    */
   checkHashVectors(target: { url: string; source: string; scriptId?: string }, items: HashVectorItem[]): Promise<CryptoVectorResult[]>;
+  /** 2026-12-03 路线第 8 项：一个请求的返回内容（Network.getResponseBody）；取不到时给原因 */
+  responseBody(requestId: string, url: string): Promise<{ body: string; base64Encoded: boolean; truncated: boolean; via?: string } | { error: string }>;
+  /**
+   * 2026-12-03 路线第 8 项：用页面里的解密函数只读地解一次 value。[start, end) 为函数在原文里的范围；
+   * 暂停时先在各帧里找，再在脚本所在的执行上下文里找；按 outsideRefFor 的写法取到的必须是这个函数（看定义位置）
+   */
+  tryDecrypt(target: { url: string; source: string; scriptId?: string }, items: Array<{ label: string; start: number; end: number }>, value: string): Promise<DecryptTry[]>;
+}
+
+/** 在页面里试解密的结果：out 为结果的 JSON 文本 */
+export interface DecryptTry {
+  label: string;
+  ref: string | null;
+  out?: string;
+  reason?: string;
+  /** 在哪里调用的（帧或全局） */
+  where?: string;
 }
 
 /** 要核对的摘要函数：at、fn 为原文位置；name 为原文里的名字（CryptoJS 用 expression） */
@@ -175,6 +193,8 @@ function noopPanel(): ManualPanel {
     fullObject: async () => null,
     exportProbe: async () => null,
     checkHashVectors: async () => [],
+    responseBody: async () => ({ error: '没有连接调试器' }),
+    tryDecrypt: async () => [],
   };
 }
 
@@ -1399,6 +1419,57 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return { json: v.full ? (JSON.parse(v.full) as string) : String(v.value) };
   }
 
+  /** 可以求值的地方：暂停时的各帧（这个脚本的在前），再加脚本所在的执行上下文 */
+  async function evalPlaces(target: { url: string; source: string; scriptId?: string }): Promise<ManualFrameInfo[]> {
+    let fr: ManualFrameInfo[] = [];
+    if (paused) {
+      fr = frames;
+      if (fr.length === 0) {
+        try { const r = await request({ type: 'manual-capture-get-frames' }, 'manual-capture-frames-response'); if (r && r.data && r.data.success) fr = r.data.frames as ManualFrameInfo[]; } catch { /* 读不到调用栈 */ }
+      }
+    }
+    const mine = (f: ManualFrameInfo) => { const sc = ctx.getScript(f.scriptId); return !!sc && sc.url === target.url && sc.source === target.source; };
+    const out = [...fr.filter(mine), ...fr.filter((f) => !mine(f))];
+    const ds = target.scriptId ? ctx.getScript(target.scriptId) : undefined;
+    if (ds && typeof ds.executionContextId === 'number') out.push({ index: -1, pauseId: -1, callFrameId: '', functionName: '', scriptId: ds.scriptId, scriptUrl: ds.url, location: { lineNumber: 0, columnNumber: 0 }, scopeTypes: [], contextId: ds.executionContextId } as GlobalFrame);
+    return out;
+  }
+
+  /** 在 f 里按 ref 取到的函数，定义位置在原文 [start, end) 这个函数里（不在它嵌套的函数里） */
+  async function resolvesTo(f: ManualFrameInfo, ref: string, target: { url: string; source: string }, ast: ReturnType<typeof parseCode>, start: number, end: number): Promise<boolean> {
+    const g = await evalInFrame(f, ref);
+    const loc = g.success ? g.functionLocation : undefined;
+    const lsc = loc ? ctx.getScript(loc.scriptId) : undefined;
+    if (!loc || !lsc || typeof lsc.source !== 'string' || lsc.url !== target.url || lsc.source !== target.source) return false;
+    const sl = lsc.startLine ?? 0;
+    const o = offsetIn(lsc.scriptId + ':' + lsc.source.length, lsc.source, { lineNumber: loc.lineNumber - sl, columnNumber: loc.lineNumber === sl ? loc.columnNumber - (lsc.startColumn ?? 0) : loc.columnNumber });
+    return o >= 0 && offsetDirectlyIn(ast, start, end, o);
+  }
+
+  function placeLabel(f: ManualFrameInfo): string {
+    return typeof (f as GlobalFrame).contextId === 'number' ? '全局' : '帧 #' + f.index + ' ' + (f.functionName || '(匿名函数)');
+  }
+
+  async function tryDecrypt(target: { url: string; source: string; scriptId?: string }, items: Array<{ label: string; start: number; end: number }>, value: string): Promise<DecryptTry[]> {
+    const where = await evalPlaces(target);
+    let ast: ReturnType<typeof parseCode>;
+    try { ast = parseCode(target.source); } catch { return items.map((it) => ({ label: it.label, ref: null, reason: '脚本解析失败' })); }
+    const out: DecryptTry[] = [];
+    for (const it of items) {
+      const ref = outsideRefFor(ast, target.source, it.start, it.end);
+      if (!ref) { out.push({ label: it.label, ref: null, reason: '从函数外面取不到它（比如是直接写在调用参数里的对象的方法）' }); continue; }
+      let res: DecryptTry | null = null;
+      for (const f of where) {
+        if (!(await resolvesTo(f, ref, target, ast, it.start, it.end))) continue;
+        const r = await readJson(f, '(' + ref + ')(' + JSON.stringify(value) + ')');
+        res = 'json' in r ? { label: it.label, ref, out: r.json, where: placeLabel(f) } : { label: it.label, ref, reason: r.reason, where: placeLabel(f) };
+        break;
+      }
+      out.push(res ?? { label: it.label, ref, reason: paused ? '暂停的各帧里都取不到这个函数' : '全局取不到这个函数：它在闭包里，在这个脚本里下断点、停下后再试' });
+    }
+    return out;
+  }
+
   async function checkHashVectors(target: { url: string; source: string; scriptId?: string }, items: HashVectorItem[]): Promise<CryptoVectorResult[]> {
     const same = (sc: DiscoveredScript | undefined): sc is DiscoveredScript => !!sc && typeof sc.source === 'string' && sc.url === target.url && sc.source === target.source;
     let fr: ManualFrameInfo[] = [];
@@ -1451,16 +1522,19 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return out;
   }
 
-  async function exportProbe(target: { url: string; source: string }, start: number, end: number, reads: Array<{ name: string; kind: 'closure' | 'global' }>): Promise<ExportProbe | null> {
-    if (!paused) return null;
-    let fr = frames;
-    if (fr.length === 0) {
-      try {
-        const r = await request({ type: 'manual-capture-get-frames' }, 'manual-capture-frames-response');
-        if (r && r.data && r.data.success) fr = r.data.frames as ManualFrameInfo[];
-      } catch { /* 读不到调用栈 */ }
+  async function exportProbe(target: { url: string; source: string; scriptId?: string }, start: number, end: number, reads: Array<{ name: string; kind: 'closure' | 'global' }>, known?: { args: string; expected: string }): Promise<ExportProbe | null> {
+    if (!paused && !known) return null;
+    let fr: ManualFrameInfo[] = [];
+    if (paused) {
+      fr = frames;
+      if (fr.length === 0) {
+        try {
+          const r = await request({ type: 'manual-capture-get-frames' }, 'manual-capture-frames-response');
+          if (r && r.data && r.data.success) fr = r.data.frames as ManualFrameInfo[];
+        } catch { /* 读不到调用栈 */ }
+      }
     }
-    if (!paused || fr.length === 0) return null;
+    if (!known && (!paused || fr.length === 0)) return null;
     const out: ExportProbe = { frame: null, args: null, values: {}, expected: null };
     const same = (sc: DiscoveredScript | undefined): sc is DiscoveredScript => !!sc && typeof sc.source === 'string' && sc.url === target.url && sc.source === target.source;
     const doc = fr.map((f) => ctx.getScript(f.scriptId)).find(same);
@@ -1474,11 +1548,26 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       const o = offsetIn(sc.scriptId + ':' + sc.source!.length, sc.source!, scriptPos(f, sc));
       return o >= 0 && offsetDirectlyIn(ast, fn.start, fn.end, o);
     }) : undefined;
+    // 2026-12-03 路线第 8 项：已知一组输入输出（返回内容与页面解出的明文）时，没有这个函数自己的帧也行：
+    // 在「从外面按名字取到的就是这个函数」的地方读外层变量与全局（取到的是同一个函数，读到的名字多半就是它用的；不是的话沙箱核对会不一致）
+    let scope: ManualFrameInfo | undefined = own;
+    const outside = fn ? outsideRefFor(ast, target.source, fn.start, fn.end) : null;
+    if (!scope && known && fn && outside) {
+      for (const f of await evalPlaces(target)) if (await resolvesTo(f, outside, target, ast, fn.start, fn.end)) { scope = f; break; }
+    }
     for (const r of reads) {
-      if (r.kind === 'closure' && !own) { out.values[r.name] = { reason: '调用栈里没有这个函数，读不到它外层的变量' }; continue; }
-      out.values[r.name] = await readJson(own ?? fr[0], r.name);
+      if (r.kind === 'closure' && !scope) { out.values[r.name] = { reason: '调用栈里没有这个函数，读不到它外层的变量' }; continue; }
+      const rf = scope ?? fr[0];
+      if (!rf) { out.values[r.name] = { reason: '没有暂停，也取不到这个函数' }; continue; }
+      out.values[r.name] = await readJson(rf, r.name);
     }
     if (!fn) { out.argsError = '原文里找不到这个函数'; return out; }
+    if (!own && known && scope) {
+      out.frame = placeLabel(scope) + '（按 ' + outside + ' 取到这个函数）';
+      out.args = known.args;
+      out.expected = known.expected;
+      return out;
+    }
     if (!own) { out.argsError = '调用栈里没有这个函数：在它里面下断点，停下后再导出'; return out; }
     out.frame = '帧 #' + own.index + ' ' + (own.functionName || '(匿名函数)');
     if (!fn.argsExpr) { out.argsError = '箭头函数的参数不是简单的名字，读不了这次调用的输入'; return out; }
@@ -1725,6 +1814,26 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     evaluateSelection,
     exportProbe,
     checkHashVectors,
+    tryDecrypt,
+    responseBody: async (requestId: string, url: string) => {
+      const r = await request({ type: 'network-response-body', requestId }, 'network-response-body-response');
+      const d = r && r.data;
+      if (d && d.success) return { body: String(d.body ?? ''), base64Encoded: !!d.base64Encoded, truncated: !!d.truncated };
+      // 2026-12-03 实测：XHR 的返回内容要等 onload 等处理函数执行完，浏览器才交给调试器；停在这些处理函数里时取不到。
+      // 这时调用栈上通常有一帧的 this 就是这个 XHR：只读地读它的 responseText（responseURL 要和这个请求一致）
+      if (paused) {
+        let fr = frames;
+        if (fr.length === 0) {
+          try { const q = await request({ type: 'manual-capture-get-frames' }, 'manual-capture-frames-response'); if (q && q.data && q.data.success) fr = q.data.frames as ManualFrameInfo[]; } catch { /* 读不到调用栈 */ }
+        }
+        for (const f of fr.slice(0, 16)) {
+          const e = await evalInFrame(f, '(this instanceof XMLHttpRequest && this.responseURL === ' + JSON.stringify(url) + ') ? this.responseText : null', true);
+          const v = e.success ? e.result : undefined;
+          if (v && v.type === 'string') return { body: v.full ? (JSON.parse(v.full) as string) : String(v.value), base64Encoded: false, truncated: !!(v.truncated && !v.full), via: '浏览器还没交出（XHR 的处理函数没执行完），从暂停的帧 #' + f.index + ' 的 XHR 读的' };
+        }
+      }
+      return { error: (d && d.error) || '后台没有返回结果' };
+    },
     fullObject: async (objectId: string, pauseId: number): Promise<string | null> => {
       const r = await request({ type: 'manual-capture-full-object', objectId, pauseId }, 'manual-capture-full-object-response');
       const d = r && r.data;

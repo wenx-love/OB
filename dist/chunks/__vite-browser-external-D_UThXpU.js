@@ -47026,18 +47026,18 @@ const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Obje
 }, Symbol.toStringTag, { value: "Module" }));
 export {
   attachEvalAnnotations as $,
-  pausedFunctionRange as A,
-  resolvePauseBindings as B,
-  informative as C,
-  structuralNamesAt as D,
-  listEvalDecoderCalls as E,
-  extractWireFields as F,
-  requestLabel as G,
-  matchPauseValues as H,
-  validateCaptures as I,
-  lineStartOffsets as J,
-  planSemanticNames as K,
-  guessByShape as L,
+  standardVectorMatch as A,
+  pausedFunctionRange as B,
+  resolvePauseBindings as C,
+  informative as D,
+  structuralNamesAt as E,
+  listEvalDecoderCalls as F,
+  extractWireFields as G,
+  requestLabel as H,
+  matchPauseValues as I,
+  validateCaptures as J,
+  lineStartOffsets as K,
+  planSemanticNames as L,
   MAX_HELPER_DEPTH as M,
   observedConstantFields as N,
   recordFieldObservations as O,
@@ -47086,5 +47086,5 @@ export {
   wrapperInnerCallOf as w,
   libExports$3 as x,
   generate$1 as y,
-  standardVectorMatch as z
+  guessByShape as z
 };
