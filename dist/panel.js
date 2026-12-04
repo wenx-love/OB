@@ -4419,7 +4419,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-DKBMygML.js",
+          "/assets/decoder-analysis.worker-gXkpHjNZ.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -8950,7 +8950,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-DKBMygML.js",
+        "/assets/decoder-analysis.worker-gXkpHjNZ.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -9384,6 +9384,7 @@ window.addEventListener("message", (e) => {
 let documentIdentity = null;
 let navGate = Promise.resolve();
 let lastNavUrl = null;
+const navPending = [];
 const navLog = [];
 function readDocumentIdentity() {
   return new Promise((resolve) => {
@@ -9468,7 +9469,9 @@ if (chrome.devtools?.network) {
     });
   });
   chrome.devtools.network.onNavigated.addListener((url) => {
+    navPending.push(url);
     navGate = navGate.then(async () => {
+      navPending.shift();
       let now = await readDocumentIdentity();
       for (const ms of [25, 100]) {
         if (now) break;
@@ -9480,7 +9483,8 @@ if (chrome.devtools?.network) {
       const noHash = (u) => u.split("#")[0];
       const hashOnly = lastNavUrl !== null && lastNavUrl !== url && noHash(lastNavUrl) === noHash(url);
       lastNavUrl = url;
-      const same = !!now && !!recorded && now.href === url && now.timeOrigin === recorded.timeOrigin || hashOnly && !!now && (!recorded || now.timeOrigin === recorded.timeOrigin);
+      const hrefReported = !!now && (now.href === url || navPending.includes(now.href));
+      const same = !!now && !!recorded && hrefReported && now.timeOrigin === recorded.timeOrigin || hashOnly && !!now && (!recorded || now.timeOrigin === recorded.timeOrigin);
       navLog.push({ at: Date.now(), url, read: now, recorded, decision: same ? "same-document" : "new-document" });
       if (navLog.length > 20) navLog.shift();
       if (same) {
@@ -9692,14 +9696,24 @@ readableBox?.addEventListener("change", () => {
   if (activeScript && typeof activeScript.recovered === "string") void refreshRestoredView(activeScript).catch((e) => rtLog("warn", "切换可读名字后重算失败：" + String(e?.message ?? e)));
 });
 const viewLog = [];
-async function refreshRestoredView(script, rt) {
+const viewInFlight = /* @__PURE__ */ new Map();
+function refreshRestoredView(script, rt, pool = false) {
+  const p = refreshRestoredViewRun(script, rt, pool);
+  viewInFlight.set(script, p);
+  const done = () => {
+    if (viewInFlight.get(script) === p) viewInFlight.delete(script);
+  };
+  p.then(done, done);
+  return p;
+}
+async function refreshRestoredViewRun(script, rt, pool = false) {
   const seq = ++viewSeq;
   viewSeqOf.set(script, seq);
   const logEntry = { seq, url: script.url, t0: Date.now(), plan: semanticPlanFor(script.url).length };
   viewLog.push(logEntry);
   if (viewLog.length > 60) viewLog.shift();
   try {
-    const r = await refreshRestoredViewInner(script, seq, rt);
+    const r = await refreshRestoredViewInner(script, seq, rt, pool);
     logEntry.t1 = Date.now();
     logEntry.committed = r.committed;
     logEntry.renames = r.view.semanticRenames?.length ?? 0;
@@ -9710,11 +9724,25 @@ async function refreshRestoredView(script, rt) {
     throw e;
   }
 }
-async function refreshRestoredViewInner(script, seq, rt) {
+async function refreshRestoredViewInner(script, seq, rt, pool = false) {
   const runtime = rt ?? await runtimeForView(script);
   const fixedUsed = fixedValuesFor(script);
-  const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, fixedGlobals: fixedGlobalsFor(script), readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url), cryptoVectors: cryptoVectorsFor(script) });
-  if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
+  const params = { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, fixedGlobals: fixedGlobalsFor(script), readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url), cryptoVectors: cryptoVectorsFor(script) };
+  let view;
+  if (pool) {
+    const tPool = performance.now();
+    try {
+      view = await restoreViewInPool(params);
+      rtLog("info", "还原视图已在后台生成：" + shortUrl(script.url) + "（" + Math.round(performance.now() - tPool) + " ms）");
+    } catch (err) {
+      rtLog("info", "还原视图改在沙箱页里生成（" + String(err?.message ?? err) + "）：" + shortUrl(script.url));
+      view = await callSandbox("restore-view", params);
+    }
+  } else view = await callSandbox("restore-view", params);
+  if (viewSeqOf.get(script) !== seq) {
+    if (pool) rtLog("info", "还原视图没有采用（这个脚本又发起了一次生成）：" + shortUrl(script.url));
+    return { view, rt: runtime, committed: false };
+  }
   script.recovered = view.code;
   if (view.posMap) restoredPosOf.set(script, view.posMap);
   if (view.posExtend) restoredExtendOf.set(script, view.posExtend);
@@ -9901,6 +9929,121 @@ reportScopeEl?.addEventListener("change", () => {
   transformListEl.scrollTop = 0;
   applyReportFilter();
 });
+const VIEW_POOL_MAX = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
+const VIEW_POOL_IDLE_MS = 6e4;
+const VIEW_JOB_TIMEOUT_MS = 3e5;
+const viewWorkers = [];
+const viewJobs = [];
+let viewPoolBroken = false;
+let viewReqId = 0;
+function dropViewWorker(vw, why) {
+  const i = viewWorkers.indexOf(vw);
+  if (i >= 0) viewWorkers.splice(i, 1);
+  if (vw.idleTimer !== null) clearTimeout(vw.idleTimer);
+  if (vw.jobTimer !== null) clearTimeout(vw.jobTimer);
+  try {
+    vw.w.terminate();
+  } catch {
+  }
+  const job = vw.job;
+  vw.job = null;
+  if (job) job.reject(new Error(why));
+}
+function pumpViewJobs() {
+  while (viewJobs.length > 0) {
+    let vw = viewWorkers.find((x) => !x.job);
+    if (!vw && viewWorkers.length < VIEW_POOL_MAX) {
+      try {
+        const w = new Worker(new URL(
+          /* @vite-ignore */
+          "/assets/decoder-analysis.worker-gXkpHjNZ.js",
+          import.meta.url
+        ), { type: "module" });
+        const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
+        w.onmessage = (ev) => {
+          const d = ev.data;
+          const job2 = made.job;
+          if (!job2 || d?.id !== made.id) return;
+          made.job = null;
+          if (made.jobTimer !== null) {
+            clearTimeout(made.jobTimer);
+            made.jobTimer = null;
+          }
+          if (d.ok && d.result) job2.resolve(d.result);
+          else job2.reject(new Error(String(d.error ?? "Worker 没有返回结果")));
+          made.idleTimer = window.setTimeout(() => {
+            if (!made.job) dropViewWorker(made, "闲置");
+          }, VIEW_POOL_IDLE_MS);
+          pumpViewJobs();
+        };
+        w.onerror = (e) => {
+          dropViewWorker(made, "Worker 出错：" + String(e?.message ?? "未知错误"));
+          pumpViewJobs();
+        };
+        viewWorkers.push(made);
+        vw = made;
+      } catch {
+        if (viewWorkers.length === 0) viewPoolBroken = true;
+      }
+    }
+    if (viewPoolBroken) {
+      for (const j of viewJobs.splice(0)) j.reject(new Error("还原视图 Worker 不可用"));
+      return;
+    }
+    if (!vw) return;
+    const job = viewJobs.shift();
+    const worker = vw;
+    if (worker.idleTimer !== null) {
+      clearTimeout(worker.idleTimer);
+      worker.idleTimer = null;
+    }
+    worker.job = job;
+    worker.id = ++viewReqId;
+    worker.jobTimer = window.setTimeout(() => {
+      dropViewWorker(worker, "还原视图超时 (" + VIEW_JOB_TIMEOUT_MS / 1e3 + "s)");
+      pumpViewJobs();
+    }, VIEW_JOB_TIMEOUT_MS);
+    try {
+      worker.w.postMessage({ id: worker.id, op: "restore-view", params: job.params });
+    } catch (e) {
+      dropViewWorker(worker, "向 Worker 发送失败：" + String(e?.message ?? e));
+    }
+  }
+}
+function restoreViewInPool(params) {
+  if (viewPoolBroken || typeof Worker === "undefined") return Promise.reject(new Error("还原视图 Worker 不可用"));
+  return new Promise((resolve, reject2) => {
+    viewJobs.push({ params, resolve, reject: reject2 });
+    pumpViewJobs();
+  });
+}
+const viewPrefetchFailed = /* @__PURE__ */ new WeakSet();
+async function ensureRestoredView(sc) {
+  for (let i = 0; i < 4 && typeof sc.recovered !== "string"; i++) {
+    const running = viewInFlight.get(sc);
+    if (running) await running.catch(() => void 0);
+    else await refreshRestoredView(sc, void 0, true);
+  }
+}
+function ensureRestoredViews(list) {
+  for (const sc of [...list].sort((a, b) => b.source.length - a.source.length)) {
+    if (typeof sc.recovered === "string" || viewPrefetchFailed.has(sc)) continue;
+    void ensureRestoredView(sc).catch(() => {
+      viewPrefetchFailed.add(sc);
+    });
+  }
+}
+function prefetchStackViews(r) {
+  const seen = /* @__PURE__ */ new Set();
+  for (const fr of r.frames) {
+    const at = frameScriptOffset(fr);
+    if (at) seen.add(at.sc);
+    if (seen.size >= PROV_SCRIPT_MAX) break;
+  }
+  const todo = [...seen].filter((sc) => typeof sc.recovered !== "string" && !viewPrefetchFailed.has(sc) && !viewInFlight.has(sc));
+  if (todo.length) rtLog("info", "这个请求有加密字段：先在后台生成调用栈上 " + todo.length + " 个脚本的还原视图（点字段时不用再等）");
+  ensureRestoredViews([...seen]);
+}
 function callSandbox(method, params) {
   const ready = sandboxReady ? Promise.resolve() : Promise.race([sandboxReadyP, new Promise((_, rej) => setTimeout(() => rej(new Error("沙箱页 20 秒内没有加载好（请关掉 DevTools 再打开）")), 2e4))]);
   return ready.then(() => new Promise((resolve, reject2) => {
@@ -11393,6 +11536,7 @@ function reqSection(title, tip, count) {
 }
 function renderRequestFields(r) {
   const { secret, plain } = splitSecretFields(wireFieldsOf(r));
+  if (secret.length > 0) prefetchStackViews(r);
   const { box, body } = reqSection("加密字段", "值看起来是页面算出来的字段（摘要、密文、编码、签名、随机串；按形状推测）。点一个看是哪里写的", secret.length);
   const out = document.createElement("div");
   out.className = "req-prov";
@@ -11553,9 +11697,10 @@ async function showFieldProvenance(r, f, out) {
   const prepared = [];
   const prepare = async (sc, scriptId, rawStack, offStack) => {
     if (typeof sc.recovered !== "string") {
-      out.replaceChildren(provLine("info", "正在生成 " + shortUrl(sc.url) + " 的还原视图（混淆的字段名要先解码）…"));
+      const others = [...viewInFlight.keys()].filter((x) => x !== sc).length;
+      out.replaceChildren(provLine("info", "正在生成 " + shortUrl(sc.url) + " 的还原视图（混淆的字段名要先解码" + (others ? "；另外 " + others + " 个脚本的也在同时生成" : "") + "）…"));
       try {
-        await refreshRestoredView(sc);
+        await ensureRestoredView(sc);
       } catch (err) {
         rtLog("warn", "字段溯源：生成还原视图失败：" + String(err?.message ?? err));
       }
@@ -11581,7 +11726,9 @@ async function showFieldProvenance(r, f, out) {
     prepared.push({ sc, scriptId, restored, code, ast, stack, paused, writers, offStack });
     return true;
   };
-  for (const [sc, e] of [...byScript].slice(0, PROV_SCRIPT_MAX)) if (!await prepare(sc, e.scriptId, e.stack, false)) return;
+  const firstScripts = [...byScript].slice(0, PROV_SCRIPT_MAX);
+  ensureRestoredViews(firstScripts.map(([sc]) => sc));
+  for (const [sc, e] of firstScripts) if (!await prepare(sc, e.scriptId, e.stack, false)) return;
   const relate = () => {
     const list = prepared.map((p) => ({ label: shortUrl(p.sc.url) + (p.restored ? " 还原后" : " "), url: p.sc.url, ast: p.ast, stack: p.stack, writers: p.writers }));
     try {
@@ -11605,6 +11752,7 @@ async function showFieldProvenance(r, f, out) {
     const rank = (sc) => byScript.has(sc) ? 0 : res.wanted.length && definesWanted(sc, res.wanted) ? 1 : 2;
     const ranked = withField.map((sc) => ({ sc, r: rank(sc) })).sort((a, b) => a.r - b.r).map((x) => x.sc);
     skipped = Math.max(0, ranked.length - extraLeft);
+    ensureRestoredViews(ranked.slice(0, extraLeft));
     for (const sc of ranked.slice(0, extraLeft)) {
       if (!await more(sc)) return;
       extraLeft--;
@@ -11612,6 +11760,7 @@ async function showFieldProvenance(r, f, out) {
     if (extraLeft < PROV_EXTRA_MAX) res = relate();
     if (!confirmed() && res.wanted.length && extraLeft > 0) {
       const bridges = rest.filter((sc) => !prepared.some((p) => p.sc === sc) && definesWanted(sc, res.wanted)).slice(0, Math.min(2, extraLeft));
+      ensureRestoredViews(bridges);
       for (const sc of bridges) {
         if (!await more(sc)) return;
         extraLeft--;
@@ -11713,6 +11862,81 @@ async function decryptInSandbox(sc, o, rStart, value) {
   if (!r0.ok) return { reason: "沙箱里报错：" + String(r0.error).slice(0, 120) + (missing.length ? "（缺 " + missing.join("、") + "）" : "") };
   return { out: r0.value ?? "undefined" };
 }
+const FORMAT_RESP_KEY = "ob_recover_format_response";
+const formatRespBox = document.getElementById("opt-format-response");
+if (formatRespBox) formatRespBox.checked = localStorage.getItem(FORMAT_RESP_KEY) !== "0";
+function formatResponseOn() {
+  return formatRespBox ? formatRespBox.checked : localStorage.getItem(FORMAT_RESP_KEY) !== "0";
+}
+const bodyBlocks = /* @__PURE__ */ new Set();
+formatRespBox?.addEventListener("change", () => {
+  localStorage.setItem(FORMAT_RESP_KEY, formatRespBox.checked ? "1" : "0");
+  for (const b of [...bodyBlocks]) {
+    if (b.el.isConnected) b.render();
+    else bodyBlocks.delete(b);
+  }
+});
+const BODY_LINES = 12;
+const BODY_LINES_PLAIN = 20;
+const BODY_LINE_CHARS = 2e3;
+const BODY_OPEN_MAX = 2e5;
+function bodyBlock(text, o = {}) {
+  const pre = document.createElement("pre");
+  pre.className = "req-body-text" + (o.plain ? " plain" : "");
+  let open = false;
+  let pretty;
+  const render = () => {
+    let shown = text;
+    if (!o.encoded && formatResponseOn()) {
+      if (pretty === void 0) {
+        pretty = null;
+        const s = text.trim();
+        if (s.startsWith("{") || s.startsWith("[")) {
+          try {
+            pretty = JSON.stringify(JSON.parse(s), null, 2);
+          } catch {
+          }
+        }
+      }
+      if (pretty !== null) shown = pretty;
+    }
+    pre.classList.toggle("open", open);
+    if (open) {
+      pre.textContent = shown.length > BODY_OPEN_MAX ? shown.slice(0, BODY_OPEN_MAX) + "\n…（其余 " + (shown.length - BODY_OPEN_MAX) + " 个字符没有显示）" : shown;
+      pre.title = "点一下收起";
+      return;
+    }
+    const max = o.encoded ? 1 : o.plain ? BODY_LINES_PLAIN : BODY_LINES;
+    const head = [];
+    let at = 0;
+    let more = false;
+    while (head.length < max) {
+      const nl = shown.indexOf("\n", at);
+      const line = nl < 0 ? shown.slice(at, at + BODY_LINE_CHARS + 1) : shown.slice(at, Math.min(nl, at + BODY_LINE_CHARS + 1));
+      head.push(line.length > BODY_LINE_CHARS ? line.slice(0, BODY_LINE_CHARS) + "…" : line);
+      if (nl < 0) {
+        at = shown.length;
+        break;
+      }
+      at = nl + 1;
+    }
+    if (at < shown.length) more = true;
+    pre.textContent = head.join("\n") + (more ? o.encoded ? " …" : "\n…" : "");
+    pre.title = "显示不下的用省略号表示，点一下展开全部（共 " + shown.length + " 个字符）";
+  };
+  pre.addEventListener("click", () => {
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && pre.contains(sel.anchorNode)) return;
+    open = !open;
+    render();
+  });
+  render();
+  bodyBlocks.add({ el: pre, render });
+  if (bodyBlocks.size > 8) {
+    for (const b of [...bodyBlocks]) if (!b.el.isConnected && b.el !== pre) bodyBlocks.delete(b);
+  }
+  return pre;
+}
 function renderResponseSection(r) {
   const { box, body } = reqSection("返回内容", "原始返回内容；看起来加密时在页面里找解密函数解一次");
   box.classList.add("req-resp");
@@ -11745,10 +11969,7 @@ async function showResponse(r, out) {
     return;
   }
   const info = classifyPayload(got.body);
-  const pre = document.createElement("pre");
-  pre.className = "req-body-text";
-  pre.textContent = got.body.length > 1200 ? got.body.slice(0, 1200) + "…" : got.body;
-  lines.push(pre);
+  if (info.kind !== "empty") lines.push(bodyBlock(got.body, { encoded: info.kind === "encoded" }));
   if (info.encoded.length === 0) {
     lines.push(provLine("info", info.kind === "json" ? "是普通 JSON，没有看起来加密的字段" : info.kind === "empty" ? "返回内容是空的" : "是普通文本"));
     out.replaceChildren(...lines);
@@ -11764,11 +11985,12 @@ async function showResponse(r, out) {
   if (activeScript && !near.includes(activeScript)) near.push(activeScript);
   const others = scripts.filter((s) => !near.includes(s) && s.source.length <= 3e6);
   const cands = [];
+  ensureRestoredViews(near.slice(0, 6));
   for (const sc of [...near.slice(0, 6), ...others]) {
     const isNear = near.includes(sc);
     if (isNear && typeof sc.recovered !== "string") {
       try {
-        await refreshRestoredView(sc);
+        await ensureRestoredView(sc);
       } catch (err) {
         rtLog("warn", "返回数据解密：生成还原视图失败：" + String(err?.message ?? err));
       }
@@ -11844,11 +12066,15 @@ async function showResponse(r, out) {
   }
   const h = hit;
   lines.push(provLine("ok", h.source === "page" ? "明文（页面里用 " + h.ref + " 解 " + info.encoded[0].path + " 得到，" + h.where + "；" + shortUrl(h.sc.url) + " · " + h.c.why + "）：" : "明文（在沙箱里用导出的 " + h.ref + " 解 " + info.encoded[0].path + " 得到：页面里只读调用被 V8 拒绝，例如用了 atob；它用到的页面里的值已读取。" + shortUrl(h.sc.url) + " · " + h.c.why + "）："));
-  const plainPre = document.createElement("pre");
-  plainPre.className = "req-body-text plain";
-  const shown = h.json !== void 0 ? JSON.stringify(h.json, null, 2) : h.plain;
-  plainPre.textContent = shown.length > 4e3 ? shown.slice(0, 4e3) + "…" : shown;
-  lines.push(plainPre);
+  let plainText = h.plain;
+  if (h.json !== void 0) {
+    try {
+      JSON.parse(h.plain);
+    } catch {
+      plainText = JSON.stringify(h.json);
+    }
+  }
+  lines.push(bodyBlock(plainText, { plain: true }));
   let paired = null;
   for (const snap of pauseSnaps) {
     const sc = scripts.find((x) => x.url === snap.url);

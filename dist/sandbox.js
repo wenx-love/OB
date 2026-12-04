@@ -4407,6 +4407,17 @@ function constantBranches(ast, out) {
     }
   });
 }
+function buildRestoredViewFromParams(params) {
+  return buildRestoredView(params.script, params.dryRunResult ?? null, {
+    evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [],
+    semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [],
+    fixedValues: Array.isArray(params.fixedValues) ? params.fixedValues : [],
+    fixedGlobals: Array.isArray(params.fixedGlobals) ? params.fixedGlobals : [],
+    readableNames: params.readableNames === true,
+    observedFields: Array.isArray(params.observedFields) ? params.observedFields : [],
+    cryptoVectors: Array.isArray(params.cryptoVectors) ? params.cryptoVectors : []
+  });
+}
 async function sandboxEval(code) {
   return new Promise((resolve, reject) => {
     const iframe = document.createElement("iframe");
@@ -4511,7 +4522,7 @@ window.addEventListener("message", async (event) => {
       const formatted = generateCodeWithLineOrigins(ast, params.code, { indent: "    " });
       port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins, posMap: formatted.positions } });
     } else if (method === "restore-view") {
-      const view = await buildRestoredView(params.script, params.dryRunResult ?? null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [], semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [], fixedValues: Array.isArray(params.fixedValues) ? params.fixedValues : [], fixedGlobals: Array.isArray(params.fixedGlobals) ? params.fixedGlobals : [], readableNames: params.readableNames === true, observedFields: Array.isArray(params.observedFields) ? params.observedFields : [], cryptoVectors: Array.isArray(params.cryptoVectors) ? params.cryptoVectors : [] });
+      const view = await buildRestoredViewFromParams(params);
       port.postMessage({ result: view });
     } else if (method === "sandbox-decode") {
       const t0 = performance.now();

@@ -1231,3 +1231,19 @@ function constantBranches(ast: File, out: RawChange[]): void {
     },
   });
 }
+
+/**
+ * 按消息里的参数生成还原视图。沙箱页和 Worker 走的是这同一个入口，两边算出的结果才会一样
+ * （2026-12-05：一次要好几个脚本的还原视图时，面板开几个 Worker 同时算，见 panel.ts 的 restoreViewInPool）。
+ */
+export function buildRestoredViewFromParams(params: any): Promise<RestoredView> {
+  return buildRestoredView(params.script as ValidationScript, (params.dryRunResult ?? null) as DryRunResult | null, {
+    evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [],
+    semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [],
+    fixedValues: Array.isArray(params.fixedValues) ? params.fixedValues : [],
+    fixedGlobals: Array.isArray(params.fixedGlobals) ? params.fixedGlobals : [],
+    readableNames: params.readableNames === true,
+    observedFields: Array.isArray(params.observedFields) ? params.observedFields : [],
+    cryptoVectors: Array.isArray(params.cryptoVectors) ? params.cryptoVectors : [],
+  });
+}

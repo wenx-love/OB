@@ -114,8 +114,10 @@ body.req-resizing { cursor: col-resize; user-select: none; }
 .req-writer.role-last { background: #eef6ee; }
 .req-writer .req-loc { flex: none; color: #57606a; }
 
-.req-body-text { margin: 4px 0; padding: 6px 8px; max-height: 180px; overflow: auto; background: #fafafa; border: 1px solid #eeeeee; border-radius: 3px; font-family: var(--mono, Menlo, Consolas, monospace); font-size: 11px; white-space: pre-wrap; word-break: break-all; }
-.req-body-text.plain { background: #f2f8f2; border-color: #cfe6cf; max-height: 320px; }
+/* 2026-12-05 用户：返回内容显示不下的用省略号，不要滚动条。收起时每行不换行、超出的截成省略号（行数由 bodyBlock 限制）；点一下展开：自动换行、全部显示，由外面的面板滚动 */
+.req-body-text { margin: 4px 0; padding: 6px 8px; overflow: hidden; text-overflow: ellipsis; background: #fafafa; border: 1px solid #eeeeee; border-radius: 3px; font-family: var(--mono, Menlo, Consolas, monospace); font-size: 11px; white-space: pre; cursor: pointer; }
+.req-body-text.open { white-space: pre-wrap; word-break: break-all; text-overflow: clip; }
+.req-body-text.plain { background: #f2f8f2; border-color: #cfe6cf; }
 .req-writer-code { font-family: var(--mono, Menlo, Consolas, monospace); font-size: 11px; color: #333333; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #script-list li { padding: 5px 12px; }
 #script-list li .script-name { min-width: 0; }
