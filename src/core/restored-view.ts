@@ -578,7 +578,11 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   // 把剩下的 _0x… 局部变量按用法起英文名（readable-names.ts；是推测，不是证据）。原名记在转换报告里（readable-name），
   // 也并入 semanticRenames：面板按它把右栏的新名字对回断点时读到的原名
   if (opts.readableNames) {
-    for (const r of applyReadableNames(ast as any)) {
+    // 断点读到的对象字段名（按原文声明位置）：给按属性猜角色补上证据（请求配置有 url、method）
+    const keysByDecl = new Map<number, Set<string>>();
+    for (const f of opts.observedFields ?? []) { let k = keysByDecl.get(f.declStart); if (!k) { k = new Set(); keysByDecl.set(f.declStart, k); } k.add(f.field); }
+    const observedKeys = keysByDecl.size ? (ds: number) => { const o = mapStart(ds); return o.exact ? keysByDecl.get(o.offset) : undefined; } : undefined;
+    for (const r of applyReadableNames(ast as any, { observedKeys })) {
       const o = r.derivedStart === null ? null : mapStart(r.derivedStart);
       if (o && o.exact) semanticRenames.push({ original: r.original, renamedTo: r.renamedTo, declStart: o.offset });
       const pos = o ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };

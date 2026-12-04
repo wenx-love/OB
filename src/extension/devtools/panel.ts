@@ -3554,7 +3554,14 @@ function handleContextMenu(e: MouseEvent): void {
     ctxBpSet.textContent = '● 下断点（第 ' + (ln + 1) + ' 行）';
     ctxBpSet.classList.toggle('disabled', has || off < 0);
     ctxBpSet.title = off < 0 ? '这一行没有对应的原文位置（例如插件加的注释），换一行下断点' : has ? '这一行已经有插件下的断点' : '在这一行下断点：页面运行到这里时暂停，插件自动分析这一处。断点下在插件自己的调试会话里，DevTools「源代码」的断点列表里看不到';
-    ctxBpRemove.classList.toggle('disabled', !has);
+    // 2026-12-04 用户：「我在源代码面板下的断点 OB 面板为什么不能放开？」那是 DevTools 自己的调试连接下的断点，
+    // 插件的连接看不到也删不掉（Chrome 不给扩展这个接口）。这一行没有插件下的断点时，改为在「源代码」里打开这一行去放开
+    const toSources = !has && !!activeScript.url && /^(https?|file):/i.test(activeScript.url) && off >= 0;
+    ctxBpRemoveMode = has ? 'own' : toSources ? 'sources' : 'none';
+    ctxBpRemove.textContent = has ? '○ 放开断点' : '○ 放开断点（在「源代码」里放开）';
+    ctxBpRemove.title = has ? '放开这一行上由插件下的断点'
+      : '「源代码」面板下的断点属于 DevTools 自己的调试连接，插件看不到也删不掉。点这里在「源代码」里打开这一行，点行号上的蓝色标记放开（Ctrl+F8 停用全部断点）';
+    ctxBpRemove.classList.toggle('disabled', ctxBpRemoveMode === 'none');
     showContextMenuAt(e);
     return;
   }
@@ -3588,6 +3595,7 @@ function showContextMenuAt(e: MouseEvent): void {
 const ctxBpSet = document.getElementById('ctx-bp-set') as HTMLElement;
 const ctxBpRemove = document.getElementById('ctx-bp-remove') as HTMLElement;
 let ctxBpLine = -1;
+let ctxBpRemoveMode: 'own' | 'sources' | 'none' = 'none';
 interface UserBreakpoint { id: string; url: string; scriptHash: string; scriptId: string; lineNumber: number; columnNumber: number }
 const userBreakpoints: UserBreakpoint[] = [];
 let bpReqSeq = 0;
@@ -3667,6 +3675,23 @@ function markBreakpointRows(script: Script | null): void {
   refreshGutterMarks(codeOriginal);
   refreshGutterMarks(codeRecovered);
 }
+/** 原文偏移 → CDP 的行列（内联脚本加上它在文档里的起点） */
+function cdpPosOf(sc: Script, off: number, d: DiscoveredScript | undefined): { lineNumber: number; columnNumber: number } | null {
+  const starts = lineStartOffsets(sc.source);
+  const line = lineForOffset(starts, off);
+  if (line < 0) return null;
+  const col = off - starts[line];
+  return { lineNumber: line + (d?.startLine ?? sc.startLine ?? 0), columnNumber: line === 0 ? col + (d?.startColumn ?? sc.startColumn ?? 0) : col };
+}
+/** 「源代码」面板下的断点插件放不开：在那里打开这一行 */
+function openLineInSources(pre: HTMLPreElement | null, ln: number): void {
+  const sc = activeScript;
+  if (!pre || !sc || ln < 0 || !sc.url) return;
+  const off = paneLineOffset(pre, sc, ln);
+  const pos = off >= 0 ? cdpPosOf(sc, off, runtimeOf(sc)) : null;
+  if (!pos) return;
+  chrome.devtools.panels.openResource(sc.url, pos.lineNumber, pos.columnNumber, () => setStatus('已在「源代码」面板打开 ' + shortUrl(sc.url) + ' 第 ' + (pos.lineNumber + 1) + ' 行：点行号上的蓝色标记放开断点（Ctrl+F8 停用全部断点）。那里下的断点属于 DevTools 自己，插件放不开'));
+}
 async function setBreakpointAtLine(pre: HTMLPreElement | null, ln: number): Promise<void> {
   const sc = activeScript;
   if (!pre || !sc || ln < 0) return;
@@ -3674,12 +3699,9 @@ async function setBreakpointAtLine(pre: HTMLPreElement | null, ln: number): Prom
   if (off < 0) { setStatus('这一行没有对应的原文位置（例如插件加的注释），换一行下断点'); return; }
   if (rtStatus !== 'connected') { setStatus('调试器没有连接：先连接调试器再下断点'); return; }
   const d = runtimeOf(sc);
-  const starts = lineStartOffsets(sc.source);
-  const line = lineForOffset(starts, off);
-  if (line < 0) return;
-  const col = off - starts[line];
-  const lineNumber = line + (d?.startLine ?? sc.startLine ?? 0);
-  const columnNumber = line === 0 ? col + (d?.startColumn ?? sc.startColumn ?? 0) : col;
+  const pos = cdpPosOf(sc, off, d);
+  if (!pos) return;
+  const { lineNumber, columnNumber } = pos;
   const byUrl = !!sc.url && /^(https?|file):/i.test(sc.url);
   if (!byUrl && !d) { setStatus('这个脚本不在当前页面里（刷新前的旧文件或历史记录），下不了断点'); return; }
   const target = byUrl ? { url: sc.url } : d!.hash ? { scriptHash: d!.hash } : { scriptId: d!.scriptId };
@@ -3714,7 +3736,11 @@ async function removeBreakpointsAtLine(pre: HTMLPreElement | null, ln: number): 
   setStatus('已放开 ' + (sc.url ? shortUrl(sc.url) : '动态脚本') + ' 第 ' + (ln + 1) + ' 行的断点');
 }
 ctxBpSet.addEventListener('click', () => { contextMenu.classList.remove('visible'); void setBreakpointAtLine(ctxPane, ctxBpLine); });
-ctxBpRemove.addEventListener('click', () => { contextMenu.classList.remove('visible'); void removeBreakpointsAtLine(ctxPane, ctxBpLine); });
+ctxBpRemove.addEventListener('click', () => {
+  contextMenu.classList.remove('visible');
+  if (ctxBpRemoveMode === 'sources') openLineInSources(ctxPane, ctxBpLine);
+  else void removeBreakpointsAtLine(ctxPane, ctxBpLine);
+});
 // 点菜单时不让选区丢掉（复制、定位都要用到选区）
 contextMenu.addEventListener('mousedown', (e) => e.preventDefault());
 document.addEventListener('click', () => { contextMenu.classList.remove('visible'); });

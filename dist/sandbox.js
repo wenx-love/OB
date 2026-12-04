@@ -2690,6 +2690,13 @@ function elementName(values) {
   if (tag === "a") return "anchor";
   return tag && /^[a-z][a-z0-9]+$/.test(tag) && libExports.isValidIdentifier(tag) ? tag : "el";
 }
+let observedKeysAt = null;
+function roleOf(info, b) {
+  const st = b.identifier.start;
+  const extra = observedKeysAt && typeof st === "number" ? observedKeysAt(st) : void 0;
+  if (!extra || !extra.size) return roleFromProps(info);
+  return roleFromProps({ ...info, props: /* @__PURE__ */ new Set([...info.props, ...extra]) });
+}
 function roleFromProps(info) {
   const p = info.props;
   if (p.has("exports")) return "module";
@@ -2697,7 +2704,7 @@ function roleFromProps(info) {
   if (!(p.has("open") && p.has("send")) && DOM_NODE_PROPS.some((k) => p.has(k))) return "el";
   if (p.has("open") && p.has("send") || p.has("setRequestHeader") || p.has("onreadystatechange") || p.has("getResponseHeader") || p.has("responseText")) return "xhr";
   if (p.has("url") && (p.has("method") || p.has("headers") || p.has("baseURL"))) return "config";
-  if (p.has("data") && (p.has("status") || p.has("headers")) && !p.has("url")) return "response";
+  if (p.has("data") && (p.has("status") || p.has("statusText")) && !p.has("url") && !p.has("method")) return "response";
   if (p.has("response") || p.has("message") && p.has("stack")) return "error";
   if (STRING_ONLY_PROPS.some((k) => p.has(k))) return "str";
   if (p.has("length") && (info.index || p.has("push") || p.has("pop") || p.has("shift") || p.has("slice") || p.has("splice") || p.has("forEach") || p.has("map") || p.has("join"))) return "list";
@@ -2941,7 +2948,7 @@ function hintFor(b) {
     if (info2.calledWithNumbersOnly && !info2.props.size) return "require";
     const use2 = usageOf(b);
     if (use2.strong) return use2.strong;
-    const role2 = roleFromProps(info2);
+    const role2 = roleOf(info2, b);
     if (role2) return role2;
     if (info2.called && !info2.props.size) return "callback";
     const fk = use2.fieldKey ? keyToName(use2.fieldKey) : null;
@@ -2962,7 +2969,7 @@ function hintFor(b) {
   const values = b.path.isVariableDeclarator() ? assignedValues(b) : [];
   const elem = elementName(values);
   if (elem) return elem;
-  const role = roleFromProps(info);
+  const role = roleOf(info, b);
   if (role) return role;
   if (values.some((v) => libExports.isObjectExpression(v) && isRequestOptions(v))) return "requestOptions";
   for (const v of values) {
@@ -3036,7 +3043,15 @@ function renameBinding(b, from, to) {
   delete scope.bindings[from];
   scope.bindings[to] = b;
 }
-function applyReadableNames(ast) {
+function applyReadableNames(ast, opts = {}) {
+  observedKeysAt = opts.observedKeys ?? null;
+  try {
+    return applyReadableNamesNow(ast);
+  } finally {
+    observedKeysAt = null;
+  }
+}
+function applyReadableNamesNow(ast) {
   traverse$3.cache?.clear?.();
   const dynamicFns = /* @__PURE__ */ new Set();
   const evalNames = /* @__PURE__ */ new Map();
@@ -3711,7 +3726,20 @@ async function buildRestoredView(script, dry, opts = {}) {
     });
   }
   if (opts.readableNames) {
-    for (const r of applyReadableNames(ast)) {
+    const keysByDecl = /* @__PURE__ */ new Map();
+    for (const f of opts.observedFields ?? []) {
+      let k = keysByDecl.get(f.declStart);
+      if (!k) {
+        k = /* @__PURE__ */ new Set();
+        keysByDecl.set(f.declStart, k);
+      }
+      k.add(f.field);
+    }
+    const observedKeys = keysByDecl.size ? (ds) => {
+      const o = mapStart(ds);
+      return o.exact ? keysByDecl.get(o.offset) : void 0;
+    } : void 0;
+    for (const r of applyReadableNames(ast, { observedKeys })) {
       const o = r.derivedStart === null ? null : mapStart(r.derivedStart);
       if (o && o.exact) semanticRenames.push({ original: r.original, renamedTo: r.renamedTo, declStart: o.offset });
       const pos = o ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };

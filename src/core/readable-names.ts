@@ -125,6 +125,18 @@ function elementName(values: t.Node[]): string | null {
   return tag && /^[a-z][a-z0-9]+$/.test(tag) && t.isValidIdentifier(tag) ? tag : 'el';
 }
 
+/**
+ * 2026-12-04：断点时读到的对象自有字段名（按派生源码里声明的起点给出）。按属性猜角色时并进去：代码里只读了 .headers、.data，
+ * 断点时这个对象有 url、method，就是请求配置（config），不是返回结果
+ */
+let observedKeysAt: ((derivedStart: number) => Set<string> | undefined) | null = null;
+function roleOf(info: ReturnType<typeof propsOf>, b: Binding): string | null {
+  const st = b.identifier.start;
+  const extra = observedKeysAt && typeof st === 'number' ? observedKeysAt(st) : undefined;
+  if (!extra || !extra.size) return roleFromProps(info);
+  return roleFromProps({ ...info, props: new Set([...info.props, ...extra]) });
+}
+
 function roleFromProps(info: ReturnType<typeof propsOf>): string | null {
   const p = info.props;
   if (p.has('exports')) return 'module';
@@ -136,7 +148,9 @@ function roleFromProps(info: ReturnType<typeof propsOf>): string | null {
   // 2026-12-02（weiling）：XMLHttpRequest 也读 .response，原来被当成 axios 的错误对象叫 error
   if ((p.has('open') && p.has('send')) || p.has('setRequestHeader') || p.has('onreadystatechange') || p.has('getResponseHeader') || p.has('responseText')) return 'xhr';
   if (p.has('url') && (p.has('method') || p.has('headers') || p.has('baseURL'))) return 'config';
-  if (p.has('data') && (p.has('status') || p.has('headers')) && !p.has('url')) return 'response';
+  // 2026-12-04 用户（mashangpa）：请求拦截器里的请求配置只读写了 .headers、.data，被叫成 response——请求配置同样有 data、headers。
+  // 返回结果要读到 status / statusText 才算
+  if (p.has('data') && (p.has('status') || p.has('statusText')) && !p.has('url') && !p.has('method')) return 'response';
   if (p.has('response') || (p.has('message') && p.has('stack'))) return 'error';
   // 2026-12-02（导出函数时看到 function _0x1a3f(options) { … options.charCodeAt(i) … }）：调字符串才有的方法的是字符串
   if (STRING_ONLY_PROPS.some((k) => p.has(k))) return 'str';
@@ -401,7 +415,7 @@ function hintFor(b: Binding): string {
     if (info.calledWithNumbersOnly && !info.props.size) return 'require';
     const use = usageOf(b);
     if (use.strong) return use.strong;
-    const role = roleFromProps(info);
+    const role = roleOf(info, b);
     if (role) return role;
     if (info.called && !info.props.size) return 'callback';
     const fk = use.fieldKey ? keyToName(use.fieldKey) : null;
@@ -423,7 +437,7 @@ function hintFor(b: Binding): string {
   const elem = elementName(values);
   if (elem) return elem;
   // 按读取的属性（config、response……）比「看起来像请求选项」更具体，放前面
-  const role = roleFromProps(info);
+  const role = roleOf(info, b);
   if (role) return role;
   // 赋成类 ajax 请求选项的对象
   if (values.some((v) => t.isObjectExpression(v) && isRequestOptions(v))) return 'requestOptions';
@@ -510,7 +524,12 @@ function renameBinding(b: Binding, from: string, to: string): void {
   scope.bindings[to] = b;
 }
 
-export function applyReadableNames(ast: File): ReadableRename[] {
+export function applyReadableNames(ast: File, opts: { observedKeys?: (derivedStart: number) => Set<string> | undefined } = {}): ReadableRename[] {
+  observedKeysAt = opts.observedKeys ?? null;
+  try { return applyReadableNamesNow(ast); } finally { observedKeysAt = null; }
+}
+
+function applyReadableNamesNow(ast: File): ReadableRename[] {
   (traverse as any).cache?.clear?.();
   // 含直接 eval / with 的函数（含外层）：里面的名字可能被按字符串引用，不改
   const dynamicFns = new Set<t.Node>();

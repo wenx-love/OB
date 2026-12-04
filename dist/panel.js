@@ -11173,7 +11173,11 @@ function handleContextMenu(e) {
     ctxBpSet.textContent = "● 下断点（第 " + (ln + 1) + " 行）";
     ctxBpSet.classList.toggle("disabled", has || off < 0);
     ctxBpSet.title = off < 0 ? "这一行没有对应的原文位置（例如插件加的注释），换一行下断点" : has ? "这一行已经有插件下的断点" : "在这一行下断点：页面运行到这里时暂停，插件自动分析这一处。断点下在插件自己的调试会话里，DevTools「源代码」的断点列表里看不到";
-    ctxBpRemove.classList.toggle("disabled", !has);
+    const toSources = !has && !!activeScript.url && /^(https?|file):/i.test(activeScript.url) && off >= 0;
+    ctxBpRemoveMode = has ? "own" : toSources ? "sources" : "none";
+    ctxBpRemove.textContent = has ? "○ 放开断点" : "○ 放开断点（在「源代码」里放开）";
+    ctxBpRemove.title = has ? "放开这一行上由插件下的断点" : "「源代码」面板下的断点属于 DevTools 自己的调试连接，插件看不到也删不掉。点这里在「源代码」里打开这一行，点行号上的蓝色标记放开（Ctrl+F8 停用全部断点）";
+    ctxBpRemove.classList.toggle("disabled", ctxBpRemoveMode === "none");
     showContextMenuAt(e);
     return;
   }
@@ -11203,6 +11207,7 @@ function showContextMenuAt(e) {
 const ctxBpSet = document.getElementById("ctx-bp-set");
 const ctxBpRemove = document.getElementById("ctx-bp-remove");
 let ctxBpLine = -1;
+let ctxBpRemoveMode = "none";
 const userBreakpoints = [];
 let bpReqSeq = 0;
 const bpPending = /* @__PURE__ */ new Map();
@@ -11295,6 +11300,21 @@ function markBreakpointRows(script) {
   refreshGutterMarks(codeOriginal);
   refreshGutterMarks(codeRecovered);
 }
+function cdpPosOf(sc, off, d) {
+  const starts = lineStartOffsets(sc.source);
+  const line = lineForOffset(starts, off);
+  if (line < 0) return null;
+  const col = off - starts[line];
+  return { lineNumber: line + (d?.startLine ?? sc.startLine ?? 0), columnNumber: line === 0 ? col + (d?.startColumn ?? sc.startColumn ?? 0) : col };
+}
+function openLineInSources(pre, ln) {
+  const sc = activeScript;
+  if (!pre || !sc || ln < 0 || !sc.url) return;
+  const off = paneLineOffset(pre, sc, ln);
+  const pos2 = off >= 0 ? cdpPosOf(sc, off, runtimeOf(sc)) : null;
+  if (!pos2) return;
+  chrome.devtools.panels.openResource(sc.url, pos2.lineNumber, pos2.columnNumber, () => setStatus("已在「源代码」面板打开 " + shortUrl(sc.url) + " 第 " + (pos2.lineNumber + 1) + " 行：点行号上的蓝色标记放开断点（Ctrl+F8 停用全部断点）。那里下的断点属于 DevTools 自己，插件放不开"));
+}
 async function setBreakpointAtLine(pre, ln) {
   const sc = activeScript;
   if (!pre || !sc || ln < 0) return;
@@ -11308,12 +11328,9 @@ async function setBreakpointAtLine(pre, ln) {
     return;
   }
   const d = runtimeOf(sc);
-  const starts = lineStartOffsets(sc.source);
-  const line = lineForOffset(starts, off);
-  if (line < 0) return;
-  const col = off - starts[line];
-  const lineNumber = line + (d?.startLine ?? sc.startLine ?? 0);
-  const columnNumber = line === 0 ? col + (d?.startColumn ?? sc.startColumn ?? 0) : col;
+  const pos2 = cdpPosOf(sc, off, d);
+  if (!pos2) return;
+  const { lineNumber, columnNumber } = pos2;
   const byUrl = !!sc.url && /^(https?|file):/i.test(sc.url);
   if (!byUrl && !d) {
     setStatus("这个脚本不在当前页面里（刷新前的旧文件或历史记录），下不了断点");
@@ -11354,7 +11371,8 @@ ctxBpSet.addEventListener("click", () => {
 });
 ctxBpRemove.addEventListener("click", () => {
   contextMenu.classList.remove("visible");
-  void removeBreakpointsAtLine(ctxPane, ctxBpLine);
+  if (ctxBpRemoveMode === "sources") openLineInSources(ctxPane, ctxBpLine);
+  else void removeBreakpointsAtLine(ctxPane, ctxBpLine);
 });
 contextMenu.addEventListener("mousedown", (e) => e.preventDefault());
 document.addEventListener("click", () => {
