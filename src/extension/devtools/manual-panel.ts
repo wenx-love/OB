@@ -1381,6 +1381,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
           if (r0.success && r0.result && decides(n.deciders!.op, r0.result as any)) { decided = { text: tx, value: r0.result }; break; }
         }
         if (decided) d = decideRoute(n, null, undefined, decided);
+        // 条件读的值被改写过（arg4 || (arg4 = {})）：断点处的值说明不了当时，不用求
+        else if (n.overwritten) d = decideRoute(n, null);
         else {
           const r = await evalInFrame(frame, n.evalText);
           d = r.success && r.result ? decideRoute(n, r.result as any) : decideRoute(n, null, r.error || '求值失败');

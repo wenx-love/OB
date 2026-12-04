@@ -3084,14 +3084,15 @@ function routeReport(ast, source, pos2, conditionTexts = /* @__PURE__ */ new Map
     } });
     return [...out];
   };
-  const stableSince = (testPath, evalText, from) => {
+  const stableSince = (testPath, evalText, branch, subject = "条件") => {
+    const from = branch[0];
     const reasons = [];
     if (dynamic) reasons.push("函数里有 eval 或 with");
     let expr = null;
     try {
       expr = libExports$1.parseExpression(evalText);
     } catch {
-      reasons.push("条件写法解析不了");
+      reasons.push(subject + "写法解析不了");
     }
     if (expr) {
       let impure = false;
@@ -3122,7 +3123,7 @@ function routeReport(ast, source, pos2, conditionTexts = /* @__PURE__ */ new Map
         impure = true;
       };
       walk(expr);
-      if (impure) reasons.push("条件里有成员读取或调用，断点时的结果不一定等于当时");
+      if (impure) reasons.push((subject === "条件" ? "条件里" : subject) + "有成员读取或调用，断点时的结果不一定等于当时");
       for (const name of names) {
         if (name === "undefined" || name === "NaN" || name === "Infinity") continue;
         const b = testPath.scope.getBinding(name);
@@ -3152,11 +3153,111 @@ function routeReport(ast, source, pos2, conditionTexts = /* @__PURE__ */ new Map
           reasons.push(name + " 是形参且函数用了 arguments");
           continue;
         }
-        const changed = b.constantViolations.some((v) => v.node.start != null && v.node.start >= from && v.node.start < pauseOffset);
+        const changed = b.constantViolations.some((v) => v.node.start != null && v.node.end != null && (v.node.start >= from && v.node.start < pauseOffset || v.node.start <= branch[0] && v.node.end >= branch[1] && v.node.end <= pauseOffset));
         if (changed) reasons.push(name + " 在分支之后、断点之前被改过");
       }
     }
     return reasons;
+  };
+  const rootAndSegs = (p) => {
+    const segs = [];
+    let q = p;
+    while (q.isMemberExpression() || q.isOptionalMemberExpression()) {
+      const m = q.node;
+      segs.unshift(!m.computed && libExports.isIdentifier(m.property) ? m.property.name : libExports.isStringLiteral(m.property) || libExports.isNumericLiteral(m.property) ? String(m.property.value) : null);
+      q = q.get("object");
+    }
+    if (q.isThisExpression()) return { root: "this", segs };
+    if (q.isIdentifier()) {
+      const b = q.scope.getBinding(q.node.name);
+      return { root: b ? b.identifier : "global:" + q.node.name, segs };
+    }
+    return null;
+  };
+  let fnWrites = null;
+  const writesInFn = () => {
+    if (fnWrites) return fnWrites;
+    const out = [];
+    const target = (p, at2) => {
+      if (at2.start == null || at2.end == null) return;
+      const span2 = { start: at2.start, end: at2.end };
+      if (p.isArrayPattern() || p.isObjectPattern()) {
+        for (const name of Object.keys(libExports.getBindingIdentifiers(p.node))) {
+          const b = p.scope.getBinding(name);
+          out.push({ ...span2, root: b ? b.identifier : "global:" + name, segs: [] });
+        }
+        return;
+      }
+      const r = rootAndSegs(p);
+      if (r && (p.isIdentifier() || r.segs.length)) out.push({ ...span2, ...r });
+    };
+    fn.traverse({
+      Function(q) {
+        q.skip();
+      },
+      AssignmentExpression(q) {
+        target(q.get("left"), q.node);
+      },
+      UpdateExpression(q) {
+        target(q.get("argument"), q.node);
+      },
+      UnaryExpression(q) {
+        if (q.node.operator === "delete") target(q.get("argument"), q.node);
+      },
+      VariableDeclarator(q) {
+        if (q.node.init) target(q.get("id"), q.node);
+      },
+      // for…in / for…of 每一轮在进循环体之前写左边
+      "ForInStatement|ForOfStatement"(q) {
+        const l = q.get("left");
+        target(l.isVariableDeclaration() ? l.get("declarations.0.id") : l, q.node.left);
+      }
+    });
+    return fnWrites = out;
+  };
+  const mayChange = (w, r) => {
+    if (w.length > r.length) return false;
+    for (let i = 0; i < w.length; i++) {
+      if (w[i] === null || r[i] === null) return true;
+      if (w[i] !== r[i]) return false;
+    }
+    return true;
+  };
+  const overwrittenOf = (testPath, blocks, branch) => {
+    const lo = testPath.node.end;
+    if (lo == null) return void 0;
+    const readVars = /* @__PURE__ */ new Set();
+    const readMembers = [];
+    const visit = (q) => {
+      if (q.isIdentifier() && q.isReferencedIdentifier()) {
+        const r = rootAndSegs(q);
+        if (r) readVars.add(r.root);
+      } else if (q.isMemberExpression() || q.isOptionalMemberExpression()) {
+        const r = rootAndSegs(q);
+        if (r) readMembers.push(r);
+      }
+    };
+    visit(testPath);
+    testPath.traverse({ Function(q) {
+      q.skip();
+    }, enter(q) {
+      visit(q);
+    } });
+    const ranges = [blocks.consequent, blocks.alternate, blocks.right, ...(blocks.cases ?? []).map((c) => c.range)].filter((r) => !!r);
+    let inBranch = false, writeBack = false, after = false;
+    for (const w of writesInFn()) {
+      if (w.end > pauseOffset) continue;
+      const inside2 = ranges.some(([s, e]) => w.start >= s && w.end <= e);
+      const encloses = !inside2 && w.start <= branch[0] && w.end >= branch[1];
+      const later = !inside2 && !encloses && w.start >= lo;
+      if (!inside2 && !encloses && !later) continue;
+      const hit = w.segs.length === 0 ? readVars.has(w.root) : (inside2 || encloses) && readMembers.some((r) => r.root === w.root && mayChange(w.segs, r.segs));
+      if (!hit) continue;
+      if (inside2) inBranch = true;
+      else if (encloses) writeBack = true;
+      else after = true;
+    }
+    return inBranch ? "branch" : writeBack ? "self" : after ? "after" : void 0;
   };
   const add = (p, structuralTaken) => {
     const n = p.node;
@@ -3192,7 +3293,9 @@ function routeReport(ast, source, pos2, conditionTexts = /* @__PURE__ */ new Map
       }));
     } else return;
     const evalText = structuralTaken === void 0 ? conditionTexts.get(keyOf$1(n)) ?? text(testPath.node) : null;
-    const reasons = evalText ? stableSince(testPath, evalText, n.start) : [];
+    const whole = [n.start, n.end ?? n.start];
+    const reasons = evalText ? stableSince(testPath, evalText, whole, kind === "logical" ? "左边" : "条件") : [];
+    const overwritten = structuralTaken === void 0 ? overwrittenOf(testPath, blocks, whole) : void 0;
     let deciders;
     if (evalText && reasons.length) {
       let top = null;
@@ -3202,7 +3305,7 @@ function routeReport(ast, source, pos2, conditionTexts = /* @__PURE__ */ new Map
         top = null;
       }
       while (top && libExports.isParenthesizedExpression(top)) top = top.expression;
-      if (top && libExports.isLogicalExpression(top) && (top.operator === "&&" || top.operator === "||")) {
+      if (top && libExports.isLogicalExpression(top) && (top.operator === "&&" || top.operator === "||") && !(operator === "??" && top.operator === "&&")) {
         const op = top.operator;
         const parts = [];
         const flat = (e) => {
@@ -3212,7 +3315,7 @@ function routeReport(ast, source, pos2, conditionTexts = /* @__PURE__ */ new Map
           } else parts.push(e);
         };
         flat(top);
-        const texts = parts.map((x) => compact$1(x)).filter((x) => stableSince(testPath, x, n.start).length === 0);
+        const texts = parts.map((x) => compact$1(x)).filter((x) => stableSince(testPath, x, whole).length === 0);
         if (texts.length) deciders = { op, texts };
       }
     }
@@ -3227,7 +3330,8 @@ function routeReport(ast, source, pos2, conditionTexts = /* @__PURE__ */ new Map
       reasons,
       blocks,
       operator,
-      deciders
+      deciders,
+      ...overwritten ? { overwritten } : {}
     });
   };
   for (let p = at; p && p !== fn; p = p.parentPath) {
@@ -3257,6 +3361,18 @@ function truthy(v) {
   if (v.type === "string") return v.value !== "";
   return true;
 }
+const nullish = (v) => v.type === "undefined" || v.subtype === "null" || v.type === "null";
+function nature(op, v) {
+  if (op === "??") return nullish(v) ? "" : "，不是 null / undefined";
+  if (v.type === "boolean") return "";
+  return truthy(v) ? "，是真值" : "，是假值";
+}
+function overwrittenText(note) {
+  const [where, subject] = note.kind === "logical" ? [(note.operator ?? "&&") + " 右边", "左边"] : note.kind === "switch" ? ["case 里", "switch"] : ["分支里", "条件"];
+  if (note.overwritten === "branch") return "这次走向不明（" + where + "会改写" + (note.kind === "switch" ? " switch " : subject) + "读的值，断点时读到的可能是改写后的）";
+  if (note.overwritten === "self") return "这次走向不明（结果写回了" + subject + "读的地方，断点时读到的是写回之后的值）";
+  return "这次走向不明（" + subject + (note.kind === "switch" ? " " : "") + "用到的变量在这之后、断点之前又被赋过值，断点时读到的不一定是当时的）";
+}
 function show(v) {
   if (v.unserializable) return v.unserializable;
   if (v.type === "string") return JSON.stringify(v.value);
@@ -3269,13 +3385,15 @@ function decides(op, v) {
   return op === "&&" ? !truthy(v) : truthy(v);
 }
 function decideRoute(note, value, error, decider) {
-  if (decider && note.deciders && decides(note.deciders.op, decider.value)) {
+  const shortCircuit = !!(decider && note.deciders && decides(note.deciders.op, decider.value) && !(note.kind === "logical" && note.operator === "??" && note.deciders.op === "&&"));
+  if (shortCircuit && note.kind !== "logical") {
     const whole = { type: "boolean", value: note.deciders.op === "||" };
-    const proven = { ...note, certainty: "evaluable", reasons: [] };
+    const proven = { ...note, certainty: "evaluable", reasons: [], overwritten: void 0 };
     const d = decideRoute(proven, whole);
     const because = "（条件里的 " + clip(decider.text, 40) + " 在断点处为 " + show(decider.value) + "，整个 " + note.deciders.op + " 条件因此为 " + String(note.deciders.op === "||") + "；它用到的变量此后没变过）";
     return { text: d.text.replace(/（条件在断点处为 [^）]*）$/, "") + because, dim: d.dim };
   }
+  if (!shortCircuit && note.overwritten && note.certainty !== "structural") return { text: overwrittenText(note), dim: [] };
   const b = note.blocks;
   const sure = note.certainty !== "speculative";
   const pre = note.certainty === "structural" ? "" : note.certainty === "evaluable" ? "" : "推测";
@@ -3293,12 +3411,21 @@ function decideRoute(note, value, error, decider) {
   }
   if (note.kind === "logical") {
     const op = note.operator ?? "&&";
-    let right;
-    if (note.certainty === "structural") right = true;
-    else if (value) right = op === "&&" ? truthy(value) : op === "||" ? !truthy(value) : value.type === "undefined" || value.subtype === "null";
-    else return { text: "这次走向不明（" + op + " 左边没法在断点处求值：" + (error ?? "未知") + "）", dim: [] };
-    if (note.certainty === "structural") return { text: "断点在 " + op + " 右边：这次执行了右边", dim: [] };
-    return { text: pre + op + (right ? " 右边执行了" : " 右边没执行（短路）") + why, dim: right ? [] : dimIf(b.right) };
+    if (note.certainty === "structural") return { text: "断点在 " + op + " 右边：这次求值了右边", dim: [] };
+    let left;
+    let basis;
+    let certain = sure;
+    if (shortCircuit) {
+      const whole = note.deciders.op === "||";
+      left = { type: "boolean", value: whole };
+      certain = true;
+      basis = "左边里的 " + clip(decider.text, 40) + " 在断点处为 " + show(decider.value) + "，整个左边因此为 " + String(whole) + "；它用到的变量此后没变过";
+    } else if (value) {
+      left = value;
+      basis = "左边在断点处为 " + show(value) + nature(op, value) + (note.certainty === "evaluable" ? "，左边用到的变量此后没变过" : note.reasons.length ? "；" + note.reasons.slice(0, 2).join("；") : "");
+    } else return { text: "这次走向不明（" + op + " 左边没法在断点处求值：" + (error ?? "未知") + "）", dim: [] };
+    const right = op === "&&" ? truthy(left) : op === "||" ? !truthy(left) : nullish(left);
+    return { text: (certain ? "" : "推测 ") + op + (right ? " 右边求值了" : " 右边没求值（短路）") + "：" + basis, dim: right || !certain || !b.right ? [] : [b.right] };
   }
   const cases = b.cases ?? [];
   let idx = -1;
@@ -5192,6 +5319,7 @@ function initManualPanel(ctx) {
           }
         }
         if (decided) d = decideRoute(n, null, void 0, decided);
+        else if (n.overwritten) d = decideRoute(n, null);
         else {
           const r = await evalInFrame(frame, n.evalText);
           d = r.success && r.result ? decideRoute(n, r.result) : decideRoute(n, null, r.error || "求值失败");
