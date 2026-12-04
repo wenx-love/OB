@@ -20,6 +20,7 @@ import { FN_SOURCE_MAX } from '../debugger/capture-types.js';
 import { lineStartOffsets } from '../../core/generator.js';
 import { highlightLines, highlightLinesFrom, HIGHLIGHT_START } from './highlight.js';
 import { startDrag } from './drag-shield.js';
+import { FileHistory, mountHistory, scriptResource, sourceText } from './file-history.js';
 import { recordFieldObservations, observedConstantFields, fieldValueText, type FieldObservation, type ObservedField } from '../../core/observed-fields.js';
 import type { LoadStability } from '../../core/restored-view.js';
 import { mapRange } from '../../core/pos-map.js';
@@ -103,6 +104,7 @@ function bringAnalysisToFront(scriptId: string): boolean {
   return true;
 }
 
+const fileHistory = new FileHistory();
 const scripts: Script[] = [];
 let activeScript: Script | null = null;
 
@@ -187,7 +189,9 @@ function saveScriptsToCache(): Promise<void> {
   });
 }
 async function saveScriptsToCacheNow(): Promise<void> {
+  const epoch = pageLoadId;
   const key = await getCacheKey();
+  if (epoch !== pageLoadId || !documentIdentity) return;
   const data = scripts.filter((s) => !!s.url).map(s => {
     const small = (s.recovered ?? '').length <= CACHE_MAX_RECOVERED_CHARS && (s.transforms?.length ?? 0) <= CACHE_MAX_TRANSFORMS;
     return {
@@ -202,6 +206,8 @@ async function saveScriptsToCacheNow(): Promise<void> {
   await chrome.storage.local.set({
     [key]: {
       scripts: data,
+      timeOrigin: documentIdentity.timeOrigin,
+      tabId: inspectedTabId,
       lastSelectedUrl: activeScript?.url || null,
       ts: Date.now(),
     },
@@ -209,10 +215,12 @@ async function saveScriptsToCacheNow(): Promise<void> {
 }
 
 async function loadScriptsFromCache(): Promise<boolean> {
+  const epoch = pageLoadId;
   const key = await getCacheKey();
   const result = await chrome.storage.local.get(key);
   const cached = result[key];
-  if (!cached) return false;
+  if (epoch !== pageLoadId || scripts.length || !documentIdentity ||
+      cached?.timeOrigin !== documentIdentity.timeOrigin || cached.tabId !== inspectedTabId) return false;
 
   // 兼容新旧格式
   const arr = Array.isArray(cached) ? cached : cached.scripts;
@@ -239,6 +247,7 @@ async function loadScriptsFromCache(): Promise<boolean> {
 
   // 选中上次选中的文件（优先用用户亲手点选的记录）
   const lastUrl = (await lastPickedUrl()) || cached.lastSelectedUrl;
+  if (epoch !== pageLoadId || userPicked) return false;
   let target = scripts[0];
   if (lastUrl) {
     const found = scripts.find(s => s.url === lastUrl);
@@ -265,6 +274,7 @@ scriptEmptyEl.className = 'script-empty';
 scriptEmptyEl.textContent = '没有匹配的文件';
 scriptEmptyEl.hidden = true;
 scriptListEl.after(scriptEmptyEl);
+const showHistory = mountHistory(scriptListEl, shortUrl);
 function scriptMatches(li: HTMLElement, words: string[]): boolean {
   const hay = ((li.title || '') + ' ' + (li.textContent || '')).toLowerCase();
   return words.every((w) => hay.includes(w));
@@ -279,7 +289,8 @@ function applyScriptFilter(): void {
     if (ok) shown++;
   }
   scriptCountEl.textContent = words.length ? shown + '/' + items.length : String(items.length);
-  scriptEmptyEl.hidden = !(words.length && items.length && shown === 0);
+  const past = showHistory(fileHistory.files(), words);
+  scriptEmptyEl.hidden = !words.length || shown + past > 0;
 }
 scriptSearchEl?.addEventListener('input', applyScriptFilter);
 // 列表在别处增删（抓到新脚本、页面刷新清空、从缓存恢复）：重新按当前的词过滤，数量跟着改
@@ -330,7 +341,7 @@ window.addEventListener('message', (e) => {
 // 而 qccqcc 的「下一页」正是 pushState。文档和脚本都没变，旧代码却清空了列表和选中，运行器因此在面板内预检之前停止。
 // 现在先读被检查页面的文档身份（performance.timeOrigin 与 location.href）。只有读取成功、location.href 等于 onNavigated 报告的新地址、
 // 并且 timeOrigin 等于记录值时，才算同一文档、保留列表；其余情况（读不到、读到旧文档、timeOrigin 不同）一律按新文档清空。
-// 记录值在每次收进脚本时刷新，所以页面从 about:blank 打开时的首次读取不会留下错误的记录。
+// 只在初始化与导航时更新身份，避免旧文档的响应回调把新文档身份提前写进旧列表。
 // 判定是异步的：判定完成之前到达的脚本先排在 navGate 之后，免得新文档的同 URL 脚本被当作旧列表里的重复项丢掉。
 interface DocIdentity { timeOrigin: number; href: string }
 let documentIdentity: DocIdentity | null = null;
@@ -353,46 +364,84 @@ function readDocumentIdentity(): Promise<DocIdentity | null> {
     }
   });
 }
-function refreshDocumentIdentity(): void {
-  navGate = navGate.then(() => readDocumentIdentity()).then((id) => { if (id) documentIdentity = id; });
-}
-
 function resetForNewDocument(): void {
   // 新的一次页面加载：跨加载比较定值用新的编号（之前加载里记下的哈希保留在存储里）
   pageLoadId = randomId();
+  ++pickSeq;
   clearSemanticEvidence();
   scripts.length = 0;
   activeScript = null;
   userPicked = false;
   scriptListEl.innerHTML = '';
   scriptCountEl.textContent = '0';
+  applyScriptFilter();
   codeOriginal.textContent = '';
   codeRecovered.textContent = '';
   setStatus('页面已刷新，等待脚本...');
 }
 
+// 补收面板启动前已加载的资源。不遍历 HAR，避免把 Network 保留的跨文档请求当作当前脚本。
+function getFileContent(entry: any): Promise<string | null> {
+  return new Promise(resolve => {
+    try {
+      entry.getContent((body: unknown, encoding?: string) => resolve(sourceText(body, encoding)));
+    } catch { resolve(null); }
+  });
+}
+
+function readFileContent(entry: any, url: string, epoch: string, requestBody?: Promise<string | null>): void {
+  if (epoch !== pageLoadId || scripts.some(s => s.url === url)) return;
+  const file = fileHistory.note(url);
+  void (requestBody ?? getFileContent(entry)).then(async source => {
+    if (!source) return;
+    await navGate;
+    if (epoch !== pageLoadId) {
+      // Request 按请求取正文，Resource 可能按 URL 取到新版本，后者过期就丢弃。
+      if (requestBody && fileHistory.late(file, source)) applyScriptFilter();
+    } else if (!scripts.some(s => s.url === url)) addScript(url, source);
+  });
+}
+
+function collectCurrentResources(): void {
+  const epoch = pageLoadId;
+  inspectedWindow.getResources?.((resources: any[]) => {
+    void navGate.then(() => {
+      if (epoch !== pageLoadId) return;
+      for (const r of resources ?? []) {
+        if (scriptResource(r.url, r.type)) readFileContent(r, r.url, epoch);
+      }
+    });
+  });
+}
+
 if (chrome.devtools?.network) {
-  refreshDocumentIdentity();
+  navGate = readDocumentIdentity().then(id => { documentIdentity = id; });
   chrome.devtools.network.onRequestFinished.addListener((request: any) => {
     recordWireRequest(request);
     const url = request.request.url;
     const mime = request.response?.content?.mimeType || '';
-    const isJS = mime.includes('javascript') || mime.includes('ecmascript') || /\.js(\?|$)/i.test(url);
+    const isJS = mime.includes('javascript') || mime.includes('ecmascript') || scriptResource(url);
     if (!isJS) return;
+    // 中间页可能立即跳转。先向 DevTools 取本次响应，归属与显示仍等待导航判定。
+    const body = getFileContent(request);
     navGate.then(() => {
-      if (scripts.some(s => s.url === url)) return;
-      request.getContent((body: string) => {
-        if (!body || body.length < 100) return;
-        if (scripts.some(s => s.url === url)) return;
-        addScript(url, body);
-        refreshDocumentIdentity();
-      });
+      if (documentIdentity && Date.parse(request.startedDateTime) + 1 < documentIdentity.timeOrigin) return;
+      readFileContent(request, url, pageLoadId, body);
     });
   });
 
   chrome.devtools.network.onNavigated.addListener((url: string) => {
-    navGate = navGate.then(() => readDocumentIdentity()).then((now) => {
+    navGate = navGate.then(async () => {
+      // 重载时 DevTools 有时先报告去掉 # 的地址，此时新执行上下文还没建立。
+      // 不能据此认定是同文档路由，否则会保留旧源码。
+      let now = await readDocumentIdentity();
+      for (const ms of [25, 100]) {
+        if (now) break;
+        await new Promise(r => setTimeout(r, ms));
+        now = await readDocumentIdentity();
+      }
       const recorded = documentIdentity;
+      const previousUrl = lastNavUrl ?? recorded?.href;
       // 2026-11-30：页面刚加载完，Vue 路由马上把地址从 /big/ 改成 /big/#/（只改 # 后面）。那时还没记下文档身份（recorded 为 null），
       // 原规则按新文档处理，把刚收进来的脚本清掉了。只改 # 后面的地址变化是同一文档里的片段跳转（重新加载不会只改 # 后面）：
       // 没有记录可比时保留列表；有记录而 timeOrigin 不同，仍按新文档处理
@@ -400,7 +449,7 @@ if (chrome.devtools?.network) {
       const hashOnly = lastNavUrl !== null && lastNavUrl !== url && noHash(lastNavUrl) === noHash(url);
       lastNavUrl = url;
       const same = (!!now && !!recorded && now.href === url && now.timeOrigin === recorded.timeOrigin)
-        || (hashOnly && (!recorded || !now || now.timeOrigin === recorded.timeOrigin));
+        || (hashOnly && !!now && (!recorded || now.timeOrigin === recorded.timeOrigin));
       navLog.push({ at: Date.now(), url, read: now, recorded, decision: same ? 'same-document' : 'new-document' });
       if (navLog.length > 20) navLog.shift();
       if (same) {
@@ -408,8 +457,10 @@ if (chrome.devtools?.network) {
         setStatus('同一文档内的地址变化（pushState 或 hash），脚本列表保留');
         return;
       }
-      documentIdentity = now;
+      fileHistory.archive(previousUrl, url, scripts);
+      documentIdentity = now && noHash(now.href) === noHash(url) ? now : null;
       resetForNewDocument();
+      collectCurrentResources();
     });
   });
 }
@@ -515,6 +566,8 @@ const clearSiteMsg = document.getElementById('clear-site-cache-msg') as HTMLElem
 const CLEAR_SITE_LABEL = '清理这个网站的缓存';
 let clearSiteArmed: ReturnType<typeof setTimeout> | null = null;
 async function clearSiteCache(): Promise<string> {
+  fileHistory.clear();
+  applyScriptFilter();
   const keys = [await getCacheKey(), await lastPickKey(), await loadStoreKey()];
   await chrome.storage.local.remove(keys);
   loadStore = null;
@@ -553,13 +606,12 @@ btnClearSite?.addEventListener('click', async () => {
   }
 });
 
-// ── 初始化：尝试从缓存加载 ──
-
-(async () => {
-  if (scripts.length === 0) {
-    await loadScriptsFromCache();
-  }
-})();
+// 只恢复同一文档的缓存。站点上次选中的文件仍由 restoreLastPick 单独记忆。
+void navGate.then(async () => {
+  const epoch = pageLoadId;
+  try { if (!scripts.length) await loadScriptsFromCache(); } catch { /* 存储不可用仍补收 */ }
+  if (epoch === pageLoadId) collectCurrentResources();
+});
 
 // ── 还原 ──
 
@@ -681,7 +733,6 @@ async function checkHashVectorsSoon(script: Script, cands: RestoredView['hashCan
     hashCheckBusy.delete(key);
   }
 }
-
 
 function renderRestoredView(script: Script): void {
   const st = script.stats ?? {};
@@ -3734,7 +3785,8 @@ const btnRtResume      = document.getElementById('btn-rt-resume')      as HTMLBu
 const btnRtClear       = document.getElementById('btn-rt-clear')       as HTMLButtonElement;
 
 // ── State ──
-const inspectedTabId = chrome.devtools.inspectedWindow.tabId;
+const inspectedWindow = chrome.devtools.inspectedWindow;
+const inspectedTabId = inspectedWindow.tabId;
 let rtPort: chrome.runtime.Port | null = null;
 let rtStatus: DebuggerConnectionStatus = 'disconnected';
 let rtRuntimeEnabled = false;
@@ -4015,7 +4067,7 @@ function handleScriptDiscovered(script: DiscoveredScript): void {
   rtLog('info', `发现脚本 [${script.scriptId}]: ${script.url || '(inline)'}`);
 
   // 找到对应的 Script 对象并同步字段
-  const existingScript = scripts.find(s => s.url === script.url);
+  const existingScript = scripts.find(s => s.url === script.url && s.source === script.source);
   if (existingScript) {
     existingScript.scriptId = script.scriptId;
     existingScript.startLine = script.startLine;
@@ -4029,6 +4081,14 @@ function handleScriptDiscovered(script: DiscoveredScript): void {
   }
 
   const selected = !!activeScript && activeScript.url === script.url;
+  // Network 取不到正文时，用当前调试会话实际解析的外部脚本补齐。内联片段不冒充整个文件。
+  if (!existingScript && scriptResource(script.url) && !script.startLine && !script.startColumn) {
+    void navGate.then(() => {
+      if (discoveredScripts.get(script.scriptId) !== script || !script.source ||
+          scripts.some(s => s.url === script.url)) return;
+      addScript(script.url, script.source, script.scriptId);
+    });
+  }
   if (!script.url && !selected) {
     const first = anonSourceFirst.get(script.source);
     if (first !== undefined && first !== script.scriptId && discoveredScripts.has(first)) {

@@ -5892,6 +5892,128 @@ function highlightLinesFrom(lines, start) {
   }
   return { html: out, state: { mode, prevEndsExpr, prevWasDot } };
 }
+function sameSite(a, b) {
+  if (!a || !b) return false;
+  try {
+    if (a.startsWith("file:") && b.startsWith("file:")) return new URL(".", a).href === new URL(".", b).href;
+    const origin = new URL(a).origin;
+    return origin !== "null" && origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+function scriptResource(url, type) {
+  return /^(https?|file):/i.test(url) && (type?.toLowerCase() === "script" || /\.m?js$/i.test(url.split(/[?#]/, 1)[0]));
+}
+function sourceText(body, encoding) {
+  if (typeof body !== "string" || !body) return null;
+  if (!encoding) return body;
+  if (encoding !== "base64") return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(atob(body), (c) => c.charCodeAt(0))) || null;
+  } catch {
+    return null;
+  }
+}
+class FileHistory {
+  pages = [];
+  pending = /* @__PURE__ */ new Map();
+  // 在异步取正文之前登记。即使紧接着发生导航，也能解释网络面板里这条请求去了哪里。
+  note(url) {
+    const file = this.pending.get(url) ?? { url, source: null, documentUrl: "" };
+    this.pending.set(url, file);
+    return file;
+  }
+  archive(from, to, files) {
+    if (!sameSite(from, to)) {
+      this.clear();
+      return;
+    }
+    for (const { url, source } of files) if (url) this.note(url).source = source;
+    for (const file of this.pending.values()) file.documentUrl = from;
+    this.pages.unshift(this.pending);
+    this.pending = /* @__PURE__ */ new Map();
+    this.pages.splice(3);
+    this.trim();
+  }
+  late(file, source) {
+    if (file.source !== null || !this.pages.some((p) => p.get(file.url) === file)) return false;
+    file.source = source;
+    this.trim();
+    return true;
+  }
+  trim() {
+    let rows = 300, chars = 8 * 1024 * 1024;
+    for (const page of this.pages) for (const [url, file] of page) {
+      if (--rows < 0) {
+        page.delete(url);
+        continue;
+      }
+      if ((file.source?.length ?? 0) > chars) file.source = null;
+      chars -= file.source?.length ?? 0;
+    }
+  }
+  files() {
+    return this.pages.flatMap((p) => Array.from(p.values()));
+  }
+  clear() {
+    this.pages = [];
+    this.pending.clear();
+  }
+}
+function mountHistory(list, shortUrl2) {
+  const details = document.createElement("details");
+  details.id = "file-history";
+  details.hidden = true;
+  details.title = "保留同站点最近三次换页的文件。关闭面板或清理站点缓存后清除。";
+  const summary = document.createElement("summary");
+  const rows = document.createElement("div");
+  details.append(summary, rows);
+  list.before(details);
+  const dialog = document.createElement("dialog");
+  dialog.id = "file-history-source";
+  dialog.setAttribute("aria-label", "历史文件原文");
+  const caption = document.createElement("p");
+  const source = document.createElement("textarea");
+  source.readOnly = true;
+  source.wrap = "off";
+  source.setAttribute("aria-label", "只读原文");
+  const close = document.createElement("button");
+  close.textContent = "关闭";
+  close.onclick = () => dialog.close();
+  dialog.onclose = () => {
+    source.value = "";
+    caption.textContent = "";
+  };
+  dialog.append(caption, source, close);
+  document.body.append(dialog);
+  let matches = [];
+  function render() {
+    rows.replaceChildren();
+    if (!details.open) return;
+    for (const file of matches) {
+      const button = document.createElement("button");
+      button.textContent = shortUrl2(file.url) + (file.source === null ? "（无原文）" : "");
+      button.title = file.url + "\n来自 " + file.documentUrl;
+      button.onclick = () => {
+        caption.textContent = button.title + "\n历史文件，只读。不能用于当前页断点解码。";
+        source.value = file.source ?? "未取得响应正文，或正文超过历史文件的内存上限。";
+        dialog.showModal();
+      };
+      rows.append(button);
+    }
+  }
+  details.ontoggle = render;
+  return (files, words) => {
+    if (dialog.open && files.length === 0) dialog.close();
+    matches = files.filter((f) => words.every((w) => f.url.toLowerCase().includes(w)));
+    summary.textContent = "历史文件（只读） · " + matches.length;
+    details.hidden = !matches.length;
+    if (words.length && matches.length) details.open = true;
+    render();
+    return matches.length;
+  };
+}
 function tokenEnd(text, i) {
   const c = text[i];
   if (c === void 0) return i;
@@ -6514,6 +6636,7 @@ function bringAnalysisToFront(scriptId) {
   void analyzeAndMerge(d, false, true);
   return true;
 }
+const fileHistory = new FileHistory();
 const scripts = [];
 let activeScript = null;
 async function getCacheKey() {
@@ -6598,7 +6721,9 @@ function saveScriptsToCache() {
   });
 }
 async function saveScriptsToCacheNow() {
+  const epoch = pageLoadId;
   const key = await getCacheKey();
+  if (epoch !== pageLoadId || !documentIdentity) return;
   const data = scripts.filter((s) => !!s.url).map((s) => {
     const small = (s.recovered ?? "").length <= CACHE_MAX_RECOVERED_CHARS && (s.transforms?.length ?? 0) <= CACHE_MAX_TRANSFORMS;
     return {
@@ -6613,16 +6738,19 @@ async function saveScriptsToCacheNow() {
   await chrome.storage.local.set({
     [key]: {
       scripts: data,
+      timeOrigin: documentIdentity.timeOrigin,
+      tabId: inspectedTabId,
       lastSelectedUrl: activeScript?.url || null,
       ts: Date.now()
     }
   });
 }
 async function loadScriptsFromCache() {
+  const epoch = pageLoadId;
   const key = await getCacheKey();
   const result = await chrome.storage.local.get(key);
   const cached = result[key];
-  if (!cached) return false;
+  if (epoch !== pageLoadId || scripts.length || !documentIdentity || cached?.timeOrigin !== documentIdentity.timeOrigin || cached.tabId !== inspectedTabId) return false;
   const arr = Array.isArray(cached) ? cached : cached.scripts;
   if (!arr || arr.length === 0) return false;
   if (cached.ts && Date.now() - cached.ts > 7 * 24 * 60 * 60 * 1e3) return false;
@@ -6644,6 +6772,7 @@ async function loadScriptsFromCache() {
   }
   scriptCountEl.textContent = String(scripts.length);
   const lastUrl = await lastPickedUrl() || cached.lastSelectedUrl;
+  if (epoch !== pageLoadId || userPicked) return false;
   let target = scripts[0];
   if (lastUrl) {
     const found = scripts.find((s) => s.url === lastUrl);
@@ -6666,6 +6795,7 @@ scriptEmptyEl.className = "script-empty";
 scriptEmptyEl.textContent = "没有匹配的文件";
 scriptEmptyEl.hidden = true;
 scriptListEl.after(scriptEmptyEl);
+const showHistory = mountHistory(scriptListEl, shortUrl);
 function scriptMatches(li, words) {
   const hay = ((li.title || "") + " " + (li.textContent || "")).toLowerCase();
   return words.every((w) => hay.includes(w));
@@ -6680,7 +6810,8 @@ function applyScriptFilter() {
     if (ok) shown++;
   }
   scriptCountEl.textContent = words.length ? shown + "/" + items.length : String(items.length);
-  scriptEmptyEl.hidden = !(words.length && items.length && shown === 0);
+  const past = showHistory(fileHistory.files(), words);
+  scriptEmptyEl.hidden = !words.length || shown + past > 0;
 }
 scriptSearchEl?.addEventListener("input", applyScriptFilter);
 new MutationObserver(() => applyScriptFilter()).observe(scriptListEl, { childList: true });
@@ -6742,48 +6873,81 @@ function readDocumentIdentity() {
     }
   });
 }
-function refreshDocumentIdentity() {
-  navGate = navGate.then(() => readDocumentIdentity()).then((id) => {
-    if (id) documentIdentity = id;
-  });
-}
 function resetForNewDocument() {
   pageLoadId = randomId();
+  ++pickSeq;
   clearSemanticEvidence();
   scripts.length = 0;
   activeScript = null;
   userPicked = false;
   scriptListEl.innerHTML = "";
   scriptCountEl.textContent = "0";
+  applyScriptFilter();
   codeOriginal.textContent = "";
   codeRecovered.textContent = "";
   setStatus("页面已刷新，等待脚本...");
 }
+function getFileContent(entry) {
+  return new Promise((resolve) => {
+    try {
+      entry.getContent((body, encoding) => resolve(sourceText(body, encoding)));
+    } catch {
+      resolve(null);
+    }
+  });
+}
+function readFileContent(entry, url, epoch, requestBody) {
+  if (epoch !== pageLoadId || scripts.some((s) => s.url === url)) return;
+  const file = fileHistory.note(url);
+  void (requestBody ?? getFileContent(entry)).then(async (source) => {
+    if (!source) return;
+    await navGate;
+    if (epoch !== pageLoadId) {
+      if (requestBody && fileHistory.late(file, source)) applyScriptFilter();
+    } else if (!scripts.some((s) => s.url === url)) addScript(url, source);
+  });
+}
+function collectCurrentResources() {
+  const epoch = pageLoadId;
+  inspectedWindow.getResources?.((resources) => {
+    void navGate.then(() => {
+      if (epoch !== pageLoadId) return;
+      for (const r of resources ?? []) {
+        if (scriptResource(r.url, r.type)) readFileContent(r, r.url, epoch);
+      }
+    });
+  });
+}
 if (chrome.devtools?.network) {
-  refreshDocumentIdentity();
+  navGate = readDocumentIdentity().then((id) => {
+    documentIdentity = id;
+  });
   chrome.devtools.network.onRequestFinished.addListener((request) => {
     recordWireRequest(request);
     const url = request.request.url;
     const mime = request.response?.content?.mimeType || "";
-    const isJS = mime.includes("javascript") || mime.includes("ecmascript") || /\.js(\?|$)/i.test(url);
+    const isJS = mime.includes("javascript") || mime.includes("ecmascript") || scriptResource(url);
     if (!isJS) return;
+    const body = getFileContent(request);
     navGate.then(() => {
-      if (scripts.some((s) => s.url === url)) return;
-      request.getContent((body) => {
-        if (!body || body.length < 100) return;
-        if (scripts.some((s) => s.url === url)) return;
-        addScript(url, body);
-        refreshDocumentIdentity();
-      });
+      if (documentIdentity && Date.parse(request.startedDateTime) + 1 < documentIdentity.timeOrigin) return;
+      readFileContent(request, url, pageLoadId, body);
     });
   });
   chrome.devtools.network.onNavigated.addListener((url) => {
-    navGate = navGate.then(() => readDocumentIdentity()).then((now) => {
+    navGate = navGate.then(async () => {
+      let now = await readDocumentIdentity();
+      for (const ms of [25, 100]) {
+        if (now) break;
+        await new Promise((r) => setTimeout(r, ms));
+        now = await readDocumentIdentity();
+      }
       const recorded = documentIdentity;
+      const previousUrl = lastNavUrl ?? recorded?.href;
       const noHash = (u) => u.split("#")[0];
       const hashOnly = lastNavUrl !== null && lastNavUrl !== url && noHash(lastNavUrl) === noHash(url);
       lastNavUrl = url;
-      const same = !!now && !!recorded && now.href === url && now.timeOrigin === recorded.timeOrigin || hashOnly && (!recorded || !now || now.timeOrigin === recorded.timeOrigin);
+      const same = !!now && !!recorded && now.href === url && now.timeOrigin === recorded.timeOrigin || hashOnly && !!now && (!recorded || now.timeOrigin === recorded.timeOrigin);
       navLog.push({ at: Date.now(), url, read: now, recorded, decision: same ? "same-document" : "new-document" });
       if (navLog.length > 20) navLog.shift();
       if (same) {
@@ -6791,8 +6955,10 @@ if (chrome.devtools?.network) {
         setStatus("同一文档内的地址变化（pushState 或 hash），脚本列表保留");
         return;
       }
-      documentIdentity = now;
+      fileHistory.archive(previousUrl, url, scripts);
+      documentIdentity = now && noHash(now.href) === noHash(url) ? now : null;
       resetForNewDocument();
+      collectCurrentResources();
     });
   });
 }
@@ -6878,6 +7044,8 @@ const clearSiteMsg = document.getElementById("clear-site-cache-msg");
 const CLEAR_SITE_LABEL = "清理这个网站的缓存";
 let clearSiteArmed = null;
 async function clearSiteCache() {
+  fileHistory.clear();
+  applyScriptFilter();
   const keys = [await getCacheKey(), await lastPickKey(), await loadStoreKey()];
   await chrome.storage.local.remove(keys);
   loadStore = null;
@@ -6924,11 +7092,14 @@ btnClearSite?.addEventListener("click", async () => {
     btnClearSite.disabled = false;
   }
 });
-(async () => {
-  if (scripts.length === 0) {
-    await loadScriptsFromCache();
+void navGate.then(async () => {
+  const epoch = pageLoadId;
+  try {
+    if (!scripts.length) await loadScriptsFromCache();
+  } catch {
   }
-})();
+  if (epoch === pageLoadId) collectCurrentResources();
+});
 async function runtimeForView(script) {
   const live = currentValidationScripts();
   const matches = live.filter((s) => s.url === script.url && s.source === script.source);
@@ -9975,7 +10146,8 @@ const btnRtConnect = document.getElementById("btn-rt-connect");
 const btnRtDisconnect = document.getElementById("btn-rt-disconnect");
 const btnRtResume = document.getElementById("btn-rt-resume");
 const btnRtClear = document.getElementById("btn-rt-clear");
-const inspectedTabId = chrome.devtools.inspectedWindow.tabId;
+const inspectedWindow = chrome.devtools.inspectedWindow;
+const inspectedTabId = inspectedWindow.tabId;
 let rtPort = null;
 let rtStatus = "disconnected";
 let rtIsPaused = false;
@@ -10194,7 +10366,7 @@ function handleScriptDiscovered(script) {
   discoveredScripts.set(script.scriptId, script);
   retiredScriptIds.delete(script.scriptId);
   rtLog("info", `发现脚本 [${script.scriptId}]: ${script.url || "(inline)"}`);
-  const existingScript = scripts.find((s) => s.url === script.url);
+  const existingScript = scripts.find((s) => s.url === script.url && s.source === script.source);
   if (existingScript) {
     existingScript.scriptId = script.scriptId;
     existingScript.startLine = script.startLine;
@@ -10206,6 +10378,12 @@ function handleScriptDiscovered(script) {
     return;
   }
   const selected = !!activeScript && activeScript.url === script.url;
+  if (!existingScript && scriptResource(script.url) && !script.startLine && !script.startColumn) {
+    void navGate.then(() => {
+      if (discoveredScripts.get(script.scriptId) !== script || !script.source || scripts.some((s) => s.url === script.url)) return;
+      addScript(script.url, script.source, script.scriptId);
+    });
+  }
   if (!script.url && !selected) {
     const first = anonSourceFirst.get(script.source);
     if (first !== void 0 && first !== script.scriptId && discoveredScripts.has(first)) {

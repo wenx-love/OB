@@ -65,6 +65,20 @@ body {
   flex: 1;
 }
 
+#file-history { max-height: 40%; overflow: auto; border-bottom: 1px solid #ccc; }
+#file-history summary { cursor: pointer; padding: 6px 12px; color: #475469; }
+#file-history button {
+  display: block; width: 100%; border: 0; background: transparent; color: #475469;
+  font: inherit; text-align: left; padding: 5px 15px; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#file-history button:hover { background: #dce8f5; }
+#file-history-source { width: 88vw; margin: auto; padding: 12px; border: 1px solid #8494a8; border-radius: 6px; }
+#file-history-source::backdrop { background: #20304055; }
+#file-history-source p { white-space: pre-line; overflow-wrap: anywhere; max-height: 20vh; overflow: auto; }
+#file-history-source textarea { width: 100%; height: 55vh; margin: 8px 0; padding: 6px; font: 13px/1.5 Consolas, monospace; }
+#file-history-source button { padding: 3px 12px; }
+
 #script-list li {
   padding: 10px 16px;
   cursor: pointer;
