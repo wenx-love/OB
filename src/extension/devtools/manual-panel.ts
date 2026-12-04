@@ -59,6 +59,8 @@ export interface ManualPanelContext {
   autoApply?(scriptId?: string): Promise<string>;
   /** 断点停下、应用解码值之前：选中断点所在的脚本（动态执行的、列表里没有的加进文件列表）。2026-12-04 起不只是动态执行的脚本 */
   selectPausedScript?(scriptId: string): void;
+  /** 选中断点所在的脚本，还没有右栏时生成（脚本里没有解码调用时用：页面全局变量、分支照样写进右栏） */
+  showPausedScript?(scriptId: string): Promise<void>;
   /** 断点命中并分析完后：两栏跳到断点所在位置并标出该行（位置是调用栈帧的资源坐标） */
   revealPause?(frame: { scriptId: string; location: { lineNumber: number; columnNumber: number } }): void;
   /** 执行恢复：清除断点行标记 */
@@ -76,7 +78,8 @@ export interface ManualPanelContext {
   /** 断点处读到的变量值（已对到原文声明）：面板据此显示加密相关的定值（整个页面期间保留） */
   setConstValues?(url: string, values: { declStart: number; value: string; kind: 'string' | 'number' | 'boolean'; truncated: boolean }[]): void;
   /** 2026-12-04 页面全局变量：脚本里只有读取、没有声明的名字（Gas = "headers"……），断点时只读地读到的值（page-globals.ts） */
-  setGlobalValues?(url: string, values: GlobalValue[]): void;
+  /** gone：这次确实读过、但已经不是字符串 / 数字 / 布尔（变成对象、被删掉、变成访问器）的名字：之前读到的值要撤回 */
+  setGlobalValues?(url: string, values: GlobalValue[], gone: string[]): void;
   /** Phase 6：还原视图给出的分支条件还原写法（键：节点类型:原文起点:原文终点） */
   getConditionTexts?(url: string): Map<string, string>;
   /** 断点停在还没分析完的脚本里：把它排到分析队列最前面（返回 false 表示它不在队列里） */
@@ -1053,6 +1056,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       void (async () => {
         const line = ctx.setPauseValues ? await recordPauseValues(pc.frame, pc.script).catch(() => null) : null;
         if (line) ctx.log('info', line);
+        // 2026-12-04 DeepSeek 复核问题 4b：停在 eval 生成的短脚本里（解码函数在别的脚本里，这段里没有解码调用），原来直接返回，
+        // 没有选中它、右栏为空。动态执行的脚本（没有地址）照有值时的规则切过去并生成右栏；有地址的（例如库）不打扰当前选中的文件
+        if (live() && !pc.script.url && ctx.showPausedScript) await ctx.showPausedScript(pc.script.scriptId).catch(() => undefined);
         const br = live() && ctx.showBranches ? await recordBranches(pc.frame, pc.script).catch(() => [] as string[]) : [];
         if (br.length && live()) setResult(br.join(NL));
       })();
@@ -1260,20 +1266,29 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     }
     if (!names.length) return;
     const out: GlobalValue[] = [];
+    // 2026-12-04 DeepSeek 复核问题 2：这次确实读到了、但不再是字符串 / 数字 / 布尔的名字（之前读到的值要撤回）
+    const gone: string[] = [];
     const want = new Set(names);
     for (const v of scopeValues) {
       if (v.scope !== 'script' || !want.has(v.name)) continue;
       want.delete(v.name);
-      if (v.kind && !v.fields) out.push({ name: v.name, value: v.value, kind: v.kind, truncated: !!v.truncated });
+      // 别的脚本顶层的 let / const：全局词法绑定，不在 window 上（DeepSeek 复核问题 1：写明来源）
+      if (v.kind && !v.fields) out.push({ name: v.name, value: v.value, kind: v.kind, truncated: !!v.truncated, from: 'script' });
+      else gone.push(v.name);
     }
     if (want.size) {
       const r = await evalInFrame(frame, globalValuesExpression([...want]), true);
       const res = r.success ? r.result : undefined;
       if (res && res.type === 'string' && !(res.truncated && !res.full)) {
-        try { out.push(...parseGlobalValues(res.full ? (JSON.parse(res.full) as string) : String(res.value))); } catch { /* 读不全就不用 */ }
+        try {
+          const got = parseGlobalValues(res.full ? (JSON.parse(res.full) as string) : String(res.value));
+          out.push(...got);
+          const have = new Set(got.map((g) => g.name));
+          for (const n of want) if (!have.has(n)) gone.push(n);
+        } catch { /* 读不全就不用 */ }
       }
     }
-    if (out.length) ctx.setGlobalValues(script.url, out);
+    if (out.length || gone.length) ctx.setGlobalValues(script.url, out, gone);
   }
 
   async function recordPauseValues(frame: ManualFrameInfo, script: DiscoveredScript): Promise<string | null> {

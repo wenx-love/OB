@@ -45346,7 +45346,7 @@ function checkSingleObservation(script, rec2, locs, info, warnings, checkArgumen
   const bad = (code, message) => {
     fails.push({ code: "single-obs:" + code, message });
   };
-  if ((script.startLine ?? 0) !== 0 || (script.startColumn ?? 0) !== 0) {
+  if (((script.startLine ?? 0) !== 0 || (script.startColumn ?? 0) !== 0) && rec2.origin !== "manual") {
     bad("script-identity", "脚本在文档中有起始偏移（内联脚本），运行时位置与源码位置的换算未验证，脚本身份无法确认");
   }
   const rep = replacementOf(rec2.returnValue);
@@ -45434,7 +45434,7 @@ function evaluateGroup(allRecs, script, minObs, captureActive, allowSingle) {
   }
   const truncated = recs.some((c) => c.callLocationsTruncated === true);
   if (truncated) warnings.push({ code: "call-locations-truncated", message: "调用位置列表被截断：只列出了已记录的位置，不代表这是全部调用点" });
-  if (script && ((script.startLine ?? 0) !== 0 || (script.startColumn ?? 0) !== 0)) {
+  if (script && ((script.startLine ?? 0) !== 0 || (script.startColumn ?? 0) !== 0) && recs.some((c) => c.origin !== "manual")) {
     warnings.push({ code: "script-offset", message: "脚本在文档中有起始偏移（内联脚本），运行时位置与源码位置的换算未验证，不会进入可替换候选" });
   }
   const info = script && success.length > 0 ? getFunctionInfo(script, first.functionLocation) : null;
@@ -46327,7 +46327,7 @@ function matchPauseValues(pauseId, values, request, fields) {
   }
   return out;
 }
-const WHERE_LABEL = { body: "正文字段", form: "表单字段", query: "查询参数", header: "请求头", "raw-body": "整段正文" };
+const WHERE_LABEL = { body: "正文字段", form: "表单字段", query: "查询参数", header: "请求头", cookie: "Cookie", "raw-body": "整段正文" };
 const fieldKey = (e) => e.request + "|" + e.where + "|" + e.path;
 const fieldText = (e) => e.request + " 的" + WHERE_LABEL[e.where] + (e.where === "raw-body" ? "" : " " + e.path);
 function readingName(e) {
@@ -47056,8 +47056,63 @@ function readsFreeGlobal(p, dynamicCache) {
   }
   return true;
 }
-function writtenGlobals(ast) {
+function staticString(n) {
+  if (libExports$1.isStringLiteral(n)) return n.value;
+  if (libExports$1.isTemplateLiteral(n) && n.expressions.length === 0) return n.quasis.map((q) => q.value.cooked ?? q.value.raw).join("");
+  if (libExports$1.isBinaryExpression(n) && n.operator === "+") {
+    const a = staticString(n.left);
+    const b = a === null ? null : staticString(n.right);
+    return a !== null && b !== null ? a + b : null;
+  }
+  return null;
+}
+const EVAL_HOSTS = /* @__PURE__ */ new Set(["window", "self", "globalThis"]);
+function isEvalCallee(p) {
+  const c = p.node.callee;
+  if (libExports$1.isIdentifier(c, { name: "eval" })) return !p.scope.getBinding("eval");
+  if (libExports$1.isMemberExpression(c) && !c.computed && libExports$1.isIdentifier(c.property, { name: "eval" }) && libExports$1.isIdentifier(c.object) && EVAL_HOSTS.has(c.object.name)) return true;
+  if (libExports$1.isSequenceExpression(c)) {
+    const last = c.expressions[c.expressions.length - 1];
+    return libExports$1.isIdentifier(last, { name: "eval" }) && !p.scope.getBinding("eval");
+  }
+  return false;
+}
+function writtenGlobals(ast, depth = 0) {
   const out = /* @__PURE__ */ new Set();
+  const fromCode = (code, asFunctionBody) => {
+    if (depth >= 3 || code.length > 2e5) return;
+    let sub;
+    try {
+      sub = parseCode(asFunctionBody ? "(function(){" + code + "\n})" : code);
+    } catch {
+      return;
+    }
+    for (const n of writtenGlobals(sub, depth + 1)) out.add(n);
+    if (asFunctionBody) return;
+    for (const st of sub.program.body) {
+      if (libExports$1.isVariableDeclaration(st) && st.kind === "var") for (const d of st.declarations) for (const name of Object.keys(libExports$1.getBindingIdentifiers(d.id))) out.add(name);
+      else if (libExports$1.isFunctionDeclaration(st) && st.id) out.add(st.id.name);
+    }
+  };
+  const codeArgs = (p) => {
+    const c = p.node.callee;
+    const args = p.node.arguments;
+    if (!args.length) return;
+    if (p.isCallExpression() && isEvalCallee(p)) {
+      const s = staticString(args[0]);
+      if (s !== null) fromCode(s, false);
+      return;
+    }
+    const name = libExports$1.isIdentifier(c) ? c.name : libExports$1.isMemberExpression(c) && !c.computed && libExports$1.isIdentifier(c.property) && libExports$1.isIdentifier(c.object) && EVAL_HOSTS.has(c.object.name) ? c.property.name : null;
+    if (!name || p.scope.getBinding(name)) return;
+    if (name === "Function") {
+      const s = staticString(args[args.length - 1]);
+      if (s !== null) fromCode(s, true);
+    } else if ((name === "setTimeout" || name === "setInterval") && p.isCallExpression()) {
+      const s = staticString(args[0]);
+      if (s !== null) fromCode(s, false);
+    }
+  };
   const freeIds = (p) => {
     const ids = p.getBindingIdentifiers ? p.getBindingIdentifiers() : {};
     for (const name of Object.keys(ids)) if (!p.scope.getBinding(name)) out.add(name);
@@ -47083,6 +47138,9 @@ function writtenGlobals(ast) {
       if (p.node.operator !== "delete") return;
       if (libExports$1.isIdentifier(p.node.argument)) out.add(p.node.argument.name);
       memberOfGlobal(p.node.argument);
+    },
+    "CallExpression|NewExpression"(p) {
+      codeArgs(p);
     }
   });
   return out;

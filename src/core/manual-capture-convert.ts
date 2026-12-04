@@ -222,9 +222,9 @@ export function planManualCapture(
 ): ManualPlan | ManualReject {
   if (!IDENT.test(functionName)) return reject('invalid-input', '解码函数名不是合法标识符：' + functionName);
   if (!script || !script.scriptId || typeof script.source !== 'string') return reject('invalid-input', '脚本信息不完整（缺少 scriptId 或源码）');
-  if ((script.startLine ?? 0) !== 0 || (script.startColumn ?? 0) !== 0) {
-    return reject('script-offset', '脚本在文档中有起始偏移（内联脚本），运行时位置与源码位置的换算未验证，不支持手动求值替换');
-  }
+  // 2026-12-04 DeepSeek 复核问题 4a：内联脚本（在文档里有起始行列）原来一律拒绝。手动计划的入口与调用位置都是按这段源码算的
+  // （computeCapturePlan、collectDecoderCallSites 只看源码），与运行时位置比较的地方（offsetOfRuntimeLocation）已经减去起始行列，
+  // 所以手动求值不需要换算；断点自动记录的位置来自运行时，那条路径仍然拒绝（capture-validation.ts）
   const { ast } = getScriptAst(script);
   if (!ast) return reject('ast-unavailable', '脚本源码无法解析为 AST');
 

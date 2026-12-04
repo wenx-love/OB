@@ -1,4 +1,4 @@
-import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, p as parseCode, b as generateCode, c as computeScriptHash, d as getScriptAst, f as findCallPathsAt, e as replacementParentProblem, h as literalTextOf, j as libExports$1, k as isDirectEvalCall, m as evalStringInfo, n as annotateEvalStrings, o as attachEvalAnnotations, w as writtenGlobals, q as readsFreeGlobal, s as detectInterpreters, u as applySemanticNames, v as fieldValueText, x as addLineNote, y as detectCryptoConstants, z as findingNote, A as interpreterNote, B as handlerNote, C as hashCandidates, S as STANDARD_VECTORS, D as generateCodeWithLineOrigins, E as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-BcJBGJWH.js";
+import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, p as parseCode, b as generateCode, c as computeScriptHash, d as getScriptAst, f as findCallPathsAt, e as replacementParentProblem, h as literalTextOf, j as libExports$1, k as isDirectEvalCall, m as evalStringInfo, n as annotateEvalStrings, o as attachEvalAnnotations, w as writtenGlobals, q as readsFreeGlobal, s as detectInterpreters, u as applySemanticNames, v as fieldValueText, x as addLineNote, y as detectCryptoConstants, z as findingNote, A as interpreterNote, B as handlerNote, C as hashCandidates, S as STANDARD_VECTORS, D as generateCodeWithLineOrigins, E as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-CNF4s3n1.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -3654,14 +3654,21 @@ async function buildRestoredView(script, dry, opts = {}) {
       foldReplaced();
     }
     if (appliedG.size) {
-      const list = [...appliedG.keys()].map((n) => {
-        const g = want.get(n);
-        const v = g.kind === "string" ? JSON.stringify(g.value.length > 40 ? g.value.slice(0, 40) + "…" : g.value) : g.value;
-        return n + " = " + v;
-      });
-      const shown = list.length > 12 ? list.slice(0, 12).join("、") + " 等 " + list.length + " 个" : list.join("、");
+      const textOf = (names) => {
+        const list = names.map((n) => {
+          const g = want.get(n);
+          const v = g.kind === "string" ? JSON.stringify(g.value.length > 40 ? g.value.slice(0, 40) + "…" : g.value) : g.value;
+          return n + " = " + v;
+        });
+        return list.length > 12 ? list.slice(0, 12).join("、") + " 等 " + list.length + " 个" : list.join("、");
+      };
+      const onWindow = [...appliedG.keys()].filter((n) => want.get(n).from !== "script");
+      const inScripts = [...appliedG.keys()].filter((n) => want.get(n).from === "script");
+      const parts = [];
+      if (onWindow.length) parts.push("运行时挂在 window 上：" + textOf(onWindow));
+      if (inScripts.length) parts.push("别的脚本顶层用 let / const 声明：" + textOf(inScripts));
       const first = ast.program.body[0];
-      if (first) libExports.addComment(first, "leading", " 页面全局变量（这个脚本里没有声明，运行时挂在 window 上）：" + shown + "。断点时在页面里读到，读取处已换成值（重新加载页面读到不同的值会撤回）", true);
+      if (first) libExports.addComment(first, "leading", " 页面全局变量（这个脚本里没有声明，" + parts.join("；") + "）。断点时在页面里读到，读取处已换成值（重新加载页面、或再次断点读到不同的值会撤回）", true);
       for (const [n, count] of appliedG) changes.push({ kind: "runtime", rule: "fixed-value", line: 0, column: -1, exact: false, original: n, replaced: "页面全局变量（断点时读到），" + count + " 处读取换成了值" });
     }
     for (const h of heldG) changes.push({ kind: "runtime", rule: "fixed-value", line: 0, column: -1, exact: false, original: h.name, replaced: "页面全局变量没有换成值：" + h.why });

@@ -127,6 +127,8 @@ async function getCacheKey(): Promise<string> {
 // 2026-11-29 用户要求：同一个网站再打开插件时，自动选中上次分析的文件（不再总是第一个）。
 // 只记用户亲手点选的文件（自动选中的第一个不算），按网站（location.origin）分别记。
 let userPicked = false;
+/** 调试器暂停时，调用栈顶所在的脚本编号（没暂停时为 null；addScript 用，声明在它前面） */
+let rtPausedScriptId: string | null = null;
 async function lastPickKey(): Promise<string> {
   return (await getCacheKey()).replace('ob_recover_scripts_', 'ob_recover_last_pick_');
 }
@@ -487,6 +489,12 @@ function addScript(url: string, source: string, dynamicId?: string, labelText?: 
 
   // 第一个捕获到的脚本自动选中；大文件与手动点选一样先显示「正在加载」再渲染
   if (scripts.length === 1) selectScriptSoon(script, li);
+  // 2026-12-04 DeepSeek 复核观察项（复现到了）：页面刷新的清理偶尔在断点选中 app.js 之后才到，列表清空重建，
+  // 「第一个加进来的自动选中」选了 other.js。调试器正停在这个脚本里：选中它（断点位置优先于第一个文件、上次看的文件）
+  if (rtPausedScriptId && activeScript !== script) {
+    const d = discoveredScripts.get(rtPausedScriptId);
+    if (d && d.url === url && d.source === source) { userPicked = true; selectScriptSoon(script, li); }
+  }
   if (url) void restoreLastPick(script, li);
   setStatus(`捕获: ${url ? shortUrl(url) : '动态执行的脚本'}`);
   saveScriptsToCache();
@@ -497,8 +505,9 @@ function addScript(url: string, source: string, dynamicId?: string, labelText?: 
  * 2026-12-01 政采云：OB 代码以字符串存在 webpack 模块里，运行时 (0,eval)(…) 执行，成了没有地址的动态脚本，文件列表（来自网络请求）里没有它，
  * 右栏也就没法显示。分析出高可信的解码函数、或断点停在里面时，把它加进列表（地址为空、按源码区分；不进脚本缓存，刷新后内容可能不同）
  */
-function ensureDynamicListed(d: DiscoveredScript): Script | null {
-  if (d.url || typeof d.source !== 'string' || d.source.length < 200) return null;
+function ensureDynamicListed(d: DiscoveredScript, paused = false): Script | null {
+  // 2026-12-04 DeepSeek 复核问题 4b：断点就停在这段里时不论长短都加进列表（原来不到 200 字的不加，命中后右栏为空、没有选中的脚本）
+  if (d.url || typeof d.source !== 'string' || (!paused && d.source.length < 200)) return null;
   const hit = scripts.find((s) => !s.url && s.source === d.source);
   if (hit) return hit;
   return addScript('', d.source, d.scriptId);
@@ -510,12 +519,14 @@ function ensureDynamicListed(d: DiscoveredScript): Script | null {
 function pausedScriptListed(scriptId: string): Script | null {
   const d = discoveredScripts.get(scriptId);
   if (!d || typeof d.source !== 'string') return null;
-  if (!d.url) return ensureDynamicListed(d);
+  if (!d.url) return ensureDynamicListed(d, true);
   const hit = scripts.find((s) => s.url === d.url && s.source === d.source);
   if (hit) return hit;
-  if (d.source.length < 200) return null;
   const inline = (d.startLine ?? 0) > 0 || (d.startColumn ?? 0) > 0;
-  return addScript(d.url, d.source, undefined, shortUrl(d.url) + (inline ? '（内联脚本，第 ' + ((d.startLine ?? 0) + 1) + ' 行起）' : '（运行时）'));
+  const sc = addScript(d.url, d.source, undefined, shortUrl(d.url) + (inline ? '（内联脚本，第 ' + ((d.startLine ?? 0) + 1) + ' 行起）' : '（运行时）'));
+  // 2026-12-04 DeepSeek 复核问题 4a：内联脚本记下在文档里的起始行列（断点位置、行号下断点按它换算）
+  if (inline) { sc.startLine = d.startLine ?? 0; sc.startColumn = d.startColumn ?? 0; }
+  return sc;
 }
 /**
  * 断点命中、应用解码值之前：选中断点所在的脚本。
@@ -525,6 +536,9 @@ function pausedScriptListed(scriptId: string): Script | null {
  */
 function selectPausedScript(scriptId: string): void {
   const sc = pausedScriptListed(scriptId);
+  // 2026-12-04 DeepSeek 复核观察项：先点了 other.js、断点在 app.js 命中，偶尔最后选中的还是 other.js。新页面清理时「用户点选过」被清掉，
+  // 自动恢复「上次分析的文件」（restoreLastPick，异步读存储）在断点选中 app.js 之后才读完，又切回 other.js。断点选中的脚本同样算用户的选择
+  if (sc) userPicked = true;
   if (!sc || activeScript === sc) return;
   const d = discoveredScripts.get(scriptId);
   rtLog('info', d && !d.url ? '断点停在动态执行的脚本 VM' + scriptId + ' 里：已加进文件列表并选中' : '断点停在 ' + shortUrl(sc.url) + ' 里：已选中它，解码值应用到它的右栏');
@@ -1178,22 +1192,27 @@ function pageFixedDeclsOf(script: Script): Set<number> {
  * 2026-12-04 用户（mashangpa 第 8 题）：「Gas 的值是 "headers"，为什么没有解出来？」页面全局变量（脚本里只有读取、没有声明，page-globals.ts）：
  * 断点时读到的值按脚本 URL、名字记下（整个页面期间保留）。同一次加载里两次读到不同的值记为 changed（撤回）；跨加载按「URL|源码长度|g:名字」比较
  */
-const globalValuesByUrl = new Map<string, Map<string, { value: string; kind: GlobalValueKind; truncated: boolean; changed: boolean }>>();
+const globalValuesByUrl = new Map<string, Map<string, { value: string; kind: GlobalValueKind; truncated: boolean; changed: boolean; from?: 'script' }>>();
 function globalLoadKey(script: Script, name: string): string { return script.url + '|' + script.source.length + '|g:' + name; }
-function fixedGlobalsFor(script: Script): { name: string; value: string; kind: GlobalValueKind; truncated: boolean; changed: boolean; loads: LoadStability }[] {
+function fixedGlobalsFor(script: Script): { name: string; value: string; kind: GlobalValueKind; truncated: boolean; changed: boolean; loads: LoadStability; from?: 'script' }[] {
   const m = globalValuesByUrl.get(script.url);
   if (!m || !m.size) return [];
-  return [...m].map(([name, g]) => ({ name, value: g.value, kind: g.kind, truncated: g.truncated, changed: g.changed, loads: loadStatus(globalLoadKey(script, name)) }));
+  return [...m].map(([name, g]) => ({ name, value: g.value, kind: g.kind, truncated: g.truncated, changed: g.changed, loads: loadStatus(globalLoadKey(script, name)), ...(g.from ? { from: g.from } : {}) }));
 }
-function recordGlobalValues(url: string, list: GlobalValue[]): void {
+function recordGlobalValues(url: string, list: GlobalValue[], gone: string[] = []): void {
   let m = globalValuesByUrl.get(url);
   if (!m) { m = new Map(); globalValuesByUrl.set(url, m); }
   let fresh = false;
+  // 2026-12-04 DeepSeek 复核问题 2：之前读到字符串，这次读到的是对象（或被删掉）：同样算两次读到的不同，撤回
+  for (const name of gone) {
+    const prev = m.get(name);
+    if (prev && !prev.changed) { prev.changed = true; fresh = true; }
+  }
   for (const v of list) {
     const prev = m.get(v.name);
     if (!prev) {
       if (m.size >= 2000) continue;
-      m.set(v.name, { value: v.value, kind: v.kind, truncated: v.truncated, changed: false });
+      m.set(v.name, { value: v.value, kind: v.kind, truncated: v.truncated, changed: false, ...(v.from ? { from: v.from } : {}) });
       if (!v.truncated) fresh = true;
     } else if (prev.value !== v.value || prev.kind !== v.kind) {
       // 同一次页面加载里读到不同的值：撤回、不再换（值留着最后读到的，供显示）
@@ -4232,6 +4251,7 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
     case 'paused': {
       rtIsPaused = true;
       rtHitBreakpoints = Array.isArray(ev.info?.hitBreakpoints) ? ev.info.hitBreakpoints : [];
+      rtPausedScriptId = ev.info?.callFrames?.[0]?.location?.scriptId ?? null;
       updateRtPauseUI(ev.info);
       manualPanel?.onPaused(ev.info);
       selEvalPauseChanged();
@@ -4241,6 +4261,7 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
     case 'resumed': {
       rtIsPaused = false;
       rtHitBreakpoints = [];
+      rtPausedScriptId = null;
       rtPauseEl.textContent = '运行中';
       rtPauseEl.className = 'rt-value rt-badge running';
       rtScriptIdEl.textContent = '—';
@@ -4967,7 +4988,7 @@ manualPanel = initManualPanel({
     if (sc) void noteLoadValues(sc, list).catch((e: any) => rtLog('warn', '跨页面加载比较定值失败：' + String(e?.message ?? e)));
   },
   // 2026-12-04 页面全局变量（Gas = "headers"……）：断点时读到的值，还原视图把读取处换成值
-  setGlobalValues: (url, list) => recordGlobalValues(url, list),
+  setGlobalValues: (url, list, gone) => recordGlobalValues(url, list, gone),
   // 断点时两栏行尾显示变量此刻的值
   showPauseValues: (url, info) => {
     inlinePause = { url, start: info.start, end: info.end, nested: info.nested, map: new Map(info.values.map((v) => [v.name, v.text])), full: new Map(info.values.map((v) => [v.name, v.full ?? v.text])),
@@ -4977,6 +4998,13 @@ manualPanel = initManualPanel({
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）
   sandboxDecode: (code) => callSandbox('sandbox-decode', { code }),
   selectPausedScript: (scriptId) => selectPausedScript(scriptId),
+  showPausedScript: async (scriptId) => {
+    const sc = pausedScriptListed(scriptId);
+    if (!sc) return;
+    selectPausedScript(scriptId);
+    if (typeof sc.recovered === 'string') return;
+    try { await refreshRestoredView(sc); } catch (e: any) { rtLog('warn', '生成断点所在脚本的右栏失败：' + String(e?.message ?? e)); }
+  },
   autoApply: (scriptId) => applyVerified(scriptId ? pausedScriptListed(scriptId) ?? undefined : undefined),
 });
 

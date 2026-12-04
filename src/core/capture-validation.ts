@@ -269,7 +269,8 @@ function checkSingleObservation(
   const bad = (code: string, message: string): void => {
     fails.push({ code: 'single-obs:' + code, message });
   };
-  if ((script.startLine ?? 0) !== 0 || (script.startColumn ?? 0) !== 0) {
+  // 手动求值的记录：位置按源码算（manual-capture-convert.ts planManualCapture），内联脚本也不用换算；自动记录的位置来自运行时，仍不接受
+  if (((script.startLine ?? 0) !== 0 || (script.startColumn ?? 0) !== 0) && rec.origin !== 'manual') {
     bad('script-identity', '脚本在文档中有起始偏移（内联脚本），运行时位置与源码位置的换算未验证，脚本身份无法确认');
   }
   const rep = replacementOf(rec.returnValue);
@@ -374,7 +375,7 @@ function evaluateGroup(
   }
   const truncated = recs.some((c) => c.callLocationsTruncated === true);
   if (truncated) warnings.push({ code: 'call-locations-truncated', message: '调用位置列表被截断：只列出了已记录的位置，不代表这是全部调用点' });
-  if (script && ((script.startLine ?? 0) !== 0 || (script.startColumn ?? 0) !== 0)) {
+  if (script && ((script.startLine ?? 0) !== 0 || (script.startColumn ?? 0) !== 0) && recs.some((c) => c.origin !== 'manual')) {
     warnings.push({ code: 'script-offset', message: '脚本在文档中有起始偏移（内联脚本），运行时位置与源码位置的换算未验证，不会进入可替换候选' });
   }
 

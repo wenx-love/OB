@@ -198,7 +198,7 @@ interface RawChange {
   replaced: string;
 }
 
-export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' | 'boolean'; loads?: LoadStability }[]; fixedGlobals?: { name: string; value: string; kind: GlobalValueKind; truncated?: boolean; loads?: LoadStability; changed?: boolean }[]; readableNames?: boolean; observedFields?: ObservedField[]; cryptoVectors?: CryptoVectorResult[] } = {}): Promise<RestoredView> {
+export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' | 'boolean'; loads?: LoadStability }[]; fixedGlobals?: { name: string; value: string; kind: GlobalValueKind; truncated?: boolean; loads?: LoadStability; changed?: boolean; from?: 'script' }[]; readableNames?: boolean; observedFields?: ObservedField[]; cryptoVectors?: CryptoVectorResult[] } = {}): Promise<RestoredView> {
   const source = script.source;
   const sourceHash = await computeScriptHash(source);
 
@@ -505,14 +505,22 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
       foldReplaced();
     }
     if (appliedG.size) {
-      const list = [...appliedG.keys()].map((n) => {
-        const g = want.get(n)!;
-        const v = g.kind === 'string' ? JSON.stringify(g.value.length > 40 ? g.value.slice(0, 40) + '…' : g.value) : g.value;
-        return n + ' = ' + v;
-      });
-      const shown = list.length > 12 ? list.slice(0, 12).join('、') + ' 等 ' + list.length + ' 个' : list.join('、');
+      // 2026-12-04 DeepSeek 复核问题 1：别的脚本顶层的 let / const 不在 window 上，两种来源分开写
+      const textOf = (names: string[]): string => {
+        const list = names.map((n) => {
+          const g = want.get(n)!;
+          const v = g.kind === 'string' ? JSON.stringify(g.value.length > 40 ? g.value.slice(0, 40) + '…' : g.value) : g.value;
+          return n + ' = ' + v;
+        });
+        return list.length > 12 ? list.slice(0, 12).join('、') + ' 等 ' + list.length + ' 个' : list.join('、');
+      };
+      const onWindow = [...appliedG.keys()].filter((n) => want.get(n)!.from !== 'script');
+      const inScripts = [...appliedG.keys()].filter((n) => want.get(n)!.from === 'script');
+      const parts: string[] = [];
+      if (onWindow.length) parts.push('运行时挂在 window 上：' + textOf(onWindow));
+      if (inScripts.length) parts.push('别的脚本顶层用 let / const 声明：' + textOf(inScripts));
       const first = ast.program.body[0];
-      if (first) t.addComment(first, 'leading', ' 页面全局变量（这个脚本里没有声明，运行时挂在 window 上）：' + shown + '。断点时在页面里读到，读取处已换成值（重新加载页面读到不同的值会撤回）', true);
+      if (first) t.addComment(first, 'leading', ' 页面全局变量（这个脚本里没有声明，' + parts.join('；') + '）。断点时在页面里读到，读取处已换成值（重新加载页面、或再次断点读到不同的值会撤回）', true);
       for (const [n, count] of appliedG) changes.push({ kind: 'runtime', rule: 'fixed-value', line: 0, column: -1, exact: false, original: n, replaced: '页面全局变量（断点时读到），' + count + ' 处读取换成了值' });
     }
     for (const h of heldG) changes.push({ kind: 'runtime', rule: 'fixed-value', line: 0, column: -1, exact: false, original: h.name, replaced: '页面全局变量没有换成值：' + h.why });

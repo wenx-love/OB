@@ -347,6 +347,11 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     if (p && p.response && /^(XHR|Fetch|Script|Ping|EventSource|Other)$/.test(String(p.type))) {
       emit(tabId, { type: "debugger-event", event: { kind: "network-response", requestId: String(p.requestId), status: Number(p.response.status) || 0, mimeType: String(p.response.mimeType || "") } });
     }
+  } else if (method === "Network.requestWillBeSentExtraInfo") {
+    const p = params;
+    const list = Array.isArray(p?.associatedCookies) ? p.associatedCookies : [];
+    const cookies = list.filter((c) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length) && !c.cookie.httpOnly).slice(0, 60).map((c) => ({ name: String(c.cookie.name), value: String(c.cookie.value ?? "").slice(0, 4096) }));
+    if (p?.requestId && cookies.length) emit(tabId, { type: "debugger-event", event: { kind: "network-request-extra", requestId: String(p.requestId), cookies } });
   } else if (method === "Network.requestWillBeSent") {
     const req = networkRequestOf(params);
     if (req) emit(tabId, { type: "debugger-event", event: { kind: "network-request", request: req } });
@@ -1785,6 +1790,28 @@ addEventListener((tabId, msg) => {
       });
     }
   }
+  if (msg.type === "debugger-event" && msg.event.kind === "paused") {
+    const top = msg.event.info.callFrames[0];
+    const collector = getOrCreateCollector(tabId);
+    const s = top ? collector.getScript(top.location.scriptId) : void 0;
+    if (s && s.source === null && port) {
+      queueForward(tabId, async () => {
+        try {
+          const source = await getScriptSource(tabId, s.scriptId);
+          collector.setScriptSource(s.scriptId, source);
+          s.source = source;
+          postPanel(tabId, { type: "debugger-event", event: { kind: "script-discovered", script: s } });
+        } catch {
+        }
+        postPanel(tabId, msg);
+      });
+      return;
+    }
+  }
+  if (forwardChain.has(tabId)) {
+    queueForward(tabId, async () => postPanel(tabId, msg));
+    return;
+  }
   if (port) {
     try {
       port.postMessage(msg);
@@ -1793,6 +1820,14 @@ addEventListener((tabId, msg) => {
     }
   }
 });
+const forwardChain = /* @__PURE__ */ new Map();
+function queueForward(tabId, job) {
+  const next = (forwardChain.get(tabId) ?? Promise.resolve()).then(job, job);
+  forwardChain.set(tabId, next);
+  void next.finally(() => {
+    if (forwardChain.get(tabId) === next) forwardChain.delete(tabId);
+  });
+}
 chrome.runtime.onConnect.addListener((port) => {
   if (!port.name.startsWith("ob-recover-panel-")) return;
   const tabId = parseInt(port.name.replace("ob-recover-panel-", ""), 10);

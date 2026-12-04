@@ -165,6 +165,27 @@ cdp.addEventListener((tabId, msg) => {
     }
   }
 
+  // 2026-12-04 DeepSeek 复核问题 4b：断点停在没取过源码的小匿名脚本里（上面不取源码的、eval 生成的不到 500 字的脚本），
+  // 面板没有它的源码，自动分析直接跳过、右栏为空。先补取源码交给面板，再转发这次暂停；之后的事件排在后面，顺序不变
+  if (msg.type === 'debugger-event' && msg.event.kind === 'paused') {
+    const top = msg.event.info.callFrames[0];
+    const collector = getOrCreateCollector(tabId);
+    const s = top ? collector.getScript(top.location.scriptId) : undefined;
+    if (s && s.source === null && port) {
+      queueForward(tabId, async () => {
+        try {
+          const source = await cdp.getScriptSource(tabId, s.scriptId);
+          collector.setScriptSource(s.scriptId, source);
+          s.source = source;
+          postPanel(tabId, { type: 'debugger-event', event: { kind: 'script-discovered', script: s } });
+        } catch { /* 取不到就照常转发暂停 */ }
+        postPanel(tabId, msg);
+      });
+      return;
+    }
+  }
+  if (forwardChain.has(tabId)) { queueForward(tabId, async () => postPanel(tabId, msg)); return; }
+
   if (port) {
     try {
       port.postMessage(msg);
@@ -174,6 +195,14 @@ cdp.addEventListener((tabId, msg) => {
     }
   }
 });
+
+/** 补取源码期间到达的事件排队，按到达顺序转发 */
+const forwardChain = new Map<number, Promise<void>>();
+function queueForward(tabId: number, job: () => Promise<void>): void {
+  const next = (forwardChain.get(tabId) ?? Promise.resolve()).then(job, job);
+  forwardChain.set(tabId, next);
+  void next.finally(() => { if (forwardChain.get(tabId) === next) forwardChain.delete(tabId); });
+}
 
 // ── Panel Port 连接 ──
 chrome.runtime.onConnect.addListener((port) => {

@@ -12,6 +12,7 @@
  */
 import { traverse, t } from './transforms/_common.js';
 import type { File } from '@babel/types';
+import { parseCode } from './parser.js';
 
 /** 不读的名字：语言内置与常见的浏览器全局对象（运行时也会被「数据属性、原始值」筛掉，这里只是少读一些） */
 const SKIP = new Set([
@@ -63,9 +64,53 @@ export function readsFreeGlobal(p: any, dynamicCache: WeakMap<t.Node, boolean>):
   return true;
 }
 
-/** 脚本里给哪些全局名字写过值（赋值、自增、for-in 左边、delete、window.X = …） */
-export function writtenGlobals(ast: File): Set<string> {
+/** 字符串字面量、没有插值的模板、字符串字面量相加：静态的代码文本；不是时 null */
+function staticString(n: any): string | null {
+  if (t.isStringLiteral(n)) return n.value;
+  if (t.isTemplateLiteral(n) && n.expressions.length === 0) return n.quasis.map((q: any) => q.value.cooked ?? q.value.raw).join('');
+  if (t.isBinaryExpression(n) && n.operator === '+') { const a = staticString(n.left); const b = a === null ? null : staticString(n.right); return a !== null && b !== null ? a + b : null; }
+  return null;
+}
+const EVAL_HOSTS = new Set(['window', 'self', 'globalThis']);
+/** eval 调用（直接 eval、window.eval、(0, eval)）的被调用者 */
+function isEvalCallee(p: any): boolean {
+  const c = p.node.callee;
+  if (t.isIdentifier(c, { name: 'eval' })) return !p.scope.getBinding('eval');
+  if (t.isMemberExpression(c) && !c.computed && t.isIdentifier(c.property, { name: 'eval' }) && t.isIdentifier(c.object) && EVAL_HOSTS.has(c.object.name)) return true;
+  if (t.isSequenceExpression(c)) { const last = c.expressions[c.expressions.length - 1]; return t.isIdentifier(last, { name: 'eval' }) && !p.scope.getBinding('eval'); }
+  return false;
+}
+
+/**
+ * 脚本里给哪些全局名字写过值（赋值、自增、for-in 左边、delete、window.X = …）。
+ * 2026-12-04 DeepSeek 复核问题 3：嵌套函数里的 eval("Gas = 'other'") 也能给全局变量赋值。eval、Function、setTimeout 的参数是写死的字符串时，
+ * 解析这段代码，里面写的名字（以及 eval 在顶层声明的 var / function）一并算写过；参数是运行时拼出来的看不出写了什么，
+ * 和别的脚本改它一样，靠下次断点或重新加载读到不同的值撤回
+ */
+export function writtenGlobals(ast: File, depth = 0): Set<string> {
   const out = new Set<string>();
+  const fromCode = (code: string, asFunctionBody: boolean): void => {
+    if (depth >= 3 || code.length > 200_000) return;
+    let sub: File;
+    try { sub = parseCode(asFunctionBody ? '(function(){' + code + '\n})' : code) as File; } catch { return; }
+    for (const n of writtenGlobals(sub, depth + 1)) out.add(n);
+    if (asFunctionBody) return;
+    // eval 的代码在顶层声明的 var / function：在全局执行时就是给全局变量赋值
+    for (const st of sub.program.body) {
+      if (t.isVariableDeclaration(st) && st.kind === 'var') for (const d of st.declarations) for (const name of Object.keys(t.getBindingIdentifiers(d.id))) out.add(name);
+      else if (t.isFunctionDeclaration(st) && st.id) out.add(st.id.name);
+    }
+  };
+  const codeArgs = (p: any): void => {
+    const c = p.node.callee;
+    const args = p.node.arguments;
+    if (!args.length) return;
+    if (p.isCallExpression() && isEvalCallee(p)) { const s = staticString(args[0]); if (s !== null) fromCode(s, false); return; }
+    const name = t.isIdentifier(c) ? c.name : t.isMemberExpression(c) && !c.computed && t.isIdentifier(c.property) && t.isIdentifier(c.object) && EVAL_HOSTS.has(c.object.name) ? c.property.name : null;
+    if (!name || p.scope.getBinding(name)) return;
+    if (name === 'Function') { const s = staticString(args[args.length - 1]); if (s !== null) fromCode(s, true); }
+    else if ((name === 'setTimeout' || name === 'setInterval') && p.isCallExpression()) { const s = staticString(args[0]); if (s !== null) fromCode(s, false); }
+  };
   const freeIds = (p: any) => {
     const ids = p.getBindingIdentifiers ? p.getBindingIdentifiers() : {};
     for (const name of Object.keys(ids)) if (!p.scope.getBinding(name)) out.add(name);
@@ -87,6 +132,7 @@ export function writtenGlobals(ast: File): Set<string> {
       if (t.isIdentifier(p.node.argument)) out.add(p.node.argument.name);
       memberOfGlobal(p.node.argument);
     },
+    'CallExpression|NewExpression'(p: any) { codeArgs(p); },
   } as any);
   return out;
 }
@@ -107,7 +153,11 @@ export function freeGlobalReads(ast: File, limit = 300): string[] {
 }
 
 export type GlobalValueKind = 'string' | 'number' | 'boolean';
-export interface GlobalValue { name: string; value: string; kind: GlobalValueKind; truncated: boolean }
+/**
+ * from：script = 别的脚本顶层的 let / const / class（全局词法绑定，不在 window 上）；没有时是 window 自己的数据属性。
+ * 2026-12-04 DeepSeek 复核问题 1：两种来源分开写明，不再一律说「挂在 window 上」
+ */
+export interface GlobalValue { name: string; value: string; kind: GlobalValueKind; truncated: boolean; from?: 'script' }
 
 /** 字符串太长不读全（与断点读变量的上限相同量级）；读到的超长值不换成字面量 */
 const MAX_CHARS = 4000;
