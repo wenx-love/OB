@@ -7825,17 +7825,150 @@ function calleeText(n) {
   if (x) parts.unshift("…");
   return parts.join("").replace(/^\./, "");
 }
-function relateWritersToStack(ast, writers, stack) {
-  const fns = [];
-  traverse$2(ast, { Function(p) {
-    if (p.node.start != null && p.node.end != null) fns.push({ start: p.node.start, end: p.node.end, name: fnName(p), path: p });
-  } });
-  const innermost = (o) => {
-    let best = null;
-    for (const f of fns) if (o >= f.start && o <= f.end && (!best || f.start >= best.start)) best = f;
-    return best;
-  };
-  const frames = stack.map((s) => ({ ...s, fn: innermost(s.offset) }));
+const fnIndex = /* @__PURE__ */ new WeakMap();
+function functionsOf(ast) {
+  let fns = fnIndex.get(ast);
+  if (!fns) {
+    const list = [];
+    traverse$2(ast, { Function(p) {
+      if (p.node.start != null && p.node.end != null) list.push({ start: p.node.start, end: p.node.end, name: fnName(p), path: p });
+    } });
+    fnIndex.set(ast, fns = list);
+  }
+  return fns;
+}
+function innermostFn(fns, o) {
+  let best = null;
+  for (const f of fns) if (o >= f.start && o <= f.end && (!best || f.start >= best.start)) best = f;
+  return best;
+}
+function requiredModule(p, name) {
+  const b = p.scope.getBinding(name);
+  if (!b || !b.path.isVariableDeclarator()) return null;
+  const init2 = b.path.node.init;
+  if (!libExports.isCallExpression(init2) || !libExports.isIdentifier(init2.callee) || init2.arguments.length !== 1) return null;
+  const a = init2.arguments[0];
+  if (!libExports.isNumericLiteral(a) && !libExports.isStringLiteral(a)) return null;
+  return b.path.scope.getBinding(init2.callee.name)?.kind === "param" ? String(a.value) : null;
+}
+function calleeTarget(p) {
+  let c = p.node.callee;
+  for (let i = 0; i < 4; i++) {
+    if (libExports.isSequenceExpression(c)) c = c.expressions[c.expressions.length - 1];
+    else if (libExports.isParenthesizedExpression(c)) c = c.expression;
+    else if (libExports.isCallExpression(c) && libExports.isIdentifier(c.callee, { name: "Object" }) && c.arguments.length === 1) c = c.arguments[0];
+    else if (libExports.isMemberExpression(c) && (keyOf(c.property, c.computed) === "call" || keyOf(c.property, c.computed) === "apply")) c = c.object;
+    else break;
+  }
+  if (libExports.isIdentifier(c)) {
+    const b = p.scope.getBinding(c.name) ?? null;
+    return { name: c.name, member: false, local: !!b, module: null, binding: b };
+  }
+  if (libExports.isMemberExpression(c) || libExports.isOptionalMemberExpression(c)) {
+    const k = keyOf(c.property, c.computed);
+    if (k === null) return null;
+    return { name: k, member: true, local: false, module: libExports.isIdentifier(c.object) ? requiredModule(p, c.object.name) : null };
+  }
+  return null;
+}
+function scanCalls(fns, stack) {
+  const out = [];
+  for (const s of [...stack].sort((a, b) => a.frame - b.frame)) {
+    const fn = innermostFn(fns, s.offset);
+    if (!fn) continue;
+    const calls = [];
+    fn.path.traverse({
+      Function(p) {
+        p.skip();
+      },
+      "CallExpression|NewExpression"(p) {
+        if (p.node.start != null && p.node.end != null) calls.push(p);
+      }
+    });
+    let cur = null;
+    for (const p of calls) {
+      const n = p.node;
+      if (s.offset >= n.start && s.offset < n.end && (!cur || n.start >= cur.start)) cur = n;
+    }
+    for (const p of calls) {
+      const n = p.node;
+      if (s.offset >= n.start && s.offset < n.end) continue;
+      if (!(n.end <= s.offset || cur && n.start >= cur.start && n.end <= cur.end)) continue;
+      const tgt = calleeTarget(p);
+      if (!tgt) continue;
+      out.push({ frame: s.frame, caller: fn.name, ...tgt, line: n.loc?.start.line ?? 0, certain: conditionalArms(p).every((c) => s.offset >= c.start && s.offset <= c.end) });
+    }
+  }
+  return out;
+}
+function callsBeforeRequest(ast, stack) {
+  return scanCalls(functionsOf(ast), stack).map(({ binding: _binding, ...c }) => c);
+}
+function aliasAt(ref) {
+  const par = ref.parentPath;
+  if (!par) return null;
+  if (par.isAssignmentExpression() && par.node.right === ref.node && libExports.isMemberExpression(par.node.left)) return keyOf(par.node.left.property, par.node.left.computed);
+  if (par.isObjectProperty() && par.node.value === ref.node && !par.parentPath.isObjectPattern()) return keyOf(par.node.key, par.node.computed);
+  if (par.isExportSpecifier() && par.node.local === ref.node) return libExports.isIdentifier(par.node.exported) ? par.node.exported.name : par.node.exported.value;
+  let getter = null;
+  if (par.isArrowFunctionExpression() && par.node.body === ref.node && par.node.params.length === 0) getter = par;
+  else if (par.isReturnStatement()) {
+    const f = par.getFunctionParent();
+    if (f && f.node.params.length === 0 && libExports.isBlockStatement(f.node.body) && f.node.body.body.length === 1 && f.node.body.body[0] === par.node) getter = f;
+  }
+  if (!getter) return null;
+  if (getter.isObjectMethod()) return keyOf(getter.node.key, getter.node.computed);
+  const host = getter.parentPath;
+  if (!host) return null;
+  if (host.isObjectProperty() && host.node.value === getter.node) {
+    const key = keyOf(host.node.key, host.node.computed);
+    if (key !== "get") return key;
+    const call = host.parentPath?.parentPath;
+    if (call?.isCallExpression() && call.node.arguments[2] === host.parentPath.node && libExports.isStringLiteral(call.node.arguments[1])) return call.node.arguments[1].value;
+    return null;
+  }
+  if (host.isCallExpression() && host.node.arguments[2] === getter.node && libExports.isStringLiteral(host.node.arguments[1])) return host.node.arguments[1].value;
+  return null;
+}
+function exportsOf(fn) {
+  const p = fn.path;
+  const par = p.parentPath;
+  let id = null;
+  if (p.isFunctionDeclaration() && p.node.id) id = p.node.id.name;
+  else if (par?.isVariableDeclarator() && par.node.init === p.node && libExports.isIdentifier(par.node.id)) id = par.node.id.name;
+  else if (par?.isAssignmentExpression() && par.node.right === p.node && libExports.isIdentifier(par.node.left)) id = par.node.left.name;
+  const binding = id && par ? par.scope.getBinding(id) ?? null : null;
+  const aliases = /* @__PURE__ */ new Set();
+  let module = null;
+  if (binding) {
+    for (const ref of binding.referencePaths) {
+      const a = aliasAt(ref);
+      if (a) aliases.add(a);
+    }
+    const host = binding.scope.path;
+    const hp = host.parentPath;
+    if (host.isObjectMethod()) module = keyOf(host.node.key, host.node.computed);
+    else if (host.isFunction() && hp?.isObjectProperty() && hp.node.value === host.node) module = keyOf(hp.node.key, hp.node.computed);
+    else if (host.isFunction() && hp?.isArrayExpression()) module = String(hp.node.elements.indexOf(host.node));
+  }
+  return { binding, aliases, module, global: !binding || binding.scope.path.isProgram() };
+}
+function hitOf(c, fn, ex, sameScript) {
+  if (c.name !== fn.name && !ex.aliases.has(c.name)) return null;
+  if (!c.member) {
+    if (sameScript && c.binding) return c.binding === ex.binding ? "exact" : null;
+    if (!sameScript && c.local) return null;
+    if (sameScript) return "name";
+    return (ex.aliases.has(c.name) || ex.global) && c.name.length >= 3 ? "name" : null;
+  }
+  if (c.module !== null && ex.module !== null) return c.module === ex.module && ex.aliases.has(c.name) ? "exact" : null;
+  return c.name.length >= 3 ? "name" : null;
+}
+function relateWritersToStack(ast, writers, stack, outside = []) {
+  const fns = functionsOf(ast);
+  const frames = stack.map((s) => ({ ...s, fn: innermostFn(fns, s.offset) }));
+  let ownCalls = null;
+  const exportsCache = /* @__PURE__ */ new Map();
   const out = writers.map((w) => {
     const mine = frames.filter((f) => f.fn ? !!w.fn && f.fn.start === w.fn.start && f.fn.end === w.fn.end : !w.fn).sort((a, b) => a.frame - b.frame);
     if (mine.length) {
@@ -7844,35 +7977,45 @@ function relateWritersToStack(ast, writers, stack) {
       const certain = w.conds.every((c) => f.offset >= c.start && f.offset <= c.end);
       return { ...w, role: certain ? "on-stack" : "branch", frame: f.frame };
     }
-    if (w.fn && w.fn.name) {
-      const name = w.fn.name;
-      for (const f of [...frames].sort((a, b) => a.frame - b.frame)) {
-        if (!f.fn) continue;
-        let hit = false;
-        f.fn.path.traverse({
-          CallExpression(p) {
-            if (hit || p.node.start == null || p.node.start >= f.offset) return;
-            const c = p.node.callee;
-            const n = libExports.isIdentifier(c) ? c.name : libExports.isMemberExpression(c) ? keyOf(c.property, c.computed) : null;
-            if (n === name && p.getFunctionParent()?.node === f.fn.path.node) hit = true;
-          }
-        });
-        if (hit) return { ...w, role: "called-before", frame: f.frame, via: f.fn.name || "(匿名函数)" };
+    const me = w.fn ? fns.find((f) => f.start === w.fn.start && f.end === w.fn.end) : void 0;
+    if (me) {
+      ownCalls ??= scanCalls(fns, stack);
+      let ex = exportsCache.get(me);
+      if (!ex) exportsCache.set(me, ex = exportsOf(me));
+      let best = null;
+      const consider = (c, same) => {
+        const hit = hitOf(c, me, ex, same);
+        if (!hit) return;
+        const sure = hit === "exact" && c.certain;
+        const score = (sure ? 0 : hit === "exact" ? 1 : c.certain ? 2 : 3) * 1e3 + c.frame;
+        if (!best || score < best.score) best = { c, sure, same, score };
+      };
+      for (const c of ownCalls) consider(c, true);
+      for (const c of outside) consider(c, false);
+      if (best) {
+        const { c, sure, same } = best;
+        return {
+          ...w,
+          role: "called-before",
+          frame: c.frame,
+          via: c.caller || "(匿名函数)",
+          ...sure ? { certain: true } : {},
+          ...c.name !== me.name ? { calledAs: c.name } : {},
+          ...same ? {} : { callScript: c.script ?? "" },
+          callLine: c.line
+        };
       }
     }
-    if (w.fn) {
-      const own = fns.find((f) => f.start === w.fn.start && f.end === w.fn.end);
-      const par = own?.path.parentPath;
-      if (par && (par.isCallExpression() || par.isNewExpression()) && par.node.arguments.includes(own.path.node)) {
-        return { ...w, role: "callback", frame: null, via: calleeText(par.node.callee) };
-      }
+    const par = me?.path.parentPath;
+    if (par && (par.isCallExpression() || par.isNewExpression()) && par.node.arguments.includes(me.path.node)) {
+      return { ...w, role: "callback", frame: null, via: calleeText(par.node.callee) };
     }
     return { ...w, role: "elsewhere", frame: null };
   });
   let last = null;
   for (const w of out) if (w.role === "on-stack" && (!last || w.frame < last.frame || w.frame === last.frame && w.start > last.start)) last = w;
   if (last) last.role = "last";
-  return out.sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role] || (a.frame ?? 99) - (b.frame ?? 99) || b.start - a.start);
+  return out.sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role] || Number(!!b.certain) - Number(!!a.certain) || (a.frame ?? 99) - (b.frame ?? 99) || b.start - a.start);
 }
 function shapeOf(v) {
   const kind = v === "" ? "空" : /^\d+$/.test(v) ? "数字" : /^[0-9a-f]+$/i.test(v) ? "十六进制" : /^[A-Za-z0-9]+$/.test(v) ? "字母数字" : /^[A-Za-z0-9+/]+=*$/.test(v) ? "base64" : /^[A-Za-z0-9_-]+=*$/.test(v) ? "base64url" : "其他";
@@ -10671,15 +10814,18 @@ const ROLE_TEXT = {
   last: "调用栈上最后一次写入",
   "on-stack": "在调用栈上",
   branch: "在调用栈上的分支里（这次走没走要断点确认）",
-  "called-before": "发请求前调用过（静态推断）",
+  "called-before": "发请求前调用过",
   callback: "回调里写入",
   "after-call": "在发请求那一行之后（这次还没执行到）",
-  elsewhere: "发请求时不在调用栈上"
+  // 2026-12-04 用户（mytokencap 的 code）：「为什么这里写发请求时不在调用栈上，是什么意思」。这一类只是没法从调用栈确认，不是说不是这里：把「未确认」写在前面
+  elsewhere: "未确认是这次请求用的（发请求时不在调用栈上）"
 };
 const ROLE_TIP = {
+  "called-before": "这一行所在的函数在发请求之前就执行完返回了，所以请求发出那一刻的调用栈上没有它；调用它的函数还在调用栈上，调完它才去发的请求。标了「静态推断」的：只是按名字对上的，或者那次调用在这次不一定走过的分支里。要看它这次算出的值，在这一行下断点再发一次请求",
   callback: "这一处所在的函数是传给别的函数的回调（请求拦截器、beforeSend 之类）。它在发请求之前被调用、改完就返回了，所以请求发出那一刻的调用栈上没有它；是不是这次请求用的，在这一行下断点再发一次请求确认",
-  elsewhere: "请求发出那一刻，浏览器记下的调用栈（从发出请求的那一行往上，含异步的上一段）里没有这一行所在的函数。可能是之前调用过、已经返回的函数，也可能是别的请求用的；在这一行下断点再发一次请求确认"
+  elsewhere: "请求发出那一刻，浏览器记下的调用栈（从发出请求的那一行往上，含异步的上一段）里没有这一行所在的函数，也没看出调用栈上的函数在发请求之前调用过它。这不是说不是这里：可能是更早调用过、已经返回的函数，也可能是别的请求用的。在这一行下断点再发一次请求确认"
 };
+const PROV_SCRIPT_MAX = 6;
 async function showFieldProvenance(r, f, out) {
   const seq = ++provSeq;
   out.replaceChildren(provLine("info", "正在找写「" + f.path + "」的位置…"));
@@ -10728,7 +10874,8 @@ async function showFieldProvenance(r, f, out) {
       pausedAt.set(at.sc, list);
     }
   }
-  for (const [sc, e] of [...byScript].slice(0, 6)) {
+  const prepared = [];
+  for (const [sc, e] of [...byScript].slice(0, PROV_SCRIPT_MAX)) {
     if (typeof sc.recovered !== "string") {
       out.replaceChildren(provLine("info", "正在生成 " + shortUrl(sc.url) + " 的还原视图（混淆的字段名要先解码）…"));
       try {
@@ -10754,20 +10901,26 @@ async function showFieldProvenance(r, f, out) {
     }
     const stack = e.stack.map((s) => ({ frame: s.frame, offset: restored ? mapRange(pm, "input-to-gen", s.offset, s.offset + 1, code)?.start ?? -1 : s.offset })).filter((s) => s.offset >= 0);
     const paused = (pausedAt.get(sc) ?? []).map((o) => restored ? mapRange(pm, "input-to-gen", o, o + 1, code)?.start ?? -1 : o).filter((o) => o >= 0);
-    for (const w of relateWritersToStack(ast, findFieldWriters(ast, code, f.field, f.where === "header", f.where === "cookie"), stack)) {
-      const pausedIn = !!w.fn && paused.some((o) => o >= w.fn.start && o <= w.fn.end);
-      found.push({ sc, scriptId: e.scriptId, w, restored, ...pausedIn ? { pausedIn } : {} });
+    const calls = callsBeforeRequest(ast, stack).map((c) => ({ ...c, script: shortUrl(sc.url) + (restored ? " 还原后" : " ") }));
+    prepared.push({ sc, scriptId: e.scriptId, restored, code, ast, stack, paused, calls });
+  }
+  for (const p of prepared) {
+    const outside = prepared.flatMap((q) => q === p ? [] : q.calls);
+    for (const w of relateWritersToStack(p.ast, findFieldWriters(p.ast, p.code, f.field, f.where === "header", f.where === "cookie"), p.stack, outside)) {
+      const pausedIn = !!w.fn && p.paused.some((o) => o >= w.fn.start && o <= w.fn.end);
+      found.push({ sc: p.sc, scriptId: p.scriptId, w, restored: p.restored, ...pausedIn ? { pausedIn } : {} });
     }
   }
   if (seq !== provSeq) return;
   const lasts = found.filter((x) => x.w.role === "last").sort((a, b) => (a.w.frame ?? 99) - (b.w.frame ?? 99));
   for (const x of lasts.slice(1)) x.w = { ...x.w, role: "on-stack" };
   const order = { last: 0, "on-stack": 1, branch: 2, "called-before": 3, callback: 4, "after-call": 5, elsewhere: 6 };
-  found.sort((a, b) => order[a.w.role] - order[b.w.role] || Number(!!b.pausedIn) - Number(!!a.pausedIn) || (a.w.frame ?? 99) - (b.w.frame ?? 99));
+  found.sort((a, b) => order[a.w.role] - order[b.w.role] || Number(!!b.pausedIn) - Number(!!a.pausedIn) || Number(!!b.w.certain) - Number(!!a.w.certain) || (a.w.frame ?? 99) - (b.w.frame ?? 99));
+  const searched = byScript.size > PROV_SCRIPT_MAX ? "这次请求调用栈上有 " + byScript.size + " 个脚本，在离发请求最近的 " + PROV_SCRIPT_MAX + " 个里" : "在这次请求调用栈上的 " + byScript.size + " 个脚本里";
   if (byScript.size === 0) lines.push(provLine("warn", "这次请求调用栈上的脚本都不在左侧列表里，找不到写入位置"));
-  else if (found.length === 0) lines.push(provLine("warn", "在调用栈上的 " + byScript.size + " 个脚本里没找到写「" + f.field + "」的代码：字段名可能是运行时拼出来的、还没解码（在发请求的位置下断点，解码后再看），也可能是浏览器或别的脚本加的"));
+  else if (found.length === 0) lines.push(provLine("warn", searched + "没找到写「" + f.field + "」的代码：字段名可能是运行时拼出来的、还没解码（在发请求的位置下断点，解码后再看），也可能是浏览器或别的脚本加的"));
   else {
-    lines.push(provLine("info", "写「" + f.field + "」的位置（在这次请求调用栈上的 " + byScript.size + " 个脚本里找；点一行在还原后代码里定位）："));
+    lines.push(provLine("info", "写「" + f.field + "」的位置（" + searched + "找；点一行在还原后代码里定位）："));
     if (f.where === "header" && !found.some((x) => x.w.toHeader)) {
       lines.push(provLine("warn", "没找到明确写进请求头的代码（x.headers[…]、headers: { … }、setRequestHeader…）：下面只是同名属性的写入，可能和这个请求头无关"));
     } else if (f.where === "header" && found.length === 1) {
@@ -10779,7 +10932,8 @@ async function showFieldProvenance(r, f, out) {
     row.className = "req-writer role-" + x.w.role;
     const tag = document.createElement("span");
     tag.className = "req-tag" + (x.w.role === "elsewhere" || x.w.role === "after-call" ? " lib" : "");
-    tag.textContent = ROLE_TEXT[x.w.role] + (x.w.role === "callback" ? "（传给 " + (x.w.via || "别的函数") + "，发请求前执行完已返回）" : x.w.frame !== null && x.w.role !== "last" && x.w.role !== "elsewhere" ? "（帧 #" + x.w.frame + (x.w.via ? " " + x.w.via : "") + "）" : x.w.role === "last" ? "（帧 #" + x.w.frame + "）" : "");
+    const calledBy = x.w.role === "called-before" ? (x.w.certain ? "" : "（静态推断）") + "（帧 #" + x.w.frame + " " + (x.w.via || "(匿名函数)") + (x.w.callScript ? "，在 " + x.w.callScript + "第 " + x.w.callLine + " 行" : "") + (x.w.calledAs ? "，用导出名 " + x.w.calledAs + " 调用" : "") + "）" : null;
+    tag.textContent = ROLE_TEXT[x.w.role] + (calledBy !== null ? calledBy : x.w.role === "callback" ? "（传给 " + (x.w.via || "别的函数") + "，发请求前执行完已返回）" : x.w.frame !== null && x.w.role !== "last" && x.w.role !== "elsewhere" ? "（帧 #" + x.w.frame + (x.w.via ? " " + x.w.via : "") + "）" : x.w.role === "last" ? "（帧 #" + x.w.frame + "）" : "");
     if (ROLE_TIP[x.w.role]) tag.title = ROLE_TIP[x.w.role];
     if (x.pausedIn) {
       tag.classList.remove("lib");
