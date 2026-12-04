@@ -423,6 +423,10 @@ tr.code-row.folded td.line-code:hover::after { background: #e3e9f2; border-color
 .const-full-name { font-weight: 700; color: #1f2937; }
 .const-full-orig { color: #8b919b; }
 .const-full-val { color: #6b6b6b; }
+/* 2026-12-04 用户：点开行尾黄色的值，「能不能把对象从最左边开始显示」。原来整个对象是一块（inline-block）接在「名字 = 」后面，
+   每一行都对齐到等号后面；改成只有开头的 { 接在等号后面，各个键和结尾的 } 从框的最左边开始（键缩进两格） */
+.const-full-val.obj-rows { display: inline; }
+.const-full-val.obj-rows > :first-child { display: inline; }
 
 /* 2026-11-30 用户：「太长就省略号」。右栏里太长的字符串（highlight.ts 标成 tk-long）收起成省略号，点一下展开 / 收起。
    只改显示：DOM 里仍是完整文本，选中、复制、行列定位都按完整的值。左栏保留原文，不收起 */
