@@ -856,7 +856,7 @@ class ManualCapture {
     const r = await this.send("Runtime.getProperties", { objectId, ownProperties: true });
     const internal = r.internalProperties ?? [];
     const loc = internal.find((p) => p.name === "[[FunctionLocation]]")?.value?.value;
-    if (loc && typeof loc.scriptId === "string") return { scriptId: loc.scriptId, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber };
+    if (loc && typeof loc.scriptId === "string") return { scriptId: loc.scriptId, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber, ...depth > 0 ? { viaBind: true } : {} };
     const target = internal.find((p) => p.name === "[[TargetFunction]]")?.value;
     if (target && target.objectId) return this.functionLocationOf(target.objectId, depth + 1);
     return null;

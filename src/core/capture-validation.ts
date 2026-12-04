@@ -94,6 +94,11 @@ export interface GroupValidation {
   /** verified 的证据类型：多次一致观测，或单次观测加严格静态检查；非 verified 为 none */
   evidence: 'multiple-observations' | 'single-observation' | 'none';
   /**
+   * 2026-12-04 易盾：有手动记录、并且断点处已核对解码函数绑定此刻指向的函数（DecoderCapture.runtimeIdentity）的调用位置。
+   * 预检只对这些位置放行「内容无法读取、遮蔽不到调用点的 eval」
+   */
+  runtimeIdentityLocations?: CdpPosition[];
+  /**
    * 只在逐位置路径（同一组实参在多个位置各有一条从缓存读出的记录）里、整组没有全部通过时出现：
    * 只凭各自那一条记录就独立通过了全部单次观测检查的位置。整组仍是 insufficient；
    * 预检只对这些位置生成候选，同组其他记录既不能替它们补足证据，也不会拖累它们。
@@ -288,12 +293,14 @@ function checkSingleObservation(
     } else if (fnUnique) {
       // 与 dry-run 相同的被调用者身份判定：直接绑定、函数作用域内未改写的别名链，或可证明的自替换包装；
       // 2026-12-01：还有经包装函数的调用（实参按包装函数算出）
-      const identity = resolveCalleeIdentity(hits[0].path, fns[0]);
+      // 2026-12-04 易盾：这条手动记录在断点处核对过解码函数此刻的绑定时，内容无法读取、遮蔽不到这个调用点的 eval 不再拦截
+      const identity = resolveCalleeIdentity(hits[0].path, fns[0], rec.runtimeIdentity ? { runtimeIdentity: true } : undefined);
       if (!identity.ok) {
         const w = resolveWrappedCall(hits[0].path, fns[0]);
         if (w.ok) wrappedArgs = w.args;
         else bad('call-site', identity.message);
       } else if (hasConstMemberArgs(hits[0].path)) wrappedArgs = callArgValues(hits[0].path);
+      if (identity.ok && identity.runtimeIdentity) warnings.push({ code: 'callee-runtime-identity', message: `${identity.runtimeIdentity}：断点处已核对它此刻指向的就是这个解码函数（定义位置相同）` });
     }
     // 逐位置路径：调用位置的源码实参必须逐个等于记录里的实参（与预检同一判定），也不能多传。
     // 普通单次观测路径仍由预检核对实参（见 single-observation.test.ts）
@@ -358,6 +365,12 @@ function evaluateGroup(
     for (const p of list) {
       if (!locs.some((q) => q.lineNumber === p.lineNumber && q.columnNumber === p.columnNumber)) locs.push({ lineNumber: p.lineNumber, columnNumber: p.columnNumber });
     }
+  }
+  const rtLocs: CdpPosition[] = [];
+  for (const c of success) {
+    if (c.origin !== 'manual' || !c.runtimeIdentity || (c.callLocations?.length ?? 0) !== 1) continue;
+    const p = c.callLocations[0];
+    if (!rtLocs.some((q) => q.lineNumber === p.lineNumber && q.columnNumber === p.columnNumber)) rtLocs.push({ lineNumber: p.lineNumber, columnNumber: p.columnNumber });
   }
   const truncated = recs.some((c) => c.callLocationsTruncated === true);
   if (truncated) warnings.push({ code: 'call-locations-truncated', message: '调用位置列表被截断：只列出了已记录的位置，不代表这是全部调用点' });
@@ -496,6 +509,7 @@ function evaluateGroup(
     functionSuspect: false,
     evidence,
     ...(verifiedLocations ? { verifiedLocations } : {}),
+    ...(rtLocs.length ? { runtimeIdentityLocations: rtLocs } : {}),
   };
   return { group, info };
 }

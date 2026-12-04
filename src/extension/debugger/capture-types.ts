@@ -93,6 +93,11 @@ export interface DecoderCapture {
   sandboxCrossChecked?: number;
   /** 2026-12-01：沙箱值的信任来源——runtime：与页面求值、缓存读到的值核对；state：页面此刻的字符串数组与沙箱旋转后的数组相同（页面里读不到解码值时） */
   sandboxTrust?: 'runtime' | 'state' | 'cache' | 'rotating';
+  /**
+   * 2026-12-04 易盾：这个调用点的解码函数绑定只靠静态证明不了（脚本里有内容无法读取、可能给它重新赋值的 eval），
+   * 断点处已核对它此刻指向的函数就是这个解码函数（[[FunctionLocation]]）。值是原因；验证与预检据此只对这个位置放行那条 eval
+   */
+  runtimeIdentity?: string;
   /** 全局捕获序号（首次/最近一次出现），用于区分数组旋转阶段与稳定阶段 */
   firstSeq: number;
   lastSeq: number;

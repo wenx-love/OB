@@ -26,6 +26,10 @@
  *   - 直接 eval：能看见该绑定的 eval，其代码必须是字面量字符串，并且不声明、不改写该名字，也不再含 eval、with、arguments。
  *     函数作用域的绑定：作用域内的任何 eval 都要满足。
  *     Program 作用域的根绑定：字面量 eval 一律检查；内容无法读取的 eval 只在包住该引用的函数里时拒绝（它可以声明同名局部变量遮蔽根绑定）。
+ *     2026-12-04 易盾 core-optimi（整段包在 !function(){…}() 里，解码函数是这个函数里的局部函数，JSON 兼容代码里有 eval('('+text+')')）：
+ *     内容无法读取、又遮蔽不到这个引用的 eval（不在引用所在的变量作用域里，或就在绑定自己的作用域里）最多给绑定重新赋值。
+ *     调用方传 runtimeIdentity 时，直接调用（没有别名）这时返回 ok 并带上 runtimeIdentity：断点处在页面里只读地取这个名字此刻指向的函数，
+ *     [[FunctionLocation]] 就是这个解码函数才放行（manual-capture-convert.ts 的 runtimeIdentityProblem）；不传时仍按原规则拒绝。
  *   - 块级函数声明：宽松模式下 `{ function a(){} }` 执行时会给同一函数作用域的 var a 赋值（Annex B），Babel 不记为改写，按改写处理。
  *
  * 已知局限（与 I2 之前直接调用的判定相同，没有放宽）：Program 作用域的根绑定可以被其他脚本、window 属性赋值、间接 eval
@@ -40,7 +44,11 @@ import { functionOfBinding, reassignedOutside } from './replacement-safety.js';
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
 export type CalleeIdentity =
-  | { ok: true; via: 'direct' | 'alias' | 'self-replacing' | 'alias+self-replacing'; chain: string[] }
+  | {
+    ok: true; via: 'direct' | 'alias' | 'self-replacing' | 'alias+self-replacing'; chain: string[];
+    /** 只靠静态证明不了、要在断点处核对绑定此刻指向的函数：原因（内容无法读取的 eval 可能给绑定重新赋值） */
+    runtimeIdentity?: string;
+  }
   | { ok: false; code: string; message: string };
 
 type Problem = { code: string; message: string };
@@ -241,38 +249,53 @@ function computeEvalWrites(call: t.CallExpression): Set<string> | null {
  * reassignCode：被块级函数声明改写时使用的错误码（别名与根绑定沿用各自原有的错误码）。
  */
 function dynamicScopeProblem(ref: NodePath, binding: Binding, name: string, reassignCode: string): Problem | null {
+  return dynamicScope(ref, binding, name, reassignCode).problem;
+}
+
+interface DynamicScope {
+  /** 原规则：第一处可能让引用在某次执行中指向别处的结构（含下面 runtime 那一类） */
+  problem: Problem | null;
+  /** 静态上就要拒绝的：with、字面量 eval 声明或改写这个名字、内容无法读取的 eval 能遮蔽这个引用、同一作用域的同名块级函数声明 */
+  hard: Problem | null;
+  /** 只剩内容无法读取、遮蔽不到这个引用的 eval（它最多给绑定重新赋值）：断点处核对绑定此刻指向的函数后可以放行 */
+  runtime: string | null;
+}
+
+function dynamicScope(ref: NodePath, binding: Binding, name: string, reassignCode: string): DynamicScope {
+  const stop = (p: Problem, first: Problem | null): DynamicScope => ({ problem: first ?? p, hard: p, runtime: null });
   if (ref.findParent((p) => p.isWithStatement())) {
-    return { code: 'callee-dynamic-scope', message: `${name} 位于 with 语句内，运行时可能解析到对象的同名属性，无法确认它指向被捕获的函数` };
+    return stop({ code: 'callee-dynamic-scope', message: `${name} 位于 with 语句内，运行时可能解析到对象的同名属性，无法确认它指向被捕获的函数` }, null);
   }
   const idx = programIndex(ref);
   const scopeRoot = binding.scope.path;
   const global = scopeRoot.isProgram();
+  let first: Problem | null = null;
+  let runtime: string | null = null;
   for (const e of idx.evals) {
     if (!global && !isWithin(e, scopeRoot)) continue; // 看不见这个绑定
     const writes = evalWrites(e);
     if (writes && !writes.has(name)) continue;
-    if (!writes && global) {
-      // 内容无法读取的 eval 改写全局绑定，与其他脚本改写 window 属性同属已知局限；
-      // 但它若位于包住这个引用的函数里，可以声明同名局部变量把根绑定遮蔽掉
-      const v = e.getFunctionParent();
-      if (!v || !isWithin(ref, v)) continue;
-    }
     const at = e.node.loc ? `第 ${e.node.loc.start.line} 行的 ` : '';
-    return {
-      code: 'callee-dynamic-scope',
-      message: writes
-        ? `${at}eval 代码会声明或改写 ${name}，运行时指向的函数可能变化`
-        : `${at}eval 的代码无法静态读取（不是字面量字符串，或含有 eval、with、arguments），可能改写或遮蔽 ${name}`,
-    };
+    if (writes) return stop({ code: 'callee-dynamic-scope', message: `${at}eval 代码会声明或改写 ${name}，运行时指向的函数可能变化` }, first);
+    // 宽松模式的直接 eval 把 var / function 声明放进它所在函数的变量作用域。那个函数包住这个引用、又不是绑定自己的作用域时，
+    // 可以声明同名局部变量把绑定遮蔽掉；否则它最多给这个绑定重新赋值
+    const v = e.getFunctionParent();
+    const shadows = !!v && v.node !== scopeRoot.node && isWithin(ref, v);
+    // 内容无法读取的 eval 改写全局绑定，与其他脚本改写 window 属性同属已知局限
+    if (global && !shadows) continue;
+    const p: Problem = { code: 'callee-dynamic-scope', message: `${at}eval 的代码无法静态读取（不是字面量字符串，或含有 eval、with、arguments），可能改写或遮蔽 ${name}` };
+    if (shadows) return stop(p, first);
+    first ??= p;
+    runtime ??= `${at}eval 的代码无法静态读取，可能给 ${name} 重新赋值（它遮蔽不到这个调用点）`;
   }
   const own = varScopeOf(binding.scope);
   for (const fd of idx.functionDecls.get(name) ?? []) {
     if (fd.node === binding.path.node) continue;
     if (varScopeOf(fd.parentPath!.scope) !== own) continue;
     const at = fd.node.loc ? `第 ${fd.node.loc.start.line} 行` : '同一作用域';
-    return { code: reassignCode, message: `${at}还有同名的函数声明 ${name}（宽松模式下块内函数声明执行时会给外层同名变量赋值），运行时指向的函数可能变化` };
+    return stop({ code: reassignCode, message: `${at}还有同名的函数声明 ${name}（宽松模式下块内函数声明执行时会给外层同名变量赋值），运行时指向的函数可能变化` }, first);
   }
-  return null;
+  return { problem: first, hard: null, runtime };
 }
 
 // ── 形状 3：自替换包装 ──
@@ -552,7 +575,12 @@ function rootMatchesUncached(root: Binding, fn: NodePath<t.Function>): 'direct' 
  * 判断 callPath 的被调用者（必须是普通标识符）是否只能指向 fn。
  * fn 是按捕获记录的入口位置在同一份 AST 中唯一定位到的函数。
  */
-export function resolveCalleeIdentity(callPath: NodePath<t.CallExpression>, fn: NodePath<t.Function>): CalleeIdentity {
+export function resolveCalleeIdentity(
+  callPath: NodePath<t.CallExpression>,
+  fn: NodePath<t.Function>,
+  /** runtimeIdentity：调用方会在断点处核对绑定此刻指向的函数（见文件头「动态作用域」），只对没有别名的直接调用生效 */
+  opts?: { runtimeIdentity?: boolean },
+): CalleeIdentity {
   const callee = callPath.node.callee;
   if (!t.isIdentifier(callee)) return { ok: false, code: 'callee-not-identifier', message: `被调用者是 ${callee.type}，不是普通标识符，不进入替换候选` };
   if (fn.node.async || fn.node.generator) return { ok: false, code: 'callee-async-or-generator', message: '被捕获的函数是 async 或生成器函数，调用的值是 Promise 或迭代器，不是记录到的返回值' };
@@ -562,12 +590,16 @@ export function resolveCalleeIdentity(callPath: NodePath<t.CallExpression>, fn: 
   let ref: NodePath = callPath.get('callee') as NodePath;
   const chain = [callee.name];
   const seen = new Set<Binding>();
+  let runtime: string | null = null;
   for (let depth = 0; depth <= MAX_ALIAS_DEPTH; depth++) {
     const name = chain[chain.length - 1];
     const direct = functionOfBinding(binding);
     const isRoot = !!direct && direct.node === fn.node;
-    const dyn = dynamicScopeProblem(ref, binding, name, isRoot || binding.path.isFunctionDeclaration() ? 'binding-reassigned' : 'callee-alias-reassigned');
-    if (dyn) return { ok: false, ...dyn };
+    const dyn = dynamicScope(ref, binding, name, isRoot || binding.path.isFunctionDeclaration() ? 'binding-reassigned' : 'callee-alias-reassigned');
+    // 断点处只核对调用点自己的名字（根名字），别名链上的每一层没法逐个核对
+    const blocking = opts?.runtimeIdentity && chain.length === 1 ? dyn.hard : dyn.problem;
+    if (blocking) return { ok: false, ...blocking };
+    if (dyn.runtime) runtime = dyn.runtime;
     if (isRoot && reassignedOutside(binding, direct!)) {
       return { ok: false, code: 'binding-reassigned', message: `${name} 在函数外部被重新赋值或重复声明，运行时指向的函数可能变化` };
     }
@@ -575,8 +607,10 @@ export function resolveCalleeIdentity(callPath: NodePath<t.CallExpression>, fn: 
     if (m && typeof m === 'object') return { ok: false, ...m };
     if (m) {
       const via = chain.length === 1 ? m : m === 'direct' ? 'alias' : 'alias+self-replacing';
-      return { ok: true, via, chain };
+      return { ok: true, via, chain, ...(runtime ? { runtimeIdentity: runtime } : {}) };
     }
+    // 调用点的名字是别名：eval 可能改写的是它，断点处按根名字核对看不到
+    if (runtime) return { ok: false, code: 'callee-dynamic-scope', message: dyn.problem?.message ?? runtime };
     // 不是根：只接受函数作用域内、未被改写的 var X = Y
     if (seen.has(binding)) return { ok: false, code: 'callee-alias-cycle', message: `别名链 ${chain.join(' → ')} 出现循环` };
     seen.add(binding);

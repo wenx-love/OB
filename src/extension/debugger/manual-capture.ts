@@ -312,7 +312,7 @@ export class ManualCapture {
     target: { callFrameId?: string; frameIndex?: number; pauseId?: number },
     expression: string,
     opts: { full?: boolean } = {},
-  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; stalePause?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string }> {
+  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; stalePause?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string }> {
     if (typeof expression !== 'string' || expression.trim() === '') {
       return { success: false, error: '表达式不能为空' };
     }
@@ -344,7 +344,7 @@ export class ManualCapture {
     callFrameId: string,
     expression: string,
     opts: { full?: boolean } = {},
-  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string }> {
+  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string }> {
     try {
       // throwOnSideEffect 固定为 true，没有任何降级为 false 的路径：V8 拒绝就是拒绝，调用方把它当作无法安全求值（insufficient），不得绕过
       const res = await this.send('Debugger.evaluateOnCallFrame', {
@@ -371,7 +371,7 @@ export class ManualCapture {
     contextId: number,
     expression: string,
     opts: { full?: boolean } = {},
-  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string }> {
+  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string }> {
     if (typeof expression !== 'string' || expression.trim() === '') return { success: false, error: '表达式不能为空' };
     if (typeof contextId !== 'number') return { success: false, error: '没有执行上下文' };
     const objectGroup = 'ob-recover-global';
@@ -393,7 +393,7 @@ export class ManualCapture {
   }
 
   /** 求值结果（Debugger.evaluateOnCallFrame 或 Runtime.evaluate 的返回）→ 内部格式：副作用拒绝、函数位置与源码、完整写法 */
-  private async evalResult(res: any, opts: { full?: boolean }): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string }> {
+  private async evalResult(res: any, opts: { full?: boolean }): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string }> {
     {
       if (res.exceptionDetails) {
         const description: string = String(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'evaluation threw');
@@ -404,7 +404,7 @@ export class ManualCapture {
         return { success: false, error: description };
       }
 
-      const out: { success: boolean; result?: RuntimeValue; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string } = {
+      const out: { success: boolean; result?: RuntimeValue; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string } = {
         success: true,
         result: this.toValue(res.result),
       };
@@ -506,12 +506,13 @@ export class ManualCapture {
   }
 
   /** 函数定义的位置（CDP 坐标）；原生函数没有。只读：Runtime.getProperties 不执行页面代码 */
-  private async functionLocationOf(objectId: string, depth: number): Promise<{ scriptId: string; lineNumber: number; columnNumber: number } | null> {
+  private async functionLocationOf(objectId: string, depth: number): Promise<{ scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean } | null> {
     if (depth > 3) return null;
     const r = await this.send('Runtime.getProperties', { objectId, ownProperties: true });
     const internal: any[] = r.internalProperties ?? [];
     const loc = internal.find((p) => p.name === '[[FunctionLocation]]')?.value?.value;
-    if (loc && typeof loc.scriptId === 'string') return { scriptId: loc.scriptId, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber };
+    // viaBind：经 [[TargetFunction]] 找到的位置（bind 出来的函数）。悬停跳转照样用；核对解码函数身份时不认（2026-12-04 易盾）
+    if (loc && typeof loc.scriptId === 'string') return { scriptId: loc.scriptId, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber, ...(depth > 0 ? { viaBind: true } : {}) };
     const target = internal.find((p) => p.name === '[[TargetFunction]]')?.value;
     if (target && target.objectId) return this.functionLocationOf(target.objectId, depth + 1);
     return null;

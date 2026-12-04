@@ -44127,34 +44127,40 @@ function computeEvalWrites(call) {
   return unknown ? null : names;
 }
 function dynamicScopeProblem(ref, binding2, name, reassignCode) {
+  return dynamicScope(ref, binding2, name, reassignCode).problem;
+}
+function dynamicScope(ref, binding2, name, reassignCode) {
+  const stop = (p, first2) => ({ problem: first2 ?? p, hard: p, runtime: null });
   if (ref.findParent((p) => p.isWithStatement())) {
-    return { code: "callee-dynamic-scope", message: `${name} 位于 with 语句内，运行时可能解析到对象的同名属性，无法确认它指向被捕获的函数` };
+    return stop({ code: "callee-dynamic-scope", message: `${name} 位于 with 语句内，运行时可能解析到对象的同名属性，无法确认它指向被捕获的函数` }, null);
   }
   const idx = programIndex(ref);
   const scopeRoot = binding2.scope.path;
   const global2 = scopeRoot.isProgram();
+  let first = null;
+  let runtime = null;
   for (const e of idx.evals) {
     if (!global2 && !isWithin(e, scopeRoot)) continue;
     const writes = evalWrites(e);
     if (writes && !writes.has(name)) continue;
-    if (!writes && global2) {
-      const v = e.getFunctionParent();
-      if (!v || !isWithin(ref, v)) continue;
-    }
     const at = e.node.loc ? `第 ${e.node.loc.start.line} 行的 ` : "";
-    return {
-      code: "callee-dynamic-scope",
-      message: writes ? `${at}eval 代码会声明或改写 ${name}，运行时指向的函数可能变化` : `${at}eval 的代码无法静态读取（不是字面量字符串，或含有 eval、with、arguments），可能改写或遮蔽 ${name}`
-    };
+    if (writes) return stop({ code: "callee-dynamic-scope", message: `${at}eval 代码会声明或改写 ${name}，运行时指向的函数可能变化` }, first);
+    const v = e.getFunctionParent();
+    const shadows = !!v && v.node !== scopeRoot.node && isWithin(ref, v);
+    if (global2 && !shadows) continue;
+    const p = { code: "callee-dynamic-scope", message: `${at}eval 的代码无法静态读取（不是字面量字符串，或含有 eval、with、arguments），可能改写或遮蔽 ${name}` };
+    if (shadows) return stop(p, first);
+    first ??= p;
+    runtime ??= `${at}eval 的代码无法静态读取，可能给 ${name} 重新赋值（它遮蔽不到这个调用点）`;
   }
   const own = varScopeOf(binding2.scope);
   for (const fd of idx.functionDecls.get(name) ?? []) {
     if (fd.node === binding2.path.node) continue;
     if (varScopeOf(fd.parentPath.scope) !== own) continue;
     const at = fd.node.loc ? `第 ${fd.node.loc.start.line} 行` : "同一作用域";
-    return { code: reassignCode, message: `${at}还有同名的函数声明 ${name}（宽松模式下块内函数声明执行时会给外层同名变量赋值），运行时指向的函数可能变化` };
+    return stop({ code: reassignCode, message: `${at}还有同名的函数声明 ${name}（宽松模式下块内函数声明执行时会给外层同名变量赋值），运行时指向的函数可能变化` }, first);
   }
-  return null;
+  return { problem: first, hard: null, runtime };
 }
 function wrapperPrefixProblem(outer, fn, reserved) {
   const body = outer.get("body").get("body");
@@ -44412,7 +44418,7 @@ function rootMatchesUncached(root, fn) {
   if (w.shape) return { code: "callee-wrapper-unsafe", message: `自替换包装不成立：${w.reason}` };
   return null;
 }
-function resolveCalleeIdentity(callPath, fn) {
+function resolveCalleeIdentity(callPath, fn, opts) {
   const callee = callPath.node.callee;
   if (!libExports$1.isIdentifier(callee)) return { ok: false, code: "callee-not-identifier", message: `被调用者是 ${callee.type}，不是普通标识符，不进入替换候选` };
   if (fn.node.async || fn.node.generator) return { ok: false, code: "callee-async-or-generator", message: "被捕获的函数是 async 或生成器函数，调用的值是 Promise 或迭代器，不是记录到的返回值" };
@@ -44422,12 +44428,15 @@ function resolveCalleeIdentity(callPath, fn) {
   let ref = callPath.get("callee");
   const chain = [callee.name];
   const seen2 = /* @__PURE__ */ new Set();
+  let runtime = null;
   for (let depth = 0; depth <= MAX_ALIAS_DEPTH; depth++) {
     const name = chain[chain.length - 1];
     const direct = functionOfBinding(binding2);
     const isRoot = !!direct && direct.node === fn.node;
-    const dyn = dynamicScopeProblem(ref, binding2, name, isRoot || binding2.path.isFunctionDeclaration() ? "binding-reassigned" : "callee-alias-reassigned");
-    if (dyn) return { ok: false, ...dyn };
+    const dyn = dynamicScope(ref, binding2, name, isRoot || binding2.path.isFunctionDeclaration() ? "binding-reassigned" : "callee-alias-reassigned");
+    const blocking = opts?.runtimeIdentity && chain.length === 1 ? dyn.hard : dyn.problem;
+    if (blocking) return { ok: false, ...blocking };
+    if (dyn.runtime) runtime = dyn.runtime;
     if (isRoot && reassignedOutside(binding2, direct)) {
       return { ok: false, code: "binding-reassigned", message: `${name} 在函数外部被重新赋值或重复声明，运行时指向的函数可能变化` };
     }
@@ -44435,8 +44444,9 @@ function resolveCalleeIdentity(callPath, fn) {
     if (m && typeof m === "object") return { ok: false, ...m };
     if (m) {
       const via = chain.length === 1 ? m : m === "direct" ? "alias" : "alias+self-replacing";
-      return { ok: true, via, chain };
+      return { ok: true, via, chain, ...runtime ? { runtimeIdentity: runtime } : {} };
     }
+    if (runtime) return { ok: false, code: "callee-dynamic-scope", message: dyn.problem?.message ?? runtime };
     if (seen2.has(binding2)) return { ok: false, code: "callee-alias-cycle", message: `别名链 ${chain.join(" → ")} 出现循环` };
     seen2.add(binding2);
     const p = binding2.path;
@@ -45358,12 +45368,13 @@ function checkSingleObservation(script, rec2, locs, info, warnings, checkArgumen
     } else if (hits[0].kind !== "call-start") {
       bad("call-site", "调用位置对应的是成员调用或其他形式，不是对解码函数（或其别名）的普通调用，无法确认等价");
     } else if (fnUnique) {
-      const identity = resolveCalleeIdentity(hits[0].path, fns[0]);
+      const identity = resolveCalleeIdentity(hits[0].path, fns[0], rec2.runtimeIdentity ? { runtimeIdentity: true } : void 0);
       if (!identity.ok) {
         const w = resolveWrappedCall(hits[0].path, fns[0]);
         if (w.ok) wrappedArgs = w.args;
         else bad("call-site", identity.message);
       } else if (hasConstMemberArgs(hits[0].path)) wrappedArgs = callArgValues(hits[0].path);
+      if (identity.ok && identity.runtimeIdentity) warnings.push({ code: "callee-runtime-identity", message: `${identity.runtimeIdentity}：断点处已核对它此刻指向的就是这个解码函数（定义位置相同）` });
     }
     if (checkArguments && wrappedArgs) {
       const ac = checkArgValues(wrappedArgs, rec2.arguments);
@@ -45414,6 +45425,12 @@ function evaluateGroup(allRecs, script, minObs, captureActive, allowSingle) {
     for (const p of list) {
       if (!locs.some((q) => q.lineNumber === p.lineNumber && q.columnNumber === p.columnNumber)) locs.push({ lineNumber: p.lineNumber, columnNumber: p.columnNumber });
     }
+  }
+  const rtLocs = [];
+  for (const c of success) {
+    if (c.origin !== "manual" || !c.runtimeIdentity || (c.callLocations?.length ?? 0) !== 1) continue;
+    const p = c.callLocations[0];
+    if (!rtLocs.some((q) => q.lineNumber === p.lineNumber && q.columnNumber === p.columnNumber)) rtLocs.push({ lineNumber: p.lineNumber, columnNumber: p.columnNumber });
   }
   const truncated = recs.some((c) => c.callLocationsTruncated === true);
   if (truncated) warnings.push({ code: "call-locations-truncated", message: "调用位置列表被截断：只列出了已记录的位置，不代表这是全部调用点" });
@@ -45544,7 +45561,8 @@ function evaluateGroup(allRecs, script, minObs, captureActive, allowSingle) {
     captureKeys: allRecs.map((c) => c.key),
     functionSuspect: false,
     evidence,
-    ...verifiedLocations ? { verifiedLocations } : {}
+    ...verifiedLocations ? { verifiedLocations } : {},
+    ...rtLocs.length ? { runtimeIdentityLocations: rtLocs } : {}
   };
   return { group, info };
 }

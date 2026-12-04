@@ -50,7 +50,9 @@ export type ManualRejectCode =
   | 'return-missing'
   | 'return-truncated'
   | 'return-not-literal'
-  | 'side-effect-blocked';
+  | 'side-effect-blocked'
+  | 'identity-unchecked'
+  | 'identity-mismatch';
 
 export interface ManualReject {
   ok: false;
@@ -86,6 +88,12 @@ export interface ManualPlan {
   via: 'direct' | 'alias' | 'self-replacing' | 'alias+self-replacing' | 'wrapper';
   /** 调用点处的原调用文本（别名调用时与 expression 不同） */
   callText: string;
+  /**
+   * 2026-12-04 易盾：脚本里有内容无法读取、可能给解码函数的绑定重新赋值的 eval（见 callee-identity.ts「动态作用域」）。
+   * 有这一项时，断点处还要只读地取根名字此刻指向的函数，[[FunctionLocation]] 落在 starts 里的某个函数上（解码函数本身，
+   * 自替换包装时也可以是另一层）才组装记录。reason 写进记录，验证与预检据此对这个位置放行同一条 eval
+   */
+  runtimeIdentity?: { reason: string; starts: number[] };
 }
 
 export interface ManualEvalOutcome {
@@ -136,9 +144,32 @@ export function fingerprintOf(text: string): string {
  * 位置不在这个脚本里、找不到函数时返回 null（照旧当作探针失败）
  */
 export function fingerprintAtFunctionLocation(script: ValidationScript, loc: { scriptId: string; lineNumber: number; columnNumber: number }): string | null {
-  if (loc.scriptId !== script.scriptId) return null;
+  const off = offsetOfRuntimeLocation(script, loc);
+  if (off === null) return null;
   const { ast } = getScriptAst(script);
   if (!ast) return null;
+  const fn = functionNodeAtOffset(ast, off);
+  if (!fn || fn.start == null || fn.end == null) return null;
+  return fingerprintOf(script.source.slice(fn.start, fn.end));
+}
+
+/** 函数头（从函数开头到函数体之前）包含 offset 的最内层函数 */
+function functionNodeAtOffset(ast: t.File, offset: number): t.Function | null {
+  let best: t.Function | null = null;
+  _traverse(ast, {
+    Function(p: any) {
+      const n = p.node;
+      if (n.start == null || n.end == null || n.body.start == null) return;
+      if (n.start > offset || n.end <= offset) { p.skip(); return; }
+      if (offset < n.body.start && (!best || n.start >= (best.start ?? 0))) best = n;
+    },
+  } as any);
+  return best;
+}
+
+/** 运行时位置（CDP 坐标）在本脚本源码里的偏移；位置不在这个脚本里返回 null */
+function offsetOfRuntimeLocation(script: ValidationScript, loc: { scriptId: string; lineNumber: number; columnNumber: number }): number | null {
+  if (loc.scriptId !== script.scriptId) return null;
   const sl = script.startLine ?? 0;
   const line = loc.lineNumber - sl;
   const col = loc.lineNumber === sl ? loc.columnNumber - (script.startColumn ?? 0) : loc.columnNumber;
@@ -146,19 +177,32 @@ export function fingerprintAtFunctionLocation(script: ValidationScript, loc: { s
   const src = script.source;
   let off = 0;
   for (let l = 0; l < line; l++) { const i = src.indexOf('\n', off); if (i < 0) return null; off = i + 1; }
-  off += col;
-  let best: t.Function | null = null;
-  _traverse(ast, {
-    Function(p: any) {
-      const n = p.node;
-      if (n.start == null || n.end == null || n.body.start == null) return;
-      if (n.start > off || n.end <= off) { p.skip(); return; }
-      if (off < n.body.start && (!best || n.start >= (best.start ?? 0))) best = n;
-    },
-  } as any);
-  const fn = best as t.Function | null;
-  if (!fn || fn.start == null || fn.end == null) return null;
-  return fingerprintOf(src.slice(fn.start, fn.end));
+  return off + col;
+}
+
+/**
+ * 2026-12-04 易盾：计划带 runtimeIdentity 时，断点处根名字此刻指向的函数是不是静态分析的那一个。
+ * loc 是面板只读地求值根名字、从函数对象的 [[FunctionLocation]] 取到的位置（viaBind：经 [[TargetFunction]] 找到的，即 bind 出来的函数）。
+ * 文本指纹只说明「函数文字相同」，eval 可以造一个文字相同、闭包不同的函数；定义位置还要落在这个脚本里同一个函数上。
+ * 通过返回 null，否则返回原因。计划没有 runtimeIdentity 时不用核对，返回 null
+ */
+export function runtimeIdentityProblem(
+  script: ValidationScript,
+  plan: ManualPlan,
+  loc: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean } | null | undefined,
+): string | null {
+  const ri = plan.runtimeIdentity;
+  if (!ri) return null;
+  const name = plan.expression.slice(0, plan.expression.indexOf('('));
+  if (!loc) return `读不到 ${name} 此刻指向的函数的定义位置`;
+  if (loc.viaBind) return `${name} 此刻是 bind 出来的函数，不是解码函数本身`;
+  if (plan.scriptId !== script.scriptId) return '计划与脚本不是同一个';
+  const off = offsetOfRuntimeLocation(script, loc);
+  if (off === null) return `${name} 此刻指向的函数定义在别的脚本或 eval 代码里（scriptId ${loc.scriptId}）`;
+  const { ast } = getScriptAst(script);
+  const fn = ast ? functionNodeAtOffset(ast, off) : null;
+  if (!fn || fn.start == null || !ri.starts.includes(fn.start)) return `${name} 此刻指向的函数定义在 ${loc.lineNumber + 1}:${loc.columnNumber + 1}，不是静态分析的解码函数`;
+  return null;
 }
 
 function bindsTo(declNode: t.Node, fn: t.Function): boolean {
@@ -204,13 +248,18 @@ export function planManualCapture(
   // 求值时改用全局的根名字加同样的字面量实参：用户的断点不一定落在别名可见的作用域里，而证明保证经别名调用与经根名字调用进入同一个函数
   let via: ManualPlan['via'] = 'direct';
   let evalName = functionName;
+  let runtimeIdentity: ManualPlan['runtimeIdentity'];
   if (call.callee.name === functionName) {
     const binding = hit.path.scope.getBinding(functionName);
     if (!binding || !bindsTo(binding.path.node, fn.node)) {
       return reject('binding-mismatch', `该调用点处的 ${functionName} 没有绑定到已分析的解码函数（被局部或闭包变量遮蔽，或不是 function / var 声明）`);
     }
+    // 2026-12-04 易盾：内容无法读取的 eval 可能给它重新赋值时，断点处还要核对它此刻指向的函数
+    const id = resolveCalleeIdentity(hit.path as any, fn, { runtimeIdentity: true });
+    if (id.ok && id.runtimeIdentity) runtimeIdentity = { reason: id.runtimeIdentity, starts: identityStarts(fn) };
   } else {
-    let identity: CalleeIdentity = resolveCalleeIdentity(hit.path as any, fn);
+    let identity: CalleeIdentity = resolveCalleeIdentity(hit.path as any, fn, { runtimeIdentity: true });
+    if (identity.ok && identity.runtimeIdentity) runtimeIdentity = { reason: identity.runtimeIdentity, starts: identityStarts(fn) };
     // 2026-12-01 chinabgao：经包装函数（function sU(a,b,d,e){return j(a- -0xb8,b);}）调用解码函数：按根名字和算出的实参求值
     let wrapped: WrapperArg[] | null = null;
     if (!identity.ok) {
@@ -234,7 +283,7 @@ export function planManualCapture(
   if (hasConstMemberArgs(hit.path as any)) {
     const vals = callArgValues(hit.path as any)!;
     const plan = wrapperPlan(script, functionEntry, functionName, callLocation, call, fn, evalName, vals);
-    return plan.ok ? { ...plan, via } : plan;
+    return plan.ok ? { ...plan, via, ...(runtimeIdentity ? { runtimeIdentity } : {}) } : plan;
   }
 
   const args: RuntimeValue[] = [];
@@ -279,6 +328,7 @@ export function planManualCapture(
     ...(alt.length ? { altFingerprints: alt } : {}),
     via,
     callText,
+    ...(runtimeIdentity ? { runtimeIdentity } : {}),
   };
 }
 
@@ -288,7 +338,13 @@ export function planManualCapture(
  */
 function wrapperPartnerFingerprints(source: string, fn: any): string[] {
   const out: string[] = [];
-  const text = (n: t.Node): string | null => (n.start == null || n.end == null ? null : source.slice(n.start, n.end));
+  for (const n of wrapperPartners(fn)) if (n.start != null && n.end != null) out.push(fingerprintOf(source.slice(n.start, n.end)));
+  return out;
+}
+
+/** 自替换包装的另一层函数节点（见 wrapperPartnerFingerprints） */
+function wrapperPartners(fn: any): t.Function[] {
+  const out: t.Function[] = [];
   if (t.isFunctionDeclaration(fn.node) && fn.node.id) {
     const name = fn.node.id.name;
     const root = fn.parentPath?.scope.getBinding(name);
@@ -297,20 +353,21 @@ function wrapperPartnerFingerprints(source: string, fn: any): string[] {
       if (!v.isAssignmentExpression({ operator: '=' }) || !t.isIdentifier(v.node.left, { name })) continue;
       const inner = v.get('right');
       if (!inner.isFunctionExpression() || !isSelfReplacementOf(root, inner as any)) continue;
-      const s = text(inner.node);
-      if (s) out.push(fingerprintOf(s));
+      out.push(inner.node);
     }
   } else {
     const assign = fn.parentPath;
     if (assign?.isAssignmentExpression({ operator: '=' }) && t.isIdentifier(assign.node.left)) {
       const root = assign.scope.getBinding(assign.node.left.name);
-      if (root && root.path.isFunctionDeclaration() && isSelfReplacementOf(root, fn)) {
-        const s = text(root.path.node);
-        if (s) out.push(fingerprintOf(s));
-      }
+      if (root && root.path.isFunctionDeclaration() && isSelfReplacementOf(root, fn)) out.push(root.path.node);
     }
   }
   return out;
+}
+
+/** 断点处核对身份时认的函数起点：解码函数本身，以及自替换包装的另一层 */
+function identityStarts(fn: any): number[] {
+  return [fn.node, ...wrapperPartners(fn)].map((n: t.Function) => n.start).filter((x): x is number => typeof x === 'number');
 }
 
 /** 字面量值写回成源码 */
@@ -359,12 +416,14 @@ function wrapperPlan(script: ValidationScript, functionEntry: CdpPosition, funct
 /**
  * 用帧里的真实求值结果组装 DecoderCapture。绑定探针对不上、返回值不完整或不是字面量就拒绝。
  * key 带 manual 前缀；同一调用点同一结果的重复求值得到同一个 key，不会累加观测次数。
+ * identity：计划带 runtimeIdentity 时，面板在同一帧里用 runtimeIdentityProblem 核对的结果（null 为通过）；没有核对（undefined）也拒绝。
  */
 export function buildManualCapture(
   plan: ManualPlan,
   probe: ManualEvalOutcome,
   evaluated: ManualEvalOutcome,
   meta: { scriptUrl: string; seq: number; timestamp: number },
+  identity?: string | null,
 ): { ok: true; capture: DecoderCapture } | ManualReject {
   const pv = probe.success ? probe.result : undefined;
   if (!pv || pv.type !== 'string' || typeof pv.value !== 'string') {
@@ -372,6 +431,10 @@ export function buildManualCapture(
   }
   if (pv.truncated || (pv.value !== plan.bindingFingerprint && !(plan.altFingerprints ?? []).includes(pv.value))) {
     return reject('probe-mismatch', `该帧里的 ${plan.functionName} 与静态分析的解码函数不是同一个（函数文本指纹不一致）：可能被遮蔽、被重新赋值，或脚本已变化`);
+  }
+  if (plan.runtimeIdentity) {
+    if (identity === undefined) return reject('identity-unchecked', `${plan.runtimeIdentity.reason}；断点处没有核对它此刻指向的函数`);
+    if (identity !== null) return reject('identity-mismatch', `${plan.runtimeIdentity.reason}；断点处核对：${identity}`);
   }
   if (evaluated.sideEffectBlocked === true) {
     return {
@@ -409,6 +472,7 @@ export function buildManualCapture(
       firstSeq: meta.seq,
       lastSeq: meta.seq,
       timestamp: meta.timestamp,
+      ...(plan.runtimeIdentity ? { runtimeIdentity: plan.runtimeIdentity.reason } : {}),
     },
   };
 }
@@ -428,11 +492,14 @@ export interface DecoderCallSite {
   end: number;
   callText: string;
   via: ManualPlan['via'];
+  /** 断点处还要核对解码函数的绑定（见 ManualPlan.runtimeIdentity）：原因 */
+  runtimeIdentity?: string;
 }
 
 /**
  * 从解码函数的根绑定出发，沿 `var X = Y` 别名链收集所有调用；只保留实参全是字面量、
  * 并且 resolveCalleeIdentity 能证明只指向这个函数的调用点（与 dry-run 同一判定）。
+ * 2026-12-04 易盾：只差一条内容无法读取、遮蔽不到调用点的 eval 的直接调用也列出（带 runtimeIdentity），断点处核对绑定后才取值。
  */
 export function collectDecoderCallSites(script: ValidationScript, functionEntry: CdpPosition): DecoderCallSite[] {
   const { ast } = getScriptAst(script);
@@ -477,7 +544,7 @@ export function collectDecoderCallSites(script: ValidationScript, functionEntry:
       // 2026-12-01 政采云：实参也可以是只读常量对象的属性（_0x4050d5(_0x2f5ce2._0x59eb48)）
       if (!call.arguments.every((x) => literal(x)) && !callArgValues(par as any)) continue;
       let via: ManualPlan['via'];
-      const identity = resolveCalleeIdentity(par as any, fn);
+      const identity = resolveCalleeIdentity(par as any, fn, { runtimeIdentity: true });
       if (identity.ok) via = identity.via;
       else {
         const w = resolveWrappedCall(par as any, fn);
@@ -491,6 +558,7 @@ export function collectDecoderCallSites(script: ValidationScript, functionEntry:
         end: call.end,
         callText: script.source.slice(call.start, call.end),
         via,
+        ...(identity.ok && identity.runtimeIdentity ? { runtimeIdentity: identity.runtimeIdentity } : {}),
       });
     }
   }

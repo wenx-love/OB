@@ -1,4 +1,4 @@
-import { _ as _traverse$1, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as hasConstMemberArgs, i as callArgValues, j as checkArgValues, k as checkArg, l as replacementParentProblem, m as functionOfBinding, M as MAX_HELPER_DEPTH, n as libExports, p as parseCode, o as resolveFunctionName, w as wrapperInnerCallOf, q as isSelfReplacementOf, t as applyPrivateCache, u as cacheShapeRecipe, v as traverse$2, x as libExports$1, y as generate, z as guessByShape, A as standardVectorMatch, B as pausedFunctionRange, C as resolvePauseBindings, D as informative, E as structuralNamesAt, F as listEvalDecoderCalls, G as extractWireFields, H as requestLabel, I as matchPauseValues, J as validateCaptures, K as lineStartOffsets, L as planSemanticNames, N as observedConstantFields, O as recordFieldObservations, P as fieldValueText } from "./chunks/__vite-browser-external-D_UThXpU.js";
+import { _ as _traverse$1, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as hasConstMemberArgs, i as callArgValues, j as checkArgValues, k as checkArg, l as replacementParentProblem, m as functionOfBinding, M as MAX_HELPER_DEPTH, n as libExports, p as parseCode, o as resolveFunctionName, w as wrapperInnerCallOf, q as isSelfReplacementOf, t as applyPrivateCache, u as cacheShapeRecipe, v as traverse$2, x as libExports$1, y as generate, z as guessByShape, A as standardVectorMatch, B as pausedFunctionRange, C as resolvePauseBindings, D as informative, E as structuralNamesAt, F as listEvalDecoderCalls, G as extractWireFields, H as requestLabel, I as matchPauseValues, J as validateCaptures, K as lineStartOffsets, L as planSemanticNames, N as observedConstantFields, O as recordFieldObservations, P as fieldValueText } from "./chunks/__vite-browser-external-BaFNGpph.js";
 import { F as FN_SOURCE_MAX } from "./chunks/capture-types-BA-Xpugn.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -1812,7 +1812,8 @@ async function dryRunReplacements(report, scripts2, options = {}) {
         reject2(g2, loc, [{ code: "member-call-unverified", message: "这是 obj.fn() 形式的成员调用：无法确认 obj 就是持有被捕获函数的对象，不进入替换候选" }]);
         continue;
       }
-      const identity = resolveCalleeIdentity(path, fnPath);
+      const rtChecked = !!g2.runtimeIdentityLocations?.some((p) => p.lineNumber === loc.lineNumber && p.columnNumber === loc.columnNumber);
+      const identity = resolveCalleeIdentity(path, fnPath, rtChecked ? { runtimeIdentity: true } : void 0);
       const wrapped = identity.ok ? null : resolveWrappedCall(path, fnPath);
       if (!identity.ok && !(wrapped && wrapped.ok)) {
         reject2(g2, loc, [{ code: identity.code, message: identity.message }]);
@@ -1860,6 +1861,7 @@ async function dryRunReplacements(report, scripts2, options = {}) {
       if (feats.notes.some((f) => f.category === "self-memoization")) notes.push({ code: "removes-self-memoization", message: "函数内有对自身的缓存写入：替换后这些写入不再发生，若缓存在别处被读取需人工确认" });
       if (!identity.ok && wrapped && wrapped.ok) notes.push({ code: "callee-wrapper", message: `被调用者经包装函数 ${wrapped.chain.join(" → ")} 调用被捕获的函数，实参按包装函数算出后与记录一致` });
       else if (identity.ok && identity.via !== "direct") notes.push({ code: "callee-" + identity.via, message: `被调用者经 ${identity.chain.join(" → ")} 解析到被捕获的函数（${identity.via}），该位置的调用方栈帧已观测到进入该函数` });
+      if (identity.ok && identity.runtimeIdentity) notes.push({ code: "callee-runtime-identity", message: `${identity.runtimeIdentity}：断点处已核对 ${identity.chain[0]} 此刻指向的就是这个解码函数（定义位置相同）` });
       candidates.push({
         groupId: g2.id,
         functionName: g2.functionName,
@@ -2011,9 +2013,31 @@ function fingerprintOf(text) {
   return JSON.stringify([text.length, text.slice(0, FINGERPRINT_EDGE), text.slice(-FINGERPRINT_EDGE)]);
 }
 function fingerprintAtFunctionLocation(script, loc) {
-  if (loc.scriptId !== script.scriptId) return null;
+  const off = offsetOfRuntimeLocation(script, loc);
+  if (off === null) return null;
   const { ast } = getScriptAst(script);
   if (!ast) return null;
+  const fn = functionNodeAtOffset(ast, off);
+  if (!fn || fn.start == null || fn.end == null) return null;
+  return fingerprintOf(script.source.slice(fn.start, fn.end));
+}
+function functionNodeAtOffset(ast, offset) {
+  let best = null;
+  _traverse(ast, {
+    Function(p) {
+      const n = p.node;
+      if (n.start == null || n.end == null || n.body.start == null) return;
+      if (n.start > offset || n.end <= offset) {
+        p.skip();
+        return;
+      }
+      if (offset < n.body.start && (!best || n.start >= (best.start ?? 0))) best = n;
+    }
+  });
+  return best;
+}
+function offsetOfRuntimeLocation(script, loc) {
+  if (loc.scriptId !== script.scriptId) return null;
   const sl = script.startLine ?? 0;
   const line = loc.lineNumber - sl;
   const col = loc.lineNumber === sl ? loc.columnNumber - (script.startColumn ?? 0) : loc.columnNumber;
@@ -2025,22 +2049,21 @@ function fingerprintAtFunctionLocation(script, loc) {
     if (i < 0) return null;
     off = i + 1;
   }
-  off += col;
-  let best = null;
-  _traverse(ast, {
-    Function(p) {
-      const n = p.node;
-      if (n.start == null || n.end == null || n.body.start == null) return;
-      if (n.start > off || n.end <= off) {
-        p.skip();
-        return;
-      }
-      if (off < n.body.start && (!best || n.start >= (best.start ?? 0))) best = n;
-    }
-  });
-  const fn = best;
-  if (!fn || fn.start == null || fn.end == null) return null;
-  return fingerprintOf(src.slice(fn.start, fn.end));
+  return off + col;
+}
+function runtimeIdentityProblem(script, plan, loc) {
+  const ri = plan.runtimeIdentity;
+  if (!ri) return null;
+  const name = plan.expression.slice(0, plan.expression.indexOf("("));
+  if (!loc) return `读不到 ${name} 此刻指向的函数的定义位置`;
+  if (loc.viaBind) return `${name} 此刻是 bind 出来的函数，不是解码函数本身`;
+  if (plan.scriptId !== script.scriptId) return "计划与脚本不是同一个";
+  const off = offsetOfRuntimeLocation(script, loc);
+  if (off === null) return `${name} 此刻指向的函数定义在别的脚本或 eval 代码里（scriptId ${loc.scriptId}）`;
+  const { ast } = getScriptAst(script);
+  const fn = ast ? functionNodeAtOffset(ast, off) : null;
+  if (!fn || fn.start == null || !ri.starts.includes(fn.start)) return `${name} 此刻指向的函数定义在 ${loc.lineNumber + 1}:${loc.columnNumber + 1}，不是静态分析的解码函数`;
+  return null;
 }
 function bindsTo(declNode, fn) {
   if (declNode === fn) return true;
@@ -2071,13 +2094,17 @@ function planManualCapture(script, functionEntry, functionName, callLocation) {
   }
   let via = "direct";
   let evalName = functionName;
+  let runtimeIdentity;
   if (call.callee.name === functionName) {
     const binding = hit.path.scope.getBinding(functionName);
     if (!binding || !bindsTo(binding.path.node, fn.node)) {
       return reject("binding-mismatch", `该调用点处的 ${functionName} 没有绑定到已分析的解码函数（被局部或闭包变量遮蔽，或不是 function / var 声明）`);
     }
+    const id = resolveCalleeIdentity(hit.path, fn, { runtimeIdentity: true });
+    if (id.ok && id.runtimeIdentity) runtimeIdentity = { reason: id.runtimeIdentity, starts: identityStarts(fn) };
   } else {
-    let identity = resolveCalleeIdentity(hit.path, fn);
+    let identity = resolveCalleeIdentity(hit.path, fn, { runtimeIdentity: true });
+    if (identity.ok && identity.runtimeIdentity) runtimeIdentity = { reason: identity.runtimeIdentity, starts: identityStarts(fn) };
     let wrapped = null;
     if (!identity.ok) {
       const w = resolveWrappedCall(hit.path, fn);
@@ -2096,7 +2123,7 @@ function planManualCapture(script, functionEntry, functionName, callLocation) {
   if (hasConstMemberArgs(hit.path)) {
     const vals = callArgValues(hit.path);
     const plan = wrapperPlan(script, functionEntry, functionName, callLocation, call, fn, evalName, vals);
-    return plan.ok ? { ...plan, via } : plan;
+    return plan.ok ? { ...plan, via, ...runtimeIdentity ? { runtimeIdentity } : {} } : plan;
   }
   const args = [];
   for (let i = 0; i < call.arguments.length; i++) {
@@ -2135,12 +2162,17 @@ function planManualCapture(script, functionEntry, functionName, callLocation) {
     bindingFingerprint: fingerprint,
     ...alt.length ? { altFingerprints: alt } : {},
     via,
-    callText
+    callText,
+    ...runtimeIdentity ? { runtimeIdentity } : {}
   };
 }
 function wrapperPartnerFingerprints(source, fn) {
   const out = [];
-  const text = (n) => n.start == null || n.end == null ? null : source.slice(n.start, n.end);
+  for (const n of wrapperPartners(fn)) if (n.start != null && n.end != null) out.push(fingerprintOf(source.slice(n.start, n.end)));
+  return out;
+}
+function wrapperPartners(fn) {
+  const out = [];
   if (libExports.isFunctionDeclaration(fn.node) && fn.node.id) {
     const name = fn.node.id.name;
     const root = fn.parentPath?.scope.getBinding(name);
@@ -2149,20 +2181,19 @@ function wrapperPartnerFingerprints(source, fn) {
       if (!v.isAssignmentExpression({ operator: "=" }) || !libExports.isIdentifier(v.node.left, { name })) continue;
       const inner = v.get("right");
       if (!inner.isFunctionExpression() || !isSelfReplacementOf(root, inner)) continue;
-      const s = text(inner.node);
-      if (s) out.push(fingerprintOf(s));
+      out.push(inner.node);
     }
   } else {
     const assign = fn.parentPath;
     if (assign?.isAssignmentExpression({ operator: "=" }) && libExports.isIdentifier(assign.node.left)) {
       const root = assign.scope.getBinding(assign.node.left.name);
-      if (root && root.path.isFunctionDeclaration() && isSelfReplacementOf(root, fn)) {
-        const s = text(root.path.node);
-        if (s) out.push(fingerprintOf(s));
-      }
+      if (root && root.path.isFunctionDeclaration() && isSelfReplacementOf(root, fn)) out.push(root.path.node);
     }
   }
   return out;
+}
+function identityStarts(fn) {
+  return [fn.node, ...wrapperPartners(fn)].map((n) => n.start).filter((x) => typeof x === "number");
 }
 function literalText(v) {
   if (v === void 0) return "undefined";
@@ -2203,13 +2234,17 @@ function wrapperPlan(script, functionEntry, functionName, callLocation, call, fn
     callText: script.source.slice(call.start, call.end)
   };
 }
-function buildManualCapture(plan, probe, evaluated, meta) {
+function buildManualCapture(plan, probe, evaluated, meta, identity) {
   const pv = probe.success ? probe.result : void 0;
   if (!pv || pv.type !== "string" || typeof pv.value !== "string") {
     return reject("probe-failed", `无法在该帧确认 ${plan.functionName} 的绑定：${probe.error ?? "没有返回值"}`);
   }
   if (pv.truncated || pv.value !== plan.bindingFingerprint && !(plan.altFingerprints ?? []).includes(pv.value)) {
     return reject("probe-mismatch", `该帧里的 ${plan.functionName} 与静态分析的解码函数不是同一个（函数文本指纹不一致）：可能被遮蔽、被重新赋值，或脚本已变化`);
+  }
+  if (plan.runtimeIdentity) {
+    if (identity === void 0) return reject("identity-unchecked", `${plan.runtimeIdentity.reason}；断点处没有核对它此刻指向的函数`);
+    if (identity !== null) return reject("identity-mismatch", `${plan.runtimeIdentity.reason}；断点处核对：${identity}`);
   }
   if (evaluated.sideEffectBlocked === true) {
     return {
@@ -2245,7 +2280,8 @@ function buildManualCapture(plan, probe, evaluated, meta) {
       count: 1,
       firstSeq: meta.seq,
       lastSeq: meta.seq,
-      timestamp: meta.timestamp
+      timestamp: meta.timestamp,
+      ...plan.runtimeIdentity ? { runtimeIdentity: plan.runtimeIdentity.reason } : {}
     }
   };
 }
@@ -2293,7 +2329,7 @@ function collectDecoderCallSites(script, functionEntry) {
       const call = par.node;
       if (!call.arguments.every((x) => literal(x)) && !callArgValues(par)) continue;
       let via;
-      const identity = resolveCalleeIdentity(par, fn);
+      const identity = resolveCalleeIdentity(par, fn, { runtimeIdentity: true });
       if (identity.ok) via = identity.via;
       else {
         const w = resolveWrappedCall(par, fn);
@@ -2306,7 +2342,8 @@ function collectDecoderCallSites(script, functionEntry) {
         start: call.start,
         end: call.end,
         callText: script.source.slice(call.start, call.end),
-        via
+        via,
+        ...identity.ok && identity.runtimeIdentity ? { runtimeIdentity: identity.runtimeIdentity } : {}
       });
     }
   }
@@ -4132,6 +4169,19 @@ function initManualPanel(ctx) {
     const fp = fingerprintAtFunctionLocation({ scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn }, f.functionLocation);
     return fp ? { success: true, result: { type: "string", value: fp } } : r;
   }
+  async function identityOf(frame, script, plan, perPause) {
+    if (!plan.runtimeIdentity || typeof script.source !== "string") return void 0;
+    const name = plan.expression.slice(0, plan.expression.indexOf("("));
+    const k = "identity|" + name;
+    let r = perPause?.get(k);
+    if (!r) {
+      r = await evalInFrame(frame, name);
+      perPause?.set(k, r);
+    }
+    const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    const problem = runtimeIdentityProblem(vs, plan, r && r.success ? r.functionLocation : null);
+    return problem && r && !r.success && r.error ? problem + "（" + String(r.error).slice(0, 80) + "）" : problem;
+  }
   function setResult(text) {
     resultEl.textContent = text;
     resultEl.hidden = text === "";
@@ -4258,7 +4308,8 @@ function initManualPanel(ctx) {
           rank: cs.rank,
           start: cs.start,
           distance: cs.distance,
-          label: (cs.rank === 0 ? "★ " : "") + "L" + (cs.call.lineNumber + 1) + ":" + (cs.call.columnNumber + 1) + "  " + cs.callText.slice(0, 80) + (cs.via === "direct" ? "" : "  （别名）")
+          ...cs.runtimeIdentity ? { runtimeIdentity: cs.runtimeIdentity } : {},
+          label: (cs.rank === 0 ? "★ " : "") + "L" + (cs.call.lineNumber + 1) + ":" + (cs.call.columnNumber + 1) + "  " + cs.callText.slice(0, 80) + (cs.via === "direct" ? "" : "  （别名）") + (cs.runtimeIdentity ? "  （断点处核对绑定）" : "")
         });
       }
     }
@@ -4272,7 +4323,8 @@ function initManualPanel(ctx) {
       callSiteSel.appendChild(o);
     });
     const inFn = raw.filter((c) => c.rank === 0).length;
-    setInfo(raw.length === 0 ? "该脚本里没有能证明指向候选解码函数、且实参全是字面量的调用点。" : "共 " + raw.length + " 个可求值的调用点（含别名调用），其中 " + inFn + " 个在暂停所在的函数里（★）" + (raw.length > choices.length ? "；列出离暂停位置最近的 " + choices.length + " 个" : "") + "。");
+    const rtCheck = raw.filter((c) => c.runtimeIdentity).length;
+    setInfo(raw.length === 0 ? "该脚本里没有能证明指向候选解码函数、且实参全是字面量的调用点。" : "共 " + raw.length + " 个可求值的调用点（含别名调用），其中 " + inFn + " 个在暂停所在的函数里（★）" + (raw.length > choices.length ? "；列出离暂停位置最近的 " + choices.length + " 个" : "") + "。" + (rtCheck ? "脚本里有读不出内容的 eval，其中 " + rtCheck + " 个调用点要先在断点处核对解码函数此刻的定义位置，对上了才取值。" : ""));
     updateControls();
   }
   async function renderFrames() {
@@ -4342,13 +4394,18 @@ function initManualPanel(ctx) {
       setResult("读取作用域失败：" + errText(e));
     }
   }
-  async function evalChoice(frame, script, choice) {
+  async function evalChoice(frame, script, choice, perPause) {
     const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const plan = planManualCapture(vs, choice.entry, choice.cand.name, choice.call);
     if (!plan.ok) return { ok: false, line: "❌ " + choice.callText + "：" + plan.code + "：" + plan.message };
+    const identity = await identityOf(frame, script, plan, perPause);
+    if (typeof identity === "string") {
+      const why = plan.runtimeIdentity.reason + "；断点处核对：" + identity;
+      return { ok: false, identity: why, line: "❌ " + plan.callText + "：identity-mismatch：" + why };
+    }
     const probe = await probeBinding(frame, script, plan.bindingProbe);
     const evaluated = await evalInFrame(frame, plan.expression);
-    const built = buildManualCapture(plan, probe, evaluated, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + ++seq, timestamp: Date.now() });
+    const built = buildManualCapture(plan, probe, evaluated, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + ++seq, timestamp: Date.now() }, identity);
     if (!built.ok) {
       if (built.blocked) {
         table.set(built.blocked.key, built.blocked);
@@ -4432,8 +4489,9 @@ function initManualPanel(ctx) {
     const pk = "probe|" + got.name;
     if (!perPause.has(pk)) perPause.set(pk, await probeBinding(frame, script, bindingProbeFor(got.name)));
     const probe = perPause.get(pk);
-    const built = buildManualCapture(plan, probe, { success: true, result: { type: "string", value } }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + ++seq, timestamp: Date.now() });
-    if (!built.ok) return { ok: false, line: "❌ " + plan.callText + "：" + built.code + "：" + built.message };
+    const identity = await identityOf(frame, script, plan, perPause);
+    const built = buildManualCapture(plan, probe, { success: true, result: { type: "string", value } }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + ++seq, timestamp: Date.now() }, identity);
+    if (!built.ok) return { ok: false, line: "❌ " + plan.callText + "：" + built.code + "：" + built.message, ...built.code === "identity-mismatch" || built.code === "identity-unchecked" ? { identity: built.message } : {} };
     built.capture.manualSource = "cache-read";
     table.set(built.capture.key, built.capture);
     if (!quiet) ctx.log("info", "断点暂停后从解码函数缓存读到：" + plan.callText + " → " + fmt(built.capture.returnValue));
@@ -4694,6 +4752,12 @@ function initManualPanel(ctx) {
         lines.push(cc.mismatched > 0 ? "沙箱预解码不可信（" + rootName + "）：与运行时值核对，" + cc.mismatched + " 个不一致（例如 " + cc.samples.map((s) => s.expression + " 沙箱 " + JSON.stringify(s.sandbox) + "、页面 " + JSON.stringify(s.runtime)).join("；") + "），沙箱值全部作废" : orderDep > 0 ? "沙箱预解码不可信（" + rootName + "）：同样的调用按不同顺序算出的值不同（" + orderDep + " 个），解码函数有内部状态，沙箱值全部作废" : "沙箱预解码没有采用（" + rootName + "）：可用于核对的运行时值只有 " + cc.matched + " 个（至少要 " + MIN_CROSS_CHECK + " 个）" + stateNote);
         continue;
       }
+      const needId = same.find((p) => p.runtimeIdentity);
+      const identity = needId ? await identityOf(frame, script, needId, perPause) : void 0;
+      if (typeof identity === "string") {
+        lines.push("沙箱预解码没有采用（" + rootName + "）：" + needId.runtimeIdentity.reason + "；断点处核对：" + identity);
+        continue;
+      }
       trusted.set(rootName, prog);
       const probeKey = "probe|" + rootName;
       if (!perPause.has(probeKey)) perPause.set(probeKey, await probeBinding(frame, script, bindingProbeFor(rootName)));
@@ -4702,7 +4766,7 @@ function initManualPanel(ctx) {
       same.forEach((plan, i) => {
         const v = res.values[crossExprs.length + i];
         if (typeof v !== "string" && typeof v !== "number") return;
-        const built = buildManualCapture(plan, probe, { success: true, result: { type: typeof v, value: v } }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + ++seq, timestamp: Date.now() });
+        const built = buildManualCapture(plan, probe, { success: true, result: { type: typeof v, value: v } }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + ++seq, timestamp: Date.now() }, plan.runtimeIdentity ? identity : void 0);
         if (!built.ok) return;
         built.capture.manualSource = "sandbox";
         built.capture.sandboxCrossChecked = cc.matched;
@@ -4766,6 +4830,13 @@ function initManualPanel(ctx) {
       const sampled = /* @__PURE__ */ new Map();
       const deferred = [];
       let blockedToSandbox = 0;
+      const idFail = { n: 0, why: "" };
+      const noteIdentity = (r) => {
+        if (r.ok || !r.identity) return false;
+        idFail.n++;
+        idFail.why = r.identity;
+        return true;
+      };
       for (const c of targets) {
         if (!live()) {
           cut = true;
@@ -4783,13 +4854,13 @@ function initManualPanel(ctx) {
           }
           sampled.set(ek, n + 1);
         }
-        const r = viaCache ?? await evalChoice(pc.frame, pc.script, c);
+        const r = viaCache ?? await evalChoice(pc.frame, pc.script, c, perPause);
         if (r.ok) ok++;
         if (!viaCache && !r.ok && r.blocked) {
           waiting.push(c);
           blockedToSandbox++;
-        } else lines.push(r.line);
-        setResult("断点命中，正在自动分析当前函数：" + (lines.length + blockedToSandbox) + " / " + targets.length + " …");
+        } else if (!noteIdentity(r)) lines.push(r.line);
+        setResult("断点命中，正在自动分析当前函数：" + (lines.length + blockedToSandbox + idFail.n) + " / " + targets.length + " …");
       }
       if (blockedToSandbox > 0) lines.push("⛔ 当前函数里 " + blockedToSandbox + " 个调用在页面里求值被 V8 拒绝（调用解码函数会改写页面状态，例如重新赋值解码函数、写缓存），交给沙箱");
       if (!cut && live()) {
@@ -4805,7 +4876,7 @@ function initManualPanel(ctx) {
             if (seenExpr.has(key)) continue;
             seenExpr.add(key);
             tried++;
-            const r = await evalChoice(pc.frame, pc.script, c);
+            const r = await evalChoice(pc.frame, pc.script, c, perPause);
             if (r.ok) {
               ok++;
               got2++;
@@ -4893,15 +4964,16 @@ function initManualPanel(ctx) {
             cut = true;
             break;
           }
-          const r = await evalChoice(pc.frame, pc.script, c);
+          const r = await evalChoice(pc.frame, pc.script, c, perPause);
           if (r.ok) ok++;
           if (r.blocked) blockedLeft++;
-          else lines.push(r.line);
-          setResult("沙箱没补出的调用，逐个求值：" + (lines.length + blockedLeft) + " …");
+          else if (!noteIdentity(r)) lines.push(r.line);
+          setResult("沙箱没补出的调用，逐个求值：" + (lines.length + blockedLeft + idFail.n) + " …");
         }
         if (blockedLeft > 0) lines.push("⛔ 另有 " + blockedLeft + " 个调用在页面里求值被 V8 拒绝（可能有副作用），沙箱也没补出，保留原样");
         if (deferred.length > left.length) lines.push("（当前函数另有 " + (deferred.length - left.length) + " 个调用由已核对的沙箱补出，没有在页面里逐个求值）");
       }
+      if (idFail.n > 0) lines.push("❌ 当前函数里 " + idFail.n + " 个调用没有取值，保留原调用：" + idFail.why);
       let evLines = [];
       if (!cut && live() && ctx.setEvalEvidence) {
         const ev = await evalEvidence(pc.frame, pc.script, perPause, trustedSandbox);
@@ -5095,9 +5167,10 @@ function initManualPanel(ctx) {
     updateControls();
     const lines = [];
     let ok = 0;
+    const perPause = /* @__PURE__ */ new Map();
     try {
       for (const c of targets) {
-        const r = await evalChoice(pc.frame, pc.script, c);
+        const r = await evalChoice(pc.frame, pc.script, c, perPause);
         if (r.ok) ok++;
         lines.push(r.line);
         setResult("正在求值 " + lines.length + " / " + targets.length + " …");

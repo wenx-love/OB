@@ -10,7 +10,7 @@ import { computeCapturePlan, type CdpPosition } from '../../core/capture-plan.js
 import { parseCode } from '../../core/parser.js';
 import type { CandidateDecoder, DiscoveryResult } from '../../core/decoder-discovery.js';
 import type { ValidationScript } from '../../core/capture-validation.js';
-import { planManualCapture, buildManualCapture, type ManualPlan, collectDecoderCallSites, rankCallSitesForPause, bindingProbeFor, objectLiteralRangesForPause, MANUAL_SEQ_BASE, fingerprintAtFunctionLocation } from '../../core/manual-capture-convert.js';
+import { planManualCapture, buildManualCapture, type ManualPlan, collectDecoderCallSites, rankCallSitesForPause, bindingProbeFor, objectLiteralRangesForPause, MANUAL_SEQ_BASE, fingerprintAtFunctionLocation, runtimeIdentityProblem } from '../../core/manual-capture-convert.js';
 import { cacheReadPlanFor, cacheKeyFor, type CacheReadPlan, cacheEvidenceRecipeFor, type CacheKeyRecipe } from '../../core/cache-read.js';
 import { planSandboxProgram, buildSandboxEval, buildSandboxCheck, stateDigestExpression, stateHashesExpression, initialArrayHashes, rotationProgress, crossCheckSandbox, MIN_CROSS_CHECK, type SandboxProgram as SandboxProgramOk, type SandboxReject,
   planSandboxFromPage, pageArrayExpression, pageVarExpression, bindPageInputs, type SandboxPagePlan, type PagePrimitive } from '../../core/sandbox-decode.js';
@@ -100,7 +100,7 @@ export interface ManualPanel {
    * 左栏选中的表达式：在暂停帧里只读求值（见 selection-eval.ts；2026-12-01 用户：选中后鼠标悬停显示值）。
    * 没有暂停时返回 null（不显示）；decoded 为右栏用的已验证替换（原文偏移 → 值的写法）
    */
-  evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string } | null>;
+  evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string } | null>;
   /** 2026-12-02：断点读到的对象变量的完整写法（点开行尾的值时用）；暂停变了或取不到返回 null */
   fullObject(objectId: string, pauseId: number): Promise<string | null>;
   /**
@@ -167,6 +167,8 @@ interface CallSiteChoice {
   rank: 0 | 1 | 2;
   /** 调用表达式在源码里的起点偏移 */
   start: number;
+  /** 断点处要先核对解码函数此刻的绑定（见 DecoderCallSite.runtimeIdentity） */
+  runtimeIdentity?: string;
 }
 
 /** 2026-12-02 不下断点也能解码：没有暂停时用脚本所在的执行上下文代替暂停帧（evalInFrame 据 contextId 改用全局求值） */
@@ -314,7 +316,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   }
 
   // 带上帧所属的暂停编号：用户已经继续执行或停到了下一处断点时，后台拒绝，不会在另一次暂停的同序号帧里求值
-  async function evalInFrame(frame: ManualFrameInfo, expression: string, full = false): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string }> {
+  async function evalInFrame(frame: ManualFrameInfo, expression: string, full = false): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string }> {
     // 2026-12-02 不下断点也能解码：没有暂停时传进来的是 globalFrame，在脚本所在的执行上下文里只读求值（throwOnSideEffect 同样固定为 true）
     const contextId = (frame as GlobalFrame).contextId;
     if (typeof contextId === 'number') {
@@ -338,6 +340,25 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     if (!f.success || !f.functionLocation) return r;
     const fp = fingerprintAtFunctionLocation({ scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn }, f.functionLocation);
     return fp ? { success: true, result: { type: 'string', value: fp } as RuntimeValue } : r;
+  }
+
+  /**
+   * 2026-12-04 易盾：计划要求核对解码函数此刻的绑定时（脚本里有内容无法读取、可能给它重新赋值的 eval），
+   * 只读地求值根名字（不调用），取函数对象的 [[FunctionLocation]]，与静态分析的解码函数比定义位置。
+   * 返回 undefined：不用核对；null：通过；字符串：不通过的原因。同一次暂停里同一个名字只取一次
+   */
+  async function identityOf(frame: ManualFrameInfo, script: DiscoveredScript, plan: ManualPlan, perPause?: Map<string, any>): Promise<string | null | undefined> {
+    if (!plan.runtimeIdentity || typeof script.source !== 'string') return undefined;
+    const name = plan.expression.slice(0, plan.expression.indexOf('('));
+    const k = 'identity|' + name;
+    let r = perPause?.get(k);
+    if (!r) {
+      r = await evalInFrame(frame, name);
+      perPause?.set(k, r);
+    }
+    const vs: ValidationScript = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    const problem = runtimeIdentityProblem(vs, plan, r && r.success ? r.functionLocation : null);
+    return problem && r && !r.success && r.error ? problem + '（' + String(r.error).slice(0, 80) + '）' : problem;
   }
 
   function setResult(text: string): void {
@@ -485,7 +506,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
           rank: cs.rank,
           start: cs.start,
           distance: cs.distance,
-          label: (cs.rank === 0 ? '★ ' : '') + 'L' + (cs.call.lineNumber + 1) + ':' + (cs.call.columnNumber + 1) + '  ' + cs.callText.slice(0, 80) + (cs.via === 'direct' ? '' : '  （别名）'),
+          ...(cs.runtimeIdentity ? { runtimeIdentity: cs.runtimeIdentity } : {}),
+          label: (cs.rank === 0 ? '★ ' : '') + 'L' + (cs.call.lineNumber + 1) + ':' + (cs.call.columnNumber + 1) + '  ' + cs.callText.slice(0, 80) + (cs.via === 'direct' ? '' : '  （别名）') + (cs.runtimeIdentity ? '  （断点处核对绑定）' : ''),
         });
       }
     }
@@ -499,9 +521,12 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       callSiteSel!.appendChild(o);
     });
     const inFn = raw.filter((c) => c.rank === 0).length;
+    // 2026-12-04 易盾：脚本里有读不出内容的 eval，解码函数的绑定要在断点处核对
+    const rtCheck = raw.filter((c) => c.runtimeIdentity).length;
     setInfo(raw.length === 0
       ? '该脚本里没有能证明指向候选解码函数、且实参全是字面量的调用点。'
-      : '共 ' + raw.length + ' 个可求值的调用点（含别名调用），其中 ' + inFn + ' 个在暂停所在的函数里（★）' + (raw.length > choices.length ? '；列出离暂停位置最近的 ' + choices.length + ' 个' : '') + '。');
+      : '共 ' + raw.length + ' 个可求值的调用点（含别名调用），其中 ' + inFn + ' 个在暂停所在的函数里（★）' + (raw.length > choices.length ? '；列出离暂停位置最近的 ' + choices.length + ' 个' : '') + '。'
+        + (rtCheck ? '脚本里有读不出内容的 eval，其中 ' + rtCheck + ' 个调用点要先在断点处核对解码函数此刻的定义位置，对上了才取值。' : ''));
     updateControls();
   }
 
@@ -577,13 +602,20 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   }
 
   /** 对一个调用点求值并加入验证；返回一行结果说明（不改 busy 状态） */
-  async function evalChoice(frame: ManualFrameInfo, script: DiscoveredScript, choice: CallSiteChoice): Promise<{ ok: boolean; line: string; blocked?: boolean }> {
+  /** identity：解码函数此刻的绑定核对不通过时的原因（同一次暂停里各调用点相同，自动分析合成一行显示） */
+  async function evalChoice(frame: ManualFrameInfo, script: DiscoveredScript, choice: CallSiteChoice, perPause?: Map<string, any>): Promise<{ ok: boolean; line: string; blocked?: boolean; identity?: string }> {
     const vs: ValidationScript = { scriptId: script.scriptId, source: script.source as string, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const plan = planManualCapture(vs, choice.entry, choice.cand.name as string, choice.call);
     if (!plan.ok) return { ok: false, line: '❌ ' + choice.callText + '：' + plan.code + '：' + plan.message };
+    // 绑定此刻不是这个解码函数时不在页面里调用它
+    const identity = await identityOf(frame, script, plan, perPause);
+    if (typeof identity === 'string') {
+      const why = plan.runtimeIdentity!.reason + '；断点处核对：' + identity;
+      return { ok: false, identity: why, line: '❌ ' + plan.callText + '：identity-mismatch：' + why };
+    }
     const probe = await probeBinding(frame, script, plan.bindingProbe);
     const evaluated = await evalInFrame(frame, plan.expression);
-    const built = buildManualCapture(plan, probe, evaluated, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() });
+    const built = buildManualCapture(plan, probe, evaluated, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() }, identity);
     if (!built.ok) {
       if (built.blocked) {
         // V8 的 throwOnSideEffect 不允许这次求值：记为证据不足，不自动降级重试，不进入替换候选
@@ -637,7 +669,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
    * M 行：只读地从解码函数的私有缓存取值。有可证明的缓存时才走这条路；读到的值经与手动求值相同的计划、指纹探针和记录组装进入验证。
    * 返回 null 表示这个解码函数没有可证明的缓存（调用方改用求值）。
    */
-  async function readFromCache(frame: ManualFrameInfo, script: DiscoveredScript, choice: CallSiteChoice, perPause: Map<string, any>, quiet = false, rootFirst = false): Promise<{ ok: boolean; waiting?: boolean; line: string } | null> {
+  async function readFromCache(frame: ManualFrameInfo, script: DiscoveredScript, choice: CallSiteChoice, perPause: Map<string, any>, quiet = false, rootFirst = false): Promise<{ ok: boolean; waiting?: boolean; line: string; identity?: string } | null> {
     const vs: ValidationScript = { scriptId: script.scriptId, source: script.source as string, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const ek = script.scriptId + ':' + choice.entry.lineNumber + ':' + choice.entry.columnNumber;
     if (!cachePlans.has(ek)) cachePlans.set(ek, cacheReadPlanFor(vs, choice.entry));
@@ -668,8 +700,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const pk = 'probe|' + got.name;
     if (!perPause.has(pk)) perPause.set(pk, await probeBinding(frame, script, bindingProbeFor(got.name)));
     const probe = perPause.get(pk);
-    const built = buildManualCapture(plan, probe, { success: true, result: { type: 'string', value } }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() });
-    if (!built.ok) return { ok: false, line: '❌ ' + plan.callText + '：' + built.code + '：' + built.message };
+    const identity = await identityOf(frame, script, plan, perPause);
+    const built = buildManualCapture(plan, probe, { success: true, result: { type: 'string', value } }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() }, identity);
+    if (!built.ok) return { ok: false, line: '❌ ' + plan.callText + '：' + built.code + '：' + built.message, ...(built.code === 'identity-mismatch' || built.code === 'identity-unchecked' ? { identity: built.message } : {}) };
     built.capture.manualSource = 'cache-read';
     table.set(built.capture.key, built.capture);
     if (!quiet) ctx.log('info', '断点暂停后从解码函数缓存读到：' + plan.callText + ' → ' + fmt(built.capture.returnValue));
@@ -942,6 +975,14 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
             : '沙箱预解码没有采用（' + rootName + '）：可用于核对的运行时值只有 ' + cc.matched + ' 个（至少要 ' + MIN_CROSS_CHECK + ' 个）' + stateNote);
         continue;
       }
+      // 2026-12-04 易盾：解码函数的绑定要在断点处核对时（同一解码函数的计划核对的是同一个名字、同一个函数，取一次），
+      // 对不上就整个不信任这份沙箱：不补调用，也不给 eval 字符串里的调用用
+      const needId = same.find((p) => p.runtimeIdentity);
+      const identity = needId ? await identityOf(frame, script, needId, perPause) : undefined;
+      if (typeof identity === 'string') {
+        lines.push('沙箱预解码没有采用（' + rootName + '）：' + needId!.runtimeIdentity!.reason + '；断点处核对：' + identity);
+        continue;
+      }
       trusted.set(rootName, prog);
       // 解码函数的绑定指纹：在这一帧里探一次（只读，不调用它），与缓存读取共用
       const probeKey = 'probe|' + rootName;
@@ -951,7 +992,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       same.forEach((plan, i) => {
         const v = res.values[crossExprs.length + i];
         if (typeof v !== 'string' && typeof v !== 'number') return;
-        const built = buildManualCapture(plan, probe, { success: true, result: { type: typeof v, value: v } as RuntimeValue }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() });
+        const built = buildManualCapture(plan, probe, { success: true, result: { type: typeof v, value: v } as RuntimeValue }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() }, plan.runtimeIdentity ? identity : undefined);
         if (!built.ok) return;
         built.capture.manualSource = 'sandbox';
         built.capture.sandboxCrossChecked = cc.matched;
@@ -1032,6 +1073,14 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       const sampled = new Map<string, number>();
       const deferred: CallSiteChoice[] = [];
       let blockedToSandbox = 0;
+      // 2026-12-04 易盾：解码函数此刻的绑定核对不通过（同一次暂停里各调用点原因相同）：计数，合成一行
+      const idFail = { n: 0, why: '' };
+      const noteIdentity = (r: { ok: boolean; identity?: string }): boolean => {
+        if (r.ok || !r.identity) return false;
+        idFail.n++;
+        idFail.why = r.identity;
+        return true;
+      };
       for (const c of targets) {
         if (!live()) { cut = true; break; }
         const viaCache = await readFromCache(pc.frame, pc.script, c, perPause);
@@ -1042,12 +1091,12 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
           if (n >= EVAL_SAMPLE) { deferred.push(c); waiting.push(c); continue; }
           sampled.set(ek, n + 1);
         }
-        const r = viaCache ?? await evalChoice(pc.frame, pc.script, c);
+        const r = viaCache ?? await evalChoice(pc.frame, pc.script, c, perPause);
         if (r.ok) ok++;
         // 2026-12-01 jianyu360：调用解码函数会改写页面状态（重新赋值解码函数本身、写缓存），V8 按副作用拒绝——交给沙箱，不当失败
         if (!viaCache && !r.ok && (r as { blocked?: boolean }).blocked) { waiting.push(c); blockedToSandbox++; }
-        else lines.push(r.line);
-        setResult('断点命中，正在自动分析当前函数：' + (lines.length + blockedToSandbox) + ' / ' + targets.length + ' …');
+        else if (!noteIdentity(r)) lines.push(r.line);
+        setResult('断点命中，正在自动分析当前函数：' + (lines.length + blockedToSandbox + idFail.n) + ' / ' + targets.length + ' …');
       }
       if (blockedToSandbox > 0) lines.push('⛔ 当前函数里 ' + blockedToSandbox + ' 个调用在页面里求值被 V8 拒绝（调用解码函数会改写页面状态，例如重新赋值解码函数、写缓存），交给沙箱');
       // 2026-11-30：暂停的函数里不同的解码调用太少（webpack 的 __webpack_require__ 只有 2 个），沙箱核对至少要 MIN_CROSS_CHECK 个不同的值，
@@ -1067,7 +1116,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
             if (seenExpr.has(key)) continue;
             seenExpr.add(key);
             tried++;
-            const r = await evalChoice(pc.frame, pc.script, c);
+            const r = await evalChoice(pc.frame, pc.script, c, perPause);
             if (r.ok) { ok++; got++; }
           }
           if (got > n) lines.push('（当前函数里不同的解码调用只有 ' + n + ' 个，另从脚本其他位置取 ' + (got - n) + ' 个在暂停帧里求值，作为沙箱的核对样本）');
@@ -1134,16 +1183,17 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         let blockedLeft = 0;
         for (const c of left) {
           if (!live()) { cut = true; break; }
-          const r = await evalChoice(pc.frame, pc.script, c);
+          const r = await evalChoice(pc.frame, pc.script, c, perPause);
           if (r.ok) ok++;
           // 被 V8 按副作用拒绝的只计数（2026-12-01：几十个同样的 ⛔ 行没有信息量）
           if (r.blocked) blockedLeft++;
-          else lines.push(r.line);
-          setResult('沙箱没补出的调用，逐个求值：' + (lines.length + blockedLeft) + ' …');
+          else if (!noteIdentity(r)) lines.push(r.line);
+          setResult('沙箱没补出的调用，逐个求值：' + (lines.length + blockedLeft + idFail.n) + ' …');
         }
         if (blockedLeft > 0) lines.push('⛔ 另有 ' + blockedLeft + ' 个调用在页面里求值被 V8 拒绝（可能有副作用），沙箱也没补出，保留原样');
         if (deferred.length > left.length) lines.push('（当前函数另有 ' + (deferred.length - left.length) + ' 个调用由已核对的沙箱补出，没有在页面里逐个求值）');
       }
+      if (idFail.n > 0) lines.push('❌ 当前函数里 ' + idFail.n + ' 个调用没有取值，保留原调用：' + idFail.why);
       // 第 3 项：eval 字符串里的解码调用，查页面缓存；缓存里没有、而沙箱已核对通过的用沙箱值。结果交给还原视图写进 eval 后面的注释
       let evLines: string[] = [];
       if (!cut && live() && ctx.setEvalEvidence) {
@@ -1343,9 +1393,10 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     updateControls();
     const lines: string[] = [];
     let ok = 0;
+    const perPause = new Map<string, any>();
     try {
       for (const c of targets) {
-        const r = await evalChoice(pc.frame, pc.script, c);
+        const r = await evalChoice(pc.frame, pc.script, c, perPause);
         if (r.ok) ok++;
         lines.push(r.line);
         setResult('正在求值 ' + lines.length + ' / ' + targets.length + ' …');
@@ -1591,7 +1642,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return out;
   }
 
-  async function evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number }; functionSource?: string } | null> {
+  async function evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string } | null> {
     if (!paused) return null;
     let fr = frames;
     if (fr.length === 0) {
