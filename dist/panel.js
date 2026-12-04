@@ -4041,6 +4041,8 @@ function noopPanel() {
     },
     decodeWithoutPause() {
     },
+    rerun() {
+    },
     clearRecords() {
     },
     evaluateSelection: async () => null,
@@ -4985,8 +4987,8 @@ function initManualPanel(ctx) {
       const got = ok + depOk + restOk + sbOk;
       const superseded = cut && paused;
       let applied = "";
-      if (!superseded) ctx.selectPausedDynamicScript?.(pc.script.scriptId);
-      if (got > 0 && ctx.autoApply && !superseded) applied = await ctx.autoApply();
+      if (!superseded && (got > 0 || !pc.script.url)) ctx.selectPausedScript?.(pc.script.scriptId);
+      if (got > 0 && ctx.autoApply && !superseded) applied = await ctx.autoApply(pc.script.scriptId);
       if (!cut && live() && ctx.showBranches) {
         try {
           brLines = await recordBranches(pc.frame, pc.script);
@@ -5576,7 +5578,7 @@ function initManualPanel(ctx) {
     const lines = ["没有断点：解码函数在脚本顶层，在页面里只读核对（不暂停页面，求值同样禁止副作用）。", ...okSamples ? ["页面里直接求出 " + okSamples + " 个值作为核对样本" + (blockedRoots.size ? "（" + [...blockedRoots].join("、") + " 调用时会写缓存，页面拒绝求值）" : "")] : blockedRoots.size ? ["在页面里直接求值被拒绝（" + [...blockedRoots].join("、") + " 调用时会写缓存），改用字符串数组核对"] : [], ...sb.lines];
     if (notTop.length) lines.push("解码函数 " + notTop.join("、") + " 不在脚本顶层：要在 Sources 里下断点才能解码它的调用");
     let applied = "";
-    if ((sb.ok > 0 || okSamples > 0) && ctx.autoApply) applied = await ctx.autoApply();
+    if ((sb.ok > 0 || okSamples > 0) && ctx.autoApply) applied = await ctx.autoApply(scriptId);
     if (paused) return;
     if (applied) lines.push("", "自动应用到右栏：", applied);
     setResult(lines.join(NL));
@@ -5644,6 +5646,13 @@ function initManualPanel(ctx) {
     ctx.getPort()?.postMessage({ type: "manual-capture-clear", tabId: ctx.tabId });
   }
   btnClear?.addEventListener("click", clearRecords);
+  function rerun() {
+    globalDone.clear();
+    if (paused) {
+      doneGen = -1;
+      void drive();
+    }
+  }
   renderState();
   updateControls();
   return {
@@ -5655,6 +5664,7 @@ function initManualPanel(ctx) {
     getCaptures: () => Array.from(table.values()),
     onScriptAnalyzed,
     decodeWithoutPause,
+    rerun,
     clearRecords,
     evaluateSelection,
     exportProbe,
@@ -8185,12 +8195,12 @@ if (chrome.devtools?.network) {
     });
   });
 }
-function addScript(url, source, dynamicId) {
+function addScript(url, source, dynamicId, labelText) {
   const script = { url, source, size: source.length, ...dynamicId ? { scriptId: dynamicId } : {} };
   scripts.push(script);
   scriptCountEl.textContent = String(scripts.length);
   const li = document.createElement("li");
-  const label = url ? shortUrl(url) : "VM" + (dynamicId ?? "?") + "（动态执行）";
+  const label = labelText ?? (url ? shortUrl(url) : "VM" + (dynamicId ?? "?") + "（动态执行）");
   li.innerHTML = `<span class="script-name">${esc(label)}</span><span class="script-size">${formatBytes(source.length)}</span>`;
   li.title = url || label;
   li.__obScript = script;
@@ -8208,14 +8218,32 @@ function ensureDynamicListed(d) {
   if (hit) return hit;
   return addScript("", d.source, d.scriptId);
 }
-function selectPausedDynamicScript(scriptId) {
+function pausedScriptListed(scriptId) {
   const d = discoveredScripts.get(scriptId);
-  if (!d || d.url) return;
-  const sc = ensureDynamicListed(d);
-  if (sc && activeScript !== sc) {
-    rtLog("info", "断点停在动态执行的脚本 VM" + scriptId + " 里：已加进文件列表并选中");
-    selectScriptSoon(sc, scriptLi(sc));
-  }
+  if (!d || typeof d.source !== "string") return null;
+  if (!d.url) return ensureDynamicListed(d);
+  const hit = scripts.find((s) => s.url === d.url && s.source === d.source);
+  if (hit) return hit;
+  if (d.source.length < 200) return null;
+  const inline = (d.startLine ?? 0) > 0 || (d.startColumn ?? 0) > 0;
+  return addScript(d.url, d.source, void 0, shortUrl(d.url) + (inline ? "（内联脚本，第 " + ((d.startLine ?? 0) + 1) + " 行起）" : "（运行时）"));
+}
+function selectPausedScript(scriptId) {
+  const sc = pausedScriptListed(scriptId);
+  if (!sc || activeScript === sc) return;
+  const d = discoveredScripts.get(scriptId);
+  rtLog("info", d && !d.url ? "断点停在动态执行的脚本 VM" + scriptId + " 里：已加进文件列表并选中" : "断点停在 " + shortUrl(sc.url) + " 里：已选中它，解码值应用到它的右栏");
+  selectScriptSoon(sc, scriptLi(sc));
+}
+function restoreIfCaptured(script) {
+  if (activeScript !== script || typeof script.recovered === "string" || applying) return;
+  const r = resolveSelectedRuntimeScript(script);
+  if (r.kind !== "ok") return;
+  const id = r.runtime.scriptId;
+  if (!allCaptures().some((c) => c.scriptId === id && c.captureStatus === "success")) return;
+  void applyVerified(script).then(() => {
+    if (typeof script.recovered === "string") rtLog("info", "这个脚本已有断点处取得的解码值：右栏已自动生成");
+  }).catch(() => void 0);
 }
 function selectScript(script, li) {
   activeScript = script;
@@ -8259,6 +8287,7 @@ function selectScript(script, li) {
     reportWindowKey = "";
     transformListEl.innerHTML = "";
     btnCopyRecovered.disabled = true;
+    setTimeout(() => restoreIfCaptured(script), 0);
   }
   btnRecover.disabled = false;
   btnCopyOriginal.disabled = false;
@@ -8284,9 +8313,10 @@ async function clearSiteCache() {
     for (const k of ["_recoveredOrigins", "_semanticRenames", "_conditionTexts", "_cryptoConstants", "_fixedBindings"]) delete s[k];
   }
   userPicked = false;
+  manualPanel?.rerun();
   if (activeScript) selectScript(activeScript);
   rtLog("info", "已清理 " + origin + " 的插件缓存");
-  return "已清理 " + origin + " 的插件缓存：保存的脚本与还原结果、上次选中的文件，以及这次取得的解码值、断点值和请求证据。页面当前加载的脚本仍在列表里，下次断点或点「还原」会重新生成。";
+  return "已清理 " + origin + " 的插件缓存：保存的脚本与还原结果、上次选中的文件，以及这次取得的解码值、断点值和请求证据。页面当前加载的脚本仍在列表里，正在按当前页面重新生成（停在断点上时重新分析这一处断点）。";
 }
 btnClearSite?.addEventListener("click", async () => {
   if (!clearSiteArmed) {
@@ -12043,8 +12073,8 @@ manualPanel = initManualPanel({
   },
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）
   sandboxDecode: (code) => callSandbox("sandbox-decode", { code }),
-  selectPausedDynamicScript: (scriptId) => selectPausedDynamicScript(scriptId),
-  autoApply: () => applyVerified()
+  selectPausedScript: (scriptId) => selectPausedScript(scriptId),
+  autoApply: (scriptId) => applyVerified(scriptId ? pausedScriptListed(scriptId) ?? void 0 : void 0)
 });
 globalThis.__obRecoverPanel = {
   // Phase 5：当前的命名证据与计划（只含字段名、请求、长度与匹配方式，不含原值）
@@ -12153,10 +12183,10 @@ function fmtPos(p) {
   return p.lineNumber < 0 ? "未知" : `${p.lineNumber + 1}:${p.columnNumber + 1}`;
 }
 let applying = false;
-async function applyVerified() {
-  if (!activeScript) return "没有选中的脚本，未自动应用";
+async function applyVerified(target) {
+  if (!target && !activeScript) return "没有选中的脚本，未自动应用";
   if (applying) return "";
-  const script = activeScript;
+  const script = target ?? activeScript;
   applying = true;
   try {
     const tA0 = performance.now();

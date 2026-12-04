@@ -55,9 +55,9 @@ export interface ManualPanelContext {
   getMinConfidence(): 'high' | 'medium';
   log(level: 'info' | 'warn' | 'error', message: string): void;
   /** M 行：手动记录加入后，对当前选中的脚本做一次与「应用已验证替换」相同的验证、预检和应用，返回结果说明 */
-  autoApply?(): Promise<string>;
-  /** 2026-12-01 政采云：断点停在动态执行的脚本（没有地址）里时，把它加进文件列表并选中（应用解码值之前调用） */
-  selectPausedDynamicScript?(scriptId: string): void;
+  autoApply?(scriptId?: string): Promise<string>;
+  /** 断点停下、应用解码值之前：选中断点所在的脚本（动态执行的、列表里没有的加进文件列表）。2026-12-04 起不只是动态执行的脚本 */
+  selectPausedScript?(scriptId: string): void;
   /** 断点命中并分析完后：两栏跳到断点所在位置并标出该行（位置是调用栈帧的资源坐标） */
   revealPause?(frame: { scriptId: string; location: { lineNumber: number; columnNumber: number } }): void;
   /** 执行恢复：清除断点行标记 */
@@ -94,6 +94,8 @@ export interface ManualPanel {
    * 在脚本所在的执行上下文里只读核对后用沙箱补出全部调用并应用到右栏；解码函数在闭包里的仍要下断点
    */
   decodeWithoutPause(scriptId: string): void;
+  /** 清理网站缓存之后：停在断点上就重新分析这一处断点；没停就允许再做一次不下断点解码 */
+  rerun(): void;
   /** 设置页「清理这个网站的缓存」：清掉手动断点取得的值（不改变当前的暂停状态） */
   clearRecords(): void;
   /**
@@ -190,6 +192,7 @@ function noopPanel(): ManualPanel {
     getCaptures: () => [],
     onScriptAnalyzed() {},
     decodeWithoutPause() {},
+    rerun() {},
     clearRecords() {},
     evaluateSelection: async () => null,
     fullObject: async () => null,
@@ -1207,8 +1210,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       // 被打断时 paused 仍为 true，说明已经停在了下一处断点：那一轮分析会把这里取得的值一起应用
       const superseded = cut && paused;
       let applied = '';
-      if (!superseded) ctx.selectPausedDynamicScript?.(pc.script.scriptId);
-      if (got > 0 && ctx.autoApply && !superseded) applied = await ctx.autoApply();
+      // 有地址的脚本：这次取得了值（要应用到它的右栏）才切过去；没取得值（停在普通库里）不打扰当前选中的文件
+      if (!superseded && (got > 0 || !pc.script.url)) ctx.selectPausedScript?.(pc.script.scriptId);
+      if (got > 0 && ctx.autoApply && !superseded) applied = await ctx.autoApply(pc.script.scriptId);
       // Phase 6：在应用了这次断点的解码值之后再看分支（条件用右栏的还原写法：解码调用已换成值、代理函数已内联）
       if (!cut && live() && ctx.showBranches) {
         try { brLines = await recordBranches(pc.frame, pc.script); } catch { brLines = []; }
@@ -1782,7 +1786,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     if (notTop.length) lines.push('解码函数 ' + notTop.join('、') + ' 不在脚本顶层：要在 Sources 里下断点才能解码它的调用');
     // 3. 应用到右栏
     let applied = '';
-    if ((sb.ok > 0 || okSamples > 0) && ctx.autoApply) applied = await ctx.autoApply();
+    if ((sb.ok > 0 || okSamples > 0) && ctx.autoApply) applied = await ctx.autoApply(scriptId);
     if (paused) return;
     if (applied) lines.push('', '自动应用到右栏：', applied);
     setResult(lines.join(NL));
@@ -1848,6 +1852,10 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     ctx.getPort()?.postMessage({ type: 'manual-capture-clear', tabId: ctx.tabId });
   }
   btnClear?.addEventListener('click', clearRecords);
+  function rerun(): void {
+    globalDone.clear();
+    if (paused) { doneGen = -1; void drive(); }
+  }
 
   renderState();
   updateControls();
@@ -1861,6 +1869,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     getCaptures: () => Array.from(table.values()),
     onScriptAnalyzed,
     decodeWithoutPause,
+    rerun,
     clearRecords,
     evaluateSelection,
     exportProbe,

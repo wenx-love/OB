@@ -469,14 +469,14 @@ if (chrome.devtools?.network) {
   });
 }
 
-function addScript(url: string, source: string, dynamicId?: string): Script {
+function addScript(url: string, source: string, dynamicId?: string, labelText?: string): Script {
   const script: Script = { url, source, size: source.length, ...(dynamicId ? { scriptId: dynamicId } : {}) };
   scripts.push(script);
   scriptCountEl.textContent = String(scripts.length);
 
   const li = document.createElement('li');
   // 2026-12-01 政采云：eval / new Function 动态执行的脚本没有地址，按 DevTools 的叫法显示成 VM 编号
-  const label = url ? shortUrl(url) : 'VM' + (dynamicId ?? '?') + '（动态执行）';
+  const label = labelText ?? (url ? shortUrl(url) : 'VM' + (dynamicId ?? '?') + '（动态执行）');
   li.innerHTML = `<span class="script-name">${esc(label)}</span><span class="script-size">${formatBytes(source.length)}</span>`;
   li.title = url || label;
   (li as any).__obScript = script;
@@ -501,11 +501,46 @@ function ensureDynamicListed(d: DiscoveredScript): Script | null {
   if (hit) return hit;
   return addScript('', d.source, d.scriptId);
 }
-function selectPausedDynamicScript(scriptId: string): void {
+/**
+ * 断点所在的脚本在文件列表里对应的条目（按地址与源码）。动态执行的脚本、列表里没有的有地址脚本（HTML 里的内联脚本，
+ * 或网络里收到的内容与运行时不同）加进列表
+ */
+function pausedScriptListed(scriptId: string): Script | null {
   const d = discoveredScripts.get(scriptId);
-  if (!d || d.url) return;
-  const sc = ensureDynamicListed(d);
-  if (sc && activeScript !== sc) { rtLog('info', '断点停在动态执行的脚本 VM' + scriptId + ' 里：已加进文件列表并选中'); selectScriptSoon(sc, scriptLi(sc)); }
+  if (!d || typeof d.source !== 'string') return null;
+  if (!d.url) return ensureDynamicListed(d);
+  const hit = scripts.find((s) => s.url === d.url && s.source === d.source);
+  if (hit) return hit;
+  if (d.source.length < 200) return null;
+  const inline = (d.startLine ?? 0) > 0 || (d.startColumn ?? 0) > 0;
+  return addScript(d.url, d.source, undefined, shortUrl(d.url) + (inline ? '（内联脚本，第 ' + ((d.startLine ?? 0) + 1) + ' 行起）' : '（运行时）'));
+}
+/**
+ * 断点命中、应用解码值之前：选中断点所在的脚本。
+ * 2026-12-04 用户（mashangpa 第 8 题）：「清理了这个网站的缓存，已经点手动断点了，右边没有还原代码」——清理后刷新，列表自动选中的是
+ * 第一个收到的脚本，断点处的值被应用到它上面（「当前脚本没有可替换的候选」），断点所在的 pagination8.js 右栏一直是「点击还原」。
+ * 原来只对动态执行的脚本这样做；断点处的值一律应用到断点所在的脚本上（与 Sources 停下时跳到断点所在文件相同）
+ */
+function selectPausedScript(scriptId: string): void {
+  const sc = pausedScriptListed(scriptId);
+  if (!sc || activeScript === sc) return;
+  const d = discoveredScripts.get(scriptId);
+  rtLog('info', d && !d.url ? '断点停在动态执行的脚本 VM' + scriptId + ' 里：已加进文件列表并选中' : '断点停在 ' + shortUrl(sc.url) + ' 里：已选中它，解码值应用到它的右栏');
+  selectScriptSoon(sc, scriptLi(sc));
+}
+
+/**
+ * 选中的脚本还没有右栏、而断点处已经为它取得过解码值（例如先停在断点、后来才点选它）：自动生成右栏，不用再点「还原」
+ */
+function restoreIfCaptured(script: Script): void {
+  if (activeScript !== script || typeof script.recovered === 'string' || applying) return;
+  const r = resolveSelectedRuntimeScript(script);
+  if (r.kind !== 'ok') return;
+  const id = r.runtime.scriptId;
+  if (!allCaptures().some((c) => c.scriptId === id && c.captureStatus === 'success')) return;
+  void applyVerified(script).then(() => {
+    if (typeof script.recovered === 'string') rtLog('info', '这个脚本已有断点处取得的解码值：右栏已自动生成');
+  }).catch(() => undefined);
 }
 
 function selectScript(script: Script, li?: HTMLElement): void {
@@ -557,6 +592,7 @@ function selectScript(script: Script, li?: HTMLElement): void {
     transformCountEl.textContent = '0';
     reportAll = []; reportView = []; reportWindowKey = ''; transformListEl.innerHTML = '';
     btnCopyRecovered.disabled = true;
+    setTimeout(() => restoreIfCaptured(script), 0);
   }
 
   btnRecover.disabled = false;
@@ -587,9 +623,11 @@ async function clearSiteCache(): Promise<string> {
     for (const k of ['_recoveredOrigins', '_semanticRenames', '_conditionTexts', '_cryptoConstants', '_fixedBindings']) delete (s as any)[k];
   }
   userPicked = false;
+  // 2026-12-04：清理后马上按当前页面重新生成——停在断点上就重新分析这一处断点，没停就再试一次不下断点解码（selectScript 里会试）
+  manualPanel?.rerun();
   if (activeScript) selectScript(activeScript);
   rtLog('info', '已清理 ' + origin + ' 的插件缓存');
-  return '已清理 ' + origin + ' 的插件缓存：保存的脚本与还原结果、上次选中的文件，以及这次取得的解码值、断点值和请求证据。页面当前加载的脚本仍在列表里，下次断点或点「还原」会重新生成。';
+  return '已清理 ' + origin + ' 的插件缓存：保存的脚本与还原结果、上次选中的文件，以及这次取得的解码值、断点值和请求证据。页面当前加载的脚本仍在列表里，正在按当前页面重新生成（停在断点上时重新分析这一处断点）。';
 }
 btnClearSite?.addEventListener('click', async () => {
   if (!clearSiteArmed) {
@@ -4602,8 +4640,8 @@ manualPanel = initManualPanel({
   },
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）
   sandboxDecode: (code) => callSandbox('sandbox-decode', { code }),
-  selectPausedDynamicScript: (scriptId) => selectPausedDynamicScript(scriptId),
-  autoApply: () => applyVerified(),
+  selectPausedScript: (scriptId) => selectPausedScript(scriptId),
+  autoApply: (scriptId) => applyVerified(scriptId ? pausedScriptListed(scriptId) ?? undefined : undefined),
 });
 
 (globalThis as any).__obRecoverPanel = {
@@ -4699,13 +4737,13 @@ function fmtPos(p: { lineNumber: number; columnNumber: number }): string {
 // Phase 4: 应用已验证的替换（断点自动解码后调用）
 let applying = false;
 /** 对当前选中的脚本做一次验证、预检和位置级替换，返回结果说明 */
-async function applyVerified(): Promise<string> {
-  if (!activeScript) return '没有选中的脚本，未自动应用';
+async function applyVerified(target?: Script): Promise<string> {
+  if (!target && !activeScript) return '没有选中的脚本，未自动应用';
   // 上一次还没完成：这次不重复做（与原来按钮处于「应用中」时相同）
   if (applying) return '';
 
-  // 应用期间用户可能切换脚本：从这里起只使用发起时的脚本
-  const script = activeScript;
+  // 应用期间用户可能切换脚本：从这里起只使用发起时的脚本（断点处的值：断点所在的脚本）
+  const script = target ?? activeScript!;
   applying = true;
   try {
     // 重新验证并执行 dry-run（不能复用过期结果）
