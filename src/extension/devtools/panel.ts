@@ -16,6 +16,10 @@ import { validateCaptures, type ValidationScript } from '../../core/capture-vali
 import { dryRunReplacements } from '../../core/replacement-dryrun.js';
 import type { RestoredView } from '../../core/restored-view.js';
 import { initManualPanel, type ManualPanel } from './manual-panel.js';
+import { initVmPanel } from './vm-panel.js';
+import { initWasmPanel } from './wasm-panel.js';
+import { buildCallReader } from '../../core/vm-trace.js';
+import { getScriptAst } from '../../core/capture-validation.js';
 import { FN_SOURCE_MAX } from '../debugger/capture-types.js';
 import { lineStartOffsets } from '../../core/generator.js';
 import { highlightLines, highlightLinesFrom, HIGHLIGHT_START } from './highlight.js';
@@ -506,6 +510,7 @@ function selectPausedDynamicScript(scriptId: string): void {
 
 function selectScript(script: Script, li?: HTMLElement): void {
   activeScript = script;
+  setTimeout(() => vmPanel?.refresh(), 0);
   prioritizeActiveAnalysis();
   saveScriptsToCache();
   // 2026-12-02 不下断点也能解码：选中的脚本已分析完时马上试（没分析完的等分析完成时再试）
@@ -697,6 +702,9 @@ async function refreshRestoredViewInner(script: Script, seq: number, rt?: Runtim
   const usedAt = new Set(fixedUsed.map((f) => f.declStart));
   if (fixedValuesFor(script).some((f) => !usedAt.has(f.declStart))) scheduleSemanticRefresh(script.url);
   script.transforms = view.changes;
+  // 2026-12-04 路线第 6 项：认出的 JSVMP 解释器（「虚拟机」页列出、记录时用）
+  (script as any)._interpreters = view.interpreters ?? [];
+  if (activeScript === script) vmPanel?.refresh();
   script.stats = {
     runtime: view.runtime.applied.length, static: view.changes.length - view.runtime.applied.length,
     note: runtime.note, excludedRules: view.excludedRules, dispatchRejections: view.dispatchRejections, objectRejections: view.objectRejections, provenObjects: view.provenObjects,
@@ -2287,6 +2295,14 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   // 2026-12-02 路线第 3 项：按形状推测算法（Skill：jsvmp-analysis-playbook.md「Algorithm fingerprint table」），只是推测
   const guess = guessByShape(f.value);
   if (guess) lines.push(provLine('info', '按形状推测：' + guess + '（只是推测，用固定输入核对之后才算数）'));
+  // 2026-12-04 路线第 6 项：虚拟机记录里有这个值（例如签名在 btoa 的结果里）：点一下去「虚拟机」页，从那一条往回追
+  const vmHits = f.value.length >= 4 ? vmPanel?.countMatches(f.value) ?? 0 : 0;
+  if (vmHits > 0) {
+    const l = provLine('ok', '虚拟机记录里有 ' + vmHits + ' 条含这个值：点这里查看、往回追');
+    l.style.cursor = 'pointer';
+    l.addEventListener('click', () => vmPanel?.search(f.value));
+    lines.push(l);
+  }
   if (new Set(shapes.map((s) => s.shape.split(' · ')[0])).size > 1) {
     lines.push(provLine('warn', '同一字段有不止一种长度：可能有不止一条写入路径（例如签名后又被包装函数改写、重试时换了值）。每一种都要对到实际发出的请求，再决定用哪一种'));
   }
@@ -3788,6 +3804,8 @@ const btnRtClear       = document.getElementById('btn-rt-clear')       as HTMLBu
 const inspectedWindow = chrome.devtools.inspectedWindow;
 const inspectedTabId = inspectedWindow.tabId;
 let rtPort: chrome.runtime.Port | null = null;
+let vmPanel: ReturnType<typeof initVmPanel> | null = null;
+let wasmPanel: ReturnType<typeof initWasmPanel> | null = null;
 let rtStatus: DebuggerConnectionStatus = 'disconnected';
 let rtRuntimeEnabled = false;
 let rtIsPaused = false;
@@ -3811,6 +3829,8 @@ function connectPort(): void {
       // keep-alive confirmed
     } else if (typeof msg.type === 'string' && (msg.type.startsWith('manual-capture-') || msg.type.startsWith('network-')) && msg.type.endsWith('-response')) {
       manualPanel?.handleResponse(msg);
+    } else if (typeof msg.type === 'string' && msg.type.startsWith('vm-trace-') && msg.type.endsWith('-response')) {
+      vmPanel?.handleResponse(msg);
     }
   });
 
@@ -3919,6 +3939,20 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
 
     case 'manual-capture': {
       manualPanel?.onRecord(ev.record);
+      break;
+    }
+
+    // 2026-12-04 路线第 6 项：虚拟机记录
+    case 'vm-trace-rows':
+    case 'vm-trace-need-reader':
+    case 'vm-trace-stopped': {
+      vmPanel?.onEvent(ev);
+      break;
+    }
+
+    // 2026-12-04 路线第 7 项：页面编译了一个 WASM 模块
+    case 'wasm-module': {
+      void wasmPanel?.onModule(ev);
       break;
     }
   }
@@ -4461,6 +4495,8 @@ function handlePageReset(reason: string): void {
   cryptoVectorsBy.clear();
   for (const id of discoveredScripts.keys()) retiredScriptIds.add(id);
   manualPanel?.onPageReset();
+  vmPanel?.onPageReset();
+  wasmPanel?.onPageReset();
   analysisClient.cancelAll('页面已刷新，分析任务已取消');
   discoveredScripts.clear();
   overflowWaiting.clear();
@@ -4469,6 +4505,50 @@ function handlePageReset(reason: string): void {
   allCandidates.length = 0;
   scheduleDecoderList();
 }
+
+// ── 2026-12-04 路线第 6 项：「虚拟机」页 ──
+/** 选中脚本在当前文档里对应的调试器脚本（按 URL 与源码；不要求静态分析完成） */
+function liveScriptOf(sc: Script): { d: any | null; why: string } {
+  if (rtStatus !== 'connected') return { d: null, why: '先连接调试器' };
+  const live = [...discoveredScripts.values()].filter((d) => !retiredScriptIds.has(d.scriptId) && d.url === sc.url && d.source === sc.source);
+  if (live.length === 1) return { d: live[0], why: '' };
+  return { d: null, why: live.length ? '当前文档里有 ' + live.length + ' 个 URL 与源码都相同的脚本，无法确定是哪一个' : '调试器还没在当前文档里看到这个脚本（必要时刷新页面）' };
+}
+vmPanel = initVmPanel({
+  tabId: inspectedTabId,
+  getPort: () => rtPort,
+  selected: () => {
+    const sc = activeScript;
+    if (!sc) return null;
+    const { d, why } = liveScriptOf(sc);
+    return { name: shortUrl(sc.url), runtimeId: d ? d.scriptId : null, why, interpreters: (sc as any)._interpreters ?? [], startLine: d?.startLine ?? 0, startColumn: d?.startColumn ?? 0, noView: typeof sc.recovered !== 'string' };
+  },
+  reader: (req) => {
+    const ds = discoveredScripts.get(req.scriptId);
+    if (!ds || typeof ds.source !== 'string') return { error: '面板没有这个脚本的源码（脚本 ' + req.scriptId + '）' };
+    const sl = ds.startLine ?? 0, scol = ds.startColumn ?? 0;
+    const line = req.lineNumber - sl;
+    const col = line === 0 ? req.columnNumber - scol : req.columnNumber;
+    const starts = lineStartOffsets(ds.source);
+    if (line < 0 || line >= starts.length || col < 0) return { error: '位置不在这个脚本里' };
+    const { ast } = getScriptAst({ scriptId: ds.scriptId, source: ds.source, url: ds.url, startLine: sl, startColumn: scol });
+    if (!ast) return { error: '脚本源码解析不了' };
+    const sc: any = scripts.find((x) => x.url === ds.url && x.source === ds.source);
+    const r = buildCallReader(ds.source, ast as any, starts[line] + col, sc?._interpreters ?? []);
+    return 'error' in r ? r : { expr: r.expr, resultExpr: r.resultExpr, parts: r.parts };
+  },
+  jump: (loc) => jumpToFunction(loc, true),
+  showPane: () => { (document.querySelector('.dock-tab[data-pane="vm"]') as HTMLElement | null)?.click(); },
+  log: (level, message) => rtLog(level, message),
+  wasmName: (sid) => wasmPanel?.shortName(sid) ?? 'wasm#' + sid,
+  onWasmRows: () => wasmPanel?.refresh(),
+});
+// 2026-12-04 路线第 7 项：「WASM」页
+wasmPanel = initWasmPanel({
+  calls: (sid) => vmPanel?.wasmCalls(sid) ?? [],
+  showVmPane: () => { (document.querySelector('.dock-tab[data-pane="vm"]') as HTMLElement | null)?.click(); },
+  log: (level, message) => rtLog(level, message),
+});
 
 manualPanel = initManualPanel({
   tabId: inspectedTabId,

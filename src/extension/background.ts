@@ -15,6 +15,7 @@
 import * as cdp from './debugger/cdp-client.js';
 import { ScriptCollector } from './debugger/script-collector.js';
 import { ManualCapture } from './debugger/manual-capture.js';
+import { VmTracer } from './debugger/vm-tracer.js';
 import type { PanelCommand, PanelCommandResponse, DebuggerPanelMessage } from './debugger/types.js';
 
 // ── Port 管理 ──
@@ -48,6 +49,21 @@ function getOrCreateManualCapture(tabId: number): ManualCapture {
   return mc;
 }
 
+// ── 2026-12-04 路线第 6 项：虚拟机记录（用户点「开始记录」才设断点；每个 tab 一个）──
+const vmTracers = new Map<number, VmTracer>();
+function getOrCreateTracer(tabId: number): VmTracer {
+  let vt = vmTracers.get(tabId);
+  if (!vt) {
+    vt = new VmTracer((method, params) => cdp.sendCommand(tabId, method, params), {
+      emit: (event) => postPanel(tabId, { type: 'debugger-event', event }),
+      quiet: (method) => cdp.sendQuiet(tabId, method),
+      panelAlive: () => panelPorts.has(tabId),
+    });
+    vmTracers.set(tabId, vt);
+  }
+  return vt;
+}
+
 function postPanel(tabId: number, msg: DebuggerPanelMessage): void {
   const port = panelPorts.get(tabId);
   if (!port) return;
@@ -61,6 +77,8 @@ function postPanel(tabId: number, msg: DebuggerPanelMessage): void {
 // 暂停：用户的断点。ManualCapture 读调用栈并自动解码；暂停照常转发给面板，不自动恢复
 cdp.setHooks({
   onPaused: (tabId, params) => {
+    // 虚拟机记录自己的断点：读完立刻继续，不交给面板
+    if (vmTracers.get(tabId)?.onPaused(params)) return true;
     const mc = getOrCreateManualCapture(tabId);
     if (mc.isEnabled()) {
       void mc.onManualPause(params).then((result) => {
@@ -85,6 +103,7 @@ cdp.setHooks({
     if (reason.startsWith('page')) scriptCollectors.get(tabId)?.clear();
     // 手动模式保存的暂停调用栈随页面重置 / 调试器断开一并失效
     manualCaptures.get(tabId)?.onReset();
+    vmTracers.get(tabId)?.reset(reason.startsWith('page') ? '页面刷新或跳转，记录结束' : '调试器断开，记录结束');
     // 面板据此作废旧脚本编号、取消分析任务
     postPanel(tabId, { type: 'debugger-event', event: { kind: 'page-reset', reason } });
   },
@@ -95,12 +114,24 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   scriptCollectors.delete(tabId);
   manualCaptures.get(tabId)?.onReset();
   manualCaptures.delete(tabId);
+  vmTracers.get(tabId)?.reset('标签页已关闭');
+  vmTracers.delete(tabId);
 });
 
 // ── CDP 事件 → Panel 转发 + 脚本收集 ──
 cdp.addEventListener((tabId, msg) => {
   const port = panelPorts.get(tabId);
 
+  // 2026-12-04 路线第 7 项：WASM 模块——取字节交给面板（读结构用，不进脚本列表、不做 JS 分析）
+  if (msg.type === 'debugger-event' && msg.event.kind === 'script-parsed' && msg.event.info.scriptLanguage === 'WebAssembly') {
+    const info = msg.event.info;
+    cdp.sendCommand(tabId, 'Debugger.getScriptSource', { scriptId: info.scriptId })
+      .then((r: any) => {
+        const b64 = String(r?.bytecode ?? '');
+        postPanel(tabId, { type: 'debugger-event', event: { kind: 'wasm-module', scriptId: info.scriptId, url: info.url, length: Math.floor(b64.length * 3 / 4), ...(b64.length > 0 && b64.length <= 48_000_000 ? { bytecode: b64 } : { bytesError: b64.length ? '模块太大（超过 36 MB），没有取字节' : '调试器没有给出字节' }) } });
+      })
+      .catch((err: any) => postPanel(tabId, { type: 'debugger-event', event: { kind: 'wasm-module', scriptId: info.scriptId, url: info.url, length: 0, bytesError: String(err?.message ?? err) } }));
+  } else
   // Phase 2: 拦截 script-parsed 事件，自动收集脚本
   if (msg.type === 'debugger-event' && msg.event.kind === 'script-parsed') {
     const collector = getOrCreateCollector(tabId);
@@ -156,6 +187,8 @@ chrome.runtime.onConnect.addListener((port) => {
   // Panel 断开时清理
   port.onDisconnect.addListener(() => {
     panelPorts.delete(tabId);
+    // 面板关了：记录要面板给读法、显示结果，停止并撤掉断点
+    void vmTracers.get(tabId)?.stop('面板已关闭');
     // 不自动 detach：用户可能只是刷新 DevTools 面板
   });
 
@@ -305,6 +338,25 @@ async function handlePanelCommand(
           ? await mc.readClosureCache(msg.frameIndex, msg.fnExpression, msg.cacheName, msg.arrayName, msg.arrayIndex, msg.pauseId)
           : { success: false, error: '当前没有处于暂停状态的调用栈（未收到用户断点暂停）' };
         port.postMessage({ type: 'manual-capture-read-cache-response', ok: true, data });
+        break;
+      }
+
+      case 'vm-trace-start': {
+        let data: any;
+        try { data = { success: true, ...(await getOrCreateTracer(msg.tabId).start(msg.plan)) }; }
+        catch (e: any) { data = { success: false, error: String(e?.message ?? e) }; }
+        port.postMessage({ type: 'vm-trace-start-response', ok: true, data });
+        break;
+      }
+
+      case 'vm-trace-stop': {
+        await vmTracers.get(msg.tabId)?.stop('已停止');
+        port.postMessage({ type: 'vm-trace-stop-response', ok: true, data: { success: true } });
+        break;
+      }
+
+      case 'vm-trace-reader': {
+        vmTracers.get(msg.tabId)?.onReader(msg.key, msg.reader);
         break;
       }
 

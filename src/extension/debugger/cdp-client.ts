@@ -374,6 +374,20 @@ export async function sendCommand(
   });
 }
 
+/**
+ * 2026-12-04 路线第 6 项：插件自己的暂停（虚拟机记录）读完后继续运行或单步越过。面板没收到那次暂停，
+ * 随之而来的 resumed 事件也不转给面板（与跳过 debugger 语句相同）
+ */
+export async function sendQuiet(tabId: number, method: 'Debugger.resume' | 'Debugger.stepOver' | 'Debugger.stepOut'): Promise<void> {
+  swallowResumed.set(tabId, (swallowResumed.get(tabId) ?? 0) + 1);
+  try {
+    await sendCommand(tabId, method, {});
+  } catch (err) {
+    swallowResumed.set(tabId, Math.max(0, (swallowResumed.get(tabId) ?? 1) - 1));
+    throw err;
+  }
+}
+
 export async function resume(tabId: number): Promise<void> {
   try {
     await sendCommand(tabId, 'Debugger.resume', {});
@@ -485,6 +499,7 @@ function handleScriptParsed(tabId: number, params: any): void {
     // 2026-12-02 不下断点也能解码：脚本所在的执行上下文（没有暂停时在这里只读求值），原来没有转过来
     ...(typeof params.executionContextId === 'number' ? { executionContextId: params.executionContextId } : {}),
     ...(params.hash ? { hash: String(params.hash) } : {}),
+    ...(params.scriptLanguage ? { scriptLanguage: String(params.scriptLanguage) } : {}),
   };
 
   emit(tabId, { type: 'debugger-event', event: { kind: 'script-parsed', info } });

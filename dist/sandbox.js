@@ -1,4 +1,4 @@
-import { _ as _traverse, n as libExports, Q as analyzeCallDeterminism, R as isStaticValue, v as traverse$3, S as rec, y as generate, p as parseCode, T as generateCode, U as computeScriptHash, g as getScriptAst, b as findCallPathsAt, l as replacementParentProblem, V as literalTextOf, W as libExports$1, X as isDirectEvalCall, Y as evalStringInfo, Z as annotateEvalStrings, $ as attachEvalAnnotations, a0 as applySemanticNames, P as fieldValueText, a1 as addLineNote, a2 as detectCryptoConstants, a3 as findingNote, a4 as hashCandidates, a5 as STANDARD_VECTORS, a6 as generateCodeWithLineOrigins, a7 as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-BaFNGpph.js";
+import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, p as parseCode, b as generateCode, c as computeScriptHash, d as getScriptAst, f as findCallPathsAt, e as replacementParentProblem, h as literalTextOf, j as libExports$1, k as isDirectEvalCall, m as evalStringInfo, n as annotateEvalStrings, o as attachEvalAnnotations, q as detectInterpreters, s as applySemanticNames, u as fieldValueText, v as addLineNote, w as detectCryptoConstants, x as findingNote, y as interpreterNote, z as handlerNote, A as hashCandidates, S as STANDARD_VECTORS, B as generateCodeWithLineOrigins, C as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-CJXAzz67.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -3627,6 +3627,12 @@ async function buildRestoredView(script, dry, opts = {}) {
       conditionTexts[n.type + ":" + s0.offset + ":" + mapEnd(n.end)] = generate(part, { compact: true }).code;
     }
   });
+  let vmRaw = [];
+  try {
+    vmRaw = detectInterpreters(ast);
+  } catch {
+    vmRaw = [];
+  }
   const semanticRenames = [];
   const plan0 = opts.semanticPlan ?? [];
   const wireAt = new Set(plan0.filter((p) => p.status !== "structural").map((p) => p.declStart));
@@ -3873,6 +3879,53 @@ async function buildRestoredView(script, dry, opts = {}) {
     const pos = o.exact ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
     changes.push({ kind: "static", rule: "crypto-algorithm", line: pos.line, column: pos.column, exact: o.exact, original: f.algo + " · " + f.part, replaced: text });
   }
+  const interpreters = [];
+  for (const v of vmRaw) {
+    const fo = typeof v.fetch.start === "number" ? mapStart(v.fetch.start) : null;
+    if (!fo || !fo.exact) continue;
+    const show = (n) => generate(n, { compact: true, comments: false }).code;
+    const note = interpreterNote(v, show);
+    const anchorOf = (st) => !st ? null : libExports.isSwitchStatement(st) ? st.discriminant : libExports.isIfStatement(st) ? st.test : libExports.isExpressionStatement(st) ? st.expression : libExports.isVariableDeclaration(st) ? st.declarations[st.declarations.length - 1] : libExports.isReturnStatement(st) || libExports.isThrowStatement(st) ? st.argument ?? st : st;
+    addLineNote(anchorOf(v.fetch), lineNotes, note);
+    const handlers = [];
+    for (const h of v.handlers) {
+      const hn = handlerNote(h, show);
+      const node = h.node;
+      const anchor = libExports.isSwitchCase(node) ? node.test ?? anchorOf(node.consequent[0]) : libExports.isFunction(node) ? node.params[0] ?? (libExports.isBlockStatement(node.body) ? anchorOf(node.body.body[0]) : node.body) ?? null : libExports.isBlockStatement(node) ? anchorOf(node.body[0]) : anchorOf(node);
+      if (anchor) addLineNote(anchor, lineNotes, hn);
+      const hs = typeof h.start === "number" ? mapStart(h.start) : null;
+      handlers.push({
+        labels: h.labels,
+        kind: h.kind,
+        detail: h.detail,
+        operands: h.operands,
+        stateParam: h.stateParam,
+        start: hs && hs.exact ? hs.offset : null,
+        end: hs && hs.exact && typeof h.end === "number" ? Math.max(hs.offset, mapEnd(h.end)) : null,
+        note: hn
+      });
+    }
+    const pos = toLineCol(origLines, fo.offset);
+    const fs0 = v.fn && typeof v.fn.start === "number" ? mapStart(v.fn.start) : null;
+    interpreters.push({
+      dispatch: v.dispatch,
+      confidence: v.confidence,
+      fnName: v.fnName,
+      fn: fs0 && fs0.exact && typeof v.fn.end === "number" ? { start: fs0.offset, end: Math.max(fs0.offset, mapEnd(v.fn.end)) } : null,
+      fetch: { offset: fo.offset, lineNumber: pos.line - 1, columnNumber: pos.column },
+      pc: v.pc,
+      program: v.program,
+      opcode: v.opcode,
+      stack: v.stack,
+      stateBase: v.stateBase,
+      programLength: v.programLength,
+      handlers,
+      histogram: v.histogram,
+      evidence: v.evidence,
+      note
+    });
+    changes.push({ kind: "static", rule: "jsvmp-interpreter", line: pos.line, column: pos.column, exact: true, original: v.evidence[0], replaced: note });
+  }
   const hashCands = [];
   for (const c of hashCandidates(ast)) {
     const o = mapStart(c.at);
@@ -3950,7 +4003,8 @@ async function buildRestoredView(script, dry, opts = {}) {
     conditionTexts,
     cryptoConstants: apiItems.filter((a) => a.constant).map((a) => ({ declStart: a.declStart, original: a.original, name: a.name })),
     fixedBindings,
-    hashCandidates: hashCands
+    hashCandidates: hashCands,
+    interpreters
   };
 }
 function lineStarts(text) {

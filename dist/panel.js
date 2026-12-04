@@ -1,5 +1,5 @@
-import { _ as _traverse$1, s as sha256, r as replacementOf, g as getScriptAst, f as findFunctionPathsByEntry, a as analyzeFunctionFeatures, h as helperReportFor, b as findCallPathsAt, c as resolveCalleeIdentity, d as resolveWrappedCall, e as hasConstMemberArgs, i as callArgValues, j as checkArgValues, k as checkArg, l as replacementParentProblem, m as functionOfBinding, M as MAX_HELPER_DEPTH, n as libExports, p as parseCode, o as resolveFunctionName, w as wrapperInnerCallOf, q as isSelfReplacementOf, t as applyPrivateCache, u as cacheShapeRecipe, v as traverse$2, x as libExports$1, y as generate, z as guessByShape, A as standardVectorMatch, B as pausedFunctionRange, C as resolvePauseBindings, D as informative, E as structuralNamesAt, F as listEvalDecoderCalls, G as extractWireFields, H as requestLabel, I as matchPauseValues, J as validateCaptures, K as lineStartOffsets, L as planSemanticNames, N as observedConstantFields, O as recordFieldObservations, P as fieldValueText } from "./chunks/__vite-browser-external-BaFNGpph.js";
-import { F as FN_SOURCE_MAX } from "./chunks/capture-types-BA-Xpugn.js";
+import { _ as _traverse$1, D as sha256, E as replacementOf, d as getScriptAst, F as findFunctionPathsByEntry, G as analyzeFunctionFeatures, H as helperReportFor, f as findCallPathsAt, I as resolveCalleeIdentity, J as resolveWrappedCall, K as hasConstMemberArgs, L as callArgValues, M as checkArgValues, N as checkArg, e as replacementParentProblem, O as functionOfBinding, P as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Q as resolveFunctionName, R as wrapperInnerCallOf, T as isSelfReplacementOf, U as applyPrivateCache, V as cacheShapeRecipe, t as traverse$2, W as libExports$1, g as generate, X as guessByShape, Y as standardVectorMatch, Z as pausedFunctionRange, $ as resolvePauseBindings, a0 as informative, a1 as structuralNamesAt, a2 as listEvalDecoderCalls, a3 as VM_KIND_TEXT, a4 as extractWireFields, a5 as requestLabel, a6 as matchPauseValues, a7 as validateCaptures, a8 as lineStartOffsets, a9 as planSemanticNames, aa as observedConstantFields, ab as recordFieldObservations, u as fieldValueText } from "./chunks/__vite-browser-external-CJXAzz67.js";
+import { a as readerExpression, d as dispatchExpression, b as rangeCondition, F as FN_SOURCE_MAX } from "./chunks/vm-trace-page-DXqsDkhP.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -1225,7 +1225,7 @@ const SHORT_H = 500;
 const NARROW_EDITORS = 560;
 const MIN_COL_H = 440;
 const MODES = ["auto", "row", "col", "tabs"];
-const DOCK_PANES = ["runtime", "decoder", "report", "manual", "requests"];
+const DOCK_PANES = ["runtime", "decoder", "report", "manual", "requests", "vm", "wasm"];
 const MODE_LABEL = { auto: "自动", row: "左右", col: "上下", tabs: "单栏" };
 const LAYOUT_LABEL = { row: "左右", col: "上下", tabs: "单栏" };
 function loadPrefs() {
@@ -5688,6 +5688,1229 @@ function initManualPanel(ctx) {
     }
   };
 }
+const SECTION_NAMES = { 0: "custom", 1: "type", 2: "import", 3: "function", 4: "table", 5: "memory", 6: "global", 7: "export", 8: "start", 9: "element", 10: "code", 11: "data", 12: "datacount", 13: "tag" };
+const KINDS = ["func", "table", "memory", "global", "tag"];
+const MAX_VECTOR = 1e6;
+function valType(b) {
+  switch (b) {
+    case 127:
+      return "i32";
+    case 126:
+      return "i64";
+    case 125:
+      return "f32";
+    case 124:
+      return "f64";
+    case 123:
+      return "v128";
+    case 112:
+      return "funcref";
+    case 111:
+      return "externref";
+    default:
+      return "0x" + b.toString(16);
+  }
+}
+class Reader {
+  constructor(b, p = 0, end = b.length) {
+    this.b = b;
+    this.p = p;
+    this.end = end;
+  }
+  byte() {
+    if (this.p >= this.end) throw new Error("字节不够（位置 " + this.p + "）");
+    return this.b[this.p++];
+  }
+  u32() {
+    let result = 0, shift = 0;
+    for (let i = 0; i < 5; i++) {
+      const x = this.byte();
+      result += (x & 127) * 2 ** shift;
+      if ((x & 128) === 0) return result;
+      shift += 7;
+    }
+    throw new Error("LEB128 太长");
+  }
+  /** 有符号 LEB128（只用来跳过，例如 i64 常量） */
+  skipLeb() {
+    for (let i = 0; i < 10; i++) if ((this.byte() & 128) === 0) return;
+    throw new Error("LEB128 太长");
+  }
+  vec() {
+    const n = this.u32();
+    if (n > MAX_VECTOR) throw new Error("向量太长：" + n);
+    return n;
+  }
+  name() {
+    const n = this.vec();
+    if (this.p + n > this.end) throw new Error("名字越界");
+    const s = new TextDecoder("utf-8", { fatal: false }).decode(this.b.subarray(this.p, this.p + n));
+    this.p += n;
+    return s;
+  }
+  limits() {
+    const flag = this.byte();
+    const min = this.u32();
+    const max = flag & 1 ? this.u32() : null;
+    return { min, max, shared: (flag & 2) !== 0 };
+  }
+  /** 常量表达式（全局的初值、数据段的偏移）：跳到 end */
+  skipConstExpr() {
+    for (let guard = 0; guard < 64; guard++) {
+      const op = this.byte();
+      if (op === 11) return;
+      if (op === 65 || op === 66 || op === 35 || op === 210) this.skipLeb();
+      else if (op === 67) this.p += 4;
+      else if (op === 68) this.p += 8;
+      else if (op === 208) this.byte();
+      else if (op === 253) {
+        this.u32();
+        this.p += 16;
+      }
+    }
+    throw new Error("常量表达式太长");
+  }
+}
+function sigText(t) {
+  if (!t) return "";
+  return "(" + t.params.join(", ") + ") → " + (t.results.length === 0 ? "void" : t.results.join(", "));
+}
+const SIGNER = /sign|encrypt|decrypt|crypt|hash|md5|sha|hmac|aes|sm[234]|token|encode|decode|digest|nonce|cipher|verify|key/i;
+function inspectWasm(bytes) {
+  if (bytes.length < 8 || bytes[0] !== 0 || bytes[1] !== 97 || bytes[2] !== 115 || bytes[3] !== 109) throw new Error("不是 WASM 模块（开头不是 \\0asm）");
+  const version = bytes[4] | bytes[5] << 8 | bytes[6] << 16 | bytes[7] << 24;
+  const info = {
+    size: bytes.length,
+    version,
+    sections: [],
+    types: [],
+    imports: [],
+    exports: [],
+    functions: { imported: 0, defined: 0 },
+    memories: [],
+    tables: 0,
+    globals: 0,
+    start: null,
+    dataSegments: 0,
+    customSections: [],
+    producers: [],
+    toolchain: null,
+    signerLike: []
+  };
+  const funcTypeIdx = [];
+  const names = /* @__PURE__ */ new Map();
+  const r = new Reader(bytes, 8);
+  let sections = 0;
+  while (r.p < bytes.length) {
+    if (++sections > 4096) throw new Error("段太多");
+    const id = r.byte();
+    const size = r.u32();
+    const start = r.p;
+    const end = start + size;
+    if (end > bytes.length) throw new Error("第 " + sections + " 段越界");
+    const s = new Reader(bytes, start, end);
+    let name = SECTION_NAMES[id] ?? "unknown-" + id;
+    try {
+      switch (id) {
+        case 0: {
+          const cname = s.name();
+          name = "custom:" + cname;
+          info.customSections.push(cname);
+          if (cname === "name") {
+            while (s.p < end) {
+              const sub = s.byte();
+              const subSize = s.u32();
+              const subEnd = s.p + subSize;
+              if (sub === 1) {
+                const n = s.vec();
+                for (let i = 0; i < n; i++) {
+                  const idx = s.u32();
+                  names.set(idx, s.name());
+                }
+              }
+              s.p = subEnd;
+            }
+          } else if (cname === "producers") {
+            const n = s.vec();
+            for (let i = 0; i < n; i++) {
+              const field = s.name();
+              const m = s.vec();
+              for (let j = 0; j < m; j++) {
+                const v = s.name();
+                const ver = s.name();
+                info.producers.push(field + ": " + v + (ver ? " " + ver : ""));
+              }
+            }
+          }
+          break;
+        }
+        case 1: {
+          const n = s.vec();
+          for (let i = 0; i < n; i++) {
+            const form = s.byte();
+            if (form !== 96) throw new Error("不认识的类型 0x" + form.toString(16));
+            const params = Array.from({ length: s.vec() }, () => valType(s.byte()));
+            const results = Array.from({ length: s.vec() }, () => valType(s.byte()));
+            info.types.push({ params, results });
+          }
+          break;
+        }
+        case 2: {
+          const n = s.vec();
+          for (let i = 0; i < n; i++) {
+            const module = s.name();
+            const nm = s.name();
+            const k = s.byte();
+            const kind = KINDS[k] ?? "func";
+            if (k === 0) {
+              const ti = s.u32();
+              funcTypeIdx.push(ti);
+              info.functions.imported++;
+              info.imports.push({ module, name: nm, kind, detail: sigText(info.types[ti]), type: info.types[ti] });
+            } else if (k === 1) {
+              const et = valType(s.byte());
+              const l = s.limits();
+              info.tables++;
+              info.imports.push({ module, name: nm, kind, detail: et + " " + l.min + (l.max !== null ? "–" + l.max : "") });
+            } else if (k === 2) {
+              const l = s.limits();
+              info.memories.push({ ...l, imported: true });
+              info.imports.push({ module, name: nm, kind, detail: l.min + (l.max !== null ? "–" + l.max : "") + " 页" + (l.shared ? "（共享）" : "") });
+            } else if (k === 3) {
+              const vt = valType(s.byte());
+              const mut = s.byte();
+              info.globals++;
+              info.imports.push({ module, name: nm, kind, detail: (mut ? "mut " : "") + vt });
+            } else if (k === 4) {
+              s.byte();
+              s.u32();
+              info.imports.push({ module, name: nm, kind, detail: "" });
+            } else throw new Error("不认识的导入种类 " + k);
+          }
+          break;
+        }
+        case 3: {
+          const n = s.vec();
+          for (let i = 0; i < n; i++) funcTypeIdx.push(s.u32());
+          info.functions.defined = n;
+          break;
+        }
+        case 4: {
+          const n = s.vec();
+          for (let i = 0; i < n; i++) {
+            s.byte();
+            s.limits();
+          }
+          info.tables += n;
+          break;
+        }
+        case 5: {
+          const n = s.vec();
+          for (let i = 0; i < n; i++) info.memories.push({ ...s.limits(), imported: false });
+          break;
+        }
+        case 6: {
+          const n = s.vec();
+          for (let i = 0; i < n; i++) {
+            s.byte();
+            s.byte();
+            s.skipConstExpr();
+          }
+          info.globals += n;
+          break;
+        }
+        case 7: {
+          const n = s.vec();
+          for (let i = 0; i < n; i++) {
+            const nm = s.name();
+            const k = s.byte();
+            const index = s.u32();
+            const kind = KINDS[k] ?? "func";
+            const ex = { name: nm, kind, index };
+            if (k === 0) ex.type = info.types[funcTypeIdx[index]];
+            info.exports.push(ex);
+          }
+          break;
+        }
+        case 8:
+          info.start = s.u32();
+          break;
+        case 11:
+          info.dataSegments = s.vec();
+          break;
+        default:
+          break;
+      }
+    } catch (e) {
+      throw new Error((SECTION_NAMES[id] ?? id) + " 段：" + String(e?.message ?? e));
+    }
+    info.sections.push({ id, name, size });
+    r.p = end;
+  }
+  for (const ex of info.exports) {
+    if (ex.kind !== "func") continue;
+    ex.type ??= info.types[funcTypeIdx[ex.index]];
+    const nm = names.get(ex.index);
+    if (nm && nm !== ex.name) ex.internalName = nm;
+  }
+  const modules = new Set(info.imports.map((i) => i.module));
+  const importNames = info.imports.map((i) => i.name).join(" ");
+  info.toolchain = /__wbindgen|__wbg_/.test(importNames) ? "wasm-bindgen（Rust）" : modules.has("wasi_snapshot_preview1") || modules.has("wasi_unstable") ? "WASI" : modules.has("go") || modules.has("gojs") ? "Go" : /emscripten|_emscripten_|__syscall|invoke_/.test(importNames) || modules.has("env") && modules.has("wasi_snapshot_preview1") ? "Emscripten" : info.producers.some((p) => /rustc/.test(p)) ? "Rust" : info.producers.some((p) => /clang|C\b|C\+\+/.test(p)) ? "C/C++" : null;
+  info.signerLike = info.exports.filter((e) => e.kind === "func" && (SIGNER.test(e.name) || SIGNER.test(e.internalName ?? ""))).map((e) => e.name);
+  return info;
+}
+function memoryText(bytes) {
+  let n = bytes.indexOf(0);
+  if (n < 0) n = bytes.length;
+  const head = bytes.slice(0, n);
+  const printable = head.length >= 2 && head.every((b) => b >= 32 && b < 127 || b === 9 || b === 10 || b === 13 || b >= 128);
+  if (printable) {
+    try {
+      return { text: new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(head)), printable: true };
+    } catch {
+    }
+  }
+  return { text: bytes.slice(0, 64).map((b) => b.toString(16).padStart(2, "0")).join(" "), printable: false };
+}
+const NATIVE_GROUP_TEXT = { string: "字符串与编码", time: "时间与随机数", crypto: "加密与字节", io: "请求与存储" };
+const NATIVES = [
+  { label: "String.fromCharCode", expression: "String.fromCharCode", group: "string", result: "compute" },
+  { label: "charCodeAt", expression: "String.prototype.charCodeAt", group: "string", result: "compute" },
+  { label: "charAt", expression: "String.prototype.charAt", group: "string", result: "compute" },
+  { label: "substring", expression: "String.prototype.substring", group: "string", result: "compute" },
+  { label: "substr", expression: "String.prototype.substr", group: "string", result: "compute" },
+  { label: "slice", expression: "String.prototype.slice", group: "string", result: "compute" },
+  { label: "split", expression: "String.prototype.split", group: "string", result: "compute" },
+  { label: "concat", expression: "String.prototype.concat", group: "string", result: "compute" },
+  { label: "replace", expression: "String.prototype.replace", group: "string", result: "compute" },
+  { label: "join", expression: "Array.prototype.join", group: "string", result: "compute" },
+  { label: "btoa", expression: "btoa", group: "string", result: "compute" },
+  { label: "atob", expression: "atob", group: "string", result: "compute" },
+  { label: "encodeURIComponent", expression: "encodeURIComponent", group: "string", result: "compute" },
+  { label: "decodeURIComponent", expression: "decodeURIComponent", group: "string", result: "compute" },
+  { label: "encodeURI", expression: "encodeURI", group: "string", result: "compute" },
+  { label: "escape", expression: "escape", group: "string", result: "compute" },
+  { label: "unescape", expression: "unescape", group: "string", result: "compute" },
+  { label: "parseInt", expression: "parseInt", group: "string", result: "compute" },
+  { label: "Number#toString", expression: "Number.prototype.toString", group: "string", result: "compute" },
+  { label: "JSON.stringify", expression: "JSON.stringify", group: "string", result: "compute" },
+  { label: "JSON.parse", expression: "JSON.parse", group: "string", result: "none" },
+  { label: "Date.now", expression: "Date.now", group: "time", result: "step" },
+  { label: "Date#getTime", expression: "Date.prototype.getTime", group: "time", result: "step" },
+  { label: "performance.now", expression: "Performance.prototype.now", group: "time", result: "step" },
+  { label: "Math.random", expression: "Math.random", group: "time", result: "step" },
+  { label: "crypto.getRandomValues", expression: "Crypto.prototype.getRandomValues", group: "crypto", result: "none" },
+  { label: "crypto.subtle.digest", expression: "SubtleCrypto.prototype.digest", group: "crypto", result: "none" },
+  { label: "TextEncoder#encode", expression: "TextEncoder.prototype.encode", group: "crypto", result: "compute" },
+  { label: "TextDecoder#decode", expression: "TextDecoder.prototype.decode", group: "crypto", result: "compute" },
+  { label: "XMLHttpRequest#open", expression: "XMLHttpRequest.prototype.open", group: "io", result: "none" },
+  { label: "XMLHttpRequest#setRequestHeader", expression: "XMLHttpRequest.prototype.setRequestHeader", group: "io", result: "none" },
+  { label: "XMLHttpRequest#send", expression: "XMLHttpRequest.prototype.send", group: "io", result: "none" },
+  { label: "fetch", expression: "fetch", group: "io", result: "none" },
+  { label: "sendBeacon", expression: "Navigator.prototype.sendBeacon", group: "io", result: "none" },
+  { label: "document.cookie=", expression: 'Object.getOwnPropertyDescriptor(Document.prototype, "cookie").set', group: "io", result: "none" },
+  { label: "localStorage.setItem", expression: "Storage.prototype.setItem", group: "io", result: "none" }
+];
+const UNSTABLE = /\b(Date\.now|performance\.now|Math\.random|new Date|getRandomValues)\b/;
+function buildCallReader(source, ast, offset, interpreters) {
+  let best = null;
+  const visit = (n) => {
+    if (!n || typeof n.type !== "string" || typeof n.start !== "number" || n.start > offset || n.end <= offset) return;
+    if (libExports.isCallExpression(n) || libExports.isNewExpression(n)) {
+      const c = n.callee;
+      const at = libExports.isMemberExpression(c) ? c.property.start : c.start;
+      if (at === offset || n.start === offset) best = n;
+    }
+    for (const k of libExports.VISITOR_KEYS[n.type] ?? []) {
+      const v = n[k];
+      if (Array.isArray(v)) v.forEach(visit);
+      else visit(v);
+    }
+  };
+  visit(ast.program);
+  const call = best;
+  if (!call) return { error: "这个位置找不到调用表达式" };
+  const src = (n) => n && typeof n.start === "number" && typeof n.end === "number" ? source.slice(n.start, n.end) : null;
+  const stable = (s) => s === null ? "" : UNSTABLE.test(s) ? "" : s;
+  const argTexts = (list) => list.some((a) => libExports.isSpreadElement(a)) ? null : list.map((a) => stable(src(a)));
+  const callee = call.callee;
+  const name = libExports.isMemberExpression(callee) ? libExports.isIdentifier(callee.property) && !callee.computed ? callee.property.name : libExports.isStringLiteral(callee.property) ? callee.property.value : null : null;
+  let receiver = null, args = null, spread = null;
+  let shape;
+  if (libExports.isNewExpression(call)) {
+    shape = "new";
+    args = argTexts(call.arguments);
+  } else if (libExports.isMemberExpression(callee) && src(callee) === "Reflect.apply" && call.arguments.length >= 3) {
+    shape = "reflect";
+    receiver = stable(src(call.arguments[1])) || null;
+    spread = stable(src(call.arguments[2])) || null;
+  } else if (name === "apply" && call.arguments.length <= 2) {
+    shape = "apply";
+    receiver = call.arguments[0] ? stable(src(call.arguments[0])) || null : null;
+    spread = call.arguments[1] ? stable(src(call.arguments[1])) || null : "[]";
+  } else if (name === "call") {
+    shape = "call";
+    receiver = call.arguments[0] ? stable(src(call.arguments[0])) || null : null;
+    args = argTexts(call.arguments.slice(1));
+  } else if (libExports.isMemberExpression(callee)) {
+    shape = "method";
+    receiver = stable(src(callee.object)) || null;
+    args = argTexts(call.arguments);
+  } else {
+    shape = "plain";
+    args = argTexts(call.arguments);
+  }
+  let pc = null;
+  for (const v of interpreters) {
+    if (!v.fn || offset < v.fn.start || offset >= v.fn.end) {
+      const h = v.dispatch === "table" ? v.handlers.find((x) => x.start !== null && x.end !== null && offset >= x.start && offset < x.end) : null;
+      if (h && h.stateParam && v.stateBase && v.pc.startsWith(v.stateBase + ".")) {
+        pc = h.stateParam + v.pc.slice(v.stateBase.length);
+        break;
+      }
+      continue;
+    }
+    pc = v.pc;
+    break;
+  }
+  let resultExpr = null;
+  const parentOf = (target) => {
+    let found = null;
+    const walk = (n) => {
+      if (found || !n || typeof n.type !== "string" || typeof n.start !== "number" || n.start > target.start || n.end < target.end) return;
+      for (const k of libExports.VISITOR_KEYS[n.type] ?? []) {
+        const v = n[k];
+        const list = Array.isArray(v) ? v : [v];
+        if (list.includes(target)) {
+          found = n;
+          return;
+        }
+        list.forEach(walk);
+      }
+    };
+    walk(ast.program);
+    return found;
+  };
+  const parent = parentOf(call);
+  if (libExports.isAssignmentExpression(parent) && parent.right === call && parent.operator === "=") resultExpr = src(parent.left);
+  else if (libExports.isVariableDeclarator(parent) && parent.init === call && libExports.isIdentifier(parent.id)) resultExpr = parent.id.name;
+  else if (libExports.isCallExpression(parent) && libExports.isMemberExpression(parent.callee) && libExports.isIdentifier(parent.callee.property, { name: "push" }) && parent.arguments[parent.arguments.length - 1] === call) {
+    const s = src(parent.callee.object);
+    if (s) resultExpr = s + "[" + s + ".length-1]";
+  }
+  const parts = { receiver, args, spread, pc };
+  return { expr: readerExpression(parts), parts, resultExpr, shape, callStart: call.start ?? offset };
+}
+function decodePreview(p) {
+  if (!Array.isArray(p)) return { ok: false };
+  switch (p[0]) {
+    case "s":
+      return p.length > 2 ? { ok: false } : { ok: true, value: String(p[1]) };
+    case "n":
+      return { ok: true, value: Number(p[1]) };
+    case "b":
+      return { ok: true, value: !!p[1] };
+    case "u":
+      return { ok: true, value: void 0 };
+    case "z":
+      return { ok: true, value: null };
+    case "t": {
+      const len = Number(p[2]);
+      const items = Array.isArray(p[3]) ? p[3] : null;
+      return items && items.length === len && items.every((x) => typeof x === "number") ? { ok: true, value: items } : { ok: false };
+    }
+    case "a": {
+      const len = Number(p[1]);
+      const items = Array.isArray(p[2]) ? p[2] : null;
+      if (!items || items.length !== len) return { ok: false };
+      const out = [];
+      for (const x of items) {
+        const d = decodePreview(x);
+        if (!d.ok) return { ok: false };
+        out.push(d.value);
+      }
+      return { ok: true, value: out };
+    }
+    default:
+      return { ok: false };
+  }
+}
+function previewText(p, max = 160) {
+  if (!Array.isArray(p)) return "?";
+  const cut = (s) => s.length > max ? s.slice(0, max) + "…" : s;
+  switch (p[0]) {
+    case "s":
+      return cut(JSON.stringify(String(p[1]))) + (p.length > 2 ? "（共 " + p[2] + " 字）" : "");
+    case "n":
+      return String(p[1]);
+    case "b":
+      return String(p[1]);
+    case "u":
+      return "undefined";
+    case "z":
+      return "null";
+    case "g":
+      return String(p[1]) + "n";
+    case "y":
+      return "Symbol";
+    case "f":
+      return "ƒ " + (p[1] || "(匿名)");
+    case "a":
+      return Array.isArray(p[2]) ? cut("[" + p[2].map((x) => previewText(x, 40)).join(", ") + "]") + (Number(p[1]) > p[2].length ? "…（共 " + p[1] + " 项）" : "") : "Array(" + p[1] + ")";
+    case "t":
+      return String(p[1]).replace(/^\[object |\]$/g, "") + "(" + p[2] + ") [" + p[3].join(", ") + (Number(p[2]) > p[3].length ? ", …" : "") + "]";
+    case "o":
+      return String(p[1]).replace(/^\[object |\]$/g, "");
+    case "x":
+      return "（读不到：" + String(p[1]) + "）";
+    default:
+      return "?";
+  }
+}
+function previewStrings(p) {
+  if (!Array.isArray(p)) return [];
+  if (p[0] === "s") return [String(p[1])];
+  if (p[0] === "n") return [String(p[1])];
+  if (p[0] === "a" && Array.isArray(p[2])) return p[2].flatMap(previewStrings);
+  if (p[0] === "t" && Array.isArray(p[3])) return [p[3].join(",")];
+  return [];
+}
+function computeNativeResult(label, recv, args) {
+  const str = (v) => typeof v === "string";
+  try {
+    switch (label) {
+      case "String.fromCharCode":
+        return args.every((a) => typeof a === "number") ? { value: String.fromCharCode(...args) } : null;
+      case "charCodeAt":
+        return str(recv) ? { value: recv.charCodeAt(args[0]) } : null;
+      case "charAt":
+        return str(recv) ? { value: recv.charAt(args[0]) } : null;
+      case "substring":
+        return str(recv) ? { value: recv.substring(args[0], args[1]) } : null;
+      case "substr":
+        return str(recv) ? { value: recv.substr(args[0], args[1]) } : null;
+      case "slice":
+        return str(recv) ? { value: recv.slice(args[0], args[1]) } : null;
+      case "split":
+        return str(recv) && (args[0] === void 0 || str(args[0])) ? { value: recv.split(args[0], args[1]) } : null;
+      case "concat":
+        return str(recv) && args.every((a) => a === null || ["string", "number", "boolean", "undefined"].includes(typeof a)) ? { value: recv.concat(...args) } : null;
+      case "replace":
+        return str(recv) && str(args[0]) && str(args[1]) ? { value: recv.replace(args[0], args[1]) } : null;
+      case "join":
+        return Array.isArray(recv) && recv.every((x) => x === null || ["string", "number", "boolean", "undefined"].includes(typeof x)) && (args[0] === void 0 || str(args[0])) ? { value: recv.join(args[0]) } : null;
+      case "btoa":
+        return str(args[0]) ? { value: btoa(args[0]) } : null;
+      case "atob":
+        return str(args[0]) ? { value: atob(args[0]) } : null;
+      case "encodeURIComponent":
+        return args.length ? { value: encodeURIComponent(args[0]) } : null;
+      case "decodeURIComponent":
+        return str(args[0]) ? { value: decodeURIComponent(args[0]) } : null;
+      case "encodeURI":
+        return args.length ? { value: encodeURI(args[0]) } : null;
+      case "escape":
+        return str(args[0]) ? { value: escape(args[0]) } : null;
+      case "unescape":
+        return str(args[0]) ? { value: unescape(args[0]) } : null;
+      case "parseInt":
+        return str(args[0]) || typeof args[0] === "number" ? { value: parseInt(String(args[0]), args[1]) } : null;
+      case "Number#toString":
+        return typeof recv === "number" ? { value: recv.toString(args[0]) } : null;
+      case "JSON.stringify":
+        return args.length === 1 ? { value: JSON.stringify(args[0]) } : null;
+      case "TextEncoder#encode":
+        return str(args[0]) ? { value: Array.from(new TextEncoder().encode(args[0])) } : null;
+      case "TextDecoder#decode":
+        return Array.isArray(args[0]) && args[0].every((x) => typeof x === "number") ? { value: new TextDecoder().decode(Uint8Array.from(args[0])) } : null;
+      default:
+        return null;
+    }
+  } catch (e) {
+    return { error: String(e?.message ?? e) };
+  }
+}
+const toPreview = (v) => {
+  if (typeof v === "string") return ["s", v];
+  if (typeof v === "number") return ["n", String(v)];
+  if (typeof v === "boolean") return ["b", v];
+  if (v === void 0) return ["u"];
+  if (v === null) return ["z"];
+  if (Array.isArray(v)) return ["a", v.length, v.slice(0, 64).map(toPreview)];
+  return ["o", Object.prototype.toString.call(v)];
+};
+const USES_RECEIVER = /* @__PURE__ */ new Set(["charCodeAt", "charAt", "substring", "substr", "slice", "split", "concat", "replace", "join", "Number#toString"]);
+function rowValues(row) {
+  const out = { receiver: null, args: [], result: null, pc: null, resultFrom: "none", error: row.error ?? null, memory: [] };
+  if (!row.data) return out;
+  let d;
+  try {
+    d = JSON.parse(row.data);
+  } catch {
+    return { ...out, error: "读到的数据无法解析" };
+  }
+  if (row.kind === "op") {
+    const [pc, op, top, second, depth] = d;
+    out.pc = pc && pc[0] === "n" ? Number(pc[1]) : null;
+    out.args = [op, top, second, depth].filter(Boolean);
+    return out;
+  }
+  if (row.kind === "wasm") {
+    out.args = Array.isArray(d.a) ? d.a : [];
+    try {
+      const m = row.mem ? JSON.parse(row.mem) : {};
+      for (const [k, bytes] of Object.entries(m)) {
+        const a = out.args[Number(k)];
+        out.memory.push({ where: "参数 " + (Number(k) + 1), address: a && a[0] === "n" ? Number(a[1]) : -1, ...memoryText(bytes) });
+      }
+    } catch {
+    }
+    if (row.result) {
+      try {
+        out.result = JSON.parse(row.result);
+        out.resultFrom = "page";
+      } catch {
+      }
+      try {
+        if (row.memResult && out.result && out.result[0] === "n") out.memory.push({ where: "返回值", address: Number(out.result[1]), ...memoryText(JSON.parse(row.memResult)) });
+      } catch {
+      }
+    }
+    return out;
+  }
+  out.receiver = Array.isArray(d.r) ? d.r : null;
+  out.args = Array.isArray(d.a) ? d.a : [];
+  out.pc = Array.isArray(d.pc) && d.pc[0] === "n" ? Number(d.pc[1]) : null;
+  if (row.result) {
+    try {
+      out.result = JSON.parse(row.result);
+      out.resultFrom = "page";
+    } catch {
+    }
+    return out;
+  }
+  const recv = !USES_RECEIVER.has(row.label) ? { ok: true, value: void 0 } : out.receiver ? decodePreview(out.receiver) : { ok: true, value: void 0 };
+  const args = out.args.map(decodePreview);
+  if (recv.ok && args.every((a) => a.ok)) {
+    const r = computeNativeResult(row.label, recv.value, args.map((a) => a.value));
+    if (r && "value" in r) {
+      out.result = toPreview(r.value);
+      out.resultFrom = "computed";
+    } else if (r && "error" in r) {
+      out.result = ["x", "抛错：" + r.error];
+      out.resultFrom = "computed";
+    }
+  }
+  return out;
+}
+function rowMatches(v, needle) {
+  if (!needle) return false;
+  const all = [v.receiver, ...v.args, v.result].flatMap(previewStrings);
+  return all.some((s) => s.includes(needle)) || v.memory.some((m) => m.printable && m.text.includes(needle));
+}
+function inputsOf(values, i) {
+  const me = values[i];
+  const ins = [me.receiver, ...me.args];
+  const strs = ins.flatMap((p) => p && p[0] === "s" ? [String(p[1])] : p && p[0] === "a" && Array.isArray(p[2]) ? p[2].filter((x) => x && x[0] === "s").map((x) => String(x[1])) : []).concat(me.memory.filter((m) => m.printable && m.where !== "返回值").map((m) => m.text));
+  const nums = new Set(ins.flatMap((p) => p && p[0] === "n" ? [String(p[1])] : p && p[0] === "a" && Array.isArray(p[2]) ? p[2].filter((x) => x && x[0] === "n").map((x) => String(x[1])) : []));
+  const out = [];
+  for (let j = i - 1; j >= 0 && j >= i - 200; j--) {
+    const r = values[j].result;
+    if (!r) continue;
+    if (r[0] === "s" && String(r[1]).length >= 2 && strs.some((s) => s.includes(String(r[1])))) out.push(j);
+    else if (r[0] === "n" && nums.has(String(r[1]))) out.push(j);
+  }
+  return out;
+}
+const MAX_SHOWN = 4e3;
+function initVmPanel(ctx) {
+  const root = document.getElementById("vm-pane");
+  if (!root) throw new Error("vm-pane missing");
+  root.innerHTML = "";
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== void 0) e.textContent = text;
+    return e;
+  };
+  const bar = el("div", "pane-bar");
+  const title = el("span", "pane-title", "虚拟机");
+  const btnStart = el("button", "vm-btn", "开始记录");
+  const btnStop = el("button", "vm-btn", "停止");
+  btnStop.disabled = true;
+  const status = el("span", "vm-status", "");
+  bar.append(title, btnStart, btnStop, status);
+  const body = el("div", "vm-body");
+  const side = el("div", "vm-side");
+  const main = el("div", "vm-main");
+  body.append(side, main);
+  root.append(bar, body);
+  const list = el("div", "vm-list");
+  const opts = el("div", "vm-opts");
+  side.append(list, opts);
+  const groups = {};
+  const groupBox = el("div", "vm-opt-group");
+  groupBox.append(el("div", "req-hint", "记录哪些原生函数的调用（调用时停一下、读完立刻继续，不改页面）："));
+  for (const g2 of Object.keys(NATIVE_GROUP_TEXT)) {
+    const lab = el("label", "vm-check");
+    const cb = el("input");
+    cb.type = "checkbox";
+    cb.checked = true;
+    groups[g2] = cb;
+    const names = NATIVES.filter((n) => n.group === g2).map((n) => n.label).join("、");
+    lab.title = names;
+    lab.append(cb, document.createTextNode(" " + NATIVE_GROUP_TEXT[g2]));
+    groupBox.appendChild(lab);
+  }
+  const wasmLab = el("label", "vm-check");
+  const wasmBox = el("input");
+  wasmBox.type = "checkbox";
+  wasmBox.checked = true;
+  wasmLab.title = "开始记录时找到页面里全部 WASM 实例，在导出函数上设断点：记下调用方、参数、返回值，数字参数与返回值当作地址读内存里的内容";
+  wasmLab.append(wasmBox, document.createTextNode(" WASM 导出函数的调用"));
+  groupBox.appendChild(wasmLab);
+  const onlyLab = el("label", "vm-check");
+  const onlyBox = el("input");
+  onlyBox.type = "checkbox";
+  onlyBox.checked = true;
+  onlyLab.append(onlyBox, document.createTextNode(" 只记录选中脚本里发起的调用"));
+  const opBox = el("div", "vm-opt-group");
+  const opLab = el("label", "vm-check");
+  const opOn = el("input");
+  opOn.type = "checkbox";
+  opLab.append(opOn, document.createTextNode(" 按指令地址逐条记录"));
+  const vmSel = el("select", "vm-select");
+  const from = el("input", "vm-num");
+  const to = el("input", "vm-num");
+  from.type = to.type = "number";
+  from.placeholder = "起";
+  to.placeholder = "止";
+  const opRow = el("div", "vm-op-row");
+  opRow.append(vmSel, el("span", "", " 地址 "), from, el("span", "", " – "), to);
+  opBox.append(opLab, opRow, el("div", "req-hint", "取指语句上设条件断点，pc 在范围里才停。页面每执行一条指令都要判断一次（实测约 0.3 毫秒），范围要窄；可以先只记原生函数，从记录的 pc 一列挑范围。"));
+  const limRow = el("div", "vm-op-row");
+  const maxRows = el("input", "vm-num");
+  const maxSec = el("input", "vm-num");
+  maxRows.type = maxSec.type = "number";
+  maxRows.value = "3000";
+  maxSec.value = "120";
+  limRow.append(el("span", "", "上限 "), maxRows, el("span", "", " 条，"), maxSec, el("span", "", " 秒"));
+  opts.append(groupBox, onlyLab, opBox, limRow);
+  const searchRow = el("div", "vm-search-row");
+  const search = el("input", "vm-search");
+  search.type = "search";
+  search.placeholder = "查找值（例如请求里签名的值、它的一部分）";
+  const matchInfo = el("span", "vm-status", "");
+  const onlyMatchLab = el("label", "vm-check");
+  const onlyMatch = el("input");
+  onlyMatch.type = "checkbox";
+  onlyMatchLab.append(onlyMatch, document.createTextNode(" 只看匹配"));
+  const btnClear = el("button", "vm-btn", "清空");
+  searchRow.append(search, matchInfo, onlyMatchLab, btnClear);
+  const table = el("div", "vm-table");
+  const detail = el("div", "vm-detail");
+  main.append(searchRow, table, detail);
+  table.appendChild(el("div", "empty-state", "选中脚本、点「开始记录」，再在页面上操作（例如触发要签名的请求）。记录的是原生函数的调用：谁调用的、参数、结果"));
+  let rows = [];
+  let values = [];
+  const bySeq = /* @__PURE__ */ new Map();
+  let selectedIdx = -1;
+  let recording = false;
+  let traceVms = [];
+  let pending = null;
+  function send(msg) {
+    const port = ctx.getPort();
+    if (!port) throw new Error("与后台的连接断开了");
+    port.postMessage({ ...msg, tabId: ctx.tabId });
+  }
+  function request(msg, type) {
+    return new Promise((resolve, reject2) => {
+      pending = { type, resolve };
+      try {
+        send(msg);
+      } catch (e) {
+        pending = null;
+        reject2(e);
+      }
+      setTimeout(() => {
+        if (pending?.type === type) {
+          pending = null;
+          reject2(new Error("后台没有回复"));
+        }
+      }, 3e4);
+    });
+  }
+  function renderList() {
+    list.innerHTML = "";
+    vmSel.innerHTML = "";
+    const s = ctx.selected();
+    if (!s) {
+      list.appendChild(el("div", "empty-state", "先在左侧选一个脚本"));
+      return;
+    }
+    const head = el("div", "req-hint", s.name + "：" + (s.noView ? "还原视图还没生成（点「还原」或下断点后自动生成），生成后列出认出的解释器" : s.interpreters.length ? "认出 " + s.interpreters.length + " 个 JSVMP 解释器" : "没有认出 JSVMP 解释器（不影响记录原生函数的调用）"));
+    list.appendChild(head);
+    s.interpreters.forEach((v, i) => {
+      const box = el("div", "vm-item");
+      const how = v.dispatch === "switch" ? "switch" : v.dispatch === "table" ? "处理函数表" : "if 树";
+      const line1 = el("div", "vm-item-head", "#" + (i + 1) + " " + (v.fnName ?? "(匿名函数)") + " · " + how + " · " + v.handlers.length + " 个分支 · 第 " + (v.fetch.lineNumber + 1) + " 行");
+      const go = el("button", "vm-btn small", "定位");
+      go.addEventListener("click", () => {
+        if (!s.runtimeId) {
+          ctx.log("warn", "定位解释器：" + s.why);
+          return;
+        }
+        void ctx.jump(cdpLoc(s, v.fetch.lineNumber, v.fetch.columnNumber)).then((why) => {
+          if (why) ctx.log("warn", "定位解释器：" + why);
+        });
+      });
+      line1.appendChild(go);
+      const line2 = el("div", "vm-item-sub", "指令指针 " + v.pc + "，取指 " + v.opcode + (v.stack ? "，栈 " + v.stack : "") + (v.programLength !== null ? "，字节码 " + v.programLength + " 项" : ""));
+      const hist = Object.entries(v.histogram).sort((a, b) => b[1] - a[1]).map(([k, n]) => VM_KIND_TEXT[k] + " " + n).join("、");
+      const line3 = el("div", "vm-item-sub", "分支类别（按代码形状推测）：" + hist);
+      box.append(line1, line2, line3);
+      list.appendChild(box);
+      const o = el("option");
+      o.value = String(i);
+      o.textContent = "#" + (i + 1) + " " + (v.fnName ?? "(匿名)") + "（" + v.pc + "）";
+      vmSel.appendChild(o);
+    });
+    opOn.disabled = vmSel.disabled = from.disabled = to.disabled = s.interpreters.length === 0;
+    if (s.interpreters.length === 0) opOn.checked = false;
+  }
+  function cdpLoc(s, line, col) {
+    return { scriptId: s.runtimeId, lineNumber: line + s.startLine, columnNumber: line === 0 ? col + s.startColumn : col };
+  }
+  function setStatus2(text) {
+    status.textContent = text;
+  }
+  async function start() {
+    const s = ctx.selected();
+    if (!s) {
+      setStatus2("先在左侧选一个脚本");
+      return;
+    }
+    if (!s.runtimeId) {
+      setStatus2(s.why);
+      return;
+    }
+    const natives = NATIVES.filter((n) => groups[n.group].checked).map((n) => ({ label: n.label, expression: n.expression, result: n.result }));
+    const ops = [];
+    traceVms = s.interpreters;
+    if (opOn.checked && s.interpreters.length) {
+      const i = Number(vmSel.value) || 0;
+      const v = s.interpreters[i];
+      const f = from.value.trim() === "" ? null : Number(from.value);
+      const tt = to.value.trim() === "" ? null : Number(to.value);
+      const loc = cdpLoc(s, v.fetch.lineNumber, v.fetch.columnNumber);
+      ops.push({ label: String(i), ...loc, condition: rangeCondition(v.pc, f, tt), expr: dispatchExpression(v) });
+    }
+    if (natives.length === 0 && ops.length === 0 && !wasmBox.checked) {
+      setStatus2("什么也没选");
+      return;
+    }
+    const plan = { natives, scriptIds: onlyBox.checked ? [s.runtimeId] : [], ops, wasm: wasmBox.checked, maxRows: Math.max(10, Number(maxRows.value) || 3e3), maxMs: Math.max(5, Number(maxSec.value) || 120) * 1e3 };
+    rows = [];
+    values = [];
+    bySeq.clear();
+    selectedIdx = -1;
+    renderTable();
+    detail.innerHTML = "";
+    btnStart.disabled = true;
+    setStatus2("正在设断点…");
+    try {
+      const res = await request({ type: "vm-trace-start", plan }, "vm-trace-start-response");
+      const d = res && res.data;
+      if (!d || !d.success) throw new Error(d && d.error || "后台没有开始记录");
+      const okN = d.natives.filter((n) => n.ok).length;
+      const bad = d.natives.filter((n) => !n.ok).map((n) => n.label + "（" + n.error + "）");
+      const wrapped = d.natives.filter((n) => n.entry).map((n) => n.label);
+      const opsOk = d.ops.filter((o) => o.ok).length;
+      const wasmOk = (d.wasm ?? []).filter((w) => w.ok).length;
+      if (okN + opsOk + wasmOk === 0) throw new Error("一个断点也没设上：" + [...bad, ...(d.wasm ?? []).filter((w) => !w.ok).map((w) => w.error)].join("、"));
+      recording = true;
+      btnStop.disabled = false;
+      setStatus2("记录中：" + okN + " 个原生函数" + (ops.length ? "，" + (opsOk ? "逐条记录指令" : "逐条记录没设上") : "") + (wasmBox.checked ? "，" + (wasmOk ? wasmOk + " 个 WASM 导出函数" : "WASM：" + ((d.wasm ?? [])[0]?.error ?? "没有导出函数")) : "") + "。去页面上操作，记完点「停止」");
+      if (bad.length) ctx.log("warn", "虚拟机记录：这些函数没设上断点：" + bad.join("、"));
+      if (wrapped.length) ctx.log("warn", "虚拟机记录：页面把这些原生函数换成了自己的函数，停在它们的入口读参数：" + wrapped.join("、"));
+    } catch (e) {
+      btnStart.disabled = false;
+      setStatus2("没开始：" + String(e?.message ?? e));
+    }
+  }
+  async function stop() {
+    btnStop.disabled = true;
+    try {
+      await request({ type: "vm-trace-stop" }, "vm-trace-stop-response");
+    } catch (e) {
+      setStatus2("停止失败：" + String(e?.message ?? e));
+    }
+  }
+  btnStart.addEventListener("click", () => {
+    void start();
+  });
+  btnStop.addEventListener("click", () => {
+    void stop();
+  });
+  btnClear.addEventListener("click", () => {
+    rows = [];
+    values = [];
+    bySeq.clear();
+    selectedIdx = -1;
+    detail.innerHTML = "";
+    renderTable();
+  });
+  search.addEventListener("input", () => renderTable());
+  onlyMatch.addEventListener("change", () => renderTable());
+  function opText(r, v) {
+    const vm = traceVms[Number(r.label)];
+    const [op, top, second, depth] = v.args;
+    const code = op && op[0] === "n" ? Number(op[1]) : null;
+    const h = vm && code !== null ? vm.handlers.find((x) => x.labels.includes(code)) : null;
+    return "指令 " + (code ?? "?") + (h ? "（" + VM_KIND_TEXT[h.kind] + (h.detail ? " " + h.detail : "") + "）" : "") + " · 栈顶 " + previewText(top, 60) + " · 次栈顶 " + previewText(second, 60) + " · 栈深 " + previewText(depth);
+  }
+  function cells(i) {
+    const r = rows[i];
+    const v = values[i];
+    const row = el("div", "vm-row" + (i === selectedIdx ? " active" : "") + (r.kind === "op" ? " op" : ""));
+    row.dataset.idx = String(i);
+    row.append(el("span", "vm-c-seq", "#" + r.seq), el("span", "vm-c-t", r.t + "ms"));
+    if (r.kind === "wasm") {
+      const memArg = (k) => {
+        const m = v.memory.find((x) => x.where === "参数 " + (k + 1));
+        return m && m.printable ? " @" + JSON.stringify(m.text.length > 40 ? m.text.slice(0, 40) + "…" : m.text) : "";
+      };
+      const mr = v.memory.find((x) => x.where === "返回值");
+      row.append(
+        el("span", "vm-c-name", wasmLabel(r.label)),
+        el("span", "vm-c-pc", "WASM"),
+        el("span", "vm-c-in", "(" + v.args.map((a, k) => previewText(a, 40) + memArg(k)).join(", ") + ")"),
+        el("span", "vm-c-out", v.result ? "→ " + previewText(v.result, 60) + (mr && mr.printable ? " @" + JSON.stringify(mr.text.slice(0, 60)) : "") : r.error ? "（" + r.error.slice(0, 60) + "）" : "")
+      );
+    } else if (r.kind === "native") {
+      row.append(el("span", "vm-c-name", r.label), el("span", "vm-c-pc", v.pc !== null ? "pc " + v.pc : ""));
+      const ins = [v.receiver && v.receiver[0] !== "u" && v.receiver[0] !== "x" && USES_THIS.has(r.label) ? previewText(v.receiver, 80) + "." : "", "(" + v.args.map((a) => previewText(a, 80)).join(", ") + ")"].join("");
+      row.append(el("span", "vm-c-in", ins), el("span", "vm-c-out", v.result ? "→ " + previewText(v.result, 100) + (v.resultFrom === "computed" ? " ⓒ" : "") : r.error ? "（" + r.error.slice(0, 60) + "）" : ""));
+    } else {
+      row.append(el("span", "vm-c-name", "逐条"), el("span", "vm-c-pc", v.pc !== null ? "pc " + v.pc : ""), el("span", "vm-c-in", opText(r, v)), el("span", "vm-c-out", r.error ? "（" + r.error.slice(0, 60) + "）" : ""));
+    }
+    row.title = (r.fn || "(匿名)") + " @ 第 " + (r.lineNumber + 1) + " 行第 " + (r.columnNumber + 1) + " 列" + (v.resultFrom === "computed" ? "\nⓒ 结果是扩展按同样的输入算的（纯函数，不在页面里执行）" : "");
+    return row;
+  }
+  function renderTable() {
+    const needle = search.value;
+    table.innerHTML = "";
+    if (rows.length === 0) {
+      table.appendChild(el("div", "empty-state", recording ? "记录中，还没有调用" : "还没有记录"));
+      matchInfo.textContent = "";
+      return;
+    }
+    let matched = 0;
+    const frag = document.createDocumentFragment();
+    let shown = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const hit = !!needle && rowMatches(values[i], needle);
+      if (hit) matched++;
+      if (onlyMatch.checked && needle && !hit) continue;
+      if (shown >= MAX_SHOWN) continue;
+      const c = cells(i);
+      if (hit) c.classList.add("hit");
+      frag.appendChild(c);
+      shown++;
+    }
+    table.appendChild(frag);
+    if (shown >= MAX_SHOWN) table.appendChild(el("div", "req-hint", "只显示前 " + MAX_SHOWN + " 条"));
+    matchInfo.textContent = needle ? "匹配 " + matched + " 条" : "共 " + rows.length + " 条";
+  }
+  table.addEventListener("click", (e) => {
+    const row = e.target.closest(".vm-row");
+    if (!row) return;
+    select(Number(row.dataset.idx));
+  });
+  function select(i) {
+    selectedIdx = i;
+    table.querySelectorAll(".vm-row.active").forEach((x) => x.classList.remove("active"));
+    const row = table.querySelector(`.vm-row[data-idx="${i}"]`);
+    row?.classList.add("active");
+    row?.scrollIntoView({ block: "nearest" });
+    renderDetail(i);
+  }
+  function renderDetail(i) {
+    detail.innerHTML = "";
+    const r = rows[i];
+    const v = values[i];
+    if (!r) return;
+    const head = el("div", "req-head", "#" + r.seq + " " + (r.kind === "native" ? r.label : r.kind === "wasm" ? "WASM " + wasmLabel(r.label) + "（调用方）" : "逐条记录") + " · " + (r.fn || "(匿名)") + " 第 " + (r.lineNumber + 1) + " 行");
+    const go = el("button", "vm-btn small", "在还原后代码里定位");
+    go.addEventListener("click", () => {
+      void ctx.jump({ scriptId: r.scriptId, lineNumber: r.lineNumber, columnNumber: r.columnNumber }).then((why) => {
+        if (why) ctx.log("warn", "定位：" + why);
+      });
+    });
+    head.appendChild(go);
+    detail.appendChild(head);
+    const kv = (k, val) => {
+      const d = el("div", "vm-kv");
+      d.append(el("span", "vm-k", k), el("span", "vm-v", val));
+      detail.appendChild(d);
+    };
+    if (r.kind === "wasm") {
+      v.args.forEach((a, k) => kv("参数 " + (k + 1), previewText(a, 2e3)));
+      kv("返回值", v.result ? previewText(v.result, 2e3) + "（单步跳出 wasm 函数后在调用方读的）" : "（没读到：调用方没有把结果存起来，或读法给不出）");
+      for (const m of v.memory) kv(m.where + " @" + m.address, (m.printable ? JSON.stringify(m.text) : m.text) + (m.printable ? "" : "（十六进制，前 64 字节）"));
+    } else if (r.kind === "native") {
+      if (v.pc !== null) kv("pc", String(v.pc));
+      if (v.receiver && v.receiver[0] !== "u") kv("接收者", previewText(v.receiver, 2e3));
+      v.args.forEach((a, k) => kv("参数 " + (k + 1), previewText(a, 2e3)));
+      kv("结果", v.result ? previewText(v.result, 2e3) + (v.resultFrom === "computed" ? "（扩展按同样的输入算的）" : "（单步越过调用后在页面里读的）") : "（没读：这个函数不在纯函数表里，或输入不全）");
+    } else {
+      kv("内容", opText(r, v));
+    }
+    if (r.error) kv("说明", r.error);
+    const back = el("div", "vm-back");
+    back.appendChild(el("div", "req-hint", "往回追：这条记录的输入来自哪些更早记录的输出（字符串是其中一段、数字相等）"));
+    const seen = /* @__PURE__ */ new Set();
+    const tree = (j, depth, into) => {
+      for (const k of inputsOf(values, j).slice(0, 8)) {
+        const line = el("div", "vm-back-line");
+        line.style.paddingLeft = depth * 14 + "px";
+        const vk = values[k];
+        line.textContent = "← #" + rows[k].seq + " " + rows[k].label + "(" + vk.args.map((a) => previewText(a, 30)).join(", ") + ") → " + previewText(vk.result, 60);
+        line.addEventListener("click", () => select(k));
+        into.appendChild(line);
+        if (depth < 4 && !seen.has(k)) {
+          seen.add(k);
+          tree(k, depth + 1, into);
+        }
+      }
+    };
+    tree(i, 0, back);
+    if (back.childNodes.length === 1) back.appendChild(el("div", "vm-back-line", "（没找到：输入可能来自没记录的函数，或是常量）"));
+    detail.appendChild(back);
+  }
+  function wasmLabel(label) {
+    const m = /^wasm#([^.]*)\.(.*)$/.exec(label);
+    return m ? ctx.wasmName(m[1]) + "." + m[2] : label;
+  }
+  function addRows(list2) {
+    let appended = false;
+    if (list2.some((r) => r.kind === "wasm")) setTimeout(() => ctx.onWasmRows(), 0);
+    for (const r of list2) {
+      const at = bySeq.get(r.seq);
+      if (at !== void 0) {
+        rows[at] = r;
+        values[at] = rowValues(r);
+        continue;
+      }
+      bySeq.set(r.seq, rows.length);
+      rows.push(r);
+      values.push(rowValues(r));
+      appended = true;
+    }
+    if (appended || list2.length) renderTable();
+  }
+  renderList();
+  return {
+    onEvent(ev) {
+      if (ev.kind === "vm-trace-rows") addRows(ev.rows);
+      else if (ev.kind === "vm-trace-need-reader") {
+        let reader;
+        try {
+          reader = ctx.reader(ev);
+        } catch (e) {
+          reader = { error: "面板算读法出错：" + String(e?.message ?? e) };
+        }
+        try {
+          send({ type: "vm-trace-reader", key: ev.key, reader });
+        } catch {
+        }
+      } else if (ev.kind === "vm-trace-stopped") {
+        recording = false;
+        btnStart.disabled = false;
+        btnStop.disabled = true;
+        setStatus2("记录结束：" + ev.reason + "。共 " + ev.total + " 条" + (ev.skipped ? "（别的脚本里的调用 " + ev.skipped + " 次没记）" : "") + "；断点已撤掉");
+        ctx.log("info", "虚拟机记录结束：" + ev.reason + "，共 " + ev.total + " 条");
+        renderTable();
+      }
+    },
+    handleResponse(msg) {
+      if (pending && pending.type === msg.type) {
+        const p = pending;
+        pending = null;
+        p.resolve(msg);
+      }
+    },
+    refresh: renderList,
+    onPageReset() {
+      renderList();
+    },
+    countMatches(needle) {
+      return needle ? values.filter((v) => rowMatches(v, needle)).length : 0;
+    },
+    search(needle) {
+      ctx.showPane();
+      search.value = needle;
+      onlyMatch.checked = false;
+      renderTable();
+      const first = values.findIndex((v) => rowMatches(v, needle));
+      if (first >= 0) select(first);
+    },
+    isRecording: () => recording,
+    /** 2026-12-04 路线第 7 项：某个 WASM 模块的导出函数调用（给「WASM」页导出测试用例） */
+    wasmCalls(moduleScriptId) {
+      const out = [];
+      rows.forEach((r, i) => {
+        const m = /^wasm#([^.]*)\.(.*)$/.exec(r.label);
+        if (r.kind !== "wasm" || !m || m[1] !== moduleScriptId) return;
+        const v = values[i];
+        const val = (p) => {
+          const d = p ? decodePreview(p) : { ok: false };
+          return d.ok ? d.value : p ? previewText(p, 2e3) : null;
+        };
+        out.push({ seq: r.seq, exportName: m[2], args: v.args.map(val), result: val(v.result), memory: v.memory, caller: { scriptId: r.scriptId, lineNumber: r.lineNumber, columnNumber: r.columnNumber, fn: r.fn } });
+      });
+      return out;
+    }
+  };
+}
+const USES_THIS = /* @__PURE__ */ new Set(["charCodeAt", "charAt", "substring", "substr", "slice", "split", "concat", "replace", "join", "Number#toString", "Date#getTime", "XMLHttpRequest#open", "XMLHttpRequest#setRequestHeader", "XMLHttpRequest#send", "TextEncoder#encode"]);
+function initWasmPanel(ctx) {
+  const root = document.getElementById("wasm-pane");
+  if (!root) throw new Error("wasm-pane missing");
+  root.innerHTML = "";
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== void 0) e.textContent = text;
+    return e;
+  };
+  const bar = el("div", "pane-bar");
+  const title = el("span", "pane-title", "WASM (0)");
+  const hint = el("span", "vm-status", "页面编译的 WASM 模块（只读字节，不执行）。要记录导出函数的调用：到「虚拟机」页勾选「WASM 导出函数的调用」再开始记录");
+  bar.append(title, hint);
+  const body = el("div", "wasm-body");
+  body.appendChild(el("div", "empty-state", "连接调试器后，页面编译的 WASM 模块会列在这里（刷新页面才能看到连接之前就编译好的模块）"));
+  root.append(bar, body);
+  const mods = /* @__PURE__ */ new Map();
+  const short = (m) => m.url.startsWith("wasm://") ? m.url.replace(/^wasm:\/\/wasm\//, "wasm/") : m.url.split("/").pop() || m.url;
+  function download(name, data, type) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([data], { type }));
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      URL.revokeObjectURL(a.href);
+      a.remove();
+    }, 1e3);
+  }
+  function testCases(m) {
+    const calls = ctx.calls(m.scriptId);
+    return JSON.stringify({
+      note: "页面里记录到的 WASM 导出函数调用（参数、返回值、按地址读到的内存）。离线调用同一个导出函数、用同样的输入（含内存里的内容）得到同样的返回值，才说明找对了导出函数",
+      module: { url: m.url, size: m.length, sha256: m.sha256, toolchain: m.info?.toolchain ?? null },
+      imports: m.info?.imports.map((i) => ({ module: i.module, name: i.name, kind: i.kind, type: i.detail })) ?? [],
+      exports: m.info?.exports.map((e) => ({ name: e.name, kind: e.kind, type: e.kind === "func" ? sigText(e.type) : void 0 })) ?? [],
+      calls: calls.map((c) => ({ export: c.exportName, args: c.args, result: c.result, memory: c.memory.map((x) => ({ where: x.where, address: x.address, [x.printable ? "text" : "hex"]: x.text })) }))
+    }, null, 2);
+  }
+  function render() {
+    title.textContent = "WASM (" + mods.size + ")";
+    body.innerHTML = "";
+    if (mods.size === 0) {
+      body.appendChild(el("div", "empty-state", "还没有看到 WASM 模块"));
+      return;
+    }
+    for (const m of mods.values()) {
+      const box = el("div", "wasm-mod");
+      const head = el("div", "wasm-head");
+      head.append(el("b", "", short(m)), el("span", "vm-status", " · " + m.length + " 字节" + (m.sha256 ? " · SHA-256 " + m.sha256.slice(0, 16) + "…" : "") + (m.info?.toolchain ? " · " + m.info.toolchain : "")));
+      if (m.bytes) {
+        const dl = el("button", "vm-btn small", "下载 .wasm");
+        dl.addEventListener("click", () => download(short(m).replace(/[^\w.-]+/g, "_") + ".wasm", m.bytes.slice().buffer, "application/wasm"));
+        head.appendChild(dl);
+      }
+      const n = ctx.calls(m.scriptId).length;
+      const tc = el("button", "vm-btn small", "导出测试用例（" + n + " 次调用）");
+      tc.disabled = !m.info;
+      tc.title = n ? "记录到的调用连同模块的 SHA-256 写成 JSON" : "还没有记录到调用：到「虚拟机」页勾选「WASM 导出函数的调用」，开始记录后在页面上操作";
+      tc.addEventListener("click", () => {
+        if (!ctx.calls(m.scriptId).length) {
+          ctx.showVmPane();
+          ctx.log("info", "WASM：先在「虚拟机」页勾选「WASM 导出函数的调用」并开始记录");
+          return;
+        }
+        download(short(m).replace(/[^\w.-]+/g, "_") + "-cases.json", testCases(m), "application/json");
+      });
+      head.appendChild(tc);
+      box.appendChild(head);
+      if (m.error) box.appendChild(el("div", "req-prov-line warn", m.error));
+      const info = m.info;
+      if (info) {
+        const kv = (k, v) => {
+          const d = el("div", "vm-kv");
+          d.append(el("span", "vm-k", k), el("span", "vm-v", v));
+          box.appendChild(d);
+        };
+        kv("函数", "模块里定义 " + info.functions.defined + " 个，导入 " + info.functions.imported + " 个");
+        kv("内存", info.memories.length ? info.memories.map((x) => (x.imported ? "导入的 " : "自己的 ") + x.min + (x.max !== null ? "–" + x.max : "") + " 页（每页 64 KB）" + (x.shared ? "，共享" : "")).join("；") : "没有");
+        if (info.start !== null) kv("起始函数", "实例化时自动执行函数 " + info.start);
+        if (info.producers.length) kv("编译器", info.producers.join("；"));
+        kv("段", info.sections.map((s) => s.name + " " + s.size).join("、"));
+        const ex = el("div", "wasm-list");
+        ex.appendChild(el("div", "req-hint", "导出（页面能调用的）" + (info.signerLike.length ? "：名字像签名、加解密的已标出" : "")));
+        for (const e of info.exports) {
+          const calls = ctx.calls(m.scriptId).filter((c) => c.exportName === e.name).length;
+          const line = el("div", "wasm-line" + (info.signerLike.includes(e.name) ? " signer" : ""), e.name + (e.internalName ? "（内部名 " + e.internalName + "）" : "") + "  " + (e.kind === "func" ? sigText(e.type) : e.kind) + (calls ? "  · 记录到 " + calls + " 次调用" : ""));
+          ex.appendChild(line);
+        }
+        box.appendChild(ex);
+        const im = el("div", "wasm-list");
+        im.appendChild(el("div", "req-hint", "导入（模块要页面提供的；离线执行时要补上）：" + info.imports.length + " 个"));
+        for (const i of info.imports.slice(0, 200)) im.appendChild(el("div", "wasm-line", i.module + "." + i.name + "  " + i.kind + " " + i.detail));
+        if (info.imports.length > 200) im.appendChild(el("div", "req-hint", "……只列前 200 个"));
+        box.appendChild(im);
+      }
+      body.appendChild(box);
+    }
+  }
+  return {
+    async onModule(ev) {
+      const m = { scriptId: ev.scriptId, url: ev.url, length: ev.length, bytes: null, info: null, error: ev.bytesError ?? null, sha256: null };
+      if (ev.bytecode) {
+        try {
+          const bin = atob(ev.bytecode);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          m.bytes = bytes;
+          m.length = bytes.length;
+          const d = await crypto.subtle.digest("SHA-256", bytes);
+          m.sha256 = Array.from(new Uint8Array(d)).map((b) => b.toString(16).padStart(2, "0")).join("");
+          for (const o of mods.values()) if (o.sha256 === m.sha256) {
+            m.error = "与 " + short(o) + " 字节相同";
+            break;
+          }
+          m.info = inspectWasm(bytes);
+        } catch (e) {
+          m.error = "读结构失败：" + String(e?.message ?? e);
+        }
+      }
+      mods.set(m.scriptId, m);
+      ctx.log("info", "WASM 模块：" + short(m) + "（" + m.length + " 字节" + (m.info ? "，导出 " + m.info.exports.length + " 个、导入 " + m.info.imports.length + " 个" : "") + "）");
+      render();
+    },
+    /** 记录表里显示的名字：模块短名 */
+    shortName(scriptId) {
+      const m = mods.get(scriptId);
+      return m ? short(m) : "wasm#" + scriptId;
+    },
+    onPageReset() {
+      mods.clear();
+      render();
+    },
+    refresh: render
+  };
+}
 const KEYWORDS = /* @__PURE__ */ new Set([
   "break",
   "case",
@@ -6996,6 +8219,7 @@ function selectPausedDynamicScript(scriptId) {
 }
 function selectScript(script, li) {
   activeScript = script;
+  setTimeout(() => vmPanel?.refresh(), 0);
   prioritizeActiveAnalysis();
   saveScriptsToCache();
   setTimeout(tryDecodeWithoutPause, 0);
@@ -7161,6 +8385,8 @@ async function refreshRestoredViewInner(script, seq, rt) {
   const usedAt = new Set(fixedUsed.map((f) => f.declStart));
   if (fixedValuesFor(script).some((f) => !usedAt.has(f.declStart))) scheduleSemanticRefresh(script.url);
   script.transforms = view.changes;
+  script._interpreters = view.interpreters ?? [];
+  if (activeScript === script) vmPanel?.refresh();
   script.stats = {
     runtime: view.runtime.applied.length,
     static: view.changes.length - view.runtime.applied.length,
@@ -8735,6 +9961,13 @@ async function showFieldProvenance(r, f, out) {
   lines.push(provLine("info", label + " 记录到 " + vals.length + " 个值：" + shapes.map((s) => s.shape + " ×" + s.count).join("；")));
   const guess = guessByShape(f.value);
   if (guess) lines.push(provLine("info", "按形状推测：" + guess + "（只是推测，用固定输入核对之后才算数）"));
+  const vmHits = f.value.length >= 4 ? vmPanel?.countMatches(f.value) ?? 0 : 0;
+  if (vmHits > 0) {
+    const l = provLine("ok", "虚拟机记录里有 " + vmHits + " 条含这个值：点这里查看、往回追");
+    l.style.cursor = "pointer";
+    l.addEventListener("click", () => vmPanel?.search(f.value));
+    lines.push(l);
+  }
   if (new Set(shapes.map((s) => s.shape.split(" · ")[0])).size > 1) {
     lines.push(provLine("warn", "同一字段有不止一种长度：可能有不止一条写入路径（例如签名后又被包装函数改写、重试时换了值）。每一种都要对到实际发出的请求，再决定用哪一种"));
   }
@@ -10149,6 +11382,8 @@ const btnRtClear = document.getElementById("btn-rt-clear");
 const inspectedWindow = chrome.devtools.inspectedWindow;
 const inspectedTabId = inspectedWindow.tabId;
 let rtPort = null;
+let vmPanel = null;
+let wasmPanel = null;
 let rtStatus = "disconnected";
 let rtIsPaused = false;
 rtTabIdEl.textContent = String(inspectedTabId);
@@ -10168,6 +11403,8 @@ function connectPort() {
     } else if (msg.type === "pong") ;
     else if (typeof msg.type === "string" && (msg.type.startsWith("manual-capture-") || msg.type.startsWith("network-")) && msg.type.endsWith("-response")) {
       manualPanel?.handleResponse(msg);
+    } else if (typeof msg.type === "string" && msg.type.startsWith("vm-trace-") && msg.type.endsWith("-response")) {
+      vmPanel?.handleResponse(msg);
     }
   });
   rtPort.onDisconnect.addListener(() => {
@@ -10257,6 +11494,18 @@ function handleDebuggerEvent(msg) {
     }
     case "manual-capture": {
       manualPanel?.onRecord(ev.record);
+      break;
+    }
+    // 2026-12-04 路线第 6 项：虚拟机记录
+    case "vm-trace-rows":
+    case "vm-trace-need-reader":
+    case "vm-trace-stopped": {
+      vmPanel?.onEvent(ev);
+      break;
+    }
+    // 2026-12-04 路线第 7 项：页面编译了一个 WASM 模块
+    case "wasm-module": {
+      void wasmPanel?.onModule(ev);
       break;
     }
   }
@@ -10665,6 +11914,8 @@ function handlePageReset(reason) {
   cryptoVectorsBy.clear();
   for (const id of discoveredScripts.keys()) retiredScriptIds.add(id);
   manualPanel?.onPageReset();
+  vmPanel?.onPageReset();
+  wasmPanel?.onPageReset();
   analysisClient.cancelAll("页面已刷新，分析任务已取消");
   discoveredScripts.clear();
   overflowWaiting.clear();
@@ -10673,6 +11924,50 @@ function handlePageReset(reason) {
   allCandidates.length = 0;
   scheduleDecoderList();
 }
+function liveScriptOf(sc) {
+  if (rtStatus !== "connected") return { d: null, why: "先连接调试器" };
+  const live = [...discoveredScripts.values()].filter((d) => !retiredScriptIds.has(d.scriptId) && d.url === sc.url && d.source === sc.source);
+  if (live.length === 1) return { d: live[0], why: "" };
+  return { d: null, why: live.length ? "当前文档里有 " + live.length + " 个 URL 与源码都相同的脚本，无法确定是哪一个" : "调试器还没在当前文档里看到这个脚本（必要时刷新页面）" };
+}
+vmPanel = initVmPanel({
+  tabId: inspectedTabId,
+  getPort: () => rtPort,
+  selected: () => {
+    const sc = activeScript;
+    if (!sc) return null;
+    const { d, why } = liveScriptOf(sc);
+    return { name: shortUrl(sc.url), runtimeId: d ? d.scriptId : null, why, interpreters: sc._interpreters ?? [], startLine: d?.startLine ?? 0, startColumn: d?.startColumn ?? 0, noView: typeof sc.recovered !== "string" };
+  },
+  reader: (req) => {
+    const ds = discoveredScripts.get(req.scriptId);
+    if (!ds || typeof ds.source !== "string") return { error: "面板没有这个脚本的源码（脚本 " + req.scriptId + "）" };
+    const sl = ds.startLine ?? 0, scol = ds.startColumn ?? 0;
+    const line = req.lineNumber - sl;
+    const col = line === 0 ? req.columnNumber - scol : req.columnNumber;
+    const starts = lineStartOffsets(ds.source);
+    if (line < 0 || line >= starts.length || col < 0) return { error: "位置不在这个脚本里" };
+    const { ast } = getScriptAst({ scriptId: ds.scriptId, source: ds.source, url: ds.url, startLine: sl, startColumn: scol });
+    if (!ast) return { error: "脚本源码解析不了" };
+    const sc = scripts.find((x) => x.url === ds.url && x.source === ds.source);
+    const r = buildCallReader(ds.source, ast, starts[line] + col, sc?._interpreters ?? []);
+    return "error" in r ? r : { expr: r.expr, resultExpr: r.resultExpr, parts: r.parts };
+  },
+  jump: (loc) => jumpToFunction(loc, true),
+  showPane: () => {
+    document.querySelector('.dock-tab[data-pane="vm"]')?.click();
+  },
+  log: (level, message) => rtLog(level, message),
+  wasmName: (sid) => wasmPanel?.shortName(sid) ?? "wasm#" + sid,
+  onWasmRows: () => wasmPanel?.refresh()
+});
+wasmPanel = initWasmPanel({
+  calls: (sid) => vmPanel?.wasmCalls(sid) ?? [],
+  showVmPane: () => {
+    document.querySelector('.dock-tab[data-pane="vm"]')?.click();
+  },
+  log: (level, message) => rtLog(level, message)
+});
 manualPanel = initManualPanel({
   tabId: inspectedTabId,
   prioritizeAnalysis: (scriptId) => bringAnalysisToFront(scriptId),

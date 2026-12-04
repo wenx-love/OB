@@ -1,4 +1,4 @@
-import { F as FN_SOURCE_MAX } from "./chunks/capture-types-BA-Xpugn.js";
+import { F as FN_SOURCE_MAX, r as resultExpression, E as ENTRY_READER, a as readerExpression } from "./chunks/vm-trace-page-DXqsDkhP.js";
 function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
   const line = lineNumber - startLine;
   if (line < 0) return -1;
@@ -304,6 +304,15 @@ async function sendCommand(tabId, method, params, timeoutMs = SEND_TIMEOUT_MS) {
     });
   });
 }
+async function sendQuiet(tabId, method) {
+  swallowResumed.set(tabId, (swallowResumed.get(tabId) ?? 0) + 1);
+  try {
+    await sendCommand(tabId, method, {});
+  } catch (err) {
+    swallowResumed.set(tabId, Math.max(0, (swallowResumed.get(tabId) ?? 1) - 1));
+    throw err;
+  }
+}
 async function resume(tabId) {
   try {
     await sendCommand(tabId, "Debugger.resume", {});
@@ -401,7 +410,8 @@ function handleScriptParsed(tabId, params) {
     ...typeof params.length === "number" ? { length: params.length } : {},
     // 2026-12-02 不下断点也能解码：脚本所在的执行上下文（没有暂停时在这里只读求值），原来没有转过来
     ...typeof params.executionContextId === "number" ? { executionContextId: params.executionContextId } : {},
-    ...params.hash ? { hash: String(params.hash) } : {}
+    ...params.hash ? { hash: String(params.hash) } : {},
+    ...params.scriptLanguage ? { scriptLanguage: String(params.scriptLanguage) } : {}
   };
   emit(tabId, { type: "debugger-event", event: { kind: "script-parsed", info } });
 }
@@ -1070,6 +1080,424 @@ function previewText(p, description) {
   const out = head + body;
   return out.length > 2e3 ? out.slice(0, 2e3) + "…" : out;
 }
+function remotePreview(o) {
+  if (!o) return ["u"];
+  switch (o.type) {
+    case "string":
+      return ["s", String(o.value)];
+    case "number":
+      return ["n", o.unserializableValue ?? String(o.value)];
+    case "boolean":
+      return ["b", !!o.value];
+    case "undefined":
+      return ["u"];
+    case "bigint":
+      return ["g", String(o.unserializableValue ?? o.value ?? "").replace(/n$/, "")];
+    case "symbol":
+      return ["y"];
+    case "function":
+      return ["f", String(o.description ?? "").slice(0, 40)];
+    default:
+      return o.subtype === "null" ? ["z"] : ["o", String(o.className ?? "Object")];
+  }
+}
+const PEEK = "function(p){var b=new Uint8Array(this.buffer);if(!(p>=0&&p<b.length))return null;var n=Math.min(256,b.length-p),o=[];for(var i=0;i<n;i++)o.push(b[p+i]);return o}";
+const OBJECT_GROUP = "ob-recover-vm-trace";
+const READER_TIMEOUT_MS = 1e4;
+class VmTracer {
+  constructor(send, hooks2) {
+    this.send = send;
+    this.hooks = hooks2;
+  }
+  active = false;
+  plan = null;
+  bps = /* @__PURE__ */ new Map();
+  readers = /* @__PURE__ */ new Map();
+  waiting = /* @__PURE__ */ new Map();
+  seq = 0;
+  t0 = 0;
+  skipped = 0;
+  outbox = [];
+  flushTimer = null;
+  stopTimer = null;
+  /** 单步越过调用后要读结果的那条记录 */
+  pendingStep = null;
+  /** 正在处理的暂停（停止时等它处理完再撤断点） */
+  busy = Promise.resolve();
+  isActive() {
+    return this.active;
+  }
+  async start(plan) {
+    if (this.active) await this.stop("重新开始");
+    this.plan = plan;
+    this.bps.clear();
+    this.readers.clear();
+    this.seq = 0;
+    this.skipped = 0;
+    this.t0 = Date.now();
+    this.pendingStep = null;
+    const natives = [];
+    for (const n of plan.natives) {
+      try {
+        const r = await this.send("Runtime.evaluate", { expression: n.expression, throwOnSideEffect: true, objectGroup: OBJECT_GROUP });
+        const o = r?.result;
+        if (r?.exceptionDetails || !o || o.type !== "function" || !o.objectId) {
+          natives.push({ label: n.label, ok: false, error: "页面里没有这个函数" });
+          continue;
+        }
+        const props = await this.send("Runtime.getProperties", { objectId: o.objectId, ownProperties: true });
+        const entry = !!(props?.internalProperties ?? []).find((p) => p.name === "[[FunctionLocation]]");
+        const bp = await this.send("Debugger.setBreakpointOnFunctionCall", { objectId: o.objectId });
+        if (!bp?.breakpointId) {
+          natives.push({ label: n.label, ok: false, error: "设不上断点" });
+          continue;
+        }
+        this.bps.set(bp.breakpointId, { kind: "native", label: n.label, result: n.result, entry });
+        natives.push({ label: n.label, ok: true, ...entry ? { entry: true } : {} });
+      } catch (e) {
+        natives.push({ label: n.label, ok: false, error: String(e?.message ?? e) });
+      }
+    }
+    const ops = [];
+    for (const op of plan.ops) {
+      try {
+        const bp = await this.send("Debugger.setBreakpoint", { location: { scriptId: op.scriptId, lineNumber: op.lineNumber, columnNumber: op.columnNumber }, ...op.condition ? { condition: op.condition } : {} });
+        if (!bp?.breakpointId) {
+          ops.push({ label: op.label, ok: false, error: "设不上断点" });
+          continue;
+        }
+        this.bps.set(bp.breakpointId, { kind: "op", label: op.label, expr: op.expr });
+        ops.push({ label: op.label, ok: true });
+      } catch (e) {
+        ops.push({ label: op.label, ok: false, error: String(e?.message ?? e) });
+      }
+    }
+    const wasm = plan.wasm ? await this.watchWasm() : [];
+    this.active = this.bps.size > 0;
+    if (this.active) this.stopTimer = setTimeout(() => {
+      void this.stop("到了时间上限（" + Math.round(plan.maxMs / 1e3) + " 秒）");
+    }, plan.maxMs);
+    return { natives, ops, wasm };
+  }
+  /** 页面里全部 WebAssembly.Instance（只读地查堆）的导出函数：设函数调用断点；记下各实例导出的内存 */
+  async watchWasm() {
+    const out = [];
+    try {
+      const proto = await this.send("Runtime.evaluate", { expression: "WebAssembly.Instance.prototype", throwOnSideEffect: true, objectGroup: OBJECT_GROUP });
+      if (!proto?.result?.objectId) return [{ label: "WebAssembly", ok: false, error: "页面里没有 WebAssembly" }];
+      const q = await this.send("Runtime.queryObjects", { prototypeObjectId: proto.result.objectId, objectGroup: OBJECT_GROUP });
+      const arr = await this.send("Runtime.getProperties", { objectId: q.objects.objectId, ownProperties: true });
+      const instances = (arr?.result ?? []).filter((p) => /^\d+$/.test(p.name) && p.value?.objectId).map((p) => p.value).slice(0, 32);
+      if (instances.length === 0) return [{ label: "WebAssembly", ok: false, error: "页面里还没有 WASM 实例（模块实例化之后再开始记录）" }];
+      for (const inst of instances) {
+        const exp = await this.send("Runtime.callFunctionOn", { objectId: inst.objectId, functionDeclaration: "function(){return this.exports}", throwOnSideEffect: true, objectGroup: OBJECT_GROUP });
+        if (!exp?.result?.objectId) continue;
+        const props = await this.send("Runtime.getProperties", { objectId: exp.result.objectId, ownProperties: true });
+        const list = props?.result ?? [];
+        const memory = list.find((p) => p.value?.className === "Memory")?.value?.objectId ?? null;
+        for (const p of list) {
+          if (p.value?.type !== "function" || !p.value.objectId) continue;
+          let module = "";
+          try {
+            const fp = await this.send("Runtime.getProperties", { objectId: p.value.objectId, ownProperties: true });
+            const loc = (fp?.internalProperties ?? []).find((x) => x.name === "[[FunctionLocation]]")?.value?.value;
+            if (loc?.scriptId) module = String(loc.scriptId);
+          } catch {
+          }
+          const label = "wasm#" + module + "." + p.name;
+          try {
+            const bp = await this.send("Debugger.setBreakpointOnFunctionCall", { objectId: p.value.objectId });
+            if (bp?.breakpointId) {
+              this.bps.set(bp.breakpointId, { kind: "wasm", label, memory });
+              out.push({ label, ok: true });
+            } else out.push({ label, ok: false, error: "设不上断点" });
+          } catch (e) {
+            out.push({ label, ok: false, error: String(e?.message ?? e) });
+          }
+        }
+      }
+    } catch (e) {
+      out.push({ label: "WebAssembly", ok: false, error: String(e?.message ?? e) });
+    }
+    return out;
+  }
+  /**
+   * 在一帧里按读法求值；整个读法被 V8 按副作用拒绝时（这种拒绝在表达式里接不住，一部分有副作用整条就读不到），
+   * 接收者、每个参数、pc 分开再读，读不到的部分写明原因
+   */
+  async readCall(callFrameId, reader) {
+    const ev = (expression) => this.send("Debugger.evaluateOnCallFrame", { callFrameId, expression, returnByValue: true, throwOnSideEffect: true, silent: true });
+    const r = await ev(reader.expr);
+    if (r?.result?.type === "string") return { data: r.result.value };
+    const why = String(r?.exceptionDetails?.exception?.description ?? r?.exceptionDetails?.text ?? "读不到").split("\n")[0].slice(0, 120);
+    const p = reader.parts;
+    if (!p) return { error: why };
+    const one = async (q) => {
+      const x = await ev(readerExpression(q));
+      if (x?.result?.type === "string") {
+        try {
+          return JSON.parse(x.result.value);
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    };
+    const blocked = ["x", "这一部分有副作用，V8 不让只读求值"];
+    const recv = p.receiver === null ? ["u"] : (await one({ receiver: p.receiver, args: [], spread: null, pc: null }))?.r ?? blocked;
+    let args = [];
+    if (p.spread !== null) args = (await one({ receiver: null, args: null, spread: p.spread, pc: null }))?.a ?? [blocked];
+    else if (p.args) for (const a of p.args) args.push((await one({ receiver: null, args: [a], spread: null, pc: null }))?.a?.[0] ?? blocked);
+    const pc = p.pc ? (await one({ receiver: null, args: [], spread: null, pc: p.pc }))?.pc : void 0;
+    return { data: JSON.stringify({ r: recv, a: args, ...pc ? { pc } : {} }) };
+  }
+  /** 数字参数（或返回值）当作内存地址，读那里的字节 */
+  async peek(memory, values) {
+    const out = {};
+    for (let i = 0; i < values.length && i < 6; i++) {
+      const v = values[i];
+      if (!Array.isArray(v) || v[0] !== "n") continue;
+      const p = Number(v[1]);
+      if (!Number.isInteger(p) || p < 8) continue;
+      try {
+        const r = await this.send("Runtime.callFunctionOn", { objectId: memory, functionDeclaration: PEEK, arguments: [{ value: p }], returnByValue: true, throwOnSideEffect: true });
+        if (Array.isArray(r?.result?.value) && r.result.value.some((x) => x !== 0)) out[String(i)] = r.result.value;
+      } catch {
+      }
+    }
+    return out;
+  }
+  /** 返回 true：这次暂停是记录用的，已处理（不交给面板） */
+  onPaused(params) {
+    const hits = Array.isArray(params?.hitBreakpoints) ? params.hitBreakpoints : [];
+    const ours = hits.filter((h) => this.bps.has(h));
+    if (this.pendingStep) {
+      const p = this.pendingStep;
+      this.pendingStep = null;
+      if (params?.reason === "step" && ours.length === 0) {
+        this.busy = this.busy.then(() => this.readStepResult(params, p));
+        return true;
+      }
+      p.row.error = (p.row.error ? p.row.error + "；" : "") + "单步越过调用时在别处停下，结果没读到";
+    }
+    if (!this.active || ours.length === 0) return false;
+    const bp = this.bps.get(ours[0]);
+    this.busy = this.busy.then(() => this.handle(params, bp));
+    return true;
+  }
+  async handle(params, bp) {
+    const plan = this.plan;
+    const top = params.callFrames?.[0];
+    let step = null;
+    try {
+      if (!top) return;
+      if (bp.kind === "wasm") {
+        const caller = params.callFrames?.[1];
+        const row = { seq: ++this.seq, t: Date.now() - this.t0, kind: "wasm", label: bp.label, scriptId: caller?.location?.scriptId ?? top.location.scriptId, lineNumber: caller?.location?.lineNumber ?? 0, columnNumber: caller?.location?.columnNumber ?? 0, fn: caller?.functionName || "" };
+        let resultExpr = null;
+        if (!caller || caller.url?.startsWith?.("wasm")) row.error = "调用方不是 JS（wasm 里调用的），参数没读";
+        else {
+          const loc = caller.location;
+          const key = loc.scriptId + ":" + loc.lineNumber + ":" + (loc.columnNumber ?? 0);
+          let reader = this.readers.get(key) ?? null;
+          if (!reader) {
+            reader = await this.askReader(key, loc, bp.label);
+            if (reader) this.readers.set(key, reader);
+          }
+          if (!reader) row.error = "面板没有给出这个调用点的读法";
+          else if ("error" in reader) row.error = reader.error;
+          else {
+            resultExpr = reader.resultExpr;
+            const r = await this.readCall(caller.callFrameId, reader);
+            if (r.data) {
+              row.data = r.data;
+              if (bp.memory) {
+                try {
+                  const m = await this.peek(bp.memory, JSON.parse(row.data).a ?? []);
+                  if (Object.keys(m).length) row.mem = JSON.stringify(m);
+                } catch {
+                }
+              }
+            } else row.error = r.error;
+          }
+        }
+        this.push(row);
+        if (caller && !row.error) {
+          this.pendingStep = { row, expr: resultExpr ? resultExpression(resultExpr) : null, memory: bp.memory };
+          step = "Debugger.stepOut";
+        }
+      } else if (bp.kind === "native") {
+        const caller = bp.entry ? params.callFrames?.[1] ?? top : top;
+        const loc = caller.location;
+        if (plan.scriptIds.length && !plan.scriptIds.includes(loc.scriptId)) {
+          this.skipped++;
+          return;
+        }
+        const row = { seq: ++this.seq, t: Date.now() - this.t0, kind: "native", label: bp.label, scriptId: loc.scriptId, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber ?? 0, fn: caller.functionName || "" };
+        let expr = ENTRY_READER;
+        let resultExpr = null;
+        if (!bp.entry) {
+          const key = loc.scriptId + ":" + loc.lineNumber + ":" + (loc.columnNumber ?? 0);
+          let reader = this.readers.get(key) ?? null;
+          if (!reader) {
+            reader = await this.askReader(key, loc, bp.label);
+            if (reader) this.readers.set(key, reader);
+          }
+          if (!reader) {
+            expr = null;
+            row.error = "面板没有给出这个调用点的读法";
+          } else if ("error" in reader) {
+            expr = null;
+            row.error = reader.error;
+          } else {
+            expr = reader.expr;
+            resultExpr = reader.resultExpr;
+          }
+        }
+        if (expr) {
+          const r = await this.readCall(top.callFrameId, { expr, parts: bp.entry ? void 0 : this.readers.get(row.scriptId + ":" + row.lineNumber + ":" + row.columnNumber)?.parts });
+          if (r.data) row.data = r.data;
+          else row.error = r.error;
+        }
+        this.push(row);
+        if (bp.result === "step" && resultExpr) {
+          this.pendingStep = { row, expr: resultExpression(resultExpr) };
+          step = "Debugger.stepOver";
+        }
+      } else {
+        const loc = top.location;
+        const row = { seq: ++this.seq, t: Date.now() - this.t0, kind: "op", label: bp.label, scriptId: loc.scriptId, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber ?? 0, fn: top.functionName || "" };
+        const r = await this.send("Debugger.evaluateOnCallFrame", { callFrameId: top.callFrameId, expression: bp.expr, returnByValue: true, throwOnSideEffect: true, silent: true });
+        if (r?.result?.type === "string") row.data = r.result.value;
+        else row.error = String(r?.exceptionDetails?.exception?.description ?? r?.exceptionDetails?.text ?? "读不到").slice(0, 200);
+        this.push(row);
+      }
+    } catch (e) {
+      if (this.seq > 0 && this.outbox.length) this.outbox[this.outbox.length - 1].error ??= String(e?.message ?? e).slice(0, 200);
+    } finally {
+      try {
+        if (step) await this.hooks.quiet(step);
+        else await this.hooks.quiet("Debugger.resume");
+      } catch {
+        if (step) this.pendingStep = null;
+      }
+      if (this.active && this.seq >= plan.maxRows) void this.stop("到了条数上限（" + plan.maxRows + " 条）");
+    }
+  }
+  async readStepResult(params, p) {
+    try {
+      const top = params.callFrames?.[0];
+      if (top) {
+        const r = p.expr ? await this.send("Debugger.evaluateOnCallFrame", { callFrameId: top.callFrameId, expression: p.expr, returnByValue: true, throwOnSideEffect: true, silent: true }) : top.returnValue ? { result: { type: "string", value: JSON.stringify(remotePreview(top.returnValue)) } } : null;
+        if (r?.result?.type === "string") {
+          p.row.result = r.result.value;
+          if (p.memory) {
+            try {
+              const m = await this.peek(p.memory, [JSON.parse(p.row.result)]);
+              if (m["0"]) p.row.memResult = JSON.stringify(m["0"]);
+            } catch {
+            }
+          }
+          if (!this.outbox.includes(p.row)) this.outbox.push(p.row);
+          this.scheduleFlush();
+        }
+      }
+    } finally {
+      try {
+        await this.hooks.quiet("Debugger.resume");
+      } catch {
+      }
+    }
+  }
+  askReader(key, loc, label) {
+    if (!this.hooks.panelAlive()) {
+      void this.stop("面板已关闭");
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.waiting.delete(key);
+        resolve(null);
+      }, READER_TIMEOUT_MS);
+      this.waiting.set(key, (r) => {
+        clearTimeout(timer);
+        resolve(r);
+      });
+      this.hooks.emit({ kind: "vm-trace-need-reader", key, scriptId: loc.scriptId, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber ?? 0, label });
+    });
+  }
+  /** 面板回复读法 */
+  onReader(key, reader) {
+    const w = this.waiting.get(key);
+    if (!w) return;
+    this.waiting.delete(key);
+    w(reader);
+  }
+  push(row) {
+    this.outbox.push(row);
+    this.scheduleFlush();
+  }
+  scheduleFlush() {
+    if (this.outbox.length >= 100) {
+      this.flush();
+      return;
+    }
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => this.flush(), 250);
+  }
+  flush() {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (this.outbox.length === 0) return;
+    const rows = this.outbox;
+    this.outbox = [];
+    this.hooks.emit({ kind: "vm-trace-rows", rows });
+  }
+  async stop(reason) {
+    if (!this.active) return;
+    this.active = false;
+    if (this.stopTimer) {
+      clearTimeout(this.stopTimer);
+      this.stopTimer = null;
+    }
+    for (const w of this.waiting.values()) w(null);
+    this.waiting.clear();
+    try {
+      await this.busy;
+    } catch {
+    }
+    for (const id of this.bps.keys()) {
+      try {
+        await this.send("Debugger.removeBreakpoint", { breakpointId: id });
+      } catch {
+      }
+    }
+    this.bps.clear();
+    try {
+      await this.send("Runtime.releaseObjectGroup", { objectGroup: OBJECT_GROUP });
+    } catch {
+    }
+    this.flush();
+    this.hooks.emit({ kind: "vm-trace-stopped", reason, total: this.seq, skipped: this.skipped });
+  }
+  /** 页面刷新、调试器断开：断点随旧文档失效，不用撤 */
+  reset(reason) {
+    if (!this.active) return;
+    this.active = false;
+    if (this.stopTimer) {
+      clearTimeout(this.stopTimer);
+      this.stopTimer = null;
+    }
+    for (const w of this.waiting.values()) w(null);
+    this.waiting.clear();
+    this.pendingStep = null;
+    this.bps.clear();
+    this.flush();
+    this.hooks.emit({ kind: "vm-trace-stopped", reason, total: this.seq, skipped: this.skipped });
+  }
+}
 const panelPorts = /* @__PURE__ */ new Map();
 const scriptCollectors = /* @__PURE__ */ new Map();
 function getOrCreateCollector(tabId) {
@@ -1091,6 +1519,19 @@ function getOrCreateManualCapture(tabId) {
   }
   return mc;
 }
+const vmTracers = /* @__PURE__ */ new Map();
+function getOrCreateTracer(tabId) {
+  let vt = vmTracers.get(tabId);
+  if (!vt) {
+    vt = new VmTracer((method, params) => sendCommand(tabId, method, params), {
+      emit: (event) => postPanel(tabId, { type: "debugger-event", event }),
+      quiet: (method) => sendQuiet(tabId, method),
+      panelAlive: () => panelPorts.has(tabId)
+    });
+    vmTracers.set(tabId, vt);
+  }
+  return vt;
+}
 function postPanel(tabId, msg) {
   const port = panelPorts.get(tabId);
   if (!port) return;
@@ -1102,6 +1543,7 @@ function postPanel(tabId, msg) {
 }
 setHooks({
   onPaused: (tabId, params) => {
+    if (vmTracers.get(tabId)?.onPaused(params)) return true;
     const mc = getOrCreateManualCapture(tabId);
     if (mc.isEnabled()) {
       void mc.onManualPause(params).then((result) => {
@@ -1123,6 +1565,7 @@ setHooks({
   onReset: (tabId, reason) => {
     if (reason.startsWith("page")) scriptCollectors.get(tabId)?.clear();
     manualCaptures.get(tabId)?.onReset();
+    vmTracers.get(tabId)?.reset(reason.startsWith("page") ? "页面刷新或跳转，记录结束" : "调试器断开，记录结束");
     postPanel(tabId, { type: "debugger-event", event: { kind: "page-reset", reason } });
   }
 });
@@ -1130,10 +1573,18 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   scriptCollectors.delete(tabId);
   manualCaptures.get(tabId)?.onReset();
   manualCaptures.delete(tabId);
+  vmTracers.get(tabId)?.reset("标签页已关闭");
+  vmTracers.delete(tabId);
 });
 addEventListener((tabId, msg) => {
   const port = panelPorts.get(tabId);
-  if (msg.type === "debugger-event" && msg.event.kind === "script-parsed") {
+  if (msg.type === "debugger-event" && msg.event.kind === "script-parsed" && msg.event.info.scriptLanguage === "WebAssembly") {
+    const info = msg.event.info;
+    sendCommand(tabId, "Debugger.getScriptSource", { scriptId: info.scriptId }).then((r) => {
+      const b64 = String(r?.bytecode ?? "");
+      postPanel(tabId, { type: "debugger-event", event: { kind: "wasm-module", scriptId: info.scriptId, url: info.url, length: Math.floor(b64.length * 3 / 4), ...b64.length > 0 && b64.length <= 48e6 ? { bytecode: b64 } : { bytesError: b64.length ? "模块太大（超过 36 MB），没有取字节" : "调试器没有给出字节" } } });
+    }).catch((err) => postPanel(tabId, { type: "debugger-event", event: { kind: "wasm-module", scriptId: info.scriptId, url: info.url, length: 0, bytesError: String(err?.message ?? err) } }));
+  } else if (msg.type === "debugger-event" && msg.event.kind === "script-parsed") {
     const collector = getOrCreateCollector(tabId);
     const script = collector.addScript(msg.event.info);
     const info = msg.event.info;
@@ -1169,6 +1620,7 @@ chrome.runtime.onConnect.addListener((port) => {
   panelPorts.set(tabId, port);
   port.onDisconnect.addListener(() => {
     panelPorts.delete(tabId);
+    void vmTracers.get(tabId)?.stop("面板已关闭");
   });
   port.onMessage.addListener(async (msg) => {
     await handlePanelCommand(msg, port);
@@ -1289,6 +1741,25 @@ async function handlePanelCommand(msg, port) {
         const mc = manualCaptures.get(msg.tabId);
         const data = mc ? await mc.readClosureCache(msg.frameIndex, msg.fnExpression, msg.cacheName, msg.arrayName, msg.arrayIndex, msg.pauseId) : { success: false, error: "当前没有处于暂停状态的调用栈（未收到用户断点暂停）" };
         port.postMessage({ type: "manual-capture-read-cache-response", ok: true, data });
+        break;
+      }
+      case "vm-trace-start": {
+        let data;
+        try {
+          data = { success: true, ...await getOrCreateTracer(msg.tabId).start(msg.plan) };
+        } catch (e) {
+          data = { success: false, error: String(e?.message ?? e) };
+        }
+        port.postMessage({ type: "vm-trace-start-response", ok: true, data });
+        break;
+      }
+      case "vm-trace-stop": {
+        await vmTracers.get(msg.tabId)?.stop("已停止");
+        port.postMessage({ type: "vm-trace-stop-response", ok: true, data: { success: true } });
+        break;
+      }
+      case "vm-trace-reader": {
+        vmTracers.get(msg.tabId)?.onReader(msg.key, msg.reader);
         break;
       }
       default: {

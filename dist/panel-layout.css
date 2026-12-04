@@ -412,3 +412,56 @@ span.obj-rows { display: inline-block; vertical-align: top; }
 /* 跳到定义：目标行闪一下 */
 tr.code-row.jump-line td.line-code { background: rgba(59, 130, 246, 0.16); transition: background 0.6s; }
 .man-back { margin-bottom: 6px; }
+
+/* 2026-12-04 路线第 6 项：虚拟机页 */
+#vm-pane { display: flex; flex-direction: column; min-height: 0; }
+#vm-pane[hidden] { display: none; }
+#vm-pane .pane-bar { gap: 8px; }
+.vm-btn { font: inherit; font-size: 12px; padding: 1px 8px; border: 1px solid #c9d1dc; border-radius: 3px; background: #f6f8fb; cursor: pointer; }
+.vm-btn:disabled { opacity: 0.5; cursor: default; }
+.vm-btn.small { font-size: 11px; padding: 0 6px; margin-left: 6px; }
+.vm-status { color: #555555; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vm-body { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.vm-side { width: 34%; min-width: 220px; overflow: auto; border-right: 1px solid #dbdbdd; padding: 6px 8px; font-size: 12px; }
+.vm-main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.vm-item { padding: 4px 0 6px; border-bottom: 1px solid #ececec; }
+.vm-item-head { font-weight: 600; }
+.vm-item-sub { color: #555555; word-break: break-all; }
+.vm-opts { margin-top: 8px; }
+.vm-opt-group { margin: 6px 0; }
+.vm-check { display: block; margin: 2px 0; cursor: pointer; }
+.vm-op-row { display: flex; align-items: center; gap: 2px; margin: 4px 0; flex-wrap: wrap; }
+.vm-num { width: 64px; font: inherit; font-size: 12px; }
+.vm-select { max-width: 160px; font: inherit; font-size: 12px; }
+.vm-search-row { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-bottom: 1px solid #ececec; }
+.vm-search { flex: 1; min-width: 120px; font: inherit; font-size: 12px; }
+.vm-table { flex: 1; overflow: auto; font: 12px/1.6 Consolas, Menlo, monospace; min-height: 60px; }
+.vm-row { display: flex; gap: 8px; padding: 0 8px; white-space: nowrap; cursor: pointer; border-bottom: 1px solid #f1f1f1; }
+.vm-row:hover { background: rgba(127, 127, 127, 0.1); }
+.vm-row.active { background: #dbe8f7; }
+.vm-row.hit { background: #fff4cc; }
+.vm-row.hit.active { background: #f1e2a6; }
+.vm-row.op .vm-c-name { color: #8a5a00; }
+.vm-c-seq { width: 48px; flex: none; color: #999999; }
+.vm-c-t { width: 60px; flex: none; color: #999999; text-align: right; }
+.vm-c-name { width: 150px; flex: none; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.vm-c-pc { width: 64px; flex: none; color: #1a56b8; }
+.vm-c-in { flex: 1 1 50%; overflow: hidden; text-overflow: ellipsis; }
+.vm-c-out { flex: 1 1 40%; overflow: hidden; text-overflow: ellipsis; color: #1a7f37; }
+.vm-detail { max-height: 40%; overflow: auto; border-top: 1px solid #dbdbdd; padding: 4px 8px; font-size: 12px; }
+.vm-kv { display: flex; gap: 8px; padding: 1px 0; }
+.vm-k { width: 56px; flex: none; color: #666666; }
+.vm-v { flex: 1; word-break: break-all; white-space: pre-wrap; font-family: Consolas, Menlo, monospace; }
+.vm-back { margin-top: 6px; }
+.vm-back-line { cursor: pointer; padding: 1px 0; font-family: Consolas, Menlo, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vm-back-line:hover { background: rgba(127, 127, 127, 0.12); }
+
+/* 2026-12-04 路线第 7 项：WASM 页 */
+#wasm-pane { display: flex; flex-direction: column; min-height: 0; }
+#wasm-pane[hidden] { display: none; }
+.wasm-body { flex: 1; overflow: auto; padding: 6px 10px; font-size: 12px; }
+.wasm-mod { padding: 6px 0 10px; border-bottom: 1px solid #dbdbdd; }
+.wasm-head { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-bottom: 4px; }
+.wasm-list { margin-top: 6px; }
+.wasm-line { font-family: Consolas, Menlo, monospace; padding: 1px 0 1px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wasm-line.signer { font-weight: 600; color: #8a5a00; }

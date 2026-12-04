@@ -1,0 +1,840 @@
+/**
+ * 2026-12-04 路线第 6 项（docs/ROADMAP.md）：认出 JSVMP 解释器——字节码虚拟机的分发循环与指令表。不反编译字节码。
+ * Skill：references/jsvmp-analysis-playbook.md「Recognition signals」「Interpreter shape appendix」「Opcode classification hints」。
+ *
+ * 认的是「按指令指针从字节码里取操作码，再分发到处理代码」这个结构：
+ *   - 循环（while / for / do）里有一处取指：P[pc]、P[pc++]、P.charCodeAt(pc++)，取到的值可以再经位运算、算术；pc 在循环里被改写；
+ *   - 按操作码分发：switch、处理函数表 H[op](…)、对同一个变量比较数字的 if 树；
+ *   - 处理代码里还从字节码读操作数、用操作数栈（push / pop）或寄存器数组，并有改写 pc 的跳转。
+ * 排除：控制流平坦化（顺序来自 "3|1|0".split("|")、case 是字符串，路线第 5 项已展开）、生成器状态机（switch (ctx.prev = ctx.next)，没有取指）、
+ * webpack 模块数组（不是在循环里按取指的值调用）、词法分析器（case 是零散的字符编码，也没有栈）。
+ * 每个分支的类别按代码形状推测（调用、跳转、运算……），只是阅读提示。
+ *
+ * 给运行时用的写法（pc、opcode、stack）在取指语句处求值不改页面状态：opcode 里的 pc++ 换成 pc，++pc 换成 (pc + 1)。
+ * 调用方在改名之前调用（写法里是页面里的原名），显示用的名字在改名之后从同一批节点重新生成。
+ */
+import * as t from '@babel/types';
+import type { NodePath } from '@babel/traverse';
+import { traverse, generate } from './transforms/_common.js';
+
+export type VmOpKind = 'push-const' | 'load' | 'store' | 'get-prop' | 'set-prop' | 'arith' | 'compare' | 'unary' | 'call' | 'new'
+  | 'jump' | 'cond-jump' | 'return' | 'throw' | 'try' | 'alloc' | 'closure' | 'stack' | 'other';
+
+export const VM_KIND_TEXT: Record<VmOpKind, string> = {
+  'push-const': '压入常量', load: '读变量', store: '写变量', 'get-prop': '读属性', 'set-prop': '写属性', arith: '运算', compare: '比较',
+  unary: '一元运算', call: '调用', new: '构造', jump: '跳转', 'cond-jump': '条件跳转', return: '返回', throw: '抛出', try: '异常处理',
+  alloc: '新建数组或对象', closure: '造函数', stack: '栈操作', other: '其他',
+};
+
+export interface VmHandler {
+  /** switch 的 case 值（几个 case 共用一段时都列出）、处理函数在表里的下标或键、if 树叶子对应的操作码（范围写成 "a–b"） */
+  labels: (number | string)[];
+  /** 行尾说明挂在这个节点上：case、处理函数、if 树的叶子语句 */
+  node: t.Node;
+  kind: VmOpKind;
+  /** 运算符、调用方式（apply、call）、读的是什么等 */
+  detail: string;
+  /** detail 是变量名时的节点（显示时按改名后的名字重新生成） */
+  detailNode: t.Node | null;
+  /** 处理代码里另外从字节码读的操作数个数 */
+  operands: number;
+  /** 表分发：处理函数里状态对象的参数名（在处理函数里读 pc 要用它）；其余为 null */
+  stateParam: string | null;
+  /** 处理代码在分析所用源码里的起止 */
+  start: number | null;
+  end: number | null;
+}
+
+export interface VmInterpreter {
+  dispatch: 'switch' | 'table' | 'if-tree';
+  confidence: 'high' | 'medium';
+  fnName: string | null;
+  fn: t.Function | null;
+  loop: t.Node;
+  /** 取指语句：这时 pc 还指着本条指令（逐条记录在这里停） */
+  fetch: t.Statement;
+  /** 在取指语句处求值、不改状态的写法（页面里的原名） */
+  pc: string;
+  program: string;
+  opcode: string;
+  stack: string | null;
+  /** 显示用：改名之后从这些节点重新生成写法 */
+  pcNode: t.Node;
+  programNode: t.Node;
+  stackNode: t.Node | null;
+  /** 表分发：取指处状态对象的写法（处理函数里换成 VmHandler.stateParam） */
+  stateBase: string | null;
+  handlers: VmHandler[];
+  histogram: Partial<Record<VmOpKind, number>>;
+  evidence: string[];
+  /** 字节码是字面量（数组、字符串）时的长度 */
+  programLength: number | null;
+}
+
+// ── 写法与键 ──
+
+/** 只由标识符、this、成员读取组成的写法的键（e.c 与 e["c"] 相同）；sub 把处理函数的参数名换成取指处的状态对象 */
+function keyOf(n: t.Node | null | undefined, sub?: Map<string, string>): string | null {
+  if (!n) return null;
+  if (t.isIdentifier(n)) return sub?.get(n.name) ?? n.name;
+  if (t.isThisExpression(n)) return 'this';
+  if (t.isMemberExpression(n)) {
+    const o = keyOf(n.object, sub);
+    if (o === null) return null;
+    const p = n.property;
+    if (!n.computed && t.isIdentifier(p)) return o + '.' + p.name;
+    if (n.computed && t.isStringLiteral(p)) return t.isValidIdentifier(p.value) ? o + '.' + p.value : o + '[' + JSON.stringify(p.value) + ']';
+    if (n.computed && t.isNumericLiteral(p)) return o + '[' + p.value + ']';
+    return null;
+  }
+  return null;
+}
+
+const text = (n: t.Node): string => generate(n as any, { compact: true, comments: false } as any).code;
+
+function memberName(m: t.Node): string | null {
+  if (!t.isMemberExpression(m)) return null;
+  if (!m.computed && t.isIdentifier(m.property)) return m.property.name;
+  if (m.computed && t.isStringLiteral(m.property)) return m.property.value;
+  return null;
+}
+
+/** 把节点及子节点里的 pc++ 换成 pc、++pc 换成 (pc + 1)（不带位置信息的副本） */
+function neutral(n: t.Node): t.Node {
+  const c = t.cloneNode(n, true, true);
+  const fix = (x: any): any => {
+    if (t.isUpdateExpression(x)) {
+      const a = fix(x.argument);
+      return x.prefix ? t.binaryExpression(x.operator === '++' ? '+' : '-', a, t.numericLiteral(1)) : a;
+    }
+    for (const k of t.VISITOR_KEYS[x.type] ?? []) {
+      const v = x[k];
+      if (Array.isArray(v)) x[k] = v.map((e: any) => (e ? fix(e) : e));
+      else if (v && typeof v.type === 'string') x[k] = fix(v);
+    }
+    return x;
+  };
+  return fix(c);
+}
+
+/** 把表达式里名字为 name 的标识符换成 by（副本） */
+function substitute(n: t.Node, name: string, by: t.Node): t.Node {
+  const c = t.cloneNode(n, true, true);
+  const fix = (x: any, parent: any, key: string): any => {
+    if (t.isIdentifier(x) && x.name === name && !(t.isMemberExpression(parent) && key === 'property' && !parent.computed)) return t.cloneNode(by as any, true, true);
+    for (const k of t.VISITOR_KEYS[x.type] ?? []) {
+      const v = x[k];
+      if (Array.isArray(v)) x[k] = v.map((e: any) => (e ? fix(e, x, k) : e));
+      else if (v && typeof v.type === 'string') x[k] = fix(v, x, k);
+    }
+    return x;
+  };
+  return fix(c, null, '');
+}
+
+// ── 取指 ──
+
+interface ProgramRead {
+  program: t.Node;
+  programKey: string;
+  pc: t.Node;
+  pcKey: string;
+  node: t.Node;
+}
+
+/** 下标里的 pc：pc、pc++、++pc、pc + 1；返回 pc 节点 */
+function pcOfIndex(i: t.Node): t.Node | null {
+  if (t.isUpdateExpression(i)) return t.isIdentifier(i.argument) || t.isMemberExpression(i.argument) ? i.argument : null;
+  if (t.isIdentifier(i) || (t.isMemberExpression(i) && keyOf(i) !== null)) return i;
+  if (t.isBinaryExpression(i) && (i.operator === '+' || i.operator === '-')) {
+    if (t.isNumericLiteral(i.right)) return pcOfIndex(i.left);
+    if (t.isNumericLiteral(i.left)) return pcOfIndex(i.right);
+  }
+  return null;
+}
+
+/** 一个节点是不是从字节码读：P[pc…] 或 P.charCodeAt(pc…) */
+function readAt(n: t.Node, sub?: Map<string, string>): ProgramRead | null {
+  if (t.isMemberExpression(n) && n.computed) {
+    const pc = pcOfIndex(n.property);
+    const pk = pc ? keyOf(pc, sub) : null;
+    const prk = keyOf(n.object, sub);
+    if (pc && pk && prk && pk !== prk && !pk.startsWith(prk + '.') ) return { program: n.object, programKey: prk, pc, pcKey: pk, node: n };
+  }
+  if (t.isCallExpression(n) && n.arguments.length === 1 && ['charCodeAt', 'codePointAt', 'charAt'].includes(memberName(n.callee) ?? '')) {
+    const callee = n.callee as t.MemberExpression;
+    const pc = pcOfIndex(n.arguments[0] as t.Node);
+    const pk = pc ? keyOf(pc, sub) : null;
+    const prk = keyOf(callee.object, sub);
+    if (pc && pk && prk && pk !== prk) return { program: callee.object, programKey: prk, pc, pcKey: pk, node: n };
+  }
+  return null;
+}
+
+/** 表达式里（不进入函数）所有的字节码读取 */
+function readsIn(n: t.Node, sub?: Map<string, string>): ProgramRead[] {
+  const out: ProgramRead[] = [];
+  const walk = (x: any) => {
+    if (!x || typeof x.type !== 'string' || t.isFunction(x)) return;
+    const r = readAt(x, sub);
+    if (r) out.push(r);
+    for (const k of t.VISITOR_KEYS[x.type] ?? []) {
+      const v = x[k];
+      if (Array.isArray(v)) v.forEach(walk);
+      else walk(v);
+    }
+  };
+  walk(n);
+  return out;
+}
+
+/** pc 在循环里（不进入函数；表分发时处理函数里的另算）有没有被改写 */
+function pcUpdated(loop: t.Node, pcKey: string, read: ProgramRead): boolean {
+  const idx = read.node;
+  if (t.isMemberExpression(idx) && t.isUpdateExpression(idx.property)) return true;
+  if (t.isCallExpression(idx) && t.isUpdateExpression(idx.arguments[0])) return true;
+  let found = false;
+  const walk = (x: any) => {
+    if (found || !x || typeof x.type !== 'string' || t.isFunction(x)) return;
+    if (t.isUpdateExpression(x) && keyOf(x.argument) === pcKey) { found = true; return; }
+    if (t.isAssignmentExpression(x) && keyOf(x.left) === pcKey) { found = true; return; }
+    for (const k of t.VISITOR_KEYS[x.type] ?? []) {
+      const v = x[k];
+      if (Array.isArray(v)) v.forEach(walk);
+      else walk(v);
+    }
+  };
+  walk(loop);
+  return found;
+}
+
+/** 语句之前（同一语句列表里；在 try 块开头时再往外一层）给 name 赋值的表达式与所在语句 */
+function definitionBefore(stmt: NodePath, name: string): { init: t.Expression; stmt: NodePath<t.Statement> } | null {
+  let cur: NodePath | null = stmt;
+  for (let up = 0; cur && up < 3; up++) {
+    const prev = (cur.getAllPrevSiblings() as NodePath[]).reverse();
+    for (const p of prev) {
+      if (p.isVariableDeclaration()) {
+        for (const d of p.node.declarations) if (t.isIdentifier(d.id, { name }) && d.init) return { init: d.init, stmt: p as NodePath<t.Statement> };
+      } else if (p.isExpressionStatement()) {
+        const e = p.node.expression;
+        const list = t.isSequenceExpression(e) ? e.expressions : [e];
+        for (const x of [...list].reverse()) if (t.isAssignmentExpression(x, { operator: '=' }) && t.isIdentifier(x.left, { name })) return { init: x.right, stmt: p as NodePath<t.Statement> };
+      }
+    }
+    // 在块的开头：块是 try 的块时，往外看 try 语句前面
+    const block: NodePath | null = cur.parentPath;
+    if (!block?.isBlockStatement() || !block.parentPath?.isTryStatement()) break;
+    cur = block.parentPath;
+  }
+  return null;
+}
+
+interface Resolved {
+  read: ProgramRead;
+  /** 取指语句 */
+  fetchStmt: NodePath<t.Statement>;
+  /** 在取指语句处求值的操作码写法（不改状态） */
+  opcode: t.Node;
+}
+
+/** 分发用的值追到取指：值本身含字节码读取，或经变量（最多三层）追到含字节码读取的赋值 */
+function resolveFetch(value: t.Node, stmt: NodePath<t.Statement>, loop: t.Node, depth = 0): Resolved | null {
+  const direct = readsIn(value).find((r) => pcUpdated(loop, r.pcKey, r));
+  if (direct) return { read: direct, fetchStmt: stmt, opcode: neutral(value) };
+  if (depth >= 3) return null;
+  const names = new Set<string>();
+  const walk = (x: any, parent: any, key: string) => {
+    if (!x || typeof x.type !== 'string' || t.isFunction(x)) return;
+    if (t.isIdentifier(x) && !(t.isMemberExpression(parent) && key === 'property' && !parent.computed)) names.add(x.name);
+    for (const k of t.VISITOR_KEYS[x.type] ?? []) {
+      const v = x[k];
+      if (Array.isArray(v)) v.forEach((e) => walk(e, x, k));
+      else walk(v, x, k);
+    }
+  };
+  walk(value, null, '');
+  for (const name of names) {
+    const def = definitionBefore(stmt, name);
+    if (!def) continue;
+    const r = resolveFetch(def.init, def.stmt, loop, depth + 1);
+    if (r) return { ...r, opcode: t.isIdentifier(value, { name }) ? r.opcode : substitute(neutral(value), name, r.opcode) };
+  }
+  return null;
+}
+
+// ── 分发 ──
+
+/** 循环体里「直接」的语句（进块、try 的块、标签；不进 if、内层循环、函数） */
+function topStatements(body: NodePath): NodePath<t.Statement>[] {
+  const out: NodePath<t.Statement>[] = [];
+  const visit = (p: NodePath) => {
+    if (p.isBlockStatement()) for (const s of p.get('body')) visit(s);
+    else if (p.isTryStatement()) visit(p.get('block'));
+    else if (p.isLabeledStatement()) visit(p.get('body'));
+    else if (p.isStatement()) out.push(p as NodePath<t.Statement>);
+  };
+  visit(body);
+  return out;
+}
+
+function labelValue(n: t.Node | null | undefined): number | string {
+  if (!n) return 'default';
+  if (t.isNumericLiteral(n)) return n.value;
+  if (t.isUnaryExpression(n, { operator: '-' }) && t.isNumericLiteral(n.argument)) return -n.argument.value;
+  if (t.isStringLiteral(n)) return n.value;
+  return text(n);
+}
+
+interface RawHandler {
+  labels: (number | string)[];
+  node: t.Node;
+  /** 处理代码：语句（switch、if 树）或函数（表） */
+  stmts: NodePath[];
+  fn: NodePath<t.Function> | null;
+  stateParam: string | null;
+}
+
+function switchHandlers(sw: NodePath<t.SwitchStatement>): RawHandler[] {
+  const out: RawHandler[] = [];
+  let labels: (number | string)[] = [];
+  let first: t.Node | null = null;
+  for (const c of sw.get('cases')) {
+    labels.push(labelValue(c.node.test));
+    first ??= c.node;
+    if (c.node.consequent.length === 0) continue;
+    out.push({ labels, node: first, stmts: c.get('consequent'), fn: null, stateParam: null });
+    labels = [];
+    first = null;
+  }
+  return out;
+}
+
+/** if 树：对变量 v 和数字比较的 if，按条件把操作码范围分到两边，叶子是处理代码 */
+function ifTreeHandlers(root: NodePath<t.IfStatement>, v: string): RawHandler[] {
+  const out: RawHandler[] = [];
+  const cmp = (test: t.Node): { op: string; n: number } | null => {
+    if (!t.isBinaryExpression(test) || !['<', '<=', '>', '>=', '===', '=='].includes(test.operator)) return null;
+    const flip: Record<string, string> = { '<': '>', '<=': '>=', '>': '<', '>=': '<=', '===': '===', '==': '==' };
+    if (t.isIdentifier(test.left, { name: v }) && t.isNumericLiteral(test.right)) return { op: test.operator, n: test.right.value };
+    if (t.isIdentifier(test.right, { name: v }) && t.isNumericLiteral(test.left)) return { op: flip[test.operator], n: test.left.value };
+    return null;
+  };
+  const visit = (p: NodePath, lo: number, hi: number, depth: number) => {
+    let s: NodePath = p;
+    if (s.isBlockStatement() && s.node.body.length === 1) s = s.get('body')[0] as NodePath;
+    const c = s.isIfStatement() ? cmp(s.node.test) : null;
+    if (c && depth < 40) {
+      const ifp = s as NodePath<t.IfStatement>;
+      let a: [number, number], b: [number, number];
+      switch (c.op) {
+        case '<': a = [lo, Math.min(hi, c.n - 1)]; b = [Math.max(lo, c.n), hi]; break;
+        case '<=': a = [lo, Math.min(hi, c.n)]; b = [Math.max(lo, c.n + 1), hi]; break;
+        case '>': a = [Math.max(lo, c.n + 1), hi]; b = [lo, Math.min(hi, c.n)]; break;
+        case '>=': a = [Math.max(lo, c.n), hi]; b = [lo, Math.min(hi, c.n - 1)]; break;
+        default: a = [c.n, c.n]; b = [lo, hi];
+      }
+      visit(ifp.get('consequent'), a[0], a[1], depth + 1);
+      if (ifp.node.alternate) visit(ifp.get('alternate') as NodePath, b[0], b[1], depth + 1);
+      return;
+    }
+    // 最外层的上界不知道：比较的数里最大的那一段就是最后一个操作码
+    const label: number | string = lo === hi || !Number.isFinite(hi) ? lo : lo + '–' + hi;
+    out.push({ labels: [label], node: p.node, stmts: [p], fn: null, stateParam: null });
+  };
+  visit(root, 0, Infinity, 0);
+  return out;
+}
+
+/** 表分发 H[op](state)：H 是函数组成的数组或对象字面量 */
+function tableHandlers(call: NodePath<t.CallExpression>, stateBase: string | null): RawHandler[] | null {
+  const callee = call.node.callee;
+  if (!t.isMemberExpression(callee) || !callee.computed || !t.isIdentifier(callee.object)) return null;
+  const b = call.scope.getBinding(callee.object.name);
+  if (!b || !b.path.isVariableDeclarator() || b.constantViolations.length > 0) return null;
+  const init = b.path.get('init') as NodePath;
+  const stateIdx = stateBase === null ? -1 : call.node.arguments.findIndex((a) => keyOf(a) === stateBase);
+  const out: RawHandler[] = [];
+  const fnOf = (p: NodePath): NodePath<t.Function> | null => {
+    if (p.isFunctionExpression() || p.isArrowFunctionExpression()) return p as NodePath<t.Function>;
+    if (p.isIdentifier()) {
+      const fb = p.scope.getBinding(p.node.name);
+      if (fb?.path.isFunctionDeclaration()) return fb.path as NodePath<t.Function>;
+    }
+    return null;
+  };
+  const add = (p: NodePath, label: number | string) => {
+    const fn = fnOf(p);
+    if (!fn) return;
+    const param = stateIdx >= 0 ? fn.node.params[stateIdx] : undefined;
+    const body = fn.get('body') as NodePath;
+    out.push({ labels: [label], node: fn.node, stmts: body.isBlockStatement() ? body.get('body') : [body], fn, stateParam: t.isIdentifier(param) ? param.name : null });
+  };
+  if (init.isArrayExpression()) init.get('elements').forEach((e, i) => { if (e.node) add(e as NodePath, i); });
+  else if (init.isObjectExpression()) {
+    for (const pr of init.get('properties')) {
+      if (pr.isObjectProperty()) add(pr.get('value') as NodePath, labelValue(pr.node.key as t.Node));
+      else if (pr.isObjectMethod()) {
+        const fn = pr as unknown as NodePath<t.Function>;
+        const param = stateIdx >= 0 ? pr.node.params[stateIdx] : undefined;
+        out.push({ labels: [labelValue(pr.node.key as t.Node)], node: pr.node, stmts: pr.get('body').get('body'), fn, stateParam: t.isIdentifier(param) ? param.name : null });
+      }
+    }
+  } else return null;
+  return out;
+}
+
+// ── 处理代码的形状 ──
+
+interface HandlerFacts {
+  reads: number;
+  stackUses: Map<string, number>;
+  /** 用字节码操作数当下标的容器：键 → 是否被写 */
+  operandIndexed: Map<string, boolean>;
+}
+
+const STACK_METHODS = new Set(['push', 'pop', 'splice', 'shift', 'unshift']);
+
+/** 遍历处理代码（不进入嵌套函数），对每个节点调用 fn（带父节点与所在属性名） */
+function eachNode(h: RawHandler, fn: (x: any, parent: any, key: string, ancestors: any[]) => void): void {
+  const walk = (x: any, parent: any, key: string, anc: any[]) => {
+    if (!x || typeof x.type !== 'string') return;
+    fn(x, parent, key, anc);
+    if (t.isFunction(x)) return;
+    const next = [...anc, x];
+    for (const k of t.VISITOR_KEYS[x.type] ?? []) {
+      const v = x[k];
+      if (Array.isArray(v)) v.forEach((e) => walk(e, x, k, next));
+      else walk(v, x, k, next);
+    }
+  };
+  for (const s of h.stmts) walk(s.node, null, '', []);
+}
+
+function factsOf(h: RawHandler, programKey: string, pcKey: string, sub: Map<string, string>): HandlerFacts {
+  const f: HandlerFacts = { reads: 0, stackUses: new Map(), operandIndexed: new Map() };
+  // 直接存了操作数的临时变量（a = C[pc++]）
+  const operandTemps = new Set<string>();
+  eachNode(h, (x) => {
+    const own = (r: ProgramRead | null) => !!r && r.programKey === programKey && r.pcKey === pcKey;
+    if (t.isVariableDeclarator(x) && t.isIdentifier(x.id) && x.init && own(readAt(x.init, sub))) operandTemps.add(x.id.name);
+    if (t.isAssignmentExpression(x, { operator: '=' }) && t.isIdentifier(x.left) && own(readAt(x.right, sub))) operandTemps.add(x.left.name);
+  });
+  const isOperand = (p: t.Node): boolean => readAt(p, sub)?.programKey === programKey || (t.isIdentifier(p) && operandTemps.has(p.name));
+  eachNode(h, (x, parent, key) => {
+    if (t.isFunction(x) && x !== h.fn?.node) return;
+    const r = readAt(x, sub);
+    if (r && r.programKey === programKey && r.pcKey === pcKey) f.reads++;
+    if (t.isCallExpression(x) && t.isMemberExpression(x.callee) && STACK_METHODS.has(memberName(x.callee) ?? '')) {
+      const k = keyOf(x.callee.object, sub);
+      if (k && k !== programKey) f.stackUses.set(k, (f.stackUses.get(k) ?? 0) + 1);
+    }
+    if (t.isMemberExpression(x) && x.computed && isOperand(x.property)) {
+      const k = keyOf(x.object, sub);
+      if (k && k !== programKey) {
+        const written = t.isAssignmentExpression(parent) && key === 'left';
+        f.operandIndexed.set(k, (f.operandIndexed.get(k) ?? false) || written);
+      }
+    }
+  });
+  return f;
+}
+
+interface ClassifyCtx {
+  programKey: string;
+  pcKey: string;
+  stackKey: string | null;
+  registers: Set<string>;
+  consts: Set<string>;
+  sub: Map<string, string>;
+  functionHandlers: boolean;
+}
+
+const ARITH = new Set(['+', '-', '*', '/', '%', '**', '&', '|', '^', '<<', '>>', '>>>']);
+const COMPARE = new Set(['<', '>', '<=', '>=', '==', '===', '!=', '!==', 'in', 'instanceof']);
+
+function classify(h: RawHandler, ctx: ClassifyCtx): { kind: VmOpKind; detail: string; detailNode?: t.Node } {
+  const { sub } = ctx;
+  const isStackExpr = (x: any): boolean => {
+    if (!ctx.stackKey || !x) return false;
+    if (t.isCallExpression(x) && t.isMemberExpression(x.callee) && keyOf(x.callee.object, sub) === ctx.stackKey && ['pop', 'shift', 'splice'].includes(memberName(x.callee) ?? '')) return true;
+    if (t.isMemberExpression(x) && x.computed && keyOf(x.object, sub) === ctx.stackKey) return true;
+    return false;
+  };
+  const isRegRead = (y: any): boolean => t.isMemberExpression(y) && y.computed && ctx.registers.has(keyOf(y.object, sub) ?? '');
+  // 从栈上（或寄存器里）取出的值存进的临时变量（按出现顺序传递：b = s.pop(); a = b）
+  const temps = new Set<string>();
+  const fromStack = (x: any): boolean => {
+    let hit = false;
+    const walk = (y: any) => {
+      if (hit || !y || typeof y.type !== 'string' || t.isFunction(y)) return;
+      if (isStackExpr(y) || isRegRead(y) || (t.isIdentifier(y) && temps.has(y.name))) { hit = true; return; }
+      for (const k of t.VISITOR_KEYS[y.type] ?? []) { const v = y[k]; if (Array.isArray(v)) v.forEach(walk); else walk(v); }
+    };
+    walk(x);
+    return hit;
+  };
+  for (let round = 0; round < 2; round++) {
+    eachNode(h, (x) => {
+      if (t.isVariableDeclarator(x) && t.isIdentifier(x.id) && x.init && fromStack(x.init)) temps.add(x.id.name);
+      if (t.isAssignmentExpression(x) && t.isIdentifier(x.left) && fromStack(x.right)) temps.add(x.left.name);
+    });
+  }
+  const isValue = (x: any): boolean => fromStack(x);
+  let ret = false, thr = false, tryS = false, closure = false;
+  let jump: 'cond' | 'plain' | null = null;
+  let call: string | null = null, nw = false;
+  let loadNode: t.Node | null = null;
+  let setProp = false, getProp = false, store = false, load: string | null = null, pushConst: string | null = null, alloc = false;
+  let arith: string | null = null, compare: string | null = null, unary: string | null = null;
+  let stackOps = 0;
+  eachNode(h, (x, parent, key, anc) => {
+    if (t.isFunction(x) && x !== h.fn?.node) { closure = true; return; }
+    if (t.isReturnStatement(x) && (!ctx.functionHandlers || x.argument)) ret = true;
+    if (t.isThrowStatement(x)) thr = true;
+    if (t.isTryStatement(x)) tryS = true;
+    if (t.isAssignmentExpression(x) && keyOf(x.left, sub) === ctx.pcKey && !(x.operator === '+=' && t.isNumericLiteral(x.right))) {
+      const cond = t.isConditionalExpression(x.right) || anc.some((a) => t.isIfStatement(a) || t.isConditionalExpression(a) || t.isLogicalExpression(a));
+      jump = cond ? 'cond' : jump ?? 'plain';
+    }
+    if (t.isCallExpression(x)) {
+      const name = memberName(x.callee);
+      const objKey = t.isMemberExpression(x.callee) ? keyOf(x.callee.object, sub) : null;
+      if (objKey === ctx.stackKey || objKey === ctx.programKey) stackOps++;
+      else if (name === 'apply' || name === 'call') call ??= name;
+      else if (t.isMemberExpression(x.callee) && keyOf(x.callee) === 'Reflect.apply') call ??= 'Reflect.apply';
+      else if (t.isMemberExpression(x.callee) && keyOf(x.callee) === 'Reflect.construct') nw = true;
+      else if (isValue(x.callee)) call ??= '栈上的函数';
+      else if (!readAt(x, sub)) call ??= keyOf(x.callee) ?? text(x.callee).slice(0, 40);
+    }
+    if (t.isNewExpression(x)) nw = true;
+    if (t.isAssignmentExpression(x) && t.isMemberExpression(x.left)) {
+      const ok = keyOf(x.left.object, sub);
+      if (ok && ctx.registers.has(ok) && x.left.computed) store = true;
+      else if (isValue(x.left.object)) setProp = true;
+    }
+    if (t.isMemberExpression(x) && !(t.isAssignmentExpression(parent) && key === 'left') && !(t.isCallExpression(parent) && key === 'callee')) {
+      const ok = keyOf(x.object, sub);
+      if (x.computed && ok && ctx.registers.has(ok)) load ??= '寄存器';
+      else if (x.computed && ok && ctx.consts.has(ok)) pushConst ??= '常量表';
+      else if (isValue(x.object) && !isStackExpr(x)) getProp = true;
+      else if (x.computed && ok && ok !== ctx.stackKey && ok !== ctx.programKey && !ctx.consts.has(ok) && readsIn(x.property, sub).length + (t.isMemberExpression(x.property) && ctx.consts.has(keyOf((x.property as any).object, sub) ?? '') ? 1 : 0) > 0) { load ??= ok; loadNode ??= x.object; }
+    }
+    if (t.isBinaryExpression(x) && (isValue(x.left) || isValue(x.right))) {
+      if (ARITH.has(x.operator)) arith ??= x.operator;
+      else if (COMPARE.has(x.operator)) compare ??= x.operator;
+    }
+    if (t.isUnaryExpression(x) && isValue(x.argument)) unary ??= x.operator;
+    if (t.isCallExpression(parent) && key === 'arguments' && t.isMemberExpression(parent.callee) && memberName(parent.callee) === 'push' && keyOf(parent.callee.object, sub) === ctx.stackKey) {
+      if (t.isArrayExpression(x) || t.isObjectExpression(x)) alloc = true;
+      else if (readAt(x, sub)) pushConst ??= '字节码里的数';
+      else if (t.isLiteral(x) || t.isUnaryExpression(x, { operator: 'void' }) || t.isIdentifier(x, { name: 'undefined' })) pushConst ??= '字面量';
+    }
+  });
+  if (ret) return { kind: 'return', detail: '' };
+  if (thr) return { kind: 'throw', detail: '' };
+  if (tryS) return { kind: 'try', detail: '' };
+  if (jump === 'cond') return { kind: 'cond-jump', detail: '' };
+  if (jump === 'plain') return { kind: 'jump', detail: '' };
+  if (nw) return { kind: 'new', detail: '' };
+  if (call) return { kind: 'call', detail: call };
+  if (closure) return { kind: 'closure', detail: '' };
+  if (setProp) return { kind: 'set-prop', detail: '' };
+  if (getProp) return { kind: 'get-prop', detail: '' };
+  if (arith) return { kind: 'arith', detail: arith };
+  if (compare) return { kind: 'compare', detail: compare };
+  if (unary) return { kind: 'unary', detail: unary };
+  if (store) return { kind: 'store', detail: '' };
+  if (alloc) return { kind: 'alloc', detail: '' };
+  if (load) return { kind: 'load', detail: load, ...(loadNode && load !== '寄存器' ? { detailNode: loadNode } : {}) };
+  if (pushConst) return { kind: 'push-const', detail: pushConst };
+  if (stackOps > 0) return { kind: 'stack', detail: '' };
+  return { kind: 'other', detail: '' };
+}
+
+// ── 主入口 ──
+
+function fnNameOf(fn: NodePath<t.Function> | null): string | null {
+  if (!fn) return null;
+  if ((t.isFunctionDeclaration(fn.node) || t.isFunctionExpression(fn.node)) && fn.node.id) return fn.node.id.name;
+  const p = fn.parentPath;
+  if (p?.isVariableDeclarator() && t.isIdentifier(p.node.id)) return p.node.id.name;
+  if (p?.isAssignmentExpression()) return keyOf(p.node.left);
+  if (p?.isObjectProperty()) return text(p.node.key as t.Node);
+  return null;
+}
+
+/** 字节码是字面量（或解释器函数的参数、调用处传的是字面量变量）时的长度 */
+function programLengthOf(read: ProgramRead, at: NodePath, fn: NodePath<t.Function> | null): number | null {
+  const lit = (n: t.Node | null | undefined): number | null => (t.isArrayExpression(n) ? n.elements.length : t.isStringLiteral(n) ? n.value.length : null);
+  const ofIdentifier = (scope: NodePath, name: string): number | null => {
+    const b = scope.scope.getBinding(name);
+    if (!b) return null;
+    if (b.path.isVariableDeclarator() && b.constantViolations.length === 0) return lit(b.path.node.init);
+    if (b.kind === 'param' && fn) {
+      const idx = fn.node.params.findIndex((p) => t.isIdentifier(p, { name }));
+      const fb = fn.isFunctionDeclaration() && fn.node.id ? fn.parentPath?.scope.getBinding(fn.node.id.name) : null;
+      if (idx < 0 || !fb) return null;
+      for (const ref of fb.referencePaths) {
+        const c = ref.parentPath;
+        if (!c?.isCallExpression() || c.node.callee !== ref.node) continue;
+        const a = c.node.arguments[idx];
+        const n = t.isIdentifier(a) ? ofIdentifier(c as NodePath, a.name) : lit(a as t.Node);
+        if (n !== null) return n;
+      }
+    }
+    return null;
+  };
+  if (t.isIdentifier(read.program)) return ofIdentifier(at, read.program.name);
+  // 状态对象的属性：{ c: code, … } 里 c 的值
+  const p = read.program;
+  if (t.isMemberExpression(p) && t.isIdentifier(p.object)) {
+    const b = at.scope.getBinding(p.object.name);
+    const name = memberName(p);
+    const init = b?.path.isVariableDeclarator() ? b.path.node.init : null;
+    if (name && t.isObjectExpression(init)) {
+      const prop = init.properties.find((q) => t.isObjectProperty(q) && !q.computed && (t.isIdentifier(q.key, { name }) || t.isStringLiteral(q.key, { value: name }))) as t.ObjectProperty | undefined;
+      const v = prop?.value;
+      if (t.isIdentifier(v)) return ofIdentifier(b!.path as NodePath, v.name);
+      return lit(v as t.Node);
+    }
+  }
+  return null;
+}
+
+/** 控制流平坦化的顺序数组：来自 "…".split(…) 或全是字符串的数组 */
+function looksLikeFlatteningOrder(read: ProgramRead, at: NodePath): boolean {
+  if (!t.isIdentifier(read.program)) return false;
+  const b = at.scope.getBinding(read.program.name);
+  const init = b?.path.isVariableDeclarator() ? b.path.node.init : null;
+  if (t.isCallExpression(init) && memberName(init.callee) === 'split') return true;
+  if (t.isArrayExpression(init) && init.elements.length > 0 && init.elements.every((e) => t.isStringLiteral(e))) return true;
+  return false;
+}
+
+/**
+ * 不建路径的快速预查（几 MB 的脚本完整遍历要一秒左右，还原视图每次生成都要跑）：有没有可能是解释器的循环——
+ * 循环体里直接有 10 个 case 以上的 switch、两层以上对同一个变量比较数字的 if、或者调用「10 个以上函数组成的数组 / 对象字面量」里的成员
+ */
+function mightHaveInterpreter(ast: t.File): boolean {
+  const tables = new Set<string>();
+  t.traverseFast(ast as any, (n: any) => {
+    if (!t.isVariableDeclarator(n) || !t.isIdentifier(n.id)) return;
+    const init = n.init;
+    const fns = t.isArrayExpression(init) ? init.elements.filter((e) => t.isFunction(e) || t.isIdentifier(e)).length
+      : t.isObjectExpression(init) ? init.properties.filter((p) => t.isObjectMethod(p) || (t.isObjectProperty(p) && (t.isFunction(p.value) || t.isIdentifier(p.value)))).length : 0;
+    if (fns >= 10) tables.add(n.id.name);
+  });
+  const tops = (b: t.Node, out: t.Node[]) => {
+    if (t.isBlockStatement(b)) b.body.forEach((x) => tops(x, out));
+    else if (t.isTryStatement(b)) tops(b.block, out);
+    else if (t.isLabeledStatement(b)) tops(b.body, out);
+    else out.push(b);
+    return out;
+  };
+  const cmpVar = (x: t.Node | null | undefined): string | null => {
+    const y = t.isBlockStatement(x) && x.body.length === 1 ? x.body[0] : x;
+    if (!t.isIfStatement(y) || !t.isBinaryExpression(y.test)) return null;
+    const { left, right } = y.test;
+    return t.isIdentifier(left) && t.isNumericLiteral(right) ? left.name : t.isIdentifier(right) && t.isNumericLiteral(left) ? right.name : null;
+  };
+  // 表的下标像操作码：变量、按下标读、charCodeAt、位运算或算术（对象代理调用的键是字符串或解码调用，不算）
+  const opcodeLike = (k: t.Node): boolean => t.isIdentifier(k) || (t.isMemberExpression(k) && k.computed) || t.isBinaryExpression(k)
+    || (t.isCallExpression(k) && t.isMemberExpression(k.callee) && t.isIdentifier(k.callee.property) && /^(charCodeAt|codePointAt)$/.test(k.callee.property.name));
+  const callsTable = (s: t.Node): boolean => {
+    let hit = false;
+    const walk = (x: any) => {
+      if (hit || !x || typeof x.type !== 'string' || t.isFunction(x)) return;
+      if (t.isCallExpression(x) && t.isMemberExpression(x.callee) && x.callee.computed && t.isIdentifier(x.callee.object) && tables.has(x.callee.object.name) && opcodeLike(x.callee.property)) { hit = true; return; }
+      for (const k of t.VISITOR_KEYS[x.type] ?? []) { const v = x[k]; if (Array.isArray(v)) v.forEach(walk); else walk(v); }
+    };
+    walk(s);
+    return hit;
+  };
+  let found = false;
+  t.traverseFast(ast as any, (n: any) => {
+    if (found || !t.isLoop(n) || t.isForInStatement(n) || t.isForOfStatement(n)) return;
+    for (const s of tops(n.body, [])) {
+      // 字符串 case 是控制流平坦化，不算
+      // 生成器状态机的 switch (ctx.prev = ctx.next) 也不算：取指不会是赋值
+      if (t.isSwitchStatement(s) && s.cases.length >= 10 && !t.isAssignmentExpression(s.discriminant) && s.cases.filter((c) => t.isNumericLiteral(c.test) || t.isUnaryExpression(c.test)).length * 2 > s.cases.length) { found = true; return; }
+      if (t.isIfStatement(s)) { const v = cmpVar(s); if (v && (cmpVar(s.consequent) === v || cmpVar(s.alternate) === v)) { found = true; return; } }
+      if (tables.size && callsTable(s)) { found = true; return; }
+    }
+  });
+  return found;
+}
+
+export function detectInterpreters(ast: t.File): VmInterpreter[] {
+  const out: VmInterpreter[] = [];
+  if (!mightHaveInterpreter(ast)) return out;
+  const seenFetch = new Set<t.Node>();
+  traverse(ast as any, {
+    Loop(lp: NodePath<t.Loop>) {
+      if (lp.isForInStatement() || lp.isForOfStatement()) return;
+      const loop = lp.node;
+      const body = lp.get('body') as NodePath;
+      for (const s of topStatements(body)) {
+        const cands: { kind: VmInterpreter['dispatch']; value: t.Node; stmt: NodePath<t.Statement>; build: (r: Resolved, stateBase: string | null) => RawHandler[] | null }[] = [];
+        // 先用便宜的条件筛（3.4 MB 的脚本里有几千个循环）：switch 至少 10 个 case、if 的两边至少还有一层对同一个变量的比较、
+        // 表分发的 H 是至少 10 个函数组成的字面量
+        if (s.isSwitchStatement()) {
+          const sw = s as NodePath<t.SwitchStatement>;
+          if (sw.node.cases.length >= 10) cands.push({ kind: 'switch', value: sw.node.discriminant, stmt: s, build: () => switchHandlers(sw) });
+        } else if (s.isIfStatement() && t.isBinaryExpression(s.node.test)) {
+          const tst = s.node.test;
+          const v = t.isIdentifier(tst.left) && t.isNumericLiteral(tst.right) ? tst.left : t.isIdentifier(tst.right) && t.isNumericLiteral(tst.left) ? tst.right : null;
+          const nested = (b: t.Node | null | undefined): boolean => {
+            const x = t.isBlockStatement(b) && b.body.length === 1 ? b.body[0] : b;
+            return t.isIfStatement(x) && t.isBinaryExpression(x.test) && (t.isIdentifier(x.test.left, { name: v?.name }) || t.isIdentifier(x.test.right, { name: v?.name }));
+          };
+          if (v && (nested(s.node.consequent) || nested(s.node.alternate))) cands.push({ kind: 'if-tree', value: v, stmt: s, build: () => ifTreeHandlers(s as NodePath<t.IfStatement>, v.name) });
+        }
+        // 表分发：语句里（不进函数）callee 是 H[…] 的调用，H 绑定到函数组成的字面量
+        let tableHit = false;
+        const walk = (x: any) => {
+          if (tableHit || !x || typeof x.type !== 'string' || t.isFunction(x) || (t.isLoop(x) && x !== s.node)) return;
+          if (t.isCallExpression(x) && t.isMemberExpression(x.callee) && x.callee.computed && t.isIdentifier(x.callee.object)) {
+            const b = lp.scope.getBinding(x.callee.object.name);
+            const init = b?.path.isVariableDeclarator() ? b.path.node.init : null;
+            const fns = t.isArrayExpression(init) ? init.elements.filter((e) => t.isFunction(e) || t.isIdentifier(e)).length
+              : t.isObjectExpression(init) ? init.properties.filter((p) => t.isObjectMethod(p) || (t.isObjectProperty(p) && (t.isFunction(p.value) || t.isIdentifier(p.value)))).length : 0;
+            if (fns >= 10) tableHit = true;
+          }
+          for (const k of t.VISITOR_KEYS[x.type] ?? []) { const v = x[k]; if (Array.isArray(v)) v.forEach(walk); else walk(v); }
+        };
+        walk(s.node);
+        if (tableHit) s.traverse({
+          Function(p: NodePath) { p.skip(); },
+          Loop(p: NodePath) { p.skip(); },
+          CallExpression(p: NodePath<t.CallExpression>) {
+            const c = p.node.callee;
+            if (t.isMemberExpression(c) && c.computed && t.isIdentifier(c.object)) cands.push({ kind: 'table', value: c.property, stmt: s, build: (_r, base) => tableHandlers(p, base) });
+          },
+        } as any);
+        for (const cand of cands) {
+          const r = resolveFetch(cand.value, cand.stmt, loop);
+          if (!r || seenFetch.has(r.fetchStmt.node)) continue;
+          if (looksLikeFlatteningOrder(r.read, r.fetchStmt)) continue;
+          const pcBase = t.isMemberExpression(r.read.pc) ? keyOf(r.read.pc.object) : null;
+          const progBase = t.isMemberExpression(r.read.program) ? keyOf(r.read.program.object) : null;
+          const stateBase = cand.kind === 'table' && pcBase !== null && pcBase === progBase ? pcBase : null;
+          const raw = cand.build(r, stateBase);
+          if (!raw || raw.length < 10) continue;
+          const vm = evaluate(cand.kind, raw, r, lp, stateBase);
+          if (!vm) continue;
+          seenFetch.add(r.fetchStmt.node);
+          out.push(vm);
+        }
+      }
+    },
+  } as any);
+  return out;
+}
+
+function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolved, lp: NodePath<t.Loop>, stateBase: string | null): VmInterpreter | null {
+  const { programKey, pcKey } = r.read;
+  // 字符串 case：控制流平坦化
+  const allLabels = raw.flatMap((h) => h.labels).filter((l) => l !== 'default');
+  const strings = allLabels.filter((l) => typeof l === 'string' && !/^-?\d+–/.test(l) && !l.includes('…')).length;
+  if (kind === 'switch' && strings > allLabels.length / 2) return null;
+  const subOf = (h: RawHandler): Map<string, string> => {
+    const m = new Map<string, string>();
+    if (stateBase && h.stateParam) m.set(h.stateParam, stateBase);
+    return m;
+  };
+  const facts = raw.map((h) => factsOf(h, programKey, pcKey, subOf(h)));
+  // 操作数栈：push / pop 用得最多的那个
+  const stackCount = new Map<string, number>();
+  for (const f of facts) for (const k of f.stackUses.keys()) stackCount.set(k, (stackCount.get(k) ?? 0) + 1);
+  let stackKey: string | null = null;
+  for (const [k, n] of stackCount) if (n >= 2 && (!stackKey || n > stackCount.get(stackKey)!)) stackKey = k;
+  const registers = new Set<string>(), consts = new Set<string>();
+  const written = new Map<string, boolean>();
+  for (const f of facts) for (const [k, w] of f.operandIndexed) written.set(k, (written.get(k) ?? false) || w);
+  for (const [k, w] of written) if (k !== stackKey) (w ? registers : consts).add(k);
+  const handlers: VmHandler[] = [];
+  const histogram: Partial<Record<VmOpKind, number>> = {};
+  raw.forEach((h, i) => {
+    const c = classify(h, { programKey, pcKey, stackKey, registers, consts, sub: subOf(h), functionHandlers: kind === 'table' });
+    histogram[c.kind] = (histogram[c.kind] ?? 0) + 1;
+    const first = h.stmts[0]?.node, last = h.stmts[h.stmts.length - 1]?.node;
+    handlers.push({ labels: h.labels, node: h.node, kind: c.kind, detail: c.detail, detailNode: c.detailNode ?? null, operands: facts[i].reads, stateParam: h.stateParam,
+      start: h.fn ? h.fn.node.start ?? null : first?.start ?? null, end: h.fn ? h.fn.node.end ?? null : last?.end ?? null });
+  });
+  const n = handlers.length;
+  const operandHandlers = facts.filter((f) => f.reads > 0).length;
+  const stackHandlers = stackKey ? facts.filter((f) => f.stackUses.has(stackKey!)).length : 0;
+  const regHandlers = handlers.filter((h) => h.kind === 'load' || h.kind === 'store').length;
+  const jumpHandlers = handlers.filter((h) => h.kind === 'jump' || h.kind === 'cond-jump').length;
+  const nums = allLabels.filter((l): l is number => typeof l === 'number');
+  const density = kind === 'table' ? 1 : nums.length ? new Set(nums).size / (Math.max(...nums) - Math.min(...nums) + 1) : 0;
+  const high = n >= 16 && operandHandlers >= 3 && (stackHandlers >= 4 || regHandlers >= 4) && jumpHandlers >= 1 && density >= 0.5;
+  const medium = n >= 10 && operandHandlers >= 2 && (stackHandlers >= 3 || regHandlers >= 3 || jumpHandlers >= 1) && density >= 0.3;
+  if (!high && !medium) return null;
+  const fn = lp.getFunctionParent() as NodePath<t.Function> | null;
+  const evidence = [
+    '取指 ' + text(r.read.node),
+    n + ' 个处理分支',
+    operandHandlers + ' 个分支从字节码读操作数',
+    ...(stackKey ? [stackHandlers + ' 个分支用操作数栈 ' + stackKey] : []),
+    ...(regHandlers ? [regHandlers + ' 个分支读写寄存器'] : []),
+    jumpHandlers + ' 个分支改写指令指针（跳转）',
+  ];
+  let stackNode = stackKey ? findKeyNode(raw, stackKey, (h) => subOf(h)) : null;
+  // 表分发：栈是状态对象的属性，显示时接在取指处的状态对象节点后面（改名后跟着变）
+  if (!stackNode && stackKey && stateBase && stackKey.startsWith(stateBase + '.') && t.isMemberExpression(r.read.pc)) {
+    stackNode = t.memberExpression(r.read.pc.object as t.Expression, t.identifier(stackKey.slice(stateBase.length + 1)));
+  }
+  return {
+    dispatch: kind,
+    confidence: high ? 'high' : 'medium',
+    fnName: fnNameOf(fn),
+    fn: fn?.node ?? null,
+    loop: lp.node,
+    fetch: r.fetchStmt.node,
+    pc: keyOf(r.read.pc) ?? text(r.read.pc),
+    program: keyOf(r.read.program) ?? text(r.read.program),
+    opcode: text(r.opcode),
+    stack: stackKey,
+    pcNode: r.read.pc,
+    programNode: r.read.program,
+    stackNode,
+    stateBase,
+    handlers,
+    histogram,
+    evidence,
+    programLength: programLengthOf(r.read, r.fetchStmt, fn),
+  };
+}
+
+/** 显示用：处理代码里写法等于 key 的第一个节点（表分发时取指处的状态对象没有对应节点，就不给） */
+function findKeyNode(raw: RawHandler[], key: string, subOf: (h: RawHandler) => Map<string, string>): t.Node | null {
+  for (const h of raw) {
+    let hit: t.Node | null = null;
+    const sub = subOf(h);
+    if (sub.size) continue;
+    eachNode(h, (x) => { if (!hit && (t.isIdentifier(x) || t.isMemberExpression(x)) && keyOf(x, sub) === key) hit = x; });
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// ── 说明文字 ──
+
+/** 解释器那一行的说明；show 把节点写成右栏里显示的样子（改名之后） */
+export function interpreterNote(vm: VmInterpreter, show: (n: t.Node) => string): string {
+  const how = vm.dispatch === 'switch' ? 'switch 分发' : vm.dispatch === 'table' ? '处理函数表分发' : 'if 树分发';
+  const top = Object.entries(vm.histogram).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => VM_KIND_TEXT[k as VmOpKind] + ' ' + v).join('、');
+  return 'JSVMP 解释器（' + how + '，' + vm.handlers.length + ' 个分支，' + (vm.confidence === 'high' ? '把握大' : '把握一般') + '）：指令指针 ' + show(vm.pcNode)
+    + '，字节码 ' + show(vm.programNode) + (vm.programLength !== null ? '（' + vm.programLength + ' 项）' : '')
+    + (vm.stackNode ? '，操作数栈 ' + show(vm.stackNode) : '')
+    + '。分支类别按代码形状推测：' + top + '。不反编译；运行时记录见「虚拟机」页';
+}
+
+export function handlerNote(h: VmHandler, show?: (n: t.Node) => string): string {
+  const labels = h.labels.filter((l) => l !== 'default');
+  const head = labels.length ? '指令 ' + labels.join('、') : '其余指令';
+  const detail = h.detailNode && show ? show(h.detailNode) : h.detail;
+  return head + '：' + VM_KIND_TEXT[h.kind] + (detail ? '（' + detail + '）' : '') + (h.operands ? '，读 ' + h.operands + ' 个操作数' : '');
+}

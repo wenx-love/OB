@@ -1725,13 +1725,13 @@ function requireLib$7() {
     DeclareClassFieldInitializer: "Initializers are not allowed in fields with the `declare` modifier.",
     DuplicateDeclareModuleExports: "Duplicate `declare module.exports` statement.",
     EnumBooleanMemberNotInitialized: ({
-      memberName,
+      memberName: memberName2,
       enumName
-    }) => `Boolean enum members need to be initialized. Use either \`${memberName} = true,\` or \`${memberName} = false,\` in enum \`${enumName}\`.`,
+    }) => `Boolean enum members need to be initialized. Use either \`${memberName2} = true,\` or \`${memberName2} = false,\` in enum \`${enumName}\`.`,
     EnumDuplicateMemberName: ({
-      memberName,
+      memberName: memberName2,
       enumName
-    }) => `Enum member names need to be unique, but the name \`${memberName}\` has already been used before in enum \`${enumName}\`.`,
+    }) => `Enum member names need to be unique, but the name \`${memberName2}\` has already been used before in enum \`${enumName}\`.`,
     EnumInconsistentMemberValues: ({
       enumName
     }) => `Enum \`${enumName}\` has inconsistent member initializers. Either use no initializers, or consistently use literals (either booleans, numbers, or strings) for all member initializers.`,
@@ -1744,26 +1744,26 @@ function requireLib$7() {
     }) => `Supplied enum type is not valid. Use one of \`boolean\`, \`number\`, \`string\`, or \`symbol\` in enum \`${enumName}\`.`,
     EnumInvalidMemberInitializerPrimaryType: ({
       enumName,
-      memberName,
+      memberName: memberName2,
       explicitType
-    }) => `Enum \`${enumName}\` has type \`${explicitType}\`, so the initializer of \`${memberName}\` needs to be a ${explicitType} literal.`,
+    }) => `Enum \`${enumName}\` has type \`${explicitType}\`, so the initializer of \`${memberName2}\` needs to be a ${explicitType} literal.`,
     EnumInvalidMemberInitializerSymbolType: ({
       enumName,
-      memberName
-    }) => `Symbol enum members cannot be initialized. Use \`${memberName},\` in enum \`${enumName}\`.`,
+      memberName: memberName2
+    }) => `Symbol enum members cannot be initialized. Use \`${memberName2},\` in enum \`${enumName}\`.`,
     EnumInvalidMemberInitializerUnknownType: ({
       enumName,
-      memberName
-    }) => `The enum member initializer for \`${memberName}\` needs to be a literal (either a boolean, number, or string) in enum \`${enumName}\`.`,
+      memberName: memberName2
+    }) => `The enum member initializer for \`${memberName2}\` needs to be a literal (either a boolean, number, or string) in enum \`${enumName}\`.`,
     EnumInvalidMemberName: ({
       enumName,
-      memberName,
+      memberName: memberName2,
       suggestion
-    }) => `Enum member names cannot start with lowercase 'a' through 'z'. Instead of using \`${memberName}\`, consider using \`${suggestion}\`, in enum \`${enumName}\`.`,
+    }) => `Enum member names cannot start with lowercase 'a' through 'z'. Instead of using \`${memberName2}\`, consider using \`${suggestion}\`, in enum \`${enumName}\`.`,
     EnumNumberMemberNotInitialized: ({
       enumName,
-      memberName
-    }) => `Number enum members need to be initialized, e.g. \`${memberName} = 1\` in enum \`${enumName}\`.`,
+      memberName: memberName2
+    }) => `Number enum members need to be initialized, e.g. \`${memberName2} = 1\` in enum \`${enumName}\`.`,
     EnumStringMemberInconsistentlyInitialized: ({
       enumName
     }) => `String enum members need to consistently either all use initializers, or use no initializers, in enum \`${enumName}\`.`,
@@ -3760,10 +3760,10 @@ function requireLib$7() {
     }
     flowEnumErrorBooleanMemberNotInitialized(loc, {
       enumName,
-      memberName
+      memberName: memberName2
     }) {
       this.raise(FlowErrors.EnumBooleanMemberNotInitialized, loc, {
-        memberName,
+        memberName: memberName2,
         enumName
       });
     }
@@ -3875,28 +3875,28 @@ function requireLib$7() {
           id,
           init
         } = this.flowEnumMemberRaw();
-        const memberName = id.name;
-        if (memberName === "") {
+        const memberName2 = id.name;
+        if (memberName2 === "") {
           continue;
         }
-        if (/^[a-z]/.test(memberName)) {
+        if (/^[a-z]/.test(memberName2)) {
           this.raise(FlowErrors.EnumInvalidMemberName, id, {
-            memberName,
-            suggestion: memberName[0].toUpperCase() + memberName.slice(1),
+            memberName: memberName2,
+            suggestion: memberName2[0].toUpperCase() + memberName2.slice(1),
             enumName
           });
         }
-        if (seenNames.has(memberName)) {
+        if (seenNames.has(memberName2)) {
           this.raise(FlowErrors.EnumDuplicateMemberName, id, {
-            memberName,
+            memberName: memberName2,
             enumName
           });
         }
-        seenNames.add(memberName);
+        seenNames.add(memberName2);
         const context2 = {
           enumName,
           explicitType,
-          memberName
+          memberName: memberName2
         };
         memberNode.id = id;
         switch (init.type) {
@@ -39087,13 +39087,13 @@ function requireLib$2() {
   const BRACKET = /^[()[\]{}]$/;
   let tokenize;
   const JSX_TAG = /^[a-z][\w-]*$/i;
-  const getTokenType = function(token, offset, text) {
+  const getTokenType = function(token, offset, text2) {
     if (token.type === "name") {
       const tokenValue = token.value;
       if (helperValidatorIdentifier.isKeyword(tokenValue) || helperValidatorIdentifier.isStrictReservedWord(tokenValue, true) || sometimesKeywords.has(tokenValue)) {
         return "keyword";
       }
-      if (JSX_TAG.test(tokenValue) && (text[offset - 1] === "<" || text.slice(offset - 2, offset) === "</")) {
+      if (JSX_TAG.test(tokenValue) && (text2[offset - 1] === "<" || text2.slice(offset - 2, offset) === "</")) {
         return "jsxIdentifier";
       }
       const firstChar = String.fromCodePoint(tokenValue.codePointAt(0));
@@ -39109,24 +39109,24 @@ function requireLib$2() {
     }
     return token.type;
   };
-  tokenize = function* (text) {
+  tokenize = function* (text2) {
     let match;
-    while (match = jsTokens2.default.exec(text)) {
+    while (match = jsTokens2.default.exec(text2)) {
       const token = jsTokens2.matchToToken(match);
       yield {
-        type: getTokenType(token, match.index, text),
+        type: getTokenType(token, match.index, text2),
         value: token.value
       };
     }
   };
-  function highlight(text) {
-    if (text === "") return "";
+  function highlight(text2) {
+    if (text2 === "") return "";
     const defs = getDefs(true);
     let highlighted = "";
     for (const {
       type,
       value
-    } of tokenize(text)) {
+    } of tokenize(text2)) {
       if (type in defs) {
         highlighted += value.split(NEWLINE$1).map((str) => defs[type](str)).join("\n");
       } else {
@@ -40055,7 +40055,7 @@ function requireEvaluation() {
   Object.defineProperty(evaluation, "__esModule", {
     value: true
   });
-  evaluation.evaluate = evaluate;
+  evaluation.evaluate = evaluate2;
   evaluation.evaluateTruthy = evaluateTruthy;
   const VALID_OBJECT_CALLEES = ["Number", "String", "Math"];
   const VALID_IDENTIFIER_CALLEES = ["isFinite", "isNaN", "parseFloat", "parseInt", "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent", null, null];
@@ -40412,7 +40412,7 @@ function requireEvaluation() {
     if (!state.confident) return;
     return str;
   }
-  function evaluate() {
+  function evaluate2() {
     const state = {
       confident: true,
       deoptPath: null,
@@ -45714,10 +45714,10 @@ const __vitePreload = function preload(baseModule, deps, importerUrl) {
     return baseModule().catch(handlePreloadError);
   });
 };
-async function sha256(text) {
+async function sha256(text2) {
   if (typeof crypto !== "undefined" && crypto.subtle) {
     const encoder = new TextEncoder();
-    const data = encoder.encode(text);
+    const data = encoder.encode(text2);
     const hashBuffer = await crypto.subtle.digest("SHA-256", data);
     const hashArray = Array.from(new Uint8Array(hashBuffer));
     return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -45726,7 +45726,7 @@ async function sha256(text) {
     const { createHash: createHash2 } = await Promise.resolve().then(() => __viteBrowserExternal);
     return { createHash: createHash2 };
   }, true ? void 0 : void 0);
-  return createHash("sha256").update(text, "utf8").digest("hex");
+  return createHash("sha256").update(text2, "utf8").digest("hex");
 }
 const computeScriptHash = sha256;
 var libExports = requireLib$3();
@@ -46216,11 +46216,11 @@ function extractWireFields(req) {
   }
   for (const q of query) add("query", q.name, q.name, q.value);
   const pd = req.postData;
-  const text = pd?.text;
-  if (typeof text === "string" && text.length > 0) {
-    add("raw-body", RAW_BODY, RAW_BODY, text);
+  const text2 = pd?.text;
+  if (typeof text2 === "string" && text2.length > 0) {
+    add("raw-body", RAW_BODY, RAW_BODY, text2);
     let json = void 0;
-    const trimmed = text.trim();
+    const trimmed = text2.trim();
     if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
       try {
         json = JSON.parse(trimmed);
@@ -46520,9 +46520,9 @@ function moveNotesToLineEndMapped(code, notes) {
   };
   return { code: out, mapOffset };
 }
-function addLineNote(node2, notes, text) {
+function addLineNote(node2, notes, text2) {
   libExports$1.addComment(node2, "trailing", NOTE_MARK + notes.length, false);
-  notes.push(text);
+  notes.push(text2);
 }
 function moveNotesToLineEnd(code, notes) {
   if (notes.length === 0 || !code.includes("/*" + NOTE_MARK)) return code;
@@ -46534,8 +46534,8 @@ function moveNotesToLineEnd(code, notes) {
     const tail = rest.slice(rest.indexOf("*/") + 2);
     const unsafe = line.includes("`") || tail.lastIndexOf("/*") > tail.lastIndexOf("*/");
     if (unsafe) return line.replace(NOTE_RE, (_m, k) => " /* " + (notes[Number(k)] ?? "").replace(/\*\//g, "*\\/") + " */");
-    const text = ids.map((k) => notes[k]).filter(Boolean).join("；").replace(/[\r\n\u2028\u2029]/g, " ");
-    return line.replace(NOTE_RE, "").replace(/\s+$/, "") + " // " + text;
+    const text2 = ids.map((k) => notes[k]).filter(Boolean).join("；").replace(/[\r\n\u2028\u2029]/g, " ");
+    return line.replace(NOTE_RE, "").replace(/\s+$/, "") + " // " + text2;
   }).join("\n");
 }
 function evalBlocks(scopePath, name, newName) {
@@ -46935,6 +46935,743 @@ function hashCandidates(ast) {
   });
   return out;
 }
+const VM_KIND_TEXT = {
+  "push-const": "压入常量",
+  load: "读变量",
+  store: "写变量",
+  "get-prop": "读属性",
+  "set-prop": "写属性",
+  arith: "运算",
+  compare: "比较",
+  unary: "一元运算",
+  call: "调用",
+  new: "构造",
+  jump: "跳转",
+  "cond-jump": "条件跳转",
+  return: "返回",
+  throw: "抛出",
+  try: "异常处理",
+  alloc: "新建数组或对象",
+  closure: "造函数",
+  stack: "栈操作",
+  other: "其他"
+};
+function keyOf(n, sub) {
+  if (!n) return null;
+  if (libExports$1.isIdentifier(n)) return sub?.get(n.name) ?? n.name;
+  if (libExports$1.isThisExpression(n)) return "this";
+  if (libExports$1.isMemberExpression(n)) {
+    const o = keyOf(n.object, sub);
+    if (o === null) return null;
+    const p = n.property;
+    if (!n.computed && libExports$1.isIdentifier(p)) return o + "." + p.name;
+    if (n.computed && libExports$1.isStringLiteral(p)) return libExports$1.isValidIdentifier(p.value) ? o + "." + p.value : o + "[" + JSON.stringify(p.value) + "]";
+    if (n.computed && libExports$1.isNumericLiteral(p)) return o + "[" + p.value + "]";
+    return null;
+  }
+  return null;
+}
+const text = (n) => generate$1(n, { compact: true, comments: false }).code;
+function memberName(m) {
+  if (!libExports$1.isMemberExpression(m)) return null;
+  if (!m.computed && libExports$1.isIdentifier(m.property)) return m.property.name;
+  if (m.computed && libExports$1.isStringLiteral(m.property)) return m.property.value;
+  return null;
+}
+function neutral(n) {
+  const c = libExports$1.cloneNode(n, true, true);
+  const fix = (x) => {
+    if (libExports$1.isUpdateExpression(x)) {
+      const a = fix(x.argument);
+      return x.prefix ? libExports$1.binaryExpression(x.operator === "++" ? "+" : "-", a, libExports$1.numericLiteral(1)) : a;
+    }
+    for (const k of libExports$1.VISITOR_KEYS[x.type] ?? []) {
+      const v = x[k];
+      if (Array.isArray(v)) x[k] = v.map((e) => e ? fix(e) : e);
+      else if (v && typeof v.type === "string") x[k] = fix(v);
+    }
+    return x;
+  };
+  return fix(c);
+}
+function substitute(n, name, by) {
+  const c = libExports$1.cloneNode(n, true, true);
+  const fix = (x, parent, key) => {
+    if (libExports$1.isIdentifier(x) && x.name === name && !(libExports$1.isMemberExpression(parent) && key === "property" && !parent.computed)) return libExports$1.cloneNode(by, true, true);
+    for (const k of libExports$1.VISITOR_KEYS[x.type] ?? []) {
+      const v = x[k];
+      if (Array.isArray(v)) x[k] = v.map((e) => e ? fix(e, x, k) : e);
+      else if (v && typeof v.type === "string") x[k] = fix(v, x, k);
+    }
+    return x;
+  };
+  return fix(c, null, "");
+}
+function pcOfIndex(i) {
+  if (libExports$1.isUpdateExpression(i)) return libExports$1.isIdentifier(i.argument) || libExports$1.isMemberExpression(i.argument) ? i.argument : null;
+  if (libExports$1.isIdentifier(i) || libExports$1.isMemberExpression(i) && keyOf(i) !== null) return i;
+  if (libExports$1.isBinaryExpression(i) && (i.operator === "+" || i.operator === "-")) {
+    if (libExports$1.isNumericLiteral(i.right)) return pcOfIndex(i.left);
+    if (libExports$1.isNumericLiteral(i.left)) return pcOfIndex(i.right);
+  }
+  return null;
+}
+function readAt(n, sub) {
+  if (libExports$1.isMemberExpression(n) && n.computed) {
+    const pc = pcOfIndex(n.property);
+    const pk = pc ? keyOf(pc, sub) : null;
+    const prk = keyOf(n.object, sub);
+    if (pc && pk && prk && pk !== prk && !pk.startsWith(prk + ".")) return { program: n.object, programKey: prk, pc, pcKey: pk, node: n };
+  }
+  if (libExports$1.isCallExpression(n) && n.arguments.length === 1 && ["charCodeAt", "codePointAt", "charAt"].includes(memberName(n.callee) ?? "")) {
+    const callee = n.callee;
+    const pc = pcOfIndex(n.arguments[0]);
+    const pk = pc ? keyOf(pc, sub) : null;
+    const prk = keyOf(callee.object, sub);
+    if (pc && pk && prk && pk !== prk) return { program: callee.object, programKey: prk, pc, pcKey: pk, node: n };
+  }
+  return null;
+}
+function readsIn(n, sub) {
+  const out = [];
+  const walk = (x) => {
+    if (!x || typeof x.type !== "string" || libExports$1.isFunction(x)) return;
+    const r = readAt(x, sub);
+    if (r) out.push(r);
+    for (const k of libExports$1.VISITOR_KEYS[x.type] ?? []) {
+      const v = x[k];
+      if (Array.isArray(v)) v.forEach(walk);
+      else walk(v);
+    }
+  };
+  walk(n);
+  return out;
+}
+function pcUpdated(loop, pcKey, read) {
+  const idx = read.node;
+  if (libExports$1.isMemberExpression(idx) && libExports$1.isUpdateExpression(idx.property)) return true;
+  if (libExports$1.isCallExpression(idx) && libExports$1.isUpdateExpression(idx.arguments[0])) return true;
+  let found = false;
+  const walk = (x) => {
+    if (found || !x || typeof x.type !== "string" || libExports$1.isFunction(x)) return;
+    if (libExports$1.isUpdateExpression(x) && keyOf(x.argument) === pcKey) {
+      found = true;
+      return;
+    }
+    if (libExports$1.isAssignmentExpression(x) && keyOf(x.left) === pcKey) {
+      found = true;
+      return;
+    }
+    for (const k of libExports$1.VISITOR_KEYS[x.type] ?? []) {
+      const v = x[k];
+      if (Array.isArray(v)) v.forEach(walk);
+      else walk(v);
+    }
+  };
+  walk(loop);
+  return found;
+}
+function definitionBefore(stmt, name) {
+  let cur = stmt;
+  for (let up = 0; cur && up < 3; up++) {
+    const prev = cur.getAllPrevSiblings().reverse();
+    for (const p of prev) {
+      if (p.isVariableDeclaration()) {
+        for (const d of p.node.declarations) if (libExports$1.isIdentifier(d.id, { name }) && d.init) return { init: d.init, stmt: p };
+      } else if (p.isExpressionStatement()) {
+        const e = p.node.expression;
+        const list = libExports$1.isSequenceExpression(e) ? e.expressions : [e];
+        for (const x of [...list].reverse()) if (libExports$1.isAssignmentExpression(x, { operator: "=" }) && libExports$1.isIdentifier(x.left, { name })) return { init: x.right, stmt: p };
+      }
+    }
+    const block = cur.parentPath;
+    if (!block?.isBlockStatement() || !block.parentPath?.isTryStatement()) break;
+    cur = block.parentPath;
+  }
+  return null;
+}
+function resolveFetch(value, stmt, loop, depth = 0) {
+  const direct = readsIn(value).find((r) => pcUpdated(loop, r.pcKey, r));
+  if (direct) return { read: direct, fetchStmt: stmt, opcode: neutral(value) };
+  if (depth >= 3) return null;
+  const names = /* @__PURE__ */ new Set();
+  const walk = (x, parent, key) => {
+    if (!x || typeof x.type !== "string" || libExports$1.isFunction(x)) return;
+    if (libExports$1.isIdentifier(x) && !(libExports$1.isMemberExpression(parent) && key === "property" && !parent.computed)) names.add(x.name);
+    for (const k of libExports$1.VISITOR_KEYS[x.type] ?? []) {
+      const v = x[k];
+      if (Array.isArray(v)) v.forEach((e) => walk(e, x, k));
+      else walk(v, x, k);
+    }
+  };
+  walk(value, null, "");
+  for (const name of names) {
+    const def = definitionBefore(stmt, name);
+    if (!def) continue;
+    const r = resolveFetch(def.init, def.stmt, loop, depth + 1);
+    if (r) return { ...r, opcode: libExports$1.isIdentifier(value, { name }) ? r.opcode : substitute(neutral(value), name, r.opcode) };
+  }
+  return null;
+}
+function topStatements(body) {
+  const out = [];
+  const visit = (p) => {
+    if (p.isBlockStatement()) for (const s of p.get("body")) visit(s);
+    else if (p.isTryStatement()) visit(p.get("block"));
+    else if (p.isLabeledStatement()) visit(p.get("body"));
+    else if (p.isStatement()) out.push(p);
+  };
+  visit(body);
+  return out;
+}
+function labelValue(n) {
+  if (!n) return "default";
+  if (libExports$1.isNumericLiteral(n)) return n.value;
+  if (libExports$1.isUnaryExpression(n, { operator: "-" }) && libExports$1.isNumericLiteral(n.argument)) return -n.argument.value;
+  if (libExports$1.isStringLiteral(n)) return n.value;
+  return text(n);
+}
+function switchHandlers(sw) {
+  const out = [];
+  let labels = [];
+  let first = null;
+  for (const c of sw.get("cases")) {
+    labels.push(labelValue(c.node.test));
+    first ??= c.node;
+    if (c.node.consequent.length === 0) continue;
+    out.push({ labels, node: first, stmts: c.get("consequent"), fn: null, stateParam: null });
+    labels = [];
+    first = null;
+  }
+  return out;
+}
+function ifTreeHandlers(root, v) {
+  const out = [];
+  const cmp = (test) => {
+    if (!libExports$1.isBinaryExpression(test) || !["<", "<=", ">", ">=", "===", "=="].includes(test.operator)) return null;
+    const flip = { "<": ">", "<=": ">=", ">": "<", ">=": "<=", "===": "===", "==": "==" };
+    if (libExports$1.isIdentifier(test.left, { name: v }) && libExports$1.isNumericLiteral(test.right)) return { op: test.operator, n: test.right.value };
+    if (libExports$1.isIdentifier(test.right, { name: v }) && libExports$1.isNumericLiteral(test.left)) return { op: flip[test.operator], n: test.left.value };
+    return null;
+  };
+  const visit = (p, lo, hi, depth) => {
+    let s = p;
+    if (s.isBlockStatement() && s.node.body.length === 1) s = s.get("body")[0];
+    const c = s.isIfStatement() ? cmp(s.node.test) : null;
+    if (c && depth < 40) {
+      const ifp = s;
+      let a, b;
+      switch (c.op) {
+        case "<":
+          a = [lo, Math.min(hi, c.n - 1)];
+          b = [Math.max(lo, c.n), hi];
+          break;
+        case "<=":
+          a = [lo, Math.min(hi, c.n)];
+          b = [Math.max(lo, c.n + 1), hi];
+          break;
+        case ">":
+          a = [Math.max(lo, c.n + 1), hi];
+          b = [lo, Math.min(hi, c.n)];
+          break;
+        case ">=":
+          a = [Math.max(lo, c.n), hi];
+          b = [lo, Math.min(hi, c.n - 1)];
+          break;
+        default:
+          a = [c.n, c.n];
+          b = [lo, hi];
+      }
+      visit(ifp.get("consequent"), a[0], a[1], depth + 1);
+      if (ifp.node.alternate) visit(ifp.get("alternate"), b[0], b[1], depth + 1);
+      return;
+    }
+    const label = lo === hi || !Number.isFinite(hi) ? lo : lo + "–" + hi;
+    out.push({ labels: [label], node: p.node, stmts: [p], fn: null, stateParam: null });
+  };
+  visit(root, 0, Infinity, 0);
+  return out;
+}
+function tableHandlers(call, stateBase) {
+  const callee = call.node.callee;
+  if (!libExports$1.isMemberExpression(callee) || !callee.computed || !libExports$1.isIdentifier(callee.object)) return null;
+  const b = call.scope.getBinding(callee.object.name);
+  if (!b || !b.path.isVariableDeclarator() || b.constantViolations.length > 0) return null;
+  const init = b.path.get("init");
+  const stateIdx = stateBase === null ? -1 : call.node.arguments.findIndex((a) => keyOf(a) === stateBase);
+  const out = [];
+  const fnOf = (p) => {
+    if (p.isFunctionExpression() || p.isArrowFunctionExpression()) return p;
+    if (p.isIdentifier()) {
+      const fb = p.scope.getBinding(p.node.name);
+      if (fb?.path.isFunctionDeclaration()) return fb.path;
+    }
+    return null;
+  };
+  const add = (p, label) => {
+    const fn = fnOf(p);
+    if (!fn) return;
+    const param = stateIdx >= 0 ? fn.node.params[stateIdx] : void 0;
+    const body = fn.get("body");
+    out.push({ labels: [label], node: fn.node, stmts: body.isBlockStatement() ? body.get("body") : [body], fn, stateParam: libExports$1.isIdentifier(param) ? param.name : null });
+  };
+  if (init.isArrayExpression()) init.get("elements").forEach((e, i) => {
+    if (e.node) add(e, i);
+  });
+  else if (init.isObjectExpression()) {
+    for (const pr of init.get("properties")) {
+      if (pr.isObjectProperty()) add(pr.get("value"), labelValue(pr.node.key));
+      else if (pr.isObjectMethod()) {
+        const fn = pr;
+        const param = stateIdx >= 0 ? pr.node.params[stateIdx] : void 0;
+        out.push({ labels: [labelValue(pr.node.key)], node: pr.node, stmts: pr.get("body").get("body"), fn, stateParam: libExports$1.isIdentifier(param) ? param.name : null });
+      }
+    }
+  } else return null;
+  return out;
+}
+const STACK_METHODS = /* @__PURE__ */ new Set(["push", "pop", "splice", "shift", "unshift"]);
+function eachNode(h, fn) {
+  const walk = (x, parent, key, anc) => {
+    if (!x || typeof x.type !== "string") return;
+    fn(x, parent, key, anc);
+    if (libExports$1.isFunction(x)) return;
+    const next = [...anc, x];
+    for (const k of libExports$1.VISITOR_KEYS[x.type] ?? []) {
+      const v = x[k];
+      if (Array.isArray(v)) v.forEach((e) => walk(e, x, k, next));
+      else walk(v, x, k, next);
+    }
+  };
+  for (const s of h.stmts) walk(s.node, null, "", []);
+}
+function factsOf(h, programKey, pcKey, sub) {
+  const f = { reads: 0, stackUses: /* @__PURE__ */ new Map(), operandIndexed: /* @__PURE__ */ new Map() };
+  const operandTemps = /* @__PURE__ */ new Set();
+  eachNode(h, (x) => {
+    const own = (r) => !!r && r.programKey === programKey && r.pcKey === pcKey;
+    if (libExports$1.isVariableDeclarator(x) && libExports$1.isIdentifier(x.id) && x.init && own(readAt(x.init, sub))) operandTemps.add(x.id.name);
+    if (libExports$1.isAssignmentExpression(x, { operator: "=" }) && libExports$1.isIdentifier(x.left) && own(readAt(x.right, sub))) operandTemps.add(x.left.name);
+  });
+  const isOperand = (p) => readAt(p, sub)?.programKey === programKey || libExports$1.isIdentifier(p) && operandTemps.has(p.name);
+  eachNode(h, (x, parent, key) => {
+    if (libExports$1.isFunction(x) && x !== h.fn?.node) return;
+    const r = readAt(x, sub);
+    if (r && r.programKey === programKey && r.pcKey === pcKey) f.reads++;
+    if (libExports$1.isCallExpression(x) && libExports$1.isMemberExpression(x.callee) && STACK_METHODS.has(memberName(x.callee) ?? "")) {
+      const k = keyOf(x.callee.object, sub);
+      if (k && k !== programKey) f.stackUses.set(k, (f.stackUses.get(k) ?? 0) + 1);
+    }
+    if (libExports$1.isMemberExpression(x) && x.computed && isOperand(x.property)) {
+      const k = keyOf(x.object, sub);
+      if (k && k !== programKey) {
+        const written = libExports$1.isAssignmentExpression(parent) && key === "left";
+        f.operandIndexed.set(k, (f.operandIndexed.get(k) ?? false) || written);
+      }
+    }
+  });
+  return f;
+}
+const ARITH = /* @__PURE__ */ new Set(["+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>"]);
+const COMPARE = /* @__PURE__ */ new Set(["<", ">", "<=", ">=", "==", "===", "!=", "!==", "in", "instanceof"]);
+function classify(h, ctx) {
+  const { sub } = ctx;
+  const isStackExpr = (x) => {
+    if (!ctx.stackKey || !x) return false;
+    if (libExports$1.isCallExpression(x) && libExports$1.isMemberExpression(x.callee) && keyOf(x.callee.object, sub) === ctx.stackKey && ["pop", "shift", "splice"].includes(memberName(x.callee) ?? "")) return true;
+    if (libExports$1.isMemberExpression(x) && x.computed && keyOf(x.object, sub) === ctx.stackKey) return true;
+    return false;
+  };
+  const isRegRead = (y) => libExports$1.isMemberExpression(y) && y.computed && ctx.registers.has(keyOf(y.object, sub) ?? "");
+  const temps = /* @__PURE__ */ new Set();
+  const fromStack = (x) => {
+    let hit = false;
+    const walk = (y) => {
+      if (hit || !y || typeof y.type !== "string" || libExports$1.isFunction(y)) return;
+      if (isStackExpr(y) || isRegRead(y) || libExports$1.isIdentifier(y) && temps.has(y.name)) {
+        hit = true;
+        return;
+      }
+      for (const k of libExports$1.VISITOR_KEYS[y.type] ?? []) {
+        const v = y[k];
+        if (Array.isArray(v)) v.forEach(walk);
+        else walk(v);
+      }
+    };
+    walk(x);
+    return hit;
+  };
+  for (let round = 0; round < 2; round++) {
+    eachNode(h, (x) => {
+      if (libExports$1.isVariableDeclarator(x) && libExports$1.isIdentifier(x.id) && x.init && fromStack(x.init)) temps.add(x.id.name);
+      if (libExports$1.isAssignmentExpression(x) && libExports$1.isIdentifier(x.left) && fromStack(x.right)) temps.add(x.left.name);
+    });
+  }
+  const isValue = (x) => fromStack(x);
+  let ret = false, thr = false, tryS = false, closure = false;
+  let jump = null;
+  let call = null, nw = false;
+  let loadNode = null;
+  let setProp = false, getProp = false, store = false, load = null, pushConst = null, alloc = false;
+  let arith = null, compare = null, unary = null;
+  let stackOps = 0;
+  eachNode(h, (x, parent, key, anc) => {
+    if (libExports$1.isFunction(x) && x !== h.fn?.node) {
+      closure = true;
+      return;
+    }
+    if (libExports$1.isReturnStatement(x) && (!ctx.functionHandlers || x.argument)) ret = true;
+    if (libExports$1.isThrowStatement(x)) thr = true;
+    if (libExports$1.isTryStatement(x)) tryS = true;
+    if (libExports$1.isAssignmentExpression(x) && keyOf(x.left, sub) === ctx.pcKey && !(x.operator === "+=" && libExports$1.isNumericLiteral(x.right))) {
+      const cond = libExports$1.isConditionalExpression(x.right) || anc.some((a) => libExports$1.isIfStatement(a) || libExports$1.isConditionalExpression(a) || libExports$1.isLogicalExpression(a));
+      jump = cond ? "cond" : jump ?? "plain";
+    }
+    if (libExports$1.isCallExpression(x)) {
+      const name = memberName(x.callee);
+      const objKey = libExports$1.isMemberExpression(x.callee) ? keyOf(x.callee.object, sub) : null;
+      if (objKey === ctx.stackKey || objKey === ctx.programKey) stackOps++;
+      else if (name === "apply" || name === "call") call ??= name;
+      else if (libExports$1.isMemberExpression(x.callee) && keyOf(x.callee) === "Reflect.apply") call ??= "Reflect.apply";
+      else if (libExports$1.isMemberExpression(x.callee) && keyOf(x.callee) === "Reflect.construct") nw = true;
+      else if (isValue(x.callee)) call ??= "栈上的函数";
+      else if (!readAt(x, sub)) call ??= keyOf(x.callee) ?? text(x.callee).slice(0, 40);
+    }
+    if (libExports$1.isNewExpression(x)) nw = true;
+    if (libExports$1.isAssignmentExpression(x) && libExports$1.isMemberExpression(x.left)) {
+      const ok = keyOf(x.left.object, sub);
+      if (ok && ctx.registers.has(ok) && x.left.computed) store = true;
+      else if (isValue(x.left.object)) setProp = true;
+    }
+    if (libExports$1.isMemberExpression(x) && !(libExports$1.isAssignmentExpression(parent) && key === "left") && !(libExports$1.isCallExpression(parent) && key === "callee")) {
+      const ok = keyOf(x.object, sub);
+      if (x.computed && ok && ctx.registers.has(ok)) load ??= "寄存器";
+      else if (x.computed && ok && ctx.consts.has(ok)) pushConst ??= "常量表";
+      else if (isValue(x.object) && !isStackExpr(x)) getProp = true;
+      else if (x.computed && ok && ok !== ctx.stackKey && ok !== ctx.programKey && !ctx.consts.has(ok) && readsIn(x.property, sub).length + (libExports$1.isMemberExpression(x.property) && ctx.consts.has(keyOf(x.property.object, sub) ?? "") ? 1 : 0) > 0) {
+        load ??= ok;
+        loadNode ??= x.object;
+      }
+    }
+    if (libExports$1.isBinaryExpression(x) && (isValue(x.left) || isValue(x.right))) {
+      if (ARITH.has(x.operator)) arith ??= x.operator;
+      else if (COMPARE.has(x.operator)) compare ??= x.operator;
+    }
+    if (libExports$1.isUnaryExpression(x) && isValue(x.argument)) unary ??= x.operator;
+    if (libExports$1.isCallExpression(parent) && key === "arguments" && libExports$1.isMemberExpression(parent.callee) && memberName(parent.callee) === "push" && keyOf(parent.callee.object, sub) === ctx.stackKey) {
+      if (libExports$1.isArrayExpression(x) || libExports$1.isObjectExpression(x)) alloc = true;
+      else if (readAt(x, sub)) pushConst ??= "字节码里的数";
+      else if (libExports$1.isLiteral(x) || libExports$1.isUnaryExpression(x, { operator: "void" }) || libExports$1.isIdentifier(x, { name: "undefined" })) pushConst ??= "字面量";
+    }
+  });
+  if (ret) return { kind: "return", detail: "" };
+  if (thr) return { kind: "throw", detail: "" };
+  if (tryS) return { kind: "try", detail: "" };
+  if (jump === "cond") return { kind: "cond-jump", detail: "" };
+  if (jump === "plain") return { kind: "jump", detail: "" };
+  if (nw) return { kind: "new", detail: "" };
+  if (call) return { kind: "call", detail: call };
+  if (closure) return { kind: "closure", detail: "" };
+  if (setProp) return { kind: "set-prop", detail: "" };
+  if (getProp) return { kind: "get-prop", detail: "" };
+  if (arith) return { kind: "arith", detail: arith };
+  if (compare) return { kind: "compare", detail: compare };
+  if (unary) return { kind: "unary", detail: unary };
+  if (store) return { kind: "store", detail: "" };
+  if (alloc) return { kind: "alloc", detail: "" };
+  if (load) return { kind: "load", detail: load, ...loadNode && load !== "寄存器" ? { detailNode: loadNode } : {} };
+  if (pushConst) return { kind: "push-const", detail: pushConst };
+  if (stackOps > 0) return { kind: "stack", detail: "" };
+  return { kind: "other", detail: "" };
+}
+function fnNameOf(fn) {
+  if (!fn) return null;
+  if ((libExports$1.isFunctionDeclaration(fn.node) || libExports$1.isFunctionExpression(fn.node)) && fn.node.id) return fn.node.id.name;
+  const p = fn.parentPath;
+  if (p?.isVariableDeclarator() && libExports$1.isIdentifier(p.node.id)) return p.node.id.name;
+  if (p?.isAssignmentExpression()) return keyOf(p.node.left);
+  if (p?.isObjectProperty()) return text(p.node.key);
+  return null;
+}
+function programLengthOf(read, at, fn) {
+  const lit = (n) => libExports$1.isArrayExpression(n) ? n.elements.length : libExports$1.isStringLiteral(n) ? n.value.length : null;
+  const ofIdentifier = (scope2, name) => {
+    const b = scope2.scope.getBinding(name);
+    if (!b) return null;
+    if (b.path.isVariableDeclarator() && b.constantViolations.length === 0) return lit(b.path.node.init);
+    if (b.kind === "param" && fn) {
+      const idx = fn.node.params.findIndex((p2) => libExports$1.isIdentifier(p2, { name }));
+      const fb = fn.isFunctionDeclaration() && fn.node.id ? fn.parentPath?.scope.getBinding(fn.node.id.name) : null;
+      if (idx < 0 || !fb) return null;
+      for (const ref of fb.referencePaths) {
+        const c = ref.parentPath;
+        if (!c?.isCallExpression() || c.node.callee !== ref.node) continue;
+        const a = c.node.arguments[idx];
+        const n = libExports$1.isIdentifier(a) ? ofIdentifier(c, a.name) : lit(a);
+        if (n !== null) return n;
+      }
+    }
+    return null;
+  };
+  if (libExports$1.isIdentifier(read.program)) return ofIdentifier(at, read.program.name);
+  const p = read.program;
+  if (libExports$1.isMemberExpression(p) && libExports$1.isIdentifier(p.object)) {
+    const b = at.scope.getBinding(p.object.name);
+    const name = memberName(p);
+    const init = b?.path.isVariableDeclarator() ? b.path.node.init : null;
+    if (name && libExports$1.isObjectExpression(init)) {
+      const prop = init.properties.find((q) => libExports$1.isObjectProperty(q) && !q.computed && (libExports$1.isIdentifier(q.key, { name }) || libExports$1.isStringLiteral(q.key, { value: name })));
+      const v = prop?.value;
+      if (libExports$1.isIdentifier(v)) return ofIdentifier(b.path, v.name);
+      return lit(v);
+    }
+  }
+  return null;
+}
+function looksLikeFlatteningOrder(read, at) {
+  if (!libExports$1.isIdentifier(read.program)) return false;
+  const b = at.scope.getBinding(read.program.name);
+  const init = b?.path.isVariableDeclarator() ? b.path.node.init : null;
+  if (libExports$1.isCallExpression(init) && memberName(init.callee) === "split") return true;
+  if (libExports$1.isArrayExpression(init) && init.elements.length > 0 && init.elements.every((e) => libExports$1.isStringLiteral(e))) return true;
+  return false;
+}
+function mightHaveInterpreter(ast) {
+  const tables = /* @__PURE__ */ new Set();
+  libExports$1.traverseFast(ast, (n) => {
+    if (!libExports$1.isVariableDeclarator(n) || !libExports$1.isIdentifier(n.id)) return;
+    const init = n.init;
+    const fns = libExports$1.isArrayExpression(init) ? init.elements.filter((e) => libExports$1.isFunction(e) || libExports$1.isIdentifier(e)).length : libExports$1.isObjectExpression(init) ? init.properties.filter((p) => libExports$1.isObjectMethod(p) || libExports$1.isObjectProperty(p) && (libExports$1.isFunction(p.value) || libExports$1.isIdentifier(p.value))).length : 0;
+    if (fns >= 10) tables.add(n.id.name);
+  });
+  const tops = (b, out) => {
+    if (libExports$1.isBlockStatement(b)) b.body.forEach((x) => tops(x, out));
+    else if (libExports$1.isTryStatement(b)) tops(b.block, out);
+    else if (libExports$1.isLabeledStatement(b)) tops(b.body, out);
+    else out.push(b);
+    return out;
+  };
+  const cmpVar = (x) => {
+    const y = libExports$1.isBlockStatement(x) && x.body.length === 1 ? x.body[0] : x;
+    if (!libExports$1.isIfStatement(y) || !libExports$1.isBinaryExpression(y.test)) return null;
+    const { left, right } = y.test;
+    return libExports$1.isIdentifier(left) && libExports$1.isNumericLiteral(right) ? left.name : libExports$1.isIdentifier(right) && libExports$1.isNumericLiteral(left) ? right.name : null;
+  };
+  const opcodeLike = (k) => libExports$1.isIdentifier(k) || libExports$1.isMemberExpression(k) && k.computed || libExports$1.isBinaryExpression(k) || libExports$1.isCallExpression(k) && libExports$1.isMemberExpression(k.callee) && libExports$1.isIdentifier(k.callee.property) && /^(charCodeAt|codePointAt)$/.test(k.callee.property.name);
+  const callsTable = (s) => {
+    let hit = false;
+    const walk = (x) => {
+      if (hit || !x || typeof x.type !== "string" || libExports$1.isFunction(x)) return;
+      if (libExports$1.isCallExpression(x) && libExports$1.isMemberExpression(x.callee) && x.callee.computed && libExports$1.isIdentifier(x.callee.object) && tables.has(x.callee.object.name) && opcodeLike(x.callee.property)) {
+        hit = true;
+        return;
+      }
+      for (const k of libExports$1.VISITOR_KEYS[x.type] ?? []) {
+        const v = x[k];
+        if (Array.isArray(v)) v.forEach(walk);
+        else walk(v);
+      }
+    };
+    walk(s);
+    return hit;
+  };
+  let found = false;
+  libExports$1.traverseFast(ast, (n) => {
+    if (found || !libExports$1.isLoop(n) || libExports$1.isForInStatement(n) || libExports$1.isForOfStatement(n)) return;
+    for (const s of tops(n.body, [])) {
+      if (libExports$1.isSwitchStatement(s) && s.cases.length >= 10 && !libExports$1.isAssignmentExpression(s.discriminant) && s.cases.filter((c) => libExports$1.isNumericLiteral(c.test) || libExports$1.isUnaryExpression(c.test)).length * 2 > s.cases.length) {
+        found = true;
+        return;
+      }
+      if (libExports$1.isIfStatement(s)) {
+        const v = cmpVar(s);
+        if (v && (cmpVar(s.consequent) === v || cmpVar(s.alternate) === v)) {
+          found = true;
+          return;
+        }
+      }
+      if (tables.size && callsTable(s)) {
+        found = true;
+        return;
+      }
+    }
+  });
+  return found;
+}
+function detectInterpreters(ast) {
+  const out = [];
+  if (!mightHaveInterpreter(ast)) return out;
+  const seenFetch = /* @__PURE__ */ new Set();
+  traverse(ast, {
+    Loop(lp) {
+      if (lp.isForInStatement() || lp.isForOfStatement()) return;
+      const loop = lp.node;
+      const body = lp.get("body");
+      for (const s of topStatements(body)) {
+        const cands = [];
+        if (s.isSwitchStatement()) {
+          const sw = s;
+          if (sw.node.cases.length >= 10) cands.push({ kind: "switch", value: sw.node.discriminant, stmt: s, build: () => switchHandlers(sw) });
+        } else if (s.isIfStatement() && libExports$1.isBinaryExpression(s.node.test)) {
+          const tst = s.node.test;
+          const v = libExports$1.isIdentifier(tst.left) && libExports$1.isNumericLiteral(tst.right) ? tst.left : libExports$1.isIdentifier(tst.right) && libExports$1.isNumericLiteral(tst.left) ? tst.right : null;
+          const nested = (b) => {
+            const x = libExports$1.isBlockStatement(b) && b.body.length === 1 ? b.body[0] : b;
+            return libExports$1.isIfStatement(x) && libExports$1.isBinaryExpression(x.test) && (libExports$1.isIdentifier(x.test.left, { name: v?.name }) || libExports$1.isIdentifier(x.test.right, { name: v?.name }));
+          };
+          if (v && (nested(s.node.consequent) || nested(s.node.alternate))) cands.push({ kind: "if-tree", value: v, stmt: s, build: () => ifTreeHandlers(s, v.name) });
+        }
+        let tableHit = false;
+        const walk = (x) => {
+          if (tableHit || !x || typeof x.type !== "string" || libExports$1.isFunction(x) || libExports$1.isLoop(x) && x !== s.node) return;
+          if (libExports$1.isCallExpression(x) && libExports$1.isMemberExpression(x.callee) && x.callee.computed && libExports$1.isIdentifier(x.callee.object)) {
+            const b = lp.scope.getBinding(x.callee.object.name);
+            const init = b?.path.isVariableDeclarator() ? b.path.node.init : null;
+            const fns = libExports$1.isArrayExpression(init) ? init.elements.filter((e) => libExports$1.isFunction(e) || libExports$1.isIdentifier(e)).length : libExports$1.isObjectExpression(init) ? init.properties.filter((p) => libExports$1.isObjectMethod(p) || libExports$1.isObjectProperty(p) && (libExports$1.isFunction(p.value) || libExports$1.isIdentifier(p.value))).length : 0;
+            if (fns >= 10) tableHit = true;
+          }
+          for (const k of libExports$1.VISITOR_KEYS[x.type] ?? []) {
+            const v = x[k];
+            if (Array.isArray(v)) v.forEach(walk);
+            else walk(v);
+          }
+        };
+        walk(s.node);
+        if (tableHit) s.traverse({
+          Function(p) {
+            p.skip();
+          },
+          Loop(p) {
+            p.skip();
+          },
+          CallExpression(p) {
+            const c = p.node.callee;
+            if (libExports$1.isMemberExpression(c) && c.computed && libExports$1.isIdentifier(c.object)) cands.push({ kind: "table", value: c.property, stmt: s, build: (_r, base2) => tableHandlers(p, base2) });
+          }
+        });
+        for (const cand of cands) {
+          const r = resolveFetch(cand.value, cand.stmt, loop);
+          if (!r || seenFetch.has(r.fetchStmt.node)) continue;
+          if (looksLikeFlatteningOrder(r.read, r.fetchStmt)) continue;
+          const pcBase = libExports$1.isMemberExpression(r.read.pc) ? keyOf(r.read.pc.object) : null;
+          const progBase = libExports$1.isMemberExpression(r.read.program) ? keyOf(r.read.program.object) : null;
+          const stateBase = cand.kind === "table" && pcBase !== null && pcBase === progBase ? pcBase : null;
+          const raw = cand.build(r, stateBase);
+          if (!raw || raw.length < 10) continue;
+          const vm = evaluate(cand.kind, raw, r, lp, stateBase);
+          if (!vm) continue;
+          seenFetch.add(r.fetchStmt.node);
+          out.push(vm);
+        }
+      }
+    }
+  });
+  return out;
+}
+function evaluate(kind, raw, r, lp, stateBase) {
+  const { programKey, pcKey } = r.read;
+  const allLabels = raw.flatMap((h) => h.labels).filter((l) => l !== "default");
+  const strings = allLabels.filter((l) => typeof l === "string" && !/^-?\d+–/.test(l) && !l.includes("…")).length;
+  if (kind === "switch" && strings > allLabels.length / 2) return null;
+  const subOf = (h) => {
+    const m = /* @__PURE__ */ new Map();
+    if (stateBase && h.stateParam) m.set(h.stateParam, stateBase);
+    return m;
+  };
+  const facts = raw.map((h) => factsOf(h, programKey, pcKey, subOf(h)));
+  const stackCount = /* @__PURE__ */ new Map();
+  for (const f of facts) for (const k of f.stackUses.keys()) stackCount.set(k, (stackCount.get(k) ?? 0) + 1);
+  let stackKey = null;
+  for (const [k, n2] of stackCount) if (n2 >= 2 && (!stackKey || n2 > stackCount.get(stackKey))) stackKey = k;
+  const registers = /* @__PURE__ */ new Set(), consts = /* @__PURE__ */ new Set();
+  const written = /* @__PURE__ */ new Map();
+  for (const f of facts) for (const [k, w] of f.operandIndexed) written.set(k, (written.get(k) ?? false) || w);
+  for (const [k, w] of written) if (k !== stackKey) (w ? registers : consts).add(k);
+  const handlers = [];
+  const histogram = {};
+  raw.forEach((h, i) => {
+    const c = classify(h, { programKey, pcKey, stackKey, registers, consts, sub: subOf(h), functionHandlers: kind === "table" });
+    histogram[c.kind] = (histogram[c.kind] ?? 0) + 1;
+    const first = h.stmts[0]?.node, last = h.stmts[h.stmts.length - 1]?.node;
+    handlers.push({
+      labels: h.labels,
+      node: h.node,
+      kind: c.kind,
+      detail: c.detail,
+      detailNode: c.detailNode ?? null,
+      operands: facts[i].reads,
+      stateParam: h.stateParam,
+      start: h.fn ? h.fn.node.start ?? null : first?.start ?? null,
+      end: h.fn ? h.fn.node.end ?? null : last?.end ?? null
+    });
+  });
+  const n = handlers.length;
+  const operandHandlers = facts.filter((f) => f.reads > 0).length;
+  const stackHandlers = stackKey ? facts.filter((f) => f.stackUses.has(stackKey)).length : 0;
+  const regHandlers = handlers.filter((h) => h.kind === "load" || h.kind === "store").length;
+  const jumpHandlers = handlers.filter((h) => h.kind === "jump" || h.kind === "cond-jump").length;
+  const nums = allLabels.filter((l) => typeof l === "number");
+  const density = kind === "table" ? 1 : nums.length ? new Set(nums).size / (Math.max(...nums) - Math.min(...nums) + 1) : 0;
+  const high = n >= 16 && operandHandlers >= 3 && (stackHandlers >= 4 || regHandlers >= 4) && jumpHandlers >= 1 && density >= 0.5;
+  const medium = n >= 10 && operandHandlers >= 2 && (stackHandlers >= 3 || regHandlers >= 3 || jumpHandlers >= 1) && density >= 0.3;
+  if (!high && !medium) return null;
+  const fn = lp.getFunctionParent();
+  const evidence = [
+    "取指 " + text(r.read.node),
+    n + " 个处理分支",
+    operandHandlers + " 个分支从字节码读操作数",
+    ...stackKey ? [stackHandlers + " 个分支用操作数栈 " + stackKey] : [],
+    ...regHandlers ? [regHandlers + " 个分支读写寄存器"] : [],
+    jumpHandlers + " 个分支改写指令指针（跳转）"
+  ];
+  let stackNode = stackKey ? findKeyNode(raw, stackKey, (h) => subOf(h)) : null;
+  if (!stackNode && stackKey && stateBase && stackKey.startsWith(stateBase + ".") && libExports$1.isMemberExpression(r.read.pc)) {
+    stackNode = libExports$1.memberExpression(r.read.pc.object, libExports$1.identifier(stackKey.slice(stateBase.length + 1)));
+  }
+  return {
+    dispatch: kind,
+    confidence: high ? "high" : "medium",
+    fnName: fnNameOf(fn),
+    fn: fn?.node ?? null,
+    loop: lp.node,
+    fetch: r.fetchStmt.node,
+    pc: keyOf(r.read.pc) ?? text(r.read.pc),
+    program: keyOf(r.read.program) ?? text(r.read.program),
+    opcode: text(r.opcode),
+    stack: stackKey,
+    pcNode: r.read.pc,
+    programNode: r.read.program,
+    stackNode,
+    stateBase,
+    handlers,
+    histogram,
+    evidence,
+    programLength: programLengthOf(r.read, r.fetchStmt, fn)
+  };
+}
+function findKeyNode(raw, key, subOf) {
+  for (const h of raw) {
+    let hit = null;
+    const sub = subOf(h);
+    if (sub.size) continue;
+    eachNode(h, (x) => {
+      if (!hit && (libExports$1.isIdentifier(x) || libExports$1.isMemberExpression(x)) && keyOf(x, sub) === key) hit = x;
+    });
+    if (hit) return hit;
+  }
+  return null;
+}
+function interpreterNote(vm, show) {
+  const how = vm.dispatch === "switch" ? "switch 分发" : vm.dispatch === "table" ? "处理函数表分发" : "if 树分发";
+  const top = Object.entries(vm.histogram).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => VM_KIND_TEXT[k] + " " + v).join("、");
+  return "JSVMP 解释器（" + how + "，" + vm.handlers.length + " 个分支，" + (vm.confidence === "high" ? "把握大" : "把握一般") + "）：指令指针 " + show(vm.pcNode) + "，字节码 " + show(vm.programNode) + (vm.programLength !== null ? "（" + vm.programLength + " 项）" : "") + (vm.stackNode ? "，操作数栈 " + show(vm.stackNode) : "") + "。分支类别按代码形状推测：" + top + "。不反编译；运行时记录见「虚拟机」页";
+}
+function handlerNote(h, show) {
+  const labels = h.labels.filter((l) => l !== "default");
+  const head = labels.length ? "指令 " + labels.join("、") : "其余指令";
+  const detail = h.detailNode && show ? show(h.detailNode) : h.detail;
+  return head + "：" + VM_KIND_TEXT[h.kind] + (detail ? "（" + detail + "）" : "") + (h.operands ? "，读 " + h.operands + " 个操作数" : "");
+}
 const generate = typeof _generate === "function" ? _generate : _generate.default;
 {
   const infos = nodesExports.generatorInfosMap;
@@ -46962,11 +47699,11 @@ function generateCode(ast, options2 = {}) {
   });
   return result.code;
 }
-function lineStartOffsets(text) {
+function lineStartOffsets(text2) {
   const out = [0];
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    if (c === 13 && text.charCodeAt(i + 1) === 10) continue;
+  for (let i = 0; i < text2.length; i++) {
+    const c = text2.charCodeAt(i);
+    if (c === 13 && text2.charCodeAt(i + 1) === 10) continue;
     if (c === 10 || c === 13 || c === 8232 || c === 8233) out.push(i + 1);
   }
   return out;
@@ -47043,66 +47780,70 @@ const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Obje
   __proto__: null
 }, Symbol.toStringTag, { value: "Module" }));
 export {
-  attachEvalAnnotations as $,
-  standardVectorMatch as A,
-  pausedFunctionRange as B,
-  resolvePauseBindings as C,
-  informative as D,
-  structuralNamesAt as E,
-  listEvalDecoderCalls as F,
-  extractWireFields as G,
-  requestLabel as H,
-  matchPauseValues as I,
-  validateCaptures as J,
-  lineStartOffsets as K,
-  planSemanticNames as L,
-  MAX_HELPER_DEPTH as M,
-  observedConstantFields as N,
-  recordFieldObservations as O,
-  fieldValueText as P,
-  analyzeCallDeterminism as Q,
-  isStaticValue as R,
-  rec as S,
-  generateCode as T,
-  computeScriptHash as U,
-  literalTextOf as V,
-  libExports as W,
-  isDirectEvalCall as X,
-  evalStringInfo as Y,
-  annotateEvalStrings as Z,
+  resolvePauseBindings as $,
+  hashCandidates as A,
+  generateCodeWithLineOrigins as B,
+  moveNotesToLineEndMapped as C,
+  sha256 as D,
+  replacementOf as E,
+  findFunctionPathsByEntry as F,
+  analyzeFunctionFeatures as G,
+  helperReportFor as H,
+  resolveCalleeIdentity as I,
+  resolveWrappedCall as J,
+  hasConstMemberArgs as K,
+  callArgValues as L,
+  checkArgValues as M,
+  checkArg as N,
+  functionOfBinding as O,
+  MAX_HELPER_DEPTH as P,
+  resolveFunctionName as Q,
+  wrapperInnerCallOf as R,
+  STANDARD_VECTORS as S,
+  isSelfReplacementOf as T,
+  applyPrivateCache as U,
+  cacheShapeRecipe as V,
+  libExports$3 as W,
+  guessByShape as X,
+  standardVectorMatch as Y,
+  pausedFunctionRange as Z,
   _traverse as _,
-  analyzeFunctionFeatures as a,
-  applySemanticNames as a0,
-  addLineNote as a1,
-  detectCryptoConstants as a2,
-  findingNote as a3,
-  hashCandidates as a4,
-  STANDARD_VECTORS as a5,
-  generateCodeWithLineOrigins as a6,
-  moveNotesToLineEndMapped as a7,
-  findCallPathsAt as b,
-  resolveCalleeIdentity as c,
-  resolveWrappedCall as d,
-  hasConstMemberArgs as e,
-  findFunctionPathsByEntry as f,
-  getScriptAst as g,
-  helperReportFor as h,
-  callArgValues as i,
-  checkArgValues as j,
-  checkArg as k,
-  replacementParentProblem as l,
-  functionOfBinding as m,
-  libExports$1 as n,
-  resolveFunctionName as o,
+  analyzeCallDeterminism as a,
+  informative as a0,
+  structuralNamesAt as a1,
+  listEvalDecoderCalls as a2,
+  VM_KIND_TEXT as a3,
+  extractWireFields as a4,
+  requestLabel as a5,
+  matchPauseValues as a6,
+  validateCaptures as a7,
+  lineStartOffsets as a8,
+  planSemanticNames as a9,
+  observedConstantFields as aa,
+  recordFieldObservations as ab,
+  generateCode as b,
+  computeScriptHash as c,
+  getScriptAst as d,
+  replacementParentProblem as e,
+  findCallPathsAt as f,
+  generate$1 as g,
+  literalTextOf as h,
+  isStaticValue as i,
+  libExports as j,
+  isDirectEvalCall as k,
+  libExports$1 as l,
+  evalStringInfo as m,
+  annotateEvalStrings as n,
+  attachEvalAnnotations as o,
   parseCode as p,
-  isSelfReplacementOf as q,
-  replacementOf as r,
-  sha256 as s,
-  applyPrivateCache as t,
-  cacheShapeRecipe as u,
-  traverse as v,
-  wrapperInnerCallOf as w,
-  libExports$3 as x,
-  generate$1 as y,
-  guessByShape as z
+  detectInterpreters as q,
+  rec as r,
+  applySemanticNames as s,
+  traverse as t,
+  fieldValueText as u,
+  addLineNote as v,
+  detectCryptoConstants as w,
+  findingNote as x,
+  interpreterNote as y,
+  handlerNote as z
 };

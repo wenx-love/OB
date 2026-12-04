@@ -1,3 +1,4 @@
+import type { VmTraceRow, ReaderParts } from '../../core/vm-trace-page.js';
 /**
  * CDP 调试器类型定义
  */
@@ -45,6 +46,8 @@ export interface ScriptParsedInfo {
   hash?: string;
   /** CDP scriptParsed 的 length：脚本字符数（不取源码就能判断是不是很短的匿名脚本） */
   length?: number;
+  /** 2026-12-04 路线第 7 项：WebAssembly 表示这是 WASM 模块 */
+  scriptLanguage?: string;
 }
 
 /** Phase 2 — 已发现脚本的完整记录 */
@@ -116,8 +119,30 @@ export interface DebuggerPanelMessage {
     | { kind: 'network-response'; requestId: string; status: number; mimeType: string }
     /** 页面刷新、导航或调试器断开：旧 scriptId 全部失效（reason 以 page 开头表示页面换了文档） */
     | { kind: 'page-reset'; reason: string }
-    | { kind: 'manual-capture'; record: ManualCaptureRecord };
+    | { kind: 'manual-capture'; record: ManualCaptureRecord }
+    /** 2026-12-04 路线第 6 项：虚拟机记录的新记录（成批）、要面板给某个调用点的读法、记录结束 */
+    | { kind: 'vm-trace-rows'; rows: VmTraceRow[] }
+    | { kind: 'vm-trace-need-reader'; key: string; scriptId: string; lineNumber: number; columnNumber: number; label: string }
+    | { kind: 'vm-trace-stopped'; reason: string; total: number; skipped: number }
+    /** 2026-12-04 路线第 7 项：页面编译了一个 WASM 模块（字节是 base64；太大时不给，bytesError 说明） */
+    | { kind: 'wasm-module'; scriptId: string; url: string; length: number; bytecode?: string; bytesError?: string };
 }
+
+/** 2026-12-04 路线第 6 项：虚拟机记录的计划（面板给后台） */
+export interface VmTracePlan {
+  natives: { label: string; expression: string; result: 'compute' | 'step' | 'none' }[];
+  /** 只记录调用方在这些脚本里的调用（空：不限） */
+  scriptIds: string[];
+  /** 按指令地址逐条记录：取指语句处的断点（condition 只比较 pc） */
+  ops: { label: string; scriptId: string; lineNumber: number; columnNumber: number; condition?: string; expr: string }[];
+  /** 2026-12-04 路线第 7 项：记录页面里全部 WASM 实例的导出函数的调用 */
+  wasm?: boolean;
+  maxRows: number;
+  maxMs: number;
+}
+
+/** 调用点读法（面板按源码给出）；给不出时 error */
+export type VmTraceReader = { expr: string; resultExpr: string | null; parts?: ReaderParts } | { error: string };
 
 /** Panel → Background 命令 */
 export type PanelCommand =
@@ -140,6 +165,10 @@ export type PanelCommand =
   /** 2026-12-03 路线第 8 项：一个请求的返回内容（Network.getResponseBody） */
   | { type: 'network-response-body'; tabId: number; requestId: string }
   | { type: 'manual-capture-read-cache'; tabId: number; frameIndex: number; pauseId?: number; fnExpression: string; cacheName: string; arrayName?: string; arrayIndex?: number }
+  /** 2026-12-04 路线第 6 项：开始、停止虚拟机记录；回复某个调用点的读法 */
+  | { type: 'vm-trace-start'; tabId: number; plan: VmTracePlan }
+  | { type: 'vm-trace-stop'; tabId: number }
+  | { type: 'vm-trace-reader'; tabId: number; key: string; reader: VmTraceReader }
   | { type: 'ping' };
 
 /** Background → Panel 命令响应 */

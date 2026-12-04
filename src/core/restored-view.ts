@@ -41,6 +41,7 @@ import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from
 import { applySemanticNames, moveNotesToLineEndMapped, addLineNote, type SemanticPlanItem } from './semantic-names.js';
 import { removeDeadDecoders, implicitGlobalAssignments } from './dead-decoder.js';
 import { detectCryptoConstants, findingNote, hashCandidates, STANDARD_VECTORS } from './crypto-detect.js';
+import { detectInterpreters, interpreterNote, handlerNote, type VmOpKind } from './jsvmp.js';
 import { isDirectEvalCall } from './eval-scope.js';
 import { apiRoleNames, isFixedBinding } from './api-roles.js';
 import { applyReadableNames } from './readable-names.js';
@@ -72,7 +73,8 @@ export type RestoredViewRule =
   | 'constant-fold'
   | 'dead-decoder'
   | 'implicit-global'
-  | 'crypto-algorithm';
+  | 'crypto-algorithm'
+  | 'jsvmp-interpreter';
 
 export interface RestoredViewChange {
   kind: 'runtime' | 'static';
@@ -135,6 +137,31 @@ export interface RestoredView {
    * 把结果（cryptoVectors）交回来重建视图，右栏那一行写明与标准相同还是改过
    */
   hashCandidates: { label: string; algo: string; at: number; fn: { start: number; end: number } | null; expression: string | null }[];
+  /**
+   * 2026-12-04 路线第 6 项：认出的 JSVMP 解释器（原文坐标；pc、opcode、stack 是页面里的原名写法，在取指语句处求值不改状态）。
+   * 面板据此列出虚拟机、在取指语句下按指令地址记录；行号从 0 开始（与 CDP 相同）
+   */
+  interpreters: VmInterpreterView[];
+}
+
+export interface VmInterpreterView {
+  dispatch: 'switch' | 'table' | 'if-tree';
+  confidence: 'high' | 'medium';
+  fnName: string | null;
+  fn: { start: number; end: number } | null;
+  /** 取指语句（原文偏移与 CDP 行列） */
+  fetch: { offset: number; lineNumber: number; columnNumber: number };
+  pc: string;
+  program: string;
+  opcode: string;
+  stack: string | null;
+  stateBase: string | null;
+  programLength: number | null;
+  handlers: { labels: (number | string)[]; kind: VmOpKind; detail: string; operands: number; stateParam: string | null; start: number | null; end: number | null; note: string }[];
+  histogram: Partial<Record<VmOpKind, number>>;
+  evidence: string[];
+  /** 右栏那一行的说明（显示名） */
+  note: string;
 }
 
 /** 面板在页面里用 "abc" 核对名字像标准摘要的函数的结果（at 为原文位置） */
@@ -467,6 +494,10 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     },
   } as any);
 
+  // 3c. 2026-12-04 路线第 6 项：JSVMP 解释器。在改名之前认（运行时写法用页面里的原名），说明在改名之后按显示名写
+  let vmRaw: ReturnType<typeof detectInterpreters> = [];
+  try { vmRaw = detectInterpreters(ast as any); } catch { vmRaw = []; }
+
   // 4. Phase 5：线上请求证据支持的变量改成字段名，声明处注明原名与证据；证据不足的只加注释（见 semantic-names.ts）
   const semanticRenames: RestoredView['semanticRenames'] = [];
   // 语义还原：按加密库的参数约定起名（整份脚本，不需要断点）。线上证据优先；同一个变量上的「按代码结构」推测让位给它
@@ -684,6 +715,45 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     const pos = o.exact ? toLineCol(origLines, o.offset) : { line: 0, column: -1 };
     changes.push({ kind: 'static', rule: 'crypto-algorithm', line: pos.line, column: pos.column, exact: o.exact, original: f.algo + ' · ' + f.part, replaced: text });
   }
+  // 2026-12-04 路线第 6 项：解释器的取指那一行写总的说明，每个处理分支写类别（按代码形状推测）
+  const interpreters: VmInterpreterView[] = [];
+  for (const v of vmRaw) {
+    const fo = typeof v.fetch.start === 'number' ? mapStart(v.fetch.start) : null;
+    if (!fo || !fo.exact) continue;
+    const show = (n: t.Node): string => generate(n as any, { compact: true, comments: false } as any).code;
+    const note = interpreterNote(v, show);
+    // 挂说明的节点：switch / if 的条件（挂在语句上会落到整个块的末尾），其余挂在语句上
+    // 挂在语句上的尾注释会印到下一行：挂在语句里的表达式上（switch / if 挂在条件上，挂在语句上会落到整个块的末尾）
+    const anchorOf = (st: t.Node | null | undefined): t.Node | null => !st ? null
+      : t.isSwitchStatement(st) ? st.discriminant : t.isIfStatement(st) ? st.test
+      : t.isExpressionStatement(st) ? st.expression
+      : t.isVariableDeclaration(st) ? st.declarations[st.declarations.length - 1]
+      : t.isReturnStatement(st) || t.isThrowStatement(st) ? (st.argument ?? st) : st;
+    addLineNote(anchorOf(v.fetch)!, lineNotes, note);
+    const handlers: VmInterpreterView['handlers'] = [];
+    for (const h of v.handlers) {
+      const hn = handlerNote(h, show);
+      const node: any = h.node;
+      const anchor: t.Node | null = t.isSwitchCase(node) ? (node.test ?? anchorOf(node.consequent[0]))
+        : t.isFunction(node) ? (node.params[0] ?? (t.isBlockStatement(node.body) ? anchorOf(node.body.body[0]) : node.body) ?? null)
+        : t.isBlockStatement(node) ? anchorOf(node.body[0]) : anchorOf(node);
+      if (anchor) addLineNote(anchor, lineNotes, hn);
+      const hs = typeof h.start === 'number' ? mapStart(h.start) : null;
+      handlers.push({ labels: h.labels, kind: h.kind, detail: h.detail, operands: h.operands, stateParam: h.stateParam,
+        start: hs && hs.exact ? hs.offset : null, end: hs && hs.exact && typeof h.end === 'number' ? Math.max(hs.offset, mapEnd(h.end)) : null, note: hn });
+    }
+    const pos = toLineCol(origLines, fo.offset);
+    const fs0 = v.fn && typeof v.fn.start === 'number' ? mapStart(v.fn.start) : null;
+    interpreters.push({
+      dispatch: v.dispatch, confidence: v.confidence, fnName: v.fnName,
+      fn: fs0 && fs0.exact && typeof v.fn!.end === 'number' ? { start: fs0.offset, end: Math.max(fs0.offset, mapEnd(v.fn!.end)) } : null,
+      fetch: { offset: fo.offset, lineNumber: pos.line - 1, columnNumber: pos.column },
+      pc: v.pc, program: v.program, opcode: v.opcode, stack: v.stack, stateBase: v.stateBase, programLength: v.programLength,
+      handlers, histogram: v.histogram, evidence: v.evidence, note,
+    });
+    changes.push({ kind: 'static', rule: 'jsvmp-interpreter', line: pos.line, column: pos.column, exact: true, original: v.evidence[0], replaced: note });
+  }
+
   // 名字像标准摘要的函数：交给面板在页面里核对；已经核对过的写明结果（Skill：crypto-patterns.md「Fixed-input validation loop」）
   const hashCands: RestoredView['hashCandidates'] = [];
   for (const c of hashCandidates(ast as any)) {
@@ -763,6 +833,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     cryptoConstants: apiItems.filter((a) => a.constant).map((a) => ({ declStart: a.declStart, original: a.original, name: a.name })),
     fixedBindings,
     hashCandidates: hashCands,
+    interpreters,
   };
 }
 
