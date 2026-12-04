@@ -23,6 +23,19 @@ function muteBreakpointParams(loc, meta) {
   if (meta?.url) return { method: "Debugger.setBreakpointByUrl", params: { url: meta.url, ...at, condition: "false" }, key: "u:" + meta.url + ":" + at.lineNumber + ":" + at.columnNumber };
   return { method: "Debugger.setBreakpoint", params: { location: { scriptId: loc.scriptId, ...at }, condition: "false" }, key: "s:" + loc.scriptId + ":" + at.lineNumber + ":" + at.columnNumber };
 }
+function shouldMuteAnonymous(previousAt, now) {
+  return previousAt !== void 0 && now - previousAt >= 300;
+}
+function stackHasRecursion(callFrames, limit = 64) {
+  const seen = /* @__PURE__ */ new Set();
+  for (const f of (callFrames ?? []).slice(0, limit)) {
+    const fl = f.functionLocation;
+    const key = fl && fl.scriptId ? fl.scriptId + ":" + (fl.lineNumber ?? 0) + ":" + (fl.columnNumber ?? 0) : (f.location?.scriptId ?? "") + "#" + (f.functionName ?? "");
+    if (seen.has(key)) return true;
+    seen.add(key);
+  }
+  return false;
+}
 const attachedTabs = /* @__PURE__ */ new Set();
 const tabStatus = /* @__PURE__ */ new Map();
 const eventListeners = /* @__PURE__ */ new Set();
@@ -41,17 +54,31 @@ function rejectPending(tabId, reason) {
 let hooks = {};
 const skipDebuggerOff = /* @__PURE__ */ new Set();
 const scriptMeta = /* @__PURE__ */ new Map();
+const childMeta = /* @__PURE__ */ new Map();
+const tk = (tabId, sid) => tabId + "|" + sid;
+function metaOf(tabId, sid, scriptId) {
+  return sid ? childMeta.get(tk(tabId, sid))?.get(scriptId) : scriptMeta.get(tabId)?.get(scriptId);
+}
 const mutedDebugger = /* @__PURE__ */ new Map();
+const anonByHash = /* @__PURE__ */ new Map();
+const debuggerAt = /* @__PURE__ */ new Set();
+const childSessions = /* @__PURE__ */ new Map();
 const pausedSourceCache = /* @__PURE__ */ new Map();
-async function pausedSource(tabId, scriptId) {
-  let m = pausedSourceCache.get(tabId);
+async function pausedSource(tabId, sid, scriptId) {
+  const k = tk(tabId, sid);
+  let m = pausedSourceCache.get(k);
   const hit = m?.get(scriptId);
   if (hit !== void 0) return hit;
-  const src = await getScriptSource(tabId, scriptId);
+  let src = "";
+  try {
+    src = String((await sendCommand(tabId, "Debugger.getScriptSource", { scriptId }, SEND_TIMEOUT_MS, sid))?.scriptSource ?? "");
+  } catch {
+    src = "";
+  }
   if (!src) return src;
   if (!m) {
     m = /* @__PURE__ */ new Map();
-    pausedSourceCache.set(tabId, m);
+    pausedSourceCache.set(k, m);
   }
   m.set(scriptId, src);
   if (m.size > 8) m.delete(m.keys().next().value);
@@ -59,82 +86,205 @@ async function pausedSource(tabId, scriptId) {
 }
 const anonDebuggerTimes = /* @__PURE__ */ new Map();
 const stormNotified = /* @__PURE__ */ new Set();
+const anonNotified = /* @__PURE__ */ new Set();
 const STORM_COUNT = 10;
 const STORM_WINDOW_MS = 3e3;
+const MUTED_STORM_PER_SEC = 20;
 const skippedDebugger = /* @__PURE__ */ new Map();
 const resumeSeq = /* @__PURE__ */ new Map();
 const swallowResumed = /* @__PURE__ */ new Map();
 function setSkipDebuggerStatements(tabId, enabled) {
   if (enabled) {
     skipDebuggerOff.delete(tabId);
+    for (const sid of childSessions.get(tabId)?.keys() ?? []) {
+      void sendCommand(tabId, "Debugger.enable", {}, SEND_TIMEOUT_MS, sid).then(() => sendCommand(tabId, "Debugger.setBlackboxPatterns", { patterns: [], skipAnonymous: true }, SEND_TIMEOUT_MS, sid)).catch(() => void 0);
+    }
     return;
   }
   skipDebuggerOff.add(tabId);
   const m = mutedDebugger.get(tabId);
   mutedDebugger.delete(tabId);
-  if (m && attachedTabs.has(tabId)) for (const id of m.values()) void sendCommand(tabId, "Debugger.removeBreakpoint", { breakpointId: id }).catch(() => void 0);
+  if (m && attachedTabs.has(tabId)) {
+    for (const b of m.values()) if (b.id) void sendCommand(tabId, "Debugger.removeBreakpoint", { breakpointId: b.id }, SEND_TIMEOUT_MS, b.sid).catch(() => void 0);
+  }
+  for (const [k, st] of anonByHash) if (k.startsWith(tabId + "|")) delete st.mute;
 }
 function clearDebuggerSkipState(tabId, keepMutes) {
   scriptMeta.delete(tabId);
-  pausedSourceCache.delete(tabId);
-  if (!keepMutes) mutedDebugger.delete(tabId);
+  for (const k of [...childMeta.keys()]) if (k.startsWith(tabId + "|")) childMeta.delete(k);
+  for (const k of [...pausedSourceCache.keys()]) if (k.startsWith(tabId + "|")) pausedSourceCache.delete(k);
+  childSessions.delete(tabId);
+  if (!keepMutes) {
+    mutedDebugger.delete(tabId);
+    for (const k of [...anonByHash.keys()]) if (k.startsWith(tabId + "|")) anonByHash.delete(k);
+  } else {
+    const m = mutedDebugger.get(tabId);
+    if (m) {
+      for (const [k, b] of [...m]) if (b.sid) m.delete(k);
+    }
+    for (const [k, st] of anonByHash) if (k.startsWith(tabId + "|")) {
+      st.last = void 0;
+      st.parsed = [];
+      if (k.slice(String(tabId).length + 1).split("|")[0] !== "") anonByHash.delete(k);
+    }
+  }
   skippedDebugger.delete(tabId);
   swallowResumed.delete(tabId);
   anonDebuggerTimes.delete(tabId);
   stormNotified.delete(tabId);
+  anonNotified.delete(tabId);
 }
-async function skipIfDebuggerStatement(tabId, params) {
+function guardMutedStorm(tabId, sid, hash) {
+  if (!hash) return;
+  const st = anonByHash.get(tk(tabId, sid) + "|" + hash);
+  if (!st || !st.mute) return;
+  const now = Date.now();
+  st.parsed = st.parsed.filter((x) => now - x < 1e3);
+  st.parsed.push(now);
+  if (st.parsed.length <= MUTED_STORM_PER_SEC) return;
+  const mute = st.mute;
+  delete st.mute;
+  st.storm = true;
+  mutedDebugger.get(tabId)?.delete(mute.key);
+  void sendCommand(tabId, "Debugger.removeBreakpoint", { breakpointId: mute.id }, SEND_TIMEOUT_MS, sid).catch(() => void 0);
+  log(tabId, "warn", "同样内容的匿名 debugger 脚本 1 秒内新建了 " + st.parsed.length + " 段（递归或死循环）：撤掉按内容设的「不再暂停」（静音的 debugger 每次都要算断点条件，递归里会把页面拖死），改为停下就继续");
+}
+async function skipIfDebuggerStatement(tabId, sid, params) {
   const top = params?.callFrames?.[0];
   const loc = top?.location;
   if (!loc || !loc.scriptId) return false;
   const seq = resumeSeq.get(tabId) ?? 0;
-  const meta = scriptMeta.get(tabId)?.get(loc.scriptId);
-  let source = "";
-  try {
-    source = await pausedSource(tabId, loc.scriptId);
-  } catch {
-    return false;
-  }
-  if (!isDebuggerStatementAt(source, loc.lineNumber ?? 0, loc.columnNumber ?? 0, meta?.startLine ?? 0, meta?.startColumn ?? 0)) return false;
-  if ((resumeSeq.get(tabId) ?? 0) !== seq) return true;
-  const anonymous = !meta?.url;
-  if (anonymous) {
-    const now = Date.now();
-    const times = (anonDebuggerTimes.get(tabId) ?? []).filter((x) => now - x < STORM_WINDOW_MS);
-    times.push(now);
-    anonDebuggerTimes.set(tabId, times);
-    if (times.length >= STORM_COUNT && !stormNotified.has(tabId)) {
-      stormNotified.add(tabId);
-      emit(tabId, { type: "debugger-event", event: { kind: "antidebug-storm", count: times.length, seconds: STORM_WINDOW_MS / 1e3 } });
+  const meta = metaOf(tabId, sid, loc.scriptId);
+  const vkey = meta?.hash ? meta.hash + ":" + (loc.lineNumber ?? 0) + ":" + (loc.columnNumber ?? 0) : "";
+  if (!vkey || !debuggerAt.has(vkey)) {
+    let source = "";
+    try {
+      source = await pausedSource(tabId, sid, loc.scriptId);
+    } catch {
+      return false;
     }
+    if (!isDebuggerStatementAt(source, loc.lineNumber ?? 0, loc.columnNumber ?? 0, meta?.startLine ?? 0, meta?.startColumn ?? 0)) return false;
+    if (vkey) debuggerAt.add(vkey);
   }
-  const mute = muteBreakpointParams({ scriptId: loc.scriptId, lineNumber: loc.lineNumber ?? 0, columnNumber: loc.columnNumber ?? 0 }, meta);
+  if (!sid && (resumeSeq.get(tabId) ?? 0) !== seq) return true;
+  const anonymous = !meta?.url;
+  const where = sid ? "（" + (childSessions.get(tabId)?.get(sid)?.type ?? "子目标") + "）" : "";
   let muted = mutedDebugger.get(tabId);
   if (!muted) {
     muted = /* @__PURE__ */ new Map();
     mutedDebugger.set(tabId, muted);
   }
-  if (!anonymous && !muted.has(mute.key)) {
-    muted.set(mute.key, "");
-    try {
-      const r = await sendCommand(tabId, mute.method, mute.params);
-      if (r && r.breakpointId) muted.set(mute.key, r.breakpointId);
-    } catch (err) {
-      log(tabId, "warn", "给 debugger 语句设「这里不再暂停」失败：" + (err?.message ?? err));
+  if (anonymous) {
+    const now = Date.now();
+    const times = (anonDebuggerTimes.get(tabId) ?? []).filter((x) => now - x < STORM_WINDOW_MS);
+    times.push(now);
+    anonDebuggerTimes.set(tabId, times);
+    if (!anonNotified.has(tabId)) {
+      anonNotified.add(tabId);
+      emit(tabId, { type: "debugger-event", event: { kind: "antidebug-anonymous" } });
+    }
+    if (times.length >= STORM_COUNT && !stormNotified.has(tabId)) {
+      stormNotified.add(tabId);
+      emit(tabId, { type: "debugger-event", event: { kind: "antidebug-storm", count: times.length, seconds: STORM_WINDOW_MS / 1e3 } });
+    }
+    if (meta?.hash) {
+      const ak = tk(tabId, sid) + "|" + meta.hash;
+      const st = anonByHash.get(ak) ?? { storm: false, parsed: [] };
+      if (st.last !== void 0 && now - st.last < 300 || stackHasRecursion(params?.callFrames)) st.storm = true;
+      const doMute = !st.storm && !st.mute && shouldMuteAnonymous(st.last, now);
+      st.last = now;
+      anonByHash.set(ak, st);
+      if (doMute) {
+        const mute = muteBreakpointParams({ scriptId: loc.scriptId, lineNumber: loc.lineNumber ?? 0, columnNumber: loc.columnNumber ?? 0 }, meta);
+        try {
+          const r = await sendCommand(tabId, mute.method, mute.params, SEND_TIMEOUT_MS, sid);
+          if (r && r.breakpointId) {
+            st.mute = { key: mute.key, id: r.breakpointId };
+            muted.set(mute.key, { id: r.breakpointId, sid });
+            log(tabId, "info", "同样内容的匿名 debugger" + where + "隔一会儿又出现（定时器反调试），已按内容设为以后不再暂停");
+          }
+        } catch (err) {
+          log(tabId, "warn", "给匿名 debugger 设「这里不再暂停」失败：" + (err?.message ?? err));
+        }
+      }
+    }
+  } else {
+    const mute = muteBreakpointParams({ scriptId: loc.scriptId, lineNumber: loc.lineNumber ?? 0, columnNumber: loc.columnNumber ?? 0 }, meta);
+    if (!muted.has(mute.key)) {
+      muted.set(mute.key, { id: "", sid });
+      try {
+        const r = await sendCommand(tabId, mute.method, mute.params, SEND_TIMEOUT_MS, sid);
+        if (r && r.breakpointId) muted.set(mute.key, { id: r.breakpointId, sid });
+      } catch (err) {
+        log(tabId, "warn", "给 debugger 语句设「这里不再暂停」失败：" + (err?.message ?? err));
+      }
     }
   }
   const n = (skippedDebugger.get(tabId) ?? 0) + 1;
   skippedDebugger.set(tabId, n);
   if (n === 1 || n % 100 === 0) {
-    log(tabId, "info", anonymous ? `已跳过页面里的 debugger 语句 ${n} 次（反调试；Function/eval 生成的匿名脚本 第 ${(loc.lineNumber ?? 0) + 1} 行，直接继续运行）；设置里可关` : `已跳过页面里的 debugger 语句 ${n} 次（反调试；${meta?.url} 第 ${(loc.lineNumber ?? 0) + 1} 行）。这个位置以后不再暂停；设置里可关`);
+    log(tabId, "info", anonymous ? `已跳过页面里的 debugger 语句 ${n} 次${where}（反调试；Function/eval 生成的匿名脚本 第 ${(loc.lineNumber ?? 0) + 1} 行，直接继续运行）；设置里可关` : `已跳过页面里的 debugger 语句 ${n} 次${where}（反调试；${meta?.url} 第 ${(loc.lineNumber ?? 0) + 1} 行）。这个位置以后不再暂停；设置里可关`);
   }
-  swallowResumed.set(tabId, (swallowResumed.get(tabId) ?? 0) + 1);
+  if (!sid) swallowResumed.set(tabId, (swallowResumed.get(tabId) ?? 0) + 1);
   try {
-    await sendCommand(tabId, "Debugger.resume", {});
+    await sendCommand(tabId, "Debugger.resume", {}, SEND_TIMEOUT_MS, sid);
   } catch {
-    swallowResumed.set(tabId, Math.max(0, (swallowResumed.get(tabId) ?? 1) - 1));
+    if (!sid) swallowResumed.set(tabId, Math.max(0, (swallowResumed.get(tabId) ?? 1) - 1));
   }
   return true;
+}
+function handleAttachedChild(tabId, params) {
+  const sid = String(params?.sessionId ?? "");
+  const info = params?.targetInfo ?? {};
+  if (!sid) return;
+  let m = childSessions.get(tabId);
+  if (!m) {
+    m = /* @__PURE__ */ new Map();
+    childSessions.set(tabId, m);
+  }
+  m.set(sid, { type: String(info.type ?? ""), url: String(info.url ?? "") });
+  const send = (method, p = {}) => sendCommand(tabId, method, p, SEND_TIMEOUT_MS, sid);
+  void (async () => {
+    try {
+      if (!skipDebuggerOff.has(tabId)) {
+        await send("Debugger.enable");
+        await send("Debugger.setBlackboxPatterns", { patterns: [], skipAnonymous: true }).catch(() => void 0);
+      }
+      await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }).catch(() => void 0);
+    } catch {
+    } finally {
+      if (params?.waitingForDebugger) await send("Runtime.runIfWaitingForDebugger").catch(() => void 0);
+    }
+  })();
+}
+function handleChildEvent(tabId, sid, method, params) {
+  if (method === "Debugger.scriptParsed") {
+    let m = childMeta.get(tk(tabId, sid));
+    if (!m) {
+      m = /* @__PURE__ */ new Map();
+      childMeta.set(tk(tabId, sid), m);
+    }
+    m.set(String(params.scriptId), { ...params.hash ? { hash: String(params.hash) } : {}, url: params.url || "", startLine: params.startLine || 0, startColumn: params.startColumn || 0 });
+    guardMutedStorm(tabId, sid, params.hash);
+  } else if (method === "Debugger.paused") {
+    const p = params;
+    if (!skipDebuggerOff.has(tabId) && p?.reason === "other" && !(Array.isArray(p.hitBreakpoints) && p.hitBreakpoints.length)) void skipIfDebuggerStatement(tabId, sid, p).catch(() => false);
+  } else if (method === "Target.attachedToTarget") {
+    handleAttachedChild(tabId, params);
+  } else if (method === "Target.detachedFromTarget") {
+    forgetChild(tabId, String(params?.sessionId ?? ""));
+  }
+}
+function forgetChild(tabId, sid) {
+  if (!sid) return;
+  childSessions.get(tabId)?.delete(sid);
+  childMeta.delete(tk(tabId, sid));
+  pausedSourceCache.delete(tk(tabId, sid));
+  for (const k of [...anonByHash.keys()]) if (k.startsWith(tk(tabId, sid) + "|")) anonByHash.delete(k);
+  const m = mutedDebugger.get(tabId);
+  if (m) {
+    for (const [k, b] of [...m]) if (b.sid === sid) m.delete(k);
+  }
 }
 function deliverPaused(tabId, params) {
   if (hooks.onPaused && hooks.onPaused(tabId, params)) return;
@@ -153,11 +303,24 @@ function pageResetEvent(tabId) {
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const tabId = source.tabId;
   if (tabId === void 0 || !attachedTabs.has(tabId)) return;
+  const sid = source.sessionId;
+  if (sid) {
+    handleChildEvent(tabId, sid, method, params);
+    return;
+  }
+  if (method === "Target.attachedToTarget") {
+    handleAttachedChild(tabId, params);
+    return;
+  }
+  if (method === "Target.detachedFromTarget") {
+    forgetChild(tabId, String(params?.sessionId ?? ""));
+    return;
+  }
   if (method === "Debugger.paused") {
     if (params?.reason === "instrumentation") return;
     const p = params;
     if (!skipDebuggerOff.has(tabId) && p?.reason === "other" && !(Array.isArray(p.hitBreakpoints) && p.hitBreakpoints.length)) {
-      void skipIfDebuggerStatement(tabId, p).then(
+      void skipIfDebuggerStatement(tabId, "", p).then(
         (skipped) => {
           if (!skipped && attachedTabs.has(tabId)) deliverPaused(tabId, p);
         },
@@ -236,6 +399,7 @@ async function attach(tabId) {
     await sendCommand(tabId, "Runtime.enable", {});
     await sendCommand(tabId, "Debugger.setAsyncCallStackDepth", { maxDepth: 16 }).catch(() => void 0);
     await sendCommand(tabId, "Network.enable", { maxPostDataSize: 65536 }).catch(() => void 0);
+    await sendCommand(tabId, "Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }).catch(() => void 0);
     tabStatus.set(tabId, "connected");
     emit(tabId, { type: "debugger-event", event: { kind: "status-changed", status: "connected" } });
     log(tabId, "info", "已连接");
@@ -275,7 +439,7 @@ async function detach(tabId) {
 function getStatus(tabId) {
   return tabStatus.get(tabId) || "disconnected";
 }
-async function sendCommand(tabId, method, params, timeoutMs = SEND_TIMEOUT_MS) {
+async function sendCommand(tabId, method, params, timeoutMs = SEND_TIMEOUT_MS, sessionId) {
   return new Promise((resolve, reject) => {
     if (!attachedTabs.has(tabId)) {
       reject(new Error("调试器未连接"));
@@ -292,7 +456,7 @@ async function sendCommand(tabId, method, params, timeoutMs = SEND_TIMEOUT_MS) {
       }, timeoutMs)
     };
     owner.add(entry);
-    chrome.debugger.sendCommand({ tabId }, method, params || {}, (result) => {
+    chrome.debugger.sendCommand(sessionId ? { tabId, sessionId } : { tabId }, method, params || {}, (result) => {
       const lastError = chrome.runtime.lastError;
       clearTimeout(entry.timer);
       if (!owner.delete(entry)) return;
@@ -399,6 +563,7 @@ function handleScriptParsed(tabId, params) {
     scriptMeta.set(tabId, metas);
   }
   metas.set(String(params.scriptId), { ...params.hash ? { hash: String(params.hash) } : {}, url: params.url || "", startLine: params.startLine || 0, startColumn: params.startColumn || 0 });
+  guardMutedStorm(tabId, "", params.hash);
   const info = {
     scriptId: params.scriptId,
     url: params.url || "",

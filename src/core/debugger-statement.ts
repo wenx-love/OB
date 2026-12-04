@@ -44,3 +44,47 @@ export function muteBreakpointParams(
   if (meta?.url) return { method: 'Debugger.setBreakpointByUrl', params: { url: meta.url, ...at, condition: 'false' }, key: 'u:' + meta.url + ':' + at.lineNumber + ':' + at.columnNumber };
   return { method: 'Debugger.setBreakpoint', params: { location: { scriptId: loc.scriptId, ...at }, condition: 'false' }, key: 's:' + loc.scriptId + ':' + at.lineNumber + ':' + at.columnNumber };
 }
+
+// ── 2026-12-04 用户：「这个网站有无限debugger插件过不了……需要过所有的debugger」（mashangpa 第 8 题） ──
+// 实测（scripts/p47-antidebug-cost-probe.ts、scripts/p47-mashangpa-live.ts、scripts/p47-antidebug-check.ts）：
+//   - mashangpa：setInterval 每秒 Function(arguments[0]+"bugger")() 生成一段匿名脚本 (function anonymous(\n) {\ndebugger\n})，
+//     插件原来每次都停一下再继续：页面能跑，但每秒都真停一次（DevTools 每秒闪一下、跳到新的 VM 脚本）。
+//   - jianyu360：obfuscator.io 的 debugProtection 在递归的每一层生成同样内容的匿名脚本。按内容哈希静音后 V8 要在每一段新脚本里设断点，
+//     页面卡死，插件发的 Debugger.pause 都等不到；只继续则每层停一次，页面也走不动。只有 DevTools 也忽略匿名脚本（两个会话都忽略）才行。
+//   - 同样的文字两种用法都有，所以不能连接时就按已知文字预先静音（试过：mashangpa 一次也不停，jianyu 卡死）。
+// 做法（src/extension/debugger/cdp-client.ts）：
+//   1. 匿名脚本里的 debugger 第一次照常停一下、继续，并提示 DevTools 的忽略设置；同一内容隔一会儿（≥ 300 毫秒）又停、调用栈里没有递归，
+//      说明是定时器那种，按内容哈希设「不再暂停」；紧挨着反复停、或调用栈里有递归的，这个内容以后都不静音，只继续。
+//   2. 已静音的内容 1 秒内又新建超过 20 段（后来进了递归），撤掉静音。
+//   3. 同一内容、同一位置确认过是 debugger 的，下次不再取源码。
+//   4. worker、跨站 iframe 自动连上（Target.setAutoAttach），它们里面的 debugger 按同样的规则跳过。
+
+/**
+ * 匿名脚本里的 debugger 要不要按内容哈希设「不再暂停」：同一内容上一次停下距今至少 300 毫秒（定时器那种）才设；
+ * 第一次、紧挨着反复停（死循环、递归里每一层都生成）都只继续
+ */
+export function shouldMuteAnonymous(previousAt: number | undefined, now: number): boolean {
+  return previousAt !== undefined && now - previousAt >= 300;
+}
+
+/**
+ * 暂停时的调用栈里是不是有递归：同一个函数（按函数的起始位置）出现两次以上。
+ * 2026-12-04：jianyu360 的 obfuscator.io debugProtection 在递归的每一层生成同样内容的匿名 debugger 脚本；按内容静音以后
+ * V8 要在每一段新脚本里设断点，页面卡死，连插件发的 Debugger.pause 都等不到（scripts/p47-antidebug-cost-probe.ts DIAG）。
+ * 所以出现在递归里的匿名 debugger 不静音（不看两次暂停隔多久：插件忙时间隔也可能超过 300 毫秒）
+ */
+export function stackHasRecursion(
+  callFrames: { functionLocation?: { scriptId?: string; lineNumber?: number; columnNumber?: number }; location?: { scriptId?: string }; functionName?: string }[] | undefined,
+  limit = 64,
+): boolean {
+  const seen = new Set<string>();
+  for (const f of (callFrames ?? []).slice(0, limit)) {
+    const fl = f.functionLocation;
+    const key = fl && fl.scriptId
+      ? fl.scriptId + ':' + (fl.lineNumber ?? 0) + ':' + (fl.columnNumber ?? 0)
+      : (f.location?.scriptId ?? '') + '#' + (f.functionName ?? '');
+    if (seen.has(key)) return true;
+    seen.add(key);
+  }
+  return false;
+}

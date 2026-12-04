@@ -55,9 +55,10 @@
         <button id='btn-toolbar-collapse' class='toolbar-collapse' title='收起工具栏' aria-label='收起工具栏'>︿</button>
       </header>
       <div id='antidebug-banner' class='antidebug-banner' hidden>
-        <b>页面在反复生成 debugger（反调试）</b>：每一次都会让 DevTools 停一下，页面几乎走不动，你的断点也等不到。
-        请在 DevTools 设置（F1）→ <b>忽略列表</b> → 勾选 <b>「来自 eval 或控制台的匿名脚本」</b>（Anonymous scripts from eval or console），然后刷新页面。
-        插件这边已经忽略匿名脚本；两边都忽略后这些 debugger 不再暂停，页面照常运行，你下的断点照常自动解码。
+        <b>页面在用 Function / eval 生成的匿名脚本执行 debugger（反调试）</b>：插件会自动跳过——停一下立刻继续，定时出现的按内容设为以后不再暂停。
+        但递归生成的（obfuscator.io 的 debugProtection）每一层都会让 DevTools 停一下，页面很慢，你的断点也难等到。
+        彻底解决：DevTools 设置（F1）→ <b>忽略列表</b> → 勾选 <b>「来自 eval 或控制台的匿名脚本」</b>（Anonymous scripts from eval or console），只需勾一次，然后刷新页面。
+        插件这边已经忽略匿名脚本；两边都忽略后这些 debugger 一次也不停，页面照常运行，你下的断点照常自动解码。
         <button id='antidebug-banner-close' class='btn btn-ghost' title='关闭提示'>知道了</button>
       </div>
       <!-- 工具栏收起后：顶端中间露出一小截箭头，鼠标靠近时滑下来，点击展开 -->

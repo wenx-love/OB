@@ -1235,7 +1235,9 @@ function observedFieldsFor(url: string): ObservedField[] {
   return acc ? observedConstantFields(acc) : [];
 }
 
-document.getElementById('antidebug-banner-close')?.addEventListener('click', () => { const b = document.getElementById('antidebug-banner'); if (b) b.hidden = true; });
+/** 用户关掉过反调试提示：这个面板里不再自动弹出 */
+let antidebugBannerClosed = false;
+document.getElementById('antidebug-banner-close')?.addEventListener('click', () => { const b = document.getElementById('antidebug-banner'); if (b) b.hidden = true; antidebugBannerClosed = true; });
 
 /** 2026-12-01 设置「自动跳过页面里的 debugger 语句」（无限 debugger；默认打开）：连接时、切换时告诉后台 */
 const SKIP_DEBUGGER_KEY = 'ob_recover_skip_debugger';
@@ -3903,6 +3905,14 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
 
     case 'log': {
       rtLog(ev.level, ev.message);
+      break;
+    }
+
+    case 'antidebug-anonymous': {
+      // 2026-12-04（mashangpa 第 8 题）：第一次就提示，不等到风暴（定时器每秒一次的达不到风暴的门槛，但 DevTools 每秒都会停一下）
+      rtLog('warn', '页面在用 Function / eval 生成的匿名脚本执行 debugger（反调试）。插件每次停一下立刻继续，定时出现的会按内容设为不再暂停；要完全不停，请在 DevTools 设置 → 忽略列表 → 勾选「来自 eval 或控制台的匿名脚本」');
+      const banner = document.getElementById('antidebug-banner');
+      if (banner && !antidebugBannerClosed) banner.hidden = false;
       break;
     }
 

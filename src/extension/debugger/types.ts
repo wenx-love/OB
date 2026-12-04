@@ -111,6 +111,8 @@ export interface DebuggerPanelMessage {
     | { kind: 'log'; level: 'info' | 'warn' | 'error'; message: string }
     /** 2026-12-01：页面在短时间内反复执行匿名脚本（Function/eval 生成）里的 debugger（反调试风暴），提示用户在 DevTools 里忽略匿名脚本 */
     | { kind: 'antidebug-storm'; count: number; seconds: number }
+    /** 2026-12-04：页面第一次在匿名脚本（Function、eval 生成）里执行 debugger。插件停一下就继续，只有 DevTools 也忽略匿名脚本才完全不停 */
+    | { kind: 'antidebug-anonymous' }
     | { kind: 'script-source'; scriptId: string; source: string | null; error?: string }
     | { kind: 'script-discovered'; script: DiscoveredScript }
     /** 2026-12-02 路线第 1 项：页面脚本发出的请求（XHR、fetch、JSONP、打点等）与发出时的调用栈（不含请求体） */

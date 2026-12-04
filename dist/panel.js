@@ -8858,9 +8858,11 @@ function observedFieldsFor(url) {
   const acc = fieldObsByUrl.get(url);
   return acc ? observedConstantFields(acc) : [];
 }
+let antidebugBannerClosed = false;
 document.getElementById("antidebug-banner-close")?.addEventListener("click", () => {
   const b = document.getElementById("antidebug-banner");
   if (b) b.hidden = true;
+  antidebugBannerClosed = true;
 });
 const SKIP_DEBUGGER_KEY = "ob_recover_skip_debugger";
 const skipDebuggerBox = document.getElementById("opt-skip-debugger");
@@ -11464,6 +11466,12 @@ function handleDebuggerEvent(msg) {
     }
     case "log": {
       rtLog(ev.level, ev.message);
+      break;
+    }
+    case "antidebug-anonymous": {
+      rtLog("warn", "页面在用 Function / eval 生成的匿名脚本执行 debugger（反调试）。插件每次停一下立刻继续，定时出现的会按内容设为不再暂停；要完全不停，请在 DevTools 设置 → 忽略列表 → 勾选「来自 eval 或控制台的匿名脚本」");
+      const banner = document.getElementById("antidebug-banner");
+      if (banner && !antidebugBannerClosed) banner.hidden = false;
       break;
     }
     case "antidebug-storm": {
