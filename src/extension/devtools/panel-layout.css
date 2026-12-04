@@ -455,7 +455,8 @@ span.obj-rows { display: inline-block; vertical-align: top; }
 .sel-eval-actions { display: flex; gap: 6px; margin-top: 5px; user-select: none; }
 /* 跳到定义：目标行闪一下 */
 tr.code-row.jump-line td.line-code { background: rgba(59, 130, 246, 0.16); transition: background 0.6s; }
-.man-back { margin-bottom: 6px; }
+/* 2026-12-04 用户：「回到断点」放在底部标签栏右边、展开收起按钮前面 */
+.dock-tabs .man-back { flex: none; align-self: center; margin-right: 6px; white-space: nowrap; }
 
 /* 2026-12-04 路线第 6 项：虚拟机页 */
 #vm-pane { display: flex; flex-direction: column; min-height: 0; }

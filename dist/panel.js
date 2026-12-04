@@ -9932,7 +9932,7 @@ function renderSelTip() {
       const go = document.createElement("button");
       go.className = "btn btn-sm";
       go.textContent = "跳到定义";
-      go.title = "在两栏里定位到这个函数的定义；点下方「手动断点」回到断点位置";
+      go.title = "在两栏里定位到这个函数的定义；点下方标签栏右边的「回到断点」回到断点位置";
       const fromRight = !!selEval && selEval.key.startsWith("R|");
       go.addEventListener("click", () => {
         hideSelTip();
@@ -10107,7 +10107,7 @@ manBack.hidden = true;
 manBack.addEventListener("click", () => {
   backToPause();
 });
-document.querySelector("#man-section .man-body")?.prepend(manBack);
+document.getElementById("btn-dock-toggle")?.before(manBack);
 function updateBackToPause() {
   manBack.hidden = !pauseMark;
 }

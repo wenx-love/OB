@@ -2052,7 +2052,7 @@ function renderSelTip(): void {
       const go = document.createElement('button');
       go.className = 'btn btn-sm';
       go.textContent = '跳到定义';
-      go.title = '在两栏里定位到这个函数的定义；点下方「手动断点」回到断点位置';
+      go.title = '在两栏里定位到这个函数的定义；点下方标签栏右边的「回到断点」回到断点位置';
       // 2026-12-02 用户（qccqcc）：在还原后代码里点跳到定义，却跳到了原始代码那栏。在哪一栏选的就在哪一栏显示定义
       const fromRight = !!selEval && selEval.key.startsWith('R|');
       go.addEventListener('click', () => { hideSelTip(); void jumpToFunction(fn, fromRight).then((why) => { if (why) rtLog('info', '跳到定义：' + why); }); });
@@ -2210,15 +2210,17 @@ function backToPause(): boolean {
   else applyPauseMark(sc, true);
   return true;
 }
-// 点下方的「手动断点」标签：断点暂停着就回到断点位置；手动断点页里也有一个「回到断点」
+// 点下方的「手动断点」标签：断点暂停着就回到断点位置
 document.querySelector(".dock-tab[data-pane='manual']")?.addEventListener('click', () => { backToPause(); });
+// 2026-12-04 用户：「把回到断点这个按钮写在这里」（截图：底部标签栏右边）。原来在手动断点页的内容顶上，
+// 只有切到那一页才看得到；放到标签栏右边、展开收起按钮前面，哪一页都能点，面板收起时也在
 const manBack = document.createElement('button');
 manBack.className = 'btn btn-sm man-back';
 manBack.textContent = '⏸ 回到断点';
 manBack.title = '两栏回到断点所在的行';
 manBack.hidden = true;
 manBack.addEventListener('click', () => { backToPause(); });
-document.querySelector('#man-section .man-body')?.prepend(manBack);
+document.getElementById('btn-dock-toggle')?.before(manBack);
 function updateBackToPause(): void { manBack.hidden = !pauseMark; }
 
 // ── 2026-12-02 路线第 1 项（docs/ROADMAP.md）：从请求反查到代码 ──
