@@ -7369,6 +7369,51 @@ function mapRange(pairs, dir, s, e, toText, extendAt) {
   end = closeBrackets(toText, first, end);
   return { start: first, end, exact };
 }
+function namesIn(n) {
+  const out = [];
+  for (let x = n; x; ) {
+    if (libExports.isIdentifier(x)) {
+      out.push(x.name);
+      break;
+    }
+    if (libExports.isMemberExpression(x) || libExports.isOptionalMemberExpression(x)) {
+      const k = keyOf(x.property, x.computed);
+      if (k) out.push(k);
+      x = x.object;
+      continue;
+    }
+    if (libExports.isCallExpression(x) && libExports.isMemberExpression(x.callee)) {
+      x = x.callee;
+      continue;
+    }
+    break;
+  }
+  return out;
+}
+const HEADERISH = /header/i;
+const isHeaderish = (n) => namesIn(n).some((s) => HEADERISH.test(s));
+function writesHeader(kind, p) {
+  const n = p.node;
+  if (kind === "header") return true;
+  if (kind === "assign") return isHeaderish(n.left.object);
+  if (kind === "append") return isHeaderish(n.callee.object);
+  if (kind !== "object-key") return false;
+  const obj = p.parentPath;
+  const host = obj?.parentPath;
+  if (!obj || !host) return false;
+  const h = host.node;
+  if (host.isObjectProperty() && h.value === obj.node) {
+    const k = keyOf(h.key, h.computed);
+    return !!k && HEADERISH.test(k);
+  }
+  if (host.isAssignmentExpression() && h.right === obj.node) return isHeaderish(h.left);
+  if (host.isVariableDeclarator() && h.init === obj.node) return libExports.isIdentifier(h.id) && HEADERISH.test(h.id.name);
+  if ((host.isNewExpression() || host.isCallExpression()) && h.arguments.includes(obj.node)) {
+    if (namesIn(h.callee).join(".") === "assign.Object") return isHeaderish(h.arguments[0]);
+    return isHeaderish(h.callee);
+  }
+  return false;
+}
 function conditionalArms(p) {
   const out = [];
   for (let q = p; q && q.parentPath && !q.isFunction(); q = q.parentPath) {
@@ -7430,7 +7475,8 @@ function findFieldWriters(ast, code, field, ignoreCase = false, cookie = false) 
       line: node.loc?.start.line ?? 0,
       text: lineText(node.start),
       fn: f && f.node.start != null && f.node.end != null ? { start: f.node.start, end: f.node.end, name: fnName(f) } : null,
-      conds: conditionalArms(p)
+      conds: conditionalArms(p),
+      ...ignoreCase && !cookie ? { toHeader: writesHeader(kind, p) } : {}
     });
   };
   if (cookie) {
@@ -7490,9 +7536,36 @@ function findFieldWriters(ast, code, field, ignoreCase = false, cookie = false) 
       if (p.node.quasis.some((q) => inQuery.test(q.value.cooked ?? q.value.raw))) add("query-string", p.node, p);
     }
   });
+  if (ignoreCase && out.some((w) => w.toHeader)) return out.filter((w) => w.toHeader).sort((a, b) => a.start - b.start);
   return out.sort((a, b) => a.start - b.start);
 }
-const ROLE_ORDER = { last: 0, "on-stack": 1, branch: 2, "called-before": 3, "after-call": 4, elsewhere: 5 };
+const ROLE_ORDER = { last: 0, "on-stack": 1, branch: 2, "called-before": 3, callback: 4, "after-call": 5, elsewhere: 6 };
+function calleeText(n) {
+  const parts = [];
+  let x = n;
+  for (let i = 0; x && i < 4; i++) {
+    if (libExports.isIdentifier(x)) {
+      parts.unshift(x.name);
+      x = null;
+      break;
+    }
+    if (libExports.isThisExpression(x)) {
+      parts.unshift("this");
+      x = null;
+      break;
+    }
+    if (libExports.isMemberExpression(x) || libExports.isOptionalMemberExpression(x)) {
+      const k = keyOf(x.property, x.computed);
+      parts.unshift(k !== null ? /^[A-Za-z_$][\w$]*$/.test(k) ? "." + k : "[" + JSON.stringify(k) + "]" : "[" + (libExports.isIdentifier(x.property) ? x.property.name : "…") + "]");
+      x = x.object;
+      continue;
+    }
+    parts.unshift("(…)");
+    x = null;
+  }
+  if (x) parts.unshift("…");
+  return parts.join("").replace(/^\./, "");
+}
 function relateWritersToStack(ast, writers, stack) {
   const fns = [];
   traverse$2(ast, { Function(p) {
@@ -7526,6 +7599,13 @@ function relateWritersToStack(ast, writers, stack) {
           }
         });
         if (hit) return { ...w, role: "called-before", frame: f.frame, via: f.fn.name || "(匿名函数)" };
+      }
+    }
+    if (w.fn) {
+      const own = fns.find((f) => f.start === w.fn.start && f.end === w.fn.end);
+      const par = own?.path.parentPath;
+      if (par && (par.isCallExpression() || par.isNewExpression()) && par.node.arguments.includes(own.path.node)) {
+        return { ...w, role: "callback", frame: null, via: calleeText(par.node.callee) };
       }
     }
     return { ...w, role: "elsewhere", frame: null };
@@ -8038,6 +8118,7 @@ async function getCacheKey() {
 }
 let userPicked = false;
 let rtPausedScriptId = null;
+const pauseTrail = [];
 async function lastPickKey() {
   return (await getCacheKey()).replace("ob_recover_scripts_", "ob_recover_last_pick_");
 }
@@ -8267,6 +8348,7 @@ function readDocumentIdentity() {
 function resetForNewDocument() {
   pageLoadId = randomId();
   ++pickSeq;
+  pauseTrail.length = 0;
   clearSemanticEvidence();
   scripts.length = 0;
   activeScript = null;
@@ -10291,8 +10373,13 @@ const ROLE_TEXT = {
   "on-stack": "在调用栈上",
   branch: "在调用栈上的分支里（这次走没走要断点确认）",
   "called-before": "发请求前调用过（静态推断）",
+  callback: "回调里写入",
   "after-call": "在发请求那一行之后（这次还没执行到）",
-  elsewhere: "这次的调用栈上没有"
+  elsewhere: "发请求时不在调用栈上"
+};
+const ROLE_TIP = {
+  callback: "这一处所在的函数是传给别的函数的回调（请求拦截器、beforeSend 之类）。它在发请求之前被调用、改完就返回了，所以请求发出那一刻的调用栈上没有它；是不是这次请求用的，在这一行下断点再发一次请求确认",
+  elsewhere: "请求发出那一刻，浏览器记下的调用栈（从发出请求的那一行往上，含异步的上一段）里没有这一行所在的函数。可能是之前调用过、已经返回的函数，也可能是别的请求用的；在这一行下断点再发一次请求确认"
 };
 async function showFieldProvenance(r, f, out) {
   const seq = ++provSeq;
@@ -10331,6 +10418,17 @@ async function showFieldProvenance(r, f, out) {
     byScript.set(at.sc, e);
   });
   const found = [];
+  const pausedAt = /* @__PURE__ */ new Map();
+  for (const p of pauseTrail) {
+    if (p.time > r.time) continue;
+    for (const fr of p.frames) {
+      const at = frameScriptOffset(fr);
+      if (!at) continue;
+      const list = pausedAt.get(at.sc) ?? [];
+      list.push(at.offset);
+      pausedAt.set(at.sc, list);
+    }
+  }
   for (const [sc, e] of [...byScript].slice(0, 6)) {
     if (typeof sc.recovered !== "string") {
       out.replaceChildren(provLine("info", "正在生成 " + shortUrl(sc.url) + " 的还原视图（混淆的字段名要先解码）…"));
@@ -10356,22 +10454,38 @@ async function showFieldProvenance(r, f, out) {
       provAst.set(key, ast);
     }
     const stack = e.stack.map((s) => ({ frame: s.frame, offset: restored ? mapRange(pm, "input-to-gen", s.offset, s.offset + 1, code)?.start ?? -1 : s.offset })).filter((s) => s.offset >= 0);
-    for (const w of relateWritersToStack(ast, findFieldWriters(ast, code, f.field, f.where === "header", f.where === "cookie"), stack)) found.push({ sc, scriptId: e.scriptId, w, restored });
+    const paused = (pausedAt.get(sc) ?? []).map((o) => restored ? mapRange(pm, "input-to-gen", o, o + 1, code)?.start ?? -1 : o).filter((o) => o >= 0);
+    for (const w of relateWritersToStack(ast, findFieldWriters(ast, code, f.field, f.where === "header", f.where === "cookie"), stack)) {
+      const pausedIn = !!w.fn && paused.some((o) => o >= w.fn.start && o <= w.fn.end);
+      found.push({ sc, scriptId: e.scriptId, w, restored, ...pausedIn ? { pausedIn } : {} });
+    }
   }
   if (seq !== provSeq) return;
   const lasts = found.filter((x) => x.w.role === "last").sort((a, b) => (a.w.frame ?? 99) - (b.w.frame ?? 99));
   for (const x of lasts.slice(1)) x.w = { ...x.w, role: "on-stack" };
-  const order = { last: 0, "on-stack": 1, branch: 2, "called-before": 3, "after-call": 4, elsewhere: 5 };
-  found.sort((a, b) => order[a.w.role] - order[b.w.role] || (a.w.frame ?? 99) - (b.w.frame ?? 99));
+  const order = { last: 0, "on-stack": 1, branch: 2, "called-before": 3, callback: 4, "after-call": 5, elsewhere: 6 };
+  found.sort((a, b) => order[a.w.role] - order[b.w.role] || Number(!!b.pausedIn) - Number(!!a.pausedIn) || (a.w.frame ?? 99) - (b.w.frame ?? 99));
   if (byScript.size === 0) lines.push(provLine("warn", "这次请求调用栈上的脚本都不在左侧列表里，找不到写入位置"));
   else if (found.length === 0) lines.push(provLine("warn", "在调用栈上的 " + byScript.size + " 个脚本里没找到写「" + f.field + "」的代码：字段名可能是运行时拼出来的、还没解码（在发请求的位置下断点，解码后再看），也可能是浏览器或别的脚本加的"));
-  else lines.push(provLine("info", "写「" + f.field + "」的位置（在这次请求调用栈上的 " + byScript.size + " 个脚本里找；点一行在还原后代码里定位）："));
+  else {
+    lines.push(provLine("info", "写「" + f.field + "」的位置（在这次请求调用栈上的 " + byScript.size + " 个脚本里找；点一行在还原后代码里定位）："));
+    if (f.where === "header" && !found.some((x) => x.w.toHeader)) {
+      lines.push(provLine("warn", "没找到明确写进请求头的代码（x.headers[…]、headers: { … }、setRequestHeader…）：下面只是同名属性的写入，可能和这个请求头无关"));
+    } else if (f.where === "header" && found.length === 1) {
+      lines.push(provLine("ok", "调用栈上的脚本里只有这一处把「" + f.field + "」写进请求头"));
+    }
+  }
   for (const x of found.slice(0, 40)) {
     const row = document.createElement("div");
     row.className = "req-writer role-" + x.w.role;
     const tag = document.createElement("span");
     tag.className = "req-tag" + (x.w.role === "elsewhere" || x.w.role === "after-call" ? " lib" : "");
-    tag.textContent = ROLE_TEXT[x.w.role] + (x.w.frame !== null && x.w.role !== "last" && x.w.role !== "elsewhere" ? "（帧 #" + x.w.frame + (x.w.via ? " " + x.w.via : "") + "）" : x.w.role === "last" ? "（帧 #" + x.w.frame + "）" : "");
+    tag.textContent = ROLE_TEXT[x.w.role] + (x.w.role === "callback" ? "（传给 " + (x.w.via || "别的函数") + "，发请求前执行完已返回）" : x.w.frame !== null && x.w.role !== "last" && x.w.role !== "elsewhere" ? "（帧 #" + x.w.frame + (x.w.via ? " " + x.w.via : "") + "）" : x.w.role === "last" ? "（帧 #" + x.w.frame + "）" : "");
+    if (ROLE_TIP[x.w.role]) tag.title = ROLE_TIP[x.w.role];
+    if (x.pausedIn) {
+      tag.classList.remove("lib");
+      tag.textContent += " · 发请求前断点停过这个函数";
+    }
     const loc = document.createElement("span");
     loc.className = "req-loc";
     loc.textContent = shortUrl(x.sc.url) + (x.restored ? " 还原后第 " : " 第 ") + x.w.line + " 行" + (x.w.fn ? " · " + (x.w.fn.name || "(匿名函数)") : " · 顶层");
@@ -12000,6 +12114,10 @@ function handleDebuggerEvent(msg) {
       rtIsPaused = true;
       rtHitBreakpoints = Array.isArray(ev.info?.hitBreakpoints) ? ev.info.hitBreakpoints : [];
       rtPausedScriptId = ev.info?.callFrames?.[0]?.location?.scriptId ?? null;
+      if (Array.isArray(ev.info?.callFrames)) {
+        pauseTrail.push({ time: Date.now(), frames: ev.info.callFrames.slice(0, 16).map((f) => ({ scriptId: String(f.location?.scriptId ?? ""), lineNumber: f.location?.lineNumber ?? 0, columnNumber: f.location?.columnNumber ?? 0 })) });
+        if (pauseTrail.length > 300) pauseTrail.splice(0, pauseTrail.length - 300);
+      }
       updateRtPauseUI(ev.info);
       manualPanel?.onPaused(ev.info);
       selEvalPauseChanged();

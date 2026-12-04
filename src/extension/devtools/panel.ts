@@ -129,6 +129,11 @@ async function getCacheKey(): Promise<string> {
 let userPicked = false;
 /** 调试器暂停时，调用栈顶所在的脚本编号（没暂停时为 null；addScript 用，声明在它前面） */
 let rtPausedScriptId: string | null = null;
+/**
+ * 2026-12-04 用户（mashangpa）：「这次的调用栈上没有是什么意思」。这次页面加载里每次暂停时调用栈上的位置与时间：
+ * 字段溯源用它说明「发这次请求之前，断点停在过这个函数里」（请求拦截器这类回调发请求时已经返回，调用栈上看不到）
+ */
+const pauseTrail: { time: number; frames: { scriptId: string; lineNumber: number; columnNumber: number }[] }[] = [];
 async function lastPickKey(): Promise<string> {
   return (await getCacheKey()).replace('ob_recover_scripts_', 'ob_recover_last_pick_');
 }
@@ -376,6 +381,7 @@ function resetForNewDocument(): void {
   // 新的一次页面加载：跨加载比较定值用新的编号（之前加载里记下的哈希保留在存储里）
   pageLoadId = randomId();
   ++pickSeq;
+  pauseTrail.length = 0;
   clearSemanticEvidence();
   scripts.length = 0;
   activeScript = null;
@@ -2462,8 +2468,16 @@ const ROLE_TEXT: Record<RelatedWriter['role'], string> = {
   'on-stack': '在调用栈上',
   branch: '在调用栈上的分支里（这次走没走要断点确认）',
   'called-before': '发请求前调用过（静态推断）',
+  callback: '回调里写入',
   'after-call': '在发请求那一行之后（这次还没执行到）',
-  elsewhere: '这次的调用栈上没有',
+  elsewhere: '发请求时不在调用栈上',
+};
+/** 标签的悬停说明 */
+const ROLE_TIP: Partial<Record<RelatedWriter['role'], string>> = {
+  callback: '这一处所在的函数是传给别的函数的回调（请求拦截器、beforeSend 之类）。它在发请求之前被调用、改完就返回了，所以请求发出那一刻的调用栈上没有它；'
+    + '是不是这次请求用的，在这一行下断点再发一次请求确认',
+  elsewhere: '请求发出那一刻，浏览器记下的调用栈（从发出请求的那一行往上，含异步的上一段）里没有这一行所在的函数。'
+    + '可能是之前调用过、已经返回的函数，也可能是别的请求用的；在这一行下断点再发一次请求确认',
 };
 async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTMLElement): Promise<void> {
   const seq = ++provSeq;
@@ -2506,7 +2520,19 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     e.stack.push({ frame: i, offset: at.offset });
     byScript.set(at.sc, e);
   });
-  const found: { sc: Script; scriptId: string; w: RelatedWriter; restored: boolean }[] = [];
+  const found: { sc: Script; scriptId: string; w: RelatedWriter; restored: boolean; pausedIn?: boolean }[] = [];
+  // 发这次请求之前的暂停：调用栈上各帧在各脚本里的位置（原文偏移）
+  const pausedAt = new Map<Script, number[]>();
+  for (const p of pauseTrail) {
+    if (p.time > r.time) continue;
+    for (const fr of p.frames) {
+      const at = frameScriptOffset(fr);
+      if (!at) continue;
+      const list = pausedAt.get(at.sc) ?? [];
+      list.push(at.offset);
+      pausedAt.set(at.sc, list);
+    }
+  }
   for (const [sc, e] of [...byScript].slice(0, 6)) {
     if (typeof sc.recovered !== 'string') {
       out.replaceChildren(provLine('info', '正在生成 ' + shortUrl(sc.url) + ' 的还原视图（混淆的字段名要先解码）…'));
@@ -2524,23 +2550,42 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
       provAst.set(key, ast);
     }
     const stack = e.stack.map((s) => ({ frame: s.frame, offset: restored ? (mapRange(pm!, 'input-to-gen', s.offset, s.offset + 1, code)?.start ?? -1) : s.offset })).filter((s) => s.offset >= 0);
-    for (const w of relateWritersToStack(ast as any, findFieldWriters(ast as any, code, f.field, f.where === 'header', f.where === 'cookie'), stack)) found.push({ sc, scriptId: e.scriptId, w, restored });
+    const paused = (pausedAt.get(sc) ?? []).map((o) => restored ? (mapRange(pm!, 'input-to-gen', o, o + 1, code)?.start ?? -1) : o).filter((o) => o >= 0);
+    for (const w of relateWritersToStack(ast as any, findFieldWriters(ast as any, code, f.field, f.where === 'header', f.where === 'cookie'), stack)) {
+      // 断点停在过这个函数里（所在函数里最内层的那一个）：这次页面加载里、发这次请求之前，它执行过
+      const pausedIn = !!w.fn && paused.some((o) => o >= w.fn!.start && o <= w.fn!.end);
+      found.push({ sc, scriptId: e.scriptId, w, restored, ...(pausedIn ? { pausedIn } : {}) });
+    }
   }
   if (seq !== provSeq) return;
   // 每个脚本各自排出了一个「最后一次写入」：跨脚本只留离发请求最近（帧号最小）的那个，其余的就是在调用栈上
   const lasts = found.filter((x) => x.w.role === 'last').sort((a, b) => (a.w.frame ?? 99) - (b.w.frame ?? 99));
   for (const x of lasts.slice(1)) x.w = { ...x.w, role: 'on-stack' };
-  const order: Record<RelatedWriter['role'], number> = { last: 0, 'on-stack': 1, branch: 2, 'called-before': 3, 'after-call': 4, elsewhere: 5 };
-  found.sort((a, b) => order[a.w.role] - order[b.w.role] || (a.w.frame ?? 99) - (b.w.frame ?? 99));
+  const order: Record<RelatedWriter['role'], number> = { last: 0, 'on-stack': 1, branch: 2, 'called-before': 3, callback: 4, 'after-call': 5, elsewhere: 6 };
+  found.sort((a, b) => order[a.w.role] - order[b.w.role] || Number(!!b.pausedIn) - Number(!!a.pausedIn) || (a.w.frame ?? 99) - (b.w.frame ?? 99));
   if (byScript.size === 0) lines.push(provLine('warn', '这次请求调用栈上的脚本都不在左侧列表里，找不到写入位置'));
   else if (found.length === 0) lines.push(provLine('warn', '在调用栈上的 ' + byScript.size + ' 个脚本里没找到写「' + f.field + '」的代码：字段名可能是运行时拼出来的、还没解码（在发请求的位置下断点，解码后再看），也可能是浏览器或别的脚本加的'));
-  else lines.push(provLine('info', '写「' + f.field + '」的位置（在这次请求调用栈上的 ' + byScript.size + ' 个脚本里找；点一行在还原后代码里定位）：'));
+  else {
+    lines.push(provLine('info', '写「' + f.field + '」的位置（在这次请求调用栈上的 ' + byScript.size + ' 个脚本里找；点一行在还原后代码里定位）：'));
+    if (f.where === 'header' && !found.some((x) => x.w.toHeader)) {
+      lines.push(provLine('warn', '没找到明确写进请求头的代码（x.headers[…]、headers: { … }、setRequestHeader…）：下面只是同名属性的写入，可能和这个请求头无关'));
+    } else if (f.where === 'header' && found.length === 1) {
+      lines.push(provLine('ok', '调用栈上的脚本里只有这一处把「' + f.field + '」写进请求头'));
+    }
+  }
   for (const x of found.slice(0, 40)) {
     const row = document.createElement('div');
     row.className = 'req-writer role-' + x.w.role;
     const tag = document.createElement('span');
     tag.className = 'req-tag' + (x.w.role === 'elsewhere' || x.w.role === 'after-call' ? ' lib' : '');
-    tag.textContent = ROLE_TEXT[x.w.role] + (x.w.frame !== null && x.w.role !== 'last' && x.w.role !== 'elsewhere' ? '（帧 #' + x.w.frame + (x.w.via ? ' ' + x.w.via : '') + '）' : x.w.role === 'last' ? '（帧 #' + x.w.frame + '）' : '');
+    tag.textContent = ROLE_TEXT[x.w.role] + (x.w.role === 'callback' ? '（传给 ' + (x.w.via || '别的函数') + '，发请求前执行完已返回）'
+      : x.w.frame !== null && x.w.role !== 'last' && x.w.role !== 'elsewhere' ? '（帧 #' + x.w.frame + (x.w.via ? ' ' + x.w.via : '') + '）' : x.w.role === 'last' ? '（帧 #' + x.w.frame + '）' : '');
+    if (ROLE_TIP[x.w.role]) tag.title = ROLE_TIP[x.w.role]!;
+    if (x.pausedIn) {
+      // 这次页面加载里、发这次请求之前断点停在过这个函数里：它确实执行过（是不是写给这次请求，看断点时的值）
+      tag.classList.remove('lib');
+      tag.textContent += ' · 发请求前断点停过这个函数';
+    }
     const loc = document.createElement('span');
     loc.className = 'req-loc';
     loc.textContent = shortUrl(x.sc.url) + (x.restored ? ' 还原后第 ' : ' 第 ') + x.w.line + ' 行' + (x.w.fn ? ' · ' + (x.w.fn.name || '(匿名函数)') : ' · 顶层');
@@ -4252,6 +4297,10 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       rtIsPaused = true;
       rtHitBreakpoints = Array.isArray(ev.info?.hitBreakpoints) ? ev.info.hitBreakpoints : [];
       rtPausedScriptId = ev.info?.callFrames?.[0]?.location?.scriptId ?? null;
+      if (Array.isArray(ev.info?.callFrames)) {
+        pauseTrail.push({ time: Date.now(), frames: ev.info.callFrames.slice(0, 16).map((f: any) => ({ scriptId: String(f.location?.scriptId ?? ''), lineNumber: f.location?.lineNumber ?? 0, columnNumber: f.location?.columnNumber ?? 0 })) });
+        if (pauseTrail.length > 300) pauseTrail.splice(0, pauseTrail.length - 300);
+      }
       updateRtPauseUI(ev.info);
       manualPanel?.onPaused(ev.info);
       selEvalPauseChanged();

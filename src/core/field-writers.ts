@@ -7,7 +7,9 @@
  * 这里只做静态的部分：在（还原后的）代码里找所有写这个字段的位置，再按请求发出时的调用栈排出先后：
  *   - 写入所在的函数就在调用栈上、写在调用位置之前：这次一定执行过，离发请求越近（帧号越小、同一帧里越靠后）越晚；
  *   - 所在函数不在调用栈上，但调用栈上的函数在发请求之前调用过它（按名字，静态推断）：可能执行过；
+ *   - 所在函数是传给别的函数的回调（请求拦截器、beforeSend 等）：发请求前执行完就返回了，调用栈上看不到，按回调列出；
  *   - 都不是：这次的调用栈上看不到它（可能是之前调用过、已经返回的函数，也可能是别的请求用的）。
+ * 找请求头时只留明确写进请求头的位置（有的话），同名的普通属性不算。
  */
 import * as t from '@babel/types';
 import type { NodePath } from '@babel/traverse';
@@ -32,6 +34,53 @@ export interface FieldWriter {
    * 发请求的位置也在这些范围里，说明这些分支这次走过，写入一定执行过；否则这次走没走要断点确认
    */
   conds: { start: number; end: number }[];
+  /**
+   * 只在找请求头时给出：这一处明确是写进请求头（x.headers[…]、headers: { … }、setRequestHeader、headers.set(…)）。
+   * 2026-12-04 用户（mashangpa 请求头 m）：只按名字找，把哈希库里的 this.m = 32768 也列了出来
+   */
+  toHeader?: boolean;
+}
+
+/** 一段成员链 / 名字里出现的标识符和静态键（a.headers["m"] → a headers m），用来看它是不是请求头 */
+function namesIn(n: t.Node | null | undefined): string[] {
+  const out: string[] = [];
+  for (let x: any = n; x; ) {
+    if (t.isIdentifier(x)) { out.push(x.name); break; }
+    if (t.isMemberExpression(x) || t.isOptionalMemberExpression(x)) {
+      const k = keyOf(x.property, x.computed);
+      if (k) out.push(k);
+      x = x.object;
+      continue;
+    }
+    if (t.isCallExpression(x) && t.isMemberExpression(x.callee)) { x = x.callee; continue; } // a.getHeaders().m
+    break;
+  }
+  return out;
+}
+const HEADERISH = /header/i;
+const isHeaderish = (n: t.Node | null | undefined): boolean => namesIn(n).some((s) => HEADERISH.test(s));
+
+/** 这一处写入明确是写进请求头 */
+function writesHeader(kind: WriterKind, p: NodePath): boolean {
+  const n: any = p.node;
+  if (kind === 'header') return true;
+  if (kind === 'assign') return isHeaderish(n.left.object);
+  if (kind === 'append') return isHeaderish(n.callee.object);
+  if (kind !== 'object-key') return false;
+  // 对象字面量的键：这个对象是 headers 的值、赋给名字带 header 的变量或属性、new Headers({…})、传给名字带 header 的函数
+  const obj = p.parentPath;
+  const host = obj?.parentPath;
+  if (!obj || !host) return false;
+  const h: any = host.node;
+  if (host.isObjectProperty() && h.value === obj.node) { const k = keyOf(h.key, h.computed); return !!k && HEADERISH.test(k); }
+  if (host.isAssignmentExpression() && h.right === obj.node) return isHeaderish(h.left);
+  if (host.isVariableDeclarator() && h.init === obj.node) return t.isIdentifier(h.id) && HEADERISH.test(h.id.name);
+  if ((host.isNewExpression() || host.isCallExpression()) && h.arguments.includes(obj.node)) {
+    // Object.assign(x.headers, { m: … })：看第一个参数
+    if (namesIn(h.callee).join('.') === 'assign.Object') return isHeaderish(h.arguments[0]);
+    return isHeaderish(h.callee);
+  }
+  return false;
 }
 
 /** 从 p 往上到所在函数为止，经过的条件分支 */
@@ -96,6 +145,7 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
       kind, start: node.start, end: node.end, line: node.loc?.start.line ?? 0, text: lineText(node.start),
       fn: f && f.node.start != null && f.node.end != null ? { start: f.node.start, end: f.node.end, name: fnName(f) } : null,
       conds: conditionalArms(p),
+      ...(ignoreCase && !cookie ? { toHeader: writesHeader(kind, p) } : {}),
     });
   };
   // 2026-12-04 用户：「我只要加密的请求头、Cookie……」。Cookie 的写入：document.cookie = "s=" + …（字符串或模板里以 名字= 开头，
@@ -155,6 +205,9 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
       if (p.node.quasis.some((q) => inQuery.test(q.value.cooked ?? q.value.raw))) add('query-string', p.node, p);
     },
   } as any);
+  // 找请求头：有明确写进请求头的，只留这些（同名的普通属性 this.m = …、查询串里的 m= 与请求头无关）；
+  // 一处也没有时全部留着，面板说明「只是同名属性」
+  if (ignoreCase && out.some((w) => w.toHeader)) return out.filter((w) => w.toHeader).sort((a, b) => a.start - b.start);
   return out.sort((a, b) => a.start - b.start);
 }
 
@@ -164,18 +217,41 @@ export interface StackOffset {
   offset: number;
 }
 
-/** last：调用栈上最后一次写入；on-stack：在调用栈上、一定执行过；branch：在调用栈上、但在这次不一定走过的分支里 */
-export type WriterRole = 'last' | 'on-stack' | 'branch' | 'called-before' | 'after-call' | 'elsewhere';
+/**
+ * last：调用栈上最后一次写入；on-stack：在调用栈上、一定执行过；branch：在调用栈上、但在这次不一定走过的分支里；
+ * callback：所在函数是传给别的函数的回调（请求拦截器、beforeSend、事件处理……），发请求前执行完就返回了，调用栈上看不到它
+ */
+export type WriterRole = 'last' | 'on-stack' | 'branch' | 'called-before' | 'callback' | 'after-call' | 'elsewhere';
 
 export interface RelatedWriter extends FieldWriter {
   role: WriterRole;
   /** 所在函数在调用栈上的帧号（called-before 时是调用它的那一帧） */
   frame: number | null;
-  /** called-before：调用它的函数名 */
+  /** called-before：调用它的函数名；callback：接收这个回调的函数（如 axios.interceptors.request.use） */
   via?: string;
 }
 
-const ROLE_ORDER: Record<WriterRole, number> = { last: 0, 'on-stack': 1, branch: 2, 'called-before': 3, 'after-call': 4, elsewhere: 5 };
+const ROLE_ORDER: Record<WriterRole, number> = { last: 0, 'on-stack': 1, branch: 2, 'called-before': 3, callback: 4, 'after-call': 5, elsewhere: 6 };
+
+/** 被调用的函数写成文字（成员链最多 4 段；算出来的键写成 [名字]） */
+function calleeText(n: t.Node): string {
+  const parts: string[] = [];
+  let x: any = n;
+  for (let i = 0; x && i < 4; i++) {
+    if (t.isIdentifier(x)) { parts.unshift(x.name); x = null; break; }
+    if (t.isThisExpression(x)) { parts.unshift('this'); x = null; break; }
+    if (t.isMemberExpression(x) || t.isOptionalMemberExpression(x)) {
+      const k = keyOf(x.property, x.computed);
+      parts.unshift(k !== null ? (/^[A-Za-z_$][\w$]*$/.test(k) ? '.' + k : '[' + JSON.stringify(k) + ']') : '[' + (t.isIdentifier(x.property) ? x.property.name : '…') + ']');
+      x = x.object;
+      continue;
+    }
+    parts.unshift('(…)');
+    x = null;
+  }
+  if (x) parts.unshift('…');
+  return parts.join('').replace(/^\./, '');
+}
 
 /** 按调用栈给写入位置分类，排出先后（见文件开头） */
 export function relateWritersToStack(ast: File, writers: FieldWriter[], stack: StackOffset[]): RelatedWriter[] {
@@ -211,6 +287,15 @@ export function relateWritersToStack(ast: File, writers: FieldWriter[], stack: S
           },
         } as any);
         if (hit) return { ...w, role: 'called-before', frame: f.frame, via: f.fn.name || '(匿名函数)' };
+      }
+    }
+    // 2026-12-04 用户（mashangpa）：「这次的调用栈上没有是什么意思」。真正写请求头 m 的是传给 $[Jms](…) 的请求拦截器：
+    // 发请求前先执行、改完配置就返回，请求发出那一刻它已经不在调用栈上。所在函数直接作为参数传给了别的函数时，标成回调
+    if (w.fn) {
+      const own = fns.find((f) => f.start === w.fn!.start && f.end === w.fn!.end);
+      const par = own?.path.parentPath;
+      if (par && (par.isCallExpression() || par.isNewExpression()) && (par.node.arguments as t.Node[]).includes(own!.path.node)) {
+        return { ...w, role: 'callback', frame: null, via: calleeText(par.node.callee) };
       }
     }
     return { ...w, role: 'elsewhere', frame: null };
