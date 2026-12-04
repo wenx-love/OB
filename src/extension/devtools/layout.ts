@@ -12,6 +12,8 @@ type LayoutMode = 'auto' | 'row' | 'col' | 'tabs';
 type ResolvedLayout = 'row' | 'col' | 'tabs';
 type SidebarPref = 'auto' | 'open' | 'closed';
 type DockPane = 'runtime' | 'decoder' | 'report' | 'manual' | 'requests' | 'vm' | 'wasm';
+/** 2026-12-04 用户：「加一个能停靠在右侧的按钮」。分析面板停在代码区下面（bottom）或右边（right） */
+type DockSide = 'bottom' | 'right';
 type SizeClass = 'lg' | 'md' | 'sm';
 type EditorId = 'original' | 'recovered';
 
@@ -22,6 +24,9 @@ interface LayoutPrefs {
   dockOpen: boolean;
   dockPane: DockPane;
   dockHeight: number | null;
+  dockSide: DockSide;
+  /** 停在右边时的宽度（像素；null 用默认） */
+  dockWidth: number | null;
   /** 2026-11-29 用户要求：工具栏可收起 */
   toolbarHidden: boolean;
   /** 手动断点命中后自动解码（设置页，默认开） */
@@ -36,6 +41,8 @@ const DEFAULT_PREFS: LayoutPrefs = {
   dockOpen: false,
   dockPane: 'runtime',
   dockHeight: null,
+  dockSide: 'bottom',
+  dockWidth: null,
   toolbarHidden: false,
   autoDecode: true,
 };
@@ -45,6 +52,8 @@ const BREAK_MD = 700; // 面板宽度 >= 此值：中等尺寸；更小为小尺
 const SHORT_H = 500; // 面板高度 < 此值：自动折叠底部抽屉
 const NARROW_EDITORS = 560; // 自动模式下，编辑区宽度 < 此值就不再左右并排
 const MIN_COL_H = 440; // 自动模式下，上下布局至少需要的编辑区高度，不足则改单栏
+const DOCK_MIN_W = 280; // 面板停在右边时的最小宽度
+const EDITORS_MIN_W = 240; // 面板停在右边时，代码区至少留这么宽
 
 const MODES: LayoutMode[] = ['auto', 'row', 'col', 'tabs'];
 const DOCK_PANES: DockPane[] = ['runtime', 'decoder', 'report', 'manual', 'requests', 'vm', 'wasm'];
@@ -63,6 +72,8 @@ function loadPrefs(): LayoutPrefs {
         dockOpen: p.dockOpen === true,
         dockPane: DOCK_PANES.includes(p.dockPane) ? p.dockPane : 'runtime',
         dockHeight: typeof p.dockHeight === 'number' && p.dockHeight >= 100 ? p.dockHeight : null,
+        dockSide: p.dockSide === 'right' ? 'right' : 'bottom',
+        dockWidth: typeof p.dockWidth === 'number' && p.dockWidth >= DOCK_MIN_W ? p.dockWidth : null,
         toolbarHidden: p.toolbarHidden === true,
         autoDecode: p.autoDecode !== false,
       };
@@ -113,6 +124,7 @@ function init(): void {
   const panelRecovered = byId('panel-recovered');
   const codeOriginal = byId('code-original');
   const codeRecovered = byId('code-recovered');
+  const work = byId('work');
   const dock = byId('dock');
   const dockResize = byId('resize-dock');
   const dockBody = dock.querySelector('.dock-body') as HTMLElement;
@@ -125,12 +137,13 @@ function init(): void {
   const btnSync = byId('btn-sync-scroll');
   const btnReset = byId('btn-reset-layout');
   const btnDock = byId('btn-dock-toggle');
+  const btnDockSide = byId('btn-dock-side');
   const btnDetails = byId('btn-rt-details');
 
   let prefs = loadPrefs();
   let sizeClass: SizeClass = 'lg';
   let isShort = false;
-  let dockOpen = prefs.dockOpen;
+  let dockOpen = prefs.dockOpen || prefs.dockSide === 'right';
   let smSidebarOpen = false; // 小尺寸下文件栏是覆盖层，只在当次会话生效
   let activeEditor: EditorId = 'original';
 
@@ -199,12 +212,20 @@ function init(): void {
     btnDock.textContent = dockOpen ? '▾' : '▴';
     btnDock.title = dockOpen ? '折叠面板' : '展开面板';
     btnDetails.classList.toggle('active', dockOpen && prefs.dockPane === 'runtime');
-    // 直接设在抽屉主体的 height 上：--dock-h 是会继承的自定义属性，改它会让抽屉里所有元素（运行日志、转换报告）重算样式
-    dockBody.style.height = prefs.dockHeight ? prefs.dockHeight + 'px' : '';
+    const right = prefs.dockSide === 'right';
+    work.dataset.dockSide = prefs.dockSide;
+    btnDockSide.title = right ? '停靠在底部' : '停靠在右侧';
+    btnDockSide.setAttribute('aria-label', btnDockSide.title);
+    dockResize.title = right ? '拖动调整面板宽度' : '拖动调整面板高度（可选）';
+    // 直接设在抽屉主体的 height 上：--dock-h 是会继承的自定义属性，改它会让抽屉里所有元素（运行日志、转换报告）重算样式。
+    // 停在右边时高度跟着代码区，宽度用记下的值
+    dockBody.style.height = !right && prefs.dockHeight ? prefs.dockHeight + 'px' : '';
+    dock.style.width = right && prefs.dockWidth ? prefs.dockWidth + 'px' : '';
   };
 
   const activateDock = (pane: DockPane): void => {
-    if (dockOpen && prefs.dockPane === pane) {
+    // 停在右边时面板一直展开（收起后右边只剩一条标签栏、下面空着）：再点当前的标签不收起
+    if (dockOpen && prefs.dockPane === pane && prefs.dockSide !== 'right') {
       dockOpen = false;
     } else {
       prefs.dockPane = pane;
@@ -233,7 +254,7 @@ function init(): void {
     isShort = short;
     app.dataset.size = next;
     app.dataset.short = String(short);
-    if (becameShort && dockOpen) {
+    if (becameShort && dockOpen && prefs.dockSide !== 'right') {
       // 高度不足：自动折叠分析抽屉（不写入偏好，窗口变高后用户可再展开）
       dockOpen = false;
       renderDock();
@@ -432,12 +453,21 @@ function init(): void {
 
   dockTabs.forEach((t) => t.addEventListener('click', () => activateDock(t.dataset.pane as DockPane)));
   btnDock.addEventListener('click', () => {
+    if (prefs.dockSide === 'right') return; // 停在右边时不收起（按钮也隐藏了）
     dockOpen = !dockOpen;
     prefs.dockOpen = dockOpen;
     savePrefs(prefs);
     renderDock();
   });
   btnDetails.addEventListener('click', () => activateDock('runtime'));
+  // 停靠在右侧 / 底部：换到右边时面板展开（右边没有收起的样子）
+  btnDockSide.addEventListener('click', () => {
+    prefs.dockSide = prefs.dockSide === 'right' ? 'bottom' : 'right';
+    if (prefs.dockSide === 'right') { dockOpen = true; prefs.dockOpen = true; }
+    savePrefs(prefs);
+    renderDock();
+    measure();
+  });
 
   btnReset.addEventListener('click', () => {
     prefs = { ...DEFAULT_PREFS };
@@ -446,6 +476,7 @@ function init(): void {
     dockOpen = false;
     activeEditor = 'original';
     sidebar.style.width = '';
+    dock.style.width = '';
     panelOriginal.style.flex = '';
     panelRecovered.style.flex = '';
     // 报告的搜索框与范围也恢复默认；筛选在 panel.ts 里，改值后发 change 让它重算
@@ -466,6 +497,29 @@ function init(): void {
   // 抽屉高度拖拽（可选功能：默认高度已够用）
   dockResize.addEventListener('mousedown', (e: MouseEvent) => {
     e.preventDefault();
+    if (prefs.dockSide === 'right') {
+      // 停在右边：拖左边缘改宽度
+      const startX = e.clientX;
+      const startW = dock.getBoundingClientRect().width;
+      dockResize.classList.add('dragging');
+      const maxW = Math.max(DOCK_MIN_W, work.clientWidth - EDITORS_MIN_W);
+      const widthAt = (ev: MouseEvent): number => Math.round(Math.max(DOCK_MIN_W, Math.min(maxW, startW + (startX - ev.clientX))));
+      startDrag(e, {
+        cursor: 'col-resize',
+        axis: 'x',
+        guideAt: (ev) => startX - (widthAt(ev) - startW),
+        commit: (ev) => {
+          const w = widthAt(ev);
+          prefs.dockWidth = w;
+          dock.style.width = w + 'px';
+        },
+        onEnd: () => {
+          dockResize.classList.remove('dragging');
+          savePrefs(prefs);
+        },
+      });
+      return;
+    }
     const startY = e.clientY;
     const startH = dockBody.getBoundingClientRect().height;
     dockResize.classList.add('dragging');

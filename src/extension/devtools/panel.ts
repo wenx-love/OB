@@ -2220,7 +2220,8 @@ manBack.textContent = '⏸ 回到断点';
 manBack.title = '两栏回到断点所在的行';
 manBack.hidden = true;
 manBack.addEventListener('click', () => { backToPause(); });
-document.getElementById('btn-dock-toggle')?.before(manBack);
+// 2026-12-04：停靠按钮（btn-dock-side）紧挨着展开收起按钮，「回到断点」放在它们前面
+(document.getElementById('btn-dock-side') ?? document.getElementById('btn-dock-toggle'))?.before(manBack);
 function updateBackToPause(): void { manBack.hidden = !pauseMark; }
 
 // ── 2026-12-02 路线第 1 项（docs/ROADMAP.md）：从请求反查到代码 ──
@@ -2276,13 +2277,35 @@ function reqPaneVisible(): boolean {
   const pane = document.querySelector('.dock-pane[data-pane=requests]') as HTMLElement | null;
   return !!dock && !!pane && !pane.hidden && dock.dataset.open === 'true';
 }
+/**
+ * 2026-12-04 用户：「在设置里加一个默认不显示图片的请求」。只是列表里不列（记录照旧：字段溯源、同一接口的值仍按全部请求算），
+ * 标签上的个数也按列出来的算；取消勾选马上列出来
+ */
+const HIDE_IMG_KEY = 'ob_recover_hide_image_requests';
+const hideImgBox = document.getElementById('opt-hide-image-requests') as HTMLInputElement | null;
+if (hideImgBox) hideImgBox.checked = localStorage.getItem(HIDE_IMG_KEY) !== '0';
+function hideImageRequests(): boolean { return hideImgBox ? hideImgBox.checked : localStorage.getItem(HIDE_IMG_KEY) !== '0'; }
+hideImgBox?.addEventListener('change', () => {
+  localStorage.setItem(HIDE_IMG_KEY, hideImgBox.checked ? '1' : '0');
+  updateRequestCounts();
+  renderRequestList();
+});
+const isImageRequest = (r: NetworkRequestInfo): boolean => r.type === 'Image';
+/** 列表里列出的请求（设置了不显示图片时去掉图片） */
+function listedRequests(): NetworkRequestInfo[] {
+  return hideImageRequests() ? requests.filter((r) => !isImageRequest(r)) : requests;
+}
+function updateRequestCounts(): void {
+  const n = listedRequests().length;
+  if (reqCountEl) reqCountEl.textContent = String(n);
+  if (reqBadgeEl) reqBadgeEl.textContent = n ? String(n) : '';
+}
 function scheduleRequests(): void {
   reqDirty = true;
   if (reqTimer !== null) return;
   reqTimer = window.setTimeout(() => {
     reqTimer = null;
-    if (reqCountEl) reqCountEl.textContent = String(requests.length);
-    if (reqBadgeEl) reqBadgeEl.textContent = requests.length ? String(requests.length) : '';
+    updateRequestCounts();
     if (reqPaneVisible()) { reqDirty = false; renderRequestList(); }
   }, 300);
 }
@@ -2304,7 +2327,14 @@ function onNetworkRequest(r: NetworkRequestInfo): void {
   const ck = pendingCookies.get(r.requestId);
   if (ck) { r.cookies = ck; pendingCookies.delete(r.requestId); }
   requests.push(r);
-  if (requests.length > REQ_MAX) requests.splice(0, requests.length - REQ_MAX);
+  if (requests.length > REQ_MAX) {
+    // 不显示图片时，超出上限先删最早的图片请求：图片多的页面（列表、相册）不把接口请求挤掉
+    if (hideImageRequests()) {
+      const i = requests.findIndex(isImageRequest);
+      if (i >= 0 && i < requests.length - 1) { requests.splice(i, 1); scheduleRequests(); return; }
+    }
+    requests.splice(0, requests.length - REQ_MAX);
+  }
   scheduleRequests();
 }
 /** 页面刷新：旧请求的调用栈指向旧文档的脚本编号，清掉 */
@@ -2332,9 +2362,21 @@ function shortReqUrl(u: string): string {
 function renderRequestList(): void {
   if (!reqListEl) return;
   const words = (reqFilterEl?.value ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = requests.filter((r) => words.every((w) => (r.method + ' ' + reqTypeLabel(r.type) + ' ' + r.url).toLowerCase().includes(w))).reverse();
+  const listed = listedRequests();
+  const hiddenImages = requests.length - listed.length;
+  const shown = listed.filter((r) => words.every((w) => (r.method + ' ' + reqTypeLabel(r.type) + ' ' + r.url).toLowerCase().includes(w))).reverse();
+  // 隐藏了图片请求时在列表最下面说一声（点一下打开设置）
+  const hiddenNote = (): HTMLElement[] => {
+    if (!hiddenImages) return [];
+    const d = document.createElement('div');
+    d.className = 'req-hidden-note';
+    d.textContent = '已隐藏 ' + hiddenImages + ' 个图片请求（设置 → 请求）';
+    d.title = '点这里打开设置';
+    d.addEventListener('click', () => document.getElementById('btn-settings')?.click());
+    return [d];
+  };
   if (shown.length === 0) {
-    reqListEl.replaceChildren(reqEmpty(requests.length ? '没有匹配的请求' : '连接调试器后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里'));
+    reqListEl.replaceChildren(reqEmpty(listed.length ? '没有匹配的请求' : hiddenImages ? '这里只有图片请求，已隐藏' : '连接调试器后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里'), ...hiddenNote());
     return;
   }
   reqListEl.replaceChildren(...shown.map((r) => {
@@ -2358,7 +2400,7 @@ function renderRequestList(): void {
       renderRequestDetail(r);
     });
     return row;
-  }));
+  }), ...hiddenNote());
 }
 // ── 2026-12-02 路线第 2 项（docs/ROADMAP.md）：字段溯源 ──
 // 点请求里的一个字段：①同一接口记录到的值按形状分组（两种长度时可能有不止一条写入路径）；②断点时哪个变量的值就是它；

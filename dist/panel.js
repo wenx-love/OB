@@ -1216,6 +1216,8 @@ const DEFAULT_PREFS = {
   dockOpen: false,
   dockPane: "runtime",
   dockHeight: null,
+  dockSide: "bottom",
+  dockWidth: null,
   toolbarHidden: false,
   autoDecode: true
 };
@@ -1224,6 +1226,8 @@ const BREAK_MD = 700;
 const SHORT_H = 500;
 const NARROW_EDITORS = 560;
 const MIN_COL_H = 440;
+const DOCK_MIN_W = 280;
+const EDITORS_MIN_W = 240;
 const MODES = ["auto", "row", "col", "tabs"];
 const DOCK_PANES = ["runtime", "decoder", "report", "manual", "requests", "vm", "wasm"];
 const MODE_LABEL = { auto: "自动", row: "左右", col: "上下", tabs: "单栏" };
@@ -1240,6 +1244,8 @@ function loadPrefs() {
         dockOpen: p.dockOpen === true,
         dockPane: DOCK_PANES.includes(p.dockPane) ? p.dockPane : "runtime",
         dockHeight: typeof p.dockHeight === "number" && p.dockHeight >= 100 ? p.dockHeight : null,
+        dockSide: p.dockSide === "right" ? "right" : "bottom",
+        dockWidth: typeof p.dockWidth === "number" && p.dockWidth >= DOCK_MIN_W ? p.dockWidth : null,
         toolbarHidden: p.toolbarHidden === true,
         autoDecode: p.autoDecode !== false
       };
@@ -1282,6 +1288,7 @@ function init() {
   const panelRecovered2 = byId("panel-recovered");
   const codeOriginal2 = byId("code-original");
   const codeRecovered2 = byId("code-recovered");
+  const work = byId("work");
   const dock = byId("dock");
   const dockResize = byId("resize-dock");
   const dockBody = dock.querySelector(".dock-body");
@@ -1294,11 +1301,12 @@ function init() {
   const btnSync = byId("btn-sync-scroll");
   const btnReset = byId("btn-reset-layout");
   const btnDock = byId("btn-dock-toggle");
+  const btnDockSide = byId("btn-dock-side");
   const btnDetails = byId("btn-rt-details");
   let prefs = loadPrefs();
   let sizeClass = "lg";
   let isShort = false;
-  let dockOpen = prefs.dockOpen;
+  let dockOpen = prefs.dockOpen || prefs.dockSide === "right";
   let smSidebarOpen = false;
   let activeEditor = "original";
   const sidebarVisible = () => {
@@ -1357,10 +1365,16 @@ function init() {
     btnDock.textContent = dockOpen ? "▾" : "▴";
     btnDock.title = dockOpen ? "折叠面板" : "展开面板";
     btnDetails.classList.toggle("active", dockOpen && prefs.dockPane === "runtime");
-    dockBody.style.height = prefs.dockHeight ? prefs.dockHeight + "px" : "";
+    const right = prefs.dockSide === "right";
+    work.dataset.dockSide = prefs.dockSide;
+    btnDockSide.title = right ? "停靠在底部" : "停靠在右侧";
+    btnDockSide.setAttribute("aria-label", btnDockSide.title);
+    dockResize.title = right ? "拖动调整面板宽度" : "拖动调整面板高度（可选）";
+    dockBody.style.height = !right && prefs.dockHeight ? prefs.dockHeight + "px" : "";
+    dock.style.width = right && prefs.dockWidth ? prefs.dockWidth + "px" : "";
   };
   const activateDock = (pane) => {
-    if (dockOpen && prefs.dockPane === pane) {
+    if (dockOpen && prefs.dockPane === pane && prefs.dockSide !== "right") {
       dockOpen = false;
     } else {
       prefs.dockPane = pane;
@@ -1384,7 +1398,7 @@ function init() {
     isShort = short;
     app.dataset.size = next;
     app.dataset.short = String(short);
-    if (becameShort && dockOpen) {
+    if (becameShort && dockOpen && prefs.dockSide !== "right") {
       dockOpen = false;
       renderDock();
     }
@@ -1559,12 +1573,23 @@ function init() {
   );
   dockTabs.forEach((t) => t.addEventListener("click", () => activateDock(t.dataset.pane)));
   btnDock.addEventListener("click", () => {
+    if (prefs.dockSide === "right") return;
     dockOpen = !dockOpen;
     prefs.dockOpen = dockOpen;
     savePrefs(prefs);
     renderDock();
   });
   btnDetails.addEventListener("click", () => activateDock("runtime"));
+  btnDockSide.addEventListener("click", () => {
+    prefs.dockSide = prefs.dockSide === "right" ? "bottom" : "right";
+    if (prefs.dockSide === "right") {
+      dockOpen = true;
+      prefs.dockOpen = true;
+    }
+    savePrefs(prefs);
+    renderDock();
+    measure2();
+  });
   btnReset.addEventListener("click", () => {
     prefs = { ...DEFAULT_PREFS };
     clearPrefs();
@@ -1572,6 +1597,7 @@ function init() {
     dockOpen = false;
     activeEditor = "original";
     sidebar.style.width = "";
+    dock.style.width = "";
     panelOriginal2.style.flex = "";
     panelRecovered2.style.flex = "";
     byId("report-filter").value = "";
@@ -1588,6 +1614,28 @@ function init() {
   });
   dockResize.addEventListener("mousedown", (e) => {
     e.preventDefault();
+    if (prefs.dockSide === "right") {
+      const startX = e.clientX;
+      const startW = dock.getBoundingClientRect().width;
+      dockResize.classList.add("dragging");
+      const maxW = Math.max(DOCK_MIN_W, work.clientWidth - EDITORS_MIN_W);
+      const widthAt = (ev) => Math.round(Math.max(DOCK_MIN_W, Math.min(maxW, startW + (startX - ev.clientX))));
+      startDrag(e, {
+        cursor: "col-resize",
+        axis: "x",
+        guideAt: (ev) => startX - (widthAt(ev) - startW),
+        commit: (ev) => {
+          const w = widthAt(ev);
+          prefs.dockWidth = w;
+          dock.style.width = w + "px";
+        },
+        onEnd: () => {
+          dockResize.classList.remove("dragging");
+          savePrefs(prefs);
+        }
+      });
+      return;
+    }
     const startY = e.clientY;
     const startH = dockBody.getBoundingClientRect().height;
     dockResize.classList.add("dragging");
@@ -10107,7 +10155,7 @@ manBack.hidden = true;
 manBack.addEventListener("click", () => {
   backToPause();
 });
-document.getElementById("btn-dock-toggle")?.before(manBack);
+(document.getElementById("btn-dock-side") ?? document.getElementById("btn-dock-toggle"))?.before(manBack);
 function updateBackToPause() {
   manBack.hidden = !pauseMark;
 }
@@ -10155,13 +10203,32 @@ function reqPaneVisible() {
   const pane = document.querySelector(".dock-pane[data-pane=requests]");
   return !!dock && !!pane && !pane.hidden && dock.dataset.open === "true";
 }
+const HIDE_IMG_KEY = "ob_recover_hide_image_requests";
+const hideImgBox = document.getElementById("opt-hide-image-requests");
+if (hideImgBox) hideImgBox.checked = localStorage.getItem(HIDE_IMG_KEY) !== "0";
+function hideImageRequests() {
+  return hideImgBox ? hideImgBox.checked : localStorage.getItem(HIDE_IMG_KEY) !== "0";
+}
+hideImgBox?.addEventListener("change", () => {
+  localStorage.setItem(HIDE_IMG_KEY, hideImgBox.checked ? "1" : "0");
+  updateRequestCounts();
+  renderRequestList();
+});
+const isImageRequest = (r) => r.type === "Image";
+function listedRequests() {
+  return hideImageRequests() ? requests.filter((r) => !isImageRequest(r)) : requests;
+}
+function updateRequestCounts() {
+  const n = listedRequests().length;
+  if (reqCountEl) reqCountEl.textContent = String(n);
+  if (reqBadgeEl) reqBadgeEl.textContent = n ? String(n) : "";
+}
 function scheduleRequests() {
   reqDirty = true;
   if (reqTimer !== null) return;
   reqTimer = window.setTimeout(() => {
     reqTimer = null;
-    if (reqCountEl) reqCountEl.textContent = String(requests.length);
-    if (reqBadgeEl) reqBadgeEl.textContent = requests.length ? String(requests.length) : "";
+    updateRequestCounts();
     if (reqPaneVisible()) {
       reqDirty = false;
       renderRequestList();
@@ -10196,7 +10263,17 @@ function onNetworkRequest(r) {
     pendingCookies.delete(r.requestId);
   }
   requests.push(r);
-  if (requests.length > REQ_MAX) requests.splice(0, requests.length - REQ_MAX);
+  if (requests.length > REQ_MAX) {
+    if (hideImageRequests()) {
+      const i = requests.findIndex(isImageRequest);
+      if (i >= 0 && i < requests.length - 1) {
+        requests.splice(i, 1);
+        scheduleRequests();
+        return;
+      }
+    }
+    requests.splice(0, requests.length - REQ_MAX);
+  }
   scheduleRequests();
 }
 function clearRequests() {
@@ -10226,9 +10303,20 @@ function shortReqUrl(u) {
 function renderRequestList() {
   if (!reqListEl) return;
   const words = (reqFilterEl?.value ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = requests.filter((r) => words.every((w) => (r.method + " " + reqTypeLabel(r.type) + " " + r.url).toLowerCase().includes(w))).reverse();
+  const listed = listedRequests();
+  const hiddenImages = requests.length - listed.length;
+  const shown = listed.filter((r) => words.every((w) => (r.method + " " + reqTypeLabel(r.type) + " " + r.url).toLowerCase().includes(w))).reverse();
+  const hiddenNote = () => {
+    if (!hiddenImages) return [];
+    const d = document.createElement("div");
+    d.className = "req-hidden-note";
+    d.textContent = "已隐藏 " + hiddenImages + " 个图片请求（设置 → 请求）";
+    d.title = "点这里打开设置";
+    d.addEventListener("click", () => document.getElementById("btn-settings")?.click());
+    return [d];
+  };
   if (shown.length === 0) {
-    reqListEl.replaceChildren(reqEmpty(requests.length ? "没有匹配的请求" : "连接调试器后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里"));
+    reqListEl.replaceChildren(reqEmpty(listed.length ? "没有匹配的请求" : hiddenImages ? "这里只有图片请求，已隐藏" : "连接调试器后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里"), ...hiddenNote());
     return;
   }
   reqListEl.replaceChildren(...shown.map((r) => {
@@ -10257,7 +10345,7 @@ function renderRequestList() {
       renderRequestDetail(r);
     });
     return row;
-  }));
+  }), ...hiddenNote());
 }
 let provSeq = 0;
 const provAst = /* @__PURE__ */ new Map();

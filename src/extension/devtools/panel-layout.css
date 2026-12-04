@@ -235,6 +235,29 @@ body.req-resizing { cursor: col-resize; user-select: none; }
 .dock-spacer { flex: 1; }
 .dock-tabs .icon-btn { align-self: center; margin-right: 4px; }
 
+/* 2026-12-04 用户：「在设置里加一个默认不显示图片的请求」。请求列表最下面说明隐藏了几个（点一下打开设置） */
+.req-hidden-note { padding: 6px 12px; font-size: 11px; color: #8a8a8a; cursor: pointer; }
+.req-hidden-note:hover { color: var(--accent); text-decoration: underline; }
+
+/* 2026-12-04 用户：「加一个能停靠在右侧的按钮」。代码区与分析面板放在 #work 里：面板在底部时上下排，在右侧时左右排 */
+.work { flex: 1 1 0; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.work[data-dock-side='right'] { flex-direction: row; }
+.work[data-dock-side='right'] > .editors { min-width: 240px; }
+.work[data-dock-side='right'] > #dock { width: clamp(300px, 38%, 640px); min-width: 280px; max-width: calc(100% - 240px); border-top: 0; border-left: 1px solid var(--line); }
+/* 放不下时折到下一行（右边窄；底部在窄面板里标签带上个数、再加「回到断点」也会放不下，原来右边的按钮会被挤出去看不见） */
+.dock-tabs { flex-wrap: wrap; height: auto; min-height: var(--bar-h); }
+.dock-tab { height: var(--bar-h); }
+/* 高度跟着代码区；右边一直展开（收起按钮隐藏） */
+.work[data-dock-side='right'] .dock-body { display: flex; flex: 1 1 0; height: auto; max-height: none; }
+.work[data-dock-side='right'] #btn-dock-toggle { display: none; }
+/* 拖左边缘改宽度 */
+.work[data-dock-side='right'] .dock-resize { display: block; top: 0; bottom: 0; left: -3px; right: auto; width: 6px; height: auto; cursor: col-resize; }
+/* 停靠按钮的图标：一个框，实心的一边是面板点了以后的位置（在底部时画右边，在右侧时画下边） */
+.dock-side-btn { display: inline-flex; align-items: center; justify-content: center; }
+.dock-side-icon { position: relative; display: inline-block; width: 15px; height: 12px; box-sizing: border-box; border: 1.5px solid currentColor; border-radius: 2px; }
+.dock-side-icon::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; width: 4px; background: currentColor; }
+.work[data-dock-side='right'] .dock-side-icon::after { top: auto; left: 0; width: auto; height: 3px; }
+
 .dock-body {
   display: none;
   flex-direction: column;

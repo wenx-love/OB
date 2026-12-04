@@ -66,6 +66,8 @@
         <button id='btn-toolbar-expand' class='toolbar-peek' title='展开工具栏' aria-label='展开工具栏'>﹀</button>
       </div>
 
+      <!-- 代码区与分析面板：面板停在底部时上下排，停在右侧时左右排（2026-12-04 用户：加一个能停靠在右侧的按钮） -->
+      <div id='work' class='work' data-dock-side='bottom'>
       <!-- 代码编辑区（核心区域） -->
       <div class='editors' id='editors'>
         <div class='editor-tabs' id='editor-tabs' hidden>
@@ -121,6 +123,7 @@
           <button class='dock-tab' data-pane='wasm' role='tab' title='页面编译的 WASM 模块：导入、导出与类型（只读字节，不执行）；下载 .wasm、导出记录到的调用当测试用例'>WASM</button>
           <button class='dock-tab' data-pane='report' role='tab'>转换报告<span class='dock-badge' id='dock-rep-badge'></span></button>
           <span class='dock-spacer'></span>
+          <button id='btn-dock-side' class='icon-btn dock-side-btn' title='停靠在右侧' aria-label='停靠在右侧'><span class='dock-side-icon'></span></button>
           <button id='btn-dock-toggle' class='icon-btn' title='展开面板'>▴</button>
         </div>
 
@@ -226,6 +229,7 @@
           </section>
         </div>
       </section>
+      </div>
     </main>
 
     <!-- 设置：占满整个插件 -->
@@ -267,6 +271,10 @@
               <option value='auto'>自动（上下哪边空间大放哪边）</option>
             </select>
           </label>
+        </div>
+        <div class='settings-group'>
+          <h3>请求</h3>
+          <label class='settings-opt' title='「请求」页的列表里不列图片（img、背景图、图片打点）。只是不显示，记录照旧，取消勾选马上列出来'><input type='checkbox' id='opt-hide-image-requests' checked> 不显示图片请求</label>
         </div>
         <div class='settings-group'>
           <h3>其他</h3>
