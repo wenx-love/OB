@@ -361,6 +361,8 @@ let documentIdentity: DocIdentity | null = null;
 let navGate: Promise<void> = Promise.resolve();
 /** 上一次 onNavigated 报告的地址（判断是否只改了 # 后面） */
 let lastNavUrl: string | null = null;
+/** onNavigated 已经报告、还没处理完的地址（按报告顺序） */
+const navPending: string[] = [];
 const navLog: Array<{ at: number; url: string; read: DocIdentity | null; recorded: DocIdentity | null; decision: 'same-document' | 'new-document' }> = [];
 function readDocumentIdentity(): Promise<DocIdentity | null> {
   return new Promise((resolve) => {
@@ -445,7 +447,10 @@ if (chrome.devtools?.network) {
   });
 
   chrome.devtools.network.onNavigated.addListener((url: string) => {
+    navPending.push(url);
     navGate = navGate.then(async () => {
+      // 这一次的地址出队；navPending 里剩下的是在它之后报告、还没处理的
+      navPending.shift();
       // 重载时 DevTools 有时先报告去掉 # 的地址，此时新执行上下文还没建立。
       // 不能据此认定是同文档路由，否则会保留旧源码。
       let now = await readDocumentIdentity();
@@ -462,7 +467,12 @@ if (chrome.devtools?.network) {
       const noHash = (u: string) => u.split('#')[0];
       const hashOnly = lastNavUrl !== null && lastNavUrl !== url && noHash(lastNavUrl) === noHash(url);
       lastNavUrl = url;
-      const same = (!!now && !!recorded && now.href === url && now.timeOrigin === recorded.timeOrigin)
+      // 2026-12-05 mytokencap（Next.js）：页面加载后接连两次改地址（…/4/ → …/4，都是 replaceState，相隔 0.16 秒）。处理第一次时页面地址已经是第二次改完的，
+      // 与这一次报告的地址不同，原规则按新文档处理：脚本列表清空重收，已经生成的还原视图全部作废（实测点字段时 6 个脚本又生成了一遍）。
+      // 读到的地址等于后面已经报告、还没处理的某一次地址，而且文档的 timeOrigin 没变：是同一文档里接连的地址变化。
+      // 后面那一次轮到时照原规则再判一次，真换了文档（timeOrigin 变了）仍然会清空重建
+      const hrefReported = !!now && (now.href === url || navPending.includes(now.href));
+      const same = (!!now && !!recorded && hrefReported && now.timeOrigin === recorded.timeOrigin)
         || (hashOnly && !!now && (!recorded || now.timeOrigin === recorded.timeOrigin));
       navLog.push({ at: Date.now(), url, read: now, recorded, decision: same ? 'same-document' : 'new-document' });
       if (navLog.length > 20) navLog.shift();
@@ -725,14 +735,23 @@ readableBox?.addEventListener('change', () => {
 /** 还原视图每次重算的记录（诊断用，只含时间、是否提交、是否出错与改名个数，最多 60 条） */
 const viewLog: { seq: number; url: string; t0: number; t1?: number; committed?: boolean; error?: string; renames?: number; plan?: number }[] = [];
 
-async function refreshRestoredView(script: Script, rt?: RuntimeForView): Promise<{ view: RestoredView; rt: RuntimeForView; committed: boolean }> {
+/** 正在生成的还原视图（按脚本，不论是谁发起的；同一脚本先后发起了几次时记的是最后一次） */
+const viewInFlight = new Map<Script, Promise<unknown>>();
+function refreshRestoredView(script: Script, rt?: RuntimeForView, pool = false): Promise<{ view: RestoredView; rt: RuntimeForView; committed: boolean }> {
+  const p = refreshRestoredViewRun(script, rt, pool);
+  viewInFlight.set(script, p);
+  const done = (): void => { if (viewInFlight.get(script) === p) viewInFlight.delete(script); };
+  p.then(done, done);
+  return p;
+}
+async function refreshRestoredViewRun(script: Script, rt?: RuntimeForView, pool = false): Promise<{ view: RestoredView; rt: RuntimeForView; committed: boolean }> {
   const seq = ++viewSeq;
   viewSeqOf.set(script, seq);
   const logEntry: (typeof viewLog)[number] = { seq, url: script.url, t0: Date.now(), plan: semanticPlanFor(script.url).length };
   viewLog.push(logEntry);
   if (viewLog.length > 60) viewLog.shift();
   try {
-    const r = await refreshRestoredViewInner(script, seq, rt);
+    const r = await refreshRestoredViewInner(script, seq, rt, pool);
     logEntry.t1 = Date.now(); logEntry.committed = r.committed; logEntry.renames = r.view.semanticRenames?.length ?? 0;
     return r;
   } catch (e: any) {
@@ -741,12 +760,24 @@ async function refreshRestoredView(script: Script, rt?: RuntimeForView): Promise
   }
 }
 
-async function refreshRestoredViewInner(script: Script, seq: number, rt?: RuntimeForView): Promise<{ view: RestoredView; rt: RuntimeForView; committed: boolean }> {
+async function refreshRestoredViewInner(script: Script, seq: number, rt?: RuntimeForView, pool = false): Promise<{ view: RestoredView; rt: RuntimeForView; committed: boolean }> {
   const runtime = rt ?? await runtimeForView(script);
   const fixedUsed = fixedValuesFor(script);
   // 第 3 项：断点时为 eval 字符串里的调用查到的值（页面缓存或已核对的沙箱），用于 eval 后面的注释
-  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, fixedGlobals: fixedGlobalsFor(script), readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url), cryptoVectors: cryptoVectorsFor(script) });
-  if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
+  const params = { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, fixedGlobals: fixedGlobalsFor(script), readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url), cryptoVectors: cryptoVectorsFor(script) };
+  let view: RestoredView;
+  if (pool) {
+    // 几个脚本同时生成时在 Worker 池里算（见 restoreViewInPool）；不行就照旧在沙箱页里算
+    const tPool = performance.now();
+    try {
+      view = await restoreViewInPool(params);
+      rtLog('info', '还原视图已在后台生成：' + shortUrl(script.url) + '（' + Math.round(performance.now() - tPool) + ' ms）');
+    } catch (err: any) {
+      rtLog('info', '还原视图改在沙箱页里生成（' + String(err?.message ?? err) + '）：' + shortUrl(script.url));
+      view = await callSandbox('restore-view', params);
+    }
+  } else view = await callSandbox('restore-view', params);
+  if (viewSeqOf.get(script) !== seq) { if (pool) rtLog('info', '还原视图没有采用（这个脚本又发起了一次生成）：' + shortUrl(script.url)); return { view, rt: runtime, committed: false }; }
   script.recovered = view.code;
   if (view.posMap) restoredPosOf.set(script, view.posMap);
   if (view.posExtend) restoredExtendOf.set(script, view.posExtend);
@@ -952,6 +983,113 @@ new ResizeObserver(() => { reportWindowKey = ''; renderReportWindow(); }).observ
 let reportFilterTimer: number | undefined;
 reportQueryEl?.addEventListener('input', () => { window.clearTimeout(reportFilterTimer); reportFilterTimer = window.setTimeout(() => { transformListEl.scrollTop = 0; applyReportFilter(); }, 150); });
 reportScopeEl?.addEventListener('change', () => { transformListEl.scrollTop = 0; applyReportFilter(); });
+
+// ── 还原视图 Worker 池 ──
+/**
+ * 2026-12-05 用户：「选择一个加密字段…点击后显示正在生成…的还原视图…这里能不能快一点」。
+ * 实测 mytokencap：点字段到列出写入位置 8.3 秒，其中 7 秒在等调用栈上 6 个脚本的还原视图——沙箱页只有一个线程，一个算完才算下一个
+ * （0.4 + 1.8 + 1.6 + 0.7 + 3.3 + 0.5 秒），面板自己只忙 1.3 秒。
+ * 这里开几个 Worker 同时算：同一个入口 buildRestoredViewFromParams、同样的参数，结果与沙箱页算的一样。
+ * 只有「一次要好几个脚本的还原视图」的地方用它（字段溯源、返回内容找解密函数，见 ensureRestoredView）；点「还原」、断点自动应用仍走沙箱页。
+ * Worker 不可用或出错时这一次改走沙箱页。闲置 VIEW_POOL_IDLE_MS 后关掉，不一直占着内存。
+ */
+const VIEW_POOL_MAX = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
+const VIEW_POOL_IDLE_MS = 60000;
+const VIEW_JOB_TIMEOUT_MS = 300000;
+interface ViewJob { params: unknown; resolve: (v: RestoredView) => void; reject: (e: Error) => void }
+interface ViewWorker { w: Worker; job: ViewJob | null; id: number; idleTimer: number | null; jobTimer: number | null }
+const viewWorkers: ViewWorker[] = [];
+const viewJobs: ViewJob[] = [];
+let viewPoolBroken = false;
+let viewReqId = 0;
+function dropViewWorker(vw: ViewWorker, why: string): void {
+  const i = viewWorkers.indexOf(vw);
+  if (i >= 0) viewWorkers.splice(i, 1);
+  if (vw.idleTimer !== null) clearTimeout(vw.idleTimer);
+  if (vw.jobTimer !== null) clearTimeout(vw.jobTimer);
+  try { vw.w.terminate(); } catch { /* 已经结束 */ }
+  const job = vw.job;
+  vw.job = null;
+  if (job) job.reject(new Error(why));
+}
+function pumpViewJobs(): void {
+  while (viewJobs.length > 0) {
+    let vw = viewWorkers.find((x) => !x.job);
+    if (!vw && viewWorkers.length < VIEW_POOL_MAX) {
+      try {
+        const w = new Worker(new URL('../workers/decoder-analysis.worker.ts', import.meta.url), { type: 'module' });
+        const made: ViewWorker = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
+        w.onmessage = (ev: MessageEvent) => {
+          const d = ev.data;
+          const job = made.job;
+          if (!job || d?.id !== made.id) return;
+          made.job = null;
+          if (made.jobTimer !== null) { clearTimeout(made.jobTimer); made.jobTimer = null; }
+          if (d.ok && d.result) job.resolve(d.result as RestoredView);
+          else job.reject(new Error(String(d.error ?? 'Worker 没有返回结果')));
+          made.idleTimer = window.setTimeout(() => { if (!made.job) dropViewWorker(made, '闲置'); }, VIEW_POOL_IDLE_MS);
+          pumpViewJobs();
+        };
+        w.onerror = (e: ErrorEvent) => { dropViewWorker(made, 'Worker 出错：' + String(e?.message ?? '未知错误')); pumpViewJobs(); };
+        viewWorkers.push(made);
+        vw = made;
+      } catch {
+        // 一个 Worker 都开不了：以后都走沙箱页
+        if (viewWorkers.length === 0) viewPoolBroken = true;
+      }
+    }
+    if (viewPoolBroken) { for (const j of viewJobs.splice(0)) j.reject(new Error('还原视图 Worker 不可用')); return; }
+    if (!vw) return; // 都在忙：有一个做完会再来
+    const job = viewJobs.shift()!;
+    const worker = vw;
+    if (worker.idleTimer !== null) { clearTimeout(worker.idleTimer); worker.idleTimer = null; }
+    worker.job = job;
+    worker.id = ++viewReqId;
+    worker.jobTimer = window.setTimeout(() => { dropViewWorker(worker, '还原视图超时 (' + VIEW_JOB_TIMEOUT_MS / 1000 + 's)'); pumpViewJobs(); }, VIEW_JOB_TIMEOUT_MS);
+    try { worker.w.postMessage({ id: worker.id, op: 'restore-view', params: job.params }); } catch (e: any) { dropViewWorker(worker, '向 Worker 发送失败：' + String(e?.message ?? e)); }
+  }
+}
+function restoreViewInPool(params: unknown): Promise<RestoredView> {
+  if (viewPoolBroken || typeof Worker === 'undefined') return Promise.reject(new Error('还原视图 Worker 不可用'));
+  return new Promise<RestoredView>((resolve, reject) => { viewJobs.push({ params, resolve, reject }); pumpViewJobs(); });
+}
+/** 预先生成时失败过的脚本：不再自动重试（点字段时照常再试一次） */
+const viewPrefetchFailed = new WeakSet<Script>();
+/**
+ * 没有还原视图就生成一个（在 Worker 池里，几个脚本能同时算）；已经在生成的等那一次。
+ * 返回后 sc.recovered 可能仍然没有（生成失败）：调用的地方按没有还原视图处理
+ */
+async function ensureRestoredView(sc: Script): Promise<void> {
+  // 这个脚本正在生成（不论是这里发起的、点「还原」还是断点自动应用发起的）就等那一次，不另外发起——后发起的会顶掉先发起的，
+  // 用户点「还原」的那一次就白算了；没有在生成的才自己发起。等的那一次失败或者被顶掉了，再来一轮
+  for (let i = 0; i < 4 && typeof sc.recovered !== 'string'; i++) {
+    const running = viewInFlight.get(sc);
+    if (running) await running.catch(() => undefined);
+    else await refreshRestoredView(sc, undefined, true);
+  }
+}
+/**
+ * 几个脚本的还原视图一起生成：大的先开始。实测总时间由最大的那个脚本决定（5776-….js 一个就要 3.3 秒），
+ * 它排在后面等 Worker 空出来的话，前面白等的时间都加在它头上
+ */
+function ensureRestoredViews(list: Script[]): void {
+  for (const sc of [...list].sort((a, b) => b.source.length - a.source.length)) {
+    if (typeof sc.recovered === 'string' || viewPrefetchFailed.has(sc)) continue;
+    void ensureRestoredView(sc).catch(() => { viewPrefetchFailed.add(sc); });
+  }
+}
+/** 打开一个有加密字段的请求时：先把调用栈上脚本的还原视图在后台生成起来，点字段时就不用等或者少等（与字段溯源看的是同样几个脚本） */
+function prefetchStackViews(r: NetworkRequestInfo): void {
+  const seen = new Set<Script>();
+  for (const fr of r.frames) {
+    const at = frameScriptOffset(fr);
+    if (at) seen.add(at.sc);
+    if (seen.size >= PROV_SCRIPT_MAX) break;
+  }
+  const todo = [...seen].filter((sc) => typeof sc.recovered !== 'string' && !viewPrefetchFailed.has(sc) && !viewInFlight.has(sc));
+  if (todo.length) rtLog('info', '这个请求有加密字段：先在后台生成调用栈上 ' + todo.length + ' 个脚本的还原视图（点字段时不用再等）');
+  ensureRestoredViews([...seen]);
+}
 
 // ── Sandbox 通信 ──
 
@@ -2440,6 +2578,7 @@ function reqSection(title: string, tip?: string, count?: number): { box: HTMLEle
  */
 function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
   const { secret, plain } = splitSecretFields(wireFieldsOf(r));
+  if (secret.length > 0) prefetchStackViews(r);
   const { box, body } = reqSection('加密字段', '值看起来是页面算出来的字段（摘要、密文、编码、签名、随机串；按形状推测）。点一个看是哪里写的', secret.length);
   const out = document.createElement('div');
   out.className = 'req-prov';
@@ -2617,8 +2756,9 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   /** 准备一个脚本（还原视图、语法树、写入位置）。false：用户已经点了别的字段，这一次作废 */
   const prepare = async (sc: Script, scriptId: string, rawStack: StackOffset[], offStack: boolean): Promise<boolean> => {
     if (typeof sc.recovered !== 'string') {
-      out.replaceChildren(provLine('info', '正在生成 ' + shortUrl(sc.url) + ' 的还原视图（混淆的字段名要先解码）…'));
-      try { await refreshRestoredView(sc); } catch (err: any) { rtLog('warn', '字段溯源：生成还原视图失败：' + String(err?.message ?? err)); }
+      const others = [...viewInFlight.keys()].filter((x) => x !== sc).length;
+      out.replaceChildren(provLine('info', '正在生成 ' + shortUrl(sc.url) + ' 的还原视图（混淆的字段名要先解码' + (others ? '；另外 ' + others + ' 个脚本的也在同时生成' : '') + '）…'));
+      try { await ensureRestoredView(sc); } catch (err: any) { rtLog('warn', '字段溯源：生成还原视图失败：' + String(err?.message ?? err)); }
       if (seq !== provSeq) return false;
     }
     const pm = restoredPosOf.get(sc);
@@ -2637,7 +2777,10 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     prepared.push({ sc, scriptId, restored, code, ast, stack, paused, writers, offStack });
     return true;
   };
-  for (const [sc, e] of [...byScript].slice(0, PROV_SCRIPT_MAX)) if (!(await prepare(sc, e.scriptId, e.stack, false))) return;
+  // 要用的几个脚本的还原视图同时生成（各在自己的 Worker 里），下面按原来的顺序一个个取用：结果与一个个生成时相同，只是不用一个等一个
+  const firstScripts = [...byScript].slice(0, PROV_SCRIPT_MAX);
+  ensureRestoredViews(firstScripts.map(([sc]) => sc));
+  for (const [sc, e] of firstScripts) if (!(await prepare(sc, e.scriptId, e.stack, false))) return;
   // 所有脚本放在一起对：写字段的函数和调用它的函数常常不在同一个文件里（写 code 的 k 在 8551，调用它的在 4678）
   const relate = (): ReturnType<typeof relateAcrossScripts> => {
     const list = prepared.map((p) => ({ label: shortUrl(p.sc.url) + (p.restored ? ' 还原后' : ' '), url: p.sc.url, ast: p.ast, stack: p.stack, writers: p.writers }));
@@ -2661,10 +2804,12 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     const rank = (sc: Script): number => (byScript.has(sc) ? 0 : res.wanted.length && definesWanted(sc, res.wanted) ? 1 : 2);
     const ranked = withField.map((sc) => ({ sc, r: rank(sc) })).sort((a, b) => a.r - b.r).map((x) => x.sc);
     skipped = Math.max(0, ranked.length - extraLeft);
+    ensureRestoredViews(ranked.slice(0, extraLeft));
     for (const sc of ranked.slice(0, extraLeft)) { if (!(await more(sc))) return; extraLeft--; }
     if (extraLeft < PROV_EXTRA_MAX) res = relate();
     if (!confirmed() && res.wanted.length && extraLeft > 0) {
       const bridges = rest.filter((sc) => !prepared.some((p) => p.sc === sc) && definesWanted(sc, res.wanted)).slice(0, Math.min(2, extraLeft));
+      ensureRestoredViews(bridges);
       for (const sc of bridges) { if (!(await more(sc))) return; extraLeft--; }
       if (bridges.length) res = relate();
     }
@@ -2776,6 +2921,83 @@ async function decryptInSandbox(sc: Script, o: { start: number; end: number }, r
   return { out: r0.value ?? 'undefined' };
 }
 
+// ── 返回内容的显示 ──
+/**
+ * 2026-12-05 用户：「返回内容这里在设置里加一个格式化按钮默认格式化，而且默认用省略号，显示不下的就不显示，就不要滚动条了；
+ * 如果是加密的就直接用省略号不要滚动条了」。
+ *   - 设置 →「请求」→「返回内容格式化」（默认勾选）：是 JSON 时按缩进排好再显示，内容不变；取消勾选按原样显示；
+ *   - 收起时（默认）最多显示几行，每行显示不下的截成省略号（样式做的），后面还有的用一行「…」表示；没有滚动条；
+ *   - 整段是密文或编码（Base64、十六进制）的只显示一行，显示不下的截成省略号；
+ *   - 点一下展开全部（自动换行，仍然没有滚动条，由外面的面板滚动），再点收起。选中文字时的那一下不算。
+ */
+const FORMAT_RESP_KEY = 'ob_recover_format_response';
+const formatRespBox = document.getElementById('opt-format-response') as HTMLInputElement | null;
+if (formatRespBox) formatRespBox.checked = localStorage.getItem(FORMAT_RESP_KEY) !== '0';
+function formatResponseOn(): boolean { return formatRespBox ? formatRespBox.checked : localStorage.getItem(FORMAT_RESP_KEY) !== '0'; }
+/** 页面上的返回内容块：改了设置就地重画，不用重新读取、重新解密 */
+const bodyBlocks = new Set<{ el: HTMLElement; render: () => void }>();
+formatRespBox?.addEventListener('change', () => {
+  localStorage.setItem(FORMAT_RESP_KEY, formatRespBox.checked ? '1' : '0');
+  for (const b of [...bodyBlocks]) { if (b.el.isConnected) b.render(); else bodyBlocks.delete(b); }
+});
+/** 收起时最多显示的行数（解出的明文多给几行） */
+const BODY_LINES = 12;
+const BODY_LINES_PLAIN = 20;
+/** 收起时每行最多放进页面的字符数（再长也显示不下）；展开后最多显示的字符数 */
+const BODY_LINE_CHARS = 2000;
+const BODY_OPEN_MAX = 200_000;
+function bodyBlock(text: string, o: { plain?: boolean; encoded?: boolean } = {}): HTMLElement {
+  const pre = document.createElement('pre');
+  pre.className = 'req-body-text' + (o.plain ? ' plain' : '');
+  let open = false;
+  /** 排好的文本只算一次（返回内容可能有几 MB，展开、收起、改设置时不重新解析）；null：不是 JSON */
+  let pretty: string | null | undefined;
+  const render = (): void => {
+    let shown = text;
+    if (!o.encoded && formatResponseOn()) {
+      if (pretty === undefined) {
+        pretty = null;
+        const s = text.trim();
+        if (s.startsWith('{') || s.startsWith('[')) { try { pretty = JSON.stringify(JSON.parse(s), null, 2); } catch { /* 不是 JSON：按原样显示 */ } }
+      }
+      if (pretty !== null) shown = pretty;
+    }
+    pre.classList.toggle('open', open);
+    if (open) {
+      pre.textContent = shown.length > BODY_OPEN_MAX ? shown.slice(0, BODY_OPEN_MAX) + '\n…（其余 ' + (shown.length - BODY_OPEN_MAX) + ' 个字符没有显示）' : shown;
+      pre.title = '点一下收起';
+      return;
+    }
+    const max = o.encoded ? 1 : o.plain ? BODY_LINES_PLAIN : BODY_LINES;
+    // 只取要显示的那几行（返回内容可能有几 MB，不整段切开）
+    const head: string[] = [];
+    let at = 0;
+    let more = false;
+    while (head.length < max) {
+      const nl = shown.indexOf('\n', at);
+      const line = nl < 0 ? shown.slice(at, at + BODY_LINE_CHARS + 1) : shown.slice(at, Math.min(nl, at + BODY_LINE_CHARS + 1));
+      head.push(line.length > BODY_LINE_CHARS ? line.slice(0, BODY_LINE_CHARS) + '…' : line);
+      if (nl < 0) { at = shown.length; break; }
+      at = nl + 1;
+    }
+    if (at < shown.length) more = true;
+    pre.textContent = head.join('\n') + (more ? (o.encoded ? ' …' : '\n…') : '');
+    pre.title = '显示不下的用省略号表示，点一下展开全部（共 ' + shown.length + ' 个字符）';
+  };
+  pre.addEventListener('click', () => {
+    // 拖动选中文字（要复制）时的那一下不算
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && pre.contains(sel.anchorNode)) return;
+    open = !open;
+    render();
+  });
+  render();
+  bodyBlocks.add({ el: pre, render });
+  // 早先的请求详情已经换掉了：不留着它们的内容
+  if (bodyBlocks.size > 8) for (const b of [...bodyBlocks]) if (!b.el.isConnected && b.el !== pre) bodyBlocks.delete(b);
+  return pre;
+}
+
 function renderResponseSection(r: NetworkRequestInfo): HTMLElement {
   const { box, body } = reqSection('返回内容', '原始返回内容；看起来加密时在页面里找解密函数解一次');
   box.classList.add('req-resp');
@@ -2798,10 +3020,7 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
   if (got.via) lines.push(provLine('info', '返回内容：' + got.via));
   if (got.base64Encoded) { lines.push(provLine('info', '二进制内容（图片、压缩包、protobuf 等），不在这里解')); out.replaceChildren(...lines); return; }
   const info = classifyPayload(got.body);
-  const pre = document.createElement('pre');
-  pre.className = 'req-body-text';
-  pre.textContent = got.body.length > 1200 ? got.body.slice(0, 1200) + '…' : got.body;
-  lines.push(pre);
+  if (info.kind !== 'empty') lines.push(bodyBlock(got.body, { encoded: info.kind === 'encoded' }));
   if (info.encoded.length === 0) {
     lines.push(provLine('info', info.kind === 'json' ? '是普通 JSON，没有看起来加密的字段' : info.kind === 'empty' ? '返回内容是空的' : '是普通文本'));
     out.replaceChildren(...lines);
@@ -2815,10 +3034,11 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
   if (activeScript && !near.includes(activeScript)) near.push(activeScript);
   const others = scripts.filter((s) => !near.includes(s) && s.source.length <= 3_000_000);
   const cands: { sc: Script; c: DecryptCandidate; o: { start: number; end: number }; rStart?: number }[] = [];
+  ensureRestoredViews(near.slice(0, 6));
   for (const sc of [...near.slice(0, 6), ...others]) {
     const isNear = near.includes(sc);
     if (isNear && typeof sc.recovered !== 'string') {
-      try { await refreshRestoredView(sc); } catch (err: any) { rtLog('warn', '返回数据解密：生成还原视图失败：' + String(err?.message ?? err)); }
+      try { await ensureRestoredView(sc); } catch (err: any) { rtLog('warn', '返回数据解密：生成还原视图失败：' + String(err?.message ?? err)); }
       if (seq !== respSeq) return;
     }
     const pm = restoredPosOf.get(sc);
@@ -2875,11 +3095,11 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
   lines.push(provLine('ok', h.source === 'page'
     ? '明文（页面里用 ' + h.ref + ' 解 ' + info.encoded[0].path + ' 得到，' + h.where + '；' + shortUrl(h.sc.url) + ' · ' + h.c.why + '）：'
     : '明文（在沙箱里用导出的 ' + h.ref + ' 解 ' + info.encoded[0].path + ' 得到：页面里只读调用被 V8 拒绝，例如用了 atob；它用到的页面里的值已读取。' + shortUrl(h.sc.url) + ' · ' + h.c.why + '）：'));
-  const plainPre = document.createElement('pre');
-  plainPre.className = 'req-body-text plain';
-  const shown = h.json !== undefined ? JSON.stringify(h.json, null, 2) : h.plain;
-  plainPre.textContent = shown.length > 4000 ? shown.slice(0, 4000) + '…' : shown;
-  lines.push(plainPre);
+  // 解出的明文：是 JSON 时交给 bodyBlock 按设置排版
+  // （解密函数直接返回对象时没有原文，按 JSON 写出来；返回的是 JSON 文本时用它的原文，取消格式化时看到的就是解出来的样子）
+  let plainText = h.plain;
+  if (h.json !== undefined) { try { JSON.parse(h.plain); } catch { plainText = JSON.stringify(h.json); } }
+  lines.push(bodyBlock(plainText, { plain: true }));
   // 与断点时的值配对（页面在断点时算出的明文：沙箱算的结果由它核对）
   let paired: string | null = null;
   for (const snap of pauseSnaps) {

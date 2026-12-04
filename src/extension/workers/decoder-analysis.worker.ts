@@ -16,19 +16,25 @@
  *   { id, op: 'sandbox-plan', source, rootName, at? }  → planSandboxProgram 的返回值
  *   { id, op: 'call-sites', script, ownerStart }        → { entry, sites }（computeCapturePlan + collectDecoderCallSites）
  * 这两种请求由 manual-panel 自己开的一个 Worker 实例处理，不占分析任务的队列。没有 op 的请求与原来完全一样。
+ *
+ * 2026-12-05（用户：点加密字段后「正在生成…的还原视图」能不能快一点）：
+ *   { id, op: 'restore-view', params }  → buildRestoredViewFromParams(params)，与沙箱页的 restore-view 是同一个入口
+ * 面板一次要好几个脚本的还原视图时开几个实例同时算（panel.ts 的 restoreViewInPool）。
  */
 import { discoverDecoders, type DiscoveryResult } from '../../core/decoder-discovery.js';
 import { planSandboxProgram } from '../../core/sandbox-decode.js';
 import { computeCapturePlan, type CdpPosition } from '../../core/capture-plan.js';
 import { collectDecoderCallSites } from '../../core/manual-capture-convert.js';
 import { getScriptAst, type ValidationScript } from '../../core/capture-validation.js';
+import { buildRestoredViewFromParams } from '../../core/restored-view.js';
 
 interface AnalysisRequest {
   id: number;
   source: string;
   scriptId?: string;
   scriptUrl?: string;
-  op?: 'sandbox-plan' | 'call-sites';
+  op?: 'sandbox-plan' | 'call-sites' | 'restore-view';
+  params?: unknown;
   rootName?: string;
   at?: number;
   script?: ValidationScript;
@@ -50,6 +56,13 @@ self.onmessage = (ev: MessageEvent<AnalysisRequest>) => {
   try {
     if (req.op === 'sandbox-plan') {
       (self as any).postMessage({ id, ok: true, result: planSandboxProgram(req.source, String(req.rootName), req.at) } as AnalysisResponse);
+      return;
+    }
+    if (req.op === 'restore-view') {
+      buildRestoredViewFromParams(req.params).then(
+        (view) => { (self as any).postMessage({ id, ok: true, result: view } as AnalysisResponse); },
+        (err: any) => { (self as any).postMessage({ id, ok: false, error: err && err.message ? err.message : String(err) } as AnalysisResponse); },
+      );
       return;
     }
     if (req.op === 'call-sites') {

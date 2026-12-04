@@ -5,7 +5,7 @@
 import { recover, parseCode } from '../../core/pipeline.js';
 import { generateCodeWithLineOrigins } from '../../core/generator.js';
 import { applyVerifiedReplacements } from '../../core/verified-replacer.js';
-import { buildRestoredView } from '../../core/restored-view.js';
+import { buildRestoredViewFromParams } from '../../core/restored-view.js';
 import type { DryRunResult } from '../../core/replacement-dryrun.js';
 import type { ValidationScript } from '../../core/capture-validation.js';
 
@@ -118,7 +118,7 @@ window.addEventListener('message', async (event) => {
       port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins, posMap: formatted.positions } });
     } else if (method === 'restore-view') {
       // 同一份还原视图：不可变原文 + 本脚本的已验证替换 + 可证明的静态变换
-      const view = await buildRestoredView(params.script as ValidationScript, (params.dryRunResult ?? null) as DryRunResult | null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [], semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [], fixedValues: Array.isArray(params.fixedValues) ? params.fixedValues : [], fixedGlobals: Array.isArray(params.fixedGlobals) ? params.fixedGlobals : [], readableNames: params.readableNames === true, observedFields: Array.isArray(params.observedFields) ? params.observedFields : [], cryptoVectors: Array.isArray(params.cryptoVectors) ? params.cryptoVectors : [] });
+      const view = await buildRestoredViewFromParams(params);
       port.postMessage({ result: view });
     } else if (method === 'sandbox-decode') {
       // T 行：在一次性的隔离 iframe 里运行切出的解码代码（planSandboxProgram / buildSandboxEval 生成，循环已插计数上限），
