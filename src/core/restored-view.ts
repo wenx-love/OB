@@ -847,6 +847,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     changes.push({ kind: 'static', rule: r.rule, line: pos.line, column: pos.column, exact, original: r.rule === 'dead-decoder' && text.length > 200 ? text.slice(0, 200) + '…' : text, replaced: r.replaced });
   }
 
+  headerKeysAsStrings(ast as any);
   const generated = generateCodeWithLineOrigins(ast, derived);
   const moved = moveNotesToLineEndMapped(generated.code, lineNotes);
   generated.code = moved.code;
@@ -1069,6 +1070,36 @@ const RESERVED = new Set([
   'extends', 'false', 'finally', 'for', 'function', 'if', 'import', 'in', 'instanceof', 'let', 'new', 'null', 'return',
   'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield',
 ]);
+
+/**
+ * 2026-12-04 用户（mashangpa）：「'm' 的值是 "m"，是字符串，你都把 Content-Type 写成 config.headers["Content-Type"] 了，m、t 也是请求头里的」。
+ * 请求头的名字统一写成字符串：对象是 X.headers（或叫 headers 的变量）时 X.headers.m → X.headers["m"]；
+ * headers: { m: … } 的键同样写成 "m"。只改写法、不改行为；调用的方法（headers.append(…)、headers.get(…)）不动
+ */
+function headerKeysAsStrings(ast: File): void {
+  const isHeaders = (o: t.Node): boolean =>
+    t.isIdentifier(o, { name: 'headers' })
+    || (t.isMemberExpression(o) && ((!o.computed && t.isIdentifier(o.property, { name: 'headers' })) || (o.computed && t.isStringLiteral(o.property, { value: 'headers' }))));
+  const callees = new Set<t.Node>();
+  t.traverseFast(ast.program, (n: any) => { if (n.type === 'CallExpression' || n.type === 'NewExpression' || n.type === 'OptionalCallExpression') callees.add(n.callee); });
+  const asString = (id: t.Identifier): t.StringLiteral => {
+    const s = t.stringLiteral(id.name);
+    s.start = id.start; s.end = id.end; s.loc = id.loc;
+    return s;
+  };
+  t.traverseFast(ast.program, (n: any) => {
+    if ((n.type === 'MemberExpression' || n.type === 'OptionalMemberExpression') && !n.computed && t.isIdentifier(n.property) && !callees.has(n) && isHeaders(n.object)) {
+      n.property = asString(n.property);
+      n.computed = true;
+    } else if (n.type === 'ObjectProperty' && !n.computed && (t.isIdentifier(n.key, { name: 'headers' }) || t.isStringLiteral(n.key, { value: 'headers' })) && t.isObjectExpression(n.value)) {
+      for (const p of n.value.properties) {
+        if (!t.isObjectProperty(p) || p.computed || !t.isIdentifier(p.key)) continue;
+        p.key = asString(p.key);
+        p.shorthand = false;
+      }
+    }
+  });
+}
 
 /** obj["a"] → obj.a（对合法标识符完全等价） */
 function staticMembers(ast: File, out: RawChange[]): void {

@@ -4040,6 +4040,7 @@ async function buildRestoredView(script, dry, opts = {}) {
     const text = exact ? source.slice(s.offset, e) : r.derivedText;
     changes.push({ kind: "static", rule: r.rule, line: pos.line, column: pos.column, exact, original: r.rule === "dead-decoder" && text.length > 200 ? text.slice(0, 200) + "…" : text, replaced: r.replaced });
   }
+  headerKeysAsStrings(ast);
   const generated = generateCodeWithLineOrigins(ast, derived);
   const moved = moveNotesToLineEndMapped(generated.code, lineNotes);
   generated.code = moved.code;
@@ -4277,6 +4278,32 @@ const RESERVED = /* @__PURE__ */ new Set([
   "with",
   "yield"
 ]);
+function headerKeysAsStrings(ast) {
+  const isHeaders = (o) => libExports.isIdentifier(o, { name: "headers" }) || libExports.isMemberExpression(o) && (!o.computed && libExports.isIdentifier(o.property, { name: "headers" }) || o.computed && libExports.isStringLiteral(o.property, { value: "headers" }));
+  const callees = /* @__PURE__ */ new Set();
+  libExports.traverseFast(ast.program, (n) => {
+    if (n.type === "CallExpression" || n.type === "NewExpression" || n.type === "OptionalCallExpression") callees.add(n.callee);
+  });
+  const asString = (id) => {
+    const s = libExports.stringLiteral(id.name);
+    s.start = id.start;
+    s.end = id.end;
+    s.loc = id.loc;
+    return s;
+  };
+  libExports.traverseFast(ast.program, (n) => {
+    if ((n.type === "MemberExpression" || n.type === "OptionalMemberExpression") && !n.computed && libExports.isIdentifier(n.property) && !callees.has(n) && isHeaders(n.object)) {
+      n.property = asString(n.property);
+      n.computed = true;
+    } else if (n.type === "ObjectProperty" && !n.computed && (libExports.isIdentifier(n.key, { name: "headers" }) || libExports.isStringLiteral(n.key, { value: "headers" })) && libExports.isObjectExpression(n.value)) {
+      for (const p of n.value.properties) {
+        if (!libExports.isObjectProperty(p) || p.computed || !libExports.isIdentifier(p.key)) continue;
+        p.key = asString(p.key);
+        p.shorthand = false;
+      }
+    }
+  });
+}
 function staticMembers(ast, out) {
   traverse$3(ast, {
     MemberExpression(path) {
