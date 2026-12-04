@@ -46599,6 +46599,7 @@ const PRIMES = (() => {
 function iroot(x, k) {
   let r = BigInt(Math.floor(Number(x) ** (1 / Number(k))));
   if (r < 1n) r = 1n;
+  r += (r >> 40n) + 2n;
   for (; ; ) {
     const next = ((k - 1n) * r + x / r ** (k - 1n)) / k;
     if (next >= r) break;

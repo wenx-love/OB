@@ -18,9 +18,13 @@ import { traverse } from './transforms/_common.js';
 
 const PRIMES = (() => { const out: number[] = []; for (let n = 2; out.length < 80; n++) if (out.every((p) => n % p !== 0)) out.push(n); return out; })();
 function iroot(x: bigint, k: 2n | 3n): bigint {
-  // 整数 k 次方根（向下取整），牛顿迭代
+  // 整数 k 次方根（向下取整），牛顿迭代。要从不小于真值的地方开始，才会一路下降、停在真值上。
+  // 2026-12-04 实测：浮点估计只有 53 位准，64 位精度的根有 67 位；原来直接从估计值开始，估计偏小时第一步就停，
+  // 再靠下面的 r++ 一个一个数上去（每个常量上万次大整数乘方）——这张表在模块加载时算，面板打开后的 1.9 秒里有 1.7 秒花在这里，
+  // 这段时间按钮点了没有反应。估计值相对误差不到 2^-50，加上 2^-40 就保证不小于真值，之后两三步收敛
   let r = BigInt(Math.floor(Number(x) ** (1 / Number(k))));
   if (r < 1n) r = 1n;
+  r += (r >> 40n) + 2n;
   for (;;) {
     const next = ((k - 1n) * r + x / r ** (k - 1n)) / k;
     if (next >= r) break;

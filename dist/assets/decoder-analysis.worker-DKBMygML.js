@@ -3563,12 +3563,12 @@ function requireIdentifier() {
   const astralIdentifierStartCodes = [0, 11, 2, 25, 2, 18, 2, 1, 2, 14, 3, 13, 35, 122, 70, 52, 268, 28, 4, 48, 48, 31, 14, 29, 6, 37, 11, 29, 3, 35, 5, 7, 2, 4, 43, 157, 19, 35, 5, 35, 5, 39, 9, 51, 13, 10, 2, 14, 2, 6, 2, 1, 2, 10, 2, 14, 2, 6, 2, 1, 4, 51, 13, 310, 10, 21, 11, 7, 25, 5, 2, 41, 2, 8, 70, 5, 3, 0, 2, 43, 2, 1, 4, 0, 3, 22, 11, 22, 10, 30, 66, 18, 2, 1, 11, 21, 11, 25, 7, 25, 39, 55, 7, 1, 65, 0, 16, 3, 2, 2, 2, 28, 43, 28, 4, 28, 36, 7, 2, 27, 28, 53, 11, 21, 11, 18, 14, 17, 111, 72, 56, 50, 14, 50, 14, 35, 39, 27, 10, 22, 251, 41, 7, 1, 17, 5, 57, 28, 11, 0, 9, 21, 43, 17, 47, 20, 28, 22, 13, 52, 58, 1, 3, 0, 14, 44, 33, 24, 27, 35, 30, 0, 3, 0, 9, 34, 4, 0, 13, 47, 15, 3, 22, 0, 2, 0, 36, 17, 2, 24, 20, 1, 64, 6, 2, 0, 2, 3, 2, 14, 2, 9, 8, 46, 39, 7, 3, 1, 3, 21, 2, 6, 2, 1, 2, 4, 4, 0, 19, 0, 13, 4, 31, 9, 2, 0, 3, 0, 2, 37, 2, 0, 26, 0, 2, 0, 45, 52, 19, 3, 21, 2, 31, 47, 21, 1, 2, 0, 185, 46, 42, 3, 37, 47, 21, 0, 60, 42, 14, 0, 72, 26, 38, 6, 186, 43, 117, 63, 32, 7, 3, 0, 3, 7, 2, 1, 2, 23, 16, 0, 2, 0, 95, 7, 3, 38, 17, 0, 2, 0, 29, 0, 11, 39, 8, 0, 22, 0, 12, 45, 20, 0, 19, 72, 200, 32, 32, 8, 2, 36, 18, 0, 50, 29, 113, 6, 2, 1, 2, 37, 22, 0, 26, 5, 2, 1, 2, 31, 15, 0, 24, 43, 261, 18, 16, 0, 2, 12, 2, 33, 125, 0, 80, 921, 103, 110, 18, 195, 2637, 96, 16, 1071, 18, 5, 26, 3994, 6, 582, 6842, 29, 1763, 568, 8, 30, 18, 78, 18, 29, 19, 47, 17, 3, 32, 20, 6, 18, 433, 44, 212, 63, 33, 24, 3, 24, 45, 74, 6, 0, 67, 12, 65, 1, 2, 0, 15, 4, 10, 7381, 42, 31, 98, 114, 8702, 3, 2, 6, 2, 1, 2, 290, 16, 0, 30, 2, 3, 0, 15, 3, 9, 395, 2309, 106, 6, 12, 4, 8, 8, 9, 5991, 84, 2, 70, 2, 1, 3, 0, 3, 1, 3, 3, 2, 11, 2, 0, 2, 6, 2, 64, 2, 3, 3, 7, 2, 6, 2, 27, 2, 3, 2, 4, 2, 0, 4, 6, 2, 339, 3, 24, 2, 24, 2, 30, 2, 24, 2, 30, 2, 24, 2, 30, 2, 24, 2, 30, 2, 24, 2, 7, 1845, 30, 7, 5, 262, 61, 147, 44, 11, 6, 17, 0, 322, 29, 19, 43, 485, 27, 229, 29, 3, 0, 208, 30, 2, 2, 2, 1, 2, 6, 3, 4, 10, 1, 225, 6, 2, 3, 2, 1, 2, 14, 2, 196, 60, 67, 8, 0, 1205, 3, 2, 26, 2, 1, 2, 0, 3, 0, 2, 9, 2, 3, 2, 0, 2, 0, 7, 0, 5, 0, 2, 0, 2, 0, 2, 2, 2, 1, 2, 0, 3, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 1, 2, 0, 3, 3, 2, 6, 2, 3, 2, 3, 2, 0, 2, 9, 2, 16, 6, 2, 2, 4, 2, 16, 4421, 42719, 33, 4381, 3, 5773, 3, 7472, 16, 621, 2467, 541, 1507, 4938, 6, 8489];
   const astralIdentifierCodes = [509, 0, 227, 0, 150, 4, 294, 9, 1368, 2, 2, 1, 6, 3, 41, 2, 5, 0, 166, 1, 574, 3, 9, 9, 7, 9, 32, 4, 318, 1, 78, 5, 71, 10, 50, 3, 123, 2, 54, 14, 32, 10, 3, 1, 11, 3, 46, 10, 8, 0, 46, 9, 7, 2, 37, 13, 2, 9, 6, 1, 45, 0, 13, 2, 49, 13, 9, 3, 2, 11, 83, 11, 7, 0, 3, 0, 158, 11, 6, 9, 7, 3, 56, 1, 2, 6, 3, 1, 3, 2, 10, 0, 11, 1, 3, 6, 4, 4, 68, 8, 2, 0, 3, 0, 2, 3, 2, 4, 2, 0, 15, 1, 83, 17, 10, 9, 5, 0, 82, 19, 13, 9, 214, 6, 3, 8, 28, 1, 83, 16, 16, 9, 82, 12, 9, 9, 7, 19, 58, 14, 5, 9, 243, 14, 166, 9, 71, 5, 2, 1, 3, 3, 2, 0, 2, 1, 13, 9, 120, 6, 3, 6, 4, 0, 29, 9, 41, 6, 2, 3, 9, 0, 10, 10, 47, 15, 199, 7, 137, 9, 54, 7, 2, 7, 17, 9, 57, 21, 2, 13, 123, 5, 4, 0, 2, 1, 2, 6, 2, 0, 9, 9, 49, 4, 2, 1, 2, 4, 9, 9, 55, 9, 266, 3, 10, 1, 2, 0, 49, 6, 4, 4, 14, 10, 5350, 0, 7, 14, 11465, 27, 2343, 9, 87, 9, 39, 4, 60, 6, 26, 9, 535, 9, 470, 0, 2, 54, 8, 3, 82, 0, 12, 1, 19628, 1, 4178, 9, 519, 45, 3, 22, 543, 4, 4, 5, 9, 7, 3, 6, 31, 3, 149, 2, 1418, 49, 513, 54, 5, 49, 9, 0, 15, 0, 23, 4, 2, 14, 1361, 6, 2, 16, 3, 6, 2, 1, 2, 4, 101, 0, 161, 6, 10, 9, 357, 0, 62, 13, 499, 13, 245, 1, 2, 9, 233, 0, 3, 0, 8, 1, 6, 0, 475, 6, 110, 6, 6, 9, 4759, 9, 787719, 239];
   function isInAstralSet(code, set) {
-    let pos = 65536;
+    let pos2 = 65536;
     for (let i = 0, length = set.length; i < length; i += 2) {
-      pos += set[i];
-      if (pos > code) return false;
-      pos += set[i + 1];
-      if (pos >= code) return true;
+      pos2 += set[i];
+      if (pos2 > code) return false;
+      pos2 += set[i + 1];
+      if (pos2 >= code) return true;
     }
     return false;
   }
@@ -3760,33 +3760,33 @@ function requireLib$6() {
     dec: (ch) => ch >= 48 && ch <= 57,
     hex: (ch) => ch >= 48 && ch <= 57 || ch >= 65 && ch <= 70 || ch >= 97 && ch <= 102
   };
-  function readStringContents(type, input, pos, lineStart, curLine, errors) {
-    const initialPos = pos;
+  function readStringContents(type, input, pos2, lineStart, curLine, errors) {
+    const initialPos = pos2;
     const initialLineStart = lineStart;
     const initialCurLine = curLine;
     let out = "";
     let firstInvalidLoc = null;
-    let chunkStart = pos;
+    let chunkStart = pos2;
     const {
       length
     } = input;
     for (; ; ) {
-      if (pos >= length) {
+      if (pos2 >= length) {
         errors.unterminated(initialPos, initialLineStart, initialCurLine);
-        out += input.slice(chunkStart, pos);
+        out += input.slice(chunkStart, pos2);
         break;
       }
-      const ch = input.charCodeAt(pos);
-      if (isStringEnd(type, ch, input, pos)) {
-        out += input.slice(chunkStart, pos);
+      const ch = input.charCodeAt(pos2);
+      if (isStringEnd(type, ch, input, pos2)) {
+        out += input.slice(chunkStart, pos2);
         break;
       }
       if (ch === 92) {
-        out += input.slice(chunkStart, pos);
-        const res = readEscapedChar(input, pos, lineStart, curLine, type === "template", errors);
+        out += input.slice(chunkStart, pos2);
+        const res = readEscapedChar(input, pos2, lineStart, curLine, type === "template", errors);
         if (res.ch === null && !firstInvalidLoc) {
           firstInvalidLoc = {
-            pos,
+            pos: pos2,
             lineStart,
             curLine
           };
@@ -3794,33 +3794,33 @@ function requireLib$6() {
           out += res.ch;
         }
         ({
-          pos,
+          pos: pos2,
           lineStart,
           curLine
         } = res);
-        chunkStart = pos;
+        chunkStart = pos2;
       } else if (ch === 8232 || ch === 8233) {
-        ++pos;
+        ++pos2;
         ++curLine;
-        lineStart = pos;
+        lineStart = pos2;
       } else if (ch === 10 || ch === 13) {
         if (type === "template") {
-          out += input.slice(chunkStart, pos) + "\n";
-          ++pos;
-          if (ch === 13 && input.charCodeAt(pos) === 10) {
-            ++pos;
+          out += input.slice(chunkStart, pos2) + "\n";
+          ++pos2;
+          if (ch === 13 && input.charCodeAt(pos2) === 10) {
+            ++pos2;
           }
           ++curLine;
-          chunkStart = lineStart = pos;
+          chunkStart = lineStart = pos2;
         } else {
           errors.unterminated(initialPos, initialLineStart, initialCurLine);
         }
       } else {
-        ++pos;
+        ++pos2;
       }
     }
     return {
-      pos,
+      pos: pos2,
       str: out,
       firstInvalidLoc,
       lineStart,
@@ -3828,22 +3828,22 @@ function requireLib$6() {
       containsInvalid: !!firstInvalidLoc
     };
   }
-  function isStringEnd(type, ch, input, pos) {
+  function isStringEnd(type, ch, input, pos2) {
     if (type === "template") {
-      return ch === 96 || ch === 36 && input.charCodeAt(pos + 1) === 123;
+      return ch === 96 || ch === 36 && input.charCodeAt(pos2 + 1) === 123;
     }
     return ch === (type === "double" ? 34 : 39);
   }
-  function readEscapedChar(input, pos, lineStart, curLine, inTemplate, errors) {
+  function readEscapedChar(input, pos2, lineStart, curLine, inTemplate, errors) {
     const throwOnInvalid = !inTemplate;
-    pos++;
+    pos2++;
     const res = (ch2) => ({
-      pos,
+      pos: pos2,
       ch: ch2,
       lineStart,
       curLine
     });
-    const ch = input.charCodeAt(pos++);
+    const ch = input.charCodeAt(pos2++);
     switch (ch) {
       case 110:
         return res("\n");
@@ -3853,16 +3853,16 @@ function requireLib$6() {
         let code;
         ({
           code,
-          pos
-        } = readHexChar(input, pos, lineStart, curLine, 2, false, throwOnInvalid, errors));
+          pos: pos2
+        } = readHexChar(input, pos2, lineStart, curLine, 2, false, throwOnInvalid, errors));
         return res(code === null ? null : String.fromCharCode(code));
       }
       case 117: {
         let code;
         ({
           code,
-          pos
-        } = readCodePoint(input, pos, lineStart, curLine, throwOnInvalid, errors));
+          pos: pos2
+        } = readCodePoint(input, pos2, lineStart, curLine, throwOnInvalid, errors));
         return res(code === null ? null : String.fromCodePoint(code));
       }
       case 116:
@@ -3874,11 +3874,11 @@ function requireLib$6() {
       case 102:
         return res("\f");
       case 13:
-        if (input.charCodeAt(pos) === 10) {
-          ++pos;
+        if (input.charCodeAt(pos2) === 10) {
+          ++pos2;
         }
       case 10:
-        lineStart = pos;
+        lineStart = pos2;
         ++curLine;
       case 8232:
       case 8233:
@@ -3888,20 +3888,20 @@ function requireLib$6() {
         if (inTemplate) {
           return res(null);
         } else {
-          errors.strictNumericEscape(pos - 1, lineStart, curLine);
+          errors.strictNumericEscape(pos2 - 1, lineStart, curLine);
         }
       default:
         if (ch >= 48 && ch <= 55) {
-          const startPos = pos - 1;
-          const match = /^[0-7]+/.exec(input.slice(startPos, pos + 2));
+          const startPos = pos2 - 1;
+          const match = /^[0-7]+/.exec(input.slice(startPos, pos2 + 2));
           let octalStr = match[0];
           let octal = parseInt(octalStr, 8);
           if (octal > 255) {
             octalStr = octalStr.slice(0, -1);
             octal = parseInt(octalStr, 8);
           }
-          pos += octalStr.length - 1;
-          const next = input.charCodeAt(pos);
+          pos2 += octalStr.length - 1;
+          const next = input.charCodeAt(pos2);
           if (octalStr !== "0" || next === 56 || next === 57) {
             if (inTemplate) {
               return res(null);
@@ -3914,51 +3914,51 @@ function requireLib$6() {
         return res(String.fromCharCode(ch));
     }
   }
-  function readHexChar(input, pos, lineStart, curLine, len, forceLen, throwOnInvalid, errors) {
-    const initialPos = pos;
+  function readHexChar(input, pos2, lineStart, curLine, len, forceLen, throwOnInvalid, errors) {
+    const initialPos = pos2;
     let n;
     ({
       n,
-      pos
-    } = readInt(input, pos, lineStart, curLine, 16, len, forceLen, false, errors, !throwOnInvalid));
+      pos: pos2
+    } = readInt(input, pos2, lineStart, curLine, 16, len, forceLen, false, errors, !throwOnInvalid));
     if (n === null) {
       if (throwOnInvalid) {
         errors.invalidEscapeSequence(initialPos, lineStart, curLine);
       } else {
-        pos = initialPos - 1;
+        pos2 = initialPos - 1;
       }
     }
     return {
       code: n,
-      pos
+      pos: pos2
     };
   }
-  function readInt(input, pos, lineStart, curLine, radix, len, forceLen, allowNumSeparator, errors, bailOnError) {
-    const start = pos;
+  function readInt(input, pos2, lineStart, curLine, radix, len, forceLen, allowNumSeparator, errors, bailOnError) {
+    const start = pos2;
     const forbiddenSiblings = radix === 16 ? forbiddenNumericSeparatorSiblings.hex : forbiddenNumericSeparatorSiblings.decBinOct;
     const isAllowedSibling = radix === 16 ? isAllowedNumericSeparatorSibling.hex : radix === 10 ? isAllowedNumericSeparatorSibling.dec : radix === 8 ? isAllowedNumericSeparatorSibling.oct : isAllowedNumericSeparatorSibling.bin;
     let invalid = false;
     let total = 0;
     for (let i = 0, e = len == null ? Infinity : len; i < e; ++i) {
-      const code = input.charCodeAt(pos);
+      const code = input.charCodeAt(pos2);
       let val;
       if (code === 95 && allowNumSeparator !== "bail") {
-        const prev = input.charCodeAt(pos - 1);
-        const next = input.charCodeAt(pos + 1);
+        const prev = input.charCodeAt(pos2 - 1);
+        const next = input.charCodeAt(pos2 + 1);
         if (!allowNumSeparator) {
           if (bailOnError) return {
             n: null,
-            pos
+            pos: pos2
           };
-          errors.numericSeparatorInEscapeSequence(pos, lineStart, curLine);
+          errors.numericSeparatorInEscapeSequence(pos2, lineStart, curLine);
         } else if (Number.isNaN(next) || !isAllowedSibling(next) || forbiddenSiblings.has(prev)) {
           if (bailOnError) return {
             n: null,
-            pos
+            pos: pos2
           };
-          errors.unexpectedNumericSeparator(pos, lineStart, curLine);
+          errors.unexpectedNumericSeparator(pos2, lineStart, curLine);
         }
-        ++pos;
+        ++pos2;
         continue;
       }
       if (code >= 97) {
@@ -3974,9 +3974,9 @@ function requireLib$6() {
         if (val <= 9) {
           if (bailOnError) return {
             n: null,
-            pos
+            pos: pos2
           };
-          errors.invalidDigit(pos, lineStart, curLine, radix);
+          errors.invalidDigit(pos2, lineStart, curLine, radix);
           val = 0;
         } else if (forceLen) {
           val = 0;
@@ -3985,49 +3985,49 @@ function requireLib$6() {
           break;
         }
       }
-      ++pos;
+      ++pos2;
       total = total * radix + val;
     }
-    if (pos === start || len != null && pos - start !== len || invalid) {
+    if (pos2 === start || len != null && pos2 - start !== len || invalid) {
       return {
         n: null,
-        pos
+        pos: pos2
       };
     }
     return {
       n: total,
-      pos
+      pos: pos2
     };
   }
-  function readCodePoint(input, pos, lineStart, curLine, throwOnInvalid, errors) {
-    const ch = input.charCodeAt(pos);
+  function readCodePoint(input, pos2, lineStart, curLine, throwOnInvalid, errors) {
+    const ch = input.charCodeAt(pos2);
     let code;
     if (ch === 123) {
-      ++pos;
+      ++pos2;
       ({
         code,
-        pos
-      } = readHexChar(input, pos, lineStart, curLine, input.indexOf("}", pos) - pos, true, throwOnInvalid, errors));
-      ++pos;
+        pos: pos2
+      } = readHexChar(input, pos2, lineStart, curLine, input.indexOf("}", pos2) - pos2, true, throwOnInvalid, errors));
+      ++pos2;
       if (code !== null && code > 1114111) {
         if (throwOnInvalid) {
-          errors.invalidCodePoint(pos, lineStart, curLine);
+          errors.invalidCodePoint(pos2, lineStart, curLine);
         } else {
           return {
             code: null,
-            pos
+            pos: pos2
           };
         }
       }
     } else {
       ({
         code,
-        pos
-      } = readHexChar(input, pos, lineStart, curLine, 4, false, throwOnInvalid, errors));
+        pos: pos2
+      } = readHexChar(input, pos2, lineStart, curLine, 4, false, throwOnInvalid, errors));
     }
     return {
       code,
-      pos
+      pos: pos2
     };
   }
   return lib$4;
@@ -7743,7 +7743,7 @@ function requireLowercase() {
   lowercase.functionTypeParam = functionTypeParam;
   lowercase.genericTypeAnnotation = genericTypeAnnotation;
   lowercase.identifier = identifier2;
-  lowercase.ifStatement = ifStatement;
+  lowercase.ifStatement = ifStatement2;
   lowercase.import = _import;
   lowercase.importAttribute = importAttribute;
   lowercase.importDeclaration = importDeclaration;
@@ -8184,7 +8184,7 @@ function requireLowercase() {
     validate2(defs.name, node2, "name", name);
     return node2;
   }
-  function ifStatement(test, consequent, alternate = null) {
+  function ifStatement2(test, consequent, alternate = null) {
     const node2 = {
       type: "IfStatement",
       test,
@@ -13544,15 +13544,15 @@ function requireGetFunctionName() {
   }
   return getFunctionName;
 }
-var traverse$1 = {};
+var traverse$5 = {};
 var hasRequiredTraverse;
 function requireTraverse() {
-  if (hasRequiredTraverse) return traverse$1;
+  if (hasRequiredTraverse) return traverse$5;
   hasRequiredTraverse = 1;
-  Object.defineProperty(traverse$1, "__esModule", {
+  Object.defineProperty(traverse$5, "__esModule", {
     value: true
   });
-  traverse$1.default = traverse2;
+  traverse$5.default = traverse2;
   var _index = requireDefinitions();
   function traverse2(node2, handlers, state) {
     if (typeof handlers === "function") {
@@ -13595,7 +13595,7 @@ function requireTraverse() {
     }
     if (exit) exit(node2, ancestors, state);
   }
-  return traverse$1;
+  return traverse$5;
 }
 var isBinding = {};
 var hasRequiredIsBinding;
@@ -14402,7 +14402,7 @@ function requireLib$5() {
     Object.defineProperty(exports, "traverse", {
       enumerable: true,
       get: function() {
-        return _traverse2.default;
+        return _traverse.default;
       }
     });
     Object.defineProperty(exports, "traverseFast", {
@@ -14533,15 +14533,15 @@ function requireLib$5() {
     var _getBindingIdentifiers = requireGetBindingIdentifiers();
     var _getOuterBindingIdentifiers = requireGetOuterBindingIdentifiers();
     var _getFunctionName = requireGetFunctionName();
-    var _traverse2 = requireTraverse();
-    Object.keys(_traverse2).forEach(function(key) {
+    var _traverse = requireTraverse();
+    Object.keys(_traverse).forEach(function(key) {
       if (key === "default" || key === "__esModule") return;
       if (Object.prototype.hasOwnProperty.call(_exportNames, key)) return;
-      if (key in exports && exports[key] === _traverse2[key]) return;
+      if (key in exports && exports[key] === _traverse[key]) return;
       Object.defineProperty(exports, key, {
         enumerable: true,
         get: function() {
-          return _traverse2[key];
+          return _traverse[key];
         }
       });
     });
@@ -15166,8 +15166,8 @@ function requireTraverseForScope() {
     if (exploded.enter || exploded.exit) {
       throw new Error("Should not be used with enter/exit visitors.");
     }
-    _traverse2(path2.parentPath, path2.parent, path2.node, path2.container, path2.key, path2.listKey, path2.hub, path2);
-    function _traverse2(parentPath, parent, node2, container, key, listKey, hub2, inPath) {
+    _traverse(path2.parentPath, path2.parent, path2.node, path2.container, path2.key, path2.listKey, path2.hub, path2);
+    function _traverse(parentPath, parent, node2, container, key, listKey, hub2, inPath) {
       if (!node2) {
         return;
       }
@@ -15199,10 +15199,10 @@ function requireTraverseForScope() {
         if (Array.isArray(prop)) {
           for (let i = 0; i < prop.length; i++) {
             const value = prop[i];
-            _traverse2(path3, node2, value, prop, i, key2);
+            _traverse(path3, node2, value, prop, i, key2);
           }
         } else {
-          _traverse2(path3, node2, prop, node2, key2, null);
+          _traverse(path3, node2, prop, node2, key2, null);
         }
       }
       if (visitor != null && visitor.exit) {
@@ -16547,8 +16547,8 @@ function requireSourcemapCodec_umd() {
           }
         }
         flush() {
-          const { buffer: buffer2, out, pos } = this;
-          return pos > 0 ? out + td.decode(buffer2.subarray(0, pos)) : out;
+          const { buffer: buffer2, out, pos: pos2 } = this;
+          return pos2 > 0 ? out + td.decode(buffer2.subarray(0, pos2)) : out;
         }
       };
       var StringReader = class {
@@ -16563,8 +16563,8 @@ function requireSourcemapCodec_umd() {
           return this.buffer.charCodeAt(this.pos);
         }
         indexOf(char) {
-          const { buffer: buffer2, pos } = this;
-          const idx = buffer2.indexOf(char, pos);
+          const { buffer: buffer2, pos: pos2 } = this;
+          const idx = buffer2.indexOf(char, pos2);
           return idx === -1 ? buffer2.length : idx;
         }
       };
@@ -18301,9 +18301,9 @@ function requireBuffer() {
     }
     _normalizePosition(prop, loc, columnOffset) {
       this._flush();
-      const pos = loc[prop];
-      if (pos) {
-        this.setSourcePosition(pos.line, Math.max(pos.column + columnOffset, 0));
+      const pos2 = loc[prop];
+      if (pos2) {
+        this.setSourcePosition(pos2.line, Math.max(pos2.column + columnOffset, 0));
         this._sourcePosition.filename = loc.filename;
       }
     }
@@ -22917,10 +22917,10 @@ function requirePrinter() {
       this._catchUp(prop, loc);
       this._buf.sourceWithOffset(prop, loc, columnOffset);
     }
-    sourceIdentifierName(identifierName, pos) {
+    sourceIdentifierName(identifierName, pos2) {
       if (!this._buf._canMarkIdName) return;
       const sourcePosition = this._buf._sourcePosition;
-      sourcePosition.identifierNamePos = pos;
+      sourcePosition.identifierNamePos = pos2;
       sourcePosition.identifierName = identifierName;
     }
     _space() {
@@ -22977,8 +22977,8 @@ function requirePrinter() {
         }
         return;
       }
-      const pos = loc == null ? void 0 : loc[prop];
-      if (pos != null) this._catchUpTo(pos);
+      const pos2 = loc == null ? void 0 : loc[prop];
+      if (pos2 != null) this._catchUpTo(pos2);
     }
     _catchUpTo({
       line,
@@ -23854,9 +23854,9 @@ function requireInfererReference() {
     }
   }
   function getConditionalAnnotation(binding2, path2, name) {
-    const ifStatement = getParentConditionalPath(binding2, path2, name);
-    if (!ifStatement) return;
-    const test = ifStatement.get("test");
+    const ifStatement2 = getParentConditionalPath(binding2, path2, name);
+    if (!ifStatement2) return;
+    const test = ifStatement2.get("test");
     const paths = [test];
     const types2 = [];
     for (let i = 0; i < paths.length; i++) {
@@ -23874,10 +23874,10 @@ function requireInfererReference() {
     if (types2.length) {
       return {
         typeAnnotation: (0, _util.createUnionType)(types2),
-        ifStatement
+        ifStatement: ifStatement2
       };
     }
-    return getConditionalAnnotation(binding2, ifStatement, name);
+    return getConditionalAnnotation(binding2, ifStatement2, name);
   }
   return infererReference;
 }
@@ -26472,12 +26472,12 @@ function requireLib$2() {
   const astralIdentifierStartCodes = [0, 11, 2, 25, 2, 18, 2, 1, 2, 14, 3, 13, 35, 122, 70, 52, 268, 28, 4, 48, 48, 31, 14, 29, 6, 37, 11, 29, 3, 35, 5, 7, 2, 4, 43, 157, 19, 35, 5, 35, 5, 39, 9, 51, 13, 10, 2, 14, 2, 6, 2, 1, 2, 10, 2, 14, 2, 6, 2, 1, 4, 51, 13, 310, 10, 21, 11, 7, 25, 5, 2, 41, 2, 8, 70, 5, 3, 0, 2, 43, 2, 1, 4, 0, 3, 22, 11, 22, 10, 30, 66, 18, 2, 1, 11, 21, 11, 25, 7, 25, 39, 55, 7, 1, 65, 0, 16, 3, 2, 2, 2, 28, 43, 28, 4, 28, 36, 7, 2, 27, 28, 53, 11, 21, 11, 18, 14, 17, 111, 72, 56, 50, 14, 50, 14, 35, 39, 27, 10, 22, 251, 41, 7, 1, 17, 5, 57, 28, 11, 0, 9, 21, 43, 17, 47, 20, 28, 22, 13, 52, 58, 1, 3, 0, 14, 44, 33, 24, 27, 35, 30, 0, 3, 0, 9, 34, 4, 0, 13, 47, 15, 3, 22, 0, 2, 0, 36, 17, 2, 24, 20, 1, 64, 6, 2, 0, 2, 3, 2, 14, 2, 9, 8, 46, 39, 7, 3, 1, 3, 21, 2, 6, 2, 1, 2, 4, 4, 0, 19, 0, 13, 4, 31, 9, 2, 0, 3, 0, 2, 37, 2, 0, 26, 0, 2, 0, 45, 52, 19, 3, 21, 2, 31, 47, 21, 1, 2, 0, 185, 46, 42, 3, 37, 47, 21, 0, 60, 42, 14, 0, 72, 26, 38, 6, 186, 43, 117, 63, 32, 7, 3, 0, 3, 7, 2, 1, 2, 23, 16, 0, 2, 0, 95, 7, 3, 38, 17, 0, 2, 0, 29, 0, 11, 39, 8, 0, 22, 0, 12, 45, 20, 0, 19, 72, 200, 32, 32, 8, 2, 36, 18, 0, 50, 29, 113, 6, 2, 1, 2, 37, 22, 0, 26, 5, 2, 1, 2, 31, 15, 0, 24, 43, 261, 18, 16, 0, 2, 12, 2, 33, 125, 0, 80, 921, 103, 110, 18, 195, 2637, 96, 16, 1071, 18, 5, 26, 3994, 6, 582, 6842, 29, 1763, 568, 8, 30, 18, 78, 18, 29, 19, 47, 17, 3, 32, 20, 6, 18, 433, 44, 212, 63, 33, 24, 3, 24, 45, 74, 6, 0, 67, 12, 65, 1, 2, 0, 15, 4, 10, 7381, 42, 31, 98, 114, 8702, 3, 2, 6, 2, 1, 2, 290, 16, 0, 30, 2, 3, 0, 15, 3, 9, 395, 2309, 106, 6, 12, 4, 8, 8, 9, 5991, 84, 2, 70, 2, 1, 3, 0, 3, 1, 3, 3, 2, 11, 2, 0, 2, 6, 2, 64, 2, 3, 3, 7, 2, 6, 2, 27, 2, 3, 2, 4, 2, 0, 4, 6, 2, 339, 3, 24, 2, 24, 2, 30, 2, 24, 2, 30, 2, 24, 2, 30, 2, 24, 2, 30, 2, 24, 2, 7, 1845, 30, 7, 5, 262, 61, 147, 44, 11, 6, 17, 0, 322, 29, 19, 43, 485, 27, 229, 29, 3, 0, 208, 30, 2, 2, 2, 1, 2, 6, 3, 4, 10, 1, 225, 6, 2, 3, 2, 1, 2, 14, 2, 196, 60, 67, 8, 0, 1205, 3, 2, 26, 2, 1, 2, 0, 3, 0, 2, 9, 2, 3, 2, 0, 2, 0, 7, 0, 5, 0, 2, 0, 2, 0, 2, 2, 2, 1, 2, 0, 3, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 1, 2, 0, 3, 3, 2, 6, 2, 3, 2, 3, 2, 0, 2, 9, 2, 16, 6, 2, 2, 4, 2, 16, 4421, 42719, 33, 4381, 3, 5773, 3, 7472, 16, 621, 2467, 541, 1507, 4938, 6, 8489];
   const astralIdentifierCodes = [509, 0, 227, 0, 150, 4, 294, 9, 1368, 2, 2, 1, 6, 3, 41, 2, 5, 0, 166, 1, 574, 3, 9, 9, 7, 9, 32, 4, 318, 1, 78, 5, 71, 10, 50, 3, 123, 2, 54, 14, 32, 10, 3, 1, 11, 3, 46, 10, 8, 0, 46, 9, 7, 2, 37, 13, 2, 9, 6, 1, 45, 0, 13, 2, 49, 13, 9, 3, 2, 11, 83, 11, 7, 0, 3, 0, 158, 11, 6, 9, 7, 3, 56, 1, 2, 6, 3, 1, 3, 2, 10, 0, 11, 1, 3, 6, 4, 4, 68, 8, 2, 0, 3, 0, 2, 3, 2, 4, 2, 0, 15, 1, 83, 17, 10, 9, 5, 0, 82, 19, 13, 9, 214, 6, 3, 8, 28, 1, 83, 16, 16, 9, 82, 12, 9, 9, 7, 19, 58, 14, 5, 9, 243, 14, 166, 9, 71, 5, 2, 1, 3, 3, 2, 0, 2, 1, 13, 9, 120, 6, 3, 6, 4, 0, 29, 9, 41, 6, 2, 3, 9, 0, 10, 10, 47, 15, 199, 7, 137, 9, 54, 7, 2, 7, 17, 9, 57, 21, 2, 13, 123, 5, 4, 0, 2, 1, 2, 6, 2, 0, 9, 9, 49, 4, 2, 1, 2, 4, 9, 9, 55, 9, 266, 3, 10, 1, 2, 0, 49, 6, 4, 4, 14, 10, 5350, 0, 7, 14, 11465, 27, 2343, 9, 87, 9, 39, 4, 60, 6, 26, 9, 535, 9, 470, 0, 2, 54, 8, 3, 82, 0, 12, 1, 19628, 1, 4178, 9, 519, 45, 3, 22, 543, 4, 4, 5, 9, 7, 3, 6, 31, 3, 149, 2, 1418, 49, 513, 54, 5, 49, 9, 0, 15, 0, 23, 4, 2, 14, 1361, 6, 2, 16, 3, 6, 2, 1, 2, 4, 101, 0, 161, 6, 10, 9, 357, 0, 62, 13, 499, 13, 245, 1, 2, 9, 233, 0, 3, 0, 8, 1, 6, 0, 475, 6, 110, 6, 6, 9, 4759, 9, 787719, 239];
   function isInAstralSet(code2, set) {
-    let pos = 65536;
+    let pos2 = 65536;
     for (let i = 0, length = set.length; i < length; i += 2) {
-      pos += set[i];
-      if (pos > code2) return false;
-      pos += set[i + 1];
-      if (pos >= code2) return true;
+      pos2 += set[i];
+      if (pos2 > code2) return false;
+      pos2 += set[i + 1];
+      if (pos2 >= code2) return true;
     }
     return false;
   }
@@ -28746,18 +28746,18 @@ function requireLib$2() {
     }
     skipFlowComment() {
       const {
-        pos
+        pos: pos2
       } = this.state;
       let shiftToFirstNonWhiteSpace = 2;
-      while ([32, 9].includes(this.input.charCodeAt(pos + shiftToFirstNonWhiteSpace))) {
+      while ([32, 9].includes(this.input.charCodeAt(pos2 + shiftToFirstNonWhiteSpace))) {
         shiftToFirstNonWhiteSpace++;
       }
-      const ch2 = this.input.charCodeAt(shiftToFirstNonWhiteSpace + pos);
-      const ch3 = this.input.charCodeAt(shiftToFirstNonWhiteSpace + pos + 1);
+      const ch2 = this.input.charCodeAt(shiftToFirstNonWhiteSpace + pos2);
+      const ch3 = this.input.charCodeAt(shiftToFirstNonWhiteSpace + pos2 + 1);
       if (ch2 === 58 && ch3 === 58) {
         return shiftToFirstNonWhiteSpace + 2;
       }
-      if (this.input.slice(shiftToFirstNonWhiteSpace + pos, shiftToFirstNonWhiteSpace + pos + 12) === "flow-include") {
+      if (this.input.slice(shiftToFirstNonWhiteSpace + pos2, shiftToFirstNonWhiteSpace + pos2 + 12) === "flow-include") {
         return shiftToFirstNonWhiteSpace + 12;
       }
       if (ch2 === 58 && ch3 !== 58) {
@@ -30373,33 +30373,33 @@ function requireLib$2() {
     dec: (ch) => ch >= 48 && ch <= 57,
     hex: (ch) => ch >= 48 && ch <= 57 || ch >= 65 && ch <= 70 || ch >= 97 && ch <= 102
   };
-  function readStringContents(type, input, pos, lineStart, curLine, errors) {
-    const initialPos = pos;
+  function readStringContents(type, input, pos2, lineStart, curLine, errors) {
+    const initialPos = pos2;
     const initialLineStart = lineStart;
     const initialCurLine = curLine;
     let out = "";
     let firstInvalidLoc = null;
-    let chunkStart = pos;
+    let chunkStart = pos2;
     const {
       length
     } = input;
     for (; ; ) {
-      if (pos >= length) {
+      if (pos2 >= length) {
         errors.unterminated(initialPos, initialLineStart, initialCurLine);
-        out += input.slice(chunkStart, pos);
+        out += input.slice(chunkStart, pos2);
         break;
       }
-      const ch = input.charCodeAt(pos);
-      if (isStringEnd(type, ch, input, pos)) {
-        out += input.slice(chunkStart, pos);
+      const ch = input.charCodeAt(pos2);
+      if (isStringEnd(type, ch, input, pos2)) {
+        out += input.slice(chunkStart, pos2);
         break;
       }
       if (ch === 92) {
-        out += input.slice(chunkStart, pos);
-        const res = readEscapedChar(input, pos, lineStart, curLine, type === "template", errors);
+        out += input.slice(chunkStart, pos2);
+        const res = readEscapedChar(input, pos2, lineStart, curLine, type === "template", errors);
         if (res.ch === null && !firstInvalidLoc) {
           firstInvalidLoc = {
-            pos,
+            pos: pos2,
             lineStart,
             curLine
           };
@@ -30407,33 +30407,33 @@ function requireLib$2() {
           out += res.ch;
         }
         ({
-          pos,
+          pos: pos2,
           lineStart,
           curLine
         } = res);
-        chunkStart = pos;
+        chunkStart = pos2;
       } else if (ch === 8232 || ch === 8233) {
-        ++pos;
+        ++pos2;
         ++curLine;
-        lineStart = pos;
+        lineStart = pos2;
       } else if (ch === 10 || ch === 13) {
         if (type === "template") {
-          out += input.slice(chunkStart, pos) + "\n";
-          ++pos;
-          if (ch === 13 && input.charCodeAt(pos) === 10) {
-            ++pos;
+          out += input.slice(chunkStart, pos2) + "\n";
+          ++pos2;
+          if (ch === 13 && input.charCodeAt(pos2) === 10) {
+            ++pos2;
           }
           ++curLine;
-          chunkStart = lineStart = pos;
+          chunkStart = lineStart = pos2;
         } else {
           errors.unterminated(initialPos, initialLineStart, initialCurLine);
         }
       } else {
-        ++pos;
+        ++pos2;
       }
     }
     return {
-      pos,
+      pos: pos2,
       str: out,
       firstInvalidLoc,
       lineStart,
@@ -30441,22 +30441,22 @@ function requireLib$2() {
       containsInvalid: !!firstInvalidLoc
     };
   }
-  function isStringEnd(type, ch, input, pos) {
+  function isStringEnd(type, ch, input, pos2) {
     if (type === "template") {
-      return ch === 96 || ch === 36 && input.charCodeAt(pos + 1) === 123;
+      return ch === 96 || ch === 36 && input.charCodeAt(pos2 + 1) === 123;
     }
     return ch === (type === "double" ? 34 : 39);
   }
-  function readEscapedChar(input, pos, lineStart, curLine, inTemplate, errors) {
+  function readEscapedChar(input, pos2, lineStart, curLine, inTemplate, errors) {
     const throwOnInvalid = !inTemplate;
-    pos++;
+    pos2++;
     const res = (ch2) => ({
-      pos,
+      pos: pos2,
       ch: ch2,
       lineStart,
       curLine
     });
-    const ch = input.charCodeAt(pos++);
+    const ch = input.charCodeAt(pos2++);
     switch (ch) {
       case 110:
         return res("\n");
@@ -30466,16 +30466,16 @@ function requireLib$2() {
         let code2;
         ({
           code: code2,
-          pos
-        } = readHexChar(input, pos, lineStart, curLine, 2, false, throwOnInvalid, errors));
+          pos: pos2
+        } = readHexChar(input, pos2, lineStart, curLine, 2, false, throwOnInvalid, errors));
         return res(code2 === null ? null : String.fromCharCode(code2));
       }
       case 117: {
         let code2;
         ({
           code: code2,
-          pos
-        } = readCodePoint(input, pos, lineStart, curLine, throwOnInvalid, errors));
+          pos: pos2
+        } = readCodePoint(input, pos2, lineStart, curLine, throwOnInvalid, errors));
         return res(code2 === null ? null : String.fromCodePoint(code2));
       }
       case 116:
@@ -30487,11 +30487,11 @@ function requireLib$2() {
       case 102:
         return res("\f");
       case 13:
-        if (input.charCodeAt(pos) === 10) {
-          ++pos;
+        if (input.charCodeAt(pos2) === 10) {
+          ++pos2;
         }
       case 10:
-        lineStart = pos;
+        lineStart = pos2;
         ++curLine;
       case 8232:
       case 8233:
@@ -30501,20 +30501,20 @@ function requireLib$2() {
         if (inTemplate) {
           return res(null);
         } else {
-          errors.strictNumericEscape(pos - 1, lineStart, curLine);
+          errors.strictNumericEscape(pos2 - 1, lineStart, curLine);
         }
       default:
         if (ch >= 48 && ch <= 55) {
-          const startPos = pos - 1;
-          const match = /^[0-7]+/.exec(input.slice(startPos, pos + 2));
+          const startPos = pos2 - 1;
+          const match = /^[0-7]+/.exec(input.slice(startPos, pos2 + 2));
           let octalStr = match[0];
           let octal = parseInt(octalStr, 8);
           if (octal > 255) {
             octalStr = octalStr.slice(0, -1);
             octal = parseInt(octalStr, 8);
           }
-          pos += octalStr.length - 1;
-          const next = input.charCodeAt(pos);
+          pos2 += octalStr.length - 1;
+          const next = input.charCodeAt(pos2);
           if (octalStr !== "0" || next === 56 || next === 57) {
             if (inTemplate) {
               return res(null);
@@ -30527,51 +30527,51 @@ function requireLib$2() {
         return res(String.fromCharCode(ch));
     }
   }
-  function readHexChar(input, pos, lineStart, curLine, len, forceLen, throwOnInvalid, errors) {
-    const initialPos = pos;
+  function readHexChar(input, pos2, lineStart, curLine, len, forceLen, throwOnInvalid, errors) {
+    const initialPos = pos2;
     let n;
     ({
       n,
-      pos
-    } = readInt(input, pos, lineStart, curLine, 16, len, forceLen, false, errors, !throwOnInvalid));
+      pos: pos2
+    } = readInt(input, pos2, lineStart, curLine, 16, len, forceLen, false, errors, !throwOnInvalid));
     if (n === null) {
       if (throwOnInvalid) {
         errors.invalidEscapeSequence(initialPos, lineStart, curLine);
       } else {
-        pos = initialPos - 1;
+        pos2 = initialPos - 1;
       }
     }
     return {
       code: n,
-      pos
+      pos: pos2
     };
   }
-  function readInt(input, pos, lineStart, curLine, radix, len, forceLen, allowNumSeparator, errors, bailOnError) {
-    const start = pos;
+  function readInt(input, pos2, lineStart, curLine, radix, len, forceLen, allowNumSeparator, errors, bailOnError) {
+    const start = pos2;
     const forbiddenSiblings = radix === 16 ? forbiddenNumericSeparatorSiblings.hex : forbiddenNumericSeparatorSiblings.decBinOct;
     const isAllowedSibling = radix === 16 ? isAllowedNumericSeparatorSibling.hex : radix === 10 ? isAllowedNumericSeparatorSibling.dec : radix === 8 ? isAllowedNumericSeparatorSibling.oct : isAllowedNumericSeparatorSibling.bin;
     let invalid = false;
     let total = 0;
     for (let i = 0, e = len == null ? Infinity : len; i < e; ++i) {
-      const code2 = input.charCodeAt(pos);
+      const code2 = input.charCodeAt(pos2);
       let val;
       if (code2 === 95 && allowNumSeparator !== "bail") {
-        const prev = input.charCodeAt(pos - 1);
-        const next = input.charCodeAt(pos + 1);
+        const prev = input.charCodeAt(pos2 - 1);
+        const next = input.charCodeAt(pos2 + 1);
         if (!allowNumSeparator) {
           if (bailOnError) return {
             n: null,
-            pos
+            pos: pos2
           };
-          errors.numericSeparatorInEscapeSequence(pos, lineStart, curLine);
+          errors.numericSeparatorInEscapeSequence(pos2, lineStart, curLine);
         } else if (Number.isNaN(next) || !isAllowedSibling(next) || forbiddenSiblings.has(prev)) {
           if (bailOnError) return {
             n: null,
-            pos
+            pos: pos2
           };
-          errors.unexpectedNumericSeparator(pos, lineStart, curLine);
+          errors.unexpectedNumericSeparator(pos2, lineStart, curLine);
         }
-        ++pos;
+        ++pos2;
         continue;
       }
       if (code2 >= 97) {
@@ -30587,9 +30587,9 @@ function requireLib$2() {
         if (val <= 9) {
           if (bailOnError) return {
             n: null,
-            pos
+            pos: pos2
           };
-          errors.invalidDigit(pos, lineStart, curLine, radix);
+          errors.invalidDigit(pos2, lineStart, curLine, radix);
           val = 0;
         } else if (forceLen) {
           val = 0;
@@ -30598,53 +30598,53 @@ function requireLib$2() {
           break;
         }
       }
-      ++pos;
+      ++pos2;
       total = total * radix + val;
     }
-    if (pos === start || len != null && pos - start !== len || invalid) {
+    if (pos2 === start || len != null && pos2 - start !== len || invalid) {
       return {
         n: null,
-        pos
+        pos: pos2
       };
     }
     return {
       n: total,
-      pos
+      pos: pos2
     };
   }
-  function readCodePoint(input, pos, lineStart, curLine, throwOnInvalid, errors) {
-    const ch = input.charCodeAt(pos);
+  function readCodePoint(input, pos2, lineStart, curLine, throwOnInvalid, errors) {
+    const ch = input.charCodeAt(pos2);
     let code2;
     if (ch === 123) {
-      ++pos;
+      ++pos2;
       ({
         code: code2,
-        pos
-      } = readHexChar(input, pos, lineStart, curLine, input.indexOf("}", pos) - pos, true, throwOnInvalid, errors));
-      ++pos;
+        pos: pos2
+      } = readHexChar(input, pos2, lineStart, curLine, input.indexOf("}", pos2) - pos2, true, throwOnInvalid, errors));
+      ++pos2;
       if (code2 !== null && code2 > 1114111) {
         if (throwOnInvalid) {
-          errors.invalidCodePoint(pos, lineStart, curLine);
+          errors.invalidCodePoint(pos2, lineStart, curLine);
         } else {
           return {
             code: null,
-            pos
+            pos: pos2
           };
         }
       }
     } else {
       ({
         code: code2,
-        pos
-      } = readHexChar(input, pos, lineStart, curLine, 4, false, throwOnInvalid, errors));
+        pos: pos2
+      } = readHexChar(input, pos2, lineStart, curLine, 4, false, throwOnInvalid, errors));
     }
     return {
       code: code2,
-      pos
+      pos: pos2
     };
   }
-  function buildPosition(pos, lineStart, curLine) {
-    return new Position(curLine, pos - lineStart, pos);
+  function buildPosition(pos2, lineStart, curLine) {
+    return new Position(curLine, pos2 - lineStart, pos2);
   }
   const VALID_REGEX_FLAGS = /* @__PURE__ */ new Set([103, 109, 115, 105, 121, 117, 100, 118]);
   class Token {
@@ -30663,8 +30663,8 @@ function requireLib$2() {
       this.isLookahead = void 0;
       this.tokens = [];
       this.errorHandlers_readInt = {
-        invalidDigit: (pos, lineStart, curLine, radix) => {
-          this.raise(Errors.InvalidDigit, buildPosition(pos, lineStart, curLine), {
+        invalidDigit: (pos2, lineStart, curLine, radix) => {
+          this.raise(Errors.InvalidDigit, buildPosition(pos2, lineStart, curLine), {
             radix
           });
         },
@@ -30676,17 +30676,17 @@ function requireLib$2() {
         invalidCodePoint: this.errorBuilder(Errors.InvalidCodePoint)
       });
       this.errorHandlers_readStringContents_string = Object.assign({}, this.errorHandlers_readCodePoint, {
-        strictNumericEscape: (pos, lineStart, curLine) => {
-          this.recordStrictModeErrors(Errors.StrictNumericEscape, buildPosition(pos, lineStart, curLine));
+        strictNumericEscape: (pos2, lineStart, curLine) => {
+          this.recordStrictModeErrors(Errors.StrictNumericEscape, buildPosition(pos2, lineStart, curLine));
         },
-        unterminated: (pos, lineStart, curLine) => {
-          throw this.raise(Errors.UnterminatedString, buildPosition(pos - 1, lineStart, curLine));
+        unterminated: (pos2, lineStart, curLine) => {
+          throw this.raise(Errors.UnterminatedString, buildPosition(pos2 - 1, lineStart, curLine));
         }
       });
       this.errorHandlers_readStringContents_template = Object.assign({}, this.errorHandlers_readCodePoint, {
         strictNumericEscape: this.errorBuilder(Errors.StrictNumericEscape),
-        unterminated: (pos, lineStart, curLine) => {
-          throw this.raise(Errors.UnterminatedTemplate, buildPosition(pos, lineStart, curLine));
+        unterminated: (pos2, lineStart, curLine) => {
+          throw this.raise(Errors.UnterminatedTemplate, buildPosition(pos2, lineStart, curLine));
         }
       });
       this.state = new State();
@@ -30751,31 +30751,31 @@ function requireLib$2() {
     nextTokenStart() {
       return this.nextTokenStartSince(this.state.pos);
     }
-    nextTokenStartSince(pos) {
+    nextTokenStartSince(pos2) {
       const skipWhiteSpaceRe = this.inModule || !(this.optionFlags & 8192) ? skipWhiteSpace : skipWhiteSpaceAnnexB;
-      skipWhiteSpaceRe.lastIndex = pos;
-      return skipWhiteSpaceRe.test(this.input) ? skipWhiteSpaceRe.lastIndex : pos;
+      skipWhiteSpaceRe.lastIndex = pos2;
+      return skipWhiteSpaceRe.test(this.input) ? skipWhiteSpaceRe.lastIndex : pos2;
     }
     lookaheadCharCode() {
       return this.lookaheadCharCodeSince(this.state.pos);
     }
-    lookaheadCharCodeSince(pos) {
-      return this.input.charCodeAt(this.nextTokenStartSince(pos));
+    lookaheadCharCodeSince(pos2) {
+      return this.input.charCodeAt(this.nextTokenStartSince(pos2));
     }
     nextTokenInLineStart() {
       return this.nextTokenInLineStartSince(this.state.pos);
     }
-    nextTokenInLineStartSince(pos) {
-      skipWhiteSpaceInLine.lastIndex = pos;
-      return skipWhiteSpaceInLine.test(this.input) ? skipWhiteSpaceInLine.lastIndex : pos;
+    nextTokenInLineStartSince(pos2) {
+      skipWhiteSpaceInLine.lastIndex = pos2;
+      return skipWhiteSpaceInLine.test(this.input) ? skipWhiteSpaceInLine.lastIndex : pos2;
     }
     lookaheadInLineCharCode() {
       return this.input.charCodeAt(this.nextTokenInLineStart());
     }
-    codePointAtPos(pos) {
-      let cp = this.input.charCodeAt(pos);
-      if ((cp & 64512) === 55296 && ++pos < this.input.length) {
-        const trail = this.input.charCodeAt(pos);
+    codePointAtPos(pos2) {
+      let cp = this.input.charCodeAt(pos2);
+      if ((cp & 64512) === 55296 && ++pos2 < this.input.length) {
+        const trail = this.input.charCodeAt(pos2);
         if ((trail & 64512) === 56320) {
           cp = 65536 + ((cp & 1023) << 10) + (trail & 1023);
         }
@@ -30898,8 +30898,8 @@ function requireLib$2() {
             if (isWhitespace(ch)) {
               ++this.state.pos;
             } else if (ch === 45 && !this.inModule && this.optionFlags & 8192) {
-              const pos = this.state.pos;
-              if (this.input.charCodeAt(pos + 1) === 45 && this.input.charCodeAt(pos + 2) === 62 && (spaceStart === 0 || this.state.lineStart > spaceStart)) {
+              const pos2 = this.state.pos;
+              if (this.input.charCodeAt(pos2 + 1) === 45 && this.input.charCodeAt(pos2 + 2) === 62 && (spaceStart === 0 || this.state.lineStart > spaceStart)) {
                 const comment = this.skipLineComment(3);
                 if (comment !== void 0) {
                   this.addComment(comment);
@@ -30909,8 +30909,8 @@ function requireLib$2() {
                 break loop;
               }
             } else if (ch === 60 && !this.inModule && this.optionFlags & 8192) {
-              const pos = this.state.pos;
-              if (this.input.charCodeAt(pos + 1) === 33 && this.input.charCodeAt(pos + 2) === 45 && this.input.charCodeAt(pos + 3) === 45) {
+              const pos2 = this.state.pos;
+              if (this.input.charCodeAt(pos2 + 1) === 33 && this.input.charCodeAt(pos2 + 2) === 45 && this.input.charCodeAt(pos2 + 3) === 45) {
                 const comment = this.skipLineComment(4);
                 if (comment !== void 0) {
                   this.addComment(comment);
@@ -31111,11 +31111,11 @@ function requireLib$2() {
     }
     readToken_lt() {
       const {
-        pos
+        pos: pos2
       } = this.state;
-      const next = this.input.charCodeAt(pos + 1);
+      const next = this.input.charCodeAt(pos2 + 1);
       if (next === 60) {
-        if (this.input.charCodeAt(pos + 2) === 61) {
+        if (this.input.charCodeAt(pos2 + 2) === 61) {
           this.finishOp(30, 3);
           return;
         }
@@ -31130,12 +31130,12 @@ function requireLib$2() {
     }
     readToken_gt() {
       const {
-        pos
+        pos: pos2
       } = this.state;
-      const next = this.input.charCodeAt(pos + 1);
+      const next = this.input.charCodeAt(pos2 + 1);
       if (next === 62) {
-        const size = this.input.charCodeAt(pos + 2) === 62 ? 3 : 2;
-        if (this.input.charCodeAt(pos + size) === 61) {
+        const size = this.input.charCodeAt(pos2 + 2) === 62 ? 3 : 2;
+        if (this.input.charCodeAt(pos2 + size) === 61) {
           this.finishOp(30, size + 1);
           return;
         }
@@ -31335,13 +31335,13 @@ function requireLib$2() {
       const start = this.state.start + 1;
       let escaped, inClass;
       let {
-        pos
+        pos: pos2
       } = this.state;
-      for (; ; ++pos) {
-        if (pos >= this.length) {
+      for (; ; ++pos2) {
+        if (pos2 >= this.length) {
           throw this.raise(Errors.UnterminatedRegExp, createPositionWithColumnOffset(startLoc, 1));
         }
-        const ch = this.input.charCodeAt(pos);
+        const ch = this.input.charCodeAt(pos2);
         if (isNewLine(ch)) {
           throw this.raise(Errors.UnterminatedRegExp, createPositionWithColumnOffset(startLoc, 1));
         }
@@ -31358,12 +31358,12 @@ function requireLib$2() {
           escaped = ch === 92;
         }
       }
-      const content = this.input.slice(start, pos);
-      ++pos;
+      const content = this.input.slice(start, pos2);
+      ++pos2;
       let mods = "";
-      const nextPos = () => createPositionWithColumnOffset(startLoc, pos + 2 - start);
-      while (pos < this.length) {
-        const cp = this.codePointAtPos(pos);
+      const nextPos = () => createPositionWithColumnOffset(startLoc, pos2 + 2 - start);
+      while (pos2 < this.length) {
+        const cp = this.codePointAtPos(pos2);
         const char = String.fromCharCode(cp);
         if (VALID_REGEX_FLAGS.has(cp)) {
           if (cp === 118) {
@@ -31383,10 +31383,10 @@ function requireLib$2() {
         } else {
           break;
         }
-        ++pos;
+        ++pos2;
         mods += char;
       }
-      this.state.pos = pos;
+      this.state.pos = pos2;
       this.finishToken(139, {
         pattern: content,
         flags: mods
@@ -31395,17 +31395,17 @@ function requireLib$2() {
     readInt(radix, len, forceLen = false, allowNumSeparator = true) {
       const {
         n,
-        pos
+        pos: pos2
       } = readInt(this.input, this.state.pos, this.state.lineStart, this.state.curLine, radix, len, forceLen, allowNumSeparator, this.errorHandlers_readInt, false);
-      this.state.pos = pos;
+      this.state.pos = pos2;
       return n;
     }
     readLiteralInt(radix) {
-      let pos = this.state.pos;
+      let pos2 = this.state.pos;
       let val = 0;
       let code2;
       for (; ; ) {
-        code2 = this.input.charCodeAt(pos);
+        code2 = this.input.charCodeAt(pos2);
         let digit;
         if (code2 >= 48 && code2 <= 57) {
           digit = code2 - 48;
@@ -31416,13 +31416,13 @@ function requireLib$2() {
         }
         if (digit >= radix) break;
         val = val * radix + digit;
-        ++pos;
+        ++pos2;
       }
       if (code2 === 95 || code2 >= 48 && code2 <= 57) {
         return this.readInt(radix);
       }
-      if (pos === this.state.pos) return null;
-      this.state.pos = pos;
+      if (pos2 === this.state.pos) return null;
+      this.state.pos = pos2;
       return val;
     }
     readRadixNumber(radix) {
@@ -31532,19 +31532,19 @@ function requireLib$2() {
     readCodePoint(throwOnInvalid) {
       const {
         code: code2,
-        pos
+        pos: pos2
       } = readCodePoint(this.input, this.state.pos, this.state.lineStart, this.state.curLine, throwOnInvalid, this.errorHandlers_readCodePoint);
-      this.state.pos = pos;
+      this.state.pos = pos2;
       return code2;
     }
     readString(quote) {
       const {
         str,
-        pos,
+        pos: pos2,
         curLine,
         lineStart
       } = readStringContents(quote === 34 ? "double" : "single", this.input, this.state.pos + 1, this.state.lineStart, this.state.curLine, this.errorHandlers_readStringContents_string);
-      this.state.pos = pos + 1;
+      this.state.pos = pos2 + 1;
       this.state.lineStart = lineStart;
       this.state.curLine = curLine;
       this.finishToken(135, str);
@@ -31561,17 +31561,17 @@ function requireLib$2() {
       const {
         str,
         firstInvalidLoc,
-        pos,
+        pos: pos2,
         curLine,
         lineStart
       } = readStringContents("template", this.input, this.state.pos + 1, this.state.lineStart, this.state.curLine, this.errorHandlers_readStringContents_template);
-      this.state.pos = pos + 1;
+      this.state.pos = pos2 + 1;
       this.state.lineStart = lineStart;
       this.state.curLine = curLine;
       if (firstInvalidLoc) {
         this.state.firstInvalidTemplateEscapePos = new Position(firstInvalidLoc.curLine, firstInvalidLoc.pos - firstInvalidLoc.lineStart, this.sourceToOffsetPos(firstInvalidLoc.pos));
       }
-      if (this.input.codePointAt(pos) === 96) {
+      if (this.input.codePointAt(pos2) === 96) {
         this.finishToken(24, firstInvalidLoc ? null : opening + str + "`");
       } else {
         this.state.pos++;
@@ -31652,14 +31652,14 @@ function requireLib$2() {
     }
     raiseOverwrite(toParseError, at, details = {}) {
       const loc = at instanceof Position ? at : at.loc.start;
-      const pos = loc.index;
+      const pos2 = loc.index;
       const errors = this.state.errors;
       for (let i = errors.length - 1; i >= 0; i--) {
         const error = errors[i];
-        if (error.loc.index === pos) {
+        if (error.loc.index === pos2) {
           return errors[i] = toParseError(loc, details);
         }
-        if (error.loc.index < pos) break;
+        if (error.loc.index < pos2) break;
       }
       return this.raise(toParseError, at, details);
     }
@@ -31686,8 +31686,8 @@ function requireLib$2() {
       }
     }
     errorBuilder(error) {
-      return (pos, lineStart, curLine) => {
-        this.raise(error, buildPosition(pos, lineStart, curLine));
+      return (pos2, lineStart, curLine) => {
+        this.raise(error, buildPosition(pos2, lineStart, curLine));
       };
     }
   }
@@ -32171,12 +32171,12 @@ function requireLib$2() {
     }
   }
   class Node {
-    constructor(parser, pos, loc) {
+    constructor(parser, pos2, loc) {
       this.type = "";
-      this.start = pos;
+      this.start = pos2;
       this.end = 0;
       this.loc = new SourceLocation(loc);
-      if ((parser == null ? void 0 : parser.optionFlags) & 128) this.range = [pos, 0];
+      if ((parser == null ? void 0 : parser.optionFlags) & 128) this.range = [pos2, 0];
       if (parser != null && parser.filename) this.loc.filename = parser.filename;
     }
   }
@@ -34710,9 +34710,9 @@ function requireLib$2() {
       }
       return false;
     }
-    chStartsBindingIdentifier(ch, pos) {
+    chStartsBindingIdentifier(ch, pos2) {
       if (isIdentifierStart(ch)) {
-        keywordRelationalOperator.lastIndex = pos;
+        keywordRelationalOperator.lastIndex = pos2;
         if (keywordRelationalOperator.test(this.input)) {
           const endCh = this.codePointAtPos(keywordRelationalOperator.lastIndex);
           if (!isIdentifierChar(endCh) && endCh !== 92) {
@@ -34726,11 +34726,11 @@ function requireLib$2() {
         return false;
       }
     }
-    isReservedWordOnNewLineAfterLet(pos) {
-      if (!hasNewLine(this.input, this.state.end, pos)) {
+    isReservedWordOnNewLineAfterLet(pos2) {
+      if (!hasNewLine(this.input, this.state.end, pos2)) {
         return false;
       }
-      keywordLikeWord.lastIndex = pos;
+      keywordLikeWord.lastIndex = pos2;
       if (!keywordLikeWord.test(this.input)) {
         return false;
       }
@@ -34739,7 +34739,7 @@ function requireLib$2() {
       if (isIdentifierChar(endCh) || endCh === 92) {
         return false;
       }
-      const word = this.input.slice(pos, end);
+      const word = this.input.slice(pos2, end);
       return isKeyword(word) || isReservedWord(word, false);
     }
     chStartsBindingPattern(ch) {
@@ -39187,9 +39187,9 @@ function requireLib$2() {
           return;
       }
     }
-    chStartsBindingIdentifierAndNotRelationalOperator(ch, pos) {
+    chStartsBindingIdentifierAndNotRelationalOperator(ch, pos2) {
       if (isIdentifierStart(ch)) {
-        keywordAndTSRelationalOperator.lastIndex = pos;
+        keywordAndTSRelationalOperator.lastIndex = pos2;
         if (keywordAndTSRelationalOperator.test(this.input)) {
           const endCh = this.codePointAtPos(keywordAndTSRelationalOperator.lastIndex);
           if (!isIdentifierChar(endCh) && endCh !== 92) {
@@ -39351,8 +39351,8 @@ function requireLib$2() {
         super.toAssignable(node2, isLHS);
       }
     }
-    chStartsBindingIdentifier(ch, pos) {
-      if (super.chStartsBindingIdentifier(ch, pos)) {
+    chStartsBindingIdentifier(ch, pos2) {
+      if (super.chStartsBindingIdentifier(ch, pos2)) {
         return true;
       }
       const next = this.nextTokenStart();
@@ -43303,10 +43303,10 @@ function requireLib() {
   })(lib$7);
   return lib$7;
 }
-var libExports$2 = requireLib();
-var _traverse = /* @__PURE__ */ getDefaultExportFromCjs(libExports$2);
-var libExports$1 = requireLib$5();
-var libExports = requireLib$2();
+var libExports$3 = requireLib();
+var _traverseModule = /* @__PURE__ */ getDefaultExportFromCjs(libExports$3);
+var libExports$2 = requireLib$5();
+var libExports$1 = requireLib$2();
 const DEFAULT_OPTIONS = {
   sourceType: "unambiguous",
   allowImportExportEverywhere: true,
@@ -43321,9 +43321,9 @@ const DEFAULT_OPTIONS = {
   ]
 };
 function parseCode(code, options2) {
-  return libExports.parse(code, { ...DEFAULT_OPTIONS, ...options2 });
+  return libExports$1.parse(code, { ...DEFAULT_OPTIONS, ...options2 });
 }
-const traverse = typeof _traverse === "function" ? _traverse : _traverse.default;
+const traverse$4 = typeof _traverseModule === "function" ? _traverseModule : _traverseModule.default;
 function discoverDecoders(source, scriptId, scriptUrl) {
   try {
     const ast = parseCode(source);
@@ -43360,19 +43360,19 @@ function addSelfReplacingOuters(ast, functions, candidates) {
   if (inner.length === 0) return;
   const byStart = new Map(inner.map((c) => [c.location.start, c]));
   const rank = (c) => c === "high" ? 2 : c === "medium" ? 1 : 0;
-  traverse(ast, {
+  traverse$4(ast, {
     AssignmentExpression(p) {
       const c = p.node.start == null ? void 0 : byStart.get(p.node.start);
-      if (!c || !libExports$1.isIdentifier(p.node.left) || p.node.left.name !== c.name) return;
+      if (!c || !libExports$2.isIdentifier(p.node.left) || p.node.left.name !== c.name) return;
       const outer = p.getFunctionParent();
       if (!outer) return;
       const on = outer.node;
       let kind = null;
       let declNode = null;
-      if (libExports$1.isFunctionDeclaration(on) && on.id?.name === c.name) {
+      if (libExports$2.isFunctionDeclaration(on) && on.id?.name === c.name) {
         kind = "FunctionDeclaration";
         declNode = on;
-      } else if (libExports$1.isFunctionExpression(on) && outer.parentPath?.isVariableDeclarator() && libExports$1.isIdentifier(outer.parentPath.node.id) && outer.parentPath.node.id.name === c.name) {
+      } else if (libExports$2.isFunctionExpression(on) && outer.parentPath?.isVariableDeclarator() && libExports$2.isIdentifier(outer.parentPath.node.id) && outer.parentPath.node.id.name === c.name) {
         kind = "FunctionExpression";
         declNode = outer.parentPath.node;
       }
@@ -43395,7 +43395,7 @@ function addSelfReplacingOuters(ast, functions, candidates) {
 }
 function collectFunctions(ast, source) {
   const results = [];
-  traverse(ast, {
+  traverse$4(ast, {
     // function foo() {}
     FunctionDeclaration(path2) {
       const node2 = path2.node;
@@ -43403,30 +43403,30 @@ function collectFunctions(ast, source) {
         name: node2.id?.name ?? null,
         kind: "FunctionDeclaration",
         paramCount: node2.params.length,
-        paramNames: node2.params.map((p) => libExports$1.isIdentifier(p) ? p.name : "?"),
+        paramNames: node2.params.map((p) => libExports$2.isIdentifier(p) ? p.name : "?"),
         location: nodeToLoc(node2)
       });
     },
     // var x = function() {}  /  var x = function name() {}
     VariableDeclarator(path2) {
       const node2 = path2.node;
-      if (!libExports$1.isIdentifier(node2.id)) return;
+      if (!libExports$2.isIdentifier(node2.id)) return;
       const init = node2.init;
       if (!init) return;
-      if (libExports$1.isFunctionExpression(init)) {
+      if (libExports$2.isFunctionExpression(init)) {
         results.push({
           name: node2.id.name,
           kind: "FunctionExpression",
           paramCount: init.params.length,
-          paramNames: init.params.map((p) => libExports$1.isIdentifier(p) ? p.name : "?"),
+          paramNames: init.params.map((p) => libExports$2.isIdentifier(p) ? p.name : "?"),
           location: nodeToLoc(node2)
         });
-      } else if (libExports$1.isArrowFunctionExpression(init)) {
+      } else if (libExports$2.isArrowFunctionExpression(init)) {
         results.push({
           name: node2.id.name,
           kind: "ArrowFunctionExpression",
           paramCount: init.params.length,
-          paramNames: init.params.map((p) => libExports$1.isIdentifier(p) ? p.name : "?"),
+          paramNames: init.params.map((p) => libExports$2.isIdentifier(p) ? p.name : "?"),
           location: nodeToLoc(node2)
         });
       }
@@ -43434,18 +43434,18 @@ function collectFunctions(ast, source) {
     // foo.bar = function() {}  /  obj = { bar: function() {} }
     AssignmentExpression(path2) {
       const node2 = path2.node;
-      if (!libExports$1.isFunctionExpression(node2.right) && !libExports$1.isArrowFunctionExpression(node2.right)) return;
+      if (!libExports$2.isFunctionExpression(node2.right) && !libExports$2.isArrowFunctionExpression(node2.right)) return;
       const fn = node2.right;
       let name = null;
-      if (libExports$1.isIdentifier(node2.left)) name = node2.left.name;
-      else if (libExports$1.isMemberExpression(node2.left) && libExports$1.isIdentifier(node2.left.property)) {
+      if (libExports$2.isIdentifier(node2.left)) name = node2.left.name;
+      else if (libExports$2.isMemberExpression(node2.left) && libExports$2.isIdentifier(node2.left.property)) {
         name = node2.left.property.name;
       }
       results.push({
         name,
         kind: "AssignedExpression",
         paramCount: fn.params.length,
-        paramNames: fn.params.map((p) => libExports$1.isIdentifier(p) ? p.name : "?"),
+        paramNames: fn.params.map((p) => libExports$2.isIdentifier(p) ? p.name : "?"),
         location: nodeToLoc(node2)
       });
     },
@@ -43453,15 +43453,15 @@ function collectFunctions(ast, source) {
     ObjectProperty(path2) {
       const node2 = path2.node;
       const val = node2.value;
-      if (!libExports$1.isFunctionExpression(val) && !libExports$1.isArrowFunctionExpression(val)) return;
+      if (!libExports$2.isFunctionExpression(val) && !libExports$2.isArrowFunctionExpression(val)) return;
       let name = null;
-      if (libExports$1.isIdentifier(node2.key)) name = node2.key.name;
-      else if (libExports$1.isStringLiteral(node2.key)) name = node2.key.value;
+      if (libExports$2.isIdentifier(node2.key)) name = node2.key.name;
+      else if (libExports$2.isStringLiteral(node2.key)) name = node2.key.value;
       results.push({
         name,
         kind: "ObjectMethod",
         paramCount: val.params.length,
-        paramNames: val.params.map((p) => libExports$1.isIdentifier(p) ? p.name : "?"),
+        paramNames: val.params.map((p) => libExports$2.isIdentifier(p) ? p.name : "?"),
         location: nodeToLoc(node2)
       });
     }
@@ -43470,25 +43470,25 @@ function collectFunctions(ast, source) {
 }
 function indexFunctionNodes(ast) {
   const index = /* @__PURE__ */ new Map();
-  traverse(ast, {
+  traverse$4(ast, {
     FunctionDeclaration(path2) {
       index.set("FunctionDeclaration:" + path2.node.start, path2.node);
     },
     VariableDeclarator(path2) {
       const init = path2.node.init;
-      if (!libExports$1.isIdentifier(path2.node.id)) return;
-      if (libExports$1.isFunctionExpression(init)) index.set("FunctionExpression:" + path2.node.start, init);
-      else if (libExports$1.isArrowFunctionExpression(init)) index.set("ArrowFunctionExpression:" + path2.node.start, init);
+      if (!libExports$2.isIdentifier(path2.node.id)) return;
+      if (libExports$2.isFunctionExpression(init)) index.set("FunctionExpression:" + path2.node.start, init);
+      else if (libExports$2.isArrowFunctionExpression(init)) index.set("ArrowFunctionExpression:" + path2.node.start, init);
     },
     AssignmentExpression(path2) {
       const right = path2.node.right;
-      if (libExports$1.isFunctionExpression(right) || libExports$1.isArrowFunctionExpression(right)) {
+      if (libExports$2.isFunctionExpression(right) || libExports$2.isArrowFunctionExpression(right)) {
         index.set("AssignedExpression:" + path2.node.start, right);
       }
     },
     ObjectProperty(path2) {
       const value = path2.node.value;
-      if (libExports$1.isFunctionExpression(value) || libExports$1.isArrowFunctionExpression(value)) {
+      if (libExports$2.isFunctionExpression(value) || libExports$2.isArrowFunctionExpression(value)) {
         index.set("ObjectMethod:" + path2.node.start, value);
       }
     }
@@ -43582,10 +43582,10 @@ function callPathsNamed(ast, name) {
   let idx = callPathIndexes.get(ast);
   if (!idx) {
     const built = /* @__PURE__ */ new Map();
-    traverse(ast, {
+    traverse$4(ast, {
       CallExpression(path2) {
         const callee = path2.node.callee;
-        const k = libExports$1.isIdentifier(callee) ? callee.name : libExports$1.isMemberExpression(callee) && libExports$1.isIdentifier(callee.property) && !callee.computed ? callee.property.name : null;
+        const k = libExports$2.isIdentifier(callee) ? callee.name : libExports$2.isMemberExpression(callee) && libExports$2.isIdentifier(callee.property) && !callee.computed ? callee.property.name : null;
         if (k === null) return;
         const list = built.get(k);
         if (list) list.push(path2);
@@ -43602,7 +43602,7 @@ function functionPathOf(ast, node2) {
   let idx = functionPathIndexes.get(ast);
   if (!idx) {
     const built = /* @__PURE__ */ new Map();
-    traverse(ast, {
+    traverse$4(ast, {
       Function(path2) {
         if (!built.has(path2.node)) built.set(path2.node, path2);
       }
@@ -43618,27 +43618,27 @@ function collectCallSites(ast, funcName, source, scriptId, scriptUrl) {
     (function(path22) {
       const callee = path22.node.callee;
       let name = null;
-      if (libExports$1.isIdentifier(callee)) {
+      if (libExports$2.isIdentifier(callee)) {
         name = callee.name;
-      } else if (libExports$1.isMemberExpression(callee) && libExports$1.isIdentifier(callee.property) && !callee.computed) {
+      } else if (libExports$2.isMemberExpression(callee) && libExports$2.isIdentifier(callee.property) && !callee.computed) {
         name = callee.property.name;
       }
       if (name !== funcName) return;
-      if (libExports$1.isIdentifier(callee)) {
+      if (libExports$2.isIdentifier(callee)) {
         const binding2 = path22.scope.getBinding(funcName);
         if (binding2 && !isFunctionBinding(binding2)) return;
       }
       const args = path22.node.arguments.map((arg) => {
-        if (libExports$1.isStringLiteral(arg)) {
+        if (libExports$2.isStringLiteral(arg)) {
           return { nodeType: "StringLiteral", value: arg.value, isLiteral: true };
         }
-        if (libExports$1.isNumericLiteral(arg)) {
+        if (libExports$2.isNumericLiteral(arg)) {
           return { nodeType: "NumericLiteral", value: arg.value, isLiteral: true };
         }
-        if (libExports$1.isBooleanLiteral(arg)) {
+        if (libExports$2.isBooleanLiteral(arg)) {
           return { nodeType: "BooleanLiteral", value: arg.value, isLiteral: true };
         }
-        if (libExports$1.isUnaryExpression(arg, { operator: "-" }) && libExports$1.isNumericLiteral(arg.argument)) {
+        if (libExports$2.isUnaryExpression(arg, { operator: "-" }) && libExports$2.isNumericLiteral(arg.argument)) {
           return { nodeType: "NegativeNumeric", value: -arg.argument.value, isLiteral: true };
         }
         return { nodeType: arg.type, isLiteral: false };
@@ -43663,18 +43663,18 @@ function detectIndexOffset(body, paramNames) {
   const visitor = {
     AssignmentExpression(path2) {
       const node2 = path2.node;
-      if ((node2.operator === "-=" || node2.operator === "+=") && isNumericConst(node2.right) && libExports$1.isIdentifier(node2.left) && paramNames.includes(node2.left.name)) {
+      if ((node2.operator === "-=" || node2.operator === "+=") && isNumericConst(node2.right) && libExports$2.isIdentifier(node2.left) && paramNames.includes(node2.left.name)) {
         found = true;
         return;
       }
-      if (node2.operator === "=" && libExports$1.isIdentifier(node2.left) && paramNames.includes(node2.left.name) && libExports$1.isBinaryExpression(node2.right) && (node2.right.operator === "-" || node2.right.operator === "+") && libExports$1.isIdentifier(node2.right.left) && isNumericConst(node2.right.right) && paramNames.includes(node2.right.left.name)) {
+      if (node2.operator === "=" && libExports$2.isIdentifier(node2.left) && paramNames.includes(node2.left.name) && libExports$2.isBinaryExpression(node2.right) && (node2.right.operator === "-" || node2.right.operator === "+") && libExports$2.isIdentifier(node2.right.left) && isNumericConst(node2.right.right) && paramNames.includes(node2.right.left.name)) {
         found = true;
       }
     },
     // var idx = param - offset
     VariableDeclarator(path2) {
       const node2 = path2.node;
-      if (node2.init && libExports$1.isBinaryExpression(node2.init) && (node2.init.operator === "-" || node2.init.operator === "+") && libExports$1.isIdentifier(node2.init.left) && isNumericConst(node2.init.right) && paramNames.includes(node2.init.left.name)) {
+      if (node2.init && libExports$2.isBinaryExpression(node2.init) && (node2.init.operator === "-" || node2.init.operator === "+") && libExports$2.isIdentifier(node2.init.left) && isNumericConst(node2.init.right) && paramNames.includes(node2.init.left.name)) {
         found = true;
       }
     }
@@ -43689,7 +43689,7 @@ function detectStringArrayAccess(body, paramNames, ast, source) {
     MemberExpression(path2) {
       const node2 = path2.node;
       if (!node2.computed) return;
-      if (!libExports$1.isIdentifier(node2.object)) return;
+      if (!libExports$2.isIdentifier(node2.object)) return;
       const objName = node2.object.name;
       if (!isIndexExpression(node2.property, paramNames)) return;
       hasAccess = true;
@@ -43704,11 +43704,11 @@ function detectBase64(body) {
   const visitor = {
     CallExpression(path2) {
       const node2 = path2.node;
-      if (libExports$1.isIdentifier(node2.callee) && (node2.callee.name === "atob" || node2.callee.name === "btoa")) {
+      if (libExports$2.isIdentifier(node2.callee) && (node2.callee.name === "atob" || node2.callee.name === "btoa")) {
         found = true;
         return;
       }
-      if (libExports$1.isMemberExpression(node2.callee) && libExports$1.isIdentifier(node2.callee.object, { name: "String" }) && (!node2.callee.computed && libExports$1.isIdentifier(node2.callee.property, { name: "fromCharCode" }) || node2.callee.computed && libExports$1.isStringLiteral(node2.callee.property, { value: "fromCharCode" }))) {
+      if (libExports$2.isMemberExpression(node2.callee) && libExports$2.isIdentifier(node2.callee.object, { name: "String" }) && (!node2.callee.computed && libExports$2.isIdentifier(node2.callee.property, { name: "fromCharCode" }) || node2.callee.computed && libExports$2.isStringLiteral(node2.callee.property, { value: "fromCharCode" }))) {
         found = true;
       }
     }
@@ -43723,12 +43723,12 @@ function detectRC4(body) {
   const visitor = {
     MemberExpression(path2) {
       const node2 = path2.node;
-      if (libExports$1.isIdentifier(node2.property, { name: "charCodeAt" })) hasCharCodeAt = true;
+      if (libExports$2.isIdentifier(node2.property, { name: "charCodeAt" })) hasCharCodeAt = true;
     },
     BinaryExpression(path2) {
       const node2 = path2.node;
       if (node2.operator === "%") {
-        if (libExports$1.isNumericLiteral(node2.right) && node2.right.value === 256) hasModulo = true;
+        if (libExports$2.isNumericLiteral(node2.right) && node2.right.value === 256) hasModulo = true;
       }
       if (node2.operator === "^") hasXor = true;
     }
@@ -43741,7 +43741,7 @@ function detectRotation(body) {
   const visitor = {
     CallExpression(path2) {
       const node2 = path2.node;
-      if (libExports$1.isMemberExpression(node2.callee) && libExports$1.isIdentifier(node2.callee.property) && (node2.callee.property.name === "push" || node2.callee.property.name === "shift")) {
+      if (libExports$2.isMemberExpression(node2.callee) && libExports$2.isIdentifier(node2.callee.property) && (node2.callee.property.name === "push" || node2.callee.property.name === "shift")) {
         found = true;
       }
     }
@@ -43791,11 +43791,11 @@ function detectClosureVariables(funcNode, ast, paramNames) {
 }
 function countCallsPerName(ast) {
   const counts = /* @__PURE__ */ new Map();
-  traverse(ast, {
+  traverse$4(ast, {
     CallExpression(path2) {
       const callee = path2.node.callee;
       let name = null;
-      if (libExports$1.isIdentifier(callee)) name = callee.name;
+      if (libExports$2.isIdentifier(callee)) name = callee.name;
       if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
     }
   });
@@ -43818,10 +43818,10 @@ function safeSlice(source, start, end) {
   return s.length > 200 ? s.slice(0, 197) + "..." : s;
 }
 function isNumericConst(node2) {
-  if (libExports$1.isNumericLiteral(node2)) return true;
-  if (libExports$1.isUnaryExpression(node2, { operator: "-" }) || libExports$1.isUnaryExpression(node2, { operator: "+" })) return isNumericConst(node2.argument);
-  if (libExports$1.isParenthesizedExpression(node2)) return isNumericConst(node2.expression);
-  if (libExports$1.isBinaryExpression(node2) && (node2.operator === "+" || node2.operator === "-" || node2.operator === "*")) return isNumericConst(node2.left) && isNumericConst(node2.right);
+  if (libExports$2.isNumericLiteral(node2)) return true;
+  if (libExports$2.isUnaryExpression(node2, { operator: "-" }) || libExports$2.isUnaryExpression(node2, { operator: "+" })) return isNumericConst(node2.argument);
+  if (libExports$2.isParenthesizedExpression(node2)) return isNumericConst(node2.expression);
+  if (libExports$2.isBinaryExpression(node2) && (node2.operator === "+" || node2.operator === "-" || node2.operator === "*")) return isNumericConst(node2.left) && isNumericConst(node2.right);
   return false;
 }
 function isIndexExpression(node2, paramNames) {
@@ -43829,28 +43829,28 @@ function isIndexExpression(node2, paramNames) {
   return isArithmeticIndex(node2, paramNames);
 }
 function isArithmeticIndex(node2, paramNames) {
-  if (libExports$1.isIdentifier(node2)) return paramNames.includes(node2.name);
+  if (libExports$2.isIdentifier(node2)) return paramNames.includes(node2.name);
   if (isNumericConst(node2)) return true;
-  if (libExports$1.isBinaryExpression(node2)) {
+  if (libExports$2.isBinaryExpression(node2)) {
     return (node2.operator === "+" || node2.operator === "-") && isArithmeticIndex(node2.left, paramNames) && isArithmeticIndex(node2.right, paramNames);
   }
-  if (libExports$1.isCallExpression(node2)) return true;
+  if (libExports$2.isCallExpression(node2)) return true;
   return false;
 }
 function expressionUsesParams(node2, paramNames) {
   if (paramNames.length === 0) return false;
-  if (libExports$1.isIdentifier(node2)) return paramNames.includes(node2.name);
-  if (libExports$1.isBinaryExpression(node2)) {
+  if (libExports$2.isIdentifier(node2)) return paramNames.includes(node2.name);
+  if (libExports$2.isBinaryExpression(node2)) {
     return expressionUsesParams(node2.left, paramNames) || expressionUsesParams(node2.right, paramNames);
   }
-  if (libExports$1.isCallExpression(node2)) {
+  if (libExports$2.isCallExpression(node2)) {
     return node2.arguments.some((a) => expressionUsesParams(a, paramNames));
   }
   return false;
 }
 function findFunctionNodeByName(ast, name) {
   let found = null;
-  traverse(ast, {
+  traverse$4(ast, {
     FunctionDeclaration(path2) {
       if (path2.node.id?.name === name && !found) {
         found = path2.node;
@@ -43858,14 +43858,14 @@ function findFunctionNodeByName(ast, name) {
       }
     },
     VariableDeclarator(path2) {
-      if (libExports$1.isIdentifier(path2.node.id, { name }) && (libExports$1.isFunctionExpression(path2.node.init) || libExports$1.isArrowFunctionExpression(path2.node.init)) && !found) {
+      if (libExports$2.isIdentifier(path2.node.id, { name }) && (libExports$2.isFunctionExpression(path2.node.init) || libExports$2.isArrowFunctionExpression(path2.node.init)) && !found) {
         found = path2.node.init;
         path2.skip();
       }
     },
     AssignmentExpression(path2) {
       const node2 = path2.node;
-      if ((libExports$1.isIdentifier(node2.left, { name }) || libExports$1.isMemberExpression(node2.left) && libExports$1.isIdentifier(node2.left.property, { name })) && (libExports$1.isFunctionExpression(node2.right) || libExports$1.isArrowFunctionExpression(node2.right)) && !found) {
+      if ((libExports$2.isIdentifier(node2.left, { name }) || libExports$2.isMemberExpression(node2.left) && libExports$2.isIdentifier(node2.left.property, { name })) && (libExports$2.isFunctionExpression(node2.right) || libExports$2.isArrowFunctionExpression(node2.right)) && !found) {
         found = node2.right;
         path2.skip();
       }
@@ -43874,7 +43874,7 @@ function findFunctionNodeByName(ast, name) {
   return found;
 }
 function getFunctionBody(funcNode) {
-  if (!libExports$1.isBlockStatement(funcNode.body)) return null;
+  if (!libExports$2.isBlockStatement(funcNode.body)) return null;
   return funcNode.body.body;
 }
 function isFunctionBinding(binding2) {
@@ -43882,13 +43882,13 @@ function isFunctionBinding(binding2) {
   if (binding2.kind === "hoisted") return true;
   if (binding2.kind === "const" || binding2.kind === "var" || binding2.kind === "let") {
     const init = binding2.path?.node?.init;
-    if (init && (libExports$1.isFunctionExpression(init) || libExports$1.isArrowFunctionExpression(init))) return true;
+    if (init && (libExports$2.isFunctionExpression(init) || libExports$2.isArrowFunctionExpression(init))) return true;
   }
   return false;
 }
 function traverseBody(stmts, visitor) {
   for (const stmt of stmts) {
-    libExports$1.traverseFast(stmt, (node2) => {
+    libExports$2.traverseFast(stmt, (node2) => {
       const fn = visitor[node2.type];
       if (fn) fn({ node: node2 });
     });
@@ -43964,11 +43964,1344 @@ const KNOWN_GLOBALS = /* @__PURE__ */ new Set([
   "__dirname",
   "__filename"
 ]);
+var libExports = requireLib$4();
+var _generate = /* @__PURE__ */ getDefaultExportFromCjs(libExports);
+var nodesExports = requireNodes();
+const COMPOUND = /* @__PURE__ */ new Set([
+  "IfStatement",
+  "ForStatement",
+  "ForInStatement",
+  "ForOfStatement",
+  "WhileStatement",
+  "DoWhileStatement",
+  "SwitchStatement",
+  "TryStatement",
+  "LabeledStatement",
+  "WithStatement"
+]);
+const isCompound = (n) => !!n && COMPOUND.has(n.type);
+function lastStatement(s) {
+  const body = s?.body;
+  return body && libExports$2.isStatement(body) ? lastStatement(body) : s;
+}
+const PRINTER_METHODS = ["printAndIndentOnComments", "word", "space", "tokenChar", "print", "newline", "indent", "dedent", "endsWith"];
+function patchPrintBlock(printer2) {
+  const proto = Object.getPrototypeOf(printer2);
+  if (!proto || proto.__obPrintBlockPatched || typeof proto.printBlock !== "function") return;
+  const original = proto.printBlock;
+  proto.printBlock = function(body) {
+    if (isCompound(body)) {
+      this.newline();
+      this.indent();
+      this.print(body);
+      this.dedent();
+      return;
+    }
+    return original.call(this, body);
+  };
+  proto.__obPrintBlockPatched = true;
+}
+function ifStatement(node2) {
+  this.word("if");
+  this.space();
+  this.tokenChar(40);
+  this.print(node2.test);
+  this.tokenChar(41);
+  this.space();
+  const needsBlock = !!node2.alternate && libExports$2.isIfStatement(lastStatement(node2.consequent));
+  const ownLine = !needsBlock && isCompound(node2.consequent);
+  if (needsBlock) {
+    this.tokenChar(123);
+    this.newline();
+    this.indent();
+  }
+  if (ownLine) {
+    this.newline();
+    this.indent();
+  }
+  this.printAndIndentOnComments(node2.consequent);
+  if (ownLine) this.dedent();
+  if (needsBlock) {
+    this.dedent();
+    this.newline();
+    this.tokenChar(125);
+  }
+  if (node2.alternate) {
+    if (ownLine) this.newline();
+    else this.space();
+    this.word("else");
+    this.space();
+    const altOwnLine = isCompound(node2.alternate) && !libExports$2.isIfStatement(node2.alternate);
+    if (altOwnLine) {
+      this.newline();
+      this.indent();
+    }
+    this.printAndIndentOnComments(node2.alternate);
+    if (altOwnLine) this.dedent();
+  }
+}
+(() => {
+  const infos = nodesExports.generatorInfosMap;
+  const ifInfo = infos?.get("IfStatement");
+  if (!infos || !ifInfo || typeof ifInfo[0] !== "function") return false;
+  if (ifInfo[0].__obNestedBody) return true;
+  const originalIf = ifInfo[0];
+  const patchedIf = function(node2, parent) {
+    if (!PRINTER_METHODS.every((m) => typeof this[m] === "function")) return originalIf.call(this, node2, parent);
+    return ifStatement.call(this, node2);
+  };
+  patchedIf.__obNestedBody = true;
+  ifInfo[0] = patchedIf;
+  for (const type of ["ForStatement", "WhileStatement", "ForInStatement", "ForOfStatement", "WithStatement"]) {
+    const info = infos.get(type);
+    if (!info || typeof info[0] !== "function") continue;
+    const original = info[0];
+    info[0] = function(node2, parent) {
+      patchPrintBlock(this);
+      return original.call(this, node2, parent);
+    };
+  }
+  return true;
+})();
+const traverse$3 = typeof _traverseModule === "function" ? _traverseModule : _traverseModule.default;
+typeof _generate === "function" ? _generate : _generate.default;
+const SANDBOX_SAFE_GLOBALS = /* @__PURE__ */ new Set([
+  "undefined",
+  "NaN",
+  "Infinity",
+  "parseInt",
+  "parseFloat",
+  "isNaN",
+  "isFinite",
+  "String",
+  "Number",
+  "Boolean",
+  "Array",
+  "Object",
+  "Math",
+  "JSON",
+  "RegExp",
+  "Error",
+  "TypeError",
+  "RangeError",
+  "SyntaxError",
+  "atob",
+  "btoa",
+  "escape",
+  "unescape",
+  "encodeURIComponent",
+  "decodeURIComponent",
+  "encodeURI",
+  "decodeURI",
+  "Uint8Array",
+  "ArrayBuffer"
+]);
+const SANDBOX_LOOP_LIMIT = 2e7;
+function refsOf(stmt, programScope) {
+  const inside = (p) => {
+    for (let q = p; q; q = q.parentPath) if (q.node === stmt.node) return true;
+    return false;
+  };
+  const out = { top: /* @__PURE__ */ new Set(), globals: /* @__PURE__ */ new Set(), evalOrWith: false };
+  const visit = (p) => {
+    const name = p.node.name;
+    if (name === "arguments" && p.getFunctionParent()) return;
+    const b = p.scope.getBinding(name);
+    if (!b) out.globals.add(name);
+    else if (b.scope === programScope) {
+      if (b.kind === "param" || b.kind === "local") out.globals.add(name);
+      else out.top.add(name);
+    } else if (!inside(b.scope.path)) out.globals.add(name);
+  };
+  stmt.traverse({
+    ReferencedIdentifier(p) {
+      visit(p);
+    },
+    // 赋值目标里的标识符（x = …、x++）也算引用
+    AssignmentExpression(p) {
+      if (libExports$2.isIdentifier(p.node.left)) visit(p.get("left"));
+    },
+    UpdateExpression(p) {
+      if (libExports$2.isIdentifier(p.node.argument)) visit(p.get("argument"));
+    },
+    WithStatement() {
+      out.evalOrWith = true;
+    },
+    CallExpression(p) {
+      if (libExports$2.isIdentifier(p.node.callee, { name: "eval" })) out.evalOrWith = true;
+    }
+  });
+  return out;
+}
+function declaredNames(n) {
+  if (libExports$2.isFunctionDeclaration(n) && n.id) return [n.id.name];
+  if (libExports$2.isVariableDeclaration(n)) return n.declarations.flatMap((d) => libExports$2.isIdentifier(d.id) ? [d.id.name] : []);
+  return [];
+}
+const parsedRecently = [];
+function parseCached(source) {
+  const hit = parsedRecently.find((x) => x.source === source);
+  if (hit) return hit.ast;
+  const ast = parseCode(source);
+  parsedRecently.unshift({ source, ast });
+  if (parsedRecently.length > 2) parsedRecently.pop();
+  return ast;
+}
+function planSandboxProgram(source, rootName, at) {
+  const loc = locateDecoder(source, rootName, at);
+  if (!loc.ok) return loc;
+  const { programPath0, body, owner, rootIdx } = loc;
+  const container = { strict: loc.strict };
+  const programPath = { scope: loc.scope };
+  return planFromContainer(source, rootName, programPath0, body, owner, rootIdx, container, programPath);
+}
+function locateDecoder(source, rootName, at) {
+  let ast;
+  try {
+    ast = parseCached(source);
+  } catch (e) {
+    return { ok: false, code: "parse-failed", message: "脚本无法解析：" + String(e?.message ?? e) };
+  }
+  let prog = null;
+  traverse$3(ast, { Program(p) {
+    prog = p;
+    p.stop();
+  } });
+  if (!prog) return { ok: false, code: "parse-failed", message: "找不到程序节点" };
+  const programPath0 = prog;
+  let container = {
+    body: programPath0.get("body"),
+    scope: programPath0.scope,
+    strict: programPath0.node.sourceType === "module" || (programPath0.node.directives ?? []).some((d) => d.value.value === "use strict")
+  };
+  const ownerOf = (body) => {
+    const m = /* @__PURE__ */ new Map();
+    body.forEach((s, i) => {
+      for (const n of declaredNames(s.node)) if (!m.has(n)) m.set(n, i);
+    });
+    return m;
+  };
+  let owner = ownerOf(container.body);
+  if (!owner.has(rootName) && typeof at === "number") {
+    let found = null;
+    traverse$3(ast, {
+      FunctionDeclaration(p) {
+        if (found || p.node.id?.name !== rootName || p.node.start == null || p.node.end == null || at < p.node.start || at > p.node.end) return;
+        found = p;
+      }
+    });
+    const decl = found;
+    const block = decl?.parentPath;
+    if (decl && block?.isBlockStatement() && block.parentPath?.isFunction()) {
+      const fnBlock = block;
+      const strictHere = (fnBlock.node.directives ?? []).some((d) => d.value.value === "use strict") || !!fnBlock.findParent((q) => q.isFunction() && libExports$2.isBlockStatement(q.node.body) && (q.node.body.directives ?? []).some((d) => d.value.value === "use strict") || q.isProgram() && container.strict);
+      container = { body: fnBlock.get("body"), scope: fnBlock.parentPath.scope, strict: strictHere };
+      owner = ownerOf(container.body);
+    }
+  }
+  const rootIdx = owner.get(rootName);
+  if (rootIdx === void 0) return { ok: false, code: "not-top-level", message: `解码函数 ${rootName} 不是脚本顶层声明，也找不到它所在的函数体，沙箱里没法按名字调用它` };
+  return { ok: true, programPath0, body: container.body, scope: container.scope, strict: container.strict, owner, rootIdx };
+}
+function planFromContainer(source, rootName, programPath0, body, owner, rootIdx, container, programPath) {
+  const refs = /* @__PURE__ */ new Map();
+  const refsAt = (i) => {
+    let r = refs.get(i);
+    if (!r) {
+      r = refsOf(body[i], programPath.scope);
+      refs.set(i, r);
+    }
+    return r;
+  };
+  const closure = /* @__PURE__ */ new Set([rootIdx]);
+  const queue = [rootIdx];
+  while (queue.length > 0) {
+    const i = queue.shift();
+    for (const name of refsAt(i).top) {
+      const j = owner.get(name);
+      if (j !== void 0 && !closure.has(j)) {
+        closure.add(j);
+        queue.push(j);
+      }
+    }
+  }
+  const closureNames = /* @__PURE__ */ new Set();
+  for (const i of closure) for (const n of declaredNames(body[i].node)) closureNames.add(n);
+  for (const i of closure) {
+    const r = refsAt(i);
+    if (r.evalOrWith) return { ok: false, code: "eval-or-with", message: `解码函数依赖的代码里有 eval 或 with（第 ${body[i].node.loc?.start.line ?? "?"} 行），执行的代码未知` };
+    const bad = [...r.globals].filter((g) => !SANDBOX_SAFE_GLOBALS.has(g));
+    if (bad.length > 0) return { ok: false, code: "unsafe-global", message: `解码函数依赖的代码引用了页面环境：${bad.slice(0, 5).join("、")}。沙箱里没有这些，算出的值不可信` };
+  }
+  const included = new Set(closure);
+  const refsQualify = (r) => {
+    if (r.evalOrWith || r.top.size === 0) return false;
+    if (![...r.top].every((n) => closureNames.has(n))) return false;
+    return [...r.globals].every((g) => SANDBOX_SAFE_GLOBALS.has(g));
+  };
+  const qualifies = (i) => libExports$2.isExpressionStatement(body[i].node) && refsQualify(refsAt(i));
+  const partial = [];
+  const leadingItems = (i) => {
+    const st = body[i];
+    if (!st.isExpressionStatement() || !libExports$2.isSequenceExpression(st.node.expression)) return false;
+    const items = st.get("expression").get("expressions");
+    let n = 0;
+    for (const it of items) {
+      if (!refsQualify(refsOf(it, programPath.scope))) break;
+      partial.push({ start: it.node.start, end: it.node.end });
+      n++;
+    }
+    return n > 0;
+  };
+  const first = Math.min(...closure);
+  const lastDecl = Math.max(...closure);
+  for (let i = 0; i < first; i++) {
+    const st = body[i];
+    if (!st.isExpressionStatement()) continue;
+    if (rotationLike(st.node.expression, closureNames) && qualifies(i)) {
+      included.add(i);
+      continue;
+    }
+    if (libExports$2.isSequenceExpression(st.node.expression)) {
+      const items = st.get("expression").get("expressions");
+      for (const it of items) {
+        if (!rotationLike(it.node, closureNames) || !refsQualify(refsOf(it, programPath.scope))) break;
+        partial.push({ start: it.node.start, end: it.node.end });
+      }
+    }
+  }
+  for (let i = first; i < body.length; i++) {
+    if (closure.has(i)) continue;
+    if (qualifies(i)) {
+      included.add(i);
+      continue;
+    }
+    if (leadingItems(i)) break;
+    if (i > lastDecl) break;
+  }
+  const order = [...included].sort((a, b) => a - b);
+  const statements2 = [
+    ...order.map((i) => ({ start: body[i].node.start, end: body[i].node.end, kind: body[i].node.type, names: declaredNames(body[i].node) })),
+    ...partial.map((x) => ({ start: x.start, end: x.end, kind: "SequenceExpressionItem", names: [] }))
+  ].sort((a, b) => a.start - b.start);
+  const text = statements2.map((s) => s.kind === "SequenceExpressionItem" ? "(" + source.slice(s.start, s.end) + ")" : source.slice(s.start, s.end)).join(";\n");
+  const module = programPath0.node.sourceType === "module";
+  const strict = container.strict;
+  return { ok: true, rootName, statements: statements2, program: instrumentLoops(text), stateExpr: arrayStateExpr(body, closure), strict, module };
+}
+function rotationLike(expr, names) {
+  let e = expr;
+  while (e && (libExports$2.isUnaryExpression(e) || libExports$2.isParenthesizedExpression(e))) e = libExports$2.isUnaryExpression(e) ? e.argument : e.expression;
+  if (!libExports$2.isCallExpression(e)) return false;
+  const callee = e.callee;
+  if (!libExports$2.isFunctionExpression(callee) && !libExports$2.isArrowFunctionExpression(callee)) return false;
+  if (!e.arguments.some((a) => libExports$2.isIdentifier(a) && names.has(a.name))) return false;
+  let loop = false;
+  libExports$2.traverseFast(callee.body, (n) => {
+    if (libExports$2.isLoop(n)) loop = true;
+  });
+  return loop;
+}
+function arrayStateExpr(body, closure) {
+  const bigArray = (n) => {
+    let big = false;
+    libExports$2.traverseFast(n, (x) => {
+      if (!big && libExports$2.isArrayExpression(x) && x.elements.filter((e) => libExports$2.isStringLiteral(e)).length >= 16) big = true;
+    });
+    return big;
+  };
+  const found = [];
+  for (const i of closure) {
+    const n = body[i].node;
+    if (libExports$2.isFunctionDeclaration(n) && n.id && n.params.length === 0 && bigArray(n.body)) {
+      const name = n.id.name;
+      let selfAssign = false;
+      libExports$2.traverseFast(n.body, (x) => {
+        if (libExports$2.isAssignmentExpression(x) && libExports$2.isIdentifier(x.left, { name }) && libExports$2.isFunction(x.right)) selfAssign = true;
+      });
+      if (selfAssign) found.push(name + "()");
+    } else if (libExports$2.isVariableDeclaration(n)) {
+      for (const d of n.declarations) if (libExports$2.isIdentifier(d.id) && libExports$2.isArrayExpression(d.init) && bigArray(d.init)) found.push(d.id.name);
+    }
+  }
+  return found.length === 1 ? found[0] : null;
+}
+function instrumentLoops(code) {
+  const ast = parseCode(code);
+  const guard = `if(++__ob_guard>${SANDBOX_LOOP_LIMIT})throw new Error("__ob_sandbox_loop_limit");`;
+  const edits = [];
+  libExports$2.traverseFast(ast.program, (n) => {
+    if (!libExports$2.isLoop(n)) return;
+    const b = n.body;
+    if (libExports$2.isBlockStatement(b)) edits.push({ at: b.start + 1, text: guard });
+    else {
+      edits.push({ at: b.start, text: "{" + guard });
+      edits.push({ at: b.end, text: "}" });
+    }
+  });
+  edits.sort((a, b) => b.at - a.at);
+  let out = code;
+  for (const e of edits) out = out.slice(0, e.at) + e.text + out.slice(e.at);
+  return "var __ob_guard = 0;\n" + out;
+}
+const traverse$2 = typeof _traverseModule === "function" ? _traverseModule : _traverseModule.default;
+function pos(p) {
+  return { lineNumber: p.line - 1, columnNumber: p.column };
+}
+const ownerIndexes = /* @__PURE__ */ new WeakMap();
+function ownedFunctionPaths(file, ownerStart) {
+  let idx = ownerIndexes.get(file);
+  if (!idx) {
+    const built = /* @__PURE__ */ new Map();
+    const add = (k, path2) => {
+      if (typeof k !== "number") return;
+      const list = built.get(k);
+      if (!list) built.set(k, [path2]);
+      else if (list[list.length - 1] !== path2) list.push(path2);
+    };
+    traverse$2(file, {
+      Function(path2) {
+        const node2 = path2.node;
+        const parent = path2.parent;
+        add(node2.start, path2);
+        const holds = libExports$2.isVariableDeclarator(parent) && parent.init === node2 || libExports$2.isAssignmentExpression(parent) && parent.right === node2 || libExports$2.isObjectProperty(parent) && parent.value === node2;
+        if (holds) add(parent.start, path2);
+      }
+    });
+    ownerIndexes.set(file, built);
+    idx = built;
+  }
+  return idx.get(ownerStart) ?? [];
+}
+function computeCapturePlan(source, ownerStart, ast) {
+  const file = ast ?? parseCode(source);
+  const found = { plan: null };
+  const visitFn = (path2) => {
+    {
+      if (found.plan) {
+        path2.stop();
+        return;
+      }
+      const node2 = path2.node;
+      const parent = path2.parent;
+      let owned = node2.start === ownerStart;
+      if (!owned) {
+        const holds = libExports$2.isVariableDeclarator(parent) && parent.init === node2 || libExports$2.isAssignmentExpression(parent) && parent.right === node2 || libExports$2.isObjectProperty(parent) && parent.value === node2;
+        owned = holds && parent.start === ownerStart;
+      }
+      if (!owned) return;
+      const paramNames = [];
+      for (const p of node2.params) {
+        if (libExports$2.isIdentifier(p)) paramNames.push(p.name);
+        else {
+          found.plan = { supported: false, reason: "non-identifier parameter (destructuring/default/rest) is not supported", returns: [], paramNames };
+          path2.stop();
+          return;
+        }
+      }
+      if (!libExports$2.isBlockStatement(node2.body) || !node2.loc || !node2.body.loc) {
+        found.plan = { supported: false, reason: "expression-bodied function has no block body to place return/closing breakpoints", returns: [], paramNames };
+        path2.stop();
+        return;
+      }
+      const returns = [];
+      path2.traverse({
+        Function(inner) {
+          inner.skip();
+        },
+        ReturnStatement(r) {
+          if (r.node.loc) returns.push(pos(r.node.loc.start));
+        }
+      });
+      const end = node2.body.loc.end;
+      const firstStmt = node2.body.body[0];
+      const entryLoc = firstStmt && firstStmt.loc ? firstStmt.loc.start : { line: end.line, column: Math.max(0, end.column - 1) };
+      found.plan = {
+        supported: true,
+        entry: pos(entryLoc),
+        returns,
+        closing: pos({ line: end.line, column: Math.max(0, end.column - 1) }),
+        paramNames
+      };
+      path2.stop();
+    }
+  };
+  for (const fp of ownedFunctionPaths(file, ownerStart)) {
+    visitFn(fp);
+    if (found.plan) break;
+  }
+  return found.plan ?? { supported: false, reason: "function node not found at the given offset", returns: [], paramNames: [] };
+}
+const traverse$1 = typeof _traverseModule === "function" ? _traverseModule : _traverseModule.default;
+function entryPositionOf(fn) {
+  if (!libExports$2.isBlockStatement(fn.body) || !fn.body.loc) return null;
+  const end = fn.body.loc.end;
+  const first = fn.body.body[0];
+  const loc = first && first.loc ? first.loc.start : { line: end.line, column: Math.max(0, end.column - 1) };
+  return { lineNumber: loc.line - 1, columnNumber: loc.column };
+}
+const functionIndex = /* @__PURE__ */ new WeakMap();
+function findFunctionPathsByEntry(ast, entry) {
+  let idx = functionIndex.get(ast);
+  if (!idx) {
+    const built = /* @__PURE__ */ new Map();
+    traverse$1(ast, {
+      Function(path2) {
+        const p = entryPositionOf(path2.node);
+        if (!p) return;
+        const k = p.lineNumber + ":" + p.columnNumber;
+        const list = built.get(k);
+        if (list) list.push(path2);
+        else built.set(k, [path2]);
+      }
+    });
+    functionIndex.set(ast, built);
+    idx = built;
+  }
+  return [...idx.get(entry.lineNumber + ":" + entry.columnNumber) ?? []];
+}
+function functionOfBinding(binding2) {
+  if (!binding2) return null;
+  const p = binding2.path;
+  if (p.isFunctionDeclaration()) return p;
+  if (p.isVariableDeclarator()) {
+    const init = p.get("init");
+    if (init && init.node && init.isFunction()) return init;
+  }
+  return null;
+}
+function reassignedOutside(binding2, fn) {
+  return binding2.constantViolations.some((v) => !v.findParent((p) => p.node === fn.node));
+}
+const traverse = typeof _traverseModule === "function" ? _traverseModule : _traverseModule.default;
+const MAX_ALIAS_DEPTH = 16;
+const indexCache = /* @__PURE__ */ new WeakMap();
+function programIndex(anyPath) {
+  const program = anyPath.scope.getProgramParent().path;
+  let idx = indexCache.get(program.node);
+  if (idx) return idx;
+  const built = { evals: [], functionDecls: /* @__PURE__ */ new Map(), builtinPatches: [] };
+  const patch = (chain) => {
+    if (touchesBuiltin(chain) && built.builtinPatches.length < 20) built.builtinPatches.push(chain.join("."));
+  };
+  program.traverse({
+    // 可选调用 eval?.() 是间接 eval，只在全局作用域执行，归入已知局限
+    CallExpression(p) {
+      if (libExports$2.isIdentifier(p.node.callee, { name: "eval" })) built.evals.push(p);
+      const callee = globalChain(p.node.callee, p.scope);
+      if (callee && DEFINE_CALLS.has(callee.join(".")) && p.node.arguments[0]) {
+        const target = globalChain(p.node.arguments[0], p.scope);
+        patch(target);
+        if (target && target.length === 1 && GLOBAL_ROOTS.has(target[0]) && built.builtinPatches.length < 20) built.builtinPatches.push(callee.join(".") + "(" + target[0] + ", …)");
+      }
+    },
+    // Reflect.set?.(window, "Array", …)、Object.defineProperty?.(…)：可选调用同样检查
+    OptionalCallExpression(p) {
+      const callee = globalChain(p.node.callee, p.scope);
+      if (!callee || !DEFINE_CALLS.has(callee.join(".")) || !p.node.arguments[0]) return;
+      const target = globalChain(p.node.arguments[0], p.scope);
+      patch(target);
+      if (target && target.length === 1 && GLOBAL_ROOTS.has(target[0]) && built.builtinPatches.length < 20) built.builtinPatches.push(callee.join(".") + "?.(" + target[0] + ", …)");
+    },
+    AssignmentExpression(p) {
+      const left = p.node.left;
+      if (libExports$2.isMemberExpression(left)) patch(globalChain(left, p.scope));
+      else if (libExports$2.isIdentifier(left)) patch(globalChain(left, p.scope));
+    },
+    UpdateExpression(p) {
+      if (libExports$2.isMemberExpression(p.node.argument)) patch(globalChain(p.node.argument, p.scope));
+    },
+    UnaryExpression(p) {
+      if (p.node.operator === "delete" && libExports$2.isMemberExpression(p.node.argument)) patch(globalChain(p.node.argument, p.scope));
+    },
+    // K 行第四轮：内置对象被当作值使用（`const A = Array`、`const d = Object.defineProperty`、作为实参传出），之后就能借别名改写，
+    // 静态检查追不到。只放行不会把它交出去的用法：方法调用、直接调用、new、typeof、instanceof/in 的右侧、作为计算属性的键。
+    Identifier(p) {
+      const name = p.node.name;
+      if (!(BUILTIN_ROOTS.has(name) || GLOBAL_ROOTS.has(name)) || !p.isReferencedIdentifier() || p.scope.getBinding(name)) return;
+      valueUse(p);
+    },
+    ThisExpression(p) {
+      if (thisIsGlobal(p.scope)) valueUse(p);
+    },
+    // g.Array、this.Object（g 可能是全局对象的别名）：以属性名触发同样的值使用检查（K 行第六轮）
+    OptionalMemberExpression(p) {
+      const pr = p.node.property;
+      const name = !p.node.computed && libExports$2.isIdentifier(pr) ? pr.name : libExports$2.isStringLiteral(pr) ? pr.value : null;
+      if (name && BUILTIN_ROOTS.has(name)) valueUse(p);
+    },
+    MemberExpression(p) {
+      const pr = p.node.property;
+      const name = !p.node.computed && libExports$2.isIdentifier(pr) ? pr.name : libExports$2.isStringLiteral(pr) ? pr.value : null;
+      if (name && BUILTIN_ROOTS.has(name)) valueUse(p);
+    },
+    FunctionDeclaration(p) {
+      const name = p.node.id?.name;
+      if (!name) return;
+      const list = built.functionDecls.get(name) ?? [];
+      list.push(p);
+      built.functionDecls.set(name, list);
+    }
+  });
+  function valueUse(p) {
+    {
+      let top = p;
+      for (; ; ) {
+        const par = top.parentPath;
+        if ((par?.isMemberExpression() || par?.isOptionalMemberExpression()) && par.node.object === top.node) top = par;
+        else if (par?.isSequenceExpression() && par.node.expressions[par.node.expressions.length - 1] === top.node && par.parentPath?.isMemberExpression() && par.parentPath.node.object === par.node) top = par;
+        else break;
+      }
+      const chain = globalChain(top.node, p.scope);
+      if (!touchesBuiltin(chain)) return;
+      const rest = GLOBAL_ROOTS.has(chain[0]) ? chain.slice(1) : chain;
+      for (let k = 2; k < rest.length; k++) {
+        if (DEFINE_CALLS.has(rest.slice(0, k).join("."))) {
+          if (built.builtinPatches.length < 20) built.builtinPatches.push(chain.join(".") + "（改写函数被间接调用）");
+          return;
+        }
+      }
+      const dangerous = rest.length === 1 || rest[rest.length - 1] === "prototype" || DEFINE_CALLS.has(rest.join(".")) || rest.includes("[computed]");
+      if (!dangerous) return;
+      const parent = top.parentPath;
+      const n = parent.node;
+      if ((libExports$2.isCallExpression(n) || libExports$2.isNewExpression(n)) && n.callee === top.node) return;
+      if (libExports$2.isUnaryExpression(n, { operator: "typeof" })) return;
+      if (libExports$2.isBinaryExpression(n) && (n.operator === "instanceof" || n.operator === "in") && n.right === top.node) return;
+      if (libExports$2.isMemberExpression(n) && n.computed && n.property === top.node) return;
+      if (libExports$2.isAssignmentExpression(n) && n.left === top.node) return;
+      if (libExports$2.isUpdateExpression(n) || libExports$2.isUnaryExpression(n, { operator: "delete" })) return;
+      if (built.builtinPatches.length < 20) built.builtinPatches.push(chain.join(".") + "（被当作值使用）");
+    }
+  }
+  for (const e of built.evals) {
+    const arg = e.node.arguments[0];
+    const src = libExports$2.isStringLiteral(arg) ? arg.value : libExports$2.isTemplateLiteral(arg) && arg.expressions.length === 0 ? arg.quasis[0]?.value.cooked ?? "" : null;
+    if (src === null) continue;
+    try {
+      let hit = null;
+      traverse(libExports$1.parse(src, { sourceType: "script" }), {
+        Identifier(q) {
+          if (!hit && (BUILTIN_ROOTS.has(q.node.name) || GLOBAL_ROOTS.has(q.node.name)) && q.isReferencedIdentifier()) {
+            hit = q.node.name;
+            q.stop();
+          }
+        }
+      });
+      if (hit && built.builtinPatches.length < 20) built.builtinPatches.push(`字面量 eval 里引用了 ${hit}`);
+    } catch {
+    }
+  }
+  indexCache.set(program.node, built);
+  return built;
+}
+function isWithin(p, ancestor) {
+  return p.node === ancestor.node || !!p.findParent((q) => q.node === ancestor.node);
+}
+function varScopeOf(scope2) {
+  return scope2.getFunctionParent() ?? scope2.getProgramParent();
+}
+const evalWritesCache = /* @__PURE__ */ new WeakMap();
+function evalWrites(e) {
+  if (evalWritesCache.has(e.node)) return evalWritesCache.get(e.node);
+  const result = computeEvalWrites(e.node);
+  evalWritesCache.set(e.node, result);
+  return result;
+}
+function computeEvalWrites(call) {
+  if (call.arguments.length === 0) return /* @__PURE__ */ new Set();
+  const arg = call.arguments[0];
+  let source = null;
+  if (libExports$2.isStringLiteral(arg)) source = arg.value;
+  else if (libExports$2.isTemplateLiteral(arg) && arg.expressions.length === 0) source = arg.quasis[0]?.value.cooked ?? null;
+  else if (libExports$2.isNumericLiteral(arg) || libExports$2.isBooleanLiteral(arg) || libExports$2.isNullLiteral(arg)) return /* @__PURE__ */ new Set();
+  if (source === null) return null;
+  let ast;
+  try {
+    ast = libExports$1.parse(source, { sourceType: "script" });
+  } catch {
+    return null;
+  }
+  const names = /* @__PURE__ */ new Set();
+  let unknown = false;
+  const addTargets = (node2) => {
+    for (const id of Object.keys(libExports$2.getBindingIdentifiers(node2))) names.add(id);
+  };
+  const addLoopTarget = (left) => {
+    if (!libExports$2.isVariableDeclaration(left) && !libExports$2.isMemberExpression(left)) addTargets(left);
+  };
+  traverse(ast, {
+    WithStatement() {
+      unknown = true;
+    },
+    Identifier(p) {
+      if (p.node.name === "eval" || p.node.name === "arguments") unknown = true;
+    },
+    AssignmentExpression(p) {
+      if (!libExports$2.isMemberExpression(p.node.left)) addTargets(p.node.left);
+    },
+    UpdateExpression(p) {
+      if (libExports$2.isIdentifier(p.node.argument)) names.add(p.node.argument.name);
+    },
+    VariableDeclarator(p) {
+      addTargets(p.node.id);
+    },
+    FunctionDeclaration(p) {
+      if (p.node.id) names.add(p.node.id.name);
+    },
+    ClassDeclaration(p) {
+      if (p.node.id) names.add(p.node.id.name);
+    },
+    ForInStatement(p) {
+      addLoopTarget(p.node.left);
+    },
+    ForOfStatement(p) {
+      addLoopTarget(p.node.left);
+    },
+    CatchClause(p) {
+      if (p.node.param) addTargets(p.node.param);
+    }
+  });
+  return unknown ? null : names;
+}
+function dynamicScopeProblem(ref, binding2, name, reassignCode) {
+  return dynamicScope(ref, binding2, name, reassignCode).problem;
+}
+function dynamicScope(ref, binding2, name, reassignCode) {
+  const stop = (p, first2) => ({ problem: first2 ?? p, hard: p, runtime: null });
+  if (ref.findParent((p) => p.isWithStatement())) {
+    return stop({ code: "callee-dynamic-scope", message: `${name} 位于 with 语句内，运行时可能解析到对象的同名属性，无法确认它指向被捕获的函数` }, null);
+  }
+  const idx = programIndex(ref);
+  const scopeRoot = binding2.scope.path;
+  const global2 = scopeRoot.isProgram();
+  let first = null;
+  let runtime = null;
+  for (const e of idx.evals) {
+    if (!global2 && !isWithin(e, scopeRoot)) continue;
+    const writes = evalWrites(e);
+    if (writes && !writes.has(name)) continue;
+    const at = e.node.loc ? `第 ${e.node.loc.start.line} 行的 ` : "";
+    if (writes) return stop({ code: "callee-dynamic-scope", message: `${at}eval 代码会声明或改写 ${name}，运行时指向的函数可能变化` }, first);
+    const v = e.getFunctionParent();
+    const shadows = !!v && v.node !== scopeRoot.node && isWithin(ref, v);
+    if (global2 && !shadows) continue;
+    const p = { code: "callee-dynamic-scope", message: `${at}eval 的代码无法静态读取（不是字面量字符串，或含有 eval、with、arguments），可能改写或遮蔽 ${name}` };
+    if (shadows) return stop(p, first);
+    first ??= p;
+    runtime ??= `${at}eval 的代码无法静态读取，可能给 ${name} 重新赋值（它遮蔽不到这个调用点）`;
+  }
+  const own = varScopeOf(binding2.scope);
+  for (const fd of idx.functionDecls.get(name) ?? []) {
+    if (fd.node === binding2.path.node) continue;
+    if (varScopeOf(fd.parentPath.scope) !== own) continue;
+    const at = fd.node.loc ? `第 ${fd.node.loc.start.line} 行` : "同一作用域";
+    return stop({ code: reassignCode, message: `${at}还有同名的函数声明 ${name}（宽松模式下块内函数声明执行时会给外层同名变量赋值），运行时指向的函数可能变化` }, first);
+  }
+  return { problem: first, hard: null, runtime };
+}
+function wrapperPrefixProblem(outer, fn, reserved) {
+  const body = outer.get("body").get("body");
+  for (const stmt of body.slice(0, -1)) {
+    if (!stmt.isVariableDeclaration()) return `委托之前有 ${stmt.node.type} 语句；替换后这些语句不再执行，也可能提前返回`;
+    for (const decl of stmt.get("declarations")) {
+      const id = decl.node.id;
+      if (!libExports$2.isIdentifier(id)) return "委托之前的变量声明使用了解构";
+      if (reserved.has(id.name)) return `委托之前重新声明了 ${id.name}`;
+      const init = decl.get("init");
+      const node2 = init.node;
+      if (!node2) continue;
+      if (libExports$2.isStringLiteral(node2) || libExports$2.isNumericLiteral(node2) || libExports$2.isBooleanLiteral(node2) || libExports$2.isNullLiteral(node2)) continue;
+      if (!libExports$2.isCallExpression(node2) || !libExports$2.isIdentifier(node2.callee)) return `委托之前 ${id.name} 的初值不是字面量，也不是对脚本函数的直接调用`;
+      const helperName = node2.callee.name;
+      if (!node2.arguments.every((a) => libExports$2.isStringLiteral(a) || libExports$2.isNumericLiteral(a) || libExports$2.isBooleanLiteral(a) || libExports$2.isNullLiteral(a))) return `委托之前对 ${helperName} 的调用参数不全是字面量`;
+      const hb = init.scope.getBinding(helperName);
+      const hp = functionOfBinding(hb);
+      if (!hb || !hp || hp.node === outer.node || hp.node === fn.node) return `委托之前调用的 ${helperName} 无法解析为另一个函数声明`;
+      if (reassignedOutside(hb, hp)) return `委托之前调用的 ${helperName} 在函数外被重新赋值`;
+      const dyn = dynamicScopeProblem(init.get("callee"), hb, helperName, "binding-reassigned");
+      if (dyn) return `委托之前调用的 ${helperName}：${dyn.message}`;
+      if (hp.node.async || hp.node.generator) return `委托之前调用的 ${helperName} 是 async 或生成器函数`;
+      const impure = pureHelperProblem(hp, hb, helperName);
+      if (impure) return `委托之前调用的 ${helperName} ${impure}`;
+    }
+  }
+  return null;
+}
+const isPlainLiteral = (n) => libExports$2.isStringLiteral(n) || libExports$2.isNumericLiteral(n) || libExports$2.isBooleanLiteral(n) || libExports$2.isNullLiteral(n);
+function provablyArray(n) {
+  if (libExports$2.isArrayExpression(n)) return true;
+  if (!libExports$2.isCallExpression(n)) return false;
+  const c = n.callee;
+  if (libExports$2.isMemberExpression(c)) return !c.computed && libExports$2.isIdentifier(c.property, { name: "concat" }) && libExports$2.isArrayExpression(c.object) && n.arguments.every((a) => provablyArray(a));
+  if (!libExports$2.isFunctionExpression(c) || n.arguments.length > 0) return false;
+  const body = c.body.body;
+  if (body.length === 0 || !libExports$2.isReturnStatement(body[body.length - 1])) return false;
+  let ok = true;
+  const visit = (node2) => {
+    if (!ok) return;
+    if (libExports$2.isFunction(node2)) return;
+    if (libExports$2.isReturnStatement(node2) && !provablyArray(node2.argument)) {
+      ok = false;
+      return;
+    }
+    for (const key of libExports$2.VISITOR_KEYS[node2.type] ?? []) {
+      const v = node2[key];
+      if (Array.isArray(v)) v.forEach((x) => x && visit(x));
+      else if (v && typeof v.type === "string") visit(v);
+    }
+  };
+  body.forEach(visit);
+  return ok;
+}
+const BUILTIN_ROOTS = /* @__PURE__ */ new Set(["Array", "Object", "Symbol", "Function", "Reflect"]);
+const GLOBAL_ROOTS = /* @__PURE__ */ new Set(["window", "globalThis", "self", "this", "top", "parent", "frames"]);
+const DEFINE_CALLS = /* @__PURE__ */ new Set(["Object.defineProperty", "Object.defineProperties", "Object.setPrototypeOf", "Object.assign", "Reflect.defineProperty", "Reflect.set", "Reflect.setPrototypeOf"]);
+function thisIsGlobal(scope2) {
+  for (let s = scope2; s; s = s.parent) {
+    if (s.path.isFunction() && !s.path.isArrowFunctionExpression()) return false;
+  }
+  return true;
+}
+function globalChain(n, scope2) {
+  const chain = [];
+  let cur = n;
+  for (; ; ) {
+    if (libExports$2.isMemberExpression(cur) || libExports$2.isOptionalMemberExpression(cur)) {
+      chain.unshift(!cur.computed && libExports$2.isIdentifier(cur.property) ? cur.property.name : libExports$2.isStringLiteral(cur.property) ? cur.property.value : "[computed]");
+      cur = cur.object;
+    } else if (libExports$2.isSequenceExpression(cur)) {
+      cur = cur.expressions[cur.expressions.length - 1];
+    } else break;
+  }
+  if (libExports$2.isThisExpression(cur) && thisIsGlobal(scope2)) chain.unshift("this");
+  else if (libExports$2.isIdentifier(cur) && !scope2.getBinding(cur.name)) chain.unshift(cur.name);
+  else {
+    const i = chain.findIndex((seg) => BUILTIN_ROOTS.has(seg));
+    return i >= 0 ? chain.slice(i) : null;
+  }
+  while (chain.length > 1 && GLOBAL_ROOTS.has(chain[0]) && GLOBAL_ROOTS.has(chain[1])) chain.shift();
+  return chain;
+}
+const touchesBuiltin = (chain) => !!chain && (BUILTIN_ROOTS.has(chain[0]) || GLOBAL_ROOTS.has(chain[0]) && BUILTIN_ROOTS.has(chain[1] ?? ""));
+function pureHelperProblem(hp, hb, name) {
+  if (!hp.node.params.every((p) => libExports$2.isIdentifier(p))) return "的形参不全是普通标识符";
+  const body = hp.get("body");
+  if (!body.isBlockStatement()) return "不是块语句函数体";
+  const top = body.get("body");
+  const last = top[top.length - 1];
+  const isSelfAssign = (n) => libExports$2.isAssignmentExpression(n, { operator: "=" }) && libExports$2.isIdentifier(n.left, { name }) && libExports$2.isFunctionExpression(n.right);
+  const selfAssignNodes = /* @__PURE__ */ new Set();
+  top.forEach((st, i) => {
+    if (i < top.length - 1 && st.isExpressionStatement() && isSelfAssign(st.node.expression)) selfAssignNodes.add(st.node.expression);
+  });
+  const lastArg = last?.isReturnStatement() ? last.node.argument : null;
+  if (libExports$2.isSequenceExpression(lastArg) && isSelfAssign(lastArg.expressions[0])) selfAssignNodes.add(lastArg.expressions[0]);
+  const selfCall = libExports$2.isSequenceExpression(lastArg) ? lastArg.expressions[lastArg.expressions.length - 1] : lastArg;
+  const selfCallOk = selfAssignNodes.size === 1 && libExports$2.isCallExpression(selfCall) && libExports$2.isIdentifier(selfCall.callee, { name }) && selfCall.arguments.every(isPlainLiteral);
+  if (hb.constantViolations.some((v) => !selfAssignNodes.has(v.node))) return `除了一次自替换之外还有对 ${name} 的赋值`;
+  let problem = null;
+  const fail = (p, why) => {
+    if (!problem) problem = `${why}（第 ${p.node.loc?.start.line ?? "?"} 行），不能确认它没有可观察的作用`;
+    p.stop();
+  };
+  const declaredInside = (b) => !!b && isWithin(b.scope.path, hp);
+  body.traverse({
+    enter(p) {
+      const n = p.node;
+      if (libExports$2.isBlockStatement(n) || libExports$2.isEmptyStatement(n) || libExports$2.isReturnStatement(n) || isPlainLiteral(n) || libExports$2.isSequenceExpression(n)) return;
+      if (libExports$2.isVariableDeclaration(n)) return;
+      if (libExports$2.isVariableDeclarator(n)) {
+        if (!libExports$2.isIdentifier(n.id)) fail(p, "使用了解构声明");
+        return;
+      }
+      if (libExports$2.isExpressionStatement(n)) {
+        if (!isSelfAssign(n.expression) && !libExports$2.isAssignmentExpression(n.expression)) fail(p, "有单独执行的表达式语句");
+        return;
+      }
+      if (libExports$2.isArrayExpression(n)) {
+        if (n.elements.some((e) => !e || libExports$2.isSpreadElement(e))) fail(p, "数组含空位或展开语法");
+        return;
+      }
+      if (libExports$2.isFunctionExpression(n)) {
+        if (n.async || n.generator || !n.params.every((x) => libExports$2.isIdentifier(x))) fail(p, "定义了 async、生成器或非简单形参的函数");
+        return;
+      }
+      if (libExports$2.isIdentifier(n)) {
+        if (!p.isReferencedIdentifier()) return;
+        if (n.name === "arguments" || n.name === "eval") {
+          fail(p, `读取了 ${n.name}`);
+          return;
+        }
+        if (!p.scope.getBinding(n.name)) fail(p, `读取了未声明的全局名字 ${n.name}`);
+        return;
+      }
+      if (libExports$2.isAssignmentExpression(n)) {
+        if (selfAssignNodes.has(n)) return;
+        if (n.operator !== "=" || !libExports$2.isIdentifier(n.left) || !declaredInside(p.scope.getBinding(n.left.name))) fail(p, "给函数外部的变量、属性赋值，或使用了复合赋值");
+        return;
+      }
+      if (libExports$2.isMemberExpression(n)) {
+        const parent = p.parent;
+        if (n.computed || !libExports$2.isIdentifier(n.property, { name: "concat" }) || !libExports$2.isArrayExpression(n.object) || !libExports$2.isCallExpression(parent) || parent.callee !== n) fail(p, "访问了属性（可能触发 getter），只允许数组字面量的 .concat");
+        return;
+      }
+      if (libExports$2.isCallExpression(n)) {
+        const callee = n.callee;
+        if (libExports$2.isFunctionExpression(callee)) {
+          if (!n.arguments.every(isPlainLiteral)) fail(p, "立即调用的函数参数不全是字面量");
+          return;
+        }
+        if (libExports$2.isMemberExpression(callee)) {
+          if (!n.arguments.every((a) => provablyArray(a))) {
+            fail(p, "concat 的参数不能证明是数组（对象参数的 Symbol.isConcatSpreadable getter 会被执行）");
+            return;
+          }
+          const patches = programIndex(p).builtinPatches;
+          if (patches.length > 0) {
+            fail(p, `脚本里改写了内置对象（${patches[0]}），不能确认 concat 没有被替换`);
+            return;
+          }
+          return;
+        }
+        if (libExports$2.isIdentifier(callee, { name }) && n === selfCall && selfCallOk && p.scope.getBinding(name) === hb) return;
+        fail(p, "调用了其他函数或方法");
+        return;
+      }
+      fail(p, `含有 ${n.type}`);
+    }
+  });
+  return problem;
+}
+function checkWrapper(root, fn) {
+  const outer = root.path;
+  if (!outer.isFunctionDeclaration() || !outer.node.id) return { ok: false, shape: false };
+  const name = outer.node.id.name;
+  const assign = fn.parentPath;
+  if (!assign || !assign.isAssignmentExpression({ operator: "=" })) return { ok: false, shape: false };
+  const left = assign.node.left;
+  if (!libExports$2.isIdentifier(left, { name }) || assign.scope.getBinding(name) !== root) return { ok: false, shape: false };
+  if (!assign.findParent((p) => p.node === outer.node)) return { ok: false, shape: false };
+  const bad = (reason) => ({ ok: false, shape: true, reason });
+  if (root.constantViolations.length !== 1 || root.constantViolations[0].node !== assign.node) return bad(`${name} 除了 ${name} = function… 之外还有别的赋值或重复声明`);
+  if (outer.node.async || outer.node.generator || fn.node.async || fn.node.generator) return bad(`${name} 或被捕获的函数是 async 或生成器函数，调用的值不是解码结果`);
+  const body = outer.node.body.body;
+  const last = body[body.length - 1];
+  if (!libExports$2.isReturnStatement(last) || !libExports$2.isSequenceExpression(last.argument)) return bad(`${name} 的最后一条语句不是 return ${name} = function…, ${name}(…)`);
+  const seq = last.argument.expressions;
+  if (seq.length !== 2 || seq[0] !== assign.node) return bad(`${name} 的最后一条 return 不是 ${name} = function…, ${name}(…) 两段`);
+  const call = seq[1];
+  if (!libExports$2.isCallExpression(call) || !libExports$2.isIdentifier(call.callee, { name })) return bad(`${name} 的最后一条 return 没有调用 ${name}`);
+  const params = outer.node.params;
+  if (!params.every((p) => libExports$2.isIdentifier(p))) return bad(`${name} 的形参不全是普通标识符`);
+  if (call.arguments.length !== params.length) return bad(`${name} 委托时传入的参数个数与形参不同`);
+  const reserved = /* @__PURE__ */ new Set([name, "arguments"]);
+  for (let i = 0; i < params.length; i++) {
+    const a = call.arguments[i];
+    const pname = params[i].name;
+    reserved.add(pname);
+    if (!libExports$2.isIdentifier(a, { name: pname })) return bad(`${name} 委托时第 ${i + 1} 个参数不是形参 ${pname}`);
+    const pb = outer.scope.getBinding(pname);
+    if (!pb || pb.kind !== "param") return bad(`${name} 的形参 ${pname} 被重复声明`);
+    if (pb.constantViolations.some((v) => !v.findParent((p) => p.node === fn.node))) return bad(`${name} 的形参 ${pname} 在委托之前可能被改写`);
+  }
+  let readsArguments = false;
+  outer.get("body").traverse({
+    Function(p) {
+      if (!p.isArrowFunctionExpression()) p.skip();
+    },
+    Identifier(p) {
+      if (p.node.name === "arguments") {
+        readsArguments = true;
+        p.stop();
+      }
+    }
+  });
+  if (readsArguments) return bad(`${name} 在委托之前读取了 arguments，可能借它改写形参`);
+  const idx = programIndex(outer);
+  if (idx.evals.some((e) => isWithin(e, outer))) return bad(`${name} 内有 eval，可能改写形参或 ${name} 本身`);
+  const prefix = wrapperPrefixProblem(outer, fn, reserved);
+  if (prefix) return bad(prefix);
+  return { ok: true };
+}
+const rootMatchCache = /* @__PURE__ */ new WeakMap();
+function rootMatches(root, fn) {
+  let m = rootMatchCache.get(root);
+  if (!m) {
+    m = /* @__PURE__ */ new WeakMap();
+    rootMatchCache.set(root, m);
+  }
+  if (m.has(fn.node)) return m.get(fn.node);
+  const r = rootMatchesUncached(root, fn);
+  m.set(fn.node, r);
+  return r;
+}
+function rootMatchesUncached(root, fn) {
+  const target = functionOfBinding(root);
+  if (target && target.node === fn.node) return reassignedOutside(root, target) ? null : "direct";
+  const w = checkWrapper(root, fn);
+  if (w.ok) return "self-replacing";
+  if (w.shape) return { code: "callee-wrapper-unsafe", message: `自替换包装不成立：${w.reason}` };
+  return null;
+}
+function resolveCalleeIdentity(callPath, fn, opts) {
+  const callee = callPath.node.callee;
+  if (!libExports$2.isIdentifier(callee)) return { ok: false, code: "callee-not-identifier", message: `被调用者是 ${callee.type}，不是普通标识符，不进入替换候选` };
+  if (fn.node.async || fn.node.generator) return { ok: false, code: "callee-async-or-generator", message: "被捕获的函数是 async 或生成器函数，调用的值是 Promise 或迭代器，不是记录到的返回值" };
+  const first = callPath.scope.getBinding(callee.name);
+  if (!first) return { ok: false, code: "callee-binding-unresolved", message: `${callee.name} 在该调用点的作用域里无法解析` };
+  let binding2 = first;
+  let ref = callPath.get("callee");
+  const chain = [callee.name];
+  const seen = /* @__PURE__ */ new Set();
+  let runtime = null;
+  for (let depth = 0; depth <= MAX_ALIAS_DEPTH; depth++) {
+    const name = chain[chain.length - 1];
+    const direct = functionOfBinding(binding2);
+    const isRoot = !!direct && direct.node === fn.node;
+    const dyn = dynamicScope(ref, binding2, name, isRoot || binding2.path.isFunctionDeclaration() ? "binding-reassigned" : "callee-alias-reassigned");
+    const blocking = opts?.runtimeIdentity && chain.length === 1 ? dyn.hard : dyn.problem;
+    if (blocking) return { ok: false, ...blocking };
+    if (dyn.runtime) runtime = dyn.runtime;
+    if (isRoot && reassignedOutside(binding2, direct)) {
+      return { ok: false, code: "binding-reassigned", message: `${name} 在函数外部被重新赋值或重复声明，运行时指向的函数可能变化` };
+    }
+    const m = rootMatches(binding2, fn);
+    if (m && typeof m === "object") return { ok: false, ...m };
+    if (m) {
+      const via = chain.length === 1 ? m : m === "direct" ? "alias" : "alias+self-replacing";
+      return { ok: true, via, chain, ...runtime ? { runtimeIdentity: runtime } : {} };
+    }
+    if (runtime) return { ok: false, code: "callee-dynamic-scope", message: dyn.problem?.message ?? runtime };
+    if (seen.has(binding2)) return { ok: false, code: "callee-alias-cycle", message: `别名链 ${chain.join(" → ")} 出现循环` };
+    seen.add(binding2);
+    const p = binding2.path;
+    if (p.isVariableDeclarator() && binding2.scope.path.isProgram()) {
+      const kind = p.parentPath?.node?.kind ?? "var";
+      const isModule = binding2.scope.path.node.sourceType === "module";
+      if (!isModule && kind !== "const") {
+        return { ok: false, code: "callee-alias-global", message: `别名 ${name} 用 ${kind} 声明在经典脚本的全局作用域：其他脚本可以改写它（var 是 window 属性，let 是各脚本共享的全局绑定），无法确认它指向被捕获的函数` };
+      }
+    }
+    if (!p.isVariableDeclarator() || !libExports$2.isIdentifier(p.node.init)) {
+      return {
+        ok: false,
+        code: functionOfBinding(binding2) ? "callee-binding-mismatch" : "callee-binding-unresolved",
+        message: chain.length === 1 ? `${name} 不是被捕获函数的绑定，也不是 var ${name} = <标识符> 形式的别名，无法确认它指向被捕获的函数` : `别名链 ${chain.join(" → ")} 的末端 ${name} 既不是被捕获的函数，也不是可证明的自替换包装`
+      };
+    }
+    if (binding2.constantViolations.length > 0) {
+      return { ok: false, code: "callee-alias-reassigned", message: `别名 ${name} 被重新赋值或重复声明，运行时指向的函数可能变化` };
+    }
+    const next = p.node.init.name;
+    const nb = p.scope.getBinding(next);
+    if (!nb) return { ok: false, code: "callee-binding-unresolved", message: `别名链 ${chain.join(" → ")} → ${next}：${next} 无法解析` };
+    chain.push(next);
+    ref = p.get("init");
+    binding2 = nb;
+  }
+  return { ok: false, code: "callee-alias-too-deep", message: `别名链超过 ${MAX_ALIAS_DEPTH} 层：${chain.slice(0, 5).join(" → ")} …` };
+}
+const MAX_WRAPPER_DEPTH = 8;
+const BINARY_OPS = /* @__PURE__ */ new Set(["+", "-", "*", "/", "%", "|", "&", "^", "<<", ">>", ">>>"]);
+const NOT_STATIC = Symbol("not-static");
+function evalWrapperExpr(n, params) {
+  if (libExports$2.isNumericLiteral(n) || libExports$2.isStringLiteral(n) || libExports$2.isBooleanLiteral(n)) return n.value;
+  if (libExports$2.isNullLiteral(n)) return null;
+  if (libExports$2.isIdentifier(n)) return params.has(n.name) ? params.get(n.name) : NOT_STATIC;
+  if (libExports$2.isUnaryExpression(n) && (n.operator === "-" || n.operator === "+" || n.operator === "~" || n.operator === "!")) {
+    const v = evalWrapperExpr(n.argument, params);
+    if (v === NOT_STATIC) return NOT_STATIC;
+    const x = v;
+    return n.operator === "-" ? -x : n.operator === "+" ? +x : n.operator === "~" ? ~x : !x;
+  }
+  if (libExports$2.isBinaryExpression(n) && BINARY_OPS.has(n.operator) && !libExports$2.isPrivateName(n.left)) {
+    const a = evalWrapperExpr(n.left, params);
+    const b = evalWrapperExpr(n.right, params);
+    if (a === NOT_STATIC || b === NOT_STATIC) return NOT_STATIC;
+    switch (n.operator) {
+      case "+":
+        return a + b;
+      case "-":
+        return a - b;
+      case "*":
+        return a * b;
+      case "/":
+        return a / b;
+      case "%":
+        return a % b;
+      case "|":
+        return a | b;
+      case "&":
+        return a & b;
+      case "^":
+        return a ^ b;
+      case "<<":
+        return a << b;
+      case ">>":
+        return a >> b;
+      case ">>>":
+        return a >>> b;
+    }
+  }
+  return NOT_STATIC;
+}
+function literalArg(n) {
+  return evalWrapperExpr(n, /* @__PURE__ */ new Map());
+}
+function wrapperInnerCall(fnPath) {
+  const f = fnPath.node;
+  if (f.async || f.generator || !f.params.every((p) => libExports$2.isIdentifier(p))) return null;
+  if (!libExports$2.isBlockStatement(f.body) || f.body.body.length !== 1) return null;
+  const ret = f.body.body[0];
+  if (!libExports$2.isReturnStatement(ret) || !libExports$2.isCallExpression(ret.argument) || !libExports$2.isIdentifier(ret.argument.callee)) return null;
+  const names = new Set(f.params.map((p) => p.name));
+  for (const name of names) {
+    const b = fnPath.scope.getBinding(name);
+    if (!b || b.kind !== "param" || b.constantViolations.length > 0) return null;
+  }
+  const okArg = (a) => {
+    if (libExports$2.isNumericLiteral(a) || libExports$2.isStringLiteral(a) || libExports$2.isBooleanLiteral(a) || libExports$2.isNullLiteral(a)) return true;
+    if (libExports$2.isIdentifier(a)) return names.has(a.name);
+    if (libExports$2.isUnaryExpression(a)) return ["-", "+", "~", "!"].includes(a.operator) && okArg(a.argument);
+    if (libExports$2.isBinaryExpression(a)) return BINARY_OPS.has(a.operator) && !libExports$2.isPrivateName(a.left) && okArg(a.left) && okArg(a.right);
+    return false;
+  };
+  if (!ret.argument.arguments.every((a) => okArg(a))) return null;
+  let usesParam = false;
+  for (const a of ret.argument.arguments) libExports$2.traverseFast(a, (n) => {
+    if (libExports$2.isIdentifier(n) && names.has(n.name)) usesParam = true;
+  });
+  if (!usesParam) return null;
+  return fnPath.get("body.body.0.argument");
+}
+function wrapperFunctionOf(callPath) {
+  const callee = callPath.node.callee;
+  if (!libExports$2.isIdentifier(callee)) return null;
+  const b = callPath.scope.getBinding(callee.name);
+  if (!b || b.constantViolations.length > 0) return null;
+  let fn = null;
+  if (b.path.isFunctionDeclaration()) fn = b.path;
+  else if (b.path.isVariableDeclarator() && libExports$2.isFunctionExpression(b.path.node.init)) fn = b.path.get("init");
+  if (!fn || !fn.isFunction()) return null;
+  return { fn, name: callee.name, binding: b };
+}
+function resolveWrappedCall(callPath, fn) {
+  let call = callPath;
+  const first = callArgValues(call);
+  if (!first) return { ok: false, code: "wrapper-dynamic-arguments", message: "包装函数的调用实参不全是字面量（或只读常量对象的属性）" };
+  let values = first;
+  const chain = [];
+  for (let depth = 0; depth < MAX_WRAPPER_DEPTH; depth++) {
+    const w = wrapperFunctionOf(call);
+    if (!w) return { ok: false, code: "wrapper-not-function", message: "被调用者不是可证明的包装函数（函数声明或未改写的函数表达式变量）" };
+    const dyn = dynamicScopeProblem(call.get("callee"), w.binding, w.name, "callee-alias-reassigned");
+    if (dyn) return { ok: false, ...dyn };
+    if (w.fn.node === fn.node) return { ok: false, code: "wrapper-is-root", message: "被调用者就是解码函数本身" };
+    const inner = wrapperInnerCall(w.fn);
+    if (!inner) return { ok: false, code: "wrapper-shape", message: `${w.name} 的函数体不是只有一句 return F(参数的算术运算)` };
+    chain.push(w.name);
+    const params = /* @__PURE__ */ new Map();
+    w.fn.node.params.forEach((p, i) => params.set(p.name, values[i]));
+    const next = [];
+    for (const a of inner.node.arguments) {
+      const v = evalWrapperExpr(a, params);
+      if (v === NOT_STATIC) return { ok: false, code: "wrapper-shape", message: `${w.name} 的内层实参不能按字面量求值` };
+      next.push(v);
+    }
+    values = next;
+    const id = resolveCalleeIdentity(inner, fn);
+    if (id.ok) return { ok: true, args: values, chain: [...chain, ...id.chain], root: id };
+    call = inner;
+  }
+  return { ok: false, code: "wrapper-too-deep", message: `包装函数超过 ${MAX_WRAPPER_DEPTH} 层` };
+}
+function wrapperInnerCallOf(fnPath) {
+  return wrapperInnerCall(fnPath);
+}
+const constObjectCache = /* @__PURE__ */ new WeakMap();
+function constObjectOf(b) {
+  if (constObjectCache.has(b)) return constObjectCache.get(b);
+  const result = (() => {
+    if (!b.path.isVariableDeclarator() || !libExports$2.isObjectExpression(b.path.node.init) || b.constantViolations.length > 0) return null;
+    const map = /* @__PURE__ */ new Map();
+    for (const p of b.path.node.init.properties) {
+      if (!libExports$2.isObjectProperty(p) || p.computed) return null;
+      const k = libExports$2.isIdentifier(p.key) ? p.key.name : libExports$2.isStringLiteral(p.key) ? p.key.value : null;
+      if (k === null || k === "__proto__" || map.has(k)) return null;
+      const v = literalArg(p.value);
+      if (v === NOT_STATIC) return null;
+      map.set(k, v);
+    }
+    for (const r of b.referencePaths) {
+      const m = r.parentPath;
+      if (!m?.isMemberExpression() || m.node.object !== r.node) return null;
+      const key = !m.node.computed && libExports$2.isIdentifier(m.node.property) ? m.node.property.name : m.node.computed && libExports$2.isStringLiteral(m.node.property) ? m.node.property.value : null;
+      if (key === null) return null;
+      const mp = m.parentPath;
+      if (mp?.isAssignmentExpression() && mp.node.left === m.node) return null;
+      if (mp?.isUpdateExpression() || mp?.isUnaryExpression({ operator: "delete" })) return null;
+      if ((mp?.isCallExpression() || mp?.isNewExpression()) && mp.node.callee === m.node) return null;
+      if (mp?.isForXStatement() && mp.node.left === m.node) return null;
+    }
+    return map;
+  })();
+  constObjectCache.set(b, result);
+  return result;
+}
+function staticArg(argPath) {
+  const n = argPath.node;
+  const lit = literalArg(n);
+  if (lit !== NOT_STATIC) return lit;
+  if (!libExports$2.isMemberExpression(n) || !libExports$2.isIdentifier(n.object)) return NOT_STATIC;
+  const key = !n.computed && libExports$2.isIdentifier(n.property) ? n.property.name : n.computed && libExports$2.isStringLiteral(n.property) ? n.property.value : null;
+  if (key === null) return NOT_STATIC;
+  const b = argPath.scope.getBinding(n.object.name);
+  if (!b) return NOT_STATIC;
+  const map = constObjectOf(b);
+  if (!map || !map.has(key)) return NOT_STATIC;
+  const decl = b.path.node;
+  const sameFn = argPath.getFunctionParent()?.node === b.path.getFunctionParent()?.node;
+  if (sameFn && (n.start == null || decl.end == null || n.start < decl.end)) return NOT_STATIC;
+  return map.get(key);
+}
+function callArgValues(callPath) {
+  const out = [];
+  for (const a of callPath.get("arguments")) {
+    if (a.isSpreadElement() || a.isArgumentPlaceholder()) return null;
+    const v = staticArg(a);
+    if (v === NOT_STATIC) return null;
+    out.push(v);
+  }
+  return out;
+}
+typeof _traverseModule === "function" ? _traverseModule : _traverseModule.default;
+const CACHE_MAX = 16;
+const analysisCache = /* @__PURE__ */ new Map();
+const keyMemo = /* @__PURE__ */ new Map();
+function hashString(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+function analysisOf(script) {
+  let memo = keyMemo.get(script.scriptId);
+  if (!memo || memo.source !== script.source) {
+    if (keyMemo.size >= CACHE_MAX * 2) {
+      const oldestKey = keyMemo.keys().next().value;
+      if (oldestKey !== void 0) keyMemo.delete(oldestKey);
+    }
+    memo = { source: script.source, key: script.scriptId + ":" + script.source.length + ":" + hashString(script.source) };
+    keyMemo.set(script.scriptId, memo);
+  }
+  const key = memo.key;
+  const cached = analysisCache.get(key);
+  if (cached) return cached;
+  let ast = null;
+  let error;
+  try {
+    ast = parseCode(script.source);
+  } catch (e) {
+    error = e && e.message ? e.message : String(e);
+  }
+  const a = { ast, error, fns: /* @__PURE__ */ new Map() };
+  if (analysisCache.size >= CACHE_MAX) {
+    const oldest = analysisCache.keys().next().value;
+    if (oldest !== void 0) analysisCache.delete(oldest);
+  }
+  analysisCache.set(key, a);
+  return a;
+}
+function getScriptAst(script) {
+  const a = analysisOf(script);
+  return { ast: a.ast, error: a.error };
+}
+typeof _traverseModule === "function" ? _traverseModule : _traverseModule.default;
+function collectDecoderCallSites(script, functionEntry) {
+  const { ast } = getScriptAst(script);
+  if (!ast) return [];
+  const fns = findFunctionPathsByEntry(ast, functionEntry);
+  if (fns.length !== 1) return [];
+  const fn = fns[0];
+  const parent = fn.parentPath;
+  const rootName = libExports$2.isFunctionDeclaration(fn.node) && fn.node.id ? fn.node.id.name : parent?.isVariableDeclarator() && libExports$2.isIdentifier(parent.node.id) ? parent.node.id.name : parent?.isAssignmentExpression() && libExports$2.isIdentifier(parent.node.left) ? parent.node.left.name : null;
+  if (!rootName) return [];
+  const root = parent.scope.getBinding(rootName);
+  if (!root) return [];
+  const family2 = /* @__PURE__ */ new Set([root]);
+  const queue = [root];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const literal2 = (a) => libExports$2.isStringLiteral(a) || libExports$2.isNumericLiteral(a) || libExports$2.isBooleanLiteral(a) || libExports$2.isUnaryExpression(a, { operator: "-" }) && libExports$2.isNumericLiteral(a.argument);
+  while (queue.length) {
+    const b = queue.shift();
+    for (const ref of b.referencePaths) {
+      const par = ref.parentPath;
+      if (par.isVariableDeclarator() && par.node.init === ref.node && libExports$2.isIdentifier(par.node.id)) {
+        const nb = par.scope.getBinding(par.node.id.name);
+        if (nb && !family2.has(nb)) {
+          family2.add(nb);
+          queue.push(nb);
+        }
+        continue;
+      }
+      if (!par.isCallExpression() || par.node.callee !== ref.node || seen.has(par.node)) continue;
+      const owner = par.parentPath?.isReturnStatement() ? par.getFunctionParent() : null;
+      if (owner && wrapperInnerCallOf(owner)?.node === par.node) {
+        const wb = owner.isFunctionDeclaration() && owner.node.id ? owner.parentPath?.scope.getBinding(owner.node.id.name) : owner.parentPath?.isVariableDeclarator() && libExports$2.isIdentifier(owner.parentPath.node.id) ? owner.parentPath.scope.getBinding(owner.parentPath.node.id.name) : void 0;
+        if (wb && wb.path.node === (owner.isFunctionDeclaration() ? owner.node : owner.parentPath.node) && !family2.has(wb)) {
+          family2.add(wb);
+          queue.push(wb);
+        }
+      }
+      seen.add(par.node);
+      const call = par.node;
+      if (!call.arguments.every((x) => literal2(x)) && !callArgValues(par)) continue;
+      let via;
+      const identity = resolveCalleeIdentity(par, fn, { runtimeIdentity: true });
+      if (identity.ok) via = identity.via;
+      else {
+        const w = resolveWrappedCall(par, fn);
+        if (!w.ok) continue;
+        via = "wrapper";
+      }
+      if (call.loc == null || call.start == null || call.end == null) continue;
+      out.push({
+        call: { lineNumber: call.loc.start.line - 1, columnNumber: call.loc.start.column },
+        start: call.start,
+        end: call.end,
+        callText: script.source.slice(call.start, call.end),
+        via,
+        ...identity.ok && identity.runtimeIdentity ? { runtimeIdentity: identity.runtimeIdentity } : {}
+      });
+    }
+  }
+  return out.sort((x, y) => x.start - y.start);
+}
 self.onmessage = (ev) => {
   const req = ev.data;
   const id = req?.id;
   if (typeof id !== "number") return;
   try {
+    if (req.op === "sandbox-plan") {
+      self.postMessage({ id, ok: true, result: planSandboxProgram(req.source, String(req.rootName), req.at) });
+      return;
+    }
+    if (req.op === "call-sites") {
+      const script = req.script;
+      let entry;
+      try {
+        const plan = computeCapturePlan(script.source, Number(req.ownerStart), getScriptAst(script).ast ?? void 0);
+        if (plan.supported && plan.entry) entry = plan.entry;
+      } catch {
+        entry = void 0;
+      }
+      self.postMessage({ id, ok: true, result: { entry, sites: entry ? collectDecoderCallSites(script, entry) : [] } });
+      return;
+    }
     const result = discoverDecoders(req.source, req.scriptId, req.scriptUrl);
     const msg = { id, ok: true, result };
     self.postMessage(msg);

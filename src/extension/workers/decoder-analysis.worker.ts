@@ -10,20 +10,35 @@
  *
  * 注意：discoverDecoders 自己用 analyzed:false + error 表达「分析失败」，
  * 那是合法结果，按 ok:true 原样回传，不做任何包装或降级。
+ *
+ * 2026-12-04（用户：「刚分析完的话滚动代码、调整宽度等会卡」）：带 op 的请求是「不下断点解码」之前的静态规划，
+ * 原来在面板主线程上算（3.4 MB 的脚本连续占 5 秒）。同样只是调用同一个函数、原样回传结果（普通数据）：
+ *   { id, op: 'sandbox-plan', source, rootName, at? }  → planSandboxProgram 的返回值
+ *   { id, op: 'call-sites', script, ownerStart }        → { entry, sites }（computeCapturePlan + collectDecoderCallSites）
+ * 这两种请求由 manual-panel 自己开的一个 Worker 实例处理，不占分析任务的队列。没有 op 的请求与原来完全一样。
  */
 import { discoverDecoders, type DiscoveryResult } from '../../core/decoder-discovery.js';
+import { planSandboxProgram } from '../../core/sandbox-decode.js';
+import { computeCapturePlan, type CdpPosition } from '../../core/capture-plan.js';
+import { collectDecoderCallSites } from '../../core/manual-capture-convert.js';
+import { getScriptAst, type ValidationScript } from '../../core/capture-validation.js';
 
 interface AnalysisRequest {
   id: number;
   source: string;
   scriptId?: string;
   scriptUrl?: string;
+  op?: 'sandbox-plan' | 'call-sites';
+  rootName?: string;
+  at?: number;
+  script?: ValidationScript;
+  ownerStart?: number;
 }
 
 interface AnalysisResponse {
   id: number;
   ok: boolean;
-  result?: DiscoveryResult;
+  result?: unknown;
   error?: string;
 }
 
@@ -33,8 +48,26 @@ self.onmessage = (ev: MessageEvent<AnalysisRequest>) => {
   if (typeof id !== 'number') return;
 
   try {
+    if (req.op === 'sandbox-plan') {
+      (self as any).postMessage({ id, ok: true, result: planSandboxProgram(req.source, String(req.rootName), req.at) } as AnalysisResponse);
+      return;
+    }
+    if (req.op === 'call-sites') {
+      // 与 manual-panel 的 sitesOf 相同：入口算不出来（不支持、出错）就没有调用点
+      const script = req.script as ValidationScript;
+      let entry: CdpPosition | undefined;
+      try {
+        // 与下面找调用点用同一份解析结果，少解析一遍
+        const plan = computeCapturePlan(script.source, Number(req.ownerStart), getScriptAst(script).ast ?? undefined);
+        if (plan.supported && plan.entry) entry = plan.entry;
+      } catch {
+        entry = undefined;
+      }
+      (self as any).postMessage({ id, ok: true, result: { entry, sites: entry ? collectDecoderCallSites(script, entry) : [] } } as AnalysisResponse);
+      return;
+    }
     // 与面板此前完全相同的调用：同一函数、同一参数顺序、同一源码
-    const result = discoverDecoders(req.source, req.scriptId, req.scriptUrl);
+    const result: DiscoveryResult = discoverDecoders(req.source, req.scriptId, req.scriptUrl);
     const msg: AnalysisResponse = { id, ok: true, result };
     (self as any).postMessage(msg);
   } catch (err: any) {

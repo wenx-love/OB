@@ -3038,58 +3038,122 @@ const HIGHLIGHT_MAX_LINES = 20000;
 const renderSeqOf = new WeakMap<HTMLElement, number>();
 
 /**
+ * 后台任务给用户的操作让路（2026-12-04 用户：「刚分析完的话滚动代码、调整宽度等会卡，过一会就好了」）。
+ * 实测 3.4 MB 的脚本：后台上色原来一片 30ms、一片接一片地占着主线程十几秒，这期间滚动、拖动分隔条都要等它。现在：
+ *   - 用户操作（滚轮、滚动、按下、拖动、按键）后 BG_QUIET_MS 内不干活；
+ *   - 每片最多 BG_SLICE_MS，有输入在排队就提前让出；片与片之间等浏览器空闲（requestIdleCallback）；
+ *   - 面板不在屏幕上（用户在 Sources 里）时没有操作要让，按 30ms 一片连着做。
+ */
+const BG_QUIET_MS = 250;
+const BG_SLICE_MS = 10;
+let lastUserInput = 0;
+{
+  const mark = (): void => { lastUserInput = performance.now(); };
+  for (const type of ['wheel', 'scroll', 'pointerdown', 'keydown', 'touchmove']) window.addEventListener(type, mark, { capture: true, passive: true });
+  // 拖动（调整栏宽、拖选文字）：按着键移动才算；鼠标只是移过不算
+  window.addEventListener('pointermove', (e) => { if ((e as PointerEvent).buttons) mark(); }, { capture: true, passive: true });
+}
+/** step 做一小步，返回 false 表示全部做完；alive 返回 false 就停；onScreen 说这一栏现在看不看得见 */
+function runInBackground(onScreen: () => boolean, alive: () => boolean, step: () => boolean): void {
+  const inputPending = (): boolean => {
+    try { return !!(navigator as any).scheduling?.isInputPending?.({ includeContinuous: true }); } catch { return false; }
+  };
+  const tick = (): void => {
+    if (!alive()) return;
+    const vis = onScreen();
+    if (vis) {
+      const quiet = performance.now() - lastUserInput;
+      if (quiet < BG_QUIET_MS) { setTimeout(tick, BG_QUIET_MS - quiet + 20); return; }
+    }
+    const t0 = performance.now();
+    const budget = vis ? BG_SLICE_MS : 30;
+    let more = true;
+    while (more && performance.now() - t0 < budget && !(vis && inputPending())) more = step();
+    if (!more) return;
+    if (vis && typeof requestIdleCallback === 'function') requestIdleCallback(tick, { timeout: 500 });
+    else setTimeout(tick, 0);
+  };
+  setTimeout(tick, 0);
+}
+
+/**
  * 大文件后台分批上色（2026-11-30）：先按块（CODE_CHUNK_ROWS 行）从头到尾算出带颜色的 HTML（高亮有跨行状态，必须按顺序算），
- * 每个任务约 30ms；再按离可见区由近到远把每块的代码格换成带颜色的写法（只换 td 里面，行与格子元素不变；文字逐字不变）。
+ * 再把每块的代码格换成带颜色的写法（只换 td 里面，行与格子元素不变；文字逐字不变），离当前可见区最近的块先换（滚动后跟着变）。
  * 换完后重新标出依赖文字节点的高亮：打开着的搜索、沙箱值的虚线。期间这一栏重新渲染了就作废。
+ * 让路规则见 runInBackground。
+ *
+ * 2026-12-04 实测（3.4 MB、两栏各 8.4 万行）：原来这一步自己占 12～16 秒。大头不是换 HTML，而是循环里用了「活的」元素集合
+ * （getElementsByClassName）：每改一行，集合就作废，下一次按下标取要从头再数一遍——块越靠后数得越多。改成开始时取一次静态快照。
  */
 function highlightLater(pre: HTMLElement, lines: string[], seq: number): void {
   const live = (): boolean => renderSeqOf.get(pre) === seq && pre.isConnected;
   const nChunks = Math.ceil(lines.length / CODE_CHUNK_ROWS);
-  const html: string[][] = new Array(nChunks);
+  const html: (string[] | undefined)[] = new Array(nChunks);
   let state = HIGHLIGHT_START;
   let c = 0;
-  const compute = (): void => {
-    if (!live()) return;
-    const t0 = performance.now();
-    while (c < nChunks && performance.now() - t0 < 30) {
+  /** 各块的元素（静态快照）；算完颜色后取 */
+  let chunkEls: Element[] | null = null;
+  let rowH = 20;
+  /** 当前滚动位置：在滚动事件里记（上色的片里不读，免得逼浏览器当场排版） */
+  let top = 0;
+  const onScroll = (): void => { top = pre.scrollTop; };
+  const done = new Uint8Array(nChunks);
+  let left = nChunks;
+  /** 离当前可见区最近、还没上色的块 */
+  const nearest = (): number => {
+    const here = Math.max(0, Math.min(nChunks - 1, Math.floor(top / rowH / CODE_CHUNK_ROWS)));
+    for (let d = 0; d < nChunks; d++) {
+      if (here - d >= 0 && !done[here - d]) return here - d;
+      if (here + d < nChunks && !done[here + d]) return here + d;
+    }
+    return -1;
+  };
+  const finish = (): void => {
+    pre.removeEventListener('scroll', onScroll);
+    // 文字节点换过了：重新标出搜索结果与沙箱值的虚线
+    try {
+      for (const [id, st] of Object.entries(searchStates)) {
+        if (st.pre === pre && st.input.value && st.input.closest('.code-panel')?.classList.contains('searching')) doSearch(id, false);
+      }
+    } catch { /* 搜索状态尚未建立 */ }
+    if (pre === codeRecovered && activeScript) markSandboxValues(activeScript);
+  };
+  const step = (): boolean => {
+    if (c < nChunks) {
       const r = highlightLinesFrom(lines.slice(c * CODE_CHUNK_ROWS, (c + 1) * CODE_CHUNK_ROWS), state);
       html[c] = r.html;
       state = r.state;
       c++;
+      return true;
     }
-    if (c < nChunks) { setTimeout(compute, 0); return; }
-    // 由近到远：离当前滚动位置最近的块先上色
-    const chunks = pre.getElementsByClassName('code-chunk');
-    const rowH = (pre.querySelector('tr.code-row') as HTMLElement | null)?.offsetHeight || 20;
-    const here = Math.floor(pre.scrollTop / rowH / CODE_CHUNK_ROWS);
-    const order = Array.from({ length: nChunks }, (_, i) => i).sort((x, y) => Math.abs(x - here) - Math.abs(y - here));
-    let k = 0;
-    const apply = (): void => {
-      if (!live()) return;
-      const t1 = performance.now();
-      while (k < order.length && performance.now() - t1 < 30) {
-        const ci = order[k++];
-        const tds = chunks[ci]?.getElementsByClassName('line-code');
-        const h = html[ci];
-        if (!tds || !h) continue;
-        for (let j = 0; j < tds.length && j < h.length; j++) {
-          const td = tds[j] as HTMLElement;
-          td.innerHTML = h[j];
-          if (td.hasAttribute('data-inline')) placeInlineMarker(td);
-        }
+    if (!chunkEls) {
+      chunkEls = Array.from(pre.getElementsByClassName('code-chunk'));
+      rowH = (pre.querySelector('tr.code-row') as HTMLElement | null)?.offsetHeight || 20;
+      top = pre.scrollTop;
+      pre.addEventListener('scroll', onScroll, { passive: true });
+    }
+    const ci = left > 0 ? nearest() : -1;
+    if (ci < 0) { finish(); return false; }
+    done[ci] = 1;
+    left--;
+    const h = html[ci];
+    html[ci] = undefined; // 用完就放掉，不一直占着内存
+    const tds = chunkEls[ci]?.querySelectorAll('.line-code');
+    if (tds && h) {
+      for (let j = 0; j < tds.length && j < h.length; j++) {
+        const td = tds[j] as HTMLElement;
+        td.innerHTML = h[j];
+        if (td.hasAttribute('data-inline')) placeInlineMarker(td);
       }
-      if (k < order.length) { setTimeout(apply, 0); return; }
-      // 文字节点换过了：重新标出搜索结果与沙箱值的虚线
-      try {
-        for (const [id, st] of Object.entries(searchStates)) {
-          if (st.pre === pre && st.input.value && st.input.closest('.code-panel')?.classList.contains('searching')) doSearch(id, false);
-        }
-      } catch { /* 搜索状态尚未建立 */ }
-      if (pre === codeRecovered && activeScript) markSandboxValues(activeScript);
-    };
-    setTimeout(apply, 0);
+    }
+    if (left === 0) { finish(); return false; }
+    return true;
   };
-  setTimeout(compute, 0);
+  runInBackground(
+    () => pre.clientHeight > 0,
+    () => { if (live()) return true; pre.removeEventListener('scroll', onScroll); return false; },
+    step,
+  );
 }
 
 /** 代码栏每块的行数：块外层用 content-visibility: auto，屏幕外的块不排版、不绘制 */
@@ -4296,6 +4360,12 @@ let rtIsPaused = false;
 /** 这次暂停命中的插件断点（Debugger.paused 的 hitBreakpoints；只含插件这条调试连接下的断点） */
 let rtHitBreakpoints: string[] = [];
 
+/** 用户点了「连接」、还没连上（见下面 requestConnect 的说明）。connectPort 里要读，声明在第一次调用它之前 */
+let connectWanted = false;
+/** 后台答复过这次连接请求（开始连接、已连接或出错） */
+let connectAcked = false;
+let connectTimer: number | null = null;
+
 // ── 初始化：连接到 Background ──
 rtTabIdEl.textContent = String(inspectedTabId);
 connectPort();
@@ -4322,16 +4392,73 @@ function connectPort(): void {
     }
   });
 
+  const port = rtPort;
   rtPort.onDisconnect.addListener(() => {
-    // Service Worker 被终止；1 秒后重连
+    // 已经换了新的连接：这是旧连接迟到的断开通知，不能把新连接清掉
+    if (rtPort !== port) return;
+    // Service Worker 被终止：重连。用户正等着连接时马上重连，否则 1 秒后
     rtPort = null;
     rtLog('warn', 'Background 已断开，正在重连...');
-    setTimeout(connectPort, 1000);
+    setTimeout(connectPort, connectWanted ? 50 : 1000);
   });
 
   // 获取当前状态
   rtPort.postMessage({ type: 'debugger-get-status', tabId: inspectedTabId });
+  // 用户点了「连接」、请求还没得到后台的答复（当时连接断着，或请求发给了正在关闭的后台）：连上后补发
+  if (connectWanted) rtPort.postMessage({ type: 'debugger-connect', tabId: inspectedTabId });
 }
+
+/**
+ * 2026-12-04 用户：「有时候打开一个网站按 F12 到 OB 面板点连接没反应，过一会重新点击才连接」。实测与读代码找到三处会丢掉这次点击：
+ *   ① 面板界面约 0.14 秒就画出来，主脚本原来约 1.9 秒才执行完、挂上按钮的处理（1.7 秒在算常量表，已在 core/crypto-detect.ts 改掉）：
+ *      这中间点了要么落空、要么等到执行完才处理，界面没有反应（见 panel-early.ts）；
+ *   ② 后台（Service Worker）闲置 30 秒被 Chrome 关掉，面板 1 秒后才重连，这 1 秒里点「连接」只重连、不发连接请求；
+ *   ③ 请求发给了正在关闭的后台，没有人答复。
+ * 现在：点了立刻显示「连接中...」；请求记着，连接断了重连后补发；3 秒没有答复再发（最多 3 次），仍没有答复就报错并说明怎么办。
+ * 面板开着时每 20 秒给后台发一次消息，后台不再因为闲置被关掉。
+ * （connectWanted 等三个变量声明在上面第一次调用 connectPort 之前。）
+ */
+function sendConnect(): void {
+  if (!rtPort) { connectPort(); return; } // 连上后由 connectPort 补发
+  try { rtPort.postMessage({ type: 'debugger-connect', tabId: inspectedTabId }); } catch { rtPort = null; connectPort(); }
+}
+function requestConnect(): void {
+  if (rtStatus === 'connected') return;
+  connectWanted = true;
+  connectAcked = false;
+  rtStatus = 'connecting';
+  updateRtStatusUI();
+  rtLog('info', `正在连接 tab ${inspectedTabId}...`);
+  sendConnect();
+  if (connectTimer !== null) clearTimeout(connectTimer);
+  let tries = 0;
+  let toldBusy = false;
+  const check = (): void => {
+    connectTimer = null;
+    if (!connectWanted) return;
+    if (connectAcked) {
+      // 后台已经在连：等页面答复，不重发（重发会和正在进行的连接冲突）
+      if (!toldBusy) { toldBusy = true; rtLog('warn', '已发出连接，页面还没有答复：页面可能正忙（在执行很长的脚本）。连上后这里会显示「已连接」'); }
+      connectTimer = window.setTimeout(check, 5000);
+      return;
+    }
+    if (tries < 3) {
+      tries++;
+      rtLog('warn', `后台还没有答复，再发一次连接请求（第 ${tries} 次）`);
+      sendConnect();
+      connectTimer = window.setTimeout(check, 3000);
+      return;
+    }
+    connectWanted = false;
+    rtStatus = 'error';
+    updateRtStatusUI();
+    rtLog('error', '连接没有成功：后台一直没有答复。请再点一次「连接」；还不行就关掉 DevTools 重新打开');
+    setStatus('连接没有成功：后台没有答复，请再点一次「连接」');
+  };
+  connectTimer = window.setTimeout(check, 3000);
+}
+// 保活：给后台发消息会重置它的闲置计时（Chrome 闲置 30 秒关掉 Service Worker，关掉后要重连，状态也要重新取）
+setInterval(() => { try { rtPort?.postMessage({ type: 'ping' }); } catch { /* 断了由 onDisconnect 重连 */ } }, 20000);
 
 // 面板关闭：终止分析 Worker，拒绝全部在飞行与排队任务
 window.addEventListener('unload', () => { analysisClient.dispose(); });
@@ -4342,6 +4469,12 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
 
   switch (ev.kind) {
     case 'status-changed': {
+      if (connectWanted) {
+        // 点了「连接」、后台还没开始连：这是（重）连上后台时报来的旧状态，界面保持「连接中...」
+        if (ev.status === 'disconnected' && !ev.error) break;
+        connectAcked = true;
+        if (ev.status !== 'connecting') { connectWanted = false; if (connectTimer !== null) { clearTimeout(connectTimer); connectTimer = null; } }
+      }
       rtStatus = ev.status;
       rtRuntimeEnabled = (ev.status === 'connected');
       // 断点下在插件的调试会话里：会话断开，断点也就没了
@@ -4542,11 +4675,16 @@ function updateRtPauseUI(info: DebuggerPausedInfo): void {
 }
 
 // ── 按钮事件 ──
-btnRtConnect.addEventListener('click', () => {
-  if (!rtPort) { connectPort(); return; }
-  rtLog('info', `正在连接 tab ${inspectedTabId}...`);
-  rtPort.postMessage({ type: 'debugger-connect', tabId: inspectedTabId });
-});
+btnRtConnect.addEventListener('click', () => requestConnect());
+// 主脚本执行完之前点的「连接」（panel-early.ts 记下的）：现在照着连接
+{
+  const early = (window as any).__obEarly as { ready?: boolean; connect?: boolean } | undefined;
+  if (early) {
+    early.ready = true;
+    // 等这个脚本整个执行完再连：现在就调，requestConnect 会用到下面还没初始化的变量（实测抛 ReferenceError，整个面板脚本停在这里）
+    setTimeout(() => { if (early.connect) { early.connect = false; requestConnect(); } }, 0);
+  }
+}
 
 btnRtDisconnect.addEventListener('click', () => {
   if (!rtPort) return;

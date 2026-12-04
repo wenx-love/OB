@@ -1,4 +1,4 @@
-import { _ as _traverse$1, F as sha256, G as replacementOf, d as getScriptAst, H as findFunctionPathsByEntry, I as analyzeFunctionFeatures, J as helperReportFor, f as findCallPathsAt, K as resolveCalleeIdentity, L as resolveWrappedCall, M as hasConstMemberArgs, N as callArgValues, O as checkArgValues, P as checkArg, e as replacementParentProblem, Q as functionOfBinding, R as MAX_HELPER_DEPTH, l as libExports, p as parseCode, T as resolveFunctionName, U as wrapperInnerCallOf, V as isSelfReplacementOf, W as applyPrivateCache, X as cacheShapeRecipe, t as traverse$2, Y as libExports$1, g as generate, Z as guessByShape, $ as standardVectorMatch, a0 as freeGlobalReads, a1 as globalValuesExpression, a2 as parseGlobalValues, a3 as pausedFunctionRange, a4 as resolvePauseBindings, a5 as informative, a6 as structuralNamesAt, a7 as listEvalDecoderCalls, a8 as VM_KIND_TEXT, a9 as extractWireFields, aa as requestLabel, ab as matchPauseValues, ac as validateCaptures, ad as lineStartOffsets, ae as planSemanticNames, af as observedConstantFields, ag as recordFieldObservations, v as fieldValueText } from "./chunks/__vite-browser-external-CNF4s3n1.js";
+import { _ as _traverse$1, F as sha256, G as replacementOf, d as getScriptAst, H as findFunctionPathsByEntry, I as analyzeFunctionFeatures, J as helperReportFor, f as findCallPathsAt, K as resolveCalleeIdentity, L as resolveWrappedCall, M as hasConstMemberArgs, N as callArgValues, O as checkArgValues, P as checkArg, e as replacementParentProblem, Q as functionOfBinding, R as MAX_HELPER_DEPTH, l as libExports, p as parseCode, T as resolveFunctionName, U as wrapperInnerCallOf, V as isSelfReplacementOf, W as applyPrivateCache, X as cacheShapeRecipe, t as traverse$2, Y as libExports$1, g as generate, Z as guessByShape, $ as standardVectorMatch, a0 as freeGlobalReads, a1 as globalValuesExpression, a2 as parseGlobalValues, a3 as pausedFunctionRange, a4 as resolvePauseBindings, a5 as informative, a6 as structuralNamesAt, a7 as listEvalDecoderCalls, a8 as VM_KIND_TEXT, a9 as extractWireFields, aa as requestLabel, ab as matchPauseValues, ac as validateCaptures, ad as lineStartOffsets, ae as planSemanticNames, af as observedConstantFields, ag as recordFieldObservations, v as fieldValueText } from "./chunks/__vite-browser-external-7SXvcEad.js";
 import { a as readerExpression, d as dispatchExpression, b as rangeCondition, F as FN_SOURCE_MAX } from "./chunks/vm-trace-page-DXqsDkhP.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -4408,6 +4408,72 @@ function initManualPanel(ctx) {
     }
     return cached;
   }
+  const PLAN_TIMEOUT_MS = 6e4;
+  let planWorker = null;
+  let planWorkerBroken = false;
+  let planReqId = 0;
+  const planPending = /* @__PURE__ */ new Map();
+  function offThread(req) {
+    if (planWorkerBroken || typeof Worker === "undefined") return Promise.resolve(null);
+    try {
+      if (!planWorker) {
+        const w2 = new Worker(new URL(
+          /* @vite-ignore */
+          "/assets/decoder-analysis.worker-DKBMygML.js",
+          import.meta.url
+        ), { type: "module" });
+        w2.onmessage = (ev) => {
+          const d = ev.data;
+          const done = planPending.get(d?.id);
+          if (!done) return;
+          planPending.delete(d.id);
+          done(d.ok ? d.result : null);
+        };
+        w2.onerror = () => {
+          planWorkerBroken = true;
+          for (const done of [...planPending.values()]) done(null);
+          planPending.clear();
+          try {
+            w2.terminate();
+          } catch {
+          }
+          planWorker = null;
+        };
+        planWorker = w2;
+      }
+      const id = ++planReqId;
+      const w = planWorker;
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          if (planPending.delete(id)) resolve(null);
+        }, PLAN_TIMEOUT_MS);
+        planPending.set(id, (r) => {
+          clearTimeout(timer);
+          resolve(r);
+        });
+        w.postMessage({ id, ...req });
+      });
+    } catch {
+      planWorkerBroken = true;
+      return Promise.resolve(null);
+    }
+  }
+  async function planSandboxOffThread(source, rootName, at) {
+    const r = await offThread({ op: "sandbox-plan", source, rootName, ...typeof at === "number" ? { at } : {} });
+    return r && typeof r === "object" && typeof r.ok === "boolean" ? r : planSandboxProgram(source, rootName, at);
+  }
+  async function sitesOfOffThread(script, cand, ast, vs) {
+    const ck = script.scriptId + ":" + script.source.length + ":" + cand.location.start;
+    const hit = siteCache.get(ck);
+    if (hit) return hit;
+    const r = await offThread({ op: "call-sites", script: vs, ownerStart: cand.location.start });
+    if (r && Array.isArray(r.sites)) {
+      const cached = siteCache.get(ck) ?? { entry: r.entry, sites: r.sites };
+      siteCache.set(ck, cached);
+      return cached;
+    }
+    return sitesOf(script, cand, ast(), vs);
+  }
   let callSiteSeq = 0;
   async function renderCallSites() {
     const mySeq = ++callSiteSeq;
@@ -4822,7 +4888,10 @@ function initManualPanel(ctx) {
       const lineStarts2 = lineStartsOf(script.source);
       const at = (lineStarts2[fl0.lineNumber - (script.startLine ?? 0)] ?? 0) + (fl0.lineNumber === (script.startLine ?? 0) ? fl0.columnNumber - (script.startColumn ?? 0) : fl0.columnNumber);
       const pk = script.scriptId + ":" + script.source.length + ":" + rootName + ":" + at;
-      if (!sandboxPlans.has(pk)) sandboxPlans.set(pk, planSandboxProgram(script.source, rootName, at));
+      if (!sandboxPlans.has(pk)) {
+        const planNow = typeof frame.contextId === "number" ? await planSandboxOffThread(script.source, rootName, at) : planSandboxProgram(script.source, rootName, at);
+        if (!sandboxPlans.has(pk)) sandboxPlans.set(pk, planNow);
+      }
       const planned = sandboxPlans.get(pk);
       let resolved = planned;
       if (!planned.ok && planned.code === "unsafe-global") {
@@ -5736,12 +5805,7 @@ function initManualPanel(ctx) {
     const cands = res.candidates.filter((c) => !!c.name && (c.confidence === "high" || min === "medium" && c.confidence === "medium"));
     if (cands.length === 0) return;
     const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
-    let ast;
-    try {
-      ast = astOf(script);
-    } catch {
-      return;
-    }
+    const getAst = () => astOf(script);
     const frame = { index: -1, pauseId: -1, scriptUrl: script.url, contextId: script.executionContextId };
     const waiting = [];
     const notTop = [];
@@ -5750,13 +5814,24 @@ function initManualPanel(ctx) {
       await yieldToUi();
       if (paused) return;
       const pk0 = "top|" + key + ":" + cand.name;
-      if (!sandboxPlans.has(pk0)) sandboxPlans.set(pk0, planSandboxProgram(script.source, cand.name));
+      if (!sandboxPlans.has(pk0)) {
+        const planNow = await planSandboxOffThread(script.source, cand.name);
+        if (paused) return;
+        if (!sandboxPlans.has(pk0)) sandboxPlans.set(pk0, planNow);
+      }
       const top = sandboxPlans.get(pk0);
       if (!top.ok) {
+        if (top.code === "parse-failed") return;
         notTop.push(cand.name);
         continue;
       }
-      const cached = sitesOf(script, cand, ast, vs);
+      let cached;
+      try {
+        cached = await sitesOfOffThread(script, cand, getAst, vs);
+      } catch {
+        return;
+      }
+      if (paused) return;
       if (!cached.entry) continue;
       const setup = (start) => top.statements.some((st) => start >= st.start && start < st.end);
       for (const cs of cached.sites) {
@@ -5792,7 +5867,13 @@ function initManualPanel(ctx) {
     const okSamples = sampleLines.filter((l) => l.startsWith("✅")).length;
     const lines = ["没有断点：解码函数在脚本顶层，在页面里只读核对（不暂停页面，求值同样禁止副作用）。", ...okSamples ? ["页面里直接求出 " + okSamples + " 个值作为核对样本" + (blockedRoots.size ? "（" + [...blockedRoots].join("、") + " 调用时会写缓存，页面拒绝求值）" : "")] : blockedRoots.size ? ["在页面里直接求值被拒绝（" + [...blockedRoots].join("、") + " 调用时会写缓存），改用字符串数组核对"] : [], ...sb.lines];
     if (notTop.length) lines.push("解码函数 " + notTop.join("、") + " 不在脚本顶层：要在 Sources 里下断点才能解码它的调用");
-    await readPageGlobals(frame, script, ast, []).catch(() => void 0);
+    let ast = null;
+    try {
+      ast = getAst();
+    } catch {
+      ast = null;
+    }
+    if (ast) await readPageGlobals(frame, script, ast, []).catch(() => void 0);
     if (paused) return;
     let applied = "";
     if ((sb.ok > 0 || okSamples > 0) && ctx.autoApply) applied = await ctx.autoApply(scriptId);
@@ -8068,7 +8149,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-CWZ4j_Do.js",
+        "/assets/decoder-analysis.worker-DKBMygML.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -11156,59 +11237,124 @@ function revealPause(frame) {
 }
 const HIGHLIGHT_MAX_LINES = 2e4;
 const renderSeqOf = /* @__PURE__ */ new WeakMap();
+const BG_QUIET_MS = 250;
+const BG_SLICE_MS = 10;
+let lastUserInput = 0;
+{
+  const mark = () => {
+    lastUserInput = performance.now();
+  };
+  for (const type of ["wheel", "scroll", "pointerdown", "keydown", "touchmove"]) window.addEventListener(type, mark, { capture: true, passive: true });
+  window.addEventListener("pointermove", (e) => {
+    if (e.buttons) mark();
+  }, { capture: true, passive: true });
+}
+function runInBackground(onScreen, alive, step) {
+  const inputPending = () => {
+    try {
+      return !!navigator.scheduling?.isInputPending?.({ includeContinuous: true });
+    } catch {
+      return false;
+    }
+  };
+  const tick = () => {
+    if (!alive()) return;
+    const vis = onScreen();
+    if (vis) {
+      const quiet = performance.now() - lastUserInput;
+      if (quiet < BG_QUIET_MS) {
+        setTimeout(tick, BG_QUIET_MS - quiet + 20);
+        return;
+      }
+    }
+    const t0 = performance.now();
+    const budget = vis ? BG_SLICE_MS : 30;
+    let more = true;
+    while (more && performance.now() - t0 < budget && !(vis && inputPending())) more = step();
+    if (!more) return;
+    if (vis && typeof requestIdleCallback === "function") requestIdleCallback(tick, { timeout: 500 });
+    else setTimeout(tick, 0);
+  };
+  setTimeout(tick, 0);
+}
 function highlightLater(pre, lines, seq) {
   const live = () => renderSeqOf.get(pre) === seq && pre.isConnected;
   const nChunks = Math.ceil(lines.length / CODE_CHUNK_ROWS);
   const html = new Array(nChunks);
   let state = HIGHLIGHT_START;
   let c = 0;
-  const compute = () => {
-    if (!live()) return;
-    const t0 = performance.now();
-    while (c < nChunks && performance.now() - t0 < 30) {
+  let chunkEls = null;
+  let rowH = 20;
+  let top = 0;
+  const onScroll = () => {
+    top = pre.scrollTop;
+  };
+  const done = new Uint8Array(nChunks);
+  let left = nChunks;
+  const nearest = () => {
+    const here = Math.max(0, Math.min(nChunks - 1, Math.floor(top / rowH / CODE_CHUNK_ROWS)));
+    for (let d = 0; d < nChunks; d++) {
+      if (here - d >= 0 && !done[here - d]) return here - d;
+      if (here + d < nChunks && !done[here + d]) return here + d;
+    }
+    return -1;
+  };
+  const finish = () => {
+    pre.removeEventListener("scroll", onScroll);
+    try {
+      for (const [id, st] of Object.entries(searchStates)) {
+        if (st.pre === pre && st.input.value && st.input.closest(".code-panel")?.classList.contains("searching")) doSearch(id, false);
+      }
+    } catch {
+    }
+    if (pre === codeRecovered && activeScript) markSandboxValues(activeScript);
+  };
+  const step = () => {
+    if (c < nChunks) {
       const r = highlightLinesFrom(lines.slice(c * CODE_CHUNK_ROWS, (c + 1) * CODE_CHUNK_ROWS), state);
       html[c] = r.html;
       state = r.state;
       c++;
+      return true;
     }
-    if (c < nChunks) {
-      setTimeout(compute, 0);
-      return;
+    if (!chunkEls) {
+      chunkEls = Array.from(pre.getElementsByClassName("code-chunk"));
+      rowH = pre.querySelector("tr.code-row")?.offsetHeight || 20;
+      top = pre.scrollTop;
+      pre.addEventListener("scroll", onScroll, { passive: true });
     }
-    const chunks = pre.getElementsByClassName("code-chunk");
-    const rowH = pre.querySelector("tr.code-row")?.offsetHeight || 20;
-    const here = Math.floor(pre.scrollTop / rowH / CODE_CHUNK_ROWS);
-    const order = Array.from({ length: nChunks }, (_, i) => i).sort((x, y) => Math.abs(x - here) - Math.abs(y - here));
-    let k = 0;
-    const apply = () => {
-      if (!live()) return;
-      const t1 = performance.now();
-      while (k < order.length && performance.now() - t1 < 30) {
-        const ci = order[k++];
-        const tds = chunks[ci]?.getElementsByClassName("line-code");
-        const h = html[ci];
-        if (!tds || !h) continue;
-        for (let j = 0; j < tds.length && j < h.length; j++) {
-          const td = tds[j];
-          td.innerHTML = h[j];
-          if (td.hasAttribute("data-inline")) placeInlineMarker(td);
-        }
+    const ci = left > 0 ? nearest() : -1;
+    if (ci < 0) {
+      finish();
+      return false;
+    }
+    done[ci] = 1;
+    left--;
+    const h = html[ci];
+    html[ci] = void 0;
+    const tds = chunkEls[ci]?.querySelectorAll(".line-code");
+    if (tds && h) {
+      for (let j = 0; j < tds.length && j < h.length; j++) {
+        const td = tds[j];
+        td.innerHTML = h[j];
+        if (td.hasAttribute("data-inline")) placeInlineMarker(td);
       }
-      if (k < order.length) {
-        setTimeout(apply, 0);
-        return;
-      }
-      try {
-        for (const [id, st] of Object.entries(searchStates)) {
-          if (st.pre === pre && st.input.value && st.input.closest(".code-panel")?.classList.contains("searching")) doSearch(id, false);
-        }
-      } catch {
-      }
-      if (pre === codeRecovered && activeScript) markSandboxValues(activeScript);
-    };
-    setTimeout(apply, 0);
+    }
+    if (left === 0) {
+      finish();
+      return false;
+    }
+    return true;
   };
-  setTimeout(compute, 0);
+  runInBackground(
+    () => pre.clientHeight > 0,
+    () => {
+      if (live()) return true;
+      pre.removeEventListener("scroll", onScroll);
+      return false;
+    },
+    step
+  );
 }
 const CODE_CHUNK_ROWS = 200;
 const CHUNK_WATCH_MIN_ROWS = 3e3;
@@ -12288,6 +12434,9 @@ let wasmPanel = null;
 let rtStatus = "disconnected";
 let rtIsPaused = false;
 let rtHitBreakpoints = [];
+let connectWanted = false;
+let connectAcked = false;
+let connectTimer = null;
 rtTabIdEl.textContent = String(inspectedTabId);
 connectPort();
 function connectPort() {
@@ -12311,13 +12460,71 @@ function connectPort() {
       vmPanel?.handleResponse(msg);
     }
   });
+  const port = rtPort;
   rtPort.onDisconnect.addListener(() => {
+    if (rtPort !== port) return;
     rtPort = null;
     rtLog("warn", "Background 已断开，正在重连...");
-    setTimeout(connectPort, 1e3);
+    setTimeout(connectPort, connectWanted ? 50 : 1e3);
   });
   rtPort.postMessage({ type: "debugger-get-status", tabId: inspectedTabId });
+  if (connectWanted) rtPort.postMessage({ type: "debugger-connect", tabId: inspectedTabId });
 }
+function sendConnect() {
+  if (!rtPort) {
+    connectPort();
+    return;
+  }
+  try {
+    rtPort.postMessage({ type: "debugger-connect", tabId: inspectedTabId });
+  } catch {
+    rtPort = null;
+    connectPort();
+  }
+}
+function requestConnect() {
+  if (rtStatus === "connected") return;
+  connectWanted = true;
+  connectAcked = false;
+  rtStatus = "connecting";
+  updateRtStatusUI();
+  rtLog("info", `正在连接 tab ${inspectedTabId}...`);
+  sendConnect();
+  if (connectTimer !== null) clearTimeout(connectTimer);
+  let tries = 0;
+  let toldBusy = false;
+  const check = () => {
+    connectTimer = null;
+    if (!connectWanted) return;
+    if (connectAcked) {
+      if (!toldBusy) {
+        toldBusy = true;
+        rtLog("warn", "已发出连接，页面还没有答复：页面可能正忙（在执行很长的脚本）。连上后这里会显示「已连接」");
+      }
+      connectTimer = window.setTimeout(check, 5e3);
+      return;
+    }
+    if (tries < 3) {
+      tries++;
+      rtLog("warn", `后台还没有答复，再发一次连接请求（第 ${tries} 次）`);
+      sendConnect();
+      connectTimer = window.setTimeout(check, 3e3);
+      return;
+    }
+    connectWanted = false;
+    rtStatus = "error";
+    updateRtStatusUI();
+    rtLog("error", "连接没有成功：后台一直没有答复。请再点一次「连接」；还不行就关掉 DevTools 重新打开");
+    setStatus("连接没有成功：后台没有答复，请再点一次「连接」");
+  };
+  connectTimer = window.setTimeout(check, 3e3);
+}
+setInterval(() => {
+  try {
+    rtPort?.postMessage({ type: "ping" });
+  } catch {
+  }
+}, 2e4);
 window.addEventListener("unload", () => {
   analysisClient.dispose();
 });
@@ -12325,6 +12532,17 @@ function handleDebuggerEvent(msg) {
   const ev = msg.event;
   switch (ev.kind) {
     case "status-changed": {
+      if (connectWanted) {
+        if (ev.status === "disconnected" && !ev.error) break;
+        connectAcked = true;
+        if (ev.status !== "connecting") {
+          connectWanted = false;
+          if (connectTimer !== null) {
+            clearTimeout(connectTimer);
+            connectTimer = null;
+          }
+        }
+      }
       rtStatus = ev.status;
       ev.status === "connected";
       if (ev.status !== "connected" && userBreakpoints.length) {
@@ -12496,14 +12714,19 @@ function updateRtPauseUI(info) {
     rtLog("info", `  ${i === 0 ? "▶" : " "} ${fn} @ ${url} ${loc}`);
   });
 }
-btnRtConnect.addEventListener("click", () => {
-  if (!rtPort) {
-    connectPort();
-    return;
+btnRtConnect.addEventListener("click", () => requestConnect());
+{
+  const early = window.__obEarly;
+  if (early) {
+    early.ready = true;
+    setTimeout(() => {
+      if (early.connect) {
+        early.connect = false;
+        requestConnect();
+      }
+    }, 0);
   }
-  rtLog("info", `正在连接 tab ${inspectedTabId}...`);
-  rtPort.postMessage({ type: "debugger-connect", tabId: inspectedTabId });
-});
+}
 btnRtDisconnect.addEventListener("click", () => {
   if (!rtPort) return;
   rtPort.postMessage({ type: "debugger-disconnect", tabId: inspectedTabId });

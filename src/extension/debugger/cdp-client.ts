@@ -410,12 +410,22 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 
 // ── 公开 API ──
 
+/** 正在连接中的标签页：面板等不到答复会再发一次连接请求，不能对同一个标签页同时连两次（第二次会报「已有调试器连着」） */
+const attaching = new Set<number>();
+
 export async function attach(tabId: number): Promise<void> {
   if (attachedTabs.has(tabId)) {
     log(tabId, 'info', '已连接');
+    // 面板那边可能还显示着「连接中」（它重发了请求）：把实际状态再告诉它一次
+    emit(tabId, { type: 'debugger-event', event: { kind: 'status-changed', status: 'connected' } });
+    return;
+  }
+  if (attaching.has(tabId)) {
+    emit(tabId, { type: 'debugger-event', event: { kind: 'status-changed', status: 'connecting' } });
     return;
   }
 
+  attaching.add(tabId);
   tabStatus.set(tabId, 'connecting');
   emit(tabId, { type: 'debugger-event', event: { kind: 'status-changed', status: 'connecting' } });
 
@@ -459,6 +469,8 @@ export async function attach(tabId: number): Promise<void> {
     });
     log(tabId, 'error', message);
     throw err;
+  } finally {
+    attaching.delete(tabId);
   }
 }
 

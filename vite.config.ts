@@ -23,6 +23,7 @@ export default defineConfig({
         background: resolve(__dirname, 'src/extension/background.ts'),
         devtools: resolve(__dirname, 'src/extension/devtools/devtools.ts'),
         panel: resolve(__dirname, 'src/extension/devtools/panel.ts'),
+        'panel-early': resolve(__dirname, 'src/extension/devtools/panel-early.ts'),
         sandbox: resolve(__dirname, 'src/extension/sandbox/sandbox.ts'),
       },
       output: {

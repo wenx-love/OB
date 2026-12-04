@@ -429,6 +429,68 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return cached;
   }
 
+  /**
+   * 2026-12-04 用户：「刚分析完的话滚动代码、调整宽度等会卡，过一会就好了」。不下断点解码之前的静态规划（切出沙箱程序、找出全部调用点）
+   * 原来在面板主线程上算，实测 3.4 MB 的脚本连续占 5 秒，这期间滚动、拖动都不动。改在 Worker 里算：同一个函数、同一份源码，
+   * 结果是普通数据（见 decoder-analysis.worker.ts 带 op 的请求）。Worker 不可用、出错或超时就照旧在主线程上算。
+   * 只有没有断点的这条路用它；断点命中时仍在主线程上直接算（那时用户在等值，源码也已经解析过，不多绕一圈）。
+   */
+  const PLAN_TIMEOUT_MS = 60000;
+  let planWorker: Worker | null = null;
+  let planWorkerBroken = false;
+  let planReqId = 0;
+  const planPending = new Map<number, (r: unknown) => void>();
+  function offThread<T>(req: Record<string, unknown>): Promise<T | null> {
+    if (planWorkerBroken || typeof Worker === 'undefined') return Promise.resolve(null);
+    try {
+      if (!planWorker) {
+        const w = new Worker(new URL('../workers/decoder-analysis.worker.ts', import.meta.url), { type: 'module' });
+        w.onmessage = (ev: MessageEvent) => {
+          const d = ev.data;
+          const done = planPending.get(d?.id);
+          if (!done) return;
+          planPending.delete(d.id);
+          done(d.ok ? d.result : null);
+        };
+        w.onerror = () => {
+          planWorkerBroken = true;
+          for (const done of [...planPending.values()]) done(null);
+          planPending.clear();
+          try { w.terminate(); } catch { /* 已经结束 */ }
+          planWorker = null;
+        };
+        planWorker = w;
+      }
+      const id = ++planReqId;
+      const w = planWorker;
+      return new Promise<T | null>((resolve) => {
+        const timer = setTimeout(() => { if (planPending.delete(id)) resolve(null); }, PLAN_TIMEOUT_MS);
+        planPending.set(id, (r) => { clearTimeout(timer); resolve(r as T | null); });
+        w.postMessage({ id, ...req });
+      });
+    } catch {
+      planWorkerBroken = true;
+      return Promise.resolve(null);
+    }
+  }
+  async function planSandboxOffThread(source: string, rootName: string, at?: number): Promise<ReturnType<typeof planSandboxProgram>> {
+    const r = await offThread<ReturnType<typeof planSandboxProgram>>({ op: 'sandbox-plan', source, rootName, ...(typeof at === 'number' ? { at } : {}) });
+    return r && typeof r === 'object' && typeof (r as any).ok === 'boolean' ? r : planSandboxProgram(source, rootName, at);
+  }
+  async function sitesOfOffThread(script: DiscoveredScript, cand: CandidateDecoder, ast: () => ReturnType<typeof parseCode>, vs: ValidationScript): Promise<{ entry: CdpPosition | undefined; sites: ReturnType<typeof collectDecoderCallSites> }> {
+    const ck = script.scriptId + ':' + (script.source as string).length + ':' + cand.location.start;
+    const hit = siteCache.get(ck);
+    if (hit) return hit;
+    const r = await offThread<{ entry?: CdpPosition; sites: ReturnType<typeof collectDecoderCallSites> }>({ op: 'call-sites', script: vs, ownerStart: cand.location.start });
+    if (r && Array.isArray(r.sites)) {
+      // 等 Worker 的时候断点流程可能已经算过并存下了：用已有的
+      const cached = siteCache.get(ck) ?? { entry: r.entry, sites: r.sites };
+      siteCache.set(ck, cached);
+      return cached;
+    }
+    return sitesOf(script, cand, ast(), vs);
+  }
+
   // 调用点来自静态发现的候选解码函数：只列字面量参数的直接调用，按离暂停行的距离排序。最终是否可用由 planManualCapture 再检查一遍
   /** 每次重新列调用点加一：让出主线程之后发现又开始了新的一轮（例如新的暂停），这一轮就停下 */
   let callSiteSeq = 0;
@@ -868,7 +930,11 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       const lineStarts = lineStartsOf(script.source);
       const at = (lineStarts[fl0.lineNumber - (script.startLine ?? 0)] ?? 0) + (fl0.lineNumber === (script.startLine ?? 0) ? fl0.columnNumber - (script.startColumn ?? 0) : fl0.columnNumber);
       const pk = script.scriptId + ':' + (script.source.length) + ':' + rootName + ':' + at;
-      if (!sandboxPlans.has(pk)) sandboxPlans.set(pk, planSandboxProgram(script.source, rootName, at));
+      // 没有断点（不下断点解码）时在 Worker 里算，不卡界面；断点命中时直接算
+      if (!sandboxPlans.has(pk)) {
+        const planNow = typeof (frame as GlobalFrame).contextId === 'number' ? await planSandboxOffThread(script.source, rootName, at) : planSandboxProgram(script.source, rootName, at);
+        if (!sandboxPlans.has(pk)) sandboxPlans.set(pk, planNow);
+      }
       const planned = sandboxPlans.get(pk)!;
       let resolved: SandboxProgramOk | SandboxReject = planned;
       // 2026-12-02 政采云湖南站：整套切出因为引用了页面环境被拒时，只切解码函数，字符串数组和外层变量用页面此刻的值（只能靠运行时值核对信任）
@@ -1786,8 +1852,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const cands = res.candidates.filter((c) => !!c.name && (c.confidence === 'high' || (min === 'medium' && c.confidence === 'medium')));
     if (cands.length === 0) return;
     const vs: ValidationScript = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
-    let ast: ReturnType<typeof parseCode>;
-    try { ast = astOf(script); } catch { return; }
+    // 解析结果用到时再取（规划在 Worker 里算时主线程不用先解析一遍）
+    const getAst = (): ReturnType<typeof parseCode> => astOf(script);
     const frame: GlobalFrame = { index: -1, pauseId: -1, callFrameId: '', functionName: '', scriptId, scriptUrl: script.url, location: { lineNumber: 0, columnNumber: 0 }, scopeTypes: [], contextId: script.executionContextId };
     const waiting: CallSiteChoice[] = [];
     const notTop: string[] = [];
@@ -1797,10 +1863,20 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       if (paused) return;
       // 只处理顶层的解码函数：能切出顶层的沙箱程序（字符串数组、旋转代码也在顶层），全局读得到
       const pk0 = 'top|' + key + ':' + cand.name;
-      if (!sandboxPlans.has(pk0)) sandboxPlans.set(pk0, planSandboxProgram(script.source, cand.name as string));
+      if (!sandboxPlans.has(pk0)) {
+        const planNow = await planSandboxOffThread(script.source, cand.name as string);
+        if (paused) return;
+        if (!sandboxPlans.has(pk0)) sandboxPlans.set(pk0, planNow);
+      }
       const top = sandboxPlans.get(pk0)!;
-      if (!top.ok) { notTop.push(cand.name as string); continue; }
-      const cached = sitesOf(script, cand, ast, vs);
+      if (!top.ok) {
+        if (top.code === 'parse-failed') return; // 脚本解析不了：和原来一样不做
+        notTop.push(cand.name as string);
+        continue;
+      }
+      let cached: Awaited<ReturnType<typeof sitesOfOffThread>>;
+      try { cached = await sitesOfOffThread(script, cand, getAst, vs); } catch { return; }
+      if (paused) return;
       if (!cached.entry) continue;
       const setup = (start: number): boolean => top.statements.some((st) => start >= st.start && start < st.end);
       for (const cs of cached.sites) {
@@ -1839,7 +1915,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const lines = ['没有断点：解码函数在脚本顶层，在页面里只读核对（不暂停页面，求值同样禁止副作用）。', ...(okSamples ? ['页面里直接求出 ' + okSamples + ' 个值作为核对样本' + (blockedRoots.size ? '（' + [...blockedRoots].join('、') + ' 调用时会写缓存，页面拒绝求值）' : '')] : blockedRoots.size ? ['在页面里直接求值被拒绝（' + [...blockedRoots].join('、') + ' 调用时会写缓存），改用字符串数组核对'] : []), ...sb.lines];
     if (notTop.length) lines.push('解码函数 ' + notTop.join('、') + ' 不在脚本顶层：要在 Sources 里下断点才能解码它的调用');
     // 页面全局变量（Gas = "headers"……）：在脚本的执行上下文里只读地读出值，和解码值一起应用
-    await readPageGlobals(frame, script, ast, []).catch(() => undefined);
+    let ast: ReturnType<typeof parseCode> | null = null;
+    try { ast = getAst(); } catch { ast = null; }
+    if (ast) await readPageGlobals(frame, script, ast, []).catch(() => undefined);
     if (paused) return;
     // 3. 应用到右栏
     let applied = '';

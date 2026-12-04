@@ -380,11 +380,18 @@ chrome.debugger.onDetach.addListener((source, reason) => {
     event: { kind: "status-changed", status: "disconnected", error: reason }
   });
 });
+const attaching = /* @__PURE__ */ new Set();
 async function attach(tabId) {
   if (attachedTabs.has(tabId)) {
     log(tabId, "info", "已连接");
+    emit(tabId, { type: "debugger-event", event: { kind: "status-changed", status: "connected" } });
     return;
   }
+  if (attaching.has(tabId)) {
+    emit(tabId, { type: "debugger-event", event: { kind: "status-changed", status: "connecting" } });
+    return;
+  }
+  attaching.add(tabId);
   tabStatus.set(tabId, "connecting");
   emit(tabId, { type: "debugger-event", event: { kind: "status-changed", status: "connecting" } });
   try {
@@ -417,6 +424,8 @@ async function attach(tabId) {
     });
     log(tabId, "error", message);
     throw err;
+  } finally {
+    attaching.delete(tabId);
   }
 }
 async function detach(tabId) {
