@@ -23,7 +23,7 @@ import { standardVectorMatch } from '../../core/crypto-detect.js';
 import { outsideRefFor } from '../../core/response-decode.js';
 import type { CryptoVectorResult } from '../../core/restored-view.js';
 import type { DecoderCapture, RuntimeValue } from '../debugger/capture-types.js';
-import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo } from '../debugger/manual-capture.js';
+import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo, ClosureTarget, ClosureEvalRequest, ClosureEvalResult } from '../debugger/manual-capture.js';
 import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js';
 import { freeGlobalReads, globalValuesExpression, parseGlobalValues, type GlobalValue } from '../../core/page-globals.js';
 
@@ -86,6 +86,9 @@ export interface ManualPanelContext {
   prioritizeAnalysis?(scriptId: string): boolean;
 }
 
+/** closureEval 要找的函数：在原文里的范围，函数对象的 length 与可能的 name（decrypt-sites.ts 的 fnIdentity） */
+export interface ClosureFn { key: string; start: number; end: number; arity: number; names: string[]; deep?: boolean }
+
 export interface ManualPanel {
   handleResponse(msg: any): void;
   onPaused(info: DebuggerPausedInfo): void;
@@ -122,6 +125,11 @@ export interface ManualPanel {
    * 这次没法调用的（闭包里的函数又没有暂停）reason 为 'pending'，面板下次再试
    */
   checkHashVectors(target: { url: string; source: string; scriptId?: string }, items: HashVectorItem[]): Promise<CryptoVectorResult[]>;
+  /**
+   * 2026-12-05 按定义位置找到页面里活着的函数（含闭包里的），在它的闭包里只读求值，不需要暂停（后台的 closureEval）。
+   * fns 的 start / end 是函数在 target.source 里的范围。没有连接调试器、这个脚本不在页面里时返回 null
+   */
+  closureEval(target: { url: string; source: string; scriptId?: string }, fns: ClosureFn[], evals: ClosureEvalRequest[]): Promise<ClosureEvalResult | null>;
   /** 2026-12-03 路线第 8 项：一个请求的返回内容（Network.getResponseBody）；取不到时给原因 */
   responseBody(requestId: string, url: string): Promise<{ body: string; base64Encoded: boolean; truncated: boolean; via?: string } | { error: string }>;
   /**
@@ -204,6 +212,7 @@ function noopPanel(): ManualPanel {
     fullObject: async () => null,
     exportProbe: async () => null,
     checkHashVectors: async () => [],
+    closureEval: async () => null,
     responseBody: async () => ({ error: '没有连接调试器' }),
     tryDecrypt: async () => [],
   };
@@ -1564,7 +1573,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
 
   // ── 左栏选中表达式求值（2026-12-01） ──
   const lineStartsCache = new Map<string, number[]>();
-  function offsetIn(key: string, source: string, pos: CdpPosition): number {
+  function cachedLineStarts(key: string, source: string): number[] {
     let starts = lineStartsCache.get(key);
     if (!starts) {
       starts = [0];
@@ -1572,6 +1581,10 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       if (lineStartsCache.size > 8) lineStartsCache.clear();
       lineStartsCache.set(key, starts);
     }
+    return starts;
+  }
+  function offsetIn(key: string, source: string, pos: CdpPosition): number {
+    const starts = cachedLineStarts(key, source);
     const ls = starts[pos.lineNumber];
     return ls === undefined ? -1 : ls + pos.columnNumber;
   }
@@ -1643,6 +1656,28 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       out.push(res ?? { label: it.label, ref, reason: paused ? '暂停的各帧里都取不到这个函数' : '全局取不到这个函数：它在闭包里，在这个脚本里下断点、停下后再试' });
     }
     return out;
+  }
+
+  async function closureEval(target: { url: string; source: string; scriptId?: string }, fns: ClosureFn[], evals: ClosureEvalRequest[]): Promise<ClosureEvalResult | null> {
+    const ds = target.scriptId ? ctx.getScript(target.scriptId) : undefined;
+    if (!ds || typeof ds.executionContextId !== 'number' || typeof ds.source !== 'string' || ds.url !== target.url || ds.source !== target.source || fns.length === 0) return null;
+    const starts = cachedLineStarts(ds.scriptId + ':' + ds.source.length, ds.source);
+    // 原文偏移 → CDP 的行列（内联脚本相对整个文档）
+    const pos = (o: number): { line: number; col: number } => {
+      let lo = 0, hi = starts.length - 1;
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= o) lo = mid; else hi = mid - 1; }
+      return { line: lo + (ds.startLine ?? 0), col: o - starts[lo] + (lo === 0 ? ds.startColumn ?? 0 : 0) };
+    };
+    const targets: ClosureTarget[] = fns.map((f) => {
+      // 类的静态方法：toString 的结果不带 static
+      const lead = /^statics+/.exec(target.source.slice(f.start, f.end))?.[0].length ?? 0;
+      const s = pos(f.start), e = pos(f.end);
+      return { key: f.key, source: target.source.slice(f.start + lead, f.end), arity: f.arity, names: f.names, ...(f.deep ? { deep: true } : {}), scriptId: ds.scriptId, startLine: s.line, startColumn: s.col, endLine: e.line, endColumn: e.col };
+    });
+    try {
+      const r = await request({ type: 'manual-capture-closure-eval', contextId: ds.executionContextId, targets, evals }, 'manual-capture-closure-eval-response');
+      return (r && r.data) || null;
+    } catch { return null; }
   }
 
   async function checkHashVectors(target: { url: string; source: string; scriptId?: string }, items: HashVectorItem[]): Promise<CryptoVectorResult[]> {
@@ -2010,6 +2045,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     exportProbe,
     checkHashVectors,
     tryDecrypt,
+    closureEval,
     responseBody: async (requestId: string, url: string) => {
       const r = await request({ type: 'network-response-body', requestId }, 'network-response-body-response');
       const d = r && r.data;

@@ -353,6 +353,14 @@ async function handlePanelCommand(
         break;
       }
 
+      // 2026-12-05 按定义位置找到页面里活着的函数（含闭包里的），在它的闭包里只读求值
+      case 'manual-capture-closure-eval': {
+        const mc = getOrCreateManualCapture(msg.tabId);
+        const data = await mc.closureEval(msg.contextId, msg.targets, msg.evals);
+        port.postMessage({ type: 'manual-capture-closure-eval-response', ok: true, data });
+        break;
+      }
+
       // 2026-12-03 路线第 8 项：一个请求的返回内容（页面已经收到的；浏览器只留最近的一部分，太早的可能取不到）。超过 2 MB 截断
       case 'network-response-body': {
         let data: { success: boolean; body?: string; base64Encoded?: boolean; truncated?: boolean; error?: string };
