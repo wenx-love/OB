@@ -2936,8 +2936,11 @@ function waitPanelVisible(): void {
     pauseLog('visible-wait tick: pending=' + pendingPauseScroll.size + ' Lh=' + codeOriginal.clientHeight);
     if (pendingPauseScroll.size === 0) return;
     let still = false;
+    // 整个面板都看不见才接着等。另一栏看得见时，这一栏是被布局收起来的（单栏切到了另一栏、源码布局没有原始代码栏）：
+    // 它显示出来时尺寸监听器会滚，不用每一帧都来看
+    const panelHidden = codeOriginal.clientHeight === 0 && codeRecovered.clientHeight === 0;
     for (const pre of [...pendingPauseScroll]) {
-      if (pre.clientHeight > 0) { pauseLog(paneName(pre) + ' visible again → scroll'); scrollToPauseRow(pre); } else still = true;
+      if (pre.clientHeight > 0) { pauseLog(paneName(pre) + ' visible again → scroll'); scrollToPauseRow(pre); } else if (panelHidden) still = true;
     }
     if (still) visibleWait = requestAnimationFrame(tick);
   };
@@ -3333,6 +3336,16 @@ function renderSearchCount(state: SearchState): void {
     : `${state.current + 1}/${state.matches.length}`;
 }
 
+/** 只显示一栏的布局（单栏、源码）：另一栏看不见，不用把它对过去 */
+function onePaneLayout(): boolean {
+  const l = document.getElementById('code-panels')?.dataset.layout;
+  return l === 'tabs' || l === 'source';
+}
+/** 源码布局（设置 → 编辑器布局 → 源码）：只有还原后代码这一栏，原始混淆代码那一栏不显示 */
+function sourceLayout(): boolean {
+  return document.getElementById('code-panels')?.dataset.layout === 'source';
+}
+
 /** 立即跳到匹配处（不用平滑滚动：跨几万行的平滑动画很慢，也容易被同步滚动打断） */
 function revealMatch(mark: HTMLElement): void {
   const pre = mark.closest('pre') as HTMLPreElement | null;
@@ -3340,7 +3353,7 @@ function revealMatch(mark: HTMLElement): void {
   if (pre && row) revealLine(pre, Number(row.dataset.ln));
   mark.scrollIntoView({ block: 'center', inline: 'center', behavior: 'auto' });
   // 2026-11-29 用户改进 5：开着同步时，另一栏跳到同一段代码（还原后的对应位置），与匹配行放在同样的高度
-  if (pre && row && syncOn() && document.getElementById('code-panels')?.dataset.layout !== 'tabs') {
+  if (pre && row && syncOn() && !onePaneLayout()) {
     const other = pre === codeOriginal ? codeRecovered : codeOriginal;
     const pr = pre.getBoundingClientRect();
     alignPaneTo(other, rowOrigin(pre, Number(row.dataset.ln)), row.getBoundingClientRect().top - pr.top);
@@ -3406,7 +3419,7 @@ function searchAnchor(pre: HTMLPreElement): { origin: number; dy: number } | nul
 
 /** 搜索结果在屏幕上时把另一栏对到它（打开同步时调用）；返回是否对上 */
 function alignToSearch(): boolean {
-  if (document.getElementById('code-panels')?.dataset.layout === 'tabs') return false;
+  if (onePaneLayout()) return false;
   for (const pre of [codeOriginal, codeRecovered]) {
     const a = searchAnchor(pre);
     if (a) return alignPaneTo(pre === codeOriginal ? codeRecovered : codeOriginal, a.origin, a.dy);
@@ -3549,7 +3562,9 @@ codeOriginal.addEventListener('focus', () => { lastPane = 'original'; });
 codeRecovered.addEventListener('focus', () => { lastPane = 'recovered'; });
 function openSearch(): void {
   const recoveredVisible = codeRecovered.textContent && codeRecovered.textContent !== '点击 "还原" 按钮处理该脚本';
-  const id = lastPane ?? (recoveredVisible ? 'recovered' : 'original');
+  let id = lastPane ?? (recoveredVisible ? 'recovered' : 'original');
+  // 那一栏看不见（单栏切到了另一栏、源码布局没有原始代码栏）：在看得见的那一栏里搜
+  if (searchStates[id].pre.clientHeight === 0 && searchStates[id === 'recovered' ? 'original' : 'recovered'].pre.clientHeight > 0) id = id === 'recovered' ? 'original' : 'recovered';
   const other = id === 'recovered' ? 'original' : 'recovered';
   closeSearchBox(other, false);
   const target = searchStates[id];
@@ -3742,7 +3757,8 @@ function handleContextMenu(e: MouseEvent): void {
   hideSelTip();
   // 2026-12-01 用户：左栏多一项「定位到还原后代码」，右栏多一项「定位到原始代码」
   ctxToRecovered.hidden = pre !== codeOriginal;
-  ctxToOriginal.hidden = pre !== codeRecovered;
+  // 源码布局没有原始代码那一栏，不给这一项
+  ctxToOriginal.hidden = pre !== codeRecovered || sourceLayout();
   // 2026-12-02 路线第 4 项：右栏导出选中位置所在的函数
   ctxExport.hidden = pre !== codeRecovered;
   ctxToRecovered.classList.toggle('disabled', !(activeScript && typeof activeScript.recovered === 'string'));

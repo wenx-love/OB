@@ -204,6 +204,9 @@ body.req-resizing { cursor: col-resize; user-select: none; }
 .code-panels[data-layout='tabs'] #resize-panels { display: none; }
 .code-panels[data-layout='tabs'][data-active='original'] #panel-recovered { display: none; }
 .code-panels[data-layout='tabs'][data-active='recovered'] #panel-original { display: none; }
+/* 源码布局（2026-12-04 用户：跟单栏差不多，没有原始混淆代码这一栏）：只显示还原后代码，上面没有切换两栏的标签 */
+.code-panels[data-layout='source'] #resize-panels,
+.code-panels[data-layout='source'] #panel-original { display: none; }
 
 .code-header { height: 30px; padding: 0 10px; flex-wrap: nowrap; gap: 8px; flex-shrink: 0; min-width: 0; overflow: hidden; }
 .code-header h4 { font-size: 11px; white-space: nowrap; flex-shrink: 0; }

@@ -1228,10 +1228,10 @@ const NARROW_EDITORS = 560;
 const MIN_COL_H = 440;
 const DOCK_MIN_W = 280;
 const EDITORS_MIN_W = 240;
-const MODES = ["auto", "row", "col", "tabs"];
+const MODES = ["auto", "row", "col", "tabs", "source"];
 const DOCK_PANES = ["runtime", "decoder", "report", "manual", "requests", "vm", "wasm"];
-const MODE_LABEL = { auto: "自动", row: "左右", col: "上下", tabs: "单栏" };
-const LAYOUT_LABEL = { row: "左右", col: "上下", tabs: "单栏" };
+const MODE_LABEL = { auto: "自动", row: "左右", col: "上下", tabs: "单栏", source: "源码" };
+const LAYOUT_LABEL = { row: "左右", col: "上下", tabs: "单栏", source: "源码" };
 function loadPrefs() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -1337,8 +1337,10 @@ function init() {
     const h = editors.clientHeight + (tabsBar.hidden ? 0 : tabsBar.offsetHeight);
     return h >= MIN_COL_H ? "col" : "tabs";
   };
+  const onePane = () => codePanels.dataset.layout === "tabs" || codePanels.dataset.layout === "source";
   const renderEditors = () => {
     const layout = resolveLayout();
+    if (layout === "source") activeEditor = "recovered";
     if (codePanels.dataset.layout !== layout) {
       codePanels.dataset.layout = layout;
       panelOriginal2.style.flex = "";
@@ -1424,7 +1426,7 @@ function init() {
           if (Math.abs(src.scrollTop - expected2) <= 2) return;
         }
         wantTop.delete(src);
-        if (!prefs.sync || codePanels.dataset.layout === "tabs" || codePanels.dataset.syncHold === "1") return;
+        if (!prefs.sync || onePane() || codePanels.dataset.syncHold === "1") return;
         const delta = src.scrollTop - prev;
         if (delta === 0) return;
         const max = Math.max(0, dst.scrollHeight - dst.clientHeight);
@@ -1445,7 +1447,7 @@ function init() {
   let wheelLast = 0;
   const wheelStep = (now) => {
     wheelRaf = 0;
-    if (!prefs.sync || codePanels.dataset.layout === "tabs") {
+    if (!prefs.sync || onePane()) {
       wheelPending = 0;
       return;
     }
@@ -1472,7 +1474,7 @@ function init() {
   };
   const panes = [codeOriginal2, codeRecovered2];
   const onWheel = (e) => {
-    if (!prefs.sync || e.ctrlKey || codePanels.dataset.layout === "tabs" || codePanels.dataset.syncHold === "1") return;
+    if (!prefs.sync || e.ctrlKey || onePane() || codePanels.dataset.syncHold === "1") return;
     if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
     const t = e.target;
     if (!t || !panes.some((p) => p.contains(t))) return;
@@ -11048,11 +11050,12 @@ function waitPanelVisible() {
     pauseLog("visible-wait tick: pending=" + pendingPauseScroll.size + " Lh=" + codeOriginal.clientHeight);
     if (pendingPauseScroll.size === 0) return;
     let still = false;
+    const panelHidden = codeOriginal.clientHeight === 0 && codeRecovered.clientHeight === 0;
     for (const pre of [...pendingPauseScroll]) {
       if (pre.clientHeight > 0) {
         pauseLog(paneName(pre) + " visible again → scroll");
         scrollToPauseRow(pre);
-      } else still = true;
+      } else if (panelHidden) still = true;
     }
     if (still) visibleWait = requestAnimationFrame(tick);
   };
@@ -11405,12 +11408,19 @@ function doSearch(id, reveal = true) {
 function renderSearchCount(state) {
   state.countEl.textContent = state.total > state.matches.length ? `${state.current + 1}/${state.matches.length}+（共 ${state.total}）` : `${state.current + 1}/${state.matches.length}`;
 }
+function onePaneLayout() {
+  const l = document.getElementById("code-panels")?.dataset.layout;
+  return l === "tabs" || l === "source";
+}
+function sourceLayout() {
+  return document.getElementById("code-panels")?.dataset.layout === "source";
+}
 function revealMatch(mark) {
   const pre = mark.closest("pre");
   const row = mark.closest("tr.code-row");
   if (pre && row) revealLine(pre, Number(row.dataset.ln));
   mark.scrollIntoView({ block: "center", inline: "center", behavior: "auto" });
-  if (pre && row && syncOn() && document.getElementById("code-panels")?.dataset.layout !== "tabs") {
+  if (pre && row && syncOn() && !onePaneLayout()) {
     const other = pre === codeOriginal ? codeRecovered : codeOriginal;
     const pr = pre.getBoundingClientRect();
     alignPaneTo(other, rowOrigin(pre, Number(row.dataset.ln)), row.getBoundingClientRect().top - pr.top);
@@ -11464,7 +11474,7 @@ function searchAnchor(pre) {
   return null;
 }
 function alignToSearch() {
-  if (document.getElementById("code-panels")?.dataset.layout === "tabs") return false;
+  if (onePaneLayout()) return false;
   for (const pre of [codeOriginal, codeRecovered]) {
     const a = searchAnchor(pre);
     if (a) return alignPaneTo(pre === codeOriginal ? codeRecovered : codeOriginal, a.origin, a.dy);
@@ -11594,7 +11604,8 @@ codeRecovered.addEventListener("focus", () => {
 });
 function openSearch() {
   const recoveredVisible = codeRecovered.textContent && codeRecovered.textContent !== '点击 "还原" 按钮处理该脚本';
-  const id = lastPane ?? (recoveredVisible ? "recovered" : "original");
+  let id = lastPane ?? (recoveredVisible ? "recovered" : "original");
+  if (searchStates[id].pre.clientHeight === 0 && searchStates[id === "recovered" ? "original" : "recovered"].pre.clientHeight > 0) id = id === "recovered" ? "original" : "recovered";
   const other = id === "recovered" ? "original" : "recovered";
   closeSearchBox(other, false);
   const target = searchStates[id];
@@ -11748,7 +11759,7 @@ function handleContextMenu(e) {
   ctxPane = pre;
   hideSelTip();
   ctxToRecovered.hidden = pre !== codeOriginal;
-  ctxToOriginal.hidden = pre !== codeRecovered;
+  ctxToOriginal.hidden = pre !== codeRecovered || sourceLayout();
   ctxExport.hidden = pre !== codeRecovered;
   ctxToRecovered.classList.toggle("disabled", !(activeScript && typeof activeScript.recovered === "string"));
   showContextMenuAt(e);

@@ -3,13 +3,17 @@ import { startDrag } from './drag-shield.js';
 /**
  * OB-Recover 面板布局控制
  *
- * 只负责布局：文件栏折叠、编辑器左右/上下/单栏切换、同步滚动、底部抽屉、转换报告过滤、响应式。
+ * 只负责布局：文件栏折叠、编辑器左右/上下/单栏/源码切换、同步滚动、底部抽屉、转换报告过滤、响应式。
  * 不包含业务逻辑；与 panel.ts 仅通过 DOM id / class 解耦，状态同步用 MutationObserver。
  * 布局状态以 data-* 属性写在 DOM 上，具体样式见 panel-layout.css。
  */
 
-type LayoutMode = 'auto' | 'row' | 'col' | 'tabs';
-type ResolvedLayout = 'row' | 'col' | 'tabs';
+/**
+ * source（2026-12-04 用户：「编辑器布局加一个源码，跟单栏差不多，不同的是没有原始混淆代码这一栏」）：只显示还原后代码，
+ * 上面没有切换两栏的标签。只能在设置里选，自动模式不会选到它
+ */
+type LayoutMode = 'auto' | 'row' | 'col' | 'tabs' | 'source';
+type ResolvedLayout = 'row' | 'col' | 'tabs' | 'source';
 type SidebarPref = 'auto' | 'open' | 'closed';
 type DockPane = 'runtime' | 'decoder' | 'report' | 'manual' | 'requests' | 'vm' | 'wasm';
 /** 2026-12-04 用户：「加一个能停靠在右侧的按钮」。分析面板停在代码区下面（bottom）或右边（right） */
@@ -55,10 +59,10 @@ const MIN_COL_H = 440; // 自动模式下，上下布局至少需要的编辑区
 const DOCK_MIN_W = 280; // 面板停在右边时的最小宽度
 const EDITORS_MIN_W = 240; // 面板停在右边时，代码区至少留这么宽
 
-const MODES: LayoutMode[] = ['auto', 'row', 'col', 'tabs'];
+const MODES: LayoutMode[] = ['auto', 'row', 'col', 'tabs', 'source'];
 const DOCK_PANES: DockPane[] = ['runtime', 'decoder', 'report', 'manual', 'requests', 'vm', 'wasm'];
-const MODE_LABEL: Record<LayoutMode, string> = { auto: '自动', row: '左右', col: '上下', tabs: '单栏' };
-const LAYOUT_LABEL: Record<ResolvedLayout, string> = { row: '左右', col: '上下', tabs: '单栏' };
+const MODE_LABEL: Record<LayoutMode, string> = { auto: '自动', row: '左右', col: '上下', tabs: '单栏', source: '源码' };
+const LAYOUT_LABEL: Record<ResolvedLayout, string> = { row: '左右', col: '上下', tabs: '单栏', source: '源码' };
 
 function loadPrefs(): LayoutPrefs {
   try {
@@ -181,8 +185,13 @@ function init(): void {
     return h >= MIN_COL_H ? 'col' : 'tabs';
   };
 
+  /** 只显示一栏（单栏、源码）：另一栏看不见，两栏之间不同步滚动 */
+  const onePane = (): boolean => codePanels.dataset.layout === 'tabs' || codePanels.dataset.layout === 'source';
+
   const renderEditors = (): void => {
     const layout = resolveLayout();
+    // 源码布局只有还原后代码这一栏；之后换到单栏时也接着显示它
+    if (layout === 'source') activeEditor = 'recovered';
     if (codePanels.dataset.layout !== layout) {
       codePanels.dataset.layout = layout;
       // 清掉拖拽分隔条留下的内联 flex，避免左右布局的像素值污染上下布局
@@ -291,7 +300,7 @@ function init(): void {
         // 本栏是自己动的（滚轮、拖滚动条、搜索或断点跳转）：之后再被同步写入时，从它的实际位置开始累加
         wantTop.delete(src);
         // syncHold：面板正在把两栏分别跳到各自的目标行（例如断点位置），这时不互相带动
-        if (!prefs.sync || codePanels.dataset.layout === 'tabs' || codePanels.dataset.syncHold === '1') return;
+        if (!prefs.sync || onePane() || codePanels.dataset.syncHold === '1') return;
         const delta = src.scrollTop - prev;
         if (delta === 0) return;
         const max = Math.max(0, dst.scrollHeight - dst.clientHeight);
@@ -318,7 +327,7 @@ function init(): void {
   let wheelLast = 0;
   const wheelStep = (now: number): void => {
     wheelRaf = 0;
-    if (!prefs.sync || codePanels.dataset.layout === 'tabs') { wheelPending = 0; return; }
+    if (!prefs.sync || onePane()) { wheelPending = 0; return; }
     // 指数缓动：约 120ms 走完一次滚轮的距离（与浏览器原生平滑滚动的手感接近），按帧间隔换算，掉帧时不会变慢
     const dt = Math.min(64, wheelLast ? now - wheelLast : 16.7);
     wheelLast = now;
@@ -348,7 +357,7 @@ function init(): void {
   // 滚动刚停时的第一次点击也会落空。行号格子不再吸附之后命中测试已经不贵，这个开关去掉了。
   const panes = [codeOriginal, codeRecovered];
   const onWheel = (e: WheelEvent): void => {
-    if (!prefs.sync || e.ctrlKey || codePanels.dataset.layout === 'tabs' || codePanels.dataset.syncHold === '1') return;
+    if (!prefs.sync || e.ctrlKey || onePane() || codePanels.dataset.syncHold === '1') return;
     // 横向滚动（Shift+滚轮、触控板横扫）交给浏览器：两栏只同步纵向位置
     if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
     // 只接管落在代码区上的滚轮
