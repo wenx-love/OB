@@ -6,11 +6,13 @@
  *
  * 这里只做静态的部分：在（还原后的）代码里找所有写这个字段的位置，再按请求发出时的调用栈排出先后：
  *   - 写入所在的函数就在调用栈上、写在调用位置之前：这次一定执行过，离发请求越近（帧号越小、同一帧里越靠后）越晚；
- *   - 所在函数不在调用栈上，但调用栈上的函数在发请求之前调用过它：发请求时它已经执行完返回了。调用的名字对到了它的声明
- *     （同一脚本里的局部函数；或 webpack 模块的导出名：别的文件里 (0, s.xZ)(…)，s = require(88077)，88077 把 k 导出成 xZ），
- *     而且那次调用不在没走到的分支里，就是确定的；只按名字对上的是静态推断；
+ *   - 所在函数不在调用栈上，但调用栈上的函数在发请求之前调用过它（直接调用，或隔几层）：发请求时它已经执行完返回了。
+ *     每一层调用的名字都对到了声明（同一脚本里的声明、webpack 的模块号 + 导出名、import / export、this.方法……），
+ *     而且都不在没走到的分支里，就是确定的；有一层只按名字对上的是静态推断；
+ *   - 它写进去的对象被调用栈上的函数在发请求之前用到了（页面加载时算好存着的、几个函数共用的）；
  *   - 所在函数是传给别的函数的回调（请求拦截器、beforeSend 等）：发请求前执行完就返回了，调用栈上看不到，按回调列出；
  *   - 都不是：这次的调用栈上看不到它（可能是之前调用过、已经返回的函数，也可能是别的请求用的）。
+ * 不认某个网站、某种打包方式；规则见 relateAcrossScripts 上面的说明。
  * 找请求头时只留明确写进请求头的位置（有的话），同名的普通属性不算。
  */
 import * as t from '@babel/types';
@@ -85,10 +87,10 @@ function writesHeader(kind: WriterKind, p: NodePath): boolean {
   return false;
 }
 
-/** 从 p 往上到所在函数为止，经过的条件分支 */
-function conditionalArms(p: NodePath): { start: number; end: number }[] {
+/** 从 p 往上到所在函数为止，经过的条件分支。crossSelf：p 自己是函数（立即执行的函数）时，从它往上 */
+function conditionalArms(p: NodePath, crossSelf = false): { start: number; end: number }[] {
   const out: { start: number; end: number }[] = [];
-  for (let q: NodePath | null = p; q && q.parentPath && !q.isFunction(); q = q.parentPath) {
+  for (let q: NodePath | null = p; q && q.parentPath && ((crossSelf && q === p) || !q.isFunction()); q = q.parentPath) {
     const par = q.parentPath;
     const n = q.node;
     const arm = (par.isIfStatement() && (n === par.node.consequent || n === par.node.alternate))
@@ -123,6 +125,9 @@ function fnName(f: NodePath<t.Function>): string {
   return '';
 }
 
+/** 写入位置在语法树里的节点（找它写进了哪个对象时用；不放进结果里） */
+const writerPaths = new WeakMap<FieldWriter, NodePath>();
+
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
@@ -143,12 +148,14 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
     if (node.start == null || node.end == null || seen.has(node.start)) return;
     seen.add(node.start);
     const f = p.getFunctionParent() as NodePath<t.Function> | null;
-    out.push({
+    const w: FieldWriter = {
       kind, start: node.start, end: node.end, line: node.loc?.start.line ?? 0, text: lineText(node.start),
       fn: f && f.node.start != null && f.node.end != null ? { start: f.node.start, end: f.node.end, name: fnName(f) } : null,
       conds: conditionalArms(p),
       ...(ignoreCase && !cookie ? { toHeader: writesHeader(kind, p) } : {}),
-    });
+    };
+    writerPaths.set(w, p);
+    out.push(w);
   };
   // 2026-12-04 用户：「我只要加密的请求头、Cookie……」。Cookie 的写入：document.cookie = "s=" + …（字符串或模板里以 名字= 开头，
   // 或在 ; 之后），以及名字带 cookie 的函数（setCookie("s", …)、Cookies.set("s", …)）。只认这两种，别的同名键不算
@@ -221,60 +228,63 @@ export interface StackOffset {
 
 /**
  * last：调用栈上最后一次写入；on-stack：在调用栈上、一定执行过；branch：在调用栈上、但在这次不一定走过的分支里；
+ * called-before：所在函数发请求时已经返回，调用栈上的函数在发请求之前调用过它（直接调用，或隔几层）；
+ * used：它写进去的对象，被调用栈上的函数在发请求之前用到了（页面加载时算好存着的、几个函数共用的）；
  * callback：所在函数是传给别的函数的回调（请求拦截器、beforeSend、事件处理……），发请求前执行完就返回了，调用栈上看不到它
  */
-export type WriterRole = 'last' | 'on-stack' | 'branch' | 'called-before' | 'callback' | 'after-call' | 'elsewhere';
+export type WriterRole = 'last' | 'on-stack' | 'branch' | 'called-before' | 'used' | 'callback' | 'after-call' | 'elsewhere';
 
 export interface RelatedWriter extends FieldWriter {
   role: WriterRole;
-  /** 所在函数在调用栈上的帧号（called-before 时是调用它的那一帧） */
+  /** 所在函数在调用栈上的帧号（called-before、used 时是调用它 / 用到它的那一帧） */
   frame: number | null;
-  /** called-before：调用它的函数名；callback：接收这个回调的函数（如 axios.interceptors.request.use） */
+  /** called-before、used：调用栈上那个函数的名字；callback：接收这个回调的函数（如 axios.interceptors.request.use） */
   via?: string;
   /**
-   * called-before：调用的名字对到了这个函数的声明，那次调用也不在没走到的分支里——那一帧执行到发请求的位置之前一定调用过它。
-   * 没有这一项的是静态推断（只按名字对上，或那次调用在这次不一定走过的分支里）
+   * called-before：每一层调用的名字都对到了声明，也都不在没走到的分支里——那一帧执行到发请求的位置之前一定调用过它。
+   * 没有这一项的是静态推断（有一层只按名字对上，或在这次不一定走过的分支里，或是传给别的函数的回调）
    */
   certain?: boolean;
-  /** called-before：调用时用的名字和函数名不一样（导出名、别名）时给出 */
+  /** called-before：直接调用、调用时用的名字和函数名不一样（导出名、别名）时给出 */
   calledAs?: string;
-  /** called-before：调用在别的脚本里时，那个脚本（面板给的名字） */
+  /** called-before：调用栈上那个函数发出的调用在别的脚本里时，那个脚本（面板给的名字） */
   callScript?: string;
-  /** called-before：调用所在的行（从 1 开始；在 callScript 里，没有 callScript 时在本脚本里） */
+  /** called-before：调用栈上那个函数发出的调用所在的行（从 1 开始） */
   callLine?: number;
+  /** called-before：隔了几层时，中间经过的函数（从调用栈上的函数往这个函数数，不含两头） */
+  through?: string[];
+  /** called-before：这个函数是调用栈上的函数当场传给别的函数的回调（forEach、new Promise…）时，接收回调的函数 */
+  callbackOf?: string;
+  /** used：被用到的对象的名字 */
+  object?: string;
 }
 
-/** 调用栈上的函数在发请求之前发出的一次调用 */
-export interface CallBefore {
-  /** 发出调用的那一帧 */
-  frame: number;
-  /** 发出调用的函数的名字（没有时空） */
-  caller: string;
-  /** 被调用的名字：f(…) 的 f；x.f(…)、(0, x.f)(…)、Object(x.f)(…)、x.f.call(…) 的 f */
-  name: string;
-  /** 经成员调用（x.f(…)）；false 是直接写名字（f(…)） */
-  member: boolean;
-  /** f(…) 直接写名字、这个名字在调用所在的脚本里有声明：那是那个脚本自己的函数，别的脚本里的函数不会是它 */
-  local: boolean;
-  /** x.f(…) 的 x 是 webpack 的 require(模块号) 取来的模块时，这个模块号 */
-  module: string | null;
-  /** 调用所在的行（从 1 开始） */
-  line: number;
-  /** 调用所在的条件分支都包含这一帧的位置：那一帧执行到发请求的位置之前它一定执行过 */
-  certain: boolean;
-  /** 调用所在的脚本（面板填；给别的脚本里的写入位置看） */
-  script?: string;
+/** 字段溯源要看的一个脚本 */
+export interface ProvScript {
+  /** 显示用的名字（面板给） */
+  label: string;
+  /** 脚本地址：对 import … from "./x.js" 用；没有时不按文件对 */
+  url?: string;
+  ast: File;
+  /** 这个脚本在这次请求调用栈上的帧；不在调用栈上的脚本给空数组 */
+  stack: StackOffset[];
+  writers: FieldWriter[];
 }
 
-const ROLE_ORDER: Record<WriterRole, number> = { last: 0, 'on-stack': 1, branch: 2, 'called-before': 3, callback: 4, 'after-call': 5, elsewhere: 6 };
+/** 调用栈上的函数调用了、但定义不在给出的脚本里的目标：面板据此把那个脚本找来再看一遍 */
+export type WantedTarget = { kind: 'webpack'; module: string } | { kind: 'import'; source: string };
+
+const ROLE_ORDER: Record<WriterRole, number> = { last: 0, 'on-stack': 1, branch: 2, 'called-before': 3, used: 4, callback: 5, 'after-call': 6, elsewhere: 7 };
 
 /** 被调用的函数写成文字（成员链最多 4 段；算出来的键写成 [名字]） */
 function calleeText(n: t.Node): string {
   const parts: string[] = [];
   let x: any = n;
-  for (let i = 0; x && i < 4; i++) {
+  for (let i = 0; x && i < 6; i++) {
     if (t.isIdentifier(x)) { parts.unshift(x.name); x = null; break; }
     if (t.isThisExpression(x)) { parts.unshift('this'); x = null; break; }
+    // Object.keys(p).forEach：调用的结果上再取成员
+    if (t.isCallExpression(x) && parts.length) { parts.unshift('(…)'); x = x.callee; continue; }
     if (t.isMemberExpression(x) || t.isOptionalMemberExpression(x)) {
       const k = keyOf(x.property, x.computed);
       parts.unshift(k !== null ? (/^[A-Za-z_$][\w$]*$/.test(k) ? '.' + k : '[' + JSON.stringify(k) + ']') : '[' + (t.isIdentifier(x.property) ? x.property.name : '…') + ']');
@@ -288,7 +298,26 @@ function calleeText(n: t.Node): string {
   return parts.join('').replace(/^\./, '');
 }
 
+// ───────────────────────── 调用栈之外的写入：怎么对到这次请求 ─────────────────────────
+//
+// 2026-12-04 用户（mytokencap 的 code）：「老师已经分析出来就是这里加密的，为什么写发请求时不在调用栈上」，接着：
+// 「我要的是针对所有网站，不单单这个网站通过就行了」。写字段的函数多半在发请求之前就返回了（组装参数、签名的辅助函数），
+// 调用栈上看不到它。这里不认某个网站、某种打包方式，只按代码里看得出的关系对：
+//   1. 同一次执行：立即执行的函数（(function () { … })()）算在外层函数里；
+//   2. 调用：调用栈上的函数在发请求之前调用了谁，被调用的又调用了谁（最多 3 层）。被调用的名字怎么对到函数：
+//      同一脚本里的声明；webpack 的 require(模块号) + 导出名（含转手再导出）；import / export；this.方法；
+//      对象字面量、new 出来的对象的方法；都对不上时按名字（太短、重名太多的不算，只当静态推断）；
+//      异步函数编译出来的几层包装（return n.apply(this, arguments)、return __generator(this, function () { … })）当作同一个函数；
+//      传给 forEach / map / new Promise 这类当场执行的回调也算；
+//   3. 用到：它写的对象（h = { code: … }）被调用栈上的函数在发请求之前用到了；
+//   4. 回调：所在函数是传给别的函数的回调（请求拦截器）；
+//   5. 都不是：未确认。
+// Skill：references/multi-writer-field-playbook.md（每一类写入都要对到发请求时的调用栈）、transport-wrapper-playbook.md
+// （先看包装层：$.ajaxSetup、拦截器、fetch 包装，它们在发出前改写）。
+
 interface FnInfo { start: number; end: number; name: string; path: NodePath<t.Function> }
+type Range = { start: number; end: number };
+
 /** 一份语法树里的所有函数（同一份语法树只走一遍） */
 const fnIndex = new WeakMap<object, FnInfo[]>();
 function functionsOf(ast: File): FnInfo[] {
@@ -307,232 +336,865 @@ function innermostFn(fns: FnInfo[], o: number): FnInfo | null {
   return best;
 }
 
-/** x 是不是 webpack 的 require(模块号) 取来的模块：var x = r(88077)，r 是所在模块函数的参数。是的话给出模块号 */
-function requiredModule(p: NodePath, name: string): string | null {
-  const b = p.scope.getBinding(name);
-  if (!b || !b.path.isVariableDeclarator()) return null;
-  const init = b.path.node.init;
-  if (!t.isCallExpression(init) || !t.isIdentifier(init.callee) || init.arguments.length !== 1) return null;
-  const a = init.arguments[0];
-  if (!t.isNumericLiteral(a) && !t.isStringLiteral(a)) return null;
-  return b.path.scope.getBinding(init.callee.name)?.kind === 'param' ? String(a.value) : null;
+/** 立即执行的函数：(function () { … })()、(() => { … })()、(function () { … }).call(this) */
+function isIife(p: NodePath<t.Function>): boolean {
+  if ((p.node as any).generator || !(p.isFunctionExpression() || p.isArrowFunctionExpression())) return false;
+  const par = p.parentPath;
+  if (!par) return false;
+  if (par.isCallExpression() && par.node.callee === p.node) return true;
+  if (par.isMemberExpression() && par.node.object === p.node) {
+    const k = keyOf(par.node.property, par.node.computed);
+    const g = par.parentPath;
+    return (k === 'call' || k === 'apply') && !!g && g.isCallExpression() && g.node.callee === par.node;
+  }
+  return false;
 }
 
-/** 本脚本里扫出来的调用：直接写名字的，带上这个名字解析到的声明（没有声明时 null） */
-type ScannedCall = CallBefore & { binding?: Binding | null };
+/** 从 p 往上到所在的那一次执行为止（穿过立即执行的函数）经过的条件分支 */
+function armsToHost(p: NodePath): Range[] {
+  return [...conditionalArms(p), ...armsAboveIifes(p.getFunctionParent() as NodePath<t.Function> | null)];
+}
+/** 所在的函数是立即执行的函数时：从它到所在的那一次执行之间经过的条件分支 */
+function armsAboveIifes(fn: NodePath<t.Function> | null): Range[] {
+  const out: Range[] = [];
+  let f = fn;
+  for (let i = 0; f && i < 12 && isIife(f); i++) {
+    out.push(...conditionalArms(f, true));
+    f = f.getFunctionParent() as NodePath<t.Function> | null;
+  }
+  return out;
+}
 
-/** 被调用的是谁：f(…)、x.f(…)、(0, x.f)(…)、Object(x.f)(…)、f.call(…) / x.f.apply(…) */
-function calleeTarget(p: NodePath<t.CallExpression | t.NewExpression>): Pick<ScannedCall, 'name' | 'member' | 'local' | 'module' | 'binding'> | null {
-  let c: t.Node = p.node.callee;
-  for (let i = 0; i < 4; i++) {
-    if (t.isSequenceExpression(c)) c = c.expressions[c.expressions.length - 1];
-    else if (t.isParenthesizedExpression(c)) c = c.expression;
-    else if (t.isCallExpression(c) && t.isIdentifier(c.callee, { name: 'Object' }) && c.arguments.length === 1) c = c.arguments[0];
-    else if (t.isMemberExpression(c) && (keyOf(c.property, c.computed) === 'call' || keyOf(c.property, c.computed) === 'apply')) c = c.object;
-    else break;
+/** 回调当场就执行的那些函数（数组遍历、字符串替换、常见工具库的遍历） */
+const SYNC_CALLBACK = new Set(['forEach', 'map', 'filter', 'reduce', 'reduceRight', 'some', 'every', 'find', 'findIndex', 'findLast', 'flatMap', 'sort', 'replace', 'replaceAll', 'each', 'forOwn', 'forIn', 'mapValues', 'mapKeys', 'times']);
+/** 回调以后才执行的那些函数：return x.then(function () { … }) 不算「当场执行」 */
+const LATER_CALLBACK = new Set(['then', 'catch', 'finally', 'setTimeout', 'setInterval', 'setImmediate', 'requestAnimationFrame', 'requestIdleCallback', 'queueMicrotask', 'nextTick', 'addEventListener', 'on', 'once', 'subscribe', 'use', 'bind', 'debounce', 'throttle']);
+
+/** wrapped：写成 包装(function () { … }) 的函数，调用这个名字时它不一定当场执行 */
+interface Fn { fn: FnInfo; wrapped: boolean }
+type ExportTo = { fns: Fn[] } | { module: string; name: string } | { source: string; name: string };
+
+interface Site { path: NodePath<t.CallExpression | t.NewExpression>; node: t.CallExpression | t.NewExpression; arms: Range[] }
+interface Scan { sites: Site[]; globals: { name: string; start: number; end: number }[] }
+
+/** 一个脚本在这一次分析里的状态 */
+interface Ctx {
+  s: ProvScript;
+  fns: FnInfo[];
+  byNode: Map<t.Node, FnInfo>;
+  scans: Map<FnInfo | null, Scan>;
+  program: NodePath | null;
+  byBinding: Map<Binding, Fn[]>;
+  factories: Map<string, FnInfo[]> | null;
+  wpExports: Map<FnInfo, Map<string, ExportTo>>;
+  esm: Map<string, ExportTo> | null;
+  esmStars: string[];
+  named: Map<string, FnInfo[]> | null;
+  proto: Map<string, FnInfo[]> | null;
+  names: Map<FnInfo, string>;
+}
+
+function makeCtx(s: ProvScript): Ctx {
+  const fns = functionsOf(s.ast);
+  const byNode = new Map<t.Node, FnInfo>();
+  for (const f of fns) byNode.set(f.path.node, f);
+  return { s, fns, byNode, scans: new Map(), program: null, byBinding: new Map(), factories: null, wpExports: new Map(), esm: null, esmStars: [], named: null, proto: null, names: new Map() };
+}
+
+/** 立即执行的函数算在外层函数里：给出这个函数所在的那一次执行（null 是脚本顶层） */
+function hostOf(ctx: Ctx, fn: FnInfo | null): FnInfo | null {
+  let f = fn;
+  for (let i = 0; f && i < 12 && isIife(f.path); i++) {
+    const up = f.path.getFunctionParent();
+    f = up ? ctx.byNode.get(up.node) ?? null : null;
   }
-  if (t.isIdentifier(c)) {
-    const b = p.scope.getBinding(c.name) ?? null;
-    return { name: c.name, member: false, local: !!b, module: null, binding: b };
+  return f;
+}
+
+function programOf(ctx: Ctx): NodePath | null {
+  if (!ctx.program) traverse(ctx.s.ast, { Program(p: NodePath) { ctx.program = p; p.stop(); } } as any);
+  return ctx.program;
+}
+
+/** 一次执行里直接发出的调用、用到的全局名字：嵌套的函数不看，立即执行的函数算在里面 */
+function scanOf(ctx: Ctx, host: FnInfo | null): Scan {
+  let sc = ctx.scans.get(host);
+  if (sc) return sc;
+  sc = { sites: [], globals: [] };
+  ctx.scans.set(host, sc);
+  const root = host ? host.path : programOf(ctx);
+  if (!root) return sc;
+  const out = sc;
+  root.traverse({
+    Function(p: NodePath<t.Function>) { if (!isIife(p)) p.skip(); },
+    'CallExpression|NewExpression'(p: NodePath<t.CallExpression | t.NewExpression>) {
+      if (p.node.start != null && p.node.end != null && out.sites.length < 4000) out.sites.push({ path: p, node: p.node, arms: armsToHost(p) });
+    },
+    Identifier(p: NodePath<t.Identifier>) {
+      const n = p.node;
+      if (n.name.length >= 3 && n.start != null && n.end != null && out.globals.length < 4000 && p.isReferencedIdentifier() && !p.scope.getBinding(n.name)) out.globals.push({ name: n.name, start: n.start, end: n.end });
+    },
+  } as any);
+  return sc;
+}
+
+/** 没有名字的函数叫什么：往外找它被赋给的名字（异步函数编译出的几层包装里，用最外面那个名字） */
+function displayName(ctx: Ctx, fn: FnInfo): string {
+  const got = ctx.names.get(fn);
+  if (got !== undefined) return got;
+  let name = fn.name;
+  // { key: "sign", value: function () { … } }（编译后的类）：名字在旁边的 key 里
+  const pp = fn.path.parentPath;
+  if (pp?.isObjectProperty() && keyOf(pp.node.key, pp.node.computed) === 'value' && pp.parentPath.isObjectExpression()) {
+    const k = (pp.parentPath.node.properties as t.Node[]).find((x) => t.isObjectProperty(x) && keyOf(x.key, x.computed) === 'key' && t.isStringLiteral(x.value)) as t.ObjectProperty | undefined;
+    if (k) name = (k.value as t.StringLiteral).value;
   }
-  if (t.isMemberExpression(c) || t.isOptionalMemberExpression(c)) {
-    const k = keyOf(c.property, c.computed);
-    if (k === null) return null;
-    return { name: k, member: true, local: false, module: t.isIdentifier(c.object) ? requiredModule(p, c.object.name) : null };
+  if (!name) {
+    let p: NodePath | null = fn.path;
+    for (let i = 0; p && i < 24 && !name; i++) {
+      const par: NodePath | null = p.parentPath;
+      if (!par || par.isProgram()) break;
+      if (par.isVariableDeclarator() && t.isIdentifier(par.node.id)) {
+        // var n = 包装(function () { … }) 写在立即执行的函数里：这个 n 只是中间变量，接着往外找
+        const up = par.getFunctionParent() as NodePath<t.Function> | null;
+        if (!(up && isIife(up))) name = par.node.id.name;
+      } else if (par.isAssignmentExpression()) {
+        const l = par.node.left;
+        name = t.isIdentifier(l) ? l.name : t.isMemberExpression(l) ? keyOf(l.property, l.computed) ?? '' : '';
+      } else if (par.isObjectProperty()) name = keyOf(par.node.key, par.node.computed) ?? '';
+      else if (par.isObjectMethod() || par.isClassMethod()) name = keyOf((par.node as any).key, (par.node as any).computed) ?? '';
+      else if (par.isFunctionDeclaration() && par.node.id) name = par.node.id.name;
+      else if (par.isFunction() && fnName(par as NodePath<t.Function>)) name = fnName(par as NodePath<t.Function>);
+      p = par;
+    }
   }
-  return null;
+  ctx.names.set(fn, name);
+  return name;
+}
+
+/** 一个表达式的值是哪些函数：函数本身；立即执行的函数返回的函数；包装(function () { … }) 里的函数（wrapped：不一定当场执行） */
+function fnsOfExpr(ctx: Ctx, e: NodePath | null | undefined, depth = 0): Fn[] {
+  if (!e || !e.node || depth > 4) return [];
+  if (e.isFunction()) { const f = ctx.byNode.get(e.node); return f ? [{ fn: f, wrapped: false }] : []; }
+  if (e.isIdentifier()) { const b = e.scope.getBinding(e.node.name); return b ? fnsOfBinding(ctx, b, depth + 1) : []; }
+  if (e.isSequenceExpression()) return fnsOfExpr(ctx, (e.get('expressions') as NodePath[]).pop(), depth + 1);
+  if (e.isCallExpression()) {
+    const callee = e.get('callee') as NodePath;
+    if (callee.isFunction() && isIife(callee as NodePath<t.Function>)) {
+      // (function () { …; return function () { … }; })()
+      const out: Fn[] = [];
+      callee.traverse({
+        Function(p: NodePath) { p.skip(); },
+        ReturnStatement(p: NodePath<t.ReturnStatement>) { out.push(...fnsOfExpr(ctx, p.get('argument') as NodePath, depth + 1)); },
+      } as any);
+      return out.slice(0, 4);
+    }
+    // 取一个模块（var md5 = require_md5()）：模块整个导出的那个函数（module.exports = function）
+    const facs = moduleFactories(ctx, e);
+    if (facs.length) return facs.flatMap((fac) => { const x = wpExportsOf(ctx, fac).get('default'); return x && 'fns' in x ? x.fns : []; }).slice(0, 4);
+    // 包装(function () { … })、包装(标记(function () { … }))、包装({ "路径": function (exports, module) { … } })
+    const out: Fn[] = [];
+    for (const a of e.get('arguments') as NodePath[]) {
+      if (a.isFunction()) { const f = ctx.byNode.get(a.node); if (f) out.push({ fn: f, wrapped: true }); }
+      else if (a.isCallExpression()) out.push(...fnsOfExpr(ctx, a, depth + 1).map((x) => ({ fn: x.fn, wrapped: true })));
+      else if (a.isObjectExpression() && a.node.properties.length === 1) {
+        const pr = a.node.properties[0];
+        const f = ctx.byNode.get(t.isObjectProperty(pr) ? pr.value : pr);
+        if (f) out.push({ fn: f, wrapped: true });
+      }
+    }
+    return out.slice(0, 4);
+  }
+  return [];
 }
 
 /**
- * 调用栈上每一帧所在的函数，在这一帧的位置之前直接发出的调用（嵌套函数里的不算）。
- * 「之前」：写在这一帧的位置前面、已经结束的调用；以及这一帧正在进行的那次调用的参数里的调用（参数先求值）
+ * 这个表达式是不是在「取一个模块」：F()，F = 包装(function (exports, module) { … })（打包工具给每个 CommonJS 模块包的一层）；
+ * 外面可以再套一层转换（转换(F())）。是的话给出模块函数
  */
-function scanCalls(fns: FnInfo[], stack: StackOffset[]): ScannedCall[] {
-  const out: ScannedCall[] = [];
-  for (const s of [...stack].sort((a, b) => a.frame - b.frame)) {
-    const fn = innermostFn(fns, s.offset);
-    if (!fn) continue;
-    const calls: NodePath<t.CallExpression | t.NewExpression>[] = [];
-    fn.path.traverse({
-      Function(p: NodePath<t.Function>) { p.skip(); },
-      'CallExpression|NewExpression'(p: NodePath<t.CallExpression | t.NewExpression>) { if (p.node.start != null && p.node.end != null) calls.push(p); },
-    } as any);
-    // 这一帧正在进行的那次调用：包含这一帧位置的最内层调用
-    let cur: t.Node | null = null;
-    for (const p of calls) {
-      const n = p.node;
-      if (s.offset >= n.start! && s.offset < n.end! && (!cur || n.start! >= cur.start!)) cur = n;
+function moduleFactories(ctx: Ctx, e: NodePath | null | undefined): FnInfo[] {
+  let x: NodePath | null | undefined = e;
+  for (let i = 0; x && i < 3; i++) {
+    if (!x.isCallExpression()) return [];
+    const callee = x.get('callee') as NodePath;
+    const args = x.get('arguments') as NodePath[];
+    if (callee.isIdentifier() && args.length === 0) {
+      const b = callee.scope.getBinding(callee.node.name);
+      if (!b || !b.path.isVariableDeclarator() || !(b.path.get('init') as NodePath).isCallExpression()) return [];
+      return fnsOfBinding(ctx, b).filter((y) => y.wrapped).map((y) => y.fn);
     }
-    for (const p of calls) {
-      const n = p.node;
-      // 包含这一帧位置的调用：正在进行的那一次，或者它外面还在等参数的调用，都还没有返回
-      if (s.offset >= n.start! && s.offset < n.end!) continue;
-      if (!(n.end! <= s.offset || (cur && n.start! >= cur.start! && n.end! <= cur.end!))) continue;
-      const tgt = calleeTarget(p);
-      if (!tgt) continue;
-      out.push({ frame: s.frame, caller: fn.name, ...tgt, line: n.loc?.start.line ?? 0, certain: conditionalArms(p).every((c) => s.offset >= c.start && s.offset <= c.end) });
+    x = args.length >= 1 && args[0].isCallExpression() ? args[0] : null;
+  }
+  return [];
+}
+
+/** 一个名字（声明）指的是哪些函数：function k、var k = function、k = function、var k = (function () { return function () { … }; })() */
+function fnsOfBinding(ctx: Ctx, b: Binding, depth = 0): Fn[] {
+  const got = ctx.byBinding.get(b);
+  if (got) return got;
+  const out: Fn[] = [];
+  ctx.byBinding.set(b, out);
+  const p = b.path;
+  if (p.isFunctionDeclaration()) { const f = ctx.byNode.get(p.node); if (f) out.push({ fn: f, wrapped: false }); }
+  else if (p.isVariableDeclarator() && p.node.init) out.push(...fnsOfExpr(ctx, p.get('init') as NodePath, depth));
+  if (!out.length) {
+    for (const v of b.constantViolations) {
+      if (v.isAssignmentExpression() && t.isIdentifier(v.node.left)) out.push(...fnsOfExpr(ctx, v.get('right') as NodePath, depth));
+      if (out.length >= 4) break;
     }
   }
   return out;
 }
 
 /**
- * 调用栈上的函数在发请求之前发出的调用。写入位置在别的脚本里时，拿去对那个脚本里的函数（relateWritersToStack 的 outside）：
- * 2026-12-04 用户（mytokencap 的 code）：「老师已经分析出来就是这里加密的，为什么写发请求时不在调用栈上」。写 code 的函数 k 在 8551-….js，
- * 调用它的是另一个文件 4678-….js 里组装地址的函数（(0, s.xZ)(…)，xZ 是 k 的导出名），调完才去发请求
+ * 这个函数一执行就跟着执行的函数（异步函数编译出来的包装）：
+ *   return 包装(this, function () { 真正的函数体 })   —— 回调当场执行（then、setTimeout 这类以后才执行的不算）
+ *   return n.apply(this, arguments)，n = 包装(function () { … })   —— 转手调用
+ *   (p) => 包装(this, null, function* () { … })   —— 箭头函数直接返回的也一样
  */
-export function callsBeforeRequest(ast: File, stack: StackOffset[]): CallBefore[] {
-  return scanCalls(functionsOf(ast), stack).map(({ binding: _binding, ...c }) => c);
+function syncBodies(ctx: Ctx, fn: FnInfo): FnInfo[] {
+  const body = (fn.path.node as any).body;
+  let arg: t.Node;
+  if (t.isBlockStatement(body)) {
+    const last = body.body[body.body.length - 1];
+    if (!t.isReturnStatement(last) || !last.argument) return [];
+    arg = last.argument;
+  } else arg = body;   // (p) => 包装(this, null, function* () { … })
+  while (t.isSequenceExpression(arg)) arg = arg.expressions[arg.expressions.length - 1];
+  if (!t.isCallExpression(arg) && !t.isNewExpression(arg)) return [];
+  const out: FnInfo[] = [];
+  let c: t.Node = arg.callee;
+  while (t.isSequenceExpression(c)) c = c.expressions[c.expressions.length - 1];
+  const key = t.isMemberExpression(c) ? keyOf(c.property, c.computed) : t.isIdentifier(c) ? c.name : null;
+  if (t.isMemberExpression(c) && (key === 'apply' || key === 'call') && t.isIdentifier(c.object)) {
+    // return n.apply(this, arguments)：n 是 包装(function () { … })
+    const b = fn.path.scope.getBinding(c.object.name);
+    if (b) {
+      const inits: NodePath[] = [];
+      if (b.path.isVariableDeclarator() && b.path.node.init) inits.push(b.path.get('init') as NodePath);
+      for (const v of b.constantViolations) if (v.isAssignmentExpression()) inits.push(v.get('right') as NodePath);
+      for (const e of inits) if (e.isCallExpression()) out.push(...fnsOfExpr(ctx, e).filter((x) => x.wrapped).map((x) => x.fn));
+    }
+    return out.slice(0, 4);
+  }
+  if (key !== null && LATER_CALLBACK.has(key)) return [];
+  for (const a of arg.arguments) if (t.isFunction(a)) { const f = ctx.byNode.get(a); if (f) out.push(f); }
+  return out.slice(0, 4);
 }
 
-/** 一处对函数名的引用是不是在给它起别名（导出）：是的话给出别名 */
+/** x 是不是 webpack 的 require(模块号) 取来的模块：var x = r(88077)，r 是所在模块函数的参数。是的话给出模块号 */
+function requiredModule(b: Binding | undefined | null): string | null {
+  if (!b || !b.path.isVariableDeclarator()) return null;
+  const direct = (init: t.Node | null | undefined): string | null => {
+    if (!t.isCallExpression(init) || !t.isIdentifier(init.callee) || init.arguments.length !== 1) return null;
+    const a = init.arguments[0];
+    if (!t.isNumericLiteral(a) && !t.isStringLiteral(a)) return null;
+    return b.path.scope.getBinding(init.callee.name)?.kind === 'param' ? String(a.value) : null;
+  };
+  const init = b.path.node.init;
+  // 外面套一层转换：var _sign = interop(require("./sign"))
+  const mod = direct(init) ?? (t.isCallExpression(init) && init.arguments.length >= 1 ? direct(init.arguments[0]) : null);
+  if (mod === null) return null;
+  // browserify：模块函数旁边带着依赖表（[function (require, module, exports) { … }, { "./sign": 2 }]），把路径换成模块号
+  const fn = b.path.getFunctionParent();
+  const arr = fn?.parentPath;
+  if (fn && arr?.isArrayExpression() && arr.node.elements.length === 2 && arr.node.elements[0] === fn.node && t.isObjectExpression(arr.node.elements[1])) {
+    for (const pr of arr.node.elements[1].properties) {
+      if (t.isObjectProperty(pr) && keyOf(pr.key, pr.computed) === mod && (t.isNumericLiteral(pr.value) || t.isStringLiteral(pr.value))) return String(pr.value.value);
+    }
+  }
+  return mod;
+}
+
+/** 模块表：模块号 → 模块函数（webpack 的 88077: function (n, t, r) { … }、88077(n, t, r) { … }、数组里的第几项；browserify 的 1: [function, 依赖表]） */
+function factoriesOf(ctx: Ctx): Map<string, FnInfo[]> {
+  if (ctx.factories) return ctx.factories;
+  const m = new Map<string, FnInfo[]>();
+  const put = (k: string | null, f: FnInfo): void => { if (k !== null) m.set(k, [...(m.get(k) ?? []), f]); };
+  for (const f of ctx.fns) {
+    const p = f.path;
+    const par = p.parentPath;
+    if (p.isObjectMethod()) put(keyOf(p.node.key, p.node.computed), f);
+    else if (par?.isObjectProperty() && par.node.value === p.node) put(keyOf(par.node.key, par.node.computed), f);
+    else if (par?.isArrayExpression() && (par.node.elements as (t.Node | null)[]).filter((x) => t.isFunction(x)).length >= 2) put(String((par.node.elements as (t.Node | null)[]).indexOf(p.node)), f);
+    else if (par?.isArrayExpression() && par.node.elements.length === 2 && par.node.elements[0] === p.node && par.parentPath.isObjectProperty()) {
+      // browserify：1: [function (require, module, exports) { … }, { "./sign": 2 }]
+      put(keyOf(par.parentPath.node.key, par.parentPath.node.computed), f);
+    }
+  }
+  return (ctx.factories = m);
+}
+
+/** 只返回一个值的取值函数（function () { return k; }、() => k）返回的是什么 */
+function getterResult(g: NodePath): NodePath | null {
+  if (!g.isFunction() || (g.node as any).params.length) return null;
+  const body = g.get('body') as NodePath;
+  if (!body.isBlockStatement()) return body;
+  const st = body.get('body') as NodePath[];
+  return st.length === 1 && st[0].isReturnStatement() ? (st[0].get('argument') as NodePath) : null;
+}
+
+/** 一个 webpack 模块导出了什么：导出名 → 函数，或者转手导出别的模块的（y.WE，y = r(47836)） */
+function wpExportsOf(ctx: Ctx, factory: FnInfo): Map<string, ExportTo> {
+  let m = ctx.wpExports.get(factory);
+  if (m) return m;
+  m = new Map<string, ExportTo>();
+  ctx.wpExports.set(factory, m);
+  const out = m;
+  const to = (e: NodePath | null): ExportTo | null => {
+    if (!e || !e.node) return null;
+    if (e.isMemberExpression() && t.isIdentifier(e.node.object)) {
+      const mod = requiredModule(e.scope.getBinding(e.node.object.name));
+      const k = keyOf(e.node.property, e.node.computed);
+      if (mod !== null && k !== null) return { module: mod, name: k };
+    }
+    const fns = fnsOfExpr(ctx, e);
+    return fns.length ? { fns } : null;
+  };
+  // 模块函数的参数里哪个是 exports、哪个是 module，各家打包工具顺序不一样（webpack：module, exports, require；browserify：require, module, exports；
+  // esbuild：exports, module），压缩后名字也没了：直接写在模块函数里的 参数.名字 = 函数、参数.exports = … 都按导出算
+  const params = new Set<string>(((factory.path.node as any).params as t.Node[]).filter((x) => t.isIdentifier(x)).map((x) => (x as t.Identifier).name));
+  const isModule = (o: t.Node): boolean => t.isIdentifier(o) && (params.has(o.name) || o.name === 'module');
+  const isExports = (o: t.Node): boolean => {
+    if (t.isIdentifier(o)) return params.has(o.name) || o.name === 'exports';
+    return t.isMemberExpression(o) && keyOf(o.property, o.computed) === 'exports' && isModule(o.object);
+  };
+  factory.path.traverse({
+    Function(p: NodePath<t.Function>) { if (!isIife(p)) p.skip(); },
+    CallExpression(p: NodePath<t.CallExpression>) {
+      const c = p.node.callee;
+      const args = p.get('arguments') as NodePath[];
+      const k = t.isMemberExpression(c) ? keyOf(c.property, c.computed) : null;
+      if (k === 'd' && args.length === 2 && args[1].isObjectExpression()) {
+        // webpack 5：r.d(t, { 导出名: function () { return k; } })
+        for (const pr of args[1].get('properties') as NodePath[]) {
+          const name = pr.isObjectProperty() || pr.isObjectMethod() ? keyOf((pr.node as any).key, (pr.node as any).computed) : null;
+          const g = pr.isObjectMethod() ? pr : pr.isObjectProperty() ? (pr.get('value') as NodePath) : null;
+          const x = name !== null && g ? to(getterResult(g)) : null;
+          if (x) out.set(name!, x);
+        }
+      } else if (k === 'd' && args.length === 3 && args[1].isStringLiteral()) {
+        // webpack 4：r.d(t, "导出名", function () { return k; })
+        const x = to(getterResult(args[2]));
+        if (x) out.set((args[1].node as t.StringLiteral).value, x);
+      } else if (k === 'defineProperty' && args.length === 3 && args[1].isStringLiteral() && args[2].isObjectExpression()) {
+        // Object.defineProperty(t, "导出名", { enumerable: true, get: function () { return k; } })
+        for (const pr of args[2].get('properties') as NodePath[]) {
+          if (!(pr.isObjectProperty() || pr.isObjectMethod()) || keyOf((pr.node as any).key, (pr.node as any).computed) !== 'get') continue;
+          const x = to(getterResult(pr.isObjectMethod() ? pr : (pr.get('value') as NodePath)));
+          if (x) out.set((args[1].node as t.StringLiteral).value, x);
+        }
+      }
+    },
+    AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
+      const l = p.node.left;
+      if (!t.isMemberExpression(l)) return;
+      const k = keyOf(l.property, l.computed);
+      const right = p.get('right') as NodePath;
+      if (k !== null && k !== 'exports' && isExports(l.object)) { const x = to(right); if (x) out.set(k, x); return; }
+      // n.exports = { 导出名: k, … }；n.exports = k
+      if (k === 'exports' && isModule(l.object)) {
+        if (right.isObjectExpression()) {
+          for (const pr of right.get('properties') as NodePath[]) {
+            const name = pr.isObjectProperty() || pr.isObjectMethod() ? keyOf((pr.node as any).key, (pr.node as any).computed) : null;
+            const x = name === null ? null : pr.isObjectMethod() ? to(pr) : to(pr.get('value') as NodePath);
+            if (x) out.set(name!, x);
+          }
+        } else { const x = to(right); if (x) out.set('default', x); }
+      }
+    },
+  } as any);
+  return out;
+}
+
+/** 脚本自己（ES 模块）导出了什么：export function k、export { k as x }、export default、export { x } from "./b.js"、export * from */
+function esmExportsOf(ctx: Ctx): Map<string, ExportTo> {
+  if (ctx.esm) return ctx.esm;
+  const m = new Map<string, ExportTo>();
+  ctx.esm = m;
+  const prog = programOf(ctx);
+  if (!prog) return m;
+  const fnsOfName = (scope: any, name: string): Fn[] => { const b = scope.getBinding(name); return b ? fnsOfBinding(ctx, b) : []; };
+  for (const st of prog.get('body') as NodePath[]) {
+    if (st.isExportAllDeclaration()) { ctx.esmStars.push(st.node.source.value); continue; }
+    if (st.isExportDefaultDeclaration()) {
+      const d = st.get('declaration') as NodePath;
+      const fns = fnsOfExpr(ctx, d);
+      if (fns.length) m.set('default', { fns });
+      continue;
+    }
+    if (!st.isExportNamedDeclaration()) continue;
+    const src = st.node.source?.value;
+    for (const sp of st.node.specifiers) {
+      if (!t.isExportSpecifier(sp)) continue;
+      const exported = t.isIdentifier(sp.exported) ? sp.exported.name : sp.exported.value;
+      if (src !== undefined) m.set(exported, { source: src, name: sp.local.name });
+      else { const fns = fnsOfName(st.scope, sp.local.name); if (fns.length) m.set(exported, { fns }); }
+    }
+    const d = st.node.declaration;
+    if (t.isFunctionDeclaration(d) && d.id) { const f = ctx.byNode.get(d); if (f) m.set(d.id.name, { fns: [{ fn: f, wrapped: false }] }); }
+    else if (t.isVariableDeclaration(d)) for (const dc of d.declarations) if (t.isIdentifier(dc.id)) { const fns = fnsOfName(st.scope, dc.id.name); if (fns.length) m.set(dc.id.name, { fns }); }
+  }
+  return m;
+}
+
+/** 一处对函数名的引用是不是在给它起别名（导出）：是的话给出别名。只在按名字对的时候用 */
 function aliasAt(ref: NodePath): string | null {
   const par = ref.parentPath;
   if (!par) return null;
-  // x.alias = k
   if (par.isAssignmentExpression() && par.node.right === ref.node && t.isMemberExpression(par.node.left)) return keyOf(par.node.left.property, par.node.left.computed);
-  // { alias: k }
   if (par.isObjectProperty() && par.node.value === ref.node && !par.parentPath.isObjectPattern()) return keyOf(par.node.key, par.node.computed);
-  // export { k as alias }
   if (par.isExportSpecifier() && par.node.local === ref.node) return t.isIdentifier(par.node.exported) ? par.node.exported.name : par.node.exported.value;
-  // 只返回它的取值函数：function () { return k; }、() => k
-  let getter: NodePath<t.Function> | null = null;
-  if (par.isArrowFunctionExpression() && par.node.body === ref.node && par.node.params.length === 0) getter = par;
-  else if (par.isReturnStatement()) {
-    const f = par.getFunctionParent() as NodePath<t.Function> | null;
-    if (f && f.node.params.length === 0 && t.isBlockStatement(f.node.body) && f.node.body.body.length === 1 && f.node.body.body[0] === par.node) getter = f;
-  }
-  if (!getter) return null;
-  // { alias() { return k; } }、{ get alias() { return k; } }
-  if (getter.isObjectMethod()) return keyOf(getter.node.key, getter.node.computed);
-  const host = getter.parentPath;
-  if (!host) return null;
-  if (host.isObjectProperty() && host.node.value === getter.node) {
-    // webpack 5：r.d(t, { alias: function () { return k; } })
-    const key = keyOf(host.node.key, host.node.computed);
-    if (key !== 'get') return key;
-    // Object.defineProperty(t, "alias", { enumerable: true, get: function () { return k; } })
-    const call = host.parentPath?.parentPath;
-    if (call?.isCallExpression() && call.node.arguments[2] === host.parentPath!.node && t.isStringLiteral(call.node.arguments[1])) return call.node.arguments[1].value;
-    return null;
-  }
-  // webpack 4：r.d(t, "alias", function () { return k; })
-  if (host.isCallExpression() && host.node.arguments[2] === getter.node && t.isStringLiteral(host.node.arguments[1])) return host.node.arguments[1].value;
   return null;
 }
 
-interface FnExports {
-  /** 函数名的声明（function k、var k = function、k = function）；赋给成员、写在对象里的函数没有 */
-  binding: Binding | null;
-  /** 别处引用它时用的别名（导出名） */
-  aliases: Set<string>;
-  /** 声明它的函数是 webpack 模块表里的一项时，这个模块号（88077: function (n, t, r) { … }，或数组里的第几项） */
-  module: string | null;
-  /** 声明在脚本顶层（或没有声明）：别的脚本可以直接按名字调用 */
-  global: boolean;
-}
-/** 写入所在的函数怎么被别处调用：声明、别名、所在的模块 */
-function exportsOf(fn: FnInfo): FnExports {
+/** 函数名的声明（function k、var k = function、k = function）；赋给成员、写在对象里的函数没有 */
+function ownBinding(fn: FnInfo): Binding | null {
   const p = fn.path;
   const par = p.parentPath;
   let id: string | null = null;
   if (p.isFunctionDeclaration() && p.node.id) id = p.node.id.name;
   else if (par?.isVariableDeclarator() && par.node.init === p.node && t.isIdentifier(par.node.id)) id = par.node.id.name;
   else if (par?.isAssignmentExpression() && par.node.right === p.node && t.isIdentifier(par.node.left)) id = par.node.left.name;
-  const binding = id && par ? par.scope.getBinding(id) ?? null : null;
-  const aliases = new Set<string>();
-  let module: string | null = null;
-  if (binding) {
-    for (const ref of binding.referencePaths) {
-      const a = aliasAt(ref);
-      if (a) aliases.add(a);
-    }
-    const host = binding.scope.path;
-    const hp = host.parentPath;
-    if (host.isObjectMethod()) module = keyOf(host.node.key, host.node.computed);
-    else if (host.isFunction() && hp?.isObjectProperty() && hp.node.value === host.node) module = keyOf(hp.node.key, hp.node.computed);
-    else if (host.isFunction() && hp?.isArrayExpression()) module = String((hp.node.elements as (t.Node | null)[]).indexOf(host.node));
-  }
-  return { binding, aliases, module, global: !binding || binding.scope.path.isProgram() };
+  return id && par ? par.scope.getBinding(id) ?? null : null;
 }
 
-/** 这次调用是不是在调用这个函数：exact 对到了它的声明；name 只是名字相同 */
-function hitOf(c: ScannedCall, fn: FnInfo, ex: FnExports, sameScript: boolean): 'exact' | 'name' | null {
-  if (c.name !== fn.name && !ex.aliases.has(c.name)) return null;
-  if (!c.member) {
-    // 直接写名字：本脚本里解析到声明的，声明相同才是它
-    if (sameScript && c.binding) return c.binding === ex.binding ? 'exact' : null;
-    // 别的脚本里有自己的声明：是那个脚本自己的函数
-    if (!sameScript && c.local) return null;
-    // 全局名字，只能按名字对。别的脚本里：顶层的函数、或者起了这个别名（window.sign = k）才可能这样调用，太短的名字不算
-    if (sameScript) return 'name';
-    return (ex.aliases.has(c.name) || ex.global) && c.name.length >= 3 ? 'name' : null;
+/** 按名字找函数用的索引：自己的名字、别名；global：别的脚本直接按名字调得到（顶层的声明、赋给成员的） */
+function namedOf(ctx: Ctx): Map<string, FnInfo[]> {
+  if (ctx.named) return ctx.named;
+  const m = new Map<string, FnInfo[]>();
+  const put = (k: string, f: FnInfo): void => { if (k.length >= 3) { const l = m.get(k) ?? []; if (!l.includes(f)) { l.push(f); m.set(k, l); } } };
+  for (const f of ctx.fns) {
+    const name = displayNameShallow(f);
+    if (name) put(name, f);
+    const b = ownBinding(f);
+    if (b) for (const ref of b.referencePaths) { const a = aliasAt(ref); if (a) put(a, f); }
   }
-  // x.f(…)：x 是 require(模块号) 取来的、这个函数所在的模块号也知道时，模块相同而且 f 是它的导出名才是它
-  if (c.module !== null && ex.module !== null) return c.module === ex.module && ex.aliases.has(c.name) ? 'exact' : null;
-  // 只知道成员名：压缩后的一两个字母（.Z、.e）到处重名，不算
-  return c.name.length >= 3 ? 'name' : null;
+  return (ctx.named = m);
+}
+/** 函数自己的名字（编译后的类 { key: "sign", value: function () { … } } 取 key） */
+function displayNameShallow(f: FnInfo): string {
+  const pp = f.path.parentPath;
+  if (pp?.isObjectProperty() && keyOf(pp.node.key, pp.node.computed) === 'value' && pp.parentPath.isObjectExpression()) {
+    const k = (pp.parentPath.node.properties as t.Node[]).find((x) => t.isObjectProperty(x) && keyOf(x.key, x.computed) === 'key' && t.isStringLiteral(x.value)) as t.ObjectProperty | undefined;
+    if (k) return (k.value as t.StringLiteral).value;
+  }
+  return f.name;
+}
+
+/** 这个脚本是 ES 模块（有 import / export）：顶层的声明别的脚本按名字调不到 */
+function isModuleScript(ctx: Ctx): boolean {
+  const prog = programOf(ctx);
+  return !!prog && ((prog.node as t.Program).body as t.Node[]).some((s) => t.isImportDeclaration(s) || t.isExportDeclaration(s));
+}
+
+/** X.prototype.名字 = function 的索引（键是 "X.prototype.名字"） */
+function protoOf(ctx: Ctx): Map<string, FnInfo[]> {
+  if (ctx.proto) return ctx.proto;
+  const m = new Map<string, FnInfo[]>();
+  for (const f of ctx.fns) {
+    const par = f.path.parentPath;
+    if (!par?.isAssignmentExpression() || par.node.right !== f.path.node || !t.isMemberExpression(par.node.left)) continue;
+    const k = keyOf(par.node.left.property, par.node.left.computed);
+    if (k === null) continue;
+    const key = calleeText(par.node.left.object) + '.' + k;
+    m.set(key, [...(m.get(key) ?? []), f]);
+  }
+  return (ctx.proto = m);
+}
+
+/** 对象字面量 / 类 / 编译后的类里名叫 name 的那个函数 */
+function memberFn(ctx: Ctx, holder: NodePath, name: string): FnInfo[] {
+  const out: FnInfo[] = [];
+  const add = (n: t.Node | null | undefined): void => { const f = n ? ctx.byNode.get(n) : undefined; if (f) out.push(f); };
+  if (holder.isObjectExpression()) {
+    for (const pr of holder.node.properties) {
+      if (t.isObjectMethod(pr) && keyOf(pr.key, pr.computed) === name) add(pr);
+      else if (t.isObjectProperty(pr) && keyOf(pr.key, pr.computed) === name) add(pr.value);
+    }
+  } else if (holder.isClassBody()) {
+    for (const mth of holder.node.body) {
+      if ((t.isClassMethod(mth) || t.isClassPrivateMethod(mth)) && t.isIdentifier(mth.key) && mth.key.name === name) add(mth);
+      else if (t.isClassProperty(mth) && keyOf(mth.key, mth.computed) === name) add(mth.value);
+    }
+  } else if (holder.isArrayExpression()) {
+    // 编译后的类：[{ key: "sign", value: function () { … } }, …]
+    for (const el of holder.node.elements) {
+      if (!t.isObjectExpression(el)) continue;
+      const k = el.properties.find((x) => t.isObjectProperty(x) && keyOf(x.key, x.computed) === 'key') as t.ObjectProperty | undefined;
+      if (!k || !t.isStringLiteral(k.value) || k.value.value !== name) continue;
+      const v = el.properties.find((x) => t.isObjectProperty(x) && keyOf(x.key, x.computed) === 'value') as t.ObjectProperty | undefined;
+      add(v?.value);
+    }
+  }
+  return out;
+}
+
+/** this.name(…) 调的是谁：调用所在的函数是类的方法、对象里的函数、X.prototype.f = function 时，同一个类 / 对象 / 原型上的那个 */
+function siblingMethod(ctx: Ctx, at: NodePath, name: string): { fns: FnInfo[]; exact: boolean } {
+  let m = at.getFunctionParent() as NodePath<t.Function> | null;
+  while (m && m.isArrowFunctionExpression()) m = m.getFunctionParent() as NodePath<t.Function> | null;
+  if (!m) return { fns: [], exact: false };
+  const par = m.parentPath;
+  if (m.isClassMethod() || m.isClassPrivateMethod()) return { fns: par ? memberFn(ctx, par, name) : [], exact: true };
+  if (m.isObjectMethod()) return { fns: par ? memberFn(ctx, par, name) : [], exact: true };
+  if (par?.isObjectProperty() && par.node.value === m.node) {
+    const obj = par.parentPath;
+    // 编译后的类的一项 { key, value }：到外面的数组里找
+    if (keyOf(par.node.key, par.node.computed) === 'value' && obj.parentPath?.isArrayExpression()) return { fns: memberFn(ctx, obj.parentPath, name), exact: true };
+    return { fns: memberFn(ctx, obj, name), exact: true };
+  }
+  if (par?.isClassProperty()) return { fns: par.parentPath ? memberFn(ctx, par.parentPath, name) : [], exact: true };
+  if (par?.isAssignmentExpression() && par.node.right === m.node && t.isMemberExpression(par.node.left)) {
+    return { fns: protoOf(ctx).get(calleeText(par.node.left.object) + '.' + name) ?? [], exact: false };
+  }
+  return { fns: [], exact: false };
+}
+
+/** callback：这个函数是传给谁的回调（当场执行的那些：forEach、new Promise…） */
+interface Target { ctx: Ctx; fn: FnInfo; exact: boolean; sync: boolean; callback?: string }
+
+/** 按调用栈给多个脚本里的写入位置分类（见上面的说明）。related[i] 是 scripts[i] 的写入位置，各自排好了先后 */
+export function relateAcrossScripts(scripts: ProvScript[]): { related: RelatedWriter[][]; wanted: WantedTarget[] } {
+  const ctxs = scripts.map(makeCtx);
+  const ctxOfFn = new Map<FnInfo, Ctx>();
+  for (const c of ctxs) for (const f of c.fns) ctxOfFn.set(f, c);
+  const wanted = new Map<string, WantedTarget>();
+  const baseName = (u: string): string => u.replace(/[?#].*$/, '').replace(/^.*[\\/]/, '');
+
+  /**
+   * 按名字找：太短的、重名太多的不算，找到的是静态推断。
+   * globalOnly：调用处这个名字没有声明（别的脚本里的全局函数）——给出的脚本里只有一处在顶层声明了这个名字时，就是它
+   */
+  const byName = (name: string, globalOnly: boolean): Target[] => {
+    if (name.length < 3) return [];
+    const out: Target[] = [];
+    const tops: Target[] = [];
+    for (const c of ctxs) {
+      for (const f of namedOf(c).get(name) ?? []) {
+        const b = f.name === name ? ownBinding(f) : null;
+        if (globalOnly && b && !b.scope.path.isProgram()) continue;
+        const top = !!b && b.scope.path.isProgram() && !isModuleScript(c);
+        (top ? tops : out).push({ ctx: c, fn: f, exact: false, sync: true });
+      }
+    }
+    if (globalOnly && tops.length === 1) return [{ ...tops[0], exact: true }];
+    const all = [...tops, ...out];
+    return all.length <= 3 ? all : [];
+  };
+  const fromExport = (c: Ctx, x: ExportTo | undefined, depth: number): Target[] | null => {
+    if (!x) return [];
+    if ('fns' in x) return x.fns.map((y) => ({ ctx: c, fn: y.fn, exact: true, sync: !y.wrapped }));
+    if ('module' in x) return byModule(x.module, x.name, depth + 1);
+    return bySource(x.source, x.name, depth + 1);
+  };
+  /** webpack：模块号 + 导出名。null：给出的脚本里没有这个模块 */
+  const byModule = (mod: string, name: string, depth = 0): Target[] | null => {
+    if (depth > 4) return [];
+    let found = false;
+    const out: Target[] = [];
+    for (const c of ctxs) {
+      for (const fac of factoriesOf(c).get(mod) ?? []) {
+        const ex = wpExportsOf(c, fac);
+        if (!ex.size) continue;
+        found = true;
+        out.push(...(fromExport(c, ex.get(name), depth) ?? []));
+      }
+    }
+    return found ? out : null;
+  };
+  /** import … from "./x.js"：按文件名找脚本，再按导出名。null：给出的脚本里没有这个文件 */
+  const bySource = (source: string, name: string, depth = 0): Target[] | null => {
+    if (depth > 4) return [];
+    const file = baseName(source);
+    const hits = ctxs.filter((c) => c.s.url && baseName(c.s.url) === file);
+    if (!hits.length) return null;
+    const out: Target[] = [];
+    for (const c of hits) {
+      const ex = esmExportsOf(c);
+      if (ex.has(name)) out.push(...(fromExport(c, ex.get(name), depth) ?? []));
+      else for (const star of c.esmStars) out.push(...(bySource(star, name, depth + 1) ?? []));
+    }
+    return out;
+  };
+
+  /** 这一处调用调的是谁 */
+  const resolve = (c: Ctx, site: Site): { targets: Target[]; name: string } => {
+    const p = site.path;
+    let callee: t.Node = p.node.callee;
+    for (let i = 0; i < 4; i++) {
+      if (t.isSequenceExpression(callee)) callee = callee.expressions[callee.expressions.length - 1];
+      else if (t.isParenthesizedExpression(callee)) callee = callee.expression;
+      else if (t.isCallExpression(callee) && t.isIdentifier(callee.callee, { name: 'Object' }) && callee.arguments.length === 1) callee = callee.arguments[0];
+      else if (t.isMemberExpression(callee) && (keyOf(callee.property, callee.computed) === 'call' || keyOf(callee.property, callee.computed) === 'apply')) callee = callee.object;
+      else break;
+    }
+    const local = (fns: FnInfo[], exact = true): Target[] => fns.map((fn) => ({ ctx: c, fn, exact, sync: true }));
+    if (t.isFunction(callee)) return { targets: [], name: '' };   // 立即执行的函数：已经算在这一次执行里
+    if (t.isIdentifier(callee)) {
+      const name = callee.name;
+      const b = p.scope.getBinding(name);
+      if (!b) return { targets: byName(name, true), name };
+      if (b.path.isImportSpecifier() || b.path.isImportDefaultSpecifier()) {
+        const src = (b.path.parent as t.ImportDeclaration).source.value;
+        const imp = b.path.isImportDefaultSpecifier() ? 'default' : t.isIdentifier(b.path.node.imported) ? b.path.node.imported.name : b.path.node.imported.value;
+        const got = bySource(src, imp);
+        if (got === null) { wanted.set('i:' + src, { kind: 'import', source: src }); return { targets: byName(imp, false), name: imp }; }
+        return { targets: got, name: imp };
+      }
+      return { targets: fnsOfBinding(c, b).map((y) => ({ ctx: c, fn: y.fn, exact: true, sync: !y.wrapped })), name };
+    }
+    if (!t.isMemberExpression(callee) && !t.isOptionalMemberExpression(callee)) return { targets: [], name: '' };
+    const name = keyOf(callee.property, callee.computed);
+    if (name === null) return { targets: [], name: '' };
+    let obj: t.Node = callee.object;
+    if (t.isIdentifier(obj)) {
+      const b = p.scope.getBinding(obj.name);
+      const mod = requiredModule(b);
+      if (mod !== null) {
+        const got = byModule(mod, name);
+        if (got !== null) return { targets: got, name };
+        wanted.set('w:' + mod, { kind: 'webpack', module: mod });
+        return { targets: byName(name, false), name };
+      }
+      if (b?.path.isImportNamespaceSpecifier()) {
+        const src = (b.path.parent as t.ImportDeclaration).source.value;
+        const got = bySource(src, name);
+        if (got !== null) return { targets: got, name };
+        wanted.set('i:' + src, { kind: 'import', source: src });
+        return { targets: byName(name, false), name };
+      }
+      const init = b?.path.isVariableDeclarator() ? (b.path.get('init') as NodePath) : null;
+      // var s = 转换(F()); s.makeSign(…)：F 是打包工具给 CommonJS 模块包的一层，按那个模块的导出名对
+      const facs = init ? moduleFactories(c, init) : [];
+      if (facs.length) {
+        const got = facs.flatMap((fac) => fromExport(c, wpExportsOf(c, fac).get(name), 0) ?? []);
+        if (got.length) return { targets: got, name };
+      }
+      if (init?.isThisExpression()) obj = t.thisExpression();   // var self = this; self.f(…)
+      else if (init?.isObjectExpression()) { const fns = memberFn(c, init, name); if (fns.length) return { targets: local(fns), name }; }
+      else if (init?.isNewExpression() && t.isIdentifier(init.node.callee)) {
+        // var s = new Signer(); s.sign(…)：类的方法，或 Signer.prototype.sign = function
+        const cb = init.scope.getBinding(init.node.callee.name);
+        const cls = cb?.path.isClassDeclaration() ? cb.path : cb?.path.isVariableDeclarator() && (cb.path.get('init') as NodePath).isClassExpression() ? (cb.path.get('init') as NodePath) : null;
+        const fns = cls ? memberFn(c, cls.get('body') as NodePath, name) : [];
+        if (fns.length) return { targets: local(fns), name };
+        const pr = protoOf(c).get(init.node.callee.name + '.prototype.' + name) ?? [];
+        if (pr.length) return { targets: local(pr, false), name };
+      }
+    }
+    if (t.isThisExpression(obj)) {
+      const sib = siblingMethod(c, p, name);
+      if (sib.fns.length) return { targets: local(sib.fns, sib.exact), name };
+    }
+    return { targets: byName(name, false), name };
+  };
+
+  // ── 调用栈上的每一帧：所在的那一次执行、正在进行的那次调用 ──
+  interface Frame { ctx: Ctx; frame: number; offset: number; fn: FnInfo | null; host: FnInfo | null; cur: t.Node | null }
+  const frames: Frame[] = [];
+  for (const c of ctxs) {
+    for (const s of c.s.stack) {
+      const fn = innermostFn(c.fns, s.offset);
+      const host = hostOf(c, fn);
+      let cur: t.Node | null = null;
+      for (const site of scanOf(c, host).sites) {
+        const n = site.node;
+        if (s.offset >= n.start! && s.offset < n.end! && (!cur || n.start! >= cur.start!)) cur = n;
+      }
+      frames.push({ ctx: c, frame: s.frame, offset: s.offset, fn, host, cur });
+    }
+  }
+  frames.sort((a, b) => a.frame - b.frame);
+  /** 这一帧执行到发请求的位置之前：写在前面、已经结束的；以及正在进行的那次调用的参数里的（参数先求值） */
+  const before = (f: Frame, start: number, end: number): boolean => {
+    if (f.offset >= start && f.offset < end) return false;
+    return end <= f.offset || (!!f.cur && start >= f.cur.start! && end <= f.cur.end!);
+  };
+  const isOnStack = (c: Ctx, host: FnInfo | null): boolean => frames.some((f) => f.ctx === c && f.host === host);
+
+  // ── 调用栈上的函数在发请求之前调用过谁（最多 3 层） ──
+  interface Reach { frame: number; exact: boolean; certain: boolean; depth: number; caller: string; callCtx: Ctx; line: number; calledAs: string; through: string[]; callback?: string; score: number }
+  const reach = new Map<FnInfo, Reach>();
+  const queue: FnInfo[] = [];
+  const MAX_DEPTH = 3;
+  const offer = (tg: Target, r: Omit<Reach, 'score'>): void => {
+    if (isOnStack(tg.ctx, hostOf(tg.ctx, tg.fn))) return;
+    const score = (r.certain ? 0 : r.exact ? 1 : 2) * 1e6 + r.depth * 1e4 + r.frame;
+    const old = reach.get(tg.fn);
+    if (old && old.score <= score) return;
+    reach.set(tg.fn, { ...r, score });
+    queue.push(tg.fn);
+  };
+  /** 一处调用带来的目标：被调用的函数；传给当场执行回调的函数（forEach、new Promise）的回调 */
+  const targetsAt = (c: Ctx, site: Site): { targets: Target[]; name: string } => {
+    const r = resolve(c, site);
+    const callee = site.node.callee;
+    const key = t.isMemberExpression(callee) ? keyOf(callee.property, callee.computed) : t.isIdentifier(callee) ? callee.name : null;
+    if (key !== null && (SYNC_CALLBACK.has(key) || (t.isNewExpression(site.node) && key === 'Promise'))) {
+      for (const a of site.node.arguments) {
+        const f = t.isFunction(a) ? c.byNode.get(a) : undefined;
+        // 回调当场执行，但执行几次（数组是不是空的）不知道：静态推断
+        if (f) r.targets.push({ ctx: c, fn: f, exact: true, sync: t.isNewExpression(site.node), callback: calleeText(callee) });
+      }
+    }
+    return r;
+  };
+  for (const f of frames) {
+    const caller = f.fn ? displayName(f.ctx, f.fn) : '';
+    for (const site of scanOf(f.ctx, f.host).sites) {
+      if (!before(f, site.node.start!, site.node.end!)) continue;
+      const { targets, name } = targetsAt(f.ctx, site);
+      const sure = site.arms.every((a) => f.offset >= a.start && f.offset <= a.end);
+      for (const tg of targets) {
+        offer(tg, { frame: f.frame, exact: tg.exact, certain: tg.exact && tg.sync && sure, depth: 1, caller, callCtx: f.ctx, line: site.node.loc?.start.line ?? 0, calledAs: tg.callback ? '' : name, through: [], ...(tg.callback ? { callback: tg.callback } : {}) });
+      }
+    }
+  }
+  for (let done = 0; queue.length && done < 400; done++) {
+    const fn = queue.shift()!;
+    const r = reach.get(fn)!;
+    const c = ctxOfFn.get(fn)!;
+    // 异步函数编译出来的包装：里面真正的函数体跟着执行
+    for (const b of syncBodies(c, fn)) offer({ ctx: c, fn: b, exact: true, sync: true }, { ...r, calledAs: r.depth === 1 ? r.calledAs : '' });
+    if (r.depth >= MAX_DEPTH) continue;
+    const me = displayName(c, fn) || '(匿名函数)';
+    for (const site of scanOf(c, fn).sites) {
+      const { targets } = targetsAt(c, site);
+      for (const tg of targets) {
+        if (tg.fn === fn) continue;
+        offer(tg, { ...r, exact: r.exact && tg.exact, certain: r.certain && tg.exact && tg.sync && site.arms.length === 0, depth: r.depth + 1, calledAs: '', through: [...r.through, me], callback: undefined });
+      }
+    }
+  }
+
+  // ── 写入位置分类 ──
+  const related = ctxs.map((c) => {
+    const out: RelatedWriter[] = c.s.writers.map((w) => {
+      const me = w.fn ? c.fns.find((f) => f.start === w.fn!.start && f.end === w.fn!.end) ?? null : null;
+      const host = hostOf(c, me);
+      // 同一次执行在调用栈上
+      const mine = frames.filter((f) => f.ctx === c && f.host === host);
+      if (mine.length) {
+        const f = mine[0];
+        if (w.start > f.offset && !before(f, w.start, w.end)) return { ...w, role: 'after-call', frame: f.frame };
+        const arms = [...w.conds, ...armsAboveIifes(me ? me.path : null)];
+        const sure = arms.every((a) => f.offset >= a.start && f.offset <= a.end);
+        return { ...w, role: sure ? 'on-stack' : 'branch', frame: f.frame };
+      }
+      // 调用栈上的函数在发请求之前调用过它（直接，或隔几层）
+      const r = (me && reach.get(me)) || (host && reach.get(host)) || null;
+      if (r) {
+        const mineName = me ? displayName(c, me) : '';
+        return {
+          ...w, role: 'called-before', frame: r.frame, via: r.caller || '(匿名函数)',
+          ...(r.certain ? { certain: true } : {}),
+          ...(r.depth === 1 && r.calledAs && r.calledAs !== mineName ? { calledAs: r.calledAs } : {}),
+          ...(r.callback ? { callbackOf: r.callback } : {}),
+          ...(r.callCtx !== c ? { callScript: r.callCtx.s.label } : {}),
+          callLine: r.line,
+          ...(r.through.length ? { through: r.through } : {}),
+        };
+      }
+      // 它写的对象被调用栈上的函数在发请求之前用到了
+      const obj = writtenObject(w);
+      if (obj) {
+        let best: { frame: number; via: string } | null = null;
+        const take = (frame: number, via: string): void => { if (!best || frame < best.frame) best = { frame, via }; };
+        if (obj.binding) {
+          for (const ref of [...obj.binding.referencePaths, ...obj.binding.constantViolations]) {
+            const n = ref.node;
+            if (n.start == null || n.end == null) continue;
+            const up = ref.getFunctionParent();
+            const rf = up ? c.byNode.get(up.node) ?? null : null;
+            const rh = hostOf(c, rf);
+            if (rh === host) continue;
+            for (const f of frames) if (f.ctx === c && f.host === rh && before(f, n.start, n.end)) take(f.frame, f.fn ? displayName(c, f.fn) : '');
+            const rr = (rf && reach.get(rf)) || (rh && reach.get(rh));
+            if (rr) take(rr.frame, rr.caller);
+          }
+        } else {
+          for (const f of frames) {
+            if (f.ctx === c && f.host === host) continue;
+            if (scanOf(f.ctx, f.host).globals.some((g) => g.name === obj.name && before(f, g.start, g.end))) take(f.frame, f.fn ? displayName(f.ctx, f.fn) : '');
+          }
+        }
+        if (best) return { ...w, role: 'used', frame: (best as { frame: number }).frame, via: (best as { via: string }).via || '(匿名函数)', object: obj.name };
+      }
+      // 2026-12-04 用户（mashangpa）：「这次的调用栈上没有是什么意思」。真正写请求头 m 的是传给 $[Jms](…) 的请求拦截器：
+      // 发请求前先执行、改完配置就返回，请求发出那一刻它已经不在调用栈上。所在函数直接作为参数传给了别的函数时，标成回调
+      const cb = host ? callbackOf(host.path) : null;
+      if (cb) return { ...w, role: 'callback', frame: null, via: cb };
+      return { ...w, role: 'elsewhere', frame: null };
+    });
+    // 调用栈上最后一次写入：一定执行过的写入里帧号最小（离发请求最近）、同一帧里最靠后。
+    // 比它更晚、但在不一定走过的分支里的写入（branch）也可能覆盖它，面板一并列出
+    let last: RelatedWriter | null = null;
+    for (const w of out) if (w.role === 'on-stack' && (!last || w.frame! < last.frame! || (w.frame === last.frame && w.start > last.start))) last = w;
+    if (last) last.role = 'last';
+    return out.sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role] || Number(!!b.certain) - Number(!!a.certain) || (a.through?.length ?? 0) - (b.through?.length ?? 0) || (a.frame ?? 99) - (b.frame ?? 99) || b.start - a.start);
+  });
+  return { related, wanted: [...wanted.values()] };
 }
 
 /**
- * 按调用栈给写入位置分类，排出先后（见文件开头）。
- * outside：调用栈上别的脚本里的函数在发请求之前发出的调用（callsBeforeRequest），用来认出「别的文件调用过、已经返回」的写入
+ * 这个函数是传给谁的回调：直接作参数（x.use(function () { … })），或写在作参数的配置对象里
+ * （$.ajaxSetup({ beforeSend: function () { … } })、axios.create({ transformRequest: [function () { … }] })）
  */
-export function relateWritersToStack(ast: File, writers: FieldWriter[], stack: StackOffset[], outside: CallBefore[] = []): RelatedWriter[] {
-  // 每一帧所在的最内层函数
-  const fns = functionsOf(ast);
-  const frames = stack.map((s) => ({ ...s, fn: innermostFn(fns, s.offset) }));
-  let ownCalls: ScannedCall[] | null = null;
-  const exportsCache = new Map<FnInfo, FnExports>();
-  const out: RelatedWriter[] = writers.map((w) => {
-    const mine = frames.filter((f) => (f.fn ? !!w.fn && f.fn.start === w.fn.start && f.fn.end === w.fn.end : !w.fn)).sort((a, b) => a.frame - b.frame);
-    if (mine.length) {
-      const f = mine[0];
-      if (w.start > f.offset) return { ...w, role: 'after-call', frame: f.frame };
-      const certain = w.conds.every((c) => f.offset >= c.start && f.offset <= c.end);
-      return { ...w, role: certain ? 'on-stack' : 'branch', frame: f.frame };
-    }
-    const me = w.fn ? fns.find((f) => f.start === w.fn!.start && f.end === w.fn!.end) : undefined;
-    // 调用栈上的函数（本脚本的、别的脚本的）在发请求之前调用过它：对到声明、那次调用又一定执行过的最可信，其次离发请求近的
-    if (me) {
-      ownCalls ??= scanCalls(fns, stack);
-      let ex = exportsCache.get(me);
-      if (!ex) exportsCache.set(me, ex = exportsOf(me));
-      let best: { c: ScannedCall; sure: boolean; same: boolean; score: number } | null = null;
-      const consider = (c: ScannedCall, same: boolean): void => {
-        const hit = hitOf(c, me, ex!, same);
-        if (!hit) return;
-        const sure = hit === 'exact' && c.certain;
-        const score = (sure ? 0 : hit === 'exact' ? 1 : c.certain ? 2 : 3) * 1000 + c.frame;
-        if (!best || score < best.score) best = { c, sure, same, score };
-      };
-      for (const c of ownCalls) consider(c, true);
-      for (const c of outside) consider(c, false);
-      if (best) {
-        const { c, sure, same } = best as { c: ScannedCall; sure: boolean; same: boolean };
-        return {
-          ...w, role: 'called-before', frame: c.frame, via: c.caller || '(匿名函数)',
-          ...(sure ? { certain: true } : {}),
-          ...(c.name !== me.name ? { calledAs: c.name } : {}),
-          ...(same ? {} : { callScript: c.script ?? '' }),
-          callLine: c.line,
-        };
+function callbackOf(fn: NodePath<t.Function>): string | null {
+  const par = fn.parentPath;
+  // 传给立即执行的启动函数的（(function (root, factory) { … })(this, function () { 整个库 })）是模块本身，不是回调
+  if (par && (par.isCallExpression() || par.isNewExpression()) && (par.node.arguments as t.Node[]).includes(fn.node)) return t.isFunction(par.node.callee) ? null : calleeText(par.node.callee);
+  // 配置对象里的一项：{ beforeSend: function () { … } }、{ transformRequest: [function () { … }] }，对象直接作参数。
+  // 模块表（{ 88077: function (n, t, r) { … } }、键不是名字的、传给立即执行的启动函数的）不是回调
+  let prop: NodePath | null = null;
+  if (fn.isObjectMethod()) prop = fn;
+  else if (par?.isObjectProperty() && par.node.value === fn.node) prop = par;
+  else if (par?.isArrayExpression() && par.parentPath?.isObjectProperty() && par.parentPath.node.value === par.node) prop = par.parentPath;
+  if (!prop) return null;
+  const key = keyOf((prop.node as any).key, (prop.node as any).computed);
+  const obj = prop.parentPath;
+  const call = obj?.parentPath;
+  if (!key || !/^[A-Za-z_$][\w$]*$/.test(key) || !obj?.isObjectExpression() || !call || !(call.isCallExpression() || call.isNewExpression())) return null;
+  if (!(call.node.arguments as t.Node[]).includes(obj.node) || t.isFunction(call.node.callee)) return null;
+  return calleeText(call.node.callee) + ' 的 ' + key;
+}
+
+/** 只看一个脚本时的写法（按调用栈给写入位置分类，排出先后） */
+export function relateWritersToStack(ast: File, writers: FieldWriter[], stack: StackOffset[]): RelatedWriter[] {
+  return relateAcrossScripts([{ label: '', ast, stack, writers }]).related[0];
+}
+
+/** 这一处写进了哪个对象（名字、声明）：x.sign = … 的 x；h = { sign: … } 的 h；q.append("sign", …) 的 q；url = base + "&sign=" + … 的 url */
+function writtenObject(w: FieldWriter): { binding: Binding | null; name: string } | null {
+  const p = writerPaths.get(w);
+  if (!p) return null;
+  let target: t.Node | null = null;
+  const n: any = p.node;
+  if (w.kind === 'assign') target = n.left.object;
+  else if (w.kind === 'append' || w.kind === 'header') target = t.isMemberExpression(n.callee) ? n.callee.object : null;
+  else {
+    let q: NodePath = p;
+    for (let i = 0; i < 16 && q.parentPath; i++) {
+      const par = q.parentPath;
+      if (par.isVariableDeclarator() && par.node.init === q.node) { target = par.node.id; break; }
+      if (par.isAssignmentExpression() && par.node.right === q.node) { target = par.node.left; break; }
+      if (par.isCallExpression() && par.node.arguments.length > 1 && par.node.arguments[0] !== q.node && (par.node.arguments as t.Node[]).includes(q.node)) {
+        // Object.assign(target, { sign: … })、$.extend(target, { … })
+        const k = t.isMemberExpression(par.node.callee) ? keyOf(par.node.callee.property, par.node.callee.computed) : null;
+        if (k === 'assign' || k === 'extend' || k === 'merge') { target = par.node.arguments[0]; break; }
       }
+      if (par.isStatement() || par.isFunction()) break;
+      q = par;
     }
-    // 2026-12-04 用户（mashangpa）：「这次的调用栈上没有是什么意思」。真正写请求头 m 的是传给 $[Jms](…) 的请求拦截器：
-    // 发请求前先执行、改完配置就返回，请求发出那一刻它已经不在调用栈上。所在函数直接作为参数传给了别的函数时，标成回调
-    const par = me?.path.parentPath;
-    if (par && (par.isCallExpression() || par.isNewExpression()) && (par.node.arguments as t.Node[]).includes(me!.path.node)) {
-      return { ...w, role: 'callback', frame: null, via: calleeText(par.node.callee) };
-    }
-    return { ...w, role: 'elsewhere', frame: null };
-  });
-  // 调用栈上最后一次写入：一定执行过的写入里帧号最小（离发请求最近）、同一帧里最靠后。
-  // 比它更晚、但在不一定走过的分支里的写入（branch）也可能覆盖它，面板一并列出
-  let last: RelatedWriter | null = null;
-  for (const w of out) if (w.role === 'on-stack' && (!last || w.frame! < last.frame! || (w.frame === last.frame && w.start > last.start))) last = w;
-  if (last) last.role = 'last';
-  return out.sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role] || Number(!!b.certain) - Number(!!a.certain) || (a.frame ?? 99) - (b.frame ?? 99) || b.start - a.start);
+  }
+  while (target && (t.isMemberExpression(target) || t.isOptionalMemberExpression(target))) target = target.object;
+  if (!target || !t.isIdentifier(target)) return null;
+  const name = target.name;
+  if (name === 'window' || name === 'self' || name === 'globalThis' || name === 'document' || name === 'top' || name === 'parent') return null;
+  const binding = p.scope.getBinding(name) ?? null;
+  // 函数的参数：别的函数用不到同一个名字，不算
+  return binding || name.length >= 3 ? { binding, name } : null;
 }
 
 /** 值的形状：长度 + 字符种类 */
