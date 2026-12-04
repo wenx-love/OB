@@ -7773,14 +7773,21 @@ function findFieldWriters(ast, code, field, ignoreCase = false, cookie = false) 
     return out.sort((a, b) => a.start - b.start);
   }
   const inQuery = new RegExp("(^|[?&])" + escapeRe(field) + "=", ignoreCase ? "i" : "");
+  const definesFn = (v, p) => {
+    if (!v) return false;
+    if (libExports.isFunction(v) || libExports.isClass(v)) return true;
+    if (!libExports.isIdentifier(v)) return false;
+    const b = p.scope.getBinding(v.name);
+    return !!b && (b.path.isFunctionDeclaration() || b.path.isClassDeclaration());
+  };
   traverse$2(ast, {
     ObjectProperty(p) {
       if (p.parentPath.isObjectPattern()) return;
-      if (same(keyOf(p.node.key, p.node.computed))) add("object-key", p.node, p);
+      if (same(keyOf(p.node.key, p.node.computed)) && !definesFn(p.node.value, p)) add("object-key", p.node, p);
     },
     AssignmentExpression(p) {
       const l = p.node.left;
-      if (libExports.isMemberExpression(l) && same(keyOf(l.property, l.computed))) add("assign", p.node, p);
+      if (libExports.isMemberExpression(l) && same(keyOf(l.property, l.computed)) && !definesFn(p.node.right, p)) add("assign", p.node, p);
     },
     CallExpression(p) {
       const c = p.node.callee;
@@ -8059,13 +8066,35 @@ function syncBodies(ctx, fn) {
   }
   return out.slice(0, 4);
 }
+const requireLike = /* @__PURE__ */ new WeakMap();
+function isRequire(b) {
+  if (!b) return false;
+  if (b.kind === "param") return true;
+  let got = requireLike.get(b);
+  if (got === void 0) {
+    got = false;
+    const fn = b.path.isFunctionDeclaration() ? b.path : b.path.isVariableDeclarator() && b.path.get("init").isFunction() ? b.path.get("init") : null;
+    if (fn) {
+      fn.traverse({
+        MemberExpression(p) {
+          if (keyOf(p.node.property, p.node.computed) === "exports") {
+            got = true;
+            p.stop();
+          }
+        }
+      });
+    }
+    requireLike.set(b, got);
+  }
+  return got;
+}
 function requiredModule(b) {
   if (!b || !b.path.isVariableDeclarator()) return null;
   const direct = (init22) => {
     if (!libExports.isCallExpression(init22) || !libExports.isIdentifier(init22.callee) || init22.arguments.length !== 1) return null;
     const a = init22.arguments[0];
     if (!libExports.isNumericLiteral(a) && !libExports.isStringLiteral(a)) return null;
-    return b.path.scope.getBinding(init22.callee.name)?.kind === "param" ? String(a.value) : null;
+    return isRequire(b.path.scope.getBinding(init22.callee.name)) ? String(a.value) : null;
   };
   const init2 = b.path.node.init;
   const mod = direct(init2) ?? (libExports.isCallExpression(init2) && init2.arguments.length >= 1 ? direct(init2.arguments[0]) : null);
@@ -11460,7 +11489,8 @@ const PROV_SCRIPT_MAX = 6;
 const PROV_EXTRA_MAX = 4;
 function mayWriteField(sc, field, ignoreCase) {
   const esc2 = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp("(?:^|[^\\w$])[\"'`]?" + esc2 + "[\"'`]?\\s*(?:[:=,)\\]]|\\+)", ignoreCase ? "i" : "").test(sc.source);
+  const re = new RegExp("(?:^|[^\\w$])[\"'`]?" + esc2 + "[\"'`]?\\s*(?:[:=,)\\]]|\\+)", ignoreCase ? "i" : "");
+  return re.test(sc.source) || typeof sc.recovered === "string" && re.test(sc.recovered);
 }
 function definesWanted(sc, wanted) {
   const base = (u) => u.replace(/[?#].*$/, "").replace(/^.*[\\/]/, "");
@@ -11552,31 +11582,38 @@ async function showFieldProvenance(r, f, out) {
     return true;
   };
   for (const [sc, e] of [...byScript].slice(0, PROV_SCRIPT_MAX)) if (!await prepare(sc, e.scriptId, e.stack, false)) return;
-  const relate = () => relateAcrossScripts(prepared.map((p) => ({
-    label: shortUrl(p.sc.url) + (p.restored ? " 还原后" : " "),
-    url: p.sc.url,
-    ast: p.ast,
-    stack: p.stack,
-    writers: p.writers
-  })));
+  const relate = () => {
+    const list = prepared.map((p) => ({ label: shortUrl(p.sc.url) + (p.restored ? " 还原后" : " "), url: p.sc.url, ast: p.ast, stack: p.stack, writers: p.writers }));
+    try {
+      return relateAcrossScripts(list);
+    } catch (err) {
+      rtLog("warn", "字段溯源：按调用栈给写入位置分类时出错：" + String(err?.message ?? err));
+      return { related: list.map((s) => s.writers.map((w) => ({ ...w, role: "elsewhere", frame: null }))), wanted: [] };
+    }
+  };
   let res = relate();
   const confirmed = () => res.related.some((ws) => ws.some((w) => w.role === "last" || w.role === "on-stack" || w.role === "called-before"));
   let extraLeft = PROV_EXTRA_MAX;
   let skipped = 0;
   if (byScript.size > 0 && !confirmed()) {
-    const rest = scripts.filter((sc) => !prepared.some((p) => p.sc === sc) && !byScript.has(sc));
+    const more = (sc) => {
+      const e = byScript.get(sc);
+      return prepare(sc, e?.scriptId ?? liveScriptId(sc) ?? "", e?.stack ?? [], !e);
+    };
+    const rest = scripts.filter((sc) => !prepared.some((p) => p.sc === sc));
     const withField = rest.filter((sc) => mayWriteField(sc, f.field, f.where === "header"));
-    const wantedFirst = res.wanted.length ? [...withField.filter((sc) => definesWanted(sc, res.wanted)), ...withField.filter((sc) => !definesWanted(sc, res.wanted))] : withField;
-    skipped = Math.max(0, wantedFirst.length - extraLeft);
-    for (const sc of wantedFirst.slice(0, extraLeft)) {
-      if (!await prepare(sc, liveScriptId(sc) ?? "", [], true)) return;
+    const rank = (sc) => byScript.has(sc) ? 0 : res.wanted.length && definesWanted(sc, res.wanted) ? 1 : 2;
+    const ranked = withField.map((sc) => ({ sc, r: rank(sc) })).sort((a, b) => a.r - b.r).map((x) => x.sc);
+    skipped = Math.max(0, ranked.length - extraLeft);
+    for (const sc of ranked.slice(0, extraLeft)) {
+      if (!await more(sc)) return;
       extraLeft--;
     }
     if (extraLeft < PROV_EXTRA_MAX) res = relate();
     if (!confirmed() && res.wanted.length && extraLeft > 0) {
       const bridges = rest.filter((sc) => !prepared.some((p) => p.sc === sc) && definesWanted(sc, res.wanted)).slice(0, Math.min(2, extraLeft));
       for (const sc of bridges) {
-        if (!await prepare(sc, liveScriptId(sc) ?? "", [], true)) return;
+        if (!await more(sc)) return;
         extraLeft--;
       }
       if (bridges.length) res = relate();
@@ -11595,7 +11632,8 @@ async function showFieldProvenance(r, f, out) {
   const order = { last: 0, "on-stack": 1, branch: 2, "called-before": 3, used: 4, callback: 5, "after-call": 6, elsewhere: 7 };
   found.sort((a, b) => order[a.w.role] - order[b.w.role] || Number(!!b.pausedIn) - Number(!!a.pausedIn) || Number(!!b.w.certain) - Number(!!a.w.certain) || Number(a.offStack) - Number(b.offStack) || (a.w.through?.length ?? 0) - (b.w.through?.length ?? 0) || (a.w.frame ?? 99) - (b.w.frame ?? 99));
   const extra = prepared.filter((p) => p.offStack).length;
-  const searched = (byScript.size > PROV_SCRIPT_MAX ? "这次请求调用栈上有 " + byScript.size + " 个脚本，在离发请求最近的 " + PROV_SCRIPT_MAX + " 个" : "在这次请求调用栈上的 " + byScript.size + " 个脚本") + (extra ? "、另外 " + extra + " 个不在调用栈上的脚本" + (skipped ? "（还有 " + skipped + " 个像是写了这个字段的没看）" : "") : "") + "里";
+  const onStack = prepared.length - extra;
+  const searched = (byScript.size <= onStack ? "在这次请求调用栈上的 " + byScript.size + " 个脚本" : "这次请求调用栈上有 " + byScript.size + " 个脚本，在" + (onStack === PROV_SCRIPT_MAX ? "离发请求最近的 " + PROV_SCRIPT_MAX + " 个" : "其中 " + onStack + " 个")) + (extra ? "、另外 " + extra + " 个不在调用栈上的脚本" : "") + (skipped ? "（还有 " + skipped + " 个像是写了这个字段的脚本没看）" : "") + "里";
   if (byScript.size === 0) lines.push(provLine("warn", "这次请求调用栈上的脚本都不在左侧列表里，找不到写入位置"));
   else if (found.length === 0) lines.push(provLine("warn", searched + "没找到写「" + f.field + "」的代码：字段名可能是运行时拼出来的、还没解码（在发请求的位置下断点，解码后再看），也可能是浏览器或别的脚本加的"));
   else {

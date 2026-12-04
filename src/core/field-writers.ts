@@ -188,15 +188,24 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
     return out.sort((a, b) => a.start - b.start);
   }
   const inQuery = new RegExp('(^|[?&])' + escapeRe(field) + '=', ignoreCase ? 'i' : '');
+  // 值是函数或类的定义（Signer.prototype.sign = function、{ sign: function () { … } }、exports.sign = sign）：
+  // 这是在定义一个名叫 sign 的方法，不是写请求里的字段（函数发不出去）。不算写入
+  const definesFn = (v: t.Node | null | undefined, p: NodePath): boolean => {
+    if (!v) return false;
+    if (t.isFunction(v) || t.isClass(v)) return true;
+    if (!t.isIdentifier(v)) return false;
+    const b = p.scope.getBinding(v.name);
+    return !!b && (b.path.isFunctionDeclaration() || b.path.isClassDeclaration());
+  };
   traverse(ast, {
     ObjectProperty(p: NodePath<t.ObjectProperty>) {
       // 解构（const { sign } = x）是读，不是写
       if (p.parentPath.isObjectPattern()) return;
-      if (same(keyOf(p.node.key, p.node.computed))) add('object-key', p.node, p);
+      if (same(keyOf(p.node.key, p.node.computed)) && !definesFn(p.node.value, p)) add('object-key', p.node, p);
     },
     AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
       const l = p.node.left;
-      if (t.isMemberExpression(l) && same(keyOf(l.property, l.computed))) add('assign', p.node, p);
+      if (t.isMemberExpression(l) && same(keyOf(l.property, l.computed)) && !definesFn(p.node.right, p)) add('assign', p.node, p);
     },
     CallExpression(p: NodePath<t.CallExpression>) {
       const c = p.node.callee;
@@ -582,14 +591,36 @@ function syncBodies(ctx: Ctx, fn: FnInfo): FnInfo[] {
   return out.slice(0, 4);
 }
 
-/** x 是不是 webpack 的 require(模块号) 取来的模块：var x = r(88077)，r 是所在模块函数的参数。是的话给出模块号 */
+/**
+ * 这个名字是不是打包工具的 require：模块函数的参数（function (n, t, r) { … r(88077) … }）；
+ * 或者启动代码里那个取模块的函数本身（入口模块和它写在一起时：function r(n) { … return e[n](i, i.exports, r), i.exports; }）
+ */
+const requireLike = new WeakMap<Binding, boolean>();
+function isRequire(b: Binding | undefined | null): boolean {
+  if (!b) return false;
+  if (b.kind === 'param') return true;
+  let got = requireLike.get(b);
+  if (got === undefined) {
+    got = false;
+    const fn = b.path.isFunctionDeclaration() ? b.path : b.path.isVariableDeclarator() && (b.path.get('init') as NodePath).isFunction() ? (b.path.get('init') as NodePath) : null;
+    if (fn) {
+      fn.traverse({
+        MemberExpression(p: NodePath<t.MemberExpression>) { if (keyOf(p.node.property, p.node.computed) === 'exports') { got = true; p.stop(); } },
+      } as any);
+    }
+    requireLike.set(b, got);
+  }
+  return got;
+}
+
+/** x 是不是 require(模块号) 取来的模块：var x = r(88077)。是的话给出模块号 */
 function requiredModule(b: Binding | undefined | null): string | null {
   if (!b || !b.path.isVariableDeclarator()) return null;
   const direct = (init: t.Node | null | undefined): string | null => {
     if (!t.isCallExpression(init) || !t.isIdentifier(init.callee) || init.arguments.length !== 1) return null;
     const a = init.arguments[0];
     if (!t.isNumericLiteral(a) && !t.isStringLiteral(a)) return null;
-    return b.path.scope.getBinding(init.callee.name)?.kind === 'param' ? String(a.value) : null;
+    return isRequire(b.path.scope.getBinding(init.callee.name)) ? String(a.value) : null;
   };
   const init = b.path.node.init;
   // 外面套一层转换：var _sign = interop(require("./sign"))
