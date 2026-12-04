@@ -3725,6 +3725,9 @@ async function removeBreakpointsAtLine(pre: HTMLPreElement | null, ln: number): 
   if (!pre || !sc || ln < 0) return;
   const list = bpsOnPaneLine(pre, sc, ln);
   if (!list.length) return;
+  // 2026-12-04 用户：「OB 面板下的断点跳到了，右键放开这个断点，为什么页面没有继续执行？」删断点本身不会恢复执行
+  // （Chrome「源代码」里也一样）。放开的正是这次停住的断点时，放开后接着继续执行
+  const wasHit = rtIsPaused && list.some((b) => rtHitBreakpoints.includes(b.id));
   for (const b of list) {
     const r = await bpRequest({ type: 'debugger-remove-breakpoint', breakpointId: b.id });
     // 调试器断开过时断点已经不在了：同样从列表里去掉
@@ -3733,7 +3736,11 @@ async function removeBreakpointsAtLine(pre: HTMLPreElement | null, ln: number): 
     if (!r.ok) rtLog('warn', '放开断点时后台报错（断点可能已经不在了）：' + r.error);
   }
   markBreakpointRows(activeScript);
-  setStatus('已放开 ' + (sc.url ? shortUrl(sc.url) : '动态脚本') + ' 第 ' + (ln + 1) + ' 行的断点');
+  const where = (sc.url ? shortUrl(sc.url) : '动态脚本') + ' 第 ' + (ln + 1) + ' 行的断点';
+  if (wasHit && rtIsPaused && rtPort) {
+    rtPort.postMessage({ type: 'debugger-resume', tabId: inspectedTabId });
+    setStatus('已放开 ' + where + '，页面继续执行');
+  } else setStatus('已放开 ' + where);
 }
 ctxBpSet.addEventListener('click', () => { contextMenu.classList.remove('visible'); void setBreakpointAtLine(ctxPane, ctxBpLine); });
 ctxBpRemove.addEventListener('click', () => {
@@ -4102,6 +4109,8 @@ let wasmPanel: ReturnType<typeof initWasmPanel> | null = null;
 let rtStatus: DebuggerConnectionStatus = 'disconnected';
 let rtRuntimeEnabled = false;
 let rtIsPaused = false;
+/** 这次暂停命中的插件断点（Debugger.paused 的 hitBreakpoints；只含插件这条调试连接下的断点） */
+let rtHitBreakpoints: string[] = [];
 
 // ── 初始化：连接到 Background ──
 rtTabIdEl.textContent = String(inspectedTabId);
@@ -4162,6 +4171,7 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
 
     case 'paused': {
       rtIsPaused = true;
+      rtHitBreakpoints = Array.isArray(ev.info?.hitBreakpoints) ? ev.info.hitBreakpoints : [];
       updateRtPauseUI(ev.info);
       manualPanel?.onPaused(ev.info);
       selEvalPauseChanged();
@@ -4170,6 +4180,7 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
 
     case 'resumed': {
       rtIsPaused = false;
+      rtHitBreakpoints = [];
       rtPauseEl.textContent = '运行中';
       rtPauseEl.className = 'rt-value rt-badge running';
       rtScriptIdEl.textContent = '—';

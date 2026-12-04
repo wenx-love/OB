@@ -11356,6 +11356,7 @@ async function removeBreakpointsAtLine(pre, ln) {
   if (!pre || !sc || ln < 0) return;
   const list = bpsOnPaneLine(pre, sc, ln);
   if (!list.length) return;
+  const wasHit = rtIsPaused && list.some((b) => rtHitBreakpoints.includes(b.id));
   for (const b of list) {
     const r = await bpRequest({ type: "debugger-remove-breakpoint", breakpointId: b.id });
     const i = userBreakpoints.indexOf(b);
@@ -11363,7 +11364,11 @@ async function removeBreakpointsAtLine(pre, ln) {
     if (!r.ok) rtLog("warn", "放开断点时后台报错（断点可能已经不在了）：" + r.error);
   }
   markBreakpointRows(activeScript);
-  setStatus("已放开 " + (sc.url ? shortUrl(sc.url) : "动态脚本") + " 第 " + (ln + 1) + " 行的断点");
+  const where = (sc.url ? shortUrl(sc.url) : "动态脚本") + " 第 " + (ln + 1) + " 行的断点";
+  if (wasHit && rtIsPaused && rtPort) {
+    rtPort.postMessage({ type: "debugger-resume", tabId: inspectedTabId });
+    setStatus("已放开 " + where + "，页面继续执行");
+  } else setStatus("已放开 " + where);
 }
 ctxBpSet.addEventListener("click", () => {
   contextMenu.classList.remove("visible");
@@ -11715,6 +11720,7 @@ let vmPanel = null;
 let wasmPanel = null;
 let rtStatus = "disconnected";
 let rtIsPaused = false;
+let rtHitBreakpoints = [];
 rtTabIdEl.textContent = String(inspectedTabId);
 connectPort();
 function connectPort() {
@@ -11766,6 +11772,7 @@ function handleDebuggerEvent(msg) {
     }
     case "paused": {
       rtIsPaused = true;
+      rtHitBreakpoints = Array.isArray(ev.info?.hitBreakpoints) ? ev.info.hitBreakpoints : [];
       updateRtPauseUI(ev.info);
       manualPanel?.onPaused(ev.info);
       selEvalPauseChanged();
@@ -11773,6 +11780,7 @@ function handleDebuggerEvent(msg) {
     }
     case "resumed": {
       rtIsPaused = false;
+      rtHitBreakpoints = [];
       rtPauseEl.textContent = "运行中";
       rtPauseEl.className = "rt-value rt-badge running";
       rtScriptIdEl.textContent = "—";

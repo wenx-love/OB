@@ -650,6 +650,8 @@ function handlePaused(tabId: number, params: any): void {
       },
       url: cf.url || '',
     })),
+    // 2026-12-04：面板据此知道这次停在哪些插件断点上（放开正停着的断点时接着继续执行）
+    hitBreakpoints: Array.isArray(params.hitBreakpoints) ? params.hitBreakpoints.map(String) : [],
   };
 
   log(tabId, 'info', `已暂停 (${reason})`);
