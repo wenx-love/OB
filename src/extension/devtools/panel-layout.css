@@ -430,9 +430,12 @@ tr.code-row.folded td.line-code:hover::after { background: #e3e9f2; border-color
 #code-recovered .tk-long.open { display: inline; max-width: none; overflow: visible; cursor: text; }
 
 /* 2026-12-01 左栏选中表达式、鼠标停到选区上显示值：固定在选区下面不跟随鼠标，可以选中复制；函数可跳到定义 */
-.sel-eval-tip { position: fixed; z-index: 75; max-height: 50vh; overflow: auto; padding: 5px 9px; background: #ffffff; color: #2b3640; border: 1px solid #d0d3d9; border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); font: 12px/1.5 var(--code-font, monospace); user-select: text; }
+/* 2026-12-04 用户：代码多一点的函数出现两个滚动条，外面那个去掉。框本身不滚：只有内容（代码、值）滚，按钮栏固定在底下 */
+.sel-eval-tip { position: fixed; z-index: 75; max-height: 50vh; overflow: hidden; display: flex; flex-direction: column; padding: 5px 9px; background: #ffffff; color: #2b3640; border: 1px solid #d0d3d9; border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); font: 12px/1.5 var(--code-font, monospace); user-select: text; }
 .sel-eval-tip[hidden] { display: none; }
 .sel-eval-body { white-space: pre-wrap; word-break: break-all; color: #1a1aa6; }
+.sel-eval-tip > .sel-eval-body, .sel-eval-tip > .sel-eval-code { flex: 0 1 auto; min-height: 0; max-height: none; overflow: auto; }
+.sel-eval-tip > .sel-eval-actions { flex: none; }
 .sel-eval-body.sel-eval-err { color: #8a4b00; }
 /* 悬停显示的是函数：代码按代码栏的配色（tk-* 类）显示 */
 .sel-eval-code { margin: 0; max-height: 45vh; overflow: auto; white-space: pre; font: 12.5px/1.5 "Cascadia Code", "Fira Code", Consolas, monospace; color: #6b6b6b; user-select: text; }
