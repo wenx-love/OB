@@ -14,7 +14,7 @@ import type { NodePath } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
 
-export type WriterKind = 'object-key' | 'assign' | 'append' | 'header' | 'query-string';
+export type WriterKind = 'object-key' | 'assign' | 'append' | 'header' | 'query-string' | 'cookie';
 
 export interface FieldWriter {
   kind: WriterKind;
@@ -78,7 +78,7 @@ const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
  * 代码里所有写字段 field 的位置：对象字面量的键、x.field = …、append / set("field", …)、setRequestHeader("field", …)、
  * 字符串或模板里的 ?field= / &field=。请求头不分大小写（ignoreCase）
  */
-export function findFieldWriters(ast: File, code: string, field: string, ignoreCase = false): FieldWriter[] {
+export function findFieldWriters(ast: File, code: string, field: string, ignoreCase = false, cookie = false): FieldWriter[] {
   const out: FieldWriter[] = [];
   const seen = new Set<number>();
   const same = (k: string | null): boolean => k !== null && (ignoreCase ? k.toLowerCase() === field.toLowerCase() : k === field);
@@ -98,6 +98,36 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
       conds: conditionalArms(p),
     });
   };
+  // 2026-12-04 用户：「我只要加密的请求头、Cookie……」。Cookie 的写入：document.cookie = "s=" + …（字符串或模板里以 名字= 开头，
+  // 或在 ; 之后），以及名字带 cookie 的函数（setCookie("s", …)、Cookies.set("s", …)）。只认这两种，别的同名键不算
+  if (cookie) {
+    const named = new RegExp('(^|;\\s*)' + escapeRe(field) + '=');
+    const hasName = (n: t.Node): boolean => {
+      let hit = false;
+      t.traverseFast(n, (x: any) => {
+        if (hit) return;
+        if (x.type === 'StringLiteral' && named.test(x.value)) hit = true;
+        else if (x.type === 'TemplateLiteral' && x.quasis.some((q: any) => named.test(q.value.cooked ?? q.value.raw))) hit = true;
+      });
+      return hit;
+    };
+    const cookieName = (n: t.Node): boolean => {
+      if (t.isIdentifier(n)) return /cookie/i.test(n.name);
+      if (t.isMemberExpression(n)) { const k = keyOf(n.property, n.computed); return (!!k && /cookie/i.test(k)) || cookieName(n.object); }
+      return false;
+    };
+    traverse(ast, {
+      AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
+        const l = p.node.left;
+        if (t.isMemberExpression(l) && keyOf(l.property, l.computed) === 'cookie' && hasName(p.node.right)) add('cookie', p.node, p);
+      },
+      CallExpression(p: NodePath<t.CallExpression>) {
+        const a0 = p.node.arguments[0];
+        if (t.isStringLiteral(a0) && a0.value === field && cookieName(p.node.callee)) add('cookie', p.node, p);
+      },
+    } as any);
+    return out.sort((a, b) => a.start - b.start);
+  }
   const inQuery = new RegExp('(^|[?&])' + escapeRe(field) + '=', ignoreCase ? 'i' : '');
   traverse(ast, {
     ObjectProperty(p: NodePath<t.ObjectProperty>) {

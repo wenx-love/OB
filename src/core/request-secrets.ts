@@ -1,0 +1,98 @@
+/**
+ * 2026-12-04 用户（mashangpa，截图）：「我只要加密的请求头、Cookie、请求参数、请求体，你分类一下」。
+ *
+ * 请求里的字段按值的形状分出「看起来是页面算出来的」（摘要、密文、编码、签名、随机串）与明文（数字、时间戳、
+ * MIME 类型、地址、普通单词）。只看形状，是推测：用户点开一个字段，再看写入位置与断点时的值核对。
+ * 标准请求头（Content-Type、X-Requested-With……）、统计脚本的 Cookie（百度、谷歌……）、框架的登录态与 CSRF Cookie、HttpOnly 的 Cookie
+ * （页面脚本读写不到，是服务器下发的）不算。
+ */
+import { WireField } from './semantic-names.js';
+
+export type SecretGroup = 'header' | 'cookie' | 'query' | 'body';
+
+export const SECRET_GROUPS: { key: SecretGroup; label: string }[] = [
+  { key: 'header', label: '请求头' },
+  { key: 'cookie', label: 'Cookie' },
+  { key: 'query', label: '请求参数' },
+  { key: 'body', label: '请求体' },
+];
+
+export function groupOf(where: WireField['where']): SecretGroup {
+  return where === 'header' ? 'header' : where === 'cookie' ? 'cookie' : where === 'query' ? 'query' : 'body';
+}
+
+/** 库或浏览器按惯例写的请求头：值是固定的说明，不是页面算出来的 */
+const PLAIN_HEADERS = new Set([
+  'content-type', 'x-requested-with', 'accept', 'accept-language', 'accept-encoding', 'cache-control', 'pragma',
+  'if-none-match', 'if-modified-since', 'range', 'content-language', 'content-encoding',
+]);
+export const isPlainHeader = (name: string): boolean => PLAIN_HEADERS.has(name.toLowerCase());
+
+/** 统计脚本（百度、谷歌、微软、Facebook、友盟、Hotjar、神策）的 Cookie：不是这个网站的签名 */
+const TRACKING_COOKIE = /^(Hm_lvt_|Hm_lpvt_|HMACCOUNT|HMVT|_ga$|_ga_|_gid$|_gat|_gcl_|__utm|_clck$|_clsk$|_fbp$|_fbc$|CNZZDATA|UM_distinctid$|_hj|sensorsdata)/;
+/** 常见框架的登录态与 CSRF Cookie：服务器下发的，不是页面算出来的（HttpOnly 标记不一定带着） */
+const SESSION_COOKIE = /^(sessionid|PHPSESSID|JSESSIONID|ASP\.NET_SessionId|connect\.sid|laravel_session|ci_session|csrftoken|XSRF-TOKEN|_csrf|csrf_token)$/i;
+export const isTrackingCookie = (name: string): boolean => TRACKING_COOKIE.test(name) || SESSION_COOKIE.test(name);
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const distinct = (s: string): number => new Set(s).size;
+
+/**
+ * 值看起来是页面算出来的（加密、摘要、编码、签名、随机串）时给一个短标签，否则 null
+ */
+export function secretShape(value: string, depth = 0): string | null {
+  let v = value.trim();
+  // 「Bearer xxx」：看后面的令牌
+  const auth = /^(Bearer|Basic|Token)\s+(\S+)$/i.exec(v);
+  if (auth) v = auth[2];
+  // 地址编码过的（%2B%3D）：解开再看
+  if (/%[0-9A-Fa-f]{2}/.test(v)) { try { const d = decodeURIComponent(v); if (d !== v) return secretShape(d, depth + 1); } catch { /* 保持原样 */ } }
+  if (v.length < 8) return null;
+  if (/^-?\d+(\.\d+)?$/.test(v)) return null; // 数字、时间戳
+  if (/^[\d\s,.:;|_/-]+$/.test(v)) return null; // 几个数字或时间戳连在一起、日期
+  if (/^(true|false|null|undefined|NaN)$/i.test(v)) return null;
+  if (/^[a-z]+\/[\w.+-]+(\s*;.*)?$/i.test(v)) return null; // MIME 类型
+  if (/^(https?:|\/\/|\/)/i.test(v)) return null; // 地址、路径
+  if (/^[{[]/.test(v)) return null; // JSON 文本
+  if (UUID.test(v)) return 'UUID';
+  if (/^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$/.test(v)) return 'JWT';
+  if (/\s/.test(v)) return null; // 带空白的是文字
+  if (/^[0-9a-f]+$/i.test(v) && v.length >= 16 && /[a-f]/i.test(v)) return v.length + ' 位十六进制';
+  const letters = /^[A-Za-z]+$/.test(v);
+  if (letters) return v.length >= 24 && distinct(v) >= 14 && /[a-z]/.test(v) && /[A-Z]/.test(v) ? '随机串' : null;
+  if (/^[A-Za-z0-9+/]+={0,2}$/.test(v) || /^[A-Za-z0-9_-]+={0,2}$/.test(v)) {
+    const b64ish = /[+/=]/.test(v) || (/\d/.test(v) && /[A-Za-z]/.test(v));
+    if (v.length >= 12 && b64ish && distinct(v) >= 8 && !/^[a-z]+(-[a-z]+)+$/i.test(v)) return /[+/=]/.test(v) ? 'Base64' : '随机串'; // 只有字母数字时分不清是 Base64 还是随机串
+    return null;
+  }
+  // 用分隔符拼起来的：有一段像算出来的就算
+  if (depth < 2 && /[|,;:.~*]/.test(v)) {
+    for (const part of v.split(/[|,;:.~*]/)) { const s = secretShape(part, depth + 1); if (s) return '拼接（含' + s + '）'; }
+    return null;
+  }
+  if (v.length >= 16 && distinct(v) >= 12 && /\d/.test(v) && /[A-Za-z]/.test(v)) return '编码串';
+  return null;
+}
+
+/** 这个字段看起来是页面算出来的时给标签；标准请求头、统计 Cookie 不算 */
+export function secretTag(f: WireField): string | null {
+  if (f.where === 'raw-body') return null;
+  if (f.where === 'header' && isPlainHeader(f.path)) return null;
+  if (f.where === 'cookie' && isTrackingCookie(f.path)) return null;
+  return secretShape(f.value);
+}
+
+/** 按组分开：看起来加密的在 secret，其余在 plain（都按组的先后，组里保持原来的顺序） */
+export function splitSecretFields(fields: WireField[]): { secret: { f: WireField; tag: string }[]; plain: WireField[] } {
+  const secret: { f: WireField; tag: string }[] = [];
+  const plain: WireField[] = [];
+  for (const f of fields) {
+    const tag = secretTag(f);
+    if (tag) secret.push({ f, tag });
+    else if (f.where !== 'raw-body') plain.push(f);
+  }
+  const order = (w: WireField['where']) => SECRET_GROUPS.findIndex((g) => g.key === groupOf(w));
+  secret.sort((a, b) => order(a.f.where) - order(b.f.where));
+  plain.sort((a, b) => order(a.where) - order(b.where));
+  return { secret, plain };
+}

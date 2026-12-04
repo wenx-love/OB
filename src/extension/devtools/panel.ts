@@ -33,6 +33,7 @@ import { planFunctionExport, buildExportFile, buildExportCheck, missingExternals
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
 import { findFieldWriters, relateWritersToStack, fieldShapes, type RelatedWriter, type StackOffset } from '../../core/field-writers.js';
 import { guessByShape } from '../../core/crypto-detect.js';
+import { splitSecretFields, SECRET_GROUPS, groupOf } from '../../core/request-secrets.js';
 import { classifyPayload, readablePlain, decryptCandidates, sha256Hex, type DecryptCandidate } from '../../core/response-decode.js';
 import type { CryptoVectorResult } from '../../core/restored-view.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
@@ -2212,7 +2213,8 @@ const reqCountEl = document.getElementById('req-count');
 const reqBadgeEl = document.getElementById('dock-req-badge');
 const reqFilterEl = document.getElementById('req-filter') as HTMLInputElement | null;
 // 2026-12-04 用户：请求列表和右边的详情之间「中间可以移动」。拖动分隔条改左栏宽度，记在 localStorage
-const REQ_SPLIT_KEY = 'ob_recover_req_split';
+// 2026-12-04 用户：「两栏宽度默认改成左边小右边大」。换一个键：以前拖动记下的宽度不再盖住新的默认
+const REQ_SPLIT_KEY = 'ob_recover_req_split_v2';
 const reqBodyEl = document.getElementById('req-body') as HTMLDivElement | null;
 const reqListColEl = document.getElementById('req-list-col') as HTMLDivElement | null;
 const reqSplitEl = document.getElementById('req-split') as HTMLDivElement | null;
@@ -2263,7 +2265,17 @@ function scheduleRequests(): void {
     .observe(dock, { attributes: true, subtree: true, attributeFilter: ['data-open', 'data-pane', 'hidden'] });
 }
 reqFilterEl?.addEventListener('input', () => renderRequestList());
+/** requestWillBeSentExtraInfo 可能比 requestWillBeSent 先到：Cookie 先存着，请求来了再挂上 */
+const pendingCookies = new Map<string, { name: string; value: string }[]>();
+function onRequestCookies(requestId: string, cookies: { name: string; value: string }[]): void {
+  const r = requests.find((x) => x.requestId === requestId);
+  if (r) { r.cookies = cookies; if (reqSelected === requestId) renderRequestDetail(r); return; }
+  pendingCookies.set(requestId, cookies);
+  if (pendingCookies.size > 200) pendingCookies.delete(pendingCookies.keys().next().value as string);
+}
 function onNetworkRequest(r: NetworkRequestInfo): void {
+  const ck = pendingCookies.get(r.requestId);
+  if (ck) { r.cookies = ck; pendingCookies.delete(r.requestId); }
   requests.push(r);
   if (requests.length > REQ_MAX) requests.splice(0, requests.length - REQ_MAX);
   scheduleRequests();
@@ -2271,6 +2283,7 @@ function onNetworkRequest(r: NetworkRequestInfo): void {
 /** 页面刷新：旧请求的调用栈指向旧文档的脚本编号，清掉 */
 function clearRequests(): void {
   requests.length = 0;
+  pendingCookies.clear();
   reqSelected = null;
   // 2026-12-04 用户：右边不放提示字
   if (reqDetailEl) reqDetailEl.replaceChildren();
@@ -2329,47 +2342,88 @@ const provAst = new Map<string, ReturnType<typeof parseCode>>();
 function wireFieldsOf(r: NetworkRequestInfo): WireField[] {
   const ct = (r.headers ?? []).find((h) => h.name.toLowerCase() === 'content-type')?.value;
   const req = { method: r.method, url: r.url, headers: r.headers ?? [], ...(r.postData !== undefined ? { postData: { text: r.postData, ...(ct ? { mimeType: ct } : {}) } } : {}) };
-  return extractWireFields(req).filter((f) => f.where !== 'raw-body');
+  const cookies: WireField[] = (r.cookies ?? []).map((c) => ({ where: 'cookie', path: c.name, field: c.name, value: c.value }));
+  return [...extractWireFields(req).filter((f) => f.where !== 'raw-body'), ...cookies];
 }
-const WHERE_LABEL: Record<string, string> = { query: '查询串', body: '正文', form: '表单', header: '请求头' };
 function provLine(cls: string, text: string): HTMLDivElement {
   const d = document.createElement('div');
   d.className = 'req-prov-line ' + cls;
   d.textContent = text;
   return d;
 }
+/** 详情里的一节：标题 + 内容 */
+function reqSection(title: string, tip?: string, count?: number): { box: HTMLElement; body: HTMLElement } {
+  const box = document.createElement('section');
+  box.className = 'req-section';
+  const h = document.createElement('div');
+  h.className = 'req-section-title';
+  h.textContent = title;
+  if (count !== undefined) { const c = document.createElement('span'); c.className = 'req-count'; c.textContent = String(count); h.appendChild(c); }
+  if (tip) h.title = tip;
+  const body = document.createElement('div');
+  body.className = 'req-section-body';
+  box.append(h, body);
+  return { box, body };
+}
+/**
+ * 2026-12-04 用户：「我只要加密的请求头、Cookie、请求参数、请求体，你分类一下」；去掉「字段（点一个，看是哪里写的）」。
+ * 只列值看起来是页面算出来的字段（request-secrets.ts，按形状推测），分四组；其余的收在最后一行，点开才列
+ */
 function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
-  const box = document.createElement('div');
-  box.className = 'req-fields';
-  const fields = wireFieldsOf(r);
-  const title = document.createElement('div');
-  title.className = 'req-hint';
-  title.textContent = fields.length
-    ? '字段（点一个，看是哪里写的）' + (r.postDataTruncated ? '；正文太大，只拆了前 32 KB' : '')
-    : '没有可以拆开的字段（查询串、JSON 或表单正文、脚本设的请求头）' + (r.postDataTruncated ? '；正文太大，没有随请求记录下来' : '');
-  box.appendChild(title);
-  const chips = document.createElement('div');
-  chips.className = 'req-field-list';
+  const { secret, plain } = splitSecretFields(wireFieldsOf(r));
+  const { box, body } = reqSection('加密字段', '值看起来是页面算出来的字段（摘要、密文、编码、签名、随机串；按形状推测）。点一个看是哪里写的', secret.length);
   const out = document.createElement('div');
   out.className = 'req-prov';
-  for (const f of fields.slice(0, 80)) {
+  const chipOf = (f: WireField, tag: string | null): HTMLButtonElement => {
     const b = document.createElement('button');
-    b.className = 'req-field';
-    b.textContent = f.path;
-    const w = document.createElement('span');
-    w.className = 'req-field-where';
-    w.textContent = WHERE_LABEL[f.where] ?? f.where;
-    b.appendChild(w);
-    b.title = f.value.length > 300 ? f.value.slice(0, 300) + '…（共 ' + f.value.length + ' 个字符）' : f.value;
+    b.className = 'req-field' + (tag ? '' : ' plain');
+    const n = document.createElement('span');
+    n.className = 'req-field-name';
+    n.textContent = f.path;
+    b.appendChild(n);
+    if (tag) { const w = document.createElement('span'); w.className = 'req-field-tag'; w.textContent = tag; b.appendChild(w); }
+    const guess = tag ? guessByShape(f.value) : null;
+    b.title = (f.value.length > 300 ? f.value.slice(0, 300) + '…（共 ' + f.value.length + ' 个字符）' : f.value) + (guess ? '\n' + guess + '（按形状推测）' : '');
     b.addEventListener('click', () => {
-      chips.querySelectorAll('.req-field.active').forEach((x) => x.classList.remove('active'));
+      box.querySelectorAll('.req-field.active').forEach((x) => x.classList.remove('active'));
       b.classList.add('active');
       void showFieldProvenance(r, f, out);
     });
-    chips.appendChild(b);
+    return b;
+  };
+  const groupsOf = (items: { f: WireField; tag: string | null }[], cls: string): HTMLElement[] => SECRET_GROUPS.flatMap((g) => {
+    const list = items.filter((x) => groupOf(x.f.where) === g.key);
+    if (!list.length) return [];
+    const row = document.createElement('div');
+    row.className = 'req-group ' + cls;
+    const label = document.createElement('span');
+    label.className = 'req-group-label';
+    label.textContent = g.label;
+    const chips = document.createElement('div');
+    chips.className = 'req-field-list';
+    for (const x of list.slice(0, 60)) chips.appendChild(chipOf(x.f, x.tag));
+    if (list.length > 60) chips.appendChild(provLine('info', '……共 ' + list.length + ' 个，只列前 60 个'));
+    row.append(label, chips);
+    return [row];
+  });
+  body.append(...groupsOf(secret, 'secret'));
+  if (!secret.length) body.appendChild(provLine('info muted', '没有看起来加密的字段'));
+  if (r.postDataTruncated) body.appendChild(provLine('warn', r.postData !== undefined ? '正文太大，只拆了前 32 KB' : '正文太大，没有随请求记录下来'));
+  if (plain.length) {
+    // 按形状推测会漏：其余字段收起来，需要时点开
+    const more = document.createElement('button');
+    more.className = 'req-more';
+    more.textContent = '其余 ' + plain.length + ' 个明文字段';
+    let rows: HTMLElement[] | null = null;
+    more.addEventListener('click', () => {
+      if (rows) { rows.forEach((x) => x.remove()); rows = null; more.textContent = '其余 ' + plain.length + ' 个明文字段'; return; }
+      rows = groupsOf(plain.map((f) => ({ f, tag: null })), 'plain');
+      more.after(...rows);
+      more.textContent = '收起明文字段';
+    });
+    body.appendChild(more);
   }
-  if (fields.length > 80) chips.appendChild(provLine('info', '……共 ' + fields.length + ' 个字段，只列前 80 个'));
-  box.append(chips, out);
+  body.appendChild(out);
   return box;
 }
 /** 调用栈一帧所在的脚本（左侧列表里的）与它在原文里的偏移 */
@@ -2451,7 +2505,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
       provAst.set(key, ast);
     }
     const stack = e.stack.map((s) => ({ frame: s.frame, offset: restored ? (mapRange(pm!, 'input-to-gen', s.offset, s.offset + 1, code)?.start ?? -1) : s.offset })).filter((s) => s.offset >= 0);
-    for (const w of relateWritersToStack(ast as any, findFieldWriters(ast as any, code, f.field, f.where === 'header'), stack)) found.push({ sc, scriptId: e.scriptId, w, restored });
+    for (const w of relateWritersToStack(ast as any, findFieldWriters(ast as any, code, f.field, f.where === 'header', f.where === 'cookie'), stack)) found.push({ sc, scriptId: e.scriptId, w, restored });
   }
   if (seq !== provSeq) return;
   // 每个脚本各自排出了一个「最后一次写入」：跨脚本只留离发请求最近（帧号最小）的那个，其余的就是在调用栈上
@@ -2524,14 +2578,11 @@ async function decryptInSandbox(sc: Script, o: { start: number; end: number }, r
 }
 
 function renderResponseSection(r: NetworkRequestInfo): HTMLElement {
-  const box = document.createElement('div');
-  box.className = 'req-resp';
-  const title = document.createElement('div');
-  title.className = 'req-hint';
-  title.textContent = '返回内容';
+  const { box, body } = reqSection('返回内容', '原始返回内容；看起来加密时在页面里找解密函数解一次');
+  box.classList.add('req-resp');
   const out = document.createElement('div');
   out.className = 'req-prov';
-  box.append(title, out);
+  body.appendChild(out);
   void showResponse(r, out);
   return box;
 }
@@ -2671,28 +2722,36 @@ function renderRequestDetail(r: NetworkRequestInfo): void {
   const kids: HTMLElement[] = [];
   const head = document.createElement('div');
   head.className = 'req-head';
-  head.textContent = r.method + (reqTypeLabel(r.type) ? '（' + reqTypeLabel(r.type) + '）' : '') + ' ' + r.url;
+  const mb = document.createElement('span');
+  mb.className = 'req-badge method m-' + r.method.toLowerCase();
+  mb.textContent = r.method;
+  head.appendChild(mb);
+  if (reqTypeLabel(r.type)) { const k = document.createElement('span'); k.className = 'req-badge kind'; k.textContent = reqTypeLabel(r.type); head.appendChild(k); }
+  const hu = document.createElement('span');
+  hu.className = 'req-head-url';
+  hu.textContent = r.url;
+  head.appendChild(hu);
+  if (r.status) { const st = document.createElement('span'); st.className = 'req-badge status s' + String(r.status)[0]; st.textContent = String(r.status); head.appendChild(st); }
   kids.push(head);
   // 2026-12-02 路线第 2 项：请求里的字段，点一个看是哪里写的
   kids.push(renderRequestFields(r));
   // 2026-12-03 路线第 8 项：返回内容，看不懂时用页面里的解密函数解一次
   kids.push(renderResponseSection(r));
+  const stack = reqSection('调用栈', '点一帧在还原后代码里定位；「Sources」在源代码面板里打开这一行，在那里下断点，下次发这个请求时停下，插件会解码那个函数', r.frames.length || undefined);
+  kids.push(stack.box);
   if (r.frames.length === 0) {
-    kids.push(reqEmpty('没有调用栈：不是页面脚本发出的，或调试器连接之前就发出了'));
+    stack.body.appendChild(provLine('info muted', '没有调用栈：不是页面脚本发出的，或调试器连接之前就发出了'));
     reqDetailEl.replaceChildren(...kids);
     return;
   }
-  const hint = document.createElement('div');
-  hint.className = 'req-hint';
-  hint.textContent = '点一帧在还原后代码里定位；「Sources」在源代码面板里打开这一行，在那里下断点，下次发这个请求时停下，插件会解码那个函数。';
-  kids.push(hint);
+  const stackKids: HTMLElement[] = [];
   const biz = r.frames.findIndex((fr) => !!fr.url && !LIB_URL.test(fr.url));
   r.frames.forEach((fr, i) => {
     if (fr.async) {
       const a = document.createElement('div');
       a.className = 'req-async';
       a.textContent = '—— 异步（' + fr.async + '）之前 ——';
-      kids.push(a);
+      stackKids.push(a);
     }
     const row = document.createElement('div');
     row.className = 'req-frame';
@@ -2726,8 +2785,9 @@ function renderRequestDetail(r: NetworkRequestInfo): void {
       });
       row.appendChild(src);
     }
-    kids.push(row);
+    stackKids.push(row);
   });
+  stack.body.append(...stackKids);
   reqDetailEl.replaceChildren(...kids);
 }
 
@@ -4238,6 +4298,11 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
 
     case 'network-request': {
       onNetworkRequest(ev.request);
+      break;
+    }
+
+    case 'network-request-extra': {
+      onRequestCookies(ev.requestId, ev.cookies);
       break;
     }
 

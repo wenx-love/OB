@@ -367,6 +367,15 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     if (p && p.response && /^(XHR|Fetch|Script|Ping|EventSource|Other)$/.test(String(p.type))) {
       emit(tabId, { type: 'debugger-event', event: { kind: 'network-response', requestId: String(p.requestId), status: Number(p.response.status) || 0, mimeType: String(p.response.mimeType || '') } });
     }
+  } else if (method === 'Network.requestWillBeSentExtraInfo') {
+    // 2026-12-04 用户：「我只要加密的请求头、Cookie……」。请求实际带上的 Cookie；HttpOnly 的不带（服务器下发、页面脚本读写不到）
+    const p = params as any;
+    const list = Array.isArray(p?.associatedCookies) ? p.associatedCookies : [];
+    const cookies = list
+      .filter((c: any) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length) && !c.cookie.httpOnly)
+      .slice(0, 60)
+      .map((c: any) => ({ name: String(c.cookie.name), value: String(c.cookie.value ?? '').slice(0, 4096) }));
+    if (p?.requestId && cookies.length) emit(tabId, { type: 'debugger-event', event: { kind: 'network-request-extra', requestId: String(p.requestId), cookies } });
   } else if (method === 'Network.requestWillBeSent') {
     const req = networkRequestOf(params as any);
     if (req) emit(tabId, { type: 'debugger-event', event: { kind: 'network-request', request: req } });

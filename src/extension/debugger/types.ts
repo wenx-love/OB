@@ -92,6 +92,8 @@ export interface NetworkRequestInfo {
   headers?: { name: string; value: string }[];
   /** 请求正文（最多 32 KB） */
   postData?: string;
+  /** 2026-12-04：请求带上的 Cookie（不含 HttpOnly；requestWillBeSentExtraInfo 到了才有） */
+  cookies?: { name: string; value: string }[];
   /** 正文超过上限被截断，或太大没有随事件给出 */
   postDataTruncated?: boolean;
   /** 2026-12-03 路线第 8 项：返回的状态码与类型（返回头到了才有） */
@@ -119,6 +121,8 @@ export interface DebuggerPanelMessage {
     | { kind: 'network-request'; request: NetworkRequestInfo }
     /** 2026-12-03 路线第 8 项：返回头到了（状态码与类型） */
     | { kind: 'network-response'; requestId: string; status: number; mimeType: string }
+    /** 2026-12-04：请求实际带上的 Cookie（Network.requestWillBeSentExtraInfo；HttpOnly 的不带：页面脚本读写不到） */
+    | { kind: 'network-request-extra'; requestId: string; cookies: { name: string; value: string }[] }
     /** 页面刷新、导航或调试器断开：旧 scriptId 全部失效（reason 以 page 开头表示页面换了文档） */
     | { kind: 'page-reset'; reason: string }
     | { kind: 'manual-capture'; record: ManualCaptureRecord }

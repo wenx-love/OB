@@ -28,7 +28,7 @@ import type { CdpPosition } from './capture-plan.js';
 
 // ── 请求字段 ──
 
-export type WireWhere = 'body' | 'form' | 'query' | 'header' | 'raw-body';
+export type WireWhere = 'body' | 'form' | 'query' | 'header' | 'cookie' | 'raw-body';
 
 export interface WireField {
   where: WireWhere;
@@ -249,7 +249,7 @@ export interface SemanticPlanItem {
   basis?: string;
 }
 
-const WHERE_LABEL: Record<WireWhere, string> = { body: '正文字段', form: '表单字段', query: '查询参数', header: '请求头', 'raw-body': '整段正文' };
+const WHERE_LABEL: Record<WireWhere, string> = { body: '正文字段', form: '表单字段', query: '查询参数', header: '请求头', cookie: 'Cookie', 'raw-body': '整段正文' };
 
 const fieldKey = (e: NameEvidence) => e.request + '|' + e.where + '|' + e.path;
 const fieldText = (e: NameEvidence) => e.request + ' 的' + WHERE_LABEL[e.where] + (e.where === 'raw-body' ? '' : ' ' + e.path);
