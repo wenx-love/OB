@@ -2538,10 +2538,14 @@ const PROV_SCRIPT_MAX = 6;
  * 它所在的脚本可能整个都不在调用栈上（单独的签名脚本、别的打包文件）。2026-12-04 用户：「我要的是针对所有网站」
  */
 const PROV_EXTRA_MAX = 4;
-/** 这个脚本的原文里像是有写这个字段的代码（name: / name = / "name", / &name=）：只用来挑要不要去看它 */
+/**
+ * 这个脚本里像是有写这个字段的代码（name: / name = / "name", / &name=）：只用来挑要不要去看它。
+ * 原文里字段名被混淆掉的，已经有还原视图时在还原后的代码里看
+ */
 function mayWriteField(sc: Script, field: string, ignoreCase: boolean): boolean {
   const esc = field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp('(?:^|[^\\w$])["\'`]?' + esc + '["\'`]?\\s*(?:[:=,)\\]]|\\+)', ignoreCase ? 'i' : '').test(sc.source);
+  const re = new RegExp('(?:^|[^\\w$])["\'`]?' + esc + '["\'`]?\\s*(?:[:=,)\\]]|\\+)', ignoreCase ? 'i' : '');
+  return re.test(sc.source) || (typeof sc.recovered === 'string' && re.test(sc.recovered));
 }
 /** 这个脚本里定义了调用栈上的函数调用到的模块（webpack 的模块号、import 的文件名）之一 */
 function definesWanted(sc: Script, wanted: WantedTarget[]): boolean {
@@ -2635,9 +2639,14 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   };
   for (const [sc, e] of [...byScript].slice(0, PROV_SCRIPT_MAX)) if (!(await prepare(sc, e.scriptId, e.stack, false))) return;
   // 所有脚本放在一起对：写字段的函数和调用它的函数常常不在同一个文件里（写 code 的 k 在 8551，调用它的在 4678）
-  const relate = (): ReturnType<typeof relateAcrossScripts> => relateAcrossScripts(prepared.map((p) => ({
-    label: shortUrl(p.sc.url) + (p.restored ? ' 还原后' : ' '), url: p.sc.url, ast: p.ast, stack: p.stack, writers: p.writers,
-  })));
+  const relate = (): ReturnType<typeof relateAcrossScripts> => {
+    const list = prepared.map((p) => ({ label: shortUrl(p.sc.url) + (p.restored ? ' 还原后' : ' '), url: p.sc.url, ast: p.ast, stack: p.stack, writers: p.writers }));
+    try { return relateAcrossScripts(list); } catch (err: any) {
+      // 分类出错也要把找到的写入位置列出来（都按未确认），不能停在「正在找…」
+      rtLog('warn', '字段溯源：按调用栈给写入位置分类时出错：' + String(err?.message ?? err));
+      return { related: list.map((s) => s.writers.map((w) => ({ ...w, role: 'elsewhere' as const, frame: null }))), wanted: [] };
+    }
+  };
   let res = relate();
   // 调用栈上的脚本里没有确认的写入（在调用栈上的、发请求前调用过的）：写它的函数所在的脚本可能整个都不在调用栈上。
   // 先看原文里像是写了这个字段的脚本（调用栈上的函数调用到的模块所在的排前面）；还没有，再把调用到的模块所在的脚本找来接上中间那一层
@@ -2645,15 +2654,18 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   let extraLeft = PROV_EXTRA_MAX;
   let skipped = 0;
   if (byScript.size > 0 && !confirmed()) {
-    const rest = scripts.filter((sc) => !prepared.some((p) => p.sc === sc) && !byScript.has(sc));
+    // 调用栈上排在第 6 个之后、前面没看的脚本也在候选里（带着它自己的帧）
+    const more = (sc: Script): Promise<boolean> => { const e = byScript.get(sc); return prepare(sc, e?.scriptId ?? liveScriptId(sc) ?? '', e?.stack ?? [], !e); };
+    const rest = scripts.filter((sc) => !prepared.some((p) => p.sc === sc));
     const withField = rest.filter((sc) => mayWriteField(sc, f.field, f.where === 'header'));
-    const wantedFirst = res.wanted.length ? [...withField.filter((sc) => definesWanted(sc, res.wanted)), ...withField.filter((sc) => !definesWanted(sc, res.wanted))] : withField;
-    skipped = Math.max(0, wantedFirst.length - extraLeft);
-    for (const sc of wantedFirst.slice(0, extraLeft)) { if (!(await prepare(sc, liveScriptId(sc) ?? '', [], true))) return; extraLeft--; }
+    const rank = (sc: Script): number => (byScript.has(sc) ? 0 : res.wanted.length && definesWanted(sc, res.wanted) ? 1 : 2);
+    const ranked = withField.map((sc) => ({ sc, r: rank(sc) })).sort((a, b) => a.r - b.r).map((x) => x.sc);
+    skipped = Math.max(0, ranked.length - extraLeft);
+    for (const sc of ranked.slice(0, extraLeft)) { if (!(await more(sc))) return; extraLeft--; }
     if (extraLeft < PROV_EXTRA_MAX) res = relate();
     if (!confirmed() && res.wanted.length && extraLeft > 0) {
       const bridges = rest.filter((sc) => !prepared.some((p) => p.sc === sc) && definesWanted(sc, res.wanted)).slice(0, Math.min(2, extraLeft));
-      for (const sc of bridges) { if (!(await prepare(sc, liveScriptId(sc) ?? '', [], true))) return; extraLeft--; }
+      for (const sc of bridges) { if (!(await more(sc))) return; extraLeft--; }
       if (bridges.length) res = relate();
     }
   }
@@ -2674,8 +2686,10 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     || Number(a.offStack) - Number(b.offStack) || (a.w.through?.length ?? 0) - (b.w.through?.length ?? 0) || (a.w.frame ?? 99) - (b.w.frame ?? 99));
   // 调用栈上的脚本比一次找的多时照实说：只找了离发请求最近的几个；另外看了不在调用栈上的脚本也照实说
   const extra = prepared.filter((p) => p.offStack).length;
-  const searched = (byScript.size > PROV_SCRIPT_MAX ? '这次请求调用栈上有 ' + byScript.size + ' 个脚本，在离发请求最近的 ' + PROV_SCRIPT_MAX + ' 个' : '在这次请求调用栈上的 ' + byScript.size + ' 个脚本')
-    + (extra ? '、另外 ' + extra + ' 个不在调用栈上的脚本' + (skipped ? '（还有 ' + skipped + ' 个像是写了这个字段的没看）' : '') : '') + '里';
+  const onStack = prepared.length - extra;
+  const searched = (byScript.size <= onStack ? '在这次请求调用栈上的 ' + byScript.size + ' 个脚本'
+    : '这次请求调用栈上有 ' + byScript.size + ' 个脚本，在' + (onStack === PROV_SCRIPT_MAX ? '离发请求最近的 ' + PROV_SCRIPT_MAX + ' 个' : '其中 ' + onStack + ' 个'))
+    + (extra ? '、另外 ' + extra + ' 个不在调用栈上的脚本' : '') + (skipped ? '（还有 ' + skipped + ' 个像是写了这个字段的脚本没看）' : '') + '里';
   if (byScript.size === 0) lines.push(provLine('warn', '这次请求调用栈上的脚本都不在左侧列表里，找不到写入位置'));
   else if (found.length === 0) lines.push(provLine('warn', searched + '没找到写「' + f.field + '」的代码：字段名可能是运行时拼出来的、还没解码（在发请求的位置下断点，解码后再看），也可能是浏览器或别的脚本加的'));
   else {
