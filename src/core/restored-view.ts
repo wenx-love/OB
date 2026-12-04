@@ -47,6 +47,7 @@ import { apiRoleNames, isFixedBinding } from './api-roles.js';
 import { applyReadableNames } from './readable-names.js';
 import { fieldValueText, type ObservedField } from './observed-fields.js';
 import { foldAround } from './substitute-fold.js';
+import { readsFreeGlobal, writtenGlobals, type GlobalValueKind } from './page-globals.js';
 import { valueSourceOf, generatedName, looksLikeTime, type ValueSource } from './value-source.js';
 
 /** 面板跨页面加载比较的结果：stable = 至少两次加载读到同一个值；differs = 读到过不同的值；unconfirmed = 还只在一次加载里读到 */
@@ -197,7 +198,7 @@ interface RawChange {
   replaced: string;
 }
 
-export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' | 'boolean'; loads?: LoadStability }[]; readableNames?: boolean; observedFields?: ObservedField[]; cryptoVectors?: CryptoVectorResult[] } = {}): Promise<RestoredView> {
+export async function buildRestoredView(script: ValidationScript, dry: DryRunResult | null, opts: { evalEvidence?: EvalArgEvidence[]; semanticPlan?: SemanticPlanItem[]; fixedValues?: { declStart: number; value: string; kind: 'string' | 'number' | 'boolean'; loads?: LoadStability }[]; fixedGlobals?: { name: string; value: string; kind: GlobalValueKind; truncated?: boolean; loads?: LoadStability; changed?: boolean }[]; readableNames?: boolean; observedFields?: ObservedField[]; cryptoVectors?: CryptoVectorResult[] } = {}): Promise<RestoredView> {
   const source = script.source;
   const sourceHash = await computeScriptHash(source);
 
@@ -461,6 +462,60 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
         changes.push({ kind: 'runtime', rule: 'fixed-value', line: pos.line, column: pos.column, exact: true, original: a.name, replaced: '没有换成值：' + a.why });
       }
     }
+  }
+
+  // 3a-g. 2026-12-04 用户（mashangpa 第 8 题）：「Gas 的值是 "headers"，为什么没有解出来？」页面运行时用算出来的名字挂到 window 上的常量，
+  // 脚本里只有读取、没有声明（page-globals.ts）。断点时（或不下断点时）只读读到的值，读取处换成值：obj[Gas] → obj.headers。
+  // 规则与来自页面的定值相同：第一次读到就换；名字或值像每次生成的不换；重新加载页面、或同一次加载里两次读到不同的值，撤回、不再换
+  if (opts.fixedGlobals && opts.fixedGlobals.length) {
+    const written = writtenGlobals(ast as any);
+    const want = new Map<string, NonNullable<typeof opts.fixedGlobals>[number]>();
+    const heldG: { name: string; why: string }[] = [];
+    for (const g of opts.fixedGlobals) {
+      if (written.has(g.name)) continue;
+      const genName = generatedName(g.name);
+      const genValue = (g.kind === 'string' || g.kind === 'number') && looksLikeTime(g.value);
+      if (genName || genValue) { heldG.push({ name: g.name, why: '看起来是每次生成的值（' + (genName ? '名字 ' + g.name : '值像时间') + '），不换成值' }); continue; }
+      if (g.loads === 'differs' || g.changed) { heldG.push({ name: g.name, why: g.changed ? '同一次页面加载里两次读到的值不同，不换成值' : '每次加载页面读到的值不同，不换成值' }); continue; }
+      if (g.truncated) continue;
+      want.set(g.name, g);
+    }
+    const appliedG = new Map<string, number>();
+    if (want.size) {
+      const cache = new WeakMap<t.Node, boolean>();
+      traverse(ast as any, {
+        Identifier(p: any) {
+          const g = want.get(p.node.name);
+          if (!g || typeof p.node.start !== 'number' || !readsFreeGlobal(p, cache)) return;
+          const up = p.parentPath;
+          if (g.kind === 'string' && up?.isMemberExpression() && up.node.computed && up.node.property === p.node && t.isValidIdentifier(g.value, false)) {
+            // obj[Gas] → obj.headers（值是合法的标识符时写成点号形式）
+            up.node.computed = false;
+            up.node.property = t.identifier(g.value);
+          } else {
+            if (up?.isObjectProperty() && up.node.shorthand) up.node.shorthand = false;
+            const lit = g.kind === 'number' ? (t.valueToNode(Number(g.value)) as t.Expression) : g.kind === 'boolean' ? t.booleanLiteral(g.value === 'true') : t.stringLiteral(g.value);
+            keepLoc(lit, p.node);
+            const [np] = p.replaceWith(lit) as any[];
+            if (np) replacedLiterals.push(np);
+          }
+          appliedG.set(g.name, (appliedG.get(g.name) ?? 0) + 1);
+        },
+      } as any);
+      foldReplaced();
+    }
+    if (appliedG.size) {
+      const list = [...appliedG.keys()].map((n) => {
+        const g = want.get(n)!;
+        const v = g.kind === 'string' ? JSON.stringify(g.value.length > 40 ? g.value.slice(0, 40) + '…' : g.value) : g.value;
+        return n + ' = ' + v;
+      });
+      const shown = list.length > 12 ? list.slice(0, 12).join('、') + ' 等 ' + list.length + ' 个' : list.join('、');
+      const first = ast.program.body[0];
+      if (first) t.addComment(first, 'leading', ' 页面全局变量（这个脚本里没有声明，运行时挂在 window 上）：' + shown + '。断点时在页面里读到，读取处已换成值（重新加载页面读到不同的值会撤回）', true);
+      for (const [n, count] of appliedG) changes.push({ kind: 'runtime', rule: 'fixed-value', line: 0, column: -1, exact: false, original: n, replaced: '页面全局变量（断点时读到），' + count + ' 处读取换成了值' });
+    }
+    for (const h of heldG) changes.push({ kind: 'runtime', rule: 'fixed-value', line: 0, column: -1, exact: false, original: h.name, replaced: '页面全局变量没有换成值：' + h.why });
   }
 
   // 3a'. 代码能证明不变的变量（面板据此把断点时读到的值交回来）

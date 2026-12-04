@@ -188,13 +188,17 @@
 
           <!-- 请求：页面脚本发出的请求与发出时的调用栈（路线第 1 项） -->
           <section class='dock-pane' data-pane='requests' hidden>
-            <div class='pane-bar'>
-              <span class='pane-title'>请求 (<span id='req-count'>0</span>)</span>
-              <input id='req-filter' type='search' placeholder='按地址筛选' spellcheck='false' autocomplete='off'>
-            </div>
-            <div class='req-body'>
-              <div id='req-list' class='req-list'><div class='empty-state'>连接调试器后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里</div></div>
-              <div id='req-detail' class='req-detail'><div class='empty-state'>点左边的一个请求，看它是哪段代码发出的</div></div>
+            <!-- 2026-12-04 用户：输入框放到「请求」旁边；标题和列表一起滚，不单独占一栏；中间可以拖动；右边不放提示字 -->
+            <div class='req-body' id='req-body'>
+              <div class='req-list-col' id='req-list-col'>
+                <div class='req-list-bar'>
+                  <span class='pane-title'>请求 (<span id='req-count'>0</span>)</span>
+                  <input id='req-filter' type='search' placeholder='按地址筛选' spellcheck='false' autocomplete='off'>
+                </div>
+                <div id='req-list' class='req-list'><div class='empty-state'>连接调试器后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里</div></div>
+              </div>
+              <div class='req-split' id='req-split' title='拖动调整两栏宽度'></div>
+              <div id='req-detail' class='req-detail'></div>
             </div>
           </section>
 
@@ -280,6 +284,9 @@
     <div class='context-item' id='ctx-to-original' title='在左栏原始代码里找到对应的位置，高亮并滚到中间'>↤ 定位到原始代码</div>
     <div class='context-item' id='ctx-export' title='切出选中位置所在的函数和它依赖的代码，做成能单独运行的文件；暂停在这个函数里时，用这次调用的输入和页面算出的结果核对'>⇪ 导出这个函数</div>
     <div class='context-item' id='ctx-copy'>⎘ 复制</div>
+    <!-- 2026-12-04 用户：「右键行号可以选择放开断点和下断点」 -->
+    <div class='context-item' id='ctx-bp-set' title='在这一行下断点：页面运行到这里时暂停，插件自动分析这一处。断点下在插件自己的调试会话里，DevTools「源代码」的断点列表里看不到'>● 下断点</div>
+    <div class='context-item' id='ctx-bp-remove' title='放开这一行上由插件下的断点（在「源代码」面板下的断点要在那里放开）'>○ 放开断点</div>
   </div>
 
   <!-- 2026-12-02 路线第 4 项：导出这个函数 -->

@@ -1,4 +1,4 @@
-import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, p as parseCode, b as generateCode, c as computeScriptHash, d as getScriptAst, f as findCallPathsAt, e as replacementParentProblem, h as literalTextOf, j as libExports$1, k as isDirectEvalCall, m as evalStringInfo, n as annotateEvalStrings, o as attachEvalAnnotations, q as detectInterpreters, s as applySemanticNames, u as fieldValueText, v as addLineNote, w as detectCryptoConstants, x as findingNote, y as interpreterNote, z as handlerNote, A as hashCandidates, S as STANDARD_VECTORS, B as generateCodeWithLineOrigins, C as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-CJXAzz67.js";
+import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, p as parseCode, b as generateCode, c as computeScriptHash, d as getScriptAst, f as findCallPathsAt, e as replacementParentProblem, h as literalTextOf, j as libExports$1, k as isDirectEvalCall, m as evalStringInfo, n as annotateEvalStrings, o as attachEvalAnnotations, w as writtenGlobals, q as readsFreeGlobal, s as detectInterpreters, u as applySemanticNames, v as fieldValueText, x as addLineNote, y as detectCryptoConstants, z as findingNote, A as interpreterNote, B as handlerNote, C as hashCandidates, S as STANDARD_VECTORS, D as generateCodeWithLineOrigins, E as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-BcJBGJWH.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -3596,6 +3596,61 @@ async function buildRestoredView(script, dry, opts = {}) {
       }
     }
   }
+  if (opts.fixedGlobals && opts.fixedGlobals.length) {
+    const written = writtenGlobals(ast);
+    const want = /* @__PURE__ */ new Map();
+    const heldG = [];
+    for (const g of opts.fixedGlobals) {
+      if (written.has(g.name)) continue;
+      const genName = generatedName(g.name);
+      const genValue = (g.kind === "string" || g.kind === "number") && looksLikeTime(g.value);
+      if (genName || genValue) {
+        heldG.push({ name: g.name, why: "看起来是每次生成的值（" + (genName ? "名字 " + g.name : "值像时间") + "），不换成值" });
+        continue;
+      }
+      if (g.loads === "differs" || g.changed) {
+        heldG.push({ name: g.name, why: g.changed ? "同一次页面加载里两次读到的值不同，不换成值" : "每次加载页面读到的值不同，不换成值" });
+        continue;
+      }
+      if (g.truncated) continue;
+      want.set(g.name, g);
+    }
+    const appliedG = /* @__PURE__ */ new Map();
+    if (want.size) {
+      const cache = /* @__PURE__ */ new WeakMap();
+      traverse$3(ast, {
+        Identifier(p) {
+          const g = want.get(p.node.name);
+          if (!g || typeof p.node.start !== "number" || !readsFreeGlobal(p, cache)) return;
+          const up = p.parentPath;
+          if (g.kind === "string" && up?.isMemberExpression() && up.node.computed && up.node.property === p.node && libExports.isValidIdentifier(g.value, false)) {
+            up.node.computed = false;
+            up.node.property = libExports.identifier(g.value);
+          } else {
+            if (up?.isObjectProperty() && up.node.shorthand) up.node.shorthand = false;
+            const lit = g.kind === "number" ? libExports.valueToNode(Number(g.value)) : g.kind === "boolean" ? libExports.booleanLiteral(g.value === "true") : libExports.stringLiteral(g.value);
+            keepLoc(lit, p.node);
+            const [np] = p.replaceWith(lit);
+            if (np) replacedLiterals.push(np);
+          }
+          appliedG.set(g.name, (appliedG.get(g.name) ?? 0) + 1);
+        }
+      });
+      foldReplaced();
+    }
+    if (appliedG.size) {
+      const list = [...appliedG.keys()].map((n) => {
+        const g = want.get(n);
+        const v = g.kind === "string" ? JSON.stringify(g.value.length > 40 ? g.value.slice(0, 40) + "…" : g.value) : g.value;
+        return n + " = " + v;
+      });
+      const shown = list.length > 12 ? list.slice(0, 12).join("、") + " 等 " + list.length + " 个" : list.join("、");
+      const first = ast.program.body[0];
+      if (first) libExports.addComment(first, "leading", " 页面全局变量（这个脚本里没有声明，运行时挂在 window 上）：" + shown + "。断点时在页面里读到，读取处已换成值（重新加载页面读到不同的值会撤回）", true);
+      for (const [n, count] of appliedG) changes.push({ kind: "runtime", rule: "fixed-value", line: 0, column: -1, exact: false, original: n, replaced: "页面全局变量（断点时读到），" + count + " 处读取换成了值" });
+    }
+    for (const h of heldG) changes.push({ kind: "runtime", rule: "fixed-value", line: 0, column: -1, exact: false, original: h.name, replaced: "页面全局变量没有换成值：" + h.why });
+  }
   const fixedBindings = [];
   traverse$3(ast, {
     Scope(q) {
@@ -4394,7 +4449,7 @@ window.addEventListener("message", async (event) => {
       const formatted = generateCodeWithLineOrigins(ast, params.code, { indent: "    " });
       port.postMessage({ result: { code: formatted.code, lineOrigins: formatted.lineOrigins, posMap: formatted.positions } });
     } else if (method === "restore-view") {
-      const view = await buildRestoredView(params.script, params.dryRunResult ?? null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [], semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [], fixedValues: Array.isArray(params.fixedValues) ? params.fixedValues : [], readableNames: params.readableNames === true, observedFields: Array.isArray(params.observedFields) ? params.observedFields : [], cryptoVectors: Array.isArray(params.cryptoVectors) ? params.cryptoVectors : [] });
+      const view = await buildRestoredView(params.script, params.dryRunResult ?? null, { evalEvidence: Array.isArray(params.evalEvidence) ? params.evalEvidence : [], semanticPlan: Array.isArray(params.semanticPlan) ? params.semanticPlan : [], fixedValues: Array.isArray(params.fixedValues) ? params.fixedValues : [], fixedGlobals: Array.isArray(params.fixedGlobals) ? params.fixedGlobals : [], readableNames: params.readableNames === true, observedFields: Array.isArray(params.observedFields) ? params.observedFields : [], cryptoVectors: Array.isArray(params.cryptoVectors) ? params.cryptoVectors : [] });
       port.postMessage({ result: view });
     } else if (method === "sandbox-decode") {
       const t0 = performance.now();

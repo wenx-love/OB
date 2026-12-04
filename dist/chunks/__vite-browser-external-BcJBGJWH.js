@@ -46935,6 +46935,193 @@ function hashCandidates(ast) {
   });
   return out;
 }
+const SKIP = /* @__PURE__ */ new Set([
+  "undefined",
+  "NaN",
+  "Infinity",
+  "arguments",
+  "eval",
+  "globalThis",
+  "window",
+  "self",
+  "top",
+  "parent",
+  "frames",
+  "document",
+  "location",
+  "navigator",
+  "console",
+  "history",
+  "screen",
+  "performance",
+  "crypto",
+  "localStorage",
+  "sessionStorage",
+  "Object",
+  "Array",
+  "String",
+  "Number",
+  "Boolean",
+  "Symbol",
+  "BigInt",
+  "Math",
+  "JSON",
+  "Date",
+  "RegExp",
+  "Error",
+  "TypeError",
+  "RangeError",
+  "SyntaxError",
+  "Promise",
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "Proxy",
+  "Reflect",
+  "Function",
+  "parseInt",
+  "parseFloat",
+  "isNaN",
+  "isFinite",
+  "encodeURIComponent",
+  "decodeURIComponent",
+  "encodeURI",
+  "decodeURI",
+  "escape",
+  "unescape",
+  "atob",
+  "btoa",
+  "setTimeout",
+  "setInterval",
+  "clearTimeout",
+  "clearInterval",
+  "requestAnimationFrame",
+  "fetch",
+  "XMLHttpRequest",
+  "Uint8Array",
+  "Int8Array",
+  "Uint16Array",
+  "Int16Array",
+  "Uint32Array",
+  "Int32Array",
+  "Float32Array",
+  "Float64Array",
+  "ArrayBuffer",
+  "DataView",
+  "TextEncoder",
+  "TextDecoder",
+  "WebAssembly",
+  "alert",
+  "confirm",
+  "prompt",
+  "require",
+  "module",
+  "exports",
+  "define",
+  "$",
+  "jQuery"
+]);
+const GLOBAL_OBJECTS = /* @__PURE__ */ new Set(["window", "self", "globalThis", "top", "parent", "frames"]);
+function hasDirectEval(block, cache2) {
+  let r = cache2.get(block);
+  if (r !== void 0) return r;
+  r = false;
+  const walk = (n, top) => {
+    if (r || !n || typeof n.type !== "string") return;
+    if (!top && libExports$1.isFunction(n)) return;
+    if (libExports$1.isCallExpression(n) && libExports$1.isIdentifier(n.callee, { name: "eval" })) {
+      r = true;
+      return;
+    }
+    for (const k of libExports$1.VISITOR_KEYS[n.type] ?? []) {
+      const c = n[k];
+      if (Array.isArray(c)) {
+        for (const x of c) walk(x, false);
+      } else walk(c, false);
+    }
+  };
+  walk(block, true);
+  cache2.set(block, r);
+  return r;
+}
+function readsFreeGlobal(p, dynamicCache) {
+  const name = p.node.name;
+  if (SKIP.has(name) || !p.isReferencedIdentifier() || p.scope.getBinding(name)) return false;
+  const up = p.parentPath;
+  if (up?.isUnaryExpression({ operator: "typeof" }) || up?.isUnaryExpression({ operator: "delete" })) return false;
+  if (p.findParent((x) => x.key === "body" && x.parentPath?.isWithStatement())) return false;
+  for (let s = p.scope; s; s = s.parent) {
+    if ((s.path.isFunction() || s.path.isProgram()) && hasDirectEval(s.block, dynamicCache)) return false;
+  }
+  return true;
+}
+function writtenGlobals(ast) {
+  const out = /* @__PURE__ */ new Set();
+  const freeIds = (p) => {
+    const ids = p.getBindingIdentifiers ? p.getBindingIdentifiers() : {};
+    for (const name of Object.keys(ids)) if (!p.scope.getBinding(name)) out.add(name);
+  };
+  const memberOfGlobal = (n) => {
+    if (!libExports$1.isMemberExpression(n) || !libExports$1.isIdentifier(n.object) || !GLOBAL_OBJECTS.has(n.object.name)) return;
+    if (!n.computed && libExports$1.isIdentifier(n.property)) out.add(n.property.name);
+    else if (libExports$1.isStringLiteral(n.property)) out.add(n.property.value);
+  };
+  traverse(ast, {
+    AssignmentExpression(p) {
+      freeIds(p.get("left"));
+      memberOfGlobal(p.node.left);
+    },
+    UpdateExpression(p) {
+      if (libExports$1.isIdentifier(p.node.argument) && !p.scope.getBinding(p.node.argument.name)) out.add(p.node.argument.name);
+      memberOfGlobal(p.node.argument);
+    },
+    "ForInStatement|ForOfStatement"(p) {
+      if (!libExports$1.isVariableDeclaration(p.node.left)) freeIds(p.get("left"));
+    },
+    UnaryExpression(p) {
+      if (p.node.operator !== "delete") return;
+      if (libExports$1.isIdentifier(p.node.argument)) out.add(p.node.argument.name);
+      memberOfGlobal(p.node.argument);
+    }
+  });
+  return out;
+}
+function freeGlobalReads(ast, limit = 300) {
+  const written = writtenGlobals(ast);
+  const counts = /* @__PURE__ */ new Map();
+  const cache2 = /* @__PURE__ */ new WeakMap();
+  traverse(ast, {
+    Identifier(p) {
+      const name = p.node.name;
+      if (written.has(name) || !readsFreeGlobal(p, cache2)) return;
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+  });
+  return [...counts].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([n]) => n);
+}
+const MAX_CHARS = 4e3;
+function globalValuesExpression(names) {
+  const safe = names.filter((n) => /^[A-Za-z_$][\w$]*$/.test(n));
+  return '(function(n){var g=globalThis,o={};for(var i=0;i<n.length;i++){var d=Object.getOwnPropertyDescriptor(g,n[i]);if(!d||!("value" in d)||d.writable===false)continue;var v=d.value,k=typeof v;if(k==="string"){o[n[i]]=[k,v.length>' + MAX_CHARS + "?v.slice(0," + MAX_CHARS + "):v,v.length>" + MAX_CHARS + ']}else if(k==="boolean"||(k==="number"&&isFinite(v))){o[n[i]]=[k,String(v),false]}}return JSON.stringify(o)})(' + JSON.stringify(safe) + ")";
+}
+function parseGlobalValues(raw) {
+  if (typeof raw !== "string") return [];
+  let o;
+  try {
+    o = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!o || typeof o !== "object") return [];
+  const out = [];
+  for (const [name, v] of Object.entries(o)) {
+    if (!Array.isArray(v) || v.length < 3) continue;
+    const [kind, value, truncated] = v;
+    if ((kind === "string" || kind === "number" || kind === "boolean") && typeof value === "string") out.push({ name, value, kind, truncated: truncated === true });
+  }
+  return out;
+}
 const VM_KIND_TEXT = {
   "push-const": "压入常量",
   load: "读变量",
@@ -47780,47 +47967,52 @@ const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Obje
   __proto__: null
 }, Symbol.toStringTag, { value: "Module" }));
 export {
-  resolvePauseBindings as $,
-  hashCandidates as A,
-  generateCodeWithLineOrigins as B,
-  moveNotesToLineEndMapped as C,
-  sha256 as D,
-  replacementOf as E,
-  findFunctionPathsByEntry as F,
-  analyzeFunctionFeatures as G,
-  helperReportFor as H,
-  resolveCalleeIdentity as I,
-  resolveWrappedCall as J,
-  hasConstMemberArgs as K,
-  callArgValues as L,
-  checkArgValues as M,
-  checkArg as N,
-  functionOfBinding as O,
-  MAX_HELPER_DEPTH as P,
-  resolveFunctionName as Q,
-  wrapperInnerCallOf as R,
+  standardVectorMatch as $,
+  interpreterNote as A,
+  handlerNote as B,
+  hashCandidates as C,
+  generateCodeWithLineOrigins as D,
+  moveNotesToLineEndMapped as E,
+  sha256 as F,
+  replacementOf as G,
+  findFunctionPathsByEntry as H,
+  analyzeFunctionFeatures as I,
+  helperReportFor as J,
+  resolveCalleeIdentity as K,
+  resolveWrappedCall as L,
+  hasConstMemberArgs as M,
+  callArgValues as N,
+  checkArgValues as O,
+  checkArg as P,
+  functionOfBinding as Q,
+  MAX_HELPER_DEPTH as R,
   STANDARD_VECTORS as S,
-  isSelfReplacementOf as T,
-  applyPrivateCache as U,
-  cacheShapeRecipe as V,
-  libExports$3 as W,
-  guessByShape as X,
-  standardVectorMatch as Y,
-  pausedFunctionRange as Z,
+  resolveFunctionName as T,
+  wrapperInnerCallOf as U,
+  isSelfReplacementOf as V,
+  applyPrivateCache as W,
+  cacheShapeRecipe as X,
+  libExports$3 as Y,
+  guessByShape as Z,
   _traverse as _,
   analyzeCallDeterminism as a,
-  informative as a0,
-  structuralNamesAt as a1,
-  listEvalDecoderCalls as a2,
-  VM_KIND_TEXT as a3,
-  extractWireFields as a4,
-  requestLabel as a5,
-  matchPauseValues as a6,
-  validateCaptures as a7,
-  lineStartOffsets as a8,
-  planSemanticNames as a9,
-  observedConstantFields as aa,
-  recordFieldObservations as ab,
+  freeGlobalReads as a0,
+  globalValuesExpression as a1,
+  parseGlobalValues as a2,
+  pausedFunctionRange as a3,
+  resolvePauseBindings as a4,
+  informative as a5,
+  structuralNamesAt as a6,
+  listEvalDecoderCalls as a7,
+  VM_KIND_TEXT as a8,
+  extractWireFields as a9,
+  requestLabel as aa,
+  matchPauseValues as ab,
+  validateCaptures as ac,
+  lineStartOffsets as ad,
+  planSemanticNames as ae,
+  observedConstantFields as af,
+  recordFieldObservations as ag,
   generateCode as b,
   computeScriptHash as c,
   getScriptAst as d,
@@ -47836,14 +48028,14 @@ export {
   annotateEvalStrings as n,
   attachEvalAnnotations as o,
   parseCode as p,
-  detectInterpreters as q,
+  readsFreeGlobal as q,
   rec as r,
-  applySemanticNames as s,
+  detectInterpreters as s,
   traverse as t,
-  fieldValueText as u,
-  addLineNote as v,
-  detectCryptoConstants as w,
-  findingNote as x,
-  interpreterNote as y,
-  handlerNote as z
+  applySemanticNames as u,
+  fieldValueText as v,
+  writtenGlobals as w,
+  addLineNote as x,
+  detectCryptoConstants as y,
+  findingNote as z
 };

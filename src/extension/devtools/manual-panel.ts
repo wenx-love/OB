@@ -25,6 +25,7 @@ import type { CryptoVectorResult } from '../../core/restored-view.js';
 import type { DecoderCapture, RuntimeValue } from '../debugger/capture-types.js';
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo } from '../debugger/manual-capture.js';
 import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js';
+import { freeGlobalReads, globalValuesExpression, parseGlobalValues, type GlobalValue } from '../../core/page-globals.js';
 
 const NL = String.fromCharCode(10);
 /** Phase 6：一次断点最多说明的分支数（每个要在暂停帧里求一次值） */
@@ -74,6 +75,8 @@ export interface ManualPanelContext {
   showBranches?(url: string, info: { notes: { start: number; text: string }[]; dims: [number, number][] }): void;
   /** 断点处读到的变量值（已对到原文声明）：面板据此显示加密相关的定值（整个页面期间保留） */
   setConstValues?(url: string, values: { declStart: number; value: string; kind: 'string' | 'number' | 'boolean'; truncated: boolean }[]): void;
+  /** 2026-12-04 页面全局变量：脚本里只有读取、没有声明的名字（Gas = "headers"……），断点时只读地读到的值（page-globals.ts） */
+  setGlobalValues?(url: string, values: GlobalValue[]): void;
   /** Phase 6：还原视图给出的分支条件还原写法（键：节点类型:原文起点:原文终点） */
   getConditionTexts?(url: string): Map<string, string>;
   /** 断点停在还没分析完的脚本里：把它排到分析队列最前面（返回 false 表示它不在队列里） */
@@ -1240,6 +1243,39 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
    * Phase 5：读暂停帧的作用域（只读，对象再读一层自有字段），按 CDP 作用域链顺序对到原文的声明上。
    * 交给面板三样东西：与请求对照的值（字符串、数字、对象字段）、断点所在函数里按代码结构推测的名字、两栏行尾显示的「此刻的值」。
    */
+  /**
+   * 2026-12-04 用户（mashangpa 第 8 题）：「_0x416a83[Gas]['m'] = …，Gas 的值是 "headers"，为什么没有解出来？」
+   * 页面运行时用算出来的名字挂到 window 上的常量，脚本里只有读取、没有声明（page-globals.ts）。断点时只读地读出这些名字的值交给面板，
+   * 还原视图按来自页面的定值规则换成值。别的脚本顶层的 let / const（script 作用域）断点时已经读到，名字解析时它们先于 window 上的属性；
+   * 其余只读 window 自己的数据属性（不调用 getter，throwOnSideEffect）
+   */
+  const globalNamesCache = new Map<string, string[]>();
+  async function readPageGlobals(frame: ManualFrameInfo | GlobalFrame, script: DiscoveredScript, ast: ReturnType<typeof astOf>, scopeValues: PauseValue[]): Promise<void> {
+    if (!ctx.setGlobalValues || typeof script.source !== 'string') return;
+    const key = script.scriptId + ':' + script.source.length;
+    let names = globalNamesCache.get(key);
+    if (!names) {
+      try { names = freeGlobalReads(ast as any); } catch { names = []; }
+      globalNamesCache.set(key, names);
+    }
+    if (!names.length) return;
+    const out: GlobalValue[] = [];
+    const want = new Set(names);
+    for (const v of scopeValues) {
+      if (v.scope !== 'script' || !want.has(v.name)) continue;
+      want.delete(v.name);
+      if (v.kind && !v.fields) out.push({ name: v.name, value: v.value, kind: v.kind, truncated: !!v.truncated });
+    }
+    if (want.size) {
+      const r = await evalInFrame(frame, globalValuesExpression([...want]), true);
+      const res = r.success ? r.result : undefined;
+      if (res && res.type === 'string' && !(res.truncated && !res.full)) {
+        try { out.push(...parseGlobalValues(res.full ? (JSON.parse(res.full) as string) : String(res.value))); } catch { /* 读不全就不用 */ }
+      }
+    }
+    if (out.length) ctx.setGlobalValues(script.url, out);
+  }
+
   async function recordPauseValues(frame: ManualFrameInfo, script: DiscoveredScript): Promise<string | null> {
     if (!ctx.setPauseValues || !script.source) return null;
     const r = await request({ type: 'manual-capture-get-scopes', frameIndex: frame.index, pauseId: frame.pauseId, expandObjects: true }, 'manual-capture-scopes-response');
@@ -1280,6 +1316,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const all = resolvePauseBindings(ast as any, pos, values);
     // 定值显示：字符串、数字值都交给面板，面板只取还原视图认出的加密相关定值
     ctx.setConstValues?.(script.url, all.filter((v) => v.kind && !v.fields).map((v) => ({ declStart: v.declStart, value: v.value, kind: v.kind!, truncated: !!v.truncated })));
+    await readPageGlobals(frame, script, ast, values).catch(() => undefined);
     const resolved = all.filter((v) => (v.fields ? Object.keys(v.fields).length >= 2 : informative(v.value)));
     let structural: StructuralItem[] = [];
     try { structural = structuralNamesAt(ast as any, pos); } catch { structural = []; }
@@ -1784,6 +1821,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const okSamples = sampleLines.filter((l) => l.startsWith('✅')).length;
     const lines = ['没有断点：解码函数在脚本顶层，在页面里只读核对（不暂停页面，求值同样禁止副作用）。', ...(okSamples ? ['页面里直接求出 ' + okSamples + ' 个值作为核对样本' + (blockedRoots.size ? '（' + [...blockedRoots].join('、') + ' 调用时会写缓存，页面拒绝求值）' : '')] : blockedRoots.size ? ['在页面里直接求值被拒绝（' + [...blockedRoots].join('、') + ' 调用时会写缓存），改用字符串数组核对'] : []), ...sb.lines];
     if (notTop.length) lines.push('解码函数 ' + notTop.join('、') + ' 不在脚本顶层：要在 Sources 里下断点才能解码它的调用');
+    // 页面全局变量（Gas = "headers"……）：在脚本的执行上下文里只读地读出值，和解码值一起应用
+    await readPageGlobals(frame, script, ast, []).catch(() => undefined);
+    if (paused) return;
     // 3. 应用到右栏
     let applied = '';
     if ((sb.ok > 0 || okSamples > 0) && ctx.autoApply) applied = await ctx.autoApply(scriptId);

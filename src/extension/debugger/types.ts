@@ -153,6 +153,9 @@ export type PanelCommand =
   | { type: 'debugger-resume'; tabId: number }
   /** 2026-12-01：自动跳过页面里的 debugger 语句（无限 debugger），默认开 */
   | { type: 'debugger-set-skip-statements'; tabId: number; enabled: boolean }
+  /** 2026-12-04 用户：右键行号「下断点 / 放开断点」。url 有值时按地址下（刷新后仍有效），没有地址的按内容哈希（同样内容的新脚本也有效），再不行按脚本编号；行列是 CDP 的（内联脚本相对整个文档） */
+  | { type: 'debugger-set-breakpoint'; tabId: number; requestId: number; url?: string; scriptHash?: string; scriptId?: string; lineNumber: number; columnNumber: number }
+  | { type: 'debugger-remove-breakpoint'; tabId: number; requestId: number; breakpointId: string }
   | { type: 'debugger-get-source'; tabId: number; scriptId: string }
   | { type: 'debugger-get-status'; tabId: number }
   | { type: 'debugger-list-scripts'; tabId: number }

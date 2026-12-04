@@ -41,7 +41,13 @@ body { overflow: hidden; }
 #req-filter { width: 200px; max-width: 40%; height: 22px; padding: 0 6px; background: #ffffff; border: 1px solid #d0d0d0; border-radius: 3px; color: #333333; font-size: 12px; font-family: inherit; outline: none; margin-left: auto; }
 #req-filter:focus { border-color: var(--accent); }
 .req-body { display: flex; flex: 1; min-height: 0; overflow: hidden; }
-.req-list { width: 42%; min-width: 200px; overflow: auto; border-right: 1px solid #dbdbdd; }
+/* 2026-12-04 用户：标题和输入框在左栏顶上，跟列表一起滚；中间的分隔条可以拖动（宽度记在 localStorage） */
+.req-list-col { width: 42%; min-width: 160px; flex: none; overflow: auto; }
+.req-list-bar { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 3px 8px; background: #e6e6e8; border-bottom: 1px solid #dbdbdd; }
+.req-list-bar #req-filter { flex: 1; width: auto; max-width: 260px; min-width: 80px; margin-left: 0; }
+.req-split { flex: none; width: 5px; margin: 0 -2px; z-index: 1; cursor: col-resize; background: linear-gradient(to right, transparent 2px, #dbdbdd 2px, #dbdbdd 3px, transparent 3px); }
+.req-split:hover, .req-split.dragging { background: linear-gradient(to right, transparent 1px, #7aa7e6 1px, #7aa7e6 4px, transparent 4px); }
+body.req-resizing { cursor: col-resize; user-select: none; }
 .req-detail { flex: 1; overflow: auto; padding: 6px 10px; font-size: 12px; }
 .req-row { display: flex; gap: 8px; padding: 3px 8px; cursor: pointer; white-space: nowrap; font-size: 12px; border-bottom: 1px solid #ececec; }
 .req-row:hover { background: rgba(127, 127, 127, 0.1); }
@@ -319,6 +325,9 @@ body { overflow: hidden; }
 .gutter-marks { position: absolute; left: 0; height: 0; z-index: 3; pointer-events: none; user-select: none; }
 .gutter-marks .gm { position: absolute; left: 0; right: 0; box-sizing: border-box; padding: 0 12px 0 8px; white-space: pre; text-align: right; border-right: 1px solid #ebecf0; }
 .gutter-marks .gm-pause { background: #f6e7f8; color: #8a3f87; box-shadow: inset 3px 0 0 #b05ab0; }
+/* 2026-12-04 用户：右键行号下断点。插件下的断点所在行：行号蓝色标签（与 DevTools 的断点标记相似） */
+.code-row.bp-line .line-num, .gutter-marks .gm-bp { background: #4a8af4; color: #ffffff; clip-path: polygon(0 1px, calc(100% - 7px) 1px, 100% 50%, calc(100% - 7px) calc(100% - 1px), 0 calc(100% - 1px)); }
+.code-row.pause-line.bp-line .line-num, .gutter-marks .gm-bp.gm-pause { box-shadow: inset 3px 0 0 #b05ab0; }
 .gutter-overlay { position: absolute; left: 0; visibility: hidden; contain: layout paint; z-index: 2; box-sizing: border-box; padding: 0 12px 0 8px; white-space: pre; text-align: right; background: #f7f8fa; color: #a1a3ab; border-right: 1px solid #ebecf0; pointer-events: none; user-select: none; }
 /* T 行：右栏里来自沙箱预解码（与运行时值核对过、但不是页面这次运行算出）的值 */
 ::highlight(ob-sandbox) { text-decoration-line: underline; text-decoration-style: dashed; text-decoration-color: #c07a00; text-decoration-thickness: 1.5px; }

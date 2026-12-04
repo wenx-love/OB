@@ -454,7 +454,8 @@ function renderGutterMarks(st: PaneState): void {
   const g = st.gutter;
   if (!box || !g) return;
   if (g.dataset.on !== '1' || !st.rh) { if (box.childElementCount) box.replaceChildren(); return; }
-  const rows = st.pre.querySelectorAll<HTMLTableRowElement>('tr.code-row.pause-line');
+  // 2026-12-04：插件下的断点所在行（bp-line，蓝色标签）也画上
+  const rows = st.pre.querySelectorAll<HTMLTableRowElement>('tr.code-row.pause-line, tr.code-row.bp-line');
   const gw = String(st.starts.length).length;
   const kids: HTMLElement[] = [];
   for (const row of Array.from(rows)) {
@@ -462,7 +463,7 @@ function renderGutterMarks(st: PaneState): void {
     if (row.classList.contains('fold-hidden')) continue;
     const idx = st.vis ? st.vis[ln] : ln;
     const d = document.createElement('div');
-    d.className = 'gm gm-pause';
+    d.className = 'gm' + (row.classList.contains('pause-line') ? ' gm-pause' : '') + (row.classList.contains('bp-line') ? ' gm-bp' : '');
     d.textContent = String(ln + 1).padStart(gw, ' ');
     d.style.top = idx * st.rh + 'px';
     d.style.height = st.rh + 'px';

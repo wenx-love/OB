@@ -27,6 +27,7 @@ import { startDrag } from './drag-shield.js';
 import { FileHistory, mountHistory, scriptResource, sourceText } from './file-history.js';
 import { recordFieldObservations, observedConstantFields, fieldValueText, type FieldObservation, type ObservedField } from '../../core/observed-fields.js';
 import type { LoadStability } from '../../core/restored-view.js';
+import type { GlobalValue, GlobalValueKind } from '../../core/page-globals.js';
 import { mapRange } from '../../core/pos-map.js';
 import { planFunctionExport, buildExportFile, buildExportCheck, missingExternals, exportFileName, type ExportValues, type ExportCase, type ExportExternal } from '../../core/function-export.js';
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
@@ -723,7 +724,7 @@ async function refreshRestoredViewInner(script: Script, seq: number, rt?: Runtim
   const runtime = rt ?? await runtimeForView(script);
   const fixedUsed = fixedValuesFor(script);
   // 第 3 项：断点时为 eval 字符串里的调用查到的值（页面缓存或已核对的沙箱），用于 eval 后面的注释
-  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url), cryptoVectors: cryptoVectorsFor(script) });
+  const view: RestoredView = await callSandbox('restore-view', { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, fixedGlobals: fixedGlobalsFor(script), readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url), cryptoVectors: cryptoVectorsFor(script) });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   if (view.posMap) restoredPosOf.set(script, view.posMap);
@@ -1103,6 +1104,7 @@ function clearSemanticEvidence(): void {
   inlinePause = null;
   branchPause = null;
   constValuesByUrl.clear();
+  globalValuesByUrl.clear();
 }
 
 /** 新证据加入后返回新增条数 */
@@ -1171,6 +1173,40 @@ function pageFixedDeclsOf(script: Script): Set<number> {
   for (const d of fixedDeclsOf(script)) if (src.get(d) !== 'code') out.add(d);
   return out;
 }
+/**
+ * 2026-12-04 用户（mashangpa 第 8 题）：「Gas 的值是 "headers"，为什么没有解出来？」页面全局变量（脚本里只有读取、没有声明，page-globals.ts）：
+ * 断点时读到的值按脚本 URL、名字记下（整个页面期间保留）。同一次加载里两次读到不同的值记为 changed（撤回）；跨加载按「URL|源码长度|g:名字」比较
+ */
+const globalValuesByUrl = new Map<string, Map<string, { value: string; kind: GlobalValueKind; truncated: boolean; changed: boolean }>>();
+function globalLoadKey(script: Script, name: string): string { return script.url + '|' + script.source.length + '|g:' + name; }
+function fixedGlobalsFor(script: Script): { name: string; value: string; kind: GlobalValueKind; truncated: boolean; changed: boolean; loads: LoadStability }[] {
+  const m = globalValuesByUrl.get(script.url);
+  if (!m || !m.size) return [];
+  return [...m].map(([name, g]) => ({ name, value: g.value, kind: g.kind, truncated: g.truncated, changed: g.changed, loads: loadStatus(globalLoadKey(script, name)) }));
+}
+function recordGlobalValues(url: string, list: GlobalValue[]): void {
+  let m = globalValuesByUrl.get(url);
+  if (!m) { m = new Map(); globalValuesByUrl.set(url, m); }
+  let fresh = false;
+  for (const v of list) {
+    const prev = m.get(v.name);
+    if (!prev) {
+      if (m.size >= 2000) continue;
+      m.set(v.name, { value: v.value, kind: v.kind, truncated: v.truncated, changed: false });
+      if (!v.truncated) fresh = true;
+    } else if (prev.value !== v.value || prev.kind !== v.kind) {
+      // 同一次页面加载里读到不同的值：撤回、不再换（值留着最后读到的，供显示）
+      if (!prev.changed) fresh = true;
+      prev.changed = true;
+      prev.value = v.value;
+      prev.kind = v.kind;
+      prev.truncated = v.truncated;
+    }
+  }
+  if (fresh) scheduleSemanticRefresh(url);
+  const sc = scripts.find((x) => x.url === url);
+  if (sc) void noteLoads(sc, list.filter((v) => !v.truncated).map((v) => ({ key: globalLoadKey(sc, v.name), value: v.value }))).catch((e: any) => rtLog('warn', '跨页面加载比较页面全局变量失败：' + String(e?.message ?? e)));
+}
 function fixedValuesFor(script: Script): { declStart: number; value: string; kind: ConstKind; loads: LoadStability }[] {
   const m = constValuesByUrl.get(script.url);
   const fixed = fixedDeclsOf(script);
@@ -1215,14 +1251,17 @@ function loadStatus(key: string): LoadStability {
 /** 断点读到来自页面的定值：记下这次加载的哈希；结论变了（unconfirmed → stable / differs）时重算右栏 */
 async function noteLoadValues(script: Script, list: { declStart: number; value: string; truncated: boolean }[]): Promise<void> {
   const want = pageFixedDeclsOf(script);
-  const vals = list.filter((v) => want.has(v.declStart) && !v.truncated);
+  await noteLoads(script, list.filter((v) => want.has(v.declStart) && !v.truncated).map((v) => ({ key: loadKeyOf(script, v.declStart), value: v.value })));
+}
+/** 按键记下这次页面加载读到的值的哈希（定值按声明位置，页面全局变量按名字）；结论变了时重算右栏 */
+async function noteLoads(script: Script, vals: { key: string; value: string }[]): Promise<void> {
   if (!vals.length) return;
   // 「之前」取在读入存储之前：面板刚打开时右栏按 unconfirmed 算的，存储里已是 stable 的也要重算一次
-  const befores = new Map(vals.map((v) => [loadKeyOf(script, v.declStart), loadStatus(loadKeyOf(script, v.declStart))]));
+  const befores = new Map(vals.map((v) => [v.key, loadStatus(v.key)]));
   const recs = await ensureLoadStore();
   let changed = false;
   for (const v of vals) {
-    const key = loadKeyOf(script, v.declStart);
+    const key = v.key;
     const before = befores.get(key);
     const hv = await hashValue(v.value);
     const r = recs[key];
@@ -2172,6 +2211,35 @@ const reqDetailEl = document.getElementById('req-detail') as HTMLDivElement | nu
 const reqCountEl = document.getElementById('req-count');
 const reqBadgeEl = document.getElementById('dock-req-badge');
 const reqFilterEl = document.getElementById('req-filter') as HTMLInputElement | null;
+// 2026-12-04 用户：请求列表和右边的详情之间「中间可以移动」。拖动分隔条改左栏宽度，记在 localStorage
+const REQ_SPLIT_KEY = 'ob_recover_req_split';
+const reqBodyEl = document.getElementById('req-body') as HTMLDivElement | null;
+const reqListColEl = document.getElementById('req-list-col') as HTMLDivElement | null;
+const reqSplitEl = document.getElementById('req-split') as HTMLDivElement | null;
+{
+  const saved = Number(localStorage.getItem(REQ_SPLIT_KEY));
+  if (reqListColEl && Number.isFinite(saved) && saved >= 160) reqListColEl.style.width = saved + 'px';
+}
+reqSplitEl?.addEventListener('mousedown', (e: MouseEvent) => {
+  if (e.button !== 0 || !reqBodyEl || !reqListColEl) return;
+  e.preventDefault();
+  const left = reqBodyEl.getBoundingClientRect().left;
+  reqSplitEl.classList.add('dragging');
+  document.body.classList.add('req-resizing');
+  const move = (ev: MouseEvent): void => {
+    const max = Math.max(160, reqBodyEl.clientWidth - 200);
+    reqListColEl.style.width = Math.round(Math.min(max, Math.max(160, ev.clientX - left))) + 'px';
+  };
+  const up = (): void => {
+    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mouseup', up);
+    reqSplitEl.classList.remove('dragging');
+    document.body.classList.remove('req-resizing');
+    localStorage.setItem(REQ_SPLIT_KEY, String(parseInt(reqListColEl.style.width, 10) || ''));
+  };
+  document.addEventListener('mousemove', move);
+  document.addEventListener('mouseup', up);
+});
 /** 常见库与框架的脚本：这些帧只标成「库」，不当作业务代码（只看地址，是推测） */
 const LIB_URL = /(jquery|zepto|axios|vendors?[.~-]|polyfill|chunk-vendors|vue(\.runtime)?([.-]\w+)*\.js|react(-dom)?[.-]|lodash|underscore|sentry|gtag|analytics|\/hm\.js|umi\.|framework[.-])/i;
 function reqPaneVisible(): boolean {
@@ -2204,7 +2272,8 @@ function onNetworkRequest(r: NetworkRequestInfo): void {
 function clearRequests(): void {
   requests.length = 0;
   reqSelected = null;
-  if (reqDetailEl) reqDetailEl.replaceChildren(reqEmpty('点左边的一个请求，看它是哪段代码发出的'));
+  // 2026-12-04 用户：右边不放提示字
+  if (reqDetailEl) reqDetailEl.replaceChildren();
   scheduleRequests();
 }
 function reqEmpty(text: string): HTMLElement {
@@ -2755,6 +2824,7 @@ pauseResizeObserver.observe(codeRecovered);
 /** 当前显示的脚本若是断点所在脚本：在两栏标出断点行（scroll 时同时滚过去）。返回两栏各自是否标出 */
 function applyPauseMark(script: Script | null, scroll: boolean): { original: boolean; recovered: boolean } {
   clearPauseRows();
+  markBreakpointRows(script);
   const none = { original: false, recovered: false };
   if (!pauseMark || !script || script !== activeScript || !isPauseScript(script)) return none;
   const offset = pauseMark.offset;
@@ -3470,6 +3540,25 @@ codeRecovered.addEventListener('contextmenu', handleContextMenu);
 
 function handleContextMenu(e: MouseEvent): void {
   const pre = e.currentTarget as HTMLPreElement;
+  // 2026-12-04 用户：「右键行号可以选择放开断点和下断点」
+  const ln = activeScript ? gutterLineAt(pre, e) : -1;
+  ctxBpSet.hidden = ctxBpRemove.hidden = ln < 0;
+  if (ln >= 0 && activeScript) {
+    e.preventDefault();
+    ctxPane = pre;
+    ctxBpLine = ln;
+    hideSelTip();
+    for (const it of [ctxLocate, ctxToRecovered, ctxToOriginal, ctxExport, ctxCopy]) it.hidden = true;
+    const has = bpsOnPaneLine(pre, activeScript, ln).length > 0;
+    const off = paneLineOffset(pre, activeScript, ln);
+    ctxBpSet.textContent = '● 下断点（第 ' + (ln + 1) + ' 行）';
+    ctxBpSet.classList.toggle('disabled', has || off < 0);
+    ctxBpSet.title = off < 0 ? '这一行没有对应的原文位置（例如插件加的注释），换一行下断点' : has ? '这一行已经有插件下的断点' : '在这一行下断点：页面运行到这里时暂停，插件自动分析这一处。断点下在插件自己的调试会话里，DevTools「源代码」的断点列表里看不到';
+    ctxBpRemove.classList.toggle('disabled', !has);
+    showContextMenuAt(e);
+    return;
+  }
+  ctxLocate.hidden = ctxCopy.hidden = false;
   const sel = paneSelection(pre);
   // 没有选中文字：用浏览器自己的菜单
   if (!sel || !sel.text.trim()) { contextMenu.classList.remove('visible'); ctxPane = null; return; }
@@ -3482,12 +3571,150 @@ function handleContextMenu(e: MouseEvent): void {
   // 2026-12-02 路线第 4 项：右栏导出选中位置所在的函数
   ctxExport.hidden = pre !== codeRecovered;
   ctxToRecovered.classList.toggle('disabled', !(activeScript && typeof activeScript.recovered === 'string'));
+  showContextMenuAt(e);
+}
+function showContextMenuAt(e: MouseEvent): void {
   contextMenu.classList.add('visible');
   const w = contextMenu.offsetWidth || 160;
   const h = contextMenu.offsetHeight || 60;
   contextMenu.style.left = Math.min(e.clientX, window.innerWidth - w - 4) + 'px';
   contextMenu.style.top = Math.min(e.clientY, window.innerHeight - h - 4) + 'px';
 }
+
+// ── 2026-12-04 用户：「右键行号可以选择放开断点和下断点」 ──
+// 断点下在插件自己的调试会话里：命中时和在「源代码」里下的断点一样暂停，手动断点流程自动分析这一处。
+// 有地址的脚本按地址下（刷新页面后 V8 在新脚本里重新放上），没有地址的按内容哈希；位置用原文的行列（内联脚本加上它在文档里的起点）。
+// 两栏都能下：左栏（原文或格式化后）、右栏（还原后）按这一行对应的原文位置。行号上的蓝色标签标出插件下的断点
+const ctxBpSet = document.getElementById('ctx-bp-set') as HTMLElement;
+const ctxBpRemove = document.getElementById('ctx-bp-remove') as HTMLElement;
+let ctxBpLine = -1;
+interface UserBreakpoint { id: string; url: string; scriptHash: string; scriptId: string; lineNumber: number; columnNumber: number }
+const userBreakpoints: UserBreakpoint[] = [];
+let bpReqSeq = 0;
+const bpPending = new Map<number, (r: { ok: boolean; data?: any; error?: string }) => void>();
+function bpRequest(cmd: Record<string, unknown>): Promise<{ ok: boolean; data?: any; error?: string }> {
+  return new Promise((resolve) => {
+    const port = rtPort;
+    if (!port) { resolve({ ok: false, error: '和后台的连接断了，稍后再试' }); return; }
+    const requestId = ++bpReqSeq;
+    const timer = setTimeout(() => { bpPending.delete(requestId); resolve({ ok: false, error: '后台没有回应' }); }, 8000);
+    bpPending.set(requestId, (r) => { clearTimeout(timer); bpPending.delete(requestId); resolve(r); });
+    try { port.postMessage({ ...cmd, tabId: inspectedTabId, requestId }); } catch { clearTimeout(timer); bpPending.delete(requestId); resolve({ ok: false, error: '和后台的连接断了，稍后再试' }); }
+  });
+}
+/** 右键点在行号上：返回这一栏的行（0 起）；不在行号上返回 -1。横向滚开时行号是贴在左边的覆盖层（不接收鼠标），按横坐标判断 */
+function gutterLineAt(pre: HTMLPreElement, e: MouseEvent): number {
+  const target = e.target as Element | null;
+  const row = target?.closest?.('tr.code-row') as HTMLElement | null;
+  if (!row || !pre.contains(row)) return -1;
+  if (!target?.closest?.('td.line-num')) {
+    const cell = row.querySelector('td.line-num') as HTMLElement | null;
+    const gw = cell ? cell.getBoundingClientRect().width : 0;
+    if (!gw || e.clientX - pre.getBoundingClientRect().left > gw) return -1;
+  }
+  const ln = Number(row.dataset.ln);
+  return Number.isInteger(ln) && ln >= 0 ? ln : -1;
+}
+/** 这一栏每一行对应的原文偏移（与断点行标记同一套映射） */
+function paneOrigins(pre: HTMLPreElement, sc: Script): number[] | undefined {
+  const s: any = sc;
+  if (pre === codeOriginal) return s._formatted ? s._formattedOrigins : lineStartOffsets(sc.source);
+  return typeof sc.recovered === 'string' ? s._recoveredOrigins : undefined;
+}
+/** 这一栏第 ln 行对应的原文偏移；插件加的注释行等没有位置的，取后面最近的有位置的行 */
+function paneLineOffset(pre: HTMLPreElement, sc: Script, ln: number): number {
+  const origins = paneOrigins(pre, sc);
+  if (!origins) return -1;
+  for (let i = ln; i < Math.min(origins.length, ln + 8); i++) if (origins[i] >= 0) return origins[i];
+  return -1;
+}
+function runtimeOf(sc: Script): DiscoveredScript | undefined {
+  return [...discoveredScripts.values()].find((d) => !retiredScriptIds.has(d.scriptId) && d.url === sc.url && d.source === sc.source);
+}
+/** 断点在这个脚本原文里的偏移；不属于这个脚本返回 -1 */
+function bpOffset(sc: Script, b: UserBreakpoint, d: DiscoveredScript | undefined, starts: number[]): number {
+  if (b.url ? b.url !== sc.url : b.scriptHash ? !d || d.hash !== b.scriptHash : !d || d.scriptId !== b.scriptId) return -1;
+  const sl = d?.startLine ?? sc.startLine ?? 0;
+  const scol = d?.startColumn ?? sc.startColumn ?? 0;
+  const rl = b.lineNumber - sl;
+  if (rl < 0 || rl >= starts.length) return -1;
+  const rc = rl === 0 ? b.columnNumber - scol : b.columnNumber;
+  return rc < 0 ? -1 : Math.min(sc.source.length, starts[rl] + rc);
+}
+function bpsOnPaneLine(pre: HTMLPreElement, sc: Script, ln: number): UserBreakpoint[] {
+  const origins = paneOrigins(pre, sc);
+  if (!origins || !userBreakpoints.length) return [];
+  const d = runtimeOf(sc);
+  const starts = lineStartOffsets(sc.source);
+  return userBreakpoints.filter((b) => { const off = bpOffset(sc, b, d, starts); return off >= 0 && lineForOffset(origins, off) === ln; });
+}
+/** 两栏行号上标出插件下的断点（代码栏重新渲染后由 applyPauseMark 调用） */
+function markBreakpointRows(script: Script | null): void {
+  for (const pre of [codeOriginal, codeRecovered]) pre.querySelectorAll('tr.code-row.bp-line').forEach((r) => r.classList.remove('bp-line'));
+  if (script && script === activeScript && userBreakpoints.length) {
+    const d = runtimeOf(script);
+    const starts = lineStartOffsets(script.source);
+    const offs = userBreakpoints.map((b) => bpOffset(script, b, d, starts)).filter((o) => o >= 0);
+    for (const pre of [codeOriginal, codeRecovered]) {
+      const origins = paneOrigins(pre, script);
+      if (!origins) continue;
+      for (const off of offs) {
+        const ln = lineForOffset(origins, off);
+        if (ln >= 0) pre.querySelector(`tr.code-row[data-ln="${ln}"]`)?.classList.add('bp-line');
+      }
+    }
+  }
+  refreshGutterMarks(codeOriginal);
+  refreshGutterMarks(codeRecovered);
+}
+async function setBreakpointAtLine(pre: HTMLPreElement | null, ln: number): Promise<void> {
+  const sc = activeScript;
+  if (!pre || !sc || ln < 0) return;
+  const off = paneLineOffset(pre, sc, ln);
+  if (off < 0) { setStatus('这一行没有对应的原文位置（例如插件加的注释），换一行下断点'); return; }
+  if (rtStatus !== 'connected') { setStatus('调试器没有连接：先连接调试器再下断点'); return; }
+  const d = runtimeOf(sc);
+  const starts = lineStartOffsets(sc.source);
+  const line = lineForOffset(starts, off);
+  if (line < 0) return;
+  const col = off - starts[line];
+  const lineNumber = line + (d?.startLine ?? sc.startLine ?? 0);
+  const columnNumber = line === 0 ? col + (d?.startColumn ?? sc.startColumn ?? 0) : col;
+  const byUrl = !!sc.url && /^(https?|file):/i.test(sc.url);
+  if (!byUrl && !d) { setStatus('这个脚本不在当前页面里（刷新前的旧文件或历史记录），下不了断点'); return; }
+  const target = byUrl ? { url: sc.url } : d!.hash ? { scriptHash: d!.hash } : { scriptId: d!.scriptId };
+  const r = await bpRequest({ type: 'debugger-set-breakpoint', ...target, lineNumber, columnNumber });
+  const where = (sc.url ? shortUrl(sc.url) : '动态脚本') + ' 第 ' + (ln + 1) + ' 行';
+  if (!r.ok || !r.data?.breakpointId) {
+    const why = String(r.error ?? '没有返回断点编号');
+    setStatus(/already exists/i.test(why) ? '这一处已经有插件下的断点了' : '下断点失败：' + why);
+    if (!/already exists/i.test(why)) rtLog('warn', '下断点失败（' + where + '）：' + why);
+    return;
+  }
+  // V8 实际放下的位置（同一行或后面最近的可暂停处）；按地址下时可能落在同地址的别的脚本里，那时用要求的位置标
+  const loc = r.data.location && (!d || r.data.location.scriptId === d.scriptId) ? r.data.location : null;
+  userBreakpoints.push({ id: String(r.data.breakpointId), url: byUrl ? sc.url : '', scriptHash: !byUrl && d?.hash ? d.hash : '', scriptId: d?.scriptId ?? '', lineNumber: loc ? loc.lineNumber : lineNumber, columnNumber: loc ? loc.columnNumber : columnNumber });
+  markBreakpointRows(activeScript);
+  setStatus('已下断点：' + where + '。页面运行到这里会暂停，插件自动分析这一处（这个断点在「源代码」的断点列表里看不到，右键行号放开）');
+  rtLog('info', '已下断点：' + where + (byUrl ? '（按地址，刷新页面后仍有效）' : '（按脚本内容）'));
+}
+async function removeBreakpointsAtLine(pre: HTMLPreElement | null, ln: number): Promise<void> {
+  const sc = activeScript;
+  if (!pre || !sc || ln < 0) return;
+  const list = bpsOnPaneLine(pre, sc, ln);
+  if (!list.length) return;
+  for (const b of list) {
+    const r = await bpRequest({ type: 'debugger-remove-breakpoint', breakpointId: b.id });
+    // 调试器断开过时断点已经不在了：同样从列表里去掉
+    const i = userBreakpoints.indexOf(b);
+    if (i >= 0) userBreakpoints.splice(i, 1);
+    if (!r.ok) rtLog('warn', '放开断点时后台报错（断点可能已经不在了）：' + r.error);
+  }
+  markBreakpointRows(activeScript);
+  setStatus('已放开 ' + (sc.url ? shortUrl(sc.url) : '动态脚本') + ' 第 ' + (ln + 1) + ' 行的断点');
+}
+ctxBpSet.addEventListener('click', () => { contextMenu.classList.remove('visible'); void setBreakpointAtLine(ctxPane, ctxBpLine); });
+ctxBpRemove.addEventListener('click', () => { contextMenu.classList.remove('visible'); void removeBreakpointsAtLine(ctxPane, ctxBpLine); });
 // 点菜单时不让选区丢掉（复制、定位都要用到选区）
 contextMenu.addEventListener('mousedown', (e) => e.preventDefault());
 document.addEventListener('click', () => { contextMenu.classList.remove('visible'); });
@@ -3865,6 +4092,8 @@ function connectPort(): void {
   rtPort.onMessage.addListener((msg: any) => {
     if (msg.type === 'debugger-event') {
       handleDebuggerEvent(msg as DebuggerPanelMessage);
+    } else if (msg.type === 'breakpoint-response') {
+      bpPending.get(Number(msg.requestId))?.({ ok: !!msg.ok, data: msg.data, error: msg.error });
     } else if (msg.type === 'pong') {
       // keep-alive confirmed
     } else if (typeof msg.type === 'string' && (msg.type.startsWith('manual-capture-') || msg.type.startsWith('network-')) && msg.type.endsWith('-response')) {
@@ -3896,6 +4125,8 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
     case 'status-changed': {
       rtStatus = ev.status;
       rtRuntimeEnabled = (ev.status === 'connected');
+      // 断点下在插件的调试会话里：会话断开，断点也就没了
+      if (ev.status !== 'connected' && userBreakpoints.length) { userBreakpoints.length = 0; markBreakpointRows(activeScript); }
       if (ev.status === 'connected') sendSkipDebuggerSetting();
       updateRtStatusUI();
       if (ev.error) rtLog('error', `状态: ${ev.status} — ${ev.error}`);
@@ -4537,6 +4768,7 @@ function tryDecodeWithoutPause(): void {
 /** 页面刷新或跳转：旧 scriptId 全部失效，在飞行与排队的分析任务作废，候选等新文档的脚本重新发现（调试器断开不用处理：后台已记日志） */
 function handlePageReset(reason: string): void {
   if (!reason.startsWith('page')) return;
+  for (let i = userBreakpoints.length - 1; i >= 0; i--) if (!userBreakpoints[i].url && !userBreakpoints[i].scriptHash) userBreakpoints.splice(i, 1);
   rtLog('warn', '页面已刷新或跳转：刷新前的脚本编号作废，等新文档的脚本重新发现');
   clearRequests();
   // 页面换了文档：摘要核对的结果（页面加载的 CryptoJS 可能不同）重新做
@@ -4632,6 +4864,8 @@ manualPanel = initManualPanel({
     if (fresh) scheduleSemanticRefresh(url);
     if (sc) void noteLoadValues(sc, list).catch((e: any) => rtLog('warn', '跨页面加载比较定值失败：' + String(e?.message ?? e)));
   },
+  // 2026-12-04 页面全局变量（Gas = "headers"……）：断点时读到的值，还原视图把读取处换成值
+  setGlobalValues: (url, list) => recordGlobalValues(url, list),
   // 断点时两栏行尾显示变量此刻的值
   showPauseValues: (url, info) => {
     inlinePause = { url, start: info.start, end: info.end, nested: info.nested, map: new Map(info.values.map((v) => [v.name, v.text])), full: new Map(info.values.map((v) => [v.name, v.full ?? v.text])),

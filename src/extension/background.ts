@@ -233,6 +233,20 @@ async function handlePanelCommand(
         break;
       }
 
+      case 'debugger-set-breakpoint':
+      case 'debugger-remove-breakpoint': {
+        // 2026-12-04 用户：右键行号下断点、放开断点。结果按 requestId 回给面板
+        try {
+          const data = msg.type === 'debugger-set-breakpoint'
+            ? await cdp.setUserBreakpoint(msg.tabId, { url: msg.url, scriptHash: msg.scriptHash, scriptId: msg.scriptId, lineNumber: msg.lineNumber, columnNumber: msg.columnNumber })
+            : (await cdp.removeUserBreakpoint(msg.tabId, msg.breakpointId), {});
+          port.postMessage({ type: 'breakpoint-response', requestId: msg.requestId, ok: true, data });
+        } catch (e: any) {
+          port.postMessage({ type: 'breakpoint-response', requestId: msg.requestId, ok: false, error: String(e?.message ?? e) });
+        }
+        break;
+      }
+
       case 'debugger-set-skip-statements': {
         cdp.setSkipDebuggerStatements(msg.tabId, msg.enabled);
         break;

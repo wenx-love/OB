@@ -477,6 +477,19 @@ async function sendQuiet(tabId, method) {
     throw err;
   }
 }
+async function setUserBreakpoint(tabId, at) {
+  const pos = { lineNumber: Math.max(0, Math.floor(at.lineNumber)), columnNumber: Math.max(0, Math.floor(at.columnNumber)) };
+  if (at.url || at.scriptHash) {
+    const r2 = await sendCommand(tabId, "Debugger.setBreakpointByUrl", { ...at.url ? { url: at.url } : { scriptHash: at.scriptHash }, ...pos });
+    return { breakpointId: String(r2?.breakpointId ?? ""), location: Array.isArray(r2?.locations) && r2.locations.length ? r2.locations[0] : void 0 };
+  }
+  if (!at.scriptId) throw new Error("没有脚本地址或编号");
+  const r = await sendCommand(tabId, "Debugger.setBreakpoint", { location: { scriptId: at.scriptId, ...pos } });
+  return { breakpointId: String(r?.breakpointId ?? ""), location: r?.actualLocation };
+}
+async function removeUserBreakpoint(tabId, breakpointId) {
+  await sendCommand(tabId, "Debugger.removeBreakpoint", { breakpointId });
+}
 async function resume(tabId) {
   try {
     await sendCommand(tabId, "Debugger.resume", {});
@@ -1813,6 +1826,16 @@ async function handlePanelCommand(msg, port) {
       }
       case "debugger-resume": {
         await resume(msg.tabId);
+        break;
+      }
+      case "debugger-set-breakpoint":
+      case "debugger-remove-breakpoint": {
+        try {
+          const data = msg.type === "debugger-set-breakpoint" ? await setUserBreakpoint(msg.tabId, { url: msg.url, scriptHash: msg.scriptHash, scriptId: msg.scriptId, lineNumber: msg.lineNumber, columnNumber: msg.columnNumber }) : (await removeUserBreakpoint(msg.tabId, msg.breakpointId), {});
+          port.postMessage({ type: "breakpoint-response", requestId: msg.requestId, ok: true, data });
+        } catch (e) {
+          port.postMessage({ type: "breakpoint-response", requestId: msg.requestId, ok: false, error: String(e?.message ?? e) });
+        }
         break;
       }
       case "debugger-set-skip-statements": {

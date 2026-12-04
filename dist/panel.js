@@ -1,4 +1,4 @@
-import { _ as _traverse$1, D as sha256, E as replacementOf, d as getScriptAst, F as findFunctionPathsByEntry, G as analyzeFunctionFeatures, H as helperReportFor, f as findCallPathsAt, I as resolveCalleeIdentity, J as resolveWrappedCall, K as hasConstMemberArgs, L as callArgValues, M as checkArgValues, N as checkArg, e as replacementParentProblem, O as functionOfBinding, P as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Q as resolveFunctionName, R as wrapperInnerCallOf, T as isSelfReplacementOf, U as applyPrivateCache, V as cacheShapeRecipe, t as traverse$2, W as libExports$1, g as generate, X as guessByShape, Y as standardVectorMatch, Z as pausedFunctionRange, $ as resolvePauseBindings, a0 as informative, a1 as structuralNamesAt, a2 as listEvalDecoderCalls, a3 as VM_KIND_TEXT, a4 as extractWireFields, a5 as requestLabel, a6 as matchPauseValues, a7 as validateCaptures, a8 as lineStartOffsets, a9 as planSemanticNames, aa as observedConstantFields, ab as recordFieldObservations, u as fieldValueText } from "./chunks/__vite-browser-external-CJXAzz67.js";
+import { _ as _traverse$1, F as sha256, G as replacementOf, d as getScriptAst, H as findFunctionPathsByEntry, I as analyzeFunctionFeatures, J as helperReportFor, f as findCallPathsAt, K as resolveCalleeIdentity, L as resolveWrappedCall, M as hasConstMemberArgs, N as callArgValues, O as checkArgValues, P as checkArg, e as replacementParentProblem, Q as functionOfBinding, R as MAX_HELPER_DEPTH, l as libExports, p as parseCode, T as resolveFunctionName, U as wrapperInnerCallOf, V as isSelfReplacementOf, W as applyPrivateCache, X as cacheShapeRecipe, t as traverse$2, Y as libExports$1, g as generate, Z as guessByShape, $ as standardVectorMatch, a0 as freeGlobalReads, a1 as globalValuesExpression, a2 as parseGlobalValues, a3 as pausedFunctionRange, a4 as resolvePauseBindings, a5 as informative, a6 as structuralNamesAt, a7 as listEvalDecoderCalls, a8 as VM_KIND_TEXT, a9 as extractWireFields, aa as requestLabel, ab as matchPauseValues, ac as validateCaptures, ad as lineStartOffsets, ae as planSemanticNames, af as observedConstantFields, ag as recordFieldObservations, v as fieldValueText } from "./chunks/__vite-browser-external-BcJBGJWH.js";
 import { a as readerExpression, d as dispatchExpression, b as rangeCondition, F as FN_SOURCE_MAX } from "./chunks/vm-trace-page-DXqsDkhP.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -579,7 +579,7 @@ function renderGutterMarks(st) {
     if (box.childElementCount) box.replaceChildren();
     return;
   }
-  const rows = st.pre.querySelectorAll("tr.code-row.pause-line");
+  const rows = st.pre.querySelectorAll("tr.code-row.pause-line, tr.code-row.bp-line");
   const gw = String(st.starts.length).length;
   const kids = [];
   for (const row of Array.from(rows)) {
@@ -587,7 +587,7 @@ function renderGutterMarks(st) {
     if (row.classList.contains("fold-hidden")) continue;
     const idx = st.vis ? st.vis[ln] : ln;
     const d = document.createElement("div");
-    d.className = "gm gm-pause";
+    d.className = "gm" + (row.classList.contains("pause-line") ? " gm-pause" : "") + (row.classList.contains("bp-line") ? " gm-bp" : "");
     d.textContent = String(ln + 1).padStart(gw, " ");
     d.style.top = idx * st.rh + "px";
     d.style.height = st.rh + "px";
@@ -5014,6 +5014,39 @@ function initManualPanel(ctx) {
       updateControls();
     }
   }
+  const globalNamesCache = /* @__PURE__ */ new Map();
+  async function readPageGlobals(frame, script, ast, scopeValues) {
+    if (!ctx.setGlobalValues || typeof script.source !== "string") return;
+    const key = script.scriptId + ":" + script.source.length;
+    let names = globalNamesCache.get(key);
+    if (!names) {
+      try {
+        names = freeGlobalReads(ast);
+      } catch {
+        names = [];
+      }
+      globalNamesCache.set(key, names);
+    }
+    if (!names.length) return;
+    const out = [];
+    const want = new Set(names);
+    for (const v of scopeValues) {
+      if (v.scope !== "script" || !want.has(v.name)) continue;
+      want.delete(v.name);
+      if (v.kind && !v.fields) out.push({ name: v.name, value: v.value, kind: v.kind, truncated: !!v.truncated });
+    }
+    if (want.size) {
+      const r = await evalInFrame(frame, globalValuesExpression([...want]), true);
+      const res = r.success ? r.result : void 0;
+      if (res && res.type === "string" && !(res.truncated && !res.full)) {
+        try {
+          out.push(...parseGlobalValues(res.full ? JSON.parse(res.full) : String(res.value)));
+        } catch {
+        }
+      }
+    }
+    if (out.length) ctx.setGlobalValues(script.url, out);
+  }
   async function recordPauseValues2(frame, script) {
     if (!ctx.setPauseValues || !script.source) return null;
     const r = await request({ type: "manual-capture-get-scopes", frameIndex: frame.index, pauseId: frame.pauseId, expandObjects: true }, "manual-capture-scopes-response");
@@ -5052,6 +5085,7 @@ function initManualPanel(ctx) {
     lastShown = new Map(shown.map((x) => [x.name, x.text]));
     const all = resolvePauseBindings(ast, pos2, values);
     ctx.setConstValues?.(script.url, all.filter((v) => v.kind && !v.fields).map((v) => ({ declStart: v.declStart, value: v.value, kind: v.kind, truncated: !!v.truncated })));
+    await readPageGlobals(frame, script, ast, values).catch(() => void 0);
     const resolved = all.filter((v) => v.fields ? Object.keys(v.fields).length >= 2 : informative(v.value));
     let structural = [];
     try {
@@ -5577,6 +5611,8 @@ function initManualPanel(ctx) {
     const okSamples = sampleLines.filter((l) => l.startsWith("✅")).length;
     const lines = ["没有断点：解码函数在脚本顶层，在页面里只读核对（不暂停页面，求值同样禁止副作用）。", ...okSamples ? ["页面里直接求出 " + okSamples + " 个值作为核对样本" + (blockedRoots.size ? "（" + [...blockedRoots].join("、") + " 调用时会写缓存，页面拒绝求值）" : "")] : blockedRoots.size ? ["在页面里直接求值被拒绝（" + [...blockedRoots].join("、") + " 调用时会写缓存），改用字符串数组核对"] : [], ...sb.lines];
     if (notTop.length) lines.push("解码函数 " + notTop.join("、") + " 不在脚本顶层：要在 Sources 里下断点才能解码它的调用");
+    await readPageGlobals(frame, script, ast, []).catch(() => void 0);
+    if (paused) return;
     let applied = "";
     if ((sb.ok > 0 || okSamples > 0) && ctx.autoApply) applied = await ctx.autoApply(scriptId);
     if (paused) return;
@@ -8401,7 +8437,7 @@ async function refreshRestoredView(script, rt) {
 async function refreshRestoredViewInner(script, seq, rt) {
   const runtime = rt ?? await runtimeForView(script);
   const fixedUsed = fixedValuesFor(script);
-  const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url), cryptoVectors: cryptoVectorsFor(script) });
+  const view = await callSandbox("restore-view", { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, fixedGlobals: fixedGlobalsFor(script), readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url), cryptoVectors: cryptoVectorsFor(script) });
   if (viewSeqOf.get(script) !== seq) return { view, rt: runtime, committed: false };
   script.recovered = view.code;
   if (view.posMap) restoredPosOf.set(script, view.posMap);
@@ -8728,6 +8764,7 @@ function clearSemanticEvidence() {
   inlinePause = null;
   branchPause = null;
   constValuesByUrl.clear();
+  globalValuesByUrl.clear();
 }
 function addNameEvidence(url, list) {
   let m = nameEvidenceByUrl.get(url);
@@ -8786,6 +8823,40 @@ function pageFixedDeclsOf(script) {
   for (const d of fixedDeclsOf(script)) if (src.get(d) !== "code") out.add(d);
   return out;
 }
+const globalValuesByUrl = /* @__PURE__ */ new Map();
+function globalLoadKey(script, name) {
+  return script.url + "|" + script.source.length + "|g:" + name;
+}
+function fixedGlobalsFor(script) {
+  const m = globalValuesByUrl.get(script.url);
+  if (!m || !m.size) return [];
+  return [...m].map(([name, g2]) => ({ name, value: g2.value, kind: g2.kind, truncated: g2.truncated, changed: g2.changed, loads: loadStatus(globalLoadKey(script, name)) }));
+}
+function recordGlobalValues(url, list) {
+  let m = globalValuesByUrl.get(url);
+  if (!m) {
+    m = /* @__PURE__ */ new Map();
+    globalValuesByUrl.set(url, m);
+  }
+  let fresh = false;
+  for (const v of list) {
+    const prev = m.get(v.name);
+    if (!prev) {
+      if (m.size >= 2e3) continue;
+      m.set(v.name, { value: v.value, kind: v.kind, truncated: v.truncated, changed: false });
+      if (!v.truncated) fresh = true;
+    } else if (prev.value !== v.value || prev.kind !== v.kind) {
+      if (!prev.changed) fresh = true;
+      prev.changed = true;
+      prev.value = v.value;
+      prev.kind = v.kind;
+      prev.truncated = v.truncated;
+    }
+  }
+  if (fresh) scheduleSemanticRefresh(url);
+  const sc = scripts.find((x) => x.url === url);
+  if (sc) void noteLoads(sc, list.filter((v) => !v.truncated).map((v) => ({ key: globalLoadKey(sc, v.name), value: v.value }))).catch((e) => rtLog("warn", "跨页面加载比较页面全局变量失败：" + String(e?.message ?? e)));
+}
 function fixedValuesFor(script) {
   const m = constValuesByUrl.get(script.url);
   const fixed = fixedDeclsOf(script);
@@ -8832,13 +8903,15 @@ function loadStatus(key) {
 }
 async function noteLoadValues(script, list) {
   const want = pageFixedDeclsOf(script);
-  const vals = list.filter((v) => want.has(v.declStart) && !v.truncated);
+  await noteLoads(script, list.filter((v) => want.has(v.declStart) && !v.truncated).map((v) => ({ key: loadKeyOf(script, v.declStart), value: v.value })));
+}
+async function noteLoads(script, vals) {
   if (!vals.length) return;
-  const befores = new Map(vals.map((v) => [loadKeyOf(script, v.declStart), loadStatus(loadKeyOf(script, v.declStart))]));
+  const befores = new Map(vals.map((v) => [v.key, loadStatus(v.key)]));
   const recs = await ensureLoadStore();
   let changed = false;
   for (const v of vals) {
-    const key = loadKeyOf(script, v.declStart);
+    const key = v.key;
     const before = befores.get(key);
     const hv = await hashValue(v.value);
     const r = recs[key];
@@ -9825,6 +9898,34 @@ const reqDetailEl = document.getElementById("req-detail");
 const reqCountEl = document.getElementById("req-count");
 const reqBadgeEl = document.getElementById("dock-req-badge");
 const reqFilterEl = document.getElementById("req-filter");
+const REQ_SPLIT_KEY = "ob_recover_req_split";
+const reqBodyEl = document.getElementById("req-body");
+const reqListColEl = document.getElementById("req-list-col");
+const reqSplitEl = document.getElementById("req-split");
+{
+  const saved = Number(localStorage.getItem(REQ_SPLIT_KEY));
+  if (reqListColEl && Number.isFinite(saved) && saved >= 160) reqListColEl.style.width = saved + "px";
+}
+reqSplitEl?.addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || !reqBodyEl || !reqListColEl) return;
+  e.preventDefault();
+  const left = reqBodyEl.getBoundingClientRect().left;
+  reqSplitEl.classList.add("dragging");
+  document.body.classList.add("req-resizing");
+  const move = (ev) => {
+    const max = Math.max(160, reqBodyEl.clientWidth - 200);
+    reqListColEl.style.width = Math.round(Math.min(max, Math.max(160, ev.clientX - left))) + "px";
+  };
+  const up = () => {
+    document.removeEventListener("mousemove", move);
+    document.removeEventListener("mouseup", up);
+    reqSplitEl.classList.remove("dragging");
+    document.body.classList.remove("req-resizing");
+    localStorage.setItem(REQ_SPLIT_KEY, String(parseInt(reqListColEl.style.width, 10) || ""));
+  };
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
+});
 const LIB_URL = /(jquery|zepto|axios|vendors?[.~-]|polyfill|chunk-vendors|vue(\.runtime)?([.-]\w+)*\.js|react(-dom)?[.-]|lodash|underscore|sentry|gtag|analytics|\/hm\.js|umi\.|framework[.-])/i;
 function reqPaneVisible() {
   const dock = document.getElementById("dock");
@@ -9862,7 +9963,7 @@ function onNetworkRequest(r) {
 function clearRequests() {
   requests.length = 0;
   reqSelected = null;
-  if (reqDetailEl) reqDetailEl.replaceChildren(reqEmpty("点左边的一个请求，看它是哪段代码发出的"));
+  if (reqDetailEl) reqDetailEl.replaceChildren();
   scheduleRequests();
 }
 function reqEmpty(text) {
@@ -10455,6 +10556,7 @@ pauseResizeObserver.observe(codeOriginal);
 pauseResizeObserver.observe(codeRecovered);
 function applyPauseMark(script, scroll) {
   clearPauseRows();
+  markBreakpointRows(script);
   const none = { original: false, recovered: false };
   if (!pauseMark || !script || script !== activeScript || !isPauseScript(script)) return none;
   const offset = pauseMark.offset;
@@ -11058,6 +11160,24 @@ codeOriginal.addEventListener("contextmenu", handleContextMenu);
 codeRecovered.addEventListener("contextmenu", handleContextMenu);
 function handleContextMenu(e) {
   const pre = e.currentTarget;
+  const ln = activeScript ? gutterLineAt(pre, e) : -1;
+  ctxBpSet.hidden = ctxBpRemove.hidden = ln < 0;
+  if (ln >= 0 && activeScript) {
+    e.preventDefault();
+    ctxPane = pre;
+    ctxBpLine = ln;
+    hideSelTip();
+    for (const it of [ctxLocate, ctxToRecovered, ctxToOriginal, ctxExport, ctxCopy]) it.hidden = true;
+    const has = bpsOnPaneLine(pre, activeScript, ln).length > 0;
+    const off = paneLineOffset(pre, activeScript, ln);
+    ctxBpSet.textContent = "● 下断点（第 " + (ln + 1) + " 行）";
+    ctxBpSet.classList.toggle("disabled", has || off < 0);
+    ctxBpSet.title = off < 0 ? "这一行没有对应的原文位置（例如插件加的注释），换一行下断点" : has ? "这一行已经有插件下的断点" : "在这一行下断点：页面运行到这里时暂停，插件自动分析这一处。断点下在插件自己的调试会话里，DevTools「源代码」的断点列表里看不到";
+    ctxBpRemove.classList.toggle("disabled", !has);
+    showContextMenuAt(e);
+    return;
+  }
+  ctxLocate.hidden = ctxCopy.hidden = false;
   const sel = paneSelection(pre);
   if (!sel || !sel.text.trim()) {
     contextMenu.classList.remove("visible");
@@ -11071,12 +11191,171 @@ function handleContextMenu(e) {
   ctxToOriginal.hidden = pre !== codeRecovered;
   ctxExport.hidden = pre !== codeRecovered;
   ctxToRecovered.classList.toggle("disabled", !(activeScript && typeof activeScript.recovered === "string"));
+  showContextMenuAt(e);
+}
+function showContextMenuAt(e) {
   contextMenu.classList.add("visible");
   const w = contextMenu.offsetWidth || 160;
   const h = contextMenu.offsetHeight || 60;
   contextMenu.style.left = Math.min(e.clientX, window.innerWidth - w - 4) + "px";
   contextMenu.style.top = Math.min(e.clientY, window.innerHeight - h - 4) + "px";
 }
+const ctxBpSet = document.getElementById("ctx-bp-set");
+const ctxBpRemove = document.getElementById("ctx-bp-remove");
+let ctxBpLine = -1;
+const userBreakpoints = [];
+let bpReqSeq = 0;
+const bpPending = /* @__PURE__ */ new Map();
+function bpRequest(cmd) {
+  return new Promise((resolve) => {
+    const port = rtPort;
+    if (!port) {
+      resolve({ ok: false, error: "和后台的连接断了，稍后再试" });
+      return;
+    }
+    const requestId = ++bpReqSeq;
+    const timer = setTimeout(() => {
+      bpPending.delete(requestId);
+      resolve({ ok: false, error: "后台没有回应" });
+    }, 8e3);
+    bpPending.set(requestId, (r) => {
+      clearTimeout(timer);
+      bpPending.delete(requestId);
+      resolve(r);
+    });
+    try {
+      port.postMessage({ ...cmd, tabId: inspectedTabId, requestId });
+    } catch {
+      clearTimeout(timer);
+      bpPending.delete(requestId);
+      resolve({ ok: false, error: "和后台的连接断了，稍后再试" });
+    }
+  });
+}
+function gutterLineAt(pre, e) {
+  const target = e.target;
+  const row = target?.closest?.("tr.code-row");
+  if (!row || !pre.contains(row)) return -1;
+  if (!target?.closest?.("td.line-num")) {
+    const cell = row.querySelector("td.line-num");
+    const gw = cell ? cell.getBoundingClientRect().width : 0;
+    if (!gw || e.clientX - pre.getBoundingClientRect().left > gw) return -1;
+  }
+  const ln = Number(row.dataset.ln);
+  return Number.isInteger(ln) && ln >= 0 ? ln : -1;
+}
+function paneOrigins(pre, sc) {
+  const s = sc;
+  if (pre === codeOriginal) return s._formatted ? s._formattedOrigins : lineStartOffsets(sc.source);
+  return typeof sc.recovered === "string" ? s._recoveredOrigins : void 0;
+}
+function paneLineOffset(pre, sc, ln) {
+  const origins = paneOrigins(pre, sc);
+  if (!origins) return -1;
+  for (let i = ln; i < Math.min(origins.length, ln + 8); i++) if (origins[i] >= 0) return origins[i];
+  return -1;
+}
+function runtimeOf(sc) {
+  return [...discoveredScripts.values()].find((d) => !retiredScriptIds.has(d.scriptId) && d.url === sc.url && d.source === sc.source);
+}
+function bpOffset(sc, b, d, starts) {
+  if (b.url ? b.url !== sc.url : b.scriptHash ? !d || d.hash !== b.scriptHash : !d || d.scriptId !== b.scriptId) return -1;
+  const sl = d?.startLine ?? sc.startLine ?? 0;
+  const scol = d?.startColumn ?? sc.startColumn ?? 0;
+  const rl = b.lineNumber - sl;
+  if (rl < 0 || rl >= starts.length) return -1;
+  const rc = rl === 0 ? b.columnNumber - scol : b.columnNumber;
+  return rc < 0 ? -1 : Math.min(sc.source.length, starts[rl] + rc);
+}
+function bpsOnPaneLine(pre, sc, ln) {
+  const origins = paneOrigins(pre, sc);
+  if (!origins || !userBreakpoints.length) return [];
+  const d = runtimeOf(sc);
+  const starts = lineStartOffsets(sc.source);
+  return userBreakpoints.filter((b) => {
+    const off = bpOffset(sc, b, d, starts);
+    return off >= 0 && lineForOffset(origins, off) === ln;
+  });
+}
+function markBreakpointRows(script) {
+  for (const pre of [codeOriginal, codeRecovered]) pre.querySelectorAll("tr.code-row.bp-line").forEach((r) => r.classList.remove("bp-line"));
+  if (script && script === activeScript && userBreakpoints.length) {
+    const d = runtimeOf(script);
+    const starts = lineStartOffsets(script.source);
+    const offs = userBreakpoints.map((b) => bpOffset(script, b, d, starts)).filter((o) => o >= 0);
+    for (const pre of [codeOriginal, codeRecovered]) {
+      const origins = paneOrigins(pre, script);
+      if (!origins) continue;
+      for (const off of offs) {
+        const ln = lineForOffset(origins, off);
+        if (ln >= 0) pre.querySelector(`tr.code-row[data-ln="${ln}"]`)?.classList.add("bp-line");
+      }
+    }
+  }
+  refreshGutterMarks(codeOriginal);
+  refreshGutterMarks(codeRecovered);
+}
+async function setBreakpointAtLine(pre, ln) {
+  const sc = activeScript;
+  if (!pre || !sc || ln < 0) return;
+  const off = paneLineOffset(pre, sc, ln);
+  if (off < 0) {
+    setStatus("这一行没有对应的原文位置（例如插件加的注释），换一行下断点");
+    return;
+  }
+  if (rtStatus !== "connected") {
+    setStatus("调试器没有连接：先连接调试器再下断点");
+    return;
+  }
+  const d = runtimeOf(sc);
+  const starts = lineStartOffsets(sc.source);
+  const line = lineForOffset(starts, off);
+  if (line < 0) return;
+  const col = off - starts[line];
+  const lineNumber = line + (d?.startLine ?? sc.startLine ?? 0);
+  const columnNumber = line === 0 ? col + (d?.startColumn ?? sc.startColumn ?? 0) : col;
+  const byUrl = !!sc.url && /^(https?|file):/i.test(sc.url);
+  if (!byUrl && !d) {
+    setStatus("这个脚本不在当前页面里（刷新前的旧文件或历史记录），下不了断点");
+    return;
+  }
+  const target = byUrl ? { url: sc.url } : d.hash ? { scriptHash: d.hash } : { scriptId: d.scriptId };
+  const r = await bpRequest({ type: "debugger-set-breakpoint", ...target, lineNumber, columnNumber });
+  const where = (sc.url ? shortUrl(sc.url) : "动态脚本") + " 第 " + (ln + 1) + " 行";
+  if (!r.ok || !r.data?.breakpointId) {
+    const why = String(r.error ?? "没有返回断点编号");
+    setStatus(/already exists/i.test(why) ? "这一处已经有插件下的断点了" : "下断点失败：" + why);
+    if (!/already exists/i.test(why)) rtLog("warn", "下断点失败（" + where + "）：" + why);
+    return;
+  }
+  const loc = r.data.location && (!d || r.data.location.scriptId === d.scriptId) ? r.data.location : null;
+  userBreakpoints.push({ id: String(r.data.breakpointId), url: byUrl ? sc.url : "", scriptHash: !byUrl && d?.hash ? d.hash : "", scriptId: d?.scriptId ?? "", lineNumber: loc ? loc.lineNumber : lineNumber, columnNumber: loc ? loc.columnNumber : columnNumber });
+  markBreakpointRows(activeScript);
+  setStatus("已下断点：" + where + "。页面运行到这里会暂停，插件自动分析这一处（这个断点在「源代码」的断点列表里看不到，右键行号放开）");
+  rtLog("info", "已下断点：" + where + (byUrl ? "（按地址，刷新页面后仍有效）" : "（按脚本内容）"));
+}
+async function removeBreakpointsAtLine(pre, ln) {
+  const sc = activeScript;
+  if (!pre || !sc || ln < 0) return;
+  const list = bpsOnPaneLine(pre, sc, ln);
+  if (!list.length) return;
+  for (const b of list) {
+    const r = await bpRequest({ type: "debugger-remove-breakpoint", breakpointId: b.id });
+    const i = userBreakpoints.indexOf(b);
+    if (i >= 0) userBreakpoints.splice(i, 1);
+    if (!r.ok) rtLog("warn", "放开断点时后台报错（断点可能已经不在了）：" + r.error);
+  }
+  markBreakpointRows(activeScript);
+  setStatus("已放开 " + (sc.url ? shortUrl(sc.url) : "动态脚本") + " 第 " + (ln + 1) + " 行的断点");
+}
+ctxBpSet.addEventListener("click", () => {
+  contextMenu.classList.remove("visible");
+  void setBreakpointAtLine(ctxPane, ctxBpLine);
+});
+ctxBpRemove.addEventListener("click", () => {
+  contextMenu.classList.remove("visible");
+  void removeBreakpointsAtLine(ctxPane, ctxBpLine);
+});
 contextMenu.addEventListener("mousedown", (e) => e.preventDefault());
 document.addEventListener("click", () => {
   contextMenu.classList.remove("visible");
@@ -11432,6 +11711,8 @@ function connectPort() {
   rtPort.onMessage.addListener((msg) => {
     if (msg.type === "debugger-event") {
       handleDebuggerEvent(msg);
+    } else if (msg.type === "breakpoint-response") {
+      bpPending.get(Number(msg.requestId))?.({ ok: !!msg.ok, data: msg.data, error: msg.error });
     } else if (msg.type === "pong") ;
     else if (typeof msg.type === "string" && (msg.type.startsWith("manual-capture-") || msg.type.startsWith("network-")) && msg.type.endsWith("-response")) {
       manualPanel?.handleResponse(msg);
@@ -11455,6 +11736,10 @@ function handleDebuggerEvent(msg) {
     case "status-changed": {
       rtStatus = ev.status;
       ev.status === "connected";
+      if (ev.status !== "connected" && userBreakpoints.length) {
+        userBreakpoints.length = 0;
+        markBreakpointRows(activeScript);
+      }
       if (ev.status === "connected") sendSkipDebuggerSetting();
       updateRtStatusUI();
       if (ev.error) rtLog("error", `状态: ${ev.status} — ${ev.error}`);
@@ -11947,6 +12232,7 @@ function tryDecodeWithoutPause() {
 }
 function handlePageReset(reason) {
   if (!reason.startsWith("page")) return;
+  for (let i = userBreakpoints.length - 1; i >= 0; i--) if (!userBreakpoints[i].url && !userBreakpoints[i].scriptHash) userBreakpoints.splice(i, 1);
   rtLog("warn", "页面已刷新或跳转：刷新前的脚本编号作废，等新文档的脚本重新发现");
   clearRequests();
   cryptoVectorsBy.clear();
@@ -12058,6 +12344,8 @@ manualPanel = initManualPanel({
     if (fresh) scheduleSemanticRefresh(url);
     if (sc) void noteLoadValues(sc, list).catch((e) => rtLog("warn", "跨页面加载比较定值失败：" + String(e?.message ?? e)));
   },
+  // 2026-12-04 页面全局变量（Gas = "headers"……）：断点时读到的值，还原视图把读取处换成值
+  setGlobalValues: (url, list) => recordGlobalValues(url, list),
   // 断点时两栏行尾显示变量此刻的值
   showPauseValues: (url, info) => {
     inlinePause = {

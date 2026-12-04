@@ -541,6 +541,26 @@ export async function sendQuiet(tabId: number, method: 'Debugger.resume' | 'Debu
   }
 }
 
+/**
+ * 2026-12-04 用户：「右键行号可以选择放开断点和下断点」。断点下在本插件的调试会话里（DevTools「源代码」的断点列表里看不到），
+ * 命中时和用户在 Sources 下的断点一样暂停、交给手动断点流程。有地址的按地址下（页面刷新后 V8 在新脚本里重新放上），
+ * 没有地址的（eval、new Function 生成的）按内容哈希下（每次新生成的同样内容的脚本也会放上），没有哈希才按脚本编号。返回 V8 实际放下的位置（可能移到同一行或后面最近的可暂停处）
+ */
+export async function setUserBreakpoint(tabId: number, at: { url?: string; scriptHash?: string; scriptId?: string; lineNumber: number; columnNumber: number }): Promise<{ breakpointId: string; location?: { scriptId: string; lineNumber: number; columnNumber: number } }> {
+  const pos = { lineNumber: Math.max(0, Math.floor(at.lineNumber)), columnNumber: Math.max(0, Math.floor(at.columnNumber)) };
+  if (at.url || at.scriptHash) {
+    const r = await sendCommand(tabId, 'Debugger.setBreakpointByUrl', { ...(at.url ? { url: at.url } : { scriptHash: at.scriptHash }), ...pos });
+    return { breakpointId: String(r?.breakpointId ?? ''), location: Array.isArray(r?.locations) && r.locations.length ? r.locations[0] : undefined };
+  }
+  if (!at.scriptId) throw new Error('没有脚本地址或编号');
+  const r = await sendCommand(tabId, 'Debugger.setBreakpoint', { location: { scriptId: at.scriptId, ...pos } });
+  return { breakpointId: String(r?.breakpointId ?? ''), location: r?.actualLocation };
+}
+
+export async function removeUserBreakpoint(tabId: number, breakpointId: string): Promise<void> {
+  await sendCommand(tabId, 'Debugger.removeBreakpoint', { breakpointId });
+}
+
 export async function resume(tabId: number): Promise<void> {
   try {
     await sendCommand(tabId, 'Debugger.resume', {});
