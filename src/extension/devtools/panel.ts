@@ -587,6 +587,7 @@ function restoreIfCaptured(script: Script): void {
 
 function selectScript(script: Script, li?: HTMLElement): void {
   activeScript = script;
+  pauseScrolled.clear();
   setTimeout(() => vmPanel?.refresh(), 0);
   prioritizeActiveAnalysis();
   saveScriptsToCache();
@@ -966,7 +967,7 @@ function renderRestoredView(script: Script): void {
   }
   showTransforms(script.transforms || []);
   btnCopyRecovered.disabled = false;
-  applyPauseMark(script, true);
+  applyPauseMark(script, 'soft');
 }
 
 btnRecover.addEventListener('click', async () => {
@@ -5549,14 +5550,14 @@ function clearPauseRows(): void {
 }
 
 /** 标出某一栏的第 lineIdx 行；scroll 时把它滚到这一栏的中间 */
-function markPauseRow(pre: HTMLPreElement, lineIdx: number, scroll: boolean): boolean {
+function markPauseRow(pre: HTMLPreElement, lineIdx: number, scroll: boolean | 'soft'): boolean {
   if (lineIdx < 0) return false;
   revealLine(pre, lineIdx);
   const row = paneRow(pre, lineIdx);
   if (!row) return false;
   row.classList.add('pause-line');
   refreshGutterMarks(pre);
-  if (scroll) scrollToPauseRow(pre);
+  if (scroll) scrollToPauseRow(pre, scroll === 'soft');
   return true;
 }
 
@@ -5599,12 +5600,22 @@ function pauseLog(msg: string): void {
 }
 const paneName = (pre: HTMLElement): string => (pre === codeOriginal ? 'L' : 'R');
 
-function scrollToPauseRow(pre: HTMLPreElement): void {
+/**
+ * 这次暂停里每一栏上一次由插件滚到断点行之后停在哪。2026-12-05 起断点行一暂停就标出、跳过去，分析和右栏重算在后面做：
+ * 用户这期间自己滚开去看别处时，之后的重新标记（右栏重算、分析结束）不再把画面拉回断点行（soft）
+ */
+let pauseSeq = 0;
+const pauseScrolled = new Map<HTMLPreElement, { seq: number; top: number }>();
+
+function scrollToPauseRow(pre: HTMLPreElement, soft = false): void {
   const row = pre.querySelector<HTMLElement>('tr.code-row.pause-line');
   if (!row) { pauseLog(paneName(pre) + ' scroll: no marked row'); return; }
   if (pre.clientHeight === 0) { pendingPauseScroll.add(pre); pauseLog(paneName(pre) + ' scroll: hidden → pending'); waitPanelVisible(); return; }
   pendingPauseScroll.delete(pre);
+  const last = pauseScrolled.get(pre);
+  if (soft && last && last.seq === pauseSeq && Math.abs(pre.scrollTop - last.top) > 4) { pauseLog(paneName(pre) + ' scroll: user moved away → keep'); return; }
   scrollRowToCenter(pre, row);
+  pauseScrolled.set(pre, { seq: pauseSeq, top: pre.scrollTop });
 }
 
 /** 把某一行滚到这一栏中间（滚动期间暂停两栏同步） */
@@ -5635,7 +5646,7 @@ pauseResizeObserver.observe(codeOriginal);
 pauseResizeObserver.observe(codeRecovered);
 
 /** 当前显示的脚本若是断点所在脚本：在两栏标出断点行（scroll 时同时滚过去）。返回两栏各自是否标出 */
-function applyPauseMark(script: Script | null, scroll: boolean): { original: boolean; recovered: boolean } {
+function applyPauseMark(script: Script | null, scroll: boolean | 'soft'): { original: boolean; recovered: boolean } {
   clearPauseRows();
   markBreakpointRows(script);
   const none = { original: false, recovered: false };
@@ -5653,7 +5664,8 @@ function applyPauseMark(script: Script | null, scroll: boolean): { original: boo
 }
 
 /** 断点命中并分析完后调用：把帧位置（资源坐标）换成原文偏移，两栏跳过去 */
-function revealPause(frame: { scriptId: string; location: { lineNumber: number; columnNumber: number } }): void {
+/** early：刚收到暂停时先标一次（分析完还会再来一次，说明的话留到那时再写） */
+function revealPause(frame: { scriptId: string; location: { lineNumber: number; columnNumber: number } }, early = false): void {
   const script = discoveredScripts.get(frame.scriptId);
   if (!script || !script.source) { pauseMark = null; clearPauseRows(); return; }
   // 内联脚本的帧位置相对整个文档：减去脚本起点
@@ -5668,7 +5680,8 @@ function revealPause(frame: { scriptId: string; location: { lineNumber: number; 
   pauseLog('reveal: Lh=' + codeOriginal.clientHeight + ' Rh=' + codeRecovered.clientHeight);
   // 搜索框开着时（用户正在看搜索结果）：只标出断点行，不自动跳过去，以免分析结束的那一刻把画面从搜索结果拉走
   const searching = !!document.querySelector('.code-panel.searching');
-  const r = applyPauseMark(activeScript, !searching);
+  const r = applyPauseMark(activeScript, searching ? false : early ? true : 'soft');
+  if (early) return;
   if (searching) rtLog('info', '搜索框开着：断点行已标出，没有自动跳转（关掉搜索框后可在 Sources 里继续操作）');
   if (!isPauseScript(activeScript)) rtLog('info', '断点所在脚本不是当前选中的脚本，未跳转（选中它后会自动标出断点行）');
   else if (!r.original || !r.recovered) rtLog('info', '断点行：' + (r.original ? '' : '左栏未能定位；') + (r.recovered ? '' : '右栏未能定位（还没有还原视图或这一行没有对应位置）'));
@@ -6745,6 +6758,7 @@ async function removeBreakpointsAtLine(pre: HTMLPreElement | null, ln: number): 
   // 2026-12-04 用户：「OB 面板下的断点跳到了，右键放开这个断点，为什么页面没有继续执行？」删断点本身不会恢复执行
   // （Chrome「源代码」里也一样）。放开的正是这次停住的断点时，放开后接着继续执行
   const wasHit = rtIsPaused && list.some((b) => rtHitBreakpoints.includes(b.id));
+  pauseLog('remove-bp: start n=' + list.length + ' wasHit=' + wasHit);
   for (const b of list) {
     const r = await bpRequest({ type: 'debugger-remove-breakpoint', breakpointId: b.id });
     // 调试器断开过时断点已经不在了：同样从列表里去掉
@@ -6752,6 +6766,7 @@ async function removeBreakpointsAtLine(pre: HTMLPreElement | null, ln: number): 
     if (i >= 0) userBreakpoints.splice(i, 1);
     if (!r.ok) rtLog('warn', '放开断点时后台报错（断点可能已经不在了）：' + r.error);
   }
+  pauseLog('remove-bp: removed');
   markBreakpointRows(activeScript);
   const where = (sc.url ? shortUrl(sc.url) : '动态脚本') + ' 第 ' + (ln + 1) + ' 行的断点';
   if (wasHit && rtIsPaused && rtPort) {
@@ -7271,13 +7286,18 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
         pauseTrail.push({ time: Date.now(), frames: ev.info.callFrames.slice(0, 16).map((f: any) => ({ scriptId: String(f.location?.scriptId ?? ''), lineNumber: f.location?.lineNumber ?? 0, columnNumber: f.location?.columnNumber ?? 0 })) });
         if (pauseTrail.length > 300) pauseTrail.splice(0, pauseTrail.length - 300);
       }
+      pauseLog('event: paused');
+      pauseSeq++;
       updateRtPauseUI(ev.info);
+      // 2026-12-05 用户：「第二个断点过了好一会才有紫色高亮」。收到暂停就先标出断点行、跳过去；分析完、右栏重算之后会再标一次
+      { const top = ev.info?.callFrames?.[0]; if (top?.location?.scriptId) revealPause({ scriptId: String(top.location.scriptId), location: { lineNumber: top.location.lineNumber ?? 0, columnNumber: top.location.columnNumber ?? 0 } }, true); }
       manualPanel?.onPaused(ev.info);
       selEvalPauseChanged();
       break;
     }
 
     case 'resumed': {
+      pauseLog('event: resumed');
       rtIsPaused = false;
       rtHitBreakpoints = [];
       rtPausedScriptId = null;
@@ -8031,6 +8051,7 @@ manualPanel = initManualPanel({
   showPauseValues: (url, info) => {
     inlinePause = { url, start: info.start, end: info.end, nested: info.nested, map: new Map(info.values.map((v) => [v.name, v.text])), full: new Map(info.values.map((v) => [v.name, v.full ?? v.text])),
       refs: new Map(info.values.filter((v) => v.objectId && typeof v.pauseId === 'number').map((v) => [v.name, { objectId: v.objectId!, pauseId: v.pauseId! }])) };
+    pauseLog('inline values: ' + info.values.length);
     decorateInline();
   },
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）
