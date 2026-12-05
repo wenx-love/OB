@@ -3902,13 +3902,49 @@ function outermostHolder(c: CallRecordRow, a: CallValue): { frame: number; names
   if (k + 1 >= read && k + 1 < c.frames.length) return null;
   return { frame: k, names: c.args.filter((x) => x.frame === k && same(x)).map((x) => x.name.split('.')[0]) };
 }
+/** o（c 执行时也在执行的一次记录）是 c 的调用栈里从 from 往外的哪一帧：那一帧的函数就是 o 的函数（同一个脚本、同一个名字），再往外的调用者都与 o 记到的相同 */
+function frameOfCall(c: CallRecordRow, o: CallRecordRow, from: number): number {
+  const o0 = o.frames[0];
+  if (!o0) return -1;
+  const same = (a: CallRecordFrame, b: CallRecordFrame): boolean => a.scriptId === b.scriptId && a.lineNumber === b.lineNumber && a.columnNumber === b.columnNumber;
+  for (let d = from; d < c.frames.length; d++) {
+    const fr = c.frames[d];
+    if (fr.scriptId !== o0.scriptId || fr.functionName !== o0.functionName) continue;
+    // 两边记到的调用栈都只到前 12 帧：两边都有的那几帧要相同
+    const n = Math.min(o.frames.length - 1, c.frames.length - d - 1);
+    let ok = true;
+    for (let k = 1; k <= n && ok; k++) ok = same(o.frames[k], c.frames[d + k]);
+    if (ok) return d;
+  }
+  return -1;
+}
+/**
+ * 2026-12-05 用户（qccqcc 搜索页的 Content）：「插件说加密位置：combo?font&config&encrypt… 还原后第 2778 行 · encrypt」，
+ * 加密函数其实是页面的 _0x5c446b。记录到的是 CryptoJS 里按名字认出的 encrypt（SerializableCipher.encrypt），调用它的那一帧是
+ * CryptoJS 的 AES.encrypt（也认出了、也返回这个值），_0x5c446b 在再往外一帧——原来按名字认出的函数都当成页面自己的，标了调用它的那一帧（还在库里）。
+ * 这里数出 c 外面有几帧是这样一层层把同一个值传出来的加密函数：调用栈上从第 1 帧往外，各自是一次也返回了这个值、c 是在它执行期间
+ * 发生的记录（outer，由里到外），并且不是往里追的页面函数（往里追的是页面自己写的：调用它的那一行就是加密位置）。
+ * 中间夹着没记录的帧的，那几帧要和 c 在同一个脚本里（库里的内部函数）。加密位置在这几帧外面
+ */
+function libraryLayers(c: CallRecordRow, outer: CallRecordRow[]): number {
+  if (c.kind === 'traced' || !c.frames[0]) return 0;
+  let at = 0;
+  for (const o of outer) {
+    if (o.kind === 'traced') break;
+    const d = frameOfCall(c, o, at + 1);
+    if (d < 0 || c.frames.slice(at + 1, d).some((fr) => fr.scriptId !== c.frames[0].scriptId)) break;
+    at = d;
+  }
+  return at;
+}
 /**
  * 一次记录到的调用的调用栈，标出加密位置：消息、密钥是在哪一帧给出的——再往上的帧里已经没有这个值的那一层
  * （它在那一帧是参数：是调用它的那一行现拼的；不是参数：是那个函数里自己算的）。定不了时标第一个不在加密函数那个脚本里的帧。
+ * through：c 外面有几帧是库里一层层把同一个值传出来的加密函数（libraryLayers）：这几帧都是加密函数内部，加密位置在它们外面那一帧，不标在它们上面。
  * place：标出来的那一帧（标了几帧的取第一个——消息那一帧）；记录里没有调用栈时没有。
  * 返回 null：用户已经点了别的字段
  */
-async function callStackRows(c: CallRecordRow, marks: { what: string; verb: string; value: CallValue }[], alive: () => boolean, produced = false, word: '加密' | '解密' = '加密', owner: LocalOwner = 'field'): Promise<{ rows: HTMLElement[]; place: CallRecordFrame | null } | null> {
+async function callStackRows(c: CallRecordRow, marks: { what: string; verb: string; value: CallValue }[], alive: () => boolean, produced = false, word: '加密' | '解密' = '加密', owner: LocalOwner = 'field', through = 0): Promise<{ rows: HTMLElement[]; place: CallRecordFrame | null } | null> {
   const out: HTMLElement[] = [];
   const first = c.frames[0];
   if (!first) return { rows: out, place: null };
@@ -3927,10 +3963,11 @@ async function callStackRows(c: CallRecordRow, marks: { what: string; verb: stri
       inside = !h.names.some((n) => names.includes(n));
     }
     const frame = inside ? h.frame : h.frame + 1;
-    if (frame < c.frames.length) made.push({ what: m.what, verb: m.verb, frame, inside });
+    // 落在库里一层层传值的那几帧上的不标：加密位置在它们外面
+    if (frame < c.frames.length && frame > through) made.push({ what: m.what, verb: m.verb, frame, inside });
   }
-  // 往里追到的函数：调用它的那一帧就是加密位置；认出的库函数：第一个不在库那个脚本里的帧
-  let biz = produced ? -1 : c.frames.findIndex((fr, i) => i > 0 && (fr.url !== first.url || fr.scriptId !== first.scriptId));
+  // 往里追到的函数：调用它的那一帧就是加密位置；认出的库函数：第一个不在库那个脚本里的帧；库里一层层传出来的：它们外面那一帧
+  let biz = through > 0 ? Math.min(through + 1, c.frames.length - 1) : produced ? -1 : c.frames.findIndex((fr, i) => i > 0 && (fr.url !== first.url || fr.scriptId !== first.scriptId));
   // 库和业务代码打包在同一个脚本里：第一个不在库那个模块里的帧
   if (biz < 0 && !produced && c.frames.length > 2) {
     const ats = c.frames.slice(0, 10).map((fr) => frameScriptOffset(fr));
@@ -4413,6 +4450,8 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
   const returned = innermost?.m;
   let shown: CallRecordRow | null = null;
   let produced = false;
+  /** 记录到的那次调用外面，库里一层层把同一个值传出来的加密函数有几帧（libraryLayers）：加密位置在它们外面 */
+  let through = 0;
   /** 「加密位置」那个标题在 out 里的位置（-1：还没有这个标题，放在调用栈前面） */
   let placeAt = -1;
   const marksOf = (m: CallMatch, c: CallRecordRow): { what: string; verb: string; value: CallValue }[] => [
@@ -4474,6 +4513,7 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     }
     res.located = true;
     produced = c.kind === 'traced' || c.kind === 'named';
+    through = libraryLayers(c, outer);
     // 外面几层也返回这个值：传给它们的值（明文常常在外面一层手里）
     for (const o of outer.slice(0, 3)) {
       const own = o.args.filter((a) => a.frame === 0 && a.s !== undefined && a.s.length >= 4).slice(0, 3);
@@ -4526,7 +4566,8 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
             : callRec.active ? '' : '；点「再记录」会从这个字段的写入位置所在的函数往里追'));
   }
   if (shown) {
-    const st = await callStackRows(shown, shownMarks, alive, produced);
+    // 库里一层层传出来的：调用栈按认出的加密函数写（加密函数、加密函数内部、这里调用了加密），不写「算出这个值的函数」
+    const st = await callStackRows(shown, shownMarks, alive, produced && !through, '加密', 'field', through);
     if (!st) return null;
     if (st.place && shown.frames.length > 1) { if (placeAt >= 0) out[placeAt] = placeHead('加密', st.place); else out.push(placeHead('加密', st.place)); }
     out.push(...st.rows);
