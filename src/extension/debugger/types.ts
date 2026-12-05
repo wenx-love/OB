@@ -177,7 +177,15 @@ export interface CallRecordPlan { points: CallRecordPoint[]; maxRows: number; ma
 export interface CallRecordFrame { functionName: string; scriptId: string; url: string; lineNumber: number; columnNumber: number }
 /** 记录到的一个值：字符串，或一段字节（写成十六进制）。name：变量名（对象的属性写成 cfg.iv）；frame：第几帧读到的 */
 /** big：h 是一个大整数（十六进制，高位在前），不是一段字节 */
-export interface CallRecordValue { name: string; frame: number; s?: string; h?: string; big?: boolean }
+export interface CallRecordValue {
+  name: string;
+  frame: number;
+  s?: string;
+  h?: string;
+  big?: boolean;
+  /** 函数自己这一帧的值：在局部变量（参数在前）里排第几 */
+  at?: number;
+}
 export interface CallRecordRow {
   seq: number;
   /** 进入函数的时间（后台的 Date.now()） */
@@ -195,6 +203,8 @@ export interface CallRecordRow {
   /** 读了前几帧的局部变量 */
   read?: number;
   ret?: { s?: string; h?: string; big?: boolean };
+  /** 函数自己的参数里的数字、布尔值（原样的写法，如 16、false）；at：在参数里排第几。只用来把调用写给人看，不参与核对 */
+  lits?: { name: string; text: string; at: number }[];
   /** 读这次调用用了多少毫秒（页面这段时间停着） */
   paused?: number;
   /** 返回值没记到的原因 */
