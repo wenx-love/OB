@@ -267,7 +267,9 @@ export function modulusSpot(code: string, nHex: string): { start: number; end: n
     // 分行写的 PEM：把紧跟着的几段（中间只隔着 \n、引号、加号、空白）接起来
     let text = m[0], end = m.index + m[0].length;
     for (let k = 0; k < 64; k++) {
-      const gap = /^(?:\\n|\\r|["'`+\s])+/.exec(code.slice(end, end + 40));
+      // 两段之间：写成 \n、\r 的换行和空白，或者「引号 + 引号」。加号只在两个引号之间才算拼接——
+      // Base64 里本来就有加号，下一段以加号开头时不能把它当拼接符吃掉（吃掉一个字符，后面全错位，公钥就认不出来）
+      const gap = /^(?:(?:\\n|\\r|\s)+|["'`]\s*\+\s*["'`])+/.exec(code.slice(end, end + 40));
       if (!gap) break;
       const next = /^[A-Za-z0-9+/_-]{4,}={0,2}/.exec(code.slice(end + gap[0].length, end + gap[0].length + 200));
       if (!next) break;
