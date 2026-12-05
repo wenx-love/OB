@@ -154,15 +154,41 @@ export async function sha256Hex(text: string): Promise<string> {
  * 原文 [s, e) 对应的函数（范围里最外层的）；取不到时 null
  */
 export function outsideRefFor(ast: File, source: string, s: number, e: number): string | null {
-  let fn: NodePath<t.Function> | null = null;
+  return outsideRefsFor(ast, source, [{ start: s, end: e }])[0].ref;
+}
+
+export interface OutsideRef {
+  /** 从函数外面取到它的写法；取不到时 null */
+  ref: string | null;
+  /** 范围里嵌套的函数（只留最外面的）：定义位置落在这些里面的不是这个函数自己 */
+  nested: { start: number; end: number }[];
+}
+
+/**
+ * 几个函数一起算（整棵语法树只走一遍；一个个算时每个候选都要走一遍，840 KB 的脚本每遍 0.4 秒）。
+ * nested 与 function-export.ts 的 offsetDirectlyIn 判断的是同一件事，结果是普通数据，可以在线程之间传
+ */
+export function outsideRefsFor(ast: File, source: string, items: { start: number; end: number }[]): OutsideRef[] {
+  const fns: (NodePath<t.Function> | null)[] = items.map(() => null);
+  const nested: { start: number; end: number }[][] = items.map(() => []);
   traverse(ast, {
     Function(p: NodePath<t.Function>) {
       const n = p.node;
-      if (n.start != null && n.end != null && n.start >= s && n.end <= e && (!fn || n.start < fn.node.start!)) fn = p;
+      if (n.start == null || n.end == null) return;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (n.start < it.start || n.end > it.end) continue;
+        const cur = fns[i];
+        if (!cur || n.start < cur.node.start!) fns[i] = p;
+        // 先序遍历：外层的函数先到，已经被收下的范围包住的不用再收
+        if (n.start > it.start && !nested[i].some((x) => n.start! >= x.start && n.end! <= x.end)) nested[i].push({ start: n.start, end: n.end });
+      }
     },
   } as any);
-  const f = fn as NodePath<t.Function> | null;
-  if (!f) return null;
+  return items.map((_, i) => ({ ref: fns[i] ? refOfFunction(fns[i]!, source) : null, nested: nested[i] }));
+}
+
+function refOfFunction(f: NodePath<t.Function>, source: string): string | null {
   const n = f.node as any;
   const text = (x: t.Node): string => source.slice(x.start!, x.end!);
   const p = f.parentPath;

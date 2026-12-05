@@ -20651,7 +20651,7 @@ function requireJsesc() {
     if (options2.quotes != "single" && options2.quotes != "double" && options2.quotes != "backtick") {
       options2.quotes = "single";
     }
-    const quote = options2.quotes == "double" ? '"' : options2.quotes == "backtick" ? "`" : "'";
+    const quote2 = options2.quotes == "double" ? '"' : options2.quotes == "backtick" ? "`" : "'";
     const compact2 = options2.compact;
     const lowercaseHex = options2.lowercaseHex;
     let indent = options2.indent.repeat(options2.indentLevel);
@@ -20785,7 +20785,7 @@ function requireJsesc() {
         return "\\0";
       }
       if (quoteChar) {
-        if (quoteChar == quote || options2.escapeEverything) {
+        if (quoteChar == quote2 || options2.escapeEverything) {
           return "\\" + quoteChar;
         }
         return quoteChar;
@@ -20802,14 +20802,14 @@ function requireJsesc() {
       }
       return "\\x" + ("00" + hex2).slice(-2);
     });
-    if (quote == "`") {
+    if (quote2 == "`") {
       result = result.replace(/\$\{/g, "\\${");
     }
     if (options2.isScriptContext) {
       result = result.replace(/<\/(script|style)/gi, "<\\/$1").replace(/<!--/g, json ? "\\u003C!--" : "\\x3C!--");
     }
     if (options2.wrap) {
-      result = quote + result + quote;
+      result = quote2 + result + quote2;
     }
     return result;
   };
@@ -29528,7 +29528,7 @@ function requireLib$2() {
       this.state.lineStart = this.state.pos;
       return out;
     }
-    jsxReadString(quote) {
+    jsxReadString(quote2) {
       let out = "";
       let chunkStart = ++this.state.pos;
       for (; ; ) {
@@ -29536,7 +29536,7 @@ function requireLib$2() {
           throw this.raise(Errors.UnterminatedString, this.state.startLoc);
         }
         const ch = this.input.charCodeAt(this.state.pos);
-        if (ch === quote) break;
+        if (ch === quote2) break;
         if (ch === 38) {
           out += this.input.slice(chunkStart, this.state.pos);
           out += this.jsxReadEntity();
@@ -31537,13 +31537,13 @@ function requireLib$2() {
       this.state.pos = pos2;
       return code2;
     }
-    readString(quote) {
+    readString(quote2) {
       const {
         str,
         pos: pos2,
         curLine,
         lineStart
-      } = readStringContents(quote === 34 ? "double" : "single", this.input, this.state.pos + 1, this.state.lineStart, this.state.curLine, this.errorHandlers_readStringContents_string);
+      } = readStringContents(quote2 === 34 ? "double" : "single", this.input, this.state.pos + 1, this.state.lineStart, this.state.curLine, this.errorHandlers_readStringContents_string);
       this.state.pos = pos2 + 1;
       this.state.lineStart = lineStart;
       this.state.curLine = curLine;
@@ -43329,11 +43329,11 @@ function discoverDecoders(source, scriptId, scriptUrl) {
     const ast = parseCode(source);
     const functions = collectFunctions(ast, source);
     const callCounts = countCallsPerName(ast);
-    const fnIndex = indexFunctionNodes(ast);
+    const fnIndex2 = indexFunctionNodes(ast);
     const candidates = [];
     for (const fn of functions) {
       if (!fn.name) continue;
-      const candidate = analyzeFunction(fn, ast, source, callCounts, fnIndex);
+      const candidate = analyzeFunction(fn, ast, source, callCounts, fnIndex2);
       if (candidate) candidates.push(candidate);
     }
     addSelfReplacingOuters(ast, functions, candidates);
@@ -43495,9 +43495,9 @@ function indexFunctionNodes(ast) {
   });
   return index;
 }
-function analyzeFunction(fn, ast, source, callCounts, fnIndex) {
+function analyzeFunction(fn, ast, source, callCounts, fnIndex2) {
   if (!fn.name) return null;
-  const funcNode = fnIndex.get(fn.kind + ":" + fn.location.start) ?? findFunctionNodeByName(ast, fn.name);
+  const funcNode = fnIndex2.get(fn.kind + ":" + fn.location.start) ?? findFunctionNodeByName(ast, fn.name);
   if (!funcNode) return null;
   const body = getFunctionBody(funcNode);
   if (!body) return null;
@@ -45964,10 +45964,10 @@ function collectDecoderCallSites(script, functionEntry) {
   }
   return out.sort((x, y) => x.start - y.start);
 }
-async function sha256(text2) {
+async function sha256$1(text2) {
   if (typeof crypto !== "undefined" && crypto.subtle) {
-    const encoder = new TextEncoder();
-    const data = encoder.encode(text2);
+    const encoder2 = new TextEncoder();
+    const data = encoder2.encode(text2);
     const hashBuffer = await crypto.subtle.digest("SHA-256", data);
     const hashArray = Array.from(new Uint8Array(hashBuffer));
     return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -45977,7 +45977,7 @@ async function sha256(text2) {
   });
   return createHash("sha256").update(text2, "utf8").digest("hex");
 }
-const computeScriptHash = sha256;
+const computeScriptHash = sha256$1;
 function rejectionOf(c, reasons) {
   return { scriptId: c.scriptId, groupId: c.groupId, position: c.position, callText: c.callText, reasons };
 }
@@ -47770,12 +47770,12 @@ function implicitGlobalAssignments(ast) {
   });
   return out;
 }
-const PRIMES = (() => {
+const PRIMES$1 = (() => {
   const out = [];
   for (let n = 2; out.length < 80; n++) if (out.every((p) => n % p !== 0)) out.push(n);
   return out;
 })();
-function iroot(x, k) {
+function iroot$1(x, k) {
   let r = BigInt(Math.floor(Number(x) ** (1 / Number(k))));
   if (r < 1n) r = 1n;
   r += (r >> 40n) + 2n;
@@ -47789,24 +47789,24 @@ function iroot(x, k) {
   return r;
 }
 const M32 = 0xffffffffn;
-const fracRoot = (p, k, bits2) => iroot(BigInt(p) << BigInt(bits2) * k, k) & (1n << BigInt(bits2)) - 1n;
-const MD5_T = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32) >>> 0);
-const MD5_INIT = [1732584193, 4023233417, 2562383102, 271733878];
-const SHA1_INIT = [...MD5_INIT, 3285377520];
-const SHA1_K = [1518500249, 1859775393, 2400959708, 3395469782];
-const SHA256_INIT = PRIMES.slice(0, 8).map((p) => Number(fracRoot(p, 2n, 32)));
-const SHA256_K = PRIMES.slice(0, 64).map((p) => Number(fracRoot(p, 3n, 32)));
-const SHA224_INIT = PRIMES.slice(8, 16).map((p) => Number(fracRoot(p, 2n, 64) & M32));
-const SHA512_INIT_LO = PRIMES.slice(0, 8).map((p) => Number(fracRoot(p, 2n, 64) & M32));
-const SHA512_K_LO = PRIMES.slice(0, 80).map((p) => Number(fracRoot(p, 3n, 64) & M32));
-const SM3_IV = [1937774191, 1226093241, 388252375, 3666478592, 2842636476, 372324522, 3817729613, 2969243214];
-const SM3_T = [2043430169, 2055708042];
-const SM4_FK = [2746333894, 1453994832, 1736282519, 2993693404];
-const SM4_CK = Array.from({ length: 32 }, (_, i) => [0, 1, 2, 3].reduce((w, j) => (w << 8 | (4 * i + j) * 7 & 255) >>> 0, 0));
+const fracRoot$1 = (p, k, bits2) => iroot$1(BigInt(p) << BigInt(bits2) * k, k) & (1n << BigInt(bits2)) - 1n;
+const MD5_T$1 = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32) >>> 0);
+const MD5_INIT$1 = [1732584193, 4023233417, 2562383102, 271733878];
+const SHA1_INIT$1 = [...MD5_INIT$1, 3285377520];
+const SHA1_K$1 = [1518500249, 1859775393, 2400959708, 3395469782];
+const SHA256_INIT$1 = PRIMES$1.slice(0, 8).map((p) => Number(fracRoot$1(p, 2n, 32)));
+const SHA256_K$1 = PRIMES$1.slice(0, 64).map((p) => Number(fracRoot$1(p, 3n, 32)));
+const SHA224_INIT$1 = PRIMES$1.slice(8, 16).map((p) => Number(fracRoot$1(p, 2n, 64) & M32));
+const SHA512_INIT_LO = PRIMES$1.slice(0, 8).map((p) => Number(fracRoot$1(p, 2n, 64) & M32));
+const SHA512_K_LO = PRIMES$1.slice(0, 80).map((p) => Number(fracRoot$1(p, 3n, 64) & M32));
+const SM3_IV$1 = [1937774191, 1226093241, 388252375, 3666478592, 2842636476, 372324522, 3817729613, 2969243214];
+const SM3_T$1 = [2043430169, 2055708042];
+const SM4_FK$1 = [2746333894, 1453994832, 1736282519, 2993693404];
+const SM4_CK$1 = Array.from({ length: 32 }, (_, i) => [0, 1, 2, 3].reduce((w, j) => (w << 8 | (4 * i + j) * 7 & 255) >>> 0, 0));
 const RIPEMD160_K = [1352829926, 1548603684, 1836072691, 2053994217, 2400959708, 2840853838];
 const MURMUR3 = [3432918353, 461845907, 3864292196, 2246822507, 3266489909];
 const CHACHA = [1634760805, 857760878, 2036477234, 1797285236];
-const CRC32_TABLE = Array.from({ length: 256 }, (_, n) => {
+const CRC32_TABLE$1 = Array.from({ length: 256 }, (_, n) => {
   let c = n;
   for (let k = 0; k < 8; k++) c = c & 1 ? (3988292384 ^ c >>> 1) >>> 0 : c >>> 1;
   return c >>> 0;
@@ -47841,21 +47841,21 @@ const AES_INV_SBOX = (() => {
   });
   return o;
 })();
-const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const B64URL = B64.slice(0, 62) + "-_";
-const B64_OBFUSCATOR = B64.slice(26, 52) + B64.slice(0, 26) + B64.slice(52);
+const B64$1 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64URL = B64$1.slice(0, 62) + "-_";
+const B64_OBFUSCATOR = B64$1.slice(26, 52) + B64$1.slice(0, 26) + B64$1.slice(52);
 const GROUPS = [
-  { algo: "MD5", part: "64 个轮常量", values: MD5_T, min: 8 },
-  { algo: "SHA-1", part: "轮常量", values: SHA1_K, min: 3 },
-  { algo: "SHA-256", part: "64 个轮常量", values: SHA256_K, min: 8 },
-  { algo: "SHA-256", part: "初始值", values: SHA256_INIT, min: 5 },
-  { algo: "SHA-224", part: "初始值", values: SHA224_INIT, min: 5 },
+  { algo: "MD5", part: "64 个轮常量", values: MD5_T$1, min: 8 },
+  { algo: "SHA-1", part: "轮常量", values: SHA1_K$1, min: 3 },
+  { algo: "SHA-256", part: "64 个轮常量", values: SHA256_K$1, min: 8 },
+  { algo: "SHA-256", part: "初始值", values: SHA256_INIT$1, min: 5 },
+  { algo: "SHA-224", part: "初始值", values: SHA224_INIT$1, min: 5 },
   { algo: "SHA-512", part: "初始值（低 32 位）", values: SHA512_INIT_LO, min: 5 },
   { algo: "SHA-512", part: "80 个轮常量（低 32 位）", values: SHA512_K_LO, min: 8 },
-  { algo: "SM3", part: "初始值", values: SM3_IV, min: 5 },
-  { algo: "SM3", part: "常量 T", values: SM3_T, min: 2 },
-  { algo: "SM4", part: "系统参数 FK", values: SM4_FK, min: 3 },
-  { algo: "SM4", part: "固定参数 CK", values: SM4_CK, min: 8 },
+  { algo: "SM3", part: "初始值", values: SM3_IV$1, min: 5 },
+  { algo: "SM3", part: "常量 T", values: SM3_T$1, min: 2 },
+  { algo: "SM4", part: "系统参数 FK", values: SM4_FK$1, min: 3 },
+  { algo: "SM4", part: "固定参数 CK", values: SM4_CK$1, min: 8 },
   { algo: "RIPEMD-160", part: "轮常量", values: RIPEMD160_K, min: 4 },
   { algo: "MurmurHash3", part: "常量", values: MURMUR3, min: 3 },
   { algo: "ChaCha20 / Salsa20", part: '常量 "expand 32-byte k"', values: CHACHA, min: 3 },
@@ -47864,12 +47864,12 @@ const GROUPS = [
   { algo: "FNV-1 / FNV-1a（32 位）", part: "初始值与素数", values: [2166136261, 16777619], min: 1 },
   { algo: "TEA / XTEA（也可能是黄金分割散列）", part: "常量 delta", values: [2654435769], min: 1 }
 ];
-const SHA1_INIT_GROUP = { algo: "SHA-1", part: "初始值", values: SHA1_INIT, min: 4 };
-const MD5_INIT_GROUP = { algo: "MD5", part: "初始值", values: MD5_INIT, min: 3 };
+const SHA1_INIT_GROUP = { algo: "SHA-1", part: "初始值", values: SHA1_INIT$1, min: 4 };
+const MD5_INIT_GROUP = { algo: "MD5", part: "初始值", values: MD5_INIT$1, min: 3 };
 const TABLES = [
   { algo: "AES", part: "S 盒", values: AES_SBOX },
   { algo: "AES", part: "逆 S 盒", values: AES_INV_SBOX },
-  { algo: "CRC32", part: "查表", values: CRC32_TABLE }
+  { algo: "CRC32", part: "查表", values: CRC32_TABLE$1 }
 ];
 const hex = (n) => "0x" + (n >>> 0).toString(16).padStart(8, "0");
 const bits = (x) => {
@@ -47882,7 +47882,7 @@ const bits = (x) => {
   return c;
 };
 const near = (a, b) => a !== b && (bits((a ^ b) >>> 0) <= 2 || Math.abs((a >>> 0) - (b >>> 0)) <= 16);
-function fnName(f) {
+function fnName$2(f) {
   const n = f.node;
   if (n.id && libExports$2.isIdentifier(n.id)) return n.id.name;
   const p = f.parentPath;
@@ -47907,7 +47907,7 @@ function detectCryptoConstants(ast) {
   const strings = [];
   const fnOf = (p) => {
     const f = p.getFunctionParent();
-    return f && f.node.start != null && f.node.end != null ? { key: f.node.start, fn: { start: f.node.start, end: f.node.end, name: fnName(f) } } : { key: -1, fn: null };
+    return f && f.node.start != null && f.node.end != null ? { key: f.node.start, fn: { start: f.node.start, end: f.node.end, name: fnName$2(f) } } : { key: -1, fn: null };
   };
   traverse$4(ast, {
     NumericLiteral(p) {
@@ -47989,9 +47989,9 @@ function detectCryptoConstants(ast) {
   for (const s of strings) {
     const alpha = s.value.length === 65 ? s.value.slice(0, 64) : s.value;
     if (new Set(alpha).size !== 64 || !/^[\x21-\x7e]+$/.test(alpha)) continue;
-    const sameSet = [...alpha].every((c) => B64.includes(c));
+    const sameSet = [...alpha].every((c) => B64$1.includes(c));
     const sameSetUrl = [...alpha].every((c) => B64URL.includes(c));
-    if (!sameSet && !sameSetUrl && [...alpha].filter((c) => B64.includes(c)).length < 56) continue;
+    if (!sameSet && !sameSetUrl && [...alpha].filter((c) => B64$1.includes(c)).length < 56) continue;
     if (alpha === B64_OBFUSCATOR) {
       out.push({
         algo: "Base64",
@@ -48006,7 +48006,7 @@ function detectCryptoConstants(ast) {
       });
       continue;
     }
-    const std = alpha === B64 ? "standard" : alpha === B64URL ? "url" : null;
+    const std = alpha === B64$1 ? "standard" : alpha === B64URL ? "url" : null;
     out.push({
       algo: std === "url" ? "Base64（URL 安全）" : "Base64",
       part: std ? "字母表" : "字母表（与标准不同：" + (sameSet || sameSetUrl ? "字符相同、顺序打乱" : "换了字符") + "）",
@@ -48049,7 +48049,7 @@ function hashCandidates(ast) {
   const seenCjs = /* @__PURE__ */ new Set();
   traverse$4(ast, {
     Function(p) {
-      const name = fnName(p);
+      const name = fnName$2(p);
       const hit = NAME_ALGO.find(([re]) => re.test(name));
       if (!hit || p.node.params.length > 2 || p.node.start == null || p.node.end == null) return;
       const id = p.node.id ?? (p.parentPath?.isVariableDeclarator() ? p.parentPath.node.id : p.parentPath?.isAssignmentExpression() ? p.parentPath.node.left : null);
@@ -48087,12 +48087,12 @@ const VM_KIND_TEXT = {
   stack: "栈操作",
   other: "其他"
 };
-function keyOf$1(n, sub) {
+function keyOf$2(n, sub) {
   if (!n) return null;
   if (libExports$2.isIdentifier(n)) return sub?.get(n.name) ?? n.name;
   if (libExports$2.isThisExpression(n)) return "this";
   if (libExports$2.isMemberExpression(n)) {
-    const o = keyOf$1(n.object, sub);
+    const o = keyOf$2(n.object, sub);
     if (o === null) return null;
     const p = n.property;
     if (!n.computed && libExports$2.isIdentifier(p)) return o + "." + p.name;
@@ -48140,7 +48140,7 @@ function substitute(n, name, by) {
 }
 function pcOfIndex(i) {
   if (libExports$2.isUpdateExpression(i)) return libExports$2.isIdentifier(i.argument) || libExports$2.isMemberExpression(i.argument) ? i.argument : null;
-  if (libExports$2.isIdentifier(i) || libExports$2.isMemberExpression(i) && keyOf$1(i) !== null) return i;
+  if (libExports$2.isIdentifier(i) || libExports$2.isMemberExpression(i) && keyOf$2(i) !== null) return i;
   if (libExports$2.isBinaryExpression(i) && (i.operator === "+" || i.operator === "-")) {
     if (libExports$2.isNumericLiteral(i.right)) return pcOfIndex(i.left);
     if (libExports$2.isNumericLiteral(i.left)) return pcOfIndex(i.right);
@@ -48150,15 +48150,15 @@ function pcOfIndex(i) {
 function readAt(n, sub) {
   if (libExports$2.isMemberExpression(n) && n.computed) {
     const pc = pcOfIndex(n.property);
-    const pk = pc ? keyOf$1(pc, sub) : null;
-    const prk = keyOf$1(n.object, sub);
+    const pk = pc ? keyOf$2(pc, sub) : null;
+    const prk = keyOf$2(n.object, sub);
     if (pc && pk && prk && pk !== prk && !pk.startsWith(prk + ".")) return { program: n.object, programKey: prk, pc, pcKey: pk, node: n };
   }
   if (libExports$2.isCallExpression(n) && n.arguments.length === 1 && ["charCodeAt", "codePointAt", "charAt"].includes(memberName(n.callee) ?? "")) {
     const callee = n.callee;
     const pc = pcOfIndex(n.arguments[0]);
-    const pk = pc ? keyOf$1(pc, sub) : null;
-    const prk = keyOf$1(callee.object, sub);
+    const pk = pc ? keyOf$2(pc, sub) : null;
+    const prk = keyOf$2(callee.object, sub);
     if (pc && pk && prk && pk !== prk) return { program: callee.object, programKey: prk, pc, pcKey: pk, node: n };
   }
   return null;
@@ -48185,11 +48185,11 @@ function pcUpdated(loop, pcKey, read) {
   let found = false;
   const walk2 = (x) => {
     if (found || !x || typeof x.type !== "string" || libExports$2.isFunction(x)) return;
-    if (libExports$2.isUpdateExpression(x) && keyOf$1(x.argument) === pcKey) {
+    if (libExports$2.isUpdateExpression(x) && keyOf$2(x.argument) === pcKey) {
       found = true;
       return;
     }
-    if (libExports$2.isAssignmentExpression(x) && keyOf$1(x.left) === pcKey) {
+    if (libExports$2.isAssignmentExpression(x) && keyOf$2(x.left) === pcKey) {
       found = true;
       return;
     }
@@ -48329,7 +48329,7 @@ function tableHandlers(call, stateBase) {
   const b = call.scope.getBinding(callee.object.name);
   if (!b || !b.path.isVariableDeclarator() || b.constantViolations.length > 0) return null;
   const init = b.path.get("init");
-  const stateIdx = stateBase === null ? -1 : call.node.arguments.findIndex((a) => keyOf$1(a) === stateBase);
+  const stateIdx = stateBase === null ? -1 : call.node.arguments.findIndex((a) => keyOf$2(a) === stateBase);
   const out = [];
   const fnOf = (p) => {
     if (p.isFunctionExpression() || p.isArrowFunctionExpression()) return p;
@@ -48390,11 +48390,11 @@ function factsOf(h, programKey, pcKey, sub) {
     const r = readAt(x, sub);
     if (r && r.programKey === programKey && r.pcKey === pcKey) f.reads++;
     if (libExports$2.isCallExpression(x) && libExports$2.isMemberExpression(x.callee) && STACK_METHODS.has(memberName(x.callee) ?? "")) {
-      const k = keyOf$1(x.callee.object, sub);
+      const k = keyOf$2(x.callee.object, sub);
       if (k && k !== programKey) f.stackUses.set(k, (f.stackUses.get(k) ?? 0) + 1);
     }
     if (libExports$2.isMemberExpression(x) && x.computed && isOperand(x.property)) {
-      const k = keyOf$1(x.object, sub);
+      const k = keyOf$2(x.object, sub);
       if (k && k !== programKey) {
         const written = libExports$2.isAssignmentExpression(parent) && key === "left";
         f.operandIndexed.set(k, (f.operandIndexed.get(k) ?? false) || written);
@@ -48409,11 +48409,11 @@ function classify(h, ctx) {
   const { sub } = ctx;
   const isStackExpr = (x) => {
     if (!ctx.stackKey || !x) return false;
-    if (libExports$2.isCallExpression(x) && libExports$2.isMemberExpression(x.callee) && keyOf$1(x.callee.object, sub) === ctx.stackKey && ["pop", "shift", "splice"].includes(memberName(x.callee) ?? "")) return true;
-    if (libExports$2.isMemberExpression(x) && x.computed && keyOf$1(x.object, sub) === ctx.stackKey) return true;
+    if (libExports$2.isCallExpression(x) && libExports$2.isMemberExpression(x.callee) && keyOf$2(x.callee.object, sub) === ctx.stackKey && ["pop", "shift", "splice"].includes(memberName(x.callee) ?? "")) return true;
+    if (libExports$2.isMemberExpression(x) && x.computed && keyOf$2(x.object, sub) === ctx.stackKey) return true;
     return false;
   };
-  const isRegRead = (y) => libExports$2.isMemberExpression(y) && y.computed && ctx.registers.has(keyOf$1(y.object, sub) ?? "");
+  const isRegRead = (y) => libExports$2.isMemberExpression(y) && y.computed && ctx.registers.has(keyOf$2(y.object, sub) ?? "");
   const temps = /* @__PURE__ */ new Set();
   const fromStack = (x) => {
     let hit = false;
@@ -48454,32 +48454,32 @@ function classify(h, ctx) {
     if (libExports$2.isReturnStatement(x) && (!ctx.functionHandlers || x.argument)) ret = true;
     if (libExports$2.isThrowStatement(x)) thr = true;
     if (libExports$2.isTryStatement(x)) tryS = true;
-    if (libExports$2.isAssignmentExpression(x) && keyOf$1(x.left, sub) === ctx.pcKey && !(x.operator === "+=" && libExports$2.isNumericLiteral(x.right))) {
+    if (libExports$2.isAssignmentExpression(x) && keyOf$2(x.left, sub) === ctx.pcKey && !(x.operator === "+=" && libExports$2.isNumericLiteral(x.right))) {
       const cond = libExports$2.isConditionalExpression(x.right) || anc.some((a) => libExports$2.isIfStatement(a) || libExports$2.isConditionalExpression(a) || libExports$2.isLogicalExpression(a));
       jump = cond ? "cond" : jump ?? "plain";
     }
     if (libExports$2.isCallExpression(x)) {
       const name = memberName(x.callee);
-      const objKey = libExports$2.isMemberExpression(x.callee) ? keyOf$1(x.callee.object, sub) : null;
+      const objKey = libExports$2.isMemberExpression(x.callee) ? keyOf$2(x.callee.object, sub) : null;
       if (objKey === ctx.stackKey || objKey === ctx.programKey) stackOps++;
       else if (name === "apply" || name === "call") call ??= name;
-      else if (libExports$2.isMemberExpression(x.callee) && keyOf$1(x.callee) === "Reflect.apply") call ??= "Reflect.apply";
-      else if (libExports$2.isMemberExpression(x.callee) && keyOf$1(x.callee) === "Reflect.construct") nw = true;
+      else if (libExports$2.isMemberExpression(x.callee) && keyOf$2(x.callee) === "Reflect.apply") call ??= "Reflect.apply";
+      else if (libExports$2.isMemberExpression(x.callee) && keyOf$2(x.callee) === "Reflect.construct") nw = true;
       else if (isValue(x.callee)) call ??= "栈上的函数";
-      else if (!readAt(x, sub)) call ??= keyOf$1(x.callee) ?? text(x.callee).slice(0, 40);
+      else if (!readAt(x, sub)) call ??= keyOf$2(x.callee) ?? text(x.callee).slice(0, 40);
     }
     if (libExports$2.isNewExpression(x)) nw = true;
     if (libExports$2.isAssignmentExpression(x) && libExports$2.isMemberExpression(x.left)) {
-      const ok = keyOf$1(x.left.object, sub);
+      const ok = keyOf$2(x.left.object, sub);
       if (ok && ctx.registers.has(ok) && x.left.computed) store = true;
       else if (isValue(x.left.object)) setProp = true;
     }
     if (libExports$2.isMemberExpression(x) && !(libExports$2.isAssignmentExpression(parent) && key === "left") && !(libExports$2.isCallExpression(parent) && key === "callee")) {
-      const ok = keyOf$1(x.object, sub);
+      const ok = keyOf$2(x.object, sub);
       if (x.computed && ok && ctx.registers.has(ok)) load ??= "寄存器";
       else if (x.computed && ok && ctx.consts.has(ok)) pushConst ??= "常量表";
       else if (isValue(x.object) && !isStackExpr(x)) getProp = true;
-      else if (x.computed && ok && ok !== ctx.stackKey && ok !== ctx.programKey && !ctx.consts.has(ok) && readsIn(x.property, sub).length + (libExports$2.isMemberExpression(x.property) && ctx.consts.has(keyOf$1(x.property.object, sub) ?? "") ? 1 : 0) > 0) {
+      else if (x.computed && ok && ok !== ctx.stackKey && ok !== ctx.programKey && !ctx.consts.has(ok) && readsIn(x.property, sub).length + (libExports$2.isMemberExpression(x.property) && ctx.consts.has(keyOf$2(x.property.object, sub) ?? "") ? 1 : 0) > 0) {
         load ??= ok;
         loadNode ??= x.object;
       }
@@ -48489,7 +48489,7 @@ function classify(h, ctx) {
       else if (COMPARE.has(x.operator)) compare ??= x.operator;
     }
     if (libExports$2.isUnaryExpression(x) && isValue(x.argument)) unary2 ??= x.operator;
-    if (libExports$2.isCallExpression(parent) && key === "arguments" && libExports$2.isMemberExpression(parent.callee) && memberName(parent.callee) === "push" && keyOf$1(parent.callee.object, sub) === ctx.stackKey) {
+    if (libExports$2.isCallExpression(parent) && key === "arguments" && libExports$2.isMemberExpression(parent.callee) && memberName(parent.callee) === "push" && keyOf$2(parent.callee.object, sub) === ctx.stackKey) {
       if (libExports$2.isArrayExpression(x) || libExports$2.isObjectExpression(x)) alloc = true;
       else if (readAt(x, sub)) pushConst ??= "字节码里的数";
       else if (libExports$2.isLiteral(x) || libExports$2.isUnaryExpression(x, { operator: "void" }) || libExports$2.isIdentifier(x, { name: "undefined" })) pushConst ??= "字面量";
@@ -48520,7 +48520,7 @@ function fnNameOf(fn) {
   if ((libExports$2.isFunctionDeclaration(fn.node) || libExports$2.isFunctionExpression(fn.node)) && fn.node.id) return fn.node.id.name;
   const p = fn.parentPath;
   if (p?.isVariableDeclarator() && libExports$2.isIdentifier(p.node.id)) return p.node.id.name;
-  if (p?.isAssignmentExpression()) return keyOf$1(p.node.left);
+  if (p?.isAssignmentExpression()) return keyOf$2(p.node.left);
   if (p?.isObjectProperty()) return text(p.node.key);
   return null;
 }
@@ -48684,8 +48684,8 @@ function detectInterpreters(ast) {
           const r = resolveFetch(cand.value, cand.stmt, loop);
           if (!r || seenFetch.has(r.fetchStmt.node)) continue;
           if (looksLikeFlatteningOrder(r.read, r.fetchStmt)) continue;
-          const pcBase = libExports$2.isMemberExpression(r.read.pc) ? keyOf$1(r.read.pc.object) : null;
-          const progBase = libExports$2.isMemberExpression(r.read.program) ? keyOf$1(r.read.program.object) : null;
+          const pcBase = libExports$2.isMemberExpression(r.read.pc) ? keyOf$2(r.read.pc.object) : null;
+          const progBase = libExports$2.isMemberExpression(r.read.program) ? keyOf$2(r.read.program.object) : null;
           const stateBase = cand.kind === "table" && pcBase !== null && pcBase === progBase ? pcBase : null;
           const raw = cand.build(r, stateBase);
           if (!raw || raw.length < 10) continue;
@@ -48766,8 +48766,8 @@ function evaluate(kind, raw, r, lp, stateBase) {
     fn: fn?.node ?? null,
     loop: lp.node,
     fetch: r.fetchStmt.node,
-    pc: keyOf$1(r.read.pc) ?? text(r.read.pc),
-    program: keyOf$1(r.read.program) ?? text(r.read.program),
+    pc: keyOf$2(r.read.pc) ?? text(r.read.pc),
+    program: keyOf$2(r.read.program) ?? text(r.read.program),
     opcode: text(r.opcode),
     stack: stackKey,
     pcNode: r.read.pc,
@@ -48786,7 +48786,7 @@ function findKeyNode(raw, key, subOf) {
     const sub = subOf(h);
     if (sub.size) continue;
     eachNode(h, (x) => {
-      if (!hit && (libExports$2.isIdentifier(x) || libExports$2.isMemberExpression(x)) && keyOf$1(x, sub) === key) hit = x;
+      if (!hit && (libExports$2.isIdentifier(x) || libExports$2.isMemberExpression(x)) && keyOf$2(x, sub) === key) hit = x;
     });
     if (hit) return hit;
   }
@@ -48803,7 +48803,7 @@ function handlerNote(h, show) {
   const detail = h.detailNode && show ? show(h.detailNode) : h.detail;
   return head + "：" + VM_KIND_TEXT[h.kind] + (detail ? "（" + detail + "）" : "") + (h.operands ? "，读 " + h.operands + " 个操作数" : "");
 }
-const CIPHERS = /* @__PURE__ */ new Set(["AES", "DES", "TripleDES", "RC4", "Rabbit", "RabbitLegacy", "SM4"]);
+const CIPHERS$1 = /* @__PURE__ */ new Set(["AES", "DES", "TripleDES", "RC4", "Rabbit", "RabbitLegacy", "SM4"]);
 const HASHES = /* @__PURE__ */ new Set(["MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA512", "SHA3", "RIPEMD160"]);
 const ENC_SUFFIX = { Utf8: "Text", Latin1: "Text", Utf16: "Text", Utf16LE: "Text", Hex: "Hex", Base64: "Base64", Base64url: "Base64url" };
 function pathOf(n) {
@@ -49004,7 +49004,7 @@ function apiRoleNames(ast, toOriginal) {
       const args = q.get("arguments");
       if (root.name === "CryptoJS" && globalRoot(q, "CryptoJS")) {
         let m = /^CryptoJS\.(\w+)\.(encrypt|decrypt)$/.exec(cp);
-        if (m && CIPHERS.has(m[1])) {
+        if (m && CIPHERS$1.has(m[1])) {
           const op = m[2];
           if (args[0]) give(args[0], op === "encrypt" ? "plaintext" : "ciphertext", cp + " 的" + (op === "encrypt" ? "明文" : "密文") + "（第 1 个参数）");
           if (args[1]) give(args[1], "key", cp + " 的 key（第 2 个参数）");
@@ -49200,13 +49200,13 @@ function nameFromInit(init) {
 }
 function fnRoleName(fn) {
   if (!fn || !(libExports$2.isFunctionExpression(fn) || libExports$2.isArrowFunctionExpression(fn) || libExports$2.isFunctionDeclaration(fn))) return null;
-  let aes = false, rsa = false, enc = false, dec = false, sign = false, verify = false, hash = false;
+  let aes2 = false, rsa = false, enc = false, dec = false, sign = false, verify = false, hash = false;
   const scan = (n) => {
     libExports$2.traverseFast(n, (x) => {
       if (x !== fn && (libExports$2.isFunctionExpression(x) || libExports$2.isArrowFunctionExpression(x) || libExports$2.isFunctionDeclaration(x))) return;
       if (libExports$2.isMemberExpression(x) || libExports$2.isIdentifier(x)) {
         const nm = libExports$2.isIdentifier(x) ? x.name : lastName(x);
-        if (nm === "AES" || nm === "DES" || nm === "TripleDES" || nm === "SM4") aes = true;
+        if (nm === "AES" || nm === "DES" || nm === "TripleDES" || nm === "SM4") aes2 = true;
         if (nm === "JSEncrypt" || nm === "RSAKey" || nm === "KEYUTIL" || /RSA/.test(String(nm))) rsa = true;
       }
       if (libExports$2.isStringLiteral(x) && /RSA/i.test(x.value)) rsa = true;
@@ -49222,7 +49222,7 @@ function fnRoleName(fn) {
     });
   };
   scan(fn);
-  const algo = aes ? "aes" : rsa ? "rsa" : "";
+  const algo = aes2 ? "aes" : rsa ? "rsa" : "";
   if (sign) return algo === "rsa" ? "rsaSign" : "makeSign";
   if (verify) return "verifySign";
   if (enc && !dec) return algo ? algo + "Encrypt" : "encrypt";
@@ -49244,11 +49244,11 @@ function functionDeclName(b) {
   }
   return null;
 }
-const keyOf = (p) => libExports$2.isIdentifier(p.key) && !p.computed ? p.key.name : libExports$2.isStringLiteral(p.key) ? p.key.value : null;
+const keyOf$1 = (p) => libExports$2.isIdentifier(p.key) && !p.computed ? p.key.name : libExports$2.isStringLiteral(p.key) ? p.key.value : null;
 const keysOf = (o) => {
   const k = /* @__PURE__ */ new Set();
   for (const p of o.properties) if (libExports$2.isObjectProperty(p) || libExports$2.isObjectMethod(p)) {
-    const n = keyOf(p);
+    const n = keyOf$1(p);
     if (n) k.add(n);
   }
   return k;
@@ -49305,7 +49305,7 @@ function usageOf(b) {
     const p = v.parentPath;
     if (!p) continue;
     if (p.isObjectProperty() && p.node.value === v.node) {
-      const key = keyOf(p.node);
+      const key = keyOf$1(p.node);
       const op = p.parentPath;
       if (key && op?.isObjectExpression() && (isRequestOptions(op.node) || isFetchOptions(op))) {
         if (key === "data" || key === "body") return { strong: "requestBody", fieldKey, stringified };
@@ -49361,7 +49361,7 @@ function ajaxCallbackParamName(fn, idx) {
   if (!prop?.isObjectProperty() || prop.node.value !== fn.node) return null;
   const op = prop.parentPath;
   if (!op?.isObjectExpression() || !isRequestOptions(op.node)) return null;
-  const key = keyOf(prop.node);
+  const key = keyOf$1(prop.node);
   if (key === "success") return ["response", "textStatus", "xhr"][idx] ?? null;
   if (key === "error") return ["xhr", "textStatus", "errorThrown"][idx] ?? null;
   if (key === "complete") return ["xhr", "textStatus"][idx] ?? null;
@@ -49444,17 +49444,17 @@ function hintFor(b) {
   if (info.called) return "fn";
   return "val";
 }
-const inside = (n, block) => !!n && typeof n.start === "number" && typeof n.end === "number" && typeof block.start === "number" && typeof block.end === "number" && n.start >= block.start && n.end <= block.end;
+const inside$2 = (n, block) => !!n && typeof n.start === "number" && typeof n.end === "number" && typeof block.start === "number" && typeof block.end === "number" && n.start >= block.start && n.end <= block.end;
 function usable(name, b, freeNames, keptNames) {
   if (RESERVED$1.has(name) || freeNames.has(name)) return false;
   if (b.scope.hasOwnBinding(name)) return false;
   if (b.scope.parent?.getBinding(name)) return false;
   const block = b.scope.block;
-  for (const k of keptNames.get(name) ?? []) if (k !== block && inside(k, block)) return false;
+  for (const k of keptNames.get(name) ?? []) if (k !== block && inside$2(k, block)) return false;
   const outer = b.scope.parent?.getBinding(name);
   if (outer) {
-    if (outer.referencePaths.some((r) => inside(r.node, block))) return false;
-    if (outer.constantViolations.some((v) => inside(v.node, block))) return false;
+    if (outer.referencePaths.some((r) => inside$2(r.node, block))) return false;
+    if (outer.constantViolations.some((v) => inside$2(v.node, block))) return false;
   }
   const shadowedAt = (sc) => {
     const f = sc.getBinding(name);
@@ -51075,6 +51075,3323 @@ function buildRestoredViewFromParams(params) {
     cryptoVectors: Array.isArray(params.cryptoVectors) ? params.cryptoVectors : []
   });
 }
+const CIPHER_NAME = /^(AES|DES|TripleDES|DES3|SM4|sm4|RC4|RC4Drop|Rabbit|RabbitLegacy|Blowfish)$/;
+const DECRYPT_CALL = /^(decrypt\w*|\w*Decrypt|decipher\w*|doDecrypt|privateDecrypt)$/;
+const ENCRYPT_CALL = /^(encrypt\w*|\w*Encrypt|encipher\w*|doEncrypt)$/;
+const MAX_READS = 48;
+function fnLabel(f) {
+  const n = f.node;
+  if (n.id && libExports$2.isIdentifier(n.id)) return n.id.name;
+  const p = f.parentPath;
+  if (p?.isVariableDeclarator() && libExports$2.isIdentifier(p.node.id)) return p.node.id.name;
+  if (p?.isAssignmentExpression()) {
+    const l = p.node.left;
+    if (libExports$2.isIdentifier(l)) return l.name;
+    if (libExports$2.isMemberExpression(l) && !l.computed && libExports$2.isIdentifier(l.property)) return l.property.name;
+  }
+  const key = f.isObjectMethod() || f.isClassMethod() ? n.key : p?.isObjectProperty() ? p.node.key : null;
+  if (key && libExports$2.isIdentifier(key)) return key.name;
+  if (key && libExports$2.isStringLiteral(key)) return key.value;
+  return "(匿名函数)";
+}
+function fnIdentity(f) {
+  const n = f.node;
+  let arity = 0;
+  for (const p2 of f.node.params) {
+    if (libExports$2.isAssignmentPattern(p2) || libExports$2.isRestElement(p2)) break;
+    arity++;
+  }
+  const keyName = (k, computed) => !computed && libExports$2.isIdentifier(k) ? k.name : libExports$2.isStringLiteral(k) ? k.value : libExports$2.isNumericLiteral(k) ? String(k.value) : null;
+  if (n.id && libExports$2.isIdentifier(n.id)) return { arity, names: [n.id.name] };
+  if (f.isObjectMethod() || f.isClassMethod()) {
+    const k = keyName(n.key, !!n.computed);
+    return { arity, names: k === null ? [] : [n.kind === "get" || n.kind === "set" ? n.kind + " " + k : k] };
+  }
+  const p = f.parentPath;
+  let name = "";
+  if (p?.isVariableDeclarator() && libExports$2.isIdentifier(p.node.id)) name = p.node.id.name;
+  else if (p?.isAssignmentExpression() && p.node.right === n && libExports$2.isIdentifier(p.node.left)) name = p.node.left.name;
+  else if (p?.isAssignmentPattern() && p.node.right === n && libExports$2.isIdentifier(p.node.left)) name = p.node.left.name;
+  else if ((p?.isObjectProperty() || p?.isClassProperty()) && p.node.value === n) name = keyName(p.node.key, !!p.node.computed);
+  else if (p?.isExportDefaultDeclaration()) name = "default";
+  return { arity, names: name === null ? [] : name === "" ? [""] : [name, ""] };
+}
+const inside$1 = (b, f) => {
+  const s = b.identifier.start ?? -1;
+  return s >= f.start && s < f.end;
+};
+function fnParams(b) {
+  const p = b.path;
+  if (p.isFunctionDeclaration()) return p.node.params.length;
+  if (p.isVariableDeclarator()) {
+    const i = p.node.init;
+    if (i && (libExports$2.isFunctionExpression(i) || libExports$2.isArrowFunctionExpression(i))) return i.params.length;
+  }
+  return -1;
+}
+function fnBodyPath(b) {
+  const p = b.path;
+  if (p.isFunctionDeclaration()) return p;
+  if (p.isVariableDeclarator()) {
+    const i = p.get("init");
+    if (i.isFunctionExpression() || i.isArrowFunctionExpression()) return i;
+  }
+  return null;
+}
+function outerRefs(at, root) {
+  const out = /* @__PURE__ */ new Map();
+  const see = (p) => {
+    if (!p.isReferencedIdentifier()) return;
+    const b = p.scope.getBinding(p.node.name);
+    if (b && !inside$1(b, root) && !out.has(p.node.name)) out.set(p.node.name, b);
+  };
+  if (at.isIdentifier()) see(at);
+  at.traverse({ Identifier: see });
+  return out;
+}
+function decryptSites(ast, kind = "decrypt") {
+  const out = [];
+  const CALL = kind === "encrypt" ? ENCRYPT_CALL : DECRYPT_CALL;
+  const jsonFn = kind === "encrypt" ? "stringify" : "parse";
+  const module = ast.program.sourceType === "module";
+  traverse$4(ast, {
+    CallExpression(p) {
+      const c = p.node.callee;
+      let name = null, cipher = null;
+      if (libExports$2.isMemberExpression(c)) {
+        name = !c.computed && libExports$2.isIdentifier(c.property) ? c.property.name : libExports$2.isStringLiteral(c.property) ? c.property.value : null;
+        const o = c.object;
+        const on = libExports$2.isMemberExpression(o) ? !o.computed && libExports$2.isIdentifier(o.property) ? o.property.name : libExports$2.isStringLiteral(o.property) ? o.property.value : null : libExports$2.isIdentifier(o) ? o.name : null;
+        if (on && CIPHER_NAME.test(on)) cipher = on === "sm4" ? "SM4" : on === "DES3" ? "TripleDES" : on;
+      } else if (libExports$2.isIdentifier(c)) name = c.name;
+      if (!name || !CALL.test(name) || p.node.start == null || p.node.end == null) return;
+      if (p.node.arguments.length === 0) return;
+      const f = p.getFunctionParent();
+      const fnNode = f?.node ?? null;
+      const args = p.get("arguments").map((a) => {
+        const names = [];
+        let local = false;
+        const see = (ip) => {
+          if (!ip.isReferencedIdentifier()) return;
+          const b = ip.scope.getBinding(ip.node.name);
+          if (!b) return;
+          const bs = b.identifier.start ?? -1;
+          if (bs >= a.node.start && bs < a.node.end) return;
+          if (fnNode && inside$1(b, fnNode)) {
+            local = true;
+            return;
+          }
+          if ((module || b.scope.block.type !== "Program" || b.kind !== "var" && b.kind !== "hoisted") && !names.includes(ip.node.name)) names.push(ip.node.name);
+        };
+        if (a.isIdentifier()) see(a);
+        a.traverse({ Identifier: see, ThisExpression() {
+          local = true;
+        } });
+        return { text: "", names, local, _s: a.node.start, _e: a.node.end };
+      });
+      const reads = [];
+      if (f && fnNode) {
+        const seen = /* @__PURE__ */ new Set();
+        let layer = [{ at: f, root: fnNode }];
+        for (let depth = 0; depth < 3 && layer.length && reads.length < MAX_READS; depth++) {
+          const next = [];
+          for (const { at, root } of layer) {
+            for (const [nm, b] of outerRefs(at, root)) {
+              if (seen.has(nm) || reads.length >= MAX_READS) continue;
+              seen.add(nm);
+              if (inside$1(b, fnNode)) continue;
+              const params2 = fnParams(b);
+              if (b.path.isClassDeclaration() || b.kind === "module") continue;
+              const closure = module || b.scope.block.type !== "Program" || b.kind !== "var" && b.kind !== "hoisted";
+              if (params2 <= 0) reads.push({ name: nm, kind: params2 === 0 ? "call0" : "data", closure });
+              const body = fnBodyPath(b);
+              if (body) next.push({ at: body, root: body.node });
+            }
+          }
+          layer = next;
+        }
+      }
+      const params = fnNode ? fnNode.params.length : 0;
+      const outer = [];
+      for (let q = f?.parentPath?.getFunctionParent() ?? null; q && outer.length < 3; q = q.parentPath?.getFunctionParent() ?? null) {
+        if (q.node.end - q.node.start <= 2e5) outer.push({ start: q.node.start, end: q.node.end, ...fnIdentity(q) });
+      }
+      const first = p.node.arguments[0];
+      const firstFromParam = !!fnNode && (libExports$2.isIdentifier(first) && fnNode.params.some((x) => libExports$2.isIdentifier(x, { name: first.name })) || libExports$2.isMemberExpression(first) && libExports$2.isIdentifier(first.object) && fnNode.params.some((x) => libExports$2.isIdentifier(x, { name: first.object.name })));
+      let parses = false;
+      f?.traverse({ CallExpression(q) {
+        const cc = q.node.callee;
+        if (libExports$2.isMemberExpression(cc) && libExports$2.isIdentifier(cc.object, { name: "JSON" }) && libExports$2.isIdentifier(cc.property, { name: jsonFn })) parses = true;
+      } });
+      const label = f ? fnLabel(f) : "";
+      const score = (cipher ? 4 : 0) + (args.slice(1).some((a) => !a.local) ? 3 : 0) + (firstFromParam ? 1 : 0) + (parses ? 2 : 0) + (f && CALL.test(label) ? 1 : 0) - (args.length >= 3 && args.every((a) => a.local && a.names.length === 0) && !cipher ? 3 : 0);
+      out.push({
+        fn: fnNode && f ? { start: fnNode.start, end: fnNode.end, label, params, ...fnIdentity(f), outer } : null,
+        kind,
+        start: p.node.start,
+        end: p.node.end,
+        callee: "",
+        cipher,
+        args,
+        reads,
+        score,
+        _callee: [c.start, c.end]
+      });
+    }
+  });
+  return out.sort((a, b) => b.score - a.score || a.start - b.start);
+}
+function fnRangeAt(ast, start, end) {
+  let best = null;
+  let bestRatio = 0.8;
+  traverse$4(ast, {
+    Function(p) {
+      const s = p.node.start, e = p.node.end;
+      if (e <= start || s >= end) {
+        if (s >= end) p.skip();
+        return;
+      }
+      const overlap = Math.min(e, end) - Math.max(s, start);
+      const ratio = overlap / (Math.max(e, end) - Math.min(s, start));
+      if (ratio > bestRatio) {
+        bestRatio = ratio;
+        best = { start: s, end: e, ...fnIdentity(p) };
+      }
+    }
+  });
+  return best;
+}
+function withText(sites, code) {
+  for (const s of sites) {
+    if (s._callee) {
+      s.callee = code.slice(s._callee[0], s._callee[1]).replace(/\s+/g, " ").slice(0, 80);
+      delete s._callee;
+    }
+    for (const a of s.args) {
+      if (a._s != null && a._e != null) {
+        a.text = code.slice(a._s, a._e);
+        delete a._s;
+        delete a._e;
+      }
+    }
+  }
+  return sites;
+}
+function callOffsets(ast, re, max = 200) {
+  const out = [];
+  traverse$4(ast, {
+    CallExpression(p) {
+      if (out.length >= max) {
+        p.stop();
+        return;
+      }
+      const c = p.node.callee;
+      const name = libExports$2.isIdentifier(c) ? c.name : libExports$2.isMemberExpression(c) ? !c.computed && libExports$2.isIdentifier(c.property) ? c.property.name : libExports$2.isStringLiteral(c.property) ? c.property.value : null : null;
+      if (name && re.test(name) && p.node.start != null) out.push(p.node.start);
+    }
+  });
+  return out;
+}
+function moduleRanges(ast, offsets) {
+  const out = [];
+  const left = new Set(offsets);
+  if (!left.size) return out;
+  traverse$4(ast, {
+    Function(p) {
+      const s = p.node.start, e = p.node.end;
+      if (e - s > 2e5) return;
+      const inside2 = [...left].filter((o) => o >= s && o < e);
+      if (!inside2.length) {
+        p.skip();
+        return;
+      }
+      out.push({ start: s, end: e });
+      for (const o of inside2) left.delete(o);
+      const seen = /* @__PURE__ */ new Set();
+      p.traverse({
+        Identifier(ip) {
+          if (seen.has(ip.node.name) || !ip.isReferencedIdentifier()) return;
+          seen.add(ip.node.name);
+          const b = ip.scope.getBinding(ip.node.name);
+          const d = b?.path.node;
+          if (b && b.scope.block.type === "Program" && d && d.start != null && d.end != null && d.end - d.start <= 2e4 && !(d.start >= s && d.end <= e)) out.push({ start: d.start, end: d.end });
+        }
+      });
+      p.skip();
+    }
+  });
+  for (const o of left) out.push({ start: Math.max(0, o - 5e3), end: o + 5e3 });
+  return out;
+}
+function nearRanges(ast, sites) {
+  const out = [];
+  const want = new Set(sites.filter((s) => s.fn).map((s) => s.fn.start));
+  const names = new Set(sites.flatMap((s) => s.reads.map((r) => r.name)));
+  for (const s of sites) if (!s.fn) out.push({ start: Math.max(0, s.start - 5e3), end: s.end + 5e3 });
+  traverse$4(ast, {
+    Function(p) {
+      if (!want.has(p.node.start)) return;
+      let best = p.node;
+      for (let f = p.parentPath?.getFunctionParent(); f; f = f.parentPath?.getFunctionParent() ?? null) {
+        if (f.node.end - f.node.start <= 2e5) best = f.node;
+      }
+      out.push({ start: best.start, end: best.end });
+      for (const nm of names) {
+        const b = p.scope.getBinding(nm);
+        const d = b?.path.node;
+        if (d && d.start != null && d.end != null && d.end - d.start <= 2e4) out.push({ start: d.start, end: d.end });
+      }
+    }
+  });
+  return out;
+}
+function secretLiterals(ast, near2, script, max = 8e3) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Map();
+  const isNear = (at) => near2.some((r) => at >= r.start && at < r.end);
+  let far = 0;
+  const add = (text2, at) => {
+    if (text2.length < 1 || text2.length > 512) return;
+    const n = isNear(at);
+    const had = seen.get(text2);
+    if (had) {
+      if (n && !had.near) {
+        had.near = true;
+        had.at = at;
+      }
+      return;
+    }
+    if (!n && (text2.length < 4 || text2.length > 256 || ++far > max)) return;
+    const s = { from: "字面量 " + JSON.stringify(text2.length > 48 ? text2.slice(0, 48) + "…" : text2), text: text2, at, script, ...n ? { near: true } : {} };
+    seen.set(text2, s);
+    out.push(s);
+  };
+  traverse$4(ast, {
+    StringLiteral(p) {
+      if (p.node.start != null) add(p.node.value, p.node.start);
+    },
+    TemplateLiteral(p) {
+      if (p.node.expressions.length === 0 && p.node.quasis.length === 1 && p.node.start != null) add(p.node.quasis[0].value.cooked ?? "", p.node.start);
+    },
+    ArrayExpression(p) {
+      const els = p.node.elements;
+      if (![8, 12, 16, 24, 32].includes(els.length) || p.node.start == null) return;
+      const bytes = [];
+      for (const e of els) {
+        if (!libExports$2.isNumericLiteral(e) || !Number.isInteger(e.value) || e.value < 0 || e.value > 255) return;
+        bytes.push(e.value);
+      }
+      if (new Set(bytes).size < 4) return;
+      out.push({ from: "字面量（" + bytes.length + " 个字节的数组）", bytes, at: p.node.start, script, ...isNear(p.node.start) ? { near: true } : {} });
+    }
+  });
+  return out;
+}
+const encoder = new TextEncoder();
+const utf8Bytes = (s) => encoder.encode(s);
+function utf8Text(b) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(b);
+  } catch {
+    return null;
+  }
+}
+function hexOf(b) {
+  let s = "";
+  for (let i = 0; i < b.length; i++) s += (b[i] < 16 ? "0" : "") + b[i].toString(16);
+  return s;
+}
+function hexBytes(h) {
+  if (h.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(h)) return null;
+  const out = new Uint8Array(h.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16);
+  return out;
+}
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_REV = (() => {
+  const m = new Int16Array(128).fill(-1);
+  for (let i = 0; i < 64; i++) m[B64.charCodeAt(i)] = i;
+  m[45] = 62;
+  m[95] = 63;
+  return m;
+})();
+function base64Bytes(s) {
+  const body = s.replace(/=+$/, "");
+  if (s.length - body.length > 2 || body.length % 4 === 1 || !/^[A-Za-z0-9+/_-]*$/.test(body)) return null;
+  const out = new Uint8Array(Math.floor(body.length * 3 / 4));
+  let acc = 0, n = 0, o = 0;
+  for (let i = 0; i < body.length; i++) {
+    acc = acc << 6 | B64_REV[body.charCodeAt(i)];
+    n += 6;
+    if (n >= 8) {
+      n -= 8;
+      out[o++] = acc >>> n & 255;
+    }
+  }
+  return out;
+}
+function concatBytes(...parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+}
+const lazy = (make) => {
+  let v;
+  return () => v ??= make();
+};
+const PRIMES = lazy(() => {
+  const out = [];
+  for (let n = 2; out.length < 80; n++) if (out.every((p) => n % p !== 0)) out.push(n);
+  return out;
+});
+function iroot(x, k) {
+  let r = BigInt(Math.floor(Number(x) ** (1 / Number(k))));
+  if (r < 1n) r = 1n;
+  r += (r >> 40n) + 2n;
+  for (; ; ) {
+    const next = ((k - 1n) * r + x / r ** (k - 1n)) / k;
+    if (next >= r) break;
+    r = next;
+  }
+  while ((r + 1n) ** k <= x) r++;
+  while (r ** k > x) r--;
+  return r;
+}
+const fracRoot = (p, k, bits2) => iroot(BigInt(p) << BigInt(bits2) * k, k) & (1n << BigInt(bits2)) - 1n;
+const MD5_INIT = [1732584193, 4023233417, 2562383102, 271733878];
+const MD5_T = lazy(() => Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32) >>> 0));
+const MD5_SHIFTS = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+const SHA1_INIT = [1732584193, 4023233417, 2562383102, 271733878, 3285377520];
+const SHA1_K = [1518500249, 1859775393, 2400959708, 3395469782];
+const SHA256_INIT = lazy(() => PRIMES().slice(0, 8).map((p) => Number(fracRoot(p, 2n, 32))));
+const SHA256_K = lazy(() => PRIMES().slice(0, 64).map((p) => Number(fracRoot(p, 3n, 32))));
+const SHA224_INIT = lazy(() => PRIMES().slice(8, 16).map((p) => Number(fracRoot(p, 2n, 64) & 0xffffffffn)));
+const SHA512_INIT = lazy(() => PRIMES().slice(0, 8).map((p) => fracRoot(p, 2n, 64)));
+const SHA384_INIT = lazy(() => PRIMES().slice(8, 16).map((p) => fracRoot(p, 2n, 64)));
+const SHA512_K = lazy(() => PRIMES().slice(0, 80).map((p) => fracRoot(p, 3n, 64)));
+const SM3_IV = [1937774191, 1226093241, 388252375, 3666478592, 2842636476, 372324522, 3817729613, 2969243214];
+const SM3_T = [2043430169, 2055708042];
+const CRC32_TABLE = lazy(() => Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? (3988292384 ^ c >>> 1) >>> 0 : c >>> 1;
+  return c >>> 0;
+}));
+const rotl = (x, n) => (x << n | x >>> 32 - n) >>> 0;
+const rotr = (x, n) => (x >>> n | x << 32 - n) >>> 0;
+function pad64(m, little) {
+  const total = (m.length + 8 >> 6) + 1 << 6;
+  const buf = new Uint8Array(total);
+  buf.set(m);
+  buf[m.length] = 128;
+  const dv = new DataView(buf.buffer);
+  const lo = m.length << 3 >>> 0, hi = Math.floor(m.length / 536870912);
+  if (little) {
+    dv.setUint32(total - 8, lo, true);
+    dv.setUint32(total - 4, hi, true);
+  } else {
+    dv.setUint32(total - 8, hi, false);
+    dv.setUint32(total - 4, lo, false);
+  }
+  return dv;
+}
+function wordsOut(words, little) {
+  const out = new Uint8Array(words.length * 4);
+  const dv = new DataView(out.buffer);
+  words.forEach((w, i) => dv.setUint32(i * 4, w >>> 0, little));
+  return out;
+}
+function md5(m, v = {}) {
+  const K = v.t ?? MD5_T(), S = v.shifts ?? MD5_SHIFTS;
+  const h = (v.init ?? MD5_INIT).slice(0, 4);
+  const dv = pad64(m, true);
+  const M = new Array(16);
+  for (let off = 0; off < dv.byteLength; off += 64) {
+    for (let i = 0; i < 16; i++) M[i] = dv.getUint32(off + i * 4, true);
+    let [a, b, c, d] = h;
+    for (let i = 0; i < 64; i++) {
+      let f, g;
+      if (i < 16) {
+        f = b & c | ~b & d;
+        g = i;
+      } else if (i < 32) {
+        f = d & b | ~d & c;
+        g = (5 * i + 1) % 16;
+      } else if (i < 48) {
+        f = b ^ c ^ d;
+        g = (3 * i + 5) % 16;
+      } else {
+        f = c ^ (b | ~d);
+        g = 7 * i % 16;
+      }
+      const x = f + a + K[i] + M[g] >>> 0;
+      a = d;
+      d = c;
+      c = b;
+      b = b + rotl(x, S[(i >> 4) * 4 + i % 4]) >>> 0;
+    }
+    h[0] = h[0] + a >>> 0;
+    h[1] = h[1] + b >>> 0;
+    h[2] = h[2] + c >>> 0;
+    h[3] = h[3] + d >>> 0;
+  }
+  return wordsOut(h, true);
+}
+function sha1(m, v = {}) {
+  const K = v.k ?? SHA1_K;
+  const h = (v.init ?? SHA1_INIT).slice(0, 5);
+  const dv = pad64(m, false);
+  const w = new Array(80);
+  for (let off = 0; off < dv.byteLength; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+    for (let i = 16; i < 80; i++) w[i] = rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    let [a, b, c, d, e] = h;
+    for (let i = 0; i < 80; i++) {
+      const f = i < 20 ? b & c | ~b & d : i < 40 ? b ^ c ^ d : i < 60 ? b & c | b & d | c & d : b ^ c ^ d;
+      const x = rotl(a, 5) + f + e + K[Math.floor(i / 20)] + w[i] >>> 0;
+      e = d;
+      d = c;
+      c = rotl(b, 30);
+      b = a;
+      a = x;
+    }
+    h[0] = h[0] + a >>> 0;
+    h[1] = h[1] + b >>> 0;
+    h[2] = h[2] + c >>> 0;
+    h[3] = h[3] + d >>> 0;
+    h[4] = h[4] + e >>> 0;
+  }
+  return wordsOut(h, false);
+}
+function sha256Words(m, init, K) {
+  const h = init.slice(0, 8);
+  const dv = pad64(m, false);
+  const w = new Array(64);
+  for (let off = 0; off < dv.byteLength; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ w[i - 15] >>> 3;
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ w[i - 2] >>> 10;
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1 >>> 0;
+    }
+    let [a, b, c, d, e, f, g, hh] = h;
+    for (let i = 0; i < 64; i++) {
+      const t1 = hh + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + (e & f ^ ~e & g) + K[i] + w[i] >>> 0;
+      const t2 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + (a & b ^ a & c ^ b & c) >>> 0;
+      hh = g;
+      g = f;
+      f = e;
+      e = d + t1 >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = t1 + t2 >>> 0;
+    }
+    const s = [a, b, c, d, e, f, g, hh];
+    for (let i = 0; i < 8; i++) h[i] = h[i] + s[i] >>> 0;
+  }
+  return h;
+}
+const sha256 = (m, v = {}) => wordsOut(sha256Words(m, v.init ?? SHA256_INIT(), v.k ?? SHA256_K()), false);
+const sha224 = (m) => wordsOut(sha256Words(m, SHA224_INIT(), SHA256_K()).slice(0, 7), false);
+const M64 = (1n << 64n) - 1n;
+const rotr64 = (x, n) => (x >> n | x << 64n - n) & M64;
+function sha512Words(m, init) {
+  const K = SHA512_K();
+  const h = init.slice();
+  const total = (m.length + 16 >> 7) + 1 << 7;
+  const buf = new Uint8Array(total);
+  buf.set(m);
+  buf[m.length] = 128;
+  const dv = new DataView(buf.buffer);
+  dv.setBigUint64(total - 8, BigInt(m.length) * 8n, false);
+  const w = new Array(80);
+  for (let off = 0; off < total; off += 128) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getBigUint64(off + i * 8, false);
+    for (let i = 16; i < 80; i++) {
+      const s0 = rotr64(w[i - 15], 1n) ^ rotr64(w[i - 15], 8n) ^ w[i - 15] >> 7n;
+      const s1 = rotr64(w[i - 2], 19n) ^ rotr64(w[i - 2], 61n) ^ w[i - 2] >> 6n;
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1 & M64;
+    }
+    let [a, b, c, d, e, f, g, hh] = h;
+    for (let i = 0; i < 80; i++) {
+      const t1 = hh + (rotr64(e, 14n) ^ rotr64(e, 18n) ^ rotr64(e, 41n)) + (e & f ^ ~e & M64 & g) + K[i] + w[i] & M64;
+      const t2 = (rotr64(a, 28n) ^ rotr64(a, 34n) ^ rotr64(a, 39n)) + (a & b ^ a & c ^ b & c) & M64;
+      hh = g;
+      g = f;
+      f = e;
+      e = d + t1 & M64;
+      d = c;
+      c = b;
+      b = a;
+      a = t1 + t2 & M64;
+    }
+    const s = [a, b, c, d, e, f, g, hh];
+    for (let i = 0; i < 8; i++) h[i] = h[i] + s[i] & M64;
+  }
+  return h;
+}
+function words64Out(words) {
+  const out = new Uint8Array(words.length * 8);
+  const dv = new DataView(out.buffer);
+  words.forEach((w, i) => dv.setBigUint64(i * 8, w, false));
+  return out;
+}
+const sha512 = (m) => words64Out(sha512Words(m, SHA512_INIT()));
+const sha384 = (m) => words64Out(sha512Words(m, SHA384_INIT()).slice(0, 6));
+function sm3(m, v = {}) {
+  const T = v.t ?? SM3_T;
+  const h = (v.iv ?? SM3_IV).slice(0, 8);
+  const dv = pad64(m, false);
+  const w = new Array(68), w1 = new Array(64);
+  const p0 = (x) => (x ^ rotl(x, 9) ^ rotl(x, 17)) >>> 0;
+  const p1 = (x) => (x ^ rotl(x, 15) ^ rotl(x, 23)) >>> 0;
+  for (let off = 0; off < dv.byteLength; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+    for (let i = 16; i < 68; i++) w[i] = (p1(w[i - 16] ^ w[i - 9] ^ rotl(w[i - 3], 15)) ^ rotl(w[i - 13], 7) ^ w[i - 6]) >>> 0;
+    for (let i = 0; i < 64; i++) w1[i] = (w[i] ^ w[i + 4]) >>> 0;
+    let [a, b, c, d, e, f, g, hh] = h;
+    for (let j = 0; j < 64; j++) {
+      const a12 = rotl(a, 12);
+      const ss1 = rotl(a12 + e + rotl(T[j < 16 ? 0 : 1], j % 32) >>> 0, 7);
+      const ss2 = (ss1 ^ a12) >>> 0;
+      const ff = j < 16 ? a ^ b ^ c : a & b | a & c | b & c;
+      const gg = j < 16 ? e ^ f ^ g : e & f | ~e & g;
+      const tt1 = ff + d + ss2 + w1[j] >>> 0;
+      const tt2 = gg + hh + ss1 + w[j] >>> 0;
+      d = c;
+      c = rotl(b, 9);
+      b = a;
+      a = tt1;
+      hh = g;
+      g = rotl(f, 19);
+      f = e;
+      e = p0(tt2);
+    }
+    const s = [a, b, c, d, e, f, g, hh];
+    for (let i = 0; i < 8; i++) h[i] = (h[i] ^ s[i]) >>> 0;
+  }
+  return wordsOut(h, false);
+}
+function crc32(m) {
+  const T = CRC32_TABLE();
+  let c = 4294967295;
+  for (let i = 0; i < m.length; i++) c = (T[(c ^ m[i]) & 255] ^ c >>> 8) >>> 0;
+  return wordsOut([(c ^ 4294967295) >>> 0], false);
+}
+const DIGESTS = {
+  MD5: { fn: md5, size: 16, block: 64 },
+  "SHA-1": { fn: sha1, size: 20, block: 64 },
+  "SHA-224": { fn: sha224, size: 28, block: 64 },
+  "SHA-256": { fn: sha256, size: 32, block: 64 },
+  "SHA-384": { fn: sha384, size: 48, block: 128 },
+  "SHA-512": { fn: sha512, size: 64, block: 128 },
+  SM3: { fn: sm3, size: 32, block: 64 },
+  CRC32: { fn: crc32, size: 4, block: 0 }
+};
+const AES_TABLES = lazy(() => {
+  const mul = (a, b) => {
+    let r = 0;
+    for (let i = 0; i < 8; i++) {
+      if (b & 1) r ^= a;
+      const hi = a & 128;
+      a = a << 1 & 255;
+      if (hi) a ^= 27;
+      b >>= 1;
+    }
+    return r;
+  };
+  const inv = (a) => {
+    if (a === 0) return 0;
+    for (let b = 1; b < 256; b++) if (mul(a, b) === 1) return b;
+    return 0;
+  };
+  const rot = (x, s) => (x << s | x >> 8 - s) & 255;
+  const sbox = new Uint8Array(256), inverse = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) {
+    const b = inv(i);
+    sbox[i] = b ^ rot(b, 1) ^ rot(b, 2) ^ rot(b, 3) ^ rot(b, 4) ^ 99;
+    inverse[sbox[i]] = i;
+  }
+  const table = (k) => Uint8Array.from({ length: 256 }, (_, i) => mul(i, k));
+  return { sbox, inverse, m2: table(2), m3: table(3), m9: table(9), m11: table(11), m13: table(13), m14: table(14) };
+});
+function aes(key) {
+  const { sbox, inverse, m2, m3, m9, m11, m13, m14 } = AES_TABLES();
+  const nk = key.length / 4, nr = nk + 6;
+  const rk = new Uint8Array(16 * (nr + 1));
+  rk.set(key);
+  let rcon = 1;
+  for (let i = nk; i < 4 * (nr + 1); i++) {
+    let t0 = rk[4 * i - 4], t1 = rk[4 * i - 3], t2 = rk[4 * i - 2], t3 = rk[4 * i - 1];
+    if (i % nk === 0) {
+      const x = t0;
+      t0 = sbox[t1] ^ rcon;
+      t1 = sbox[t2];
+      t2 = sbox[t3];
+      t3 = sbox[x];
+      rcon = m2[rcon];
+    } else if (nk > 6 && i % nk === 4) {
+      t0 = sbox[t0];
+      t1 = sbox[t1];
+      t2 = sbox[t2];
+      t3 = sbox[t3];
+    }
+    rk[4 * i] = rk[4 * (i - nk)] ^ t0;
+    rk[4 * i + 1] = rk[4 * (i - nk) + 1] ^ t1;
+    rk[4 * i + 2] = rk[4 * (i - nk) + 2] ^ t2;
+    rk[4 * i + 3] = rk[4 * (i - nk) + 3] ^ t3;
+  }
+  const s = new Uint8Array(16), t = new Uint8Array(16);
+  const add = (round) => {
+    for (let i = 0; i < 16; i++) s[i] ^= rk[round * 16 + i];
+  };
+  return {
+    blockSize: 16,
+    encryptBlock(src, so, dst, d) {
+      for (let i = 0; i < 16; i++) s[i] = src[so + i];
+      add(0);
+      for (let round = 1; round <= nr; round++) {
+        for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) t[4 * c + r] = sbox[s[4 * ((c + r) % 4) + r]];
+        if (round < nr) {
+          for (let c = 0; c < 4; c++) {
+            const a0 = t[4 * c], a1 = t[4 * c + 1], a2 = t[4 * c + 2], a3 = t[4 * c + 3];
+            s[4 * c] = m2[a0] ^ m3[a1] ^ a2 ^ a3;
+            s[4 * c + 1] = a0 ^ m2[a1] ^ m3[a2] ^ a3;
+            s[4 * c + 2] = a0 ^ a1 ^ m2[a2] ^ m3[a3];
+            s[4 * c + 3] = m3[a0] ^ a1 ^ a2 ^ m2[a3];
+          }
+        } else s.set(t);
+        add(round);
+      }
+      for (let i = 0; i < 16; i++) dst[d + i] = s[i];
+    },
+    decryptBlock(src, so, dst, d) {
+      for (let i = 0; i < 16; i++) s[i] = src[so + i];
+      add(nr);
+      for (let round = nr - 1; round >= 0; round--) {
+        for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) t[4 * c + r] = inverse[s[4 * ((c - r + 4) % 4) + r]];
+        s.set(t);
+        add(round);
+        if (round > 0) {
+          for (let c = 0; c < 4; c++) {
+            const a0 = s[4 * c], a1 = s[4 * c + 1], a2 = s[4 * c + 2], a3 = s[4 * c + 3];
+            s[4 * c] = m14[a0] ^ m11[a1] ^ m13[a2] ^ m9[a3];
+            s[4 * c + 1] = m9[a0] ^ m14[a1] ^ m11[a2] ^ m13[a3];
+            s[4 * c + 2] = m13[a0] ^ m9[a1] ^ m14[a2] ^ m11[a3];
+            s[4 * c + 3] = m11[a0] ^ m13[a1] ^ m9[a2] ^ m14[a3];
+          }
+        }
+      }
+      for (let i = 0; i < 16; i++) dst[d + i] = s[i];
+    }
+  };
+}
+const DES_IP = [58, 50, 42, 34, 26, 18, 10, 2, 60, 52, 44, 36, 28, 20, 12, 4, 62, 54, 46, 38, 30, 22, 14, 6, 64, 56, 48, 40, 32, 24, 16, 8, 57, 49, 41, 33, 25, 17, 9, 1, 59, 51, 43, 35, 27, 19, 11, 3, 61, 53, 45, 37, 29, 21, 13, 5, 63, 55, 47, 39, 31, 23, 15, 7];
+const DES_FP = (() => {
+  const o = new Array(64);
+  DES_IP.forEach((v, i) => {
+    o[v - 1] = i + 1;
+  });
+  return o;
+})();
+const DES_P = [16, 7, 20, 21, 29, 12, 28, 17, 1, 15, 23, 26, 5, 18, 31, 10, 2, 8, 24, 14, 32, 27, 3, 9, 19, 13, 30, 6, 22, 11, 4, 25];
+const DES_PC1 = [57, 49, 41, 33, 25, 17, 9, 1, 58, 50, 42, 34, 26, 18, 10, 2, 59, 51, 43, 35, 27, 19, 11, 3, 60, 52, 44, 36, 63, 55, 47, 39, 31, 23, 15, 7, 62, 54, 46, 38, 30, 22, 14, 6, 61, 53, 45, 37, 29, 21, 13, 5, 28, 20, 12, 4];
+const DES_PC2 = [14, 17, 11, 24, 1, 5, 3, 28, 15, 6, 21, 10, 23, 19, 12, 4, 26, 8, 16, 7, 27, 20, 13, 2, 41, 52, 31, 37, 47, 55, 30, 40, 51, 45, 33, 48, 44, 49, 39, 56, 34, 53, 46, 42, 50, 36, 29, 32];
+const DES_SHIFTS = [1, 1, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 1];
+const DES_S = [
+  [14, 4, 13, 1, 2, 15, 11, 8, 3, 10, 6, 12, 5, 9, 0, 7, 0, 15, 7, 4, 14, 2, 13, 1, 10, 6, 12, 11, 9, 5, 3, 8, 4, 1, 14, 8, 13, 6, 2, 11, 15, 12, 9, 7, 3, 10, 5, 0, 15, 12, 8, 2, 4, 9, 1, 7, 5, 11, 3, 14, 10, 0, 6, 13],
+  [15, 1, 8, 14, 6, 11, 3, 4, 9, 7, 2, 13, 12, 0, 5, 10, 3, 13, 4, 7, 15, 2, 8, 14, 12, 0, 1, 10, 6, 9, 11, 5, 0, 14, 7, 11, 10, 4, 13, 1, 5, 8, 12, 6, 9, 3, 2, 15, 13, 8, 10, 1, 3, 15, 4, 2, 11, 6, 7, 12, 0, 5, 14, 9],
+  [10, 0, 9, 14, 6, 3, 15, 5, 1, 13, 12, 7, 11, 4, 2, 8, 13, 7, 0, 9, 3, 4, 6, 10, 2, 8, 5, 14, 12, 11, 15, 1, 13, 6, 4, 9, 8, 15, 3, 0, 11, 1, 2, 12, 5, 10, 14, 7, 1, 10, 13, 0, 6, 9, 8, 7, 4, 15, 14, 3, 11, 5, 2, 12],
+  [7, 13, 14, 3, 0, 6, 9, 10, 1, 2, 8, 5, 11, 12, 4, 15, 13, 8, 11, 5, 6, 15, 0, 3, 4, 7, 2, 12, 1, 10, 14, 9, 10, 6, 9, 0, 12, 11, 7, 13, 15, 1, 3, 14, 5, 2, 8, 4, 3, 15, 0, 6, 10, 1, 13, 8, 9, 4, 5, 11, 12, 7, 2, 14],
+  [2, 12, 4, 1, 7, 10, 11, 6, 8, 5, 3, 15, 13, 0, 14, 9, 14, 11, 2, 12, 4, 7, 13, 1, 5, 0, 15, 10, 3, 9, 8, 6, 4, 2, 1, 11, 10, 13, 7, 8, 15, 9, 12, 5, 6, 3, 0, 14, 11, 8, 12, 7, 1, 14, 2, 13, 6, 15, 0, 9, 10, 4, 5, 3],
+  [12, 1, 10, 15, 9, 2, 6, 8, 0, 13, 3, 4, 14, 7, 5, 11, 10, 15, 4, 2, 7, 12, 9, 5, 6, 1, 13, 14, 0, 11, 3, 8, 9, 14, 15, 5, 2, 8, 12, 3, 7, 0, 4, 10, 1, 13, 11, 6, 4, 3, 2, 12, 9, 5, 15, 10, 11, 14, 1, 7, 6, 0, 8, 13],
+  [4, 11, 2, 14, 15, 0, 8, 13, 3, 12, 9, 7, 5, 10, 6, 1, 13, 0, 11, 7, 4, 9, 1, 10, 14, 3, 5, 12, 2, 15, 8, 6, 1, 4, 11, 13, 12, 3, 7, 14, 10, 15, 6, 8, 0, 5, 9, 2, 6, 11, 13, 8, 1, 4, 10, 7, 9, 5, 0, 15, 14, 2, 3, 12],
+  [13, 2, 8, 4, 6, 15, 11, 1, 10, 9, 3, 14, 5, 0, 12, 7, 1, 15, 13, 8, 10, 3, 7, 4, 12, 5, 6, 11, 0, 14, 9, 2, 7, 11, 4, 1, 9, 12, 14, 2, 0, 6, 10, 13, 15, 3, 5, 8, 2, 1, 14, 7, 4, 10, 8, 13, 15, 12, 9, 0, 3, 5, 6, 11]
+];
+const permute = (bits2, table) => {
+  const out = new Uint8Array(table.length);
+  for (let i = 0; i < table.length; i++) out[i] = bits2[table[i] - 1];
+  return out;
+};
+function toBits(src, off, n) {
+  const out = new Uint8Array(n * 8);
+  for (let i = 0; i < n; i++) for (let b = 0; b < 8; b++) out[i * 8 + b] = src[off + i] >> 7 - b & 1;
+  return out;
+}
+const DES_SP = lazy(() => DES_S.map((box, j) => Uint32Array.from({ length: 64 }, (_, v) => {
+  const pre = box[(v >> 4 & 2 | v & 1) * 16 + (v >> 1 & 15)] << 28 - 4 * j >>> 0;
+  let out = 0;
+  for (let i = 0; i < 32; i++) if (pre >>> 32 - DES_P[i] & 1) out |= 1 << 31 - i;
+  return out >>> 0;
+})));
+function des(key) {
+  const SP = DES_SP();
+  const cd = permute(toBits(key, 0, 8), DES_PC1);
+  let c = cd.slice(0, 28), d = cd.slice(28);
+  const sub = [];
+  for (const sh of DES_SHIFTS) {
+    c = Uint8Array.from([...c.slice(sh), ...c.slice(0, sh)]);
+    d = Uint8Array.from([...d.slice(sh), ...d.slice(0, sh)]);
+    const k = permute(Uint8Array.from([...c, ...d]), DES_PC2);
+    sub.push(Uint8Array.from({ length: 8 }, (_, j) => {
+      let v = 0;
+      for (let n = 0; n < 6; n++) v = v << 1 | k[j * 6 + n];
+      return v;
+    }));
+  }
+  const word = (bits2, from) => {
+    let v = 0;
+    for (let i = 0; i < 32; i++) v = v << 1 | bits2[from + i];
+    return v >>> 0;
+  };
+  const crypt = (src, so, dst, o, dec) => {
+    const bits2 = permute(toBits(src, so, 8), DES_IP);
+    let l = word(bits2, 0), r = word(bits2, 32);
+    for (let i = 0; i < 16; i++) {
+      const k = sub[dec ? 15 - i : i];
+      let f = 0;
+      for (let j = 0; j < 8; j++) f |= SP[j][rotl(r, (4 * j + 5) % 32) & 63 ^ k[j]];
+      const nr = (l ^ f) >>> 0;
+      l = r;
+      r = nr;
+    }
+    const pre = new Uint8Array(64);
+    for (let i = 0; i < 32; i++) {
+      pre[i] = r >>> 31 - i & 1;
+      pre[32 + i] = l >>> 31 - i & 1;
+    }
+    const out = permute(pre, DES_FP);
+    for (let i = 0; i < 8; i++) {
+      let v = 0;
+      for (let b = 0; b < 8; b++) v = v << 1 | out[i * 8 + b];
+      dst[o + i] = v;
+    }
+  };
+  return { blockSize: 8, encryptBlock: (s, so, t, o) => crypt(s, so, t, o, false), decryptBlock: (s, so, t, o) => crypt(s, so, t, o, true) };
+}
+function tripleDes(key) {
+  const k1 = des(key.subarray(0, 8)), k2 = des(key.subarray(8, 16)), k3 = des(key.length >= 24 ? key.subarray(16, 24) : key.subarray(0, 8));
+  const a = new Uint8Array(8), b = new Uint8Array(8);
+  return {
+    blockSize: 8,
+    encryptBlock(src, so, dst, d) {
+      k1.encryptBlock(src, so, a, 0);
+      k2.decryptBlock(a, 0, b, 0);
+      k3.encryptBlock(b, 0, dst, d);
+    },
+    decryptBlock(src, so, dst, d) {
+      k3.decryptBlock(src, so, a, 0);
+      k2.encryptBlock(a, 0, b, 0);
+      k1.decryptBlock(b, 0, dst, d);
+    }
+  };
+}
+const SM4_SBOX = hexBytes(
+  "d690e9fecce13db716b614c228fb2c052b679a762abe04c3aa441326498606999c4250f491ef987a33540b43edcfac62e4b31ca9c908e89580df94fa758f3fa64707a7fcf37317ba83593c19e6854fa8686b81b27164da8bf8eb0f4b70569d351e240e5e6358d1a225227c3b01217887d40046579fd327524c3602e7a0c4c89eeabf8ad240c738b5a3f7f2cef96115a1e0ae5da49b341a55ad933230f58cb1e31df6e22e8266ca60c02923ab0d534e6fd5db3745defd8e2f03ff6a726d6c5b518d1baf92bbddbc7f11d95c411f105ad80ac13188a5cd7bbd2d74d012b8e5b4b08969974a0c96777e65b9f109c56ec68418f07dec3adc4d2079ee5f3ed7cb3948"
+);
+const SM4_FK = [2746333894, 1453994832, 1736282519, 2993693404];
+const SM4_CK = Array.from({ length: 32 }, (_, i) => [0, 1, 2, 3].reduce((w, j) => (w << 8 | (4 * i + j) * 7 & 255) >>> 0, 0));
+function sm4(key) {
+  const tau = (x) => (SM4_SBOX[x >>> 24] << 24 | SM4_SBOX[x >>> 16 & 255] << 16 | SM4_SBOX[x >>> 8 & 255] << 8 | SM4_SBOX[x & 255]) >>> 0;
+  const dv = new DataView(key.buffer, key.byteOffset, 16);
+  const k = [0, 1, 2, 3].map((i) => (dv.getUint32(i * 4, false) ^ SM4_FK[i]) >>> 0);
+  const rk = new Array(32);
+  for (let i = 0; i < 32; i++) {
+    const b = tau((k[i + 1] ^ k[i + 2] ^ k[i + 3] ^ SM4_CK[i]) >>> 0);
+    k[i + 4] = rk[i] = (k[i] ^ b ^ rotl(b, 13) ^ rotl(b, 23)) >>> 0;
+  }
+  const crypt = (src, so, dst, o, dec) => {
+    const sv = new DataView(src.buffer, src.byteOffset + so, 16);
+    const x = [0, 1, 2, 3].map((i) => sv.getUint32(i * 4, false));
+    for (let i = 0; i < 32; i++) {
+      const b = tau((x[i + 1] ^ x[i + 2] ^ x[i + 3] ^ rk[dec ? 31 - i : i]) >>> 0);
+      x[i + 4] = (x[i] ^ b ^ rotl(b, 2) ^ rotl(b, 10) ^ rotl(b, 18) ^ rotl(b, 24)) >>> 0;
+    }
+    const ov = new DataView(dst.buffer, dst.byteOffset + o, 16);
+    for (let i = 0; i < 4; i++) ov.setUint32(i * 4, x[35 - i], false);
+  };
+  return { blockSize: 16, encryptBlock: (s, so, t, o) => crypt(s, so, t, o, false), decryptBlock: (s, so, t, o) => crypt(s, so, t, o, true) };
+}
+const KEY_SIZES = { AES: [16, 24, 32], DES: [8], "3DES": [16, 24], SM4: [16] };
+function blockCipher(algo, key) {
+  if (!KEY_SIZES[algo].includes(key.length)) return null;
+  return algo === "AES" ? aes(key) : algo === "DES" ? des(key) : algo === "3DES" ? tripleDes(key) : sm4(key);
+}
+function decryptMode(c, mode, data, iv, only = data.length) {
+  const bs = c.blockSize;
+  if (mode !== "ECB" && (!iv || iv.length !== bs)) return null;
+  const n = Math.min(data.length, Math.ceil(only / bs) * bs);
+  if ((mode === "ECB" || mode === "CBC") && (data.length % bs !== 0 || data.length === 0)) return null;
+  const out = new Uint8Array(n);
+  const tmp = new Uint8Array(bs);
+  if (mode === "ECB") {
+    for (let o = 0; o < n; o += bs) c.decryptBlock(data, o, out, o);
+    return out;
+  }
+  if (mode === "CBC") {
+    for (let o = 0; o < n; o += bs) {
+      c.decryptBlock(data, o, out, o);
+      for (let i = 0; i < bs; i++) out[o + i] ^= o === 0 ? iv[i] : data[o - bs + i];
+    }
+    return out;
+  }
+  const feed = Uint8Array.from(iv);
+  for (let o = 0; o < n; o += bs) {
+    c.encryptBlock(feed, 0, tmp, 0);
+    for (let i = 0; i < bs && o + i < n; i++) out[o + i] = data[o + i] ^ tmp[i];
+    if (mode === "CFB") {
+      for (let i = 0; i < bs; i++) feed[i] = data[o + i] ?? 0;
+    } else if (mode === "OFB") feed.set(tmp);
+    else {
+      for (let i = bs - 1; i >= 0; i--) {
+        feed[i] = feed[i] + 1 & 255;
+        if (feed[i] !== 0) break;
+      }
+    }
+  }
+  return out;
+}
+function unpad(b, blockSize, padding) {
+  if (padding === "None") return b;
+  if (padding === "Zero") {
+    let n2 = b.length;
+    while (n2 > 0 && b[n2 - 1] === 0) n2--;
+    return b.length - n2 < blockSize ? b.subarray(0, n2) : null;
+  }
+  if (b.length === 0) return null;
+  const n = b[b.length - 1];
+  if (n < 1 || n > blockSize || n > b.length) return null;
+  if (padding === "PKCS7") {
+    for (let i = b.length - n; i < b.length; i++) if (b[i] !== n) return null;
+  }
+  if (padding === "ANSI X.923") {
+    for (let i = b.length - n; i < b.length - 1; i++) if (b[i] !== 0) return null;
+  }
+  return b.subarray(0, b.length - n);
+}
+function rc4(key, data) {
+  const s = Uint8Array.from({ length: 256 }, (_, i) => i);
+  for (let i = 0, j = 0; i < 256; i++) {
+    j = j + s[i] + key[i % key.length] & 255;
+    const x = s[i];
+    s[i] = s[j];
+    s[j] = x;
+  }
+  const out = new Uint8Array(data.length);
+  for (let n = 0, i = 0, j = 0; n < data.length; n++) {
+    i = i + 1 & 255;
+    j = j + s[i] & 255;
+    const x = s[i];
+    s[i] = s[j];
+    s[j] = x;
+    out[n] = data[n] ^ s[s[i] + s[j] & 255];
+  }
+  return out;
+}
+function evpBytesToKey(pass, salt, keyLen, ivLen) {
+  let all = new Uint8Array(0), prev = new Uint8Array(0);
+  while (all.length < keyLen + ivLen) {
+    prev = md5(concatBytes(prev, pass, salt));
+    all = concatBytes(all, prev);
+  }
+  return { key: all.subarray(0, keyLen), iv: all.subarray(keyLen, keyLen + ivLen) };
+}
+function aesGcmDecrypt(key, iv, data, aad = new Uint8Array(0)) {
+  const c = blockCipher("AES", key);
+  if (!c || data.length < 16 || iv.length === 0) return null;
+  const h = new Uint8Array(16);
+  c.encryptBlock(new Uint8Array(16), 0, h, 0);
+  const mulH = (x) => {
+    const z = new Uint8Array(16), v = Uint8Array.from(h);
+    for (let i = 0; i < 128; i++) {
+      if (x[i >> 3] >> 7 - (i & 7) & 1) for (let k = 0; k < 16; k++) z[k] ^= v[k];
+      const lsb = v[15] & 1;
+      for (let k = 15; k > 0; k--) v[k] = v[k] >> 1 | (v[k - 1] & 1) << 7;
+      v[0] >>= 1;
+      if (lsb) v[0] ^= 225;
+    }
+    return z;
+  };
+  const ghash = (...parts) => {
+    let y = new Uint8Array(16);
+    for (const p of parts) for (let o = 0; o < p.length; o += 16) {
+      for (let i = 0; i < 16 && o + i < p.length; i++) y[i] ^= p[o + i];
+      y = mulH(y);
+    }
+    return y;
+  };
+  const lens = (a, b) => {
+    const o = new Uint8Array(16);
+    const dv = new DataView(o.buffer);
+    dv.setUint32(4, a * 8, false);
+    dv.setUint32(12, b * 8, false);
+    return o;
+  };
+  const ct = data.subarray(0, data.length - 16), tag = data.subarray(data.length - 16);
+  let j0;
+  if (iv.length === 12) {
+    j0 = new Uint8Array(16);
+    j0.set(iv);
+    j0[15] = 1;
+  } else j0 = ghash(iv, lens(0, iv.length));
+  const want = ghash(aad, ct, lens(aad.length, ct.length));
+  const e0 = new Uint8Array(16);
+  c.encryptBlock(j0, 0, e0, 0);
+  for (let i = 0; i < 16; i++) if ((want[i] ^ e0[i]) !== tag[i]) return null;
+  const ctr = Uint8Array.from(j0);
+  for (let i = 15; i >= 12; i--) {
+    ctr[i] = ctr[i] + 1 & 255;
+    if (ctr[i] !== 0) break;
+  }
+  return decryptMode(c, "CTR", ct, ctr);
+}
+const LEN_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+const LEN_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+const DIST_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+const DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+function huffman(lengths, n) {
+  const count = new Uint16Array(16), symbol = new Uint16Array(n);
+  for (let i = 0; i < n; i++) count[lengths[i]]++;
+  let left = 1;
+  for (let len = 1; len < 16; len++) {
+    left = (left << 1) - count[len];
+    if (left < 0) return null;
+  }
+  const offs = new Uint16Array(16);
+  for (let len = 1; len < 15; len++) offs[len + 1] = offs[len] + count[len];
+  for (let i = 0; i < n; i++) if (lengths[i] !== 0) symbol[offs[lengths[i]]++] = i;
+  return { count, symbol };
+}
+const FIXED = lazy(() => {
+  const l = new Uint8Array(288);
+  l.fill(8, 0, 144);
+  l.fill(9, 144, 256);
+  l.fill(7, 256, 280);
+  l.fill(8, 280, 288);
+  return [huffman(l, 288), huffman(new Uint8Array(30).fill(5), 30)];
+});
+function inflateRaw(src, start = 0, max = 32 << 20) {
+  let pos2 = start, bitbuf = 0, bitcnt = 0, n = 0;
+  let out = new Uint8Array(Math.max(1024, Math.min(max, src.length * 4)));
+  const bits2 = (need) => {
+    let val = bitbuf;
+    while (bitcnt < need) {
+      if (pos2 >= src.length) return -1;
+      val |= src[pos2++] << bitcnt;
+      bitcnt += 8;
+    }
+    bitbuf = val >>> need;
+    bitcnt -= need;
+    return val & (1 << need) - 1;
+  };
+  const decode = (h) => {
+    let code = 0, first = 0, index = 0;
+    for (let len = 1; len <= 15; len++) {
+      const b = bits2(1);
+      if (b < 0) return -1;
+      code |= b;
+      const count = h.count[len];
+      if (code - count < first) return h.symbol[index + (code - first)];
+      index += count;
+      first = first + count << 1;
+      code <<= 1;
+    }
+    return -1;
+  };
+  const put = (b) => {
+    if (n >= out.length) {
+      if (out.length >= max) return false;
+      const o = new Uint8Array(Math.min(max, out.length * 2));
+      o.set(out);
+      out = o;
+    }
+    out[n++] = b;
+    return true;
+  };
+  const codes = (lc, dc) => {
+    for (; ; ) {
+      const sym = decode(lc);
+      if (sym < 0) return false;
+      if (sym < 256) {
+        if (!put(sym)) return false;
+        continue;
+      }
+      if (sym === 256) return true;
+      if (sym - 257 >= 29) return false;
+      const eb = bits2(LEN_EXTRA[sym - 257]);
+      const ds = eb < 0 ? -1 : decode(dc);
+      if (ds < 0 || ds >= 30) return false;
+      const db = bits2(DIST_EXTRA[ds]);
+      if (db < 0) return false;
+      const dist = DIST_BASE[ds] + db;
+      if (dist > n) return false;
+      for (let len = LEN_BASE[sym - 257] + eb; len > 0; len--) if (!put(out[n - dist])) return false;
+    }
+  };
+  for (; ; ) {
+    const last = bits2(1), type = bits2(2);
+    if (last < 0 || type < 0) return null;
+    if (type === 0) {
+      bitbuf = 0;
+      bitcnt = 0;
+      if (pos2 + 4 > src.length) return null;
+      const len = src[pos2] | src[pos2 + 1] << 8, nlen = src[pos2 + 2] | src[pos2 + 3] << 8;
+      pos2 += 4;
+      if ((len ^ 65535) !== nlen || pos2 + len > src.length) return null;
+      for (let i = 0; i < len; i++) if (!put(src[pos2++])) return null;
+    } else if (type === 1) {
+      const [l, d] = FIXED();
+      if (!codes(l, d)) return null;
+    } else if (type === 2) {
+      const nl = bits2(5), nd = bits2(5), nc = bits2(4);
+      if (nl < 0 || nd < 0 || nc < 0 || nl + 257 > 286 || nd + 1 > 30) return null;
+      const NL = nl + 257, ND = nd + 1;
+      const cl = new Uint8Array(19);
+      for (let i = 0; i < nc + 4; i++) {
+        const b = bits2(3);
+        if (b < 0) return null;
+        cl[CL_ORDER[i]] = b;
+      }
+      const clh = huffman(cl, 19);
+      if (!clh) return null;
+      const lengths = new Uint8Array(NL + ND);
+      for (let i = 0; i < NL + ND; ) {
+        const sym = decode(clh);
+        if (sym < 0) return null;
+        if (sym < 16) {
+          lengths[i++] = sym;
+          continue;
+        }
+        if (sym === 16 && i === 0) return null;
+        const prev = sym === 16 ? lengths[i - 1] : 0;
+        const b = bits2(sym === 16 ? 2 : sym === 17 ? 3 : 7);
+        if (b < 0) return null;
+        let rep = (sym === 18 ? 11 : 3) + b;
+        if (i + rep > NL + ND) return null;
+        while (rep-- > 0) lengths[i++] = prev;
+      }
+      if (lengths[256] === 0) return null;
+      const lc = huffman(lengths.subarray(0, NL), NL), dc = huffman(lengths.subarray(NL), ND);
+      if (!lc || !dc || !codes(lc, dc)) return null;
+    } else return null;
+    if (last) break;
+  }
+  return { out: out.subarray(0, n), end: pos2 };
+}
+const le32 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
+function gunzip(b) {
+  if (b.length < 18 || b[0] !== 31 || b[1] !== 139 || b[2] !== 8) return null;
+  const flg = b[3];
+  let p = 10;
+  if (flg & 4) {
+    if (p + 2 > b.length) return null;
+    p += 2 + (b[p] | b[p + 1] << 8);
+  }
+  for (const bit of [8, 16]) if (flg & bit) {
+    while (p < b.length && b[p] !== 0) p++;
+    p++;
+  }
+  if (flg & 2) p += 2;
+  if (p >= b.length) return null;
+  const r = inflateRaw(b, p);
+  if (!r || r.end + 8 > b.length) return null;
+  const crc = crc32(r.out);
+  const want = le32(b, r.end);
+  if ((crc[0] << 24 | crc[1] << 16 | crc[2] << 8 | crc[3]) >>> 0 !== want || le32(b, r.end + 4) !== r.out.length >>> 0) return null;
+  return { out: r.out, end: r.end + 8 };
+}
+function zlibInflate(b) {
+  if (b.length < 6 || (b[0] & 15) !== 8 || (b[0] << 8 | b[1]) % 31 !== 0 || (b[1] & 32) !== 0) return null;
+  const r = inflateRaw(b, 2);
+  if (!r || r.end + 4 > b.length) return null;
+  let s1 = 1, s2 = 0;
+  for (let i = 0; i < r.out.length; i++) {
+    s1 = (s1 + r.out[i]) % 65521;
+    s2 = (s2 + s1) % 65521;
+  }
+  const want = (b[r.end] << 24 | b[r.end + 1] << 16 | b[r.end + 2] << 8 | b[r.end + 3]) >>> 0;
+  return (s2 << 16 | s1) >>> 0 === want ? { out: r.out, end: r.end + 4 } : null;
+}
+const KEY_LENS = /* @__PURE__ */ new Set([8, 12, 16, 24, 32]);
+function keyMaterial(sources) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Map();
+  const add = (bytes, how, source) => {
+    if (!KEY_LENS.has(bytes.length)) return;
+    const k = hexOf(bytes);
+    const had = seen.get(k);
+    if (had) {
+      if (source.near && !had.source.near) {
+        had.source = source;
+        had.how = how;
+      }
+      return;
+    }
+    const m = { bytes, how, source };
+    seen.set(k, m);
+    out.push(m);
+  };
+  for (const s of sources) {
+    if (s.bytes) add(Uint8Array.from(s.bytes), "字节", s);
+    if (typeof s.text !== "string" || s.text.length < 8 || s.text.length > 64) continue;
+    add(utf8Bytes(s.text), "UTF-8 文本", s);
+    const h = hexBytes(s.text);
+    if (h) add(h, "十六进制", s);
+    const b = s.text.length >= 11 && /[A-Za-z]/.test(s.text) ? base64Bytes(s.text) : null;
+    if (b) add(b, "Base64", s);
+  }
+  let derived = 0;
+  for (const s of sources) {
+    if (!s.near || typeof s.text !== "string" || s.text.length < 1 || s.text.length > 128 || s.derived || ++derived > 240) continue;
+    const as = (text2, what) => add(utf8Bytes(text2), "UTF-8 文本", { ...s, from: what, text: text2, derived: true });
+    const raw = utf8Bytes(s.text);
+    for (const n of [8, 16, 24, 32]) if (raw.length > n && s.text.length > n) as(s.text.slice(0, n), s.from + " 的前 " + n + " 个字符");
+    const m = hexOf(md5(raw));
+    as(m, "MD5(" + s.from + ") 的十六进制");
+    as(m.toUpperCase(), "MD5(" + s.from + ") 的十六进制（大写）");
+    as(m.slice(0, 16), "MD5(" + s.from + ") 十六进制的前 16 个字符");
+    as(m.slice(8, 24), "MD5(" + s.from + ") 十六进制的中间 16 个字符");
+    as(m.slice(0, 16).toUpperCase(), "MD5(" + s.from + ") 十六进制（大写）的前 16 个字符");
+    add(hexBytes(m), "字节", { ...s, from: "MD5(" + s.from + ") 的 16 个字节", derived: true });
+    const h = sha256(raw);
+    add(h, "字节", { ...s, from: "SHA-256(" + s.from + ") 的 32 个字节", derived: true });
+    as(hexOf(h).slice(0, 32), "SHA-256(" + s.from + ") 十六进制的前 32 个字符");
+    as(hexOf(h).slice(0, 16), "SHA-256(" + s.from + ") 十六进制的前 16 个字符");
+  }
+  return out.sort((a, b) => Number(!!b.source.near) - Number(!!a.source.near));
+}
+function readableText(b) {
+  const t = utf8Text(b);
+  if (t === null || t.length < 2) return null;
+  const s = t.trim();
+  if (s[0] === "{" || s[0] === "[") {
+    try {
+      JSON.parse(s);
+      return t;
+    } catch {
+    }
+  }
+  let ok = 0;
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i);
+    if (c >= 32 && c !== 127 && c !== 65533 || c === 9 || c === 10 || c === 13) ok++;
+  }
+  return t.length >= 4 && ok / t.length >= 0.98 ? t : null;
+}
+function textStart(b) {
+  let i = 0;
+  while (i < b.length) {
+    const c = b[i];
+    if (c < 128) {
+      if (c < 32 ? c !== 9 && c !== 10 && c !== 13 : c === 127) return false;
+      i++;
+      continue;
+    }
+    const n = c >= 240 && c <= 244 ? 3 : c >= 224 ? 2 : c >= 194 ? 1 : -1;
+    if (n < 0 || c > 244) return false;
+    for (let k = 1; k <= n; k++) {
+      if (i + k >= b.length) return true;
+      if ((b[i + k] & 192) !== 128) return false;
+    }
+    i += n + 1;
+  }
+  return b.length > 0;
+}
+function headLooksPlain(b, bs, last) {
+  if (compression(concatBytes(b, new Uint8Array(4)))) return true;
+  if (!last) return textStart(b);
+  const n = b[b.length - 1];
+  if (n >= 1 && n <= bs && n <= b.length) {
+    const body = b.subarray(0, b.length - n);
+    if (body.length === 0 || textStart(body)) return true;
+  }
+  let z = b.length;
+  while (z > 0 && b[z - 1] === 0) z--;
+  return z > 0 && textStart(b.subarray(0, z));
+}
+const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+function isJson(text2) {
+  const s = text2.trim();
+  if (s[0] !== "{" && s[0] !== "[") return false;
+  try {
+    JSON.parse(s);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function compression(b) {
+  if (b.length >= 10 && b[0] === 31 && b[1] === 139 && b[2] === 8) return "gzip";
+  if (b.length >= 6 && b[0] === 120 && (b[0] << 8 | b[1]) % 31 === 0 && [1, 94, 156, 218].includes(b[1])) return "zlib";
+  return null;
+}
+const ALGOS = ["AES", "SM4", "3DES", "DES"];
+const PADDINGS = ["PKCS7", "ANSI X.923", "ISO 10126", "Zero", "None"];
+function inflated(u) {
+  const kind = compression(u);
+  if (!kind) return null;
+  const r = kind === "gzip" ? gunzip(u) : zlibInflate(u);
+  return r && r.end === u.length ? { kind, out: r.out } : null;
+}
+function finish(out, bs, paddings = PADDINGS) {
+  for (const padding of paddings) {
+    if (padding === "Zero" && out[out.length - 1] !== 0) continue;
+    const u = unpad(out, bs, padding);
+    if (!u || u.length === 0) continue;
+    if (compression(u)) {
+      const z = inflated(u);
+      if (z) return { plain: u, text: utf8Text(z.out), padding, compressed: z.kind, inflated: z.out };
+      continue;
+    }
+    const text2 = readableText(u);
+    if (text2 !== null) return { plain: u, text: text2, padding };
+  }
+  return null;
+}
+const TEXT_BITS = 1.3;
+function evidenceBits(f, total, bs) {
+  const pad = f.padding === "None" ? 0 : f.padding === "ISO 10126" ? Math.log2(256 / bs) : 8 * (total - f.plain.length);
+  if (f.compressed) return pad + 48;
+  if (f.text === null) return pad;
+  return pad + f.plain.length * TEXT_BITS + (f.text.trim().length >= 4 && isJson(f.text) ? 16 : 0);
+}
+const plainOf = (f) => ({ plain: f.plain, text: f.text, ...f.compressed ? { compressed: f.compressed, inflated: f.inflated } : {} });
+function searchCipher(value, sources, opts = {}) {
+  const t0 = Date.now();
+  const maxMs = opts.maxMs ?? 4e3;
+  const mats = keyMaterial(sources);
+  const passes = [];
+  {
+    const seen = /* @__PURE__ */ new Set();
+    for (const s of [...sources].sort((a, b) => Number(!!b.near) - Number(!!a.near))) if (typeof s.text === "string" && s.text.length >= 1 && s.text.length <= 256 && !seen.has(s.text)) {
+      seen.add(s.text);
+      passes.push(s);
+    }
+  }
+  const inputs = [];
+  const v = value.trim();
+  const hx = hexBytes(v);
+  if (hx && hx.length >= 8) inputs.push({ bytes: hx, input: "十六进制" });
+  const b64 = base64Bytes(v);
+  if (b64 && b64.length >= 8 && !(hx && /^[0-9a-f]+$|^[0-9A-F]+$/.test(v))) inputs.push({ bytes: b64, input: "Base64" });
+  const stats = { inputs: inputs.map((i) => i.input), keys: mats.length, passphrases: passes.length, tried: 0, ms: 0, timedOut: false };
+  const done = (hit) => {
+    stats.ms = Date.now() - t0;
+    return { hit, stats };
+  };
+  const cache2 = /* @__PURE__ */ new Map();
+  const cipherOf = (algo, m) => {
+    if (!KEY_SIZES[algo].includes(m.bytes.length)) return null;
+    const k = algo + hexOf(m.bytes);
+    let c = cache2.get(k);
+    if (!c) {
+      c = blockCipher(algo, m.bytes);
+      cache2.set(k, c);
+    }
+    return c;
+  };
+  const late = () => {
+    if (Date.now() - t0 > maxMs) {
+      stats.timedOut = true;
+      return true;
+    }
+    return false;
+  };
+  let partial = null;
+  const enough = (bits2) => bits2 >= 27 + Math.log2(Math.max(1, stats.tried));
+  const nearIvs = mats.filter((x) => x.source.near && !x.source.derived).slice(0, 64);
+  let n2 = 0;
+  for (const { bytes: B, input } of inputs) {
+    const base2 = { input, inputBytes: B.length };
+    if (B.length >= 24 && utf8Text(B.subarray(0, 8)) === "Salted__") {
+      const salt = B.subarray(8, 16), data = B.subarray(16);
+      for (const p of passes) {
+        for (const [algo, kl, il] of [["AES", 32, 16], ["3DES", 24, 8], ["DES", 8, 8]]) {
+          if (data.length % il !== 0 || data.length === 0) continue;
+          const d = evpBytesToKey(utf8Bytes(p.text), salt, kl, il);
+          const c = blockCipher(algo, d.key);
+          for (const mode of ["CBC", "ECB"]) {
+            stats.tried++;
+            const out = decryptMode(c, mode, data, mode === "CBC" ? d.iv : null);
+            const f = finish(out, il, ["PKCS7"]);
+            if (f && enough(evidenceBits(f, out.length, il))) return done({ ...base2, algo, keyBits: kl * 8, mode, padding: f.padding, key: { bytes: utf8Bytes(p.text), how: "UTF-8 文本", source: p }, derived: { key: d.key, iv: d.iv, salt }, iv: null, ...plainOf(f) });
+          }
+        }
+        if (late()) break;
+      }
+    }
+    for (const m of mats) {
+      if ((++n2 & 63) === 0 && late()) break;
+      for (const algo of ALGOS) {
+        const c = cipherOf(algo, m);
+        if (!c) continue;
+        const bs = c.blockSize;
+        if (B.length % bs !== 0 || B.length < bs) continue;
+        stats.tried++;
+        const d1 = new Uint8Array(bs);
+        c.decryptBlock(B, 0, d1, 0);
+        const hitBase = { ...base2, algo, keyBits: m.bytes.length * 8, key: m };
+        if (headLooksPlain(d1, bs, B.length === bs)) {
+          const f2 = finish(decryptMode(c, "ECB", B, null), bs);
+          if (f2 && enough(evidenceBits(f2, B.length, bs))) return done({ ...hitBase, mode: "ECB", padding: f2.padding, iv: null, ...plainOf(f2) });
+        }
+        const ivsOf = () => [
+          ...mats.filter((x) => x.bytes.length === bs).map((x) => ({ iv: x.bytes, m: x })),
+          { iv: new Uint8Array(bs), m: null, rule: "zero" },
+          ...m.bytes.length >= bs ? [{ iv: m.bytes.subarray(0, bs), m: null, rule: "key" }] : []
+        ];
+        const xor = (iv) => {
+          const o = new Uint8Array(bs);
+          for (let i = 0; i < bs; i++) o[i] = d1[i] ^ iv[i];
+          return o;
+        };
+        if (B.length === bs) {
+          const one = ivsOf();
+          for (const x of one) {
+            const f2 = finish(xor(x.iv), bs);
+            if (f2 && f2.padding === "PKCS7" && (f2.compressed || f2.text !== null && isJson(f2.text)) && enough(evidenceBits(f2, bs, bs) - Math.log2(one.length))) {
+              const rule = x.rule ?? (x.m && sameBytes(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
+              return done({ ...hitBase, mode: "CBC", padding: f2.padding, iv: rule ? null : x.m, ...rule ? { ivRule: rule } : {}, ...plainOf(f2) });
+            }
+          }
+          continue;
+        }
+        const p2 = new Uint8Array(bs);
+        c.decryptBlock(B, bs, p2, 0);
+        for (let i = 0; i < bs; i++) p2[i] ^= B[i];
+        if (!headLooksPlain(p2, bs, B.length === 2 * bs)) {
+          const zIvs = [
+            ...nearIvs.filter((y) => y.bytes.length === bs).map((y) => ({ iv: y.bytes, m: y })),
+            { iv: new Uint8Array(bs), m: null, rule: "zero" },
+            ...m.bytes.length >= bs ? [{ iv: m.bytes.subarray(0, bs), m: null, rule: "key" }] : []
+          ];
+          for (const x of zIvs) {
+            const p1 = xor(x.iv);
+            if (!compression(concatBytes(p1, new Uint8Array(4)))) continue;
+            const f2 = finish(concatBytes(p1, decryptMode(c, "CBC", B, new Uint8Array(bs)).subarray(bs)), bs);
+            if (!f2?.compressed || !enough(evidenceBits(f2, B.length, bs) - Math.log2(zIvs.length))) continue;
+            const rule = x.rule ?? (x.m && sameBytes(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
+            return done({ ...hitBase, mode: "CBC", padding: f2.padding, iv: rule ? null : x.m, ...rule ? { ivRule: rule } : {}, ...plainOf(f2) });
+          }
+          continue;
+        }
+        const rest = decryptMode(c, "CBC", B, new Uint8Array(bs)).subarray(bs);
+        const ivs = ivsOf();
+        const fits = [];
+        for (const x of ivs) {
+          const p1 = xor(x.iv);
+          if (!headLooksPlain(p1, bs, false)) continue;
+          const f2 = finish(concatBytes(p1, rest), bs);
+          if (!f2) continue;
+          const json = f2.text !== null && isJson(f2.text);
+          fits.push({ x, f: f2, json });
+          if (json || f2.compressed) break;
+        }
+        const picked = fits.find((y) => y.json || y.f.compressed) ?? (fits.length === 1 ? fits[0] : null);
+        const sure = picked && enough(evidenceBits(picked.f, B.length, bs) - Math.min(bs * TEXT_BITS, Math.log2(ivs.length))) ? picked : null;
+        if (sure) {
+          const { x, f: f2 } = sure;
+          const rule = x.rule ?? (x.m && sameBytes(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
+          return done({ ...hitBase, mode: "CBC", padding: f2.padding, iv: rule ? null : x.m, ...rule ? { ivRule: rule } : {}, ...sure.json || f2.compressed ? {} : { ivLikely: true }, ...plainOf(f2) });
+        }
+        const f = finish(rest, bs);
+        if (f && (f.text !== null || f.compressed) && enough(evidenceBits(f, rest.length, bs))) {
+          const whole = !!f.compressed || isJson(f.text);
+          const h = { ...hitBase, mode: "CBC", padding: f.padding, iv: null, ...plainOf(f), ...whole ? { ivRule: "prefix" } : { ivUnknown: true } };
+          if (whole) return done(h);
+          partial ??= h;
+        }
+      }
+    }
+    if (partial) continue;
+    for (const m of mats) {
+      const c = cipherOf("AES", m);
+      if (!c || B.length < 16 + 12 + 1) continue;
+      const tries = [
+        { iv: B.subarray(0, 12), data: B.subarray(12), m: null, rule: "prefix" },
+        ...m.source.near ? nearIvs.filter((x) => x.bytes.length === 12 || x.bytes.length === 16).map((x) => ({ iv: x.bytes, data: B, m: x })) : [],
+        ...m.source.near ? [{ iv: B.subarray(0, 16), data: B.subarray(16), m: null, rule: "prefix" }] : []
+      ];
+      for (const x of tries) {
+        stats.tried++;
+        if (x.iv.length === 12) {
+          const ctr = new Uint8Array(16);
+          ctr.set(x.iv);
+          ctr[15] = 2;
+          const head = decryptMode(c, "CTR", x.data.subarray(0, Math.min(32, x.data.length - 16)), ctr);
+          if (!headLooksPlain(head, 16, false)) continue;
+        }
+        const out = aesGcmDecrypt(m.bytes, x.iv, x.data);
+        if (!out) continue;
+        const z = inflated(out);
+        return done({ ...base2, algo: "AES", keyBits: m.bytes.length * 8, mode: "GCM", padding: null, key: m, iv: x.m, ...x.rule ? { ivRule: x.rule } : {}, plain: out, text: utf8Text(z ? z.out : out), ...z ? { compressed: z.kind, inflated: z.out } : {} });
+      }
+      if (late()) break;
+    }
+    const nearMats = mats.filter((x) => x.source.near);
+    outer: for (const m of nearMats) {
+      for (const algo of ALGOS) {
+        const c = cipherOf(algo, m);
+        if (!c) continue;
+        const bs = c.blockSize;
+        const ivs = [
+          ...nearIvs.filter((x) => x.bytes.length === bs).map((x) => ({ iv: x.bytes, data: B, m: x })),
+          { iv: new Uint8Array(bs), data: B, m: null, rule: "zero" },
+          ...m.bytes.length >= bs ? [{ iv: m.bytes.subarray(0, bs), data: B, m: null, rule: "key" }] : [],
+          ...B.length > bs ? [{ iv: B.subarray(0, bs), data: B.subarray(bs), m: null, rule: "prefix" }] : []
+        ];
+        for (const x of ivs) for (const mode of ["CTR", "CFB", "OFB"]) {
+          stats.tried++;
+          const head = decryptMode(c, mode, x.data, x.iv, Math.min(x.data.length, 2 * bs));
+          if (!headLooksPlain(head, bs, x.data.length <= 2 * bs)) continue;
+          const out = decryptMode(c, mode, x.data, x.iv);
+          const f = finish(out, bs, x.data.length % bs === 0 ? ["PKCS7", "None"] : ["None"]);
+          if (f && enough(evidenceBits(f, out.length, bs))) return done({ ...base2, algo, keyBits: m.bytes.length * 8, mode, padding: f.padding, key: m, iv: x.m, ...x.rule ? { ivRule: x.rule } : {}, ...plainOf(f) });
+        }
+        if (late()) break outer;
+      }
+    }
+    for (const p of passes) {
+      const key = utf8Bytes(p.text);
+      if (key.length < 4 || key.length > 256) continue;
+      stats.tried++;
+      if (!textStart(rc4(key, B.subarray(0, Math.min(B.length, 48))))) continue;
+      const text2 = readableText(rc4(key, B));
+      if (text2 !== null && B.length >= 16 && enough(B.length * TEXT_BITS + (text2.trim().length >= 4 && isJson(text2) ? 16 : 0))) return done({ ...base2, algo: "RC4", keyBits: key.length * 8, mode: null, padding: null, key: { bytes: key, how: "UTF-8 文本", source: p }, iv: null, plain: utf8Bytes(text2), text: text2 });
+      if (late()) break;
+    }
+  }
+  return done(partial);
+}
+function decodeOnly(value) {
+  const steps = [];
+  let v = value.trim();
+  for (let depth = 0; depth < 3; depth++) {
+    const hx = hexBytes(v);
+    const b = hx ?? base64Bytes(v);
+    if (!b || b.length < 12) return null;
+    steps.push(hx ? "十六进制解码" : "Base64 解码");
+    const z = inflated(b);
+    if (z) steps.push(z.kind + " 解压（校验和对得上）");
+    const text2 = readableText(z ? z.out : b);
+    if (text2 === null) return null;
+    const t = text2.trim();
+    if (t.length >= 16 && !/^[[{]/.test(t) && (hexBytes(t) || /^[A-Za-z0-9+/_-]+=*$/.test(t) && base64Bytes(t))) {
+      v = t;
+      continue;
+    }
+    return { steps, text: text2 };
+  }
+  return null;
+}
+const JWT_ALG = {
+  HS256: "HMAC-SHA-256",
+  HS384: "HMAC-SHA-384",
+  HS512: "HMAC-SHA-512",
+  RS256: "RSA（PKCS#1 v1.5）加 SHA-256",
+  RS384: "RSA（PKCS#1 v1.5）加 SHA-384",
+  RS512: "RSA（PKCS#1 v1.5）加 SHA-512",
+  PS256: "RSA-PSS 加 SHA-256",
+  PS384: "RSA-PSS 加 SHA-384",
+  PS512: "RSA-PSS 加 SHA-512",
+  ES256: "ECDSA（P-256）加 SHA-256",
+  ES384: "ECDSA（P-384）加 SHA-384",
+  ES512: "ECDSA（P-521）加 SHA-512",
+  EdDSA: "EdDSA",
+  none: "没有签名"
+};
+function jwtOf(v) {
+  const m = /^(?:Bearer\s+)?(eyJ[A-Za-z0-9_-]+)\.(eyJ[A-Za-z0-9_-]+)\.([A-Za-z0-9_-]*)$/i.exec(v);
+  if (!m) return null;
+  const part = (x) => {
+    const b = base64Bytes(x);
+    const t = b ? utf8Text(b) : null;
+    if (t === null) return null;
+    try {
+      const o = JSON.parse(t);
+      return o && typeof o === "object" ? t : null;
+    } catch {
+      return null;
+    }
+  };
+  const header = part(m[1]), payload = part(m[2]);
+  if (header === null || payload === null) return null;
+  const alg = String(JSON.parse(header).alg ?? "");
+  return { header, payload, alg, algName: JWT_ALG[alg] ?? null, signed: m[1] + "." + m[2], sig: (m[3] ? base64Bytes(m[3]) : null) ?? new Uint8Array(0) };
+}
+function valueShape(value) {
+  const v = value.trim();
+  const uu = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-([0-9a-fA-F])[0-9a-fA-F]{3}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.exec(v);
+  if (uu) return { bytes: null, enc: null, text: "36 个字符，UUID 的写法（32 个十六进制字符分成 5 段）" + (uu[1] === "4" ? "，版本位是 4：按 UUID 的规范，这一版是随机生成的" : /[1-8]/.test(uu[1]) ? "，版本位是 " + uu[1] : "") };
+  const jwt = jwtOf(v);
+  if (jwt) return { bytes: null, enc: null, text: v.length + " 个字符，" + (/^Bearer\s/i.test(v) ? "Bearer 后面是 " : "") + "JWT 的写法（三段 Base64 用 . 连着：头部、载荷、签名）", jwt };
+  const segs = v.split(/[-:.]/);
+  if (segs.length >= 3 && segs.every((x) => /^[0-9a-fA-F]{4,}$/.test(x)) && /[a-fA-F]/.test(v) && v.length - segs.length + 1 >= 24) {
+    return { bytes: null, enc: null, text: v.length + " 个字符，" + segs.length + " 段十六进制用「" + v[segs[0].length] + "」连着（各段 " + segs.map((x) => x.length).join("、") + " 个字符）" };
+  }
+  if (/^\d+$/.test(v)) return { bytes: null, enc: null, text: v.length + " 个字符，全是数字" };
+  const hx = v.length >= 8 ? hexBytes(v) : null;
+  if (hx) return { bytes: hx, enc: /[A-F]/.test(v) && !/[a-f]/.test(v) ? "HEX" : "hex", text: v.length + " 个字符，十六进制" + (/[A-F]/.test(v) && !/[a-f]/.test(v) ? "（大写）" : "") + "，" + hx.length + " 个字节" };
+  const b = v.length >= 12 ? base64Bytes(v) : null;
+  if (b) return { bytes: b, enc: /[-_]/.test(v) ? "base64url" : "base64", text: v.length + " 个字符，Base64" + (/[-_]/.test(v) ? "（URL 写法）" : "") + "，解码后 " + b.length + " 个字节" };
+  return { bytes: null, enc: null, text: v.length + " 个字符" };
+}
+const BY_SIZE = { 4: ["CRC32"], 16: ["MD5"], 20: ["SHA-1"], 28: ["SHA-224"], 32: ["SHA-256", "SM3"], 48: ["SHA-384"], 64: ["SHA-512"] };
+function digestsOfSize(bytes) {
+  return BY_SIZE[bytes] ?? [];
+}
+const kindOf = (n) => ({ name: n, fn: DIGESTS[n].fn, size: DIGESTS[n].size, block: DIGESTS[n].block });
+function hmacWith(k, key, msg) {
+  let kk = key.length > k.block ? k.fn(key) : key;
+  if (kk.length < k.block) {
+    const p = new Uint8Array(k.block);
+    p.set(kk);
+    kk = p;
+  }
+  const i = new Uint8Array(k.block + msg.length), o = new Uint8Array(k.block + k.size);
+  for (let x = 0; x < k.block; x++) {
+    i[x] = kk[x] ^ 54;
+    o[x] = kk[x] ^ 92;
+  }
+  i.set(msg, k.block);
+  o.set(k.fn(i), k.block);
+  return k.fn(o);
+}
+const hex8 = (n) => "0x" + (n >>> 0).toString(16).padStart(8, "0");
+function variantsFromFindings(findings) {
+  const out = [];
+  const groups = /* @__PURE__ */ new Map();
+  for (const f of findings) {
+    if (f.status !== "modified" || !f.modified.length || !["MD5", "SHA-1", "SHA-256", "SM3"].includes(f.algo)) continue;
+    const k = f.algo + "@" + (f.fn ? f.fn.start : -1);
+    groups.set(k, [...groups.get(k) ?? [], f]);
+  }
+  for (const [k, list] of groups) {
+    const algo = k.split("@")[0];
+    const swap = /* @__PURE__ */ new Map();
+    const changes = [];
+    for (const f of list) for (const m of f.modified) {
+      swap.set(m.expected >>> 0, m.found >>> 0);
+      changes.push(f.part + "里的 " + hex8(m.expected) + " 改成了 " + hex8(m.found));
+    }
+    const sw = (a) => a.map((v) => swap.get(v >>> 0) ?? v);
+    const fn = algo === "MD5" ? (m) => md5(m, { t: sw(MD5_T()), init: sw(MD5_INIT) }) : algo === "SHA-1" ? (m) => sha1(m, { init: sw(SHA1_INIT), k: sw(SHA1_K) }) : algo === "SHA-256" ? (m) => sha256(m, { init: sw(SHA256_INIT()), k: sw(SHA256_K()) }) : (m) => sm3(m, { iv: sw(SM3_IV), t: sw(SM3_T) });
+    const std = DIGESTS[algo];
+    out.push({ name: "改过的 " + algo, fn, size: std.size, block: std.block, changes });
+  }
+  return out;
+}
+const SEPS = ["", "&", "|", ":", ",", "_", "-", ".", "#", "/", "\n"];
+const SALT_SEPS = ["", "&", "|", ":", "_"];
+function recomputeDigest(value, atoms, extra = [], opts = {}) {
+  const t0 = Date.now();
+  const maxMs = opts.maxMs ?? 1500;
+  const shape = valueShape(value);
+  const res = { match: null, kinds: [], tried: 0, ms: 0, timedOut: false };
+  const done = (m2) => {
+    res.match = m2;
+    res.ms = Date.now() - t0;
+    return res;
+  };
+  if (!shape.bytes || !shape.enc) return done(null);
+  const want = shape.bytes, n = want.length;
+  const kinds = [...digestsOfSize(n).map(kindOf), ...extra.filter((k) => k.size === n)].map((k) => ({ k, sliced: false }));
+  if ((shape.enc === "hex" || shape.enc === "HEX") && n === 8) kinds.push({ k: kindOf("MD5"), sliced: true }, ...extra.filter((k) => k.size === 16).map((k) => ({ k, sliced: true })));
+  res.kinds = kinds.map((x) => x.k.name + (x.sliced ? "（取一段）" : ""));
+  if (!kinds.length) return done(null);
+  const output = shape.enc === "hex" ? "十六进制（小写）" : shape.enc === "HEX" ? "十六进制（大写）" : shape.enc === "base64url" ? "Base64（URL 写法）" : "Base64";
+  const wantHex = hexOf(want);
+  const same = (d) => {
+    for (let i = 0; i < n; i++) if (d[i] !== want[i]) return false;
+    return true;
+  };
+  const enc = /* @__PURE__ */ new Map();
+  const B = (a) => {
+    let b = enc.get(a);
+    if (!b) {
+      b = utf8Bytes(a.text);
+      enc.set(a, b);
+    }
+    return b;
+  };
+  const sepB = new Map(SEPS.map((s) => [s, utf8Bytes(s)]));
+  const join = (parts) => {
+    let len = 0;
+    const bs = parts.map((p) => {
+      const b = "sep" in p ? sepB.get(p.sep) ?? utf8Bytes(p.sep) : B(p);
+      len += b.length;
+      return b;
+    });
+    const o = new Uint8Array(len);
+    let at = 0;
+    for (const b of bs) {
+      o.set(b, at);
+      at += b.length;
+    }
+    return o;
+  };
+  let ticks = 0;
+  const late = () => {
+    if ((++ticks & 255) === 0 && Date.now() - t0 > maxMs) res.timedOut = true;
+    return res.timedOut;
+  };
+  const tryMsg = (parts, msg, hmacKey) => {
+    for (const { k, sliced } of kinds) {
+      res.tried++;
+      const d = hmacKey ? hmacWith(k, B(hmacKey), msg) : k.fn(msg);
+      if (!sliced) {
+        if (same(d)) return { kind: k, parts, output, ...hmacKey ? { hmacKey } : {} };
+        continue;
+      }
+      const at = hexOf(d).indexOf(wantHex);
+      if (at >= 0 && at % 2 === 0) return { kind: k, parts, output, slice: { from: at, to: at + wantHex.length }, ...hmacKey ? { hmacKey } : {} };
+    }
+    return null;
+  };
+  const tryParts = (parts) => tryMsg(parts, join(parts));
+  const inners = [kindOf("MD5"), kindOf("SHA-1"), kindOf("SHA-256")];
+  const tryDouble = (parts, tail) => {
+    const msg = join(parts);
+    for (const ik of inners) for (const upper of [false, true]) {
+      const h = hexOf(ik.fn(msg));
+      const text2 = utf8Bytes(upper ? h.toUpperCase() : h);
+      const m2 = tryMsg(parts, tail ? (() => {
+        const t = B(tail);
+        const o = new Uint8Array(text2.length + t.length);
+        o.set(text2);
+        o.set(t, text2.length);
+        return o;
+      })() : text2);
+      if (m2) return { ...m2, inner: { kind: ik, upper, ...tail ? { tail } : {} } };
+    }
+    return null;
+  };
+  const fields = atoms.filter((a) => a.kind !== "salt");
+  const salts = atoms.filter((a) => a.kind === "salt").slice(0, 240);
+  const small = fields.filter((a) => a.kind === "field" && a.text.length <= 256).slice(0, 12);
+  const wholes = fields.filter((a) => a.kind !== "field" && a.text.length <= 8192).slice(0, 6);
+  let m;
+  for (const a of fields) {
+    if (m = tryParts([a])) return done(m);
+  }
+  for (const a of fields) for (const s of salts) {
+    for (const sep of SALT_SEPS) {
+      if ((m = tryParts(sep ? [a, { sep }, s] : [a, s])) || (m = tryParts(sep ? [s, { sep }, a] : [s, a]))) return done(m);
+    }
+    if ((m = tryParts([s, a, s])) || (m = tryParts([a, { sep: "&key=" }, s])) || (m = tryParts([a, { sep: "&secret=" }, s])) || (m = tryParts([a, { sep: "key=" }, s]))) return done(m);
+    if (late()) return done(null);
+  }
+  for (const a of fields) for (const b of fields) {
+    if (a === b) continue;
+    for (const sep of SEPS) {
+      if (m = tryParts(sep ? [a, { sep }, b] : [a, b])) return done(m);
+    }
+    if (late()) return done(null);
+  }
+  const hmacParts = [...small, ...wholes];
+  for (const key of [...salts.slice(0, 80), ...small.filter((a) => a.text.length >= 6 && a.text.length <= 128)]) {
+    for (const a of fields) {
+      if (a !== key && (m = tryMsg([a], B(a), key))) return done(m);
+    }
+    for (const a of hmacParts) for (const b of hmacParts) {
+      if (a === b || a === key || b === key || a.kind !== "field" && b.kind !== "field") continue;
+      for (const sep of ["", "&", "\n"]) {
+        const parts = sep ? [a, { sep }, b] : [a, b];
+        if (m = tryMsg(parts, join(parts), key)) return done(m);
+      }
+    }
+    if (late()) return done(null);
+  }
+  for (const a of fields) {
+    if (m = tryDouble([a])) return done(m);
+    for (const s of salts.slice(0, 60)) {
+      if ((m = tryDouble([a], s)) || (m = tryDouble([a, s])) || (m = tryDouble([s, a]))) return done(m);
+    }
+    if (late()) return done(null);
+  }
+  const three = [...small, ...wholes, ...salts.slice(0, 24)];
+  const count = (k, ...xs) => xs.filter(k).length;
+  for (const a of three) for (const b of three) {
+    if (a === b) continue;
+    for (const c of three) {
+      if (c === a || c === b || count((x) => x.kind === "salt", a, b, c) > 1 || count((x) => x.kind === "canon" || x.kind === "whole", a, b, c) > 1) continue;
+      for (const sep of ["", "&", "|", ":", ",", "_"]) {
+        if (m = tryParts(sep ? [a, { sep }, b, { sep }, c] : [a, b, c])) return done(m);
+      }
+      if (late()) return done(null);
+    }
+  }
+  return done(null);
+}
+const quote = (s) => JSON.stringify(s.length > 80 ? s.slice(0, 80) + "…" : s);
+function formulaText(m) {
+  const input = m.parts.map((p) => "sep" in p ? quote(p.sep) : p.label).join(" + ");
+  const inner = m.inner ? m.inner.kind.name + "(" + input + ") 的十六进制（" + (m.inner.upper ? "大写" : "小写") + "）" + (m.inner.tail ? " + " + m.inner.tail.label : "") : input;
+  const call = m.hmacKey ? "HMAC-" + m.kind.name + "(密钥 = " + m.hmacKey.label + "，消息 = " + inner + ")" : m.kind.name + "(" + inner + ")";
+  return call + (m.slice ? " 的十六进制的第 " + (m.slice.from + 1) + "～" + m.slice.to + " 个字符" : "") + "，写成" + (/^[A-Za-z]/.test(m.output) ? " " : "") + m.output;
+}
+function formulaValues(m) {
+  const out = [];
+  for (const p of [...m.parts, ...m.inner?.tail ? [m.inner.tail] : [], ...m.hmacKey ? [m.hmacKey] : []]) if (!("sep" in p) && p.kind !== "salt") out.push(p.label + " = " + quote(p.text));
+  return out;
+}
+const DECRYPT_NAME = /(de(crypt|cipher|code)|unseal|unpack|解密)/i;
+const NOT_DECRYPT = /^(decodeURI|decodeURIComponent|decode_?uri|htmlDecode|decodeHtml|unescape)$/i;
+const CIPHERS = /^(AES|DES|TripleDES|SM4|RC4|Rabbit|RabbitLegacy|Blowfish)$/;
+function fnName$1(f) {
+  const n = f.node;
+  if (n.id && libExports$2.isIdentifier(n.id)) return { name: n.id.name, at: n.id.start };
+  const p = f.parentPath;
+  if (p?.isVariableDeclarator() && libExports$2.isIdentifier(p.node.id)) return { name: p.node.id.name, at: p.node.id.start };
+  if (p?.isAssignmentExpression()) {
+    const l = p.node.left;
+    if (libExports$2.isIdentifier(l)) return { name: l.name, at: l.start };
+    if (libExports$2.isMemberExpression(l) && !l.computed && libExports$2.isIdentifier(l.property)) return { name: l.property.name, at: l.property.start };
+    if (libExports$2.isMemberExpression(l) && libExports$2.isStringLiteral(l.property)) return { name: l.property.value, at: l.property.start };
+  }
+  const key = f.isObjectMethod() ? n.key : p?.isObjectProperty() ? p.node.key : null;
+  if (key && libExports$2.isIdentifier(key)) return { name: key.name, at: key.start ?? 0 };
+  if (key && libExports$2.isStringLiteral(key)) return { name: key.value, at: key.start ?? 0 };
+  return null;
+}
+function decryptCandidates(ast) {
+  const out = /* @__PURE__ */ new Map();
+  const add = (f, why) => {
+    const nm = fnName$1(f);
+    if (!nm || f.node.params.length === 0 || f.node.start == null || f.node.end == null || NOT_DECRYPT.test(nm.name)) return;
+    if (!out.has(f.node.start)) out.set(f.node.start, { label: nm.name, at: nm.at, start: f.node.start, end: f.node.end, why });
+  };
+  traverse$4(ast, {
+    Function(p) {
+      const nm = fnName$1(p);
+      if (nm && DECRYPT_NAME.test(nm.name)) add(p, "名字像解密函数");
+    },
+    CallExpression(p) {
+      const c = p.node.callee;
+      if (!libExports$2.isMemberExpression(c) || c.computed || !libExports$2.isIdentifier(c.property, { name: "decrypt" })) return;
+      const lib2 = libExports$2.isMemberExpression(c.object) && !c.object.computed && libExports$2.isIdentifier(c.object.property) && CIPHERS.test(c.object.property.name) ? c.object.property.name : null;
+      for (let f = p.getFunctionParent(); f; f = f.parentPath?.getFunctionParent() ?? null) {
+        if (fnName$1(f)) {
+          add(f, lib2 ? "里面调用了 " + lib2 + ".decrypt" : "里面调用了 .decrypt(…)");
+          break;
+        }
+      }
+    }
+  });
+  return [...out.values()].sort((a, b) => a.start - b.start);
+}
+function outsideRefsFor(ast, source, items) {
+  const fns = items.map(() => null);
+  const nested = items.map(() => []);
+  traverse$4(ast, {
+    Function(p) {
+      const n = p.node;
+      if (n.start == null || n.end == null) return;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (n.start < it.start || n.end > it.end) continue;
+        const cur = fns[i];
+        if (!cur || n.start < cur.node.start) fns[i] = p;
+        if (n.start > it.start && !nested[i].some((x) => n.start >= x.start && n.end <= x.end)) nested[i].push({ start: n.start, end: n.end });
+      }
+    }
+  });
+  return items.map((_, i) => ({ ref: fns[i] ? refOfFunction(fns[i], source) : null, nested: nested[i] }));
+}
+function refOfFunction(f, source) {
+  const n = f.node;
+  const text2 = (x) => source.slice(x.start, x.end);
+  const p = f.parentPath;
+  if (f.isFunctionDeclaration() && n.id) return n.id.name;
+  if (p?.isVariableDeclarator() && libExports$2.isIdentifier(p.node.id) && p.node.init === n) return p.node.id.name;
+  if (p?.isAssignmentExpression() && p.node.right === n) return libExports$2.isIdentifier(p.node.left) || libExports$2.isMemberExpression(p.node.left) ? text2(p.node.left) : null;
+  const prop = f.isObjectMethod() ? f : p?.isObjectProperty() && p.node.value === n ? p : null;
+  if (!prop) return null;
+  const pn = prop.node;
+  const key = !pn.computed && libExports$2.isIdentifier(pn.key) ? pn.key.name : libExports$2.isStringLiteral(pn.key) ? pn.key.value : null;
+  if (key === null) return null;
+  const obj = prop.parentPath;
+  const holder = obj?.parentPath;
+  let base2 = null;
+  if (holder?.isVariableDeclarator() && libExports$2.isIdentifier(holder.node.id) && holder.node.init === obj.node) base2 = holder.node.id.name;
+  else if (holder?.isAssignmentExpression() && holder.node.right === obj.node && (libExports$2.isIdentifier(holder.node.left) || libExports$2.isMemberExpression(holder.node.left))) base2 = text2(holder.node.left);
+  if (!base2) return null;
+  return libExports$2.isValidIdentifier(key) ? base2 + "." + key : base2 + "[" + JSON.stringify(key) + "]";
+}
+const EXPORT_BUILTINS = /* @__PURE__ */ new Set([
+  ...SANDBOX_SAFE_GLOBALS,
+  "Date",
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "Symbol",
+  "Promise",
+  "Proxy",
+  "Reflect",
+  "BigInt",
+  "Function",
+  "EvalError",
+  "ReferenceError",
+  "URIError",
+  "AggregateError",
+  "Int8Array",
+  "Uint8ClampedArray",
+  "Int16Array",
+  "Uint16Array",
+  "Int32Array",
+  "Uint32Array",
+  "Float32Array",
+  "Float64Array",
+  "BigInt64Array",
+  "BigUint64Array",
+  "DataView",
+  "TextEncoder",
+  "TextDecoder",
+  "URL",
+  "URLSearchParams",
+  "console",
+  "setTimeout",
+  "clearTimeout",
+  "setInterval",
+  "clearInterval",
+  "queueMicrotask",
+  "structuredClone"
+]);
+const inside = (n, outer) => typeof n.start === "number" && typeof n.end === "number" && typeof outer.start === "number" && typeof outer.end === "number" && n.start >= outer.start && n.end <= outer.end;
+function ownThis(fn) {
+  const out = [];
+  fn.traverse({
+    ThisExpression(p) {
+      out.push(p);
+    },
+    Function(p) {
+      if (!p.isArrowFunctionExpression()) p.skip();
+    }
+  });
+  return out;
+}
+function propKey(p) {
+  if (p.computed) return libExports$2.isStringLiteral(p.key) ? p.key.value : null;
+  if (libExports$2.isIdentifier(p.key)) return p.key.name;
+  if (libExports$2.isStringLiteral(p.key)) return p.key.value;
+  if (libExports$2.isNumericLiteral(p.key)) return String(p.key.value);
+  return null;
+}
+function staticMember(ref) {
+  const m = ref.parentPath;
+  if (!m || !m.isMemberExpression() || m.node.object !== ref.node) return null;
+  if (!m.node.computed && libExports$2.isIdentifier(m.node.property)) return m.node.property.name;
+  if (m.node.computed && libExports$2.isStringLiteral(m.node.property)) return m.node.property.value;
+  return null;
+}
+function findTarget(ast, at) {
+  const hits = [];
+  traverse$4(ast, {
+    Function(p) {
+      const n = p.node;
+      if (typeof n.start === "number" && typeof n.end === "number" && at >= n.start && at <= n.end) hits.push(p);
+    }
+  });
+  if (hits.length === 0) return { ok: false, message: "选中的位置不在任何函数里：在要导出的函数里面点右键" };
+  for (let i = hits.length - 1; i >= 0; i--) {
+    const fn = hits[i];
+    const parent = fn.parentPath;
+    if (fn.isFunctionDeclaration() && fn.node.id) return { fn, form: "declaration", name: fn.node.id.name };
+    if (parent?.isVariableDeclarator() && libExports$2.isIdentifier(parent.node.id) && parent.node.init === fn.node) return { fn, form: "variable", name: parent.node.id.name };
+    if (parent?.isAssignmentExpression() && parent.node.right === fn.node && libExports$2.isIdentifier(parent.node.left)) return { fn, form: "assignment", name: parent.node.left.name };
+    if (fn.isFunctionExpression() && fn.node.id && !parent?.isObjectProperty()) return { fn, form: "variable", name: fn.node.id.name };
+    const prop = fn.isObjectMethod() ? fn : parent?.isObjectProperty() && parent.node.value === fn.node ? parent : null;
+    if (prop) {
+      const key = propKey(prop.node);
+      if (key === null || !libExports$2.isValidIdentifier(key)) continue;
+      const obj = prop.parentPath;
+      const decl = obj?.parentPath;
+      const owner = obj?.isObjectExpression() && decl?.isVariableDeclarator() && libExports$2.isIdentifier(decl.node.id) && decl.node.init === obj.node ? decl : void 0;
+      return { fn, form: "method", name: key, owner, key };
+    }
+    if (parent?.isAssignmentExpression() && parent.node.right === fn.node && libExports$2.isMemberExpression(parent.node.left)) {
+      const key = !parent.node.left.computed && libExports$2.isIdentifier(parent.node.left.property) ? parent.node.left.property.name : libExports$2.isStringLiteral(parent.node.left.property) ? parent.node.left.property.value : null;
+      if (key && libExports$2.isValidIdentifier(key)) return { fn, form: "method", name: key, key };
+    }
+  }
+  return { ok: false, message: "选中位置所在的函数都没有名字（例如回调），导出后没法按名字调用：在有名字的函数（声明、赋给变量或对象成员的函数）里点右键" };
+}
+function isStrictAt(p, ast) {
+  if (ast.program.sourceType === "module") return true;
+  if ((ast.program.directives ?? []).some((d) => d.value.value === "use strict")) return true;
+  return !!p.findParent((q) => q.isFunction() && libExports$2.isBlockStatement(q.node.body) && (q.node.body.directives ?? []).some((d) => d.value.value === "use strict"));
+}
+const MAX_PIECES = 400;
+function planFunctionExport(code, at) {
+  let ast;
+  try {
+    ast = parseCode(code);
+  } catch (e) {
+    return { ok: false, message: "还原后的代码解析失败：" + String(e?.message ?? e) };
+  }
+  const found = findTarget(ast, at);
+  if ("ok" in found) return found;
+  const { fn, form } = found;
+  const usesThis2 = ownThis(fn).length > 0 && !fn.isArrowFunctionExpression();
+  const targetBinding = form === "method" ? void 0 : (fn.parentPath?.scope ?? fn.scope).getBinding(found.name);
+  const pieces = /* @__PURE__ */ new Map();
+  const externals = /* @__PURE__ */ new Map();
+  const queue = [];
+  const objectOf = /* @__PURE__ */ new Map();
+  const addExternal = (key, name, kind, declStart, ref) => {
+    let ex = externals.get(key);
+    if (!ex) {
+      ex = { name, kind, declStart, uses: [] };
+      externals.set(key, ex);
+    }
+    let path2 = name;
+    let q = ref;
+    for (let i = 0; i < 3; i++) {
+      const m = q.parentPath;
+      if (!m || !m.isMemberExpression() || m.node.object !== q.node) break;
+      const k = !m.node.computed && libExports$2.isIdentifier(m.node.property) ? m.node.property.name : libExports$2.isStringLiteral(m.node.property) ? m.node.property.value : null;
+      if (k === null) break;
+      path2 += "." + k;
+      q = m;
+    }
+    if (!ex.uses.includes(path2) && ex.uses.length < 8) ex.uses.push(path2);
+  };
+  const addObjectKey = (o, key) => {
+    const props = o.path.node.init.properties;
+    if (key === null) {
+      if (o.whole) return;
+      o.whole = true;
+      for (const p of o.path.get("init").get("properties")) queue.push(p);
+      return;
+    }
+    if (o.whole || o.keys.has(key)) return;
+    const idx = props.findIndex((p) => !libExports$2.isSpreadElement(p) && propKey(p) === key);
+    if (idx < 0) {
+      addObjectKey(o, null);
+      return;
+    }
+    o.keys.add(key);
+    queue.push(o.path.get("init").get("properties")[idx]);
+  };
+  const useBinding = (b, ref) => {
+    const bp = b.path;
+    if (pieces.has(bp.node)) {
+      const o = objectOf.get(b);
+      if (o) addObjectKey(o, staticMember(ref));
+      return;
+    }
+    if (b.kind === "hoisted" && bp.isFunctionDeclaration()) {
+      pieces.set(bp.node, { kind: "decl", binding: b, path: bp });
+      queue.push(bp);
+      return;
+    }
+    if (bp.isClassDeclaration() && b.constantViolations.length === 0) {
+      pieces.set(bp.node, { kind: "decl", binding: b, path: bp });
+      queue.push(bp);
+      return;
+    }
+    const decl = bp.isVariableDeclarator() ? bp : null;
+    const loopHead = decl && decl.parentPath?.parentPath && (decl.parentPath.parentPath.isForInStatement() || decl.parentPath.parentPath.isForOfStatement() || decl.parentPath.parentPath.isForStatement() && decl.parentPath.parentPath.node.init === decl.parentPath.node);
+    if (decl && libExports$2.isIdentifier(decl.node.id) && decl.node.init && b.constantViolations.length === 0 && !loopHead) {
+      if (libExports$2.isObjectExpression(decl.node.init)) {
+        const o = { kind: "object", binding: b, path: decl, keys: /* @__PURE__ */ new Set(), whole: false };
+        pieces.set(bp.node, o);
+        objectOf.set(b, o);
+        addObjectKey(o, staticMember(ref));
+        return;
+      }
+      pieces.set(bp.node, { kind: "var", binding: b, path: decl });
+      queue.push(decl.get("init"));
+      return;
+    }
+    addExternal(b, b.identifier.name, "closure", b.identifier.start ?? -1, ref);
+  };
+  const scan = (root) => {
+    const visit = (p, name) => {
+      if (name === "arguments" && p.getFunctionParent() && !p.getFunctionParent().isArrowFunctionExpression()) return;
+      if (name === "undefined" && !p.scope.getBinding(name)) return;
+      const b = p.scope.getBinding(name);
+      if (!b) {
+        if (EXPORT_BUILTINS.has(name)) return;
+        if (name === found.name && form === "assignment") return;
+        addExternal(name, name, "global", -1, p);
+        return;
+      }
+      if (inside(b.path.node, root.node) || b.path.node === root.node) return;
+      if (b === targetBinding || b.path.node === fn.node || b.path.isVariableDeclarator() && b.path.node.init === fn.node) return;
+      useBinding(b, p);
+    };
+    if (root.isIdentifier()) {
+      visit(root, root.node.name);
+      return;
+    }
+    root.traverse({
+      ReferencedIdentifier(p) {
+        if (p.isIdentifier()) visit(p, p.node.name);
+      },
+      AssignmentExpression(p) {
+        if (libExports$2.isIdentifier(p.node.left)) visit(p.get("left"), p.node.left.name);
+      },
+      UpdateExpression(p) {
+        if (libExports$2.isIdentifier(p.node.argument)) visit(p.get("argument"), p.node.argument.name);
+      }
+    });
+    const prop = root.isObjectProperty() || root.isObjectMethod() ? root : null;
+    const fnNode = prop ? prop.isObjectMethod() ? prop : prop.get("value") : null;
+    if (prop && fnNode && fnNode.isFunction() && !fnNode.isArrowFunctionExpression()) {
+      const decl = prop.parentPath?.parentPath;
+      const o = decl ? [...objectOf.values()].find((x) => x.path.node === decl.node) : void 0;
+      if (o) for (const th of ownThis(fnNode)) addObjectKey(o, staticMember(th));
+    }
+  };
+  let thisArg = null;
+  let callee = found.name;
+  if (form === "method" && usesThis2) {
+    const owner = found.owner;
+    if (!owner) return { ok: false, message: "方法 " + found.name + " 里用到了 this，但它所在的对象不是一个变量（例如直接写在调用参数里），导出后没法还原 this" };
+    const b = owner.scope.getBinding(owner.node.id.name);
+    if (!b || b.path.node !== owner.node || b.constantViolations.length > 0) return { ok: false, message: "方法 " + found.name + " 里用到了 this，它所在的对象会被重新赋值，导出后没法还原 this" };
+    const o = { kind: "object", binding: b, path: owner, keys: /* @__PURE__ */ new Set(), whole: false };
+    pieces.set(owner.node, o);
+    objectOf.set(b, o);
+    addObjectKey(o, found.key);
+    thisArg = b.identifier.name;
+    callee = thisArg + "." + found.key;
+  } else {
+    pieces.set(fn.node, { kind: "target", path: fn });
+    queue.push(fn);
+  }
+  while (queue.length > 0) {
+    if (pieces.size > MAX_PIECES) return { ok: false, message: "依赖的代码超过 " + MAX_PIECES + " 段，太大了，不适合单独导出（可以选更小的函数）" };
+    scan(queue.shift());
+  }
+  const used = /* @__PURE__ */ new Set();
+  traverse$4(ast, { Identifier(p) {
+    used.add(p.node.name);
+  } });
+  const taken = /* @__PURE__ */ new Map();
+  for (const ex of externals.values()) if (ex.kind === "global") taken.set(ex.name, "global");
+  if (thisArg === null) taken.set(found.name, "target");
+  const renamed = [];
+  const fresh = (base2) => {
+    let i = 2;
+    while (used.has(base2 + i) || taken.has(base2 + i)) i++;
+    used.add(base2 + i);
+    return base2 + i;
+  };
+  const owned = [];
+  for (const pc of pieces.values()) if (pc.kind !== "target") owned.push({ binding: pc.binding, start: pc.binding.identifier.start ?? 0 });
+  for (const [key, ex] of externals) if (ex.kind === "closure") owned.push({ binding: key, start: ex.declStart });
+  owned.sort((a, b) => a.start - b.start);
+  for (const o of owned) {
+    const name = o.binding.identifier.name;
+    const prev = taken.get(name);
+    if (prev === void 0 || prev === o.binding) {
+      taken.set(name, o.binding);
+      continue;
+    }
+    const to = fresh(name);
+    o.binding.scope.rename(name, to);
+    taken.set(to, o.binding);
+    renamed.push({ from: name, to });
+    const ex = externals.get(o.binding);
+    if (ex) ex.name = to;
+    if (thisArg === name) {
+      thisArg = to;
+      callee = to + "." + found.key;
+    }
+  }
+  const gen = (n) => generate$1(n, { comments: true, jsescOption: { minimal: true } }).code;
+  const out = [];
+  for (const pc of pieces.values()) {
+    if (pc.kind === "decl") out.push({ name: pc.path.node.id.name, code: gen(pc.path.node), start: pc.path.node.start ?? 0 });
+    else if (pc.kind === "var") {
+      const kind = pc.path.parentPath.node.kind;
+      out.push({ name: pc.path.node.id.name, code: gen(libExports$2.variableDeclaration(kind, [pc.path.node])), start: pc.path.node.start ?? 0 });
+    } else if (pc.kind === "object") {
+      const init = pc.path.node.init;
+      const props = pc.whole ? init.properties : init.properties.filter((p) => !libExports$2.isSpreadElement(p) && pc.keys.has(propKey(p) ?? "\0"));
+      const kind = pc.path.parentPath.node.kind;
+      out.push({ name: pc.path.node.id.name, code: gen(libExports$2.variableDeclaration(kind, [libExports$2.variableDeclarator(pc.path.node.id, libExports$2.objectExpression(props))])), start: pc.path.node.start ?? 0 });
+    } else {
+      const n = pc.path.node;
+      if (libExports$2.isFunctionDeclaration(n)) out.push({ name: found.name, code: gen(n), start: n.start ?? 0 });
+      else {
+        const expr = libExports$2.isObjectMethod(n) ? libExports$2.functionExpression(null, n.params, n.body, n.generator, n.async) : n;
+        out.push({ name: found.name, code: gen(libExports$2.variableDeclaration("var", [libExports$2.variableDeclarator(libExports$2.identifier(found.name), expr)])), start: n.start ?? 0 });
+      }
+    }
+  }
+  out.sort((a, b) => a.start - b.start);
+  return {
+    ok: true,
+    target: { label: form === "method" && thisArg ? callee : found.name, callee, thisArg, form, ...found.key ? { methodKey: found.key } : {}, start: fn.node.start ?? 0, end: fn.node.end ?? 0 },
+    pieces: out,
+    externals: [...externals.values()].sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "closure" ? -1 : 1),
+    strict: isStrictAt(fn, ast),
+    renamed
+  };
+}
+function namesIn(n) {
+  const out = [];
+  for (let x = n; x; ) {
+    if (libExports$2.isIdentifier(x)) {
+      out.push(x.name);
+      break;
+    }
+    if (libExports$2.isMemberExpression(x) || libExports$2.isOptionalMemberExpression(x)) {
+      const k = keyOf(x.property, x.computed);
+      if (k) out.push(k);
+      x = x.object;
+      continue;
+    }
+    if (libExports$2.isCallExpression(x) && libExports$2.isMemberExpression(x.callee)) {
+      x = x.callee;
+      continue;
+    }
+    break;
+  }
+  return out;
+}
+const HEADERISH = /header/i;
+const isHeaderish = (n) => namesIn(n).some((s) => HEADERISH.test(s));
+function writesHeader(kind, p) {
+  const n = p.node;
+  if (kind === "header") return true;
+  if (kind === "assign") return isHeaderish(n.left.object);
+  if (kind === "append") return isHeaderish(n.callee.object);
+  if (kind !== "object-key") return false;
+  const obj = p.parentPath;
+  const host = obj?.parentPath;
+  if (!obj || !host) return false;
+  const h = host.node;
+  if (host.isObjectProperty() && h.value === obj.node) {
+    const k = keyOf(h.key, h.computed);
+    return !!k && HEADERISH.test(k);
+  }
+  if (host.isAssignmentExpression() && h.right === obj.node) return isHeaderish(h.left);
+  if (host.isVariableDeclarator() && h.init === obj.node) return libExports$2.isIdentifier(h.id) && HEADERISH.test(h.id.name);
+  if ((host.isNewExpression() || host.isCallExpression()) && h.arguments.includes(obj.node)) {
+    if (namesIn(h.callee).join(".") === "assign.Object") return isHeaderish(h.arguments[0]);
+    return isHeaderish(h.callee);
+  }
+  return false;
+}
+function conditionalArms(p, crossSelf = false) {
+  const out = [];
+  for (let q = p; q && q.parentPath && (crossSelf && q === p || !q.isFunction()); q = q.parentPath) {
+    const par = q.parentPath;
+    const n = q.node;
+    const arm = par.isIfStatement() && (n === par.node.consequent || n === par.node.alternate) || par.isConditionalExpression() && (n === par.node.consequent || n === par.node.alternate) || par.isLogicalExpression() && n === par.node.right || par.isSwitchCase() || par.isCatchClause() || (par.isWhileStatement() || par.isForStatement() || par.isForInStatement() || par.isForOfStatement() || par.isDoWhileStatement()) && n === par.node.body;
+    if (arm && n.start != null && n.end != null) out.push({ start: n.start, end: n.end });
+  }
+  return out;
+}
+const keyOf = (k, computed) => {
+  if (!computed && libExports$2.isIdentifier(k)) return k.name;
+  if (libExports$2.isStringLiteral(k)) return k.value;
+  if (libExports$2.isNumericLiteral(k)) return String(k.value);
+  return null;
+};
+function fnName(f) {
+  const n = f.node;
+  if (n.id && libExports$2.isIdentifier(n.id)) return n.id.name;
+  const p = f.parentPath;
+  if (p?.isVariableDeclarator() && libExports$2.isIdentifier(p.node.id)) return p.node.id.name;
+  if (p?.isAssignmentExpression()) {
+    const l = p.node.left;
+    if (libExports$2.isIdentifier(l)) return l.name;
+    if (libExports$2.isMemberExpression(l)) {
+      const k = keyOf(l.property, l.computed);
+      if (k) return k;
+    }
+  }
+  if (f.isObjectMethod() || f.isClassMethod()) {
+    const k = keyOf(n.key, n.computed);
+    if (k) return k;
+  }
+  if (p?.isObjectProperty()) {
+    const k = keyOf(p.node.key, p.node.computed);
+    if (k) return k;
+  }
+  return "";
+}
+const writerPaths = /* @__PURE__ */ new WeakMap();
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function findFieldWriters(ast, code, field, ignoreCase = false, cookie = false) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const same = (k) => k !== null && (ignoreCase ? k.toLowerCase() === field.toLowerCase() : k === field);
+  const lineText = (pos2) => {
+    const a = code.lastIndexOf("\n", pos2 - 1) + 1;
+    let b = code.indexOf("\n", pos2);
+    if (b < 0) b = code.length;
+    return code.slice(a, b).trim().slice(0, 160);
+  };
+  const add = (kind, node2, p) => {
+    if (node2.start == null || node2.end == null || seen.has(node2.start)) return;
+    seen.add(node2.start);
+    const f = p.getFunctionParent();
+    const w = {
+      kind,
+      start: node2.start,
+      end: node2.end,
+      line: node2.loc?.start.line ?? 0,
+      text: lineText(node2.start),
+      fn: f && f.node.start != null && f.node.end != null ? { start: f.node.start, end: f.node.end, name: fnName(f) } : null,
+      conds: conditionalArms(p),
+      ...ignoreCase && !cookie ? { toHeader: writesHeader(kind, p) } : {}
+    };
+    writerPaths.set(w, p);
+    out.push(w);
+  };
+  if (cookie) {
+    const named = new RegExp("(^|;\\s*)" + escapeRe(field) + "=");
+    const hasName = (n) => {
+      let hit = false;
+      libExports$2.traverseFast(n, (x) => {
+        if (hit) return;
+        if (x.type === "StringLiteral" && named.test(x.value)) hit = true;
+        else if (x.type === "TemplateLiteral" && x.quasis.some((q) => named.test(q.value.cooked ?? q.value.raw))) hit = true;
+      });
+      return hit;
+    };
+    const cookieName = (n) => {
+      if (libExports$2.isIdentifier(n)) return /cookie/i.test(n.name);
+      if (libExports$2.isMemberExpression(n)) {
+        const k = keyOf(n.property, n.computed);
+        return !!k && /cookie/i.test(k) || cookieName(n.object);
+      }
+      return false;
+    };
+    traverse$4(ast, {
+      AssignmentExpression(p) {
+        const l = p.node.left;
+        if (libExports$2.isMemberExpression(l) && keyOf(l.property, l.computed) === "cookie" && hasName(p.node.right)) add("cookie", p.node, p);
+      },
+      CallExpression(p) {
+        const a0 = p.node.arguments[0];
+        if (libExports$2.isStringLiteral(a0) && a0.value === field && cookieName(p.node.callee)) add("cookie", p.node, p);
+      }
+    });
+    return out.sort((a, b) => a.start - b.start);
+  }
+  const inQuery = new RegExp("(^|[?&])" + escapeRe(field) + "=", ignoreCase ? "i" : "");
+  const definesFn = (v, p) => {
+    if (!v) return false;
+    if (libExports$2.isFunction(v) || libExports$2.isClass(v)) return true;
+    if (!libExports$2.isIdentifier(v)) return false;
+    const b = p.scope.getBinding(v.name);
+    return !!b && (b.path.isFunctionDeclaration() || b.path.isClassDeclaration());
+  };
+  traverse$4(ast, {
+    ObjectProperty(p) {
+      if (p.parentPath.isObjectPattern()) return;
+      if (same(keyOf(p.node.key, p.node.computed)) && !definesFn(p.node.value, p)) add("object-key", p.node, p);
+    },
+    AssignmentExpression(p) {
+      const l = p.node.left;
+      if (libExports$2.isMemberExpression(l) && same(keyOf(l.property, l.computed)) && !definesFn(p.node.right, p)) add("assign", p.node, p);
+    },
+    CallExpression(p) {
+      const c = p.node.callee;
+      if (!libExports$2.isMemberExpression(c)) return;
+      const m = keyOf(c.property, c.computed);
+      const a0 = p.node.arguments[0];
+      if (!libExports$2.isStringLiteral(a0)) return;
+      if ((m === "append" || m === "set") && same(a0.value)) add("append", p.node, p);
+      else if (m === "setRequestHeader" && a0.value.toLowerCase() === field.toLowerCase()) add("header", p.node, p);
+    },
+    StringLiteral(p) {
+      if (inQuery.test(p.node.value)) add("query-string", p.node, p);
+    },
+    TemplateLiteral(p) {
+      if (p.node.quasis.some((q) => inQuery.test(q.value.cooked ?? q.value.raw))) add("query-string", p.node, p);
+    }
+  });
+  if (ignoreCase && out.some((w) => w.toHeader)) return out.filter((w) => w.toHeader).sort((a, b) => a.start - b.start);
+  return out.sort((a, b) => a.start - b.start);
+}
+const ROLE_ORDER = { last: 0, "on-stack": 1, branch: 2, "called-before": 3, used: 4, callback: 5, "after-call": 6, elsewhere: 7 };
+function calleeText(n) {
+  const parts = [];
+  let x = n;
+  for (let i = 0; x && i < 6; i++) {
+    if (libExports$2.isIdentifier(x)) {
+      parts.unshift(x.name);
+      x = null;
+      break;
+    }
+    if (libExports$2.isThisExpression(x)) {
+      parts.unshift("this");
+      x = null;
+      break;
+    }
+    if (libExports$2.isCallExpression(x) && parts.length) {
+      parts.unshift("(…)");
+      x = x.callee;
+      continue;
+    }
+    if (libExports$2.isMemberExpression(x) || libExports$2.isOptionalMemberExpression(x)) {
+      const k = keyOf(x.property, x.computed);
+      parts.unshift(k !== null ? /^[A-Za-z_$][\w$]*$/.test(k) ? "." + k : "[" + JSON.stringify(k) + "]" : "[" + (libExports$2.isIdentifier(x.property) ? x.property.name : "…") + "]");
+      x = x.object;
+      continue;
+    }
+    parts.unshift("(…)");
+    x = null;
+  }
+  if (x) parts.unshift("…");
+  return parts.join("").replace(/^\./, "");
+}
+const fnIndex = /* @__PURE__ */ new WeakMap();
+function functionsOf(ast) {
+  let fns = fnIndex.get(ast);
+  if (!fns) {
+    const list = [];
+    traverse$4(ast, { Function(p) {
+      if (p.node.start != null && p.node.end != null) list.push({ start: p.node.start, end: p.node.end, name: fnName(p), path: p });
+    } });
+    fnIndex.set(ast, fns = list);
+  }
+  return fns;
+}
+function innermostFn(fns, o) {
+  let best = null;
+  for (const f of fns) if (o >= f.start && o <= f.end && (!best || f.start >= best.start)) best = f;
+  return best;
+}
+function isIife(p) {
+  if (p.node.generator || !(p.isFunctionExpression() || p.isArrowFunctionExpression())) return false;
+  const par = p.parentPath;
+  if (!par) return false;
+  if (par.isCallExpression() && par.node.callee === p.node) return true;
+  if (par.isMemberExpression() && par.node.object === p.node) {
+    const k = keyOf(par.node.property, par.node.computed);
+    const g = par.parentPath;
+    return (k === "call" || k === "apply") && !!g && g.isCallExpression() && g.node.callee === par.node;
+  }
+  return false;
+}
+function armsToHost(p) {
+  return [...conditionalArms(p), ...armsAboveIifes(p.getFunctionParent())];
+}
+function armsAboveIifes(fn) {
+  const out = [];
+  let f = fn;
+  for (let i = 0; f && i < 12 && isIife(f); i++) {
+    out.push(...conditionalArms(f, true));
+    f = f.getFunctionParent();
+  }
+  return out;
+}
+const SYNC_CALLBACK = /* @__PURE__ */ new Set(["forEach", "map", "filter", "reduce", "reduceRight", "some", "every", "find", "findIndex", "findLast", "flatMap", "sort", "replace", "replaceAll", "each", "forOwn", "forIn", "mapValues", "mapKeys", "times"]);
+const LATER_CALLBACK = /* @__PURE__ */ new Set(["then", "catch", "finally", "setTimeout", "setInterval", "setImmediate", "requestAnimationFrame", "requestIdleCallback", "queueMicrotask", "nextTick", "addEventListener", "on", "once", "subscribe", "use", "bind", "debounce", "throttle"]);
+function makeCtx(s) {
+  const fns = functionsOf(s.ast);
+  const byNode = /* @__PURE__ */ new Map();
+  for (const f of fns) byNode.set(f.path.node, f);
+  return { s, fns, byNode, scans: /* @__PURE__ */ new Map(), program: null, byBinding: /* @__PURE__ */ new Map(), factories: null, wpExports: /* @__PURE__ */ new Map(), esm: null, esmStars: [], named: null, proto: null, names: /* @__PURE__ */ new Map() };
+}
+function hostOf(ctx, fn) {
+  let f = fn;
+  for (let i = 0; f && i < 12 && isIife(f.path); i++) {
+    const up = f.path.getFunctionParent();
+    f = up ? ctx.byNode.get(up.node) ?? null : null;
+  }
+  return f;
+}
+function programOf(ctx) {
+  if (!ctx.program) traverse$4(ctx.s.ast, { Program(p) {
+    ctx.program = p;
+    p.stop();
+  } });
+  return ctx.program;
+}
+function scanOf(ctx, host) {
+  let sc = ctx.scans.get(host);
+  if (sc) return sc;
+  sc = { sites: [], globals: [] };
+  ctx.scans.set(host, sc);
+  const root = host ? host.path : programOf(ctx);
+  if (!root) return sc;
+  const out = sc;
+  root.traverse({
+    Function(p) {
+      if (!isIife(p)) p.skip();
+    },
+    "CallExpression|NewExpression"(p) {
+      if (p.node.start != null && p.node.end != null && out.sites.length < 4e3) out.sites.push({ path: p, node: p.node, arms: armsToHost(p) });
+    },
+    Identifier(p) {
+      const n = p.node;
+      if (n.name.length >= 3 && n.start != null && n.end != null && out.globals.length < 4e3 && p.isReferencedIdentifier() && !p.scope.getBinding(n.name)) out.globals.push({ name: n.name, start: n.start, end: n.end });
+    }
+  });
+  return sc;
+}
+function displayName(ctx, fn) {
+  const got = ctx.names.get(fn);
+  if (got !== void 0) return got;
+  let name = fn.name;
+  const pp = fn.path.parentPath;
+  if (pp?.isObjectProperty() && keyOf(pp.node.key, pp.node.computed) === "value" && pp.parentPath.isObjectExpression()) {
+    const k = pp.parentPath.node.properties.find((x) => libExports$2.isObjectProperty(x) && keyOf(x.key, x.computed) === "key" && libExports$2.isStringLiteral(x.value));
+    if (k) name = k.value.value;
+  }
+  if (!name) {
+    let p = fn.path;
+    for (let i = 0; p && i < 24 && !name; i++) {
+      const par = p.parentPath;
+      if (!par || par.isProgram()) break;
+      if (par.isVariableDeclarator() && libExports$2.isIdentifier(par.node.id)) {
+        const up = par.getFunctionParent();
+        if (!(up && isIife(up))) name = par.node.id.name;
+      } else if (par.isAssignmentExpression()) {
+        const l = par.node.left;
+        name = libExports$2.isIdentifier(l) ? l.name : libExports$2.isMemberExpression(l) ? keyOf(l.property, l.computed) ?? "" : "";
+      } else if (par.isObjectProperty()) name = keyOf(par.node.key, par.node.computed) ?? "";
+      else if (par.isObjectMethod() || par.isClassMethod()) name = keyOf(par.node.key, par.node.computed) ?? "";
+      else if (par.isFunctionDeclaration() && par.node.id) name = par.node.id.name;
+      else if (par.isFunction() && fnName(par)) name = fnName(par);
+      p = par;
+    }
+  }
+  ctx.names.set(fn, name);
+  return name;
+}
+function fnsOfExpr(ctx, e, depth = 0) {
+  if (!e || !e.node || depth > 4) return [];
+  if (e.isFunction()) {
+    const f = ctx.byNode.get(e.node);
+    return f ? [{ fn: f, wrapped: false }] : [];
+  }
+  if (e.isIdentifier()) {
+    const b = e.scope.getBinding(e.node.name);
+    return b ? fnsOfBinding(ctx, b, depth + 1) : [];
+  }
+  if (e.isSequenceExpression()) return fnsOfExpr(ctx, e.get("expressions").pop(), depth + 1);
+  if (e.isCallExpression()) {
+    const callee = e.get("callee");
+    if (callee.isFunction() && isIife(callee)) {
+      const out2 = [];
+      callee.traverse({
+        Function(p) {
+          p.skip();
+        },
+        ReturnStatement(p) {
+          out2.push(...fnsOfExpr(ctx, p.get("argument"), depth + 1));
+        }
+      });
+      return out2.slice(0, 4);
+    }
+    const facs = moduleFactories(ctx, e);
+    if (facs.length) return facs.flatMap((fac) => {
+      const x = wpExportsOf(ctx, fac).get("default");
+      return x && "fns" in x ? x.fns : [];
+    }).slice(0, 4);
+    const out = [];
+    for (const a of e.get("arguments")) {
+      if (a.isFunction()) {
+        const f = ctx.byNode.get(a.node);
+        if (f) out.push({ fn: f, wrapped: true });
+      } else if (a.isCallExpression()) out.push(...fnsOfExpr(ctx, a, depth + 1).map((x) => ({ fn: x.fn, wrapped: true })));
+      else if (a.isObjectExpression() && a.node.properties.length === 1) {
+        const pr = a.node.properties[0];
+        const f = ctx.byNode.get(libExports$2.isObjectProperty(pr) ? pr.value : pr);
+        if (f) out.push({ fn: f, wrapped: true });
+      }
+    }
+    return out.slice(0, 4);
+  }
+  return [];
+}
+function moduleFactories(ctx, e) {
+  let x = e;
+  for (let i = 0; x && i < 3; i++) {
+    if (!x.isCallExpression()) return [];
+    const callee = x.get("callee");
+    const args = x.get("arguments");
+    if (callee.isIdentifier() && args.length === 0) {
+      const b = callee.scope.getBinding(callee.node.name);
+      if (!b || !b.path.isVariableDeclarator() || !b.path.get("init").isCallExpression()) return [];
+      return fnsOfBinding(ctx, b).filter((y) => y.wrapped).map((y) => y.fn);
+    }
+    x = args.length >= 1 && args[0].isCallExpression() ? args[0] : null;
+  }
+  return [];
+}
+function fnsOfBinding(ctx, b, depth = 0) {
+  const got = ctx.byBinding.get(b);
+  if (got) return got;
+  const out = [];
+  ctx.byBinding.set(b, out);
+  const p = b.path;
+  if (p.isFunctionDeclaration()) {
+    const f = ctx.byNode.get(p.node);
+    if (f) out.push({ fn: f, wrapped: false });
+  } else if (p.isVariableDeclarator() && p.node.init) out.push(...fnsOfExpr(ctx, p.get("init"), depth));
+  if (!out.length) {
+    for (const v of b.constantViolations) {
+      if (v.isAssignmentExpression() && libExports$2.isIdentifier(v.node.left)) out.push(...fnsOfExpr(ctx, v.get("right"), depth));
+      if (out.length >= 4) break;
+    }
+  }
+  return out;
+}
+function syncBodies(ctx, fn) {
+  const body = fn.path.node.body;
+  let arg;
+  if (libExports$2.isBlockStatement(body)) {
+    const last = body.body[body.body.length - 1];
+    if (!libExports$2.isReturnStatement(last) || !last.argument) return [];
+    arg = last.argument;
+  } else arg = body;
+  while (libExports$2.isSequenceExpression(arg)) arg = arg.expressions[arg.expressions.length - 1];
+  if (!libExports$2.isCallExpression(arg) && !libExports$2.isNewExpression(arg)) return [];
+  const out = [];
+  let c = arg.callee;
+  while (libExports$2.isSequenceExpression(c)) c = c.expressions[c.expressions.length - 1];
+  const key = libExports$2.isMemberExpression(c) ? keyOf(c.property, c.computed) : libExports$2.isIdentifier(c) ? c.name : null;
+  if (libExports$2.isMemberExpression(c) && (key === "apply" || key === "call") && libExports$2.isIdentifier(c.object)) {
+    const b = fn.path.scope.getBinding(c.object.name);
+    if (b) {
+      const inits = [];
+      if (b.path.isVariableDeclarator() && b.path.node.init) inits.push(b.path.get("init"));
+      for (const v of b.constantViolations) if (v.isAssignmentExpression()) inits.push(v.get("right"));
+      for (const e of inits) if (e.isCallExpression()) out.push(...fnsOfExpr(ctx, e).filter((x) => x.wrapped).map((x) => x.fn));
+    }
+    return out.slice(0, 4);
+  }
+  if (key !== null && LATER_CALLBACK.has(key)) return [];
+  for (const a of arg.arguments) if (libExports$2.isFunction(a)) {
+    const f = ctx.byNode.get(a);
+    if (f) out.push(f);
+  }
+  return out.slice(0, 4);
+}
+const requireLike = /* @__PURE__ */ new WeakMap();
+function isRequire(b) {
+  if (!b) return false;
+  if (b.kind === "param") return true;
+  let got = requireLike.get(b);
+  if (got === void 0) {
+    got = false;
+    const fn = b.path.isFunctionDeclaration() ? b.path : b.path.isVariableDeclarator() && b.path.get("init").isFunction() ? b.path.get("init") : null;
+    if (fn) {
+      fn.traverse({
+        MemberExpression(p) {
+          if (keyOf(p.node.property, p.node.computed) === "exports") {
+            got = true;
+            p.stop();
+          }
+        }
+      });
+    }
+    requireLike.set(b, got);
+  }
+  return got;
+}
+function requiredModule(b) {
+  if (!b || !b.path.isVariableDeclarator()) return null;
+  const direct = (init2) => {
+    if (!libExports$2.isCallExpression(init2) || !libExports$2.isIdentifier(init2.callee) || init2.arguments.length !== 1) return null;
+    const a = init2.arguments[0];
+    if (!libExports$2.isNumericLiteral(a) && !libExports$2.isStringLiteral(a)) return null;
+    return isRequire(b.path.scope.getBinding(init2.callee.name)) ? String(a.value) : null;
+  };
+  const init = b.path.node.init;
+  const mod = direct(init) ?? (libExports$2.isCallExpression(init) && init.arguments.length >= 1 ? direct(init.arguments[0]) : null);
+  if (mod === null) return null;
+  const fn = b.path.getFunctionParent();
+  const arr = fn?.parentPath;
+  if (fn && arr?.isArrayExpression() && arr.node.elements.length === 2 && arr.node.elements[0] === fn.node && libExports$2.isObjectExpression(arr.node.elements[1])) {
+    for (const pr of arr.node.elements[1].properties) {
+      if (libExports$2.isObjectProperty(pr) && keyOf(pr.key, pr.computed) === mod && (libExports$2.isNumericLiteral(pr.value) || libExports$2.isStringLiteral(pr.value))) return String(pr.value.value);
+    }
+  }
+  return mod;
+}
+function factoriesOf(ctx) {
+  if (ctx.factories) return ctx.factories;
+  const m = /* @__PURE__ */ new Map();
+  const put = (k, f) => {
+    if (k !== null) m.set(k, [...m.get(k) ?? [], f]);
+  };
+  for (const f of ctx.fns) {
+    const p = f.path;
+    const par = p.parentPath;
+    if (p.isObjectMethod()) put(keyOf(p.node.key, p.node.computed), f);
+    else if (par?.isObjectProperty() && par.node.value === p.node) put(keyOf(par.node.key, par.node.computed), f);
+    else if (par?.isArrayExpression() && par.node.elements.filter((x) => libExports$2.isFunction(x)).length >= 2) put(String(par.node.elements.indexOf(p.node)), f);
+    else if (par?.isArrayExpression() && par.node.elements.length === 2 && par.node.elements[0] === p.node && par.parentPath.isObjectProperty()) {
+      put(keyOf(par.parentPath.node.key, par.parentPath.node.computed), f);
+    }
+  }
+  return ctx.factories = m;
+}
+function getterResult(g) {
+  if (!g.isFunction() || g.node.params.length) return null;
+  const body = g.get("body");
+  if (!body.isBlockStatement()) return body;
+  const st = body.get("body");
+  return st.length === 1 && st[0].isReturnStatement() ? st[0].get("argument") : null;
+}
+function wpExportsOf(ctx, factory) {
+  let m = ctx.wpExports.get(factory);
+  if (m) return m;
+  m = /* @__PURE__ */ new Map();
+  ctx.wpExports.set(factory, m);
+  const out = m;
+  const to = (e) => {
+    if (!e || !e.node) return null;
+    if (e.isMemberExpression() && libExports$2.isIdentifier(e.node.object)) {
+      const mod = requiredModule(e.scope.getBinding(e.node.object.name));
+      const k = keyOf(e.node.property, e.node.computed);
+      if (mod !== null && k !== null) return { module: mod, name: k };
+    }
+    const fns = fnsOfExpr(ctx, e);
+    return fns.length ? { fns } : null;
+  };
+  const params = new Set(factory.path.node.params.filter((x) => libExports$2.isIdentifier(x)).map((x) => x.name));
+  const isModule = (o) => libExports$2.isIdentifier(o) && (params.has(o.name) || o.name === "module");
+  const isExports = (o) => {
+    if (libExports$2.isIdentifier(o)) return params.has(o.name) || o.name === "exports";
+    return libExports$2.isMemberExpression(o) && keyOf(o.property, o.computed) === "exports" && isModule(o.object);
+  };
+  factory.path.traverse({
+    Function(p) {
+      if (!isIife(p)) p.skip();
+    },
+    CallExpression(p) {
+      const c = p.node.callee;
+      const args = p.get("arguments");
+      const k = libExports$2.isMemberExpression(c) ? keyOf(c.property, c.computed) : null;
+      if (k === "d" && args.length === 2 && args[1].isObjectExpression()) {
+        for (const pr of args[1].get("properties")) {
+          const name = pr.isObjectProperty() || pr.isObjectMethod() ? keyOf(pr.node.key, pr.node.computed) : null;
+          const g = pr.isObjectMethod() ? pr : pr.isObjectProperty() ? pr.get("value") : null;
+          const x = name !== null && g ? to(getterResult(g)) : null;
+          if (x) out.set(name, x);
+        }
+      } else if (k === "d" && args.length === 3 && args[1].isStringLiteral()) {
+        const x = to(getterResult(args[2]));
+        if (x) out.set(args[1].node.value, x);
+      } else if (k === "defineProperty" && args.length === 3 && args[1].isStringLiteral() && args[2].isObjectExpression()) {
+        for (const pr of args[2].get("properties")) {
+          if (!(pr.isObjectProperty() || pr.isObjectMethod()) || keyOf(pr.node.key, pr.node.computed) !== "get") continue;
+          const x = to(getterResult(pr.isObjectMethod() ? pr : pr.get("value")));
+          if (x) out.set(args[1].node.value, x);
+        }
+      }
+    },
+    AssignmentExpression(p) {
+      const l = p.node.left;
+      if (!libExports$2.isMemberExpression(l)) return;
+      const k = keyOf(l.property, l.computed);
+      const right = p.get("right");
+      if (k !== null && k !== "exports" && isExports(l.object)) {
+        const x = to(right);
+        if (x) out.set(k, x);
+        return;
+      }
+      if (k === "exports" && isModule(l.object)) {
+        if (right.isObjectExpression()) {
+          for (const pr of right.get("properties")) {
+            const name = pr.isObjectProperty() || pr.isObjectMethod() ? keyOf(pr.node.key, pr.node.computed) : null;
+            const x = name === null ? null : pr.isObjectMethod() ? to(pr) : to(pr.get("value"));
+            if (x) out.set(name, x);
+          }
+        } else {
+          const x = to(right);
+          if (x) out.set("default", x);
+        }
+      }
+    }
+  });
+  return out;
+}
+function esmExportsOf(ctx) {
+  if (ctx.esm) return ctx.esm;
+  const m = /* @__PURE__ */ new Map();
+  ctx.esm = m;
+  const prog = programOf(ctx);
+  if (!prog) return m;
+  const fnsOfName = (scope2, name) => {
+    const b = scope2.getBinding(name);
+    return b ? fnsOfBinding(ctx, b) : [];
+  };
+  for (const st of prog.get("body")) {
+    if (st.isExportAllDeclaration()) {
+      ctx.esmStars.push(st.node.source.value);
+      continue;
+    }
+    if (st.isExportDefaultDeclaration()) {
+      const d2 = st.get("declaration");
+      const fns = fnsOfExpr(ctx, d2);
+      if (fns.length) m.set("default", { fns });
+      continue;
+    }
+    if (!st.isExportNamedDeclaration()) continue;
+    const src = st.node.source?.value;
+    for (const sp of st.node.specifiers) {
+      if (!libExports$2.isExportSpecifier(sp)) continue;
+      const exported = libExports$2.isIdentifier(sp.exported) ? sp.exported.name : sp.exported.value;
+      if (src !== void 0) m.set(exported, { source: src, name: sp.local.name });
+      else {
+        const fns = fnsOfName(st.scope, sp.local.name);
+        if (fns.length) m.set(exported, { fns });
+      }
+    }
+    const d = st.node.declaration;
+    if (libExports$2.isFunctionDeclaration(d) && d.id) {
+      const f = ctx.byNode.get(d);
+      if (f) m.set(d.id.name, { fns: [{ fn: f, wrapped: false }] });
+    } else if (libExports$2.isVariableDeclaration(d)) {
+      for (const dc of d.declarations) if (libExports$2.isIdentifier(dc.id)) {
+        const fns = fnsOfName(st.scope, dc.id.name);
+        if (fns.length) m.set(dc.id.name, { fns });
+      }
+    }
+  }
+  return m;
+}
+function aliasAt(ref) {
+  const par = ref.parentPath;
+  if (!par) return null;
+  if (par.isAssignmentExpression() && par.node.right === ref.node && libExports$2.isMemberExpression(par.node.left)) return keyOf(par.node.left.property, par.node.left.computed);
+  if (par.isObjectProperty() && par.node.value === ref.node && !par.parentPath.isObjectPattern()) return keyOf(par.node.key, par.node.computed);
+  if (par.isExportSpecifier() && par.node.local === ref.node) return libExports$2.isIdentifier(par.node.exported) ? par.node.exported.name : par.node.exported.value;
+  return null;
+}
+function ownBinding(fn) {
+  const p = fn.path;
+  const par = p.parentPath;
+  let id = null;
+  if (p.isFunctionDeclaration() && p.node.id) id = p.node.id.name;
+  else if (par?.isVariableDeclarator() && par.node.init === p.node && libExports$2.isIdentifier(par.node.id)) id = par.node.id.name;
+  else if (par?.isAssignmentExpression() && par.node.right === p.node && libExports$2.isIdentifier(par.node.left)) id = par.node.left.name;
+  return id && par ? par.scope.getBinding(id) ?? null : null;
+}
+function namedOf(ctx) {
+  if (ctx.named) return ctx.named;
+  const m = /* @__PURE__ */ new Map();
+  const put = (k, f) => {
+    if (k.length >= 3) {
+      const l = m.get(k) ?? [];
+      if (!l.includes(f)) {
+        l.push(f);
+        m.set(k, l);
+      }
+    }
+  };
+  for (const f of ctx.fns) {
+    const name = displayNameShallow(f);
+    if (name) put(name, f);
+    const b = ownBinding(f);
+    if (b) for (const ref of b.referencePaths) {
+      const a = aliasAt(ref);
+      if (a) put(a, f);
+    }
+  }
+  return ctx.named = m;
+}
+function displayNameShallow(f) {
+  const pp = f.path.parentPath;
+  if (pp?.isObjectProperty() && keyOf(pp.node.key, pp.node.computed) === "value" && pp.parentPath.isObjectExpression()) {
+    const k = pp.parentPath.node.properties.find((x) => libExports$2.isObjectProperty(x) && keyOf(x.key, x.computed) === "key" && libExports$2.isStringLiteral(x.value));
+    if (k) return k.value.value;
+  }
+  return f.name;
+}
+function isModuleScript(ctx) {
+  const prog = programOf(ctx);
+  return !!prog && prog.node.body.some((s) => libExports$2.isImportDeclaration(s) || libExports$2.isExportDeclaration(s));
+}
+function protoOf(ctx) {
+  if (ctx.proto) return ctx.proto;
+  const m = /* @__PURE__ */ new Map();
+  for (const f of ctx.fns) {
+    const par = f.path.parentPath;
+    if (!par?.isAssignmentExpression() || par.node.right !== f.path.node || !libExports$2.isMemberExpression(par.node.left)) continue;
+    const k = keyOf(par.node.left.property, par.node.left.computed);
+    if (k === null) continue;
+    const key = calleeText(par.node.left.object) + "." + k;
+    m.set(key, [...m.get(key) ?? [], f]);
+  }
+  return ctx.proto = m;
+}
+function memberFn(ctx, holder, name) {
+  const out = [];
+  const add = (n) => {
+    const f = n ? ctx.byNode.get(n) : void 0;
+    if (f) out.push(f);
+  };
+  if (holder.isObjectExpression()) {
+    for (const pr of holder.node.properties) {
+      if (libExports$2.isObjectMethod(pr) && keyOf(pr.key, pr.computed) === name) add(pr);
+      else if (libExports$2.isObjectProperty(pr) && keyOf(pr.key, pr.computed) === name) add(pr.value);
+    }
+  } else if (holder.isClassBody()) {
+    for (const mth of holder.node.body) {
+      if ((libExports$2.isClassMethod(mth) || libExports$2.isClassPrivateMethod(mth)) && libExports$2.isIdentifier(mth.key) && mth.key.name === name) add(mth);
+      else if (libExports$2.isClassProperty(mth) && keyOf(mth.key, mth.computed) === name) add(mth.value);
+    }
+  } else if (holder.isArrayExpression()) {
+    for (const el of holder.node.elements) {
+      if (!libExports$2.isObjectExpression(el)) continue;
+      const k = el.properties.find((x) => libExports$2.isObjectProperty(x) && keyOf(x.key, x.computed) === "key");
+      if (!k || !libExports$2.isStringLiteral(k.value) || k.value.value !== name) continue;
+      const v = el.properties.find((x) => libExports$2.isObjectProperty(x) && keyOf(x.key, x.computed) === "value");
+      add(v?.value);
+    }
+  }
+  return out;
+}
+function siblingMethod(ctx, at, name) {
+  let m = at.getFunctionParent();
+  while (m && m.isArrowFunctionExpression()) m = m.getFunctionParent();
+  if (!m) return { fns: [], exact: false };
+  const par = m.parentPath;
+  if (m.isClassMethod() || m.isClassPrivateMethod()) return { fns: par ? memberFn(ctx, par, name) : [], exact: true };
+  if (m.isObjectMethod()) return { fns: par ? memberFn(ctx, par, name) : [], exact: true };
+  if (par?.isObjectProperty() && par.node.value === m.node) {
+    const obj = par.parentPath;
+    if (keyOf(par.node.key, par.node.computed) === "value" && obj.parentPath?.isArrayExpression()) return { fns: memberFn(ctx, obj.parentPath, name), exact: true };
+    return { fns: memberFn(ctx, obj, name), exact: true };
+  }
+  if (par?.isClassProperty()) return { fns: par.parentPath ? memberFn(ctx, par.parentPath, name) : [], exact: true };
+  if (par?.isAssignmentExpression() && par.node.right === m.node && libExports$2.isMemberExpression(par.node.left)) {
+    return { fns: protoOf(ctx).get(calleeText(par.node.left.object) + "." + name) ?? [], exact: false };
+  }
+  return { fns: [], exact: false };
+}
+function relateAcrossScripts(scripts) {
+  const ctxs = scripts.map(makeCtx);
+  const ctxOfFn = /* @__PURE__ */ new Map();
+  for (const c of ctxs) for (const f of c.fns) ctxOfFn.set(f, c);
+  const wanted = /* @__PURE__ */ new Map();
+  const baseName = (u) => u.replace(/[?#].*$/, "").replace(/^.*[\\/]/, "");
+  const byName = (name, globalOnly) => {
+    if (name.length < 3) return [];
+    const out = [];
+    const tops = [];
+    for (const c of ctxs) {
+      for (const f of namedOf(c).get(name) ?? []) {
+        const b = f.name === name ? ownBinding(f) : null;
+        if (globalOnly && b && !b.scope.path.isProgram()) continue;
+        const top = !!b && b.scope.path.isProgram() && !isModuleScript(c);
+        (top ? tops : out).push({ ctx: c, fn: f, exact: false, sync: true });
+      }
+    }
+    if (globalOnly && tops.length === 1) return [{ ...tops[0], exact: true }];
+    const all = [...tops, ...out];
+    return all.length <= 3 ? all : [];
+  };
+  const fromExport = (c, x, depth) => {
+    if (!x) return [];
+    if ("fns" in x) return x.fns.map((y) => ({ ctx: c, fn: y.fn, exact: true, sync: !y.wrapped }));
+    if ("module" in x) return byModule(x.module, x.name, depth + 1);
+    return bySource(x.source, x.name, depth + 1);
+  };
+  const byModule = (mod, name, depth = 0) => {
+    if (depth > 4) return [];
+    let found = false;
+    const out = [];
+    for (const c of ctxs) {
+      for (const fac of factoriesOf(c).get(mod) ?? []) {
+        const ex = wpExportsOf(c, fac);
+        if (!ex.size) continue;
+        found = true;
+        out.push(...fromExport(c, ex.get(name), depth) ?? []);
+      }
+    }
+    return found ? out : null;
+  };
+  const bySource = (source, name, depth = 0) => {
+    if (depth > 4) return [];
+    const file = baseName(source);
+    const hits = ctxs.filter((c) => c.s.url && baseName(c.s.url) === file);
+    if (!hits.length) return null;
+    const out = [];
+    for (const c of hits) {
+      const ex = esmExportsOf(c);
+      if (ex.has(name)) out.push(...fromExport(c, ex.get(name), depth) ?? []);
+      else for (const star of c.esmStars) out.push(...bySource(star, name, depth + 1) ?? []);
+    }
+    return out;
+  };
+  const resolve = (c, site) => {
+    const p = site.path;
+    let callee = p.node.callee;
+    for (let i = 0; i < 4; i++) {
+      if (libExports$2.isSequenceExpression(callee)) callee = callee.expressions[callee.expressions.length - 1];
+      else if (libExports$2.isParenthesizedExpression(callee)) callee = callee.expression;
+      else if (libExports$2.isCallExpression(callee) && libExports$2.isIdentifier(callee.callee, { name: "Object" }) && callee.arguments.length === 1) callee = callee.arguments[0];
+      else if (libExports$2.isMemberExpression(callee) && (keyOf(callee.property, callee.computed) === "call" || keyOf(callee.property, callee.computed) === "apply")) callee = callee.object;
+      else break;
+    }
+    const local = (fns, exact = true) => fns.map((fn) => ({ ctx: c, fn, exact, sync: true }));
+    if (libExports$2.isFunction(callee)) return { targets: [], name: "" };
+    if (libExports$2.isIdentifier(callee)) {
+      const name2 = callee.name;
+      const b = p.scope.getBinding(name2);
+      if (!b) return { targets: byName(name2, true), name: name2 };
+      if (b.path.isImportSpecifier() || b.path.isImportDefaultSpecifier()) {
+        const src = b.path.parent.source.value;
+        const imp = b.path.isImportDefaultSpecifier() ? "default" : libExports$2.isIdentifier(b.path.node.imported) ? b.path.node.imported.name : b.path.node.imported.value;
+        const got = bySource(src, imp);
+        if (got === null) {
+          wanted.set("i:" + src, { kind: "import", source: src });
+          return { targets: byName(imp, false), name: imp };
+        }
+        return { targets: got, name: imp };
+      }
+      return { targets: fnsOfBinding(c, b).map((y) => ({ ctx: c, fn: y.fn, exact: true, sync: !y.wrapped })), name: name2 };
+    }
+    if (!libExports$2.isMemberExpression(callee) && !libExports$2.isOptionalMemberExpression(callee)) return { targets: [], name: "" };
+    const name = keyOf(callee.property, callee.computed);
+    if (name === null) return { targets: [], name: "" };
+    let obj = callee.object;
+    if (libExports$2.isIdentifier(obj)) {
+      const b = p.scope.getBinding(obj.name);
+      const mod = requiredModule(b);
+      if (mod !== null) {
+        const got = byModule(mod, name);
+        if (got !== null) return { targets: got, name };
+        wanted.set("w:" + mod, { kind: "webpack", module: mod });
+        return { targets: byName(name, false), name };
+      }
+      if (b?.path.isImportNamespaceSpecifier()) {
+        const src = b.path.parent.source.value;
+        const got = bySource(src, name);
+        if (got !== null) return { targets: got, name };
+        wanted.set("i:" + src, { kind: "import", source: src });
+        return { targets: byName(name, false), name };
+      }
+      const init = b?.path.isVariableDeclarator() ? b.path.get("init") : null;
+      const facs = init ? moduleFactories(c, init) : [];
+      if (facs.length) {
+        const got = facs.flatMap((fac) => fromExport(c, wpExportsOf(c, fac).get(name), 0) ?? []);
+        if (got.length) return { targets: got, name };
+      }
+      if (init?.isThisExpression()) obj = libExports$2.thisExpression();
+      else if (init?.isObjectExpression()) {
+        const fns = memberFn(c, init, name);
+        if (fns.length) return { targets: local(fns), name };
+      } else if (init?.isNewExpression() && libExports$2.isIdentifier(init.node.callee)) {
+        const cb = init.scope.getBinding(init.node.callee.name);
+        const cls = cb?.path.isClassDeclaration() ? cb.path : cb?.path.isVariableDeclarator() && cb.path.get("init").isClassExpression() ? cb.path.get("init") : null;
+        const fns = cls ? memberFn(c, cls.get("body"), name) : [];
+        if (fns.length) return { targets: local(fns), name };
+        const pr = protoOf(c).get(init.node.callee.name + ".prototype." + name) ?? [];
+        if (pr.length) return { targets: local(pr, false), name };
+      }
+    }
+    if (libExports$2.isThisExpression(obj)) {
+      const sib = siblingMethod(c, p, name);
+      if (sib.fns.length) return { targets: local(sib.fns, sib.exact), name };
+    }
+    return { targets: byName(name, false), name };
+  };
+  const frames = [];
+  for (const c of ctxs) {
+    for (const s of c.s.stack) {
+      const fn = innermostFn(c.fns, s.offset);
+      const host = hostOf(c, fn);
+      let cur = null;
+      for (const site of scanOf(c, host).sites) {
+        const n = site.node;
+        if (s.offset >= n.start && s.offset < n.end && (!cur || n.start >= cur.start)) cur = n;
+      }
+      frames.push({ ctx: c, frame: s.frame, offset: s.offset, fn, host, cur });
+    }
+  }
+  frames.sort((a, b) => a.frame - b.frame);
+  const before = (f, start, end) => {
+    if (f.offset >= start && f.offset < end) return false;
+    return end <= f.offset || !!f.cur && start >= f.cur.start && end <= f.cur.end;
+  };
+  const isOnStack = (c, host) => frames.some((f) => f.ctx === c && f.host === host);
+  const reach = /* @__PURE__ */ new Map();
+  const queue = [];
+  const MAX_DEPTH = 3;
+  const offer = (tg, r) => {
+    if (isOnStack(tg.ctx, hostOf(tg.ctx, tg.fn))) return;
+    const score = (r.certain ? 0 : r.exact ? 1 : 2) * 1e6 + r.depth * 1e4 + r.frame;
+    const old = reach.get(tg.fn);
+    if (old && old.score <= score) return;
+    reach.set(tg.fn, { ...r, score });
+    queue.push(tg.fn);
+  };
+  const targetsAt = (c, site) => {
+    const r = resolve(c, site);
+    const callee = site.node.callee;
+    const key = libExports$2.isMemberExpression(callee) ? keyOf(callee.property, callee.computed) : libExports$2.isIdentifier(callee) ? callee.name : null;
+    if (key !== null && (SYNC_CALLBACK.has(key) || libExports$2.isNewExpression(site.node) && key === "Promise")) {
+      for (const a of site.node.arguments) {
+        const f = libExports$2.isFunction(a) ? c.byNode.get(a) : void 0;
+        if (f) r.targets.push({ ctx: c, fn: f, exact: true, sync: libExports$2.isNewExpression(site.node), callback: calleeText(callee) });
+      }
+    }
+    return r;
+  };
+  for (const f of frames) {
+    const caller = f.fn ? displayName(f.ctx, f.fn) : "";
+    for (const site of scanOf(f.ctx, f.host).sites) {
+      if (!before(f, site.node.start, site.node.end)) continue;
+      const { targets, name } = targetsAt(f.ctx, site);
+      const sure = site.arms.every((a) => f.offset >= a.start && f.offset <= a.end);
+      for (const tg of targets) {
+        offer(tg, { frame: f.frame, exact: tg.exact, certain: tg.exact && tg.sync && sure, depth: 1, caller, callCtx: f.ctx, line: site.node.loc?.start.line ?? 0, calledAs: tg.callback ? "" : name, through: [], ...tg.callback ? { callback: tg.callback } : {} });
+      }
+    }
+  }
+  for (let done = 0; queue.length && done < 400; done++) {
+    const fn = queue.shift();
+    const r = reach.get(fn);
+    const c = ctxOfFn.get(fn);
+    for (const b of syncBodies(c, fn)) offer({ ctx: c, fn: b }, { ...r, calledAs: r.depth === 1 ? r.calledAs : "" });
+    if (r.depth >= MAX_DEPTH) continue;
+    const me = displayName(c, fn) || "(匿名函数)";
+    for (const site of scanOf(c, fn).sites) {
+      const { targets } = targetsAt(c, site);
+      for (const tg of targets) {
+        if (tg.fn === fn) continue;
+        offer(tg, { ...r, exact: r.exact && tg.exact, certain: r.certain && tg.exact && tg.sync && site.arms.length === 0, depth: r.depth + 1, calledAs: "", through: [...r.through, me], callback: void 0 });
+      }
+    }
+  }
+  const related = ctxs.map((c) => {
+    const out = c.s.writers.map((w) => {
+      const me = w.fn ? c.fns.find((f) => f.start === w.fn.start && f.end === w.fn.end) ?? null : null;
+      const host = hostOf(c, me);
+      const mine = frames.filter((f) => f.ctx === c && f.host === host);
+      if (mine.length) {
+        const f = mine[0];
+        if (w.start > f.offset && !before(f, w.start, w.end)) return { ...w, role: "after-call", frame: f.frame };
+        const arms = [...w.conds, ...armsAboveIifes(me ? me.path : null)];
+        const sure = arms.every((a) => f.offset >= a.start && f.offset <= a.end);
+        return { ...w, role: sure ? "on-stack" : "branch", frame: f.frame };
+      }
+      const r = me && reach.get(me) || host && reach.get(host) || null;
+      if (r) {
+        const mineName = me ? displayName(c, me) : "";
+        return {
+          ...w,
+          role: "called-before",
+          frame: r.frame,
+          via: r.caller || "(匿名函数)",
+          ...r.certain ? { certain: true } : {},
+          ...r.depth === 1 && r.calledAs && r.calledAs !== mineName ? { calledAs: r.calledAs } : {},
+          ...r.callback ? { callbackOf: r.callback } : {},
+          ...r.callCtx !== c ? { callScript: r.callCtx.s.label } : {},
+          callLine: r.line,
+          ...r.through.length ? { through: r.through } : {}
+        };
+      }
+      const obj = writtenObject(w);
+      if (obj) {
+        let best = null;
+        const take = (frame, via) => {
+          if (!best || frame < best.frame) best = { frame, via };
+        };
+        if (obj.binding) {
+          for (const ref of [...obj.binding.referencePaths, ...obj.binding.constantViolations]) {
+            const n = ref.node;
+            if (n.start == null || n.end == null) continue;
+            const up = ref.getFunctionParent();
+            const rf = up ? c.byNode.get(up.node) ?? null : null;
+            const rh = hostOf(c, rf);
+            if (rh === host) continue;
+            for (const f of frames) if (f.ctx === c && f.host === rh && before(f, n.start, n.end)) take(f.frame, f.fn ? displayName(c, f.fn) : "");
+            const rr = rf && reach.get(rf) || rh && reach.get(rh);
+            if (rr) take(rr.frame, rr.caller);
+          }
+        } else {
+          for (const f of frames) {
+            if (f.ctx === c && f.host === host) continue;
+            if (scanOf(f.ctx, f.host).globals.some((g) => g.name === obj.name && before(f, g.start, g.end))) take(f.frame, f.fn ? displayName(f.ctx, f.fn) : "");
+          }
+        }
+        if (best) return { ...w, role: "used", frame: best.frame, via: best.via || "(匿名函数)", object: obj.name };
+      }
+      const cb = host ? callbackOf(host.path) : null;
+      if (cb) return { ...w, role: "callback", frame: null, via: cb };
+      return { ...w, role: "elsewhere", frame: null };
+    });
+    let last = null;
+    for (const w of out) if (w.role === "on-stack" && (!last || w.frame < last.frame || w.frame === last.frame && w.start > last.start)) last = w;
+    if (last) last.role = "last";
+    return out.sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role] || Number(!!b.certain) - Number(!!a.certain) || (a.through?.length ?? 0) - (b.through?.length ?? 0) || (a.frame ?? 99) - (b.frame ?? 99) || b.start - a.start);
+  });
+  return { related, wanted: [...wanted.values()] };
+}
+function callbackOf(fn) {
+  const par = fn.parentPath;
+  if (par && (par.isCallExpression() || par.isNewExpression()) && par.node.arguments.includes(fn.node)) return libExports$2.isFunction(par.node.callee) ? null : calleeText(par.node.callee);
+  let prop = null;
+  if (fn.isObjectMethod()) prop = fn;
+  else if (par?.isObjectProperty() && par.node.value === fn.node) prop = par;
+  else if (par?.isArrayExpression() && par.parentPath?.isObjectProperty() && par.parentPath.node.value === par.node) prop = par.parentPath;
+  if (!prop) return null;
+  const key = keyOf(prop.node.key, prop.node.computed);
+  const obj = prop.parentPath;
+  const call = obj?.parentPath;
+  if (!key || !/^[A-Za-z_$][\w$]*$/.test(key) || !obj?.isObjectExpression() || !call || !(call.isCallExpression() || call.isNewExpression())) return null;
+  if (!call.node.arguments.includes(obj.node) || libExports$2.isFunction(call.node.callee)) return null;
+  return calleeText(call.node.callee) + " 的 " + key;
+}
+function writtenObject(w) {
+  const p = writerPaths.get(w);
+  if (!p) return null;
+  let target = null;
+  const n = p.node;
+  if (w.kind === "assign") target = n.left.object;
+  else if (w.kind === "append" || w.kind === "header") target = libExports$2.isMemberExpression(n.callee) ? n.callee.object : null;
+  else {
+    let q = p;
+    for (let i = 0; i < 16 && q.parentPath; i++) {
+      const par = q.parentPath;
+      if (par.isVariableDeclarator() && par.node.init === q.node) {
+        target = par.node.id;
+        break;
+      }
+      if (par.isAssignmentExpression() && par.node.right === q.node) {
+        target = par.node.left;
+        break;
+      }
+      if (par.isCallExpression() && par.node.arguments.length > 1 && par.node.arguments[0] !== q.node && par.node.arguments.includes(q.node)) {
+        const k = libExports$2.isMemberExpression(par.node.callee) ? keyOf(par.node.callee.property, par.node.callee.computed) : null;
+        if (k === "assign" || k === "extend" || k === "merge") {
+          target = par.node.arguments[0];
+          break;
+        }
+      }
+      if (par.isStatement() || par.isFunction()) break;
+      q = par;
+    }
+  }
+  while (target && (libExports$2.isMemberExpression(target) || libExports$2.isOptionalMemberExpression(target))) target = target.object;
+  if (!target || !libExports$2.isIdentifier(target)) return null;
+  const name = target.name;
+  if (name === "window" || name === "self" || name === "globalThis" || name === "document" || name === "top" || name === "parent") return null;
+  const binding2 = p.scope.getBinding(name) ?? null;
+  return binding2 || name.length >= 3 ? { binding: binding2, name } : null;
+}
+const asts = /* @__PURE__ */ new Map();
+function astOf(code) {
+  let h = 0;
+  const step = Math.max(1, Math.floor(code.length / 4096));
+  for (let i = 0; i < code.length; i += step) h = Math.imul(h, 31) + code.charCodeAt(i) | 0;
+  const key = code.length + ":" + h + ":" + code.slice(0, 48) + code.slice(-48);
+  let ast = asts.get(key);
+  if (ast) {
+    asts.delete(key);
+    asts.set(key, ast);
+    return ast;
+  }
+  ast = parseCode(code);
+  if (asts.size >= 10) asts.delete(asts.keys().next().value);
+  asts.set(key, ast);
+  return ast;
+}
+const writersOf = /* @__PURE__ */ new WeakMap();
+function writersIn(code, field, header, cookie) {
+  const ast = astOf(code);
+  let m = writersOf.get(ast);
+  if (!m) {
+    m = /* @__PURE__ */ new Map();
+    writersOf.set(ast, m);
+  }
+  const k = (header ? "h" : "") + (cookie ? "c" : "") + ":" + field;
+  let ws = m.get(k);
+  if (!ws) {
+    ws = findFieldWriters(ast, code, field, header, cookie);
+    if (m.size >= 16) m.delete(m.keys().next().value);
+    m.set(k, ws);
+  }
+  return ws;
+}
+function variantsOf(findings) {
+  const out = [];
+  for (const fs of findings) for (const k of variantsFromFindings(fs)) if (!out.some((x) => x.name === k.name && (x.changes ?? []).join() === (k.changes ?? []).join())) out.push(k);
+  return out;
+}
+function runLocalJob(j) {
+  switch (j.job) {
+    case "sites": {
+      const ast = astOf(j.code);
+      const sites = withText(decryptSites(ast, j.kind), j.code);
+      let literals = [];
+      if (sites.length) {
+        try {
+          literals = secretLiterals(ast, nearRanges(ast, sites.slice(0, 8)), "");
+        } catch {
+          literals = [];
+        }
+      }
+      return { sites, literals };
+    }
+    case "fn-ranges": {
+      const ast = astOf(j.code);
+      return j.ranges.map((r) => fnRangeAt(ast, r.start, r.end));
+    }
+    case "cipher":
+      return searchCipher(j.value, j.sources, { maxMs: j.maxMs });
+    case "crypto": {
+      const ast = astOf(j.code);
+      const cands = [];
+      for (const c of hashCandidates(ast)) {
+        if (!c.fn || cands.length >= 24) continue;
+        const r = fnRangeAt(ast, c.fn.start, c.fn.end);
+        if (r) cands.push({ label: c.label, algo: c.algo, at: c.at, fn: r });
+      }
+      return { findings: detectCryptoConstants(ast), cands };
+    }
+    case "salts": {
+      const ast = astOf(j.code);
+      const offs = [...j.offsets, ...callOffsets(ast, new RegExp(j.hashCall, "i"), 60)];
+      return secretLiterals(ast, moduleRanges(ast, offs), "").filter((s) => s.near && typeof s.text === "string" && s.text.length <= 128);
+    }
+    case "digest": {
+      const r = recomputeDigest(j.value, j.atoms, variantsOf(j.findings), { maxMs: j.maxMs });
+      const m = r.match;
+      return {
+        match: m ? {
+          kindName: m.kind.name,
+          ...m.kind.changes ? { changes: m.kind.changes } : {},
+          hmac: !!m.hmacKey,
+          text: formulaText(m),
+          values: formulaValues(m),
+          atoms: [...m.parts.filter((p) => !("sep" in p)), ...m.inner?.tail ? [m.inner.tail] : [], ...m.hmacKey ? [m.hmacKey] : []]
+        } : null,
+        kinds: r.kinds,
+        tried: r.tried,
+        ms: r.ms,
+        timedOut: r.timedOut
+      };
+    }
+    case "decrypt-cands":
+      return decryptCandidates(astOf(j.code));
+    case "outside-refs":
+      return outsideRefsFor(astOf(j.code), j.code, j.items);
+    case "decode-only":
+      return decodeOnly(j.value);
+    case "export-plan":
+      return planFunctionExport(j.code, j.at);
+    case "field-writers":
+      return writersIn(j.code, j.field, j.header, j.cookie);
+    case "relate-writers":
+      return relateAcrossScripts(j.scripts.map((x) => ({ label: x.label, url: x.url, ast: astOf(x.code), stack: x.stack, writers: writersIn(x.code, j.field, j.header, j.cookie) })));
+  }
+}
 self.onmessage = (ev) => {
   const req = ev.data;
   const id = req?.id;
@@ -51082,6 +54399,10 @@ self.onmessage = (ev) => {
   try {
     if (req.op === "sandbox-plan") {
       self.postMessage({ id, ok: true, result: planSandboxProgram(req.source, String(req.rootName), req.at) });
+      return;
+    }
+    if (req.op === "local-analysis") {
+      self.postMessage({ id, ok: true, result: runLocalJob(req.params) });
       return;
     }
     if (req.op === "restore-view") {

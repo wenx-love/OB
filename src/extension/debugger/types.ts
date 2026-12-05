@@ -171,6 +171,8 @@ export type PanelCommand =
   | { type: 'manual-capture-full-object'; tabId: number; objectId: string; pauseId: number }
   /** 2026-12-02 不下断点也能解码：在脚本所在的执行上下文里只读求值（不需要暂停） */
   | { type: 'manual-capture-evaluate-global'; tabId: number; contextId: number; expression: string; full?: boolean }
+  /** 2026-12-05 按定义位置找到页面里活着的函数（含闭包里的），在它的闭包里只读求值（不需要暂停） */
+  | { type: 'manual-capture-closure-eval'; tabId: number; contextId: number; targets: import('./manual-capture.js').ClosureTarget[]; evals: import('./manual-capture.js').ClosureEvalRequest[] }
   /** 2026-12-03 路线第 8 项：一个请求的返回内容（Network.getResponseBody） */
   | { type: 'network-response-body'; tabId: number; requestId: string }
   | { type: 'manual-capture-read-cache'; tabId: number; frameIndex: number; pauseId?: number; fnExpression: string; cacheName: string; arrayName?: string; arrayIndex?: number }

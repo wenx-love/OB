@@ -726,6 +726,29 @@ const FULL_DEPTH = 6;
 const FULL_MAX_CHARS = 3e5;
 const FULL_MAX_OBJECTS = 400;
 const FULL_MAX_ITEMS = 5e3;
+const CLOSURE_FILTER_FN = `function(srcs, arity, names, deep){
+  var ts = Function.prototype.toString, out = [], i, j, k, miss = [];
+  for (j = 0; j < srcs.length; j++) out.push([]);
+  for (i = 0; i < this.length; i++) {
+    var f = this[i], n = f.length, nm = f.name, s = null;
+    for (j = 0; j < srcs.length; j++) {
+      if (arity[j] !== n || names[j].indexOf(nm) < 0 || out[j].length >= 6) continue;
+      if (s === null) { try { s = ts.call(f); } catch (e) { s = ''; } }
+      if (s === srcs[j]) out[j].push(f);
+    }
+  }
+  for (j = 0; j < srcs.length; j++) if (!out[j].length && deep[j]) miss.push(j);
+  if (miss.length) for (i = 0; i < this.length; i++) {
+    var g = this[i], m = g.length, t = null;
+    for (k = 0; k < miss.length; k++) {
+      j = miss[k];
+      if (arity[j] !== m || out[j].length >= 6) continue;
+      if (t === null) { try { t = ts.call(g); } catch (e) { t = ''; } }
+      if (t === srcs[j]) out[j].push(g);
+    }
+  }
+  return out;
+}`;
 class ManualCapture {
   constructor(send, options = {}, resolveScriptUrl = () => "") {
     this.send = send;
@@ -937,6 +960,131 @@ class ManualCapture {
       return await this.evalResult(res, opts);
     } catch (e) {
       return { success: false, error: e && e.message ? e.message : String(e) };
+    } finally {
+      try {
+        await this.send("Runtime.releaseObjectGroup", { objectGroup });
+      } catch {
+      }
+    }
+  }
+  /**
+   * 2026-12-05 用户（swguancha 的返回内容）：解密函数是 webpack 模块里的局部函数，没有暂停时「从函数外面取不到它」。
+   *
+   * 不靠名字，按定义的位置找到页面里活着的函数对象，在它的闭包里只读求值：
+   *   1. Runtime.queryObjects 列出这个执行上下文里所有的函数（原型链上有 Function.prototype 的对象；V8 遍历堆，不执行页面代码）；
+   *   2. 在页面里只读地按源码文字筛（Function.prototype.toString 是内置函数；页面把它换成有副作用的版本时 V8 拒绝，这里就说找不到）；
+   *   3. 筛出来的再看内部属性 [[FunctionLocation]]：必须落在目标函数的范围里（Runtime.getProperties 只读，页面改不了它）；
+   *   4. 函数的 [[Scopes]] 里是它闭包里的变量（只读地读出来）。表达式包成一个函数，用到的闭包变量按名字作参数传进去，
+   *      Runtime.callFunctionOn 执行，throwOnSideEffect 固定为 true。
+   * 表达式里可以用 __f（目标函数自己）和 __v（面板给的值，例如密文）。names 里的名字在闭包里没有时不求值（否则会读到同名的全局，读错）
+   */
+  async closureEval(contextId, targets, evals) {
+    const out = { success: true, targets: {}, results: [] };
+    if (typeof contextId !== "number") return { ...out, success: false, error: "没有执行上下文" };
+    const objectGroup = "ob-recover-closure";
+    const items = async (objectId) => {
+      const r = await this.send("Runtime.getProperties", { objectId, ownProperties: true });
+      return (r.result ?? []).filter((p) => /^\d+$/.test(p.name) && p.value).sort((a, b) => Number(a.name) - Number(b.name)).map((p) => p.value);
+    };
+    try {
+      const proto = await this.send("Runtime.evaluate", { expression: "Function.prototype", contextId, objectGroup, silent: true, throwOnSideEffect: true });
+      if (proto.exceptionDetails || !proto.result?.objectId) return { ...out, success: false, error: "读不到 Function.prototype" };
+      const all = await this.send("Runtime.queryObjects", { prototypeObjectId: proto.result.objectId, objectGroup });
+      const filtered = await this.send("Runtime.callFunctionOn", {
+        objectId: all.objects.objectId,
+        functionDeclaration: CLOSURE_FILTER_FN,
+        arguments: [{ value: targets.map((t) => t.source) }, { value: targets.map((t) => t.arity) }, { value: targets.map((t) => t.names) }, { value: targets.map((t) => !!t.deep) }],
+        objectGroup,
+        silent: true,
+        throwOnSideEffect: true
+      });
+      if (filtered.exceptionDetails || !filtered.result?.objectId) {
+        const d = String(filtered.exceptionDetails?.exception?.description || filtered.exceptionDetails?.text || "");
+        return { ...out, success: false, error: d.includes("Possible side-effect") ? "V8 没让在页面里按源码找函数（页面改过 Function.prototype.toString）" : d.split("\n")[0].slice(0, 160) || "按源码找函数失败" };
+      }
+      const perTarget = await items(filtered.result.objectId);
+      const live = /* @__PURE__ */ new Map();
+      for (let i = 0; i < targets.length; i++) {
+        const t = targets[i];
+        const info = { found: 0, vars: [] };
+        out.targets[t.key] = info;
+        const fns = perTarget[i]?.objectId ? await items(perTarget[i].objectId) : [];
+        for (const fn of fns) {
+          if (!fn.objectId) continue;
+          const props = await this.send("Runtime.getProperties", { objectId: fn.objectId, ownProperties: true });
+          const internal = props.internalProperties ?? [];
+          const loc = internal.find((p) => p.name === "[[FunctionLocation]]")?.value?.value;
+          if (!loc || loc.scriptId !== t.scriptId) continue;
+          const after = loc.lineNumber > t.startLine || loc.lineNumber === t.startLine && loc.columnNumber >= t.startColumn;
+          const before = loc.lineNumber < t.endLine || loc.lineNumber === t.endLine && loc.columnNumber < t.endColumn;
+          if (!after || !before) continue;
+          info.found++;
+          if (live.has(t.key)) continue;
+          const vars = /* @__PURE__ */ new Map();
+          const scopes = internal.find((p) => p.name === "[[Scopes]]")?.value;
+          for (const s of scopes?.objectId ? await items(scopes.objectId) : []) {
+            if (!s.objectId || /^Global/.test(String(s.description ?? ""))) continue;
+            const vr = await this.send("Runtime.getProperties", { objectId: s.objectId, ownProperties: true });
+            for (const v of vr.result ?? []) if (v.value && typeof v.name === "string" && !vars.has(v.name)) vars.set(v.name, v.value);
+          }
+          live.set(t.key, { fnId: fn.objectId, vars });
+          info.vars = [...vars].map(([name, v]) => ({ name, type: String(v.subtype ?? v.type), ...v.type === "function" ? {} : { preview: String(v.type === "string" ? v.value : v.description ?? v.value).slice(0, 80) } }));
+        }
+      }
+      for (const e of evals) {
+        const cands = [e.target, ...e.fallback ?? []].map((k) => live.get(k)).filter((x) => !!x);
+        if (!cands.length) {
+          out.results.push({ id: e.id, ok: false, error: "not-found" });
+          continue;
+        }
+        const t = cands.find((c) => e.names.every((n) => c.vars.has(n))) ?? cands[0];
+        const missing = e.names.filter((n) => !t.vars.has(n));
+        if (missing.length) {
+          out.results.push({ id: e.id, ok: false, error: "unbound", unbound: missing });
+          continue;
+        }
+        const names = e.names.filter((n) => /^[A-Za-z_$][\w$]*$/.test(n) && n !== "__f" && n !== "__v");
+        const decl = "function(" + [...names, "__f", "__v"].join(",") + "){ return (" + e.expression + "\n); }";
+        const arg = (o) => o.objectId ? { objectId: o.objectId } : o.unserializableValue ? { unserializableValue: o.unserializableValue } : o.type === "undefined" ? {} : { value: o.value };
+        const wantFn = e.want === "function";
+        let r;
+        try {
+          r = await this.send("Runtime.callFunctionOn", {
+            objectId: t.fnId,
+            functionDeclaration: decl,
+            arguments: [...names.map((n) => arg(t.vars.get(n))), { objectId: t.fnId }, e.value === void 0 ? {} : { value: e.value }],
+            returnByValue: !wantFn,
+            objectGroup,
+            silent: true,
+            throwOnSideEffect: true
+          });
+        } catch (err) {
+          out.results.push({ id: e.id, ok: false, error: String(err?.message ?? err).slice(0, 200) });
+          continue;
+        }
+        if (r.exceptionDetails) {
+          const d = String(r.exceptionDetails.exception?.description || r.exceptionDetails.text || "evaluation threw");
+          out.results.push({ id: e.id, ok: false, error: d.split("\n")[0].slice(0, 200), ...d.includes("Possible side-effect in debug-evaluate") ? { sideEffect: true } : {} });
+          continue;
+        }
+        if (wantFn) {
+          if (r.result?.type !== "function" || !r.result.objectId) {
+            out.results.push({ id: e.id, ok: false, error: "not-a-function" });
+            continue;
+          }
+          let loc = null;
+          try {
+            loc = await this.functionLocationOf(r.result.objectId, 0);
+          } catch {
+          }
+          out.results.push({ id: e.id, ok: true, functionSource: String(r.result.description ?? "").slice(0, FN_SOURCE_MAX), ...loc ? { functionLocation: loc } : {} });
+          continue;
+        }
+        out.results.push({ id: e.id, ok: true, value: r.result?.type === "undefined" ? void 0 : r.result?.value, type: String(r.result?.subtype ?? r.result?.type ?? "") });
+      }
+      return out;
+    } catch (e) {
+      return { ...out, success: false, error: e && e.message ? String(e.message).slice(0, 200) : String(e) };
     } finally {
       try {
         await this.send("Runtime.releaseObjectGroup", { objectGroup });
@@ -1949,6 +2097,13 @@ async function handlePanelCommand(msg, port) {
         const mc = getOrCreateManualCapture(msg.tabId);
         const data = await mc.evaluateGlobal(msg.contextId, msg.expression, { full: msg.full === true });
         port.postMessage({ type: "manual-capture-evaluate-global-response", ok: true, data });
+        break;
+      }
+      // 2026-12-05 按定义位置找到页面里活着的函数（含闭包里的），在它的闭包里只读求值
+      case "manual-capture-closure-eval": {
+        const mc = getOrCreateManualCapture(msg.tabId);
+        const data = await mc.closureEval(msg.contextId, msg.targets, msg.evals);
+        port.postMessage({ type: "manual-capture-closure-eval-response", ok: true, data });
         break;
       }
       // 2026-12-03 路线第 8 项：一个请求的返回内容（页面已经收到的；浏览器只留最近的一部分，太早的可能取不到）。超过 2 MB 截断
