@@ -9628,18 +9628,18 @@ function requireLowercase() {
     validate2(defs.name, node2, "name", name, 1);
     return node2;
   }
-  function jsxElement(openingElement, closingElement = null, children, selfClosing = null) {
+  function jsxElement(openingElement, closingElement = null, children2, selfClosing = null) {
     const node2 = {
       type: "JSXElement",
       openingElement,
       closingElement,
-      children,
+      children: children2,
       selfClosing
     };
     const defs = NODE_FIELDS.JSXElement;
     validate2(defs.openingElement, node2, "openingElement", openingElement, 1);
     validate2(defs.closingElement, node2, "closingElement", closingElement, 1);
-    validate2(defs.children, node2, "children", children, 1);
+    validate2(defs.children, node2, "children", children2, 1);
     validate2(defs.selfClosing, node2, "selfClosing", selfClosing);
     return node2;
   }
@@ -9728,17 +9728,17 @@ function requireLowercase() {
     validate2(defs.value, node2, "value", value);
     return node2;
   }
-  function jsxFragment(openingFragment, closingFragment, children) {
+  function jsxFragment(openingFragment, closingFragment, children2) {
     const node2 = {
       type: "JSXFragment",
       openingFragment,
       closingFragment,
-      children
+      children: children2
     };
     const defs = NODE_FIELDS.JSXFragment;
     validate2(defs.openingFragment, node2, "openingFragment", openingFragment, 1);
     validate2(defs.closingFragment, node2, "closingFragment", closingFragment, 1);
-    validate2(defs.children, node2, "children", children, 1);
+    validate2(defs.children, node2, "children", children2, 1);
     return node2;
   }
   function jsxOpeningFragment() {
@@ -22574,12 +22574,12 @@ function requireTokenMap() {
         last
       } = this._findTokensOfNode(node2, 0, this._tokens.length - 1);
       let low = first;
-      const children = childrenIterator(node2);
+      const children2 = childrenIterator(node2);
       if ((node2.type === "ExportNamedDeclaration" || node2.type === "ExportDefaultDeclaration") && ((_node$declaration = node2.declaration) == null ? void 0 : _node$declaration.type) === "ClassDeclaration") {
-        children.next();
+        children2.next();
       }
       const indexes = [];
-      for (const child of children) {
+      for (const child of children2) {
         if (child == null) continue;
         if (child.start == null || child.end == null) continue;
         const childTok = this._findTokensOfNode(child, low, last);
@@ -29715,7 +29715,7 @@ function requireLib$2() {
     }
     jsxParseElementAt(startLoc) {
       const node2 = this.startNodeAt(startLoc);
-      const children = [];
+      const children2 = [];
       const openingElement = this.jsxParseOpeningElementAt(startLoc);
       let closingElement = null;
       if (!openingElement.selfClosing) {
@@ -29728,19 +29728,19 @@ function requireLib$2() {
                 closingElement = this.jsxParseClosingElementAt(startLoc);
                 break contents;
               }
-              children.push(this.jsxParseElementAt(startLoc));
+              children2.push(this.jsxParseElementAt(startLoc));
               break;
             case 143:
-              children.push(this.parseLiteral(this.state.value, "JSXText"));
+              children2.push(this.parseLiteral(this.state.value, "JSXText"));
               break;
             case 5: {
               const node3 = this.startNode();
               this.setContext(types2.brace);
               this.next();
               if (this.match(21)) {
-                children.push(this.jsxParseSpreadChild(node3));
+                children2.push(this.jsxParseSpreadChild(node3));
               } else {
-                children.push(this.jsxParseExpressionContainer(node3, types2.j_expr));
+                children2.push(this.jsxParseExpressionContainer(node3, types2.j_expr));
               }
               break;
             }
@@ -29769,7 +29769,7 @@ function requireLib$2() {
         node2.openingElement = openingElement;
         node2.closingElement = closingElement;
       }
-      node2.children = children;
+      node2.children = children2;
       if (this.match(47)) {
         throw this.raise(JsxErrors.UnwrappedAdjacentJSXElements, this.state.startLoc);
       }
@@ -49127,7 +49127,7 @@ const OBF = /^(?:[A-Za-z]\d*_)?_0x[0-9a-fA-F]{2,}$/;
 const RESERVED$1 = new Set("break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return super switch this throw true try typeof var void while with yield let static implements interface package private protected public await arguments eval undefined NaN Infinity".split(" "));
 const ITER_METHODS = /* @__PURE__ */ new Set(["forEach", "map", "filter", "some", "every", "find", "findIndex", "flatMap", "findLast", "findLastIndex"]);
 const lowerFirst = (s) => s ? s[0].toLowerCase() + s.slice(1) : s;
-const readable$1 = (s) => !!s && /^[A-Za-z][A-Za-z0-9]{1,30}$/.test(s) && !OBF.test(s) && !/^_0x/.test(s);
+const readable$2 = (s) => !!s && /^[A-Za-z][A-Za-z0-9]{1,30}$/.test(s) && !OBF.test(s) && !/^_0x/.test(s);
 const lastName = (n) => {
   if (!n) return null;
   if (libExports$2.isIdentifier(n)) return n.name;
@@ -49223,7 +49223,7 @@ function nameFromInit(init) {
   if (libExports$2.isNewExpression(init)) {
     const c = lastName(init.callee);
     if (c && ABBR.has(c)) return ABBR.get(c);
-    return readable$1(c) ? lowerFirst(c) : null;
+    return readable$2(c) ? lowerFirst(c) : null;
   }
   if (libExports$2.isCallExpression(init)) {
     const callee = init.callee;
@@ -49232,7 +49232,7 @@ function nameFromInit(init) {
     const obj = libExports$2.isMemberExpression(callee) ? lastName(callee.object) : null;
     if (obj === "JSON" && m === "parse") return "data";
     if (obj === "JSON" && m === "stringify") return "json";
-    if (m === "create" && readable$1(obj)) return lowerFirst(obj);
+    if (m === "create" && readable$2(obj)) return lowerFirst(obj);
     if (m && /^get[A-Z]\w*$/.test(m)) return lowerFirst(m.slice(3));
     if (m && /^(querySelector|getElementById|createElement|closest)$/.test(m)) return "el";
     if (m && /^(querySelectorAll|getElementsByClassName|getElementsByTagName)$/.test(m)) return "els";
@@ -49241,12 +49241,12 @@ function nameFromInit(init) {
     if (m && /^(filter|map|concat|keys|values|entries|from)$/.test(m)) return "list";
     if (m === "then") return "promise";
     if (m === "bind") return "fn";
-    if (readable$1(m) && libExports$2.isMemberExpression(callee)) return lowerFirst(m) + "Result";
+    if (readable$2(m) && libExports$2.isMemberExpression(callee)) return lowerFirst(m) + "Result";
     return null;
   }
   if (libExports$2.isMemberExpression(init)) {
     const n = lastName(init);
-    return readable$1(n) ? lowerFirst(n) : null;
+    return readable$2(n) ? lowerFirst(n) : null;
   }
   if (libExports$2.isStringLiteral(init) || libExports$2.isTemplateLiteral(init)) return "str";
   if (libExports$2.isNumericLiteral(init)) return "num";
@@ -49257,7 +49257,7 @@ function nameFromInit(init) {
   const boolish = (n) => libExports$2.isBinaryExpression(n) && /^(==|!=|===|!==|<|>|<=|>=|instanceof|in)$/.test(n.operator) || libExports$2.isUnaryExpression(n, { operator: "!" }) || libExports$2.isLogicalExpression(n) && n.operator !== "??" && boolish(n.right);
   if (boolish(init)) return "flag";
   if (libExports$2.isThisExpression(init)) return "self";
-  if (libExports$2.isIdentifier(init) && readable$1(init.name)) return init.name === "window" ? "win" : lowerFirst(init.name.replace(/_?\d+$/, "")) || "val";
+  if (libExports$2.isIdentifier(init) && readable$2(init.name)) return init.name === "window" ? "win" : lowerFirst(init.name.replace(/_?\d+$/, "")) || "val";
   return null;
 }
 function fnRoleName(fn) {
@@ -49297,11 +49297,11 @@ function functionDeclName(b) {
     const p = r.parentPath;
     if (p?.isAssignmentExpression() && p.node.right === r.node) {
       const n = lastName(p.node.left);
-      if (readable$1(n)) return lowerFirst(n);
+      if (readable$2(n)) return lowerFirst(n);
     }
     if (p?.isObjectProperty() && p.node.value === r.node) {
       const k = libExports$2.isIdentifier(p.node.key) ? p.node.key.name : libExports$2.isStringLiteral(p.node.key) ? p.node.key.value : null;
-      if (readable$1(k)) return lowerFirst(k);
+      if (readable$2(k)) return lowerFirst(k);
     }
   }
   return null;
@@ -49444,7 +49444,7 @@ function hintFor(b) {
         const arg = call.node.arguments[idx];
         if (libExports$2.isIdentifier(arg, { name: "window" })) return "win";
         const n = libExports$2.isMemberExpression(arg) ? lastName(arg) : null;
-        if (readable$1(n)) return lowerFirst(n);
+        if (readable$2(n)) return lowerFirst(n);
       }
       const first = params && libExports$2.isIdentifier(params[0]) ? b.scope.getBinding(params[0].name) : void 0;
       if (first && idx <= 2 && propsOf(first).props.has("exports")) return ["module", "exports", "require"][idx];
@@ -52657,7 +52657,7 @@ const DIGEST_INFO = [
   ["SHA-384", "3041300d060960864801650304020205000430"],
   ["SHA-512", "3051300d060960864801650304020305000440"]
 ];
-const readable = (b) => {
+const readable$1 = (b) => {
   if (!b.length) return null;
   const s = utf8Text(b);
   return s !== null && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f�]/.test(s) ? s : null;
@@ -52691,7 +52691,7 @@ function splitPadding(base2, k) {
     }
   }
   const raw = toBytes(base2, 0);
-  if (readable(raw) !== null && raw.length >= 1) return { padding: { kind: "none" }, body: raw };
+  if (readable$1(raw) !== null && raw.length >= 1) return { padding: { kind: "none" }, body: raw };
   return { padding: { kind: "unknown" }, body: em };
 }
 function valueInts(value) {
@@ -52724,14 +52724,14 @@ function matchModPow(value, calls, maxMs = 1500) {
         const k = bits2 + 7 >> 3;
         const sp = splitPadding(b.x, k);
         let body = sp.body, reversed = false;
-        if (sp.padding.kind !== "unknown" && sp.padding.kind !== "pkcs1-sig" && readable(body) === null) {
+        if (sp.padding.kind !== "unknown" && sp.padding.kind !== "pkcs1-sig" && readable$1(body) === null) {
           const r = body.slice().reverse();
-          if (readable(r) !== null) {
+          if (readable$1(r) !== null) {
             body = r;
             reversed = true;
           }
         }
-        return { id: c.id, bits: bits2, n: n.x.toString(16), e: e.x.toString(16), names: { base: b.name, e: e.name, n: n.name }, output: hit.output, padding: sp.padding, text: sp.padding.kind === "unknown" ? null : readable(body), hex: hexOf(body), reversed };
+        return { id: c.id, bits: bits2, n: n.x.toString(16), e: e.x.toString(16), names: { base: b.name, e: e.name, n: n.name }, output: hit.output, padding: sp.padding, text: sp.padding.kind === "unknown" ? null : readable$1(body), hex: hexOf(body), reversed };
       }
     }
   }
@@ -55880,10 +55880,13 @@ function derCipher(b) {
 }
 function parseSm2Cipher(value) {
   const v = value.trim();
-  if (v.length < 128) return null;
+  if (v.length < 128 || v.length > 4e6) return null;
+  const isHex = /^[0-9a-fA-F]+$/.test(v);
+  const head = (isHex && v.length % 2 === 0 ? hexBytes(v.slice(0, 282)) : null) ?? base64Bytes(v.slice(0, 188).replace(/=+$/, ""));
+  if (!head || !(head[0] === 48 || pointAt(head, 0) || head[0] === 4 && pointAt(head, 1))) return null;
   let bytes = null;
   let encoding = "hex";
-  if (/^[0-9a-fA-F]+$/.test(v)) bytes = hexBytes(v);
+  if (isHex) bytes = hexBytes(v);
   if (!bytes) {
     bytes = base64Bytes(v);
     encoding = "Base64";
@@ -56050,6 +56053,152 @@ function sm2KeyUses(ast, code, starts) {
     }
     return out;
   });
+}
+function tlv(b, at) {
+  if (at + 2 > b.length) return null;
+  const tag = b[at];
+  let len = b[at + 1], p = at + 2;
+  if (len & 128) {
+    const n = len & 127;
+    if (n < 1 || n > 4 || p + n > b.length) return null;
+    len = 0;
+    for (let i = 0; i < n; i++) len = len * 256 + b[p + i];
+    p += n;
+  }
+  if (p + len > b.length) return null;
+  return { tag, start: p, end: p + len };
+}
+function children(b, t) {
+  const out = [];
+  for (let at = t.start; at < t.end; ) {
+    const c = tlv(b, at);
+    if (!c || c.end > t.end || out.length > 16) return null;
+    out.push(c);
+    at = c.end;
+  }
+  return out;
+}
+const intOf = (b, t) => t.end > t.start ? BigInt("0x" + hexOf(b.subarray(t.start, t.end))) : 0n;
+function rsaAlg(b, t) {
+  const k = t.tag === 48 ? children(b, t) : null;
+  return !!k?.length && k[0].tag === 6 && hexOf(b.subarray(k[0].start, k[0].end)).startsWith("2a864886f70d0101");
+}
+function keyOfDer(b) {
+  const top = tlv(b, 0);
+  if (!top || top.tag !== 48) return null;
+  const k = children(b, top);
+  if (!k) return null;
+  const done = (kind, format, n, e, d) => {
+    const bits2 = n.toString(2).length;
+    if (bits2 < 256 || bits2 > 8192 || e < 3n || e >= n || d !== void 0 && (d < 2n || d >= n)) return null;
+    return { kind, format, bits: bits2, n, e, ...d !== void 0 ? { d } : {} };
+  };
+  if (k.length >= 9 && k.slice(0, 9).every((x) => x.tag === 2)) return done("private", "PKCS#1", intOf(b, k[1]), intOf(b, k[2]), intOf(b, k[3]));
+  if (k.length === 2 && k[0].tag === 2 && k[1].tag === 2) return done("public", "PKCS#1", intOf(b, k[0]), intOf(b, k[1]));
+  if (k.length >= 3 && k[0].tag === 2 && k[2].tag === 4 && rsaAlg(b, k[1])) {
+    const inner = keyOfDer(b.subarray(k[2].start, k[2].end));
+    return inner?.kind === "private" ? { ...inner, format: "PKCS#8" } : null;
+  }
+  if (k.length === 2 && k[1].tag === 3 && rsaAlg(b, k[0]) && b[k[1].start] === 0) {
+    const inner = keyOfDer(b.subarray(k[1].start + 1, k[1].end));
+    return inner?.kind === "public" ? { ...inner, format: "SPKI" } : null;
+  }
+  return null;
+}
+function keyBodies(text2) {
+  const out = [];
+  const s = text2.replace(/\\[nrt]/g, "\n");
+  const pem = /-----BEGIN[^-\n]*-----([\s\S]*?)-----END[^-\n]*-----/g;
+  let any = false;
+  for (let m = pem.exec(s); m && out.length < 8; m = pem.exec(s)) {
+    any = true;
+    const body2 = m[1].replace(/^[A-Za-z-]+:.*$/gm, "").replace(/[\s"'`]/g, "");
+    const der2 = base64Bytes(body2);
+    if (der2) out.push({ der: der2, armored: true });
+  }
+  if (any) return out;
+  const body = s.replace(/[\s"'`]/g, "");
+  if (body.length < 100 || body.length > 4e4) return out;
+  if (/^[0-9a-fA-F]+$/.test(body)) {
+    const der2 = hexBytes(body);
+    if (der2) out.push({ der: der2, armored: false });
+  }
+  const der = base64Bytes(body);
+  if (der) out.push({ der, armored: false });
+  return out;
+}
+function parseRsaKey(text2) {
+  if (text2.length > 6e4) return null;
+  for (const c of keyBodies(text2)) {
+    const k = keyOfDer(c.der);
+    if (k) return { ...k, armored: c.armored };
+  }
+  return null;
+}
+const readable = (b) => {
+  if (!b.length) return null;
+  const s = utf8Text(b);
+  return s !== null && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f�]/.test(s) ? s : null;
+};
+function cipherInts(s, n, k) {
+  const v = s.trim().replace(/\s+/g, "");
+  const out = [];
+  if (/^[0-9a-fA-F]+$/.test(v) && v.length <= 2 * k && v.length >= 2 * (k - 8)) {
+    const x = BigInt("0x" + v);
+    if (x > 1n && x < n) out.push({ x, input: "十六进制" });
+  }
+  const b = base64Bytes(v);
+  if (b && b.length <= k && b.length >= k - 8) {
+    const x = BigInt("0x" + (hexOf(b) || "0"));
+    if (x > 1n && x < n) out.push({ x, input: "Base64" });
+  }
+  return out;
+}
+function rsaDecryptWithKeys(keys, ciphers, maxMs = 2e3) {
+  const began = Date.now();
+  let weak = null;
+  const seen = /* @__PURE__ */ new Set();
+  for (let ki = 0; ki < keys.length && ki < 40; ki++) {
+    const key = parseRsaKey(keys[ki]);
+    if (!key) continue;
+    const id = key.n.toString(36) + ":" + (key.d ?? key.e).toString(36);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const k = key.bits + 7 >> 3;
+    for (let ci = 0; ci < ciphers.length && ci < 40; ci++) {
+      for (const c of cipherInts(ciphers[ci], key.n, k)) {
+        if (Date.now() - began > maxMs) return weak;
+        const sp = splitPadding(modPow(c.x, key.d ?? key.e, key.n), k);
+        if (sp.padding.kind === "unknown") continue;
+        const text2 = readable(sp.body);
+        const strong = sp.padding.kind === "oaep" || sp.padding.kind === "none" || sp.padding.kind === "pkcs1-sig" && sp.padding.fill >= 8 || sp.padding.kind === "pkcs1-enc" && text2 !== null && sp.body.length >= 8;
+        const hit = { keyIndex: ki, cipherIndex: ci, key: { kind: key.kind, format: key.format, bits: key.bits, armored: key.armored }, input: c.input, padding: sp.padding, text: text2, hex: hexOf(sp.body), strong };
+        if (strong) return hit;
+        weak ??= hit;
+      }
+    }
+  }
+  return weak;
+}
+function rsaKeySpots(code, max = 8) {
+  const out = [];
+  const b64Re = /M[A-Za-z0-9+/]{60,}={0,2}/g;
+  for (let m = b64Re.exec(code); m && out.length < max; m = b64Re.exec(code)) {
+    let text2 = m[0], end = m.index + m[0].length;
+    for (let k = 0; k < 120; k++) {
+      const gap = /^(?:\\[nrt]|\s|["'`]\s*\+\s*["'`])+/.exec(code.slice(end, end + 40));
+      if (!gap) break;
+      const next = /^[A-Za-z0-9+/]{4,}={0,2}/.exec(code.slice(end + gap[0].length, end + gap[0].length + 200));
+      if (!next) break;
+      text2 += next[0];
+      end += gap[0].length + next[0].length;
+    }
+    b64Re.lastIndex = end;
+    if (text2.length < 120) continue;
+    const key = parseRsaKey(text2);
+    if (key) out.push({ start: m.index, end, text: text2, kind: key.kind, format: key.format, bits: key.bits });
+  }
+  return out;
 }
 const traverse = typeof _traverse === "function" ? _traverse : _traverse.default;
 const AST_KEEP = 10;
@@ -56225,6 +56374,10 @@ function runJob(j) {
       const c = parseSm2Cipher(j.value);
       return c ? verifySm2(c, j.inputs) : null;
     }
+    case "rsa-key-decrypt":
+      return rsaDecryptWithKeys(j.keys, j.ciphers, j.maxMs);
+    case "rsa-key-spots":
+      return rsaKeySpots(j.code);
   }
 }
 self.onmessage = (ev) => {

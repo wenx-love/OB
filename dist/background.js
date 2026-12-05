@@ -1970,6 +1970,7 @@ const READ_FRAMES = 5;
 const RETURNS_MAX = 12;
 const OPEN_MAX_MS = 5e3;
 const NESTED_HITS = 3;
+const DIGESTS_IN_CIPHER = 4;
 const HOT_WINDOW_MS = 2e3;
 const HOT_HITS = 40;
 const HOT_HITS_TRACED = 16;
@@ -2010,6 +2011,8 @@ class CallRecorder {
   stopTimer = null;
   /** 进了还没返回的调用（按函数，后进先出） */
   open = /* @__PURE__ */ new Map();
+  /** 正在执行的加密、解密调用里面已经记了几次摘要调用 */
+  digestsIn = /* @__PURE__ */ new WeakMap();
   recent = /* @__PURE__ */ new Map();
   muted = /* @__PURE__ */ new Set();
   /** 算法内部的函数在别的已记录函数里面被调用的次数 */
@@ -2193,7 +2196,13 @@ class CallRecorder {
       } else this.open.delete(k);
     }
     if (!inside) return false;
-    if (p.what === "digest" && last && (last.what === "cipher" || last.what === "decipher")) return false;
+    if (p.what === "digest" && last && (last.what === "cipher" || last.what === "decipher")) {
+      const n2 = (this.digestsIn.get(last) ?? 0) + 1;
+      this.digestsIn.set(last, n2);
+      if (n2 <= DIGESTS_IN_CIPHER) return false;
+      this.tooHot(index, p);
+      return true;
+    }
     const n = (this.nested.get(index) ?? 0) + 1;
     this.nested.set(index, n);
     if (n >= NESTED_HITS) {

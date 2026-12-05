@@ -4895,7 +4895,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-a3q0GZCD.js",
+          "/assets/decoder-analysis.worker-C5w4BtTS.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -11186,10 +11186,13 @@ function derCipher(b) {
 }
 function parseSm2Cipher(value) {
   const v = value.trim();
-  if (v.length < 128) return null;
+  if (v.length < 128 || v.length > 4e6) return null;
+  const isHex = /^[0-9a-fA-F]+$/.test(v);
+  const head = (isHex && v.length % 2 === 0 ? hexBytes(v.slice(0, 282)) : null) ?? base64Bytes(v.slice(0, 188).replace(/=+$/, ""));
+  if (!head || !(head[0] === 48 || pointAt(head, 0) || head[0] === 4 && pointAt(head, 1))) return null;
   let bytes = null;
   let encoding = "hex";
-  if (/^[0-9a-fA-F]+$/.test(v)) bytes = hexBytes(v);
+  if (isHex) bytes = hexBytes(v);
   if (!bytes) {
     bytes = base64Bytes(v);
     encoding = "Base64";
@@ -12385,7 +12388,7 @@ function base64Of(b) {
   return o;
 }
 const canon = (v) => v.h !== void 0 ? v.h.toLowerCase() : v.s !== void 0 ? textHex(v.s) : null;
-function readable$1(h) {
+function readable$2(h) {
   if (!h.length) return null;
   try {
     const t = new TextDecoder("utf-8", { fatal: true }).decode(bytesOfHex(h));
@@ -12395,7 +12398,7 @@ function readable$1(h) {
   }
 }
 const ascii = (h) => {
-  const t = h.length / 2 <= 64 ? readable$1(h) : null;
+  const t = h.length / 2 <= 64 ? readable$2(h) : null;
   return t !== null && /^[\x20-\x7e]+$/.test(t) ? t : null;
 };
 const clip = (s, n = 48) => s.length > n ? s.slice(0, n) + "…" : s;
@@ -12496,7 +12499,7 @@ function walk(top, peers, known, prefix, depth, st, inCode) {
     if (vals.length >= 2 && vals.map((x) => x.h).join("") === rh) {
       st.folded++;
       const allRaw = vals.every((x) => !known.has(x.h) && !lengthOf(x.h, known));
-      const t = allRaw && rh.length / 2 <= 64 ? readable$1(rh) : null;
+      const t = allRaw && rh.length / 2 <= 64 ? readable$2(rh) : null;
       const fixed = variance(idx, k, same2) === "每次相同" ? "，每次相同" : "";
       learn(known, rh, t !== null ? JSON.stringify(t) + "（由 " + vals.length + " 段接成" + fixed + "）" : vals.map((x) => withSize(told(x.a), x.h)).join(" + "), false);
       return;
@@ -12966,7 +12969,7 @@ const DIGEST_INFO = [
   ["SHA-384", "3041300d060960864801650304020205000430"],
   ["SHA-512", "3051300d060960864801650304020305000440"]
 ];
-const readable = (b) => {
+const readable$1 = (b) => {
   if (!b.length) return null;
   const s = utf8Text(b);
   return s !== null && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f�]/.test(s) ? s : null;
@@ -13000,7 +13003,7 @@ function splitPadding(base, k) {
     }
   }
   const raw = toBytes(base, 0);
-  if (readable(raw) !== null && raw.length >= 1) return { padding: { kind: "none" }, body: raw };
+  if (readable$1(raw) !== null && raw.length >= 1) return { padding: { kind: "none" }, body: raw };
   return { padding: { kind: "unknown" }, body: em };
 }
 function valueInts(value) {
@@ -13033,14 +13036,14 @@ function matchModPow(value, calls, maxMs = 1500) {
         const k = bits + 7 >> 3;
         const sp = splitPadding(b.x, k);
         let body = sp.body, reversed = false;
-        if (sp.padding.kind !== "unknown" && sp.padding.kind !== "pkcs1-sig" && readable(body) === null) {
+        if (sp.padding.kind !== "unknown" && sp.padding.kind !== "pkcs1-sig" && readable$1(body) === null) {
           const r = body.slice().reverse();
-          if (readable(r) !== null) {
+          if (readable$1(r) !== null) {
             body = r;
             reversed = true;
           }
         }
-        return { id: c.id, bits, n: n.x.toString(16), e: e.x.toString(16), names: { base: b.name, e: e.name, n: n.name }, output: hit.output, padding: sp.padding, text: sp.padding.kind === "unknown" ? null : readable(body), hex: hexOf$1(body), reversed };
+        return { id: c.id, bits, n: n.x.toString(16), e: e.x.toString(16), names: { base: b.name, e: e.name, n: n.name }, output: hit.output, padding: sp.padding, text: sp.padding.kind === "unknown" ? null : readable$1(body), hex: hexOf$1(body), reversed };
       }
     }
   }
@@ -13070,6 +13073,152 @@ function modulusSpot(code, nHex) {
     if (b && hexOf$1(b).includes(want)) return { start: m.index, end, how: "der" };
   }
   return null;
+}
+function tlv(b, at) {
+  if (at + 2 > b.length) return null;
+  const tag = b[at];
+  let len = b[at + 1], p = at + 2;
+  if (len & 128) {
+    const n = len & 127;
+    if (n < 1 || n > 4 || p + n > b.length) return null;
+    len = 0;
+    for (let i = 0; i < n; i++) len = len * 256 + b[p + i];
+    p += n;
+  }
+  if (p + len > b.length) return null;
+  return { tag, start: p, end: p + len };
+}
+function children(b, t) {
+  const out = [];
+  for (let at = t.start; at < t.end; ) {
+    const c = tlv(b, at);
+    if (!c || c.end > t.end || out.length > 16) return null;
+    out.push(c);
+    at = c.end;
+  }
+  return out;
+}
+const intOf = (b, t) => t.end > t.start ? BigInt("0x" + hexOf$1(b.subarray(t.start, t.end))) : 0n;
+function rsaAlg(b, t) {
+  const k = t.tag === 48 ? children(b, t) : null;
+  return !!k?.length && k[0].tag === 6 && hexOf$1(b.subarray(k[0].start, k[0].end)).startsWith("2a864886f70d0101");
+}
+function keyOfDer(b) {
+  const top = tlv(b, 0);
+  if (!top || top.tag !== 48) return null;
+  const k = children(b, top);
+  if (!k) return null;
+  const done = (kind, format, n, e, d) => {
+    const bits = n.toString(2).length;
+    if (bits < 256 || bits > 8192 || e < 3n || e >= n || d !== void 0 && (d < 2n || d >= n)) return null;
+    return { kind, format, bits, n, e, ...d !== void 0 ? { d } : {} };
+  };
+  if (k.length >= 9 && k.slice(0, 9).every((x) => x.tag === 2)) return done("private", "PKCS#1", intOf(b, k[1]), intOf(b, k[2]), intOf(b, k[3]));
+  if (k.length === 2 && k[0].tag === 2 && k[1].tag === 2) return done("public", "PKCS#1", intOf(b, k[0]), intOf(b, k[1]));
+  if (k.length >= 3 && k[0].tag === 2 && k[2].tag === 4 && rsaAlg(b, k[1])) {
+    const inner = keyOfDer(b.subarray(k[2].start, k[2].end));
+    return inner?.kind === "private" ? { ...inner, format: "PKCS#8" } : null;
+  }
+  if (k.length === 2 && k[1].tag === 3 && rsaAlg(b, k[0]) && b[k[1].start] === 0) {
+    const inner = keyOfDer(b.subarray(k[1].start + 1, k[1].end));
+    return inner?.kind === "public" ? { ...inner, format: "SPKI" } : null;
+  }
+  return null;
+}
+function keyBodies(text) {
+  const out = [];
+  const s = text.replace(/\\[nrt]/g, "\n");
+  const pem = /-----BEGIN[^-\n]*-----([\s\S]*?)-----END[^-\n]*-----/g;
+  let any = false;
+  for (let m = pem.exec(s); m && out.length < 8; m = pem.exec(s)) {
+    any = true;
+    const body2 = m[1].replace(/^[A-Za-z-]+:.*$/gm, "").replace(/[\s"'`]/g, "");
+    const der2 = base64Bytes(body2);
+    if (der2) out.push({ der: der2, armored: true });
+  }
+  if (any) return out;
+  const body = s.replace(/[\s"'`]/g, "");
+  if (body.length < 100 || body.length > 4e4) return out;
+  if (/^[0-9a-fA-F]+$/.test(body)) {
+    const der2 = hexBytes(body);
+    if (der2) out.push({ der: der2, armored: false });
+  }
+  const der = base64Bytes(body);
+  if (der) out.push({ der, armored: false });
+  return out;
+}
+function parseRsaKey(text) {
+  if (text.length > 6e4) return null;
+  for (const c of keyBodies(text)) {
+    const k = keyOfDer(c.der);
+    if (k) return { ...k, armored: c.armored };
+  }
+  return null;
+}
+const readable = (b) => {
+  if (!b.length) return null;
+  const s = utf8Text(b);
+  return s !== null && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f�]/.test(s) ? s : null;
+};
+function cipherInts(s, n, k) {
+  const v = s.trim().replace(/\s+/g, "");
+  const out = [];
+  if (/^[0-9a-fA-F]+$/.test(v) && v.length <= 2 * k && v.length >= 2 * (k - 8)) {
+    const x = BigInt("0x" + v);
+    if (x > 1n && x < n) out.push({ x, input: "十六进制" });
+  }
+  const b = base64Bytes(v);
+  if (b && b.length <= k && b.length >= k - 8) {
+    const x = BigInt("0x" + (hexOf$1(b) || "0"));
+    if (x > 1n && x < n) out.push({ x, input: "Base64" });
+  }
+  return out;
+}
+function rsaDecryptWithKeys(keys, ciphers, maxMs = 2e3) {
+  const began = Date.now();
+  let weak = null;
+  const seen = /* @__PURE__ */ new Set();
+  for (let ki = 0; ki < keys.length && ki < 40; ki++) {
+    const key = parseRsaKey(keys[ki]);
+    if (!key) continue;
+    const id = key.n.toString(36) + ":" + (key.d ?? key.e).toString(36);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const k = key.bits + 7 >> 3;
+    for (let ci = 0; ci < ciphers.length && ci < 40; ci++) {
+      for (const c of cipherInts(ciphers[ci], key.n, k)) {
+        if (Date.now() - began > maxMs) return weak;
+        const sp = splitPadding(modPow(c.x, key.d ?? key.e, key.n), k);
+        if (sp.padding.kind === "unknown") continue;
+        const text = readable(sp.body);
+        const strong = sp.padding.kind === "oaep" || sp.padding.kind === "none" || sp.padding.kind === "pkcs1-sig" && sp.padding.fill >= 8 || sp.padding.kind === "pkcs1-enc" && text !== null && sp.body.length >= 8;
+        const hit = { keyIndex: ki, cipherIndex: ci, key: { kind: key.kind, format: key.format, bits: key.bits, armored: key.armored }, input: c.input, padding: sp.padding, text, hex: hexOf$1(sp.body), strong };
+        if (strong) return hit;
+        weak ??= hit;
+      }
+    }
+  }
+  return weak;
+}
+function rsaKeySpots(code, max = 8) {
+  const out = [];
+  const b64Re = /M[A-Za-z0-9+/]{60,}={0,2}/g;
+  for (let m = b64Re.exec(code); m && out.length < max; m = b64Re.exec(code)) {
+    let text = m[0], end = m.index + m[0].length;
+    for (let k = 0; k < 120; k++) {
+      const gap = /^(?:\\[nrt]|\s|["'`]\s*\+\s*["'`])+/.exec(code.slice(end, end + 40));
+      if (!gap) break;
+      const next = /^[A-Za-z0-9+/]{4,}={0,2}/.exec(code.slice(end + gap[0].length, end + gap[0].length + 200));
+      if (!next) break;
+      text += next[0];
+      end += gap[0].length + next[0].length;
+    }
+    b64Re.lastIndex = end;
+    if (text.length < 120) continue;
+    const key = parseRsaKey(text);
+    if (key) out.push({ start: m.index, end, text, kind: key.kind, format: key.format, bits: key.bits });
+  }
+  return out;
 }
 const traverse = typeof _traverse$1 === "function" ? _traverse$1 : _traverse$1.default;
 const AST_KEEP = 10;
@@ -13245,6 +13394,10 @@ function runJob(j) {
       const c = parseSm2Cipher(j.value);
       return c ? verifySm2(c, j.inputs) : null;
     }
+    case "rsa-key-decrypt":
+      return rsaDecryptWithKeys(j.keys, j.ciphers, j.maxMs);
+    case "rsa-key-spots":
+      return rsaKeySpots(j.code);
   }
 }
 function nodeCipher(h) {
@@ -13534,7 +13687,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-a3q0GZCD.js",
+        "/assets/decoder-analysis.worker-C5w4BtTS.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -14633,7 +14786,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-a3q0GZCD.js",
+          "/assets/decoder-analysis.worker-C5w4BtTS.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -17619,11 +17772,12 @@ async function sm2KeysInScripts(alive) {
       spot: (o) => ({ text: inline ? "页面 HTML 里的内联脚本（" + pageName(d.url) + " 第 " + (d.startLine + src.slice(0, o).split("\n").length) + " 行）" : d.url ? shortUrl(d.url) + " 第 " + src.slice(0, o).split("\n").length + " 行" : "页面运行时生成的一段脚本" })
     });
   }
+  let budget = 6e7;
   for (const c of codes) {
     let spots = sm2KeysBy.get(c.key);
     if (!spots) {
-      if (!/[0-9a-fA-F]{128}|[A-Za-z0-9+/]{40}/.test(c.code)) spots = [];
-      else spots = await localTry({ job: "sm2-keys", code: c.code }, "field", "加密方式核对：在 " + c.label + " 里找 SM2 公钥出错") ?? [];
+      if ((budget -= c.code.length) < 0) break;
+      spots = await localTry({ job: "sm2-keys", code: c.code }, "field", "加密方式核对：在 " + c.label + " 里找 SM2 公钥出错") ?? [];
       if (!alive()) return null;
       if (sm2KeysBy.size >= 200) sm2KeysBy.delete(sm2KeysBy.keys().next().value);
       sm2KeysBy.set(c.key, spots);
@@ -18447,7 +18601,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-a3q0GZCD.js",
+        "/assets/decoder-analysis.worker-C5w4BtTS.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
