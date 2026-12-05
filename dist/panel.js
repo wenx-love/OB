@@ -4217,13 +4217,33 @@ function classifyPayload(text) {
   if (looksEncoded(unq)) return { kind: "encoded", encoded: [{ path: WHOLE, value: unq, guess: guessByShape(unq) ?? "编码过的数据" }] };
   return { kind: "text", encoded: [] };
 }
+function encodedBytes(input) {
+  const v = input.trim();
+  if (v.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(v)) return v.length / 2;
+  if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(v)) return Math.floor(v.replace(/=+$/, "").length * 3 / 4);
+  return v.length;
+}
+function hasContent(json) {
+  let seen = 0;
+  const walk2 = (x, depth) => {
+    if (++seen > 2e3 || depth > 12) return false;
+    if (typeof x === "string") return x.trim().length > 0;
+    if (typeof x === "number" || typeof x === "boolean") return true;
+    if (Array.isArray(x)) return x.some((y) => walk2(y, depth + 1));
+    if (x && typeof x === "object") return Object.values(x).some((y) => walk2(y, depth + 1));
+    return false;
+  };
+  return walk2(json, 0);
+}
 function readablePlain(out, input) {
   if (typeof out !== "string" || !out || out === input) return { readable: false };
+  const n = encodedBytes(input);
+  if (n >= 256 && new TextEncoder().encode(out).length * 8 < n) return { readable: false };
   const s = out.trim();
   if (s.startsWith("{") || s.startsWith("[")) {
     try {
       const json = JSON.parse(s);
-      if (json && typeof json === "object") return { readable: true, json };
+      if (json && typeof json === "object") return hasContent(json) ? { readable: true, json } : { readable: false };
     } catch {
     }
   }
@@ -4703,7 +4723,7 @@ function noopPanel() {
     tryDecrypt: async () => []
   };
 }
-function errText(e) {
+function errText$1(e) {
   return e && e.message ? String(e.message) : String(e);
 }
 function fmt(v) {
@@ -4996,7 +5016,7 @@ function initManualPanel(ctx) {
     try {
       ast = astOf2(script);
     } catch (e) {
-      setInfo("脚本源码解析失败：" + errText(e));
+      setInfo("脚本源码解析失败：" + errText$1(e));
       updateControls();
       return;
     }
@@ -5084,9 +5104,9 @@ function initManualPanel(ctx) {
       choices = [];
       void renderFrames();
       if (quiet) {
-        setInfo("收到暂停，但没有保存到调用栈：" + errText(e));
+        setInfo("收到暂停，但没有保存到调用栈：" + errText$1(e));
       } else {
-        setResult("读取调用栈失败：" + errText(e));
+        setResult("读取调用栈失败：" + errText$1(e));
       }
     }
   }
@@ -5109,7 +5129,7 @@ function initManualPanel(ctx) {
       scopesEl.textContent = lines.join(NL);
       scopesEl.hidden = false;
     } catch (e) {
-      setResult("读取作用域失败：" + errText(e));
+      setResult("读取作用域失败：" + errText$1(e));
     }
   }
   async function evalChoice(frame, script, choice, perPause) {
@@ -5171,7 +5191,7 @@ function initManualPanel(ctx) {
         r.ok ? "已加入验证（手动求值，只算 1 次观测）。这是在暂停时重新执行一次调用，不是读取原调用当时的返回值；能否替换由验证和替换前检查决定。" : "未加入验证。"
       ].join(NL));
     } catch (e) {
-      setResult("❌ 求值出错：" + errText(e));
+      setResult("❌ 求值出错：" + errText$1(e));
     } finally {
       busy = false;
       updateControls();
@@ -5417,7 +5437,7 @@ function initManualPanel(ctx) {
       try {
         res = await ctx.sandboxDecode(buildSandboxCheck(prog, [...crossExprs, ...same2.map((p) => p.expression)]));
       } catch (e) {
-        lines.push("沙箱预解码出错（" + rootName + "）：" + errText(e) + "。这些调用保留原样");
+        lines.push("沙箱预解码出错（" + rootName + "）：" + errText$1(e) + "。这些调用保留原样");
         continue;
       }
       const cc = crossCheckSandbox(crossExprs.map((expression, i) => ({ expression, sandbox: res.values[i], runtime: crossRuntime[i] })));
@@ -5727,7 +5747,7 @@ function initManualPanel(ctx) {
         setResult(["断点命中后自动分析当前函数：" + targets.length + " 个调用点，" + ok + " 个取得已确认的值。", ...lines, ...depLines, ...restLines, ...sbLines, ...evLines, ...applied ? ["", "自动应用到右栏：", applied] : [], ...brLines.length ? ["", ...brLines] : []].join(NL));
       }
     } catch (e) {
-      setResult(["❌ 自动分析出错：" + errText(e), ...lines].join(NL));
+      setResult(["❌ 自动分析出错：" + errText$1(e), ...lines].join(NL));
     } finally {
       busy = false;
       autoRunning = false;
@@ -5966,7 +5986,7 @@ function initManualPanel(ctx) {
       }
       setResult(["暂停所在函数里的 " + targets.length + " 个调用点：" + ok + " 个已加入验证（每个只算 1 次观测），" + (targets.length - ok) + " 个没有。", ...lines].join(NL));
     } catch (e) {
-      setResult(["❌ 求值出错：" + errText(e), ...lines].join(NL));
+      setResult(["❌ 求值出错：" + errText$1(e), ...lines].join(NL));
     } finally {
       busy = false;
       updateControls();
@@ -5992,7 +6012,7 @@ function initManualPanel(ctx) {
         if (paused && frames.length > 0) ctx.revealPause?.(frames[0]);
       }
     } catch (e) {
-      ctx.log("error", "断点处的自动分析出错：" + errText(e));
+      ctx.log("error", "断点处的自动分析出错：" + errText$1(e));
     } finally {
       driving = false;
     }
@@ -6344,7 +6364,7 @@ function initManualPanel(ctx) {
   const GLOBAL_SAMPLE = 8;
   function decodeWithoutPause(scriptId) {
     if (globalTask || paused) return;
-    globalTask = runWithoutPause(scriptId).catch((e) => ctx.log("warn", "不下断点解码出错：" + errText(e))).finally(() => {
+    globalTask = runWithoutPause(scriptId).catch((e) => ctx.log("warn", "不下断点解码出错：" + errText$1(e))).finally(() => {
       globalTask = null;
     });
   }
@@ -6553,7 +6573,7 @@ function initManualPanel(ctx) {
         if (d && d.success && typeof d.html === "string") return { url: String(d.url ?? ""), html: d.html };
         return { error: d && d.error || "后台没有返回结果" };
       } catch (e) {
-        return { error: errText(e) };
+        return { error: errText$1(e) };
       }
     },
     fullObject: async (objectId, pauseId) => {
@@ -15220,6 +15240,28 @@ function observedFieldsFor(url) {
   return acc ? observedConstantFields(acc) : [];
 }
 let antidebugBannerClosed = false;
+document.getElementById("antidebug-hold-reload")?.addEventListener("click", () => {
+  if (!rtPort || inspectedTabId === void 0) return;
+  try {
+    rtPort.postMessage({ type: "debugger-resume", tabId: inspectedTabId });
+  } catch {
+  }
+  const hold = document.getElementById("antidebug-hold");
+  if (hold) hold.hidden = true;
+  setTimeout(() => {
+    try {
+      chrome.devtools.inspectedWindow.reload({});
+    } catch {
+    }
+  }, 200);
+});
+document.getElementById("antidebug-hold-resume")?.addEventListener("click", () => {
+  if (!rtPort || inspectedTabId === void 0) return;
+  try {
+    rtPort.postMessage({ type: "debugger-resume", tabId: inspectedTabId });
+  } catch {
+  }
+});
 document.getElementById("antidebug-banner-close")?.addEventListener("click", () => {
   const b = document.getElementById("antidebug-banner");
   if (b) b.hidden = true;
@@ -17004,6 +17046,7 @@ const TRACE_POINTS_MAX = 160;
 const callRec = { active: false, starting: false, points: 0, scripts: 0, seeds: 0, traced: 0, seedField: "", startedAt: 0, stoppedAt: 0, note: "" };
 let callRecReply = null;
 let callRecBar = null;
+const ENTRY_SCAN_MAX = 8e6;
 const CRYPTO_ENTRY_MARK = /_createHmacHelper|_createHelper|decrypt|decipher|mod_?pow|pow(?:er)?_?mod|mod_?exp|exp_?mod|powm|md5|sha_?(?:1|224|256|384|512)|sm3|hmac|encrypt|sign(?:ature)?\b|1732584193|67452301|1779033703|6a09e667|1937774191|7380166f|909522486|36363636/i;
 const entriesBy = /* @__PURE__ */ new Map();
 const recPoints = [];
@@ -17273,7 +17316,7 @@ async function startCallRecording() {
     }
     const points = [];
     let withEntries = 0;
-    const list2 = scripts.filter((sc) => sc.source.length <= 3e6 && CRYPTO_ENTRY_MARK.test(sc.source));
+    const list2 = scripts.filter((sc) => sc.source.length <= ENTRY_SCAN_MAX && CRYPTO_ENTRY_MARK.test(sc.source));
     for (const sc of list2) {
       const d = runtimeOf(sc);
       if (!d) continue;
@@ -19151,7 +19194,14 @@ async function tryDecryptCands(value, cands, owner, alive, progress) {
       need.forEach((x, i) => refsBy.set(rk + ":" + x.o.start + ":" + x.o.end, refs[i]));
     }
     progress("正在页面里试 " + shortUrl(sc.url) + " 里的解密函数（只读）…");
-    const res = await manualPanel.tryDecrypt({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, list2.map((x) => ({ label: x.c.label, start: x.o.start, end: x.o.end, ...refsBy.get(rk + ":" + x.o.start + ":" + x.o.end) })), value, alive, argCode);
+    let res;
+    try {
+      res = await manualPanel.tryDecrypt({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, list2.map((x) => ({ label: x.c.label, start: x.o.start, end: x.o.end, ...refsBy.get(rk + ":" + x.o.start + ":" + x.o.end) })), value, alive, argCode);
+    } catch (e) {
+      if (!alive()) return null;
+      for (const x of list2) tries.push(x.c.label + "：页面里调用出错：" + errText(e));
+      continue;
+    }
     if (!alive()) return null;
     for (let i = 0; i < res.length; i++) {
       const t = res[i];
@@ -19160,7 +19210,12 @@ async function tryDecryptCands(value, cands, owner, alive, progress) {
       let args = decryptArgs(value, bin ? "ArrayBuffer" : null);
       if (t.out === void 0 && t.unreachable) {
         progress("正在按定义位置找页面里的 " + x.c.label + "，只读地调用它…");
-        const d = await callByLocation(x, value, owner, alive);
+        let d;
+        try {
+          d = await callByLocation(x, value, owner, alive);
+        } catch (e) {
+          d = { reason: "按定义位置调用出错：" + errText(e) };
+        }
         if (!alive()) return null;
         if (d.out !== void 0) {
           t.out = d.out;
@@ -19170,7 +19225,12 @@ async function tryDecryptCands(value, cands, owner, alive, progress) {
       if (t.out === void 0 && /副作用/.test(t.reason ?? "") && sandboxLeft > 0) {
         sandboxLeft--;
         progress("正在沙箱里解：页面里只读调用 " + x.c.label + " 被 V8 拒绝，切出它和它依赖的代码、读它用到的页面里的值…");
-        const sb = await decryptInSandbox(sc, x.o, x.rStart, value, owner);
+        let sb;
+        try {
+          sb = await decryptInSandbox(sc, x.o, x.rStart, value, owner);
+        } catch (e) {
+          sb = { reason: errText(e) };
+        }
         if (!alive()) return null;
         if (sb.out !== void 0) {
           t.out = sb.out;
@@ -19200,7 +19260,23 @@ async function tryDecryptCands(value, cands, owner, alive, progress) {
   }
   return { hit: null, tries };
 }
+function errText(e) {
+  return String(e?.message ?? e).split("\n")[0].slice(0, 160);
+}
 async function showResponse(r, out) {
+  const mine = respSeq + 1;
+  try {
+    await showResponseIn(r, out);
+  } catch (e) {
+    if (respSeq !== mine) return;
+    rtLog("warn", "返回内容：分析出错：" + errText(e));
+    const last = out.lastElementChild;
+    if (last && /^正在/.test(last.textContent ?? "")) last.remove();
+    out.append(provLine("warn", "分析返回内容时出错，没做完：" + errText(e)));
+    ensureRecBar(out);
+  }
+}
+async function showResponseIn(r, out) {
   const seq = ++respSeq;
   dropLocalJobs("resp");
   const doneKey = r.requestId + "\n" + r.url;
@@ -21212,6 +21288,20 @@ function handleDebuggerEvent(msg) {
       rtLog("warn", "页面在用 Function / eval 生成的匿名脚本执行 debugger（反调试）。插件每次停一下立刻继续，定时出现的会按内容设为不再暂停；要完全不停，请在 DevTools 设置 → 忽略列表 → 勾选「来自 eval 或控制台的匿名脚本」");
       const banner = document.getElementById("antidebug-banner");
       if (banner && !antidebugBannerClosed) banner.hidden = false;
+      break;
+    }
+    case "antidebug-hold": {
+      const hold = document.getElementById("antidebug-hold");
+      const cnt = document.getElementById("antidebug-hold-count");
+      if (cnt) cnt.textContent = ev.seconds + " 秒内 " + ev.count + " 次" + (ev.recursion ? "，是递归生成的" : "");
+      if (hold) hold.hidden = false;
+      const banner = document.getElementById("antidebug-banner");
+      if (banner) banner.hidden = true;
+      break;
+    }
+    case "antidebug-released": {
+      const hold = document.getElementById("antidebug-hold");
+      if (hold) hold.hidden = true;
       break;
     }
     case "antidebug-storm": {
