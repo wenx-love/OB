@@ -47958,7 +47958,7 @@ function detectCryptoConstants(ast) {
   const strings = [];
   const fnOf = (p) => {
     const f = p.getFunctionParent();
-    return f && f.node.start != null && f.node.end != null ? { key: f.node.start, fn: { start: f.node.start, end: f.node.end, name: fnName$2(f) } } : { key: -1, fn: null };
+    return f && f.node.start != null && f.node.end != null ? { key: f.node.start, fn: { start: f.node.start, end: f.node.end, name: fnName$2(f), ...f.node.body.start != null ? { body: f.node.body.start } : {} } } : { key: -1, fn: null };
   };
   traverse$5(ast, {
     NumericLiteral(p) {
@@ -47972,7 +47972,18 @@ function detectCryptoConstants(ast) {
       if (els.length < 64 || p.node.start == null) return;
       const vals = els.map((e) => libExports$2.isNumericLiteral(e) && Number.isInteger(e.value) ? e.value : null);
       if (vals.filter((v) => v !== null).length < 64) return;
-      arrays.push({ values: vals, start: p.node.start, fn: fnOf(p).fn });
+      const usedIn = [];
+      try {
+        const par = p.parentPath;
+        const id = par?.isVariableDeclarator() && libExports$2.isIdentifier(par.node.id) ? par.node.id.name : par?.isAssignmentExpression() && par.node.right === p.node && libExports$2.isIdentifier(par.node.left) ? par.node.left.name : null;
+        const binding2 = id ? p.scope.getBinding(id) : null;
+        for (const ref of (binding2?.referencePaths ?? []).slice(0, 200)) {
+          const b = fnOf(ref).fn?.body;
+          if (b !== void 0 && !usedIn.includes(b) && usedIn.length < 24) usedIn.push(b);
+        }
+      } catch {
+      }
+      arrays.push({ values: vals, start: p.node.start, fn: fnOf(p).fn, usedIn });
     },
     StringLiteral(p) {
       const v = p.node.value;
@@ -48034,7 +48045,7 @@ function detectCryptoConstants(ast) {
         else modified.push({ expected: v, found: x >>> 0, start: a.start });
       });
       if (same < tb.values.length / 2) continue;
-      out.push({ algo: tb.algo, part: tb.part + "（" + tb.values.length + " 项）", status: modified.length ? "modified" : "standard", matched: same, total: tb.values.length, modified: modified.slice(0, 8), fn: a.fn, anchor: a.start });
+      out.push({ algo: tb.algo, part: tb.part + "（" + tb.values.length + " 项）", status: modified.length ? "modified" : "standard", matched: same, total: tb.values.length, modified: modified.slice(0, 8), fn: a.fn, anchor: a.start, ...a.usedIn.length ? { usedIn: a.usedIn } : {} });
     }
   }
   for (const s of strings) {
