@@ -146,6 +146,23 @@ function moduleIdOf(M: NodePath): ModuleId | null {
   const k = prop.node as any;
   return t.isNumericLiteral(k.key) ? k.key.value : keyName(k.key, !!k.computed);
 }
+/**
+ * 这些位置各自在哪个打包模块里（模块表里的那个函数的范围）；不在模块里的为 null。
+ * 加密库和业务代码打包在同一个脚本里时，调用栈上第一个不在库那个模块里的帧才是业务代码
+ */
+export function moduleAt(ast: File, offsets: number[]): ({ start: number; end: number } | null)[] {
+  const out: ({ start: number; end: number } | null)[] = offsets.map(() => null);
+  traverse(ast, {
+    Function(p: Fn) {
+      const s = p.node.start!, e = p.node.end!;
+      const idx: number[] = [];
+      offsets.forEach((o, i) => { if (o >= s && o < e) idx.push(i); });
+      if (!idx.length) { p.skip(); return; }
+      if (p.node.params.length <= 3 && moduleIdOf(p) !== null) for (const i of idx) out[i] = { start: s, end: e };
+    },
+  } as any);
+  return out;
+}
 /** name 是不是模块函数 M 的第 index 个参数 */
 function paramOf(at: NodePath, name: string, index: number): Fn | null {
   const b = at.scope.getBinding(name);
