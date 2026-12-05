@@ -34,6 +34,7 @@ import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, t
 import { fieldShapes, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from '../../core/field-writers.js';
 import { standardVectorMatch, findingNote, type CryptoFinding } from '../../core/crypto-detect.js';
 import { valueShape, digestsOfSize, requestAtoms, variantsFromFindings, variantMatches, jwtKeyAmong, type Atom, type DigestKind } from '../../core/field-verdict.js';
+import { uuidFits, uuidLayoutAfter, uuidLayoutText, uuidHowText, uuidKindText, type UuidSource, type UuidGen, type UuidLayout } from '../../core/uuid-detect.js';
 import { splitSecretFields, SECRET_GROUPS, groupOf } from '../../core/request-secrets.js';
 import { classifyPayload, readablePlain, sha256Hex, type DecryptCandidate, type OutsideRef } from '../../core/response-decode.js';
 import { isBinaryString, latin1Bytes, bytesString, base64ToBytes, hexDump, knownBinaryFormat, utf8TextOf, binaryFacts, bytesArgCode } from '../../core/binary-payload.js';
@@ -2929,34 +2930,81 @@ function definesWanted(sc: Script, wanted: WantedTarget[]): boolean {
   // 88077: function (n, t, r) {、88077: (n, t, r) => {、88077(n, t, r) {、"abc1": function
   return new RegExp('(?:^|[,{\\s])["\']?(?:' + ids.join('|') + ')["\']?\\s*(?::\\s*(?:function\\b|\\(|[A-Za-z_$][\\w$]*\\s*=>)|\\([\\w$,\\s]*\\)\\s*\\{)').test(sc.source);
 }
-/** 页面的 HTML 文档（主页面和内嵌的页面，最多 4 个，按加载时的原文；用 DevTools 的资源接口读，不在页面里执行代码） */
-let pageDocsKept: { url: string; content: string }[] | null = null;
-function pageDocuments(): Promise<{ url: string; content: string }[]> {
+/**
+ * 页面的 HTML 文档：主页面和内嵌的页面，最多 4 个，按加载时的原文。用 DevTools 的资源接口读，不在页面里执行代码。
+ * live：原文读不到，用的是页面现在的 HTML（DOM 序列化的结果）。行号对不上原文，页面脚本也可能改过 DOM，所以只认 liveHtmlHit 里的那几处。
+ */
+interface PageDoc { url: string; content: string; live?: boolean }
+/** docs：读到了原文的文档；missing：DevTools 列出了、原文读不到的文档地址 */
+let pageDocsKept: { docs: PageDoc[]; missing: string[] } | null = null;
+function capturedDocuments(): Promise<{ docs: PageDoc[]; missing: string[] }> {
   if (pageDocsKept) return Promise.resolve(pageDocsKept);
   return new Promise((resolve) => {
-    const out: { url: string; content: string }[] = [];
+    const docs: PageDoc[] = [];
+    const missing: string[] = [];
     let done = false;
     // 读到了的留着：同一次页面加载里文档的原文不变（页面刷新、跳转时清掉）
-    const finish = (): void => { if (!done) { done = true; if (out.length) pageDocsKept = out; resolve(out); } };
+    const finish = (): void => { if (!done) { done = true; const got = { docs, missing }; if (docs.length) pageDocsKept = got; resolve(got); } };
     setTimeout(finish, 6000);
     try {
       const iw: any = inspectedWindow;
       if (typeof iw.getResources !== 'function') { finish(); return; }
       iw.getResources((resources: any[]) => {
-        const docs = (resources ?? []).filter((r) => r && r.type === 'document' && /^https?:/.test(String(r.url))).slice(0, 4);
-        let left = docs.length;
+        const listed = (resources ?? []).filter((r) => r && r.type === 'document' && /^https?:/.test(String(r.url))).slice(0, 4);
+        let left = listed.length;
         if (!left) { finish(); return; }
-        for (const r of docs) {
+        for (const r of listed) {
           try {
             r.getContent((content: any, encoding: any) => {
-              if (typeof content === 'string' && encoding !== 'base64' && content.length <= 5_000_000) out.push({ url: String(r.url), content });
+              if (typeof content === 'string' && content.length > 0 && encoding !== 'base64' && content.length <= 5_000_000) docs.push({ url: String(r.url), content });
+              else missing.push(String(r.url));
               if (--left === 0) finish();
             });
-          } catch { if (--left === 0) finish(); }
+          } catch { missing.push(String(r.url)); if (--left === 0) finish(); }
         }
       });
     } catch { finish(); }
   });
+}
+/**
+ * 2026-12-05 用户：36kr 登录请求体里的 nonce 是 HTML 内联脚本 window.__GATEWAY_SIGN__="…" 里的值，「为什么没有分析出来」。
+ * 实测：页面先打开，过一阵才打开 DevTools、连接调试器，面板写了「不确定」。
+ *   - 页面 HTML 的原文读不到，Chrome 报 "Resource was not cached"：DevTools 没看到页面加载，浏览器也没留原文。
+ *   - 那段内联脚本只给全局变量赋值，跑完就被 V8 回收了，调试器的脚本列表里也没有它。
+ * 所以主文档的原文读不到时，经调试器读页面现在的 HTML（DOM.getOuterHTML，不在页面里执行代码），标 live。
+ */
+/** 刚读过的页面现在的 HTML：同一次核对里会连着找几段值，几秒内不重读（页面刷新、跳转时清掉） */
+let liveHtmlKept: { at: number; got: { url: string; html: string } | { error: string } } | null = null;
+async function pageDocuments(): Promise<PageDoc[]> {
+  const { docs, missing } = await capturedDocuments();
+  if (docs.length && !missing.length) return docs;
+  if (!manualPanel || rtStatus !== 'connected') return docs;
+  if (!liveHtmlKept || Date.now() - liveHtmlKept.at > 3000) liveHtmlKept = { at: Date.now(), got: await manualPanel.liveHtml() };
+  const live = liveHtmlKept.got;
+  if ('error' in live || !live.html) return docs;
+  // 读到了一部分原文（例如内嵌的页面）：主文档要是读不到原文的那个才用它现在的 HTML。
+  // 读到了的原文里没有这个值，就不能再到现在的 HTML 里找：那里多出来的是页面脚本后来写进去的
+  const noHash = (u: string): string => u.split('#')[0];
+  if (docs.length && !missing.some((u) => noHash(u) === noHash(live.url))) return docs;
+  return [...docs, { url: live.url, content: live.html, live: true }];
+}
+/**
+ * 页面现在的 HTML（live）里，值写在哪。只认两处：没有 src 的 <script> 的正文，<meta> 标签。
+ * 这两处页面脚本一般不会动；别处（属性、文字）的值可能是页面脚本后来写进 DOM 的，不能说是服务器给的
+ */
+function liveHtmlHit(html: string, find: (code: string) => number): { where: string; code: string; at: number } | null {
+  const re = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>|<meta\b[^>]*>/gi;
+  for (let m = re.exec(html); m; m = re.exec(html)) {
+    if (m[2] !== undefined) {
+      if (/\ssrc\s*=/i.test(m[1] ?? '')) continue;
+      const at = find(m[2]);
+      if (at >= 0) return { where: '内联脚本', code: m[2], at };
+    } else {
+      const at = find(m[0]);
+      if (at >= 0) return { where: ' meta 标签', code: m[0], at };
+    }
+  }
+  return null;
 }
 const FIELD_WHERE: Record<string, string> = { query: 'query 参数 ', body: '请求体字段 ', form: '表单字段 ', header: '请求头 ', cookie: 'Cookie ' };
 /** 名字像摘要、签名的调用：它们附近的字面量可能是盐、密钥 */
@@ -3084,6 +3132,15 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
     if (!alive()) return null;
     res.pageDocs = docs.length;
     for (const d of docs) {
+      if (d.live) {
+        const hit = liveHtmlHit(d.content, inCode);
+        if (!hit) continue;
+        out.push(provHead('ok', '加密方式', '页面没有算，是页面 HTML 里的' + hit.where + '写着的（' + pageName(d.url) + '）'));
+        out.push(provLine('info', '原文：' + around(hit.code, hit.at)));
+        // 2026-12-05 用户：「页面 HTML 的原文浏览器没有留下……所以没有原文的行号」这句话不用说
+        out.push(provEvidence('服务器生成页面时写进去的，页面原样带上（重新打开页面，服务器可能给一个新的）'));
+        return settled();
+      }
       const at = inCode(d.content);
       if (at < 0) continue;
       out.push(provHead('ok', '加密方式', '页面没有算，是页面的 HTML 里写着的（' + pageName(d.url) + ' 第 ' + lineOf(d.content, at) + ' 行）'));
@@ -3111,6 +3168,69 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
   }
   return res;
 }
+/** 生成 UUID 的函数在哪个脚本的哪段代码里（还原后的代码，或原文） */
+interface UuidAt { sc: Script; code: string; restored: boolean }
+/** 写入位置调用的函数不在那个脚本里（全局函数在别的脚本里定义）：按调用时用的名字在别的脚本里找生成 UUID 的函数 */
+async function uuidGenNamed(name: string, except: Script, alive: () => boolean): Promise<{ gen: UuidGen; at: UuidAt } | null> {
+  const cands = scripts.filter((sc) => sc !== except && sc.source.length <= 3_000_000 && sc.source.includes(name) && /Math\.random|getRandomValues|randomUUID/.test(sc.source)).slice(0, 6);
+  for (const sc of cands) {
+    const restored = typeof sc.recovered === 'string' && !!restoredPosOf.get(sc);
+    const code = restored ? (sc.recovered as string) : sc.source;
+    const gens = await localTry<UuidGen[]>({ job: 'uuid-named', code, names: [name] }, 'field', '加密方式核对：在 ' + shortUrl(sc.url) + ' 里找 ' + name + ' 出错');
+    if (!alive()) return null;
+    if (gens?.length) return { gen: gens[0], at: { sc, code, restored } };
+  }
+  return null;
+}
+/**
+ * 2026-12-05 用户（birdreport 的请求头 requestid）：「这个是UUID，插件没有问题能找到加密位置，就是我说一下这个是UUID你看看，
+ * 让插件认识一下以后就说是UUID」。
+ * 写进去的值是认得出的 UUID 生成函数给的（uuid-detect.ts：顺着变量、函数调用找到它），同一接口里这个字段的每一个值都符合它生成的格式：
+ * 就是 UUID（随机的），不当摘要重算、不当密文解。返回空数组：不是；null：用户已经点了别的字段
+ */
+async function uuidVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: { sc: Script; restored: boolean; code: string; writers: FieldWriter[] }[], alive: () => boolean, progress: (text: string) => void): Promise<HTMLElement[] | null> {
+  const v = f.value.trim();
+  // 只有 32 个十六进制字符（可以带连字符）的值可能是 UUID：别的不用去看代码
+  if (!/^[0-9a-fA-F-]+$/.test(v) || v.replace(/-/g, '').length !== 32) return [];
+  const label = requestLabel({ method: r.method, url: r.url });
+  const vals = [...new Set([v, ...requests.filter((x) => requestLabel({ method: x.method, url: x.url }) === label).flatMap((x) => wireFieldsOf(x).filter((g) => g.where === f.where && g.path === f.path).map((g) => g.value.trim()))])];
+  for (const p of prepared.slice(0, 8)) {
+    if (!p.writers.length) continue;
+    progress('正在核对「' + f.path + '」的加密方式：看写进去的值是不是生成 UUID 的函数给的…');
+    const got = await localTry<UuidSource[]>({ job: 'uuid-sources', code: p.code, offsets: p.writers.slice(0, 12).map((w) => w.start) }, 'field', '加密方式核对：在 ' + shortUrl(p.sc.url) + ' 里找生成 UUID 的函数出错');
+    if (!alive()) return null;
+    for (const s of got ?? []) {
+      let gen = s.gen;
+      let at: UuidAt = { sc: p.sc, code: p.code, restored: p.restored };
+      if (!gen && s.unresolved) {
+        const other = await uuidGenNamed(s.unresolved, p.sc, alive);
+        if (!alive()) return null;
+        if (other) { gen = other.gen; at = other.at; }
+      }
+      if (!gen) continue;
+      // 生成之后又转了大小写、去掉了连字符的，按处理之后的格式核对；有一个值不符合就不是它直接给的
+      const layout = uuidLayoutAfter(gen.layout, s.transforms);
+      if (vals.every((x) => uuidFits(x, layout))) return uuidLines(gen, s, layout, at, vals.length);
+    }
+  }
+  return [];
+}
+/** UUID 的结论：加密方式、生成它的函数（点了定位）、依据（怎么生成的、线上的值符合它生成的格式）、它是随机的 */
+function uuidLines(g: UuidGen, s: UuidSource, layout: UuidLayout, at: UuidAt, n: number): HTMLElement[] {
+  const v = g.layout.version;
+  const head = v ? 'UUID（第 ' + v.digit + ' 版' + (g.random ? '，随机生成' : '') + '）' : 'UUID（随机生成；这种写法没有设版本位）';
+  const spot = codeSpot(at.sc, at.code, g.start, at.restored);
+  const who = g.name || (g.how === 'randomUUID' ? 'crypto.randomUUID()' : '写入位置这里的代码');
+  const tr = s.transforms.map((x) => (x === 'upper' ? '转成大写' : x === 'lower' ? '转成小写' : '去掉连字符'));
+  return [
+    provHead('ok', '加密方式', head),
+    provLink('info', '生成它的是 ' + who + '（' + spot.text + '，点这里定位）' + (s.steps.length ? '：' + s.steps.join('，') : ''), '在代码里定位生成它的函数', spot.jump),
+    // randomUUID、uuid 库的写法本身已经说了是第 4 版，不再重复
+    provEvidence('依据：' + uuidHowText(g) + (g.how === 'randomUUID' || g.how === 'bytes' ? '' : '——' + uuidKindText(g)) + (tr.length ? '；生成之后又' + tr.join('、') : '') + '。'
+      + (n > 1 ? '同一接口的 ' + n + ' 个值都符合' : '这个值符合') + '这个格式：' + uuidLayoutText(layout)),
+    ...(g.random ? [provEvidence('它是随机生成的，不由请求里的别的值算出来：每次请求都不一样')] : []),
+  ];
+}
 /**
  * 来源没能直接确定的：用请求里的值在本地重算摘要、当密文在本地解；都核对不出来就写「不确定」和查过什么（origin 是 fieldOriginLines 的结果）
  */
@@ -3119,6 +3239,10 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   const v = f.value;
   const shape = valueShape(v);
   const fields = wireFieldsOf(r);
+  // UUID（在④之前）：写进去的值是认得出的 UUID 生成函数给的、线上的值都符合它生成的格式——随机的，不用重算、不用解
+  const uuid = await uuidVerdictLines(r, f, prepared, alive, progress);
+  if (!alive() || uuid === null) return null;
+  if (uuid.length) return [...out, ...uuid];
   // ④ 摘要：用这次请求里的值、写入位置和摘要调用附近的字面量，在本地按标准实现重算
   progress('正在核对「' + f.path + '」的加密方式：用请求里的值在本地重算…');
   await new Promise<void>((res) => setTimeout(res, 0));
@@ -3172,7 +3296,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
     }
     out.push(provHead('warn', '加密方式（签名的密钥）', '不确定'));
     out.push(provEvidence(/^HS/.test(shape.jwt.alg) ? '写入位置和摘要调用附近的 ' + salts.length + ' 个字面量当密钥都算不出这个签名：密钥不在脚本里（通常在服务器上，JWT 是服务器签发的）' : '头部写的是 ' + (shape.jwt.alg || '（没写）') + '，签名用的是私钥，页面里不会有'));
-    out.push(provEvidence('不是写死的常量（' + scripts.length + ' 个脚本' + (origin.otherScripts ? '、' + origin.otherScripts + ' 段内联或运行时生成的脚本' : '') + (origin.pageDocs ? '、页面的 HTML' : '') + '里都没有这个值）' + (origin.looked ? '；更早的 ' + origin.looked + ' 个返回内容里也没有这个值' : '')));
+    out.push(provEvidence('不是写死的常量（' + scripts.length + ' 个脚本' + (origin.otherScripts ? '、' + origin.otherScripts + ' 段内联或运行时生成的脚本' : '') + (origin.pageDocs ? '、页面的 HTML ' : '') + '里都没有这个值）' + (origin.looked ? '；更早的 ' + origin.looked + ' 个返回内容里也没有这个值' : '')));
     return out;
   }
   const dg = await localTry<DigestResult>({ job: 'digest', value: v, atoms: [...atoms, ...salts], findings: allFindings, maxMs: 1500 }, 'field', '加密方式核对：重算摘要出错');
@@ -3235,7 +3359,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
     out.push(provEvidence(cipher.used.length ? '当密文解：' + cipher.used.length + ' 个脚本里的 ' + cipher.siteCount + ' 处加密调用附近的 ' + cipher.literals + ' 个字面量' + (cipher.live ? '、加密函数闭包里读到的 ' + cipher.live + ' 个值' : '')
       + '当密钥，按标准的 AES / SM4 / 3DES / DES / RC4 试了 ' + cipher.tried + ' 种组合，都解不开' + (shape.bytes && shape.bytes.length <= 32 ? '（密文只有 ' + shape.bytes.length + ' 个字节：这么多组合里碰巧解出几个可见字符的不算，要填充和明文加起来的证据足够才算）' : '') : '当密文解：脚本里没找到写成 x.encrypt(…) 的加密调用，没有可以试的密钥'));
   }
-  out.push(provEvidence('不是写死的常量（' + scripts.length + ' 个脚本' + (origin.otherScripts ? '、' + origin.otherScripts + ' 段内联或运行时生成的脚本' : '') + (origin.pageDocs ? '、页面的 HTML' : '') + '里都没有这个值）' + (origin.looked ? '；更早的 ' + origin.looked + ' 个返回内容里也没有这个值' : '')));
+  out.push(provEvidence('不是写死的常量（' + scripts.length + ' 个脚本' + (origin.otherScripts ? '、' + origin.otherScripts + ' 段内联或运行时生成的脚本' : '') + (origin.pageDocs ? '、页面的 HTML ' : '') + '里都没有这个值）' + (origin.looked ? '；更早的 ' + origin.looked + ' 个返回内容里也没有这个值' : '')));
   // 脚本里的摘要函数用固定输入核对过的结果；常量改过的，换掉常量后在本地算，看与页面的结果是不是相同
   const checked = [...new Set([...modified.map((x) => x.sc), ...prepared.map((x) => x.sc), ...libs])].slice(0, 8);
   for (const sc of checked) {
@@ -3701,6 +3825,12 @@ async function verbatimSpot(v: string): Promise<{ text: string; jump?: () => voi
     return { text: (inline ? '原样写在页面 HTML 里的内联脚本里（' + pageName(d.url) + ' 第 ' + (d.startLine + lineOf(d.source, at)) + ' 行；服务器生成页面时写进去的）' : d.url ? '原样写在脚本 ' + shortUrl(d.url) + ' 里' : '原样写在页面运行时生成的一段脚本里') + '：' + around(d.source, at) };
   }
   for (const d of await pageDocuments()) {
+    if (d.live) {
+      // 原文读不到，用的是页面现在的 HTML：只认内联脚本、meta 标签，没有原文的行号
+      const hit = liveHtmlHit(d.content, inCode);
+      if (hit) return { text: '原样写在页面 HTML 里的' + hit.where + '里（' + pageName(d.url) + '；服务器生成页面时写进去的）：' + around(hit.code, hit.at) };
+      continue;
+    }
     const at = inCode(d.content);
     if (at >= 0) return { text: '原样写在页面的 HTML 里（' + pageName(d.url) + ' 第 ' + lineOf(d.content, at) + ' 行；服务器生成页面时给的）：' + around(d.content, at) };
   }
@@ -8070,6 +8200,7 @@ function handlePageReset(reason: string): void {
   cryptoCalls.length = 0;
   recentValuesKept = null;
   pageDocsKept = null;
+  liveHtmlKept = null;
   updateCallRecBar();
   // 页面换了文档：摘要核对的结果（页面加载的 CryptoJS 可能不同）重新做
   cryptoVectorsBy.clear();

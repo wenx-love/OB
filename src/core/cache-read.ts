@@ -9,12 +9,15 @@
  *
  * 前提沿用第 3 条已记录的前提（字符串数组只在第一次调用时创建、之后只被轮换）；缓存里没有的键（这组实参还没被解码过）读不到，保留原调用。
  */
+import type { NodePath } from '@babel/traverse';
+import * as t from '@babel/types';
 import type { CdpPosition } from './capture-plan.js';
 import type { ValidationScript } from './capture-validation.js';
 import { getScriptAst } from './capture-validation.js';
 import { findFunctionPathsByEntry } from './ast-locate.js';
 import { analyzeFunctionFeatures } from './function-features.js';
 import { applyPrivateCache, cacheShapeRecipe, type CacheKeyRecipe } from './private-cache.js';
+import { isSelfReplacementOf } from './callee-identity.js';
 import type { RuntimeValue } from '../extension/debugger/capture-types.js';
 
 export type { CacheKeyRecipe };
@@ -25,13 +28,38 @@ export interface CacheReadPlan {
   assumptions: string[];
 }
 
+/**
+ * 2026-12-05 自替换解码函数的形状：function d(a,b){var arr=E(); return d=function(c,e){…}, d(a,b)}。
+ * 解码和缓存都在内层函数里，外层只取数组、把自己换掉。第一次调用之后 d 指向内层函数，缓存是内层函数的属性。
+ * 025c099（12-02）起，调用全经局部别名时，发现阶段把外层也列为候选，调用点按外层的入口找缓存。
+ * 外层里找不到缓存，断点处就一个值也读不出来：11-29 单断点验收能从缓存读出的值，变成了「解码函数没有可读的缓存」。
+ * 所以按入口找到这样的外层时，改用内层函数做证明。内层赋值必须是外层名字唯一的一次改写（isSelfReplacementOf）。
+ */
+function cacheHolder(fn: NodePath<t.Function>): NodePath<t.Function> {
+  const node = fn.node;
+  if (!t.isFunctionDeclaration(node) || !node.id) return fn;
+  const name = node.id.name;
+  const root = (fn.parentPath ?? fn).scope.getBinding(name);
+  if (!root || root.path.node !== node) return fn;
+  let inner: NodePath<t.Function> | null = null;
+  fn.traverse({
+    AssignmentExpression(p) {
+      if (inner || p.node.operator !== '=' || !t.isIdentifier(p.node.left, { name }) || !t.isFunctionExpression(p.node.right)) return;
+      const right = p.get('right') as NodePath<t.Function>;
+      if (isSelfReplacementOf(root, right)) { inner = right; p.stop(); }
+    },
+  });
+  return inner ?? fn;
+}
+
 /** 解码函数（按入口定位）有可证明的私有取值缓存时，给出读取缓存的键规则；否则 null */
 export function cacheReadPlanFor(script: ValidationScript, functionEntry: CdpPosition): CacheReadPlan | null {
   const { ast } = getScriptAst(script);
   if (!ast) return null;
   const fns = findFunctionPathsByEntry(ast, functionEntry);
   if (fns.length !== 1) return null;
-  const feats: any = applyPrivateCache(fns[0], analyzeFunctionFeatures(fns[0]));
+  const fn = cacheHolder(fns[0]);
+  const feats: any = applyPrivateCache(fn, analyzeFunctionFeatures(fn));
   const proof = (feats.privateCaches ?? []).find((p: any) => p.ok);
   return proof ? { recipe: proof.recipe as CacheKeyRecipe, assumptions: proof.assumptions ?? [] } : null;
 }

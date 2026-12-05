@@ -19,6 +19,7 @@ import { decryptCandidates, outsideRefsFor, type DecryptCandidate, type OutsideR
 import { planFunctionExport, type ExportPlan, type ExportReject } from './function-export.js';
 import { cryptoEntries, matchCalls, explainText, paramsAt, traceFns, computedHeaderWrites, type TraceFn, type CryptoEntry, type RecordedCall, type CallSearch, type TextPart } from './crypto-calls.js';
 import { findFieldWriters, relateAcrossScripts, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from './field-writers.js';
+import { uuidSources, uuidGensNamed, type UuidSource, type UuidGen } from './uuid-detect.js';
 
 /** 一个函数在原文里的范围和它的参数个数、名字（按定义位置在页面里找函数对象用） */
 export interface FnAt { start: number; end: number; arity: number; names: string[] }
@@ -67,7 +68,11 @@ export type LocalJob =
   /** 脚本里写这个字段的位置 */
   | { job: 'field-writers'; code: string; field: string; header: boolean; cookie: boolean }
   /** 几个脚本放在一起，按这次请求的调用栈给写入位置分类（写字段的函数和调用它的函数常常不在同一个文件里） */
-  | { job: 'relate-writers'; scripts: { label: string; url: string; code: string; stack: StackOffset[] }[]; field: string; header: boolean; cookie: boolean };
+  | { job: 'relate-writers'; scripts: { label: string; url: string; code: string; stack: StackOffset[] }[]; field: string; header: boolean; cookie: boolean }
+  /** 2026-12-05 birdreport 的 requestid：写入位置写进去的值是不是生成 UUID 的函数给的（offsets：field-writers 给的 start） */
+  | { job: 'uuid-sources'; code: string; offsets: number[] }
+  /** 别的脚本里叫这些名字的、生成 UUID 的函数（写入位置调用的函数在别的脚本里时） */
+  | { job: 'uuid-named'; code: string; names: string[] };
 
 export interface SitesResult { sites: DecryptSite[]; literals: SecretSource[] }
 export interface CipherResult { hit: CipherHit | null; stats: CipherSearchStats }
@@ -96,7 +101,7 @@ export interface DigestResult {
   timedOut: boolean;
 }
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[] }
-export type LocalResult = SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
+export type LocalResult = UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -252,5 +257,9 @@ function runJob(j: LocalJob): LocalResult {
       return writersIn(j.code, j.field, j.header, j.cookie);
     case 'relate-writers':
       return relateAcrossScripts(j.scripts.map((x) => ({ label: x.label, url: x.url, ast: astOf(x.code) as any, stack: x.stack, writers: writersIn(x.code, j.field, j.header, j.cookie) })));
+    case 'uuid-sources':
+      return uuidSources(astOf(j.code) as any, j.code, j.offsets);
+    case 'uuid-named':
+      return uuidGensNamed(astOnce(j.code) as any, j.code, j.names);
   }
 }

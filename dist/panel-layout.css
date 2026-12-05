@@ -61,8 +61,13 @@ body.req-resizing { cursor: col-resize; user-select: none; }
 .req-detail { flex: 1; min-width: 0; overflow: auto; padding: 8px 12px 16px; font-size: 12px; background: #fbfbfc; }
 .req-row { display: flex; gap: 8px; padding: 3px 8px; cursor: pointer; white-space: nowrap; font-size: 12px; border-bottom: 1px solid #ececec; }
 .req-row:hover { background: rgba(127, 127, 127, 0.1); }
-.req-row.active { background: #dbe8f7; }
+.req-row.active { background: #dbe8f7; box-shadow: inset 3px 0 0 var(--accent); }
 .req-row .req-method { width: 44px; flex: none; font-weight: 600; color: #555555; }
+/* 列表里的方法按颜色分（与详情头部的方法标签同色） */
+.req-row .req-method.m-get { color: #1a7f37; }
+.req-row .req-method.m-post { color: #9a5b00; }
+.req-row .req-method.m-put, .req-row .req-method.m-patch { color: #1a56b8; }
+.req-row .req-method.m-delete { color: #b42318; }
 .req-row .req-method { font-family: var(--mono, Menlo, Consolas, monospace); font-size: 11px; }
 .req-row .req-url { overflow: hidden; text-overflow: ellipsis; }
 .req-row .req-kind { flex: none; font-size: 11px; padding: 0 5px; border-radius: 8px; background: #f3ecdc; color: #8a5a00; }
@@ -79,9 +84,11 @@ body.req-resizing { cursor: col-resize; user-select: none; }
 .req-badge.status.s2 { background: #e3f2e8; color: #1a7f37; }
 .req-badge.status.s3 { background: #e6eefb; color: #1a56b8; }
 .req-badge.status.s4, .req-badge.status.s5 { background: #fde8e8; color: #b42318; }
-.req-section { margin: 0 0 10px; background: #ffffff; border: 1px solid #e4e6ea; border-radius: 6px; overflow: hidden; }
-.req-section-title { display: flex; align-items: center; gap: 6px; padding: 5px 10px; font-size: 12px; font-weight: 600; color: #444c56; background: #f4f5f7; border-bottom: 1px solid #e4e6ea; }
-.req-count { font-size: 11px; font-weight: 600; min-width: 16px; padding: 0 5px; line-height: 16px; text-align: center; border-radius: 8px; background: #dde3ea; color: #444c56; }
+/* 2026-12-05 用户：「加密字段、返回内容、调用栈，这几个字或者背景能不能显眼一点让人一眼就看到的那种，但是也不要太显眼了」。
+   节标题：字大一号、加粗、深色，淡蓝底，左边一条蓝色竖线；不用大色块 */
+.req-section { margin: 0 0 12px; background: #ffffff; border: 1px solid #d5dde6; border-radius: 6px; overflow: hidden; box-shadow: 0 1px 2px rgba(31, 35, 40, 0.04); }
+.req-section-title { display: flex; align-items: center; gap: 7px; padding: 6px 10px 6px 12px; font-size: 13px; font-weight: 700; letter-spacing: 0.5px; color: #17324d; background: #e7eff8; border-bottom: 1px solid #cfdcea; box-shadow: inset 3px 0 0 var(--accent); }
+.req-count { font-size: 11px; font-weight: 600; letter-spacing: 0; min-width: 16px; padding: 0 5px; line-height: 16px; text-align: center; border-radius: 8px; background: #ffffff; color: #2a5d8f; box-shadow: inset 0 0 0 1px #bfd0e2; }
 .req-section-body { padding: 8px 10px; }
 .req-group { display: flex; align-items: flex-start; gap: 10px; padding: 4px 0; }
 .req-group + .req-group { border-top: 1px dashed #eceef1; }
@@ -109,21 +116,24 @@ body.req-resizing { cursor: col-resize; user-select: none; }
 .req-field-name { font-family: var(--mono, Menlo, Consolas, monospace); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .req-field-tag { flex: none; font-size: 10px; padding: 0 5px; line-height: 15px; border-radius: 7px; background: #fff1db; color: #9a5b00; }
 .req-prov { margin-top: 8px; }
+/* 字段的结论与上面的字段列表之间隔一条细线 */
+.req-section-body > .req-prov:not(:first-child) { margin-top: 10px; padding-top: 8px; border-top: 1px solid #e6eaef; }
 .req-prov:empty { display: none; }
-.req-prov-line { padding: 2px 0; }
-.req-rec-bar { display: flex; align-items: baseline; gap: 8px; padding: 2px 0 6px; font-size: 11px; color: #6e7781; }
+.req-prov-line { padding: 2px 0; line-height: 1.55; }
+.req-rec-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; padding: 5px 8px; font-size: 11px; line-height: 1.5; color: #57606a; background: #f6f8fa; border: 1px solid #e4e8ec; border-radius: 4px; }
 .req-rec-bar .req-rec-text { flex: 1 1 auto; min-width: 0; }
 .req-rec-btn { flex: none; font: inherit; font-size: 11px; padding: 1px 8px; border: 1px solid #c9d1d9; border-radius: 4px; background: #ffffff; color: #1a56b8; cursor: pointer; white-space: nowrap; }
 .req-rec-btn:hover { background: #e6eefb; }
-.req-prov-line.info { color: #555555; }
+.req-prov-line.info { color: #424a53; }
 .req-prov-line.warn { color: #8a5a00; }
 .req-prov-line.ok { color: #1a7f37; }
 /* 2026-12-05 用户：「加密字段这里界面优化一下，有点乱了」。结论一行：小标题加粗、上面空一点；依据、查过什么：灰色小字（panel.ts 的 provHead / provEvidence） */
-.req-prov-line[data-role='head'] { margin-top: 6px; }
+.req-prov-line[data-role='head'] { margin-top: 9px; }
 .req-prov-line[data-role='head']:first-child { margin-top: 0; }
-.req-prov-line .req-prov-label { font-weight: 600; }
-.req-prov-line .req-prov-hint { margin-left: 4px; font-size: 11px; color: #8c959f; }
-.req-prov-line[data-role='ev'] { color: #8c959f; font-size: 11px; }
+.req-prov-line .req-prov-label { font-weight: 700; }
+.req-prov-line.info[data-role='head'] .req-prov-label { color: #1f2328; }
+.req-prov-line .req-prov-hint { margin-left: 4px; font-size: 11px; color: #7d8590; }
+.req-prov-line[data-role='ev'] { color: #6e7781; font-size: 11px; }
 /* 点了定位、开始记录的行：悬停加下划线；开始记录那一行一直是蓝色 */
 .req-prov-line[data-link]:hover { text-decoration: underline; }
 .req-prov-line[data-role='action'] { color: #0969da; }
@@ -133,7 +143,7 @@ body.req-resizing { cursor: col-resize; user-select: none; }
 .req-writer .req-tag.lib { background: #eeeeee; color: #777777; }
 .req-writer .req-writer-code { flex: 1 1 100%; }
 .req-writer:hover { background: rgba(127, 127, 127, 0.12); }
-.req-writer.role-last { background: #eef6ee; }
+.req-writer.role-last { background: #eef6ee; box-shadow: inset 2px 0 0 #4aa564; }
 .req-writer .req-loc { flex: none; color: #57606a; }
 
 /* 2026-12-05 用户：返回内容显示不下的用省略号，不要滚动条。收起时每行不换行、超出的截成省略号（行数由 bodyBlock 限制）。
