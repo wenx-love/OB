@@ -45,7 +45,16 @@ body { overflow: hidden; }
 /* 2026-12-04 用户：「两栏宽度默认改成左边小右边大」 */
 .req-list-col { width: 24%; min-width: 160px; flex: none; overflow: auto; }
 .req-list-bar { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 3px 8px; background: #e6e6e8; border-bottom: 1px solid #dbdbdd; }
-.req-list-bar #req-filter { flex: 1; width: auto; max-width: 260px; min-width: 80px; margin-left: 0; }
+.req-list-bar #req-filter { flex: 1; width: auto; max-width: 260px; min-width: 40px; margin-left: 0; }
+/* 2026-12-05 用户：请求列表「能不能像文件那样可以收起来」。标题栏右端 « 收起；收起后左边只留一条窄栏（» 请求 N），点它展开 */
+.req-list-bar #btn-req-collapse { margin-left: auto; }
+#req-body[data-list='closed'] > .req-list-col,
+#req-body[data-list='closed'] > .req-split { display: none; }
+.req-list-rail { flex: none; width: 24px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 0; border: 0; border-right: 1px solid #dbdbdd; background: #e6e6e8; color: #474747; font: inherit; font-size: 12px; cursor: pointer; }
+.req-list-rail:hover { background: #dddddf; color: #000000; }
+.req-list-rail .req-rail-label { writing-mode: vertical-rl; letter-spacing: 2px; font-weight: 600; color: #7272a1; }
+.req-list-rail .req-rail-count { min-width: 16px; padding: 0 3px; border-radius: 8px; background: #dcdcde; color: #303030; font-size: 10px; line-height: 16px; text-align: center; }
+.req-list-rail .req-rail-count:empty { display: none; }
 .req-split { flex: none; width: 5px; margin: 0 -2px; z-index: 1; cursor: col-resize; background: linear-gradient(to right, transparent 2px, #dbdbdd 2px, #dbdbdd 3px, transparent 3px); }
 .req-split:hover, .req-split.dragging { background: linear-gradient(to right, transparent 1px, #7aa7e6 1px, #7aa7e6 4px, transparent 4px); }
 body.req-resizing { cursor: col-resize; user-select: none; }

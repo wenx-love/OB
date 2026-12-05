@@ -2525,6 +2525,19 @@ reqSplitEl?.addEventListener('mousedown', (e: MouseEvent) => {
   document.addEventListener('mousemove', move);
   document.addEventListener('mouseup', up);
 });
+// 2026-12-05 用户：请求列表「能不能像文件那样可以收起来」。标题栏右端 « 收起，左边只留一条窄栏（» 请求 N），点它展开；
+// 收起与否记在 localStorage。收起时请求照常记录，个数照常更新
+const REQ_LIST_CLOSED_KEY = 'ob_recover_req_list_closed';
+const reqRailEl = document.getElementById('req-list-rail') as HTMLButtonElement | null;
+const reqRailCountEl = document.getElementById('req-rail-count');
+function setReqListOpen(open: boolean): void {
+  if (!reqBodyEl) return;
+  reqBodyEl.dataset.list = open ? 'open' : 'closed';
+  if (reqRailEl) reqRailEl.hidden = open;
+}
+setReqListOpen(localStorage.getItem(REQ_LIST_CLOSED_KEY) !== '1');
+document.getElementById('btn-req-collapse')?.addEventListener('click', () => { setReqListOpen(false); localStorage.setItem(REQ_LIST_CLOSED_KEY, '1'); });
+reqRailEl?.addEventListener('click', () => { setReqListOpen(true); localStorage.removeItem(REQ_LIST_CLOSED_KEY); });
 /** 常见库与框架的脚本：这些帧只标成「库」，不当作业务代码（只看地址，是推测） */
 const LIB_URL = /(jquery|zepto|axios|vendors?[.~-]|polyfill|chunk-vendors|vue(\.runtime)?([.-]\w+)*\.js|react(-dom)?[.-]|lodash|underscore|sentry|gtag|analytics|\/hm\.js|umi\.|framework[.-])/i;
 function reqPaneVisible(): boolean {
@@ -2554,6 +2567,7 @@ function updateRequestCounts(): void {
   const n = listedRequests().length;
   if (reqCountEl) reqCountEl.textContent = String(n);
   if (reqBadgeEl) reqBadgeEl.textContent = n ? String(n) : '';
+  if (reqRailCountEl) reqRailCountEl.textContent = n ? String(n) : '';
 }
 function scheduleRequests(): void {
   reqDirty = true;
