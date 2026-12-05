@@ -52748,7 +52748,7 @@ function modulusSpot(code, nHex) {
   for (let m = re.exec(code); m; m = re.exec(code)) {
     let text2 = m[0], end = m.index + m[0].length;
     for (let k = 0; k < 64; k++) {
-      const gap = /^(?:\\n|\\r|["'`+\s])+/.exec(code.slice(end, end + 40));
+      const gap = /^(?:(?:\\n|\\r|\s)+|["'`]\s*\+\s*["'`])+/.exec(code.slice(end, end + 40));
       if (!gap) break;
       const next = /^[A-Za-z0-9+/_-]{4,}={0,2}/.exec(code.slice(end + gap[0].length, end + gap[0].length + 200));
       if (!next) break;
@@ -55835,6 +55835,8 @@ function uuidGensNamed(ast, code, names) {
 const SM2_P = 0xfffffffeffffffffffffffffffffffffffffffff00000000ffffffffffffffffn;
 const SM2_A = 0xfffffffeffffffffffffffffffffffffffffffff00000000fffffffffffffffcn;
 const SM2_B = 0x28e9fa9e9d9f5e344d5a9e4bcf6509a7f39789f515ab8f92ddbcbd414d940e93n;
+const SM2_GX = 0x32c4ae2c1f1981195f9904466a39c9948fe30bbff2660be1715a4589334c74c7n;
+const SM2_GY = 0xbc3736a2f4f6779c59bdcee36b692153d0a9877cc62a474002df32e52139f0a0n;
 function onSm2Curve(x, y) {
   if (x < 0n || y < 0n || x >= SM2_P || y >= SM2_P) return false;
   const r = (y * y - (x * x * x + SM2_A * x + SM2_B)) % SM2_P;
@@ -55938,15 +55940,19 @@ function verifySm2(c, inputs) {
 function sm2KeySpots(code, max = 8) {
   const out = [];
   const hexRe = /(?<![0-9a-fA-F])(?:04)?[0-9a-fA-F]{128}(?![0-9a-fA-F])/g;
+  const isG = (x, y) => x === SM2_GX && y === SM2_GY;
   for (let m = hexRe.exec(code); m && out.length < max; m = hexRe.exec(code)) {
     const h = m[0].length === 130 ? m[0].slice(2) : m[0];
-    if (onSm2Curve(BigInt("0x" + h.slice(0, 64)), BigInt("0x" + h.slice(64)))) out.push({ start: m.index, end: m.index + m[0].length, key: "04" + h.toLowerCase(), how: "hex" });
+    const x = BigInt("0x" + h.slice(0, 64)), y = BigInt("0x" + h.slice(64));
+    if (onSm2Curve(x, y) && !isG(x, y)) out.push({ start: m.index, end: m.index + m[0].length, key: "04" + h.toLowerCase(), how: "hex" });
   }
   const b64Re = /[A-Za-z0-9+/]{40,}={0,2}/g;
   for (let m = b64Re.exec(code); m && out.length < max; m = b64Re.exec(code)) {
-    let text2 = m[0], end = m.index + m[0].length;
+    const esc = m.index > 0 && code[m.index - 1] === "\\" ? 1 : 0;
+    const start = m.index + esc;
+    let text2 = m[0].slice(esc), end = m.index + m[0].length;
     for (let k = 0; k < 16; k++) {
-      const gap = /^(?:\\n|\\r|["'`+\s])+/.exec(code.slice(end, end + 40));
+      const gap = /^(?:\\[nrt]|\s|["'`]\s*\+\s*["'`])+/.exec(code.slice(end, end + 40));
       if (!gap) break;
       const next = /^[A-Za-z0-9+/]{4,}={0,2}/.exec(code.slice(end + gap[0].length, end + gap[0].length + 200));
       if (!next) break;
@@ -55961,8 +55967,8 @@ function sm2KeySpots(code, max = 8) {
     for (let i = 0; i + 65 <= b.length; i++) {
       if (b[i] !== 4) continue;
       const p = pointAt(b, i + 1);
-      if (p) {
-        out.push({ start: m.index, end, key: "04" + hex64(p.x) + hex64(p.y), how: "der" });
+      if (p && !isG(p.x, p.y)) {
+        out.push({ start, end, key: "04" + hex64(p.x) + hex64(p.y), how: "der" });
         break;
       }
     }

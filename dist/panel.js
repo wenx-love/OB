@@ -4895,7 +4895,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-BfVcsfSL.js",
+          "/assets/decoder-analysis.worker-a3q0GZCD.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -11138,6 +11138,230 @@ function splitSecretFields(fields) {
   plain.sort((a, b) => order(a.where) - order(b.where));
   return { secret, plain };
 }
+const SM2_P = 0xfffffffeffffffffffffffffffffffffffffffff00000000ffffffffffffffffn;
+const SM2_A = 0xfffffffeffffffffffffffffffffffffffffffff00000000fffffffffffffffcn;
+const SM2_B = 0x28e9fa9e9d9f5e344d5a9e4bcf6509a7f39789f515ab8f92ddbcbd414d940e93n;
+const SM2_GX = 0x32c4ae2c1f1981195f9904466a39c9948fe30bbff2660be1715a4589334c74c7n;
+const SM2_GY = 0xbc3736a2f4f6779c59bdcee36b692153d0a9877cc62a474002df32e52139f0a0n;
+function onSm2Curve(x, y) {
+  if (x < 0n || y < 0n || x >= SM2_P || y >= SM2_P) return false;
+  const r = (y * y - (x * x * x + SM2_A * x + SM2_B)) % SM2_P;
+  return r === 0n;
+}
+const big$1 = (b) => b.length ? BigInt("0x" + hexOf$1(b)) : 0n;
+const hex64 = (x) => x.toString(16).padStart(64, "0");
+function pointAt(b, at) {
+  if (at < 0 || b.length < at + 64) return null;
+  const x = big$1(b.subarray(at, at + 32)), y = big$1(b.subarray(at + 32, at + 64));
+  return onSm2Curve(x, y) ? { x, y } : null;
+}
+function readTlv(b, at) {
+  if (at + 2 > b.length) return null;
+  const tag = b[at];
+  let len = b[at + 1], hdr = 2;
+  if (len & 128) {
+    const k = len & 127;
+    if (k < 1 || k > 3 || at + 2 + k > b.length) return null;
+    len = 0;
+    for (let i = 0; i < k; i++) len = len * 256 + b[at + 2 + i];
+    hdr += k;
+  }
+  if (at + hdr + len > b.length) return null;
+  return { tag, v: b.subarray(at + hdr, at + hdr + len), next: at + hdr + len };
+}
+function derCipher(b) {
+  const s = readTlv(b, 0);
+  if (!s || s.tag !== 48 || s.next !== b.length) return null;
+  const q = s.v;
+  const ix = readTlv(q, 0);
+  if (!ix || ix.tag !== 2 || ix.v.length > 33) return null;
+  const iy = readTlv(q, ix.next);
+  if (!iy || iy.tag !== 2 || iy.v.length > 33) return null;
+  const h = readTlv(q, iy.next);
+  if (!h || h.tag !== 4 || h.v.length !== 32) return null;
+  const c = readTlv(q, h.next);
+  if (!c || c.tag !== 4 || c.v.length < 1 || c.next !== q.length) return null;
+  const x = big$1(ix.v), y = big$1(iy.v);
+  return onSm2Curve(x, y) ? { x, y, c3: h.v, c2: c.v } : null;
+}
+function parseSm2Cipher(value) {
+  const v = value.trim();
+  if (v.length < 128) return null;
+  let bytes = null;
+  let encoding = "hex";
+  if (/^[0-9a-fA-F]+$/.test(v)) bytes = hexBytes(v);
+  if (!bytes) {
+    bytes = base64Bytes(v);
+    encoding = "Base64";
+  }
+  if (!bytes || bytes.length < 97) return null;
+  if (bytes[0] === 48) {
+    const d = derCipher(bytes);
+    if (d) return { encoding, der: true, prefix04: false, x1: hex64(d.x), y1: hex64(d.y), tail: concatBytes(d.c3, d.c2), plainLen: d.c2.length };
+  }
+  if (bytes[0] === 4 && bytes.length >= 98) {
+    const p2 = pointAt(bytes, 1);
+    if (p2) return { encoding, der: false, prefix04: true, x1: hex64(p2.x), y1: hex64(p2.y), tail: bytes.slice(65), plainLen: bytes.length - 97 };
+  }
+  const p = pointAt(bytes, 0);
+  if (p) return { encoding, der: false, prefix04: false, x1: hex64(p.x), y1: hex64(p.y), tail: bytes.slice(64), plainLen: bytes.length - 96 };
+  return null;
+}
+function sm2Kdf(z, len) {
+  const out = new Uint8Array(len);
+  for (let ct = 1, at = 0; at < len; ct++, at += 32) {
+    const h = sm3(concatBytes(z, new Uint8Array([ct >>> 24 & 255, ct >>> 16 & 255, ct >>> 8 & 255, ct & 255])));
+    out.set(h.subarray(0, Math.min(32, len - at)), at);
+  }
+  return out;
+}
+const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+function verifySm2(c, inputs) {
+  const n = c.plainLen;
+  const tryPair = (x2, y2, from, index, given) => {
+    if (!onSm2Curve(big$1(x2), big$1(y2))) return null;
+    const ks = sm2Kdf(concatBytes(x2, y2), n);
+    const orders = c.der ? ["C1C3C2"] : ["C1C3C2", "C1C2C3"];
+    for (const order of orders) {
+      const c3 = order === "C1C3C2" ? c.tail.subarray(0, 32) : c.tail.subarray(n);
+      const c2 = order === "C1C3C2" ? c.tail.subarray(32) : c.tail.subarray(0, n);
+      const m = c2.map((b, i) => b ^ ks[i]);
+      if (given && !same(given, m)) continue;
+      if (same(sm3(concatBytes(x2, m, y2)), c3)) return { order, plain: m, x2: hexOf$1(x2), y2: hexOf$1(y2), from, index };
+    }
+    return null;
+  };
+  for (let i = 0; i < inputs.length; i++) {
+    const b = hexBytes(inputs[i]);
+    if (!b || b.length < 64) continue;
+    if (b.length === 64 + n) {
+      const r2 = tryPair(b.subarray(0, 32), b.subarray(32 + n), "c3", i, b.subarray(32, 32 + n));
+      if (r2) return r2;
+    }
+    const r = tryPair(b.subarray(0, 32), b.subarray(32, 64), "kdf", i);
+    if (r) return r;
+  }
+  return null;
+}
+function sm2PointHex(s) {
+  const m = /^(?:04)?([0-9a-fA-F]{64})([0-9a-fA-F]{64})$/.exec(s.trim());
+  if (!m) return null;
+  return onSm2Curve(BigInt("0x" + m[1]), BigInt("0x" + m[2])) ? ("04" + m[1] + m[2]).toLowerCase() : null;
+}
+function sm2KeySpots(code, max = 8) {
+  const out = [];
+  const hexRe = /(?<![0-9a-fA-F])(?:04)?[0-9a-fA-F]{128}(?![0-9a-fA-F])/g;
+  const isG = (x, y) => x === SM2_GX && y === SM2_GY;
+  for (let m = hexRe.exec(code); m && out.length < max; m = hexRe.exec(code)) {
+    const h = m[0].length === 130 ? m[0].slice(2) : m[0];
+    const x = BigInt("0x" + h.slice(0, 64)), y = BigInt("0x" + h.slice(64));
+    if (onSm2Curve(x, y) && !isG(x, y)) out.push({ start: m.index, end: m.index + m[0].length, key: "04" + h.toLowerCase(), how: "hex" });
+  }
+  const b64Re = /[A-Za-z0-9+/]{40,}={0,2}/g;
+  for (let m = b64Re.exec(code); m && out.length < max; m = b64Re.exec(code)) {
+    const esc2 = m.index > 0 && code[m.index - 1] === "\\" ? 1 : 0;
+    const start = m.index + esc2;
+    let text = m[0].slice(esc2), end = m.index + m[0].length;
+    for (let k = 0; k < 16; k++) {
+      const gap = /^(?:\\[nrt]|\s|["'`]\s*\+\s*["'`])+/.exec(code.slice(end, end + 40));
+      if (!gap) break;
+      const next = /^[A-Za-z0-9+/]{4,}={0,2}/.exec(code.slice(end + gap[0].length, end + gap[0].length + 200));
+      if (!next) break;
+      text += next[0];
+      end += gap[0].length + next[0].length;
+      b64Re.lastIndex = end;
+    }
+    if (text.length < 88 || text.length > 1024 || /^[0-9a-fA-F]+$/.test(text)) continue;
+    const body = text.replace(/=+$/, "");
+    const b = base64Bytes(body.length % 4 === 1 ? body.slice(0, -1) : body);
+    if (!b) continue;
+    for (let i = 0; i + 65 <= b.length; i++) {
+      if (b[i] !== 4) continue;
+      const p = pointAt(b, i + 1);
+      if (p && !isG(p.x, p.y)) {
+        out.push({ start, end, key: "04" + hex64(p.x) + hex64(p.y), how: "der" });
+        break;
+      }
+    }
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+function sm2KeyUses(ast, code, starts) {
+  const lits = /* @__PURE__ */ new Map();
+  const want = new Set(starts);
+  traverse$3(ast, {
+    StringLiteral(p) {
+      const s = p.node.start ?? -1;
+      if (want.has(s + 1)) lits.set(s + 1, p);
+      else for (const w of want) if (w > s && w < (p.node.end ?? s)) {
+        lits.set(w, p);
+        break;
+      }
+    },
+    TemplateLiteral(p) {
+      const s = p.node.start ?? -1;
+      for (const w of want) if (w > s && w < (p.node.end ?? s) && !lits.has(w)) {
+        lits.set(w, p);
+        break;
+      }
+    }
+  });
+  const callText = (c) => {
+    const s = code.slice(c.start ?? 0, c.end ?? 0).replace(/\s+/g, " ");
+    return s.length > 160 ? s.slice(0, 160) + "…" : s;
+  };
+  const callOf = (p) => {
+    let q = p;
+    for (let hop = 0; q && hop < 3; hop++) {
+      const par = q.parentPath;
+      if (!par) return null;
+      if ((par.isCallExpression() || par.isNewExpression()) && par.node.arguments.includes(q.node)) return par.node;
+      if (!(par.isBinaryExpression({ operator: "+" }) || par.isSequenceExpression())) return null;
+      q = par;
+    }
+    return null;
+  };
+  return starts.map((w) => {
+    const p = lits.get(w);
+    const out = [];
+    if (!p) return out;
+    const add = (name, c) => {
+      if (!c || out.length >= 3 || out.some((x) => x.start === c.start)) return;
+      out.push({ name, start: c.start ?? 0, end: c.end ?? 0, text: callText(c) });
+    };
+    add(null, callOf(p));
+    const par = p.parentPath;
+    let id = null;
+    if (par?.isVariableDeclarator() && libExports.isIdentifier(par.node.id) && par.node.init === p.node) id = par.node.id.name;
+    else if (par?.isAssignmentExpression() && par.node.right === p.node && libExports.isIdentifier(par.node.left)) id = par.node.left.name;
+    if (id) {
+      const b = p.scope.getBinding(id);
+      for (const r of b?.referencePaths ?? []) add(id, callOf(r));
+    }
+    let prop = null;
+    if (par?.isAssignmentExpression() && par.node.right === p.node && libExports.isMemberExpression(par.node.left)) {
+      const k = par.node.left.property;
+      prop = !par.node.left.computed && libExports.isIdentifier(k) ? k.name : libExports.isStringLiteral(k) ? k.value : null;
+    } else if (par?.isObjectProperty() && par.node.value === p.node) {
+      const k = par.node.key;
+      prop = !par.node.computed && libExports.isIdentifier(k) ? k.name : libExports.isStringLiteral(k) ? k.value : null;
+    }
+    if (prop && out.length < 3) {
+      traverse$3(ast, {
+        MemberExpression(q) {
+          if (out.length >= 3) {
+            q.stop();
+            return;
+          }
+          const k = q.node.property;
+          const name = !q.node.computed && libExports.isIdentifier(k) ? k.name : libExports.isStringLiteral(k) ? k.value : null;
+          if (name === prop) add(prop, callOf(q));
+        }
+      });
+    }
+    return out;
+  });
+}
 const KEY_LENS = /* @__PURE__ */ new Set([8, 12, 16, 24, 32]);
 function keyMaterial(sources) {
   const out = [];
@@ -12705,7 +12929,7 @@ function modPowEntries(ast) {
   });
   return out.sort((a, b) => a.start - b.start);
 }
-const big$1 = (hex) => /^[0-9a-f]+$/i.test(hex) ? BigInt("0x" + hex) : null;
+const big = (hex) => /^[0-9a-f]+$/i.test(hex) ? BigInt("0x" + hex) : null;
 function modPow(base, exp, mod) {
   if (mod <= 1n) return 0n;
   let r = 1n, b = base % mod, e = exp;
@@ -12793,11 +13017,11 @@ function matchModPow(value, calls, maxMs = 1500) {
   if (!ints.length) return null;
   const began = Date.now();
   for (const c of calls) {
-    const out = big$1(c.ret);
+    const out = big(c.ret);
     if (out === null) continue;
     const hit = ints.find((i) => i.x === out);
     if (!hit) continue;
-    const nums = c.nums.map((n) => ({ name: n.name, x: big$1(n.hex) })).filter((n) => n.x !== null);
+    const nums = c.nums.map((n) => ({ name: n.name, x: big(n.hex) })).filter((n) => n.x !== null);
     for (const n of nums) {
       if (n.x <= out || n.x < 1n << 255n) continue;
       const rest = nums.filter((m) => m !== n && m.x < n.x);
@@ -12833,7 +13057,7 @@ function modulusSpot(code, nHex) {
   for (let m = re.exec(code); m; m = re.exec(code)) {
     let text = m[0], end = m.index + m[0].length;
     for (let k = 0; k < 64; k++) {
-      const gap = /^(?:\\n|\\r|["'`+\s])+/.exec(code.slice(end, end + 40));
+      const gap = /^(?:(?:\\n|\\r|\s)+|["'`]\s*\+\s*["'`])+/.exec(code.slice(end, end + 40));
       if (!gap) break;
       const next = /^[A-Za-z0-9+/_-]{4,}={0,2}/.exec(code.slice(end + gap[0].length, end + gap[0].length + 200));
       if (!next) break;
@@ -12846,219 +13070,6 @@ function modulusSpot(code, nHex) {
     if (b && hexOf$1(b).includes(want)) return { start: m.index, end, how: "der" };
   }
   return null;
-}
-const SM2_P = 0xfffffffeffffffffffffffffffffffffffffffff00000000ffffffffffffffffn;
-const SM2_A = 0xfffffffeffffffffffffffffffffffffffffffff00000000fffffffffffffffcn;
-const SM2_B = 0x28e9fa9e9d9f5e344d5a9e4bcf6509a7f39789f515ab8f92ddbcbd414d940e93n;
-function onSm2Curve(x, y) {
-  if (x < 0n || y < 0n || x >= SM2_P || y >= SM2_P) return false;
-  const r = (y * y - (x * x * x + SM2_A * x + SM2_B)) % SM2_P;
-  return r === 0n;
-}
-const big = (b) => b.length ? BigInt("0x" + hexOf$1(b)) : 0n;
-const hex64 = (x) => x.toString(16).padStart(64, "0");
-function pointAt(b, at) {
-  if (at < 0 || b.length < at + 64) return null;
-  const x = big(b.subarray(at, at + 32)), y = big(b.subarray(at + 32, at + 64));
-  return onSm2Curve(x, y) ? { x, y } : null;
-}
-function readTlv(b, at) {
-  if (at + 2 > b.length) return null;
-  const tag = b[at];
-  let len = b[at + 1], hdr = 2;
-  if (len & 128) {
-    const k = len & 127;
-    if (k < 1 || k > 3 || at + 2 + k > b.length) return null;
-    len = 0;
-    for (let i = 0; i < k; i++) len = len * 256 + b[at + 2 + i];
-    hdr += k;
-  }
-  if (at + hdr + len > b.length) return null;
-  return { tag, v: b.subarray(at + hdr, at + hdr + len), next: at + hdr + len };
-}
-function derCipher(b) {
-  const s = readTlv(b, 0);
-  if (!s || s.tag !== 48 || s.next !== b.length) return null;
-  const q = s.v;
-  const ix = readTlv(q, 0);
-  if (!ix || ix.tag !== 2 || ix.v.length > 33) return null;
-  const iy = readTlv(q, ix.next);
-  if (!iy || iy.tag !== 2 || iy.v.length > 33) return null;
-  const h = readTlv(q, iy.next);
-  if (!h || h.tag !== 4 || h.v.length !== 32) return null;
-  const c = readTlv(q, h.next);
-  if (!c || c.tag !== 4 || c.v.length < 1 || c.next !== q.length) return null;
-  const x = big(ix.v), y = big(iy.v);
-  return onSm2Curve(x, y) ? { x, y, c3: h.v, c2: c.v } : null;
-}
-function parseSm2Cipher(value) {
-  const v = value.trim();
-  if (v.length < 128) return null;
-  let bytes = null;
-  let encoding = "hex";
-  if (/^[0-9a-fA-F]+$/.test(v)) bytes = hexBytes(v);
-  if (!bytes) {
-    bytes = base64Bytes(v);
-    encoding = "Base64";
-  }
-  if (!bytes || bytes.length < 97) return null;
-  if (bytes[0] === 48) {
-    const d = derCipher(bytes);
-    if (d) return { encoding, der: true, prefix04: false, x1: hex64(d.x), y1: hex64(d.y), tail: concatBytes(d.c3, d.c2), plainLen: d.c2.length };
-  }
-  if (bytes[0] === 4 && bytes.length >= 98) {
-    const p2 = pointAt(bytes, 1);
-    if (p2) return { encoding, der: false, prefix04: true, x1: hex64(p2.x), y1: hex64(p2.y), tail: bytes.slice(65), plainLen: bytes.length - 97 };
-  }
-  const p = pointAt(bytes, 0);
-  if (p) return { encoding, der: false, prefix04: false, x1: hex64(p.x), y1: hex64(p.y), tail: bytes.slice(64), plainLen: bytes.length - 96 };
-  return null;
-}
-function sm2Kdf(z, len) {
-  const out = new Uint8Array(len);
-  for (let ct = 1, at = 0; at < len; ct++, at += 32) {
-    const h = sm3(concatBytes(z, new Uint8Array([ct >>> 24 & 255, ct >>> 16 & 255, ct >>> 8 & 255, ct & 255])));
-    out.set(h.subarray(0, Math.min(32, len - at)), at);
-  }
-  return out;
-}
-const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-function verifySm2(c, inputs) {
-  const n = c.plainLen;
-  const tryPair = (x2, y2, from, index, given) => {
-    if (!onSm2Curve(big(x2), big(y2))) return null;
-    const ks = sm2Kdf(concatBytes(x2, y2), n);
-    const orders = c.der ? ["C1C3C2"] : ["C1C3C2", "C1C2C3"];
-    for (const order of orders) {
-      const c3 = order === "C1C3C2" ? c.tail.subarray(0, 32) : c.tail.subarray(n);
-      const c2 = order === "C1C3C2" ? c.tail.subarray(32) : c.tail.subarray(0, n);
-      const m = c2.map((b, i) => b ^ ks[i]);
-      if (given && !same(given, m)) continue;
-      if (same(sm3(concatBytes(x2, m, y2)), c3)) return { order, plain: m, x2: hexOf$1(x2), y2: hexOf$1(y2), from, index };
-    }
-    return null;
-  };
-  for (let i = 0; i < inputs.length; i++) {
-    const b = hexBytes(inputs[i]);
-    if (!b || b.length < 64) continue;
-    if (b.length === 64 + n) {
-      const r2 = tryPair(b.subarray(0, 32), b.subarray(32 + n), "c3", i, b.subarray(32, 32 + n));
-      if (r2) return r2;
-    }
-    const r = tryPair(b.subarray(0, 32), b.subarray(32, 64), "kdf", i);
-    if (r) return r;
-  }
-  return null;
-}
-function sm2KeySpots(code, max = 8) {
-  const out = [];
-  const hexRe = /(?<![0-9a-fA-F])(?:04)?[0-9a-fA-F]{128}(?![0-9a-fA-F])/g;
-  for (let m = hexRe.exec(code); m && out.length < max; m = hexRe.exec(code)) {
-    const h = m[0].length === 130 ? m[0].slice(2) : m[0];
-    if (onSm2Curve(BigInt("0x" + h.slice(0, 64)), BigInt("0x" + h.slice(64)))) out.push({ start: m.index, end: m.index + m[0].length, key: "04" + h.toLowerCase(), how: "hex" });
-  }
-  const b64Re = /[A-Za-z0-9+/]{40,}={0,2}/g;
-  for (let m = b64Re.exec(code); m && out.length < max; m = b64Re.exec(code)) {
-    let text = m[0], end = m.index + m[0].length;
-    for (let k = 0; k < 16; k++) {
-      const gap = /^(?:\\n|\\r|["'`+\s])+/.exec(code.slice(end, end + 40));
-      if (!gap) break;
-      const next = /^[A-Za-z0-9+/]{4,}={0,2}/.exec(code.slice(end + gap[0].length, end + gap[0].length + 200));
-      if (!next) break;
-      text += next[0];
-      end += gap[0].length + next[0].length;
-      b64Re.lastIndex = end;
-    }
-    if (text.length < 88 || text.length > 1024 || /^[0-9a-fA-F]+$/.test(text)) continue;
-    const body = text.replace(/=+$/, "");
-    const b = base64Bytes(body.length % 4 === 1 ? body.slice(0, -1) : body);
-    if (!b) continue;
-    for (let i = 0; i + 65 <= b.length; i++) {
-      if (b[i] !== 4) continue;
-      const p = pointAt(b, i + 1);
-      if (p) {
-        out.push({ start: m.index, end, key: "04" + hex64(p.x) + hex64(p.y), how: "der" });
-        break;
-      }
-    }
-  }
-  return out.sort((a, b) => a.start - b.start);
-}
-function sm2KeyUses(ast, code, starts) {
-  const lits = /* @__PURE__ */ new Map();
-  const want = new Set(starts);
-  traverse$3(ast, {
-    StringLiteral(p) {
-      const s = p.node.start ?? -1;
-      if (want.has(s + 1)) lits.set(s + 1, p);
-      else for (const w of want) if (w > s && w < (p.node.end ?? s)) {
-        lits.set(w, p);
-        break;
-      }
-    },
-    TemplateLiteral(p) {
-      const s = p.node.start ?? -1;
-      for (const w of want) if (w > s && w < (p.node.end ?? s) && !lits.has(w)) {
-        lits.set(w, p);
-        break;
-      }
-    }
-  });
-  const callText = (c) => {
-    const s = code.slice(c.start ?? 0, c.end ?? 0).replace(/\s+/g, " ");
-    return s.length > 160 ? s.slice(0, 160) + "…" : s;
-  };
-  const callOf = (p) => {
-    let q = p;
-    for (let hop = 0; q && hop < 3; hop++) {
-      const par = q.parentPath;
-      if (!par) return null;
-      if ((par.isCallExpression() || par.isNewExpression()) && par.node.arguments.includes(q.node)) return par.node;
-      if (!(par.isBinaryExpression({ operator: "+" }) || par.isSequenceExpression())) return null;
-      q = par;
-    }
-    return null;
-  };
-  return starts.map((w) => {
-    const p = lits.get(w);
-    const out = [];
-    if (!p) return out;
-    const add = (name, c) => {
-      if (!c || out.length >= 3 || out.some((x) => x.start === c.start)) return;
-      out.push({ name, start: c.start ?? 0, end: c.end ?? 0, text: callText(c) });
-    };
-    add(null, callOf(p));
-    const par = p.parentPath;
-    let id = null;
-    if (par?.isVariableDeclarator() && libExports.isIdentifier(par.node.id) && par.node.init === p.node) id = par.node.id.name;
-    else if (par?.isAssignmentExpression() && par.node.right === p.node && libExports.isIdentifier(par.node.left)) id = par.node.left.name;
-    if (id) {
-      const b = p.scope.getBinding(id);
-      for (const r of b?.referencePaths ?? []) add(id, callOf(r));
-    }
-    let prop = null;
-    if (par?.isAssignmentExpression() && par.node.right === p.node && libExports.isMemberExpression(par.node.left)) {
-      const k = par.node.left.property;
-      prop = !par.node.left.computed && libExports.isIdentifier(k) ? k.name : libExports.isStringLiteral(k) ? k.value : null;
-    } else if (par?.isObjectProperty() && par.node.value === p.node) {
-      const k = par.node.key;
-      prop = !par.node.computed && libExports.isIdentifier(k) ? k.name : libExports.isStringLiteral(k) ? k.value : null;
-    }
-    if (prop && out.length < 3) {
-      traverse$3(ast, {
-        MemberExpression(q) {
-          if (out.length >= 3) {
-            q.stop();
-            return;
-          }
-          const k = q.node.property;
-          const name = !q.node.computed && libExports.isIdentifier(k) ? k.name : libExports.isStringLiteral(k) ? k.value : null;
-          if (name === prop) add(prop, callOf(q));
-        }
-      });
-    }
-    return out;
-  });
 }
 const traverse = typeof _traverse$1 === "function" ? _traverse$1 : _traverse$1.default;
 const AST_KEEP = 10;
@@ -13523,7 +13534,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-BfVcsfSL.js",
+        "/assets/decoder-analysis.worker-a3q0GZCD.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -14622,7 +14633,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-BfVcsfSL.js",
+          "/assets/decoder-analysis.worker-a3q0GZCD.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -17589,6 +17600,121 @@ async function rsaLines(rsa, c, r, when, alive) {
   out.push(provEvidence("依据：" + when + "页面调用了 " + c.label + "。记录到的底数（" + rsa.names.base + "）、指数（" + rsa.names.e + "）、模（" + rsa.names.n + "）在本地用大整数重算 底数^e mod n，结果与它的返回值相同；返回值写成 " + rsa.output + " 就是这个值" + (shape ? "；" + shape : "") + (pad.kind === "pkcs1-enc" || pad.kind === "oaep" ? "。同样的明文每次的值都不同，是因为填充里有随机字节" : "")));
   return out;
 }
+const sm2KeysBy = /* @__PURE__ */ new Map();
+async function sm2KeysInScripts(alive) {
+  const out = [];
+  const codes = [];
+  for (const sc of scripts) {
+    if (sc.source.length > 3e6 || codes.length >= 80) continue;
+    codes.push({ key: codeKey(sc, false, sc.source), code: sc.source, label: shortUrl(sc.url), spot: (o) => codeSpot(sc, sc.source, o, false) });
+  }
+  for (const d of discoveredScripts.values()) {
+    if (codes.length >= 120 || retiredScriptIds.has(d.scriptId) || typeof d.source !== "string" || d.source.length > 3e6 || scripts.some((sc) => sc.url === d.url && sc.source === d.source)) continue;
+    const src = d.source;
+    const inline = !!d.url && (d.startLine > 0 || d.startColumn > 0);
+    codes.push({
+      key: "d:" + d.scriptId + ":" + src.length,
+      code: src,
+      label: d.url ? pageName(d.url) : "运行时生成的脚本",
+      spot: (o) => ({ text: inline ? "页面 HTML 里的内联脚本（" + pageName(d.url) + " 第 " + (d.startLine + src.slice(0, o).split("\n").length) + " 行）" : d.url ? shortUrl(d.url) + " 第 " + src.slice(0, o).split("\n").length + " 行" : "页面运行时生成的一段脚本" })
+    });
+  }
+  for (const c of codes) {
+    let spots = sm2KeysBy.get(c.key);
+    if (!spots) {
+      if (!/[0-9a-fA-F]{128}|[A-Za-z0-9+/]{40}/.test(c.code)) spots = [];
+      else spots = await localTry({ job: "sm2-keys", code: c.code }, "field", "加密方式核对：在 " + c.label + " 里找 SM2 公钥出错") ?? [];
+      if (!alive()) return null;
+      if (sm2KeysBy.size >= 200) sm2KeysBy.delete(sm2KeysBy.keys().next().value);
+      sm2KeysBy.set(c.key, spots);
+    }
+    const fresh = spots.filter((s, i) => !out.some((k) => k.key === s.key) && spots.findIndex((x) => x.key === s.key) === i).slice(0, 4 - out.length);
+    if (!fresh.length) continue;
+    const uses = await localTry({ job: "sm2-key-uses", code: c.code, starts: fresh.map((s) => s.start) }, "field", "加密方式核对：看 " + c.label + " 里的公钥传给了谁出错") ?? [];
+    if (!alive()) return null;
+    fresh.forEach((s, i) => {
+      const at = c.spot(s.start);
+      out.push({ key: s.key, text: at.text, ...at.jump ? { jump: at.jump } : {}, uses: (uses[i] ?? []).map((u) => {
+        const us = c.spot(u.start);
+        return { name: u.name, text: u.text, at: us.text, ...us.jump ? { jump: us.jump } : {} };
+      }) });
+    });
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+function sm2KeyInCall(c) {
+  for (const a of [...c.args].sort((x, y) => x.frame - y.frame)) {
+    const k = a.s !== void 0 ? sm2PointHex(a.s) : a.h !== void 0 ? sm2PointHex(a.h) : null;
+    if (k) return { key: k, name: a.name + (a.frame > 0 ? "（往上第 " + a.frame + " 帧）" : "") };
+  }
+  return null;
+}
+async function sm2VerdictLines(c, ver, note, during, alive, progress) {
+  const out = [];
+  const n = c.plainLen;
+  const order = c.der ? "C1C3C2" : ver?.v.order ?? null;
+  const enc2 = c.encoding === "Base64" ? " Base64" : "十六进制";
+  out.push(provHead("ok", "加密方式", "SM2 公钥加密（国密）" + (order ? "，" + order + " 排列" : "")));
+  if (c.der) out.push(provLine("info", "这个值 = GM/T 0009 的 ASN.1（DER）写法 SEQUENCE { C1 的 x, C1 的 y, C3, C2 }，写成" + enc2));
+  else if (order) out.push(provLine("info", "这个值 = " + (c.prefix04 ? "04 + " : "") + (order === "C1C2C3" ? "C1 + C2 + C3" : "C1 + C3 + C2") + "，写成" + enc2));
+  progress("正在核对 SM2 的公钥：在脚本里找 SM2 曲线上的点…");
+  const keys = await sm2KeysInScripts(alive);
+  if (!keys) return null;
+  const used = ver ? sm2KeyInCall(ver.outer ?? ver.call) : null;
+  const usedAt = used ? keys.find((k) => k.key === used.key) ?? null : null;
+  const rows = [];
+  const clicks = [];
+  if (used) {
+    rows.push("公钥：65 字节，十六进制 " + used.key + "——加密时传进去的（" + (ver.outer ?? ver.call).label + " 的参数 " + used.name + "）" + (usedAt ? "，写在 " + usedAt.text + (usedAt.jump ? "（点这里定位）" : "") : "；脚本的字面量里没有它（是运行时拼出来的或从接口取的）"));
+    if (usedAt?.jump) clicks.push({ prefix: "公钥：", jump: usedAt.jump });
+  } else if (keys.length === 1) {
+    rows.push("公钥：65 字节，十六进制 " + keys[0].key + "——SM2 曲线上的点，写在 " + keys[0].text + (keys[0].jump ? "（点这里定位）" : "") + "；脚本里只有这一个");
+    if (keys[0].jump) clicks.push({ prefix: "公钥：", jump: keys[0].jump });
+  } else {
+    keys.forEach((k, i) => {
+      rows.push("公钥 " + (i + 1) + "：65 字节，十六进制 " + k.key + "——SM2 曲线上的点，写在 " + k.text + (k.jump ? "（点这里定位）" : ""));
+      if (k.jump) clicks.push({ prefix: "公钥 " + (i + 1) + "：", jump: k.jump });
+    });
+  }
+  rows.push("C1：64 字节，十六进制 " + c.x1 + c.y1 + "——曲线上的点 k·G" + (c.prefix04 ? "（04 后面的 64 个字节）" : ""));
+  const tailHex = (from, to) => [...c.tail.subarray(from, to)].map((b) => (b < 16 ? "0" : "") + b.toString(16)).join("");
+  if (order) {
+    const c3 = order === "C1C3C2" ? [0, 32] : [n, n + 32];
+    const c2 = order === "C1C3C2" ? [32, 32 + n] : [0, n];
+    const r2 = "C2：" + n + " 字节，十六进制 " + tailHex(c2[0], c2[1]) + "——明文 ⊕ KDF(x2 ‖ y2)，和明文一样长";
+    const r3 = "C3：32 字节，十六进制 " + tailHex(c3[0], c3[1]) + "——SM3(x2 ‖ 明文 ‖ y2)";
+    rows.push(...order === "C1C2C3" ? [r2, r3] : [r3, r2]);
+  } else rows.push("C3 和 C2：" + (32 + n) + " 字节，十六进制 " + tailHex(0, 32 + n) + "——32 个字节的 SM3 摘要 C3，和 " + n + " 个字节的 C2（和明文一样长）");
+  const box = paramBox(rows);
+  for (const k of clicks) {
+    const row = Array.from(box.children).find((x) => x.textContent?.startsWith(k.prefix));
+    if (row) provClick(row, "在代码里定位这个公钥", k.jump);
+  }
+  out.push(box);
+  if (!used && keys.length > 1) out.push(provLine("info", "脚本里有 " + keys.length + " 个 SM2 公钥（曲线上的点），这次用的是哪一个不确定"));
+  for (const k of (ver ? [] : keys).slice(0, 2)) {
+    for (const u of k.uses.slice(0, 2)) {
+      const text = (keys.length > 1 ? "公钥 " + (keys.indexOf(k) + 1) : "这个公钥") + (u.name ? "（" + u.name + "）" : "") + "传给了 " + u.text + "（" + u.at + (u.jump ? "，点这里定位" : "") + "）";
+      out.push(u.jump ? provLink("info", text, "在代码里定位这一处调用", u.jump) : provLine("info", text));
+    }
+  }
+  if (ver) {
+    const t = utf8TextOf(ver.v.plain);
+    out.push(provHead("info", "明文", ""));
+    out.push(bodyBlock(t ?? [...ver.v.plain].map((b) => (b < 16 ? "0" : "") + b.toString(16)).join(""), t !== null ? { plain: true } : { encoded: true }));
+    out.push(provEvidence("依据：" + ver.when + "页面调用了 " + ver.call.label + "，记录到的输入" + (ver.v.from === "c3" ? "是 x2 ‖ 明文 ‖ y2" : "以 x2 ‖ y2 开头") + "，(x2, y2) 在 SM2 曲线上。用它在本地按标准的 KDF（SM3）算出 " + n + " 个字节的密钥流，与 C2 异或得出明文，再算 SM3(x2 ‖ 明文 ‖ y2)，与 C3 一个字节不差；C1 也在曲线上"));
+    return out;
+  }
+  if (!c.der) out.push(provHead("warn", "C3 和 C2 的先后", "不确定", { hint: "只看值分不出来：C3 是摘要，C2 是明文异或出来的，都像随机的字节；没有私钥，明文也解不开" }));
+  if (note) out.push(provLine("info", note));
+  else if (callRec.active) out.push(provLine("info", during ? "这次请求是记录期间发的，记录到的调用里没有 SM2 加密内部的 SM3 调用" : "正在记录加密调用：这次请求是开始记录之前发的。让页面再发一次这个请求，再点新请求里的这个字段"));
+  else out.push(actionLink((c.der ? "要看到明文" : "要核对 C3 和 C2 的先后、看到明文") + "：点这里开始记录加密调用，然后让页面再发一次这个请求，再点新请求里的这个字段", "在脚本里认出的加密函数和它里面的 SM3 上记录页面的调用（只读，不改页面）", () => {
+    void startCallRecording();
+  }));
+  out.push(provEvidence("依据：" + (c.der ? "ASN.1 里的 x、y" : c.prefix04 ? "04 后面的 64 个字节当坐标 (x, y)" : "开头的 64 个字节当坐标 (x, y)") + "，满足 SM2 推荐曲线的方程 y² = x³ + ax + b (mod p)。随机的 64 个字节碰巧落在这条曲线上的机会约 2^-255，所以这是 SM2 加密的 C1 = k·G；k 是每次加密现取的随机数，同样的明文每次的值都不同"));
+  return out;
+}
 async function recordedVerdictLines(r, f, alive, progress) {
   const out = [];
   const res = { lines: out, settled: false, note: "" };
@@ -17636,6 +17762,30 @@ async function recordedVerdictLines(r, f, alive, progress) {
     for (const ch of m.changes ?? []) out.push(provLine("warn", "与标准 " + (m.kind ?? "").replace("改过的 ", "") + " 不同的地方：" + ch + "（别的都与标准相同：只换这几个常量就算出了线上的值）"));
     return true;
   };
+  const sm2c = parseSm2Cipher(v);
+  let sm2v = null;
+  if (sm2c) {
+    const seen = /* @__PURE__ */ new Set();
+    const sm2In = [];
+    const owners = [];
+    for (const c of [...before, ...after].slice(0, 800)) {
+      for (const a of c.args) {
+        if (a.h === void 0 || a.h.length < 128 || seen.has(a.h)) continue;
+        seen.add(a.h);
+        sm2In.push(a.h);
+        owners.push(c);
+      }
+    }
+    if (sm2In.length) progress("正在核对「" + f.path + "」：用记录到的 SM3 输入核对 SM2 的密文…");
+    const got = sm2In.length ? await localTry({ job: "sm2-match", value: v, inputs: sm2In }, "field", "加密方式核对：用记录到的 SM3 输入核对 SM2 的密文出错") : null;
+    if (!alive()) return null;
+    const call = got ? owners[got.index] : void 0;
+    if (got && call) {
+      const outer22 = cryptoCalls.filter((x) => x !== call && x.what === "cipher" && x.in !== void 0 && call.in !== void 0 && x.in < call.in && (x.out === void 0 || call.in < x.out) && call.time - x.time < 5e3).sort((a, b) => (b.in ?? 0) - (a.in ?? 0))[0] ?? null;
+      sm2v = { v: got, call, outer: outer22, when: when(call) };
+    }
+  }
+  const sm2Note = "记录到 " + cryptoCalls.length + " 次加密调用，里面没有 SM2 加密内部的 SM3 调用（输入是 x2 ‖ 明文 ‖ y2、或以 x2 ‖ y2 开头的那种）：C3 和 C2 的先后、明文核对不了" + (callRec.startedAt > r.time ? "。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求" : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? "。这次请求是停止记录之后发的：点记录期间发的那一次请求，或点「再记录」后让页面再发一次" : "（页面里算 SM3 的函数没认出来，或没有记录到）");
   const bigCalls = [...before, ...after].filter((c) => c.ret?.big && c.ret.h).slice(0, 200).map((c) => ({ id: c.seq, nums: c.args.filter((a) => a.big && a.h && a.frame === 0).map((a) => ({ name: a.name, hex: a.h })), ret: c.ret.h }));
   const rsa = bigCalls.length ? await localTry({ job: "rsa-match", value: v, calls: bigCalls, maxMs: 2e3 }, "field", "加密方式核对：重算记录到的模幂出错") : null;
   if (!alive()) return null;
@@ -17662,7 +17812,14 @@ async function recordedVerdictLines(r, f, alive, progress) {
     ...m.key !== void 0 && c.args[m.key] ? [{ what: "密钥", verb: "给出", value: c.args[m.key] }] : []
   ];
   let shownMarks = [];
-  if (recomputed) {
+  if (sm2v && sm2c) {
+    const l = await sm2VerdictLines(sm2c, sm2v, "", false, alive, progress);
+    if (!l) return null;
+    out.push(...l);
+    shown = sm2v.outer ?? sm2v.call;
+    res.settled = true;
+    res.located = true;
+  } else if (recomputed) {
     const c = byId2.get(recomputed.id);
     shown = c;
     const name = (recomputed.hmac ? "HMAC-" : "") + recomputed.kind;
@@ -17724,7 +17881,8 @@ async function recordedVerdictLines(r, f, alive, progress) {
         }
       ));
     }
-    if (!res.settled) {
+    if (!res.settled && sm2c) res.note = sm2Note;
+    else if (!res.settled) {
       res.note = (produced ? c.label + " 不是认出的标准算法入口；" : "") + "拿这次调用的参数按标准的" + (search?.kinds.length ? " " + search.kinds.join("、") + "（连同 HMAC）" : "摘要") + "重算不出这个值" + (c.what === "cipher" ? "，当密文用这些参数当密钥也解不开" : "") + (produced ? "：算法是页面自己写的，或在标准算法外面又处理过（它的代码见上面「加密位置」里标着「算出这个值的函数」的那一行）" : "");
       const procTop = outer2.length ? outer2[outer2.length - 1] : c;
       if (produced) {
@@ -17753,7 +17911,8 @@ async function recordedVerdictLines(r, f, alive, progress) {
         }
       }
     }
-  } else {
+  } else if (sm2c) res.note = sm2Note;
+  else {
     const n = before.length;
     res.note = "记录到 " + cryptoCalls.length + " 次加密调用（发这次请求之前的 " + n + " 次）：没有哪一次的返回值是这个值" + (search?.kinds.length ? "，拿它们的参数按标准的 " + search.kinds.join("、") + "（连同 HMAC）重算也算不出" : "") + (search?.timedOut ? "（调用太多，没对完）" : "") + (callRec.startedAt > r.time ? "。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求" : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? "。这次请求是停止记录之后发的，算它的那几次调用没有记录：点记录期间发的那一次请求，或点「再记录」后让页面再发一次" : "。算它的函数不在记录着的函数里（名字被压缩了、算法是页面自己写的），或者算出来之后又处理过" + (callRec.seeds ? "；正在从写「" + callRec.seedField + "」的函数往里追（已追到 " + recPoints.filter((m) => m.kind === "traced" && m.depth >= 1 && m.ok).length + " 个函数）：每发一次请求追深一层，让页面再发一次，再点新请求里的这个字段" : callRec.active ? "" : "；点「再记录」会从这个字段的写入位置所在的函数往里追"));
   }
@@ -17807,15 +17966,26 @@ async function showFieldProvenance(r, f, out) {
   if (seq !== provSeq || !origin) return;
   if (origin.settled) lines.push(...origin.lines);
   let recorded = null;
+  let sm2Settled = false;
   if (!origin.settled) {
     recorded = await recordedVerdictLines(r, f, () => seq === provSeq, (text) => {
       if (seq === provSeq) out.replaceChildren(...lines, provLine("info", text));
     });
     if (seq !== provSeq || !recorded) return;
+    const sm2c = recorded.settled ? null : parseSm2Cipher(isBinaryString(f.value) ? "" : f.value);
+    if (sm2c) {
+      const during = callRec.startedAt > 0 && r.time >= callRec.startedAt && (callRec.active || !callRec.stoppedAt || r.time <= callRec.stoppedAt);
+      const l = await sm2VerdictLines(sm2c, null, recorded.note, during, () => seq === provSeq, (text) => {
+        if (seq === provSeq) out.replaceChildren(...lines, provLine("info", text));
+      });
+      if (seq !== provSeq || !l) return;
+      lines.push(...l);
+      sm2Settled = true;
+    }
     lines.push(...recorded.lines);
     verdictAt = lines.length;
   }
-  const settledEarly = origin.settled || !!recorded?.settled;
+  const settledEarly = origin.settled || !!recorded?.settled || sm2Settled;
   const headEnd = lines.length;
   out.replaceChildren(...lines, provLine("info", "正在找写「" + f.path + "」的位置…"));
   const vmHits = f.value.length >= 4 ? vmPanel?.countMatches(f.value) ?? 0 : 0;
@@ -17825,7 +17995,7 @@ async function showFieldProvenance(r, f, out) {
     l.addEventListener("click", () => vmPanel?.search(f.value));
     lines.push(l);
   }
-  if (new Set(shapes.map((s) => s.shape.split(" · ")[0])).size > 1) {
+  if (new Set(shapes.map((s) => s.shape.split(" · ")[0])).size > 1 && ![...new Set(vals)].slice(0, 20).every((x) => !isBinaryString(x) && !!parseSm2Cipher(x.trim()))) {
     lines.push(provLine("warn", "同一字段有不止一种长度：可能有不止一条写入路径（例如签名后又被包装函数改写、重试时换了值）。每一种都要对到实际发出的请求，再决定用哪一种"));
   }
   for (const snap of pauseSnaps) {
@@ -18277,7 +18447,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-BfVcsfSL.js",
+        "/assets/decoder-analysis.worker-a3q0GZCD.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
