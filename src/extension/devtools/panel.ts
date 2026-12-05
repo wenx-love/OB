@@ -2992,6 +2992,13 @@ async function pageDocuments(): Promise<PageDoc[]> {
  * 页面现在的 HTML（live）里，值写在哪。只认两处：没有 src 的 <script> 的正文，<meta> 标签。
  * 这两处页面脚本一般不会动；别处（属性、文字）的值可能是页面脚本后来写进 DOM 的，不能说是服务器给的
  */
+/**
+ * 2026-12-05 用户：「页面没有算，是页面 HTML 里的内联脚本写着的（www.qcc.com/web/search）」写简单一点，
+ * 直接写通过服务器生成页面时写入 HTML 的内联脚本里。值在页面 HTML 里的几种说法都这样开头；
+ * 后面那行不再重复「服务器生成页面时写进去的」
+ */
+const SERVER_HTML = '服务器生成页面时写进 HTML ';
+const SERVER_HTML_NOTE = '页面原样带上（重新打开页面，服务器可能给一个新的）';
 function liveHtmlHit(html: string, find: (code: string) => number): { where: string; code: string; at: number } | null {
   const re = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>|<meta\b[^>]*>/gi;
   for (let m = re.exec(html); m; m = re.exec(html)) {
@@ -3120,10 +3127,11 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
       const at = inCode(d.source);
       if (at < 0) continue;
       const inline = !!d.url && (d.startLine > 0 || d.startColumn > 0);
-      out.push(provHead('ok', '加密方式', '页面没有算，是' + (inline ? '页面 HTML 里的内联脚本写着的（' + pageName(d.url) + ' 第 ' + (d.startLine + lineOf(d.source, at)) + ' 行）'
-        : d.url ? '脚本 ' + shortUrl(d.url) + ' 里写着的（第 ' + lineOf(d.source, at) + ' 行；这个脚本不在左侧列表里）' : '页面运行时生成的一段脚本里写着的（eval 或 new Function 的代码）')));
+      // 2026-12-05 用户：「页面没有算，是页面 HTML 里的内联脚本写着的」写简单一点，直接写服务器生成页面时写进 HTML 的内联脚本里
+      out.push(provHead('ok', '加密方式', inline ? SERVER_HTML + '的内联脚本里（' + pageName(d.url) + ' 第 ' + (d.startLine + lineOf(d.source, at)) + ' 行）'
+        : '页面没有算，是' + (d.url ? '脚本 ' + shortUrl(d.url) + ' 里写着的（第 ' + lineOf(d.source, at) + ' 行；这个脚本不在左侧列表里）' : '页面运行时生成的一段脚本里写着的（eval 或 new Function 的代码）')));
       out.push(provLine('info', '原文：' + around(d.source, at)));
-      if (inline) out.push(provEvidence('服务器生成页面时写进去的，页面原样带上（重新打开页面，服务器可能给一个新的）'));
+      if (inline) out.push(provEvidence(SERVER_HTML_NOTE));
       return settled();
     }
     // 页面的 HTML（不只是内联脚本：meta、隐藏的表单项、标签上的属性）
@@ -3135,17 +3143,17 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
       if (d.live) {
         const hit = liveHtmlHit(d.content, inCode);
         if (!hit) continue;
-        out.push(provHead('ok', '加密方式', '页面没有算，是页面 HTML 里的' + hit.where + '写着的（' + pageName(d.url) + '）'));
+        out.push(provHead('ok', '加密方式', SERVER_HTML + '的' + hit.where + '里（' + pageName(d.url) + '）'));
         out.push(provLine('info', '原文：' + around(hit.code, hit.at)));
         // 2026-12-05 用户：「页面 HTML 的原文浏览器没有留下……所以没有原文的行号」这句话不用说
-        out.push(provEvidence('服务器生成页面时写进去的，页面原样带上（重新打开页面，服务器可能给一个新的）'));
+        out.push(provEvidence(SERVER_HTML_NOTE));
         return settled();
       }
       const at = inCode(d.content);
       if (at < 0) continue;
-      out.push(provHead('ok', '加密方式', '页面没有算，是页面的 HTML 里写着的（' + pageName(d.url) + ' 第 ' + lineOf(d.content, at) + ' 行）'));
+      out.push(provHead('ok', '加密方式', SERVER_HTML + '里（' + pageName(d.url) + ' 第 ' + lineOf(d.content, at) + ' 行）'));
       out.push(provLine('info', '原文：' + around(d.content, at)));
-      out.push(provEvidence('服务器生成页面时给的，页面原样带上（重新打开页面，服务器可能给一个新的）'));
+      out.push(provEvidence(SERVER_HTML_NOTE));
       return settled();
     }
   }
@@ -3821,17 +3829,17 @@ async function verbatimSpot(v: string): Promise<{ text: string; jump?: () => voi
     const at = inCode(d.source);
     if (at < 0) continue;
     const inline = !!d.url && (d.startLine > 0 || d.startColumn > 0);
-    return { text: (inline ? '原样写在页面 HTML 里的内联脚本里（' + pageName(d.url) + ' 第 ' + (d.startLine + lineOf(d.source, at)) + ' 行；服务器生成页面时写进去的）' : d.url ? '原样写在脚本 ' + shortUrl(d.url) + ' 里' : '原样写在页面运行时生成的一段脚本里') + '：' + around(d.source, at) };
+    return { text: (inline ? '是' + SERVER_HTML + '的内联脚本里的（' + pageName(d.url) + ' 第 ' + (d.startLine + lineOf(d.source, at)) + ' 行）' : d.url ? '原样写在脚本 ' + shortUrl(d.url) + ' 里' : '原样写在页面运行时生成的一段脚本里') + '：' + around(d.source, at) };
   }
   for (const d of await pageDocuments()) {
     if (d.live) {
       // 原文读不到，用的是页面现在的 HTML：只认内联脚本、meta 标签，没有原文的行号
       const hit = liveHtmlHit(d.content, inCode);
-      if (hit) return { text: '原样写在页面 HTML 里的' + hit.where + '里（' + pageName(d.url) + '；服务器生成页面时写进去的）：' + around(hit.code, hit.at) };
+      if (hit) return { text: '是' + SERVER_HTML + '的' + hit.where + '里的（' + pageName(d.url) + '）：' + around(hit.code, hit.at) };
       continue;
     }
     const at = inCode(d.content);
-    if (at >= 0) return { text: '原样写在页面的 HTML 里（' + pageName(d.url) + ' 第 ' + lineOf(d.content, at) + ' 行；服务器生成页面时给的）：' + around(d.content, at) };
+    if (at >= 0) return { text: '是' + SERVER_HTML + '里的（' + pageName(d.url) + ' 第 ' + lineOf(d.content, at) + ' 行）：' + around(d.content, at) };
   }
   return null;
 }

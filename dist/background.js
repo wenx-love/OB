@@ -2222,8 +2222,9 @@ class CallRecorder {
     };
     const t0 = Date.now();
     const depth = p.kind === "traced" ? READ_FRAMES_TRACED : READ_FRAMES;
+    const lits = [];
     const [got, self] = await Promise.all([
-      Promise.all(frames.slice(0, p.what === "modpow" ? 1 : depth).map((f, i) => this.readLocals(f, i, p.kind !== "core", p.what === "modpow").catch(() => null))),
+      Promise.all(frames.slice(0, p.what === "modpow" ? 1 : depth).map((f, i) => this.readLocals(f, i, p.kind !== "core", p.what === "modpow", i === 0 && p.kind !== "core" && p.what !== "modpow" ? lits : void 0).catch(() => null))),
       p.kind === "core" ? null : this.readThis(frames[0], p.what === "modpow").catch(() => null)
     ]);
     row.read = 0;
@@ -2233,6 +2234,7 @@ class CallRecorder {
       if (row.read === 0 && self) row.args.push(...self);
       row.read++;
     }
+    if (lits.length) row.lits = lits.slice(0, 8);
     row.paused = Date.now() - t0;
     return row;
   }
@@ -2280,23 +2282,28 @@ class CallRecorder {
     this.hooks.emit({ kind: "call-record-found", point: index, found: got.filter((x) => !!x), tried: exprs.length });
   }
   /** 一帧的局部作用域里的字符串和字节（入口处别的局部变量还没有值，读到的就是参数） */
-  async readLocals(frame, index, light = false, nums = false) {
+  async readLocals(frame, index, light = false, nums = false, lits) {
     const scope = (frame.scopeChain ?? []).find((s) => s.type === "local");
     if (!scope?.object?.objectId) return [];
     const props = await this.send("Runtime.getProperties", { objectId: scope.object.objectId, ownProperties: true });
     const maxObjects = index === 0 ? 4 : light ? 0 : 2;
     const slots = [];
     let objects = 0, strings = 0;
-    for (const pr of (props?.result ?? []).slice(0, 40)) {
+    const list = (props?.result ?? []).slice(0, 40);
+    for (let at = 0; at < list.length; at++) {
+      const pr = list[at];
       const v = pr?.value;
       if (!v) continue;
       const name = String(pr.name);
+      const pos = index === 0 ? { at } : {};
       if (v.type === "string") {
         const s = String(v.value ?? "");
         if (strings < 12 && s.length > 0 && s.length <= (index === 0 ? MAX_TEXT : MAX_TEXT_UP)) {
           strings++;
-          slots.push([{ name, frame: index, s }]);
+          slots.push([{ name, frame: index, s, ...pos }]);
         }
+      } else if (lits && !nums && (v.type === "number" || v.type === "boolean")) {
+        lits.push({ name, text: String(v.unserializableValue ?? v.value), at });
       } else if (nums && (v.type === "number" || v.type === "bigint")) {
         const h = intHex(v);
         if (h) slots.push([{ name, frame: index, h, big: true }]);
@@ -2304,11 +2311,11 @@ class CallRecorder {
         objects++;
         slots.push(this.readObject(v.objectId).then((r) => {
           if (!r) return [];
-          if (r[0] === "h") return [{ name, frame: index, h: r.slice(1) }];
-          if (r[0] === "n") return [{ name, frame: index, h: r.slice(1), big: true }];
+          if (r[0] === "h") return [{ name, frame: index, h: r.slice(1), ...pos }];
+          if (r[0] === "n") return [{ name, frame: index, h: r.slice(1), big: true, ...pos }];
           if (r[0] !== "O") return [];
           try {
-            return Object.entries(JSON.parse(r.slice(1))).slice(0, 8).map(([k, x]) => x[0] === "s" ? { name: name + "." + k, frame: index, s: x.slice(1) } : { name: name + "." + k, frame: index, h: x.slice(1), ...x[0] === "n" ? { big: true } : {} });
+            return Object.entries(JSON.parse(r.slice(1))).slice(0, 8).map(([k, x]) => x[0] === "s" ? { name: name + "." + k, frame: index, s: x.slice(1), ...pos } : { name: name + "." + k, frame: index, h: x.slice(1), ...x[0] === "n" ? { big: true } : {}, ...pos });
           } catch {
             return [];
           }
