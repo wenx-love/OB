@@ -42,6 +42,7 @@ import type { CryptoVectorResult } from '../../core/restored-view.js';
 import { closureProbes, type DecryptSite } from '../../core/decrypt-sites.js';
 import type { ChainResult, ChainRow } from '../../core/call-chain.js';
 import type { BigCall, RsaVerdict } from '../../core/rsa-check.js';
+import { parseSm2Cipher, sm2PointHex, type Sm2Cipher, type Sm2Verified, type Sm2KeySpot, type Sm2KeyUse } from '../../core/sm2.js';
 import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PAGE_SECRETS_FN, type SecretSource, type CipherHit } from '../../core/cipher-search.js';
 import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn } from '../../core/crypto-calls.js';
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
@@ -4190,6 +4191,130 @@ async function rsaLines(rsa: RsaVerdict, c: CallRecordRow, r: NetworkRequestInfo
     + (shape ? '；' + shape : '') + (pad.kind === 'pkcs1-enc' || pad.kind === 'oaep' ? '。同样的明文每次的值都不同，是因为填充里有随机字节' : '')));
   return out;
 }
+// ── 2026-12-05 SM2（国密）公钥加密 ──
+// 用户（知网登录 login.cnki.net 的 LoginPo，请求体的 pwd）：「请求体pwd插件分析不出来，你自己去学这些加密」。
+// 只看值就认得出：C1 的 64 个字节在 SM2 曲线上（core/sm2.ts 的 parseSm2Cipher）——结论马上写，不用等找写入位置；
+// C3、C2 谁在前、明文是什么只看值定不了：记录加密调用时记到了加密内部的 SM3 调用（输入里有 x2、y2），在本地核对出来（verifySm2）。
+/** 各脚本里的 SM2 公钥（按脚本的内容记：同一批脚本连着点几个字段不用重找） */
+const sm2KeysBy = new Map<string, Sm2KeySpot[]>();
+/** 脚本里的一个 SM2 公钥：第一处写在哪（点了定位），它传给了哪些调用 */
+interface Sm2KeyAt { key: string; text: string; jump?: () => void; uses: { name: string | null; text: string; at: string; jump?: () => void }[] }
+/** 左侧列表里的脚本和内联、运行时生成的脚本里的 SM2 公钥（不同的公钥各取第一处，最多 4 个）。null：用户已经点了别的字段 */
+async function sm2KeysInScripts(alive: () => boolean): Promise<Sm2KeyAt[] | null> {
+  const out: Sm2KeyAt[] = [];
+  const codes: { key: string; code: string; label: string; spot: (o: number) => { text: string; jump?: () => void } }[] = [];
+  for (const sc of scripts) {
+    if (sc.source.length > 3_000_000 || codes.length >= 80) continue;
+    codes.push({ key: codeKey(sc, false, sc.source), code: sc.source, label: shortUrl(sc.url), spot: (o) => codeSpot(sc, sc.source, o, false) });
+  }
+  for (const d of discoveredScripts.values()) {
+    if (codes.length >= 120 || retiredScriptIds.has(d.scriptId) || typeof d.source !== 'string' || d.source.length > 3_000_000 || scripts.some((sc) => sc.url === d.url && sc.source === d.source)) continue;
+    const src = d.source;
+    const inline = !!d.url && (d.startLine > 0 || d.startColumn > 0);
+    codes.push({ key: 'd:' + d.scriptId + ':' + src.length, code: src, label: d.url ? pageName(d.url) : '运行时生成的脚本',
+      spot: (o) => ({ text: (inline ? '页面 HTML 里的内联脚本（' + pageName(d.url) + ' 第 ' + (d.startLine + src.slice(0, o).split('\n').length) + ' 行）' : d.url ? shortUrl(d.url) + ' 第 ' + src.slice(0, o).split('\n').length + ' 行' : '页面运行时生成的一段脚本') }) });
+  }
+  for (const c of codes) {
+    let spots = sm2KeysBy.get(c.key);
+    if (!spots) {
+      // 先在主线程上粗筛：没有 128 个以上连着的十六进制字符、也没有长的 Base64 的，不用送去 Worker
+      if (!/[0-9a-fA-F]{128}|[A-Za-z0-9+/]{40}/.test(c.code)) spots = [];
+      else spots = (await localTry<Sm2KeySpot[]>({ job: 'sm2-keys', code: c.code }, 'field', '加密方式核对：在 ' + c.label + ' 里找 SM2 公钥出错')) ?? [];
+      if (!alive()) return null;
+      if (sm2KeysBy.size >= 200) sm2KeysBy.delete(sm2KeysBy.keys().next().value as string);
+      sm2KeysBy.set(c.key, spots);
+    }
+    const fresh = spots.filter((s, i) => !out.some((k) => k.key === s.key) && spots!.findIndex((x) => x.key === s.key) === i).slice(0, 4 - out.length);
+    if (!fresh.length) continue;
+    const uses = (await localTry<Sm2KeyUse[][]>({ job: 'sm2-key-uses', code: c.code, starts: fresh.map((s) => s.start) }, 'field', '加密方式核对：看 ' + c.label + ' 里的公钥传给了谁出错')) ?? [];
+    if (!alive()) return null;
+    fresh.forEach((s, i) => {
+      const at = c.spot(s.start);
+      out.push({ key: s.key, text: at.text, ...(at.jump ? { jump: at.jump } : {}), uses: (uses[i] ?? []).map((u) => { const us = c.spot(u.start); return { name: u.name, text: u.text, at: us.text, ...(us.jump ? { jump: us.jump } : {}) }; }) });
+    });
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+/** 记录到的一次调用的参数里（这一帧的在前）是 SM2 公钥的那一个：给出公钥和参数名 */
+function sm2KeyInCall(c: CallRecordRow): { key: string; name: string } | null {
+  for (const a of [...c.args].sort((x, y) => x.frame - y.frame)) {
+    const k = a.s !== undefined ? sm2PointHex(a.s) : a.h !== undefined ? sm2PointHex(a.h) : null;
+    if (k) return { key: k, name: a.name + (a.frame > 0 ? '（往上第 ' + a.frame + ' 帧）' : '') };
+  }
+  return null;
+}
+/**
+ * SM2 的结论。ver：记录到的 SM3 调用核对出了先后和明文（call 是那次 SM3 调用，outer 是包着它的加密函数那一次）；没有时只写只看值能定的，
+ * 先后写不确定，下面给开始记录的入口（note：记录过了、没核对成的原因）。返回 null：用户已经点了别的字段
+ */
+async function sm2VerdictLines(c: Sm2Cipher, ver: { v: Sm2Verified; call: CallRecordRow; outer: CallRecordRow | null; when: string } | null, note: string, during: boolean, alive: () => boolean, progress: (text: string) => void): Promise<HTMLElement[] | null> {
+  const out: HTMLElement[] = [];
+  const n = c.plainLen;
+  const order = c.der ? 'C1C3C2' : ver?.v.order ?? null;
+  const enc = c.encoding === 'Base64' ? ' Base64' : '十六进制';
+  out.push(provHead('ok', '加密方式', 'SM2 公钥加密（国密）' + (order ? '，' + order + ' 排列' : '')));
+  if (c.der) out.push(provLine('info', '这个值 = GM/T 0009 的 ASN.1（DER）写法 SEQUENCE { C1 的 x, C1 的 y, C3, C2 }，写成' + enc));
+  else if (order) out.push(provLine('info', '这个值 = ' + (c.prefix04 ? '04 + ' : '') + (order === 'C1C2C3' ? 'C1 + C2 + C3' : 'C1 + C3 + C2') + '，写成' + enc));
+  progress('正在核对 SM2 的公钥：在脚本里找 SM2 曲线上的点…');
+  const keys = await sm2KeysInScripts(alive);
+  if (!keys) return null;
+  // 公钥：记录到的加密那次调用的参数里有的，就是这次用的；没有记录时脚本里只有一个的照实写「只有这一个」
+  const used = ver ? sm2KeyInCall(ver.outer ?? ver.call) : null;
+  const usedAt = used ? keys.find((k) => k.key === used.key) ?? null : null;
+  const rows: string[] = [];
+  const clicks: { prefix: string; jump: () => void }[] = [];
+  if (used) {
+    rows.push('公钥：65 字节，十六进制 ' + used.key + '——加密时传进去的（' + (ver!.outer ?? ver!.call).label + ' 的参数 ' + used.name + '）' + (usedAt ? '，写在 ' + usedAt.text + (usedAt.jump ? '（点这里定位）' : '') : '；脚本的字面量里没有它（是运行时拼出来的或从接口取的）'));
+    if (usedAt?.jump) clicks.push({ prefix: '公钥：', jump: usedAt.jump });
+  } else if (keys.length === 1) {
+    rows.push('公钥：65 字节，十六进制 ' + keys[0].key + '——SM2 曲线上的点，写在 ' + keys[0].text + (keys[0].jump ? '（点这里定位）' : '') + '；脚本里只有这一个');
+    if (keys[0].jump) clicks.push({ prefix: '公钥：', jump: keys[0].jump });
+  } else {
+    keys.forEach((k, i) => {
+      rows.push('公钥 ' + (i + 1) + '：65 字节，十六进制 ' + k.key + '——SM2 曲线上的点，写在 ' + k.text + (k.jump ? '（点这里定位）' : ''));
+      if (k.jump) clicks.push({ prefix: '公钥 ' + (i + 1) + '：', jump: k.jump });
+    });
+  }
+  rows.push('C1：64 字节，十六进制 ' + c.x1 + c.y1 + '——曲线上的点 k·G' + (c.prefix04 ? '（04 后面的 64 个字节）' : ''));
+  const tailHex = (from: number, to: number): string => [...c.tail.subarray(from, to)].map((b) => (b < 16 ? '0' : '') + b.toString(16)).join('');
+  if (order) {
+    const c3 = order === 'C1C3C2' ? [0, 32] : [n, n + 32];
+    const c2 = order === 'C1C3C2' ? [32, 32 + n] : [0, n];
+    const r2 = 'C2：' + n + ' 字节，十六进制 ' + tailHex(c2[0], c2[1]) + '——明文 ⊕ KDF(x2 ‖ y2)，和明文一样长';
+    const r3 = 'C3：32 字节，十六进制 ' + tailHex(c3[0], c3[1]) + '——SM3(x2 ‖ 明文 ‖ y2)';
+    rows.push(...(order === 'C1C2C3' ? [r2, r3] : [r3, r2]));
+  } else rows.push('C3 和 C2：' + (32 + n) + ' 字节，十六进制 ' + tailHex(0, 32 + n) + '——32 个字节的 SM3 摘要 C3，和 ' + n + ' 个字节的 C2（和明文一样长）');
+  const box = paramBox(rows);
+  for (const k of clicks) {
+    const row = (Array.from(box.children) as HTMLElement[]).find((x) => x.textContent?.startsWith(k.prefix));
+    if (row) provClick(row, '在代码里定位这个公钥', k.jump);
+  }
+  out.push(box);
+  if (!used && keys.length > 1) out.push(provLine('info', '脚本里有 ' + keys.length + ' 个 SM2 公钥（曲线上的点），这次用的是哪一个不确定'));
+  // 公钥传给了谁：页面里调用加密的那一处（核对出来的，下面的调用栈里就是那一处，不再列）
+  for (const k of (ver ? [] : keys).slice(0, 2)) {
+    for (const u of k.uses.slice(0, 2)) {
+      const text = (keys.length > 1 ? '公钥 ' + (keys.indexOf(k) + 1) : '这个公钥') + (u.name ? '（' + u.name + '）' : '') + '传给了 ' + u.text + '（' + u.at + (u.jump ? '，点这里定位' : '') + '）';
+      out.push(u.jump ? provLink('info', text, '在代码里定位这一处调用', u.jump) : provLine('info', text));
+    }
+  }
+  if (ver) {
+    const t = utf8TextOf(ver.v.plain);
+    out.push(provHead('info', '明文', ''));
+    out.push(bodyBlock(t ?? [...ver.v.plain].map((b) => (b < 16 ? '0' : '') + b.toString(16)).join(''), t !== null ? { plain: true } : { encoded: true }));
+    out.push(provEvidence('依据：' + ver.when + '页面调用了 ' + ver.call.label + '，记录到的输入' + (ver.v.from === 'c3' ? '是 x2 ‖ 明文 ‖ y2' : '以 x2 ‖ y2 开头') + '，(x2, y2) 在 SM2 曲线上。'
+      + '用它在本地按标准的 KDF（SM3）算出 ' + n + ' 个字节的密钥流，与 C2 异或得出明文，再算 SM3(x2 ‖ 明文 ‖ y2)，与 C3 一个字节不差；C1 也在曲线上'));
+    return out;
+  }
+  if (!c.der) out.push(provHead('warn', 'C3 和 C2 的先后', '不确定', { hint: '只看值分不出来：C3 是摘要，C2 是明文异或出来的，都像随机的字节；没有私钥，明文也解不开' }));
+  if (note) out.push(provLine('info', note));
+  else if (callRec.active) out.push(provLine('info', during ? '这次请求是记录期间发的，记录到的调用里没有 SM2 加密内部的 SM3 调用' : '正在记录加密调用：这次请求是开始记录之前发的。让页面再发一次这个请求，再点新请求里的这个字段'));
+  else out.push(actionLink((c.der ? '要看到明文' : '要核对 C3 和 C2 的先后、看到明文') + '：点这里开始记录加密调用，然后让页面再发一次这个请求，再点新请求里的这个字段', '在脚本里认出的加密函数和它里面的 SM3 上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); }));
+  out.push(provEvidence('依据：' + (c.der ? 'ASN.1 里的 x、y' : c.prefix04 ? '04 后面的 64 个字节当坐标 (x, y)' : '开头的 64 个字节当坐标 (x, y)') + '，满足 SM2 推荐曲线的方程 y² = x³ + ax + b (mod p)。'
+    + '随机的 64 个字节碰巧落在这条曲线上的机会约 2^-255，所以这是 SM2 加密的 C1 = k·G；k 是每次加密现取的随机数，同样的明文每次的值都不同'));
+  return out;
+}
 /**
  * 拿记录到的加密调用对这个字段。settled：加密方式确定了（拿参数在本地重算出了这个值，或当密文用参数里的密钥解开了）。
  * 只有返回值对上的：加密位置确定，算法接着用别的办法核对。返回 null：用户已经点了别的字段
@@ -4234,6 +4359,37 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     for (const ch of m.changes ?? []) out.push(provLine('warn', '与标准 ' + (m.kind ?? '').replace('改过的 ', '') + ' 不同的地方：' + ch + '（别的都与标准相同：只换这几个常量就算出了线上的值）'));
     return true;
   };
+  // 2026-12-05 SM2（知网登录的 pwd）：记录到了加密内部的 SM3 调用（输入里有曲线上的 x2、y2）：在本地核对出 C3、C2 的先后和明文
+  const sm2c = parseSm2Cipher(v);
+  let sm2v: { v: Sm2Verified; call: CallRecordRow; outer: CallRecordRow | null; when: string } | null = null;
+  if (sm2c) {
+    const seen = new Set<string>();
+    const sm2In: string[] = [];
+    const owners: CallRecordRow[] = [];
+    for (const c of [...before, ...after].slice(0, 800)) {
+      for (const a of c.args) {
+        if (a.h === undefined || a.h.length < 128 || seen.has(a.h)) continue;
+        seen.add(a.h);
+        sm2In.push(a.h);
+        owners.push(c);
+      }
+    }
+    if (sm2In.length) progress('正在核对「' + f.path + '」：用记录到的 SM3 输入核对 SM2 的密文…');
+    const got = sm2In.length ? await localTry<Sm2Verified | null>({ job: 'sm2-match', value: v, inputs: sm2In }, 'field', '加密方式核对：用记录到的 SM3 输入核对 SM2 的密文出错') : null;
+    if (!alive()) return null;
+    const call = got ? owners[got.index] : undefined;
+    if (got && call) {
+      // 包着这次 SM3 调用的加密函数那一次（参数里有明文、公钥，调用栈从它开始）：在它之前进去、那时还没返回的，离它最近的一层
+      // （加密函数没有返回的断点时没有返回的时刻：取它之前最后进去的那一次）
+      const outer = cryptoCalls.filter((x) => x !== call && x.what === 'cipher' && x.in !== undefined && call.in !== undefined && x.in < call.in && (x.out === undefined || call.in < x.out) && call.time - x.time < 5000)
+        .sort((a, b) => (b.in ?? 0) - (a.in ?? 0))[0] ?? null;
+      sm2v = { v: got, call, outer, when: when(call) };
+    }
+  }
+  const sm2Note = '记录到 ' + cryptoCalls.length + ' 次加密调用，里面没有 SM2 加密内部的 SM3 调用（输入是 x2 ‖ 明文 ‖ y2、或以 x2 ‖ y2 开头的那种）：C3 和 C2 的先后、明文核对不了'
+    + (callRec.startedAt > r.time ? '。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求'
+      : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? '。这次请求是停止记录之后发的：点记录期间发的那一次请求，或点「再记录」后让页面再发一次'
+      : '（页面里算 SM3 的函数没认出来，或没有记录到）');
   // RSA：记录到的模幂调用（底数、指数、模、返回值都是大整数）里，返回值就是这个值的那一次，在本地重算核对
   const bigCalls: BigCall[] = [...before, ...after].filter((c) => c.ret?.big && c.ret.h).slice(0, 200).map((c) => ({ id: c.seq, nums: c.args.filter((a) => a.big && a.h && a.frame === 0).map((a) => ({ name: a.name, hex: a.h! })), ret: c.ret!.h! }));
   const rsa = bigCalls.length ? await localTry<RsaVerdict | null>({ job: 'rsa-match', value: v, calls: bigCalls, maxMs: 2000 }, 'field', '加密方式核对：重算记录到的模幂出错') : null;
@@ -4264,7 +4420,15 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     ...(m.key !== undefined && c.args[m.key] ? [{ what: '密钥', verb: '给出', value: c.args[m.key] }] : []),
   ];
   let shownMarks: { what: string; verb: string; value: CallValue }[] = [];
-  if (recomputed) {
+  if (sm2v && sm2c) {
+    // SM2：加密位置是调用栈上第一个不在加密库里的帧（业务代码里调用加密的那一处）
+    const l = await sm2VerdictLines(sm2c, sm2v, '', false, alive, progress);
+    if (!l) return null;
+    out.push(...l);
+    shown = sm2v.outer ?? sm2v.call;
+    res.settled = true;
+    res.located = true;
+  } else if (recomputed) {
     const c = byId.get(recomputed.id)!;
     shown = c;
     const name = (recomputed.hmac ? 'HMAC-' : '') + recomputed.kind;
@@ -4323,7 +4487,9 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
       out.push(provLink('info', '往外一层：' + o.label + ' 也返回这个值（上面那次调用是在它执行期间发生的，点这里定位）' + (texts.length ? '；传给它的值：' + texts.join('，') : ''),
         '在代码里定位这个函数', () => { if (fr) void jumpToFunction({ scriptId: fr.scriptId, lineNumber: fr.lineNumber, columnNumber: fr.columnNumber }, true).then((why) => { if (why) setStatus('定位：' + why); }); }));
     }
-    if (!res.settled) {
+    // SM2 的密文：算法只看值就定了（结论在上面），这里只差 C3、C2 的先后和明文——不写「重算不出」「传给它的值」
+    if (!res.settled && sm2c) res.note = sm2Note;
+    else if (!res.settled) {
       res.note = (produced ? c.label + ' 不是认出的标准算法入口；' : '') + '拿这次调用的参数按标准的' + (search?.kinds.length ? ' ' + search.kinds.join('、') + '（连同 HMAC）' : '摘要') + '重算不出这个值' + (c.what === 'cipher' ? '，当密文用这些参数当密钥也解不开' : '')
         + (produced ? '：算法是页面自己写的，或在标准算法外面又处理过（它的代码见上面「加密位置」里标着「算出这个值的函数」的那一行）' : '');
       // 过程从最外面那个也返回这个值的函数写起（往里追之后，最里面返回这个值的常常只是把几段接起来的那个函数）
@@ -4349,7 +4515,8 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
         }
       }
     }
-  } else {
+  } else if (sm2c) res.note = sm2Note;
+  else {
     const n = before.length;
     res.note = '记录到 ' + cryptoCalls.length + ' 次加密调用（发这次请求之前的 ' + n + ' 次）：没有哪一次的返回值是这个值' + (search?.kinds.length ? '，拿它们的参数按标准的 ' + search.kinds.join('、') + '（连同 HMAC）重算也算不出' : '')
       + (search?.timedOut ? '（调用太多，没对完）' : '') + (callRec.startedAt > r.time ? '。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求'
@@ -4406,13 +4573,23 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   if (origin.settled) lines.push(...origin.lines);
   // 记录到的加密调用里有算出这个值的：马上写出来（加密位置、能重算的连算法一起），不用等找写入位置
   let recorded: RecordedVerdict | null = null;
+  let sm2Settled = false;
   if (!origin.settled) {
     recorded = await recordedVerdictLines(r, f, () => seq === provSeq, (text) => { if (seq === provSeq) out.replaceChildren(...lines, provLine('info', text)); });
     if (seq !== provSeq || !recorded) return;
+    // 2026-12-05 SM2（知网登录的 pwd）：记录里没核对出来的，只看值也认得出（C1 在 SM2 曲线上）：结论写在记录到的那几行（加密位置）前面，不用等找写入位置
+    const sm2c = recorded.settled ? null : parseSm2Cipher(isBinaryString(f.value) ? '' : f.value);
+    if (sm2c) {
+      const during = callRec.startedAt > 0 && r.time >= callRec.startedAt && (callRec.active || !callRec.stoppedAt || r.time <= callRec.stoppedAt);
+      const l = await sm2VerdictLines(sm2c, null, recorded.note, during, () => seq === provSeq, (text) => { if (seq === provSeq) out.replaceChildren(...lines, provLine('info', text)); });
+      if (seq !== provSeq || !l) return;
+      lines.push(...l);
+      sm2Settled = true;
+    }
     lines.push(...recorded.lines);
     verdictAt = lines.length;
   }
-  const settledEarly = origin.settled || !!recorded?.settled;
+  const settledEarly = origin.settled || !!recorded?.settled || sm2Settled;
   const headEnd = lines.length;
   out.replaceChildren(...lines, provLine('info', '正在找写「' + f.path + '」的位置…'));
   // 2026-12-04 路线第 6 项：虚拟机记录里有这个值（例如签名在 btoa 的结果里）：点一下去「虚拟机」页，从那一条往回追
@@ -4423,7 +4600,8 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     l.addEventListener('click', () => vmPanel?.search(f.value));
     lines.push(l);
   }
-  if (new Set(shapes.map((s) => s.shape.split(' · ')[0])).size > 1) {
+  // SM2 的密文：长度跟着明文变，DER 写法里 x、y 最高位是 1 时前面还要补一个 0——长度不同是这个缘故，不是有几条写入路径
+  if (new Set(shapes.map((s) => s.shape.split(' · ')[0])).size > 1 && ![...new Set(vals)].slice(0, 20).every((x) => !isBinaryString(x) && !!parseSm2Cipher(x.trim()))) {
     lines.push(provLine('warn', '同一字段有不止一种长度：可能有不止一条写入路径（例如签名后又被包装函数改写、重试时换了值）。每一种都要对到实际发出的请求，再决定用哪一种'));
   }
   // ② 断点时变量的值

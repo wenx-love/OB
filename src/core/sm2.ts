@@ -179,6 +179,13 @@ export function verifySm2(c: Sm2Cipher, inputs: string[]): Sm2Verified | null {
   return null;
 }
 
+/** 一段文字是不是十六进制写的 SM2 公钥（128 个字符，或带 04 的 130 个），是的给出 04 ‖ x ‖ y（小写） */
+export function sm2PointHex(s: string): string | null {
+  const m = /^(?:04)?([0-9a-fA-F]{64})([0-9a-fA-F]{64})$/.exec(s.trim());
+  if (!m) return null;
+  return onSm2Curve(BigInt('0x' + m[1]), BigInt('0x' + m[2])) ? ('04' + m[1] + m[2]).toLowerCase() : null;
+}
+
 export interface Sm2KeySpot {
   start: number;
   end: number;
@@ -192,16 +199,23 @@ export interface Sm2KeySpot {
 export function sm2KeySpots(code: string, max = 8): Sm2KeySpot[] {
   const out: Sm2KeySpot[] = [];
   const hexRe = /(?<![0-9a-fA-F])(?:04)?[0-9a-fA-F]{128}(?![0-9a-fA-F])/g;
+  // 基点 G 也在曲线上：库里把它写成一整串（'04' + Gx + Gy）的不是公钥
+  const isG = (x: bigint, y: bigint): boolean => x === SM2_GX && y === SM2_GY;
   for (let m = hexRe.exec(code); m && out.length < max; m = hexRe.exec(code)) {
     const h = m[0].length === 130 ? m[0].slice(2) : m[0];
-    if (onSm2Curve(BigInt('0x' + h.slice(0, 64)), BigInt('0x' + h.slice(64)))) out.push({ start: m.index, end: m.index + m[0].length, key: '04' + h.toLowerCase(), how: 'hex' });
+    const x = BigInt('0x' + h.slice(0, 64)), y = BigInt('0x' + h.slice(64));
+    if (onSm2Curve(x, y) && !isG(x, y)) out.push({ start: m.index, end: m.index + m[0].length, key: '04' + h.toLowerCase(), how: 'hex' });
   }
   const b64Re = /[A-Za-z0-9+/]{40,}={0,2}/g;
   for (let m = b64Re.exec(code); m && out.length < max; m = b64Re.exec(code)) {
-    // 分行写的 PEM：把紧跟着的几段（中间只隔着 \n、引号、加号、空白）接起来
-    let text = m[0], end = m.index + m[0].length;
+    // 字符串里的转义（"-----BEGIN PUBLIC KEY-----\nMFkw…"）：这一段从 \n 的 n 开始，n 不是 Base64 的内容，去掉（不去掉后面的 6 位一组全错开，找不到点）
+    const esc = m.index > 0 && code[m.index - 1] === '\\' ? 1 : 0;
+    const start = m.index + esc;
+    // 分行写的 PEM：把紧跟着的几段（中间只隔着 \n、空白、"…" + "…" 的拼接）接起来。
+    // 加号只在两个引号之间才算拼接：下一行 Base64 可能就以 + 开头（同 rsa-check 的 modulusSpot，2026-12-05 随机密钥约 5% 找不到）
+    let text = m[0].slice(esc), end = m.index + m[0].length;
     for (let k = 0; k < 16; k++) {
-      const gap = /^(?:\\n|\\r|["'`+\s])+/.exec(code.slice(end, end + 40));
+      const gap = /^(?:\\[nrt]|\s|["'`]\s*\+\s*["'`])+/.exec(code.slice(end, end + 40));
       if (!gap) break;
       const next = /^[A-Za-z0-9+/]{4,}={0,2}/.exec(code.slice(end + gap[0].length, end + gap[0].length + 200));
       if (!next) break;
@@ -216,7 +230,7 @@ export function sm2KeySpots(code: string, max = 8): Sm2KeySpot[] {
     for (let i = 0; i + 65 <= b.length; i++) {
       if (b[i] !== 0x04) continue;
       const p = pointAt(b, i + 1);
-      if (p) { out.push({ start: m.index, end, key: '04' + hex64(p.x) + hex64(p.y), how: 'der' }); break; }
+      if (p && !isG(p.x, p.y)) { out.push({ start, end, key: '04' + hex64(p.x) + hex64(p.y), how: 'der' }); break; }
     }
   }
   return out.sort((a, b) => a.start - b.start);

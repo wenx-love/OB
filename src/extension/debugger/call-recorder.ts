@@ -271,16 +271,27 @@ export class CallRecorder {
     }
   }
 
-  /** 算法内部的函数：现在有别的已记录函数正在执行（进了还没返回），它的参数、返回值外面那一层已经记了 */
+  /**
+   * 算法内部的函数：现在有别的已记录函数正在执行（进了还没返回），它的参数、返回值外面那一层已经记了。
+   * 2026-12-05 SM2（用户：知网登录的 pwd「插件分析不出来」）：加密函数里面直接调用的摘要照记——sm2.doEncrypt 的参数、返回值定不了
+   * C3、C2 的先后和明文，要靠它里面那几次 SM3 的输入（x2 ‖ 明文 ‖ y2、x2 ‖ y2 ‖ ct）在本地核对
+   */
   private insideRecorded(index: number, p: CallRecordPoint): boolean {
     const now = Date.now();
     let inside = false;
+    /** 最里面那一层（最后进去、还没返回的） */
+    let last: CallRecordRow | null = null;
     for (const [k, l] of [...this.open]) {
       const live = l.filter((r) => now - r.time < OPEN_MAX_MS);
       for (const r of l) if (!live.includes(r)) { r.note = '没等到返回'; this.push(r); }
-      if (live.length) { this.open.set(k, live); inside = true; } else this.open.delete(k);
+      if (live.length) {
+        this.open.set(k, live);
+        inside = true;
+        for (const r of live) if (!last || (r.in ?? 0) > (last.in ?? 0)) last = r;
+      } else this.open.delete(k);
     }
     if (!inside) return false;
+    if (p.what === 'digest' && last && (last.what === 'cipher' || last.what === 'decipher')) return false;
     const n = (this.nested.get(index) ?? 0) + 1;
     this.nested.set(index, n);
     if (n >= NESTED_HITS) {
