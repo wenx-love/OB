@@ -130,6 +130,11 @@ export interface DebuggerPanelMessage {
     | { kind: 'vm-trace-rows'; rows: VmTraceRow[] }
     | { kind: 'vm-trace-need-reader'; key: string; scriptId: string; lineNumber: number; columnNumber: number; label: string }
     | { kind: 'vm-trace-stopped'; reason: string; total: number; skipped: number }
+    /** 2026-12-05 记录加密调用：新记录到的调用（成批）、记录结束 */
+    | { kind: 'call-record-rows'; rows: CallRecordRow[] }
+    | { kind: 'call-record-stopped'; reason: string; total: number }
+    | { kind: 'call-record-found'; point: number; found: CallRecordFound[]; tried: number }
+    | { kind: 'call-record-muted'; point: number; why: 'hot' | 'nested' | 'dull' }
     /** 2026-12-04 路线第 7 项：页面编译了一个 WASM 模块（字节是 base64；太大时不给，bytesError 说明） */
     | { kind: 'wasm-module'; scriptId: string; url: string; length: number; bytecode?: string; bytesError?: string };
 }
@@ -145,6 +150,54 @@ export interface VmTracePlan {
   wasm?: boolean;
   maxRows: number;
   maxMs: number;
+}
+
+/**
+ * 2026-12-05 记录加密调用的计划（面板给后台）。每一项是面板在脚本里认出的一个加密函数（core/crypto-calls.ts）：
+ * 后台按它的范围问 V8 入口和返回处在哪，各下一个断点（有地址的按地址下，刷新后仍有效）。
+ * traced：不是认出的加密函数，是从「写这个字段的函数」往里追到的函数（页面自己写的算法也这样找到）：同样在入口、返回处读，
+ * 第一次在它里面停下时把它调用的函数（resolve 里的表达式）只读地求出来，位置报给面板，面板决定要不要接着记录它们
+ */
+export interface CallRecordPoint {
+  label: string;
+  /** helper / named：读这一帧的参数和返回值；core：算法内部的函数，只在入口读，往上多读几帧 */
+  kind: 'helper' | 'named' | 'core' | 'traced';
+  what: 'digest' | 'hmac' | 'cipher' | 'sign' | 'fn';
+  scriptId: string;
+  url?: string;
+  /** 函数体开始、函数结束的位置（CDP 的行列；内联脚本相对整个文档） */
+  start: { lineNumber: number; columnNumber: number };
+  end: { lineNumber: number; columnNumber: number };
+  /** 这个函数里调用的函数（表达式原文，只有读变量、读属性、不带参数的取值调用这几种写法） */
+  resolve?: string[];
+}
+/** 在一个函数里求出来的、它调用的函数：表达式原文和 V8 给的函数位置（参数表开始的地方） */
+export interface CallRecordFound { expr: string; scriptId: string; lineNumber: number; columnNumber: number }
+export interface CallRecordPlan { points: CallRecordPoint[]; maxRows: number; maxMs: number }
+export interface CallRecordFrame { functionName: string; scriptId: string; url: string; lineNumber: number; columnNumber: number }
+/** 记录到的一个值：字符串，或一段字节（写成十六进制）。name：变量名（对象的属性写成 cfg.iv）；frame：第几帧读到的 */
+export interface CallRecordValue { name: string; frame: number; s?: string; h?: string }
+export interface CallRecordRow {
+  seq: number;
+  /** 进入函数的时间（后台的 Date.now()） */
+  time: number;
+  point: number;
+  /** 进入、返回的先后次序（同一次记录里所有调用排在一起）：a.in < b.in 且 b.out < a.out——b 是在 a 执行期间被调用的 */
+  in?: number;
+  out?: number;
+  label: string;
+  kind: string;
+  what: string;
+  /** 进入时的调用栈（第 0 帧是加密函数自己） */
+  frames: CallRecordFrame[];
+  args: CallRecordValue[];
+  /** 读了前几帧的局部变量 */
+  read?: number;
+  ret?: { s?: string; h?: string };
+  /** 读这次调用用了多少毫秒（页面这段时间停着） */
+  paused?: number;
+  /** 返回值没记到的原因 */
+  note?: string;
 }
 
 /** 调用点读法（面板按源码给出）；给不出时 error */
@@ -180,6 +233,10 @@ export type PanelCommand =
   | { type: 'vm-trace-start'; tabId: number; plan: VmTracePlan }
   | { type: 'vm-trace-stop'; tabId: number }
   | { type: 'vm-trace-reader'; tabId: number; key: string; reader: VmTraceReader }
+  /** 2026-12-05 开始、停止记录加密调用 */
+  | { type: 'call-record-start'; tabId: number; plan: CallRecordPlan }
+  | { type: 'call-record-add'; tabId: number; id: number; points: CallRecordPoint[] }
+  | { type: 'call-record-stop'; tabId: number }
   | { type: 'ping' };
 
 /** Background → Panel 命令响应 */

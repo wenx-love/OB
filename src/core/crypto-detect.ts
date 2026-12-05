@@ -122,7 +122,7 @@ const bits = (x: number): number => { let c = 0; x >>>= 0; while (x) { c += x & 
 /** 和标准值「差一点」：差 1～2 个比特，或差值不超过 16（Skill：FNV 初始值 0x811C9DC4 与标准差 1） */
 const near = (a: number, b: number): boolean => a !== b && (bits((a ^ b) >>> 0) <= 2 || Math.abs((a >>> 0) - (b >>> 0)) <= 16);
 
-function fnName(f: NodePath<t.Function>): string {
+export function fnName(f: NodePath<t.Function>): string {
   const n = f.node as any;
   if (n.id && t.isIdentifier(n.id)) return n.id.name;
   const p = f.parentPath;

@@ -7,6 +7,7 @@
  * 现在面板在 Worker 里调 runLocalJob（decoder-analysis.worker.ts 的 op: 'local-analysis'）；开不了 Worker 时在主线程上调同一个函数。
  * 进出都是普通数据（能在线程之间传），不带函数、不带语法树。
  */
+import _traverse from '@babel/traverse';
 import { parseCode } from './parser.js';
 import { decryptSites, withText, nearRanges, secretLiterals, fnRangeAt, callOffsets, moduleRanges, type DecryptSite } from './decrypt-sites.js';
 import { searchCipher, decodeOnly, type SecretSource, type CipherHit, type CipherSearchStats } from './cipher-search.js';
@@ -14,6 +15,7 @@ import { detectCryptoConstants, hashCandidates, type CryptoFinding } from './cry
 import { recomputeDigest, variantsFromFindings, formulaText, formulaValues, type Atom, type DigestKind } from './field-verdict.js';
 import { decryptCandidates, outsideRefsFor, type DecryptCandidate, type OutsideRef } from './response-decode.js';
 import { planFunctionExport, type ExportPlan, type ExportReject } from './function-export.js';
+import { cryptoEntries, matchCalls, explainText, paramsAt, traceFns, computedHeaderWrites, type TraceFn, type CryptoEntry, type RecordedCall, type CallSearch, type TextPart } from './crypto-calls.js';
 import { findFieldWriters, relateAcrossScripts, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from './field-writers.js';
 
 /** 一个函数在原文里的范围和它的参数个数、名字（按定义位置在页面里找函数对象用） */
@@ -40,6 +42,18 @@ export type LocalJob =
   | { job: 'decode-only'; value: string }
   /** 切出 at 所在的函数与它的依赖（沙箱里解密用） */
   | { job: 'export-plan'; code: string; at: number }
+  /** 脚本里可以记录的加密函数（摘要、HMAC、加密、签名的入口） */
+  | { job: 'crypto-entries'; code: string }
+  /** 记录到的加密调用里，哪一次算出了 value（返回值就是它，或拿参数在本地重算出了它）；findings：改过常量的摘要一并试 */
+  | { job: 'match-calls'; value: string; calls: RecordedCall[]; findings: CryptoFinding[][]; maxMs: number; slice: boolean }
+  /** 这些位置各自对应的函数和它调用的函数（从写字段的函数往里追） */
+  | { job: 'trace-fns'; code: string; at: { offset: number; end?: number; mode: 'write' | 'body' | 'loc' }[] }
+  /** 名字是运行时算出来的请求头写入 */
+  | { job: 'computed-writes'; code: string }
+  /** 这些位置各自所在的函数的参数名 */
+  | { job: 'fn-params'; code: string; offsets: number[] }
+  /** 一段文字是由哪些值拼出来的 */
+  | { job: 'explain-text'; text: string; atoms: { label: string; text: string }[] }
   /** 脚本里写这个字段的位置 */
   | { job: 'field-writers'; code: string; field: string; header: boolean; cookie: boolean }
   /** 几个脚本放在一起，按这次请求的调用栈给写入位置分类（写字段的函数和调用它的函数常常不在同一个文件里） */
@@ -72,29 +86,65 @@ export interface DigestResult {
   timedOut: boolean;
 }
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[] }
-export type LocalResult = SitesResult | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult;
+export type LocalResult = SitesResult | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
 
-// 解析结果留最近的 10 个脚本（同一个页面上连着点几个请求、几个字段，用的是同一批脚本；给写入位置分类时一次要用到十来个）。
-// 面板闲了两分钟会把这个 Worker 关掉，这些就都放掉了
-const asts = new Map<string, ReturnType<typeof parseCode>>();
-function astOf(code: string): ReturnType<typeof parseCode> {
+const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
+
+// 解析结果留最近用过的几个脚本（同一个页面上连着点几个请求、几个字段，用的是同一批脚本）。面板闲了两分钟会把这个 Worker 关掉，这些就都放掉了。
+//
+// 2026-12-05 qcc（一个页面 7 个 0.2～2 MB 的脚本）：点「记录加密调用」后刷新页面再点字段，面板整个不再回应。实测面板这个进程里各线程的 JS 堆：
+// 记录用的 Worker 989 MB（7 个脚本的语法树都留着）、找写入位置的 Worker 585 MB、还原视图的三个 Worker 各 400～870 MB、面板页面 290 MB，
+// 加起来过了 4 GB——Chrome 一个进程里所有线程的 JS 堆合用 4 GB，占满后哪个线程都分不到内存，面板停在那里。
+// 用 Node 量过：语法树本身是源码的 50～110 倍；遍历过一遍后 Babel 给每个节点留着路径和作用域，再占两倍（8 个脚本 8.6 MB：557 MB → 1802 MB）；
+// 清掉这份缓存回到 558 MB。解析很快（2 MB 约 0.3 秒），所以：
+//  · 留着的语法树按源码大小算，加起来不超过 AST_KEEP_CHARS，最多 AST_KEEP 个（刚用的那个总是留着）；
+//  · 留着的加起来超过 AST_PATHS_KEEP_CHARS 时，每个活做完把路径缓存清掉（小脚本不清：同一批脚本接着用，不用重新建）；
+//  · 开始记录时把页面上每个脚本扫一遍的活（crypto-entries、computed-writes）用完不留。
+const AST_KEEP = 10;
+const AST_KEEP_CHARS = 3_000_000;
+const AST_PATHS_KEEP_CHARS = 1_500_000;
+const asts = new Map<string, { ast: ReturnType<typeof parseCode>; chars: number }>();
+function astKey(code: string): string {
   let h = 0;
   const step = Math.max(1, Math.floor(code.length / 4096));
   for (let i = 0; i < code.length; i += step) h = (Math.imul(h, 31) + code.charCodeAt(i)) | 0;
-  const key = code.length + ':' + h + ':' + code.slice(0, 48) + code.slice(-48);
-  let ast = asts.get(key);
-  if (ast) { asts.delete(key); asts.set(key, ast); return ast; }
-  ast = parseCode(code);
-  if (asts.size >= 10) asts.delete(asts.keys().next().value as string);
-  asts.set(key, ast);
+  return code.length + ':' + h + ':' + code.slice(0, 48) + code.slice(-48);
+}
+function astsChars(): number {
+  let total = 0;
+  for (const v of asts.values()) total += v.chars;
+  return total;
+}
+function astOf(code: string): ReturnType<typeof parseCode> {
+  const key = astKey(code);
+  const hit = asts.get(key);
+  if (hit) { asts.delete(key); asts.set(key, hit); return hit.ast; }
+  const ast = parseCode(code);
+  asts.set(key, { ast, chars: code.length });
+  let total = astsChars();
+  while (asts.size > 1 && (asts.size > AST_KEEP || total > AST_KEEP_CHARS)) {
+    const oldest = asts.keys().next().value as string;
+    total -= asts.get(oldest)!.chars;
+    asts.delete(oldest);
+  }
   return ast;
+}
+/** 只用这一次的：留着的直接用，没有的解析了不留 */
+function astOnce(code: string): ReturnType<typeof parseCode> {
+  return asts.get(astKey(code))?.ast ?? parseCode(code);
+}
+/** 一个活做完：留着的语法树多了就把遍历留下的路径、作用域清掉（按语法树留着的写入位置带着路径，一起不留） */
+function afterJob(): void {
+  if (astsChars() <= AST_PATHS_KEEP_CHARS) return;
+  try { (traverse as any).cache.clear(); } catch { /* 这个版本没有 */ }
+  writersOf = new WeakMap();
 }
 
 /**
  * 写入位置按语法树留着。relateAcrossScripts 靠写入位置这个对象本身找回它在语法树里的节点（field-writers.ts 的 writerPaths），
  * 所以分类时用的必须是这里找出来的那一批对象，不能是在线程之间传过一遍的副本（副本找不回节点，「用到了这个对象」这一类就认不出来）
  */
-const writersOf = new WeakMap<object, Map<string, FieldWriter[]>>();
+let writersOf = new WeakMap<object, Map<string, FieldWriter[]>>();
 function writersIn(code: string, field: string, header: boolean, cookie: boolean): FieldWriter[] {
   const ast = astOf(code) as unknown as object;
   let m = writersOf.get(ast);
@@ -117,6 +167,9 @@ function variantsOf(findings: CryptoFinding[][]): DigestKind[] {
 }
 
 export function runLocalJob(j: LocalJob): LocalResult {
+  try { return runJob(j); } finally { afterJob(); }
+}
+function runJob(j: LocalJob): LocalResult {
   switch (j.job) {
     case 'sites': {
       const ast = astOf(j.code);
@@ -165,6 +218,18 @@ export function runLocalJob(j: LocalJob): LocalResult {
       return decodeOnly(j.value);
     case 'export-plan':
       return planFunctionExport(j.code, j.at);
+    case 'crypto-entries':
+      return cryptoEntries(astOnce(j.code) as any);
+    case 'match-calls':
+      return matchCalls(j.value, j.calls, { extra: variantsOf(j.findings), maxMs: j.maxMs, slice: j.slice });
+    case 'trace-fns':
+      return traceFns(astOf(j.code) as any, j.at);
+    case 'computed-writes':
+      return computedHeaderWrites(astOnce(j.code) as any);
+    case 'fn-params':
+      return paramsAt(astOf(j.code) as any, j.offsets);
+    case 'explain-text':
+      return explainText(j.text, j.atoms);
     case 'field-writers':
       return writersIn(j.code, j.field, j.header, j.cookie);
     case 'relate-writers':

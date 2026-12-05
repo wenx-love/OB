@@ -16,6 +16,7 @@ import * as cdp from './debugger/cdp-client.js';
 import { ScriptCollector } from './debugger/script-collector.js';
 import { ManualCapture } from './debugger/manual-capture.js';
 import { VmTracer } from './debugger/vm-tracer.js';
+import { CallRecorder } from './debugger/call-recorder.js';
 import type { PanelCommand, PanelCommandResponse, DebuggerPanelMessage } from './debugger/types.js';
 
 // ── Port 管理 ──
@@ -64,6 +65,21 @@ function getOrCreateTracer(tabId: number): VmTracer {
   return vt;
 }
 
+// ── 2026-12-05 记录加密调用（用户点「记录加密调用」才设断点；每个 tab 一个）──
+const callRecorders = new Map<number, CallRecorder>();
+function getOrCreateRecorder(tabId: number): CallRecorder {
+  let cr = callRecorders.get(tabId);
+  if (!cr) {
+    cr = new CallRecorder((method, params) => cdp.sendCommand(tabId, method, params), {
+      emit: (event) => postPanel(tabId, { type: 'debugger-event', event }),
+      quiet: (method) => cdp.sendQuiet(tabId, method),
+      log: (level, message) => postPanel(tabId, { type: 'debugger-event', event: { kind: 'log', level, message } }),
+    });
+    callRecorders.set(tabId, cr);
+  }
+  return cr;
+}
+
 function postPanel(tabId: number, msg: DebuggerPanelMessage): void {
   const port = panelPorts.get(tabId);
   if (!port) return;
@@ -79,6 +95,8 @@ cdp.setHooks({
   onPaused: (tabId, params) => {
     // 虚拟机记录自己的断点：读完立刻继续，不交给面板
     if (vmTracers.get(tabId)?.onPaused(params)) return true;
+    // 记录加密调用自己的断点：同样读完立刻继续
+    if (callRecorders.get(tabId)?.onPaused(params)) return true;
     const mc = getOrCreateManualCapture(tabId);
     if (mc.isEnabled()) {
       void mc.onManualPause(params).then((result) => {
@@ -104,6 +122,7 @@ cdp.setHooks({
     // 手动模式保存的暂停调用栈随页面重置 / 调试器断开一并失效
     manualCaptures.get(tabId)?.onReset();
     vmTracers.get(tabId)?.reset(reason.startsWith('page') ? '页面刷新或跳转，记录结束' : '调试器断开，记录结束');
+    callRecorders.get(tabId)?.reset(reason);
     // 面板据此作废旧脚本编号、取消分析任务
     postPanel(tabId, { type: 'debugger-event', event: { kind: 'page-reset', reason } });
   },
@@ -116,6 +135,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   manualCaptures.delete(tabId);
   vmTracers.get(tabId)?.reset('标签页已关闭');
   vmTracers.delete(tabId);
+  callRecorders.get(tabId)?.reset('标签页已关闭');
+  callRecorders.delete(tabId);
 });
 
 // ── CDP 事件 → Panel 转发 + 脚本收集 ──
@@ -218,6 +239,7 @@ chrome.runtime.onConnect.addListener((port) => {
     panelPorts.delete(tabId);
     // 面板关了：记录要面板给读法、显示结果，停止并撤掉断点
     void vmTracers.get(tabId)?.stop('面板已关闭');
+    void callRecorders.get(tabId)?.stop('面板已关闭');
     // 不自动 detach：用户可能只是刷新 DevTools 面板
   });
 
@@ -403,6 +425,28 @@ async function handlePanelCommand(
       case 'vm-trace-stop': {
         await vmTracers.get(msg.tabId)?.stop('已停止');
         port.postMessage({ type: 'vm-trace-stop-response', ok: true, data: { success: true } });
+        break;
+      }
+
+      case 'call-record-start': {
+        let data: any;
+        try { data = { success: true, ...(await getOrCreateRecorder(msg.tabId).start(msg.plan)) }; }
+        catch (e: any) { data = { success: false, error: String(e?.message ?? e) }; }
+        port.postMessage({ type: 'call-record-start-response', ok: true, data });
+        break;
+      }
+
+      case 'call-record-add': {
+        let data: any;
+        try { data = { success: true, ...(await (callRecorders.get(msg.tabId)?.add(msg.points) ?? Promise.resolve({ base: -1, points: [] }))) }; }
+        catch (e: any) { data = { success: false, error: String(e?.message ?? e) }; }
+        port.postMessage({ type: 'call-record-add-response', ok: true, id: msg.id, data });
+        break;
+      }
+
+      case 'call-record-stop': {
+        await callRecorders.get(msg.tabId)?.stop('已停止');
+        port.postMessage({ type: 'call-record-stop-response', ok: true, data: { success: true } });
         break;
       }
 

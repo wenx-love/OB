@@ -102,6 +102,10 @@ body.req-resizing { cursor: col-resize; user-select: none; }
 .req-prov { margin-top: 8px; }
 .req-prov:empty { display: none; }
 .req-prov-line { padding: 2px 0; }
+.req-rec-bar { display: flex; align-items: baseline; gap: 8px; padding: 2px 0 6px; font-size: 11px; color: #6e7781; }
+.req-rec-bar .req-rec-text { flex: 1 1 auto; min-width: 0; }
+.req-rec-btn { flex: none; font: inherit; font-size: 11px; padding: 1px 8px; border: 1px solid #c9d1d9; border-radius: 4px; background: #ffffff; color: #1a56b8; cursor: pointer; white-space: nowrap; }
+.req-rec-btn:hover { background: #e6eefb; }
 .req-prov-line.info { color: #555555; }
 .req-prov-line.warn { color: #8a5a00; }
 .req-prov-line.ok { color: #1a7f37; }
