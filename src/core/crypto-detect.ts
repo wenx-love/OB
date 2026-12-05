@@ -109,8 +109,10 @@ export interface CryptoFinding {
   total: number;
   /** 改过的常量：标准值、代码里的值、位置 */
   modified: { expected: number; found: number; start: number }[];
-  /** 所在函数（脚本顶层为 null） */
-  fn: { start: number; end: number; name: string } | null;
+  /** 所在函数（脚本顶层为 null）；body：函数体的起始位置 */
+  fn: { start: number; end: number; name: string; body?: number } | null;
+  /** 常量表存在一个变量里时：引用了这个变量的函数（各自函数体的起始位置）。按变量的绑定找，不是按名字搜 */
+  usedIn?: number[];
   /** 写说明的位置：第一个对上的常量 */
   anchor: number;
   /** 说明另写（不用 findingNote 的通用写法） */
@@ -198,11 +200,11 @@ function intValue(p: NodePath<t.NumericLiteral>): { value: number; node: t.Node 
 /** 代码里的加密算法常量（见文件开头） */
 export function detectCryptoConstants(ast: File): CryptoFinding[] {
   const lits: Lit[] = [];
-  const arrays: { values: (number | null)[]; start: number; fn: CryptoFinding['fn'] }[] = [];
+  const arrays: { values: (number | null)[]; start: number; fn: CryptoFinding['fn']; usedIn: number[] }[] = [];
   const strings: { value: string; start: number; fn: CryptoFinding['fn'] }[] = [];
   const fnOf = (p: NodePath): { key: number; fn: CryptoFinding['fn'] } => {
     const f = p.getFunctionParent() as NodePath<t.Function> | null;
-    return f && f.node.start != null && f.node.end != null ? { key: f.node.start, fn: { start: f.node.start, end: f.node.end, name: fnName(f) } } : { key: -1, fn: null };
+    return f && f.node.start != null && f.node.end != null ? { key: f.node.start, fn: { start: f.node.start, end: f.node.end, name: fnName(f), ...(f.node.body.start != null ? { body: f.node.body.start } : {}) } } : { key: -1, fn: null };
   };
   traverse(ast, {
     NumericLiteral(p: NodePath<t.NumericLiteral>) {
@@ -216,7 +218,19 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
       if (els.length < 64 || p.node.start == null) return;
       const vals = els.map((e) => (t.isNumericLiteral(e) && Number.isInteger(e.value) ? e.value : null));
       if (vals.filter((v) => v !== null).length < 64) return;
-      arrays.push({ values: vals, start: p.node.start, fn: fnOf(p).fn });
+      // 表存在哪个变量里（var S = [...]、S = [...]）：哪些函数引用了这个变量
+      const usedIn: number[] = [];
+      try {
+        const par = p.parentPath;
+        const id = par?.isVariableDeclarator() && t.isIdentifier(par.node.id) ? par.node.id.name
+          : par?.isAssignmentExpression() && par.node.right === p.node && t.isIdentifier(par.node.left) ? par.node.left.name : null;
+        const binding = id ? p.scope.getBinding(id) : null;
+        for (const ref of (binding?.referencePaths ?? []).slice(0, 200)) {
+          const b = fnOf(ref).fn?.body;
+          if (b !== undefined && !usedIn.includes(b) && usedIn.length < 24) usedIn.push(b);
+        }
+      } catch { /* 找不到绑定：不写谁用了它 */ }
+      arrays.push({ values: vals, start: p.node.start, fn: fnOf(p).fn, usedIn });
     },
     StringLiteral(p: NodePath<t.StringLiteral>) {
       const v = p.node.value;
@@ -262,7 +276,7 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
       const modified: CryptoFinding['modified'] = [];
       tb.values.forEach((v, i) => { const x = a.values[i]; if (x === null) return; if ((x >>> 0) === v) same++; else modified.push({ expected: v, found: x >>> 0, start: a.start }); });
       if (same < tb.values.length / 2) continue;
-      out.push({ algo: tb.algo, part: tb.part + '（' + tb.values.length + ' 项）', status: modified.length ? 'modified' : 'standard', matched: same, total: tb.values.length, modified: modified.slice(0, 8), fn: a.fn, anchor: a.start });
+      out.push({ algo: tb.algo, part: tb.part + '（' + tb.values.length + ' 项）', status: modified.length ? 'modified' : 'standard', matched: same, total: tb.values.length, modified: modified.slice(0, 8), fn: a.fn, anchor: a.start, ...(a.usedIn.length ? { usedIn: a.usedIn } : {}) });
     }
   }
   // Base64 字母表：64 个不同的字符

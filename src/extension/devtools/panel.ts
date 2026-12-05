@@ -32,7 +32,7 @@ import { mapRange } from '../../core/pos-map.js';
 import { planFunctionExport, buildExportFile, buildExportCheck, missingExternals, exportFileName, BYTES_KEY, pageJsonExpression, type ExportValues, type ExportCase, type ExportExternal } from '../../core/function-export.js';
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
 import { fieldShapes, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from '../../core/field-writers.js';
-import { standardVectorMatch, type CryptoFinding } from '../../core/crypto-detect.js';
+import { standardVectorMatch, findingNote, type CryptoFinding } from '../../core/crypto-detect.js';
 import { valueShape, digestsOfSize, requestAtoms, variantsFromFindings, variantMatches, jwtKeyAmong, type Atom, type DigestKind } from '../../core/field-verdict.js';
 import { splitSecretFields, SECRET_GROUPS, groupOf } from '../../core/request-secrets.js';
 import { classifyPayload, readablePlain, sha256Hex, type DecryptCandidate, type OutsideRef } from '../../core/response-decode.js';
@@ -44,6 +44,7 @@ import type { BigCall, RsaVerdict } from '../../core/rsa-check.js';
 import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PAGE_SECRETS_FN, type SecretSource, type CipherHit } from '../../core/cipher-search.js';
 import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn } from '../../core/crypto-calls.js';
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
+import { describeCall, type ProcCall } from '../../core/call-process.js';
 import { runLocalJob, type LocalJob, type SitesResult, type CipherResult, type CryptoResult, type DigestResult, type FnAt, type RelatedResult } from '../../core/local-analysis.js';
 import { nodeDecryptCode } from '../../core/cipher-export.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
@@ -3213,7 +3214,8 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   // 这次请求是记录期间发的还对不上：再发也一样，照实写记录到了什么、差在哪；只有开始记录之前发的请求才说再发一次
   const during = callRec.startedAt > 0 && r.time >= callRec.startedAt && (callRec.active || !callRec.stoppedAt || r.time <= callRec.stoppedAt);
   if (recorded?.note) out.push(provLine('info', recorded.note));
-  else if (during) {
+  if (recorded?.process?.length) out.push(...recorded.process);
+  if (recorded?.note) { /* 已写 */ } else if (during) {
     out.push(provLine('info', '这次请求是记录期间发的，记录着的 ' + (callRec.points + callRec.seeds) + ' 个函数一次都没有被调用：算它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样。'
       + (callRec.seeds ? '已经在从写「' + callRec.seedField + '」的函数往里追，它们这次也没有被调用：这次请求走的不是找到的那个写入位置'
         : '停止记录后点「再记录」，会从这个字段的写入位置所在的函数往里追（要先在下面找到它的写入位置）')));
@@ -3436,7 +3438,7 @@ function requestValuesOf(r: NetworkRequestInfo): string[] {
   const vals: string[] = [];
   for (const f of wireFieldsOf(r)) {
     if (vals.length >= 120) break;
-    if (f.value.length >= 8 && f.value.length <= 8192) vals.push(f.value);
+    if (f.value.length >= 8 && f.value.length <= (f.where === 'raw-body' ? 262144 : 8192)) vals.push(f.value);
     if (/^[0-9a-f]{16,}$/i.test(f.field)) vals.push(f.field);
   }
   requestValuesKept.set(r, { cookies: r.cookies, vals });
@@ -3454,12 +3456,18 @@ function recentRequestValues(): { exact: Set<string>; lower: Set<string>; long: 
   if (recentValuesKept?.at === at) return recentValuesKept;
   const exact = new Set<string>();
   for (const r of requests.slice(-40)) for (const v of requestValuesOf(r)) exact.add(v);
-  recentValuesKept = { at, exact, lower: new Set([...exact].map((v) => v.toLowerCase())), long: [...exact].filter((v) => v.length >= 16 && v.length <= 4096) };
+  recentValuesKept = { at, exact, lower: new Set([...exact].map((v) => v.toLowerCase())), long: [...exact].filter((v) => v.length >= 16 && v.length <= 262144) };
   return recentValuesKept;
 }
 /** 记录到的一个返回值是不是请求里的值（相同、只差大小写、字节写成十六进制 / Base64 相同、一个是另一个的一段） */
 function inRequests(ret: { s?: string; h?: string }, vals: { exact: Set<string>; lower: Set<string>; long: string[] }): boolean {
-  if (typeof ret.h === 'string') return ret.h.length >= 16 && bytesForms(ret.h).some((x) => vals.exact.has(x));
+  // 整段二进制的请求体在请求里是每个字节一个字符的串（ccprec：加密函数返回 ArrayBuffer 直接当请求体发）；密文只是其中一段的也算
+  if (typeof ret.h === 'string') {
+    if (ret.h.length < 16) return false;
+    if (bytesForms(ret.h).some((x) => vals.exact.has(x))) return true;
+    const bin = bytesString(Uint8Array.from((ret.h.match(/../g) ?? []).map((x) => parseInt(x, 16))));
+    return vals.exact.has(bin) || (bin.length >= 16 && vals.long.some((v) => v.length >= bin.length && v.includes(bin)));
+  }
   const s = ret.s ?? '';
   if (s.length < 8) return false;
   if (vals.exact.has(s) || vals.lower.has(s.toLowerCase())) return true;
@@ -3475,8 +3483,21 @@ function expandOnPath(): void {
   const waiting = recPoints.map((m, i) => ({ m, i })).filter((x) => x.m?.pending?.length && x.m.depth >= 1 && !x.m.checking && !x.m.standard);
   if (!waiting.length) return;
   const vals = recentRequestValues();
+  // 2026-12-05 ccprec：密钥是另一个函数现算的（E 算出 16 个字节，传给 D 加密），它的返回值不在请求里，但它是「返回值进了请求的那次调用」的参数：
+  // 这样的函数也在算这个值的路上，一样往里追。按值一层层往回找，最多 3 层
+  const recent = cryptoCalls.slice(-400);
+  const keyOf = (v: { s?: string; h?: string }): string => (v.h !== undefined ? 'h' + v.h.toLowerCase() : 's' + (v.s ?? ''));
+  const fed = new Set<string>();
+  const feeds = (c: CallRecordRow): void => { for (const a of c.args) if (a.frame === 0 && (a.s ?? a.h ?? '').length >= 16) fed.add(keyOf(a)); };
+  const direct = new Set<CallRecordRow>(recent.filter((c) => c.ret && inRequests(c.ret, vals)));
+  for (const c of direct) feeds(c);
+  for (let round = 0; round < 3 && fed.size; round++) {
+    const before = fed.size;
+    for (const c of recent) if (c.ret && !direct.has(c) && fed.has(keyOf(c.ret))) { direct.add(c); feeds(c); }
+    if (fed.size === before) break;
+  }
   for (const { m, i } of waiting) {
-    const row = cryptoCalls.filter((c) => c.point === i && c.ret).slice(-6).reverse().find((c) => inRequests(c.ret!, vals));
+    const row = cryptoCalls.filter((c) => c.point === i && c.ret).slice(-6).reverse().find((c) => direct.has(c) || inRequests(c.ret!, vals));
     if (!row) continue;
     m.checking = true;
     void (async () => {
@@ -3585,6 +3606,10 @@ async function startCallRecording(): Promise<void> {
       callRec.note = '没能开始记录：' + (data?.error ?? armed.find((x) => x.error)?.error ?? '后台没有答复');
       return;
     }
+    // 新的一次记录，后台的编号（第几次调用、进出的先后、第几个函数）都从头来：上一次记录留下的调用整体挪到前面去，
+    // 不然旧的调用会被当成是在新的调用执行期间发生的（过程里混进别的请求的调用），第几个函数也对到别的函数上
+    const shift = cryptoCalls.reduce((m, c) => Math.max(m, c.seq, c.in ?? 0, c.out ?? 0), 0) + 1;
+    for (const c of cryptoCalls) { c.seq -= shift; if (c.in !== undefined) c.in -= shift; if (c.out !== undefined) c.out -= shift; c.point = -1; }
     recPoints.length = 0;
     recKeyTo.clear();
     recentValuesKept = null;
@@ -3864,7 +3889,96 @@ async function explainCallValue(what: string, a: CallValue, as: string | undefin
   }
   return out;
 }
-interface RecordedVerdict { lines: HTMLElement[]; settled: boolean; note: string; nameComputed?: boolean; located?: boolean }
+interface RecordedVerdict { lines: HTMLElement[]; settled: boolean; note: string; nameComputed?: boolean; located?: boolean; process?: HTMLElement[] }
+/**
+ * 2026-12-05 用户（ccprec）：「就是那种不确定的加密方式能不能像这样写一下」「我要的是所有网站」。
+ * 算法认不出来时，把这次调用里记录到的过程写出来：它先后调用了哪些函数、各自拿到什么、算出什么、最后的输出由哪几段组成。
+ * 全是按这次调用里实际出现的值对出来的（core/call-process.ts），不读代码、不猜
+ */
+async function processLines(c: CallRecordRow, alive: () => boolean): Promise<HTMLElement[]> {
+  // 各步的函数里有、或引用了哪些认得出的算法常量（AES 的 S 盒、MD5 的轮常量……）：按代码里变量的引用定的
+  const constBy = new Map<Script, Map<number, string[]>>();
+  const constsOf = async (sc: Script): Promise<Map<number, string[]>> => {
+    let m = constBy.get(sc);
+    if (m) return m;
+    m = new Map();
+    constBy.set(sc, m);
+    if (sc.source.length > 3_000_000) return m;
+    const cr = await cryptoOf(sc, false, sc.source);
+    for (const f of cr?.findings ?? []) {
+      // 只写定得下来的：整组常量都在（与标准相同，或认得出改了哪几个）；只找到一部分的（「像」）不写
+      if (f.status === 'partial' || f.note) continue;
+      const note = findingNote(f).replace(/^识别：/, '');
+      for (const b of new Set([...(f.usedIn ?? []), ...(f.fn?.body !== undefined ? [f.fn.body] : [])])) { const a = m.get(b) ?? []; if (!a.includes(note) && a.length < 3) a.push(note); m.set(b, a); }
+    }
+    return m;
+  };
+  const usesBy = new Map<number, string>();
+  const usesOf = async (row: CallRecordRow): Promise<void> => {
+    const at = /#(\d+)$/.exec(recPoints[row.point]?.key ?? '');
+    const sc = row.frames[0] ? frameScriptOffset(row.frames[0])?.sc : null;
+    if (!at || !sc) return;
+    const m = await constsOf(sc);
+    const notes = m.get(Number(at[1])) ?? m.get(Number(at[1]) - 1) ?? [];
+    if (notes.length) usesBy.set(row.point, '函数里用到 ' + notes.join('、'));
+  };
+  const seenPoints = new Set<number>();
+  for (const x of [c, ...cryptoCalls.filter((y) => y.out !== undefined && nestedIn(y, c))]) {
+    if (seenPoints.has(x.point) || seenPoints.size >= 40) continue;
+    seenPoints.add(x.point);
+    await usesOf(x);
+    if (!alive()) return [];
+  }
+  const nameOf = (label: string): string => label.replace(/（[^（）]*）$/, '').replace(/（对外叫 [^（）]*）$/, '').replace(/^函数 /, '');
+  const byId = new Map<number, CallRecordRow>();
+  const tree = (top: CallRecordRow, depth: number): ProcCall => {
+    byId.set(top.seq, top);
+    const inside = depth < 3 ? cryptoCalls.filter((x) => x.out !== undefined && nestedIn(x, top)) : [];
+    const direct = inside.filter((x) => !inside.some((o) => o !== x && nestedIn(x, o))).sort((a, b) => (a.in ?? 0) - (b.in ?? 0));
+    const m = recPoints[top.point];
+    const kidsMeta = (m?.kids ?? []).map((i) => recPoints[i]).filter((k): k is RecPoint => !!k);
+    const hot = kidsMeta.filter((k) => k.muted === 'hot');
+    // 它里面的情况：没有再调用页面函数（算法就写在它里面）、里面的函数调用太频繁没逐次记、里面的还没开始记录
+    const state = depth === 0 ? '' : m?.standard ? '是' + (/^[A-Za-z]/.test(m.standard) ? ' ' : '') + m.standard + '（标准的：拿它的参数在本地重算过）'
+      : m?.resolved && m.resolved.found === 0 ? '它里面没有再调用页面自己的函数：怎么算的就写在这个函数里'
+      : hot.length ? '它里面的 ' + hot.slice(0, 3).map((k) => nameOf(k.label)).join('、') + ' 调用太频繁（在循环里），没有逐次记录'
+      : kidsMeta.length && !direct.length && kidsMeta.some((k) => k.ok && k.armedAt > top.time) ? '它里面调用的函数是这次调用之后才开始记录的，页面再发一次请求后这里会接着往里写'
+      // 只往结果用到了后面的函数里追（返回值进了请求，或传给了后面的步骤）：这个函数的结果没有原样用到，里面没有记录
+      : m?.pending?.length ? '它里面还调用了 ' + m.pending.length + ' 个页面函数，没有往里记录（它的结果没有原样传给后面的步骤）' : '';
+    const inner = [usesBy.get(top.point) ?? '', state].filter(Boolean).join('；');
+    return {
+      id: top.seq, name: nameOf(top.label),
+      args: [...top.args.filter((a) => a.frame === 0 && !a.big).map((a) => ({ name: a.name, ...(a.s !== undefined ? { s: a.s } : { h: a.h ?? '' }), ...(a.at !== undefined ? { at: a.at } : {}) })), ...(top.lits ?? []).map((l) => ({ name: l.name, lit: l.text, at: l.at }))],
+      ...(top.ret && !top.ret.big ? { ret: top.ret.s !== undefined ? { s: top.ret.s } : { h: top.ret.h ?? '' } } : {}), ...(top.note ? { note: top.note } : {}),
+      ...(direct.length ? { kids: direct.slice(0, 60).map((x) => tree(x, depth + 1)) } : {}), ...(inner ? { inner } : {}),
+    };
+  };
+  const top = tree(c, 0);
+  if (!top.kids?.length) return [];
+  const others = cryptoCalls.filter((x) => x.point === c.point && x !== c && x.out !== undefined).slice(-3).map((x) => tree(x, 0)).filter((x) => x.kids?.length);
+  const src = frameScriptOffset(c.frames[0])?.sc.source ?? '';
+  const proc = describeCall(top, others, (text) => text.length >= 2 && text.length <= 200 && (src.includes(JSON.stringify(text)) || src.includes("'" + text + "'")));
+  if (!proc) return [];
+  const out: HTMLElement[] = [provHead('info', '加密过程', nameOf(c.label), { hint: '这次调用里实际发生的，按先后；点一步在代码里定位' })];
+  for (const x of proc.inputs) out.push(provLine('info', '输入：' + x));
+  if (usesBy.has(c.point)) out.push(provLine('info', nameOf(c.label) + ' 自己的' + usesBy.get(c.point)));
+  for (const st of proc.steps) {
+    const row = byId.get(st.id);
+    const fr = row?.frames[0];
+    const line = provLink('info', st.n + '. ' + st.text, '在代码里定位这个函数', () => { if (fr) void jumpToFunction({ scriptId: fr.scriptId, lineNumber: fr.lineNumber, columnNumber: fr.columnNumber }, true).then((why) => { if (why) setStatus('定位：' + why); }); });
+    line.dataset.role = 'step';
+    if (st.depth > 0) line.style.paddingLeft = st.depth * 18 + 'px';
+    out.push(line);
+  }
+  if (proc.output) out.push(provLine(proc.outputComplete ? 'ok' : 'info', '输出：' + proc.output));
+  else out.push(provLine('info', '输出：对不上上面任何一步的结果（最后一段是在这个函数自己里面算的，或者算它的函数没有记录到）'));
+  const tail: string[] = [];
+  if (proc.folded) tail.push('另有 ' + proc.folded + ' 次调用只是换写法（文字 ↔ 字节、十六进制、Base64、把几段接起来），已经并进上面各步');
+  if (others.length) tail.push('「每次相同 / 每次不同」是和同一个函数的另外 ' + others.length + ' 次调用比出来的');
+  tail.push('每一步写的都是这次调用里记录到的值，按值对出来的；函数里面具体怎么算，点那一步看代码');
+  out.push(provEvidence(tail.join('；')));
+  return out;
+}
 /** 往里追到哪了：算出这个值的函数里面调用的函数有没有也记录、有没有返回这个值的 */
 function traceStatusLine(c: CallRecordRow): HTMLElement | null {
   const m = recPoints[c.point];
@@ -4075,8 +4189,13 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     if (!res.settled) {
       res.note = (produced ? c.label + ' 不是认出的标准算法入口；' : '') + '拿这次调用的参数按标准的' + (search?.kinds.length ? ' ' + search.kinds.join('、') + '（连同 HMAC）' : '摘要') + '重算不出这个值' + (c.what === 'cipher' ? '，当密文用这些参数当密钥也解不开' : '')
         + (produced ? '：算法是页面自己写的，或在标准算法外面又处理过（它的代码见上面「加密位置」里标着「算出这个值的函数」的那一行）' : '');
+      // 过程从最外面那个也返回这个值的函数写起（往里追之后，最里面返回这个值的常常只是把几段接起来的那个函数）
+      const procTop = outer.length ? outer[outer.length - 1] : c;
+      if (produced) { try { res.process = await processLines(procTop, alive); if (!alive()) return null; } catch (e: any) { rtLog('warn', '写加密过程出错：' + String(e?.message ?? e)); } }
+      if (res.process?.length) res.note = procTop.label + ' 不是认出的标准算法入口，拿记录到的参数按标准的' + (search?.kinds.length ? ' ' + search.kinds.join('、') + '（连同 HMAC）' : '摘要') + '重算不出这个值' + (c.what === 'cipher' || procTop.what === 'cipher' ? '，当密文用这些参数当密钥也解不开' : '') + '：叫不出它是哪种算法。它这次是怎么算的，见下面的加密过程';
       const st = traceStatusLine(c);
-      if (st) out.push(st);
+      // 有过程时：结论（这个值最早是从哪个函数里出来的）照写；「再发一次请求接着追」不写了，过程里哪一步还没追进去，那一步自己写着
+      if (st && (!res.process?.length || /最早是从这个函数里出来的/.test(st.textContent ?? ''))) out.push(st);
       // 传给它的值（明文）：只列它自己这一帧的；与请求里的值相同的写出来
       const own = c.args.filter((a) => a.frame === 0);
       const list = (own.length ? own : c.args).slice(0, 6);
@@ -4393,7 +4512,7 @@ async function showBodyProvenance(r: NetworkRequestInfo, f: WireField, out: HTML
   if (!alive() || !recorded) return;
   lines.push(...recorded.lines);
   if (recorded.located) {
-    if (!recorded.settled) lines.push(provHead('warn', '加密方式', '不确定'), ...(recorded.note ? [provEvidence(recorded.note)] : []));
+    if (!recorded.settled) lines.push(provHead('warn', '加密方式', '不确定'), ...(recorded.note ? [provEvidence(recorded.note)] : []), ...(recorded.process ?? []));
     out.replaceChildren(...lines);
     return;
   }

@@ -314,8 +314,9 @@ export class CallRecorder {
     const t0 = Date.now();
     // 几帧一起读（各自一次往返，不用一帧等一帧）
     const depth = p.kind === 'traced' ? READ_FRAMES_TRACED : READ_FRAMES;
+    const lits: { name: string; text: string; at: number }[] = [];
     const [got, self] = await Promise.all([
-      Promise.all(frames.slice(0, p.what === 'modpow' ? 1 : depth).map((f, i) => this.readLocals(f, i, p.kind !== 'core', p.what === 'modpow').catch(() => null))),
+      Promise.all(frames.slice(0, p.what === 'modpow' ? 1 : depth).map((f, i) => this.readLocals(f, i, p.kind !== 'core', p.what === 'modpow', i === 0 && p.kind !== 'core' && p.what !== 'modpow' ? lits : undefined).catch(() => null))),
       p.kind === 'core' ? null : this.readThis(frames[0], p.what === 'modpow').catch(() => null),
     ]);
     row.read = 0;
@@ -326,6 +327,7 @@ export class CallRecorder {
       if (row.read === 0 && self) row.args.push(...self);
       row.read++;
     }
+    if (lits.length) row.lits = lits.slice(0, 8);
     row.paused = Date.now() - t0;
     return row;
   }
@@ -372,7 +374,7 @@ export class CallRecorder {
   }
 
   /** 一帧的局部作用域里的字符串和字节（入口处别的局部变量还没有值，读到的就是参数） */
-  private async readLocals(frame: any, index: number, light = false, nums = false): Promise<CallRecordValue[]> {
+  private async readLocals(frame: any, index: number, light = false, nums = false, lits?: { name: string; text: string; at: number }[]): Promise<CallRecordValue[]> {
     const scope = (frame.scopeChain ?? []).find((s: any) => s.type === 'local');
     if (!scope?.object?.objectId) return [];
     const props = await this.send('Runtime.getProperties', { objectId: scope.object.objectId, ownProperties: true });
@@ -380,13 +382,20 @@ export class CallRecorder {
     const maxObjects = index === 0 ? 4 : light ? 0 : 2;
     const slots: (CallRecordValue[] | Promise<CallRecordValue[]>)[] = [];
     let objects = 0, strings = 0;
-    for (const pr of (props?.result ?? []).slice(0, 40)) {
+    const list: any[] = (props?.result ?? []).slice(0, 40);
+    for (let at = 0; at < list.length; at++) {
+      const pr = list[at];
       const v = pr?.value;
       if (!v) continue;
       const name = String(pr.name);
+      // 函数自己这一帧的值记下排第几（参数在前），写给人看时按这个顺序
+      const pos = index === 0 ? { at } : {};
       if (v.type === 'string') {
         const s = String(v.value ?? '');
-        if (strings < 12 && s.length > 0 && s.length <= (index === 0 ? MAX_TEXT : MAX_TEXT_UP)) { strings++; slots.push([{ name, frame: index, s }]); }
+        if (strings < 12 && s.length > 0 && s.length <= (index === 0 ? MAX_TEXT : MAX_TEXT_UP)) { strings++; slots.push([{ name, frame: index, s, ...pos }]); }
+      } else if (lits && !nums && (v.type === 'number' || v.type === 'boolean')) {
+        // 数字、布尔（z(16)、D(…, false) 这类）：只记原样的写法
+        lits.push({ name, text: String(v.unserializableValue ?? v.value), at });
       } else if (nums && (v.type === 'number' || v.type === 'bigint')) {
         const h = intHex(v);
         if (h) slots.push([{ name, frame: index, h, big: true }]);
@@ -395,11 +404,11 @@ export class CallRecorder {
         // 几个对象一起读（各自一次往返，不用一个等一个）
         slots.push(this.readObject(v.objectId).then((r): CallRecordValue[] => {
           if (!r) return [];
-          if (r[0] === 'h') return [{ name, frame: index, h: r.slice(1) }];
-          if (r[0] === 'n') return [{ name, frame: index, h: r.slice(1), big: true }];
+          if (r[0] === 'h') return [{ name, frame: index, h: r.slice(1), ...pos }];
+          if (r[0] === 'n') return [{ name, frame: index, h: r.slice(1), big: true, ...pos }];
           if (r[0] !== 'O') return [];
           try {
-            return Object.entries(JSON.parse(r.slice(1)) as Record<string, string>).slice(0, 8).map(([k, x]): CallRecordValue => (x[0] === 's' ? { name: name + '.' + k, frame: index, s: x.slice(1) } : { name: name + '.' + k, frame: index, h: x.slice(1), ...(x[0] === 'n' ? { big: true } : {}) }));
+            return Object.entries(JSON.parse(r.slice(1)) as Record<string, string>).slice(0, 8).map(([k, x]): CallRecordValue => (x[0] === 's' ? { name: name + '.' + k, frame: index, s: x.slice(1), ...pos } : { name: name + '.' + k, frame: index, h: x.slice(1), ...(x[0] === 'n' ? { big: true } : {}), ...pos }));
           } catch { return []; }
         }));
       }
