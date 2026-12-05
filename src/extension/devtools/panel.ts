@@ -2577,22 +2577,92 @@ function reqPaneVisible(): boolean {
   return !!dock && !!pane && !pane.hidden && dock.dataset.open === 'true';
 }
 /**
- * 2026-12-04 用户：「在设置里加一个默认不显示图片的请求」。只是列表里不列（记录照旧：字段溯源、同一接口的值仍按全部请求算），
- * 标签上的个数也按列出来的算；取消勾选马上列出来
+ * 2026-12-06 用户：「我觉的请求这里可以改一下，如果我要的请求不是XHR呢，所以在设置里全部、Fetch/XHR、文档、字体、套接字、Wasm，这些，
+ * 默认勾选的是Fetch/XHR，你有想法你也可以自己改一下」。后台什么类型都转过来；列表按这里勾的类型列（和 DevTools 网络面板的分类一样）。
+ * Fetch/XHR 也包括页面脚本发出的 JSONP（脚本插入的 <script>）、sendBeacon、EventSource——原来默认就列这些，接口请求常常是它们。
+ * 只是列表里不列（记录照旧：字段溯源、同一接口的值仍按全部请求算），标签上的个数也按列出来的算；改了马上重画。
+ * 取代原来的「不显示图片请求」（2026-12-04）：那时选了显示图片的，默认多勾上「图片」
  */
-const HIDE_IMG_KEY = 'ob_recover_hide_image_requests';
-const hideImgBox = document.getElementById('opt-hide-image-requests') as HTMLInputElement | null;
-if (hideImgBox) hideImgBox.checked = localStorage.getItem(HIDE_IMG_KEY) !== '0';
-function hideImageRequests(): boolean { return hideImgBox ? hideImgBox.checked : localStorage.getItem(HIDE_IMG_KEY) !== '0'; }
-hideImgBox?.addEventListener('change', () => {
-  localStorage.setItem(HIDE_IMG_KEY, hideImgBox.checked ? '1' : '0');
-  updateRequestCounts();
-  renderRequestList();
-});
-const isImageRequest = (r: NetworkRequestInfo): boolean => r.type === 'Image';
-/** 列表里列出的请求（设置了不显示图片时去掉图片） */
+type ReqCat = 'xhr' | 'doc' | 'css' | 'js' | 'font' | 'img' | 'media' | 'manifest' | 'ws' | 'wasm' | 'other';
+const REQ_CATS: { key: ReqCat; label: string; tip: string }[] = [
+  { key: 'xhr', label: 'Fetch/XHR', tip: 'XHR、fetch，和页面脚本发出的 JSONP（脚本插入的 <script>）、sendBeacon、EventSource' },
+  { key: 'doc', label: '文档', tip: '页面和 iframe 的 HTML' },
+  { key: 'css', label: 'CSS', tip: '样式表' },
+  { key: 'js', label: 'JS', tip: 'HTML 里写的脚本（页面脚本插入的 JSONP 算在 Fetch/XHR 里）' },
+  { key: 'font', label: '字体', tip: '字体文件' },
+  { key: 'img', label: '图片', tip: '图片（img、背景图、图片打点）' },
+  { key: 'media', label: '媒体', tip: '音频、视频' },
+  { key: 'manifest', label: '清单', tip: 'Web 应用清单（manifest）' },
+  { key: 'ws', label: '套接字', tip: 'WebSocket 连接（建连接时的地址和调用栈）' },
+  { key: 'wasm', label: 'Wasm', tip: '返回的是 WebAssembly 模块（application/wasm）' },
+  { key: 'other', label: '其他', tip: '别的类型（预取、CORS 预检、文本轨道……）' },
+];
+const REQ_TYPES_KEY = 'ob_recover_request_types';
+function reqCatOf(r: NetworkRequestInfo): ReqCat {
+  const t = r.type;
+  if (/wasm/i.test(r.mimeType ?? '')) return 'wasm';
+  if (t === 'XHR' || t === 'Fetch' || t === 'Ping' || t === 'EventSource') return 'xhr';
+  // 页面脚本插入的 <script>（JSONP）和脚本发出的别的请求：原来就列在这里
+  if ((t === 'Script' || t === 'Other') && r.initiatorType === 'script' && r.frames.length) return 'xhr';
+  if (t === 'Script') return 'js';
+  if (t === 'Document') return 'doc';
+  if (t === 'Stylesheet') return 'css';
+  if (t === 'Font') return 'font';
+  if (t === 'Image') return 'img';
+  if (t === 'Media') return 'media';
+  if (t === 'Manifest') return 'manifest';
+  if (t === 'WebSocket') return 'ws';
+  return 'other';
+}
+/** 勾了哪些类型。没设过：Fetch/XHR（原来选了显示图片的，再加上图片） */
+function loadReqTypes(): Set<ReqCat> {
+  try {
+    const v = JSON.parse(localStorage.getItem(REQ_TYPES_KEY) ?? 'null');
+    if (Array.isArray(v)) return new Set(v.filter((x): x is ReqCat => REQ_CATS.some((c) => c.key === x)));
+  } catch { /* 用默认 */ }
+  return new Set<ReqCat>(localStorage.getItem('ob_recover_hide_image_requests') === '0' ? ['xhr', 'img'] : ['xhr']);
+}
+const reqTypes = loadReqTypes();
+const reqTypeBoxes = Array.from(document.querySelectorAll<HTMLInputElement>('#opt-req-types input[data-req-type]'));
+function syncReqTypeBoxes(): void {
+  for (const b of reqTypeBoxes) b.checked = b.dataset.reqType === 'all' ? REQ_CATS.every((c) => reqTypes.has(c.key)) : reqTypes.has(b.dataset.reqType as ReqCat);
+}
+syncReqTypeBoxes();
+for (const b of reqTypeBoxes) {
+  b.addEventListener('change', () => {
+    const k = b.dataset.reqType as ReqCat | 'all';
+    if (k === 'all') { reqTypes.clear(); if (b.checked) for (const c of REQ_CATS) reqTypes.add(c.key); }
+    else if (b.checked) reqTypes.add(k); else reqTypes.delete(k);
+    localStorage.setItem(REQ_TYPES_KEY, JSON.stringify([...reqTypes]));
+    syncReqTypeBoxes();
+    updateRequestCounts();
+    renderRequestList();
+  });
+}
+const shownCat = (r: NetworkRequestInfo): boolean => reqTypes.has(reqCatOf(r));
+/** 列表里列出的请求（设置里勾了的类型） */
 function listedRequests(): NetworkRequestInfo[] {
-  return hideImageRequests() ? requests.filter((r) => !isImageRequest(r)) : requests;
+  return requests.filter(shownCat);
+}
+/**
+ * 2026-12-06：每个返回用 Set-Cookie 设了哪些 Cookie（名字，区分大小写；值不要），按标签页记着，从连接调试器起，刷新页面也不清：
+ * 文档、挑战页这种列表默认不列的返回也算。字段溯源里写「这个 Cookie 是服务器发的（HttpOnly，页面脚本读不到）」用它
+ */
+interface CookieSetter { url: string; type: string; status: number; time: number; httpOnly: boolean; document: boolean; frameUrl?: string }
+const cookieSetters = new Map<string, CookieSetter[]>();
+function onSetCookie(ev: { url: string; resourceType: string; documentURL: string; status: number; cookies: { name: string; httpOnly: boolean }[] }): void {
+  const time = Date.now();
+  for (const c of ev.cookies) {
+    const list = cookieSetters.get(c.name) ?? [];
+    list.push({ url: ev.url, type: ev.resourceType, status: ev.status, time, httpOnly: c.httpOnly, document: ev.resourceType === 'Document', ...(ev.documentURL && ev.documentURL !== ev.url ? { frameUrl: ev.documentURL } : {}) });
+    if (list.length > 20) list.splice(0, list.length - 20);
+    cookieSetters.set(c.name, list);
+  }
+  if (cookieSetters.size > 500) cookieSetters.delete(cookieSetters.keys().next().value as string);
+}
+/** 用 Set-Cookie 设过这个名字的每一个返回，最早的在前；没有就是空数组 */
+function cookieSetBy(name: string): CookieSetter[] {
+  return [...(cookieSetters.get(name) ?? [])].sort((a, b) => a.time - b.time);
 }
 function updateRequestCounts(): void {
   const n = listedRequests().length;
@@ -2616,32 +2686,36 @@ function scheduleRequests(): void {
 }
 reqFilterEl?.addEventListener('input', () => renderRequestList());
 /** requestWillBeSentExtraInfo 可能比 requestWillBeSent 先到：Cookie 先存着，请求来了再挂上 */
-const pendingCookies = new Map<string, { name: string; value: string }[]>();
-function onRequestCookies(requestId: string, cookies: { name: string; value: string }[]): void {
+const pendingCookies = new Map<string, { cookies: { name: string; value: string }[]; httpOnly?: string[] }>();
+/** 2026-12-06：httpOnly：同时带上的 HttpOnly 的 Cookie 的名字（只有名字） */
+function onRequestCookies(requestId: string, cookies: { name: string; value: string }[], httpOnly?: string[]): void {
   const r = requests.find((x) => x.requestId === requestId);
-  if (r) { r.cookies = cookies; if (reqSelected === requestId) renderRequestDetail(r); return; }
-  pendingCookies.set(requestId, cookies);
+  if (r) { if (cookies.length) r.cookies = cookies; if (httpOnly?.length) r.httpOnlyCookies = httpOnly; if (reqSelected === requestId) renderRequestDetail(r); return; }
+  pendingCookies.set(requestId, { cookies, ...(httpOnly?.length ? { httpOnly } : {}) });
   if (pendingCookies.size > 200) pendingCookies.delete(pendingCookies.keys().next().value as string);
 }
 function onNetworkRequest(r: NetworkRequestInfo): void {
   const ck = pendingCookies.get(r.requestId);
-  if (ck) { r.cookies = ck; pendingCookies.delete(r.requestId); }
+  if (ck) { if (ck.cookies.length) r.cookies = ck.cookies; if (ck.httpOnly?.length) r.httpOnlyCookies = ck.httpOnly; pendingCookies.delete(r.requestId); }
   requests.push(r);
-  // 记录加密调用、往里追时：新请求里的值出现在哪个函数的返回值里，就接着往它里面追
-  if (callRec.active) scheduleExpand();
+  // 记录加密调用、往里追时：新请求里的值出现在哪个函数的返回值里，就接着往它里面追（接口那一类，和带正文的请求）
+  if (callRec.active && (reqCatOf(r) === 'xhr' || r.postData !== undefined)) scheduleExpand();
   if (requests.length > REQ_MAX) {
-    // 不显示图片时，超出上限先删最早的图片请求：图片多的页面（列表、相册）不把接口请求挤掉
-    if (hideImageRequests()) {
-      const i = requests.findIndex(isImageRequest);
-      if (i >= 0 && i < requests.length - 1) { requests.splice(i, 1); scheduleRequests(); return; }
-    }
+    // 超出上限先删最早的、设置里没勾选列出的那类请求（图片、字体、样式这些多）：不把列着的接口请求挤掉
+    const i = requests.findIndex((x) => !shownCat(x));
+    if (i >= 0 && i < requests.length - 1) { requests.splice(i, 1); scheduleRequests(); return; }
     requests.splice(0, requests.length - REQ_MAX);
   }
   scheduleRequests();
 }
-/** 页面刷新：旧请求的调用栈指向旧文档的脚本编号，清掉 */
-function clearRequests(): void {
+/**
+ * 页面刷新：旧请求的调用栈指向旧文档的脚本编号，清掉。keepFrom：这一个和它之后的留着（页面跳转时新文档自己的请求，见 handlePageReset）
+ */
+function clearRequests(keepFrom?: NetworkRequestInfo): void {
+  const at = keepFrom ? requests.indexOf(keepFrom) : -1;
+  const kept = at >= 0 ? requests.slice(at) : [];
   requests.length = 0;
+  requests.push(...kept);
   pendingCookies.clear();
   reqSelected = null;
   // 2026-12-04 用户：右边不放提示字
@@ -2663,9 +2737,11 @@ function reqEmpty(text: string): HTMLElement {
   d.textContent = text;
   return d;
 }
-/** 不是 XHR / fetch 的请求标出类型：JSONP 等脚本、图片打点、sendBeacon */
-function reqTypeLabel(type: string): string {
-  return type === 'Script' ? '脚本' : type === 'Image' ? '图片' : type === 'Ping' ? 'Beacon' : type === 'EventSource' ? 'SSE' : type === 'Other' ? '其他' : '';
+/** 不是 XHR / fetch 的请求标出类型：JSONP 等脚本、图片打点、sendBeacon；2026-12-06 起还有文档、样式、字体、套接字、Wasm 这些 */
+function reqTypeLabel(type: string, mimeType?: string): string {
+  if (/wasm/i.test(mimeType ?? '')) return 'Wasm';
+  return type === 'Script' ? '脚本' : type === 'Image' ? '图片' : type === 'Ping' ? 'Beacon' : type === 'EventSource' ? 'SSE' : type === 'Document' ? '文档' : type === 'Stylesheet' ? 'CSS'
+    : type === 'Font' ? '字体' : type === 'Media' ? '媒体' : type === 'Manifest' ? '清单' : type === 'WebSocket' ? '套接字' : type === 'XHR' || type === 'Fetch' || !type ? '' : '其他';
 }
 function shortReqUrl(u: string): string {
   try { const x = new URL(u); return x.pathname + (x.search.length > 60 ? x.search.slice(0, 57) + '…' : x.search); } catch { return u; }
@@ -2674,21 +2750,21 @@ function renderRequestList(): void {
   if (!reqListEl) return;
   const words = (reqFilterEl?.value ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
   const listed = listedRequests();
-  const hiddenImages = requests.length - listed.length;
-  const shown = listed.filter((r) => words.every((w) => (r.method + ' ' + reqTypeLabel(r.type) + ' ' + r.url).toLowerCase().includes(w))).reverse();
-  // 隐藏了图片请求时在列表最下面说一声（点一下打开设置）
+  const hidden = requests.length - listed.length;
+  const shown = listed.filter((r) => words.every((w) => (r.method + ' ' + reqTypeLabel(r.type, r.mimeType) + ' ' + r.url).toLowerCase().includes(w))).reverse();
+  // 有没列出的类型时在列表最下面说一声（点一下打开设置）
   const hiddenNote = (): HTMLElement[] => {
-    if (!hiddenImages) return [];
+    if (!hidden) return [];
     const d = document.createElement('div');
     d.className = 'req-hidden-note';
     // 2026-12-05 用户：「（设置 → 请求）这几个字删掉」。去哪里改写在悬停说明里
-    d.textContent = '已隐藏 ' + hiddenImages + ' 个图片请求';
-    d.title = '点这里打开设置（设置 → 请求 → 不显示图片请求）';
+    d.textContent = '已隐藏 ' + hidden + ' 个请求（这些类型没勾选）';
+    d.title = '点这里打开设置（设置 → 请求 → 列出哪些类型的请求）';
     d.addEventListener('click', () => document.getElementById('btn-settings')?.click());
     return [d];
   };
   const want: HTMLElement[] = shown.length === 0
-    ? [reqEmpty(listed.length ? '没有匹配的请求' : hiddenImages ? '这里只有图片请求，已隐藏' : '连接调试器后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里'), ...hiddenNote()]
+    ? [reqEmpty(listed.length ? '没有匹配的请求' : hidden ? '这里的请求的类型都没勾选，已隐藏' : !reqTypes.size ? '设置里没有勾选要列出的请求类型' : '连接调试器后，页面发出的请求会列在这里（列哪些类型在设置里选，默认 Fetch/XHR）'), ...hiddenNote()]
     : [...shown.map(requestRow), ...hiddenNote()];
   // 2026-12-05 用户：「请求这里有点卡…点不了另一个请求…滚动也卡」。原来每来一个请求就把整个列表的行全部换成新的（页面轮询时几秒一次）：
   // 鼠标按下和松开之间赶上一次，这一下点击就没了（按下的那一行已经不在页面上）；滚到下面看时内容也跟着跳。
@@ -2715,7 +2791,7 @@ function requestRow(r: NetworkRequestInfo): HTMLElement {
     u.className = 'req-url';
     u.textContent = shortReqUrl(r.url);
     made.append(m);
-    const kind = reqTypeLabel(r.type);
+    const kind = reqTypeLabel(r.type, r.mimeType);
     if (kind) { const k = document.createElement('span'); k.className = 'req-kind'; k.textContent = kind; made.append(k); }
     made.append(u);
     made.addEventListener('click', () => {
@@ -6042,7 +6118,7 @@ function renderRequestDetail(r: NetworkRequestInfo): void {
   mb.className = 'req-badge method m-' + r.method.toLowerCase();
   mb.textContent = r.method;
   head.appendChild(mb);
-  if (reqTypeLabel(r.type)) { const k = document.createElement('span'); k.className = 'req-badge kind'; k.textContent = reqTypeLabel(r.type); head.appendChild(k); }
+  if (reqTypeLabel(r.type, r.mimeType)) { const k = document.createElement('span'); k.className = 'req-badge kind'; k.textContent = reqTypeLabel(r.type, r.mimeType); head.appendChild(k); }
   const hu = document.createElement('span');
   hu.className = 'req-head-url';
   hu.textContent = r.url;
@@ -6051,6 +6127,13 @@ function renderRequestDetail(r: NetworkRequestInfo): void {
   kids.push(head);
   // 2026-12-02 路线第 2 项：请求里的字段，点一个看是哪里写的
   kids.push(renderRequestFields(r));
+  // 2026-12-06（公安部 app.mps.gov.cn 的 JSONP、瑞数的 412 挑战页）：带上的 HttpOnly 的 Cookie 不当字段列（2026-12-04 用户只要页面能算的），
+  // 在这里写一行：它们只能由服务器用 Set-Cookie 设，页面脚本读不到也改不了；见到了设它的响应就写是哪个
+  if (r.httpOnlyCookies?.length) {
+    const names = r.httpOnlyCookies.slice(0, 12).map((n) => { const by = cookieSetBy(n); const last = by[by.length - 1]; return n + (last ? '（' + shortUrl(last.url) + ' 的响应设的）' : ''); });
+    kids.push(provLine('info', '另外带了 ' + r.httpOnlyCookies.length + ' 个 HttpOnly 的 Cookie：' + names.join('、') + (r.httpOnlyCookies.length > 12 ? ' 等' : '')
+      + '。HttpOnly 的 Cookie 只能由服务器用 Set-Cookie 设，页面脚本读不到也改不了，不是页面算出来的'));
+  }
   // 2026-12-03 路线第 8 项：返回内容，看不懂时用页面里的解密函数解一次
   kids.push(renderResponseSection(r));
   const stack = reqSection('调用栈', '点一帧在还原后代码里定位；「Sources」在源代码面板里打开这一行，在那里下断点，下次发这个请求时停下，插件会解码那个函数', r.frames.length || undefined);
@@ -7944,14 +8027,24 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
     }
 
     case 'network-request-extra': {
-      onRequestCookies(ev.requestId, ev.cookies);
+      onRequestCookies(ev.requestId, ev.cookies, ev.httpOnly);
       break;
     }
 
     case 'network-response': {
       // 2026-12-03 路线第 8 项：返回头到了，记下状态码与类型
       const r = requests.find((x) => x.requestId === ev.requestId);
-      if (r) { r.status = ev.status; r.mimeType = ev.mimeType; }
+      if (r) {
+        const was = reqCatOf(r);
+        r.status = ev.status; r.mimeType = ev.mimeType;
+        // 返回的是 WebAssembly 模块：类型变成 Wasm，列表按勾选的类型重画
+        if (reqCatOf(r) !== was) { reqRowOf.delete(r); scheduleRequests(); }
+      }
+      break;
+    }
+
+    case 'network-set-cookie': {
+      onSetCookie(ev);
       break;
     }
 
@@ -8529,7 +8622,10 @@ function handlePageReset(reason: string): void {
   if (!reason.startsWith('page')) return;
   for (let i = userBreakpoints.length - 1; i >= 0; i--) if (!userBreakpoints[i].url && !userBreakpoints[i].scriptHash) userBreakpoints.splice(i, 1);
   rtLog('warn', '页面已刷新或跳转：刷新前的脚本编号作废，等新文档的脚本重新发现');
-  clearRequests();
+  // 2026-12-06：这次跳转的文档请求在页面重置之前就发出了：它（和它之后发的）留着，列表勾了「文档」时要有它
+  let doc: NetworkRequestInfo | undefined;
+  for (let i = requests.length - 1; i >= 0 && !doc; i--) if (requests[i].type === 'Document') doc = requests[i];
+  clearRequests(doc && Date.now() - doc.time < 30_000 ? doc : undefined);
   cryptoCalls.length = 0;
   recentValuesKept = null;
   pageDocsKept = null;
@@ -8651,6 +8747,10 @@ manualPanel = initManualPanel({
 });
 
 (globalThis as any).__obRecoverPanel = {
+  // 2026-12-06：每个 Cookie 名字是哪些返回用 Set-Cookie 设的（cookieSetBy 的全部内容，给核对脚本看）
+  setCookieNames: () => Object.fromEntries([...cookieSetters.keys()].map((k) => [k, cookieSetBy(k)])),
+  // 列表现在列哪些类型（设置里勾的），每个请求算哪一类
+  requestTypes: () => ({ shown: [...reqTypes], cats: requests.map((r) => ({ url: r.url.slice(0, 160), type: r.type, cat: reqCatOf(r), initiator: r.initiatorType ?? '' })) }),
   // 记录加密调用：状态与每次调用的概况（只含函数、时间、读用了多久、各有几个值，不含值本身）
   callRecordState: () => ({ ...callRec, trace: recPoints.map((m, i) => ({ i, label: m.label, kind: m.kind, ok: m.ok, depth: m.depth, standard: m.standard ?? null, resolved: m.resolved ?? null, pending: m.pending?.length ?? 0, kids: m.kids, unlisted: m.unlisted, muted: m.muted ?? null })), calls: cryptoCalls.map((c) => ({ seq: c.seq, time: c.time, point: c.point, in: c.in ?? 0, out: c.out ?? 0, label: c.label, kind: c.kind, what: c.what, frames: c.frames.length, read: c.read ?? 0, args: c.args.length, ret: c.ret ? (c.ret.s !== undefined ? 's' + c.ret.s.length : 'h' + (c.ret.h ?? '').length) : null, note: c.note ?? null, paused: c.paused ?? 0 })) }),
   // Phase 5：当前的命名证据与计划（只含字段名、请求、长度与匹配方式，不含原值）

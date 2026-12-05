@@ -471,6 +471,10 @@ body.req-resizing { cursor: col-resize; user-select: none; }
 .settings-group h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: #374151; }
 .settings-opt { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 13px; cursor: pointer; }
 .settings-group .btn + .btn { margin-left: 8px; }
+/* 2026-12-06 列出哪些类型的请求：十几个勾选框排成几行，不一行一个 */
+.settings-req-types { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; padding: 2px 0 6px; }
+.settings-req-types .settings-opt { padding: 3px 0; }
+.settings-req-types-label { flex-basis: 100%; font-size: 13px; color: #374151; padding: 4px 0 2px; }
 .settings-note { margin-top: 8px; font-size: 12px; line-height: 1.5; color: #4b5563; }
 /* 2026-11-29：断点时两栏行尾显示变量此刻的值（生成内容，不进复制、搜索、光标） */
 /* 2026-12-01 用户：黄色写在行尾 // 注释前面、点开看完整的值。.inl 是插在注释前的空元素，文字由 ::before 画（不进复制、搜索、光标） */
