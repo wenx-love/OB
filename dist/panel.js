@@ -2572,12 +2572,32 @@ function objectLiteralRangesForPause(script, pause) {
   });
   return [...out.values()];
 }
+function cacheHolder(fn) {
+  const node = fn.node;
+  if (!libExports.isFunctionDeclaration(node) || !node.id) return fn;
+  const name = node.id.name;
+  const root = (fn.parentPath ?? fn).scope.getBinding(name);
+  if (!root || root.path.node !== node) return fn;
+  let inner = null;
+  fn.traverse({
+    AssignmentExpression(p) {
+      if (inner || p.node.operator !== "=" || !libExports.isIdentifier(p.node.left, { name }) || !libExports.isFunctionExpression(p.node.right)) return;
+      const right = p.get("right");
+      if (isSelfReplacementOf(root, right)) {
+        inner = right;
+        p.stop();
+      }
+    }
+  });
+  return inner ?? fn;
+}
 function cacheReadPlanFor(script, functionEntry) {
   const { ast } = getScriptAst(script);
   if (!ast) return null;
   const fns = findFunctionPathsByEntry(ast, functionEntry);
   if (fns.length !== 1) return null;
-  const feats = applyPrivateCache(fns[0], analyzeFunctionFeatures(fns[0]));
+  const fn = cacheHolder(fns[0]);
+  const feats = applyPrivateCache(fn, analyzeFunctionFeatures(fn));
   const proof = (feats.privateCaches ?? []).find((p) => p.ok);
   return proof ? { recipe: proof.recipe, assumptions: proof.assumptions ?? [] } : null;
 }
@@ -15997,11 +16017,13 @@ function capturedDocuments() {
     }
   });
 }
+let liveHtmlKept = null;
 async function pageDocuments() {
   const { docs, missing } = await capturedDocuments();
   if (docs.length && !missing.length) return docs;
   if (!manualPanel || rtStatus !== "connected") return docs;
-  const live = await manualPanel.liveHtml();
+  if (!liveHtmlKept || Date.now() - liveHtmlKept.at > 3e3) liveHtmlKept = { at: Date.now(), got: await manualPanel.liveHtml() };
+  const live = liveHtmlKept.got;
   if ("error" in live || !live.html) return docs;
   const noHash = (u) => u.split("#")[0];
   if (docs.length && !missing.some((u) => noHash(u) === noHash(live.url))) return docs;
@@ -20698,6 +20720,7 @@ function handlePageReset(reason) {
   cryptoCalls.length = 0;
   recentValuesKept = null;
   pageDocsKept = null;
+  liveHtmlKept = null;
   updateCallRecBar();
   cryptoVectorsBy.clear();
   for (const id of discoveredScripts.keys()) retiredScriptIds.add(id);

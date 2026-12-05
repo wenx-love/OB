@@ -2972,11 +2972,14 @@ function capturedDocuments(): Promise<{ docs: PageDoc[]; missing: string[] }> {
  *   - 那段内联脚本只给全局变量赋值，跑完就被 V8 回收了，调试器的脚本列表里也没有它。
  * 所以主文档的原文读不到时，经调试器读页面现在的 HTML（DOM.getOuterHTML，不在页面里执行代码），标 live。
  */
+/** 刚读过的页面现在的 HTML：同一次核对里会连着找几段值，几秒内不重读（页面刷新、跳转时清掉） */
+let liveHtmlKept: { at: number; got: { url: string; html: string } | { error: string } } | null = null;
 async function pageDocuments(): Promise<PageDoc[]> {
   const { docs, missing } = await capturedDocuments();
   if (docs.length && !missing.length) return docs;
   if (!manualPanel || rtStatus !== 'connected') return docs;
-  const live = await manualPanel.liveHtml();
+  if (!liveHtmlKept || Date.now() - liveHtmlKept.at > 3000) liveHtmlKept = { at: Date.now(), got: await manualPanel.liveHtml() };
+  const live = liveHtmlKept.got;
   if ('error' in live || !live.html) return docs;
   // 读到了一部分原文（例如内嵌的页面）：主文档要是读不到原文的那个才用它现在的 HTML。
   // 读到了的原文里没有这个值，就不能再到现在的 HTML 里找：那里多出来的是页面脚本后来写进去的
@@ -8078,6 +8081,7 @@ function handlePageReset(reason: string): void {
   cryptoCalls.length = 0;
   recentValuesKept = null;
   pageDocsKept = null;
+  liveHtmlKept = null;
   updateCallRecBar();
   // 页面换了文档：摘要核对的结果（页面加载的 CryptoJS 可能不同）重新做
   cryptoVectorsBy.clear();
