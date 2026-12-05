@@ -22,6 +22,7 @@ import { findFieldWriters, relateAcrossScripts, type FieldWriter, type RelatedWr
 import { uuidSources, uuidGensNamed, type UuidSource, type UuidGen } from './uuid-detect.js';
 import { parseSm2Cipher, verifySm2, sm2KeySpots, sm2KeyUses, type Sm2KeySpot, type Sm2KeyUse, type Sm2Verified } from './sm2.js';
 import { rsaDecryptWithKeys, rsaKeySpots, type RsaKeyDecrypt, type RsaKeySpot } from './rsa-key.js';
+import { detectInterpreters } from './jsvmp.js';
 
 /** 一个函数在原文里的范围和它的参数个数、名字（按定义位置在页面里找函数对象用） */
 export interface FnAt { start: number; end: number; arity: number; names: string[] }
@@ -84,7 +85,12 @@ export type LocalJob =
   /** 2026-12-05 剑鱼标讯的 secretKey（RSA 私钥解开的 AES 密钥）：拿写成文字的 RSA 密钥解密文 */
   | { job: 'rsa-key-decrypt'; keys: string[]; ciphers: string[]; maxMs?: number }
   /** 代码里写着的 RSA 密钥（私钥、公钥） */
-  | { job: 'rsa-key-spots'; code: string };
+  | { job: 'rsa-key-spots'; code: string }
+  /** 2026-12-06 chng（瑞数）：调用栈上的一帧在不在 JSVMP 解释器里（任意脚本，含 eval 生成的；只看代码形状） */
+  | { job: 'vm-interpreters'; code: string };
+
+/** 认出的一个解释器（vm-interpreters）：函数的起止、分发的写法、处理分支有几个、字节码多长（字面量时） */
+export interface VmInterpreterSpot { fnName: string | null; fn: { start: number; end: number } | null; loop: { start: number; end: number }; dispatch: 'switch' | 'table' | 'if-tree'; confidence: 'high' | 'medium'; handlers: number; programLength: number | null }
 
 export interface SitesResult { sites: DecryptSite[]; literals: SecretSource[] }
 export interface CipherResult { hit: CipherHit | null; stats: CipherSearchStats }
@@ -113,7 +119,7 @@ export interface DigestResult {
   timedOut: boolean;
 }
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[] }
-export type LocalResult = RsaKeyDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
+export type LocalResult = VmInterpreterSpot[] | RsaKeyDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -285,5 +291,10 @@ function runJob(j: LocalJob): LocalResult {
       return rsaDecryptWithKeys(j.keys, j.ciphers, j.maxMs);
     case 'rsa-key-spots':
       return rsaKeySpots(j.code);
+    case 'vm-interpreters':
+      return detectInterpreters(astOnce(j.code) as any).slice(0, 12).map((v): VmInterpreterSpot => ({
+        fnName: v.fnName, fn: v.fn && typeof v.fn.start === 'number' && typeof v.fn.end === 'number' ? { start: v.fn.start, end: v.fn.end } : null,
+        loop: { start: v.loop.start ?? 0, end: v.loop.end ?? 0 }, dispatch: v.dispatch, confidence: v.confidence, handlers: v.handlers.length, programLength: v.programLength ?? null,
+      }));
   }
 }

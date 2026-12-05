@@ -176,8 +176,25 @@ export interface CallRecordPoint {
 }
 /** 在一个函数里求出来的、它调用的函数：表达式原文和 V8 给的函数位置（参数表开始的地方） */
 export interface CallRecordFound { expr: string; scriptId: string; lineNumber: number; columnNumber: number }
-export interface CallRecordPlan { points: CallRecordPoint[]; maxRows: number; maxMs: number }
-export interface CallRecordFrame { functionName: string; scriptId: string; url: string; lineNumber: number; columnNumber: number }
+/**
+ * 2026-12-06 用户（华能电商 ec.chng.com.cn，瑞数）：「这个案例有JSVMP」「你看看插件能不能弄这个了」。URL 参数 kbfJdf1e、同名请求头、Cookie S6J51OuUjLieP
+ * 都不是业务代码写的：页面把 XMLHttpRequest.prototype.open / send、fetch 换成了 eval 生成的脚本里的函数，在发出前加上；字段名也是运行时算的，在源码里找不到。
+ * 看的是浏览器自带的那几个函数：页面调用它们时停下（Debugger.setBreakpointOnFunctionCall，条件里只用比较运算），记调用栈和各帧里的字符串——
+ * 调用它的那一帧就是加上参数、设请求头、写 Cookie 的代码；往上找到收到的地址里还没有这个参数的那一帧，再往上就是业务代码
+ */
+export interface CallRecordWatch {
+  what: 'xhr-open' | 'fetch' | 'set-header' | 'cookie';
+  /** set-header：只在这几个请求头名上停；cookie：只在写这几个 Cookie 时停 */
+  names?: string[];
+}
+export interface CallRecordPlan { points: CallRecordPoint[]; maxRows: number; maxMs: number; watches?: CallRecordWatch[] }
+export interface CallRecordFrame {
+  functionName: string; scriptId: string; url: string; lineNumber: number; columnNumber: number;
+  /** 这一帧的函数从哪里开始（V8 给的；同一段函数代码造出的几个函数位置相同） */
+  fn?: { lineNumber: number; columnNumber: number };
+}
+/** 停在浏览器自带的函数上时，页面里这几个函数现在是不是页面自己的（换掉了的写出位置） */
+export interface CallRecordHooked { name: string; scriptId: string; lineNumber: number; columnNumber: number }
 /** 记录到的一个值：字符串，或一段字节（写成十六进制）。name：变量名（对象的属性写成 cfg.iv）；frame：第几帧读到的 */
 /** big：h 是一个大整数（十六进制，高位在前），不是一段字节 */
 export interface CallRecordValue {
@@ -212,6 +229,8 @@ export interface CallRecordRow {
   paused?: number;
   /** 返回值没记到的原因 */
   note?: string;
+  /** 停在浏览器自带的函数上（kind 'native'）：XMLHttpRequest 的方法、fetch 现在是谁（换掉了的才列） */
+  hooked?: CallRecordHooked[];
 }
 
 /** 调用点读法（面板按源码给出）；给不出时 error */

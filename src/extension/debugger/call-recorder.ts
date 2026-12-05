@@ -19,7 +19,7 @@
  * （面板从代码里列出来的表达式）在这一帧里只读地求一遍（Debugger.evaluateOnCallFrame，throwOnSideEffect 固定为 true），
  * 读出各自的 [[FunctionLocation]] 报给面板；面板把它们也加进来记录（add），哪一个的返回值是请求里的值，就接着往它里面追。
  */
-import type { CallRecordPlan, CallRecordPoint, CallRecordRow, CallRecordValue, CallRecordFrame, CallRecordFound } from './types.js';
+import type { CallRecordPlan, CallRecordPoint, CallRecordRow, CallRecordValue, CallRecordFrame, CallRecordFound, CallRecordWatch, CallRecordHooked } from './types.js';
 
 type Send = (method: string, params?: Record<string, unknown>) => Promise<any>;
 
@@ -78,6 +78,54 @@ export const OBJECT_READER = 'function(){var M=65536;function hx(g,n){var s="";f
   + 'var x=d.value;if(typeof x==="string"){if(x.length<=4096){o[k]="s"+x;c++}}else{var gg=bn(x);if(gg!==null){o[k]="n"+gg;c++}else{var hh=by(x);if(hh!==null){o[k]="h"+hh;c++}}}}'
   + 'return c?"O"+JSON.stringify(o):"o"}';
 
+/**
+ * 2026-12-06 浏览器自带的函数（types.ts 的 CallRecordWatch）。页面刷新后是新的一份函数，按函数下的断点随旧文档失效：
+ * 记录期间打开「脚本第一条语句前暂停」（DOMDebugger 的 scriptFirstStatement；只在 HTML 里的脚本、外部脚本开始时停，eval 的不停），
+ * 新文档的第一段脚本执行前在那里重新下好——页面还没来得及把它们换掉（实测：Debugger.setInstrumentationBreakpoint 的暂停里求值、读 DOM 都不答复，不能用）
+ */
+const WATCH_EXPR: Record<CallRecordWatch['what'], string> = {
+  'xhr-open': 'XMLHttpRequest.prototype.open',
+  fetch: 'fetch',
+  'set-header': 'XMLHttpRequest.prototype.setRequestHeader',
+  cookie: "Object.getOwnPropertyDescriptor(Document.prototype, 'cookie').set",
+};
+export const WATCH_LABEL: Record<CallRecordWatch['what'], string> = {
+  'xhr-open': 'XMLHttpRequest.open', fetch: 'fetch', 'set-header': 'XMLHttpRequest.setRequestHeader', cookie: 'document.cookie 的写入',
+};
+/** 停下时看这几个现在是不是页面自己的函数（换掉了没有） */
+const HOOKABLE = ['XMLHttpRequest.prototype.open', 'XMLHttpRequest.prototype.send', 'XMLHttpRequest.prototype.setRequestHeader', 'fetch'];
+/** 一个类数组（arguments、数组）里的字符串（只读） */
+const STRINGS_READER = 'function(){var o=[];var n=this.length>>>0;if(n>40)n=40;for(var i=0;i<n;i++){var v=this[i];if(typeof v==="string"&&v.length<=20000)o.push(v)}return o}';
+const WATCH_FRAMES = 8;
+/**
+ * 条件只用比较运算（页面能改的 String.prototype.indexOf 之类不调用）：Cookie 名是 N 的写入就是以 "N=" 开头的串，
+ * 也就是 >= "N=" 且 < "N>"（'>' 紧跟在 '=' 后面）
+ */
+function watchCondition(w: CallRecordWatch): string | undefined {
+  const names = (w.names ?? []).filter((n) => n.length > 0 && n.length <= 200).slice(0, 12);
+  if (w.what === 'set-header' && names.length) {
+    const all = [...new Set(names.flatMap((n) => [n, n.toLowerCase()]))];
+    return all.map((n) => 'arguments[0] === ' + JSON.stringify(n)).join(' || ');
+  }
+  if (w.what === 'cookie' && names.length) {
+    return 'typeof arguments[0] === "string" && (' + names.map((n) => '(arguments[0] >= ' + JSON.stringify(n + '=') + ' && arguments[0] < ' + JSON.stringify(n + '>') + ')').join(' || ') + ')';
+  }
+  return undefined;
+}
+
+/** 同一个函数上只能下一个断点（实测第二个报 Breakpoint at specified location already exists）：同一个函数的合成一个，名字合在一起，有一个不限名字的就不限 */
+function mergeWatches(ws: CallRecordWatch[]): CallRecordWatch[] {
+  const by = new Map<CallRecordWatch['what'], CallRecordWatch>();
+  for (const w of ws) {
+    if (!WATCH_EXPR[w.what]) continue;
+    const had = by.get(w.what);
+    if (!had) { by.set(w.what, { what: w.what, ...(w.names?.length ? { names: [...w.names] } : {}) }); continue; }
+    if (!had.names || !w.names?.length) { delete had.names; continue; }
+    for (const n of w.names) if (!had.names.includes(n)) had.names.push(n);
+  }
+  return [...by.values()];
+}
+
 /** 调试器给的一个数字 / BigInt（不是负数的整数）写成十六进制 */
 function intHex(v: any): string | null {
   try {
@@ -120,12 +168,25 @@ export class CallRecorder {
   private busy: Promise<void> = Promise.resolve();
   /** 记录造成的暂停一共用了多少毫秒（页面这些时间停着） */
   private pausedTotal = 0;
+  /** 盯着的浏览器自带函数（见 CallRecordWatch） */
+  private watches: CallRecordWatch[] = [];
+  /** 盯着的函数上的断点：哪一个、断点下在浏览器自带的函数上还是页面换上去的函数上 */
+  private wbps = new Map<string, { watch: number; native: boolean }>();
+  /** 当前文档里已经下好（页面刷新后要在新文档的第一段脚本前重新下） */
+  private watchArmed = false;
+  /** 「脚本第一条语句前暂停」用的是哪个域（DOMDebugger 旧、EventBreakpoints 新），没打开为 null */
+  private firstStmt: 'DOMDebugger' | 'EventBreakpoints' | null = null;
+  /** 停在盯着的函数上的次数（按函数，算「太频繁」） */
+  private watchRecent = new Map<number, number[]>();
+  private watchMuted = new Set<number>();
+  /** 这一份文档里 XMLHttpRequest 的方法、fetch 现在是谁（停下时读一次，之后读到的一样就不再读） */
+  private hookedNow: { list: CallRecordHooked[]; reads: number } | null = null;
 
   constructor(private send: Send, private hooks: CallRecorderHooks) {}
 
   isActive(): boolean { return this.active; }
 
-  async start(plan: CallRecordPlan): Promise<{ points: { ok: boolean; entry?: boolean; ret?: boolean; error?: string }[] }> {
+  async start(plan: CallRecordPlan): Promise<{ points: { ok: boolean; entry?: boolean; ret?: boolean; error?: string }[]; watches: { ok: boolean; native?: boolean; error?: string }[] }> {
     if (this.active) await this.stop('重新开始');
     this.plan = plan;
     this.bps.clear();
@@ -135,6 +196,12 @@ export class CallRecorder {
     this.nested.clear();
     this.resolved.clear();
     this.dull.clear();
+    this.wbps.clear();
+    this.watchRecent.clear();
+    this.watchMuted.clear();
+    this.hookedNow = null;
+    this.watches = mergeWatches(plan.watches ?? []);
+    this.watchArmed = false;
     this.initial = plan.points.length;
     this.seq = 0;
     this.tick = 0;
@@ -142,9 +209,73 @@ export class CallRecorder {
     this.active = true;
     const points: { ok: boolean; entry?: boolean; ret?: boolean; error?: string }[] = [];
     for (let i = 0; i < plan.points.length; i++) points.push(await this.arm(i, plan.points[i]));
-    this.active = this.bps.size > 0;
+    let watches: { ok: boolean; native?: boolean; error?: string }[] = [];
+    if (this.watches.length) {
+      // 先打开「脚本第一条语句前暂停」（之后刷新页面时在新文档里重新下），再在现在这份文档里下
+      for (const dom of ['DOMDebugger', 'EventBreakpoints'] as const) {
+        try { await this.send(dom + '.setInstrumentationBreakpoint', { eventName: 'scriptFirstStatement' }); this.firstStmt = dom; break; } catch { /* 换另一个域 */ }
+      }
+      watches = await this.armWatches(null);
+      this.watchArmed = true;
+    }
+    this.active = this.bps.size > 0 || this.wbps.size > 0 || (this.watches.length > 0 && this.firstStmt !== null);
+    if (!this.active) await this.dropFirstStmt();
     if (this.active) this.stopTimer = setTimeout(() => { void this.stop('到了时间上限（' + Math.round(plan.maxMs / 60000) + ' 分钟）'); }, plan.maxMs);
-    return { points };
+    return { points, watches };
+  }
+
+  /**
+   * 在一份文档里给盯着的函数下断点。callFrameId：停在新文档第一段脚本的第一条语句前（这时都还是浏览器自带的）；null：页面在运行（记录开始时）。
+   * 页面已经把它换成了自己的函数（[[FunctionLocation]] 有位置）：浏览器自带的那个拿不到，就盯页面换上去的那个——停在它的入口，
+   * 收到的参数是业务代码传的（刷新页面后才盯得到浏览器自带的那个）。document 自己有 cookie 访问器的（页面改了写 Cookie 的路），两个都盯
+   */
+  private async armWatches(callFrameId: string | null): Promise<{ ok: boolean; native?: boolean; error?: string }[]> {
+    const out: { ok: boolean; native?: boolean; error?: string }[] = [];
+    for (let i = 0; i < this.watches.length; i++) {
+      const w = this.watches[i];
+      const exprs = [WATCH_EXPR[w.what]];
+      if (w.what === 'cookie') exprs.push("(Object.getOwnPropertyDescriptor(document, 'cookie') || {}).set");
+      let ok = false, native: boolean | undefined, error: string | undefined;
+      for (const expr of exprs) {
+        try {
+          const r = callFrameId
+            ? await this.send('Debugger.evaluateOnCallFrame', { callFrameId, expression: expr, throwOnSideEffect: true, silent: true, objectGroup: GROUP })
+            : await this.send('Runtime.evaluate', { expression: expr, throwOnSideEffect: true, silent: true, objectGroup: GROUP });
+          const o = r?.result;
+          if (r?.exceptionDetails || !o?.objectId || o.type !== 'function') continue;
+          const loc = await this.locationOf(o.objectId);
+          const condition = watchCondition(w);
+          const bp = await this.send('Debugger.setBreakpointOnFunctionCall', { objectId: o.objectId, ...(condition ? { condition } : {}) });
+          const id = String(bp?.breakpointId ?? '');
+          if (!id) continue;
+          this.wbps.set(id, { watch: i, native: !loc });
+          ok = true;
+          if (native === undefined || !loc) native = !loc;
+        } catch (e: any) { error = String(e?.message ?? e).slice(0, 160); }
+      }
+      out.push(ok ? { ok, native } : { ok: false, error: error ?? '拿不到 ' + WATCH_LABEL[w.what] });
+    }
+    void this.send('Runtime.releaseObjectGroup', { objectGroup: GROUP }).catch(() => undefined);
+    return out;
+  }
+
+  /** 页面脚本里的函数：V8 给的位置；浏览器自带的（没有位置）：null。bind 过的看目标函数 */
+  private async locationOf(objectId: string): Promise<{ scriptId: string; lineNumber: number; columnNumber: number } | null> {
+    let id: string | undefined = objectId;
+    for (let hop = 0; hop < 3 && id; hop++) {
+      const pr = await this.send('Runtime.getProperties', { objectId: id, ownProperties: true });
+      const ips: any[] = Array.isArray(pr?.internalProperties) ? pr.internalProperties : [];
+      const loc = ips.find((x) => x?.name === '[[FunctionLocation]]')?.value?.value;
+      if (loc?.scriptId) return { scriptId: String(loc.scriptId), lineNumber: Number(loc.lineNumber ?? 0), columnNumber: Number(loc.columnNumber ?? 0) };
+      id = ips.find((x) => x?.name === '[[TargetFunction]]')?.value?.objectId;
+    }
+    return null;
+  }
+
+  private async dropFirstStmt(): Promise<void> {
+    const dom = this.firstStmt;
+    this.firstStmt = null;
+    if (dom) await this.send(dom + '.removeInstrumentationBreakpoint', { eventName: 'scriptFirstStatement' }).catch(() => undefined);
   }
 
   /** 记录中途再加几个函数（往里追到的）。base：第一个新加的在 points 里的下标 */
@@ -194,7 +325,22 @@ export class CallRecorder {
 
   /** 返回 true：这次暂停是记录用的，已处理（不交给面板）。同一处还有用户自己的断点时照常交给面板，这里只读、不继续 */
   onPaused(params: any): boolean {
+    // 记录期间打开的「脚本第一条语句前暂停」：新文档的第一段脚本前给盯着的函数重新下断点，别的脚本直接继续（用户自己在 DevTools 里也勾了这一项的，记录期间同样被带着继续）
+    if (params?.reason === 'EventListener' && /scriptFirstStatement/.test(String(params?.data?.eventName ?? ''))) {
+      if (!this.firstStmt) return false;
+      this.busy = this.busy.then(() => this.onFirstStatement(params));
+      return true;
+    }
     const hits: string[] = Array.isArray(params?.hitBreakpoints) ? params.hitBreakpoints.map(String) : [];
+    const watched = hits.filter((h) => this.wbps.has(h));
+    if (watched.length) {
+      const foreign = hits.some((h) => !this.wbps.has(h) && !this.bps.has(h) && !this.retired.has(h));
+      const plain = hits.filter((h) => this.bps.has(h));
+      // 同一处既是盯着的函数又是记录的加密函数的不会有（盯的是浏览器自带的、页面换上去的 XMLHttpRequest、fetch）：只按盯着的读
+      this.busy = this.busy.then(() => this.handleWatch(params, watched.map((h) => this.wbps.get(h)!), !foreign && !plain.length));
+      if (plain.length) this.busy = this.busy.then(() => this.handle(params, plain.map((h) => this.bps.get(h)!), !foreign));
+      return !foreign;
+    }
     const ours = hits.filter((h) => this.bps.has(h));
     const gone = hits.filter((h) => !this.bps.has(h) && this.retired.has(h));
     if (ours.length === 0 && gone.length === 0) return false;
@@ -256,6 +402,132 @@ export class CallRecorder {
       this.pausedTotal += Date.now() - began;
       if (this.active && plan && this.seq >= plan.maxRows) void this.stop('到了条数上限（' + plan.maxRows + ' 条）');
     }
+  }
+
+  /** 新文档的第一段脚本（还没执行）：盯着的函数还没下的，在这里下（这时都还是浏览器自带的） */
+  private async onFirstStatement(params: any): Promise<void> {
+    try {
+      const top = params?.callFrames?.[0];
+      if (this.active && this.watches.length && !this.watchArmed && top?.callFrameId) {
+        this.watchArmed = true;
+        this.hookedNow = null;
+        const got = await this.armWatches(top.callFrameId);
+        const bad = got.filter((x) => !x.ok).length;
+        if (bad) this.hooks.log('warn', '记录加密调用：新页面里有 ' + bad + ' 个浏览器自带的函数没盯上（' + got.map((x) => x.error).filter(Boolean)[0] + '）');
+      }
+    } catch (e: any) {
+      this.hooks.log('warn', '记录加密调用：新页面里盯浏览器自带的函数时出错：' + String(e?.message ?? e).slice(0, 160));
+    } finally {
+      try { await this.hooks.quiet('Debugger.resume'); } catch { /* 已经继续 */ }
+    }
+  }
+
+  /**
+   * 停在盯着的函数上：记调用栈（第 0 帧是调用它的代码）和前几帧里的字符串（arguments 和局部变量，含数组、arguments 里的；只读）。
+   * 不读它自己的参数（浏览器自带的函数没有 JS 的帧）：要的地址、请求头名、Cookie 名由条件、请求本身给出
+   */
+  private async handleWatch(params: any, hit: { watch: number; native: boolean }[], resume: boolean): Promise<void> {
+    const began = Date.now();
+    try {
+      const top = params.callFrames?.[0];
+      const h = hit.find((x) => !this.watchMuted.has(x.watch));
+      if (!this.active || !top || !h) return;
+      const w = this.watches[h.watch];
+      if (!w || this.watchTooHot(h.watch, w)) return;
+      const frames: any[] = Array.isArray(params.callFrames) ? params.callFrames : [];
+      const row: CallRecordRow = {
+        seq: ++this.seq, time: Date.now(), point: -1, in: ++this.tick, label: WATCH_LABEL[w.what] + (h.native ? '（浏览器自带）' : '（页面换上去的）'),
+        kind: h.native ? 'native' : 'hook', what: w.what,
+        frames: frames.slice(0, 12).map((f): CallRecordFrame => ({
+          functionName: String(f.functionName ?? ''), scriptId: String(f.location?.scriptId ?? ''), url: String(f.url ?? ''),
+          lineNumber: Number(f.location?.lineNumber ?? 0), columnNumber: Number(f.location?.columnNumber ?? 0),
+          ...(f.functionLocation ? { fn: { lineNumber: Number(f.functionLocation.lineNumber ?? 0), columnNumber: Number(f.functionLocation.columnNumber ?? 0) } } : {}),
+        })),
+        args: [],
+      };
+      const got = await Promise.all(frames.slice(0, WATCH_FRAMES).map((f, i) => this.frameStrings(f, i).catch(() => [] as CallRecordValue[])));
+      for (const g of got) row.args.push(...g);
+      row.read = got.length;
+      if (w.what !== 'cookie') {
+        const hk = await this.readHooked(top.callFrameId);
+        if (hk.length) row.hooked = hk;
+      }
+      row.out = ++this.tick;
+      row.paused = Date.now() - began;
+      this.push(row);
+    } catch (e: any) {
+      this.hooks.log('warn', '记录加密调用：读这次调用时出错：' + String(e?.message ?? e).slice(0, 160));
+    } finally {
+      if (resume) { try { await this.hooks.quiet('Debugger.resume'); } catch { /* 已经继续 */ } }
+      this.pausedTotal += Date.now() - began;
+      const plan = this.plan;
+      if (this.active && plan && this.seq >= plan.maxRows) void this.stop('到了条数上限（' + plan.maxRows + ' 条）');
+    }
+  }
+
+  /** 一帧里的字符串：arguments 里的，和局部作用域里的（数组、arguments 对象里的也读一层） */
+  private async frameStrings(frame: any, index: number): Promise<CallRecordValue[]> {
+    const out: CallRecordValue[] = [];
+    const seen = new Set<string>();
+    const add = (name: string, s: string): void => { if (s.length && s.length <= 20000 && !seen.has(s) && out.length < 16) { seen.add(s); out.push({ name, frame: index, s }); } };
+    const readList = async (objectId: string): Promise<string[]> => {
+      const r = await this.send('Runtime.callFunctionOn', { objectId, functionDeclaration: STRINGS_READER, returnByValue: true, throwOnSideEffect: true, silent: true });
+      return Array.isArray(r?.result?.value) && !r.exceptionDetails ? r.result.value.filter((x: unknown) => typeof x === 'string') : [];
+    };
+    if (frame?.callFrameId) {
+      const a = await this.send('Debugger.evaluateOnCallFrame', { callFrameId: frame.callFrameId, expression: 'arguments', throwOnSideEffect: true, silent: true, objectGroup: GROUP }).catch(() => null);
+      if (a?.result?.objectId && !a.exceptionDetails) (await readList(a.result.objectId).catch(() => [] as string[])).forEach((s, i) => add('arguments[' + i + ']', s));
+    }
+    for (const sc of (frame?.scopeChain ?? []).filter((s: any) => s.type === 'local' || s.type === 'block').slice(0, 2)) {
+      if (!sc.object?.objectId) continue;
+      const pr = await this.send('Runtime.getProperties', { objectId: sc.object.objectId, ownProperties: true }).catch(() => null);
+      let lists = 0;
+      for (const p of (pr?.result ?? []).slice(0, 60)) {
+        const v = p?.value;
+        if (!v) continue;
+        if (v.type === 'string') add(String(p.name), String(v.value ?? ''));
+        else if (v.type === 'object' && v.objectId && lists < 4 && (v.subtype === 'array' || /Arguments/.test(String(v.className ?? '')))) {
+          lists++;
+          (await readList(v.objectId).catch(() => [] as string[])).forEach((s, i) => add(String(p.name) + '[' + i + ']', s));
+        }
+      }
+    }
+    return out;
+  }
+
+  /** XMLHttpRequest 的方法、fetch 现在是不是页面自己的函数（只读；同一份文档里读到 3 次一样就不再读） */
+  private async readHooked(callFrameId: string): Promise<CallRecordHooked[]> {
+    if (this.hookedNow && this.hookedNow.reads >= 3) return this.hookedNow.list;
+    const list: CallRecordHooked[] = [];
+    for (const name of HOOKABLE) {
+      try {
+        const r = await this.send('Debugger.evaluateOnCallFrame', { callFrameId, expression: name, throwOnSideEffect: true, silent: true, objectGroup: GROUP });
+        const o = r?.result;
+        if (r?.exceptionDetails || !o?.objectId || o.type !== 'function') continue;
+        const loc = await this.locationOf(o.objectId);
+        if (loc) list.push({ name, ...loc });
+      } catch { /* 读不了的不列 */ }
+    }
+    const same = this.hookedNow && JSON.stringify(this.hookedNow.list) === JSON.stringify(list);
+    this.hookedNow = { list, reads: same ? this.hookedNow!.reads + 1 : 1 };
+    return list;
+  }
+
+  private watchTooHot(index: number, w: CallRecordWatch): boolean {
+    const now = Date.now() - this.pausedTotal;
+    const l = (this.watchRecent.get(index) ?? []).filter((t) => now - t < HOT_WINDOW_MS);
+    l.push(now);
+    this.watchRecent.set(index, l);
+    if (l.length <= HOT_HITS) return false;
+    this.watchMuted.add(index);
+    for (const [id, b] of [...this.wbps]) {
+      if (b.watch !== index) continue;
+      this.wbps.delete(id);
+      this.retire(id);
+      void this.send('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined);
+    }
+    this.hooks.log('info', '记录加密调用：浏览器自带的 ' + WATCH_LABEL[w.what] + ' ' + (HOT_WINDOW_MS / 1000) + ' 秒里被调用了 ' + HOT_HITS + ' 多次，不再盯它，免得拖慢页面');
+    return true;
   }
 
   private retire(id: string): void {
@@ -493,10 +765,12 @@ export class CallRecorder {
     this.active = false;
     if (this.stopTimer) { clearTimeout(this.stopTimer); this.stopTimer = null; }
     // 先都算作撤掉了的（撤的过程中命中的直接继续），再一个个撤
-    const ids = [...this.bps.keys()];
+    const ids = [...this.bps.keys(), ...this.wbps.keys()];
     for (const id of ids) this.retire(id);
     this.bps.clear();
+    this.wbps.clear();
     try { await this.busy; } catch { /* 忽略 */ }
+    await this.dropFirstStmt();
     await Promise.all(ids.map((id) => this.send('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined)));
     this.flushOpen();
     this.flush();
@@ -513,12 +787,20 @@ export class CallRecorder {
     this.flush();
     if (reason.startsWith('page')) {
       for (const [id, b] of [...this.bps]) if (!b.byUrl) this.bps.delete(id);
-      if (this.bps.size > 0) return;
+      // 盯着的浏览器自带函数随旧文档失效：新文档的第一段脚本前重新下（「脚本第一条语句前暂停」一直开着）
+      for (const id of this.wbps.keys()) this.retire(id);
+      this.wbps.clear();
+      this.watchArmed = false;
+      this.hookedNow = null;
+      if (this.bps.size > 0 || (this.watches.length > 0 && this.firstStmt)) return;
       reason = '页面刷新或跳转，要记录的函数都在没有地址的脚本里，记录结束';
     } else reason = '调试器断开，记录结束';
     this.active = false;
     if (this.stopTimer) { clearTimeout(this.stopTimer); this.stopTimer = null; }
     this.bps.clear();
+    this.wbps.clear();
+    // 调试器断开时打开的东西都已经没了；页面跳转后结束的：撤掉
+    if (reason.startsWith('页面')) void this.dropFirstStmt(); else this.firstStmt = null;
     this.hooks.emit({ kind: 'call-record-stopped', reason, total: this.seq });
   }
 }
