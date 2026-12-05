@@ -583,3 +583,141 @@ export function aesGcmDecrypt(key: Bytes, iv: Bytes, data: Bytes, aad: Bytes = n
   // GCM 的计数器只在低 32 位上加：decryptMode 的 CTR 是整组进位，12 字节 IV 时两者在 2^32 个分组内相同
   return decryptMode(c, 'CTR', ct, ctr);
 }
+
+// ── 解压：DEFLATE（RFC 1951）、gzip（RFC 1952）、zlib（RFC 1950）──
+// 解出来的明文还压缩过一层时，只看数据头不够（3 个字节，错的密钥也碰得上）：真的解压一遍，校验和对得上才算。
+const LEN_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+const LEN_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+const DIST_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+const DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+interface Huffman { count: Uint16Array; symbol: Uint16Array }
+/** 按各符号的码长建范式霍夫曼表；码长分配超了（不可能的表）返回 null */
+function huffman(lengths: ArrayLike<number>, n: number): Huffman | null {
+  const count = new Uint16Array(16), symbol = new Uint16Array(n);
+  for (let i = 0; i < n; i++) count[lengths[i]]++;
+  let left = 1;
+  for (let len = 1; len < 16; len++) { left = (left << 1) - count[len]; if (left < 0) return null; }
+  const offs = new Uint16Array(16);
+  for (let len = 1; len < 15; len++) offs[len + 1] = offs[len] + count[len];
+  for (let i = 0; i < n; i++) if (lengths[i] !== 0) symbol[offs[lengths[i]]++] = i;
+  return { count, symbol };
+}
+const FIXED = lazy((): [Huffman, Huffman] => {
+  const l = new Uint8Array(288);
+  l.fill(8, 0, 144); l.fill(9, 144, 256); l.fill(7, 256, 280); l.fill(8, 280, 288);
+  return [huffman(l, 288)!, huffman(new Uint8Array(30).fill(5), 30)!];
+});
+/** 从 src 的 start 处解一段 DEFLATE 数据。数据不对、解出来超过 max 返回 null；end 是这段数据之后的位置 */
+export function inflateRaw(src: Bytes, start = 0, max = 32 << 20): { out: Bytes; end: number } | null {
+  let pos = start, bitbuf = 0, bitcnt = 0, n = 0;
+  let out = new Uint8Array(Math.max(1024, Math.min(max, src.length * 4)));
+  const bits = (need: number): number => {
+    let val = bitbuf;
+    while (bitcnt < need) { if (pos >= src.length) return -1; val |= src[pos++] << bitcnt; bitcnt += 8; }
+    bitbuf = val >>> need; bitcnt -= need;
+    return val & ((1 << need) - 1);
+  };
+  const decode = (h: Huffman): number => {
+    let code = 0, first = 0, index = 0;
+    for (let len = 1; len <= 15; len++) {
+      const b = bits(1);
+      if (b < 0) return -1;
+      code |= b;
+      const count = h.count[len];
+      if (code - count < first) return h.symbol[index + (code - first)];
+      index += count; first = (first + count) << 1; code <<= 1;
+    }
+    return -1;
+  };
+  const put = (b: number): boolean => {
+    if (n >= out.length) { if (out.length >= max) return false; const o = new Uint8Array(Math.min(max, out.length * 2)); o.set(out); out = o; }
+    out[n++] = b;
+    return true;
+  };
+  const codes = (lc: Huffman, dc: Huffman): boolean => {
+    for (;;) {
+      const sym = decode(lc);
+      if (sym < 0) return false;
+      if (sym < 256) { if (!put(sym)) return false; continue; }
+      if (sym === 256) return true;
+      if (sym - 257 >= 29) return false;
+      const eb = bits(LEN_EXTRA[sym - 257]);
+      const ds = eb < 0 ? -1 : decode(dc);
+      if (ds < 0 || ds >= 30) return false;
+      const db = bits(DIST_EXTRA[ds]);
+      if (db < 0) return false;
+      const dist = DIST_BASE[ds] + db;
+      if (dist > n) return false;
+      for (let len = LEN_BASE[sym - 257] + eb; len > 0; len--) if (!put(out[n - dist])) return false;
+    }
+  };
+  for (;;) {
+    const last = bits(1), type = bits(2);
+    if (last < 0 || type < 0) return null;
+    if (type === 0) {
+      bitbuf = 0; bitcnt = 0;
+      if (pos + 4 > src.length) return null;
+      const len = src[pos] | (src[pos + 1] << 8), nlen = src[pos + 2] | (src[pos + 3] << 8);
+      pos += 4;
+      if ((len ^ 0xffff) !== nlen || pos + len > src.length) return null;
+      for (let i = 0; i < len; i++) if (!put(src[pos++])) return null;
+    } else if (type === 1) {
+      const [l, d] = FIXED();
+      if (!codes(l, d)) return null;
+    } else if (type === 2) {
+      const nl = bits(5), nd = bits(5), nc = bits(4);
+      if (nl < 0 || nd < 0 || nc < 0 || nl + 257 > 286 || nd + 1 > 30) return null;
+      const NL = nl + 257, ND = nd + 1;
+      const cl = new Uint8Array(19);
+      for (let i = 0; i < nc + 4; i++) { const b = bits(3); if (b < 0) return null; cl[CL_ORDER[i]] = b; }
+      const clh = huffman(cl, 19);
+      if (!clh) return null;
+      const lengths = new Uint8Array(NL + ND);
+      for (let i = 0; i < NL + ND;) {
+        const sym = decode(clh);
+        if (sym < 0) return null;
+        if (sym < 16) { lengths[i++] = sym; continue; }
+        if (sym === 16 && i === 0) return null;
+        const prev = sym === 16 ? lengths[i - 1] : 0;
+        const b = bits(sym === 16 ? 2 : sym === 17 ? 3 : 7);
+        if (b < 0) return null;
+        let rep = (sym === 18 ? 11 : 3) + b;
+        if (i + rep > NL + ND) return null;
+        while (rep-- > 0) lengths[i++] = prev;
+      }
+      if (lengths[256] === 0) return null;
+      const lc = huffman(lengths.subarray(0, NL), NL), dc = huffman(lengths.subarray(NL), ND);
+      if (!lc || !dc || !codes(lc, dc)) return null;
+    } else return null;
+    if (last) break;
+  }
+  return { out: out.subarray(0, n), end: pos };
+}
+const le32 = (b: Bytes, o: number): number => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
+/** gzip：解压并核对 CRC-32 和长度；不是 gzip、解不开、校验和不对返回 null。end 是 gzip 数据之后的位置（后面可以有填充） */
+export function gunzip(b: Bytes): { out: Bytes; end: number } | null {
+  if (b.length < 18 || b[0] !== 0x1f || b[1] !== 0x8b || b[2] !== 8) return null;
+  const flg = b[3];
+  let p = 10;
+  if (flg & 4) { if (p + 2 > b.length) return null; p += 2 + (b[p] | (b[p + 1] << 8)); }
+  for (const bit of [8, 16]) if (flg & bit) { while (p < b.length && b[p] !== 0) p++; p++; }
+  if (flg & 2) p += 2;
+  if (p >= b.length) return null;
+  const r = inflateRaw(b, p);
+  if (!r || r.end + 8 > b.length) return null;
+  const crc = crc32(r.out);
+  const want = le32(b, r.end);
+  if ((((crc[0] << 24) | (crc[1] << 16) | (crc[2] << 8) | crc[3]) >>> 0) !== want || le32(b, r.end + 4) !== r.out.length >>> 0) return null;
+  return { out: r.out, end: r.end + 8 };
+}
+/** zlib：解压并核对 Adler-32；不对返回 null */
+export function zlibInflate(b: Bytes): { out: Bytes; end: number } | null {
+  if (b.length < 6 || (b[0] & 0x0f) !== 8 || ((b[0] << 8) | b[1]) % 31 !== 0 || (b[1] & 0x20) !== 0) return null;
+  const r = inflateRaw(b, 2);
+  if (!r || r.end + 4 > b.length) return null;
+  let s1 = 1, s2 = 0;
+  for (let i = 0; i < r.out.length; i++) { s1 = (s1 + r.out[i]) % 65521; s2 = (s2 + s1) % 65521; }
+  const want = ((b[r.end] << 24) | (b[r.end + 1] << 16) | (b[r.end + 2] << 8) | b[r.end + 3]) >>> 0;
+  return (((s2 << 16) | s1) >>> 0) === want ? { out: r.out, end: r.end + 4 } : null;
+}

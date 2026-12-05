@@ -127,6 +127,8 @@ export interface ClosureEvalRequest {
   id: string;
   /** 在哪个目标函数的闭包里求值 */
   target: string;
+  /** 页面里没有这个目标函数、或它的闭包里没有 names 里的名字时，依次换这些目标（包着它的外层函数：看得到同一批闭包变量） */
+  fallback?: string[];
   /** 表达式；可以用 __f（目标函数）和 __v（value） */
   expression: string;
   /** 表达式用到的闭包变量；有一个在闭包里没有就不求值 */
@@ -531,8 +533,9 @@ export class ManualCapture {
         }
       }
       for (const e of evals) {
-        const t = live.get(e.target);
-        if (!t) { out.results.push({ id: e.id, ok: false, error: 'not-found' }); continue; }
+        const cands = [e.target, ...(e.fallback ?? [])].map((k) => live.get(k)).filter((x): x is { fnId: string; vars: Map<string, any> } => !!x);
+        if (!cands.length) { out.results.push({ id: e.id, ok: false, error: 'not-found' }); continue; }
+        const t = cands.find((c) => e.names.every((n) => c.vars.has(n))) ?? cands[0];
         const missing = e.names.filter((n) => !t.vars.has(n));
         if (missing.length) { out.results.push({ id: e.id, ok: false, error: 'unbound', unbound: missing }); continue; }
         const names = e.names.filter((n) => /^[A-Za-z_$][\w$]*$/.test(n) && n !== '__f' && n !== '__v');

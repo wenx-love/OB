@@ -1670,7 +1670,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     };
     const targets: ClosureTarget[] = fns.map((f) => {
       // 类的静态方法：toString 的结果不带 static
-      const lead = /^statics+/.exec(target.source.slice(f.start, f.end))?.[0].length ?? 0;
+      const lead = /^static\s+/.exec(target.source.slice(f.start, f.end))?.[0].length ?? 0;
       const s = pos(f.start), e = pos(f.end);
       return { key: f.key, source: target.source.slice(f.start + lead, f.end), arity: f.arity, names: f.names, ...(f.deep ? { deep: true } : {}), scriptId: ds.scriptId, startLine: s.line, startColumn: s.col, endLine: e.line, endColumn: e.col };
     });

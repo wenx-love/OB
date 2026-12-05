@@ -1,0 +1,370 @@
+/**
+ * 2026-12-05 用户（请求里的加密字段，截图里是 x-pid：32 个十六进制字符，原来写着「按形状推测：MD5（或其他 128 位摘要）」）：
+ * 「加密方式我不要推测的，你自己去学摘要、加密这些或者结合Skill，我要确定的，不确定的就写着不确定，
+ *   包括是魔改的算法也要确定是哪里魔改了」。
+ *
+ * 一个字段的值是怎么来的，只有核对得出来才写「确定」：
+ *   - 摘要：用这次请求里的值（各个字段、正文、路径、排好序的参数串）和写入位置附近的字面量，按常见的拼法在本地用标准实现
+ *     （algo-kit.ts）重算；算出来与线上的值一个字符不差，算法和输入的拼法就都确定了。
+ *   - 改过的摘要：脚本里像标准算法的常量有几个与标准不同（crypto-detect.ts 找到的）——把标准实现的这几个常量换掉，
+ *     用同一个固定输入算出来的结果与页面的函数相同，才说「改的就是这几处」；不相同就说明别处也改了，照实写不确定。
+ * 长度只说明「可能是什么」（32 个十六进制字符是 16 个字节，MD5 的输出是这么长，别的 128 位的值也是），不拿它当结论。
+ *
+ * Skill：references/crypto-patterns.md（Fixed-input validation loop；Modified standard algorithms 先核对魔数；
+ * 签名常见的拼法：固定格式、排序后的参数串、JSON 正文、竖线分隔）。
+ */
+import {
+  type Bytes, utf8Bytes, utf8Text, hexOf, hexBytes, base64Bytes, base64Of, md5, sha1, sha256, sm3, hmac, type DigestName, DIGESTS,
+  MD5_T, MD5_INIT, SHA1_INIT, SHA1_K, SHA256_INIT, SHA256_K, SM3_IV, SM3_T,
+} from './algo-kit.js';
+import type { CryptoFinding } from './crypto-detect.js';
+import type { WireField } from './semantic-names.js';
+
+/** 值的写法：只是事实（多少个字符、怎么编码的、解码后多少字节） */
+export interface ValueShape {
+  /** 整个值是一段十六进制 / Base64 时解码后的字节；UUID、JWT、分成几段的不算（不当摘要、密文去核对） */
+  bytes: Bytes | null;
+  enc: 'hex' | 'HEX' | 'base64' | 'base64url' | null;
+  text: string;
+  /** 是 JWT：头部、载荷只是 Base64 编码，算法写在头部里 */
+  jwt?: JwtParts;
+}
+/** JWT 的三段：头部和载荷解码后的 JSON 文本、头部写的算法、被签名的那一段（头部.载荷）、签名的字节 */
+export interface JwtParts { header: string; payload: string; alg: string; algName: string | null; signed: string; sig: Bytes }
+const JWT_ALG: Record<string, string> = {
+  HS256: 'HMAC-SHA-256', HS384: 'HMAC-SHA-384', HS512: 'HMAC-SHA-512',
+  RS256: 'RSA（PKCS#1 v1.5）加 SHA-256', RS384: 'RSA（PKCS#1 v1.5）加 SHA-384', RS512: 'RSA（PKCS#1 v1.5）加 SHA-512',
+  PS256: 'RSA-PSS 加 SHA-256', PS384: 'RSA-PSS 加 SHA-384', PS512: 'RSA-PSS 加 SHA-512',
+  ES256: 'ECDSA（P-256）加 SHA-256', ES384: 'ECDSA（P-384）加 SHA-384', ES512: 'ECDSA（P-521）加 SHA-512', EdDSA: 'EdDSA', none: '没有签名',
+};
+function jwtOf(v: string): JwtParts | null {
+  const m = /^(?:Bearer\s+)?(eyJ[A-Za-z0-9_-]+)\.(eyJ[A-Za-z0-9_-]+)\.([A-Za-z0-9_-]*)$/i.exec(v);
+  if (!m) return null;
+  const part = (x: string): string | null => { const b = base64Bytes(x); const t = b ? utf8Text(b) : null; if (t === null) return null; try { const o = JSON.parse(t); return o && typeof o === 'object' ? t : null; } catch { return null; } };
+  const header = part(m[1]), payload = part(m[2]);
+  if (header === null || payload === null) return null;
+  const alg = String((JSON.parse(header) as { alg?: unknown }).alg ?? '');
+  return { header, payload, alg, algName: JWT_ALG[alg] ?? null, signed: m[1] + '.' + m[2], sig: (m[3] ? base64Bytes(m[3]) : null) ?? new Uint8Array(0) };
+}
+/** JWT 用 HMAC 签名时：这些字面量里有没有哪个当密钥正好算出它的签名（有：这个 JWT 是页面自己签的，密钥就是它） */
+export function jwtKeyAmong(jwt: JwtParts, salts: Atom[]): Atom | null {
+  const algo = ({ HS256: 'SHA-256', HS384: 'SHA-384', HS512: 'SHA-512' } as Record<string, DigestName>)[jwt.alg];
+  if (!algo || jwt.sig.length !== DIGESTS[algo].size) return null;
+  const msg = utf8Bytes(jwt.signed);
+  for (const a of salts) {
+    if (!a.text.length || a.text.length > 512) continue;
+    const keys = [utf8Bytes(a.text), ...(base64Bytes(a.text) && a.text.length >= 16 ? [base64Bytes(a.text)!] : [])];
+    for (const k of keys) { const d = hmac(algo, k, msg); if (d.every((x, i) => x === jwt.sig[i])) return a; }
+  }
+  return null;
+}
+export function valueShape(value: string): ValueShape {
+  const v = value.trim();
+  // UUID 的写法：8-4-4-4-12；第三段的第一位是版本
+  const uu = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-([0-9a-fA-F])[0-9a-fA-F]{3}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.exec(v);
+  if (uu) return { bytes: null, enc: null, text: '36 个字符，UUID 的写法（32 个十六进制字符分成 5 段）' + (uu[1] === '4' ? '，版本位是 4：按 UUID 的规范，这一版是随机生成的' : /[1-8]/.test(uu[1]) ? '，版本位是 ' + uu[1] : '') };
+  const jwt = jwtOf(v);
+  if (jwt) return { bytes: null, enc: null, text: v.length + ' 个字符，' + (/^Bearer\s/i.test(v) ? 'Bearer 后面是 ' : '') + 'JWT 的写法（三段 Base64 用 . 连着：头部、载荷、签名）', jwt };
+  // 几段十六进制用 - : . 连着：不是一整段编码
+  const segs = v.split(/[-:.]/);
+  if (segs.length >= 3 && segs.every((x) => /^[0-9a-fA-F]{4,}$/.test(x)) && /[a-fA-F]/.test(v) && v.length - segs.length + 1 >= 24) {
+    return { bytes: null, enc: null, text: v.length + ' 个字符，' + segs.length + ' 段十六进制用「' + v[segs[0].length] + '」连着（各段 ' + segs.map((x) => x.length).join('、') + ' 个字符）' };
+  }
+  if (/^\d+$/.test(v)) return { bytes: null, enc: null, text: v.length + ' 个字符，全是数字' };
+  const hx = v.length >= 8 ? hexBytes(v) : null;
+  if (hx) return { bytes: hx, enc: /[A-F]/.test(v) && !/[a-f]/.test(v) ? 'HEX' : 'hex', text: v.length + ' 个字符，十六进制' + (/[A-F]/.test(v) && !/[a-f]/.test(v) ? '（大写）' : '') + '，' + hx.length + ' 个字节' };
+  const b = v.length >= 12 ? base64Bytes(v) : null;
+  if (b) return { bytes: b, enc: /[-_]/.test(v) ? 'base64url' : 'base64', text: v.length + ' 个字符，Base64' + (/[-_]/.test(v) ? '（URL 写法）' : '') + '，解码后 ' + b.length + ' 个字节' };
+  return { bytes: null, enc: null, text: v.length + ' 个字符' };
+}
+
+/** 输出是这么多字节的标准摘要（只用来决定去重算哪几种，不是结论） */
+const BY_SIZE: Record<number, DigestName[]> = { 4: ['CRC32'], 16: ['MD5'], 20: ['SHA-1'], 28: ['SHA-224'], 32: ['SHA-256', 'SM3'], 48: ['SHA-384'], 64: ['SHA-512'] };
+export function digestsOfSize(bytes: number): DigestName[] { return BY_SIZE[bytes] ?? []; }
+
+/** 要重算的一种摘要：标准的，或把几个常量换掉的 */
+export interface DigestKind {
+  name: string;
+  fn: (m: Bytes) => Bytes;
+  size: number;
+  /** HMAC 用的分组长度 */
+  block: number;
+  /** 改过的：改了哪几处（显示用） */
+  changes?: string[];
+}
+const kindOf = (n: DigestName): DigestKind => ({ name: n, fn: DIGESTS[n].fn, size: DIGESTS[n].size, block: DIGESTS[n].block });
+function hmacWith(k: DigestKind, key: Bytes, msg: Bytes): Bytes {
+  let kk = key.length > k.block ? k.fn(key) : key;
+  if (kk.length < k.block) { const p = new Uint8Array(k.block); p.set(kk); kk = p; }
+  const i = new Uint8Array(k.block + msg.length), o = new Uint8Array(k.block + k.size);
+  for (let x = 0; x < k.block; x++) { i[x] = kk[x] ^ 0x36; o[x] = kk[x] ^ 0x5c; }
+  i.set(msg, k.block);
+  o.set(k.fn(i), k.block);
+  return k.fn(o);
+}
+
+const hex8 = (n: number): string => '0x' + (n >>> 0).toString(16).padStart(8, '0');
+/**
+ * 脚本里像标准摘要、但有常量与标准不同的：把标准实现的这些常量换成脚本里的，得到一个可以在本地算的变体。
+ * 同一个函数里同一种算法的几组常量（轮常量、初始值）合成一个变体。只支持常量是参数的那几种（MD5、SHA-1、SHA-256、SM3）
+ */
+export function variantsFromFindings(findings: CryptoFinding[]): DigestKind[] {
+  const out: DigestKind[] = [];
+  const groups = new Map<string, CryptoFinding[]>();
+  for (const f of findings) {
+    if (f.status !== 'modified' || !f.modified.length || !['MD5', 'SHA-1', 'SHA-256', 'SM3'].includes(f.algo)) continue;
+    const k = f.algo + '@' + (f.fn ? f.fn.start : -1);
+    groups.set(k, [...(groups.get(k) ?? []), f]);
+  }
+  for (const [k, list] of groups) {
+    const algo = k.split('@')[0];
+    const swap = new Map<number, number>();
+    const changes: string[] = [];
+    for (const f of list) for (const m of f.modified) { swap.set(m.expected >>> 0, m.found >>> 0); changes.push(f.part + '里的 ' + hex8(m.expected) + ' 改成了 ' + hex8(m.found)); }
+    const sw = (a: number[]): number[] => a.map((v) => swap.get(v >>> 0) ?? v);
+    const fn = algo === 'MD5' ? (m: Bytes) => md5(m, { t: sw(MD5_T()), init: sw(MD5_INIT) })
+      : algo === 'SHA-1' ? (m: Bytes) => sha1(m, { init: sw(SHA1_INIT), k: sw(SHA1_K) })
+      : algo === 'SHA-256' ? (m: Bytes) => sha256(m, { init: sw(SHA256_INIT()), k: sw(SHA256_K()) })
+      : (m: Bytes) => sm3(m, { iv: sw(SM3_IV), t: sw(SM3_T) });
+    const std = DIGESTS[algo as DigestName];
+    out.push({ name: '改过的 ' + algo, fn, size: std.size, block: std.block, changes });
+  }
+  return out;
+}
+
+/** 页面的函数对固定输入算出的结果（十六进制或 Base64）与这个变体在本地算的是不是相同 */
+export function variantMatches(k: DigestKind, input: string, got: string): boolean {
+  const d = k.fn(utf8Bytes(input));
+  const g = got.trim();
+  return g.toLowerCase() === hexOf(d) || g === base64Of(d);
+}
+
+/** 重算用的一个值 */
+export interface Atom {
+  /** 它是什么：query 参数 ts、请求体原文、字面量 "abc"（第 12 行） */
+  label: string;
+  text: string;
+  /** salt：脚本里的字面量（密钥、盐）；canon：由参数拼出来的串 */
+  kind: 'field' | 'whole' | 'canon' | 'salt';
+}
+
+const SKIP_HEADERS = /^(user-agent|accept|accept-.*|content-type|content-length|referer|origin|host|connection|cache-control|pragma|sec-.*|upgrade-insecure-requests|x-requested-with|if-.*|range|dnt|priority)$/i;
+const WHERE: Record<string, string> = { query: 'query 参数 ', body: '请求体字段 ', form: '表单字段 ', header: '请求头 ', cookie: 'Cookie ' };
+
+/**
+ * 这次请求里可以拿来重算的值：别的字段的值、正文原文、查询串、路径、整个地址，和由参数拼出来的串
+ * （按名字排序的 k=v&k=v、去掉空值的、只拼值的、原来顺序的；都不含这个字段自己）
+ */
+export function requestAtoms(fields: WireField[], req: { method: string; url: string; postData?: string }, self: WireField): Atom[] {
+  const out: Atom[] = [];
+  const seen = new Set<string>();
+  const add = (label: string, text: string, kind: Atom['kind']): void => {
+    if (!text || text.length > 65536 || seen.has(text) || text === self.value) return;
+    seen.add(text);
+    out.push({ label, text, kind });
+  };
+  const isSelf = (f: WireField): boolean => f.where === self.where && f.path === self.path;
+  const params = fields.filter((f) => (f.where === 'query' || f.where === 'body' || f.where === 'form') && !isSelf(f) && !/[.[]/.test(f.path));
+  // 由参数拼出来的串：查询串的、正文的、两处合起来的
+  const sets: [string, WireField[]][] = [];
+  const q = params.filter((f) => f.where === 'query'), b = params.filter((f) => f.where !== 'query');
+  if (q.length) sets.push(['query 参数', q]);
+  if (b.length) sets.push(['请求体字段', b]);
+  if (q.length && b.length) sets.push(['query 参数和请求体字段', params]);
+  for (const [what, list] of sets) {
+    const sorted = [...list].sort((x, y) => (x.field < y.field ? -1 : x.field > y.field ? 1 : 0));
+    const nonEmpty = sorted.filter((f) => f.value !== '');
+    add(what + '按名字排序拼成 k=v&k=v', sorted.map((f) => f.field + '=' + f.value).join('&'), 'canon');
+    if (nonEmpty.length !== sorted.length) add(what + '（去掉空值）按名字排序拼成 k=v&k=v', nonEmpty.map((f) => f.field + '=' + f.value).join('&'), 'canon');
+    add(what + '按名字排序、名字和值直接连起来', sorted.map((f) => f.field + f.value).join(''), 'canon');
+    add(what + '按名字排序、只把值连起来', sorted.map((f) => f.value).join(''), 'canon');
+    add(what + '按原来的顺序拼成 k=v&k=v', list.map((f) => f.field + '=' + f.value).join('&'), 'canon');
+    add(what + '按原来的顺序、只把值连起来', list.map((f) => f.value).join(''), 'canon');
+  }
+  let u: URL | null = null;
+  try { u = new URL(req.url); } catch { u = null; }
+  if (req.postData) {
+    add('请求体原文', req.postData, 'whole');
+    // 正文是 JSON、这个字段在正文里：去掉它之后的 JSON
+    if (self.where === 'body' && !/[.[]/.test(self.path)) {
+      try { const o = JSON.parse(req.postData); if (o && typeof o === 'object' && !Array.isArray(o) && self.field in o) { delete o[self.field]; add('请求体（JSON）去掉 ' + self.field + ' 之后', JSON.stringify(o), 'canon'); } } catch { /* 不是 JSON */ }
+    }
+  }
+  if (u) {
+    if (u.search.length > 1) {
+      add('查询串原文', u.search.slice(1), 'whole');
+      if (self.where === 'query') add('查询串去掉 ' + self.field + ' 之后', u.search.slice(1).split('&').filter((p) => p.split('=')[0] !== self.field).join('&'), 'canon');
+    }
+    add('路径', u.pathname, 'whole');
+    add('路径加查询串', u.pathname + u.search, 'whole');
+    add('完整地址', req.url, 'whole');
+  }
+  // 各个字段的值：参数在前，自己加的请求头其次，Cookie 最后
+  const rest = fields.filter((f) => !isSelf(f) && f.value !== '' && f.where !== 'raw-body');
+  const rank = (f: WireField): number => (f.where === 'header' ? (SKIP_HEADERS.test(f.field) ? 9 : 1) : f.where === 'cookie' ? 2 : 0);
+  let cookies = 0;
+  for (const f of [...rest].sort((x, y) => rank(x) - rank(y))) {
+    if (rank(f) === 9 || (f.where === 'cookie' && ++cookies > 8)) continue;
+    if (f.value.length > 4096) continue;
+    add((WHERE[f.where] ?? '') + f.path, f.value, 'field');
+  }
+  add('请求方法', req.method.toUpperCase(), 'whole');
+  return out;
+}
+
+export interface DigestMatch {
+  kind: DigestKind;
+  /** HMAC：密钥是哪个值 */
+  hmacKey?: Atom;
+  /** 输入是怎么拼出来的：各段按顺序（sep 是字面写在中间的分隔符） */
+  parts: (Atom | { sep: string })[];
+  /** 套了两层：里面一层的摘要（十六进制）再做外面这一层；tail：里面一层的十六进制后面再接的值 */
+  inner?: { kind: DigestKind; upper: boolean; tail?: Atom };
+  /** 输出怎么写的 */
+  output: string;
+  /** 只取了摘要十六进制的一段 */
+  slice?: { from: number; to: number };
+}
+
+export interface DigestSearch {
+  match: DigestMatch | null;
+  /** 重算了哪几种摘要（按输出的长度定的） */
+  kinds: string[];
+  tried: number;
+  ms: number;
+  timedOut: boolean;
+}
+
+const SEPS = ['', '&', '|', ':', ',', '_', '-', '.', '#', '/', '\n'];
+const SALT_SEPS = ['', '&', '|', ':', '_'];
+
+/**
+ * 用 atoms（请求里的值、参数拼出来的串、脚本里的字面量）按常见的拼法重算，找出与 value 完全相同的一种。
+ * 找到了算法和输入就都是确定的；没找到只说明「不是这些值按这些拼法算的」。extra：脚本里改过常量的变体，一并试
+ */
+export function recomputeDigest(value: string, atoms: Atom[], extra: DigestKind[] = [], opts: { maxMs?: number } = {}): DigestSearch {
+  const t0 = Date.now();
+  const maxMs = opts.maxMs ?? 1500;
+  const shape = valueShape(value);
+  const res: DigestSearch = { match: null, kinds: [], tried: 0, ms: 0, timedOut: false };
+  const done = (m: DigestMatch | null): DigestSearch => { res.match = m; res.ms = Date.now() - t0; return res; };
+  if (!shape.bytes || !shape.enc) return done(null);
+  const want = shape.bytes, n = want.length;
+  // 输出正好这么长的；十六进制且只有 8 个字节（16 个字符）时，也可能是 MD5 的十六进制里取的一段
+  const kinds: { k: DigestKind; sliced: boolean }[] = [...digestsOfSize(n).map(kindOf), ...extra.filter((k) => k.size === n)].map((k) => ({ k, sliced: false }));
+  if ((shape.enc === 'hex' || shape.enc === 'HEX') && n === 8) kinds.push({ k: kindOf('MD5'), sliced: true }, ...extra.filter((k) => k.size === 16).map((k) => ({ k, sliced: true })));
+  res.kinds = kinds.map((x) => x.k.name + (x.sliced ? '（取一段）' : ''));
+  if (!kinds.length) return done(null);
+  const output = shape.enc === 'hex' ? '十六进制（小写）' : shape.enc === 'HEX' ? '十六进制（大写）' : shape.enc === 'base64url' ? 'Base64（URL 写法）' : 'Base64';
+  const wantHex = hexOf(want);
+  const same = (d: Bytes): boolean => { for (let i = 0; i < n; i++) if (d[i] !== want[i]) return false; return true; };
+  const enc = new Map<Atom, Bytes>();
+  const B = (a: Atom): Bytes => { let b = enc.get(a); if (!b) { b = utf8Bytes(a.text); enc.set(a, b); } return b; };
+  const sepB = new Map(SEPS.map((s) => [s, utf8Bytes(s)]));
+  const join = (parts: (Atom | { sep: string })[]): Bytes => {
+    let len = 0;
+    const bs = parts.map((p) => { const b = 'sep' in p ? sepB.get(p.sep) ?? utf8Bytes(p.sep) : B(p); len += b.length; return b; });
+    const o = new Uint8Array(len);
+    let at = 0;
+    for (const b of bs) { o.set(b, at); at += b.length; }
+    return o;
+  };
+  let ticks = 0;
+  const late = (): boolean => { if ((++ticks & 255) === 0 && Date.now() - t0 > maxMs) res.timedOut = true; return res.timedOut; };
+  /** 这段输入用每一种摘要算一次（可以带 HMAC 的密钥、套两层） */
+  const tryMsg = (parts: (Atom | { sep: string })[], msg: Bytes, hmacKey?: Atom): DigestMatch | null => {
+    for (const { k, sliced } of kinds) {
+      res.tried++;
+      const d = hmacKey ? hmacWith(k, B(hmacKey), msg) : k.fn(msg);
+      if (!sliced) { if (same(d)) return { kind: k, parts, output, ...(hmacKey ? { hmacKey } : {}) }; continue; }
+      const at = hexOf(d).indexOf(wantHex);
+      if (at >= 0 && at % 2 === 0) return { kind: k, parts, output, slice: { from: at, to: at + wantHex.length }, ...(hmacKey ? { hmacKey } : {}) };
+    }
+    return null;
+  };
+  const tryParts = (parts: (Atom | { sep: string })[]): DigestMatch | null => tryMsg(parts, join(parts));
+  const inners: DigestKind[] = [kindOf('MD5'), kindOf('SHA-1'), kindOf('SHA-256')];
+  /** 里面一层的十六进制（小写、大写）再做外面一层 */
+  const tryDouble = (parts: (Atom | { sep: string })[], tail?: Atom): DigestMatch | null => {
+    const msg = join(parts);
+    for (const ik of inners) for (const upper of [false, true]) {
+      const h = hexOf(ik.fn(msg));
+      const text = utf8Bytes(upper ? h.toUpperCase() : h);
+      const m = tryMsg(parts, tail ? (() => { const t = B(tail); const o = new Uint8Array(text.length + t.length); o.set(text); o.set(t, text.length); return o; })() : text);
+      if (m) return { ...m, inner: { kind: ik, upper, ...(tail ? { tail } : {}) } };
+    }
+    return null;
+  };
+  const fields = atoms.filter((a) => a.kind !== 'salt');
+  const salts = atoms.filter((a) => a.kind === 'salt').slice(0, 240);
+  const small = fields.filter((a) => a.kind === 'field' && a.text.length <= 256).slice(0, 12);
+  // 整段的值（正文原文、路径、拼好的参数串）：两段、三段的拼法里各最多用一个
+  const wholes = fields.filter((a) => a.kind !== 'field' && a.text.length <= 8192).slice(0, 6);
+  let m: DigestMatch | null;
+  // ① 单个值
+  for (const a of fields) { if ((m = tryParts([a]))) return done(m); }
+  // ② 值加盐：盐在前、在后、两头；常见的 &key=盐
+  for (const a of fields) for (const s of salts) {
+    for (const sep of SALT_SEPS) {
+      if ((m = tryParts(sep ? [a, { sep }, s] : [a, s])) || (m = tryParts(sep ? [s, { sep }, a] : [s, a]))) return done(m);
+    }
+    if ((m = tryParts([s, a, s])) || (m = tryParts([a, { sep: '&key=' }, s])) || (m = tryParts([a, { sep: '&secret=' }, s])) || (m = tryParts([a, { sep: 'key=' }, s]))) return done(m);
+    if (late()) return done(null);
+  }
+  // ③ 两个值
+  for (const a of fields) for (const b of fields) {
+    if (a === b) continue;
+    for (const sep of SEPS) { if ((m = tryParts(sep ? [a, { sep }, b] : [a, b]))) return done(m); }
+    if (late()) return done(null);
+  }
+  // ④ HMAC：密钥是脚本里的字面量或请求里的短值
+  const hmacParts = [...small, ...wholes];
+  for (const key of [...salts.slice(0, 80), ...small.filter((a) => a.text.length >= 6 && a.text.length <= 128)]) {
+    for (const a of fields) { if (a !== key && (m = tryMsg([a], B(a), key))) return done(m); }
+    for (const a of hmacParts) for (const b of hmacParts) {
+      if (a === b || a === key || b === key || (a.kind !== 'field' && b.kind !== 'field')) continue;
+      for (const sep of ['', '&', '\n']) { const parts = sep ? [a, { sep }, b] : [a, b]; if ((m = tryMsg(parts, join(parts), key))) return done(m); }
+    }
+    if (late()) return done(null);
+  }
+  // ⑤ 套两层：摘要的十六进制再做一次，或后面再接盐
+  for (const a of fields) {
+    if ((m = tryDouble([a]))) return done(m);
+    for (const s of salts.slice(0, 60)) { if ((m = tryDouble([a], s)) || (m = tryDouble([a, s])) || (m = tryDouble([s, a]))) return done(m); }
+    if (late()) return done(null);
+  }
+  // ⑥ 三个值（只用短的字段和盐）
+  const three = [...small, ...wholes, ...salts.slice(0, 24)];
+  const count = (k: (a: Atom) => boolean, ...xs: Atom[]): number => xs.filter(k).length;
+  for (const a of three) for (const b of three) {
+    if (a === b) continue;
+    for (const c of three) {
+      if (c === a || c === b || count((x) => x.kind === 'salt', a, b, c) > 1 || count((x) => x.kind === 'canon' || x.kind === 'whole', a, b, c) > 1) continue;
+      for (const sep of ['', '&', '|', ':', ',', '_']) { if ((m = tryParts(sep ? [a, { sep }, b, { sep }, c] : [a, b, c]))) return done(m); }
+      if (late()) return done(null);
+    }
+  }
+  return done(null);
+}
+
+const quote = (s: string): string => JSON.stringify(s.length > 80 ? s.slice(0, 80) + '…' : s);
+/** 输入的写法：query 参数 ts + "&" + 字面量 "abc" */
+export function formulaText(m: DigestMatch): string {
+  const input = m.parts.map((p) => ('sep' in p ? quote(p.sep) : p.label)).join(' + ');
+  const inner = m.inner ? m.inner.kind.name + '(' + input + ') 的十六进制（' + (m.inner.upper ? '大写' : '小写') + '）' + (m.inner.tail ? ' + ' + m.inner.tail.label : '') : input;
+  const call = m.hmacKey ? 'HMAC-' + m.kind.name + '(密钥 = ' + m.hmacKey.label + '，消息 = ' + inner + ')' : m.kind.name + '(' + inner + ')';
+  return call + (m.slice ? ' 的十六进制的第 ' + (m.slice.from + 1) + '～' + m.slice.to + ' 个字符' : '') + '，写成' + (/^[A-Za-z]/.test(m.output) ? ' ' : '') + m.output;
+}
+
+/** 各段的值（核对时照着拼） */
+export function formulaValues(m: DigestMatch): string[] {
+  const out: string[] = [];
+  for (const p of [...m.parts, ...(m.inner?.tail ? [m.inner.tail] : []), ...(m.hmacKey ? [m.hmacKey] : [])]) if (!('sep' in p) && p.kind !== 'salt') out.push(p.label + ' = ' + quote(p.text));
+  return out;
+}
+
+/** 一个固定输入用标准实现算出的结果（给「页面的函数与标准一不一样」做对照） */
+export function standardDigestHex(algo: string, input: string): string | null {
+  const d = (DIGESTS as Record<string, { fn: (m: Bytes) => Bytes } | undefined>)[algo];
+  return d ? hexOf(d.fn(utf8Bytes(input))) : null;
+}

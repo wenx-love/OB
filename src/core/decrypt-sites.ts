@@ -37,7 +37,16 @@ export interface DecryptArg {
 
 export interface DecryptSite {
   /** 包着它的函数；写在脚本顶层的为 null */
-  fn: { start: number; end: number; label: string; params: number; arity: number; names: string[] } | null;
+  fn: {
+    start: number; end: number; label: string; params: number; arity: number; names: string[];
+    /**
+     * 包着它的外层函数（由内到外，最多 3 个，不超过 200 KB 的）。解密调用常常写在调用时才创建的匿名函数里（回调、被打包器内联的函数），
+     * 页面里没有常驻的函数对象；外层的函数看得到同一批闭包变量，可以从它那里读
+     */
+    outer: { start: number; end: number; arity: number; names: string[] }[];
+  } | null;
+  /** 找的是解密的调用还是加密的调用（请求里的加密字段） */
+  kind: 'decrypt' | 'encrypt';
   /** 解密调用在原文里的范围 */
   start: number;
   end: number;
@@ -54,6 +63,8 @@ export interface DecryptSite {
 
 const CIPHER_NAME = /^(AES|DES|TripleDES|DES3|SM4|sm4|RC4|RC4Drop|Rabbit|RabbitLegacy|Blowfish)$/;
 const DECRYPT_CALL = /^(decrypt\w*|\w*Decrypt|decipher\w*|doDecrypt|privateDecrypt)$/;
+/** 请求里的加密字段是反过来的：找加密的调用，密钥同样在它附近、在它的闭包里 */
+const ENCRYPT_CALL = /^(encrypt\w*|\w*Encrypt|encipher\w*|doEncrypt)$/;
 const MAX_READS = 48;
 
 function fnLabel(f: NodePath<t.Function>): string {
@@ -127,10 +138,12 @@ function outerRefs(at: NodePath, root: t.Node): Map<string, Binding> {
 
 /**
  * 脚本里解密的调用。只看 x.decrypt(…) 一类的成员调用和名字像解密的函数调用；每一处连同包着它的函数、
- * 它用到的外面的名字、各参数能不能在闭包里求值。按 score 从大到小
+ * 它用到的外面的名字、各参数能不能在闭包里求值。按 score 从大到小。kind 为 encrypt 时找的是加密的调用（请求里的加密字段用）
  */
-export function decryptSites(ast: File): DecryptSite[] {
+export function decryptSites(ast: File, kind: 'decrypt' | 'encrypt' = 'decrypt'): DecryptSite[] {
   const out: DecryptSite[] = [];
+  const CALL = kind === 'encrypt' ? ENCRYPT_CALL : DECRYPT_CALL;
+  const jsonFn = kind === 'encrypt' ? 'stringify' : 'parse';
   const module = ast.program.sourceType === 'module';
   traverse(ast, {
     CallExpression(p: NodePath<t.CallExpression>) {
@@ -143,7 +156,7 @@ export function decryptSites(ast: File): DecryptSite[] {
         const on = t.isMemberExpression(o) ? (!o.computed && t.isIdentifier(o.property) ? o.property.name : t.isStringLiteral(o.property) ? o.property.value : null) : t.isIdentifier(o) ? o.name : null;
         if (on && CIPHER_NAME.test(on)) cipher = on === 'sm4' ? 'SM4' : on === 'DES3' ? 'TripleDES' : on;
       } else if (t.isIdentifier(c)) name = c.name;
-      if (!name || !DECRYPT_CALL.test(name) || p.node.start == null || p.node.end == null) return;
+      if (!name || !CALL.test(name) || p.node.start == null || p.node.end == null) return;
       if (p.node.arguments.length === 0) return;
       const f = p.getFunctionParent() as NodePath<t.Function> | null;
       const fnNode = f?.node ?? null;
@@ -189,23 +202,46 @@ export function decryptSites(ast: File): DecryptSite[] {
         }
       }
       const params = fnNode ? fnNode.params.length : 0;
+      const outer: { start: number; end: number; arity: number; names: string[] }[] = [];
+      for (let q = (f?.parentPath?.getFunctionParent() ?? null) as NodePath<t.Function> | null; q && outer.length < 3; q = (q.parentPath?.getFunctionParent() ?? null) as NodePath<t.Function> | null) {
+        if (q.node.end! - q.node.start! <= 200_000) outer.push({ start: q.node.start!, end: q.node.end!, ...fnIdentity(q) });
+      }
       const first = p.node.arguments[0];
       const firstFromParam = !!fnNode && ((t.isIdentifier(first) && fnNode.params.some((x) => t.isIdentifier(x, { name: first.name }))) || (t.isMemberExpression(first) && t.isIdentifier(first.object) && fnNode.params.some((x) => t.isIdentifier(x, { name: (first.object as t.Identifier).name }))));
       let parses = false;
-      f?.traverse({ CallExpression(q: NodePath<t.CallExpression>) { const cc = q.node.callee; if (t.isMemberExpression(cc) && t.isIdentifier(cc.object, { name: 'JSON' }) && t.isIdentifier(cc.property, { name: 'parse' })) parses = true; } } as any);
+      f?.traverse({ CallExpression(q: NodePath<t.CallExpression>) { const cc = q.node.callee; if (t.isMemberExpression(cc) && t.isIdentifier(cc.object, { name: 'JSON' }) && t.isIdentifier(cc.property, { name: jsonFn })) parses = true; } } as any);
       const label = f ? fnLabel(f) : '';
-      const score = (cipher ? 4 : 0) + (args.slice(1).some((a) => !a.local) ? 3 : 0) + (firstFromParam ? 1 : 0) + (parses ? 2 : 0) + (f && DECRYPT_CALL.test(label) ? 1 : 0)
+      const score = (cipher ? 4 : 0) + (args.slice(1).some((a) => !a.local) ? 3 : 0) + (firstFromParam ? 1 : 0) + (parses ? 2 : 0) + (f && CALL.test(label) ? 1 : 0)
         // 库内部的转发：每个参数都是原样传下去的形参
         - (args.length >= 3 && args.every((a) => a.local && a.names.length === 0) && !cipher ? 3 : 0);
       out.push({
-        fn: fnNode && f ? { start: fnNode.start!, end: fnNode.end!, label, params, ...fnIdentity(f) } : null,
-        start: p.node.start, end: p.node.end,
+        fn: fnNode && f ? { start: fnNode.start!, end: fnNode.end!, label, params, ...fnIdentity(f), outer } : null,
+        kind, start: p.node.start, end: p.node.end,
         callee: '', cipher, args, reads, score,
         _callee: [c.start!, c.end!],
       } as DecryptSite & { _callee: [number, number] });
     },
   } as any);
   return out.sort((a, b) => b.score - a.score || a.start - b.start);
+}
+
+/**
+ * 范围与 [start, end) 最接近的那个函数（解密调用是在还原后的代码里找到的，位置对回原文后不一定正好落在函数的边上）：
+ * 取与这个范围重合比例最大的函数，重合不到八成的不要
+ */
+export function fnRangeAt(ast: File, start: number, end: number): { start: number; end: number; arity: number; names: string[] } | null {
+  let best: { start: number; end: number; arity: number; names: string[] } | null = null;
+  let bestRatio = 0.8;
+  traverse(ast, {
+    Function(p: NodePath<t.Function>) {
+      const s = p.node.start!, e = p.node.end!;
+      if (e <= start || s >= end) { if (s >= end) p.skip(); return; }
+      const overlap = Math.min(e, end) - Math.max(s, start);
+      const ratio = overlap / (Math.max(e, end) - Math.min(s, start));
+      if (ratio > bestRatio) { bestRatio = ratio; best = { start: s, end: e, ...fnIdentity(p) }; }
+    },
+  } as any);
+  return best;
 }
 
 /** 填上原文里的文字（decryptSites 不带原文，省得每个参数都切一次大字符串） */
@@ -217,6 +253,51 @@ export function withText(sites: DecryptSite[], code: string): DecryptSite[] {
     }
   }
   return sites;
+}
+
+/** 名字对得上 re 的调用（f(…)、x.f(…)）在原文里的位置 */
+export function callOffsets(ast: File, re: RegExp, max = 200): number[] {
+  const out: number[] = [];
+  traverse(ast, {
+    CallExpression(p: NodePath<t.CallExpression>) {
+      if (out.length >= max) { p.stop(); return; }
+      const c = p.node.callee;
+      const name = t.isIdentifier(c) ? c.name : t.isMemberExpression(c) ? (!c.computed && t.isIdentifier(c.property) ? c.property.name : t.isStringLiteral(c.property) ? c.property.value : null) : null;
+      if (name && re.test(name) && p.node.start != null) out.push(p.node.start);
+    },
+  } as any);
+  return out;
+}
+
+/** 这些位置各自所在的模块：包着它的最外层的、不超过 200 KB 的函数；写在脚本顶层的取前后各 5000 个字符 */
+export function moduleRanges(ast: File, offsets: number[]): { start: number; end: number }[] {
+  const out: { start: number; end: number }[] = [];
+  const left = new Set(offsets);
+  if (!left.size) return out;
+  traverse(ast, {
+    Function(p: NodePath<t.Function>) {
+      const s = p.node.start!, e = p.node.end!;
+      if (e - s > 200_000) return;
+      const inside = [...left].filter((o) => o >= s && o < e);
+      if (!inside.length) { p.skip(); return; }
+      out.push({ start: s, end: e });
+      for (const o of inside) left.delete(o);
+      // 这个函数引用到的、声明在脚本顶层的名字（var KEY = "…"；function sign(){…}）：声明也算附近
+      const seen = new Set<string>();
+      p.traverse({
+        Identifier(ip: NodePath<t.Identifier>) {
+          if (seen.has(ip.node.name) || !ip.isReferencedIdentifier()) return;
+          seen.add(ip.node.name);
+          const b = ip.scope.getBinding(ip.node.name);
+          const d = b?.path.node;
+          if (b && b.scope.block.type === 'Program' && d && d.start != null && d.end != null && d.end - d.start <= 20_000 && !(d.start >= s && d.end <= e)) out.push({ start: d.start, end: d.end });
+        },
+      } as any);
+      p.skip();
+    },
+  } as any);
+  for (const o of left) out.push({ start: Math.max(0, o - 5000), end: o + 5000 });
+  return out;
 }
 
 /** 「附近」的范围：包着解密调用的模块（最外层的、不超过 200 KB 的函数），和它引用到的外面的声明 */
@@ -298,7 +379,7 @@ export function closureProbes(site: DecryptSite, secretsFn: string): ClosureProb
   const wrap = (e: string): string => '(' + secretsFn + ')(' + e + ')';
   site.args.forEach((a, i) => {
     if (i === 0 || a.local || !a.text || a.text.length > 400) return;
-    out.push({ id: 'arg:' + i, expression: wrap(a.text), names: a.names, what: '解密调用的第 ' + (i + 1) + ' 个参数 ' + (a.text.length > 60 ? a.text.slice(0, 60) + '…' : a.text) });
+    out.push({ id: 'arg:' + i, expression: wrap(a.text), names: a.names, what: (site.kind === 'encrypt' ? '加密' : '解密') + '调用的第 ' + (i + 1) + ' 个参数 ' + (a.text.length > 60 ? a.text.slice(0, 60) + '…' : a.text) });
   });
   for (const r of site.reads) {
     const e = r.kind === 'call0' ? r.name + '()' : r.name;
