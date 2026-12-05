@@ -242,6 +242,9 @@ body.req-resizing { cursor: col-resize; user-select: none; }
 .dock-tabs .icon-btn { align-self: center; margin-right: 4px; }
 
 /* 2026-12-04 用户：「在设置里加一个默认不显示图片的请求」。请求列表最下面说明隐藏了几个（点一下打开设置） */
+/* 2026-12-05 用户：点「请求」这两个字清空请求 */
+#req-title { cursor: pointer; user-select: none; }
+#req-title:hover { color: var(--accent); }
 .req-hidden-note { padding: 6px 12px; font-size: 11px; color: #8a8a8a; cursor: pointer; }
 .req-hidden-note:hover { color: var(--accent); text-decoration: underline; }
 
