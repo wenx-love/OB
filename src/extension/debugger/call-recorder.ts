@@ -42,6 +42,8 @@ const RETURNS_MAX = 12;
 /** 进了这么久还没返回的调用（抛了异常、返回处没设上断点）：不再等 */
 const OPEN_MAX_MS = 5000;
 const NESTED_HITS = 3;
+/** 一次加密、解密调用里面最多记几次摘要调用（见 insideRecorded） */
+const DIGESTS_IN_CIPHER = 4;
 const HOT_WINDOW_MS = 2000;
 const HOT_HITS = 40;
 /** 往里追到的函数：进得多的是工具函数（取字符串、拼接），早点撤掉；只读它自己和调用它的那一帧 */
@@ -103,6 +105,8 @@ export class CallRecorder {
   private stopTimer: ReturnType<typeof setTimeout> | null = null;
   /** 进了还没返回的调用（按函数，后进先出） */
   private open = new Map<number, CallRecordRow[]>();
+  /** 正在执行的加密、解密调用里面已经记了几次摘要调用 */
+  private digestsIn = new WeakMap<CallRecordRow, number>();
   private recent = new Map<number, number[]>();
   private muted = new Set<number>();
   /** 算法内部的函数在别的已记录函数里面被调用的次数 */
@@ -291,7 +295,15 @@ export class CallRecorder {
       } else this.open.delete(k);
     }
     if (!inside) return false;
-    if (p.what === 'digest' && last && (last.what === 'cipher' || last.what === 'decipher')) return false;
+    // 每次加密最多记 DIGESTS_IN_CIPHER 次（SM2 核对只要一次：KDF 的输入以 x2 ‖ y2 开头）；再多的（PBKDF2 那种在加密里算上千次摘要的）
+    // 不读参数，但算进「太频繁」：页面不会因为每次都停下读参数被拖慢，太频繁了照样撤掉
+    if (p.what === 'digest' && last && (last.what === 'cipher' || last.what === 'decipher')) {
+      const n = (this.digestsIn.get(last) ?? 0) + 1;
+      this.digestsIn.set(last, n);
+      if (n <= DIGESTS_IN_CIPHER) return false;
+      this.tooHot(index, p);
+      return true;
+    }
     const n = (this.nested.get(index) ?? 0) + 1;
     this.nested.set(index, n);
     if (n >= NESTED_HITS) {

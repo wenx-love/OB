@@ -105,10 +105,14 @@ function derCipher(b: Bytes): { x: bigint; y: bigint; c3: Bytes; c2: Bytes } | n
  */
 export function parseSm2Cipher(value: string): Sm2Cipher | null {
   const v = value.trim();
-  if (v.length < 128) return null;
+  if (v.length < 128 || v.length > 4_000_000) return null;
+  // 先只解开头的一段（141 个字节够看 DER 的头、04 和 C1）：没有曲线上的点的（绝大多数值）不用把整段解开——面板主线程上点字段时就跑
+  const isHex = /^[0-9a-fA-F]+$/.test(v);
+  const head = (isHex && v.length % 2 === 0 ? hexBytes(v.slice(0, 282)) : null) ?? base64Bytes(v.slice(0, 188).replace(/=+$/, ''));
+  if (!head || !(head[0] === 0x30 || pointAt(head, 0) || (head[0] === 0x04 && pointAt(head, 1)))) return null;
   let bytes: Bytes | null = null;
   let encoding: Sm2Cipher['encoding'] = 'hex';
-  if (/^[0-9a-fA-F]+$/.test(v)) bytes = hexBytes(v);
+  if (isHex) bytes = hexBytes(v);
   if (!bytes) { bytes = base64Bytes(v); encoding = 'Base64'; }
   if (!bytes || bytes.length < 97) return null;
   if (bytes[0] === 0x30) {

@@ -4214,12 +4214,13 @@ async function sm2KeysInScripts(alive: () => boolean): Promise<Sm2KeyAt[] | null
     codes.push({ key: 'd:' + d.scriptId + ':' + src.length, code: src, label: d.url ? pageName(d.url) : '运行时生成的脚本',
       spot: (o) => ({ text: (inline ? '页面 HTML 里的内联脚本（' + pageName(d.url) + ' 第 ' + (d.startLine + src.slice(0, o).split('\n').length) + ' 行）' : d.url ? shortUrl(d.url) + ' 第 ' + src.slice(0, o).split('\n').length + ' 行' : '页面运行时生成的一段脚本') }) });
   }
+  // 找的活都在 Worker 里（主线程上连粗筛也不做：大脚本多的网站上，连着几十个脚本跑正则也会卡住面板）；一共最多送 60 MB
+  let budget = 60_000_000;
   for (const c of codes) {
     let spots = sm2KeysBy.get(c.key);
     if (!spots) {
-      // 先在主线程上粗筛：没有 128 个以上连着的十六进制字符、也没有长的 Base64 的，不用送去 Worker
-      if (!/[0-9a-fA-F]{128}|[A-Za-z0-9+/]{40}/.test(c.code)) spots = [];
-      else spots = (await localTry<Sm2KeySpot[]>({ job: 'sm2-keys', code: c.code }, 'field', '加密方式核对：在 ' + c.label + ' 里找 SM2 公钥出错')) ?? [];
+      if ((budget -= c.code.length) < 0) break;
+      spots = (await localTry<Sm2KeySpot[]>({ job: 'sm2-keys', code: c.code }, 'field', '加密方式核对：在 ' + c.label + ' 里找 SM2 公钥出错')) ?? [];
       if (!alive()) return null;
       if (sm2KeysBy.size >= 200) sm2KeysBy.delete(sm2KeysBy.keys().next().value as string);
       sm2KeysBy.set(c.key, spots);
