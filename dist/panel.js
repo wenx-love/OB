@@ -4895,7 +4895,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-C5w4BtTS.js",
+          "/assets/decoder-analysis.worker-Bj47C_T5.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -11431,8 +11431,9 @@ function readableText(b) {
   }
   return t.length >= 4 && ok / t.length >= 0.98 ? t : null;
 }
-function textStart(b) {
+function textStart(b, mid = false) {
   let i = 0;
+  if (mid) while (i < 3 && i < b.length && (b[i] & 192) === 128) i++;
   while (i < b.length) {
     const c = b[i];
     if (c < 128) {
@@ -11450,17 +11451,17 @@ function textStart(b) {
   }
   return b.length > 0;
 }
-function headLooksPlain(b, bs, last) {
+function headLooksPlain(b, bs, last, mid = false) {
   if (compression(concatBytes(b, new Uint8Array(4)))) return true;
-  if (!last) return textStart(b);
+  if (!last) return textStart(b, mid);
   const n = b[b.length - 1];
   if (n >= 1 && n <= bs && n <= b.length) {
     const body = b.subarray(0, b.length - n);
-    if (body.length === 0 || textStart(body)) return true;
+    if (body.length === 0 || textStart(body, mid)) return true;
   }
   let z = b.length;
   while (z > 0 && b[z - 1] === 0) z--;
-  return z > 0 && textStart(b.subarray(0, z));
+  return z > 0 && textStart(b.subarray(0, z), mid);
 }
 const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 function isJson(text) {
@@ -11616,7 +11617,7 @@ function searchCipher(value, sources, opts = {}) {
         const p2 = new Uint8Array(bs);
         c.decryptBlock(B, bs, p2, 0);
         for (let i = 0; i < bs; i++) p2[i] ^= B[i];
-        if (!headLooksPlain(p2, bs, B.length === 2 * bs)) {
+        if (!headLooksPlain(p2, bs, B.length === 2 * bs, true)) {
           const zIvs = [
             ...nearIvs.filter((y) => y.bytes.length === bs).map((y) => ({ iv: y.bytes, m: y })),
             { iv: new Uint8Array(bs), m: null, rule: "zero" },
@@ -13687,7 +13688,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-C5w4BtTS.js",
+        "/assets/decoder-analysis.worker-Bj47C_T5.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -14786,7 +14787,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-C5w4BtTS.js",
+          "/assets/decoder-analysis.worker-Bj47C_T5.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -17494,7 +17495,32 @@ function outermostHolder(c, a) {
   if (k + 1 >= read && k + 1 < c.frames.length) return null;
   return { frame: k, names: c.args.filter((x) => x.frame === k && same2(x)).map((x) => x.name.split(".")[0]) };
 }
-async function callStackRows(c, marks, alive, produced = false, word = "加密", owner = "field") {
+function frameOfCall(c, o, from) {
+  const o0 = o.frames[0];
+  if (!o0) return -1;
+  const same2 = (a, b) => a.scriptId === b.scriptId && a.lineNumber === b.lineNumber && a.columnNumber === b.columnNumber;
+  for (let d = from; d < c.frames.length; d++) {
+    const fr = c.frames[d];
+    if (fr.scriptId !== o0.scriptId || fr.functionName !== o0.functionName) continue;
+    const n = Math.min(o.frames.length - 1, c.frames.length - d - 1);
+    let ok = true;
+    for (let k = 1; k <= n && ok; k++) ok = same2(o.frames[k], c.frames[d + k]);
+    if (ok) return d;
+  }
+  return -1;
+}
+function libraryLayers(c, outer2) {
+  if (c.kind === "traced" || !c.frames[0]) return 0;
+  let at = 0;
+  for (const o of outer2) {
+    if (o.kind === "traced") break;
+    const d = frameOfCall(c, o, at + 1);
+    if (d < 0 || c.frames.slice(at + 1, d).some((fr) => fr.scriptId !== c.frames[0].scriptId)) break;
+    at = d;
+  }
+  return at;
+}
+async function callStackRows(c, marks, alive, produced = false, word = "加密", owner = "field", through = 0) {
   const out = [];
   const first = c.frames[0];
   if (!first) return { rows: out, place: null };
@@ -17512,9 +17538,9 @@ async function callStackRows(c, marks, alive, produced = false, word = "加密",
       inside2 = !h.names.some((n) => names.includes(n));
     }
     const frame = inside2 ? h.frame : h.frame + 1;
-    if (frame < c.frames.length) made.push({ what: m.what, verb: m.verb, frame, inside: inside2 });
+    if (frame < c.frames.length && frame > through) made.push({ what: m.what, verb: m.verb, frame, inside: inside2 });
   }
-  let biz = produced ? -1 : c.frames.findIndex((fr, i) => i > 0 && (fr.url !== first.url || fr.scriptId !== first.scriptId));
+  let biz = through > 0 ? Math.min(through + 1, c.frames.length - 1) : produced ? -1 : c.frames.findIndex((fr, i) => i > 0 && (fr.url !== first.url || fr.scriptId !== first.scriptId));
   if (biz < 0 && !produced && c.frames.length > 2) {
     const ats = c.frames.slice(0, 10).map((fr) => frameScriptOffset(fr));
     const sc0 = ats[0]?.sc;
@@ -17960,6 +17986,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
   const returned = innermost?.m;
   let shown = null;
   let produced = false;
+  let through = 0;
   let placeAt = -1;
   const marksOf = (m, c) => [
     ...m.msg !== void 0 && c.args[m.msg] ? [{ what: "消息", verb: "拼成", value: c.args[m.msg] }] : [],
@@ -18015,6 +18042,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
     }
     res.located = true;
     produced = c.kind === "traced" || c.kind === "named";
+    through = libraryLayers(c, outer2);
     for (const o of outer2.slice(0, 3)) {
       const own = o.args.filter((a) => a.frame === 0 && a.s !== void 0 && a.s.length >= 4).slice(0, 3);
       const fr = o.frames[0];
@@ -18071,7 +18099,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
     res.note = "记录到 " + cryptoCalls.length + " 次加密调用（发这次请求之前的 " + n + " 次）：没有哪一次的返回值是这个值" + (search?.kinds.length ? "，拿它们的参数按标准的 " + search.kinds.join("、") + "（连同 HMAC）重算也算不出" : "") + (search?.timedOut ? "（调用太多，没对完）" : "") + (callRec.startedAt > r.time ? "。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求" : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? "。这次请求是停止记录之后发的，算它的那几次调用没有记录：点记录期间发的那一次请求，或点「再记录」后让页面再发一次" : "。算它的函数不在记录着的函数里（名字被压缩了、算法是页面自己写的），或者算出来之后又处理过" + (callRec.seeds ? "；正在从写「" + callRec.seedField + "」的函数往里追（已追到 " + recPoints.filter((m) => m.kind === "traced" && m.depth >= 1 && m.ok).length + " 个函数）：每发一次请求追深一层，让页面再发一次，再点新请求里的这个字段" : callRec.active ? "" : "；点「再记录」会从这个字段的写入位置所在的函数往里追"));
   }
   if (shown) {
-    const st = await callStackRows(shown, shownMarks, alive, produced);
+    const st = await callStackRows(shown, shownMarks, alive, produced && !through, "加密", "field", through);
     if (!st) return null;
     if (st.place && shown.frames.length > 1) {
       if (placeAt >= 0) out[placeAt] = placeHead("加密", st.place);
@@ -18601,7 +18629,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-C5w4BtTS.js",
+        "/assets/decoder-analysis.worker-Bj47C_T5.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {

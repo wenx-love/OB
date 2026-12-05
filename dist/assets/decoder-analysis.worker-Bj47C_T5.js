@@ -52844,8 +52844,9 @@ function readableText(b) {
   }
   return t.length >= 4 && ok / t.length >= 0.98 ? t : null;
 }
-function textStart(b) {
+function textStart(b, mid = false) {
   let i = 0;
+  if (mid) while (i < 3 && i < b.length && (b[i] & 192) === 128) i++;
   while (i < b.length) {
     const c = b[i];
     if (c < 128) {
@@ -52863,17 +52864,17 @@ function textStart(b) {
   }
   return b.length > 0;
 }
-function headLooksPlain(b, bs, last) {
+function headLooksPlain(b, bs, last, mid = false) {
   if (compression(concatBytes(b, new Uint8Array(4)))) return true;
-  if (!last) return textStart(b);
+  if (!last) return textStart(b, mid);
   const n = b[b.length - 1];
   if (n >= 1 && n <= bs && n <= b.length) {
     const body = b.subarray(0, b.length - n);
-    if (body.length === 0 || textStart(body)) return true;
+    if (body.length === 0 || textStart(body, mid)) return true;
   }
   let z = b.length;
   while (z > 0 && b[z - 1] === 0) z--;
-  return z > 0 && textStart(b.subarray(0, z));
+  return z > 0 && textStart(b.subarray(0, z), mid);
 }
 const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 function isJson(text2) {
@@ -53029,7 +53030,7 @@ function searchCipher(value, sources, opts = {}) {
         const p2 = new Uint8Array(bs);
         c.decryptBlock(B, bs, p2, 0);
         for (let i = 0; i < bs; i++) p2[i] ^= B[i];
-        if (!headLooksPlain(p2, bs, B.length === 2 * bs)) {
+        if (!headLooksPlain(p2, bs, B.length === 2 * bs, true)) {
           const zIvs = [
             ...nearIvs.filter((y) => y.bytes.length === bs).map((y) => ({ iv: y.bytes, m: y })),
             { iv: new Uint8Array(bs), m: null, rule: "zero" },
