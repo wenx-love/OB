@@ -90,7 +90,7 @@ export interface NetworkRequestInfo {
   frames: RequestFrame[];
   /** 2026-12-02 路线第 2 项：页面脚本设的请求头（Cookie 等浏览器加的不在这里） */
   headers?: { name: string; value: string }[];
-  /** 请求正文（最多 32 KB） */
+  /** 请求正文（最多 32 KB）。二进制的正文（不是 UTF-8）每个字符就是一个字节（core/binary-payload.ts） */
   postData?: string;
   /** 2026-12-04：请求带上的 Cookie（不含 HttpOnly；requestWillBeSentExtraInfo 到了才有） */
   cookies?: { name: string; value: string }[];

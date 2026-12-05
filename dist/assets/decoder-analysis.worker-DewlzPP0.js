@@ -47902,6 +47902,48 @@ function fnName$2(f) {
   if ((f.isObjectMethod() || f.isClassMethod()) && libExports$2.isIdentifier(n.key)) return n.key.name;
   return "";
 }
+function publishedNames(ast) {
+  const out = /* @__PURE__ */ new Map();
+  const fnOf = (p, name) => {
+    const b = p.scope.getBinding(name);
+    if (!b || b.constantViolations.length > 0) return null;
+    if (b.path.isFunctionDeclaration()) return b.path.node;
+    if (b.path.isVariableDeclarator()) {
+      const init = b.path.node.init;
+      if (init && (libExports$2.isFunctionExpression(init) || libExports$2.isArrowFunctionExpression(init))) return init;
+    }
+    return null;
+  };
+  const add = (f, name) => {
+    if (!f || f.start == null || !name) return;
+    const l = out.get(f.start) ?? [];
+    if (!l.includes(name) && l.length < 4) l.push(name);
+    out.set(f.start, l);
+  };
+  const keyOf2 = (k, computed) => !computed && libExports$2.isIdentifier(k) ? k.name : libExports$2.isStringLiteral(k) ? k.value : null;
+  traverse$5(ast, {
+    // { encrypt: A }：简写的 { decrypt } 函数自己就叫这个名字，不用再记
+    ObjectProperty(p) {
+      const n = p.node;
+      const key = keyOf2(n.key, n.computed);
+      if (key && libExports$2.isIdentifier(n.value) && n.value.name !== key) add(fnOf(p, n.value.name), key);
+    },
+    // x.decrypt = k、exports["decrypt"] = k
+    AssignmentExpression(p) {
+      const n = p.node;
+      if (n.operator !== "=" || !libExports$2.isMemberExpression(n.left) || !libExports$2.isIdentifier(n.right)) return;
+      const key = keyOf2(n.left.property, n.left.computed);
+      if (key && key !== n.right.name) add(fnOf(p, n.right.name), key);
+    },
+    // export { k as decrypt }
+    ExportSpecifier(p) {
+      const n = p.node;
+      const name = libExports$2.isIdentifier(n.exported) ? n.exported.name : n.exported.value;
+      if (name !== n.local.name) add(fnOf(p, n.local.name), name);
+    }
+  });
+  return out;
+}
 function intValue(p) {
   const v = p.node.value;
   if (!Number.isInteger(v)) return null;
@@ -52509,6 +52551,22 @@ function zlibInflate(b) {
   const want = (b[r.end] << 24 | b[r.end + 1] << 16 | b[r.end + 2] << 8 | b[r.end + 3]) >>> 0;
   return (s2 << 16 | s1) >>> 0 === want ? { out: r.out, end: r.end + 4 } : null;
 }
+function isBinaryString(s) {
+  if (s.length < 4) return false;
+  let ctl = 0, nul = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c > 255) return false;
+    if (c === 0) nul++;
+    if (c < 32 && c !== 9 && c !== 10 && c !== 13 || c >= 127 && c < 160) ctl++;
+  }
+  return nul > 0 || ctl * 20 >= s.length;
+}
+function latin1Bytes$1(s) {
+  const o = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) o[i] = s.charCodeAt(i) & 255;
+  return o;
+}
 const KEY_LENS = /* @__PURE__ */ new Set([8, 12, 16, 24, 32]);
 function keyMaterial(sources) {
   const out = [];
@@ -52666,11 +52724,15 @@ function searchCipher(value, sources, opts = {}) {
     }
   }
   const inputs = [];
-  const v = value.trim();
-  const hx = hexBytes(v);
-  if (hx && hx.length >= 8) inputs.push({ bytes: hx, input: "十六进制" });
-  const b64 = base64Bytes(v);
-  if (b64 && b64.length >= 8 && !(hx && /^[0-9a-f]+$|^[0-9A-F]+$/.test(v))) inputs.push({ bytes: b64, input: "Base64" });
+  if (isBinaryString(value)) {
+    if (value.length >= 8) inputs.push({ bytes: latin1Bytes$1(value), input: "二进制" });
+  } else {
+    const v = value.trim();
+    const hx = hexBytes(v);
+    if (hx && hx.length >= 8) inputs.push({ bytes: hx, input: "十六进制" });
+    const b64 = base64Bytes(v);
+    if (b64 && b64.length >= 8 && !(hx && /^[0-9a-f]+$|^[0-9A-F]+$/.test(v))) inputs.push({ bytes: b64, input: "Base64" });
+  }
   const stats = { inputs: inputs.map((i) => i.input), keys: mats.length, passphrases: passes.length, tried: 0, ms: 0, timedOut: false };
   const done = (hit) => {
     stats.ms = Date.now() - t0;
@@ -53153,15 +53215,23 @@ function fnName$1(f) {
 }
 function decryptCandidates(ast) {
   const out = /* @__PURE__ */ new Map();
-  const add = (f, why) => {
+  const add = (f, why, rank) => {
     const nm = fnName$1(f);
     if (!nm || f.node.params.length === 0 || f.node.start == null || f.node.end == null || NOT_DECRYPT.test(nm.name)) return;
-    if (!out.has(f.node.start)) out.set(f.node.start, { label: nm.name, at: nm.at, start: f.node.start, end: f.node.end, why });
+    const had = out.get(f.node.start);
+    if (!had || had.rank > rank) out.set(f.node.start, { label: nm.name, at: nm.at, start: f.node.start, end: f.node.end, why, rank, params: f.node.params.length });
   };
+  const strong = (name) => /de(crypt|cipher)|解密/i.test(name) ? 0 : 2;
+  const pub = publishedNames(ast);
   traverse$5(ast, {
     Function(p) {
       const nm = fnName$1(p);
-      if (nm && DECRYPT_NAME.test(nm.name)) add(p, "名字像解密函数");
+      if (nm && DECRYPT_NAME.test(nm.name)) {
+        add(p, "名字像解密函数", strong(nm.name));
+        return;
+      }
+      const al = p.node.start != null ? (pub.get(p.node.start) ?? []).find((x) => DECRYPT_NAME.test(x) && !NOT_DECRYPT.test(x)) : void 0;
+      if (al) add(p, "对外叫 " + al + "（名字像解密函数）", strong(al));
     },
     CallExpression(p) {
       const c = p.node.callee;
@@ -53169,13 +53239,13 @@ function decryptCandidates(ast) {
       const lib2 = libExports$2.isMemberExpression(c.object) && !c.object.computed && libExports$2.isIdentifier(c.object.property) && CIPHERS.test(c.object.property.name) ? c.object.property.name : null;
       for (let f = p.getFunctionParent(); f; f = f.parentPath?.getFunctionParent() ?? null) {
         if (fnName$1(f)) {
-          add(f, lib2 ? "里面调用了 " + lib2 + ".decrypt" : "里面调用了 .decrypt(…)");
+          add(f, lib2 ? "里面调用了 " + lib2 + ".decrypt" : "里面调用了 .decrypt(…)", 1);
           break;
         }
       }
     }
   });
-  return [...out.values()].sort((a, b) => a.start - b.start);
+  return [...out.values()].sort((a, b) => a.rank - b.rank || a.start - b.start);
 }
 function outsideRefsFor(ast, source, items) {
   const fns = items.map(() => null);
@@ -53398,8 +53468,10 @@ function planFunctionExport(code, at) {
         addObjectKey(o, staticMember(ref));
         return;
       }
-      pieces.set(bp.node, { kind: "var", binding: b, path: decl });
-      queue.push(decl.get("init"));
+      const init = decl.get("init");
+      const value = init.isSequenceExpression() ? init.get("expressions").slice(-1)[0] : init;
+      pieces.set(bp.node, { kind: "var", binding: b, path: decl, value });
+      queue.push(value);
       return;
     }
     addExternal(b, b.identifier.name, "closure", b.identifier.start ?? -1, ref);
@@ -53505,7 +53577,8 @@ function planFunctionExport(code, at) {
     if (pc.kind === "decl") out.push({ name: pc.path.node.id.name, code: gen(pc.path.node), start: pc.path.node.start ?? 0 });
     else if (pc.kind === "var") {
       const kind = pc.path.parentPath.node.kind;
-      out.push({ name: pc.path.node.id.name, code: gen(libExports$2.variableDeclaration(kind, [pc.path.node])), start: pc.path.node.start ?? 0 });
+      const node2 = pc.value.node === pc.path.node.init ? pc.path.node : libExports$2.variableDeclarator(pc.path.node.id, pc.value.node);
+      out.push({ name: pc.path.node.id.name, code: gen(libExports$2.variableDeclaration(kind, [node2])), start: pc.path.node.start ?? 0 });
     } else if (pc.kind === "object") {
       const init = pc.path.node.init;
       const props = pc.whole ? init.properties : init.properties.filter((p) => !libExports$2.isSpreadElement(p) && pc.keys.has(propKey(p) ?? "\0"));
@@ -53566,6 +53639,8 @@ function cryptoEntries(ast) {
     out.push({ ...e, bodyStart: bs, start: f.start, end: f.end });
   };
   const named = [];
+  const pub = publishedNames(ast);
+  const whatOf = (n) => HMAC_NAME.test(n) ? "hmac" : DIGEST_NAME.test(n) ? "digest" : CIPHER_NAME.test(n) ? "cipher" : DECIPHER_NAME.test(n) ? "decipher" : SIGN_NAME.test(n) ? "sign" : null;
   traverse$5(ast, {
     Function(p) {
       const f = p.node;
@@ -53589,9 +53664,20 @@ function cryptoEntries(ast) {
       }
       const name = fnName$2(p);
       if (!name) return;
-      const what = HMAC_NAME.test(name) ? "hmac" : DIGEST_NAME.test(name) ? "digest" : CIPHER_NAME.test(name) ? "cipher" : DECIPHER_NAME.test(name) ? "decipher" : SIGN_NAME.test(name) ? "sign" : null;
+      let what = whatOf(name);
+      let label = "函数 " + name;
+      if (!what) {
+        for (const a of f.start != null ? pub.get(f.start) ?? [] : []) {
+          const w = whatOf(a);
+          if (w) {
+            what = w;
+            label = "函数 " + name + "（对外叫 " + a + "）";
+            break;
+          }
+        }
+      }
       if (!what || f.params.length > 6 || what !== "sign" && f.params.length === 0) return;
-      named.push({ f, e: { label: "函数 " + name, kind: "named", what } });
+      named.push({ f, e: { label, kind: "named", what } });
     }
   });
   for (const n of named) add(n.f, n.e);
@@ -53662,25 +53748,35 @@ function hmacWith(k, key, msg) {
   return k.fn(o);
 }
 const ALL_DIGESTS = ["MD5", "SHA-1", "SHA-224", "SHA-256", "SHA-384", "SHA-512", "SM3"];
+const BINARY_OUTPUT = "二进制（原样）";
+const CAPPED_HEX = [2 * 65536, 2 * 32768];
 const MIN_SLICE = 16;
 const MAX_ARG = 2e5;
 function matchCalls(value, calls, opts = {}) {
   const t0 = Date.now();
   const maxMs = opts.maxMs ?? 2500;
   const res = { matches: [], calls: 0, tried: 0, kinds: [], timedOut: false };
-  const v = value.trim();
+  const bin = isBinaryString(value);
+  const v = bin ? value : value.trim();
   if (v.length < 8) return res;
   const shape = valueShape(v);
-  const want = shape.bytes;
+  const want = shape.bytes ?? (bin ? latin1Bytes(v) : null);
   const wantHex = want ? hexOf(want) : null;
+  const sameBytes2 = (h) => {
+    if (!wantHex) return false;
+    const x = h.toLowerCase();
+    if (x === wantHex) return true;
+    const [short, long] = x.length < wantHex.length ? [x, wantHex] : [wantHex, x];
+    return CAPPED_HEX.includes(short.length) && long.startsWith(short);
+  };
   for (const c of calls) {
     const r = c.ret;
     if (!r) continue;
     if (typeof r.s === "string") {
       if (r.s === v) res.matches.push({ id: c.id, how: "returned" });
-      else if (v.length >= MIN_SLICE && r.s.length <= MAX_ARG && r.s.includes(v)) res.matches.push({ id: c.id, how: "returned-part" });
-    } else if (typeof r.h === "string" && wantHex && r.h.length >= 16 && r.h.toLowerCase() === wantHex) {
-      res.matches.push({ id: c.id, how: "returned-bytes", output: outputName(shape.enc) });
+      else if (!bin && v.length >= MIN_SLICE && r.s.length <= MAX_ARG && r.s.includes(v)) res.matches.push({ id: c.id, how: "returned-part" });
+    } else if (typeof r.h === "string" && r.h.length >= 16 && sameBytes2(r.h)) {
+      res.matches.push({ id: c.id, how: "returned-bytes", output: bin ? BINARY_OUTPUT : outputName(shape.enc) });
     }
   }
   const extra = opts.extra ?? [];

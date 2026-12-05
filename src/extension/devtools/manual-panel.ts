@@ -21,6 +21,7 @@ import { planSelectionEval, type FrameAt, type SelectionRequest, type DecodedSpa
 import { pageFunctionAt, offsetDirectlyIn, pageJsonExpression } from '../../core/function-export.js';
 import { standardVectorMatch } from '../../core/crypto-detect.js';
 import { outsideRefFor } from '../../core/response-decode.js';
+import { fnRangeAt } from '../../core/decrypt-sites.js';
 import type { CryptoVectorResult } from '../../core/restored-view.js';
 import type { DecoderCapture, RuntimeValue } from '../debugger/capture-types.js';
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo, ClosureTarget, ClosureEvalRequest, ClosureEvalResult } from '../debugger/manual-capture.js';
@@ -138,7 +139,8 @@ export interface ManualPanel {
    * ref、nested 由调用的地方先算好（response-decode.ts 的 outsideRefsFor，面板在 Worker 里算）：这里不解析脚本、不走语法树
    * （2026-12-05 实测：每个候选走一遍语法树，一次调用占面板主线程 1.2～1.5 秒）。alive 返回 false 时不再试剩下的候选
    */
-  tryDecrypt(target: { url: string; source: string; scriptId?: string }, items: DecryptTryItem[], value: string, alive?: () => boolean): Promise<DecryptTry[]>;
+  /** argCode：传给它的参数的写法（默认是 value 的字符串字面量；二进制的写成 ArrayBuffer） */
+  tryDecrypt(target: { url: string; source: string; scriptId?: string }, items: DecryptTryItem[], value: string, alive?: () => boolean, argCode?: string): Promise<DecryptTry[]>;
 }
 
 /** 在页面里试解密的结果：out 为结果的 JSON 文本 */
@@ -158,6 +160,8 @@ export interface DecryptTry {
   reason?: string;
   /** 在哪里调用的（帧或全局） */
   where?: string;
+  /** 从外面取不到这个函数（闭包里、模块里的局部函数）：面板再按定义位置找页面里的函数对象调用 */
+  unreachable?: boolean;
 }
 
 /** 要核对的摘要函数：at、fn 为原文位置；name 为原文里的名字（CryptoJS 用 expression） */
@@ -1653,23 +1657,24 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return typeof (f as GlobalFrame).contextId === 'number' ? '全局' : '帧 #' + f.index + ' ' + (f.functionName || '(匿名函数)');
   }
 
-  async function tryDecrypt(target: { url: string; source: string; scriptId?: string }, items: DecryptTryItem[], value: string, alive?: () => boolean): Promise<DecryptTry[]> {
+  async function tryDecrypt(target: { url: string; source: string; scriptId?: string }, items: DecryptTryItem[], value: string, alive?: () => boolean, argCode?: string): Promise<DecryptTry[]> {
     const where = await evalPlaces(target);
     const out: DecryptTry[] = [];
+    const arg = argCode ?? JSON.stringify(value);
     for (const it of items) {
       if (alive && !alive()) { out.push({ label: it.label, ref: it.ref, reason: '没有试（已经在看别的请求）' }); continue; }
       const ref = it.ref;
-      if (!ref) { out.push({ label: it.label, ref: null, reason: '从函数外面取不到它（比如是直接写在调用参数里的对象的方法）' }); continue; }
+      if (!ref) { out.push({ label: it.label, ref: null, reason: '从函数外面取不到它（比如是直接写在调用参数里的对象的方法）', unreachable: true }); continue; }
       let res: DecryptTry | null = null;
       for (const f of where) {
         // 与 offsetDirectlyIn 判断的是同一件事：定义位置在这个函数里、不在它里面嵌套的函数里
         const o = await definedAt(f, ref, target);
         if (o < it.start || o > it.end || it.nested.some((n) => o >= n.start && o <= n.end)) continue;
-        const r = await readJson(f, '(' + ref + ')(' + JSON.stringify(value) + ')');
+        const r = await readJson(f, '(' + ref + ')(' + arg + ')');
         res = 'json' in r ? { label: it.label, ref, out: r.json, where: placeLabel(f) } : { label: it.label, ref, reason: r.reason, where: placeLabel(f) };
         break;
       }
-      out.push(res ?? { label: it.label, ref, reason: paused ? '暂停的各帧里都取不到这个函数' : '全局取不到这个函数：它在闭包里，在这个脚本里下断点、停下后再试' });
+      out.push(res ?? { label: it.label, ref, reason: paused ? '暂停的各帧里都取不到这个函数' : '全局取不到这个函数：它在闭包里', unreachable: true });
     }
     return out;
   }
@@ -1784,6 +1789,23 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const outside = fn ? outsideRefFor(ast, target.source, fn.start, fn.end) : null;
     if (!scope && known && fn && outside) {
       for (const f of await evalPlaces(target)) if (await resolvesTo(f, outside, target, ast, fn.start, fn.end)) { scope = f; break; }
+    }
+    // 2026-12-05 ccprec：解密函数是 webpack 模块里的局部函数，没有暂停时从外面按名字取不到它，它外层的变量也就读不到。
+    // 按定义位置找到页面里活着的这个函数对象（closureEval），在它的闭包里只读地读这些名字（全局的名字在那里也读得到）
+    if (!own && !scope && known && fn) {
+      const fa = fnRangeAt(ast as any, fn.start, fn.end);
+      const r = fa ? await closureEval(target, [{ key: 'f', start: fa.start, end: fa.end, arity: fa.arity, names: fa.names, deep: true }],
+        reads.map((rd) => ({ id: rd.name, target: 'f', expression: pageJsonExpression(rd.name), names: rd.kind === 'closure' ? [rd.name] : [] }))) : null;
+      if (r && r.success && (r.targets.f?.found ?? 0) > 0) {
+        for (const x of r.results) {
+          out.values[x.id] = x.ok && typeof x.value === 'string' ? { json: x.value }
+            : { reason: x.sideEffect ? 'V8 认为读它会有副作用，没有读' : x.error === 'unbound' ? '它的闭包里没有这个名字' : /ob-not-data/.test(x.error ?? '') ? '不是纯数据（函数、类实例或页面对象），属于页面环境' : (x.error ?? '读取失败').slice(0, 160) };
+        }
+        out.frame = '按定义位置找到页面里的这个函数（没有暂停）';
+        out.args = known.args;
+        out.expected = known.expected;
+        return out;
+      }
     }
     for (const r of reads) {
       if (r.kind === 'closure' && !scope) { out.values[r.name] = { reason: '调用栈里没有这个函数，读不到它外层的变量' }; continue; }

@@ -44,7 +44,10 @@ export function nodeDecryptCode(h: CipherHit, where: string): DecryptExport {
   L.push('const crypto = require(\'crypto\');');
   if (h.compressed) L.push('const zlib = require(\'zlib\');');
   L.push('');
-  const decode = 'Buffer.from(String(body).trim()' + (h.input === 'Base64' ? '.replace(/-/g, \'+\').replace(/_/g, \'/\'), \'base64\')' : ', \'hex\')');
+  // 二进制的密文：文件原样读成字节（Buffer）；在代码里调用时也可以传每个字符一个字节的字符串
+  const decode = h.input === '二进制'
+    ? '(Buffer.isBuffer(body) ? body : body instanceof Uint8Array ? Buffer.from(body) : Buffer.from(String(body), \'latin1\'))'
+    : 'Buffer.from(String(body).trim()' + (h.input === 'Base64' ? '.replace(/-/g, \'+\').replace(/_/g, \'/\'), \'base64\')' : ', \'hex\')');
   const strip = (pad: CipherHit['padding']): string[] => (pad === 'PKCS7' || pad === 'ANSI X.923' || pad === 'ISO 10126'
     ? ['  out = out.subarray(0, out.length - out[out.length - 1]); // 去掉填充：最后一个字节是填充的长度']
     : pad === 'Zero' ? ['  let end = out.length;', '  while (end > 0 && out[end - 1] === 0) end--; // 去掉末尾补的 0', '  out = out.subarray(0, end);'] : []);
@@ -122,7 +125,7 @@ export function nodeDecryptCode(h: CipherHit, where: string): DecryptExport {
   L.push('if (require.main === module) {');
   L.push('  const file = process.argv[2];');
   L.push('  if (!file) { console.error(\'用法：node ' + name + ' <存着密文的文件>\'); process.exit(1); }');
-  L.push('  console.log(decrypt(require(\'fs\').readFileSync(file, \'utf8\')));');
+  L.push('  console.log(decrypt(require(\'fs\').readFileSync(file' + (h.input === '二进制' ? '' : ', \'utf8\'') + ')));');
   L.push('}');
   return { name, text: L.join('\n') + '\n' };
 }

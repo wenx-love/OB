@@ -46714,6 +46714,48 @@ function fnName(f) {
   if ((f.isObjectMethod() || f.isClassMethod()) && libExports$1.isIdentifier(n.key)) return n.key.name;
   return "";
 }
+function publishedNames(ast) {
+  const out = /* @__PURE__ */ new Map();
+  const fnOf = (p, name) => {
+    const b = p.scope.getBinding(name);
+    if (!b || b.constantViolations.length > 0) return null;
+    if (b.path.isFunctionDeclaration()) return b.path.node;
+    if (b.path.isVariableDeclarator()) {
+      const init = b.path.node.init;
+      if (init && (libExports$1.isFunctionExpression(init) || libExports$1.isArrowFunctionExpression(init))) return init;
+    }
+    return null;
+  };
+  const add = (f, name) => {
+    if (!f || f.start == null || !name) return;
+    const l = out.get(f.start) ?? [];
+    if (!l.includes(name) && l.length < 4) l.push(name);
+    out.set(f.start, l);
+  };
+  const keyOf2 = (k, computed) => !computed && libExports$1.isIdentifier(k) ? k.name : libExports$1.isStringLiteral(k) ? k.value : null;
+  traverse(ast, {
+    // { encrypt: A }：简写的 { decrypt } 函数自己就叫这个名字，不用再记
+    ObjectProperty(p) {
+      const n = p.node;
+      const key = keyOf2(n.key, n.computed);
+      if (key && libExports$1.isIdentifier(n.value) && n.value.name !== key) add(fnOf(p, n.value.name), key);
+    },
+    // x.decrypt = k、exports["decrypt"] = k
+    AssignmentExpression(p) {
+      const n = p.node;
+      if (n.operator !== "=" || !libExports$1.isMemberExpression(n.left) || !libExports$1.isIdentifier(n.right)) return;
+      const key = keyOf2(n.left.property, n.left.computed);
+      if (key && key !== n.right.name) add(fnOf(p, n.right.name), key);
+    },
+    // export { k as decrypt }
+    ExportSpecifier(p) {
+      const n = p.node;
+      const name = libExports$1.isIdentifier(n.exported) ? n.exported.name : n.exported.value;
+      if (name !== n.local.name) add(fnOf(p, n.local.name), name);
+    }
+  });
+  return out;
+}
 function intValue(p) {
   const v = p.node.value;
   if (!Number.isInteger(v)) return null;
@@ -48026,7 +48068,7 @@ const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Obje
   __proto__: null
 }, Symbol.toStringTag, { value: "Module" }));
 export {
-  standardVectorMatch as $,
+  publishedNames as $,
   interpreterNote as A,
   handlerNote as B,
   hashCandidates as C,
@@ -48055,24 +48097,25 @@ export {
   guessByShape as Z,
   _traverse as _,
   analyzeCallDeterminism as a,
-  freeGlobalReads as a0,
-  globalValuesExpression as a1,
-  parseGlobalValues as a2,
-  pausedFunctionRange as a3,
-  resolvePauseBindings as a4,
-  informative as a5,
-  structuralNamesAt as a6,
-  listEvalDecoderCalls as a7,
-  VM_KIND_TEXT as a8,
-  fnName as a9,
-  extractWireFields as aa,
-  requestLabel as ab,
-  matchPauseValues as ac,
-  validateCaptures as ad,
-  lineStartOffsets as ae,
-  planSemanticNames as af,
-  observedConstantFields as ag,
-  recordFieldObservations as ah,
+  standardVectorMatch as a0,
+  freeGlobalReads as a1,
+  globalValuesExpression as a2,
+  parseGlobalValues as a3,
+  pausedFunctionRange as a4,
+  resolvePauseBindings as a5,
+  informative as a6,
+  structuralNamesAt as a7,
+  listEvalDecoderCalls as a8,
+  VM_KIND_TEXT as a9,
+  fnName as aa,
+  extractWireFields as ab,
+  requestLabel as ac,
+  matchPauseValues as ad,
+  validateCaptures as ae,
+  lineStartOffsets as af,
+  planSemanticNames as ag,
+  observedConstantFields as ah,
+  recordFieldObservations as ai,
   generateCode as b,
   computeScriptHash as c,
   getScriptAst as d,

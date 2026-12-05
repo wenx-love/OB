@@ -24,8 +24,9 @@ import * as t from '@babel/types';
 import type { NodePath } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
-import { detectCryptoConstants, fnName } from './crypto-detect.js';
+import { detectCryptoConstants, fnName, publishedNames } from './crypto-detect.js';
 import { type Bytes, utf8Bytes, hexOf, hexBytes, base64Of, DIGESTS, type DigestName } from './algo-kit.js';
+import { isBinaryString } from './binary-payload.js';
 import { valueShape, digestsOfSize, type DigestKind } from './field-verdict.js';
 
 // ── 1. 在哪些函数上记录 ──
@@ -85,6 +86,9 @@ export function cryptoEntries(ast: File): CryptoEntry[] {
     out.push({ ...e, bodyStart: bs, start: f.start, end: f.end });
   };
   const named: { f: t.Function; e: Pick<CryptoEntry, 'label' | 'kind' | 'what'> }[] = [];
+  // 压缩后的函数自己叫 A、k，对外的名字（{ encrypt: A }、x.decrypt = k、export { k as decrypt }）才看得出它是做什么的
+  const pub = publishedNames(ast);
+  const whatOf = (n: string): CryptoEntry['what'] | null => (HMAC_NAME.test(n) ? 'hmac' : DIGEST_NAME.test(n) ? 'digest' : CIPHER_NAME.test(n) ? 'cipher' : DECIPHER_NAME.test(n) ? 'decipher' : SIGN_NAME.test(n) ? 'sign' : null);
   traverse(ast, {
     Function(p: NodePath<t.Function>) {
       const f = p.node;
@@ -110,9 +114,16 @@ export function cryptoEntries(ast: File): CryptoEntry[] {
       }
       const name = fnName(p);
       if (!name) return;
-      const what: CryptoEntry['what'] | null = HMAC_NAME.test(name) ? 'hmac' : DIGEST_NAME.test(name) ? 'digest' : CIPHER_NAME.test(name) ? 'cipher' : DECIPHER_NAME.test(name) ? 'decipher' : SIGN_NAME.test(name) ? 'sign' : null;
+      let what = whatOf(name);
+      let label = '函数 ' + name;
+      if (!what) {
+        for (const a of f.start != null ? pub.get(f.start) ?? [] : []) {
+          const w = whatOf(a);
+          if (w) { what = w; label = '函数 ' + name + '（对外叫 ' + a + '）'; break; }
+        }
+      }
       if (!what || f.params.length > 6 || (what !== 'sign' && f.params.length === 0)) return;
-      named.push({ f, e: { label: '函数 ' + name, kind: 'named', what } });
+      named.push({ f, e: { label, kind: 'named', what } });
     },
   } as any);
   for (const n of named) add(n.f, n.e);
@@ -221,6 +232,10 @@ function hmacWith(k: DigestKind, key: Bytes, msg: Bytes): Bytes {
   return k.fn(o);
 }
 const ALL_DIGESTS: DigestName[] = ['MD5', 'SHA-1', 'SHA-224', 'SHA-256', 'SHA-384', 'SHA-512', 'SM3'];
+/** 值本身是二进制（请求体、返回内容整段是字节）：返回的字节原样就是它 */
+export const BINARY_OUTPUT = '二进制（原样）';
+/** 记录时一个值最多读 64 KB（call-recorder.ts 的 OBJECT_READER）、请求体最多转 32 KB（cdp-client.ts）：到了上限的只比前面那一段 */
+const CAPPED_HEX = [2 * 65536, 2 * 32768];
 /** 一段十六进制里取出来的值至少这么长才算（64 位：几千次重算里碰巧相同的可能可以不计） */
 const MIN_SLICE = 16;
 const MAX_ARG = 200_000;
@@ -233,20 +248,30 @@ export function matchCalls(value: string, calls: RecordedCall[], opts: { extra?:
   const t0 = Date.now();
   const maxMs = opts.maxMs ?? 2500;
   const res: CallSearch = { matches: [], calls: 0, tried: 0, kinds: [], timedOut: false };
-  const v = value.trim();
+  // 二进制的值（整段请求体是字节）：不去头尾的空白（那也是字节），按每个字符一个字节比
+  const bin = isBinaryString(value);
+  const v = bin ? value : value.trim();
   if (v.length < 8) return res;
   const shape = valueShape(v);
-  const want = shape.bytes;
+  const want = shape.bytes ?? (bin ? latin1Bytes(v) : null);
   const wantHex = want ? hexOf(want) : null;
+  const sameBytes = (h: string): boolean => {
+    if (!wantHex) return false;
+    const x = h.toLowerCase();
+    if (x === wantHex) return true;
+    // 一边到了上限：只比前面那一段（至少 32 KB，碰巧相同不可能）
+    const [short, long] = x.length < wantHex.length ? [x, wantHex] : [wantHex, x];
+    return CAPPED_HEX.includes(short.length) && long.startsWith(short);
+  };
   // ① 返回值
   for (const c of calls) {
     const r = c.ret;
     if (!r) continue;
     if (typeof r.s === 'string') {
       if (r.s === v) res.matches.push({ id: c.id, how: 'returned' });
-      else if (v.length >= MIN_SLICE && r.s.length <= MAX_ARG && r.s.includes(v)) res.matches.push({ id: c.id, how: 'returned-part' });
-    } else if (typeof r.h === 'string' && wantHex && r.h.length >= 16 && r.h.toLowerCase() === wantHex) {
-      res.matches.push({ id: c.id, how: 'returned-bytes', output: outputName(shape.enc) });
+      else if (!bin && v.length >= MIN_SLICE && r.s.length <= MAX_ARG && r.s.includes(v)) res.matches.push({ id: c.id, how: 'returned-part' });
+    } else if (typeof r.h === 'string' && r.h.length >= 16 && sameBytes(r.h)) {
+      res.matches.push({ id: c.id, how: 'returned-bytes', output: bin ? BINARY_OUTPUT : outputName(shape.enc) });
     }
   }
   // ② 重算

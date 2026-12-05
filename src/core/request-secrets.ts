@@ -7,6 +7,7 @@
  * （页面脚本读写不到，是服务器下发的）不算。
  */
 import { WireField } from './semantic-names.js';
+import { isBinaryString } from './binary-payload.js';
 
 export type SecretGroup = 'header' | 'cookie' | 'query' | 'body';
 
@@ -74,9 +75,13 @@ export function secretShape(value: string, depth = 0): string | null {
   return null;
 }
 
-/** 这个字段看起来是页面算出来的时给标签；标准请求头、统计 Cookie 不算 */
+/**
+ * 这个字段看起来是页面算出来的时给标签；标准请求头、统计 Cookie 不算。
+ * 整段请求体（raw-body，面板只在正文拆不出 JSON、表单字段时给）：是二进制的标「二进制」，否则按形状（整段 Base64、十六进制……）。
+ * 2026-12-05 ccprec：请求体整段是二进制密文，原来不列成字段，「加密字段」里什么都没有
+ */
 export function secretTag(f: WireField): string | null {
-  if (f.where === 'raw-body') return null;
+  if (f.where === 'raw-body') return isBinaryString(f.value) ? '二进制' : secretShape(f.value);
   if (f.where === 'header' && isPlainHeader(f.path)) return null;
   if (f.where === 'cookie' && isTrackingCookie(f.path)) return null;
   return secretShape(f.value);
@@ -89,7 +94,7 @@ export function splitSecretFields(fields: WireField[]): { secret: { f: WireField
   for (const f of fields) {
     const tag = secretTag(f);
     if (tag) secret.push({ f, tag });
-    else if (f.where !== 'raw-body') plain.push(f);
+    else plain.push(f);
   }
   const order = (w: WireField['where']) => SECRET_GROUPS.findIndex((g) => g.key === groupOf(w));
   secret.sort((a, b) => order(a.f.where) - order(b.f.where));

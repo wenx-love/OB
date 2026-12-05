@@ -29,13 +29,14 @@ import { recordFieldObservations, observedConstantFields, fieldValueText, type F
 import type { LoadStability } from '../../core/restored-view.js';
 import type { GlobalValue, GlobalValueKind } from '../../core/page-globals.js';
 import { mapRange } from '../../core/pos-map.js';
-import { planFunctionExport, buildExportFile, buildExportCheck, missingExternals, exportFileName, type ExportValues, type ExportCase, type ExportExternal } from '../../core/function-export.js';
+import { planFunctionExport, buildExportFile, buildExportCheck, missingExternals, exportFileName, BYTES_KEY, pageJsonExpression, type ExportValues, type ExportCase, type ExportExternal } from '../../core/function-export.js';
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
 import { fieldShapes, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from '../../core/field-writers.js';
 import { standardVectorMatch, type CryptoFinding } from '../../core/crypto-detect.js';
 import { valueShape, digestsOfSize, requestAtoms, variantsFromFindings, variantMatches, jwtKeyAmong, type Atom, type DigestKind } from '../../core/field-verdict.js';
 import { splitSecretFields, SECRET_GROUPS, groupOf } from '../../core/request-secrets.js';
 import { classifyPayload, readablePlain, sha256Hex, type DecryptCandidate, type OutsideRef } from '../../core/response-decode.js';
+import { isBinaryString, latin1Bytes, bytesString, base64ToBytes, hexDump, knownBinaryFormat, utf8TextOf, binaryFacts, bytesArgCode } from '../../core/binary-payload.js';
 import type { CryptoVectorResult } from '../../core/restored-view.js';
 import { closureProbes, type DecryptSite } from '../../core/decrypt-sites.js';
 import type { ChainResult, ChainRow } from '../../core/call-chain.js';
@@ -2723,7 +2724,19 @@ function wireFieldsOf(r: NetworkRequestInfo): WireField[] {
   const ct = (r.headers ?? []).find((h) => h.name.toLowerCase() === 'content-type')?.value;
   const req = { method: r.method, url: r.url, headers: r.headers ?? [], ...(r.postData !== undefined ? { postData: { text: r.postData, ...(ct ? { mimeType: ct } : {}) } } : {}) };
   const cookies: WireField[] = (r.cookies ?? []).map((c) => ({ where: 'cookie', path: c.name, field: c.name, value: c.value }));
-  return [...extractWireFields(req).filter((f) => f.where !== 'raw-body'), ...cookies];
+  const all = extractWireFields(req);
+  // 2026-12-05 ccprec（honsanCloudAct）：整段请求体是密文（二进制、整段 Base64……），拆不出 JSON、表单字段。
+  // 这时整段正文列成一个字段「(正文)」；拆得出字段的，整段不列（字段各自列）
+  const split = all.some((f) => f.where === 'body' || f.where === 'form');
+  const fields = all.flatMap((f): WireField[] => {
+    if (f.where !== 'raw-body') return [f];
+    if (split) return [];
+    // 整段是 JSON 字符串（"…"）：看引号里面的
+    let v = f.value;
+    if (/^\s*"/.test(v)) { try { const s = JSON.parse(v); if (typeof s === 'string') v = s; } catch { /* 原样 */ } }
+    return [{ ...f, value: v }];
+  });
+  return [...fields, ...cookies];
 }
 function provLine(cls: string, text: string): HTMLDivElement {
   const d = document.createElement('div');
@@ -2794,11 +2807,13 @@ function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
     n.textContent = f.path;
     b.appendChild(n);
     if (tag) { const w = document.createElement('span'); w.className = 'req-field-tag'; w.textContent = tag; b.appendChild(w); }
-    b.title = f.value.length > 300 ? f.value.slice(0, 300) + '…（共 ' + f.value.length + ' 个字符）' : f.value;
+    const bin = f.where === 'raw-body' && isBinaryString(f.value);
+    b.title = bin ? '二进制，' + f.value.length + ' 个字节（点开看十六进制）' : f.value.length > 300 ? f.value.slice(0, 300) + '…（共 ' + f.value.length + ' 个字符）' : f.value;
     b.addEventListener('click', () => {
       box.querySelectorAll('.req-field.active').forEach((x) => x.classList.remove('active'));
       b.classList.add('active');
-      void showFieldProvenance(r, f, out);
+      // 整段请求体：没有字段名可找写入位置，按密文找页面里的加解密函数
+      void (f.where === 'raw-body' ? showBodyProvenance(r, f, out) : showFieldProvenance(r, f, out));
     });
     return b;
   };
@@ -3876,7 +3891,8 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
   for (const x of calls) { const row = byIdEarly.get(x.id); if (row && row.kind !== 'core') x.args = x.args.map((a) => (a.frame === 0 ? a : { name: a.name, frame: a.frame })); }
   const byId = new Map(cryptoCalls.map((c) => [c.seq, c]));
   const findings = [...cryptoBy.values()].map((c) => c.findings).filter((x) => x.length);
-  const v = f.value.trim();
+  // 二进制的值（整段请求体）：头尾的字节也是值的一部分，不去
+  const v = isBinaryString(f.value) ? f.value : f.value.trim();
   const hexish = /^[0-9a-f]+$/i.test(v);
   const search = await localTry<CallSearch>({ job: 'match-calls', value: v, calls, findings, maxMs: 2500, slice: hexish && v.length % 2 === 0 && !digestsOfSize(v.length / 2).length }, 'field', '加密方式核对：对记录到的加密调用出错');
   if (!alive()) return null;
@@ -4264,6 +4280,89 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   verdictPending.replaceWith(...verdict);
 }
 
+/**
+ * 2026-12-05 用户：「目标地址：https://www.ccprec.com/projectSecPage/#/cqzspl 接口地址：https://www.ccprec.com/honsanCloudAct 请求体和响应是加密的 插件没有解出来」。
+ * 整段请求体是密文（二进制、整段 Base64……），没有字段名可以找写入位置。点「(正文)」：
+ *   ① 值（二进制的写成十六进制）；
+ *   ② 记录到的加密调用里返回了这段请求体的：加密位置、传给它的值（明文），和别的加密字段一样；
+ *   ③ 只是编码的：在本地解码；
+ *   ④ 在本地按标准算法解（脚本里加密调用附近的字面量、加密函数闭包里的值当密钥）；
+ *   ⑤ 页面里的解密函数：请求体和返回内容常用同一套加解密（ccprec 的 { encrypt: A, decrypt: k }），用它解得出明文就是这段请求体的明文
+ *      （页面自己的函数算的，算法照旧写不确定）；
+ *   都不行写不确定。加密位置要记录到那次加密调用才确定：给记录加密调用的入口
+ */
+async function showBodyProvenance(r: NetworkRequestInfo, f: WireField, out: HTMLElement): Promise<void> {
+  const seq = ++provSeq;
+  dropLocalJobs('field');
+  const alive = (): boolean => seq === provSeq;
+  const bin = isBinaryString(f.value);
+  const bytes = bin ? latin1Bytes(f.value) : null;
+  const lines: HTMLElement[] = [];
+  lines.push(provHead('info', '值', bytes ? binaryFacts(bytes) : valueShape(f.value).text));
+  lines.push(bodyBlock(bytes ? hexDump(bytes) : f.value, { encoded: true }));
+  if (r.postDataTruncated) lines.push(provLine('warn', '正文超过 32 KB，这里只有前 32 KB：解出来的明文也只有前面一段，或者解不出来'));
+  const progress = (text: string): void => { if (alive()) out.replaceChildren(...lines, provLine('info', text)); };
+  progress('正在核对请求体…');
+  // ② 记录到的加密调用里返回了这段请求体的
+  const recorded = await recordedVerdictLines(r, f, alive, progress);
+  if (!alive() || !recorded) return;
+  lines.push(...recorded.lines);
+  if (recorded.located) {
+    if (!recorded.settled) lines.push(provHead('warn', '加密方式', '不确定'), ...(recorded.note ? [provEvidence(recorded.note)] : []));
+    out.replaceChildren(...lines);
+    return;
+  }
+  // ③ 只是编码
+  if (!bin) {
+    const dec = decodeOnly(f.value.trim());
+    if (dec) {
+      lines.push(provHead('ok', '加密方式', '没有加密，只是编码（' + dec.steps.join(' → ') + '之后就是读得通的文本）'));
+      lines.push(bodyBlock(dec.text, { plain: true }));
+      out.replaceChildren(...lines);
+      return;
+    }
+  }
+  // 发这次请求的调用栈上的脚本在前
+  const near: Script[] = [];
+  for (const fr of r.frames) { const at = frameScriptOffset(fr); if (at && !near.includes(at.sc)) near.push(at.sc); }
+  if (activeScript && !near.includes(activeScript)) near.push(activeScript);
+  const others = scripts.filter((s) => !near.includes(s) && s.source.length <= 3_000_000);
+  // ④ 本地按标准算法解
+  const local = await localDecrypt(f.value, [...near.slice(0, 6), ...others], new Set(), alive, progress, 'encrypt', Date.now() + 5000);
+  if (!alive() || !local) return;
+  if (local.hit && !local.hit.ivUnknown) {
+    const h = local.hit;
+    const place = local.site ? await codePlaceRows(local.site.u, { start: local.site.site.start, end: local.site.site.end, fn: local.site.site.fn ? local.site.site.fn.label : '顶层' }, '加密', 'field', alive) : [];
+    if (!alive() || !place) return;
+    lines.push(...localHitLines(local, '', !place.length), ...place);
+    if (h.text !== null) { lines.push(provHead('info', '解开后的明文', '', h.compressed ? { hint: '解密后还有一层 ' + h.compressed + ' 压缩，已经解压' } : {})); lines.push(bodyBlock(h.text, { plain: true })); }
+    out.replaceChildren(...lines);
+    return;
+  }
+  // ⑤ 页面里的解密函数
+  progress('正在找页面里的解密函数（请求体和返回内容常用同一套加解密）…');
+  const cands = await decryptCandsIn(near, others, 'field', alive, progress);
+  if (!alive() || !cands) return;
+  const got = cands.length && f.value.length <= 512 * 1024 ? await tryDecryptCands(f.value, cands, 'field', alive, progress) : { hit: null, tries: [] as string[] };
+  if (!alive() || !got) return;
+  if (got.hit) {
+    const h = got.hit;
+    lines.push(provHead('ok', '明文', '', { hint: candHitHint(h, '请求体') }));
+    lines.push(bodyBlock(plainTextOf(h.plain, h.json), { plain: true }));
+    lines.push(provHead('warn', '加密方式', '不确定'), provEvidence('上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法'
+      + (local.used.length ? '；在本地按标准的 AES / SM4 / 3DES / DES / RC4 试了 ' + local.tried + ' 种组合，都解不开' : '')));
+  } else {
+    lines.push(provHead('warn', '加密方式', '不确定'));
+    lines.push(provEvidence('没解出来。' + (local.used.length ? '在本地按标准的 AES / SM4 / 3DES / DES / RC4 试了 ' + local.tried + ' 种组合（' + local.siteCount + ' 处加密调用附近的 ' + local.literals + ' 个字面量' + (local.live ? '、加密函数闭包里的 ' + local.live + ' 个值' : '') + '当密钥），都解不开' : '脚本里没找到写成 x.encrypt(…) 的加密调用，没有可以在本地试的密钥')
+      + '；' + (cands.length ? '页面里的解密函数试了 ' + Math.min(cands.length, 16) + ' 个，都没解出明文：' + got.tries.slice(0, 4).join('；') : '页面里没找到解密函数（名字像 decrypt，或里面调用了 x.decrypt(…)）')));
+  }
+  // 加密位置：记录到那次加密调用才确定
+  if (recorded.note) lines.push(provLine('info', recorded.note));
+  if (callRec.active) lines.push(provLine('info', '正在记录加密调用：让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」，记录到的那次加密调用就是加密位置'));
+  else lines.push(actionLink('要确定它的加密位置：点这里开始记录加密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」', '在脚本里认出的加密、解密、摘要、签名函数上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); }));
+  out.replaceChildren(...lines);
+}
+
 // ── 2026-12-03 路线第 8 项（docs/ROADMAP.md）：返回数据解密 ──
 // 先固定原始返回内容的身份（状态、类型、长度、SHA-256），分出看起来加密的部分；再在调用栈上的脚本和当前脚本的还原后代码里找解密函数，
 // 在页面里只读地对加密的部分各试一次（outsideRefFor 取到的必须就是这个函数），解出明文的显示在请求旁边，可以导出解密函数（第 4 项，带上这组输入输出核对）。
@@ -4274,24 +4373,41 @@ function liveScriptId(sc: Script): string | undefined {
   const live = [...discoveredScripts.values()].find((d) => !retiredScriptIds.has(d.scriptId) && d.url === sc.url && d.source === sc.source);
   return live?.scriptId ?? sc.scriptId;
 }
-/** 页面里只读调用被拒绝时：切出这个解密函数（第 4 项），读它用到的页面里的值，在沙箱里解一次 */
-async function decryptInSandbox(sc: Script, o: { start: number; end: number }, rStart: number | undefined, value: string): Promise<{ out?: string; reason?: string }> {
+/** 传给解密函数的一组输入（JSON 文本，buildExportCheck 用）：二进制的写成字节（ArrayBuffer 或 Uint8Array），别的是这个字符串 */
+function decryptArgs(value: string, form: 'ArrayBuffer' | 'Uint8Array' | null): string {
+  return form ? JSON.stringify([{ [BYTES_KEY]: form, v: Array.from(latin1Bytes(value)) }]) : JSON.stringify([value]);
+}
+/**
+ * 页面里只读调用被拒绝时：切出这个解密函数（第 4 项），读它用到的页面里的值，在沙箱里解一次。
+ * 2026-12-05 ccprec：二进制的密文按 ArrayBuffer 传（axios 的 responseType: 'arraybuffer' 交给处理函数的就是它），解出来的不像明文再按 Uint8Array 试一次。
+ * args：解出明文的那组输入（导出解密函数时用它核对）
+ */
+async function decryptInSandbox(sc: Script, o: { start: number; end: number }, rStart: number | undefined, value: string, owner: LocalOwner = 'resp'): Promise<{ out?: string; reason?: string; args?: string }> {
   if (typeof sc.recovered !== 'string') { try { await refreshRestoredView(sc); } catch { /* 下面说明 */ } }
   const pm = restoredPosOf.get(sc);
   if (typeof sc.recovered !== 'string' || !pm) return { reason: '没有还原视图' };
   const rs = rStart ?? mapRange(pm, 'input-to-gen', o.start, o.start + 1, sc.recovered)?.start;
   if (rs === undefined) return { reason: '在还原后代码里找不到这个函数' };
-  const plan = await localTry<ReturnType<typeof planFunctionExport>>({ job: 'export-plan', code: sc.recovered, at: rs + 1 }, 'resp', '返回数据解密：切出解密函数出错');
+  const plan = await localTry<ReturnType<typeof planFunctionExport>>({ job: 'export-plan', code: sc.recovered, at: rs + 1 }, owner, '解密函数：切出它的代码出错');
   if (!plan) return { reason: '没能切出这个函数' };
   if (!plan.ok) return { reason: plan.message };
-  const args = JSON.stringify([value]);
-  const { values } = await exportValuesFor(sc, plan, { args, expected: 'null' });
-  const missing = missingExternals(plan, values).map((x) => x.name);
-  const res: any = await callSandbox('export-run', { code: buildExportCheck(plan, values, [args]) });
-  const r0 = Array.isArray(res) ? res[0] : null;
-  if (!r0) return { reason: '沙箱没有返回结果' };
-  if (!r0.ok) return { reason: '沙箱里报错：' + String(r0.error).slice(0, 120) + (missing.length ? '（缺 ' + missing.join('、') + '）' : '') };
-  return { out: r0.value ?? 'undefined' };
+  const forms = isBinaryString(value) ? (['ArrayBuffer', 'Uint8Array'] as const) : [null];
+  const { values, reasons } = await exportValuesFor(sc, plan, { args: decryptArgs(value, forms[0]), expected: 'null' });
+  // 没读到的页面里的值和原因（沙箱里报错时多半是缺了它们）
+  const missing = missingExternals(plan, values).map((x) => x.name + (reasons.get(x.name) ? '：' + reasons.get(x.name) : ''));
+  let last: { out?: string; reason?: string; args?: string } = { reason: '沙箱没有返回结果' };
+  for (const form of forms) {
+    const args = decryptArgs(value, form);
+    const res: any = await callSandbox('export-run', { code: buildExportCheck(plan, values, [args]) });
+    const r0 = Array.isArray(res) ? res[0] : null;
+    if (!r0) { last = { reason: '沙箱没有返回结果' }; continue; }
+    if (!r0.ok) { last = { reason: '沙箱里报错：' + String(r0.error).slice(0, 120) + (missing.length ? '（没读到页面里的 ' + missing.join('；') + '）' : '') }; continue; }
+    last = { out: r0.value ?? 'undefined', args };
+    let v: unknown;
+    try { v = JSON.parse(last.out!); } catch { v = undefined; }
+    if (readablePlain(typeof v === 'string' ? v : v !== undefined ? JSON.stringify(v) : '', value).readable) return last;
+  }
+  return last;
 }
 
 // ── 返回内容的显示 ──
@@ -4595,7 +4711,10 @@ async function localDecrypt(value: string, list: Script[], skip: Set<string>, al
       }
       if (!fns.length) continue;
       const probes = kept.flatMap((k, i) => closureProbes(k.s, PAGE_SECRETS_FN).map((p) => ({ ...p, target: 'f' + i, fallback: k.fallback, id: 'f' + i + ':' + p.id, tag: ui + '#' + k.si })));
-      const calls = kept.flatMap((k, i) => (kind === 'decrypt' && k.s.fn!.params === 1 && value.length <= 512 * 1024 ? [{ id: 'f' + i + ':direct', target: 'f' + i, expression: '__f(__v)', names: [] as string[], value }] : []));
+      // 二进制的密文按 ArrayBuffer 传（页面里先按长度建好再逐个写进去：V8 的只读检查不让用数组直接构造）
+      const binArg = isBinaryString(value) ? Array.from(latin1Bytes(value)) : null;
+      const calls = kept.flatMap((k, i) => (kind === 'decrypt' && k.s.fn!.params === 1 && value.length <= 512 * 1024
+        ? [{ id: 'f' + i + ':direct', target: 'f' + i, expression: binArg ? '__f(' + bytesArgCode('ArrayBuffer', '__v') + ')' : '__f(__v)', names: [] as string[], value: binArg ?? value }] : []));
       progress('正在读 ' + shortUrl(u.sc.url) + ' 里' + word + '函数闭包里的值（只读）…');
       const r = await manualPanel.closureEval({ url: u.sc.url, source: u.sc.source, scriptId: liveScriptId(u.sc) }, fns, [...probes.map((p) => ({ id: p.id, target: p.target, fallback: p.fallback, expression: p.expression, names: p.names })), ...calls]);
       if (!alive()) return null;
@@ -4708,9 +4827,10 @@ function localHitLines(local: LocalDecrypt, path: string, withSite = true): HTML
  */
 function recordedDecryptCall(value: string, r: NetworkRequestInfo): { c: CallRecordRow; arg: CallValue } | null {
   if (value.length < 16 || !cryptoCalls.length) return null;
-  const bytes = valueShape(value).bytes;
-  const hex = bytes && bytes.length >= 16 && bytes.length <= 100_000 ? Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('') : null;
-  const same = (a: CallValue): boolean => a.s === value || (hex !== null && a.h === hex);
+  // 二进制的返回内容（每个字符一个字节）：记录到的参数是 ArrayBuffer、Uint8Array 时读成了十六进制（最多 64 KB，到了上限的比前面那一段）
+  const bytes = isBinaryString(value) ? latin1Bytes(value) : valueShape(value).bytes;
+  const hex = bytes && bytes.length >= 16 && bytes.length <= 1_000_000 ? Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('') : null;
+  const same = (a: CallValue): boolean => a.s === value || (hex !== null && a.h !== undefined && (a.h === hex || (a.h.length === 2 * 65536 && hex.startsWith(a.h))));
   const hits: { c: CallRecordRow; arg: CallValue }[] = [];
   for (const c of cryptoCalls) {
     const arg = c.args.find((a) => a.frame === 0 && same(a)) ?? c.args.find(same);
@@ -4839,6 +4959,140 @@ formatRespBox?.addEventListener('change', () => respDone.clear());
 /** 每个脚本里解密函数的候选、候选从外面怎么取到（在 Worker 里算，按脚本留着） */
 const candsBy = new Map<string, DecryptCandidate[]>();
 const refsBy = new Map<string, OutsideRef>();
+/** 解密函数的一个候选：在哪个脚本、原文里的范围（rStart：还原后代码里的起点） */
+interface CandAt { sc: Script; c: DecryptCandidate; o: { start: number; end: number }; rStart?: number }
+/** 页面里的函数解出了明文。out：结果的 JSON 文本；args：传给它的那组输入（JSON 文本，导出时核对用） */
+interface CandHit extends CandAt { out: string; plain: string; json?: unknown; where: string; ref: string; source: 'page' | 'sandbox'; args: string }
+/** 解出的明文：是 JSON 时交给 bodyBlock 按设置排版（解密函数直接返回对象时没有原文，按 JSON 写出来；返回的是 JSON 文本时用它的原文） */
+function plainTextOf(plain: string, json: unknown): string {
+  if (json === undefined) return plain;
+  try { JSON.parse(plain); return plain; } catch { return JSON.stringify(json); }
+}
+/** 明文是怎么得到的（「明文」后面的灰色小字） */
+function candHitHint(h: CandHit, path: string): string {
+  return h.source === 'page'
+    ? '页面里用 ' + h.ref + ' 解 ' + path + ' 得到（' + h.where + '）；' + shortUrl(h.sc.url) + ' · ' + h.c.why
+    : '用 ' + h.ref + ' 在沙箱里解 ' + path + ' 得到（页面里只读调用被 V8 拒绝：切出了它和它依赖的代码，它用到的页面里的值已读取）；' + shortUrl(h.sc.url) + ' · ' + h.c.why;
+}
+/**
+ * 调用栈上的脚本（先生成还原视图：混淆的名字、字符串已经解码）和别的脚本里，解密函数的候选。
+ * 2026-12-05 ccprec：调用栈上最先的是库（axios、CryptoJS 所在的 chunk-vendors），它里面名字像 decrypt 的函数多，原来按脚本先后取满 16 个就停，
+ * 页面自己的解密函数排不进来。现在各脚本的候选放在一起排：名字像解密的在前，只收一个参数的在前（解返回内容的函数只收这一段；库里的 decrypt 收好几个），再按脚本先后。
+ * null：用户已经点了别的
+ */
+async function decryptCandsIn(near: Script[], others: Script[], owner: LocalOwner, alive: () => boolean, progress: (text: string) => void): Promise<CandAt[] | null> {
+  const cands: (CandAt & { order: number })[] = [];
+  const list = [...near.slice(0, 6), ...others];
+  ensureRestoredViews(near.slice(0, 6));
+  for (let i = 0; i < list.length && cands.length < 48; i++) {
+    const sc = list[i];
+    if (i < Math.min(near.length, 6) && typeof sc.recovered !== 'string') {
+      try { await ensureRestoredView(sc); } catch (err: any) { rtLog('warn', '找解密函数：生成还原视图失败：' + String(err?.message ?? err)); }
+      if (!alive()) return null;
+    }
+    const pm = restoredPosOf.get(sc);
+    const restored = typeof sc.recovered === 'string' && !!pm;
+    const code = restored ? (sc.recovered as string) : sc.source;
+    // 候选是名字像解密的函数、里面调用了 .decrypt 的函数：代码里连这些字样都没有的不用看
+    if (!/de(crypt|cipher|code)|unseal|unpack|解密/i.test(code)) continue;
+    const ck = codeKey(sc, restored, code);
+    let found = candsBy.get(ck) ?? null;
+    if (!found) {
+      progress('正在 ' + shortUrl(sc.url) + ' 里找解密函数…');
+      found = await localTry<DecryptCandidate[]>({ job: 'decrypt-cands', code }, owner, '找解密函数：分析 ' + shortUrl(sc.url) + ' 出错');
+      if (!alive()) return null;
+      if (!found) continue;
+      if (candsBy.size >= 48) candsBy.delete(candsBy.keys().next().value as string);
+      candsBy.set(ck, found);
+    }
+    for (const c of found) {
+      const o = restored ? mapRange(pm!, 'gen-to-input', c.start, c.end, sc.source) : { start: c.start, end: c.end };
+      if (o) cands.push({ sc, c, o, ...(restored ? { rStart: c.start } : {}), order: i });
+    }
+  }
+  cands.sort((a, b) => a.c.rank - b.c.rank || Number(a.c.params !== 1) - Number(b.c.params !== 1) || a.order - b.order || a.c.start - b.c.start);
+  return cands.slice(0, 16).map(({ order: _, ...x }) => x);
+}
+/** 从外面取不到的函数（模块里的局部函数）：按定义位置找到页面里的函数对象，只读地调用一次。out：结果的 JSON 文本 */
+async function callByLocation(x: CandAt, value: string, owner: LocalOwner, alive: () => boolean): Promise<{ out?: string; reason: string }> {
+  if (!manualPanel) return { reason: '没有连接调试器' };
+  const sc = x.sc;
+  const fa = await localTry<(FnAt | null)[]>({ job: 'fn-ranges', code: sc.source, ranges: [{ start: x.o.start, end: x.o.end }] }, owner, '找解密函数：分析 ' + shortUrl(sc.url) + ' 出错');
+  if (!alive()) return { reason: '已经在看别的' };
+  const fn = fa?.[0];
+  if (!fn) return { reason: '原文里对不上这个函数' };
+  const bin = isBinaryString(value);
+  const r = await manualPanel.closureEval({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, [{ key: 'f', start: fn.start, end: fn.end, arity: fn.arity, names: fn.names, deep: true }],
+    [{ id: 'call', target: 'f', expression: pageJsonExpression(bin ? '__f(' + bytesArgCode('ArrayBuffer', '__v') + ')' : '__f(__v)'), names: [], value: bin ? Array.from(latin1Bytes(value)) : value }]);
+  if (!r || !r.success) return { reason: '页面里按定义位置找函数失败' + (r?.error ? '：' + r.error : '') };
+  if ((r.targets.f?.found ?? 0) === 0) return { reason: '页面里没找到这个函数对象（还没执行到，或页面换过它的源码文字）' };
+  const res = r.results.find((y) => y.id === 'call');
+  if (res?.ok && typeof res.value === 'string') return { out: res.value, reason: '' };
+  if (res?.sideEffect) return { reason: '页面里只读调用被 V8 拒绝（它认为可能有副作用）' };
+  return { reason: /ob-not-data/.test(res?.error ?? '') ? '结果不是纯数据' : '页面里调用它出错：' + (res?.error ?? '没有结果').slice(0, 120) };
+}
+/**
+ * 逐个用候选解 value（cands 已排好，最多 16 个），第一个解出明文的为准。null：用户已经点了别的。
+ *   - 从外面取得到的，在页面里按这个写法只读调用（tryDecrypt）；
+ *   - 取不到的（模块里的局部函数）：按定义位置找到页面里的函数对象再只读调用；
+ *   - V8 的只读检查不让调用的：切出这个函数和它依赖的代码，读它用到的页面里的值，在沙箱里解（最多 4 个候选走这一步）。
+ * 二进制的 value（每个字符一个字节）按 ArrayBuffer 传：axios 的 responseType: 'arraybuffer' 交给处理函数的就是它
+ */
+async function tryDecryptCands(value: string, cands: CandAt[], owner: LocalOwner, alive: () => boolean, progress: (text: string) => void): Promise<{ hit: CandHit | null; tries: string[] } | null> {
+  if (!manualPanel) return { hit: null, tries: ['没有连接调试器'] };
+  const bin = isBinaryString(value);
+  const argCode = bin ? bytesArgCode('ArrayBuffer', JSON.stringify(Array.from(latin1Bytes(value)))) : undefined;
+  const tries: string[] = [];
+  let sandboxLeft = 4;
+  const byScript = new Map<Script, CandAt[]>();
+  for (const x of cands.slice(0, 16)) byScript.set(x.sc, [...(byScript.get(x.sc) ?? []), x]);
+  for (const [sc, list] of byScript) {
+    // 每个候选从函数外面怎么取到（原文里的写法），在 Worker 里一遍算完，按脚本留着
+    const rk = codeKey(sc, false, sc.source);
+    const need = list.filter((x) => !refsBy.has(rk + ':' + x.o.start + ':' + x.o.end));
+    if (need.length) {
+      const refs = await localTry<OutsideRef[]>({ job: 'outside-refs', code: sc.source, items: need.map((x) => ({ start: x.o.start, end: x.o.end })) }, owner, '找解密函数：分析 ' + shortUrl(sc.url) + ' 出错');
+      if (!alive()) return null;
+      if (!refs) { for (const x of list) tries.push(x.c.label + '：没能分析它所在的脚本'); continue; }
+      if (refsBy.size >= 400) refsBy.clear();
+      need.forEach((x, i) => refsBy.set(rk + ':' + x.o.start + ':' + x.o.end, refs[i]));
+    }
+    progress('正在页面里试 ' + shortUrl(sc.url) + ' 里的解密函数（只读）…');
+    const res = await manualPanel.tryDecrypt({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, list.map((x) => ({ label: x.c.label, start: x.o.start, end: x.o.end, ...refsBy.get(rk + ':' + x.o.start + ':' + x.o.end)! })), value, alive, argCode);
+    if (!alive()) return null;
+    for (let i = 0; i < res.length; i++) {
+      const t = res[i];
+      const x = list[i];
+      let source: 'page' | 'sandbox' = 'page';
+      let args = decryptArgs(value, bin ? 'ArrayBuffer' : null);
+      // 2026-12-05 ccprec：解密函数 k 是 webpack 模块里的局部函数，没有暂停时从外面取不到：按定义位置找到它再调用
+      if (t.out === undefined && t.unreachable) {
+        progress('正在按定义位置找页面里的 ' + x.c.label + '，只读地调用它…');
+        const d = await callByLocation(x, value, owner, alive);
+        if (!alive()) return null;
+        if (d.out !== undefined) { t.out = d.out; t.where = '按定义位置找到页面里的这个函数'; }
+        else t.reason = d.reason;
+      }
+      // 页面里的只读调用被 V8 拒绝（atob 这类浏览器自带函数、用数组构造 Uint8Array……它确认不了）：在沙箱里用导出的这个函数解
+      if (t.out === undefined && /副作用/.test(t.reason ?? '') && sandboxLeft > 0) {
+        sandboxLeft--;
+        progress('正在沙箱里解：页面里只读调用 ' + x.c.label + ' 被 V8 拒绝，切出它和它依赖的代码、读它用到的页面里的值…');
+        const sb = await decryptInSandbox(sc, x.o, x.rStart, value, owner);
+        if (!alive()) return null;
+        if (sb.out !== undefined) { t.out = sb.out; t.where = '沙箱'; source = 'sandbox'; if (sb.args) args = sb.args; }
+        else t.reason = (t.reason ?? '') + '；沙箱里也没解成：' + sb.reason;
+      }
+      if (t.out === undefined) { tries.push(x.c.label + '：' + (t.reason ?? '没做成')); continue; }
+      let v: unknown;
+      try { v = JSON.parse(t.out); } catch { v = undefined; }
+      const plain = typeof v === 'string' ? v : v !== undefined ? JSON.stringify(v) : '';
+      const rd = readablePlain(plain, value);
+      if (!rd.readable) { tries.push(x.c.label + '：解出来的不像明文' + (source === 'sandbox' ? '（沙箱）' : '')); continue; }
+      return { hit: { sc, c: x.c, o: x.o, rStart: x.rStart, out: t.out, plain, json: typeof v === 'string' ? rd.json : v, where: t.where ?? '', ref: t.ref ?? x.c.label, source, args }, tries };
+    }
+  }
+  return { hit: null, tries };
+}
 async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<void> {
   const seq = ++respSeq;
   // 上一个请求还在算的不要了（Worker 空出来给这一个）
@@ -4873,20 +5127,41 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
     if (respDone.size >= 20) respDone.delete(respDone.keys().next().value as string);
     respDone.set(doneKey, { r, lines: all, final, world: respWorld(), enc });
   };
-  const sha = await sha256Hex(got.body);
-  if (seq !== respSeq) return;
-  lines.push(provLine('info', [r.status ? '状态 ' + r.status : '', r.mimeType || '', (got.base64Encoded ? '二进制 ' : '') + got.body.length + ' 个字符' + (got.truncated ? '（只取了前 2 MB）' : ''), 'SHA-256 ' + sha.slice(0, 16) + '…'].filter(Boolean).join(' · ')));
-  if (got.via) lines.push(provLine('info', '返回内容：' + got.via));
-  if (got.base64Encoded) { lines.push(provLine('info', '二进制内容（图片、压缩包、protobuf 等），不在这里解')); finish(true); return; }
-  const info = classifyPayload(got.body);
-  if (info.kind !== 'empty') lines.push(bodyBlock(got.body, { encoded: info.kind === 'encoded' }));
-  if (info.encoded.length === 0) {
-    lines.push(provLine('info', info.kind === 'json' ? '是普通 JSON，没有看起来加密的字段' : info.kind === 'empty' ? '返回内容是空的' : '是普通文本'));
-    finish(true);
-    return;
+  // 2026-12-05 ccprec（honsanCloudAct）：返回内容是二进制密文（开头是 "HS_CRYPT_V3"），调试协议给的是 Base64。
+  // 原来二进制一律写成「图片、压缩包、protobuf 等，不在这里解」。现在：认得出的文件格式（图片、字体、压缩包……）不解；
+  // 能按 UTF-8 读通的当文本；其余的当二进制密文（每个字节写成一个字符），和文本的密文一样找页面里解它的函数
+  let body = got.body;
+  let bin: Uint8Array | null = null;
+  let fmt: string | null = null;
+  if (got.base64Encoded) {
+    bin = base64ToBytes(got.body);
+    fmt = bin ? knownBinaryFormat(bin, r.mimeType ?? '') : null;
+    const text = bin && !fmt ? utf8TextOf(bin) : null;
+    if (text !== null) { body = text; bin = null; }
   }
-  // 只写看得出来的事实（怎么编码的、解码后多少字节），不按长度猜算法：算法要解出来了才算数
-  lines.push(provLine('warn', '看起来加密或编码过的部分：' + info.encoded.slice(0, 4).map((e) => e.path + '（' + encodingFacts(e.value) + '）').join('；')));
+  const sha = await sha256Hex(bin ?? body);
+  if (seq !== respSeq) return;
+  lines.push(provLine('info', [r.status ? '状态 ' + r.status : '', r.mimeType || '', (bin ? '二进制 ' + bin.length + ' 个字节' : body.length + ' 个字符') + (got.truncated ? '（只取了前 2 MB）' : ''), 'SHA-256 ' + sha.slice(0, 16) + '…'].filter(Boolean).join(' · ')));
+  if (got.via) lines.push(provLine('info', '返回内容：' + got.via));
+  if (got.base64Encoded && !bin && body === got.body) { lines.push(provLine('warn', '二进制内容，调试器给的 Base64 解不开')); finish(true); return; }
+  if (fmt) { lines.push(provLine('info', '二进制内容：' + fmt + '，不是密文，不在这里解')); finish(true); return; }
+  let info: ReturnType<typeof classifyPayload>;
+  if (bin) {
+    lines.push(bodyBlock(hexDump(bin), { encoded: true }));
+    info = { kind: 'encoded', encoded: [{ path: '(正文)', value: bytesString(bin), guess: '二进制' }] };
+    // 只写看得出来的事实（多少字节、开头的格式标记），不由此猜算法
+    lines.push(provLine('warn', '看起来加密过：' + binaryFacts(bin)));
+  } else {
+    info = classifyPayload(body);
+    if (info.kind !== 'empty') lines.push(bodyBlock(body, { encoded: info.kind === 'encoded' }));
+    if (info.encoded.length === 0) {
+      lines.push(provLine('info', info.kind === 'json' ? '是普通 JSON，没有看起来加密的字段' : info.kind === 'empty' ? '返回内容是空的' : '是普通文本'));
+      finish(true);
+      return;
+    }
+    // 只写看得出来的事实（怎么编码的、解码后多少字节），不按长度猜算法：算法要解出来了才算数
+    lines.push(provLine('warn', '看起来加密或编码过的部分：' + info.encoded.slice(0, 4).map((e) => e.path + '（' + encodingFacts(e.value) + '）').join('；')));
+  }
   out.replaceChildren(...lines, provLine('info', '正在找页面里的解密函数…'));
   // 解密函数的候选：调用栈上的脚本 + 当前选中的脚本，在还原后代码里找（混淆的名字已经解码）
   const near: Script[] = [];
@@ -4967,7 +5242,9 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
   // 只是编码、没有加密的（Base64、十六进制，可以再有一层压缩）：在本地解码就是明文
   // 大的在 Worker 里解（解码、解压几 MB 的内容要几十毫秒）
   let dec: ReturnType<typeof decodeOnly>;
-  if (value.length <= 100_000) dec = decodeOnly(value);
+  // 二进制的不是 Base64、十六进制这类编码
+  if (bin) dec = null;
+  else if (value.length <= 100_000) dec = decodeOnly(value);
   else {
     try { dec = await localJob<ReturnType<typeof decodeOnly>>({ job: 'decode-only', value }, 'resp'); } catch { if (seq !== respSeq) return; dec = decodeOnly(value); }
     if (seq !== respSeq) return;
@@ -4984,6 +5261,8 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
   enc = true;
   ensureRecBar(out);
   const rec = recordedDecryptCall(value, r);
+  /** 记录到的那次解密调用返回的明文（页面自己的解密函数这次算出来的） */
+  let recPlain: { text: string; json?: unknown; label: string } | null = null;
   if (rec) {
     const { c, arg } = rec;
     const st = await callStackRows(c, [], () => seq === respSeq, false, '解密', 'resp');
@@ -5001,41 +5280,25 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
       if (seq !== respSeq) return;
       if (cr?.hit && !cr.hit.ivUnknown) { await showLocal({ hit: cr.hit, site: null, used: [], kind: 'decrypt', siteCount: 0, literals: 0, live: 0, keys: 0, tried: 0, notes: [], direct: null }); return; }
     }
+    // 2026-12-05 ccprec：它返回的就是明文（记录时读到的返回值），算法是页面自己写的也不要紧
+    const rs = c.ret?.s;
+    const rd = typeof rs === 'string' ? readablePlain(rs, value) : null;
+    if (rs !== undefined && rd?.readable) recPlain = { text: rs, json: rd.json, label: c.label };
   }
   const local = await localDecrypt(value, [...near.slice(0, 6), ...others], localSeen, () => seq === respSeq, progress);
   if (seq !== respSeq || !local) return;
   if (local.hit && !local.hit.ivUnknown) { await showLocal(local); return; }
-  progress('正在找页面里的解密函数…');
-  const cands: { sc: Script; c: DecryptCandidate; o: { start: number; end: number }; rStart?: number }[] = [];
-  ensureRestoredViews(near.slice(0, 6));
-  for (const sc of [...near.slice(0, 6), ...others]) {
-    const isNear = near.includes(sc);
-    if (isNear && typeof sc.recovered !== 'string') {
-      try { await ensureRestoredView(sc); } catch (err: any) { rtLog('warn', '返回数据解密：生成还原视图失败：' + String(err?.message ?? err)); }
-      if (seq !== respSeq) return;
-    }
-    const pm = restoredPosOf.get(sc);
-    const restored = typeof sc.recovered === 'string' && !!pm;
-    const code = restored ? (sc.recovered as string) : sc.source;
-    // 候选是名字像解密的函数、里面调用了 .decrypt 的函数：代码里连这些字样都没有的不用看
-    if (!/de(crypt|cipher|code)|unseal|unpack|解密/i.test(code)) continue;
-    const ck = codeKey(sc, restored, code);
-    let found = candsBy.get(ck) ?? null;
-    if (!found) {
-      progress('正在 ' + shortUrl(sc.url) + ' 里找解密函数…');
-      found = await localTry<DecryptCandidate[]>({ job: 'decrypt-cands', code }, 'resp', '返回数据解密：分析 ' + shortUrl(sc.url) + ' 出错');
-      if (seq !== respSeq) return;
-      if (!found) continue;
-      if (candsBy.size >= 48) candsBy.delete(candsBy.keys().next().value as string);
-      candsBy.set(ck, found);
-    }
-    for (const c of found) {
-      const o = restored ? mapRange(pm!, 'gen-to-input', c.start, c.end, sc.source) : { start: c.start, end: c.end };
-      if (o) cands.push({ sc, c, o, ...(restored ? { rStart: c.start } : {}) });
-    }
-    if (cands.length >= 16) break;
+  if (recPlain) {
+    lines.push(provHead('ok', '明文', '', { hint: '记录到的这次解密调用（' + recPlain.label + '）返回的' }));
+    lines.push(bodyBlock(plainTextOf(recPlain.text, recPlain.json), { plain: true }));
+    lines.push(provHead('warn', '加密方式', '不确定'), provEvidence('上面的明文是页面自己的解密函数这次返回的，由此看不出它用的是什么算法；' + localNote([local])));
+    lines.push(...(recPlace ?? []), ...pairLines(recPlain.text, recPlain.json, '').lines);
+    finish(false);
+    return;
   }
-  if (seq !== respSeq) return;
+  progress('正在找页面里的解密函数…');
+  const cands = await decryptCandsIn(near, others, 'resp', () => seq === respSeq, progress);
+  if (seq !== respSeq || !cands) return;
   // 调用栈上的脚本这时有了还原视图（混淆掉的名字、字符串已经解码）：在还原后的代码里再找一次解密调用，再在本地试一次
   const more = await localDecrypt(value, near.slice(0, 6), localSeen, () => seq === respSeq, progress);
   if (seq !== respSeq || !more) return;
@@ -5056,7 +5319,7 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
     return;
   }
   const tries: string[] = [];
-  let hit: { sc: Script; c: DecryptCandidate; o: { start: number; end: number }; rStart?: number; out: string; plain: string; json?: unknown; where: string; ref: string; source: 'page' | 'sandbox' } | null = null;
+  let hit: CandHit | null = null;
   // 解密调用所在的函数：按定义位置找到页面里的函数对象后直接只读调用过了（闭包里的函数从全局取不到，这样才够得着）
   if (direct && direct.at.site.fn) {
     const { u, site } = direct.at;
@@ -5066,45 +5329,14 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
     const rd = readablePlain(plain, value);
     const o = u.restored ? mapRange(restoredPosOf.get(u.sc)!, 'gen-to-input', fn.start, fn.end, u.sc.source) : { start: fn.start, end: fn.end };
     if (rd.readable && o) {
-      hit = { sc: u.sc, c: { label: fn.label, at: fn.start, start: fn.start, end: fn.end, why: '里面调用了 ' + site.callee }, o, ...(u.restored ? { rStart: fn.start } : {}), out: JSON.stringify(v), plain, json: typeof v === 'string' ? rd.json : v, where: '按定义位置找到页面里的这个函数', ref: fn.label, source: 'page' };
+      hit = { sc: u.sc, c: { label: fn.label, at: fn.start, start: fn.start, end: fn.end, why: '里面调用了 ' + site.callee, rank: 1, params: fn.params }, o, ...(u.restored ? { rStart: fn.start } : {}), out: JSON.stringify(v), plain, json: typeof v === 'string' ? rd.json : v, where: '按定义位置找到页面里的这个函数', ref: fn.label, source: 'page', args: decryptArgs(value, bin ? 'ArrayBuffer' : null) };
     } else tries.push(fn.label + '：解出来的不像明文');
   }
-  const byScript = new Map<Script, typeof cands>();
-  for (const x of cands.slice(0, 16)) byScript.set(x.sc, [...(byScript.get(x.sc) ?? []), x]);
-  for (const [sc, list] of byScript) {
-    if (hit) break;
-    // 每个候选从函数外面怎么取到（原文里的写法），在 Worker 里一遍算完，按脚本留着
-    const rk = codeKey(sc, false, sc.source);
-    const need = list.filter((x) => !refsBy.has(rk + ':' + x.o.start + ':' + x.o.end));
-    if (need.length) {
-      const refs = await localTry<OutsideRef[]>({ job: 'outside-refs', code: sc.source, items: need.map((x) => ({ start: x.o.start, end: x.o.end })) }, 'resp', '返回数据解密：分析 ' + shortUrl(sc.url) + ' 出错');
-      if (seq !== respSeq) return;
-      if (!refs) { for (const x of list) tries.push(x.c.label + '：没能分析它所在的脚本'); continue; }
-      if (refsBy.size >= 400) refsBy.clear();
-      need.forEach((x, i) => refsBy.set(rk + ':' + x.o.start + ':' + x.o.end, refs[i]));
-    }
-    const res = await manualPanel.tryDecrypt({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, list.map((x) => ({ label: x.c.label, start: x.o.start, end: x.o.end, ...refsBy.get(rk + ':' + x.o.start + ':' + x.o.end)! })), value, () => seq === respSeq);
-    if (seq !== respSeq) return;
-    for (let i = 0; i < res.length && !hit; i++) {
-      const t = res[i];
-      const x = list[i];
-      let source: 'page' | 'sandbox' = 'page';
-      // 页面里的只读调用被 V8 拒绝（atob、btoa 这类浏览器自带函数它确认不了）：在沙箱里用导出的这个函数解
-      if (t.out === undefined && /副作用/.test(t.reason ?? '')) {
-        const sb = await decryptInSandbox(sc, x.o, x.rStart, value);
-        if (seq !== respSeq) return;
-        if (sb.out !== undefined) { t.out = sb.out; t.where = '沙箱（页面里只读调用被 V8 拒绝，例如用了 atob；读了它用到的页面里的值）'; source = 'sandbox'; }
-        else t.reason = (t.reason ?? '') + '；沙箱里也没解成：' + sb.reason;
-      }
-      if (t.out === undefined) { tries.push(x.c.label + '：' + (t.reason ?? '没做成')); continue; }
-      let v: unknown;
-      try { v = JSON.parse(t.out); } catch { v = undefined; }
-      const plain = typeof v === 'string' ? v : v !== undefined ? JSON.stringify(v) : '';
-      const rd = readablePlain(plain, value);
-      if (!rd.readable) { tries.push(x.c.label + '：解出来的不像明文' + (source === 'sandbox' ? '（沙箱）' : '')); continue; }
-      hit = { sc, c: x.c, o: x.o, rStart: x.rStart, out: t.out, plain, json: typeof v === 'string' ? rd.json : v, where: t.where ?? '', ref: t.ref ?? x.c.label, source };
-    }
-    if (hit) break;
+  if (!hit) {
+    const got = await tryDecryptCands(value, cands, 'resp', () => seq === respSeq, progress);
+    if (seq !== respSeq || !got) return;
+    hit = got.hit;
+    tries.push(...got.tries);
   }
   if (!hit) {
     if (partial) { await showLocal(partial); return; }
@@ -5112,14 +5344,8 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
     return;
   }
   const h = hit as NonNullable<typeof hit>;
-  lines.push(provHead('ok', '明文', '', { hint: h.source === 'page'
-    ? '页面里用 ' + h.ref + ' 解 ' + info.encoded[0].path + ' 得到，' + h.where + '；' + shortUrl(h.sc.url) + ' · ' + h.c.why
-    : '在沙箱里用导出的 ' + h.ref + ' 解 ' + info.encoded[0].path + ' 得到：页面里只读调用被 V8 拒绝，例如用了 atob；它用到的页面里的值已读取。' + shortUrl(h.sc.url) + ' · ' + h.c.why }));
-  // 解出的明文：是 JSON 时交给 bodyBlock 按设置排版
-  // （解密函数直接返回对象时没有原文，按 JSON 写出来；返回的是 JSON 文本时用它的原文，取消格式化时看到的就是解出来的样子）
-  let plainText = h.plain;
-  if (h.json !== undefined) { try { JSON.parse(h.plain); } catch { plainText = JSON.stringify(h.json); } }
-  lines.push(bodyBlock(plainText, { plain: true }));
+  lines.push(provHead('ok', '明文', '', { hint: candHitHint(h, info.encoded[0].path === '(正文)' ? '返回内容' : info.encoded[0].path) }));
+  lines.push(bodyBlock(plainTextOf(h.plain, h.json), { plain: true }));
   // 加密方式：明文是页面自己的函数算出来的，这说明不了它用的是什么算法。本地确定了算法和密钥（只差 IV）的照实写，否则写不确定
   if (partial) lines.push(...localHitLines(partial, info.encoded[0].path));
   else lines.push(provHead('warn', '加密方式', '不确定'), provEvidence('上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法；' + localNote(locals)));
@@ -5145,7 +5371,7 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
       const pm = restoredPosOf.get(h.sc);
       const rs = h.rStart ?? (pm && typeof h.sc.recovered === 'string' ? mapRange(pm, 'input-to-gen', h.o.start, h.o.start + 1, h.sc.recovered)?.start : undefined);
       if (rs === undefined || typeof h.sc.recovered !== 'string') { setStatus('在还原后代码里找不到这个函数'); return; }
-      void exportFunctionAt(h.sc, rs + 1, { args: JSON.stringify([value]), expected: h.out, source: h.source === 'page' ? 'page' : paired ? 'pause' : 'sandbox', ...(paired ? { note: paired } : {}) });
+      void exportFunctionAt(h.sc, rs + 1, { args: h.args, expected: h.out, source: h.source === 'page' ? 'page' : paired ? 'pause' : 'sandbox', ...(paired ? { note: paired } : {}) });
     })();
   });
   lines.push(btn);

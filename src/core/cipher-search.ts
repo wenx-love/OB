@@ -19,6 +19,7 @@ import {
   type Bytes, type BlockCipher, type CipherName, type CipherMode, type Padding,
   utf8Bytes, utf8Text, hexBytes, hexOf, base64Bytes, blockCipher, decryptMode, unpad, rc4, evpBytesToKey, aesGcmDecrypt, concatBytes, md5, sha256, gunzip, zlibInflate, KEY_SIZES,
 } from './algo-kit.js';
+import { isBinaryString, latin1Bytes } from './binary-payload.js';
 
 /** 一份可能是密钥、IV 或口令的东西 */
 export interface SecretSource {
@@ -151,7 +152,8 @@ export interface CipherHit {
   mode: CipherMode | 'GCM' | null;
   padding: Padding | null;
   /** 密文是怎么编码的 */
-  input: 'Base64' | '十六进制';
+  /** 二进制：密文本身就是字节（二进制的返回内容、请求体，面板写成每个字符一个字节，core/binary-payload.ts） */
+  input: 'Base64' | '十六进制' | '二进制';
   /** 密文解码后的字节数 */
   inputBytes: number;
   key: KeyMaterial;
@@ -241,11 +243,16 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
   const passes: SecretSource[] = [];
   { const seen = new Set<string>(); for (const s of [...sources].sort((a, b) => Number(!!b.near) - Number(!!a.near))) if (typeof s.text === 'string' && s.text.length >= 1 && s.text.length <= 256 && !seen.has(s.text)) { seen.add(s.text); passes.push(s); } }
   const inputs: { bytes: Bytes; input: CipherHit['input'] }[] = [];
-  const v = value.trim();
-  const hx = hexBytes(v);
-  if (hx && hx.length >= 8) inputs.push({ bytes: hx, input: '十六进制' });
-  const b64 = base64Bytes(v);
-  if (b64 && b64.length >= 8 && !(hx && /^[0-9a-f]+$|^[0-9A-F]+$/.test(v))) inputs.push({ bytes: b64, input: 'Base64' });
+  if (isBinaryString(value)) {
+    // 2026-12-05：二进制的密文（ccprec 的返回内容、请求体）原样就是字节，不去头尾、不再解码
+    if (value.length >= 8) inputs.push({ bytes: latin1Bytes(value), input: '二进制' });
+  } else {
+    const v = value.trim();
+    const hx = hexBytes(v);
+    if (hx && hx.length >= 8) inputs.push({ bytes: hx, input: '十六进制' });
+    const b64 = base64Bytes(v);
+    if (b64 && b64.length >= 8 && !(hx && /^[0-9a-f]+$|^[0-9A-F]+$/.test(v))) inputs.push({ bytes: b64, input: 'Base64' });
+  }
   const stats: CipherSearchStats = { inputs: inputs.map((i) => i.input), keys: mats.length, passphrases: passes.length, tried: 0, ms: 0, timedOut: false };
   const done = (hit: CipherHit | null): { hit: CipherHit | null; stats: CipherSearchStats } => { stats.ms = Date.now() - t0; return { hit, stats }; };
   const cache = new Map<string, BlockCipher>();
@@ -489,7 +496,7 @@ export function cipherName(h: CipherHit): string {
 export function describeHit(h: CipherHit): string[] {
   const bs = h.algo === 'AES' || h.algo === 'SM4' ? 16 : 8;
   const out: string[] = [];
-  out.push('密文：' + h.input + '，解码后 ' + h.inputBytes + ' 字节' + (h.derived ? '；开头是 "Salted__" 加 8 字节的盐（CryptoJS 把密钥写成字符串时的格式，与 openssl enc 相同）' : ''));
+  out.push('密文：' + h.input + (h.input === '二进制' ? '，' : '，解码后 ') + h.inputBytes + ' 字节' + (h.derived ? '；开头是 "Salted__" 加 8 字节的盐（CryptoJS 把密钥写成字符串时的格式，与 openssl enc 相同）' : ''));
   if (h.derived) {
     out.push('口令：' + JSON.stringify(h.key.source.text ?? '') + '——' + h.key.source.from);
     out.push('密钥和 IV 是从口令和盐派生的（EVP_BytesToKey，MD5，1 轮）：密钥 ' + hexOf(h.derived.key) + (h.mode === 'CBC' ? '，IV ' + hexOf(h.derived.iv) : '') + '，盐 ' + hexOf(h.derived.salt));

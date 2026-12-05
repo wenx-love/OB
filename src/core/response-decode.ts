@@ -9,7 +9,7 @@ import * as t from '@babel/types';
 import type { NodePath } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
-import { guessByShape } from './crypto-detect.js';
+import { guessByShape, publishedNames } from './crypto-detect.js';
 
 export interface EncodedField {
   /** JSON 里的路径（a.b、list[0]）；整个返回内容是 (正文) */
@@ -90,6 +90,10 @@ export interface DecryptCandidate {
   end: number;
   /** 为什么认为它是解密函数 */
   why: string;
+  /** 先试哪个：0 名字（自己的或对外的）里有 decrypt / decipher / 解密；1 里面调用了 .decrypt(…)；2 名字像 decode、unpack 这类 */
+  rank: number;
+  /** 参数个数（解返回内容的函数多半只收这一个参数；库里的 decrypt(cipher, data, key, cfg) 收好几个） */
+  params: number;
 }
 
 const DECRYPT_NAME = /(de(crypt|cipher|code)|unseal|unpack|解密)/i;
@@ -120,15 +124,21 @@ function fnName(f: NodePath<t.Function>): { name: string; at: number } | null {
  */
 export function decryptCandidates(ast: File): DecryptCandidate[] {
   const out = new Map<number, DecryptCandidate>();
-  const add = (f: NodePath<t.Function>, why: string): void => {
+  const add = (f: NodePath<t.Function>, why: string, rank: number): void => {
     const nm = fnName(f);
     if (!nm || f.node.params.length === 0 || f.node.start == null || f.node.end == null || NOT_DECRYPT.test(nm.name)) return;
-    if (!out.has(f.node.start)) out.set(f.node.start, { label: nm.name, at: nm.at, start: f.node.start, end: f.node.end, why });
+    const had = out.get(f.node.start);
+    if (!had || had.rank > rank) out.set(f.node.start, { label: nm.name, at: nm.at, start: f.node.start, end: f.node.end, why, rank, params: f.node.params.length });
   };
+  const strong = (name: string): number => (/de(crypt|cipher)|解密/i.test(name) ? 0 : 2);
+  // 2026-12-05 ccprec：解密函数压缩后叫 k，只在 { decrypt: k } 里有名字（crypto-detect.ts 的 publishedNames）
+  const pub = publishedNames(ast);
   traverse(ast, {
     Function(p: NodePath<t.Function>) {
       const nm = fnName(p);
-      if (nm && DECRYPT_NAME.test(nm.name)) add(p, '名字像解密函数');
+      if (nm && DECRYPT_NAME.test(nm.name)) { add(p, '名字像解密函数', strong(nm.name)); return; }
+      const al = p.node.start != null ? (pub.get(p.node.start) ?? []).find((x) => DECRYPT_NAME.test(x) && !NOT_DECRYPT.test(x)) : undefined;
+      if (al) add(p, '对外叫 ' + al + '（名字像解密函数）', strong(al));
     },
     CallExpression(p: NodePath<t.CallExpression>) {
       const c = p.node.callee;
@@ -136,16 +146,16 @@ export function decryptCandidates(ast: File): DecryptCandidate[] {
       const lib = t.isMemberExpression(c.object) && !c.object.computed && t.isIdentifier(c.object.property) && CIPHERS.test(c.object.property.name) ? c.object.property.name : null;
       // 往外找第一个有名字的函数
       for (let f = p.getFunctionParent(); f; f = f.parentPath?.getFunctionParent() ?? null) {
-        if (fnName(f)) { add(f, lib ? '里面调用了 ' + lib + '.decrypt' : '里面调用了 .decrypt(…)'); break; }
+        if (fnName(f)) { add(f, lib ? '里面调用了 ' + lib + '.decrypt' : '里面调用了 .decrypt(…)', 1); break; }
       }
     },
   } as any);
-  return [...out.values()].sort((a, b) => a.start - b.start);
+  return [...out.values()].sort((a, b) => a.rank - b.rank || a.start - b.start);
 }
 
 /** 十六进制的 SHA-256（返回内容的身份，Skill：先固定原始内容） */
-export async function sha256Hex(text: string): Promise<string> {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+export async function sha256Hex(text: string | Uint8Array): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', (typeof text === 'string' ? new TextEncoder().encode(text) : text) as BufferSource);
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 

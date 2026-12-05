@@ -134,6 +134,55 @@ export function fnName(f: NodePath<t.Function>): string {
   return '';
 }
 
+/**
+ * 2026-12-05 ccprec（honsanCloudAct 的请求体、返回内容）：加密、解密函数压缩后叫 A、k，只在放进对象时有名字——
+ * var U = { encrypt: A, decrypt: k }，页面写 H.encrypt(…)、H.decrypt(…) 调用它们。函数放进对象、赋给属性、导出时用的名字
+ * 也是作者给它的名字：按名字认加密、解密函数时一样算（只用来决定在哪里记录、先试哪个函数，结论仍靠运行时的值）。
+ * 这个名字的绑定必须就是那个函数（函数声明、只赋值一次的变量的初始值是函数）。键：函数节点的 start；值：这些名字（最多 4 个）
+ */
+export function publishedNames(ast: File): Map<number, string[]> {
+  const out = new Map<number, string[]>();
+  const fnOf = (p: NodePath, name: string): t.Function | null => {
+    const b = p.scope.getBinding(name);
+    if (!b || b.constantViolations.length > 0) return null;
+    if (b.path.isFunctionDeclaration()) return b.path.node;
+    if (b.path.isVariableDeclarator()) {
+      const init = b.path.node.init;
+      if (init && (t.isFunctionExpression(init) || t.isArrowFunctionExpression(init))) return init;
+    }
+    return null;
+  };
+  const add = (f: t.Function | null, name: string): void => {
+    if (!f || f.start == null || !name) return;
+    const l = out.get(f.start) ?? [];
+    if (!l.includes(name) && l.length < 4) l.push(name);
+    out.set(f.start, l);
+  };
+  const keyOf = (k: t.Node, computed: boolean): string | null => (!computed && t.isIdentifier(k) ? k.name : t.isStringLiteral(k) ? k.value : null);
+  traverse(ast, {
+    // { encrypt: A }：简写的 { decrypt } 函数自己就叫这个名字，不用再记
+    ObjectProperty(p: NodePath<t.ObjectProperty>) {
+      const n = p.node;
+      const key = keyOf(n.key, n.computed);
+      if (key && t.isIdentifier(n.value) && n.value.name !== key) add(fnOf(p, n.value.name), key);
+    },
+    // x.decrypt = k、exports["decrypt"] = k
+    AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
+      const n = p.node;
+      if (n.operator !== '=' || !t.isMemberExpression(n.left) || !t.isIdentifier(n.right)) return;
+      const key = keyOf(n.left.property, n.left.computed);
+      if (key && key !== n.right.name) add(fnOf(p, n.right.name), key);
+    },
+    // export { k as decrypt }
+    ExportSpecifier(p: NodePath<t.ExportSpecifier>) {
+      const n = p.node;
+      const name = t.isIdentifier(n.exported) ? n.exported.name : n.exported.value;
+      if (name !== n.local.name) add(fnOf(p, n.local.name), name);
+    },
+  } as any);
+  return out;
+}
+
 interface Lit { value: number; start: number; node: t.Node; fnKey: number; fn: CryptoFinding['fn'] }
 
 /** 整数字面量（含 -123 这种写法），换成 32 位无符号 */

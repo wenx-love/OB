@@ -544,7 +544,7 @@ function networkRequestOf(p) {
     st = st.parent;
   }
   const headers = p.request.headers && typeof p.request.headers === "object" ? Object.entries(p.request.headers).map(([name, value]) => ({ name, value: String(value) })) : [];
-  const body = typeof p.request.postData === "string" ? p.request.postData : null;
+  const body = postBodyOf(p.request);
   return {
     requestId: String(p.requestId),
     method: String(p.request.method || ""),
@@ -555,6 +555,24 @@ function networkRequestOf(p) {
     headers,
     ...body !== null ? { postData: body.slice(0, POST_DATA_MAX), ...body.length > POST_DATA_MAX ? { postDataTruncated: true } : {} } : p.request.hasPostData ? { postDataTruncated: true } : {}
   };
+}
+function postBodyOf(req) {
+  const entries = Array.isArray(req.postDataEntries) ? req.postDataEntries : null;
+  if (entries && entries.length > 0 && entries.every((e) => typeof e?.bytes === "string") && entries.reduce((n, e) => n + e.bytes.length, 0) <= 4e6) {
+    try {
+      let bin = "";
+      for (const e of entries) bin += atob(e.bytes);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      try {
+        return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      } catch {
+        return bin;
+      }
+    } catch {
+    }
+  }
+  return typeof req.postData === "string" ? req.postData : null;
 }
 function emit(tabId, msg) {
   for (const listener of eventListeners) {

@@ -155,7 +155,8 @@ function isStrictAt(p: NodePath, ast: t.File): boolean {
 /** 一段要切进文件的代码 */
 type Piece =
   | { kind: 'decl'; binding: Binding; path: NodePath<t.FunctionDeclaration | t.ClassDeclaration> }
-  | { kind: 'var'; binding: Binding; path: NodePath<t.VariableDeclarator> }
+  /** value：初始值里真正给出值的那一段（逗号表达式取最后一项） */
+  | { kind: 'var'; binding: Binding; path: NodePath<t.VariableDeclarator>; value: NodePath }
   | { kind: 'object'; binding: Binding; path: NodePath<t.VariableDeclarator>; keys: Set<string>; whole: boolean }
   | { kind: 'target'; path: FnPath };
 
@@ -240,8 +241,13 @@ export function planFunctionExport(code: string, at: number): ExportPlan | Expor
         addObjectKey(o, staticMember(ref));
         return;
       }
-      pieces.set(bp.node, { kind: 'var', binding: b, path: decl });
-      queue.push(decl.get('init') as NodePath);
+      // 2026-12-05 ccprec：压缩后的 var _ = (w.clientType, n("219c"), n("13d5"), [99, 124, …])——逗号前面的是压缩时并进来的语句
+      // （只为副作用执行，这里是 webpack 加载别的模块、读一个 getter），值是最后一项。导出只切声明、不切顶层语句，这几句同样不切：
+      // 原来连它们一起切进来，沙箱里没有 n（webpack 的加载函数），解密函数一行都跑不起来
+      const init = decl.get('init') as NodePath;
+      const value = init.isSequenceExpression() ? (init.get('expressions') as NodePath[]).slice(-1)[0] : init;
+      pieces.set(bp.node, { kind: 'var', binding: b, path: decl, value });
+      queue.push(value);
       return;
     }
     // 外层函数的参数、会被改写的变量、catch 的错误……：用页面断点时的值
@@ -337,7 +343,8 @@ export function planFunctionExport(code: string, at: number): ExportPlan | Expor
     if (pc.kind === 'decl') out.push({ name: (pc.path.node.id as t.Identifier).name, code: gen(pc.path.node), start: pc.path.node.start ?? 0 });
     else if (pc.kind === 'var') {
       const kind = (pc.path.parentPath.node as t.VariableDeclaration).kind;
-      out.push({ name: (pc.path.node.id as t.Identifier).name, code: gen(t.variableDeclaration(kind, [pc.path.node])), start: pc.path.node.start ?? 0 });
+      const node = pc.value.node === pc.path.node.init ? pc.path.node : t.variableDeclarator(pc.path.node.id, pc.value.node as t.Expression);
+      out.push({ name: (pc.path.node.id as t.Identifier).name, code: gen(t.variableDeclaration(kind, [node])), start: pc.path.node.start ?? 0 });
     } else if (pc.kind === 'object') {
       const init = pc.path.node.init as t.ObjectExpression;
       const props = pc.whole ? init.properties : init.properties.filter((p) => !t.isSpreadElement(p) && pc.keys.has(propKey(p as t.ObjectProperty) ?? '\u0000'));
@@ -363,8 +370,44 @@ export function planFunctionExport(code: string, at: number): ExportPlan | Expor
   };
 }
 
-/** 页面里读到的值（JSON 文本），键是导出文件里的名字 */
+/** 页面里读到的值（JSON 文本；带字节的写成 new Uint8Array([…])，见 valueCode），键是导出文件里的名字 */
 export type ExportValues = Record<string, string>;
+
+/** pageJsonExpression 把类型化数组、ArrayBuffer 写成 { "\u0000ob-bytes": 类型名, v: [各个元素] } */
+export const BYTES_KEY = '\u0000ob-bytes';
+const TYPED_NAMES = ['ArrayBuffer', 'Uint8Array', 'Uint8ClampedArray', 'Int8Array', 'Uint16Array', 'Int16Array', 'Uint32Array', 'Int32Array', 'Float32Array', 'Float64Array'];
+
+/**
+ * 页面里读到的值写成导出文件里的 JS：字节写回 new Uint8Array([…])（ArrayBuffer 写成 new Uint8Array([…]).buffer），别的原样是 JSON。
+ * 2026-12-05 ccprec：解密函数用到模块里的三个 Uint8Array（页面加载时算好的密钥材料），原来读不成 JSON，导出的代码缺这三个值跑不起来
+ */
+export function valueCode(json: string): string {
+  if (json.indexOf('\\u0000ob-bytes') < 0) return json;
+  const toCode = (v: unknown): string => {
+    if (Array.isArray(v)) return '[' + v.map(toCode).join(',') + ']';
+    if (v && typeof v === 'object') {
+      const o = v as Record<string, unknown>;
+      const tn = o[BYTES_KEY];
+      if (typeof tn === 'string' && TYPED_NAMES.includes(tn) && Array.isArray(o.v)) {
+        const arr = '[' + (o.v as unknown[]).map((x) => (typeof x === 'number' ? String(x) : 'NaN')).join(',') + ']';
+        return tn === 'ArrayBuffer' ? 'new Uint8Array(' + arr + ').buffer' : 'new ' + tn + '(' + arr + ')';
+      }
+      return '{' + Object.entries(o).map(([k, x]) => JSON.stringify(k) + ':' + toCode(x)).join(',') + '}';
+    }
+    return JSON.stringify(v) ?? 'undefined';
+  };
+  try { return toCode(JSON.parse(json)); } catch { return json; }
+}
+
+/** 沙箱、页面里算出的结果是字节（pageJsonExpression / buildExportCheck 写成的 BYTES_KEY 对象）时取出这些字节；不是时 null */
+export function bytesOfResult(json: string): Uint8Array | null {
+  if (json.indexOf('\\u0000ob-bytes') < 0) return null;
+  try {
+    const o = JSON.parse(json);
+    if (!o || typeof o !== 'object' || !/^(ArrayBuffer|Uint8Array|Uint8ClampedArray|Int8Array)$/.test(String(o[BYTES_KEY])) || !Array.isArray(o.v)) return null;
+    return Uint8Array.from(o.v as number[], (x) => x & 0xff);
+  } catch { return null; }
+}
 
 /** 没有读到值的外部名字：文件里列为「缺的页面环境」 */
 export function missingExternals(plan: ExportPlan, values: ExportValues): ExportExternal[] {
@@ -399,25 +442,27 @@ export function buildExportFile(plan: ExportPlan, values: ExportValues, cases: E
   L.push('');
   const vals = plan.externals.filter((x) => x.name in values);
   if (vals.length) {
-    for (const x of vals) L.push('var ' + x.name + ' = ' + values[x.name] + '; // 断点时页面里的值' + (x.kind === 'global' ? '（页面全局）' : ''));
+    for (const x of vals) L.push('var ' + x.name + ' = ' + valueCode(values[x.name]) + '; // 断点时页面里的值' + (x.kind === 'global' ? '（页面全局）' : ''));
     L.push('');
   }
   for (const p of plan.pieces) { L.push(p.code); L.push(''); }
   L.push('// 断点时读到的输入，以及页面里用同样的输入算出的结果');
   L.push('var ' + CASES_VAR + ' = [');
-  for (const c of cases) L.push('  { args: ' + c.args + (c.expected !== undefined ? ', expected: ' + c.expected : '') + ' },');
+  for (const c of cases) L.push('  { args: ' + valueCode(c.args) + (c.expected !== undefined ? ', expected: ' + valueCode(c.expected) : '') + ' },');
   L.push('];');
   L.push('');
   const call = plan.target.callee + '.apply(' + (plan.target.thisArg ?? 'undefined') + ', c.args)';
   L.push("if (typeof module !== 'undefined') module.exports = { " + JSON.stringify(plan.target.methodKey ?? plan.target.callee) + ': ' + plan.target.callee + ' };');
   L.push("if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {");
   L.push('  var failed = 0;');
+  // 比较、打印时字节写成数组（JSON.stringify 把 ArrayBuffer 写成 {}，两个不同的 ArrayBuffer 也会「相同」）
+  L.push("  var show = function (v) { return JSON.stringify(v, function (k, x) { var tg = Object.prototype.toString.call(x); if (tg === '[object ArrayBuffer]') x = new Uint8Array(x); else if (tg === '[object Array]' || !/Array\\]$/.test(tg)) return x; return { bytes: Array.prototype.slice.call(x) }; }); };");
   L.push('  ' + CASES_VAR + '.forEach(function (c, i) {');
   L.push('    var got = ' + call + ';');
-  L.push("    if (!('expected' in c)) { console.log('#' + (i + 1) + ' ' + JSON.stringify(got)); return; }");
-  L.push('    var same = JSON.stringify(got) === JSON.stringify(c.expected);');
+  L.push("    if (!('expected' in c)) { console.log('#' + (i + 1) + ' ' + show(got)); return; }");
+  L.push('    var same = show(got) === show(c.expected);');
   L.push('    if (!same) failed++;');
-  L.push("    console.log((same ? 'PASS' : 'FAIL') + ' #' + (i + 1) + ' ' + JSON.stringify(got));");
+  L.push("    console.log((same ? 'PASS' : 'FAIL') + ' #' + (i + 1) + ' ' + show(got));");
   L.push('  });');
   L.push('  if (failed) process.exitCode = 1;');
   L.push('}');
@@ -436,11 +481,14 @@ export function buildExportCheck(plan: ExportPlan, values: ExportValues, args: s
   const shadow = [...new Set([...missing, 'window', 'self', 'globalThis', 'document', 'navigator', 'location', 'top', 'parent', 'frames', 'localStorage', 'sessionStorage', 'XMLHttpRequest', 'fetch'])]
     .filter((n) => !(n in values) && !plan.pieces.some((p) => p.name === n));
   body.push('var ' + shadow.join(', ') + ';');
-  for (const x of plan.externals) if (x.name in values) body.push('var ' + x.name + ' = ' + values[x.name] + ';');
+  for (const x of plan.externals) if (x.name in values) body.push('var ' + x.name + ' = ' + valueCode(values[x.name]) + ';');
   for (const p of plan.pieces) body.push(p.code);
-  body.push('var __ob_out = [], __ob_cases = [' + args.join(',') + '];');
+  // args 每一项是一组输入的代码（JSON，或带字节的 [new Uint8Array([…]).buffer]）
+  body.push('var __ob_out = [], __ob_cases = [' + args.map(valueCode).join(',') + '];');
+  // 结果是字节（ArrayBuffer、类型化数组）：写成与 pageJsonExpression 相同的 BYTES_KEY 对象（JSON.stringify 会把它写成 {} 或一串下标）
+  body.push('function __ob_bytes(k, v) { var tg = Object.prototype.toString.call(v); if (tg === "[object ArrayBuffer]") v = new Uint8Array(v); else if (!' + JSON.stringify(Object.fromEntries(TYPED_NAMES.map((n) => ['[object ' + n + ']', 1]))) + '[tg]) return v; var o = {}; o[' + JSON.stringify(BYTES_KEY) + '] = tg.slice(8, -1); o.v = Array.prototype.slice.call(v); return o; }');
   body.push('for (var __ob_i = 0; __ob_i < __ob_cases.length; __ob_i++) {');
-  body.push('  try { var __ob_v = ' + plan.target.callee + '.apply(' + (plan.target.thisArg ?? 'undefined') + ', __ob_cases[__ob_i]); var __ob_j = JSON.stringify(__ob_v); __ob_out.push({ ok: true, value: __ob_j === undefined ? null : __ob_j }); }');
+  body.push('  try { var __ob_v = ' + plan.target.callee + '.apply(' + (plan.target.thisArg ?? 'undefined') + ', __ob_cases[__ob_i]); var __ob_j = JSON.stringify(__ob_v, __ob_bytes); __ob_out.push({ ok: true, value: __ob_j === undefined ? null : __ob_j }); }');
   body.push('  catch (__ob_e) { __ob_out.push({ ok: false, error: String(__ob_e && __ob_e.message || __ob_e) }); }');
   body.push('}');
   body.push('return JSON.stringify(__ob_out);');
@@ -519,6 +567,10 @@ export function offsetDirectlyIn(ast: t.File, start: number, end: number, offset
  * （JSON.stringify 自己会悄悄丢掉函数，CryptoJS 这种库对象会被写成缺了方法的数据，导出后跑不起来）
  */
 export function pageJsonExpression(expr: string): string {
+  // 2026-12-05：ArrayBuffer、类型化数组是数据，写成 BYTES_KEY 对象（valueCode 再写回 new Uint8Array([…])）。
+  // 实测 V8 的只读检查：Object.prototype.toString.call(类型化数组) 不让过（它读的 Symbol.toStringTag 是个 getter），
+  // ArrayBuffer.isView、constructor.name、instanceof ArrayBuffer、Array.prototype.slice.call、new Uint8Array(buffer) 都让过
   return 'JSON.stringify(' + expr + ', function (k, v) { if (typeof v === "function" || typeof v === "symbol" || typeof v === "bigint") throw new Error("ob-not-data"); ' +
+    'if (v && typeof v === "object") { var tn = ArrayBuffer.isView(v) ? v.constructor && v.constructor.name : v instanceof ArrayBuffer ? "ArrayBuffer" : null; if (tn && ' + JSON.stringify(Object.fromEntries(TYPED_NAMES.map((n) => [n, 1]))) + '[tn] === 1) { var o = {}; o[' + JSON.stringify(BYTES_KEY) + '] = tn; o.v = Array.prototype.slice.call(tn === "ArrayBuffer" ? new Uint8Array(v) : v); return o; } } ' +
     'if (v && typeof v === "object" && !Array.isArray(v)) { var p = Object.getPrototypeOf(v); if (p !== Object.prototype && p !== null) throw new Error("ob-not-data"); } return v; })';
 }

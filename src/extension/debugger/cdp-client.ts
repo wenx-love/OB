@@ -638,11 +638,31 @@ function networkRequestOf(p: any): NetworkRequestInfo | null {
   }
   // 2026-12-02 路线第 2 项：请求头（页面脚本设的，Cookie 不在这里）与正文，给「请求」页拆字段、查是哪里写的
   const headers = p.request.headers && typeof p.request.headers === 'object' ? Object.entries(p.request.headers as Record<string, unknown>).map(([name, value]) => ({ name, value: String(value) })) : [];
-  const body = typeof p.request.postData === 'string' ? p.request.postData : null;
+  const body = postBodyOf(p.request);
   return {
     requestId: String(p.requestId), method: String(p.request.method || ''), url: String(p.request.url || ''), type: String(p.type), time: typeof p.wallTime === 'number' ? Math.round(p.wallTime * 1000) : Date.now(), frames, headers,
     ...(body !== null ? { postData: body.slice(0, POST_DATA_MAX), ...(body.length > POST_DATA_MAX ? { postDataTruncated: true } : {}) } : p.request.hasPostData ? { postDataTruncated: true } : {}),
   };
+}
+
+/**
+ * 请求正文。2026-12-05 ccprec：正文是二进制密文（application/x-honsan-crypto-v3）。postData 是 Chrome 转好的字符串：
+ * UTF-8 读得通的按 UTF-8，读不通的按 Latin-1（每个字节一个字符）——实测与 postDataEntries 的字节一一相同。
+ * 有 postDataEntries（字节的 Base64）时按字节自己转：读不通 UTF-8 的写成每个字节一个字符，保证面板拿到的二进制一个字节不差
+ */
+function postBodyOf(req: any): string | null {
+  const entries = Array.isArray(req.postDataEntries) ? req.postDataEntries : null;
+  // 太大的（上传文件之类）不转：面板只看前 32 KB，用 postData
+  if (entries && entries.length > 0 && entries.every((e: any) => typeof e?.bytes === 'string') && entries.reduce((n: number, e: any) => n + e.bytes.length, 0) <= 4_000_000) {
+    try {
+      let bin = '';
+      for (const e of entries) bin += atob(e.bytes);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return bin; }
+    } catch { /* 不是 Base64：用 postData */ }
+  }
+  return typeof req.postData === 'string' ? req.postData : null;
 }
 
 function emit(tabId: number, msg: DebuggerPanelMessage): void {
