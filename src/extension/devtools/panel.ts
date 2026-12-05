@@ -3696,7 +3696,7 @@ function renderResponseSection(r: NetworkRequestInfo): HTMLElement {
  * final：结果不会再变（普通内容、只是编码、本地确定了算法和密钥）；别的（没解出来、明文是页面的函数算的）在 world 变了之后重新来：
  * 多了脚本、多了还原视图、停过断点、换了当前脚本，都可能让原来解不出的解得出
  */
-const respDone = new Map<string, { lines: HTMLElement[]; final: boolean; world: string }>();
+const respDone = new Map<string, { r: NetworkRequestInfo; lines: HTMLElement[]; final: boolean; world: string }>();
 function respWorld(): string {
   return scripts.length + ':' + scripts.reduce((n, sc) => n + (typeof sc.recovered === 'string' ? 1 : 0), 0) + ':' + pauseSnaps.length + ':' + (activeScript ? activeScript.url : '');
 }
@@ -3710,6 +3710,8 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
   // 上一个请求还在算的不要了（Worker 空出来给这一个）
   dropLocalJobs('resp');
   const doneKey = r.requestId + '\n' + r.url;
+  // 请求列表清空过：留着的结果对应的请求已经不在了，放掉
+  for (const [k, d] of respDone) if (!requests.includes(d.r)) respDone.delete(k);
   const done = respDone.get(doneKey);
   if (done && (done.final || done.world === respWorld())) { out.replaceChildren(...done.lines); return; }
   if (!manualPanel) { out.replaceChildren(provLine('warn', '没有连接调试器')); return; }
@@ -3733,7 +3735,7 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
     out.replaceChildren(...all);
     respDone.delete(doneKey);
     if (respDone.size >= 20) respDone.delete(respDone.keys().next().value as string);
-    respDone.set(doneKey, { lines: all, final, world: respWorld() });
+    respDone.set(doneKey, { r, lines: all, final, world: respWorld() });
   };
   const sha = await sha256Hex(got.body);
   if (seq !== respSeq) return;
