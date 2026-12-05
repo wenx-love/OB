@@ -3296,7 +3296,6 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
     }
     out.push(provHead('warn', '加密方式（签名的密钥）', '不确定'));
     out.push(provEvidence(/^HS/.test(shape.jwt.alg) ? '写入位置和摘要调用附近的 ' + salts.length + ' 个字面量当密钥都算不出这个签名：密钥不在脚本里（通常在服务器上，JWT 是服务器签发的）' : '头部写的是 ' + (shape.jwt.alg || '（没写）') + '，签名用的是私钥，页面里不会有'));
-    out.push(provEvidence('不是写死的常量（' + scripts.length + ' 个脚本' + (origin.otherScripts ? '、' + origin.otherScripts + ' 段内联或运行时生成的脚本' : '') + (origin.pageDocs ? '、页面的 HTML ' : '') + '里都没有这个值）' + (origin.looked ? '；更早的 ' + origin.looked + ' 个返回内容里也没有这个值' : '')));
     return out;
   }
   const dg = await localTry<DigestResult>({ job: 'digest', value: v, atoms: [...atoms, ...salts], findings: allFindings, maxMs: 1500 }, 'field', '加密方式核对：重算摘要出错');
@@ -3348,9 +3347,10 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   else {
     out.push(actionLink('要确定它的加密位置和算法：点这里开始记录加密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段', '在脚本里认出的摘要、HMAC、加密、签名函数上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); }));
   }
-  out.push(provEvidence('查过的（没有一样能确定它是怎么算出来的）：'));
+  // 2026-12-05 用户（截图圈出「查过的（没有一样能确定…）：」和「不是写死的常量（…里都没有这个值）…」）：「这些也不要」。
+  // 没搜到、没找到的不写；值的形状上面「值」那一行已经写了，这里只在长度会让人误以为是某种摘要时才提醒
   const sized = shape.bytes ? digestsOfSize(shape.bytes.length) : [];
-  out.push(provEvidence('值是 ' + shape.text + (sized.length ? '：' + sized.join('、') + ' 的输出是这么长，但别的 ' + shape.bytes!.length * 8 + ' 位的值（截短的摘要、随机数、密文）也是，只凭长度定不了' : '')));
+  if (sized.length) out.push(provEvidence('值是 ' + shape.text + '：' + sized.join('、') + ' 的输出是这么长，但别的 ' + shape.bytes!.length * 8 + ' 位的值（截短的摘要、随机数、密文）也是，只凭长度定不了'));
   if (dg && dg.kinds.length) {
     out.push(provEvidence('重算摘要：用这次请求里的 ' + atoms.length + ' 个值' + (salts.length ? '、写入位置和摘要调用附近的 ' + salts.length + ' 个字面量' : '') + '，按 ' + dg.kinds.join('、')
       + '（连同 HMAC、套两层）的常见拼法在本地算了 ' + dg.tried + ' 次，没有一次算出这个值' + (dg.timedOut ? '（组合太多，没试完）' : '') + '——输入里有请求之外的东西（密钥、设备信息、别的接口给的值、随机数），或者算法不是标准的'));
@@ -3359,7 +3359,6 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
     out.push(provEvidence(cipher.used.length ? '当密文解：' + cipher.used.length + ' 个脚本里的 ' + cipher.siteCount + ' 处加密调用附近的 ' + cipher.literals + ' 个字面量' + (cipher.live ? '、加密函数闭包里读到的 ' + cipher.live + ' 个值' : '')
       + '当密钥，按标准的 AES / SM4 / 3DES / DES / RC4 试了 ' + cipher.tried + ' 种组合，都解不开' + (shape.bytes && shape.bytes.length <= 32 ? '（密文只有 ' + shape.bytes.length + ' 个字节：这么多组合里碰巧解出几个可见字符的不算，要填充和明文加起来的证据足够才算）' : '') : '当密文解：脚本里没找到写成 x.encrypt(…) 的加密调用，没有可以试的密钥'));
   }
-  out.push(provEvidence('不是写死的常量（' + scripts.length + ' 个脚本' + (origin.otherScripts ? '、' + origin.otherScripts + ' 段内联或运行时生成的脚本' : '') + (origin.pageDocs ? '、页面的 HTML ' : '') + '里都没有这个值）' + (origin.looked ? '；更早的 ' + origin.looked + ' 个返回内容里也没有这个值' : '')));
   // 脚本里的摘要函数用固定输入核对过的结果；常量改过的，换掉常量后在本地算，看与页面的结果是不是相同
   const checked = [...new Set([...modified.map((x) => x.sc), ...prepared.map((x) => x.sc), ...libs])].slice(0, 8);
   for (const sc of checked) {
@@ -4552,7 +4551,8 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     : '这次请求调用栈上有 ' + byScript.size + ' 个脚本，在' + (onStack === PROV_SCRIPT_MAX ? '离发请求最近的 ' + PROV_SCRIPT_MAX + ' 个' : '其中 ' + onStack + ' 个'))
     + (extra ? '、另外 ' + extra + ' 个不在调用栈上的脚本' : '') + (skipped ? '（还有 ' + skipped + ' 个像是写了这个字段的脚本没看）' : '') + '里';
   if (byScript.size === 0) lines.push(provHead('warn', '写入位置', '找不到'), provEvidence('这次请求调用栈上的脚本都不在左侧列表里'));
-  else if (found.length === 0 && recorded?.nameComputed) lines.push(provHead('info', '写入位置', '见上面「加密位置」的调用栈'), provEvidence('脚本里搜不到「' + f.field + '」这个名字：它是运行时算出来的（见上面）。算出名字和值的那个函数接着就把它写进了请求头'));
+  // 2026-12-05 用户：「这句话搜不到就不用写」——名字是运行时算出来的，上面已经写了；这里只指回上面的调用栈，不再解释搜不到
+  else if (found.length === 0 && recorded?.nameComputed) lines.push(provHead('info', '写入位置', '见上面「加密位置」的调用栈'));
   else if (found.length === 0) lines.push(provHead('warn', '写入位置', '没找到'), provEvidence(searched + '没找到写「' + f.field + '」的代码：字段名可能是运行时拼出来的、还没解码（在发请求的位置下断点，解码后再看），也可能是浏览器或别的脚本加的'));
   else {
     lines.push(provHead('info', '写入位置', '', { hint: '点一行在还原后代码里定位', tip: searched + '找' }));
