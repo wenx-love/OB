@@ -43,7 +43,7 @@ import type { ChainResult, ChainRow } from '../../core/call-chain.js';
 import type { BigCall, RsaVerdict } from '../../core/rsa-check.js';
 import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PAGE_SECRETS_FN, type SecretSource, type CipherHit } from '../../core/cipher-search.js';
 import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn } from '../../core/crypto-calls.js';
-import { bytesForms } from '../../core/crypto-calls.js';
+import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
 import { runLocalJob, type LocalJob, type SitesResult, type CipherResult, type CryptoResult, type DigestResult, type FnAt, type RelatedResult } from '../../core/local-analysis.js';
 import { nodeDecryptCode } from '../../core/cipher-export.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
@@ -3832,6 +3832,8 @@ async function explainCallValue(what: string, a: CallValue, as: string | undefin
   const parts = (await localTry<TextPart[]>({ job: 'explain-text', text: s, atoms: atoms.filter((x) => x.kind !== 'salt').map((x) => ({ label: x.label, text: x.text })) }, 'field', '加密方式核对：拆 ' + what + ' 出错')) ?? [{ text: s }];
   if (!alive()) return null;
   const labelled = parts.some((p) => p.label);
+  // 「参数 t」后面接中文时空一格：参数 t 不在这次请求里
+  const whatSp = /[!-~]$/.test(what) ? what + ' ' : what;
   out.push(provLine('info', what + who + s.length + ' 个字符' + (as === 'latin1' ? '，每个字符当一个字节' : '') + '）'
     + (labelled ? ' = ' + parts.map((p) => p.label ?? quoteShort(p.text)).join(' + ') : '：')));
   out.push(bodyBlock(s, { plain: true }));
@@ -3840,7 +3842,7 @@ async function explainCallValue(what: string, a: CallValue, as: string | undefin
   for (const p of parts.filter((x) => !x.label).slice(0, 4)) {
     const spot = p.text.length >= 8 ? await verbatimSpot(p.text) : null;
     if (!alive()) return null;
-    const whole = parts.length === 1 ? what : '其中 ' + quoteShort(p.text) + ' ';
+    const whole = parts.length === 1 ? whatSp : '其中 ' + quoteShort(p.text) + ' ';
     const by = spot ? null : producedBy(p.text, c);
     const near = spot || by ? null : literalNear(c, p.text);
     if (spot) out.push(spot.jump ? provLink('info', '其中 ' + quoteShort(p.text) + ' ' + spot.text, '在代码里定位这个值', spot.jump) : provLine('info', '其中 ' + quoteShort(p.text) + ' ' + spot.text));
@@ -3857,7 +3859,7 @@ async function explainCallValue(what: string, a: CallValue, as: string | undefin
   if (unknown) {
     const pointed = !!outermostHolder(c, a);
     out.push(provLine('info', labelled || parts.length > 1 ? '其余对不上的部分不在这次请求里，也不是脚本或页面 HTML 里写死的值：是调用时算出来的'
-      : what + '不在这次请求里，也不是脚本或页面 HTML 里写死的值：是调用时算出来的' + (pointed ? '（怎么算的，看下面调用栈里标着「' + what + '在…」的那一行）' : '（是从更上面的调用一路传下来的，看下面的调用栈）')));
+      : whatSp + '不在这次请求里，也不是脚本或页面 HTML 里写死的值：是调用时算出来的' + (pointed ? '（怎么算的，看下面调用栈里标着「' + whatSp + '在…」的那一行）' : '（是从更上面的调用一路传下来的，看下面的调用栈）')));
   }
   return out;
 }
@@ -4036,7 +4038,10 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     placeAt = out.length;
     out.push(provHead('ok', '加密位置', c.label));
     out.push(provEvidence('依据：' + when(c) + (c.frames.length > 1 ? '页面从这一处调用了 ' : '页面调用了 ') + c.label + '，'
-      + (returned.how === 'returned' ? '它的返回值就是这个值' : returned.how === 'returned-bytes' ? '它返回的字节写成' + (/^[A-Za-z]/.test(returned.output ?? '') ? ' ' : '') + returned.output + '就是这个值' : '这个值是它的返回值里的一段')));
+      + (returned.how === 'returned' ? '它的返回值就是这个值'
+        // 整段请求体是二进制：它返回的字节原样发了出去
+        : returned.how === 'returned-bytes' && returned.output === BINARY_OUTPUT ? '它返回的字节原样就是这段请求体'
+        : returned.how === 'returned-bytes' ? '它返回的字节写成' + (/^[A-Za-z]/.test(returned.output ?? '') ? ' ' : '') + returned.output + '就是这个值' : '这个值是它的返回值里的一段')));
     // 加密函数：记录到的参数当密钥，在本地按标准算法解开了，算法也就确定了
     const sources: SecretSource[] = c.args.filter((a) => (a.s ?? a.h ?? '').length <= 4096).map((a) => (a.s !== undefined ? { from: '记录到的变量 ' + a.name, text: a.s, near: true } : { from: '记录到的变量 ' + a.name, bytes: (a.h!.match(/../g) ?? []).map((x) => parseInt(x, 16)), near: true }));
     const shape = valueShape(v);
@@ -4435,9 +4440,11 @@ async function showBodyProvenance(r: NetworkRequestInfo, f: WireField, out: HTML
     lines.push(provEvidence('没解出来。' + (local.used.length ? '在本地按标准的 AES / SM4 / 3DES / DES / RC4 试了 ' + local.tried + ' 种组合（' + local.siteCount + ' 处加密调用附近的 ' + local.literals + ' 个字面量' + (local.live ? '、加密函数闭包里的 ' + local.live + ' 个值' : '') + '当密钥），都解不开' : '脚本里没找到写成 x.encrypt(…) 的加密调用，没有可以在本地试的密钥')
       + '；' + (cands.length ? '页面里的解密函数试了 ' + Math.min(cands.length, 16) + ' 个，都没解出明文：' + got.tries.slice(0, 4).join('；') : '页面里没找到解密函数（名字像 decrypt，或里面调用了 x.decrypt(…)）')));
   }
-  // 加密位置：记录到那次加密调用才确定
+  // 加密位置：记录到那次加密调用才确定。和别的字段一样：这次请求是记录期间发的还对不上，再发也一样，不叫用户再发
+  const during = callRec.startedAt > 0 && r.time >= callRec.startedAt && (callRec.active || !callRec.stoppedAt || r.time <= callRec.stoppedAt);
   if (recorded.note) lines.push(provLine('info', recorded.note));
-  if (callRec.active) lines.push(provLine('info', '正在记录加密调用：让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」，记录到的那次加密调用就是加密位置'));
+  else if (during) lines.push(provLine('info', '这次请求是记录期间发的，记录着的 ' + (callRec.points + callRec.seeds) + ' 个函数一次都没有被调用：加密它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样'));
+  if (callRec.active) { if (!recorded.note && !during) lines.push(provLine('info', '正在记录加密调用：这次请求是开始记录之前发的。让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」，记录到的那次加密调用就是加密位置')); }
   else lines.push(actionLink('要确定它的加密位置：点这里开始记录加密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」', '在脚本里认出的加密、解密、摘要、签名函数上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); }));
   out.replaceChildren(...lines);
 }
@@ -5049,9 +5056,11 @@ function plainTextOf(plain: string, json: unknown): string {
 }
 /** 明文是怎么得到的（「明文」后面的灰色小字） */
 function candHitHint(h: CandHit, path: string): string {
+  // 字段名（data）前后空一格，「请求体」「返回内容」不空
+  const p = /^[\x21-\x7e]/.test(path) ? ' ' + path + ' ' : path;
   return h.source === 'page'
-    ? '页面里用 ' + h.ref + ' 解 ' + path + ' 得到（' + h.where + '）；' + shortUrl(h.sc.url) + ' · ' + h.c.why
-    : '用 ' + h.ref + ' 在沙箱里解 ' + path + ' 得到（页面里只读调用被 V8 拒绝：切出了它和它依赖的代码，它用到的页面里的值已读取）；' + shortUrl(h.sc.url) + ' · ' + h.c.why;
+    ? '页面里用 ' + h.ref + ' 解' + p + '得到（' + h.where + '）；' + shortUrl(h.sc.url) + ' · ' + h.c.why
+    : '用 ' + h.ref + ' 在沙箱里解' + p + '得到（页面里只读调用被 V8 拒绝：切出了它和它依赖的代码，它用到的页面里的值已读取）；' + shortUrl(h.sc.url) + ' · ' + h.c.why;
 }
 /**
  * 调用栈上的脚本（先生成还原视图：混淆的名字、字符串已经解码）和别的脚本里，解密函数的候选。

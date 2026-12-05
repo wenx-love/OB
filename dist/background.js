@@ -1967,6 +1967,7 @@ class VmTracer {
 const MAX_TEXT = 2e5;
 const MAX_TEXT_UP = 2e4;
 const READ_FRAMES = 5;
+const RETURNS_MAX = 12;
 const OPEN_MAX_MS = 5e3;
 const NESTED_HITS = 3;
 const HOT_WINDOW_MS = 2e3;
@@ -1977,7 +1978,17 @@ const RESOLVE_MAX = 32;
 const DULL_HITS = 8;
 const POINTS_MAX = 400;
 const GROUP = "ob-recover-call-record";
-const OBJECT_READER = 'function(){var M=65536;function hx(g,n){var s="";for(var i=0;i<n&&i<M;i++){var b=g(i)&255;s+=(b<16?"0":"")+b.toString(16)}return s}function by(v){if(!v||typeof v!=="object")return null;if(v.ciphertext&&v.ciphertext.words)v=v.ciphertext;var w=v.words,n=v.sigBytes;if(w&&typeof n==="number"&&typeof w.length==="number"&&n>=0&&n<=w.length*4)return hx(function(j){return w[j>>>2]>>>(24-(j%4)*8)},n);if(typeof v.byteLength==="number"){var u=v.buffer?new Uint8Array(v.buffer,v.byteOffset||0,v.byteLength):new Uint8Array(v);return hx(function(j){return u[j]},u.length)}if(typeof v.length==="number"&&v.length>0&&v.length<=M&&typeof v[0]==="number"){for(var i=0;i<v.length;i++){var b=v[i];if(!(b>=0&&b<=255&&(b|0)===b))return null}return hx(function(j){return v[j]},v.length)}return null}var h=by(this);if(h!==null)return"h"+h;var o={},c=0,ks=Object.keys(this);for(var i=0;i<ks.length&&c<8;i++){var k=ks[i],d=Object.getOwnPropertyDescriptor(this,k);if(!d||!("value" in d))continue;var x=d.value;if(typeof x==="string"){if(x.length<=4096){o[k]="s"+x;c++}}else{var hh=by(x);if(hh!==null){o[k]="h"+hh;c++}}}return c?"O"+JSON.stringify(o):"o"}';
+const OBJECT_READER = 'function(){var M=65536;function hx(g,n){var s="";for(var i=0;i<n&&i<M;i++){var b=g(i)&255;s+=(b<16?"0":"")+b.toString(16)}return s}function by(v){if(!v||typeof v!=="object")return null;if(v.ciphertext&&v.ciphertext.words)v=v.ciphertext;var w=v.words,n=v.sigBytes;if(w&&typeof n==="number"&&typeof w.length==="number"&&n>=0&&n<=w.length*4)return hx(function(j){return w[j>>>2]>>>(24-(j%4)*8)},n);if(typeof v.byteLength==="number"){var u=v.buffer?new Uint8Array(v.buffer,v.byteOffset||0,v.byteLength):new Uint8Array(v);return hx(function(j){return u[j]},u.length)}if(typeof v.length==="number"&&v.length>0&&v.length<=M&&typeof v[0]==="number"){for(var i=0;i<v.length;i++){var b=v[i];if(!(b>=0&&b<=255&&(b|0)===b))return null}return hx(function(j){return v[j]},v.length)}return null}function bn(v){if(!v||typeof v!=="object"||typeof BigInt!=="function")return null;var a=null,n=0,w=0;if(typeof v.t==="number"&&typeof v.s==="number"&&typeof v.DB==="number"){if(v.s!==0)return null;a=Array.isArray(v.data)?v.data:v;n=v.t;w=v.DB}else if(Array.isArray(v.words)&&typeof v.negative==="number"&&typeof v.length==="number"){if(v.negative!==0||v.red)return null;a=v.words;n=v.length;w=26}else if(Array.isArray(v.digits)&&typeof v.isNeg==="boolean"){if(v.isNeg)return null;a=v.digits;n=a.length;w=16}else if(Array.isArray(v.limbs)&&typeof v.radix==="number"){a=v.limbs;n=a.length;w=v.radix}else return null;if(!(n>=0&&n<=2048&&w>=8&&w<=32))return null;var r=BigInt(0),W=BigInt(w);for(var i=n-1;i>=0;i--){var d=a[i];if(typeof d!=="number"||d<0||d!==Math.floor(d))return null;r=(r<<W)+BigInt(d)}var s=r.toString(16);return s.length%2?"0"+s:s}var g=bn(this);if(g!==null)return"n"+g;var h=by(this);if(h!==null)return"h"+h;var o={},c=0,ks=Object.keys(this);for(var i=0;i<ks.length&&c<8;i++){var k=ks[i],d=Object.getOwnPropertyDescriptor(this,k);if(!d||!("value" in d))continue;var x=d.value;if(typeof x==="string"){if(x.length<=4096){o[k]="s"+x;c++}}else{var gg=bn(x);if(gg!==null){o[k]="n"+gg;c++}else{var hh=by(x);if(hh!==null){o[k]="h"+hh;c++}}}}return c?"O"+JSON.stringify(o):"o"}';
+function intHex(v) {
+  try {
+    const text = v.type === "bigint" ? String(v.unserializableValue ?? v.description ?? "").replace(/n$/, "") : Number.isSafeInteger(v.value) ? String(v.value) : "";
+    if (!/^\d+$/.test(text)) return null;
+    const h = BigInt(text).toString(16);
+    return h.length % 2 ? "0" + h : h;
+  } catch {
+    return null;
+  }
+}
 class CallRecorder {
   constructor(send, hooks2) {
     this.send = send;
@@ -2057,7 +2068,7 @@ class CallRecorder {
       if (!locs.length) return { ok: false, error: "这个函数里没有可以停的位置" };
       const entry = locs[0];
       const rets = locs.filter((l) => l.type === "return");
-      const ret = p.kind === "core" ? null : rets[rets.length - 1] ?? null;
+      const retList = p.kind === "core" ? [] : rets.length > RETURNS_MAX ? [...rets.slice(0, RETURNS_MAX - 1), rets[rets.length - 1]] : rets;
       const same = (a, b) => a.lineNumber === b.lineNumber && (a.columnNumber ?? 0) === (b.columnNumber ?? 0);
       const set = async (loc, role) => {
         const pos = { lineNumber: loc.lineNumber, columnNumber: loc.columnNumber ?? 0 };
@@ -2068,8 +2079,9 @@ class CallRecorder {
         this.bps.set(id, { point: index, role, byUrl });
         return true;
       };
-      const entryOk = ret && same(entry, ret) ? false : await set(entry, "entry").catch(() => false);
-      const retOk = ret ? await set(ret, "return").catch(() => false) : false;
+      const entryOk = retList.some((r) => same(entry, r)) ? false : await set(entry, "entry").catch(() => false);
+      let retOk = false;
+      for (const r of retList) if (await set(r, "return").catch(() => false)) retOk = true;
       if (!entryOk && !retOk) return { ok: false, error: "设不上断点（这个位置可能已经有断点）" };
       return { ok: true, entry: entryOk, ret: retOk };
     } catch (e) {
@@ -2211,24 +2223,33 @@ class CallRecorder {
     const t0 = Date.now();
     const depth = p.kind === "traced" ? READ_FRAMES_TRACED : READ_FRAMES;
     const [got, self] = await Promise.all([
-      Promise.all(frames.slice(0, depth).map((f, i) => this.readLocals(f, i, p.kind !== "core").catch(() => null))),
-      p.kind === "core" ? null : this.readThis(frames[0]).catch(() => null)
+      Promise.all(frames.slice(0, p.what === "modpow" ? 1 : depth).map((f, i) => this.readLocals(f, i, p.kind !== "core", p.what === "modpow").catch(() => null))),
+      p.kind === "core" ? null : this.readThis(frames[0], p.what === "modpow").catch(() => null)
     ]);
     row.read = 0;
     for (const g of got) {
       if (!g) break;
       row.args.push(...g);
-      if (row.read === 0 && self) row.args.push(self);
+      if (row.read === 0 && self) row.args.push(...self);
       row.read++;
     }
     row.paused = Date.now() - t0;
     return row;
   }
-  async readThis(frame) {
+  /** this 是一段字节、一个大整数的：算一个值；nums（模幂函数）：this 是别的对象时，它里面的大整数（模放在 this.modulus 里的写法） */
+  async readThis(frame, nums = false) {
     const th = frame?.this;
     if (!th || th.type !== "object" || !th.objectId || th.subtype === "null" || /Window|GlobalScope/.test(String(th.className ?? ""))) return null;
     const r = await this.readObject(th.objectId);
-    return r && r[0] === "h" && r.length > 1 ? { name: "this", frame: 0, h: r.slice(1) } : null;
+    if (!r || r.length <= 1) return null;
+    if (r[0] === "h") return [{ name: "this", frame: 0, h: r.slice(1) }];
+    if (r[0] === "n") return [{ name: "this", frame: 0, h: r.slice(1), big: true }];
+    if (r[0] !== "O" || !nums) return null;
+    try {
+      return Object.entries(JSON.parse(r.slice(1))).filter(([, x]) => x[0] === "n").slice(0, 4).map(([k, x]) => ({ name: "this." + k, frame: 0, h: x.slice(1), big: true }));
+    } catch {
+      return null;
+    }
   }
   /**
    * 这个函数里调用的函数：在这一帧里只读地求表达式（读变量、读属性；throwOnSideEffect 固定为 true，会改东西的求不出来、跳过），
@@ -2259,7 +2280,7 @@ class CallRecorder {
     this.hooks.emit({ kind: "call-record-found", point: index, found: got.filter((x) => !!x), tried: exprs.length });
   }
   /** 一帧的局部作用域里的字符串和字节（入口处别的局部变量还没有值，读到的就是参数） */
-  async readLocals(frame, index, light = false) {
+  async readLocals(frame, index, light = false, nums = false) {
     const scope = (frame.scopeChain ?? []).find((s) => s.type === "local");
     if (!scope?.object?.objectId) return [];
     const props = await this.send("Runtime.getProperties", { objectId: scope.object.objectId, ownProperties: true });
@@ -2276,14 +2297,18 @@ class CallRecorder {
           strings++;
           slots.push([{ name, frame: index, s }]);
         }
+      } else if (nums && (v.type === "number" || v.type === "bigint")) {
+        const h = intHex(v);
+        if (h) slots.push([{ name, frame: index, h, big: true }]);
       } else if (v.type === "object" && v.objectId && v.subtype !== "null" && objects < maxObjects) {
         objects++;
         slots.push(this.readObject(v.objectId).then((r) => {
           if (!r) return [];
           if (r[0] === "h") return [{ name, frame: index, h: r.slice(1) }];
+          if (r[0] === "n") return [{ name, frame: index, h: r.slice(1), big: true }];
           if (r[0] !== "O") return [];
           try {
-            return Object.entries(JSON.parse(r.slice(1))).slice(0, 8).map(([k, x]) => x[0] === "s" ? { name: name + "." + k, frame: index, s: x.slice(1) } : { name: name + "." + k, frame: index, h: x.slice(1) });
+            return Object.entries(JSON.parse(r.slice(1))).slice(0, 8).map(([k, x]) => x[0] === "s" ? { name: name + "." + k, frame: index, s: x.slice(1) } : { name: name + "." + k, frame: index, h: x.slice(1), ...x[0] === "n" ? { big: true } : {} });
           } catch {
             return [];
           }
@@ -2319,10 +2344,12 @@ class CallRecorder {
       const s = String(v.value ?? "");
       if (s.length <= MAX_TEXT) row.ret = { s };
       else row.note = "返回值太长（" + s.length + " 个字符），没有记";
-    } else if (v.type === "number" || v.type === "bigint") row.ret = { s: String(v.unserializableValue ?? v.value) };
+    } else if (v.type === "bigint" && intHex(v)) row.ret = { h: intHex(v), big: true };
+    else if (v.type === "number" || v.type === "bigint") row.ret = { s: String(v.unserializableValue ?? v.value) };
     else if (v.type === "object" && v.objectId && v.subtype !== "null") {
       const r = await this.readObject(v.objectId);
       if (r && r[0] === "h") row.ret = { h: r.slice(1) };
+      else if (r && r[0] === "n" && r.length > 1) row.ret = { h: r.slice(1), big: true };
       else row.note = v.subtype === "promise" ? "返回的是 Promise（结果要等它完成，没有记）" : "返回的是 " + String(v.className ?? "对象") + "，不是字符串或字节";
     }
   }

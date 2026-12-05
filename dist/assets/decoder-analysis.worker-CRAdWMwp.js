@@ -44313,11 +44313,11 @@ function rotationLike(expr, names) {
 }
 function arrayStateExpr(body, closure) {
   const bigArray = (n) => {
-    let big = false;
+    let big2 = false;
     libExports$2.traverseFast(n, (x) => {
-      if (!big && libExports$2.isArrayExpression(x) && x.elements.filter((e) => libExports$2.isStringLiteral(e)).length >= 16) big = true;
+      if (!big2 && libExports$2.isArrayExpression(x) && x.elements.filter((e) => libExports$2.isStringLiteral(e)).length >= 16) big2 = true;
     });
-    return big;
+    return big2;
   };
   const found = [];
   for (const i of closure) {
@@ -49116,7 +49116,7 @@ const OBF = /^(?:[A-Za-z]\d*_)?_0x[0-9a-fA-F]{2,}$/;
 const RESERVED$1 = new Set("break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return super switch this throw true try typeof var void while with yield let static implements interface package private protected public await arguments eval undefined NaN Infinity".split(" "));
 const ITER_METHODS = /* @__PURE__ */ new Set(["forEach", "map", "filter", "some", "every", "find", "findIndex", "flatMap", "findLast", "findLastIndex"]);
 const lowerFirst = (s) => s ? s[0].toLowerCase() + s.slice(1) : s;
-const readable = (s) => !!s && /^[A-Za-z][A-Za-z0-9]{1,30}$/.test(s) && !OBF.test(s) && !/^_0x/.test(s);
+const readable$1 = (s) => !!s && /^[A-Za-z][A-Za-z0-9]{1,30}$/.test(s) && !OBF.test(s) && !/^_0x/.test(s);
 const lastName = (n) => {
   if (!n) return null;
   if (libExports$2.isIdentifier(n)) return n.name;
@@ -49212,7 +49212,7 @@ function nameFromInit(init) {
   if (libExports$2.isNewExpression(init)) {
     const c = lastName(init.callee);
     if (c && ABBR.has(c)) return ABBR.get(c);
-    return readable(c) ? lowerFirst(c) : null;
+    return readable$1(c) ? lowerFirst(c) : null;
   }
   if (libExports$2.isCallExpression(init)) {
     const callee = init.callee;
@@ -49221,7 +49221,7 @@ function nameFromInit(init) {
     const obj = libExports$2.isMemberExpression(callee) ? lastName(callee.object) : null;
     if (obj === "JSON" && m === "parse") return "data";
     if (obj === "JSON" && m === "stringify") return "json";
-    if (m === "create" && readable(obj)) return lowerFirst(obj);
+    if (m === "create" && readable$1(obj)) return lowerFirst(obj);
     if (m && /^get[A-Z]\w*$/.test(m)) return lowerFirst(m.slice(3));
     if (m && /^(querySelector|getElementById|createElement|closest)$/.test(m)) return "el";
     if (m && /^(querySelectorAll|getElementsByClassName|getElementsByTagName)$/.test(m)) return "els";
@@ -49230,12 +49230,12 @@ function nameFromInit(init) {
     if (m && /^(filter|map|concat|keys|values|entries|from)$/.test(m)) return "list";
     if (m === "then") return "promise";
     if (m === "bind") return "fn";
-    if (readable(m) && libExports$2.isMemberExpression(callee)) return lowerFirst(m) + "Result";
+    if (readable$1(m) && libExports$2.isMemberExpression(callee)) return lowerFirst(m) + "Result";
     return null;
   }
   if (libExports$2.isMemberExpression(init)) {
     const n = lastName(init);
-    return readable(n) ? lowerFirst(n) : null;
+    return readable$1(n) ? lowerFirst(n) : null;
   }
   if (libExports$2.isStringLiteral(init) || libExports$2.isTemplateLiteral(init)) return "str";
   if (libExports$2.isNumericLiteral(init)) return "num";
@@ -49246,7 +49246,7 @@ function nameFromInit(init) {
   const boolish = (n) => libExports$2.isBinaryExpression(n) && /^(==|!=|===|!==|<|>|<=|>=|instanceof|in)$/.test(n.operator) || libExports$2.isUnaryExpression(n, { operator: "!" }) || libExports$2.isLogicalExpression(n) && n.operator !== "??" && boolish(n.right);
   if (boolish(init)) return "flag";
   if (libExports$2.isThisExpression(init)) return "self";
-  if (libExports$2.isIdentifier(init) && readable(init.name)) return init.name === "window" ? "win" : lowerFirst(init.name.replace(/_?\d+$/, "")) || "val";
+  if (libExports$2.isIdentifier(init) && readable$1(init.name)) return init.name === "window" ? "win" : lowerFirst(init.name.replace(/_?\d+$/, "")) || "val";
   return null;
 }
 function fnRoleName(fn) {
@@ -49286,11 +49286,11 @@ function functionDeclName(b) {
     const p = r.parentPath;
     if (p?.isAssignmentExpression() && p.node.right === r.node) {
       const n = lastName(p.node.left);
-      if (readable(n)) return lowerFirst(n);
+      if (readable$1(n)) return lowerFirst(n);
     }
     if (p?.isObjectProperty() && p.node.value === r.node) {
       const k = libExports$2.isIdentifier(p.node.key) ? p.node.key.name : libExports$2.isStringLiteral(p.node.key) ? p.node.key.value : null;
-      if (readable(k)) return lowerFirst(k);
+      if (readable$1(k)) return lowerFirst(k);
     }
   }
   return null;
@@ -49433,7 +49433,7 @@ function hintFor(b) {
         const arg = call.node.arguments[idx];
         if (libExports$2.isIdentifier(arg, { name: "window" })) return "win";
         const n = libExports$2.isMemberExpression(arg) ? lastName(arg) : null;
-        if (readable(n)) return lowerFirst(n);
+        if (readable$1(n)) return lowerFirst(n);
       }
       const first = params && libExports$2.isIdentifier(params[0]) ? b.scope.getBinding(params[0].name) : void 0;
       if (first && idx <= 2 && propsOf(first).props.has("exports")) return ["module", "exports", "require"][idx];
@@ -52551,6 +52551,206 @@ function zlibInflate(b) {
   const want = (b[r.end] << 24 | b[r.end + 1] << 16 | b[r.end + 2] << 8 | b[r.end + 3]) >>> 0;
   return (s2 << 16 | s1) >>> 0 === want ? { out: r.out, end: r.end + 4 } : null;
 }
+const MODPOW_NAME = /^(?:bn|bi|big|n|_)?_?(?:mod_?pow(?:_?int)?|pow(?:er)?_?mod|mod_?exp|exp_?mod|powm)$/i;
+function modPowEntries(ast) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const add = (fn, label) => {
+    if (fn.start == null || fn.end == null || seen.has(fn.start) || fn.params.length < 1 || fn.params.length > 4) return;
+    const body = fn.body;
+    if (!libExports$2.isBlockStatement(body) || body.start == null) return;
+    seen.add(fn.start);
+    out.push({ label, kind: "named", what: "modpow", bodyStart: body.start + 1, start: fn.start, end: fn.end });
+  };
+  const keyName2 = (k, computed) => !computed && libExports$2.isIdentifier(k) ? k.name : libExports$2.isStringLiteral(k) ? k.value : null;
+  const published = (name, value) => {
+    if (!MODPOW_NAME.test(name)) return;
+    if (value.isFunction()) {
+      add(value.node, "函数 " + name);
+      return;
+    }
+    if (!value.isIdentifier()) return;
+    const b = value.scope.getBinding(value.node.name);
+    const d = b?.path;
+    if (!b || !d || !b.constant) return;
+    if (d.isFunctionDeclaration()) add(d.node, "函数 " + value.node.name + "（对外叫 " + name + "）");
+    else if (d.isVariableDeclarator()) {
+      const init = d.get("init");
+      if (!Array.isArray(init) && init.isFunction()) add(init.node, "函数 " + value.node.name + "（对外叫 " + name + "）");
+    }
+  };
+  traverse$5(ast, {
+    FunctionDeclaration(p) {
+      if (p.node.id && MODPOW_NAME.test(p.node.id.name)) add(p.node, "函数 " + p.node.id.name);
+    },
+    VariableDeclarator(p) {
+      if (libExports$2.isIdentifier(p.node.id)) {
+        const init = p.get("init");
+        if (!Array.isArray(init) && init.node) published(p.node.id.name, init);
+      }
+    },
+    AssignmentExpression(p) {
+      const l = p.node.left;
+      const name = libExports$2.isMemberExpression(l) ? keyName2(l.property, l.computed) : libExports$2.isIdentifier(l) ? l.name : null;
+      if (name) published(name, p.get("right"));
+    },
+    ObjectProperty(p) {
+      const name = keyName2(p.node.key, p.node.computed);
+      if (name) published(name, p.get("value"));
+    },
+    ObjectMethod(p) {
+      const name = keyName2(p.node.key, p.node.computed);
+      if (name && MODPOW_NAME.test(name)) add(p.node, "函数 " + name);
+    },
+    ClassMethod(p) {
+      const name = keyName2(p.node.key, p.node.computed);
+      if (name && MODPOW_NAME.test(name)) add(p.node, "函数 " + name);
+    }
+  });
+  return out.sort((a, b) => a.start - b.start);
+}
+const big = (hex2) => /^[0-9a-f]+$/i.test(hex2) ? BigInt("0x" + hex2) : null;
+function modPow(base2, exp, mod) {
+  if (mod <= 1n) return 0n;
+  let r = 1n, b = base2 % mod, e = exp;
+  while (e > 0n) {
+    if (e & 1n) r = r * b % mod;
+    e >>= 1n;
+    if (e > 0n) b = b * b % mod;
+  }
+  return r;
+}
+const toBytes = (x, len) => {
+  const h = x.toString(16).padStart(len * 2, "0");
+  return hexBytes(h.length % 2 ? "0" + h : h) ?? new Uint8Array(0);
+};
+const xor = (a, b) => a.map((x, i) => x ^ b[i]);
+function mgf1(hash, seed, len) {
+  const out = new Uint8Array(len);
+  let at = 0;
+  for (let c = 0; at < len; c++) {
+    const block = new Uint8Array(seed.length + 4);
+    block.set(seed);
+    block.set([c >>> 24, c >>> 16 & 255, c >>> 8 & 255, c & 255], seed.length);
+    const h = hash(block);
+    out.set(h.subarray(0, Math.min(h.length, len - at)), at);
+    at += h.length;
+  }
+  return out;
+}
+const DIGEST_INFO = [
+  ["MD5", "3020300c06082a864886f70d020505000410"],
+  ["SHA-1", "3021300906052b0e03021a05000414"],
+  ["SHA-224", "302d300d06096086480165030402040500041c"],
+  ["SHA-256", "3031300d060960864801650304020105000420"],
+  ["SHA-384", "3041300d060960864801650304020205000430"],
+  ["SHA-512", "3051300d060960864801650304020305000440"]
+];
+const readable = (b) => {
+  if (!b.length) return null;
+  const s = utf8Text(b);
+  return s !== null && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f�]/.test(s) ? s : null;
+};
+function splitPadding(base2, k) {
+  const em = toBytes(base2, k);
+  if (em.length === k && em[0] === 0 && em[1] === 2) {
+    const z = em.indexOf(0, 2);
+    if (z >= 10) return { padding: { kind: "pkcs1-enc", random: z - 2 }, body: em.subarray(z + 1) };
+  }
+  if (em.length === k && em[0] === 0 && em[1] === 1) {
+    let i = 2;
+    while (i < em.length && em[i] === 255) i++;
+    if (i >= 10 && em[i] === 0) {
+      const body = em.subarray(i + 1);
+      const h = hexOf(body);
+      const d = DIGEST_INFO.find(([, pre]) => h.startsWith(pre));
+      return { padding: { kind: "pkcs1-sig", fill: i - 2, digest: d ? d[0] : null }, body: d ? body.subarray(d[1].length / 2) : body };
+    }
+  }
+  if (em.length === k && em[0] === 0) {
+    for (const [name, hash, size] of [["SHA-1", sha1, 20], ["SHA-256", sha256, 32]]) {
+      if (k < 2 * size + 2) continue;
+      const maskedSeed = em.subarray(1, 1 + size), maskedDb = em.subarray(1 + size);
+      const seed = xor(maskedSeed, mgf1(hash, maskedDb, size));
+      const db = xor(maskedDb, mgf1(hash, seed, maskedDb.length));
+      if (hexOf(db.subarray(0, size)) !== hexOf(hash(new Uint8Array(0)))) continue;
+      let i = size;
+      while (i < db.length && db[i] === 0) i++;
+      if (i < db.length && db[i] === 1) return { padding: { kind: "oaep", hash: name }, body: db.subarray(i + 1) };
+    }
+  }
+  const raw = toBytes(base2, 0);
+  if (readable(raw) !== null && raw.length >= 1) return { padding: { kind: "none" }, body: raw };
+  return { padding: { kind: "unknown" }, body: em };
+}
+function valueInts(value) {
+  const out = [];
+  const v = value.trim();
+  if (v.length < 16) return out;
+  if (/^[0-9a-f]+$/i.test(v)) out.push({ x: BigInt("0x" + v), output: "十六进制" });
+  const b = base64Bytes(v);
+  if (b && b.length >= 8 && !/^[0-9a-f]+$/i.test(v)) out.push({ x: BigInt("0x" + (hexOf(b) || "0")), output: "Base64" });
+  return out;
+}
+function matchModPow(value, calls, maxMs = 1500) {
+  const ints = valueInts(value);
+  if (!ints.length) return null;
+  const began = Date.now();
+  for (const c of calls) {
+    const out = big(c.ret);
+    if (out === null) continue;
+    const hit = ints.find((i) => i.x === out);
+    if (!hit) continue;
+    const nums = c.nums.map((n) => ({ name: n.name, x: big(n.hex) })).filter((n) => n.x !== null);
+    for (const n of nums) {
+      if (n.x <= out || n.x < 1n << 255n) continue;
+      const rest = nums.filter((m) => m !== n && m.x < n.x);
+      for (const b of rest) for (const e of rest) {
+        if (b === e || e.x < 2n) continue;
+        if (Date.now() - began > maxMs) return null;
+        if (modPow(b.x, e.x, n.x) !== out) continue;
+        const bits2 = n.x.toString(2).length;
+        const k = bits2 + 7 >> 3;
+        const sp = splitPadding(b.x, k);
+        let body = sp.body, reversed = false;
+        if (sp.padding.kind !== "unknown" && sp.padding.kind !== "pkcs1-sig" && readable(body) === null) {
+          const r = body.slice().reverse();
+          if (readable(r) !== null) {
+            body = r;
+            reversed = true;
+          }
+        }
+        return { id: c.id, bits: bits2, n: n.x.toString(16), e: e.x.toString(16), names: { base: b.name, e: e.name, n: n.name }, output: hit.output, padding: sp.padding, text: sp.padding.kind === "unknown" ? null : readable(body), hex: hexOf(body), reversed };
+      }
+    }
+  }
+  return null;
+}
+function modulusSpot(code, nHex) {
+  const n = nHex.toLowerCase().replace(/^0+/, "");
+  if (n.length < 64) return null;
+  const lower = code.length <= 8e6 ? code.toLowerCase() : "";
+  const at = lower ? lower.indexOf(n) : -1;
+  if (at >= 0) return { start: at, end: at + n.length, how: "hex" };
+  const re = /[A-Za-z0-9+/_-]{64,}={0,2}/g;
+  const want = n.length % 2 ? "0" + n : n;
+  for (let m = re.exec(code); m; m = re.exec(code)) {
+    let text2 = m[0], end = m.index + m[0].length;
+    for (let k = 0; k < 64; k++) {
+      const gap = /^(?:\\n|\\r|["'`+\s])+/.exec(code.slice(end, end + 40));
+      if (!gap) break;
+      const next = /^[A-Za-z0-9+/_-]{4,}={0,2}/.exec(code.slice(end + gap[0].length, end + gap[0].length + 200));
+      if (!next) break;
+      text2 += next[0];
+      end += gap[0].length + next[0].length;
+      re.lastIndex = end;
+    }
+    const body = text2.replace(/=+$/, "");
+    const b = base64Bytes(body.length % 4 === 1 ? body.slice(0, -1) : body);
+    if (b && hexOf(b).includes(want)) return { start: m.index, end, how: "der" };
+  }
+  return null;
+}
 function isBinaryString(s) {
   if (s.length < 4) return false;
   let ctl = 0, nul = 0;
@@ -52799,7 +52999,7 @@ function searchCipher(value, sources, opts = {}) {
           { iv: new Uint8Array(bs), m: null, rule: "zero" },
           ...m.bytes.length >= bs ? [{ iv: m.bytes.subarray(0, bs), m: null, rule: "key" }] : []
         ];
-        const xor = (iv) => {
+        const xor2 = (iv) => {
           const o = new Uint8Array(bs);
           for (let i = 0; i < bs; i++) o[i] = d1[i] ^ iv[i];
           return o;
@@ -52807,7 +53007,7 @@ function searchCipher(value, sources, opts = {}) {
         if (B.length === bs) {
           const one = ivsOf();
           for (const x of one) {
-            const f2 = finish(xor(x.iv), bs);
+            const f2 = finish(xor2(x.iv), bs);
             if (f2 && f2.padding === "PKCS7" && (f2.compressed || f2.text !== null && isJson(f2.text)) && enough(evidenceBits(f2, bs, bs) - Math.log2(one.length))) {
               const rule = x.rule ?? (x.m && sameBytes(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
               return done({ ...hitBase, mode: "CBC", padding: f2.padding, iv: rule ? null : x.m, ...rule ? { ivRule: rule } : {}, ...plainOf(f2) });
@@ -52825,7 +53025,7 @@ function searchCipher(value, sources, opts = {}) {
             ...m.bytes.length >= bs ? [{ iv: m.bytes.subarray(0, bs), m: null, rule: "key" }] : []
           ];
           for (const x of zIvs) {
-            const p1 = xor(x.iv);
+            const p1 = xor2(x.iv);
             if (!compression(concatBytes(p1, new Uint8Array(4)))) continue;
             const f2 = finish(concatBytes(p1, decryptMode(c, "CBC", B, new Uint8Array(bs)).subarray(bs)), bs);
             if (!f2?.compressed || !enough(evidenceBits(f2, B.length, bs) - Math.log2(zIvs.length))) continue;
@@ -52838,7 +53038,7 @@ function searchCipher(value, sources, opts = {}) {
         const ivs = ivsOf();
         const fits = [];
         for (const x of ivs) {
-          const p1 = xor(x.iv);
+          const p1 = xor2(x.iv);
           if (!headLooksPlain(p1, bs, false)) continue;
           const f2 = finish(concatBytes(p1, rest), bs);
           if (!f2) continue;
@@ -55276,6 +55476,10 @@ function runJob(j) {
       }
       return { sites, literals };
     }
+    case "rsa-match":
+      return matchModPow(j.value, j.calls, j.maxMs);
+    case "rsa-key-spot":
+      return modulusSpot(j.code, j.n);
     case "module-at":
       return moduleAt(astOf(j.code), j.offsets);
     case "call-chain":
@@ -55327,8 +55531,10 @@ function runJob(j) {
       return decodeOnly(j.value);
     case "export-plan":
       return planFunctionExport(j.code, j.at);
-    case "crypto-entries":
-      return cryptoEntries(astOnce(j.code));
+    case "crypto-entries": {
+      const ast = astOnce(j.code);
+      return [...cryptoEntries(ast), ...modPowEntries(ast).map((e) => ({ ...e, kind: "helper" }))].sort((a, b) => a.start - b.start);
+    }
     case "match-calls":
       return matchCalls(j.value, j.calls, { extra: variantsOf(j.findings), maxMs: j.maxMs, slice: j.slice });
     case "trace-fns":
