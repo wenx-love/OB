@@ -45,7 +45,16 @@ body { overflow: hidden; }
 /* 2026-12-04 用户：「两栏宽度默认改成左边小右边大」 */
 .req-list-col { width: 24%; min-width: 160px; flex: none; overflow: auto; }
 .req-list-bar { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 3px 8px; background: #e6e6e8; border-bottom: 1px solid #dbdbdd; }
-.req-list-bar #req-filter { flex: 1; width: auto; max-width: 260px; min-width: 80px; margin-left: 0; }
+.req-list-bar #req-filter { flex: 1; width: auto; max-width: 260px; min-width: 40px; margin-left: 0; }
+/* 2026-12-05 用户：请求列表「能不能像文件那样可以收起来」。标题栏右端 « 收起；收起后左边只留一条窄栏（» 请求 N），点它展开 */
+.req-list-bar #btn-req-collapse { margin-left: auto; }
+#req-body[data-list='closed'] > .req-list-col,
+#req-body[data-list='closed'] > .req-split { display: none; }
+.req-list-rail { flex: none; width: 24px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 0; border: 0; border-right: 1px solid #dbdbdd; background: #e6e6e8; color: #474747; font: inherit; font-size: 12px; cursor: pointer; }
+.req-list-rail:hover { background: #dddddf; color: #000000; }
+.req-list-rail .req-rail-label { writing-mode: vertical-rl; letter-spacing: 2px; font-weight: 600; color: #7272a1; }
+.req-list-rail .req-rail-count { min-width: 16px; padding: 0 3px; border-radius: 8px; background: #dcdcde; color: #303030; font-size: 10px; line-height: 16px; text-align: center; }
+.req-list-rail .req-rail-count:empty { display: none; }
 .req-split { flex: none; width: 5px; margin: 0 -2px; z-index: 1; cursor: col-resize; background: linear-gradient(to right, transparent 2px, #dbdbdd 2px, #dbdbdd 3px, transparent 3px); }
 .req-split:hover, .req-split.dragging { background: linear-gradient(to right, transparent 1px, #7aa7e6 1px, #7aa7e6 4px, transparent 4px); }
 body.req-resizing { cursor: col-resize; user-select: none; }
@@ -109,6 +118,15 @@ body.req-resizing { cursor: col-resize; user-select: none; }
 .req-prov-line.info { color: #555555; }
 .req-prov-line.warn { color: #8a5a00; }
 .req-prov-line.ok { color: #1a7f37; }
+/* 2026-12-05 用户：「加密字段这里界面优化一下，有点乱了」。结论一行：小标题加粗、上面空一点；依据、查过什么：灰色小字（panel.ts 的 provHead / provEvidence） */
+.req-prov-line[data-role='head'] { margin-top: 6px; }
+.req-prov-line[data-role='head']:first-child { margin-top: 0; }
+.req-prov-line .req-prov-label { font-weight: 600; }
+.req-prov-line .req-prov-hint { margin-left: 4px; font-size: 11px; color: #8c959f; }
+.req-prov-line[data-role='ev'] { color: #8c959f; font-size: 11px; }
+/* 点了定位、开始记录的行：悬停加下划线；开始记录那一行一直是蓝色 */
+.req-prov-line[data-link]:hover { text-decoration: underline; }
+.req-prov-line[data-role='action'] { color: #0969da; }
 /* 写入位置：第一行是标签与位置，代码另起一行 */
 .req-writer { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; padding: 4px 6px; cursor: pointer; border-radius: 4px; }
 .req-writer .req-tag { flex: none; font-size: 11px; padding: 0 6px; border-radius: 8px; background: #e6eefb; color: #1a56b8; white-space: nowrap; }
@@ -403,6 +421,8 @@ body.req-resizing { cursor: col-resize; user-select: none; }
 .code-chunk { content-visibility: auto; min-width: var(--code-min-w, 100%); }
 /* 2026-11-30：大文件离可见区远的块完全跳过（样式也不算），见 panel.ts 的 watchChunks */
 .code-chunk.cv-off { content-visibility: hidden; }
+/* 2026-12-05：大文件渐进渲染还没填上的空块（panel.ts 的 ChunkFiller），一直按行数占高度，进入可见区也不塌成 0 */
+.code-chunk.ph { content-visibility: hidden; }
 /* 块比内容宽时（最小宽度取全文最长一行），表格会把多出的宽度分给每一列：行号列固定为内容宽度，多出的都给代码列 */
 .code-chunk .line-num { width: 1px; }
 /* 2026-11-29 用户要求：工具栏可收起；文件名截断、点击看完整；设置页占满整个插件 */

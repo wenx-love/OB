@@ -197,9 +197,12 @@
                 <div class='req-list-bar'>
                   <span class='pane-title' id='req-title' title='点一下清空请求列表（之后页面发出的请求照常记录）'>请求 (<span id='req-count'>0</span>)</span>
                   <input id='req-filter' type='search' placeholder='按地址筛选' spellcheck='false' autocomplete='off'>
+                  <button id='btn-req-collapse' class='icon-btn' title='收起请求列表'>«</button>
                 </div>
                 <div id='req-list' class='req-list'><div class='empty-state'>连接调试器后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里</div></div>
               </div>
+              <!-- 2026-12-05 用户：请求列表像文件列表那样可以收起来。收起后只留这一条窄栏，点它展开 -->
+              <button id='req-list-rail' class='req-list-rail' title='展开请求列表' hidden><span class='req-rail-arrow'>»</span><span class='req-rail-label'>请求</span><span class='req-rail-count' id='req-rail-count'></span></button>
               <div class='req-split' id='req-split' title='拖动调整两栏宽度'></div>
               <div id='req-detail' class='req-detail'></div>
             </div>

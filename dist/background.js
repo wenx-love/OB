@@ -726,29 +726,33 @@ const FULL_DEPTH = 6;
 const FULL_MAX_CHARS = 3e5;
 const FULL_MAX_OBJECTS = 400;
 const FULL_MAX_ITEMS = 5e3;
-const CLOSURE_FILTER_FN = `function(srcs, arity, names, deep){
-  var ts = Function.prototype.toString, out = [], i, j, k, miss = [];
-  for (j = 0; j < srcs.length; j++) out.push([]);
-  for (i = 0; i < this.length; i++) {
-    var f = this[i], n = f.length, nm = f.name, s = null;
-    for (j = 0; j < srcs.length; j++) {
-      if (arity[j] !== n || names[j].indexOf(nm) < 0 || out[j].length >= 6) continue;
-      if (s === null) { try { s = ts.call(f); } catch (e) { s = ''; } }
-      if (s === srcs[j]) out[j].push(f);
-    }
+const CLOSURE_PICK_FN = `function(arities, names, any, all){
+  var out = [], byName = [], byArity = [], i, f, n, nm, m, c, total = this.length;
+  for (i = 0; i < arities.length; i++) {
+    if (any[i]) { byArity[arities[i]] = true; continue; }
+    m = byName[arities[i]];
+    if (m === undefined) m = byName[arities[i]] = { __proto__: null };
+    m[names[i]] = true;
   }
-  for (j = 0; j < srcs.length; j++) if (!out[j].length && deep[j]) miss.push(j);
-  if (miss.length) for (i = 0; i < this.length; i++) {
-    var g = this[i], m = g.length, t = null;
-    for (k = 0; k < miss.length; k++) {
-      j = miss[k];
-      if (arity[j] !== m || out[j].length >= 6) continue;
-      if (t === null) { try { t = ts.call(g); } catch (e) { t = ''; } }
-      if (t === srcs[j]) out[j].push(g);
+  for (i = 0; i < total; i++) {
+    f = this[i];
+    if (!all) {
+      n = f.length;
+      if (typeof n !== 'number') continue;
+      if (byArity[n] !== true) {
+        m = byName[n];
+        if (m === undefined) continue;
+        nm = f.name;
+        if (typeof nm !== 'string' || m[nm] !== true) continue;
+      }
     }
+    if (c === undefined || c.length >= 4000) { c = []; out[out.length] = c; }
+    c[c.length] = f;
   }
+  out[out.length] = total;
   return out;
 }`;
+const FN_LIST_KEEP_MS = 3e3;
 class ManualCapture {
   constructor(send, options = {}, resolveScriptUrl = () => "") {
     this.send = send;
@@ -986,31 +990,87 @@ class ManualCapture {
       const r = await this.send("Runtime.getProperties", { objectId, ownProperties: true });
       return (r.result ?? []).filter((p) => /^\d+$/.test(p.name) && p.value).sort((a, b) => Number(a.name) - Number(b.name)).map((p) => p.value);
     };
+    const timing = { query: 0, filter: 0, read: 0, evals: 0, fns: 0, compared: 0, reused: false };
+    out.timing = timing;
+    let mark = Date.now();
+    const lap = (k) => {
+      const now = Date.now();
+      timing[k] += now - mark;
+      mark = now;
+    };
     try {
-      const proto = await this.send("Runtime.evaluate", { expression: "Function.prototype", contextId, objectGroup, silent: true, throwOnSideEffect: true });
-      if (proto.exceptionDetails || !proto.result?.objectId) return { ...out, success: false, error: "读不到 Function.prototype" };
-      const all = await this.send("Runtime.queryObjects", { prototypeObjectId: proto.result.objectId, objectGroup });
-      const filtered = await this.send("Runtime.callFunctionOn", {
-        objectId: all.objects.objectId,
-        functionDeclaration: CLOSURE_FILTER_FN,
-        arguments: [{ value: targets.map((t) => t.source) }, { value: targets.map((t) => t.arity) }, { value: targets.map((t) => t.names) }, { value: targets.map((t) => !!t.deep) }],
-        objectGroup,
-        silent: true,
-        throwOnSideEffect: true
+      const bySource = /* @__PURE__ */ new Map();
+      targets.forEach((t, i) => {
+        const l = bySource.get(t.source);
+        if (l) l.push(i);
+        else bySource.set(t.source, [i]);
       });
-      if (filtered.exceptionDetails || !filtered.result?.objectId) {
-        const d = String(filtered.exceptionDetails?.exception?.description || filtered.exceptionDetails?.text || "");
-        return { ...out, success: false, error: d.includes("Possible side-effect") ? "V8 没让在页面里按源码找函数（页面改过 Function.prototype.toString）" : d.split("\n")[0].slice(0, 160) || "按源码找函数失败" };
+      const found = targets.map(() => []);
+      const pick = async (listId, want, any, all) => {
+        const pairs = /* @__PURE__ */ new Map();
+        for (const i of want) for (const name of any ? [""] : targets[i].names) pairs.set(targets[i].arity + ":" + name, { arity: targets[i].arity, name });
+        const list = [...pairs.values()];
+        const r = await this.send("Runtime.callFunctionOn", {
+          objectId: listId,
+          functionDeclaration: CLOSURE_PICK_FN,
+          arguments: [{ value: list.map((x) => x.arity) }, { value: list.map((x) => x.name) }, { value: list.map(() => any) }, { value: all }],
+          objectGroup,
+          silent: true,
+          throwOnSideEffect: true
+        });
+        if (r.exceptionDetails || !r.result?.objectId) {
+          const d = String(r.exceptionDetails?.exception?.description || r.exceptionDetails?.text || "");
+          return d.includes("Possible side-effect") ? "refused" : d.split("\n")[0].slice(0, 160) || "在页面里找函数失败";
+        }
+        const wanted = new Set(want);
+        for (const chunk of await items(r.result.objectId)) {
+          if (chunk.type === "number") {
+            timing.fns = Number(chunk.value) || 0;
+            continue;
+          }
+          if (!chunk.objectId || want.every((i) => found[i].length >= 6)) continue;
+          for (const fn of await items(chunk.objectId)) {
+            if (fn.type !== "function" || !fn.objectId || typeof fn.description !== "string") continue;
+            timing.compared++;
+            for (const i of bySource.get(fn.description) ?? []) if (wanted.has(i) && found[i].length < 6) found[i].push(fn);
+          }
+        }
+        return "ok";
+      };
+      const everyone = targets.map((_, i) => i);
+      const search = async (listId) => {
+        let state = await pick(listId, everyone, false, false);
+        if (state === "ok") {
+          const miss = everyone.filter((i) => targets[i].deep && found[i].length === 0);
+          if (miss.length) state = await pick(listId, miss, true, false);
+        }
+        if (state === "refused") state = await pick(listId, everyone, false, true);
+        return state === "ok" ? null : state === "refused" ? "V8 没让在页面里列出函数" : state;
+      };
+      let listed = await this.listFunctions(contextId, false);
+      if (!listed) return { ...out, success: false, error: "读不到 Function.prototype" };
+      timing.reused = listed.reused;
+      lap("query");
+      let failed;
+      try {
+        failed = await search(listed.objectId);
+      } catch (e) {
+        if (!listed.reused) throw e;
+        for (const l of found) l.length = 0;
+        listed = await this.listFunctions(contextId, true);
+        if (!listed) return { ...out, success: false, error: "读不到 Function.prototype" };
+        timing.reused = false;
+        lap("query");
+        failed = await search(listed.objectId);
       }
-      const perTarget = await items(filtered.result.objectId);
+      if (failed) return { ...out, success: false, error: failed };
+      lap("filter");
       const live = /* @__PURE__ */ new Map();
       for (let i = 0; i < targets.length; i++) {
         const t = targets[i];
         const info = { found: 0, vars: [] };
         out.targets[t.key] = info;
-        const fns = perTarget[i]?.objectId ? await items(perTarget[i].objectId) : [];
-        for (const fn of fns) {
-          if (!fn.objectId) continue;
+        for (const fn of found[i]) {
           const props = await this.send("Runtime.getProperties", { objectId: fn.objectId, ownProperties: true });
           const internal = props.internalProperties ?? [];
           const loc = internal.find((p) => p.name === "[[FunctionLocation]]")?.value?.value;
@@ -1031,6 +1091,7 @@ class ManualCapture {
           info.vars = [...vars].map(([name, v]) => ({ name, type: String(v.subtype ?? v.type), ...v.type === "function" ? {} : { preview: String(v.type === "string" ? v.value : v.description ?? v.value).slice(0, 80) } }));
         }
       }
+      lap("read");
       for (const e of evals) {
         const cands = [e.target, ...e.fallback ?? []].map((k) => live.get(k)).filter((x) => !!x);
         if (!cands.length) {
@@ -1082,6 +1143,7 @@ class ManualCapture {
         }
         out.results.push({ id: e.id, ok: true, value: r.result?.type === "undefined" ? void 0 : r.result?.value, type: String(r.result?.subtype ?? r.result?.type ?? "") });
       }
+      lap("evals");
       return out;
     } catch (e) {
       return { ...out, success: false, error: e && e.message ? String(e.message).slice(0, 200) : String(e) };
@@ -1091,6 +1153,50 @@ class ManualCapture {
       } catch {
       }
     }
+  }
+  /** 刚列出的全部函数（一个数组的句柄），各用各的对象组，过期或换掉时放掉 */
+  fnList = null;
+  fnListSeq = 0;
+  /** 页面里这个执行上下文的全部函数对象。fresh 为假时，几秒内列过的直接用 */
+  async listFunctions(contextId, fresh) {
+    const have = this.fnList;
+    if (!fresh && have && have.contextId === contextId && Date.now() - have.at < FN_LIST_KEEP_MS) return { objectId: have.objectId, reused: true };
+    this.dropFnList();
+    const group = "ob-recover-closure-all-" + ++this.fnListSeq;
+    const release = () => {
+      this.send("Runtime.releaseObjectGroup", { objectGroup: group }).catch(() => {
+      });
+    };
+    try {
+      const proto = await this.send("Runtime.evaluate", { expression: "Function.prototype", contextId, objectGroup: group, silent: true, throwOnSideEffect: true });
+      if (proto.exceptionDetails || !proto.result?.objectId) {
+        release();
+        return null;
+      }
+      const all = await this.send("Runtime.queryObjects", { prototypeObjectId: proto.result.objectId, objectGroup: group });
+      const objectId = all.objects?.objectId;
+      if (!objectId) {
+        release();
+        return null;
+      }
+      this.dropFnList();
+      const timer = setTimeout(() => {
+        if (this.fnList?.group === group) this.dropFnList();
+      }, FN_LIST_KEEP_MS);
+      this.fnList = { contextId, objectId, group, at: Date.now(), timer };
+      return { objectId, reused: false };
+    } catch (e) {
+      release();
+      throw e;
+    }
+  }
+  dropFnList() {
+    const have = this.fnList;
+    if (!have) return;
+    this.fnList = null;
+    clearTimeout(have.timer);
+    this.send("Runtime.releaseObjectGroup", { objectGroup: have.group }).catch(() => {
+    });
   }
   /** 求值结果（Debugger.evaluateOnCallFrame 或 Runtime.evaluate 的返回）→ 内部格式：副作用拒绝、函数位置与源码、完整写法 */
   async evalResult(res, opts) {

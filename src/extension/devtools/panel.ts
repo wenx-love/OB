@@ -3656,7 +3656,32 @@ async function verbatimSpot(v: string): Promise<{ text: string; jump?: () => voi
   }
   return null;
 }
-/** 记录到的一帧：脚本、行（有还原视图的写还原后的行）、那一行的代码；点了在代码里定位 */
+/** 记录到的一帧在哪：脚本、行（有还原视图的写还原后的行；压成一行的脚本写第几列）、函数名，和那一行的代码 */
+function frameSpot(fr: CallRecordFrame): { text: string; code: string | null } {
+  const fn = fr.functionName || '(匿名函数)';
+  const at = frameScriptOffset(fr);
+  if (!at) return { text: (fr.url ? shortUrl(fr.url) : '没有地址的脚本') + ' 第 ' + (fr.lineNumber + 1) + ' 行 · ' + fn, code: null };
+  const sc = at.sc;
+  const pm = restoredPosOf.get(sc);
+  const rec = typeof sc.recovered === 'string' && pm ? sc.recovered : null;
+  const g = rec !== null ? mapRange(pm!, 'input-to-gen', at.offset, at.offset + 1, rec)?.start ?? -1 : -1;
+  if (rec !== null && g >= 0) {
+    let line = 1;
+    for (let i = rec.indexOf('\n'); i >= 0 && i < g; i = rec.indexOf('\n', i + 1)) line++;
+    const ls = rec.lastIndexOf('\n', g - 1) + 1;
+    const le = rec.indexOf('\n', g);
+    return { text: shortUrl(sc.url) + ' 还原后第 ' + line + ' 行 · ' + fn, code: rec.slice(ls, le < 0 ? rec.length : le).trim().slice(0, 240) };
+  }
+  const starts = lineStartsOfScript(sc);
+  const ln = lineForOffset(starts, at.offset);
+  const ls = ln >= 0 ? starts[ln] : 0;
+  const le = ln >= 0 && ln + 1 < starts.length ? starts[ln + 1] : sc.source.length;
+  return { text: shortUrl(sc.url) + ' 第 ' + (ln + 1) + ' 行' + (le - ls > 500 ? '第 ' + (at.offset - ls + 1) + ' 列' : '') + ' · ' + fn, code: sc.source.slice(at.offset, at.offset + 160).replace(/\s+/g, ' ') };
+}
+const jumpToFrame = (fr: CallRecordFrame): void => {
+  void jumpToFunction({ scriptId: fr.scriptId, lineNumber: fr.lineNumber, columnNumber: fr.columnNumber }, true).then((why) => { if (why) setStatus('定位：' + why); });
+};
+/** 记录到的一帧：在哪、那一行的代码；点了在代码里定位 */
 function callFrameRow(fr: CallRecordFrame, tag: string, strong: boolean): HTMLElement {
   const row = document.createElement('div');
   row.className = 'req-writer' + (strong ? ' role-last' : '');
@@ -3665,36 +3690,19 @@ function callFrameRow(fr: CallRecordFrame, tag: string, strong: boolean): HTMLEl
   tg.textContent = tag;
   const loc = document.createElement('span');
   loc.className = 'req-loc';
-  const fn = fr.functionName || '(匿名函数)';
-  const at = frameScriptOffset(fr);
-  if (!at) {
-    loc.textContent = (fr.url ? shortUrl(fr.url) : '没有地址的脚本') + ' 第 ' + (fr.lineNumber + 1) + ' 行 · ' + fn;
+  const spot = frameSpot(fr);
+  loc.textContent = spot.text;
+  if (spot.code === null) {
     row.append(tg, loc);
     row.style.cursor = 'default';
     return row;
   }
-  const sc = at.sc;
-  const pm = restoredPosOf.get(sc);
-  const rec = typeof sc.recovered === 'string' && pm ? sc.recovered : null;
-  const g = rec !== null ? mapRange(pm!, 'input-to-gen', at.offset, at.offset + 1, rec)?.start ?? -1 : -1;
   const code = document.createElement('code');
   code.className = 'req-writer-code';
-  if (rec !== null && g >= 0) {
-    let line = 1;
-    for (let i = rec.indexOf('\n'); i >= 0 && i < g; i = rec.indexOf('\n', i + 1)) line++;
-    const s = rec.lastIndexOf('\n', g - 1) + 1;
-    const e = rec.indexOf('\n', g);
-    loc.textContent = shortUrl(sc.url) + ' 还原后第 ' + line + ' 行 · ' + fn;
-    code.textContent = rec.slice(s, e < 0 ? rec.length : e).trim().slice(0, 240);
-  } else {
-    loc.textContent = shortUrl(sc.url) + ' 第 ' + (lineForOffset(lineStartsOfScript(sc), at.offset) + 1) + ' 行 · ' + fn;
-    code.textContent = sc.source.slice(at.offset, at.offset + 160).replace(/\s+/g, ' ');
-  }
+  code.textContent = spot.code;
   row.append(tg, loc, code);
   row.title = '在代码里定位这一行';
-  row.addEventListener('click', () => {
-    void jumpToFunction({ scriptId: fr.scriptId, lineNumber: fr.lineNumber, columnNumber: fr.columnNumber }, true).then((why) => { if (why) setStatus('定位：' + why); });
-  });
+  row.addEventListener('click', () => jumpToFrame(fr));
   return row;
 }
 /** 一个值最早出现在哪一帧：从读到它的那一帧往上，局部变量里还有它的最外面一帧。null：读过的几帧里都有（更上面的没读，定不了） */
@@ -3709,12 +3717,13 @@ function outermostHolder(c: CallRecordRow, a: CallValue): { frame: number; names
 /**
  * 一次记录到的调用的调用栈，标出加密位置：消息、密钥是在哪一帧给出的——再往上的帧里已经没有这个值的那一层
  * （它在那一帧是参数：是调用它的那一行现拼的；不是参数：是那个函数里自己算的）。定不了时标第一个不在加密函数那个脚本里的帧。
+ * place：标出来的那一帧（标了几帧的取第一个——消息那一帧）；记录里没有调用栈时没有。
  * 返回 null：用户已经点了别的字段
  */
-async function callStackRows(c: CallRecordRow, marks: { what: string; verb: string; value: CallValue }[], alive: () => boolean, produced = false, word: '加密' | '解密' = '加密', owner: LocalOwner = 'field'): Promise<HTMLElement[] | null> {
+async function callStackRows(c: CallRecordRow, marks: { what: string; verb: string; value: CallValue }[], alive: () => boolean, produced = false, word: '加密' | '解密' = '加密', owner: LocalOwner = 'field'): Promise<{ rows: HTMLElement[]; place: CallRecordFrame | null } | null> {
   const out: HTMLElement[] = [];
   const first = c.frames[0];
-  if (!first) return out;
+  if (!first) return { rows: out, place: null };
   const made: { what: string; verb: string; frame: number; inside: boolean }[] = [];
   for (const m of marks) {
     const h = outermostHolder(c, m.value);
@@ -3754,7 +3763,16 @@ async function callStackRows(c: CallRecordRow, marks: { what: string; verb: stri
       : !made.length && i === biz ? (produced ? word + '位置：这里调用了它' : word + '位置：这里调用了' + word) : i === 0 ? (produced ? '算出这个值的函数' : word + '函数') : i < top ? (i < biz ? word + '函数内部' : '原样传下去') : '再往上 #' + i;
     out.push(callFrameRow(fr, tag, here.length > 0 || (!made.length && i === biz)));
   });
-  return out;
+  return { rows: out, place: c.frames[made.length ? made[0].frame : biz] ?? null };
+}
+/**
+ * 「加密位置 / 解密位置」的标题：标出来的那一帧在哪，点了定位。
+ * 2026-12-05：标题原来写的是记录到的那个函数（CryptoJS 的 decrypt），而要找的位置是业务代码里调用它的那一处（调用栈里标出来的那一行）
+ */
+function placeHead(word: '加密' | '解密', fr: CallRecordFrame): HTMLDivElement {
+  const spot = frameSpot(fr);
+  const h = provHead('ok', word + '位置', spot.text);
+  return spot.code === null ? h : provClick(h, '在代码里定位这一行', () => jumpToFrame(fr));
 }
 /** 记录到的一个参数是怎么来的：与请求里的哪些值相同、是不是写死的；都不是就是调用时算出来的 */
 /** 短的一段（"9527" 这种）是不是带着引号原样写在这次调用的调用栈前几帧所在的那几行代码里 */
@@ -3899,6 +3917,8 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
   const returned = innermost?.m;
   let shown: CallRecordRow | null = null;
   let produced = false;
+  /** 「加密位置」那个标题在 out 里的位置（-1：还没有这个标题，放在调用栈前面） */
+  let placeAt = -1;
   const marksOf = (m: CallMatch, c: CallRecordRow): { what: string; verb: string; value: CallValue }[] => [
     ...(m.msg !== undefined && c.args[m.msg] ? [{ what: '消息', verb: '拼成', value: c.args[m.msg] }] : []),
     ...(m.key !== undefined && c.args[m.key] ? [{ what: '密钥', verb: '给出', value: c.args[m.key] }] : []),
@@ -3917,8 +3937,10 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
   } else if (returned) {
     const c = byId.get(returned.id)!;
     shown = c;
+    // 标题先写函数占着位置：调用栈看完之后换成标出来的那一帧
+    placeAt = out.length;
     out.push(provHead('ok', '加密位置', c.label));
-    out.push(provEvidence('依据：' + when(c) + '页面调用了它，'
+    out.push(provEvidence('依据：' + when(c) + (c.frames.length > 1 ? '页面从这一处调用了 ' : '页面调用了 ') + c.label + '，'
       + (returned.how === 'returned' ? '它的返回值就是这个值' : returned.how === 'returned-bytes' ? '它返回的字节写成' + (/^[A-Za-z]/.test(returned.output ?? '') ? ' ' : '') + returned.output + '就是这个值' : '这个值是它的返回值里的一段')));
     // 加密函数：记录到的参数当密钥，在本地按标准算法解开了，算法也就确定了
     const sources: SecretSource[] = c.args.filter((a) => (a.s ?? a.h ?? '').length <= 4096).map((a) => (a.s !== undefined ? { from: '记录到的变量 ' + a.name, text: a.s, near: true } : { from: '记录到的变量 ' + a.name, bytes: (a.h!.match(/../g) ?? []).map((x) => parseInt(x, 16)), near: true }));
@@ -3979,7 +4001,12 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
           + (callRec.seeds ? '；正在从写「' + callRec.seedField + '」的函数往里追（已追到 ' + recPoints.filter((m) => m.kind === 'traced' && m.depth >= 1 && m.ok).length + ' 个函数）：每发一次请求追深一层，让页面再发一次，再点新请求里的这个字段'
             : callRec.active ? '' : '；点「再记录」会从这个字段的写入位置所在的函数往里追'));
   }
-  if (shown) { const rows = await callStackRows(shown, shownMarks, alive, produced); if (!rows) return null; out.push(...rows); }
+  if (shown) {
+    const st = await callStackRows(shown, shownMarks, alive, produced);
+    if (!st) return null;
+    if (st.place && shown.frames.length > 1) { if (placeAt >= 0) out[placeAt] = placeHead('加密', st.place); else out.push(placeHead('加密', st.place)); }
+    out.push(...st.rows);
+  }
   // 字段的名字也是算出来的（一串十六进制）：同样拿记录到的调用去对
   if (/^[0-9a-f]{16,}$/i.test(f.field) && !/[.[]/.test(f.path)) {
     const ns = await localTry<CallSearch>({ job: 'match-calls', value: f.field, calls, findings, maxMs: 2500, slice: true }, 'field', '加密方式核对：对字段的名字出错');
@@ -3990,7 +4017,7 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
       res.nameComputed = true;
       out.push(provLine('ok', '这个字段的名字「' + f.field + '」也是算出来的：' + formula(m, c) + '（' + when(c) + '的另一次调用，同样在本地重算核对过）'));
       if (!(await inputs(m, c))) return null;
-      if (c !== shown) { const rows = await callStackRows(c, marksOf(m, c), alive); if (!rows) return null; out.push(...rows); }
+      if (c !== shown) { const st = await callStackRows(c, marksOf(m, c), alive); if (!st) return null; out.push(...st.rows); }
     }
   }
   return res;
@@ -4959,10 +4986,12 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
   const rec = recordedDecryptCall(value, r);
   if (rec) {
     const { c, arg } = rec;
-    const rows = await callStackRows(c, [], () => seq === respSeq, false, '解密', 'resp');
-    if (seq !== respSeq || !rows) return;
-    recPlace = [provHead('ok', '解密位置', c.label), provEvidence('依据：' + (c.time >= r.time - 50 ? '发这次请求之后 ' + fmtAgo(Math.max(0, c.time - r.time)) : '更早的一次请求返回过同样的密文，那时') + '页面调用了它，'
-      + (arg.frame === 0 ? '传给它的' : '调用它的那几层里的') + '变量 ' + arg.name + ' 就是这段密文' + (arg.s === undefined ? '（解码后的字节）' : '')), ...rows];
+    const st = await callStackRows(c, [], () => seq === respSeq, false, '解密', 'resp');
+    if (seq !== respSeq || !st) return;
+    const from = !!st.place && c.frames.length > 1;
+    recPlace = [from ? placeHead('解密', st.place!) : provHead('ok', '解密位置', c.label),
+      provEvidence('依据：' + (c.time >= r.time - 50 ? '发这次请求之后 ' + fmtAgo(Math.max(0, c.time - r.time)) : '更早的一次请求返回过同样的密文，那时') + (from ? '页面从这一处调用了 ' : '页面调用了 ') + c.label + '，'
+        + (arg.frame === 0 ? '传给它的' : '调用它的那几层里的') + '变量 ' + arg.name + ' 就是这段密文' + (arg.s === undefined ? '（解码后的字节）' : '')), ...st.rows];
     // 这次调用里记录到的别的参数当密钥：密钥是调用时才算出来的也在这里
     const sources: SecretSource[] = c.args.filter((a) => a !== arg && (a.s ?? a.h ?? '').length >= 1 && (a.s ?? a.h ?? '').length <= 4096)
       .map((a) => (a.s !== undefined ? { from: '记录到的变量 ' + a.name, text: a.s, near: true } : { from: '记录到的变量 ' + a.name, bytes: (a.h!.match(/../g) ?? []).map((x) => parseInt(x, 16)), near: true }));
