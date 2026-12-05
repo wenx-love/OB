@@ -21,6 +21,7 @@ import { cryptoEntries, matchCalls, explainText, paramsAt, traceFns, computedHea
 import { findFieldWriters, relateAcrossScripts, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from './field-writers.js';
 import { uuidSources, uuidGensNamed, type UuidSource, type UuidGen } from './uuid-detect.js';
 import { parseSm2Cipher, verifySm2, sm2KeySpots, sm2KeyUses, type Sm2KeySpot, type Sm2KeyUse, type Sm2Verified } from './sm2.js';
+import { rsaDecryptWithKeys, rsaKeySpots, type RsaKeyDecrypt, type RsaKeySpot } from './rsa-key.js';
 
 /** 一个函数在原文里的范围和它的参数个数、名字（按定义位置在页面里找函数对象用） */
 export interface FnAt { start: number; end: number; arity: number; names: string[] }
@@ -79,7 +80,11 @@ export type LocalJob =
   /** 这几处公钥各自传给了哪些调用 */
   | { job: 'sm2-key-uses'; code: string; starts: number[] }
   /** 拿记录到的字节核对 SM2 的密文（C3、C2 的先后，明文） */
-  | { job: 'sm2-match'; value: string; inputs: string[] };
+  | { job: 'sm2-match'; value: string; inputs: string[] }
+  /** 2026-12-05 剑鱼标讯的 secretKey（RSA 私钥解开的 AES 密钥）：拿写成文字的 RSA 密钥解密文 */
+  | { job: 'rsa-key-decrypt'; keys: string[]; ciphers: string[]; maxMs?: number }
+  /** 代码里写着的 RSA 密钥（私钥、公钥） */
+  | { job: 'rsa-key-spots'; code: string };
 
 export interface SitesResult { sites: DecryptSite[]; literals: SecretSource[] }
 export interface CipherResult { hit: CipherHit | null; stats: CipherSearchStats }
@@ -108,7 +113,7 @@ export interface DigestResult {
   timedOut: boolean;
 }
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[] }
-export type LocalResult = Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
+export type LocalResult = RsaKeyDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -276,5 +281,9 @@ function runJob(j: LocalJob): LocalResult {
       const c = parseSm2Cipher(j.value);
       return c ? verifySm2(c, j.inputs) : null;
     }
+    case 'rsa-key-decrypt':
+      return rsaDecryptWithKeys(j.keys, j.ciphers, j.maxMs);
+    case 'rsa-key-spots':
+      return rsaKeySpots(j.code);
   }
 }
