@@ -102,9 +102,14 @@ export function readableText(b: Bytes): string | null {
   return t.length >= 4 && ok / t.length >= 0.98 ? t : null;
 }
 
-/** 开头的这几个字节像文本：可见的 ASCII、换行制表，或者合法的 UTF-8 多字节序列（末尾允许截断） */
-function textStart(b: Bytes): boolean {
+/**
+ * 开头的这几个字节像文本：可见的 ASCII、换行制表，或者合法的 UTF-8 多字节序列（末尾允许截断）。
+ * mid：这一段是从明文中间切下来的（CBC 的第二个分组），开头允许是一个多字节字符的后几个字节（最多 3 个 0x80～0xBF）。
+ * 2026-12-05：明文 {"Keyword":"冲锋衣",…} 的第二个分组从「锋」的后两个字节开始，原来当成不像文本、对的密钥也跳过了
+ */
+function textStart(b: Bytes, mid = false): boolean {
   let i = 0;
+  if (mid) while (i < 3 && i < b.length && (b[i] & 0xc0) === 0x80) i++;
   while (i < b.length) {
     const c = b[i];
     if (c < 0x80) { if (c < 0x20 ? c !== 9 && c !== 10 && c !== 13 : c === 0x7f) return false; i++; continue; }
@@ -118,16 +123,16 @@ function textStart(b: Bytes): boolean {
 
 /**
  * 解出来的开头这一段像明文：是文本，或者是压缩数据的头。last 为真表示这一段到了密文的末尾，
- * 里面带着填充（PKCS7 一类：最后一个字节是填充的长度；或者补 0），先去掉再看
+ * 里面带着填充（PKCS7 一类：最后一个字节是填充的长度；或者补 0），先去掉再看。mid：见 textStart
  */
-function headLooksPlain(b: Bytes, bs: number, last: boolean): boolean {
+function headLooksPlain(b: Bytes, bs: number, last: boolean, mid = false): boolean {
   if (compression(concatBytes(b, new Uint8Array(4)))) return true;
-  if (!last) return textStart(b);
+  if (!last) return textStart(b, mid);
   const n = b[b.length - 1];
-  if (n >= 1 && n <= bs && n <= b.length) { const body = b.subarray(0, b.length - n); if (body.length === 0 || textStart(body)) return true; }
+  if (n >= 1 && n <= bs && n <= b.length) { const body = b.subarray(0, b.length - n); if (body.length === 0 || textStart(body, mid)) return true; }
   let z = b.length;
   while (z > 0 && b[z - 1] === 0) z--;
-  return z > 0 && textStart(b.subarray(0, z));
+  return z > 0 && textStart(b.subarray(0, z), mid);
 }
 
 const sameBytes = (a: Bytes, b: Bytes): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -328,7 +333,7 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
         const p2 = new Uint8Array(bs);
         c.decryptBlock(B, bs, p2, 0);
         for (let i = 0; i < bs; i++) p2[i] ^= B[i];
-        if (!headLooksPlain(p2, bs, B.length === 2 * bs)) {
+        if (!headLooksPlain(p2, bs, B.length === 2 * bs, true)) {
           // 明文压缩过时第二个分组是二进制，看不出这把密钥对不对：用近的 IV、全 0、密钥看第一个分组是不是压缩数据的头，是的话整段解压核对
           const zIvs: { iv: Bytes; m: KeyMaterial | null; rule?: CipherHit['ivRule'] }[] = [
             ...nearIvs.filter((y) => y.bytes.length === bs).map((y) => ({ iv: y.bytes, m: y })),
