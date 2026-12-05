@@ -5125,15 +5125,48 @@ function actionLink(text: string, tip: string, onClick: () => void): HTMLDivElem
  * 解开密文后的细节（describeHit）。2026-12-05 用户嫌乱：密文的长度、填充在开头和结论里已经写了，不再重复（Salted__ 那种要说明的除外）；依据用灰色小字、放在最后
  */
 function hitDetails(h: CipherHit): HTMLElement[] {
-  const out: HTMLElement[] = [];
+  const rows: string[] = [];
   let ev: HTMLElement | null = null;
   for (const d of describeHit(h)) {
     if (d.startsWith('密文：') && !h.derived) continue;
     if (d.startsWith('填充：') && h.padding && h.padding !== 'None') continue;
-    if (d.startsWith('依据：')) ev = provEvidence(d); else out.push(provLine('info', d));
+    if (d.startsWith('依据：')) ev = provEvidence(d); else rows.push(d);
   }
+  const out: HTMLElement[] = rows.length ? [paramBox(rows)] : [];
   if (ev) out.push(ev);
   return out;
+}
+/**
+ * 2026-12-05 用户（截图：密钥、IV 两行）：「如果是有密钥、IV这种能不能像上面这样有个框把他们一起写进去」。
+ * 参数（密钥、IV、口令、盐……）放进一个框，一个参数一行：左边是名字，右边上面是值本身（等宽字体），下面一行小字是长度、十六进制、来历。
+ * 每一行的文字和原来那一行一样（「密钥：32 字节，"…"（十六进制 …）——记录到的变量 c」），只是分了几段、换了排法
+ */
+function paramBox(lines: string[]): HTMLDivElement {
+  const box = document.createElement('div');
+  box.className = 'req-params';
+  box.dataset.role = 'params';
+  const span = (cls: string, text: string): HTMLSpanElement => { const x = document.createElement('span'); x.className = cls; x.textContent = text; return x; };
+  for (const line of lines) {
+    const row = provLine('info', '');
+    row.dataset.role = 'param';
+    const cut = line.indexOf('：');
+    const label = cut > 0 && cut <= 12 ? line.slice(0, cut + 1) : '';
+    const rest = line.slice(label.length);
+    if (label) row.append(span('pk', label));
+    const val = span('pv', '');
+    // 「32 字节，"文字"（十六进制 …）——来历」/「16 字节，十六进制 …——来历」：值本身单独一行，别的是下面的小字
+    // px：只为连成一句话用的标点（逗号、括号），分开排之后不显示
+    const m = /^(\d+ 字节)，("(?:[^"\\]|\\.)*")（(十六进制 [0-9a-f]+)）([\s\S]*)$/.exec(rest);
+    const hex = m ? null : /^(\d+ 字节)，(十六进制) ([0-9a-f]+)([\s\S]*)$/.exec(rest);
+    const quoted = /^("(?:[^"\\]|\\.)*")(——[\s\S]*)$/.exec(rest);
+    if (m) val.append(span('pm', m[1]), span('px', '，'), span('pt', m[2]), span('px', '（'), span('pm', m[3]), span('px', '）'), span('pm', m[4]));
+    else if (hex) val.append(span('pm', hex[1]), span('px', '，'), span('pm', hex[2]), span('px', ' '), span('pt', hex[3]), span('pm', hex[4]));
+    else if (quoted) val.append(span('pt', quoted[1]), span('pm', quoted[2]));
+    else val.append(span('pn', rest));
+    row.append(val);
+    box.append(row);
+  }
+  return box;
 }
 /** 本地解出来之后：结论、密钥和 IV、它们写在哪、页面里解它的地方、依据。path：返回内容里解开的是哪一部分（加密字段里不写） */
 function localHitLines(local: LocalDecrypt, path: string, withSite = true): HTMLElement[] {
@@ -5151,8 +5184,17 @@ function localHitLines(local: LocalDecrypt, path: string, withSite = true): HTML
     const u = local.used[Number(ui)];
     if (!s || !u || si !== undefined || s.at === undefined) continue;
     const spot = codeSpot(u.sc, u.code, s.at, u.restored);
-    const line = out.find((x) => x.dataset.role !== 'head' && x.textContent?.startsWith(what + '：'));
-    if (line) { line.textContent += '，写在 ' + spot.text + '（点这里定位）'; provClick(line, '在代码里定位这个字面量', spot.jump); }
+    const line = out.flatMap((x) => (x.dataset.role === 'params' ? Array.from(x.children) as HTMLElement[] : [x])).find((x) => x.dataset.role !== 'head' && x.textContent?.startsWith(what + '：'));
+    if (line) {
+      const more = document.createElement('span');
+      more.className = 'pm';
+      more.textContent = '写在 ' + spot.text + '（点这里定位）';
+      const comma = document.createElement('span');
+      comma.className = 'px';
+      comma.textContent = '，';
+      (line.querySelector('.pv') ?? line).append(comma, more);
+      provClick(line, '在代码里定位这个字面量', spot.jump);
+    }
     else out.push(provLink('info', what + ' 写在 ' + spot.text + '（点这里定位）', '在代码里定位这个字面量', spot.jump));
   }
   if (local.site && withSite) {
