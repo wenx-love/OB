@@ -1,4 +1,4 @@
-import { _ as _traverse$1, F as sha256$1, G as replacementOf, d as getScriptAst, H as findFunctionPathsByEntry, I as analyzeFunctionFeatures, J as helperReportFor, f as findCallPathsAt, K as resolveCalleeIdentity, L as resolveWrappedCall, M as hasConstMemberArgs, N as callArgValues, O as checkArgValues, P as checkArg, e as replacementParentProblem, Q as functionOfBinding, R as MAX_HELPER_DEPTH, l as libExports, p as parseCode, T as resolveFunctionName, U as wrapperInnerCallOf, V as isSelfReplacementOf, W as applyPrivateCache, X as cacheShapeRecipe, t as traverse$3, Y as libExports$1, g as generate, Z as guessByShape, $ as publishedNames, a0 as standardVectorMatch, a1 as freeGlobalReads, a2 as globalValuesExpression, a3 as parseGlobalValues, a4 as pausedFunctionRange, a5 as resolvePauseBindings, a6 as informative, a7 as structuralNamesAt, a8 as listEvalDecoderCalls, a9 as VM_KIND_TEXT, aa as fnName$3, y as detectCryptoConstants, C as hashCandidates, ab as extractWireFields, ac as requestLabel, ad as matchPauseValues, ae as validateCaptures, af as lineStartOffsets, ag as planSemanticNames, ah as observedConstantFields, ai as recordFieldObservations, v as fieldValueText } from "./chunks/__vite-browser-external-BlSzTeeP.js";
+import { _ as _traverse$1, F as sha256$1, G as replacementOf, d as getScriptAst, H as findFunctionPathsByEntry, I as analyzeFunctionFeatures, J as helperReportFor, f as findCallPathsAt, K as resolveCalleeIdentity, L as resolveWrappedCall, M as hasConstMemberArgs, N as callArgValues, O as checkArgValues, P as checkArg, e as replacementParentProblem, Q as functionOfBinding, R as MAX_HELPER_DEPTH, l as libExports, p as parseCode, T as resolveFunctionName, U as wrapperInnerCallOf, V as isSelfReplacementOf, W as applyPrivateCache, X as cacheShapeRecipe, t as traverse$3, Y as libExports$1, g as generate, Z as guessByShape, $ as publishedNames, a0 as standardVectorMatch, a1 as freeGlobalReads, a2 as globalValuesExpression, a3 as parseGlobalValues, a4 as resolvePauseBindings, a5 as informative, a6 as structuralNamesAt, a7 as listEvalDecoderCalls, a8 as pausedFunctionRange, a9 as VM_KIND_TEXT, aa as fnName$3, y as detectCryptoConstants, C as hashCandidates, ab as extractWireFields, ac as requestLabel, ad as matchPauseValues, ae as validateCaptures, af as lineStartOffsets, ag as planSemanticNames, ah as observedConstantFields, ai as recordFieldObservations, v as fieldValueText } from "./chunks/__vite-browser-external-XZtCjG8J.js";
 import { a as readerExpression, d as dispatchExpression, b as rangeCondition, F as FN_SOURCE_MAX } from "./chunks/vm-trace-page-DXqsDkhP.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -4679,6 +4679,7 @@ function noopPanel() {
     checkHashVectors: async () => [],
     closureEval: async () => null,
     responseBody: async () => ({ error: "没有连接调试器" }),
+    liveHtml: async () => ({ error: "没有连接调试器" }),
     tryDecrypt: async () => []
   };
 }
@@ -5751,11 +5752,21 @@ function initManualPanel(ctx) {
     }
     if (out.length || gone.length) ctx.setGlobalValues(script.url, out, gone);
   }
-  async function recordPauseValues2(frame, script) {
-    if (!ctx.setPauseValues || !script.source) return null;
+  let pauseRead = null;
+  function readPauseValues(frame, script) {
+    const key = frame.pauseId + ":" + frame.index + ":" + script.scriptId;
+    if (pauseRead && pauseRead.key === key) return pauseRead.task;
+    const task = readPauseValuesNow(frame, script).catch(() => null);
+    pauseRead = { key, task };
+    return task;
+  }
+  async function readPauseValuesNow(frame, script) {
+    if (!script.source) return null;
+    const gen = pauseGen;
     const r = await request({ type: "manual-capture-get-scopes", frameIndex: frame.index, pauseId: frame.pauseId, expandObjects: true }, "manual-capture-scopes-response");
     const d = r && r.data;
     if (!d || !d.success) return null;
+    if (gen !== pauseGen) return null;
     const values = [];
     const shown = [];
     const seen = /* @__PURE__ */ new Set();
@@ -5787,6 +5798,23 @@ function initManualPanel(ctx) {
     const range2 = pausedFunctionRange(ast, pos2);
     if (range2 && ctx.showPauseValues) ctx.showPauseValues(script.url, { ...range2, values: shown });
     lastShown = new Map(shown.map((x) => [x.name, x.text]));
+    return { values, ast, pos: pos2 };
+  }
+  async function showPauseEarly(gen) {
+    if (!ctx.showPauseValues) return;
+    const r = await request({ type: "manual-capture-get-frames" }, "manual-capture-frames-response").catch(() => null);
+    const d = r && r.data;
+    if (gen !== pauseGen || !d || !d.success) return;
+    const top = d.frames[0];
+    if (!top) return;
+    const script = ctx.getScript(top.scriptId);
+    if (script && script.source && !ctx.isRetired(script.scriptId)) await readPauseValues(top, script);
+  }
+  async function recordPauseValues2(frame, script) {
+    if (!ctx.setPauseValues || !script.source) return null;
+    const pr = await readPauseValues(frame, script);
+    if (!pr) return null;
+    const { values, ast, pos: pos2 } = pr;
     const all = resolvePauseBindings(ast, pos2, values);
     ctx.setConstValues?.(script.url, all.filter((v) => v.kind && !v.fields).map((v) => ({ declStart: v.declStart, value: v.value, kind: v.kind, truncated: !!v.truncated })));
     await readPageGlobals(frame, script, ast, values).catch(() => void 0);
@@ -6288,6 +6316,7 @@ function initManualPanel(ctx) {
     paused = true;
     renderState();
     setInfo("收到暂停（" + info.reason + "），正在读取调用栈…");
+    void showPauseEarly(pauseGen);
     void drive();
   }
   const globalDone = /* @__PURE__ */ new Set();
@@ -6496,6 +6525,16 @@ function initManualPanel(ctx) {
         }
       }
       return { error: d && d.error || "后台没有返回结果" };
+    },
+    liveHtml: async () => {
+      try {
+        const r = await request({ type: "manual-capture-page-html" }, "manual-capture-page-html-response");
+        const d = r && r.data;
+        if (d && d.success && typeof d.html === "string") return { url: String(d.url ?? ""), html: d.html };
+        return { error: d && d.error || "后台没有返回结果" };
+      } catch (e) {
+        return { error: errText(e) };
+      }
     },
     fullObject: async (objectId, pauseId) => {
       const r = await request({ type: "manual-capture-full-object", objectId, pauseId }, "manual-capture-full-object-response");
@@ -13630,6 +13669,7 @@ function restoreIfCaptured(script) {
 }
 function selectScript(script, li) {
   activeScript = script;
+  pauseScrolled.clear();
   setTimeout(() => vmPanel?.refresh(), 0);
   prioritizeActiveAnalysis();
   saveScriptsToCache();
@@ -13970,7 +14010,7 @@ function renderRestoredView(script) {
   }
   showTransforms(script.transforms || []);
   btnCopyRecovered.disabled = false;
-  applyPauseMark(script, true);
+  applyPauseMark(script, "soft");
 }
 btnRecover.addEventListener("click", async () => {
   if (!activeScript) return;
@@ -15911,16 +15951,18 @@ function definesWanted(sc, wanted) {
   return new RegExp(`(?:^|[,{\\s])["']?(?:` + ids.join("|") + `)["']?\\s*(?::\\s*(?:function\\b|\\(|[A-Za-z_$][\\w$]*\\s*=>)|\\([\\w$,\\s]*\\)\\s*\\{)`).test(sc.source);
 }
 let pageDocsKept = null;
-function pageDocuments() {
+function capturedDocuments() {
   if (pageDocsKept) return Promise.resolve(pageDocsKept);
   return new Promise((resolve) => {
-    const out = [];
+    const docs = [];
+    const missing = [];
     let done = false;
     const finish2 = () => {
       if (!done) {
         done = true;
-        if (out.length) pageDocsKept = out;
-        resolve(out);
+        const got = { docs, missing };
+        if (docs.length) pageDocsKept = got;
+        resolve(got);
       }
     };
     setTimeout(finish2, 6e3);
@@ -15931,19 +15973,21 @@ function pageDocuments() {
         return;
       }
       iw.getResources((resources) => {
-        const docs = (resources ?? []).filter((r) => r && r.type === "document" && /^https?:/.test(String(r.url))).slice(0, 4);
-        let left = docs.length;
+        const listed = (resources ?? []).filter((r) => r && r.type === "document" && /^https?:/.test(String(r.url))).slice(0, 4);
+        let left = listed.length;
         if (!left) {
           finish2();
           return;
         }
-        for (const r of docs) {
+        for (const r of listed) {
           try {
             r.getContent((content, encoding) => {
-              if (typeof content === "string" && encoding !== "base64" && content.length <= 5e6) out.push({ url: String(r.url), content });
+              if (typeof content === "string" && content.length > 0 && encoding !== "base64" && content.length <= 5e6) docs.push({ url: String(r.url), content });
+              else missing.push(String(r.url));
               if (--left === 0) finish2();
             });
           } catch {
+            missing.push(String(r.url));
             if (--left === 0) finish2();
           }
         }
@@ -15952,6 +15996,30 @@ function pageDocuments() {
       finish2();
     }
   });
+}
+async function pageDocuments() {
+  const { docs, missing } = await capturedDocuments();
+  if (docs.length && !missing.length) return docs;
+  if (!manualPanel || rtStatus !== "connected") return docs;
+  const live = await manualPanel.liveHtml();
+  if ("error" in live || !live.html) return docs;
+  const noHash = (u) => u.split("#")[0];
+  if (docs.length && !missing.some((u) => noHash(u) === noHash(live.url))) return docs;
+  return [...docs, { url: live.url, content: live.html, live: true }];
+}
+function liveHtmlHit(html, find) {
+  const re = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>|<meta\b[^>]*>/gi;
+  for (let m = re.exec(html); m; m = re.exec(html)) {
+    if (m[2] !== void 0) {
+      if (/\ssrc\s*=/i.test(m[1] ?? "")) continue;
+      const at = find(m[2]);
+      if (at >= 0) return { where: "内联脚本", code: m[2], at };
+    } else {
+      const at = find(m[0]);
+      if (at >= 0) return { where: " meta 标签", code: m[0], at };
+    }
+  }
+  return null;
 }
 const FIELD_WHERE = { query: "query 参数 ", body: "请求体字段 ", form: "表单字段 ", header: "请求头 ", cookie: "Cookie " };
 const HASH_CALL = /^(md5|hex_?md5|sha1|sha256|sha512|sha3|sm3|hmac\w*|\w*hmac|sign\w*|\w*sign|signature|getSign\w*|digest|hash\w*)$/i;
@@ -16068,6 +16136,15 @@ async function fieldOriginLines(r, f, alive, progress) {
     if (!alive()) return null;
     res.pageDocs = docs.length;
     for (const d of docs) {
+      if (d.live) {
+        const hit = liveHtmlHit(d.content, inCode);
+        if (!hit) continue;
+        out.push(provHead("ok", "加密方式", "页面没有算，是页面 HTML 里的" + hit.where + "写着的（" + pageName(d.url) + "）"));
+        out.push(provLine("info", "原文：" + around(hit.code, hit.at)));
+        out.push(provEvidence("服务器生成页面时写进去的，页面原样带上（重新打开页面，服务器可能给一个新的）"));
+        out.push(provEvidence("页面 HTML 的原文浏览器没有留下（DevTools 在页面打开之后才打开时会这样），这是在页面现在的 HTML 里找到的（Elements 面板里看得到），所以没有原文的行号"));
+        return settled();
+      }
       const at = inCode(d.content);
       if (at < 0) continue;
       out.push(provHead("ok", "加密方式", "页面没有算，是页面的 HTML 里写着的（" + pageName(d.url) + " 第 " + lineOf(d.content, at) + " 行）"));
@@ -16689,6 +16766,11 @@ async function verbatimSpot(v) {
     return { text: (inline ? "原样写在页面 HTML 里的内联脚本里（" + pageName(d.url) + " 第 " + (d.startLine + lineOf(d.source, at)) + " 行；服务器生成页面时写进去的）" : d.url ? "原样写在脚本 " + shortUrl(d.url) + " 里" : "原样写在页面运行时生成的一段脚本里") + "：" + around(d.source, at) };
   }
   for (const d of await pageDocuments()) {
+    if (d.live) {
+      const hit = liveHtmlHit(d.content, inCode);
+      if (hit) return { text: "原样写在页面 HTML 里的" + hit.where + "里（" + pageName(d.url) + "，页面现在的 HTML；服务器生成页面时写进去的）：" + around(hit.code, hit.at) };
+      continue;
+    }
     const at = inCode(d.content);
     if (at >= 0) return { text: "原样写在页面的 HTML 里（" + pageName(d.url) + " 第 " + lineOf(d.content, at) + " 行；服务器生成页面时给的）：" + around(d.content, at) };
   }
@@ -18559,7 +18641,7 @@ function markPauseRow(pre, lineIdx, scroll) {
   if (!row) return false;
   row.classList.add("pause-line");
   refreshGutterMarks(pre);
-  if (scroll) scrollToPauseRow(pre);
+  if (scroll) scrollToPauseRow(pre, scroll === "soft");
   return true;
 }
 const pendingPauseScroll = /* @__PURE__ */ new Set();
@@ -18589,7 +18671,9 @@ function pauseLog(msg) {
   if (pauseDebug.length > 60) pauseDebug.shift();
 }
 const paneName = (pre) => pre === codeOriginal ? "L" : "R";
-function scrollToPauseRow(pre) {
+let pauseSeq = 0;
+const pauseScrolled = /* @__PURE__ */ new Map();
+function scrollToPauseRow(pre, soft = false) {
   const row = pre.querySelector("tr.code-row.pause-line");
   if (!row) {
     pauseLog(paneName(pre) + " scroll: no marked row");
@@ -18602,7 +18686,13 @@ function scrollToPauseRow(pre) {
     return;
   }
   pendingPauseScroll.delete(pre);
+  const last = pauseScrolled.get(pre);
+  if (soft && last && last.seq === pauseSeq && Math.abs(pre.scrollTop - last.top) > 4) {
+    pauseLog(paneName(pre) + " scroll: user moved away → keep");
+    return;
+  }
   scrollRowToCenter(pre, row);
+  pauseScrolled.set(pre, { seq: pauseSeq, top: pre.scrollTop });
 }
 function scrollRowToCenter(pre, row) {
   const panels = document.getElementById("code-panels");
@@ -18649,7 +18739,7 @@ function applyPauseMark(script, scroll) {
   decorateInline();
   return marked;
 }
-function revealPause(frame) {
+function revealPause(frame, early = false) {
   const script = discoveredScripts.get(frame.scriptId);
   if (!script || !script.source) {
     pauseMark = null;
@@ -18670,7 +18760,8 @@ function revealPause(frame) {
   updateBackToPause();
   pauseLog("reveal: Lh=" + codeOriginal.clientHeight + " Rh=" + codeRecovered.clientHeight);
   const searching = !!document.querySelector(".code-panel.searching");
-  const r = applyPauseMark(activeScript, !searching);
+  const r = applyPauseMark(activeScript, searching ? false : early ? true : "soft");
+  if (early) return;
   if (searching) rtLog("info", "搜索框开着：断点行已标出，没有自动跳转（关掉搜索框后可在 Sources 里继续操作）");
   if (!isPauseScript(activeScript)) rtLog("info", "断点所在脚本不是当前选中的脚本，未跳转（选中它后会自动标出断点行）");
   else if (!r.original || !r.recovered) rtLog("info", "断点行：" + (r.original ? "" : "左栏未能定位；") + (r.recovered ? "" : "右栏未能定位（还没有还原视图或这一行没有对应位置）"));
@@ -19588,12 +19679,14 @@ async function removeBreakpointsAtLine(pre, ln) {
   const list2 = bpsOnPaneLine(pre, sc, ln);
   if (!list2.length) return;
   const wasHit = rtIsPaused && list2.some((b) => rtHitBreakpoints.includes(b.id));
+  pauseLog("remove-bp: start n=" + list2.length + " wasHit=" + wasHit);
   for (const b of list2) {
     const r = await bpRequest({ type: "debugger-remove-breakpoint", breakpointId: b.id });
     const i = userBreakpoints.indexOf(b);
     if (i >= 0) userBreakpoints.splice(i, 1);
     if (!r.ok) rtLog("warn", "放开断点时后台报错（断点可能已经不在了）：" + r.error);
   }
+  pauseLog("remove-bp: removed");
   markBreakpointRows(activeScript);
   const where = (sc.url ? shortUrl(sc.url) : "动态脚本") + " 第 " + (ln + 1) + " 行的断点";
   if (wasHit && rtIsPaused && rtPort) {
@@ -20088,12 +20181,19 @@ function handleDebuggerEvent(msg) {
         pauseTrail.push({ time: Date.now(), frames: ev.info.callFrames.slice(0, 16).map((f) => ({ scriptId: String(f.location?.scriptId ?? ""), lineNumber: f.location?.lineNumber ?? 0, columnNumber: f.location?.columnNumber ?? 0 })) });
         if (pauseTrail.length > 300) pauseTrail.splice(0, pauseTrail.length - 300);
       }
+      pauseLog("event: paused");
+      pauseSeq++;
       updateRtPauseUI(ev.info);
+      {
+        const top = ev.info?.callFrames?.[0];
+        if (top?.location?.scriptId) revealPause({ scriptId: String(top.location.scriptId), location: { lineNumber: top.location.lineNumber ?? 0, columnNumber: top.location.columnNumber ?? 0 } }, true);
+      }
       manualPanel?.onPaused(ev.info);
       selEvalPauseChanged();
       break;
     }
     case "resumed": {
+      pauseLog("event: resumed");
       rtIsPaused = false;
       rtHitBreakpoints = [];
       rtPausedScriptId = null;
@@ -20721,6 +20821,7 @@ manualPanel = initManualPanel({
       full: new Map(info.values.map((v) => [v.name, v.full ?? v.text])),
       refs: new Map(info.values.filter((v) => v.objectId && typeof v.pauseId === "number").map((v) => [v.name, { objectId: v.objectId, pauseId: v.pauseId }]))
     };
+    pauseLog("inline values: " + info.values.length);
     decorateInline();
   },
   // T 行：沙箱预解码在扩展的沙箱页里执行（与被调试页面隔离）

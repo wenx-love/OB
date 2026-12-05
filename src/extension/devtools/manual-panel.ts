@@ -134,6 +134,11 @@ export interface ManualPanel {
   /** 2026-12-03 路线第 8 项：一个请求的返回内容（Network.getResponseBody）；取不到时给原因 */
   responseBody(requestId: string, url: string): Promise<{ body: string; base64Encoded: boolean; truncated: boolean; via?: string } | { error: string }>;
   /**
+   * 2026-12-05 页面现在的 HTML（主文档，DOM.getOuterHTML：不在页面里执行代码）。页面 HTML 的原文读不到时用
+   * （DevTools 在页面加载之后才打开，浏览器已不留原文）；没有连接调试器、读不到时给原因
+   */
+  liveHtml(): Promise<{ url: string; html: string } | { error: string }>;
+  /**
    * 2026-12-03 路线第 8 项：用页面里的解密函数只读地解一次 value。[start, end) 为函数在原文里的范围；
    * 暂停时先在各帧里找，再在脚本所在的执行上下文里找；按 outsideRefFor 的写法取到的必须是这个函数（看定义位置）。
    * ref、nested 由调用的地方先算好（response-decode.ts 的 outsideRefsFor，面板在 Worker 里算）：这里不解析脚本、不走语法树
@@ -229,6 +234,7 @@ function noopPanel(): ManualPanel {
     checkHashVectors: async () => [],
     closureEval: async () => null,
     responseBody: async () => ({ error: '没有连接调试器' }),
+    liveHtml: async () => ({ error: '没有连接调试器' }),
     tryDecrypt: async () => [],
   };
 }
@@ -2144,6 +2150,16 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         }
       }
       return { error: (d && d.error) || '后台没有返回结果' };
+    },
+    liveHtml: async () => {
+      try {
+        const r = await request({ type: 'manual-capture-page-html' }, 'manual-capture-page-html-response');
+        const d = r && r.data;
+        if (d && d.success && typeof d.html === 'string') return { url: String(d.url ?? ''), html: d.html };
+        return { error: (d && d.error) || '后台没有返回结果' };
+      } catch (e: any) {
+        return { error: errText(e) };
+      }
     },
     fullObject: async (objectId: string, pauseId: number): Promise<string | null> => {
       const r = await request({ type: 'manual-capture-full-object', objectId, pauseId }, 'manual-capture-full-object-response');

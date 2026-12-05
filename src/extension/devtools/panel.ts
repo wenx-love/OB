@@ -2929,34 +2929,78 @@ function definesWanted(sc: Script, wanted: WantedTarget[]): boolean {
   // 88077: function (n, t, r) {、88077: (n, t, r) => {、88077(n, t, r) {、"abc1": function
   return new RegExp('(?:^|[,{\\s])["\']?(?:' + ids.join('|') + ')["\']?\\s*(?::\\s*(?:function\\b|\\(|[A-Za-z_$][\\w$]*\\s*=>)|\\([\\w$,\\s]*\\)\\s*\\{)').test(sc.source);
 }
-/** 页面的 HTML 文档（主页面和内嵌的页面，最多 4 个，按加载时的原文；用 DevTools 的资源接口读，不在页面里执行代码） */
-let pageDocsKept: { url: string; content: string }[] | null = null;
-function pageDocuments(): Promise<{ url: string; content: string }[]> {
+/**
+ * 页面的 HTML 文档：主页面和内嵌的页面，最多 4 个，按加载时的原文。用 DevTools 的资源接口读，不在页面里执行代码。
+ * live：原文读不到，用的是页面现在的 HTML（DOM 序列化的结果）。行号对不上原文，页面脚本也可能改过 DOM，所以只认 liveHtmlHit 里的那几处。
+ */
+interface PageDoc { url: string; content: string; live?: boolean }
+/** docs：读到了原文的文档；missing：DevTools 列出了、原文读不到的文档地址 */
+let pageDocsKept: { docs: PageDoc[]; missing: string[] } | null = null;
+function capturedDocuments(): Promise<{ docs: PageDoc[]; missing: string[] }> {
   if (pageDocsKept) return Promise.resolve(pageDocsKept);
   return new Promise((resolve) => {
-    const out: { url: string; content: string }[] = [];
+    const docs: PageDoc[] = [];
+    const missing: string[] = [];
     let done = false;
     // 读到了的留着：同一次页面加载里文档的原文不变（页面刷新、跳转时清掉）
-    const finish = (): void => { if (!done) { done = true; if (out.length) pageDocsKept = out; resolve(out); } };
+    const finish = (): void => { if (!done) { done = true; const got = { docs, missing }; if (docs.length) pageDocsKept = got; resolve(got); } };
     setTimeout(finish, 6000);
     try {
       const iw: any = inspectedWindow;
       if (typeof iw.getResources !== 'function') { finish(); return; }
       iw.getResources((resources: any[]) => {
-        const docs = (resources ?? []).filter((r) => r && r.type === 'document' && /^https?:/.test(String(r.url))).slice(0, 4);
-        let left = docs.length;
+        const listed = (resources ?? []).filter((r) => r && r.type === 'document' && /^https?:/.test(String(r.url))).slice(0, 4);
+        let left = listed.length;
         if (!left) { finish(); return; }
-        for (const r of docs) {
+        for (const r of listed) {
           try {
             r.getContent((content: any, encoding: any) => {
-              if (typeof content === 'string' && encoding !== 'base64' && content.length <= 5_000_000) out.push({ url: String(r.url), content });
+              if (typeof content === 'string' && content.length > 0 && encoding !== 'base64' && content.length <= 5_000_000) docs.push({ url: String(r.url), content });
+              else missing.push(String(r.url));
               if (--left === 0) finish();
             });
-          } catch { if (--left === 0) finish(); }
+          } catch { missing.push(String(r.url)); if (--left === 0) finish(); }
         }
       });
     } catch { finish(); }
   });
+}
+/**
+ * 2026-12-05 用户：36kr 登录请求体里的 nonce 是 HTML 内联脚本 window.__GATEWAY_SIGN__="…" 里的值，「为什么没有分析出来」。
+ * 实测：页面先打开，过一阵才打开 DevTools、连接调试器，面板写了「不确定」。
+ *   - 页面 HTML 的原文读不到，Chrome 报 "Resource was not cached"：DevTools 没看到页面加载，浏览器也没留原文。
+ *   - 那段内联脚本只给全局变量赋值，跑完就被 V8 回收了，调试器的脚本列表里也没有它。
+ * 所以主文档的原文读不到时，经调试器读页面现在的 HTML（DOM.getOuterHTML，不在页面里执行代码），标 live。
+ */
+async function pageDocuments(): Promise<PageDoc[]> {
+  const { docs, missing } = await capturedDocuments();
+  if (docs.length && !missing.length) return docs;
+  if (!manualPanel || rtStatus !== 'connected') return docs;
+  const live = await manualPanel.liveHtml();
+  if ('error' in live || !live.html) return docs;
+  // 读到了一部分原文（例如内嵌的页面）：主文档要是读不到原文的那个才用它现在的 HTML。
+  // 读到了的原文里没有这个值，就不能再到现在的 HTML 里找：那里多出来的是页面脚本后来写进去的
+  const noHash = (u: string): string => u.split('#')[0];
+  if (docs.length && !missing.some((u) => noHash(u) === noHash(live.url))) return docs;
+  return [...docs, { url: live.url, content: live.html, live: true }];
+}
+/**
+ * 页面现在的 HTML（live）里，值写在哪。只认两处：没有 src 的 <script> 的正文，<meta> 标签。
+ * 这两处页面脚本一般不会动；别处（属性、文字）的值可能是页面脚本后来写进 DOM 的，不能说是服务器给的
+ */
+function liveHtmlHit(html: string, find: (code: string) => number): { where: string; code: string; at: number } | null {
+  const re = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>|<meta\b[^>]*>/gi;
+  for (let m = re.exec(html); m; m = re.exec(html)) {
+    if (m[2] !== undefined) {
+      if (/\ssrc\s*=/i.test(m[1] ?? '')) continue;
+      const at = find(m[2]);
+      if (at >= 0) return { where: '内联脚本', code: m[2], at };
+    } else {
+      const at = find(m[0]);
+      if (at >= 0) return { where: ' meta 标签', code: m[0], at };
+    }
+  }
+  return null;
 }
 const FIELD_WHERE: Record<string, string> = { query: 'query 参数 ', body: '请求体字段 ', form: '表单字段 ', header: '请求头 ', cookie: 'Cookie ' };
 /** 名字像摘要、签名的调用：它们附近的字面量可能是盐、密钥 */
@@ -3084,6 +3128,15 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
     if (!alive()) return null;
     res.pageDocs = docs.length;
     for (const d of docs) {
+      if (d.live) {
+        const hit = liveHtmlHit(d.content, inCode);
+        if (!hit) continue;
+        out.push(provHead('ok', '加密方式', '页面没有算，是页面 HTML 里的' + hit.where + '写着的（' + pageName(d.url) + '）'));
+        out.push(provLine('info', '原文：' + around(hit.code, hit.at)));
+        out.push(provEvidence('服务器生成页面时写进去的，页面原样带上（重新打开页面，服务器可能给一个新的）'));
+        out.push(provEvidence('页面 HTML 的原文浏览器没有留下（DevTools 在页面打开之后才打开时会这样），这是在页面现在的 HTML 里找到的（Elements 面板里看得到），所以没有原文的行号'));
+        return settled();
+      }
       const at = inCode(d.content);
       if (at < 0) continue;
       out.push(provHead('ok', '加密方式', '页面没有算，是页面的 HTML 里写着的（' + pageName(d.url) + ' 第 ' + lineOf(d.content, at) + ' 行）'));
@@ -3744,6 +3797,12 @@ async function verbatimSpot(v: string): Promise<{ text: string; jump?: () => voi
     return { text: (inline ? '原样写在页面 HTML 里的内联脚本里（' + pageName(d.url) + ' 第 ' + (d.startLine + lineOf(d.source, at)) + ' 行；服务器生成页面时写进去的）' : d.url ? '原样写在脚本 ' + shortUrl(d.url) + ' 里' : '原样写在页面运行时生成的一段脚本里') + '：' + around(d.source, at) };
   }
   for (const d of await pageDocuments()) {
+    if (d.live) {
+      // 原文读不到，用的是页面现在的 HTML：只认内联脚本、meta 标签，没有原文的行号
+      const hit = liveHtmlHit(d.content, inCode);
+      if (hit) return { text: '原样写在页面 HTML 里的' + hit.where + '里（' + pageName(d.url) + '，页面现在的 HTML；服务器生成页面时写进去的）：' + around(hit.code, hit.at) };
+      continue;
+    }
     const at = inCode(d.content);
     if (at >= 0) return { text: '原样写在页面的 HTML 里（' + pageName(d.url) + ' 第 ' + lineOf(d.content, at) + ' 行；服务器生成页面时给的）：' + around(d.content, at) };
   }

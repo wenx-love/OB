@@ -229,6 +229,8 @@ export type PanelCommand =
   | { type: 'manual-capture-closure-eval'; tabId: number; contextId: number; targets: import('./manual-capture.js').ClosureTarget[]; evals: import('./manual-capture.js').ClosureEvalRequest[] }
   /** 2026-12-03 路线第 8 项：一个请求的返回内容（Network.getResponseBody） */
   | { type: 'network-response-body'; tabId: number; requestId: string }
+  /** 2026-12-05 页面现在的 HTML（主文档，DOM.getOuterHTML）：页面 HTML 的原文读不到时用 */
+  | { type: 'manual-capture-page-html'; tabId: number }
   | { type: 'manual-capture-read-cache'; tabId: number; frameIndex: number; pauseId?: number; fnExpression: string; cacheName: string; arrayName?: string; arrayIndex?: number }
   /** 2026-12-04 路线第 6 项：开始、停止虚拟机记录；回复某个调用点的读法 */
   | { type: 'vm-trace-start'; tabId: number; plan: VmTracePlan }

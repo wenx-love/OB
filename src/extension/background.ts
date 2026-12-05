@@ -397,6 +397,27 @@ async function handlePanelCommand(
         break;
       }
 
+      // 2026-12-05 页面现在的 HTML（主文档）：页面 HTML 的原文读不到时用（DevTools 在页面加载之后才打开，浏览器已不留原文，
+      // 内联脚本跑完也可能已被回收、调试器里看不到）。DOM.getOuterHTML 只读 DOM，不在页面里执行代码；读完关掉 DOM 域（没有别处用它）
+      case 'manual-capture-page-html': {
+        let data: { success: boolean; url?: string; html?: string; error?: string };
+        try {
+          const doc: any = await cdp.sendCommand(msg.tabId, 'DOM.getDocument', { depth: 1 });
+          const root = doc?.root;
+          const el = (root?.children ?? []).find((c: any) => c && c.nodeType === 1);
+          if (!el) throw new Error('页面没有 HTML 元素');
+          const r: any = await cdp.sendCommand(msg.tabId, 'DOM.getOuterHTML', { nodeId: el.nodeId });
+          const html = String(r?.outerHTML ?? '');
+          data = html.length > 8_000_000 ? { success: false, error: '页面的 HTML 太大（' + html.length + ' 个字符）' } : { success: true, url: String(root?.documentURL ?? ''), html };
+        } catch (e: any) {
+          data = { success: false, error: String(e?.message ?? e) };
+        } finally {
+          try { await cdp.sendCommand(msg.tabId, 'DOM.disable', {}); } catch { /* 没有打开过 */ }
+        }
+        port.postMessage({ type: 'manual-capture-page-html-response', ok: true, data });
+        break;
+      }
+
       // 2026-12-02 用户：点开行尾黄色的值，对象也要完整（按断点时读到的对象句柄取完整写法，只在同一次暂停里有效）
       case 'manual-capture-full-object': {
         const mc = manualCaptures.get(msg.tabId);
