@@ -11,6 +11,7 @@ import _traverse from '@babel/traverse';
 import { parseCode } from './parser.js';
 import { decryptSites, withText, nearRanges, secretLiterals, fnRangeAt, callOffsets, moduleRanges, type DecryptSite } from './decrypt-sites.js';
 import { callerChain, moduleAt, type ChainImport, type ChainResult } from './call-chain.js';
+import { modPowEntries, matchModPow, modulusSpot, type BigCall, type RsaVerdict } from './rsa-check.js';
 import { searchCipher, decodeOnly, type SecretSource, type CipherHit, type CipherSearchStats } from './cipher-search.js';
 import { detectCryptoConstants, hashCandidates, type CryptoFinding } from './crypto-detect.js';
 import { recomputeDigest, variantsFromFindings, formulaText, formulaValues, type Atom, type DigestKind } from './field-verdict.js';
@@ -29,6 +30,10 @@ export type LocalJob =
   | { job: 'fn-ranges'; code: string; ranges: { start: number; end: number }[] }
   /** 从一个位置按调用关系往外找（offset），或从引入这些导出的地方接着找（imports：别的脚本，用完不留语法树） */
   | { job: 'call-chain'; code: string; offset?: number; imports?: ChainImport[] }
+  /** 记录到的模幂调用里，哪一次的返回值就是这个值（本地用大整数重算核对），底数按填充拆开 */
+  | { job: 'rsa-match'; value: string; calls: BigCall[]; maxMs?: number }
+  /** 模写在代码的哪个字面量里 */
+  | { job: 'rsa-key-spot'; code: string; n: string }
   /** 这些位置各自在哪个打包模块里 */
   | { job: 'module-at'; code: string; offsets: number[] }
   /** 用这些来源当密钥在本地解 value */
@@ -91,7 +96,7 @@ export interface DigestResult {
   timedOut: boolean;
 }
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[] }
-export type LocalResult = SitesResult | ChainResult | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
+export type LocalResult = SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -183,6 +188,10 @@ function runJob(j: LocalJob): LocalResult {
       if (sites.length) { try { literals = secretLiterals(ast as any, nearRanges(ast as any, sites.slice(0, 8)), ''); } catch { literals = []; } }
       return { sites, literals };
     }
+    case 'rsa-match':
+      return matchModPow(j.value, j.calls, j.maxMs);
+    case 'rsa-key-spot':
+      return modulusSpot(j.code, j.n);
     case 'module-at':
       return moduleAt(astOf(j.code) as any, j.offsets);
     case 'call-chain':
@@ -228,7 +237,7 @@ function runJob(j: LocalJob): LocalResult {
     case 'export-plan':
       return planFunctionExport(j.code, j.at);
     case 'crypto-entries':
-      return cryptoEntries(astOnce(j.code) as any);
+      { const ast = astOnce(j.code) as any; return [...cryptoEntries(ast), ...modPowEntries(ast).map((e) => ({ ...e, kind: 'helper' as const }))].sort((a, b) => a.start - b.start); }
     case 'match-calls':
       return matchCalls(j.value, j.calls, { extra: variantsOf(j.findings), maxMs: j.maxMs, slice: j.slice });
     case 'trace-fns':

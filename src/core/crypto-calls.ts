@@ -36,7 +36,7 @@ export interface CryptoEntry {
   /** helper：CryptoJS 的 _createHelper / _createHmacHelper 生成的函数；named：名字像摘要、加密、签名的函数；core：含摘要常量的函数（算法内部，消息在调用它的那几层手里） */
   kind: 'helper' | 'named' | 'core';
   /** decipher：解密的函数（返回内容是加密的时候，记录到的调用里参数就是那段密文的那一次，它的调用栈就是解密位置） */
-  what: 'digest' | 'hmac' | 'cipher' | 'decipher' | 'sign';
+  what: 'digest' | 'hmac' | 'cipher' | 'decipher' | 'sign' | 'modpow';
   /** 函数体开始的位置（一定在这个函数里面：按它问 V8 这个函数里可以停的位置） */
   bodyStart: number;
   /** 函数在原文里的范围 */

@@ -162,7 +162,7 @@ export interface CallRecordPoint {
   label: string;
   /** helper / named：读这一帧的参数和返回值；core：算法内部的函数，只在入口读，往上多读几帧 */
   kind: 'helper' | 'named' | 'core' | 'traced';
-  what: 'digest' | 'hmac' | 'cipher' | 'decipher' | 'sign' | 'fn';
+  what: 'digest' | 'hmac' | 'cipher' | 'decipher' | 'sign' | 'modpow' | 'fn';
   scriptId: string;
   url?: string;
   /** 函数体开始、函数结束的位置（CDP 的行列；内联脚本相对整个文档） */
@@ -176,7 +176,8 @@ export interface CallRecordFound { expr: string; scriptId: string; lineNumber: n
 export interface CallRecordPlan { points: CallRecordPoint[]; maxRows: number; maxMs: number }
 export interface CallRecordFrame { functionName: string; scriptId: string; url: string; lineNumber: number; columnNumber: number }
 /** 记录到的一个值：字符串，或一段字节（写成十六进制）。name：变量名（对象的属性写成 cfg.iv）；frame：第几帧读到的 */
-export interface CallRecordValue { name: string; frame: number; s?: string; h?: string }
+/** big：h 是一个大整数（十六进制，高位在前），不是一段字节 */
+export interface CallRecordValue { name: string; frame: number; s?: string; h?: string; big?: boolean }
 export interface CallRecordRow {
   seq: number;
   /** 进入函数的时间（后台的 Date.now()） */
@@ -193,7 +194,7 @@ export interface CallRecordRow {
   args: CallRecordValue[];
   /** 读了前几帧的局部变量 */
   read?: number;
-  ret?: { s?: string; h?: string };
+  ret?: { s?: string; h?: string; big?: boolean };
   /** 读这次调用用了多少毫秒（页面这段时间停着） */
   paused?: number;
   /** 返回值没记到的原因 */
