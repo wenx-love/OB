@@ -168,6 +168,19 @@ const readable = (b: Bytes): string | null => {
 /** 把底数按 k 个字节写开，按填充格式拆出里面的内容 */
 export function splitPadding(base: bigint, k: number): { padding: RsaPadding; body: Bytes } {
   const em = toBytes(base, k);
+  // OAEP 先核对（标签的摘要对得上才算，碰巧对上的可能是 2^-160）：它的块第二个字节碰巧是 02、后面又有 00 时，会被下面的 PKCS#1 v1.5 认走
+  if (em.length === k && em[0] === 0) {
+    for (const [name, hash, size] of [['SHA-1', sha1, 20], ['SHA-256', sha256, 32]] as const) {
+      if (k < 2 * size + 2) continue;
+      const maskedSeed = em.subarray(1, 1 + size), maskedDb = em.subarray(1 + size);
+      const seed = xor(maskedSeed, mgf1(hash, maskedDb, size));
+      const db = xor(maskedDb, mgf1(hash, seed, maskedDb.length));
+      if (hexOf(db.subarray(0, size)) !== hexOf(hash(new Uint8Array(0)))) continue;
+      let i = size;
+      while (i < db.length && db[i] === 0) i++;
+      if (i < db.length && db[i] === 1) return { padding: { kind: 'oaep', hash: name }, body: db.subarray(i + 1) };
+    }
+  }
   if (em.length === k && em[0] === 0 && em[1] === 2) {
     const z = em.indexOf(0, 2);
     if (z >= 10) return { padding: { kind: 'pkcs1-enc', random: z - 2 }, body: em.subarray(z + 1) };
@@ -180,18 +193,6 @@ export function splitPadding(base: bigint, k: number): { padding: RsaPadding; bo
       const h = hexOf(body);
       const d = DIGEST_INFO.find(([, pre]) => h.startsWith(pre));
       return { padding: { kind: 'pkcs1-sig', fill: i - 2, digest: d ? d[0] : null }, body: d ? body.subarray(d[1].length / 2) : body };
-    }
-  }
-  if (em.length === k && em[0] === 0) {
-    for (const [name, hash, size] of [['SHA-1', sha1, 20], ['SHA-256', sha256, 32]] as const) {
-      if (k < 2 * size + 2) continue;
-      const maskedSeed = em.subarray(1, 1 + size), maskedDb = em.subarray(1 + size);
-      const seed = xor(maskedSeed, mgf1(hash, maskedDb, size));
-      const db = xor(maskedDb, mgf1(hash, seed, maskedDb.length));
-      if (hexOf(db.subarray(0, size)) !== hexOf(hash(new Uint8Array(0)))) continue;
-      let i = size;
-      while (i < db.length && db[i] === 0) i++;
-      if (i < db.length && db[i] === 1) return { padding: { kind: 'oaep', hash: name }, body: db.subarray(i + 1) };
     }
   }
   // 没有填充：底数（不补 0）就是明文的字节
@@ -243,6 +244,92 @@ export function matchModPow(value: string, calls: BigCall[], maxMs = 1500): RsaV
         }
         return { id: c.id, bits, n: n.x.toString(16), e: e.x.toString(16), names: { base: b.name, e: e.name, n: n.name }, output: hit.output, padding: sp.padding, text: sp.padding.kind === 'unknown' ? null : readable(body), hex: hexOf(body), reversed };
       }
+    }
+  }
+  return null;
+}
+
+// ── 解密方向：记录到的模幂调用就是私钥运算 ──
+
+export interface RsaCallDecrypt {
+  /** 用到的模幂调用（CRT 是两次） */
+  ids: number[];
+  /** 模的位数（CRT：两个模相乘） */
+  bits: number;
+  /** 分成两次模幂算的（中国剩余定理：模是两个素数 p、q） */
+  crt: boolean;
+  /** 密文是怎么写的 */
+  input: '十六进制' | 'Base64';
+  padding: RsaPadding;
+  /** 去掉填充后的内容：读得通的是文本，否则十六进制 */
+  text: string | null;
+  hex: string;
+}
+
+function modInverse(a: bigint, m: bigint): bigint | null {
+  let [r0, r1] = [((a % m) + m) % m, m];
+  let [s0, s1] = [1n, 0n];
+  while (r1 !== 0n) {
+    const q = r0 / r1;
+    [r0, r1] = [r1, r0 - q * r1];
+    [s0, s1] = [s1, s0 - q * s1];
+  }
+  return r0 === 1n ? ((s0 % m) + m) % m : null;
+}
+
+/**
+ * 这个值是 RSA 密文，记录到的模幂调用把它解开了：把密文当整数，用记录到的指数和模在本地重算，结果等于那次调用的返回值才算。
+ * 一次模幂（模和密文一样长）：返回值就是填充块。两次模幂（模是 p、q，各是一半长）：按中国剩余定理合起来才是填充块。
+ * 填充认不出的不算（合错了的、不是这段密文的都会落在这里）
+ */
+export function decryptByModPow(value: string, calls: BigCall[], maxMs = 1500): RsaCallDecrypt | null {
+  const ints = valueInts(value);
+  if (!ints.length) return null;
+  const began = Date.now();
+  const late = (): boolean => Date.now() - began > maxMs;
+  for (const { x: c, output } of ints) {
+    const cBits = c.toString(2).length;
+    const parts: { id: number; p: bigint; m: bigint }[] = [];
+    for (const call of calls) {
+      const out = big(call.ret);
+      if (out === null) continue;
+      const nums = call.nums.map((n) => big(n.hex)).filter((n): n is bigint => n !== null);
+      for (const n of new Set(nums)) {
+        if (n <= out || n < 1n << 127n) continue;
+        const nBits = n.toString(2).length;
+        // 模和密文一样长（密文比模小），或大约是一半长（CRT）
+        const whole = n > c && nBits - cBits <= 16;
+        const half = n < c && Math.abs(nBits * 2 - cBits) <= 24;
+        if (!whole && !half) continue;
+        for (const e of new Set(nums)) {
+          if (e === n || e < 2n || e >= n) continue;
+          if (late()) return null;
+          if (modPow(c % n, e, n) !== out) continue;
+          if (whole) {
+            const k = (nBits + 7) >> 3;
+            const sp = splitPadding(out, k);
+            if (sp.padding.kind === 'unknown') continue;
+            return { ids: [call.id], bits: nBits, crt: false, input: output, padding: sp.padding, text: readable(sp.body), hex: hexOf(sp.body) };
+          }
+          if (!parts.some((x) => x.p === n)) parts.push({ id: call.id, p: n, m: out });
+          break;
+        }
+      }
+    }
+    for (const a of parts) for (const b of parts) {
+      if (a === b || a.p <= b.p) continue;
+      const n = a.p * b.p;
+      if (n <= c) continue;
+      const nBits = n.toString(2).length;
+      if (nBits - cBits > 16) continue;
+      const qInv = modInverse(b.p, a.p);
+      if (qInv === null) continue;
+      // m ≡ a.m (mod p)、m ≡ b.m (mod q)
+      const h = ((((a.m - b.m) * qInv) % a.p) + a.p) % a.p;
+      const m = b.m + h * b.p;
+      const sp = splitPadding(m, (nBits + 7) >> 3);
+      if (sp.padding.kind === 'unknown') continue;
+      return { ids: [a.id, b.id].sort((x, y) => x - y), bits: nBits, crt: true, input: output, padding: sp.padding, text: readable(sp.body), hex: hexOf(sp.body) };
     }
   }
   return null;

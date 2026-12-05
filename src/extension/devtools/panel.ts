@@ -41,7 +41,7 @@ import { isBinaryString, latin1Bytes, bytesString, base64ToBytes, hexDump, known
 import type { CryptoVectorResult } from '../../core/restored-view.js';
 import { closureProbes, type DecryptSite } from '../../core/decrypt-sites.js';
 import type { ChainResult, ChainRow } from '../../core/call-chain.js';
-import type { BigCall, RsaVerdict } from '../../core/rsa-check.js';
+import type { BigCall, RsaVerdict, RsaCallDecrypt } from '../../core/rsa-check.js';
 import { parseSm2Cipher, sm2PointHex, type Sm2Cipher, type Sm2Verified, type Sm2KeySpot, type Sm2KeyUse } from '../../core/sm2.js';
 import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PAGE_SECRETS_FN, type SecretSource, type CipherHit } from '../../core/cipher-search.js';
 import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn } from '../../core/crypto-calls.js';
@@ -5460,6 +5460,102 @@ function recordedDecryptCall(value: string, r: NetworkRequestInfo): { c: CallRec
   near.sort((a, b) => Number(b.c.what === 'decipher') - Number(a.c.what === 'decipher') || Number(b.arg.frame === 0) - Number(a.arg.frame === 0) || (b.c.in ?? 0) - (a.c.in ?? 0));
   return near[0];
 }
+/**
+ * 2026-12-06 用户（jianyu360 searchList）：返回 { antiEncrypt: 1, data, secretKey }——secretKey 是 RSA 密文，页面用私钥解出 16 个字符，
+ * 再拿它当 AES-CTR 的密钥解 data（解密在隐藏的同源 iframe 里，AES 用的是浏览器自带的 crypto.subtle）。「插件分析不出来…我要的是所有网站都能解出来」。
+ * 这种密钥是收到返回内容之后页面才算出来的，脚本里、闭包里都没有；但算它的那次调用（这里是 JSEncrypt 的 decrypt）记录到了。
+ * 做法（不认站点、不认函数名）：发这次请求之后记录到的调用里出现过的值（返回值、参数）逐个当密钥，在本地按标准算法解；
+ * 解出整段读得通的文本才算（和别的本地核对同一个标准），结论里写明这把密钥是哪次调用的返回值（或参数）。
+ */
+/** 把调用的名字放进一句话里：名字两头是汉字、括号的不加空格（「函数 decrypt（jsencrypt.min.js）」） */
+const labelInText = (label: string): string => (/^[\u4e00-\u9fff]/.test(label) ? '' : ' ') + label + (/[\u4e00-\u9fff）]$/.test(label) ? '' : ' ');
+/**
+ * 解出来用的那把密钥是不是发这次请求之后记录到的某次调用的返回值（jianyu360 真实站点：密钥作为参数传给了 AESDecrypt，
+ * 而它是 JSEncrypt 的 decrypt 刚算出来的）。是：返回最早返回它的那一次
+ */
+function keyOrigin(h: CipherHit, r: NetworkRequestInfo): RecordedKeyHit | null {
+  const hex = Array.from(h.key.bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const text = h.key.source.text;
+  const asText = h.key.how === 'UTF-8 文本' ? new TextDecoder().decode(h.key.bytes) : undefined;
+  const row = cryptoCalls.filter((c) => c.time >= r.time - 50 && c.time <= r.time + 120_000 && c.ret && !c.ret.big
+    && ((c.ret.s !== undefined && c.ret.s.length >= 8 && (c.ret.s === text || c.ret.s === asText)) || c.ret.h === hex))
+    .sort((a, b) => (a.out ?? a.in ?? 0) - (b.out ?? b.in ?? 0) || a.time - b.time)[0];
+  return row ? { hit: h, row, role: 'ret' } : null;
+}
+interface RecordedKeyHit {
+  hit: CipherHit;
+  /** 密钥出自哪次调用 */
+  row: CallRecordRow;
+  role: 'ret' | 'arg';
+}
+async function recordedKeyDecrypt(value: string, r: NetworkRequestInfo, alive: () => boolean): Promise<RecordedKeyHit | null> {
+  const rows = cryptoCalls.filter((c) => c.time >= r.time - 50 && c.time <= r.time + 120_000).sort((a, b) => a.time - b.time || a.seq - b.seq);
+  if (!rows.length) return null;
+  const seen = new Set<string>();
+  const cands: { src: SecretSource; row: CallRecordRow; role: 'ret' | 'arg' }[] = [];
+  const add = (row: CallRecordRow, role: 'ret' | 'arg', name: string, v: { s?: string; h?: string; big?: boolean }): void => {
+    if (v.big || cands.length >= 80) return;
+    const lab = labelInText(row.label);
+    const from = role === 'ret' ? '记录到的' + lab + '这次的返回值' : '记录到的变量 ' + name + '（传给' + lab + '的）';
+    if (v.s !== undefined) {
+      if (v.s.length < 8 || v.s.length > 128 || v.s === value || seen.has('s' + v.s)) return;
+      seen.add('s' + v.s);
+      cands.push({ src: { from, text: v.s, near: true }, row, role });
+    } else if (v.h !== undefined) {
+      const n = v.h.length / 2;
+      if (![8, 16, 24, 32].includes(n) || seen.has('h' + v.h)) return;
+      seen.add('h' + v.h);
+      cands.push({ src: { from, bytes: (v.h.match(/../g) ?? []).map((x) => parseInt(x, 16)), near: true }, row, role });
+    }
+  };
+  // 返回值在前：同一个值既是某次调用算出来的、又传给了后面的调用时，说它是算出来的那一次
+  for (const c of rows) if (c.ret) add(c, 'ret', '', c.ret);
+  for (const c of rows) for (const a of c.args) add(c, 'arg', a.name, a);
+  if (!cands.length) return null;
+  const cr = await localTry<CipherResult>({ job: 'cipher', value, sources: cands.map((x) => x.src), maxMs: 3000 }, 'resp', '返回数据解密：用记录到的值当密钥解出错');
+  if (!alive()) return null;
+  const h = cr?.hit;
+  if (!h || h.ivUnknown || h.text === null) return null;
+  const k = h.key.source;
+  const hex = Array.from(h.key.bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const hit = cands.find((x) => x.src.from === k.from && (k.text !== undefined ? x.src.text === k.text : true))
+    ?? cands.find((x) => (x.src.text !== undefined && x.src.text === k.text) || (x.src.bytes !== undefined && Array.from(x.src.bytes as number[], (b) => b.toString(16).padStart(2, '0')).join('') === hex));
+  return hit ? { hit: h, row: hit.row, role: hit.role } : null;
+}
+/**
+ * 返回内容里另一个加密的部分（jianyu360 的 secretKey）解开就是上面那把密钥：发这次请求之后记录到的模幂调用（私钥运算）在本地重算核对。
+ * 对上了：写明是 RSA、多少位、什么填充、依据。对不上：只写记录到的事实（哪次调用拿它算出了密钥），算法写不确定
+ */
+async function keyLayerLines(e: { path: string; value: string }, key: RecordedKeyHit, r: NetworkRequestInfo, alive: () => boolean): Promise<HTMLElement[] | null> {
+  const keyHex = Array.from(key.hit.key.bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const keyText = key.hit.key.source.text;
+  const pows = cryptoCalls.filter((c) => c.time >= r.time - 50 && c.time <= r.time + 120_000 && c.ret?.big && c.ret.h);
+  const bigCalls: BigCall[] = pows.slice(0, 200).map((c) => ({ id: c.seq, nums: c.args.filter((a) => a.big && a.h && a.frame === 0).map((a) => ({ name: a.name, hex: a.h! })), ret: c.ret!.h! }));
+  const rsa = bigCalls.length ? await localTry<RsaCallDecrypt | null>({ job: 'rsa-decrypt-calls', value: e.value, calls: bigCalls, maxMs: 2000 }, 'resp', '返回数据解密：重算记录到的模幂出错') : null;
+  if (!alive()) return null;
+  const facts = encodingFacts(e.value);
+  if (rsa && (rsa.hex === keyHex || (keyText !== undefined && rsa.text === keyText))) {
+    const pad = rsa.padding;
+    const padText = pad.kind === 'pkcs1-enc' ? 'PKCS#1 v1.5 填充' : pad.kind === 'oaep' ? 'OAEP 填充（' + pad.hash + '，标签为空）' : pad.kind === 'pkcs1-sig' ? 'PKCS#1 v1.5 签名填充（用公钥解开的）' : '没有填充';
+    const shape = pad.kind === 'pkcs1-enc' ? '00 02 + ' + pad.random + ' 个非零的随机字节 + 00 + ' + rsa.hex.length / 2 + ' 个字节' : pad.kind === 'oaep' ? 'OAEP 的块（用 MGF1 解开掩码，标签的摘要对得上），里面是 ' + rsa.hex.length / 2 + ' 个字节' : '';
+    const used = rsa.ids.map((id) => pows.find((c) => c.seq === id)).filter((c): c is CallRecordRow => !!c);
+    const label = used[0]?.label ?? '模幂函数';
+    return [
+      provHead('ok', '加密方式（' + e.path + '）', 'RSA（' + rsa.bits + ' 位），' + padText + '：用私钥解开，就是上面那把密钥'),
+      provEvidence('依据：把 ' + e.path + '（' + facts + '）当成一个整数，用发这次请求之后记录到的 ' + rsa.ids.length + ' 次模幂调用（' + label + '）的指数和模在本地重算，结果和页面那' + (rsa.crt ? '两' : '一') + '次算出来的一样'
+        + (rsa.crt ? '；这两次的模是两个素数，相乘正好 ' + rsa.bits + ' 位——私钥按中国剩余定理分成两半算，合起来' : '；算出来') + '是 ' + (shape || '明文') + '，这 ' + rsa.hex.length / 2 + ' 个字节就是上面的密钥'),
+    ];
+  }
+  // 记录到了拿它算出密钥的那次调用，但里面没有能重算的模幂：照实写
+  const arg = key.role === 'ret' ? key.row.args.find((a) => a.s === e.value) : undefined;
+  if (arg) {
+    return [
+      provHead('warn', '加密方式（' + e.path + '）', '不确定'),
+      provEvidence('记录到的事实：' + key.row.label + ' 这次拿 ' + e.path + '（变量 ' + arg.name + '）算出了上面那把密钥。它里面没有记录到可以在本地重算核对的运算，由此定不了它用的是什么算法'),
+    ];
+  }
+  return null;
+}
 /** 没有记录到这次调用时：怎么把解密位置确定下来 */
 function recordHintLine(): HTMLElement {
   return callRec.active
@@ -5813,8 +5909,15 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
   const progress = (text: string): void => { if (seq === respSeq) out.replaceChildren(...lines, provLine('info', text)); };
   /** 记录到了解这段密文的那次调用：解密位置用它的调用栈（确定的），不用按脚本里的调用关系找 */
   let recPlace: HTMLElement[] | null = null;
+  /** 密钥是记录到的某次调用算出来的（recordedKeyDecrypt） */
+  let recKey: RecordedKeyHit | null = null;
   const showLocal = async (local: LocalDecrypt): Promise<void> => {
     const h = local.hit!;
+    // 密钥是记录到的某次调用刚算出来的：写明是哪一次（后面据此说明返回内容里另一个加密的部分）
+    if (!recKey && cryptoCalls.length) {
+      recKey = keyOrigin(h, r);
+      if (recKey && !/返回值$/.test(h.key.source.from)) h.key.source.from += '，它就是' + labelInText(recKey.row.label) + '这次的返回值';
+    }
     progress('解出来了（' + cipherName(h) + '），正在按调用关系找解密位置…');
     const place = recPlace ?? (local.site ? await codePlaceRows(local.site.u, { start: local.site.site.start, end: local.site.site.end, fn: local.site.site.fn ? local.site.site.fn.label : '顶层' }, '解密', 'resp', () => seq === respSeq) : []);
     if (seq !== respSeq || !place) return;
@@ -5832,6 +5935,10 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
     // 其余加密的部分用同一把密钥解
     const again: SecretSource[] = [{ from: h.key.source.from, bytes: h.key.bytes, near: true }, ...(h.derived && h.key.source.text ? [{ from: h.key.source.from, text: h.key.source.text, near: true }] : []), ...(h.iv ? [{ from: h.iv.source.from, bytes: h.iv.bytes, near: true }] : [])];
     for (const e of info.encoded.slice(1, 4)) {
+      // 这一部分解开就是上面那把密钥的（另一层：RSA 密文里放着对称密钥）：已经有说法了
+      const layer = recKey ? await keyLayerLines(e, recKey, r, () => seq === respSeq) : null;
+      if (seq !== respSeq) return;
+      if (layer) { lines.push(...layer); continue; }
       const x = (await localTry<CipherResult>({ job: 'cipher', value: e.value, sources: again, maxMs: 500 }, 'resp', '返回数据解密：试密钥出错'))?.hit ?? null;
       if (seq !== respSeq) return;
       if (x && x.text !== null && cipherName(x) === cipherName(h)) { lines.push(provLine('ok', e.path + ' 用同一把密钥解出来（' + cipherName(x) + '）：')); lines.push(bodyBlock(x.text, { plain: true })); }
@@ -5904,6 +6011,25 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
     const rs = c.ret?.s;
     const rd = typeof rs === 'string' ? readablePlain(rs, value) : null;
     if (rs !== undefined && rd?.readable) recPlain = { text: rs, json: rd.json, label: c.label };
+  }
+  // 密钥是收到返回内容之后页面才算出来的（jianyu360：RSA 私钥解出 AES 的密钥）：记录到的调用里出现过的值逐个当密钥试
+  if (cryptoCalls.length) {
+    progress('正在用发这次请求之后记录到的调用里的值当密钥，在本地按标准算法解…');
+    recKey = await recordedKeyDecrypt(value, r, () => seq === respSeq);
+    if (seq !== respSeq) return;
+    if (recKey) {
+      // 没有记录到拿着这段密文的调用时（密文直接交给了浏览器自带的 crypto.subtle）：解密位置用算出密钥的那次调用的调用栈
+      if (!recPlace) {
+        const kc = recKey.row;
+        const st = await callStackRows(kc, [], () => seq === respSeq, false, '解密', 'resp');
+        if (seq !== respSeq || !st) return;
+        const from = !!st.place && kc.frames.length > 1;
+        recPlace = [from ? placeHead('解密', st.place!) : provHead('ok', '解密位置', kc.label),
+          provEvidence('依据：发这次请求之后 ' + fmtAgo(Math.max(0, kc.time - r.time)) + (from ? '页面从这一处调用了 ' : '页面调用了 ') + kc.label + '，' + (recKey.role === 'ret' ? '它的返回值' : '传给它的值') + '就是解这段密文的密钥'), ...st.rows];
+      }
+      await showLocal({ hit: recKey.hit, site: null, used: [], kind: 'decrypt', siteCount: 0, literals: 0, live: 0, keys: 0, tried: 0, notes: [], direct: null });
+      return;
+    }
   }
   const local = await localDecrypt(value, [...near.slice(0, 6), ...others], localSeen, () => seq === respSeq, progress);
   if (seq !== respSeq || !local) return;
