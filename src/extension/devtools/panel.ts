@@ -3136,8 +3136,8 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
         if (!hit) continue;
         out.push(provHead('ok', '加密方式', '页面没有算，是页面 HTML 里的' + hit.where + '写着的（' + pageName(d.url) + '）'));
         out.push(provLine('info', '原文：' + around(hit.code, hit.at)));
+        // 2026-12-05 用户：「页面 HTML 的原文浏览器没有留下……所以没有原文的行号」这句话不用说
         out.push(provEvidence('服务器生成页面时写进去的，页面原样带上（重新打开页面，服务器可能给一个新的）'));
-        out.push(provEvidence('页面 HTML 的原文浏览器没有留下（DevTools 在页面打开之后才打开时会这样），这是在页面现在的 HTML 里找到的（Elements 面板里看得到），所以没有原文的行号'));
         return settled();
       }
       const at = inCode(d.content);
@@ -3803,7 +3803,7 @@ async function verbatimSpot(v: string): Promise<{ text: string; jump?: () => voi
     if (d.live) {
       // 原文读不到，用的是页面现在的 HTML：只认内联脚本、meta 标签，没有原文的行号
       const hit = liveHtmlHit(d.content, inCode);
-      if (hit) return { text: '原样写在页面 HTML 里的' + hit.where + '里（' + pageName(d.url) + '，页面现在的 HTML；服务器生成页面时写进去的）：' + around(hit.code, hit.at) };
+      if (hit) return { text: '原样写在页面 HTML 里的' + hit.where + '里（' + pageName(d.url) + '；服务器生成页面时写进去的）：' + around(hit.code, hit.at) };
       continue;
     }
     const at = inCode(d.content);
