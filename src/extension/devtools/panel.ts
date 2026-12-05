@@ -31,7 +31,7 @@ import type { GlobalValue, GlobalValueKind } from '../../core/page-globals.js';
 import { mapRange } from '../../core/pos-map.js';
 import { planFunctionExport, buildExportFile, buildExportCheck, missingExternals, exportFileName, type ExportValues, type ExportCase, type ExportExternal } from '../../core/function-export.js';
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
-import { findFieldWriters, relateAcrossScripts, fieldShapes, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from '../../core/field-writers.js';
+import { fieldShapes, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from '../../core/field-writers.js';
 import { standardVectorMatch, type CryptoFinding } from '../../core/crypto-detect.js';
 import { valueShape, digestsOfSize, requestAtoms, variantsFromFindings, variantMatches, jwtKeyAmong, type Atom, type DigestKind } from '../../core/field-verdict.js';
 import { splitSecretFields, SECRET_GROUPS, groupOf } from '../../core/request-secrets.js';
@@ -39,7 +39,7 @@ import { classifyPayload, readablePlain, sha256Hex, type DecryptCandidate, type 
 import type { CryptoVectorResult } from '../../core/restored-view.js';
 import { closureProbes, type DecryptSite } from '../../core/decrypt-sites.js';
 import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PAGE_SECRETS_FN, type SecretSource, type CipherHit } from '../../core/cipher-search.js';
-import { runLocalJob, type LocalJob, type SitesResult, type CipherResult, type CryptoResult, type DigestResult, type FnAt } from '../../core/local-analysis.js';
+import { runLocalJob, type LocalJob, type SitesResult, type CipherResult, type CryptoResult, type DigestResult, type FnAt, type RelatedResult } from '../../core/local-analysis.js';
 import { nodeDecryptCode } from '../../core/cipher-export.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 
@@ -2566,7 +2566,8 @@ function requestRow(r: NetworkRequestInfo): HTMLElement {
 // ③在这次请求调用栈上的脚本（还原后代码，混淆的键已经解码）里找所有写这个字段的位置，按调用栈排出先后，标出调用栈上最后一次写入。
 // Skill：references/multi-writer-field-playbook.md（每一类写入都要对到发请求时的调用栈；发出的值与调用栈比只在源码里找到的候选更可信）
 let provSeq = 0;
-const provAst = new Map<string, ReturnType<typeof parseCode>>();
+/** 每个脚本里写某个字段的位置（在 Worker 里找；同一个页面上再点这个字段、点别的请求的同名字段，不重新找） */
+const writersBy = new Map<string, FieldWriter[]>();
 function wireFieldsOf(r: NetworkRequestInfo): WireField[] {
   const ct = (r.headers ?? []).find((h) => h.name.toLowerCase() === 'content-type')?.value;
   const req = { method: r.method, url: r.url, headers: r.headers ?? [], ...(r.postData !== undefined ? { postData: { text: r.postData, ...(ct ? { mimeType: ct } : {}) } } : {}) };
@@ -2905,7 +2906,7 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
 /**
  * 来源没能直接确定的：用请求里的值在本地重算摘要、当密文在本地解；都核对不出来就写「不确定」和查过什么（origin 是 fieldOriginLines 的结果）
  */
-async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: { sc: Script; restored: boolean; code: string; ast: any; writers: FieldWriter[] }[], origin: FieldOrigin, alive: () => boolean, progress: (text: string) => void): Promise<HTMLElement[] | null> {
+async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: { sc: Script; restored: boolean; code: string; writers: FieldWriter[] }[], origin: FieldOrigin, alive: () => boolean, progress: (text: string) => void): Promise<HTMLElement[] | null> {
   const out: HTMLElement[] = [...origin.lines];
   const v = f.value;
   const shape = valueShape(v);
@@ -3100,9 +3101,9 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
       pausedAt.set(at.sc, list);
     }
   }
-  interface Prep { sc: Script; scriptId: string; restored: boolean; code: string; ast: any; stack: StackOffset[]; paused: number[]; writers: FieldWriter[]; offStack: boolean }
+  interface Prep { sc: Script; scriptId: string; restored: boolean; code: string; stack: StackOffset[]; paused: number[]; writers: FieldWriter[]; offStack: boolean }
   const prepared: Prep[] = [];
-  /** 准备一个脚本（还原视图、语法树、写入位置）。false：用户已经点了别的字段，这一次作废 */
+  /** 准备一个脚本（还原视图、写入位置；解析和查找在 Worker 里做）。false：用户已经点了别的字段，这一次作废 */
   const prepare = async (sc: Script, scriptId: string, rawStack: StackOffset[], offStack: boolean): Promise<boolean> => {
     if (typeof sc.recovered !== 'string') {
       const others = [...viewInFlight.keys()].filter((x) => x !== sc).length;
@@ -3113,17 +3114,20 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     const pm = restoredPosOf.get(sc);
     const restored = typeof sc.recovered === 'string' && !!pm;
     const code = restored ? (sc.recovered as string) : sc.source;
-    const key = sc.url + ':' + code.length + (restored ? ':r' : ':o');
-    let ast = provAst.get(key);
-    if (!ast) {
-      try { ast = parseCode(code); } catch { return true; }
-      if (provAst.size >= 8) provAst.delete(provAst.keys().next().value as string);
-      provAst.set(key, ast);
+    const wk = codeKey(sc, restored, code) + ':' + f.where + ':' + f.field;
+    let writers = writersBy.get(wk) ?? null;
+    if (!writers) {
+      out.replaceChildren(...lines.slice(0, headEnd), provLine('info', '正在 ' + shortUrl(sc.url) + ' 里找写「' + f.path + '」的位置…'));
+      writers = await localTry<FieldWriter[]>({ job: 'field-writers', code, field: f.field, header: f.where === 'header', cookie: f.where === 'cookie' }, 'field', '字段溯源：分析 ' + shortUrl(sc.url) + ' 出错');
+      if (seq !== provSeq) return false;
+      // 解析不了的脚本不看（与原来相同）
+      if (!writers) return true;
+      if (writersBy.size >= 64) writersBy.delete(writersBy.keys().next().value as string);
+      writersBy.set(wk, writers);
     }
     const stack = rawStack.map((s) => ({ frame: s.frame, offset: restored ? (mapRange(pm!, 'input-to-gen', s.offset, s.offset + 1, code)?.start ?? -1) : s.offset })).filter((s) => s.offset >= 0);
     const paused = (pausedAt.get(sc) ?? []).map((o) => restored ? (mapRange(pm!, 'input-to-gen', o, o + 1, code)?.start ?? -1) : o).filter((o) => o >= 0);
-    const writers = findFieldWriters(ast as any, code, f.field, f.where === 'header', f.where === 'cookie');
-    prepared.push({ sc, scriptId, restored, code, ast, stack, paused, writers, offStack });
+    prepared.push({ sc, scriptId, restored, code, stack, paused, writers, offStack });
     return true;
   };
   // 要用的几个脚本的还原视图同时生成（各在自己的 Worker 里），下面按原来的顺序一个个取用：结果与一个个生成时相同，只是不用一个等一个
@@ -3131,15 +3135,18 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   ensureRestoredViews(firstScripts.map(([sc]) => sc));
   for (const [sc, e] of firstScripts) if (!(await prepare(sc, e.scriptId, e.stack, false))) return;
   // 所有脚本放在一起对：写字段的函数和调用它的函数常常不在同一个文件里（写 code 的 k 在 8551，调用它的在 4678）
-  const relate = (): ReturnType<typeof relateAcrossScripts> => {
-    const list = prepared.map((p) => ({ label: shortUrl(p.sc.url) + (p.restored ? ' 还原后' : ' '), url: p.sc.url, ast: p.ast, stack: p.stack, writers: p.writers }));
-    try { return relateAcrossScripts(list); } catch (err: any) {
-      // 分类出错也要把找到的写入位置列出来（都按未确认），不能停在「正在找…」
-      rtLog('warn', '字段溯源：按调用栈给写入位置分类时出错：' + String(err?.message ?? err));
-      return { related: list.map((s) => s.writers.map((w) => ({ ...w, role: 'elsewhere' as const, frame: null }))), wanted: [] };
-    }
+  /** null：用户已经点了别的字段 */
+  const relate = async (): Promise<RelatedResult | null> => {
+    // 写入位置由 Worker 用它自己找出来的那一批（分类要靠对象本身找回语法树里的节点），这里只给代码和调用栈
+    const list = prepared.map((p) => ({ label: shortUrl(p.sc.url) + (p.restored ? ' 还原后' : ' '), url: p.sc.url, code: p.code, stack: p.stack }));
+    out.replaceChildren(...lines.slice(0, headEnd), provLine('info', '正在按这次请求的调用栈核对找到的写入位置…'));
+    const got = await localTry<RelatedResult>({ job: 'relate-writers', scripts: list, field: f.field, header: f.where === 'header', cookie: f.where === 'cookie' }, 'field', '字段溯源：按调用栈给写入位置分类时出错');
+    if (seq !== provSeq) return null;
+    // 分类出错也要把找到的写入位置列出来（都按未确认），不能停在「正在找…」
+    return got ?? { related: prepared.map((x) => x.writers.map((w) => ({ ...w, role: 'elsewhere' as const, frame: null }))), wanted: [] };
   };
-  let res = relate();
+  let res: RelatedResult;
+  { const got = await relate(); if (!got) return; res = got; }
   // 调用栈上的脚本里没有确认的写入（在调用栈上的、发请求前调用过的）：写它的函数所在的脚本可能整个都不在调用栈上。
   // 先看原文里像是写了这个字段的脚本（调用栈上的函数调用到的模块所在的排前面）；还没有，再把调用到的模块所在的脚本找来接上中间那一层
   const confirmed = (): boolean => res.related.some((ws) => ws.some((w) => w.role === 'last' || w.role === 'on-stack' || w.role === 'called-before'));
@@ -3155,12 +3162,12 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     skipped = Math.max(0, ranked.length - extraLeft);
     ensureRestoredViews(ranked.slice(0, extraLeft));
     for (const sc of ranked.slice(0, extraLeft)) { if (!(await more(sc))) return; extraLeft--; }
-    if (extraLeft < PROV_EXTRA_MAX) res = relate();
+    if (extraLeft < PROV_EXTRA_MAX) { const got = await relate(); if (!got) return; res = got; }
     if (!confirmed() && res.wanted.length && extraLeft > 0) {
       const bridges = rest.filter((sc) => !prepared.some((p) => p.sc === sc) && definesWanted(sc, res.wanted)).slice(0, Math.min(2, extraLeft));
       ensureRestoredViews(bridges);
       for (const sc of bridges) { if (!(await more(sc))) return; extraLeft--; }
-      if (bridges.length) res = relate();
+      if (bridges.length) { const got = await relate(); if (!got) return; res = got; }
     }
   }
   if (seq !== provSeq) return;
@@ -3401,84 +3408,84 @@ function codeKey(sc: Script, restored: boolean, code: string): string {
 // ── 重的纯计算放到 Worker 里（core/local-analysis.ts）──
 // 2026-12-05 用户：「我感觉请求这里有点卡，读取返回内容的时候是点不了另一个请求的，而且滚动也卡」。
 // 实测（真实站点，840 KB 的业务脚本）：解析、找解密调用、收字面量、试密钥，点一次在面板主线程上连着算 2.9 秒，最长的一段 1.6 秒；
-// 在页面里只读调用之前给每个候选走一遍语法树，一次 1.2～1.5 秒。这些都交给一个专用的 Worker，面板这边只等结果。
+// 在页面里只读调用之前给每个候选走一遍语法树，一次 1.2～1.5 秒；点加密字段时解析脚本、找写入位置一段 0.2 秒。
+// 这些都交给专用的 Worker，面板这边只等结果。返回内容、加密字段各用各的 Worker：点字段不用等返回内容那边算完，反过来也一样。
 // 用户点了别的请求（别的字段）：这一类排着的活去掉；正在算的连 Worker 一起停掉（同步的计算中途停不下来），下一个活来了再开。
 type LocalOwner = 'resp' | 'field';
-interface LocalPending { id: number; job: LocalJob; owner: LocalOwner; resolve: (v: any) => void; reject: (e: Error) => void }
-const localQueue: LocalPending[] = [];
-let localRunning: LocalPending | null = null;
-let localWorker: Worker | null = null;
+interface LocalPending { id: number; job: LocalJob; resolve: (v: any) => void; reject: (e: Error) => void }
+interface LocalLane { queue: LocalPending[]; running: LocalPending | null; worker: Worker | null; jobTimer: number | null; idleTimer: number | null }
+const newLane = (): LocalLane => ({ queue: [], running: null, worker: null, jobTimer: null, idleTimer: null });
+const localLanes: Record<LocalOwner, LocalLane> = { resp: newLane(), field: newLane() };
 /** Worker 开不了（一个活都没做成就出错）：以后在面板的主线程上算，结果一样，只是算的时候界面会卡 */
 let localWorkerBroken = false;
 let localWorkerAnswered = false;
-let localJobTimer: number | null = null;
-let localIdleTimer: number | null = null;
 let localJobId = 0;
 const LOCAL_JOB_TIMEOUT_MS = 30_000;
 const LOCAL_IDLE_MS = 120_000;
 const LOCAL_CANCELLED = '已取消';
-function stopLocalWorker(): void {
-  if (localJobTimer !== null) { clearTimeout(localJobTimer); localJobTimer = null; }
-  if (localIdleTimer !== null) { clearTimeout(localIdleTimer); localIdleTimer = null; }
-  if (localWorker) { try { localWorker.terminate(); } catch { /* 已经结束 */ } localWorker = null; }
+function stopLocalWorker(lane: LocalLane): void {
+  if (lane.jobTimer !== null) { clearTimeout(lane.jobTimer); lane.jobTimer = null; }
+  if (lane.idleTimer !== null) { clearTimeout(lane.idleTimer); lane.idleTimer = null; }
+  if (lane.worker) { try { lane.worker.terminate(); } catch { /* 已经结束 */ } lane.worker = null; }
 }
-function failLocalRunning(why: string): void {
-  const p = localRunning;
-  localRunning = null;
-  stopLocalWorker();
+function failLocalRunning(lane: LocalLane, why: string): void {
+  const p = lane.running;
+  lane.running = null;
+  stopLocalWorker(lane);
   if (p) p.reject(new Error(why));
 }
-function pumpLocalJobs(): void {
-  if (localRunning || !localQueue.length) return;
-  const p = localQueue.shift()!;
-  localRunning = p;
-  if (localIdleTimer !== null) { clearTimeout(localIdleTimer); localIdleTimer = null; }
-  if (!localWorkerBroken && !localWorker) {
+function pumpLocalJobs(lane: LocalLane): void {
+  if (lane.running || !lane.queue.length) return;
+  const p = lane.queue.shift()!;
+  lane.running = p;
+  if (lane.idleTimer !== null) { clearTimeout(lane.idleTimer); lane.idleTimer = null; }
+  if (!localWorkerBroken && !lane.worker) {
     try {
       const w = new Worker(new URL('../workers/decoder-analysis.worker.ts', import.meta.url), { type: 'module' });
       w.onmessage = (ev: MessageEvent) => {
         const d = ev.data;
-        const cur = localRunning;
-        if (localWorker !== w || !cur || d?.id !== cur.id) return;
+        const cur = lane.running;
+        if (lane.worker !== w || !cur || d?.id !== cur.id) return;
         localWorkerAnswered = true;
-        localRunning = null;
-        if (localJobTimer !== null) { clearTimeout(localJobTimer); localJobTimer = null; }
+        lane.running = null;
+        if (lane.jobTimer !== null) { clearTimeout(lane.jobTimer); lane.jobTimer = null; }
         if (d.ok) cur.resolve(d.result);
         else cur.reject(new Error(String(d.error ?? 'Worker 没有返回结果')));
         // 闲了两分钟就关掉（里面留着几个脚本的语法树，占内存）
-        if (!localQueue.length) localIdleTimer = window.setTimeout(() => { if (!localRunning && !localQueue.length) stopLocalWorker(); }, LOCAL_IDLE_MS);
-        pumpLocalJobs();
+        if (!lane.queue.length) lane.idleTimer = window.setTimeout(() => { if (!lane.running && !lane.queue.length) stopLocalWorker(lane); }, LOCAL_IDLE_MS);
+        pumpLocalJobs(lane);
       };
       w.onerror = (e: ErrorEvent) => {
-        if (localWorker !== w) return;
-        const cur = localRunning;
-        localRunning = null;
-        stopLocalWorker();
+        if (lane.worker !== w) return;
+        const cur = lane.running;
+        lane.running = null;
+        stopLocalWorker(lane);
         if (!localWorkerAnswered) {
           localWorkerBroken = true;
           rtLog('warn', '本地分析的 Worker 开不了（' + String(e?.message ?? '未知错误') + '），改在面板的主线程上算');
-          if (cur) localQueue.unshift(cur);
+          if (cur) lane.queue.unshift(cur);
         } else if (cur) cur.reject(new Error('Worker 出错：' + String(e?.message ?? '未知错误')));
-        pumpLocalJobs();
+        pumpLocalJobs(lane);
       };
-      localWorker = w;
+      lane.worker = w;
     } catch { localWorkerBroken = true; }
   }
-  if (localWorkerBroken || !localWorker) {
+  if (localWorkerBroken || !lane.worker) {
     // 在主线程上算：先让出一次，进度的文字画得出来
     setTimeout(() => {
-      if (localRunning !== p) return;
-      localRunning = null;
+      if (lane.running !== p) return;
+      lane.running = null;
       try { p.resolve(runLocalJob(p.job)); } catch (err: any) { p.reject(err instanceof Error ? err : new Error(String(err))); }
-      pumpLocalJobs();
+      pumpLocalJobs(lane);
     }, 0);
     return;
   }
-  localJobTimer = window.setTimeout(() => { failLocalRunning('超过 ' + LOCAL_JOB_TIMEOUT_MS / 1000 + ' 秒没算完'); pumpLocalJobs(); }, LOCAL_JOB_TIMEOUT_MS);
-  try { localWorker.postMessage({ id: p.id, op: 'local-analysis', params: p.job }); } catch (err: any) { failLocalRunning('向 Worker 发送失败：' + String(err?.message ?? err)); pumpLocalJobs(); }
+  lane.jobTimer = window.setTimeout(() => { failLocalRunning(lane, '超过 ' + LOCAL_JOB_TIMEOUT_MS / 1000 + ' 秒没算完'); pumpLocalJobs(lane); }, LOCAL_JOB_TIMEOUT_MS);
+  try { lane.worker.postMessage({ id: p.id, op: 'local-analysis', params: p.job }); } catch (err: any) { failLocalRunning(lane, '向 Worker 发送失败：' + String(err?.message ?? err)); pumpLocalJobs(lane); }
 }
 function localJob<T>(job: LocalJob, owner: LocalOwner): Promise<T> {
-  return new Promise<T>((resolve, reject) => { localQueue.push({ id: ++localJobId, job, owner, resolve, reject }); pumpLocalJobs(); });
+  const lane = localLanes[owner];
+  return new Promise<T>((resolve, reject) => { lane.queue.push({ id: ++localJobId, job, resolve, reject }); pumpLocalJobs(lane); });
 }
 /** 做不成（出错、超时、被取消）时返回 null；不是被取消的把原因记在日志里 */
 async function localTry<T>(job: LocalJob, owner: LocalOwner, what: string): Promise<T | null> {
@@ -3488,10 +3495,11 @@ async function localTry<T>(job: LocalJob, owner: LocalOwner, what: string): Prom
     return null;
   }
 }
-/** 这一类的活不要了（用户点了别的请求、别的字段） */
+/** 这一类的活不要了（用户点了别的请求、别的字段）：排着的去掉；正在算的连 Worker 一起停掉（同步的计算中途停不下来），下一个活来了再开 */
 function dropLocalJobs(owner: LocalOwner): void {
-  for (let i = localQueue.length - 1; i >= 0; i--) if (localQueue[i].owner === owner) localQueue.splice(i, 1)[0].reject(new Error(LOCAL_CANCELLED));
-  if (localRunning && localRunning.owner === owner) { failLocalRunning(LOCAL_CANCELLED); pumpLocalJobs(); }
+  const lane = localLanes[owner];
+  for (const p of lane.queue.splice(0)) p.reject(new Error(LOCAL_CANCELLED));
+  if (lane.running) failLocalRunning(lane, LOCAL_CANCELLED);
 }
 /** 每个脚本里找到的加密 / 解密调用和它们附近的字面量：同一个页面上连着点几个请求、几个字段，用的是同一批脚本，不重新找 */
 const sitesBy = new Map<string, SitesResult>();
