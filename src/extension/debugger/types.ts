@@ -162,7 +162,7 @@ export interface CallRecordPoint {
   label: string;
   /** helper / named：读这一帧的参数和返回值；core：算法内部的函数，只在入口读，往上多读几帧 */
   kind: 'helper' | 'named' | 'core' | 'traced';
-  what: 'digest' | 'hmac' | 'cipher' | 'sign' | 'fn';
+  what: 'digest' | 'hmac' | 'cipher' | 'decipher' | 'sign' | 'fn';
   scriptId: string;
   url?: string;
   /** 函数体开始、函数结束的位置（CDP 的行列；内联脚本相对整个文档） */

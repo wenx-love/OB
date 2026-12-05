@@ -35,7 +35,8 @@ export interface CryptoEntry {
   label: string;
   /** helper：CryptoJS 的 _createHelper / _createHmacHelper 生成的函数；named：名字像摘要、加密、签名的函数；core：含摘要常量的函数（算法内部，消息在调用它的那几层手里） */
   kind: 'helper' | 'named' | 'core';
-  what: 'digest' | 'hmac' | 'cipher' | 'sign';
+  /** decipher：解密的函数（返回内容是加密的时候，记录到的调用里参数就是那段密文的那一次，它的调用栈就是解密位置） */
+  what: 'digest' | 'hmac' | 'cipher' | 'decipher' | 'sign';
   /** 函数体开始的位置（一定在这个函数里面：按它问 V8 这个函数里可以停的位置） */
   bodyStart: number;
   /** 函数在原文里的范围 */
@@ -49,6 +50,8 @@ const DIGEST_NAME = new RegExp('^(?:' + PRE + '_?)?(?:hmac_?)?' + DIGEST + '(?:_
 const HMAC_NAME = new RegExp('^(?:' + PRE + '_?)?hmac(?:_?' + DIGEST + ')?$|^(?:' + PRE + '_?)?' + DIGEST + '_?hmac$', 'i');
 /** encrypt、encryptLong、doEncrypt、aesEncrypt、AES_encrypt、encryptByAES、rsa_encrypt……；按块、按轮的不要（算法内部，一次加密调用很多次） */
 const CIPHER_NAME = /^(?:\w{0,12}_)?(?:do|rsa|aes|des|sm2|sm4|rc4|tea|xxtea|xtea)?_?en(?:crypt|cipher)(?!.*(?:block|round|word|byte|chunk)s?$)\w{0,12}$/i;
+/** decrypt、decryptData、aesDecrypt、AES_decrypt、decryptByAES、doDecrypt……；按块、按轮的不要 */
+const DECIPHER_NAME = /^(?:\w{0,12}_)?(?:do|rsa|aes|des|sm2|sm4|rc4|tea|xxtea|xtea)?_?de(?:crypt|cipher)(?!.*(?:block|round|word|byte|chunk)s?$)\w{0,12}$/i;
 const SIGN_NAME = /^(?:(?:get|gen|make|create|calc|build|compute|do|add|set|to)_?)?sign(?:ature)?(?:_?(?:str|string|data|param|params|request|req|url|query|header|headers|v\d|md5|sha\d*|hmac))?$/i;
 const CORE_ALGOS = new Set(['MD5', 'SHA-1', 'SHA-224', 'SHA-256', 'SHA-512', 'SM3', 'RIPEMD-160', 'HMAC']);
 const PER_SCRIPT = 60;
@@ -96,15 +99,18 @@ export function cryptoEntries(ast: File): CryptoEntry[] {
         else if (g) {
           // 加密算法的 _createHelper：return function (cipher) { return { encrypt: function (message, key, cfg) {…}, decrypt: … } }
           t.traverseFast(g.body, (n) => {
-            if (t.isObjectProperty(n) && keyName(n.key) === 'encrypt' && t.isFunction(n.value)) add(n.value, { label: 'CryptoJS 的加密入口（_createHelper 生成的 encrypt）', kind: 'helper', what: 'cipher' });
-            else if (t.isObjectMethod(n) && keyName(n.key) === 'encrypt') add(n, { label: 'CryptoJS 的加密入口（_createHelper 生成的 encrypt）', kind: 'helper', what: 'cipher' });
+            const k = t.isObjectProperty(n) || t.isObjectMethod(n) ? keyName(n.key) : '';
+            if (k !== 'encrypt' && k !== 'decrypt') return;
+            const e = k === 'encrypt' ? { label: 'CryptoJS 的加密入口（_createHelper 生成的 encrypt）', kind: 'helper' as const, what: 'cipher' as const } : { label: 'CryptoJS 的解密入口（_createHelper 生成的 decrypt）', kind: 'helper' as const, what: 'decipher' as const };
+            if (t.isObjectProperty(n) && t.isFunction(n.value)) add(n.value, e);
+            else if (t.isObjectMethod(n)) add(n, e);
           });
         }
         return;
       }
       const name = fnName(p);
       if (!name) return;
-      const what: CryptoEntry['what'] | null = HMAC_NAME.test(name) ? 'hmac' : DIGEST_NAME.test(name) ? 'digest' : CIPHER_NAME.test(name) ? 'cipher' : SIGN_NAME.test(name) ? 'sign' : null;
+      const what: CryptoEntry['what'] | null = HMAC_NAME.test(name) ? 'hmac' : DIGEST_NAME.test(name) ? 'digest' : CIPHER_NAME.test(name) ? 'cipher' : DECIPHER_NAME.test(name) ? 'decipher' : SIGN_NAME.test(name) ? 'sign' : null;
       if (!what || f.params.length > 6 || (what !== 'sign' && f.params.length === 0)) return;
       named.push({ f, e: { label: '函数 ' + name, kind: 'named', what } });
     },
