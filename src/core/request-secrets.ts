@@ -58,6 +58,9 @@ export function secretShape(value: string, depth = 0): string | null {
   if (UUID.test(v)) return 'UUID';
   if (/^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$/.test(v)) return 'JWT';
   if (/\s/.test(v)) return null; // 带空白的是文字
+  // 2026-12-06 公安部（app.mps.gov.cn 的 searchIndex.jsp?callback=jQuery…）：jQuery 的 JSONP 回调名——"jQuery" + 版本号和 Math.random() 里的数字
+  // + "_" + 从 Date.now() 起的计数，jQuery 自己生成的，不是加密
+  if (/^jQuery\d{8,}_\d{10,}$/.test(v)) return null;
   if (/^[0-9a-f]+$/i.test(v) && v.length >= 16 && /[a-f]/i.test(v)) return v.length + ' 位十六进制';
   const letters = /^[A-Za-z]+$/.test(v);
   if (letters) return v.length >= 24 && distinct(v) >= 14 && /[a-z]/.test(v) && /[A-Z]/.test(v) ? '随机串' : null;

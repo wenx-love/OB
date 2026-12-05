@@ -149,6 +149,7 @@ function clearDebuggerSkipState(tabId: number, keepMutes: boolean): void {
   stormNotified.delete(tabId);
   anonNotified.delete(tabId);
   heldForStorm.delete(tabId);
+  reqMeta.delete(tabId);
 }
 
 /** 新建了一段脚本：设过「不再暂停」的匿名内容 1 秒内新建太多（递归），撤掉 */
@@ -384,10 +385,26 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   } else if (method === 'Debugger.globalObjectCleared' || method === 'Runtime.executionContextsCleared') {
     pageResetEvent(tabId);
   } else if (method === 'Network.responseReceived') {
-    // 2026-12-03 路线第 8 项：返回的状态码与类型（只给页面脚本发出的那几类）
+    // 2026-12-03 路线第 8 项：返回的状态码与类型。2026-12-06 起所有类型都给（列表按类型筛选，Wasm 要看返回的类型才认得出）
     const p = params as any;
-    if (p && p.response && /^(XHR|Fetch|Script|Ping|EventSource|Other)$/.test(String(p.type))) {
+    if (p && p.response) {
       emit(tabId, { type: 'debugger-event', event: { kind: 'network-response', requestId: String(p.requestId), status: Number(p.response.status) || 0, mimeType: String(p.response.mimeType || '') } });
+    }
+  } else if (method === 'Network.responseReceivedExtraInfo') {
+    // 2026-12-06：每个返回（文档、412 的挑战页也算）用 Set-Cookie 设了哪些 Cookie：只要名字和 HttpOnly，不要值。
+    // 「这个 Cookie 是服务器发的、页面脚本读不到」要靠它（瑞数、加速乐那种页面）；与列表显示哪些类型无关
+    const p = params as any;
+    const cookies = setCookieNamesOf(p?.headers);
+    if (p?.requestId && cookies.length) {
+      const m = reqMetaOf(tabId).get(String(p.requestId));
+      emit(tabId, { type: 'debugger-event', event: { kind: 'network-set-cookie', requestId: String(p.requestId), url: m?.url ?? '', resourceType: m?.type ?? '', documentURL: m?.documentURL ?? '', status: Number(p.statusCode) || 0, cookies } });
+    }
+  } else if (method === 'Network.webSocketCreated') {
+    // 2026-12-06 用户：请求列表也要能看套接字（WebSocket）。建连接的那一刻记一条，调用栈是页面里 new WebSocket 的那一行
+    const p = params as any;
+    if (p?.requestId && typeof p.url === 'string') {
+      reqMetaOf(tabId).set(String(p.requestId), { url: String(p.url), type: 'WebSocket', documentURL: '' });
+      emit(tabId, { type: 'debugger-event', event: { kind: 'network-request', request: { requestId: String(p.requestId), method: 'GET', url: String(p.url), type: 'WebSocket', time: Date.now(), frames: framesOf(p.initiator?.stack), initiatorType: String(p.initiator?.type || '') } } });
     }
   } else if (method === 'Network.requestWillBeSentExtraInfo') {
     // 2026-12-04 用户：「我只要加密的请求头、Cookie……」。请求实际带上的 Cookie；HttpOnly 的不带（服务器下发、页面脚本读写不到）
@@ -397,9 +414,14 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       .filter((c: any) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length) && !c.cookie.httpOnly)
       .slice(0, 60)
       .map((c: any) => ({ name: String(c.cookie.name), value: String(c.cookie.value ?? '').slice(0, 4096) }));
-    if (p?.requestId && cookies.length) emit(tabId, { type: 'debugger-event', event: { kind: 'network-request-extra', requestId: String(p.requestId), cookies } });
+    // 2026-12-06：HttpOnly 的只给名字（值不要）：请求详情里写「另外带了这几个 HttpOnly 的 Cookie，是服务器发的」（加速乐的 __jsluid_s 这种）
+    const httpOnly = list.filter((c: any) => c && c.cookie && c.cookie.httpOnly && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).slice(0, 60).map((c: any) => String(c.cookie.name));
+    if (p?.requestId && (cookies.length || httpOnly.length)) emit(tabId, { type: 'debugger-event', event: { kind: 'network-request-extra', requestId: String(p.requestId), cookies, ...(httpOnly.length ? { httpOnly } : {}) } });
   } else if (method === 'Network.requestWillBeSent') {
-    const req = networkRequestOf(params as any);
+    const p = params as any;
+    // 每个请求的地址、类型、所在文档：Set-Cookie 到的时候要知道是哪个返回设的（重定向时同一个 requestId 换地址，先到的 Set-Cookie 属于前一个地址）
+    if (p?.requestId && p.request) reqMetaOf(tabId).set(String(p.requestId), { url: String(p.request.url || ''), type: String(p.type || ''), documentURL: String(p.documentURL || '') });
+    const req = networkRequestOf(p);
     if (req) emit(tabId, { type: 'debugger-event', event: { kind: 'network-request', request: req } });
   } else if (method === 'Debugger.scriptParsed') {
     handleScriptParsed(tabId, params as any);
@@ -637,17 +659,36 @@ export function removeEventListener(listener: (tabId: number, msg: DebuggerPanel
 /** 转给面板的请求正文最多这么多个字符 */
 const POST_DATA_MAX = 32768;
 
+/** 每个标签页最近的请求：地址、类型、所在文档（Set-Cookie 到的时候查是哪个返回设的）。最多留 3000 个 */
+const reqMeta = new Map<number, Map<string, { url: string; type: string; documentURL: string }>>();
+function reqMetaOf(tabId: number): Map<string, { url: string; type: string; documentURL: string }> {
+  let m = reqMeta.get(tabId);
+  if (!m) { m = new Map(); reqMeta.set(tabId, m); }
+  if (m.size > 3000) for (const k of [...m.keys()].slice(0, 1000)) m.delete(k);
+  return m;
+}
 /**
- * 只转发页面脚本发出的请求：XHR、fetch、sendBeacon，以及脚本插入的 <script>（JSONP）、脚本设置的图片地址（打点）、EventSource。
- * 带方法、地址、类型、发出时的调用栈（含异步之前的部分，最多 40 帧）、请求头与正文（最多 32 KB）。HTML 里直接写的 <script>、<img> 没有调用栈，不列
+ * 返回头里的 Set-Cookie：每个 Cookie 的名字（区分大小写）和有没有 HttpOnly。值不要。
+ * 原始返回头里同名的头只有一个键（大小写不定），多个 Set-Cookie 用换行连在一起
  */
-function networkRequestOf(p: any): NetworkRequestInfo | null {
-  if (!p || !p.request) return null;
-  const t = String(p.type || '');
-  const byScript = !!(p.initiator && p.initiator.type === 'script' && p.initiator.stack);
-  if (!(t === 'XHR' || t === 'Fetch' || t === 'Ping' || (byScript && (t === 'Script' || t === 'Image' || t === 'EventSource' || t === 'Other')))) return null;
+function setCookieNamesOf(headers: unknown): { name: string; httpOnly: boolean }[] {
+  if (!headers || typeof headers !== 'object') return [];
+  const out: { name: string; httpOnly: boolean }[] = [];
+  for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+    if (k.toLowerCase() !== 'set-cookie') continue;
+    for (const line of String(v).split('\n')) {
+      const eq = line.indexOf('=');
+      const name = (eq > 0 ? line.slice(0, eq) : '').trim();
+      if (!name || out.length >= 60) continue;
+      out.push({ name, httpOnly: /;\s*httponly\s*(?:;|$)/i.test(line) });
+    }
+  }
+  return out;
+}
+/** 发出请求时的调用栈（含异步之前的部分，最多 40 帧） */
+function framesOf(stack: any): RequestFrame[] {
   const frames: RequestFrame[] = [];
-  let st = p.initiator && p.initiator.stack;
+  let st = stack;
   let asyncDesc = '';
   while (st && frames.length < 40) {
     for (const f of st.callFrames || []) {
@@ -658,11 +699,25 @@ function networkRequestOf(p: any): NetworkRequestInfo | null {
     asyncDesc = st.parent ? String(st.parent.description || '异步') : '';
     st = st.parent;
   }
+  return frames;
+}
+/**
+ * 转给面板的请求：方法、地址、类型、发起方（页面脚本、HTML 解析……）、发出时的调用栈、请求头与正文（最多 32 KB）。
+ * 2026-12-06 用户：「如果我要的请求不是XHR呢，所以在设置里全部、Fetch/XHR、文档、字体、套接字、Wasm，这些，默认勾选的是Fetch/XHR」。
+ * 原来只转页面脚本发出的（XHR、fetch、sendBeacon、脚本插入的 <script>（JSONP）、打点图片、EventSource）；现在什么类型都转，面板按设置筛选。
+ * data:、blob:、扩展自己的地址不是网络请求，不转
+ */
+function networkRequestOf(p: any): NetworkRequestInfo | null {
+  if (!p || !p.request) return null;
+  const url = String(p.request.url || '');
+  if (/^(data|blob|chrome-extension|about|chrome):/i.test(url)) return null;
+  const frames = framesOf(p.initiator && p.initiator.stack);
   // 2026-12-02 路线第 2 项：请求头（页面脚本设的，Cookie 不在这里）与正文，给「请求」页拆字段、查是哪里写的
   const headers = p.request.headers && typeof p.request.headers === 'object' ? Object.entries(p.request.headers as Record<string, unknown>).map(([name, value]) => ({ name, value: String(value) })) : [];
   const body = postBodyOf(p.request);
   return {
-    requestId: String(p.requestId), method: String(p.request.method || ''), url: String(p.request.url || ''), type: String(p.type), time: typeof p.wallTime === 'number' ? Math.round(p.wallTime * 1000) : Date.now(), frames, headers,
+    requestId: String(p.requestId), method: String(p.request.method || ''), url, type: String(p.type || 'Other'), time: typeof p.wallTime === 'number' ? Math.round(p.wallTime * 1000) : Date.now(), frames, headers,
+    initiatorType: String(p.initiator?.type || ''), ...(p.documentURL ? { documentURL: String(p.documentURL) } : {}),
     ...(body !== null ? { postData: body.slice(0, POST_DATA_MAX), ...(body.length > POST_DATA_MAX ? { postDataTruncated: true } : {}) } : p.request.hasPostData ? { postDataTruncated: true } : {}),
   };
 }
