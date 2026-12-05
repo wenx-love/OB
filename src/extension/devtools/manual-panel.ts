@@ -1381,11 +1381,28 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     if (out.length || gone.length) ctx.setGlobalValues(script.url, out, gone);
   }
 
-  async function recordPauseValues(frame: ManualFrameInfo, script: DiscoveredScript): Promise<string | null> {
-    if (!ctx.setPauseValues || !script.source) return null;
+  /**
+   * 读暂停帧的作用域，把断点所在函数里变量此刻的值显示到两栏行尾。
+   * 2026-12-05 用户：「第二个断点过了好一会才有紫色高亮和代码末尾的黄色值」——原来这一步排在自动分析里面（要先等不下断点的解码、
+   * 上一处断点的收尾），紫色行更是等整轮分析和右栏重算完才标。现在读到调用栈就先标行、先显示值，分析随后做；这里读到的留给分析接着用
+   */
+  type PauseRead = { values: PauseValue[]; ast: ReturnType<typeof astOf>; pos: { lineNumber: number; columnNumber: number } };
+  let pauseRead: { key: string; task: Promise<PauseRead | null> } | null = null;
+  function readPauseValues(frame: ManualFrameInfo, script: DiscoveredScript): Promise<PauseRead | null> {
+    const key = frame.pauseId + ':' + frame.index + ':' + script.scriptId;
+    if (pauseRead && pauseRead.key === key) return pauseRead.task;
+    const task = readPauseValuesNow(frame, script).catch(() => null);
+    pauseRead = { key, task };
+    return task;
+  }
+  async function readPauseValuesNow(frame: ManualFrameInfo, script: DiscoveredScript): Promise<PauseRead | null> {
+    if (!script.source) return null;
+    const gen = pauseGen;
     const r = await request({ type: 'manual-capture-get-scopes', frameIndex: frame.index, pauseId: frame.pauseId, expandObjects: true }, 'manual-capture-scopes-response');
     const d = r && r.data;
     if (!d || !d.success) return null;
+    // 等回应的这会儿页面已经继续执行或停到了别处：这些值不再是此刻的，不显示
+    if (gen !== pauseGen) return null;
     const values: PauseValue[] = [];
     const shown: { name: string; text: string; full?: string; objectId?: string; pauseId?: number }[] = [];
     const seen = new Set<string>();
@@ -1418,6 +1435,26 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const range = pausedFunctionRange(ast as any, pos);
     if (range && ctx.showPauseValues) ctx.showPauseValues(script.url, { ...range, values: shown });
     lastShown = new Map(shown.map((x) => [x.name, x.text]));
+    return { values, ast, pos };
+  }
+
+  /** 刚收到暂停：读调用栈最上面一帧的值，先显示到行尾（请求排在队列里，不等上一处断点的分析收尾） */
+  async function showPauseEarly(gen: number): Promise<void> {
+    if (!ctx.showPauseValues) return;
+    const r = await request({ type: 'manual-capture-get-frames' }, 'manual-capture-frames-response').catch(() => null);
+    const d = r && r.data;
+    if (gen !== pauseGen || !d || !d.success) return;
+    const top = (d.frames as ManualFrameInfo[])[0];
+    if (!top) return;
+    const script = ctx.getScript(top.scriptId);
+    if (script && script.source && !ctx.isRetired(script.scriptId)) await readPauseValues(top, script);
+  }
+
+  async function recordPauseValues(frame: ManualFrameInfo, script: DiscoveredScript): Promise<string | null> {
+    if (!ctx.setPauseValues || !script.source) return null;
+    const pr = await readPauseValues(frame, script);
+    if (!pr) return null;
+    const { values, ast, pos } = pr;
     const all = resolvePauseBindings(ast as any, pos, values);
     // 定值显示：字符串、数字值都交给面板，面板只取还原视图认出的加密相关定值
     ctx.setConstValues?.(script.url, all.filter((v) => v.kind && !v.fields).map((v) => ({ declStart: v.declStart, value: v.value, kind: v.kind!, truncated: !!v.truncated })));
@@ -1892,6 +1929,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     paused = true;
     renderState();
     setInfo('收到暂停（' + info.reason + '），正在读取调用栈…');
+    void showPauseEarly(pauseGen);
     void drive();
   }
 
