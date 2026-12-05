@@ -3,6 +3,7 @@
  * 在 Background Service Worker 中运行
  */
 import { isDebuggerStatementAt, muteBreakpointParams, shouldMuteAnonymous, stackHasRecursion } from '../../core/debugger-statement.js';
+import { FIRST_STATEMENT_URL } from './call-recorder.js';
 import type {
   DebuggerConnectionStatus,
   DebuggerPausedInfo,
@@ -343,6 +344,8 @@ export function setHooks(h: CaptureHooks): void {
  * 也不按 globalObjectCleared / executionContextsCleared 配对（真实事件流里同一种事件连发两次，会多算）。
  */
 const resetAwaitingDocument = new Set<number>();
+/** 记录加密调用加在新文档最前面的那句 debugger 所在的脚本（按标签页） */
+const firstStmtScripts = new Map<number, Set<string>>();
 
 function pageResetEvent(tabId: number): void {
   if (resetAwaitingDocument.has(tabId)) return;
@@ -366,6 +369,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     if ((params as any)?.reason === 'instrumentation') return;
     // 2026-12-01 无限 debugger：暂停在页面的 debugger 语句上（不是本插件的断点）→ 这里不再暂停、继续运行，不交给面板
     const p = params as any;
+    // 记录加密调用自己加在新文档最前面的那句 debugger（call-recorder.ts）：不是页面的，不按反调试处理。
+    // 认脚本编号：暂停给的帧没有地址（CallFrame.url 已经不填了），脚本解析时给的地址是它的 sourceURL
+    if (p?.reason === 'other' && firstStmtScripts.get(tabId)?.has(String(p.callFrames?.[0]?.location?.scriptId ?? ''))) { p.obFirstStatement = true; deliverPaused(tabId, p); return; }
     if (!skipDebuggerOff.has(tabId) && p?.reason === 'other' && !(Array.isArray(p.hitBreakpoints) && p.hitBreakpoints.length)) {
       void skipIfDebuggerStatement(tabId, '', p).then(
         (skipped) => { if (!skipped && attachedTabs.has(tabId)) deliverPaused(tabId, p); },
@@ -424,6 +430,14 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const req = networkRequestOf(p);
     if (req) emit(tabId, { type: 'debugger-event', event: { kind: 'network-request', request: req } });
   } else if (method === 'Debugger.scriptParsed') {
+    // 记录加密调用自己加的那句 debugger：记下编号，不当成页面的脚本
+    if ((params as any)?.url === FIRST_STATEMENT_URL) {
+      const ids = firstStmtScripts.get(tabId) ?? new Set<string>();
+      ids.add(String((params as any).scriptId));
+      if (ids.size > 64) ids.delete(ids.values().next().value as string);
+      firstStmtScripts.set(tabId, ids);
+      return;
+    }
     handleScriptParsed(tabId, params as any);
   } else if (method === 'Runtime.executionContextCreated') {
     // 新文档的默认上下文（扩展的隔离世界 isDefault 为 false，不算）
@@ -442,6 +456,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   log(tabId, 'warn', `调试器已断开: ${reason}`);
   hooks.onReset?.(tabId, 'debugger detached: ' + reason);
   attachedTabs.delete(tabId);
+  firstStmtScripts.delete(tabId);
   resetAwaitingDocument.delete(tabId);
   clearDebuggerSkipState(tabId, false);
   rejectPending(tabId, '调试器已断开: ' + reason);

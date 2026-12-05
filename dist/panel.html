@@ -287,7 +287,21 @@
         </div>
         <div class='settings-group'>
           <h3>请求</h3>
-          <label class='settings-opt' title='「请求」页的列表里不列图片（img、背景图、图片打点）。只是不显示，记录照旧，取消勾选马上列出来'><input type='checkbox' id='opt-hide-image-requests' checked> 不显示图片请求</label>
+          <div id='opt-req-types' class='settings-req-types' title='「请求」页的列表里列哪些类型的请求。只是不显示，记录照旧（同一接口的值、Cookie 是谁发的仍按全部请求算），改了马上重画'>
+            <span class='settings-req-types-label'>列出的请求：</span>
+            <label class='settings-opt' title='所有类型都列出来'><input type='checkbox' data-req-type='all'> 全部</label>
+            <label class='settings-opt' title='XHR、fetch，和页面脚本发出的 JSONP（脚本插入的 <script>）、sendBeacon、EventSource'><input type='checkbox' data-req-type='xhr' checked> Fetch/XHR</label>
+            <label class='settings-opt' title='页面和 iframe 的 HTML'><input type='checkbox' data-req-type='doc'> 文档</label>
+            <label class='settings-opt' title='样式表'><input type='checkbox' data-req-type='css'> CSS</label>
+            <label class='settings-opt' title='HTML 里写的脚本（页面脚本插入的 JSONP 算在 Fetch/XHR 里）'><input type='checkbox' data-req-type='js'> JS</label>
+            <label class='settings-opt' title='字体文件'><input type='checkbox' data-req-type='font'> 字体</label>
+            <label class='settings-opt' title='图片（img、背景图、图片打点）'><input type='checkbox' data-req-type='img'> 图片</label>
+            <label class='settings-opt' title='音频、视频'><input type='checkbox' data-req-type='media'> 媒体</label>
+            <label class='settings-opt' title='Web 应用清单（manifest）'><input type='checkbox' data-req-type='manifest'> 清单</label>
+            <label class='settings-opt' title='WebSocket 连接（建连接时的地址和调用栈）'><input type='checkbox' data-req-type='ws'> 套接字</label>
+            <label class='settings-opt' title='返回的是 WebAssembly 模块（application/wasm）'><input type='checkbox' data-req-type='wasm'> Wasm</label>
+            <label class='settings-opt' title='别的类型（预取、CORS 预检、文本轨道……）'><input type='checkbox' data-req-type='other'> 其他</label>
+          </div>
           <label class='settings-opt' title='「请求」页的返回内容（和解出的明文）是 JSON 时，按缩进排好再显示，内容不变。取消勾选按原样显示。显示不下的部分用省略号表示，点一下内容展开全部'><input type='checkbox' id='opt-format-response' checked> 返回内容格式化</label>
         </div>
         <div class='settings-group'>

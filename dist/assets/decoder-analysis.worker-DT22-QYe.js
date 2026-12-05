@@ -52664,6 +52664,18 @@ const readable$1 = (b) => {
 };
 function splitPadding(base2, k) {
   const em = toBytes(base2, k);
+  if (em.length === k && em[0] === 0) {
+    for (const [name, hash, size] of [["SHA-1", sha1, 20], ["SHA-256", sha256, 32]]) {
+      if (k < 2 * size + 2) continue;
+      const maskedSeed = em.subarray(1, 1 + size), maskedDb = em.subarray(1 + size);
+      const seed = xor(maskedSeed, mgf1(hash, maskedDb, size));
+      const db = xor(maskedDb, mgf1(hash, seed, maskedDb.length));
+      if (hexOf(db.subarray(0, size)) !== hexOf(hash(new Uint8Array(0)))) continue;
+      let i = size;
+      while (i < db.length && db[i] === 0) i++;
+      if (i < db.length && db[i] === 1) return { padding: { kind: "oaep", hash: name }, body: db.subarray(i + 1) };
+    }
+  }
   if (em.length === k && em[0] === 0 && em[1] === 2) {
     const z = em.indexOf(0, 2);
     if (z >= 10) return { padding: { kind: "pkcs1-enc", random: z - 2 }, body: em.subarray(z + 1) };
@@ -52676,18 +52688,6 @@ function splitPadding(base2, k) {
       const h = hexOf(body);
       const d = DIGEST_INFO.find(([, pre]) => h.startsWith(pre));
       return { padding: { kind: "pkcs1-sig", fill: i - 2, digest: d ? d[0] : null }, body: d ? body.subarray(d[1].length / 2) : body };
-    }
-  }
-  if (em.length === k && em[0] === 0) {
-    for (const [name, hash, size] of [["SHA-1", sha1, 20], ["SHA-256", sha256, 32]]) {
-      if (k < 2 * size + 2) continue;
-      const maskedSeed = em.subarray(1, 1 + size), maskedDb = em.subarray(1 + size);
-      const seed = xor(maskedSeed, mgf1(hash, maskedDb, size));
-      const db = xor(maskedDb, mgf1(hash, seed, maskedDb.length));
-      if (hexOf(db.subarray(0, size)) !== hexOf(hash(new Uint8Array(0)))) continue;
-      let i = size;
-      while (i < db.length && db[i] === 0) i++;
-      if (i < db.length && db[i] === 1) return { padding: { kind: "oaep", hash: name }, body: db.subarray(i + 1) };
     }
   }
   const raw = toBytes(base2, 0);
@@ -52733,6 +52733,66 @@ function matchModPow(value, calls, maxMs = 1500) {
         }
         return { id: c.id, bits: bits2, n: n.x.toString(16), e: e.x.toString(16), names: { base: b.name, e: e.name, n: n.name }, output: hit.output, padding: sp.padding, text: sp.padding.kind === "unknown" ? null : readable$1(body), hex: hexOf(body), reversed };
       }
+    }
+  }
+  return null;
+}
+function modInverse(a, m) {
+  let [r0, r1] = [(a % m + m) % m, m];
+  let [s0, s1] = [1n, 0n];
+  while (r1 !== 0n) {
+    const q = r0 / r1;
+    [r0, r1] = [r1, r0 - q * r1];
+    [s0, s1] = [s1, s0 - q * s1];
+  }
+  return r0 === 1n ? (s0 % m + m) % m : null;
+}
+function decryptByModPow(value, calls, maxMs = 1500) {
+  const ints = valueInts(value);
+  if (!ints.length) return null;
+  const began = Date.now();
+  const late = () => Date.now() - began > maxMs;
+  for (const { x: c, output } of ints) {
+    const cBits = c.toString(2).length;
+    const parts = [];
+    for (const call of calls) {
+      const out = big$1(call.ret);
+      if (out === null) continue;
+      const nums = call.nums.map((n) => big$1(n.hex)).filter((n) => n !== null);
+      for (const n of new Set(nums)) {
+        if (n <= out || n < 1n << 127n) continue;
+        const nBits = n.toString(2).length;
+        const whole = n > c && nBits - cBits <= 16;
+        const half = n < c && Math.abs(nBits * 2 - cBits) <= 24;
+        if (!whole && !half) continue;
+        for (const e of new Set(nums)) {
+          if (e === n || e < 2n || e >= n) continue;
+          if (late()) return null;
+          if (modPow(c % n, e, n) !== out) continue;
+          if (whole) {
+            const k = nBits + 7 >> 3;
+            const sp = splitPadding(out, k);
+            if (sp.padding.kind === "unknown") continue;
+            return { ids: [call.id], bits: nBits, crt: false, input: output, padding: sp.padding, text: readable$1(sp.body), hex: hexOf(sp.body) };
+          }
+          if (!parts.some((x) => x.p === n)) parts.push({ id: call.id, p: n, m: out });
+          break;
+        }
+      }
+    }
+    for (const a of parts) for (const b of parts) {
+      if (a === b || a.p <= b.p) continue;
+      const n = a.p * b.p;
+      if (n <= c) continue;
+      const nBits = n.toString(2).length;
+      if (nBits - cBits > 16) continue;
+      const qInv = modInverse(b.p, a.p);
+      if (qInv === null) continue;
+      const h = ((a.m - b.m) * qInv % a.p + a.p) % a.p;
+      const m = b.m + h * b.p;
+      const sp = splitPadding(m, nBits + 7 >> 3);
+      if (sp.padding.kind === "unknown") continue;
+      return { ids: [a.id, b.id].sort((x, y) => x - y), bits: nBits, crt: true, input: output, padding: sp.padding, text: readable$1(sp.body), hex: hexOf(sp.body) };
     }
   }
   return null;
@@ -56292,6 +56352,8 @@ function runJob(j) {
     }
     case "rsa-match":
       return matchModPow(j.value, j.calls, j.maxMs);
+    case "rsa-decrypt-calls":
+      return decryptByModPow(j.value, j.calls, j.maxMs);
     case "rsa-key-spot":
       return modulusSpot(j.code, j.n);
     case "module-at":
@@ -56379,6 +56441,16 @@ function runJob(j) {
       return rsaDecryptWithKeys(j.keys, j.ciphers, j.maxMs);
     case "rsa-key-spots":
       return rsaKeySpots(j.code);
+    case "vm-interpreters":
+      return detectInterpreters(astOnce(j.code)).slice(0, 12).map((v) => ({
+        fnName: v.fnName,
+        fn: v.fn && typeof v.fn.start === "number" && typeof v.fn.end === "number" ? { start: v.fn.start, end: v.fn.end } : null,
+        loop: { start: v.loop.start ?? 0, end: v.loop.end ?? 0 },
+        dispatch: v.dispatch,
+        confidence: v.confidence,
+        handlers: v.handlers.length,
+        programLength: v.programLength ?? null
+      }));
   }
 }
 self.onmessage = (ev) => {

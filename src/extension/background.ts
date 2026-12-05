@@ -16,7 +16,7 @@ import * as cdp from './debugger/cdp-client.js';
 import { ScriptCollector } from './debugger/script-collector.js';
 import { ManualCapture } from './debugger/manual-capture.js';
 import { VmTracer } from './debugger/vm-tracer.js';
-import { CallRecorder } from './debugger/call-recorder.js';
+import { CallRecorder, isFirstStatementPause } from './debugger/call-recorder.js';
 import type { PanelCommand, PanelCommandResponse, DebuggerPanelMessage } from './debugger/types.js';
 
 // ── Port 管理 ──
@@ -97,6 +97,8 @@ cdp.setHooks({
     if (vmTracers.get(tabId)?.onPaused(params)) return true;
     // 记录加密调用自己的断点：同样读完立刻继续
     if (callRecorders.get(tabId)?.onPaused(params)) return true;
+    // 记录加密调用加在新文档最前面的那句 debugger：记录已经不在了（后台重启过）也直接继续，不交给面板
+    if (isFirstStatementPause(params)) { void cdp.sendQuiet(tabId, 'Debugger.resume'); return true; }
     const mc = getOrCreateManualCapture(tabId);
     if (mc.isEnabled()) {
       void mc.onManualPause(params).then((result) => {
@@ -306,7 +308,7 @@ async function handlePanelCommand(
       case 'debugger-get-source': {
         const source = await cdp.getScriptSource(msg.tabId, msg.scriptId);
         const response: PanelCommandResponse = { ok: true, data: { source } };
-        port.postMessage({ type: 'get-source-response', ...response });
+        port.postMessage({ type: 'get-source-response', ...(typeof msg.id === 'number' ? { id: msg.id } : {}), ...response });
         break;
       }
 
