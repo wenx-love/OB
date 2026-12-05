@@ -515,7 +515,7 @@ export function describeHit(h: CipherHit): string[] {
     else if (h.ivRule === 'prefix') out.push('IV：带在密文开头（解码后的前 ' + (h.mode === 'GCM' ? h.inputBytes - h.plain.length - 16 : bs) + ' 个字节），后面才是密文' + (h.mode === 'GCM' ? '，最后 16 个字节是认证标签' : ''));
     else if (h.ivUnknown) out.push('IV：没找到。CBC 从第二个分组起与 IV 无关，所以下面的明文少开头的 ' + bs + ' 个字节');
   }
-  if (h.padding) out.push('填充：' + (h.padding === 'None' ? '不填充（明文长度正好是分组的整数倍）' : h.padding === 'Zero' ? '末尾补 0' : h.padding));
+  if (h.padding) out.push('填充：' + (h.padding === 'None' ? (h.mode === 'CTR' || h.mode === 'CFB' || h.mode === 'OFB' ? '不填充（' + h.mode + ' 模式不需要填充：明文多长，密文就多长）' : '不填充（明文长度正好是分组的整数倍）') : h.padding === 'Zero' ? '末尾补 0' : h.padding));
   out.push('依据：用上面的密钥在本地按标准 ' + cipherName(h) + ' 解这段密文，'
     + (h.mode === 'GCM' ? '认证标签对得上' : (h.padding && h.padding !== 'None' && h.padding !== 'Zero' ? '填充合法、' : '') + (h.compressed ? '解出来是 ' + h.compressed + ' 压缩数据，解压成功、校验和（' + (h.compressed === 'gzip' ? 'CRC-32' : 'Adler-32') + '）对得上' : '解出来整段是读得通的文本'))
     + '——密钥、模式、填充有一样不对都得不到这个结果');

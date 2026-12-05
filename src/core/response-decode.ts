@@ -99,7 +99,16 @@ export function readablePlain(out: string, input: string): { readable: boolean; 
   if (n >= 256 && new TextEncoder().encode(out).length * 8 < n) return { readable: false };
   const s = out.trim();
   if (s.startsWith('{') || s.startsWith('[')) {
-    try { const json = JSON.parse(s); if (json && typeof json === 'object') return hasContent(json) ? { readable: true, json } : { readable: false }; } catch { /* 不是 JSON */ }
+    try {
+      const json = JSON.parse(s);
+      if (json && typeof json === 'object') {
+        // 2026-12-06 仿 jianyu360 的页面：JSEncrypt 里解 Base64 的函数（v.decode）把密文「解」成一串 0–255 的数（字节数组，或写成 {"0":…} 的 Uint8Array），
+        // 那只是解码后的字节，不是明文
+        const items = Array.isArray(json) ? json : Object.keys(json).every((k, i) => k === String(i)) ? Object.values(json) : null;
+        if (items && items.length >= 16 && items.every((x) => typeof x === 'number' && Number.isInteger(x) && x >= 0 && x <= 255)) return { readable: false };
+        return hasContent(json) ? { readable: true, json } : { readable: false };
+      }
+    } catch { /* 不是 JSON */ }
   }
   let ok = 0;
   for (const ch of out) { const c = ch.codePointAt(0)!; if ((c >= 0x20 && c < 0x7f) || c === 9 || c === 10 || c === 13 || (c >= 0x4e00 && c <= 0x9fff) || (c >= 0x3000 && c <= 0x303f) || (c >= 0xff00 && c <= 0xffef)) ok++; }
