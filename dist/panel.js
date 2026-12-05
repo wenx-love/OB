@@ -4432,7 +4432,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-Z40RskBo.js",
+          "/assets/decoder-analysis.worker-DNDb7Tv2.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -11171,7 +11171,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-Z40RskBo.js",
+        "/assets/decoder-analysis.worker-DNDb7Tv2.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -11798,8 +11798,8 @@ function selectScript(script, li) {
       statsOriginal.textContent = formatBytes(script.size);
       applyPauseMark(script, true);
     };
-    if (script.size > DEFER_SELECT_BYTES && longestLine(script.source) > HUGE_LINE_CHARS) {
-      codeOriginal.textContent = "正在格式化原始代码…（压缩过的大文件，一行很长，格式化完成后显示）";
+    if (longestLine(script.source) > HUGE_LINE_CHARS) {
+      codeOriginal.textContent = "正在格式化原始代码…（压缩过的代码，一行很长，格式化完成后显示）";
       statsOriginal.textContent = formatBytes(script.size) + "（格式化中）";
       setTimeout(() => {
         if (activeScript === script && !script._formatted) renderRaw();
@@ -11843,6 +11843,7 @@ async function clearSiteCache() {
   clearSemanticEvidence();
   evalEvidenceByUrl.clear();
   manualPanel?.clearRecords();
+  clearViewCache();
   for (const s of scripts) {
     s.recovered = void 0;
     s.transforms = void 0;
@@ -11917,6 +11918,78 @@ readableBox?.addEventListener("change", () => {
   if (activeScript && typeof activeScript.recovered === "string") void refreshRestoredView(activeScript).catch((e) => rtLog("warn", "切换可读名字后重算失败：" + String(e?.message ?? e)));
 });
 const viewLog = [];
+const VIEW_CACHE_MAX_BYTES = 192 * 1024 * 1024;
+const VIEW_CACHE_MAX_ENTRIES = 32;
+const viewCache = /* @__PURE__ */ new Map();
+let viewCacheBytes = 0;
+const viewCacheStats = { hits: 0, misses: 0, skipped: 0 };
+function viewBytes(v) {
+  return v.code.length * 2 + (v.lineOrigins?.length ?? 0) * 8 + (v.posMap?.byteLength ?? 0) + (v.posExtend?.byteLength ?? 0) + (v.changes?.length ?? 0) * 300;
+}
+function fnv32(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0;
+  return h.toString(16).padStart(8, "0");
+}
+async function viewCacheKey(params) {
+  const self = params.script.scriptId;
+  const own = params.dryRunResult ? params.dryRunResult.candidates.filter((c) => c.scriptId === self) : [];
+  const norm = { ...params, script: { ...params.script, scriptId: own.length ? self : "" }, dryRunResult: own };
+  let plain = true;
+  const replacer = function(k, v) {
+    const raw = this[k];
+    if (raw === void 0) {
+      if (Array.isArray(this)) plain = false;
+    } else if (typeof raw === "number" && !Number.isFinite(raw)) plain = false;
+    else if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+      const p = Object.getPrototypeOf(raw);
+      if (p !== Object.prototype && p !== null) plain = false;
+    }
+    return v;
+  };
+  const parts = {};
+  const pieces = [];
+  try {
+    for (const k of Object.keys(norm)) {
+      const s = JSON.stringify(norm[k], replacer) ?? "undefined";
+      pieces.push(JSON.stringify(k) + ":" + s);
+      parts[k] = s.length > 2e5 ? "len " + s.length : fnv32(s);
+    }
+  } catch {
+    return null;
+  }
+  if (!plain) return null;
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("{" + pieces.join(",") + "}"));
+  return { key: Array.from(new Uint8Array(buf), (x) => x.toString(16).padStart(2, "0")).join(""), parts };
+}
+function viewCacheGet(key, scriptId) {
+  const e = viewCache.get(key);
+  if (!e) return null;
+  viewCache.delete(key);
+  viewCache.set(key, e);
+  return e.view.scriptId === scriptId ? e.view : { ...e.view, scriptId };
+}
+function viewCachePut(key, view) {
+  const bytes = viewBytes(view);
+  if (bytes > VIEW_CACHE_MAX_BYTES / 2) return;
+  const old = viewCache.get(key);
+  if (old) {
+    viewCacheBytes -= old.bytes;
+    viewCache.delete(key);
+  }
+  viewCache.set(key, { view, bytes });
+  viewCacheBytes += bytes;
+  for (const [k, e] of viewCache) {
+    if (viewCacheBytes <= VIEW_CACHE_MAX_BYTES && viewCache.size <= VIEW_CACHE_MAX_ENTRIES) break;
+    if (k === key) continue;
+    viewCache.delete(k);
+    viewCacheBytes -= e.bytes;
+  }
+}
+function clearViewCache() {
+  viewCache.clear();
+  viewCacheBytes = 0;
+}
 const viewInFlight = /* @__PURE__ */ new Map();
 function refreshRestoredView(script, rt, pool = false) {
   const p = refreshRestoredViewRun(script, rt, pool);
@@ -11949,8 +12022,21 @@ async function refreshRestoredViewInner(script, seq, rt, pool = false) {
   const runtime = rt ?? await runtimeForView(script);
   const fixedUsed = fixedValuesFor(script);
   const params = { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, fixedGlobals: fixedGlobalsFor(script), readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url), cryptoVectors: cryptoVectorsFor(script) };
+  const cacheKey = await viewCacheKey(params).catch(() => null);
+  const logEntry = viewLog.find((x) => x.seq === seq);
+  if (logEntry && cacheKey) {
+    logEntry.key = cacheKey.key.slice(0, 12);
+    logEntry.parts = cacheKey.parts;
+  }
+  const cached = cacheKey ? viewCacheGet(cacheKey.key, runtime.script.scriptId) : null;
+  if (cacheKey) viewCacheStats[cached ? "hits" : "misses"]++;
+  else viewCacheStats.skipped++;
   let view;
-  if (pool) {
+  if (cached) {
+    view = cached;
+    if (logEntry) logEntry.reused = true;
+    rtLog("info", "还原视图与之前生成的那一次参数完全相同，直接用：" + shortUrl(script.url));
+  } else if (pool) {
     const tPool = performance.now();
     try {
       view = await restoreViewInPool(params);
@@ -11960,6 +12046,7 @@ async function refreshRestoredViewInner(script, seq, rt, pool = false) {
       view = await callSandbox("restore-view", params);
     }
   } else view = await callSandbox("restore-view", params);
+  if (cacheKey && !cached) viewCachePut(cacheKey.key, view);
   if (viewSeqOf.get(script) !== seq) {
     if (pool) rtLog("info", "还原视图没有采用（这个脚本又发起了一次生成）：" + shortUrl(script.url));
     return { view, rt: runtime, committed: false };
@@ -12177,7 +12264,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-Z40RskBo.js",
+          "/assets/decoder-analysis.worker-DNDb7Tv2.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -14568,7 +14655,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-Z40RskBo.js",
+        "/assets/decoder-analysis.worker-DNDb7Tv2.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -17039,7 +17126,7 @@ function scheduleDecoderList() {
 function updateDecoderStats() {
   const analyzed = Array.from(discoveredScripts.values()).filter((s) => s.analyzed).length;
   const high = allCandidates.filter((c) => c.confidence === "high").length;
-  const totalCalls = allCandidates.reduce((sum, c) => sum + c.callSites.length, 0);
+  const totalCalls = allCandidates.reduce((sum, c) => sum + (c.callSitesTotal ?? c.callSites.length), 0);
   decTotalEl.textContent = String(discoveredScripts.size);
   decAnalyzedEl.textContent = String(analyzed);
   decCandidatesEl.textContent = String(allCandidates.length);
@@ -17137,10 +17224,11 @@ function decoderCardBody(cand) {
     }
     body.appendChild(depsSection);
   }
+  const callTotal = cand.callSitesTotal ?? cand.callSites.length;
   if (cand.callSites.length > 0) {
     const callsSection = document.createElement("div");
     callsSection.className = "decoder-calls";
-    callsSection.innerHTML = `<div class="decoder-evidence-title">调用位置 (${cand.callSites.length}):</div>`;
+    callsSection.innerHTML = `<div class="decoder-evidence-title">调用位置 (${callTotal}):</div>`;
     const limit = Math.min(5, cand.callSites.length);
     for (let i = 0; i < limit; i++) {
       const site = cand.callSites[i];
@@ -17149,8 +17237,8 @@ function decoderCardBody(cand) {
       callItem.innerHTML = `${site.location.startLine}:${site.location.startColumn} — <code>${site.callText}</code>`;
       callsSection.appendChild(callItem);
     }
-    if (cand.callSites.length > 5) {
-      callsSection.innerHTML += `<div class="call-item" style="color:#606060">... 还有 ${cand.callSites.length - 5} 个</div>`;
+    if (callTotal > limit) {
+      callsSection.innerHTML += `<div class="call-item" style="color:#606060">... 还有 ${callTotal - limit} 个</div>`;
     }
     body.appendChild(callsSection);
   }
@@ -17404,6 +17492,8 @@ globalThis.__obRecoverPanel = {
   },
   /** 还原视图每次重算的记录（诊断用） */
   viewLog: () => viewLog.map((x) => ({ ...x })),
+  /** 按参数留着的还原视图：条数、估计字节数、命中 / 没命中 / 参数写不成 JSON 而没复用的次数（只读） */
+  viewCacheState: () => ({ entries: viewCache.size, bytes: viewCacheBytes, ...viewCacheStats }),
   /** 断点跳转的诊断记录（只读） */
   getPauseDebug() {
     return [...pauseDebug];

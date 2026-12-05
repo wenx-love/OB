@@ -43324,6 +43324,15 @@ function parseCode(code, options2) {
   return libExports$1.parse(code, { ...DEFAULT_OPTIONS, ...options2 });
 }
 const traverse$5 = typeof _traverseModule === "function" ? _traverseModule : _traverseModule.default;
+const PANEL_CALL_SITES = 5;
+function discoveryForPanel(r) {
+  return {
+    ...r,
+    functions: [],
+    functionCount: r.functions.length,
+    candidates: r.candidates.map((c) => c.callSites.length > PANEL_CALL_SITES ? { ...c, callSites: c.callSites.slice(0, PANEL_CALL_SITES), callSitesTotal: c.callSites.length } : c)
+  };
+}
 function discoverDecoders(source, scriptId, scriptUrl) {
   try {
     const ast = parseCode(source);
@@ -54428,7 +54437,7 @@ self.onmessage = (ev) => {
       self.postMessage({ id, ok: true, result: { entry, sites: entry ? collectDecoderCallSites(script, entry) : [] } });
       return;
     }
-    const result = discoverDecoders(req.source, req.scriptId, req.scriptUrl);
+    const result = discoveryForPanel(discoverDecoders(req.source, req.scriptId, req.scriptUrl));
     const msg = { id, ok: true, result };
     self.postMessage(msg);
   } catch (err) {

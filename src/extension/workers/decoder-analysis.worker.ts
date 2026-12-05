@@ -11,6 +11,9 @@
  * 注意：discoverDecoders 自己用 analyzed:false + error 表达「分析失败」，
  * 那是合法结果，按 ok:true 原样回传，不做任何包装或降级。
  *
+ * 2026-12-05 qcc（刷新页面时面板主线程收分析结果一次卡 0.3～0.8 秒）：回传的是 discoveryForPanel 的结果——
+ * 候选不变，每个候选的调用位置只带前 5 处（原来的个数在 callSitesTotal），函数表只带个数。
+ *
  * 2026-12-04（用户：「刚分析完的话滚动代码、调整宽度等会卡」）：带 op 的请求是「不下断点解码」之前的静态规划，
  * 原来在面板主线程上算（3.4 MB 的脚本连续占 5 秒）。同样只是调用同一个函数、原样回传结果（普通数据）：
  *   { id, op: 'sandbox-plan', source, rootName, at? }  → planSandboxProgram 的返回值
@@ -25,7 +28,7 @@
  *   { id, op: 'local-analysis', params }  → runLocalJob(params)：返回内容本地解密、加密字段核对里重的纯计算
  * （解析脚本找加密 / 解密的调用、在本地试密钥、重算摘要），由 panel.ts 自己开的一个实例处理（localJob）。
  */
-import { discoverDecoders, type DiscoveryResult } from '../../core/decoder-discovery.js';
+import { discoverDecoders, discoveryForPanel, type DiscoveryResult } from '../../core/decoder-discovery.js';
 import { planSandboxProgram } from '../../core/sandbox-decode.js';
 import { computeCapturePlan, type CdpPosition } from '../../core/capture-plan.js';
 import { collectDecoderCallSites } from '../../core/manual-capture-convert.js';
@@ -88,8 +91,8 @@ self.onmessage = (ev: MessageEvent<AnalysisRequest>) => {
       (self as any).postMessage({ id, ok: true, result: { entry, sites: entry ? collectDecoderCallSites(script, entry) : [] } } as AnalysisResponse);
       return;
     }
-    // 与面板此前完全相同的调用：同一函数、同一参数顺序、同一源码
-    const result: DiscoveryResult = discoverDecoders(req.source, req.scriptId, req.scriptUrl);
+    // 与面板此前完全相同的调用：同一函数、同一参数顺序、同一源码；交回去的只是面板用得到的部分（见 discoveryForPanel）
+    const result: DiscoveryResult = discoveryForPanel(discoverDecoders(req.source, req.scriptId, req.scriptUrl));
     const msg: AnalysisResponse = { id, ok: true, result };
     (self as any).postMessage(msg);
   } catch (err: any) {

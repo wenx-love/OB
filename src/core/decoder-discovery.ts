@@ -94,8 +94,10 @@ export interface CandidateDecoder extends DiscoveredFunction {
   dependencies: DependencyInfo[];
   /** 该函数在脚本中被调用的次数 */
   callCount: number;
-  /** 所有调用位置（只在 name 非 null 时完整填充） */
+  /** 所有调用位置（只在 name 非 null 时完整填充）。面板收到的只有前几个，见 discoveryForPanel */
   callSites: CallSiteInfo[];
+  /** discoveryForPanel 截短了 callSites 时：原来的个数 */
+  callSitesTotal?: number;
 }
 
 export interface DiscoveryResult {
@@ -107,6 +109,30 @@ export interface DiscoveryResult {
   candidates: CandidateDecoder[];
   analyzed: boolean;
   error?: string;
+  /** discoveryForPanel 没有传函数表时：原来的个数 */
+  functionCount?: number;
+}
+
+/** 交回面板的分析结果里，每个候选留下的调用位置个数（Decoder 页的卡片只列前 5 个） */
+export const PANEL_CALL_SITES = 5;
+
+/**
+ * 分析 Worker 交回面板的结果。2026-12-05 qcc：webpack 打包的大文件里，被调用几万次的函数也是候选
+ * （vendor 1 MB 有 2737 个候选、12.8 万处调用，common 2 MB 有 1646 个、23 万处），整份结果序列化后 50 MB、85 MB，
+ * 面板主线程收消息时光反序列化就要 0.3～0.8 秒，而且一直占着面板的内存。
+ * 面板只用候选本身、调用位置的个数和每个候选的前 5 处（Decoder 页的卡片）；找调用点、规划捕获都按源码另算，不用这份列表；
+ * 函数表面板不用。所以每个候选的调用位置只留前 PANEL_CALL_SITES 处（原来的个数记在 callSitesTotal），函数表只给个数。
+ * 候选、置信度、识别依据、依赖与顺序都不变
+ */
+export function discoveryForPanel(r: DiscoveryResult): DiscoveryResult {
+  return {
+    ...r,
+    functions: [],
+    functionCount: r.functions.length,
+    candidates: r.candidates.map((c) => (c.callSites.length > PANEL_CALL_SITES
+      ? { ...c, callSites: c.callSites.slice(0, PANEL_CALL_SITES), callSitesTotal: c.callSites.length }
+      : c)),
+  };
 }
 
 // ─────────────────────────────────────────────────────────────

@@ -603,9 +603,11 @@ function selectScript(script: Script, li?: HTMLElement): void {
       applyPauseMark(script, true);
     };
     // 2026-11-30 nhsa：压缩过的大文件一行几百 KB，原文直接排版一次就要半秒以上，格式化结果紧接着又会替换它。
-    // 这种文件先显示「正在格式化」，格式化（或失败后的简单格式化）完成再显示；15 秒还没有结果就退回显示原文
-    if (script.size > DEFER_SELECT_BYTES && longestLine(script.source) > HUGE_LINE_CHARS) {
-      codeOriginal.textContent = '正在格式化原始代码…（压缩过的大文件，一行很长，格式化完成后显示）';
+    // 这种文件先显示「正在格式化」，格式化（或失败后的简单格式化）完成再显示；15 秒还没有结果就退回显示原文。
+    // 2026-12-05 qcc：不只是大文件。刷新页面后自动选中的 jquery（压缩版，不到 100 KB、一行 8 万多字）原文排版一次就占面板 0.5～0.9 秒
+    // （本地同样一行 8.4 万字的压缩代码，画一帧 350～390 ms），随后又被格式化结果替换。有一行超过 HUGE_LINE_CHARS 的就等格式化结果，不论文件大小
+    if (longestLine(script.source) > HUGE_LINE_CHARS) {
+      codeOriginal.textContent = '正在格式化原始代码…（压缩过的代码，一行很长，格式化完成后显示）';
       statsOriginal.textContent = formatBytes(script.size) + '（格式化中）';
       setTimeout(() => { if (activeScript === script && !(script as any)._formatted) renderRaw(); }, 15000);
     } else renderRaw();
@@ -654,7 +656,8 @@ async function clearSiteCache(): Promise<string> {
   clearSemanticEvidence();
   evalEvidenceByUrl.clear();
   manualPanel?.clearRecords();
-  // 还原结果：脚本本身（页面当前加载的）保留，右栏回到未还原
+  // 还原结果：脚本本身（页面当前加载的）保留，右栏回到未还原；按参数留着的还原视图也不再用
+  clearViewCache();
   for (const s of scripts) {
     s.recovered = undefined; s.transforms = undefined; s.stats = undefined;
     for (const k of ['_recoveredOrigins', '_semanticRenames', '_conditionTexts', '_cryptoConstants', '_fixedBindings']) delete (s as any)[k];
@@ -738,7 +741,88 @@ readableBox?.addEventListener('change', () => {
 });
 
 /** 还原视图每次重算的记录（诊断用，只含时间、是否提交、是否出错与改名个数，最多 60 条） */
-const viewLog: { seq: number; url: string; t0: number; t1?: number; committed?: boolean; error?: string; renames?: number; plan?: number }[] = [];
+const viewLog: { seq: number; url: string; t0: number; t1?: number; committed?: boolean; error?: string; renames?: number; plan?: number; reused?: boolean; key?: string; parts?: Record<string, string> }[] = [];
+
+// ── 还原视图按参数复用（2026-12-05 qcc） ──
+/**
+ * qcc 上刷新页面后点一次字段，要把调用栈上几个 1～2 MB 脚本的还原视图重新生成一遍（实测 qccd 12～15 秒、vendor 7～9 秒），
+ * 而这些脚本的地址和源码与刷新前完全相同。还原视图只由参数决定（buildRestoredViewFromParams 是参数的纯函数，沙箱页与 Worker 算出的一样），
+ * 所以按参数的完整 SHA-256（整份参数，不抽样）把生成过的视图留着，页面刷新不清；参数完全相同就直接用，任何一项不同照旧重算。
+ * 源码、试运行结果、eval 证据、改名计划、定值与全局值（连同跨加载的判定 stable / differs / unconfirmed）、可读名字设置、观测字段、
+ * 摘要核对结果都在参数里：刷新后读到的值不同而撤回的定值，参数随之不同，不会用到旧视图。
+ * 运行时脚本编号每次加载都不同：这个脚本自己没有运行时候选时，视图只在 scriptId 一项回显编号（运行时替换为空），键里不放编号，取出时换成这次的；
+ * 有运行时候选时编号进键（候选按编号归属，换了加载就不会命中）。试运行结果里别的脚本的候选不进这个脚本的视图（buildRestoredView 按编号筛掉），也不进键。
+ * 参数里有写不成 JSON 的值（Map、类型化数组、NaN、Date 等）时不复用。按估计大小设上限，超出时丢掉最久没用的；「清理这个网站的缓存」一并清掉
+ */
+const VIEW_CACHE_MAX_BYTES = 192 * 1024 * 1024;
+const VIEW_CACHE_MAX_ENTRIES = 32;
+const viewCache = new Map<string, { view: RestoredView; bytes: number }>();
+let viewCacheBytes = 0;
+const viewCacheStats = { hits: 0, misses: 0, skipped: 0 };
+/** 估计一份视图占的内存（字节）：代码、行映射、位置映射和转换记录 */
+function viewBytes(v: RestoredView): number {
+  return v.code.length * 2 + (v.lineOrigins?.length ?? 0) * 8 + (v.posMap?.byteLength ?? 0) + (v.posExtend?.byteLength ?? 0) + (v.changes?.length ?? 0) * 300;
+}
+function fnv32(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, '0');
+}
+/** 视图参数的键；parts 是各项参数的摘要（诊断用：没命中时看是哪一项变了）。参数里有写不成 JSON 的值时返回 null（不复用） */
+async function viewCacheKey(params: { script: ValidationScript; dryRunResult: RuntimeForView['dry'] } & Record<string, unknown>): Promise<{ key: string; parts: Record<string, string> } | null> {
+  const self = params.script.scriptId;
+  const own = params.dryRunResult ? params.dryRunResult.candidates.filter((c) => c.scriptId === self) : [];
+  const norm: Record<string, unknown> = { ...params, script: { ...params.script, scriptId: own.length ? self : '' }, dryRunResult: own };
+  let plain = true;
+  // 看原值（this[k]）：Date 等先经 toJSON 变成字符串，只看转换后的值认不出来
+  const replacer = function (this: any, k: string, v: unknown): unknown {
+    const raw = this[k];
+    if (raw === undefined) { if (Array.isArray(this)) plain = false; }
+    else if (typeof raw === 'number' && !Number.isFinite(raw)) plain = false;
+    else if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) { const p = Object.getPrototypeOf(raw); if (p !== Object.prototype && p !== null) plain = false; }
+    return v;
+  };
+  const parts: Record<string, string> = {};
+  const pieces: string[] = [];
+  try {
+    for (const k of Object.keys(norm)) {
+      const s = JSON.stringify(norm[k], replacer) ?? 'undefined';
+      pieces.push(JSON.stringify(k) + ':' + s);
+      parts[k] = s.length > 200_000 ? 'len ' + s.length : fnv32(s);
+    }
+  } catch {
+    return null; // BigInt、循环引用
+  }
+  if (!plain) return null;
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('{' + pieces.join(',') + '}'));
+  return { key: Array.from(new Uint8Array(buf), (x) => x.toString(16).padStart(2, '0')).join(''), parts };
+}
+function viewCacheGet(key: string, scriptId: string): RestoredView | null {
+  const e = viewCache.get(key);
+  if (!e) return null;
+  // 最近用过的排到最后（超出上限时从前面丢）
+  viewCache.delete(key);
+  viewCache.set(key, e);
+  return e.view.scriptId === scriptId ? e.view : { ...e.view, scriptId };
+}
+function viewCachePut(key: string, view: RestoredView): void {
+  const bytes = viewBytes(view);
+  if (bytes > VIEW_CACHE_MAX_BYTES / 2) return;
+  const old = viewCache.get(key);
+  if (old) { viewCacheBytes -= old.bytes; viewCache.delete(key); }
+  viewCache.set(key, { view, bytes });
+  viewCacheBytes += bytes;
+  for (const [k, e] of viewCache) {
+    if (viewCacheBytes <= VIEW_CACHE_MAX_BYTES && viewCache.size <= VIEW_CACHE_MAX_ENTRIES) break;
+    if (k === key) continue;
+    viewCache.delete(k);
+    viewCacheBytes -= e.bytes;
+  }
+}
+function clearViewCache(): void {
+  viewCache.clear();
+  viewCacheBytes = 0;
+}
 
 /** 正在生成的还原视图（按脚本，不论是谁发起的；同一脚本先后发起了几次时记的是最后一次） */
 const viewInFlight = new Map<Script, Promise<unknown>>();
@@ -770,8 +854,18 @@ async function refreshRestoredViewInner(script: Script, seq: number, rt?: Runtim
   const fixedUsed = fixedValuesFor(script);
   // 第 3 项：断点时为 eval 字符串里的调用查到的值（页面缓存或已核对的沙箱），用于 eval 后面的注释
   const params = { script: runtime.script, dryRunResult: runtime.dry, evalEvidence: evalEvidenceByUrl.get(script.url) ?? [], semanticPlan: semanticPlanFor(script.url), fixedValues: fixedUsed, fixedGlobals: fixedGlobalsFor(script), readableNames: readableNamesOn(), observedFields: observedFieldsFor(script.url), cryptoVectors: cryptoVectorsFor(script) };
+  // 参数与之前生成过的某一次完全相同（例如刷新页面后、源码没变）：直接用那一次的视图（见 viewCache）
+  const cacheKey = await viewCacheKey(params).catch(() => null);
+  const logEntry = viewLog.find((x) => x.seq === seq);
+  if (logEntry && cacheKey) { logEntry.key = cacheKey.key.slice(0, 12); logEntry.parts = cacheKey.parts; }
+  const cached = cacheKey ? viewCacheGet(cacheKey.key, runtime.script.scriptId) : null;
+  if (cacheKey) viewCacheStats[cached ? 'hits' : 'misses']++; else viewCacheStats.skipped++;
   let view: RestoredView;
-  if (pool) {
+  if (cached) {
+    view = cached;
+    if (logEntry) logEntry.reused = true;
+    rtLog('info', '还原视图与之前生成的那一次参数完全相同，直接用：' + shortUrl(script.url));
+  } else if (pool) {
     // 几个脚本同时生成时在 Worker 池里算（见 restoreViewInPool）；不行就照旧在沙箱页里算
     const tPool = performance.now();
     try {
@@ -782,6 +876,7 @@ async function refreshRestoredViewInner(script: Script, seq: number, rt?: Runtim
       view = await callSandbox('restore-view', params);
     }
   } else view = await callSandbox('restore-view', params);
+  if (cacheKey && !cached) viewCachePut(cacheKey.key, view);
   if (viewSeqOf.get(script) !== seq) { if (pool) rtLog('info', '还原视图没有采用（这个脚本又发起了一次生成）：' + shortUrl(script.url)); return { view, rt: runtime, committed: false }; }
   script.recovered = view.code;
   if (view.posMap) restoredPosOf.set(script, view.posMap);
@@ -6052,7 +6147,7 @@ function scheduleDecoderList(): void {
 function updateDecoderStats(): void {
   const analyzed = Array.from(discoveredScripts.values()).filter(s => s.analyzed).length;
   const high = allCandidates.filter(c => c.confidence === 'high').length;
-  const totalCalls = allCandidates.reduce((sum, c) => sum + c.callSites.length, 0);
+  const totalCalls = allCandidates.reduce((sum, c) => sum + (c.callSitesTotal ?? c.callSites.length), 0);
 
   decTotalEl.textContent = String(discoveredScripts.size);
   decAnalyzedEl.textContent = String(analyzed);
@@ -6176,11 +6271,12 @@ function decoderCardBody(cand: CandidateDecoder): HTMLElement {
       body.appendChild(depsSection);
     }
 
-    // 调用位置（最多显示 5 个）
+    // 调用位置（最多显示 5 个；分析结果里每个候选也只带前 5 个，总数是 callSitesTotal）
+    const callTotal = cand.callSitesTotal ?? cand.callSites.length;
     if (cand.callSites.length > 0) {
       const callsSection = document.createElement('div');
       callsSection.className = 'decoder-calls';
-      callsSection.innerHTML = `<div class="decoder-evidence-title">调用位置 (${cand.callSites.length}):</div>`;
+      callsSection.innerHTML = `<div class="decoder-evidence-title">调用位置 (${callTotal}):</div>`;
       const limit = Math.min(5, cand.callSites.length);
       for (let i = 0; i < limit; i++) {
         const site = cand.callSites[i];
@@ -6189,8 +6285,8 @@ function decoderCardBody(cand: CandidateDecoder): HTMLElement {
         callItem.innerHTML = `${site.location.startLine}:${site.location.startColumn} — <code>${site.callText}</code>`;
         callsSection.appendChild(callItem);
       }
-      if (cand.callSites.length > 5) {
-        callsSection.innerHTML += `<div class="call-item" style="color:#606060">... 还有 ${cand.callSites.length - 5} 个</div>`;
+      if (callTotal > limit) {
+        callsSection.innerHTML += `<div class="call-item" style="color:#606060">... 还有 ${callTotal - limit} 个</div>`;
       }
       body.appendChild(callsSection);
     }
@@ -6445,6 +6541,8 @@ manualPanel = initManualPanel({
   },
   /** 还原视图每次重算的记录（诊断用） */
   viewLog: () => viewLog.map((x) => ({ ...x })),
+  /** 按参数留着的还原视图：条数、估计字节数、命中 / 没命中 / 参数写不成 JSON 而没复用的次数（只读） */
+  viewCacheState: () => ({ entries: viewCache.size, bytes: viewCacheBytes, ...viewCacheStats }),
   /** 断点跳转的诊断记录（只读） */
   getPauseDebug() { return [...pauseDebug]; },
   /** R 行：当前高亮的一对大括号（只读，供验收） */
