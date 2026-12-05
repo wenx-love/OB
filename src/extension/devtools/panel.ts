@@ -3425,6 +3425,11 @@ const callRec = { active: false, starting: false, points: 0, scripts: 0, seeds: 
 let callRecReply: ((data: any) => void) | null = null;
 let callRecBar: HTMLElement | null = null;
 /** 原文里像是有加密函数的脚本才去解析（CryptoJS 的属性名，摘要、加密、签名的名字，摘要的初始值和 HMAC 的填充常量） */
+/**
+ * 记录加密调用时在多大的脚本里找加密函数（在 Worker 里找）。2026-12-06 国家医保局：解返回内容的 SM4 在 3,442,270 个字符的
+ * app.js（webpack 打包、混淆过）里，原来 300 万个字符以上的脚本不找，记录时一个也没下断点。实测在这个脚本里找一遍约 5 秒
+ */
+const ENTRY_SCAN_MAX = 8_000_000;
 const CRYPTO_ENTRY_MARK = /_createHmacHelper|_createHelper|decrypt|decipher|mod_?pow|pow(?:er)?_?mod|mod_?exp|exp_?mod|powm|md5|sha_?(?:1|224|256|384|512)|sm3|hmac|encrypt|sign(?:ature)?\b|1732584193|67452301|1779033703|6a09e667|1937774191|7380166f|909522486|36363636/i;
 const entriesBy = new Map<string, CryptoEntry[]>();
 /** 记录着的每个函数（下标和后台的一样） */
@@ -3699,7 +3704,7 @@ async function startCallRecording(): Promise<void> {
     // ② 认出的加密函数
     const points: Planned[] = [];
     let withEntries = 0;
-    const list = scripts.filter((sc) => sc.source.length <= 3_000_000 && CRYPTO_ENTRY_MARK.test(sc.source));
+    const list = scripts.filter((sc) => sc.source.length <= ENTRY_SCAN_MAX && CRYPTO_ENTRY_MARK.test(sc.source));
     for (const sc of list) {
       const d = runtimeOf(sc);
       if (!d) continue;
@@ -5774,7 +5779,14 @@ async function tryDecryptCands(value: string, cands: CandAt[], owner: LocalOwner
       need.forEach((x, i) => refsBy.set(rk + ':' + x.o.start + ':' + x.o.end, refs[i]));
     }
     progress('正在页面里试 ' + shortUrl(sc.url) + ' 里的解密函数（只读）…');
-    const res = await manualPanel.tryDecrypt({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, list.map((x) => ({ label: x.c.label, start: x.o.start, end: x.o.end, ...refsBy.get(rk + ':' + x.o.start + ':' + x.o.end)! })), value, alive, argCode);
+    // 2026-12-06 国家医保局（nhsa）：沙箱里解 doDecrypt 超时抛出来，没人接，「返回内容」一直停在「正在沙箱里解…」。
+    // 每一步出错都只算这个候选没做成（写进原因），接着试下一个，最后照样写结论
+    let res: Awaited<ReturnType<typeof manualPanel.tryDecrypt>>;
+    try { res = await manualPanel.tryDecrypt({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, list.map((x) => ({ label: x.c.label, start: x.o.start, end: x.o.end, ...refsBy.get(rk + ':' + x.o.start + ':' + x.o.end)! })), value, alive, argCode); } catch (e) {
+      if (!alive()) return null;
+      for (const x of list) tries.push(x.c.label + '：页面里调用出错：' + errText(e));
+      continue;
+    }
     if (!alive()) return null;
     for (let i = 0; i < res.length; i++) {
       const t = res[i];
@@ -5784,7 +5796,8 @@ async function tryDecryptCands(value: string, cands: CandAt[], owner: LocalOwner
       // 2026-12-05 ccprec：解密函数 k 是 webpack 模块里的局部函数，没有暂停时从外面取不到：按定义位置找到它再调用
       if (t.out === undefined && t.unreachable) {
         progress('正在按定义位置找页面里的 ' + x.c.label + '，只读地调用它…');
-        const d = await callByLocation(x, value, owner, alive);
+        let d: { out?: string; reason: string };
+        try { d = await callByLocation(x, value, owner, alive); } catch (e) { d = { reason: '按定义位置调用出错：' + errText(e) }; }
         if (!alive()) return null;
         if (d.out !== undefined) { t.out = d.out; t.where = '按定义位置找到页面里的这个函数'; }
         else t.reason = d.reason;
@@ -5793,7 +5806,8 @@ async function tryDecryptCands(value: string, cands: CandAt[], owner: LocalOwner
       if (t.out === undefined && /副作用/.test(t.reason ?? '') && sandboxLeft > 0) {
         sandboxLeft--;
         progress('正在沙箱里解：页面里只读调用 ' + x.c.label + ' 被 V8 拒绝，切出它和它依赖的代码、读它用到的页面里的值…');
-        const sb = await decryptInSandbox(sc, x.o, x.rStart, value, owner);
+        let sb: { out?: string; reason?: string; args?: string };
+        try { sb = await decryptInSandbox(sc, x.o, x.rStart, value, owner); } catch (e) { sb = { reason: errText(e) }; }
         if (!alive()) return null;
         if (sb.out !== undefined) { t.out = sb.out; t.where = '沙箱'; source = 'sandbox'; if (sb.args) args = sb.args; }
         else t.reason = (t.reason ?? '') + '；沙箱里也没解成：' + sb.reason;
@@ -5809,7 +5823,27 @@ async function tryDecryptCands(value: string, cands: CandAt[], owner: LocalOwner
   }
   return { hit: null, tries };
 }
+/** 出错的原因：第一行，最多 160 个字符 */
+function errText(e: unknown): string {
+  return String((e as any)?.message ?? e).split('\n')[0].slice(0, 160);
+}
+/**
+ * 2026-12-06 用户（国家医保局 fuwu.nhsa.gov.cn 的 queryFixedHospital）：「这个案例的响应也是加密的，插件解不出来，改进」。
+ * 分析返回内容的某一步抛了错没人接时，这一节一直停在最后那行「正在…」（实测停在「正在沙箱里解…」，7 分钟没动）。
+ * 出错时把那一行换成出错的原因（已经写出来的照旧），记录加密调用的入口照样给
+ */
 async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<void> {
+  const mine = respSeq + 1;
+  try { await showResponseIn(r, out); } catch (e) {
+    if (respSeq !== mine) return;
+    rtLog('warn', '返回内容：分析出错：' + errText(e));
+    const last = out.lastElementChild;
+    if (last && /^正在/.test(last.textContent ?? '')) last.remove();
+    out.append(provLine('warn', '分析返回内容时出错，没做完：' + errText(e)));
+    ensureRecBar(out);
+  }
+}
+async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<void> {
   const seq = ++respSeq;
   // 上一个请求还在算的不要了（Worker 空出来给这一个）
   dropLocalJobs('resp');

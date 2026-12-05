@@ -67,12 +67,39 @@ export function classifyPayload(text: string): PayloadInfo {
   return { kind: 'text', encoded: [] };
 }
 
-/** 解出来的东西是不是明文：能按 JSON 解析成对象或数组，或者几乎全是可打印字符（而且和输入不同） */
+/** 编码过的输入解码后大约多少个字节：十六进制一半，Base64 四分之三，别的（二进制，每个字符一个字节）按字符数 */
+function encodedBytes(input: string): number {
+  const v = input.trim();
+  if (v.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(v)) return v.length / 2;
+  if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(v)) return Math.floor((v.replace(/=+$/, '').length * 3) / 4);
+  return v.length;
+}
+/** JSON 里有没有实在的内容：至少一个非空的字符串、数字或布尔值（全是空串、空数组、空对象、null 的不算） */
+function hasContent(json: unknown): boolean {
+  let seen = 0;
+  const walk = (x: unknown, depth: number): boolean => {
+    if (++seen > 2000 || depth > 12) return false;
+    if (typeof x === 'string') return x.trim().length > 0;
+    if (typeof x === 'number' || typeof x === 'boolean') return true;
+    if (Array.isArray(x)) return x.some((y) => walk(y, depth + 1));
+    if (x && typeof x === 'object') return Object.values(x).some((y) => walk(y, depth + 1));
+    return false;
+  };
+  return walk(json, 0);
+}
+/**
+ * 解出来的东西是不是明文：能按 JSON 解析成对象或数组，或者几乎全是可打印字符（而且和输入不同）。
+ * 2026-12-06 国家医保局：12016 个字节的密文，地图库里的 decodeStyle（解 protobuf 的）「解」出 {"styles":[],"version":"","N9t":""}，
+ * 当成了明文。两条：JSON 里全是空值的不算；输入解码后有 256 个字节以上、而解出来的不到它的八分之一的不算
+ * （分组密码不会把数据缩成那么小；压缩过的明文解压后只会更大）
+ */
 export function readablePlain(out: string, input: string): { readable: boolean; json?: unknown } {
   if (typeof out !== 'string' || !out || out === input) return { readable: false };
+  const n = encodedBytes(input);
+  if (n >= 256 && new TextEncoder().encode(out).length * 8 < n) return { readable: false };
   const s = out.trim();
   if (s.startsWith('{') || s.startsWith('[')) {
-    try { const json = JSON.parse(s); if (json && typeof json === 'object') return { readable: true, json }; } catch { /* 不是 JSON */ }
+    try { const json = JSON.parse(s); if (json && typeof json === 'object') return hasContent(json) ? { readable: true, json } : { readable: false }; } catch { /* 不是 JSON */ }
   }
   let ok = 0;
   for (const ch of out) { const c = ch.codePointAt(0)!; if ((c >= 0x20 && c < 0x7f) || c === 9 || c === 10 || c === 13 || (c >= 0x4e00 && c <= 0x9fff) || (c >= 0x3000 && c <= 0x303f) || (c >= 0xff00 && c <= 0xffef)) ok++; }

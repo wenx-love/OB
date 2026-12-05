@@ -1045,3 +1045,6 @@ body {
   border-bottom: 1px solid #f3d9b1;
 }
 .antidebug-banner button { margin-left: 8px; }
+/* 页面因为反调试风暴停着：比一般提示醒目，按钮是实心的 */
+.antidebug-hold { border-left: 4px solid #cf222e; }
+.antidebug-hold .antidebug-hold-note { margin-left: 8px; color: #6e7781; }

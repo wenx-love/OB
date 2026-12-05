@@ -89,6 +89,9 @@ const stormNotified = /* @__PURE__ */ new Set();
 const anonNotified = /* @__PURE__ */ new Set();
 const STORM_COUNT = 10;
 const STORM_WINDOW_MS = 3e3;
+const HOLD_COUNT = 40;
+const HOLD_COUNT_RECURSION = 20;
+const heldForStorm = /* @__PURE__ */ new Set();
 const MUTED_STORM_PER_SEC = 20;
 const skippedDebugger = /* @__PURE__ */ new Map();
 const resumeSeq = /* @__PURE__ */ new Map();
@@ -133,6 +136,7 @@ function clearDebuggerSkipState(tabId, keepMutes) {
   anonDebuggerTimes.delete(tabId);
   stormNotified.delete(tabId);
   anonNotified.delete(tabId);
+  heldForStorm.delete(tabId);
 }
 function guardMutedStorm(tabId, sid, hash) {
   if (!hash) return;
@@ -186,6 +190,14 @@ async function skipIfDebuggerStatement(tabId, sid, params) {
     if (times.length >= STORM_COUNT && !stormNotified.has(tabId)) {
       stormNotified.add(tabId);
       emit(tabId, { type: "debugger-event", event: { kind: "antidebug-storm", count: times.length, seconds: STORM_WINDOW_MS / 1e3 } });
+    }
+    if (!sid && times.length >= (stackHasRecursion(params?.callFrames) ? HOLD_COUNT_RECURSION : HOLD_COUNT)) {
+      heldForStorm.add(tabId);
+      anonDebuggerTimes.set(tabId, []);
+      const n2 = skippedDebugger.get(tabId) ?? 0;
+      log(tabId, "warn", `页面在 ${STORM_WINDOW_MS / 1e3} 秒内 ${times.length} 次执行匿名脚本里的 debugger（反调试，已自动跳过 ${n2} 次）：再跳下去页面会卡死，已停在这一处不再自动继续。在 DevTools 设置 → 忽略列表 → 勾选「来自 eval 或控制台的匿名脚本」，再点面板上方提示里的「继续运行」`);
+      emit(tabId, { type: "debugger-event", event: { kind: "antidebug-hold", count: times.length, seconds: STORM_WINDOW_MS / 1e3, recursion: stackHasRecursion(params?.callFrames) } });
+      return true;
     }
     if (meta?.hash) {
       const ak = tk(tabId, sid) + "|" + meta.hash;
@@ -333,6 +345,10 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     deliverPaused(tabId, p);
   } else if (method === "Debugger.resumed") {
     resumeSeq.set(tabId, (resumeSeq.get(tabId) ?? 0) + 1);
+    if (heldForStorm.delete(tabId)) {
+      emit(tabId, { type: "debugger-event", event: { kind: "antidebug-released" } });
+      return;
+    }
     const sw = swallowResumed.get(tabId) ?? 0;
     if (sw > 0) {
       swallowResumed.set(tabId, sw - 1);

@@ -61,6 +61,15 @@
         插件这边已经忽略匿名脚本；两边都忽略后这些 debugger 一次也不停，页面照常运行，你下的断点照常自动解码。
         <button id='antidebug-banner-close' class='btn btn-ghost' title='关闭提示'>知道了</button>
       </div>
+      <!-- 2026-12-06 jianyu360：反调试风暴停不下来时，插件不再自动继续，页面停着等用户勾上 DevTools 的设置 -->
+      <div id='antidebug-hold' class='antidebug-banner antidebug-hold' hidden>
+        <b>页面已停住：它在不停地执行匿名脚本里的 debugger（反调试），<span id='antidebug-hold-count'></span>。</b>
+        插件每次都让它继续，但 DevTools 这边每次仍会停一下，再这样下去页面会卡死、整个窗口变灰，所以先停在这里。
+        请先做这一步（只需做一次）：DevTools 设置（F1）→ <b>忽略列表</b> → 勾选 <b>「来自 eval 或控制台的匿名脚本」</b>（Anonymous scripts from eval or console），然后点
+        <button id='antidebug-hold-reload' class='btn' title='刷新页面。勾上那一项之后，这些 debugger 一次也不会再停，页面照常运行'>刷新页面</button>
+        <button id='antidebug-hold-resume' class='btn btn-ghost' title='不刷新，让页面从停住的地方接着运行'>不刷新，继续运行</button>
+        <span class='antidebug-hold-note'>有的页面发现自己被停过就会一直空转（占满 CPU、内存猛涨），所以要刷新；没勾就继续或刷新的话，很快又会停在这里。</span>
+      </div>
       <!-- 工具栏收起后：顶端中间露出一小截箭头，鼠标靠近时滑下来，点击展开 -->
       <div id='toolbar-peek-zone' class='toolbar-peek-zone' hidden>
         <button id='btn-toolbar-expand' class='toolbar-peek' title='展开工具栏' aria-label='展开工具栏'>﹀</button>
