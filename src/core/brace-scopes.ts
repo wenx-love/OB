@@ -30,9 +30,17 @@ export function findBracePairs(code: string): BracePair[] {
  * 按右括号的位置升序，成对放在两个数组里：opens[k] 与 closes[k] 是一对。大文件里圆括号很多，用定长数组而不是对象
  */
 export function findParenPairs(code: string): { opens: Int32Array; closes: Int32Array } {
+  return findAllPairs(code).parens;
+}
+
+/**
+ * 大括号与圆括号、方括号一次扫完（结果分别与 findBracePairs、findParenPairs 相同）。
+ * 2026-12-05：代码栏每次渲染都要两样，原来各扫一遍；qcc 的 10.6 万行一遍约 55 毫秒
+ */
+export function findAllPairs(code: string): { pairs: BracePair[]; parens: { opens: Int32Array; closes: Int32Array } } {
   const out = { opens: [] as number[], closes: [] as number[] };
-  scanPairs(code, out);
-  return { opens: Int32Array.from(out.opens), closes: Int32Array.from(out.closes) };
+  const pairs = scanPairs(code, out);
+  return { pairs, parens: { opens: Int32Array.from(out.opens), closes: Int32Array.from(out.closes) } };
 }
 
 function scanPairs(code: string, parens: { opens: number[]; closes: number[] } | null): BracePair[] {

@@ -7,7 +7,7 @@
  * Phase 2: 自动发现 OB 解码函数（通过 CDP Debugger.scriptParsed）
  */
 import { type CandidateDecoder, type DiscoveryResult } from '../../core/decoder-discovery.js';
-import { codeRendered, activeBraces, refreshBraceHighlight, revealLine, foldState, allSelectedPane, paneSelection, paneCodeText, refreshGutterMarks, paneRanges, paneLineAt } from './code-reading.js';
+import { codeRendered, activeBraces, refreshBraceHighlight, revealLine, foldState, allSelectedPane, paneSelection, paneCodeText, refreshGutterMarks, paneRanges, paneLineAt, chunkFilled, paneRow, paneFilledRow, paneLineCount } from './code-reading.js';
 import { parseCode } from '../../core/parser.js';
 import { parseStruct, arrayNeedsRows, structLines, structSummary, type StructParts } from './object-preview.js';
 import './layout.js';
@@ -1671,8 +1671,9 @@ function markSandboxValues(script: Script): void {
   if (!reg || !HighlightCtor) return;
   const s: any = script;
   const caps = (manualPanel?.getCaptures() ?? []).filter((c) => c.manualSource === 'sandbox' && c.captureStatus === 'success' && c.scriptUrl === script.url);
-  const rows = codeRecovered.querySelectorAll<HTMLTableRowElement>('tr.code-row');
-  if (caps.length === 0 || rows.length === 0 || !Array.isArray(s._recoveredOrigins)) { reg.delete(SANDBOX_HL); return; }
+  // 按行号取行。2026-12-05 大文件渐进渲染：还没填上的行先跳过，全部填完后（highlightLater 结束时）再标一次
+  const nLines = paneLineCount(codeRecovered);
+  if (caps.length === 0 || nLines === 0 || !codeRecovered.querySelector('tr.code-row') || !Array.isArray(s._recoveredOrigins)) { reg.delete(SANDBOX_HL); return; }
   // 原文偏移 → 右栏行：按偏移排好序后二分（与 lineForOffset 同一规则：不超过该偏移的最大原文偏移、同偏移取最前面的行）
   const origins: number[] = s._recoveredOrigins;
   const idx: Array<[number, number]> = [];
@@ -1716,8 +1717,10 @@ function markSandboxValues(script: Script): void {
     const v = c.returnValue;
     if (!v) continue;
     const lit = v.type === 'string' ? JSON.stringify(v.value) : String(v.value);
-    for (let l = line; l < Math.min(rows.length, line + 3); l++) {
-      const found = findIn(rows[l].cells[1] as HTMLTableCellElement, lit);
+    for (let l = line; l < Math.min(nLines, line + 3); l++) {
+      const row = paneFilledRow(codeRecovered, l);
+      if (!row || !row.cells[1]) break;
+      const found = findIn(row.cells[1] as HTMLTableCellElement, lit);
       if (found.length) { for (const f of found) ranges.push(f); break; }
     }
   }
@@ -1785,8 +1788,15 @@ function placeInlineMarker(td: Element): void {
   if (m.parentNode !== td || m.nextSibling !== before) td.insertBefore(m, before);
 }
 
+/**
+ * 行尾说明的逐行做法：decorateInline 每次按当时的状态给每栏生成一个，标完已有的行后留着。
+ * 2026-12-05 大文件渐进渲染：之后才填上的块按它补上（见 fillChunk）
+ */
+const inlineDecorators = new WeakMap<HTMLPreElement, (row: HTMLTableRowElement) => void>();
+
 function decorateInline(): void {
   for (const pre of [codeOriginal, codeRecovered]) {
+    inlineDecorators.delete(pre);
     pre.querySelectorAll('td.line-code > .inl').forEach((m) => m.remove());
     pre.querySelectorAll('td.line-code[data-inline]').forEach((td) => td.removeAttribute('data-inline'));
     pre.querySelectorAll('tr.code-row.cov-skip').forEach((tr) => tr.classList.remove('cov-skip'));
@@ -1837,7 +1847,7 @@ function decorateInline(): void {
     const full = (name: string, short: string) => (ip ? ip.full.get(name) ?? short : short);
     // 这一栏里定值显示成什么名字（右栏改过名的用新名字）
     const cs = consts.map((c) => ({ shown: rn ? (renamedOf.get(c.original) ?? c.original) : c.original, original: c.original, d: constDisplay(c.v!) }));
-    pre.querySelectorAll<HTMLTableRowElement>('tr.code-row').forEach((row) => {
+    const decorate = (row: HTMLTableRowElement): void => {
       const ln = Number(row.dataset.ln);
       const o = origins[ln];
       lineOrigin = typeof o === 'number' ? o : -1;
@@ -1891,7 +1901,9 @@ function decorateInline(): void {
       }
       if (shownConsts.length) inlineItemsOfTd.set(td, shownConsts); else inlineItemsOfTd.delete(td);
       if (parts.length) { td.setAttribute('data-inline', parts.join(', ')); placeInlineMarker(td); }
-    });
+    };
+    inlineDecorators.set(pre, decorate);
+    pre.querySelectorAll<HTMLTableRowElement>('tr.code-row').forEach(decorate);
   }
 }
 
@@ -2407,7 +2419,7 @@ function revealOffset(sc: Script, offset: number): { left: boolean; right: boole
 function flashRow(pre: HTMLPreElement, line: number, sticky = false): boolean {
   if (line < 0) return false;
   revealLine(pre, line);
-  const row = pre.querySelector<HTMLElement>(`tr.code-row[data-ln="${line}"]`);
+  const row = paneRow(pre, line);
   if (!row) return false;
   pre.querySelectorAll('tr.code-row.jump-line').forEach((r) => r.classList.remove('jump-line'));
   row.classList.add('jump-line');
@@ -5066,7 +5078,7 @@ function clearPauseRows(): void {
 function markPauseRow(pre: HTMLPreElement, lineIdx: number, scroll: boolean): boolean {
   if (lineIdx < 0) return false;
   revealLine(pre, lineIdx);
-  const row = pre.querySelector<HTMLElement>(`tr.code-row[data-ln="${lineIdx}"]`);
+  const row = paneRow(pre, lineIdx);
   if (!row) return false;
   row.classList.add('pause-line');
   refreshGutterMarks(pre);
@@ -5241,10 +5253,14 @@ function runInBackground(onScreen: () => boolean, alive: () => boolean, step: ()
  * 2026-12-04 实测（3.4 MB、两栏各 8.4 万行）：原来这一步自己占 12～16 秒。大头不是换 HTML，而是循环里用了「活的」元素集合
  * （getElementsByClassName）：每改一行，集合就作废，下一次按下标取要从头再数一遍——块越靠后数得越多。改成开始时取一次静态快照。
  */
-function highlightLater(pre: HTMLElement, lines: string[], seq: number): void {
+function highlightLater(pre: HTMLPreElement, lines: string[], seq: number): void {
   const live = (): boolean => renderSeqOf.get(pre) === seq && pre.isConnected;
   const nChunks = Math.ceil(lines.length / CODE_CHUNK_ROWS);
-  const html: (string[] | undefined)[] = new Array(nChunks);
+  // 2026-12-05 渐进渲染的栏（见 ChunkFiller）：算好的颜色放进 filler.colored，还没填上的块填的时候直接用带颜色的写法（不用先填无色的再换）
+  const f = fillers.get(pre);
+  const filler = f && f.seq === seq ? f : null;
+  const html: (string[] | undefined)[] = filler ? filler.colored : new Array(nChunks);
+  const hasColor = filler ? filler.hasColor : new Uint8Array(nChunks);
   let state = HIGHLIGHT_START;
   let c = 0;
   /** 各块的元素（静态快照）；算完颜色后取 */
@@ -5266,13 +5282,7 @@ function highlightLater(pre: HTMLElement, lines: string[], seq: number): void {
   };
   const finish = (): void => {
     pre.removeEventListener('scroll', onScroll);
-    // 文字节点换过了：重新标出搜索结果与沙箱值的虚线
-    try {
-      for (const [id, st] of Object.entries(searchStates)) {
-        if (st.pre === pre && st.input.value && st.input.closest('.code-panel')?.classList.contains('searching')) doSearch(id, false);
-      }
-    } catch { /* 搜索状态尚未建立 */ }
-    if (pre === codeRecovered && activeScript) markSandboxValues(activeScript);
+    refreshTextMarks(pre);
   };
   const step = (): boolean => {
     if (c < nChunks) {
@@ -5283,7 +5293,7 @@ function highlightLater(pre: HTMLElement, lines: string[], seq: number): void {
       return true;
     }
     if (!chunkEls) {
-      chunkEls = Array.from(pre.getElementsByClassName('code-chunk'));
+      chunkEls = filler ? filler.chunks : Array.from(pre.getElementsByClassName('code-chunk'));
       rowH = (pre.querySelector('tr.code-row') as HTMLElement | null)?.offsetHeight || 20;
       top = pre.scrollTop;
       pre.addEventListener('scroll', onScroll, { passive: true });
@@ -5292,16 +5302,23 @@ function highlightLater(pre: HTMLElement, lines: string[], seq: number): void {
     if (ci < 0) { finish(); return false; }
     done[ci] = 1;
     left--;
-    const h = html[ci];
-    html[ci] = undefined; // 用完就放掉，不一直占着内存
-    const tds = chunkEls[ci]?.querySelectorAll('.line-code');
-    if (tds && h) {
-      for (let j = 0; j < tds.length && j < h.length; j++) {
-        const td = tds[j] as HTMLElement;
-        td.innerHTML = h[j];
-        if (td.hasAttribute('data-inline')) placeInlineMarker(td);
+    if (filler && !filler.filled[ci]) {
+      // 渐进渲染还没填上的块：直接用带颜色的写法填
+      fillChunk(pre, filler, ci);
+    } else if (!hasColor[ci]) {
+      const h = html[ci];
+      const tds = chunkEls[ci]?.querySelectorAll('.line-code');
+      if (tds && h) {
+        for (let j = 0; j < tds.length && j < h.length; j++) {
+          const td = tds[j] as HTMLElement;
+          td.innerHTML = h[j];
+          if (td.hasAttribute('data-inline')) placeInlineMarker(td);
+        }
+        addWordMarks(chunkEls[ci]);
       }
+      hasColor[ci] = 1;
     }
+    html[ci] = undefined; // 用完就放掉，不一直占着内存
     if (left === 0) { finish(); return false; }
     return true;
   };
@@ -5312,24 +5329,101 @@ function highlightLater(pre: HTMLElement, lines: string[], seq: number): void {
   );
 }
 
+/**
+ * 后台上色做完（大文件渐进渲染的栏也就全部填上了）：重新标出依赖文字节点的高亮——打开着的搜索、沙箱值的虚线。
+ * 双击选中的词是每换一块就补标那一块（addWordMarks），这里不用整栏重标
+ */
+function refreshTextMarks(pre: HTMLPreElement): void {
+  try {
+    for (const [id, st] of Object.entries(searchStates)) {
+      if (st.pre === pre && st.input.value && st.input.closest('.code-panel')?.classList.contains('searching')) doSearch(id, false);
+    }
+  } catch { /* 搜索状态尚未建立 */ }
+  if (pre === codeRecovered && activeScript) markSandboxValues(activeScript);
+}
+
 /** 代码栏每块的行数：块外层用 content-visibility: auto，屏幕外的块不排版、不绘制 */
 const CODE_CHUNK_ROWS = 200;
 /**
  * 2026-11-30 nhsa（3.4 MB）实测：content-visibility: auto 只跳过屏幕外的排版，样式仍按整栏几十万个元素计算，
  * 选脚本、还原时一次就要几百毫秒到一秒，面板卡住。超过这么多行的代码，屏幕外的块用 content-visibility: hidden（连样式都不算），
- * 进入可见区上下 2000px 时改成 auto，离开后再关上。DOM 仍完整（搜索、复制、折叠照常），占位高度不变，滚动位置不变。
+ * 进入可见区上下 2000px 时改成 auto，离开后再关上。占位高度不变，滚动位置不变。
  */
 const CHUNK_WATCH_MIN_ROWS = 3000;
 const chunkWatchers = new WeakMap<HTMLElement, IntersectionObserver>();
-function watchChunks(pre: HTMLElement): void {
+function watchChunks(pre: HTMLPreElement): void {
   chunkWatchers.get(pre)?.disconnect();
   const io = new IntersectionObserver((entries) => {
-    for (const e of entries) (e.target as HTMLElement).classList.toggle('cv-off', !e.isIntersecting);
+    const f = fillers.get(pre);
+    for (const e of entries) {
+      const el = e.target as HTMLElement;
+      // 渐进渲染还没填上的块：靠近可见区就填上
+      if (e.isIntersecting && f && el.classList.contains('ph')) {
+        const ci = Number(el.dataset.c);
+        if (f.chunks[ci] === el) fillChunk(pre, f, ci);
+      }
+      el.classList.toggle('cv-off', !e.isIntersecting);
+    }
   }, { root: pre, rootMargin: '2000px 0px 2000px 0px' });
   for (const c of pre.getElementsByClassName('code-chunk')) io.observe(c);
   chunkWatchers.set(pre, io);
 }
 const HIGHLIGHT_MAX_CHARS = 2_000_000;
+
+/**
+ * 大文件渐进渲染（2026-12-05 用户：「请求这里，我点这里左边的代码栏有点卡」——点加密字段的写入位置，跳到 qcc 的 common.6dbf1496.js，两栏各 10.6 万行）。
+ * 实测卡在两栏整份重画：每栏一次插入几十万个元素，各 0.4～0.6 秒，之后还要排版；开着无障碍时（输入法等程序会让 Chrome 打开）还要乘好几倍。
+ * 超过 PROGRESSIVE_MIN_ROWS 行的代码先只插入空的块（按行数占位，与填上后一样高：滚动条和每一行的位置都不变），立刻填上第一块；
+ * 靠近可见区的块由 watchChunks 马上填，其余由后台上色（highlightLater）由近到远直接用带颜色的写法填。全部填完后与整份渲染的结果相同。
+ * 填之前就要用到某一行时（跳转、断点行、光标、两栏对齐、搜索）先填它所在的块（code-reading 的 paneRow）；
+ * 折叠样式与行尾说明在填的时候补上（fillChunk）
+ */
+const PROGRESSIVE_MIN_ROWS = HIGHLIGHT_MAX_LINES;
+interface ChunkFiller {
+  /** 这一栏的渲染序号（renderSeqOf） */
+  seq: number;
+  lines: string[];
+  gutterWidth: number;
+  /** 各块元素，按块号 */
+  chunks: HTMLElement[];
+  filled: Uint8Array;
+  /** 后台上色已经算好、还没用上的块（填的时候直接用） */
+  colored: (string[] | undefined)[];
+  /** 已经是带颜色写法的块 */
+  hasColor: Uint8Array;
+}
+const fillers = new WeakMap<HTMLElement, ChunkFiller>();
+
+function codeRowHtml(i: number, gutterWidth: number, cell: string): string {
+  return `<tr class="code-row" data-ln="${i}">` +
+    `<td class="line-num">${String(i + 1).padStart(gutterWidth, ' ')}</td>` +
+    `<td class="line-code">${cell}</td>` +
+    `</tr>`;
+}
+
+/** 把第 ci 块的行填进去（已经填过、或这一栏已经重新渲染过就不做） */
+function fillChunk(pre: HTMLPreElement, f: ChunkFiller, ci: number): void {
+  if (f.filled[ci] || fillers.get(pre) !== f) return;
+  const chunk = f.chunks[ci];
+  if (!chunk || chunk.parentNode !== pre) return;
+  const c = ci * CODE_CHUNK_ROWS;
+  const n = Math.min(CODE_CHUNK_ROWS, f.lines.length - c);
+  const col = f.colored[ci];
+  let html = '<table class="code-table"><tbody>';
+  for (let i = c; i < c + n; i++) html += codeRowHtml(i, f.gutterWidth, col ? col[i - c] : esc(f.lines[i]));
+  chunk.innerHTML = html + '</tbody></table>';
+  chunk.classList.remove('ph');
+  f.filled[ci] = 1;
+  if (col) { f.colored[ci] = undefined; f.hasColor[ci] = 1; }
+  // 这一块的行补上折叠样式、行尾说明、双击选中的词（断点行、跳转行是先用 paneRow 填上再标的，不用补）
+  chunkFilled(pre, ci);
+  const dec = inlineDecorators.get(pre);
+  if (dec) {
+    const rows = (chunk.firstElementChild as HTMLTableElement).tBodies[0].rows;
+    for (let k = 0; k < rows.length; k++) dec(rows[k]);
+  }
+  addWordMarks(chunk);
+}
 
 function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string, fold?: { key: string; origins: number[] | null }): void {
   // 重新渲染后旧的搜索高亮已不在页面上
@@ -5340,11 +5434,12 @@ function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string, fold?: { k
   // 语法高亮：只包标签、不改字符（textContent 与原行逐字相同）。超大的代码不加高亮：片段太多会让渲染、布局和搜索变卡
   // 2026-11-30 用户：「JS 文件代码的主题都没了（没有颜色）」。超大的代码先不带颜色显示，渲染完在后台分批上色（见 highlightLater）
   const small = lines.length <= HIGHLIGHT_MAX_LINES && code.length <= HIGHLIGHT_MAX_CHARS;
-  const hl = small ? highlightLines(lines) : lines.map(esc);
   const hlSeq = (renderSeqOf.get(pre) ?? 0) + 1;
   renderSeqOf.set(pre, hlSeq);
+  // 这一栏原来的行尾说明作废（新内容由之后的 decorateInline 重新标）
+  inlineDecorators.delete(pre);
   // 2026-11-29（性能第 2 项）：每 CODE_CHUNK_ROWS 行一块，每块外面一层 content-visibility: auto（见 panel-layout.css 的 .code-chunk）。
-  // 屏幕外的块由浏览器跳过排版、绘制和命中测试，DOM 仍然完整（搜索、复制、选区、括号配对照常工作）。
+  // 屏幕外的块由浏览器跳过排版、绘制和命中测试。
   // 占位高度按行数给出（行高 1.6em），跳过的块与渲染出来时一样高，滚动条和每一行的位置都不变
   // 每块各自一张表，宽度只由自己的行决定，屏幕外的块也不计入可滚动宽度：在短行区域就无法横向滚动，
   // 上下滚过长短不一的区域时横向位置还会跳。所以每块的最小宽度设为全文最长一行的宽度（等宽字体按字符数算，制表符按 2 列），
@@ -5357,25 +5452,40 @@ function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string, fold?: { k
   }
   // 行号格：左右内边距 8 + 12 与 1px 右边框；代码格：左右内边距各 16
   pre.style.setProperty('--code-min-w', `calc(${gutterWidth}ch + 21px + ${maxCols}ch + 32px)`);
-  let html = '';
   const big = lines.length > CHUNK_WATCH_MIN_ROWS;
-  for (let c = 0; c < lines.length; c += CODE_CHUNK_ROWS) {
-    const n = Math.min(CODE_CHUNK_ROWS, lines.length - c);
-    // 2026-11-30：大文件的块先以 cv-off（content-visibility: hidden）插入，浏览器连样式都不算；靠近可见区时由 watchChunks 打开
-    html += `<div class="code-chunk${big ? ' cv-off' : ''}" style="contain-intrinsic-block-size:auto calc(${n} * 1.6em)"><table class="code-table"><tbody>`;
-    for (let i = c; i < c + n; i++) {
-      const num = String(i + 1).padStart(gutterWidth, ' ');
-      html += `<tr class="code-row" data-ln="${i}">` +
-        `<td class="line-num">${num}</td>` +
-        `<td class="line-code">${hl[i]}</td>` +
-        `</tr>`;
+  if (lines.length > PROGRESSIVE_MIN_ROWS) {
+    // 渐进渲染（见 ChunkFiller）：先只插入空的块，cv-off 与 ph 都是 content-visibility: hidden，高度按行数占位
+    const nChunks = Math.ceil(lines.length / CODE_CHUNK_ROWS);
+    let html = '';
+    for (let ci = 0; ci < nChunks; ci++) {
+      const n = Math.min(CODE_CHUNK_ROWS, lines.length - ci * CODE_CHUNK_ROWS);
+      html += `<div class="code-chunk cv-off ph" data-c="${ci}" style="contain-intrinsic-block-size:auto calc(${n} * 1.6em)"></div>`;
     }
-    html += '</tbody></table></div>';
+    pre.innerHTML = html;
+    const chunks = Array.from(pre.children) as HTMLElement[];
+    const f: ChunkFiller = { seq: hlSeq, lines, gutterWidth, chunks, filled: new Uint8Array(nChunks), colored: new Array(nChunks), hasColor: new Uint8Array(nChunks) };
+    fillers.set(pre, f);
+    watchChunks(pre);
+    // R 行：作用域竖线、括号配对、只读光标都按这一栏显示的代码计算；按行号取行时先填它所在的块
+    codeRendered(pre, code, fold, { chunks, per: CODE_CHUNK_ROWS, fill: (ci) => fillChunk(pre, f, ci) });
+    // 第一块立刻填上（跳到别的脚本时等的是「这一栏有行了」；量行高也从第一行量起）
+    fillChunk(pre, f, 0);
+  } else {
+    fillers.delete(pre);
+    const hl = small ? highlightLines(lines) : lines.map(esc);
+    let html = '';
+    for (let c = 0; c < lines.length; c += CODE_CHUNK_ROWS) {
+      const n = Math.min(CODE_CHUNK_ROWS, lines.length - c);
+      // 2026-11-30：大文件的块先以 cv-off（content-visibility: hidden）插入，浏览器连样式都不算；靠近可见区时由 watchChunks 打开
+      html += `<div class="code-chunk${big ? ' cv-off' : ''}" style="contain-intrinsic-block-size:auto calc(${n} * 1.6em)"><table class="code-table"><tbody>`;
+      for (let i = c; i < c + n; i++) html += codeRowHtml(i, gutterWidth, hl[i]);
+      html += '</tbody></table></div>';
+    }
+    pre.innerHTML = html;
+    if (big) watchChunks(pre);
+    // R 行：作用域竖线、括号配对、只读光标都按这一栏显示的代码计算
+    codeRendered(pre, code, fold);
   }
-  pre.innerHTML = html;
-  if (big) watchChunks(pre);
-  // R 行：作用域竖线、括号配对、只读光标都按这一栏显示的代码计算
-  codeRendered(pre, code, fold);
   if (!small) highlightLater(pre, lines, hlSeq);
   // 2026-11-29 用户反馈「搜索完之后点一下代码，高亮就没了」：断点分析结束、左栏格式化完成等都会重新渲染代码栏，搜索高亮随之清掉。
   // 这一栏的搜索框还开着时，按原来的搜索词在后台重新标出（不跳到第一个匹配，不打断正在看的位置）
@@ -5391,29 +5501,52 @@ function renderCodeWithLineNumbers(pre: HTMLPreElement, code: string, fold?: { k
 // 选中一个词时，两栏里同一个词的其他出现处标成灰底（选中的那一处本身是黄色选区）。
 // 用 CSS Custom Highlight，不改 DOM：以前把每处都包进 span，会拆掉选区所在的文本节点，也要在近万行里改 DOM
 const WORD_HL = 'ob-word';
+/**
+ * 现在标着的词。2026-12-05：大文件渐进渲染之后才填上的块、后台上色换掉文字的块，只给这一块补上标记（addWordMarks）；
+ * 不在上色结束时整栏重标（qcc 两栏各 10.6 万行，整栏重标一次要 0.4～0.6 秒）
+ */
+let wordShown: string | null = null;
 
 function clearSelHighlights(): void {
+  wordShown = null;
   (globalThis as any).CSS?.highlights?.delete(WORD_HL);
+}
+
+/** root 里 word 的每一处（前后不是标识符字符） */
+function wordRangesIn(root: Node, word: string, out: AbstractRange[]): void {
+  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?<![a-zA-Z0-9_$])${escaped}(?![a-zA-Z0-9_$])`, 'g');
+  // 同上：一个常见名字在两栏里可能出现上万次，用 StaticRange，不让之后每次 DOM 变动都去调整它们
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let tn = walker.nextNode() as Text | null; tn; tn = walker.nextNode() as Text | null) {
+    const text = tn.data;
+    if (text.indexOf(word) < 0) continue;
+    re.lastIndex = 0;
+    for (let m = re.exec(text); m; m = re.exec(text)) out.push(new StaticRange({ startContainer: tn, startOffset: m.index, endContainer: tn, endOffset: m.index + m[0].length }));
+  }
 }
 
 function highlightWordInPre(pres: HTMLPreElement[], word: string): void {
   const reg = (globalThis as any).CSS?.highlights;
   const HighlightCtor = (globalThis as any).Highlight;
   if (!reg || !HighlightCtor) return;
-  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`(?<![a-zA-Z0-9_$])${escaped}(?![a-zA-Z0-9_$])`, 'g');
-  // 同上：一个常见名字在两栏里可能出现上万次，用 StaticRange，不让之后每次 DOM 变动都去调整它们
+  wordShown = word;
   const ranges: AbstractRange[] = [];
-  for (const pre of pres) {
-    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
-    for (let tn = walker.nextNode() as Text | null; tn; tn = walker.nextNode() as Text | null) {
-      const text = tn.data;
-      if (text.indexOf(word) < 0) continue;
-      re.lastIndex = 0;
-      for (let m = re.exec(text); m; m = re.exec(text)) ranges.push(new StaticRange({ startContainer: tn, startOffset: m.index, endContainer: tn, endOffset: m.index + m[0].length }));
-    }
-  }
-  if (ranges.length > 0) { const h = new HighlightCtor(); for (const r of ranges) h.add(r); reg.set(WORD_HL, h); }
+  for (const pre of pres) wordRangesIn(pre, word, ranges);
+  // 一处都没有也登记上：之后填上的块里有的话补进来
+  const h = new HighlightCtor();
+  for (const r of ranges) h.add(r);
+  reg.set(WORD_HL, h);
+}
+
+/** 代码栏的一块刚填上、或换了文字（上色）：双击选中的词还标着时，这一块里的也标上 */
+function addWordMarks(el: Element): void {
+  if (!wordShown) return;
+  const h = (globalThis as any).CSS?.highlights?.get(WORD_HL);
+  if (!h) return;
+  const ranges: AbstractRange[] = [];
+  wordRangesIn(el, wordShown, ranges);
+  for (const r of ranges) h.add(r);
 }
 
 // 监听选择变化
@@ -5488,10 +5621,14 @@ function doSearch(id: string, reveal = true): void {
   if (!query) { state.countEl.textContent = ''; return; }
   const lowerQ = query.toLowerCase();
   let total = 0;
-  const cells = state.pre.querySelectorAll<HTMLElement>('.line-code');
-  for (let ci = 0; ci < cells.length; ci++) {
-    const cell = cells[ci];
-    const text = cell.textContent || '';
+  // 2026-12-05：按这一栏的代码逐行找（大文件渐进渲染时还没填上的块也算进去），有匹配要标的行才取行元素（先填上它所在的块）。
+  // 每行的代码格文字与这一行代码逐字相同（行尾说明 .inl 是空元素）
+  const code = paneCodeText(state.pre);
+  const lineTexts = code !== null ? code.split('\n') : null;
+  const cells = lineTexts ? null : state.pre.querySelectorAll<HTMLElement>('.line-code');
+  const nCells = lineTexts ? lineTexts.length : cells!.length;
+  for (let ci = 0; ci < nCells; ci++) {
+    const text = lineTexts ? lineTexts[ci] : (cells![ci].textContent || '');
     const lower = text.toLowerCase();
     // 个别字符转小写后长度会变：这一行改用区分大小写的匹配，保证下标与原文一致
     const hay = lower.length === text.length ? lower : text;
@@ -5505,6 +5642,8 @@ function doSearch(id: string, reveal = true): void {
     }
     total += positions.length;
     if (state.matches.length >= MAX_SEARCH_MARKS) continue;
+    const cell = lineTexts ? (paneRow(state.pre, ci)?.cells[1] as HTMLElement | undefined) : cells![ci];
+    if (!cell) continue;
     const take = positions.slice(0, MAX_SEARCH_MARKS - state.matches.length);
     // 在文本节点上切分并包上高亮，保留语法高亮的片段。从后往前处理：切分只影响被切的节点及其后面，前面的偏移不变
     const nodes: Text[] = [];
@@ -5609,7 +5748,7 @@ function alignPaneTo(to: HTMLPreElement, origin: number, dy: number): boolean {
   const i = o ? lineForOffset(o, origin) : -1;
   if (i < 0) return false;
   revealLine(to, i);
-  const row = to.querySelector<HTMLElement>('tr.code-row[data-ln="' + i + '"]');
+  const row = paneRow(to, i);
   if (!row) return false;
   const panels = document.getElementById('code-panels');
   if (panels) panels.dataset.syncHold = '1';
@@ -5715,7 +5854,7 @@ for (const [id, state] of Object.entries(searchStates)) {
     // 超过 2 万行的大文件里只输入了 1 个字符时不自动搜索（单个字母有成千上万处匹配，一次要卡几百毫秒到一秒多）；
     // 先清掉上一次的结果，按回车仍会搜
     const v = state.input.value;
-    if (v.length === 1 && state.pre.querySelectorAll('tr.code-row').length > 20000) {
+    if (v.length === 1 && paneLineCount(state.pre) > 20000) {
       clearSearch(id);
       searchedQuery.delete(id);
       state.countEl.textContent = '';
@@ -6072,7 +6211,7 @@ function markBreakpointRows(script: Script | null): void {
       if (!origins) continue;
       for (const off of offs) {
         const ln = lineForOffset(origins, off);
-        if (ln >= 0) pre.querySelector(`tr.code-row[data-ln="${ln}"]`)?.classList.add('bp-line');
+        if (ln >= 0) paneRow(pre, ln)?.classList.add('bp-line');
       }
     }
   }

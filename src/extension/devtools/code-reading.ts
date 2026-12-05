@@ -9,7 +9,7 @@
  * - 括号高亮：光标紧挨着一个已配对的 `{` 或 `}` 时，两个括号字符用 CSS Custom Highlight 着色（不改 DOM），
  *   这对括号之间的竖线加深。只有一对是当前的，换一对时上一对恢复。
  */
-import { findBracePairs, findParenPairs, lineStarts, scopeGuides } from '../../core/brace-scopes.js';
+import { findAllPairs, lineStarts, scopeGuides } from '../../core/brace-scopes.js';
 
 interface PaneState {
   pre: HTMLPreElement;
@@ -64,6 +64,13 @@ interface PaneState {
   origins: number[] | null;
   /** Ctrl+A：整栏选中（只改样式，不建真实选区；复制时输出整栏代码） */
   allSel: boolean;
+  /**
+   * 代码分块（panel.ts 的 renderCodeWithLineNumbers）：各块元素（按块号）、每块行数、把第 ci 块的行填进去（已填过的不做）。
+   * 2026-12-05：大文件的块先是空占位，看到时或空闲时才填（见 panel.ts 的 PROGRESSIVE_MIN_ROWS）；按行号取行时先填它所在的块
+   */
+  chunks: HTMLElement[] | null;
+  per: number;
+  fill: ((ci: number) => void) | null;
 }
 
 /** 折叠记忆：键（脚本 + 栏）→ 折叠行在原文里的偏移 */
@@ -79,7 +86,7 @@ let listening = false;
 function stateOf(pre: HTMLPreElement): PaneState {
   let st = states.get(pre);
   if (st) return st;
-  st = { pre, code: null, starts: [0], partner: new Map(), guideOf: new Map(), layer: null, rows: null, gutter: null, caret: null, rh: 0, ox: 0, measured: false, goalCol: null, folds: new Map(), folded: new Set(), hidden: null, vis: null, foldKey: null, origins: null, allSel: false };
+  st = { pre, code: null, starts: [0], partner: new Map(), guideOf: new Map(), layer: null, rows: null, gutter: null, caret: null, rh: 0, ox: 0, measured: false, goalCol: null, folds: new Map(), folded: new Set(), hidden: null, vis: null, foldKey: null, origins: null, allSel: false, chunks: null, per: 0, fill: null };
   states.set(pre, st);
   pre.tabIndex = 0;
   pre.addEventListener('keydown', (e) => onKey(st!, e));
@@ -125,6 +132,9 @@ function stateOf(pre: HTMLPreElement): PaneState {
 
 function reset(st: PaneState): void {
   st.code = null;
+  st.chunks = null;
+  st.per = 0;
+  st.fill = null;
   st.partner.clear();
   st.parens = null;
   st.guideOf.clear();
@@ -139,8 +149,11 @@ function reset(st: PaneState): void {
  * 代码栏重新渲染后调用：code 是这一栏显示的完整文本（每行一个 tr，与 code.split('\n') 一一对应）。
  * fold：折叠记忆的键（脚本 + 栏）与每行在原文里的偏移；同一个键重新渲染后按原文位置恢复折叠
  */
-export function codeRendered(pre: HTMLPreElement, code: string, fold?: { key: string; origins: number[] | null }): void {
+export function codeRendered(pre: HTMLPreElement, code: string, fold?: { key: string; origins: number[] | null }, chunking?: { chunks: HTMLElement[]; per: number; fill: (ci: number) => void }): void {
   const st = stateOf(pre);
+  st.chunks = chunking?.chunks ?? null;
+  st.per = chunking?.per ?? 0;
+  st.fill = chunking?.fill ?? null;
   clearAllSel();
   st.folds.clear();
   st.folded.clear();
@@ -201,10 +214,9 @@ export function codeRendered(pre: HTMLPreElement, code: string, fold?: { key: st
   // 大文件放到下一个任务做：代码先显示出来，点击、滚动不用等它；期间又重新渲染了就作废
   const analyse = (): void => {
     if (st.renderSeq !== seq || st.code !== code) return;
-    const pairs = findBracePairs(code);
+    // 2026-12-01：圆括号、方括号也配对（光标紧挨着时与大括号一样加阴影）。2026-12-05：两样一次扫完
+    const { pairs, parens: pp } = findAllPairs(code);
     for (const p of pairs) { st.partner.set(p.open, p.close); st.partner.set(p.close, p.open); }
-    // 2026-12-01：圆括号、方括号也配对（光标紧挨着时与大括号一样加阴影）
-    const pp = findParenPairs(code);
     const order = Array.from({ length: pp.opens.length }, (_, k) => k).sort((a, b) => pp.opens[a] - pp.opens[b]);
     st.parens = { closes: pp.closes, opensByClose: pp.opens, opens: Int32Array.from(order, (k) => pp.opens[k]), closesByOpen: Int32Array.from(order, (k) => pp.closes[k]) };
     const tab = parseInt(getComputedStyle(pre).tabSize, 10) || 2;
@@ -241,9 +253,9 @@ function setupFolds(st: PaneState, pairs: { open: number; close: number }[]): vo
     const n = end - lo;
     st.folds.set(lo, { end, label: '⋯ ' + n + ' 行' + (onlyCloser ? ' ' + closeText : '') });
   }
-  const rows = allRows(st);
+  // 只标已经填好的行；之后才填的块在 chunkFilled 里标
   for (const [line, f] of st.folds) {
-    const tr = rows[line];
+    const tr = filledRow(st, line);
     if (!tr) continue;
     tr.classList.add('foldable');
     const td = tr.cells[1];
@@ -260,6 +272,52 @@ function setupFolds(st: PaneState, pairs: { open: number; close: number }[]): vo
 function allRows(st: PaneState): HTMLTableRowElement[] {
   if (!st.rows || st.rows.length === 0 || !st.rows[0].isConnected) st.rows = Array.from(st.pre.querySelectorAll<HTMLTableRowElement>('tr.code-row'));
   return st.rows;
+}
+
+/** 分块渲染时第 ci 块里的行（块还是空占位、或已经不在这一栏里时为 null） */
+function chunkRows(st: PaneState, ci: number): HTMLCollectionOf<HTMLTableRowElement> | null {
+  const c = st.chunks?.[ci];
+  if (!c || c.parentNode !== st.pre) return null;
+  const tb = (c.firstElementChild as HTMLTableElement | null)?.tBodies?.[0];
+  return tb ? tb.rows : null;
+}
+
+/** 已经填好的第 line 行（不触发填充）：折叠等批量更新用 */
+function filledRow(st: PaneState, line: number): HTMLTableRowElement | null {
+  if (st.chunks && st.per) {
+    const ci = Math.floor(line / st.per);
+    return chunkRows(st, ci)?.[line - ci * st.per] ?? null;
+  }
+  return allRows(st)[line] ?? null;
+}
+
+/** 按 folds / hidden / folded 设好一行的折叠样式 */
+function foldClasses(st: PaneState, tr: HTMLTableRowElement, line: number): void {
+  const f = st.folds.get(line);
+  if (f && !tr.classList.contains('foldable')) {
+    tr.classList.add('foldable');
+    const td = tr.cells[1];
+    if (td) td.dataset.foldLabel = f.label;
+  }
+  const h = !!st.hidden && st.hidden[line] === 1;
+  if (h !== tr.classList.contains('fold-hidden')) tr.classList.toggle('fold-hidden', h);
+  const isFolded = st.folded.has(line) && !h;
+  if (isFolded !== tr.classList.contains('folded')) tr.classList.toggle('folded', isFolded);
+}
+
+/**
+ * panel.ts 把第 ci 块的行填进去之后调用：这一块的行补上折叠样式（可折叠、已折叠、被折叠隐藏）。
+ * 括号配对、竖线、光标都按行号和偏移算，不用补
+ */
+export function chunkFilled(pre: HTMLPreElement, ci: number): void {
+  const st = states.get(pre);
+  if (!st || !st.per) return;
+  st.rows = null;
+  if (st.folds.size === 0 && !st.hidden) return;
+  const rows = chunkRows(st, ci);
+  if (!rows) return;
+  const base = ci * st.per;
+  for (let k = 0; k < rows.length; k++) foldClasses(st, rows[k], base + k);
 }
 
 function toggleFold(st: PaneState, line: number): void {
@@ -279,7 +337,6 @@ function rememberFolds(st: PaneState): void {
 /** 按 folded 重算每行是否隐藏，并更新行、作用域竖线、贴边行号、分块的占位高度 */
 function applyFolds(st: PaneState): void {
   const n = st.starts.length;
-  const rows = allRows(st);
   const hidden = new Uint8Array(n);
   let any = false;
   for (const line of [...st.folded].sort((a, b) => a - b)) {
@@ -289,15 +346,18 @@ function applyFolds(st: PaneState): void {
     for (let i = line + 1; i <= f.end && i < n; i++) hidden[i] = 1;
     any = true;
   }
-  for (let i = 0; i < n; i++) {
-    const tr = rows[i];
-    if (!tr) continue;
-    const h = hidden[i] === 1;
-    if (h !== tr.classList.contains('fold-hidden')) tr.classList.toggle('fold-hidden', h);
-    const isFolded = st.folded.has(i) && !h;
-    if (isFolded !== tr.classList.contains('folded')) tr.classList.toggle('folded', isFolded);
-  }
   st.hidden = any ? hidden : null;
+  // 只改已经填好的行（还是空占位的块填的时候按 hidden 标，见 chunkFilled）
+  if (st.chunks && st.per) {
+    for (let ci = 0; ci < st.chunks.length; ci++) {
+      const rows = chunkRows(st, ci);
+      if (!rows) continue;
+      for (let k = 0; k < rows.length; k++) foldClasses(st, rows[k], ci * st.per + k);
+    }
+  } else {
+    const rows = allRows(st);
+    for (let i = 0; i < n; i++) { const tr = rows[i]; if (tr) foldClasses(st, tr, i); }
+  }
   if (any) {
     const vis = new Int32Array(n + 1);
     for (let i = 0; i < n; i++) vis[i + 1] = vis[i] + (hidden[i] ? 0 : 1);
@@ -314,7 +374,20 @@ function applyFolds(st: PaneState): void {
     st.gutterText = nums.join('\n');
     if (st.gutterShown) st.gutter.textContent = st.gutterText;
   }
-  // 分块（content-visibility）的占位高度：屏幕外的块按可见行数占位，否则折叠后下面会留出空白
+  // 分块（content-visibility）的占位高度：屏幕外的块按可见行数占位，否则折叠后下面会留出空白。
+  // 按块号算行范围（还是空占位的块没有行可数）
+  if (st.chunks && st.per) {
+    for (let ci = 0; ci < st.chunks.length; ci++) {
+      const chunk = st.chunks[ci];
+      if (chunk.parentNode !== st.pre) continue;
+      const a = ci * st.per;
+      const b = Math.min(n, a + st.per) - 1;
+      if (b < a) continue;
+      chunk.style.containIntrinsicBlockSize = st.vis ? 'calc(' + (st.vis[b + 1] - st.vis[a]) + ' * 1.6em)' : 'auto calc(' + (b - a + 1) + ' * 1.6em)';
+    }
+    scheduleMeasure(st);
+    return;
+  }
   for (const chunk of Array.from(st.pre.querySelectorAll<HTMLElement>(':scope > .code-chunk'))) {
     const rs = chunk.querySelectorAll<HTMLTableRowElement>('tr.code-row');
     if (rs.length === 0) continue;
@@ -384,10 +457,18 @@ export function allSelectedPane(): string | null {
 function measure(st: PaneState): void {
   const { pre, layer } = st;
   if (!layer || pre.clientHeight === 0) return;
-  const first = pre.querySelector<HTMLTableRowElement>('tr.code-row');
-  const chunks = pre.getElementsByClassName('code-chunk');
-  const lastBody = chunks.length ? chunks[chunks.length - 1].querySelector('tbody') : null;
-  const last = (lastBody?.lastElementChild as HTMLTableRowElement | null) ?? first;
+  let first: HTMLTableRowElement | null;
+  let last: HTMLTableRowElement | null;
+  if (st.chunks && st.per) {
+    // 分块渐进渲染：首尾两块不在就先填上（各 st.per 行）
+    first = rowOf(st, 0);
+    last = rowOf(st, st.starts.length - 1) ?? first;
+  } else {
+    first = pre.querySelector<HTMLTableRowElement>('tr.code-row');
+    const chunks = pre.getElementsByClassName('code-chunk');
+    const lastBody = chunks.length ? chunks[chunks.length - 1].querySelector('tbody') : null;
+    last = (lastBody?.lastElementChild as HTMLTableRowElement | null) ?? first;
+  }
   if (!first || !last) return;
   const td = first.cells[1];
   if (!td) return;
@@ -484,6 +565,13 @@ export function refreshGutterMarks(pre: HTMLPreElement): void {
 // ── 位置换算：DOM 位置 ↔（行，列） ──
 
 function rowOf(st: PaneState, line: number): HTMLTableRowElement | null {
+  // 分块渐进渲染：先把它所在的块填上，再按块号直接取
+  if (st.chunks && st.per) {
+    if (line < 0 || line >= st.starts.length) return null;
+    const ci = Math.floor(line / st.per);
+    st.fill?.(ci);
+    return chunkRows(st, ci)?.[line - ci * st.per] ?? null;
+  }
   // 代码分块渲染（每块一张表）：渲染时记下全部行，按行号直接取
   if (!st.rows || st.rows.length === 0 || !st.rows[0].isConnected) st.rows = Array.from(st.pre.querySelectorAll<HTMLTableRowElement>('tr.code-row'));
   const tr = st.rows[line];
@@ -914,6 +1002,30 @@ export function paneRanges(pre: HTMLPreElement, start: number, end: number): Ran
 export function paneLineAt(pre: HTMLPreElement, offset: number): number {
   const st = states.get(pre);
   return st && st.code !== null ? lineAtOffset(st, offset) : -1;
+}
+
+/**
+ * 这一栏第 line 行的元素（没有这一行时为 null）。分块渐进渲染时先把它所在的块填上：
+ * 跳转、断点行、两栏对齐等要用到某一行时调用
+ */
+export function paneRow(pre: HTMLPreElement, line: number): HTMLTableRowElement | null {
+  const st = states.get(pre);
+  if (!st || st.code === null) return pre.querySelector<HTMLTableRowElement>(`tr.code-row[data-ln="${line}"]`);
+  return rowOf(st, line);
+}
+
+/** 同 paneRow，但不填块：还没填上的行返回 null（一次标很多行时用，没填的块填的时候再标） */
+export function paneFilledRow(pre: HTMLPreElement, line: number): HTMLTableRowElement | null {
+  const st = states.get(pre);
+  if (!st || st.code === null) return pre.querySelector<HTMLTableRowElement>(`tr.code-row[data-ln="${line}"]`);
+  if (line < 0 || line >= st.starts.length) return null;
+  return filledRow(st, line);
+}
+
+/** 这一栏代码的行数（还没渲染代码时为 0）；分块渐进渲染时不等于已经填上的行数 */
+export function paneLineCount(pre: HTMLPreElement): number {
+  const st = states.get(pre);
+  return st && st.code !== null ? st.starts.length : 0;
 }
 
 /** 这一栏现在显示的代码（还没渲染代码时为 null）：跳转到别的脚本时用来等左栏换好 */

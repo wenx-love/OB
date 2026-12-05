@@ -412,6 +412,8 @@ body.req-resizing { cursor: col-resize; user-select: none; }
 .code-chunk { content-visibility: auto; min-width: var(--code-min-w, 100%); }
 /* 2026-11-30：大文件离可见区远的块完全跳过（样式也不算），见 panel.ts 的 watchChunks */
 .code-chunk.cv-off { content-visibility: hidden; }
+/* 2026-12-05：大文件渐进渲染还没填上的空块（panel.ts 的 ChunkFiller），一直按行数占高度，进入可见区也不塌成 0 */
+.code-chunk.ph { content-visibility: hidden; }
 /* 块比内容宽时（最小宽度取全文最长一行），表格会把多出的宽度分给每一列：行号列固定为内容宽度，多出的都给代码列 */
 .code-chunk .line-num { width: 1px; }
 /* 2026-11-29 用户要求：工具栏可收起；文件名截断、点击看完整；设置页占满整个插件 */
