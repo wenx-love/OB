@@ -1691,7 +1691,11 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       return { key: f.key, source: target.source.slice(f.start + lead, f.end), arity: f.arity, names: f.names, ...(f.deep ? { deep: true } : {}), scriptId: ds.scriptId, startLine: s.line, startColumn: s.col, endLine: e.line, endColumn: e.col };
     });
     try {
+      const t0 = Date.now();
       const r = await request({ type: 'manual-capture-closure-eval', contextId: ds.executionContextId, targets, evals }, 'manual-capture-closure-eval-response');
+      const tm = r?.data?.timing;
+      // 慢的时候在日志里留一行：时间花在哪一步
+      if (tm && Date.now() - t0 >= 1500) ctx.log('info', '在页面里按定义位置找函数用了 ' + (Date.now() - t0) + ' ms（' + (target.url.split('/').pop() || '').split('?')[0].slice(0, 40) + '，' + targets.length + ' 个目标、' + evals.length + ' 次求值；页面里 ' + tm.fns + ' 个函数：' + (tm.reused ? '用刚列过的' : '列出 ' + tm.query + ' ms') + '、取 ' + tm.compared + ' 个的源码来比 ' + tm.filter + ' ms、读位置和闭包 ' + tm.read + ' ms、求值 ' + tm.evals + ' ms）');
       return (r && r.data) || null;
     } catch { return null; }
   }

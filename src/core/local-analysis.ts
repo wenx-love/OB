@@ -10,6 +10,7 @@
 import _traverse from '@babel/traverse';
 import { parseCode } from './parser.js';
 import { decryptSites, withText, nearRanges, secretLiterals, fnRangeAt, callOffsets, moduleRanges, type DecryptSite } from './decrypt-sites.js';
+import { callerChain, type ChainImport, type ChainResult } from './call-chain.js';
 import { searchCipher, decodeOnly, type SecretSource, type CipherHit, type CipherSearchStats } from './cipher-search.js';
 import { detectCryptoConstants, hashCandidates, type CryptoFinding } from './crypto-detect.js';
 import { recomputeDigest, variantsFromFindings, formulaText, formulaValues, type Atom, type DigestKind } from './field-verdict.js';
@@ -26,6 +27,8 @@ export type LocalJob =
   | { job: 'sites'; code: string; kind: 'decrypt' | 'encrypt' }
   /** 这些范围各自对应的函数（范围是从还原后代码对回原文的，不一定正好落在函数的边上） */
   | { job: 'fn-ranges'; code: string; ranges: { start: number; end: number }[] }
+  /** 从一个位置按调用关系往外找（offset），或从引入这些导出的地方接着找（imports：别的脚本，用完不留语法树） */
+  | { job: 'call-chain'; code: string; offset?: number; imports?: ChainImport[] }
   /** 用这些来源当密钥在本地解 value */
   | { job: 'cipher'; value: string; sources: SecretSource[]; maxMs: number }
   /** 脚本里摘要算法的常量（标准的、改过的），和名字像标准摘要的函数 */
@@ -86,7 +89,7 @@ export interface DigestResult {
   timedOut: boolean;
 }
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[] }
-export type LocalResult = SitesResult | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
+export type LocalResult = SitesResult | ChainResult | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -178,6 +181,8 @@ function runJob(j: LocalJob): LocalResult {
       if (sites.length) { try { literals = secretLiterals(ast as any, nearRanges(ast as any, sites.slice(0, 8)), ''); } catch { literals = []; } }
       return { sites, literals };
     }
+    case 'call-chain':
+      return j.offset !== undefined ? callerChain(astOf(j.code) as any, j.code, { offset: j.offset }) : callerChain(astOnce(j.code) as any, j.code, { imports: j.imports ?? [] });
     case 'fn-ranges': {
       const ast = astOf(j.code);
       return j.ranges.map((r) => fnRangeAt(ast as any, r.start, r.end));

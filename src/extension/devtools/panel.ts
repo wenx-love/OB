@@ -38,6 +38,7 @@ import { splitSecretFields, SECRET_GROUPS, groupOf } from '../../core/request-se
 import { classifyPayload, readablePlain, sha256Hex, type DecryptCandidate, type OutsideRef } from '../../core/response-decode.js';
 import type { CryptoVectorResult } from '../../core/restored-view.js';
 import { closureProbes, type DecryptSite } from '../../core/decrypt-sites.js';
+import type { ChainResult, ChainRow } from '../../core/call-chain.js';
 import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PAGE_SECRETS_FN, type SecretSource, type CipherHit } from '../../core/cipher-search.js';
 import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn } from '../../core/crypto-calls.js';
 import { bytesForms } from '../../core/crypto-calls.js';
@@ -3132,7 +3133,9 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
     if (!alive() || !cipher) return null;
     if (cipher.hit) {
       const h = cipher.hit;
-      out.push(...localHitLines(cipher, f.path));
+      const place = cipher.site ? await codePlaceRows(cipher.site.u, { start: cipher.site.site.start, end: cipher.site.site.end, fn: cipher.site.site.fn ? cipher.site.site.fn.label : '顶层' }, '加密', 'field', alive) : [];
+      if (!place) return null;
+      out.push(...localHitLines(cipher, f.path, !place.length), ...place);
       if (h.text !== null) { out.push(provLine('info', '解开后的明文' + (h.compressed ? '（解密后还有一层 ' + h.compressed + ' 压缩，已经解压）' : '') + '：')); out.push(bodyBlock(h.text, { plain: true })); }
       return out;
     }
@@ -4562,7 +4565,7 @@ function provLink(cls: string, text: string, tip: string, onClick: () => void): 
   return l;
 }
 /** 本地解出来之后：结论、依据、密钥在哪、页面里解它的地方 */
-function localHitLines(local: LocalDecrypt, path: string): HTMLElement[] {
+function localHitLines(local: LocalDecrypt, path: string, withSite = true): HTMLElement[] {
   const h = local.hit!;
   const out: HTMLElement[] = [];
   out.push(provLine('ok', '解出来了（' + path + '）：' + cipherName(h) + (h.padding && h.padding !== 'None' ? '，填充 ' + (h.padding === 'Zero' ? '补 0' : h.padding) : '')
@@ -4577,12 +4580,94 @@ function localHitLines(local: LocalDecrypt, path: string): HTMLElement[] {
     const spot = codeSpot(u.sc, u.code, s.at, u.restored);
     out.push(provLink('info', what + '写在 ' + spot.text + '（点这里定位）', '在代码里定位这个字面量', spot.jump));
   }
-  if (local.site) {
+  if (local.site && withSite) {
     const { u, site } = local.site;
     const spot = codeSpot(u.sc, u.code, site.start, u.restored);
     out.push(provLink('info', '页面里的' + (local.kind === 'encrypt' ? '加密' : '解密') + '调用：' + spot.text + (site.fn ? ' · ' + site.fn.label : ' · 顶层') + '：' + site.callee + '(' + site.args.map((a) => (a.text.length > 40 ? a.text.slice(0, 40) + '…' : a.text)).join(', ') + ')（点这里定位）',
       '在代码里定位这一处调用', spot.jump));
   }
+  return out;
+}
+
+// ── 2026-12-05 解密位置：和加密字段的「加密位置」一样，一行一处、点了定位 ──
+// 用户（swguancha 的返回内容）：「响应这里，如果响应是加密的，也要写解密位置与加密字段那里一样」；
+// 老师给的解密位置是两层：f（里面调用 AES.decrypt）和 d（var e = f(t.data)）。
+// 这里没有记录到这次调用，写的是脚本里写着的调用关系（call-chain.ts）：解密调用所在的函数、调用它的地方、再往外；
+// 有几处调用的都列出来，这次经过的是哪一处照实说看不出来
+interface CodeSrc { sc: Script; code: string; restored: boolean }
+function codeRow(src: CodeSrc, start: number, end: number, tag: string, where: string, strong: boolean): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'req-writer' + (strong ? ' role-last' : '');
+  const tg = document.createElement('span');
+  tg.className = 'req-tag' + (strong ? '' : ' lib');
+  tg.textContent = tag;
+  const loc = document.createElement('span');
+  loc.className = 'req-loc';
+  const spot = codeSpot(src.sc, src.code, start, src.restored);
+  const ls = src.code.lastIndexOf('\n', start - 1) + 1;
+  const le = src.code.indexOf('\n', start);
+  loc.textContent = spot.text + ((le < 0 ? src.code.length : le) - ls > 500 ? '第 ' + (start - ls + 1) + ' 列' : '') + ' · ' + where;
+  const code = document.createElement('code');
+  code.className = 'req-writer-code';
+  code.textContent = src.code.slice(start, Math.min(end, start + 200)).replace(/\s+/g, ' ');
+  row.append(tg, loc, code);
+  row.title = '在代码里定位这一行';
+  row.addEventListener('click', spot.jump);
+  return row;
+}
+/**
+ * at：解密（加密）的调用，或解出明文的那个函数（isCall 为假）。返回空：不在函数里、没分析成（照原来的写一行）；
+ * 返回 null：用户已经点了别的
+ */
+async function codePlaceRows(src: CodeSrc, at: { start: number; end: number; fn: string }, word: '解密' | '加密', owner: LocalOwner, alive: () => boolean, isCall = true): Promise<HTMLElement[] | null> {
+  if (src.code.length > 3_000_000) return [];
+  const res = await localTry<ChainResult>({ job: 'call-chain', code: src.code, offset: at.start }, owner, word + '位置：分析 ' + shortUrl(src.sc.url) + ' 出错');
+  if (!alive()) return null;
+  if (!res || !res.rows.length) return [];
+  const all: { src: CodeSrc; row: ChainRow }[] = res.rows.map((row) => ({ src, row }));
+  // 导出到别的模块的：引入它的模块可以在别的脚本里（按模块编号先粗筛，最多再看 4 个脚本）
+  if (res.imports.length) {
+    const mentions = (text: string): boolean => res.imports.some((w) => (typeof w.id === 'number' ? text.includes('(' + w.id + ')') && /webpack/i.test(text) : text.includes('"' + w.id + '"') || text.includes("'" + w.id + "'")));
+    let n = 0;
+    for (const sc of scripts) {
+      if (sc === src.sc || sc.source.length > 3_000_000 || !mentions(sc.source)) continue;
+      if (++n > 4) break;
+      const more = await localTry<ChainResult>({ job: 'call-chain', code: sc.source, imports: res.imports }, owner, word + '位置：分析 ' + shortUrl(sc.url) + ' 出错');
+      if (!alive()) return null;
+      for (const row of more?.rows ?? []) all.push({ src: { sc, code: sc.source, restored: false }, row });
+    }
+  }
+  // 导出的那一行：找到了引入它、调用它的地方就不用写
+  const ek = (row: ChainRow): string => (row.exported ? row.exported.id + '\n' + row.exported.name : '');
+  const called = new Set(all.filter((x) => x.row.how !== 'export' && x.row.exported).map((x) => ek(x.row)));
+  const list = all.filter((x) => x.row.how !== 'export' || !called.has(ek(x.row))).sort((a, b) => a.row.depth - b.row.depth);
+  const out: HTMLElement[] = [provLine('info', word + '位置（脚本里写着的调用关系：' + word + '调用所在的函数、调用它的地方、再往外；点一行在代码里定位）：')];
+  for (const { src: s, row } of list) {
+    if (row.how === 'fn') { out.push(codeRow(src, at.start, at.end, word + '位置：' + (isCall ? '这里调用了' + word : '解出明文的函数'), at.fn, true)); continue; }
+    const where = (row.fn ?? '不在函数里（加载时执行）') + (row.passedTo ? (row.how === 'callback' ? '——' + row.callee + ' 是传给 ' : '——它是传给 ') + row.passedTo + ' 的回调' : '');
+    const tag = row.how === 'call' ? '调用 ' + row.callee
+      : row.how === 'callback' ? row.callee + ' 是回调'
+      : row.how === 'byname' ? '按名字找的 x.' + row.callee + '(…)'
+      : row.how === 'export' ? row.callee + ' 从这里导出'
+      : row.callee + ' 被当值传出去';
+    out.push(codeRow(s, row.start, row.end, tag, where + (row.how === 'export' ? '（模块 ' + row.exported!.id + ' 的 ' + row.exported!.name + '；引入它的地方没找到）' : ''), false));
+  }
+  // 照实说：哪个函数有几处调用（这次经过哪一处，脚本里看不出来）、哪些没列全、哪些是按名字找的
+  const notes: string[] = [];
+  const groups = new Map<string, { n: number; total: number; byname: boolean }>();
+  for (const { row } of list) {
+    if (row.how !== 'call' && row.how !== 'byname') continue;
+    const g = groups.get(row.depth + '\n' + row.callee) ?? { n: 0, total: 0, byname: row.how === 'byname' };
+    g.n++;
+    g.total += row.exported ? 0 : row.total;
+    groups.set(row.depth + '\n' + row.callee, g);
+  }
+  for (const [k, g] of groups) {
+    const name = k.split('\n')[1];
+    if (g.byname) notes.push(name + ' 是对象的属性，谁调用它按作用域定不了：上面是写成 x.' + name + '(…) 的调用，同名的别的函数的调用也在里面');
+    else if (g.n > 1 || g.total > g.n) notes.push(name + ' 有 ' + Math.max(g.n, g.total) + ' 处调用' + (g.total > g.n ? '（只列了 ' + g.n + ' 处）' : ''));
+  }
+  if (notes.length) out.push(provLine('info', notes.slice(0, 4).join('；') + (notes.some((x) => / 处调用/.test(x)) ? '。有几处调用的：这次经过的是哪一处，脚本里看不出来' : '')));
   return out;
 }
 
@@ -4686,7 +4771,10 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
   const progress = (text: string): void => { if (seq === respSeq) out.replaceChildren(...lines, provLine('info', text)); };
   const showLocal = async (local: LocalDecrypt): Promise<void> => {
     const h = local.hit!;
-    lines.push(...localHitLines(local, info.encoded[0].path));
+    progress('解出来了（' + cipherName(h) + '），正在按调用关系找解密位置…');
+    const place = local.site ? await codePlaceRows(local.site.u, { start: local.site.site.start, end: local.site.site.end, fn: local.site.site.fn ? local.site.site.fn.label : '顶层' }, '解密', 'resp', () => seq === respSeq) : [];
+    if (seq !== respSeq || !place) return;
+    lines.push(...localHitLines(local, info.encoded[0].path, !place.length), ...place);
     if (h.text !== null) {
       if (h.compressed) lines.push(provLine('info', '明文（解密后还有一层 ' + h.compressed + ' 压缩，已经解压）：'));
       lines.push(bodyBlock(h.text, { plain: true }));
@@ -4864,6 +4952,9 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
   // 加密方式：明文是页面自己的函数算出来的，这说明不了它用的是什么算法。本地确定了算法和密钥（只差 IV）的照实写，否则写不确定
   if (partial) lines.push(...localHitLines(partial, info.encoded[0].path));
   else lines.push(provLine('warn', '加密方式：不确定。上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法；' + localNote(locals)));
+  const place = await codePlaceRows({ sc: h.sc, code: h.sc.source, restored: false }, { start: h.o.start, end: h.o.end, fn: h.c.label }, '解密', 'resp', () => seq === respSeq, false);
+  if (seq !== respSeq || !place) return;
+  lines.push(...place);
   // 与断点时的值配对（页面在断点时算出的明文：沙箱算的结果由它核对）
   const pairs = pairLines(h.plain, h.json, h.source === 'sandbox' ? '：沙箱解出的与页面一致' : '');
   lines.push(...pairs.lines);

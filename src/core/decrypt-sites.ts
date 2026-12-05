@@ -67,7 +67,7 @@ const DECRYPT_CALL = /^(decrypt\w*|\w*Decrypt|decipher\w*|doDecrypt|privateDecry
 const ENCRYPT_CALL = /^(encrypt\w*|\w*Encrypt|encipher\w*|doEncrypt)$/;
 const MAX_READS = 48;
 
-function fnLabel(f: NodePath<t.Function>): string {
+export function fnLabel(f: NodePath<t.Function>): string {
   const n = f.node as any;
   if (n.id && t.isIdentifier(n.id)) return n.id.name;
   const p = f.parentPath;
