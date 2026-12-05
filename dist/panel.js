@@ -18916,10 +18916,17 @@ function fmtPos(p) {
   return p.lineNumber < 0 ? "未知" : `${p.lineNumber + 1}:${p.columnNumber + 1}`;
 }
 let applying = false;
+const applyQueued = [];
 async function applyVerified(target) {
   if (!target && !activeScript) return "没有选中的脚本，未自动应用";
-  if (applying) return "";
   const script = target ?? activeScript;
+  if (applying) {
+    return new Promise((resolve) => {
+      const q = applyQueued.find((x) => x.target === script);
+      if (q) q.waiters.push(resolve);
+      else applyQueued.push({ target: script, waiters: [resolve] });
+    });
+  }
   applying = true;
   try {
     const tA0 = performance.now();
@@ -19010,5 +19017,12 @@ async function applyVerified(target) {
     return `应用替换失败：${e?.message ?? e}`;
   } finally {
     applying = false;
+    const next = applyQueued.shift();
+    if (next) {
+      const done = (s) => {
+        for (const w of next.waiters) w(s);
+      };
+      applyVerified(next.target).then(done, (e) => done(`应用替换失败：${e?.message ?? e}`));
+    }
   }
 }

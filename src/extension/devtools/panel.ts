@@ -7424,14 +7424,23 @@ function fmtPos(p: { lineNumber: number; columnNumber: number }): string {
 
 // Phase 4: 应用已验证的替换（断点自动解码后调用）
 let applying = false;
+/** 正在应用时又要应用的脚本与等着结果的调用（见 applyVerified） */
+const applyQueued: { target: Script; waiters: ((s: string) => void)[] }[] = [];
 /** 对当前选中的脚本做一次验证、预检和位置级替换，返回结果说明 */
 async function applyVerified(target?: Script): Promise<string> {
   if (!target && !activeScript) return '没有选中的脚本，未自动应用';
-  // 上一次还没完成：这次不重复做（与原来按钮处于「应用中」时相同）
-  if (applying) return '';
-
   // 应用期间用户可能切换脚本：从这里起只使用发起时的脚本（断点处的值：断点所在的脚本）
   const script = target ?? activeScript!;
+  // 上一次还没完成：原来这次直接不做。2026-12-05 p47-requests-check 的 3conline（时有时无）：选中脚本时页面里先求出 8 个值，
+  // 选中时的自动生成（restoreIfCaptured）拿这 8 个值开始应用；还没做完，沙箱补出了 896 个调用，这次自动应用碰上「还没完成」被跳过，
+  // 右栏一直只有那 8 个值。现在排在后面：当前这次做完，再按那时的全部取值做一次；同一个脚本排着的只做一次，几处等的拿同一个结果
+  if (applying) {
+    return new Promise<string>((resolve) => {
+      const q = applyQueued.find((x) => x.target === script);
+      if (q) q.waiters.push(resolve);
+      else applyQueued.push({ target: script, waiters: [resolve] });
+    });
+  }
   applying = true;
   try {
     // 重新验证并执行 dry-run（不能复用过期结果）
@@ -7540,5 +7549,11 @@ async function applyVerified(target?: Script): Promise<string> {
     return `应用替换失败：${e?.message ?? e}`;
   } finally {
     applying = false;
+    // 排着的下一个（同步发起，中间不会插进别的）
+    const next = applyQueued.shift();
+    if (next) {
+      const done = (s: string): void => { for (const w of next.waiters) w(s); };
+      applyVerified(next.target).then(done, (e: any) => done(`应用替换失败：${e?.message ?? e}`));
+    }
   }
 }
