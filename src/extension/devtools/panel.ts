@@ -2484,6 +2484,15 @@ function clearRequests(): void {
   if (reqDetailEl) reqDetailEl.replaceChildren();
   scheduleRequests();
 }
+// 2026-12-05 用户：「点击请求这两个字清空请求」。列表上面的标题「请求 (N)」点一下：清空已经记下的请求和右边的详情；之后页面发出的请求照常记录
+document.getElementById('req-title')?.addEventListener('click', () => {
+  const n = requests.length;
+  if (n === 0) return;
+  clearRequests();
+  updateRequestCounts();
+  renderRequestList();
+  rtLog('info', '已清空请求列表（' + n + ' 个）；之后页面发出的请求照常记录');
+});
 function reqEmpty(text: string): HTMLElement {
   const d = document.createElement('div');
   d.className = 'empty-state';
@@ -2508,8 +2517,9 @@ function renderRequestList(): void {
     if (!hiddenImages) return [];
     const d = document.createElement('div');
     d.className = 'req-hidden-note';
-    d.textContent = '已隐藏 ' + hiddenImages + ' 个图片请求（设置 → 请求）';
-    d.title = '点这里打开设置';
+    // 2026-12-05 用户：「（设置 → 请求）这几个字删掉」。去哪里改写在悬停说明里
+    d.textContent = '已隐藏 ' + hiddenImages + ' 个图片请求';
+    d.title = '点这里打开设置（设置 → 请求 → 不显示图片请求）';
     d.addEventListener('click', () => document.getElementById('btn-settings')?.click());
     return [d];
   };

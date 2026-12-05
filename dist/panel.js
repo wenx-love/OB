@@ -11438,6 +11438,14 @@ function clearRequests() {
   if (reqDetailEl) reqDetailEl.replaceChildren();
   scheduleRequests();
 }
+document.getElementById("req-title")?.addEventListener("click", () => {
+  const n = requests.length;
+  if (n === 0) return;
+  clearRequests();
+  updateRequestCounts();
+  renderRequestList();
+  rtLog("info", "已清空请求列表（" + n + " 个）；之后页面发出的请求照常记录");
+});
 function reqEmpty(text) {
   const d = document.createElement("div");
   d.className = "empty-state";
@@ -11465,8 +11473,8 @@ function renderRequestList() {
     if (!hiddenImages) return [];
     const d = document.createElement("div");
     d.className = "req-hidden-note";
-    d.textContent = "已隐藏 " + hiddenImages + " 个图片请求（设置 → 请求）";
-    d.title = "点这里打开设置";
+    d.textContent = "已隐藏 " + hiddenImages + " 个图片请求";
+    d.title = "点这里打开设置（设置 → 请求 → 不显示图片请求）";
     d.addEventListener("click", () => document.getElementById("btn-settings")?.click());
     return [d];
   };
