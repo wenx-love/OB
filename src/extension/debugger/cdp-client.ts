@@ -91,6 +91,16 @@ const anonNotified = new Set<number>();
 /** 3 秒内匿名脚本里的 debugger 暂停到这么多次，就当作反调试风暴提示用户 */
 const STORM_COUNT = 10;
 const STORM_WINDOW_MS = 3000;
+/**
+ * 2026-12-06 用户（jianyu360）：「插件刚刚卡灰屏了，现在点连接显示错误」。实测：页面递归地生成匿名 debugger（每层一段新脚本，定时器隔几秒重来一轮），
+ * DevTools 没勾「忽略匿名脚本」时每一层都真的停一下、插件再让它继续——一轮上万次来回，页面的进程 CPU 占满、30 秒从 300 MB 涨到 1 GB，最后整个窗口灰掉。
+ * 停一下就继续救不了这种页面：风暴到了这个程度就不再自动继续，让页面停在那一处（停着不占 CPU、不涨内存），告诉用户去勾那一项再继续。
+ * 门槛：3 秒内这么多次（调用栈里有递归的更少就算）
+ */
+const HOLD_COUNT = 40;
+const HOLD_COUNT_RECURSION = 20;
+/** 因为风暴停着没有自动继续的 tab */
+const heldForStorm = new Set<number>();
 /** 设了「不再暂停」的匿名脚本 1 秒内又新建超过这么多段（递归、死循环），撤掉它：静音的 debugger 每次都要算一次断点条件，递归里会把页面拖死 */
 const MUTED_STORM_PER_SEC = 20;
 /** 跳过的次数（日志：第 1 次和每 100 次） */
@@ -138,6 +148,7 @@ function clearDebuggerSkipState(tabId: number, keepMutes: boolean): void {
   anonDebuggerTimes.delete(tabId);
   stormNotified.delete(tabId);
   anonNotified.delete(tabId);
+  heldForStorm.delete(tabId);
 }
 
 /** 新建了一段脚本：设过「不再暂停」的匿名内容 1 秒内新建太多（递归），撤掉 */
@@ -190,6 +201,15 @@ async function skipIfDebuggerStatement(tabId: number, sid: string, params: any):
     if (times.length >= STORM_COUNT && !stormNotified.has(tabId)) {
       stormNotified.add(tabId);
       emit(tabId, { type: 'debugger-event', event: { kind: 'antidebug-storm', count: times.length, seconds: STORM_WINDOW_MS / 1000 } });
+    }
+    // 风暴停不下来：不再自动继续，页面停在这一处等用户（只管主页面；这次暂停不交给面板当作用户的断点）
+    if (!sid && times.length >= (stackHasRecursion(params?.callFrames) ? HOLD_COUNT_RECURSION : HOLD_COUNT)) {
+      heldForStorm.add(tabId);
+      anonDebuggerTimes.set(tabId, []);
+      const n = skippedDebugger.get(tabId) ?? 0;
+      log(tabId, 'warn', `页面在 ${STORM_WINDOW_MS / 1000} 秒内 ${times.length} 次执行匿名脚本里的 debugger（反调试，已自动跳过 ${n} 次）：再跳下去页面会卡死，已停在这一处不再自动继续。在 DevTools 设置 → 忽略列表 → 勾选「来自 eval 或控制台的匿名脚本」，再点面板上方提示里的「继续运行」`);
+      emit(tabId, { type: 'debugger-event', event: { kind: 'antidebug-hold', count: times.length, seconds: STORM_WINDOW_MS / 1000, recursion: stackHasRecursion(params?.callFrames) } });
+      return true;
     }
     // 2026-12-04：同样内容隔一会儿（≥ 300 毫秒）又停下（定时器那种），按内容哈希设「不再暂停」；紧挨着反复停过的（递归、死循环）不设
     // （2026-12-01 jianyu360 实测：obfuscator.io 的 debugProtection 递归里每层都生成，按哈希静音后页面卡死；见 debugger-statement.ts）
@@ -355,6 +375,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     deliverPaused(tabId, p);
   } else if (method === 'Debugger.resumed') {
     resumeSeq.set(tabId, (resumeSeq.get(tabId) ?? 0) + 1);
+    // 因为风暴停着的那一次被继续了（用户点了面板上的「继续运行」，或在 DevTools 里按了继续）：这次不是面板知道的暂停，不转给面板
+    if (heldForStorm.delete(tabId)) { emit(tabId, { type: 'debugger-event', event: { kind: 'antidebug-released' } }); return; }
     const sw = swallowResumed.get(tabId) ?? 0;
     if (sw > 0) { swallowResumed.set(tabId, sw - 1); return; }
     hooks.onResumed?.(tabId);

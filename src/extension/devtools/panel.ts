@@ -1602,6 +1602,18 @@ function observedFieldsFor(url: string): ObservedField[] {
 
 /** 用户关掉过反调试提示：这个面板里不再自动弹出 */
 let antidebugBannerClosed = false;
+// 2026-12-06 jianyu360 实测：停过以后只继续不刷新，页面的进程照样占满 CPU、20 秒涨到 2 GB（页面按耗时发现自己被停过）；勾上设置再刷新才正常
+document.getElementById('antidebug-hold-reload')?.addEventListener('click', () => {
+  if (!rtPort || inspectedTabId === undefined) return;
+  try { rtPort.postMessage({ type: 'debugger-resume', tabId: inspectedTabId }); } catch { /* 端口断了：刷新照做 */ }
+  const hold = document.getElementById('antidebug-hold');
+  if (hold) hold.hidden = true;
+  setTimeout(() => { try { chrome.devtools.inspectedWindow.reload({}); } catch { /* 不在 DevTools 里（测试页）：没有可刷新的页面 */ } }, 200);
+});
+document.getElementById('antidebug-hold-resume')?.addEventListener('click', () => {
+  if (!rtPort || inspectedTabId === undefined) return;
+  try { rtPort.postMessage({ type: 'debugger-resume', tabId: inspectedTabId }); } catch { /* 端口断了：重新连接后页面会继续 */ }
+});
 document.getElementById('antidebug-banner-close')?.addEventListener('click', () => { const b = document.getElementById('antidebug-banner'); if (b) b.hidden = true; antidebugBannerClosed = true; });
 
 /** 2026-12-01 设置「自动跳过页面里的 debugger 语句」（无限 debugger；默认打开）：连接时、切换时告诉后台 */
@@ -7816,6 +7828,23 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       rtLog('warn', '页面在用 Function / eval 生成的匿名脚本执行 debugger（反调试）。插件每次停一下立刻继续，定时出现的会按内容设为不再暂停；要完全不停，请在 DevTools 设置 → 忽略列表 → 勾选「来自 eval 或控制台的匿名脚本」');
       const banner = document.getElementById('antidebug-banner');
       if (banner && !antidebugBannerClosed) banner.hidden = false;
+      break;
+    }
+
+    case 'antidebug-hold': {
+      // 2026-12-06 jianyu360：风暴停不下来，后台没有再让页面继续（见 cdp-client.ts 的 HOLD_COUNT）。显示怎么办，和一个继续的按钮
+      const hold = document.getElementById('antidebug-hold');
+      const cnt = document.getElementById('antidebug-hold-count');
+      if (cnt) cnt.textContent = ev.seconds + ' 秒内 ' + ev.count + ' 次' + (ev.recursion ? '，是递归生成的' : '');
+      if (hold) hold.hidden = false;
+      const banner = document.getElementById('antidebug-banner');
+      if (banner) banner.hidden = true;
+      break;
+    }
+
+    case 'antidebug-released': {
+      const hold = document.getElementById('antidebug-hold');
+      if (hold) hold.hidden = true;
       break;
     }
 

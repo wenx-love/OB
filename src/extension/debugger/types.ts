@@ -113,6 +113,9 @@ export interface DebuggerPanelMessage {
     | { kind: 'log'; level: 'info' | 'warn' | 'error'; message: string }
     /** 2026-12-01：页面在短时间内反复执行匿名脚本（Function/eval 生成）里的 debugger（反调试风暴），提示用户在 DevTools 里忽略匿名脚本 */
     | { kind: 'antidebug-storm'; count: number; seconds: number }
+    // 风暴停不下来：后台没有再让页面继续，页面停着等用户（勾上 DevTools 的忽略匿名脚本后点继续）；released：那一次停顿被继续了
+    | { kind: 'antidebug-hold'; count: number; seconds: number; recursion: boolean }
+    | { kind: 'antidebug-released' }
     /** 2026-12-04：页面第一次在匿名脚本（Function、eval 生成）里执行 debugger。插件停一下就继续，只有 DevTools 也忽略匿名脚本才完全不停 */
     | { kind: 'antidebug-anonymous' }
     | { kind: 'script-source'; scriptId: string; source: string | null; error?: string }
