@@ -15726,7 +15726,7 @@ function requestRow(r) {
     made.className = "req-row";
     made.title = r.method + " " + r.url;
     const m = document.createElement("span");
-    m.className = "req-method";
+    m.className = "req-method m-" + r.method.toLowerCase().replace(/[^a-z]/g, "");
     m.textContent = r.method;
     const u = document.createElement("span");
     u.className = "req-url";
