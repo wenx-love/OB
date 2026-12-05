@@ -118,6 +118,15 @@ body.req-resizing { cursor: col-resize; user-select: none; }
 .req-prov-line.info { color: #555555; }
 .req-prov-line.warn { color: #8a5a00; }
 .req-prov-line.ok { color: #1a7f37; }
+/* 2026-12-05 用户：「加密字段这里界面优化一下，有点乱了」。结论一行：小标题加粗、上面空一点；依据、查过什么：灰色小字（panel.ts 的 provHead / provEvidence） */
+.req-prov-line[data-role='head'] { margin-top: 6px; }
+.req-prov-line[data-role='head']:first-child { margin-top: 0; }
+.req-prov-line .req-prov-label { font-weight: 600; }
+.req-prov-line .req-prov-hint { margin-left: 4px; font-size: 11px; color: #8c959f; }
+.req-prov-line[data-role='ev'] { color: #8c959f; font-size: 11px; }
+/* 点了定位、开始记录的行：悬停加下划线；开始记录那一行一直是蓝色 */
+.req-prov-line[data-link]:hover { text-decoration: underline; }
+.req-prov-line[data-role='action'] { color: #0969da; }
 /* 写入位置：第一行是标签与位置，代码另起一行 */
 .req-writer { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; padding: 4px 6px; cursor: pointer; border-radius: 4px; }
 .req-writer .req-tag { flex: none; font-size: 11px; padding: 0 6px; border-radius: 8px; background: #e6eefb; color: #1a56b8; white-space: nowrap; }
