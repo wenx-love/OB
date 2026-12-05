@@ -40,6 +40,7 @@ import { isBinaryString, latin1Bytes, bytesString, base64ToBytes, hexDump, known
 import type { CryptoVectorResult } from '../../core/restored-view.js';
 import { closureProbes, type DecryptSite } from '../../core/decrypt-sites.js';
 import type { ChainResult, ChainRow } from '../../core/call-chain.js';
+import type { BigCall, RsaVerdict } from '../../core/rsa-check.js';
 import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PAGE_SECRETS_FN, type SecretSource, type CipherHit } from '../../core/cipher-search.js';
 import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn } from '../../core/crypto-calls.js';
 import { bytesForms } from '../../core/crypto-calls.js';
@@ -3207,8 +3208,16 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   // ⑥ 都核对不出来：照实写不确定，和查过什么
   out.push(provHead('warn', '加密方式', '不确定'));
   // 记录加密调用：没记录过的给一个入口；记录过的写对的结果
+  // 2026-12-05 用户：「已经触发3次了，还是不确定，这句话是不是得改一下，就不要说再发一次请求了吧」。
+  // 这次请求是记录期间发的还对不上：再发也一样，照实写记录到了什么、差在哪；只有开始记录之前发的请求才说再发一次
+  const during = callRec.startedAt > 0 && r.time >= callRec.startedAt && (callRec.active || !callRec.stoppedAt || r.time <= callRec.stoppedAt);
   if (recorded?.note) out.push(provLine('info', recorded.note));
-  if (callRec.active) out.push(provLine('info', '正在记录加密调用：让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段'));
+  else if (during) {
+    out.push(provLine('info', '这次请求是记录期间发的，记录着的 ' + (callRec.points + callRec.seeds) + ' 个函数一次都没有被调用：算它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样。'
+      + (callRec.seeds ? '已经在从写「' + callRec.seedField + '」的函数往里追，它们这次也没有被调用：这次请求走的不是找到的那个写入位置'
+        : '停止记录后点「再记录」，会从这个字段的写入位置所在的函数往里追（要先在下面找到它的写入位置）')));
+  }
+  if (callRec.active) { if (!recorded?.note && !during) out.push(provLine('info', '正在记录加密调用：这次请求是开始记录之前发的。让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段')); }
   else {
     out.push(actionLink('要确定它的加密位置和算法：点这里开始记录加密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段', '在脚本里认出的摘要、HMAC、加密、签名函数上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); }));
   }
@@ -3269,7 +3278,7 @@ const callRec = { active: false, starting: false, points: 0, scripts: 0, seeds: 
 let callRecReply: ((data: any) => void) | null = null;
 let callRecBar: HTMLElement | null = null;
 /** 原文里像是有加密函数的脚本才去解析（CryptoJS 的属性名，摘要、加密、签名的名字，摘要的初始值和 HMAC 的填充常量） */
-const CRYPTO_ENTRY_MARK = /_createHmacHelper|_createHelper|md5|sha_?(?:1|224|256|384|512)|sm3|hmac|encrypt|sign(?:ature)?\b|1732584193|67452301|1779033703|6a09e667|1937774191|7380166f|909522486|36363636/i;
+const CRYPTO_ENTRY_MARK = /_createHmacHelper|_createHelper|decrypt|decipher|mod_?pow|pow(?:er)?_?mod|mod_?exp|exp_?mod|powm|md5|sha_?(?:1|224|256|384|512)|sm3|hmac|encrypt|sign(?:ature)?\b|1732584193|67452301|1779033703|6a09e667|1937774191|7380166f|909522486|36363636/i;
 const entriesBy = new Map<string, CryptoEntry[]>();
 /** 记录着的每个函数（下标和后台的一样） */
 interface RecPoint {
@@ -3872,6 +3881,62 @@ function traceStatusLine(c: CallRecordRow): HTMLElement | null {
     + (failed.length ? '；' + failed.length + ' 个没设上断点' : '') + (m.unlisted ? '；另有 ' + m.unlisted + ' 个所在的脚本不在左侧列表里，没有记录' : ''));
 }
 /**
+ * RSA：记录到的一次模幂在本地用大整数重算核对过了，请求里的值就是它的返回值。
+ * 写算法和填充、模和指数、明文、公钥写在哪（脚本的字面量里、更早的返回内容里）、依据。返回 null：用户已经点了别的字段
+ */
+async function rsaLines(rsa: RsaVerdict, c: CallRecordRow, r: NetworkRequestInfo, when: string, alive: () => boolean): Promise<HTMLElement[] | null> {
+  const out: HTMLElement[] = [];
+  const pad = rsa.padding;
+  const e = BigInt('0x' + rsa.e);
+  const eBits = e.toString(2).length;
+  // 指数和模差不多长：用的是私钥指数
+  const priv = eBits > 64 || pad.kind === 'pkcs1-sig';
+  const padText = pad.kind === 'pkcs1-enc' ? 'PKCS#1 v1.5 填充' : pad.kind === 'oaep' ? 'OAEP 填充（' + pad.hash + '，标签为空）' : pad.kind === 'pkcs1-sig' ? 'PKCS#1 v1.5 签名填充' + (pad.digest ? '（摘要是 ' + pad.digest + '）' : '') : '没有填充（明文的字节直接当整数）';
+  out.push(pad.kind === 'unknown'
+    ? provHead('warn', '加密方式', 'RSA ' + (priv ? '私钥运算' : '公钥加密') + '，填充不确定')
+    : provHead('ok', '加密方式', 'RSA ' + (priv ? '私钥运算（签名）' : '公钥加密') + '，' + padText + (rsa.reversed ? '（不是标准的：明文是倒过来放进去的）' : pad.kind === 'none' ? '' : '（标准的）')));
+  if (pad.kind === 'unknown') out.push(provEvidence('模幂是确定的（见下面的依据）；底数按模的长度写开，对不上 PKCS#1 v1.5、OAEP（SHA-1 / SHA-256，空标签），也不是直接的明文：填充是页面自己的，或用了别的摘要、带标签的 OAEP'));
+  out.push(provLine('info', '这个值 = 底数^e mod n，写成 ' + rsa.output + '。模 n：' + rsa.bits + ' 位；指数 e：' + (eBits <= 53 ? Number(e) + '（0x' + rsa.e + '）' : eBits + ' 位')));
+  if (pad.kind !== 'unknown') {
+    out.push(provHead('info', pad.kind === 'pkcs1-sig' ? '填充里的内容' + (pad.digest ? '（' + pad.digest + ' 摘要）' : '') : '明文', '', rsa.reversed ? { hint: '填充里是倒着放的，这里已经正过来' } : {}));
+    out.push(bodyBlock(rsa.text ?? rsa.hex, rsa.text !== null ? { plain: true } : { encoded: true }));
+  }
+  // 公钥（模）写在哪：调用栈上的脚本先找，再找别的脚本，再找更早的返回内容
+  const onStack = c.frames.map((fr) => frameScriptOffset(fr)?.sc).filter((x): x is Script => !!x);
+  const order = [...new Set([...onStack, ...scripts])].filter((sc) => sc.source.length <= 3_000_000).slice(0, 40);
+  let keyLine: HTMLElement | null = null;
+  for (const sc of order) {
+    const spot = await localTry<{ start: number; end: number; how: 'der' | 'hex' } | null>({ job: 'rsa-key-spot', code: sc.source, n: rsa.n }, 'field', '加密方式核对：在 ' + shortUrl(sc.url) + ' 里找公钥出错');
+    if (!alive()) return null;
+    if (!spot) continue;
+    const at = codeSpot(sc, sc.source, spot.start, false);
+    keyLine = provLink('info', '公钥：写在 ' + at.text + ' 的字面量里（' + (spot.how === 'der' ? 'Base64 的公钥，解开后里面的模' : '十六进制的模，') + '与记录到的模相同；点这里定位）', '在代码里定位这个字面量', at.jump);
+    break;
+  }
+  if (!keyLine && manualPanel) {
+    const t0 = Date.now();
+    const earlier = requests.filter((x) => x !== r && x.time <= r.time && !/^(image|font|media|stylesheet|script)$/i.test(x.type) && !/^(image|font|video|audio)\//i.test(x.mimeType ?? '')).slice(-30).reverse();
+    for (const x of earlier) {
+      if (Date.now() - t0 > 2500) break;
+      const got = await manualPanel.responseBody(x.requestId, x.url);
+      if (!alive()) return null;
+      if ('error' in got || got.base64Encoded || got.body.length > 3_000_000) continue;
+      const spot = await localTry<{ start: number; end: number; how: 'der' | 'hex' } | null>({ job: 'rsa-key-spot', code: got.body, n: rsa.n }, 'field', '加密方式核对：在返回内容里找公钥出错');
+      if (!alive()) return null;
+      if (spot) { keyLine = provLine('info', '公钥：是更早的返回内容给的（' + requestLabel({ method: x.method, url: x.url }) + '；' + (spot.how === 'der' ? '里面 Base64 的公钥解开后的模' : '里面十六进制的模') + '与记录到的模相同）'); break; }
+    }
+  }
+  out.push(keyLine ?? provLine('info', '公钥：脚本的字面量和更早的返回内容里都没找到这个模（是运行时拼出来或算出来的）。模（十六进制）：'));
+  if (!keyLine) out.push(bodyBlock(rsa.n, { encoded: true }));
+  const shape = pad.kind === 'pkcs1-enc' ? '底数按模的长度写开是 00 02 + ' + pad.random + ' 个非零的随机字节 + 00 + 明文'
+    : pad.kind === 'pkcs1-sig' ? '底数按模的长度写开是 00 01 + ' + pad.fill + ' 个 FF + 00 + 内容'
+    : pad.kind === 'oaep' ? '底数按 OAEP 用 MGF1（' + pad.hash + '）解开，数据块开头是空标签的 ' + pad.hash + ' 摘要，后面是 00…01 + 明文'
+    : pad.kind === 'none' ? '底数的字节直接就是明文' : '';
+  out.push(provEvidence('依据：' + when + '页面调用了 ' + c.label + '。记录到的底数（' + rsa.names.base + '）、指数（' + rsa.names.e + '）、模（' + rsa.names.n + '）在本地用大整数重算 底数^e mod n，结果与它的返回值相同；返回值写成 ' + rsa.output + ' 就是这个值'
+    + (shape ? '；' + shape : '') + (pad.kind === 'pkcs1-enc' || pad.kind === 'oaep' ? '。同样的明文每次的值都不同，是因为填充里有随机字节' : '')));
+  return out;
+}
+/**
  * 拿记录到的加密调用对这个字段。settled：加密方式确定了（拿参数在本地重算出了这个值，或当密文用参数里的密钥解开了）。
  * 只有返回值对上的：加密位置确定，算法接着用别的办法核对。返回 null：用户已经点了别的字段
  */
@@ -3915,6 +3980,11 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     for (const ch of m.changes ?? []) out.push(provLine('warn', '与标准 ' + (m.kind ?? '').replace('改过的 ', '') + ' 不同的地方：' + ch + '（别的都与标准相同：只换这几个常量就算出了线上的值）'));
     return true;
   };
+  // RSA：记录到的模幂调用（底数、指数、模、返回值都是大整数）里，返回值就是这个值的那一次，在本地重算核对
+  const bigCalls: BigCall[] = [...before, ...after].filter((c) => c.ret?.big && c.ret.h).slice(0, 200).map((c) => ({ id: c.seq, nums: c.args.filter((a) => a.big && a.h && a.frame === 0).map((a) => ({ name: a.name, hex: a.h! })), ret: c.ret!.h! }));
+  const rsa = bigCalls.length ? await localTry<RsaVerdict | null>({ job: 'rsa-match', value: v, calls: bigCalls, maxMs: 2000 }, 'field', '加密方式核对：重算记录到的模幂出错') : null;
+  if (!alive()) return null;
+  const rsaCall = rsa ? byId.get(rsa.id) ?? null : null;
   const matches = search?.matches ?? [];
   const recomputed = matches.find((m) => m.how === 'recomputed');
   // 返回了这个值的调用里最里面的那一个：没有别的返回这个值的调用是在它执行期间发生的（外面几层只是把它传出来）
@@ -3950,6 +4020,15 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     out.push(provEvidence('依据：' + when(c) + '页面调用了 ' + c.label + '，拿当时记录到的参数在本地' + (recomputed.changes ? '按改过的常量' : '按标准实现') + '重算，' + (recomputed.slice ? '结果里取出来的一段与这个值一个字符不差' : '结果与这个值一个字符不差')));
     shownMarks = marksOf(recomputed, c);
     res.settled = true;
+  } else if (rsa && rsaCall) {
+    // 加密位置：模幂是库的最里面一层，调用栈上第一个不在库里的帧就是业务代码里调用加密的那一处
+    shown = rsaCall;
+    const l = await rsaLines(rsa, rsaCall, r, when(rsaCall), alive);
+    if (!l) return null;
+    out.push(...l);
+    res.settled = rsa.padding.kind !== 'unknown';
+    res.located = true;
+    if (!res.settled) res.note = 'RSA 的模幂核对上了，填充对不上已知的几种';
   } else if (returned) {
     const c = byId.get(returned.id)!;
     shown = c;
