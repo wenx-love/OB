@@ -2518,32 +2518,48 @@ function renderRequestList(): void {
     d.addEventListener('click', () => document.getElementById('btn-settings')?.click());
     return [d];
   };
-  if (shown.length === 0) {
-    reqListEl.replaceChildren(reqEmpty(listed.length ? '没有匹配的请求' : hiddenImages ? '这里只有图片请求，已隐藏' : '连接调试器后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里'), ...hiddenNote());
-    return;
+  const want: HTMLElement[] = shown.length === 0
+    ? [reqEmpty(listed.length ? '没有匹配的请求' : hiddenImages ? '这里只有图片请求，已隐藏' : '连接调试器后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里'), ...hiddenNote()]
+    : [...shown.map(requestRow), ...hiddenNote()];
+  // 2026-12-05 用户：「请求这里有点卡…点不了另一个请求…滚动也卡」。原来每来一个请求就把整个列表的行全部换成新的（页面轮询时几秒一次）：
+  // 鼠标按下和松开之间赶上一次，这一下点击就没了（按下的那一行已经不在页面上）；滚到下面看时内容也跟着跳。
+  // 现在每个请求的行只建一次，列表里只插入新来的、拿掉没有了的，原有的行不动——点击不会落空，浏览器也能按原有的行把滚动位置稳住
+  let cur = reqListEl.firstElementChild;
+  for (const el of want) {
+    if (cur === el) { cur = cur.nextElementSibling; continue; }
+    reqListEl.insertBefore(el, cur);
   }
-  reqListEl.replaceChildren(...shown.map((r) => {
-    const row = document.createElement('div');
-    row.className = 'req-row' + (r.requestId === reqSelected ? ' active' : '');
-    row.title = r.method + ' ' + r.url;
+  while (cur) { const next = cur.nextElementSibling; cur.remove(); cur = next; }
+}
+/** 一个请求在列表里的那一行：建一次一直用（见 renderRequestList） */
+const reqRowOf = new WeakMap<NetworkRequestInfo, HTMLElement>();
+function requestRow(r: NetworkRequestInfo): HTMLElement {
+  let row = reqRowOf.get(r);
+  if (!row) {
+    const made = document.createElement('div');
+    made.className = 'req-row';
+    made.title = r.method + ' ' + r.url;
     const m = document.createElement('span');
     m.className = 'req-method';
     m.textContent = r.method;
     const u = document.createElement('span');
     u.className = 'req-url';
     u.textContent = shortReqUrl(r.url);
-    row.append(m);
+    made.append(m);
     const kind = reqTypeLabel(r.type);
-    if (kind) { const k = document.createElement('span'); k.className = 'req-kind'; k.textContent = kind; row.append(k); }
-    row.append(u);
-    row.addEventListener('click', () => {
+    if (kind) { const k = document.createElement('span'); k.className = 'req-kind'; k.textContent = kind; made.append(k); }
+    made.append(u);
+    made.addEventListener('click', () => {
       reqSelected = r.requestId;
-      reqListEl.querySelectorAll('.req-row.active').forEach((x) => x.classList.remove('active'));
-      row.classList.add('active');
+      reqListEl?.querySelectorAll('.req-row.active').forEach((x) => x.classList.remove('active'));
+      made.classList.add('active');
       renderRequestDetail(r);
     });
-    return row;
-  }), ...hiddenNote());
+    reqRowOf.set(r, made);
+    row = made;
+  }
+  row.classList.toggle('active', r.requestId === reqSelected);
+  return row;
 }
 // ── 2026-12-02 路线第 2 项（docs/ROADMAP.md）：字段溯源 ──
 // 点请求里的一个字段：①同一接口记录到的值按形状分组（两种长度时可能有不止一条写入路径）；②断点时哪个变量的值就是它；
@@ -2646,9 +2662,18 @@ function frameScriptOffset(fr: { scriptId: string; lineNumber: number; columnNum
   const sl = ds?.startLine ?? sc.startLine ?? 0;
   const line = fr.lineNumber - sl;
   const col = fr.lineNumber === sl ? fr.columnNumber - (ds?.startColumn ?? sc.startColumn ?? 0) : fr.columnNumber;
-  const starts = lineStartOffsets(sc.source);
+  const starts = lineStartsOfScript(sc);
   if (line < 0 || line >= starts.length || col < 0) return null;
   return { sc, offset: starts[line] + col };
+}
+/** 脚本每一行的起始位置。调用栈的每一帧都要用（一次请求详情几十帧，实测每次重算整份源码，一次详情约 30 毫秒）：每个脚本算一次，源码换了才重算 */
+const lineStartsCache = new WeakMap<Script, { source: string; starts: number[] }>();
+function lineStartsOfScript(sc: Script): number[] {
+  const hit = lineStartsCache.get(sc);
+  if (hit && hit.source === sc.source) return hit.starts;
+  const starts = lineStartOffsets(sc.source);
+  lineStartsCache.set(sc, { source: sc.source, starts });
+  return starts;
 }
 const ROLE_TEXT: Record<RelatedWriter['role'], string> = {
   last: '调用栈上最后一次写入',
@@ -3260,7 +3285,10 @@ async function decryptInSandbox(sc: Script, o: { start: number; end: number }, r
  *   - 设置 →「请求」→「返回内容格式化」（默认勾选）：是 JSON 时按缩进排好再显示，内容不变；取消勾选按原样显示；
  *   - 收起时（默认）最多显示几行，每行显示不下的截成省略号（样式做的），后面还有的用一行「…」表示；没有滚动条；
  *   - 整段是密文或编码（Base64、十六进制）的只显示一行，显示不下的截成省略号；
- *   - 点一下展开全部（自动换行，仍然没有滚动条，由外面的面板滚动），再点收起。选中文字时的那一下不算。
+ *   - 点一下展开全部，再点收起。选中文字时的那一下不算。
+ * 同一天用户试用后：「点省略号可以展开，我觉得可以在固定的框内展开，用滚动条滚动就行了，不要滚动外面的滚动条，这样太长了」。
+ *   - 展开后内容在固定高度的框里（样式 .req-body-text.open 的 max-height），用框自己的滚动条看；滚到头不带着外面的面板一起滚；
+ *   - 收起时仍然没有滚动条。点在滚动条上不算点击内容（不收起）。
  */
 const FORMAT_RESP_KEY = 'ob_recover_format_response';
 const formatRespBox = document.getElementById('opt-format-response') as HTMLInputElement | null;
@@ -3295,9 +3323,11 @@ function bodyBlock(text: string, o: { plain?: boolean; encoded?: boolean } = {})
       if (pretty !== null) shown = pretty;
     }
     pre.classList.toggle('open', open);
+    // 展开、收起、改设置后都从头看起
+    pre.scrollTop = 0;
     if (open) {
       pre.textContent = shown.length > BODY_OPEN_MAX ? shown.slice(0, BODY_OPEN_MAX) + '\n…（其余 ' + (shown.length - BODY_OPEN_MAX) + ' 个字符没有显示）' : shown;
-      pre.title = '点一下收起';
+      pre.title = '在框里滚动查看全部；点一下内容收起';
       return;
     }
     const max = o.encoded ? 1 : o.plain ? BODY_LINES_PLAIN : BODY_LINES;
@@ -3316,7 +3346,9 @@ function bodyBlock(text: string, o: { plain?: boolean; encoded?: boolean } = {})
     pre.textContent = head.join('\n') + (more ? (o.encoded ? ' …' : '\n…') : '');
     pre.title = '显示不下的用省略号表示，点一下展开全部（共 ' + shown.length + ' 个字符）';
   };
-  pre.addEventListener('click', () => {
+  pre.addEventListener('click', (e) => {
+    // 点在展开后的滚动条上：是在滚动，不是点内容
+    if (e.target === pre && (e.offsetX >= pre.clientWidth || e.offsetY >= pre.clientHeight)) return;
     // 拖动选中文字（要复制）时的那一下不算
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed && pre.contains(sel.anchorNode)) return;

@@ -5494,14 +5494,14 @@ function initManualPanel(ctx) {
       driving = false;
     }
   }
-  const lineStartsCache = /* @__PURE__ */ new Map();
+  const lineStartsCache2 = /* @__PURE__ */ new Map();
   function offsetIn(key, source, pos2) {
-    let starts = lineStartsCache.get(key);
+    let starts = lineStartsCache2.get(key);
     if (!starts) {
       starts = [0];
       for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) starts.push(i + 1);
-      if (lineStartsCache.size > 8) lineStartsCache.clear();
-      lineStartsCache.set(key, starts);
+      if (lineStartsCache2.size > 8) lineStartsCache2.clear();
+      lineStartsCache2.set(key, starts);
     }
     const ls = starts[pos2.lineNumber];
     return ls === void 0 ? -1 : ls + pos2.columnNumber;
@@ -11470,37 +11470,54 @@ function renderRequestList() {
     d.addEventListener("click", () => document.getElementById("btn-settings")?.click());
     return [d];
   };
-  if (shown.length === 0) {
-    reqListEl.replaceChildren(reqEmpty(listed.length ? "没有匹配的请求" : hiddenImages ? "这里只有图片请求，已隐藏" : "连接调试器后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里"), ...hiddenNote());
-    return;
+  const want = shown.length === 0 ? [reqEmpty(listed.length ? "没有匹配的请求" : hiddenImages ? "这里只有图片请求，已隐藏" : "连接调试器后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里"), ...hiddenNote()] : [...shown.map(requestRow), ...hiddenNote()];
+  let cur = reqListEl.firstElementChild;
+  for (const el of want) {
+    if (cur === el) {
+      cur = cur.nextElementSibling;
+      continue;
+    }
+    reqListEl.insertBefore(el, cur);
   }
-  reqListEl.replaceChildren(...shown.map((r) => {
-    const row = document.createElement("div");
-    row.className = "req-row" + (r.requestId === reqSelected ? " active" : "");
-    row.title = r.method + " " + r.url;
+  while (cur) {
+    const next = cur.nextElementSibling;
+    cur.remove();
+    cur = next;
+  }
+}
+const reqRowOf = /* @__PURE__ */ new WeakMap();
+function requestRow(r) {
+  let row = reqRowOf.get(r);
+  if (!row) {
+    const made = document.createElement("div");
+    made.className = "req-row";
+    made.title = r.method + " " + r.url;
     const m = document.createElement("span");
     m.className = "req-method";
     m.textContent = r.method;
     const u = document.createElement("span");
     u.className = "req-url";
     u.textContent = shortReqUrl(r.url);
-    row.append(m);
+    made.append(m);
     const kind = reqTypeLabel(r.type);
     if (kind) {
       const k = document.createElement("span");
       k.className = "req-kind";
       k.textContent = kind;
-      row.append(k);
+      made.append(k);
     }
-    row.append(u);
-    row.addEventListener("click", () => {
+    made.append(u);
+    made.addEventListener("click", () => {
       reqSelected = r.requestId;
-      reqListEl.querySelectorAll(".req-row.active").forEach((x) => x.classList.remove("active"));
-      row.classList.add("active");
+      reqListEl?.querySelectorAll(".req-row.active").forEach((x) => x.classList.remove("active"));
+      made.classList.add("active");
       renderRequestDetail(r);
     });
-    return row;
-  }), ...hiddenNote());
+    reqRowOf.set(r, made);
+    row = made;
+  }
+  row.classList.toggle("active", r.requestId === reqSelected);
+  return row;
 }
 let provSeq = 0;
 const provAst = /* @__PURE__ */ new Map();
@@ -11608,9 +11625,17 @@ function frameScriptOffset(fr) {
   const sl = ds?.startLine ?? sc.startLine ?? 0;
   const line = fr.lineNumber - sl;
   const col = fr.lineNumber === sl ? fr.columnNumber - (ds?.startColumn ?? sc.startColumn ?? 0) : fr.columnNumber;
-  const starts = lineStartOffsets(sc.source);
+  const starts = lineStartsOfScript(sc);
   if (line < 0 || line >= starts.length || col < 0) return null;
   return { sc, offset: starts[line] + col };
+}
+const lineStartsCache = /* @__PURE__ */ new WeakMap();
+function lineStartsOfScript(sc) {
+  const hit = lineStartsCache.get(sc);
+  if (hit && hit.source === sc.source) return hit.starts;
+  const starts = lineStartOffsets(sc.source);
+  lineStartsCache.set(sc, { source: sc.source, starts });
+  return starts;
 }
 const ROLE_TEXT = {
   last: "调用栈上最后一次写入",
@@ -11901,9 +11926,10 @@ function bodyBlock(text, o = {}) {
       if (pretty !== null) shown = pretty;
     }
     pre.classList.toggle("open", open);
+    pre.scrollTop = 0;
     if (open) {
       pre.textContent = shown.length > BODY_OPEN_MAX ? shown.slice(0, BODY_OPEN_MAX) + "\n…（其余 " + (shown.length - BODY_OPEN_MAX) + " 个字符没有显示）" : shown;
-      pre.title = "点一下收起";
+      pre.title = "在框里滚动查看全部；点一下内容收起";
       return;
     }
     const max = o.encoded ? 1 : o.plain ? BODY_LINES_PLAIN : BODY_LINES;
@@ -11924,7 +11950,8 @@ function bodyBlock(text, o = {}) {
     pre.textContent = head.join("\n") + (more ? o.encoded ? " …" : "\n…" : "");
     pre.title = "显示不下的用省略号表示，点一下展开全部（共 " + shown.length + " 个字符）";
   };
-  pre.addEventListener("click", () => {
+  pre.addEventListener("click", (e) => {
+    if (e.target === pre && (e.offsetX >= pre.clientWidth || e.offsetY >= pre.clientHeight)) return;
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed && pre.contains(sel.anchorNode)) return;
     open = !open;
