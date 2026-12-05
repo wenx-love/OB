@@ -16029,6 +16029,8 @@ async function pageDocuments() {
   if (docs.length && !missing.some((u) => noHash(u) === noHash(live.url))) return docs;
   return [...docs, { url: live.url, content: live.html, live: true }];
 }
+const SERVER_HTML = "服务器生成页面时写进 HTML ";
+const SERVER_HTML_NOTE = "页面原样带上（重新打开页面，服务器可能给一个新的）";
 function liveHtmlHit(html, find) {
   const re = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>|<meta\b[^>]*>/gi;
   for (let m = re.exec(html); m; m = re.exec(html)) {
@@ -16148,9 +16150,9 @@ async function fieldOriginLines(r, f, alive, progress) {
       const at = inCode(d.source);
       if (at < 0) continue;
       const inline = !!d.url && (d.startLine > 0 || d.startColumn > 0);
-      out.push(provHead("ok", "加密方式", "页面没有算，是" + (inline ? "页面 HTML 里的内联脚本写着的（" + pageName(d.url) + " 第 " + (d.startLine + lineOf(d.source, at)) + " 行）" : d.url ? "脚本 " + shortUrl(d.url) + " 里写着的（第 " + lineOf(d.source, at) + " 行；这个脚本不在左侧列表里）" : "页面运行时生成的一段脚本里写着的（eval 或 new Function 的代码）")));
+      out.push(provHead("ok", "加密方式", inline ? SERVER_HTML + "的内联脚本里（" + pageName(d.url) + " 第 " + (d.startLine + lineOf(d.source, at)) + " 行）" : "页面没有算，是" + (d.url ? "脚本 " + shortUrl(d.url) + " 里写着的（第 " + lineOf(d.source, at) + " 行；这个脚本不在左侧列表里）" : "页面运行时生成的一段脚本里写着的（eval 或 new Function 的代码）")));
       out.push(provLine("info", "原文：" + around(d.source, at)));
-      if (inline) out.push(provEvidence("服务器生成页面时写进去的，页面原样带上（重新打开页面，服务器可能给一个新的）"));
+      if (inline) out.push(provEvidence(SERVER_HTML_NOTE));
       return settled();
     }
     progress("正在核对「" + f.path + "」的加密方式：看它是不是写在页面的 HTML 里…");
@@ -16161,16 +16163,16 @@ async function fieldOriginLines(r, f, alive, progress) {
       if (d.live) {
         const hit = liveHtmlHit(d.content, inCode);
         if (!hit) continue;
-        out.push(provHead("ok", "加密方式", "页面没有算，是页面 HTML 里的" + hit.where + "写着的（" + pageName(d.url) + "）"));
+        out.push(provHead("ok", "加密方式", SERVER_HTML + "的" + hit.where + "里（" + pageName(d.url) + "）"));
         out.push(provLine("info", "原文：" + around(hit.code, hit.at)));
-        out.push(provEvidence("服务器生成页面时写进去的，页面原样带上（重新打开页面，服务器可能给一个新的）"));
+        out.push(provEvidence(SERVER_HTML_NOTE));
         return settled();
       }
       const at = inCode(d.content);
       if (at < 0) continue;
-      out.push(provHead("ok", "加密方式", "页面没有算，是页面的 HTML 里写着的（" + pageName(d.url) + " 第 " + lineOf(d.content, at) + " 行）"));
+      out.push(provHead("ok", "加密方式", SERVER_HTML + "里（" + pageName(d.url) + " 第 " + lineOf(d.content, at) + " 行）"));
       out.push(provLine("info", "原文：" + around(d.content, at)));
-      out.push(provEvidence("服务器生成页面时给的，页面原样带上（重新打开页面，服务器可能给一个新的）"));
+      out.push(provEvidence(SERVER_HTML_NOTE));
       return settled();
     }
   }
@@ -16784,16 +16786,16 @@ async function verbatimSpot(v) {
     const at = inCode(d.source);
     if (at < 0) continue;
     const inline = !!d.url && (d.startLine > 0 || d.startColumn > 0);
-    return { text: (inline ? "原样写在页面 HTML 里的内联脚本里（" + pageName(d.url) + " 第 " + (d.startLine + lineOf(d.source, at)) + " 行；服务器生成页面时写进去的）" : d.url ? "原样写在脚本 " + shortUrl(d.url) + " 里" : "原样写在页面运行时生成的一段脚本里") + "：" + around(d.source, at) };
+    return { text: (inline ? "是" + SERVER_HTML + "的内联脚本里的（" + pageName(d.url) + " 第 " + (d.startLine + lineOf(d.source, at)) + " 行）" : d.url ? "原样写在脚本 " + shortUrl(d.url) + " 里" : "原样写在页面运行时生成的一段脚本里") + "：" + around(d.source, at) };
   }
   for (const d of await pageDocuments()) {
     if (d.live) {
       const hit = liveHtmlHit(d.content, inCode);
-      if (hit) return { text: "原样写在页面 HTML 里的" + hit.where + "里（" + pageName(d.url) + "；服务器生成页面时写进去的）：" + around(hit.code, hit.at) };
+      if (hit) return { text: "是" + SERVER_HTML + "的" + hit.where + "里的（" + pageName(d.url) + "）：" + around(hit.code, hit.at) };
       continue;
     }
     const at = inCode(d.content);
-    if (at >= 0) return { text: "原样写在页面的 HTML 里（" + pageName(d.url) + " 第 " + lineOf(d.content, at) + " 行；服务器生成页面时给的）：" + around(d.content, at) };
+    if (at >= 0) return { text: "是" + SERVER_HTML + "里的（" + pageName(d.url) + " 第 " + lineOf(d.content, at) + " 行）：" + around(d.content, at) };
   }
   return null;
 }
