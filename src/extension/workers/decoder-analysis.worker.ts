@@ -20,6 +20,10 @@
  * 2026-12-05（用户：点加密字段后「正在生成…的还原视图」能不能快一点）：
  *   { id, op: 'restore-view', params }  → buildRestoredViewFromParams(params)，与沙箱页的 restore-view 是同一个入口
  * 面板一次要好几个脚本的还原视图时开几个实例同时算（panel.ts 的 restoreViewInPool）。
+ *
+ * 2026-12-05（用户：「读取返回内容的时候是点不了另一个请求的，而且滚动也卡」）：
+ *   { id, op: 'local-analysis', params }  → runLocalJob(params)：返回内容本地解密、加密字段核对里重的纯计算
+ * （解析脚本找加密 / 解密的调用、在本地试密钥、重算摘要），由 panel.ts 自己开的一个实例处理（localJob）。
  */
 import { discoverDecoders, type DiscoveryResult } from '../../core/decoder-discovery.js';
 import { planSandboxProgram } from '../../core/sandbox-decode.js';
@@ -27,13 +31,14 @@ import { computeCapturePlan, type CdpPosition } from '../../core/capture-plan.js
 import { collectDecoderCallSites } from '../../core/manual-capture-convert.js';
 import { getScriptAst, type ValidationScript } from '../../core/capture-validation.js';
 import { buildRestoredViewFromParams } from '../../core/restored-view.js';
+import { runLocalJob, type LocalJob } from '../../core/local-analysis.js';
 
 interface AnalysisRequest {
   id: number;
   source: string;
   scriptId?: string;
   scriptUrl?: string;
-  op?: 'sandbox-plan' | 'call-sites' | 'restore-view';
+  op?: 'sandbox-plan' | 'call-sites' | 'restore-view' | 'local-analysis';
   params?: unknown;
   rootName?: string;
   at?: number;
@@ -56,6 +61,10 @@ self.onmessage = (ev: MessageEvent<AnalysisRequest>) => {
   try {
     if (req.op === 'sandbox-plan') {
       (self as any).postMessage({ id, ok: true, result: planSandboxProgram(req.source, String(req.rootName), req.at) } as AnalysisResponse);
+      return;
+    }
+    if (req.op === 'local-analysis') {
+      (self as any).postMessage({ id, ok: true, result: runLocalJob(req.params as LocalJob) } as AnalysisResponse);
       return;
     }
     if (req.op === 'restore-view') {

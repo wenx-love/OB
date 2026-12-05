@@ -134,12 +134,23 @@ export interface ManualPanel {
   responseBody(requestId: string, url: string): Promise<{ body: string; base64Encoded: boolean; truncated: boolean; via?: string } | { error: string }>;
   /**
    * 2026-12-03 路线第 8 项：用页面里的解密函数只读地解一次 value。[start, end) 为函数在原文里的范围；
-   * 暂停时先在各帧里找，再在脚本所在的执行上下文里找；按 outsideRefFor 的写法取到的必须是这个函数（看定义位置）
+   * 暂停时先在各帧里找，再在脚本所在的执行上下文里找；按 outsideRefFor 的写法取到的必须是这个函数（看定义位置）。
+   * ref、nested 由调用的地方先算好（response-decode.ts 的 outsideRefsFor，面板在 Worker 里算）：这里不解析脚本、不走语法树
+   * （2026-12-05 实测：每个候选走一遍语法树，一次调用占面板主线程 1.2～1.5 秒）。alive 返回 false 时不再试剩下的候选
    */
-  tryDecrypt(target: { url: string; source: string; scriptId?: string }, items: Array<{ label: string; start: number; end: number }>, value: string): Promise<DecryptTry[]>;
+  tryDecrypt(target: { url: string; source: string; scriptId?: string }, items: DecryptTryItem[], value: string, alive?: () => boolean): Promise<DecryptTry[]>;
 }
 
 /** 在页面里试解密的结果：out 为结果的 JSON 文本 */
+export interface DecryptTryItem {
+  label: string;
+  start: number;
+  end: number;
+  /** 从函数外面取到它的写法；取不到时 null */
+  ref: string | null;
+  /** [start, end) 里嵌套的函数：按 ref 取到的函数定义位置落在这些里面的不算 */
+  nested: { start: number; end: number }[];
+}
 export interface DecryptTry {
   label: string;
   ref: string | null;
@@ -1625,30 +1636,35 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
 
   /** 在 f 里按 ref 取到的函数，定义位置在原文 [start, end) 这个函数里（不在它嵌套的函数里） */
   async function resolvesTo(f: ManualFrameInfo, ref: string, target: { url: string; source: string }, ast: ReturnType<typeof parseCode>, start: number, end: number): Promise<boolean> {
+    const o = await definedAt(f, ref, target);
+    return o >= 0 && offsetDirectlyIn(ast, start, end, o);
+  }
+  /** 在 f 里按 ref 取到的函数定义在原文的哪里；取不到、取到的不是这个脚本里的函数时 -1 */
+  async function definedAt(f: ManualFrameInfo, ref: string, target: { url: string; source: string }): Promise<number> {
     const g = await evalInFrame(f, ref);
     const loc = g.success ? g.functionLocation : undefined;
     const lsc = loc ? ctx.getScript(loc.scriptId) : undefined;
-    if (!loc || !lsc || typeof lsc.source !== 'string' || lsc.url !== target.url || lsc.source !== target.source) return false;
+    if (!loc || !lsc || typeof lsc.source !== 'string' || lsc.url !== target.url || lsc.source !== target.source) return -1;
     const sl = lsc.startLine ?? 0;
-    const o = offsetIn(lsc.scriptId + ':' + lsc.source.length, lsc.source, { lineNumber: loc.lineNumber - sl, columnNumber: loc.lineNumber === sl ? loc.columnNumber - (lsc.startColumn ?? 0) : loc.columnNumber });
-    return o >= 0 && offsetDirectlyIn(ast, start, end, o);
+    return offsetIn(lsc.scriptId + ':' + lsc.source.length, lsc.source, { lineNumber: loc.lineNumber - sl, columnNumber: loc.lineNumber === sl ? loc.columnNumber - (lsc.startColumn ?? 0) : loc.columnNumber });
   }
 
   function placeLabel(f: ManualFrameInfo): string {
     return typeof (f as GlobalFrame).contextId === 'number' ? '全局' : '帧 #' + f.index + ' ' + (f.functionName || '(匿名函数)');
   }
 
-  async function tryDecrypt(target: { url: string; source: string; scriptId?: string }, items: Array<{ label: string; start: number; end: number }>, value: string): Promise<DecryptTry[]> {
+  async function tryDecrypt(target: { url: string; source: string; scriptId?: string }, items: DecryptTryItem[], value: string, alive?: () => boolean): Promise<DecryptTry[]> {
     const where = await evalPlaces(target);
-    let ast: ReturnType<typeof parseCode>;
-    try { ast = parseCode(target.source); } catch { return items.map((it) => ({ label: it.label, ref: null, reason: '脚本解析失败' })); }
     const out: DecryptTry[] = [];
     for (const it of items) {
-      const ref = outsideRefFor(ast, target.source, it.start, it.end);
+      if (alive && !alive()) { out.push({ label: it.label, ref: it.ref, reason: '没有试（已经在看别的请求）' }); continue; }
+      const ref = it.ref;
       if (!ref) { out.push({ label: it.label, ref: null, reason: '从函数外面取不到它（比如是直接写在调用参数里的对象的方法）' }); continue; }
       let res: DecryptTry | null = null;
       for (const f of where) {
-        if (!(await resolvesTo(f, ref, target, ast, it.start, it.end))) continue;
+        // 与 offsetDirectlyIn 判断的是同一件事：定义位置在这个函数里、不在它里面嵌套的函数里
+        const o = await definedAt(f, ref, target);
+        if (o < it.start || o > it.end || it.nested.some((n) => o >= n.start && o <= n.end)) continue;
         const r = await readJson(f, '(' + ref + ')(' + JSON.stringify(value) + ')');
         res = 'json' in r ? { label: it.label, ref, out: r.json, where: placeLabel(f) } : { label: it.label, ref, reason: r.reason, where: placeLabel(f) };
         break;
