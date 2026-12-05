@@ -20,6 +20,7 @@ import { planFunctionExport, type ExportPlan, type ExportReject } from './functi
 import { cryptoEntries, matchCalls, explainText, paramsAt, traceFns, computedHeaderWrites, type TraceFn, type CryptoEntry, type RecordedCall, type CallSearch, type TextPart } from './crypto-calls.js';
 import { findFieldWriters, relateAcrossScripts, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from './field-writers.js';
 import { uuidSources, uuidGensNamed, type UuidSource, type UuidGen } from './uuid-detect.js';
+import { parseSm2Cipher, verifySm2, sm2KeySpots, sm2KeyUses, type Sm2KeySpot, type Sm2KeyUse, type Sm2Verified } from './sm2.js';
 
 /** 一个函数在原文里的范围和它的参数个数、名字（按定义位置在页面里找函数对象用） */
 export interface FnAt { start: number; end: number; arity: number; names: string[] }
@@ -72,7 +73,13 @@ export type LocalJob =
   /** 2026-12-05 birdreport 的 requestid：写入位置写进去的值是不是生成 UUID 的函数给的（offsets：field-writers 给的 start） */
   | { job: 'uuid-sources'; code: string; offsets: number[] }
   /** 别的脚本里叫这些名字的、生成 UUID 的函数（写入位置调用的函数在别的脚本里时） */
-  | { job: 'uuid-named'; code: string; names: string[] };
+  | { job: 'uuid-named'; code: string; names: string[] }
+  /** 2026-12-05 知网登录的 pwd（SM2）：代码里的 SM2 公钥（曲线上的点） */
+  | { job: 'sm2-keys'; code: string }
+  /** 这几处公钥各自传给了哪些调用 */
+  | { job: 'sm2-key-uses'; code: string; starts: number[] }
+  /** 拿记录到的字节核对 SM2 的密文（C3、C2 的先后，明文） */
+  | { job: 'sm2-match'; value: string; inputs: string[] };
 
 export interface SitesResult { sites: DecryptSite[]; literals: SecretSource[] }
 export interface CipherResult { hit: CipherHit | null; stats: CipherSearchStats }
@@ -101,7 +108,7 @@ export interface DigestResult {
   timedOut: boolean;
 }
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[] }
-export type LocalResult = UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
+export type LocalResult = Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -261,5 +268,13 @@ function runJob(j: LocalJob): LocalResult {
       return uuidSources(astOf(j.code) as any, j.code, j.offsets);
     case 'uuid-named':
       return uuidGensNamed(astOnce(j.code) as any, j.code, j.names);
+    case 'sm2-keys':
+      return sm2KeySpots(j.code);
+    case 'sm2-key-uses':
+      return sm2KeyUses(astOf(j.code) as any, j.code, j.starts);
+    case 'sm2-match': {
+      const c = parseSm2Cipher(j.value);
+      return c ? verifySm2(c, j.inputs) : null;
+    }
   }
 }
