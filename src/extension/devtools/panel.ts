@@ -3195,9 +3195,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   if (recorded?.note) out.push(provLine('info', recorded.note));
   if (callRec.active) out.push(provLine('info', '正在记录加密调用：让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段'));
   else {
-    const act = provLink('info', '要确定它的加密位置和算法：点这里开始记录加密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段', '在脚本里认出的摘要、HMAC、加密、签名函数上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); });
-    act.dataset.role = 'action';
-    out.push(act);
+    out.push(actionLink('要确定它的加密位置和算法：点这里开始记录加密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段', '在脚本里认出的摘要、HMAC、加密、签名函数上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); }));
   }
   out.push(provEvidence('查过的（没有一样能确定它是怎么算出来的）：'));
   const sized = shape.bytes ? digestsOfSize(shape.bytes.length) : [];
@@ -3749,7 +3747,7 @@ async function callStackRows(c: CallRecordRow, marks: { what: string; verb: stri
   }
   if (biz < 0) biz = c.frames.length > 1 ? 1 : 0;
   const top = made.length ? Math.max(...made.map((x) => x.frame)) : biz;
-  out.push(provLine('info', word + '位置（这次调用的调用栈，点一行在代码里定位）：'));
+  out.push(provHead('info', '这次' + word + '调用的调用栈', '', { hint: '点一行在代码里定位；' + word + '位置标在行上' }));
   c.frames.slice(0, Math.max(10, top + 2)).forEach((fr, i) => {
     const here = made.filter((x) => x.frame === i);
     const tag = here.length ? word + '位置：' + here.map((x) => x.what + (x.inside ? '在这个函数里' : '在这一行') + x.verb).join('，')
@@ -4627,6 +4625,12 @@ function codeSpot(sc: Script, code: string, offset: number, restored: boolean): 
 function provLink(cls: string, text: string, tip: string, onClick: () => void): HTMLDivElement {
   return provClick(provLine(cls, text), tip, onClick);
 }
+/** 要用户动手的一行（开始记录加密调用）：一直是蓝色 */
+function actionLink(text: string, tip: string, onClick: () => void): HTMLDivElement {
+  const l = provLink('info', text, tip, onClick);
+  l.dataset.role = 'action';
+  return l;
+}
 /**
  * 解开密文后的细节（describeHit）。2026-12-05 用户嫌乱：密文的长度、填充在开头和结论里已经写了，不再重复（Salted__ 那种要说明的除外）；依据用灰色小字、放在最后
  */
@@ -4695,7 +4699,7 @@ function recordedDecryptCall(value: string, r: NetworkRequestInfo): { c: CallRec
 function recordHintLine(): HTMLElement {
   return callRec.active
     ? provLine('info', '正在记录加密、解密调用：让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新的那条请求——记录到的那次解密调用的调用栈就是确定的解密位置')
-    : provLink('info', '要确定这次返回内容实际经过的是哪几层：点这里开始记录加密、解密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新的那条请求', '在脚本里认出的加密、解密、摘要、签名函数上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); });
+    : actionLink('要确定这次返回内容实际经过的是哪几层：点这里开始记录加密、解密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新的那条请求', '在脚本里认出的加密、解密、摘要、签名函数上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); });
 }
 
 // ── 2026-12-05 解密位置：和加密字段的「加密位置」一样，一行一处、点了定位 ──
@@ -4895,7 +4899,7 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
     lines.push(...localHitLines(local, info.encoded[0].path, !place.length), ...place);
     if (!recPlace) lines.push(recordHintLine());
     if (h.text !== null) {
-      if (h.compressed) lines.push(provLine('info', '明文（解密后还有一层 ' + h.compressed + ' 压缩，已经解压）：'));
+      lines.push(provHead('info', '明文', '', h.compressed ? { hint: '解密后还有一层 ' + h.compressed + ' 压缩，已经解压' } : {}));
       lines.push(bodyBlock(h.text, { plain: true }));
       let json: unknown;
       try { json = JSON.parse(h.text); } catch { json = undefined; }
@@ -4957,7 +4961,7 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
     const { c, arg } = rec;
     const rows = await callStackRows(c, [], () => seq === respSeq, false, '解密', 'resp');
     if (seq !== respSeq || !rows) return;
-    recPlace = [provLine('ok', '解密位置：' + (c.time >= r.time - 50 ? '发这次请求之后 ' + fmtAgo(Math.max(0, c.time - r.time)) : '更早的一次请求返回过同样的密文，那时') + '页面调用了 ' + c.label + '，'
+    recPlace = [provHead('ok', '解密位置', c.label), provEvidence('依据：' + (c.time >= r.time - 50 ? '发这次请求之后 ' + fmtAgo(Math.max(0, c.time - r.time)) : '更早的一次请求返回过同样的密文，那时') + '页面调用了它，'
       + (arg.frame === 0 ? '传给它的' : '调用它的那几层里的') + '变量 ' + arg.name + ' 就是这段密文' + (arg.s === undefined ? '（解码后的字节）' : '')), ...rows];
     // 这次调用里记录到的别的参数当密钥：密钥是调用时才算出来的也在这里
     const sources: SecretSource[] = c.args.filter((a) => a !== arg && (a.s ?? a.h ?? '').length >= 1 && (a.s ?? a.h ?? '').length <= 4096)
@@ -5013,7 +5017,7 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
   const direct = local.direct ?? more.direct;
   if (cands.length === 0 && !direct) {
     if (partial) { await showLocal(partial); return; }
-    finish(false, provLine('warn', '没解出来，加密方式不确定。' + localNote(locals) + '。在调用栈上的脚本和当前脚本里也没找到解密函数（名字像 decrypt / decode，或里面调用了 AES.decrypt 一类的函数）。可以在处理返回内容的地方下断点，看是哪个函数把它变成明文的'));
+    finish(false, provHead('warn', '加密方式', '不确定'), provEvidence('没解出来。' + localNote(locals) + '。在调用栈上的脚本和当前脚本里也没找到解密函数（名字像 decrypt / decode，或里面调用了 AES.decrypt 一类的函数）。可以在处理返回内容的地方下断点，看是哪个函数把它变成明文的'));
     return;
   }
   // 对最长的那一段逐个试（最多 16 个候选），第一个解出明文的为准
@@ -5075,13 +5079,13 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
   }
   if (!hit) {
     if (partial) { await showLocal(partial); return; }
-    finish(false, provLine('warn', '没解出来，加密方式不确定。' + localNote(locals) + '。页面里的函数试了 ' + Math.min(cands.length, 16) + ' 个候选，都没解出明文：' + tries.slice(0, 6).join('；')), ...(recPlace ?? [recordHintLine()]));
+    finish(false, provHead('warn', '加密方式', '不确定'), provEvidence('没解出来。' + localNote(locals) + '。页面里的函数试了 ' + Math.min(cands.length, 16) + ' 个候选，都没解出明文：' + tries.slice(0, 6).join('；')), ...(recPlace ?? [recordHintLine()]));
     return;
   }
   const h = hit as NonNullable<typeof hit>;
-  lines.push(provLine('ok', h.source === 'page'
-    ? '明文（页面里用 ' + h.ref + ' 解 ' + info.encoded[0].path + ' 得到，' + h.where + '；' + shortUrl(h.sc.url) + ' · ' + h.c.why + '）：'
-    : '明文（在沙箱里用导出的 ' + h.ref + ' 解 ' + info.encoded[0].path + ' 得到：页面里只读调用被 V8 拒绝，例如用了 atob；它用到的页面里的值已读取。' + shortUrl(h.sc.url) + ' · ' + h.c.why + '）：'));
+  lines.push(provHead('ok', '明文', '', { hint: h.source === 'page'
+    ? '页面里用 ' + h.ref + ' 解 ' + info.encoded[0].path + ' 得到，' + h.where + '；' + shortUrl(h.sc.url) + ' · ' + h.c.why
+    : '在沙箱里用导出的 ' + h.ref + ' 解 ' + info.encoded[0].path + ' 得到：页面里只读调用被 V8 拒绝，例如用了 atob；它用到的页面里的值已读取。' + shortUrl(h.sc.url) + ' · ' + h.c.why }));
   // 解出的明文：是 JSON 时交给 bodyBlock 按设置排版
   // （解密函数直接返回对象时没有原文，按 JSON 写出来；返回的是 JSON 文本时用它的原文，取消格式化时看到的就是解出来的样子）
   let plainText = h.plain;
@@ -5089,7 +5093,7 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
   lines.push(bodyBlock(plainText, { plain: true }));
   // 加密方式：明文是页面自己的函数算出来的，这说明不了它用的是什么算法。本地确定了算法和密钥（只差 IV）的照实写，否则写不确定
   if (partial) lines.push(...localHitLines(partial, info.encoded[0].path));
-  else lines.push(provLine('warn', '加密方式：不确定。上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法；' + localNote(locals)));
+  else lines.push(provHead('warn', '加密方式', '不确定'), provEvidence('上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法；' + localNote(locals)));
   const place = recPlace ?? await codePlaceRows({ sc: h.sc, code: h.sc.source, restored: false }, { start: h.o.start, end: h.o.end, fn: h.c.label }, '解密', 'resp', () => seq === respSeq, false);
   if (seq !== respSeq || !place) return;
   lines.push(...place);
