@@ -2871,7 +2871,7 @@ function sameFieldIn(x: NetworkRequestInfo, r: NetworkRequestInfo, f: WireField)
  * 2026-12-06 9d（易盾的 fp）：这次页面加载里 2 个以上的请求都带着同一个值——是加载页面时算好的，再发请求不会重算，
  * 记录加密调用时要刷新页面才记得到。提示里写「刷新页面」，不写「让页面再发一次请求」
  */
-function sameThroughLoad(r: NetworkRequestInfo, f: WireField): 'load' | 'stored' | null {
+function sameThroughLoad(r: NetworkRequestInfo, f: WireField): 'load' | { cookie: string } | null {
   const h = fieldHistory(r, f);
   if (h.reqs < 2) return null;
   const k = valueLifecycle(h.cur, h.prev).kind;
@@ -2880,14 +2880,20 @@ function sameThroughLoad(r: NetworkRequestInfo, f: WireField): 'load' | 'stored'
   const others = new Set(requests.filter((x) => sameFieldIn(x, r, f).includes(f.value)).map((x) => wireFieldsOf(x)
     .filter((g) => !(g.where === f.where && g.path === f.path)).map((g) => g.where + ':' + g.path + '=' + g.value).sort().join('&')));
   if (others.size < 2) return null;
-  // 刷新页面也不变：存在 Cookie 或本地存储里，刷新只是读出来，不重算（9d 复核 R2，酷狗的 kg_mid 这种）
-  return k === 'constant' ? 'stored' : 'load';
+  // 刷新页面也不变、而且就是某个 Cookie 的值：存在 Cookie 里，刷新只是读出来，不重算（9d 复核 R2、R4，酷狗的 kg_mid 这种）。
+  // 只有这种才叫用户删 Cookie，并写明删哪一个；别的（固定接口上不带时间的签名）刷新就会重算
+  if (k === 'constant') {
+    const c = f.where === 'cookie' ? f.field : requests.flatMap((x) => wireFieldsOf(x)).find((g) => g.where === 'cookie' && g.value === f.value)?.field;
+    if (c) return { cookie: c };
+  }
+  return 'load';
 }
 /** 记录加密调用时要怎么让页面重算这个值 */
 function recomputeHint(r: NetworkRequestInfo, f: WireField): string {
   const w = sameThroughLoad(r, f);
-  return w === 'load' ? '这个值在这次页面加载里不变，是加载页面时算的，再发请求不会重算：刷新页面，再点新请求里的这个字段'
-    : w === 'stored' ? '这个值刷新页面也不变，多半存在 Cookie 或本地存储里，刷新只是读出来：清掉这个网站的 Cookie 和本地存储再刷新页面，再点新请求里的这个字段'
+  // 「这次页面加载里没变」只说可能（每次都变的 _=时间戳、请求号也会让别的字段不同；9d 复核 R3）；刷新页面在两种情况下都管用
+  return w === 'load' ? '这个值在这次页面加载里没变，可能是加载页面时算好的：刷新页面（刷新也会让页面重发请求），再点新请求里的这个字段'
+    : w ? '这个值刷新页面也不变，就是 Cookie ' + w.cookie + ' 的值，刷新只是从 Cookie 里读出来：在浏览器里删掉 Cookie ' + w.cookie + '（DevTools「应用」→ Cookie）再刷新页面，再点新请求里的这个字段'
     : '让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段';
 }
 function fieldHistory(r: NetworkRequestInfo, f: WireField): { cur: string[]; reqs: number; apis: number; prev: string[][] } {
@@ -3562,13 +3568,22 @@ function jsonpEarlier(url: string, r: NetworkRequestInfo, v: string): boolean { 
 function carries(x: NetworkRequestInfo, v: string): boolean {
   // 按字段比（9d 复核 C1–C4）：请求头、Cookie 里带着的也算；地址参数、表单、JSON 正文都是解码后的值，整段地址里碰巧有这一段不算。
   // 正文拆不出字段的（整段 raw-body）看它里面有没有
-  return wireFieldsOf(x).some((g) => g.value === v || (g.where === 'raw-body' && v.length >= 8 && g.value.includes(v))) || urlCarries(x.url, v);
+  // 字段里包着它的也算（地址参数里是一段 JSON、JSON 里套 JSON 字符串、Authorization: Bearer V；9d 复核 N1、N1c）；包着的要 12 个字符以上，
+  // 免得短数字碰巧是另一个号码的一段（C4）。地址里没编码的 Base64（"?token=" + t，+ 被读成空格）按原样再看一遍（N2）
+  const inside = (g: string): boolean => g === v || (v.length >= 12 && g.includes(v));
+  return wireFieldsOf(x).some((g) => inside(g.value)) || urlCarries(x.url, v) || rawQueryValues(x.url).some(inside);
+}
+/** 地址参数的值只按 %xx 解码（+ 不当空格）：没编码的 Base64 原样拼进地址时，+ 还是 + */
+function rawQueryValues(url: string): string[] {
+  const q = url.indexOf('?');
+  if (q < 0) return [];
+  return url.slice(q + 1).split('#')[0].split('&').map((kv) => { const e = kv.indexOf('='); const raw = e < 0 ? '' : kv.slice(e + 1); try { return decodeURIComponent(raw); } catch { return raw; } });
 }
 /** 地址的路径里原样有这个值（/api/item/V），或有一个参数解码后就是它 */
 function urlCarries(url: string, v: string): boolean {
   let u: URL;
   try { u = new URL(url); } catch { return url.includes(v); }
-  if (v.length >= 8 && u.pathname.includes(v)) return true;
+  if (v.length >= 12 && u.pathname.includes(v)) return true;
   let hit = false;
   u.searchParams.forEach((x) => { if (x === v) hit = true; });
   return hit;
