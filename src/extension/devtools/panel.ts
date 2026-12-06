@@ -47,6 +47,7 @@ import { parseSm2Cipher, sm2PointHex, type Sm2Cipher, type Sm2Verified, type Sm2
 import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PAGE_SECRETS_FN, type SecretSource, type CipherHit } from '../../core/cipher-search.js';
 import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn } from '../../core/crypto-calls.js';
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
+import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
 import { describeCall, type ProcCall } from '../../core/call-process.js';
 import { runLocalJob, type VmInterpreterSpot, type LocalJob, type SitesResult, type CipherResult, type CryptoResult, type DigestResult, type FnAt, type RelatedResult, type FieldScan } from '../../core/local-analysis.js';
 import { nodeDecryptCode } from '../../core/cipher-export.js';
@@ -4526,6 +4527,15 @@ async function verbatimPlace(v: string): Promise<VerbatimPlace | null> {
     const at = inCode(d.content);
     if (at >= 0) return { where: '是' + SERVER_HTML + '里的（' + pageName(d.url) + ' 第 ' + lineOf(d.content, at) + ' 行）', excerpt: around(d.content, at), html: true, code: d.content, at };
   }
+  // 2026-12-06 nhsa：混淆过的脚本把字符串放在字符串数组里（还编了码），原文里找不到；已经有还原视图的，在还原后的代码里找
+  for (const sc of scripts) {
+    const rec = sc.recovered;
+    if (typeof rec !== 'string' || !restoredPosOf.get(sc)) continue;
+    const at = inCode(rec);
+    if (at < 0) continue;
+    const spot = codeSpot(sc, rec, at, true);
+    return { where: '写在脚本里（' + spot.text + '，点这里定位）', excerpt: around(rec, at), html: false, code: rec, at, jump: spot.jump };
+  }
   return null;
 }
 /** 同 verbatimPlace，写在哪和原文连成一句 */
@@ -4590,6 +4600,9 @@ async function withParamOrigins(h: CipherHit, lines: HTMLElement[], r: NetworkRe
   const perRequest: ParamRole[] = [];
   /** 这次请求里原样带着它的字段 */
   const twins = new Map<ParamRole, WireField>();
+  /** ④ 是另一次记录到的调用的输出：那次调用写在框下面（密钥、IV 出自同一次调用的只写一次） */
+  const chains: HTMLElement[] = [];
+  const chainSeen = new Set<number>();
   let prevLoads = 0;
   for (const [role, m] of roles) {
     const row = rowOf(role);
@@ -4611,6 +4624,12 @@ async function withParamOrigins(h: CipherHit, lines: HTMLElement[], r: NetworkRe
     // ② 这次请求里原样带着它的字段
     const twin = fields.find((g) => texts.includes(g.value));
     if (twin) { note(row, '也原样带在这次请求的' + (FIELD_WHERE[twin.where] ?? '') + twin.path + ' 里'); twins.set(role, twin); }
+    // ④ 不是写在哪里的值：是不是另一次记录到的调用的输出（nhsa 的 SM4 密钥是另一次 SM4 加密的输出的前 16 个字符）
+    if (s.at === undefined && !s.derived && role !== '口令' && !quotes.some((q) => q.role === role)) {
+      const ch = await paramChain(texts, m.bytes, r, alive, chainSeen);
+      if (ch === false) return false;
+      if (ch) { note(row, ch.note); chains.push(...ch.lines); }
+    }
     // ③ 记下这次页面加载里的值，和刷新前的比
     const key = id + ' ' + role;
     const hex = hexText(m.bytes);
@@ -4680,7 +4699,7 @@ async function withParamOrigins(h: CipherHit, lines: HTMLElement[], r: NetworkRe
       if (same.length + changed.length > n0 || either) prevLoads = Math.max(prevLoads, 1);
     }
   }
-  const extra: HTMLElement[] = [];
+  const extra: HTMLElement[] = [...chains];
   // 原文：写在同一处的（qccqcc 的密钥、IV 在同一行里）只写一次，从第一样前面截到最后一样后面
   const places = [...new Set(quotes.map((q) => q.place.where))];
   for (const w of places) {
@@ -4707,6 +4726,120 @@ async function withParamOrigins(h: CipherHit, lines: HTMLElement[], r: NetworkRe
   if (perRequest.length) extra.push(provLine('info', '同一次页面加载里，另一个请求用的' + names(perRequest) + '与这个不同'));
   lines.splice(box + 1, 0, ...extra);
   return true;
+}
+/**
+ * ④ 密钥、IV 不是写在哪里的值时：是不是另一次记录到的调用的输出（整个或一段，core/param-chain.ts）。
+ * 2026-12-06 用户（国家医保局 nhsa 的 queryFixedHospital）：「你去看看插件能不能分析出来…如果插件不能分析请改进，记住我要的是所有网站都能分析」。
+ * 那里 encData 的 SM4 密钥 "C3AE5873D08418DA" 是页面先用 SM4-ECB 加密一个写在脚本里的字符串（密钥是请求体字段 appCode 的前 16 个字符），
+ * 输出写成十六进制取前 16 个字符；原来参数框里只写到「记录到的变量 …」。
+ * 找到那次调用后在本地重算它：输出是密文的，拿它记录到的变量当密钥解（解得开就知道哪个是密钥、明文是什么）；是摘要的，拿变量重算。
+ * note 接在参数框那一行后面；lines 写在框下面：那次调用（点了定位）、它的密钥和消息各是什么、从哪来的——这次请求里的字段或其中一段、
+ * 写在脚本或页面里的值、又是更早一次调用的输出（再往前追一层）。seen：已经写过的调用（密钥、IV 出自同一次的只写一次）。
+ * null：不是记录到的调用的输出；false：用户已经点了别的
+ */
+async function paramChain(texts: string[], bytes: Uint8Array, r: NetworkRequestInfo, alive: () => boolean, seen: Set<number>, depth = 0): Promise<{ note: string; lines: HTMLElement[] } | null | false> {
+  const usable = cryptoCalls.filter((c) => c.ret && (typeof c.ret.s === 'string' || (typeof c.ret.h === 'string' && !c.ret.big)));
+  if (!usable.length) return null;
+  // 发这次请求之前的在前（离得最近的最先），之后的排在后面
+  const before = usable.filter((c) => c.time <= r.time + 300).sort((a, b) => b.time - a.time || b.seq - a.seq);
+  const after = usable.filter((c) => c.time > r.time + 300).sort((a, b) => a.time - b.time || a.seq - b.seq);
+  const piece = pieceOfReturn({ texts, bytes }, [...before, ...after].map((c) => ({ id: c.seq, ret: c.ret })));
+  if (!piece) return null;
+  const c = usable.find((x) => x.seq === piece.id)!;
+  const ret = c.ret!;
+  const retText = typeof ret.s === 'string' ? ret.s : ret.h!;
+  const shape = valueShape(retText);
+  const fromOf = (a: CallValue): string => '变量 ' + a.name + (a.frame > 0 ? '（往上第 ' + a.frame + ' 帧）' : '');
+  const bytesOfArg = (a: CallValue): Uint8Array => (a.s !== undefined ? new TextEncoder().encode(a.s) : Uint8Array.from((a.h!.match(/../g) ?? []).map((x) => parseInt(x, 16))));
+  /** 那次调用的输入：密钥、IV、明文（消息） */
+  const inputs: { role: string; bytes: Uint8Array; text: string | null }[] = [];
+  let what = '';
+  let cipher = false;
+  // 输出是密文：记录到的变量当密钥在本地解
+  const sources: SecretSource[] = c.args.filter((a) => (a.s ?? a.h ?? '').length >= 1 && (a.s ?? a.h ?? '').length <= 4096)
+    .map((a) => (a.s !== undefined ? { from: fromOf(a), text: a.s, near: true } : { from: fromOf(a), bytes: bytesOfArg(a), near: true }));
+  if (sources.length && shape.bytes && shape.bytes.length >= 8) {
+    const cr = await localTry<CipherResult>({ job: 'cipher', value: retText, sources, maxMs: 1500 }, 'field', '密钥的来历：重算那次加密出错');
+    if (!alive()) return false;
+    const h = cr?.hit;
+    if (h && !h.ivUnknown && !h.derived) {
+      what = cipherName(h) + ' 加密';
+      cipher = true;
+      inputs.push({ role: '密钥', bytes: h.key.bytes, text: null });
+      if (h.iv) inputs.push({ role: 'IV', bytes: h.iv.bytes, text: null });
+      inputs.push({ role: '明文', bytes: h.plain, text: h.text });
+    }
+  }
+  // 输出是摘要：拿记录到的变量重算
+  if (!what && shape.bytes) {
+    const search = await localTry<CallSearch>({ job: 'match-calls', value: retText, calls: [{ id: c.seq, args: c.args }], findings: [], maxMs: 1500, slice: false }, 'field', '密钥的来历：重算那次摘要出错');
+    if (!alive()) return false;
+    const m = search?.matches.find((x) => x.how === 'recomputed');
+    if (m) {
+      what = (m.hmac ? 'HMAC-' : '') + m.kind;
+      const ka = m.key !== undefined ? c.args[m.key] : undefined;
+      const ma = m.msg !== undefined ? c.args[m.msg] : undefined;
+      if (ka) inputs.push({ role: '密钥', bytes: bytesOfArg(ka), text: ka.s ?? null });
+      if (ma) inputs.push({ role: '消息', bytes: bytesOfArg(ma), text: ma.s ?? null });
+    }
+  }
+  // 「是另一次 SM4-ECB 加密的输出的第 1～16 个字符」「是 MD5 的输出……」「是函数 getKey 的输出」
+  const head = cipher ? '另一次 ' + what : what ? ' ' + what + ' ' : c.label + (/[A-Za-z0-9]$/.test(c.label) ? ' ' : '');
+  const note = '是' + head + '的' + pieceText(piece);
+  if (seen.has(c.seq)) return { note, lines: [] };
+  seen.add(c.seq);
+  const lines: HTMLElement[] = [];
+  // 请求的时间和记录的时间不是同一个钟：差不到 300 毫秒的写「发这次请求时」，不写「之前 0 毫秒」
+  const dt = r.time - c.time;
+  const when = dt >= 300 ? '发这次请求之前 ' + fmtAgo(dt) : dt > -300 ? '发这次请求时' : '发这次请求之后 ' + fmtAgo(-dt);
+  const fr = chainFrame(c, texts, bytes);
+  const title = '那次' + (what ? ' ' + what : '调用') + '：' + c.label + '，' + when + (fr ? '（点这里定位）' : '');
+  lines.push(fr ? provLink('info', title, '在代码里定位这次调用', () => jumpToFrame(fr)) : provLine('info', title));
+  const whose = cipher ? '那次加密的' : what ? '那次 ' + what + ' 的' : '';
+  for (const x of inputs) {
+    const lab = bytesLabelText(x.bytes);
+    // 明文是文本时写文本；密钥、IV 能读的写文字，读不了的写十六进制
+    const shown = x.text !== null && x.text.length ? x.text : lab.text;
+    const isHex = !(x.text !== null && x.text.length) && lab.hex;
+    const where = await valueOrigin(shown, x.bytes, r, alive, seen, depth);
+    if (where === false) return false;
+    const text = whose + x.role + ' ' + (isHex ? '（十六进制）' + (shown.length > 64 ? shown.slice(0, 64) + '…' : shown) : quoteShort(shown)) + (where ? '：' + where.text : '');
+    lines.push(where?.jump ? provLink('info', text, '在代码里定位这个值', where.jump) : provLine('info', text));
+    if (where?.more) lines.push(...where.more);
+  }
+  return { note, lines };
+}
+/**
+ * 那次调用的一个输入从哪来：这次请求里的字段（或其中一段）、写在脚本或页面里（verbatimPlace）、又是更早一次调用的输出（只再往前追一层）。
+ * null：看不出来（不写）；false：用户已经点了别的
+ */
+async function valueOrigin(text: string, bytes: Uint8Array, r: NetworkRequestInfo, alive: () => boolean, seen: Set<number>, depth: number): Promise<{ text: string; jump?: () => void; more?: HTMLElement[] } | null | false> {
+  for (const g of wireFieldsOf(r)) {
+    const p = textPiece(g.value, text);
+    if (p) return { text: '是这次请求的' + (FIELD_WHERE[g.where] ?? '') + g.path + (p.from === 0 && p.to === p.of ? '' : ' 的第 ' + (p.from + 1) + '～' + p.to + ' 个字符') };
+  }
+  const place = text.length >= 8 ? await verbatimPlace(text) : null;
+  if (!alive()) return false;
+  if (place) return { text: place.where, ...(place.jump ? { jump: place.jump } : {}) };
+  if (depth >= 1) return null;
+  const hex = hexText(bytes);
+  const ch = await paramChain([...new Set([text, hex, hex.toUpperCase()])], bytes, r, alive, seen, depth + 1);
+  if (ch === false) return false;
+  return ch ? { text: ch.note, more: ch.lines } : null;
+}
+/**
+ * 定位一次调用：调用栈上从加密函数往外，和用这个值的那次调用（参数里有这个值、时间离得最近的）开始不同的那一帧——
+ * 两次都经过同一个加密函数、同一个包装函数时，从这一帧起才是各走各的（nhsa：派生密钥的那一处）。找不到用它的调用时，取调用加密函数的那一帧
+ */
+function chainFrame(c: CallRecordRow, texts: string[], bytes: Uint8Array): CallRecordFrame | null {
+  if (!c.frames.length) return null;
+  const hex = hexText(bytes);
+  const users = cryptoCalls.filter((x) => x !== c && x.args.some((a) => (a.h !== undefined && a.h.toLowerCase() === hex) || (a.s !== undefined && texts.includes(a.s))));
+  const user = users.sort((a, b) => Math.abs(a.time - c.time) - Math.abs(b.time - c.time))[0];
+  const same = (a: CallRecordFrame, b: CallRecordFrame): boolean => a.scriptId === b.scriptId && a.lineNumber === b.lineNumber && a.columnNumber === b.columnNumber;
+  let k = 0;
+  if (user) while (k < c.frames.length && k < user.frames.length && same(c.frames[k], user.frames[k])) k++;
+  return c.frames[Math.min(Math.max(1, k), c.frames.length - 1)];
 }
 /** 左侧列表里的脚本叫什么：没有地址的（eval、new Function 生成的）写明，不留空 */
 const scriptLabel = (sc: Script): string => sc.url ? shortUrl(sc.url) : '没有地址的脚本（eval 之类生成的，' + sc.source.length.toLocaleString() + ' 个字符）';
