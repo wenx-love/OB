@@ -1,4 +1,4 @@
-import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, p as parseCode, b as generateCode, c as computeScriptHash, d as getScriptAst, f as findCallPathsAt, e as replacementParentProblem, h as literalTextOf, j as libExports$1, k as arrayTableProof, m as tableMayYield, n as isDirectEvalCall, o as evalStringInfo, q as annotateEvalStrings, s as attachEvalAnnotations, w as writtenGlobals, u as readsFreeGlobal, v as detectInterpreters, x as applySemanticNames, y as fieldValueText, z as addLineNote, A as detectCryptoConstants, B as findingNote, C as interpreterNote, D as handlerNote, E as hashCandidates, S as STANDARD_VECTORS, F as generateCodeWithLineOrigins, G as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-CtNObffW.js";
+import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, p as parseCode, b as generateCode, c as computeScriptHash, d as getScriptAst, f as findCallPathsAt, e as replacementParentProblem, h as literalTextOf, j as libExports$1, k as arrayTableReads, m as itemMayYield, n as isDirectEvalCall, o as evalStringInfo, q as annotateEvalStrings, s as attachEvalAnnotations, w as writtenGlobals, u as readsFreeGlobal, v as detectInterpreters, x as applySemanticNames, y as fieldValueText, z as addLineNote, A as detectCryptoConstants, B as findingNote, C as interpreterNote, D as handlerNote, E as hashCandidates, S as STANDARD_VECTORS, F as generateCodeWithLineOrigins, G as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-DU68eT1Z.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -2147,20 +2147,16 @@ function valueNode(v, scope) {
   if (v < 0 || Object.is(v, -0)) return libExports.unaryExpression("-", libExports.numericLiteral(-v));
   return libExports.numericLiteral(v);
 }
-const exhausted = /* @__PURE__ */ new WeakSet();
 function hasCandidate(ast) {
   let found = false;
   libExports.traverseFast(ast.program, (n) => {
-    if (!found && libExports.isCallExpression(n) && (libExports.isFunctionExpression(n.callee) || libExports.isArrowFunctionExpression(n.callee)) && n.arguments.some((a) => libExports.isArrayExpression(a))) found = true;
+    if (found || !libExports.isCallExpression(n) || !(libExports.isFunctionExpression(n.callee) || libExports.isArrowFunctionExpression(n.callee))) return;
+    found = n.arguments.some((a) => libExports.isArrayExpression(a) && a.elements.some(itemMayYield));
   });
   return found;
 }
 function inlineArrayConstants(ast) {
-  if (exhausted.has(ast)) return [];
-  if (!hasCandidate(ast)) {
-    exhausted.add(ast);
-    return [];
-  }
+  if (!hasCandidate(ast)) return [];
   traverse$3.cache?.clear?.();
   let program = null;
   traverse$3(ast, { Program(p) {
@@ -2168,12 +2164,7 @@ function inlineArrayConstants(ast) {
     p.stop();
   } });
   if (!program) return [];
-  const proof = arrayTableProof(program, true);
-  if (!proof.tables.some(tableMayYield)) {
-    exhausted.add(ast);
-    return [];
-  }
-  const reads = proof.reads;
+  const reads = arrayTableReads(program, true);
   if (reads.size === 0) return [];
   const out = [];
   for (const r of reads.values()) {

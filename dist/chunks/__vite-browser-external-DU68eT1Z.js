@@ -44249,11 +44249,10 @@ function arrayTableReads(anyPath, fresh = false) {
 function readsArgumentsReflectively(anyPath) {
   return reflectiveIn(anyPath.scope.getProgramParent().path.node);
 }
-function arrayTableProof(anyPath, fresh = false) {
-  return built(anyPath, fresh);
-}
-function tableMayYield(tb) {
-  return tb.reads.length > 0 && tb.arr.elements.some((_, k) => elementAt(tb.arr, k, tb.arrScope) !== null);
+function itemMayYield(e) {
+  if (!e || libExports$1.isSpreadElement(e)) return false;
+  if (literalOf(e) !== NOT) return true;
+  return libExports$1.isIdentifier(e) && (GLOBAL_VALUES.has(e.name) || TABLE_GLOBALS.has(e.name));
 }
 function arrayTables(anyPath) {
   return built(anyPath, false).tables;
@@ -48553,30 +48552,29 @@ export {
   _traverse as _,
   analyzeCallDeterminism as a,
   arrayTables as a0,
-  arrayTableReads as a1,
-  tableElementText as a2,
-  libExports$3 as a3,
-  guessByShape as a4,
-  publishedNames as a5,
-  standardVectorMatch as a6,
-  freeGlobalReads as a7,
-  globalValuesExpression as a8,
-  parseGlobalValues as a9,
-  resolvePauseBindings as aa,
-  informative as ab,
-  structuralNamesAt as ac,
-  listEvalDecoderCalls as ad,
-  pausedFunctionRange as ae,
-  VM_KIND_TEXT as af,
-  fnName as ag,
-  extractWireFields as ah,
-  requestLabel as ai,
-  matchPauseValues as aj,
-  lineStartOffsets as ak,
-  validateCaptures as al,
-  planSemanticNames as am,
-  observedConstantFields as an,
-  recordFieldObservations as ao,
+  tableElementText as a1,
+  libExports$3 as a2,
+  guessByShape as a3,
+  publishedNames as a4,
+  standardVectorMatch as a5,
+  freeGlobalReads as a6,
+  globalValuesExpression as a7,
+  parseGlobalValues as a8,
+  resolvePauseBindings as a9,
+  informative as aa,
+  structuralNamesAt as ab,
+  listEvalDecoderCalls as ac,
+  pausedFunctionRange as ad,
+  VM_KIND_TEXT as ae,
+  fnName as af,
+  extractWireFields as ag,
+  requestLabel as ah,
+  matchPauseValues as ai,
+  lineStartOffsets as aj,
+  validateCaptures as ak,
+  planSemanticNames as al,
+  observedConstantFields as am,
+  recordFieldObservations as an,
   generateCode as b,
   computeScriptHash as c,
   getScriptAst as d,
@@ -48586,9 +48584,9 @@ export {
   literalTextOf as h,
   isStaticValue as i,
   libExports as j,
-  arrayTableProof as k,
+  arrayTableReads as k,
   libExports$1 as l,
-  tableMayYield as m,
+  itemMayYield as m,
   isDirectEvalCall as n,
   evalStringInfo as o,
   parseCode as p,

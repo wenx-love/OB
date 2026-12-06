@@ -43637,11 +43637,10 @@ function arrayTableReads(anyPath, fresh = false) {
 function readsArgumentsReflectively(anyPath) {
   return reflectiveIn(anyPath.scope.getProgramParent().path.node);
 }
-function arrayTableProof(anyPath, fresh = false) {
-  return built(anyPath, fresh);
-}
-function tableMayYield(tb) {
-  return tb.reads.length > 0 && tb.arr.elements.some((_, k) => elementAt(tb.arr, k, tb.arrScope) !== null);
+function itemMayYield(e) {
+  if (!e || libExports$2.isSpreadElement(e)) return false;
+  if (literalOf(e) !== NOT) return true;
+  return libExports$2.isIdentifier(e) && (GLOBAL_VALUES.has(e.name) || TABLE_GLOBALS.has(e.name));
 }
 function arrayTables(anyPath) {
   return built(anyPath, false).tables;
@@ -48877,20 +48876,16 @@ function valueNode(v, scope2) {
   if (v < 0 || Object.is(v, -0)) return libExports$2.unaryExpression("-", libExports$2.numericLiteral(-v));
   return libExports$2.numericLiteral(v);
 }
-const exhausted = /* @__PURE__ */ new WeakSet();
 function hasCandidate(ast) {
   let found = false;
   libExports$2.traverseFast(ast.program, (n) => {
-    if (!found && libExports$2.isCallExpression(n) && (libExports$2.isFunctionExpression(n.callee) || libExports$2.isArrowFunctionExpression(n.callee)) && n.arguments.some((a) => libExports$2.isArrayExpression(a))) found = true;
+    if (found || !libExports$2.isCallExpression(n) || !(libExports$2.isFunctionExpression(n.callee) || libExports$2.isArrowFunctionExpression(n.callee))) return;
+    found = n.arguments.some((a) => libExports$2.isArrayExpression(a) && a.elements.some(itemMayYield));
   });
   return found;
 }
 function inlineArrayConstants(ast) {
-  if (exhausted.has(ast)) return [];
-  if (!hasCandidate(ast)) {
-    exhausted.add(ast);
-    return [];
-  }
+  if (!hasCandidate(ast)) return [];
   traverse$6.cache?.clear?.();
   let program = null;
   traverse$6(ast, { Program(p) {
@@ -48898,12 +48893,7 @@ function inlineArrayConstants(ast) {
     p.stop();
   } });
   if (!program) return [];
-  const proof = arrayTableProof(program, true);
-  if (!proof.tables.some(tableMayYield)) {
-    exhausted.add(ast);
-    return [];
-  }
-  const reads = proof.reads;
+  const reads = arrayTableReads(program, true);
   if (reads.size === 0) return [];
   const out = [];
   for (const r of reads.values()) {
