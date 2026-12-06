@@ -37,3 +37,4 @@ test/
 test-pages/
 scripts/*
 !scripts/cli.ts
+.claude/
