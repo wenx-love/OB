@@ -2995,10 +2995,15 @@ function provHead(cls: string, label: string, text: string, o: { hint?: string; 
   if (o.tip) d.title = o.tip;
   return d;
 }
-/** 结论的依据、查过什么：灰色小字 */
+/**
+ * 结论的依据、查过什么：灰色小字。
+ * 2026-12-06 用户（截图：「加密位置」下面的「依据：发这次请求之前 67 毫秒页面从这一处调用了……」，参数框下面的「依据：用上面的密钥在本地按标准 SM4-ECB 解……」）：
+ * 「这些依据不用显示」。「依据：」开头的行都不显示（元素还在，核对脚本照样读得到）；别的灰色小字（怎么操作、重新打开页面会不会换……）照常显示
+ */
 function provEvidence(text: string): HTMLDivElement {
   const d = provLine('info', text);
   d.dataset.role = 'ev';
+  if (text.startsWith('依据：')) d.style.display = 'none';
   return d;
 }
 /** 点一下就定位（或开始记录）的行：悬停时加下划线 */
@@ -3563,7 +3568,9 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
       const h = cipher.hit;
       const place = cipher.site ? await codePlaceRows(cipher.site.u, { start: cipher.site.site.start, end: cipher.site.site.end, fn: cipher.site.site.fn ? cipher.site.site.fn.label : '顶层' }, '加密', 'field', alive) : [];
       if (!place) return null;
-      out.push(...localHitLines(cipher, '', !place.length), ...place);
+      const det = localHitLines(cipher, '', !place.length);
+      if (!(await withParamOrigins(h, det, r, f.where + ' ' + f.path, alive, f))) return null;
+      out.push(...det, ...place);
       if (h.text !== null) { out.push(provHead('info', '解开后的明文', '', h.compressed ? { hint: '解密后还有一层 ' + h.compressed + ' 压缩，已经解压' } : {})); out.push(bodyBlock(h.text, { plain: true })); }
       return out;
     }
@@ -4479,8 +4486,13 @@ async function nativeFieldLines(r: NetworkRequestInfo, f: WireField, alive: () =
 
 const quoteShort = (s: string): string => JSON.stringify(s.length > 60 ? s.slice(0, 60) + '…' : s);
 const fmtAgo = (ms: number): string => (ms < 1000 ? Math.round(ms) + ' 毫秒' : (ms / 1000).toFixed(1) + ' 秒');
+/**
+ * 一个值原样写在哪。where：「原样写在脚本里（…，点这里定位）」「是服务器生成页面时写进 HTML 的内联脚本里的（… 第 N 行）」这样的一句；
+ * excerpt：前后的一小段原文；html：写在页面的 HTML 里（服务器生成页面时写进去的）；code、at：在哪段原文的什么位置（几样写在同一处时合成一段原文）
+ */
+interface VerbatimPlace { where: string; excerpt: string; html: boolean; code: string; at: number; jump?: () => void }
 /** 一个值是不是原样写在脚本、页面 HTML 里（短的值要带着引号才算）：写在哪 */
-async function verbatimSpot(v: string): Promise<{ text: string; jump?: () => void } | null> {
+async function verbatimPlace(v: string): Promise<VerbatimPlace | null> {
   if (v.length < 8) return null;
   const inCode = (code: string): number => {
     for (let at = code.indexOf(v); at >= 0; at = code.indexOf(v, at + 1)) {
@@ -4494,26 +4506,206 @@ async function verbatimSpot(v: string): Promise<{ text: string; jump?: () => voi
     const at = inCode(sc.source);
     if (at < 0) continue;
     const spot = codeSpot(sc, sc.source, at, false);
-    return { text: '原样写在脚本里（' + spot.text + '，点这里定位）：' + around(sc.source, at), jump: spot.jump };
+    return { where: '原样写在脚本里（' + spot.text + '，点这里定位）', excerpt: around(sc.source, at), html: false, code: sc.source, at, jump: spot.jump };
   }
   for (const d of discoveredScripts.values()) {
     if (retiredScriptIds.has(d.scriptId) || typeof d.source !== 'string' || d.source.length > 3_000_000) continue;
     const at = inCode(d.source);
     if (at < 0) continue;
     const inline = !!d.url && (d.startLine > 0 || d.startColumn > 0);
-    return { text: (inline ? '是' + SERVER_HTML + '的内联脚本里的（' + pageName(d.url) + ' 第 ' + (d.startLine + lineOf(d.source, at)) + ' 行）' : d.url ? '原样写在脚本 ' + shortUrl(d.url) + ' 里' : '原样写在页面运行时生成的一段脚本里') + '：' + around(d.source, at) };
+    return { where: inline ? '是' + SERVER_HTML + '的内联脚本里的（' + pageName(d.url) + ' 第 ' + (d.startLine + lineOf(d.source, at)) + ' 行）' : d.url ? '原样写在脚本 ' + shortUrl(d.url) + ' 里' : '原样写在页面运行时生成的一段脚本里', excerpt: around(d.source, at), html: inline, code: d.source, at };
   }
   for (const d of await pageDocuments()) {
     if (d.live) {
       // 原文读不到，用的是页面现在的 HTML：只认内联脚本、meta 标签，没有原文的行号
       const hit = liveHtmlHit(d.content, inCode);
-      if (hit) return { text: '是' + SERVER_HTML + '的' + hit.where + '里的（' + pageName(d.url) + '）：' + around(hit.code, hit.at) };
+      if (hit) return { where: '是' + SERVER_HTML + '的' + hit.where + '里的（' + pageName(d.url) + '）', excerpt: around(hit.code, hit.at), html: true, code: hit.code, at: hit.at };
       continue;
     }
     const at = inCode(d.content);
-    if (at >= 0) return { text: '是' + SERVER_HTML + '里的（' + pageName(d.url) + ' 第 ' + lineOf(d.content, at) + ' 行）：' + around(d.content, at) };
+    if (at >= 0) return { where: '是' + SERVER_HTML + '里的（' + pageName(d.url) + ' 第 ' + lineOf(d.content, at) + ' 行）', excerpt: around(d.content, at), html: true, code: d.content, at };
   }
   return null;
+}
+/** 同 verbatimPlace，写在哪和原文连成一句 */
+async function verbatimSpot(v: string): Promise<{ text: string; jump?: () => void } | null> {
+  const p = await verbatimPlace(v);
+  return p ? { text: p.where + '：' + p.excerpt, jump: p.jump } : null;
+}
+
+/**
+ * 2026-12-06 用户（qccqcc 列表页 GetPageList）：「请求体Content加密方式是没问题，但是iv和key……从HTML里来的，而且刷新一次就会变，插件没有分析出来」。
+ * 解出密文之后，参数框里的密钥、IV 原来只写到加密（解密）调用时它在哪个变量里（外层变量、记录到的参数），不写这个值是哪来的、刷新后换不换。
+ * 现在对密钥、IV（口令）各看三样，不认网站、变量名：
+ *   ① 值原样写在哪：脚本、页面 HTML 的内联脚本、页面的 HTML（verbatimPlace）。代码里的字面量 localHitLines 已经写了行号，
+ *      切出来、摘要出来的不是原样的值，这两种不找；
+ *   ② 这次请求里有没有字段原样就是它（qccqcc 的 IV 同时作为请求体字段 IV 发出）；
+ *   ③ 和刷新前那次页面加载里解同一个接口的同一部分时定下来的是不是同一个（只记在内存里，关掉面板就没了）。
+ * ①② 接在参数框那一行后面；原文、刷新前后的比较写在框下面。
+ * 「每次打开页面，服务器写进一个新的」只在两样都看到时写：刷新前后不同，而且这次的值原样写在页面的 HTML 里。
+ * 只看到刷新前后不同时照实写不同：每个请求都换的密钥（随机生成、RSA 加密后发出去的那种）刷新前后也不同
+ */
+type ParamRole = '密钥' | 'IV' | '口令';
+/** 「主机 接口 哪一部分 密钥/IV」→ 每次页面加载里定下来的值（十六进制）、是哪个请求的 */
+const paramLoads = new Map<string, { load: string; req: string; hex: string }[]>();
+const hexText = (b: ArrayLike<number>): string => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+/** 密钥、IV 在页面里可能的写法：来源本身的文字（十六进制、Base64 写的就是那段文字）；字节能当文本读的写文本，读不成的写成十六进制 */
+function paramTexts(m: CipherHit['key']): string[] {
+  const out: string[] = [];
+  if (typeof m.source.text === 'string') out.push(m.source.text);
+  const t = utf8TextOf(m.bytes);
+  if (t !== null && /^[\x20-\x7e]+$/.test(t)) out.push(t);
+  else out.push(hexText(m.bytes), hexText(m.bytes).toUpperCase());
+  return [...new Set(out)].filter((s) => s.length >= 8);
+}
+/**
+ * lines：刚排好的解密结论（里面有参数框）；r、part：解的是哪个请求的哪一部分（「body Content」「返回内容 (正文)」）；
+ * f：解的是请求里的字段时给（刷新前没点过它，就拿刷新前那次页面加载里它的值来解）。
+ * 参数框那几行后面接上来历，框下面加原文、刷新前后的比较。返回 false：中途换了请求
+ */
+async function withParamOrigins(h: CipherHit, lines: HTMLElement[], r: NetworkRequestInfo, part: string, alive: () => boolean, f?: WireField): Promise<boolean> {
+  const box = lines.findIndex((x) => x.dataset.role === 'params');
+  if (box < 0) return true;
+  const rowOf = (role: ParamRole): HTMLElement | null => (Array.from(lines[box].children) as HTMLElement[]).find((x) => x.textContent?.startsWith(role + '：')) ?? null;
+  // 和 localHitLines 一样：「，」只在整行连成一句话时用，框里不显示
+  const note = (row: HTMLElement, text: string): void => {
+    const comma = document.createElement('span');
+    comma.className = 'px';
+    comma.textContent = '，';
+    const more = document.createElement('span');
+    more.className = 'pm';
+    more.textContent = text;
+    (row.querySelector('.pv') ?? row).append(comma, more);
+  };
+  const roles: [ParamRole, CipherHit['key']][] = [[h.derived ? '口令' : '密钥', h.key]];
+  if (h.iv && !h.derived && h.mode && h.mode !== 'ECB') roles.push(['IV', h.iv]);
+  const fields = wireFieldsOf(r);
+  let host = '';
+  try { host = new URL(r.url).host; } catch { /* 不是网址 */ }
+  const id = host + ' ' + requestLabel({ method: r.method, url: r.url }) + ' ' + part;
+  const quotes: { role: ParamRole; place: VerbatimPlace; len: number }[] = [];
+  const changed: ParamRole[] = [];
+  const same: ParamRole[] = [];
+  const perRequest: ParamRole[] = [];
+  /** 这次请求里原样带着它的字段 */
+  const twins = new Map<ParamRole, WireField>();
+  let prevLoads = 0;
+  for (const [role, m] of roles) {
+    const row = rowOf(role);
+    if (!row) continue;
+    const s = m.source;
+    const texts = role === '口令' ? [s.text ?? ''].filter((x) => x.length >= 8) : paramTexts(m);
+    // ① 值原样写在哪
+    if (s.at === undefined && !s.derived) {
+      for (const t of texts) {
+        const place = await verbatimPlace(t);
+        if (!alive()) return false;
+        if (!place) continue;
+        note(row, place.where);
+        if (place.jump) provClick(row, '在代码里定位这个值', place.jump);
+        quotes.push({ role, place, len: t.length });
+        break;
+      }
+    }
+    // ② 这次请求里原样带着它的字段
+    const twin = fields.find((g) => texts.includes(g.value));
+    if (twin) { note(row, '也原样带在这次请求的' + (FIELD_WHERE[twin.where] ?? '') + twin.path + ' 里'); twins.set(role, twin); }
+    // ③ 记下这次页面加载里的值，和刷新前的比
+    const key = id + ' ' + role;
+    const hex = hexText(m.bytes);
+    const seen = paramLoads.get(key) ?? [];
+    if (!seen.some((x) => x.load === pageLoadId && x.req === r.requestId)) seen.push({ load: pageLoadId, req: r.requestId, hex });
+    if (seen.length > 30) seen.splice(0, seen.length - 30);
+    paramLoads.delete(key);
+    paramLoads.set(key, seen);
+    if (paramLoads.size > 300) paramLoads.delete(paramLoads.keys().next().value as string);
+    if (seen.some((x) => x.load === pageLoadId && x.hex !== hex)) perRequest.push(role);
+    const before = seen.filter((x) => x.load !== pageLoadId);
+    if (!before.length) continue;
+    prevLoads = Math.max(prevLoads, new Set(before.map((x) => x.load)).size);
+    (before.every((x) => x.hex === hex) ? same : changed).push(role);
+  }
+  // 「密钥、IV 与……」：按框里的先后写，以 IV 结尾时后面空一格
+  const names = (list: ParamRole[]): string => {
+    const s = roles.map(([role]) => role).filter((role) => list.includes(role));
+    return s.join('、') + (s[s.length - 1] === 'IV' ? ' ' : '');
+  };
+  // ③' 刷新前没解过这个字段：拿刷新前那次页面加载里这个接口带着这个字段的最后一个请求（pastLoads：刷新时留下的请求）。
+  //   · 密钥、IV 也原样带在这次请求的别的字段里（qccqcc 的 IV 是请求体字段 IV）：直接比那个请求里的这个字段；
+  //   · 再用这次的密钥（IV 换了的话用那个请求里的 IV）在本地解那个请求里这个字段的值：解得开就是同一把密钥；
+  //     CBC 从第二个分组起解得开、开头一个分组不对：IV 换了；解不开：密钥换了。
+  // 解不开时说得出是密钥换了的：IV 是对的（那个请求里的 IV、和这次相同的 IV）、没有 IV（ECB、RC4）、IV 有固定的规则（全 0、与密钥相同、带在密文开头），
+  // 或者 CBC、明文是文本、有三个分组以上（第二个分组起与 IV 无关）。别的（CTR、GCM……）只能说密钥、IV 至少换了一个
+  let either = false;
+  const open = roles.map(([role]) => role).filter((role) => !same.includes(role) && !changed.includes(role));
+  if (f && !h.derived && open.length) {
+    const label = requestLabel({ method: r.method, url: r.url });
+    const prev = [...pastLoads].reverse().map((l) => l.filter((x) => requestLabel({ method: x.method, url: x.url }) === label && sameFieldIn(x, r, f).length > 0)).find((l) => l.length);
+    const px = prev?.[prev.length - 1];
+    const pv = px ? sameFieldIn(px, r, f)[0] : undefined;
+    if (px && pv !== undefined) {
+      const n0 = same.length + changed.length;
+      let prevIv: string | null = null;
+      for (const role of open) {
+        const t = twins.get(role);
+        const was = t ? sameFieldIn(px, r, t)[0] : undefined;
+        if (!t || was === undefined) continue;
+        (was === t.value ? same : changed).push(role);
+        if (role === 'IV' && was !== t.value) prevIv = was;
+      }
+      const left = open.filter((role) => !same.includes(role) && !changed.includes(role));
+      // 密文一个字符不差：密钥、IV（和明文）都没换（换了密钥还得出同一段密文的可能小到不用考虑）
+      if (pv === f.value) same.push(...left);
+      else if (left.includes('密钥')) {
+        const ivRight = (!h.iv && !h.ivUnknown) || prevIv !== null || same.includes('IV');
+        const sources: SecretSource[] = [{ from: '这次的密钥', bytes: h.key.bytes, near: true },
+          ...(prevIv !== null ? [{ from: '刷新前的 IV', text: prevIv, near: true }] : h.iv ? [{ from: '这次的 IV', bytes: h.iv.bytes, near: true }] : [])];
+        const cr = await localTry<CipherResult>({ job: 'cipher', value: pv, sources, maxMs: 1500 }, 'field', '加密方式核对：用这次的密钥解刷新前的值出错');
+        if (!alive()) return false;
+        if (cr) {
+          const got = cr.hit;
+          const sameKey = !!got && hexText(got.key.bytes) === hexText(h.key.bytes);
+          const blocks = (valueShape(pv).bytes?.length ?? 0) / (h.algo === 'AES' || h.algo === 'SM4' ? 16 : 8);
+          const keyTells = ivRight || (h.mode === 'CBC' && h.text !== null && !h.compressed && blocks >= 3);
+          if (sameKey) same.push('密钥');
+          else if (!got && keyTells) changed.push('密钥');
+          if (left.includes('IV') && got && sameKey && h.iv) {
+            if (got.iv && hexText(got.iv.bytes) === hexText(h.iv.bytes) && !got.ivLikely) same.push('IV');
+            else if (got.ivUnknown) changed.push('IV');
+          }
+          either = !got && !keyTells;
+        }
+      }
+      if (same.length + changed.length > n0 || either) prevLoads = Math.max(prevLoads, 1);
+    }
+  }
+  const extra: HTMLElement[] = [];
+  // 原文：写在同一处的（qccqcc 的密钥、IV 在同一行里）只写一次，从第一样前面截到最后一样后面
+  const places = [...new Set(quotes.map((q) => q.place.where))];
+  for (const w of places) {
+    const qs = quotes.filter((q) => q.place.where === w);
+    const p = qs[0].place;
+    const start = Math.min(...qs.map((q) => q.place.at));
+    const end = Math.max(...qs.map((q) => q.place.at + q.len));
+    const excerpt = qs.length > 1 && qs.every((q) => q.place.code === p.code) && end - start <= 240
+      ? ((start > 40 ? '…' : '') + p.code.slice(Math.max(0, start - 40), end + 16) + (end + 16 < p.code.length ? '…' : '')).replace(/\s+/g, ' ')
+      : p.excerpt;
+    extra.push(provLine('info', (places.length > 1 ? qs.map((q) => q.role).join('、') + ' 的' : '') + '原文：' + excerpt));
+  }
+  const inHtml = (role: ParamRole): boolean => quotes.some((q) => q.role === role && q.place.html);
+  if (changed.length) {
+    extra.push(provLine('info', '刷新前那次页面加载里的' + names(changed) + '与这次的不同' + (same.length ? '，' + names(same) + '相同' : '')
+      + (!perRequest.length && changed.every(inHtml) ? '：是服务器生成页面时写进 HTML 的，每次打开页面换一个' : '')));
+  } else if (same.length) {
+    extra.push(provLine('info', names(same) + '与刷新前' + (prevLoads > 1 ? '的 ' + prevLoads + ' 次' : '那次') + '页面加载里的相同：刷新页面不换'));
+  } else if (either) {
+    extra.push(provLine('info', '刷新前那次页面加载里的' + names(open) + '至少有一个与这次的不同'));
+  } else if (roles.some(([role]) => inHtml(role))) {
+    extra.push(provEvidence('重新打开页面，服务器可能写进一个新的：刷新后再看一次，这里会写明换没换'));
+  }
+  if (perRequest.length) extra.push(provLine('info', '同一次页面加载里，另一个请求用的' + names(perRequest) + '与这个不同'));
+  lines.splice(box + 1, 0, ...extra);
+  return true;
 }
 /** 左侧列表里的脚本叫什么：没有地址的（eval、new Function 生成的）写明，不留空 */
 const scriptLabel = (sc: Script): string => sc.url ? shortUrl(sc.url) : '没有地址的脚本（eval 之类生成的，' + sc.source.length.toLocaleString() + ' 个字符）';
@@ -5180,7 +5372,9 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
       if (cr?.hit) {
         const h = cr.hit;
         out.push(provHead('ok', '加密方式', cipherName(h) + (h.padding && h.padding !== 'None' ? '，填充 ' + (h.padding === 'Zero' ? '补 0' : h.padding) : '')));
-        out.push(...hitDetails(h));
+        const det = hitDetails(h);
+        if (!(await withParamOrigins(h, det, r, f.where + ' ' + f.path, alive, f))) return null;
+        out.push(...det);
         if (h.text !== null) { out.push(provHead('info', '解开后的明文', '')); out.push(bodyBlock(h.text, { plain: true })); }
         res.settled = true;
       }
@@ -5639,7 +5833,9 @@ async function showBodyProvenance(r: NetworkRequestInfo, f: WireField, out: HTML
     const h = local.hit;
     const place = local.site ? await codePlaceRows(local.site.u, { start: local.site.site.start, end: local.site.site.end, fn: local.site.site.fn ? local.site.site.fn.label : '顶层' }, '加密', 'field', alive) : [];
     if (!alive() || !place) return;
-    lines.push(...localHitLines(local, '', !place.length), ...place);
+    const det = localHitLines(local, '', !place.length);
+    if (!(await withParamOrigins(h, det, r, f.where + ' ' + f.path, alive, f))) return;
+    lines.push(...det, ...place);
     if (h.text !== null) { lines.push(provHead('info', '解开后的明文', '', h.compressed ? { hint: '解密后还有一层 ' + h.compressed + ' 压缩，已经解压' } : {})); lines.push(bodyBlock(h.text, { plain: true })); }
     out.replaceChildren(...lines);
     return;
@@ -6681,7 +6877,9 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
     progress('解出来了（' + cipherName(h) + '），正在按调用关系找解密位置…');
     const place = recPlace ?? (local.site ? await codePlaceRows(local.site.u, { start: local.site.site.start, end: local.site.site.end, fn: local.site.site.fn ? local.site.site.fn.label : '顶层' }, '解密', 'resp', () => seq === respSeq) : []);
     if (seq !== respSeq || !place) return;
-    lines.push(...localHitLines(local, info.encoded[0].path, !place.length), ...place);
+    const det = localHitLines(local, info.encoded[0].path, !place.length);
+    if (!(await withParamOrigins(h, det, r, '返回内容 ' + info.encoded[0].path, () => seq === respSeq))) return;
+    lines.push(...det, ...place);
     if (!recPlace) lines.push(recordHintLine());
     if (h.text !== null) {
       lines.push(provHead('info', '明文', '', h.compressed ? { hint: '解密后还有一层 ' + h.compressed + ' 压缩，已经解压' } : {}));
@@ -6854,7 +7052,11 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
   lines.push(provHead('ok', '明文', '', { hint: candHitHint(h, info.encoded[0].path === '(正文)' ? '返回内容' : info.encoded[0].path) }));
   lines.push(bodyBlock(plainTextOf(h.plain, h.json), { plain: true }));
   // 加密方式：明文是页面自己的函数算出来的，这说明不了它用的是什么算法。本地确定了算法和密钥（只差 IV）的照实写，否则写不确定
-  if (partial) lines.push(...localHitLines(partial, info.encoded[0].path));
+  if (partial) {
+    const det = localHitLines(partial, info.encoded[0].path);
+    if (!(await withParamOrigins(partial.hit!, det, r, '返回内容 ' + info.encoded[0].path, () => seq === respSeq))) return;
+    lines.push(...det);
+  }
   else lines.push(provHead('warn', '加密方式', '不确定'), provEvidence('上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法；' + localNote(locals)));
   const place = recPlace ?? await codePlaceRows({ sc: h.sc, code: h.sc.source, restored: false }, { start: h.o.start, end: h.o.end, fn: h.c.label }, '解密', 'resp', () => seq === respSeq, false);
   if (seq !== respSeq || !place) return;
