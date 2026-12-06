@@ -1,4 +1,4 @@
-import { _ as _traverse$1, F as sha256$1, G as replacementOf, d as getScriptAst, H as findFunctionPathsByEntry, I as analyzeFunctionFeatures, J as helperReportFor, f as findCallPathsAt, K as resolveCalleeIdentity, L as resolveWrappedCall, M as hasConstMemberArgs, N as callArgValues, O as checkArgValues, P as checkArg, e as replacementParentProblem, Q as functionOfBinding, R as MAX_HELPER_DEPTH, l as libExports, p as parseCode, T as resolveFunctionName, U as wrapperInnerCallOf, V as isSelfReplacementOf, W as applyPrivateCache, X as cacheShapeRecipe, t as traverse$3, Y as libExports$1, g as generate, Z as guessByShape, $ as publishedNames, a0 as standardVectorMatch, a1 as freeGlobalReads, a2 as globalValuesExpression, a3 as parseGlobalValues, a4 as resolvePauseBindings, a5 as informative, a6 as structuralNamesAt, a7 as listEvalDecoderCalls, a8 as pausedFunctionRange, a9 as VM_KIND_TEXT, aa as fnName$3, y as detectCryptoConstants, s as detectInterpreters, C as hashCandidates, ab as extractWireFields, ac as requestLabel, ad as matchPauseValues, ae as lineStartOffsets, af as validateCaptures, ag as planSemanticNames, ah as observedConstantFields, z as findingNote, ai as recordFieldObservations, v as fieldValueText } from "./chunks/__vite-browser-external-BqSStcDo.js";
+import { _ as _traverse$1, H as sha256$1, I as replacementOf, d as getScriptAst, J as findFunctionPathsByEntry, K as analyzeFunctionFeatures, L as helperReportFor, f as findCallPathsAt, M as resolveCalleeIdentity, N as resolveWrappedCall, O as argsCallee, P as hasConstMemberArgs, Q as callArgValues, R as checkArgValues, T as checkArg, e as replacementParentProblem, U as functionOfBinding, V as MAX_HELPER_DEPTH, l as libExports, p as parseCode, W as resolveFunctionName, X as wrapperInnerCallOf, Y as isSelfReplacementOf, Z as applyPrivateCache, $ as cacheShapeRecipe, t as traverse$3, a0 as arrayTables, a1 as arrayTableReads, a2 as tableElementText, a3 as libExports$1, g as generate, a4 as guessByShape, a5 as publishedNames, a6 as standardVectorMatch, a7 as freeGlobalReads, a8 as globalValuesExpression, a9 as parseGlobalValues, aa as resolvePauseBindings, ab as informative, ac as structuralNamesAt, ad as listEvalDecoderCalls, ae as pausedFunctionRange, af as VM_KIND_TEXT, ag as fnName$3, A as detectCryptoConstants, v as detectInterpreters, E as hashCandidates, ah as extractWireFields, ai as requestLabel, aj as matchPauseValues, ak as lineStartOffsets, al as validateCaptures, am as planSemanticNames, an as observedConstantFields, B as findingNote, ao as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-CtNObffW.js";
 import { a as readerExpression, d as dispatchExpression, b as rangeCondition, c as expiryText, F as FN_SOURCE_MAX, v as valueLifecycle, f as sharedBlock, e as exportedFunctions, g as functionExpr, h as evalExpr, i as exprText, j as functionJs, m as msTimestampParam } from "./chunks/wasm-code-BS54o-v1.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -1950,7 +1950,8 @@ async function dryRunReplacements(report, scripts2, options = {}) {
         continue;
       }
       let bad = null;
-      const constArgs = identity.ok && hasConstMemberArgs(path) ? callArgValues(path) : null;
+      const argsFn = argsCallee(identity, fnPath);
+      const constArgs = identity.ok && hasConstMemberArgs(path, argsFn) ? callArgValues(path, argsFn) : null;
       if (wrapped && wrapped.ok) {
         const r = checkArgValues(wrapped.args, g2.arguments);
         if (!r.ok) bad = r;
@@ -2222,6 +2223,7 @@ function planManualCapture(script, functionEntry, functionName, callLocation) {
   let via = "direct";
   let evalName = functionName;
   let runtimeIdentity;
+  let argsFn;
   if (call.callee.name === functionName) {
     const binding = hit.path.scope.getBinding(functionName);
     if (!binding || !bindsTo(binding.path.node, fn.node)) {
@@ -2229,6 +2231,7 @@ function planManualCapture(script, functionEntry, functionName, callLocation) {
     }
     const id = resolveCalleeIdentity(hit.path, fn, { runtimeIdentity: true });
     if (id.ok && id.runtimeIdentity) runtimeIdentity = { reason: id.runtimeIdentity, starts: identityStarts(fn) };
+    argsFn = argsCallee(id, fn);
   } else {
     let identity = resolveCalleeIdentity(hit.path, fn, { runtimeIdentity: true });
     if (identity.ok && identity.runtimeIdentity) runtimeIdentity = { reason: identity.runtimeIdentity, starts: identityStarts(fn) };
@@ -2246,9 +2249,10 @@ function planManualCapture(script, functionEntry, functionName, callLocation) {
     via = wrapped ? "wrapper" : identity.via;
     evalName = rootName;
     if (wrapped) return wrapperPlan(script, functionEntry, functionName, callLocation, call, fn, rootName, wrapped);
+    argsFn = argsCallee(identity, fn);
   }
-  if (hasConstMemberArgs(hit.path)) {
-    const vals = callArgValues(hit.path);
+  if (hasConstMemberArgs(hit.path, argsFn)) {
+    const vals = callArgValues(hit.path, argsFn);
     const plan = wrapperPlan(script, functionEntry, functionName, callLocation, call, fn, evalName, vals);
     return plan.ok ? { ...plan, via, ...runtimeIdentity ? { runtimeIdentity } : {} } : plan;
   }
@@ -2454,11 +2458,15 @@ function collectDecoderCallSites(script, functionEntry) {
       }
       seen.add(par.node);
       const call = par.node;
-      if (!call.arguments.every((x) => literal(x)) && !callArgValues(par)) continue;
+      const plain = call.arguments.every((x) => literal(x)) || !!callArgValues(par);
+      if (!plain && !callArgValues(par, fn)) continue;
       let via;
       const identity = resolveCalleeIdentity(par, fn, { runtimeIdentity: true });
-      if (identity.ok) via = identity.via;
-      else {
+      if (identity.ok) {
+        if (!plain && !argsCallee(identity, fn)) continue;
+        via = identity.via;
+      } else {
+        if (!plain) continue;
         const w = resolveWrappedCall(par, fn);
         if (!w.ok) continue;
         via = "wrapper";
@@ -2681,16 +2689,21 @@ function refsOf(stmt, programScope) {
     for (let q = p; q; q = q.parentPath) if (q.node === stmt.node) return true;
     return false;
   };
-  const out = { top: /* @__PURE__ */ new Set(), globals: /* @__PURE__ */ new Set(), evalOrWith: false };
+  const out = { top: /* @__PURE__ */ new Set(), globals: /* @__PURE__ */ new Set(), bound: /* @__PURE__ */ new Map(), evalOrWith: false };
   const visit = (p) => {
     const name = p.node.name;
     if (name === "arguments" && p.getFunctionParent()) return;
     const b = p.scope.getBinding(name);
     if (!b) out.globals.add(name);
     else if (b.scope === programScope) {
-      if (b.kind === "param" || b.kind === "local") out.globals.add(name);
-      else out.top.add(name);
-    } else if (!inside2(b.scope.path)) out.globals.add(name);
+      if (b.kind === "param" || b.kind === "local") {
+        out.globals.add(name);
+        out.bound.set(name, b);
+      } else out.top.add(name);
+    } else if (!inside2(b.scope.path)) {
+      out.globals.add(name);
+      out.bound.set(name, b);
+    }
   };
   stmt.traverse({
     ReferencedIdentifier(p) {
@@ -2806,11 +2819,26 @@ function planFromContainer(source, rootName, programPath0, body, owner, rootIdx,
   }
   const closureNames = /* @__PURE__ */ new Set();
   for (const i of closure) for (const n of declaredNames(body[i].node)) closureNames.add(n);
+  const tableParams = /* @__PURE__ */ new Map();
   for (const i of closure) {
     const r = refsAt(i);
     if (r.evalOrWith) return { ok: false, code: "eval-or-with", message: `解码函数依赖的代码里有 eval 或 with（第 ${body[i].node.loc?.start.line ?? "?"} 行），执行的代码未知` };
-    const bad = [...r.globals].filter((g2) => !SANDBOX_SAFE_GLOBALS.has(g2));
+    const bad = [...r.globals].filter((g2) => {
+      if (SANDBOX_SAFE_GLOBALS.has(g2)) return false;
+      const b = r.bound.get(g2);
+      if (!b || b.kind !== "param" || !libExports.isIdentifier(b.identifier)) return true;
+      const prev = tableParams.get(g2);
+      if (prev && prev !== b.identifier) return true;
+      tableParams.set(g2, b.identifier);
+      return false;
+    });
     if (bad.length > 0) return { ok: false, code: "unsafe-global", message: `解码函数依赖的代码引用了页面环境：${bad.slice(0, 5).join("、")}。沙箱里没有这些，算出的值不可信` };
+  }
+  let tablePrelude = "";
+  if (tableParams.size > 0) {
+    const tp = tableInputs(source, programPath0, [...closure].map((i) => ({ start: body[i].node.start, end: body[i].node.end })), tableParams);
+    if (!tp.ok) return { ok: false, code: "unsafe-global", message: `解码函数依赖的代码引用了页面环境：${tp.names.slice(0, 5).join("、")}${tp.why ? "（" + tp.why + "）" : ""}。沙箱里没有这些，算出的值不可信` };
+    tablePrelude = tp.text;
   }
   const included = new Set(closure);
   const refsQualify = (r) => {
@@ -2863,11 +2891,55 @@ function planFromContainer(source, rootName, programPath0, body, owner, rootIdx,
     ...order.map((i) => ({ start: body[i].node.start, end: body[i].node.end, kind: body[i].node.type, names: declaredNames(body[i].node) })),
     ...partial.map((x) => ({ start: x.start, end: x.end, kind: "SequenceExpressionItem", names: [] }))
   ].sort((a, b) => a.start - b.start);
-  const text = statements.map((s) => s.kind === "SequenceExpressionItem" ? "(" + source.slice(s.start, s.end) + ")" : source.slice(s.start, s.end)).join(";\n");
+  const text = tablePrelude + statements.map((s) => s.kind === "SequenceExpressionItem" ? "(" + source.slice(s.start, s.end) + ")" : source.slice(s.start, s.end)).join(";\n");
   const module = programPath0.node.sourceType === "module";
   const strict = container.strict;
   const scopeAnchors = module ? scopeAnchorsOf(programPath0.get("body"), programPath0.scope) : [];
   return { ok: true, rootName, statements, program: instrumentLoops(text), stateExpr: arrayStateExpr(body, closure), strict, module, ...scopeAnchors.length ? { scopeAnchors } : {} };
+}
+function tableInputs(source, programPath0, ranges, params) {
+  let tables;
+  let reads;
+  try {
+    tables = arrayTables(programPath0);
+    reads = arrayTableReads(programPath0);
+  } catch {
+    return { ok: false, names: [...params.keys()], why: "" };
+  }
+  const inRanges = (n) => typeof n.start === "number" && ranges.some((r) => n.start >= r.start && n.start < r.end);
+  const decls = [];
+  const missing = [];
+  let why = "";
+  for (const [name, id] of params) {
+    const tb = tables.find((x) => x.param === id);
+    if (!tb) {
+      missing.push(name);
+      continue;
+    }
+    const needed = /* @__PURE__ */ new Set();
+    let every = false;
+    for (const rp of tb.reads) {
+      if (!inRanges(rp.node)) continue;
+      const tr = reads.get(rp.node);
+      if (tr) needed.add(tr.index);
+      else every = true;
+    }
+    const items = [];
+    let ok = true;
+    for (let k = 0; k < tb.arr.elements.length && ok; k++) {
+      const text = tableElementText(tb, k, source, (g2) => SANDBOX_SAFE_GLOBALS.has(g2));
+      if (text !== null) items.push(text);
+      else if (every || needed.has(k)) {
+        ok = false;
+        const e = tb.arr.elements[k];
+        if (!why && e && e.start != null && e.end != null) why = name + "[" + k + "] 是 " + source.slice(e.start, Math.min(e.end, e.start + 40));
+      } else items.push("void 0");
+    }
+    if (ok) decls.push(name + "=[" + items.join(",") + "]");
+    else missing.push(name);
+  }
+  if (missing.length) return { ok: false, names: missing, why };
+  return { ok: true, text: "var " + decls.join(",") + ";\n" };
 }
 function isArrayFunction(n, name) {
   if (!libExports.isFunctionDeclaration(n) || n.id?.name !== name || n.params.length !== 0) return false;
@@ -3120,6 +3192,83 @@ function crossCheckSandbox(pairs) {
   }
   return { matched, mismatched, samples, trusted: matched >= MIN_CROSS_CHECK && mismatched === 0 };
 }
+const fnScope = (s) => s.getFunctionParent() ?? s.getProgramParent();
+function innermostAt$1(ast, pos2) {
+  const line = pos2.lineNumber + 1;
+  const col = pos2.columnNumber;
+  const inside2 = (n) => {
+    const l = n.loc;
+    if (!l) return false;
+    const afterStart = line > l.start.line || line === l.start.line && col >= l.start.column;
+    const beforeEnd = line < l.end.line || line === l.end.line && col < l.end.column;
+    return afterStart && beforeEnd;
+  };
+  let best = null;
+  traverse$3(ast, {
+    enter(p) {
+      if (!inside2(p.node)) {
+        p.skip();
+        return;
+      }
+      best = p;
+    }
+  });
+  return best;
+}
+function definingCall(b) {
+  if (b.kind !== "var" && b.kind !== "let" && b.kind !== "const") return null;
+  if (!b.path.isVariableDeclarator() || !libExports.isIdentifier(b.path.node.id)) return null;
+  const init2 = b.path.node.init;
+  if (init2) return b.constantViolations.length === 0 && libExports.isCallExpression(init2) ? init2 : null;
+  if (b.constantViolations.length !== 1) return null;
+  const v = b.constantViolations[0];
+  if (!v.isAssignmentExpression({ operator: "=" }) || !libExports.isIdentifier(v.node.left, { name: b.identifier.name })) return null;
+  return libExports.isCallExpression(v.node.right) ? v.node.right : null;
+}
+function captured(b) {
+  const own = b.scope.getFunctionParent();
+  return [...b.referencePaths, ...b.constantViolations].some((r) => r.scope.getFunctionParent() !== own);
+}
+const dynamicScan = /* @__PURE__ */ new WeakMap();
+function dynamicWritesPossible(block) {
+  let r = dynamicScan.get(block);
+  if (r === void 0) {
+    let found = false;
+    libExports.traverseFast(block, (n) => {
+      if (found) return;
+      if (libExports.isWithStatement(n) || libExports.isCallExpression(n) && libExports.isIdentifier(n.callee, { name: "eval" })) found = true;
+    });
+    r = found;
+    dynamicScan.set(block, r);
+  }
+  return r;
+}
+function heldDecoderResults(ast, pos2, values, calls) {
+  if (calls.size === 0 || values.length === 0) return [];
+  const at = innermostAt$1(ast, pos2);
+  if (!at) return [];
+  const here = fnScope(at.scope);
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const v of values) {
+    if (seen.has(v.name)) continue;
+    seen.add(v.name);
+    if (v.scope === "global" || v.scope === "script" || v.scope === "with") continue;
+    let value;
+    if (v.kind === "string" && !v.truncated) value = v.value;
+    else if (v.kind === "number" && Number.isFinite(Number(v.value))) value = Number(v.value);
+    else continue;
+    const b = at.scope.getBinding(v.name);
+    if (!b || typeof b.identifier.start !== "number") continue;
+    const own = fnScope(b.scope);
+    if (v.scope === "closure" ? own === here || !captured(b) : own !== here) continue;
+    const call = definingCall(b);
+    if (!call || typeof call.start !== "number" || calls.get(call.start) !== call.end) continue;
+    if (dynamicWritesPossible(b.scope.block)) continue;
+    out.push({ callStart: call.start, name: v.name, declStart: b.identifier.start, value });
+  }
+  return out;
+}
 const clip$1 = (s, n = 80) => s.length > n ? s.slice(0, n) + "…" : s;
 const range = (n) => n && n.start != null && n.end != null ? [n.start, n.end] : void 0;
 const compact$1 = (n) => generate(n, { compact: true }).code;
@@ -3269,8 +3418,8 @@ function routeReport(ast, source, pos2, conditionTexts = /* @__PURE__ */ new Map
           reasons.push(name + " 在外层函数里被重新赋值过，别的函数可能改它");
           continue;
         }
-        const captured = [...b.referencePaths, ...b.constantViolations].some((r) => r.getFunctionParent() !== fn);
-        if (captured) {
+        const captured2 = [...b.referencePaths, ...b.constantViolations].some((r) => r.getFunctionParent() !== fn);
+        if (captured2) {
           reasons.push(name + " 被嵌套函数引用，可能被改");
           continue;
         }
@@ -4971,7 +5120,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-BGIlQbbz.js",
+          "/assets/decoder-analysis.worker-DOVinetI.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -5491,8 +5640,8 @@ function initManualPanel(ctx) {
         continue;
       }
       const fl = plans[0].functionLocation;
-      const lit = (v) => v.type === "string" ? JSON.stringify(v.value) : v.type === "number" && typeof v.value === "number" && Number.isFinite(v.value) ? String(v.value) : null;
-      const runtime = Array.from(table.values()).filter((c) => c.origin === "manual" && (c.manualSource === "cache-read" || c.manualSource === void 0) && c.captureStatus === "success" && c.scriptId === script.scriptId && c.functionLocation.lineNumber === fl.lineNumber && c.functionLocation.columnNumber === fl.columnNumber).slice(0, MAX_SANDBOX_CROSS_CHECK);
+      const lit = (v) => v.type === "string" ? JSON.stringify(v.value) : v.type === "number" && typeof v.value === "number" && Number.isFinite(v.value) ? Object.is(v.value, -0) ? "-0" : String(v.value) : v.type === "undefined" ? "undefined" : v.type === "null" ? "null" : v.type === "boolean" && typeof v.value === "boolean" ? String(v.value) : null;
+      const runtime = Array.from(table.values()).filter((c) => c.origin === "manual" && (c.manualSource === "cache-read" || c.manualSource === "scope-read" || c.manualSource === void 0) && c.captureStatus === "success" && c.scriptId === script.scriptId && c.functionLocation.lineNumber === fl.lineNumber && c.functionLocation.columnNumber === fl.columnNumber).slice(0, MAX_SANDBOX_CROSS_CHECK);
       const crossExprs = [];
       const crossRuntime = [];
       for (const c of runtime) {
@@ -5537,7 +5686,6 @@ function initManualPanel(ctx) {
           }
           if (!trustBy) stateNote = pageState === null ? "；断点处读不到页面的字符串数组 " + prog.stateExpr + "（" + (ps && ps.error ? String(ps.error).slice(0, 80) : "不是全由字符串组成的数组") + "）" : "；页面的字符串数组 " + prog.stateExpr + " 与沙箱旋转后的不同（页面 " + pageState + "，沙箱 " + res.state + "）";
         } else if (prog.pageInputs) stateNote = "；用的是页面此刻的字符串数组" + (prog.pageInputs.vars.length ? "和变量 " + prog.pageInputs.vars.join("、") : "") + "，只能靠运行时值核对";
-        else if (!prog.stateExpr) stateNote = "；也找不到可与页面比对的字符串数组";
       }
       if (!trustBy && cc.mismatched === 0 && orderDep === 0) {
         const ev = await cacheEvidence(frame, script, list2[0].entry, rootName, perPause);
@@ -5592,6 +5740,43 @@ function initManualPanel(ctx) {
     }
     return { ok: total, lines };
   }
+  async function readHeldResults(frame, script, list2, perPause) {
+    const done = /* @__PURE__ */ new Set();
+    const lines = [];
+    const others = [];
+    if (!script.source || list2.length === 0) return { done, lines, others };
+    const pr = await readPauseValues(frame, script);
+    if (!pr) return { done, lines, others };
+    const byStart = /* @__PURE__ */ new Map();
+    for (const c of list2) if (!byStart.has(c.start)) byStart.set(c.start, c);
+    let held;
+    try {
+      held = heldDecoderResults(pr.ast, pr.pos, pr.values, new Map([...byStart.values()].map((c) => [c.start, c.start + c.callText.length])));
+    } catch {
+      return { done, lines, others };
+    }
+    const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    for (const h of held) {
+      const c = byStart.get(h.callStart);
+      if (!c) continue;
+      const plan = planManualCapture(vs, c.entry, c.cand.name, c.call);
+      if (!plan.ok) continue;
+      const identity = await identityOf(frame, script, plan, perPause);
+      if (typeof identity === "string") continue;
+      const pk = "probe|" + plan.bindingProbe;
+      if (!perPause.has(pk)) perPause.set(pk, await probeBinding(frame, script, plan.bindingProbe));
+      const value = typeof h.value === "number" ? { type: "number", value: h.value } : { type: "string", value: h.value };
+      const built = buildManualCapture(plan, perPause.get(pk), { success: true, result: value }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + ++seq, timestamp: Date.now() }, identity);
+      if (!built.ok) continue;
+      built.capture.manualSource = "scope-read";
+      table.set(built.capture.key, built.capture);
+      done.add(c);
+      if (c.rank === 0) lines.push("✅ " + plan.callText + " → " + fmt(built.capture.returnValue) + "（变量 " + h.name + " 里页面已经算好的值，没有执行页面代码）");
+      else others.push(h.name);
+    }
+    if (done.size > 0) ctx.log("info", "断点处从变量里读到 " + done.size + " 个解码调用的结果（页面已经算好的值）");
+    return { done, lines, others };
+  }
   async function autoAnalyze(gen) {
     if (autoRunning || busy || autoBox && !autoBox.checked) return;
     if (globalTask) {
@@ -5639,6 +5824,12 @@ function initManualPanel(ctx) {
           pvLine = null;
         }
       }
+      const held = live() ? await readHeldResults(pc.frame, pc.script, [...targets, ...deps, ...rest], perPause).catch(() => null) : null;
+      const heldDone = held ? held.done : /* @__PURE__ */ new Set();
+      ok += targets.filter((c) => heldDone.has(c)).length;
+      if (held) lines.push(...held.lines);
+      const heldOther = held ? held.others.length : 0;
+      if (held && heldOther > 0) lines.push("脚本其他位置 " + heldOther + " 个解码调用的结果存在断点处看得到的变量里（" + held.others.slice(0, 8).join("、") + (heldOther > 8 ? " …" : "") + "），直接读出，没有执行页面代码");
       const sampled = /* @__PURE__ */ new Map();
       const deferred = [];
       let blockedToSandbox = 0;
@@ -5654,6 +5845,7 @@ function initManualPanel(ctx) {
           cut = true;
           break;
         }
+        if (heldDone.has(c)) continue;
         const viaCache = await readFromCache(pc.frame, pc.script, c, perPause);
         if (viaCache && viaCache.waiting) waiting.push(c);
         if (!viaCache) {
@@ -5683,7 +5875,7 @@ function initManualPanel(ctx) {
           let tried = 0;
           for (const c of rest) {
             if (got2 >= EVAL_SAMPLE || !live() || tried >= EVAL_SAMPLE * 5) break;
-            if (c.entry.lineNumber + ":" + c.entry.columnNumber !== ek) continue;
+            if (c.entry.lineNumber + ":" + c.entry.columnNumber !== ek || heldDone.has(c)) continue;
             const key = c.callText.slice(c.callText.indexOf("("));
             if (seenExpr.has(key)) continue;
             seenExpr.add(key);
@@ -5706,6 +5898,7 @@ function initManualPanel(ctx) {
           cut = true;
           break;
         }
+        if (heldDone.has(deps[i])) continue;
         const r = await readFromCache(pc.frame, pc.script, deps[i], perPause, true);
         if (i % YIELD_EVERY === YIELD_EVERY - 1) await yieldToUi();
         if (r === null) {
@@ -5736,6 +5929,7 @@ function initManualPanel(ctx) {
           cut = true;
           break;
         }
+        if (heldDone.has(rest[i])) continue;
         const r = await readFromCache(pc.frame, pc.script, rest[i], perPause, true, true);
         if (i % YIELD_EVERY === YIELD_EVERY - 1) await yieldToUi();
         if (r === null) {
@@ -5794,7 +5988,7 @@ function initManualPanel(ctx) {
       }
       if (pvLine) evLines = [...evLines, "", pvLine];
       const tSandbox = performance.now();
-      const got = ok + depOk + restOk + sbOk;
+      const got = ok + depOk + restOk + sbOk + heldOther;
       const superseded = cut && paused;
       let applied = "";
       if (!superseded && (got > 0 || !pc.script.url)) ctx.selectPausedScript?.(pc.script.scriptId);
@@ -15213,7 +15407,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-BGIlQbbz.js",
+        "/assets/decoder-analysis.worker-DOVinetI.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -16361,7 +16555,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-BGIlQbbz.js",
+          "/assets/decoder-analysis.worker-DOVinetI.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -21941,7 +22135,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-BGIlQbbz.js",
+        "/assets/decoder-analysis.worker-DOVinetI.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {

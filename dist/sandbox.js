@@ -1,4 +1,4 @@
-import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, p as parseCode, b as generateCode, c as computeScriptHash, d as getScriptAst, f as findCallPathsAt, e as replacementParentProblem, h as literalTextOf, j as libExports$1, k as isDirectEvalCall, m as evalStringInfo, n as annotateEvalStrings, o as attachEvalAnnotations, w as writtenGlobals, q as readsFreeGlobal, s as detectInterpreters, u as applySemanticNames, v as fieldValueText, x as addLineNote, y as detectCryptoConstants, z as findingNote, A as interpreterNote, B as handlerNote, C as hashCandidates, S as STANDARD_VECTORS, D as generateCodeWithLineOrigins, E as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-BqSStcDo.js";
+import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, p as parseCode, b as generateCode, c as computeScriptHash, d as getScriptAst, f as findCallPathsAt, e as replacementParentProblem, h as literalTextOf, j as libExports$1, k as arrayTableProof, m as tableMayYield, n as isDirectEvalCall, o as evalStringInfo, q as annotateEvalStrings, s as attachEvalAnnotations, w as writtenGlobals, u as readsFreeGlobal, v as detectInterpreters, x as applySemanticNames, y as fieldValueText, z as addLineNote, A as detectCryptoConstants, B as findingNote, C as interpreterNote, D as handlerNote, E as hashCandidates, S as STANDARD_VECTORS, F as generateCodeWithLineOrigins, G as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-CtNObffW.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -2129,235 +2129,71 @@ function inlineReadOnlyObjects(ast) {
   }
   return { applied, rejected, proven };
 }
-const PURE_GLOBALS = /* @__PURE__ */ new Set([
-  "parseInt",
-  "parseFloat",
-  "String",
-  "Number",
-  "Boolean",
-  "Math",
-  "Array",
-  "RegExp",
-  "isNaN",
-  "isFinite",
-  "decodeURIComponent",
-  "encodeURIComponent",
-  "decodeURI",
-  "encodeURI",
-  "escape",
-  "unescape",
-  "atob",
-  "btoa",
-  "undefined",
-  "NaN",
-  "Infinity",
-  "arguments"
-]);
-const within = (n, outer) => !!n && typeof n.start === "number" && typeof n.end === "number" && typeof outer.start === "number" && typeof outer.end === "number" && n.start >= outer.start && n.end <= outer.end;
-const insideAny = (n, outers) => outers.some((o) => within(n, o));
-const stringArray = (n) => libExports.isArrayExpression(n) && n.elements.length >= 2 && n.elements.every((e) => libExports.isStringLiteral(e));
-function functionNode(b) {
-  if (b.path.isFunctionDeclaration()) return b.path.node;
-  if (b.kind === "var" && b.path.isVariableDeclarator() && (libExports.isFunctionExpression(b.path.node.init) || libExports.isArrowFunctionExpression(b.path.node.init))) return b.path.node.init;
-  return null;
+function attached$2(p) {
+  const c = p.container;
+  return !!c && (Array.isArray(c) ? c[p.key] === p.node : c[p.key] === p.node);
 }
-function arrayHolder(b) {
-  if (b.path.isFunctionDeclaration()) {
-    let found = false;
-    libExports.traverseFast(b.path.node.body, (x) => {
-      if (!found && stringArray(x)) found = true;
-    });
-    return found ? b.path.node : null;
+function valueNode(v, scope) {
+  if (typeof v === "string") return libExports.stringLiteral(v);
+  if (typeof v === "boolean") return libExports.booleanLiteral(v);
+  if (v === null) return libExports.nullLiteral();
+  if (v === void 0) return scope.getBinding("undefined") ? libExports.unaryExpression("void", libExports.numericLiteral(0)) : libExports.identifier("undefined");
+  if (Number.isNaN(v) || !Number.isFinite(v)) {
+    const name = Number.isNaN(v) ? "NaN" : "Infinity";
+    if (scope.getBinding(name)) return null;
+    const id = libExports.identifier(name);
+    return v === -Infinity ? libExports.unaryExpression("-", id) : id;
   }
-  if (b.kind === "var" && b.path.isVariableDeclarator() && stringArray(b.path.node.init)) return b.path.node;
-  return null;
+  if (v < 0 || Object.is(v, -0)) return libExports.unaryExpression("-", libExports.numericLiteral(-v));
+  return libExports.numericLiteral(v);
 }
-function rotationCallOf(call, aName) {
-  const callee = call.node.callee;
-  if (!libExports.isFunctionExpression(callee)) return false;
-  const args = call.node.arguments;
-  if (args.length < 1 || !libExports.isIdentifier(args[0], { name: aName })) return false;
-  if (!args.slice(1).every((a) => libExports.isNumericLiteral(a) || libExports.isStringLiteral(a) || libExports.isUnaryExpression(a, { operator: "-" }) && libExports.isNumericLiteral(a.argument))) return false;
-  let push = false, shift = false;
-  libExports.traverseFast(callee.body, (x) => {
-    if (!libExports.isCallExpression(x) || !libExports.isMemberExpression(x.callee)) return;
-    const p = x.callee.property;
-    const name = libExports.isIdentifier(p) && !x.callee.computed ? p.name : libExports.isStringLiteral(p) ? p.value : "";
-    if (name === "push") push = true;
-    if (name === "shift") shift = true;
+const exhausted = /* @__PURE__ */ new WeakSet();
+function hasCandidate(ast) {
+  let found = false;
+  libExports.traverseFast(ast.program, (n) => {
+    if (!found && libExports.isCallExpression(n) && (libExports.isFunctionExpression(n.callee) || libExports.isArrowFunctionExpression(n.callee)) && n.arguments.some((a) => libExports.isArrayExpression(a))) found = true;
   });
-  return push && shift;
+  return found;
 }
-function selfContained(root, allowed) {
-  const node = root.node;
-  let ok = true;
-  const own = (b) => !!b && within(b.path.node, node);
-  const rootOf2 = (n) => {
-    let cur = n;
-    while (libExports.isMemberExpression(cur) || libExports.isOptionalMemberExpression(cur)) cur = cur.object;
-    return libExports.isIdentifier(cur) ? cur : null;
-  };
-  const writableOk = (p, target) => {
-    const id = rootOf2(target);
-    if (!id) return false;
-    const b = p.scope.getBinding(id.name);
-    return own(b) || !!b && allowed.has(b);
-  };
-  root.traverse({
-    ThisExpression(p) {
-      ok = false;
-      p.stop();
-    },
-    Identifier(p) {
-      if (!p.isReferencedIdentifier()) return;
-      const b = p.scope.getBinding(p.node.name);
-      if (b ? own(b) || allowed.has(b) : PURE_GLOBALS.has(p.node.name)) return;
-      ok = false;
-      p.stop();
-    },
-    AssignmentExpression(p) {
-      if (!writableOk(p, p.node.left)) {
-        ok = false;
-        p.stop();
-      }
-    },
-    UpdateExpression(p) {
-      if (!writableOk(p, p.node.argument)) {
-        ok = false;
-        p.stop();
-      }
-    },
-    UnaryExpression(p) {
-      if (p.node.operator === "delete" && !writableOk(p, p.node.argument)) {
-        ok = false;
-        p.stop();
-      }
-    }
-  });
-  return ok;
-}
-function dynamicCodeOutside(ast, skip) {
-  let risk = false;
-  traverse$3(ast, {
-    "Identifier|MemberExpression"(p) {
-      if (risk || insideAny(p.node, skip)) return;
-      let name = "";
-      if (p.isIdentifier()) {
-        if (!p.isReferencedIdentifier() || p.scope.getBinding(p.node.name)) return;
-        name = p.node.name;
-      } else if (p.isMemberExpression()) {
-        const pr = p.node.property;
-        name = libExports.isIdentifier(pr) && !p.node.computed ? pr.name : libExports.isStringLiteral(pr) ? pr.value : "";
-      }
-      if (name !== "eval" && name !== "Function") return;
-      let callee = p;
-      if (p.parentPath?.isSequenceExpression() && p.parentPath.node.expressions[p.parentPath.node.expressions.length - 1] === p.node) callee = p.parentPath;
-      const call = callee.parentPath;
-      if (call && (call.isCallExpression() || call.isNewExpression()) && call.node.callee === callee.node) {
-        if (call.node.arguments.every((a) => libExports.isStringLiteral(a))) return;
-      }
-      risk = true;
-    }
-  });
-  return risk;
-}
-function namedInStrings(ast, names, skip) {
-  let hit = false;
-  libExports.traverseFast(ast, (x) => {
-    if (hit || insideAny(x, skip)) return;
-    const s = libExports.isStringLiteral(x) ? x.value : libExports.isTemplateElement(x) ? x.value.cooked ?? x.value.raw : null;
-    if (s && names.some((n) => s.includes(n))) hit = true;
-  });
-  return hit;
-}
-function removeDeadDecoders(ast) {
+function inlineArrayConstants(ast) {
+  if (exhausted.has(ast)) return [];
+  if (!hasCandidate(ast)) {
+    exhausted.add(ast);
+    return [];
+  }
   traverse$3.cache?.clear?.();
-  const out = [];
-  const arrays = [];
-  traverse$3(ast, {
-    Scope(p) {
-      for (const b of Object.values(p.scope.bindings)) {
-        if (b.scope === p.scope && arrayHolder(b) && !arrays.includes(b)) arrays.push(b);
-      }
-    }
-  });
-  for (const A of arrays) {
-    const holder = arrayHolder(A);
-    if (!holder || !A.path.node) continue;
-    const rotations = [];
-    for (const r of A.referencePaths) {
-      const call = r.parentPath;
-      if (call?.isCallExpression() && call.node.arguments[0] === r.node && rotationCallOf(call, A.identifier.name)) {
-        const host = call.parentPath;
-        const stmt = host?.isExpressionStatement() ? host : host?.isSequenceExpression() && host.parentPath?.isExpressionStatement() ? host.parentPath : null;
-        if (stmt) rotations.push(call);
-      }
-    }
-    const Ds = [];
-    const nodes = () => [holder, ...rotations.map((r) => r.node), ...Ds.map((d) => functionNode(d)).filter(Boolean), ...Ds.map((d) => d.path.node)];
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const X of Object.values(A.scope.bindings)) {
-        if (X === A || Ds.includes(X)) continue;
-        const fn = functionNode(X);
-        if (!fn) continue;
-        const declNode = X.path.node;
-        const usesMachinery = [A, ...Ds].some((m) => m.referencePaths.some((r) => within(r.node, declNode)));
-        if (!usesMachinery) continue;
-        const inside2 = [...nodes(), declNode];
-        if (!X.referencePaths.every((r) => insideAny(r.node, inside2))) continue;
-        if (!X.constantViolations.every((v) => insideAny(v.node, inside2))) continue;
-        Ds.push(X);
-        grew = true;
-      }
-    }
-    if (Ds.length === 0) continue;
-    const all = nodes();
-    if (!A.referencePaths.every((r) => insideAny(r.node, all)) || !A.constantViolations.every((v) => insideAny(v.node, all))) continue;
-    const allowed = /* @__PURE__ */ new Set([A, ...Ds]);
-    const holderPath = A.path;
-    if (!selfContained(holderPath, allowed)) continue;
-    if (!Ds.every((d) => selfContained(d.path, allowed))) continue;
-    if (!rotations.every((r) => selfContained(r, allowed))) continue;
-    const names = [A.identifier.name, ...Ds.map((d) => d.identifier.name)];
-    if (namedInStrings(ast, names, all)) continue;
-    if (dynamicCodeOutside(ast, all)) continue;
-    const global = A.scope.path.isProgram();
-    const rec2 = { removed: [], names, global };
-    const note = (n, what) => {
-      rec2.removed.push({ start: n.start ?? null, end: n.end ?? null, text: what, what });
-    };
-    for (const r of rotations) {
-      note(r.node, "（删除：旋转字符串数组 " + A.identifier.name + " 的代码，只改动这个数组）");
-      const host = r.parentPath;
-      if (host.isSequenceExpression() && host.node.expressions.length > 1) r.remove();
-      else (host.isExpressionStatement() ? host : r).remove();
-    }
-    for (const d of Ds) {
-      note(d.path.node, "（删除：解码函数 " + d.identifier.name + "，解码调用都已换成值，别处没有引用）");
-      d.path.remove();
-    }
-    note(holder, "（删除：字符串数组 " + A.identifier.name + "，只有解码函数和旋转代码用它）");
-    holderPath.remove();
-    out.push(rec2);
+  let program = null;
+  traverse$3(ast, { Program(p) {
+    program = p;
+    p.stop();
+  } });
+  if (!program) return [];
+  const proof = arrayTableProof(program, true);
+  if (!proof.tables.some(tableMayYield)) {
+    exhausted.add(ast);
+    return [];
   }
-  return out;
-}
-const WINDOW_PROPS = /* @__PURE__ */ new Set(["location", "name", "status", "defaultStatus", "opener", "length", "origin", "closed", "top", "parent", "self", "frames", "document", "history", "navigator"]);
-function implicitGlobalAssignments(ast) {
-  const seen = /* @__PURE__ */ new Set();
+  const reads = proof.reads;
+  if (reads.size === 0) return [];
   const out = [];
-  traverse$3(ast, {
-    AssignmentExpression(p) {
-      const left = p.node.left;
-      if (p.node.operator !== "=" || !libExports.isIdentifier(left)) return;
-      const name = left.name;
-      if (seen.has(name) || /^on[a-z]+$/.test(name) || WINDOW_PROPS.has(name) || p.scope.getBinding(name)) return;
-      seen.add(name);
-      out.push({ name, id: left });
+  for (const r of reads.values()) {
+    const m = r.path;
+    if (!m.node || !attached$2(m)) continue;
+    const parent = m.parentPath;
+    const called = !!parent && ((parent.isCallExpression() || parent.isOptionalCallExpression() || parent.isNewExpression()) && parent.node.callee === m.node || parent.isTaggedTemplateExpression() && parent.node.tag === m.node);
+    let next;
+    if (r.element.kind === "literal") {
+      if (called) continue;
+      next = valueNode(r.element.value, m.scope);
+    } else {
+      next = m.scope.getBinding(r.element.name) ? null : libExports.identifier(r.element.name);
     }
-  });
+    if (!next) continue;
+    const range2 = { start: typeof m.node.start === "number" ? m.node.start : null, end: typeof m.node.end === "number" ? m.node.end : null };
+    const original = generate(m.node, { compact: true }).code;
+    m.replaceWith(next);
+    out.push({ table: r.table, index: r.index, range: range2, original, replaced: generate(next, { compact: true }).code, arrayStart: r.arrayStart });
+  }
   return out;
 }
 const CIPHERS = /* @__PURE__ */ new Set(["AES", "DES", "TripleDES", "RC4", "Rabbit", "RabbitLegacy", "SM4"]);
@@ -2617,6 +2453,300 @@ function apiRoleNames(ast, toOriginal) {
     out.push({ declStart: o.offset, original: b.identifier.name, name: [...e.names][0], facts: e.facts.slice(0, 3), constant: isFixedBinding(b) });
   }
   return out.sort((a, b) => a.declStart - b.declStart);
+}
+function readsAfterDeclaration(b) {
+  const declFn = b.scope.getFunctionParent();
+  const declEnd = b.path.parentPath?.node?.end ?? b.path.node.end;
+  const declStmt = b.path.parentPath?.isVariableDeclaration() ? b.path.parentPath : null;
+  const afterDecl = (p) => {
+    if (!declStmt || typeof declStmt.listKey !== "string") return false;
+    const later = p.findParent((x) => x.parentPath === declStmt && x.listKey === "declarations");
+    if (later && typeof later.key === "number" && later.key > b.path.key) return true;
+    const holder = p.findParent((x) => x.parentPath === declStmt.parentPath && x.listKey === declStmt.listKey);
+    return !!holder && typeof holder.key === "number" && holder.key > declStmt.key;
+  };
+  const out = [];
+  for (const r of b.referencePaths) {
+    const rn = r.node;
+    if (r.parentPath?.isUnaryExpression({ operator: "typeof" }) || typeof rn.start !== "number") continue;
+    const fn = r.getFunctionParent();
+    let safe = false;
+    if (fn && fn.scope !== declFn) {
+      let top = fn;
+      while (top.getFunctionParent() && top.getFunctionParent().scope !== declFn) top = top.getFunctionParent();
+      safe = !top.isFunctionDeclaration() && afterDecl(top);
+    } else safe = afterDecl(r) && !r.findParent((x) => x.isLoop() && x.node.start < declEnd);
+    if (safe) out.push(r);
+  }
+  return out;
+}
+function attached$1(p) {
+  const c = p.container;
+  return !!c && (Array.isArray(c) ? c[p.key] === p.node : c[p.key] === p.node);
+}
+const isValueLiteral = (n) => libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n);
+function inlineDecodedLocals(ast, isDecoded) {
+  traverse$3.cache?.clear?.();
+  const out = [];
+  const decls = [];
+  traverse$3(ast, {
+    VariableDeclarator(p) {
+      if (libExports.isIdentifier(p.node.id) && isValueLiteral(p.node.init) && isDecoded(p.node.init)) decls.push(p);
+    }
+  });
+  for (const p of decls) {
+    const id = p.node.id;
+    const init = p.node.init;
+    const b = p.scope.getBinding(id.name);
+    if (!b || b.path !== p || !b.constant || !["var", "let", "const"].includes(b.kind) || b.scope.path.isProgram()) continue;
+    if (evalMayWrite(b.scope.block, id.name)) continue;
+    for (const r of readsAfterDeclaration(b)) {
+      if (!libExports.isIdentifier(r.node, { name: id.name }) || !attached$1(r)) continue;
+      const parent = r.parentPath;
+      if (parent?.isUnaryExpression({ operator: "delete" })) continue;
+      if (parent?.isExportSpecifier()) continue;
+      const range2 = { start: typeof r.node.start === "number" ? r.node.start : null, end: typeof r.node.end === "number" ? r.node.end : null };
+      if (parent?.isObjectProperty() && parent.node.shorthand && parent.node.value === r.node) parent.node.shorthand = false;
+      const lit = libExports.cloneNode(init, false, true);
+      lit.start = null;
+      lit.end = null;
+      lit.loc = null;
+      r.replaceWith(lit);
+      out.push({ name: id.name, range: range2, declStart: typeof id.start === "number" ? id.start : null, replaced: generate(lit, { compact: true }).code });
+    }
+  }
+  return out;
+}
+const PURE_GLOBALS = /* @__PURE__ */ new Set([
+  "parseInt",
+  "parseFloat",
+  "String",
+  "Number",
+  "Boolean",
+  "Math",
+  "Array",
+  "RegExp",
+  "isNaN",
+  "isFinite",
+  "decodeURIComponent",
+  "encodeURIComponent",
+  "decodeURI",
+  "encodeURI",
+  "escape",
+  "unescape",
+  "atob",
+  "btoa",
+  "undefined",
+  "NaN",
+  "Infinity",
+  "arguments"
+]);
+const within = (n, outer) => !!n && typeof n.start === "number" && typeof n.end === "number" && typeof outer.start === "number" && typeof outer.end === "number" && n.start >= outer.start && n.end <= outer.end;
+const insideAny = (n, outers) => outers.some((o) => within(n, o));
+const stringArray = (n) => libExports.isArrayExpression(n) && n.elements.length >= 2 && n.elements.every((e) => libExports.isStringLiteral(e));
+function functionNode(b) {
+  if (b.path.isFunctionDeclaration()) return b.path.node;
+  if (b.kind === "var" && b.path.isVariableDeclarator() && (libExports.isFunctionExpression(b.path.node.init) || libExports.isArrowFunctionExpression(b.path.node.init))) return b.path.node.init;
+  return null;
+}
+function arrayHolder(b) {
+  if (b.path.isFunctionDeclaration()) {
+    let found = false;
+    libExports.traverseFast(b.path.node.body, (x) => {
+      if (!found && stringArray(x)) found = true;
+    });
+    return found ? b.path.node : null;
+  }
+  if (b.kind === "var" && b.path.isVariableDeclarator() && stringArray(b.path.node.init)) return b.path.node;
+  return null;
+}
+function rotationCallOf(call, aName) {
+  const callee = call.node.callee;
+  if (!libExports.isFunctionExpression(callee)) return false;
+  const args = call.node.arguments;
+  if (args.length < 1 || !libExports.isIdentifier(args[0], { name: aName })) return false;
+  if (!args.slice(1).every((a) => libExports.isNumericLiteral(a) || libExports.isStringLiteral(a) || libExports.isUnaryExpression(a, { operator: "-" }) && libExports.isNumericLiteral(a.argument))) return false;
+  let push = false, shift = false;
+  libExports.traverseFast(callee.body, (x) => {
+    if (!libExports.isCallExpression(x) || !libExports.isMemberExpression(x.callee)) return;
+    const p = x.callee.property;
+    const name = libExports.isIdentifier(p) && !x.callee.computed ? p.name : libExports.isStringLiteral(p) ? p.value : "";
+    if (name === "push") push = true;
+    if (name === "shift") shift = true;
+  });
+  return push && shift;
+}
+function selfContained(root, allowed) {
+  const node = root.node;
+  let ok = true;
+  const own = (b) => !!b && within(b.path.node, node);
+  const rootOf2 = (n) => {
+    let cur = n;
+    while (libExports.isMemberExpression(cur) || libExports.isOptionalMemberExpression(cur)) cur = cur.object;
+    return libExports.isIdentifier(cur) ? cur : null;
+  };
+  const writableOk = (p, target) => {
+    const id = rootOf2(target);
+    if (!id) return false;
+    const b = p.scope.getBinding(id.name);
+    return own(b) || !!b && allowed.has(b);
+  };
+  root.traverse({
+    ThisExpression(p) {
+      ok = false;
+      p.stop();
+    },
+    Identifier(p) {
+      if (!p.isReferencedIdentifier()) return;
+      const b = p.scope.getBinding(p.node.name);
+      if (b ? own(b) || allowed.has(b) : PURE_GLOBALS.has(p.node.name)) return;
+      ok = false;
+      p.stop();
+    },
+    AssignmentExpression(p) {
+      if (!writableOk(p, p.node.left)) {
+        ok = false;
+        p.stop();
+      }
+    },
+    UpdateExpression(p) {
+      if (!writableOk(p, p.node.argument)) {
+        ok = false;
+        p.stop();
+      }
+    },
+    UnaryExpression(p) {
+      if (p.node.operator === "delete" && !writableOk(p, p.node.argument)) {
+        ok = false;
+        p.stop();
+      }
+    }
+  });
+  return ok;
+}
+function dynamicCodeOutside(ast, skip) {
+  let risk = false;
+  traverse$3(ast, {
+    "Identifier|MemberExpression"(p) {
+      if (risk || insideAny(p.node, skip)) return;
+      let name = "";
+      if (p.isIdentifier()) {
+        if (!p.isReferencedIdentifier() || p.scope.getBinding(p.node.name)) return;
+        name = p.node.name;
+      } else if (p.isMemberExpression()) {
+        const pr = p.node.property;
+        name = libExports.isIdentifier(pr) && !p.node.computed ? pr.name : libExports.isStringLiteral(pr) ? pr.value : "";
+      }
+      if (name !== "eval" && name !== "Function") return;
+      let callee = p;
+      if (p.parentPath?.isSequenceExpression() && p.parentPath.node.expressions[p.parentPath.node.expressions.length - 1] === p.node) callee = p.parentPath;
+      const call = callee.parentPath;
+      if (call && (call.isCallExpression() || call.isNewExpression()) && call.node.callee === callee.node) {
+        if (call.node.arguments.every((a) => libExports.isStringLiteral(a))) return;
+      }
+      risk = true;
+    }
+  });
+  return risk;
+}
+function namedInStrings(ast, names, skip) {
+  let hit = false;
+  libExports.traverseFast(ast, (x) => {
+    if (hit || insideAny(x, skip)) return;
+    const s = libExports.isStringLiteral(x) ? x.value : libExports.isTemplateElement(x) ? x.value.cooked ?? x.value.raw : null;
+    if (s && names.some((n) => s.includes(n))) hit = true;
+  });
+  return hit;
+}
+function removeDeadDecoders(ast) {
+  traverse$3.cache?.clear?.();
+  const out = [];
+  const arrays = [];
+  traverse$3(ast, {
+    Scope(p) {
+      for (const b of Object.values(p.scope.bindings)) {
+        if (b.scope === p.scope && arrayHolder(b) && !arrays.includes(b)) arrays.push(b);
+      }
+    }
+  });
+  for (const A of arrays) {
+    const holder = arrayHolder(A);
+    if (!holder || !A.path.node) continue;
+    const rotations = [];
+    for (const r of A.referencePaths) {
+      const call = r.parentPath;
+      if (call?.isCallExpression() && call.node.arguments[0] === r.node && rotationCallOf(call, A.identifier.name)) {
+        const host = call.parentPath;
+        const stmt = host?.isExpressionStatement() ? host : host?.isSequenceExpression() && host.parentPath?.isExpressionStatement() ? host.parentPath : null;
+        if (stmt) rotations.push(call);
+      }
+    }
+    const Ds = [];
+    const nodes = () => [holder, ...rotations.map((r) => r.node), ...Ds.map((d) => functionNode(d)).filter(Boolean), ...Ds.map((d) => d.path.node)];
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const X of Object.values(A.scope.bindings)) {
+        if (X === A || Ds.includes(X)) continue;
+        const fn = functionNode(X);
+        if (!fn) continue;
+        const declNode = X.path.node;
+        const usesMachinery = [A, ...Ds].some((m) => m.referencePaths.some((r) => within(r.node, declNode)));
+        if (!usesMachinery) continue;
+        const inside2 = [...nodes(), declNode];
+        if (!X.referencePaths.every((r) => insideAny(r.node, inside2))) continue;
+        if (!X.constantViolations.every((v) => insideAny(v.node, inside2))) continue;
+        Ds.push(X);
+        grew = true;
+      }
+    }
+    if (Ds.length === 0) continue;
+    const all = nodes();
+    if (!A.referencePaths.every((r) => insideAny(r.node, all)) || !A.constantViolations.every((v) => insideAny(v.node, all))) continue;
+    const allowed = /* @__PURE__ */ new Set([A, ...Ds]);
+    const holderPath = A.path;
+    if (!selfContained(holderPath, allowed)) continue;
+    if (!Ds.every((d) => selfContained(d.path, allowed))) continue;
+    if (!rotations.every((r) => selfContained(r, allowed))) continue;
+    const names = [A.identifier.name, ...Ds.map((d) => d.identifier.name)];
+    if (namedInStrings(ast, names, all)) continue;
+    if (dynamicCodeOutside(ast, all)) continue;
+    const global = A.scope.path.isProgram();
+    const rec2 = { removed: [], names, global };
+    const note = (n, what) => {
+      rec2.removed.push({ start: n.start ?? null, end: n.end ?? null, text: what, what });
+    };
+    for (const r of rotations) {
+      note(r.node, "（删除：旋转字符串数组 " + A.identifier.name + " 的代码，只改动这个数组）");
+      const host = r.parentPath;
+      if (host.isSequenceExpression() && host.node.expressions.length > 1) r.remove();
+      else (host.isExpressionStatement() ? host : r).remove();
+    }
+    for (const d of Ds) {
+      note(d.path.node, "（删除：解码函数 " + d.identifier.name + "，解码调用都已换成值，别处没有引用）");
+      d.path.remove();
+    }
+    note(holder, "（删除：字符串数组 " + A.identifier.name + "，只有解码函数和旋转代码用它）");
+    holderPath.remove();
+    out.push(rec2);
+  }
+  return out;
+}
+const WINDOW_PROPS = /* @__PURE__ */ new Set(["location", "name", "status", "defaultStatus", "opener", "length", "origin", "closed", "top", "parent", "self", "frames", "document", "history", "navigator"]);
+function implicitGlobalAssignments(ast) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  traverse$3(ast, {
+    AssignmentExpression(p) {
+      const left = p.node.left;
+      if (p.node.operator !== "=" || !libExports.isIdentifier(left)) return;
+      const name = left.name;
+      if (seen.has(name) || /^on[a-z]+$/.test(name) || WINDOW_PROPS.has(name) || p.scope.getBinding(name)) return;
+      seen.add(name);
+      out.push({ name, id: left });
+    }
+  });
+  return out;
 }
 const OBF = /^(?:[A-Za-z]\d*_)?_0x[0-9a-fA-F]{2,}$/;
 const RESERVED$1 = new Set("break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return super switch this throw true try typeof var void while with yield let static implements interface package private protected public await arguments eval undefined NaN Infinity".split(" "));
@@ -3421,6 +3551,9 @@ async function buildRestoredView(script, dry, opts = {}) {
     return { loop, ...pos };
   };
   const ast = parseCode(derived);
+  const verifiedSpans = /* @__PURE__ */ new Set();
+  splices.forEach((a, i) => verifiedSpans.add(dStarts[i] + ":" + (dStarts[i] + a.replaced.length)));
+  const isVerifiedLiteral = (n) => typeof n.start === "number" && typeof n.end === "number" && verifiedSpans.has(n.start + ":" + n.end);
   const raws = [];
   let dispatchRejections = [];
   let objectRejections = [];
@@ -3428,6 +3561,14 @@ async function buildRestoredView(script, dry, opts = {}) {
   let passes = 0;
   for (let i = 0; i < MAX_PASSES; i++) {
     const before = raws.length;
+    for (const a of inlineArrayConstants(ast)) {
+      raws.push({ rule: "array-constant", start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced });
+    }
+    if (verifiedSpans.size) {
+      for (const a of inlineDecodedLocals(ast, isVerifiedLiteral)) {
+        raws.push({ rule: "decoded-local", start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.name, replaced: a.replaced });
+      }
+    }
     foldLiterals(ast, raws);
     staticMembers(ast, raws);
     const objects = inlineReadOnlyObjects(ast);
@@ -3567,29 +3708,10 @@ async function buildRestoredView(script, dry, opts = {}) {
             if (src.kind === "page" && f.loads !== "stable" && b.path.isVariableDeclarator()) {
               libExports.addComment(b.path.node, "trailing", " 来自页面提供的 " + src.input + "：按断点读到的值直接替换（重新加载页面读到不同的值会撤回）", true);
             }
-            const declFn = b.scope.getFunctionParent();
-            const declEnd = b.path.parentPath?.node?.end ?? b.path.node.end;
-            const declStmt = b.path.parentPath?.isVariableDeclaration() ? b.path.parentPath : null;
-            const afterDecl = (p) => {
-              if (!declStmt || typeof declStmt.listKey !== "string") return false;
-              const later = p.findParent((x) => x.parentPath === declStmt && x.listKey === "declarations");
-              if (later && typeof later.key === "number" && later.key > b.path.key) return true;
-              const holder = p.findParent((x) => x.parentPath === declStmt.parentPath && x.listKey === declStmt.listKey);
-              return !!holder && typeof holder.key === "number" && holder.key > declStmt.key;
-            };
             let count = 0;
             const literal = () => f.kind === "number" ? libExports.valueToNode(Number(f.value)) : f.kind === "boolean" ? libExports.booleanLiteral(f.value === "true") : libExports.stringLiteral(f.value);
-            for (const r of b.referencePaths) {
+            for (const r of readsAfterDeclaration(b)) {
               const rn = r.node;
-              if (r.parentPath?.isUnaryExpression({ operator: "typeof" }) || typeof rn.start !== "number") continue;
-              const fn = r.getFunctionParent();
-              let safe = false;
-              if (fn && fn.scope !== declFn) {
-                let top = fn;
-                while (top.getFunctionParent() && top.getFunctionParent().scope !== declFn) top = top.getFunctionParent();
-                safe = !top.isFunctionDeclaration() && afterDecl(top);
-              } else safe = afterDecl(r) && !r.findParent((x) => x.isLoop() && x.node.start < declEnd);
-              if (!safe) continue;
               const lit = literal();
               keepLoc(lit, rn);
               const [np] = r.replaceWith(lit);
@@ -3673,6 +3795,7 @@ async function buildRestoredView(script, dry, opts = {}) {
     }
     for (const h of heldG) changes.push({ kind: "runtime", rule: "fixed-value", line: 0, column: -1, exact: false, original: h.name, replaced: "页面全局变量没有换成值：" + h.why });
   }
+  if (locSpans.length) staticMembers(ast, raws);
   const fixedBindings = [];
   traverse$3(ast, {
     Scope(q) {
