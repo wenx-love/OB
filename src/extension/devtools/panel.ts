@@ -1246,6 +1246,7 @@ const VIEW_GAIN_TEXT: Record<Exclude<ViewGain, null>, string> = {
   'wrapper-arg': '字段名经包装函数传进去，要先内联',
   many: '在原文上看不出来，要先化简',
   deep: '在原文上看不出来，要先化简',
+  strings: '字符串表里的名字要先解码',
 };
 /** 在原文上看过的结果（脚本 + 字段）：还原视图对找这个字段有没有帮助。原文里的写入位置记在 writersBy 里 */
 const viewGainBy = new Map<string, ViewGain>();
@@ -6660,7 +6661,7 @@ formatRespBox?.addEventListener('change', () => respDone.clear());
 const candsBy = new Map<string, DecryptCandidate[]>();
 const refsBy = new Map<string, OutsideRef>();
 /** 解密函数的一个候选：在哪个脚本、原文里的范围（rStart：还原后代码里的起点） */
-interface CandAt { sc: Script; c: DecryptCandidate; o: { start: number; end: number }; rStart?: number }
+interface CandAt { sc: Script; c: DecryptCandidate; o: { start: number; end: number }; rStart?: number; near?: boolean }
 /** 页面里的函数解出了明文。out：结果的 JSON 文本；args：传给它的那组输入（JSON 文本，导出时核对用） */
 interface CandHit extends CandAt { out: string; plain: string; json?: unknown; where: string; ref: string; source: 'page' | 'sandbox'; args: string }
 /** 解出的明文：是 JSON 时交给 bodyBlock 按设置排版（解密函数直接返回对象时没有原文，按 JSON 写出来；返回的是 JSON 文本时用它的原文） */
@@ -6684,11 +6685,41 @@ function candHitHint(h: CandHit, path: string): string {
  */
 async function decryptCandsIn(near: Script[], others: Script[], owner: LocalOwner, alive: () => boolean, progress: (text: string) => void): Promise<CandAt[] | null> {
   const cands: (CandAt & { order: number })[] = [];
-  const list = [...near.slice(0, 6), ...others];
-  ensureRestoredViews(near.slice(0, 6));
+  const nearN = Math.min(near.length, 6);
+  const list = [...near.slice(0, nearN), ...others];
+  // 2026-12-06 nhsa（返回内容加密，记录之前）：原来调用栈上的脚本一律先等还原视图，一个等完再开始下一个（app.js 32 秒，再等另一个 17 秒）；
+  // 普通的打包文件（chng 的 2.4 MB chunk-vendors）也等，而名字在原文里本来就看得到。与点字段时一样：有运行时证据（解码值、断点读到的值）的等；
+  // 没有的在原文上看一遍（Worker 里，core/view-gain.ts）：还原视图能让 decrypt、decode 这类名字多出来（字符串表里的名字、拼出来的键、
+  // 控制流平坦化……）才等。要等的先一起开始生成（大的先开始），再按顺序等
+  const evidence = viewEvidenceCheck();
+  const needView = new Map<Script, string>();
+  for (const sc of near.slice(0, nearN)) {
+    if (typeof sc.recovered === 'string') continue;
+    let why = evidence(sc);
+    if (!why) {
+      const gk = codeKey(sc, false, sc.source) + ':decrypt-names';
+      let gain = viewGainBy.get(gk);
+      if (gain === undefined) {
+        progress('正在看 ' + scriptLabel(sc) + ' 要不要先生成还原视图…');
+        // 在原文上没看成（解析不了、超时）：照旧等还原视图
+        try { gain = await localJob<ViewGain>({ job: 'view-gain', code: sc.source, names: ['decrypt', 'decipher', 'decode'] }, owner); } catch (err: any) {
+          if (String(err?.message ?? err) === LOCAL_CANCELLED) return null;
+          rtLog('warn', '找解密函数：分析 ' + scriptLabel(sc) + ' 出错：' + String(err?.message ?? err));
+          gain = 'many';
+        }
+        if (!alive()) return null;
+        if (viewGainBy.size >= 256) viewGainBy.delete(viewGainBy.keys().next().value as string);
+        viewGainBy.set(gk, gain);
+      }
+      why = gain ? VIEW_GAIN_TEXT[gain] : '';
+    }
+    if (why) { needView.set(sc, why); ensureRestoredViews([sc]); }
+  }
   for (let i = 0; i < list.length && cands.length < 48; i++) {
     const sc = list[i];
-    if (i < Math.min(near.length, 6) && typeof sc.recovered !== 'string') {
+    const why = needView.get(sc);
+    if (why && typeof sc.recovered !== 'string') {
+      progress('正在生成 ' + scriptLabel(sc) + ' 的还原视图（' + why + '）…');
       try { await ensureRestoredView(sc); } catch (err: any) { rtLog('warn', '找解密函数：生成还原视图失败：' + String(err?.message ?? err)); }
       if (!alive()) return null;
     }
@@ -6700,8 +6731,8 @@ async function decryptCandsIn(near: Script[], others: Script[], owner: LocalOwne
     const ck = codeKey(sc, restored, code);
     let found = candsBy.get(ck) ?? null;
     if (!found) {
-      progress('正在 ' + shortUrl(sc.url) + ' 里找解密函数…');
-      found = await localTry<DecryptCandidate[]>({ job: 'decrypt-cands', code }, owner, '找解密函数：分析 ' + shortUrl(sc.url) + ' 出错');
+      progress('正在 ' + scriptLabel(sc) + ' 里找解密函数…');
+      found = await localTry<DecryptCandidate[]>({ job: 'decrypt-cands', code }, owner, '找解密函数：分析 ' + scriptLabel(sc) + ' 出错');
       if (!alive()) return null;
       if (!found) continue;
       if (candsBy.size >= 48) candsBy.delete(candsBy.keys().next().value as string);
@@ -6709,19 +6740,23 @@ async function decryptCandsIn(near: Script[], others: Script[], owner: LocalOwne
     }
     for (const c of found) {
       const o = restored ? mapRange(pm!, 'gen-to-input', c.start, c.end, sc.source) : { start: c.start, end: c.end };
-      if (o) cands.push({ sc, c, o, ...(restored ? { rStart: c.start } : {}), order: i });
+      if (o) cands.push({ sc, c, o, ...(restored ? { rStart: c.start } : {}), near: i < nearN, order: i });
     }
   }
-  cands.sort((a, b) => a.c.rank - b.c.rank || Number(a.c.params !== 1) - Number(b.c.params !== 1) || a.order - b.order || a.c.start - b.c.start);
+  // 调用栈上的脚本里的在前（nhsa：不在调用栈上的地图 SDK 里名字像 decode 的函数排在前面，试它们花了 20 秒）；同一组里名字像解密的、只收一个参数的在前
+  cands.sort((a, b) => Number(a.order >= nearN) - Number(b.order >= nearN) || a.c.rank - b.c.rank || Number(a.c.params !== 1) - Number(b.c.params !== 1) || a.order - b.order || a.c.start - b.c.start);
   return cands.slice(0, 16).map(({ order: _, ...x }) => x);
 }
 /** 从外面取不到的函数（模块里的局部函数）：按定义位置找到页面里的函数对象，只读地调用一次。out：结果的 JSON 文本 */
-async function callByLocation(x: CandAt, value: string, owner: LocalOwner, alive: () => boolean): Promise<{ out?: string; reason: string }> {
+async function callByLocation(x: CandAt, value: string, owner: LocalOwner, alive: () => boolean, known?: FnAt | null): Promise<{ out?: string; reason: string }> {
   if (!manualPanel) return { reason: '没有连接调试器' };
   const sc = x.sc;
-  const fa = await localTry<(FnAt | null)[]>({ job: 'fn-ranges', code: sc.source, ranges: [{ start: x.o.start, end: x.o.end }] }, owner, '找解密函数：分析 ' + shortUrl(sc.url) + ' 出错');
-  if (!alive()) return { reason: '已经在看别的' };
-  const fn = fa?.[0];
+  let fn = known;
+  if (fn === undefined) {
+    const fa = await localTry<(FnAt | null)[]>({ job: 'fn-ranges', code: sc.source, ranges: [{ start: x.o.start, end: x.o.end }] }, owner, '找解密函数：分析 ' + shortUrl(sc.url) + ' 出错');
+    if (!alive()) return { reason: '已经在看别的' };
+    fn = fa?.[0];
+  }
   if (!fn) return { reason: '原文里对不上这个函数' };
   const bin = isBinaryString(value);
   const r = await manualPanel.closureEval({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, [{ key: 'f', start: fn.start, end: fn.end, arity: fn.arity, names: fn.names, deep: true }],
@@ -6769,6 +6804,14 @@ async function tryDecryptCands(value: string, cands: CandAt[], owner: LocalOwner
       continue;
     }
     if (!alive()) return null;
+    // 2026-12-06 nhsa：按定义位置找函数，每个候选都把 3.4 MB 的原文解析一遍（一次 0.8 秒）。同一个脚本里要找的一次找完
+    const unreach = list.filter((_, i) => res[i] && res[i].out === undefined && res[i].unreachable);
+    const fnOf = new Map<CandAt, FnAt | null>();
+    if (unreach.length > 1) {
+      const fa = await localTry<(FnAt | null)[]>({ job: 'fn-ranges', code: sc.source, ranges: unreach.map((x) => ({ start: x.o.start, end: x.o.end })) }, owner, '找解密函数：分析 ' + shortUrl(sc.url) + ' 出错');
+      if (!alive()) return null;
+      if (fa) unreach.forEach((x, i) => fnOf.set(x, fa[i] ?? null));
+    }
     for (let i = 0; i < res.length; i++) {
       const t = res[i];
       const x = list[i];
@@ -6778,13 +6821,17 @@ async function tryDecryptCands(value: string, cands: CandAt[], owner: LocalOwner
       if (t.out === undefined && t.unreachable) {
         progress('正在按定义位置找页面里的 ' + x.c.label + '，只读地调用它…');
         let d: { out?: string; reason: string };
-        try { d = await callByLocation(x, value, owner, alive); } catch (e) { d = { reason: '按定义位置调用出错：' + errText(e) }; }
+        try { d = await callByLocation(x, value, owner, alive, fnOf.has(x) ? fnOf.get(x) : undefined); } catch (e) { d = { reason: '按定义位置调用出错：' + errText(e) }; }
         if (!alive()) return null;
         if (d.out !== undefined) { t.out = d.out; t.where = '按定义位置找到页面里的这个函数'; }
         else t.reason = d.reason;
       }
       // 页面里的只读调用被 V8 拒绝（atob 这类浏览器自带函数、用数组构造 Uint8Array……它确认不了）：在沙箱里用导出的这个函数解
-      if (t.out === undefined && /副作用/.test(t.reason ?? '') && sandboxLeft > 0) {
+      // 收两个以上参数的（库里的 decrypt(密文, 密钥, …)）只拿这段密文在沙箱里也解不了：不切（nhsa：doDecrypt、decodeDer 各花 3～4 秒）
+      if (t.out === undefined && /副作用/.test(t.reason ?? '') && x.c.params > 1) t.reason = (t.reason ?? '') + '；它收 ' + x.c.params + ' 个参数，只有这段密文解不了，不在沙箱里试';
+      // 沙箱要切出函数和它依赖的代码，慢（nhsa：地图 SDK 里的 decodeStyleList 一个就 14 秒）：只给调用栈上的脚本里的候选
+      else if (t.out === undefined && /副作用/.test(t.reason ?? '') && x.near === false) t.reason = (t.reason ?? '') + '；它不在发这个请求的调用栈上的脚本里，不在沙箱里试';
+      else if (t.out === undefined && /副作用/.test(t.reason ?? '') && sandboxLeft > 0) {
         sandboxLeft--;
         progress('正在沙箱里解：页面里只读调用 ' + x.c.label + ' 被 V8 拒绝，切出它和它依赖的代码、读它用到的页面里的值…');
         let sb: { out?: string; reason?: string; args?: string };
@@ -6818,8 +6865,8 @@ async function showResponse(r: NetworkRequestInfo, out: HTMLElement): Promise<vo
   try { await showResponseIn(r, out); } catch (e) {
     if (respSeq !== mine) return;
     rtLog('warn', '返回内容：分析出错：' + errText(e));
-    const last = out.lastElementChild;
-    if (last && /^正在/.test(last.textContent ?? '')) last.remove();
+    // 进度那一行下面可能还有「点这里开始记录」那一行：按文字找进度那一行
+    for (const el of Array.from(out.children)) if (/^正在(?!记录)/.test(el.textContent ?? '')) el.remove();
     out.append(provLine('warn', '分析返回内容时出错，没做完：' + errText(e)));
     ensureRecBar(out);
   }
@@ -6921,7 +6968,13 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
   };
   // ① 不在页面里执行解密：脚本里、解密函数闭包里找到的密钥，在本地按标准算法解
   const localSeen = new Set<string>();
-  const progress = (text: string): void => { if (seq === respSeq) out.replaceChildren(...lines, provLine('info', text)); };
+  // 2026-12-06 nhsa：记录之前在页面里找解密函数要很久，找不到的最后才写「点这里开始记录」。认出是加密的之后，记录的入口就放在进度那一行下面
+  let hint: { el: HTMLElement; active: boolean } | null = null;
+  const progress = (text: string): void => {
+    if (seq !== respSeq) return;
+    if (enc && !recPlace && (!hint || hint.active !== callRec.active)) hint = { el: recordHintLine(), active: callRec.active };
+    out.replaceChildren(...lines, provLine('info', text), ...(enc && !recPlace && hint ? [hint.el] : []));
+  };
   /** 记录到了解这段密文的那次调用：解密位置用它的调用栈（确定的），不用按脚本里的调用关系找 */
   let recPlace: HTMLElement[] | null = null;
   /** 密钥是记录到的某次调用算出来的（recordedKeyDecrypt） */

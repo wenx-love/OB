@@ -30,7 +30,7 @@ type V = string | number | boolean | null;
 type Vals = V[] | 'many' | null;
 
 /** 还原视图比原文多得出什么（给日志看的原因）；null：对找这个字段没有帮助 */
-export type ViewGain = 'wrappers' | 'dispatch' | 'split' | 'numbers' | 'key' | 'query' | 'wrapper-arg' | 'many' | 'deep' | null;
+export type ViewGain = 'wrappers' | 'dispatch' | 'split' | 'numbers' | 'key' | 'query' | 'wrapper-arg' | 'many' | 'deep' | 'strings' | null;
 
 const FOLDABLE = new Set(['+', '-', '*', '/', '%', '**', '==', '!=', '===', '!==', '<', '<=', '>', '>=', '<<', '>>', '>>>', '&', '|', '^']);
 const MAX_VALUES = 4096;
@@ -385,4 +385,41 @@ function gainOf(ast: File, field: string, ignoreCase: boolean, cookie: boolean):
   };
   walk(ast.program, false);
   return why;
+}
+
+/**
+ * 2026-12-06 nhsa 的返回内容：脚本里有字符串表（一个全是字符串的大数组，混淆工具把代码里的字符串都收在这里，用到的地方写成 f(0x1a2)），
+ * 名字（decrypt……）在表里，或者表很大而且整张编码过（原文里看不到名字）：还原视图把查表换回字符串之后，
+ * x[f(0x1a2)](…) 才看得出是 x.decrypt(…)。在原文上看不到这些调用。
+ * 浏览器自带的 decodeURI、decodeURIComponent 几乎每张表里都有，不算。表里有 length、push 这类常用的词原样写着的，是没编码的表：
+ * 名字不在表里，还原视图也变不出来（一张表里有的编码有的不编码的，这里认不出）
+ */
+export function stringTableHas(ast: File, names: string[]): boolean {
+  const low = names.map((n) => n.toLowerCase());
+  const PLAIN = new Set(['length', 'push', 'prototype', 'call', 'apply', 'toString', 'split', 'join', 'charCodeAt', 'indexOf', 'replace', 'slice']);
+  let hit = false;
+  const stack: any[] = [ast.program];
+  while (stack.length && !hit) {
+    const n = stack.pop();
+    if (!n || typeof n.type !== 'string') continue;
+    // 小脚本的表也短（test/fixtures/real-ob 的只有二三十个）：名字在表里的，十个以上就算
+    if (n.type === 'ArrayExpression' && n.elements.length >= 10) {
+      let strs = 0;
+      let named = false;
+      let plain = 0;
+      for (const e of n.elements) {
+        if (!e || e.type !== 'StringLiteral') continue;
+        strs++;
+        if (PLAIN.has(e.value)) plain++;
+        if (!named) { const v = e.value.toLowerCase().replace(/decodeuri(component)?/g, ''); named = low.some((x) => v.includes(x)); }
+      }
+      if (strs === n.elements.length && (named || (strs >= 200 && plain < 2))) { hit = true; break; }
+      if (strs === n.elements.length) continue;
+    }
+    for (const k of KEYS[n.type] ?? []) {
+      const c = n[k];
+      if (Array.isArray(c)) { for (let i = c.length - 1; i >= 0; i--) if (c[i]) stack.push(c[i]); } else if (c) stack.push(c);
+    }
+  }
+  return hit;
 }

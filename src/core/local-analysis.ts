@@ -23,7 +23,7 @@ import { uuidSources, uuidGensNamed, type UuidSource, type UuidGen } from './uui
 import { parseSm2Cipher, verifySm2, sm2KeySpots, sm2KeyUses, sm2SignMatch, type Sm2KeySpot, type Sm2KeyUse, type Sm2Verified, type Sm2SignMatch } from './sm2.js';
 import { rsaDecryptWithKeys, rsaKeySpots, type RsaKeyDecrypt, type RsaKeySpot } from './rsa-key.js';
 import { detectInterpreters } from './jsvmp.js';
-import { viewGain, sourceMayName, type ViewGain } from './view-gain.js';
+import { viewGain, sourceMayName, stringTableHas, type ViewGain } from './view-gain.js';
 
 /** 一个函数在原文里的范围和它的参数个数、名字（按定义位置在页面里找函数对象用） */
 export interface FnAt { start: number; end: number; arity: number; names: string[] }
@@ -79,6 +79,8 @@ export type LocalJob =
    * 在原文上看还原视图对找这个字段有没有帮助（view-gain.ts）；没有帮助的连原文里的写入位置一起给出，面板就不等还原视图了
    */
   | { job: 'field-scan'; code: string; field: string; header: boolean; cookie: boolean }
+  /** 2026-12-06 nhsa 的返回内容：这个脚本的还原视图能不能让这几个名字（decrypt、decode……）多出来（view-gain.ts，不分大小写）；null：不能 */
+  | { job: 'view-gain'; code: string; names: string[] }
   /** 几个脚本放在一起，按这次请求的调用栈给写入位置分类（写字段的函数和调用它的函数常常不在同一个文件里） */
   | { job: 'relate-writers'; scripts: { label: string; url: string; code: string; stack: StackOffset[] }[]; field: string; header: boolean; cookie: boolean }
   /** 2026-12-05 birdreport 的 requestid：写入位置写进去的值是不是生成 UUID 的函数给的（offsets：field-writers 给的 start） */
@@ -132,7 +134,7 @@ export interface DigestResult {
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[] }
 /** field-scan 的结果。gain：还原视图比原文多得出什么（要等还原视图）；null 时 writers 是原文里的写入位置 */
 export interface FieldScan { gain: ViewGain; writers: FieldWriter[] | null }
-export type LocalResult = FieldScan | Sm2SignMatch | VmInterpreterSpot[] | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
+export type LocalResult = FieldScan | ViewGain | Sm2SignMatch | VmInterpreterSpot[] | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -289,6 +291,11 @@ function runJob(j: LocalJob): LocalResult {
       return explainText(j.text, j.json?.length ? [...jsonForms(j.text, j.json), ...j.atoms] : j.atoms);
     case 'field-writers':
       return writersIn(j.code, j.field, j.header, j.cookie);
+    case 'view-gain': {
+      const ast = astOf(j.code) as any;
+      for (const n of j.names) { const g = viewGain(ast, n, true); if (g) return g; }
+      return stringTableHas(ast, j.names) ? 'strings' : null;
+    }
     case 'field-scan': {
       const gain = viewGain(astOf(j.code) as any, j.field, j.header, j.cookie);
       return { gain, writers: gain ? null : writersIn(j.code, j.field, j.header, j.cookie) };
