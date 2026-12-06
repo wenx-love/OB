@@ -17685,6 +17685,7 @@ const cookieLifeText = (s) => s.expires !== void 0 ? "有效期" + expiryText(s.
 const PAST_LOADS = 3;
 const pastLoads = [];
 const challengePages = /* @__PURE__ */ new Map();
+const challengeScripts = /* @__PURE__ */ new Map();
 function archiveLoad(upTo) {
   const at = upTo ? requests.indexOf(upTo) : -1;
   const list2 = (at >= 0 ? requests.slice(0, at) : requests.slice()).filter((x) => x.type !== "Image" && x.type !== "Font" && x.type !== "Stylesheet" && x.type !== "Media");
@@ -19242,6 +19243,31 @@ function riverScripts() {
   riverScriptsKept = { key, ts, guard };
   return riverScriptsKept;
 }
+function riverLayers() {
+  const rows = [
+    ["挑战层", '412 + 挑战页 HTML + $_ts（nsd、cd）+ r="m" 保护脚本 + 入口调用（名字每次变）', "让浏览器现场执行这段 JS"],
+    ["令牌层", "服务器发的 Cookie 与脚本算出的 Cookie 成对（名字只差最后一个字符；有的资料记作 S/T、O/P）", "脚本写的那个是加密数据包（含指纹、时间戳、随机数），服务端据此确认挑战确实在真浏览器里跑过"],
+    ["运行时层", "第二段保护脚本 + 每个接口请求现算的参数（地址后缀，有时还有请求头）", "保护后续业务接口；旧值不能重用"]
+  ];
+  const table = document.createElement("table");
+  table.className = "river-layers";
+  table.style.cssText = "border-collapse:collapse;width:100%;margin:4px 0;";
+  const cell = (tag, text, head) => {
+    const c = document.createElement(tag);
+    c.textContent = text;
+    c.style.cssText = "border:1px solid rgba(128,128,128,0.3);padding:3px 6px;text-align:left;vertical-align:top;" + (head ? "font-weight:600;white-space:nowrap;" : "");
+    return c;
+  };
+  const headRow = document.createElement("tr");
+  headRow.append(cell("th", "层", true), cell("th", "表现", true), cell("th", "作用", true));
+  table.appendChild(headRow);
+  for (const [a, b, c] of rows) {
+    const tr = document.createElement("tr");
+    tr.append(cell("td", a), cell("td", b), cell("td", c));
+    table.appendChild(tr);
+  }
+  return table;
+}
 function riverSection(r) {
   if (!r.url.startsWith("http")) return null;
   const mk = riverMarkers(r);
@@ -19252,6 +19278,8 @@ function riverSection(r) {
   const docs = loads.flat().filter((x) => x.type === "Document" && hostOf(x.url) === host).sort((a, b) => a.time - b.time);
   const kids = [];
   kids.push(provEvidence("认出的依据（" + mk.all.length + " 个互相独立的标志，其中 " + mk.specific + " 个是它特有的）：" + mk.all.join("；")));
+  kids.push(provLine("info", "瑞数把验证拆成三层（这是防护结构的说明；这次实际看到的各层在下面逐项列出）："));
+  kids.push(riverLayers());
   const ch = docs.filter((x) => x.status === 412).pop();
   const seed = [...cookieSetters.entries()].map(([name, l]) => ({ name, s: l.filter((s) => s.document && s.status === 412 && hostOf(s.url) === host).pop() })).filter((x) => !!x.s);
   const rs = riverScripts();
@@ -19261,9 +19289,29 @@ function riverSection(r) {
   const scriptHead = (label, url, what) => {
     const req = loads.flat().filter((x) => x.url === url).pop();
     const d = [...discoveredScripts.values()].find((x) => x.url === url && typeof x.source === "string");
+    const cap = challengeScripts.get(url);
     const sc = scripts.find((x) => x.url === url);
-    const h = provHead("ok", label, url, { hint: [what, req?.status ? "返回 " + req.status : "", d ? String(d.source).length.toLocaleString() + " 个字符" : ""].filter(Boolean).join("，") });
+    const len = d ? String(d.source).length : cap ? cap.source.length : null;
+    const h = provHead("ok", label, url, { hint: [what, req?.status ? "返回 " + req.status : cap ? "返回 " + cap.status : "", len !== null ? len.toLocaleString() + " 个字符" + (cap?.truncated && !d ? "，只存了前面这些" : "") : ""].filter(Boolean).join("，") });
     return sc ? provClick(h, "在脚本列表里打开它", () => selectScript(sc)) : h;
+  };
+  const copyLine = (label, get) => actionLink(label, "复制到剪贴板", () => {
+    const t = get();
+    if (!t) {
+      setStatus(label + "：没有内容");
+      return;
+    }
+    void navigator.clipboard.writeText(t).then(() => setStatus("✅ 已复制（" + t.length.toLocaleString() + " 个字符）"), (e) => setStatus("复制失败：" + (e instanceof Error ? e.message : String(e))));
+  });
+  const scriptSourceOf = (url) => {
+    const cap = challengeScripts.get(url);
+    if (cap) return { text: cap.source, truncated: !!cap.truncated };
+    const d = [...discoveredScripts.values()].find((x) => x.url === url && typeof x.source === "string");
+    return d ? { text: String(d.source), truncated: false } : null;
+  };
+  const copyScript = (url) => {
+    const src = scriptSourceOf(url);
+    return [copyLine("复制地址", () => url), ...src ? [copyLine("复制源码（" + src.text.length.toLocaleString() + " 个字符" + (src.truncated ? "，只存了前面这些" : "") + "）", () => src.text)] : []];
   };
   if (ch || seed.length) {
     kids.push(provHead("ok", "挑战页", (ch ? "打开 " + shortUrl(ch.url) : "页面文档") + " 返回 412" + (seed.length ? "，同时用 Set-Cookie 发了 " + seed.map((x) => x.name + "（" + (x.s.httpOnly ? "HttpOnly，" : "") + cookieLifeText(x.s) + "）").join("、") : "")));
@@ -19272,7 +19320,10 @@ function riverSection(r) {
       const seen = [...challengePages.values()].filter((p) => hostOf(p.url) === host).map((p) => p.facts.scripts.filter((s) => s.rm).map((s) => s.url).join(" ")).filter(Boolean);
       const urls = new Set(seen);
       const differ = urls.size < 2 ? "" : urls.size === seen.length ? "，这 " + seen.length + " 次挑战页的地址都不同" : "，这 " + seen.length + " 次挑战页里有 " + urls.size + " 个不同的地址";
-      for (const s of challengeJs) kids.push(scriptHead("挑战 JS", s.url, (s.rm ? '412 页面里 r="m" 的外链脚本' : "412 页面里的外链脚本") + differ));
+      for (const s of challengeJs) {
+        kids.push(scriptHead("挑战 JS", s.url, (s.rm ? '412 页面里 r="m" 的外链脚本' : "412 页面里的外链脚本") + differ));
+        kids.push(...copyScript(s.url));
+      }
       if (cf.ts) {
         const other = cf.ts.keys.filter((k) => k !== "nsd" && k !== "cd");
         kids.push(provLine("info", "$_ts：" + [cf.ts.nsd !== null ? "nsd = " + cf.ts.nsd : "", cf.ts.cdChars !== null ? "cd " + cf.ts.cdChars.toLocaleString() + " 个字符" : "", other.length ? "另外赋值了 " + other.join("、") : ""].filter(Boolean).join("，") + "（412 页面里的内联脚本赋值）"));
@@ -19281,6 +19332,7 @@ function riverSection(r) {
       if (cf.entry) kids.push(provLine("info", "入口：412 页面最后调用 " + cf.entry + "()"));
       kids.push(provLine("info", "412 返回的 HTML（" + page.html.length.toLocaleString() + " 个字符" + (page.truncated ? "，只存了前面这些" : "") + "，点开看全部）："));
       kids.push(bodyBlock(page.html, { plain: true }));
+      kids.push(copyLine("复制 412 的 HTML", () => page.html));
     } else if (rs.ts || rs.guard.length) kids.push(provEvidence("页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值" + (rs.guard.length ? "，保护脚本 " + rs.guard.slice(0, 3).map((g2) => shortUrl(g2.url) + "（" + g2.size.toLocaleString() + " 个字符）").join("、") + "读它" : "") + "。HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发"));
   }
   const again = docs.filter((x) => !ch || x.time >= ch.time).map((x) => ({ x, ts: msTimestampParam(x.url, x.time) })).find((y) => y.ts && y.x !== ch);
@@ -19289,7 +19341,10 @@ function riverSection(r) {
   const written2 = again ? (again.x.cookies ?? []).filter((c) => !cookieSetBy(c.name).length).map((c) => c.name) : [];
   if (again?.ts) {
     kids.push(provHead("ok", "重新打开文档", shortUrl(again.x.url) + (again.x.status ? "，返回 " + again.x.status : "")));
-    for (const g2 of guard2) kids.push(scriptHead("这一页的保护脚本", g2.url, "读 $_ts 的外链脚本"));
+    for (const g2 of guard2) {
+      kids.push(scriptHead("这一页的保护脚本", g2.url, "读 $_ts 的外链脚本"));
+      kids.push(...copyScript(g2.url));
+    }
     kids.push(provEvidence("参数 " + again.ts.name + " 的值是毫秒时间戳（离发出这个请求 " + Math.abs(again.ts.delta) + " 毫秒）" + (written2.length ? "；这次带上了页面脚本写的 Cookie " + written2.slice(0, 3).join("、") + "（服务器没有用 Set-Cookie 设过）" : "")));
   }
   const httpOnly = r.httpOnlyCookies ?? [];
@@ -24053,6 +24108,12 @@ function handleDebuggerEvent(msg) {
       challengePages.delete(ev.requestId);
       challengePages.set(ev.requestId, { url: ev.url, status: ev.status, html: ev.html, ...ev.truncated ? { truncated: true } : {}, facts: challengeFacts(ev.html, ev.url) });
       while (challengePages.size > 8) challengePages.delete(challengePages.keys().next().value);
+      break;
+    }
+    case "network-challenge-script": {
+      challengeScripts.delete(ev.url);
+      challengeScripts.set(ev.url, { url: ev.url, documentURL: ev.documentURL, status: ev.status, source: ev.source, ...ev.truncated ? { truncated: true } : {} });
+      while (challengeScripts.size > 8) challengeScripts.delete(challengeScripts.keys().next().value);
       break;
     }
     case "page-reset": {

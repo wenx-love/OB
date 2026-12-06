@@ -1359,7 +1359,10 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       if (p.type === "Document" && (status === 412 || status === 202)) {
         challengeDocs.set(tabId + "|" + String(p.requestId), { url: String(p.response.url || ""), status });
         if (challengeDocs.size > 50) challengeDocs.delete(challengeDocs.keys().next().value);
+        if (p.loaderId) challengePageAt.set(tabId, { loaderId: String(p.loaderId), at: Date.now() });
       }
+      const cs = challengeScriptReqs.get(tabId + "|" + String(p.requestId));
+      if (cs) cs.status = status;
       emit(tabId, { type: "debugger-event", event: { kind: "network-response", requestId: String(p.requestId), status, mimeType: String(p.response.mimeType || "") } });
     }
   } else if (method === "Network.loadingFinished") {
@@ -1368,11 +1371,20 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     if (doc) {
       challengeDocs.delete(tabId + "|" + id);
       void sendCommand(tabId, "Network.getResponseBody", { requestId: id }, 5e3).then((r) => {
-        let html = String(r?.body ?? "");
-        if (r?.base64Encoded) html = new TextDecoder().decode(Uint8Array.from(atob(html), (c) => c.charCodeAt(0)));
+        const html = bodyText(r);
         if (!html || !attachedTabs.has(tabId)) return;
         const max = 512e3;
         emit(tabId, { type: "debugger-event", event: { kind: "network-document-html", requestId: id, url: doc.url, status: doc.status, html: html.slice(0, max), ...html.length > max ? { truncated: true } : {} } });
+      }).catch(() => {
+      });
+    }
+    const js = challengeScriptReqs.get(tabId + "|" + id);
+    if (js) {
+      challengeScriptReqs.delete(tabId + "|" + id);
+      void sendCommand(tabId, "Network.getResponseBody", { requestId: id }, 5e3).then((r) => {
+        const source2 = bodyText(r);
+        if (!source2 || !attachedTabs.has(tabId)) return;
+        emit(tabId, { type: "debugger-event", event: { kind: "network-challenge-script", requestId: id, url: js.url, documentURL: js.documentURL, status: js.status ?? 0, source: source2.slice(0, CHALLENGE_SCRIPT_MAX), ...source2.length > CHALLENGE_SCRIPT_MAX ? { truncated: true } : {} } });
       }).catch(() => {
       });
     }
@@ -1398,6 +1410,11 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   } else if (method === "Network.requestWillBeSent") {
     const p = params;
     if (p?.requestId && p.request) reqMetaOf(tabId).set(String(p.requestId), { url: String(p.request.url || ""), type: String(p.type || ""), documentURL: String(p.documentURL || "") });
+    const cp = challengePageAt.get(tabId);
+    if (cp && p?.type === "Script" && p.request && p.loaderId && String(p.loaderId) === cp.loaderId && Date.now() - cp.at < 6e4) {
+      challengeScriptReqs.set(tabId + "|" + String(p.requestId), { url: String(p.request.url || ""), documentURL: String(p.documentURL || "") });
+      if (challengeScriptReqs.size > 50) challengeScriptReqs.delete(challengeScriptReqs.keys().next().value);
+    }
     const req = networkRequestOf(p);
     if (req) emit(tabId, { type: "debugger-event", event: { kind: "network-request", request: req } });
   } else if (method === "Debugger.scriptParsed") {
@@ -1580,6 +1597,13 @@ function addEventListener(listener) {
 }
 const POST_DATA_MAX = 32768;
 const challengeDocs = /* @__PURE__ */ new Map();
+const challengePageAt = /* @__PURE__ */ new Map();
+const challengeScriptReqs = /* @__PURE__ */ new Map();
+const CHALLENGE_SCRIPT_MAX = 3e6;
+const bodyText = (r) => {
+  const s = String(r?.body ?? "");
+  return r?.base64Encoded ? new TextDecoder().decode(Uint8Array.from(atob(s), (c) => c.charCodeAt(0))) : s;
+};
 const reqMeta = /* @__PURE__ */ new Map();
 function reqMetaOf(tabId) {
   let m = reqMeta.get(tabId);
