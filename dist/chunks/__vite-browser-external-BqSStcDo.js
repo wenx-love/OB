@@ -45301,6 +45301,8 @@ function analysisOf(script) {
     }
     memo = { source: script.source, key: script.scriptId + ":" + script.source.length + ":" + hashString(script.source) };
     keyMemo.set(script.scriptId, memo);
+  } else {
+    memo.source = script.source;
   }
   const key = memo.key;
   const cached = analysisCache.get(key);
@@ -48122,8 +48124,8 @@ export {
   extractWireFields as ab,
   requestLabel as ac,
   matchPauseValues as ad,
-  validateCaptures as ae,
-  lineStartOffsets as af,
+  lineStartOffsets as ae,
+  validateCaptures as af,
   planSemanticNames as ag,
   observedConstantFields as ah,
   recordFieldObservations as ai,
