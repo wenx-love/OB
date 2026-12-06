@@ -512,7 +512,7 @@ export function describeHit(h: CipherHit): string[] {
     if (h.iv) out.push('IV：' + h.iv.bytes.length + ' 字节，' + bytesLabel(h.iv.bytes) + '——' + h.iv.source.from + (h.ivLikely ? '。明文不是 JSON，开头的 ' + bs + ' 个字节没法严格核对（候选里只有这一个读得通）；其余部分与 IV 无关，是确定的' : ''));
     else if (h.ivRule === 'zero') out.push('IV：' + bs + ' 个 0 字节');
     else if (h.ivRule === 'key') out.push('IV：与密钥' + (h.key.bytes.length === bs ? '相同' : '的前 ' + bs + ' 个字节相同'));
-    else if (h.ivRule === 'prefix') out.push('IV：带在密文开头（解码后的前 ' + (h.mode === 'GCM' ? h.inputBytes - h.plain.length - 16 : bs) + ' 个字节），后面才是密文' + (h.mode === 'GCM' ? '，最后 16 个字节是认证标签' : ''));
+    else if (h.ivRule === 'prefix') out.push('IV：带在密文开头（前 ' + (h.mode === 'GCM' ? h.inputBytes - h.plain.length - 16 : bs) + ' 个字节），后面才是密文' + (h.mode === 'GCM' ? '，最后 16 个字节是认证标签' : ''));
     else if (h.ivUnknown) out.push('IV：没找到。CBC 从第二个分组起与 IV 无关，所以下面的明文少开头的 ' + bs + ' 个字节');
   }
   if (h.padding) out.push('填充：' + (h.padding === 'None' ? (h.mode === 'CTR' || h.mode === 'CFB' || h.mode === 'OFB' ? '不填充（' + h.mode + ' 模式不需要填充：明文多长，密文就多长）' : '不填充（明文长度正好是分组的整数倍）') : h.padding === 'Zero' ? '末尾补 0' : h.padding));
