@@ -10,7 +10,10 @@
  *     local / block 作用域里的在暂停所在的函数里，closure 作用域里的在外层函数里）；
  *   - var / let / const 声明的普通标识符，定义唯一：声明的初值就是这个调用、此后从未赋值；或者没有初值、只有一处 = 赋值、右边就是这个调用；
  *   - 声明所在的作用域里（含嵌套函数）没有 with、直接 eval（字符串里的代码可能改写它）；
- *   - 读到的是字符串（没有被截断）或有限数字。还没执行到时是 undefined，不算。
+ *   - 读到的是字符串（没有被截断）或有限数字。还没执行到时是 undefined，不算；
+ *   - 闭包作用域里的值：名字解析到的声明要被某个内层函数用到。V8 只在闭包作用域里列出放进上下文的变量（被内层函数用到的），
+ *     没被用到的同名内层变量不列，这时列出的是更外层的那个（2026-12-06 7c 审查）；
+ *   - 变量的定义就是那个调用本身（起点、终点都对上）：dec(1).toUpperCase() 的起点与 dec(1) 相同，值却是整个表达式的。
  * 实参是按位置算出的常量（manual-capture-convert.ts 的求值计划），所以这个调用点每次算出的都是这个值。
  */
 import * as t from '@babel/types';
@@ -65,6 +68,12 @@ export function definingCall(b: Binding): t.CallExpression | null {
   return t.isCallExpression(v.node.right) ? v.node.right : null;
 }
 
+/** 有内层函数（含箭头函数）读写这个变量：V8 把它放进上下文，断点时出现在闭包作用域里 */
+function captured(b: Binding): boolean {
+  const own = b.scope.getFunctionParent();
+  return [...b.referencePaths, ...b.constantViolations].some((r) => r.scope.getFunctionParent() !== own);
+}
+
 const dynamicScan = new WeakMap<t.Node, boolean>();
 /** 作用域里（含嵌套函数）有 with 或直接 eval */
 function dynamicWritesPossible(block: t.Node): boolean {
@@ -82,11 +91,11 @@ function dynamicWritesPossible(block: t.Node): boolean {
 }
 
 /**
- * values：断点处读到的作用域变量（按 CDP 作用域链的顺序，内层在前）。callStarts：要找的解码调用的起点。
+ * values：断点处读到的作用域变量（按 CDP 作用域链的顺序，内层在前）。calls：要找的解码调用（起点 → 终点）。
  * 返回其中结果存在变量里、此刻读得到的调用
  */
-export function heldDecoderResults(ast: File, pos: CdpPosition, values: PauseValue[], callStarts: Set<number>): HeldResult[] {
-  if (callStarts.size === 0 || values.length === 0) return [];
+export function heldDecoderResults(ast: File, pos: CdpPosition, values: PauseValue[], calls: Map<number, number>): HeldResult[] {
+  if (calls.size === 0 || values.length === 0) return [];
   const at = innermostAt(ast, pos);
   if (!at) return [];
   const here = fnScope(at.scope);
@@ -103,9 +112,9 @@ export function heldDecoderResults(ast: File, pos: CdpPosition, values: PauseVal
     const b = at.scope.getBinding(v.name);
     if (!b || typeof b.identifier.start !== 'number') continue;
     const own = fnScope(b.scope);
-    if (v.scope === 'closure' ? own === here : own !== here) continue;
+    if (v.scope === 'closure' ? own === here || !captured(b) : own !== here) continue;
     const call = definingCall(b);
-    if (!call || typeof call.start !== 'number' || !callStarts.has(call.start)) continue;
+    if (!call || typeof call.start !== 'number' || calls.get(call.start) !== call.end) continue;
     if (dynamicWritesPossible(b.scope.block)) continue;
     out.push({ callStart: call.start, name: v.name, declStart: b.identifier.start, value });
   }

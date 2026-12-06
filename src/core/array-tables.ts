@@ -15,6 +15,9 @@
  *   1. 函数是立即调用的函数表达式或箭头函数，实参里没有展开；参数都是互不相同的普通标识符；
  *      有名字的函数表达式，名字没有被引用（否则可能被再次调用，或经 f.arguments 改写参数）；
  *   2. 函数自己没有用 arguments（宽松模式下 arguments[i] 与参数联动）；函数里（含嵌套函数）没有 with、直接 eval；
+ *      脚本里没有 f.arguments、g.caller 这样的读法（能从外面拿到正在执行的函数的实参；出现 "arguments" / "caller" 字符串、with 语句也算，
+ *      见 scanReflective，2026-12-06 7c 审查）；
+ *      函数里（含嵌套函数）没有与参数、别名同名的块级函数声明（宽松模式下块执行时会改写函数级的同名变量，Annex B）；
  *   3. X 没有被重新赋值；每一处引用都是：
  *        - 成员读取 X[k]、X.length 等（不是赋值左侧、自增、delete、for-in/of 左侧、解构目标）；
  *          处在被调用的位置时（X[k](…)，被调函数的 this 是 X），第 k 项只能是字面量或不读 this 的内置函数；new X[k]() 可以；
@@ -143,6 +146,30 @@ function assignedAliasOk(b: Binding, assign: NodePath<t.AssignmentExpression>): 
   return !inProgramScope(b);
 }
 
+/** 块级函数声明（不直接写在函数体或脚本顶层的函数声明）的名字：宽松模式下块执行时会赋给所在函数的同名变量（Annex B） */
+const annexCache = new WeakMap<t.Node, Set<string>>();
+function blockFunctionNames(fn: t.Function): Set<string> {
+  let names = annexCache.get(fn);
+  if (names) return names;
+  const out = new Set<string>();
+  const walk = (n: t.Node, direct: boolean): void => {
+    if (t.isFunctionDeclaration(n) && !direct && n.id) out.add(n.id.name);
+    for (const key of (t.VISITOR_KEYS as Record<string, string[]>)[n.type] ?? []) {
+      const v = (n as any)[key];
+      // 函数体（块）里直接写的声明是普通的函数声明
+      const childDirect = t.isFunction(n) && key === 'body';
+      if (Array.isArray(v)) { for (const c of v) if (c && typeof c.type === 'string') walk(c, false); }
+      else if (v && typeof v.type === 'string') {
+        if (childDirect && t.isBlockStatement(v)) { for (const st of v.body) walk(st, true); }
+        else walk(v, false);
+      }
+    }
+  };
+  walk(fn, false);
+  annexCache.set(fn, out);
+  return out;
+}
+
 interface Proof {
   arr: t.ArrayExpression;
   arrScope: Scope;
@@ -249,14 +276,48 @@ function proveCall(call: NodePath<t.CallExpression>, tables: ProvenTable[]): voi
     if (!b || b.kind !== 'param' || b.identifier !== prm || b.constantViolations.length > 0) return;
     const pf: Proof = { arr, arrScope: call.scope, reads: [], seen: new Set([b]) };
     if (!usesReadOnly(b, pf, 0)) return;
+    const blockFns = blockFunctionNames(fn.node);
+    if (blockFns.size > 0 && [...pf.seen].some((x) => blockFns.has(x.identifier.name))) return;
     tables.push({ name: (prm as t.Identifier).name, param: prm as t.Identifier, arr, arrScope: call.scope, reads: pf.reads });
   });
 }
 
 interface Built { reads: Map<t.Node, TableRead>; tables: ArrayTable[] }
 
+const REFLECTIVE = new Set(['arguments', 'caller']);
+/**
+ * 脚本里可能有 f.arguments / g.caller 这样的读法（宽松模式下能从外面拿到正在执行的函数的实参对象，2026-12-06 7c 审查）。
+ * 属性名可能经变量、表的读取（Dec[t[0]]，t[0] 是 "arguments"）、Reflect.get 传过去，看不出从哪来：
+ * 脚本里出现 "arguments" / "caller" 这两个字符串（字符串、没有插值的模板；表里的项也是字符串）、.arguments / .caller、
+ * { caller } 这样的键（解构会读它），或者 with 语句（with (f) { caller }）就算有。运行时才拼出来、解码出来的属性名看不出来
+ */
+function scanReflective(program: t.Node): boolean {
+  let hit = false;
+  t.traverseFast(program, (n) => {
+    if (hit) return;
+    let name: string | null | undefined = null;
+    if (t.isStringLiteral(n)) name = n.value;
+    else if (t.isTemplateLiteral(n) && n.expressions.length === 0 && n.quasis.length === 1) name = n.quasis[0].value.cooked;
+    else if ((t.isMemberExpression(n) || t.isOptionalMemberExpression(n)) && !n.computed && t.isIdentifier(n.property)) name = n.property.name;
+    else if (t.isObjectProperty(n) && !n.computed && t.isIdentifier(n.key)) name = n.key.name;
+    else if (t.isWithStatement(n)) hit = true;
+    if (typeof name === 'string' && REFLECTIVE.has(name)) hit = true;
+  });
+  return hit;
+}
+
+const reflectiveCache = new WeakMap<t.Node, boolean>();
+/** 结论只看原文里有没有这些写法：还原视图把表的读取换成读出的项，不会多出原来没有的字符串 */
+function reflectiveIn(program: t.Node): boolean {
+  let hit = reflectiveCache.get(program);
+  if (hit === undefined) { hit = scanReflective(program); reflectiveCache.set(program, hit); }
+  return hit;
+}
+
 function build(program: NodePath<t.Program>): Built {
   const out = new Map<t.Node, TableRead>();
+  // 能从外面拿到立即调用函数的实参（g.caller.arguments[0][0] = …）：哪张表都证明不了
+  if (reflectiveIn(program.node)) return { reads: out, tables: [] };
   // 先不建路径扫一遍：没有「实参里有数组字面量的立即调用」就不用遍历（大多数脚本）
   const calls = new Set<t.Node>();
   t.traverseFast(program.node, (n) => {
@@ -305,6 +366,21 @@ export function arrayTableReads(anyPath: NodePath, fresh = false): Map<t.Node, T
   return built(anyPath, fresh).reads;
 }
 
+/** 脚本里可能有 f.arguments / g.caller 这样的读法（见 scanReflective） */
+export function readsArgumentsReflectively(anyPath: NodePath): boolean {
+  return reflectiveIn(anyPath.scope.getProgramParent().path.node);
+}
+
+/** 同一次证明得到的表和全部读取（fresh 见 arrayTableReads） */
+export function arrayTableProof(anyPath: NodePath, fresh = false): { reads: Map<t.Node, TableRead>; tables: ArrayTable[] } {
+  return built(anyPath, fresh);
+}
+
+/** 表里还有读取、而且有能读出值的项（字面量、内置名字）：只由函数、对象组成的数组怎么读都换不成值 */
+export function tableMayYield(tb: ArrayTable): boolean {
+  return tb.reads.length > 0 && tb.arr.elements.some((_, k) => elementAt(tb.arr, k, tb.arrScope) !== null);
+}
+
 /** 脚本里能证明只读的数组表（与 arrayTableReads 同一次证明、同一份缓存） */
 export function arrayTables(anyPath: NodePath): ArrayTable[] {
   return built(anyPath, false).tables;
@@ -322,14 +398,14 @@ function built(anyPath: NodePath, fresh: boolean): Built {
 }
 
 /**
- * 表里第 k 项在别处按原样重写出来的代码（沙箱里声明这张表用）：字面量、正则按原文；undefined / NaN / Infinity 和
- * available 认可的内置名字照写；空位写 void 0。别的（函数、对象、局部变量……）返回 null
+ * 表里第 k 项在别处按原样重写出来的代码（沙箱里声明这张表用）：字面量按原文；undefined / NaN / Infinity 和
+ * available 认可的内置名字照写；空位写 void 0。别的（正则——带着 lastIndex 状态，页面里的那个可能已经被用过；函数、对象、局部变量……）返回 null
  */
 export function tableElementText(tb: ArrayTable, k: number, source: string, available: (name: string) => boolean): string | null {
   const e = tb.arr.elements[k];
   if (e === null) return 'void 0';
   if (!e || t.isSpreadElement(e) || e.start == null || e.end == null) return null;
-  if (literalOf(e) !== NOT || t.isRegExpLiteral(e)) return source.slice(e.start, e.end);
+  if (literalOf(e) !== NOT) return source.slice(e.start, e.end);
   if (t.isIdentifier(e) && !tb.arrScope.getBinding(e.name) && (GLOBAL_VALUES.has(e.name) || (TABLE_GLOBALS.has(e.name) && available(e.name)))) return e.name;
   return null;
 }

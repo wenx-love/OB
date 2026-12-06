@@ -1179,7 +1179,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const byStart = new Map<number, CallSiteChoice>();
     for (const c of list) if (!byStart.has(c.start)) byStart.set(c.start, c);
     let held: HeldResult[];
-    try { held = heldDecoderResults(pr.ast as any, pr.pos, pr.values, new Set(byStart.keys())); } catch { return { done, lines, others }; }
+    try { held = heldDecoderResults(pr.ast as any, pr.pos, pr.values, new Map([...byStart.values()].map((c) => [c.start, c.start + c.callText.length]))); } catch { return { done, lines, others }; }
     const vs: ValidationScript = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     for (const h of held) {
       const c = byStart.get(h.callStart);

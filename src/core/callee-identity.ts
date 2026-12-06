@@ -40,7 +40,7 @@ import * as t from '@babel/types';
 import { parse } from '@babel/parser';
 import _traverse from '@babel/traverse';
 import { functionOfBinding, reassignedOutside } from './replacement-safety.js';
-import { tableReadAt, TABLE_GLOBALS } from './array-tables.js';
+import { tableReadAt, TABLE_GLOBALS, readsArgumentsReflectively } from './array-tables.js';
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -842,22 +842,13 @@ function staticArg(argPath: NodePath): WrapperArg | typeof NOT_STATIC {
 // 可能是内置对象，也可能是另一次解码的结果。它们传什么都不影响结果：按 undefined 求值与核对，结果相同
 
 const readArgsCache = new WeakMap<t.Node, Set<number> | 'all'>();
-const argumentsPropCache = new WeakMap<t.Node, boolean>();
-
-/** 脚本里有没有 f.arguments / f.caller 这样的读法（宽松模式下能从外面拿到正在执行的函数的实参） */
+/**
+ * 脚本里有没有 f.arguments / f.caller 这样的读法（宽松模式下能从外面拿到正在执行的函数的实参）。
+ * 2026-12-06 7c 审查：属性名也可能是只读数组表里读出的字符串（Dec[t[0]]，t[0] 是 "arguments"）、变量或 Reflect.get 的实参。
+ * 与表的证明用同一个判断（array-tables.ts scanReflective：出现 "arguments" / "caller" 字符串、with 语句也算）
+ */
 function readsArgumentsProperty(anyPath: NodePath): boolean {
-  const program = anyPath.scope.getProgramParent().path.node;
-  let hit = argumentsPropCache.get(program);
-  if (hit === undefined) {
-    hit = false;
-    t.traverseFast(program, (n) => {
-      if (hit || !(t.isMemberExpression(n) || t.isOptionalMemberExpression(n))) return;
-      const k = !n.computed && t.isIdentifier(n.property) ? n.property.name : n.computed && t.isStringLiteral(n.property) ? n.property.value : null;
-      if (k === 'arguments' || k === 'caller') hit = true;
-    });
-    argumentsPropCache.set(program, hit);
-  }
-  return hit;
+  return readsArgumentsReflectively(anyPath);
 }
 
 /**
@@ -900,13 +891,37 @@ function readArgPositions(fn: NodePath<t.Function>): Set<number> | 'all' {
   return result;
 }
 
+/** 形参 b 在节点 n 处还没初始化：n 在同一个函数的某个形参（默认值、解构）里，而 b 是那个形参自己或后面的形参 */
+function paramInTdz(b: Binding, n: t.Node): boolean {
+  const fn = b.scope.block;
+  if (!t.isFunction(fn) || typeof n.start !== 'number' || typeof n.end !== 'number') return false;
+  const within = (p: t.Node, s: number | null | undefined, e: number | null | undefined): boolean =>
+    typeof p.start === 'number' && typeof p.end === 'number' && typeof s === 'number' && typeof e === 'number' && p.start <= s && e <= p.end;
+  const at = fn.params.findIndex((x) => within(x, n.start, n.end));
+  if (at === -1) return false;
+  const own = fn.params.findIndex((x) => within(x, b.identifier.start, b.identifier.end));
+  return own === -1 || own >= at;
+}
+
 /** 求值实参本身没有副作用：字面量、只读数组表的读取、变量、内置对象的名字、this、函数表达式（with 语句里的名字可能落到对象的 getter 上，不算） */
 function inertArg(a: NodePath): boolean {
   const n = a.node;
   if (literalArg(n) !== NOT_STATIC || t.isThisExpression(n) || t.isFunctionExpression(n) || t.isArrowFunctionExpression(n)) return true;
   if (a.findParent((p) => p.isWithStatement())) return false;
   if (t.isMemberExpression(n)) return !!tableReadAt(a);
-  if (t.isIdentifier(n)) return !!a.scope.getBinding(n.name) || TABLE_GLOBALS.has(n.name);
+  if (t.isIdentifier(n)) {
+    const b = a.scope.getBinding(n.name);
+    if (!b) return TABLE_GLOBALS.has(n.name);
+    // 2026-12-06 7c 审查第二轮：形参的默认值里读自己或后面的形参，那时它还在暂时性死区里
+    if (b.kind === 'param') return !paramInTdz(b, n);
+    // catch 的参数在 Babel 里也记成 let（绑定的路径是整个 catch 子句）：进入 catch 体时已经有值
+    if ((b.kind !== 'let' && b.kind !== 'const') || b.path.isCatchClause()) return true;
+    // 2026-12-06 7c 审查：let / const 在声明执行之前读会抛错（暂时性死区）。只认同一个函数里、写在调用之前的声明
+    // （switch 的各个 case 共用一个块，跳到后面的 case 会跳过前面的声明：不认）
+    const declEnd = b.path.node.end;
+    return typeof declEnd === 'number' && typeof n.start === 'number' && declEnd <= n.start
+      && b.scope.getFunctionParent() === a.scope.getFunctionParent() && !b.scope.path.isSwitchStatement();
+  }
   return false;
 }
 
