@@ -17,6 +17,8 @@ import { ScriptCollector } from './debugger/script-collector.js';
 import { ManualCapture } from './debugger/manual-capture.js';
 import { VmTracer } from './debugger/vm-tracer.js';
 import { CallRecorder, isFirstStatementPause } from './debugger/call-recorder.js';
+import type { WasmModuleFuncs } from './debugger/wasm-frames.js';
+import { exportedFunctions, type WasmFunc } from '../core/wasm-code.js';
 import type { PanelCommand, PanelCommandResponse, DebuggerPanelMessage } from './debugger/types.js';
 
 // ── Port 管理 ──
@@ -50,6 +52,19 @@ function getOrCreateManualCapture(tabId: number): ManualCapture {
   return mc;
 }
 
+// ── 2026-12-06 spa14：页面里的 WASM 模块（调试器报的脚本编号、地址、字节）──
+// 虚拟机记录、记录加密调用按字节里的位置在导出函数的入口、出口下断点（原来查堆找 WebAssembly.Instance，spa14 上这个命令一直不返回）
+const wasmMods = new Map<number, Map<string, { url: string; bytes: Uint8Array; funcs?: WasmFunc[] | null }>>();
+function wasmExportsOf(tabId: number): WasmModuleFuncs[] {
+  const out: WasmModuleFuncs[] = [];
+  for (const [scriptId, m] of wasmMods.get(tabId) ?? []) {
+    // 第一次要用时才读导出函数（页面加载时不占后台）
+    if (m.funcs === undefined) { try { m.funcs = exportedFunctions(m.bytes); } catch { m.funcs = null; } }
+    if (m.funcs?.length) out.push({ scriptId, url: m.url, funcs: m.funcs });
+  }
+  return out;
+}
+
 // ── 2026-12-04 路线第 6 项：虚拟机记录（用户点「开始记录」才设断点；每个 tab 一个）──
 const vmTracers = new Map<number, VmTracer>();
 function getOrCreateTracer(tabId: number): VmTracer {
@@ -59,6 +74,7 @@ function getOrCreateTracer(tabId: number): VmTracer {
       emit: (event) => postPanel(tabId, { type: 'debugger-event', event }),
       quiet: (method) => cdp.sendQuiet(tabId, method),
       panelAlive: () => panelPorts.has(tabId),
+      wasm: () => wasmExportsOf(tabId),
     });
     vmTracers.set(tabId, vt);
   }
@@ -74,6 +90,7 @@ function getOrCreateRecorder(tabId: number): CallRecorder {
       emit: (event) => postPanel(tabId, { type: 'debugger-event', event }),
       quiet: (method) => cdp.sendQuiet(tabId, method),
       log: (level, message) => postPanel(tabId, { type: 'debugger-event', event: { kind: 'log', level, message } }),
+      wasm: () => wasmExportsOf(tabId),
     });
     callRecorders.set(tabId, cr);
   }
@@ -125,6 +142,8 @@ cdp.setHooks({
     manualCaptures.get(tabId)?.onReset();
     vmTracers.get(tabId)?.reset(reason.startsWith('page') ? '页面刷新或跳转，记录结束' : '调试器断开，记录结束');
     callRecorders.get(tabId)?.reset(reason);
+    // WASM 模块的脚本编号随旧文档、旧的调试连接失效（新的会重新报）
+    wasmMods.delete(tabId);
     // 面板据此作废旧脚本编号、取消分析任务
     postPanel(tabId, { type: 'debugger-event', event: { kind: 'page-reset', reason } });
   },
@@ -139,6 +158,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   vmTracers.delete(tabId);
   callRecorders.get(tabId)?.reset('标签页已关闭');
   callRecorders.delete(tabId);
+  wasmMods.delete(tabId);
 });
 
 // ── CDP 事件 → Panel 转发 + 脚本收集 ──
@@ -151,6 +171,16 @@ cdp.addEventListener((tabId, msg) => {
     cdp.sendCommand(tabId, 'Debugger.getScriptSource', { scriptId: info.scriptId })
       .then((r: any) => {
         const b64 = String(r?.bytecode ?? '');
+        if (b64.length > 0 && b64.length <= 48_000_000) {
+          try {
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            let m = wasmMods.get(tabId);
+            if (!m) { m = new Map(); wasmMods.set(tabId, m); }
+            m.set(String(info.scriptId), { url: String(info.url || ''), bytes });
+          } catch { /* 不是 Base64：只交给面板 */ }
+        }
         postPanel(tabId, { type: 'debugger-event', event: { kind: 'wasm-module', scriptId: info.scriptId, url: info.url, length: Math.floor(b64.length * 3 / 4), ...(b64.length > 0 && b64.length <= 48_000_000 ? { bytecode: b64 } : { bytesError: b64.length ? '模块太大（超过 36 MB），没有取字节' : '调试器没有给出字节' }) } });
       })
       .catch((err: any) => postPanel(tabId, { type: 'debugger-event', event: { kind: 'wasm-module', scriptId: info.scriptId, url: info.url, length: 0, bytesError: String(err?.message ?? err) } }));

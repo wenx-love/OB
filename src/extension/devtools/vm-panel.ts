@@ -88,7 +88,8 @@ export function initVmPanel(ctx: VmPanelCtx) {
   const wasmBox = el('input');
   wasmBox.type = 'checkbox';
   wasmBox.checked = true;
-  wasmLab.title = '开始记录时找到页面里全部 WASM 实例，在导出函数上设断点：记下调用方、参数、返回值，数字参数与返回值当作地址读内存里的内容';
+  // 2026-12-06 spa14：断点按模块字节里的位置下在导出函数的入口和返回处（原来查堆找实例，有的页面上一直不返回，卡在「正在设断点…」）
+  wasmLab.title = '开始记录时在页面里 WASM 模块导出的函数的入口和返回处设断点（按模块的字节找位置）：记下调用方、参数、返回值，数字参数与返回值当作地址读内存里的内容';
   wasmLab.append(wasmBox, document.createTextNode(' WASM 导出函数的调用'));
   groupBox.appendChild(wasmLab);
   const onlyLab = el('label', 'vm-check');
@@ -333,7 +334,7 @@ export function initVmPanel(ctx: VmPanelCtx) {
     const kv = (k: string, val: string) => { const d = el('div', 'vm-kv'); d.append(el('span', 'vm-k', k), el('span', 'vm-v', val)); detail.appendChild(d); };
     if (r.kind === 'wasm') {
       v.args.forEach((a, k) => kv('参数 ' + (k + 1), previewText(a, 2000)));
-      kv('返回值', v.result ? previewText(v.result, 2000) + '（单步跳出 wasm 函数后在调用方读的）' : '（没读到：调用方没有把结果存起来，或读法给不出）');
+      kv('返回值', v.result ? previewText(v.result, 2000) + '（WASM 函数返回时读的）' : r.error ? '（' + r.error + '）' : '（还没返回）');
       for (const m of v.memory) kv(m.where + ' @' + m.address, (m.printable ? JSON.stringify(m.text) : m.text) + (m.printable ? '' : '（十六进制，前 64 字节）'));
     } else if (r.kind === 'native') {
       if (v.pc !== null) kv('pc', String(v.pc));

@@ -105,6 +105,8 @@ export interface NetworkRequestInfo {
   initiatorType?: string;
   /** 这个请求是为哪个文档发的（文档的地址） */
   documentURL?: string;
+  /** 2026-12-06 spa14：服务器重定向（301、302……）之后浏览器跟着发的这一次：重定向之前那一次的地址、重定向的状态码（同一个 requestId） */
+  redirectFrom?: { url: string; status: number };
 }
 
 /** Background → Panel 消息 */

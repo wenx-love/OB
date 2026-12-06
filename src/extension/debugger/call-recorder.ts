@@ -20,6 +20,7 @@
  * 读出各自的 [[FunctionLocation]] 报给面板；面板把它们也加进来记录（add），哪一个的返回值是请求里的值，就接着往它里面追。
  */
 import type { CallRecordPlan, CallRecordPoint, CallRecordRow, CallRecordValue, CallRecordFrame, CallRecordFound, CallRecordWatch, CallRecordHooked } from './types.js';
+import { wasmBreakpoints, wasmModuleName, wasmParams, wasmStackTop, isWasmFrame, WASM_RUNTIME, type WasmModuleFuncs } from './wasm-frames.js';
 
 type Send = (method: string, params?: Record<string, unknown>) => Promise<any>;
 
@@ -29,7 +30,21 @@ export interface CallRecorderHooks {
   /** 继续运行（resumed 事件不交给面板） */
   quiet(method: 'Debugger.resume'): Promise<void>;
   log(level: 'info' | 'warn', message: string): void;
+  /** 2026-12-06 spa14：页面里的 WASM 模块和它们导出的函数（后台按调试器报的 WASM 脚本取的字节） */
+  wasm?(): WasmModuleFuncs[];
 }
+
+/**
+ * 2026-12-06 用户（spa14.scrape.center）：「接口地址：…/api/movie/?limit=10&offset=0&sign=598859561 插件没有分析出来，继续改进」。
+ * sign 是 WASM 导出函数 encrypt(offset, 秒级时间戳) 的返回值，页面脚本里没有加密函数可记。记录加密调用时也在页面里 WASM 模块的
+ * 导出函数（有返回值的，运行时的栈、分配内存那些不要）上下断点：入口读参数，出口（return、最后的 end）读表达式栈顶的返回值（wasm-frames.ts）。
+ * 有地址的模块按地址下：刷新页面后 V8 在新加载的同一个模块里重新放上
+ */
+interface WasmBp { fn: number; role: 'entry' | 'exit' | 'both'; byUrl: boolean }
+/** 最多记录几个 WASM 导出函数（名字像签名、加解密的排在前面）：大的模块导出几百个函数，一个个下断点要好几秒 */
+const WASM_FNS_MAX = 160;
+const WASM_SIGNER = /sign|encrypt|decrypt|crypt|hash|md5|sha|hmac|aes|sm[234]|token|encode|digest|nonce|cipher|key/i;
+interface WasmFnRec { key: string; label: string; name: string; url: string; params: number; results: number; recent: number[]; muted: boolean }
 
 interface Bp { point: number; role: 'entry' | 'return'; byUrl: boolean }
 
@@ -135,6 +150,13 @@ function mergeWatches(ws: CallRecordWatch[]): CallRecordWatch[] {
   return [...by.values()];
 }
 
+/** 调试器的一帧写成记录里的一帧 */
+const frameOf = (f: any): CallRecordFrame => ({
+  functionName: String(f.functionName ?? ''), scriptId: String(f.location?.scriptId ?? ''), url: String(f.url ?? ''),
+  lineNumber: Number(f.location?.lineNumber ?? 0), columnNumber: Number(f.location?.columnNumber ?? 0),
+  ...(f.functionLocation ? { fn: { lineNumber: Number(f.functionLocation.lineNumber ?? 0), columnNumber: Number(f.functionLocation.columnNumber ?? 0) } } : {}),
+});
+
 /** 调试器给的一个数字 / BigInt（不是负数的整数）写成十六进制 */
 function intHex(v: any): string | null {
   try {
@@ -195,12 +217,16 @@ export class CallRecorder {
    * 读完发出的继续落到了新文档最前面那次暂停上，新文档里正在下的断点一半没下上（Can only perform operation while paused）
    */
   private pauseGen = 0;
+  /** WASM 导出函数上的断点、函数、进了还没返回的调用（出口要对上同一次调用：同一个函数、调用栈一样深） */
+  private wasmBps = new Map<string, WasmBp>();
+  private wasmFns: WasmFnRec[] = [];
+  private wasmOpen: { fn: number; depth: number; row: CallRecordRow }[] = [];
 
   constructor(private send: Send, private hooks: CallRecorderHooks) {}
 
   isActive(): boolean { return this.active; }
 
-  async start(plan: CallRecordPlan): Promise<{ points: { ok: boolean; entry?: boolean; ret?: boolean; error?: string }[]; watches: { ok: boolean; native?: boolean; error?: string }[] }> {
+  async start(plan: CallRecordPlan): Promise<{ points: { ok: boolean; entry?: boolean; ret?: boolean; error?: string }[]; watches: { ok: boolean; native?: boolean; error?: string }[]; wasm: { label: string; ok: boolean; error?: string }[] }> {
     if (this.active) await this.stop('重新开始');
     this.plan = plan;
     this.bps.clear();
@@ -213,6 +239,9 @@ export class CallRecorder {
     this.wbps.clear();
     this.watchRecent.clear();
     this.watchMuted.clear();
+    this.wasmBps.clear();
+    this.wasmFns = [];
+    this.wasmOpen = [];
     this.hookedNow = null;
     this.watches = mergeWatches(plan.watches ?? []);
     this.watchArmed = false;
@@ -237,10 +266,46 @@ export class CallRecorder {
       watches = await this.armWatches(null);
       this.watchArmed = true;
     }
-    this.active = this.bps.size > 0 || this.wbps.size > 0 || (this.watches.length > 0 && this.firstStmt !== null);
+    const wasm = await this.armWasm();
+    this.active = this.bps.size > 0 || this.wbps.size > 0 || this.wasmBps.size > 0 || (this.watches.length > 0 && this.firstStmt !== null);
     if (!this.active) await this.dropFirstStmt();
     if (this.active) this.stopTimer = setTimeout(() => { void this.stop('到了时间上限（' + Math.round(plan.maxMs / 60000) + ' 分钟）'); }, plan.maxMs);
-    return { points, watches };
+    return { points, watches, wasm };
+  }
+
+  /** 页面里 WASM 模块导出的、有返回值的函数：入口、出口各下断点 */
+  private async armWasm(): Promise<{ label: string; ok: boolean; error?: string }[]> {
+    let mods: WasmModuleFuncs[] = [];
+    try { mods = this.hooks.wasm?.() ?? []; } catch { mods = []; }
+    const state = new Map<number, { entry: boolean; error?: string }>();
+    // 名字像签名、加解密的在前；太多时只留前面的
+    const order = mods.flatMap((m) => m.funcs.filter((f) => f.results.length > 0 && !WASM_RUNTIME.test(f.name)).map((f) => ({ m, f })))
+      .sort((a, b) => Number(WASM_SIGNER.test(b.f.name)) - Number(WASM_SIGNER.test(a.f.name))).slice(0, WASM_FNS_MAX);
+    const keep = new Set(order.map((x) => x.f));
+    for (const m of mods) {
+      const byUrl = /^https?:/i.test(m.url);
+      for (const b of wasmBreakpoints(m, (f) => keep.has(f))) {
+        // 有地址的按地址下：同一个地址的模块（字节相同、编译了几次）只算一份
+        const key = (byUrl ? m.url : m.scriptId) + '#' + b.f.index;
+        let fi = this.wasmFns.findIndex((x) => x.key === key);
+        if (fi < 0) fi = this.wasmFns.push({ key, label: 'WASM 导出函数 ' + b.f.name + '（' + wasmModuleName(m.url) + '）', name: b.f.name, url: m.url, params: b.f.params.length, results: b.f.results.length, recent: [], muted: false }) - 1;
+        const st = state.get(fi) ?? { entry: false };
+        state.set(fi, st);
+        try {
+          const r = byUrl ? await this.send('Debugger.setBreakpointByUrl', { url: m.url, lineNumber: 0, columnNumber: b.at })
+            : await this.send('Debugger.setBreakpoint', { location: { scriptId: m.scriptId, lineNumber: 0, columnNumber: b.at } });
+          const id = String(r?.breakpointId ?? '');
+          if (!id) continue;
+          this.wasmBps.set(id, { fn: fi, role: b.role, byUrl });
+          if (b.role !== 'exit') st.entry = true;
+        } catch (e: any) {
+          // 同一个地址已经下过（同一个模块编译了几次）：算下上了
+          if (/already exists/i.test(String(e?.message ?? e)) && b.role !== 'exit') st.entry = true;
+          else st.error ??= String(e?.message ?? e).slice(0, 160);
+        }
+      }
+    }
+    return [...state].map(([fi, st]) => ({ label: this.wasmFns[fi].label, ok: st.entry, ...(st.entry ? {} : { error: st.error ?? '设不上断点' }) }));
   }
 
   /**
@@ -354,6 +419,13 @@ export class CallRecorder {
       return true;
     }
     const hits: string[] = Array.isArray(params?.hitBreakpoints) ? params.hitBreakpoints.map(String) : [];
+    // WASM 导出函数的入口、出口
+    const wasmHits = hits.filter((h) => this.wasmBps.has(h));
+    if (wasmHits.length) {
+      const foreign = hits.some((h) => !this.wasmBps.has(h) && !this.bps.has(h) && !this.wbps.has(h) && !this.retired.has(h));
+      this.busy = this.busy.then(() => this.handleWasm(params, wasmHits.map((h) => this.wasmBps.get(h)!), !foreign, gen));
+      return !foreign;
+    }
     const watched = hits.filter((h) => this.wbps.has(h));
     if (watched.length) {
       const foreign = hits.some((h) => !this.wbps.has(h) && !this.bps.has(h) && !this.retired.has(h));
@@ -430,6 +502,74 @@ export class CallRecorder {
       this.pausedTotal += Date.now() - began;
       if (this.active && plan && this.seq >= plan.maxRows) void this.stop('到了条数上限（' + plan.maxRows + ' 条）');
     }
+  }
+
+  /**
+   * 停在 WASM 导出函数的入口：页面脚本调用的才记（WASM 里面互相调用的不记），读参数，等它返回；
+   * 停在出口：对上同一次调用（同一个函数、调用栈一样深），读表达式栈顶的返回值
+   */
+  private async handleWasm(params: any, hit: WasmBp[], resume: boolean, gen: number): Promise<void> {
+    const began = Date.now();
+    try {
+      const frames: any[] = Array.isArray(params.callFrames) ? params.callFrames : [];
+      const top = frames[0];
+      if (!this.active || !top) return;
+      for (const b of hit) {
+        const f = this.wasmFns[b.fn];
+        if (!f || f.muted) continue;
+        if (b.role !== 'exit') {
+          if (isWasmFrame(frames[1]) || this.wasmTooHot(b.fn)) continue;
+          const t0 = Date.now();
+          const row: CallRecordRow = { seq: ++this.seq, time: Date.now(), point: -1, in: ++this.tick, label: f.label, kind: 'wasm', what: 'wasm', frames: frames.slice(0, 12).map(frameOf), args: [] };
+          // 调试器给 WASM 帧的地址是空的：写上模块的地址（调用栈里写得出是哪个模块）
+          if (row.frames[0] && !row.frames[0].url) row.frames[0].url = f.url;
+          const vals = await wasmParams(this.send, top, f.params);
+          vals.forEach((v, i) => { if (v) row.args.push({ name: '参数 ' + (i + 1), frame: 0, s: v.text, at: i }); });
+          row.read = 1;
+          row.paused = Date.now() - t0;
+          if (b.role === 'both') { row.out = ++this.tick; this.push(row); continue; }
+          this.wasmOpen.push({ fn: b.fn, depth: frames.length, row });
+          if (this.wasmOpen.length > 64) { const o = this.wasmOpen.shift()!; o.row.note = '没等到返回'; this.push(o.row); }
+        } else {
+          let k = -1;
+          for (let i = this.wasmOpen.length - 1; i >= 0; i--) if (this.wasmOpen[i].fn === b.fn && this.wasmOpen[i].depth === frames.length) { k = i; break; }
+          if (k < 0) continue;
+          const [o] = this.wasmOpen.splice(k, 1);
+          const t0 = Date.now();
+          const vals = await wasmStackTop(this.send, top, f.results);
+          o.row.out = ++this.tick;
+          const v = vals[0];
+          if (v) o.row.ret = { s: v.text }; else o.row.note = '没读到返回值';
+          o.row.paused = (o.row.paused ?? 0) + Date.now() - t0;
+          this.push(o.row);
+        }
+      }
+    } catch (e: any) {
+      this.hooks.log('warn', '记录加密调用：读 WASM 函数的调用时出错：' + String(e?.message ?? e).slice(0, 160));
+    } finally {
+      if (resume) await this.resumeIf(gen);
+      this.pausedTotal += Date.now() - began;
+      if (this.active && this.plan && this.seq >= this.plan.maxRows) void this.stop('到了条数上限（' + this.plan.maxRows + ' 条）');
+    }
+  }
+
+  /** WASM 导出函数进得太频繁：撤掉它的断点 */
+  private wasmTooHot(fi: number): boolean {
+    const f = this.wasmFns[fi];
+    const now = Date.now() - this.pausedTotal;
+    f.recent = f.recent.filter((t) => now - t < HOT_WINDOW_MS);
+    f.recent.push(now);
+    if (f.recent.length <= HOT_HITS) return false;
+    f.muted = true;
+    this.wasmOpen = this.wasmOpen.filter((o) => o.fn !== fi);
+    for (const [id, b] of [...this.wasmBps]) {
+      if (b.fn !== fi) continue;
+      this.wasmBps.delete(id);
+      this.retire(id);
+      void this.send('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined);
+    }
+    this.hooks.log('info', '记录加密调用：' + f.label + ' ' + (HOT_WINDOW_MS / 1000) + ' 秒里被调用了 ' + HOT_HITS + ' 多次，不再记录它');
+    return true;
   }
 
   /** 新文档里页面的脚本还没执行：盯着的函数还没下的，在这里下（这时都还是浏览器自带的） */
@@ -788,6 +928,8 @@ export class CallRecorder {
   private flushOpen(): void {
     for (const l of this.open.values()) for (const row of l) { row.note = '没等到返回'; this.outbox.push(row); }
     this.open.clear();
+    for (const o of this.wasmOpen) { o.row.note = '没等到返回'; this.outbox.push(o.row); }
+    this.wasmOpen = [];
   }
 
   async stop(reason: string): Promise<void> {
@@ -795,10 +937,11 @@ export class CallRecorder {
     this.active = false;
     if (this.stopTimer) { clearTimeout(this.stopTimer); this.stopTimer = null; }
     // 先都算作撤掉了的（撤的过程中命中的直接继续），再一个个撤
-    const ids = [...this.bps.keys(), ...this.wbps.keys()];
+    const ids = [...this.bps.keys(), ...this.wbps.keys(), ...this.wasmBps.keys()];
     for (const id of ids) this.retire(id);
     this.bps.clear();
     this.wbps.clear();
+    this.wasmBps.clear();
     try { await this.busy; } catch { /* 忽略 */ }
     await this.dropFirstStmt();
     await Promise.all(ids.map((id) => this.send('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined)));
@@ -817,6 +960,7 @@ export class CallRecorder {
     this.flush();
     if (reason.startsWith('page')) {
       for (const [id, b] of [...this.bps]) if (!b.byUrl) this.bps.delete(id);
+      for (const [id, b] of [...this.wasmBps]) if (!b.byUrl) this.wasmBps.delete(id);
       // 盯着的浏览器自带函数随旧文档失效：新文档的第一段脚本前重新下（「脚本第一条语句前暂停」一直开着）
       const old = [...this.wbps.keys()];
       for (const id of old) this.retire(id);
@@ -827,13 +971,14 @@ export class CallRecorder {
       // 旧断点一般随旧文档没了；还在的（同一个进程里浏览器自带的函数可能是同一份）先撤掉，新文档里才下得上。排在新文档最前面那次暂停前面
       if (old.length) this.busy = this.busy.then(() => Promise.all(old.map((id) => this.send('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined))).then(() => undefined));
       this.hookedNow = null;
-      if (this.bps.size > 0 || (this.watches.length > 0 && this.firstStmt)) return;
+      if (this.bps.size > 0 || this.wasmBps.size > 0 || (this.watches.length > 0 && this.firstStmt)) return;
       reason = '页面刷新或跳转，要记录的函数都在没有地址的脚本里，记录结束';
     } else reason = '调试器断开，记录结束';
     this.active = false;
     if (this.stopTimer) { clearTimeout(this.stopTimer); this.stopTimer = null; }
     this.bps.clear();
     this.wbps.clear();
+    this.wasmBps.clear();
     // 调试器断开时打开的东西都已经没了；页面跳转后结束的：撤掉
     if (reason.startsWith('页面')) void this.dropFirstStmt(); else this.firstStmt = null;
     this.hooks.emit({ kind: 'call-record-stopped', reason, total: this.seq });

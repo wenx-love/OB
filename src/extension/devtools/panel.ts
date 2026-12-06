@@ -48,6 +48,7 @@ import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PA
 import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn } from '../../core/crypto-calls.js';
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
 import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
+import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
 import { describeCall, type ProcCall } from '../../core/call-process.js';
 import { runLocalJob, type VmInterpreterSpot, type LocalJob, type SitesResult, type CipherResult, type CryptoResult, type DigestResult, type FnAt, type RelatedResult, type FieldScan } from '../../core/local-analysis.js';
 import { nodeDecryptCode } from '../../core/cipher-export.js';
@@ -2728,10 +2729,12 @@ function sameFieldIn(x: NetworkRequestInfo, r: NetworkRequestInfo, f: WireField)
 }
 /** 这个字段在这次页面加载里（到 r 为止，含 r 之后已发的）和之前几次页面加载里的值；cur 的第一个是 f 自己的值 */
 function fieldHistory(r: NetworkRequestInfo, f: WireField): { cur: string[]; reqs: number; apis: number; prev: string[][] } {
-  const mine = requests.filter((x) => sameFieldIn(x, r, f).length > 0);
+  // 一串重定向只算一个请求（spa14：/api/movie?… 被 301 到 /api/movie/?…，两次带着同一个 sign）：r 所在的那一串只留 r，别的只留最早那一次
+  const rr = redirectRoot(r);
+  const mine = requests.filter((x) => (x === r || (!redirectOf.has(x) && redirectRoot(x) !== rr)) && sameFieldIn(x, r, f).length > 0);
   const cur = [f.value, ...mine.flatMap((x) => (x === r ? sameFieldIn(x, r, f).filter((v, i, a) => !(v === f.value && a.indexOf(v) === i)) : sameFieldIn(x, r, f)))];
   const apis = new Set(mine.map((x) => requestLabel({ method: x.method, url: x.url }))).size;
-  return { cur, reqs: mine.length, apis, prev: pastLoads.map((l) => l.flatMap((x) => sameFieldIn(x, r, f))) };
+  return { cur, reqs: mine.length, apis, prev: pastLoads.map((l) => l.filter((x) => !redirectOf.has(x)).flatMap((x) => sameFieldIn(x, r, f))) };
 }
 const WHERE_LABEL: Record<WireField['where'], string> = { query: '地址参数', header: '请求头', cookie: 'Cookie', body: '正文字段', form: '表单字段', 'raw-body': '正文' };
 /** 值里各个值共有的那一段标出来（值不长，整个显示） */
@@ -2825,9 +2828,29 @@ function onRequestCookies(requestId: string, cookies: { name: string; value: str
   pendingCookies.set(requestId, { cookies, ...(httpOnly?.length ? { httpOnly } : {}) });
   if (pendingCookies.size > 200) pendingCookies.delete(pendingCookies.keys().next().value as string);
 }
+/**
+ * 2026-12-06 用户（spa14.scrape.center）：「接口地址：https://spa14.scrape.center/api/movie/?limit=10&offset=0&sign=598859561 插件没有分析出来」。
+ * 页面请求的是 /api/movie?…，服务器 301 到 /api/movie/?…，浏览器跟着又发一次（同一个 requestId）。跟着发的这一次没有调用栈（发起方是 other），
+ * 在列表里排在最上面，用户点的就是它：原来点它的字段写「写入位置：找不到」，记录加密调用也追不到写它的函数。
+ * 现在接到重定向之前的那一次上：没有调用栈的用那一次的调用栈；比较字段的值怎么变时，一串重定向只算一个请求
+ */
+const redirectOf = new WeakMap<NetworkRequestInfo, NetworkRequestInfo>();
+/** 一串重定向里最早的那一次 */
+function redirectRoot(r: NetworkRequestInfo): NetworkRequestInfo {
+  let o = r;
+  for (let k = 0; k < 16; k++) { const p = redirectOf.get(o); if (!p) break; o = p; }
+  return o;
+}
 function onNetworkRequest(r: NetworkRequestInfo): void {
   const ck = pendingCookies.get(r.requestId);
   if (ck) { if (ck.cookies.length) r.cookies = ck.cookies; if (ck.httpOnly?.length) r.httpOnlyCookies = ck.httpOnly; pendingCookies.delete(r.requestId); }
+  if (r.redirectFrom) {
+    const prev = [...requests].reverse().find((x) => x.requestId === r.requestId);
+    if (prev) {
+      redirectOf.set(r, prev);
+      if (!r.frames.length && prev.frames.length) { r.frames = prev.frames; if (prev.initiatorType) r.initiatorType = prev.initiatorType; }
+    }
+  }
   requests.push(r);
   // 记录加密调用、往里追时：新请求里的值出现在哪个函数的返回值里，就接着往它里面追（接口那一类，和带正文的请求）
   if (callRec.active && (reqCatOf(r) === 'xhr' || r.postData !== undefined)) scheduleExpand();
@@ -3651,7 +3674,9 @@ const TRACE_DEPTH_MAX = 5;
 const TRACE_POINTS_MAX = 160;
 const callRec = { active: false, starting: false, points: 0, scripts: 0, seeds: 0, traced: 0, seedField: '', startedAt: 0, stoppedAt: 0, note: '',
   /** 盯着的浏览器自带函数（写给人看的）；hooked：其中有页面在记录前就换掉了的（盯的是换上去的函数） */
-  watching: '', hooked: '' };
+  watching: '', hooked: '',
+  /** 2026-12-06 spa14：记录着的 WASM 导出函数（写给人看的） */
+  wasm: '' };
 let callRecReply: ((data: any) => void) | null = null;
 let callRecBar: HTMLElement | null = null;
 /** 原文里像是有加密函数的脚本才去解析（CryptoJS 的属性名，摘要、加密、签名的名字，摘要的初始值和 HMAC 的填充常量） */
@@ -3966,7 +3991,8 @@ async function startCallRecording(): Promise<void> {
     const selReq = reqSelected ? requests.find((x) => x.requestId === reqSelected) : undefined;
     const wf = watchFor ?? (selReq && !points.length && !seeds.length ? { field: '', watches: watchesFor(selReq) } : null);
     const watches: CallRecordWatch[] = wf && !(sf && sf.field === wf.field && sf.seeds.length) ? wf.watches : [];
-    if (!points.length && !seeds.length && !watches.length) {
+    // 2026-12-06 spa14：页面里有 WASM 模块的，后台也在它们导出的函数上记录（脚本里没认出加密函数也开始）
+    if (!points.length && !seeds.length && !watches.length && !(wasmPanel?.count() ?? 0)) {
       callRec.note = !scripts.length ? '还没有脚本（先连接调试器、打开页面）'
         : '在 ' + scripts.length + ' 个脚本里没认出加密函数（CryptoJS 的入口、名字像摘要 / 加密 / 签名的函数、含摘要常量的函数都没有）'
           + (sf ? '，「' + sf.field + '」也没找到可以开始追的写入位置' : '。先点一个加密字段：找到它的写入位置后再开始记录，会从写它的函数往里追');
@@ -3979,7 +4005,7 @@ async function startCallRecording(): Promise<void> {
     const all = [...seeds, ...points.filter((x) => !seedKeys.has(x.key))];
     const sent = all.slice(0, CALL_POINTS_MAX);
     const plan: CallRecordPlan = { points: sent.map((x) => x.point), maxRows: CRYPTO_CALLS_MAX, maxMs: 15 * 60_000, ...(watches.length ? { watches } : {}) };
-    say(plan.points.length ? '正在 ' + plan.points.length + ' 个函数上下断点…' : '正在浏览器自带的 ' + watchText(watches) + ' 上下断点…');
+    say(plan.points.length ? '正在 ' + plan.points.length + ' 个函数上下断点…' : watches.length ? '正在浏览器自带的 ' + watchText(watches) + ' 上下断点…' : '正在 WASM 导出函数上下断点…');
     const data = await new Promise<any>((resolve) => {
       callRecReply = resolve;
       window.setTimeout(() => { if (callRecReply === resolve) { callRecReply = null; resolve(null); } }, 30_000);
@@ -3989,8 +4015,10 @@ async function startCallRecording(): Promise<void> {
     const ok = armed.filter((x) => x.ok).length;
     const wArmed: { ok: boolean; native?: boolean; error?: string }[] = Array.isArray(data?.watches) ? data.watches : [];
     const wok = wArmed.filter((x) => x.ok).length;
-    if (!data?.success || (ok === 0 && wok === 0)) {
-      callRec.note = '没能开始记录：' + (data?.error ?? armed.find((x) => x.error)?.error ?? wArmed.find((x) => x.error)?.error ?? '后台没有答复');
+    const wsArmed: { label: string; ok: boolean; error?: string }[] = Array.isArray(data?.wasm) ? data.wasm : [];
+    const wsOk = wsArmed.filter((x) => x.ok);
+    if (!data?.success || (ok === 0 && wok === 0 && wsOk.length === 0)) {
+      callRec.note = '没能开始记录：' + (data?.error ?? armed.find((x) => x.error)?.error ?? wArmed.find((x) => x.error)?.error ?? wsArmed.find((x) => x.error)?.error ?? '后台没有答复');
       return;
     }
     // 新的一次记录，后台的编号（第几次调用、进出的先后、第几个函数）都从头来：上一次记录留下的调用整体挪到前面去，
@@ -4015,7 +4043,8 @@ async function startCallRecording(): Promise<void> {
     // 后台按同样的次序一个个下（同一个函数只有一项）
     callRec.watching = watchText(watches.filter((_, i) => wArmed[i]?.ok));
     callRec.hooked = watches.filter((_, i) => wArmed[i]?.ok && wArmed[i]?.native === false).map((w) => WATCH_TEXT[w.what]).join('、');
-    rtLog('info', '开始记录加密调用：' + (callRec.points ? '在 ' + withEntries + ' 个脚本的 ' + callRec.points + ' 个加密函数上' : '没认出加密函数')
+    callRec.wasm = wsOk.length > 3 ? wsOk.length + ' 个 WASM 导出函数' : wsOk.map((x) => x.label).join('、');
+    rtLog('info', '开始记录加密调用：' + (callRec.points ? '在 ' + withEntries + ' 个脚本的 ' + callRec.points + ' 个加密函数上' : '没认出加密函数') + (callRec.wasm ? '；在 ' + callRec.wasm + ' 上' : '')
       + (callRec.watching ? '；盯着浏览器自带的 ' + callRec.watching + (callRec.hooked ? '（' + callRec.hooked + ' 页面已经换成了自己的函数，盯的是换上去的那个；刷新页面后盯浏览器自带的）' : '') : '')
       + (seedOk ? '；从写「' + sf!.field + '」的 ' + seedOk + ' 个函数往里追' : '') + (ok < plan.points.length ? '（另外 ' + (plan.points.length - ok) + ' 个没设上断点）' : '')
       + (all.length > sent.length ? '（共 ' + all.length + ' 个，只记录前 ' + sent.length + ' 个）' : '') + '。让页面再发一次请求，再点新请求里的加密字段');
@@ -4054,7 +4083,7 @@ function updateCallRecBar(): void {
   }
   if (callRec.active) {
     const tracedOk = recPoints.filter((m) => m.kind === 'traced' && m.depth >= 1 && m.ok).length;
-    text.textContent = '正在记录加密调用（' + [callRec.points ? callRec.scripts + ' 个脚本里的 ' + callRec.points + ' 个加密函数' : '', callRec.seeds ? '从写「' + callRec.seedField + '」的 ' + callRec.seeds + ' 个函数往里追' + (tracedOk ? '，已追到 ' + tracedOk + ' 个函数' : '') : ''].filter(Boolean).join('；')
+    text.textContent = '正在记录加密调用（' + [callRec.points ? callRec.scripts + ' 个脚本里的 ' + callRec.points + ' 个加密函数' : '', callRec.wasm, callRec.seeds ? '从写「' + callRec.seedField + '」的 ' + callRec.seeds + ' 个函数往里追' + (tracedOk ? '，已追到 ' + tracedOk + ' 个函数' : '') : ''].filter(Boolean).join('；')
       + (callRec.watching ? (callRec.points || callRec.seeds ? '；' : '') + '盯着浏览器自带的 ' + callRec.watching : '')
       + '），已记录 ' + n + ' 次' + (nativeCalls.length ? '，停在浏览器自带的函数上 ' + nativeCalls.length + ' 次' : '') + '。'
       + (callRec.hooked ? '页面已经把 ' + callRec.hooked + ' 换成了自己的函数：要看是哪段代码调用浏览器自带的那个，记录着的时候刷新页面。' : '')
@@ -4847,6 +4876,8 @@ const scriptLabel = (sc: Script): string => sc.url ? shortUrl(sc.url) : '没有�
 function frameSpot(fr: CallRecordFrame): { text: string; code: string | null } {
   const fn = fr.functionName || '(匿名函数)';
   const at = frameScriptOffset(fr);
+  // 2026-12-06 spa14：WASM 函数的帧：列号是模块里的字节位置，按 DevTools 的写法写成十六进制（Wasm.wasm 0xda）
+  if (!at && /.wasm(?:[?#]|$)|^wasm:/i.test(fr.url)) return { text: shortUrl(fr.url) + ' 0x' + fr.columnNumber.toString(16) + ' · ' + fn, code: null };
   if (!at) return { text: (fr.url ? shortUrl(fr.url) : '没有地址的脚本') + ' 第 ' + (fr.lineNumber + 1) + ' 行 · ' + fn, code: null };
   const sc = at.sc;
   const pm = restoredPosOf.get(sc);
@@ -5376,6 +5407,81 @@ async function sm2VerdictLines(c: Sm2Cipher, ver: { v: Sm2Verified; call: CallRe
  * 拿记录到的加密调用对这个字段。settled：加密方式确定了（拿参数在本地重算出了这个值，或当密文用参数里的密钥解开了）。
  * 只有返回值对上的：加密位置确定，算法接着用别的办法核对。返回 null：用户已经点了别的字段
  */
+/**
+ * 2026-12-06 用户（spa14.scrape.center）：「接口地址：https://spa14.scrape.center/api/movie/?limit=10&offset=0&sign=598859561 插件没有分析出来，继续改进」。
+ * sign 是 Wasm.wasm 的导出函数 encrypt(offset, 秒级时间戳) 的返回值（记录加密调用时在导出函数的入口读参数、出口读返回值）。这里写：
+ *   - 参数各是什么：这次请求里的哪个字段（值相同的），或调用时的时间戳（秒、毫秒）；
+ *   - 函数体是一串整数运算的（不分支、不调用、不读写内存，core/wasm-code.ts）：写成算式，拿这次调用的参数按 WASM 的规则重算，
+ *     与这个值相同才写出来，并给出算得一样的 JS；
+ *   - 函数体做不成算式的：写原因，参数、返回值照样写
+ */
+function wasmVerdictLines(c: CallRecordRow, v: string, r: NetworkRequestInfo, f: WireField): { lines: HTMLElement[]; settled: boolean; note: string } {
+  const out: HTMLElement[] = [];
+  const fr = c.frames[0];
+  const bytes = fr ? wasmPanel?.bytesOf(fr.scriptId, fr.url) ?? null : null;
+  let fn: WasmFunc | undefined;
+  let expr: WExpr | null = null;
+  let why = '';
+  if (bytes && fr) {
+    try {
+      fn = exportedFunctions(bytes).find((x) => x.entry === fr.columnNumber);
+      if (fn) { const e = functionExpr(bytes, fn); if ('expr' in e) expr = e.expr; else why = e.why; }
+      else why = '在模块里没对上这个函数';
+    } catch (e: any) { why = '模块读不了（' + String(e?.message ?? e).slice(0, 80) + '）'; }
+  } else why = '没拿到模块的字节';
+  const name = fn?.name ?? /导出函数 (\S+?)（/.exec(c.label)?.[1] ?? 'WASM 函数';
+  // 参数：函数自己这一帧读到的（入口时的前几个局部变量）
+  const params = c.args.filter((a) => a.frame === 0 && a.s !== undefined).sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+  const fields = wireFieldsOf(r);
+  const idents = new Set<string>();
+  const ident = (want: string, i: number): string => {
+    let id = /^[A-Za-z_$][\w$]*$/.test(want) && !/^(?:var|let|const|function|return|new|this|class|if|else|for|while|do|in|of|typeof|void|delete)$/.test(want) ? want : String.fromCharCode(97 + (i % 26));
+    while (idents.has(id)) id += '_';
+    idents.add(id);
+    return id;
+  };
+  const roles = params.map((a, i) => {
+    const t = a.s!;
+    // 这次请求里值相同的字段（不算这个字段自己）
+    const same = fields.filter((g) => g !== f && g.value === t);
+    if (same.length) {
+      const g = same[0];
+      return { label: g.path, line: '这次请求的' + same.map((x) => WHERE_LABEL[x.where] + ' ' + x.path).join('、') + (same.length > 1 ? '（这次几个都是这个值）' : ''), id: ident(g.field, i) };
+    }
+    // 调用时的时间戳
+    const n = Number(t);
+    if (/^\d{9,13}$/.test(t) && Number.isFinite(n)) {
+      if (Math.abs(n * 1000 - c.time) <= 120_000) return { label: '时间戳（秒）', line: '调用时的时间，秒级时间戳（' + new Date(n * 1000).toLocaleString() + '）', id: ident('ts', i) };
+      if (Math.abs(n - c.time) <= 120_000) return { label: '时间戳（毫秒）', line: '调用时的时间，毫秒级时间戳（' + new Date(n).toLocaleString() + '）', id: ident('ts', i) };
+    }
+    return { label: '参数 ' + (i + 1), line: '', id: ident('', i) };
+  });
+  let settled = false;
+  if (expr) {
+    let got: bigint | null = null;
+    try { got = evalExpr(expr, params.map((a) => BigInt(a.s!))); } catch { got = null; }
+    if (got !== null && /^-?\d+$/.test(v) && got === BigInt(v)) {
+      const t = exprText(expr, roles.map((x) => x.label));
+      out.push(provHead('ok', '加密方式', 'WASM 函数 ' + name + '（' + wasmModuleLabel(fr, c.label) + ' 导出的，整数运算）'));
+      out.push(provLine('info', f.path + ' = ' + t.text + (t.notes.length ? '（' + t.notes.join('；') + '）' : '')));
+      out.push(provEvidence('依据：拿这次调用的参数（' + params.map((a) => a.s).join('，') + '）按 WASM 的规则算这个函数体，结果 ' + got + ' 就是这个值'));
+      settled = true;
+    } else why = '函数体写成算式后，拿这次调用的参数重算对不上';
+  }
+  if (!settled) out.push(provLine('info', '这个值是 WASM 函数 ' + name + '（' + wasmModuleLabel(fr, c.label) + ' 导出的）的返回值' + (why ? '；函数体' + (why.startsWith('函数体') ? why.slice(3) : why) + '，没写成算式，要看算法到「WASM」页看这个函数' : '')));
+  params.forEach((a, i) => out.push(provLine('info', '参数 ' + (i + 1) + ' = ' + a.s + (roles[i].line ? '：' + roles[i].line : ''))));
+  if (settled && expr) {
+    const js = functionJs(name, expr, roles.map((x) => x.id));
+    if (js) { out.push(provLine('info', '写成 JS（与 WASM 算的一样）：')); out.push(bodyBlock(js, { plain: true })); }
+  }
+  return { lines: out, settled, note: settled ? '' : 'WASM 函数 ' + name + ' 的返回值就是这个值' + (why ? '；函数体' + (why.startsWith('函数体') ? why.slice(3) : why) + '，没写成算式' : '') };
+}
+const wasmModuleLabel = (fr: CallRecordFrame | undefined, label = ''): string => {
+  const tail = fr ? fr.url.split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? '' : '';
+  if (fr && tail && !/^wasm:/.test(fr.url)) return tail;
+  // 记录里的名字：WASM 导出函数 encrypt（Wasm.wasm）
+  return /（([^（）]+)）$/.exec(label)?.[1] ?? 'WASM 模块';
+};
 async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: () => boolean, progress: (text: string) => void): Promise<RecordedVerdict | null> {
   const out: HTMLElement[] = [];
   const res: RecordedVerdict = { lines: out, settled: false, note: '' };
@@ -5471,7 +5577,8 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
   const matches = search?.matches ?? [];
   const recomputed = matches.find((m) => m.how === 'recomputed');
   // 返回了这个值的调用里最里面的那一个：没有别的返回这个值的调用是在它执行期间发生的（外面几层只是把它传出来）
-  const returnedAll = matches.filter((m) => m.how !== 'recomputed').map((m) => ({ m, c: byId.get(m.id)! })).filter((x) => !!x.c);
+  // WASM 导出函数返回的是数：短的值（0、10 这种）碰巧相等的多，不算（2026-12-06 spa14）
+  const returnedAll = matches.filter((m) => m.how !== 'recomputed').map((m) => ({ m, c: byId.get(m.id)! })).filter((x) => !!x.c && (x.c.kind !== 'wasm' || v.length >= 6));
   let innermost = returnedAll[0] ?? null;
   /** 外面几层：也返回了这个值、算出它的那次调用是在它们执行期间发生的（由里到外） */
   let outer: CallRecordRow[] = [];
@@ -5544,6 +5651,17 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     res.settled = rsa.padding.kind !== 'unknown';
     res.located = true;
     if (!res.settled) res.note = 'RSA 的模幂核对上了，填充对不上已知的几种';
+  } else if (returned && byId.get(returned.id)?.kind === 'wasm') {
+    // 2026-12-06 spa14：WASM 导出函数的返回值。加密位置是调用它的那一行（调用栈第 1 帧），算法看函数体
+    const c = byId.get(returned.id)!;
+    shown = c;
+    placeAt = out.length;
+    out.push(provHead('ok', '加密位置', c.label));
+    const w = wasmVerdictLines(c, v, r, f);
+    out.push(...w.lines);
+    res.settled = w.settled;
+    res.located = true;
+    if (!w.settled) res.note = w.note;
   } else if (returned) {
     const c = byId.get(returned.id)!;
     shown = c;
@@ -7365,6 +7483,9 @@ function renderRequestDetail(r: NetworkRequestInfo): void {
   kids.push(renderResponseSection(r));
   const stack = reqSection('调用栈', '点一帧在还原后代码里定位；「Sources」在源代码面板里打开这一行，在那里下断点，下次发这个请求时停下，插件会解码那个函数', r.frames.length || undefined);
   kids.push(stack.box);
+  // 重定向之后浏览器跟着发的：调用栈是重定向之前那一次的
+  const redirFrom = redirectOf.get(r);
+  if (redirFrom && r.redirectFrom) stack.body.appendChild(provLine('info', '服务器把 ' + shortReqUrl(redirFrom.url) + ' 重定向（' + r.redirectFrom.status + '）到这里，这一次是浏览器跟着发的' + (r.frames.length ? '：下面是重定向之前那一次的调用栈' : '')));
   if (r.frames.length === 0) {
     stack.body.appendChild(provLine('info muted', '没有调用栈：不是页面脚本发出的，或调试器连接之前就发出了'));
     reqDetailEl.replaceChildren(...kids);
@@ -9262,8 +9383,8 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
     }
 
     case 'network-response': {
-      // 2026-12-03 路线第 8 项：返回头到了，记下状态码与类型
-      const r = requests.find((x) => x.requestId === ev.requestId);
+      // 2026-12-03 路线第 8 项：返回头到了，记下状态码与类型（重定向时同一个 requestId 有几次：返回头是最后那一次的）
+      const r = [...requests].reverse().find((x) => x.requestId === ev.requestId);
       if (r) {
         const was = reqCatOf(r);
         r.status = ev.status; r.mimeType = ev.mimeType;

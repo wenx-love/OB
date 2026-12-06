@@ -737,6 +737,8 @@ function networkRequestOf(p: any): NetworkRequestInfo | null {
   return {
     requestId: String(p.requestId), method: String(p.request.method || ''), url, type: String(p.type || 'Other'), time: typeof p.wallTime === 'number' ? Math.round(p.wallTime * 1000) : Date.now(), frames, headers,
     initiatorType: String(p.initiator?.type || ''), ...(p.documentURL ? { documentURL: String(p.documentURL) } : {}),
+    // 2026-12-06 spa14：服务器重定向之后浏览器跟着发的这一次（同一个 requestId，带着前一次的返回头）：发起方是 other，没有调用栈
+    ...(p.redirectResponse ? { redirectFrom: { url: String(p.redirectResponse.url || ''), status: Number(p.redirectResponse.status) || 0 } } : {}),
     ...(body !== null ? { postData: body.slice(0, POST_DATA_MAX), ...(body.length > POST_DATA_MAX ? { postDataTruncated: true } : {}) } : p.request.hasPostData ? { postDataTruncated: true } : {}),
   };
 }

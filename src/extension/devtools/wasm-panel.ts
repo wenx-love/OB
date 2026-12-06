@@ -142,6 +142,15 @@ export function initWasmPanel(ctx: WasmPanelCtx) {
     },
     /** 记录表里显示的名字：模块短名 */
     shortName(scriptId: string): string { const m = mods.get(scriptId); return m ? short(m) : 'wasm#' + scriptId; },
+    /** 2026-12-06 spa14：模块的字节（核对记录到的 WASM 调用、把函数写成算式）。脚本编号对不上的（刷新过）按地址找；没有字节给 null */
+    bytesOf(scriptId: string, url = ''): Uint8Array | null {
+      const m = mods.get(scriptId);
+      if (m?.bytes) return m.bytes;
+      if (url) for (const o of mods.values()) if (o.url === url && o.bytes) return o.bytes;
+      return null;
+    },
+    /** 页面里有几个 WASM 模块 */
+    count(): number { return mods.size; },
     onPageReset(): void { mods.clear(); render(); },
     refresh: render,
   };
