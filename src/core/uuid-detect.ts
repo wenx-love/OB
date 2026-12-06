@@ -64,8 +64,11 @@ export interface UuidSource {
   unresolved: string | null;
   /** 生成之后又做过的、不改变它是 UUID 的处理（按先后）：转大写、转小写、去掉连字符 */
   transforms: UuidTransform[];
-  /** 生成的 UUID 又取了摘要（md5(uuid())）：摘要函数的名字、按名字认的算法、函数范围（找不到定义时 null）。transforms 只记摘要之后的（转大小写） */
-  hash?: { name: string; algo: string; fn: { start: number; end: number } | null };
+  /**
+   * 生成的 UUID 又取了摘要（md5(uuid())）：摘要函数的名字、按名字认的算法、函数范围（找不到定义时 null）。transforms 只记摘要之后的（转大小写）；
+   * inner：取摘要之前对 UUID 做的处理（md5(uuid().replace(/-/g, '')) 摘要的是去掉连字符的 32 个字符），没有时不给
+   */
+  hash?: { name: string; algo: string; fn: { start: number; end: number } | null; inner?: UuidTransform[] };
   /**
    * 写 Cookie 的：同一个函数里先读了同名 Cookie，写入在以读到的值为条件的分支里（没有时才生成）：读的那一处（start、end），
    * 那个 if 的条件（test），写入在 if 的哪一支（branch：then 是条件成立的那一支，else 是 else 那一支）
@@ -396,16 +399,19 @@ function traceValue(p: NodePath, steps: string[], tr: UuidTransform[], code: str
     if (prop === 'replace' && t.isRegExpLiteral(p.node.arguments[0]) && /^\\?-$/.test((p.node.arguments[0] as t.RegExpLiteral).pattern) && (p.node.arguments[0] as t.RegExpLiteral).flags.includes('g')
       && t.isStringLiteral(p.node.arguments[1]) && (p.node.arguments[1] as t.StringLiteral).value === '') { tr.unshift('strip-dashes'); return traceValue(obj(), steps, tr, code, depth + 1, hashed); }
     if (prop === 'replaceAll' && t.isStringLiteral(p.node.arguments[0]) && (p.node.arguments[0] as t.StringLiteral).value === '-' && t.isStringLiteral(p.node.arguments[1]) && (p.node.arguments[1] as t.StringLiteral).value === '') { tr.unshift('strip-dashes'); return traceValue(obj(), steps, tr, code, depth + 1, hashed); }
-    // 摘要：md5(uuid())。往里找第一个参数；摘要里面转的大小写不影响输出，不记（transforms 只记摘要外面的）；摘要套摘要不认
+    // 摘要：md5(uuid())。往里找唯一的参数；摘要里面做的处理（去掉连字符、转大小写）改变的是被摘要的串，记在 hash.inner，
+    // 不进 transforms（transforms 只记摘要外面的）；摘要套摘要不认。
+    // 只认一个参数的：blueimp-md5 的 md5(x, key) 是 HMAC-MD5，md5(x, key, true) 返回的是原始字节（93 审查 4fb02fd）
     const hashName = t.isIdentifier(c) ? c.name : prop;
     const algo = hashAlgo(hashName);
     if (algo && p.node.arguments.length >= 1) {
       const a0 = (p.get('arguments') as NodePath[])[0];
-      if (hashed || !a0.isExpression()) return null;
-      const inner = traceValue(a0, steps, [], code, depth + 1, true);
+      if (hashed || p.node.arguments.length !== 1 || !a0.isExpression()) return null;
+      const innerTr: UuidTransform[] = [];
+      const inner = traceValue(a0, steps, innerTr, code, depth + 1, true);
       if (!inner || (!inner.gen && !inner.unresolved)) return null;
       const { fp } = resolveCallee(p as NodePath<t.CallExpression>);
-      return { ...inner, hash: { name: hashName!, algo, fn: fp ? { start: fp.node.start!, end: fp.node.end! } : null } };
+      return { ...inner, hash: { name: hashName!, algo, fn: fp ? { start: fp.node.start!, end: fp.node.end! } : null, ...(innerTr.length ? { inner: innerTr } : {}) } };
     }
     const direct = callGen(p as NodePath<t.CallExpression>);
     if (direct) return { gen: direct, unresolved: null };
@@ -459,6 +465,16 @@ function armOf(x: NodePath): t.Node | null {
     case 'TryStatement': return key === 'block' ? x.node : null;
     case 'OptionalCallExpression': return key === 'arguments' ? x.node : null;
     case 'OptionalMemberExpression': return key === 'property' ? x.node : null;
+    // a ||= b、a &&= b、a ??= b：左边已有值（或没有值）时右边不执行（93 审查 4fb02fd）
+    case 'AssignmentExpression': return key === 'right' && (n.operator === '||=' || n.operator === '&&=' || n.operator === '??=') ? x.node : null;
+    // 带标签的块：块里有 break 这个标签时，可以跳过后面的赋值（out: { if (skip) break out; n = uuid(); }）。没有这样的 break 的照常；带标签的循环照循环算
+    case 'LabeledStatement': {
+      if (key !== 'body' || LOOPS.has(x.node.type)) return null;
+      const label = n.label.name;
+      let breaks = false;
+      x.traverse({ Function(q: NodePath) { q.skip(); }, BreakStatement(q: NodePath<t.BreakStatement>) { if (q.node.label?.name === label) { breaks = true; q.stop(); } } } as any);
+      return breaks ? x.node : null;
+    }
   }
   return LOOPS.has(n.type) && (key === 'body' || key === 'update') ? x.node : null;
 }
@@ -477,6 +493,9 @@ function reachingDef(use: NodePath<t.Identifier>, b: Binding): NodePath | null {
   const add = (d: NodePath): boolean => {
     if (d.isVariableDeclarator()) {
       if (!t.isIdentifier(d.node.id, { name })) return false;
+      // for (var n of list) / for (var n in obj)：没有初始值，但每一圈都给 n 赋值（93 审查 4fb02fd）：定不了
+      const decl = d.parentPath;
+      if (decl?.parentPath && (decl.parentPath.isForInStatement() || decl.parentPath.isForOfStatement()) && decl.key === 'left') return false;
       // 没有初始值的重复声明（var n;）不改变值
       if (d.node.init) defs.push({ path: d, value: d.get('init') as NodePath });
       return true;
@@ -494,8 +513,13 @@ function reachingDef(use: NodePath<t.Identifier>, b: Binding): NodePath | null {
   for (const d of defs) { const e = d.path.node.end; if (e != null && e <= us && (!chosen || e > chosen.path.node.end!)) chosen = d; }
   if (!chosen || chosen.path.node.start == null) return null;
   const pick = chosen;
+  const ps = pick.path.node.start!, pe = pick.path.node.end!;
+  // 选中的那次在循环里每一圈都会重新执行的部分（循环体、条件、update）：这个循环不用管。
+  // for 的 init、for-in/of 的 right 只执行一次，算在循环外面（for (var n = uuid(); …) { 用 n; n = other(); }：第二圈用的是 other()，93 审查 4fb02fd）
+  const onceIn = (loop: t.Node): boolean => (t.isForStatement(loop) && !!loop.init && covers(loop.init, ps, pe))
+    || ((t.isForInStatement(loop) || t.isForOfStatement(loop)) && covers(loop.right, ps, pe));
   for (let q: NodePath | null = use.parentPath; q && q.node !== fn; q = q.parentPath) {
-    if (!LOOPS.has(q.node.type) || covers(q.node, pick.path.node.start!, pick.path.node.end!)) continue;
+    if (!LOOPS.has(q.node.type) || (covers(q.node, ps, pe) && !onceIn(q.node))) continue;
     const loop = q.node;
     if (defs.some((d) => d !== pick && covers(loop, d.path.node.start!, d.path.node.end!))) return null;
   }
@@ -542,7 +566,11 @@ function cookieReadOf(w: NodePath): NonNullable<UuidSource['cookieRead']> | null
       if (hit) return;
       if (q.isCallExpression()) hit = ok(q.node, q);
       else if (q.isIdentifier() && q.isReferencedIdentifier()) {
-        const v = valueOf(q as NodePath<t.Identifier>);
+        // 读的那一次要支配条件（每条路径上都执行过）：if (useCookie) e = Cookie.read("x") 这种只在有时读，不算（93 审查 4fb02fd）。
+        // 只赋过一次值的也走 reachingDef（valueOf 的单值路径不看支配）
+        const b = q.scope.getBinding(q.node.name);
+        if (!b || b.kind === 'param' || b.kind === 'module' || !b.path.isVariableDeclarator()) return;
+        const v = reachingDef(q as NodePath<t.Identifier>, b);
         if (!v) return;
         // var e = Cookie.read("x") || ""
         const n = v.isLogicalExpression() ? v.node.left : v.node;
