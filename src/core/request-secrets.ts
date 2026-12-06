@@ -8,7 +8,7 @@
  */
 import { WireField } from './semantic-names.js';
 import { isBinaryString } from './binary-payload.js';
-import { base64Bytes } from './algo-kit.js';
+import { base64Canonical } from './algo-kit.js';
 
 export type SecretGroup = 'header' | 'cookie' | 'query' | 'body';
 
@@ -65,10 +65,11 @@ export function secretShape(value: string, depth = 0): string | null {
   if (/^jQuery\d{8,}_\d{10,}$/.test(v)) return null;
   if (/^[0-9a-f]+$/i.test(v) && v.length >= 16 && /[a-f]/i.test(v)) return v.length + ' 位十六进制';
   const letters = /^[A-Za-z]+$/.test(v);
-  if (letters) return v.length >= 24 && distinct(v) >= 14 && /[a-z]/.test(v) && /[A-Z]/.test(v) ? '随机串' : null;
+  // 只有字母的：能按 Base64 解开（编码器写得出来的）标 Base64，与「值」那一行一致（9d 复核 B1）
+  if (letters) return v.length >= 24 && distinct(v) >= 14 && /[a-z]/.test(v) && /[A-Z]/.test(v) ? (base64Canonical(v) ? 'Base64' : '随机串') : null;
   if (/^[A-Za-z0-9+/]+={0,2}$/.test(v) || /^[A-Za-z0-9_-]+={0,2}$/.test(v)) {
     const b64ish = /[+/=]/.test(v) || (/\d/.test(v) && /[A-Za-z]/.test(v));
-    if (v.length >= 12 && b64ish && distinct(v) >= 8 && !/^[a-z]+(-[a-z]+)+$/i.test(v)) return /[+/=]/.test(v) || base64Bytes(v) ? 'Base64' : '随机串'; // 只有字母数字的分不清是 Base64 还是随机串：能按 Base64 解开的标 Base64，与点开后「值」那一行一致（9d 复核 T1，易盾的 dt）
+    if (v.length >= 12 && b64ish && distinct(v) >= 8 && !/^[a-z]+(-[a-z]+)+$/i.test(v)) return base64Canonical(v) ? 'Base64' : /[+/=]/.test(v) ? '编码串' : '随机串'; // 带 + / = 却解不开的（长度不对）不说是 Base64 // 只有字母数字的分不清是 Base64 还是随机串：能按 Base64 解开的标 Base64，与点开后「值」那一行一致（9d 复核 T1，易盾的 dt）
     return null;
   }
   // 用分隔符拼起来的：有一段像算出来的就算

@@ -49,6 +49,16 @@ export function base64Bytes(s: string): Bytes | null {
   }
   return out;
 }
+/**
+ * 编码器写得出来的 Base64：解开再编回去（不算末尾的 =，URL 写法换回标准写法）与原文相同。长度除以 4 余 2、3 的，最后一个字符多出来的低位
+ * 必须是 0：两段 Math.random().toString(36) 连起来的 'k3j9x8q2m1z7p4w5v6n0b8' 不是（9d 复核 B2）。长度是 4 的倍数的字母数字串都是
+ */
+export function base64Canonical(s: string): Bytes | null {
+  const b = base64Bytes(s);
+  if (!b) return null;
+  const std = s.replace(/=+$/, '').replace(/-/g, '+').replace(/_/g, '/');
+  return base64Of(b).replace(/=+$/, '') === std ? b : null;
+}
 export function base64Of(b: Bytes): string {
   let s = '';
   for (let i = 0; i < b.length; i += 3) {

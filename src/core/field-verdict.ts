@@ -14,7 +14,7 @@
  * 签名常见的拼法：固定格式、排序后的参数串、JSON 正文、竖线分隔）。
  */
 import {
-  type Bytes, utf8Bytes, utf8Text, hexOf, hexBytes, base64Bytes, base64Of, md5, sha1, sha256, sm3, hmac, type DigestName, DIGESTS,
+  type Bytes, utf8Bytes, utf8Text, hexOf, hexBytes, base64Bytes, base64Canonical, base64Of, md5, sha1, sha256, sm3, hmac, type DigestName, DIGESTS,
   MD5_T, MD5_INIT, SHA1_INIT, SHA1_K, SHA256_INIT, SHA256_K, SM3_IV, SM3_T,
 } from './algo-kit.js';
 import type { CryptoFinding } from './crypto-detect.js';
@@ -105,7 +105,7 @@ export function valueShape(value: string, near?: number): ValueShape {
   if (/^\d+$/.test(v)) return { bytes: null, enc: null, text: v.length + ' 个字符，全是数字' };
   const hx = v.length >= 8 ? hexBytes(v) : null;
   if (hx) return { bytes: hx, enc: /[A-F]/.test(v) && !/[a-f]/.test(v) ? 'HEX' : 'hex', text: v.length + ' 个字符，十六进制' + (/[A-F]/.test(v) && !/[a-f]/.test(v) ? '（大写）' : '') + '，' + hx.length + ' 个字节' };
-  const b = v.length >= 12 ? base64Bytes(v) : null;
+  const b = v.length >= 12 ? base64Canonical(v) : null;
   if (b) return { bytes: b, enc: /[-_]/.test(v) ? 'base64url' : 'base64', text: v.length + ' 个字符，Base64' + (/[-_]/.test(v) ? '（URL 写法）' : '') + '，解码后 ' + b.length + ' 个字节' };
   const st = near === undefined ? null : stampedParts(v, near);
   if (st) {

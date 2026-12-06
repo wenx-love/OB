@@ -694,7 +694,7 @@ async function clearSiteCache(): Promise<string> {
   userPicked = false;
   // 2026-12-04：清理后马上按当前页面重新生成——停在断点上就重新分析这一处断点，没停就再试一次不下断点解码（selectScript 里会试）
   manualPanel?.rerun();
-  if (activeScript) selectScript(activeScript);
+  if (activeScript) { ++pickSeq; selectScript(activeScript); }
   rtLog('info', '已清理 ' + origin + ' 的插件缓存');
   return '已清理 ' + origin + ' 的插件缓存：保存的脚本与还原结果、上次选中的文件，以及这次取得的解码值、断点值和请求证据。页面当前加载的脚本仍在列表里，正在按当前页面重新生成（停在断点上时重新分析这一处断点）。';
 }
@@ -2871,11 +2871,24 @@ function sameFieldIn(x: NetworkRequestInfo, r: NetworkRequestInfo, f: WireField)
  * 2026-12-06 9d（易盾的 fp）：这次页面加载里 2 个以上的请求都带着同一个值——是加载页面时算好的，再发请求不会重算，
  * 记录加密调用时要刷新页面才记得到。提示里写「刷新页面」，不写「让页面再发一次请求」
  */
-function sameThroughLoad(r: NetworkRequestInfo, f: WireField): boolean {
+function sameThroughLoad(r: NetworkRequestInfo, f: WireField): 'load' | 'stored' | null {
   const h = fieldHistory(r, f);
-  if (h.reqs < 2) return false;
+  if (h.reqs < 2) return null;
   const k = valueLifecycle(h.cur, h.prev).kind;
-  return k === 'per-load' || k === 'per-load-unknown' || k === 'constant';
+  if (k !== 'per-load' && k !== 'per-load-unknown' && k !== 'constant') return null;
+  // 带着这个值的请求别的字段也都一样（轮询同一个接口、同一秒发两次）：可能是每次都重算、只是输入相同，不能说不会重算（9d 复核 R1）
+  const others = new Set(requests.filter((x) => sameFieldIn(x, r, f).includes(f.value)).map((x) => wireFieldsOf(x)
+    .filter((g) => !(g.where === f.where && g.path === f.path)).map((g) => g.where + ':' + g.path + '=' + g.value).sort().join('&')));
+  if (others.size < 2) return null;
+  // 刷新页面也不变：存在 Cookie 或本地存储里，刷新只是读出来，不重算（9d 复核 R2，酷狗的 kg_mid 这种）
+  return k === 'constant' ? 'stored' : 'load';
+}
+/** 记录加密调用时要怎么让页面重算这个值 */
+function recomputeHint(r: NetworkRequestInfo, f: WireField): string {
+  const w = sameThroughLoad(r, f);
+  return w === 'load' ? '这个值在这次页面加载里不变，是加载页面时算的，再发请求不会重算：刷新页面，再点新请求里的这个字段'
+    : w === 'stored' ? '这个值刷新页面也不变，多半存在 Cookie 或本地存储里，刷新只是读出来：清掉这个网站的 Cookie 和本地存储再刷新页面，再点新请求里的这个字段'
+    : '让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段';
 }
 function fieldHistory(r: NetworkRequestInfo, f: WireField): { cur: string[]; reqs: number; apis: number; prev: string[][] } {
   // 一串重定向只算一个请求（spa14：/api/movie?… 被 301 到 /api/movie/?…，两次带着同一个 sign）：r 所在的那一串只留 r，别的只留最早那一次
@@ -3530,7 +3543,7 @@ function literalInScripts(v: string, except: string): boolean {
   let budget = 12_000_000;
   let hit = false;
   const look = (url: string, src: string): boolean => {
-    if (url === except || src.length > budget || url.includes(v)) return false;
+    if (url === except || src.length > budget || urlCarries(url, v)) return false;
     budget -= src.length;
     return src.includes(v) && !jsonpCallback(url, src);
   };
@@ -3547,9 +3560,18 @@ function jsonpEarlier(url: string, r: NetworkRequestInfo, v: string): boolean { 
  * 发 J(?token=V)、J 返回 cb({"token":"V"})，之后的请求带 V，原来说成服务器给的）
  */
 function carries(x: NetworkRequestInfo, v: string): boolean {
-  if (x.url.includes(v)) return true;
-  try { if (x.url.includes(encodeURIComponent(v))) return true; } catch { /* 有孤立的代理字符 */ }
-  return typeof x.postData === 'string' && x.postData.includes(v);
+  // 按字段比（9d 复核 C1–C4）：请求头、Cookie 里带着的也算；地址参数、表单、JSON 正文都是解码后的值，整段地址里碰巧有这一段不算。
+  // 正文拆不出字段的（整段 raw-body）看它里面有没有
+  return wireFieldsOf(x).some((g) => g.value === v || (g.where === 'raw-body' && v.length >= 8 && g.value.includes(v))) || urlCarries(x.url, v);
+}
+/** 地址的路径里原样有这个值（/api/item/V），或有一个参数解码后就是它 */
+function urlCarries(url: string, v: string): boolean {
+  let u: URL;
+  try { u = new URL(url); } catch { return url.includes(v); }
+  if (v.length >= 8 && u.pathname.includes(v)) return true;
+  let hit = false;
+  u.searchParams.forEach((x) => { if (x === v) hit = true; });
+  return hit;
 }
 /** 这个地址的返回内容是 JSONP（以脚本的形式在脚本列表里、或 DevTools 发现的脚本里）：回调参数和函数名；不是、或还没有返回内容时 null */
 function jsonpOfUrl(url: string): { param: string; name: string } | null {
@@ -3617,7 +3639,7 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
     const lineOf = (code: string, at: number): number => code.slice(0, at).split('\n').length;
     for (const sc of scripts) {
       // 这次请求自己的返回内容（JSONP）给不出它的参数；地址里带着这个值的脚本是把它原样带回来的
-      if (sc.url === r.url || sc.url.includes(v)) continue;
+      if (sc.url === r.url || urlCarries(sc.url, v)) continue;
       const restored = typeof sc.recovered === 'string' && !!restoredPosOf.get(sc);
       const at = inCode(sc.source);
       const rat = at < 0 && restored ? inCode(sc.recovered as string) : -1;
@@ -3637,7 +3659,7 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
     // 不在左侧列表里的脚本：页面 HTML 里的内联脚本（服务器生成页面时写进去的值常在这里，例如 window.xxx = '…'）、运行时生成的脚本
     for (const d of discoveredScripts.values()) {
       if (retiredScriptIds.has(d.scriptId) || typeof d.source !== 'string' || d.source.length > 3_000_000 || scripts.some((sc) => sc.url === d.url && sc.source === d.source)) continue;
-      if (d.url && d.url === r.url) continue;
+      if (d.url && (d.url === r.url || urlCarries(d.url, v))) continue;
       res.otherScripts++;
       const at = inCode(d.source);
       if (at < 0) continue;
@@ -3964,9 +3986,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
       + (callRec.seeds ? '已经在从写「' + callRec.seedField + '」的函数往里追，它们这次也没有被调用：这次请求走的不是找到的那个写入位置'
         : '停止记录后点「再记录」，会从这个字段的写入位置所在的函数往里追（要先在下面找到它的写入位置）')));
   }
-  const reload = sameThroughLoad(r, f);
-  const again = reload ? '这个值在这次页面加载里不变，是加载页面时算的，再发请求不会重算：刷新页面，再点新请求里的这个字段'
-    : '让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段';
+  const again = recomputeHint(r, f);
   if (callRec.active) { if (!recorded?.note && !during) out.push(provLine('info', '正在记录加密调用：这次请求是开始记录之前发的。' + again)); }
   else {
     out.push(actionLink('要确定它的加密位置和算法：点这里开始记录加密调用，然后' + again, '在脚本里认出的摘要、HMAC、加密、签名函数上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); }));
@@ -3991,7 +4011,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   // 与这个字段无关。与标准相同的只在写入位置所在的脚本里说；别的脚本只说改过的（与标准不同的）
   const own = new Set(prepared.filter((x) => x.writers.length).map((x) => x.sc));
   // 摘要在单独的库里（sign 写在 app.js、md5 在 md5.min.js）：写入位置所在的脚本里按名字调用了它的，也说（9d 复核）
-  const calledByWriter = (name: string): boolean => prepared.some((x) => x.writers.length > 0 && new RegExp('(^|[^\\w$])' + name.replace(/[$]/g, '\\$') + '\\s*\\(').test(x.code));
+  const calledByWriter = (name: string): boolean => prepared.some((x) => x.writers.length > 0 && new RegExp('(^|[^\\w$.])' + name.replace(/[$]/g, '\\$') + '\\s*\\(').test(x.code));
   for (const sc of checked) {
     progress('正在核对「' + f.path + '」的加密方式：' + shortUrl(sc.url) + ' 里的摘要函数用固定输入核对（只读）…');
     const vectors = await digestVectorsOf(sc);
@@ -5153,7 +5173,7 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
     // 退休后调试器里没有了，源码取存下来的那一份
     const len = d ? String(d.source).length : cap ? cap.source.length : null;
     const h = provHead('ok', label, url, { hint: [what, req?.status ? '返回 ' + req.status : cap ? '返回 ' + cap.status : '', len !== null ? len.toLocaleString() + ' 个字符' + (cap?.truncated && !d ? '，只存了前面这些' : '') : ''].filter(Boolean).join('，') });
-    return sc ? provClick(h, '在脚本列表里打开它', () => selectScript(sc)) : h;
+    return sc ? provClick(h, '在脚本列表里打开它', () => { ++pickSeq; selectScript(sc); }) : h;
   };
   if (ch || seed.length) {
     kids.push(provHead('ok', '挑战页', (ch ? '打开 ' + shortUrl(ch.url) : '页面文档') + ' 返回 412' + (seed.length ? '，同时用 Set-Cookie 发了 ' + seed.map((x) => x.name + '（' + (x.s.httpOnly ? 'HttpOnly，' : '') + cookieLifeText(x.s) + '）').join('、') : '')));
@@ -5257,7 +5277,7 @@ function challengeSection(r: NetworkRequestInfo): HTMLElement | null {
     kids.push(provClick(h, '在脚本列表里打开它', () => {
       const s = scriptSourceOf(url);
       const sc = scripts.find((x) => x.url === url) ?? (s ? addScript(url, s.text, undefined, shortUrl(url) + '（挑战页加载的）') : null);
-      if (sc) selectScript(sc); else setStatus('没有拿到这个脚本的源码');
+      if (sc) { ++pickSeq; selectScript(sc); } else setStatus('没有拿到这个脚本的源码');
     }));
     kids.push(...copyScript(url));
   }
@@ -6489,7 +6509,7 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     }
   }
   const sm2Note = '记录到 ' + cryptoCalls.length + ' 次加密调用，里面没有 SM2 加密内部的 SM3 调用（输入是 x2 ‖ 明文 ‖ y2、或以 x2 ‖ y2 开头的那种）：C3 和 C2 的先后、明文核对不了'
-    + (callRec.startedAt > r.time ? (sameThroughLoad(r, f) ? '。这次请求是开始记录之前发的，这个值在这次页面加载里不变（加载页面时算的）：刷新页面，点新的那一次请求' : '。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求')
+    + (callRec.startedAt > r.time ? (sameThroughLoad(r, f) ? '。这次请求是开始记录之前发的：' + recomputeHint(r, f) : '。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求')
       : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? '。这次请求是停止记录之后发的：点记录期间发的那一次请求，或点「再记录」后让页面再发一次'
       : '（页面里算 SM3 的函数没认出来，或没有记录到）');
   // RSA：记录到的模幂调用（底数、指数、模、返回值都是大整数）里，返回值就是这个值的那一次，在本地重算核对
@@ -6662,10 +6682,10 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
   else {
     const n = before.length;
     res.note = '记录到 ' + cryptoCalls.length + ' 次加密调用（发这次请求之前的 ' + n + ' 次）：没有哪一次的返回值是这个值' + (search?.kinds.length ? '，拿它们的参数按标准的 ' + search.kinds.join('、') + '（连同 HMAC）重算也算不出' : '')
-      + (search?.timedOut ? '（调用太多，没对完）' : '') + (callRec.startedAt > r.time ? (sameThroughLoad(r, f) ? '。这次请求是开始记录之前发的，这个值在这次页面加载里不变（加载页面时算的）：刷新页面，点新的那一次请求' : '。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求')
+      + (search?.timedOut ? '（调用太多，没对完）' : '') + (callRec.startedAt > r.time ? (sameThroughLoad(r, f) ? '。这次请求是开始记录之前发的：' + recomputeHint(r, f) : '。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求')
         : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? '。这次请求是停止记录之后发的，算它的那几次调用没有记录：点记录期间发的那一次请求，或点「再记录」后让页面再发一次'
         : '。算它的函数不在记录着的函数里（名字被压缩了、算法是页面自己写的），或者算出来之后又处理过'
-          + (callRec.seeds ? '；正在从写「' + callRec.seedField + '」的函数往里追（已追到 ' + recPoints.filter((m) => m.kind === 'traced' && m.depth >= 1 && m.ok).length + ' 个函数）：每发一次请求追深一层，' + (sameThroughLoad(r, f) ? '这个值在这次页面加载里不变，要刷新页面' : '让页面再发一次') + '，再点新请求里的这个字段'
+          + (callRec.seeds ? '；正在从写「' + callRec.seedField + '」的函数往里追（已追到 ' + recPoints.filter((m) => m.kind === 'traced' && m.depth >= 1 && m.ok).length + ' 个函数）：每发一次请求追深一层，' + (sameThroughLoad(r, f) ? recomputeHint(r, f) : '让页面再发一次，再点新请求里的这个字段')
             : callRec.active ? '' : '；点「再记录」会从这个字段的写入位置所在的函数往里追'));
   }
   if (shown) {
