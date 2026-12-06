@@ -2880,7 +2880,9 @@ function sameThroughLoad(r: NetworkRequestInfo, f: WireField): 'load' | 'stored'
     const c = f.where === 'cookie' ? f.field : requests.flatMap((x) => wireFieldsOf(x)).find((g) => g.where === 'cookie' && g.value === f.value)?.field;
     if (c) return { cookie: c };
     // 里面的毫秒时间戳刷新后也没变：重算会换时间，是存着读出来的（2026-12-07 93 实测易盾的 fp：刷新后整个值连同时间戳都和刷新前一样）
-    if (valueShape(f.value, r.time).stamp) return 'stored';
+    // 整分钟（整点、整天）的时间戳不算：同一个钟头里刷新，重算出来也一样（9d 复核 K1）
+    const st = valueShape(f.value, r.time).stamp;
+    if (st && st.ms % 60000 !== 0) return 'stored';
     // 没有时间戳的（固定接口上不带时间的签名）：刷新可能重算，也可能是存着的
     return 'unchanged';
   }
@@ -2902,8 +2904,8 @@ function recomputeHint(r: NetworkRequestInfo, f: WireField): string {
   const w = sameThroughLoad(r, f);
   // 「这次页面加载里没变」只说可能（每次都变的 _=时间戳、请求号也会让别的字段不同；9d 复核 R3）；刷新页面在两种情况下都管用
   return w === 'load' ? '这个值在这次页面加载里没变，可能是加载页面时算好的：刷新页面（刷新也会让页面重发请求），再点新请求里的这个字段'
-    : w === 'stored' ? '这个值刷新页面也不变，里面的毫秒时间戳也和刷新前一样（重算会换时间）：多半存在本地存储里，刷新只是读出来。在 DevTools「应用」里清掉这个网站的 Local Storage、Session Storage、IndexedDB（不用清 Cookie），再刷新页面，再点新请求里的这个字段'
-    : w === 'unchanged' ? '这个值刷新页面也不变：先刷新页面，再点新请求里的这个字段；还记录不到，多半存在本地存储里，在 DevTools「应用」里清掉这个网站的 Local Storage、Session Storage、IndexedDB 再刷新页面'
+    : w === 'stored' ? '这个值刷新页面也不变，里面的时间戳也和刷新前一样（重算会换时间）：多半存在本地存储里，刷新只是读出来。在 DevTools「应用」里清掉这个网站的 Local Storage、Session Storage、IndexedDB（不用清 Cookie；存在那里的登录状态也会清掉），再刷新页面，再点新请求里的这个字段'
+    : w === 'unchanged' ? '这个值刷新页面也不变：先刷新页面，再点新请求里的这个字段；还记录不到，多半存在本地存储里，在 DevTools「应用」里清掉这个网站的 Local Storage、Session Storage、IndexedDB（存在那里的登录状态也会清掉）再刷新页面'
     : w ? '这个值刷新页面也不变，就是 Cookie ' + w.cookie + ' 的值，刷新只是从 Cookie 里读出来：在浏览器里删掉 Cookie ' + w.cookie + '（DevTools「应用」→ Cookie）再刷新页面，再点新请求里的这个字段'
     : '让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段';
 }
@@ -3726,8 +3728,9 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
       return settled();
     }
   }
-  // ③ 原样出现在更早的返回内容里：服务器给的
-  if (v.length >= 8 && manualPanel) {
+  // ③ 原样出现在更早的返回内容里：服务器给的。空输入的摘要不算（e3b0c442…是空正文的 SHA-256，页面自己算；d41d8cd9…是空文件的 ETag，
+  // 对象存储的列表返回里到处都是；9d 复核 S1）
+  if (v.length >= 8 && manualPanel && !EMPTY_DIGESTS.has(v.toLowerCase()) && !EMPTY_DIGESTS.has(v)) {
     progress('正在核对「' + f.path + '」的加密方式：看它是不是更早的返回内容里给的…');
     const t0 = Date.now();
     const plainish = (x: NetworkRequestInfo): boolean => !/^(image|font|media|stylesheet)$/i.test(x.type) && !/^(image|font|video|audio)\//i.test(x.mimeType ?? '');
@@ -3744,14 +3747,15 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
       res.looked++;
       if (inCode(got.body) < 0) continue;
       const label = requestLabel({ method: x.method, url: x.url });
-      rememberServerGave(v, label);
+      rememberServerGave(v, label, r);
       out.push(provHead('ok', '加密方式', '页面没有算，是' + (prior ? '刷新前那次页面加载里' : '') + '更早的返回内容给的（' + label + '）' + keptIn(r, f)));
       out.push(provEvidence('这个值原样出现在那次的返回内容里：是服务器给的，页面原样带上'));
       return settled();
     }
-    // 刷新前点这个字段时已经查到是哪次返回内容给的：这次页面加载没有再发那个请求，值是存着读出来的
-    const g = serverGave.get(v);
-    if (g && g.load !== pageLoadId) {
+    // 刷新前点这个字段时已经查到是哪次返回内容给的：这次页面加载没有再发那个请求，值是存着读出来的。
+    // 只认同一个网站、而且刷新前的请求里确实带过这个值的（9d 复核 S1）
+    const g = serverGave.get(siteOfLoad(r) + ' ' + v);
+    if (g && g.load !== pageLoadId && fieldHistory(r, f).prev.some((l) => l.includes(v))) {
       out.push(provHead('ok', '加密方式', '页面没有算，是刷新前那次页面加载里更早的返回内容给的（' + g.label + '）' + keptIn(r, f)));
       out.push(provEvidence('刷新前点这个字段时，这个值原样出现在那次的返回内容里；这次页面加载没有再发那个请求，是存着读出来的'));
       return settled();
@@ -3761,11 +3765,24 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
 }
 /** 值 → 原样给出它的那次返回内容（哪一次页面加载里的）：刷新后浏览器不再给刷新前的返回内容，靠这里记着的接上 */
 const serverGave = new Map<string, { label: string; load: string }>();
-function rememberServerGave(v: string, label: string): void {
-  serverGave.delete(v);
-  serverGave.set(v, { label, load: pageLoadId });
+function rememberServerGave(v: string, label: string, r: NetworkRequestInfo): void {
+  const k = siteOfLoad(r) + ' ' + v;
+  serverGave.delete(k);
+  serverGave.set(k, { label, load: pageLoadId });
   if (serverGave.size > 500) serverGave.delete(serverGave.keys().next().value as string);
 }
+/** 这次页面加载的页面地址的来源（第一个页面文档请求的；没有就用这个请求的） */
+function siteOfLoad(r: NetworkRequestInfo): string {
+  const doc = requests.find((x) => x.type === 'Document');
+  try { return new URL(doc?.url ?? r.url).origin; } catch { return ''; }
+}
+/** 空输入的 MD5、SHA-1、SHA-256、SM3（十六进制小写、Base64） */
+const EMPTY_DIGESTS = new Set([
+  'd41d8cd98f00b204e9800998ecf8427e', '1B2M2Y8AsgTpgAmY7PhCfg==', '1B2M2Y8AsgTpgAmY7PhCfg',
+  'da39a3ee5e6b4b0d3255bfef95601890afd80709', '2jmj7l5rSw0yVb/vlWAYkK/YBwk=', '2jmj7l5rSw0yVb/vlWAYkK/YBwk',
+  'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', '47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=', '47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU',
+  '1ab21d8355cfa17f8e61194831e81a8f22bec8c728fefb747ed035eb5082aa2b', 'GrIdg1XPoX+OYRlIMegajyK+yMco/vt0ftA161CCqis=', 'GrIdg1XPoX+OYRlIMegajyK+yMco/vt0ftA161CCqis',
+]);
 /** 「，存在 Cookie X 里」：这个值也是某个 Cookie 的值（字段本身就是那个 Cookie 时不说） */
 function keptIn(r: NetworkRequestInfo, f: WireField): string {
   const c = wireFieldsOf(r).find((g) => g.where === 'cookie' && g.value === f.value && !(f.where === 'cookie' && g.field === f.field));
@@ -10029,7 +10046,12 @@ async function ensurePaneVisible(pre: HTMLPreElement): Promise<void> {
   if (panels.dataset.layout === 'tabs') (document.querySelector(`.ed-tab[data-target='${id}']`) as HTMLElement | null)?.click();
   // 2026-12-07 93（记录着加密调用时刷新页面）：DevTools 自己切到了「源代码」面板，OB-Recover 没在显示，动画帧一直不来，
   // 点写入位置一直停在这里。定时器兜底，先到的那个结束等待
-  await new Promise<void>((r) => { requestAnimationFrame(() => requestAnimationFrame(() => r())); setTimeout(r, 150); });
+  // 面板没在显示（高度是 0）就接着等：滚动要有布局，用户切回来时帧会来；显示着却没有帧（自动化的窗口没在画）时由定时器结束（9d 复核）
+  await new Promise<void>((r) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => r()));
+    const t = (): void => { if (pre.clientHeight > 0) r(); else setTimeout(t, 150); };
+    setTimeout(t, 150);
+  });
 }
 
 async function locateInOtherPane(from: HTMLPreElement): Promise<void> {
