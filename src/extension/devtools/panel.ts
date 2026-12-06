@@ -36,7 +36,7 @@ import type { ViewGain } from '../../core/view-gain.js';
 import { standardVectorMatch, findingNote, type CryptoFinding } from '../../core/crypto-detect.js';
 import { valueShape, digestsOfSize, requestAtoms, variantsFromFindings, variantMatches, jwtKeyAmong, type Atom, type DigestKind } from '../../core/field-verdict.js';
 import { uuidFits, uuidLayoutAfter, uuidLayoutText, uuidHowText, uuidKindText, type UuidSource, type UuidGen, type UuidLayout } from '../../core/uuid-detect.js';
-import { splitSecretFields, SECRET_GROUPS, groupOf } from '../../core/request-secrets.js';
+import { splitSecretFields, SECRET_GROUPS, groupOf, secretTag, jsonpCallback } from '../../core/request-secrets.js';
 import { classifyPayload, readablePlain, sha256Hex, type DecryptCandidate, type OutsideRef } from '../../core/response-decode.js';
 import { isBinaryString, latin1Bytes, bytesString, base64ToBytes, hexDump, knownBinaryFormat, utf8TextOf, binaryFacts, bytesArgCode } from '../../core/binary-payload.js';
 import type { CryptoVectorResult } from '../../core/restored-view.js';
@@ -3188,7 +3188,25 @@ function reqSection(title: string, tip?: string, count?: number): { box: HTMLEle
  * 只列值看起来是页面算出来的字段（request-secrets.ts，按形状推测），分四组；其余的收在最后一行，点开才列
  */
 function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
-  const { secret, plain } = splitSecretFields(wireFieldsOf(r));
+  const split = splitSecretFields(wireFieldsOf(r));
+  // 2026-12-06 易盾报告：JSONP 的回调名（返回内容开头调用的函数）不是加密字段，收进明文
+  const jp = jsonpOfUrl(r.url);
+  const isCallback = (f: WireField): boolean => !!jp && f.where === 'query' && f.path === jp.param && f.value === jp.name;
+  // 原样写在页面的脚本里的值（易盾体验页的 id）：页面没有算，不是加密字段。16 个字符以上才算（短的可能碰巧出现），
+  // 不看这个请求自己的返回内容和 JSONP 的返回内容（那是服务器给的、可能晚于这个请求）
+  const isLiteral = (f: WireField): boolean => f.where !== 'cookie' && f.value.length >= 16 && f.value.length <= 512 && literalInScripts(f.value, r.url);
+  const moved = split.secret.filter((x) => isCallback(x.f) || isLiteral(x.f));
+  const secret = split.secret.filter((x) => !moved.includes(x));
+  const plain = moved.length ? [...moved.map((x) => x.f), ...split.plain] : split.plain;
+  // 同一接口的同一个字段只给一个标签：只有字母数字的分不清 Base64 还是随机串，别的请求里这个字段带了 + / = 的就都标 Base64
+  // （原来 irToken 一次标随机串、一次标 Base64）
+  if (secret.some((x) => x.tag === '随机串')) {
+    const label = requestLabel({ method: r.method, url: r.url });
+    const sibs = requests.filter((x) => x !== r && requestLabel({ method: x.method, url: x.url }) === label).slice(-20);
+    for (const x of secret) {
+      if (x.tag === '随机串' && sibs.some((s) => wireFieldsOf(s).some((g) => g.where === x.f.where && g.path === x.f.path && secretTag(g) === 'Base64'))) x.tag = 'Base64';
+    }
+  }
   if (secret.length > 0) prefetchStackViews(r);
   const { box, body } = reqSection('加密字段', '值看起来是页面算出来的字段（按值的样子挑出来的：摘要、密文、编码、签名、随机串；名字是 sign、token 这类的整数也算）。点一个看它的值、加密方式（核对不出来的写不确定）和写入位置', secret.length);
   const out = document.createElement('div');
@@ -3462,6 +3480,45 @@ async function digestVectorsOf(sc: Script): Promise<CryptoVectorResult[]> {
 /** 页面的名字：域名加路径（不带参数） */
 function pageName(url: string): string { try { const u = new URL(url); return u.host + u.pathname; } catch { return url; } }
 interface FieldOrigin { lines: HTMLElement[]; settled: boolean; looked: number; pageDocs: number; otherScripts: number }
+/** 秒数写成「3 秒」「5 分 2 秒」「2 小时 3 分」 */
+function fmtSeconds(s: number): string {
+  if (s < 60) return s + ' 秒';
+  if (s < 3600) return Math.floor(s / 60) + ' 分' + (s % 60 ? ' ' + (s % 60) + ' 秒' : '');
+  if (s < 86400 * 2) return Math.floor(s / 3600) + ' 小时' + (Math.floor(s / 60) % 60 ? ' ' + (Math.floor(s / 60) % 60) + ' 分' : '');
+  return Math.floor(s / 86400) + ' 天';
+}
+/** literalInScripts 的结果（值 → 是否原样写在脚本里）；脚本列表变了就重来 */
+const literalSeen = { key: '', hits: new Map<string, boolean>() };
+/**
+ * 这个值原样写在页面的脚本里（左侧列表里的脚本、页面 HTML 的内联脚本）：页面没有算。不看 except 这个地址的（请求自己的返回内容）、
+ * JSONP 的返回内容（服务器给的）；一次最多看 12 MB 的原文
+ */
+function literalInScripts(v: string, except: string): boolean {
+  const key = scripts.length + ':' + discoveredScripts.size;
+  if (literalSeen.key !== key) { literalSeen.key = key; literalSeen.hits.clear(); }
+  const memo = literalSeen.hits.get(v + '\n' + except);
+  if (memo !== undefined) return memo;
+  let budget = 12_000_000;
+  let hit = false;
+  const look = (url: string, src: string): boolean => {
+    if (url === except || src.length > budget) return false;
+    budget -= src.length;
+    return src.includes(v) && !jsonpCallback(url, src);
+  };
+  for (const sc of scripts) if (look(sc.url, sc.source)) { hit = true; break; }
+  if (!hit) for (const x of discoveredScripts.values()) if (typeof x.source === 'string' && !retiredScriptIds.has(x.scriptId) && look(x.url, x.source)) { hit = true; break; }
+  if (literalSeen.hits.size > 500) literalSeen.hits.clear();
+  literalSeen.hits.set(v + '\n' + except, hit);
+  return hit;
+}
+/** 这个地址的请求（JSONP）在 r 之前发过 */
+function jsonpEarlier(url: string, r: NetworkRequestInfo): boolean { return requests.some((x) => x !== r && x.url === url && x.time <= r.time); }
+/** 这个地址的返回内容是 JSONP（以脚本的形式在脚本列表里、或 DevTools 发现的脚本里）：回调参数和函数名；不是、或还没有返回内容时 null */
+function jsonpOfUrl(url: string): { param: string; name: string } | null {
+  const sc = scripts.find((x) => x.url === url);
+  const src = sc?.source ?? [...discoveredScripts.values()].find((d) => d.url === url && typeof d.source === 'string')?.source;
+  return typeof src === 'string' ? jsonpCallback(url, src) : null;
+}
 /**
  * 不用找写入位置就能确定的来源，先查（快，点开字段马上有结果）：与别的字段相同（只是事实）；原样写在脚本里、页面的 HTML 里；
  * 原样出现在更早的返回内容里。settled：来源已经确定，lines 里是结论。返回 null：用户已经点了别的字段
@@ -3476,6 +3533,13 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
   const twins = v.length >= 6 ? wireFieldsOf(r).filter((g) => !(g.where === f.where && g.path === f.path) && g.value === v) : [];
   if (twins.length) out.push(provLine('info', '这个值与' + twins.slice(0, 4).map((g) => (FIELD_WHERE[g.where] ?? '') + g.path).join('、') + (twins.length > 4 ? ' 等 ' + twins.length + ' 处' : '')
     + ' 的值完全相同（同一个值带了' + (twins.length === 1 ? '两' : ' ' + (twins.length + 1) + ' ') + '处）'));
+  // 2026-12-06 易盾报告：JSONP 的回调名（callback=__JSONP_x_3）。返回内容开头调用的就是这个函数：页面起的名字，不是加密
+  const jp = f.where === 'query' ? jsonpOfUrl(r.url) : null;
+  if (jp && f.path === jp.param && v === jp.name) {
+    out.push(provHead('ok', '加密方式', '没有加密，是 JSONP 的回调函数名'));
+    out.push(provLine('info', '这个请求的返回内容是一段脚本，开头调用的就是 ' + jp.name + '(…)：页面先定义这个函数，再用它接收返回的数据'));
+    return settled();
+  }
   // JWT：头部和载荷只是 Base64 编码，直接解出来；签名算法写在头部里（这些是值自己写明的，不是推测）
   const jwt = valueShape(v).jwt;
   if (jwt) {
@@ -3506,20 +3570,37 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
     const around = (code: string, at: number): string => ((at > 60 ? '…' : '') + code.slice(Math.max(0, at - 60), at) + (v.length > 48 ? v.slice(0, 48) + '…' : v) + code.slice(at + v.length, at + v.length + 24) + (at + v.length + 24 < code.length ? '…' : '')).replace(/\s+/g, ' ');
     const lineOf = (code: string, at: number): number => code.slice(0, at).split('\n').length;
     for (const sc of scripts) {
+      // 这次请求自己的返回内容（JSONP）给不出它的参数
+      if (sc.url === r.url) continue;
       const restored = typeof sc.recovered === 'string' && !!restoredPosOf.get(sc);
       const at = inCode(sc.source);
       const rat = at < 0 && restored ? inCode(sc.recovered as string) : -1;
       if (at < 0 && rat < 0) continue;
       const spot = at >= 0 ? codeSpot(sc, sc.source, at, false) : codeSpot(sc, sc.recovered as string, rat, true);
+      // 2026-12-06 易盾报告：getconf 的 JSONP 返回内容也在脚本列表里，dt 原来写成「写死在脚本里的常量」。JSONP 的返回内容是服务器给的数据
+      if (at >= 0 && jsonpCallback(sc.url, sc.source)) {
+        // 那次 JSONP 请求要在这次之前（之后的返回内容里有这个值，可能是把它原样带回来）
+        if (!jsonpEarlier(sc.url, r)) continue;
+        out.push(provClick(provHead('ok', '加密方式', '页面没有算，是更早的返回内容给的（' + requestLabel({ method: 'GET', url: sc.url }) + '，JSONP；' + spot.text + '，点这里定位）'), '在返回内容里定位这个值', spot.jump));
+        out.push(provEvidence('这个值原样出现在那次 JSONP 请求的返回内容里：是服务器给的，页面原样带上'));
+        return settled();
+      }
       out.push(provClick(provHead('ok', '加密方式', '页面没有算，是写死在脚本里的常量（' + spot.text + '，点这里定位）'), '在代码里定位这个值', spot.jump));
       return settled();
     }
     // 不在左侧列表里的脚本：页面 HTML 里的内联脚本（服务器生成页面时写进去的值常在这里，例如 window.xxx = '…'）、运行时生成的脚本
     for (const d of discoveredScripts.values()) {
       if (retiredScriptIds.has(d.scriptId) || typeof d.source !== 'string' || d.source.length > 3_000_000 || scripts.some((sc) => sc.url === d.url && sc.source === d.source)) continue;
+      if (d.url && d.url === r.url) continue;
       res.otherScripts++;
       const at = inCode(d.source);
       if (at < 0) continue;
+      if (d.url && jsonpCallback(d.url, d.source)) {
+        if (!jsonpEarlier(d.url, r)) continue;
+        out.push(provHead('ok', '加密方式', '页面没有算，是更早的返回内容给的（' + requestLabel({ method: 'GET', url: d.url }) + '，JSONP）'));
+        out.push(provEvidence('这个值原样出现在那次 JSONP 请求的返回内容里：是服务器给的，页面原样带上'));
+        return settled();
+      }
       const inline = !!d.url && (d.startLine > 0 || d.startColumn > 0);
       // 2026-12-05 用户：「页面没有算，是页面 HTML 里的内联脚本写着的」写简单一点，直接写服务器生成页面时写进 HTML 的内联脚本里
       out.push(provHead('ok', '加密方式', inline ? SERVER_HTML + '的内联脚本里（' + pageName(d.url) + ' 第 ' + (d.startLine + lineOf(d.source, at)) + ' 行）'
@@ -3854,12 +3935,15 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   }
   // 脚本里的摘要函数用固定输入核对过的结果；常量改过的，换掉常量后在本地算，看与页面的结果是不是相同
   const checked = [...new Set([...modified.map((x) => x.sc), ...prepared.map((x) => x.sc), ...libs])].slice(0, 8);
+  // 2026-12-06 用户转来的易盾报告：fp 下面列了 DATracker（统计脚本）里的 sha1、hexMD5「与标准相同」，写这个字段的代码不在那个脚本里，
+  // 与这个字段无关。与标准相同的只在写入位置所在的脚本里说；别的脚本只说改过的（与标准不同的）
+  const own = new Set(prepared.filter((x) => x.writers.length).map((x) => x.sc));
   for (const sc of checked) {
     progress('正在核对「' + f.path + '」的加密方式：' + shortUrl(sc.url) + ' 里的摘要函数用固定输入核对（只读）…');
     const vectors = await digestVectorsOf(sc);
     if (!alive()) return null;
     for (const cv of vectors) {
-      if (cv.result === 'failed') continue;
+      if (cv.result === 'failed' || (cv.result === 'standard' && !own.has(sc))) continue;
       const mine = (variantsOf.get(sc) ?? []).filter((k) => k.name === '改过的 ' + cv.algo);
       const hit = cv.result === 'different' && cv.got ? mine.find((k) => variantMatches(k, 'abc', cv.got!)) : undefined;
       const known = (findingsOf.get(sc) ?? []).some((x) => x.algo === cv.algo);
@@ -6567,7 +6651,10 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   const label = requestLabel({ method: r.method, url: r.url });
   const vals = requests.filter((x) => requestLabel({ method: x.method, url: x.url }) === label).flatMap((x) => wireFieldsOf(x).filter((g) => g.where === f.where && g.path === f.path).map((g) => g.value));
   const shapes = fieldShapes(vals);
-  lines.push(provHead('info', '值', valueShape(f.value).text));
+  // 带时间戳的：与发这个请求的时间比一比（时间戳是发请求时取的，就是每次都变的那一段）
+  const vs = valueShape(f.value);
+  const lag = vs.stamp ? Math.round((r.time - vs.stamp.ms) / 1000) : null;
+  lines.push(provHead('info', '值', vs.text + (lag === null ? '' : Math.abs(lag) <= 2 ? '，就是发这个请求的时间' : lag > 0 ? '，比发这个请求早 ' + fmtSeconds(lag) : '，比发这个请求晚 ' + fmtSeconds(-lag))));
   lines.push(bodyBlock(f.value, { encoded: true }));
   const distinct = [...new Set(vals)];
   // 2026-12-06 华能电商（瑞数）：怎么变（每个请求都换 / 一次页面加载里不变、刷新后换）、各个值共有的那一段

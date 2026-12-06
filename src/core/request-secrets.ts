@@ -79,6 +79,31 @@ export function secretShape(value: string, depth = 0): string | null {
 }
 
 /**
+ * 2026-12-06 用户转来的易盾报告（dun.163.com/trial/jigsaw）：JSONP 请求（<script src="…?callback=__JSONP_x_3">）的回调名被列成「加密字段」，
+ * getconf 的 JSONP 返回内容在脚本列表里，其中的 dt 被说成「写死在脚本里的常量」。
+ * JSONP 的返回内容就是调用回调的一句话（__JSONP_x_3({...})，前面可能有 /**\/、typeof x === "function" &&、x && 、try{）：
+ * 地址里有一个参数的值正是返回内容开头调用的函数名时，这个请求是 JSONP，那个参数是回调名。都不满足时 null
+ */
+export function jsonpCallback(url: string, response: string): { param: string; name: string } | null {
+  let q: URLSearchParams;
+  try { q = new URL(url).searchParams; } catch { return null; }
+  let s = response.slice(0, 600).replace(/^\uFEFF/, '');
+  // 开头的空白、注释、分号、try{
+  for (let i = 0; i < 6; i++) {
+    const t = s.replace(/^\s+/, '').replace(/^\/\*[\s\S]*?\*\//, '').replace(/^\/\/[^\n]*\n/, '').replace(/^;/, '').replace(/^try\s*\{/, '');
+    if (t === s) break;
+    s = t;
+  }
+  s = s.replace(/^typeof\s+([\w$.]+)\s*[!=]==?\s*(['"])(function|undefined)\2\s*&&\s*/, '').replace(/^[\w$.]+\s*&&\s*/, '').replace(/^(window|self|globalThis)\.(?=[A-Za-z_$])/, '');
+  const m = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/.exec(s);
+  if (!m) return null;
+  const name = m[1];
+  let hit: { param: string; name: string } | null = null;
+  q.forEach((value, param) => { if (!hit && (value === name || value === 'window.' + name)) hit = { param, name }; });
+  return hit;
+}
+
+/**
  * 2026-12-06 用户（spa14.scrape.center，截图）：「这里没有记录加密调用这个按钮我怎么点？」地址参数 sign=598862006 是 9 位整数，
  * 按形状算成了明文：「加密字段」是 0 个，记录加密调用的按钮也就没有。名字说它是签名、令牌、摘要的整数（6 位以上）也算。
  * 看名字的最后一个词：apiSign、x-api-sign、HMACSign 算；signTime、sign_type 是签名用的时间、类型，不算

@@ -28,6 +28,35 @@ export interface ValueShape {
   text: string;
   /** 是 JWT：头部、载荷只是 Base64 编码，算法写在头部里 */
   jwt?: JwtParts;
+  /** 用分隔符拼起来、其中一段是时间戳的（易盾的 fp：…:1796571030483）：时间戳的毫秒数 */
+  stamp?: { ms: number };
+}
+/** 2015 年到 2035 年之间的秒、毫秒时间戳 */
+const STAMP_MIN = Date.UTC(2015, 0, 1), STAMP_MAX = Date.UTC(2036, 0, 1);
+/**
+ * 2026-12-06 用户转来的易盾报告：fp 是 190 个字符，面板只写「190 个字符」，没说末尾那段是时间戳。
+ * 用一种分隔符分成 2 到 8 段、其中一段是 10 位（秒）或 13 位（毫秒）时间戳的：各段多长、哪一段是时间戳
+ */
+export function stampedParts(v: string): { sep: string; lens: number[]; index: number; ms: number; unit: '秒' | '毫秒' } | null {
+  for (const sep of [':', '|', '_', ',', ';', '~', '.', '-', '#', '&']) {
+    if (!v.includes(sep)) continue;
+    const parts = v.split(sep);
+    if (parts.length < 2 || parts.length > 8) continue;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (!/^\d{10}$|^\d{13}$/.test(p)) continue;
+      const ms = p.length === 13 ? Number(p) : Number(p) * 1000;
+      if (ms < STAMP_MIN || ms >= STAMP_MAX) continue;
+      return { sep, lens: parts.map((x) => x.length), index: i, ms, unit: p.length === 13 ? '毫秒' : '秒' };
+    }
+  }
+  return null;
+}
+const two = (n: number): string => String(n).padStart(2, '0');
+/** 本地时间：2026-12-06 23:30:30 */
+export function localTime(ms: number): string {
+  const d = new Date(ms);
+  return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds());
 }
 /** JWT 的三段：头部和载荷解码后的 JSON 文本、头部写的算法、被签名的那一段（头部.载荷）、签名的字节 */
 export interface JwtParts { header: string; payload: string; alg: string; algName: string | null; signed: string; sig: Bytes }
@@ -75,6 +104,11 @@ export function valueShape(value: string): ValueShape {
   if (hx) return { bytes: hx, enc: /[A-F]/.test(v) && !/[a-f]/.test(v) ? 'HEX' : 'hex', text: v.length + ' 个字符，十六进制' + (/[A-F]/.test(v) && !/[a-f]/.test(v) ? '（大写）' : '') + '，' + hx.length + ' 个字节' };
   const b = v.length >= 12 ? base64Bytes(v) : null;
   if (b) return { bytes: b, enc: /[-_]/.test(v) ? 'base64url' : 'base64', text: v.length + ' 个字符，Base64' + (/[-_]/.test(v) ? '（URL 写法）' : '') + '，解码后 ' + b.length + ' 个字节' };
+  const st = stampedParts(v);
+  if (st) {
+    const parts = st.lens.map((n, i) => (i === st.index ? '第 ' + (i + 1) + ' 段是' + st.unit + '时间戳（' + localTime(st.ms) + '）' : '第 ' + (i + 1) + ' 段 ' + n + ' 个字符'));
+    return { bytes: null, enc: null, text: v.length + ' 个字符，用「' + st.sep + '」分成 ' + st.lens.length + ' 段：' + parts.join('，'), stamp: { ms: st.ms } };
+  }
   return { bytes: null, enc: null, text: v.length + ' 个字符' };
 }
 
