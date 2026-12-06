@@ -5934,8 +5934,8 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
    */
   const decodeIfHidden = async (sc: Script): Promise<boolean> => {
     if (prepared.some((p) => p.writers.length > 0)) return true;
-    const runtimeId = decodableWithoutPause(sc);
-    if (!runtimeId) return true;
+    let gate = decodableWithoutPause(sc);
+    if (!gate) return true;
     const header = f.where === 'header';
     if (header ? sc.source.toLowerCase().includes(f.field.toLowerCase()) : sc.source.includes(f.field)) {
       const wk = codeKey(sc, false, sc.source) + ':' + f.where + ':' + f.field;
@@ -5950,8 +5950,15 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
       }
       if (raw.length) return true;
     }
+    // 静态分析还没做完：等它（看它有没有解码函数）
+    if ('analyzing' in gate) {
+      progress('正在等 ' + scriptLabel(sc) + ' 的静态分析做完（原文里找不到写「' + f.field + '」的代码，要看它有没有解码函数）…');
+      if (!(await waitAnalyzed(gate.analyzing, () => seq === provSeq))) return false;
+      gate = decodableWithoutPause(sc);
+      if (!gate || 'analyzing' in gate) return true;
+    }
     progress('正在解码 ' + scriptLabel(sc) + ' 里的字符串（原文里找不到写「' + f.field + '」的代码，名字可能是编码的；大的脚本要一分钟左右）…');
-    const got = await decodeForField(sc, runtimeId);
+    const got = await decodeForField(sc, gate.runtimeId);
     if (seq !== provSeq) return false;
     if (got) { needs.delete(sc); evidence = viewEvidenceCheck(); }
     return true;
@@ -10026,12 +10033,28 @@ function tryDecodeWithoutPause(): void {
  * 能不能不下断点解码这个脚本：调试器连着、还没有解码值、对得上当前文档里的脚本、静态分析认出了解码函数（门槛与设置里的相同）。
  * 能：返回当前文档里的脚本编号
  */
-function decodableWithoutPause(sc: Script): string | null {
+function decodableWithoutPause(sc: Script): { runtimeId: string } | { analyzing: DiscoveredScript } | null {
   if (!manualPanel || rtStatus !== 'connected' || allCaptures().some((c) => c.scriptUrl === sc.url)) return null;
   const r = resolveSelectedRuntimeScript(sc);
+  // 2026-12-06 Fable 复核：页面刚加载完就点字段时，3.4 MB 的 app.js 静态分析还没做完，原来这里直接跳过（写入位置：没找到），
+  // 几分钟后再点才解码。还没分析完的交回去，由调用方等它分析完再看（analyzing）
+  if (r.kind === 'not-analyzed') {
+    const d = Array.from(discoveredScripts.values()).find((x) => !retiredScriptIds.has(x.scriptId) && x.url === sc.url && x.source === sc.source);
+    return d ? { analyzing: d } : null;
+  }
   if (r.kind !== 'ok') return null;
   const cands = r.runtime.discoveryResult?.candidates ?? [];
-  return cands.some((c: CandidateDecoder) => !!c.name && (c.confidence === 'high' || (minConfidence === 'medium' && c.confidence === 'medium'))) ? r.runtime.scriptId : null;
+  return cands.some((c: CandidateDecoder) => !!c.name && (c.confidence === 'high' || (minConfidence === 'medium' && c.confidence === 'medium'))) ? { runtimeId: r.runtime.scriptId } : null;
+}
+/** 等一个脚本的静态分析做完（成功或失败），先把它排到分析队列最前面；最多等 limitMs。false：alive() 不再成立 */
+async function waitAnalyzed(d: DiscoveredScript, alive: () => boolean, limitMs = 90_000): Promise<boolean> {
+  bringAnalysisToFront(d.scriptId);
+  const t0 = Date.now();
+  while (!d.analyzed && !d.analysisError && !retiredScriptIds.has(d.scriptId) && Date.now() - t0 < limitMs) {
+    await new Promise((res) => setTimeout(res, 300));
+    if (!alive()) return false;
+  }
+  return true;
 }
 /**
  * 不下断点解码一个脚本（与选中它时同一条路：页面里只读核对、沙箱补出全部调用、应用到右栏），等它做完；返回解出的值的个数。
