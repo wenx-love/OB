@@ -4159,6 +4159,28 @@ function pageFunctionAt(ast, source, s, e) {
   else if (n.params.every((x) => libExports.isIdentifier(x))) argsExpr = "[" + n.params.map((x) => x.name).join(", ") + "]";
   return { start: n.start, end: n.end, ref, thisRef, argsExpr };
 }
+function nestedFnRanges(ast, start, end) {
+  const out = [];
+  traverse$3(ast, {
+    enter(p) {
+      const n = p.node;
+      if (n.start == null || n.end == null) return;
+      if (n.end < start || n.start > end) {
+        p.skip();
+        return;
+      }
+      if (libExports.isFunction(n) && n.start > start && n.end <= end) {
+        out.push([n.start, n.end]);
+        p.skip();
+      }
+    }
+  });
+  return out;
+}
+function offsetDirectlyInRanges(start, end, nested, offset) {
+  if (offset < start || offset > end) return false;
+  return !nested.some(([a, b]) => offset >= a && offset <= b);
+}
 function offsetDirectlyIn(ast, start, end, offset) {
   if (offset < start || offset > end) return false;
   let nested = false;
@@ -4921,7 +4943,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-DxlbvGHi.js",
+          "/assets/decoder-analysis.worker-DVchxTaR.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -6096,9 +6118,9 @@ function initManualPanel(ctx) {
     if (ds && typeof ds.executionContextId === "number") out.push({ index: -1, pauseId: -1, callFrameId: "", functionName: "", scriptId: ds.scriptId, scriptUrl: ds.url, location: { lineNumber: 0, columnNumber: 0 }, scopeTypes: [], contextId: ds.executionContextId });
     return out;
   }
-  async function resolvesTo(f, ref, target, ast, start, end) {
+  async function resolvesTo(f, ref, target, directly) {
     const o = await definedAt(f, ref, target);
-    return o >= 0 && offsetDirectlyIn(ast, start, end, o);
+    return o >= 0 && directly(o);
   }
   async function definedAt(f, ref, target) {
     const g2 = await evalInFrame(f, ref);
@@ -6222,7 +6244,7 @@ function initManualPanel(ctx) {
     }
     return out;
   }
-  async function exportProbe(target, start, end, reads, known) {
+  async function exportProbe(target, start, end, reads, known, pre) {
     if (!paused && !known) return null;
     let fr = [];
     if (paused) {
@@ -6239,30 +6261,34 @@ function initManualPanel(ctx) {
     const out = { frame: null, args: null, values: {}, expected: null };
     const same2 = (sc) => !!sc && typeof sc.source === "string" && sc.url === target.url && sc.source === target.source;
     const doc = fr.map((f2) => ctx.getScript(f2.scriptId)).find(same2);
-    let ast;
-    try {
-      ast = doc ? astOf2(doc) : parseCode(target.source);
-    } catch {
-      out.argsError = "脚本解析失败";
-      return out;
+    const st = !doc && pre && pre.at[0] === start && pre.at[1] === end ? pre : null;
+    let ast = null;
+    if (!st) {
+      try {
+        ast = doc ? astOf2(doc) : parseCode(target.source);
+      } catch {
+        out.argsError = "脚本解析失败";
+        return out;
+      }
     }
-    const fn = pageFunctionAt(ast, target.source, start, end);
+    const fn = ast ? pageFunctionAt(ast, target.source, start, end) : st.fn;
+    const directly = (o) => !!fn && (ast ? offsetDirectlyIn(ast, fn.start, fn.end, o) : offsetDirectlyInRanges(fn.start, fn.end, st.nested, o));
     const own = fn ? fr.find((f2) => {
       const sc = ctx.getScript(f2.scriptId);
       if (!same2(sc)) return false;
       const o = offsetIn(sc.scriptId + ":" + sc.source.length, sc.source, scriptPos(f2, sc));
-      return o >= 0 && offsetDirectlyIn(ast, fn.start, fn.end, o);
+      return o >= 0 && directly(o);
     }) : void 0;
     let scope = own;
-    const outside = fn ? outsideRefFor(ast, target.source, fn.start, fn.end) : null;
+    const outside = fn ? ast ? outsideRefFor(ast, target.source, fn.start, fn.end) : st.outside : null;
     if (!scope && known && fn && outside) {
-      for (const f2 of await evalPlaces(target)) if (await resolvesTo(f2, outside, target, ast, fn.start, fn.end)) {
+      for (const f2 of await evalPlaces(target)) if (await resolvesTo(f2, outside, target, directly)) {
         scope = f2;
         break;
       }
     }
     if (!own && !scope && known && fn) {
-      const fa = fnRangeAt(ast, fn.start, fn.end);
+      const fa = ast ? fnRangeAt(ast, fn.start, fn.end) : st.fa;
       const r = fa ? await closureEval(
         target,
         [{ key: "f", start: fa.start, end: fa.end, arity: fa.arity, names: fa.names, deep: true }],
@@ -6327,7 +6353,7 @@ function initManualPanel(ctx) {
       const sl = lsc.startLine ?? 0;
       lo = offsetIn(lsc.scriptId + ":" + lsc.source.length, lsc.source, { lineNumber: loc.lineNumber - sl, columnNumber: loc.lineNumber === sl ? loc.columnNumber - (lsc.startColumn ?? 0) : loc.columnNumber });
     }
-    if (lo < 0 || !offsetDirectlyIn(ast, fn.start, fn.end, lo)) {
+    if (lo < 0 || !directly(lo)) {
       out.expectedError = "在页面里按 " + fn.ref + " 取到的不是这个函数，没有调用";
       return out;
     }
@@ -14343,6 +14369,12 @@ function runJob(j) {
       return explainText(j.text, j.json?.length ? [...jsonForms(j.text, j.json), ...j.atoms] : j.atoms);
     case "field-writers":
       return writersIn(j.code, j.field, j.header, j.cookie);
+    case "export-static": {
+      const ast = astOf(j.code);
+      const fn = pageFunctionAt(ast, j.code, j.start, j.end);
+      if (!fn) return { at: [j.start, j.end], fn: null, outside: null, fa: null, nested: [] };
+      return { at: [j.start, j.end], fn, outside: outsideRefFor(ast, j.code, fn.start, fn.end), fa: fnRangeAt(ast, fn.start, fn.end), nested: nestedFnRanges(ast, fn.start, fn.end) };
+    }
     case "view-gain": {
       const ast = astOf(j.code);
       for (const n of j.names) {
@@ -14799,7 +14831,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-DxlbvGHi.js",
+        "/assets/decoder-analysis.worker-DVchxTaR.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -15909,7 +15941,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-DxlbvGHi.js",
+          "/assets/decoder-analysis.worker-DVchxTaR.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -20441,8 +20473,8 @@ async function showFieldProvenance(r, f, out) {
   };
   const decodeIfHidden = async (sc) => {
     if (prepared.some((p) => p.writers.length > 0)) return true;
-    const runtimeId = decodableWithoutPause(sc);
-    if (!runtimeId) return true;
+    let gate = decodableWithoutPause(sc);
+    if (!gate) return true;
     const header = f.where === "header";
     if (header ? sc.source.toLowerCase().includes(f.field.toLowerCase()) : sc.source.includes(f.field)) {
       const wk = codeKey(sc, false, sc.source) + ":" + f.where + ":" + f.field;
@@ -20457,8 +20489,14 @@ async function showFieldProvenance(r, f, out) {
       }
       if (raw.length) return true;
     }
+    if ("analyzing" in gate) {
+      progress("正在等 " + scriptLabel(sc) + " 的静态分析做完（原文里找不到写「" + f.field + "」的代码，要看它有没有解码函数）…");
+      if (!await waitAnalyzed(gate.analyzing, () => seq === provSeq)) return false;
+      gate = decodableWithoutPause(sc);
+      if (!gate || "analyzing" in gate) return true;
+    }
     progress("正在解码 " + scriptLabel(sc) + " 里的字符串（原文里找不到写「" + f.field + "」的代码，名字可能是编码的；大的脚本要一分钟左右）…");
-    const got = await decodeForField(sc, runtimeId);
+    const got = await decodeForField(sc, gate.runtimeId);
     if (seq !== provSeq) return false;
     if (got) {
       needs.delete(sc);
@@ -20728,7 +20766,7 @@ function liveScriptId(sc) {
 function decryptArgs(value, form) {
   return form ? JSON.stringify([{ [BYTES_KEY]: form, v: Array.from(latin1Bytes$1(value)) }]) : JSON.stringify([value]);
 }
-async function decryptInSandbox(sc, o, rStart, value, owner = "resp") {
+async function decryptInSandbox(sc, o, rStart, value, owner = "resp", alive) {
   if (typeof sc.recovered !== "string") {
     try {
       await refreshRestoredView(sc);
@@ -20740,10 +20778,12 @@ async function decryptInSandbox(sc, o, rStart, value, owner = "resp") {
   const rs = rStart ?? mapRange(pm, "input-to-gen", o.start, o.start + 1, sc.recovered)?.start;
   if (rs === void 0) return { reason: "在还原后代码里找不到这个函数" };
   const plan = await localTry({ job: "export-plan", code: sc.recovered, at: rs + 1 }, owner, "解密函数：切出它的代码出错");
+  if (alive && !alive()) return { reason: "已经在看别的" };
   if (!plan) return { reason: "没能切出这个函数" };
   if (!plan.ok) return { reason: plan.message };
   const forms = isBinaryString(value) ? ["ArrayBuffer", "Uint8Array"] : [null];
-  const { values, reasons } = await exportValuesFor(sc, plan, { args: decryptArgs(value, forms[0]), expected: "null" });
+  const { values, reasons } = await exportValuesFor(sc, plan, { args: decryptArgs(value, forms[0]), expected: "null" }, owner, alive);
+  if (alive && !alive()) return { reason: "已经在看别的" };
   const missing = missingExternals(plan, values).map((x) => x.name + (reasons.get(x.name) ? "：" + reasons.get(x.name) : ""));
   let last = { reason: "沙箱没有返回结果" };
   for (const form of forms) {
@@ -20898,7 +20938,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-DxlbvGHi.js",
+        "/assets/decoder-analysis.worker-DVchxTaR.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -21563,7 +21603,7 @@ async function tryDecryptCands(value, cands, owner, alive, progress) {
         progress("正在沙箱里解：页面里只读调用 " + x.c.label + " 被 V8 拒绝，切出它和它依赖的代码、读它用到的页面里的值…");
         let sb;
         try {
-          sb = await decryptInSandbox(sc, x.o, x.rStart, value, owner);
+          sb = await decryptInSandbox(sc, x.o, x.rStart, value, owner, alive);
         } catch (e) {
           sb = { reason: errText(e) };
         }
@@ -23400,7 +23440,7 @@ document.getElementById("export-download").addEventListener("click", () => {
 function describeExternal(x) {
   return x.uses.length && x.uses[0] !== x.name ? x.name + "（" + x.uses.join("、") + "）" : x.name;
 }
-async function exportValuesFor(sc, plan, known) {
+async function exportValuesFor(sc, plan, known, owner = "field", alive) {
   const pm = restoredPosOf.get(sc);
   const fnR = pm ? mapRange(pm, "gen-to-input", plan.target.start, plan.target.end, sc.source) : null;
   const origOf = (x) => {
@@ -23410,7 +23450,9 @@ async function exportValuesFor(sc, plan, known) {
     return m ? m[0] : x.name;
   };
   const reads = plan.externals.map((x) => ({ x, orig: origOf(x) }));
-  const probe = fnR && manualPanel ? await manualPanel.exportProbe({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, fnR.start, fnR.end, reads.map((r) => ({ name: r.orig, kind: r.x.kind })), known) : null;
+  const pre = fnR && manualPanel ? await localTry({ job: "export-static", code: sc.source, start: fnR.start, end: fnR.end }, owner, "导出函数：分析 " + shortUrl(sc.url) + " 出错") : null;
+  if (alive && !alive()) return { fnR, probe: null, values: {}, reasons: /* @__PURE__ */ new Map() };
+  const probe = fnR && manualPanel ? await manualPanel.exportProbe({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, fnR.start, fnR.end, reads.map((r) => ({ name: r.orig, kind: r.x.kind })), known, pre) : null;
   const values = {};
   const reasons = /* @__PURE__ */ new Map();
   for (const r of reads) {
@@ -24164,9 +24206,22 @@ function tryDecodeWithoutPause() {
 function decodableWithoutPause(sc) {
   if (!manualPanel || rtStatus !== "connected" || allCaptures().some((c) => c.scriptUrl === sc.url)) return null;
   const r = resolveSelectedRuntimeScript(sc);
+  if (r.kind === "not-analyzed") {
+    const d = Array.from(discoveredScripts.values()).find((x) => !retiredScriptIds.has(x.scriptId) && x.url === sc.url && x.source === sc.source);
+    return d ? { analyzing: d } : null;
+  }
   if (r.kind !== "ok") return null;
   const cands = r.runtime.discoveryResult?.candidates ?? [];
-  return cands.some((c) => !!c.name && (c.confidence === "high" || minConfidence === "medium" && c.confidence === "medium")) ? r.runtime.scriptId : null;
+  return cands.some((c) => !!c.name && (c.confidence === "high" || minConfidence === "medium" && c.confidence === "medium")) ? { runtimeId: r.runtime.scriptId } : null;
+}
+async function waitAnalyzed(d, alive, limitMs = 9e4) {
+  bringAnalysisToFront(d.scriptId);
+  const t0 = Date.now();
+  while (!d.analyzed && !d.analysisError && !retiredScriptIds.has(d.scriptId) && Date.now() - t0 < limitMs) {
+    await new Promise((res) => setTimeout(res, 300));
+    if (!alive()) return false;
+  }
+  return true;
 }
 async function decodeForField(sc, runtimeId) {
   const t0 = performance.now();

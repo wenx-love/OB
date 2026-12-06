@@ -54620,6 +54620,9 @@ function decryptCandidates(ast) {
   });
   return [...out.values()].sort((a, b) => a.rank - b.rank || a.start - b.start);
 }
+function outsideRefFor(ast, source, s, e) {
+  return outsideRefsFor(ast, source, [{ start: s, end: e }])[0].ref;
+}
 function outsideRefsFor(ast, source, items) {
   const fns = items.map(() => null);
   const nested = items.map(() => []);
@@ -54975,6 +54978,63 @@ function planFunctionExport(code, at) {
     strict: isStrictAt(fn, ast),
     renamed
   };
+}
+function pageFunctionAt(ast, source, s, e) {
+  let within2 = null;
+  let around = null;
+  traverse$6(ast, {
+    Function(p) {
+      const n2 = p.node;
+      if (n2.start == null || n2.end == null) return;
+      if (n2.start >= s && n2.end <= e) {
+        if (!within2 || n2.start < within2.node.start) within2 = p;
+        return;
+      }
+      if (n2.start <= s && n2.end >= s) around = p;
+    }
+  });
+  const fn = within2 ?? around;
+  if (!fn) return null;
+  const n = fn.node;
+  const parent = fn.parentPath;
+  const text2 = (x) => source.slice(x.start, x.end);
+  let ref = null;
+  let thisRef = "undefined";
+  if (fn.isFunctionDeclaration() && n.id) ref = n.id.name;
+  else if (parent?.isVariableDeclarator() && libExports$2.isIdentifier(parent.node.id) && parent.node.init === n) ref = parent.node.id.name;
+  else if (parent?.isAssignmentExpression() && parent.node.right === n && libExports$2.isIdentifier(parent.node.left)) ref = parent.node.left.name;
+  else if (parent?.isAssignmentExpression() && parent.node.right === n && libExports$2.isMemberExpression(parent.node.left)) {
+    ref = text2(parent.node.left);
+    thisRef = text2(parent.node.left.object);
+  } else if (fn.isObjectMethod() || parent?.isObjectProperty() && parent.node.value === n) {
+    const key = propKey(fn.isObjectMethod() ? n : parent.node);
+    if (key !== null) {
+      ref = "this[" + JSON.stringify(key) + "]";
+      thisRef = "this";
+    }
+  } else if (fn.isFunctionExpression() && n.id) ref = n.id.name;
+  let argsExpr = null;
+  if (!fn.isArrowFunctionExpression()) argsExpr = "Array.prototype.slice.call(arguments)";
+  else if (n.params.every((x) => libExports$2.isIdentifier(x))) argsExpr = "[" + n.params.map((x) => x.name).join(", ") + "]";
+  return { start: n.start, end: n.end, ref, thisRef, argsExpr };
+}
+function nestedFnRanges(ast, start, end) {
+  const out = [];
+  traverse$6(ast, {
+    enter(p) {
+      const n = p.node;
+      if (n.start == null || n.end == null) return;
+      if (n.end < start || n.start > end) {
+        p.skip();
+        return;
+      }
+      if (libExports$2.isFunction(n) && n.start > start && n.end <= end) {
+        out.push([n.start, n.end]);
+        p.skip();
+      }
+    }
+  });
+  return out;
 }
 const PRE = "(?:hex|b64|str|rstr|any|raw|bin|binl|get|calc|to|do)";
 const DIGEST = "(?:md5|sha_?1|sha_?224|sha_?256|sha_?384|sha_?512|sha_?3|sm3)";
@@ -58260,6 +58320,12 @@ function runJob(j) {
       return explainText(j.text, j.json?.length ? [...jsonForms(j.text, j.json), ...j.atoms] : j.atoms);
     case "field-writers":
       return writersIn(j.code, j.field, j.header, j.cookie);
+    case "export-static": {
+      const ast = astOf(j.code);
+      const fn = pageFunctionAt(ast, j.code, j.start, j.end);
+      if (!fn) return { at: [j.start, j.end], fn: null, outside: null, fa: null, nested: [] };
+      return { at: [j.start, j.end], fn, outside: outsideRefFor(ast, j.code, fn.start, fn.end), fa: fnRangeAt(ast, fn.start, fn.end), nested: nestedFnRanges(ast, fn.start, fn.end) };
+    }
     case "view-gain": {
       const ast = astOf(j.code);
       for (const n of j.names) {
