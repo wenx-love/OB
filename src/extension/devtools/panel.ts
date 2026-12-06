@@ -2871,28 +2871,39 @@ function sameFieldIn(x: NetworkRequestInfo, r: NetworkRequestInfo, f: WireField)
  * 2026-12-06 9d（易盾的 fp）：这次页面加载里 2 个以上的请求都带着同一个值——是加载页面时算好的，再发请求不会重算，
  * 记录加密调用时要刷新页面才记得到。提示里写「刷新页面」，不写「让页面再发一次请求」
  */
-function sameThroughLoad(r: NetworkRequestInfo, f: WireField): 'load' | { cookie: string } | null {
+function sameThroughLoad(r: NetworkRequestInfo, f: WireField): 'load' | 'stored' | 'unchanged' | { cookie: string } | null {
   const h = fieldHistory(r, f);
-  if (h.reqs < 2) return null;
   const k = valueLifecycle(h.cur, h.prev).kind;
-  if (k !== 'per-load' && k !== 'per-load-unknown' && k !== 'constant') return null;
+  // 刷新前的页面加载里也是这个值：这次页面加载里只有一个请求带它也说得上（2026-12-07 93：酷狗刷新后的 dfid、易盾刷新后的 fp）
+  if (k === 'constant') {
+    // 就是某个 Cookie 的值：存在 Cookie 里，刷新只是读出来（9d 复核 R2、R4，酷狗的 kg_mid、kg_dfid）。写明删哪一个
+    const c = f.where === 'cookie' ? f.field : requests.flatMap((x) => wireFieldsOf(x)).find((g) => g.where === 'cookie' && g.value === f.value)?.field;
+    if (c) return { cookie: c };
+    // 里面的毫秒时间戳刷新后也没变：重算会换时间，是存着读出来的（2026-12-07 93 实测易盾的 fp：刷新后整个值连同时间戳都和刷新前一样）
+    if (valueShape(f.value, r.time).stamp) return 'stored';
+    // 没有时间戳的（固定接口上不带时间的签名）：刷新可能重算，也可能是存着的
+    return 'unchanged';
+  }
+  if (h.reqs < 2) return null;
+  if (k !== 'per-load' && k !== 'per-load-unknown') return null;
   // 带着这个值的请求别的字段也都一样（轮询同一个接口、同一秒发两次）：可能是每次都重算、只是输入相同，不能说不会重算（9d 复核 R1）
   const others = new Set(requests.filter((x) => sameFieldIn(x, r, f).includes(f.value)).map((x) => wireFieldsOf(x)
     .filter((g) => !(g.where === f.where && g.path === f.path)).map((g) => g.where + ':' + g.path + '=' + g.value).sort().join('&')));
   if (others.size < 2) return null;
-  // 刷新页面也不变、而且就是某个 Cookie 的值：存在 Cookie 里，刷新只是读出来，不重算（9d 复核 R2、R4，酷狗的 kg_mid 这种）。
-  // 只有这种才叫用户删 Cookie，并写明删哪一个；别的（固定接口上不带时间的签名）刷新就会重算
-  if (k === 'constant') {
-    const c = f.where === 'cookie' ? f.field : requests.flatMap((x) => wireFieldsOf(x)).find((g) => g.where === 'cookie' && g.value === f.value)?.field;
-    if (c) return { cookie: c };
-  }
   return 'load';
+}
+/** 这次页面加载没有算这个值：刷新前就有，而且是存着读出来的（Cookie 的值，或时间戳也没变） */
+function keptFromBefore(r: NetworkRequestInfo, f: WireField): boolean {
+  const w = sameThroughLoad(r, f);
+  return w === 'stored' || (!!w && typeof w === 'object');
 }
 /** 记录加密调用时要怎么让页面重算这个值 */
 function recomputeHint(r: NetworkRequestInfo, f: WireField): string {
   const w = sameThroughLoad(r, f);
   // 「这次页面加载里没变」只说可能（每次都变的 _=时间戳、请求号也会让别的字段不同；9d 复核 R3）；刷新页面在两种情况下都管用
   return w === 'load' ? '这个值在这次页面加载里没变，可能是加载页面时算好的：刷新页面（刷新也会让页面重发请求），再点新请求里的这个字段'
+    : w === 'stored' ? '这个值刷新页面也不变，里面的毫秒时间戳也和刷新前一样（重算会换时间）：多半存在本地存储里，刷新只是读出来。在 DevTools「应用」里清掉这个网站的 Local Storage、Session Storage、IndexedDB（不用清 Cookie），再刷新页面，再点新请求里的这个字段'
+    : w === 'unchanged' ? '这个值刷新页面也不变：先刷新页面，再点新请求里的这个字段；还记录不到，多半存在本地存储里，在 DevTools「应用」里清掉这个网站的 Local Storage、Session Storage、IndexedDB 再刷新页面'
     : w ? '这个值刷新页面也不变，就是 Cookie ' + w.cookie + ' 的值，刷新只是从 Cookie 里读出来：在浏览器里删掉 Cookie ' + w.cookie + '（DevTools「应用」→ Cookie）再刷新页面，再点新请求里的这个字段'
     : '让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段';
 }
@@ -3719,8 +3730,12 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
   if (v.length >= 8 && manualPanel) {
     progress('正在核对「' + f.path + '」的加密方式：看它是不是更早的返回内容里给的…');
     const t0 = Date.now();
-    const earlier = requests.filter((x) => x !== r && x.time <= r.time && !/^(image|font|media|stylesheet)$/i.test(x.type) && !/^(image|font|video|audio)\//i.test(x.mimeType ?? '')).slice(-30).reverse();
-    for (const x of earlier) {
+    const plainish = (x: NetworkRequestInfo): boolean => !/^(image|font|media|stylesheet)$/i.test(x.type) && !/^(image|font|video|audio)\//i.test(x.mimeType ?? '');
+    const earlier = requests.filter((x) => x !== r && x.time <= r.time && plainish(x)).slice(-30).reverse();
+    // 刷新前那次页面加载里的（2026-12-07 93，酷狗刷新后的 dfid：注册设备的 POST 只在第一次加载时发，之后从 Cookie kg_dfid 读）。
+    // 浏览器多半已经不给那次的返回内容了，取不到就跳过
+    const before = (pastLoads[pastLoads.length - 1] ?? []).filter(plainish).slice(-30).reverse();
+    for (const [x, prior] of [...earlier.map((x) => [x, false] as const), ...before.map((x) => [x, true] as const)]) {
       if (Date.now() - t0 > 2500) break;
       if (carries(x, v)) continue;
       const got = await manualPanel.responseBody(x.requestId, x.url);
@@ -3728,12 +3743,33 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
       if ('error' in got || got.base64Encoded) continue;
       res.looked++;
       if (inCode(got.body) < 0) continue;
-      out.push(provHead('ok', '加密方式', '页面没有算，是更早的返回内容给的（' + requestLabel({ method: x.method, url: x.url }) + '）'));
+      const label = requestLabel({ method: x.method, url: x.url });
+      rememberServerGave(v, label);
+      out.push(provHead('ok', '加密方式', '页面没有算，是' + (prior ? '刷新前那次页面加载里' : '') + '更早的返回内容给的（' + label + '）' + keptIn(r, f)));
       out.push(provEvidence('这个值原样出现在那次的返回内容里：是服务器给的，页面原样带上'));
+      return settled();
+    }
+    // 刷新前点这个字段时已经查到是哪次返回内容给的：这次页面加载没有再发那个请求，值是存着读出来的
+    const g = serverGave.get(v);
+    if (g && g.load !== pageLoadId) {
+      out.push(provHead('ok', '加密方式', '页面没有算，是刷新前那次页面加载里更早的返回内容给的（' + g.label + '）' + keptIn(r, f)));
+      out.push(provEvidence('刷新前点这个字段时，这个值原样出现在那次的返回内容里；这次页面加载没有再发那个请求，是存着读出来的'));
       return settled();
     }
   }
   return res;
+}
+/** 值 → 原样给出它的那次返回内容（哪一次页面加载里的）：刷新后浏览器不再给刷新前的返回内容，靠这里记着的接上 */
+const serverGave = new Map<string, { label: string; load: string }>();
+function rememberServerGave(v: string, label: string): void {
+  serverGave.delete(v);
+  serverGave.set(v, { label, load: pageLoadId });
+  if (serverGave.size > 500) serverGave.delete(serverGave.keys().next().value as string);
+}
+/** 「，存在 Cookie X 里」：这个值也是某个 Cookie 的值（字段本身就是那个 Cookie 时不说） */
+function keptIn(r: NetworkRequestInfo, f: WireField): string {
+  const c = wireFieldsOf(r).find((g) => g.where === 'cookie' && g.value === f.value && !(f.where === 'cookie' && g.field === f.field));
+  return c ? '，存在 Cookie ' + c.field + ' 里' : '';
 }
 /** 生成 UUID 的函数在哪个脚本的哪段代码里（还原后的代码，或原文） */
 interface UuidAt { sc: Script; code: string; restored: boolean }
@@ -4868,7 +4904,9 @@ function updateCallRecBar(): void {
       + (callRec.watching ? (callRec.points || callRec.seeds ? '；' : '') + '盯着浏览器自带的 ' + callRec.watching : '')
       + '），已记录 ' + n + ' 次' + (nativeCalls.length ? '，停在浏览器自带的函数上 ' + nativeCalls.length + ' 次' : '') + '。'
       + (callRec.hooked ? '页面已经把 ' + callRec.hooked + ' 换成了自己的函数：要看是哪段代码调用浏览器自带的那个，记录着的时候刷新页面。' : '')
-      + '让页面再发一次请求（重新搜索、翻页或刷新页面），再点新请求里的加密字段；返回内容是加密的，点新的那条请求看「返回内容」';
+      + '让页面再发一次请求（重新搜索、翻页或刷新页面），再点新请求里的加密字段；返回内容是加密的，点新的那条请求看「返回内容」。'
+      // 2026-12-07 93：记录着的时候刷新页面，DevTools 会自己切到「源代码」面板
+      + '刷新页面后 DevTools 可能自己切到「源代码」面板，切回 OB-Recover 再点';
     btn.textContent = '停止记录';
     btn.addEventListener('click', stopCallRecording);
   } else {
@@ -6699,6 +6737,7 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     res.note = '记录到 ' + cryptoCalls.length + ' 次加密调用（发这次请求之前的 ' + n + ' 次）：没有哪一次的返回值是这个值' + (search?.kinds.length ? '，拿它们的参数按标准的 ' + search.kinds.join('、') + '（连同 HMAC）重算也算不出' : '')
       + (search?.timedOut ? '（调用太多，没对完）' : '') + (callRec.startedAt > r.time ? (sameThroughLoad(r, f) ? '。这次请求是开始记录之前发的：' + recomputeHint(r, f) : '。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求')
         : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? '。这次请求是停止记录之后发的，算它的那几次调用没有记录：点记录期间发的那一次请求，或点「再记录」后让页面再发一次'
+        : keptFromBefore(r, f) ? '。' + recomputeHint(r, f)
         : '。算它的函数不在记录着的函数里（名字被压缩了、算法是页面自己写的），或者算出来之后又处理过'
           + (callRec.seeds ? '；正在从写「' + callRec.seedField + '」的函数往里追（已追到 ' + recPoints.filter((m) => m.kind === 'traced' && m.depth >= 1 && m.ok).length + ' 个函数）：每发一次请求追深一层，' + (sameThroughLoad(r, f) ? recomputeHint(r, f) : '让页面再发一次，再点新请求里的这个字段')
             : callRec.active ? '' : '；点「再记录」会从这个字段的写入位置所在的函数往里追'));
@@ -9988,7 +10027,9 @@ async function ensurePaneVisible(pre: HTMLPreElement): Promise<void> {
   if (!panels || pre.clientHeight > 0) return;
   const id = pre === codeOriginal ? 'original' : 'recovered';
   if (panels.dataset.layout === 'tabs') (document.querySelector(`.ed-tab[data-target='${id}']`) as HTMLElement | null)?.click();
-  await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+  // 2026-12-07 93（记录着加密调用时刷新页面）：DevTools 自己切到了「源代码」面板，OB-Recover 没在显示，动画帧一直不来，
+  // 点写入位置一直停在这里。定时器兜底，先到的那个结束等待
+  await new Promise<void>((r) => { requestAnimationFrame(() => requestAnimationFrame(() => r())); setTimeout(r, 150); });
 }
 
 async function locateInOtherPane(from: HTMLPreElement): Promise<void> {
