@@ -3075,7 +3075,7 @@ function reqSection(title: string, tip?: string, count?: number): { box: HTMLEle
 function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
   const { secret, plain } = splitSecretFields(wireFieldsOf(r));
   if (secret.length > 0) prefetchStackViews(r);
-  const { box, body } = reqSection('加密字段', '值看起来是页面算出来的字段（按值的样子挑出来的：摘要、密文、编码、签名、随机串）。点一个看它的值、加密方式（核对不出来的写不确定）和写入位置', secret.length);
+  const { box, body } = reqSection('加密字段', '值看起来是页面算出来的字段（按值的样子挑出来的：摘要、密文、编码、签名、随机串；名字是 sign、token 这类的整数也算）。点一个看它的值、加密方式（核对不出来的写不确定）和写入位置', secret.length);
   const out = document.createElement('div');
   out.className = 'req-prov';
   const chipOf = (f: WireField, tag: string | null): HTMLButtonElement => {
@@ -3111,7 +3111,9 @@ function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
     row.append(label, chips);
     return [row];
   });
-  if (secret.length) body.appendChild(callRecBarEl());
+  // 2026-12-06 用户（spa14，截图）：「这里没有记录加密调用这个按钮我怎么点？」原来没有看起来加密的字段时不给这一行：
+  // 按形状、名字挑会漏，点开的明文字段也要记录才定得了，按钮一直给
+  body.appendChild(callRecBarEl());
   body.append(...groupsOf(secret, 'secret'));
   if (!secret.length) body.appendChild(provLine('info muted', '没有看起来加密的字段'));
   if (r.postDataTruncated) body.appendChild(provLine('warn', r.postData !== undefined ? '正文太大，只拆了前 32 KB' : '正文太大，没有随请求记录下来'));
@@ -5429,8 +5431,9 @@ async function sm2VerdictLines(c: Sm2Cipher, ver: { v: Sm2Verified; call: CallRe
  *   - 函数体是一串整数运算的（不分支、不调用、不读写内存，core/wasm-code.ts）：写成算式，拿这次调用的参数按 WASM 的规则重算，
  *     与这个值相同才写出来，并给出算得一样的 JS；
  *   - 函数体做不成算式的：写原因，参数、返回值照样写
+ * 返回 null：用户已经点了别的字段
  */
-function wasmVerdictLines(c: CallRecordRow, v: string, r: NetworkRequestInfo, f: WireField): { lines: HTMLElement[]; settled: boolean; note: string } {
+async function wasmVerdictLines(c: CallRecordRow, v: string, r: NetworkRequestInfo, f: WireField, alive: () => boolean): Promise<{ lines: HTMLElement[]; settled: boolean; note: string } | null> {
   const out: HTMLElement[] = [];
   const fr = c.frames[0];
   const bytes = fr ? wasmPanel?.bytesOf(fr.scriptId, fr.url) ?? null : null;
@@ -5455,14 +5458,29 @@ function wasmVerdictLines(c: CallRecordRow, v: string, r: NetworkRequestInfo, f:
     idents.add(id);
     return id;
   };
+  // 这次请求里值相同的字段（不算这个字段自己）
+  const sames = params.map((a) => fields.filter((g) => g !== f && g.value === a.s));
+  // 2026-12-06 spa14 第 2 页（offset=10）：limit、offset 都是 10，原来取了第一个，算式写成 limit + …（错的）。
+  // 值相同的字段不止一个：看调用处的代码，传进去的实参写进了哪个字段（arg-fields.ts，在 Worker 里）；分不出的写不确定
+  const picked = new Map<number, WireField>();
+  const amb = sames.map((s, i) => ({ i, names: [...new Set(s.map((g) => g.field))] })).filter((x) => sames[x.i].length > 1);
+  const callerAt = amb.length && c.frames[1] ? frameScriptOffset(c.frames[1]) : null;
+  if (callerAt) {
+    const got = await localTry<(string | null)[]>({ job: 'arg-fields', code: callerAt.sc.source, at: callerAt.offset, args: amb.map((x) => ({ index: params[x.i].at ?? x.i, names: x.names })), argc: params.length }, 'field', '加密方式核对：看调用处的代码出错');
+    if (!alive()) return null;
+    got?.forEach((nm, k) => { const g = nm ? sames[amb[k].i].filter((x) => x.field === nm) : []; if (g.length === 1) picked.set(amb[k].i, g[0]); });
+  }
+  const pickedWhy: string[] = [];
   const roles = params.map((a, i) => {
     const t = a.s!;
-    // 这次请求里值相同的字段（不算这个字段自己）
-    const same = fields.filter((g) => g !== f && g.value === t);
-    if (same.length) {
-      const g = same[0];
-      return { label: g.path, line: '这次请求的' + same.map((x) => WHERE_LABEL[x.where] + ' ' + x.path).join('、') + (same.length > 1 ? '（这次几个都是这个值）' : ''), id: ident(g.field, i) };
+    const same = sames[i];
+    const g = picked.get(i) ?? (same.length === 1 ? same[0] : null);
+    if (g) {
+      const others = same.filter((x) => x !== g);
+      if (others.length) pickedWhy.push('依据：参数 ' + (i + 1) + ' = ' + t + '，' + others.map((x) => WHERE_LABEL[x.where] + ' ' + x.path).join('、') + ' 也是这个值；调用处的代码把传进去的这个实参写进了 ' + g.path);
+      return { label: g.path, line: '这次请求的' + WHERE_LABEL[g.where] + ' ' + g.path, id: ident(g.field, i) };
     }
+    if (same.length) return { label: '参数 ' + (i + 1), line: '这次请求的' + same.map((x) => WHERE_LABEL[x.where] + ' ' + x.path).join('或') + '（几个都是这个值，不确定是哪个）', id: ident('', i) };
     // 调用时的时间戳
     const n = Number(t);
     if (/^\d{9,13}$/.test(t) && Number.isFinite(n)) {
@@ -5485,6 +5503,7 @@ function wasmVerdictLines(c: CallRecordRow, v: string, r: NetworkRequestInfo, f:
   }
   if (!settled) out.push(provLine('info', '这个值是 WASM 函数 ' + name + '（' + wasmModuleLabel(fr, c.label) + ' 导出的）的返回值' + (why ? '；函数体' + (why.startsWith('函数体') ? why.slice(3) : why) + '，没写成算式，要看算法到「WASM」页看这个函数' : '')));
   params.forEach((a, i) => out.push(provLine('info', '参数 ' + (i + 1) + ' = ' + a.s + (roles[i].line ? '：' + roles[i].line : ''))));
+  for (const w of pickedWhy) out.push(provEvidence(w));
   if (settled && expr) {
     const js = functionJs(name, expr, roles.map((x) => x.id));
     if (js) { out.push(provLine('info', '写成 JS（与 WASM 算的一样）：')); out.push(bodyBlock(js, { plain: true })); }
@@ -5672,7 +5691,8 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     shown = c;
     placeAt = out.length;
     out.push(provHead('ok', '加密位置', c.label));
-    const w = wasmVerdictLines(c, v, r, f);
+    const w = await wasmVerdictLines(c, v, r, f, alive);
+    if (!w) return null;
     out.push(...w.lines);
     res.settled = w.settled;
     res.located = true;
@@ -6953,7 +6973,7 @@ function renderResponseSection(r: NetworkRequestInfo): HTMLElement {
  * 多了脚本、多了还原视图、停过断点、换了当前脚本，都可能让原来解不出的解得出
  */
 const respDone = new Map<string, { r: NetworkRequestInfo; lines: HTMLElement[]; final: boolean; world: string; enc: boolean }>();
-/** 返回内容是加密的：这条请求的详情里要有「记录加密调用」那一行（请求里没有加密字段时上面没有），补在这一节里 */
+/** 返回内容是加密的：这条请求的详情里要有「记录加密调用」那一行（「加密字段」那一节里一直有；这里是兜底），补在这一节里 */
 function ensureRecBar(out: HTMLElement): void {
   // 等这条请求的详情放到页面上再看：正在画的时候，上一条请求的那一行还在页面上
   setTimeout(() => { if (out.isConnected && !(callRecBar && callRecBar.isConnected)) out.before(callRecBarEl()); }, 0);

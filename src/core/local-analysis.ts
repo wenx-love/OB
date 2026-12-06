@@ -19,6 +19,7 @@ import { decryptCandidates, outsideRefsFor, outsideRefFor, type DecryptCandidate
 import { planFunctionExport, pageFunctionAt, nestedFnRanges, type ExportPlan, type ExportReject, type PageFunctionRef } from './function-export.js';
 import { cryptoEntries, matchCalls, explainText, jsonForms, paramsAt, traceFns, computedHeaderWrites, type TraceFn, type CryptoEntry, type RecordedCall, type CallSearch, type TextPart } from './crypto-calls.js';
 import { findFieldWriters, relateAcrossScripts, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from './field-writers.js';
+import { argFields, type ArgAsk } from './arg-fields.js';
 import { uuidSources, uuidGensNamed, type UuidSource, type UuidGen } from './uuid-detect.js';
 import { parseSm2Cipher, verifySm2, sm2KeySpots, sm2KeyUses, sm2SignMatch, type Sm2KeySpot, type Sm2KeyUse, type Sm2Verified, type Sm2SignMatch } from './sm2.js';
 import { rsaDecryptWithKeys, rsaKeySpots, type RsaKeyDecrypt, type RsaKeySpot } from './rsa-key.js';
@@ -74,6 +75,8 @@ export type LocalJob =
   | { job: 'computed-writes'; code: string }
   /** 这些位置各自所在的函数的参数名 */
   | { job: 'fn-params'; code: string; offsets: number[] }
+  /** 2026-12-06 spa14：at 处的调用的这几个实参各写进了请求的哪个字段（值和几个字段都相同时分是哪个；arg-fields.ts） */
+  | { job: 'arg-fields'; code: string; at: number; args: ArgAsk[]; argc: number }
   /** 一段文字是由哪些值拼出来的 */
   /** json：别处见到的 JSON 文字（请求体、记录到的调用的参数）：消息里的 JSON 是由它改写出来的，整段标出来（crypto-calls.ts 的 jsonForms） */
   | { job: 'explain-text'; text: string; atoms: { label: string; text: string }[]; json?: { label: string; text: string }[] }
@@ -140,7 +143,7 @@ export interface DigestResult {
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[] }
 /** field-scan 的结果。gain：还原视图比原文多得出什么（要等还原视图）；null 时 writers 是原文里的写入位置 */
 export interface FieldScan { gain: ViewGain; writers: FieldWriter[] | null }
-export type LocalResult = FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
+export type LocalResult = FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[];
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -293,6 +296,8 @@ function runJob(j: LocalJob): LocalResult {
       return computedHeaderWrites(astOnce(j.code) as any);
     case 'fn-params':
       return paramsAt(astOf(j.code) as any, j.offsets);
+    case 'arg-fields':
+      return argFields(astOf(j.code) as any, j.code, j.at, j.args, j.argc);
     case 'explain-text':
       return explainText(j.text, j.json?.length ? [...jsonForms(j.text, j.json), ...j.atoms] : j.atoms);
     case 'field-writers':

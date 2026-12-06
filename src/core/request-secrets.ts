@@ -2,7 +2,7 @@
  * 2026-12-04 用户（mashangpa，截图）：「我只要加密的请求头、Cookie、请求参数、请求体，你分类一下」。
  *
  * 请求里的字段按值的形状分出「看起来是页面算出来的」（摘要、密文、编码、签名、随机串）与明文（数字、时间戳、
- * MIME 类型、地址、普通单词）。只看形状，是推测：用户点开一个字段，再看写入位置与断点时的值核对。
+ * MIME 类型、地址、普通单词）；整数另看名字（signedNumber）。只看形状、名字，是推测：用户点开一个字段，再看写入位置与断点时的值核对。
  * 标准请求头（Content-Type、X-Requested-With……）、统计脚本的 Cookie（百度、谷歌……）、框架的登录态与 CSRF Cookie、HttpOnly 的 Cookie
  * （页面脚本读写不到，是服务器下发的）不算。
  */
@@ -79,6 +79,20 @@ export function secretShape(value: string, depth = 0): string | null {
 }
 
 /**
+ * 2026-12-06 用户（spa14.scrape.center，截图）：「这里没有记录加密调用这个按钮我怎么点？」地址参数 sign=598862006 是 9 位整数，
+ * 按形状算成了明文：「加密字段」是 0 个，记录加密调用的按钮也就没有。名字说它是签名、令牌、摘要的整数（6 位以上）也算。
+ * 看名字的最后一个词：apiSign、x-api-sign、HMACSign 算；signTime、sign_type 是签名用的时间、类型，不算
+ */
+const SIGNED_WORDS = new Set(['sign', 'signature', 'sig', 'token', 'hash', 'digest', 'checksum', 'crc', 'encrypt', 'encrypted', 'enc', 'cipher', 'ciphertext', 'secret']);
+export function signedNumber(f: WireField): string | null {
+  const v = f.value.trim();
+  if (!/^-?\d{6,}$/.test(v)) return null;
+  const words = (f.field || f.path).split(/[-_.\s]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/).filter(Boolean);
+  const last = (words.pop() ?? '').toLowerCase().replace(/\d+$/, '');
+  return SIGNED_WORDS.has(last) ? v.replace(/^-/, '').length + ' 位数字' : null;
+}
+
+/**
  * 这个字段看起来是页面算出来的时给标签；标准请求头、统计 Cookie 不算。
  * 整段请求体（raw-body，面板只在正文拆不出 JSON、表单字段时给）：是二进制的标「二进制」，否则按形状（整段 Base64、十六进制……）。
  * 2026-12-05 ccprec：请求体整段是二进制密文，原来不列成字段，「加密字段」里什么都没有
@@ -87,7 +101,7 @@ export function secretTag(f: WireField): string | null {
   if (f.where === 'raw-body') return isBinaryString(f.value) ? '二进制' : secretShape(f.value);
   if (f.where === 'header' && isPlainHeader(f.path)) return null;
   if (f.where === 'cookie' && isTrackingCookie(f.path)) return null;
-  return secretShape(f.value);
+  return secretShape(f.value) ?? signedNumber(f);
 }
 
 /** 按组分开：看起来加密的在 secret，其余在 plain（都按组的先后，组里保持原来的顺序） */
