@@ -1355,7 +1355,26 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   } else if (method === "Network.responseReceived") {
     const p = params;
     if (p && p.response) {
-      emit(tabId, { type: "debugger-event", event: { kind: "network-response", requestId: String(p.requestId), status: Number(p.response.status) || 0, mimeType: String(p.response.mimeType || "") } });
+      const status = Number(p.response.status) || 0;
+      if (p.type === "Document" && (status === 412 || status === 202)) {
+        challengeDocs.set(tabId + "|" + String(p.requestId), { url: String(p.response.url || ""), status });
+        if (challengeDocs.size > 50) challengeDocs.delete(challengeDocs.keys().next().value);
+      }
+      emit(tabId, { type: "debugger-event", event: { kind: "network-response", requestId: String(p.requestId), status, mimeType: String(p.response.mimeType || "") } });
+    }
+  } else if (method === "Network.loadingFinished") {
+    const id = String(params?.requestId ?? "");
+    const doc = challengeDocs.get(tabId + "|" + id);
+    if (doc) {
+      challengeDocs.delete(tabId + "|" + id);
+      void sendCommand(tabId, "Network.getResponseBody", { requestId: id }, 5e3).then((r) => {
+        let html = String(r?.body ?? "");
+        if (r?.base64Encoded) html = new TextDecoder().decode(Uint8Array.from(atob(html), (c) => c.charCodeAt(0)));
+        if (!html || !attachedTabs.has(tabId)) return;
+        const max = 512e3;
+        emit(tabId, { type: "debugger-event", event: { kind: "network-document-html", requestId: id, url: doc.url, status: doc.status, html: html.slice(0, max), ...html.length > max ? { truncated: true } : {} } });
+      }).catch(() => {
+      });
     }
   } else if (method === "Network.responseReceivedExtraInfo") {
     const p = params;
@@ -1560,6 +1579,7 @@ function addEventListener(listener) {
   eventListeners.add(listener);
 }
 const POST_DATA_MAX = 32768;
+const challengeDocs = /* @__PURE__ */ new Map();
 const reqMeta = /* @__PURE__ */ new Map();
 function reqMetaOf(tabId) {
   let m = reqMeta.get(tabId);

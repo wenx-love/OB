@@ -14765,6 +14765,58 @@ function nodeDecryptCode(h, where, at) {
   L.push("console.log(decrypt(data));");
   return { name, text: L.join("\n") + "\n", usage };
 }
+function attrsOf(s) {
+  const out = {};
+  for (const m of s.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+    const k = m[1].toLowerCase();
+    if (!(k in out)) out[k] = m[2] ?? m[3] ?? m[4] ?? "";
+  }
+  return out;
+}
+function challengeFacts(html, base) {
+  const scripts2 = [];
+  const metas = [];
+  let ts = null;
+  let entry = null;
+  let inline = 0;
+  for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    const a = attrsOf(m[1]);
+    const rm = a.r === "m";
+    if (a.src) {
+      let url = a.src.trim();
+      try {
+        url = new URL(url, base).href;
+      } catch {
+      }
+      if (!scripts2.some((s) => s.url === url)) scripts2.push({ url, rm });
+      continue;
+    }
+    inline++;
+    const body = m[2];
+    if (/\$_ts\b/.test(body)) {
+      const nsd = /\$_ts\.nsd\s*=\s*(-?\d+)/.exec(body)?.[1] ?? null;
+      const cd = /\$_ts\.cd\s*=\s*(["'])((?:\\[\s\S]|(?!\1)[^\\])*)\1/.exec(body)?.[2];
+      const keys = [...new Set([...body.matchAll(/\$_ts\.([A-Za-z_$][\w$]*)\s*=(?!=)/g)].map((x) => x[1]))];
+      if (nsd !== null || cd !== void 0 || keys.length) {
+        ts = {
+          nsd: nsd ?? ts?.nsd ?? null,
+          cdChars: cd !== void 0 ? cd.length : ts?.cdChars ?? null,
+          keys: [.../* @__PURE__ */ new Set([...ts?.keys ?? [], ...keys])]
+        };
+      }
+    }
+    const e = /(?:^|[;}\s])(_\$[\w$]+)\s*\(\s*\)\s*;?\s*$/.exec(body);
+    if (e) entry = e[1];
+  }
+  for (const m of html.matchAll(/<meta\b([^>]*)>/gi)) {
+    const a = attrsOf(m[1]);
+    if (a.content === void 0) continue;
+    const rm = a.r === "m";
+    if (!rm && !(a.id && a.content.length >= 32)) continue;
+    metas.push({ id: a.id ?? "", chars: a.content.length, rm });
+  }
+  return { chars: html.length, scripts: scripts2, ts, metas, entry, inline };
+}
 const MAX_QUEUE = 64;
 const QUEUE_FULL = `分析队列已满（上限 ${MAX_QUEUE}），该脚本未分析`;
 const TIMEOUT_MS = 10 * 60 * 1e3;
@@ -17632,6 +17684,7 @@ function cookieSetBy(name) {
 const cookieLifeText = (s) => s.expires !== void 0 ? "有效期" + expiryText(s.expires, s.time) : "没写过期时间，关掉浏览器就失效";
 const PAST_LOADS = 3;
 const pastLoads = [];
+const challengePages = /* @__PURE__ */ new Map();
 function archiveLoad(upTo) {
   const at = upTo ? requests.indexOf(upTo) : -1;
   const list2 = (at >= 0 ? requests.slice(0, at) : requests.slice()).filter((x) => x.type !== "Image" && x.type !== "Font" && x.type !== "Stylesheet" && x.type !== "Media");
@@ -19201,15 +19254,42 @@ function riverSection(r) {
   kids.push(provEvidence("认出的依据（" + mk.all.length + " 个互相独立的标志，其中 " + mk.specific + " 个是它特有的）：" + mk.all.join("；")));
   const ch = docs.filter((x) => x.status === 412).pop();
   const seed = [...cookieSetters.entries()].map(([name, l]) => ({ name, s: l.filter((s) => s.document && s.status === 412 && hostOf(s.url) === host).pop() })).filter((x) => !!x.s);
+  const rs = riverScripts();
+  const page = ch ? challengePages.get(ch.requestId) : void 0;
+  const cf = page?.facts ?? null;
+  const challengeJs = cf ? (cf.scripts.some((s) => s.rm) ? cf.scripts.filter((s) => s.rm) : cf.scripts).slice(0, 3) : [];
+  const scriptHead = (label, url, what) => {
+    const req = loads.flat().filter((x) => x.url === url).pop();
+    const d = [...discoveredScripts.values()].find((x) => x.url === url && typeof x.source === "string");
+    const sc = scripts.find((x) => x.url === url);
+    const h = provHead("ok", label, url, { hint: [what, req?.status ? "返回 " + req.status : "", d ? String(d.source).length.toLocaleString() + " 个字符" : ""].filter(Boolean).join("，") });
+    return sc ? provClick(h, "在脚本列表里打开它", () => selectScript(sc)) : h;
+  };
   if (ch || seed.length) {
-    const rs = riverScripts();
     kids.push(provHead("ok", "挑战页", (ch ? "打开 " + shortUrl(ch.url) : "页面文档") + " 返回 412" + (seed.length ? "，同时用 Set-Cookie 发了 " + seed.map((x) => x.name + "（" + (x.s.httpOnly ? "HttpOnly，" : "") + cookieLifeText(x.s) + "）").join("、") : "")));
-    if (rs.ts || rs.guard.length) kids.push(provEvidence("页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值" + (rs.guard.length ? "，保护脚本 " + rs.guard.slice(0, 3).map((g2) => shortUrl(g2.url) + "（" + g2.size.toLocaleString() + " 个字符）").join("、") + "读它" : "") + "。HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发"));
+    if (page && cf) {
+      if (seed.some((x) => x.s.httpOnly)) kids.push(provEvidence("HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发"));
+      const seen = [...challengePages.values()].filter((p) => hostOf(p.url) === host).map((p) => p.facts.scripts.filter((s) => s.rm).map((s) => s.url).join(" ")).filter(Boolean);
+      const urls = new Set(seen);
+      const differ = urls.size < 2 ? "" : urls.size === seen.length ? "，这 " + seen.length + " 次挑战页的地址都不同" : "，这 " + seen.length + " 次挑战页里有 " + urls.size + " 个不同的地址";
+      for (const s of challengeJs) kids.push(scriptHead("挑战 JS", s.url, (s.rm ? '412 页面里 r="m" 的外链脚本' : "412 页面里的外链脚本") + differ));
+      if (cf.ts) {
+        const other = cf.ts.keys.filter((k) => k !== "nsd" && k !== "cd");
+        kids.push(provLine("info", "$_ts：" + [cf.ts.nsd !== null ? "nsd = " + cf.ts.nsd : "", cf.ts.cdChars !== null ? "cd " + cf.ts.cdChars.toLocaleString() + " 个字符" : "", other.length ? "另外赋值了 " + other.join("、") : ""].filter(Boolean).join("，") + "（412 页面里的内联脚本赋值）"));
+      }
+      for (const m of cf.metas.filter((x) => x.rm).slice(0, 2)) kids.push(provLine("info", "meta" + (m.id ? ' id="' + m.id + '"' : "") + ' r="m"：content ' + m.chars + " 个字符"));
+      if (cf.entry) kids.push(provLine("info", "入口：412 页面最后调用 " + cf.entry + "()"));
+      kids.push(provLine("info", "412 返回的 HTML（" + page.html.length.toLocaleString() + " 个字符" + (page.truncated ? "，只存了前面这些" : "") + "，点开看全部）："));
+      kids.push(bodyBlock(page.html, { plain: true }));
+    } else if (rs.ts || rs.guard.length) kids.push(provEvidence("页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值" + (rs.guard.length ? "，保护脚本 " + rs.guard.slice(0, 3).map((g2) => shortUrl(g2.url) + "（" + g2.size.toLocaleString() + " 个字符）").join("、") + "读它" : "") + "。HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发"));
   }
   const again = docs.filter((x) => !ch || x.time >= ch.time).map((x) => ({ x, ts: msTimestampParam(x.url, x.time) })).find((y) => y.ts && y.x !== ch);
+  const known = new Set(challengeJs.map((s) => s.url));
+  const guard2 = rs.guard.filter((g2) => !known.has(g2.url)).slice(0, 2);
+  const written2 = again ? (again.x.cookies ?? []).filter((c) => !cookieSetBy(c.name).length).map((c) => c.name) : [];
   if (again?.ts) {
     kids.push(provHead("ok", "重新打开文档", shortUrl(again.x.url) + (again.x.status ? "，返回 " + again.x.status : "")));
-    const written2 = (again.x.cookies ?? []).filter((c) => !cookieSetBy(c.name).length).map((c) => c.name);
+    for (const g2 of guard2) kids.push(scriptHead("这一页的保护脚本", g2.url, "读 $_ts 的外链脚本"));
     kids.push(provEvidence("参数 " + again.ts.name + " 的值是毫秒时间戳（离发出这个请求 " + Math.abs(again.ts.delta) + " 毫秒）" + (written2.length ? "；这次带上了页面脚本写的 Cookie " + written2.slice(0, 3).join("、") + "（服务器没有用 Set-Cookie 设过）" : "")));
   }
   const httpOnly = r.httpOnlyCookies ?? [];
@@ -19235,7 +19315,19 @@ function riverSection(r) {
     kids.push(provHead("ok", "每个请求都加", [...added].map(([n, w]) => n + "（" + w.join("、") + "）").join("、")));
     kids.push(provEvidence("这次页面加载里发往 " + host + " 的接口请求都带着它，每个请求的值都不同；点上面的字段看它的值怎么变、各个值共有的一段。开始记录加密调用再刷新页面，能看到是哪个函数在发出前加上的"));
   }
-  kids.push(provHead("info", "复现", "这些值由保护脚本在页面里现算（每个请求都换），要复现就让保护脚本为每个请求现算（浏览器或补环境执行），取它加上的参数、请求头和 Cookie；记下的旧值不当新请求的值用"));
+  const steps = [];
+  if (ch && page) {
+    const w = written2.slice(0, 2).join("、");
+    steps.push("请求 " + ch.url + "：返回 412，留下 HTML 和 Set-Cookie 发的 " + (seed.map((x) => x.name).join("、") || "Cookie"));
+    if (challengeJs.length) steps.push("用同一个会话下载 HTML 里的挑战 JS（地址从当次的 HTML 里取）");
+    steps.push("在浏览器或补环境里加载这页 HTML" + (challengeJs.length ? " 和挑战 JS" : "") + (w ? "：" + (challengeJs.length ? "挑战 JS " : "页面脚本") + "写出 Cookie " + w : "") + (again?.ts ? (w ? "，" : "：") + "再打开带 " + again.ts.name + "=<毫秒时间戳> 的地址" : ""));
+    if (again?.ts) steps.push("带上 " + [...seed.map((x) => x.name), ...written2.slice(0, 2)].join("、") + " 请求这个地址" + (again.x.status ? "，返回 " + again.x.status : "") + (guard2.length ? "，再加载这一页的保护脚本" : ""));
+    if (added.size) steps.push("之后的接口请求都在这个环境里发出：保护脚本给每个请求现算 " + [...added.keys()].join("、") + "（每个请求都换，旧值不能再用），用它改过的地址、请求头和 Cookie 去发");
+  }
+  if (steps.length >= 3) {
+    kids.push(provHead("info", "复现", "按这次看到的顺序"));
+    steps.forEach((s, i) => kids.push(provLine("info", i + 1 + ". " + s)));
+  } else kids.push(provHead("info", "复现", "这些值由保护脚本在页面里现算（每个请求都换），要复现就让保护脚本为每个请求现算（浏览器或补环境执行），取它加上的参数、请求头和 Cookie；记下的旧值不当新请求的值用"));
   sec.body.append(...kids);
   return sec.box;
 }
@@ -23955,6 +24047,12 @@ function handleDebuggerEvent(msg) {
     }
     case "network-set-cookie": {
       onSetCookie(ev);
+      break;
+    }
+    case "network-document-html": {
+      challengePages.delete(ev.requestId);
+      challengePages.set(ev.requestId, { url: ev.url, status: ev.status, html: ev.html, ...ev.truncated ? { truncated: true } : {}, facts: challengeFacts(ev.html, ev.url) });
+      while (challengePages.size > 8) challengePages.delete(challengePages.keys().next().value);
       break;
     }
     case "page-reset": {
