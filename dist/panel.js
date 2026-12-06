@@ -10585,6 +10585,7 @@ function requestAtoms(fields, req, self) {
   if (q.length) sets.push(["query 参数", q]);
   if (b.length) sets.push(["请求体字段", b]);
   if (q.length && b.length) sets.push(["query 参数和请求体字段", params]);
+  const joined = [];
   for (const [what, list2] of sets) {
     const sorted = [...list2].sort((x, y) => x.field < y.field ? -1 : x.field > y.field ? 1 : 0);
     const nonEmpty = sorted.filter((f) => f.value !== "");
@@ -10594,9 +10595,9 @@ function requestAtoms(fields, req, self) {
     add(what + "按名字排序、只把值连起来", sorted.map((f) => f.value).join(""), "canon");
     add(what + "按原来的顺序拼成 k=v&k=v", list2.map((f) => f.field + "=" + f.value).join("&"), "canon");
     add(what + "按原来的顺序、只把值连起来", list2.map((f) => f.value).join(""), "canon");
-    add(what + "按名字排序拼成 k=vk=v", sorted.map((f) => f.field + "=" + f.value).join(""), "canon");
-    if (nonEmpty.length !== sorted.length) add(what + "（去掉空值）按名字排序拼成 k=vk=v", nonEmpty.map((f) => f.field + "=" + f.value).join(""), "canon");
-    add(what + "按原来的顺序拼成 k=vk=v", list2.map((f) => f.field + "=" + f.value).join(""), "canon");
+    joined.push([what + "按名字排序拼成 k=vk=v", sorted.map((f) => f.field + "=" + f.value).join("")]);
+    if (nonEmpty.length !== sorted.length) joined.push([what + "（去掉空值）按名字排序拼成 k=vk=v", nonEmpty.map((f) => f.field + "=" + f.value).join("")]);
+    joined.push([what + "按原来的顺序拼成 k=vk=v", list2.map((f) => f.field + "=" + f.value).join("")]);
   }
   let u = null;
   try {
@@ -10626,6 +10627,7 @@ function requestAtoms(fields, req, self) {
     add("路径加查询串", u.pathname + u.search, "whole");
     add("完整地址", req.url, "whole");
   }
+  for (const [label, text] of joined) add(label, text, "canon");
   const rest = fields.filter((f) => !isSelf(f) && f.value !== "" && f.where !== "raw-body");
   const rank = (f) => f.where === "header" ? SKIP_HEADERS.test(f.field) ? 9 : 1 : f.where === "cookie" ? 2 : 0;
   let cookies = 0;
@@ -20354,7 +20356,7 @@ async function nativeFieldLines(r, f, alive) {
 }
 const quoteShort = (s) => JSON.stringify(s.length > 60 ? s.slice(0, 60) + "…" : s);
 const fmtAgo = (ms) => ms < 1e3 ? Math.round(ms) + " 毫秒" : (ms / 1e3).toFixed(1) + " 秒";
-async function verbatimPlace(v, prefer = { scripts: [], ids: [] }) {
+async function verbatimPlace(v, stack = []) {
   if (v.length < 8) return null;
   const inCode = (code) => {
     for (let at = code.indexOf(v); at >= 0; at = code.indexOf(v, at + 1)) {
@@ -20364,19 +20366,30 @@ async function verbatimPlace(v, prefer = { scripts: [], ids: [] }) {
   };
   const around = (code, at) => ((at > 40 ? "…" : "") + code.slice(Math.max(0, at - 40), at) + (v.length > 40 ? v.slice(0, 40) + "…" : v) + code.slice(at + v.length, at + v.length + 16)).replace(/\s+/g, " ");
   const lineOf = (code, at) => code.slice(0, at).split("\n").length;
-  const preferred = (xs, hit) => [...xs.filter(hit), ...xs.filter((x) => !hit(x))];
-  for (const sc of preferred(scripts, (x) => prefer.scripts.includes(x))) {
+  const inScript = (sc) => {
     const at = inCode(sc.source);
-    if (at < 0) continue;
+    if (at < 0) return null;
     const spot = codeSpot(sc, sc.source, at, false);
     return { where: "原样写在脚本里（" + spot.text + "，点这里定位）", excerpt: around(sc.source, at), html: false, code: sc.source, at, jump: spot.jump };
-  }
-  for (const d of preferred([...discoveredScripts.values()], (x) => prefer.ids.includes(x.scriptId))) {
-    if (retiredScriptIds.has(d.scriptId) || typeof d.source !== "string" || d.source.length > 3e6) continue;
+  };
+  const inDiscovered = (d) => {
+    if (retiredScriptIds.has(d.scriptId) || typeof d.source !== "string" || d.source.length > 3e6) return null;
     const at = inCode(d.source);
-    if (at < 0) continue;
+    if (at < 0) return null;
     const inline = !!d.url && (d.startLine > 0 || d.startColumn > 0);
     return { where: inline ? "是" + SERVER_HTML + "的内联脚本里的（" + pageName(d.url) + " 第 " + (d.startLine + lineOf(d.source, at)) + " 行）" : d.url ? "原样写在脚本 " + shortUrl(d.url) + " 里" : "原样写在页面运行时生成的一段脚本里", excerpt: around(d.source, at), html: inline, code: d.source, at };
+  };
+  for (const s of stack) {
+    const hit = s.sc ? inScript(s.sc) : s.d ? inDiscovered(s.d) : null;
+    if (hit) return hit;
+  }
+  for (const sc of scripts) {
+    const hit = inScript(sc);
+    if (hit) return hit;
+  }
+  for (const d of discoveredScripts.values()) {
+    const hit = inDiscovered(d);
+    if (hit) return hit;
   }
   for (const d of await pageDocuments()) {
     if (d.live) {
@@ -20397,17 +20410,22 @@ async function verbatimPlace(v, prefer = { scripts: [], ids: [] }) {
   }
   return null;
 }
-async function verbatimSpot(v, prefer) {
-  const p = await verbatimPlace(v, prefer);
+async function verbatimSpot(v, stack) {
+  const p = await verbatimPlace(v, stack);
   return p ? { text: p.where + "：" + p.excerpt, jump: p.jump } : null;
 }
-function stackScripts(c) {
+function stackSources(c) {
   const out = [];
-  for (const fr of c.frames) {
+  const seen = /* @__PURE__ */ new Set();
+  for (const fr of [...c.frames.slice(1), ...c.frames.slice(0, 1)]) {
+    if (seen.has(fr.scriptId)) continue;
+    seen.add(fr.scriptId);
     const sc = frameScriptOffset(fr)?.sc;
-    if (sc && !out.includes(sc)) out.push(sc);
+    const d = discoveredScripts.get(fr.scriptId);
+    if (sc) out.push({ sc });
+    else if (d) out.push({ d });
   }
-  return { scripts: out, ids: [...new Set(c.frames.map((fr) => fr.scriptId))] };
+  return out;
 }
 const paramLoads = /* @__PURE__ */ new Map();
 const hexText = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
@@ -20839,7 +20857,7 @@ async function explainCallValue(what, a, as, atoms, alive, c) {
   out.push(provLine("info", what + who + s.length + " 个字符" + (as === "latin1" ? "，每个字符当一个字节" : "") + "）" + (labelled ? " = " + parts.map((p) => p.label ?? quoteShort(p.text)).join(" + ") : "：")));
   out.push(bodyBlock(s, { plain: true }));
   let unknown = 0;
-  const stack = stackScripts(c);
+  const stack = stackSources(c);
   for (const p of [...new Map(parts.filter((x) => !x.label).map((x) => [x.text, x])).values()].slice(0, 4)) {
     const spot = p.text.length >= 8 ? await verbatimSpot(p.text, stack) : null;
     if (!alive()) return null;
