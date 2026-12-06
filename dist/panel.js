@@ -5120,7 +5120,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-CZFNc_Zu.js",
+          "/assets/decoder-analysis.worker-ap7j2GGi.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -8682,6 +8682,15 @@ function findFieldWriters(ast, code, field, ignoreCase = false, cookie = false) 
       }
       return false;
     };
+    const ownName = (n) => libExports.isIdentifier(n) ? n.name : libExports.isMemberExpression(n) ? keyOf(n.property, n.computed) : null;
+    const readsOrRemoves = (name) => {
+      if (!name) return false;
+      const m = /^(get|read|has|exists?|remove|delete|del|clear|erase)/i.exec(name);
+      if (!m) return false;
+      const rest = name.slice(m[0].length);
+      return rest === "" || /^[A-Z_$0-9]/.test(rest) || /^cookie/i.test(rest);
+    };
+    const onCookieString = (n) => libExports.isMemberExpression(n) && libExports.isMemberExpression(n.object) && keyOf(n.object.property, n.object.computed) === "cookie";
     traverse$3(ast, {
       AssignmentExpression(p) {
         const l = p.node.left;
@@ -8689,7 +8698,8 @@ function findFieldWriters(ast, code, field, ignoreCase = false, cookie = false) 
       },
       CallExpression(p) {
         const a0 = p.node.arguments[0];
-        if (libExports.isStringLiteral(a0) && a0.value === field && cookieName(p.node.callee)) add("cookie", p.node, p);
+        const c = p.node.callee;
+        if (libExports.isStringLiteral(a0) && a0.value === field && p.node.arguments.length >= 2 && cookieName(c) && !readsOrRemoves(ownName(c)) && !onCookieString(c)) add("cookie", p.node, p);
       }
     });
     return out.sort((a, b) => a.start - b.start);
@@ -11061,12 +11071,12 @@ function callGen(cp) {
   if (!layout) return null;
   return { ...at, how: "template", random, layout, template: { text, chars, variant } };
 }
-function fnGen(fp, steps, tr, code, depth) {
+function fnGen(fp, steps, tr, code, depth, hashed = false) {
   const g2 = charsGen(fp) ?? bytesGen(fp) ?? segmentsGen(fp);
   if (g2) return { gen: g2, unresolved: null };
   const ret = singleReturn(fp);
   if (!ret) return null;
-  const inner = traceValue(ret, steps, tr, code, depth + 1);
+  const inner = traceValue(ret, steps, tr, code, depth + 1, hashed);
   if (inner?.gen && (inner.gen.how === "template" || inner.gen.how === "randomUUID") && inner.gen.name === "") inner.gen = { ...inner.gen, start: fp.node.start, end: fp.node.end, name: fnName$3(fp) };
   return inner;
 }
@@ -11116,11 +11126,45 @@ const BUILTINS = /* @__PURE__ */ new Set([
   "navigator",
   "location"
 ]);
-function traceValue(p, steps, tr, code, depth) {
+function resolveCallee(p) {
+  const c = p.node.callee;
+  const prop = libExports.isMemberExpression(c) ? keyName$3(c.property, c.computed) : null;
+  let fp = null;
+  let unresolved = null;
+  if (libExports.isIdentifier(c)) {
+    const b = p.scope.getBinding(c.name);
+    if (!b) unresolved = BUILTINS.has(c.name) ? null : c.name;
+    else fp = fnOfBinding(b);
+  } else if (libExports.isMemberExpression(c) && libExports.isIdentifier(c.object) && prop) {
+    const b = p.scope.getBinding(c.object.name);
+    if (!b) unresolved = BUILTINS.has(c.object.name) ? null : prop;
+    else if (b.path.isVariableDeclarator() && libExports.isObjectExpression(b.path.node.init)) {
+      const props = b.path.get("init.properties");
+      const hit = props.find((x) => (x.isObjectProperty() || x.isObjectMethod()) && keyName$3(x.node.key, x.node.computed) === prop);
+      if (hit?.isObjectMethod()) fp = hit;
+      else if (hit?.isObjectProperty()) {
+        const v = hit.get("value");
+        if (v.isFunction()) fp = v;
+        else if (v.isIdentifier()) fp = fnOfBinding(v.scope.getBinding(v.node.name));
+      }
+    }
+  }
+  return { fp, unresolved };
+}
+const HASHES = [
+  [/^(hex_?)?md5$/i, "MD5"],
+  [/^(hex_?)?sha_?1$/i, "SHA-1"],
+  [/^(hex_?)?sha_?224$/i, "SHA-224"],
+  [/^(hex_?)?sha_?256$/i, "SHA-256"],
+  [/^(hex_?)?sha_?512$/i, "SHA-512"],
+  [/^(hex_?)?sm3$/i, "SM3"]
+];
+const hashAlgo = (name) => name ? HASHES.find(([re]) => re.test(name))?.[1] ?? null : null;
+function traceValue(p, steps, tr, code, depth, hashed = false) {
   if (depth > 6) return null;
   if (p.isSequenceExpression()) {
     const es = p.get("expressions");
-    return traceValue(es[es.length - 1], steps, tr, code, depth + 1);
+    return traceValue(es[es.length - 1], steps, tr, code, depth + 1, hashed);
   }
   if (p.isCallExpression()) {
     const c = p.node.callee;
@@ -11128,54 +11172,166 @@ function traceValue(p, steps, tr, code, depth) {
     const obj = () => p.get("callee.object");
     if ((prop === "toUpperCase" || prop === "toLowerCase") && p.node.arguments.length === 0) {
       tr.unshift(prop === "toUpperCase" ? "upper" : "lower");
-      return traceValue(obj(), steps, tr, code, depth + 1);
+      return traceValue(obj(), steps, tr, code, depth + 1, hashed);
     }
     if (prop === "replace" && libExports.isRegExpLiteral(p.node.arguments[0]) && /^\\?-$/.test(p.node.arguments[0].pattern) && p.node.arguments[0].flags.includes("g") && libExports.isStringLiteral(p.node.arguments[1]) && p.node.arguments[1].value === "") {
       tr.unshift("strip-dashes");
-      return traceValue(obj(), steps, tr, code, depth + 1);
+      return traceValue(obj(), steps, tr, code, depth + 1, hashed);
     }
     if (prop === "replaceAll" && libExports.isStringLiteral(p.node.arguments[0]) && p.node.arguments[0].value === "-" && libExports.isStringLiteral(p.node.arguments[1]) && p.node.arguments[1].value === "") {
       tr.unshift("strip-dashes");
-      return traceValue(obj(), steps, tr, code, depth + 1);
+      return traceValue(obj(), steps, tr, code, depth + 1, hashed);
+    }
+    const hashName = libExports.isIdentifier(c) ? c.name : prop;
+    const algo = hashAlgo(hashName);
+    if (algo && p.node.arguments.length >= 1) {
+      const a0 = p.get("arguments")[0];
+      if (hashed || !a0.isExpression()) return null;
+      const inner = traceValue(a0, steps, [], code, depth + 1, true);
+      if (!inner || !inner.gen && !inner.unresolved) return null;
+      const { fp: fp2 } = resolveCallee(p);
+      return { ...inner, hash: { name: hashName, algo, fn: fp2 ? { start: fp2.node.start, end: fp2.node.end } : null } };
     }
     const direct = callGen(p);
     if (direct) return { gen: direct, unresolved: null };
-    let fp = null;
-    let unresolved = null;
-    if (libExports.isIdentifier(c)) {
-      const b = p.scope.getBinding(c.name);
-      if (!b) unresolved = BUILTINS.has(c.name) ? null : c.name;
-      else fp = fnOfBinding(b);
-    } else if (libExports.isMemberExpression(c) && libExports.isIdentifier(c.object) && prop) {
-      const b = p.scope.getBinding(c.object.name);
-      if (!b) unresolved = BUILTINS.has(c.object.name) ? null : prop;
-      else if (b.path.isVariableDeclarator() && libExports.isObjectExpression(b.path.node.init)) {
-        const props = b.path.get("init.properties");
-        const hit = props.find((x) => (x.isObjectProperty() || x.isObjectMethod()) && keyName$3(x.node.key, x.node.computed) === prop);
-        if (hit?.isObjectMethod()) fp = hit;
-        else if (hit?.isObjectProperty()) {
-          const v = hit.get("value");
-          if (v.isFunction()) fp = v;
-          else if (v.isIdentifier()) fp = fnOfBinding(v.scope.getBinding(v.node.name));
-        }
-      }
-    }
+    const { fp, unresolved } = resolveCallee(p);
     if (unresolved) return { gen: null, unresolved };
     if (!fp) return null;
-    return fnGen(fp, steps, tr, code, depth);
+    return fnGen(fp, steps, tr, code, depth, hashed);
   }
   if (p.isIdentifier()) {
-    const b = p.scope.getBinding(p.node.name);
-    if (!b || b.kind === "param" || b.kind === "module" || !b.path.isVariableDeclarator()) return null;
-    const vals = [];
-    if (b.path.node.init) vals.push(b.path.get("init"));
-    for (const v of b.constantViolations) {
-      if (!v.isAssignmentExpression() || v.node.operator !== "=") return null;
-      vals.push(v.get("right"));
+    const v = valueOf(p);
+    if (!v) return null;
+    steps.push(p.node.name + " = " + snippet(code, v.node));
+    return traceValue(v, steps, tr, code, depth + 1, hashed);
+  }
+  return null;
+}
+function valueOf(id) {
+  const b = id.scope.getBinding(id.node.name);
+  if (!b || b.kind === "param" || b.kind === "module" || !b.path.isVariableDeclarator()) return null;
+  const vals = [];
+  let plain = true;
+  if (b.path.node.init) vals.push(b.path.get("init"));
+  for (const v of b.constantViolations) {
+    if (!v.isAssignmentExpression() || v.node.operator !== "=") {
+      plain = false;
+      break;
     }
-    if (vals.length !== 1) return null;
-    steps.push(p.node.name + " = " + snippet(code, vals[0].node));
-    return traceValue(vals[0], steps, tr, code, depth + 1);
+    vals.push(v.get("right"));
+  }
+  if (plain && vals.length <= 1) return vals[0] ?? null;
+  return reachingDef(id, b);
+}
+const LOOPS = /* @__PURE__ */ new Set(["ForStatement", "ForInStatement", "ForOfStatement", "WhileStatement", "DoWhileStatement"]);
+function armOf(x) {
+  const par = x.parentPath;
+  if (!par) return null;
+  const key = x.listKey ?? x.key;
+  const n = par.node;
+  switch (n.type) {
+    case "IfStatement":
+    case "ConditionalExpression":
+      return key === "consequent" || key === "alternate" ? x.node : null;
+    case "LogicalExpression":
+    case "AssignmentPattern":
+      return key === "right" ? x.node : null;
+    case "SwitchCase":
+      return key === "consequent" ? n : null;
+    case "CatchClause":
+      return key === "body" ? x.node : null;
+    case "TryStatement":
+      return key === "block" ? x.node : null;
+    case "OptionalCallExpression":
+      return key === "arguments" ? x.node : null;
+    case "OptionalMemberExpression":
+      return key === "property" ? x.node : null;
+  }
+  return LOOPS.has(n.type) && (key === "body" || key === "update") ? x.node : null;
+}
+const covers = (n, s, e) => n.start != null && n.end != null && n.start <= s && e <= n.end;
+function reachingDef(use, b) {
+  const name = use.node.name;
+  const defs = [];
+  const add = (d) => {
+    if (d.isVariableDeclarator()) {
+      if (!libExports.isIdentifier(d.node.id, { name })) return false;
+      if (d.node.init) defs.push({ path: d, value: d.get("init") });
+      return true;
+    }
+    if (d.isAssignmentExpression() && d.node.operator === "=" && libExports.isIdentifier(d.node.left, { name })) {
+      defs.push({ path: d, value: d.get("right") });
+      return true;
+    }
+    return false;
+  };
+  if (!add(b.path)) return null;
+  for (const v of b.constantViolations) if (!add(v)) return null;
+  const fn = use.getFunctionParent()?.node ?? null;
+  if (defs.some((d) => (d.path.getFunctionParent()?.node ?? null) !== fn)) return null;
+  const us = use.node.start, ue = use.node.end;
+  if (us == null || ue == null) return null;
+  let chosen = null;
+  for (const d of defs) {
+    const e = d.path.node.end;
+    if (e != null && e <= us && (!chosen || e > chosen.path.node.end)) chosen = d;
+  }
+  if (!chosen || chosen.path.node.start == null) return null;
+  const pick = chosen;
+  for (let q = use.parentPath; q && q.node !== fn; q = q.parentPath) {
+    if (!LOOPS.has(q.node.type) || covers(q.node, pick.path.node.start, pick.path.node.end)) continue;
+    const loop = q.node;
+    if (defs.some((d) => d !== pick && covers(loop, d.path.node.start, d.path.node.end))) return null;
+  }
+  for (let x = pick.path; x.parentPath && x.node !== fn; x = x.parentPath) {
+    const arm = armOf(x);
+    if (arm && !covers(arm, us, ue)) return null;
+  }
+  return pick.value;
+}
+function cookieNamed(n) {
+  if (libExports.isIdentifier(n)) return /cookie/i.test(n.name);
+  if (libExports.isMemberExpression(n)) {
+    const k = keyName$3(n.property, n.computed);
+    return !!k && /cookie/i.test(k) || cookieNamed(n.object);
+  }
+  return false;
+}
+function cookieReadCall(n, name) {
+  if (!libExports.isCallExpression(n) || !cookieNamed(n.callee) || !libExports.isStringLiteral(n.arguments[0], { value: name })) return false;
+  const own = libExports.isIdentifier(n.callee) ? n.callee.name : libExports.isMemberExpression(n.callee) ? keyName$3(n.callee.property, n.callee.computed) : null;
+  if (own && /^(set|write|add|put|remove|delete|del|clear|erase)/i.test(own)) return false;
+  const m = own ? /^(get|read)/i.exec(own) : null;
+  const rest = m ? own.slice(m[0].length) : null;
+  return rest !== null && (rest === "" || /^[A-Z_$0-9]/.test(rest) || /^cookie/i.test(rest)) || n.arguments.length === 1;
+}
+function cookieReadOf(w) {
+  if (!w.isCallExpression() || !cookieNamed(w.node.callee) || !libExports.isStringLiteral(w.node.arguments[0]) || w.node.start == null) return null;
+  const name = w.node.arguments[0].value, ws = w.node.start;
+  const fn = w.getFunctionParent()?.node ?? null;
+  const fnOf = (q) => q.getFunctionParent()?.node ?? null;
+  const ok = (n, q) => n && n !== w.node && cookieReadCall(n, name) && n.start != null && n.end != null && n.end <= ws && fnOf(q) === fn ? { start: n.start, end: n.end } : null;
+  for (let x = w; x.parentPath && x.node !== fn; x = x.parentPath) {
+    const par = x.parentPath;
+    if (!par.isIfStatement() || x.key !== "consequent" && x.key !== "alternate") continue;
+    let hit = null;
+    const look = (q) => {
+      if (hit) return;
+      if (q.isCallExpression()) hit = ok(q.node, q);
+      else if (q.isIdentifier() && q.isReferencedIdentifier()) {
+        const v = valueOf(q);
+        if (!v) return;
+        const n = v.isLogicalExpression() ? v.node.left : v.node;
+        hit = ok(n, v);
+      }
+    };
+    const test = par.get("test");
+    look(test);
+    test.traverse({ Function(q) {
+      q.skip();
+    }, CallExpression: look, Identifier: look });
+    const tn = test.node;
+    if (hit && tn.start != null && tn.end != null) return { start: hit.start, end: hit.end, test: { start: tn.start, end: tn.end }, branch: x.key === "consequent" ? "then" : "else" };
   }
   return null;
 }
@@ -11196,6 +11352,13 @@ function uuidSources(ast, code, offsets) {
   return offsets.map((o) => {
     const res = { writer: o, gen: null, steps: [], unresolved: null, transforms: [] };
     const w = at.get(o);
+    if (w) {
+      try {
+        const cr = cookieReadOf(w);
+        if (cr) res.cookieRead = cr;
+      } catch {
+      }
+    }
     const v = w ? writtenValue(w) : null;
     if (!v) return res;
     try {
@@ -11203,12 +11366,14 @@ function uuidSources(ast, code, offsets) {
       if (got) {
         res.gen = got.gen;
         res.unresolved = got.unresolved;
+        if (got.hash) res.hash = got.hash;
       }
     } catch {
     }
     if (!res.gen && !res.unresolved) {
       res.steps = [];
       res.transforms = [];
+      delete res.hash;
     }
     return res;
   });
@@ -15412,7 +15577,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-CZFNc_Zu.js",
+        "/assets/decoder-analysis.worker-ap7j2GGi.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -16560,7 +16725,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-CZFNc_Zu.js",
+          "/assets/decoder-analysis.worker-ap7j2GGi.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -18782,8 +18947,8 @@ async function fieldOriginLines(r, f, alive, progress) {
     res.settled = true;
     return res;
   };
-  const twin = v.length >= 6 ? wireFieldsOf(r).find((g2) => !(g2.where === f.where && g2.path === f.path) && g2.value === v) : void 0;
-  if (twin) out.push(provLine("info", "这个值与" + (FIELD_WHERE[twin.where] ?? "") + twin.path + " 的值完全相同（同一个值带了两处）"));
+  const twins = v.length >= 6 ? wireFieldsOf(r).filter((g2) => !(g2.where === f.where && g2.path === f.path) && g2.value === v) : [];
+  if (twins.length) out.push(provLine("info", "这个值与" + twins.slice(0, 4).map((g2) => (FIELD_WHERE[g2.where] ?? "") + g2.path).join("、") + (twins.length > 4 ? " 等 " + twins.length + " 处" : "") + " 的值完全相同（同一个值带了" + (twins.length === 1 ? "两" : " " + (twins.length + 1) + " ") + "处）"));
   const jwt = valueShape(v).jwt;
   if (jwt) {
     out.push(provLine("ok", "这是 JWT。头部和载荷只是 Base64 编码，没有加密；头部写明的签名算法是 " + (jwt.alg || "（没写）") + (jwt.algName ? "（" + jwt.algName + "）" : "") + "，签名 " + jwt.sig.length + " 个字节"));
@@ -18880,7 +19045,7 @@ async function uuidGenNamed(name, except, alive) {
 }
 async function uuidVerdictLines(r, f, prepared, alive, progress) {
   const v = f.value.trim();
-  if (!/^[0-9a-fA-F-]+$/.test(v) || v.replace(/-/g, "").length !== 32) return [];
+  if (!/^[0-9a-fA-F-]+$/.test(v) || ![32, 40, 56, 64, 128].includes(v.replace(/-/g, "").length)) return [];
   const label = requestLabel({ method: r.method, url: r.url });
   const vals = [.../* @__PURE__ */ new Set([v, ...requests.filter((x) => requestLabel({ method: x.method, url: x.url }) === label).flatMap((x) => wireFieldsOf(x).filter((g2) => g2.where === f.where && g2.path === f.path).map((g2) => g2.value.trim()))])];
   for (const p of prepared.slice(0, 8)) {
@@ -18900,9 +19065,72 @@ async function uuidVerdictLines(r, f, prepared, alive, progress) {
         }
       }
       if (!gen) continue;
+      if (s.hash) {
+        const hashed = uuidLayoutAfter(digestHexLayout(s.hash.algo), s.transforms);
+        if (hashed.length === null || !vals.every((x) => uuidFits(x, hashed))) continue;
+        return hashedUuidLines(f, gen, s.hash, s, hashed, at, { sc: p.sc, code: p.code, restored: p.restored }, vals.length, alive);
+      }
       const layout = uuidLayoutAfter(gen.layout, s.transforms);
       if (vals.every((x) => uuidFits(x, layout))) return uuidLines(gen, s, layout, at, vals.length);
     }
+  }
+  return [];
+}
+function digestHexLayout(algo) {
+  const bytes = { MD5: 16, "SHA-1": 20, "SHA-224": 28, "SHA-256": 32, "SHA-512": 64, SM3: 32 };
+  return { length: bytes[algo] ? bytes[algo] * 2 : null, dashes: [], version: null, variant: null, same: [], letters: "any" };
+}
+async function hashedUuidLines(f, g2, h, s, layout, at, hashAt, n, alive) {
+  const vectors = await digestVectorsOf(hashAt.sc);
+  if (!alive()) return null;
+  const cv = vectors.find((x) => x.result !== "failed" && (x.label === h.name || !hashAt.restored && !!h.fn && x.at >= h.fn.start - 64 && x.at <= h.fn.end));
+  const algo = cv?.result === "different" ? "改过的 " + h.algo : h.algo;
+  const spot = codeSpot(at.sc, at.code, g2.start, at.restored);
+  const who = g2.name || (g2.how === "randomUUID" ? "crypto.randomUUID()" : "写入位置这里的代码");
+  const out = [
+    provHead("ok", "加密方式", algo + "（输入是随机生成的 UUID）"),
+    provLink("info", "生成 UUID 的是 " + who + "（" + spot.text + "，点这里定位）" + (s.steps.length ? "：" + s.steps.join("，") : ""), "在代码里定位生成它的函数", spot.jump)
+  ];
+  if (h.fn) {
+    const hs = codeSpot(hashAt.sc, hashAt.code, h.fn.start, hashAt.restored);
+    out.push(provLink("info", "取 " + h.algo + " 的是 " + h.name + "（" + hs.text + "，点这里定位）" + (cv ? '：在页面里用固定输入 "abc" 核对过，' + (cv.result === "standard" ? "与标准 " + cv.algo + " 相同" : "结果与标准 " + cv.algo + " 不同") : ""), "在代码里定位这个函数", hs.jump));
+  }
+  if (s.cookieRead && f.where === "cookie") {
+    const rs = codeSpot(hashAt.sc, hashAt.code, s.cookieRead.start, hashAt.restored);
+    const cond = hashAt.code.slice(s.cookieRead.test.start, s.cookieRead.test.end).replace(/\s+/g, " ");
+    const test = cond.length <= 80 ? cond : cond.slice(0, 77) + "…";
+    out.push(provLink(
+      "info",
+      "写这个 Cookie 之前先读了它（" + rs.text + "，点这里定位），只在 if (" + test + ") " + (s.cookieRead.branch === "then" ? "成立" : "不成立") + "时生成、写入；其余时候用读到的值",
+      "在代码里定位读它的地方",
+      rs.jump
+    ));
+  }
+  out.push(provEvidence("依据：" + uuidHowText(g2) + "，再用 " + h.name + " 取 " + h.algo + "。" + (n > 1 ? "同一接口的 " + n + " 个值都符合" : "这个值符合") + " " + h.algo + " 的输出：" + uuidLayoutText(layout)));
+  out.push(provEvidence("它是随机生成的，不由请求里的别的值算出来" + (s.cookieRead ? "" : "：每次生成都不一样")));
+  return out;
+}
+async function cookieTwinLines(r, f, alive, progress) {
+  if (f.where === "cookie" || f.value.length < 16) return [];
+  for (const c of wireFieldsOf(r).filter((g2) => g2.where === "cookie" && g2.value === f.value).slice(0, 2)) {
+    const prep = [];
+    for (const sc of scripts.filter((x) => x.source.length <= 3e6 && x.source.includes(c.field)).slice(0, 8)) {
+      const wk = codeKey(sc, false, sc.source) + ":cookie:" + c.field;
+      let ws = writersBy.get(wk);
+      if (!ws) {
+        progress("正在核对「" + f.path + "」：它与 Cookie " + c.field + " 的值相同，看 " + shortUrl(sc.url) + " 里写这个 Cookie 的地方…");
+        const scan = await localTry({ job: "field-scan", code: sc.source, field: c.field, header: false, cookie: true }, "field", "加密方式核对：在 " + shortUrl(sc.url) + " 里找写 Cookie " + c.field + " 的地方出错");
+        if (!alive()) return null;
+        ws = scan?.writers ?? void 0;
+      }
+      if (ws?.length) prep.push({ sc, restored: false, code: sc.source, writers: ws });
+    }
+    if (!prep.length) continue;
+    const lines = await uuidVerdictLines(r, c, prep, alive, progress);
+    if (lines === null) return null;
+    if (!lines.length) continue;
+    const [head, ...rest] = lines;
+    return [head, provLine("info", "这个值就是 Cookie " + c.field + " 的值（完全相同），下面是这个 Cookie 是怎么来的"), ...rest];
   }
   return [];
 }
@@ -18928,6 +19156,9 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
   const uuid = await uuidVerdictLines(r, f, prepared, alive, progress);
   if (!alive() || uuid === null) return null;
   if (uuid.length) return [...out, ...uuid];
+  const twin = await cookieTwinLines(r, f, alive, progress);
+  if (!alive() || twin === null) return null;
+  if (twin.length) return [...out, ...twin];
   progress("正在核对「" + f.path + "」的加密方式：用请求里的值在本地重算…");
   await new Promise((res) => setTimeout(res, 0));
   if (!alive()) return null;
@@ -22168,7 +22399,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-CZFNc_Zu.js",
+        "/assets/decoder-analysis.worker-ap7j2GGi.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
