@@ -10594,6 +10594,9 @@ function requestAtoms(fields, req, self) {
     add(what + "按名字排序、只把值连起来", sorted.map((f) => f.value).join(""), "canon");
     add(what + "按原来的顺序拼成 k=v&k=v", list2.map((f) => f.field + "=" + f.value).join("&"), "canon");
     add(what + "按原来的顺序、只把值连起来", list2.map((f) => f.value).join(""), "canon");
+    add(what + "按名字排序拼成 k=vk=v", sorted.map((f) => f.field + "=" + f.value).join(""), "canon");
+    if (nonEmpty.length !== sorted.length) add(what + "（去掉空值）按名字排序拼成 k=vk=v", nonEmpty.map((f) => f.field + "=" + f.value).join(""), "canon");
+    add(what + "按原来的顺序拼成 k=vk=v", list2.map((f) => f.field + "=" + f.value).join(""), "canon");
   }
   let u = null;
   try {
@@ -18982,9 +18985,11 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
     out.push(provHead("ok", "加密方式", (m.hmac ? "HMAC-" : "") + m.kindName + (m.changes ? "（不是标准的：常量改过，改的地方见下面）" : "（标准的）")));
     out.push(provLine("info", "这个值 = " + m.text));
     for (const x of m.values) out.push(provLine("info", "其中 " + x));
+    const placed = /* @__PURE__ */ new Set();
     for (const a of m.atoms) {
-      const at = a.kind === "salt" ? saltAt.get(a.text) : void 0;
+      const at = a.kind === "salt" && !placed.has(a.text) ? saltAt.get(a.text) : void 0;
       if (!at) continue;
+      placed.add(a.text);
       const spot = codeSpot(at.sc, at.code, at.at, at.restored);
       out.push(provLink("info", a.label + " 写在 " + spot.text + "（点这里定位）", "在代码里定位这个字面量", spot.jump));
     }
@@ -19029,7 +19034,7 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
   const sized = shape.bytes ? digestsOfSize(shape.bytes.length) : [];
   if (sized.length) out.push(provEvidence("值是 " + shape.text + "：" + sized.join("、") + " 的输出" + (shape.bytes.length === 64 ? "、SM2 或 ECDSA 签名的 r ‖ s" : "") + "是这么长，但别的 " + shape.bytes.length * 8 + " 位的值（截短的摘要、随机数、密文）也是，只凭长度定不了"));
   if (dg && dg.kinds.length) {
-    out.push(provEvidence("重算摘要：用这次请求里的 " + atoms.length + " 个值" + (salts.length ? "、写入位置和摘要调用附近的 " + salts.length + " 个字面量" : "") + "，按 " + dg.kinds.join("、") + "（连同 HMAC、套两层）的常见拼法在本地算了 " + dg.tried + " 次，没有一次算出这个值" + (dg.timedOut ? "（组合太多，没试完）" : "") + "——输入里有请求之外的东西（密钥、设备信息、别的接口给的值、随机数），或者算法不是标准的"));
+    out.push(provEvidence("重算摘要：用这次请求里的 " + atoms.length + " 个值" + (salts.length ? "、写入位置和摘要调用附近的 " + salts.length + " 个字面量" : "") + "，按 " + dg.kinds.join("、") + "（连同 HMAC、套两层）的常见拼法在本地算了 " + dg.tried + " 次，没有一次算出这个值" + (dg.timedOut ? "（组合太多，没试完）" : "") + "——可能是拼法不在试过的这些里，也可能输入里有请求之外的东西（密钥、设备信息、别的接口给的值、随机数），或者算法不是标准的"));
   }
   if (cipher) {
     out.push(provEvidence(cipher.used.length ? "当密文解：" + cipher.used.length + " 个脚本里的 " + cipher.siteCount + " 处加密调用附近的 " + cipher.literals + " 个字面量" + (cipher.live ? "、加密函数闭包里读到的 " + cipher.live + " 个值" : "") + "当密钥，按标准的 AES / SM4 / 3DES / DES / RC4 试了 " + cipher.tried + " 种组合，都解不开" + (shape.bytes && shape.bytes.length <= 32 ? "（密文只有 " + shape.bytes.length + " 个字节：这么多组合里碰巧解出几个可见字符的不算，要填充和明文加起来的证据足够才算）" : "") : "当密文解：脚本里没找到写成 x.encrypt(…) 的加密调用，没有可以试的密钥"));
@@ -20349,7 +20354,7 @@ async function nativeFieldLines(r, f, alive) {
 }
 const quoteShort = (s) => JSON.stringify(s.length > 60 ? s.slice(0, 60) + "…" : s);
 const fmtAgo = (ms) => ms < 1e3 ? Math.round(ms) + " 毫秒" : (ms / 1e3).toFixed(1) + " 秒";
-async function verbatimPlace(v) {
+async function verbatimPlace(v, prefer = { scripts: [], ids: [] }) {
   if (v.length < 8) return null;
   const inCode = (code) => {
     for (let at = code.indexOf(v); at >= 0; at = code.indexOf(v, at + 1)) {
@@ -20359,13 +20364,14 @@ async function verbatimPlace(v) {
   };
   const around = (code, at) => ((at > 40 ? "…" : "") + code.slice(Math.max(0, at - 40), at) + (v.length > 40 ? v.slice(0, 40) + "…" : v) + code.slice(at + v.length, at + v.length + 16)).replace(/\s+/g, " ");
   const lineOf = (code, at) => code.slice(0, at).split("\n").length;
-  for (const sc of scripts) {
+  const preferred = (xs, hit) => [...xs.filter(hit), ...xs.filter((x) => !hit(x))];
+  for (const sc of preferred(scripts, (x) => prefer.scripts.includes(x))) {
     const at = inCode(sc.source);
     if (at < 0) continue;
     const spot = codeSpot(sc, sc.source, at, false);
     return { where: "原样写在脚本里（" + spot.text + "，点这里定位）", excerpt: around(sc.source, at), html: false, code: sc.source, at, jump: spot.jump };
   }
-  for (const d of discoveredScripts.values()) {
+  for (const d of preferred([...discoveredScripts.values()], (x) => prefer.ids.includes(x.scriptId))) {
     if (retiredScriptIds.has(d.scriptId) || typeof d.source !== "string" || d.source.length > 3e6) continue;
     const at = inCode(d.source);
     if (at < 0) continue;
@@ -20391,9 +20397,17 @@ async function verbatimPlace(v) {
   }
   return null;
 }
-async function verbatimSpot(v) {
-  const p = await verbatimPlace(v);
+async function verbatimSpot(v, prefer) {
+  const p = await verbatimPlace(v, prefer);
   return p ? { text: p.where + "：" + p.excerpt, jump: p.jump } : null;
+}
+function stackScripts(c) {
+  const out = [];
+  for (const fr of c.frames) {
+    const sc = frameScriptOffset(fr)?.sc;
+    if (sc && !out.includes(sc)) out.push(sc);
+  }
+  return { scripts: out, ids: [...new Set(c.frames.map((fr) => fr.scriptId))] };
 }
 const paramLoads = /* @__PURE__ */ new Map();
 const hexText = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
@@ -20825,8 +20839,9 @@ async function explainCallValue(what, a, as, atoms, alive, c) {
   out.push(provLine("info", what + who + s.length + " 个字符" + (as === "latin1" ? "，每个字符当一个字节" : "") + "）" + (labelled ? " = " + parts.map((p) => p.label ?? quoteShort(p.text)).join(" + ") : "：")));
   out.push(bodyBlock(s, { plain: true }));
   let unknown = 0;
-  for (const p of parts.filter((x) => !x.label).slice(0, 4)) {
-    const spot = p.text.length >= 8 ? await verbatimSpot(p.text) : null;
+  const stack = stackScripts(c);
+  for (const p of [...new Map(parts.filter((x) => !x.label).map((x) => [x.text, x])).values()].slice(0, 4)) {
+    const spot = p.text.length >= 8 ? await verbatimSpot(p.text, stack) : null;
     if (!alive()) return null;
     const whole = parts.length === 1 ? whatSp : "其中 " + quoteShort(p.text) + " ";
     const by = spot ? null : producedBy(p.text, c);

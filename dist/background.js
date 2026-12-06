@@ -1034,7 +1034,9 @@ class CallRecorder {
   /**
    * 算法内部的函数：现在有别的已记录函数正在执行（进了还没返回），它的参数、返回值外面那一层已经记了。
    * 2026-12-05 SM2（用户：知网登录的 pwd「插件分析不出来」）：加密函数里面直接调用的摘要照记——sm2.doEncrypt 的参数、返回值定不了
-   * C3、C2 的先后和明文，要靠它里面那几次 SM3 的输入（x2 ‖ 明文 ‖ y2、x2 ‖ y2 ‖ ct）在本地核对
+   * C3、C2 的先后和明文，要靠它里面那几次 SM3 的输入（x2 ‖ 明文 ‖ y2、x2 ‖ y2 ‖ ct）在本地核对。
+   * 2026-12-06 kugou（signature，开始记录后的第一次请求还是「不确定」）：从写入位置往里追的函数（traced）不算外面那一层——
+   * infSign 的 f 把签名写进参数对象、返回 null，摘要的输入只在它里面的 MD5 内部函数的参数里；按外面已经记了跳过，第一次请求就没有一处记到
    */
   insideRecorded(index, p) {
     const now = Date.now();
@@ -1048,6 +1050,7 @@ class CallRecorder {
       }
       if (live.length) {
         this.open.set(k, live);
+        if (this.plan?.points[k]?.kind === "traced") continue;
         inside = true;
         for (const r of live) if (!last || (r.in ?? 0) > (last.in ?? 0)) last = r;
       } else this.open.delete(k);
