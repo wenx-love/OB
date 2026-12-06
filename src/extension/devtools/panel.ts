@@ -3705,9 +3705,12 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
     out.push(provHead('ok', '加密方式', (m.hmac ? 'HMAC-' : '') + m.kindName + (m.changes ? '（不是标准的：常量改过，改的地方见下面）' : '（标准的）')));
     out.push(provLine('info', '这个值 = ' + m.text));
     for (const x of m.values) out.push(provLine('info', '其中 ' + x));
+    // 同一个字面量在前后各用一次（盐 + … + 盐）：写在哪只写一次
+    const placed = new Set<string>();
     for (const a of m.atoms) {
-      const at = a.kind === 'salt' ? saltAt.get(a.text) : undefined;
+      const at = a.kind === 'salt' && !placed.has(a.text) ? saltAt.get(a.text) : undefined;
       if (!at) continue;
+      placed.add(a.text);
       const spot = codeSpot(at.sc, at.code, at.at, at.restored);
       out.push(provLink('info', a.label + ' 写在 ' + spot.text + '（点这里定位）', '在代码里定位这个字面量', spot.jump));
     }
@@ -3756,8 +3759,10 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   const sized = shape.bytes ? digestsOfSize(shape.bytes.length) : [];
   if (sized.length) out.push(provEvidence('值是 ' + shape.text + '：' + sized.join('、') + ' 的输出' + (shape.bytes!.length === 64 ? '、SM2 或 ECDSA 签名的 r ‖ s' : '') + '是这么长，但别的 ' + shape.bytes!.length * 8 + ' 位的值（截短的摘要、随机数、密文）也是，只凭长度定不了'));
   if (dg && dg.kinds.length) {
+    // 2026-12-06 kugou：原来破折号后面只写「输入里有请求之外的东西……或者算法不是标准的」。那次是标准 MD5，输入全是请求里的值和脚本里的字面量，
+    // 只是拼法（k=v 之间不加 &）没试过。算不出时三种都可能，照实都写
     out.push(provEvidence('重算摘要：用这次请求里的 ' + atoms.length + ' 个值' + (salts.length ? '、写入位置和摘要调用附近的 ' + salts.length + ' 个字面量' : '') + '，按 ' + dg.kinds.join('、')
-      + '（连同 HMAC、套两层）的常见拼法在本地算了 ' + dg.tried + ' 次，没有一次算出这个值' + (dg.timedOut ? '（组合太多，没试完）' : '') + '——输入里有请求之外的东西（密钥、设备信息、别的接口给的值、随机数），或者算法不是标准的'));
+      + '（连同 HMAC、套两层）的常见拼法在本地算了 ' + dg.tried + ' 次，没有一次算出这个值' + (dg.timedOut ? '（组合太多，没试完）' : '') + '——可能是拼法不在试过的这些里，也可能输入里有请求之外的东西（密钥、设备信息、别的接口给的值、随机数），或者算法不是标准的'));
   }
   if (cipher) {
     out.push(provEvidence(cipher.used.length ? '当密文解：' + cipher.used.length + ' 个脚本里的 ' + cipher.siteCount + ' 处加密调用附近的 ' + cipher.literals + ' 个字面量' + (cipher.live ? '、加密函数闭包里读到的 ' + cipher.live + ' 个值' : '')
@@ -5171,8 +5176,12 @@ const fmtAgo = (ms: number): string => (ms < 1000 ? Math.round(ms) + ' 毫秒' :
  * excerpt：前后的一小段原文；html：写在页面的 HTML 里（服务器生成页面时写进去的）；code、at：在哪段原文的什么位置（几样写在同一处时合成一段原文）
  */
 interface VerbatimPlace { where: string; excerpt: string; html: boolean; code: string; at: number; jump?: () => void }
-/** 一个值是不是原样写在脚本、页面 HTML 里（短的值要带着引号才算）：写在哪 */
-async function verbatimPlace(v: string): Promise<VerbatimPlace | null> {
+/**
+ * 一个值是不是原样写在脚本、页面 HTML 里（短的值要带着引号才算）：写在哪。
+ * prefer：先在这些脚本里找。2026-12-06 kugou：签名用的 32 位字面量在 infSign.min.js 的签名函数里，kguser.v2.min.js 里也有一个一样的，
+ * 按脚本列表的先后找就写成了 kguser。拆一次调用的消息时传这次调用的调用栈经过的脚本，写调用栈上的那一处
+ */
+async function verbatimPlace(v: string, prefer: { scripts: Script[]; ids: string[] } = { scripts: [], ids: [] }): Promise<VerbatimPlace | null> {
   if (v.length < 8) return null;
   const inCode = (code: string): number => {
     for (let at = code.indexOf(v); at >= 0; at = code.indexOf(v, at + 1)) {
@@ -5182,13 +5191,14 @@ async function verbatimPlace(v: string): Promise<VerbatimPlace | null> {
   };
   const around = (code: string, at: number): string => ((at > 40 ? '…' : '') + code.slice(Math.max(0, at - 40), at) + (v.length > 40 ? v.slice(0, 40) + '…' : v) + code.slice(at + v.length, at + v.length + 16)).replace(/\s+/g, ' ');
   const lineOf = (code: string, at: number): number => code.slice(0, at).split('\n').length;
-  for (const sc of scripts) {
+  const preferred = <T,>(xs: T[], hit: (x: T) => boolean): T[] => [...xs.filter(hit), ...xs.filter((x) => !hit(x))];
+  for (const sc of preferred(scripts, (x) => prefer.scripts.includes(x))) {
     const at = inCode(sc.source);
     if (at < 0) continue;
     const spot = codeSpot(sc, sc.source, at, false);
     return { where: '原样写在脚本里（' + spot.text + '，点这里定位）', excerpt: around(sc.source, at), html: false, code: sc.source, at, jump: spot.jump };
   }
-  for (const d of discoveredScripts.values()) {
+  for (const d of preferred([...discoveredScripts.values()], (x) => prefer.ids.includes(x.scriptId))) {
     if (retiredScriptIds.has(d.scriptId) || typeof d.source !== 'string' || d.source.length > 3_000_000) continue;
     const at = inCode(d.source);
     if (at < 0) continue;
@@ -5217,9 +5227,15 @@ async function verbatimPlace(v: string): Promise<VerbatimPlace | null> {
   return null;
 }
 /** 同 verbatimPlace，写在哪和原文连成一句 */
-async function verbatimSpot(v: string): Promise<{ text: string; jump?: () => void } | null> {
-  const p = await verbatimPlace(v);
+async function verbatimSpot(v: string, prefer?: { scripts: Script[]; ids: string[] }): Promise<{ text: string; jump?: () => void } | null> {
+  const p = await verbatimPlace(v, prefer);
   return p ? { text: p.where + '：' + p.excerpt, jump: p.jump } : null;
+}
+/** 一次调用的调用栈经过的脚本（按帧的先后）：拆它的消息时，字面量先在这些脚本里找 */
+function stackScripts(c: CallRecordRow): { scripts: Script[]; ids: string[] } {
+  const out: Script[] = [];
+  for (const fr of c.frames) { const sc = frameScriptOffset(fr)?.sc; if (sc && !out.includes(sc)) out.push(sc); }
+  return { scripts: out, ids: [...new Set(c.frames.map((fr) => fr.scriptId))] };
 }
 
 /**
@@ -5737,10 +5753,12 @@ async function explainCallValue(what: string, a: CallValue, as: string | undefin
   out.push(provLine('info', what + who + s.length + ' 个字符' + (as === 'latin1' ? '，每个字符当一个字节' : '') + '）'
     + (labelled ? ' = ' + parts.map((p) => p.label ?? quoteShort(p.text)).join(' + ') : '：')));
   out.push(bodyBlock(s, { plain: true }));
-  // 对不上请求里的值的几段：是不是写死在脚本、页面里
+  // 对不上请求里的值的几段：是不是写死在脚本、页面里（先在这次调用的调用栈经过的脚本里找）
   let unknown = 0;
-  for (const p of parts.filter((x) => !x.label).slice(0, 4)) {
-    const spot = p.text.length >= 8 ? await verbatimSpot(p.text) : null;
+  const stack = stackScripts(c);
+  // 同一段出现两次（盐 + … + 盐）只写一次
+  for (const p of [...new Map(parts.filter((x) => !x.label).map((x) => [x.text, x])).values()].slice(0, 4)) {
+    const spot = p.text.length >= 8 ? await verbatimSpot(p.text, stack) : null;
     if (!alive()) return null;
     const whole = parts.length === 1 ? whatSp : '其中 ' + quoteShort(p.text) + ' ';
     const by = spot ? null : producedBy(p.text, c);

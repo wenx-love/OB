@@ -153,7 +153,9 @@ const WHERE: Record<string, string> = { query: 'query 参数 ', body: '请求体
 
 /**
  * 这次请求里可以拿来重算的值：别的字段的值、正文原文、查询串、路径、整个地址，和由参数拼出来的串
- * （按名字排序的 k=v&k=v、去掉空值的、只拼值的、原来顺序的；都不含这个字段自己）
+ * （按名字排序的 k=v&k=v、去掉空值的、只拼值的、原来顺序的、k=v 之间不加 & 的；都不含这个字段自己）
+ * 2026-12-06 kugou（complexsearch 的 signature）：MD5(字面量 + 参数按名字排序拼成 k=vk=v + 同一个字面量)，k=v 之间什么都不加。
+ * 原来只有 k=v&k=v 和 kv 直接连，重算不出来，就写了「不确定」
  */
 export function requestAtoms(fields: WireField[], req: { method: string; url: string; postData?: string }, self: WireField): Atom[] {
   const out: Atom[] = [];
@@ -180,6 +182,10 @@ export function requestAtoms(fields: WireField[], req: { method: string; url: st
     add(what + '按名字排序、只把值连起来', sorted.map((f) => f.value).join(''), 'canon');
     add(what + '按原来的顺序拼成 k=v&k=v', list.map((f) => f.field + '=' + f.value).join('&'), 'canon');
     add(what + '按原来的顺序、只把值连起来', list.map((f) => f.value).join(''), 'canon');
+    // 放在后面：前 6 个拼好的串（HMAC、三段的拼法只用这几个）不变
+    add(what + '按名字排序拼成 k=vk=v', sorted.map((f) => f.field + '=' + f.value).join(''), 'canon');
+    if (nonEmpty.length !== sorted.length) add(what + '（去掉空值）按名字排序拼成 k=vk=v', nonEmpty.map((f) => f.field + '=' + f.value).join(''), 'canon');
+    add(what + '按原来的顺序拼成 k=vk=v', list.map((f) => f.field + '=' + f.value).join(''), 'canon');
   }
   let u: URL | null = null;
   try { u = new URL(req.url); } catch { u = null; }
