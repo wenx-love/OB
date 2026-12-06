@@ -4,6 +4,7 @@
  */
 import { isDebuggerStatementAt, muteBreakpointParams, shouldMuteAnonymous, stackHasRecursion } from '../../core/debugger-statement.js';
 import { FIRST_STATEMENT_URL } from './call-recorder.js';
+import { setCookieExpiry } from '../../core/value-history.js';
 import type {
   DebuggerConnectionStatus,
   DebuggerPausedInfo,
@@ -686,16 +687,19 @@ function reqMetaOf(tabId: number): Map<string, { url: string; type: string; docu
  * 返回头里的 Set-Cookie：每个 Cookie 的名字（区分大小写）和有没有 HttpOnly。值不要。
  * 原始返回头里同名的头只有一个键（大小写不定），多个 Set-Cookie 用换行连在一起
  */
-function setCookieNamesOf(headers: unknown): { name: string; httpOnly: boolean }[] {
+/** 2026-12-06 华能电商（瑞数）：服务器发的种子 Cookie 有效期 10 年，要写出来；只要过期时间（Max-Age 或 Expires），值照旧不要 */
+function setCookieNamesOf(headers: unknown): { name: string; httpOnly: boolean; expires?: number }[] {
   if (!headers || typeof headers !== 'object') return [];
-  const out: { name: string; httpOnly: boolean }[] = [];
+  const now = Date.now();
+  const out: { name: string; httpOnly: boolean; expires?: number }[] = [];
   for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
     if (k.toLowerCase() !== 'set-cookie') continue;
     for (const line of String(v).split('\n')) {
       const eq = line.indexOf('=');
       const name = (eq > 0 ? line.slice(0, eq) : '').trim();
       if (!name || out.length >= 60) continue;
-      out.push({ name, httpOnly: /;\s*httponly\s*(?:;|$)/i.test(line) });
+      const expires = setCookieExpiry(line, now);
+      out.push({ name, httpOnly: /;\s*httponly\s*(?:;|$)/i.test(line), ...(expires !== null ? { expires } : {}) });
     }
   }
   return out;

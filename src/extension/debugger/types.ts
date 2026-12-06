@@ -130,7 +130,7 @@ export interface DebuggerPanelMessage {
     | { kind: 'network-request'; request: NetworkRequestInfo }
     /** 2026-12-03 路线第 8 项：返回头到了（状态码与类型） */
     | { kind: 'network-response'; requestId: string; status: number; mimeType: string }
-    | { kind: 'network-set-cookie'; requestId: string; url: string; resourceType: string; documentURL: string; status: number; cookies: { name: string; httpOnly: boolean }[] }
+    | { kind: 'network-set-cookie'; requestId: string; url: string; resourceType: string; documentURL: string; status: number; cookies: { name: string; httpOnly: boolean; expires?: number }[] }
     /** 2026-12-04：请求实际带上的 Cookie（Network.requestWillBeSentExtraInfo；HttpOnly 的不带：页面脚本读写不到） */
     | { kind: 'network-request-extra'; requestId: string; cookies: { name: string; value: string }[]; httpOnly?: string[] }
     /** 页面刷新、导航或调试器断开：旧 scriptId 全部失效（reason 以 page 开头表示页面换了文档） */

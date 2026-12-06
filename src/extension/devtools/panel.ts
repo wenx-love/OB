@@ -49,6 +49,7 @@ import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
 import { describeCall, type ProcCall } from '../../core/call-process.js';
 import { runLocalJob, type VmInterpreterSpot, type LocalJob, type SitesResult, type CipherResult, type CryptoResult, type DigestResult, type FnAt, type RelatedResult } from '../../core/local-analysis.js';
 import { nodeDecryptCode } from '../../core/cipher-export.js';
+import { valueLifecycle, sharedBlock, msTimestampParam, expiryText, type SharedBlock } from '../../core/value-history.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 
 interface Script {
@@ -2539,22 +2540,22 @@ const reqSplitEl = document.getElementById('req-split') as HTMLDivElement | null
 reqSplitEl?.addEventListener('mousedown', (e: MouseEvent) => {
   if (e.button !== 0 || !reqBodyEl || !reqListColEl) return;
   e.preventDefault();
-  const left = reqBodyEl.getBoundingClientRect().left;
+  // 2026-12-06 用户：「请求这里拖动两栏宽度会卡拖动不了」。原来每次鼠标移动都改左栏宽度（右边的详情整个重新排版），
+  // 开始、结束时还改 body 的 user-select（两个代码栏十几万个元素重算样式）。改成和其它分隔条一样：拖动时只移动参考线，松手时才改宽度（drag-shield.ts）
+  const box = reqBodyEl.getBoundingClientRect();
+  const max = Math.max(160, reqBodyEl.clientWidth - 200);
+  const widthAt = (ev: MouseEvent): number => Math.round(Math.min(max, Math.max(160, ev.clientX - box.left)));
   reqSplitEl.classList.add('dragging');
-  document.body.classList.add('req-resizing');
-  const move = (ev: MouseEvent): void => {
-    const max = Math.max(160, reqBodyEl.clientWidth - 200);
-    reqListColEl.style.width = Math.round(Math.min(max, Math.max(160, ev.clientX - left))) + 'px';
-  };
-  const up = (): void => {
-    document.removeEventListener('mousemove', move);
-    document.removeEventListener('mouseup', up);
-    reqSplitEl.classList.remove('dragging');
-    document.body.classList.remove('req-resizing');
-    localStorage.setItem(REQ_SPLIT_KEY, String(parseInt(reqListColEl.style.width, 10) || ''));
-  };
-  document.addEventListener('mousemove', move);
-  document.addEventListener('mouseup', up);
+  startDrag(e, {
+    cursor: 'col-resize',
+    axis: 'x',
+    guideAt: (ev) => box.left + widthAt(ev),
+    commit: (ev) => {
+      reqListColEl.style.width = widthAt(ev) + 'px';
+      localStorage.setItem(REQ_SPLIT_KEY, String(widthAt(ev)));
+    },
+    onEnd: () => reqSplitEl.classList.remove('dragging'),
+  });
 });
 // 2026-12-05 用户：请求列表「能不能像文件那样可以收起来」。标题栏右端 « 收起，左边只留一条窄栏（» 请求 N），点它展开；
 // 收起与否记在 localStorage。收起时请求照常记录，个数照常更新
@@ -2648,13 +2649,14 @@ function listedRequests(): NetworkRequestInfo[] {
  * 2026-12-06：每个返回用 Set-Cookie 设了哪些 Cookie（名字，区分大小写；值不要），按标签页记着，从连接调试器起，刷新页面也不清：
  * 文档、挑战页这种列表默认不列的返回也算。字段溯源里写「这个 Cookie 是服务器发的（HttpOnly，页面脚本读不到）」用它
  */
-interface CookieSetter { url: string; type: string; status: number; time: number; httpOnly: boolean; document: boolean; frameUrl?: string }
+/** expires：Set-Cookie 写的过期时间（毫秒时间戳）；没写的是会话 Cookie */
+interface CookieSetter { url: string; type: string; status: number; time: number; httpOnly: boolean; document: boolean; frameUrl?: string; expires?: number }
 const cookieSetters = new Map<string, CookieSetter[]>();
-function onSetCookie(ev: { url: string; resourceType: string; documentURL: string; status: number; cookies: { name: string; httpOnly: boolean }[] }): void {
+function onSetCookie(ev: { url: string; resourceType: string; documentURL: string; status: number; cookies: { name: string; httpOnly: boolean; expires?: number }[] }): void {
   const time = Date.now();
   for (const c of ev.cookies) {
     const list = cookieSetters.get(c.name) ?? [];
-    list.push({ url: ev.url, type: ev.resourceType, status: ev.status, time, httpOnly: c.httpOnly, document: ev.resourceType === 'Document', ...(ev.documentURL && ev.documentURL !== ev.url ? { frameUrl: ev.documentURL } : {}) });
+    list.push({ url: ev.url, type: ev.resourceType, status: ev.status, time, httpOnly: c.httpOnly, document: ev.resourceType === 'Document', ...(ev.documentURL && ev.documentURL !== ev.url ? { frameUrl: ev.documentURL } : {}), ...(c.expires !== undefined ? { expires: c.expires } : {}) });
     if (list.length > 20) list.splice(0, list.length - 20);
     cookieSetters.set(c.name, list);
   }
@@ -2663,6 +2665,99 @@ function onSetCookie(ev: { url: string; resourceType: string; documentURL: strin
 /** 用 Set-Cookie 设过这个名字的每一个返回，最早的在前；没有就是空数组 */
 function cookieSetBy(name: string): CookieSetter[] {
   return [...(cookieSetters.get(name) ?? [])].sort((a, b) => a.time - b.time);
+}
+/** 「有效期到 2036-12-03（约 10 年）」；会话 Cookie（没写过期时间）写「关掉浏览器就失效」 */
+const cookieLifeText = (s: CookieSetter): string => (s.expires !== undefined ? '有效期' + expiryText(s.expires, s.time) : '没写过期时间，关掉浏览器就失效');
+/**
+ * 2026-12-06 华能电商（瑞数）：一个字段怎么变（每个请求都换 / 一次页面加载里不变、刷新后换）要和刷新前的请求比。
+ * 刷新、跳转时把这次页面加载的请求留一份（最近 PAST_LOADS 次），只在比较字段的值时用；列表、调用栈都不用它们
+ */
+const PAST_LOADS = 3;
+const pastLoads: NetworkRequestInfo[][] = [];
+function archiveLoad(upTo?: NetworkRequestInfo): void {
+  const at = upTo ? requests.indexOf(upTo) : -1;
+  const list = (at >= 0 ? requests.slice(0, at) : requests.slice()).filter((x) => x.type !== 'Image' && x.type !== 'Font' && x.type !== 'Stylesheet' && x.type !== 'Media');
+  if (!list.length) return;
+  pastLoads.push(list);
+  if (pastLoads.length > PAST_LOADS) pastLoads.splice(0, pastLoads.length - PAST_LOADS);
+}
+const hostOf = (u: string): string => { try { return new URL(u).host; } catch { return ''; } };
+/** 和 f 是同一个字段：同一主机、同一位置（请求头不分大小写）、同一路径；整段正文只算同一接口的 */
+function sameFieldIn(x: NetworkRequestInfo, r: NetworkRequestInfo, f: WireField): string[] {
+  // 同一类请求才比：瑞数的脚本 Cookie 只在发接口请求前重写，文档和它加载的脚本、样式带的是同一个值，放在一起就看不出「每个请求都换」
+  if (hostOf(x.url) !== hostOf(r.url) || reqCatOf(x) !== reqCatOf(r)) return [];
+  if (f.where === 'raw-body' && requestLabel({ method: x.method, url: x.url }) !== requestLabel({ method: r.method, url: r.url })) return [];
+  const name = f.where === 'header' ? f.path.toLowerCase() : f.path;
+  return wireFieldsOf(x).filter((g) => g.where === f.where && (f.where === 'header' ? g.path.toLowerCase() : g.path) === name).map((g) => g.value);
+}
+/** 这个字段在这次页面加载里（到 r 为止，含 r 之后已发的）和之前几次页面加载里的值；cur 的第一个是 f 自己的值 */
+function fieldHistory(r: NetworkRequestInfo, f: WireField): { cur: string[]; reqs: number; apis: number; prev: string[][] } {
+  const mine = requests.filter((x) => sameFieldIn(x, r, f).length > 0);
+  const cur = [f.value, ...mine.flatMap((x) => (x === r ? sameFieldIn(x, r, f).filter((v, i, a) => !(v === f.value && a.indexOf(v) === i)) : sameFieldIn(x, r, f)))];
+  const apis = new Set(mine.map((x) => requestLabel({ method: x.method, url: x.url }))).size;
+  return { cur, reqs: mine.length, apis, prev: pastLoads.map((l) => l.flatMap((x) => sameFieldIn(x, r, f))) };
+}
+const WHERE_LABEL: Record<WireField['where'], string> = { query: '地址参数', header: '请求头', cookie: 'Cookie', body: '正文字段', form: '表单字段', 'raw-body': '正文' };
+/** 值里各个值共有的那一段标出来（值不长，整个显示） */
+function sharedView(value: string, b: SharedBlock): HTMLElement {
+  const pre = document.createElement('pre');
+  pre.className = 'req-body-text open';
+  const mark = document.createElement('mark');
+  mark.className = 'req-shared';
+  mark.textContent = b.text;
+  pre.append(value.slice(0, b.start), mark, value.slice(b.end));
+  pre.title = '标出来的是各个值共有的那一段';
+  return pre;
+}
+/**
+ * 「怎么变」「共有的一段」：拿同一个字段在这次页面加载、刷新前几次页面加载里的值比出来的（只看实际发出的值，见 core/value-history.ts）。
+ * 华能电商的 kbfJdf1e：每个请求都换，中间 60 多个字符在一次页面加载里都相同、刷新后换掉；Cookie S6J51OuUjLieP：页面脚本在每个请求之前重写
+ */
+function valueChangeLines(r: NetworkRequestInfo, f: WireField): HTMLElement[] {
+  const h = fieldHistory(r, f);
+  const lc = valueLifecycle(h.cur, h.prev);
+  const out: HTMLElement[] = [];
+  const scope = '这次页面加载里 ' + h.reqs + ' 个请求' + (h.apis > 1 ? '（' + h.apis + ' 个接口）' : '') + '带了它';
+  const prevN = (k: number): string => '刷新前的 ' + k + ' 次页面加载';
+  // 页面脚本写的 Cookie（服务器没用 Set-Cookie 设过、带上的不是 HttpOnly）每个请求都换：是在发每个请求之前重写的
+  const scriptCookie = f.where === 'cookie' && !cookieSetBy(f.field).length;
+  if (lc.kind === 'per-request') {
+    out.push(provHead('info', '怎么变', '每个请求都换新值'), provEvidence(scope + '，' + lc.n + ' 个值各不相同' + (lc.prevPerRequest ? '；' + prevN(lc.prevPerRequest) + '也是这样' : '')
+      + (scriptCookie ? '。服务器没有用 Set-Cookie 设过它：是页面脚本在发每个请求之前重写的' : '')));
+  } else if (lc.kind === 'per-load') {
+    out.push(provHead('info', '怎么变', '一次页面加载里不变，刷新后换了'), provEvidence(scope + '，都是这个值；' + prevN(lc.prevLoads) + '里' + (lc.prevSame ? '有 ' + lc.prevSame + ' 次相同、' + (lc.prevLoads - lc.prevSame) + ' 次不同' : '都是别的值')));
+  } else if (lc.kind === 'constant') {
+    out.push(provHead('info', '怎么变', '刷新页面也不变'), provEvidence(scope + '，和' + prevN(lc.prevLoads) + '都是这个值'));
+  } else if (lc.kind === 'per-load-unknown') {
+    out.push(provHead('info', '怎么变', '这次页面加载里不变', { hint: '刷新页面后再点这个字段，能看出它跟不跟着页面加载换' }), provEvidence(scope + '，都是这个值'));
+  } else if (lc.kind === 'mixed') {
+    out.push(provHead('info', '怎么变', '有的请求相同、有的不同'), provEvidence(scope + '，有 ' + lc.distinct + ' 个不同的值'));
+  } else if (lc.kind === 'differs-from-prev') {
+    out.push(provHead('info', '怎么变', '和刷新前的值不同', { hint: '这次页面加载里只有这一个请求带它：让页面再发一次请求，能看出是每个请求都换还是跟着页面加载换' }),
+      provEvidence(prevN(lc.prevLoads) + '里各只有一个请求带它，值都和这次不同'));
+  }
+  if (lc.kind !== 'per-request' && lc.kind !== 'mixed') return out;
+  const b = sharedBlock(h.cur);
+  // 只写夹在中间的一段（瑞数 kbfJdf1e 的会话块）。从头开始的共同段多半是密文的第一块（同一把密钥、IV 加密开头相同的明文，d2 复核：qcc 的 Content），
+  // 写出来像是会话标记，不写
+  if (!b || b.start === 0 || b.end >= b.of) return out;
+  const tail = b.of - b.end;
+  out.push(provHead('info', '共有的一段', '第 ' + (b.start + 1) + '–' + b.end + ' 个字符（' + b.text.length + ' 个）在这次页面加载的 ' + new Set(h.cur).size + ' 个值里都相同'
+    + (b.start || tail ? '，变的是' + [b.start ? '前 ' + b.start + ' 个' : '', tail ? '后 ' + tail + ' 个' : ''].filter(Boolean).join('和') + '字符' : '')));
+  out.push(sharedView(f.value, b));
+  const last = [...h.prev].reverse().find((p) => p.length > 0);
+  if (last) {
+    if (last.some((v) => v.includes(b.text))) out.push(provEvidence('刷新前的那次页面加载里也是这一段：刷新页面它也不变'));
+    else {
+      const pb = sharedBlock(last);
+      out.push(provEvidence('刷新前的那次页面加载里' + (pb ? '共有的是另一段（' + quoteShort(pb.text) + '）' : '没有这一段') + '：这一段跟着页面加载换'));
+    }
+  }
+  if (b.text.length >= 16) {
+    const also = [...new Set(wireFieldsOf(r).filter((g) => !(g.where === f.where && g.path === f.path) && g.value.includes(b.text)).map((g) => WHERE_LABEL[g.where] + ' ' + g.path))];
+    if (also.length) out.push(provEvidence('这次请求的' + also.slice(0, 4).join('、') + ' 里也有这一段'));
+  }
+  return out;
 }
 function updateRequestCounts(): void {
   const n = listedRequests().length;
@@ -2813,7 +2908,19 @@ function requestRow(r: NetworkRequestInfo): HTMLElement {
 let provSeq = 0;
 /** 每个脚本里写某个字段的位置（在 Worker 里找；同一个页面上再点这个字段、点别的请求的同名字段，不重新找） */
 const writersBy = new Map<string, FieldWriter[]>();
+/**
+ * 2026-12-06：一个请求拆出的字段记住（比较字段怎么变时，这次和刷新前几次页面加载的请求每点一次都要拆一遍，正文要解析 JSON）。
+ * Cookie、请求头、正文、地址换了（Cookie 是后到的）就重新拆。拿到的数组不要改
+ */
+const wireKept = new WeakMap<NetworkRequestInfo, { url: string; headers: unknown; postData: unknown; cookies: unknown; fields: WireField[] }>();
 function wireFieldsOf(r: NetworkRequestInfo): WireField[] {
+  const k = wireKept.get(r);
+  if (k && k.url === r.url && k.headers === r.headers && k.postData === r.postData && k.cookies === r.cookies) return k.fields;
+  const fields = wireFieldsFresh(r);
+  wireKept.set(r, { url: r.url, headers: r.headers, postData: r.postData, cookies: r.cookies, fields });
+  return fields;
+}
+function wireFieldsFresh(r: NetworkRequestInfo): WireField[] {
   const ct = (r.headers ?? []).find((h) => h.name.toLowerCase() === 'content-type')?.value;
   const req = { method: r.method, url: r.url, headers: r.headers ?? [], ...(r.postData !== undefined ? { postData: { text: r.postData, ...(ct ? { mimeType: ct } : {}) } } : {}) };
   const cookies: WireField[] = (r.cookies ?? []).map((c) => ({ where: 'cookie', path: c.name, field: c.name, value: c.value }));
@@ -4126,10 +4233,11 @@ function riverMarkers(r: NetworkRequestInfo): { all: string[]; specific: number 
   let specific = 0;
   const setters = [...cookieSetters.entries()].flatMap(([name, l]) => l.map((s) => ({ name, ...s })));
   const doc412 = setters.find((s) => s.status === 412 && s.document);
-  const req412 = doc412 ? null : requests.find((x) => x.type === 'Document' && x.status === 412);
+  // 刷新前的页面加载里的也算（412 的挑战页之后页面会自己重新打开文档，挑战页那次在刷新前）
+  const req412 = doc412 ? null : [...requests, ...pastLoads.flat()].find((x) => x.type === 'Document' && x.status === 412);
   if (doc412) out.push('页面文档返回 412，同时用 Set-Cookie 发了 ' + doc412.name + '（' + shortUrl(doc412.url) + '）');
   else if (req412) out.push('页面文档返回 412（' + shortUrl(req412.url) + '）');
-  const ts = [...discoveredScripts.values()].find((d) => typeof d.source === 'string' && d.source.length <= 4_000_000 && /\$_ts\s*\.\s*(?:nsd|cd)\s*=/.test(d.source));
+  const ts = riverScripts().ts;
   if (ts) { out.push('页面脚本给 $_ts.nsd / $_ts.cd 赋值（' + (ts.url ? shortUrl(ts.url) : '没有地址的脚本') + '）'); specific++; }
   for (const n of scriptCookieNames()) {
     const pair = [...cookieSetters.keys()].find((m) => m !== n && m.length === n.length && m.length >= 6 && m.slice(0, -1) === n.slice(0, -1));
@@ -4144,6 +4252,84 @@ function riverMarkers(r: NetworkRequestInfo): { all: string[]; specific: number 
   }
   if (changed.length) out.push('页面换上去的 XMLHttpRequest 方法给请求加了' + changed.join('、'));
   return { all: out, specific };
+}
+/** 给 $_ts.nsd / $_ts.cd 赋值的脚本（挑战页、业务页里的内联脚本）和读 $_ts 的外部脚本（保护脚本）。按脚本个数记住，不每次都扫一遍源码 */
+let riverScriptsKept: { key: string; ts: { url: string } | null; guard: { url: string; size: number }[] } | null = null;
+function riverScripts(): { ts: { url: string } | null; guard: { url: string; size: number }[] } {
+  const all = [...discoveredScripts.values()];
+  const key = all.length + ':' + (all[all.length - 1]?.scriptId ?? '');
+  if (riverScriptsKept?.key === key) return riverScriptsKept;
+  let ts: { url: string } | null = null;
+  const guard: { url: string; size: number }[] = [];
+  for (const d of all) {
+    if (typeof d.source !== 'string' || d.source.length > 4_000_000) continue;
+    if (!ts && /\$_ts\s*\.\s*(?:nsd|cd)\s*=/.test(d.source)) ts = { url: d.url };
+    else if (d.url && !guard.some((g) => g.url === d.url) && /\$_ts\b/.test(d.source) && !/\$_ts\s*\.\s*(?:nsd|cd)\s*=/.test(d.source)) guard.push({ url: d.url, size: d.source.length });
+  }
+  riverScriptsKept = { key, ts, guard };
+  return riverScriptsKept;
+}
+/**
+ * 2026-12-06 用户（华能电商 ec.chng.com.cn）读了自己整理的「瑞数 Cookie 与 Token 生成流程」后：「瑞数这里还是不太行……再去改进一下插件」。
+ * 那份流程是三层：服务器发种子 Cookie（412 挑战页，HttpOnly）→ 保护脚本算出脚本 Cookie、页面重新打开 → 之后每个接口请求现算一个参数。
+ * 认出是瑞数（riverMarkers：两个以上标志、至少一个是它特有的）时，在请求详情里把这次看到的每一层写出来，每一行都是这次实际看到的：
+ * 挑战页和它发的 Cookie（有效期）、重新打开的文档（带毫秒时间戳的参数）、这次请求带的成对 Cookie、每个请求都加、每个请求都换的参数和请求头
+ */
+function riverSection(r: NetworkRequestInfo): HTMLElement | null {
+  if (!r.url.startsWith('http')) return null;
+  const mk = riverMarkers(r);
+  if (mk.all.length < 2 || mk.specific < 1) return null;
+  const sec = reqSection('瑞数（River Security）', '这次看到的瑞数的各层：挑战页、重新打开的文档、成对的 Cookie、每个请求都加的参数');
+  const host = hostOf(r.url);
+  const loads = [...pastLoads, requests];
+  const docs = loads.flat().filter((x) => x.type === 'Document' && hostOf(x.url) === host).sort((a, b) => a.time - b.time);
+  const kids: HTMLElement[] = [];
+  kids.push(provEvidence('认出的依据（' + mk.all.length + ' 个互相独立的标志，其中 ' + mk.specific + ' 个是它特有的）：' + mk.all.join('；')));
+  // ① 挑战页：412 的文档，和它用 Set-Cookie 发的 Cookie
+  const ch = docs.filter((x) => x.status === 412).pop();
+  const seed = [...cookieSetters.entries()].map(([name, l]) => ({ name, s: l.filter((s) => s.document && s.status === 412 && hostOf(s.url) === host).pop() })).filter((x): x is { name: string; s: CookieSetter } => !!x.s);
+  if (ch || seed.length) {
+    const rs = riverScripts();
+    kids.push(provHead('ok', '挑战页', (ch ? '打开 ' + shortUrl(ch.url) : '页面文档') + ' 返回 412' + (seed.length ? '，同时用 Set-Cookie 发了 ' + seed.map((x) => x.name + '（' + (x.s.httpOnly ? 'HttpOnly，' : '') + cookieLifeText(x.s) + '）').join('、') : '')));
+    if (rs.ts || rs.guard.length) kids.push(provEvidence('页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值' + (rs.guard.length ? '，保护脚本 ' + rs.guard.slice(0, 3).map((g) => shortUrl(g.url) + '（' + g.size.toLocaleString() + ' 个字符）').join('、') + '读它' : '')
+      + '。HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发'));
+  }
+  // ② 挑战页之后页面自己重新打开文档：地址里加了一个毫秒时间戳的参数
+  const again = docs.filter((x) => !ch || x.time >= ch.time).map((x) => ({ x, ts: msTimestampParam(x.url, x.time) })).find((y) => y.ts && y.x !== ch);
+  if (again?.ts) {
+    kids.push(provHead('ok', '重新打开文档', shortUrl(again.x.url) + (again.x.status ? '，返回 ' + again.x.status : '')));
+    const written = (again.x.cookies ?? []).filter((c) => !cookieSetBy(c.name).length).map((c) => c.name);
+    kids.push(provEvidence('参数 ' + again.ts.name + ' 的值是毫秒时间戳（离发出这个请求 ' + Math.abs(again.ts.delta) + ' 毫秒）'
+      + (written.length ? '；这次带上了页面脚本写的 Cookie ' + written.slice(0, 3).join('、') + '（服务器没有用 Set-Cookie 设过）' : '')));
+  }
+  // ③ 这次请求带的成对 Cookie：服务器发的（HttpOnly）和页面脚本写的，名字只差最后一个字符
+  const httpOnly = r.httpOnlyCookies ?? [];
+  const pairs = (r.cookies ?? []).map((c) => ({ c, o: httpOnly.find((n) => n !== c.name && n.length === c.name.length && n.length >= 6 && n.slice(0, -1) === c.name.slice(0, -1)) })).filter((p): p is { c: { name: string; value: string }; o: string } => !!p.o);
+  for (const p of pairs.slice(0, 2)) {
+    const f: WireField = { where: 'cookie', path: p.c.name, field: p.c.name, value: p.c.value };
+    const lc = valueLifecycle(fieldHistory(r, f).cur, []);
+    const os = cookieSetBy(p.o).pop();
+    kids.push(provHead('ok', 'Cookie', p.o + '（服务器发的' + (os ? '，' + cookieLifeText(os) : '') + '）和 ' + p.c.name + '（页面脚本写的' + (lc.kind === 'per-request' ? '，每个请求都换新值' : '') + '）成对'));
+    if (!cookieSetBy(p.c.name).length) kids.push(provEvidence(p.c.name + ' 服务器没有用 Set-Cookie 设过' + (lc.kind === 'per-request' ? '；这次页面加载的 ' + lc.n + ' 个请求带了 ' + lc.n + ' 个不同的值：发每个请求之前都重写了' : '')));
+  }
+  // ④ 每个接口请求都带、每个请求都换的地址参数和请求头（名字相同的放在一起）
+  const xhrs = requests.filter((x) => hostOf(x.url) === host && reqCatOf(x) === 'xhr');
+  const added = new Map<string, string[]>();
+  for (const g of wireFieldsOf(r).filter((g) => g.where === 'query' || g.where === 'header')) {
+    const f: WireField = g;
+    const h = fieldHistory(r, f);
+    if (h.reqs < 2 || h.reqs < Math.min(xhrs.length, 3) || valueLifecycle(h.cur, []).kind !== 'per-request') continue;
+    const k = g.where === 'header' ? g.field.toLowerCase() : g.field;
+    const name = [...added.keys()].find((n) => n.toLowerCase() === k.toLowerCase()) ?? g.field;
+    added.set(name, [...(added.get(name) ?? []), WHERE_LABEL[g.where]]);
+  }
+  if (added.size) {
+    kids.push(provHead('ok', '每个请求都加', [...added].map(([n, w]) => n + '（' + w.join('、') + '）').join('、')));
+    kids.push(provEvidence('这次页面加载里发往 ' + host + ' 的接口请求都带着它，每个请求的值都不同；点上面的字段看它的值怎么变、各个值共有的一段。开始记录加密调用再刷新页面，能看到是哪个函数在发出前加上的'));
+  }
+  kids.push(provHead('info', '复现', '这些值由保护脚本在页面里现算（每个请求都换），要复现就让保护脚本为每个请求现算（浏览器或补环境执行），取它加上的参数、请求头和 Cookie；记下的旧值不当新请求的值用'));
+  sec.body.append(...kids);
+  return sec.box;
 }
 /**
  * 请求参数、请求头、Cookie 是谁加的（记录时停在浏览器自带的函数上记到的），和 Cookie 是不是服务器发的。
@@ -4229,7 +4415,7 @@ async function nativeFieldLines(r: NetworkRequestInfo, f: WireField, alive: () =
       found = true;
       lines.push(provHead('ok', 'Cookie 来源', '服务器用 Set-Cookie 发的'));
       lines.push(provEvidence(shortUrl(last.url) + ' 的响应（状态 ' + last.status + '，' + (last.document ? '文档请求' : last.type) + '）用 Set-Cookie 设的' + (set.length > 1 ? '（一共 ' + set.length + ' 个响应设过它）' : '')
-        + (last.httpOnly ? '，HttpOnly：页面脚本读不到也改不了' : '，页面脚本也能改写它')));
+        + '，' + cookieLifeText(last) + (last.httpOnly ? '，HttpOnly：页面脚本读不到也改不了' : '，页面脚本也能改写它')));
     }
     const m = matchCookie(r, f);
     if (m) {
@@ -4251,7 +4437,8 @@ async function nativeFieldLines(r: NetworkRequestInfo, f: WireField, alive: () =
   if (f.where === 'query' || f.where === 'header' || f.where === 'cookie') {
     // 2026-12-06 field-writers-06 复核：412、换掉 XMLHttpRequest 的方法、解释器、成对的 Cookie，自己写的防护也会有；至少要有一个瑞数特有的（页面脚本里的 $_ts.nsd / cd）才写名字
     const mk = riverMarkers(r);
-    if (mk.all.length >= 2 && mk.specific >= 1) lines.push(provLine('info', '这些做法与瑞数（River Security）的防护相符（看到 ' + mk.all.length + ' 个互相独立的标志，其中 ' + mk.specific + ' 个是它特有的；两个以上、且有它特有的才这样认）：' + mk.all.join('；')));
+    // 依据和各层（挑战页、成对的 Cookie、每个请求都加的参数）写在请求详情的「瑞数」一节
+    if (mk.all.length >= 2 && mk.specific >= 1) lines.push(provLine('info', '这些做法与瑞数（River Security）的防护相符：依据和它的各层见这个请求的「瑞数（River Security）」一节'));
   }
   return { lines, why, found };
 }
@@ -5057,7 +5244,11 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   lines.push(provHead('info', '值', valueShape(f.value).text));
   lines.push(bodyBlock(f.value, { encoded: true }));
   const distinct = [...new Set(vals)];
-  if (vals.length > 1) {
+  // 2026-12-06 华能电商（瑞数）：怎么变（每个请求都换 / 一次页面加载里不变、刷新后换）、各个值共有的那一段
+  const change = valueChangeLines(r, f);
+  lines.push(...change);
+  // 上面已经写了怎么变：同一接口的值只有一种形状时不再列（有几种长度时下面要提醒可能有几条写入路径，照旧列出来）
+  if (vals.length > 1 && (!change.length || (distinct.length > 1 && shapes.length > 1))) {
     lines.push(provLine('info', distinct.length === 1 ? '同一接口的 ' + vals.length + ' 次请求里这个值都相同' : '同一接口的 ' + vals.length + ' 次请求里有 ' + distinct.length + ' 个不同的值（' + shapes.map((s) => s.shape + ' ×' + s.count).join('；') + '），另外的：'));
     for (const v of distinct.filter((v) => v !== f.value).slice(0, 3)) lines.push(bodyBlock(v, { encoded: true }));
   }
@@ -6625,10 +6816,13 @@ function renderRequestDetail(r: NetworkRequestInfo): void {
   // 2026-12-06（公安部 app.mps.gov.cn 的 JSONP、瑞数的 412 挑战页）：带上的 HttpOnly 的 Cookie 不当字段列（2026-12-04 用户只要页面能算的），
   // 在这里写一行：它们只能由服务器用 Set-Cookie 设，页面脚本读不到也改不了；见到了设它的响应就写是哪个
   if (r.httpOnlyCookies?.length) {
-    const names = r.httpOnlyCookies.slice(0, 12).map((n) => { const by = cookieSetBy(n); const last = by[by.length - 1]; return n + (last ? '（' + shortUrl(last.url) + ' 的响应设的）' : ''); });
+    const names = r.httpOnlyCookies.slice(0, 12).map((n) => { const by = cookieSetBy(n); const last = by[by.length - 1]; return n + (last ? '（' + shortUrl(last.url) + ' 的响应设的，' + cookieLifeText(last) + '）' : ''); });
     kids.push(provLine('info', '另外带了 ' + r.httpOnlyCookies.length + ' 个 HttpOnly 的 Cookie：' + names.join('、') + (r.httpOnlyCookies.length > 12 ? ' 等' : '')
       + '。HttpOnly 的 Cookie 只能由服务器用 Set-Cookie 设，页面脚本读不到也改不了，不是页面算出来的'));
   }
+  // 2026-12-06 华能电商：认出是瑞数时，把这次看到的各层写成一节
+  const river = riverSection(r);
+  if (river) kids.push(river);
   // 2026-12-03 路线第 8 项：返回内容，看不懂时用页面里的解密函数解一次
   kids.push(renderResponseSection(r));
   const stack = reqSection('调用栈', '点一帧在还原后代码里定位；「Sources」在源代码面板里打开这一行，在那里下断点，下次发这个请求时停下，插件会解码那个函数', r.frames.length || undefined);
@@ -9123,7 +9317,10 @@ function handlePageReset(reason: string): void {
   // 2026-12-06：这次跳转的文档请求在页面重置之前就发出了：它（和它之后发的）留着，列表勾了「文档」时要有它
   let doc: NetworkRequestInfo | undefined;
   for (let i = requests.length - 1; i >= 0 && !doc; i--) if (requests[i].type === 'Document') doc = requests[i];
-  clearRequests(doc && Date.now() - doc.time < 30_000 ? doc : undefined);
+  const keep = doc && Date.now() - doc.time < 30_000 ? doc : undefined;
+  // 字段怎么变（每个请求都换、跟着页面加载换）要和刷新前的值比：这次页面加载的请求留一份
+  archiveLoad(keep);
+  clearRequests(keep);
   cryptoCalls.length = 0;
   nativeCalls.length = 0;
   // 记录着时刷新：新文档里在页面的脚本之前就盯上了浏览器自带的函数，「页面已经换掉了」不再成立
