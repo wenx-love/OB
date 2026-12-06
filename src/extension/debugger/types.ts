@@ -133,6 +133,11 @@ export interface DebuggerPanelMessage {
     /** 2026-12-03 路线第 8 项：返回头到了（状态码与类型） */
     | { kind: 'network-response'; requestId: string; status: number; mimeType: string }
     | { kind: 'network-set-cookie'; requestId: string; url: string; resourceType: string; documentURL: string; status: number; cookies: { name: string; httpOnly: boolean; expires?: number }[] }
+    /**
+     * 2026-12-06 华能电商（瑞数）：返回 412、202 的文档（挑战页）的 HTML，返回时就取下来（页面接着就重新打开，浏览器不再留它）。
+     * 用户：「插件显示瑞数的地方没有从 412 响应 HTML 里提取挑战 JS 地址」
+     */
+    | { kind: 'network-document-html'; requestId: string; url: string; status: number; html: string; truncated?: boolean }
     /** 2026-12-04：请求实际带上的 Cookie（Network.requestWillBeSentExtraInfo；HttpOnly 的不带：页面脚本读写不到） */
     | { kind: 'network-request-extra'; requestId: string; cookies: { name: string; value: string }[]; httpOnly?: string[] }
     /** 页面刷新、导航或调试器断开：旧 scriptId 全部失效（reason 以 page 开头表示页面换了文档） */

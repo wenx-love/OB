@@ -395,7 +395,28 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     // 2026-12-03 路线第 8 项：返回的状态码与类型。2026-12-06 起所有类型都给（列表按类型筛选，Wasm 要看返回的类型才认得出）
     const p = params as any;
     if (p && p.response) {
-      emit(tabId, { type: 'debugger-event', event: { kind: 'network-response', requestId: String(p.requestId), status: Number(p.response.status) || 0, mimeType: String(p.response.mimeType || '') } });
+      const status = Number(p.response.status) || 0;
+      if (p.type === 'Document' && (status === 412 || status === 202)) {
+        challengeDocs.set(tabId + '|' + String(p.requestId), { url: String(p.response.url || ''), status });
+        if (challengeDocs.size > 50) challengeDocs.delete(challengeDocs.keys().next().value as string);
+      }
+      emit(tabId, { type: 'debugger-event', event: { kind: 'network-response', requestId: String(p.requestId), status, mimeType: String(p.response.mimeType || '') } });
+    }
+  } else if (method === 'Network.loadingFinished') {
+    // 2026-12-06 华能电商（瑞数）。用户：「插件显示瑞数的地方没有从 412 响应 HTML 里提取挑战 JS 地址」。
+    // 挑战页（返回 412、202 的文档）的 HTML 返回完就取下来：挑战脚本接着就写 Cookie、重新打开页面，浏览器不再留前一个文档的返回内容
+    // （Network.getResponseBody 报 No resource with given identifier）。取不到就算了，不当出错
+    const id = String((params as any)?.requestId ?? '');
+    const doc = challengeDocs.get(tabId + '|' + id);
+    if (doc) {
+      challengeDocs.delete(tabId + '|' + id);
+      void sendCommand(tabId, 'Network.getResponseBody', { requestId: id }, 5000).then((r: any) => {
+        let html = String(r?.body ?? '');
+        if (r?.base64Encoded) html = new TextDecoder().decode(Uint8Array.from(atob(html), (c) => c.charCodeAt(0)));
+        if (!html || !attachedTabs.has(tabId)) return;
+        const max = 512_000;
+        emit(tabId, { type: 'debugger-event', event: { kind: 'network-document-html', requestId: id, url: doc.url, status: doc.status, html: html.slice(0, max), ...(html.length > max ? { truncated: true } : {}) } });
+      }).catch(() => { /* 已经换了文档：取不到 */ });
     }
   } else if (method === 'Network.responseReceivedExtraInfo') {
     // 2026-12-06：每个返回（文档、412 的挑战页也算）用 Set-Cookie 设了哪些 Cookie：只要名字和 HttpOnly，不要值。
@@ -675,6 +696,11 @@ export function removeEventListener(listener: (tabId: number, msg: DebuggerPanel
 /** 转给面板的请求正文最多这么多个字符 */
 const POST_DATA_MAX = 32768;
 
+/**
+ * 2026-12-06 华能电商（瑞数）：返回了 412、202 的文档（挑战页），等返回内容收完（loadingFinished）就取它的 HTML。
+ * 键：标签页 + '|' + requestId。不放在 reqMeta 里：挑战页一提交，页面重置就清掉了 reqMeta，loadingFinished 在那之后才到
+ */
+const challengeDocs = new Map<string, { url: string; status: number }>();
 /** 每个标签页最近的请求：地址、类型、所在文档（Set-Cookie 到的时候查是哪个返回设的）。最多留 3000 个 */
 const reqMeta = new Map<number, Map<string, { url: string; type: string; documentURL: string }>>();
 function reqMetaOf(tabId: number): Map<string, { url: string; type: string; documentURL: string }> {

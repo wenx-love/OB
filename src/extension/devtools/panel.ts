@@ -53,6 +53,7 @@ import { describeCall, type ProcCall } from '../../core/call-process.js';
 import { runLocalJob, type VmInterpreterSpot, type LocalJob, type SitesResult, type CipherResult, type CryptoResult, type DigestResult, type FnAt, type RelatedResult, type FieldScan, type ExportStatic } from '../../core/local-analysis.js';
 import { nodeDecryptCode } from '../../core/cipher-export.js';
 import { valueLifecycle, sharedBlock, msTimestampParam, expiryText, type SharedBlock } from '../../core/value-history.js';
+import { challengeFacts, type ChallengeFacts } from '../../core/challenge-page.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { plainJson, candidatesKey } from '../../core/view-key.js';
 
@@ -2747,6 +2748,11 @@ const cookieLifeText = (s: CookieSetter): string => (s.expires !== undefined ? '
  */
 const PAST_LOADS = 3;
 const pastLoads: NetworkRequestInfo[][] = [];
+/**
+ * 2026-12-06 华能电商（瑞数）：挑战页（返回 412、202 的文档）的 HTML，返回时就存下的（cdp-client 的 network-document-html：
+ * 页面接着就重新打开，浏览器不再留它）。按 requestId，最多留 8 个。「瑞数」一节从里面取挑战 JS 的地址
+ */
+const challengePages = new Map<string, { url: string; status: number; html: string; truncated?: boolean; facts: ChallengeFacts }>();
 function archiveLoad(upTo?: NetworkRequestInfo): void {
   const at = upTo ? requests.indexOf(upTo) : -1;
   const list = (at >= 0 ? requests.slice(0, at) : requests.slice()).filter((x) => x.type !== 'Image' && x.type !== 'Font' && x.type !== 'Stylesheet' && x.type !== 'Media');
@@ -4398,17 +4404,50 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
   // ① 挑战页：412 的文档，和它用 Set-Cookie 发的 Cookie
   const ch = docs.filter((x) => x.status === 412).pop();
   const seed = [...cookieSetters.entries()].map(([name, l]) => ({ name, s: l.filter((s) => s.document && s.status === 412 && hostOf(s.url) === host).pop() })).filter((x): x is { name: string; s: CookieSetter } => !!x.s);
+  const rs = riverScripts();
+  // 2026-12-06 用户：「这个案例插件显示瑞数的地方没有从 412 响应 HTML 里提取挑战 JS 地址，这些流程里重要的步骤能加上吗」。
+  // 412 返回时就存下的 HTML（challengePages）：挑战 JS 的地址、$_ts、meta、入口函数（他整理的流程的阶段 1），HTML 原文放在后面
+  const page = ch ? challengePages.get(ch.requestId) : undefined;
+  const cf = page?.facts ?? null;
+  const challengeJs = cf ? (cf.scripts.some((s) => s.rm) ? cf.scripts.filter((s) => s.rm) : cf.scripts).slice(0, 3) : [];
+  /** 一个脚本：这次加载它的返回、调试器拿到的长度；在脚本列表里的，点一下打开 */
+  const scriptHead = (label: string, url: string, what: string): HTMLElement => {
+    const req = loads.flat().filter((x) => x.url === url).pop();
+    const d = [...discoveredScripts.values()].find((x) => x.url === url && typeof x.source === 'string');
+    const sc = scripts.find((x) => x.url === url);
+    const h = provHead('ok', label, url, { hint: [what, req?.status ? '返回 ' + req.status : '', d ? String(d.source).length.toLocaleString() + ' 个字符' : ''].filter(Boolean).join('，') });
+    return sc ? provClick(h, '在脚本列表里打开它', () => selectScript(sc)) : h;
+  };
   if (ch || seed.length) {
-    const rs = riverScripts();
     kids.push(provHead('ok', '挑战页', (ch ? '打开 ' + shortUrl(ch.url) : '页面文档') + ' 返回 412' + (seed.length ? '，同时用 Set-Cookie 发了 ' + seed.map((x) => x.name + '（' + (x.s.httpOnly ? 'HttpOnly，' : '') + cookieLifeText(x.s) + '）').join('、') : '')));
-    if (rs.ts || rs.guard.length) kids.push(provEvidence('页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值' + (rs.guard.length ? '，保护脚本 ' + rs.guard.slice(0, 3).map((g) => shortUrl(g.url) + '（' + g.size.toLocaleString() + ' 个字符）').join('、') + '读它' : '')
+    if (page && cf) {
+      if (seed.some((x) => x.s.httpOnly)) kids.push(provEvidence('HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发'));
+      // 存下的几次挑战页里挑战 JS 的地址不一样：写出来（复现时地址要从当次的 HTML 里取）
+      const seen = [...challengePages.values()].filter((p) => hostOf(p.url) === host).map((p) => p.facts.scripts.filter((s) => s.rm).map((s) => s.url).join(' ')).filter(Boolean);
+      const urls = new Set(seen);
+      const differ = urls.size < 2 ? '' : urls.size === seen.length ? '，这 ' + seen.length + ' 次挑战页的地址都不同' : '，这 ' + seen.length + ' 次挑战页里有 ' + urls.size + ' 个不同的地址';
+      for (const s of challengeJs) kids.push(scriptHead('挑战 JS', s.url, (s.rm ? '412 页面里 r="m" 的外链脚本' : '412 页面里的外链脚本') + differ));
+      if (cf.ts) {
+        const other = cf.ts.keys.filter((k) => k !== 'nsd' && k !== 'cd');
+        kids.push(provLine('info', '$_ts：' + [cf.ts.nsd !== null ? 'nsd = ' + cf.ts.nsd : '', cf.ts.cdChars !== null ? 'cd ' + cf.ts.cdChars.toLocaleString() + ' 个字符' : '', other.length ? '另外赋值了 ' + other.join('、') : ''].filter(Boolean).join('，') + '（412 页面里的内联脚本赋值）'));
+      }
+      for (const m of cf.metas.filter((x) => x.rm).slice(0, 2)) kids.push(provLine('info', 'meta' + (m.id ? ' id="' + m.id + '"' : '') + ' r="m"：content ' + m.chars + ' 个字符'));
+      if (cf.entry) kids.push(provLine('info', '入口：412 页面最后调用 ' + cf.entry + '()'));
+      kids.push(provLine('info', '412 返回的 HTML（' + page.html.length.toLocaleString() + ' 个字符' + (page.truncated ? '，只存了前面这些' : '') + '，点开看全部）：'));
+      kids.push(bodyBlock(page.html, { plain: true }));
+    } else if (rs.ts || rs.guard.length) kids.push(provEvidence('页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值' + (rs.guard.length ? '，保护脚本 ' + rs.guard.slice(0, 3).map((g) => shortUrl(g.url) + '（' + g.size.toLocaleString() + ' 个字符）').join('、') + '读它' : '')
       + '。HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发'));
   }
   // ② 挑战页之后页面自己重新打开文档：地址里加了一个毫秒时间戳的参数
   const again = docs.filter((x) => !ch || x.time >= ch.time).map((x) => ({ x, ts: msTimestampParam(x.url, x.time) })).find((y) => y.ts && y.x !== ch);
+  // 重新打开的这一页的保护脚本（读 $_ts 的外链脚本；挑战页里的挑战 JS 不再列）
+  const known = new Set(challengeJs.map((s) => s.url));
+  const guard2 = rs.guard.filter((g) => !known.has(g.url)).slice(0, 2);
+  // 重新打开文档时带上的、服务器没有用 Set-Cookie 设过的 Cookie：挑战页上的脚本写的
+  const written = again ? (again.x.cookies ?? []).filter((c) => !cookieSetBy(c.name).length).map((c) => c.name) : [];
   if (again?.ts) {
     kids.push(provHead('ok', '重新打开文档', shortUrl(again.x.url) + (again.x.status ? '，返回 ' + again.x.status : '')));
-    const written = (again.x.cookies ?? []).filter((c) => !cookieSetBy(c.name).length).map((c) => c.name);
+    for (const g of guard2) kids.push(scriptHead('这一页的保护脚本', g.url, '读 $_ts 的外链脚本'));
     kids.push(provEvidence('参数 ' + again.ts.name + ' 的值是毫秒时间戳（离发出这个请求 ' + Math.abs(again.ts.delta) + ' 毫秒）'
       + (written.length ? '；这次带上了页面脚本写的 Cookie ' + written.slice(0, 3).join('、') + '（服务器没有用 Set-Cookie 设过）' : '')));
   }
@@ -4437,7 +4476,20 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
     kids.push(provHead('ok', '每个请求都加', [...added].map(([n, w]) => n + '（' + w.join('、') + '）').join('、')));
     kids.push(provEvidence('这次页面加载里发往 ' + host + ' 的接口请求都带着它，每个请求的值都不同；点上面的字段看它的值怎么变、各个值共有的一段。开始记录加密调用再刷新页面，能看到是哪个函数在发出前加上的'));
   }
-  kids.push(provHead('info', '复现', '这些值由保护脚本在页面里现算（每个请求都换），要复现就让保护脚本为每个请求现算（浏览器或补环境执行），取它加上的参数、请求头和 Cookie；记下的旧值不当新请求的值用'));
+  // 复现：看到了挑战页的 HTML 时按这次看到的顺序写（用户整理的流程第 7 节：挑战页 → 挑战 JS → 写 Cookie、重新打开 → 第二份保护脚本 → 每个请求现算）
+  const steps: string[] = [];
+  if (ch && page) {
+    const w = written.slice(0, 2).join('、');
+    steps.push('请求 ' + ch.url + '：返回 412，留下 HTML 和 Set-Cookie 发的 ' + (seed.map((x) => x.name).join('、') || 'Cookie'));
+    if (challengeJs.length) steps.push('用同一个会话下载 HTML 里的挑战 JS（地址从当次的 HTML 里取）');
+    steps.push('在浏览器或补环境里加载这页 HTML' + (challengeJs.length ? ' 和挑战 JS' : '') + (w ? '：' + (challengeJs.length ? '挑战 JS ' : '页面脚本') + '写出 Cookie ' + w : '') + (again?.ts ? (w ? '，' : '：') + '再打开带 ' + again.ts.name + '=<毫秒时间戳> 的地址' : ''));
+    if (again?.ts) steps.push('带上 ' + [...seed.map((x) => x.name), ...written.slice(0, 2)].join('、') + ' 请求这个地址' + (again.x.status ? '，返回 ' + again.x.status : '') + (guard2.length ? '，再加载这一页的保护脚本' : ''));
+    if (added.size) steps.push('之后的接口请求都在这个环境里发出：保护脚本给每个请求现算 ' + [...added.keys()].join('、') + '（每个请求都换，旧值不能再用），用它改过的地址、请求头和 Cookie 去发');
+  }
+  if (steps.length >= 3) {
+    kids.push(provHead('info', '复现', '按这次看到的顺序'));
+    steps.forEach((s, i) => kids.push(provLine('info', (i + 1) + '. ' + s)));
+  } else kids.push(provHead('info', '复现', '这些值由保护脚本在页面里现算（每个请求都换），要复现就让保护脚本为每个请求现算（浏览器或补环境执行），取它加上的参数、请求头和 Cookie；记下的旧值不当新请求的值用'));
   sec.body.append(...kids);
   return sec.box;
 }
@@ -9526,6 +9578,14 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
 
     case 'network-set-cookie': {
       onSetCookie(ev);
+      break;
+    }
+
+    case 'network-document-html': {
+      challengePages.delete(ev.requestId);
+      // 只读一遍 HTML（几 KB），「瑞数」一节每次显示都用这一份
+      challengePages.set(ev.requestId, { url: ev.url, status: ev.status, html: ev.html, ...(ev.truncated ? { truncated: true } : {}), facts: challengeFacts(ev.html, ev.url) });
+      while (challengePages.size > 8) challengePages.delete(challengePages.keys().next().value as string);
       break;
     }
 
