@@ -187,6 +187,8 @@ export class CallRecorder {
   private open = new Map<number, CallRecordRow[]>();
   /** 正在执行的加密、解密调用里面已经记了几次摘要调用 */
   private digestsIn = new WeakMap<CallRecordRow, number>();
+  /** 正在执行的 traced 调用里面，每个算法内部函数各读了几次（按块调用的内部函数用完自己的次数，不占算签名的那个的） */
+  private coresIn = new WeakMap<CallRecordRow, Map<number, number>>();
   private recent = new Map<number, number[]>();
   private muted = new Set<number>();
   /** 算法内部的函数在别的已记录函数里面被调用的次数 */
@@ -812,7 +814,8 @@ export class CallRecorder {
    * C3、C2 的先后和明文，要靠它里面那几次 SM3 的输入（x2 ‖ 明文 ‖ y2、x2 ‖ y2 ‖ ct）在本地核对。
    * 2026-12-06 kugou（signature，开始记录后的第一次请求还是「不确定」）：从写入位置往里追的函数（traced）不算外面那一层——
    * infSign 的 f 把签名写进参数对象、返回 null，摘要的输入只在它里面的 MD5 内部函数的参数里；按外面已经记了跳过，第一次请求就没有一处记到。
-   * 和加密里的摘要一样，每次 traced 调用最多读 DIGESTS_IN_CIPHER 次：按块调用的内部函数（每 64 字节进一次）再多的不读，算进「太频繁」
+   * 和加密里的摘要一样，每次 traced 调用里每个内部函数最多读 DIGESTS_IN_CIPHER 次：按块调用的内部函数（每 64 字节进一次）再多的不读，
+   * 算进「太频繁」。按函数分开算：按块的那个先用完次数时，后面算签名的那个照样读得到
    */
   private insideRecorded(index: number, p: CallRecordPoint): boolean {
     const now = Date.now();
@@ -833,8 +836,10 @@ export class CallRecorder {
     }
     if (!inside) {
       if (!traced) return false;
-      const n = (this.digestsIn.get(traced) ?? 0) + 1;
-      this.digestsIn.set(traced, n);
+      let per = this.coresIn.get(traced);
+      if (!per) { per = new Map(); this.coresIn.set(traced, per); }
+      const n = (per.get(index) ?? 0) + 1;
+      per.set(index, n);
       if (n <= DIGESTS_IN_CIPHER) return false;
       this.tooHot(index, p);
       return true;
