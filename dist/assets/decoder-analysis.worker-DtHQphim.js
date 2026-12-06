@@ -55756,6 +55756,140 @@ function valueAssigns(ast, code, offset) {
   }
   return out;
 }
+function valueFlow(ast, code, offset) {
+  let pick = null;
+  traverse$6(ast, {
+    Function(p) {
+      const f = p.node;
+      if (f.start == null || f.end == null || f.body.start == null || offset < f.start || offset > f.body.start) return;
+      const cur = pick;
+      if (!cur || cur.node.end - cur.node.start > f.end - f.start) pick = p;
+    }
+  });
+  const fn = pick;
+  if (!fn) return null;
+  const text2 = (n, max = 120) => code.slice(n.start, Math.min(n.end, n.start + max)).replace(/\s+/g, " ");
+  const unwrap = (n) => {
+    let r = n ?? null;
+    while (r && libExports$2.isParenthesizedExpression(r)) r = r.expression;
+    return r;
+  };
+  const own = (p, name) => {
+    const b = p.scope.getBinding(name);
+    if (!b || b.kind === "param") return null;
+    return (b.scope.getFunctionParent() ?? b.scope).block === fn.node ? b : null;
+  };
+  const inFn = (p) => p.getFunctionParent()?.node === fn.node;
+  const assignsOf = (b) => {
+    const out = [];
+    if (libExports$2.isVariableDeclarator(b.path.node) && b.path.node.init) out.push({ node: b.path.node, rhs: unwrap(b.path.node.init) });
+    for (const v of b.constantViolations) {
+      if (!inFn(v)) continue;
+      const n = v.node;
+      out.push({ node: n, rhs: libExports$2.isAssignmentExpression(n) && n.operator === "=" ? unwrap(n.right) : null });
+    }
+    return out.filter((x) => x.node.start != null && x.node.end != null).slice(0, 4);
+  };
+  const leaves = [];
+  const leafOf = (p, depth = 0) => {
+    if (!p?.node || depth > 6 || leaves.length >= 6) return;
+    const n = p.node;
+    if (libExports$2.isParenthesizedExpression(n)) return leafOf(p.get("expression"), depth + 1);
+    if (libExports$2.isAwaitExpression(n)) return leafOf(p.get("argument"), depth + 1);
+    if (libExports$2.isSequenceExpression(n)) {
+      const es = p.get("expressions");
+      return leafOf(es[es.length - 1], depth + 1);
+    }
+    if (libExports$2.isConditionalExpression(n)) {
+      leafOf(p.get("consequent"), depth + 1);
+      leafOf(p.get("alternate"), depth + 1);
+      return;
+    }
+    if (libExports$2.isLogicalExpression(n)) {
+      leafOf(p.get("left"), depth + 1);
+      leafOf(p.get("right"), depth + 1);
+      return;
+    }
+    if (n.start != null && n.end != null) leaves.push(p);
+  };
+  if (!libExports$2.isBlockStatement(fn.node.body)) leafOf(fn.get("body"));
+  fn.traverse({
+    Function(p) {
+      p.skip();
+    },
+    ReturnStatement(p) {
+      if (p.node.argument) leafOf(p.get("argument"));
+    }
+  });
+  const returns = [];
+  const passes = [];
+  const followed = [];
+  for (const p of leaves) {
+    const n = p.node;
+    if (libExports$2.isCallExpression(n)) {
+      const callee = readableCallee(n.callee);
+      const args = [];
+      p.get("arguments").forEach((a) => {
+        if (args.length >= 3 || !libExports$2.isIdentifier(a.node)) return;
+        const b = own(a, a.node.name);
+        const src = b ? assignsOf(b).find((x) => x.rhs && libExports$2.isCallExpression(x.rhs)) : void 0;
+        if (src) args.push(text2(src.node));
+      });
+      returns.push({ start: n.start, end: n.end, text: text2(n), ...callee && callee !== "this" ? { callee } : {}, ...args.length ? { args } : {} });
+    } else if (libExports$2.isIdentifier(n)) {
+      const b = own(p, n.name);
+      const srcs = b ? assignsOf(b) : [];
+      if (b && !followed.includes(b)) followed.push(b);
+      const calls = srcs.filter((x) => x.rhs && libExports$2.isCallExpression(x.rhs));
+      if (!calls.length) returns.push({ start: n.start, end: n.end, text: n.name });
+      for (const x of calls) {
+        const callee = readableCallee(x.rhs.callee);
+        returns.push({ start: n.start, end: n.end, text: n.name, via: text2(x.node), ...callee && callee !== "this" ? { callee } : {} });
+      }
+    } else if (!libExports$2.isLiteral(n)) {
+      returns.push({ start: n.start, end: n.end, text: text2(n) });
+    }
+    if (returns.length >= 8) break;
+  }
+  for (const b of followed) {
+    for (const ref of b.referencePaths) {
+      const call = ref.parentPath;
+      if (passes.length >= 8 || !call?.isCallExpression() || ref.listKey !== "arguments" || !inFn(call)) continue;
+      const c = call.node;
+      const callee = readableCallee(c.callee);
+      if (!callee || c.start == null || c.end == null || passes.some((x) => x.start === c.start)) continue;
+      const args = c.arguments.filter((a) => a.start != null && a.end != null).map((a) => ({ start: a.start, end: a.end }));
+      if (args.length !== c.arguments.length) continue;
+      passes.push({ start: c.start, end: c.end, text: text2(c), callee, valueArg: Number(ref.key), args });
+    }
+  }
+  return { returns, passes };
+}
+function ownNames(ast, offset, mode) {
+  let pick = null;
+  traverse$6(ast, {
+    Function(p) {
+      const f = p.node;
+      if (f.start == null || f.end == null || f.body.start == null) return;
+      if (mode === "loc" ? offset < f.start || offset > f.body.start : offset < f.start || offset >= f.end) return;
+      const cur = pick;
+      if (!cur || cur.node.end - cur.node.start > f.end - f.start) pick = p;
+    }
+  });
+  const fn = pick;
+  if (!fn) return null;
+  const names = new Set(Object.keys(fn.scope.bindings));
+  fn.traverse({
+    Scopable(p) {
+      if (p.isFunction()) {
+        p.skip();
+        return;
+      }
+      for (const k of Object.keys(p.scope.bindings)) names.add(k);
+    }
+  });
+  return [...names].slice(0, 5e3);
+}
 function namesIn(n) {
   const out = [];
   for (let x = n; x; ) {
@@ -58474,6 +58608,10 @@ function runJob(j) {
       return computedHeaderWrites(astOnce(j.code));
     case "value-assigns":
       return valueAssigns(astOf(j.code), j.code, j.offset);
+    case "value-flow":
+      return valueFlow(astOf(j.code), j.code, j.offset);
+    case "own-names":
+      return ownNames(astOf(j.code), j.offset, j.mode);
     case "fn-params":
       return paramsAt(astOf(j.code), j.offsets);
     case "arg-fields":

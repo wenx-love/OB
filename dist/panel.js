@@ -4943,7 +4943,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-j9H2bNxt.js",
+          "/assets/decoder-analysis.worker-DtHQphim.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -10635,7 +10635,7 @@ function charsGen(fp) {
   if (!body.isBlockStatement()) return null;
   let arr = null, random = null, letters = "any", bad = false, joined = false;
   let st = [];
-  const rootOf = (k) => {
+  const rootOf2 = (k) => {
     const s = st[k];
     return s && s.k === "copy" ? s.root : k;
   };
@@ -10648,7 +10648,7 @@ function charsGen(fp) {
     else if (arrOf(val) === arr && idxOf(val) !== null) {
       const q = idxOf(val);
       const sq = st[q];
-      s = !sq ? null : sq.k === "fixed" || sq.k === "dash" ? sq : { k: "copy", root: rootOf(q) };
+      s = !sq ? null : sq.k === "fixed" || sq.k === "dash" ? sq : { k: "copy", root: rootOf2(q) };
     } else if (randomIn(val)) s = { k: "rand" };
     if (!s) {
       bad = true;
@@ -12790,6 +12790,140 @@ function valueAssigns(ast, code, offset) {
   }
   return out;
 }
+function valueFlow(ast, code, offset) {
+  let pick = null;
+  traverse$3(ast, {
+    Function(p) {
+      const f = p.node;
+      if (f.start == null || f.end == null || f.body.start == null || offset < f.start || offset > f.body.start) return;
+      const cur = pick;
+      if (!cur || cur.node.end - cur.node.start > f.end - f.start) pick = p;
+    }
+  });
+  const fn = pick;
+  if (!fn) return null;
+  const text = (n, max = 120) => code.slice(n.start, Math.min(n.end, n.start + max)).replace(/\s+/g, " ");
+  const unwrap = (n) => {
+    let r = n ?? null;
+    while (r && libExports.isParenthesizedExpression(r)) r = r.expression;
+    return r;
+  };
+  const own = (p, name) => {
+    const b = p.scope.getBinding(name);
+    if (!b || b.kind === "param") return null;
+    return (b.scope.getFunctionParent() ?? b.scope).block === fn.node ? b : null;
+  };
+  const inFn = (p) => p.getFunctionParent()?.node === fn.node;
+  const assignsOf = (b) => {
+    const out = [];
+    if (libExports.isVariableDeclarator(b.path.node) && b.path.node.init) out.push({ node: b.path.node, rhs: unwrap(b.path.node.init) });
+    for (const v of b.constantViolations) {
+      if (!inFn(v)) continue;
+      const n = v.node;
+      out.push({ node: n, rhs: libExports.isAssignmentExpression(n) && n.operator === "=" ? unwrap(n.right) : null });
+    }
+    return out.filter((x) => x.node.start != null && x.node.end != null).slice(0, 4);
+  };
+  const leaves = [];
+  const leafOf = (p, depth = 0) => {
+    if (!p?.node || depth > 6 || leaves.length >= 6) return;
+    const n = p.node;
+    if (libExports.isParenthesizedExpression(n)) return leafOf(p.get("expression"), depth + 1);
+    if (libExports.isAwaitExpression(n)) return leafOf(p.get("argument"), depth + 1);
+    if (libExports.isSequenceExpression(n)) {
+      const es = p.get("expressions");
+      return leafOf(es[es.length - 1], depth + 1);
+    }
+    if (libExports.isConditionalExpression(n)) {
+      leafOf(p.get("consequent"), depth + 1);
+      leafOf(p.get("alternate"), depth + 1);
+      return;
+    }
+    if (libExports.isLogicalExpression(n)) {
+      leafOf(p.get("left"), depth + 1);
+      leafOf(p.get("right"), depth + 1);
+      return;
+    }
+    if (n.start != null && n.end != null) leaves.push(p);
+  };
+  if (!libExports.isBlockStatement(fn.node.body)) leafOf(fn.get("body"));
+  fn.traverse({
+    Function(p) {
+      p.skip();
+    },
+    ReturnStatement(p) {
+      if (p.node.argument) leafOf(p.get("argument"));
+    }
+  });
+  const returns = [];
+  const passes = [];
+  const followed = [];
+  for (const p of leaves) {
+    const n = p.node;
+    if (libExports.isCallExpression(n)) {
+      const callee = readableCallee(n.callee);
+      const args = [];
+      p.get("arguments").forEach((a) => {
+        if (args.length >= 3 || !libExports.isIdentifier(a.node)) return;
+        const b = own(a, a.node.name);
+        const src = b ? assignsOf(b).find((x) => x.rhs && libExports.isCallExpression(x.rhs)) : void 0;
+        if (src) args.push(text(src.node));
+      });
+      returns.push({ start: n.start, end: n.end, text: text(n), ...callee && callee !== "this" ? { callee } : {}, ...args.length ? { args } : {} });
+    } else if (libExports.isIdentifier(n)) {
+      const b = own(p, n.name);
+      const srcs = b ? assignsOf(b) : [];
+      if (b && !followed.includes(b)) followed.push(b);
+      const calls = srcs.filter((x) => x.rhs && libExports.isCallExpression(x.rhs));
+      if (!calls.length) returns.push({ start: n.start, end: n.end, text: n.name });
+      for (const x of calls) {
+        const callee = readableCallee(x.rhs.callee);
+        returns.push({ start: n.start, end: n.end, text: n.name, via: text(x.node), ...callee && callee !== "this" ? { callee } : {} });
+      }
+    } else if (!libExports.isLiteral(n)) {
+      returns.push({ start: n.start, end: n.end, text: text(n) });
+    }
+    if (returns.length >= 8) break;
+  }
+  for (const b of followed) {
+    for (const ref of b.referencePaths) {
+      const call = ref.parentPath;
+      if (passes.length >= 8 || !call?.isCallExpression() || ref.listKey !== "arguments" || !inFn(call)) continue;
+      const c = call.node;
+      const callee = readableCallee(c.callee);
+      if (!callee || c.start == null || c.end == null || passes.some((x) => x.start === c.start)) continue;
+      const args = c.arguments.filter((a) => a.start != null && a.end != null).map((a) => ({ start: a.start, end: a.end }));
+      if (args.length !== c.arguments.length) continue;
+      passes.push({ start: c.start, end: c.end, text: text(c), callee, valueArg: Number(ref.key), args });
+    }
+  }
+  return { returns, passes };
+}
+function ownNames(ast, offset, mode) {
+  let pick = null;
+  traverse$3(ast, {
+    Function(p) {
+      const f = p.node;
+      if (f.start == null || f.end == null || f.body.start == null) return;
+      if (mode === "loc" ? offset < f.start || offset > f.body.start : offset < f.start || offset >= f.end) return;
+      const cur = pick;
+      if (!cur || cur.node.end - cur.node.start > f.end - f.start) pick = p;
+    }
+  });
+  const fn = pick;
+  if (!fn) return null;
+  const names = new Set(Object.keys(fn.scope.bindings));
+  fn.traverse({
+    Scopable(p) {
+      if (p.isFunction()) {
+        p.skip();
+        return;
+      }
+      for (const k of Object.keys(p.scope.bindings)) names.add(k);
+    }
+  });
+  return [...names].slice(0, 5e3);
+}
 const MAX_RET = 262144;
 const MIN_PART_TEXT = 12;
 const MIN_PART_BYTES = 8;
@@ -14512,6 +14646,10 @@ function runJob(j) {
       return computedHeaderWrites(astOnce(j.code));
     case "value-assigns":
       return valueAssigns(astOf(j.code), j.code, j.offset);
+    case "value-flow":
+      return valueFlow(astOf(j.code), j.code, j.offset);
+    case "own-names":
+      return ownNames(astOf(j.code), j.offset, j.mode);
     case "fn-params":
       return paramsAt(astOf(j.code), j.offsets);
     case "arg-fields":
@@ -15034,7 +15172,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-j9H2bNxt.js",
+        "/assets/decoder-analysis.worker-DtHQphim.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -16180,7 +16318,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-j9H2bNxt.js",
+          "/assets/decoder-analysis.worker-DtHQphim.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -18904,9 +19042,73 @@ function pageHooks() {
 const HOOK_TEXT = { "XMLHttpRequest.prototype.open": "XMLHttpRequest.open", "XMLHttpRequest.prototype.send": "XMLHttpRequest.send", "XMLHttpRequest.prototype.setRequestHeader": "XMLHttpRequest.setRequestHeader", fetch: "fetch" };
 const computedWritesBy = /* @__PURE__ */ new Map();
 const JS_WORDS = /* @__PURE__ */ new Set(["this", "true", "false", "null", "undefined", "typeof", "new", "void", "in", "instanceof", "delete", "function", "return", "var", "let", "const", "NaN", "Infinity", "arguments"]);
+const rootOf = (e) => /^[A-Za-z_$][\w$]*/.exec(e)?.[0] ?? "";
 function namesIn(expr) {
   const bare = expr.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, '""');
   return [...new Set((bare.match(/(?<![\w$.])[A-Za-z_$][\w$]*/g) ?? []).filter((x) => !JS_WORDS.has(x)))];
+}
+const chainKept = /* @__PURE__ */ new Map();
+async function valueChain(start, alive) {
+  const steps = [];
+  if (!manualPanel) return steps;
+  const mp = manualPanel;
+  const ck = start.map((x) => x.scriptId + ":" + x.lineNumber + ":" + x.columnNumber).join("|");
+  const kept = chainKept.get(ck);
+  if (kept) return kept;
+  const seen = /* @__PURE__ */ new Set();
+  let level = start;
+  for (let depth = 0; depth < 6 && level.length && steps.length < 8; depth++) {
+    const next = [];
+    for (const fd of level) {
+      const k = fd.scriptId + ":" + fd.lineNumber + ":" + fd.columnNumber;
+      if (seen.has(k) || steps.length >= 8) continue;
+      seen.add(k);
+      const at = frameScriptOffset(fd);
+      if (!at || at.sc.source.length > 3e6) continue;
+      const sc = at.sc;
+      const what = "字段溯源：分析 " + scriptLabel(sc) + " 出错";
+      const tf = (await localTry({ job: "trace-fns", code: sc.source, at: [{ offset: at.offset, mode: "loc" }] }, "field", what) ?? [null])[0];
+      if (!alive()) return null;
+      const vf = tf ? await localTry({ job: "value-flow", code: sc.source, offset: at.offset }, "field", what) : null;
+      if (!alive()) return null;
+      const fa = tf ? (await localTry({ job: "fn-ranges", code: sc.source, ranges: [{ start: tf.start, end: tf.end }] }, "field", what) ?? [null])[0] : null;
+      if (!alive()) return null;
+      if (!tf || !vf || !fa) continue;
+      const own = new Set(await localTry({ job: "own-names", code: sc.source, offset: at.offset, mode: "loc" }, "field", what) ?? []);
+      if (!alive()) return null;
+      const names = [.../* @__PURE__ */ new Set([...vf.returns.map((x) => x.callee).filter((c) => !!c), ...tf.callees])].filter((c) => !/^this\b/.test(c) && !own.has(rootOf(c))).slice(0, 16);
+      const evals = names.map((c, i) => ({ id: "fn" + i, target: "f", expression: c, names: namesIn(c), want: "function" }));
+      const passes = vf.passes.slice(0, 4).map((x) => ({ ...x, read: x.args.map(() => void 0) }));
+      passes.forEach((x, pi) => x.args.forEach((a, ai) => {
+        if (ai === x.valueArg || ai > 3) return;
+        const e = sc.source.slice(a.start, a.end);
+        if (e.length > 80 || /^["'`\d]/.test(e) || /\bthis\b/.test(e) || namesIn(e).some((n) => own.has(n))) return;
+        evals.push({ id: "p" + pi + "_" + ai, target: "f", expression: e, names: namesIn(e) });
+      }));
+      const r = evals.length ? await mp.closureEval({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, [{ key: "f", start: fa.start, end: fa.end, arity: fa.arity, names: fa.names, deep: true }], evals) : null;
+      if (!alive()) return null;
+      const got = (id) => r?.success ? r.results.find((y) => y.id === id) : void 0;
+      const callees = [];
+      names.forEach((c, i) => {
+        const loc = got("fn" + i)?.functionLocation;
+        if (!loc) return;
+        const found = { expr: c, scriptId: loc.scriptId, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber };
+        callees.push(found);
+        if (vf.returns.some((x) => x.callee === c)) next.push(found);
+      });
+      passes.forEach((x, pi) => x.args.forEach((_, ai) => {
+        const v = got("p" + pi + "_" + ai);
+        if (v?.ok && typeof v.value === "string") x.read[ai] = v.value;
+      }));
+      const d = runtimeOf(sc);
+      const leads = vf.returns.some((x) => x.callee && callees.some((c) => c.expr === x.callee));
+      steps.push({ sc, at: at.offset, label: fd.expr, ...d ? { key: recKey(sc, d, tf.bodyStart) } : {}, returns: vf.returns, passes, callees, ...leads ? { leads: true } : {} });
+    }
+    level = next;
+  }
+  if (chainKept.size >= 16) chainKept.delete(chainKept.keys().next().value);
+  chainKept.set(ck, steps);
+  return steps;
 }
 async function hookHeaderWriters(alive, progress) {
   if (!manualPanel) return [];
@@ -18940,7 +19142,7 @@ async function hookHeaderWriters(alive, progress) {
       if (!fn) return;
       for (const w of writes) {
         if (w.start < fn.start || w.end > fn.end || !w.name || !w.value || out.some((o) => o.sc === sc && o.w.start === w.start)) continue;
-        out.push({ sc, hook: x.hook, hookFn: fn, w, nameText: sc.source.slice(w.name.start, w.name.end), valueText: sc.source.slice(w.value.start, w.value.end), assigns: [], pre: [] });
+        out.push({ sc, hook: x.hook, hookFn: fn, w, nameText: sc.source.slice(w.name.start, w.name.end), valueText: sc.source.slice(w.value.start, w.value.end), assigns: [], pre: [], chain: [] });
       }
     });
   }
@@ -18955,10 +19157,13 @@ async function hookHeaderWriters(alive, progress) {
     const fa = (await localTry({ job: "fn-ranges", code: sc.source, ranges: [{ start: wfn.start, end: wfn.end }] }, "field", what) ?? [null])[0];
     if (!alive()) return null;
     if (!fa) continue;
-    const callees = [.../* @__PURE__ */ new Set([...x.assigns.map((a) => a.callee).filter((c) => !!c), ...wfn.callees])].filter((c) => !/^this\b/.test(c)).slice(0, 12);
+    const own = new Set(await localTry({ job: "own-names", code: sc.source, offset: x.w.start, mode: "in" }, "field", what) ?? []);
+    if (!alive()) return null;
+    const ownIn = (e) => namesIn(e).some((n) => own.has(n));
+    const callees = [.../* @__PURE__ */ new Set([...x.assigns.map((a) => a.callee).filter((c) => !!c), ...wfn.callees])].filter((c) => !/^this\b/.test(c) && !own.has(rootOf(c))).slice(0, 12);
     const evals = [];
-    if (!/\bthis\b/.test(x.nameText)) evals.push({ id: "name", target: "w", expression: x.nameText, names: namesIn(x.nameText) });
-    if (!/\bthis\b/.test(x.valueText)) evals.push({ id: "value", target: "w", expression: x.valueText, names: namesIn(x.valueText) });
+    if (!/\bthis\b/.test(x.nameText) && !ownIn(x.nameText)) evals.push({ id: "name", target: "w", expression: x.nameText, names: namesIn(x.nameText) });
+    if (!/\bthis\b/.test(x.valueText) && !ownIn(x.valueText)) evals.push({ id: "value", target: "w", expression: x.valueText, names: namesIn(x.valueText) });
     callees.forEach((c, i) => evals.push({ id: "fn" + i, target: "w", expression: c, names: namesIn(c), want: "function" }));
     const r = await manualPanel.closureEval({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, [{ key: "w", start: fa.start, end: fa.end, arity: fa.arity, names: fa.names, deep: true }], evals);
     if (!alive()) return null;
@@ -18974,38 +19179,67 @@ async function hookHeaderWriters(alive, progress) {
       x.pre.push(found);
       for (const a of x.assigns) if (a.callee === c) a.fn = found;
     });
+    const starts = x.assigns.map((a) => a.fn).filter((v) => !!v);
+    if (starts.length && out.indexOf(x) < 2) {
+      const ch = await valueChain(starts, alive);
+      if (!alive()) return null;
+      x.chain = ch ?? [];
+    }
   }
   return out;
+}
+function flowText(st) {
+  const ret = st.returns.map((x) => x.via ? x.text + "（" + x.via + "）" : x.text + (x.args?.length ? "（" + x.args.join("，") + "）" : "")).join(" 或 ");
+  const pass = st.passes.filter((x) => x.read.some((v) => v !== void 0)).map((x) => x.text + "（" + x.args.map((a, i) => x.read[i] !== void 0 ? st.sc.source.slice(a.start, a.end) + " 读出来是 " + quoteShort(x.read[i]) : "").filter(Boolean).join("，") + "）");
+  return "返回 " + (ret || "的东西源码里看不出来") + (pass.length ? "；还把这个值交给了 " + pass.join("、") : "");
+}
+function hookPosOf(sc, off) {
+  const st = lineStartsOfScript(sc);
+  let ln = 0;
+  while (ln + 1 < st.length && st[ln + 1] <= off) ln++;
+  return "第 " + (ln + 1) + " 行第 " + (off - st[ln] + 1) + " 列";
+}
+function hookJump(sc, off) {
+  const d = runtimeOf(sc);
+  const pos2 = d ? cdpPosOf(sc, off, d) : null;
+  if (!d || !pos2) {
+    setStatus("这一处对不回页面里的脚本");
+    return;
+  }
+  void jumpToFunction({ scriptId: d.scriptId, lineNumber: pos2.lineNumber, columnNumber: pos2.columnNumber }, true).then((why) => {
+    if (why) setStatus("定位：" + why);
+  });
+}
+function callNameAt(src, start, end) {
+  const call = src.slice(start, Math.min(end, start + 200));
+  const paren = call.indexOf("(");
+  const dot = paren > 0 ? call.lastIndexOf(".", paren) : -1;
+  return dot >= 0 ? start + dot + 1 : start;
+}
+function chainLines(x) {
+  if (!x.chain.length) return [];
+  const out = [provLine("info", "这个值是从这几个函数一层层返回出来的（按源码和闭包里的值，没有暂停页面；点一行定位）：")];
+  for (const st of x.chain) {
+    out.push(provLink("info", st.label + "（" + scriptLabel(st.sc) + " " + hookPosOf(st.sc, st.at) + " 开始）" + flowText(st), "在代码里定位 " + st.label + " 这个函数", () => hookJump(st.sc, st.at)));
+  }
+  return out;
+}
+function hookSeedOf(x) {
+  const chain = x.chain.filter((st) => st.key && st.callees.length && st.leads).map((st) => ({ key: st.key, callees: st.callees }));
+  return { sc: x.sc, start: x.w.start, end: x.w.end, ...x.pre.length ? { pre: x.pre } : {}, ...chain.length ? { chain } : {} };
 }
 function hookWriteLines(f, list2) {
   const lc = f.field.toLowerCase();
   const hit = list2.filter((x) => x.name !== void 0 && x.name.toLowerCase() === lc);
   const use = hit.length ? hit : list2.filter((x) => x.name === void 0);
   if (!use.length) return null;
-  const posOf = (sc, off) => {
-    const st = lineStartsOfScript(sc);
-    let ln = 0;
-    while (ln + 1 < st.length && st[ln + 1] <= off) ln++;
-    return "第 " + (ln + 1) + " 行第 " + (off - st[ln] + 1) + " 列";
-  };
-  const jump = (sc, off) => {
-    const d = runtimeOf(sc);
-    const pos2 = d ? cdpPosOf(sc, off, d) : null;
-    if (!d || !pos2) {
-      setStatus("这一处对不回页面里的脚本");
-      return;
-    }
-    void jumpToFunction({ scriptId: d.scriptId, lineNumber: pos2.lineNumber, columnNumber: pos2.columnNumber }, true).then((why) => {
-      if (why) setStatus("定位：" + why);
-    });
-  };
+  const posOf = hookPosOf;
+  const jump = hookJump;
   const lines = [];
   for (const x of use.slice(0, 3)) {
     const label = HOOK_TEXT[x.hook.name] ?? x.hook.name;
     const call = x.sc.source.slice(x.w.start, Math.min(x.w.end, x.w.start + 100));
-    const paren = call.indexOf("(");
-    const dot = paren > 0 ? call.lastIndexOf(".", paren) : -1;
-    const writeAt = dot >= 0 ? x.w.start + dot + 1 : x.w.start;
+    const writeAt = callNameAt(x.sc.source, x.w.start, x.w.end);
     const hookAt = frameScriptOffset(x.hook);
     const fnAt = hookAt && hookAt.sc === x.sc ? hookAt.offset : x.hookFn.start;
     lines.push(provHead(hit.length ? "ok" : "info", "写入位置", hit.length ? scriptLabel(x.sc) + " " + posOf(x.sc, writeAt) + " · 页面换上去的 " + label : "不确定"));
@@ -19029,8 +19263,35 @@ function hookWriteLines(f, list2) {
         ));
       }
     }
+    lines.push(...chainLines(x));
   }
-  return { lines, seeds: use.slice(0, 4).map((x) => ({ sc: x.sc, start: x.w.start, end: x.w.end, ...x.pre.length ? { pre: x.pre } : {} })) };
+  return { lines, seeds: use.slice(0, 4).map(hookSeedOf) };
+}
+function hookCookieLines(f, list2) {
+  for (const x of list2) {
+    for (const st of x.chain) {
+      for (const ps of st.passes) {
+        const ni = ps.read.findIndex((v, i) => i !== ps.valueArg && v === f.field);
+        if (ni < 0) continue;
+        const label = HOOK_TEXT[x.hook.name] ?? x.hook.name;
+        const at = callNameAt(st.sc.source, ps.start, ps.end);
+        const nameText = st.sc.source.slice(ps.args[ni].start, ps.args[ni].end);
+        const valText = st.sc.source.slice(ps.args[ps.valueArg].start, ps.args[ps.valueArg].end);
+        const lines = [provHead("ok", "写入位置", scriptLabel(st.sc) + " " + hookPosOf(st.sc, at) + " · " + st.label)];
+        lines.push(provLink(
+          "ok",
+          st.label + " 在 " + ps.text + " 把它要返回的值 " + valText + " 和名字一起交出去：" + nameText + ' 读出来是 "' + f.field + '"',
+          "在代码里定位这一行",
+          () => hookJump(st.sc, at)
+        ));
+        const from = x.assigns.filter((a) => a.callee).map((a) => a.text).join("、");
+        lines.push(provLine("info", "页面把 " + label + " 换成了 " + scriptLabel(x.sc) + " 里的函数，每次发请求前在那里算这个值（" + (from || x.valueText) + "）" + (x.name ? "，同一个值也设成了请求头 " + x.name : "") + "：这个 Cookie 是在发每个请求之前写的"));
+        lines.push(...chainLines(x));
+        return { lines, seeds: [hookSeedOf(x)] };
+      }
+    }
+  }
+  return null;
 }
 let recentValuesKept = null;
 const requestValuesKept = /* @__PURE__ */ new WeakMap();
@@ -19169,8 +19430,8 @@ async function startCallRecording() {
       (fns ?? []).forEach((fn, k) => {
         if (!fn) return;
         const tp = tracedPoint(sc, d, fn, "写「" + seedField + "」的函数 " + (fn.name || "(匿名函数)") + "（" + shortUrl(sc.url) + "）");
-        const pre = list22[k]?.pre;
-        if (tp && !seeds.some((x) => x.key === tp.key)) seeds.push({ ...tp, depth: 0, ...pre?.length ? { pre } : {} });
+        const pre = list22[k]?.pre, chain = list22[k]?.chain;
+        if (tp && !seeds.some((x) => x.key === tp.key)) seeds.push({ ...tp, depth: 0, ...pre?.length ? { pre } : {}, ...chain?.length ? { chain } : {} });
       });
     }
     const points = [];
@@ -19268,9 +19529,18 @@ async function startCallRecording() {
     callRec.watching = watchText(watches.filter((_, i) => wArmed[i]?.ok));
     callRec.hooked = watches.filter((_, i) => wArmed[i]?.ok && wArmed[i]?.native === false).map((w) => WATCH_TEXT[w.what]).join("、");
     callRec.wasm = wsOk.length > 3 ? wsOk.length + " 个 WASM 导出函数" : wsOk.map((x) => x.label).join("、");
-    sent.forEach((x, i) => {
-      if (x.pre?.length && armed[i]?.ok) void onCallFound(i, x.pre, x.pre.length);
-    });
+    void (async () => {
+      for (const [i, x] of sent.entries()) if (x.pre?.length && armed[i]?.ok) await onCallFound(i, x.pre, x.pre.length);
+      for (const x of sent) {
+        for (const st of x.chain ?? []) {
+          if (!callRec.active) return;
+          const idx = recKeyTo.get(st.key);
+          if (idx === void 0 || idx < 0 || !recPoints[idx]) continue;
+          await onCallFound(idx, st.callees, st.callees.length);
+          if (recPoints[idx]?.pending) await armChildren(idx);
+        }
+      }
+    })();
     rtLog("info", "开始记录加密调用：" + (callRec.points ? "在 " + withEntries + " 个脚本的 " + callRec.points + " 个加密函数上" : "没认出加密函数") + (callRec.wasm ? "；在 " + callRec.wasm + " 上" : "") + (callRec.watching ? "；盯着浏览器自带的 " + callRec.watching + (callRec.hooked ? "（" + callRec.hooked + " 页面已经换成了自己的函数，盯的是换上去的那个；刷新页面后盯浏览器自带的）" : "") : "") + (seedOk ? "；从写「" + seedField + "」的 " + seedOk + " 个函数往里追" : "") + (ok < plan.points.length ? "（另外 " + (plan.points.length - ok) + " 个没设上断点）" : "") + (all.length > sent.length ? "（共 " + all.length + " 个，只记录前 " + sent.length + " 个）" : "") + "。让页面再发一次请求，再点新请求里的加密字段");
   } finally {
     callRec.starting = false;
@@ -21275,12 +21545,12 @@ async function showFieldProvenance(r, f, out) {
   const onStack = prepared.length - extra;
   const searched = (byScript.size <= onStack ? "在这次请求调用栈上的 " + byScript.size + " 个脚本" : "这次请求调用栈上有 " + byScript.size + " 个脚本，在" + (onStack === PROV_SCRIPT_MAX ? "离发请求最近的 " + PROV_SCRIPT_MAX + " 个" : "其中 " + onStack + " 个")) + (extra ? "、另外 " + extra + " 个不在调用栈上的脚本" : "") + (skipped ? "（还有 " + skipped + " 个像是写了这个字段的脚本没看）" : "") + "里";
   let hooked = null;
-  if (found.length === 0 && f.where === "header" && !nat?.found && !recorded?.nameComputed && rtStatus === "connected") {
+  if (found.length === 0 && (f.where === "header" || f.where === "cookie") && !nat?.found && !recorded?.nameComputed && rtStatus === "connected") {
     const hw = await hookHeaderWriters(() => seq === provSeq, progress);
     if (seq !== provSeq) return;
-    hooked = hw?.length ? hookWriteLines(f, hw) : null;
+    hooked = hw?.length ? f.where === "cookie" ? hookCookieLines(f, hw) : hookWriteLines(f, hw) : null;
     if (hooked?.seeds.length) {
-      traceSeedsFor = { field: f.field, header: true, seeds: hooked.seeds, scan: traceSeedsFor?.scan ?? [], value: f.value };
+      traceSeedsFor = { field: f.field, header: f.where === "header", seeds: hooked.seeds, scan: traceSeedsFor?.scan ?? [], value: f.value };
       hookSeedsKept = { field: f.field, value: f.value, seeds: hooked.seeds };
     }
   }
@@ -21614,7 +21884,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-j9H2bNxt.js",
+        "/assets/decoder-analysis.worker-DtHQphim.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
