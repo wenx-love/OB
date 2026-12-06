@@ -86,9 +86,10 @@ export interface DecoderCapture {
   origin?: 'auto' | 'manual';
   /**
    * 手动记录的取得方式：evaluate = 在暂停帧里重新调用一次；cache-read = 只读地从解码函数的私有缓存取页面已算出的值（M 行）；
-   * sandbox = 在与页面隔离的沙箱里运行切出的解码代码算出，且同一解码函数的沙箱值已与运行时值核对一致（T 行）
+   * sandbox = 在与页面隔离的沙箱里运行切出的解码代码算出，且同一解码函数的沙箱值已与运行时值核对一致（T 行）；
+   * scope-read = 2026-12-06：解码结果存在断点处看得到的变量里（变量唯一的一次赋值就是这个调用，held-results.ts），只读地读出
    */
-  manualSource?: 'evaluate' | 'cache-read' | 'sandbox';
+  manualSource?: 'evaluate' | 'cache-read' | 'sandbox' | 'scope-read';
   /** sandbox 记录：核对时与运行时值一致的调用点个数 */
   sandboxCrossChecked?: number;
   /** 2026-12-01：沙箱值的信任来源——runtime：与页面求值、缓存读到的值核对；state：页面此刻的字符串数组与沙箱旋转后的数组相同（页面里读不到解码值时） */

@@ -24,6 +24,7 @@ import type { NodePath } from '@babel/traverse';
 import { traverse } from './transforms/_common.js';
 import { parseCode } from './parser.js';
 import type { RuntimeValue } from '../extension/debugger/capture-types.js';
+import { arrayTables, arrayTableReads, tableElementText, type ArrayTable, type TableRead } from './array-tables.js';
 
 /** 沙箱里允许引用的全局名字：只有确定性的内置对象与函数（没有 Date、Math.random 以外的随机源也不行——Math 整体放行，但运行时核对会兜底） */
 export const SANDBOX_SAFE_GLOBALS = new Set([
@@ -105,12 +106,14 @@ export interface SandboxReject {
 interface StmtRefs {
   top: Set<string>;
   globals: Set<string>;
+  /** globals 里其实有绑定的名字（所在函数的参数、外层函数的变量）→ 那个绑定 */
+  bound: Map<string, any>;
   evalOrWith: boolean;
 }
 
 function refsOf(stmt: NodePath, programScope: any): StmtRefs {
   const inside = (p: NodePath | null | undefined): boolean => { for (let q: NodePath | null | undefined = p; q; q = q.parentPath) if (q.node === stmt.node) return true; return false; };
-  const out: StmtRefs = { top: new Set(), globals: new Set(), evalOrWith: false };
+  const out: StmtRefs = { top: new Set(), globals: new Set(), bound: new Map(), evalOrWith: false };
   const visit = (p: NodePath): void => {
     const name = (p.node as t.Identifier).name;
     // 普通函数里的 arguments 是隐式的局部变量，作用域分析里没有它的绑定
@@ -118,9 +121,9 @@ function refsOf(stmt: NodePath, programScope: any): StmtRefs {
     const b = p.scope.getBinding(name);
     if (!b) out.globals.add(name);
     // 切出的是函数体时：那个函数的参数、函数表达式自己的名字不是函数体里的声明，沙箱里没有
-    else if (b.scope === programScope) { if (b.kind === 'param' || b.kind === 'local') out.globals.add(name); else out.top.add(name); }
+    else if (b.scope === programScope) { if (b.kind === 'param' || b.kind === 'local') { out.globals.add(name); out.bound.set(name, b); } else out.top.add(name); }
     // 2026-12-01：解码函数在函数体里（政采云：整段 OB 包在 (function(){…})() 里）时，外层函数的变量不在沙箱里，按外部引用处理
-    else if (!inside(b.scope.path)) out.globals.add(name);
+    else if (!inside(b.scope.path)) { out.globals.add(name); out.bound.set(name, b); }
   };
   stmt.traverse({
     ReferencedIdentifier(p: NodePath) {
@@ -251,11 +254,28 @@ function planFromContainer(source: string, rootName: string, programPath0: NodeP
   }
   const closureNames = new Set<string>();
   for (const i of closure) for (const n of declaredNames(body[i].node)) closureNames.add(n);
+  // 2026-12-06 同花顺 chameleon：解码函数读的是外层立即调用函数的参数，而参数是证明只读的数组表（array-tables.ts）：
+  // 表的内容就是源码里那个数组字面量。切出的代码读到的项都是字面量或沙箱里有的内置对象时，在切出的代码前面照原样声明这张表
+  const tableParams = new Map<string, t.Identifier>();
   for (const i of closure) {
     const r = refsAt(i);
     if (r.evalOrWith) return { ok: false, code: 'eval-or-with', message: `解码函数依赖的代码里有 eval 或 with（第 ${body[i].node.loc?.start.line ?? '?'} 行），执行的代码未知` };
-    const bad = [...r.globals].filter((g) => !SANDBOX_SAFE_GLOBALS.has(g));
+    const bad = [...r.globals].filter((g) => {
+      if (SANDBOX_SAFE_GLOBALS.has(g)) return false;
+      const b = r.bound.get(g);
+      if (!b || b.kind !== 'param' || !t.isIdentifier(b.identifier)) return true;
+      const prev = tableParams.get(g);
+      if (prev && prev !== b.identifier) return true;
+      tableParams.set(g, b.identifier);
+      return false;
+    });
     if (bad.length > 0) return { ok: false, code: 'unsafe-global', message: `解码函数依赖的代码引用了页面环境：${bad.slice(0, 5).join('、')}。沙箱里没有这些，算出的值不可信` };
+  }
+  let tablePrelude = '';
+  if (tableParams.size > 0) {
+    const tp = tableInputs(source, programPath0, [...closure].map((i) => ({ start: body[i].node.start!, end: body[i].node.end! })), tableParams);
+    if (!tp.ok) return { ok: false, code: 'unsafe-global', message: `解码函数依赖的代码引用了页面环境：${tp.names.slice(0, 5).join('、')}${tp.why ? '（' + tp.why + '）' : ''}。沙箱里没有这些，算出的值不可信` };
+    tablePrelude = tp.text;
   }
   // ② 只操作这些名字的顶层表达式语句（旋转数组等），而且只在解码代码这一段里找：
   // 从第一条依赖声明往后扫，过了最后一条依赖声明之后，遇到第一条既不是依赖、也不是这种语句的顶层语句，就是业务代码开始的地方，到此为止。
@@ -316,12 +336,55 @@ function planFromContainer(source: string, rootName: string, programPath0: NodeP
     ...order.map((i) => ({ start: body[i].node.start!, end: body[i].node.end!, kind: body[i].node.type, names: declaredNames(body[i].node) })),
     ...partial.map((x) => ({ start: x.start, end: x.end, kind: 'SequenceExpressionItem', names: [] as string[] })),
   ].sort((a, b) => a.start - b.start);
-  const text = statements.map((s) => (s.kind === 'SequenceExpressionItem' ? '(' + source.slice(s.start, s.end) + ')' : source.slice(s.start, s.end))).join(';\n');
+  const text = tablePrelude + statements.map((s) => (s.kind === 'SequenceExpressionItem' ? '(' + source.slice(s.start, s.end) + ')' : source.slice(s.start, s.end))).join(';\n');
   const module = programPath0.node.sourceType === 'module';
   const strict = container.strict;
   // 解码函数声明在函数体里时 body 是那个函数体：模块作用域的函数要从程序顶层找
   const scopeAnchors = module ? scopeAnchorsOf(programPath0.get('body') as NodePath<t.Statement>[], programPath0.scope) : [];
   return { ok: true, rootName, statements, program: instrumentLoops(text), stateExpr: arrayStateExpr(body, closure), strict, module, ...(scopeAnchors.length ? { scopeAnchors } : {}) };
+}
+
+/**
+ * 切出的代码读到的只读数组表（参数标识符 → 表）：每张表声明成与源码相同的数组。切出的代码（ranges）读到的项必须写得出来
+ * （字面量、正则、沙箱里有的内置对象）；没读到的、写不出来的项（window、函数……）写成 void 0，下标不变。
+ * 有读不出下标的读取（X[i]）时每一项都要写得出来
+ */
+function tableInputs(source: string, programPath0: NodePath<t.Program>, ranges: Array<{ start: number; end: number }>, params: Map<string, t.Identifier>):
+  { ok: true; text: string } | { ok: false; names: string[]; why: string } {
+  let tables: ArrayTable[];
+  let reads: Map<t.Node, TableRead>;
+  try { tables = arrayTables(programPath0); reads = arrayTableReads(programPath0); } catch { return { ok: false, names: [...params.keys()], why: '' }; }
+  const inRanges = (n: t.Node): boolean => typeof n.start === 'number' && ranges.some((r) => n.start! >= r.start && n.start! < r.end);
+  const decls: string[] = [];
+  const missing: string[] = [];
+  let why = '';
+  for (const [name, id] of params) {
+    const tb = tables.find((x) => x.param === id);
+    if (!tb) { missing.push(name); continue; }
+    const needed = new Set<number>();
+    let every = false;
+    for (const rp of tb.reads) {
+      if (!inRanges(rp.node)) continue;
+      const tr = reads.get(rp.node);
+      if (tr) needed.add(tr.index);
+      else every = true;
+    }
+    const items: string[] = [];
+    let ok = true;
+    for (let k = 0; k < tb.arr.elements.length && ok; k++) {
+      const text = tableElementText(tb, k, source, (g) => SANDBOX_SAFE_GLOBALS.has(g));
+      if (text !== null) items.push(text);
+      else if (every || needed.has(k)) {
+        ok = false;
+        const e = tb.arr.elements[k];
+        if (!why && e && e.start != null && e.end != null) why = name + '[' + k + '] 是 ' + source.slice(e.start, Math.min(e.end, e.start + 40));
+      } else items.push('void 0');
+    }
+    if (ok) decls.push(name + '=[' + items.join(',') + ']');
+    else missing.push(name);
+  }
+  if (missing.length) return { ok: false, names: missing, why };
+  return { ok: true, text: 'var ' + decls.join(',') + ';\n' };
 }
 
 /**

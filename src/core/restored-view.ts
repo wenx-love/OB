@@ -11,6 +11,7 @@
  *        - ![] / !![]、十六进制等进制数字、obj["a"] → obj.a；
  *        - 字面量条件的分支：if(true){…} 保留为原块（作用域不变），被删除的分支里只要有
  *          var 或函数声明（会提升）就不删；条件表达式取对应分支。
+ *        - 只读数组表：作为实参传给立即调用函数的数组字面量，证明只被按下标读取后，读取换成那一项（array-tables.ts）；
  *        - 只读对象映射：证明对象建立前没有代码能看到它、之后只被读取后，字面量属性读取换成字面量，
  *          包装函数调用按求值顺序内联（O.gt(O.call(parseInt, x), 0) → parseInt(x) > 0）；
  *        - 固定调度表：经绑定、控制流与声明检查后按执行顺序移动 case 体，保留原文区间。
@@ -36,6 +37,7 @@ import {
   type SourceRange,
 } from './transforms/control-flow-recovery.js';
 import { inlineReadOnlyObjects, type ObjectRejection } from './transforms/read-only-objects.js';
+import { inlineArrayConstants } from './transforms/array-constants.js';
 import type { File } from '@babel/types';
 import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from './eval-annotate.js';
 import { applySemanticNames, moveNotesToLineEndMapped, addLineNote, type SemanticPlanItem } from './semantic-names.js';
@@ -65,6 +67,7 @@ export type RestoredViewRule =
   | 'object-constant'
   | 'object-proxy-call'
   | 'object-assembly'
+  | 'array-constant'
   | 'eval-annotation'
   | 'semantic-name'
   | 'fixed-value'
@@ -268,6 +271,11 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
   let passes = 0;
   for (let i = 0; i < MAX_PASSES; i++) {
     const before = raws.length;
+    // 2026-12-06 同花顺 chameleon：只读数组表的读取换成读出的项（t[140] → "open"，t[32] → window）。
+    // 放在 staticMembers 之前：window["currentScript"] 同一轮就写成 window.currentScript
+    for (const a of inlineArrayConstants(ast)) {
+      raws.push({ rule: 'array-constant', start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced });
+    }
     foldLiterals(ast, raws);
     staticMembers(ast, raws);
     // 只读对象：放在 staticMembers 之后（O["k"] 已是 O.k）、调度展开之前（O.k.split 变成字面量 split 后同一轮即可展开）

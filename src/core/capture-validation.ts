@@ -23,7 +23,7 @@ import { parseCode } from './parser.js';
 import { findCallPathsAt, findFunctionPathsByEntry, resolveFunctionName } from './ast-locate.js';
 import { analyzeFunctionFeatures, type FunctionFeatures, type FunctionFeature } from './function-features.js';
 import { checkArg, checkArgValues, fmtValue, helperReportFor, MAX_HELPER_DEPTH, outerMutableReadsFor, replacementOf, type HelperReport } from './replacement-safety.js';
-import { resolveCalleeIdentity, resolveWrappedCall, hasConstMemberArgs, callArgValues, type WrapperArg } from './callee-identity.js';
+import { resolveCalleeIdentity, resolveWrappedCall, hasConstMemberArgs, callArgValues, argsCallee, type WrapperArg } from './callee-identity.js';
 import { applyPrivateCache } from './private-cache.js';
 
 export type ValidationStatus = 'pending' | 'verified' | 'unstable' | 'failed' | 'insufficient';
@@ -304,7 +304,11 @@ function checkSingleObservation(
         const w = resolveWrappedCall(hits[0].path, fns[0]);
         if (w.ok) wrappedArgs = w.args;
         else bad('call-site', identity.message);
-      } else if (hasConstMemberArgs(hits[0].path)) wrappedArgs = callArgValues(hits[0].path);
+      } else {
+        // 2026-12-06 同花顺 chameleon：解码函数读不到的位置上的陪衬实参按 undefined 算（与求值计划相同）
+        const af = argsCallee(identity, fns[0]);
+        if (hasConstMemberArgs(hits[0].path, af)) wrappedArgs = callArgValues(hits[0].path, af);
+      }
       if (identity.ok && identity.runtimeIdentity) warnings.push({ code: 'callee-runtime-identity', message: `${identity.runtimeIdentity}：断点处已核对它此刻指向的就是这个解码函数（定义位置相同）` });
     }
     // 逐位置路径：调用位置的源码实参必须逐个等于记录里的实参（与预检同一判定），也不能多传。
@@ -446,7 +450,7 @@ function evaluateGroup(
       // 帧内求值与缓存读取一样：页面按这组实参算出的值，经静态计划绑定到这个位置；仍只算 1 次观测，逐个位置做单次观测检查。
       // 只有每个位置都有成功的手动记录、且每条记录恰好对应一个位置时才走这条路，否则仍按整组只能有一个位置处理。
       const perPosition = allowSingle && observations === 1 && autoObservations === 0 && locs.length > 1
-        && success.every((c) => c.origin === 'manual' && (c.manualSource === undefined || c.manualSource === 'evaluate' || c.manualSource === 'cache-read' || c.manualSource === 'sandbox') && (c.callLocations?.length ?? 0) === 1)
+        && success.every((c) => c.origin === 'manual' && (c.manualSource === undefined || c.manualSource === 'evaluate' || c.manualSource === 'cache-read' || c.manualSource === 'scope-read' || c.manualSource === 'sandbox') && (c.callLocations?.length ?? 0) === 1)
         && locs.every((l) => success.some((c) => c.callLocations[0].lineNumber === l.lineNumber && c.callLocations[0].columnNumber === l.columnNumber));
       let fails: ValidationReason[] | null = null;
       const passingLocations: CdpPosition[] = [];

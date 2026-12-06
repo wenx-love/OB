@@ -40,6 +40,7 @@ import * as t from '@babel/types';
 import { parse } from '@babel/parser';
 import _traverse from '@babel/traverse';
 import { functionOfBinding, reassignedOutside } from './replacement-safety.js';
+import { tableReadAt, TABLE_GLOBALS } from './array-tables.js';
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -811,11 +812,18 @@ function constObjectOf(b: Binding): Map<string, WrapperArg> | null {
   return result;
 }
 
-/** 实参的静态值：字面量，或只读常量对象的属性（读的时候对象已经建好：同一函数里在声明之后，或在内层函数里）。求不出返回 NOT_STATIC */
+/**
+ * 实参的静态值：字面量，或只读常量对象的属性（读的时候对象已经建好：同一函数里在声明之后，或在内层函数里）；
+ * 2026-12-06 同花顺 chameleon：或只读数组表里的一项（t[3]、别名 o[44]，见 array-tables.ts）。求不出返回 NOT_STATIC
+ */
 function staticArg(argPath: NodePath): WrapperArg | typeof NOT_STATIC {
   const n = argPath.node;
   const lit = literalArg(n);
   if (lit !== NOT_STATIC) return lit;
+  if (t.isMemberExpression(n) && n.computed && !t.isStringLiteral(n.property)) {
+    const r = tableReadAt(argPath);
+    return r && r.element.kind === 'literal' ? r.element.value : NOT_STATIC;
+  }
   if (!t.isMemberExpression(n) || !t.isIdentifier(n.object)) return NOT_STATIC;
   const key = !n.computed && t.isIdentifier(n.property) ? n.property.name : n.computed && t.isStringLiteral(n.property) ? n.property.value : null;
   if (key === null) return NOT_STATIC;
@@ -829,22 +837,108 @@ function staticArg(argPath: NodePath): WrapperArg | typeof NOT_STATIC {
   return map.get(key)!;
 }
 
+// ── 2026-12-06 同花顺 chameleon：被调函数读不到的实参位置 ──
+// function Kn(){var r=arguments[t[31]];…}（t[31] 是 1）只读第 2 个实参；调用处 Kn(RegExp, "═┤╌", cn) 的第 1、3 个实参是陪衬，
+// 可能是内置对象，也可能是另一次解码的结果。它们传什么都不影响结果：按 undefined 求值与核对，结果相同
+
+const readArgsCache = new WeakMap<t.Node, Set<number> | 'all'>();
+const argumentsPropCache = new WeakMap<t.Node, boolean>();
+
+/** 脚本里有没有 f.arguments / f.caller 这样的读法（宽松模式下能从外面拿到正在执行的函数的实参） */
+function readsArgumentsProperty(anyPath: NodePath): boolean {
+  const program = anyPath.scope.getProgramParent().path.node;
+  let hit = argumentsPropCache.get(program);
+  if (hit === undefined) {
+    hit = false;
+    t.traverseFast(program, (n) => {
+      if (hit || !(t.isMemberExpression(n) || t.isOptionalMemberExpression(n))) return;
+      const k = !n.computed && t.isIdentifier(n.property) ? n.property.name : n.computed && t.isStringLiteral(n.property) ? n.property.value : null;
+      if (k === 'arguments' || k === 'caller') hit = true;
+    });
+    argumentsPropCache.set(program, hit);
+  }
+  return hit;
+}
+
 /**
- * 调用的实参是否都能静态求值（字面量，或只读常量对象的属性）。能则返回值列表，否则 null。
- * 收集调用点、求值计划、单次观测验证与预检共用
+ * 函数读得到的实参位置：形参（没有剩余参数）的位置，加上经 arguments[常量下标] 读的位置（下标是整数字面量，或只读数组表里读出的整数）。
+ * 用 arguments 的方式不全是这样（arguments.length、传出去、动态下标）、函数里有 eval / with、脚本里有 f.arguments 时返回 'all'
  */
-export function callArgValues(callPath: NodePath<t.CallExpression>): WrapperArg[] | null {
+function readArgPositions(fn: NodePath<t.Function>): Set<number> | 'all' {
+  const hit = readArgsCache.get(fn.node);
+  if (hit) return hit;
+  const result = ((): Set<number> | 'all' => {
+    const f = fn.node;
+    if (f.params.some((p) => t.isRestElement(p))) return 'all';
+    const read = new Set<number>(f.params.map((_, i) => i));
+    if (t.isArrowFunctionExpression(f)) return read;
+    let all = false;
+    fn.traverse({
+      Function(p) { if (!p.isArrowFunctionExpression()) p.skip(); },
+      WithStatement() { all = true; },
+      CallExpression(p) { if (t.isIdentifier(p.node.callee, { name: 'eval' })) all = true; },
+      Identifier(p) {
+        if (all || p.node.name !== 'arguments' || !p.isReferencedIdentifier()) return;
+        const m = p.parentPath;
+        if (!m?.isMemberExpression() || m.node.object !== p.node || !m.node.computed) { all = true; return; }
+        const q = m.parentPath;
+        if (q && ((q.isAssignmentExpression() && q.node.left === m.node) || q.isUpdateExpression() || q.isUnaryExpression({ operator: 'delete' }))) { all = true; return; }
+        const prop = m.node.property;
+        let k: unknown = t.isNumericLiteral(prop) ? prop.value : undefined;
+        if (k === undefined) {
+          const r = tableReadAt(m.get('property') as NodePath);
+          if (r && r.element.kind === 'literal') k = r.element.value;
+        }
+        if (typeof k !== 'number' || !Number.isInteger(k) || k < 0) { all = true; return; }
+        read.add(k);
+      },
+    });
+    if (all || readsArgumentsProperty(fn)) return 'all';
+    return read;
+  })();
+  readArgsCache.set(fn.node, result);
+  return result;
+}
+
+/** 求值实参本身没有副作用：字面量、只读数组表的读取、变量、内置对象的名字、this、函数表达式（with 语句里的名字可能落到对象的 getter 上，不算） */
+function inertArg(a: NodePath): boolean {
+  const n = a.node;
+  if (literalArg(n) !== NOT_STATIC || t.isThisExpression(n) || t.isFunctionExpression(n) || t.isArrowFunctionExpression(n)) return true;
+  if (a.findParent((p) => p.isWithStatement())) return false;
+  if (t.isMemberExpression(n)) return !!tableReadAt(a);
+  if (t.isIdentifier(n)) return !!a.scope.getBinding(n.name) || TABLE_GLOBALS.has(n.name);
+  return false;
+}
+
+/**
+ * 调用的实参是否都能静态求值（字面量，或只读常量对象的属性、只读数组表里的一项）。能则返回值列表，否则 null。
+ * 收集调用点、求值计划、单次观测验证与预检共用。
+ * fn：已经证明这个调用直接（或经别名）进入的函数。给出时，它读不到的位置上的实参只要本身没有副作用，就按 undefined 算
+ * （自替换的解码函数第一次调用后执行的是换上去的函数，不要给）
+ */
+export function callArgValues(callPath: NodePath<t.CallExpression>, fn?: NodePath<t.Function>): WrapperArg[] | null {
   const out: WrapperArg[] = [];
-  for (const a of callPath.get('arguments') as NodePath[]) {
+  const args = callPath.get('arguments') as NodePath[];
+  let read: Set<number> | 'all' | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
     if (a.isSpreadElement() || a.isArgumentPlaceholder()) return null;
     const v = staticArg(a);
-    if (v === NOT_STATIC) return null;
-    out.push(v);
+    if (v !== NOT_STATIC) { out.push(v); continue; }
+    if (!fn) return null;
+    read ??= readArgPositions(fn);
+    if (read === 'all' || read.has(i) || !inertArg(a)) return null;
+    out.push(undefined);
   }
   return out;
 }
 
-/** 实参里有只读常量对象的属性（不全是字面量）：求值与核对要按算出的值来 */
-export function hasConstMemberArgs(callPath: NodePath<t.CallExpression>): boolean {
-  return callPath.node.arguments.some((a) => literalArg(a) === NOT_STATIC) && callArgValues(callPath) !== null;
+/** 实参不全是字面量、但能按上面的规则算出：求值与核对要按算出的值来。fn 同 callArgValues */
+export function hasConstMemberArgs(callPath: NodePath<t.CallExpression>, fn?: NodePath<t.Function>): boolean {
+  return callPath.node.arguments.some((a) => literalArg(a) === NOT_STATIC) && callArgValues(callPath, fn) !== null;
+}
+
+/** 证明了调用直接（或经别名）进入 fn、且 fn 不会把自己换掉时，读不到的实参位置才能按 undefined 算 */
+export function argsCallee(identity: CalleeIdentity, fn: NodePath<t.Function>): NodePath<t.Function> | undefined {
+  return identity.ok && (identity.via === 'direct' || identity.via === 'alias') ? fn : undefined;
 }

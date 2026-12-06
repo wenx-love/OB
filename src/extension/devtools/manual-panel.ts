@@ -16,6 +16,7 @@ import { planSandboxProgram, buildSandboxEval, buildSandboxCheck, stateDigestExp
   planSandboxFromPage, pageArrayExpression, pageVarExpression, bindPageInputs, type SandboxPagePlan, type PagePrimitive } from '../../core/sandbox-decode.js';
 import { listEvalDecoderCalls, type EvalArgEvidence } from '../../core/eval-annotate.js';
 import { resolvePauseBindings, informative, structuralNamesAt, pausedFunctionRange, type PauseValue, type ResolvedPauseValue, type StructuralItem } from '../../core/semantic-names.js';
+import { heldDecoderResults, type HeldResult } from '../../core/held-results.js';
 import { routeReport, decideRoute, decides } from '../../core/branch-route.js';
 import { planSelectionEval, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
 import { pageFunctionAt, offsetDirectlyIn, offsetDirectlyInRanges, pageJsonExpression } from '../../core/function-export.js';
@@ -1027,9 +1028,12 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       if (same.length === 0) { if (skippedSetup) lines.push('沙箱预解码（' + rootName + '）：' + skippedSetup + ' 个未执行的调用在解码代码本身里（例如旋转数组），不补'); continue; }
       // 核对用的运行时值：同一个解码函数、本脚本里从页面缓存读到的记录
       const fl = plans[0].functionLocation;
-      const lit = (v: RuntimeValue): string | null => (v.type === 'string' ? JSON.stringify(v.value) : v.type === 'number' && typeof v.value === 'number' && Number.isFinite(v.value) ? String(v.value) : null);
+      // 2026-12-06 同花顺 chameleon：解码函数读不到的位置上记的是 undefined（求值计划也写 undefined）
+      const lit = (v: RuntimeValue): string | null => (v.type === 'string' ? JSON.stringify(v.value)
+        : v.type === 'number' && typeof v.value === 'number' && Number.isFinite(v.value) ? (Object.is(v.value, -0) ? '-0' : String(v.value))
+        : v.type === 'undefined' ? 'undefined' : v.type === 'null' ? 'null' : v.type === 'boolean' && typeof v.value === 'boolean' ? String(v.value) : null);
       // 运行时值：从页面缓存读到的，或断点时在帧里求值得到的（两者都是页面这次运行算出的值；沙箱补出的不算）
-      const runtime = Array.from(table.values()).filter((c) => c.origin === 'manual' && (c.manualSource === 'cache-read' || c.manualSource === undefined) && c.captureStatus === 'success' && c.scriptId === script.scriptId
+      const runtime = Array.from(table.values()).filter((c) => c.origin === 'manual' && (c.manualSource === 'cache-read' || c.manualSource === 'scope-read' || c.manualSource === undefined) && c.captureStatus === 'success' && c.scriptId === script.scriptId
         && c.functionLocation.lineNumber === fl.lineNumber && c.functionLocation.columnNumber === fl.columnNumber).slice(0, MAX_SANDBOX_CROSS_CHECK);
       const crossExprs: string[] = [];
       const crossRuntime: RuntimeValue[] = [];
@@ -1084,7 +1088,6 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
             ? '；断点处读不到页面的字符串数组 ' + prog.stateExpr + '（' + (ps && ps.error ? String(ps.error).slice(0, 80) : '不是全由字符串组成的数组') + '）'
             : '；页面的字符串数组 ' + prog.stateExpr + ' 与沙箱旋转后的不同（页面 ' + pageState + '，沙箱 ' + res.state + '）';
         } else if (prog.pageInputs) stateNote = '；用的是页面此刻的字符串数组' + (prog.pageInputs.vars.length ? '和变量 ' + prog.pageInputs.vars.join('、') : '') + '，只能靠运行时值核对';
-        else if (!prog.stateExpr) stateNote = '；也找不到可与页面比对的字符串数组';
       }
       // 2026-12-02 政采云湖南站：页面这次算出的值一个也求不到、数组摘要又用不了（数组读自页面）时，与页面缓存里已解码的值核对
       if (!trustBy && cc.mismatched === 0 && orderDep === 0) {
@@ -1161,6 +1164,45 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
    * 已经取得的值保留（后台按暂停编号核对过，确实来自那次暂停）；停在了下一处断点就不在这里应用，接着分析新断点时一起应用；
    * 只是继续执行、没有新的暂停，就把已取得的值应用到右栏。
    */
+  /**
+   * 2026-12-06 同花顺 chameleon：解码结果已经存在断点处看得到的变量里（暂停所在函数的 var o = Hn(…)、外层的 Pn = Kn(…)）。
+   * 变量唯一的一次赋值就是这个调用时，读到的值就是页面在这个调用点算出的值（held-results.ts）。作用域里的变量断点时已经只读地读出，
+   * 不执行页面代码；解码函数在暂停帧里调用会被 V8 拒绝（宽松模式的 arguments）时也读得到
+   */
+  async function readHeldResults(frame: ManualFrameInfo, script: DiscoveredScript, list: CallSiteChoice[], perPause: Map<string, any>): Promise<{ done: Set<CallSiteChoice>; lines: string[]; others: string[] }> {
+    const done = new Set<CallSiteChoice>();
+    const lines: string[] = [];
+    const others: string[] = [];
+    if (!script.source || list.length === 0) return { done, lines, others };
+    const pr = await readPauseValues(frame, script);
+    if (!pr) return { done, lines, others };
+    const byStart = new Map<number, CallSiteChoice>();
+    for (const c of list) if (!byStart.has(c.start)) byStart.set(c.start, c);
+    let held: HeldResult[];
+    try { held = heldDecoderResults(pr.ast as any, pr.pos, pr.values, new Set(byStart.keys())); } catch { return { done, lines, others }; }
+    const vs: ValidationScript = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
+    for (const h of held) {
+      const c = byStart.get(h.callStart);
+      if (!c) continue;
+      const plan = planManualCapture(vs, c.entry, c.cand.name as string, c.call);
+      if (!plan.ok) continue;
+      const identity = await identityOf(frame, script, plan, perPause);
+      if (typeof identity === 'string') continue;
+      const pk = 'probe|' + plan.bindingProbe;
+      if (!perPause.has(pk)) perPause.set(pk, await probeBinding(frame, script, plan.bindingProbe));
+      const value: RuntimeValue = typeof h.value === 'number' ? { type: 'number', value: h.value } : { type: 'string', value: h.value };
+      const built = buildManualCapture(plan, perPause.get(pk), { success: true, result: value }, { scriptUrl: script.url, seq: MANUAL_SEQ_BASE + (++seq), timestamp: Date.now() }, identity);
+      if (!built.ok) continue;
+      built.capture.manualSource = 'scope-read';
+      table.set(built.capture.key, built.capture);
+      done.add(c);
+      if (c.rank === 0) lines.push('✅ ' + plan.callText + ' → ' + fmt(built.capture.returnValue) + '（变量 ' + h.name + ' 里页面已经算好的值，没有执行页面代码）');
+      else others.push(h.name);
+    }
+    if (done.size > 0) ctx.log('info', '断点处从变量里读到 ' + done.size + ' 个解码调用的结果（页面已经算好的值）');
+    return { done, lines, others };
+  }
+
   async function autoAnalyze(gen: number): Promise<void> {
     if (autoRunning || busy || (autoBox && !autoBox.checked)) return;
     if (globalTask) { try { await globalTask; } catch { /* 那一轮自己记日志 */ } }
@@ -1209,6 +1251,14 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       if (live() && ctx.setPauseValues) {
         try { pvLine = await recordPauseValues(pc.frame, pc.script); } catch { pvLine = null; }
       }
+      // 2026-12-06 同花顺 chameleon：结果已经存在断点处看得到的变量里的调用，直接用读到的值（页面在这个调用点算出的），
+      // 不再求值、读缓存或交给沙箱；这些值也是沙箱核对用的运行时值
+      const held = live() ? await readHeldResults(pc.frame, pc.script, [...targets, ...deps, ...rest], perPause).catch(() => null) : null;
+      const heldDone = held ? held.done : new Set<CallSiteChoice>();
+      ok += targets.filter((c) => heldDone.has(c)).length;
+      if (held) lines.push(...held.lines);
+      const heldOther = held ? held.others.length : 0;
+      if (held && heldOther > 0) lines.push('脚本其他位置 ' + heldOther + ' 个解码调用的结果存在断点处看得到的变量里（' + held.others.slice(0, 8).join('、') + (heldOther > 8 ? ' …' : '') + '），直接读出，没有执行页面代码');
       // 2026-11-30 nhsa 实测：没有可读缓存的解码函数（obfuscator.io），当前函数里 60 个调用逐个在页面里求值用了 43 秒。
       // 每个这样的解码函数只求值 EVAL_SAMPLE 个，作为沙箱的核对样本；其余交给沙箱。沙箱没补出来的（例如核对不通过），最后再逐个求值
       const sampled = new Map<string, number>();
@@ -1224,6 +1274,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       };
       for (const c of targets) {
         if (!live()) { cut = true; break; }
+        if (heldDone.has(c)) continue;
         const viaCache = await readFromCache(pc.frame, pc.script, c, perPause);
         if (viaCache && viaCache.waiting) waiting.push(c);
         if (!viaCache) {
@@ -1251,7 +1302,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
           let tried = 0;
           for (const c of rest) {
             if (got >= EVAL_SAMPLE || !live() || tried >= EVAL_SAMPLE * 5) break;
-            if (c.entry.lineNumber + ':' + c.entry.columnNumber !== ek) continue;
+            if (c.entry.lineNumber + ':' + c.entry.columnNumber !== ek || heldDone.has(c)) continue;
             // 同样的实参只取一次（核对按不同的调用表达式计数）
             const key = c.callText.slice(c.callText.indexOf('('));
             if (seenExpr.has(key)) continue;
@@ -1269,6 +1320,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       const depFail: string[] = [];
       for (let i = 0; i < deps.length && !cut; i++) {
         if (!live()) { cut = true; break; }
+        if (heldDone.has(deps[i])) continue;
         const r = await readFromCache(pc.frame, pc.script, deps[i], perPause, true);
         if (i % YIELD_EVERY === YIELD_EVERY - 1) await yieldToUi();
         // 解码函数没有可证明的缓存（obfuscator.io 的字符串数组解码，2026-11-30 nhsa）：不在页面里求值，交给沙箱（先与断点处求值得到的运行时值核对）
@@ -1291,6 +1343,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       const restFail: string[] = [];
       for (let i = 0; i < rest.length && !cut; i++) {
         if (!live()) { cut = true; break; }
+        if (heldDone.has(rest[i])) continue;
         const r = await readFromCache(pc.frame, pc.script, rest[i], perPause, true, true);
         if (i % YIELD_EVERY === YIELD_EVERY - 1) await yieldToUi();
         // 没有可证明缓存的解码函数：同上，交给沙箱
@@ -1344,7 +1397,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       }
       if (pvLine) evLines = [...evLines, '', pvLine];
       const tSandbox = performance.now();
-      const got = ok + depOk + restOk + sbOk;
+      const got = ok + depOk + restOk + sbOk + heldOther;
       // 被打断时 paused 仍为 true，说明已经停在了下一处断点：那一轮分析会把这里取得的值一起应用
       const superseded = cut && paused;
       let applied = '';

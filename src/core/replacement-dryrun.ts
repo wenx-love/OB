@@ -26,7 +26,7 @@ import { findCallPathsAt, findFunctionPathsByEntry } from './ast-locate.js';
 import { analyzeFunctionFeatures } from './function-features.js';
 import { fmtValue, getScriptAst, type GroupValidation, type ValidationReason, type ValidationReport, type ValidationScript, type ValidationStatus } from './capture-validation.js';
 import { MAX_HELPER_DEPTH, checkArg, checkArgValues, functionOfBinding, helperReportFor, replacementOf, replacementParentProblem, type ArgCheck, type HelperReport } from './replacement-safety.js';
-import { resolveCalleeIdentity, resolveWrappedCall, hasConstMemberArgs, callArgValues } from './callee-identity.js';
+import { resolveCalleeIdentity, resolveWrappedCall, hasConstMemberArgs, callArgValues, argsCallee } from './callee-identity.js';
 
 import { sha256 } from './hash-utils.js';
 
@@ -250,7 +250,9 @@ export async function dryRunReplacements(report: ValidationReport, scripts: Vali
         continue;
       }
       let bad: Extract<ArgCheck, { ok: false }> | null = null;
-      const constArgs = identity.ok && hasConstMemberArgs(path) ? callArgValues(path) : null;
+      // 2026-12-06 同花顺 chameleon：解码函数读不到的位置上的陪衬实参按 undefined 算（与求值计划相同）
+      const argsFn = argsCallee(identity, fnPath);
+      const constArgs = identity.ok && hasConstMemberArgs(path, argsFn) ? callArgValues(path, argsFn) : null;
       if (wrapped && wrapped.ok) {
         const r = checkArgValues(wrapped.args, g.arguments);
         if (!r.ok) bad = r;

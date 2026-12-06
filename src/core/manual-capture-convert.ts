@@ -12,11 +12,12 @@
  * 注意：这是在暂停时重新执行一次调用，不是读取原调用当时的返回值，状态依赖由后续验证层判断。
  */
 import * as t from '@babel/types';
+import type { NodePath } from '@babel/traverse';
 import type { CdpPosition } from './capture-plan.js';
 import type { DecoderCapture, RuntimeValue } from '../extension/debugger/capture-types.js';
 import { findCallPathsAt, findFunctionPathsByEntry, resolveFunctionName } from './ast-locate.js';
 import { getScriptAst, type ValidationScript } from './capture-validation.js';
-import { resolveCalleeIdentity, isSelfReplacingWrapper, isSelfReplacementOf, resolveWrappedCall, wrapperInnerCallOf, callArgValues, hasConstMemberArgs, type WrapperArg, type CalleeIdentity } from './callee-identity.js';
+import { resolveCalleeIdentity, isSelfReplacingWrapper, isSelfReplacementOf, resolveWrappedCall, wrapperInnerCallOf, callArgValues, hasConstMemberArgs, argsCallee, type WrapperArg, type CalleeIdentity } from './callee-identity.js';
 import _traverseModule from '@babel/traverse';
 
 const _traverse = (typeof _traverseModule === 'function' ? _traverseModule : (_traverseModule as any).default) as typeof _traverseModule;
@@ -249,6 +250,8 @@ export function planManualCapture(
   let via: ManualPlan['via'] = 'direct';
   let evalName = functionName;
   let runtimeIdentity: ManualPlan['runtimeIdentity'];
+  /** 调用直接或经别名进入 fn（不是自替换）：fn 读不到的实参位置按 undefined 算 */
+  let argsFn: NodePath<t.Function> | undefined;
   if (call.callee.name === functionName) {
     const binding = hit.path.scope.getBinding(functionName);
     if (!binding || !bindsTo(binding.path.node, fn.node)) {
@@ -257,6 +260,7 @@ export function planManualCapture(
     // 2026-12-04 易盾：内容无法读取的 eval 可能给它重新赋值时，断点处还要核对它此刻指向的函数
     const id = resolveCalleeIdentity(hit.path as any, fn, { runtimeIdentity: true });
     if (id.ok && id.runtimeIdentity) runtimeIdentity = { reason: id.runtimeIdentity, starts: identityStarts(fn) };
+    argsFn = argsCallee(id, fn);
   } else {
     let identity: CalleeIdentity = resolveCalleeIdentity(hit.path as any, fn, { runtimeIdentity: true });
     if (identity.ok && identity.runtimeIdentity) runtimeIdentity = { reason: identity.runtimeIdentity, starts: identityStarts(fn) };
@@ -278,10 +282,12 @@ export function planManualCapture(
     via = wrapped ? 'wrapper' : identity.via;
     evalName = rootName;
     if (wrapped) return wrapperPlan(script, functionEntry, functionName, callLocation, call, fn, rootName, wrapped);
+    argsFn = argsCallee(identity, fn);
   }
   // 实参里有只读常量对象的属性：按根名字和算出的值求值（暂停帧不一定看得见那个对象）
-  if (hasConstMemberArgs(hit.path as any)) {
-    const vals = callArgValues(hit.path as any)!;
+  // 2026-12-06 同花顺 chameleon：或只读数组表里的一项；解码函数读不到的位置上的陪衬实参按 undefined 算
+  if (hasConstMemberArgs(hit.path as any, argsFn)) {
+    const vals = callArgValues(hit.path as any, argsFn)!;
     const plan = wrapperPlan(script, functionEntry, functionName, callLocation, call, fn, evalName, vals);
     return plan.ok ? { ...plan, via, ...(runtimeIdentity ? { runtimeIdentity } : {}) } : plan;
   }
@@ -542,11 +548,16 @@ export function collectDecoderCallSites(script: ValidationScript, functionEntry:
       seen.add(par.node);
       const call = par.node;
       // 2026-12-01 政采云：实参也可以是只读常量对象的属性（_0x4050d5(_0x2f5ce2._0x59eb48)）
-      if (!call.arguments.every((x) => literal(x)) && !callArgValues(par as any)) continue;
+      // 2026-12-06 同花顺 chameleon：或只读数组表里的一项；解码函数读不到的位置上是什么都行（只在调用直接或经别名进入它时）
+      const plain = call.arguments.every((x) => literal(x)) || !!callArgValues(par as any);
+      if (!plain && !callArgValues(par as any, fn)) continue;
       let via: ManualPlan['via'];
       const identity = resolveCalleeIdentity(par as any, fn, { runtimeIdentity: true });
-      if (identity.ok) via = identity.via;
-      else {
+      if (identity.ok) {
+        if (!plain && !argsCallee(identity, fn)) continue;
+        via = identity.via;
+      } else {
+        if (!plain) continue;
         const w = resolveWrappedCall(par as any, fn);
         if (!w.ok) continue;
         via = 'wrapper';

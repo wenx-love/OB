@@ -9,6 +9,7 @@ import * as t from '@babel/types';
 import type { NodePath } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { parseCode } from './parser.js';
+import { arrayTableReads, type TableRead } from './array-tables.js';
 
 const traverse = (
   typeof _traverse === 'function' ? _traverse : (_traverse as any).default
@@ -153,11 +154,12 @@ export function discoverDecoders(
     const functions = collectFunctions(ast, source);
     const callCounts = countCallsPerName(ast);
     const fnIndex = indexFunctionNodes(ast);
+    const tableReads = programTableReads(ast);
     const candidates: CandidateDecoder[] = [];
 
     for (const fn of functions) {
       if (!fn.name) continue; // 匿名函数暂不追踪调用位置
-      const candidate = analyzeFunction(fn, ast, source, callCounts, fnIndex);
+      const candidate = analyzeFunction(fn, ast, source, callCounts, fnIndex, tableReads);
       if (candidate) candidates.push(candidate);
     }
 
@@ -355,6 +357,7 @@ function analyzeFunction(
   source: string,
   callCounts: Map<string, number>,
   fnIndex: Map<string, t.Function>,
+  tableReads: Map<t.Node, TableRead> = new Map(),
 ): CandidateDecoder | null {
   if (!fn.name) return null;
 
@@ -371,9 +374,12 @@ function analyzeFunction(
   // ── 特征检测 ────────────────────────────────
   const hasIndexOffset = detectIndexOffset(body, fn.paramNames);
   const { hasAccess, arrayName } = detectStringArrayAccess(body, fn.paramNames, ast, source);
-  const hasBase64 = detectBase64(body);
+  const hasBase64 = detectBase64(body, tableReads);
   const hasRC4 = detectRC4(body);
   const hasRotation = detectRotation(body);
+  const hasReverse = detectReverseJoin(body);
+  // 2026-12-06 同花顺 chameleon：没有形参、经 arguments[…] 读实参（function Kn(){var r=arguments[t[31]];…}）
+  const viaArguments = fn.paramCount === 0 && readsOwnArguments(funcNode);
   const hasReturn = detectReturn(body);
   const hasMultipleReturn = detectMultipleReturn(body);
   const callCount = callCounts.get(fn.name) ?? 0;
@@ -384,6 +390,9 @@ function analyzeFunction(
   if (fn.paramCount >= 1 && fn.paramCount <= 3) {
     score += 1;
     evidence.push(`参数数量 ${fn.paramCount} 个（典型值 1-3）`);
+  } else if (viaArguments) {
+    score += 1;
+    evidence.push('没有形参，经 arguments[…] 读取实参');
   }
   if (hasAccess) {
     score += 3;
@@ -409,6 +418,10 @@ function analyzeFunction(
   if (hasRC4) {
     score += 1;
     evidence.push('存在 RC4 特征（charCodeAt / % 256 / XOR）');
+  }
+  if (hasReverse) {
+    score += 1;
+    evidence.push('把字符串拆开、倒序再拼回（split → reverse → join）');
   }
   if (hasRotation) {
     score += 1;
@@ -650,8 +663,8 @@ function detectStringArrayAccess(
   return { hasAccess, arrayName };
 }
 
-/** 检测 Base64：atob / String.fromCharCode + charCodeAt */
-function detectBase64(body: t.Statement[]): boolean {
+/** 检测 Base64：atob / String.fromCharCode + charCodeAt。tableReads：只读数组表的读取（n[27] 读出的是 String 时，n[27].fromCharCode 也算） */
+function detectBase64(body: t.Statement[], tableReads: Map<t.Node, TableRead> = new Map()): boolean {
   let found = false;
   const visitor = {
     CallExpression(path: any) {
@@ -661,9 +674,12 @@ function detectBase64(body: t.Statement[]): boolean {
         return;
       }
       // String.fromCharCode 或 String['fromCharCode']（2026-12-02 政采云湖南站：成员名写成字符串）
+      const read = t.isMemberExpression(node.callee) ? tableReads.get(node.callee.object) : undefined;
+      const isString = t.isMemberExpression(node.callee) &&
+        (t.isIdentifier(node.callee.object, { name: 'String' }) || (read?.element.kind === 'global' && read.element.name === 'String'));
       if (
         t.isMemberExpression(node.callee) &&
-        t.isIdentifier(node.callee.object, { name: 'String' }) &&
+        isString &&
         ((!node.callee.computed && t.isIdentifier(node.callee.property, { name: 'fromCharCode' })) ||
           (node.callee.computed && t.isStringLiteral(node.callee.property, { value: 'fromCharCode' })))
       ) {
@@ -693,9 +709,62 @@ function detectRC4(body: t.Statement[]): boolean {
       }
       if (node.operator === '^') hasXor = true;
     },
+    AssignmentExpression(path: any) {
+      if ((path.node as t.AssignmentExpression).operator === '^=') hasXor = true;
+    },
   };
   traverseBody(body, visitor);
   return hasCharCodeAt && (hasModulo || hasXor);
+}
+
+/** 检测 x.split(…).reverse().join(…)：把字符串拆开、倒序再拼回（2026-12-06 同花顺 chameleon 的 Vn） */
+function detectReverseJoin(body: t.Statement[]): boolean {
+  let found = false;
+  const method = (n: t.Node, name: string): t.Expression | null => {
+    if (!t.isCallExpression(n) || !t.isMemberExpression(n.callee)) return null;
+    const prop = n.callee.property;
+    const ok = n.callee.computed ? t.isStringLiteral(prop, { value: name }) : t.isIdentifier(prop, { name });
+    return ok ? n.callee.object : null;
+  };
+  traverseBody(body, {
+    CallExpression(path: any) {
+      const rev = method(path.node, 'join');
+      const split = rev && method(rev, 'reverse');
+      if (split && method(split, 'split')) found = true;
+    },
+  });
+  return found;
+}
+
+/** 函数自己读 arguments（不算嵌套的普通函数里的、属性名） */
+function readsOwnArguments(fn: t.Function): boolean {
+  let found = false;
+  const walk = (n: t.Node): void => {
+    if (found) return;
+    if (t.isIdentifier(n, { name: 'arguments' })) { found = true; return; }
+    if (t.isFunction(n) && !t.isArrowFunctionExpression(n)) return;
+    const skip = ((t.isMemberExpression(n) || t.isOptionalMemberExpression(n)) && !n.computed) ? 'property'
+      : ((t.isObjectProperty(n) || t.isObjectMethod(n)) && !n.computed) ? 'key' : null;
+    for (const key of (t.VISITOR_KEYS as Record<string, string[]>)[n.type] ?? []) {
+      if (key === skip) continue;
+      const v = (n as any)[key];
+      if (Array.isArray(v)) { for (const c of v) if (c && typeof c.type === 'string') walk(c); }
+      else if (v && typeof v.type === 'string') walk(v);
+    }
+  };
+  walk(fn.body);
+  return found;
+}
+
+/** 脚本里能证明只读的数组表的读取（array-tables.ts）；证明出错就当没有 */
+function programTableReads(ast: File): Map<t.Node, TableRead> {
+  let out: Map<t.Node, TableRead> = new Map();
+  try {
+    traverse(ast, { Program(p) { out = arrayTableReads(p); p.stop(); } });
+  } catch {
+    out = new Map();
+  }
+  return out;
 }
 
 /** 检测旋转逻辑（push / shift 循环） */
