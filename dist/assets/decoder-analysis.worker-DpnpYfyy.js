@@ -54047,6 +54047,10 @@ function matchCalls(value, calls, opts = {}) {
     if (typeof r.s === "string") {
       if (r.s === v) res.matches.push({ id: c.id, how: "returned" });
       else if (!bin && v.length >= MIN_SLICE && r.s.length <= MAX_ARG && r.s.includes(v)) res.matches.push({ id: c.id, how: "returned-part" });
+      else {
+        const as = textBytesHex(r.s);
+        if (as && as.hex.length >= 16 && sameBytes2(as.hex)) res.matches.push({ id: c.id, how: "returned-bytes", output: outputName(shape.enc), retAs: as.as });
+      }
     } else if (typeof r.h === "string" && r.h.length >= 16 && sameBytes2(r.h)) {
       res.matches.push({ id: c.id, how: "returned-bytes", output: bin ? BINARY_OUTPUT : outputName(shape.enc) });
     }
@@ -54115,6 +54119,16 @@ function matchCalls(value, calls, opts = {}) {
     }
   }
   return res;
+}
+function textBytesHex(s) {
+  const t2 = s.trim();
+  if (t2.length < 16 || t2.length > MAX_ARG) return null;
+  if (/^[0-9a-fA-F]+$/.test(t2) && t2.length % 2 === 0) return { hex: t2.toLowerCase(), as: "hex" };
+  if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(t2)) {
+    const b = base64Bytes(t2.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, ""));
+    if (b) return { hex: hexOf(b), as: "base64" };
+  }
+  return null;
 }
 function outputName(enc) {
   return enc === "hex" ? "十六进制（小写）" : enc === "HEX" ? "十六进制（大写）" : enc === "base64url" ? "Base64（URL 写法）" : enc === "base64" ? "Base64" : "原样";
@@ -54188,6 +54202,99 @@ function explainText(text2, atoms) {
     return [...left ? cut({ text: left }, depth + 1) : [], { text: part.text.slice(b.at, b.at + b.len), label: b.label }, ...right ? cut({ text: right }, depth + 1) : []];
   };
   return out.flatMap((part) => cut(part, 0));
+}
+const JSON_STEPS = ["按键排序", "去掉空值", "值都写成字符串"];
+function rewriteJson(x, sort, drop, str) {
+  if (Array.isArray(x)) return x.map((y) => rewriteJson(y, sort, drop, str));
+  if (x && typeof x === "object") {
+    const keys = Object.keys(x);
+    if (sort) keys.sort();
+    const o = {};
+    for (const k of keys) {
+      const v = x[k];
+      if (drop && (v === null || v === "" || Array.isArray(v) && v.length === 0)) continue;
+      o[k] = rewriteJson(v, sort, drop, str);
+    }
+    return o;
+  }
+  if (str && (typeof x === "number" || typeof x === "boolean")) return String(x);
+  return x;
+}
+function jsonSegments(text2, max = 24) {
+  const out = [];
+  for (let i = 0; i < text2.length && out.length < max; i++) {
+    const ch = text2[i];
+    if (ch !== "{" && ch !== "[") continue;
+    let depth = 0, inStr = false, end = -1;
+    for (let j = i; j < text2.length; j++) {
+      const c = text2[j];
+      if (inStr) {
+        if (c === "\\") j++;
+        else if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') inStr = true;
+      else if (c === "{" || c === "[") depth++;
+      else if (c === "}" || c === "]") {
+        depth--;
+        if (depth === 0) {
+          end = j + 1;
+          break;
+        }
+      }
+    }
+    if (end < 0) continue;
+    const seg = text2.slice(i, end);
+    try {
+      const v = JSON.parse(seg);
+      if (v && typeof v === "object" && (Array.isArray(v) ? v.length : Object.keys(v).length)) {
+        out.push({ text: seg, value: v });
+        i = end - 1;
+      }
+    } catch {
+    }
+  }
+  return out;
+}
+function jsonValuesOf(text2) {
+  const t2 = text2.trim();
+  if (t2.length < 2 || t2.length > 2e5 || t2[0] !== "{" && t2[0] !== "[") return [];
+  let v;
+  try {
+    v = JSON.parse(t2);
+  } catch {
+    return [];
+  }
+  const out = [];
+  const walk2 = (x, path2, depth) => {
+    if (!x || typeof x !== "object" || out.length >= 40) return;
+    out.push({ path: path2, value: x });
+    if (depth >= 3) return;
+    if (Array.isArray(x)) x.slice(0, 8).forEach((y, i) => walk2(y, path2 + "[" + i + "]", depth + 1));
+    else for (const k of Object.keys(x)) walk2(x[k], path2 ? path2 + "." + k : k, depth + 1);
+  };
+  walk2(v, "", 0);
+  return out;
+}
+function jsonForms(text2, sources) {
+  const segs = jsonSegments(text2);
+  if (!segs.length) return [];
+  const vals = sources.flatMap((s) => jsonValuesOf(s.text).map((x) => ({ label: s.label + (x.path ? " 里的 " + x.path : ""), value: x.value })));
+  const out = [];
+  for (const seg of segs) {
+    let hit = null;
+    for (const src of vals) {
+      for (let m = 0; m < 8 && !hit; m++) {
+        const sort = !!(m & 1), drop = !!(m & 2), str = !!(m & 4);
+        if (JSON.stringify(rewriteJson(src.value, sort, drop, str)) !== seg.text) continue;
+        const steps = JSON_STEPS.filter((_, k) => m >> k & 1);
+        hit = { label: src.label + (steps.length ? "（" + steps.join("、") + "）" : ""), text: seg.text };
+      }
+      if (hit) break;
+    }
+    if (hit) out.push(hit);
+  }
+  return out;
 }
 const MAX_CALLEES = 24;
 const NATIVE_ONLY = /* @__PURE__ */ new Set([
@@ -55897,6 +56004,7 @@ function uuidGensNamed(ast, code, names) {
 const SM2_P = 0xfffffffeffffffffffffffffffffffffffffffff00000000ffffffffffffffffn;
 const SM2_A = 0xfffffffeffffffffffffffffffffffffffffffff00000000fffffffffffffffcn;
 const SM2_B = 0x28e9fa9e9d9f5e344d5a9e4bcf6509a7f39789f515ab8f92ddbcbd414d940e93n;
+const SM2_N = 0xfffffffeffffffffffffffffffffffff7203df6b21c6052b53bbf40939d54123n;
 const SM2_GX = 0x32c4ae2c1f1981195f9904466a39c9948fe30bbff2660be1715a4589334c74c7n;
 const SM2_GY = 0xbc3736a2f4f6779c59bdcee36b692153d0a9877cc62a474002df32e52139f0a0n;
 function onSm2Curve(x, y) {
@@ -56001,6 +56109,11 @@ function verifySm2(c, inputs) {
     if (r) return r;
   }
   return null;
+}
+function sm2PointHex(s) {
+  const m = /^(?:04)?([0-9a-fA-F]{64})([0-9a-fA-F]{64})$/.exec(s.trim());
+  if (!m) return null;
+  return onSm2Curve(BigInt("0x" + m[1]), BigInt("0x" + m[2])) ? ("04" + m[1] + m[2]).toLowerCase() : null;
 }
 function sm2KeySpots(code, max = 8) {
   const out = [];
@@ -56115,6 +56228,157 @@ function sm2KeyUses(ast, code, starts) {
     }
     return out;
   });
+}
+const modP = (a) => {
+  const r = a % SM2_P;
+  return r < 0n ? r + SM2_P : r;
+};
+const modN = (a) => {
+  const r = a % SM2_N;
+  return r < 0n ? r + SM2_N : r;
+};
+function invMod(a, m) {
+  let r0 = a % m, r1 = m, x0 = 1n, x1 = 0n;
+  if (r0 < 0n) r0 += m;
+  while (r1 !== 0n) {
+    const q = r0 / r1;
+    [r0, r1] = [r1, r0 - q * r1];
+    [x0, x1] = [x1, x0 - q * x1];
+  }
+  return (x0 % m + m) % m;
+}
+function jDbl(P) {
+  if (!P || P.y === 0n) return null;
+  const xx = modP(P.x * P.x), yy = modP(P.y * P.y), yyyy = modP(yy * yy), zz = modP(P.z * P.z);
+  const s = modP(4n * P.x * yy), m = modP(3n * xx + SM2_A * zz * zz);
+  const x = modP(m * m - 2n * s);
+  return { x, y: modP(m * (s - x) - 8n * yyyy), z: modP(2n * P.y * P.z) };
+}
+function jAdd(P, Q) {
+  if (!P) return Q;
+  if (!Q) return P;
+  const z1z1 = modP(P.z * P.z), z2z2 = modP(Q.z * Q.z);
+  const u1 = modP(P.x * z2z2), u2 = modP(Q.x * z1z1);
+  const s1 = modP(P.y * Q.z * z2z2), s2 = modP(Q.y * P.z * z1z1);
+  if (u1 === u2) return s1 === s2 ? jDbl(P) : null;
+  const h = modP(u2 - u1), r = modP(s2 - s1), hh = modP(h * h), hhh = modP(h * hh), v = modP(u1 * hh);
+  const x = modP(r * r - hhh - 2n * v);
+  return { x, y: modP(r * (v - x) - s1 * hhh), z: modP(P.z * Q.z * h) };
+}
+function jMul(k, P) {
+  let R = null;
+  let Q = P;
+  for (let e = k; e > 0n; e >>= 1n) {
+    if (e & 1n) R = jAdd(R, Q);
+    Q = jDbl(Q);
+  }
+  return R;
+}
+function affine(P) {
+  if (!P) return null;
+  const zi = invMod(P.z, SM2_P), zi2 = modP(zi * zi);
+  return { x: modP(P.x * zi2), y: modP(P.y * zi2 * zi) };
+}
+const G_JAC = { x: SM2_GX, y: SM2_GY, z: 1n };
+function sm2MulG(k) {
+  return affine(jMul(modN(k), G_JAC));
+}
+function sm2PublicOf(d) {
+  if (d <= 0n || d >= SM2_N) return null;
+  const p = sm2MulG(d);
+  return p ? "04" + hex64(p.x) + hex64(p.y) : null;
+}
+function sm2Za(publicKey, userId) {
+  const bits2 = userId.length * 8;
+  const fixed = hexBytes(hex64(SM2_A) + hex64(SM2_B) + hex64(SM2_GX) + hex64(SM2_GY) + publicKey.slice(-128));
+  return sm3(concatBytes(new Uint8Array([bits2 >>> 8 & 255, bits2 & 255]), userId, fixed));
+}
+function sm2SigOf(b) {
+  if (b.length === 64) return { r: big(b.subarray(0, 32)), s: big(b.subarray(32)), der: false };
+  if (b[0] !== 48) return null;
+  const seq = readTlv(b, 0);
+  if (!seq || seq.tag !== 48 || seq.next !== b.length) return null;
+  const r = readTlv(seq.v, 0);
+  const s = r && readTlv(seq.v, r.next);
+  if (!r || !s || r.tag !== 2 || s.tag !== 2 || s.next !== seq.v.length || r.v.length > 33 || s.v.length > 33) return null;
+  return { r: big(r.v), s: big(s.v), der: true };
+}
+function sigX1(r, s, P) {
+  if (r <= 0n || r >= SM2_N || s <= 0n || s >= SM2_N) return null;
+  const t2 = modN(r + s);
+  if (t2 === 0n) return null;
+  const X = affine(jAdd(jMul(s, G_JAC), jMul(t2, { x: P.x, y: P.y, z: 1n })));
+  return X ? X.x : null;
+}
+const SM2_DEFAULT_USER_ID = "1234567812345678";
+function privateOf(a) {
+  const h = a.h ?? (a.s !== void 0 && /^(?:00)?[0-9a-fA-F]{64}$/.test(a.s.trim()) ? a.s.trim() : null);
+  if (!h || !/^(?:00)?[0-9a-fA-F]{64}$/.test(h)) return null;
+  const d = BigInt("0x" + h);
+  return d > 0n && d < SM2_N ? d : null;
+}
+function publicOf(a) {
+  const t2 = a.h ?? a.s;
+  return t2 !== void 0 && t2.length <= 132 ? sm2PointHex(t2) : null;
+}
+function sm2SignMatch(value, calls, maxMs = 3e3) {
+  const v = value.trim();
+  const bytes = /^[0-9a-fA-F]+$/.test(v) && v.length % 2 === 0 ? hexBytes(v) : base64Bytes(v.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, ""));
+  if (!bytes) return null;
+  const sig = sm2SigOf(bytes);
+  if (!sig) return null;
+  const t0 = Date.now();
+  const pubOfPriv = /* @__PURE__ */ new Map();
+  const x1Of = /* @__PURE__ */ new Map();
+  const defaultId = new TextEncoder().encode(SM2_DEFAULT_USER_ID);
+  for (const c of calls) {
+    if (Date.now() - t0 > maxMs) break;
+    const args = c.args.slice(0, 16);
+    const keys = [];
+    args.forEach((a, i) => {
+      const d = privateOf(a);
+      if (d !== null) {
+        if (!pubOfPriv.has(d)) pubOfPriv.set(d, sm2PublicOf(d));
+        const pub2 = pubOfPriv.get(d);
+        if (pub2) keys.push({ i, kind: "private", pub: pub2 });
+      }
+      const pub = publicOf(a);
+      if (pub) keys.push({ i, kind: "public", pub });
+    });
+    if (!keys.length) continue;
+    for (const k of keys) {
+      if (!x1Of.has(k.pub)) x1Of.set(k.pub, sigX1(sig.r, sig.s, { x: BigInt("0x" + k.pub.slice(2, 66)), y: BigInt("0x" + k.pub.slice(66)) }));
+      const x1 = x1Of.get(k.pub);
+      if (x1 === null || x1 === void 0) continue;
+      const ok = (e) => modN(big(e) + x1) === sig.r;
+      const ids = [defaultId, ...args.filter((a, i) => i !== k.i && a.s !== void 0 && a.s.length > 0 && a.s.length <= 64 && a.s !== SM2_DEFAULT_USER_ID).map((a) => new TextEncoder().encode(a.s))];
+      for (let mi = 0; mi < args.length; mi++) {
+        const a = args[mi];
+        if (mi === k.i || keys.some((x) => x.i === mi)) continue;
+        const forms = [];
+        if (a.h !== void 0) {
+          const b = hexBytes(a.h);
+          if (b) forms.push({ b, as: "bytes" });
+        } else if (a.s !== void 0) {
+          if (a.s.length > 1e6) continue;
+          forms.push({ b: new TextEncoder().encode(a.s), as: "utf8" });
+          if (/^[0-9a-fA-F]+$/.test(a.s) && a.s.length % 2 === 0) {
+            const b = hexBytes(a.s);
+            if (b) forms.push({ b, as: "hex" });
+          }
+        }
+        for (const fm of forms) {
+          if (fm.b.length === bytes.length && fm.b.every((x, j) => x === bytes[j])) continue;
+          for (let u = 0; u < ids.length; u++) {
+            if (ok(sm3(concatBytes(sm2Za(k.pub, ids[u]), fm.b)))) return { id: c.id, msg: mi, key: k.i, keyKind: k.kind, publicKey: k.pub, hash: "za", userId: new TextDecoder().decode(ids[u]), msgAs: fm.as, der: sig.der };
+          }
+          if (ok(sm3(fm.b))) return { id: c.id, msg: mi, key: k.i, keyKind: k.kind, publicKey: k.pub, hash: "sm3", msgAs: fm.as, der: sig.der };
+          if (ok(fm.b)) return { id: c.id, msg: mi, key: k.i, keyKind: k.kind, publicKey: k.pub, hash: "raw", msgAs: fm.as, der: sig.der };
+        }
+      }
+    }
+  }
+  return null;
 }
 function tlv(b, at) {
   if (at + 2 > b.length) return null;
@@ -56697,6 +56961,42 @@ function gainOf(ast, field, ignoreCase, cookie) {
   walk2(ast.program, false);
   return why;
 }
+function stringTableHas(ast, names) {
+  const low = names.map((n) => n.toLowerCase());
+  const PLAIN = /* @__PURE__ */ new Set(["length", "push", "prototype", "call", "apply", "toString", "split", "join", "charCodeAt", "indexOf", "replace", "slice"]);
+  let hit = false;
+  const stack = [ast.program];
+  while (stack.length && !hit) {
+    const n = stack.pop();
+    if (!n || typeof n.type !== "string") continue;
+    if (n.type === "ArrayExpression" && n.elements.length >= 10) {
+      let strs = 0;
+      let named = false;
+      let plain = 0;
+      for (const e of n.elements) {
+        if (!e || e.type !== "StringLiteral") continue;
+        strs++;
+        if (PLAIN.has(e.value)) plain++;
+        if (!named) {
+          const v = e.value.toLowerCase().replace(/decodeuri(component)?/g, "");
+          named = low.some((x) => v.includes(x));
+        }
+      }
+      if (strs === n.elements.length && (named || strs >= 200 && plain < 2)) {
+        hit = true;
+        break;
+      }
+      if (strs === n.elements.length) continue;
+    }
+    for (const k of KEYS[n.type] ?? []) {
+      const c = n[k];
+      if (Array.isArray(c)) {
+        for (let i = c.length - 1; i >= 0; i--) if (c[i]) stack.push(c[i]);
+      } else if (c) stack.push(c);
+    }
+  }
+  return hit;
+}
 const traverse = typeof _traverse === "function" ? _traverse : _traverse.default;
 const AST_KEEP = 10;
 const AST_KEEP_CHARS = 3e6;
@@ -56856,9 +57156,17 @@ function runJob(j) {
     case "fn-params":
       return paramsAt(astOf(j.code), j.offsets);
     case "explain-text":
-      return explainText(j.text, j.atoms);
+      return explainText(j.text, j.json?.length ? [...jsonForms(j.text, j.json), ...j.atoms] : j.atoms);
     case "field-writers":
       return writersIn(j.code, j.field, j.header, j.cookie);
+    case "view-gain": {
+      const ast = astOf(j.code);
+      for (const n of j.names) {
+        const g = viewGain(ast, n, true);
+        if (g) return g;
+      }
+      return stringTableHas(ast, j.names) ? "strings" : null;
+    }
     case "field-scan": {
       const gain = viewGain(astOf(j.code), j.field, j.header, j.cookie);
       return { gain, writers: gain ? null : writersIn(j.code, j.field, j.header, j.cookie) };
@@ -56877,6 +57185,8 @@ function runJob(j) {
       const c = parseSm2Cipher(j.value);
       return c ? verifySm2(c, j.inputs) : null;
     }
+    case "sm2-sign-match":
+      return sm2SignMatch(j.value, j.calls, j.maxMs);
     case "rsa-key-decrypt":
       return rsaDecryptWithKeys(j.keys, j.ciphers, j.maxMs);
     case "rsa-key-spots":

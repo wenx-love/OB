@@ -1,4 +1,4 @@
-import { s as setCookieExpiry, F as FN_SOURCE_MAX, r as resultExpression, E as ENTRY_READER, a as readerExpression } from "./chunks/vm-trace-page-Dy1lhwM_.js";
+import { s as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, r as resultExpression, a as readerExpression, e as exportedFunctions } from "./chunks/wasm-code-BS54o-v1.js";
 function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
   const line = lineNumber - startLine;
   if (line < 0) return -1;
@@ -36,6 +36,70 @@ function stackHasRecursion(callFrames, limit = 64) {
   }
   return false;
 }
+function wasmModuleName(url) {
+  const tail = url.split(/[?#]/)[0].split("/").filter(Boolean).pop() ?? "";
+  return tail && !/^wasm:/.test(url) ? decodeURIComponent(tail) : "WASM 模块";
+}
+const isWasmFrame = (f) => Array.isArray(f?.scopeChain) && f.scopeChain.some((s) => s?.type === "wasm-expression-stack");
+async function valueOf(send, o) {
+  if (!o) return null;
+  if (o.type === "number") return { type: "f64", text: String(o.unserializableValue ?? o.value) };
+  if (o.type === "bigint") return { type: "i64", text: String(o.unserializableValue ?? o.description ?? "").replace(/n$/, "") };
+  if (o.subtype !== "wasmvalue" || !o.objectId) return null;
+  const pr = await send("Runtime.getProperties", { objectId: o.objectId, ownProperties: true });
+  const list = Array.isArray(pr?.result) ? pr.result : [];
+  const type = String(list.find((x) => x?.name === "type")?.value?.value ?? o.description ?? "");
+  const v = list.find((x) => x?.name === "value")?.value;
+  if (!v) return null;
+  if (v.type === "number") return { type, text: String(v.unserializableValue ?? v.value) };
+  if (v.type === "bigint") return { type, text: String(v.unserializableValue ?? v.description ?? "").replace(/n$/, "") };
+  if (v.type === "string") return { type, text: String(v.value) };
+  return { type, text: String(v.description ?? v.type) };
+}
+async function scopeProps(send, frame, type) {
+  const s = (frame?.scopeChain ?? []).find((x) => x?.type === type);
+  if (!s?.object?.objectId) return null;
+  const pr = await send("Runtime.getProperties", { objectId: s.object.objectId, ownProperties: true });
+  return Array.isArray(pr?.result) ? pr.result : null;
+}
+async function wasmParams(send, frame, n) {
+  if (n <= 0) return [];
+  const list = await scopeProps(send, frame, "local");
+  if (!list) return [];
+  return Promise.all(list.slice(0, n).map((x) => valueOf(send, x?.value).catch(() => null)));
+}
+async function wasmStackTop(send, frame, n) {
+  if (n <= 0) return [];
+  const list = await scopeProps(send, frame, "wasm-expression-stack");
+  const st = list?.find((x) => x?.name === "stack")?.value;
+  if (!st?.objectId) return [];
+  const pr = await send("Runtime.getProperties", { objectId: st.objectId, ownProperties: true });
+  const items = (Array.isArray(pr?.result) ? pr.result : []).filter((x) => /^\d+$/.test(String(x?.name))).sort((a, b) => Number(a.name) - Number(b.name));
+  return Promise.all(items.slice(Math.max(0, items.length - n)).map((x) => valueOf(send, x?.value).catch(() => null)));
+}
+async function wasmMemory(send, frame) {
+  const list = await scopeProps(send, frame, "module");
+  const mems = list?.find((x) => x?.name === "memories")?.value;
+  if (!mems?.objectId) return null;
+  const pr = await send("Runtime.getProperties", { objectId: mems.objectId, ownProperties: true });
+  const first = (Array.isArray(pr?.result) ? pr.result : []).find((x) => x?.value?.objectId && x.value.className === "Memory");
+  return first?.value?.objectId ?? null;
+}
+function wasmBreakpoints(m, keep) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const f of m.funcs) {
+    if (seen.has(f.index) || !keep(f)) continue;
+    seen.add(f.index);
+    const exits = f.exits.filter((x) => x !== f.entry);
+    out.push({ f, at: f.entry, role: exits.length === f.exits.length ? "entry" : "both" });
+    for (const x of exits) out.push({ f, at: x, role: "exit" });
+  }
+  return out;
+}
+const WASM_RUNTIME = /^(?:_?_?wbindgen|__wbg_|__externref|stack(?:Save|Restore|Alloc)$|_?initialize$|__wasm_call_ctors$|_?malloc$|_?free$|_?realloc$|_?calloc$|_?emscripten_|__errno_location$|_?fflush$|setThrew$|dynCall_|__getTypeName$|__embind_|_start$|__cxa_|__funcs_on_exit$|__stdio_exit$|__set_stack_limits$|run$|resume$|getsp$)/;
+const WASM_FNS_MAX = 160;
+const WASM_SIGNER = /sign|encrypt|decrypt|crypt|hash|md5|sha|hmac|aes|sm[234]|token|encode|digest|nonce|cipher|key/i;
 const MAX_TEXT = 2e5;
 const MAX_TEXT_UP = 2e4;
 const READ_FRAMES = 5;
@@ -100,6 +164,14 @@ function mergeWatches(ws) {
   }
   return [...by.values()];
 }
+const frameOf = (f) => ({
+  functionName: String(f.functionName ?? ""),
+  scriptId: String(f.location?.scriptId ?? ""),
+  url: String(f.url ?? ""),
+  lineNumber: Number(f.location?.lineNumber ?? 0),
+  columnNumber: Number(f.location?.columnNumber ?? 0),
+  ...f.functionLocation ? { fn: { lineNumber: Number(f.functionLocation.lineNumber ?? 0), columnNumber: Number(f.functionLocation.columnNumber ?? 0) } } : {}
+});
 function intHex(v) {
   try {
     const text = v.type === "bigint" ? String(v.unserializableValue ?? v.description ?? "").replace(/n$/, "") : Number.isSafeInteger(v.value) ? String(v.value) : "";
@@ -164,6 +236,10 @@ class CallRecorder {
    * 读完发出的继续落到了新文档最前面那次暂停上，新文档里正在下的断点一半没下上（Can only perform operation while paused）
    */
   pauseGen = 0;
+  /** WASM 导出函数上的断点、函数、进了还没返回的调用（出口要对上同一次调用：同一个函数、调用栈一样深） */
+  wasmBps = /* @__PURE__ */ new Map();
+  wasmFns = [];
+  wasmOpen = [];
   isActive() {
     return this.active;
   }
@@ -180,6 +256,9 @@ class CallRecorder {
     this.wbps.clear();
     this.watchRecent.clear();
     this.watchMuted.clear();
+    this.wasmBps.clear();
+    this.wasmFns = [];
+    this.wasmOpen = [];
     this.hookedNow = null;
     this.watches = mergeWatches(plan.watches ?? []);
     this.watchArmed = false;
@@ -201,12 +280,46 @@ class CallRecorder {
       watches = await this.armWatches(null);
       this.watchArmed = true;
     }
-    this.active = this.bps.size > 0 || this.wbps.size > 0 || this.watches.length > 0 && this.firstStmt !== null;
+    const wasm = await this.armWasm();
+    this.active = this.bps.size > 0 || this.wbps.size > 0 || this.wasmBps.size > 0 || this.watches.length > 0 && this.firstStmt !== null;
     if (!this.active) await this.dropFirstStmt();
     if (this.active) this.stopTimer = setTimeout(() => {
       void this.stop("到了时间上限（" + Math.round(plan.maxMs / 6e4) + " 分钟）");
     }, plan.maxMs);
-    return { points, watches };
+    return { points, watches, wasm };
+  }
+  /** 页面里 WASM 模块导出的、有返回值的函数：入口、出口各下断点 */
+  async armWasm() {
+    let mods = [];
+    try {
+      mods = this.hooks.wasm?.() ?? [];
+    } catch {
+      mods = [];
+    }
+    const state = /* @__PURE__ */ new Map();
+    const order = mods.flatMap((m) => m.funcs.filter((f) => f.results.length > 0 && !WASM_RUNTIME.test(f.name)).map((f) => ({ m, f }))).sort((a, b) => Number(WASM_SIGNER.test(b.f.name)) - Number(WASM_SIGNER.test(a.f.name))).slice(0, WASM_FNS_MAX);
+    const keep = new Set(order.map((x) => x.f));
+    for (const m of mods) {
+      const byUrl = /^https?:/i.test(m.url);
+      for (const b of wasmBreakpoints(m, (f) => keep.has(f))) {
+        const key = (byUrl ? m.url : m.scriptId) + "#" + b.f.index;
+        let fi = this.wasmFns.findIndex((x) => x.key === key);
+        if (fi < 0) fi = this.wasmFns.push({ key, label: "WASM 导出函数 " + b.f.name + "（" + wasmModuleName(m.url) + "）", name: b.f.name, url: m.url, params: b.f.params.length, results: b.f.results.length, recent: [], muted: false }) - 1;
+        const st = state.get(fi) ?? { entry: false };
+        state.set(fi, st);
+        try {
+          const r = byUrl ? await this.send("Debugger.setBreakpointByUrl", { url: m.url, lineNumber: 0, columnNumber: b.at }) : await this.send("Debugger.setBreakpoint", { location: { scriptId: m.scriptId, lineNumber: 0, columnNumber: b.at } });
+          const id = String(r?.breakpointId ?? "");
+          if (!id) continue;
+          this.wasmBps.set(id, { fn: fi, role: b.role, byUrl });
+          if (b.role !== "exit") st.entry = true;
+        } catch (e) {
+          if (/already exists/i.test(String(e?.message ?? e)) && b.role !== "exit") st.entry = true;
+          else st.error ??= String(e?.message ?? e).slice(0, 160);
+        }
+      }
+    }
+    return [...state].map(([fi, st]) => ({ label: this.wasmFns[fi].label, ok: st.entry, ...st.entry ? {} : { error: st.error ?? "设不上断点" } }));
   }
   /**
    * 在一份文档里给盯着的函数下断点。callFrameId：停在新文档第一段脚本的第一条语句前（这时都还是浏览器自带的）；null：页面在运行（记录开始时）。
@@ -310,6 +423,12 @@ class CallRecorder {
       return true;
     }
     const hits = Array.isArray(params?.hitBreakpoints) ? params.hitBreakpoints.map(String) : [];
+    const wasmHits = hits.filter((h) => this.wasmBps.has(h));
+    if (wasmHits.length) {
+      const foreign2 = hits.some((h) => !this.wasmBps.has(h) && !this.bps.has(h) && !this.wbps.has(h) && !this.retired.has(h));
+      this.busy = this.busy.then(() => this.handleWasm(params, wasmHits.map((h) => this.wasmBps.get(h)), !foreign2, gen));
+      return !foreign2;
+    }
     const watched = hits.filter((h) => this.wbps.has(h));
     if (watched.length) {
       const foreign2 = hits.some((h) => !this.wbps.has(h) && !this.bps.has(h) && !this.retired.has(h));
@@ -385,6 +504,85 @@ class CallRecorder {
       this.pausedTotal += Date.now() - began;
       if (this.active && plan && this.seq >= plan.maxRows) void this.stop("到了条数上限（" + plan.maxRows + " 条）");
     }
+  }
+  /**
+   * 停在 WASM 导出函数的入口：页面脚本调用的才记（WASM 里面互相调用的不记），读参数，等它返回；
+   * 停在出口：对上同一次调用（同一个函数、调用栈一样深），读表达式栈顶的返回值
+   */
+  async handleWasm(params, hit, resume2, gen) {
+    const began = Date.now();
+    try {
+      const frames = Array.isArray(params.callFrames) ? params.callFrames : [];
+      const top = frames[0];
+      if (!this.active || !top) return;
+      for (const b of hit) {
+        const f = this.wasmFns[b.fn];
+        if (!f || f.muted) continue;
+        if (b.role !== "exit") {
+          if (isWasmFrame(frames[1]) || this.wasmTooHot(b.fn)) continue;
+          const t0 = Date.now();
+          const row = { seq: ++this.seq, time: Date.now(), point: -1, in: ++this.tick, label: f.label, kind: "wasm", what: "wasm", frames: frames.slice(0, 12).map(frameOf), args: [] };
+          if (row.frames[0] && !row.frames[0].url) row.frames[0].url = f.url;
+          const vals = await wasmParams(this.send, top, f.params);
+          vals.forEach((v, i) => {
+            if (v) row.args.push({ name: "参数 " + (i + 1), frame: 0, s: v.text, at: i });
+          });
+          row.read = 1;
+          row.paused = Date.now() - t0;
+          if (b.role === "both") {
+            row.out = ++this.tick;
+            this.push(row);
+            continue;
+          }
+          this.wasmOpen.push({ fn: b.fn, depth: frames.length, row });
+          if (this.wasmOpen.length > 64) {
+            const o = this.wasmOpen.shift();
+            o.row.note = "没等到返回";
+            this.push(o.row);
+          }
+        } else {
+          let k = -1;
+          for (let i = this.wasmOpen.length - 1; i >= 0; i--) if (this.wasmOpen[i].fn === b.fn && this.wasmOpen[i].depth === frames.length) {
+            k = i;
+            break;
+          }
+          if (k < 0) continue;
+          const [o] = this.wasmOpen.splice(k, 1);
+          const t0 = Date.now();
+          const vals = await wasmStackTop(this.send, top, f.results);
+          o.row.out = ++this.tick;
+          const v = vals[0];
+          if (v) o.row.ret = { s: v.text };
+          else o.row.note = "没读到返回值";
+          o.row.paused = (o.row.paused ?? 0) + Date.now() - t0;
+          this.push(o.row);
+        }
+      }
+    } catch (e) {
+      this.hooks.log("warn", "记录加密调用：读 WASM 函数的调用时出错：" + String(e?.message ?? e).slice(0, 160));
+    } finally {
+      if (resume2) await this.resumeIf(gen);
+      this.pausedTotal += Date.now() - began;
+      if (this.active && this.plan && this.seq >= this.plan.maxRows) void this.stop("到了条数上限（" + this.plan.maxRows + " 条）");
+    }
+  }
+  /** WASM 导出函数进得太频繁：撤掉它的断点 */
+  wasmTooHot(fi) {
+    const f = this.wasmFns[fi];
+    const now = Date.now() - this.pausedTotal;
+    f.recent = f.recent.filter((t) => now - t < HOT_WINDOW_MS);
+    f.recent.push(now);
+    if (f.recent.length <= HOT_HITS) return false;
+    f.muted = true;
+    this.wasmOpen = this.wasmOpen.filter((o) => o.fn !== fi);
+    for (const [id, b] of [...this.wasmBps]) {
+      if (b.fn !== fi) continue;
+      this.wasmBps.delete(id);
+      this.retire(id);
+      void this.send("Debugger.removeBreakpoint", { breakpointId: id }).catch(() => void 0);
+    }
+    this.hooks.log("info", "记录加密调用：" + f.label + " " + HOT_WINDOW_MS / 1e3 + " 秒里被调用了 " + HOT_HITS + " 多次，不再记录它");
+    return true;
   }
   /** 新文档里页面的脚本还没执行：盯着的函数还没下的，在这里下（这时都还是浏览器自带的） */
   async onFirstStatement(params, gen) {
@@ -764,6 +962,11 @@ class CallRecorder {
       this.outbox.push(row);
     }
     this.open.clear();
+    for (const o of this.wasmOpen) {
+      o.row.note = "没等到返回";
+      this.outbox.push(o.row);
+    }
+    this.wasmOpen = [];
   }
   async stop(reason) {
     if (!this.active) return;
@@ -772,10 +975,11 @@ class CallRecorder {
       clearTimeout(this.stopTimer);
       this.stopTimer = null;
     }
-    const ids = [...this.bps.keys(), ...this.wbps.keys()];
+    const ids = [...this.bps.keys(), ...this.wbps.keys(), ...this.wasmBps.keys()];
     for (const id of ids) this.retire(id);
     this.bps.clear();
     this.wbps.clear();
+    this.wasmBps.clear();
     try {
       await this.busy;
     } catch {
@@ -796,13 +1000,14 @@ class CallRecorder {
     this.flush();
     if (reason.startsWith("page")) {
       for (const [id, b] of [...this.bps]) if (!b.byUrl) this.bps.delete(id);
+      for (const [id, b] of [...this.wasmBps]) if (!b.byUrl) this.wasmBps.delete(id);
       const old = [...this.wbps.keys()];
       for (const id of old) this.retire(id);
       this.wbps.clear();
       this.watchArmed = false;
       if (old.length) this.busy = this.busy.then(() => Promise.all(old.map((id) => this.send("Debugger.removeBreakpoint", { breakpointId: id }).catch(() => void 0))).then(() => void 0));
       this.hookedNow = null;
-      if (this.bps.size > 0 || this.watches.length > 0 && this.firstStmt) return;
+      if (this.bps.size > 0 || this.wasmBps.size > 0 || this.watches.length > 0 && this.firstStmt) return;
       reason = "页面刷新或跳转，要记录的函数都在没有地址的脚本里，记录结束";
     } else reason = "调试器断开，记录结束";
     this.active = false;
@@ -812,6 +1017,7 @@ class CallRecorder {
     }
     this.bps.clear();
     this.wbps.clear();
+    this.wasmBps.clear();
     if (reason.startsWith("页面")) void this.dropFirstStmt();
     else this.firstStmt = null;
     this.hooks.emit({ kind: "call-record-stopped", reason, total: this.seq });
@@ -1412,6 +1618,8 @@ function networkRequestOf(p) {
     headers,
     initiatorType: String(p.initiator?.type || ""),
     ...p.documentURL ? { documentURL: String(p.documentURL) } : {},
+    // 2026-12-06 spa14：服务器重定向之后浏览器跟着发的这一次（同一个 requestId，带着前一次的返回头）：发起方是 other，没有调用栈
+    ...p.redirectResponse ? { redirectFrom: { url: String(p.redirectResponse.url || ""), status: Number(p.redirectResponse.status) || 0 } } : {},
     ...body !== null ? { postData: body.slice(0, POST_DATA_MAX), ...body.length > POST_DATA_MAX ? { postDataTruncated: true } : {} } : p.request.hasPostData ? { postDataTruncated: true } : {}
   };
 }
@@ -2426,6 +2634,11 @@ function remotePreview(o) {
       return o.subtype === "null" ? ["z"] : ["o", String(o.className ?? "Object")];
   }
 }
+function wasmPreview(v) {
+  if (!v) return ["x", "读不到"];
+  if (v.type === "i64") return ["g", v.text];
+  return /^(?:-?[\d.]+(?:e[-+]?\d+)?|NaN|-?Infinity)$/i.test(v.text) ? ["n", v.text] : ["s", v.text];
+}
 const PEEK = "function(p){var b=new Uint8Array(this.buffer);if(!(p>=0&&p<b.length))return null;var n=Math.min(256,b.length-p),o=[];for(var i=0;i<n;i++)o.push(b[p+i]);return o}";
 const OBJECT_GROUP = "ob-recover-vm-trace";
 const READER_TIMEOUT_MS = 1e4;
@@ -2449,6 +2662,8 @@ class VmTracer {
   pendingStep = null;
   /** 正在处理的暂停（停止时等它处理完再撤断点） */
   busy = Promise.resolve();
+  /** 进了还没返回的 WASM 调用（出口对上同一个函数、调用栈一样深的那一次） */
+  wasmOpen = [];
   isActive() {
     return this.active;
   }
@@ -2461,6 +2676,7 @@ class VmTracer {
     this.skipped = 0;
     this.t0 = Date.now();
     this.pendingStep = null;
+    this.wasmOpen = [];
     const natives = [];
     for (const n of plan.natives) {
       try {
@@ -2504,45 +2720,36 @@ class VmTracer {
     }, plan.maxMs);
     return { natives, ops, wasm };
   }
-  /** 页面里全部 WebAssembly.Instance（只读地查堆）的导出函数：设函数调用断点；记下各实例导出的内存 */
+  /**
+   * 页面里 WASM 模块的导出函数：按字节位置在入口、出口下断点。2026-12-06 spa14：原来查堆找 WebAssembly.Instance（Runtime.queryObjects），
+   * 这个命令在 spa14 上一直不返回（不装插件的 Chrome 里也一样），用户看到的是「正在设断点…」卡住、30 秒后报超时。
+   * 现在用后台按调试器报的 WASM 脚本取到的字节（core/wasm-code.ts），不查堆
+   */
   async watchWasm() {
-    const out = [];
+    let mods = [];
     try {
-      const proto = await this.send("Runtime.evaluate", { expression: "WebAssembly.Instance.prototype", throwOnSideEffect: true, objectGroup: OBJECT_GROUP });
-      if (!proto?.result?.objectId) return [{ label: "WebAssembly", ok: false, error: "页面里没有 WebAssembly" }];
-      const q = await this.send("Runtime.queryObjects", { prototypeObjectId: proto.result.objectId, objectGroup: OBJECT_GROUP });
-      const arr = await this.send("Runtime.getProperties", { objectId: q.objects.objectId, ownProperties: true });
-      const instances = (arr?.result ?? []).filter((p) => /^\d+$/.test(p.name) && p.value?.objectId).map((p) => p.value).slice(0, 32);
-      if (instances.length === 0) return [{ label: "WebAssembly", ok: false, error: "页面里还没有 WASM 实例（模块实例化之后再开始记录）" }];
-      for (const inst of instances) {
-        const exp = await this.send("Runtime.callFunctionOn", { objectId: inst.objectId, functionDeclaration: "function(){return this.exports}", throwOnSideEffect: true, objectGroup: OBJECT_GROUP });
-        if (!exp?.result?.objectId) continue;
-        const props = await this.send("Runtime.getProperties", { objectId: exp.result.objectId, ownProperties: true });
-        const list = props?.result ?? [];
-        const memory = list.find((p) => p.value?.className === "Memory")?.value?.objectId ?? null;
-        for (const p of list) {
-          if (p.value?.type !== "function" || !p.value.objectId) continue;
-          let module = "";
-          try {
-            const fp = await this.send("Runtime.getProperties", { objectId: p.value.objectId, ownProperties: true });
-            const loc = (fp?.internalProperties ?? []).find((x) => x.name === "[[FunctionLocation]]")?.value?.value;
-            if (loc?.scriptId) module = String(loc.scriptId);
-          } catch {
-          }
-          const label = "wasm#" + module + "." + p.name;
-          try {
-            const bp = await this.send("Debugger.setBreakpointOnFunctionCall", { objectId: p.value.objectId });
-            if (bp?.breakpointId) {
-              this.bps.set(bp.breakpointId, { kind: "wasm", label, memory });
-              out.push({ label, ok: true });
-            } else out.push({ label, ok: false, error: "设不上断点" });
-          } catch (e) {
-            out.push({ label, ok: false, error: String(e?.message ?? e) });
-          }
+      mods = this.hooks.wasm?.() ?? [];
+    } catch {
+      mods = [];
+    }
+    if (!mods.length) return [{ label: "WebAssembly", ok: false, error: "页面里还没有 WASM 模块（模块加载之后再开始记录）" }];
+    const out = [];
+    for (const m of mods) {
+      const state = /* @__PURE__ */ new Map();
+      for (const b of wasmBreakpoints(m, () => true)) {
+        const label = "wasm#" + m.scriptId + "." + b.f.name;
+        const st = state.get(b.f.index) ?? { label, ok: false };
+        state.set(b.f.index, st);
+        try {
+          const r = await this.send("Debugger.setBreakpoint", { location: { scriptId: m.scriptId, lineNumber: 0, columnNumber: b.at } });
+          if (!r?.breakpointId) continue;
+          this.bps.set(r.breakpointId, { kind: "wasm", label, role: b.role, params: b.f.params.length, results: b.f.results.length, key: m.scriptId + "#" + b.f.index });
+          if (b.role !== "exit") st.ok = true;
+        } catch (e) {
+          st.error ??= String(e?.message ?? e).slice(0, 160);
         }
       }
-    } catch (e) {
-      out.push({ label: "WebAssembly", ok: false, error: String(e?.message ?? e) });
+      for (const st of state.values()) out.push(st.ok ? { label: st.label, ok: true } : { label: st.label, ok: false, error: st.error ?? "设不上断点" });
     }
     return out;
   }
@@ -2617,39 +2824,50 @@ class VmTracer {
     try {
       if (!top) return;
       if (bp.kind === "wasm") {
-        const caller = params.callFrames?.[1];
-        const row = { seq: ++this.seq, t: Date.now() - this.t0, kind: "wasm", label: bp.label, scriptId: caller?.location?.scriptId ?? top.location.scriptId, lineNumber: caller?.location?.lineNumber ?? 0, columnNumber: caller?.location?.columnNumber ?? 0, fn: caller?.functionName || "" };
-        let resultExpr = null;
-        if (!caller || caller.url?.startsWith?.("wasm")) row.error = "调用方不是 JS（wasm 里调用的），参数没读";
-        else {
+        const frames = params.callFrames ?? [];
+        if (bp.role !== "exit") {
+          const caller = frames[1];
+          if (!caller || isWasmFrame(caller)) return;
           const loc = caller.location;
-          const key = loc.scriptId + ":" + loc.lineNumber + ":" + (loc.columnNumber ?? 0);
-          let reader = this.readers.get(key) ?? null;
-          if (!reader) {
-            reader = await this.askReader(key, loc, bp.label);
-            if (reader) this.readers.set(key, reader);
+          const row = { seq: ++this.seq, t: Date.now() - this.t0, kind: "wasm", label: bp.label, scriptId: loc.scriptId, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber ?? 0, fn: caller.functionName || "" };
+          const args = (await wasmParams(this.send, top, bp.params)).map(wasmPreview);
+          row.data = JSON.stringify({ r: ["u"], a: args });
+          const mem = await wasmMemory(this.send, top).catch(() => null);
+          if (mem) {
+            try {
+              const m = await this.peek(mem, args);
+              if (Object.keys(m).length) row.mem = JSON.stringify(m);
+            } catch {
+            }
           }
-          if (!reader) row.error = "面板没有给出这个调用点的读法";
-          else if ("error" in reader) row.error = reader.error;
-          else {
-            resultExpr = reader.resultExpr;
-            const r = await this.readCall(caller.callFrameId, reader);
-            if (r.data) {
-              row.data = r.data;
-              if (bp.memory) {
-                try {
-                  const m = await this.peek(bp.memory, JSON.parse(row.data).a ?? []);
-                  if (Object.keys(m).length) row.mem = JSON.stringify(m);
-                } catch {
-                }
+          this.push(row);
+          if (bp.role === "entry") {
+            this.wasmOpen.push({ key: bp.key, depth: frames.length, row });
+            if (this.wasmOpen.length > 64) this.wasmOpen.shift();
+          }
+        } else {
+          let k = -1;
+          for (let i = this.wasmOpen.length - 1; i >= 0; i--) if (this.wasmOpen[i].key === bp.key && this.wasmOpen[i].depth === frames.length) {
+            k = i;
+            break;
+          }
+          if (k < 0) return;
+          const [o] = this.wasmOpen.splice(k, 1);
+          const v = (await wasmStackTop(this.send, top, bp.results))[0] ?? null;
+          if (v) {
+            const pv = wasmPreview(v);
+            o.row.result = JSON.stringify(pv);
+            const mem = await wasmMemory(this.send, top).catch(() => null);
+            if (mem) {
+              try {
+                const m = await this.peek(mem, [pv]);
+                if (m["0"]) o.row.memResult = JSON.stringify(m["0"]);
+              } catch {
               }
-            } else row.error = r.error;
-          }
-        }
-        this.push(row);
-        if (caller && !row.error) {
-          this.pendingStep = { row, expr: resultExpr ? resultExpression(resultExpr) : null, memory: bp.memory };
-          step = "Debugger.stepOut";
+            }
+          } else o.row.error = "没读到返回值";
+          if (!this.outbox.includes(o.row)) this.outbox.push(o.row);
+          this.scheduleFlush();
         }
       } else if (bp.kind === "native") {
         const caller = bp.entry ? params.callFrames?.[1] ?? top : top;
@@ -2800,6 +3018,7 @@ class VmTracer {
       }
     }
     this.bps.clear();
+    this.wasmOpen = [];
     try {
       await this.send("Runtime.releaseObjectGroup", { objectGroup: OBJECT_GROUP });
     } catch {
@@ -2819,6 +3038,7 @@ class VmTracer {
     this.waiting.clear();
     this.pendingStep = null;
     this.bps.clear();
+    this.wasmOpen = [];
     this.flush();
     this.hooks.emit({ kind: "vm-trace-stopped", reason, total: this.seq, skipped: this.skipped });
   }
@@ -2844,6 +3064,21 @@ function getOrCreateManualCapture(tabId) {
   }
   return mc;
 }
+const wasmMods = /* @__PURE__ */ new Map();
+function wasmExportsOf(tabId) {
+  const out = [];
+  for (const [scriptId, m] of wasmMods.get(tabId) ?? []) {
+    if (m.funcs === void 0) {
+      try {
+        m.funcs = exportedFunctions(m.bytes);
+      } catch {
+        m.funcs = null;
+      }
+    }
+    if (m.funcs?.length) out.push({ scriptId, url: m.url, funcs: m.funcs });
+  }
+  return out;
+}
 const vmTracers = /* @__PURE__ */ new Map();
 function getOrCreateTracer(tabId) {
   let vt = vmTracers.get(tabId);
@@ -2851,7 +3086,8 @@ function getOrCreateTracer(tabId) {
     vt = new VmTracer((method, params) => sendCommand(tabId, method, params), {
       emit: (event) => postPanel(tabId, { type: "debugger-event", event }),
       quiet: (method) => sendQuiet(tabId, method),
-      panelAlive: () => panelPorts.has(tabId)
+      panelAlive: () => panelPorts.has(tabId),
+      wasm: () => wasmExportsOf(tabId)
     });
     vmTracers.set(tabId, vt);
   }
@@ -2864,7 +3100,8 @@ function getOrCreateRecorder(tabId) {
     cr = new CallRecorder((method, params) => sendCommand(tabId, method, params), {
       emit: (event) => postPanel(tabId, { type: "debugger-event", event }),
       quiet: (method) => sendQuiet(tabId, method),
-      log: (level, message) => postPanel(tabId, { type: "debugger-event", event: { kind: "log", level, message } })
+      log: (level, message) => postPanel(tabId, { type: "debugger-event", event: { kind: "log", level, message } }),
+      wasm: () => wasmExportsOf(tabId)
     });
     callRecorders.set(tabId, cr);
   }
@@ -2910,6 +3147,7 @@ setHooks({
     manualCaptures.get(tabId)?.onReset();
     vmTracers.get(tabId)?.reset(reason.startsWith("page") ? "页面刷新或跳转，记录结束" : "调试器断开，记录结束");
     callRecorders.get(tabId)?.reset(reason);
+    wasmMods.delete(tabId);
     postPanel(tabId, { type: "debugger-event", event: { kind: "page-reset", reason } });
   }
 });
@@ -2921,6 +3159,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   vmTracers.delete(tabId);
   callRecorders.get(tabId)?.reset("标签页已关闭");
   callRecorders.delete(tabId);
+  wasmMods.delete(tabId);
 });
 addEventListener((tabId, msg) => {
   const port = panelPorts.get(tabId);
@@ -2928,6 +3167,20 @@ addEventListener((tabId, msg) => {
     const info = msg.event.info;
     sendCommand(tabId, "Debugger.getScriptSource", { scriptId: info.scriptId }).then((r) => {
       const b64 = String(r?.bytecode ?? "");
+      if (b64.length > 0 && b64.length <= 48e6) {
+        try {
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          let m = wasmMods.get(tabId);
+          if (!m) {
+            m = /* @__PURE__ */ new Map();
+            wasmMods.set(tabId, m);
+          }
+          m.set(String(info.scriptId), { url: String(info.url || ""), bytes });
+        } catch {
+        }
+      }
       postPanel(tabId, { type: "debugger-event", event: { kind: "wasm-module", scriptId: info.scriptId, url: info.url, length: Math.floor(b64.length * 3 / 4), ...b64.length > 0 && b64.length <= 48e6 ? { bytecode: b64 } : { bytesError: b64.length ? "模块太大（超过 36 MB），没有取字节" : "调试器没有给出字节" } } });
     }).catch((err) => postPanel(tabId, { type: "debugger-event", event: { kind: "wasm-module", scriptId: info.scriptId, url: info.url, length: 0, bytesError: String(err?.message ?? err) } }));
   } else if (msg.type === "debugger-event" && msg.event.kind === "script-parsed") {
