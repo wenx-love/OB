@@ -17289,6 +17289,7 @@ function provHead(cls, label, text, o = {}) {
 function provEvidence(text) {
   const d = provLine("info", text);
   d.dataset.role = "ev";
+  if (text.startsWith("依据：")) d.style.display = "none";
   return d;
 }
 function provClick(el, tip, onClick) {
@@ -17801,7 +17802,9 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
       const h = cipher.hit;
       const place = cipher.site ? await codePlaceRows(cipher.site.u, { start: cipher.site.site.start, end: cipher.site.site.end, fn: cipher.site.site.fn ? cipher.site.site.fn.label : "顶层" }, "加密", "field", alive) : [];
       if (!place) return null;
-      out.push(...localHitLines(cipher, "", !place.length), ...place);
+      const det = localHitLines(cipher, "", !place.length);
+      if (!await withParamOrigins(h, det, r, f.where + " " + f.path, alive, f)) return null;
+      out.push(...det, ...place);
       if (h.text !== null) {
         out.push(provHead("info", "解开后的明文", "", h.compressed ? { hint: "解密后还有一层 " + h.compressed + " 压缩，已经解压" } : {}));
         out.push(bodyBlock(h.text, { plain: true }));
@@ -18681,7 +18684,7 @@ async function nativeFieldLines(r, f, alive) {
 }
 const quoteShort = (s) => JSON.stringify(s.length > 60 ? s.slice(0, 60) + "…" : s);
 const fmtAgo = (ms) => ms < 1e3 ? Math.round(ms) + " 毫秒" : (ms / 1e3).toFixed(1) + " 秒";
-async function verbatimSpot(v) {
+async function verbatimPlace(v) {
   if (v.length < 8) return null;
   const inCode = (code) => {
     for (let at = code.indexOf(v); at >= 0; at = code.indexOf(v, at + 1)) {
@@ -18695,25 +18698,174 @@ async function verbatimSpot(v) {
     const at = inCode(sc.source);
     if (at < 0) continue;
     const spot = codeSpot(sc, sc.source, at, false);
-    return { text: "原样写在脚本里（" + spot.text + "，点这里定位）：" + around(sc.source, at), jump: spot.jump };
+    return { where: "原样写在脚本里（" + spot.text + "，点这里定位）", excerpt: around(sc.source, at), html: false, code: sc.source, at, jump: spot.jump };
   }
   for (const d of discoveredScripts.values()) {
     if (retiredScriptIds.has(d.scriptId) || typeof d.source !== "string" || d.source.length > 3e6) continue;
     const at = inCode(d.source);
     if (at < 0) continue;
     const inline = !!d.url && (d.startLine > 0 || d.startColumn > 0);
-    return { text: (inline ? "是" + SERVER_HTML + "的内联脚本里的（" + pageName(d.url) + " 第 " + (d.startLine + lineOf(d.source, at)) + " 行）" : d.url ? "原样写在脚本 " + shortUrl(d.url) + " 里" : "原样写在页面运行时生成的一段脚本里") + "：" + around(d.source, at) };
+    return { where: inline ? "是" + SERVER_HTML + "的内联脚本里的（" + pageName(d.url) + " 第 " + (d.startLine + lineOf(d.source, at)) + " 行）" : d.url ? "原样写在脚本 " + shortUrl(d.url) + " 里" : "原样写在页面运行时生成的一段脚本里", excerpt: around(d.source, at), html: inline, code: d.source, at };
   }
   for (const d of await pageDocuments()) {
     if (d.live) {
       const hit = liveHtmlHit(d.content, inCode);
-      if (hit) return { text: "是" + SERVER_HTML + "的" + hit.where + "里的（" + pageName(d.url) + "）：" + around(hit.code, hit.at) };
+      if (hit) return { where: "是" + SERVER_HTML + "的" + hit.where + "里的（" + pageName(d.url) + "）", excerpt: around(hit.code, hit.at), html: true, code: hit.code, at: hit.at };
       continue;
     }
     const at = inCode(d.content);
-    if (at >= 0) return { text: "是" + SERVER_HTML + "里的（" + pageName(d.url) + " 第 " + lineOf(d.content, at) + " 行）：" + around(d.content, at) };
+    if (at >= 0) return { where: "是" + SERVER_HTML + "里的（" + pageName(d.url) + " 第 " + lineOf(d.content, at) + " 行）", excerpt: around(d.content, at), html: true, code: d.content, at };
   }
   return null;
+}
+async function verbatimSpot(v) {
+  const p = await verbatimPlace(v);
+  return p ? { text: p.where + "：" + p.excerpt, jump: p.jump } : null;
+}
+const paramLoads = /* @__PURE__ */ new Map();
+const hexText = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+function paramTexts(m) {
+  const out = [];
+  if (typeof m.source.text === "string") out.push(m.source.text);
+  const t = utf8TextOf(m.bytes);
+  if (t !== null && /^[\x20-\x7e]+$/.test(t)) out.push(t);
+  else out.push(hexText(m.bytes), hexText(m.bytes).toUpperCase());
+  return [...new Set(out)].filter((s) => s.length >= 8);
+}
+async function withParamOrigins(h, lines, r, part, alive, f) {
+  const box = lines.findIndex((x) => x.dataset.role === "params");
+  if (box < 0) return true;
+  const rowOf2 = (role) => Array.from(lines[box].children).find((x) => x.textContent?.startsWith(role + "：")) ?? null;
+  const note = (row, text) => {
+    const comma = document.createElement("span");
+    comma.className = "px";
+    comma.textContent = "，";
+    const more = document.createElement("span");
+    more.className = "pm";
+    more.textContent = text;
+    (row.querySelector(".pv") ?? row).append(comma, more);
+  };
+  const roles = [[h.derived ? "口令" : "密钥", h.key]];
+  if (h.iv && !h.derived && h.mode && h.mode !== "ECB") roles.push(["IV", h.iv]);
+  const fields = wireFieldsOf(r);
+  let host = "";
+  try {
+    host = new URL(r.url).host;
+  } catch {
+  }
+  const id = host + " " + requestLabel({ method: r.method, url: r.url }) + " " + part;
+  const quotes = [];
+  const changed = [];
+  const same2 = [];
+  const perRequest = [];
+  const twins = /* @__PURE__ */ new Map();
+  let prevLoads = 0;
+  for (const [role, m] of roles) {
+    const row = rowOf2(role);
+    if (!row) continue;
+    const s = m.source;
+    const texts = role === "口令" ? [s.text ?? ""].filter((x) => x.length >= 8) : paramTexts(m);
+    if (s.at === void 0 && !s.derived) {
+      for (const t of texts) {
+        const place = await verbatimPlace(t);
+        if (!alive()) return false;
+        if (!place) continue;
+        note(row, place.where);
+        if (place.jump) provClick(row, "在代码里定位这个值", place.jump);
+        quotes.push({ role, place, len: t.length });
+        break;
+      }
+    }
+    const twin = fields.find((g2) => texts.includes(g2.value));
+    if (twin) {
+      note(row, "也原样带在这次请求的" + (FIELD_WHERE[twin.where] ?? "") + twin.path + " 里");
+      twins.set(role, twin);
+    }
+    const key = id + " " + role;
+    const hex = hexText(m.bytes);
+    const seen = paramLoads.get(key) ?? [];
+    if (!seen.some((x) => x.load === pageLoadId && x.req === r.requestId)) seen.push({ load: pageLoadId, req: r.requestId, hex });
+    if (seen.length > 30) seen.splice(0, seen.length - 30);
+    paramLoads.delete(key);
+    paramLoads.set(key, seen);
+    if (paramLoads.size > 300) paramLoads.delete(paramLoads.keys().next().value);
+    if (seen.some((x) => x.load === pageLoadId && x.hex !== hex)) perRequest.push(role);
+    const before = seen.filter((x) => x.load !== pageLoadId);
+    if (!before.length) continue;
+    prevLoads = Math.max(prevLoads, new Set(before.map((x) => x.load)).size);
+    (before.every((x) => x.hex === hex) ? same2 : changed).push(role);
+  }
+  const names = (list2) => {
+    const s = roles.map(([role]) => role).filter((role) => list2.includes(role));
+    return s.join("、") + (s[s.length - 1] === "IV" ? " " : "");
+  };
+  let either = false;
+  const open = roles.map(([role]) => role).filter((role) => !same2.includes(role) && !changed.includes(role));
+  if (f && !h.derived && open.length) {
+    const label = requestLabel({ method: r.method, url: r.url });
+    const prev = [...pastLoads].reverse().map((l) => l.filter((x) => requestLabel({ method: x.method, url: x.url }) === label && sameFieldIn(x, r, f).length > 0)).find((l) => l.length);
+    const px = prev?.[prev.length - 1];
+    const pv = px ? sameFieldIn(px, r, f)[0] : void 0;
+    if (px && pv !== void 0) {
+      const n0 = same2.length + changed.length;
+      let prevIv = null;
+      for (const role of open) {
+        const t = twins.get(role);
+        const was = t ? sameFieldIn(px, r, t)[0] : void 0;
+        if (!t || was === void 0) continue;
+        (was === t.value ? same2 : changed).push(role);
+        if (role === "IV" && was !== t.value) prevIv = was;
+      }
+      const left = open.filter((role) => !same2.includes(role) && !changed.includes(role));
+      if (pv === f.value) same2.push(...left);
+      else if (left.includes("密钥")) {
+        const ivRight = !h.iv && !h.ivUnknown || prevIv !== null || same2.includes("IV");
+        const sources = [
+          { from: "这次的密钥", bytes: h.key.bytes, near: true },
+          ...prevIv !== null ? [{ from: "刷新前的 IV", text: prevIv, near: true }] : h.iv ? [{ from: "这次的 IV", bytes: h.iv.bytes, near: true }] : []
+        ];
+        const cr = await localTry({ job: "cipher", value: pv, sources, maxMs: 1500 }, "field", "加密方式核对：用这次的密钥解刷新前的值出错");
+        if (!alive()) return false;
+        if (cr) {
+          const got = cr.hit;
+          const sameKey = !!got && hexText(got.key.bytes) === hexText(h.key.bytes);
+          const blocks = (valueShape(pv).bytes?.length ?? 0) / (h.algo === "AES" || h.algo === "SM4" ? 16 : 8);
+          const keyTells = ivRight || h.mode === "CBC" && h.text !== null && !h.compressed && blocks >= 3;
+          if (sameKey) same2.push("密钥");
+          else if (!got && keyTells) changed.push("密钥");
+          if (left.includes("IV") && got && sameKey && h.iv) {
+            if (got.iv && hexText(got.iv.bytes) === hexText(h.iv.bytes) && !got.ivLikely) same2.push("IV");
+            else if (got.ivUnknown) changed.push("IV");
+          }
+          either = !got && !keyTells;
+        }
+      }
+      if (same2.length + changed.length > n0 || either) prevLoads = Math.max(prevLoads, 1);
+    }
+  }
+  const extra = [];
+  const places = [...new Set(quotes.map((q) => q.place.where))];
+  for (const w of places) {
+    const qs = quotes.filter((q) => q.place.where === w);
+    const p = qs[0].place;
+    const start = Math.min(...qs.map((q) => q.place.at));
+    const end = Math.max(...qs.map((q) => q.place.at + q.len));
+    const excerpt = qs.length > 1 && qs.every((q) => q.place.code === p.code) && end - start <= 240 ? ((start > 40 ? "…" : "") + p.code.slice(Math.max(0, start - 40), end + 16) + (end + 16 < p.code.length ? "…" : "")).replace(/\s+/g, " ") : p.excerpt;
+    extra.push(provLine("info", (places.length > 1 ? qs.map((q) => q.role).join("、") + " 的" : "") + "原文：" + excerpt));
+  }
+  const inHtml = (role) => quotes.some((q) => q.role === role && q.place.html);
+  if (changed.length) {
+    extra.push(provLine("info", "刷新前那次页面加载里的" + names(changed) + "与这次的不同" + (same2.length ? "，" + names(same2) + "相同" : "") + (!perRequest.length && changed.every(inHtml) ? "：是服务器生成页面时写进 HTML 的，每次打开页面换一个" : "")));
+  } else if (same2.length) {
+    extra.push(provLine("info", names(same2) + "与刷新前" + (prevLoads > 1 ? "的 " + prevLoads + " 次" : "那次") + "页面加载里的相同：刷新页面不换"));
+  } else if (either) {
+    extra.push(provLine("info", "刷新前那次页面加载里的" + names(open) + "至少有一个与这次的不同"));
+  } else if (roles.some(([role]) => inHtml(role))) {
+    extra.push(provEvidence("重新打开页面，服务器可能写进一个新的：刷新后再看一次，这里会写明换没换"));
+  }
+  if (perRequest.length) extra.push(provLine("info", "同一次页面加载里，另一个请求用的" + names(perRequest) + "与这个不同"));
+  lines.splice(box + 1, 0, ...extra);
+  return true;
 }
 const scriptLabel = (sc) => sc.url ? shortUrl(sc.url) : "没有地址的脚本（eval 之类生成的，" + sc.source.length.toLocaleString() + " 个字符）";
 function frameSpot(fr) {
@@ -19310,7 +19462,9 @@ async function recordedVerdictLines(r, f, alive, progress) {
       if (cr?.hit) {
         const h = cr.hit;
         out.push(provHead("ok", "加密方式", cipherName(h) + (h.padding && h.padding !== "None" ? "，填充 " + (h.padding === "Zero" ? "补 0" : h.padding) : "")));
-        out.push(...hitDetails(h));
+        const det = hitDetails(h);
+        if (!await withParamOrigins(h, det, r, f.where + " " + f.path, alive, f)) return null;
+        out.push(...det);
         if (h.text !== null) {
           out.push(provHead("info", "解开后的明文", ""));
           out.push(bodyBlock(h.text, { plain: true }));
@@ -19757,7 +19911,9 @@ async function showBodyProvenance(r, f, out) {
     const h = local.hit;
     const place = local.site ? await codePlaceRows(local.site.u, { start: local.site.site.start, end: local.site.site.end, fn: local.site.site.fn ? local.site.site.fn.label : "顶层" }, "加密", "field", alive) : [];
     if (!alive() || !place) return;
-    lines.push(...localHitLines(local, "", !place.length), ...place);
+    const det = localHitLines(local, "", !place.length);
+    if (!await withParamOrigins(h, det, r, f.where + " " + f.path, alive, f)) return;
+    lines.push(...det, ...place);
     if (h.text !== null) {
       lines.push(provHead("info", "解开后的明文", "", h.compressed ? { hint: "解密后还有一层 " + h.compressed + " 压缩，已经解压" } : {}));
       lines.push(bodyBlock(h.text, { plain: true }));
@@ -20758,7 +20914,9 @@ async function showResponseIn(r, out) {
     progress("解出来了（" + cipherName(h2) + "），正在按调用关系找解密位置…");
     const place2 = recPlace ?? (local2.site ? await codePlaceRows(local2.site.u, { start: local2.site.site.start, end: local2.site.site.end, fn: local2.site.site.fn ? local2.site.site.fn.label : "顶层" }, "解密", "resp", () => seq === respSeq) : []);
     if (seq !== respSeq || !place2) return;
-    lines.push(...localHitLines(local2, info.encoded[0].path, !place2.length), ...place2);
+    const det = localHitLines(local2, info.encoded[0].path, !place2.length);
+    if (!await withParamOrigins(h2, det, r, "返回内容 " + info.encoded[0].path, () => seq === respSeq)) return;
+    lines.push(...det, ...place2);
     if (!recPlace) lines.push(recordHintLine());
     if (h2.text !== null) {
       lines.push(provHead("info", "明文", "", h2.compressed ? { hint: "解密后还有一层 " + h2.compressed + " 压缩，已经解压" } : {}));
@@ -20956,8 +21114,11 @@ async function showResponseIn(r, out) {
   const h = hit;
   lines.push(provHead("ok", "明文", "", { hint: candHitHint(h, info.encoded[0].path === "(正文)" ? "返回内容" : info.encoded[0].path) }));
   lines.push(bodyBlock(plainTextOf(h.plain, h.json), { plain: true }));
-  if (partial) lines.push(...localHitLines(partial, info.encoded[0].path));
-  else lines.push(provHead("warn", "加密方式", "不确定"), provEvidence("上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法；" + localNote(locals)));
+  if (partial) {
+    const det = localHitLines(partial, info.encoded[0].path);
+    if (!await withParamOrigins(partial.hit, det, r, "返回内容 " + info.encoded[0].path, () => seq === respSeq)) return;
+    lines.push(...det);
+  } else lines.push(provHead("warn", "加密方式", "不确定"), provEvidence("上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法；" + localNote(locals)));
   const place = recPlace ?? await codePlaceRows({ sc: h.sc, code: h.sc.source, restored: false }, { start: h.o.start, end: h.o.end, fn: h.c.label }, "解密", "resp", () => seq === respSeq, false);
   if (seq !== respSeq || !place) return;
   lines.push(...place);
