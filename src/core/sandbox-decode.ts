@@ -63,6 +63,37 @@ export interface SandboxProgram {
   module: boolean;
   /** 2026-12-02：字符串数组和外层变量用的是页面断点此刻的值（planSandboxFromPage）；只能靠运行时值核对信任 */
   pageInputs?: { arrayFn: string; vars: string[]; arrayLength: number };
+  /**
+   * 2026-12-06 jianyu360 main-cabdead5.js（用户：「显示的是没有解密过的」）：ES module 顶层的名字不是页面的全局变量，没有暂停时从全局读不到解码函数。
+   * 模块顶层声明、此后从不重新赋值的函数（模块一直引用着它，页面里一定还在）：按定义位置找到页面里的它，它的闭包就是模块作用域。
+   * 解码函数自己多半会把自己换掉（OB 的写法），不能拿来定位。只在 module 为真时给出
+   */
+  scopeAnchors?: ScopeAnchor[];
+}
+
+/** 脚本顶层声明的一个函数：原文里的范围、函数对象的 length 与 name */
+export interface ScopeAnchor { start: number; end: number; arity: number; names: string[] }
+/** 最多给几个：页面里按源码文字逐个比，短的先比 */
+const MAX_SCOPE_ANCHORS = 4;
+
+/** 顶层声明、绑定此后从不重新赋值的函数（function f(){}、const f = function(){} / () => {}） */
+function scopeAnchorsOf(body: NodePath<t.Statement>[], scope: any): ScopeAnchor[] {
+  const out: ScopeAnchor[] = [];
+  const add = (fn: t.Function, name: string): void => {
+    const b = scope.getBinding(name);
+    if (!b || b.constantViolations.length > 0 || fn.start == null || fn.end == null) return;
+    let arity = 0;
+    for (const p of fn.params) { if (t.isAssignmentPattern(p) || t.isRestElement(p)) break; arity++; }
+    out.push({ start: fn.start, end: fn.end, arity, names: [name] });
+  };
+  for (const st of body) {
+    const n = st.node;
+    if (t.isFunctionDeclaration(n) && n.id) add(n, n.id.name);
+    else if (t.isVariableDeclaration(n) && n.kind === 'const') {
+      for (const d of n.declarations) if (t.isIdentifier(d.id) && (t.isFunctionExpression(d.init) || t.isArrowFunctionExpression(d.init)) && !(t.isFunctionExpression(d.init) && d.init.id)) add(d.init, d.id.name);
+    }
+  }
+  return out.sort((a, b) => (a.end - a.start) - (b.end - b.start)).slice(0, MAX_SCOPE_ANCHORS);
 }
 
 export interface SandboxReject {
@@ -288,7 +319,9 @@ function planFromContainer(source: string, rootName: string, programPath0: NodeP
   const text = statements.map((s) => (s.kind === 'SequenceExpressionItem' ? '(' + source.slice(s.start, s.end) + ')' : source.slice(s.start, s.end))).join(';\n');
   const module = programPath0.node.sourceType === 'module';
   const strict = container.strict;
-  return { ok: true, rootName, statements, program: instrumentLoops(text), stateExpr: arrayStateExpr(body, closure), strict, module };
+  // 解码函数声明在函数体里时 body 是那个函数体：模块作用域的函数要从程序顶层找
+  const scopeAnchors = module ? scopeAnchorsOf(programPath0.get('body') as NodePath<t.Statement>[], programPath0.scope) : [];
+  return { ok: true, rootName, statements, program: instrumentLoops(text), stateExpr: arrayStateExpr(body, closure), strict, module, ...(scopeAnchors.length ? { scopeAnchors } : {}) };
 }
 
 /**

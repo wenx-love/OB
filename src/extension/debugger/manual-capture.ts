@@ -166,6 +166,10 @@ export interface ClosureEvalResult {
  * 每个函数调一次 indexOf 2.8 秒，查表 15 毫秒；页面还可能换过 Function.prototype.toString（换过的过不了只读检查，整次都被拒绝）。
  * 源码文字由调试协议给：函数对象的 description 是 V8 自己取的，页面改不了
  */
+/** CDP 返回的值 → callFunctionOn 的实参 */
+function remoteArg(o: any): any {
+  return o.objectId ? { objectId: o.objectId } : o.unserializableValue ? { unserializableValue: o.unserializableValue } : o.type === 'undefined' ? {} : { value: o.value };
+}
 const CLOSURE_PICK_FN = `function(arities, names, any, all){
   var out = [], byName = [], byArity = [], i, f, n, nm, m, c, total = this.length;
   for (i = 0; i < arities.length; i++) {
@@ -176,15 +180,18 @@ const CLOSURE_PICK_FN = `function(arities, names, any, all){
   }
   for (i = 0; i < total; i++) {
     f = this[i];
+    // 2026-12-06：读 length、name 时抛错的（页面用 Proxy 包过的函数，get 里会抛错）跳过这一个，不让整次查找失败
     if (!all) {
-      n = f.length;
-      if (typeof n !== 'number') continue;
-      if (byArity[n] !== true) {
-        m = byName[n];
-        if (m === undefined) continue;
-        nm = f.name;
-        if (typeof nm !== 'string' || m[nm] !== true) continue;
-      }
+      try {
+        n = f.length;
+        if (typeof n !== 'number') continue;
+        if (byArity[n] !== true) {
+          m = byName[n];
+          if (m === undefined) continue;
+          nm = f.name;
+          if (typeof nm !== 'string' || m[nm] !== true) continue;
+        }
+      } catch (e) { continue; }
     }
     if (c === undefined || c.length >= 4000) { c = []; out[out.length] = c; }
     c[c.length] = f;
@@ -496,99 +503,14 @@ export class ManualCapture {
     const out: ClosureEvalResult = { success: true, targets: {}, results: [] };
     if (typeof contextId !== 'number') return { ...out, success: false, error: '没有执行上下文' };
     const objectGroup = 'ob-recover-closure';
-    const items = async (objectId: string): Promise<any[]> => {
-      const r = await this.send('Runtime.getProperties', { objectId, ownProperties: true });
-      return (r.result ?? []).filter((p: any) => /^\d+$/.test(p.name) && p.value).sort((a: any, b: any) => Number(a.name) - Number(b.name)).map((p: any) => p.value);
-    };
     const timing = { query: 0, filter: 0, read: 0, evals: 0, fns: 0, compared: 0, reused: false };
     out.timing = timing;
     let mark = Date.now();
     const lap = (k: 'query' | 'filter' | 'read' | 'evals'): void => { const now = Date.now(); timing[k] += now - mark; mark = now; };
     try {
-      // 源码文字 → 哪几个目标；每个目标：源码对得上的函数对象（最多 6 个）
-      const bySource = new Map<string, number[]>();
-      targets.forEach((t, i) => { const l = bySource.get(t.source); if (l) l.push(i); else bySource.set(t.source, [i]); });
-      const found: any[][] = targets.map(() => []);
-      /** 挑一遍、把挑出来的逐块取回来比源码文字。refused：只读检查没让过（读 length、name 时执行了页面代码） */
-      const pick = async (listId: string, want: number[], any: boolean, all: boolean): Promise<'ok' | 'refused' | string> => {
-        const pairs = new Map<string, { arity: number; name: string }>();
-        for (const i of want) for (const name of any ? [''] : targets[i].names) pairs.set(targets[i].arity + ':' + name, { arity: targets[i].arity, name });
-        const list = [...pairs.values()];
-        const r = await this.send('Runtime.callFunctionOn', {
-          objectId: listId, functionDeclaration: CLOSURE_PICK_FN, arguments: [{ value: list.map((x) => x.arity) }, { value: list.map((x) => x.name) }, { value: list.map(() => any) }, { value: all }], objectGroup, silent: true, throwOnSideEffect: true,
-        });
-        if (r.exceptionDetails || !r.result?.objectId) {
-          const d = String(r.exceptionDetails?.exception?.description || r.exceptionDetails?.text || '');
-          return d.includes('Possible side-effect') ? 'refused' : d.split('\n')[0].slice(0, 160) || '在页面里找函数失败';
-        }
-        const wanted = new Set(want);
-        for (const chunk of await items(r.result.objectId)) {
-          if (chunk.type === 'number') { timing.fns = Number(chunk.value) || 0; continue; }
-          if (!chunk.objectId || want.every((i) => found[i].length >= 6)) continue;
-          for (const fn of await items(chunk.objectId)) {
-            if (fn.type !== 'function' || !fn.objectId || typeof fn.description !== 'string') continue;
-            timing.compared++;
-            for (const i of bySource.get(fn.description) ?? []) if (wanted.has(i) && found[i].length < 6) found[i].push(fn);
-          }
-        }
-        return 'ok';
-      };
-      const everyone = targets.map((_, i) => i);
-      /** 在这份函数清单里找全部目标：先按参数个数和名字，名字推断不出来的（deep）再只按参数个数；被拒绝时全部函数都比 */
-      const search = async (listId: string): Promise<string | null> => {
-        let state = await pick(listId, everyone, false, false);
-        if (state === 'ok') {
-          const miss = everyone.filter((i) => targets[i].deep && found[i].length === 0);
-          if (miss.length) state = await pick(listId, miss, true, false);
-        }
-        if (state === 'refused') state = await pick(listId, everyone, false, true);
-        return state === 'ok' ? null : state === 'refused' ? 'V8 没让在页面里列出函数' : state;
-      };
-      let listed = await this.listFunctions(contextId, false);
-      if (!listed) return { ...out, success: false, error: '读不到 Function.prototype' };
-      timing.reused = listed.reused;
-      lap('query');
-      let failed: string | null;
-      try { failed = await search(listed.objectId); } catch (e) {
-        // 刚列过的那份已经没了（页面跳转、刷新）：重新列一次
-        if (!listed.reused) throw e;
-        for (const l of found) l.length = 0;
-        listed = await this.listFunctions(contextId, true);
-        if (!listed) return { ...out, success: false, error: '读不到 Function.prototype' };
-        timing.reused = false;
-        lap('query');
-        failed = await search(listed.objectId);
-      }
-      if (failed) return { ...out, success: false, error: failed };
-      lap('filter');
-      const live = new Map<string, { fnId: string; vars: Map<string, any> }>();
-      for (let i = 0; i < targets.length; i++) {
-        const t = targets[i];
-        const info: ClosureEvalResult['targets'][string] = { found: 0, vars: [] };
-        out.targets[t.key] = info;
-        for (const fn of found[i]) {
-          const props = await this.send('Runtime.getProperties', { objectId: fn.objectId, ownProperties: true });
-          const internal: any[] = props.internalProperties ?? [];
-          const loc = internal.find((p) => p.name === '[[FunctionLocation]]')?.value?.value;
-          if (!loc || loc.scriptId !== t.scriptId) continue;
-          const after = loc.lineNumber > t.startLine || (loc.lineNumber === t.startLine && loc.columnNumber >= t.startColumn);
-          const before = loc.lineNumber < t.endLine || (loc.lineNumber === t.endLine && loc.columnNumber < t.endColumn);
-          if (!after || !before) continue;
-          info.found++;
-          if (live.has(t.key)) continue;
-          const vars = new Map<string, any>();
-          const scopes = internal.find((p) => p.name === '[[Scopes]]')?.value;
-          for (const s of scopes?.objectId ? await items(scopes.objectId) : []) {
-            // 全局的名字表达式里本来就读得到，不用传
-            if (!s.objectId || /^Global/.test(String(s.description ?? ''))) continue;
-            const vr = await this.send('Runtime.getProperties', { objectId: s.objectId, ownProperties: true });
-            for (const v of vr.result ?? []) if (v.value && typeof v.name === 'string' && !vars.has(v.name)) vars.set(v.name, v.value);
-          }
-          live.set(t.key, { fnId: fn.objectId, vars });
-          info.vars = [...vars].map(([name, v]) => ({ name, type: String(v.subtype ?? v.type), ...(v.type === 'function' ? {} : { preview: String(v.type === 'string' ? v.value : v.description ?? v.value).slice(0, 80) }) }));
-        }
-      }
-      lap('read');
+      const got = await this.liveClosures(contextId, targets, objectGroup, timing, lap, out.targets, false);
+      if ('error' in got) return { ...out, success: false, error: got.error };
+      const live = got.live;
       for (const e of evals) {
         const cands = [e.target, ...(e.fallback ?? [])].map((k) => live.get(k)).filter((x): x is { fnId: string; vars: Map<string, any> } => !!x);
         if (!cands.length) { out.results.push({ id: e.id, ok: false, error: 'not-found' }); continue; }
@@ -597,12 +519,11 @@ export class ManualCapture {
         if (missing.length) { out.results.push({ id: e.id, ok: false, error: 'unbound', unbound: missing }); continue; }
         const names = e.names.filter((n) => /^[A-Za-z_$][\w$]*$/.test(n) && n !== '__f' && n !== '__v');
         const decl = 'function(' + [...names, '__f', '__v'].join(',') + '){ return (' + e.expression + '\n); }';
-        const arg = (o: any): any => (o.objectId ? { objectId: o.objectId } : o.unserializableValue ? { unserializableValue: o.unserializableValue } : o.type === 'undefined' ? {} : { value: o.value });
         const wantFn = e.want === 'function';
         let r: any;
         try {
           r = await this.send('Runtime.callFunctionOn', {
-            objectId: t.fnId, functionDeclaration: decl, arguments: [...names.map((n) => arg(t.vars.get(n))), { objectId: t.fnId }, e.value === undefined ? {} : { value: e.value }],
+            objectId: t.fnId, functionDeclaration: decl, arguments: [...names.map((n) => remoteArg(t.vars.get(n))), { objectId: t.fnId }, e.value === undefined ? {} : { value: e.value }],
             returnByValue: !wantFn, objectGroup, silent: true, throwOnSideEffect: true,
           });
         } catch (err: any) {
@@ -627,6 +548,140 @@ export class ManualCapture {
       return out;
     } catch (e: any) {
       return { ...out, success: false, error: e && e.message ? String(e.message).slice(0, 200) : String(e) };
+    } finally {
+      try { await this.send('Runtime.releaseObjectGroup', { objectGroup }); } catch { /* 上下文已没了 */ }
+    }
+  }
+
+  /**
+   * 按源码文字与定义位置找到页面里活着的这些函数，读出它们闭包里的变量（全局的不读）。函数对象放在 objectGroup 里，调用方用完放掉。
+   * moduleOnly（2026-12-06 jianyu360）：只要最外层作用域就是模块作用域的函数，只读模块作用域里的名字（别的作用域里同名的变量不会混进来）
+   */
+  private async liveClosures(contextId: number, targets: ClosureTarget[], objectGroup: string, timing: NonNullable<ClosureEvalResult['timing']>, lap: (k: 'query' | 'filter' | 'read' | 'evals') => void, infoOut: ClosureEvalResult['targets'], moduleOnly: boolean): Promise<{ live: Map<string, { fnId: string; vars: Map<string, any> }> } | { error: string }> {
+    const items = async (objectId: string): Promise<any[]> => {
+      const r = await this.send('Runtime.getProperties', { objectId, ownProperties: true });
+      return (r.result ?? []).filter((p: any) => /^\d+$/.test(p.name) && p.value).sort((a: any, b: any) => Number(a.name) - Number(b.name)).map((p: any) => p.value);
+    };
+    // 源码文字 → 哪几个目标；每个目标：源码对得上的函数对象（最多 6 个）
+    const bySource = new Map<string, number[]>();
+    targets.forEach((t, i) => { const l = bySource.get(t.source); if (l) l.push(i); else bySource.set(t.source, [i]); });
+    const found: any[][] = targets.map(() => []);
+    /** 挑一遍、把挑出来的逐块取回来比源码文字。refused：只读检查没让过（读 length、name 时执行了页面代码） */
+    const pick = async (listId: string, want: number[], any: boolean, all: boolean): Promise<'ok' | 'refused' | string> => {
+      const pairs = new Map<string, { arity: number; name: string }>();
+      for (const i of want) for (const name of any ? [''] : targets[i].names) pairs.set(targets[i].arity + ':' + name, { arity: targets[i].arity, name });
+      const list = [...pairs.values()];
+      const r = await this.send('Runtime.callFunctionOn', {
+        objectId: listId, functionDeclaration: CLOSURE_PICK_FN, arguments: [{ value: list.map((x) => x.arity) }, { value: list.map((x) => x.name) }, { value: list.map(() => any) }, { value: all }], objectGroup, silent: true, throwOnSideEffect: true,
+      });
+      if (r.exceptionDetails || !r.result?.objectId) {
+        const d = String(r.exceptionDetails?.exception?.description || r.exceptionDetails?.text || '');
+        return d.includes('Possible side-effect') ? 'refused' : d.split('\n')[0].slice(0, 160) || '在页面里找函数失败';
+      }
+      const wanted = new Set(want);
+      for (const chunk of await items(r.result.objectId)) {
+        if (chunk.type === 'number') { timing.fns = Number(chunk.value) || 0; continue; }
+        if (!chunk.objectId || want.every((i) => found[i].length >= 6)) continue;
+        for (const fn of await items(chunk.objectId)) {
+          if (fn.type !== 'function' || !fn.objectId || typeof fn.description !== 'string') continue;
+          timing.compared++;
+          for (const i of bySource.get(fn.description) ?? []) if (wanted.has(i) && found[i].length < 6) found[i].push(fn);
+        }
+      }
+      return 'ok';
+    };
+    const everyone = targets.map((_, i) => i);
+    /** 在这份函数清单里找全部目标：先按参数个数和名字，名字推断不出来的（deep）再只按参数个数；被拒绝时全部函数都比 */
+    const search = async (listId: string): Promise<string | null> => {
+      let state = await pick(listId, everyone, false, false);
+      if (state === 'ok') {
+        const miss = everyone.filter((i) => targets[i].deep && found[i].length === 0);
+        if (miss.length) state = await pick(listId, miss, true, false);
+      }
+      if (state === 'refused') state = await pick(listId, everyone, false, true);
+      return state === 'ok' ? null : state === 'refused' ? 'V8 没让在页面里列出函数' : state;
+    };
+    let listed = await this.listFunctions(contextId, false);
+    if (!listed) return { error: '读不到 Function.prototype' };
+    timing.reused = listed.reused;
+    lap('query');
+    let failed: string | null;
+    try { failed = await search(listed.objectId); } catch (e) {
+      // 刚列过的那份已经没了（页面跳转、刷新）：重新列一次
+      if (!listed.reused) throw e;
+      for (const l of found) l.length = 0;
+      listed = await this.listFunctions(contextId, true);
+      if (!listed) return { error: '读不到 Function.prototype' };
+      timing.reused = false;
+      lap('query');
+      failed = await search(listed.objectId);
+    }
+    if (failed) return { error: failed };
+    lap('filter');
+    const live = new Map<string, { fnId: string; vars: Map<string, any> }>();
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i];
+      const info: ClosureEvalResult['targets'][string] = { found: 0, vars: [] };
+      infoOut[t.key] = info;
+      for (const fn of found[i]) {
+        const props = await this.send('Runtime.getProperties', { objectId: fn.objectId, ownProperties: true });
+        const internal: any[] = props.internalProperties ?? [];
+        const loc = internal.find((p) => p.name === '[[FunctionLocation]]')?.value?.value;
+        if (!loc || loc.scriptId !== t.scriptId) continue;
+        const after = loc.lineNumber > t.startLine || (loc.lineNumber === t.startLine && loc.columnNumber >= t.startColumn);
+        const before = loc.lineNumber < t.endLine || (loc.lineNumber === t.endLine && loc.columnNumber < t.endColumn);
+        if (!after || !before) continue;
+        info.found++;
+        if (live.has(t.key)) continue;
+        const vars = new Map<string, any>();
+        const scopes = internal.find((p) => p.name === '[[Scopes]]')?.value;
+        const chain = scopes?.objectId ? await items(scopes.objectId) : [];
+        // moduleOnly：只要最外层就是模块作用域的函数（模块顶层声明的），只读模块（与 Script）作用域里的名字
+        if (moduleOnly && !/^Module/.test(String(chain[0]?.description ?? ''))) continue;
+        for (const s of chain) {
+          // 全局的名字表达式里本来就读得到，不用传
+          if (!s.objectId || /^Global/.test(String(s.description ?? ''))) continue;
+          if (moduleOnly && !/^(Module|Script)/.test(String(s.description ?? ''))) continue;
+          const vr = await this.send('Runtime.getProperties', { objectId: s.objectId, ownProperties: true });
+          for (const v of vr.result ?? []) if (v.value && typeof v.name === 'string' && !vars.has(v.name)) vars.set(v.name, v.value);
+        }
+        live.set(t.key, { fnId: fn.objectId, vars });
+        info.vars = [...vars].map(([name, v]) => ({ name, type: String(v.subtype ?? v.type), ...(v.type === 'function' ? {} : { preview: String(v.type === 'string' ? v.value : v.description ?? v.value).slice(0, 80) }) }));
+      }
+    }
+    lap('read');
+    return { live };
+  }
+
+  /**
+   * 2026-12-06 jianyu360 main-cabdead5.js（用户：「显示的是没有解密过的」）：ES module 顶层的名字不是页面的全局变量，没有暂停时 Runtime.evaluate 读不到解码函数。
+   * 在模块作用域里只读求值：anchors 是模块顶层声明、从不重新赋值的函数，按定义位置找到页面里的其中一个（最外层作用域是模块作用域的），
+   * 把表达式里出现的、模块作用域里有的名字当参数传进去，在它上面 callFunctionOn（throwOnSideEffect 固定为 true）。结果与 evaluateGlobal 相同的格式
+   */
+  async evaluateInModule(
+    contextId: number,
+    anchors: ClosureTarget[],
+    expression: string,
+    opts: { full?: boolean } = {},
+  ): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string }> {
+    if (typeof expression !== 'string' || expression.trim() === '') return { success: false, error: '表达式不能为空' };
+    if (typeof contextId !== 'number') return { success: false, error: '没有执行上下文' };
+    if (!Array.isArray(anchors) || anchors.length === 0) return { success: false, error: '没有可用来找模块作用域的函数' };
+    const objectGroup = 'ob-recover-module';
+    const timing = { query: 0, filter: 0, read: 0, evals: 0, fns: 0, compared: 0, reused: false };
+    try {
+      const got = await this.liveClosures(contextId, anchors, objectGroup, timing, () => undefined, {}, true);
+      if ('error' in got) return { success: false, error: got.error };
+      const t = anchors.map((a) => got.live.get(a.key)).find((x) => !!x);
+      if (!t) return { success: false, error: '页面里找不到这个模块顶层的函数（模块还没执行，或源码对不上）' };
+      const names = [...t.vars.keys()].filter((n) => /^[A-Za-z_$][\w$]*$/.test(n) && new RegExp('(^|[^\\w$])' + n.replace(/\$/g, '\\$') + '(?![\\w$])').test(expression));
+      const res = await this.send('Runtime.callFunctionOn', {
+        objectId: t.fnId, functionDeclaration: 'function(' + names.join(',') + '){ return (' + expression + '\n); }', arguments: names.map((n) => remoteArg(t.vars.get(n))),
+        objectGroup, silent: true, throwOnSideEffect: true, generatePreview: true,
+      });
+      return await this.evalResult(res, opts);
+    } catch (e: any) {
+      return { success: false, error: e && e.message ? String(e.message).slice(0, 200) : String(e) };
     } finally {
       try { await this.send('Runtime.releaseObjectGroup', { objectGroup }); } catch { /* 上下文已没了 */ }
     }

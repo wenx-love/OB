@@ -210,8 +210,11 @@ interface CallSiteChoice {
   runtimeIdentity?: string;
 }
 
-/** 2026-12-02 不下断点也能解码：没有暂停时用脚本所在的执行上下文代替暂停帧（evalInFrame 据 contextId 改用全局求值） */
-type GlobalFrame = ManualFrameInfo & { contextId?: number };
+/**
+ * 2026-12-02 不下断点也能解码：没有暂停时用脚本所在的执行上下文代替暂停帧（evalInFrame 据 contextId 改用全局求值）。
+ * 2026-12-06 jianyu360 main-cabdead5.js：ES module 顶层的名字不在全局上，带上 moduleAnchors（模块顶层、从不重新赋值的函数）时在模块作用域里求值
+ */
+type GlobalFrame = ManualFrameInfo & { contextId?: number; moduleAnchors?: ClosureTarget[] };
 
 interface PendingRequest {
   type: string;
@@ -362,6 +365,11 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   async function evalInFrame(frame: ManualFrameInfo, expression: string, full = false): Promise<{ success: boolean; result?: RuntimeValue; error?: string; sideEffectBlocked?: boolean; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string }> {
     // 2026-12-02 不下断点也能解码：没有暂停时传进来的是 globalFrame，在脚本所在的执行上下文里只读求值（throwOnSideEffect 同样固定为 true）
     const contextId = (frame as GlobalFrame).contextId;
+    const anchors = (frame as GlobalFrame).moduleAnchors;
+    if (typeof contextId === 'number' && anchors && anchors.length) {
+      const m = await request({ type: 'manual-capture-evaluate-module', contextId, anchors, expression, ...(full ? { full: true } : {}) }, 'manual-capture-evaluate-module-response');
+      return (m && m.data) || { success: false, error: 'Background 没有返回结果' };
+    }
     if (typeof contextId === 'number') {
       const g = await request({ type: 'manual-capture-evaluate-global', contextId, expression, ...(full ? { full: true } : {}) }, 'manual-capture-evaluate-global-response');
       return (g && g.data) || { success: false, error: 'Background 没有返回结果' };
@@ -1757,22 +1765,26 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return out;
   }
 
-  async function closureEval(target: { url: string; source: string; scriptId?: string }, fns: ClosureFn[], evals: ClosureEvalRequest[]): Promise<ClosureEvalResult | null> {
-    const ds = target.scriptId ? ctx.getScript(target.scriptId) : undefined;
-    if (!ds || typeof ds.executionContextId !== 'number' || typeof ds.source !== 'string' || ds.url !== target.url || ds.source !== target.source || fns.length === 0) return null;
+  /** 原文里的函数范围 → 后台按定义位置找函数用的目标（CDP 的行列，内联脚本相对整个文档） */
+  function closureTargetsOf(ds: DiscoveredScript & { source: string }, fns: ClosureFn[]): ClosureTarget[] {
     const starts = cachedLineStarts(ds.scriptId + ':' + ds.source.length, ds.source);
-    // 原文偏移 → CDP 的行列（内联脚本相对整个文档）
     const pos = (o: number): { line: number; col: number } => {
       let lo = 0, hi = starts.length - 1;
       while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= o) lo = mid; else hi = mid - 1; }
       return { line: lo + (ds.startLine ?? 0), col: o - starts[lo] + (lo === 0 ? ds.startColumn ?? 0 : 0) };
     };
-    const targets: ClosureTarget[] = fns.map((f) => {
+    return fns.map((f) => {
       // 类的静态方法：toString 的结果不带 static
-      const lead = /^static\s+/.exec(target.source.slice(f.start, f.end))?.[0].length ?? 0;
+      const lead = /^static\s+/.exec(ds.source.slice(f.start, f.end))?.[0].length ?? 0;
       const s = pos(f.start), e = pos(f.end);
-      return { key: f.key, source: target.source.slice(f.start + lead, f.end), arity: f.arity, names: f.names, ...(f.deep ? { deep: true } : {}), scriptId: ds.scriptId, startLine: s.line, startColumn: s.col, endLine: e.line, endColumn: e.col };
+      return { key: f.key, source: ds.source.slice(f.start + lead, f.end), arity: f.arity, names: f.names, ...(f.deep ? { deep: true } : {}), scriptId: ds.scriptId, startLine: s.line, startColumn: s.col, endLine: e.line, endColumn: e.col };
     });
+  }
+
+  async function closureEval(target: { url: string; source: string; scriptId?: string }, fns: ClosureFn[], evals: ClosureEvalRequest[]): Promise<ClosureEvalResult | null> {
+    const ds = target.scriptId ? ctx.getScript(target.scriptId) : undefined;
+    if (!ds || typeof ds.executionContextId !== 'number' || typeof ds.source !== 'string' || ds.url !== target.url || ds.source !== target.source || fns.length === 0) return null;
+    const targets = closureTargetsOf(ds as DiscoveredScript & { source: string }, fns);
     try {
       const t0 = Date.now();
       const r = await request({ type: 'manual-capture-closure-eval', contextId: ds.executionContextId, targets, evals }, 'manual-capture-closure-eval-response');
@@ -2036,6 +2048,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const waiting: CallSiteChoice[] = [];
     const notTop: string[] = [];
     const seen = new Set<string>();
+    // ES module：顶层的名字不在全局上。用模块顶层、从不重新赋值的函数找到模块作用域，在那里求值（沙箱计划给出这些函数）
+    let inModule = false;
     for (const cand of cands) {
       await yieldToUi();
       if (paused) return;
@@ -2051,6 +2065,11 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         if (top.code === 'parse-failed') return; // 脚本解析不了：和原来一样不做
         notTop.push(cand.name as string);
         continue;
+      }
+      if (top.module) {
+        inModule = true;
+        if (!frame.moduleAnchors && top.scopeAnchors?.length) frame.moduleAnchors = closureTargetsOf(script as DiscoveredScript & { source: string }, top.scopeAnchors.map((a, i) => ({ key: 'm' + i, ...a })));
+        if (!frame.moduleAnchors) { notTop.push(cand.name as string); continue; }
       }
       let cached: Awaited<ReturnType<typeof sitesOfOffThread>>;
       try { cached = await sitesOfOffThread(script, cand, getAst, vs); } catch { return; }
@@ -2068,7 +2087,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       if (notTop.length) ctx.log('info', '解码函数 ' + notTop.join('、') + ' 不在脚本顶层（全局读不到）：要在 Sources 里下断点才能解码');
       return;
     }
-    setResult('没有断点：解码函数在脚本顶层，正在页面里只读核对（不暂停页面）…');
+    const where = inModule ? '解码函数在模块脚本的顶层，在页面里按模块里的函数找到模块作用域' : '解码函数在脚本顶层';
+    setResult('没有断点：' + where + '，正在页面里只读核对（不暂停页面）…');
     // 1. 几个业务调用在页面里直接求值（rank 2 = 不在解码代码本身里），同样的实参只试一次；被拒（解码函数会写缓存）就不再试这个解码函数
     const sampleLines: string[] = [];
     const blockedRoots = new Set<string>();
@@ -2093,10 +2113,11 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const sb = await sandboxFill(frame, script, waiting, perPause, trusted);
     if (paused) return;
     const okSamples = sampleLines.filter((l) => l.startsWith('✅')).length;
-    const lines = ['没有断点：解码函数在脚本顶层，在页面里只读核对（不暂停页面，求值同样禁止副作用）。', ...(okSamples ? ['页面里直接求出 ' + okSamples + ' 个值作为核对样本' + (blockedRoots.size ? '（' + [...blockedRoots].join('、') + ' 调用时会写缓存，页面拒绝求值）' : '')] : blockedRoots.size ? ['在页面里直接求值被拒绝（' + [...blockedRoots].join('、') + ' 调用时会写缓存），改用字符串数组核对'] : []), ...sb.lines];
+    const lines = ['没有断点：' + where + '，在页面里只读核对（不暂停页面，求值同样禁止副作用）。', ...(okSamples ? ['页面里直接求出 ' + okSamples + ' 个值作为核对样本' + (blockedRoots.size ? '（' + [...blockedRoots].join('、') + ' 调用时会写缓存，页面拒绝求值）' : '')] : blockedRoots.size ? ['在页面里直接求值被拒绝（' + [...blockedRoots].join('、') + ' 调用时会写缓存），改用字符串数组核对'] : []), ...sb.lines];
     if (notTop.length) lines.push('解码函数 ' + notTop.join('、') + ' 不在脚本顶层：要在 Sources 里下断点才能解码它的调用');
     // 页面全局变量（Gas = "headers"……）：在脚本的执行上下文里只读地读出值，和解码值一起应用（名字在 Worker 里算）
-    await readPageGlobals(frame, script, null, []).catch(() => undefined);
+    // 页面全局变量只在全局上读（模块作用域里的名字不是全局变量）
+    await readPageGlobals({ ...frame, moduleAnchors: undefined }, script, null, []).catch(() => undefined);
     if (paused) return;
     // 3. 应用到右栏
     let applied = '';

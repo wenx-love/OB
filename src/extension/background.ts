@@ -407,6 +407,14 @@ async function handlePanelCommand(
         break;
       }
 
+      // 2026-12-06 不下断点也能解码（ES module）：在模块作用域里只读求值
+      case 'manual-capture-evaluate-module': {
+        const mc = getOrCreateManualCapture(msg.tabId);
+        const data = await mc.evaluateInModule(msg.contextId, msg.anchors, msg.expression, { full: msg.full === true });
+        port.postMessage({ type: 'manual-capture-evaluate-module-response', ok: true, data });
+        break;
+      }
+
       // 2026-12-05 按定义位置找到页面里活着的函数（含闭包里的），在它的闭包里只读求值
       case 'manual-capture-closure-eval': {
         const mc = getOrCreateManualCapture(msg.tabId);
