@@ -6729,6 +6729,8 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
       const procTop = outer.length ? outer[outer.length - 1] : c;
       if (produced) { try { res.process = await processLines(procTop, alive); if (!alive()) return null; } catch (e: any) { rtLog('warn', '写加密过程出错：' + String(e?.message ?? e)); } }
       if (res.process?.length) res.note = procTop.label + ' 不是认出的标准算法入口，拿记录到的参数按标准的' + (search?.kinds.length ? ' ' + search.kinds.join('、') + '（连同 HMAC）' : '摘要') + '重算不出这个值' + (c.what === 'cipher' || procTop.what === 'cipher' ? '，当密文用这些参数当密钥也解不开' : '') + '：叫不出它是哪种算法。它这次是怎么算的，见下面的加密过程';
+      // 2026-12-07 93（本地复现易盾的 fp）：返回这个值的函数这次只是读出存着的值（getFp 先读本地存储）：值和刷新前一样，时间戳也没变
+      if (keptFromBefore(r, f)) res.note += '。这次的值和刷新前一样，这次调用可能只是读出存着的值，没有重算：' + recomputeHint(r, f);
       const st = traceStatusLine(c);
       // 有过程时：结论（这个值最早是从哪个函数里出来的）照写；「再发一次请求接着追」不写了，过程里哪一步还没追进去，那一步自己写着
       if (st && (!res.process?.length || /最早是从这个函数里出来的/.test(st.textContent ?? ''))) out.push(st);
