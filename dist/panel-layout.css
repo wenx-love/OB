@@ -592,9 +592,22 @@ tr.code-row.jump-line td.line-code { background: rgba(59, 130, 246, 0.16); trans
 /* 2026-12-04 路线第 7 项：WASM 页 */
 #wasm-pane { display: flex; flex-direction: column; min-height: 0; }
 #wasm-pane[hidden] { display: none; }
-.wasm-body { flex: 1; overflow: auto; padding: 6px 10px; font-size: 12px; }
-.wasm-mod { padding: 6px 0 10px; border-bottom: 1px solid #dbdbdd; }
-.wasm-head { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-bottom: 4px; }
-.wasm-list { margin-top: 6px; }
-.wasm-line { font-family: Consolas, Menlo, monospace; padding: 1px 0 1px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.wasm-line.signer { font-weight: 600; color: #8a5a00; }
+.wasm-body { flex: 1; overflow: auto; padding: 8px 12px; font-size: 12px; }
+.wasm-mod { padding: 8px 12px 10px; margin-bottom: 8px; background: #ffffff; border: 1px solid #e2e2e6; border-radius: 4px; }
+.wasm-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px solid #eeeef0; }
+.wasm-title { font-size: 13px; color: #202020; cursor: default; }
+.wasm-meta { color: #777777; }
+.wasm-tools { margin-left: auto; display: flex; gap: 6px; }
+.wasm-tools .vm-btn.small { margin-left: 0; }
+.wasm-facts { color: #444444; padding: 1px 0; }
+.wasm-list { margin-top: 8px; }
+.wasm-sub { color: #888888; font-size: 11px; margin-bottom: 2px; }
+.wasm-line { font-family: Consolas, Menlo, monospace; padding: 1px 0 1px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #303030; }
+.wasm-line .wasm-sig { color: #7a7a86; }
+.wasm-line .wasm-calls { color: #2f6f3e; font-family: inherit; }
+.wasm-line.signer .wasm-name { font-weight: 600; color: #8a5a00; }
+.wasm-line.signer::before { content: '●'; color: #d08a00; font-size: 8px; margin: 0 4px 0 -10px; vertical-align: 1px; }
+.wasm-more { margin-top: 4px; }
+.wasm-more > summary { color: #888888; font-size: 11px; cursor: pointer; user-select: none; padding: 1px 0; }
+.wasm-more > summary:hover { color: #4a4a8a; }
+.wasm-more[open] > summary { margin-bottom: 2px; }
