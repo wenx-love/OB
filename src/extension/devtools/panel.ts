@@ -50,7 +50,7 @@ import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
 import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
 import { describeCall, type ProcCall } from '../../core/call-process.js';
-import { runLocalJob, type VmInterpreterSpot, type LocalJob, type SitesResult, type CipherResult, type CryptoResult, type DigestResult, type FnAt, type RelatedResult, type FieldScan } from '../../core/local-analysis.js';
+import { runLocalJob, type VmInterpreterSpot, type LocalJob, type SitesResult, type CipherResult, type CryptoResult, type DigestResult, type FnAt, type RelatedResult, type FieldScan, type ExportStatic } from '../../core/local-analysis.js';
 import { nodeDecryptCode } from '../../core/cipher-export.js';
 import { valueLifecycle, sharedBlock, msTimestampParam, expiryText, type SharedBlock } from '../../core/value-history.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
@@ -6241,17 +6241,20 @@ function decryptArgs(value: string, form: 'ArrayBuffer' | 'Uint8Array' | null): 
  * 2026-12-05 ccprec：二进制的密文按 ArrayBuffer 传（axios 的 responseType: 'arraybuffer' 交给处理函数的就是它），解出来的不像明文再按 Uint8Array 试一次。
  * args：解出明文的那组输入（导出解密函数时用它核对）
  */
-async function decryptInSandbox(sc: Script, o: { start: number; end: number }, rStart: number | undefined, value: string, owner: LocalOwner = 'resp'): Promise<{ out?: string; reason?: string; args?: string }> {
+async function decryptInSandbox(sc: Script, o: { start: number; end: number }, rStart: number | undefined, value: string, owner: LocalOwner = 'resp', alive?: () => boolean): Promise<{ out?: string; reason?: string; args?: string }> {
   if (typeof sc.recovered !== 'string') { try { await refreshRestoredView(sc); } catch { /* 下面说明 */ } }
   const pm = restoredPosOf.get(sc);
   if (typeof sc.recovered !== 'string' || !pm) return { reason: '没有还原视图' };
   const rs = rStart ?? mapRange(pm, 'input-to-gen', o.start, o.start + 1, sc.recovered)?.start;
   if (rs === undefined) return { reason: '在还原后代码里找不到这个函数' };
   const plan = await localTry<ReturnType<typeof planFunctionExport>>({ job: 'export-plan', code: sc.recovered, at: rs + 1 }, owner, '解密函数：切出它的代码出错');
+  // 用户已经点了别的（这一类的 Worker 活被取消）：不再往下做（2026-12-06 nhsa：接着做的那一步在面板主线程上解析整个原文，2 秒）
+  if (alive && !alive()) return { reason: '已经在看别的' };
   if (!plan) return { reason: '没能切出这个函数' };
   if (!plan.ok) return { reason: plan.message };
   const forms = isBinaryString(value) ? (['ArrayBuffer', 'Uint8Array'] as const) : [null];
-  const { values, reasons } = await exportValuesFor(sc, plan, { args: decryptArgs(value, forms[0]), expected: 'null' });
+  const { values, reasons } = await exportValuesFor(sc, plan, { args: decryptArgs(value, forms[0]), expected: 'null' }, owner, alive);
+  if (alive && !alive()) return { reason: '已经在看别的' };
   // 没读到的页面里的值和原因（沙箱里报错时多半是缺了它们）
   const missing = missingExternals(plan, values).map((x) => x.name + (reasons.get(x.name) ? '：' + reasons.get(x.name) : ''));
   let last: { out?: string; reason?: string; args?: string } = { reason: '沙箱没有返回结果' };
@@ -7131,7 +7134,7 @@ async function tryDecryptCands(value: string, cands: CandAt[], owner: LocalOwner
         sandboxLeft--;
         progress('正在沙箱里解：页面里只读调用 ' + x.c.label + ' 被 V8 拒绝，切出它和它依赖的代码、读它用到的页面里的值…');
         let sb: { out?: string; reason?: string; args?: string };
-        try { sb = await decryptInSandbox(sc, x.o, x.rStart, value, owner); } catch (e) { sb = { reason: errText(e) }; }
+        try { sb = await decryptInSandbox(sc, x.o, x.rStart, value, owner, alive); } catch (e) { sb = { reason: errText(e) }; }
         if (!alive()) return null;
         if (sb.out !== undefined) { t.out = sb.out; t.where = '沙箱'; source = 'sandbox'; if (sb.args) args = sb.args; }
         else t.reason = (t.reason ?? '') + '；沙箱里也没解成：' + sb.reason;
@@ -9070,7 +9073,7 @@ function describeExternal(x: ExportExternal): string {
 type KnownCase = { args: string; expected: string; source: 'page' | 'pause' | 'sandbox'; note?: string };
 
 /** 导出函数要用的页面里的值：右栏函数与外部名字对回原文（取原名），再在页面里只读地读 */
-async function exportValuesFor(sc: Script, plan: Extract<ReturnType<typeof planFunctionExport>, { ok: true }>, known?: { args: string; expected: string }) {
+async function exportValuesFor(sc: Script, plan: Extract<ReturnType<typeof planFunctionExport>, { ok: true }>, known?: { args: string; expected: string }, owner: LocalOwner = 'field', alive?: () => boolean) {
   const pm = restoredPosOf.get(sc);
   const fnR = pm ? mapRange(pm, 'gen-to-input', plan.target.start, plan.target.end, sc.source) : null;
   // 外部名字在页面里的原名：右栏改过名的，按声明位置对回原文取那里的名字
@@ -9082,7 +9085,11 @@ async function exportValuesFor(sc: Script, plan: Extract<ReturnType<typeof planF
   };
   const reads = plan.externals.map((x) => ({ x, orig: origOf(x) }));
   // 2026-12-03 路线第 8 项：known 是返回内容与解出的明文（导出解密函数时），没有暂停在这个函数里也能核对
-  const probe = fnR && manualPanel ? await manualPanel.exportProbe({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, fnR.start, fnR.end, reads.map((r) => ({ name: r.orig, kind: r.x.kind })), known) : null;
+  // 2026-12-06 nhsa（8d 实测）：没有暂停时 exportProbe 每次在面板主线程上解析整个原文（3.4 MB，一次 1.5～1.8 秒）。要在原文上看的几样先在 Worker 里看好
+  const pre = fnR && manualPanel ? await localTry<ExportStatic>({ job: 'export-static', code: sc.source, start: fnR.start, end: fnR.end }, owner, '导出函数：分析 ' + shortUrl(sc.url) + ' 出错') : null;
+  // 要这些值的那次分析已经不要了（Worker 活被取消）：不在页面里读，也不退回主线程上解析
+  if (alive && !alive()) return { fnR, probe: null, values: {} as ExportValues, reasons: new Map<string, string>() };
+  const probe = fnR && manualPanel ? await manualPanel.exportProbe({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, fnR.start, fnR.end, reads.map((r) => ({ name: r.orig, kind: r.x.kind })), known, pre) : null;
   const values: ExportValues = {};
   const reasons = new Map<string, string>();
   for (const r of reads) {

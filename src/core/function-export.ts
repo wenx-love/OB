@@ -549,6 +549,28 @@ export function pageFunctionAt(ast: t.File, source: string, s: number, e: number
 }
 
 /** 原文偏移 offset 直接在函数 [start, end) 里（不在它里面嵌套的函数里）：这一帧就是这个函数的一次调用 */
+/**
+ * 2026-12-06 nhsa（8d 实测）：没有暂停时 manual-panel.ts 的 exportProbe 每次在面板主线程上解析整个脚本（3.4 MB，一次 1.5～1.8 秒）来判断这件事。
+ * 在 Worker 里一次列出 [start, end] 里嵌套的函数（最外层的那几个），主线程上用 offsetDirectlyInRanges 判断，结果与 offsetDirectlyIn 相同
+ */
+export function nestedFnRanges(ast: t.File, start: number, end: number): [number, number][] {
+  const out: [number, number][] = [];
+  traverse(ast, {
+    enter(p: NodePath) {
+      const n = p.node;
+      if (n.start == null || n.end == null) return;
+      // 与这个函数不相交的整棵子树不用看
+      if (n.end < start || n.start > end) { p.skip(); return; }
+      if (t.isFunction(n) && n.start > start && n.end <= end) { out.push([n.start, n.end]); p.skip(); }
+    },
+  } as any);
+  return out;
+}
+/** offsetDirectlyIn 不用语法树的写法：nested 是 nestedFnRanges 列出的嵌套函数 */
+export function offsetDirectlyInRanges(start: number, end: number, nested: [number, number][], offset: number): boolean {
+  if (offset < start || offset > end) return false;
+  return !nested.some(([a, b]) => offset >= a && offset <= b);
+}
 export function offsetDirectlyIn(ast: t.File, start: number, end: number, offset: number): boolean {
   if (offset < start || offset > end) return false;
   let nested = false;

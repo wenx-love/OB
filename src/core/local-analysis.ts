@@ -15,8 +15,8 @@ import { modPowEntries, matchModPow, decryptByModPow, modulusSpot, type BigCall,
 import { searchCipher, decodeOnly, type SecretSource, type CipherHit, type CipherSearchStats } from './cipher-search.js';
 import { detectCryptoConstants, hashCandidates, type CryptoFinding } from './crypto-detect.js';
 import { recomputeDigest, variantsFromFindings, formulaText, formulaValues, type Atom, type DigestKind } from './field-verdict.js';
-import { decryptCandidates, outsideRefsFor, type DecryptCandidate, type OutsideRef } from './response-decode.js';
-import { planFunctionExport, type ExportPlan, type ExportReject } from './function-export.js';
+import { decryptCandidates, outsideRefsFor, outsideRefFor, type DecryptCandidate, type OutsideRef } from './response-decode.js';
+import { planFunctionExport, pageFunctionAt, nestedFnRanges, type ExportPlan, type ExportReject, type PageFunctionRef } from './function-export.js';
 import { cryptoEntries, matchCalls, explainText, jsonForms, paramsAt, traceFns, computedHeaderWrites, type TraceFn, type CryptoEntry, type RecordedCall, type CallSearch, type TextPart } from './crypto-calls.js';
 import { findFieldWriters, relateAcrossScripts, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from './field-writers.js';
 import { uuidSources, uuidGensNamed, type UuidSource, type UuidGen } from './uuid-detect.js';
@@ -27,6 +27,11 @@ import { viewGain, sourceMayName, stringTableHas, type ViewGain } from './view-g
 
 /** 一个函数在原文里的范围和它的参数个数、名字（按定义位置在页面里找函数对象用） */
 export interface FnAt { start: number; end: number; arity: number; names: string[] }
+/**
+ * 没有暂停时导出、核对原文 [at[0], at[1]) 这个函数要在原文上看的几样（manual-panel.ts 的 exportProbe 原来在面板主线程上解析整个脚本）：
+ * fn 原文里的这个函数（pageFunctionAt）；outside 从函数外面取到它的写法；fa 按定义位置找它要的（fnRangeAt）；nested 它里面嵌套的函数
+ */
+export interface ExportStatic { at: [number, number]; fn: PageFunctionRef | null; outside: string | null; fa: FnAt | null; nested: [number, number][] }
 
 export type LocalJob =
   /** 脚本里加密 / 解密的调用，和它们附近的字面量 */
@@ -81,6 +86,7 @@ export type LocalJob =
   | { job: 'field-scan'; code: string; field: string; header: boolean; cookie: boolean }
   /** 2026-12-06 nhsa 的返回内容：这个脚本的还原视图能不能让这几个名字（decrypt、decode……）多出来（view-gain.ts，不分大小写）；null：不能 */
   | { job: 'view-gain'; code: string; names: string[] }
+  | { job: 'export-static'; code: string; start: number; end: number }
   /** 几个脚本放在一起，按这次请求的调用栈给写入位置分类（写字段的函数和调用它的函数常常不在同一个文件里） */
   | { job: 'relate-writers'; scripts: { label: string; url: string; code: string; stack: StackOffset[] }[]; field: string; header: boolean; cookie: boolean }
   /** 2026-12-05 birdreport 的 requestid：写入位置写进去的值是不是生成 UUID 的函数给的（offsets：field-writers 给的 start） */
@@ -134,7 +140,7 @@ export interface DigestResult {
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[] }
 /** field-scan 的结果。gain：还原视图比原文多得出什么（要等还原视图）；null 时 writers 是原文里的写入位置 */
 export interface FieldScan { gain: ViewGain; writers: FieldWriter[] | null }
-export type LocalResult = FieldScan | ViewGain | Sm2SignMatch | VmInterpreterSpot[] | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
+export type LocalResult = FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -291,6 +297,12 @@ function runJob(j: LocalJob): LocalResult {
       return explainText(j.text, j.json?.length ? [...jsonForms(j.text, j.json), ...j.atoms] : j.atoms);
     case 'field-writers':
       return writersIn(j.code, j.field, j.header, j.cookie);
+    case 'export-static': {
+      const ast = astOf(j.code) as any;
+      const fn = pageFunctionAt(ast, j.code, j.start, j.end);
+      if (!fn) return { at: [j.start, j.end], fn: null, outside: null, fa: null, nested: [] };
+      return { at: [j.start, j.end], fn, outside: outsideRefFor(ast, j.code, fn.start, fn.end), fa: fnRangeAt(ast, fn.start, fn.end), nested: nestedFnRanges(ast, fn.start, fn.end) };
+    }
     case 'view-gain': {
       const ast = astOf(j.code) as any;
       for (const n of j.names) { const g = viewGain(ast, n, true); if (g) return g; }

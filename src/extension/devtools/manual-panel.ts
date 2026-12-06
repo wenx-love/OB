@@ -18,7 +18,8 @@ import { listEvalDecoderCalls, type EvalArgEvidence } from '../../core/eval-anno
 import { resolvePauseBindings, informative, structuralNamesAt, pausedFunctionRange, type PauseValue, type ResolvedPauseValue, type StructuralItem } from '../../core/semantic-names.js';
 import { routeReport, decideRoute, decides } from '../../core/branch-route.js';
 import { planSelectionEval, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
-import { pageFunctionAt, offsetDirectlyIn, pageJsonExpression } from '../../core/function-export.js';
+import { pageFunctionAt, offsetDirectlyIn, offsetDirectlyInRanges, pageJsonExpression } from '../../core/function-export.js';
+import type { ExportStatic } from '../../core/local-analysis.js';
 import { standardVectorMatch } from '../../core/crypto-detect.js';
 import { outsideRefFor } from '../../core/response-decode.js';
 import { fnRangeAt } from '../../core/decrypt-sites.js';
@@ -121,7 +122,7 @@ export interface ManualPanel {
    * 2026-12-02 路线第 4 项：导出函数时，在暂停帧里读这次调用的输入、外部名字的值（只收纯数据），再用同样的输入在页面里只读调用它，
    * 得到页面算出的结果。[start, end) 是函数在原文里的范围（右栏对回来的）；reads 用原名，closure 只在这个函数自己的帧里读。没有暂停时返回 null
    */
-  exportProbe(target: { url: string; source: string; scriptId?: string }, start: number, end: number, reads: Array<{ name: string; kind: 'closure' | 'global' }>, known?: { args: string; expected: string }): Promise<ExportProbe | null>;
+  exportProbe(target: { url: string; source: string; scriptId?: string }, start: number, end: number, reads: Array<{ name: string; kind: 'closure' | 'global' }>, known?: { args: string; expected: string }, pre?: ExportStatic | null): Promise<ExportProbe | null>;
   /**
    * 2026-12-02 路线第 3 项：名字像标准摘要的函数（与 CryptoJS 的摘要）用 "abc" 在页面里只读调用一次，与标准结果比。
    * 暂停时先在这个脚本的帧里调用，再在脚本所在的执行上下文里（只有全局读得到的函数）；按名字取到的必须是同一个函数（看定义位置）。
@@ -1716,9 +1717,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   }
 
   /** 在 f 里按 ref 取到的函数，定义位置在原文 [start, end) 这个函数里（不在它嵌套的函数里） */
-  async function resolvesTo(f: ManualFrameInfo, ref: string, target: { url: string; source: string }, ast: ReturnType<typeof parseCode>, start: number, end: number): Promise<boolean> {
+  async function resolvesTo(f: ManualFrameInfo, ref: string, target: { url: string; source: string }, directly: (offset: number) => boolean): Promise<boolean> {
     const o = await definedAt(f, ref, target);
-    return o >= 0 && offsetDirectlyIn(ast, start, end, o);
+    return o >= 0 && directly(o);
   }
   /** 在 f 里按 ref 取到的函数定义在原文的哪里；取不到、取到的不是这个脚本里的函数时 -1 */
   async function definedAt(f: ManualFrameInfo, ref: string, target: { url: string; source: string }): Promise<number> {
@@ -1834,7 +1835,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return out;
   }
 
-  async function exportProbe(target: { url: string; source: string; scriptId?: string }, start: number, end: number, reads: Array<{ name: string; kind: 'closure' | 'global' }>, known?: { args: string; expected: string }): Promise<ExportProbe | null> {
+  async function exportProbe(target: { url: string; source: string; scriptId?: string }, start: number, end: number, reads: Array<{ name: string; kind: 'closure' | 'global' }>, known?: { args: string; expected: string }, pre?: ExportStatic | null): Promise<ExportProbe | null> {
     if (!paused && !known) return null;
     let fr: ManualFrameInfo[] = [];
     if (paused) {
@@ -1850,27 +1851,31 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const out: ExportProbe = { frame: null, args: null, values: {}, expected: null };
     const same = (sc: DiscoveredScript | undefined): sc is DiscoveredScript => !!sc && typeof sc.source === 'string' && sc.url === target.url && sc.source === target.source;
     const doc = fr.map((f) => ctx.getScript(f.scriptId)).find(same);
-    let ast: ReturnType<typeof parseCode>;
-    try { ast = doc ? astOf(doc) : parseCode(target.source); } catch { out.argsError = '脚本解析失败'; return out; }
-    const fn = pageFunctionAt(ast, target.source, start, end);
+    // 2026-12-06 nhsa（8d 实测）：调用栈里没有这个脚本时（没有暂停），原来每次在面板主线程上解析整个脚本（3.4 MB，一次 1.5～1.8 秒）。
+    // 面板在 Worker 里看好了的（pre，同一个范围）直接用；没有的照旧解析
+    const st = !doc && pre && pre.at[0] === start && pre.at[1] === end ? pre : null;
+    let ast: ReturnType<typeof parseCode> | null = null;
+    if (!st) { try { ast = doc ? astOf(doc) : parseCode(target.source); } catch { out.argsError = '脚本解析失败'; return out; } }
+    const fn = ast ? pageFunctionAt(ast, target.source, start, end) : st!.fn;
+    const directly = (o: number): boolean => !!fn && (ast ? offsetDirectlyIn(ast, fn.start, fn.end, o) : offsetDirectlyInRanges(fn.start, fn.end, st!.nested, o));
     // 这个函数自己的帧（暂停位置直接在它里面，不在嵌套的函数里）
     const own = fn ? fr.find((f) => {
       const sc = ctx.getScript(f.scriptId);
       if (!same(sc)) return false;
       const o = offsetIn(sc.scriptId + ':' + sc.source!.length, sc.source!, scriptPos(f, sc));
-      return o >= 0 && offsetDirectlyIn(ast, fn.start, fn.end, o);
+      return o >= 0 && directly(o);
     }) : undefined;
     // 2026-12-03 路线第 8 项：已知一组输入输出（返回内容与页面解出的明文）时，没有这个函数自己的帧也行：
     // 在「从外面按名字取到的就是这个函数」的地方读外层变量与全局（取到的是同一个函数，读到的名字多半就是它用的；不是的话沙箱核对会不一致）
     let scope: ManualFrameInfo | undefined = own;
-    const outside = fn ? outsideRefFor(ast, target.source, fn.start, fn.end) : null;
+    const outside = fn ? (ast ? outsideRefFor(ast, target.source, fn.start, fn.end) : st!.outside) : null;
     if (!scope && known && fn && outside) {
-      for (const f of await evalPlaces(target)) if (await resolvesTo(f, outside, target, ast, fn.start, fn.end)) { scope = f; break; }
+      for (const f of await evalPlaces(target)) if (await resolvesTo(f, outside, target, directly)) { scope = f; break; }
     }
     // 2026-12-05 ccprec：解密函数是 webpack 模块里的局部函数，没有暂停时从外面按名字取不到它，它外层的变量也就读不到。
     // 按定义位置找到页面里活着的这个函数对象（closureEval），在它的闭包里只读地读这些名字（全局的名字在那里也读得到）
     if (!own && !scope && known && fn) {
-      const fa = fnRangeAt(ast as any, fn.start, fn.end);
+      const fa = ast ? fnRangeAt(ast as any, fn.start, fn.end) : st!.fa;
       const r = fa ? await closureEval(target, [{ key: 'f', start: fa.start, end: fa.end, arity: fa.arity, names: fa.names, deep: true }],
         reads.map((rd) => ({ id: rd.name, target: 'f', expression: pageJsonExpression(rd.name), names: rd.kind === 'closure' ? [rd.name] : [] }))) : null;
       if (r && r.success && (r.targets.f?.found ?? 0) > 0) {
@@ -1913,7 +1918,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       const sl = lsc.startLine ?? 0;
       lo = offsetIn(lsc.scriptId + ':' + lsc.source!.length, lsc.source!, { lineNumber: loc.lineNumber - sl, columnNumber: loc.lineNumber === sl ? loc.columnNumber - (lsc.startColumn ?? 0) : loc.columnNumber });
     }
-    if (lo < 0 || !offsetDirectlyIn(ast, fn.start, fn.end, lo)) { out.expectedError = '在页面里按 ' + fn.ref + ' 取到的不是这个函数，没有调用'; return out; }
+    if (lo < 0 || !directly(lo)) { out.expectedError = '在页面里按 ' + fn.ref + ' 取到的不是这个函数，没有调用'; return out; }
     const call = await readJson(own, '(' + fn.ref + ').apply(' + fn.thisRef + ', ' + out.args + ')');
     if ('json' in call) out.expected = call.json;
     else out.expectedError = /副作用/.test(call.reason) ? 'V8 的只读检查没让调用这个函数（里面有它确认不了安全的写法，例如回调里改外层变量）；插件不在页面里执行可能有副作用的代码，结果请自己核对' : '页面里调用它没有得到纯数据结果：' + call.reason;
