@@ -4334,7 +4334,7 @@ function decryptCandidates(ast) {
   });
   return [...out.values()].sort((a, b) => a.rank - b.rank || a.start - b.start);
 }
-async function sha256Hex(text) {
+async function sha256Hex$1(text) {
   const buf = await crypto.subtle.digest("SHA-256", typeof text === "string" ? new TextEncoder().encode(text) : text);
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -4943,7 +4943,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-Dt2RCaga.js",
+          "/assets/decoder-analysis.worker-DbxbQsyB.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -14944,7 +14944,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-Dt2RCaga.js",
+        "/assets/decoder-analysis.worker-DbxbQsyB.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -15119,6 +15119,35 @@ class DecoderAnalysisClient {
   stats() {
     return { queued: this.queue.length, inflight: this.inflight !== null, cached: this.cache.size, workerBroken: this.workerBroken };
   }
+}
+function plainJson(v) {
+  let plain = true;
+  const replacer = function(k, val) {
+    const raw = this[k];
+    if (raw === void 0) {
+      if (Array.isArray(this)) plain = false;
+    } else if (typeof raw === "number" && !Number.isFinite(raw)) plain = false;
+    else if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+      const p = Object.getPrototypeOf(raw);
+      if (p !== Object.prototype && p !== null) plain = false;
+    }
+    return val;
+  };
+  let s;
+  try {
+    s = JSON.stringify(v, replacer);
+  } catch {
+    return null;
+  }
+  return plain ? s ?? "undefined" : null;
+}
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf), (x) => x.toString(16).padStart(2, "0")).join("");
+}
+async function candidatesKey(own) {
+  const j = plainJson(own);
+  return j === null ? "" : sha256Hex(j);
 }
 const discoveredScripts = /* @__PURE__ */ new Map();
 const allCandidates = [];
@@ -15673,7 +15702,10 @@ async function validateAndDryRun(captures, scripts2) {
   } catch {
     got = null;
   }
-  if (got && got.dry && Array.isArray(got.dry.candidates)) return got;
+  if (got && got.dry && Array.isArray(got.dry.candidates)) {
+    if (got.dryKeys && typeof got.dryKeys === "object") dryKeysOf.set(got.dry, got.dryKeys);
+    return { report: got.report, dry: got.dry };
+  }
   const report = validateCaptures(captures, scripts2);
   return { report, dry: await dryRunReplacements(report, scripts2) };
 }
@@ -15716,36 +15748,38 @@ function fnv32(s) {
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0;
   return h.toString(16).padStart(8, "0");
 }
+const dryKeysOf = /* @__PURE__ */ new WeakMap();
+const SOURCE_DIGEST_MAX = 4;
+const sourceDigests = /* @__PURE__ */ new Map();
+async function sourceDigest(src) {
+  const got = sourceDigests.get(src);
+  if (got) return got;
+  const d = await sha256Hex$1(src);
+  if (sourceDigests.size >= SOURCE_DIGEST_MAX) sourceDigests.delete(sourceDigests.keys().next().value);
+  sourceDigests.set(src, d);
+  return d;
+}
 async function viewCacheKey(params) {
   const self = params.script.scriptId;
-  const own = params.dryRunResult ? params.dryRunResult.candidates.filter((c) => c.scriptId === self) : [];
-  const norm = { ...params, script: { ...params.script, scriptId: own.length ? self : "" }, dryRunResult: own };
-  let plain = true;
-  const replacer = function(k, v) {
-    const raw = this[k];
-    if (raw === void 0) {
-      if (Array.isArray(this)) plain = false;
-    } else if (typeof raw === "number" && !Number.isFinite(raw)) plain = false;
-    else if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
-      const p = Object.getPrototypeOf(raw);
-      if (p !== Object.prototype && p !== null) plain = false;
-    }
-    return v;
+  const dry = params.dryRunResult;
+  const own = dry ? dry.candidates.filter((c) => c.scriptId === self) : [];
+  const pre = dry ? dryKeysOf.get(dry) : void 0;
+  const ownKey = pre && (self in pre || own.length === 0) ? pre[self] ?? await candidatesKey([]) : await candidatesKey(own);
+  if (!ownKey) return null;
+  const norm = {
+    ...params,
+    script: { ...params.script, scriptId: own.length ? self : "", source: "sha256:" + await sourceDigest(params.script.source) },
+    dryRunResult: "sha256:" + ownKey
   };
   const parts = {};
   const pieces = [];
-  try {
-    for (const k of Object.keys(norm)) {
-      const s = JSON.stringify(norm[k], replacer) ?? "undefined";
-      pieces.push(JSON.stringify(k) + ":" + s);
-      parts[k] = s.length > 2e5 ? "len " + s.length : fnv32(s);
-    }
-  } catch {
-    return null;
+  for (const k of Object.keys(norm)) {
+    const s = plainJson(norm[k]);
+    if (s === null) return null;
+    pieces.push(JSON.stringify(k) + ":" + s);
+    parts[k] = s.length > 2e5 ? "len " + s.length : fnv32(s);
   }
-  if (!plain) return null;
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("{" + pieces.join(",") + "}"));
-  return { key: Array.from(new Uint8Array(buf), (x) => x.toString(16).padStart(2, "0")).join(""), parts };
+  return { key: await sha256Hex$1("{" + pieces.join(",") + "}"), parts };
 }
 function viewCacheGet(key, scriptId) {
   const e = viewCache.get(key);
@@ -16054,7 +16088,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-Dt2RCaga.js",
+          "/assets/decoder-analysis.worker-DbxbQsyB.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -21091,7 +21125,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-Dt2RCaga.js",
+        "/assets/decoder-analysis.worker-DbxbQsyB.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -21855,7 +21889,7 @@ async function showResponseIn(r, out) {
       bin = null;
     }
   }
-  const sha = await sha256Hex(bin ?? body);
+  const sha = await sha256Hex$1(bin ?? body);
   if (seq !== respSeq) return;
   lines.push(provLine("info", [r.status ? "状态 " + r.status : "", r.mimeType || "", (bin ? "二进制 " + bin.length + " 个字节" : body.length + " 个字符") + (got.truncated ? "（只取了前 2 MB）" : ""), "SHA-256 " + sha.slice(0, 16) + "…"].filter(Boolean).join(" · ")));
   if (got.via) lines.push(provLine("info", "返回内容：" + got.via));

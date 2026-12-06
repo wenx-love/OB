@@ -47075,6 +47075,46 @@ async function dryRunReplacements(report, scripts, options2 = {}) {
   }
   return { candidates, rejections, summary: { candidates: candidates.length, rejections: rejections.length, byReason } };
 }
+function plainJson(v) {
+  let plain = true;
+  const replacer = function(k, val) {
+    const raw = this[k];
+    if (raw === void 0) {
+      if (Array.isArray(this)) plain = false;
+    } else if (typeof raw === "number" && !Number.isFinite(raw)) plain = false;
+    else if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+      const p = Object.getPrototypeOf(raw);
+      if (p !== Object.prototype && p !== null) plain = false;
+    }
+    return val;
+  };
+  let s;
+  try {
+    s = JSON.stringify(v, replacer);
+  } catch {
+    return null;
+  }
+  return plain ? s ?? "undefined" : null;
+}
+async function sha256Hex(text2) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text2));
+  return Array.from(new Uint8Array(buf), (x) => x.toString(16).padStart(2, "0")).join("");
+}
+async function candidatesKey(own) {
+  const j = plainJson(own);
+  return j === null ? "" : sha256Hex(j);
+}
+async function dryKeysByScript(dry) {
+  const by = /* @__PURE__ */ new Map();
+  for (const c of dry.candidates) {
+    const list = by.get(c.scriptId);
+    if (list) list.push(c);
+    else by.set(c.scriptId, [c]);
+  }
+  const out = {};
+  for (const [id, own] of by) out[id] = await candidatesKey(own);
+  return out;
+}
 function rejectionOf(c, reasons) {
   return { scriptId: c.scriptId, groupId: c.groupId, position: c.position, callText: c.callText, reasons };
 }
@@ -58497,8 +58537,9 @@ self.onmessage = (ev) => {
       const r = req;
       const report = validateCaptures(r.captures, r.scripts);
       dryRunReplacements(report, r.scripts).then(
-        (dry) => {
-          self.postMessage({ id, ok: true, result: { report, dry } });
+        async (dry) => {
+          const dryKeys = await dryKeysByScript(dry).catch(() => void 0);
+          self.postMessage({ id, ok: true, result: { report, dry, dryKeys } });
         },
         (err) => {
           self.postMessage({ id, ok: false, error: err && err.message ? err.message : String(err) });
