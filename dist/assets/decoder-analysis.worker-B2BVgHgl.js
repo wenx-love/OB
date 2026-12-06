@@ -53631,6 +53631,20 @@ function base64Bytes(s) {
   }
   return out;
 }
+function base64Canonical(s) {
+  const b = base64Bytes(s);
+  if (!b) return null;
+  const std = s.replace(/=+$/, "").replace(/-/g, "+").replace(/_/g, "/");
+  return base64Of(b).replace(/=+$/, "") === std ? b : null;
+}
+function base64Of(b) {
+  let s = "";
+  for (let i = 0; i < b.length; i += 3) {
+    const x = b[i] << 16 | (b[i + 1] ?? 0) << 8 | (b[i + 2] ?? 0);
+    s += B64[x >>> 18] + B64[x >>> 12 & 63] + (i + 1 < b.length ? B64[x >>> 6 & 63] : "=") + (i + 2 < b.length ? B64[x & 63] : "=");
+  }
+  return s;
+}
 function concatBytes(...parts) {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let o = 0;
@@ -55106,7 +55120,7 @@ function jwtOf(v) {
   const alg = String(JSON.parse(header).alg ?? "");
   return { header, payload, alg, algName: JWT_ALG[alg] ?? null, signed: m[1] + "." + m[2], sig: (m[3] ? base64Bytes(m[3]) : null) ?? new Uint8Array(0) };
 }
-function valueShape(value) {
+function valueShape(value, near2) {
   const v = value.trim();
   const uu = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-([0-9a-fA-F])[0-9a-fA-F]{3}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.exec(v);
   if (uu) return { bytes: null, enc: null, text: "36 个字符，UUID 的写法（32 个十六进制字符分成 5 段）" + (uu[1] === "4" ? "，版本位是 4：按 UUID 的规范，这一版是随机生成的" : /[1-8]/.test(uu[1]) ? "，版本位是 " + uu[1] : "") };
@@ -55119,7 +55133,7 @@ function valueShape(value) {
   if (/^\d+$/.test(v)) return { bytes: null, enc: null, text: v.length + " 个字符，全是数字" };
   const hx = v.length >= 8 ? hexBytes(v) : null;
   if (hx) return { bytes: hx, enc: /[A-F]/.test(v) && !/[a-f]/.test(v) ? "HEX" : "hex", text: v.length + " 个字符，十六进制" + (/[A-F]/.test(v) && !/[a-f]/.test(v) ? "（大写）" : "") + "，" + hx.length + " 个字节" };
-  const b = v.length >= 12 ? base64Bytes(v) : null;
+  const b = v.length >= 12 ? base64Canonical(v) : null;
   if (b) return { bytes: b, enc: /[-_]/.test(v) ? "base64url" : "base64", text: v.length + " 个字符，Base64" + (/[-_]/.test(v) ? "（URL 写法）" : "") + "，解码后 " + b.length + " 个字节" };
   return { bytes: null, enc: null, text: v.length + " 个字符" };
 }
@@ -58128,11 +58142,12 @@ function traceValue(p, steps, tr, code, depth, hashed = false) {
     const algo = hashAlgo(hashName);
     if (algo && p.node.arguments.length >= 1) {
       const a0 = p.get("arguments")[0];
-      if (hashed || !a0.isExpression()) return null;
-      const inner = traceValue(a0, steps, [], code, depth + 1, true);
+      if (hashed || p.node.arguments.length !== 1 || !a0.isExpression()) return null;
+      const innerTr = [];
+      const inner = traceValue(a0, steps, innerTr, code, depth + 1, true);
       if (!inner || !inner.gen && !inner.unresolved) return null;
       const { fp: fp2 } = resolveCallee(p);
-      return { ...inner, hash: { name: hashName, algo, fn: fp2 ? { start: fp2.node.start, end: fp2.node.end } : null } };
+      return { ...inner, hash: { name: hashName, algo, fn: fp2 ? { start: fp2.node.start, end: fp2.node.end } : null, ...innerTr.length ? { inner: innerTr } : {} } };
     }
     const direct = callGen(p);
     if (direct) return { gen: direct, unresolved: null };
@@ -58188,6 +58203,24 @@ function armOf(x) {
       return key === "arguments" ? x.node : null;
     case "OptionalMemberExpression":
       return key === "property" ? x.node : null;
+    // a ||= b、a &&= b、a ??= b：左边已有值（或没有值）时右边不执行（93 审查 4fb02fd）
+    case "AssignmentExpression":
+      return key === "right" && (n.operator === "||=" || n.operator === "&&=" || n.operator === "??=") ? x.node : null;
+    // 带标签的块：块里有 break 这个标签时，可以跳过后面的赋值（out: { if (skip) break out; n = uuid(); }）。没有这样的 break 的照常；带标签的循环照循环算
+    case "LabeledStatement": {
+      if (key !== "body" || LOOPS.has(x.node.type)) return null;
+      const label = n.label.name;
+      let breaks = false;
+      x.traverse({ Function(q) {
+        q.skip();
+      }, BreakStatement(q) {
+        if (q.node.label?.name === label) {
+          breaks = true;
+          q.stop();
+        }
+      } });
+      return breaks ? x.node : null;
+    }
   }
   return LOOPS.has(n.type) && (key === "body" || key === "update") ? x.node : null;
 }
@@ -58198,6 +58231,8 @@ function reachingDef(use, b) {
   const add = (d) => {
     if (d.isVariableDeclarator()) {
       if (!libExports$2.isIdentifier(d.node.id, { name })) return false;
+      const decl = d.parentPath;
+      if (decl?.parentPath && (decl.parentPath.isForInStatement() || decl.parentPath.isForOfStatement()) && decl.key === "left") return false;
       if (d.node.init) defs.push({ path: d, value: d.get("init") });
       return true;
     }
@@ -58220,8 +58255,10 @@ function reachingDef(use, b) {
   }
   if (!chosen || chosen.path.node.start == null) return null;
   const pick = chosen;
+  const ps = pick.path.node.start, pe = pick.path.node.end;
+  const onceIn = (loop) => libExports$2.isForStatement(loop) && !!loop.init && covers(loop.init, ps, pe) || (libExports$2.isForInStatement(loop) || libExports$2.isForOfStatement(loop)) && covers(loop.right, ps, pe);
   for (let q = use.parentPath; q && q.node !== fn; q = q.parentPath) {
-    if (!LOOPS.has(q.node.type) || covers(q.node, pick.path.node.start, pick.path.node.end)) continue;
+    if (!LOOPS.has(q.node.type) || covers(q.node, ps, pe) && !onceIn(q.node)) continue;
     const loop = q.node;
     if (defs.some((d) => d !== pick && covers(loop, d.path.node.start, d.path.node.end))) return null;
   }
@@ -58261,7 +58298,9 @@ function cookieReadOf(w) {
       if (hit) return;
       if (q.isCallExpression()) hit = ok(q.node, q);
       else if (q.isIdentifier() && q.isReferencedIdentifier()) {
-        const v = valueOf(q);
+        const b = q.scope.getBinding(q.node.name);
+        if (!b || b.kind === "param" || b.kind === "module" || !b.path.isVariableDeclarator()) return;
+        const v = reachingDef(q, b);
         if (!v) return;
         const n = v.isLogicalExpression() ? v.node.left : v.node;
         hit = ok(n, v);

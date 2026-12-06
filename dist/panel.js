@@ -1,5 +1,5 @@
 import { _ as _traverse$1, H as sha256$1, I as replacementOf, d as getScriptAst, J as findFunctionPathsByEntry, K as analyzeFunctionFeatures, L as helperReportFor, f as findCallPathsAt, M as resolveCalleeIdentity, N as resolveWrappedCall, O as argsCallee, P as hasConstMemberArgs, Q as callArgValues, R as checkArgValues, T as checkArg, e as replacementParentProblem, U as functionOfBinding, V as MAX_HELPER_DEPTH, l as libExports, p as parseCode, W as resolveFunctionName, X as wrapperInnerCallOf, Y as isSelfReplacementOf, Z as applyPrivateCache, $ as cacheShapeRecipe, t as traverse$3, a0 as arrayTables, k as arrayTableReads, a1 as tableElementText, a2 as libExports$1, g as generate, a3 as guessByShape, a4 as publishedNames, a5 as standardVectorMatch, a6 as freeGlobalReads, a7 as globalValuesExpression, a8 as parseGlobalValues, a9 as resolvePauseBindings, aa as informative, ab as structuralNamesAt, ac as listEvalDecoderCalls, ad as pausedFunctionRange, ae as VM_KIND_TEXT, af as fnName$3, A as detectCryptoConstants, v as detectInterpreters, E as hashCandidates, ag as extractWireFields, ah as requestLabel, ai as matchPauseValues, aj as lineStartOffsets, ak as validateCaptures, al as planSemanticNames, am as observedConstantFields, B as findingNote, an as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-DU68eT1Z.js";
-import { a as readerExpression, d as dispatchExpression, b as rangeCondition, c as expiryText, F as FN_SOURCE_MAX, v as valueLifecycle, f as sharedBlock, e as exportedFunctions, g as functionExpr, h as evalExpr, i as exprText, j as functionJs, m as msTimestampParam } from "./chunks/wasm-code-BS54o-v1.js";
+import { a as readerExpression, d as dispatchExpression, b as rangeCondition, m as msTimestampNear, c as expiryText, F as FN_SOURCE_MAX, v as valueLifecycle, f as sharedBlock, e as exportedFunctions, g as functionExpr, h as evalExpr, i as exprText, j as functionJs, k as msTimestampParam } from "./chunks/wasm-code-DScVFas7.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -5120,7 +5120,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-ap7j2GGi.js",
+          "/assets/decoder-analysis.worker-B2BVgHgl.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -9659,6 +9659,12 @@ function base64Bytes(s) {
   }
   return out;
 }
+function base64Canonical(s) {
+  const b = base64Bytes(s);
+  if (!b) return null;
+  const std = s.replace(/=+$/, "").replace(/-/g, "+").replace(/_/g, "/");
+  return base64Of$1(b).replace(/=+$/, "") === std ? b : null;
+}
 function base64Of$1(b) {
   let s = "";
   for (let i = 0; i < b.length; i += 3) {
@@ -10462,6 +10468,27 @@ function zlibInflate(b) {
   const want = (b[r.end] << 24 | b[r.end + 1] << 16 | b[r.end + 2] << 8 | b[r.end + 3]) >>> 0;
   return (s2 << 16 | s1) >>> 0 === want ? { out: r.out, end: r.end + 4 } : null;
 }
+function stampedParts(v, near) {
+  for (const sep of [":", "|", "_", ",", ";", "~", ".", "-", "#", "&"]) {
+    if (!v.includes(sep)) continue;
+    const parts = v.split(sep);
+    if (parts.length < 2 || parts.length > 8) continue;
+    if (sep === "." && parts.every((x) => /^\d+$/.test(x))) continue;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (!/^\d{10}$|^\d{13}$/.test(p)) continue;
+      const ms = p.length === 13 ? Number(p) : Number(p) * 1e3;
+      if (msTimestampNear(String(ms), near) === null) continue;
+      return { sep, lens: parts.map((x) => x.length), index: i, ms, unit: p.length === 13 ? "毫秒" : "秒" };
+    }
+  }
+  return null;
+}
+const two = (n) => String(n).padStart(2, "0");
+function localTime(ms) {
+  const d = new Date(ms);
+  return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()) + " " + two(d.getHours()) + ":" + two(d.getMinutes()) + ":" + two(d.getSeconds());
+}
 const JWT_ALG = {
   HS256: "HMAC-SHA-256",
   HS384: "HMAC-SHA-384",
@@ -10511,7 +10538,7 @@ function jwtKeyAmong(jwt, salts) {
   }
   return null;
 }
-function valueShape(value) {
+function valueShape(value, near) {
   const v = value.trim();
   const uu = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-([0-9a-fA-F])[0-9a-fA-F]{3}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.exec(v);
   if (uu) return { bytes: null, enc: null, text: "36 个字符，UUID 的写法（32 个十六进制字符分成 5 段）" + (uu[1] === "4" ? "，版本位是 4：按 UUID 的规范，这一版是随机生成的" : /[1-8]/.test(uu[1]) ? "，版本位是 " + uu[1] : "") };
@@ -10524,8 +10551,13 @@ function valueShape(value) {
   if (/^\d+$/.test(v)) return { bytes: null, enc: null, text: v.length + " 个字符，全是数字" };
   const hx = v.length >= 8 ? hexBytes(v) : null;
   if (hx) return { bytes: hx, enc: /[A-F]/.test(v) && !/[a-f]/.test(v) ? "HEX" : "hex", text: v.length + " 个字符，十六进制" + (/[A-F]/.test(v) && !/[a-f]/.test(v) ? "（大写）" : "") + "，" + hx.length + " 个字节" };
-  const b = v.length >= 12 ? base64Bytes(v) : null;
+  const b = v.length >= 12 ? base64Canonical(v) : null;
   if (b) return { bytes: b, enc: /[-_]/.test(v) ? "base64url" : "base64", text: v.length + " 个字符，Base64" + (/[-_]/.test(v) ? "（URL 写法）" : "") + "，解码后 " + b.length + " 个字节" };
+  const st = near === void 0 ? null : stampedParts(v, near);
+  if (st) {
+    const parts = st.lens.map((n, i) => i === st.index ? "第 " + (i + 1) + " 段是" + st.unit + "时间戳（" + localTime(st.ms) + "）" : "第 " + (i + 1) + " 段 " + n + " 个字符");
+    return { bytes: null, enc: null, text: v.length + " 个字符，用「" + st.sep + "」分成 " + st.lens.length + " 段：" + parts.join("，"), stamp: { ms: st.ms } };
+  }
   return { bytes: null, enc: null, text: v.length + " 个字符" };
 }
 const BY_SIZE = { 4: ["CRC32"], 16: ["MD5"], 20: ["SHA-1"], 28: ["SHA-224"], 32: ["SHA-256", "SM3"], 48: ["SHA-384"], 64: ["SHA-512"] };
@@ -11186,11 +11218,12 @@ function traceValue(p, steps, tr, code, depth, hashed = false) {
     const algo = hashAlgo(hashName);
     if (algo && p.node.arguments.length >= 1) {
       const a0 = p.get("arguments")[0];
-      if (hashed || !a0.isExpression()) return null;
-      const inner = traceValue(a0, steps, [], code, depth + 1, true);
+      if (hashed || p.node.arguments.length !== 1 || !a0.isExpression()) return null;
+      const innerTr = [];
+      const inner = traceValue(a0, steps, innerTr, code, depth + 1, true);
       if (!inner || !inner.gen && !inner.unresolved) return null;
       const { fp: fp2 } = resolveCallee(p);
-      return { ...inner, hash: { name: hashName, algo, fn: fp2 ? { start: fp2.node.start, end: fp2.node.end } : null } };
+      return { ...inner, hash: { name: hashName, algo, fn: fp2 ? { start: fp2.node.start, end: fp2.node.end } : null, ...innerTr.length ? { inner: innerTr } : {} } };
     }
     const direct = callGen(p);
     if (direct) return { gen: direct, unresolved: null };
@@ -11246,6 +11279,24 @@ function armOf(x) {
       return key === "arguments" ? x.node : null;
     case "OptionalMemberExpression":
       return key === "property" ? x.node : null;
+    // a ||= b、a &&= b、a ??= b：左边已有值（或没有值）时右边不执行（93 审查 4fb02fd）
+    case "AssignmentExpression":
+      return key === "right" && (n.operator === "||=" || n.operator === "&&=" || n.operator === "??=") ? x.node : null;
+    // 带标签的块：块里有 break 这个标签时，可以跳过后面的赋值（out: { if (skip) break out; n = uuid(); }）。没有这样的 break 的照常；带标签的循环照循环算
+    case "LabeledStatement": {
+      if (key !== "body" || LOOPS.has(x.node.type)) return null;
+      const label = n.label.name;
+      let breaks = false;
+      x.traverse({ Function(q) {
+        q.skip();
+      }, BreakStatement(q) {
+        if (q.node.label?.name === label) {
+          breaks = true;
+          q.stop();
+        }
+      } });
+      return breaks ? x.node : null;
+    }
   }
   return LOOPS.has(n.type) && (key === "body" || key === "update") ? x.node : null;
 }
@@ -11256,6 +11307,8 @@ function reachingDef(use, b) {
   const add = (d) => {
     if (d.isVariableDeclarator()) {
       if (!libExports.isIdentifier(d.node.id, { name })) return false;
+      const decl = d.parentPath;
+      if (decl?.parentPath && (decl.parentPath.isForInStatement() || decl.parentPath.isForOfStatement()) && decl.key === "left") return false;
       if (d.node.init) defs.push({ path: d, value: d.get("init") });
       return true;
     }
@@ -11278,8 +11331,10 @@ function reachingDef(use, b) {
   }
   if (!chosen || chosen.path.node.start == null) return null;
   const pick = chosen;
+  const ps = pick.path.node.start, pe = pick.path.node.end;
+  const onceIn = (loop) => libExports.isForStatement(loop) && !!loop.init && covers(loop.init, ps, pe) || (libExports.isForInStatement(loop) || libExports.isForOfStatement(loop)) && covers(loop.right, ps, pe);
   for (let q = use.parentPath; q && q.node !== fn; q = q.parentPath) {
-    if (!LOOPS.has(q.node.type) || covers(q.node, pick.path.node.start, pick.path.node.end)) continue;
+    if (!LOOPS.has(q.node.type) || covers(q.node, ps, pe) && !onceIn(q.node)) continue;
     const loop = q.node;
     if (defs.some((d) => d !== pick && covers(loop, d.path.node.start, d.path.node.end))) return null;
   }
@@ -11319,7 +11374,9 @@ function cookieReadOf(w) {
       if (hit) return;
       if (q.isCallExpression()) hit = ok(q.node, q);
       else if (q.isIdentifier() && q.isReferencedIdentifier()) {
-        const v = valueOf(q);
+        const b = q.scope.getBinding(q.node.name);
+        if (!b || b.kind === "param" || b.kind === "module" || !b.path.isVariableDeclarator()) return;
+        const v = reachingDef(q, b);
         if (!v) return;
         const n = v.isLogicalExpression() ? v.node.left : v.node;
         hit = ok(n, v);
@@ -11624,15 +11681,15 @@ function secretShape(value, depth = 0) {
   if (/^(https?:|\/\/|\/)/i.test(v)) return null;
   if (/^[{[]/.test(v)) return null;
   if (UUID.test(v)) return "UUID";
-  if (/^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$/.test(v)) return "JWT";
+  if (/^eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$/.test(v)) return "JWT";
   if (/\s/.test(v)) return null;
   if (/^jQuery\d{8,}_\d{10,}$/.test(v)) return null;
   if (/^[0-9a-f]+$/i.test(v) && v.length >= 16 && /[a-f]/i.test(v)) return v.length + " 位十六进制";
   const letters = /^[A-Za-z]+$/.test(v);
-  if (letters) return v.length >= 24 && distinct(v) >= 14 && /[a-z]/.test(v) && /[A-Z]/.test(v) ? "随机串" : null;
+  if (letters) return v.length >= 24 && distinct(v) >= 14 && /[a-z]/.test(v) && /[A-Z]/.test(v) ? base64Canonical(v) ? "Base64" : "随机串" : null;
   if (/^[A-Za-z0-9+/]+={0,2}$/.test(v) || /^[A-Za-z0-9_-]+={0,2}$/.test(v)) {
     const b64ish = /[+/=]/.test(v) || /\d/.test(v) && /[A-Za-z]/.test(v);
-    if (v.length >= 12 && b64ish && distinct(v) >= 8 && !/^[a-z]+(-[a-z]+)+$/i.test(v)) return /[+/=]/.test(v) ? "Base64" : "随机串";
+    if (v.length >= 12 && b64ish && distinct(v) >= 8 && !/^[a-z]+(-[a-z]+)+$/i.test(v)) return base64Canonical(v) ? "Base64" : /[+/=]/.test(v) ? "编码串" : "随机串";
     return null;
   }
   if (depth < 2 && /[|,;:.~*]/.test(v)) {
@@ -11644,6 +11701,29 @@ function secretShape(value, depth = 0) {
   }
   if (v.length >= 16 && distinct(v) >= 12 && /\d/.test(v) && /[A-Za-z]/.test(v)) return "编码串";
   return null;
+}
+function jsonpCallback(url, response) {
+  let q;
+  try {
+    q = new URL(url).searchParams;
+  } catch {
+    return null;
+  }
+  let s = response.slice(0, 600).replace(/^\uFEFF/, "");
+  for (let i = 0; i < 6; i++) {
+    const t = s.replace(/^\s+/, "").replace(/^\/\*[\s\S]*?\*\//, "").replace(/^\/\/[^\n]*\n/, "").replace(/^;/, "").replace(/^try\s*\{/, "");
+    if (t === s) break;
+    s = t;
+  }
+  s = s.replace(/^typeof\s+([\w$.]+)\s*[!=]==?\s*(['"])(function|undefined)\2\s*&&\s*/, "").replace(/^[\w$.]+\s*&&\s*/, "").replace(/^(?:window|self|globalThis)\[(['"])([A-Za-z_$][\w$]*)\1\]/, "$2").replace(/^(window|self|globalThis)\.(?=[A-Za-z_$])/, "");
+  const m = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(\s*(?:[{\["'\d-]|true\b|false\b|null\b)/.exec(s);
+  if (!m) return null;
+  const name = m[1];
+  let hit = null;
+  q.forEach((value, param) => {
+    if (!hit && (value === name || value === "window." + name)) hit = { param, name };
+  });
+  return hit;
 }
 const SIGNED_WORDS = /* @__PURE__ */ new Set(["sign", "signature", "sig", "token", "hash", "digest", "checksum", "crc", "encrypt", "encrypted", "enc", "cipher", "ciphertext", "secret"]);
 function signedNumber(f) {
@@ -15577,7 +15657,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-ap7j2GGi.js",
+        "/assets/decoder-analysis.worker-B2BVgHgl.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -15883,9 +15963,16 @@ function selectScriptSoon(script, li) {
   codeOriginal.textContent = "正在加载 " + shortUrl(script.url) + "（" + formatBytes(script.size) + "）…";
   codeRecovered.textContent = typeof script.recovered === "string" ? "正在加载…" : "";
   setStatus("正在加载 " + shortUrl(script.url) + " …");
-  requestAnimationFrame(() => setTimeout(() => {
-    if (seq === pickSeq) selectScript(script, li);
-  }, 0));
+  let done = false;
+  const go = () => {
+    if (done) return;
+    done = true;
+    if (seq !== pickSeq) return;
+    selectScript(script, li);
+    if (seq === pickSeq) setStatus(shortUrl(script.url) + "（" + formatBytes(script.size) + "）");
+  };
+  requestAnimationFrame(() => setTimeout(go, 0));
+  setTimeout(go, 120);
 }
 async function restoreLastPick(script, li) {
   if (userPicked || activeScript === script) return;
@@ -16290,7 +16377,10 @@ async function clearSiteCache() {
   }
   userPicked = false;
   manualPanel?.rerun();
-  if (activeScript) selectScript(activeScript);
+  if (activeScript) {
+    ++pickSeq;
+    selectScript(activeScript);
+  }
   rtLog("info", "已清理 " + origin + " 的插件缓存");
   return "已清理 " + origin + " 的插件缓存：保存的脚本与还原结果、上次选中的文件，以及这次取得的解码值、断点值和请求证据。页面当前加载的脚本仍在列表里，正在按当前页面重新生成（停在断点上时重新分析这一处断点）。";
 }
@@ -16725,7 +16815,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-ap7j2GGi.js",
+          "/assets/decoder-analysis.worker-B2BVgHgl.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -18353,6 +18443,30 @@ function sameFieldIn(x, r, f) {
   const name = f.where === "header" ? f.path.toLowerCase() : f.path;
   return wireFieldsOf(x).filter((g2) => g2.where === f.where && (f.where === "header" ? g2.path.toLowerCase() : g2.path) === name).map((g2) => g2.value);
 }
+function sameThroughLoad(r, f) {
+  const h = fieldHistory(r, f);
+  const k = valueLifecycle(h.cur, h.prev).kind;
+  if (k === "constant") {
+    const c = f.where === "cookie" ? f.field : requests.flatMap((x) => wireFieldsOf(x)).find((g2) => g2.where === "cookie" && g2.value === f.value)?.field;
+    if (c) return { cookie: c };
+    const st = valueShape(f.value, r.time).stamp;
+    if (st && st.ms % 6e4 !== 0) return "stored";
+    return "unchanged";
+  }
+  if (h.reqs < 2) return null;
+  if (k !== "per-load" && k !== "per-load-unknown") return null;
+  const others = new Set(requests.filter((x) => sameFieldIn(x, r, f).includes(f.value)).map((x) => wireFieldsOf(x).filter((g2) => !(g2.where === f.where && g2.path === f.path)).map((g2) => g2.where + ":" + g2.path + "=" + g2.value).sort().join("&")));
+  if (others.size < 2) return null;
+  return "load";
+}
+function keptFromBefore(r, f) {
+  const w = sameThroughLoad(r, f);
+  return w === "stored" || !!w && typeof w === "object";
+}
+function recomputeHint(r, f) {
+  const w = sameThroughLoad(r, f);
+  return w === "load" ? "这个值在这次页面加载里没变，可能是加载页面时算好的：刷新页面（刷新也会让页面重发请求），再点新请求里的这个字段" : w === "stored" ? "这个值刷新页面也不变，里面的时间戳也和刷新前一样（重算会换时间）：多半存在本地存储里，刷新只是读出来。在 DevTools「应用」里清掉这个网站的 Local Storage、Session Storage、IndexedDB（不用清 Cookie；存在那里的登录状态也会清掉），再刷新页面，再点新请求里的这个字段" : w === "unchanged" ? "这个值刷新页面也不变：先刷新页面，再点新请求里的这个字段；还记录不到，多半存在本地存储里，在 DevTools「应用」里清掉这个网站的 Local Storage、Session Storage、IndexedDB（存在那里的登录状态也会清掉）再刷新页面" : w ? "这个值刷新页面也不变，就是 Cookie " + w.cookie + " 的值，刷新只是从 Cookie 里读出来：在浏览器里删掉 Cookie " + w.cookie + "（DevTools「应用」→ Cookie）再刷新页面，再点新请求里的这个字段" : "让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段";
+}
 function fieldHistory(r, f) {
   const rr = redirectRoot(r);
   const mine = requests.filter((x) => (x === r || !redirectOf.has(x) && redirectRoot(x) !== rr) && sameFieldIn(x, r, f).length > 0);
@@ -18687,7 +18801,26 @@ function reqSection(title, tip, count) {
   return { box, body };
 }
 function renderRequestFields(r) {
-  const { secret, plain } = splitSecretFields(wireFieldsOf(r));
+  const split = splitSecretFields(wireFieldsOf(r));
+  const jp = jsonpOfUrl(r.url);
+  const isCallback = (f) => !!jp && f.where === "query" && f.path === jp.param && f.value === jp.name;
+  const isLiteral = (f) => f.where !== "cookie" && f.value.length >= 16 && f.value.length <= 512 && literalInScripts(f.value, r.url);
+  const moved = split.secret.filter((x) => isCallback(x.f) || isLiteral(x.f));
+  const secret = split.secret.filter((x) => !moved.includes(x));
+  const plain = moved.length ? [...moved.map((x) => x.f), ...split.plain] : split.plain;
+  {
+    const label = requestLabel({ method: r.method, url: r.url });
+    const sibs = requests.filter((x) => x !== r && requestLabel({ method: x.method, url: x.url }) === label).slice(-20);
+    if (sibs.length) for (const x of secret) {
+      const count = /* @__PURE__ */ new Map([[x.tag, 1]]);
+      for (const sb of sibs) for (const g2 of wireFieldsOf(sb)) {
+        if (g2.where !== x.f.where || g2.path !== x.f.path) continue;
+        const t = secretTag(g2);
+        if (t) count.set(t, (count.get(t) ?? 0) + 1);
+      }
+      x.tag = [...count].sort((a, b) => b[1] - a[1] || Number(b[0].includes("Base64")) - Number(a[0].includes("Base64")) || a[0].localeCompare(b[0]))[0][0];
+    }
+  }
   if (secret.length > 0) prefetchStackViews(r);
   const { box, body } = reqSection("加密字段", "值看起来是页面算出来的字段（按值的样子挑出来的：摘要、密文、编码、签名、随机串；名字是 sign、token 这类的整数也算）。点一个看它的值、加密方式（核对不出来的写不确定）和写入位置", secret.length);
   const out = document.createElement("div");
@@ -18939,6 +19072,81 @@ function pageName(url) {
     return url;
   }
 }
+function fmtSeconds(s) {
+  if (s < 60) return s + " 秒";
+  if (s < 3600) return Math.floor(s / 60) + " 分" + (s % 60 ? " " + s % 60 + " 秒" : "");
+  if (s < 86400 * 2) return Math.floor(s / 3600) + " 小时" + (Math.floor(s / 60) % 60 ? " " + Math.floor(s / 60) % 60 + " 分" : "");
+  return Math.floor(s / 86400) + " 天";
+}
+const literalSeen = { key: "", hits: /* @__PURE__ */ new Map() };
+function literalInScripts(v, except) {
+  const key = scripts.length + ":" + discoveredScripts.size;
+  if (literalSeen.key !== key) {
+    literalSeen.key = key;
+    literalSeen.hits.clear();
+  }
+  const memo = literalSeen.hits.get(v + "\n" + except);
+  if (memo !== void 0) return memo;
+  let budget = 12e6;
+  let hit = false;
+  const look = (url, src) => {
+    if (url === except || src.length > budget || urlCarries(url, v)) return false;
+    budget -= src.length;
+    return src.includes(v) && !jsonpCallback(url, src);
+  };
+  for (const sc of scripts) if (look(sc.url, sc.source)) {
+    hit = true;
+    break;
+  }
+  if (!hit) {
+    for (const x of discoveredScripts.values()) if (typeof x.source === "string" && !retiredScriptIds.has(x.scriptId) && look(x.url, x.source)) {
+      hit = true;
+      break;
+    }
+  }
+  if (literalSeen.hits.size > 500) literalSeen.hits.clear();
+  literalSeen.hits.set(v + "\n" + except, hit);
+  return hit;
+}
+function jsonpEarlier(url, r, v) {
+  return requests.some((x) => x !== r && x.url === url && x.time <= r.time && !carries(x, v));
+}
+function carries(x, v) {
+  const inside2 = (g2) => g2 === v || v.length >= 12 && g2.includes(v);
+  return wireFieldsOf(x).some((g2) => inside2(g2.value)) || urlCarries(x.url, v) || rawQueryValues(x.url).some(inside2);
+}
+function rawQueryValues(url) {
+  const q = url.indexOf("?");
+  if (q < 0) return [];
+  return url.slice(q + 1).split("#")[0].split("&").map((kv) => {
+    const e = kv.indexOf("=");
+    const raw = e < 0 ? "" : kv.slice(e + 1);
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  });
+}
+function urlCarries(url, v) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return url.includes(v);
+  }
+  if (v.length >= 12 && u.pathname.includes(v)) return true;
+  let hit = false;
+  u.searchParams.forEach((x) => {
+    if (x === v) hit = true;
+  });
+  return hit;
+}
+function jsonpOfUrl(url) {
+  const sc = scripts.find((x) => x.url === url);
+  const src = sc?.source ?? [...discoveredScripts.values()].find((d) => d.url === url && typeof d.source === "string")?.source;
+  return typeof src === "string" ? jsonpCallback(url, src) : null;
+}
 async function fieldOriginLines(r, f, alive, progress) {
   const out = [];
   const v = f.value;
@@ -18949,6 +19157,18 @@ async function fieldOriginLines(r, f, alive, progress) {
   };
   const twins = v.length >= 6 ? wireFieldsOf(r).filter((g2) => !(g2.where === f.where && g2.path === f.path) && g2.value === v) : [];
   if (twins.length) out.push(provLine("info", "这个值与" + twins.slice(0, 4).map((g2) => (FIELD_WHERE[g2.where] ?? "") + g2.path).join("、") + (twins.length > 4 ? " 等 " + twins.length + " 处" : "") + " 的值完全相同（同一个值带了" + (twins.length === 1 ? "两" : " " + (twins.length + 1) + " ") + "处）"));
+  if (!v.trim()) {
+    out.push(provHead("ok", "加密方式", "没有加密：这个字段是空的"));
+    res.final = true;
+    return settled();
+  }
+  const jp = f.where === "query" ? jsonpOfUrl(r.url) : null;
+  if (jp && f.path === jp.param && v === jp.name) {
+    out.push(provHead("ok", "加密方式", "没有加密，是 JSONP 的回调函数名"));
+    out.push(provLine("info", "这个请求的返回内容是一段脚本，开头调用的就是 " + jp.name + "(…)：页面先定义这个函数，再用它接收返回的数据"));
+    res.final = true;
+    return settled();
+  }
   const jwt = valueShape(v).jwt;
   if (jwt) {
     out.push(provLine("ok", "这是 JWT。头部和载荷只是 Base64 编码，没有加密；头部写明的签名算法是 " + (jwt.alg || "（没写）") + (jwt.algName ? "（" + jwt.algName + "）" : "") + "，签名 " + jwt.sig.length + " 个字节"));
@@ -18974,19 +19194,33 @@ async function fieldOriginLines(r, f, alive, progress) {
     const around = (code, at) => ((at > 60 ? "…" : "") + code.slice(Math.max(0, at - 60), at) + (v.length > 48 ? v.slice(0, 48) + "…" : v) + code.slice(at + v.length, at + v.length + 24) + (at + v.length + 24 < code.length ? "…" : "")).replace(/\s+/g, " ");
     const lineOf = (code, at) => code.slice(0, at).split("\n").length;
     for (const sc of scripts) {
+      if (sc.url === r.url || urlCarries(sc.url, v)) continue;
       const restored = typeof sc.recovered === "string" && !!restoredPosOf.get(sc);
       const at = inCode(sc.source);
       const rat = at < 0 && restored ? inCode(sc.recovered) : -1;
       if (at < 0 && rat < 0) continue;
       const spot = at >= 0 ? codeSpot(sc, sc.source, at, false) : codeSpot(sc, sc.recovered, rat, true);
+      if (at >= 0 && jsonpCallback(sc.url, sc.source)) {
+        if (!jsonpEarlier(sc.url, r, v)) continue;
+        out.push(provClick(provHead("ok", "加密方式", "页面没有算，是更早的返回内容给的（" + requestLabel({ method: "GET", url: sc.url }) + " 的 JSONP 返回内容，点这里定位）"), "在返回内容里定位这个值", spot.jump));
+        out.push(provEvidence("这个值原样出现在那次 JSONP 请求的返回内容里：是服务器给的，页面原样带上"));
+        return settled();
+      }
       out.push(provClick(provHead("ok", "加密方式", "页面没有算，是写死在脚本里的常量（" + spot.text + "，点这里定位）"), "在代码里定位这个值", spot.jump));
       return settled();
     }
     for (const d of discoveredScripts.values()) {
       if (retiredScriptIds.has(d.scriptId) || typeof d.source !== "string" || d.source.length > 3e6 || scripts.some((sc) => sc.url === d.url && sc.source === d.source)) continue;
+      if (d.url && (d.url === r.url || urlCarries(d.url, v))) continue;
       res.otherScripts++;
       const at = inCode(d.source);
       if (at < 0) continue;
+      if (d.url && jsonpCallback(d.url, d.source)) {
+        if (!jsonpEarlier(d.url, r, v)) continue;
+        out.push(provHead("ok", "加密方式", "页面没有算，是更早的返回内容给的（" + requestLabel({ method: "GET", url: d.url }) + "，JSONP）"));
+        out.push(provEvidence("这个值原样出现在那次 JSONP 请求的返回内容里：是服务器给的，页面原样带上"));
+        return settled();
+      }
       const inline = !!d.url && (d.startLine > 0 || d.startColumn > 0);
       out.push(provHead("ok", "加密方式", inline ? SERVER_HTML + "的内联脚本里（" + pageName(d.url) + " 第 " + (d.startLine + lineOf(d.source, at)) + " 行）" : "页面没有算，是" + (d.url ? "脚本 " + shortUrl(d.url) + " 里写着的（第 " + lineOf(d.source, at) + " 行；这个脚本不在左侧列表里）" : "页面运行时生成的一段脚本里写着的（eval 或 new Function 的代码）")));
       out.push(provLine("info", "原文：" + around(d.source, at)));
@@ -19014,23 +19248,67 @@ async function fieldOriginLines(r, f, alive, progress) {
       return settled();
     }
   }
-  if (v.length >= 8 && manualPanel) {
+  if (v.length >= 8 && manualPanel && !EMPTY_DIGESTS.has(v.toLowerCase()) && !EMPTY_DIGESTS.has(v)) {
     progress("正在核对「" + f.path + "」的加密方式：看它是不是更早的返回内容里给的…");
     const t0 = Date.now();
-    const earlier = requests.filter((x) => x !== r && x.time <= r.time && !/^(image|font|media|stylesheet)$/i.test(x.type) && !/^(image|font|video|audio)\//i.test(x.mimeType ?? "")).slice(-30).reverse();
-    for (const x of earlier) {
+    const plainish = (x) => !/^(image|font|media|stylesheet)$/i.test(x.type) && !/^(image|font|video|audio)\//i.test(x.mimeType ?? "");
+    const earlier = requests.filter((x) => x !== r && x.time <= r.time && plainish(x)).slice(-30).reverse();
+    const before = (pastLoads[pastLoads.length - 1] ?? []).filter(plainish).slice(-30).reverse();
+    for (const [x, prior] of [...earlier.map((x2) => [x2, false]), ...before.map((x2) => [x2, true])]) {
       if (Date.now() - t0 > 2500) break;
+      if (carries(x, v)) continue;
       const got = await manualPanel.responseBody(x.requestId, x.url);
       if (!alive()) return null;
       if ("error" in got || got.base64Encoded) continue;
       res.looked++;
       if (inCode(got.body) < 0) continue;
-      out.push(provHead("ok", "加密方式", "页面没有算，是更早的返回内容给的（" + requestLabel({ method: x.method, url: x.url }) + "）"));
+      const label = requestLabel({ method: x.method, url: x.url });
+      rememberServerGave(v, label, r);
+      out.push(provHead("ok", "加密方式", "页面没有算，是" + (prior ? "刷新前那次页面加载里" : "") + "更早的返回内容给的（" + label + "）" + keptIn(r, f)));
       out.push(provEvidence("这个值原样出现在那次的返回内容里：是服务器给的，页面原样带上"));
+      return settled();
+    }
+    const g2 = serverGave.get(siteOfLoad(r) + " " + v);
+    if (g2 && g2.load !== pageLoadId && fieldHistory(r, f).prev.some((l) => l.includes(v))) {
+      out.push(provHead("ok", "加密方式", "页面没有算，是刷新前那次页面加载里更早的返回内容给的（" + g2.label + "）" + keptIn(r, f)));
+      out.push(provEvidence("刷新前点这个字段时，这个值原样出现在那次的返回内容里；这次页面加载没有再发那个请求，是存着读出来的"));
       return settled();
     }
   }
   return res;
+}
+const serverGave = /* @__PURE__ */ new Map();
+function rememberServerGave(v, label, r) {
+  const k = siteOfLoad(r) + " " + v;
+  serverGave.delete(k);
+  serverGave.set(k, { label, load: pageLoadId });
+  if (serverGave.size > 500) serverGave.delete(serverGave.keys().next().value);
+}
+function siteOfLoad(r) {
+  const doc = requests.find((x) => x.type === "Document");
+  try {
+    return new URL(doc?.url ?? r.url).origin;
+  } catch {
+    return "";
+  }
+}
+const EMPTY_DIGESTS = /* @__PURE__ */ new Set([
+  "d41d8cd98f00b204e9800998ecf8427e",
+  "1B2M2Y8AsgTpgAmY7PhCfg==",
+  "1B2M2Y8AsgTpgAmY7PhCfg",
+  "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+  "2jmj7l5rSw0yVb/vlWAYkK/YBwk=",
+  "2jmj7l5rSw0yVb/vlWAYkK/YBwk",
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+  "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+  "1ab21d8355cfa17f8e61194831e81a8f22bec8c728fefb747ed035eb5082aa2b",
+  "GrIdg1XPoX+OYRlIMegajyK+yMco/vt0ftA161CCqis=",
+  "GrIdg1XPoX+OYRlIMegajyK+yMco/vt0ftA161CCqis"
+]);
+function keptIn(r, f) {
+  const c = wireFieldsOf(r).find((g2) => g2.where === "cookie" && g2.value === f.value && !(f.where === "cookie" && g2.field === f.field));
+  return c ? "，存在 Cookie " + c.field + " 里" : "";
 }
 async function uuidGenNamed(name, except, alive) {
   const cands = scripts.filter((sc) => sc !== except && sc.source.length <= 3e6 && sc.source.includes(name) && /Math\.random|getRandomValues|randomUUID/.test(sc.source)).slice(0, 6);
@@ -19106,7 +19384,8 @@ async function hashedUuidLines(f, g2, h, s, layout, at, hashAt, n, alive) {
       rs.jump
     ));
   }
-  out.push(provEvidence("依据：" + uuidHowText(g2) + "，再用 " + h.name + " 取 " + h.algo + "。" + (n > 1 ? "同一接口的 " + n + " 个值都符合" : "这个值符合") + " " + h.algo + " 的输出：" + uuidLayoutText(layout)));
+  const inner = (h.inner ?? []).map((x) => x === "strip-dashes" ? "去掉连字符" : x === "upper" ? "转成大写" : "转成小写");
+  out.push(provEvidence("依据：" + uuidHowText(g2) + (inner.length ? "，" + inner.join("、") : "") + "，再用 " + h.name + " 取 " + h.algo + "。" + (n > 1 ? "同一接口的 " + n + " 个值都符合" : "这个值符合") + " " + h.algo + " 的输出：" + uuidLayoutText(layout)));
   out.push(provEvidence("它是随机生成的，不由请求里的别的值算出来" + (s.cookieRead ? "" : "：每次生成都不一样")));
   return out;
 }
@@ -19257,10 +19536,11 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
   else if (during) {
     out.push(provLine("info", "这次请求是记录期间发的，记录着的 " + (callRec.points + callRec.seeds) + " 个函数一次都没有被调用：算它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样。" + (callRec.seeds ? "已经在从写「" + callRec.seedField + "」的函数往里追，它们这次也没有被调用：这次请求走的不是找到的那个写入位置" : "停止记录后点「再记录」，会从这个字段的写入位置所在的函数往里追（要先在下面找到它的写入位置）")));
   }
+  const again = recomputeHint(r, f);
   if (callRec.active) {
-    if (!recorded?.note && !during) out.push(provLine("info", "正在记录加密调用：这次请求是开始记录之前发的。让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段"));
+    if (!recorded?.note && !during) out.push(provLine("info", "正在记录加密调用：这次请求是开始记录之前发的。" + again));
   } else {
-    out.push(actionLink("要确定它的加密位置和算法：点这里开始记录加密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段", "在脚本里认出的摘要、HMAC、加密、签名函数上记录页面的调用（只读，不改页面）", () => {
+    out.push(actionLink("要确定它的加密位置和算法：点这里开始记录加密调用，然后" + again, "在脚本里认出的摘要、HMAC、加密、签名函数上记录页面的调用（只读，不改页面）", () => {
       void startCallRecording();
     }));
   }
@@ -19273,12 +19553,14 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
     out.push(provEvidence(cipher.used.length ? "当密文解：" + cipher.used.length + " 个脚本里的 " + cipher.siteCount + " 处加密调用附近的 " + cipher.literals + " 个字面量" + (cipher.live ? "、加密函数闭包里读到的 " + cipher.live + " 个值" : "") + "当密钥，按标准的 AES / SM4 / 3DES / DES / RC4 试了 " + cipher.tried + " 种组合，都解不开" + (shape.bytes && shape.bytes.length <= 32 ? "（密文只有 " + shape.bytes.length + " 个字节：这么多组合里碰巧解出几个可见字符的不算，要填充和明文加起来的证据足够才算）" : "") : "当密文解：脚本里没找到写成 x.encrypt(…) 的加密调用，没有可以试的密钥"));
   }
   const checked = [.../* @__PURE__ */ new Set([...modified.map((x) => x.sc), ...prepared.map((x) => x.sc), ...libs])].slice(0, 8);
+  const own = new Set(prepared.filter((x) => x.writers.length).map((x) => x.sc));
+  const calledByWriter = (name) => prepared.some((x) => x.writers.length > 0 && new RegExp("(^|[^\\w$.])" + name.replace(/[$]/g, "\\$") + "\\s*\\(").test(x.code));
   for (const sc of checked) {
     progress("正在核对「" + f.path + "」的加密方式：" + shortUrl(sc.url) + " 里的摘要函数用固定输入核对（只读）…");
     const vectors = await digestVectorsOf(sc);
     if (!alive()) return null;
     for (const cv of vectors) {
-      if (cv.result === "failed") continue;
+      if (cv.result === "failed" || cv.result === "standard" && !own.has(sc) && !calledByWriter(cv.label)) continue;
       const mine = (variantsOf2.get(sc) ?? []).filter((k) => k.name === "改过的 " + cv.algo);
       const hit = cv.result === "different" && cv.got ? mine.find((k) => variantMatches(k, "abc", cv.got)) : void 0;
       const known = (findingsOf.get(sc) ?? []).some((x) => x.algo === cv.algo);
@@ -20065,7 +20347,7 @@ function updateCallRecBar() {
   }
   if (callRec.active) {
     const tracedOk = recPoints.filter((m) => m.kind === "traced" && m.depth >= 1 && m.ok).length;
-    text.textContent = "正在记录加密调用（" + [callRec.points ? callRec.scripts + " 个脚本里的 " + callRec.points + " 个加密函数" : "", callRec.wasm, callRec.seeds ? "从写「" + callRec.seedField + "」的 " + callRec.seeds + " 个函数往里追" + (tracedOk ? "，已追到 " + tracedOk + " 个函数" : "") : ""].filter(Boolean).join("；") + (callRec.watching ? (callRec.points || callRec.seeds ? "；" : "") + "盯着浏览器自带的 " + callRec.watching : "") + "），已记录 " + n + " 次" + (nativeCalls.length ? "，停在浏览器自带的函数上 " + nativeCalls.length + " 次" : "") + "。" + (callRec.hooked ? "页面已经把 " + callRec.hooked + " 换成了自己的函数：要看是哪段代码调用浏览器自带的那个，记录着的时候刷新页面。" : "") + "让页面再发一次请求（重新搜索、翻页或刷新页面），再点新请求里的加密字段；返回内容是加密的，点新的那条请求看「返回内容」";
+    text.textContent = "正在记录加密调用（" + [callRec.points ? callRec.scripts + " 个脚本里的 " + callRec.points + " 个加密函数" : "", callRec.wasm, callRec.seeds ? "从写「" + callRec.seedField + "」的 " + callRec.seeds + " 个函数往里追" + (tracedOk ? "，已追到 " + tracedOk + " 个函数" : "") : ""].filter(Boolean).join("；") + (callRec.watching ? (callRec.points || callRec.seeds ? "；" : "") + "盯着浏览器自带的 " + callRec.watching : "") + "），已记录 " + n + " 次" + (nativeCalls.length ? "，停在浏览器自带的函数上 " + nativeCalls.length + " 次" : "") + "。" + (callRec.hooked ? "页面已经把 " + callRec.hooked + " 换成了自己的函数：要看是哪段代码调用浏览器自带的那个，记录着的时候刷新页面。" : "") + "让页面再发一次请求（重新搜索、翻页或刷新页面），再点新请求里的加密字段；返回内容是加密的，点新的那条请求看「返回内容」。刷新页面后 DevTools 可能自己切到「源代码」面板，切回 OB-Recover 再点";
     btn.textContent = "停止记录";
     btn.addEventListener("click", stopCallRecording);
   } else {
@@ -20366,7 +20648,10 @@ function riverSection(r) {
     const sc = scripts.find((x) => x.url === url);
     const len = d ? String(d.source).length : cap ? cap.source.length : null;
     const h = provHead("ok", label, url, { hint: [what, req?.status ? "返回 " + req.status : cap ? "返回 " + cap.status : "", len !== null ? len.toLocaleString() + " 个字符" + (cap?.truncated && !d ? "，只存了前面这些" : "") : ""].filter(Boolean).join("，") });
-    return sc ? provClick(h, "在脚本列表里打开它", () => selectScript(sc)) : h;
+    return sc ? provClick(h, "在脚本列表里打开它", () => {
+      ++pickSeq;
+      selectScript(sc);
+    }) : h;
   };
   if (ch || seed.length) {
     kids.push(provHead("ok", "挑战页", (ch ? "打开 " + shortUrl(ch.url) : "页面文档") + " 返回 412" + (seed.length ? "，同时用 Set-Cookie 发了 " + seed.map((x) => x.name + "（" + (x.s.httpOnly ? "HttpOnly，" : "") + cookieLifeText(x.s) + "）").join("、") : "")));
@@ -20456,8 +20741,10 @@ function challengeSection(r) {
     kids.push(provClick(h, "在脚本列表里打开它", () => {
       const s = scriptSourceOf(url);
       const sc = scripts.find((x) => x.url === url) ?? (s ? addScript(url, s.text, void 0, shortUrl(url) + "（挑战页加载的）") : null);
-      if (sc) selectScript(sc);
-      else setStatus("没有拿到这个脚本的源码");
+      if (sc) {
+        ++pickSeq;
+        selectScript(sc);
+      } else setStatus("没有拿到这个脚本的源码");
     }));
     kids.push(...copyScript(url));
   }
@@ -21562,7 +21849,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
       if (got && call) sm2s = { m: got, call };
     }
   }
-  const sm2Note = "记录到 " + cryptoCalls.length + " 次加密调用，里面没有 SM2 加密内部的 SM3 调用（输入是 x2 ‖ 明文 ‖ y2、或以 x2 ‖ y2 开头的那种）：C3 和 C2 的先后、明文核对不了" + (callRec.startedAt > r.time ? "。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求" : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? "。这次请求是停止记录之后发的：点记录期间发的那一次请求，或点「再记录」后让页面再发一次" : "（页面里算 SM3 的函数没认出来，或没有记录到）");
+  const sm2Note = "记录到 " + cryptoCalls.length + " 次加密调用，里面没有 SM2 加密内部的 SM3 调用（输入是 x2 ‖ 明文 ‖ y2、或以 x2 ‖ y2 开头的那种）：C3 和 C2 的先后、明文核对不了" + (callRec.startedAt > r.time ? sameThroughLoad(r, f) ? "。这次请求是开始记录之前发的：" + recomputeHint(r, f) : "。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求" : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? "。这次请求是停止记录之后发的：点记录期间发的那一次请求，或点「再记录」后让页面再发一次" : "（页面里算 SM3 的函数没认出来，或没有记录到）");
   const bigCalls = [...before, ...after].filter((c) => c.ret?.big && c.ret.h).slice(0, 200).map((c) => ({ id: c.seq, nums: c.args.filter((a) => a.big && a.h && a.frame === 0).map((a) => ({ name: a.name, hex: a.h })), ret: c.ret.h }));
   const rsa = bigCalls.length ? await localTry({ job: "rsa-match", value: v, calls: bigCalls, maxMs: 2e3 }, "field", "加密方式核对：重算记录到的模幂出错") : null;
   if (!alive()) return null;
@@ -21715,6 +22002,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
         }
       }
       if (res.process?.length) res.note = procTop.label + " 不是认出的标准算法入口，拿记录到的参数按标准的" + (search?.kinds.length ? " " + search.kinds.join("、") + "（连同 HMAC）" : "摘要") + "重算不出这个值" + (c.what === "cipher" || procTop.what === "cipher" ? "，当密文用这些参数当密钥也解不开" : "") + "：叫不出它是哪种算法。它这次是怎么算的，见下面的加密过程";
+      if (keptFromBefore(r, f)) res.note += "。这次的值和刷新前一样，这次调用可能只是读出存着的值，没有重算：" + recomputeHint(r, f);
       const st = traceStatusLine(c);
       if (st && (!res.process?.length || /最早是从这个函数里出来的/.test(st.textContent ?? ""))) out.push(st);
       const own = c.args.filter((a) => a.frame === 0);
@@ -21735,7 +22023,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
   } else if (sm2c) res.note = sm2Note;
   else {
     const n = before.length;
-    res.note = "记录到 " + cryptoCalls.length + " 次加密调用（发这次请求之前的 " + n + " 次）：没有哪一次的返回值是这个值" + (search?.kinds.length ? "，拿它们的参数按标准的 " + search.kinds.join("、") + "（连同 HMAC）重算也算不出" : "") + (search?.timedOut ? "（调用太多，没对完）" : "") + (callRec.startedAt > r.time ? "。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求" : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? "。这次请求是停止记录之后发的，算它的那几次调用没有记录：点记录期间发的那一次请求，或点「再记录」后让页面再发一次" : "。算它的函数不在记录着的函数里（名字被压缩了、算法是页面自己写的），或者算出来之后又处理过" + (callRec.seeds ? "；正在从写「" + callRec.seedField + "」的函数往里追（已追到 " + recPoints.filter((m) => m.kind === "traced" && m.depth >= 1 && m.ok).length + " 个函数）：每发一次请求追深一层，让页面再发一次，再点新请求里的这个字段" : callRec.active ? "" : "；点「再记录」会从这个字段的写入位置所在的函数往里追"));
+    res.note = "记录到 " + cryptoCalls.length + " 次加密调用（发这次请求之前的 " + n + " 次）：没有哪一次的返回值是这个值" + (search?.kinds.length ? "，拿它们的参数按标准的 " + search.kinds.join("、") + "（连同 HMAC）重算也算不出" : "") + (search?.timedOut ? "（调用太多，没对完）" : "") + (callRec.startedAt > r.time ? sameThroughLoad(r, f) ? "。这次请求是开始记录之前发的：" + recomputeHint(r, f) : "。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求" : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? "。这次请求是停止记录之后发的，算它的那几次调用没有记录：点记录期间发的那一次请求，或点「再记录」后让页面再发一次" : keptFromBefore(r, f) ? "。" + recomputeHint(r, f) : "。算它的函数不在记录着的函数里（名字被压缩了、算法是页面自己写的），或者算出来之后又处理过" + (callRec.seeds ? "；正在从写「" + callRec.seedField + "」的函数往里追（已追到 " + recPoints.filter((m) => m.kind === "traced" && m.depth >= 1 && m.ok).length + " 个函数）：每发一次请求追深一层，" + (sameThroughLoad(r, f) ? recomputeHint(r, f) : "让页面再发一次，再点新请求里的这个字段") : callRec.active ? "" : "；点「再记录」会从这个字段的写入位置所在的函数往里追"));
   }
   if (shown) {
     res.frames = shown.frames.map((x) => ({ scriptId: x.scriptId, lineNumber: x.lineNumber, columnNumber: x.columnNumber }));
@@ -21774,7 +22062,9 @@ async function showFieldProvenance(r, f, out) {
   const label = requestLabel({ method: r.method, url: r.url });
   const vals = requests.filter((x) => requestLabel({ method: x.method, url: x.url }) === label).flatMap((x) => wireFieldsOf(x).filter((g2) => g2.where === f.where && g2.path === f.path).map((g2) => g2.value));
   const shapes = fieldShapes(vals);
-  lines.push(provHead("info", "值", valueShape(f.value).text));
+  const vs = valueShape(f.value, r.time);
+  const lag = vs.stamp ? Math.round((r.time - vs.stamp.ms) / 1e3) : null;
+  lines.push(provHead("info", "值", vs.text + (lag === null ? "" : Math.abs(lag) <= 2 ? "，就是发这个请求的时间" : lag > 0 ? "，比发这个请求早 " + fmtSeconds(lag) : "，比发这个请求晚 " + fmtSeconds(-lag))));
   lines.push(bodyBlock(f.value, { encoded: true }));
   const distinct2 = [...new Set(vals)];
   const change = valueChangeLines(r, f);
@@ -21790,6 +22080,10 @@ async function showFieldProvenance(r, f, out) {
   });
   if (seq !== provSeq || !origin) return;
   if (origin.settled) lines.push(...origin.lines);
+  if (origin.final) {
+    out.replaceChildren(...lines);
+    return;
+  }
   let recorded = null;
   let sm2Settled = false;
   if (!origin.settled) {
@@ -22399,7 +22693,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-ap7j2GGi.js",
+        "/assets/decoder-analysis.worker-B2BVgHgl.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -24803,7 +25097,14 @@ async function ensurePaneVisible(pre) {
   if (!panels || pre.clientHeight > 0) return;
   const id = pre === codeOriginal ? "original" : "recovered";
   if (panels.dataset.layout === "tabs") document.querySelector(`.ed-tab[data-target='${id}']`)?.click();
-  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+  await new Promise((r) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => r()));
+    const t = () => {
+      if (pre.clientHeight > 0) r();
+      else setTimeout(t, 150);
+    };
+    setTimeout(t, 150);
+  });
 }
 async function locateInOtherPane(from) {
   const r = selectionOriginalRange(from);

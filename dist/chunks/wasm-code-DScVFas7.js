@@ -970,7 +970,8 @@ export {
   evalExpr as h,
   exprText as i,
   functionJs as j,
-  msTimestampParam as m,
+  msTimestampParam as k,
+  msTimestampNear as m,
   resultExpression as r,
   setCookieExpiry as s,
   valueLifecycle as v
