@@ -504,6 +504,8 @@ if (chrome.devtools?.network) {
       documentIdentity = now && noHash(now.href) === noHash(url) ? now : null;
       resetForNewDocument();
       collectCurrentResources();
+      // 2026-12-06 同花顺：挑战页重新打开同一页面后，它加载的脚本（返回时存下了源码）放回列表
+      listChallengeScripts();
     });
   });
 }
@@ -603,11 +605,12 @@ function selectScript(script: Script, li?: HTMLElement): void {
   // 2026-12-02 不下断点也能解码：选中的脚本已分析完时马上试（没分析完的等分析完成时再试）
   setTimeout(tryDecodeWithoutPause, 0);
 
-  // 侧栏高亮
+  // 侧栏高亮。2026-12-06：从请求详情里点开的（挑战页、瑞数一节的「在脚本列表里打开它」）没给行：按行上记的脚本找
   for (const el of scriptListEl.children) {
     (el as HTMLElement).classList.remove('active');
   }
-  if (li) li.classList.add('active');
+  const row = li ?? (Array.from(scriptListEl.children).find((el) => (el as any).__obScript === script) as HTMLElement | undefined);
+  if (row) row.classList.add('active');
 
   // 原始代码：已经格式化过的直接显示格式化结果（原来先渲染一遍原文再渲染格式化结果，大文件要多花一倍时间）；
   // 没有格式化结果时先显示原文，后台格式化
@@ -2717,7 +2720,7 @@ for (const b of reqTypeBoxes) {
 const shownCat = (r: NetworkRequestInfo): boolean => reqTypes.has(reqCatOf(r));
 /** 列表里列出的请求（设置里勾了的类型） */
 function listedRequests(): NetworkRequestInfo[] {
-  return requests.filter(shownCat);
+  return requests.filter(listedOne);
 }
 /**
  * 2026-12-06：每个返回用 Set-Cookie 设了哪些 Cookie（名字，区分大小写；值不要），按标签页记着，从连接调试器起，刷新页面也不清：
@@ -2752,11 +2755,68 @@ const pastLoads: NetworkRequestInfo[][] = [];
  * 2026-12-06 华能电商（瑞数）：挑战页（返回 412、202 的文档）的 HTML，返回时就存下的（cdp-client 的 network-document-html：
  * 页面接着就重新打开，浏览器不再留它）。按 requestId，最多留 8 个。「瑞数」一节从里面取挑战 JS 的地址
  */
-const challengePages = new Map<string, { url: string; status: number; html: string; truncated?: boolean; facts: ChallengeFacts }>();
+// 2026-12-06 同花顺：挑战页常用的状态码都存（401、403、412、429、503、202，见 cdp-client 的 CHALLENGE_STATUSES）；at：面板收到的时间
+interface ChallengePage { url: string; status: number; html: string; truncated?: boolean; facts: ChallengeFacts; at: number }
+const challengePages = new Map<string, ChallengePage>();
 // 2026-12-06 用户：「可以复制提取到的 JS」。412/202 文档加载它的脚本（挑战 JS、保护脚本）的源码，返回时就由 cdp-client 一起存下
 // （network-challenge-script，按文档的 loaderId 配对，不按地址——chng 刷新后回到同一个地址）。页面重新打开后浏览器会丢掉这些脚本，
 // 这里留着用于「复制源码」。按地址留，最多 8 个
-const challengeScripts = new Map<string, { url: string; documentURL: string; status: number; source: string; truncated?: boolean }>();
+const challengeScripts = new Map<string, { url: string; documentURL: string; status: number; source: string; truncated?: boolean; at: number }>();
+/** 同一页面：来源 + 路径（不管查询参数和 #） */
+const pageKeyOf = (u: string): string => { try { const x = new URL(u); return x.origin + x.pathname; } catch { return u.split(/[?#]/)[0]; } };
+/**
+ * 2026-12-06 同花顺（直接打开接口地址）：r 这个文档是挑战页之后重新打开的——同一页面（来源 + 路径）上一次打开返回了挑战页常用的状态码、
+ * 存下了 HTML（challengePages），r 是那之后这个页面第一次打开（两分钟内）。不按网站、脚本的名字认。
+ * 返回挑战页的那次请求和存下的内容；不是的给 null
+ */
+function challengeBefore(r: NetworkRequestInfo): { page: ChallengePage; req: NetworkRequestInfo } | null {
+  if (r.type !== 'Document' || !challengePages.size || challengePages.has(r.requestId)) return null;
+  const key = pageKeyOf(r.url);
+  const docs = [...pastLoads.flat(), ...requests].filter((x) => x.type === 'Document' && pageKeyOf(x.url) === key).sort((a, b) => a.time - b.time);
+  const at = docs.indexOf(r);
+  const prev = at > 0 ? docs[at - 1] : undefined;
+  const page = prev ? challengePages.get(prev.requestId) : undefined;
+  // 挑战页要在页面里跑脚本（外链或内联）：没有脚本的 401、403 错误页，用户自己刷新一下不算
+  return prev && page && (page.facts.scripts.length > 0 || page.facts.inline > 0) && r.time - prev.time < 120_000 ? { page, req: prev } : null;
+}
+/** 列表里列不列：设置里勾了这一类，或者是挑战页之后重新打开的文档（不论勾没勾「文档」：直接打开接口地址时页面里没有别的请求） */
+const listedOne = (r: NetworkRequestInfo): boolean => shownCat(r) || (r.type === 'Document' && !!challengeBefore(r));
+/**
+ * 2026-12-06 同花顺：挑战页加载的脚本放进脚本列表（源码是返回时存下的）。挑战页接着重新打开同一页面，浏览器丢掉了这些脚本，
+ * 新文档里也没有它们（直接打开接口地址：200 的页面一个脚本都没有，列表原来是空的）。
+ * 只在页面已经重新打开之后放（这次页面加载里有挑战页之后重新打开的文档，challengeBefore），只放那一个挑战页加载的，标上「挑战页加载的」；
+ * 挑战页本身还在时它的脚本照常由网络请求收进列表。列表里已经有（地址、源码都相同）的不重复放
+ */
+function listChallengeScripts(): void {
+  if (!challengeScripts.size) return;
+  let c: ReturnType<typeof challengeBefore> = null;
+  for (let i = requests.length - 1; i >= 0 && !c; i--) if (requests[i].type === 'Document') c = challengeBefore(requests[i]);
+  if (!c) return;
+  for (const s of challengeScripts.values()) {
+    if (s.documentURL !== c.page.url || Math.abs(s.at - c.page.at) > 120_000) continue;
+    if (!scripts.some((x) => x.url === s.url && x.source === s.source)) addScript(s.url, s.source, undefined, shortUrl(s.url) + '（挑战页加载的）');
+  }
+}
+/** 复制一段文字到剪贴板的一行（瑞数、挑战页两节里复制 HTML、脚本地址和源码） */
+function copyLine(label: string, get: () => string | null | undefined): HTMLElement {
+  return actionLink(label, '复制到剪贴板', () => {
+    const t = get();
+    if (!t) { setStatus(label + '：没有内容'); return; }
+    void navigator.clipboard.writeText(t).then(() => setStatus('✅ 已复制（' + t.length.toLocaleString() + ' 个字符）'), (e) => setStatus('复制失败：' + (e instanceof Error ? e.message : String(e))));
+  });
+}
+/** 这个脚本的源码，用于「复制源码」：先用返回时存下的那一份（挑战页的脚本退休后调试器里就没有了），没有再取调试器里还在的 */
+function scriptSourceOf(url: string): { text: string; truncated: boolean } | null {
+  const cap = challengeScripts.get(url);
+  if (cap) return { text: cap.source, truncated: !!cap.truncated };
+  const d = [...discoveredScripts.values()].find((x) => x.url === url && typeof x.source === 'string');
+  return d ? { text: String(d.source), truncated: false } : null;
+}
+/** 「复制地址」，拿得到源码时再加「复制源码」 */
+function copyScript(url: string): HTMLElement[] {
+  const src = scriptSourceOf(url);
+  return [copyLine('复制地址', () => url), ...(src ? [copyLine('复制源码（' + src.text.length.toLocaleString() + ' 个字符' + (src.truncated ? '，只存了前面这些' : '') + '）', () => src.text)] : [])];
+}
 function archiveLoad(upTo?: NetworkRequestInfo): void {
   const at = upTo ? requests.indexOf(upTo) : -1;
   const list = (at >= 0 ? requests.slice(0, at) : requests.slice()).filter((x) => x.type !== 'Image' && x.type !== 'Font' && x.type !== 'Stylesheet' && x.type !== 'Media');
@@ -2902,7 +2962,7 @@ function onNetworkRequest(r: NetworkRequestInfo): void {
   if (callRec.active && (reqCatOf(r) === 'xhr' || r.postData !== undefined)) scheduleExpand();
   if (requests.length > REQ_MAX) {
     // 超出上限先删最早的、设置里没勾选列出的那类请求（图片、字体、样式这些多）：不把列着的接口请求挤掉
-    const i = requests.findIndex((x) => !shownCat(x));
+    const i = requests.findIndex((x) => !listedOne(x));
     if (i >= 0 && i < requests.length - 1) { requests.splice(i, 1); scheduleRequests(); return; }
     requests.splice(0, requests.length - REQ_MAX);
   }
@@ -2993,6 +3053,8 @@ function requestRow(r: NetworkRequestInfo): HTMLElement {
     made.append(m);
     const kind = reqTypeLabel(r.type, r.mimeType);
     if (kind) { const k = document.createElement('span'); k.className = 'req-kind'; k.textContent = kind; made.append(k); }
+    // 2026-12-06 同花顺：挑战页之后重新打开的文档（没勾「文档」也列出，标出来为什么列着）
+    if (r.type === 'Document' && challengeBefore(r)) { const k = document.createElement('span'); k.className = 'req-kind'; k.textContent = '挑战后'; k.title = '打开这个地址时先返回了挑战页，这是之后重新打开的那一次（点开看挑战页）'; made.append(k); }
     made.append(u);
     made.addEventListener('click', () => {
       reqSelected = r.requestId;
@@ -4685,23 +4747,6 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
     const h = provHead('ok', label, url, { hint: [what, req?.status ? '返回 ' + req.status : cap ? '返回 ' + cap.status : '', len !== null ? len.toLocaleString() + ' 个字符' + (cap?.truncated && !d ? '，只存了前面这些' : '') : ''].filter(Boolean).join('，') });
     return sc ? provClick(h, '在脚本列表里打开它', () => selectScript(sc)) : h;
   };
-  // 2026-12-06 用户：「可以复制 412 或者提取到的 JS」。复制一段文字到剪贴板的一行
-  const copyLine = (label: string, get: () => string | null | undefined): HTMLElement => actionLink(label, '复制到剪贴板', () => {
-    const t = get();
-    if (!t) { setStatus(label + '：没有内容'); return; }
-    void navigator.clipboard.writeText(t).then(() => setStatus('✅ 已复制（' + t.length.toLocaleString() + ' 个字符）'), (e) => setStatus('复制失败：' + (e instanceof Error ? e.message : String(e))));
-  });
-  // 这个脚本的源码，用于「复制源码」：先用返回时存下的那一份（挑战 JS 退休后调试器里就没有了），没有再取调试器里还在的
-  const scriptSourceOf = (url: string): { text: string; truncated: boolean } | null => {
-    const cap = challengeScripts.get(url);
-    if (cap) return { text: cap.source, truncated: !!cap.truncated };
-    const d = [...discoveredScripts.values()].find((x) => x.url === url && typeof x.source === 'string');
-    return d ? { text: String(d.source), truncated: false } : null;
-  };
-  const copyScript = (url: string): HTMLElement[] => {
-    const src = scriptSourceOf(url);
-    return [copyLine('复制地址', () => url), ...(src ? [copyLine('复制源码（' + src.text.length.toLocaleString() + ' 个字符' + (src.truncated ? '，只存了前面这些' : '') + '）', () => src.text)] : [])];
-  };
   if (ch || seed.length) {
     kids.push(provHead('ok', '挑战页', (ch ? '打开 ' + shortUrl(ch.url) : '页面文档') + ' 返回 412' + (seed.length ? '，同时用 Set-Cookie 发了 ' + seed.map((x) => x.name + '（' + (x.s.httpOnly ? 'HttpOnly，' : '') + cookieLifeText(x.s) + '）').join('、') : '')));
     if (page && cf) {
@@ -4776,6 +4821,49 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
     kids.push(provHead('info', '复现', '按这次看到的顺序'));
     steps.forEach((s, i) => kids.push(provLine('info', (i + 1) + '. ' + s)));
   } else kids.push(provHead('info', '复现', '这些值由保护脚本在页面里现算（每个请求都换），要复现就让保护脚本为每个请求现算（浏览器或补环境执行），取它加上的参数、请求头和 Cookie；记下的旧值不当新请求的值用'));
+  sec.body.append(...kids);
+  return sec.box;
+}
+/**
+ * 2026-12-06 用户（同花顺，直接打开接口地址）：「这个插件分析不出来，改进」。服务器先返回 401 的页面，它加载保护脚本、写 Cookie，
+ * 再打开同一个地址（这次是 200 的表格）；插件跟着清空了脚本和请求，什么都看不到。
+ * 挑战页之后重新打开的文档（challengeBefore，不按网站、脚本的名字认）在详情里写：先后；挑战页加载的脚本（在脚本列表里打开、复制）；
+ * 这次请求比挑战页那次多带的、这之间没有哪个返回用 Set-Cookie 设过的 Cookie（挑战页上的脚本写的）；挑战页的 HTML。
+ * 认出是瑞数时由「瑞数」一节写，这一节不出
+ */
+function challengeSection(r: NetworkRequestInfo): HTMLElement | null {
+  const c = challengeBefore(r);
+  if (!c) return null;
+  const { page, req } = c;
+  const sec = reqSection('挑战页', '打开这个地址时先返回的那一页：它加载的脚本在页面里执行完，页面重新打开了这个地址');
+  const kids: HTMLElement[] = [];
+  // 挑战页的返回用 Set-Cookie 发的
+  const seed = [...cookieSetters.entries()].filter(([, l]) => l.some((s) => s.document && s.url === page.url && s.status === page.status && s.time >= req.time - 1000 && s.time <= r.time)).map(([n]) => n);
+  kids.push(provHead('ok', '挑战页', '打开 ' + shortUrl(page.url) + ' 先返回 ' + page.status + (seed.length ? '（同时用 Set-Cookie 发了 ' + seed.slice(0, 4).join('、') + '）' : '')
+    + '，接着页面重新打开' + (r.url === page.url ? '同一个地址' : ' ' + shortUrl(r.url)) + (r.status ? '，这次返回 ' + r.status : '')));
+  // 挑战页加载的外链脚本：HTML 里写着的，和返回时存下了源码的（页面脚本插进去的也在这里）
+  const urls = [...new Set([...page.facts.scripts.map((s) => s.url), ...[...challengeScripts.values()].filter((s) => s.documentURL === page.url && Math.abs(s.at - page.at) < 120_000).map((s) => s.url)])];
+  for (const url of urls.slice(0, 4)) {
+    const src = scriptSourceOf(url);
+    const h = provHead('ok', '挑战页加载的脚本', url, { hint: src ? src.text.length.toLocaleString() + ' 个字符' + (src.truncated ? '，只存了前面这些' : '') : '没有拿到源码' });
+    kids.push(provClick(h, '在脚本列表里打开它', () => {
+      const s = scriptSourceOf(url);
+      const sc = scripts.find((x) => x.url === url) ?? (s ? addScript(url, s.text, undefined, shortUrl(url) + '（挑战页加载的）') : null);
+      if (sc) selectScript(sc); else setStatus('没有拿到这个脚本的源码');
+    }));
+    kids.push(...copyScript(url));
+  }
+  if (page.facts.inline) kids.push(provLine('info', 'HTML 里还有 ' + page.facts.inline + ' 段内联脚本（在下面的 HTML 里）'));
+  // 这次请求比挑战页那次多带的 Cookie，这之间也没有哪个返回用 Set-Cookie 设过：挑战页上的脚本写的
+  const had = new Set([...(req.cookies ?? []).map((x) => x.name), ...(req.httpOnlyCookies ?? [])]);
+  const written = (r.cookies ?? []).filter((x) => !had.has(x.name) && !cookieSetBy(x.name).some((s) => s.time >= req.time - 1000 && s.time <= r.time + 1000)).map((x) => x.name);
+  if (written.length) {
+    kids.push(provHead('ok', 'Cookie', written.slice(0, 6).join('、') + ' 是挑战页上的脚本写的（这次请求带上了）'));
+    kids.push(provEvidence('依据：挑战页那次请求还没有 ' + written.slice(0, 6).join('、') + '，这之间也没有哪个返回用 Set-Cookie 设过'));
+  }
+  kids.push(provLine('info', '挑战页返回的 HTML（' + page.html.length.toLocaleString() + ' 个字符' + (page.truncated ? '，只存了前面这些' : '') + '，点开看全部）：'));
+  kids.push(bodyBlock(page.html, { plain: true }));
+  kids.push(copyLine('复制挑战页的 HTML', () => page.html));
   sec.body.append(...kids);
   return sec.box;
 }
@@ -7961,6 +8049,11 @@ function renderRequestDetail(r: NetworkRequestInfo): void {
   // 2026-12-06 华能电商：认出是瑞数时，把这次看到的各层写成一节
   const river = riverSection(r);
   if (river) kids.push(river);
+  else {
+    // 2026-12-06 同花顺：挑战页之后重新打开的文档，写挑战页（瑞数那一节已经写了的不再写）
+    const chal = challengeSection(r);
+    if (chal) kids.push(chal);
+  }
   // 2026-12-03 路线第 8 项：返回内容，看不懂时用页面里的解密函数解一次
   kids.push(renderResponseSection(r));
   const stack = reqSection('调用栈', '点一帧在还原后代码里定位；「Sources」在源代码面板里打开这一行，在那里下断点，下次发这个请求时停下，插件会解码那个函数', r.frames.length || undefined);
@@ -9893,15 +9986,18 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
     case 'network-document-html': {
       challengePages.delete(ev.requestId);
       // 只读一遍 HTML（几 KB），「瑞数」一节每次显示都用这一份
-      challengePages.set(ev.requestId, { url: ev.url, status: ev.status, html: ev.html, ...(ev.truncated ? { truncated: true } : {}), facts: challengeFacts(ev.html, ev.url) });
+      challengePages.set(ev.requestId, { url: ev.url, status: ev.status, html: ev.html, ...(ev.truncated ? { truncated: true } : {}), facts: challengeFacts(ev.html, ev.url), at: Date.now() });
       while (challengePages.size > 8) challengePages.delete(challengePages.keys().next().value as string);
+      // 挑战页之后重新打开的文档要列出来（listedOne）
+      scheduleRequests();
       break;
     }
 
     case 'network-challenge-script': {
       challengeScripts.delete(ev.url);
-      challengeScripts.set(ev.url, { url: ev.url, documentURL: ev.documentURL, status: ev.status, source: ev.source, ...(ev.truncated ? { truncated: true } : {}) });
+      challengeScripts.set(ev.url, { url: ev.url, documentURL: ev.documentURL, status: ev.status, source: ev.source, ...(ev.truncated ? { truncated: true } : {}), at: Date.now() });
       while (challengeScripts.size > 8) challengeScripts.delete(challengeScripts.keys().next().value as string);
+      listChallengeScripts();
       break;
     }
 

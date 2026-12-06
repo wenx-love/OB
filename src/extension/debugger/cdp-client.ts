@@ -399,7 +399,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const p = params as any;
     if (p && p.response) {
       const status = Number(p.response.status) || 0;
-      if (p.type === 'Document' && (status === 412 || status === 202)) {
+      if (p.type === 'Document' && CHALLENGE_STATUSES.has(status)) {
         challengeDocs.set(tabId + '|' + String(p.requestId), { url: String(p.response.url || ''), status });
         if (challengeDocs.size > 50) challengeDocs.delete(challengeDocs.keys().next().value as string);
         if (p.loaderId) challengePageAt.set(tabId, { loaderId: String(p.loaderId), at: Date.now() });
@@ -726,6 +726,12 @@ const POST_DATA_MAX = 32768;
  * 键：标签页 + '|' + requestId。不放在 reqMeta 里：挑战页一提交，页面重置就清掉了 reqMeta，loadingFinished 在那之后才到
  */
 const challengeDocs = new Map<string, { url: string; status: number }>();
+/**
+ * 2026-12-06 同花顺：直接打开接口地址，服务器先返回 401 的页面，它加载保护脚本、写 Cookie，再打开同一个地址（这次 200）。
+ * 挑战页常用的状态码都先存下 HTML 和它加载的脚本：401、403、412、429、503，和 202。
+ * 是不是挑战页由面板认：同一页面（来源 + 路径）接着又打开了一次（见 panel.ts 的 challengeBefore）
+ */
+const CHALLENGE_STATUSES = new Set([202, 401, 403, 412, 429, 503]);
 /**
  * 2026-12-06 华能电商（瑞数）：挑战页加载的外链脚本（r="m" 的挑战 JS），返回完就取它的源码。用户要「复制源码」：
  * 页面接着就重新打开，调试器那份脚本作废，Network.getResponseBody 也取不到了。
