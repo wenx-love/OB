@@ -1664,7 +1664,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const p = params;
     if (p && p.response) {
       const status = Number(p.response.status) || 0;
-      if (p.type === "Document" && (status === 412 || status === 202)) {
+      if (p.type === "Document" && CHALLENGE_STATUSES.has(status)) {
         challengeDocs.set(tabId + "|" + String(p.requestId), { url: String(p.response.url || ""), status });
         if (challengeDocs.size > 50) challengeDocs.delete(challengeDocs.keys().next().value);
         if (p.loaderId) challengePageAt.set(tabId, { loaderId: String(p.loaderId), at: Date.now() });
@@ -1908,6 +1908,7 @@ function addEventListener(listener) {
 }
 const POST_DATA_MAX = 32768;
 const challengeDocs = /* @__PURE__ */ new Map();
+const CHALLENGE_STATUSES = /* @__PURE__ */ new Set([202, 401, 403, 412, 429, 503]);
 const challengePageAt = /* @__PURE__ */ new Map();
 const challengeScriptReqs = /* @__PURE__ */ new Map();
 const CHALLENGE_SCRIPT_MAX = 3e6;
