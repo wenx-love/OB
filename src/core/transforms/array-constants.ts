@@ -14,7 +14,7 @@ import * as t from '@babel/types';
 import type { File } from '@babel/types';
 import type { NodePath } from '@babel/traverse';
 import { traverse, generate } from './_common.js';
-import { arrayTableReads, type TableValue } from '../array-tables.js';
+import { arrayTableProof, tableMayYield, type TableValue } from '../array-tables.js';
 import type { SourceRange } from './control-flow-recovery.js';
 
 export interface ArrayConstantRecord {
@@ -50,13 +50,34 @@ function valueNode(v: TableValue, scope: NodePath['scope']): t.Expression | null
   return t.numericLiteral(v);
 }
 
-/** 证明为只读的数组表，读取换成读出的项（原地修改语法树；每次都重新建立作用域信息、重新证明） */
+/** 再也换不出值的语法树（没有这种写法，或者证明出的表没有剩下能换成值的读取）：之后的轮次直接跳过 */
+const exhausted = new WeakSet<t.Node>();
+
+/** 实参里有数组字面量的立即调用（不建路径扫一遍） */
+function hasCandidate(ast: File): boolean {
+  let found = false;
+  t.traverseFast(ast.program, (n) => {
+    if (!found && t.isCallExpression(n) && (t.isFunctionExpression(n.callee) || t.isArrowFunctionExpression(n.callee)) && n.arguments.some((a) => t.isArrayExpression(a))) found = true;
+  });
+  return found;
+}
+
+/**
+ * 证明为只读的数组表，读取换成读出的项（原地修改语法树；每次都重新建立作用域信息、重新证明）。
+ * 清遍历缓存会让同一轮后面的变换重新建作用域（大脚本要几百毫秒）：没有这种写法的脚本、再也换不出值的语法树不清、不证明。
+ * 一轮里一项都没换成时不算换完：同一轮后面的变换（解码出的局部变量、折叠）还可能把 n[o] 变成 n[5]
+ */
 export function inlineArrayConstants(ast: File): ArrayConstantRecord[] {
+  if (exhausted.has(ast)) return [];
+  if (!hasCandidate(ast)) { exhausted.add(ast); return []; }
   (traverse as any).cache?.clear?.();
   let program: NodePath<t.Program> | null = null;
   traverse(ast, { Program(p) { program = p; p.stop(); } });
   if (!program) return [];
-  const reads = arrayTableReads(program, true);
+  const proof = arrayTableProof(program, true);
+  // 变换不会新添对表（或它的别名）的引用：没有剩下读取、或者表里没有能读出值的项，以后也换不出来
+  if (!proof.tables.some(tableMayYield)) { exhausted.add(ast); return []; }
+  const reads = proof.reads;
   if (reads.size === 0) return [];
   const out: ArrayConstantRecord[] = [];
   for (const r of reads.values()) {
