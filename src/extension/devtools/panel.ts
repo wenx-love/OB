@@ -644,7 +644,7 @@ function selectScript(script: Script, li?: HTMLElement): void {
   if (typeof script.recovered === 'string') {
     renderRestoredView(script);
   } else {
-    codeRecovered.textContent = '点击 "还原" 按钮处理该脚本';
+    codeRecovered.textContent = viewInFlight.has(script) ? RECOVERED_PENDING : RECOVERED_EMPTY;
     statsRecovered.textContent = '';
     transformCountEl.textContent = '0';
     reportAll = []; reportView = []; reportWindowKey = ''; transformListEl.innerHTML = '';
@@ -879,6 +879,9 @@ function clearViewCache(): void {
 
 /** 正在生成的还原视图（按脚本，不论是谁发起的；同一脚本先后发起了几次时记的是最后一次） */
 const viewInFlight = new Map<Script, Promise<unknown>>();
+/** 还原后代码那一栏没有视图时的提示：还没生成过；正在生成（跳到定义时先在原始代码里标出了位置，见 jumpToFunction） */
+const RECOVERED_EMPTY = '点击 "还原" 按钮处理该脚本';
+const RECOVERED_PENDING = '正在生成还原视图…（原始代码那一栏已经标出要看的位置，生成好了在这里再标一次）';
 function refreshRestoredView(script: Script, rt?: RuntimeForView, pool = false): Promise<{ view: RestoredView; rt: RuntimeForView; committed: boolean }> {
   const p = refreshRestoredViewRun(script, rt, pool);
   viewInFlight.set(script, p);
@@ -2533,7 +2536,10 @@ for (const pre of [codeOriginal, codeRecovered]) {
  * 2026-12-02 用户（qccqcc）：「我点击跳转，为什么跳到原始混淆代码那边了，我再点击还原后代码竟然什么都没了」。
  * fromRight（在还原后代码里选的）：在还原后代码那栏显示；目标脚本还没有还原视图就先生成（与点「还原」相同），再滚过去
  */
+/** 每次跳转加一：还原视图生成好之前用户又点了别的，前一次跳转就不再把代码栏拉回去 */
+let jumpSeq = 0;
 async function jumpToFunction(loc: FnLoc, fromRight = false): Promise<string> {
+  const seq = ++jumpSeq;
   const ds = discoveredScripts.get(loc.scriptId);
   const sc = ds && typeof ds.source === 'string' ? scripts.find((x) => x.url === ds.url && x.source === ds.source) : scripts.find((x) => x.scriptId === loc.scriptId);
   if (!sc) return '这个函数所在的脚本不在左侧列表里（可能是页面动态生成的代码）';
@@ -2550,14 +2556,30 @@ async function jumpToFunction(loc: FnLoc, fromRight = false): Promise<string> {
     if (!ok) return '脚本还在加载，稍后再点一次';
   }
   if (fromRight && typeof sc.recovered !== 'string') {
-    setStatus('正在生成 ' + shortUrl(sc.url) + ' 的还原视图…');
+    // 2026-12-06 用户（剑鱼标讯，点「解密位置：这里调用了解密」）：「等了好久了」「我点这里的时候一直显示不出来」。
+    // 原来先等还原视图生成完才定位：还原视图在沙箱页里排在别的活后面（一个 970 KB 的脚本就要 15 秒），
+    // 面板窄时只显示还原后代码那一栏，这段时间里只看得到「点击还原按钮」。现在先在原始代码里标出这一处（单栏时切到原始代码），
+    // 还原视图在 Worker 池里生成（不排在沙箱页的活后面；已经在生成的就等那一次），好了再标到还原后代码里；期间又点了别的就不再拉回来
+    await ensurePaneVisible(codeOriginal);
+    const s: any = sc;
+    flashRow(codeOriginal, s._formatted ? lineForOffset(s._formattedOrigins, offset) : lineForOffset(lineStartOffsets(sc.source), offset), true);
+    if (activeScript === sc) codeRecovered.textContent = RECOVERED_PENDING;
+    setStatus('原始代码里已标出这一处；正在生成 ' + shortUrl(sc.url) + ' 的还原视图，好了再标到还原后代码里…');
     try {
-      const { view, committed } = await refreshRestoredView(sc);
-      if (committed) setStatus('✅ ' + shortUrl(sc.url) + ' 的还原视图（跳到定义时自动生成）— 运行时替换 ' + view.runtime.applied.length + ' 处，静态化简 ' + (view.changes.length - view.runtime.applied.length) + ' 处');
+      await ensureRestoredView(sc);
     } catch (e: any) {
       rtLog('warn', '跳到定义：生成还原视图失败：' + String(e?.message ?? e));
     }
+    if (seq !== jumpSeq || activeScript !== sc) return '';
+    if (typeof sc.recovered !== 'string') {
+      if (codeRecovered.textContent === RECOVERED_PENDING) codeRecovered.textContent = RECOVERED_EMPTY;
+      setStatus('还原视图没有生成出来：原始代码里标出的就是这一处');
+      return '';
+    }
+    const st = sc.stats ?? {};
+    setStatus('✅ ' + shortUrl(sc.url) + ' 的还原视图（跳到定义时自动生成）' + (typeof st.runtime === 'number' ? '— 运行时替换 ' + st.runtime + ' 处，静态化简 ' + st.static + ' 处' : ''));
     await waitUntil(() => activeScript === sc && typeof sc.recovered === 'string' && paneCodeText(codeRecovered) === sc.recovered, 20000);
+    if (seq !== jumpSeq || activeScript !== sc) return '';
   }
   const showRight = fromRight && typeof sc.recovered === 'string';
   await ensurePaneVisible(showRight ? codeRecovered : codeOriginal);
@@ -9137,7 +9159,7 @@ let lastPane: 'original' | 'recovered' | null = null;
 codeOriginal.addEventListener('focus', () => { lastPane = 'original'; });
 codeRecovered.addEventListener('focus', () => { lastPane = 'recovered'; });
 function openSearch(): void {
-  const recoveredVisible = codeRecovered.textContent && codeRecovered.textContent !== '点击 "还原" 按钮处理该脚本';
+  const recoveredVisible = codeRecovered.textContent && codeRecovered.textContent !== RECOVERED_EMPTY && codeRecovered.textContent !== RECOVERED_PENDING;
   let id = lastPane ?? (recoveredVisible ? 'recovered' : 'original');
   // 那一栏看不见（单栏切到了另一栏、源码布局没有原始代码栏）：在看得见的那一栏里搜
   if (searchStates[id].pre.clientHeight === 0 && searchStates[id === 'recovered' ? 'original' : 'recovered'].pre.clientHeight > 0) id = id === 'recovered' ? 'original' : 'recovered';
