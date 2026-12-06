@@ -161,6 +161,10 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
   };
   // 2026-12-04 用户：「我只要加密的请求头、Cookie……」。Cookie 的写入：document.cookie = "s=" + …（字符串或模板里以 名字= 开头，
   // 或在 ; 之后），以及名字带 cookie 的函数（setCookie("s", …)、Cookies.set("s", …)）。只认这两种，别的同名键不算
+  // 2026-12-06 酷狗（d2 转来）：d.Cookie.read("kg_mid") 被列成了 kg_mid 的写入位置。名字带 cookie 的函数只认写：
+  // 函数名是读、查、删的（get / read / has / exist(s) / remove / del(ete) / clear / erase，整个名字或开头，如 Cookies.get、
+  // getCookie、Cookie.read、$.removeCookie）不算；至少两个参数（名字和值），$.cookie("s") 是读、$.cookie("s", v) 是写；
+  // document.cookie.indexOf("s") 这类是在 Cookie 字符串上调方法，也是读
   if (cookie) {
     const named = new RegExp('(^|;\\s*)' + escapeRe(field) + '=');
     const hasName = (n: t.Node): boolean => {
@@ -177,6 +181,18 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
       if (t.isMemberExpression(n)) { const k = keyOf(n.property, n.computed); return (!!k && /cookie/i.test(k)) || cookieName(n.object); }
       return false;
     };
+    // 被调用的函数自己的名字（Cookie.read 取 read，getCookie 取 getCookie）
+    const ownName = (n: t.Node): string | null => t.isIdentifier(n) ? n.name : t.isMemberExpression(n) ? keyOf(n.property, n.computed) : null;
+    // 读、查、删：动词是整个名字，或在开头、后面接大写字母 / _ / $ / 数字 / cookie（getCookie、get_cookie、getcookie）；getter、delay、hash 不算
+    const readsOrRemoves = (name: string | null): boolean => {
+      if (!name) return false;
+      const m = /^(get|read|has|exists?|remove|delete|del|clear|erase)/i.exec(name);
+      if (!m) return false;
+      const rest = name.slice(m[0].length);
+      return rest === '' || /^[A-Z_$0-9]/.test(rest) || /^cookie/i.test(rest);
+    };
+    // document.cookie.split(…) / .indexOf(…)：在 Cookie 字符串上调方法，读
+    const onCookieString = (n: t.Node): boolean => t.isMemberExpression(n) && t.isMemberExpression(n.object) && keyOf(n.object.property, n.object.computed) === 'cookie';
     traverse(ast, {
       AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
         const l = p.node.left;
@@ -184,7 +200,8 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
       },
       CallExpression(p: NodePath<t.CallExpression>) {
         const a0 = p.node.arguments[0];
-        if (t.isStringLiteral(a0) && a0.value === field && cookieName(p.node.callee)) add('cookie', p.node, p);
+        const c = p.node.callee;
+        if (t.isStringLiteral(a0) && a0.value === field && p.node.arguments.length >= 2 && cookieName(c) && !readsOrRemoves(ownName(c)) && !onCookieString(c)) add('cookie', p.node, p);
       },
     } as any);
     return out.sort((a, b) => a.start - b.start);

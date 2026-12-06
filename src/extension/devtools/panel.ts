@@ -3471,9 +3471,11 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
   const v = f.value;
   const res: FieldOrigin = { lines: out, settled: false, looked: 0, pageDocs: 0, otherScripts: 0 };
   const settled = (): FieldOrigin => { res.settled = true; return res; };
-  // ① 与这次请求里别的字段相同：同一个值带了两处（它是怎么来的接着查）
-  const twin = v.length >= 6 ? wireFieldsOf(r).find((g) => !(g.where === f.where && g.path === f.path) && g.value === v) : undefined;
-  if (twin) out.push(provLine('info', '这个值与' + (FIELD_WHERE[twin.where] ?? '') + twin.path + ' 的值完全相同（同一个值带了两处）'));
+  // ① 与这次请求里别的字段相同：同一个值带了几处（它是怎么来的接着查）。
+  // 2026-12-06 kugou：mid 与 query 参数 uuid、Cookie kg_mid 都相同，原来只写第一个（uuid），看不出它就是 Cookie 里的那个值
+  const twins = v.length >= 6 ? wireFieldsOf(r).filter((g) => !(g.where === f.where && g.path === f.path) && g.value === v) : [];
+  if (twins.length) out.push(provLine('info', '这个值与' + twins.slice(0, 4).map((g) => (FIELD_WHERE[g.where] ?? '') + g.path).join('、') + (twins.length > 4 ? ' 等 ' + twins.length + ' 处' : '')
+    + ' 的值完全相同（同一个值带了' + (twins.length === 1 ? '两' : ' ' + (twins.length + 1) + ' ') + '处）'));
   // JWT：头部和载荷只是 Base64 编码，直接解出来；签名算法写在头部里（这些是值自己写明的，不是推测）
   const jwt = valueShape(v).jwt;
   if (jwt) {
@@ -3591,7 +3593,8 @@ async function uuidGenNamed(name: string, except: Script, alive: () => boolean):
 async function uuidVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: { sc: Script; restored: boolean; code: string; writers: FieldWriter[] }[], alive: () => boolean, progress: (text: string) => void): Promise<HTMLElement[] | null> {
   const v = f.value.trim();
   // 只有 32 个十六进制字符（可以带连字符）的值可能是 UUID：别的不用去看代码
-  if (!/^[0-9a-fA-F-]+$/.test(v) || v.replace(/-/g, '').length !== 32) return [];
+  // 随机 UUID 再取摘要的（md5(uuid())）：摘要输出的长度（MD5 32 个、SHA-1 40 个、SHA-224 56 个、SHA-256 / SM3 64 个、SHA-512 128 个）
+  if (!/^[0-9a-fA-F-]+$/.test(v) || ![32, 40, 56, 64, 128].includes(v.replace(/-/g, '').length)) return [];
   const label = requestLabel({ method: r.method, url: r.url });
   const vals = [...new Set([v, ...requests.filter((x) => requestLabel({ method: x.method, url: x.url }) === label).flatMap((x) => wireFieldsOf(x).filter((g) => g.where === f.where && g.path === f.path).map((g) => g.value.trim()))])];
   for (const p of prepared.slice(0, 8)) {
@@ -3608,10 +3611,87 @@ async function uuidVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: {
         if (other) { gen = other.gen; at = other.at; }
       }
       if (!gen) continue;
+      // 生成的 UUID 又取了摘要：按摘要的输出（再转大小写的按转了之后的）核对
+      if (s.hash) {
+        const hashed = uuidLayoutAfter(digestHexLayout(s.hash.algo), s.transforms);
+        if (hashed.length === null || !vals.every((x) => uuidFits(x, hashed))) continue;
+        return hashedUuidLines(f, gen, s.hash, s, hashed, at, { sc: p.sc, code: p.code, restored: p.restored }, vals.length, alive);
+      }
       // 生成之后又转了大小写、去掉了连字符的，按处理之后的格式核对；有一个值不符合就不是它直接给的
       const layout = uuidLayoutAfter(gen.layout, s.transforms);
       if (vals.every((x) => uuidFits(x, layout))) return uuidLines(gen, s, layout, at, vals.length);
     }
+  }
+  return [];
+}
+/** 摘要输出写成十六进制的格式（字节数按算法；认不出的算法长度为 null） */
+function digestHexLayout(algo: string): UuidLayout {
+  const bytes: Record<string, number> = { MD5: 16, 'SHA-1': 20, 'SHA-224': 28, 'SHA-256': 32, 'SHA-512': 64, SM3: 32 };
+  return { length: bytes[algo] ? bytes[algo] * 2 : null, dashes: [], version: null, variant: null, same: [], letters: 'any' };
+}
+/**
+ * 2026-12-06 用户（kugou：「mid 就是 kg_mid cookie 的值；如果没有 kg_mid，会先生成一个随机 GUID，再计算 MD5(GUID)，把它写入 kg_mid；
+ * uuid 直接等于 mid」「这个插件好像没有显示」）。getKgMid 里 n = d.Guid()（随机 UUID），写进 Cookie kg_mid 的是 d.Md5(n)：
+ * 值是 32 个十六进制字符，输入是随机的，重算不出来，原来写「不确定」。认出「随机 UUID 再取摘要」（uuid-detect.ts 的 hash）：
+ * 加密方式写摘要算法和随机生成，生成 UUID 的函数、取摘要的函数（在页面里用固定输入核对过的写结果）、写之前先读同名 Cookie 的那一处都能点了定位
+ */
+async function hashedUuidLines(f: WireField, g: UuidGen, h: { name: string; algo: string; fn: { start: number; end: number } | null }, s: UuidSource, layout: UuidLayout, at: UuidAt, hashAt: UuidAt, n: number, alive: () => boolean): Promise<HTMLElement[] | null> {
+  // 取摘要的函数在页面里用固定输入 "abc" 核对的结果（与通用核对那几行是同一个结果，核对过的不再调）。
+  // 核对是在原文上认的函数，位置是原文的偏移：h.fn 是还原后的代码里的位置时只按名字对
+  const vectors = await digestVectorsOf(hashAt.sc);
+  if (!alive()) return null;
+  const cv = vectors.find((x) => x.result !== 'failed' && (x.label === h.name || (!hashAt.restored && !!h.fn && x.at >= h.fn.start - 64 && x.at <= h.fn.end)));
+  const algo = cv?.result === 'different' ? '改过的 ' + h.algo : h.algo;
+  const spot = codeSpot(at.sc, at.code, g.start, at.restored);
+  const who = g.name || (g.how === 'randomUUID' ? 'crypto.randomUUID()' : '写入位置这里的代码');
+  const out: HTMLElement[] = [
+    provHead('ok', '加密方式', algo + '（输入是随机生成的 UUID）'),
+    provLink('info', '生成 UUID 的是 ' + who + '（' + spot.text + '，点这里定位）' + (s.steps.length ? '：' + s.steps.join('，') : ''), '在代码里定位生成它的函数', spot.jump),
+  ];
+  if (h.fn) {
+    const hs = codeSpot(hashAt.sc, hashAt.code, h.fn.start, hashAt.restored);
+    out.push(provLink('info', '取 ' + h.algo + ' 的是 ' + h.name + '（' + hs.text + '，点这里定位）'
+      + (cv ? '：在页面里用固定输入 "abc" 核对过，' + (cv.result === 'standard' ? '与标准 ' + cv.algo + ' 相同' : '结果与标准 ' + cv.algo + ' 不同') : ''), '在代码里定位这个函数', hs.jump));
+  }
+  if (s.cookieRead && f.where === 'cookie') {
+    const rs = codeSpot(hashAt.sc, hashAt.code, s.cookieRead.start, hashAt.restored);
+    // 条件原样写出来（d.IsEmpty(e)），不猜它是不是「为空」
+    const cond = hashAt.code.slice(s.cookieRead.test.start, s.cookieRead.test.end).replace(/\s+/g, ' ');
+    const test = cond.length <= 80 ? cond : cond.slice(0, 77) + '…';
+    out.push(provLink('info', '写这个 Cookie 之前先读了它（' + rs.text + '，点这里定位），只在 if (' + test + ') ' + (s.cookieRead.branch === 'then' ? '成立' : '不成立') + '时生成、写入；其余时候用读到的值',
+      '在代码里定位读它的地方', rs.jump));
+  }
+  out.push(provEvidence('依据：' + uuidHowText(g) + '，再用 ' + h.name + ' 取 ' + h.algo + '。' + (n > 1 ? '同一接口的 ' + n + ' 个值都符合' : '这个值符合') + ' ' + h.algo + ' 的输出：' + uuidLayoutText(layout)));
+  out.push(provEvidence('它是随机生成的，不由请求里的别的值算出来' + (s.cookieRead ? '' : '：每次生成都不一样')));
+  return out;
+}
+/**
+ * 2026-12-06 kugou：请求参数 mid、uuid 与 Cookie kg_mid 是同一个值（随机 UUID 的 MD5，存在 Cookie 里，页面读出来带上）。
+ * 字段自己的写入位置认不出（getKgMid 先读 Cookie，没有才生成）时：这个值与一个 Cookie 完全相同、那个 Cookie 的写入认得出是怎么来的，
+ * 结论照搬那个 Cookie 的，并写明是同一个值。只看 Cookie（存着的值），不看别的请求参数（免得互相引用）
+ */
+async function cookieTwinLines(r: NetworkRequestInfo, f: WireField, alive: () => boolean, progress: (text: string) => void): Promise<HTMLElement[] | null> {
+  if (f.where === 'cookie' || f.value.length < 16) return [];
+  for (const c of wireFieldsOf(r).filter((g) => g.where === 'cookie' && g.value === f.value).slice(0, 2)) {
+    const prep: { sc: Script; restored: boolean; code: string; writers: FieldWriter[] }[] = [];
+    for (const sc of scripts.filter((x) => x.source.length <= 3_000_000 && x.source.includes(c.field)).slice(0, 8)) {
+      // 点过这个 Cookie 的，原文里的写入位置已经有了（与字段溯源同一个键）
+      const wk = codeKey(sc, false, sc.source) + ':cookie:' + c.field;
+      let ws = writersBy.get(wk);
+      if (!ws) {
+        progress('正在核对「' + f.path + '」：它与 Cookie ' + c.field + ' 的值相同，看 ' + shortUrl(sc.url) + ' 里写这个 Cookie 的地方…');
+        const scan = await localTry<FieldScan>({ job: 'field-scan', code: sc.source, field: c.field, header: false, cookie: true }, 'field', '加密方式核对：在 ' + shortUrl(sc.url) + ' 里找写 Cookie ' + c.field + ' 的地方出错');
+        if (!alive()) return null;
+        ws = scan?.writers ?? undefined;
+      }
+      if (ws?.length) prep.push({ sc, restored: false, code: sc.source, writers: ws });
+    }
+    if (!prep.length) continue;
+    const lines = await uuidVerdictLines(r, c, prep, alive, progress);
+    if (lines === null) return null;
+    if (!lines.length) continue;
+    const [head, ...rest] = lines;
+    return [head, provLine('info', '这个值就是 Cookie ' + c.field + ' 的值（完全相同），下面是这个 Cookie 是怎么来的'), ...rest];
   }
   return [];
 }
@@ -3643,6 +3723,10 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   const uuid = await uuidVerdictLines(r, f, prepared, alive, progress);
   if (!alive() || uuid === null) return null;
   if (uuid.length) return [...out, ...uuid];
+  // 与一个 Cookie 是同一个值、那个 Cookie 认得出是怎么来的（随机生成的 UUID、再取了摘要的）：结论照搬，写明是同一个值
+  const twin = await cookieTwinLines(r, f, alive, progress);
+  if (!alive() || twin === null) return null;
+  if (twin.length) return [...out, ...twin];
   // ④ 摘要：用这次请求里的值、写入位置和摘要调用附近的字面量，在本地按标准实现重算
   progress('正在核对「' + f.path + '」的加密方式：用请求里的值在本地重算…');
   await new Promise<void>((res) => setTimeout(res, 0));
