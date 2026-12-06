@@ -2753,6 +2753,10 @@ const pastLoads: NetworkRequestInfo[][] = [];
  * 页面接着就重新打开，浏览器不再留它）。按 requestId，最多留 8 个。「瑞数」一节从里面取挑战 JS 的地址
  */
 const challengePages = new Map<string, { url: string; status: number; html: string; truncated?: boolean; facts: ChallengeFacts }>();
+// 2026-12-06 用户：「可以复制提取到的 JS」。412/202 文档加载它的脚本（挑战 JS、保护脚本）的源码，返回时就由 cdp-client 一起存下
+// （network-challenge-script，按文档的 loaderId 配对，不按地址——chng 刷新后回到同一个地址）。页面重新打开后浏览器会丢掉这些脚本，
+// 这里留着用于「复制源码」。按地址留，最多 8 个
+const challengeScripts = new Map<string, { url: string; documentURL: string; status: number; source: string; truncated?: boolean }>();
 function archiveLoad(upTo?: NetworkRequestInfo): void {
   const at = upTo ? requests.indexOf(upTo) : -1;
   const list = (at >= 0 ? requests.slice(0, at) : requests.slice()).filter((x) => x.type !== 'Image' && x.type !== 'Font' && x.type !== 'Stylesheet' && x.type !== 'Media');
@@ -4386,6 +4390,36 @@ function riverScripts(): { ts: { url: string } | null; guard: { url: string; siz
   return riverScriptsKept;
 }
 /**
+ * 2026-12-06 用户（按自己整理的资料）：瑞数一节开头给一张三层结构的概览表，帮助理解下面每一层看到的具体东西。
+ * 名称用 River Security（瑞数是别名，Skill river-security/PROVIDER.md）；Cookie 不写死 O/P，按「成对、名字只差最后一个字符」描述。
+ * 这是对防护结构的说明，不是复现步骤
+ */
+function riverLayers(): HTMLElement {
+  const rows: [string, string, string][] = [
+    ['挑战层', '412 + 挑战页 HTML + $_ts（nsd、cd）+ r="m" 保护脚本 + 入口调用（名字每次变）', '让浏览器现场执行这段 JS'],
+    ['令牌层', '服务器发的 Cookie 与脚本算出的 Cookie 成对（名字只差最后一个字符；有的资料记作 S/T、O/P）', '脚本写的那个是加密数据包（含指纹、时间戳、随机数），服务端据此确认挑战确实在真浏览器里跑过'],
+    ['运行时层', '第二段保护脚本 + 每个接口请求现算的参数（地址后缀，有时还有请求头）', '保护后续业务接口；旧值不能重用'],
+  ];
+  const table = document.createElement('table');
+  table.className = 'river-layers';
+  table.style.cssText = 'border-collapse:collapse;width:100%;margin:4px 0;';
+  const cell = (tag: 'th' | 'td', text: string, head?: boolean): HTMLElement => {
+    const c = document.createElement(tag);
+    c.textContent = text;
+    c.style.cssText = 'border:1px solid rgba(128,128,128,0.3);padding:3px 6px;text-align:left;vertical-align:top;' + (head ? 'font-weight:600;white-space:nowrap;' : '');
+    return c;
+  };
+  const headRow = document.createElement('tr');
+  headRow.append(cell('th', '层', true), cell('th', '表现', true), cell('th', '作用', true));
+  table.appendChild(headRow);
+  for (const [a, b, c] of rows) {
+    const tr = document.createElement('tr');
+    tr.append(cell('td', a), cell('td', b), cell('td', c));
+    table.appendChild(tr);
+  }
+  return table;
+}
+/**
  * 2026-12-06 用户（华能电商 ec.chng.com.cn）读了自己整理的「瑞数 Cookie 与 Token 生成流程」后：「瑞数这里还是不太行……再去改进一下插件」。
  * 那份流程是三层：服务器发种子 Cookie（412 挑战页，HttpOnly）→ 保护脚本算出脚本 Cookie、页面重新打开 → 之后每个接口请求现算一个参数。
  * 认出是瑞数（riverMarkers：两个以上标志、至少一个是它特有的）时，在请求详情里把这次看到的每一层写出来，每一行都是这次实际看到的：
@@ -4401,6 +4435,8 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
   const docs = loads.flat().filter((x) => x.type === 'Document' && hostOf(x.url) === host).sort((a, b) => a.time - b.time);
   const kids: HTMLElement[] = [];
   kids.push(provEvidence('认出的依据（' + mk.all.length + ' 个互相独立的标志，其中 ' + mk.specific + ' 个是它特有的）：' + mk.all.join('；')));
+  kids.push(provLine('info', '瑞数把验证拆成三层（这是防护结构的说明；这次实际看到的各层在下面逐项列出）：'));
+  kids.push(riverLayers());
   // ① 挑战页：412 的文档，和它用 Set-Cookie 发的 Cookie
   const ch = docs.filter((x) => x.status === 412).pop();
   const seed = [...cookieSetters.entries()].map(([name, l]) => ({ name, s: l.filter((s) => s.document && s.status === 412 && hostOf(s.url) === host).pop() })).filter((x): x is { name: string; s: CookieSetter } => !!x.s);
@@ -4414,9 +4450,29 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
   const scriptHead = (label: string, url: string, what: string): HTMLElement => {
     const req = loads.flat().filter((x) => x.url === url).pop();
     const d = [...discoveredScripts.values()].find((x) => x.url === url && typeof x.source === 'string');
+    const cap = challengeScripts.get(url);
     const sc = scripts.find((x) => x.url === url);
-    const h = provHead('ok', label, url, { hint: [what, req?.status ? '返回 ' + req.status : '', d ? String(d.source).length.toLocaleString() + ' 个字符' : ''].filter(Boolean).join('，') });
+    // 退休后调试器里没有了，源码取存下来的那一份
+    const len = d ? String(d.source).length : cap ? cap.source.length : null;
+    const h = provHead('ok', label, url, { hint: [what, req?.status ? '返回 ' + req.status : cap ? '返回 ' + cap.status : '', len !== null ? len.toLocaleString() + ' 个字符' + (cap?.truncated && !d ? '，只存了前面这些' : '') : ''].filter(Boolean).join('，') });
     return sc ? provClick(h, '在脚本列表里打开它', () => selectScript(sc)) : h;
+  };
+  // 2026-12-06 用户：「可以复制 412 或者提取到的 JS」。复制一段文字到剪贴板的一行
+  const copyLine = (label: string, get: () => string | null | undefined): HTMLElement => actionLink(label, '复制到剪贴板', () => {
+    const t = get();
+    if (!t) { setStatus(label + '：没有内容'); return; }
+    void navigator.clipboard.writeText(t).then(() => setStatus('✅ 已复制（' + t.length.toLocaleString() + ' 个字符）'), (e) => setStatus('复制失败：' + (e instanceof Error ? e.message : String(e))));
+  });
+  // 这个脚本的源码，用于「复制源码」：先用返回时存下的那一份（挑战 JS 退休后调试器里就没有了），没有再取调试器里还在的
+  const scriptSourceOf = (url: string): { text: string; truncated: boolean } | null => {
+    const cap = challengeScripts.get(url);
+    if (cap) return { text: cap.source, truncated: !!cap.truncated };
+    const d = [...discoveredScripts.values()].find((x) => x.url === url && typeof x.source === 'string');
+    return d ? { text: String(d.source), truncated: false } : null;
+  };
+  const copyScript = (url: string): HTMLElement[] => {
+    const src = scriptSourceOf(url);
+    return [copyLine('复制地址', () => url), ...(src ? [copyLine('复制源码（' + src.text.length.toLocaleString() + ' 个字符' + (src.truncated ? '，只存了前面这些' : '') + '）', () => src.text)] : [])];
   };
   if (ch || seed.length) {
     kids.push(provHead('ok', '挑战页', (ch ? '打开 ' + shortUrl(ch.url) : '页面文档') + ' 返回 412' + (seed.length ? '，同时用 Set-Cookie 发了 ' + seed.map((x) => x.name + '（' + (x.s.httpOnly ? 'HttpOnly，' : '') + cookieLifeText(x.s) + '）').join('、') : '')));
@@ -4426,7 +4482,7 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
       const seen = [...challengePages.values()].filter((p) => hostOf(p.url) === host).map((p) => p.facts.scripts.filter((s) => s.rm).map((s) => s.url).join(' ')).filter(Boolean);
       const urls = new Set(seen);
       const differ = urls.size < 2 ? '' : urls.size === seen.length ? '，这 ' + seen.length + ' 次挑战页的地址都不同' : '，这 ' + seen.length + ' 次挑战页里有 ' + urls.size + ' 个不同的地址';
-      for (const s of challengeJs) kids.push(scriptHead('挑战 JS', s.url, (s.rm ? '412 页面里 r="m" 的外链脚本' : '412 页面里的外链脚本') + differ));
+      for (const s of challengeJs) { kids.push(scriptHead('挑战 JS', s.url, (s.rm ? '412 页面里 r="m" 的外链脚本' : '412 页面里的外链脚本') + differ)); kids.push(...copyScript(s.url)); }
       if (cf.ts) {
         const other = cf.ts.keys.filter((k) => k !== 'nsd' && k !== 'cd');
         kids.push(provLine('info', '$_ts：' + [cf.ts.nsd !== null ? 'nsd = ' + cf.ts.nsd : '', cf.ts.cdChars !== null ? 'cd ' + cf.ts.cdChars.toLocaleString() + ' 个字符' : '', other.length ? '另外赋值了 ' + other.join('、') : ''].filter(Boolean).join('，') + '（412 页面里的内联脚本赋值）'));
@@ -4435,6 +4491,7 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
       if (cf.entry) kids.push(provLine('info', '入口：412 页面最后调用 ' + cf.entry + '()'));
       kids.push(provLine('info', '412 返回的 HTML（' + page.html.length.toLocaleString() + ' 个字符' + (page.truncated ? '，只存了前面这些' : '') + '，点开看全部）：'));
       kids.push(bodyBlock(page.html, { plain: true }));
+      kids.push(copyLine('复制 412 的 HTML', () => page.html));
     } else if (rs.ts || rs.guard.length) kids.push(provEvidence('页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值' + (rs.guard.length ? '，保护脚本 ' + rs.guard.slice(0, 3).map((g) => shortUrl(g.url) + '（' + g.size.toLocaleString() + ' 个字符）').join('、') + '读它' : '')
       + '。HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发'));
   }
@@ -4447,7 +4504,7 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
   const written = again ? (again.x.cookies ?? []).filter((c) => !cookieSetBy(c.name).length).map((c) => c.name) : [];
   if (again?.ts) {
     kids.push(provHead('ok', '重新打开文档', shortUrl(again.x.url) + (again.x.status ? '，返回 ' + again.x.status : '')));
-    for (const g of guard2) kids.push(scriptHead('这一页的保护脚本', g.url, '读 $_ts 的外链脚本'));
+    for (const g of guard2) { kids.push(scriptHead('这一页的保护脚本', g.url, '读 $_ts 的外链脚本')); kids.push(...copyScript(g.url)); }
     kids.push(provEvidence('参数 ' + again.ts.name + ' 的值是毫秒时间戳（离发出这个请求 ' + Math.abs(again.ts.delta) + ' 毫秒）'
       + (written.length ? '；这次带上了页面脚本写的 Cookie ' + written.slice(0, 3).join('、') + '（服务器没有用 Set-Cookie 设过）' : '')));
   }
@@ -4477,6 +4534,7 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
     kids.push(provEvidence('这次页面加载里发往 ' + host + ' 的接口请求都带着它，每个请求的值都不同；点上面的字段看它的值怎么变、各个值共有的一段。开始记录加密调用再刷新页面，能看到是哪个函数在发出前加上的'));
   }
   // 复现：看到了挑战页的 HTML 时按这次看到的顺序写（用户整理的流程第 7 节：挑战页 → 挑战 JS → 写 Cookie、重新打开 → 第二份保护脚本 → 每个请求现算）
+  // 2026-12-06 用户决定保留这一节，照旧
   const steps: string[] = [];
   if (ch && page) {
     const w = written.slice(0, 2).join('、');
@@ -9586,6 +9644,13 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       // 只读一遍 HTML（几 KB），「瑞数」一节每次显示都用这一份
       challengePages.set(ev.requestId, { url: ev.url, status: ev.status, html: ev.html, ...(ev.truncated ? { truncated: true } : {}), facts: challengeFacts(ev.html, ev.url) });
       while (challengePages.size > 8) challengePages.delete(challengePages.keys().next().value as string);
+      break;
+    }
+
+    case 'network-challenge-script': {
+      challengeScripts.delete(ev.url);
+      challengeScripts.set(ev.url, { url: ev.url, documentURL: ev.documentURL, status: ev.status, source: ev.source, ...(ev.truncated ? { truncated: true } : {}) });
+      while (challengeScripts.size > 8) challengeScripts.delete(challengeScripts.keys().next().value as string);
       break;
     }
 
