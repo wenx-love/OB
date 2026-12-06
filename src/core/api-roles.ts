@@ -80,7 +80,7 @@ export function isFixedBinding(b: Binding): boolean {
  * 结果按函数节点缓存（同一个函数里的多个变量共用一次扫描）。
  */
 const evalScanCache = new WeakMap<t.Node, { unknown: boolean; written: Set<string> }>();
-function evalMayWrite(block: t.Node, name: string): boolean {
+export function evalMayWrite(block: t.Node, name: string): boolean {
   let r = evalScanCache.get(block);
   if (!r) {
     const res = { unknown: false, written: new Set<string>() };

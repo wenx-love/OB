@@ -38,6 +38,7 @@ import {
 } from './transforms/control-flow-recovery.js';
 import { inlineReadOnlyObjects, type ObjectRejection } from './transforms/read-only-objects.js';
 import { inlineArrayConstants } from './transforms/array-constants.js';
+import { inlineDecodedLocals, readsAfterDeclaration } from './transforms/decoded-locals.js';
 import type { File } from '@babel/types';
 import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from './eval-annotate.js';
 import { applySemanticNames, moveNotesToLineEndMapped, addLineNote, type SemanticPlanItem } from './semantic-names.js';
@@ -68,6 +69,7 @@ export type RestoredViewRule =
   | 'object-proxy-call'
   | 'object-assembly'
   | 'array-constant'
+  | 'decoded-local'
   | 'eval-annotation'
   | 'semantic-name'
   | 'fixed-value'
@@ -264,6 +266,10 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
 
   // 2. 可证明的静态变换（在派生源码的 AST 上；节点的 start/end 是派生源码偏移）
   const ast = parseCode(derived);
+  // 运行时替换写进派生源码的字面量（区间正好是一处替换）：初值是它的局部变量，读取处也能换成值（decoded-locals.ts）
+  const verifiedSpans = new Set<string>();
+  splices.forEach((a, i) => verifiedSpans.add(dStarts[i] + ':' + (dStarts[i] + a.replaced.length)));
+  const isVerifiedLiteral = (n: t.Node): boolean => typeof n.start === 'number' && typeof n.end === 'number' && verifiedSpans.has(n.start + ':' + n.end);
   const raws: RawChange[] = [];
   let dispatchRejections: DispatchUnflattenRejection[] = [];
   let objectRejections: ObjectRejection[] = [];
@@ -275,6 +281,13 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     // 放在 staticMembers 之前：window["currentScript"] 同一轮就写成 window.currentScript
     for (const a of inlineArrayConstants(ast)) {
       raws.push({ rule: 'array-constant', start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.original, replaced: a.replaced });
+    }
+    // 2026-12-06 同花顺 chameleon（d2 转来）：初值是运行时替换出的值、此后从不重新赋值的局部变量（var o = "all"），
+    // 一定在赋值之后执行的读取换成这个值。放在 foldLiterals 之前：Wn[o + "ow"] 同一轮就折成 Wn.allow
+    if (verifiedSpans.size) {
+      for (const a of inlineDecodedLocals(ast, isVerifiedLiteral)) {
+        raws.push({ rule: 'decoded-local', start: a.range.start, end: a.range.end, inexact: a.range.start === null, derivedText: a.name, replaced: a.replaced });
+      }
     }
     foldLiterals(ast, raws);
     staticMembers(ast, raws);
@@ -421,35 +434,14 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
             if (src.kind === 'page' && f.loads !== 'stable' && b.path.isVariableDeclarator()) {
               t.addComment(b.path.node, 'trailing', ' 来自页面提供的 ' + src.input + '：按断点读到的值直接替换（重新加载页面读到不同的值会撤回）', true);
             }
-            const declFn = b.scope.getFunctionParent();
-            const declEnd = (b.path.parentPath?.node?.end ?? b.path.node.end) as number;
-            // 写在后面不等于执行在后面（try 里抛错后 catch 读取、switch 跳到后面的 case）。要求读取位于声明语句所在语句列表里、
-            // 声明语句之后的某条语句中：走到那里就一定已经执行过声明（DeepSeek 复核 d765fa0 的 try/catch 反例）
-            const declStmt = b.path.parentPath?.isVariableDeclaration() ? b.path.parentPath : null;
-            const afterDecl = (p: any): boolean => {
-              if (!declStmt || typeof declStmt.listKey !== 'string') return false;
-              // 同一条 var 语句里写在后面的声明项：声明项从左到右执行，走到那一项时这个变量已经赋了值
-              // （2026-11-30 用户：qccqcc 的 var _0x528173 = …, _0x33afe2 = …, …, _0x5c446b = function () { …_0x528173… } 没有替换）
-              const later = p.findParent((x: any) => x.parentPath === declStmt && x.listKey === 'declarations');
-              if (later && typeof later.key === 'number' && later.key > (b.path.key as number)) return true;
-              const holder = p.findParent((x: any) => x.parentPath === declStmt.parentPath && x.listKey === declStmt.listKey);
-              return !!holder && typeof holder.key === 'number' && holder.key > (declStmt.key as number);
-            };
+            // 只换一定在赋值之后执行的读取（decoded-locals.ts 的 readsAfterDeclaration，与解码值局部变量同一个判断）：
+            // 写在后面不等于执行在后面（try 里抛错后 catch 读取、switch 跳到后面的 case；DeepSeek 复核 d765fa0 的 try/catch 反例）；
+            // 同一条 var 语句里写在后面的声明项算（2026-11-30 用户：qccqcc 的 var _0x528173 = …, …, _0x5c446b = function () { …_0x528173… } 没有替换）；
+            // 嵌套函数里的要写在声明之后、不能是函数声明（会被提升）
             let count = 0;
             const literal = (): t.Expression => (f.kind === 'number' ? (t.valueToNode(Number(f.value)) as t.Expression) : f.kind === 'boolean' ? t.booleanLiteral(f.value === 'true') : t.stringLiteral(f.value));
-            for (const r of b.referencePaths) {
+            for (const r of readsAfterDeclaration(b as any)) {
               const rn = r.node;
-              if (r.parentPath?.isUnaryExpression({ operator: 'typeof' }) || typeof rn.start !== 'number') continue;
-              const fn = r.getFunctionParent();
-              let safe = false;
-              if (fn && fn.scope !== declFn) {
-                // 嵌套函数：包着它、直接属于声明作用域的那个函数要写在声明之后，或是函数表达式（赋值后才可能被调用）
-                let top = fn;
-                while (top.getFunctionParent() && top.getFunctionParent()!.scope !== declFn) top = top.getFunctionParent()!;
-                // 函数声明会被提升，写在后面也可能在赋值前被调用：不换；函数表达式要写在声明之后
-                safe = !top.isFunctionDeclaration() && afterDecl(top);
-              } else safe = afterDecl(r) && !r.findParent((x: any) => x.isLoop() && (x.node.start as number) < declEnd);
-              if (!safe) continue;
               const lit = literal();
               keepLoc(lit, rn);
               const [np] = r.replaceWith(lit) as any[];
@@ -533,6 +525,9 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
     }
     for (const h of heldG) changes.push({ kind: 'runtime', rule: 'fixed-value', line: 0, column: -1, exact: false, original: h.name, replaced: '页面全局变量没有换成值：' + h.why });
   }
+  // 2026-12-06 同花顺 chameleon：定值、页面全局变量换成值并折叠以后才出现的 obj["名字"]（Wn[o + In] → Wn["allow"]，
+  // In 是断点时读到的定值）：静态化简那几轮已经过去了，这里再写成 obj.名字。没有代入过值就不用再走一遍
+  if (locSpans.length) staticMembers(ast, raws);
 
   // 3a'. 代码能证明不变的变量（面板据此把断点时读到的值交回来）
   const fixedBindings: RestoredView['fixedBindings'] = [];
