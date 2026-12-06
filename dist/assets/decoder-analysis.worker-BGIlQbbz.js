@@ -44106,6 +44106,28 @@ const SANDBOX_SAFE_GLOBALS = /* @__PURE__ */ new Set([
   "ArrayBuffer"
 ]);
 const SANDBOX_LOOP_LIMIT = 2e7;
+const MAX_SCOPE_ANCHORS = 4;
+function scopeAnchorsOf(body, scope2) {
+  const out = [];
+  const add = (fn, name) => {
+    const b = scope2.getBinding(name);
+    if (!b || b.constantViolations.length > 0 || fn.start == null || fn.end == null) return;
+    let arity = 0;
+    for (const p of fn.params) {
+      if (libExports$2.isAssignmentPattern(p) || libExports$2.isRestElement(p)) break;
+      arity++;
+    }
+    out.push({ start: fn.start, end: fn.end, arity, names: [name] });
+  };
+  for (const st of body) {
+    const n = st.node;
+    if (libExports$2.isFunctionDeclaration(n) && n.id) add(n, n.id.name);
+    else if (libExports$2.isVariableDeclaration(n) && n.kind === "const") {
+      for (const d of n.declarations) if (libExports$2.isIdentifier(d.id) && (libExports$2.isFunctionExpression(d.init) || libExports$2.isArrowFunctionExpression(d.init)) && !(libExports$2.isFunctionExpression(d.init) && d.init.id)) add(d.init, d.id.name);
+    }
+  }
+  return out.sort((a, b) => a.end - a.start - (b.end - b.start)).slice(0, MAX_SCOPE_ANCHORS);
+}
 function refsOf(stmt, programScope) {
   const inside2 = (p) => {
     for (let q = p; q; q = q.parentPath) if (q.node === stmt.node) return true;
@@ -44296,7 +44318,8 @@ function planFromContainer(source, rootName, programPath0, body, owner, rootIdx,
   const text2 = statements2.map((s) => s.kind === "SequenceExpressionItem" ? "(" + source.slice(s.start, s.end) + ")" : source.slice(s.start, s.end)).join(";\n");
   const module = programPath0.node.sourceType === "module";
   const strict = container.strict;
-  return { ok: true, rootName, statements: statements2, program: instrumentLoops(text2), stateExpr: arrayStateExpr(body, closure), strict, module };
+  const scopeAnchors = module ? scopeAnchorsOf(programPath0.get("body"), programPath0.scope) : [];
+  return { ok: true, rootName, statements: statements2, program: instrumentLoops(text2), stateExpr: arrayStateExpr(body, closure), strict, module, ...scopeAnchors.length ? { scopeAnchors } : {} };
 }
 function rotationLike(expr, names) {
   let e = expr;

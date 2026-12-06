@@ -2654,6 +2654,28 @@ const SANDBOX_SAFE_GLOBALS = /* @__PURE__ */ new Set([
 ]);
 const SANDBOX_LOOP_LIMIT = 2e7;
 const MIN_CROSS_CHECK = 3;
+const MAX_SCOPE_ANCHORS = 4;
+function scopeAnchorsOf(body, scope) {
+  const out = [];
+  const add = (fn, name) => {
+    const b = scope.getBinding(name);
+    if (!b || b.constantViolations.length > 0 || fn.start == null || fn.end == null) return;
+    let arity = 0;
+    for (const p of fn.params) {
+      if (libExports.isAssignmentPattern(p) || libExports.isRestElement(p)) break;
+      arity++;
+    }
+    out.push({ start: fn.start, end: fn.end, arity, names: [name] });
+  };
+  for (const st of body) {
+    const n = st.node;
+    if (libExports.isFunctionDeclaration(n) && n.id) add(n, n.id.name);
+    else if (libExports.isVariableDeclaration(n) && n.kind === "const") {
+      for (const d of n.declarations) if (libExports.isIdentifier(d.id) && (libExports.isFunctionExpression(d.init) || libExports.isArrowFunctionExpression(d.init)) && !(libExports.isFunctionExpression(d.init) && d.init.id)) add(d.init, d.id.name);
+    }
+  }
+  return out.sort((a, b) => a.end - a.start - (b.end - b.start)).slice(0, MAX_SCOPE_ANCHORS);
+}
 function refsOf(stmt, programScope) {
   const inside2 = (p) => {
     for (let q = p; q; q = q.parentPath) if (q.node === stmt.node) return true;
@@ -2844,7 +2866,8 @@ function planFromContainer(source, rootName, programPath0, body, owner, rootIdx,
   const text = statements.map((s) => s.kind === "SequenceExpressionItem" ? "(" + source.slice(s.start, s.end) + ")" : source.slice(s.start, s.end)).join(";\n");
   const module = programPath0.node.sourceType === "module";
   const strict = container.strict;
-  return { ok: true, rootName, statements, program: instrumentLoops(text), stateExpr: arrayStateExpr(body, closure), strict, module };
+  const scopeAnchors = module ? scopeAnchorsOf(programPath0.get("body"), programPath0.scope) : [];
+  return { ok: true, rootName, statements, program: instrumentLoops(text), stateExpr: arrayStateExpr(body, closure), strict, module, ...scopeAnchors.length ? { scopeAnchors } : {} };
 }
 function isArrayFunction(n, name) {
   if (!libExports.isFunctionDeclaration(n) || n.id?.name !== name || n.params.length !== 0) return false;
@@ -4851,6 +4874,11 @@ function initManualPanel(ctx) {
   }
   async function evalInFrame(frame, expression, full = false) {
     const contextId = frame.contextId;
+    const anchors = frame.moduleAnchors;
+    if (typeof contextId === "number" && anchors && anchors.length) {
+      const m = await request({ type: "manual-capture-evaluate-module", contextId, anchors, expression, ...full ? { full: true } : {} }, "manual-capture-evaluate-module-response");
+      return m && m.data || { success: false, error: "Background 没有返回结果" };
+    }
     if (typeof contextId === "number") {
       const g2 = await request({ type: "manual-capture-evaluate-global", contextId, expression, ...full ? { full: true } : {} }, "manual-capture-evaluate-global-response");
       return g2 && g2.data || { success: false, error: "Background 没有返回结果" };
@@ -4943,7 +4971,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-DtHQphim.js",
+          "/assets/decoder-analysis.worker-BGIlQbbz.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -6159,9 +6187,7 @@ function initManualPanel(ctx) {
     }
     return out;
   }
-  async function closureEval(target, fns, evals) {
-    const ds = target.scriptId ? ctx.getScript(target.scriptId) : void 0;
-    if (!ds || typeof ds.executionContextId !== "number" || typeof ds.source !== "string" || ds.url !== target.url || ds.source !== target.source || fns.length === 0) return null;
+  function closureTargetsOf(ds, fns) {
     const starts = cachedLineStarts(ds.scriptId + ":" + ds.source.length, ds.source);
     const pos2 = (o) => {
       let lo = 0, hi = starts.length - 1;
@@ -6172,11 +6198,16 @@ function initManualPanel(ctx) {
       }
       return { line: lo + (ds.startLine ?? 0), col: o - starts[lo] + (lo === 0 ? ds.startColumn ?? 0 : 0) };
     };
-    const targets = fns.map((f) => {
-      const lead = /^static\s+/.exec(target.source.slice(f.start, f.end))?.[0].length ?? 0;
+    return fns.map((f) => {
+      const lead = /^static\s+/.exec(ds.source.slice(f.start, f.end))?.[0].length ?? 0;
       const s = pos2(f.start), e = pos2(f.end);
-      return { key: f.key, source: target.source.slice(f.start + lead, f.end), arity: f.arity, names: f.names, ...f.deep ? { deep: true } : {}, scriptId: ds.scriptId, startLine: s.line, startColumn: s.col, endLine: e.line, endColumn: e.col };
+      return { key: f.key, source: ds.source.slice(f.start + lead, f.end), arity: f.arity, names: f.names, ...f.deep ? { deep: true } : {}, scriptId: ds.scriptId, startLine: s.line, startColumn: s.col, endLine: e.line, endColumn: e.col };
     });
+  }
+  async function closureEval(target, fns, evals) {
+    const ds = target.scriptId ? ctx.getScript(target.scriptId) : void 0;
+    if (!ds || typeof ds.executionContextId !== "number" || typeof ds.source !== "string" || ds.url !== target.url || ds.source !== target.source || fns.length === 0) return null;
+    const targets = closureTargetsOf(ds, fns);
     try {
       const t0 = Date.now();
       const r = await request({ type: "manual-capture-closure-eval", contextId: ds.executionContextId, targets, evals }, "manual-capture-closure-eval-response");
@@ -6450,10 +6481,11 @@ function initManualPanel(ctx) {
     if (cands.length === 0) return;
     const vs = { scriptId: script.scriptId, source: script.source, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
     const getAst = () => astOf2(script);
-    const frame = { index: -1, pauseId: -1, scriptUrl: script.url, contextId: script.executionContextId };
+    const frame = { index: -1, pauseId: -1, callFrameId: "", functionName: "", scriptId, scriptUrl: script.url, location: { lineNumber: 0, columnNumber: 0 }, scopeTypes: [], contextId: script.executionContextId };
     const waiting = [];
     const notTop = [];
     const seen = /* @__PURE__ */ new Set();
+    let inModule = false;
     for (const cand of cands) {
       await yieldToUi();
       if (paused) return;
@@ -6468,6 +6500,14 @@ function initManualPanel(ctx) {
         if (top.code === "parse-failed") return;
         notTop.push(cand.name);
         continue;
+      }
+      if (top.module) {
+        inModule = true;
+        if (!frame.moduleAnchors && top.scopeAnchors?.length) frame.moduleAnchors = closureTargetsOf(script, top.scopeAnchors.map((a, i) => ({ key: "m" + i, ...a })));
+        if (!frame.moduleAnchors) {
+          notTop.push(cand.name);
+          continue;
+        }
       }
       let cached;
       try {
@@ -6489,7 +6529,8 @@ function initManualPanel(ctx) {
       if (notTop.length) ctx.log("info", "解码函数 " + notTop.join("、") + " 不在脚本顶层（全局读不到）：要在 Sources 里下断点才能解码");
       return;
     }
-    setResult("没有断点：解码函数在脚本顶层，正在页面里只读核对（不暂停页面）…");
+    const where = inModule ? "解码函数在模块脚本的顶层，在页面里按模块里的函数找到模块作用域" : "解码函数在脚本顶层";
+    setResult("没有断点：" + where + "，正在页面里只读核对（不暂停页面）…");
     const sampleLines = [];
     const blockedRoots = /* @__PURE__ */ new Set();
     const tried = /* @__PURE__ */ new Set();
@@ -6511,9 +6552,9 @@ function initManualPanel(ctx) {
     const sb = await sandboxFill(frame, script, waiting, perPause, trusted);
     if (paused) return;
     const okSamples = sampleLines.filter((l) => l.startsWith("✅")).length;
-    const lines = ["没有断点：解码函数在脚本顶层，在页面里只读核对（不暂停页面，求值同样禁止副作用）。", ...okSamples ? ["页面里直接求出 " + okSamples + " 个值作为核对样本" + (blockedRoots.size ? "（" + [...blockedRoots].join("、") + " 调用时会写缓存，页面拒绝求值）" : "")] : blockedRoots.size ? ["在页面里直接求值被拒绝（" + [...blockedRoots].join("、") + " 调用时会写缓存），改用字符串数组核对"] : [], ...sb.lines];
+    const lines = ["没有断点：" + where + "，在页面里只读核对（不暂停页面，求值同样禁止副作用）。", ...okSamples ? ["页面里直接求出 " + okSamples + " 个值作为核对样本" + (blockedRoots.size ? "（" + [...blockedRoots].join("、") + " 调用时会写缓存，页面拒绝求值）" : "")] : blockedRoots.size ? ["在页面里直接求值被拒绝（" + [...blockedRoots].join("、") + " 调用时会写缓存），改用字符串数组核对"] : [], ...sb.lines];
     if (notTop.length) lines.push("解码函数 " + notTop.join("、") + " 不在脚本顶层：要在 Sources 里下断点才能解码它的调用");
-    await readPageGlobals(frame, script, null, []).catch(() => void 0);
+    await readPageGlobals({ ...frame, moduleAnchors: void 0 }, script, null, []).catch(() => void 0);
     if (paused) return;
     let applied = "";
     if ((sb.ok > 0 || okSamples > 0) && ctx.autoApply) applied = await ctx.autoApply(scriptId);
@@ -15172,7 +15213,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-DtHQphim.js",
+        "/assets/decoder-analysis.worker-BGIlQbbz.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -16320,7 +16361,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-DtHQphim.js",
+          "/assets/decoder-analysis.worker-BGIlQbbz.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -21900,7 +21941,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-DtHQphim.js",
+        "/assets/decoder-analysis.worker-BGIlQbbz.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
