@@ -5131,7 +5131,9 @@ async function explainCallValue(what: string, a: CallValue, as: string | undefin
   }
   return out;
 }
-interface RecordedVerdict { lines: HTMLElement[]; settled: boolean; note: string; nameComputed?: boolean; located?: boolean; process?: HTMLElement[] }
+interface RecordedVerdict { lines: HTMLElement[]; settled: boolean; note: string; nameComputed?: boolean; located?: boolean; process?: HTMLElement[];
+  /** 算出这个值的那次加密调用（上面写了它的调用栈）的各帧：写入位置在这些帧经过的地方的，就是这次的值的写入位置 */
+  frames?: { scriptId: string; lineNumber: number; columnNumber: number }[] }
 /**
  * 2026-12-05 用户（ccprec）：「就是那种不确定的加密方式能不能像这样写一下」「我要的是所有网站」。
  * 算法认不出来时，把这次调用里记录到的过程写出来：它先后调用了哪些函数、各自拿到什么、算出什么、最后的输出由哪几段组成。
@@ -5780,6 +5782,7 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
             : callRec.active ? '' : '；点「再记录」会从这个字段的写入位置所在的函数往里追'));
   }
   if (shown) {
+    res.frames = shown.frames.map((x) => ({ scriptId: x.scriptId, lineNumber: x.lineNumber, columnNumber: x.columnNumber }));
     // 库里一层层传出来的：调用栈按认出的加密函数写（加密函数、加密函数内部、这里调用了加密），不写「算出这个值的函数」
     const st = await callStackRows(shown, shownMarks, alive, produced && !through, '加密', 'field', through);
     if (!st) return null;
@@ -5887,6 +5890,16 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     e.stack.push({ frame: i, offset: at.offset });
     byScript.set(at.sc, e);
   });
+  // 2026-12-06 Fable 复核（nhsa 的 x-tif-signature、encData）：请求拦截器里写的字段，发请求时调用栈上没有它（拦截器早就返回了），
+  // 但上面记录到的、算出这个值的那次加密调用的调用栈经过它：这几帧在各脚本里的位置（原文偏移）
+  const recAt = new Map<Script, number[]>();
+  for (const fr of recorded?.frames ?? []) {
+    const at = frameScriptOffset(fr);
+    if (!at) continue;
+    const list = recAt.get(at.sc) ?? [];
+    list.push(at.offset);
+    recAt.set(at.sc, list);
+  }
   // 发这次请求之前的暂停：调用栈上各帧在各脚本里的位置（原文偏移）
   const pausedAt = new Map<Script, number[]>();
   for (const p of pauseTrail) {
@@ -5899,7 +5912,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
       pausedAt.set(at.sc, list);
     }
   }
-  interface Prep { sc: Script; scriptId: string; restored: boolean; code: string; stack: StackOffset[]; paused: number[]; writers: FieldWriter[]; offStack: boolean }
+  interface Prep { sc: Script; scriptId: string; restored: boolean; code: string; stack: StackOffset[]; paused: number[]; rec: number[]; writers: FieldWriter[]; offStack: boolean }
   const prepared: Prep[] = [];
   const progress = (text: string): void => { out.replaceChildren(...lines.slice(0, headEnd), provLine('info', text)); };
   const keepWriters = (wk: string, ws: FieldWriter[]): void => { if (writersBy.size >= 64) writersBy.delete(writersBy.keys().next().value as string); writersBy.set(wk, ws); };
@@ -6009,8 +6022,10 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
       keepWriters(wk, writers);
     }
     const stack = rawStack.map((s) => ({ frame: s.frame, offset: restored ? (mapRange(pm!, 'input-to-gen', s.offset, s.offset + 1, code)?.start ?? -1) : s.offset })).filter((s) => s.offset >= 0);
-    const paused = (pausedAt.get(sc) ?? []).map((o) => restored ? (mapRange(pm!, 'input-to-gen', o, o + 1, code)?.start ?? -1) : o).filter((o) => o >= 0);
-    prepared.push({ sc, scriptId, restored, code, stack, paused, writers, offStack });
+    const toView = (o: number): number => (restored ? (mapRange(pm!, 'input-to-gen', o, o + 1, code)?.start ?? -1) : o);
+    const paused = (pausedAt.get(sc) ?? []).map(toView).filter((o) => o >= 0);
+    const rec = (recAt.get(sc) ?? []).map(toView).filter((o) => o >= 0);
+    prepared.push({ sc, scriptId, restored, code, stack, paused, rec, writers, offStack });
     return true;
   };
   // 要等还原视图的几个脚本同时生成（各在自己的 Worker 里），下面按原来的顺序一个个取用：结果与一个个生成时相同，只是不用一个等一个
@@ -6039,7 +6054,9 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   { const got = await relate(byScript.size > 0 && prepared.every((p) => p.writers.length === 0) && candidates().length > PROV_EXTRA_MAX); if (!got) return; res = got; }
   // 调用栈上的脚本里没有确认的写入（在调用栈上的、发请求前调用过的）：写它的函数所在的脚本可能整个都不在调用栈上。
   // 先看原文里像是写了这个字段的脚本（调用栈上的函数调用到的模块所在的排前面）；还没有，再把调用到的模块所在的脚本找来接上中间那一层
-  const confirmed = (): boolean => res.related.some((ws) => ws.some((w) => w.role === 'last' || w.role === 'on-stack' || w.role === 'called-before'));
+  // 记录到的、算出这个值的那次加密调用经过的写入也算确认了（不用再去找不在调用栈上的脚本）
+  const confirmed = (): boolean => res.related.some((ws, i) => ws.some((w) => w.role === 'last' || w.role === 'on-stack' || w.role === 'called-before'
+    || !!prepared[i]?.rec.some((o) => o >= w.start && o <= w.end)));
   let extraLeft = PROV_EXTRA_MAX;
   let skipped = 0;
   if (byScript.size > 0 && !confirmed()) {
@@ -6063,19 +6080,22 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   if (seq !== provSeq) return;
   const verdictPending = settledEarly ? null : provLine('info', '正在核对「' + f.path + '」的加密方式…');
   if (verdictPending) lines.splice(verdictAt, 0, verdictPending);
-  const found: { sc: Script; scriptId: string; w: RelatedWriter; restored: boolean; offStack: boolean; pausedIn?: boolean }[] = [];
+  const found: { sc: Script; scriptId: string; w: RelatedWriter; restored: boolean; offStack: boolean; pausedIn?: boolean; rec?: 'line' | 'fn' }[] = [];
   prepared.forEach((p, i) => {
     for (const w of res.related[i]) {
       // 断点停在过这个函数里（所在函数里最内层的那一个）：这次页面加载里、发这次请求之前，它执行过
       const pausedIn = !!w.fn && p.paused.some((o) => o >= w.fn!.start && o <= w.fn!.end);
-      found.push({ sc: p.sc, scriptId: p.scriptId, w, restored: p.restored, offStack: p.offStack, ...(pausedIn ? { pausedIn } : {}) });
+      // 算出这个值的那次加密调用经过这一处写入（line），或发生在它所在的函数执行期间（fn）
+      const rec = p.rec.some((o) => o >= w.start && o <= w.end) ? 'line' as const : w.fn && p.rec.some((o) => o >= w.fn!.start && o <= w.fn!.end) ? 'fn' as const : null;
+      found.push({ sc: p.sc, scriptId: p.scriptId, w, restored: p.restored, offStack: p.offStack, ...(pausedIn ? { pausedIn } : {}), ...(rec ? { rec } : {}) });
     }
   });
   // 每个脚本各自排出了一个「最后一次写入」：跨脚本只留离发请求最近（帧号最小）的那个，其余的就是在调用栈上
   const lasts = found.filter((x) => x.w.role === 'last').sort((a, b) => (a.w.frame ?? 99) - (b.w.frame ?? 99));
   for (const x of lasts.slice(1)) x.w = { ...x.w, role: 'on-stack' };
   const order: Record<RelatedWriter['role'], number> = { last: 0, 'on-stack': 1, branch: 2, 'called-before': 3, used: 4, callback: 5, 'after-call': 6, elsewhere: 7 };
-  found.sort((a, b) => order[a.w.role] - order[b.w.role] || Number(!!b.pausedIn) - Number(!!a.pausedIn) || Number(!!b.w.certain) - Number(!!a.w.certain)
+  const recRank = (x: { rec?: 'line' | 'fn' }): number => (x.rec === 'line' ? 0 : x.rec === 'fn' ? 1 : 2);
+  found.sort((a, b) => recRank(a) - recRank(b) || order[a.w.role] - order[b.w.role] || Number(!!b.pausedIn) - Number(!!a.pausedIn) || Number(!!b.w.certain) - Number(!!a.w.certain)
     || Number(a.offStack) - Number(b.offStack) || (a.w.through?.length ?? 0) - (b.w.through?.length ?? 0) || (a.w.frame ?? 99) - (b.w.frame ?? 99));
   // 往里追的起点（记录加密调用时用）：这个字段的写入位置，对回原文
   {
@@ -6124,6 +6144,16 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     tag.textContent = ROLE_TEXT[x.w.role] + (calledBy !== null ? calledBy : x.w.role === 'callback' ? '（传给 ' + (x.w.via || '别的函数') + '，发请求前执行完已返回）'
       : x.w.frame !== null && x.w.role !== 'last' && x.w.role !== 'elsewhere' ? '（帧 #' + x.w.frame + (x.w.via ? ' ' + x.w.via : '') + '）' : x.w.role === 'last' ? '（帧 #' + x.w.frame + '）' : '');
     if (ROLE_TIP[x.w.role]) tag.title = ROLE_TIP[x.w.role]!;
+    if (x.rec === 'line' && x.w.role !== 'last' && x.w.role !== 'on-stack') {
+      // 记录到的那次加密调用（返回值就是这个值）的调用栈经过这一行：这次的值就是这里写进去的，不再说「未确认」
+      row.className = 'req-writer role-last';
+      tag.classList.remove('lib');
+      tag.textContent = '这次的值写在这里（算出它的那次加密调用经过这一行）';
+      tag.title = '发请求那一刻的调用栈上没有这一行（请求拦截器之类，发请求之前就执行完返回了）；上面记录到的那次加密调用返回的正是这个值，它的调用栈经过这一行';
+    } else if (x.rec === 'line' || x.rec === 'fn') {
+      tag.classList.remove('lib');
+      tag.textContent += x.rec === 'line' ? ' · 算出这个值的那次加密调用经过这一行' : ' · 算出这个值的那次加密调用发生在这个函数里';
+    }
     if (x.pausedIn) {
       // 这次页面加载里、发这次请求之前断点停在过这个函数里：它确实执行过（是不是写给这次请求，看断点时的值）
       tag.classList.remove('lib');
