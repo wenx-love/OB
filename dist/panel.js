@@ -20441,6 +20441,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
     res.note = "记录到 " + cryptoCalls.length + " 次加密调用（发这次请求之前的 " + n + " 次）：没有哪一次的返回值是这个值" + (search?.kinds.length ? "，拿它们的参数按标准的 " + search.kinds.join("、") + "（连同 HMAC）重算也算不出" : "") + (search?.timedOut ? "（调用太多，没对完）" : "") + (callRec.startedAt > r.time ? "。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求" : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? "。这次请求是停止记录之后发的，算它的那几次调用没有记录：点记录期间发的那一次请求，或点「再记录」后让页面再发一次" : "。算它的函数不在记录着的函数里（名字被压缩了、算法是页面自己写的），或者算出来之后又处理过" + (callRec.seeds ? "；正在从写「" + callRec.seedField + "」的函数往里追（已追到 " + recPoints.filter((m) => m.kind === "traced" && m.depth >= 1 && m.ok).length + " 个函数）：每发一次请求追深一层，让页面再发一次，再点新请求里的这个字段" : callRec.active ? "" : "；点「再记录」会从这个字段的写入位置所在的函数往里追"));
   }
   if (shown) {
+    res.frames = shown.frames.map((x) => ({ scriptId: x.scriptId, lineNumber: x.lineNumber, columnNumber: x.columnNumber }));
     const st = await callStackRows(shown, shownMarks, alive, produced && !through, "加密", "field", through);
     if (!st) return null;
     if (st.place && shown.frames.length > 1) {
@@ -20547,6 +20548,14 @@ async function showFieldProvenance(r, f, out) {
     e.stack.push({ frame: i, offset: at.offset });
     byScript.set(at.sc, e);
   });
+  const recAt = /* @__PURE__ */ new Map();
+  for (const fr of recorded?.frames ?? []) {
+    const at = frameScriptOffset(fr);
+    if (!at) continue;
+    const list2 = recAt.get(at.sc) ?? [];
+    list2.push(at.offset);
+    recAt.set(at.sc, list2);
+  }
   const pausedAt = /* @__PURE__ */ new Map();
   for (const p of pauseTrail) {
     if (p.time > r.time) continue;
@@ -20664,8 +20673,10 @@ async function showFieldProvenance(r, f, out) {
       keepWriters(wk, writers);
     }
     const stack = rawStack.map((s) => ({ frame: s.frame, offset: restored ? mapRange(pm, "input-to-gen", s.offset, s.offset + 1, code)?.start ?? -1 : s.offset })).filter((s) => s.offset >= 0);
-    const paused = (pausedAt.get(sc) ?? []).map((o) => restored ? mapRange(pm, "input-to-gen", o, o + 1, code)?.start ?? -1 : o).filter((o) => o >= 0);
-    prepared.push({ sc, scriptId, restored, code, stack, paused, writers, offStack });
+    const toView = (o) => restored ? mapRange(pm, "input-to-gen", o, o + 1, code)?.start ?? -1 : o;
+    const paused = (pausedAt.get(sc) ?? []).map(toView).filter((o) => o >= 0);
+    const rec = (recAt.get(sc) ?? []).map(toView).filter((o) => o >= 0);
+    prepared.push({ sc, scriptId, restored, code, stack, paused, rec, writers, offStack });
     return true;
   };
   const firstScripts = [...byScript].slice(0, PROV_SCRIPT_MAX);
@@ -20686,7 +20697,7 @@ async function showFieldProvenance(r, f, out) {
     if (!got) return;
     res = got;
   }
-  const confirmed = () => res.related.some((ws) => ws.some((w) => w.role === "last" || w.role === "on-stack" || w.role === "called-before"));
+  const confirmed = () => res.related.some((ws, i) => ws.some((w) => w.role === "last" || w.role === "on-stack" || w.role === "called-before" || !!prepared[i]?.rec.some((o) => o >= w.start && o <= w.end)));
   let extraLeft = PROV_EXTRA_MAX;
   let skipped = 0;
   if (byScript.size > 0 && !confirmed()) {
@@ -20730,13 +20741,15 @@ async function showFieldProvenance(r, f, out) {
   prepared.forEach((p, i) => {
     for (const w of res.related[i]) {
       const pausedIn = !!w.fn && p.paused.some((o) => o >= w.fn.start && o <= w.fn.end);
-      found.push({ sc: p.sc, scriptId: p.scriptId, w, restored: p.restored, offStack: p.offStack, ...pausedIn ? { pausedIn } : {} });
+      const rec = p.rec.some((o) => o >= w.start && o <= w.end) ? "line" : w.fn && p.rec.some((o) => o >= w.fn.start && o <= w.fn.end) ? "fn" : null;
+      found.push({ sc: p.sc, scriptId: p.scriptId, w, restored: p.restored, offStack: p.offStack, ...pausedIn ? { pausedIn } : {}, ...rec ? { rec } : {} });
     }
   });
   const lasts = found.filter((x) => x.w.role === "last").sort((a, b) => (a.w.frame ?? 99) - (b.w.frame ?? 99));
   for (const x of lasts.slice(1)) x.w = { ...x.w, role: "on-stack" };
   const order = { last: 0, "on-stack": 1, branch: 2, "called-before": 3, used: 4, callback: 5, "after-call": 6, elsewhere: 7 };
-  found.sort((a, b) => order[a.w.role] - order[b.w.role] || Number(!!b.pausedIn) - Number(!!a.pausedIn) || Number(!!b.w.certain) - Number(!!a.w.certain) || Number(a.offStack) - Number(b.offStack) || (a.w.through?.length ?? 0) - (b.w.through?.length ?? 0) || (a.w.frame ?? 99) - (b.w.frame ?? 99));
+  const recRank = (x) => x.rec === "line" ? 0 : x.rec === "fn" ? 1 : 2;
+  found.sort((a, b) => recRank(a) - recRank(b) || order[a.w.role] - order[b.w.role] || Number(!!b.pausedIn) - Number(!!a.pausedIn) || Number(!!b.w.certain) - Number(!!a.w.certain) || Number(a.offStack) - Number(b.offStack) || (a.w.through?.length ?? 0) - (b.w.through?.length ?? 0) || (a.w.frame ?? 99) - (b.w.frame ?? 99));
   {
     const seeds = [];
     for (const x of found.slice(0, 8)) {
@@ -20770,6 +20783,15 @@ async function showFieldProvenance(r, f, out) {
     const calledBy = x.w.role === "called-before" ? (x.w.certain ? "" : "（静态推断）") + "（帧 #" + x.w.frame + " " + (x.w.via || "(匿名函数)") + (x.w.through?.length ? "，经 " + x.w.through.join(" → ") + " 调到这里" : "") + (x.w.callScript ? "，在 " + x.w.callScript + "第 " + x.w.callLine + " 行" : "") + (x.w.calledAs ? "，调用时用的名字是 " + x.w.calledAs : "") + (x.w.callbackOf ? "，是它传给 " + x.w.callbackOf + " 的回调" : "") + "）" : x.w.role === "used" ? "（静态推断）（帧 #" + x.w.frame + " " + (x.w.via || "(匿名函数)") + " 用到了 " + x.w.object + "）" : null;
     tag.textContent = ROLE_TEXT[x.w.role] + (calledBy !== null ? calledBy : x.w.role === "callback" ? "（传给 " + (x.w.via || "别的函数") + "，发请求前执行完已返回）" : x.w.frame !== null && x.w.role !== "last" && x.w.role !== "elsewhere" ? "（帧 #" + x.w.frame + (x.w.via ? " " + x.w.via : "") + "）" : x.w.role === "last" ? "（帧 #" + x.w.frame + "）" : "");
     if (ROLE_TIP[x.w.role]) tag.title = ROLE_TIP[x.w.role];
+    if (x.rec === "line" && x.w.role !== "last" && x.w.role !== "on-stack") {
+      row.className = "req-writer role-last";
+      tag.classList.remove("lib");
+      tag.textContent = "这次的值写在这里（算出它的那次加密调用经过这一行）";
+      tag.title = "发请求那一刻的调用栈上没有这一行（请求拦截器之类，发请求之前就执行完返回了）；上面记录到的那次加密调用返回的正是这个值，它的调用栈经过这一行";
+    } else if (x.rec === "line" || x.rec === "fn") {
+      tag.classList.remove("lib");
+      tag.textContent += x.rec === "line" ? " · 算出这个值的那次加密调用经过这一行" : " · 算出这个值的那次加密调用发生在这个函数里";
+    }
     if (x.pausedIn) {
       tag.classList.remove("lib");
       tag.textContent += " · 发请求前断点停过这个函数";
