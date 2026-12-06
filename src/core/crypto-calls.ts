@@ -21,7 +21,7 @@
  *   4. traceFns / computedHeaderWrites：认不出加密函数的（页面自己写的算法）从写这个字段的函数往里追，见文件末尾。
  */
 import * as t from '@babel/types';
-import type { NodePath } from '@babel/traverse';
+import type { Binding, NodePath } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
 import { detectCryptoConstants, fnName, publishedNames } from './crypto-detect.js';
@@ -711,6 +711,141 @@ export function valueAssigns(ast: File, code: string, offset: number): ValueAssi
     else add(n, null);
   }
   return out;
+}
+
+/**
+ * 2026-12-06 同花顺：写进请求的值来自一个函数（c = W()）时，这个函数返回的是什么，一层层往里跟（W 返回 r，r = qn.update()；
+ * qn.update 返回 R()；R 返回 Qn.encode(t)，t = E.toBuffer() …），不用暂停就能看到值是从哪个函数一路返回出来的。
+ *   returns：每个 return 返回的东西（逗号表达式取最后一个，a ? b : c、a || b 两边都算）。是一次调用的给出被调用的函数（callee，面板在闭包里求它的定义位置）；
+ *     是这个函数自己的变量的，跟到它在这个函数里得到值的那几处（via 是那一处的原文，是一次调用的给出 callee）；
+ *     args：返回的那次调用里，实参是这个函数自己的变量、由一次调用得到值的（Qn.encode(t) 的 t = E.toBuffer()）。
+ *   passes：这个函数里把要返回的那个变量当实参交出去的调用（W 里的 Wn.setCookie(On, r, …)、$n.set(Pn, r)）：args 是各个实参的范围，
+ *     valueArg 是那个变量是第几个。面板在闭包里求其它实参：读出来是请求里的哪个字段名，那就是写这个字段的调用。
+ * offset：V8 给的函数位置（[[FunctionLocation]]，同 traceFns 的 loc）。不在函数里：null
+ */
+export interface ValueReturn { start: number; end: number; text: string; callee?: string; via?: string; args?: string[] }
+export interface ValuePass { start: number; end: number; text: string; callee: string; valueArg: number; args: { start: number; end: number }[] }
+export interface ValueFlow { returns: ValueReturn[]; passes: ValuePass[] }
+export function valueFlow(ast: File, code: string, offset: number): ValueFlow | null {
+  let pick: NodePath<t.Function> | null = null;
+  traverse(ast, {
+    Function(p: NodePath<t.Function>) {
+      const f = p.node;
+      if (f.start == null || f.end == null || f.body.start == null || offset < f.start || offset > f.body.start) return;
+      const cur = pick as NodePath<t.Function> | null;
+      if (!cur || cur.node.end! - cur.node.start! > f.end - f.start) pick = p;
+    },
+  } as any);
+  const fn = pick as NodePath<t.Function> | null;
+  if (!fn) return null;
+  const text = (n: t.Node, max = 120): string => code.slice(n.start!, Math.min(n.end!, n.start! + max)).replace(/\s+/g, ' ');
+  const unwrap = (n: t.Node | null | undefined): t.Node | null => { let r = n ?? null; while (r && t.isParenthesizedExpression(r)) r = r.expression; return r; };
+  // 这个函数自己的变量（参数不算：值是调用的人给的）
+  const own = (p: NodePath, name: string): Binding | null => {
+    const b = p.scope.getBinding(name);
+    if (!b || b.kind === 'param') return null;
+    return (b.scope.getFunctionParent() ?? b.scope).block === fn.node ? b : null;
+  };
+  const inFn = (p: NodePath): boolean => p.getFunctionParent()?.node === fn.node;
+  // 一个变量在这个函数里得到值的那几处：声明时的初值、各处 =
+  const assignsOf = (b: Binding): { node: t.Node; rhs: t.Node | null }[] => {
+    const out: { node: t.Node; rhs: t.Node | null }[] = [];
+    if (t.isVariableDeclarator(b.path.node) && b.path.node.init) out.push({ node: b.path.node, rhs: unwrap(b.path.node.init) });
+    for (const v of b.constantViolations) {
+      if (!inFn(v)) continue;
+      const n = v.node;
+      out.push({ node: n, rhs: t.isAssignmentExpression(n) && n.operator === '=' ? unwrap(n.right) : null });
+    }
+    return out.filter((x) => x.node.start != null && x.node.end != null).slice(0, 4);
+  };
+  const leaves: NodePath[] = [];
+  const leafOf = (p: NodePath | null | undefined, depth = 0): void => {
+    if (!p?.node || depth > 6 || leaves.length >= 6) return;
+    const n = p.node;
+    if (t.isParenthesizedExpression(n)) return leafOf(p.get('expression') as NodePath, depth + 1);
+    if (t.isAwaitExpression(n)) return leafOf(p.get('argument') as NodePath, depth + 1);
+    if (t.isSequenceExpression(n)) { const es = p.get('expressions') as NodePath[]; return leafOf(es[es.length - 1], depth + 1); }
+    if (t.isConditionalExpression(n)) { leafOf(p.get('consequent') as NodePath, depth + 1); leafOf(p.get('alternate') as NodePath, depth + 1); return; }
+    if (t.isLogicalExpression(n)) { leafOf(p.get('left') as NodePath, depth + 1); leafOf(p.get('right') as NodePath, depth + 1); return; }
+    if (n.start != null && n.end != null) leaves.push(p);
+  };
+  if (!t.isBlockStatement(fn.node.body)) leafOf(fn.get('body') as NodePath);
+  fn.traverse({
+    Function(p: NodePath) { p.skip(); },
+    ReturnStatement(p: NodePath<t.ReturnStatement>) { if (p.node.argument) leafOf(p.get('argument') as NodePath); },
+  } as any);
+  const returns: ValueReturn[] = [];
+  const passes: ValuePass[] = [];
+  const followed: Binding[] = [];
+  for (const p of leaves) {
+    const n = p.node;
+    if (t.isCallExpression(n)) {
+      const callee = readableCallee(n.callee);
+      const args: string[] = [];
+      (p.get('arguments') as NodePath[]).forEach((a) => {
+        if (args.length >= 3 || !t.isIdentifier(a.node)) return;
+        const b = own(a, a.node.name);
+        const src = b ? assignsOf(b).find((x) => x.rhs && t.isCallExpression(x.rhs)) : undefined;
+        if (src) args.push(text(src.node));
+      });
+      returns.push({ start: n.start!, end: n.end!, text: text(n), ...(callee && callee !== 'this' ? { callee } : {}), ...(args.length ? { args } : {}) });
+    } else if (t.isIdentifier(n)) {
+      const b = own(p, n.name);
+      const srcs = b ? assignsOf(b) : [];
+      if (b && !followed.includes(b)) followed.push(b);
+      const calls = srcs.filter((x) => x.rhs && t.isCallExpression(x.rhs));
+      if (!calls.length) returns.push({ start: n.start!, end: n.end!, text: n.name });
+      for (const x of calls) {
+        const callee = readableCallee((x.rhs as t.CallExpression).callee);
+        returns.push({ start: n.start!, end: n.end!, text: n.name, via: text(x.node), ...(callee && callee !== 'this' ? { callee } : {}) });
+      }
+    } else if (!t.isLiteral(n)) {
+      returns.push({ start: n.start!, end: n.end!, text: text(n) });
+    }
+    if (returns.length >= 8) break;
+  }
+  // 把要返回的那个变量当实参交出去的调用
+  for (const b of followed) {
+    for (const ref of b.referencePaths) {
+      const call = ref.parentPath;
+      if (passes.length >= 8 || !call?.isCallExpression() || ref.listKey !== 'arguments' || !inFn(call)) continue;
+      const c = call.node as t.CallExpression;
+      const callee = readableCallee(c.callee);
+      if (!callee || c.start == null || c.end == null || passes.some((x) => x.start === c.start)) continue;
+      const args = c.arguments.filter((a) => a.start != null && a.end != null).map((a) => ({ start: a.start!, end: a.end! }));
+      if (args.length !== c.arguments.length) continue;
+      passes.push({ start: c.start, end: c.end, text: text(c), callee, valueArg: Number(ref.key), args });
+    }
+  }
+  return { returns, passes };
+}
+
+/**
+ * 2026-12-06 同花顺：在一个函数的闭包里求表达式之前，先看用到的名字是不是这个函数自己的（参数、var、let / const、里面的函数声明）。
+ * 压缩过的代码里一个字母的名字到处重用：W 自己的 t 在闭包里求，求到的是外面那一层的字符串表 t，读出来的值是错的。自己的变量不求。
+ * mode：loc——offset 是 V8 给的函数位置（参数表开始处，同 traceFns）；in——offset 在函数里，要最里面那一层。不在函数里：null
+ */
+export function ownNames(ast: File, offset: number, mode: 'loc' | 'in'): string[] | null {
+  let pick: NodePath<t.Function> | null = null;
+  traverse(ast, {
+    Function(p: NodePath<t.Function>) {
+      const f = p.node;
+      if (f.start == null || f.end == null || f.body.start == null) return;
+      if (mode === 'loc' ? offset < f.start || offset > f.body.start : offset < f.start || offset >= f.end) return;
+      const cur = pick as NodePath<t.Function> | null;
+      if (!cur || cur.node.end! - cur.node.start! > f.end - f.start) pick = p;
+    },
+  } as any);
+  const fn = pick as NodePath<t.Function> | null;
+  if (!fn) return null;
+  const names = new Set<string>(Object.keys(fn.scope.bindings));
+  fn.traverse({
+    Scopable(p: NodePath) {
+      if (p.isFunction()) { p.skip(); return; }
+      for (const k of Object.keys(p.scope.bindings)) names.add(k);
+    },
+  } as any);
+  return [...names].slice(0, 5000);
 }
 
 /**
