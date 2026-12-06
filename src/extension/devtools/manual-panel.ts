@@ -103,7 +103,9 @@ export interface ManualPanel {
    * 2026-12-02 不下断点也能解码：选中的脚本分析完成、页面没有暂停时调用。解码函数和字符串数组声明在脚本顶层（全局读得到）时，
    * 在脚本所在的执行上下文里只读核对后用沙箱补出全部调用并应用到右栏；解码函数在闭包里的仍要下断点
    */
-  decodeWithoutPause(scriptId: string): void;
+  decodeWithoutPause(scriptId: string): Promise<void>;
+  /** 在不下断点解码用的那个 Worker 里算（decoder-analysis.worker.ts 带 op 的请求）；Worker 用不了、出错、超时：null */
+  offThread<T>(req: Record<string, unknown>, timeoutMs?: number): Promise<T | null>;
   /** 清理网站缓存之后：停在断点上就重新分析这一处断点；没停就允许再做一次不下断点解码 */
   rerun(): void;
   /** 设置页「清理这个网站的缓存」：清掉手动断点取得的值（不改变当前的暂停状态） */
@@ -225,7 +227,8 @@ function noopPanel(): ManualPanel {
     onRecord() {},
     getCaptures: () => [],
     onScriptAnalyzed() {},
-    decodeWithoutPause() {},
+    decodeWithoutPause: async () => {},
+    offThread: async () => null,
     rerun() {},
     clearRecords() {},
     evaluateSelection: async () => null,
@@ -466,11 +469,18 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
    * 只有没有断点的这条路用它；断点命中时仍在主线程上直接算（那时用户在等值，源码也已经解析过，不多绕一圈）。
    */
   const PLAN_TIMEOUT_MS = 60000;
+  /** 不下断点解码时，Worker 里一批规划多少个调用 */
+  const PLAN_CHUNK = 8000;
   let planWorker: Worker | null = null;
   let planWorkerBroken = false;
   let planReqId = 0;
   const planPending = new Map<number, (r: unknown) => void>();
-  function offThread<T>(req: Record<string, unknown>): Promise<T | null> {
+  /**
+   * timeoutMs：等多久就不等了（交回 null，调用方照旧在主线程上算）。
+   * 2026-12-06 nhsa：面板应用解码值之前的验证与预检也用这一个实例（ManualPanel.offThread）：规划时解析过的脚本、建过的位置索引接着用。
+   * 另开一个 Worker 时，验证 6 万个解码值要 117 秒（主线程上 3 秒，那时规划已经在主线程上做过）
+   */
+  function offThread<T>(req: Record<string, unknown>, timeoutMs = PLAN_TIMEOUT_MS): Promise<T | null> {
     if (planWorkerBroken || typeof Worker === 'undefined') return Promise.resolve(null);
     try {
       if (!planWorker) {
@@ -494,7 +504,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       const id = ++planReqId;
       const w = planWorker;
       return new Promise<T | null>((resolve) => {
-        const timer = setTimeout(() => { if (planPending.delete(id)) resolve(null); }, PLAN_TIMEOUT_MS);
+        const timer = setTimeout(() => { if (planPending.delete(id)) resolve(null); }, timeoutMs);
         planPending.set(id, (r) => { clearTimeout(timer); resolve(r as T | null); });
         w.postMessage({ id, ...req });
       });
@@ -704,9 +714,10 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
 
   /** 对一个调用点求值并加入验证；返回一行结果说明（不改 busy 状态） */
   /** identity：解码函数此刻的绑定核对不通过时的原因（同一次暂停里各调用点相同，自动分析合成一行显示） */
-  async function evalChoice(frame: ManualFrameInfo, script: DiscoveredScript, choice: CallSiteChoice, perPause?: Map<string, any>): Promise<{ ok: boolean; line: string; blocked?: boolean; identity?: string }> {
+  /** planned：已经在 Worker 里规划好的（不下断点解码时）；没有就在这里规划（断点流程：源码已经解析过） */
+  async function evalChoice(frame: ManualFrameInfo, script: DiscoveredScript, choice: CallSiteChoice, perPause?: Map<string, any>, planned?: ReturnType<typeof planManualCapture>): Promise<{ ok: boolean; line: string; blocked?: boolean; identity?: string }> {
     const vs: ValidationScript = { scriptId: script.scriptId, source: script.source as string, url: script.url, startLine: script.startLine, startColumn: script.startColumn };
-    const plan = planManualCapture(vs, choice.entry, choice.cand.name as string, choice.call);
+    const plan = planned ?? planManualCapture(vs, choice.entry, choice.cand.name as string, choice.call);
     if (!plan.ok) return { ok: false, line: '❌ ' + choice.callText + '：' + plan.code + '：' + plan.message };
     // 绑定此刻不是这个解码函数时不在页面里调用它
     const identity = await identityOf(frame, script, plan, perPause);
@@ -945,9 +956,22 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const lines: string[] = [];
     let total = 0;
     for (const list of groups.values()) {
-      // 6 万个调用逐个做计划约 1 秒：每 YIELD_EVERY 个让出一次主线程
+      // 6 万个调用逐个做计划约 1 秒：每 YIELD_EVERY 个让出一次主线程。
+      // 2026-12-06 nhsa：第一个计划要解析、遍历整个脚本（app.js 一次 2 秒，解析结果还留在面板里）。没有断点（不下断点解码）时在 Worker 里做，
+      // 每 PLAN_CHUNK 个一批（一次交回太多，收的时候主线程也要卡一下）；Worker 用不了就照旧在这里做
       const plans: ManualPlan[] = [];
-      for (let k = 0; k < list.length; k++) {
+      let offDone = false;
+      if (typeof (frame as GlobalFrame).contextId === 'number') {
+        const got: ManualPlan[] = [];
+        let k = 0;
+        for (; k < list.length; k += PLAN_CHUNK) {
+          const part = await offThread<ManualPlan[]>({ op: 'manual-plans', script: vs, items: list.slice(k, k + PLAN_CHUNK).map((c) => ({ entry: c.entry, name: c.cand.name, call: c.call })) });
+          if (!Array.isArray(part)) break;
+          for (const pl of part) got.push(pl);
+        }
+        if (k >= list.length) { for (const pl of got) plans.push(pl); offDone = true; }
+      }
+      for (let k = 0; !offDone && k < list.length; k++) {
         const pl = planManualCapture(vs, list[k].entry, list[k].cand.name as string, list[k].call);
         if (pl.ok) plans.push(pl);
         if (k % YIELD_EVERY === YIELD_EVERY - 1) await yieldToUi();
@@ -1352,12 +1376,22 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
    * 其余只读 window 自己的数据属性（不调用 getter，throwOnSideEffect）
    */
   const globalNamesCache = new Map<string, string[]>();
-  async function readPageGlobals(frame: ManualFrameInfo | GlobalFrame, script: DiscoveredScript, ast: ReturnType<typeof astOf>, scopeValues: PauseValue[]): Promise<void> {
+  /**
+   * ast：断点流程里已经解析过的（直接用）；null：不下断点解码时，名字在 Worker 里算（2026-12-06 nhsa：点字段时自动解码调用栈上 3.4 MB 的脚本，
+   * 原来为了这些名字在主线程上解析整个脚本、解析结果一直留着）。Worker 用不了才在这里解析
+   */
+  async function readPageGlobals(frame: ManualFrameInfo | GlobalFrame, script: DiscoveredScript, ast: ReturnType<typeof astOf> | null, scopeValues: PauseValue[]): Promise<void> {
     if (!ctx.setGlobalValues || typeof script.source !== 'string') return;
     const key = script.scriptId + ':' + script.source.length;
     let names = globalNamesCache.get(key);
     if (!names) {
-      try { names = freeGlobalReads(ast as any); } catch { names = []; }
+      if (!ast) {
+        const r = await offThread<{ names: string[] }>({ op: 'global-names', source: script.source });
+        if (r && Array.isArray(r.names)) names = r.names;
+      }
+      if (!names) {
+        try { names = freeGlobalReads((ast ?? astOf(script)) as any); } catch { names = []; }
+      }
       globalNamesCache.set(key, names);
     }
     if (!names.length) return;
@@ -1945,11 +1979,29 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   /** 没有暂停时最多在页面里直接求值几个调用（作为核对沙箱的运行时值） */
   const GLOBAL_SAMPLE = 8;
 
-  function decodeWithoutPause(scriptId: string): void {
-    if (globalTask || paused) return;
-    globalTask = runWithoutPause(scriptId)
-      .catch((e: any) => ctx.log('warn', '不下断点解码出错：' + errText(e)))
-      .finally(() => { globalTask = null; });
+  /** 排着或正在做的脚本（同一个脚本只排一次） */
+  const globalQueued = new Map<string, Promise<void>>();
+
+  /**
+   * 2026-12-06 nhsa：点字段时，调用栈上的脚本也要不下断点解码（字段名在原文里是编码的），要等它做完。
+   * 原来正在做另一个脚本时这次直接不做；现在排在它后面，返回做完的时候
+   */
+  function decodeWithoutPause(scriptId: string): Promise<void> {
+    if (paused) return Promise.resolve();
+    const queued = globalQueued.get(scriptId);
+    if (queued) return queued;
+    const before = globalTask;
+    const mine: Promise<void> = (async () => {
+      if (before) await before;
+      if (paused) return;
+      try { await runWithoutPause(scriptId); } catch (e: any) { ctx.log('warn', '不下断点解码出错：' + errText(e)); }
+    })().finally(() => {
+      globalQueued.delete(scriptId);
+      if (globalTask === mine) globalTask = null;
+    });
+    globalQueued.set(scriptId, mine);
+    globalTask = mine;
+    return mine;
   }
 
   /**
@@ -2021,7 +2073,10 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       if (sampled >= GLOBAL_SAMPLE || paused) break;
       if (c.rank !== 2 || blockedRoots.has(c.cand.name as string) || tried.has(c.callText)) continue;
       tried.add(c.callText);
-      const r = await evalChoice(frame, script, c);
+      // 2026-12-06 nhsa：规划要解析、遍历整个脚本（3.4 MB 的 app.js 一次 2.7 秒），在 Worker 里做；Worker 用不了才在这里做
+      const planned = await offThread<ReturnType<typeof planManualCapture>>({ op: 'manual-plan', script: vs, entry: c.entry, name: c.cand.name, call: c.call });
+      if (paused) return;
+      const r = await evalChoice(frame, script, c, undefined, planned && typeof planned === 'object' && typeof (planned as any).ok === 'boolean' ? planned : undefined);
       sampled++;
       if (r.blocked) blockedRoots.add(c.cand.name as string);
       else sampleLines.push(r.line);
@@ -2035,10 +2090,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const okSamples = sampleLines.filter((l) => l.startsWith('✅')).length;
     const lines = ['没有断点：解码函数在脚本顶层，在页面里只读核对（不暂停页面，求值同样禁止副作用）。', ...(okSamples ? ['页面里直接求出 ' + okSamples + ' 个值作为核对样本' + (blockedRoots.size ? '（' + [...blockedRoots].join('、') + ' 调用时会写缓存，页面拒绝求值）' : '')] : blockedRoots.size ? ['在页面里直接求值被拒绝（' + [...blockedRoots].join('、') + ' 调用时会写缓存），改用字符串数组核对'] : []), ...sb.lines];
     if (notTop.length) lines.push('解码函数 ' + notTop.join('、') + ' 不在脚本顶层：要在 Sources 里下断点才能解码它的调用');
-    // 页面全局变量（Gas = "headers"……）：在脚本的执行上下文里只读地读出值，和解码值一起应用
-    let ast: ReturnType<typeof parseCode> | null = null;
-    try { ast = getAst(); } catch { ast = null; }
-    if (ast) await readPageGlobals(frame, script, ast, []).catch(() => undefined);
+    // 页面全局变量（Gas = "headers"……）：在脚本的执行上下文里只读地读出值，和解码值一起应用（名字在 Worker 里算）
+    await readPageGlobals(frame, script, null, []).catch(() => undefined);
     if (paused) return;
     // 3. 应用到右栏
     let applied = '';
@@ -2125,6 +2178,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     getCaptures: () => Array.from(table.values()),
     onScriptAnalyzed,
     decodeWithoutPause,
+    offThread,
     rerun,
     clearRecords,
     evaluateSelection,

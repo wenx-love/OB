@@ -205,6 +205,10 @@ function analysisOf(script: ValidationScript): ScriptAnalysis {
     }
     memo = { source: script.source, key: script.scriptId + ':' + script.source.length + ':' + hashString(script.source) };
     keyMemo.set(script.scriptId, memo);
+  } else {
+    // 2026-12-06 nhsa：内容相同、但不是同一个字符串（Worker 里每条消息收到的是新复制的一份源码）时，上面的比较每次都从头比到尾
+    // （3.4 MB 一次约 2 毫秒，验证 6 万个解码值就是 117 秒）。记下这一份：同一条消息里后面的比较只看是不是同一个字符串
+    memo.source = script.source;
   }
   const key = memo.key;
   const cached = analysisCache.get(key);

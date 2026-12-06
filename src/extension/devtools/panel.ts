@@ -723,6 +723,21 @@ interface RuntimeForView {
   note: string;
 }
 
+/**
+ * 2026-12-06 nhsa：验证解码值、预检替换要解析和遍历每个有解码值的脚本（3.4 MB 的 app.js 一次约 3 秒，一整段不响应，解析结果还留在面板里），
+ * 原来在面板主线程上算。点加密字段时自动不下断点解码调用栈上的脚本以后，这一步跟着点字段走，改在 Worker 里算：
+ * 同样的两个函数、同样的输入（全部解码值、当前文档的全部脚本），结果是普通数据。用的是不下断点解码规划调用的那个 Worker，
+ * 规划时解析过的脚本、建过的位置索引接着用。Worker 用不了、出错、5 分钟没算完就照旧在这里算
+ */
+async function validateAndDryRun(captures: ReturnType<typeof allCaptures>, scripts: ValidationScript[]): Promise<{ report: ReturnType<typeof validateCaptures>; dry: Awaited<ReturnType<typeof dryRunReplacements>> }> {
+  type Got = { report: ReturnType<typeof validateCaptures>; dry: Awaited<ReturnType<typeof dryRunReplacements>> };
+  let got: Got | null = null;
+  try { got = (await manualPanel?.offThread<Got>({ op: 'validate-dry', captures, scripts }, 300_000)) ?? null; } catch { got = null; }
+  if (got && got.dry && Array.isArray(got.dry.candidates)) return got;
+  const report = validateCaptures(captures, scripts);
+  return { report, dry: await dryRunReplacements(report, scripts) };
+}
+
 async function runtimeForView(script: Script): Promise<RuntimeForView> {
   const live = currentValidationScripts();
   const matches = live.filter((s) => s.url === script.url && s.source === script.source);
@@ -735,8 +750,8 @@ async function runtimeForView(script: Script): Promise<RuntimeForView> {
         : `有 ${matches.length} 个 URL 与源码都相同的运行时脚本，无法唯一确定，视图只含静态化简`,
     };
   }
-  const report = validateCaptures(allCaptures(), live);
-  return { script: matches[0], dry: await dryRunReplacements(report, live), note: '' };
+  const { dry } = await validateAndDryRun(allCaptures(), live);
+  return { script: matches[0], dry, note: '' };
 }
 
 let viewSeq = 0;
@@ -5872,7 +5887,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   // 这两个脚本里没有这个名字，还原视图也变不出来。还没有还原视图的脚本先看要不要等：有运行时证据的（解码值、断点读到的值）等；
   // 没有的在原文上看一遍（Worker 里，core/view-gain.ts）——还原视图的静态变换能让这个字段多出写入位置、或脚本做过控制流平坦化的才等，
   // 其余的直接在原文里找。原因写在进度那一行里
-  const evidence = viewEvidenceCheck();
+  let evidence = viewEvidenceCheck();
   const needs = new Map<Script, string>();
   /** 还没有还原视图的脚本要等还原视图的原因；空字符串：不用等，在原文里找。null：用户已经点了别的字段 */
   const viewNeed = async (sc: Script): Promise<string | null> => {
@@ -5912,7 +5927,37 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     return true;
   };
   /** 准备一个脚本（要的话等还原视图、写入位置；解析和查找在 Worker 里做）。false：用户已经点了别的字段，这一次作废 */
+  /**
+   * 2026-12-06 nhsa：原文里找不到写这个字段的代码、脚本里有认出的解码函数（字段名可能是编码的）：先不下断点解码它，
+   * 有了解码值，还原视图里就有这个名字（evidence 变为真，照旧等还原视图）。一个 3–4 MB 的脚本要一分钟左右，所以按调用栈的顺序一个个来，
+   * 前面的脚本里已经找到写入位置就不再解码后面的。false：用户已经点了别的字段
+   */
+  const decodeIfHidden = async (sc: Script): Promise<boolean> => {
+    if (prepared.some((p) => p.writers.length > 0)) return true;
+    const runtimeId = decodableWithoutPause(sc);
+    if (!runtimeId) return true;
+    const header = f.where === 'header';
+    if (header ? sc.source.toLowerCase().includes(f.field.toLowerCase()) : sc.source.includes(f.field)) {
+      const wk = codeKey(sc, false, sc.source) + ':' + f.where + ':' + f.field;
+      let raw = writersBy.get(wk);
+      if (!raw) {
+        progress('正在 ' + scriptLabel(sc) + ' 里找写「' + f.path + '」的位置…');
+        const got = await localTry<FieldWriter[]>({ job: 'field-writers', code: sc.source, field: f.field, header, cookie: f.where === 'cookie' }, 'field', '字段溯源：分析 ' + scriptLabel(sc) + ' 出错');
+        if (seq !== provSeq) return false;
+        if (!got) return true;
+        keepWriters(wk, got);
+        raw = got;
+      }
+      if (raw.length) return true;
+    }
+    progress('正在解码 ' + scriptLabel(sc) + ' 里的字符串（原文里找不到写「' + f.field + '」的代码，名字可能是编码的；大的脚本要一分钟左右）…');
+    const got = await decodeForField(sc, runtimeId);
+    if (seq !== provSeq) return false;
+    if (got) { needs.delete(sc); evidence = viewEvidenceCheck(); }
+    return true;
+  };
   const prepare = async (sc: Script, scriptId: string, rawStack: StackOffset[], offStack: boolean): Promise<boolean> => {
+    if (!(await decodeIfHidden(sc))) return false;
     if (typeof sc.recovered !== 'string') {
       const why = await viewNeed(sc);
       if (why === null) return false;
@@ -9964,8 +10009,33 @@ function tryDecodeWithoutPause(): void {
   try {
     if (rtStatus !== 'connected') return;
     const r = resolveSelectedRuntimeScript(activeScript);
-    if (r.kind === 'ok') manualPanel?.decodeWithoutPause(r.runtime.scriptId);
+    if (r.kind === 'ok') void manualPanel?.decodeWithoutPause(r.runtime.scriptId);
   } catch { /* 面板还在初始化 */ }
+}
+
+/**
+ * 2026-12-06 nhsa（app.js 3.4 MB，字符串表混淆）：signData、appCode、x-tif-signature 这些名字在原文里是 a4_0x3a5d(0x1708) 这样的解码调用，
+ * 原文里只在字符串数组里有一个 'signData'，找不到写它的代码；以前要用户在左侧选中它（不下断点解码）或下断点，字段溯源才找得到写入位置。
+ * 能不能不下断点解码这个脚本：调试器连着、还没有解码值、对得上当前文档里的脚本、静态分析认出了解码函数（门槛与设置里的相同）。
+ * 能：返回当前文档里的脚本编号
+ */
+function decodableWithoutPause(sc: Script): string | null {
+  if (!manualPanel || rtStatus !== 'connected' || allCaptures().some((c) => c.scriptUrl === sc.url)) return null;
+  const r = resolveSelectedRuntimeScript(sc);
+  if (r.kind !== 'ok') return null;
+  const cands = r.runtime.discoveryResult?.candidates ?? [];
+  return cands.some((c: CandidateDecoder) => !!c.name && (c.confidence === 'high' || (minConfidence === 'medium' && c.confidence === 'medium'))) ? r.runtime.scriptId : null;
+}
+/**
+ * 不下断点解码一个脚本（与选中它时同一条路：页面里只读核对、沙箱补出全部调用、应用到右栏），等它做完；返回解出的值的个数。
+ * 解码函数不在脚本顶层（读不到）、页面正暂停、自动解码关着时什么也不做，和原来一样
+ */
+async function decodeForField(sc: Script, runtimeId: string): Promise<number> {
+  const t0 = performance.now();
+  await manualPanel!.decodeWithoutPause(runtimeId);
+  const got = allCaptures().filter((c) => c.scriptUrl === sc.url).length;
+  if (got) rtLog('info', '字段溯源：不下断点解码 ' + scriptLabel(sc) + '，' + got + ' 个值，' + Math.round(performance.now() - t0) + ' ms');
+  return got;
 }
 
 /** 页面刷新或跳转：旧 scriptId 全部失效，在飞行与排队的分析任务作废，候选等新文档的脚本重新发现（调试器断开不用处理：后台已记日志） */
@@ -10191,8 +10261,7 @@ manualPanel = initManualPanel({
   async dryRunSummary() {
     const scripts = currentValidationScripts();
     const caps = allCaptures();
-    const report = validateCaptures(caps, scripts);
-    const dry = await dryRunReplacements(report, scripts);
+    const { report, dry } = await validateAndDryRun(caps, scripts);
     const codes: Record<string, number> = {};
     const samples: string[] = [];
     for (const r of dry.rejections) for (const x of r.reasons) { codes[x.code] = (codes[x.code] || 0) + 1; if (samples.length < 8) samples.push(x.code + ': ' + String((r as any).callText ?? '') + ' — ' + x.message); }
@@ -10239,10 +10308,9 @@ async function applyVerified(target?: Script): Promise<string> {
     // 重新验证并执行 dry-run（不能复用过期结果）
     const tA0 = performance.now();
     const scripts = currentValidationScripts();
-    const report = validateCaptures(allCaptures(), scripts);
+    const { dry: dryRunResult } = await validateAndDryRun(allCaptures(), scripts);
     const tA1 = performance.now();
-    const dryRunResult = await dryRunReplacements(report, scripts);
-    const tA2 = performance.now();
+    const tA2 = tA1;
 
     // script.scriptId 按 URL 回填，存在竞态，页面刷新后也会过期：这里在当前有效的已发现脚本里按 URL + 源码完全相等重新解析，恰好命中一个才继续，否则不做任何替换
     const resolvedScripts = scripts.filter((s) => s.url === script.url && s.source === script.source);
@@ -10288,7 +10356,7 @@ async function applyVerified(target?: Script): Promise<string> {
 
     // 同一份还原视图：位置级替换与静态化简一起从原文重新计算（与「还原」按钮结果相同）
     const { view } = await refreshRestoredView(script, { script: validationScript, dry: dryRunResult, note: '' });
-    rtLog('info', '应用耗时：验证 ' + Math.round(tA1 - tA0) + 'ms，预检 ' + Math.round(tA2 - tA1) + 'ms，还原视图与渲染 ' + Math.round(performance.now() - tA2) + 'ms');
+    rtLog('info', '应用耗时：验证与预检 ' + Math.round(tA1 - tA0) + 'ms（Worker 里），还原视图与渲染 ' + Math.round(performance.now() - tA2) + 'ms');
     const result = view.runtime;
 
     // 显示替换报告

@@ -27,21 +27,32 @@
  * 2026-12-05（用户：「读取返回内容的时候是点不了另一个请求的，而且滚动也卡」）：
  *   { id, op: 'local-analysis', params }  → runLocalJob(params)：返回内容本地解密、加密字段核对里重的纯计算
  * （解析脚本找加密 / 解密的调用、在本地试密钥、重算摘要），由 panel.ts 自己开的一个实例处理（localJob）。
+ *
+ * 2026-12-06 nhsa（点加密字段时自动不下断点解码调用栈上的脚本）：
+ *   { id, op: 'global-names', source }  → { names: freeGlobalReads(...) }：脚本里只读不声明的全局名字（页面全局变量）。
+ * 原来在面板主线程上解析整个脚本（3.4 MB 要几秒），解析结果还一直留在面板里（几百 MB）；只要名字，在这里算完只交回名字
+ *   { id, op: 'manual-plan', script, entry, name, call }  → planManualCapture 的返回值（不下断点解码时页面里求值的那几个调用）
+ *   { id, op: 'manual-plans', script, items: [{ entry, name, call }] }  → 其中规划成功的那些（按原顺序），不下断点解码时沙箱补出的全部调用
+ *   { id, op: 'validate-dry', captures, scripts }  → { report, dry }：validateCaptures + dryRunReplacements（应用解码值、生成还原视图之前）
+ * 后两种原来也在面板主线程上解析、遍历整个脚本（nhsa 的 app.js：规划 2.7 秒、验证与预检 3 秒，各是一整段不响应）
  */
 import { discoverDecoders, discoveryForPanel, type DiscoveryResult } from '../../core/decoder-discovery.js';
 import { planSandboxProgram } from '../../core/sandbox-decode.js';
 import { computeCapturePlan, type CdpPosition } from '../../core/capture-plan.js';
-import { collectDecoderCallSites } from '../../core/manual-capture-convert.js';
-import { getScriptAst, type ValidationScript } from '../../core/capture-validation.js';
+import { collectDecoderCallSites, planManualCapture } from '../../core/manual-capture-convert.js';
+import { getScriptAst, validateCaptures, type ValidationScript } from '../../core/capture-validation.js';
+import { dryRunReplacements } from '../../core/replacement-dryrun.js';
 import { buildRestoredViewFromParams } from '../../core/restored-view.js';
 import { runLocalJob, type LocalJob } from '../../core/local-analysis.js';
+import { parseCode } from '../../core/parser.js';
+import { freeGlobalReads } from '../../core/page-globals.js';
 
 interface AnalysisRequest {
   id: number;
   source: string;
   scriptId?: string;
   scriptUrl?: string;
-  op?: 'sandbox-plan' | 'call-sites' | 'restore-view' | 'local-analysis';
+  op?: 'sandbox-plan' | 'call-sites' | 'restore-view' | 'local-analysis' | 'global-names' | 'manual-plan' | 'manual-plans' | 'validate-dry';
   params?: unknown;
   rootName?: string;
   at?: number;
@@ -75,6 +86,37 @@ self.onmessage = (ev: MessageEvent<AnalysisRequest>) => {
         (view) => { (self as any).postMessage({ id, ok: true, result: view } as AnalysisResponse); },
         (err: any) => { (self as any).postMessage({ id, ok: false, error: err && err.message ? err.message : String(err) } as AnalysisResponse); },
       );
+      return;
+    }
+    if (req.op === 'manual-plan') {
+      const r = req as any;
+      (self as any).postMessage({ id, ok: true, result: planManualCapture(r.script, r.entry, String(r.name), r.call) } as AnalysisResponse);
+      return;
+    }
+    if (req.op === 'manual-plans') {
+      const r = req as any;
+      const ok: unknown[] = [];
+      for (const it of r.items as { entry: CdpPosition; name: string; call: CdpPosition }[]) {
+        const pl = planManualCapture(r.script, it.entry, String(it.name), it.call);
+        if (pl.ok) ok.push(pl);
+      }
+      (self as any).postMessage({ id, ok: true, result: ok } as AnalysisResponse);
+      return;
+    }
+    if (req.op === 'validate-dry') {
+      const r = req as any;
+      const report = validateCaptures(r.captures, r.scripts);
+      dryRunReplacements(report, r.scripts).then(
+        (dry) => { (self as any).postMessage({ id, ok: true, result: { report, dry } } as AnalysisResponse); },
+        (err: any) => { (self as any).postMessage({ id, ok: false, error: err && err.message ? err.message : String(err) } as AnalysisResponse); },
+      );
+      return;
+    }
+    if (req.op === 'global-names') {
+      // 与 manual-panel 的 readPageGlobals 相同：解析不了就没有名字
+      let names: string[] = [];
+      try { names = freeGlobalReads(parseCode(req.source) as any); } catch { names = []; }
+      (self as any).postMessage({ id, ok: true, result: { names } } as AnalysisResponse);
       return;
     }
     if (req.op === 'call-sites') {
