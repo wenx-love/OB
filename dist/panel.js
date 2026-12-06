@@ -15849,7 +15849,7 @@ function selectScript(script, li) {
   if (typeof script.recovered === "string") {
     renderRestoredView(script);
   } else {
-    codeRecovered.textContent = '点击 "还原" 按钮处理该脚本';
+    codeRecovered.textContent = viewInFlight.has(script) ? RECOVERED_PENDING : RECOVERED_EMPTY;
     statsRecovered.textContent = "";
     transformCountEl.textContent = "0";
     reportAll = [];
@@ -16040,6 +16040,8 @@ function clearViewCache() {
   viewCacheBytes = 0;
 }
 const viewInFlight = /* @__PURE__ */ new Map();
+const RECOVERED_EMPTY = '点击 "还原" 按钮处理该脚本';
+const RECOVERED_PENDING = "正在生成还原视图…（原始代码那一栏已经标出要看的位置，生成好了在这里再标一次）";
 function refreshRestoredView(script, rt, pool = false) {
   const p = refreshRestoredViewRun(script, rt, pool);
   viewInFlight.set(script, p);
@@ -17670,7 +17672,9 @@ for (const pre of [codeOriginal, codeRecovered]) {
     clearLocate(pre);
   });
 }
+let jumpSeq = 0;
 async function jumpToFunction(loc, fromRight = false) {
+  const seq = ++jumpSeq;
   const ds = discoveredScripts.get(loc.scriptId);
   const sc = ds && typeof ds.source === "string" ? scripts.find((x) => x.url === ds.url && x.source === ds.source) : scripts.find((x) => x.scriptId === loc.scriptId);
   if (!sc) return "这个函数所在的脚本不在左侧列表里（可能是页面动态生成的代码）";
@@ -17687,14 +17691,26 @@ async function jumpToFunction(loc, fromRight = false) {
     if (!ok) return "脚本还在加载，稍后再点一次";
   }
   if (fromRight && typeof sc.recovered !== "string") {
-    setStatus("正在生成 " + shortUrl(sc.url) + " 的还原视图…");
+    await ensurePaneVisible(codeOriginal);
+    const s = sc;
+    flashRow(codeOriginal, s._formatted ? lineForOffset(s._formattedOrigins, offset) : lineForOffset(lineStartOffsets(sc.source), offset), true);
+    if (activeScript === sc) codeRecovered.textContent = RECOVERED_PENDING;
+    setStatus("原始代码里已标出这一处；正在生成 " + shortUrl(sc.url) + " 的还原视图，好了再标到还原后代码里…");
     try {
-      const { view, committed } = await refreshRestoredView(sc);
-      if (committed) setStatus("✅ " + shortUrl(sc.url) + " 的还原视图（跳到定义时自动生成）— 运行时替换 " + view.runtime.applied.length + " 处，静态化简 " + (view.changes.length - view.runtime.applied.length) + " 处");
+      await ensureRestoredView(sc);
     } catch (e) {
       rtLog("warn", "跳到定义：生成还原视图失败：" + String(e?.message ?? e));
     }
+    if (seq !== jumpSeq || activeScript !== sc) return "";
+    if (typeof sc.recovered !== "string") {
+      if (codeRecovered.textContent === RECOVERED_PENDING) codeRecovered.textContent = RECOVERED_EMPTY;
+      setStatus("还原视图没有生成出来：原始代码里标出的就是这一处");
+      return "";
+    }
+    const st = sc.stats ?? {};
+    setStatus("✅ " + shortUrl(sc.url) + " 的还原视图（跳到定义时自动生成）" + (typeof st.runtime === "number" ? "— 运行时替换 " + st.runtime + " 处，静态化简 " + st.static + " 处" : ""));
     await waitUntil(() => activeScript === sc && typeof sc.recovered === "string" && paneCodeText(codeRecovered) === sc.recovered, 2e4);
+    if (seq !== jumpSeq || activeScript !== sc) return "";
   }
   const showRight = fromRight && typeof sc.recovered === "string";
   await ensurePaneVisible(showRight ? codeRecovered : codeOriginal);
@@ -23795,7 +23811,7 @@ codeRecovered.addEventListener("focus", () => {
   lastPane = "recovered";
 });
 function openSearch() {
-  const recoveredVisible = codeRecovered.textContent && codeRecovered.textContent !== '点击 "还原" 按钮处理该脚本';
+  const recoveredVisible = codeRecovered.textContent && codeRecovered.textContent !== RECOVERED_EMPTY && codeRecovered.textContent !== RECOVERED_PENDING;
   let id = lastPane ?? (recoveredVisible ? "recovered" : "original");
   if (searchStates[id].pre.clientHeight === 0 && searchStates[id === "recovered" ? "original" : "recovered"].pre.clientHeight > 0) id = id === "recovered" ? "original" : "recovered";
   const other = id === "recovered" ? "original" : "recovered";
