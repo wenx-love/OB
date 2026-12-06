@@ -98,6 +98,211 @@ function wasmBreakpoints(m, keep) {
   return out;
 }
 const WASM_RUNTIME = /^(?:_?_?wbindgen|__wbg_|__externref|stack(?:Save|Restore|Alloc)$|_?initialize$|__wasm_call_ctors$|_?malloc$|_?free$|_?realloc$|_?calloc$|_?emscripten_|__errno_location$|_?fflush$|setThrew$|dynCall_|__getTypeName$|__embind_|_start$|__cxa_|__funcs_on_exit$|__stdio_exit$|__set_stack_limits$|run$|resume$|getsp$)/;
+function lineStarts(src) {
+  const out = [0];
+  for (let i = src.indexOf("\n"); i >= 0; i = src.indexOf("\n", i + 1)) out.push(i + 1);
+  return out;
+}
+function offsetAt(src, starts, line, column) {
+  if (line < 0 || line >= starts.length || column < 0) return -1;
+  const at = starts[line] + column;
+  return at <= src.length ? at : -1;
+}
+const ID = /[\w$ -￿]/;
+const SCAN_MAX = 6e3;
+function regexAllowed(src, i, from) {
+  let k = i - 1;
+  while (k >= from && /\s/.test(src[k])) k--;
+  if (k < from) return true;
+  const c = src[k];
+  if (/[(,=:[!&|?{};+\-*%<>~^]/.test(c)) return true;
+  const word = /([A-Za-z_$]+)$/.exec(src.slice(Math.max(from, k - 10), k + 1))?.[1];
+  return !!word && /^(return|typeof|case|do|else|in|of|void|delete|throw|new|instanceof)$/.test(word);
+}
+function scan(src, i, stops, onStop) {
+  const end = Math.min(src.length, i + SCAN_MAX);
+  const stack = [];
+  const pair = { "(": ")", "[": "]", "{": "}" };
+  const from = i;
+  for (let k = i; k < end; k++) {
+    const c = src[k];
+    if (c === '"' || c === "'") {
+      k++;
+      while (k < end && src[k] !== c) {
+        if (src[k] === "\\") k++;
+        else if (src[k] === "\n") return -1;
+        k++;
+      }
+      if (k >= end) return -1;
+      continue;
+    }
+    if (c === "`") {
+      k++;
+      while (k < end && src[k] !== "`") {
+        if (src[k] === "\\") {
+          k += 2;
+          continue;
+        }
+        if (src[k] === "$" && src[k + 1] === "{") {
+          const close = scan(src, k + 1, "");
+          if (close < 0) return -1;
+          k = close;
+          continue;
+        }
+        k++;
+      }
+      if (k >= end) return -1;
+      continue;
+    }
+    if (c === "/" && src[k + 1] === "/") {
+      const nl = src.indexOf("\n", k);
+      if (nl < 0 || nl >= end) return -1;
+      k = nl;
+      continue;
+    }
+    if (c === "/" && src[k + 1] === "*") {
+      const close = src.indexOf("*/", k + 2);
+      if (close < 0 || close >= end) return -1;
+      k = close + 1;
+      continue;
+    }
+    if (c === "/" && regexAllowed(src, k, from)) {
+      k++;
+      let cls = false;
+      while (k < end && (cls || src[k] !== "/")) {
+        if (src[k] === "\\") k++;
+        else if (src[k] === "[") cls = true;
+        else if (src[k] === "]") cls = false;
+        else if (src[k] === "\n") return -1;
+        k++;
+      }
+      if (k >= end) return -1;
+      continue;
+    }
+    if (c === "(" || c === "[" || c === "{") {
+      stack.push(pair[c]);
+      continue;
+    }
+    if (c === ")" || c === "]" || c === "}") {
+      if (stack.pop() !== c) return -1;
+      if (stack.length === 0) return k + 1;
+      continue;
+    }
+    if (stack.length === 1 && stops.includes(c)) onStop?.(k);
+  }
+  return -1;
+}
+function skipRef(src, i) {
+  for (let guard = 0; guard < 64; guard++) {
+    if (i < src.length && ID.test(src[i])) {
+      while (i < src.length && ID.test(src[i])) i++;
+      continue;
+    }
+    const j = skipSpace(src, i);
+    if (src[j] === "." && src[j + 1] !== ".") {
+      i = skipSpace(src, j + 1);
+      continue;
+    }
+    if (src.startsWith("?.", j) && src[j + 2] !== "(" && src[j + 2] !== "[") {
+      i = skipSpace(src, j + 2);
+      continue;
+    }
+    if (src[j] === "[") {
+      const e = scan(src, j, "");
+      if (e < 0) return -1;
+      i = e;
+      continue;
+    }
+    return j;
+  }
+  return -1;
+}
+function closeKey(src, i) {
+  if (src[i] === '"' || src[i] === "'") {
+    const q = src[i];
+    let k = i + 1;
+    while (k < src.length && src[k] !== q) {
+      if (src[k] === "\\") k++;
+      k++;
+    }
+    i = skipSpace(src, k + 1);
+  }
+  return src[i] === "]" ? skipRef(src, i + 1) : i;
+}
+function skipSpace(src, i) {
+  for (; ; ) {
+    while (i < src.length && /\s/.test(src[i])) i++;
+    if (src.startsWith("/*", i)) {
+      const e = src.indexOf("*/", i + 2);
+      if (e < 0) return src.length;
+      i = e + 2;
+      continue;
+    }
+    return i;
+  }
+}
+function callArgsAt(src, at) {
+  if (at < 0 || at >= src.length) return [];
+  let i = skipRef(src, at);
+  if (i < 0) return [];
+  i = closeKey(src, i);
+  if (i < 0) return [];
+  if (src.startsWith("?.", i)) i = skipSpace(src, i + 2);
+  if (src[i] !== "(") return [];
+  const cuts = [];
+  const close = scan(src, i, ",", (k) => cuts.push(k));
+  if (close < 0) return [];
+  const out = [];
+  let from = i + 1;
+  for (const c of [...cuts, close - 1]) {
+    out.push(src.slice(from, c).trim());
+    from = c + 1;
+  }
+  return out.length === 1 && out[0] === "" ? [] : out;
+}
+function assignedAt(src, at) {
+  if (at < 0 || at >= src.length) return null;
+  let i = skipRef(src, at);
+  if (i < 0) return null;
+  i = closeKey(src, i);
+  if (i < 0) return null;
+  if (src[i] !== "=" || src[i + 1] === "=" || src[i + 1] === ">") return null;
+  const start = i + 1;
+  const end = Math.min(src.length, start + SCAN_MAX);
+  const ends = (k) => {
+    let b = k - 1;
+    while (b >= start && /\s/.test(src[b])) b--;
+    if (b < start || /[+\-*/%=&|^<>?:,.([{!~]/.test(src[b])) return false;
+    const a = skipSpace(src, k);
+    return !(a < src.length && (/[+\-*/%=&|^<>?:,.)\]}]/.test(src[a]) || /^(in|instanceof)\b/.test(src.slice(a, a + 11))));
+  };
+  for (let k = start; k < end; k++) {
+    const c = src[k];
+    if (c === '"' || c === "'" || c === "`" || c === "(" || c === "[" || c === "{" || c === "/" && regexAllowed(src, k, start)) {
+      if (c === "(" || c === "[" || c === "{") {
+        const e = scan(src, k, "");
+        if (e < 0) return null;
+        k = e - 1;
+        continue;
+      }
+      const q = c;
+      k++;
+      while (k < end && src[k] !== q) {
+        if (src[k] === "\\") k++;
+        else if (src[k] === "\n" && q !== "`") return null;
+        k++;
+      }
+      if (k >= end) return null;
+      continue;
+    }
+    if (c === "," || c === ";" || c === ")" || c === "]" || c === "}" || c === "\n" && ends(k)) {
+      const text2 = src.slice(start, k).trim();
+      return text2 || null;
+    }
+  }
+  const text = src.slice(start, end).trim();
+  return end === src.length && text ? text : null;
+}
 const WASM_FNS_MAX = 160;
 const WASM_SIGNER = /sign|encrypt|decrypt|crypt|hash|md5|sha|hmac|aes|sm[234]|token|encode|digest|nonce|cipher|key/i;
 const MAX_TEXT = 2e5;
@@ -240,6 +445,91 @@ class CallRecorder {
   wasmBps = /* @__PURE__ */ new Map();
   wasmFns = [];
   wasmOpen = [];
+  /** 记录着的时候关了浏览器缓存（停止时打开） */
+  cacheOff = false;
+  /** 停在浏览器自带的函数上时取调用处的实参用的源码（按脚本编号，最近几份；太大的记 null 不取） */
+  sources = /* @__PURE__ */ new Map();
+  /**
+   * 2026-12-06 同花顺：记录着的时候不用浏览器缓存。用户翻页让页面再发的那次请求，浏览器按 max-age=60 从缓存里拿了，
+   * 没有发到服务器、没带 Cookie（Cookie v 从字段里没了），记到的调用对不上一个真的发出去的请求。停止时打开（每个调试连接各管各的）
+   */
+  async setCache(off) {
+    if (this.cacheOff === off) return;
+    this.cacheOff = off;
+    try {
+      await this.send("Network.setCacheDisabled", { cacheDisabled: off });
+    } catch {
+    }
+  }
+  /**
+   * 2026-12-06 同花顺：现在 XMLHttpRequest 的方法、fetch 是不是页面换上去的函数，是的给出定义位置（不用暂停；只读）。
+   * chameleon 换掉了 XMLHttpRequest.open，hexin-v 是在换上去的函数里设的：发请求时调用栈上没有它，面板按这里给的位置去找
+   */
+  async hooksNow() {
+    const group = GROUP + "-hooks";
+    const list = [];
+    try {
+      for (const name of HOOKABLE) {
+        try {
+          const r = await this.send("Runtime.evaluate", { expression: name, throwOnSideEffect: true, silent: true, objectGroup: group });
+          const o = r?.result;
+          if (r?.exceptionDetails || !o?.objectId || o.type !== "function") continue;
+          const loc = await this.locationOf(o.objectId);
+          if (loc) list.push({ name, ...loc });
+        } catch {
+        }
+      }
+    } finally {
+      void this.send("Runtime.releaseObjectGroup", { objectGroup: group }).catch(() => void 0);
+    }
+    return list;
+  }
+  /** 一个脚本的源码（取过的直接用；超过 8 MB 的不取） */
+  async sourceOf(scriptId) {
+    if (this.sources.has(scriptId)) return this.sources.get(scriptId) ?? null;
+    let got = null;
+    try {
+      const r = await this.send("Debugger.getScriptSource", { scriptId });
+      const src = typeof r?.scriptSource === "string" ? r.scriptSource : "";
+      if (src && src.length <= 8e6) got = { src, starts: lineStarts(src) };
+    } catch {
+      got = null;
+    }
+    this.sources.set(scriptId, got);
+    while (this.sources.size > 6) this.sources.delete(this.sources.keys().next().value);
+    return got;
+  }
+  /**
+   * 2026-12-06 同花顺：停在浏览器自带的函数上时，第 0 帧是调用它的那一行。chameleon 换上去的 open 里是 this.setRequestHeader(Pn, c)，
+   * c 是外面那个函数声明的变量（闭包里的），只读这一帧的 arguments、局部变量读不到。按停下的位置在源码里取出这次调用的实参
+   * （写 document.cookie 的取等号右边），在第 0 帧里只读地求一遍（throwOnSideEffect）：Pn 读出来是 "hexin-v"，c 就是请求里的值
+   */
+  async callSiteValues(frame, what) {
+    const scriptId = String(frame?.location?.scriptId ?? "");
+    if (!scriptId || !frame?.callFrameId) return [];
+    const s = await this.sourceOf(scriptId);
+    if (!s) return [];
+    const at = offsetAt(s.src, s.starts, Number(frame.location.lineNumber ?? 0), Number(frame.location.columnNumber ?? 0));
+    let exprs;
+    if (what === "cookie") {
+      const rhs = assignedAt(s.src, at);
+      exprs = rhs ? [rhs] : [];
+    } else exprs = callArgsAt(s.src, at);
+    const out = [];
+    for (let i = 0; i < exprs.length && i < 4; i++) {
+      const e = exprs[i];
+      if (!e || e.length > 400 || /^(["'`]).*\1$/s.test(e)) continue;
+      try {
+        const r = await this.send("Debugger.evaluateOnCallFrame", { callFrameId: frame.callFrameId, expression: "(" + e + "\n)", throwOnSideEffect: true, silent: true, objectGroup: GROUP });
+        const v = r?.result;
+        if (r?.exceptionDetails || !v || v.type !== "string") continue;
+        const text = String(v.value ?? "");
+        if (text.length > 0 && text.length <= 2e4) out.push({ name: e.length > 60 ? e.slice(0, 57) + "…" : e, frame: 0, s: text, arg: what === "cookie" ? 0 : i });
+      } catch {
+      }
+    }
+    return out;
+  }
   isActive() {
     return this.active;
   }
@@ -286,6 +576,7 @@ class CallRecorder {
     if (this.active) this.stopTimer = setTimeout(() => {
       void this.stop("到了时间上限（" + Math.round(plan.maxMs / 6e4) + " 分钟）");
     }, plan.maxMs);
+    if (this.active) await this.setCache(true);
     return { points, watches, wasm };
   }
   /** 页面里 WASM 模块导出的、有返回值的函数：入口、出口各下断点 */
@@ -636,7 +927,12 @@ class CallRecorder {
         ...w.names?.length ? { names: w.names.slice(0, 12) } : {}
       };
       const got = await Promise.all(frames.slice(0, WATCH_FRAMES).map((f, i) => this.frameStrings(f, i).catch(() => [])));
-      for (const g of got) row.args.push(...g);
+      if (h.native) {
+        const call = await this.callSiteValues(top, w.what).catch(() => []);
+        const seen = new Set(call.map((v) => v.s));
+        row.args.push(...call);
+        for (const g of got) row.args.push(...g.filter((v) => !(v.frame === 0 && v.s !== void 0 && seen.has(v.s))));
+      } else for (const g of got) row.args.push(...g);
       row.read = got.length;
       const hk = await this.readHooked(top.callFrameId);
       if (hk.length) row.hooked = hk;
@@ -986,6 +1282,7 @@ class CallRecorder {
     }
     await this.dropFirstStmt();
     await Promise.all(ids.map((id) => this.send("Debugger.removeBreakpoint", { breakpointId: id }).catch(() => void 0)));
+    await this.setCache(false);
     this.flushOpen();
     this.flush();
     this.hooks.emit({ kind: "call-record-stopped", reason, total: this.seq });
@@ -1018,8 +1315,13 @@ class CallRecorder {
     this.bps.clear();
     this.wbps.clear();
     this.wasmBps.clear();
-    if (reason.startsWith("页面")) void this.dropFirstStmt();
-    else this.firstStmt = null;
+    if (reason.startsWith("页面")) {
+      void this.dropFirstStmt();
+      void this.setCache(false);
+    } else {
+      this.firstStmt = null;
+      this.cacheOff = false;
+    }
     this.hooks.emit({ kind: "call-record-stopped", reason, total: this.seq });
   }
 }
@@ -1352,6 +1654,12 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     emit(tabId, { type: "debugger-event", event: { kind: "resumed" } });
   } else if (method === "Debugger.globalObjectCleared" || method === "Runtime.executionContextsCleared") {
     pageResetEvent(tabId);
+  } else if (method === "Network.requestServedFromCache") {
+    const p = params;
+    if (p?.requestId) {
+      servedFromCache.add(tabId + "|" + String(p.requestId));
+      if (servedFromCache.size > 300) servedFromCache.delete(servedFromCache.values().next().value);
+    }
   } else if (method === "Network.responseReceived") {
     const p = params;
     if (p && p.response) {
@@ -1363,7 +1671,10 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       }
       const cs = challengeScriptReqs.get(tabId + "|" + String(p.requestId));
       if (cs) cs.status = status;
-      emit(tabId, { type: "debugger-event", event: { kind: "network-response", requestId: String(p.requestId), status, mimeType: String(p.response.mimeType || "") } });
+      const ck = tabId + "|" + String(p.requestId);
+      const cached = !!(p.response.fromDiskCache || p.response.fromPrefetchCache) || servedFromCache.has(ck);
+      servedFromCache.delete(ck);
+      emit(tabId, { type: "debugger-event", event: { kind: "network-response", requestId: String(p.requestId), status, mimeType: String(p.response.mimeType || ""), ...cached ? { cached: true } : {} } });
     }
   } else if (method === "Network.loadingFinished") {
     const id = String(params?.requestId ?? "");
@@ -1600,6 +1911,7 @@ const challengeDocs = /* @__PURE__ */ new Map();
 const challengePageAt = /* @__PURE__ */ new Map();
 const challengeScriptReqs = /* @__PURE__ */ new Map();
 const CHALLENGE_SCRIPT_MAX = 3e6;
+const servedFromCache = /* @__PURE__ */ new Set();
 const bodyText = (r) => {
   const s = String(r?.body ?? "");
   return r?.base64Encoded ? new TextDecoder().decode(Uint8Array.from(atob(s), (c) => c.charCodeAt(0))) : s;
@@ -3490,6 +3802,16 @@ async function handlePanelCommand(msg, port) {
           data = { success: false, error: String(e?.message ?? e) };
         }
         port.postMessage({ type: "call-record-add-response", ok: true, id: msg.id, data });
+        break;
+      }
+      case "call-record-hooks": {
+        let data;
+        try {
+          data = { success: true, hooks: await getOrCreateRecorder(msg.tabId).hooksNow() };
+        } catch (e) {
+          data = { success: false, error: String(e?.message ?? e) };
+        }
+        port.postMessage({ type: "call-record-hooks-response", ok: true, id: msg.id, data });
         break;
       }
       case "call-record-stop": {

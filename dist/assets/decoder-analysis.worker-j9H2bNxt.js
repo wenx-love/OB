@@ -55710,14 +55710,50 @@ function computedHeaderWrites(ast) {
   const out = [];
   const headersLike = (n) => libExports$2.isIdentifier(n) ? /headers?$/i.test(n.name) : libExports$2.isMemberExpression(n) && !n.computed && libExports$2.isIdentifier(n.property) ? /headers?$/i.test(n.property.name) : libExports$2.isMemberExpression(n) && libExports$2.isStringLiteral(n.property) ? /headers?$/i.test(n.property.value) : false;
   const literal2 = (n) => libExports$2.isStringLiteral(n) || libExports$2.isNumericLiteral(n) || libExports$2.isTemplateLiteral(n) && n.expressions.length === 0;
+  const span = (n) => n.start != null && n.end != null ? { start: n.start, end: n.end } : void 0;
   libExports$2.traverseFast(ast, (n) => {
     if (out.length >= 24 || n.start == null || n.end == null) return;
-    if (libExports$2.isAssignmentExpression(n) && libExports$2.isMemberExpression(n.left) && n.left.computed && !literal2(n.left.property) && headersLike(n.left.object)) out.push({ start: n.start, end: n.end });
-    else if (libExports$2.isCallExpression(n) && libExports$2.isMemberExpression(n.callee) && !n.callee.computed && libExports$2.isIdentifier(n.callee.property) && n.arguments.length >= 2 && !literal2(n.arguments[0])) {
+    if (libExports$2.isAssignmentExpression(n) && libExports$2.isMemberExpression(n.left) && n.left.computed && !literal2(n.left.property) && headersLike(n.left.object)) {
+      const name = span(n.left.property), value = span(n.right);
+      out.push({ start: n.start, end: n.end, ...name ? { name } : {}, ...value ? { value } : {} });
+    } else if (libExports$2.isCallExpression(n) && libExports$2.isMemberExpression(n.callee) && !n.callee.computed && libExports$2.isIdentifier(n.callee.property) && n.arguments.length >= 2 && !literal2(n.arguments[0])) {
       const m = n.callee.property.name;
-      if (m === "setRequestHeader" || (m === "set" || m === "append") && headersLike(n.callee.object)) out.push({ start: n.start, end: n.end });
+      if (m === "setRequestHeader" || (m === "set" || m === "append") && headersLike(n.callee.object)) {
+        const name = span(n.arguments[0]), value = span(n.arguments[1]);
+        out.push({ start: n.start, end: n.end, ...name ? { name } : {}, ...value ? { value } : {} });
+      }
     }
   });
+  return out;
+}
+function valueAssigns(ast, code, offset) {
+  let hit = null;
+  traverse$6(ast, {
+    Identifier(p) {
+      if (p.node.start === offset && p.isReferencedIdentifier()) {
+        hit = p;
+        p.stop();
+      }
+    }
+  });
+  const id = hit;
+  if (!id) return null;
+  const b = id.scope.getBinding(id.node.name);
+  if (!b) return null;
+  const out = [];
+  const add = (n, rhs) => {
+    if (n.start == null || n.end == null || out.length >= 8) return;
+    let r = rhs ?? null;
+    while (r && libExports$2.isParenthesizedExpression(r)) r = r.expression;
+    const callee = r && libExports$2.isCallExpression(r) ? readableCallee(r.callee) : null;
+    out.push({ start: n.start, end: n.end, text: code.slice(n.start, Math.min(n.end, n.start + 120)).replace(/\s+/g, " "), ...callee && callee !== "this" ? { callee } : {} });
+  };
+  if (libExports$2.isVariableDeclarator(b.path.node) && b.path.node.init) add(b.path.node, b.path.node.init);
+  for (const v of b.constantViolations) {
+    const n = v.node;
+    if (libExports$2.isAssignmentExpression(n)) add(n, n.operator === "=" ? n.right : null);
+    else add(n, null);
+  }
   return out;
 }
 function namesIn(n) {
@@ -58436,6 +58472,8 @@ function runJob(j) {
       return traceFns(astOf(j.code), j.at);
     case "computed-writes":
       return computedHeaderWrites(astOnce(j.code));
+    case "value-assigns":
+      return valueAssigns(astOf(j.code), j.code, j.offset);
     case "fn-params":
       return paramsAt(astOf(j.code), j.offsets);
     case "arg-fields":

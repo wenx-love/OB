@@ -4943,7 +4943,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-DbxbQsyB.js",
+          "/assets/decoder-analysis.worker-j9H2bNxt.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -8314,7 +8314,7 @@ function mapRange(pairs, dir, s, e, toText, extendAt) {
   end = closeBrackets(toText, first, end);
   return { start: first, end, exact };
 }
-function namesIn(n) {
+function namesIn$1(n) {
   const out = [];
   for (let x = n; x; ) {
     if (libExports.isIdentifier(x)) {
@@ -8336,7 +8336,7 @@ function namesIn(n) {
   return out;
 }
 const HEADERISH = /header/i;
-const isHeaderish = (n) => namesIn(n).some((s) => HEADERISH.test(s));
+const isHeaderish = (n) => namesIn$1(n).some((s) => HEADERISH.test(s));
 function writesHeader(kind, p) {
   const n = p.node;
   if (kind === "header") return true;
@@ -8354,7 +8354,7 @@ function writesHeader(kind, p) {
   if (host.isAssignmentExpression() && h.right === obj.node) return isHeaderish(h.left);
   if (host.isVariableDeclarator() && h.init === obj.node) return libExports.isIdentifier(h.id) && HEADERISH.test(h.id.name);
   if ((host.isNewExpression() || host.isCallExpression()) && h.arguments.includes(obj.node)) {
-    if (namesIn(h.callee).join(".") === "assign.Object") return isHeaderish(h.arguments[0]);
+    if (namesIn$1(h.callee).join(".") === "assign.Object") return isHeaderish(h.arguments[0]);
     return isHeaderish(h.callee);
   }
   return false;
@@ -12744,14 +12744,50 @@ function computedHeaderWrites(ast) {
   const out = [];
   const headersLike = (n) => libExports.isIdentifier(n) ? /headers?$/i.test(n.name) : libExports.isMemberExpression(n) && !n.computed && libExports.isIdentifier(n.property) ? /headers?$/i.test(n.property.name) : libExports.isMemberExpression(n) && libExports.isStringLiteral(n.property) ? /headers?$/i.test(n.property.value) : false;
   const literal = (n) => libExports.isStringLiteral(n) || libExports.isNumericLiteral(n) || libExports.isTemplateLiteral(n) && n.expressions.length === 0;
+  const span2 = (n) => n.start != null && n.end != null ? { start: n.start, end: n.end } : void 0;
   libExports.traverseFast(ast, (n) => {
     if (out.length >= 24 || n.start == null || n.end == null) return;
-    if (libExports.isAssignmentExpression(n) && libExports.isMemberExpression(n.left) && n.left.computed && !literal(n.left.property) && headersLike(n.left.object)) out.push({ start: n.start, end: n.end });
-    else if (libExports.isCallExpression(n) && libExports.isMemberExpression(n.callee) && !n.callee.computed && libExports.isIdentifier(n.callee.property) && n.arguments.length >= 2 && !literal(n.arguments[0])) {
+    if (libExports.isAssignmentExpression(n) && libExports.isMemberExpression(n.left) && n.left.computed && !literal(n.left.property) && headersLike(n.left.object)) {
+      const name = span2(n.left.property), value = span2(n.right);
+      out.push({ start: n.start, end: n.end, ...name ? { name } : {}, ...value ? { value } : {} });
+    } else if (libExports.isCallExpression(n) && libExports.isMemberExpression(n.callee) && !n.callee.computed && libExports.isIdentifier(n.callee.property) && n.arguments.length >= 2 && !literal(n.arguments[0])) {
       const m = n.callee.property.name;
-      if (m === "setRequestHeader" || (m === "set" || m === "append") && headersLike(n.callee.object)) out.push({ start: n.start, end: n.end });
+      if (m === "setRequestHeader" || (m === "set" || m === "append") && headersLike(n.callee.object)) {
+        const name = span2(n.arguments[0]), value = span2(n.arguments[1]);
+        out.push({ start: n.start, end: n.end, ...name ? { name } : {}, ...value ? { value } : {} });
+      }
     }
   });
+  return out;
+}
+function valueAssigns(ast, code, offset) {
+  let hit = null;
+  traverse$3(ast, {
+    Identifier(p) {
+      if (p.node.start === offset && p.isReferencedIdentifier()) {
+        hit = p;
+        p.stop();
+      }
+    }
+  });
+  const id = hit;
+  if (!id) return null;
+  const b = id.scope.getBinding(id.node.name);
+  if (!b) return null;
+  const out = [];
+  const add = (n, rhs) => {
+    if (n.start == null || n.end == null || out.length >= 8) return;
+    let r = rhs ?? null;
+    while (r && libExports.isParenthesizedExpression(r)) r = r.expression;
+    const callee = r && libExports.isCallExpression(r) ? readableCallee(r.callee) : null;
+    out.push({ start: n.start, end: n.end, text: code.slice(n.start, Math.min(n.end, n.start + 120)).replace(/\s+/g, " "), ...callee && callee !== "this" ? { callee } : {} });
+  };
+  if (libExports.isVariableDeclarator(b.path.node) && b.path.node.init) add(b.path.node, b.path.node.init);
+  for (const v of b.constantViolations) {
+    const n = v.node;
+    if (libExports.isAssignmentExpression(n)) add(n, n.operator === "=" ? n.right : null);
+    else add(n, null);
+  }
   return out;
 }
 const MAX_RET = 262144;
@@ -14474,6 +14510,8 @@ function runJob(j) {
       return traceFns(astOf(j.code), j.at);
     case "computed-writes":
       return computedHeaderWrites(astOnce(j.code));
+    case "value-assigns":
+      return valueAssigns(astOf(j.code), j.code, j.offset);
     case "fn-params":
       return paramsAt(astOf(j.code), j.offsets);
     case "arg-fields":
@@ -14996,7 +15034,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-DbxbQsyB.js",
+        "/assets/decoder-analysis.worker-j9H2bNxt.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -16140,7 +16178,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-DbxbQsyB.js",
+          "/assets/decoder-analysis.worker-j9H2bNxt.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -18602,6 +18640,7 @@ const recKeyTo = /* @__PURE__ */ new Map();
 const recAdds = /* @__PURE__ */ new Map();
 let recAddSeq = 0;
 let traceSeedsFor = null;
+let hookSeedsKept = null;
 const recKey = (sc, d, bodyStart) => (/^https?:/.test(sc.url) ? sc.url : "id:" + d.scriptId) + "#" + bodyStart;
 const nestedIn = (b, a) => a.in !== void 0 && a.out !== void 0 && b.in !== void 0 && b.out !== void 0 && a.in < b.in && b.out < a.out;
 function tracedPoint(sc, d, fn, label) {
@@ -18623,6 +18662,7 @@ function onCallRecordResponse(msg) {
 function onCallRecordEvent(ev) {
   if (ev.kind === "call-record-rows") {
     for (const row of ev.rows) (row.kind === "native" || row.kind === "hook" ? nativeCalls : cryptoCalls).push(row);
+    for (const row of ev.rows) if (row.kind === "native" && (row.what === "set-header" || row.what === "cookie")) void seedFromNative(row);
     if (cryptoCalls.length > CRYPTO_CALLS_MAX) cryptoCalls.splice(0, cryptoCalls.length - CRYPTO_CALLS_MAX);
     if (nativeCalls.length > NATIVE_CALLS_MAX) nativeCalls.splice(0, nativeCalls.length - NATIVE_CALLS_MAX);
     scheduleExpand();
@@ -18728,6 +18768,212 @@ async function armChildren(index) {
     meta.kids.push(base + j);
   });
   updateCallRecBar();
+}
+async function armSeeds(list2, field) {
+  const send = list2.filter((k) => !recKeyTo.has(k.key)).slice(0, Math.max(0, TRACE_POINTS_MAX - callRec.traced));
+  if (!send.length || !callRec.active || !rtPort) return;
+  for (const k of send) recKeyTo.set(k.key, -1);
+  const id = ++recAddSeq;
+  const data = await new Promise((resolve) => {
+    recAdds.set(id, resolve);
+    window.setTimeout(() => {
+      if (recAdds.delete(id)) resolve(null);
+    }, 3e4);
+    try {
+      rtPort.postMessage({ type: "call-record-add", tabId: inspectedTabId, id, points: send.map((k) => k.point) });
+    } catch {
+      recAdds.delete(id);
+      resolve(null);
+    }
+  });
+  const base = Number(data?.base ?? -1);
+  if (!data?.success || base < 0) {
+    for (const k of send) if (recKeyTo.get(k.key) === -1) recKeyTo.delete(k.key);
+    return;
+  }
+  let ok = 0;
+  send.forEach((k, j) => {
+    const armed = !!data.points?.[j]?.ok;
+    if (armed) ok++;
+    recPoints[base + j] = { label: k.point.label, kind: "traced", ok: armed, depth: 0, key: k.key, armedAt: Date.now(), kids: [], unlisted: 0 };
+    recKeyTo.set(k.key, base + j);
+  });
+  callRec.seeds += ok;
+  if (ok && !callRec.seedField) callRec.seedField = field;
+  updateCallRecBar();
+  if (ok) rtLog("info", "记录加密调用：停在浏览器自带的函数上看到了写「" + field + "」的函数，从它往里追（" + send.map((k) => k.point.label).join("、") + "）");
+}
+const nativeSeedAsked = /* @__PURE__ */ new Set();
+async function seedFromNative(row) {
+  if (!callRec.active) return;
+  const named = row.args.find((a) => a.arg === 0 && a.s !== void 0)?.s;
+  const field = row.what === "cookie" ? named && named.includes("=") ? named.slice(0, named.indexOf("=")).trim() : row.names?.length === 1 ? row.names[0] : "" : named ?? (row.names?.length === 1 ? row.names[0] : "");
+  if (!field) return;
+  const sf = traceSeedsFor;
+  if (sf && sf.field.toLowerCase() === field.toLowerCase() && sf.seeds.length) return;
+  for (const fr of row.what === "cookie" ? row.frames.slice(0, 2) : row.frames.slice(0, 1)) {
+    const at = frameScriptOffset(fr);
+    if (!at || at.sc.source.length > 3e6) continue;
+    const ask = fr.scriptId + ":" + fr.lineNumber + ":" + fr.columnNumber;
+    if (nativeSeedAsked.has(ask)) continue;
+    nativeSeedAsked.add(ask);
+    const d = runtimeOf(at.sc);
+    if (!d) continue;
+    const fns = await localTry({ job: "trace-fns", code: at.sc.source, at: [{ offset: at.offset, mode: "write" }] }, "rec", "记录加密调用：分析 " + shortUrl(at.sc.url) + " 出错");
+    const fn = fns?.[0];
+    if (!fn || !callRec.active) continue;
+    const tp = tracedPoint(at.sc, d, fn, "写「" + field + "」的函数 " + (fn.name || "(匿名函数)") + "（" + shortUrl(at.sc.url) + "）");
+    if (tp) await armSeeds([tp], field);
+  }
+}
+const hooksAsks = /* @__PURE__ */ new Map();
+let hooksSeq = 0;
+function pageHooks() {
+  if (!rtPort || rtStatus !== "connected") return Promise.resolve(null);
+  const id = ++hooksSeq;
+  return new Promise((resolve) => {
+    hooksAsks.set(id, (data) => resolve(data?.success && Array.isArray(data.hooks) ? data.hooks : null));
+    window.setTimeout(() => {
+      if (hooksAsks.delete(id)) resolve(null);
+    }, 8e3);
+    try {
+      rtPort.postMessage({ type: "call-record-hooks", tabId: inspectedTabId, id });
+    } catch {
+      hooksAsks.delete(id);
+      resolve(null);
+    }
+  });
+}
+const HOOK_TEXT = { "XMLHttpRequest.prototype.open": "XMLHttpRequest.open", "XMLHttpRequest.prototype.send": "XMLHttpRequest.send", "XMLHttpRequest.prototype.setRequestHeader": "XMLHttpRequest.setRequestHeader", fetch: "fetch" };
+const computedWritesBy = /* @__PURE__ */ new Map();
+const JS_WORDS = /* @__PURE__ */ new Set(["this", "true", "false", "null", "undefined", "typeof", "new", "void", "in", "instanceof", "delete", "function", "return", "var", "let", "const", "NaN", "Infinity", "arguments"]);
+function namesIn(expr) {
+  const bare = expr.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, '""');
+  return [...new Set((bare.match(/(?<![\w$.])[A-Za-z_$][\w$]*/g) ?? []).filter((x) => !JS_WORDS.has(x)))];
+}
+async function hookHeaderWriters(alive, progress) {
+  if (!manualPanel) return [];
+  const hooks = await pageHooks();
+  if (!alive()) return null;
+  if (!hooks?.length) return [];
+  const bySc = /* @__PURE__ */ new Map();
+  for (const h of hooks) {
+    const at = frameScriptOffset(h);
+    if (!at || at.sc.source.length > 3e6) continue;
+    const l = bySc.get(at.sc) ?? [];
+    l.push({ hook: h, offset: at.offset });
+    bySc.set(at.sc, l);
+  }
+  const out = [];
+  for (const [sc, list2] of bySc) {
+    progress("正在看页面换上去的 " + list2.map((x) => HOOK_TEXT[x.hook.name] ?? x.hook.name).join("、") + "（" + scriptLabel(sc) + "）…");
+    const ck = codeKey(sc, false, sc.source);
+    let writes = computedWritesBy.get(ck);
+    if (!writes) {
+      writes = await localTry({ job: "computed-writes", code: sc.source }, "field", "字段溯源：分析 " + scriptLabel(sc) + " 出错") ?? [];
+      if (!alive()) return null;
+      if (computedWritesBy.size >= 32) computedWritesBy.delete(computedWritesBy.keys().next().value);
+      computedWritesBy.set(ck, writes);
+    }
+    if (!writes.length) continue;
+    const fns = await localTry({ job: "trace-fns", code: sc.source, at: list2.map((x) => ({ offset: x.offset, mode: "loc" })) }, "field", "字段溯源：分析 " + scriptLabel(sc) + " 出错");
+    if (!alive()) return null;
+    list2.forEach((x, k) => {
+      const fn = fns?.[k];
+      if (!fn) return;
+      for (const w of writes) {
+        if (w.start < fn.start || w.end > fn.end || !w.name || !w.value || out.some((o) => o.sc === sc && o.w.start === w.start)) continue;
+        out.push({ sc, hook: x.hook, hookFn: fn, w, nameText: sc.source.slice(w.name.start, w.name.end), valueText: sc.source.slice(w.value.start, w.value.end), assigns: [], pre: [] });
+      }
+    });
+  }
+  for (const x of out.slice(0, 4)) {
+    const sc = x.sc;
+    const what = "字段溯源：分析 " + scriptLabel(sc) + " 出错";
+    const wfn = (await localTry({ job: "trace-fns", code: sc.source, at: [{ offset: x.w.start, end: x.w.end, mode: "write" }] }, "field", what) ?? [null])[0];
+    if (!alive()) return null;
+    if (!wfn) continue;
+    if (/^[A-Za-z_$][\w$]*$/.test(x.valueText)) x.assigns = await localTry({ job: "value-assigns", code: sc.source, offset: x.w.value.start }, "field", what) ?? [];
+    if (!alive()) return null;
+    const fa = (await localTry({ job: "fn-ranges", code: sc.source, ranges: [{ start: wfn.start, end: wfn.end }] }, "field", what) ?? [null])[0];
+    if (!alive()) return null;
+    if (!fa) continue;
+    const callees = [.../* @__PURE__ */ new Set([...x.assigns.map((a) => a.callee).filter((c) => !!c), ...wfn.callees])].filter((c) => !/^this\b/.test(c)).slice(0, 12);
+    const evals = [];
+    if (!/\bthis\b/.test(x.nameText)) evals.push({ id: "name", target: "w", expression: x.nameText, names: namesIn(x.nameText) });
+    if (!/\bthis\b/.test(x.valueText)) evals.push({ id: "value", target: "w", expression: x.valueText, names: namesIn(x.valueText) });
+    callees.forEach((c, i) => evals.push({ id: "fn" + i, target: "w", expression: c, names: namesIn(c), want: "function" }));
+    const r = await manualPanel.closureEval({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, [{ key: "w", start: fa.start, end: fa.end, arity: fa.arity, names: fa.names, deep: true }], evals);
+    if (!alive()) return null;
+    if (!r?.success) continue;
+    const got = (id) => r.results.find((y) => y.id === id);
+    const nm = got("name"), vl = got("value");
+    if (nm?.ok && typeof nm.value === "string") x.name = nm.value;
+    if (vl?.ok && typeof vl.value === "string") x.value = vl.value;
+    callees.forEach((c, i) => {
+      const loc = got("fn" + i)?.functionLocation;
+      if (!loc) return;
+      const found = { expr: c, scriptId: loc.scriptId, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber };
+      x.pre.push(found);
+      for (const a of x.assigns) if (a.callee === c) a.fn = found;
+    });
+  }
+  return out;
+}
+function hookWriteLines(f, list2) {
+  const lc = f.field.toLowerCase();
+  const hit = list2.filter((x) => x.name !== void 0 && x.name.toLowerCase() === lc);
+  const use = hit.length ? hit : list2.filter((x) => x.name === void 0);
+  if (!use.length) return null;
+  const posOf = (sc, off) => {
+    const st = lineStartsOfScript(sc);
+    let ln = 0;
+    while (ln + 1 < st.length && st[ln + 1] <= off) ln++;
+    return "第 " + (ln + 1) + " 行第 " + (off - st[ln] + 1) + " 列";
+  };
+  const jump = (sc, off) => {
+    const d = runtimeOf(sc);
+    const pos2 = d ? cdpPosOf(sc, off, d) : null;
+    if (!d || !pos2) {
+      setStatus("这一处对不回页面里的脚本");
+      return;
+    }
+    void jumpToFunction({ scriptId: d.scriptId, lineNumber: pos2.lineNumber, columnNumber: pos2.columnNumber }, true).then((why) => {
+      if (why) setStatus("定位：" + why);
+    });
+  };
+  const lines = [];
+  for (const x of use.slice(0, 3)) {
+    const label = HOOK_TEXT[x.hook.name] ?? x.hook.name;
+    const call = x.sc.source.slice(x.w.start, Math.min(x.w.end, x.w.start + 100));
+    const paren = call.indexOf("(");
+    const dot = paren > 0 ? call.lastIndexOf(".", paren) : -1;
+    const writeAt = dot >= 0 ? x.w.start + dot + 1 : x.w.start;
+    const hookAt = frameScriptOffset(x.hook);
+    const fnAt = hookAt && hookAt.sc === x.sc ? hookAt.offset : x.hookFn.start;
+    lines.push(provHead(hit.length ? "ok" : "info", "写入位置", hit.length ? scriptLabel(x.sc) + " " + posOf(x.sc, writeAt) + " · 页面换上去的 " + label : "不确定"));
+    const said = hit.length ? x.nameText + ' 读出来是 "' + x.name + '"' + (x.value === void 0 ? "" : "，" + x.valueText + (x.value === f.value ? " 读出来就是这次请求里的值" : " 现在是 " + quoteShort(x.value) + "（页面之后又发过请求，换成了新的值）")) : "名字是运行时算出来的，没读出来";
+    lines.push(provLink(
+      hit.length ? "ok" : "info",
+      "页面把 " + label + " 换成了 " + scriptLabel(x.sc) + " 里的函数（" + posOf(x.sc, fnAt) + " 开始）：它在 " + call + " 设请求头，" + said,
+      "在代码里定位这一行",
+      () => jump(x.sc, writeAt)
+    ));
+    if (/\.open$/.test(label)) lines.push(provLine("info", label + " 在 send 之前就返回了，所以发这次请求那一刻的调用栈上没有这个函数"));
+    if (x.assigns.length) {
+      lines.push(provLine("info", x.valueText + " 在" + (x.assigns.length > 1 ? "这 " + x.assigns.length + " 处" : "这一处") + "得到值（点一行定位）："));
+      for (const a of x.assigns) {
+        const at = a.fn ? frameScriptOffset(a.fn) : null;
+        lines.push(provLink(
+          "info",
+          a.text + (a.callee && at ? "：" + a.callee + " 是 " + scriptLabel(at.sc) + " " + posOf(at.sc, at.offset) + " 开始的函数" : ""),
+          at ? "在代码里定位 " + a.callee + " 这个函数" : "在代码里定位这一处",
+          () => at ? jump(at.sc, at.offset) : jump(x.sc, a.start)
+        ));
+      }
+    }
+  }
+  return { lines, seeds: use.slice(0, 4).map((x) => ({ sc: x.sc, start: x.w.start, end: x.w.end, ...x.pre.length ? { pre: x.pre } : {} })) };
 }
 let recentValuesKept = null;
 const requestValuesKept = /* @__PURE__ */ new WeakMap();
@@ -18838,6 +19084,12 @@ async function startCallRecording() {
     };
     const sf = traceSeedsFor;
     const seedList = [...sf?.seeds ?? []];
+    let seedField = sf?.field ?? "";
+    const kept = hookSeedsKept;
+    if (sf && !seedList.length && kept && sf.value && kept.value === sf.value && kept.field !== sf.field) {
+      seedList.push(...kept.seeds);
+      seedField = kept.field;
+    }
     if (sf && !seedList.length && sf.header) {
       for (const sc of sf.scan.filter((x) => x.source.length <= 3e6 && /headers?\b|setRequestHeader/i.test(x.source)).slice(0, 6)) {
         say2("正在 " + shortUrl(sc.url) + " 里找名字是运行时算出来的请求头写入…");
@@ -18855,13 +19107,14 @@ async function startCallRecording() {
     for (const [sc, list22] of seedsBySc) {
       const d = runtimeOf(sc);
       if (!d || sc.source.length > 3e6) continue;
-      say2("正在看 " + shortUrl(sc.url) + " 里写「" + sf.field + "」的函数…");
+      say2("正在看 " + shortUrl(sc.url) + " 里写「" + seedField + "」的函数…");
       const fns = await localTry({ job: "trace-fns", code: sc.source, at: list22.map((s) => ({ offset: s.start, end: s.end, mode: "write" })) }, "rec", "记录加密调用：分析 " + shortUrl(sc.url) + " 出错");
-      for (const fn of fns ?? []) {
-        if (!fn) continue;
-        const tp = tracedPoint(sc, d, fn, "写「" + sf.field + "」的函数 " + (fn.name || "(匿名函数)") + "（" + shortUrl(sc.url) + "）");
-        if (tp && !seeds.some((x) => x.key === tp.key)) seeds.push({ ...tp, depth: 0 });
-      }
+      (fns ?? []).forEach((fn, k) => {
+        if (!fn) return;
+        const tp = tracedPoint(sc, d, fn, "写「" + seedField + "」的函数 " + (fn.name || "(匿名函数)") + "（" + shortUrl(sc.url) + "）");
+        const pre = list22[k]?.pre;
+        if (tp && !seeds.some((x) => x.key === tp.key)) seeds.push({ ...tp, depth: 0, ...pre?.length ? { pre } : {} });
+      });
     }
     const points = [];
     let withEntries = 0;
@@ -18938,6 +19191,7 @@ async function startCallRecording() {
     }
     recPoints.length = 0;
     recKeyTo.clear();
+    nativeSeedAsked.clear();
     recentValuesKept = null;
     const now = Date.now();
     sent.forEach((x, i) => {
@@ -18949,7 +19203,7 @@ async function startCallRecording() {
     callRec.points = ok - seedOk;
     callRec.seeds = seedOk;
     callRec.traced = 0;
-    callRec.seedField = seedOk && sf ? sf.field : "";
+    callRec.seedField = seedOk && sf ? seedField : "";
     callRec.scripts = withEntries;
     callRec.startedAt = now;
     callRec.stoppedAt = 0;
@@ -18957,7 +19211,10 @@ async function startCallRecording() {
     callRec.watching = watchText(watches.filter((_, i) => wArmed[i]?.ok));
     callRec.hooked = watches.filter((_, i) => wArmed[i]?.ok && wArmed[i]?.native === false).map((w) => WATCH_TEXT[w.what]).join("、");
     callRec.wasm = wsOk.length > 3 ? wsOk.length + " 个 WASM 导出函数" : wsOk.map((x) => x.label).join("、");
-    rtLog("info", "开始记录加密调用：" + (callRec.points ? "在 " + withEntries + " 个脚本的 " + callRec.points + " 个加密函数上" : "没认出加密函数") + (callRec.wasm ? "；在 " + callRec.wasm + " 上" : "") + (callRec.watching ? "；盯着浏览器自带的 " + callRec.watching + (callRec.hooked ? "（" + callRec.hooked + " 页面已经换成了自己的函数，盯的是换上去的那个；刷新页面后盯浏览器自带的）" : "") : "") + (seedOk ? "；从写「" + sf.field + "」的 " + seedOk + " 个函数往里追" : "") + (ok < plan.points.length ? "（另外 " + (plan.points.length - ok) + " 个没设上断点）" : "") + (all.length > sent.length ? "（共 " + all.length + " 个，只记录前 " + sent.length + " 个）" : "") + "。让页面再发一次请求，再点新请求里的加密字段");
+    sent.forEach((x, i) => {
+      if (x.pre?.length && armed[i]?.ok) void onCallFound(i, x.pre, x.pre.length);
+    });
+    rtLog("info", "开始记录加密调用：" + (callRec.points ? "在 " + withEntries + " 个脚本的 " + callRec.points + " 个加密函数上" : "没认出加密函数") + (callRec.wasm ? "；在 " + callRec.wasm + " 上" : "") + (callRec.watching ? "；盯着浏览器自带的 " + callRec.watching + (callRec.hooked ? "（" + callRec.hooked + " 页面已经换成了自己的函数，盯的是换上去的那个；刷新页面后盯浏览器自带的）" : "") : "") + (seedOk ? "；从写「" + seedField + "」的 " + seedOk + " 个函数往里追" : "") + (ok < plan.points.length ? "（另外 " + (plan.points.length - ok) + " 个没设上断点）" : "") + (all.length > sent.length ? "（共 " + all.length + " 个，只记录前 " + sent.length + " 个）" : "") + "。让页面再发一次请求，再点新请求里的加密字段");
   } finally {
     callRec.starting = false;
     updateCallRecBar();
@@ -18983,7 +19240,7 @@ function updateCallRecBar() {
   text.className = "req-rec-text";
   const btn = document.createElement("button");
   btn.className = "req-rec-btn";
-  btn.title = "在脚本里认出的摘要、HMAC、加密、签名函数，和最近看的那个字段的写入位置所在的函数（认不出加密函数时从它往里追）的入口和返回处下断点，页面调用它们时只读地读参数和返回值、立刻继续（不改页面里的任何东西）。记录到的调用用来核对请求里的加密字段：返回值就是字段的值——加密位置确定；拿参数在本地重算出同样的值——算法、密钥也确定。点过请求参数、请求头、Cookie 字段、源码里又找不到写它的位置时，还会停在浏览器自带的 XMLHttpRequest.open、fetch、setRequestHeader、document.cookie 的写入上，看是哪段代码调用的（页面换掉了这些方法时也看得出来）。记录期间这些函数每调用一次页面会停一下再继续；你自己单步调试时先停止记录";
+  btn.title = "在脚本里认出的摘要、HMAC、加密、签名函数，和最近看的那个字段的写入位置所在的函数（认不出加密函数时从它往里追）的入口和返回处下断点，页面调用它们时只读地读参数和返回值、立刻继续（不改页面里的任何东西）。记录到的调用用来核对请求里的加密字段：返回值就是字段的值——加密位置确定；拿参数在本地重算出同样的值——算法、密钥也确定。点过请求参数、请求头、Cookie 字段、源码里又找不到写它的位置时，还会停在浏览器自带的 XMLHttpRequest.open、fetch、setRequestHeader、document.cookie 的写入上，看是哪段代码调用的（页面换掉了这些方法时也看得出来）。记录期间这些函数每调用一次页面会停一下再继续；浏览器不用缓存（让页面再发的请求都真的发到服务器）；你自己单步调试时先停止记录";
   const n = cryptoCalls.length;
   if (callRec.starting) {
     text.textContent = callRec.note || "正在找脚本里的加密函数…";
@@ -19445,7 +19702,9 @@ async function nativeFieldLines(r, f, alive) {
       const at = c.kind === "hook" ? 1 : 0;
       found = true;
       lines.push(provHead("ok", "设这个请求头的位置", nativeFrameText(c.frames[at] ?? c.frames[0])));
-      lines.push(provLine("ok", "帧 #" + at + " 调用" + (c.kind === "hook" ? "页面换上去的" : "浏览器自带的") + " setRequestHeader 设了「" + f.field + "」，" + (m.exact ? "调用栈上读到的值就是这次请求里的值" : "这次请求的 open 之后、发出之前只有这一次设这个请求头（调用栈上没读到值）")));
+      const va = c.args.find((a) => a.arg !== void 0 && a.s === f.value);
+      const na = c.args.find((a) => a.arg === 0 && a.s !== void 0 && a.s.toLowerCase() === f.field.toLowerCase() && !/^["'`]/.test(a.name));
+      lines.push(provLine("ok", "帧 #" + at + " 调用" + (c.kind === "hook" ? "页面换上去的" : "浏览器自带的") + " setRequestHeader 设了「" + f.field + "」，" + (va ? "调用处写的 " + (na ? na.name + '（读出来是 "' + na.s + '"）、' : "") + va.name + " 读出来就是这次请求里的值" : m.exact ? "调用栈上读到的值就是这次请求里的值" : "这次请求的 open 之后、发出之前只有这一次设这个请求头（调用栈上没读到值）")));
       if (k >= 0) {
         const hk = hookedAs(c, c.frames[k]);
         lines.push(provLine("ok", "这时在页面换上去的 " + hk.join(" / ") + " 里（帧 #" + k + "）" + (c.frames[k + 1] ? "：调用它的代码（帧 #" + (k + 1) + "，" + nativeFrameText(c.frames[k + 1]) + "）没有设这个请求头" : "")));
@@ -20938,12 +21197,23 @@ async function showFieldProvenance(r, f, out) {
       const o = x.restored && pm ? mapRange(pm, "gen-to-input", x.w.start, x.w.end, x.sc.source) : { start: x.w.start, end: x.w.end };
       if (o && o.start >= 0) seeds.push({ sc: x.sc, start: o.start, end: o.end });
     }
-    traceSeedsFor = { field: f.field, header: f.where === "header", seeds, scan: prepared.filter((x) => !x.offStack).map((x) => x.sc) };
+    traceSeedsFor = { field: f.field, header: f.where === "header", seeds, scan: prepared.filter((x) => !x.offStack).map((x) => x.sc), value: f.value };
   }
   const extra = prepared.filter((p) => p.offStack).length;
   const onStack = prepared.length - extra;
   const searched = (byScript.size <= onStack ? "在这次请求调用栈上的 " + byScript.size + " 个脚本" : "这次请求调用栈上有 " + byScript.size + " 个脚本，在" + (onStack === PROV_SCRIPT_MAX ? "离发请求最近的 " + PROV_SCRIPT_MAX + " 个" : "其中 " + onStack + " 个")) + (extra ? "、另外 " + extra + " 个不在调用栈上的脚本" : "") + (skipped ? "（还有 " + skipped + " 个像是写了这个字段的脚本没看）" : "") + "里";
-  if (byScript.size === 0) {
+  let hooked = null;
+  if (found.length === 0 && f.where === "header" && !nat?.found && !recorded?.nameComputed && rtStatus === "connected") {
+    const hw = await hookHeaderWriters(() => seq === provSeq, progress);
+    if (seq !== provSeq) return;
+    hooked = hw?.length ? hookWriteLines(f, hw) : null;
+    if (hooked?.seeds.length) {
+      traceSeedsFor = { field: f.field, header: true, seeds: hooked.seeds, scan: traceSeedsFor?.scan ?? [], value: f.value };
+      hookSeedsKept = { field: f.field, value: f.value, seeds: hooked.seeds };
+    }
+  }
+  if (hooked) lines.push(...hooked.lines);
+  else if (byScript.size === 0) {
     if (!nat?.found) lines.push(provHead("warn", "写入位置", "找不到"), provEvidence("这次请求调用栈上的脚本都不在左侧列表里"));
   } else if (found.length === 0 && recorded?.nameComputed) lines.push(provHead("info", "写入位置", "见上面「加密位置」的调用栈"));
   else if (found.length === 0 && nat?.found) ;
@@ -21272,7 +21542,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-DbxbQsyB.js",
+        "/assets/decoder-analysis.worker-j9H2bNxt.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -22373,6 +22643,7 @@ function renderRequestDetail(r) {
     head.appendChild(st);
   }
   kids.push(head);
+  if (r.cached) kids.push(provLine("warn", "这次的返回是浏览器缓存里的：请求没有发到服务器，也没带 Cookie" + (callRec.active ? "" : "。记录加密调用时浏览器不用缓存，那时让页面再发的请求会真的发出去")));
   kids.push(renderRequestFields(r));
   if (r.httpOnlyCookies?.length) {
     const names = r.httpOnlyCookies.slice(0, 12).map((n) => {
@@ -23893,6 +24164,10 @@ function connectPort() {
       vmPanel?.handleResponse(msg);
     } else if (msg.type === "call-record-start-response" || msg.type === "call-record-add-response") {
       onCallRecordResponse(msg);
+    } else if (msg.type === "call-record-hooks-response") {
+      const g2 = hooksAsks.get(Number(msg.id));
+      hooksAsks.delete(Number(msg.id));
+      g2?.(msg.data ?? null);
     } else if (msg.type === "get-source-response" && typeof msg.id === "number") {
       onScriptSourceResponse(msg);
     }
@@ -24093,6 +24368,7 @@ function handleDebuggerEvent(msg) {
         const was = reqCatOf(r);
         r.status = ev.status;
         r.mimeType = ev.mimeType;
+        if (ev.cached) r.cached = true;
         if (reqCatOf(r) !== was) {
           reqRowOf.delete(r);
           scheduleRequests();
