@@ -399,7 +399,10 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       if (p.type === 'Document' && (status === 412 || status === 202)) {
         challengeDocs.set(tabId + '|' + String(p.requestId), { url: String(p.response.url || ''), status });
         if (challengeDocs.size > 50) challengeDocs.delete(challengeDocs.keys().next().value as string);
+        if (p.loaderId) challengePageAt.set(tabId, { loaderId: String(p.loaderId), at: Date.now() });
       }
+      const cs = challengeScriptReqs.get(tabId + '|' + String(p.requestId));
+      if (cs) cs.status = status;
       emit(tabId, { type: 'debugger-event', event: { kind: 'network-response', requestId: String(p.requestId), status, mimeType: String(p.response.mimeType || '') } });
     }
   } else if (method === 'Network.loadingFinished') {
@@ -411,12 +414,21 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     if (doc) {
       challengeDocs.delete(tabId + '|' + id);
       void sendCommand(tabId, 'Network.getResponseBody', { requestId: id }, 5000).then((r: any) => {
-        let html = String(r?.body ?? '');
-        if (r?.base64Encoded) html = new TextDecoder().decode(Uint8Array.from(atob(html), (c) => c.charCodeAt(0)));
+        const html = bodyText(r);
         if (!html || !attachedTabs.has(tabId)) return;
         const max = 512_000;
         emit(tabId, { type: 'debugger-event', event: { kind: 'network-document-html', requestId: id, url: doc.url, status: doc.status, html: html.slice(0, max), ...(html.length > max ? { truncated: true } : {}) } });
       }).catch(() => { /* 已经换了文档：取不到 */ });
+    }
+    // 挑战页加载的外链脚本：同样返回完就取源码
+    const js = challengeScriptReqs.get(tabId + '|' + id);
+    if (js) {
+      challengeScriptReqs.delete(tabId + '|' + id);
+      void sendCommand(tabId, 'Network.getResponseBody', { requestId: id }, 5000).then((r: any) => {
+        const source = bodyText(r);
+        if (!source || !attachedTabs.has(tabId)) return;
+        emit(tabId, { type: 'debugger-event', event: { kind: 'network-challenge-script', requestId: id, url: js.url, documentURL: js.documentURL, status: js.status ?? 0, source: source.slice(0, CHALLENGE_SCRIPT_MAX), ...(source.length > CHALLENGE_SCRIPT_MAX ? { truncated: true } : {}) } });
+      }).catch(() => { /* 取不到：不当出错 */ });
     }
   } else if (method === 'Network.responseReceivedExtraInfo') {
     // 2026-12-06：每个返回（文档、412 的挑战页也算）用 Set-Cookie 设了哪些 Cookie：只要名字和 HttpOnly，不要值。
@@ -449,6 +461,12 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const p = params as any;
     // 每个请求的地址、类型、所在文档：Set-Cookie 到的时候要知道是哪个返回设的（重定向时同一个 requestId 换地址，先到的 Set-Cookie 属于前一个地址）
     if (p?.requestId && p.request) reqMetaOf(tabId).set(String(p.requestId), { url: String(p.request.url || ''), type: String(p.type || ''), documentURL: String(p.documentURL || '') });
+    // 挑战页（一分钟内返回 412、202 的那一次加载的文档）加载的外链脚本：返回完取源码（见 challengeScriptReqs）
+    const cp = challengePageAt.get(tabId);
+    if (cp && p?.type === 'Script' && p.request && p.loaderId && String(p.loaderId) === cp.loaderId && Date.now() - cp.at < 60_000) {
+      challengeScriptReqs.set(tabId + '|' + String(p.requestId), { url: String(p.request.url || ''), documentURL: String(p.documentURL || '') });
+      if (challengeScriptReqs.size > 50) challengeScriptReqs.delete(challengeScriptReqs.keys().next().value as string);
+    }
     const req = networkRequestOf(p);
     if (req) emit(tabId, { type: 'debugger-event', event: { kind: 'network-request', request: req } });
   } else if (method === 'Debugger.scriptParsed') {
@@ -701,6 +719,21 @@ const POST_DATA_MAX = 32768;
  * 键：标签页 + '|' + requestId。不放在 reqMeta 里：挑战页一提交，页面重置就清掉了 reqMeta，loadingFinished 在那之后才到
  */
 const challengeDocs = new Map<string, { url: string; status: number }>();
+/**
+ * 2026-12-06 华能电商（瑞数）：挑战页加载的外链脚本（r="m" 的挑战 JS），返回完就取它的源码。用户要「复制源码」：
+ * 页面接着就重新打开，调试器那份脚本作废，Network.getResponseBody 也取不到了。
+ * challengePageAt：标签页 → 最近一个挑战页的 loaderId（这一次加载的文档；刷新、重新打开都换新的）和时间；
+ * challengeScriptReqs：标签页 + '|' + requestId → 脚本地址、所在文档、返回的状态码。
+ * 不按地址认：页面把地址改回挑战页的地址再刷新时，新文档的脚本地址和文档地址都对得上（华能电商刷新后的 200 页就是这样）
+ */
+const challengePageAt = new Map<number, { loaderId: string; at: number }>();
+const challengeScriptReqs = new Map<string, { url: string; documentURL: string; status?: number }>();
+const CHALLENGE_SCRIPT_MAX = 3_000_000;
+/** Network.getResponseBody 的结果转成文字 */
+const bodyText = (r: any): string => {
+  const s = String(r?.body ?? '');
+  return r?.base64Encoded ? new TextDecoder().decode(Uint8Array.from(atob(s), (c) => c.charCodeAt(0))) : s;
+};
 /** 每个标签页最近的请求：地址、类型、所在文档（Set-Cookie 到的时候查是哪个返回设的）。最多留 3000 个 */
 const reqMeta = new Map<number, Map<string, { url: string; type: string; documentURL: string }>>();
 function reqMetaOf(tabId: number): Map<string, { url: string; type: string; documentURL: string }> {

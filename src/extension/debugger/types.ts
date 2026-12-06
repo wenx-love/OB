@@ -138,6 +138,8 @@ export interface DebuggerPanelMessage {
      * 用户：「插件显示瑞数的地方没有从 412 响应 HTML 里提取挑战 JS 地址」
      */
     | { kind: 'network-document-html'; requestId: string; url: string; status: number; html: string; truncated?: boolean }
+    /** 2026-12-06 华能电商（瑞数）：挑战页加载的外链脚本（r="m" 的挑战 JS）的源码，返回完就取下来。用户要「复制源码」；页面接着就重新打开，之后取不到 */
+    | { kind: 'network-challenge-script'; requestId: string; url: string; documentURL: string; status: number; source: string; truncated?: boolean }
     /** 2026-12-04：请求实际带上的 Cookie（Network.requestWillBeSentExtraInfo；HttpOnly 的不带：页面脚本读写不到） */
     | { kind: 'network-request-extra'; requestId: string; cookies: { name: string; value: string }[]; httpOnly?: string[] }
     /** 页面刷新、导航或调试器断开：旧 scriptId 全部失效（reason 以 page 开头表示页面换了文档） */
