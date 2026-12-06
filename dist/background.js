@@ -1,4 +1,4 @@
-import { F as FN_SOURCE_MAX, r as resultExpression, E as ENTRY_READER, a as readerExpression } from "./chunks/vm-trace-page-DXqsDkhP.js";
+import { s as setCookieExpiry, F as FN_SOURCE_MAX, r as resultExpression, E as ENTRY_READER, a as readerExpression } from "./chunks/vm-trace-page-Dy1lhwM_.js";
 function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
   const line = lineNumber - startLine;
   if (line < 0) return -1;
@@ -1366,6 +1366,7 @@ function reqMetaOf(tabId) {
 }
 function setCookieNamesOf(headers) {
   if (!headers || typeof headers !== "object") return [];
+  const now = Date.now();
   const out = [];
   for (const [k, v] of Object.entries(headers)) {
     if (k.toLowerCase() !== "set-cookie") continue;
@@ -1373,7 +1374,8 @@ function setCookieNamesOf(headers) {
       const eq = line.indexOf("=");
       const name = (eq > 0 ? line.slice(0, eq) : "").trim();
       if (!name || out.length >= 60) continue;
-      out.push({ name, httpOnly: /;\s*httponly\s*(?:;|$)/i.test(line) });
+      const expires = setCookieExpiry(line, now);
+      out.push({ name, httpOnly: /;\s*httponly\s*(?:;|$)/i.test(line), ...expires !== null ? { expires } : {} });
     }
   }
   return out;

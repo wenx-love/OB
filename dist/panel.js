@@ -1,5 +1,5 @@
 import { _ as _traverse$1, F as sha256$1, G as replacementOf, d as getScriptAst, H as findFunctionPathsByEntry, I as analyzeFunctionFeatures, J as helperReportFor, f as findCallPathsAt, K as resolveCalleeIdentity, L as resolveWrappedCall, M as hasConstMemberArgs, N as callArgValues, O as checkArgValues, P as checkArg, e as replacementParentProblem, Q as functionOfBinding, R as MAX_HELPER_DEPTH, l as libExports, p as parseCode, T as resolveFunctionName, U as wrapperInnerCallOf, V as isSelfReplacementOf, W as applyPrivateCache, X as cacheShapeRecipe, t as traverse$3, Y as libExports$1, g as generate, Z as guessByShape, $ as publishedNames, a0 as standardVectorMatch, a1 as freeGlobalReads, a2 as globalValuesExpression, a3 as parseGlobalValues, a4 as resolvePauseBindings, a5 as informative, a6 as structuralNamesAt, a7 as listEvalDecoderCalls, a8 as pausedFunctionRange, a9 as VM_KIND_TEXT, aa as fnName$3, y as detectCryptoConstants, s as detectInterpreters, C as hashCandidates, ab as extractWireFields, ac as requestLabel, ad as matchPauseValues, ae as validateCaptures, af as lineStartOffsets, ag as planSemanticNames, ah as observedConstantFields, z as findingNote, ai as recordFieldObservations, v as fieldValueText } from "./chunks/__vite-browser-external-B2-AlEZo.js";
-import { a as readerExpression, d as dispatchExpression, b as rangeCondition, F as FN_SOURCE_MAX } from "./chunks/vm-trace-page-DXqsDkhP.js";
+import { a as readerExpression, d as dispatchExpression, b as rangeCondition, e as expiryText, F as FN_SOURCE_MAX, v as valueLifecycle, c as sharedBlock, m as msTimestampParam } from "./chunks/vm-trace-page-Dy1lhwM_.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -2989,9 +2989,9 @@ const STATE_HASHES_FN = 'function(a){if(!Array.isArray(a))return null;var o=[];f
 function stateHashesExpression(stateExpr) {
   return "(" + STATE_HASHES_FN + ")(" + stateExpr + ")";
 }
-function itemHash(str) {
+function itemHash(str2) {
   let h = 0;
-  for (let j = 0; j < str.length; j++) h = Math.imul(h, 31) + str.charCodeAt(j) | 0;
+  for (let j = 0; j < str2.length; j++) h = Math.imul(h, 31) + str2.charCodeAt(j) | 0;
   return (h >>> 0).toString(36);
 }
 function initialArrayHashes(source, stateExpr) {
@@ -4177,7 +4177,7 @@ function offsetDirectlyIn(ast, start, end, offset) {
 function pageJsonExpression(expr) {
   return "JSON.stringify(" + expr + ', function (k, v) { if (typeof v === "function" || typeof v === "symbol" || typeof v === "bigint") throw new Error("ob-not-data"); if (v && typeof v === "object") { var tn = ArrayBuffer.isView(v) ? v.constructor && v.constructor.name : v instanceof ArrayBuffer ? "ArrayBuffer" : null; if (tn && ' + JSON.stringify(Object.fromEntries(TYPED_NAMES.map((n) => [n, 1]))) + "[tn] === 1) { var o = {}; o[" + JSON.stringify(BYTES_KEY) + '] = tn; o.v = Array.prototype.slice.call(tn === "ArrayBuffer" ? new Uint8Array(v) : v); return o; } } if (v && typeof v === "object" && !Array.isArray(v)) { var p = Object.getPrototypeOf(v); if (p !== Object.prototype && p !== null) throw new Error("ob-not-data"); } return v; })';
 }
-const WHOLE = "(正文)";
+const WHOLE$1 = "(正文)";
 function looksEncoded(v) {
   if (v.length < 24 || /\s/.test(v)) return false;
   if (/^https?:|^\/|\.(js|css|png|jpg|html?)$/i.test(v)) return false;
@@ -4198,7 +4198,7 @@ function classifyPayload(text) {
       const walk2 = (v, path, depth) => {
         if (depth > 6 || encoded.length >= 20) return;
         if (typeof v === "string") {
-          if (looksEncoded(v)) encoded.push({ path: path || WHOLE, value: v, guess: guessByShape(v) ?? "编码过的数据" });
+          if (looksEncoded(v)) encoded.push({ path: path || WHOLE$1, value: v, guess: guessByShape(v) ?? "编码过的数据" });
           return;
         }
         if (Array.isArray(v)) {
@@ -4214,7 +4214,7 @@ function classifyPayload(text) {
     }
   }
   const unq = s.length > 1 && s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1) : s;
-  if (looksEncoded(unq)) return { kind: "encoded", encoded: [{ path: WHOLE, value: unq, guess: guessByShape(unq) ?? "编码过的数据" }] };
+  if (looksEncoded(unq)) return { kind: "encoded", encoded: [{ path: WHOLE$1, value: unq, guess: guessByShape(unq) ?? "编码过的数据" }] };
   return { kind: "text", encoded: [] };
 }
 function encodedBytes(input) {
@@ -7075,51 +7075,51 @@ function previewStrings(p) {
   return [];
 }
 function computeNativeResult(label, recv, args) {
-  const str = (v) => typeof v === "string";
+  const str2 = (v) => typeof v === "string";
   try {
     switch (label) {
       case "String.fromCharCode":
         return args.every((a) => typeof a === "number") ? { value: String.fromCharCode(...args) } : null;
       case "charCodeAt":
-        return str(recv) ? { value: recv.charCodeAt(args[0]) } : null;
+        return str2(recv) ? { value: recv.charCodeAt(args[0]) } : null;
       case "charAt":
-        return str(recv) ? { value: recv.charAt(args[0]) } : null;
+        return str2(recv) ? { value: recv.charAt(args[0]) } : null;
       case "substring":
-        return str(recv) ? { value: recv.substring(args[0], args[1]) } : null;
+        return str2(recv) ? { value: recv.substring(args[0], args[1]) } : null;
       case "substr":
-        return str(recv) ? { value: recv.substr(args[0], args[1]) } : null;
+        return str2(recv) ? { value: recv.substr(args[0], args[1]) } : null;
       case "slice":
-        return str(recv) ? { value: recv.slice(args[0], args[1]) } : null;
+        return str2(recv) ? { value: recv.slice(args[0], args[1]) } : null;
       case "split":
-        return str(recv) && (args[0] === void 0 || str(args[0])) ? { value: recv.split(args[0], args[1]) } : null;
+        return str2(recv) && (args[0] === void 0 || str2(args[0])) ? { value: recv.split(args[0], args[1]) } : null;
       case "concat":
-        return str(recv) && args.every((a) => a === null || ["string", "number", "boolean", "undefined"].includes(typeof a)) ? { value: recv.concat(...args) } : null;
+        return str2(recv) && args.every((a) => a === null || ["string", "number", "boolean", "undefined"].includes(typeof a)) ? { value: recv.concat(...args) } : null;
       case "replace":
-        return str(recv) && str(args[0]) && str(args[1]) ? { value: recv.replace(args[0], args[1]) } : null;
+        return str2(recv) && str2(args[0]) && str2(args[1]) ? { value: recv.replace(args[0], args[1]) } : null;
       case "join":
-        return Array.isArray(recv) && recv.every((x) => x === null || ["string", "number", "boolean", "undefined"].includes(typeof x)) && (args[0] === void 0 || str(args[0])) ? { value: recv.join(args[0]) } : null;
+        return Array.isArray(recv) && recv.every((x) => x === null || ["string", "number", "boolean", "undefined"].includes(typeof x)) && (args[0] === void 0 || str2(args[0])) ? { value: recv.join(args[0]) } : null;
       case "btoa":
-        return str(args[0]) ? { value: btoa(args[0]) } : null;
+        return str2(args[0]) ? { value: btoa(args[0]) } : null;
       case "atob":
-        return str(args[0]) ? { value: atob(args[0]) } : null;
+        return str2(args[0]) ? { value: atob(args[0]) } : null;
       case "encodeURIComponent":
         return args.length ? { value: encodeURIComponent(args[0]) } : null;
       case "decodeURIComponent":
-        return str(args[0]) ? { value: decodeURIComponent(args[0]) } : null;
+        return str2(args[0]) ? { value: decodeURIComponent(args[0]) } : null;
       case "encodeURI":
         return args.length ? { value: encodeURI(args[0]) } : null;
       case "escape":
-        return str(args[0]) ? { value: escape(args[0]) } : null;
+        return str2(args[0]) ? { value: escape(args[0]) } : null;
       case "unescape":
-        return str(args[0]) ? { value: unescape(args[0]) } : null;
+        return str2(args[0]) ? { value: unescape(args[0]) } : null;
       case "parseInt":
-        return str(args[0]) || typeof args[0] === "number" ? { value: parseInt(String(args[0]), args[1]) } : null;
+        return str2(args[0]) || typeof args[0] === "number" ? { value: parseInt(String(args[0]), args[1]) } : null;
       case "Number#toString":
         return typeof recv === "number" ? { value: recv.toString(args[0]) } : null;
       case "JSON.stringify":
         return args.length === 1 ? { value: JSON.stringify(args[0]) } : null;
       case "TextEncoder#encode":
-        return str(args[0]) ? { value: Array.from(new TextEncoder().encode(args[0])) } : null;
+        return str2(args[0]) ? { value: Array.from(new TextEncoder().encode(args[0])) } : null;
       case "TextDecoder#decode":
         return Array.isArray(args[0]) && args[0].every((x) => typeof x === "number") ? { value: new TextDecoder().decode(Uint8Array.from(args[0])) } : null;
       default:
@@ -8480,7 +8480,7 @@ function makeCtx(s) {
   for (const f of fns) byNode.set(f.path.node, f);
   return { s, fns, byNode, scans: /* @__PURE__ */ new Map(), program: null, byBinding: /* @__PURE__ */ new Map(), factories: null, wpExports: /* @__PURE__ */ new Map(), esm: null, esmStars: [], named: null, proto: null, names: /* @__PURE__ */ new Map() };
 }
-function hostOf(ctx, fn) {
+function hostOf$1(ctx, fn) {
   let f = fn;
   for (let i = 0; f && i < 12 && isIife(f.path); i++) {
     const up = f.path.getFunctionParent();
@@ -9085,7 +9085,7 @@ function relateAcrossScripts(scripts2) {
   for (const c of ctxs) {
     for (const s of c.s.stack) {
       const fn = innermostFn(c.fns, s.offset);
-      const host = hostOf(c, fn);
+      const host = hostOf$1(c, fn);
       let cur = null;
       for (const site of scanOf(c, host).sites) {
         const n = site.node;
@@ -9104,7 +9104,7 @@ function relateAcrossScripts(scripts2) {
   const queue = [];
   const MAX_DEPTH2 = 3;
   const offer = (tg, r) => {
-    if (isOnStack(tg.ctx, hostOf(tg.ctx, tg.fn))) return;
+    if (isOnStack(tg.ctx, hostOf$1(tg.ctx, tg.fn))) return;
     const score = (r.certain ? 0 : r.exact ? 1 : 2) * 1e6 + r.depth * 1e4 + r.frame;
     const old = reach.get(tg.fn);
     if (old && old.score <= score) return;
@@ -9152,7 +9152,7 @@ function relateAcrossScripts(scripts2) {
   const related = ctxs.map((c) => {
     const out = c.s.writers.map((w) => {
       const me = w.fn ? c.fns.find((f) => f.start === w.fn.start && f.end === w.fn.end) ?? null : null;
-      const host = hostOf(c, me);
+      const host = hostOf$1(c, me);
       const mine = frames.filter((f) => f.ctx === c && f.host === host);
       if (mine.length) {
         const f = mine[0];
@@ -9189,7 +9189,7 @@ function relateAcrossScripts(scripts2) {
             if (n.start == null || n.end == null) continue;
             const up = ref.getFunctionParent();
             const rf = up ? c.byNode.get(up.node) ?? null : null;
-            const rh = hostOf(c, rf);
+            const rh = hostOf$1(c, rf);
             if (rh === host) continue;
             for (const f of frames) if (f.ctx === c && f.host === rh && before(f, n.start, n.end)) take(f.frame, f.fn ? displayName(c, f.fn) : "");
             const rr = rf && reach.get(rf) || rh && reach.get(rh);
@@ -11488,7 +11488,7 @@ function headLooksPlain(b, bs, last, mid = false) {
   while (z > 0 && b[z - 1] === 0) z--;
   return z > 0 && textStart(b.subarray(0, z), mid);
 }
-const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const sameBytes$1 = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 function isJson(text) {
   const s = text.trim();
   if (s[0] !== "{" && s[0] !== "[") return false;
@@ -11633,7 +11633,7 @@ function searchCipher(value, sources, opts = {}) {
           for (const x of one) {
             const f2 = finish(xor2(x.iv), bs);
             if (f2 && f2.padding === "PKCS7" && (f2.compressed || f2.text !== null && isJson(f2.text)) && enough(evidenceBits(f2, bs, bs) - Math.log2(one.length))) {
-              const rule = x.rule ?? (x.m && sameBytes(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
+              const rule = x.rule ?? (x.m && sameBytes$1(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
               return done({ ...hitBase, mode: "CBC", padding: f2.padding, iv: rule ? null : x.m, ...rule ? { ivRule: rule } : {}, ...plainOf(f2) });
             }
           }
@@ -11653,7 +11653,7 @@ function searchCipher(value, sources, opts = {}) {
             if (!compression(concatBytes(p1, new Uint8Array(4)))) continue;
             const f2 = finish(concatBytes(p1, decryptMode(c, "CBC", B, new Uint8Array(bs)).subarray(bs)), bs);
             if (!f2?.compressed || !enough(evidenceBits(f2, B.length, bs) - Math.log2(zIvs.length))) continue;
-            const rule = x.rule ?? (x.m && sameBytes(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
+            const rule = x.rule ?? (x.m && sameBytes$1(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
             return done({ ...hitBase, mode: "CBC", padding: f2.padding, iv: rule ? null : x.m, ...rule ? { ivRule: rule } : {}, ...plainOf(f2) });
           }
           continue;
@@ -11674,7 +11674,7 @@ function searchCipher(value, sources, opts = {}) {
         const sure = picked && enough(evidenceBits(picked.f, B.length, bs) - Math.min(bs * TEXT_BITS, Math.log2(ivs.length))) ? picked : null;
         if (sure) {
           const { x, f: f2 } = sure;
-          const rule = x.rule ?? (x.m && sameBytes(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
+          const rule = x.rule ?? (x.m && sameBytes$1(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
           return done({ ...hitBase, mode: "CBC", padding: f2.padding, iv: rule ? null : x.m, ...rule ? { ivRule: rule } : {}, ...sure.json || f2.compressed ? {} : { ivLikely: true }, ...plainOf(f2) });
         }
         const f = finish(rest, bs);
@@ -13498,113 +13498,238 @@ function runJob(j) {
       }));
   }
 }
-function nodeCipher(h) {
-  const mode = h.mode === null ? "" : h.mode.toLowerCase();
-  if (h.algo === "AES") return { name: "aes-" + h.keyBits + "-" + mode, key: "KEY" };
-  if (h.algo === "SM4") return h.mode === "GCM" ? null : { name: "sm4-" + mode, key: "KEY" };
-  if (h.algo === "DES" || h.algo === "3DES") {
-    if (h.mode === "CTR" || h.mode === "GCM") return null;
-    const two = h.algo === "3DES" && h.keyBits === 128;
-    return { name: (two ? "des-ede" : "des-ede3") + (h.mode === "ECB" ? "" : "-" + mode), key: h.algo === "DES" ? "Buffer.concat([KEY, KEY, KEY])" : "KEY" };
-  }
+const WHOLE = "(正文)";
+const I = "    ";
+const str = (s) => /^[^'\\\u0000-\u001f]*$/.test(s) ? "'" + s + "'" : JSON.stringify(s);
+const sameBytes = (a, b) => !!b && a.length === b.length && a.every((x, i) => x === b[i]);
+const wellFormed = (s) => !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s);
+const oneLine = (s) => s.replace(/[\r\n]+/g, " ");
+function written(m) {
+  const t = m.source.text;
+  if (typeof t !== "string") return null;
+  if (m.how === "UTF-8 文本" && wellFormed(t) && sameBytes(m.bytes, utf8Bytes(t))) return { as: "Utf8", text: t };
+  if (m.how === "十六进制" && /^[0-9a-fA-F]+$/.test(t) && sameBytes(m.bytes, hexBytes(t))) return { as: "Hex", text: t };
+  if (m.how === "Base64" && /^[A-Za-z0-9+/]+={0,2}$/.test(t) && sameBytes(m.bytes, base64Bytes(t))) return { as: "Base64", text: t };
   return null;
 }
-function nodeDecryptCode(h, where) {
+function cjsBytes(m) {
+  const w = written(m);
+  return w ? "CryptoJS.enc." + w.as + ".parse(" + str(w.text) + ")" : "CryptoJS.enc.Hex.parse(" + str(hexOf$1(m.bytes)) + ")";
+}
+function smHex(m) {
+  const w = written(m);
+  if (!w) return str(hexOf$1(m.bytes));
+  return w.as === "Hex" ? str(w.text) : "Buffer.from(" + str(w.text) + (w.as === "Base64" ? ", 'base64'" : "") + ").toString('hex')";
+}
+function accessor(path) {
+  let out = "";
+  for (const m of path.matchAll(/\[(\d+)\]|([^.[\]]+)/g)) out += m[1] !== void 0 ? "[" + m[1] + "]" : /^[A-Za-z_$][\w$]*$/.test(m[2]) ? "." + m[2] : "[" + str(m[2]) + "]";
+  return out;
+}
+const PAD = { PKCS7: "Pkcs7", "ANSI X.923": "AnsiX923", "ISO 10126": "Iso10126", Zero: "ZeroPadding", None: "NoPadding" };
+const CJS_ALGO = { AES: "CryptoJS.AES", DES: "CryptoJS.DES", "3DES": "CryptoJS.TripleDES" };
+const GCM_COUNTER = [
+  "// IV 不是 12 字节时，GCM 规定计数器的起点 J0 = GHASH(IV)：IV 按 16 字节一组（最后一组补 0）异或进来再乘 H，",
+  "// 最后一组是 IV 的比特数。乘法在 GF(2^128) 上，H 是用密钥加密 16 个 0 字节的结果",
+  "function gcmCounter(iv) {",
+  I + "const zero = CryptoJS.lib.WordArray.create([0, 0, 0, 0], 16);",
+  I + "const H = CryptoJS.AES.encrypt(zero, key, { mode: CryptoJS.mode.ECB, padding: CryptoJS.pad.NoPadding }).ciphertext.words;",
+  I + "const mulH = (x) => {",
+  I + I + "const z = [0, 0, 0, 0], v = H.slice(0, 4);",
+  I + I + "for (let i = 0; i < 128; i++) {",
+  I + I + I + "if ((x[i >>> 5] >>> (31 - (i & 31))) & 1) for (let k = 0; k < 4; k++) z[k] ^= v[k];",
+  I + I + I + "const lsb = v[3] & 1;",
+  I + I + I + "for (let k = 3; k > 0; k--) v[k] = (v[k] >>> 1) | (v[k - 1] << 31);",
+  I + I + I + "v[0] >>>= 1;",
+  I + I + I + "if (lsb) v[0] ^= 0xe1000000;",
+  I + I + "}",
+  I + I + "return z;",
+  I + "};",
+  I + "const w = iv.clone();",
+  I + "w.clamp();",
+  I + "let y = [0, 0, 0, 0];",
+  I + "for (let o = 0; o < w.sigBytes; o += 16) {",
+  I + I + "for (let k = 0; k < 4; k++) y[k] ^= w.words[o / 4 + k] | 0;",
+  I + I + "y = mulH(y);",
+  I + "}",
+  I + "y[3] ^= w.sigBytes * 8;",
+  I + "y = mulH(y);",
+  I + "y[3] = (y[3] + 1) | 0;   // J0 + 1：密文从这个计数器开始",
+  I + "return CryptoJS.lib.WordArray.create(y, 16);",
+  "}"
+];
+function finishLines(h, bytesExpr, textExpr, hexExpr) {
+  if (h.compressed) {
+    const out = [];
+    if (bytesExpr) out.push("const bytes = " + bytesExpr + ";   // 解出来的是 " + h.compressed + " 压缩数据：先转成字节");
+    out.push("return zlib." + (h.compressed === "gzip" ? "gunzipSync" : "inflateSync") + "(" + (bytesExpr ? "bytes" : "out") + ").toString(" + (h.text !== null ? "'utf8');   // 解压之后就是明文" : "'hex');   // 解压之后不是文本，输出十六进制"));
+    return out;
+  }
+  return h.text !== null ? ["return " + textExpr + ";   // 字节 → UTF-8 文本"] : ["return " + hexExpr + ";   // 明文不是文本（二进制），输出十六进制"];
+}
+function cryptoJsParts(h, raw, urlSafe) {
+  const bs = h.algo === "AES" ? 16 : 8;
+  const words = bs / 4;
+  const bin = h.input === "二进制";
+  const parse = bin ? "CryptoJS.lib.WordArray.create(data)" : h.input === "十六进制" ? "CryptoJS.enc.Hex.parse(data.trim())" : "CryptoJS.enc.Base64.parse(data.trim()" + (urlSafe ? ".replace(/-/g, '+').replace(/_/g, '/')" : "") + ")";
+  const parseNote = bin ? "返回内容的字节 → WordArray（crypto-js 里的字节串）" : h.input === "十六进制" ? "十六进制 → 字节" : urlSafe ? "URL 安全的 Base64：- _ 换回 + / 再解码成字节" : "Base64 → 字节";
+  const pre = [], helpers = [], fn = [];
+  const done = (res) => {
+    fn.push(...finishLines(h, "Buffer.from(" + res + ".toString(CryptoJS.enc.Hex), 'hex')", res + ".toString(CryptoJS.enc.Utf8)", res + ".toString(CryptoJS.enc.Hex)"));
+    return { pre, helpers, fn };
+  };
+  if (h.derived) {
+    const pass = h.key.source.text ?? "";
+    if (!wellFormed(pass)) return { unsupported: "口令里有不成对的代理字符，crypto-js 处理不了这样的口令；口令、派生出的密钥和 IV 见上面的说明" };
+    pre.push("// 口令：传给 crypto-js 的是字符串时，它用口令和密文里的盐派生出密钥和 IV（EvpKDF：MD5，1 轮）");
+    pre.push("const passphrase = " + str(pass) + ";");
+    const b64 = bin ? "CryptoJS.lib.WordArray.create(data).toString(CryptoJS.enc.Base64)" : h.input === "十六进制" ? "CryptoJS.enc.Hex.parse(data.trim()).toString(CryptoJS.enc.Base64)" : "data.trim()" + (urlSafe ? ".replace(/-/g, '+').replace(/_/g, '/')" : "");
+    fn.push('// 密文开头是 "Salted__" 和 8 个字节的盐（写成 Base64 以 U2FsdGVkX1 开头）：crypto-js 认得这种格式');
+    fn.push("const decrypted = " + CJS_ALGO[h.algo] + ".decrypt(" + b64 + ", passphrase" + (h.mode === "ECB" ? ", { mode: CryptoJS.mode.ECB }" : "") + ");");
+    return done("decrypted");
+  }
+  if (h.algo === "RC4") {
+    pre.push("const key = " + cjsBytes(h.key) + ";");
+    fn.push("const ciphertext = " + parse + ";   // " + parseNote);
+    fn.push("const decrypted = CryptoJS.RC4.decrypt({ ciphertext }, key);");
+    return done("decrypted");
+  }
+  pre.push("const key = " + cjsBytes(h.key) + ";");
+  if (h.algo === "3DES" && h.key.bytes.length === 16) pre.push("key.concat(CryptoJS.lib.WordArray.create(key.words.slice(0, 2), 8));   // 16 字节是两把密钥 K1 K2，第三把与第一把相同：接上前 8 个字节凑成 24 字节（旧版 crypto-js 不会自己补）");
+  if (h.mode === "GCM") {
+    const n = h.iv ? h.iv.bytes.length : h.inputBytes - h.plain.length - 16;
+    const off = h.iv ? 0 : n;
+    if (off % 4 !== 0) return { unsupported: "带在密文开头的 IV 是 " + off + " 字节（不是 4 的整数倍），导出的代码没有写这种切分；算法、密钥、IV 见上面的说明" };
+    if (h.iv) pre.push("const iv = " + cjsBytes(h.iv) + ";");
+    helpers.push(
+      "// crypto-js 没有 GCM 模式。GCM 的解密就是 CTR：计数器从 J0 + 1 开始（IV 是 12 字节时 J0 是 IV 后接 00000001），",
+      "// 每个分组只在最后 32 位上加 1，crypto-js 的 CTR 就是这样加的。认证标签只用来校验密文没被改过（导出前已经用这把密钥核对过），解密用不到"
+    );
+    if (n !== 12) helpers.push(...GCM_COUNTER);
+    fn.push("const raw = " + parse + ";   // " + parseNote);
+    if (off) fn.push("const iv = CryptoJS.lib.WordArray.create(raw.words.slice(0, " + off / 4 + "), " + off + ");   // 开头 " + off + " 个字节是 IV");
+    fn.push("const ciphertext = CryptoJS.lib.WordArray.create(raw.words" + (off ? ".slice(" + off / 4 + ")" : "") + ", raw.sigBytes - " + (off + 16) + ");   // " + (off ? "中间" : "前面") + "是密文，最后 16 个字节是认证标签");
+    fn.push(n === 12 ? "const counter = iv.clone().concat(CryptoJS.enc.Hex.parse('00000002'));   // IV 后接 00000002（00000001 那一组用在认证标签上）" : "const counter = gcmCounter(iv);");
+    fn.push("const decrypted = CryptoJS.AES.decrypt({ ciphertext }, key, {", I + "iv: counter,", I + "mode: CryptoJS.mode.CTR,", I + "padding: CryptoJS.pad.NoPadding,", "});");
+    return done("decrypted");
+  }
+  const mode = h.mode ?? "ECB";
+  let hasIv = false;
+  if (mode !== "ECB") {
+    hasIv = true;
+    if (h.iv) pre.push("const iv = " + cjsBytes(h.iv) + ";");
+    else if (h.ivRule === "zero") pre.push("const iv = CryptoJS.enc.Hex.parse('" + "00".repeat(bs) + "');   // IV：" + bs + " 个 0 字节");
+    else if (h.ivRule === "key") pre.push(h.key.bytes.length === bs ? "const iv = key;   // IV 与密钥相同" : "const iv = CryptoJS.lib.WordArray.create(key.words.slice(0, " + words + "), " + bs + ");   // IV 是密钥的前 " + bs + " 个字节");
+    else if (h.ivRule !== "prefix") pre.push("const iv = CryptoJS.enc.Hex.parse('" + "00".repeat(bs) + "');   // IV 没找到：CBC 从第二个分组起与 IV 无关，这里用全 0 的 IV 解，解完去掉开头的 " + bs + " 个字节");
+  }
+  if (mode === "CTR") {
+    const iv = h.iv ? h.iv.bytes : h.ivRule === "zero" ? new Uint8Array(bs) : h.ivRule === "key" ? h.key.bytes.subarray(0, bs) : h.ivRule === "prefix" ? raw.subarray(0, bs) : null;
+    const n = raw.length - (h.ivRule === "prefix" ? bs : 0);
+    if (iv && (iv[bs - 4] << 24 | iv[bs - 3] << 16 | iv[bs - 2] << 8 | iv[bs - 1]) >>> 0 > 4294967295 - (Math.ceil(n / bs) - 1)) {
+      return { unsupported: "crypto-js 的 CTR 只在计数器的最后 32 位上加 1、不往前进位，这段密文解到中途最后 32 位会进位：用 crypto-js 解出来后半段不对。算法、密钥、IV 见上面的说明" };
+    }
+  }
+  if (h.ivRule === "prefix") {
+    fn.push("const raw = " + parse + ";   // " + parseNote);
+    fn.push("const iv = CryptoJS.lib.WordArray.create(raw.words.slice(0, " + words + "), " + bs + ");   // 开头 " + bs + " 个字节是 IV");
+    fn.push("const ciphertext = CryptoJS.lib.WordArray.create(raw.words.slice(" + words + "), raw.sigBytes - " + bs + ");   // 后面是密文");
+  } else fn.push("const ciphertext = " + parse + ";   // " + parseNote);
+  fn.push("const decrypted = " + CJS_ALGO[h.algo] + ".decrypt({ ciphertext }, key, {");
+  if (hasIv) fn.push(I + "iv: iv,");
+  fn.push(I + "mode: CryptoJS.mode." + mode + ",", I + "padding: CryptoJS.pad." + PAD[h.padding ?? "None"] + ",", "});");
+  if (h.ivUnknown) {
+    fn.push("const plain = CryptoJS.lib.WordArray.create(decrypted.words.slice(" + words + "), decrypted.sigBytes - " + bs + ");   // 去掉开头的 " + bs + " 个字节（要用真正的 IV 才解得对）");
+    return done("plain");
+  }
+  return done("decrypted");
+}
+function sm4Parts(h) {
+  const bin = h.input === "二进制";
+  const toBytes2 = bin ? "Buffer.from(data)" : h.input === "十六进制" ? "Buffer.from(data.trim(), 'hex')" : "Buffer.from(data.trim(), 'base64')";
+  const bytesNote = bin ? "返回内容的字节" : h.input === "十六进制" ? "十六进制 → 字节" : "Base64 → 字节";
+  const mode = h.mode ?? "ECB";
+  const pre = ["// sm-crypto 的密钥、IV 都写成十六进制", "const key = " + smHex(h.key) + ";"];
+  const fn = [];
+  if (mode !== "ECB") {
+    if (h.iv) pre.push("const iv = " + smHex(h.iv) + ";");
+    else if (h.ivRule === "zero") pre.push("const iv = '" + "00".repeat(16) + "';   // IV：16 个 0 字节");
+    else if (h.ivRule === "key") pre.push("const iv = key;   // IV 与密钥相同");
+    else if (h.ivRule !== "prefix") pre.push("const iv = '" + "00".repeat(16) + "';   // IV 没找到：CBC 从第二个分组起与 IV 无关，这里用全 0 的 IV 解，解完去掉开头的 16 个字节");
+  }
+  const strip = (pad, bySm) => pad === "PKCS7" && bySm || pad === "None" || !pad ? [] : pad === "Zero" ? ["let end = out.length;", "while (end > 0 && out[end - 1] === 0) end--;   // 去掉末尾补的 0", "out = out.subarray(0, end);"] : ["out = out.subarray(0, out.length - out[out.length - 1]);   // 去掉填充：最后一个字节是填充的长度"];
+  if (mode === "ECB" || mode === "CBC") {
+    let hex;
+    if (h.ivRule === "prefix") {
+      fn.push("const bytes = " + toBytes2 + ";   // " + bytesNote);
+      fn.push("const iv = bytes.subarray(0, 16).toString('hex');   // 开头 16 个字节是 IV");
+      hex = "bytes.subarray(16).toString('hex')";
+    } else hex = h.input === "十六进制" ? "data.trim()" : toBytes2 + ".toString('hex')";
+    const opts = ["mode: '" + mode.toLowerCase() + "'", ...mode === "CBC" ? ["iv: iv"] : []];
+    const simple = (h.padding === "PKCS7" || h.padding === "None") && !h.ivUnknown && !h.compressed && h.text !== null;
+    if (h.padding !== "PKCS7") opts.push("padding: 'none'");
+    if (simple) {
+      fn.push("// sm-crypto 解密：输入写成十六进制，" + (h.padding === "PKCS7" ? "默认去掉 PKCS#7 填充，" : "") + "默认输出 UTF-8 文本");
+      fn.push("return sm4.decrypt(" + hex + ", key, { " + opts.join(", ") + " });");
+      return { pre, helpers: [], fn };
+    }
+    opts.push("output: 'array'");
+    fn.push("// sm-crypto 解密：输入写成十六进制；输出字节数组，后面自己处理");
+    fn.push("let out = Buffer.from(sm4.decrypt(" + hex + ", key, { " + opts.join(", ") + " }));");
+    fn.push(...strip(h.padding, true));
+    if (h.ivUnknown) fn.push("out = out.subarray(16);   // 去掉开头的 16 个字节（要用真正的 IV 才解得对）");
+  } else {
+    if (h.ivRule === "prefix") {
+      fn.push("const all = " + toBytes2 + ";   // " + bytesNote);
+      fn.push("const iv = all.subarray(0, 16).toString('hex');   // 开头 16 个字节是 IV");
+      fn.push("const bytes = all.subarray(16);   // 后面是密文");
+    } else fn.push("const bytes = " + toBytes2 + ";   // " + bytesNote);
+    fn.push("// sm-crypto 只有 ECB、CBC：" + mode + " 在这里按分组自己做——" + (mode === "CTR" ? "用密钥加密计数器得到密钥流" : mode === "CFB" ? "用密钥加密上一个分组的密文（第一个分组用 IV）得到密钥流" : "用密钥反复加密 IV 得到密钥流") + "，与密文逐字节异或");
+    fn.push("let out = Buffer.alloc(bytes.length);");
+    fn.push("let feed = Buffer.from(iv, 'hex');");
+    fn.push("for (let o = 0; o < bytes.length; o += 16) {");
+    fn.push(I + "const stream = sm4.encrypt(Array.from(feed), key, { padding: 'none', output: 'array' });   // 加密一个分组");
+    fn.push(I + "for (let i = 0; i < 16 && o + i < bytes.length; i++) out[o + i] = bytes[o + i] ^ stream[i];");
+    if (mode === "CTR") fn.push(I + "for (let i = 15; i >= 0; i--) { feed[i] = (feed[i] + 1) & 255; if (feed[i] !== 0) break; }   // 计数器加 1（整个分组进位）");
+    else if (mode === "CFB") fn.push(I + "feed = bytes.subarray(o, o + 16);   // 下一个分组用这个分组的密文");
+    else fn.push(I + "feed = Buffer.from(stream);   // 下一个分组接着加密这次的结果");
+    fn.push("}");
+    fn.push(...strip(h.padding, false));
+  }
+  fn.push(...finishLines(h, null, "out.toString('utf8')", "out.toString('hex')"));
+  return { pre, helpers: [], fn };
+}
+function nodeDecryptCode(h, where, at) {
   const name = "decrypt-response.js";
-  const bs = h.algo === "AES" || h.algo === "SM4" ? 16 : 8;
+  const lib = h.algo === "SM4" ? "sm-crypto" : "crypto-js";
+  const usage = "在文件所在的目录装好 " + lib + "（npm install " + lib + "），再运行 node " + name + "，输出这次的明文；解别的返回内容时，把代码里的 data 换成那一段密文";
+  const bin = h.input === "二进制";
+  const value = bin ? at.value : at.value.trim();
+  const raw = bin ? latin1Bytes$1(value) : h.input === "十六进制" ? hexBytes(value) : base64Bytes(value);
+  if (!raw || raw.length !== h.inputBytes) return { name, text: "", usage, unsupported: "这段密文与解出来的那一段对不上（" + h.input + "，应当解码出 " + h.inputBytes + " 字节），没有导出" };
+  const parts = h.algo === "SM4" ? sm4Parts(h) : cryptoJsParts(h, raw, h.input === "Base64" && /[-_]/.test(value));
+  if ("unsupported" in parts) return { name, text: "", usage, unsupported: parts.unsupported };
+  const kind = bin ? "二进制" : h.input;
   const L = [];
   L.push("// OB-Recover 导出：返回内容解密（" + cipherName(h) + "）");
-  L.push("// 来源：" + where.replace(/[\r\n]+/g, " "));
-  for (const d of describeHit(h)) L.push("// " + d.replace(/[\r\n]+/g, " "));
-  L.push("// 用法：node " + name + " <存着密文的文件>      或      require('./" + name + "').decrypt(密文字符串)");
-  L.push("'use strict';");
-  L.push("const crypto = require('crypto');");
-  if (h.compressed) L.push("const zlib = require('zlib');");
-  L.push("");
-  const decode = h.input === "二进制" ? "(Buffer.isBuffer(body) ? body : body instanceof Uint8Array ? Buffer.from(body) : Buffer.from(String(body), 'latin1'))" : "Buffer.from(String(body).trim()" + (h.input === "Base64" ? ".replace(/-/g, '+').replace(/_/g, '/'), 'base64')" : ", 'hex')");
-  const strip = (pad) => pad === "PKCS7" || pad === "ANSI X.923" || pad === "ISO 10126" ? ["  out = out.subarray(0, out.length - out[out.length - 1]); // 去掉填充：最后一个字节是填充的长度"] : pad === "Zero" ? ["  let end = out.length;", "  while (end > 0 && out[end - 1] === 0) end--; // 去掉末尾补的 0", "  out = out.subarray(0, end);"] : [];
-  const tail = h.compressed ? ["  out = zlib." + (h.compressed === "gzip" ? "gunzipSync" : "inflateSync") + "(out); // 明文还压缩过一层（" + h.compressed + "）"] : [];
-  if (h.algo === "RC4") {
-    L.push("const KEY = Buffer.from(" + JSON.stringify(hexOf$1(h.key.bytes)) + ", 'hex');");
-    L.push("");
-    L.push("function decrypt(body) {");
-    L.push("  const data = " + decode + ";");
-    L.push("  // RC4（新版 OpenSSL 默认关着，这里直接写出来）");
-    L.push("  const s = Array.from({ length: 256 }, (_, i) => i);");
-    L.push("  for (let i = 0, j = 0; i < 256; i++) { j = (j + s[i] + KEY[i % KEY.length]) & 255; [s[i], s[j]] = [s[j], s[i]]; }");
-    L.push("  const out = Buffer.alloc(data.length);");
-    L.push("  for (let n = 0, i = 0, j = 0; n < data.length; n++) { i = (i + 1) & 255; j = (j + s[i]) & 255; [s[i], s[j]] = [s[j], s[i]]; out[n] = data[n] ^ s[(s[i] + s[j]) & 255]; }");
-    L.push("  return out.toString('utf8');");
-    L.push("}");
-  } else {
-    const nc = nodeCipher(h);
-    if (!nc) return { name, text: "", unsupported: "Node 自带的 crypto 里没有 " + cipherName(h) + " 这个组合，没法写成只用自带模块的文件；算法、密钥、IV 见上面的说明" };
-    if (h.derived) {
-      L.push("const PASSPHRASE = " + JSON.stringify(h.key.source.text ?? "") + ";");
-      L.push("/** CryptoJS 把密钥写成字符串时的派生方法（与 openssl enc 相同）：MD5，1 轮 */");
-      L.push("function evpBytesToKey(pass, salt, keyLen, ivLen) {");
-      L.push("  let all = Buffer.alloc(0), last = Buffer.alloc(0);");
-      L.push("  while (all.length < keyLen + ivLen) { last = crypto.createHash('md5').update(Buffer.concat([last, pass, salt])).digest(); all = Buffer.concat([all, last]); }");
-      L.push("  return { key: all.subarray(0, keyLen), iv: all.subarray(keyLen, keyLen + ivLen) };");
-      L.push("}");
-    } else {
-      L.push("const KEY = Buffer.from(" + JSON.stringify(hexOf$1(h.key.bytes)) + ", 'hex');");
-      if (h.iv) L.push("const IV = Buffer.from(" + JSON.stringify(hexOf$1(h.iv.bytes)) + ", 'hex');");
-    }
-    L.push("");
-    L.push("function decrypt(body) {");
-    L.push("  let data = " + decode + ";");
-    let iv = "null";
-    if (h.derived) {
-      L.push('  // 开头 8 个字节是 "Salted__"，接着 8 个字节是盐，后面才是密文');
-      L.push("  const d = evpBytesToKey(Buffer.from(PASSPHRASE, 'utf8'), data.subarray(8, 16), " + h.keyBits / 8 + ", " + bs + ");");
-      L.push("  const KEY = d.key;");
-      L.push("  data = data.subarray(16);");
-      iv = h.mode === "ECB" ? "null" : "d.iv";
-    } else if (h.mode === "GCM") {
-      if (h.ivRule === "prefix") {
-        const n = h.inputBytes - h.plain.length - 16;
-        L.push("  const iv = data.subarray(0, " + n + "); // IV 带在密文开头");
-        L.push("  data = data.subarray(" + n + ");");
-        iv = "iv";
-      } else iv = "IV";
-    } else if (h.mode !== "ECB") {
-      if (h.iv) iv = "IV";
-      else if (h.ivRule === "zero") iv = "Buffer.alloc(" + bs + ")";
-      else if (h.ivRule === "key") iv = "KEY.subarray(0, " + bs + ")";
-      else if (h.ivRule === "prefix") {
-        L.push("  const iv = data.subarray(0, " + bs + "); // IV 带在密文开头");
-        L.push("  data = data.subarray(" + bs + ");");
-        iv = "iv";
-      } else {
-        L.push("  // IV 没找到：CBC 从第二个分组起与 IV 无关，这里用全 0 的 IV 解，再丢掉开头的 " + bs + " 个字节");
-        iv = "Buffer.alloc(" + bs + ")";
-      }
-    }
-    if (h.mode === "GCM") {
-      L.push("  const dec = crypto.createDecipheriv(" + JSON.stringify(nc.name) + ", KEY, " + iv + ");");
-      L.push("  dec.setAuthTag(data.subarray(data.length - 16)); // 最后 16 个字节是认证标签");
-      L.push("  let out = Buffer.concat([dec.update(data.subarray(0, data.length - 16)), dec.final()]);");
-    } else {
-      L.push("  const dec = crypto.createDecipheriv(" + JSON.stringify(nc.name) + ", " + nc.key + ", " + iv + ");");
-      const auto = h.padding === "PKCS7" && (h.mode === "ECB" || h.mode === "CBC");
-      if (!auto) L.push("  dec.setAutoPadding(false);");
-      L.push("  let out = Buffer.concat([dec.update(data), dec.final()]);");
-      if (!auto) L.push(...strip(h.padding));
-      if (h.ivUnknown) L.push("  out = out.subarray(" + bs + ");");
-    }
-    L.push(...tail);
-    L.push("  return out.toString('utf8');");
-    L.push("}");
-  }
-  L.push("");
-  L.push("module.exports = { decrypt };");
-  L.push("if (require.main === module) {");
-  L.push("  const file = process.argv[2];");
-  L.push("  if (!file) { console.error('用法：node " + name + " <存着密文的文件>'); process.exit(1); }");
-  L.push("  console.log(decrypt(require('fs').readFileSync(file" + (h.input === "二进制" ? "" : ", 'utf8'") + ")));");
+  L.push("// 来源：" + oneLine(where));
+  for (const d of describeHit(h)) L.push("// " + oneLine(d));
+  L.push("// 用法：npm install " + lib + "，再运行 node " + name + "，输出这次的明文");
+  L.push(lib === "crypto-js" ? "const CryptoJS = require('crypto-js');" : "const { sm4 } = require('sm-crypto');");
+  if (h.compressed) L.push("const zlib = require('zlib');   // 解压用 Node 自带的 zlib");
+  L.push("", ...parts.pre, "");
+  if (parts.helpers.length) L.push(...parts.helpers, "");
+  L.push("/** 解密：data 是密文（" + (bin ? "字节，Buffer" : h.input === "Base64" ? "Base64 字符串" : "十六进制字符串") + "），返回明文 */");
+  L.push("function decrypt(data) {");
+  L.push(...parts.fn.map((x) => I + x));
   L.push("}");
-  return { name, text: L.join("\n") + "\n" };
+  L.push("");
+  const from = at.path !== WHOLE ? "(await response.json())" + accessor(at.path) : bin ? "Buffer.from(await response.arrayBuffer())" : at.quoted ? "await response.json()" : "await response.text()";
+  L.push("// data：密文。这里放的是这次抓到的那一段：" + (at.path === WHOLE ? "整段返回内容" : "返回内容里 " + oneLine(at.path) + " 的值") + "（" + kind + "）。");
+  L.push("// 解别的返回内容时把它换掉，例如自己发请求拿到的：const data = " + from + ";");
+  L.push(bin ? "const data = Buffer.from(" + str(base64Of$1(raw)) + ", 'base64');   // 二进制的密文，这里写成 Base64 再转回字节" : "const data = " + str(value) + ";");
+  L.push("");
+  L.push("console.log(decrypt(data));");
+  return { name, text: L.join("\n") + "\n", usage };
 }
 const MAX_QUEUE = 64;
 const QUEUE_FULL = `分析队列已满（上限 ${MAX_QUEUE}），该脚本未分析`;
@@ -16292,22 +16417,20 @@ const reqSplitEl = document.getElementById("req-split");
 reqSplitEl?.addEventListener("mousedown", (e) => {
   if (e.button !== 0 || !reqBodyEl || !reqListColEl) return;
   e.preventDefault();
-  const left = reqBodyEl.getBoundingClientRect().left;
+  const box = reqBodyEl.getBoundingClientRect();
+  const max = Math.max(160, reqBodyEl.clientWidth - 200);
+  const widthAt = (ev) => Math.round(Math.min(max, Math.max(160, ev.clientX - box.left)));
   reqSplitEl.classList.add("dragging");
-  document.body.classList.add("req-resizing");
-  const move = (ev) => {
-    const max = Math.max(160, reqBodyEl.clientWidth - 200);
-    reqListColEl.style.width = Math.round(Math.min(max, Math.max(160, ev.clientX - left))) + "px";
-  };
-  const up = () => {
-    document.removeEventListener("mousemove", move);
-    document.removeEventListener("mouseup", up);
-    reqSplitEl.classList.remove("dragging");
-    document.body.classList.remove("req-resizing");
-    localStorage.setItem(REQ_SPLIT_KEY, String(parseInt(reqListColEl.style.width, 10) || ""));
-  };
-  document.addEventListener("mousemove", move);
-  document.addEventListener("mouseup", up);
+  startDrag(e, {
+    cursor: "col-resize",
+    axis: "x",
+    guideAt: (ev) => box.left + widthAt(ev),
+    commit: (ev) => {
+      reqListColEl.style.width = widthAt(ev) + "px";
+      localStorage.setItem(REQ_SPLIT_KEY, String(widthAt(ev)));
+    },
+    onEnd: () => reqSplitEl.classList.remove("dragging")
+  });
 });
 const REQ_LIST_CLOSED_KEY = "ob_recover_req_list_closed";
 const reqRailEl = document.getElementById("req-list-rail");
@@ -16398,7 +16521,7 @@ function onSetCookie(ev) {
   const time = Date.now();
   for (const c of ev.cookies) {
     const list2 = cookieSetters.get(c.name) ?? [];
-    list2.push({ url: ev.url, type: ev.resourceType, status: ev.status, time, httpOnly: c.httpOnly, document: ev.resourceType === "Document", ...ev.documentURL && ev.documentURL !== ev.url ? { frameUrl: ev.documentURL } : {} });
+    list2.push({ url: ev.url, type: ev.resourceType, status: ev.status, time, httpOnly: c.httpOnly, document: ev.resourceType === "Document", ...ev.documentURL && ev.documentURL !== ev.url ? { frameUrl: ev.documentURL } : {}, ...c.expires !== void 0 ? { expires: c.expires } : {} });
     if (list2.length > 20) list2.splice(0, list2.length - 20);
     cookieSetters.set(c.name, list2);
   }
@@ -16406,6 +16529,89 @@ function onSetCookie(ev) {
 }
 function cookieSetBy(name) {
   return [...cookieSetters.get(name) ?? []].sort((a, b) => a.time - b.time);
+}
+const cookieLifeText = (s) => s.expires !== void 0 ? "有效期" + expiryText(s.expires, s.time) : "没写过期时间，关掉浏览器就失效";
+const PAST_LOADS = 3;
+const pastLoads = [];
+function archiveLoad(upTo) {
+  const at = upTo ? requests.indexOf(upTo) : -1;
+  const list2 = (at >= 0 ? requests.slice(0, at) : requests.slice()).filter((x) => x.type !== "Image" && x.type !== "Font" && x.type !== "Stylesheet" && x.type !== "Media");
+  if (!list2.length) return;
+  pastLoads.push(list2);
+  if (pastLoads.length > PAST_LOADS) pastLoads.splice(0, pastLoads.length - PAST_LOADS);
+}
+const hostOf = (u) => {
+  try {
+    return new URL(u).host;
+  } catch {
+    return "";
+  }
+};
+function sameFieldIn(x, r, f) {
+  if (hostOf(x.url) !== hostOf(r.url) || reqCatOf(x) !== reqCatOf(r)) return [];
+  if (f.where === "raw-body" && requestLabel({ method: x.method, url: x.url }) !== requestLabel({ method: r.method, url: r.url })) return [];
+  const name = f.where === "header" ? f.path.toLowerCase() : f.path;
+  return wireFieldsOf(x).filter((g2) => g2.where === f.where && (f.where === "header" ? g2.path.toLowerCase() : g2.path) === name).map((g2) => g2.value);
+}
+function fieldHistory(r, f) {
+  const mine = requests.filter((x) => sameFieldIn(x, r, f).length > 0);
+  const cur = [f.value, ...mine.flatMap((x) => x === r ? sameFieldIn(x, r, f).filter((v, i, a) => !(v === f.value && a.indexOf(v) === i)) : sameFieldIn(x, r, f))];
+  const apis = new Set(mine.map((x) => requestLabel({ method: x.method, url: x.url }))).size;
+  return { cur, reqs: mine.length, apis, prev: pastLoads.map((l) => l.flatMap((x) => sameFieldIn(x, r, f))) };
+}
+const WHERE_LABEL = { query: "地址参数", header: "请求头", cookie: "Cookie", body: "正文字段", form: "表单字段", "raw-body": "正文" };
+function sharedView(value, b) {
+  const pre = document.createElement("pre");
+  pre.className = "req-body-text open";
+  const mark = document.createElement("mark");
+  mark.className = "req-shared";
+  mark.textContent = b.text;
+  pre.append(value.slice(0, b.start), mark, value.slice(b.end));
+  pre.title = "标出来的是各个值共有的那一段";
+  return pre;
+}
+function valueChangeLines(r, f) {
+  const h = fieldHistory(r, f);
+  const lc = valueLifecycle(h.cur, h.prev);
+  const out = [];
+  const scope = "这次页面加载里 " + h.reqs + " 个请求" + (h.apis > 1 ? "（" + h.apis + " 个接口）" : "") + "带了它";
+  const prevN = (k) => "刷新前的 " + k + " 次页面加载";
+  const scriptCookie = f.where === "cookie" && !cookieSetBy(f.field).length;
+  if (lc.kind === "per-request") {
+    out.push(provHead("info", "怎么变", "每个请求都换新值"), provEvidence(scope + "，" + lc.n + " 个值各不相同" + (lc.prevPerRequest ? "；" + prevN(lc.prevPerRequest) + "也是这样" : "") + (scriptCookie ? "。服务器没有用 Set-Cookie 设过它：是页面脚本在发每个请求之前重写的" : "")));
+  } else if (lc.kind === "per-load") {
+    out.push(provHead("info", "怎么变", "一次页面加载里不变，刷新后换了"), provEvidence(scope + "，都是这个值；" + prevN(lc.prevLoads) + "里" + (lc.prevSame ? "有 " + lc.prevSame + " 次相同、" + (lc.prevLoads - lc.prevSame) + " 次不同" : "都是别的值")));
+  } else if (lc.kind === "constant") {
+    out.push(provHead("info", "怎么变", "刷新页面也不变"), provEvidence(scope + "，和" + prevN(lc.prevLoads) + "都是这个值"));
+  } else if (lc.kind === "per-load-unknown") {
+    out.push(provHead("info", "怎么变", "这次页面加载里不变", { hint: "刷新页面后再点这个字段，能看出它跟不跟着页面加载换" }), provEvidence(scope + "，都是这个值"));
+  } else if (lc.kind === "mixed") {
+    out.push(provHead("info", "怎么变", "有的请求相同、有的不同"), provEvidence(scope + "，有 " + lc.distinct + " 个不同的值"));
+  } else if (lc.kind === "differs-from-prev") {
+    out.push(
+      provHead("info", "怎么变", "和刷新前的值不同", { hint: "这次页面加载里只有这一个请求带它：让页面再发一次请求，能看出是每个请求都换还是跟着页面加载换" }),
+      provEvidence(prevN(lc.prevLoads) + "里各只有一个请求带它，值都和这次不同")
+    );
+  }
+  if (lc.kind !== "per-request" && lc.kind !== "mixed") return out;
+  const b = sharedBlock(h.cur);
+  if (!b || b.start === 0 || b.end >= b.of) return out;
+  const tail = b.of - b.end;
+  out.push(provHead("info", "共有的一段", "第 " + (b.start + 1) + "–" + b.end + " 个字符（" + b.text.length + " 个）在这次页面加载的 " + new Set(h.cur).size + " 个值里都相同" + (b.start || tail ? "，变的是" + [b.start ? "前 " + b.start + " 个" : "", tail ? "后 " + tail + " 个" : ""].filter(Boolean).join("和") + "字符" : "")));
+  out.push(sharedView(f.value, b));
+  const last = [...h.prev].reverse().find((p) => p.length > 0);
+  if (last) {
+    if (last.some((v) => v.includes(b.text))) out.push(provEvidence("刷新前的那次页面加载里也是这一段：刷新页面它也不变"));
+    else {
+      const pb = sharedBlock(last);
+      out.push(provEvidence("刷新前的那次页面加载里" + (pb ? "共有的是另一段（" + quoteShort(pb.text) + "）" : "没有这一段") + "：这一段跟着页面加载换"));
+    }
+  }
+  if (b.text.length >= 16) {
+    const also = [...new Set(wireFieldsOf(r).filter((g2) => !(g2.where === f.where && g2.path === f.path) && g2.value.includes(b.text)).map((g2) => WHERE_LABEL[g2.where] + " " + g2.path))];
+    if (also.length) out.push(provEvidence("这次请求的" + also.slice(0, 4).join("、") + " 里也有这一段"));
+  }
+  return out;
 }
 function updateRequestCounts() {
   const n = listedRequests().length;
@@ -16569,7 +16775,15 @@ function requestRow(r) {
 }
 let provSeq = 0;
 const writersBy = /* @__PURE__ */ new Map();
+const wireKept = /* @__PURE__ */ new WeakMap();
 function wireFieldsOf(r) {
+  const k = wireKept.get(r);
+  if (k && k.url === r.url && k.headers === r.headers && k.postData === r.postData && k.cookies === r.cookies) return k.fields;
+  const fields = wireFieldsFresh(r);
+  wireKept.set(r, { url: r.url, headers: r.headers, postData: r.postData, cookies: r.cookies, fields });
+  return fields;
+}
+function wireFieldsFresh(r) {
   const ct = (r.headers ?? []).find((h) => h.name.toLowerCase() === "content-type")?.value;
   const req = { method: r.method, url: r.url, headers: r.headers ?? [], ...r.postData !== void 0 ? { postData: { text: r.postData, ...ct ? { mimeType: ct } : {} } } : {} };
   const cookies = (r.cookies ?? []).map((c) => ({ where: "cookie", path: c.name, field: c.name, value: c.value }));
@@ -17808,10 +18022,10 @@ function riverMarkers(r) {
   let specific = 0;
   const setters = [...cookieSetters.entries()].flatMap(([name, l]) => l.map((s) => ({ name, ...s })));
   const doc412 = setters.find((s) => s.status === 412 && s.document);
-  const req412 = doc412 ? null : requests.find((x) => x.type === "Document" && x.status === 412);
+  const req412 = doc412 ? null : [...requests, ...pastLoads.flat()].find((x) => x.type === "Document" && x.status === 412);
   if (doc412) out.push("页面文档返回 412，同时用 Set-Cookie 发了 " + doc412.name + "（" + shortUrl(doc412.url) + "）");
   else if (req412) out.push("页面文档返回 412（" + shortUrl(req412.url) + "）");
-  const ts = [...discoveredScripts.values()].find((d) => typeof d.source === "string" && d.source.length <= 4e6 && /\$_ts\s*\.\s*(?:nsd|cd)\s*=/.test(d.source));
+  const ts = riverScripts().ts;
   if (ts) {
     out.push("页面脚本给 $_ts.nsd / $_ts.cd 赋值（" + (ts.url ? shortUrl(ts.url) : "没有地址的脚本") + "）");
     specific++;
@@ -17831,6 +18045,71 @@ function riverMarkers(r) {
   }
   if (changed.length) out.push("页面换上去的 XMLHttpRequest 方法给请求加了" + changed.join("、"));
   return { all: out, specific };
+}
+let riverScriptsKept = null;
+function riverScripts() {
+  const all = [...discoveredScripts.values()];
+  const key = all.length + ":" + (all[all.length - 1]?.scriptId ?? "");
+  if (riverScriptsKept?.key === key) return riverScriptsKept;
+  let ts = null;
+  const guard = [];
+  for (const d of all) {
+    if (typeof d.source !== "string" || d.source.length > 4e6) continue;
+    if (!ts && /\$_ts\s*\.\s*(?:nsd|cd)\s*=/.test(d.source)) ts = { url: d.url };
+    else if (d.url && !guard.some((g2) => g2.url === d.url) && /\$_ts\b/.test(d.source) && !/\$_ts\s*\.\s*(?:nsd|cd)\s*=/.test(d.source)) guard.push({ url: d.url, size: d.source.length });
+  }
+  riverScriptsKept = { key, ts, guard };
+  return riverScriptsKept;
+}
+function riverSection(r) {
+  if (!r.url.startsWith("http")) return null;
+  const mk = riverMarkers(r);
+  if (mk.all.length < 2 || mk.specific < 1) return null;
+  const sec = reqSection("瑞数（River Security）", "这次看到的瑞数的各层：挑战页、重新打开的文档、成对的 Cookie、每个请求都加的参数");
+  const host = hostOf(r.url);
+  const loads = [...pastLoads, requests];
+  const docs = loads.flat().filter((x) => x.type === "Document" && hostOf(x.url) === host).sort((a, b) => a.time - b.time);
+  const kids = [];
+  kids.push(provEvidence("认出的依据（" + mk.all.length + " 个互相独立的标志，其中 " + mk.specific + " 个是它特有的）：" + mk.all.join("；")));
+  const ch = docs.filter((x) => x.status === 412).pop();
+  const seed = [...cookieSetters.entries()].map(([name, l]) => ({ name, s: l.filter((s) => s.document && s.status === 412 && hostOf(s.url) === host).pop() })).filter((x) => !!x.s);
+  if (ch || seed.length) {
+    const rs = riverScripts();
+    kids.push(provHead("ok", "挑战页", (ch ? "打开 " + shortUrl(ch.url) : "页面文档") + " 返回 412" + (seed.length ? "，同时用 Set-Cookie 发了 " + seed.map((x) => x.name + "（" + (x.s.httpOnly ? "HttpOnly，" : "") + cookieLifeText(x.s) + "）").join("、") : "")));
+    if (rs.ts || rs.guard.length) kids.push(provEvidence("页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值" + (rs.guard.length ? "，保护脚本 " + rs.guard.slice(0, 3).map((g2) => shortUrl(g2.url) + "（" + g2.size.toLocaleString() + " 个字符）").join("、") + "读它" : "") + "。HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发"));
+  }
+  const again = docs.filter((x) => !ch || x.time >= ch.time).map((x) => ({ x, ts: msTimestampParam(x.url, x.time) })).find((y) => y.ts && y.x !== ch);
+  if (again?.ts) {
+    kids.push(provHead("ok", "重新打开文档", shortUrl(again.x.url) + (again.x.status ? "，返回 " + again.x.status : "")));
+    const written2 = (again.x.cookies ?? []).filter((c) => !cookieSetBy(c.name).length).map((c) => c.name);
+    kids.push(provEvidence("参数 " + again.ts.name + " 的值是毫秒时间戳（离发出这个请求 " + Math.abs(again.ts.delta) + " 毫秒）" + (written2.length ? "；这次带上了页面脚本写的 Cookie " + written2.slice(0, 3).join("、") + "（服务器没有用 Set-Cookie 设过）" : "")));
+  }
+  const httpOnly = r.httpOnlyCookies ?? [];
+  const pairs = (r.cookies ?? []).map((c) => ({ c, o: httpOnly.find((n) => n !== c.name && n.length === c.name.length && n.length >= 6 && n.slice(0, -1) === c.name.slice(0, -1)) })).filter((p) => !!p.o);
+  for (const p of pairs.slice(0, 2)) {
+    const f = { where: "cookie", path: p.c.name, field: p.c.name, value: p.c.value };
+    const lc = valueLifecycle(fieldHistory(r, f).cur, []);
+    const os = cookieSetBy(p.o).pop();
+    kids.push(provHead("ok", "Cookie", p.o + "（服务器发的" + (os ? "，" + cookieLifeText(os) : "") + "）和 " + p.c.name + "（页面脚本写的" + (lc.kind === "per-request" ? "，每个请求都换新值" : "") + "）成对"));
+    if (!cookieSetBy(p.c.name).length) kids.push(provEvidence(p.c.name + " 服务器没有用 Set-Cookie 设过" + (lc.kind === "per-request" ? "；这次页面加载的 " + lc.n + " 个请求带了 " + lc.n + " 个不同的值：发每个请求之前都重写了" : "")));
+  }
+  const xhrs = requests.filter((x) => hostOf(x.url) === host && reqCatOf(x) === "xhr");
+  const added = /* @__PURE__ */ new Map();
+  for (const g2 of wireFieldsOf(r).filter((g22) => g22.where === "query" || g22.where === "header")) {
+    const f = g2;
+    const h = fieldHistory(r, f);
+    if (h.reqs < 2 || h.reqs < Math.min(xhrs.length, 3) || valueLifecycle(h.cur, []).kind !== "per-request") continue;
+    const k = g2.where === "header" ? g2.field.toLowerCase() : g2.field;
+    const name = [...added.keys()].find((n) => n.toLowerCase() === k.toLowerCase()) ?? g2.field;
+    added.set(name, [...added.get(name) ?? [], WHERE_LABEL[g2.where]]);
+  }
+  if (added.size) {
+    kids.push(provHead("ok", "每个请求都加", [...added].map(([n, w]) => n + "（" + w.join("、") + "）").join("、")));
+    kids.push(provEvidence("这次页面加载里发往 " + host + " 的接口请求都带着它，每个请求的值都不同；点上面的字段看它的值怎么变、各个值共有的一段。开始记录加密调用再刷新页面，能看到是哪个函数在发出前加上的"));
+  }
+  kids.push(provHead("info", "复现", "这些值由保护脚本在页面里现算（每个请求都换），要复现就让保护脚本为每个请求现算（浏览器或补环境执行），取它加上的参数、请求头和 Cookie；记下的旧值不当新请求的值用"));
+  sec.body.append(...kids);
+  return sec.box;
 }
 async function nativeFieldLines(r, f, alive) {
   const lines = [];
@@ -17916,7 +18195,7 @@ async function nativeFieldLines(r, f, alive) {
     if (last) {
       found = true;
       lines.push(provHead("ok", "Cookie 来源", "服务器用 Set-Cookie 发的"));
-      lines.push(provEvidence(shortUrl(last.url) + " 的响应（状态 " + last.status + "，" + (last.document ? "文档请求" : last.type) + "）用 Set-Cookie 设的" + (set.length > 1 ? "（一共 " + set.length + " 个响应设过它）" : "") + (last.httpOnly ? "，HttpOnly：页面脚本读不到也改不了" : "，页面脚本也能改写它")));
+      lines.push(provEvidence(shortUrl(last.url) + " 的响应（状态 " + last.status + "，" + (last.document ? "文档请求" : last.type) + "）用 Set-Cookie 设的" + (set.length > 1 ? "（一共 " + set.length + " 个响应设过它）" : "") + "，" + cookieLifeText(last) + (last.httpOnly ? "，HttpOnly：页面脚本读不到也改不了" : "，页面脚本也能改写它")));
     }
     const m = matchCookie(r, f);
     if (m) {
@@ -17937,7 +18216,7 @@ async function nativeFieldLines(r, f, alive) {
   }
   if (f.where === "query" || f.where === "header" || f.where === "cookie") {
     const mk = riverMarkers(r);
-    if (mk.all.length >= 2 && mk.specific >= 1) lines.push(provLine("info", "这些做法与瑞数（River Security）的防护相符（看到 " + mk.all.length + " 个互相独立的标志，其中 " + mk.specific + " 个是它特有的；两个以上、且有它特有的才这样认）：" + mk.all.join("；")));
+    if (mk.all.length >= 2 && mk.specific >= 1) lines.push(provLine("info", "这些做法与瑞数（River Security）的防护相符：依据和它的各层见这个请求的「瑞数（River Security）」一节"));
   }
   return { lines, why, found };
 }
@@ -18677,7 +18956,9 @@ async function showFieldProvenance(r, f, out) {
   lines.push(provHead("info", "值", valueShape(f.value).text));
   lines.push(bodyBlock(f.value, { encoded: true }));
   const distinct2 = [...new Set(vals)];
-  if (vals.length > 1) {
+  const change = valueChangeLines(r, f);
+  lines.push(...change);
+  if (vals.length > 1 && (!change.length || distinct2.length > 1 && shapes.length > 1)) {
     lines.push(provLine("info", distinct2.length === 1 ? "同一接口的 " + vals.length + " 次请求里这个值都相同" : "同一接口的 " + vals.length + " 次请求里有 " + distinct2.length + " 个不同的值（" + shapes.map((s) => s.shape + " ×" + s.count).join("；") + "），另外的："));
     for (const v of distinct2.filter((v2) => v2 !== f.value).slice(0, 3)) lines.push(bodyBlock(v, { encoded: true }));
   }
@@ -20002,14 +20283,15 @@ async function showResponseIn(r, out) {
     const btn2 = document.createElement("button");
     btn2.className = "btn btn-sm";
     btn2.textContent = "导出解密代码";
-    btn2.title = "导出一个能单独运行的 Node.js 文件（只用自带的 crypto）：算法、密钥、IV 就是上面确定下来的这些，不依赖页面里的代码";
+    btn2.title = "导出一个能单独运行的 Node.js 文件（用 crypto-js，SM4 用 sm-crypto）：密文就写在代码里的 data，算法、密钥、IV 就是上面确定下来的这些，不依赖页面里的代码";
     btn2.addEventListener("click", () => {
-      const ex = nodeDecryptCode(h2, requestLabel({ method: r.method, url: r.url }) + " 的返回内容" + (info.encoded[0].path === "(正文)" ? "" : " 里的 " + info.encoded[0].path));
+      const path = info.encoded[0].path;
+      const ex = nodeDecryptCode(h2, requestLabel({ method: r.method, url: r.url }) + " 的返回内容" + (path === "(正文)" ? "" : " 里的 " + path), { value, path, quoted: !bin && path === "(正文)" && body.trim().startsWith('"') });
       if (ex.unsupported) {
         showExport("导出解密代码", [{ kind: "warn", text: ex.unsupported }], null);
         return;
       }
-      showExport("导出解密代码", [{ kind: "ok", text: cipherName(h2) + "：已经用这段代码用的算法、密钥在本地解出了这次的返回内容" }, { kind: "info", text: "用法：node " + ex.name + " <存着密文的文件>，或在别的代码里 require 它调用 decrypt(密文字符串)" }], { name: ex.name, text: ex.text });
+      showExport("导出解密代码", [{ kind: "ok", text: cipherName(h2) + "：已经用这段代码用的算法、密钥在本地解出了这次的返回内容" }, { kind: "info", text: "用法：" + ex.usage }], { name: ex.name, text: ex.text });
     });
     lines.push(btn2);
     if (local2.notes.length) lines.push(provLine("info", local2.notes.slice(0, 4).join("；")));
@@ -20234,10 +20516,12 @@ function renderRequestDetail(r) {
     const names = r.httpOnlyCookies.slice(0, 12).map((n) => {
       const by = cookieSetBy(n);
       const last = by[by.length - 1];
-      return n + (last ? "（" + shortUrl(last.url) + " 的响应设的）" : "");
+      return n + (last ? "（" + shortUrl(last.url) + " 的响应设的，" + cookieLifeText(last) + "）" : "");
     });
     kids.push(provLine("info", "另外带了 " + r.httpOnlyCookies.length + " 个 HttpOnly 的 Cookie：" + names.join("、") + (r.httpOnlyCookies.length > 12 ? " 等" : "") + "。HttpOnly 的 Cookie 只能由服务器用 Set-Cookie 设，页面脚本读不到也改不了，不是页面算出来的"));
   }
+  const river = riverSection(r);
+  if (river) kids.push(river);
   kids.push(renderResponseSection(r));
   const stack = reqSection("调用栈", "点一帧在还原后代码里定位；「Sources」在源代码面板里打开这一行，在那里下断点，下次发这个请求时停下，插件会解码那个函数", r.frames.length || void 0);
   kids.push(stack.box);
@@ -22393,7 +22677,9 @@ function handlePageReset(reason) {
   rtLog("warn", "页面已刷新或跳转：刷新前的脚本编号作废，等新文档的脚本重新发现");
   let doc;
   for (let i = requests.length - 1; i >= 0 && !doc; i--) if (requests[i].type === "Document") doc = requests[i];
-  clearRequests(doc && Date.now() - doc.time < 3e4 ? doc : void 0);
+  const keep = doc && Date.now() - doc.time < 3e4 ? doc : void 0;
+  archiveLoad(keep);
+  clearRequests(keep);
   cryptoCalls.length = 0;
   nativeCalls.length = 0;
   if (callRec.active) callRec.hooked = "";
