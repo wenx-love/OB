@@ -173,6 +173,8 @@ export function requestAtoms(fields: WireField[], req: { method: string; url: st
   if (q.length) sets.push(['query 参数', q]);
   if (b.length) sets.push(['请求体字段', b]);
   if (q.length && b.length) sets.push(['query 参数和请求体字段', params]);
+  /** k=vk=v 的几种：等整段的值（正文原文、查询串、路径、地址）都加完再加 */
+  const joined: [string, string][] = [];
   for (const [what, list] of sets) {
     const sorted = [...list].sort((x, y) => (x.field < y.field ? -1 : x.field > y.field ? 1 : 0));
     const nonEmpty = sorted.filter((f) => f.value !== '');
@@ -182,10 +184,9 @@ export function requestAtoms(fields: WireField[], req: { method: string; url: st
     add(what + '按名字排序、只把值连起来', sorted.map((f) => f.value).join(''), 'canon');
     add(what + '按原来的顺序拼成 k=v&k=v', list.map((f) => f.field + '=' + f.value).join('&'), 'canon');
     add(what + '按原来的顺序、只把值连起来', list.map((f) => f.value).join(''), 'canon');
-    // 放在后面：前 6 个拼好的串（HMAC、三段的拼法只用这几个）不变
-    add(what + '按名字排序拼成 k=vk=v', sorted.map((f) => f.field + '=' + f.value).join(''), 'canon');
-    if (nonEmpty.length !== sorted.length) add(what + '（去掉空值）按名字排序拼成 k=vk=v', nonEmpty.map((f) => f.field + '=' + f.value).join(''), 'canon');
-    add(what + '按原来的顺序拼成 k=vk=v', list.map((f) => f.field + '=' + f.value).join(''), 'canon');
+    joined.push([what + '按名字排序拼成 k=vk=v', sorted.map((f) => f.field + '=' + f.value).join('')]);
+    if (nonEmpty.length !== sorted.length) joined.push([what + '（去掉空值）按名字排序拼成 k=vk=v', nonEmpty.map((f) => f.field + '=' + f.value).join('')]);
+    joined.push([what + '按原来的顺序拼成 k=vk=v', list.map((f) => f.field + '=' + f.value).join('')]);
   }
   let u: URL | null = null;
   try { u = new URL(req.url); } catch { u = null; }
@@ -205,6 +206,9 @@ export function requestAtoms(fields: WireField[], req: { method: string; url: st
     add('路径加查询串', u.pathname + u.search, 'whole');
     add('完整地址', req.url, 'whole');
   }
+  // 排在整段的值后面、各个字段的值前面：recomputeDigest 的 HMAC、三段的拼法只用前 6 个不是字段的值（wholes），这 6 个与原来相同
+  // （审查：放在拼好的参数串后面时，没有空值的请求里第 6 个原来是请求体原文或路径，MD5(请求体 + 时间戳 + 密钥) 就算不出了）
+  for (const [label, text] of joined) add(label, text, 'canon');
   // 各个字段的值：参数在前，自己加的请求头其次，Cookie 最后
   const rest = fields.filter((f) => !isSelf(f) && f.value !== '' && f.where !== 'raw-body');
   const rank = (f: WireField): number => (f.where === 'header' ? (SKIP_HEADERS.test(f.field) ? 9 : 1) : f.where === 'cookie' ? 2 : 0);

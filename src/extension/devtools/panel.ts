@@ -5176,12 +5176,14 @@ const fmtAgo = (ms: number): string => (ms < 1000 ? Math.round(ms) + ' 毫秒' :
  * excerpt：前后的一小段原文；html：写在页面的 HTML 里（服务器生成页面时写进去的）；code、at：在哪段原文的什么位置（几样写在同一处时合成一段原文）
  */
 interface VerbatimPlace { where: string; excerpt: string; html: boolean; code: string; at: number; jump?: () => void }
+/** 调用栈经过的脚本，按查找的先后：面板列出的脚本（sc，能定位），或只在调试器里见过的（d：内联、运行时生成的） */
+type StackSources = { sc?: Script; d?: DiscoveredScript }[];
 /**
  * 一个值是不是原样写在脚本、页面 HTML 里（短的值要带着引号才算）：写在哪。
- * prefer：先在这些脚本里找。2026-12-06 kugou：签名用的 32 位字面量在 infSign.min.js 的签名函数里，kguser.v2.min.js 里也有一个一样的，
- * 按脚本列表的先后找就写成了 kguser。拆一次调用的消息时传这次调用的调用栈经过的脚本，写调用栈上的那一处
+ * stack：先按给的先后在这些脚本里找。2026-12-06 kugou：签名用的 32 位字面量在 infSign.min.js 的签名函数里，kguser.v2.min.js 里也有一个一样的，
+ * 按脚本列表的先后找就写成了 kguser。拆一次调用的消息时传这次调用的调用栈经过的脚本（stackSources），写调用栈上的那一处
  */
-async function verbatimPlace(v: string, prefer: { scripts: Script[]; ids: string[] } = { scripts: [], ids: [] }): Promise<VerbatimPlace | null> {
+async function verbatimPlace(v: string, stack: StackSources = []): Promise<VerbatimPlace | null> {
   if (v.length < 8) return null;
   const inCode = (code: string): number => {
     for (let at = code.indexOf(v); at >= 0; at = code.indexOf(v, at + 1)) {
@@ -5191,20 +5193,22 @@ async function verbatimPlace(v: string, prefer: { scripts: Script[]; ids: string
   };
   const around = (code: string, at: number): string => ((at > 40 ? '…' : '') + code.slice(Math.max(0, at - 40), at) + (v.length > 40 ? v.slice(0, 40) + '…' : v) + code.slice(at + v.length, at + v.length + 16)).replace(/\s+/g, ' ');
   const lineOf = (code: string, at: number): number => code.slice(0, at).split('\n').length;
-  const preferred = <T,>(xs: T[], hit: (x: T) => boolean): T[] => [...xs.filter(hit), ...xs.filter((x) => !hit(x))];
-  for (const sc of preferred(scripts, (x) => prefer.scripts.includes(x))) {
+  const inScript = (sc: Script): VerbatimPlace | null => {
     const at = inCode(sc.source);
-    if (at < 0) continue;
+    if (at < 0) return null;
     const spot = codeSpot(sc, sc.source, at, false);
     return { where: '原样写在脚本里（' + spot.text + '，点这里定位）', excerpt: around(sc.source, at), html: false, code: sc.source, at, jump: spot.jump };
-  }
-  for (const d of preferred([...discoveredScripts.values()], (x) => prefer.ids.includes(x.scriptId))) {
-    if (retiredScriptIds.has(d.scriptId) || typeof d.source !== 'string' || d.source.length > 3_000_000) continue;
+  };
+  const inDiscovered = (d: DiscoveredScript): VerbatimPlace | null => {
+    if (retiredScriptIds.has(d.scriptId) || typeof d.source !== 'string' || d.source.length > 3_000_000) return null;
     const at = inCode(d.source);
-    if (at < 0) continue;
+    if (at < 0) return null;
     const inline = !!d.url && (d.startLine > 0 || d.startColumn > 0);
     return { where: inline ? '是' + SERVER_HTML + '的内联脚本里的（' + pageName(d.url) + ' 第 ' + (d.startLine + lineOf(d.source, at)) + ' 行）' : d.url ? '原样写在脚本 ' + shortUrl(d.url) + ' 里' : '原样写在页面运行时生成的一段脚本里', excerpt: around(d.source, at), html: inline, code: d.source, at };
-  }
+  };
+  for (const s of stack) { const hit = s.sc ? inScript(s.sc) : s.d ? inDiscovered(s.d) : null; if (hit) return hit; }
+  for (const sc of scripts) { const hit = inScript(sc); if (hit) return hit; }
+  for (const d of discoveredScripts.values()) { const hit = inDiscovered(d); if (hit) return hit; }
   for (const d of await pageDocuments()) {
     if (d.live) {
       // 原文读不到，用的是页面现在的 HTML：只认内联脚本、meta 标签，没有原文的行号
@@ -5227,15 +5231,26 @@ async function verbatimPlace(v: string, prefer: { scripts: Script[]; ids: string
   return null;
 }
 /** 同 verbatimPlace，写在哪和原文连成一句 */
-async function verbatimSpot(v: string, prefer?: { scripts: Script[]; ids: string[] }): Promise<{ text: string; jump?: () => void } | null> {
-  const p = await verbatimPlace(v, prefer);
+async function verbatimSpot(v: string, stack?: StackSources): Promise<{ text: string; jump?: () => void } | null> {
+  const p = await verbatimPlace(v, stack);
   return p ? { text: p.where + '：' + p.excerpt, jump: p.jump } : null;
 }
-/** 一次调用的调用栈经过的脚本（按帧的先后）：拆它的消息时，字面量先在这些脚本里找 */
-function stackScripts(c: CallRecordRow): { scripts: Script[]; ids: string[] } {
-  const out: Script[] = [];
-  for (const fr of c.frames) { const sc = frameScriptOffset(fr)?.sc; if (sc && !out.includes(sc)) out.push(sc); }
-  return { scripts: out, ids: [...new Set(c.frames.map((fr) => fr.scriptId))] };
+/**
+ * 一次调用的调用栈经过的脚本，拆它的消息时字面量按这个先后找：从第 1 帧（调用加密函数的那一层，消息多半在这里拼）往外，
+ * 第 0 帧（加密函数自己，常在单独的库里）放最后
+ */
+function stackSources(c: CallRecordRow): StackSources {
+  const out: StackSources = [];
+  const seen = new Set<string>();
+  for (const fr of [...c.frames.slice(1), ...c.frames.slice(0, 1)]) {
+    if (seen.has(fr.scriptId)) continue;
+    seen.add(fr.scriptId);
+    const sc = frameScriptOffset(fr)?.sc;
+    const d = discoveredScripts.get(fr.scriptId);
+    if (sc) out.push({ sc });
+    else if (d) out.push({ d });
+  }
+  return out;
 }
 
 /**
@@ -5755,7 +5770,7 @@ async function explainCallValue(what: string, a: CallValue, as: string | undefin
   out.push(bodyBlock(s, { plain: true }));
   // 对不上请求里的值的几段：是不是写死在脚本、页面里（先在这次调用的调用栈经过的脚本里找）
   let unknown = 0;
-  const stack = stackScripts(c);
+  const stack = stackSources(c);
   // 同一段出现两次（盐 + … + 盐）只写一次
   for (const p of [...new Map(parts.filter((x) => !x.label).map((x) => [x.text, x])).values()].slice(0, 4)) {
     const spot = p.text.length >= 8 ? await verbatimSpot(p.text, stack) : null;
