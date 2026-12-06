@@ -21,6 +21,7 @@
  */
 import type { CallRecordPlan, CallRecordPoint, CallRecordRow, CallRecordValue, CallRecordFrame, CallRecordFound, CallRecordWatch, CallRecordHooked } from './types.js';
 import { wasmBreakpoints, wasmModuleName, wasmParams, wasmStackTop, isWasmFrame, WASM_RUNTIME, type WasmModuleFuncs } from './wasm-frames.js';
+import { assignedAt, callArgsAt, lineStarts, offsetAt } from './call-site.js';
 
 type Send = (method: string, params?: Record<string, unknown>) => Promise<any>;
 
@@ -221,8 +222,89 @@ export class CallRecorder {
   private wasmBps = new Map<string, WasmBp>();
   private wasmFns: WasmFnRec[] = [];
   private wasmOpen: { fn: number; depth: number; row: CallRecordRow }[] = [];
+  /** 记录着的时候关了浏览器缓存（停止时打开） */
+  private cacheOff = false;
+  /** 停在浏览器自带的函数上时取调用处的实参用的源码（按脚本编号，最近几份；太大的记 null 不取） */
+  private sources = new Map<string, { src: string; starts: number[] } | null>();
 
   constructor(private send: Send, private hooks: CallRecorderHooks) {}
+
+  /**
+   * 2026-12-06 同花顺：记录着的时候不用浏览器缓存。用户翻页让页面再发的那次请求，浏览器按 max-age=60 从缓存里拿了，
+   * 没有发到服务器、没带 Cookie（Cookie v 从字段里没了），记到的调用对不上一个真的发出去的请求。停止时打开（每个调试连接各管各的）
+   */
+  private async setCache(off: boolean): Promise<void> {
+    if (this.cacheOff === off) return;
+    this.cacheOff = off;
+    try { await this.send('Network.setCacheDisabled', { cacheDisabled: off }); } catch { /* Network 没开：照旧 */ }
+  }
+
+  /**
+   * 2026-12-06 同花顺：现在 XMLHttpRequest 的方法、fetch 是不是页面换上去的函数，是的给出定义位置（不用暂停；只读）。
+   * chameleon 换掉了 XMLHttpRequest.open，hexin-v 是在换上去的函数里设的：发请求时调用栈上没有它，面板按这里给的位置去找
+   */
+  async hooksNow(): Promise<CallRecordHooked[]> {
+    const group = GROUP + '-hooks';
+    const list: CallRecordHooked[] = [];
+    try {
+      for (const name of HOOKABLE) {
+        try {
+          const r = await this.send('Runtime.evaluate', { expression: name, throwOnSideEffect: true, silent: true, objectGroup: group });
+          const o = r?.result;
+          if (r?.exceptionDetails || !o?.objectId || o.type !== 'function') continue;
+          const loc = await this.locationOf(o.objectId);
+          if (loc) list.push({ name, ...loc });
+        } catch { /* 读不了的不列 */ }
+      }
+    } finally {
+      void this.send('Runtime.releaseObjectGroup', { objectGroup: group }).catch(() => undefined);
+    }
+    return list;
+  }
+
+  /** 一个脚本的源码（取过的直接用；超过 8 MB 的不取） */
+  private async sourceOf(scriptId: string): Promise<{ src: string; starts: number[] } | null> {
+    if (this.sources.has(scriptId)) return this.sources.get(scriptId) ?? null;
+    let got: { src: string; starts: number[] } | null = null;
+    try {
+      const r = await this.send('Debugger.getScriptSource', { scriptId });
+      const src = typeof r?.scriptSource === 'string' ? r.scriptSource : '';
+      if (src && src.length <= 8_000_000) got = { src, starts: lineStarts(src) };
+    } catch { got = null; }
+    this.sources.set(scriptId, got);
+    while (this.sources.size > 6) this.sources.delete(this.sources.keys().next().value as string);
+    return got;
+  }
+
+  /**
+   * 2026-12-06 同花顺：停在浏览器自带的函数上时，第 0 帧是调用它的那一行。chameleon 换上去的 open 里是 this.setRequestHeader(Pn, c)，
+   * c 是外面那个函数声明的变量（闭包里的），只读这一帧的 arguments、局部变量读不到。按停下的位置在源码里取出这次调用的实参
+   * （写 document.cookie 的取等号右边），在第 0 帧里只读地求一遍（throwOnSideEffect）：Pn 读出来是 "hexin-v"，c 就是请求里的值
+   */
+  private async callSiteValues(frame: any, what: CallRecordWatch['what']): Promise<CallRecordValue[]> {
+    const scriptId = String(frame?.location?.scriptId ?? '');
+    if (!scriptId || !frame?.callFrameId) return [];
+    const s = await this.sourceOf(scriptId);
+    if (!s) return [];
+    const at = offsetAt(s.src, s.starts, Number(frame.location.lineNumber ?? 0), Number(frame.location.columnNumber ?? 0));
+    let exprs: string[];
+    if (what === 'cookie') { const rhs = assignedAt(s.src, at); exprs = rhs ? [rhs] : []; }
+    else exprs = callArgsAt(s.src, at);
+    const out: CallRecordValue[] = [];
+    for (let i = 0; i < exprs.length && i < 4; i++) {
+      const e = exprs[i];
+      // 字面量不用求（名字、地址里写死的，面板从请求里就看得到）
+      if (!e || e.length > 400 || /^(["'`]).*\1$/s.test(e)) continue;
+      try {
+        const r = await this.send('Debugger.evaluateOnCallFrame', { callFrameId: frame.callFrameId, expression: '(' + e + '\n)', throwOnSideEffect: true, silent: true, objectGroup: GROUP });
+        const v = r?.result;
+        if (r?.exceptionDetails || !v || v.type !== 'string') continue;
+        const text = String(v.value ?? '');
+        if (text.length > 0 && text.length <= 20000) out.push({ name: e.length > 60 ? e.slice(0, 57) + '…' : e, frame: 0, s: text, arg: what === 'cookie' ? 0 : i });
+      } catch { /* 这一个不读 */ }
+    }
+    return out;
+  }
 
   isActive(): boolean { return this.active; }
 
@@ -270,6 +352,7 @@ export class CallRecorder {
     this.active = this.bps.size > 0 || this.wbps.size > 0 || this.wasmBps.size > 0 || (this.watches.length > 0 && this.firstStmt !== null);
     if (!this.active) await this.dropFirstStmt();
     if (this.active) this.stopTimer = setTimeout(() => { void this.stop('到了时间上限（' + Math.round(plan.maxMs / 60000) + ' 分钟）'); }, plan.maxMs);
+    if (this.active) await this.setCache(true);
     return { points, watches, wasm };
   }
 
@@ -617,7 +700,13 @@ export class CallRecorder {
         ...(w.names?.length ? { names: w.names.slice(0, 12) } : {}),
       };
       const got = await Promise.all(frames.slice(0, WATCH_FRAMES).map((f, i) => this.frameStrings(f, i).catch(() => [] as CallRecordValue[])));
-      for (const g of got) row.args.push(...g);
+      // 停在浏览器自带的函数上：第 0 帧这次调用写的实参（闭包里的变量也读得到）放在最前
+      if (h.native) {
+        const call = await this.callSiteValues(top, w.what).catch(() => [] as CallRecordValue[]);
+        const seen = new Set(call.map((v) => v.s));
+        row.args.push(...call);
+        for (const g of got) row.args.push(...g.filter((v) => !(v.frame === 0 && v.s !== undefined && seen.has(v.s))));
+      } else for (const g of got) row.args.push(...g);
       row.read = got.length;
       // 写 Cookie 时也读：看是不是在页面换上去的 XMLHttpRequest 方法里写的
       const hk = await this.readHooked(top.callFrameId);
@@ -945,6 +1034,7 @@ export class CallRecorder {
     try { await this.busy; } catch { /* 忽略 */ }
     await this.dropFirstStmt();
     await Promise.all(ids.map((id) => this.send('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined)));
+    await this.setCache(false);
     this.flushOpen();
     this.flush();
     this.hooks.emit({ kind: 'call-record-stopped', reason, total: this.seq });
@@ -980,7 +1070,7 @@ export class CallRecorder {
     this.wbps.clear();
     this.wasmBps.clear();
     // 调试器断开时打开的东西都已经没了；页面跳转后结束的：撤掉
-    if (reason.startsWith('页面')) void this.dropFirstStmt(); else this.firstStmt = null;
+    if (reason.startsWith('页面')) { void this.dropFirstStmt(); void this.setCache(false); } else { this.firstStmt = null; this.cacheOff = false; }
     this.hooks.emit({ kind: 'call-record-stopped', reason, total: this.seq });
   }
 }

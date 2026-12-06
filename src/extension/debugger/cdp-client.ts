@@ -391,6 +391,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     emit(tabId, { type: 'debugger-event', event: { kind: 'resumed' } });
   } else if (method === 'Debugger.globalObjectCleared' || method === 'Runtime.executionContextsCleared') {
     pageResetEvent(tabId);
+  } else if (method === 'Network.requestServedFromCache') {
+    const p = params as any;
+    if (p?.requestId) { servedFromCache.add(tabId + '|' + String(p.requestId)); if (servedFromCache.size > 300) servedFromCache.delete(servedFromCache.values().next().value as string); }
   } else if (method === 'Network.responseReceived') {
     // 2026-12-03 路线第 8 项：返回的状态码与类型。2026-12-06 起所有类型都给（列表按类型筛选，Wasm 要看返回的类型才认得出）
     const p = params as any;
@@ -403,7 +406,11 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       }
       const cs = challengeScriptReqs.get(tabId + '|' + String(p.requestId));
       if (cs) cs.status = status;
-      emit(tabId, { type: 'debugger-event', event: { kind: 'network-response', requestId: String(p.requestId), status, mimeType: String(p.response.mimeType || '') } });
+      // 2026-12-06 同花顺：浏览器从缓存里拿的（磁盘缓存、预取，或先报了 requestServedFromCache 的内存缓存）：没有发到服务器，没带 Cookie
+      const ck = tabId + '|' + String(p.requestId);
+      const cached = !!(p.response.fromDiskCache || p.response.fromPrefetchCache) || servedFromCache.has(ck);
+      servedFromCache.delete(ck);
+      emit(tabId, { type: 'debugger-event', event: { kind: 'network-response', requestId: String(p.requestId), status, mimeType: String(p.response.mimeType || ''), ...(cached ? { cached: true } : {}) } });
     }
   } else if (method === 'Network.loadingFinished') {
     // 2026-12-06 华能电商（瑞数）。用户：「插件显示瑞数的地方没有从 412 响应 HTML 里提取挑战 JS 地址」。
@@ -729,6 +736,8 @@ const challengeDocs = new Map<string, { url: string; status: number }>();
 const challengePageAt = new Map<number, { loaderId: string; at: number }>();
 const challengeScriptReqs = new Map<string, { url: string; documentURL: string; status?: number }>();
 const CHALLENGE_SCRIPT_MAX = 3_000_000;
+/** 2026-12-06 同花顺：报过 Network.requestServedFromCache 的请求（tabId|requestId），返回到了就删 */
+const servedFromCache = new Set<string>();
 /** Network.getResponseBody 的结果转成文字 */
 const bodyText = (r: any): string => {
   const s = String(r?.body ?? '');

@@ -658,18 +658,63 @@ export function traceFns(ast: File, at: { offset: number; end?: number; mode: 'w
  * 名字是运行时算出来的请求头写入：x.headers[名字] = 值、headers[名字] = 值、xhr.setRequestHeader(名字, 值)、headers.set / append(名字, 值)，
  * 名字不是字面量的。按名字找不到写入位置的请求头（名字本身就是算出来的）从这些地方开始追。最多 24 处
  */
-export function computedHeaderWrites(ast: File): { start: number; end: number }[] {
-  const out: { start: number; end: number }[] = [];
+export function computedHeaderWrites(ast: File): ComputedHeaderWrite[] {
+  const out: ComputedHeaderWrite[] = [];
   const headersLike = (n: t.Node): boolean => (t.isIdentifier(n) ? /headers?$/i.test(n.name) : t.isMemberExpression(n) && !n.computed && t.isIdentifier(n.property) ? /headers?$/i.test(n.property.name)
     : t.isMemberExpression(n) && t.isStringLiteral(n.property) ? /headers?$/i.test(n.property.value) : false);
   const literal = (n: t.Node): boolean => t.isStringLiteral(n) || t.isNumericLiteral(n) || (t.isTemplateLiteral(n) && n.expressions.length === 0);
+  const span = (n: t.Node): { start: number; end: number } | undefined => (n.start != null && n.end != null ? { start: n.start, end: n.end } : undefined);
   t.traverseFast(ast, (n) => {
     if (out.length >= 24 || n.start == null || n.end == null) return;
-    if (t.isAssignmentExpression(n) && t.isMemberExpression(n.left) && n.left.computed && !literal(n.left.property) && headersLike(n.left.object)) out.push({ start: n.start, end: n.end });
-    else if (t.isCallExpression(n) && t.isMemberExpression(n.callee) && !n.callee.computed && t.isIdentifier(n.callee.property) && n.arguments.length >= 2 && !literal(n.arguments[0])) {
+    if (t.isAssignmentExpression(n) && t.isMemberExpression(n.left) && n.left.computed && !literal(n.left.property) && headersLike(n.left.object)) {
+      const name = span(n.left.property), value = span(n.right);
+      out.push({ start: n.start, end: n.end, ...(name ? { name } : {}), ...(value ? { value } : {}) });
+    } else if (t.isCallExpression(n) && t.isMemberExpression(n.callee) && !n.callee.computed && t.isIdentifier(n.callee.property) && n.arguments.length >= 2 && !literal(n.arguments[0])) {
       const m = n.callee.property.name;
-      if (m === 'setRequestHeader' || ((m === 'set' || m === 'append') && headersLike(n.callee.object))) out.push({ start: n.start, end: n.end });
+      if (m === 'setRequestHeader' || ((m === 'set' || m === 'append') && headersLike(n.callee.object))) {
+        const name = span(n.arguments[0]), value = span(n.arguments[1]);
+        out.push({ start: n.start, end: n.end, ...(name ? { name } : {}), ...(value ? { value } : {}) });
+      }
     }
   });
   return out;
 }
+/**
+ * 2026-12-06 同花顺：写进请求的值是一个变量（this.setRequestHeader(Pn, c) 的 c）时，这个变量在哪几处得到值：声明时的初值、各处赋值
+ * （chameleon 里是 c = W() 和 c = qn.update()，都在换上去的 open 里，c 声明在外面一层）。按作用域找同一个绑定，不按名字猜。
+ * callee：右边是一次调用时被调用的函数（只读就能求出来的写法，面板在闭包里求它的定义位置）。offset 不是一个变量的引用：null
+ */
+export interface ValueAssign { start: number; end: number; text: string; callee?: string }
+export function valueAssigns(ast: File, code: string, offset: number): ValueAssign[] | null {
+  let hit: NodePath<t.Identifier> | null = null;
+  traverse(ast, {
+    Identifier(p: NodePath<t.Identifier>) {
+      if (p.node.start === offset && p.isReferencedIdentifier()) { hit = p; p.stop(); }
+    },
+  } as any);
+  const id = hit as NodePath<t.Identifier> | null;
+  if (!id) return null;
+  const b = id.scope.getBinding(id.node.name);
+  if (!b) return null;
+  const out: ValueAssign[] = [];
+  const add = (n: t.Node, rhs: t.Node | null | undefined): void => {
+    if (n.start == null || n.end == null || out.length >= 8) return;
+    let r = rhs ?? null;
+    while (r && t.isParenthesizedExpression(r)) r = r.expression;
+    const callee = r && t.isCallExpression(r) ? readableCallee(r.callee) : null;
+    out.push({ start: n.start, end: n.end, text: code.slice(n.start, Math.min(n.end, n.start + 120)).replace(/\s+/g, ' '), ...(callee && callee !== 'this' ? { callee } : {}) });
+  };
+  if (t.isVariableDeclarator(b.path.node) && b.path.node.init) add(b.path.node, b.path.node.init);
+  for (const v of b.constantViolations) {
+    const n = v.node;
+    if (t.isAssignmentExpression(n)) add(n, n.operator === '=' ? n.right : null);
+    else add(n, null);
+  }
+  return out;
+}
+
+/**
+ * 一处名字是运行时算出来的请求头写入：整个写入（调用、赋值）的范围；name、value：写名字、值的那两个表达式的范围
+ * （2026-12-06 同花顺：页面换上去的 XMLHttpRequest.open 里 this.setRequestHeader(Pn, c)，面板在这个函数的闭包里只读地求 Pn、c）
+ */
+export interface ComputedHeaderWrite { start: number; end: number; name?: { start: number; end: number }; value?: { start: number; end: number } }

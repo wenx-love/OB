@@ -497,6 +497,14 @@ async function handlePanelCommand(
         break;
       }
 
+      case 'call-record-hooks': {
+        let data: any;
+        try { data = { success: true, hooks: await getOrCreateRecorder(msg.tabId).hooksNow() }; }
+        catch (e: any) { data = { success: false, error: String(e?.message ?? e) }; }
+        port.postMessage({ type: 'call-record-hooks-response', ok: true, id: msg.id, data });
+        break;
+      }
+
       case 'call-record-stop': {
         await callRecorders.get(msg.tabId)?.stop('已停止');
         port.postMessage({ type: 'call-record-stop-response', ok: true, data: { success: true } });

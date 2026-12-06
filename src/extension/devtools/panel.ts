@@ -45,7 +45,7 @@ import type { ChainResult, ChainRow } from '../../core/call-chain.js';
 import type { BigCall, RsaVerdict, RsaCallDecrypt } from '../../core/rsa-check.js';
 import { parseSm2Cipher, sm2PointHex, type Sm2Cipher, type Sm2Verified, type Sm2KeySpot, type Sm2KeyUse, type Sm2SignMatch } from '../../core/sm2.js';
 import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PAGE_SECRETS_FN, type SecretSource, type CipherHit } from '../../core/cipher-search.js';
-import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn } from '../../core/crypto-calls.js';
+import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn, ComputedHeaderWrite, ValueAssign } from '../../core/crypto-calls.js';
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
 import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
@@ -3763,8 +3763,14 @@ const recKeyTo = new Map<string, number>();
 const recAdds = new Map<number, (data: any) => void>();
 let recAddSeq = 0;
 /** 往里追的起点：最近看的那个字段的写入位置（原文里的范围）。没找到按名字的写入时（名字是算出来的请求头），在 scan 的脚本里找名字是运行时算的请求头写入 */
-interface TraceSeed { sc: Script; start: number; end: number }
-let traceSeedsFor: { field: string; header: boolean; seeds: TraceSeed[]; scan: Script[] } | null = null;
+/** pre：2026-12-06 同花顺，不用暂停就在它的闭包里求出来的、它调用的函数（开始记录时直接加进来，第一次请求就记得到） */
+interface TraceSeed { sc: Script; start: number; end: number; pre?: CallRecordFound[] }
+let traceSeedsFor: { field: string; header: boolean; seeds: TraceSeed[]; scan: Script[]; value?: string } | null = null;
+/**
+ * 2026-12-06 同花顺：在页面换上去的 XMLHttpRequest 方法里找到的写入位置（哪个字段、它的值、起点）。之后点的是同一个值的另一个字段
+ * （Cookie v 和请求头 hexin-v 是同一个值），那个字段自己没有写入位置时也从这里往里追
+ */
+let hookSeedsKept: { field: string; value: string; seeds: TraceSeed[] } | null = null;
 /** 一个函数在刷新前后都认得出来的记号（有地址的脚本按地址） */
 const recKey = (sc: Script, d: DiscoveredScript, bodyStart: number): string => (/^https?:/.test(sc.url) ? sc.url : 'id:' + d.scriptId) + '#' + bodyStart;
 /** b 是在 a 执行期间被调用的 */
@@ -3792,6 +3798,8 @@ function onCallRecordEvent(ev: CallRecordEvent): void {
   if (ev.kind === 'call-record-rows') {
     // 停在浏览器自带的函数上记到的（kind native / hook）另放：它们不是加密函数
     for (const row of ev.rows) (row.kind === 'native' || row.kind === 'hook' ? nativeCalls : cryptoCalls).push(row);
+    // 2026-12-06 同花顺：停在浏览器自带的 setRequestHeader、document.cookie 的写入上，看到了是谁写的：没有起点的字段从它往里追
+    for (const row of ev.rows) if (row.kind === 'native' && (row.what === 'set-header' || row.what === 'cookie')) void seedFromNative(row);
     if (cryptoCalls.length > CRYPTO_CALLS_MAX) cryptoCalls.splice(0, cryptoCalls.length - CRYPTO_CALLS_MAX);
     if (nativeCalls.length > NATIVE_CALLS_MAX) nativeCalls.splice(0, nativeCalls.length - NATIVE_CALLS_MAX);
     scheduleExpand();
@@ -3881,6 +3889,219 @@ async function armChildren(index: number): Promise<void> {
     meta.kids.push(base + j);
   });
   updateCallRecBar();
+}
+/**
+ * 2026-12-06 同花顺：记录着的时候加几个往里追的起点（停在浏览器自带的函数上，看到了是哪个函数写的这个字段）。
+ * 和开始时给的起点一样是第 0 层：它调用的函数第一次求出来就加进来
+ */
+async function armSeeds(list: { key: string; point: CallRecordPoint }[], field: string): Promise<void> {
+  const send = list.filter((k) => !recKeyTo.has(k.key)).slice(0, Math.max(0, TRACE_POINTS_MAX - callRec.traced));
+  if (!send.length || !callRec.active || !rtPort) return;
+  for (const k of send) recKeyTo.set(k.key, -1);
+  const id = ++recAddSeq;
+  const data = await new Promise<any>((resolve) => {
+    recAdds.set(id, resolve);
+    window.setTimeout(() => { if (recAdds.delete(id)) resolve(null); }, 30_000);
+    try { rtPort!.postMessage({ type: 'call-record-add', tabId: inspectedTabId, id, points: send.map((k) => k.point) }); } catch { recAdds.delete(id); resolve(null); }
+  });
+  const base = Number(data?.base ?? -1);
+  if (!data?.success || base < 0) {
+    for (const k of send) if (recKeyTo.get(k.key) === -1) recKeyTo.delete(k.key);
+    return;
+  }
+  let ok = 0;
+  send.forEach((k, j) => {
+    const armed = !!data.points?.[j]?.ok;
+    if (armed) ok++;
+    recPoints[base + j] = { label: k.point.label, kind: 'traced', ok: armed, depth: 0, key: k.key, armedAt: Date.now(), kids: [], unlisted: 0 };
+    recKeyTo.set(k.key, base + j);
+  });
+  callRec.seeds += ok;
+  if (ok && !callRec.seedField) callRec.seedField = field;
+  updateCallRecBar();
+  if (ok) rtLog('info', '记录加密调用：停在浏览器自带的函数上看到了写「' + field + '」的函数，从它往里追（' + send.map((k) => k.point.label).join('、') + '）');
+}
+/** 停在浏览器自带的函数上、已经看过要不要从它往里追的那一处（脚本、行、列） */
+const nativeSeedAsked = new Set<string>();
+/**
+ * 2026-12-06 同花顺：停在浏览器自带的 setRequestHeader、document.cookie 的写入上（名字是盯着的那个），调用它的函数就是写这个字段的。
+ * 这个字段没有可以开始追的写入位置时（名字是运行时算出来的），从这个函数往里追。写 Cookie 的常常是通用的 setCookie(名字, 值)：
+ * 往上一帧（算出值、调用 setCookie 的函数）也加上
+ */
+async function seedFromNative(row: CallRecordRow): Promise<void> {
+  if (!callRec.active) return;
+  const named = row.args.find((a) => a.arg === 0 && a.s !== undefined)?.s;
+  const field = row.what === 'cookie' ? (named && named.includes('=') ? named.slice(0, named.indexOf('=')).trim() : row.names?.length === 1 ? row.names[0] : '')
+    : named ?? (row.names?.length === 1 ? row.names[0] : '');
+  if (!field) return;
+  const sf = traceSeedsFor;
+  if (sf && sf.field.toLowerCase() === field.toLowerCase() && sf.seeds.length) return;
+  for (const fr of row.what === 'cookie' ? row.frames.slice(0, 2) : row.frames.slice(0, 1)) {
+    const at = frameScriptOffset(fr);
+    if (!at || at.sc.source.length > 3_000_000) continue;
+    const ask = fr.scriptId + ':' + fr.lineNumber + ':' + fr.columnNumber;
+    if (nativeSeedAsked.has(ask)) continue;
+    nativeSeedAsked.add(ask);
+    const d = runtimeOf(at.sc);
+    if (!d) continue;
+    const fns = await localTry<(TraceFn | null)[]>({ job: 'trace-fns', code: at.sc.source, at: [{ offset: at.offset, mode: 'write' }] }, 'rec', '记录加密调用：分析 ' + shortUrl(at.sc.url) + ' 出错');
+    const fn = fns?.[0];
+    if (!fn || !callRec.active) continue;
+    const tp = tracedPoint(at.sc, d, fn, '写「' + field + '」的函数 ' + (fn.name || '(匿名函数)') + '（' + shortUrl(at.sc.url) + '）');
+    if (tp) await armSeeds([tp], field);
+  }
+}
+
+/**
+ * 2026-12-06 用户（同花顺 q.10jqka.com.cn 的 hexin-v）：「这个插件分析不出来，改进」。
+ * chameleon 把 XMLHttpRequest.open 换成了自己的函数，hexin-v 是在换上去的函数里设的：this.setRequestHeader(Pn, c)，名字 Pn 运行时才解出来。
+ * open 在 send 之前就返回了，发请求那一刻的调用栈上没有它：原来点 hexin-v 写「写入位置：没找到」，记录时也从 jQuery 的 send、ajax 开始追（追不到）。
+ * 现在：问后台现在 XMLHttpRequest 的方法、fetch 是不是页面换上去的函数（定义位置）；在换上去的函数里找名字是运行时算出来的请求头写入；
+ * 按定义位置找到页面里活着的这个函数，在它的闭包里只读地求名字和值（manualPanel.closureEval，不用暂停）：名字就是这个字段的，就是它的写入位置。
+ * 值是一个变量的，按作用域列出它在哪几处得到值（c = W()、c = qn.update()），被调用的函数也在闭包里求出定义位置：记录时直接从它们记起
+ */
+const hooksAsks = new Map<number, (data: any) => void>();
+let hooksSeq = 0;
+/** 现在 XMLHttpRequest 的方法、fetch 里是页面换上去的函数的那几个（定义位置）。后台没答复：null */
+function pageHooks(): Promise<CallRecordHooked[] | null> {
+  if (!rtPort || rtStatus !== 'connected') return Promise.resolve(null);
+  const id = ++hooksSeq;
+  return new Promise((resolve) => {
+    hooksAsks.set(id, (data) => resolve(data?.success && Array.isArray(data.hooks) ? data.hooks : null));
+    window.setTimeout(() => { if (hooksAsks.delete(id)) resolve(null); }, 8000);
+    try { rtPort!.postMessage({ type: 'call-record-hooks', tabId: inspectedTabId, id }); } catch { hooksAsks.delete(id); resolve(null); }
+  });
+}
+const HOOK_TEXT: Record<string, string> = { 'XMLHttpRequest.prototype.open': 'XMLHttpRequest.open', 'XMLHttpRequest.prototype.send': 'XMLHttpRequest.send', 'XMLHttpRequest.prototype.setRequestHeader': 'XMLHttpRequest.setRequestHeader', fetch: 'fetch' };
+/** 换上去的函数里的一处请求头写入，和在它的闭包里读到的名字、值；assigns：值那个变量在哪几处得到值（fn：被调用的函数的定义位置）；pre：它调用的函数 */
+interface HookWrite {
+  sc: Script; hook: CallRecordHooked; hookFn: TraceFn; w: ComputedHeaderWrite; nameText: string; valueText: string;
+  name?: string; value?: string; assigns: (ValueAssign & { fn?: CallRecordFound })[]; pre: CallRecordFound[];
+}
+const computedWritesBy = new Map<string, ComputedHeaderWrite[]>();
+const JS_WORDS = new Set(['this', 'true', 'false', 'null', 'undefined', 'typeof', 'new', 'void', 'in', 'instanceof', 'delete', 'function', 'return', 'var', 'let', 'const', 'NaN', 'Infinity', 'arguments']);
+/** 表达式里读的名字（成员的属性名、字符串里的不算）：在闭包里求值时按名字传进去 */
+function namesIn(expr: string): string[] {
+  const bare = expr.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, '""');
+  return [...new Set((bare.match(/(?<![\w$.])[A-Za-z_$][\w$]*/g) ?? []).filter((x) => !JS_WORDS.has(x)))];
+}
+/** 页面换上去的 XMLHttpRequest 方法、fetch 里名字是运行时算出来的请求头写入，名字、值在闭包里读出来。null：用户已经点了别的 */
+async function hookHeaderWriters(alive: () => boolean, progress: (text: string) => void): Promise<HookWrite[] | null> {
+  if (!manualPanel) return [];
+  const hooks = await pageHooks();
+  if (!alive()) return null;
+  if (!hooks?.length) return [];
+  const bySc = new Map<Script, { hook: CallRecordHooked; offset: number }[]>();
+  for (const h of hooks) {
+    const at = frameScriptOffset(h);
+    if (!at || at.sc.source.length > 3_000_000) continue;
+    const l = bySc.get(at.sc) ?? [];
+    l.push({ hook: h, offset: at.offset });
+    bySc.set(at.sc, l);
+  }
+  const out: HookWrite[] = [];
+  for (const [sc, list] of bySc) {
+    progress('正在看页面换上去的 ' + list.map((x) => HOOK_TEXT[x.hook.name] ?? x.hook.name).join('、') + '（' + scriptLabel(sc) + '）…');
+    const ck = codeKey(sc, false, sc.source);
+    let writes = computedWritesBy.get(ck);
+    if (!writes) {
+      writes = (await localTry<ComputedHeaderWrite[]>({ job: 'computed-writes', code: sc.source }, 'field', '字段溯源：分析 ' + scriptLabel(sc) + ' 出错')) ?? [];
+      if (!alive()) return null;
+      if (computedWritesBy.size >= 32) computedWritesBy.delete(computedWritesBy.keys().next().value as string);
+      computedWritesBy.set(ck, writes);
+    }
+    if (!writes.length) continue;
+    const fns = await localTry<(TraceFn | null)[]>({ job: 'trace-fns', code: sc.source, at: list.map((x) => ({ offset: x.offset, mode: 'loc' as const })) }, 'field', '字段溯源：分析 ' + scriptLabel(sc) + ' 出错');
+    if (!alive()) return null;
+    list.forEach((x, k) => {
+      const fn = fns?.[k];
+      if (!fn) return;
+      for (const w of writes!) {
+        if (w.start < fn.start || w.end > fn.end || !w.name || !w.value || out.some((o) => o.sc === sc && o.w.start === w.start)) continue;
+        out.push({ sc, hook: x.hook, hookFn: fn, w, nameText: sc.source.slice(w.name.start, w.name.end), valueText: sc.source.slice(w.value.start, w.value.end), assigns: [], pre: [] });
+      }
+    });
+  }
+  for (const x of out.slice(0, 4)) {
+    const sc = x.sc;
+    const what = '字段溯源：分析 ' + scriptLabel(sc) + ' 出错';
+    // 写入所在的那一层函数（换上去的函数本身，或它里面的回调）：在它的闭包里求名字、值，和给值的那几处调用的函数
+    const wfn = ((await localTry<(TraceFn | null)[]>({ job: 'trace-fns', code: sc.source, at: [{ offset: x.w.start, end: x.w.end, mode: 'write' }] }, 'field', what)) ?? [null])[0];
+    if (!alive()) return null;
+    if (!wfn) continue;
+    if (/^[A-Za-z_$][\w$]*$/.test(x.valueText)) x.assigns = (await localTry<ValueAssign[] | null>({ job: 'value-assigns', code: sc.source, offset: x.w.value!.start }, 'field', what)) ?? [];
+    if (!alive()) return null;
+    const fa = ((await localTry<(FnAt | null)[]>({ job: 'fn-ranges', code: sc.source, ranges: [{ start: wfn.start, end: wfn.end }] }, 'field', what)) ?? [null])[0];
+    if (!alive()) return null;
+    if (!fa) continue;
+    // 名字、值、给值的那几处调用的函数、它调用的别的函数（记录时加进来）：一次求完。闭包里没有的名字不求（不读同名的全局）
+    const callees = [...new Set([...x.assigns.map((a) => a.callee).filter((c): c is string => !!c), ...wfn.callees])].filter((c) => !/^this\b/.test(c)).slice(0, 12);
+    const evals: { id: string; target: string; expression: string; names: string[]; want?: 'function' }[] = [];
+    if (!/\bthis\b/.test(x.nameText)) evals.push({ id: 'name', target: 'w', expression: x.nameText, names: namesIn(x.nameText) });
+    if (!/\bthis\b/.test(x.valueText)) evals.push({ id: 'value', target: 'w', expression: x.valueText, names: namesIn(x.valueText) });
+    callees.forEach((c, i) => evals.push({ id: 'fn' + i, target: 'w', expression: c, names: namesIn(c), want: 'function' }));
+    const r = await manualPanel.closureEval({ url: sc.url, source: sc.source, scriptId: liveScriptId(sc) }, [{ key: 'w', start: fa.start, end: fa.end, arity: fa.arity, names: fa.names, deep: true }], evals);
+    if (!alive()) return null;
+    if (!r?.success) continue;
+    const got = (id: string) => r.results.find((y) => y.id === id);
+    const nm = got('name'), vl = got('value');
+    if (nm?.ok && typeof nm.value === 'string') x.name = nm.value;
+    if (vl?.ok && typeof vl.value === 'string') x.value = vl.value;
+    callees.forEach((c, i) => {
+      const loc = got('fn' + i)?.functionLocation;
+      if (!loc) return;
+      const found: CallRecordFound = { expr: c, scriptId: loc.scriptId, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber };
+      x.pre.push(found);
+      for (const a of x.assigns) if (a.callee === c) a.fn = found;
+    });
+  }
+  return out;
+}
+/** 在换上去的函数里找到的写入位置写成几行；起点给记录加密调用。名字都读出来了、没有一个是这个字段的：null */
+function hookWriteLines(f: WireField, list: HookWrite[]): { lines: HTMLElement[]; seeds: TraceSeed[] } | null {
+  const lc = f.field.toLowerCase();
+  const hit = list.filter((x) => x.name !== undefined && x.name.toLowerCase() === lc);
+  const use = hit.length ? hit : list.filter((x) => x.name === undefined);
+  if (!use.length) return null;
+  const posOf = (sc: Script, off: number): string => {
+    const st = lineStartsOfScript(sc);
+    let ln = 0;
+    while (ln + 1 < st.length && st[ln + 1] <= off) ln++;
+    return '第 ' + (ln + 1) + ' 行第 ' + (off - st[ln] + 1) + ' 列';
+  };
+  const jump = (sc: Script, off: number): void => {
+    const d = runtimeOf(sc);
+    const pos = d ? cdpPosOf(sc, off, d) : null;
+    if (!d || !pos) { setStatus('这一处对不回页面里的脚本'); return; }
+    void jumpToFunction({ scriptId: d.scriptId, lineNumber: pos.lineNumber, columnNumber: pos.columnNumber }, true).then((why) => { if (why) setStatus('定位：' + why); });
+  };
+  const lines: HTMLElement[] = [];
+  for (const x of use.slice(0, 3)) {
+    const label = HOOK_TEXT[x.hook.name] ?? x.hook.name;
+    const call = x.sc.source.slice(x.w.start, Math.min(x.w.end, x.w.start + 100));
+    // 位置和 V8 停下的位置一样写：调用写在方法名上（a.setRequestHeader(…) 的 setRequestHeader），函数写它的定义位置（[[FunctionLocation]]）
+    const paren = call.indexOf('(');
+    const dot = paren > 0 ? call.lastIndexOf('.', paren) : -1;
+    const writeAt = dot >= 0 ? x.w.start + dot + 1 : x.w.start;
+    const hookAt = frameScriptOffset(x.hook);
+    const fnAt = hookAt && hookAt.sc === x.sc ? hookAt.offset : x.hookFn.start;
+    lines.push(provHead(hit.length ? 'ok' : 'info', '写入位置', hit.length ? scriptLabel(x.sc) + ' ' + posOf(x.sc, writeAt) + ' · 页面换上去的 ' + label : '不确定'));
+    const said = hit.length
+      ? x.nameText + ' 读出来是 "' + x.name + '"' + (x.value === undefined ? '' : '，' + x.valueText + (x.value === f.value ? ' 读出来就是这次请求里的值' : ' 现在是 ' + quoteShort(x.value) + '（页面之后又发过请求，换成了新的值）'))
+      : '名字是运行时算出来的，没读出来';
+    lines.push(provLink(hit.length ? 'ok' : 'info', '页面把 ' + label + ' 换成了 ' + scriptLabel(x.sc) + ' 里的函数（' + posOf(x.sc, fnAt) + ' 开始）：它在 ' + call + ' 设请求头，' + said,
+      '在代码里定位这一行', () => jump(x.sc, writeAt)));
+    if (/\.open$/.test(label)) lines.push(provLine('info', label + ' 在 send 之前就返回了，所以发这次请求那一刻的调用栈上没有这个函数'));
+    if (x.assigns.length) {
+      lines.push(provLine('info', x.valueText + ' 在' + (x.assigns.length > 1 ? '这 ' + x.assigns.length + ' 处' : '这一处') + '得到值（点一行定位）：'));
+      for (const a of x.assigns) {
+        const at = a.fn ? frameScriptOffset(a.fn) : null;
+        lines.push(provLink('info', a.text + (a.callee && at ? '：' + a.callee + ' 是 ' + scriptLabel(at.sc) + ' ' + posOf(at.sc, at.offset) + ' 开始的函数' : ''),
+          at ? '在代码里定位 ' + a.callee + ' 这个函数' : '在代码里定位这一处', () => (at ? jump(at.sc, at.offset) : jump(x.sc, a.start))));
+      }
+    }
+  }
+  return { lines, seeds: use.slice(0, 4).map((x) => ({ sc: x.sc, start: x.w.start, end: x.w.end, ...(x.pre.length ? { pre: x.pre } : {}) })) };
 }
 /** 最近的请求里的值（字段的值；看起来是算出来的字段名也算），用来看一个函数的返回值有没有出现在请求里 */
 let recentValuesKept: { at: string; exact: Set<string>; lower: Set<string>; long: string[] } | null = null;
@@ -3980,11 +4201,14 @@ async function startCallRecording(): Promise<void> {
   callRec.note = '';
   updateCallRecBar();
   try {
-    interface Planned { point: CallRecordPoint; key: string; depth: number }
+    interface Planned { point: CallRecordPoint; key: string; depth: number; pre?: CallRecordFound[] }
     const say = (text: string): void => { callRec.note = text; updateCallRecBar(); };
     // ① 往里追的起点：写这个字段的函数
     const sf = traceSeedsFor;
     const seedList: TraceSeed[] = [...(sf?.seeds ?? [])];
+    let seedField = sf?.field ?? '';
+    const kept = hookSeedsKept;
+    if (sf && !seedList.length && kept && sf.value && kept.value === sf.value && kept.field !== sf.field) { seedList.push(...kept.seeds); seedField = kept.field; }
     if (sf && !seedList.length && sf.header) {
       for (const sc of sf.scan.filter((x) => x.source.length <= 3_000_000 && /headers?\b|setRequestHeader/i.test(x.source)).slice(0, 6)) {
         say('正在 ' + shortUrl(sc.url) + ' 里找名字是运行时算出来的请求头写入…');
@@ -3998,13 +4222,14 @@ async function startCallRecording(): Promise<void> {
     for (const [sc, list] of seedsBySc) {
       const d = runtimeOf(sc);
       if (!d || sc.source.length > 3_000_000) continue;
-      say('正在看 ' + shortUrl(sc.url) + ' 里写「' + sf!.field + '」的函数…');
+      say('正在看 ' + shortUrl(sc.url) + ' 里写「' + seedField + '」的函数…');
       const fns = await localTry<(TraceFn | null)[]>({ job: 'trace-fns', code: sc.source, at: list.map((s) => ({ offset: s.start, end: s.end, mode: 'write' as const })) }, 'rec', '记录加密调用：分析 ' + shortUrl(sc.url) + ' 出错');
-      for (const fn of fns ?? []) {
-        if (!fn) continue;
-        const tp = tracedPoint(sc, d, fn, '写「' + sf!.field + '」的函数 ' + (fn.name || '(匿名函数)') + '（' + shortUrl(sc.url) + '）');
-        if (tp && !seeds.some((x) => x.key === tp.key)) seeds.push({ ...tp, depth: 0 });
-      }
+      (fns ?? []).forEach((fn, k) => {
+        if (!fn) return;
+        const tp = tracedPoint(sc, d, fn, '写「' + seedField + '」的函数 ' + (fn.name || '(匿名函数)') + '（' + shortUrl(sc.url) + '）');
+        const pre = list[k]?.pre;
+        if (tp && !seeds.some((x) => x.key === tp.key)) seeds.push({ ...tp, depth: 0, ...(pre?.length ? { pre } : {}) });
+      });
     }
     // ② 认出的加密函数
     const points: Planned[] = [];
@@ -4075,6 +4300,7 @@ async function startCallRecording(): Promise<void> {
     for (const c of cryptoCalls) { c.seq -= shift; if (c.in !== undefined) c.in -= shift; if (c.out !== undefined) c.out -= shift; c.point = -1; }
     recPoints.length = 0;
     recKeyTo.clear();
+    nativeSeedAsked.clear();
     recentValuesKept = null;
     const now = Date.now();
     sent.forEach((x, i) => { recPoints.push({ label: x.point.label, kind: x.point.kind, ok: !!armed[i]?.ok, depth: x.depth, key: x.key, armedAt: now, kids: [], unlisted: 0 }); recKeyTo.set(x.key, i); });
@@ -4083,7 +4309,7 @@ async function startCallRecording(): Promise<void> {
     callRec.points = ok - seedOk;
     callRec.seeds = seedOk;
     callRec.traced = 0;
-    callRec.seedField = seedOk && sf ? sf.field : '';
+    callRec.seedField = seedOk && sf ? seedField : '';
     callRec.scripts = withEntries;
     callRec.startedAt = now;
     callRec.stoppedAt = 0;
@@ -4092,9 +4318,11 @@ async function startCallRecording(): Promise<void> {
     callRec.watching = watchText(watches.filter((_, i) => wArmed[i]?.ok));
     callRec.hooked = watches.filter((_, i) => wArmed[i]?.ok && wArmed[i]?.native === false).map((w) => WATCH_TEXT[w.what]).join('、');
     callRec.wasm = wsOk.length > 3 ? wsOk.length + ' 个 WASM 导出函数' : wsOk.map((x) => x.label).join('、');
+    // 2026-12-06 同花顺：起点调用的函数已经在它的闭包里求出来了（找写入位置时）：现在就加进来，第一次请求就记得到它们的返回值
+    sent.forEach((x, i) => { if (x.pre?.length && armed[i]?.ok) void onCallFound(i, x.pre, x.pre.length); });
     rtLog('info', '开始记录加密调用：' + (callRec.points ? '在 ' + withEntries + ' 个脚本的 ' + callRec.points + ' 个加密函数上' : '没认出加密函数') + (callRec.wasm ? '；在 ' + callRec.wasm + ' 上' : '')
       + (callRec.watching ? '；盯着浏览器自带的 ' + callRec.watching + (callRec.hooked ? '（' + callRec.hooked + ' 页面已经换成了自己的函数，盯的是换上去的那个；刷新页面后盯浏览器自带的）' : '') : '')
-      + (seedOk ? '；从写「' + sf!.field + '」的 ' + seedOk + ' 个函数往里追' : '') + (ok < plan.points.length ? '（另外 ' + (plan.points.length - ok) + ' 个没设上断点）' : '')
+      + (seedOk ? '；从写「' + seedField + '」的 ' + seedOk + ' 个函数往里追' : '') + (ok < plan.points.length ? '（另外 ' + (plan.points.length - ok) + ' 个没设上断点）' : '')
       + (all.length > sent.length ? '（共 ' + all.length + ' 个，只记录前 ' + sent.length + ' 个）' : '') + '。让页面再发一次请求，再点新请求里的加密字段');
   } finally {
     callRec.starting = false;
@@ -4122,7 +4350,7 @@ function updateCallRecBar(): void {
   btn.title = '在脚本里认出的摘要、HMAC、加密、签名函数，和最近看的那个字段的写入位置所在的函数（认不出加密函数时从它往里追）的入口和返回处下断点，页面调用它们时只读地读参数和返回值、立刻继续（不改页面里的任何东西）。'
     + '记录到的调用用来核对请求里的加密字段：返回值就是字段的值——加密位置确定；拿参数在本地重算出同样的值——算法、密钥也确定。'
     + '点过请求参数、请求头、Cookie 字段、源码里又找不到写它的位置时，还会停在浏览器自带的 XMLHttpRequest.open、fetch、setRequestHeader、document.cookie 的写入上，看是哪段代码调用的（页面换掉了这些方法时也看得出来）。'
-    + '记录期间这些函数每调用一次页面会停一下再继续；你自己单步调试时先停止记录';
+    + '记录期间这些函数每调用一次页面会停一下再继续；浏览器不用缓存（让页面再发的请求都真的发到服务器）；你自己单步调试时先停止记录';
   const n = cryptoCalls.length;
   if (callRec.starting) {
     text.textContent = callRec.note || '正在找脚本里的加密函数…';
@@ -4612,8 +4840,12 @@ async function nativeFieldLines(r: NetworkRequestInfo, f: WireField, alive: () =
       const at = c.kind === 'hook' ? 1 : 0;
       found = true;
       lines.push(provHead('ok', '设这个请求头的位置', nativeFrameText(c.frames[at] ?? c.frames[0])));
+      // 2026-12-06 同花顺：调用处写的实参（this.setRequestHeader(Pn, c) 的 Pn、c，闭包里的也读得到）
+      const va = c.args.find((a) => a.arg !== undefined && a.s === f.value);
+      const na = c.args.find((a) => a.arg === 0 && a.s !== undefined && a.s.toLowerCase() === f.field.toLowerCase() && !/^["'`]/.test(a.name));
       lines.push(provLine('ok', '帧 #' + at + ' 调用' + (c.kind === 'hook' ? '页面换上去的' : '浏览器自带的') + ' setRequestHeader 设了「' + f.field + '」，'
-        + (m.exact ? '调用栈上读到的值就是这次请求里的值' : '这次请求的 open 之后、发出之前只有这一次设这个请求头（调用栈上没读到值）')));
+        + (va ? '调用处写的 ' + (na ? na.name + '（读出来是 "' + na.s + '"）、' : '') + va.name + ' 读出来就是这次请求里的值'
+          : m.exact ? '调用栈上读到的值就是这次请求里的值' : '这次请求的 open 之后、发出之前只有这一次设这个请求头（调用栈上没读到值）')));
       if (k >= 0) {
         const hk = hookedAs(c, c.frames[k]);
         lines.push(provLine('ok', '这时在页面换上去的 ' + hk.join(' / ') + ' 里（帧 #' + k + '）' + (c.frames[k + 1] ? '：调用它的代码（帧 #' + (k + 1) + '，' + nativeFrameText(c.frames[k + 1]) + '）没有设这个请求头' : '')));
@@ -6236,7 +6468,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
       const o = x.restored && pm ? mapRange(pm, 'gen-to-input', x.w.start, x.w.end, x.sc.source) : { start: x.w.start, end: x.w.end };
       if (o && o.start >= 0) seeds.push({ sc: x.sc, start: o.start, end: o.end });
     }
-    traceSeedsFor = { field: f.field, header: f.where === 'header', seeds, scan: prepared.filter((x) => !x.offStack).map((x) => x.sc) };
+    traceSeedsFor = { field: f.field, header: f.where === 'header', seeds, scan: prepared.filter((x) => !x.offStack).map((x) => x.sc), value: f.value };
   }
   // 调用栈上的脚本比一次找的多时照实说：只找了离发请求最近的几个；另外看了不在调用栈上的脚本也照实说
   const extra = prepared.filter((p) => p.offStack).length;
@@ -6244,8 +6476,20 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   const searched = (byScript.size <= onStack ? '在这次请求调用栈上的 ' + byScript.size + ' 个脚本'
     : '这次请求调用栈上有 ' + byScript.size + ' 个脚本，在' + (onStack === PROV_SCRIPT_MAX ? '离发请求最近的 ' + PROV_SCRIPT_MAX + ' 个' : '其中 ' + onStack + ' 个'))
     + (extra ? '、另外 ' + extra + ' 个不在调用栈上的脚本' : '') + (skipped ? '（还有 ' + skipped + ' 个像是写了这个字段的脚本没看）' : '') + '里';
+  // 2026-12-06 同花顺：请求头是在页面换上去的 XMLHttpRequest 方法、fetch 里设的（发请求那一刻的调用栈上没有它，名字是运行时算出来的）
+  let hooked: { lines: HTMLElement[]; seeds: TraceSeed[] } | null = null;
+  if (found.length === 0 && f.where === 'header' && !nat?.found && !recorded?.nameComputed && rtStatus === 'connected') {
+    const hw = await hookHeaderWriters(() => seq === provSeq, progress);
+    if (seq !== provSeq) return;
+    hooked = hw?.length ? hookWriteLines(f, hw) : null;
+    if (hooked?.seeds.length) {
+      traceSeedsFor = { field: f.field, header: true, seeds: hooked.seeds, scan: traceSeedsFor?.scan ?? [], value: f.value };
+      hookSeedsKept = { field: f.field, value: f.value, seeds: hooked.seeds };
+    }
+  }
   // 上面已经写了是谁加的（停在浏览器自带的函数上看到的）：源码里找不到的不再写
-  if (byScript.size === 0) { if (!nat?.found) lines.push(provHead('warn', '写入位置', '找不到'), provEvidence('这次请求调用栈上的脚本都不在左侧列表里')); }
+  if (hooked) lines.push(...hooked.lines);
+  else if (byScript.size === 0) { if (!nat?.found) lines.push(provHead('warn', '写入位置', '找不到'), provEvidence('这次请求调用栈上的脚本都不在左侧列表里')); }
   // 2026-12-05 用户：「这句话搜不到就不用写」——名字是运行时算出来的，上面已经写了；这里只指回上面的调用栈，不再解释搜不到
   else if (found.length === 0 && recorded?.nameComputed) lines.push(provHead('info', '写入位置', '见上面「加密位置」的调用栈'));
   else if (found.length === 0 && nat?.found) { /* 上面已经写了 */ }
@@ -7703,6 +7947,8 @@ function renderRequestDetail(r: NetworkRequestInfo): void {
   head.appendChild(hu);
   if (r.status) { const st = document.createElement('span'); st.className = 'req-badge status s' + String(r.status)[0]; st.textContent = String(r.status); head.appendChild(st); }
   kids.push(head);
+  // 2026-12-06 同花顺：翻回看过的一页（max-age=60 之内），浏览器直接拿缓存里的返回：请求没发出去，所以字段里没有 Cookie
+  if (r.cached) kids.push(provLine('warn', '这次的返回是浏览器缓存里的：请求没有发到服务器，也没带 Cookie' + (callRec.active ? '' : '。记录加密调用时浏览器不用缓存，那时让页面再发的请求会真的发出去')));
   // 2026-12-02 路线第 2 项：请求里的字段，点一个看是哪里写的
   kids.push(renderRequestFields(r));
   // 2026-12-06（公安部 app.mps.gov.cn 的 JSONP、瑞数的 412 挑战页）：带上的 HttpOnly 的 Cookie 不当字段列（2026-12-04 用户只要页面能算的），
@@ -9351,7 +9597,7 @@ import type {
   DebuggerPausedInfo,
   DiscoveredScript,
   NetworkRequestInfo,
-  CallRecordRow, CallRecordFound,
+  CallRecordRow, CallRecordFound, CallRecordHooked,
   CallRecordPlan,
   CallRecordPoint,
   CallRecordFrame,
@@ -9416,6 +9662,10 @@ function connectPort(): void {
       vmPanel?.handleResponse(msg);
     } else if (msg.type === 'call-record-start-response' || msg.type === 'call-record-add-response') {
       onCallRecordResponse(msg);
+    } else if (msg.type === 'call-record-hooks-response') {
+      const g = hooksAsks.get(Number(msg.id));
+      hooksAsks.delete(Number(msg.id));
+      g?.(msg.data ?? null);
     } else if (msg.type === 'get-source-response' && typeof msg.id === 'number') {
       onScriptSourceResponse(msg);
     }
@@ -9628,6 +9878,7 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       if (r) {
         const was = reqCatOf(r);
         r.status = ev.status; r.mimeType = ev.mimeType;
+        if (ev.cached) r.cached = true;
         // 返回的是 WebAssembly 模块：类型变成 Wasm，列表按勾选的类型重画
         if (reqCatOf(r) !== was) { reqRowOf.delete(r); scheduleRequests(); }
       }

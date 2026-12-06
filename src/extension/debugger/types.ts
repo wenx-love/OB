@@ -94,6 +94,8 @@ export interface NetworkRequestInfo {
   postData?: string;
   /** 2026-12-04：请求带上的 Cookie（不含 HttpOnly；requestWillBeSentExtraInfo 到了才有） */
   cookies?: { name: string; value: string }[];
+  /** 2026-12-06 同花顺：返回是浏览器从缓存里拿的，这个请求没有发到服务器（没带 Cookie） */
+  cached?: boolean;
   /** 正文超过上限被截断，或太大没有随事件给出 */
   postDataTruncated?: boolean;
   /** 2026-12-03 路线第 8 项：返回的状态码与类型（返回头到了才有） */
@@ -131,7 +133,8 @@ export interface DebuggerPanelMessage {
     /** 2026-12-02 路线第 1 项：页面脚本发出的请求（XHR、fetch、JSONP、打点等）与发出时的调用栈（不含请求体） */
     | { kind: 'network-request'; request: NetworkRequestInfo }
     /** 2026-12-03 路线第 8 项：返回头到了（状态码与类型） */
-    | { kind: 'network-response'; requestId: string; status: number; mimeType: string }
+    /** cached：2026-12-06 同花顺，浏览器从缓存里拿的（没有发到服务器，没带 Cookie） */
+    | { kind: 'network-response'; requestId: string; status: number; mimeType: string; cached?: boolean }
     | { kind: 'network-set-cookie'; requestId: string; url: string; resourceType: string; documentURL: string; status: number; cookies: { name: string; httpOnly: boolean; expires?: number }[] }
     /**
      * 2026-12-06 华能电商（瑞数）：返回 412、202 的文档（挑战页）的 HTML，返回时就取下来（页面接着就重新打开，浏览器不再留它）。
@@ -221,6 +224,8 @@ export interface CallRecordValue {
   big?: boolean;
   /** 函数自己这一帧的值：在局部变量（参数在前）里排第几 */
   at?: number;
+  /** 2026-12-06 同花顺：停在浏览器自带的函数上时，调用处写的第几个实参（从 0 数；写 Cookie 的是等号右边，记 0）。name 是实参的原文 */
+  arg?: number;
 }
 export interface CallRecordRow {
   seq: number;
@@ -290,6 +295,8 @@ export type PanelCommand =
   | { type: 'call-record-start'; tabId: number; plan: CallRecordPlan }
   | { type: 'call-record-add'; tabId: number; id: number; points: CallRecordPoint[] }
   | { type: 'call-record-stop'; tabId: number }
+  /** 2026-12-06 同花顺：现在 XMLHttpRequest 的方法、fetch 是不是页面换上去的函数（定义位置），不用记录也能问 */
+  | { type: 'call-record-hooks'; tabId: number; id: number }
   | { type: 'ping' };
 
 /** Background → Panel 命令响应 */

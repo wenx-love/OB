@@ -17,7 +17,7 @@ import { detectCryptoConstants, hashCandidates, type CryptoFinding } from './cry
 import { recomputeDigest, variantsFromFindings, formulaText, formulaValues, type Atom, type DigestKind } from './field-verdict.js';
 import { decryptCandidates, outsideRefsFor, outsideRefFor, type DecryptCandidate, type OutsideRef } from './response-decode.js';
 import { planFunctionExport, pageFunctionAt, nestedFnRanges, type ExportPlan, type ExportReject, type PageFunctionRef } from './function-export.js';
-import { cryptoEntries, matchCalls, explainText, jsonForms, paramsAt, traceFns, computedHeaderWrites, type TraceFn, type CryptoEntry, type RecordedCall, type CallSearch, type TextPart } from './crypto-calls.js';
+import { cryptoEntries, matchCalls, explainText, jsonForms, paramsAt, traceFns, computedHeaderWrites, valueAssigns, type TraceFn, type CryptoEntry, type RecordedCall, type CallSearch, type TextPart } from './crypto-calls.js';
 import { findFieldWriters, relateAcrossScripts, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from './field-writers.js';
 import { argFields, type ArgAsk } from './arg-fields.js';
 import { uuidSources, uuidGensNamed, type UuidSource, type UuidGen } from './uuid-detect.js';
@@ -73,6 +73,8 @@ export type LocalJob =
   | { job: 'trace-fns'; code: string; at: { offset: number; end?: number; mode: 'write' | 'body' | 'loc' }[] }
   /** 名字是运行时算出来的请求头写入 */
   | { job: 'computed-writes'; code: string }
+  /** 2026-12-06 同花顺：写进请求的那个变量在哪几处得到值（crypto-calls.ts 的 valueAssigns） */
+  | { job: 'value-assigns'; code: string; offset: number }
   /** 这些位置各自所在的函数的参数名 */
   | { job: 'fn-params'; code: string; offsets: number[] }
   /** 2026-12-06 spa14：at 处的调用的这几个实参各写进了请求的哪个字段（值和几个字段都相同时分是哪个；arg-fields.ts） */
@@ -294,6 +296,8 @@ function runJob(j: LocalJob): LocalResult {
       return traceFns(astOf(j.code) as any, j.at);
     case 'computed-writes':
       return computedHeaderWrites(astOnce(j.code) as any);
+    case 'value-assigns':
+      return valueAssigns(astOf(j.code) as any, j.code, j.offset);
     case 'fn-params':
       return paramsAt(astOf(j.code) as any, j.offsets);
     case 'arg-fields':
