@@ -32,6 +32,7 @@ import { mapRange } from '../../core/pos-map.js';
 import { planFunctionExport, buildExportFile, buildExportCheck, missingExternals, exportFileName, BYTES_KEY, pageJsonExpression, type ExportValues, type ExportCase, type ExportExternal } from '../../core/function-export.js';
 import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, type ResolvedPauseValue, type WireField, type NameEvidence, type StructuralItem } from '../../core/semantic-names.js';
 import { fieldShapes, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from '../../core/field-writers.js';
+import type { ViewGain } from '../../core/view-gain.js';
 import { standardVectorMatch, findingNote, type CryptoFinding } from '../../core/crypto-detect.js';
 import { valueShape, digestsOfSize, requestAtoms, variantsFromFindings, variantMatches, jwtKeyAmong, type Atom, type DigestKind } from '../../core/field-verdict.js';
 import { uuidFits, uuidLayoutAfter, uuidLayoutText, uuidHowText, uuidKindText, type UuidSource, type UuidGen, type UuidLayout } from '../../core/uuid-detect.js';
@@ -47,7 +48,7 @@ import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PA
 import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn } from '../../core/crypto-calls.js';
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
 import { describeCall, type ProcCall } from '../../core/call-process.js';
-import { runLocalJob, type VmInterpreterSpot, type LocalJob, type SitesResult, type CipherResult, type CryptoResult, type DigestResult, type FnAt, type RelatedResult } from '../../core/local-analysis.js';
+import { runLocalJob, type VmInterpreterSpot, type LocalJob, type SitesResult, type CipherResult, type CryptoResult, type DigestResult, type FnAt, type RelatedResult, type FieldScan } from '../../core/local-analysis.js';
 import { nodeDecryptCode } from '../../core/cipher-export.js';
 import { valueLifecycle, sharedBlock, msTimestampParam, expiryText, type SharedBlock } from '../../core/value-history.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
@@ -1203,7 +1204,11 @@ function ensureRestoredViews(list: Script[]): void {
     void ensureRestoredView(sc).catch(() => { viewPrefetchFailed.add(sc); });
   }
 }
-/** 打开一个有加密字段的请求时：先把调用栈上脚本的还原视图在后台生成起来，点字段时就不用等或者少等（与字段溯源看的是同样几个脚本） */
+/**
+ * 打开一个有加密字段的请求时：调用栈上已经有解码值的脚本，还原视图先在后台生成起来，点字段时就不用等或者少等（与字段溯源看的是同样几个脚本）。
+ * 没有解码值的脚本不在这里生成：点字段时先在原文上看一遍（viewNeed），多数用不着还原视图。
+ * 2026-12-06 chng：原来把调用栈上的脚本全生成一遍，2.4 MB 的打包文件一个就要 40 秒，里面既没有那个字段名、还原视图也变不出来
+ */
 function prefetchStackViews(r: NetworkRequestInfo): void {
   const seen = new Set<Script>();
   for (const fr of r.frames) {
@@ -1211,10 +1216,39 @@ function prefetchStackViews(r: NetworkRequestInfo): void {
     if (at) seen.add(at.sc);
     if (seen.size >= PROV_SCRIPT_MAX) break;
   }
-  const todo = [...seen].filter((sc) => typeof sc.recovered !== 'string' && !viewPrefetchFailed.has(sc) && !viewInFlight.has(sc));
-  if (todo.length) rtLog('info', '这个请求有加密字段：先在后台生成调用栈上 ' + todo.length + ' 个脚本的还原视图（点字段时不用再等）');
-  ensureRestoredViews([...seen]);
+  const evidence = viewEvidenceCheck();
+  const todo = [...seen].filter((sc) => typeof sc.recovered !== 'string' && !viewPrefetchFailed.has(sc) && !viewInFlight.has(sc) && !!evidence(sc));
+  if (!todo.length) return;
+  rtLog('info', '这个请求有加密字段：先在后台生成调用栈上 ' + todo.length + ' 个有解码值的脚本的还原视图（点字段时不用再等）');
+  ensureRestoredViews(todo);
 }
+/**
+ * 这个脚本的还原视图里有没有原文里没有的值（运行时证据）：断点或沙箱读到的解码值、定值、页面全局变量、对象字段值、名字的证据、eval 里的值。
+ * 有：混淆的名字要在还原视图里才看得到，字段溯源等它；返回等它的原因（写在进度那一行里），没有时返回空字符串。
+ * 没有：还原视图只剩静态变换，对找这个字段有没有帮助在原文上就能看出来（core/view-gain.ts）。
+ * 解码值按脚本地址对：只会多算（同地址的另一份脚本），多算的后果只是照旧生成还原视图
+ */
+function viewEvidenceCheck(): (sc: Script) => string {
+  const decoded = new Set<string>();
+  for (const c of allCaptures()) decoded.add(c.scriptUrl);
+  return (sc) => (decoded.has(sc.url) || evalEvidenceByUrl.get(sc.url)?.length ? '混淆的字段名要先解码'
+    : constValuesByUrl.get(sc.url)?.size || globalValuesByUrl.get(sc.url)?.size || fieldObsByUrl.get(sc.url)?.size ? '断点读到的值要先代进去'
+    : nameEvidenceByUrl.get(sc.url)?.size || structuralByUrl.get(sc.url)?.size ? '变量要先按断点的证据改名' : '');
+}
+/** 在原文上看出来的、要等还原视图的原因（进度那一行里写的） */
+const VIEW_GAIN_TEXT: Record<Exclude<ViewGain, null>, string> = {
+  wrappers: '控制流平坦化的包装函数要先内联',
+  dispatch: '控制流平坦化的调度表要先展开',
+  split: '拆开的字符串要先拼回去',
+  numbers: '写成算式的数字要先算出来',
+  key: '字段名是几段拼出来的，要先化简',
+  query: '字段名是几段拼出来的，要先化简',
+  'wrapper-arg': '字段名经包装函数传进去，要先内联',
+  many: '在原文上看不出来，要先化简',
+  deep: '在原文上看不出来，要先化简',
+};
+/** 在原文上看过的结果（脚本 + 字段）：还原视图对找这个字段有没有帮助。原文里的写入位置记在 writersBy 里 */
+const viewGainBy = new Map<string, ViewGain>();
 
 // ── Sandbox 通信 ──
 
@@ -5327,13 +5361,62 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   }
   interface Prep { sc: Script; scriptId: string; restored: boolean; code: string; stack: StackOffset[]; paused: number[]; writers: FieldWriter[]; offStack: boolean }
   const prepared: Prep[] = [];
-  /** 准备一个脚本（还原视图、写入位置；解析和查找在 Worker 里做）。false：用户已经点了别的字段，这一次作废 */
+  const progress = (text: string): void => { out.replaceChildren(...lines.slice(0, headEnd), provLine('info', text)); };
+  const keepWriters = (wk: string, ws: FieldWriter[]): void => { if (writersBy.size >= 64) writersBy.delete(writersBy.keys().next().value as string); writersBy.set(wk, ws); };
+  // 2026-12-06 chng（瑞数）的 kbfJdf1e：第一次点等了 61 秒，41.7 秒在等 2.4 MB 的 chunk-vendors 的还原视图、8.6 秒在等 eval 生成的脚本的，
+  // 这两个脚本里没有这个名字，还原视图也变不出来。还没有还原视图的脚本先看要不要等：有运行时证据的（解码值、断点读到的值）等；
+  // 没有的在原文上看一遍（Worker 里，core/view-gain.ts）——还原视图的静态变换能让这个字段多出写入位置、或脚本做过控制流平坦化的才等，
+  // 其余的直接在原文里找。原因写在进度那一行里
+  const evidence = viewEvidenceCheck();
+  const needs = new Map<Script, string>();
+  /** 还没有还原视图的脚本要等还原视图的原因；空字符串：不用等，在原文里找。null：用户已经点了别的字段 */
+  const viewNeed = async (sc: Script): Promise<string | null> => {
+    const known = needs.get(sc);
+    if (known !== undefined) return known;
+    let why = evidence(sc);
+    if (!why) {
+      const wk = codeKey(sc, false, sc.source) + ':' + f.where + ':' + f.field;
+      let gain = viewGainBy.get(wk);
+      if (gain === undefined) {
+        progress('正在 ' + scriptLabel(sc) + ' 里找写「' + f.path + '」的位置…');
+        const scan = await localTry<FieldScan>({ job: 'field-scan', code: sc.source, field: f.field, header: f.where === 'header', cookie: f.where === 'cookie' }, 'field', '字段溯源：分析 ' + scriptLabel(sc) + ' 出错');
+        if (seq !== provSeq) return null;
+        if (scan) {
+          gain = scan.gain;
+          if (viewGainBy.size >= 256) viewGainBy.delete(viewGainBy.keys().next().value as string);
+          viewGainBy.set(wk, gain);
+          if (scan.writers) keepWriters(wk, scan.writers);
+        }
+      }
+      // 在原文上没看成（解析不了、超时）：照旧等还原视图
+      why = gain === undefined ? '混淆的字段名要先解码' : gain ? VIEW_GAIN_TEXT[gain] : '';
+      if (gain) rtLog('info', '字段溯源：' + scriptLabel(sc) + ' 要等还原视图（' + VIEW_GAIN_TEXT[gain] + '）');
+    }
+    needs.set(sc, why);
+    return why;
+  };
+  /** 这几个脚本里要等还原视图的同时开始生成（各在自己的 Worker 里），下面按原来的顺序一个个取用。false：用户已经点了别的字段 */
+  const startViews = async (list: Script[]): Promise<boolean> => {
+    const todo = list.filter((sc) => typeof sc.recovered !== 'string');
+    ensureRestoredViews(todo.filter((sc) => !!evidence(sc)));
+    for (const sc of todo) {
+      const why = await viewNeed(sc);
+      if (why === null) return false;
+      if (why) ensureRestoredViews([sc]);
+    }
+    return true;
+  };
+  /** 准备一个脚本（要的话等还原视图、写入位置；解析和查找在 Worker 里做）。false：用户已经点了别的字段，这一次作废 */
   const prepare = async (sc: Script, scriptId: string, rawStack: StackOffset[], offStack: boolean): Promise<boolean> => {
     if (typeof sc.recovered !== 'string') {
-      const others = [...viewInFlight.keys()].filter((x) => x !== sc).length;
-      out.replaceChildren(...lines.slice(0, headEnd), provLine('info', '正在生成 ' + shortUrl(sc.url) + ' 的还原视图（混淆的字段名要先解码' + (others ? '；另外 ' + others + ' 个脚本的也在生成或者排着' : '') + '）…'));
-      try { await ensureRestoredView(sc); } catch (err: any) { rtLog('warn', '字段溯源：生成还原视图失败：' + String(err?.message ?? err)); }
-      if (seq !== provSeq) return false;
+      const why = await viewNeed(sc);
+      if (why === null) return false;
+      if (why) {
+        const others = [...viewInFlight.keys()].filter((x) => x !== sc).length;
+        progress('正在生成 ' + scriptLabel(sc) + ' 的还原视图（' + why + (others ? '；另外 ' + others + ' 个脚本的也在生成或者排着' : '') + '）…');
+        try { await ensureRestoredView(sc); } catch (err: any) { rtLog('warn', '字段溯源：生成还原视图失败：' + String(err?.message ?? err)); }
+        if (seq !== provSeq) return false;
+      }
     }
     const pm = restoredPosOf.get(sc);
     const restored = typeof sc.recovered === 'string' && !!pm;
@@ -5341,36 +5424,42 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     const wk = codeKey(sc, restored, code) + ':' + f.where + ':' + f.field;
     let writers = writersBy.get(wk) ?? null;
     if (!writers) {
-      out.replaceChildren(...lines.slice(0, headEnd), provLine('info', '正在 ' + shortUrl(sc.url) + ' 里找写「' + f.path + '」的位置…'));
-      writers = await localTry<FieldWriter[]>({ job: 'field-writers', code, field: f.field, header: f.where === 'header', cookie: f.where === 'cookie' }, 'field', '字段溯源：分析 ' + shortUrl(sc.url) + ' 出错');
+      progress('正在 ' + scriptLabel(sc) + ' 里找写「' + f.path + '」的位置…');
+      writers = await localTry<FieldWriter[]>({ job: 'field-writers', code, field: f.field, header: f.where === 'header', cookie: f.where === 'cookie' }, 'field', '字段溯源：分析 ' + scriptLabel(sc) + ' 出错');
       if (seq !== provSeq) return false;
       // 解析不了的脚本不看（与原来相同）
       if (!writers) return true;
-      if (writersBy.size >= 64) writersBy.delete(writersBy.keys().next().value as string);
-      writersBy.set(wk, writers);
+      keepWriters(wk, writers);
     }
     const stack = rawStack.map((s) => ({ frame: s.frame, offset: restored ? (mapRange(pm!, 'input-to-gen', s.offset, s.offset + 1, code)?.start ?? -1) : s.offset })).filter((s) => s.offset >= 0);
     const paused = (pausedAt.get(sc) ?? []).map((o) => restored ? (mapRange(pm!, 'input-to-gen', o, o + 1, code)?.start ?? -1) : o).filter((o) => o >= 0);
     prepared.push({ sc, scriptId, restored, code, stack, paused, writers, offStack });
     return true;
   };
-  // 要用的几个脚本的还原视图同时生成（各在自己的 Worker 里），下面按原来的顺序一个个取用：结果与一个个生成时相同，只是不用一个等一个
+  // 要等还原视图的几个脚本同时生成（各在自己的 Worker 里），下面按原来的顺序一个个取用：结果与一个个生成时相同，只是不用一个等一个
   const firstScripts = [...byScript].slice(0, PROV_SCRIPT_MAX);
-  ensureRestoredViews(firstScripts.map(([sc]) => sc));
+  if (!(await startViews(firstScripts.map(([sc]) => sc)))) return;
   for (const [sc, e] of firstScripts) if (!(await prepare(sc, e.scriptId, e.stack, false))) return;
   // 所有脚本放在一起对：写字段的函数和调用它的函数常常不在同一个文件里（写 code 的 k 在 8551，调用它的在 4678）
-  /** null：用户已经点了别的字段 */
-  const relate = async (): Promise<RelatedResult | null> => {
+  /**
+   * null：用户已经点了别的字段。
+   * 看过的脚本里一处写入都没有时不做：没有要分类的，也没有要靠中间那一层接上的（这个活要给每个脚本建作用域，2.4 MB 的脚本一次几秒）。
+   * wantTargets：一处写入都没有也做——候选的脚本比一次看的多，要靠「调用栈上的函数调用到的模块」排先后
+   */
+  const relate = async (wantTargets = false): Promise<RelatedResult | null> => {
+    if (!wantTargets && prepared.every((p) => p.writers.length === 0)) return { related: prepared.map(() => []), wanted: [] };
     // 写入位置由 Worker 用它自己找出来的那一批（分类要靠对象本身找回语法树里的节点），这里只给代码和调用栈
-    const list = prepared.map((p) => ({ label: shortUrl(p.sc.url) + (p.restored ? ' 还原后' : ' '), url: p.sc.url, code: p.code, stack: p.stack }));
-    out.replaceChildren(...lines.slice(0, headEnd), provLine('info', '正在按这次请求的调用栈核对找到的写入位置…'));
+    const list = prepared.map((p) => ({ label: scriptLabel(p.sc) + (p.restored ? ' 还原后' : ' '), url: p.sc.url, code: p.code, stack: p.stack }));
+    progress('正在按这次请求的调用栈核对找到的写入位置…');
     const got = await localTry<RelatedResult>({ job: 'relate-writers', scripts: list, field: f.field, header: f.where === 'header', cookie: f.where === 'cookie' }, 'field', '字段溯源：按调用栈给写入位置分类时出错');
     if (seq !== provSeq) return null;
     // 分类出错也要把找到的写入位置列出来（都按未确认），不能停在「正在找…」
     return got ?? { related: prepared.map((x) => x.writers.map((w) => ({ ...w, role: 'elsewhere' as const, frame: null }))), wanted: [] };
   };
+  /** 不在看过的脚本里、原文（或已有的还原后代码）里像是写了这个字段的脚本 */
+  const candidates = (): Script[] => scripts.filter((sc) => !prepared.some((p) => p.sc === sc) && mayWriteField(sc, f.field, f.where === 'header'));
   let res: RelatedResult;
-  { const got = await relate(); if (!got) return; res = got; }
+  { const got = await relate(byScript.size > 0 && prepared.every((p) => p.writers.length === 0) && candidates().length > PROV_EXTRA_MAX); if (!got) return; res = got; }
   // 调用栈上的脚本里没有确认的写入（在调用栈上的、发请求前调用过的）：写它的函数所在的脚本可能整个都不在调用栈上。
   // 先看原文里像是写了这个字段的脚本（调用栈上的函数调用到的模块所在的排前面）；还没有，再把调用到的模块所在的脚本找来接上中间那一层
   const confirmed = (): boolean => res.related.some((ws) => ws.some((w) => w.role === 'last' || w.role === 'on-stack' || w.role === 'called-before'));
@@ -5380,16 +5469,16 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     // 调用栈上排在第 6 个之后、前面没看的脚本也在候选里（带着它自己的帧）
     const more = (sc: Script): Promise<boolean> => { const e = byScript.get(sc); return prepare(sc, e?.scriptId ?? liveScriptId(sc) ?? '', e?.stack ?? [], !e); };
     const rest = scripts.filter((sc) => !prepared.some((p) => p.sc === sc));
-    const withField = rest.filter((sc) => mayWriteField(sc, f.field, f.where === 'header'));
+    const withField = candidates();
     const rank = (sc: Script): number => (byScript.has(sc) ? 0 : res.wanted.length && definesWanted(sc, res.wanted) ? 1 : 2);
     const ranked = withField.map((sc) => ({ sc, r: rank(sc) })).sort((a, b) => a.r - b.r).map((x) => x.sc);
     skipped = Math.max(0, ranked.length - extraLeft);
-    ensureRestoredViews(ranked.slice(0, extraLeft));
+    if (!(await startViews(ranked.slice(0, extraLeft)))) return;
     for (const sc of ranked.slice(0, extraLeft)) { if (!(await more(sc))) return; extraLeft--; }
     if (extraLeft < PROV_EXTRA_MAX) { const got = await relate(); if (!got) return; res = got; }
     if (!confirmed() && res.wanted.length && extraLeft > 0) {
       const bridges = rest.filter((sc) => !prepared.some((p) => p.sc === sc) && definesWanted(sc, res.wanted)).slice(0, Math.min(2, extraLeft));
-      ensureRestoredViews(bridges);
+      if (!(await startViews(bridges))) return;
       for (const sc of bridges) { if (!(await more(sc))) return; extraLeft--; }
       if (bridges.length) { const got = await relate(); if (!got) return; res = got; }
     }
@@ -5465,7 +5554,9 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     }
     const loc = document.createElement('span');
     loc.className = 'req-loc';
-    loc.textContent = shortUrl(x.sc.url) + (x.restored ? ' 还原后第 ' : ' 第 ') + x.w.line + ' 行' + (x.w.fn ? ' · ' + (x.w.fn.name || '(匿名函数)') : ' · 顶层');
+    // 原文压缩成一行时只写行号定不了位：把列也写出来
+    const rawCol = x.restored ? 0 : x.w.start - (lineStartsOfScript(x.sc)[x.w.line - 1] ?? 0);
+    loc.textContent = scriptLabel(x.sc) + (x.restored ? ' 还原后第 ' : ' 第 ') + x.w.line + ' 行' + (rawCol >= 200 ? '第 ' + (rawCol + 1) + ' 列' : '') + (x.w.fn ? ' · ' + (x.w.fn.name || '(匿名函数)') : ' · 顶层');
     const code = document.createElement('code');
     code.className = 'req-writer-code';
     code.textContent = x.w.text;

@@ -142,6 +142,8 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
     const a = code.lastIndexOf('\n', pos - 1) + 1;
     let b = code.indexOf('\n', pos);
     if (b < 0) b = code.length;
+    // 压缩成一行的原文（几十万字一行）：从这一处写入开始截，不然截到的是这一行的开头，和这一处无关
+    if (b - a > 400) return (pos > a ? '… ' : '') + code.slice(pos, Math.min(b, pos + 160)).trim();
     return code.slice(a, b).trim().slice(0, 160);
   };
   const add = (kind: WriterKind, node: t.Node, p: NodePath): void => {

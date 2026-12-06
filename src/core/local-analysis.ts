@@ -23,6 +23,7 @@ import { uuidSources, uuidGensNamed, type UuidSource, type UuidGen } from './uui
 import { parseSm2Cipher, verifySm2, sm2KeySpots, sm2KeyUses, type Sm2KeySpot, type Sm2KeyUse, type Sm2Verified } from './sm2.js';
 import { rsaDecryptWithKeys, rsaKeySpots, type RsaKeyDecrypt, type RsaKeySpot } from './rsa-key.js';
 import { detectInterpreters } from './jsvmp.js';
+import { viewGain, sourceMayName, type ViewGain } from './view-gain.js';
 
 /** 一个函数在原文里的范围和它的参数个数、名字（按定义位置在页面里找函数对象用） */
 export interface FnAt { start: number; end: number; arity: number; names: string[] }
@@ -72,6 +73,11 @@ export type LocalJob =
   | { job: 'explain-text'; text: string; atoms: { label: string; text: string }[] }
   /** 脚本里写这个字段的位置 */
   | { job: 'field-writers'; code: string; field: string; header: boolean; cookie: boolean }
+  /**
+   * 2026-12-06 chng（点一次字段等了 61 秒，大半在等用不上的还原视图）：这个脚本还没有还原视图、也没有运行时证据时，
+   * 在原文上看还原视图对找这个字段有没有帮助（view-gain.ts）；没有帮助的连原文里的写入位置一起给出，面板就不等还原视图了
+   */
+  | { job: 'field-scan'; code: string; field: string; header: boolean; cookie: boolean }
   /** 几个脚本放在一起，按这次请求的调用栈给写入位置分类（写字段的函数和调用它的函数常常不在同一个文件里） */
   | { job: 'relate-writers'; scripts: { label: string; url: string; code: string; stack: StackOffset[] }[]; field: string; header: boolean; cookie: boolean }
   /** 2026-12-05 birdreport 的 requestid：写入位置写进去的值是不是生成 UUID 的函数给的（offsets：field-writers 给的 start） */
@@ -121,7 +127,9 @@ export interface DigestResult {
   timedOut: boolean;
 }
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[] }
-export type LocalResult = VmInterpreterSpot[] | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
+/** field-scan 的结果。gain：还原视图比原文多得出什么（要等还原视图）；null 时 writers 是原文里的写入位置 */
+export interface FieldScan { gain: ViewGain; writers: FieldWriter[] | null }
+export type LocalResult = FieldScan | VmInterpreterSpot[] | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -187,7 +195,8 @@ function writersIn(code: string, field: string, header: boolean, cookie: boolean
   const k = (header ? 'h' : '') + (cookie ? 'c' : '') + ':' + field;
   let ws = m.get(k);
   if (!ws) {
-    ws = findFieldWriters(ast as any, code, field, header, cookie);
+    // 名字在源码里（转义还原之后）根本没有出现：一处写入也不会有，不用走语法树（2.4 MB 的脚本走一遍要几秒）
+    ws = sourceMayName(code, field) ? findFieldWriters(ast as any, code, field, header, cookie) : [];
     if (m.size >= 16) m.delete(m.keys().next().value as string);
     m.set(k, ws);
   }
@@ -277,6 +286,10 @@ function runJob(j: LocalJob): LocalResult {
       return explainText(j.text, j.atoms);
     case 'field-writers':
       return writersIn(j.code, j.field, j.header, j.cookie);
+    case 'field-scan': {
+      const gain = viewGain(astOf(j.code) as any, j.field, j.header, j.cookie);
+      return { gain, writers: gain ? null : writersIn(j.code, j.field, j.header, j.cookie) };
+    }
     case 'relate-writers':
       return relateAcrossScripts(j.scripts.map((x) => ({ label: x.label, url: x.url, ast: astOf(x.code) as any, stack: x.stack, writers: writersIn(x.code, j.field, j.header, j.cookie) })));
     case 'uuid-sources':
