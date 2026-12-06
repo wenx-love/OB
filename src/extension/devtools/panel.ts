@@ -6425,11 +6425,12 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
     const btn = document.createElement('button');
     btn.className = 'btn btn-sm';
     btn.textContent = '导出解密代码';
-    btn.title = '导出一个能单独运行的 Node.js 文件（只用自带的 crypto）：算法、密钥、IV 就是上面确定下来的这些，不依赖页面里的代码';
+    btn.title = '导出一个能单独运行的 Node.js 文件（用 crypto-js，SM4 用 sm-crypto）：密文就写在代码里的 data，算法、密钥、IV 就是上面确定下来的这些，不依赖页面里的代码';
     btn.addEventListener('click', () => {
-      const ex = nodeDecryptCode(h, requestLabel({ method: r.method, url: r.url }) + ' 的返回内容' + (info.encoded[0].path === '(正文)' ? '' : ' 里的 ' + info.encoded[0].path));
+      const path = info.encoded[0].path;
+      const ex = nodeDecryptCode(h, requestLabel({ method: r.method, url: r.url }) + ' 的返回内容' + (path === '(正文)' ? '' : ' 里的 ' + path), { value, path, quoted: !bin && path === '(正文)' && body.trim().startsWith('"') });
       if (ex.unsupported) { showExport('导出解密代码', [{ kind: 'warn', text: ex.unsupported }], null); return; }
-      showExport('导出解密代码', [{ kind: 'ok', text: cipherName(h) + '：已经用这段代码用的算法、密钥在本地解出了这次的返回内容' }, { kind: 'info', text: '用法：node ' + ex.name + ' <存着密文的文件>，或在别的代码里 require 它调用 decrypt(密文字符串)' }], { name: ex.name, text: ex.text });
+      showExport('导出解密代码', [{ kind: 'ok', text: cipherName(h) + '：已经用这段代码用的算法、密钥在本地解出了这次的返回内容' }, { kind: 'info', text: '用法：' + ex.usage }], { name: ex.name, text: ex.text });
     });
     lines.push(btn);
     if (local.notes.length) lines.push(provLine('info', local.notes.slice(0, 4).join('；')));
