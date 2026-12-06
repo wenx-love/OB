@@ -195,7 +195,18 @@ function selectScriptSoon(script: Script, li?: HTMLElement): void {
   codeRecovered.textContent = typeof script.recovered === 'string' ? '正在加载…' : '';
   setStatus('正在加载 ' + shortUrl(script.url) + ' …');
   // 先让这一帧画出来，再做重活；期间又点了别的脚本就只渲染最后一个
-  requestAnimationFrame(() => setTimeout(() => { if (seq === pickSeq) selectScript(script, li); }, 0));
+  // 2026-12-06 9d（易盾）：DevTools 的窗口没在画（被别的窗口挡着、自动化时切了前台）时没有动画帧，一直停在「正在加载…」：
+  // 定时器兜底，先到的那个做，状态栏在加载完后写成脚本的名字
+  let done = false;
+  const go = (): void => {
+    if (done) return;
+    done = true;
+    if (seq !== pickSeq) return;
+    selectScript(script, li);
+    if (seq === pickSeq) setStatus(shortUrl(script.url) + '（' + formatBytes(script.size) + '）');
+  };
+  requestAnimationFrame(() => setTimeout(go, 0));
+  setTimeout(go, 120);
 }
 /** 新捕获到的脚本正是这个网站上次分析的文件，而用户这次还没点选过：自动选中它 */
 async function restoreLastPick(script: Script, li: HTMLElement): Promise<void> {
@@ -2856,6 +2867,16 @@ function sameFieldIn(x: NetworkRequestInfo, r: NetworkRequestInfo, f: WireField)
   return wireFieldsOf(x).filter((g) => g.where === f.where && (f.where === 'header' ? g.path.toLowerCase() : g.path) === name).map((g) => g.value);
 }
 /** 这个字段在这次页面加载里（到 r 为止，含 r 之后已发的）和之前几次页面加载里的值；cur 的第一个是 f 自己的值 */
+/**
+ * 2026-12-06 9d（易盾的 fp）：这次页面加载里 2 个以上的请求都带着同一个值——是加载页面时算好的，再发请求不会重算，
+ * 记录加密调用时要刷新页面才记得到。提示里写「刷新页面」，不写「让页面再发一次请求」
+ */
+function sameThroughLoad(r: NetworkRequestInfo, f: WireField): boolean {
+  const h = fieldHistory(r, f);
+  if (h.reqs < 2) return false;
+  const k = valueLifecycle(h.cur, h.prev).kind;
+  return k === 'per-load' || k === 'per-load-unknown' || k === 'constant';
+}
 function fieldHistory(r: NetworkRequestInfo, f: WireField): { cur: string[]; reqs: number; apis: number; prev: string[][] } {
   // 一串重定向只算一个请求（spa14：/api/movie?… 被 301 到 /api/movie/?…，两次带着同一个 sign）：r 所在的那一串只留 r，别的只留最早那一次
   const rr = redirectRoot(r);
@@ -3198,13 +3219,19 @@ function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
   const moved = split.secret.filter((x) => isCallback(x.f) || isLiteral(x.f));
   const secret = split.secret.filter((x) => !moved.includes(x));
   const plain = moved.length ? [...moved.map((x) => x.f), ...split.plain] : split.plain;
-  // 同一接口的同一个字段只给一个标签：只有字母数字的分不清 Base64 还是随机串，别的请求里这个字段带了 + / = 的就都标 Base64
-  // （原来 irToken 一次标随机串、一次标 Base64）
-  if (secret.some((x) => x.tag === '随机串')) {
+  // 同一接口的同一个字段只给一个标签（易盾：irToken 一次随机串、一次 Base64，cb 一次拼接（含Base64）、一次拼接（含随机串））：
+  // 取这个接口最近各次请求里最多的那个，一样多时取说 Base64 的
+  {
     const label = requestLabel({ method: r.method, url: r.url });
     const sibs = requests.filter((x) => x !== r && requestLabel({ method: x.method, url: x.url }) === label).slice(-20);
-    for (const x of secret) {
-      if (x.tag === '随机串' && sibs.some((s) => wireFieldsOf(s).some((g) => g.where === x.f.where && g.path === x.f.path && secretTag(g) === 'Base64'))) x.tag = 'Base64';
+    if (sibs.length) for (const x of secret) {
+      const count = new Map<string, number>([[x.tag, 1]]);
+      for (const sb of sibs) for (const g of wireFieldsOf(sb)) {
+        if (g.where !== x.f.where || g.path !== x.f.path) continue;
+        const t = secretTag(g);
+        if (t) count.set(t, (count.get(t) ?? 0) + 1);
+      }
+      x.tag = [...count].sort((a, b) => b[1] - a[1] || Number(b[0].includes('Base64')) - Number(a[0].includes('Base64')) || a[0].localeCompare(b[0]))[0][0];
     }
   }
   if (secret.length > 0) prefetchStackViews(r);
@@ -3479,7 +3506,9 @@ async function digestVectorsOf(sc: Script): Promise<CryptoVectorResult[]> {
 }
 /** 页面的名字：域名加路径（不带参数） */
 function pageName(url: string): string { try { const u = new URL(url); return u.host + u.pathname; } catch { return url; } }
-interface FieldOrigin { lines: HTMLElement[]; settled: boolean; looked: number; pageDocs: number; otherScripts: number }
+interface FieldOrigin { lines: HTMLElement[]; settled: boolean; looked: number; pageDocs: number; otherScripts: number;
+  /** 结论已经完整，不再找写入位置（空的值、JSONP 的回调名：写入位置只会列出不相干的同名键） */
+  final?: boolean }
 /** 秒数写成「3 秒」「5 分 2 秒」「2 小时 3 分」 */
 function fmtSeconds(s: number): string {
   if (s < 60) return s + ' 秒';
@@ -3501,7 +3530,7 @@ function literalInScripts(v: string, except: string): boolean {
   let budget = 12_000_000;
   let hit = false;
   const look = (url: string, src: string): boolean => {
-    if (url === except || src.length > budget) return false;
+    if (url === except || src.length > budget || url.includes(v)) return false;
     budget -= src.length;
     return src.includes(v) && !jsonpCallback(url, src);
   };
@@ -3512,7 +3541,16 @@ function literalInScripts(v: string, except: string): boolean {
   return hit;
 }
 /** 这个地址的请求（JSONP）在 r 之前发过 */
-function jsonpEarlier(url: string, r: NetworkRequestInfo): boolean { return requests.some((x) => x !== r && x.url === url && x.time <= r.time); }
+function jsonpEarlier(url: string, r: NetworkRequestInfo, v: string): boolean { return requests.some((x) => x !== r && x.url === url && x.time <= r.time && !carries(x, v)); }
+/**
+ * 这个请求自己的地址、正文里带着这个值：它的返回内容里有这个值，是服务器原样带回来的，不是它给的（9d 复核 E1：页面算出 V、
+ * 发 J(?token=V)、J 返回 cb({"token":"V"})，之后的请求带 V，原来说成服务器给的）
+ */
+function carries(x: NetworkRequestInfo, v: string): boolean {
+  if (x.url.includes(v)) return true;
+  try { if (x.url.includes(encodeURIComponent(v))) return true; } catch { /* 有孤立的代理字符 */ }
+  return typeof x.postData === 'string' && x.postData.includes(v);
+}
 /** 这个地址的返回内容是 JSONP（以脚本的形式在脚本列表里、或 DevTools 发现的脚本里）：回调参数和函数名；不是、或还没有返回内容时 null */
 function jsonpOfUrl(url: string): { param: string; name: string } | null {
   const sc = scripts.find((x) => x.url === url);
@@ -3533,11 +3571,19 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
   const twins = v.length >= 6 ? wireFieldsOf(r).filter((g) => !(g.where === f.where && g.path === f.path) && g.value === v) : [];
   if (twins.length) out.push(provLine('info', '这个值与' + twins.slice(0, 4).map((g) => (FIELD_WHERE[g.where] ?? '') + g.path).join('、') + (twins.length > 4 ? ' 等 ' + twins.length + ' 处' : '')
     + ' 的值完全相同（同一个值带了' + (twins.length === 1 ? '两' : ' ' + (twins.length + 1) + ' ') + '处）'));
+  // 空的值（易盾的 token=）：没有可算的
+  if (!v.trim()) {
+    out.push(provHead('ok', '加密方式', '没有加密：这个字段是空的'));
+    res.final = true;
+    return settled();
+  }
   // 2026-12-06 易盾报告：JSONP 的回调名（callback=__JSONP_x_3）。返回内容开头调用的就是这个函数：页面起的名字，不是加密
   const jp = f.where === 'query' ? jsonpOfUrl(r.url) : null;
   if (jp && f.path === jp.param && v === jp.name) {
     out.push(provHead('ok', '加密方式', '没有加密，是 JSONP 的回调函数名'));
     out.push(provLine('info', '这个请求的返回内容是一段脚本，开头调用的就是 ' + jp.name + '(…)：页面先定义这个函数，再用它接收返回的数据'));
+    // 名字是 JSONP 库每次现起的；写入位置那几行只会是别的脚本里叫 callback 的键（易盾页面上是 DATracker 的）
+    res.final = true;
     return settled();
   }
   // JWT：头部和载荷只是 Base64 编码，直接解出来；签名算法写在头部里（这些是值自己写明的，不是推测）
@@ -3570,8 +3616,8 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
     const around = (code: string, at: number): string => ((at > 60 ? '…' : '') + code.slice(Math.max(0, at - 60), at) + (v.length > 48 ? v.slice(0, 48) + '…' : v) + code.slice(at + v.length, at + v.length + 24) + (at + v.length + 24 < code.length ? '…' : '')).replace(/\s+/g, ' ');
     const lineOf = (code: string, at: number): number => code.slice(0, at).split('\n').length;
     for (const sc of scripts) {
-      // 这次请求自己的返回内容（JSONP）给不出它的参数
-      if (sc.url === r.url) continue;
+      // 这次请求自己的返回内容（JSONP）给不出它的参数；地址里带着这个值的脚本是把它原样带回来的
+      if (sc.url === r.url || sc.url.includes(v)) continue;
       const restored = typeof sc.recovered === 'string' && !!restoredPosOf.get(sc);
       const at = inCode(sc.source);
       const rat = at < 0 && restored ? inCode(sc.recovered as string) : -1;
@@ -3580,8 +3626,8 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
       // 2026-12-06 易盾报告：getconf 的 JSONP 返回内容也在脚本列表里，dt 原来写成「写死在脚本里的常量」。JSONP 的返回内容是服务器给的数据
       if (at >= 0 && jsonpCallback(sc.url, sc.source)) {
         // 那次 JSONP 请求要在这次之前（之后的返回内容里有这个值，可能是把它原样带回来）
-        if (!jsonpEarlier(sc.url, r)) continue;
-        out.push(provClick(provHead('ok', '加密方式', '页面没有算，是更早的返回内容给的（' + requestLabel({ method: 'GET', url: sc.url }) + '，JSONP；' + spot.text + '，点这里定位）'), '在返回内容里定位这个值', spot.jump));
+        if (!jsonpEarlier(sc.url, r, v)) continue;
+        out.push(provClick(provHead('ok', '加密方式', '页面没有算，是更早的返回内容给的（' + requestLabel({ method: 'GET', url: sc.url }) + ' 的 JSONP 返回内容，点这里定位）'), '在返回内容里定位这个值', spot.jump));
         out.push(provEvidence('这个值原样出现在那次 JSONP 请求的返回内容里：是服务器给的，页面原样带上'));
         return settled();
       }
@@ -3596,7 +3642,7 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
       const at = inCode(d.source);
       if (at < 0) continue;
       if (d.url && jsonpCallback(d.url, d.source)) {
-        if (!jsonpEarlier(d.url, r)) continue;
+        if (!jsonpEarlier(d.url, r, v)) continue;
         out.push(provHead('ok', '加密方式', '页面没有算，是更早的返回内容给的（' + requestLabel({ method: 'GET', url: d.url }) + '，JSONP）'));
         out.push(provEvidence('这个值原样出现在那次 JSONP 请求的返回内容里：是服务器给的，页面原样带上'));
         return settled();
@@ -3639,6 +3685,7 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
     const earlier = requests.filter((x) => x !== r && x.time <= r.time && !/^(image|font|media|stylesheet)$/i.test(x.type) && !/^(image|font|video|audio)\//i.test(x.mimeType ?? '')).slice(-30).reverse();
     for (const x of earlier) {
       if (Date.now() - t0 > 2500) break;
+      if (carries(x, v)) continue;
       const got = await manualPanel.responseBody(x.requestId, x.url);
       if (!alive()) return null;
       if ('error' in got || got.base64Encoded) continue;
@@ -3716,7 +3763,7 @@ function digestHexLayout(algo: string): UuidLayout {
  * 值是 32 个十六进制字符，输入是随机的，重算不出来，原来写「不确定」。认出「随机 UUID 再取摘要」（uuid-detect.ts 的 hash）：
  * 加密方式写摘要算法和随机生成，生成 UUID 的函数、取摘要的函数（在页面里用固定输入核对过的写结果）、写之前先读同名 Cookie 的那一处都能点了定位
  */
-async function hashedUuidLines(f: WireField, g: UuidGen, h: { name: string; algo: string; fn: { start: number; end: number } | null }, s: UuidSource, layout: UuidLayout, at: UuidAt, hashAt: UuidAt, n: number, alive: () => boolean): Promise<HTMLElement[] | null> {
+async function hashedUuidLines(f: WireField, g: UuidGen, h: NonNullable<UuidSource['hash']>, s: UuidSource, layout: UuidLayout, at: UuidAt, hashAt: UuidAt, n: number, alive: () => boolean): Promise<HTMLElement[] | null> {
   // 取摘要的函数在页面里用固定输入 "abc" 核对的结果（与通用核对那几行是同一个结果，核对过的不再调）。
   // 核对是在原文上认的函数，位置是原文的偏移：h.fn 是还原后的代码里的位置时只按名字对
   const vectors = await digestVectorsOf(hashAt.sc);
@@ -3742,7 +3789,9 @@ async function hashedUuidLines(f: WireField, g: UuidGen, h: { name: string; algo
     out.push(provLink('info', '写这个 Cookie 之前先读了它（' + rs.text + '，点这里定位），只在 if (' + test + ') ' + (s.cookieRead.branch === 'then' ? '成立' : '不成立') + '时生成、写入；其余时候用读到的值',
       '在代码里定位读它的地方', rs.jump));
   }
-  out.push(provEvidence('依据：' + uuidHowText(g) + '，再用 ' + h.name + ' 取 ' + h.algo + '。' + (n > 1 ? '同一接口的 ' + n + ' 个值都符合' : '这个值符合') + ' ' + h.algo + ' 的输出：' + uuidLayoutText(layout)));
+  // 取摘要之前对 UUID 做过的处理（md5(uuid().replace(/-/g, ''))）：照实写，摘要的输入是处理后的
+  const inner = (h.inner ?? []).map((x) => (x === 'strip-dashes' ? '去掉连字符' : x === 'upper' ? '转成大写' : '转成小写'));
+  out.push(provEvidence('依据：' + uuidHowText(g) + (inner.length ? '，' + inner.join('、') : '') + '，再用 ' + h.name + ' 取 ' + h.algo + '。' + (n > 1 ? '同一接口的 ' + n + ' 个值都符合' : '这个值符合') + ' ' + h.algo + ' 的输出：' + uuidLayoutText(layout)));
   out.push(provEvidence('它是随机生成的，不由请求里的别的值算出来' + (s.cookieRead ? '' : '：每次生成都不一样')));
   return out;
 }
@@ -3915,9 +3964,12 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
       + (callRec.seeds ? '已经在从写「' + callRec.seedField + '」的函数往里追，它们这次也没有被调用：这次请求走的不是找到的那个写入位置'
         : '停止记录后点「再记录」，会从这个字段的写入位置所在的函数往里追（要先在下面找到它的写入位置）')));
   }
-  if (callRec.active) { if (!recorded?.note && !during) out.push(provLine('info', '正在记录加密调用：这次请求是开始记录之前发的。让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段')); }
+  const reload = sameThroughLoad(r, f);
+  const again = reload ? '这个值在这次页面加载里不变，是加载页面时算的，再发请求不会重算：刷新页面，再点新请求里的这个字段'
+    : '让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段';
+  if (callRec.active) { if (!recorded?.note && !during) out.push(provLine('info', '正在记录加密调用：这次请求是开始记录之前发的。' + again)); }
   else {
-    out.push(actionLink('要确定它的加密位置和算法：点这里开始记录加密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段', '在脚本里认出的摘要、HMAC、加密、签名函数上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); }));
+    out.push(actionLink('要确定它的加密位置和算法：点这里开始记录加密调用，然后' + again, '在脚本里认出的摘要、HMAC、加密、签名函数上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); }));
   }
   // 2026-12-05 用户（截图圈出「查过的（没有一样能确定…）：」和「不是写死的常量（…里都没有这个值）…」）：「这些也不要」。
   // 没搜到、没找到的不写；值的形状上面「值」那一行已经写了，这里只在长度会让人误以为是某种摘要时才提醒
@@ -3938,12 +3990,14 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   // 2026-12-06 用户转来的易盾报告：fp 下面列了 DATracker（统计脚本）里的 sha1、hexMD5「与标准相同」，写这个字段的代码不在那个脚本里，
   // 与这个字段无关。与标准相同的只在写入位置所在的脚本里说；别的脚本只说改过的（与标准不同的）
   const own = new Set(prepared.filter((x) => x.writers.length).map((x) => x.sc));
+  // 摘要在单独的库里（sign 写在 app.js、md5 在 md5.min.js）：写入位置所在的脚本里按名字调用了它的，也说（9d 复核）
+  const calledByWriter = (name: string): boolean => prepared.some((x) => x.writers.length > 0 && new RegExp('(^|[^\\w$])' + name.replace(/[$]/g, '\\$') + '\\s*\\(').test(x.code));
   for (const sc of checked) {
     progress('正在核对「' + f.path + '」的加密方式：' + shortUrl(sc.url) + ' 里的摘要函数用固定输入核对（只读）…');
     const vectors = await digestVectorsOf(sc);
     if (!alive()) return null;
     for (const cv of vectors) {
-      if (cv.result === 'failed' || (cv.result === 'standard' && !own.has(sc))) continue;
+      if (cv.result === 'failed' || (cv.result === 'standard' && !own.has(sc) && !calledByWriter(cv.label))) continue;
       const mine = (variantsOf.get(sc) ?? []).filter((k) => k.name === '改过的 ' + cv.algo);
       const hit = cv.result === 'different' && cv.got ? mine.find((k) => variantMatches(k, 'abc', cv.got!)) : undefined;
       const known = (findingsOf.get(sc) ?? []).some((x) => x.algo === cv.algo);
@@ -6435,7 +6489,7 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     }
   }
   const sm2Note = '记录到 ' + cryptoCalls.length + ' 次加密调用，里面没有 SM2 加密内部的 SM3 调用（输入是 x2 ‖ 明文 ‖ y2、或以 x2 ‖ y2 开头的那种）：C3 和 C2 的先后、明文核对不了'
-    + (callRec.startedAt > r.time ? '。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求'
+    + (callRec.startedAt > r.time ? (sameThroughLoad(r, f) ? '。这次请求是开始记录之前发的，这个值在这次页面加载里不变（加载页面时算的）：刷新页面，点新的那一次请求' : '。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求')
       : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? '。这次请求是停止记录之后发的：点记录期间发的那一次请求，或点「再记录」后让页面再发一次'
       : '（页面里算 SM3 的函数没认出来，或没有记录到）');
   // RSA：记录到的模幂调用（底数、指数、模、返回值都是大整数）里，返回值就是这个值的那一次，在本地重算核对
@@ -6608,10 +6662,10 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
   else {
     const n = before.length;
     res.note = '记录到 ' + cryptoCalls.length + ' 次加密调用（发这次请求之前的 ' + n + ' 次）：没有哪一次的返回值是这个值' + (search?.kinds.length ? '，拿它们的参数按标准的 ' + search.kinds.join('、') + '（连同 HMAC）重算也算不出' : '')
-      + (search?.timedOut ? '（调用太多，没对完）' : '') + (callRec.startedAt > r.time ? '。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求'
+      + (search?.timedOut ? '（调用太多，没对完）' : '') + (callRec.startedAt > r.time ? (sameThroughLoad(r, f) ? '。这次请求是开始记录之前发的，这个值在这次页面加载里不变（加载页面时算的）：刷新页面，点新的那一次请求' : '。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求')
         : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? '。这次请求是停止记录之后发的，算它的那几次调用没有记录：点记录期间发的那一次请求，或点「再记录」后让页面再发一次'
         : '。算它的函数不在记录着的函数里（名字被压缩了、算法是页面自己写的），或者算出来之后又处理过'
-          + (callRec.seeds ? '；正在从写「' + callRec.seedField + '」的函数往里追（已追到 ' + recPoints.filter((m) => m.kind === 'traced' && m.depth >= 1 && m.ok).length + ' 个函数）：每发一次请求追深一层，让页面再发一次，再点新请求里的这个字段'
+          + (callRec.seeds ? '；正在从写「' + callRec.seedField + '」的函数往里追（已追到 ' + recPoints.filter((m) => m.kind === 'traced' && m.depth >= 1 && m.ok).length + ' 个函数）：每发一次请求追深一层，' + (sameThroughLoad(r, f) ? '这个值在这次页面加载里不变，要刷新页面' : '让页面再发一次') + '，再点新请求里的这个字段'
             : callRec.active ? '' : '；点「再记录」会从这个字段的写入位置所在的函数往里追'));
   }
   if (shown) {
@@ -6652,7 +6706,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   const vals = requests.filter((x) => requestLabel({ method: x.method, url: x.url }) === label).flatMap((x) => wireFieldsOf(x).filter((g) => g.where === f.where && g.path === f.path).map((g) => g.value));
   const shapes = fieldShapes(vals);
   // 带时间戳的：与发这个请求的时间比一比（时间戳是发请求时取的，就是每次都变的那一段）
-  const vs = valueShape(f.value);
+  const vs = valueShape(f.value, r.time);
   const lag = vs.stamp ? Math.round((r.time - vs.stamp.ms) / 1000) : null;
   lines.push(provHead('info', '值', vs.text + (lag === null ? '' : Math.abs(lag) <= 2 ? '，就是发这个请求的时间' : lag > 0 ? '，比发这个请求早 ' + fmtSeconds(lag) : '，比发这个请求晚 ' + fmtSeconds(-lag))));
   lines.push(bodyBlock(f.value, { encoded: true }));
@@ -6671,6 +6725,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   const origin = await fieldOriginLines(r, f, () => seq === provSeq, (text) => { if (seq === provSeq) out.replaceChildren(...lines, provLine('info', text)); });
   if (seq !== provSeq || !origin) return;
   if (origin.settled) lines.push(...origin.lines);
+  if (origin.final) { out.replaceChildren(...lines); return; }
   // 记录到的加密调用里有算出这个值的：马上写出来（加密位置、能重算的连算法一起），不用等找写入位置
   let recorded: RecordedVerdict | null = null;
   let sm2Settled = false;

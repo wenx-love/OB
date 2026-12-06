@@ -8,6 +8,7 @@
  */
 import { WireField } from './semantic-names.js';
 import { isBinaryString } from './binary-payload.js';
+import { base64Bytes } from './algo-kit.js';
 
 export type SecretGroup = 'header' | 'cookie' | 'query' | 'body';
 
@@ -56,7 +57,8 @@ export function secretShape(value: string, depth = 0): string | null {
   if (/^(https?:|\/\/|\/)/i.test(v)) return null; // 地址、路径
   if (/^[{[]/.test(v)) return null; // JSON 文本
   if (UUID.test(v)) return 'UUID';
-  if (/^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$/.test(v)) return 'JWT';
+  // JWT 的头部是 JSON，Base64 之后以 eyJ 开头（2026-12-06 易盾的 cb：两段之间碰巧有两个 . 的随机串被标成了 JWT，点开又不是）
+  if (/^eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$/.test(v)) return 'JWT';
   if (/\s/.test(v)) return null; // 带空白的是文字
   // 2026-12-06 公安部（app.mps.gov.cn 的 searchIndex.jsp?callback=jQuery…）：jQuery 的 JSONP 回调名——"jQuery" + 版本号和 Math.random() 里的数字
   // + "_" + 从 Date.now() 起的计数，jQuery 自己生成的，不是加密
@@ -66,7 +68,7 @@ export function secretShape(value: string, depth = 0): string | null {
   if (letters) return v.length >= 24 && distinct(v) >= 14 && /[a-z]/.test(v) && /[A-Z]/.test(v) ? '随机串' : null;
   if (/^[A-Za-z0-9+/]+={0,2}$/.test(v) || /^[A-Za-z0-9_-]+={0,2}$/.test(v)) {
     const b64ish = /[+/=]/.test(v) || (/\d/.test(v) && /[A-Za-z]/.test(v));
-    if (v.length >= 12 && b64ish && distinct(v) >= 8 && !/^[a-z]+(-[a-z]+)+$/i.test(v)) return /[+/=]/.test(v) ? 'Base64' : '随机串'; // 只有字母数字时分不清是 Base64 还是随机串
+    if (v.length >= 12 && b64ish && distinct(v) >= 8 && !/^[a-z]+(-[a-z]+)+$/i.test(v)) return /[+/=]/.test(v) || base64Bytes(v) ? 'Base64' : '随机串'; // 只有字母数字的分不清是 Base64 还是随机串：能按 Base64 解开的标 Base64，与点开后「值」那一行一致（9d 复核 T1，易盾的 dt）
     return null;
   }
   // 用分隔符拼起来的：有一段像算出来的就算
@@ -94,8 +96,11 @@ export function jsonpCallback(url: string, response: string): { param: string; n
     if (t === s) break;
     s = t;
   }
-  s = s.replace(/^typeof\s+([\w$.]+)\s*[!=]==?\s*(['"])(function|undefined)\2\s*&&\s*/, '').replace(/^[\w$.]+\s*&&\s*/, '').replace(/^(window|self|globalThis)\.(?=[A-Za-z_$])/, '');
-  const m = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/.exec(s);
+  s = s.replace(/^typeof\s+([\w$.]+)\s*[!=]==?\s*(['"])(function|undefined)\2\s*&&\s*/, '').replace(/^[\w$.]+\s*&&\s*/, '')
+    // window["cb"](…)
+    .replace(/^(?:window|self|globalThis)\[(['"])([A-Za-z_$][\w$]*)\1\]/, '$2').replace(/^(window|self|globalThis)\.(?=[A-Za-z_$])/, '');
+  // 回调的参数是数据（对象、数组、字符串、数字、true / false / null）：widget.js?onload=init 返回的 init(); 不算（9d 复核 J1）
+  const m = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(\s*(?:[{\["'\d-]|true\b|false\b|null\b)/.exec(s);
   if (!m) return null;
   const name = m[1];
   let hit: { param: string; name: string } | null = null;

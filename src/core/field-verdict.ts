@@ -18,6 +18,7 @@ import {
   MD5_T, MD5_INIT, SHA1_INIT, SHA1_K, SHA256_INIT, SHA256_K, SM3_IV, SM3_T,
 } from './algo-kit.js';
 import type { CryptoFinding } from './crypto-detect.js';
+import { msTimestampNear } from './value-history.js';
 import type { WireField } from './semantic-names.js';
 
 /** 值的写法：只是事实（多少个字符、怎么编码的、解码后多少字节） */
@@ -31,22 +32,23 @@ export interface ValueShape {
   /** 用分隔符拼起来、其中一段是时间戳的（易盾的 fp：…:1796571030483）：时间戳的毫秒数 */
   stamp?: { ms: number };
 }
-/** 2015 年到 2035 年之间的秒、毫秒时间戳 */
-const STAMP_MIN = Date.UTC(2015, 0, 1), STAMP_MAX = Date.UTC(2036, 0, 1);
 /**
  * 2026-12-06 用户转来的易盾报告：fp 是 190 个字符，面板只写「190 个字符」，没说末尾那段是时间戳。
- * 用一种分隔符分成 2 到 8 段、其中一段是 10 位（秒）或 13 位（毫秒）时间戳的：各段多长、哪一段是时间戳
+ * 用一种分隔符分成 2 到 8 段、其中一段是 10 位（秒）或 13 位（毫秒）时间戳的：各段多长、哪一段是时间戳。
+ * 时间戳要与 near（发请求的时间）相差不到一天（msTimestampNear）：10 位的账号 ID（uid:1669879400）、小数（0.1765432109）不算
  */
-export function stampedParts(v: string): { sep: string; lens: number[]; index: number; ms: number; unit: '秒' | '毫秒' } | null {
+export function stampedParts(v: string, near: number): { sep: string; lens: number[]; index: number; ms: number; unit: '秒' | '毫秒' } | null {
   for (const sep of [':', '|', '_', ',', ';', '~', '.', '-', '#', '&']) {
     if (!v.includes(sep)) continue;
     const parts = v.split(sep);
     if (parts.length < 2 || parts.length > 8) continue;
+    // 全是数字、用 . 分的是小数或版本号
+    if (sep === '.' && parts.every((x) => /^\d+$/.test(x))) continue;
     for (let i = 0; i < parts.length; i++) {
       const p = parts[i];
       if (!/^\d{10}$|^\d{13}$/.test(p)) continue;
       const ms = p.length === 13 ? Number(p) : Number(p) * 1000;
-      if (ms < STAMP_MIN || ms >= STAMP_MAX) continue;
+      if (msTimestampNear(String(ms), near) === null) continue;
       return { sep, lens: parts.map((x) => x.length), index: i, ms, unit: p.length === 13 ? '毫秒' : '秒' };
     }
   }
@@ -87,7 +89,8 @@ export function jwtKeyAmong(jwt: JwtParts, salts: Atom[]): Atom | null {
   }
   return null;
 }
-export function valueShape(value: string): ValueShape {
+/** near：发这个请求的时间（毫秒）。给了才认分段里的时间戳 */
+export function valueShape(value: string, near?: number): ValueShape {
   const v = value.trim();
   // UUID 的写法：8-4-4-4-12；第三段的第一位是版本
   const uu = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-([0-9a-fA-F])[0-9a-fA-F]{3}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.exec(v);
@@ -104,7 +107,7 @@ export function valueShape(value: string): ValueShape {
   if (hx) return { bytes: hx, enc: /[A-F]/.test(v) && !/[a-f]/.test(v) ? 'HEX' : 'hex', text: v.length + ' 个字符，十六进制' + (/[A-F]/.test(v) && !/[a-f]/.test(v) ? '（大写）' : '') + '，' + hx.length + ' 个字节' };
   const b = v.length >= 12 ? base64Bytes(v) : null;
   if (b) return { bytes: b, enc: /[-_]/.test(v) ? 'base64url' : 'base64', text: v.length + ' 个字符，Base64' + (/[-_]/.test(v) ? '（URL 写法）' : '') + '，解码后 ' + b.length + ' 个字节' };
-  const st = stampedParts(v);
+  const st = near === undefined ? null : stampedParts(v, near);
   if (st) {
     const parts = st.lens.map((n, i) => (i === st.index ? '第 ' + (i + 1) + ' 段是' + st.unit + '时间戳（' + localTime(st.ms) + '）' : '第 ' + (i + 1) + ' 段 ' + n + ' 个字符'));
     return { bytes: null, enc: null, text: v.length + ' 个字符，用「' + st.sep + '」分成 ' + st.lens.length + ' 段：' + parts.join('，'), stamp: { ms: st.ms } };
