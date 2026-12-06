@@ -43,7 +43,7 @@ import type { CryptoVectorResult } from '../../core/restored-view.js';
 import { closureProbes, type DecryptSite } from '../../core/decrypt-sites.js';
 import type { ChainResult, ChainRow } from '../../core/call-chain.js';
 import type { BigCall, RsaVerdict, RsaCallDecrypt } from '../../core/rsa-check.js';
-import { parseSm2Cipher, sm2PointHex, type Sm2Cipher, type Sm2Verified, type Sm2KeySpot, type Sm2KeyUse } from '../../core/sm2.js';
+import { parseSm2Cipher, sm2PointHex, type Sm2Cipher, type Sm2Verified, type Sm2KeySpot, type Sm2KeyUse, type Sm2SignMatch } from '../../core/sm2.js';
 import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PAGE_SECRETS_FN, type SecretSource, type CipherHit } from '../../core/cipher-search.js';
 import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn } from '../../core/crypto-calls.js';
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
@@ -3597,7 +3597,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   // 2026-12-05 用户（截图圈出「查过的（没有一样能确定…）：」和「不是写死的常量（…里都没有这个值）…」）：「这些也不要」。
   // 没搜到、没找到的不写；值的形状上面「值」那一行已经写了，这里只在长度会让人误以为是某种摘要时才提醒
   const sized = shape.bytes ? digestsOfSize(shape.bytes.length) : [];
-  if (sized.length) out.push(provEvidence('值是 ' + shape.text + '：' + sized.join('、') + ' 的输出是这么长，但别的 ' + shape.bytes!.length * 8 + ' 位的值（截短的摘要、随机数、密文）也是，只凭长度定不了'));
+  if (sized.length) out.push(provEvidence('值是 ' + shape.text + '：' + sized.join('、') + ' 的输出' + (shape.bytes!.length === 64 ? '、SM2 或 ECDSA 签名的 r ‖ s' : '') + '是这么长，但别的 ' + shape.bytes!.length * 8 + ' 位的值（截短的摘要、随机数、密文）也是，只凭长度定不了'));
   if (dg && dg.kinds.length) {
     out.push(provEvidence('重算摘要：用这次请求里的 ' + atoms.length + ' 个值' + (salts.length ? '、写入位置和摘要调用附近的 ' + salts.length + ' 个字面量' : '') + '，按 ' + dg.kinds.join('、')
       + '（连同 HMAC、套两层）的常见拼法在本地算了 ' + dg.tried + ' 次，没有一次算出这个值' + (dg.timedOut ? '（组合太多，没试完）' : '') + '——输入里有请求之外的东西（密钥、设备信息、别的接口给的值、随机数），或者算法不是标准的'));
@@ -4886,6 +4886,26 @@ function producedBy(text: string, c: CallRecordRow): CallRecordRow | null {
   }
   return best;
 }
+/**
+ * 2026-12-06 nhsa 的 signData：签名原文里的 data={…} 是 SM4 加密的明文按键排序、去掉空值、值写成字符串之后的 JSON。
+ * 拆消息时拿来比的 JSON：请求体原文，和这次调用前后 10 秒内记录到的调用的参数里是 JSON 的（字节按 UTF-8 解开）
+ */
+function jsonSourcesNear(c: CallRecordRow, atoms: Atom[]): { label: string; text: string }[] {
+  const out: { label: string; text: string }[] = atoms.filter((x) => x.kind === 'whole' && /^\s*[{[]/.test(x.text)).map((x) => ({ label: x.label, text: x.text }));
+  const seen = new Set(out.map((x) => x.text));
+  const dec = new TextDecoder('utf-8', { fatal: true });
+  for (const o of cryptoCalls) {
+    if (Math.abs(o.time - c.time) > 10_000 || out.length >= 24) continue;
+    for (const a of o.args) {
+      let text = a.s;
+      if (text === undefined && a.h !== undefined && a.h.length <= 400_000 && /^(?:7b|5b)/i.test(a.h)) { try { text = dec.decode(new Uint8Array((a.h.match(/../g) ?? []).map((x) => parseInt(x, 16)))); } catch { text = undefined; } }
+      if (!text || text.length > 200_000 || !/^\s*[{[]/.test(text) || seen.has(text)) continue;
+      seen.add(text);
+      out.push({ label: (o === c ? '这次调用' : '传给 ' + o.label + ' ') + '的' + (a.h !== undefined ? '字节（按 UTF-8 解开）' : '值') + ' ' + a.name, text });
+    }
+  }
+  return out;
+}
 async function explainCallValue(what: string, a: CallValue, as: string | undefined, atoms: Atom[], alive: () => boolean, c: CallRecordRow): Promise<HTMLElement[] | null> {
   const out: HTMLElement[] = [];
   const who = what.startsWith('参数') ? '（' : '（变量 ' + a.name + (a.frame > 0 ? '，往上第 ' + a.frame + ' 帧' : '') + '，';
@@ -4895,7 +4915,7 @@ async function explainCallValue(what: string, a: CallValue, as: string | undefin
     return out;
   }
   const s = a.s ?? '';
-  const parts = (await localTry<TextPart[]>({ job: 'explain-text', text: s, atoms: atoms.filter((x) => x.kind !== 'salt').map((x) => ({ label: x.label, text: x.text })) }, 'field', '加密方式核对：拆 ' + what + ' 出错')) ?? [{ text: s }];
+  const parts = (await localTry<TextPart[]>({ job: 'explain-text', text: s, atoms: atoms.filter((x) => x.kind !== 'salt').map((x) => ({ label: x.label, text: x.text })), json: /[{[]/.test(s) ? jsonSourcesNear(c, atoms) : [] }, 'field', '加密方式核对：拆 ' + what + ' 出错')) ?? [{ text: s }];
   if (!alive()) return null;
   const labelled = parts.some((p) => p.label);
   // 「参数 t」后面接中文时空一格：参数 t 不在这次请求里
@@ -5289,6 +5309,22 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
       sm2v = { v: got, call, outer, when: when(call) };
     }
   }
+  // 2026-12-06 nhsa 的 signData（sm-crypto 的 doSignature，私钥写在脚本里）：SM2 签名带随机数，每次都不同，拿参数重算比不上。
+  // 只能验：记录到的调用里有私钥（算出公钥）或公钥的，用它对这次调用的各个参数验这个签名（core/sm2.ts 的 sm2SignMatch）
+  let sm2s: { m: Sm2SignMatch; call: CallRecordRow } | null = null;
+  const sigBytes = !sm2v ? valueShape(v).bytes : null;
+  if (sigBytes && (sigBytes.length === 64 || (sigBytes[0] === 0x30 && sigBytes.length >= 8 && sigBytes.length <= 74))) {
+    const keyish = (a: CallValue): boolean => { const t = (a.h ?? a.s ?? '').trim(); return /^(?:00)?[0-9a-fA-F]{64}$/.test(t) || /^(?:04)?[0-9a-fA-F]{128}$/.test(t); };
+    const cand = [...before, ...after].filter((c) => !c.args.some((a) => a.big) && c.args.some(keyish)).sort((a, b) => Number(b.what === 'sign') - Number(a.what === 'sign')).slice(0, 200);
+    if (cand.length) {
+      progress('正在核对「' + f.path + '」：用记录到的密钥验 SM2 签名…');
+      const sigCalls = cand.map((c) => ({ id: c.seq, args: c.args.map((a) => (a.s !== undefined ? { s: a.s } : a.h !== undefined ? { h: a.h } : {})) }));
+      const got = await localTry<Sm2SignMatch | null>({ job: 'sm2-sign-match', value: v, calls: sigCalls, maxMs: 3000 }, 'field', '加密方式核对：验 SM2 签名出错');
+      if (!alive()) return null;
+      const call = got ? byId.get(got.id) : undefined;
+      if (got && call) sm2s = { m: got, call };
+    }
+  }
   const sm2Note = '记录到 ' + cryptoCalls.length + ' 次加密调用，里面没有 SM2 加密内部的 SM3 调用（输入是 x2 ‖ 明文 ‖ y2、或以 x2 ‖ y2 开头的那种）：C3 和 C2 的先后、明文核对不了'
     + (callRec.startedAt > r.time ? '。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求'
       : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? '。这次请求是停止记录之后发的：点记录期间发的那一次请求，或点「再记录」后让页面再发一次'
@@ -5333,6 +5369,28 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     shown = sm2v.outer ?? sm2v.call;
     res.settled = true;
     res.located = true;
+  } else if (sm2s) {
+    const { m, call: c } = sm2s;
+    shown = c;
+    const shape = valueShape(v);
+    const hashText = m.hash === 'za' ? 'SM3withSM2：摘要 = SM3(Z ‖ 消息)，Z 按标准由用户 ID "' + m.userId + '" 和公钥算出' : m.hash === 'sm3' ? '摘要 = SM3(消息)，不带 Z 值' : '传进去的消息本身就是摘要';
+    out.push(provHead('ok', '加密方式', 'SM2 签名（' + hashText + '）'));
+    const arg = (i: number): string => '变量 ' + (c.args[i]?.name ?? '?');
+    out.push(provLine('info', '这个值 = 用' + (m.keyKind === 'private' ? '私钥（' + arg(m.key) + '）' : '公钥（' + arg(m.key) + '）对应的私钥') + '对消息（' + arg(m.msg) + '）做的 SM2 签名：r、s 两个 32 字节的整数'
+      + (m.der ? '按 DER 写' : '接在一起') + '，写成' + (shape.enc === 'base64' || shape.enc === 'base64url' ? ' Base64' : '十六进制')
+      + '。签名里有随机数，同样的消息每次签出来都不同，所以不重算比对，用公钥验签'));
+    const msgArg = c.args[m.msg];
+    if (msgArg) { const l = await explainCallValue('消息', msgArg, m.msgAs === 'utf8' ? undefined : m.msgAs, atoms, alive, c); if (!l) return null; out.push(...l); }
+    const keyArg = c.args[m.key];
+    if (keyArg) { const l = await explainCallValue(m.keyKind === 'private' ? '私钥' : '公钥', keyArg, undefined, atoms, alive, c); if (!l) return null; out.push(...l); }
+    if (m.keyKind === 'private') { out.push(provLine('info', '公钥（由私钥算出，验签用这个）：')); out.push(bodyBlock(m.publicKey, { encoded: true })); }
+    out.push(provEvidence('依据：' + when(c) + '页面调用了 ' + c.label + '，用记录到的' + (m.keyKind === 'private' ? '私钥算出公钥' : '公钥') + '，对记录到的消息按标准 SM2 验这个值，验签通过'
+      + (returned && returned.id === c.seq ? '；它的返回值' + (returned.retAs === 'hex' ? '（十六进制写的）' : '') + '换成' + (returned.output ?? '') + '就是这个值' : '')
+      + '——消息、密钥、算法有一样不对都验不过'));
+    shownMarks = [...(msgArg ? [{ what: '消息', verb: '拼成', value: msgArg }] : []), ...(keyArg ? [{ what: m.keyKind === 'private' ? '私钥' : '公钥', verb: '给出', value: keyArg }] : [])];
+    produced = c.kind === 'traced' || c.kind === 'named';
+    res.settled = true;
+    res.located = true;
   } else if (recomputed) {
     const c = byId.get(recomputed.id)!;
     shown = c;
@@ -5362,6 +5420,7 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
       + (returned.how === 'returned' ? '它的返回值就是这个值'
         // 整段请求体是二进制：它返回的字节原样发了出去
         : returned.how === 'returned-bytes' && returned.output === BINARY_OUTPUT ? '它返回的字节原样就是这段请求体'
+        : returned.how === 'returned-bytes' && returned.retAs ? '它返回的是' + (returned.retAs === 'hex' ? '十六进制' : ' Base64 ') + '写的字节，换成' + (/^[A-Za-z]/.test(returned.output ?? '') ? ' ' : '') + returned.output + '就是这个值'
         : returned.how === 'returned-bytes' ? '它返回的字节写成' + (/^[A-Za-z]/.test(returned.output ?? '') ? ' ' : '') + returned.output + '就是这个值' : '这个值是它的返回值里的一段')));
     // 加密函数：记录到的参数当密钥，在本地按标准算法解开了，算法也就确定了
     const sources: SecretSource[] = c.args.filter((a) => (a.s ?? a.h ?? '').length <= 4096).map((a) => (a.s !== undefined ? { from: '记录到的变量 ' + a.name, text: a.s, near: true } : { from: '记录到的变量 ' + a.name, bytes: (a.h!.match(/../g) ?? []).map((x) => parseInt(x, 16)), near: true }));

@@ -17,10 +17,10 @@ import { detectCryptoConstants, hashCandidates, type CryptoFinding } from './cry
 import { recomputeDigest, variantsFromFindings, formulaText, formulaValues, type Atom, type DigestKind } from './field-verdict.js';
 import { decryptCandidates, outsideRefsFor, type DecryptCandidate, type OutsideRef } from './response-decode.js';
 import { planFunctionExport, type ExportPlan, type ExportReject } from './function-export.js';
-import { cryptoEntries, matchCalls, explainText, paramsAt, traceFns, computedHeaderWrites, type TraceFn, type CryptoEntry, type RecordedCall, type CallSearch, type TextPart } from './crypto-calls.js';
+import { cryptoEntries, matchCalls, explainText, jsonForms, paramsAt, traceFns, computedHeaderWrites, type TraceFn, type CryptoEntry, type RecordedCall, type CallSearch, type TextPart } from './crypto-calls.js';
 import { findFieldWriters, relateAcrossScripts, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from './field-writers.js';
 import { uuidSources, uuidGensNamed, type UuidSource, type UuidGen } from './uuid-detect.js';
-import { parseSm2Cipher, verifySm2, sm2KeySpots, sm2KeyUses, type Sm2KeySpot, type Sm2KeyUse, type Sm2Verified } from './sm2.js';
+import { parseSm2Cipher, verifySm2, sm2KeySpots, sm2KeyUses, sm2SignMatch, type Sm2KeySpot, type Sm2KeyUse, type Sm2Verified, type Sm2SignMatch } from './sm2.js';
 import { rsaDecryptWithKeys, rsaKeySpots, type RsaKeyDecrypt, type RsaKeySpot } from './rsa-key.js';
 import { detectInterpreters } from './jsvmp.js';
 import { viewGain, sourceMayName, type ViewGain } from './view-gain.js';
@@ -70,7 +70,8 @@ export type LocalJob =
   /** 这些位置各自所在的函数的参数名 */
   | { job: 'fn-params'; code: string; offsets: number[] }
   /** 一段文字是由哪些值拼出来的 */
-  | { job: 'explain-text'; text: string; atoms: { label: string; text: string }[] }
+  /** json：别处见到的 JSON 文字（请求体、记录到的调用的参数）：消息里的 JSON 是由它改写出来的，整段标出来（crypto-calls.ts 的 jsonForms） */
+  | { job: 'explain-text'; text: string; atoms: { label: string; text: string }[]; json?: { label: string; text: string }[] }
   /** 脚本里写这个字段的位置 */
   | { job: 'field-writers'; code: string; field: string; header: boolean; cookie: boolean }
   /**
@@ -90,6 +91,8 @@ export type LocalJob =
   | { job: 'sm2-key-uses'; code: string; starts: number[] }
   /** 拿记录到的字节核对 SM2 的密文（C3、C2 的先后，明文） */
   | { job: 'sm2-match'; value: string; inputs: string[] }
+  /** 2026-12-06 nhsa 的 signData：这个值是不是记录到的某次调用里的密钥对某个参数做的 SM2 签名（验签） */
+  | { job: 'sm2-sign-match'; value: string; calls: { id: number; args: { s?: string; h?: string }[] }[]; maxMs?: number }
   /** 2026-12-05 剑鱼标讯的 secretKey（RSA 私钥解开的 AES 密钥）：拿写成文字的 RSA 密钥解密文 */
   | { job: 'rsa-key-decrypt'; keys: string[]; ciphers: string[]; maxMs?: number }
   /** 代码里写着的 RSA 密钥（私钥、公钥） */
@@ -129,7 +132,7 @@ export interface DigestResult {
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[] }
 /** field-scan 的结果。gain：还原视图比原文多得出什么（要等还原视图）；null 时 writers 是原文里的写入位置 */
 export interface FieldScan { gain: ViewGain; writers: FieldWriter[] | null }
-export type LocalResult = FieldScan | VmInterpreterSpot[] | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
+export type LocalResult = FieldScan | Sm2SignMatch | VmInterpreterSpot[] | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[];
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -283,7 +286,7 @@ function runJob(j: LocalJob): LocalResult {
     case 'fn-params':
       return paramsAt(astOf(j.code) as any, j.offsets);
     case 'explain-text':
-      return explainText(j.text, j.atoms);
+      return explainText(j.text, j.json?.length ? [...jsonForms(j.text, j.json), ...j.atoms] : j.atoms);
     case 'field-writers':
       return writersIn(j.code, j.field, j.header, j.cookie);
     case 'field-scan': {
@@ -304,6 +307,8 @@ function runJob(j: LocalJob): LocalResult {
       const c = parseSm2Cipher(j.value);
       return c ? verifySm2(c, j.inputs) : null;
     }
+    case 'sm2-sign-match':
+      return sm2SignMatch(j.value, j.calls, j.maxMs);
     case 'rsa-key-decrypt':
       return rsaDecryptWithKeys(j.keys, j.ciphers, j.maxMs);
     case 'rsa-key-spots':

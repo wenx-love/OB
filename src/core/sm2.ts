@@ -321,3 +321,185 @@ export function sm2KeyUses(ast: File, code: string, starts: number[]): Sm2KeyUse
     return out;
   });
 }
+
+// ── SM2 签名（GB/T 32918.2） ──
+// 2026-12-06 用户（国家医保局 fuwu.nhsa.gov.cn 的 queryFixedHospital，请求体的 signData 是 88 个字符的 Base64）：
+// 「你去看看插件能不能分析出来……如果插件不能分析请改进，记住我要的是所有网站都能分析」。
+// signData = Base64(sm2.doSignature(签名原文, 私钥, { hash: true }))，私钥写在脚本里。面板原来写「不确定」：
+// 签名带随机数 k，每次都不同，拿参数重算比不上；doSignature 返回的是十六进制的 r ‖ s，页面又换成了 Base64，返回值也比不上。
+// 签名只能验：r、s 是这个值里的两个整数，公钥 P 由记录到的私钥算出（d·G）或就是记录到的公钥，
+//   t = (r + s) mod n，(x1, y1) = s·G + t·P，(e + x1) mod n = r 就是这把私钥对摘要 e 的签名。
+// e 的几种算法：SM3(Z ‖ 消息)（标准的 SM3withSM2，Z = SM3(ENTL ‖ 用户 ID ‖ a ‖ b ‖ Gx ‖ Gy ‖ Px ‖ Py)，用户 ID 默认 "1234567812345678"）、
+// SM3(消息)（不带 Z）、消息本身（调用方先算好了摘要，sm-crypto 的 hash: false）。
+// 随机的 r、s 碰巧验得过的机会约 1/n（2^-256）：验过了，算法、消息、密钥就都定了。
+
+type Jac = { x: bigint; y: bigint; z: bigint } | null;
+const modP = (a: bigint): bigint => { const r = a % SM2_P; return r < 0n ? r + SM2_P : r; };
+const modN = (a: bigint): bigint => { const r = a % SM2_N; return r < 0n ? r + SM2_N : r; };
+function invMod(a: bigint, m: bigint): bigint {
+  let r0 = a % m, r1 = m, x0 = 1n, x1 = 0n;
+  if (r0 < 0n) r0 += m;
+  while (r1 !== 0n) { const q = r0 / r1; [r0, r1] = [r1, r0 - q * r1]; [x0, x1] = [x1, x0 - q * x1]; }
+  return ((x0 % m) + m) % m;
+}
+/** 雅可比坐标（x = X/Z²，y = Y/Z³）的倍点、点加：中间不求逆，最后换回仿射坐标时求一次 */
+function jDbl(P: Jac): Jac {
+  if (!P || P.y === 0n) return null;
+  const xx = modP(P.x * P.x), yy = modP(P.y * P.y), yyyy = modP(yy * yy), zz = modP(P.z * P.z);
+  const s = modP(4n * P.x * yy), m = modP(3n * xx + SM2_A * zz * zz);
+  const x = modP(m * m - 2n * s);
+  return { x, y: modP(m * (s - x) - 8n * yyyy), z: modP(2n * P.y * P.z) };
+}
+function jAdd(P: Jac, Q: Jac): Jac {
+  if (!P) return Q;
+  if (!Q) return P;
+  const z1z1 = modP(P.z * P.z), z2z2 = modP(Q.z * Q.z);
+  const u1 = modP(P.x * z2z2), u2 = modP(Q.x * z1z1);
+  const s1 = modP(P.y * Q.z * z2z2), s2 = modP(Q.y * P.z * z1z1);
+  if (u1 === u2) return s1 === s2 ? jDbl(P) : null;
+  const h = modP(u2 - u1), r = modP(s2 - s1), hh = modP(h * h), hhh = modP(h * hh), v = modP(u1 * hh);
+  const x = modP(r * r - hhh - 2n * v);
+  return { x, y: modP(r * (v - x) - s1 * hhh), z: modP(P.z * Q.z * h) };
+}
+function jMul(k: bigint, P: Jac): Jac {
+  let R: Jac = null;
+  let Q = P;
+  for (let e = k; e > 0n; e >>= 1n) { if (e & 1n) R = jAdd(R, Q); Q = jDbl(Q); }
+  return R;
+}
+function affine(P: Jac): { x: bigint; y: bigint } | null {
+  if (!P) return null;
+  const zi = invMod(P.z, SM2_P), zi2 = modP(zi * zi);
+  return { x: modP(P.x * zi2), y: modP(P.y * zi2 * zi) };
+}
+const G_JAC: Jac = { x: SM2_GX, y: SM2_GY, z: 1n };
+/** k·G（仿射坐标）；无穷远点给 null */
+export function sm2MulG(k: bigint): { x: bigint; y: bigint } | null {
+  return affine(jMul(modN(k), G_JAC));
+}
+/** 私钥 d 的公钥 d·G，写成 04 ‖ x ‖ y（小写十六进制） */
+export function sm2PublicOf(d: bigint): string | null {
+  if (d <= 0n || d >= SM2_N) return null;
+  const p = sm2MulG(d);
+  return p ? '04' + hex64(p.x) + hex64(p.y) : null;
+}
+/** 标准的 Z 值：SM3(ENTL ‖ 用户 ID ‖ a ‖ b ‖ Gx ‖ Gy ‖ Px ‖ Py)，ENTL 是用户 ID 的位数（两个字节，大端） */
+export function sm2Za(publicKey: string, userId: Bytes): Bytes {
+  const bits = userId.length * 8;
+  const fixed = hexBytes(hex64(SM2_A) + hex64(SM2_B) + hex64(SM2_GX) + hex64(SM2_GY) + publicKey.slice(-128))!;
+  return sm3(concatBytes(new Uint8Array([(bits >>> 8) & 255, bits & 255]), userId, fixed));
+}
+/** 签名的 r、s：64 个字节接在一起的，或 DER（SEQUENCE { INTEGER r, INTEGER s }）的 */
+export function sm2SigOf(b: Bytes): { r: bigint; s: bigint; der: boolean } | null {
+  if (b.length === 64) return { r: big(b.subarray(0, 32)), s: big(b.subarray(32)), der: false };
+  if (b[0] !== 0x30) return null;
+  const seq = readTlv(b, 0);
+  if (!seq || seq.tag !== 0x30 || seq.next !== b.length) return null;
+  const r = readTlv(seq.v, 0);
+  const s = r && readTlv(seq.v, r.next);
+  if (!r || !s || r.tag !== 0x02 || s.tag !== 0x02 || s.next !== seq.v.length || r.v.length > 33 || s.v.length > 33) return null;
+  return { r: big(r.v), s: big(s.v), der: true };
+}
+/** r、s 对公钥 P 验签时的 x1（s·G + t·P 的横坐标）：与摘要无关，几种摘要的算法共用 */
+function sigX1(r: bigint, s: bigint, P: { x: bigint; y: bigint }): bigint | null {
+  if (r <= 0n || r >= SM2_N || s <= 0n || s >= SM2_N) return null;
+  const t = modN(r + s);
+  if (t === 0n) return null;
+  const X = affine(jAdd(jMul(s, G_JAC), jMul(t, { x: P.x, y: P.y, z: 1n })));
+  return X ? X.x : null;
+}
+
+export interface Sm2SignMatch {
+  /** 记录到的哪一次调用（calls 里的 id） */
+  id: number;
+  /** args 里的下标：消息、密钥 */
+  msg: number;
+  key: number;
+  /** 记录到的是私钥（公钥由它算出）还是公钥 */
+  keyKind: 'private' | 'public';
+  /** 公钥：04 ‖ x ‖ y */
+  publicKey: string;
+  /** 摘要：za = SM3(Z ‖ 消息)（标准的）；sm3 = SM3(消息)，不带 Z；raw = 消息本身就是摘要 */
+  hash: 'za' | 'sm3' | 'raw';
+  /** hash 是 za 时用的用户 ID */
+  userId?: string;
+  /** 消息按什么换成字节：utf8；hex（消息是十六进制写的字节）；bytes（记录到的就是字节） */
+  msgAs: 'utf8' | 'hex' | 'bytes';
+  /** 签名是 DER 写的（不是 r ‖ s 接在一起） */
+  der: boolean;
+}
+export const SM2_DEFAULT_USER_ID = '1234567812345678';
+
+/** 一个记录到的值能不能当 SM2 私钥（1 ≤ d < n 的 32 字节整数，十六进制前面可以多一个 00） */
+function privateOf(a: { s?: string; h?: string }): bigint | null {
+  const h = a.h ?? (a.s !== undefined && /^(?:00)?[0-9a-fA-F]{64}$/.test(a.s.trim()) ? a.s.trim() : null);
+  if (!h || !/^(?:00)?[0-9a-fA-F]{64}$/.test(h)) return null;
+  const d = BigInt('0x' + h);
+  return d > 0n && d < SM2_N ? d : null;
+}
+/** 一个记录到的值能不能当 SM2 公钥（曲线上的点，十六进制带不带 04 都认） */
+function publicOf(a: { s?: string; h?: string }): string | null {
+  const t = a.h ?? a.s;
+  return t !== undefined && t.length <= 132 ? sm2PointHex(t) : null;
+}
+
+/**
+ * 这个值是不是记录到的某次调用里的密钥对某个参数做的 SM2 签名（见上面）。calls 按「最可能」排好，验过的第一个就返回；
+ * 签名本身、密钥都不当消息。都验不过返回 null
+ */
+export function sm2SignMatch(value: string, calls: { id: number; args: { s?: string; h?: string }[] }[], maxMs = 3000): Sm2SignMatch | null {
+  const v = value.trim();
+  const bytes = /^[0-9a-fA-F]+$/.test(v) && v.length % 2 === 0 ? hexBytes(v) : base64Bytes(v.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, ''));
+  if (!bytes) return null;
+  const sig = sm2SigOf(bytes);
+  if (!sig) return null;
+  const t0 = Date.now();
+  const pubOfPriv = new Map<bigint, string | null>();
+  const x1Of = new Map<string, bigint | null>();
+  const defaultId = new TextEncoder().encode(SM2_DEFAULT_USER_ID);
+  for (const c of calls) {
+    if (Date.now() - t0 > maxMs) break;
+    const args = c.args.slice(0, 16);
+    const keys: { i: number; kind: Sm2SignMatch['keyKind']; pub: string }[] = [];
+    args.forEach((a, i) => {
+      const d = privateOf(a);
+      if (d !== null) {
+        if (!pubOfPriv.has(d)) pubOfPriv.set(d, sm2PublicOf(d));
+        const pub = pubOfPriv.get(d);
+        if (pub) keys.push({ i, kind: 'private', pub });
+      }
+      const pub = publicOf(a);
+      if (pub) keys.push({ i, kind: 'public', pub });
+    });
+    if (!keys.length) continue;
+    for (const k of keys) {
+      if (!x1Of.has(k.pub)) x1Of.set(k.pub, sigX1(sig.r, sig.s, { x: BigInt('0x' + k.pub.slice(2, 66)), y: BigInt('0x' + k.pub.slice(66)) }));
+      const x1 = x1Of.get(k.pub);
+      if (x1 === null || x1 === undefined) continue;
+      const ok = (e: Bytes): boolean => modN(big(e) + x1) === sig.r;
+      // 用户 ID：默认的，和这次调用里像用户 ID 的短字符串
+      const ids: Bytes[] = [defaultId, ...args.filter((a, i) => i !== k.i && a.s !== undefined && a.s.length > 0 && a.s.length <= 64 && a.s !== SM2_DEFAULT_USER_ID).map((a) => new TextEncoder().encode(a.s!))];
+      for (let mi = 0; mi < args.length; mi++) {
+        const a = args[mi];
+        if (mi === k.i || keys.some((x) => x.i === mi)) continue;
+        const forms: { b: Bytes; as: Sm2SignMatch['msgAs'] }[] = [];
+        if (a.h !== undefined) { const b = hexBytes(a.h); if (b) forms.push({ b, as: 'bytes' }); }
+        else if (a.s !== undefined) {
+          if (a.s.length > 1_000_000) continue;
+          forms.push({ b: new TextEncoder().encode(a.s), as: 'utf8' });
+          if (/^[0-9a-fA-F]+$/.test(a.s) && a.s.length % 2 === 0) { const b = hexBytes(a.s); if (b) forms.push({ b, as: 'hex' }); }
+        }
+        for (const fm of forms) {
+          // 签名的值本身当消息的不算（验签那一次的参数里有签名）
+          if (fm.b.length === bytes.length && fm.b.every((x, j) => x === bytes[j])) continue;
+          for (let u = 0; u < ids.length; u++) {
+            if (ok(sm3(concatBytes(sm2Za(k.pub, ids[u]), fm.b)))) return { id: c.id, msg: mi, key: k.i, keyKind: k.kind, publicKey: k.pub, hash: 'za', userId: new TextDecoder().decode(ids[u]), msgAs: fm.as, der: sig.der };
+          }
+          if (ok(sm3(fm.b))) return { id: c.id, msg: mi, key: k.i, keyKind: k.kind, publicKey: k.pub, hash: 'sm3', msgAs: fm.as, der: sig.der };
+          if (ok(fm.b)) return { id: c.id, msg: mi, key: k.i, keyKind: k.kind, publicKey: k.pub, hash: 'raw', msgAs: fm.as, der: sig.der };
+        }
+      }
+    }
+  }
+  return null;
+}

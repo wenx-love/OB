@@ -25,7 +25,7 @@ import type { NodePath } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
 import { detectCryptoConstants, fnName, publishedNames } from './crypto-detect.js';
-import { type Bytes, utf8Bytes, hexOf, hexBytes, base64Of, DIGESTS, type DigestName } from './algo-kit.js';
+import { type Bytes, utf8Bytes, hexOf, hexBytes, base64Of, base64Bytes, DIGESTS, type DigestName } from './algo-kit.js';
 import { isBinaryString } from './binary-payload.js';
 import { valueShape, digestsOfSize, type DigestKind } from './field-verdict.js';
 
@@ -197,6 +197,8 @@ export interface CallMatch {
   output?: string;
   /** 只取了十六进制的一段：第 from+1～to 个字符（共 of 个） */
   slice?: { from: number; to: number; of: number };
+  /** returned-bytes 且返回值是字符串：它是按什么写的字节（十六进制、Base64），页面换了一种写法发出去 */
+  retAs?: 'hex' | 'base64';
 }
 export interface CallSearch {
   /** 对上的（返回值对上的在前，重算对上的在后；同一次调用可以两样都对上） */
@@ -270,6 +272,11 @@ export function matchCalls(value: string, calls: RecordedCall[], opts: { extra?:
     if (typeof r.s === 'string') {
       if (r.s === v) res.matches.push({ id: c.id, how: 'returned' });
       else if (!bin && v.length >= MIN_SLICE && r.s.length <= MAX_ARG && r.s.includes(v)) res.matches.push({ id: c.id, how: 'returned-part' });
+      else {
+        // 2026-12-06 nhsa 的 signData：sm-crypto 的 doSignature 返回十六进制的字符串，页面换成 Base64 发出去——字节相同就是它返回的
+        const as = textBytesHex(r.s);
+        if (as && as.hex.length >= 16 && sameBytes(as.hex)) res.matches.push({ id: c.id, how: 'returned-bytes', output: outputName(shape.enc), retAs: as.as });
+      }
     } else if (typeof r.h === 'string' && r.h.length >= 16 && sameBytes(r.h)) {
       res.matches.push({ id: c.id, how: 'returned-bytes', output: bin ? BINARY_OUTPUT : outputName(shape.enc) });
     }
@@ -323,6 +330,14 @@ export function matchCalls(value: string, calls: RecordedCall[], opts: { extra?:
     if (hit) { res.matches.push(hit); break; }
   }
   return res;
+}
+/** 字符串是十六进制或 Base64 写的字节：这些字节的十六进制（小写）；都不是给 null */
+function textBytesHex(s: string): { hex: string; as: 'hex' | 'base64' } | null {
+  const t = s.trim();
+  if (t.length < 16 || t.length > MAX_ARG) return null;
+  if (/^[0-9a-fA-F]+$/.test(t) && t.length % 2 === 0) return { hex: t.toLowerCase(), as: 'hex' };
+  if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(t)) { const b = base64Bytes(t.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '')); if (b) return { hex: hexOf(b), as: 'base64' }; }
+  return null;
 }
 function outputName(enc: string | null): string {
   return enc === 'hex' ? '十六进制（小写）' : enc === 'HEX' ? '十六进制（大写）' : enc === 'base64url' ? 'Base64（URL 写法）' : enc === 'base64' ? 'Base64' : '原样';
@@ -391,6 +406,96 @@ export function explainText(text: string, atoms: { label: string; text: string }
     return [...(left ? cut({ text: left }, depth + 1) : []), { text: part.text.slice(b.at, b.at + b.len), label: b.label }, ...(right ? cut({ text: right }, depth + 1) : [])];
   };
   return out.flatMap((part) => cut(part, 0));
+}
+
+/**
+ * 2026-12-06 nhsa 的 signData：签名原文里的 data={"pageNum":"1","pageSize":"10","queryDataSource":"es","regnCode":"330100"}
+ * 是业务参数 {"addr":"","regnCode":"330100",…,"pageNum":1,…}（也就是 SM4 加密的明文）按键排序、去掉空值、值都写成字符串之后的 JSON。
+ * 按值切的话，这一段只剩零碎的几个字符对得上（330100 还碰巧与一个 Cookie 相同）。签名、摘要之前把参数这样规整一遍很常见
+ * （sign = MD5(排好序的参数 + 密钥)），所以通用地认：消息里的每一段 JSON，与别处见到的 JSON（请求体、记录到的调用的参数）
+ * 按这几种改写比，改写后一个字符不差的，整段标成「那个 JSON（按键排序、去掉空值……）」。
+ */
+type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
+const JSON_STEPS = ['按键排序', '去掉空值', '值都写成字符串'] as const;
+function rewriteJson(x: Json, sort: boolean, drop: boolean, str: boolean): Json {
+  if (Array.isArray(x)) return x.map((y) => rewriteJson(y, sort, drop, str));
+  if (x && typeof x === 'object') {
+    const keys = Object.keys(x);
+    if (sort) keys.sort();
+    const o: { [k: string]: Json } = {};
+    for (const k of keys) {
+      const v = x[k];
+      if (drop && (v === null || v === '' || (Array.isArray(v) && v.length === 0))) continue;
+      o[k] = rewriteJson(v, sort, drop, str);
+    }
+    return o;
+  }
+  if (str && (typeof x === 'number' || typeof x === 'boolean')) return String(x);
+  return x;
+}
+/** text 里的每一段 JSON（对象、数组；开头的 { [ 到配对的 } ]，字符串里的括号不算）：位置和解析出来的值 */
+function jsonSegments(text: string, max = 24): { text: string; value: Json }[] {
+  const out: { text: string; value: Json }[] = [];
+  for (let i = 0; i < text.length && out.length < max; i++) {
+    const ch = text[i];
+    if (ch !== '{' && ch !== '[') continue;
+    let depth = 0, inStr = false, end = -1;
+    for (let j = i; j < text.length; j++) {
+      const c = text[j];
+      if (inStr) { if (c === '\\') j++; else if (c === '"') inStr = false; continue; }
+      if (c === '"') inStr = true;
+      else if (c === '{' || c === '[') depth++;
+      else if (c === '}' || c === ']') { depth--; if (depth === 0) { end = j + 1; break; } }
+    }
+    if (end < 0) continue;
+    const seg = text.slice(i, end);
+    try {
+      const v = JSON.parse(seg) as Json;
+      if (v && typeof v === 'object' && (Array.isArray(v) ? v.length : Object.keys(v).length)) { out.push({ text: seg, value: v }); i = end - 1; }
+    } catch { /* 不是 JSON */ }
+  }
+  return out;
+}
+/** 一段 JSON 文字里所有的对象、数组（连同嵌在里面的，最多 3 层），带着它在里面的路径 */
+function jsonValuesOf(text: string): { path: string; value: Json }[] {
+  const t = text.trim();
+  if (t.length < 2 || t.length > 200_000 || (t[0] !== '{' && t[0] !== '[')) return [];
+  let v: Json;
+  try { v = JSON.parse(t) as Json; } catch { return []; }
+  const out: { path: string; value: Json }[] = [];
+  const walk = (x: Json, path: string, depth: number): void => {
+    if (!x || typeof x !== 'object' || out.length >= 40) return;
+    out.push({ path, value: x });
+    if (depth >= 3) return;
+    if (Array.isArray(x)) x.slice(0, 8).forEach((y, i) => walk(y, path + '[' + i + ']', depth + 1));
+    else for (const k of Object.keys(x)) walk(x[k], path ? path + '.' + k : k, depth + 1);
+  };
+  walk(v, '', 0);
+  return out;
+}
+/**
+ * 消息 text 里的 JSON 是由 sources（别处见到的 JSON 文字）里的哪一个改写出来的。给 explainText 当值用：
+ * label 写明出处和改写的步骤（原样相同的不写步骤），text 是消息里那一段
+ */
+export function jsonForms(text: string, sources: { label: string; text: string }[]): { label: string; text: string }[] {
+  const segs = jsonSegments(text);
+  if (!segs.length) return [];
+  const vals = sources.flatMap((s) => jsonValuesOf(s.text).map((x) => ({ label: s.label + (x.path ? ' 里的 ' + x.path : ''), value: x.value })));
+  const out: { label: string; text: string }[] = [];
+  for (const seg of segs) {
+    let hit: { label: string; text: string } | null = null;
+    for (const src of vals) {
+      for (let m = 0; m < 8 && !hit; m++) {
+        const sort = !!(m & 1), drop = !!(m & 2), str = !!(m & 4);
+        if (JSON.stringify(rewriteJson(src.value, sort, drop, str)) !== seg.text) continue;
+        const steps = JSON_STEPS.filter((_, k) => (m >> k) & 1);
+        hit = { label: src.label + (steps.length ? '（' + steps.join('、') + '）' : ''), text: seg.text };
+      }
+      if (hit) break;
+    }
+    if (hit) out.push(hit);
+  }
+  return out;
 }
 
 // ── 4. 页面自己写的算法：从写这个字段的函数往里追 ──
