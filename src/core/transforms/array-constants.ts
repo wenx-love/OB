@@ -14,7 +14,7 @@ import * as t from '@babel/types';
 import type { File } from '@babel/types';
 import type { NodePath } from '@babel/traverse';
 import { traverse, generate } from './_common.js';
-import { arrayTableProof, tableMayYield, type TableValue } from '../array-tables.js';
+import { arrayTableReads, itemMayYield, type TableValue } from '../array-tables.js';
 import type { SourceRange } from './control-flow-recovery.js';
 
 export interface ArrayConstantRecord {
@@ -50,34 +50,31 @@ function valueNode(v: TableValue, scope: NodePath['scope']): t.Expression | null
   return t.numericLiteral(v);
 }
 
-/** 再也换不出值的语法树（没有这种写法，或者证明出的表没有剩下能换成值的读取）：之后的轮次直接跳过 */
-const exhausted = new WeakSet<t.Node>();
-
-/** 实参里有数组字面量的立即调用（不建路径扫一遍） */
+/**
+ * 有实参是数组字面量、数组里有能读出值的项的立即调用（不建路径扫一遍）。
+ * 每一轮都重新看，不记「换完了」：同一轮后面的变换会把 "a"+"b" 折成字面量、删掉死分支里对表的写入、
+ * 把对象里的方法展开成立即调用、把 n[o] 变成 n[5]（2026-12-06 7c 审查 da4f8a6）
+ */
 function hasCandidate(ast: File): boolean {
   let found = false;
   t.traverseFast(ast.program, (n) => {
-    if (!found && t.isCallExpression(n) && (t.isFunctionExpression(n.callee) || t.isArrowFunctionExpression(n.callee)) && n.arguments.some((a) => t.isArrayExpression(a))) found = true;
+    if (found || !t.isCallExpression(n) || !(t.isFunctionExpression(n.callee) || t.isArrowFunctionExpression(n.callee))) return;
+    found = n.arguments.some((a) => t.isArrayExpression(a) && a.elements.some(itemMayYield));
   });
   return found;
 }
 
 /**
  * 证明为只读的数组表，读取换成读出的项（原地修改语法树；每次都重新建立作用域信息、重新证明）。
- * 清遍历缓存会让同一轮后面的变换重新建作用域（大脚本要几百毫秒）：没有这种写法的脚本、再也换不出值的语法树不清、不证明。
- * 一轮里一项都没换成时不算换完：同一轮后面的变换（解码出的局部变量、折叠）还可能把 n[o] 变成 n[5]
+ * 清遍历缓存会让同一轮后面的变换重新建作用域（大脚本要几百毫秒）：这一轮没有这种写法时不清、不证明
  */
 export function inlineArrayConstants(ast: File): ArrayConstantRecord[] {
-  if (exhausted.has(ast)) return [];
-  if (!hasCandidate(ast)) { exhausted.add(ast); return []; }
+  if (!hasCandidate(ast)) return [];
   (traverse as any).cache?.clear?.();
   let program: NodePath<t.Program> | null = null;
   traverse(ast, { Program(p) { program = p; p.stop(); } });
   if (!program) return [];
-  const proof = arrayTableProof(program, true);
-  // 变换不会新添对表（或它的别名）的引用：没有剩下读取、或者表里没有能读出值的项，以后也换不出来
-  if (!proof.tables.some(tableMayYield)) { exhausted.add(ast); return []; }
-  const reads = proof.reads;
+  const reads = arrayTableReads(program, true);
   if (reads.size === 0) return [];
   const out: ArrayConstantRecord[] = [];
   for (const r of reads.values()) {

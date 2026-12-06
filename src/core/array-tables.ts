@@ -371,14 +371,14 @@ export function readsArgumentsReflectively(anyPath: NodePath): boolean {
   return reflectiveIn(anyPath.scope.getProgramParent().path.node);
 }
 
-/** 同一次证明得到的表和全部读取（fresh 见 arrayTableReads） */
-export function arrayTableProof(anyPath: NodePath, fresh = false): { reads: Map<t.Node, TableRead>; tables: ArrayTable[] } {
-  return built(anyPath, fresh);
-}
-
-/** 表里还有读取、而且有能读出值的项（字面量、内置名字）：只由函数、对象组成的数组怎么读都换不成值 */
-export function tableMayYield(tb: ArrayTable): boolean {
-  return tb.reads.length > 0 && tb.arr.elements.some((_, k) => elementAt(tb.arr, k, tb.arrScope) !== null);
+/**
+ * 数组里的这一项可能读出值（字面量，或没有被遮蔽时的内置名字）。不看作用域，给不建路径的快速扫描用：
+ * 只由函数、对象组成的数组（webpack 的模块数组之类）怎么读都换不成值
+ */
+export function itemMayYield(e: t.Node | null): boolean {
+  if (!e || t.isSpreadElement(e)) return false;
+  if (literalOf(e) !== NOT) return true;
+  return t.isIdentifier(e) && (GLOBAL_VALUES.has(e.name) || TABLE_GLOBALS.has(e.name));
 }
 
 /** 脚本里能证明只读的数组表（与 arrayTableReads 同一次证明、同一份缓存） */
