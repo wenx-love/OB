@@ -54,6 +54,7 @@ import { runLocalJob, type VmInterpreterSpot, type LocalJob, type SitesResult, t
 import { nodeDecryptCode } from '../../core/cipher-export.js';
 import { valueLifecycle, sharedBlock, msTimestampParam, expiryText, type SharedBlock } from '../../core/value-history.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
+import { plainJson, candidatesKey } from '../../core/view-key.js';
 
 interface Script {
   url: string;
@@ -730,10 +731,14 @@ interface RuntimeForView {
  * 规划时解析过的脚本、建过的位置索引接着用。Worker 用不了、出错、5 分钟没算完就照旧在这里算
  */
 async function validateAndDryRun(captures: ReturnType<typeof allCaptures>, scripts: ValidationScript[]): Promise<{ report: ReturnType<typeof validateCaptures>; dry: Awaited<ReturnType<typeof dryRunReplacements>> }> {
-  type Got = { report: ReturnType<typeof validateCaptures>; dry: Awaited<ReturnType<typeof dryRunReplacements>> };
+  type Got = { report: ReturnType<typeof validateCaptures>; dry: Awaited<ReturnType<typeof dryRunReplacements>>; dryKeys?: Record<string, string> };
   let got: Got | null = null;
   try { got = (await manualPanel?.offThread<Got>({ op: 'validate-dry', captures, scripts }, 300_000)) ?? null; } catch { got = null; }
-  if (got && got.dry && Array.isArray(got.dry.candidates)) return got;
+  if (got && got.dry && Array.isArray(got.dry.candidates)) {
+    // 各脚本候选的摘要（Worker 里算好的）：生成还原视图时的缓存键不用在主线程上把几十 MB 的候选再写一遍 JSON
+    if (got.dryKeys && typeof got.dryKeys === 'object') dryKeysOf.set(got.dry, got.dryKeys);
+    return { report: got.report, dry: got.dry };
+  }
   const report = validateCaptures(captures, scripts);
   return { report, dry: await dryRunReplacements(report, scripts) };
 }
@@ -796,34 +801,50 @@ function fnv32(s: string): string {
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0;
   return h.toString(16).padStart(8, '0');
 }
-/** 视图参数的键；parts 是各项参数的摘要（诊断用：没命中时看是哪一项变了）。参数里有写不成 JSON 的值时返回 null（不复用） */
+/**
+ * 预检结果里各脚本自己那些候选的摘要（core/view-key.ts 的 dryKeysByScript），由算出它们的 Worker 一起给回来（validateAndDryRun）；
+ * 键是那一份预检结果对象本身
+ */
+const dryKeysOf = new WeakMap<object, Record<string, string>>();
+/**
+ * 源码的摘要：同一份源码只算一次（几次生成视图用的都是同一份）。键就是源码本身，留着它就留着那份源码：
+ * 只留最近的 SOURCE_DIGEST_MAX 份（刷新后旧的源码不该因为这里一直占着内存；算一份 3.4 MB 的也只要几毫秒）
+ */
+const SOURCE_DIGEST_MAX = 4;
+const sourceDigests = new Map<string, string>();
+async function sourceDigest(src: string): Promise<string> {
+  const got = sourceDigests.get(src);
+  if (got) return got;
+  const d = await sha256Hex(src);
+  if (sourceDigests.size >= SOURCE_DIGEST_MAX) sourceDigests.delete(sourceDigests.keys().next().value as string);
+  sourceDigests.set(src, d);
+  return d;
+}
+/**
+ * 视图参数的键；parts 是各项参数的摘要（诊断用：没命中时看是哪一项变了）。参数里有写不成 JSON 的值时返回 null（不复用）。
+ * 2026-12-06 源码和候选只放摘要（见 core/view-key.ts）：nhsa 的 app.js 原来这一步在主线程上 927 ms
+ */
 async function viewCacheKey(params: { script: ValidationScript; dryRunResult: RuntimeForView['dry'] } & Record<string, unknown>): Promise<{ key: string; parts: Record<string, string> } | null> {
   const self = params.script.scriptId;
-  const own = params.dryRunResult ? params.dryRunResult.candidates.filter((c) => c.scriptId === self) : [];
-  const norm: Record<string, unknown> = { ...params, script: { ...params.script, scriptId: own.length ? self : '' }, dryRunResult: own };
-  let plain = true;
-  // 看原值（this[k]）：Date 等先经 toJSON 变成字符串，只看转换后的值认不出来
-  const replacer = function (this: any, k: string, v: unknown): unknown {
-    const raw = this[k];
-    if (raw === undefined) { if (Array.isArray(this)) plain = false; }
-    else if (typeof raw === 'number' && !Number.isFinite(raw)) plain = false;
-    else if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) { const p = Object.getPrototypeOf(raw); if (p !== Object.prototype && p !== null) plain = false; }
-    return v;
+  const dry = params.dryRunResult;
+  const own = dry ? dry.candidates.filter((c) => c.scriptId === self) : [];
+  const pre = dry ? dryKeysOf.get(dry) : undefined;
+  const ownKey = pre && (self in pre || own.length === 0) ? (pre[self] ?? await candidatesKey([])) : await candidatesKey(own);
+  if (!ownKey) return null;
+  const norm: Record<string, unknown> = {
+    ...params,
+    script: { ...params.script, scriptId: own.length ? self : '', source: 'sha256:' + await sourceDigest(params.script.source) },
+    dryRunResult: 'sha256:' + ownKey,
   };
   const parts: Record<string, string> = {};
   const pieces: string[] = [];
-  try {
-    for (const k of Object.keys(norm)) {
-      const s = JSON.stringify(norm[k], replacer) ?? 'undefined';
-      pieces.push(JSON.stringify(k) + ':' + s);
-      parts[k] = s.length > 200_000 ? 'len ' + s.length : fnv32(s);
-    }
-  } catch {
-    return null; // BigInt、循环引用
+  for (const k of Object.keys(norm)) {
+    const s = plainJson(norm[k]);
+    if (s === null) return null; // BigInt、循环引用、不是纯数据
+    pieces.push(JSON.stringify(k) + ':' + s);
+    parts[k] = s.length > 200_000 ? 'len ' + s.length : fnv32(s);
   }
-  if (!plain) return null;
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('{' + pieces.join(',') + '}'));
-  return { key: Array.from(new Uint8Array(buf), (x) => x.toString(16).padStart(2, '0')).join(''), parts };
+  return { key: await sha256Hex('{' + pieces.join(',') + '}'), parts };
 }
 function viewCacheGet(key: string, scriptId: string): RestoredView | null {
   const e = viewCache.get(key);

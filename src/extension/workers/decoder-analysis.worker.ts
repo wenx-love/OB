@@ -33,7 +33,8 @@
  * 原来在面板主线程上解析整个脚本（3.4 MB 要几秒），解析结果还一直留在面板里（几百 MB）；只要名字，在这里算完只交回名字
  *   { id, op: 'manual-plan', script, entry, name, call }  → planManualCapture 的返回值（不下断点解码时页面里求值的那几个调用）
  *   { id, op: 'manual-plans', script, items: [{ entry, name, call }] }  → 其中规划成功的那些（按原顺序），不下断点解码时沙箱补出的全部调用
- *   { id, op: 'validate-dry', captures, scripts }  → { report, dry }：validateCaptures + dryRunReplacements（应用解码值、生成还原视图之前）
+ *   { id, op: 'validate-dry', captures, scripts }  → { report, dry, dryKeys }：validateCaptures + dryRunReplacements（应用解码值、生成还原视图之前）；
+ *     dryKeys：各脚本候选的摘要（还原视图的缓存键用，core/view-key.ts）
  * 后两种原来也在面板主线程上解析、遍历整个脚本（nhsa 的 app.js：规划 2.7 秒、验证与预检 3 秒，各是一整段不响应）
  */
 import { discoverDecoders, discoveryForPanel, type DiscoveryResult } from '../../core/decoder-discovery.js';
@@ -42,6 +43,7 @@ import { computeCapturePlan, type CdpPosition } from '../../core/capture-plan.js
 import { collectDecoderCallSites, planManualCapture } from '../../core/manual-capture-convert.js';
 import { getScriptAst, validateCaptures, type ValidationScript } from '../../core/capture-validation.js';
 import { dryRunReplacements } from '../../core/replacement-dryrun.js';
+import { dryKeysByScript } from '../../core/view-key.js';
 import { buildRestoredViewFromParams } from '../../core/restored-view.js';
 import { runLocalJob, type LocalJob } from '../../core/local-analysis.js';
 import { parseCode } from '../../core/parser.js';
@@ -107,7 +109,10 @@ self.onmessage = (ev: MessageEvent<AnalysisRequest>) => {
       const r = req as any;
       const report = validateCaptures(r.captures, r.scripts);
       dryRunReplacements(report, r.scripts).then(
-        (dry) => { (self as any).postMessage({ id, ok: true, result: { report, dry } } as AnalysisResponse); },
+        async (dry) => {
+          const dryKeys = await dryKeysByScript(dry).catch(() => undefined);
+          (self as any).postMessage({ id, ok: true, result: { report, dry, dryKeys } } as AnalysisResponse);
+        },
         (err: any) => { (self as any).postMessage({ id, ok: false, error: err && err.message ? err.message : String(err) } as AnalysisResponse); },
       );
       return;
