@@ -46803,7 +46803,7 @@ function instantiate(spec, args) {
   };
   return build(spec.expr, null, null);
 }
-function staticKey(m) {
+function staticKey$1(m) {
   if (!m.computed && libExports$2.isIdentifier(m.property)) return m.property.name;
   if (m.computed && libExports$2.isStringLiteral(m.property)) return m.property.value;
   return null;
@@ -47069,7 +47069,7 @@ function inlineReadOnlyObjects(ast) {
     const work = binding2.referencePaths.filter((r) => {
       const m = r.parentPath;
       if (!m?.isMemberExpression() || m.node.object !== r.node) return false;
-      const key = staticKey(m.node);
+      const key = staticKey$1(m.node);
       const v = key === null ? void 0 : plainKeys.get(key);
       if (!v) return false;
       const callee = m.parentPath?.isCallExpression() && m.parentPath.node.callee === m.node;
@@ -47104,7 +47104,7 @@ function inlineReadOnlyObjects(ast) {
     for (const r of refs) {
       const m = r.parentPath;
       if (!m.node || m.node.object !== r.node || !attached2(m)) continue;
-      const key = staticKey(m.node);
+      const key = staticKey$1(m.node);
       const entry = info.props.get(key);
       const call = m.parentPath;
       if (call?.isCallExpression() && call.node.callee === m.node) {
@@ -49655,7 +49655,7 @@ function unary(op, a) {
       return null;
   }
 }
-function binary(op, a, b) {
+function binary$1(op, a, b) {
   switch (op) {
     case "==":
       return { v: a == b };
@@ -49735,7 +49735,7 @@ function foldAround(p, gen, onKeepLoc) {
     } else if (par.isBinaryExpression()) {
       const a = literalValue(pn.left);
       const b = literalValue(pn.right);
-      const r = a && b ? binary(pn.operator, a.v, b.v) : null;
+      const r = a && b ? binary$1(pn.operator, a.v, b.v) : null;
       next = r ? toNode(r.v) : null;
     } else if (par.isLogicalExpression() && pn.left === cur.node) {
       const a = literalValue(pn.left);
@@ -54506,6 +54506,7 @@ function findFieldWriters(ast, code, field, ignoreCase = false, cookie = false) 
     const a = code.lastIndexOf("\n", pos2 - 1) + 1;
     let b = code.indexOf("\n", pos2);
     if (b < 0) b = code.length;
+    if (b - a > 400) return (pos2 > a ? "… " : "") + code.slice(pos2, Math.min(b, pos2 + 160)).trim();
     return code.slice(a, b).trim().slice(0, 160);
   };
   const add = (kind, node2, p) => {
@@ -56261,6 +56262,441 @@ function rsaKeySpots(code, max = 8) {
   }
   return out;
 }
+const FOLDABLE = /* @__PURE__ */ new Set(["+", "-", "*", "/", "%", "**", "==", "!=", "===", "!==", "<", "<=", ">", ">=", "<<", ">>", ">>>", "&", "|", "^"]);
+const MAX_VALUES = 4096;
+const DISPATCH = /^\d+(?:\|\d+)+$/;
+const KEYS = libExports$2.VISITOR_KEYS;
+const NUMBER_EXPRESSIONS = 8;
+function binary(op, x, y) {
+  switch (op) {
+    case "+":
+      return x + y;
+    case "-":
+      return x - y;
+    case "*":
+      return x * y;
+    case "/":
+      return x / y;
+    case "%":
+      return x % y;
+    case "**":
+      return x ** y;
+    case "==":
+      return x == y;
+    case "!=":
+      return x != y;
+    case "===":
+      return x === y;
+    case "!==":
+      return x !== y;
+    case "<":
+      return x < y;
+    case "<=":
+      return x <= y;
+    case ">":
+      return x > y;
+    case ">=":
+      return x >= y;
+    case "<<":
+      return x << y;
+    case ">>":
+      return x >> y;
+    case ">>>":
+      return x >>> y;
+    case "&":
+      return x & y;
+    case "|":
+      return x | y;
+    case "^":
+      return x ^ y;
+  }
+  return void 0;
+}
+function staticKey(m) {
+  if (!m.computed) return m.property.type === "Identifier" ? m.property.name : null;
+  return m.property.type === "StringLiteral" ? m.property.value : null;
+}
+function propValue(v) {
+  switch (v?.type) {
+    case "StringLiteral":
+    case "NumericLiteral":
+    case "BooleanLiteral":
+    case "NullLiteral":
+    case "UnaryExpression":
+    case "BinaryExpression":
+    case "ConditionalExpression":
+    case "MemberExpression":
+    case "CallExpression":
+    case "FunctionExpression":
+      return true;
+  }
+  return false;
+}
+function isWrapper(f) {
+  return f.type === "FunctionExpression" && !f.async && !f.generator && f.params.every((p) => p.type === "Identifier") && f.body.body.length === 1 && f.body.body[0].type === "ReturnStatement" && !!f.body.body[0].argument;
+}
+function isForwarder(f) {
+  if (!isWrapper(f)) return false;
+  const e = f.body.body[0].argument;
+  const params = new Set(f.params.map((p) => p.name));
+  const isParam = (x) => x.type === "Identifier" && params.has(x.name);
+  if (e.type === "BinaryExpression" || e.type === "LogicalExpression") return isParam(e.left) && isParam(e.right);
+  if (e.type === "CallExpression") return isParam(e.callee) && e.arguments.every(isParam);
+  if (e.type === "UnaryExpression") return isParam(e.argument);
+  return false;
+}
+function usesMember(f) {
+  let hit = false;
+  libExports$2.traverseFast(f.body, (x) => {
+    if (x.type === "CallExpression" && x.callee.type === "MemberExpression" || x.type === "MemberExpression" && x.computed) hit = true;
+  });
+  return hit;
+}
+function sourceMayName(code, field) {
+  if (!field || field.includes("\\") || /[^\x20-\x7e]/.test(field)) return true;
+  if (String(Number(field)) === field) return true;
+  const text2 = code.includes("\\") ? code.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]{1,6})\}|([0-3][0-7]{0,2}|[4-7][0-7]?)|(\r\n|[\s\S]))/g, (_m, x, u, ub, oct, other) => {
+    if (x !== void 0) return String.fromCharCode(parseInt(x, 16));
+    if (u !== void 0) return String.fromCharCode(parseInt(u, 16));
+    if (ub !== void 0) {
+      const cp = parseInt(ub, 16);
+      return cp <= 1114111 ? String.fromCodePoint(cp) : "";
+    }
+    if (oct !== void 0) return String.fromCharCode(parseInt(oct, 8));
+    if (other === "\n" || other === "\r\n" || other === "\r" || other === "\u2028" || other === "\u2029") return "";
+    return "nrtbfv".includes(other) ? " " : other;
+  }) : code;
+  return text2.toLowerCase().includes(field.toLowerCase());
+}
+function viewGain(ast, field, ignoreCase = false, cookie = false) {
+  try {
+    return gainOf(ast, field, ignoreCase, cookie);
+  } catch (err) {
+    if (err instanceof RangeError) return "deep";
+    throw err;
+  }
+}
+function gainOf(ast, field, ignoreCase, cookie) {
+  const fold = (s) => ignoreCase ? s.toLowerCase() : s;
+  const F = fold(field);
+  const FL = field.toLowerCase();
+  const esc = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const inText = cookie ? new RegExp("(^|;\\s*)" + esc + "=") : new RegExp("(^|[?&])" + esc + "=", ignoreCase ? "i" : "");
+  const objects = /* @__PURE__ */ new Map();
+  const emptyInit = /* @__PURE__ */ new Set();
+  const assigned = [];
+  const aliases = /* @__PURE__ */ new Map();
+  let dispatch = false;
+  let split = false;
+  let numberExprs = 0;
+  const leavesMemo = /* @__PURE__ */ new Map();
+  const leaves = (n) => {
+    switch (n.type) {
+      case "StringLiteral":
+        return -1;
+      case "NumericLiteral":
+        return 1;
+      case "UnaryExpression":
+        return n.operator === "-" && n.argument.type === "NumericLiteral" ? 1 : 0;
+      case "BinaryExpression": {
+        const hit = leavesMemo.get(n);
+        if (hit !== void 0) return hit;
+        const a = leaves(n.left);
+        const b = a ? leaves(n.right) : 0;
+        const r = !a || !b ? 0 : a < 0 || b < 0 ? -(Math.abs(a) + Math.abs(b)) : a + b;
+        leavesMemo.set(n, r);
+        return r;
+      }
+    }
+    return 0;
+  };
+  const addProp = (name, key, value) => {
+    let o = objects.get(name);
+    if (!o) {
+      o = /* @__PURE__ */ new Map();
+      objects.set(name, o);
+    }
+    const l = o.get(key);
+    if (l) l.push(value);
+    else o.set(key, [value]);
+  };
+  const collect = (n, inLiteral) => {
+    if (!n || typeof n.type !== "string") return;
+    let inside2 = inLiteral;
+    switch (n.type) {
+      case "BinaryExpression":
+        if (!inLiteral) {
+          const k = leaves(n);
+          if (k) {
+            inside2 = true;
+            if (k >= 3) numberExprs++;
+          }
+        }
+        break;
+      case "MemberExpression":
+      case "OptionalMemberExpression":
+        if (n.computed && n.property.type === "BinaryExpression" && leaves(n.property) < 0) split = true;
+        break;
+      case "VariableDeclarator":
+        if (n.id.type !== "Identifier" || !n.init) break;
+        if (n.init.type === "ObjectExpression") {
+          if (n.init.properties.length === 0) emptyInit.add(n.id.name);
+          for (const p of n.init.properties) {
+            if (p.type !== "ObjectProperty" || p.computed || !propValue(p.value)) continue;
+            const k = p.key.type === "Identifier" ? p.key.name : p.key.type === "StringLiteral" ? p.key.value : null;
+            if (k !== null) addProp(n.id.name, k, p.value);
+          }
+        } else if (n.init.type === "Identifier") {
+          let s = aliases.get(n.id.name);
+          if (!s) {
+            s = /* @__PURE__ */ new Set();
+            aliases.set(n.id.name, s);
+          }
+          s.add(n.init.name);
+        }
+        break;
+      case "AssignmentExpression":
+        if (n.operator === "=" && n.left.type === "MemberExpression" && n.left.object.type === "Identifier" && propValue(n.right)) {
+          const k = staticKey(n.left);
+          if (k !== null) assigned.push({ name: n.left.object.name, key: k, value: n.right });
+        }
+        break;
+      case "StringLiteral":
+        if (DISPATCH.test(n.value)) dispatch = true;
+        break;
+    }
+    for (const k of KEYS[n.type] ?? []) {
+      const c = n[k];
+      if (Array.isArray(c)) {
+        for (const x of c) collect(x, inside2);
+      } else if (c) collect(c, inside2);
+    }
+  };
+  collect(ast.program, false);
+  if (dispatch) return "dispatch";
+  if (split) return "split";
+  if (numberExprs >= NUMBER_EXPRESSIONS) return "numbers";
+  for (const a of assigned) if (emptyInit.has(a.name)) addProp(a.name, a.key, a.value);
+  const propsMemo = /* @__PURE__ */ new Map();
+  const none = [];
+  const propsOf2 = (name, key, depth = 0) => {
+    const mk = depth === 0 ? name + "\0" + key : "";
+    if (mk) {
+      const hit = propsMemo.get(mk);
+      if (hit) return hit;
+    }
+    let out = objects.get(name)?.get(key) ?? none;
+    if (depth < 2) {
+      const al = aliases.get(name);
+      if (al) for (const a of al) {
+        const more = propsOf2(a, key, depth + 1);
+        if (more.length) out = out === none ? more : [...out, ...more];
+      }
+    }
+    if (mk) propsMemo.set(mk, out);
+    return out;
+  };
+  const memo = /* @__PURE__ */ new Map();
+  const busy = /* @__PURE__ */ new Set();
+  const union = (into, r) => {
+    if (r === "many") return false;
+    if (r) for (const v of r) into.add(v);
+    return into.size <= MAX_VALUES;
+  };
+  const ev = (n, env) => {
+    if (!n) return null;
+    switch (n.type) {
+      case "StringLiteral":
+      case "NumericLiteral":
+      case "BooleanLiteral":
+        return [n.value];
+      case "NullLiteral":
+        return [null];
+      case "Identifier":
+        return env && env.has(n.name) ? env.get(n.name) : null;
+      case "UnaryExpression":
+      case "BinaryExpression":
+      case "ConditionalExpression":
+      case "MemberExpression":
+      case "CallExpression":
+        break;
+      default:
+        return null;
+    }
+    if (env) return ev0(n, env);
+    const hit = memo.get(n);
+    if (hit !== void 0) return hit;
+    if (busy.has(n)) return null;
+    busy.add(n);
+    const r = ev0(n, null);
+    busy.delete(n);
+    memo.set(n, r);
+    return r;
+  };
+  const ev0 = (n, env) => {
+    switch (n.type) {
+      case "UnaryExpression": {
+        const a = n.argument;
+        if (n.operator === "!" && (a.type === "ArrayExpression" && a.elements.length === 0 || a.type === "ObjectExpression" && a.properties.length === 0)) return [false];
+        if (n.operator !== "-" && n.operator !== "+" && n.operator !== "!" && n.operator !== "~") return null;
+        const r = ev(a, env);
+        if (!r || r === "many") return r;
+        return [...new Set(r.map((x) => n.operator === "-" ? -x : n.operator === "+" ? +x : n.operator === "!" ? !x : ~x))];
+      }
+      case "BinaryExpression": {
+        if (!FOLDABLE.has(n.operator) || n.left.type === "PrivateName") return null;
+        const a = ev(n.left, env);
+        if (!a) return null;
+        const b = ev(n.right, env);
+        if (!b) return null;
+        if (a === "many" || b === "many" || a.length * b.length > MAX_VALUES) return "many";
+        const out = /* @__PURE__ */ new Set();
+        for (const x of a) for (const y of b) {
+          const v = binary(n.operator, x, y);
+          if (v !== void 0) out.add(v);
+        }
+        return out.size ? [...out] : null;
+      }
+      case "ConditionalExpression": {
+        const c = ev(n.test, env);
+        if (!c) return null;
+        const out = /* @__PURE__ */ new Set();
+        let any = false;
+        if (c === "many" || c.some((x) => !!x)) {
+          const r = ev(n.consequent, env);
+          if (r) any = true;
+          if (!union(out, r)) return "many";
+        }
+        if (c === "many" || c.some((x) => !x)) {
+          const r = ev(n.alternate, env);
+          if (r) any = true;
+          if (!union(out, r)) return "many";
+        }
+        return any ? [...out] : null;
+      }
+      case "MemberExpression": {
+        if (env || n.object.type !== "Identifier") return null;
+        const k = staticKey(n);
+        if (k === null) return null;
+        const props = propsOf2(n.object.name, k);
+        if (!props.length) return null;
+        const out = /* @__PURE__ */ new Set();
+        let any = false;
+        for (const v of props) {
+          if (v.type === "FunctionExpression") continue;
+          const r = ev(v, null);
+          if (r) any = true;
+          if (!union(out, r)) return "many";
+        }
+        return any ? [...out] : null;
+      }
+      case "CallExpression": {
+        const c = n.callee;
+        if (env || c.type !== "MemberExpression" || c.object.type !== "Identifier") return null;
+        const k = staticKey(c);
+        if (k === null) return null;
+        const props = propsOf2(c.object.name, k);
+        if (!props.length) return null;
+        const out = /* @__PURE__ */ new Set();
+        let any = false;
+        for (const f of props) {
+          if (!isWrapper(f) || f.params.length !== n.arguments.length) continue;
+          const inner = /* @__PURE__ */ new Map();
+          f.params.forEach((p, i) => inner.set(p.name, ev(n.arguments[i], null)));
+          const r = ev(f.body.body[0].argument, inner);
+          if (r) any = true;
+          if (!union(out, r)) return "many";
+        }
+        return any ? [...out] : null;
+      }
+    }
+    return null;
+  };
+  let why = null;
+  const sameKey = (v, anyCase) => typeof v === "string" ? anyCase ? v.toLowerCase() === FL : fold(v) === F : typeof v === "number" ? String(v) === field : false;
+  const keyAt = (e, anyCase = false) => {
+    if (why || !e || e.type === "StringLiteral" || e.type === "NumericLiteral" || e.type === "Identifier") return;
+    const r = ev(e, null);
+    if (r === "many") why = "many";
+    else if (r && r.some((v) => sameKey(v, anyCase))) why = "key";
+  };
+  const textAt = (r) => {
+    if (why || !r) return;
+    if (r === "many") why = "many";
+    else if (r.some((v) => typeof v === "string" && inText.test(v))) why = "query";
+  };
+  const walk2 = (n, folded) => {
+    if (why || !n || typeof n.type !== "string") return;
+    let inside2 = folded;
+    switch (n.type) {
+      case "ObjectProperty":
+        if (n.computed) keyAt(n.key);
+        break;
+      case "BinaryExpression":
+      case "ConditionalExpression":
+        if (!folded) {
+          const r = ev(n, null);
+          if (r) {
+            inside2 = true;
+            textAt(r);
+          }
+        }
+        break;
+      case "MemberExpression":
+      case "OptionalMemberExpression":
+        if (n.computed) keyAt(n.property);
+        if (!folded && n.type === "MemberExpression" && n.object.type === "Identifier") {
+          const r = ev(n, null);
+          if (r) {
+            inside2 = true;
+            textAt(r);
+          }
+        }
+        break;
+      case "CallExpression": {
+        const c = n.callee;
+        const a0 = n.arguments[0];
+        if (c.type === "MemberExpression" || c.type === "OptionalMemberExpression") {
+          const m = staticKey(c);
+          if (a0 && (m === "append" || m === "set")) keyAt(a0);
+          else if (a0 && m === "setRequestHeader") keyAt(a0, true);
+          if (c.type === "MemberExpression" && c.object.type === "Identifier" && m !== null) {
+            const props = propsOf2(c.object.name, m);
+            for (const f of props) {
+              if (why || !isWrapper(f) || f.params.length !== n.arguments.length) continue;
+              if (isForwarder(f)) {
+                why = "wrappers";
+                break;
+              }
+              if (usesMember(f)) for (const a of n.arguments) {
+                const r = ev(a, null);
+                if (r === "many") why = "many";
+                else if (r && r.some((v) => sameKey(v, true))) why = "wrapper-arg";
+              }
+            }
+            if (!why && !folded && props.length) {
+              const r = ev(n, null);
+              if (r) {
+                inside2 = true;
+                textAt(r);
+              }
+            }
+          }
+        }
+        if (cookie && a0) keyAt(a0);
+        break;
+      }
+    }
+    for (const k of KEYS[n.type] ?? []) {
+      const c = n[k];
+      if (Array.isArray(c)) {
+        for (const x of c) walk2(x, inside2);
+      } else if (c) walk2(c, inside2);
+    }
+  };
+  walk2(ast.program, false);
+  return why;
+}
 const traverse = typeof _traverse === "function" ? _traverse : _traverse.default;
 const AST_KEEP = 10;
 const AST_KEEP_CHARS = 3e6;
@@ -56317,7 +56753,7 @@ function writersIn(code, field, header, cookie) {
   const k = (header ? "h" : "") + (cookie ? "c" : "") + ":" + field;
   let ws = m.get(k);
   if (!ws) {
-    ws = findFieldWriters(ast, code, field, header, cookie);
+    ws = sourceMayName(code, field) ? findFieldWriters(ast, code, field, header, cookie) : [];
     if (m.size >= 16) m.delete(m.keys().next().value);
     m.set(k, ws);
   }
@@ -56423,6 +56859,10 @@ function runJob(j) {
       return explainText(j.text, j.atoms);
     case "field-writers":
       return writersIn(j.code, j.field, j.header, j.cookie);
+    case "field-scan": {
+      const gain = viewGain(astOf(j.code), j.field, j.header, j.cookie);
+      return { gain, writers: gain ? null : writersIn(j.code, j.field, j.header, j.cookie) };
+    }
     case "relate-writers":
       return relateAcrossScripts(j.scripts.map((x) => ({ label: x.label, url: x.url, ast: astOf(x.code), stack: x.stack, writers: writersIn(x.code, j.field, j.header, j.cookie) })));
     case "uuid-sources":
