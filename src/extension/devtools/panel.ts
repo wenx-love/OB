@@ -8387,7 +8387,7 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
       const path = info.encoded[0].path;
       const ex = nodeDecryptCode(h, requestLabel({ method: r.method, url: r.url }) + ' 的返回内容' + (path === '(正文)' ? '' : ' 里的 ' + path), { value, path, quoted: !bin && path === '(正文)' && body.trim().startsWith('"') });
       if (ex.unsupported) { showExport('导出解密代码', [{ kind: 'warn', text: ex.unsupported }], null); return; }
-      showExport('导出解密代码', [{ kind: 'ok', text: cipherName(h) + '：已经用这段代码用的算法、密钥在本地解出了这次的返回内容' }, { kind: 'info', text: '用法：' + ex.usage }], { name: ex.name, text: ex.text });
+      showExport('导出解密代码', [{ kind: 'ok', text: cipherName(h) + '：已经用这段代码用的算法、密钥在本地解出了这次的返回内容' }], { name: ex.name, text: ex.text });
     });
     lines.push(btn);
     if (local.notes.length) lines.push(provLine('info', local.notes.slice(0, 4).join('；')));

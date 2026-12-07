@@ -17,8 +17,6 @@ import { type CipherHit, type KeyMaterial, cipherName, describeHit } from './cip
 export interface DecryptExport {
   name: string;
   text: string;
-  /** 怎么运行（面板照着显示） */
-  usage: string;
   /** 写不成代码时的原因 */
   unsupported?: string;
 }
@@ -273,20 +271,19 @@ function sm4Parts(h: CipherHit): Parts {
 export function nodeDecryptCode(h: CipherHit, where: string, at: CipherAt): DecryptExport {
   const name = 'decrypt-response.js';
   const lib = h.algo === 'SM4' ? 'sm-crypto' : 'crypto-js';
-  const usage = '在文件所在的目录装好 ' + lib + '（npm install ' + lib + '），再运行 node ' + name + '，输出这次的明文；解别的返回内容时，把代码里的 data 换成那一段密文';
   const bin = h.input === '二进制';
   const value = bin ? at.value : at.value.trim();
   const raw = bin ? latin1Bytes(value) : h.input === '十六进制' ? hexBytes(value) : base64Bytes(value);
-  if (!raw || raw.length !== h.inputBytes) return { name, text: '', usage, unsupported: '这段密文与解出来的那一段对不上（' + h.input + '，应当解码出 ' + h.inputBytes + ' 字节），没有导出' };
+  if (!raw || raw.length !== h.inputBytes) return { name, text: '', unsupported: '这段密文与解出来的那一段对不上（' + h.input + '，应当解码出 ' + h.inputBytes + ' 字节），没有导出' };
   const parts = h.algo === 'SM4' ? sm4Parts(h) : cryptoJsParts(h, raw, h.input === 'Base64' && /[-_]/.test(value));
-  if ('unsupported' in parts) return { name, text: '', usage, unsupported: parts.unsupported };
+  if ('unsupported' in parts) return { name, text: '', unsupported: parts.unsupported };
 
   const kind = bin ? '二进制' : h.input;
   const L: string[] = [];
   L.push('// OB-Recover 导出：返回内容解密（' + cipherName(h) + '）');
   L.push('// 来源：' + oneLine(where));
-  for (const d of describeHit(h)) L.push('// ' + oneLine(d));
-  L.push('// 用法：npm install ' + lib + '，再运行 node ' + name + '，输出这次的明文');
+  // 2026-12-07 用户：导出的代码里不写依据和用法
+  for (const d of describeHit(h)) if (!d.startsWith('依据：')) L.push('// ' + oneLine(d));
   L.push(lib === 'crypto-js' ? "const CryptoJS = require('crypto-js');" : "const { sm4 } = require('sm-crypto');");
   if (h.compressed) L.push("const zlib = require('zlib');   // 解压用 Node 自带的 zlib");
   L.push('', ...parts.pre, '');
@@ -303,5 +300,5 @@ export function nodeDecryptCode(h: CipherHit, where: string, at: CipherAt): Decr
   L.push(bin ? 'const data = Buffer.from(' + str(base64Of(raw)) + ", 'base64');   // 二进制的密文，这里写成 Base64 再转回字节" : 'const data = ' + str(value) + ';');
   L.push('');
   L.push('console.log(decrypt(data));');
-  return { name, text: L.join('\n') + '\n', usage };
+  return { name, text: L.join('\n') + '\n' };
 }
