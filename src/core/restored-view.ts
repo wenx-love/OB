@@ -44,7 +44,7 @@ import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from
 import { applySemanticNames, moveNotesToLineEndMapped, addLineNote, type SemanticPlanItem } from './semantic-names.js';
 import { removeDeadDecoders, implicitGlobalAssignments } from './dead-decoder.js';
 import { detectCryptoConstants, findingNote, hashCandidates, STANDARD_VECTORS } from './crypto-detect.js';
-import { detectInterpreters, interpreterNote, handlerNote, kindCounts, type VmOpKind } from './jsvmp.js';
+import { detectInterpreters, interpreterNote, handlerNote, kindCounts, handlerKindText, type VmOpKind } from './jsvmp.js';
 import { isDirectEvalCall } from './eval-scope.js';
 import { apiRoleNames, isFixedBinding } from './api-roles.js';
 import { applyReadableNames } from './readable-names.js';
@@ -167,9 +167,10 @@ export interface VmInterpreterView {
   streams: string[];
   /** 另一条流经哪些同层取值函数读（原名） */
   operandHelpers: string[];
-  handlers: { labels: (number | string)[]; kind: VmOpKind; detail: string; operands: number; stateParam: string | null; start: number | null; end: number | null; note: string }[];
+  /** kindText：逐条记录里写的类别（handlerKindText，和 note、kinds 一个口径） */
+  handlers: { labels: (number | string)[]; kind: VmOpKind; detail: string; kindText: string; operands: number; stateParam: string | null; start: number | null; end: number | null; note: string }[];
   histogram: Partial<Record<VmOpKind, number>>;
-  /** 分支类别的计数（显示用，多的在前）：只调用取值函数读操作数的分支算「读操作数」，见 jsvmp kindCounts */
+  /** 分支类别的计数（显示用，多的在前）：类别来自取值调用的分支，只存进变量的算「读操作数」，另有别的操作的算「其他」，见 jsvmp kindCounts */
   kinds: [string, number][];
   evidence: string[];
   /** 右栏那一行的说明（显示名） */
@@ -815,7 +816,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
         : t.isBlockStatement(node) ? anchorOf(node.body[0]) : anchorOf(node);
       if (anchor) addLineNote(anchor, lineNotes, hn);
       const hs = typeof h.start === 'number' ? mapStart(h.start) : null;
-      handlers.push({ labels: h.labels, kind: h.kind, detail: h.detail, operands: h.operands, stateParam: h.stateParam,
+      handlers.push({ labels: h.labels, kind: h.kind, detail: h.detail, kindText: handlerKindText(h), operands: h.operands, stateParam: h.stateParam,
         start: hs && hs.exact ? hs.offset : null, end: hs && hs.exact && typeof h.end === 'number' ? Math.max(hs.offset, mapEnd(h.end)) : null, note: hn });
     }
     const pos = toLineCol(origLines, fo.offset);

@@ -1121,21 +1121,87 @@ export function interpreterNote(vm: VmInterpreter, show: (n: t.Node) => string):
     + '。分支类别按代码形状推测：' + top + '。不反编译；运行时记录见「虚拟机」页';
 }
 
-/** 分支里只是调用取值函数读操作数（_$_W = _$gZ()）：按代码形状归成了「调用（_$gZ）」，显示时写成读操作数 */
-function readsViaGetterOnly(h: VmHandler): boolean {
+/**
+ * classify 按代码形状归成了「调用（取值函数）」：这个类别来自读操作数的那次调用（_$gZ()），不是分支真正做的事。
+ * 判定（门槛、histogram）照旧用 classify 的结果，下面几个函数只管显示
+ */
+function kindFromGetter(h: VmHandler): boolean {
   return h.kind === 'call' && (h.operandFrom ?? []).some((o) => o.helper !== null && o.helper === h.detail);
 }
 
-/** 分支类别的计数（显示用，多的在前）：只调用取值函数读操作数的分支归成「读操作数」，不算「调用」 */
+/** 分支的语句：case 里的、if 树叶子块里的、处理函数体里的 */
+function branchStatements(node: t.Node): t.Statement[] {
+  if (t.isSwitchCase(node)) return node.consequent.length === 1 && t.isBlockStatement(node.consequent[0]) ? node.consequent[0].body : node.consequent;
+  if (t.isBlockStatement(node)) return node.body;
+  if (t.isFunction(node)) return t.isBlockStatement(node.body) ? node.body.body : [t.expressionStatement(node.body as t.Expression)];
+  return t.isStatement(node) ? [node] : [];
+}
+
+/**
+ * 2026-12-07（ob-recover-cf 审查 A2 标签）：分支只是把取值函数读到的操作数存进变量时（瑞数每轮 7 个：_$_W = _$gZ()、
+ * _$_G = _$gZ() * 55295 + _$gZ()），给出存进的变量；plain 表示每句右边就是一次取值调用。
+ * 每一句都得是「变量 = 表达式」（或 var 声明、break、continue），表达式里只有取值函数调用、字面量和运算符。
+ * S.push(rd())、R[rd()] = S.pop() 这类不算：类别不能只写「读操作数」，否则藏掉了压栈、写寄存器
+ */
+function getterOnlyTargets(h: VmHandler): { targets: t.Identifier[]; plain: boolean } | null {
+  if (!kindFromGetter(h)) return null;
+  const helpers = new Set((h.operandFrom ?? []).map((o) => o.helper).filter((x): x is string => !!x));
+  let calls = 0;
+  const ok = (x: t.Node | null | undefined): boolean => {
+    if (!x) return false;
+    if (t.isCallExpression(x)) {
+      if (!t.isIdentifier(x.callee) || !helpers.has(x.callee.name) || x.arguments.length) return false;
+      calls++;
+      return true;
+    }
+    if (t.isNumericLiteral(x) || t.isStringLiteral(x)) return true;
+    if (t.isBinaryExpression(x)) return !t.isPrivateName(x.left) && ok(x.left) && ok(x.right);
+    if (t.isUnaryExpression(x)) return ['-', '+', '~', '!'].includes(x.operator) && ok(x.argument);
+    if (t.isParenthesizedExpression(x)) return ok(x.expression);
+    return false;
+  };
+  const targets: t.Identifier[] = [];
+  let plain = true;
+  const assign = (left: t.Node, right: t.Node | null | undefined): boolean => {
+    const before = calls;
+    if (!t.isIdentifier(left) || !ok(right)) return false;
+    if (!t.isCallExpression(right) || calls !== before + 1) plain = false;
+    targets.push(left);
+    return true;
+  };
+  for (const st of branchStatements(h.node)) {
+    if (t.isBreakStatement(st) || t.isContinueStatement(st)) { if (st.label) return null; continue; }
+    if (t.isEmptyStatement(st)) continue;
+    if (t.isVariableDeclaration(st)) { for (const d of st.declarations) if (!assign(d.id, d.init)) return null; continue; }
+    if (!t.isExpressionStatement(st)) return null;
+    const list = t.isSequenceExpression(st.expression) ? st.expression.expressions : [st.expression];
+    for (const e of list) if (!t.isAssignmentExpression(e, { operator: '=' }) || !assign(e.left, e.right)) return null;
+  }
+  return targets.length && calls ? { targets, plain } : null;
+}
+
+/** 逐条记录里写的分支类别：和 handlerNote、kindCounts 一个口径 */
+export function handlerKindText(h: VmHandler): string {
+  if (getterOnlyTargets(h)) return '读操作数';
+  if (kindFromGetter(h)) return '读操作数，另有别的操作';
+  return VM_KIND_TEXT[h.kind] + (h.detail ? ' ' + h.detail : '');
+}
+
+/**
+ * 分支类别的计数（显示用，多的在前）。类别来自取值调用的分支不算「调用」：
+ * 只是把操作数存进变量的归成「读操作数」，另有别的操作的归成「其他」（按代码形状没分出类别）
+ */
 export function kindCounts(vm: Pick<VmInterpreter, 'handlers' | 'histogram'>): [string, number][] {
   const counts = new Map<string, number>();
   for (const [k, n] of Object.entries(vm.histogram)) counts.set(VM_KIND_TEXT[k as VmOpKind], n ?? 0);
-  const getter = vm.handlers.filter(readsViaGetterOnly).length;
-  if (getter) {
+  const fromGetter = vm.handlers.filter(kindFromGetter);
+  if (fromGetter.length) {
     const call = VM_KIND_TEXT.call;
-    const left = (counts.get(call) ?? 0) - getter;
+    const left = (counts.get(call) ?? 0) - fromGetter.length;
     if (left > 0) counts.set(call, left); else counts.delete(call);
-    counts.set('读操作数', getter);
+    const pure = fromGetter.filter((h) => getterOnlyTargets(h)).length;
+    if (pure) counts.set('读操作数', pure);
+    if (fromGetter.length > pure) counts.set(VM_KIND_TEXT.other, (counts.get(VM_KIND_TEXT.other) ?? 0) + fromGetter.length - pure);
   }
   return [...counts].sort((a, b) => b[1] - a[1]);
 }
@@ -1148,7 +1214,8 @@ export function handlerNote(h: VmHandler, show?: (n: t.Node) => string): string 
   const from = h.operandFrom ?? [];
   if (!from.length) return head + '：' + kind + (h.operands ? '，读 ' + h.operands + ' 个操作数' : '');
   // 2026-12-07 指令 A2：操作数来自另一条流（瑞数 RS6）时写明来自哪条流、经哪个取值函数读。
-  // 分支里只是调用取值函数（_$_W = _$gZ()）时，按代码形状归的「调用（_$gZ）」不对：那是在读操作数，不写这个类别
+  // 类别来自取值调用（_$_W = _$gZ() 被归成「调用（_$gZ）」）时不写这个类别：只是存进变量的写「读 N 个操作数存入 _$_W」，
+  // 另有别的操作的写明「另有别的操作」（按代码形状没分出类别）
   const name = (n: t.Node | null, raw: string): string => (n && show ? show(n) : raw);
   const streams: string[] = [], helpers: string[] = [];
   for (const o of from) {
@@ -1157,6 +1224,10 @@ export function handlerNote(h: VmHandler, show?: (n: t.Node) => string): string 
     if (o.helper) { const hn = name(o.helperNode, o.helper); if (!helpers.includes(hn)) helpers.push(hn); }
   }
   const main = h.operands - from.length;
-  return head + '：' + (readsViaGetterOnly(h) ? '' : kind + '，') + '读 ' + h.operands + ' 个操作数，' + (main ? main + ' 个来自取指那条流，' + from.length + ' 个' : '')
-    + '来自 ' + streams.join('、') + (helpers.length ? '，经同层 ' + helpers.join('、') + ' 读取' : '');
+  const fromGetter = kindFromGetter(h);
+  const only = fromGetter ? getterOnlyTargets(h) : null;
+  const into = only ? (only.plain ? '存入 ' : '，算出的值存入 ') + only.targets.map((id) => name(id, id.name)).join('、') : '';
+  return head + '：' + (fromGetter ? '' : kind + '，') + '读 ' + h.operands + ' 个操作数' + into + '，' + (main ? main + ' 个来自取指那条流，' + from.length + ' 个' : '')
+    + '来自 ' + streams.join('、') + (helpers.length ? '，经同层 ' + helpers.join('、') + ' 读取' : '')
+    + (fromGetter && !only ? '；分支里另有别的操作，按代码形状没分出类别' : '');
 }

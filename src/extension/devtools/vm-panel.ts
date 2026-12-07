@@ -259,7 +259,7 @@ export function initVmPanel(ctx: VmPanelCtx) {
     const [op, top, second, depth] = v.args;
     const code = op && op[0] === 'n' ? Number(op[1]) : null;
     const h = vm && code !== null ? vm.handlers.find((x) => x.labels.includes(code)) : null;
-    return '指令 ' + (code ?? '?') + (h ? '（' + VM_KIND_TEXT[h.kind] + (h.detail ? ' ' + h.detail : '') + '）' : '') + ' · 栈顶 ' + previewText(top, 60) + ' · 次栈顶 ' + previewText(second, 60) + ' · 栈深 ' + previewText(depth);
+    return '指令 ' + (code ?? '?') + (h ? '（' + (h.kindText ?? VM_KIND_TEXT[h.kind] + (h.detail ? ' ' + h.detail : '')) + '）' : '') + ' · 栈顶 ' + previewText(top, 60) + ' · 次栈顶 ' + previewText(second, 60) + ' · 栈深 ' + previewText(depth);
   }
   function cells(i: number): HTMLElement {
     const r = rows[i];
