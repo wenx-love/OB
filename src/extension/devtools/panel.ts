@@ -36,7 +36,7 @@ import type { ViewGain } from '../../core/view-gain.js';
 import { standardVectorMatch, findingNote, type CryptoFinding } from '../../core/crypto-detect.js';
 import { valueShape, digestsOfSize, requestAtoms, variantsFromFindings, variantMatches, jwtKeyAmong, type Atom, type DigestKind } from '../../core/field-verdict.js';
 import { uuidFits, uuidLayoutAfter, uuidLayoutText, uuidHowText, uuidKindText, type UuidSource, type UuidGen, type UuidLayout } from '../../core/uuid-detect.js';
-import { splitSecretFields, SECRET_GROUPS, groupOf, secretTag, jsonpCallback } from '../../core/request-secrets.js';
+import { splitSecretFields, SECRET_GROUPS, groupOf, secretTag, jsonpCallback, jsonpParts } from '../../core/request-secrets.js';
 import { classifyPayload, readablePlain, sha256Hex, type DecryptCandidate, type OutsideRef } from '../../core/response-decode.js';
 import { isBinaryString, latin1Bytes, bytesString, base64ToBytes, hexDump, knownBinaryFormat, utf8TextOf, binaryFacts, bytesArgCode } from '../../core/binary-payload.js';
 import type { CryptoVectorResult } from '../../core/restored-view.js';
@@ -3206,12 +3206,15 @@ function provHead(cls: string, label: string, text: string, o: { hint?: string; 
 /**
  * 结论的依据、查过什么：灰色小字。
  * 2026-12-06 用户（截图：「加密位置」下面的「依据：发这次请求之前 67 毫秒页面从这一处调用了……」，参数框下面的「依据：用上面的密钥在本地按标准 SM4-ECB 解……」）：
- * 「这些依据不用显示」。「依据：」开头的行都不显示（元素还在，核对脚本照样读得到）；别的灰色小字（怎么操作、重新打开页面会不会换……）照常显示
+ * 「这些依据不用显示」。「依据：」开头的行都不显示（元素还在，核对脚本照样读得到）；别的灰色小字（怎么操作、重新打开页面会不会换……）照常显示。
+ * 2026-12-07 用户（截图圈出「加密过程」下面的「「每次相同 / 每次不同」是和同一个函数的另外 2 次调用比出来的；每一步写的都是……」
+ * 和「当密文解：8 个脚本里的 38 处加密调用附近的 12461 个字面量当密钥……试了 377205 种组合，都解不开」）：「这些不需要显示」。
+ * 怎么比出来的、试了什么都没试出来的说明传 hide，同样不显示、元素还在
  */
-function provEvidence(text: string): HTMLDivElement {
+function provEvidence(text: string, o: { hide?: boolean } = {}): HTMLDivElement {
   const d = provLine('info', text);
   d.dataset.role = 'ev';
-  if (text.startsWith('依据：')) d.style.display = 'none';
+  if (o.hide || text.startsWith('依据：')) d.style.display = 'none';
   return d;
 }
 /** 点一下就定位（或开始记录）的行：悬停时加下划线 */
@@ -4067,11 +4070,12 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
     // 2026-12-06 kugou：原来破折号后面只写「输入里有请求之外的东西……或者算法不是标准的」。那次是标准 MD5，输入全是请求里的值和脚本里的字面量，
     // 只是拼法（k=v 之间不加 &）没试过。算不出时三种都可能，照实都写
     out.push(provEvidence('重算摘要：用这次请求里的 ' + atoms.length + ' 个值' + (salts.length ? '、写入位置和摘要调用附近的 ' + salts.length + ' 个字面量' : '') + '，按 ' + dg.kinds.join('、')
-      + '（连同 HMAC、套两层）的常见拼法在本地算了 ' + dg.tried + ' 次，没有一次算出这个值' + (dg.timedOut ? '（组合太多，没试完）' : '') + '——可能是拼法不在试过的这些里，也可能输入里有请求之外的东西（密钥、设备信息、别的接口给的值、随机数），或者算法不是标准的'));
+      + '（连同 HMAC、套两层）的常见拼法在本地算了 ' + dg.tried + ' 次，没有一次算出这个值' + (dg.timedOut ? '（组合太多，没试完）' : '') + '——可能是拼法不在试过的这些里，也可能输入里有请求之外的东西（密钥、设备信息、别的接口给的值、随机数），或者算法不是标准的', { hide: true }));
   }
+  // 2026-12-07 用户圈出「当密文解：……都解不开」：「这些不需要显示」。和上面的「重算摘要」一样是试过没试出来的，都不显示
   if (cipher) {
     out.push(provEvidence(cipher.used.length ? '当密文解：' + cipher.used.length + ' 个脚本里的 ' + cipher.siteCount + ' 处加密调用附近的 ' + cipher.literals + ' 个字面量' + (cipher.live ? '、加密函数闭包里读到的 ' + cipher.live + ' 个值' : '')
-      + '当密钥，按标准的 AES / SM4 / 3DES / DES / RC4 试了 ' + cipher.tried + ' 种组合，都解不开' + (shape.bytes && shape.bytes.length <= 32 ? '（密文只有 ' + shape.bytes.length + ' 个字节：这么多组合里碰巧解出几个可见字符的不算，要填充和明文加起来的证据足够才算）' : '') : '当密文解：脚本里没找到写成 x.encrypt(…) 的加密调用，没有可以试的密钥'));
+      + '当密钥，按标准的 AES / SM4 / 3DES / DES / RC4 试了 ' + cipher.tried + ' 种组合，都解不开' + (shape.bytes && shape.bytes.length <= 32 ? '（密文只有 ' + shape.bytes.length + ' 个字节：这么多组合里碰巧解出几个可见字符的不算，要填充和明文加起来的证据足够才算）' : '') : '当密文解：脚本里没找到写成 x.encrypt(…) 的加密调用，没有可以试的密钥', { hide: true }));
   }
   // 脚本里的摘要函数用固定输入核对过的结果；常量改过的，换掉常量后在本地算，看与页面的结果是不是相同
   const checked = [...new Set([...modified.map((x) => x.sc), ...prepared.map((x) => x.sc), ...libs])].slice(0, 8);
@@ -6197,7 +6201,8 @@ async function processLines(c: CallRecordRow, alive: () => boolean): Promise<HTM
   if (proc.folded) tail.push('另有 ' + proc.folded + ' 次调用只是换写法（文字 ↔ 字节、十六进制、Base64、把几段接起来），已经并进上面各步');
   if (others.length) tail.push('「每次相同 / 每次不同」是和同一个函数的另外 ' + others.length + ' 次调用比出来的');
   tail.push('每一步写的都是这次调用里记录到的值，按值对出来的；函数里面具体怎么算，点那一步看代码');
-  out.push(provEvidence(tail.join('；')));
+  // 2026-12-07 用户圈出这一行：「这些不需要显示」
+  out.push(provEvidence(tail.join('；'), { hide: true }));
   return out;
 }
 /** 往里追到哪了：算出这个值的函数里面调用的函数有没有也记录、有没有返回这个值的 */
@@ -7259,12 +7264,13 @@ async function showBodyProvenance(r: NetworkRequestInfo, f: WireField, out: HTML
     const h = got.hit;
     lines.push(provHead('ok', '明文', '', { hint: candHitHint(h, '请求体') }));
     lines.push(bodyBlock(plainTextOf(h.plain, h.json), { plain: true }));
-    lines.push(provHead('warn', '加密方式', '不确定'), provEvidence('上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法'
-      + (local.used.length ? '；在本地按标准的 AES / SM4 / 3DES / DES / RC4 试了 ' + local.tried + ' 种组合，都解不开' : '')));
+    // 2026-12-07 用户圈出「当密文解：……都解不开」：「这些不需要显示」。试过没试出来的这里也不显示
+    lines.push(provHead('warn', '加密方式', '不确定'), provEvidence('上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法'));
+    if (local.used.length) lines.push(provEvidence('在本地按标准的 AES / SM4 / 3DES / DES / RC4 试了 ' + local.tried + ' 种组合，都解不开', { hide: true }));
   } else {
     lines.push(provHead('warn', '加密方式', '不确定'));
     lines.push(provEvidence('没解出来。' + (local.used.length ? '在本地按标准的 AES / SM4 / 3DES / DES / RC4 试了 ' + local.tried + ' 种组合（' + local.siteCount + ' 处加密调用附近的 ' + local.literals + ' 个字面量' + (local.live ? '、加密函数闭包里的 ' + local.live + ' 个值' : '') + '当密钥），都解不开' : '脚本里没找到写成 x.encrypt(…) 的加密调用，没有可以在本地试的密钥')
-      + '；' + (cands.length ? '页面里的解密函数试了 ' + Math.min(cands.length, 16) + ' 个，都没解出明文：' + got.tries.slice(0, 4).join('；') : '页面里没找到解密函数（名字像 decrypt，或里面调用了 x.decrypt(…)）')));
+      + '；' + (cands.length ? '页面里的解密函数试了 ' + Math.min(cands.length, 16) + ' 个，都没解出明文：' + got.tries.slice(0, 4).join('；') : '页面里没找到解密函数（名字像 decrypt，或里面调用了 x.decrypt(…)）'), { hide: true }));
   }
   // 加密位置：记录到那次加密调用才确定。和别的字段一样：这次请求是记录期间发的还对不上，再发也一样，不叫用户再发
   const during = callRec.startedAt > 0 && r.time >= callRec.startedAt && (callRec.active || !callRec.stoppedAt || r.time <= callRec.stoppedAt);
@@ -7366,6 +7372,11 @@ function bodyBlock(text: string, o: { plain?: boolean; encoded?: boolean } = {})
         pretty = null;
         const s = text.trim();
         if (s.startsWith('{') || s.startsWith('[')) { try { pretty = JSON.stringify(JSON.parse(s), null, 2); } catch { /* 不是 JSON：按原样显示 */ } }
+        else {
+          // 2026-12-07 用户：JSONP（cb({...});）勾选了格式化也没排。回调的参数是 JSON 时排参数，开头、结尾原样留着
+          const jp = jsonpParts(s);
+          if (jp) pretty = jp.head.trimEnd() + JSON.stringify(jp.value, null, 2) + jp.tail.trimStart();
+        }
       }
       if (pretty !== null) shown = pretty;
     }
@@ -8460,7 +8471,7 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
   if (recPlain) {
     lines.push(provHead('ok', '明文', '', { hint: '记录到的这次解密调用（' + recPlain.label + '）返回的' }));
     lines.push(bodyBlock(plainTextOf(recPlain.text, recPlain.json), { plain: true }));
-    lines.push(provHead('warn', '加密方式', '不确定'), provEvidence('上面的明文是页面自己的解密函数这次返回的，由此看不出它用的是什么算法；' + localNote([local])));
+    lines.push(provHead('warn', '加密方式', '不确定'), provEvidence('上面的明文是页面自己的解密函数这次返回的，由此看不出它用的是什么算法'), provEvidence(localNote([local]), { hide: true }));
     lines.push(...(recPlace ?? []), ...pairLines(recPlain.text, recPlain.json, '').lines);
     finish(false);
     return;
@@ -8478,7 +8489,8 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
   const direct = local.direct ?? more.direct;
   if (cands.length === 0 && !direct) {
     if (partial) { await showLocal(partial); return; }
-    finish(false, provHead('warn', '加密方式', '不确定'), provEvidence('没解出来。' + localNote(locals) + '。在调用栈上的脚本和当前脚本里也没找到解密函数（名字像 decrypt / decode，或里面调用了 AES.decrypt 一类的函数）。可以在处理返回内容的地方下断点，看是哪个函数把它变成明文的'));
+    finish(false, provHead('warn', '加密方式', '不确定'), provEvidence('没解出来。' + localNote(locals) + '。在调用栈上的脚本和当前脚本里也没找到解密函数（名字像 decrypt / decode，或里面调用了 AES.decrypt 一类的函数）', { hide: true }),
+      provEvidence('可以在处理返回内容的地方下断点，看是哪个函数把它变成明文的'));
     return;
   }
   // 对最长的那一段逐个试（最多 16 个候选），第一个解出明文的为准
@@ -8509,7 +8521,7 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
   }
   if (!hit) {
     if (partial) { await showLocal(partial); return; }
-    finish(false, provHead('warn', '加密方式', '不确定'), provEvidence('没解出来。' + localNote(locals) + '。页面里的函数试了 ' + Math.min(cands.length, 16) + ' 个候选，都没解出明文：' + tries.slice(0, 6).join('；')), ...(recPlace ?? [recordHintLine()]));
+    finish(false, provHead('warn', '加密方式', '不确定'), provEvidence('没解出来。' + localNote(locals) + '。页面里的函数试了 ' + Math.min(cands.length, 16) + ' 个候选，都没解出明文：' + tries.slice(0, 6).join('；'), { hide: true }), ...(recPlace ?? [recordHintLine()]));
     return;
   }
   const h = hit as NonNullable<typeof hit>;
@@ -8521,7 +8533,7 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
     if (!(await withParamOrigins(partial.hit!, det, r, '返回内容 ' + info.encoded[0].path, () => seq === respSeq))) return;
     lines.push(...det);
   }
-  else lines.push(provHead('warn', '加密方式', '不确定'), provEvidence('上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法；' + localNote(locals)));
+  else lines.push(provHead('warn', '加密方式', '不确定'), provEvidence('上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法'), provEvidence(localNote(locals), { hide: true }));
   const place = recPlace ?? await codePlaceRows({ sc: h.sc, code: h.sc.source, restored: false }, { start: h.o.start, end: h.o.end, fn: h.c.label }, '解密', 'resp', () => seq === respSeq, false);
   if (seq !== respSeq || !place) return;
   lines.push(...place);

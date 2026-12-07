@@ -110,6 +110,32 @@ export function jsonpCallback(url: string, response: string): { param: string; n
 }
 
 /**
+ * 2026-12-07 用户：「响应内容如果是 JSONP 格式的，设置里也勾选了格式化，但还是没有格式化」。返回内容格式化原来只认 { [ 开头的。
+ * JSONP 的返回内容拆成三段：开头（前面的注释、分号、try{、typeof x === "function" &&、x &&，和回调名、左括号）、
+ * 参数（JSON 对象或数组，解析好的值）、结尾（右括号、分号、}catch(e){}）。参数解析不了、写法不是这样的返回 null。
+ * 只看写法不看地址：格式化只改空白，用不着确定是不是回调
+ */
+const JSONP_HEAD = new RegExp(
+  '^\\uFEFF?(?:\\s|\\/\\*[\\s\\S]*?\\*\\/|\\/\\/[^\\n]*\\n|;|try\\s*\\{)*' +
+  '(?:typeof\\s+[\\w$.]+\\s*[!=]==?\\s*([\'"])(?:function|undefined)\\1\\s*&&\\s*)?(?:[\\w$.]+\\s*&&\\s*)?' +
+  '(?:(?:window|self|globalThis)\\[([\'"])[A-Za-z_$][\\w$]*\\2\\]|[A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)*)\\s*\\(\\s*(?=[{[])',
+);
+const JSONP_TAIL = /\s*\)\s*;?\s*(?:\}\s*catch\s*\(\s*[\w$]+\s*\)\s*\{[^{}]*\}\s*;?\s*)?$/;
+export function jsonpParts(text: string): { head: string; value: unknown; tail: string } | null {
+  const m = JSONP_HEAD.exec(text.slice(0, 600));
+  if (!m) return null;
+  const head = m[0];
+  // 结尾只在最后 300 个字符里找（返回内容可能有几 MB）
+  const from = Math.max(head.length, text.length - 300);
+  const t = JSONP_TAIL.exec(text.slice(from));
+  if (!t) return null;
+  let value: unknown;
+  try { value = JSON.parse(text.slice(head.length, from + t.index)); } catch { return null; }
+  if (!value || typeof value !== 'object') return null;
+  return { head, value, tail: text.slice(from + t.index) };
+}
+
+/**
  * 2026-12-06 用户（spa14.scrape.center，截图）：「这里没有记录加密调用这个按钮我怎么点？」地址参数 sign=598862006 是 9 位整数，
  * 按形状算成了明文：「加密字段」是 0 个，记录加密调用的按钮也就没有。名字说它是签名、令牌、摘要的整数（6 位以上）也算。
  * 看名字的最后一个词：apiSign、x-api-sign、HMACSign 算；signTime、sign_type 是签名用的时间、类型，不算
