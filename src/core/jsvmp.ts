@@ -852,7 +852,8 @@ function classify(h: RawHandler, ctx: ClassifyCtx): { kind: VmOpKind; detail: st
   if (load) return { kind: 'load', detail: load, ...(loadNode && load !== '寄存器' ? { detailNode: loadNode } : {}) };
   if (pushConst) return { kind: 'push-const', detail: pushConst };
   if (stackOps > 0) return { kind: 'stack', detail: '' };
-  if (operandRead) return { kind: 'operand', detail: '' };
+  // 只是把读到的操作数存进变量的才归「读操作数」；读了操作数又做了上面认不出的事（写属性、删属性……）的归「其他」
+  if (operandRead && pureOperandReads(unwrapBlock(h.stmts.map((s) => s.node)), ctx.getters)) return { kind: 'operand', detail: '' };
   return { kind: 'other', detail: '' };
 }
 
@@ -1188,18 +1189,27 @@ export function interpreterNote(vm: VmInterpreter, show: (n: t.Node) => string):
  * 不用 h.node：switch 几个 case 共用一段时它是第一个 case，语句在最后一个 case 里（ob-recover-cf 的 P24）
  */
 function branchStatements(h: VmHandler): t.Node[] {
-  const list = h.stmts ?? [];
+  return unwrapBlock(h.stmts ?? []);
+}
+
+function unwrapBlock(list: t.Node[]): t.Node[] {
   return list.length === 1 && t.isBlockStatement(list[0]) ? list[0].body : list;
 }
 
-/**
- * 2026-12-07（ob-recover-cf 审查 A2 标签）：「读操作数」的分支只是把取值函数读到的操作数存进变量时（瑞数每轮 7 个：_$_W = _$gZ()、
- * _$_G = _$gZ() * 55295 + _$gZ()），给出存进的变量；plain 表示每句右边就是一次取值调用。
- * 每一句都得是「变量 = 表达式」（或 var 声明、break、continue），表达式里只有取值函数调用、字面量和运算符
- */
+/** 「读操作数」的分支存进了哪些变量（显示用，见 pureOperandReads） */
 function getterOnlyTargets(h: VmHandler): { targets: t.Identifier[]; plain: boolean } | null {
   if (h.kind !== 'operand') return null;
-  const helpers = new Set((h.operandFrom ?? []).map((o) => o.helper).filter((x): x is string => !!x));
+  return pureOperandReads(branchStatements(h), new Set((h.operandFrom ?? []).map((o) => o.helper).filter((x): x is string => !!x)));
+}
+
+/**
+ * 2026-12-07（ob-recover-cf 审查 A2 标签）：分支只是把取值函数（helpers）读到的操作数存进变量时（瑞数每轮 7 个：_$_W = _$gZ()、
+ * _$_G = _$gZ() * 55295 + _$gZ()），给出存进的变量；plain 表示每句右边就是一次取值调用。
+ * 每一句都得是「变量 = 表达式」（或 var 声明、break、continue），表达式里只有取值函数调用、字面量和运算符。
+ * classify 只把这样的分支归「读操作数」（ob-recover-cf 复核 163a179：x = rd(); env.key = x 这类读了操作数又做了别的事的，
+ * 只写「读操作数」就藏掉了写属性、删属性，归「其他」）
+ */
+function pureOperandReads(stmts: t.Node[], helpers: Set<string>): { targets: t.Identifier[]; plain: boolean } | null {
   let calls = 0;
   const ok = (x: t.Node | null | undefined): boolean => {
     if (!x) return false;
@@ -1223,7 +1233,7 @@ function getterOnlyTargets(h: VmHandler): { targets: t.Identifier[]; plain: bool
     targets.push(left);
     return true;
   };
-  for (const st of branchStatements(h)) {
+  for (const st of stmts) {
     if (t.isBreakStatement(st) || t.isContinueStatement(st)) { if (st.label) return null; continue; }
     if (t.isEmptyStatement(st)) continue;
     if (t.isVariableDeclaration(st)) { for (const d of st.declarations) if (!assign(d.id, d.init)) return null; continue; }
