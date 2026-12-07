@@ -276,6 +276,13 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
   const enough = (bits: number): boolean => bits >= 27 + Math.log2(Math.max(1, stats.tried));
   // 要 IV 的流式模式和 GCM：密钥乘 IV 的组合多，另给的 IV 只从近的、原样的值里找（派生出来的只当密钥），最多 64 个
   const nearIvs = mats.filter((x) => x.source.near && !x.source.derived).slice(0, 64);
+  // 传进来的值原样的字节（CBC 的 IV 不在候选里时，拿它们对明文：见下面的 exact）
+  const plainCands: { bytes: Bytes; from: string }[] = [];
+  for (const s of sources) {
+    if (plainCands.length >= 4096) break;
+    const b = typeof s.text === 'string' ? (s.text.length <= 1 << 20 ? utf8Bytes(s.text) : null) : s.bytes && s.bytes.length <= 1 << 20 ? Uint8Array.from(s.bytes) : null;
+    if (b && b.length > 8 && !s.derived) plainCands.push({ bytes: b, from: s.from });
+  }
   let n2 = 0;
 
   for (const { bytes: B, input } of inputs) {
@@ -364,12 +371,34 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
           fits.push({ x, f, json });
           if (json || f.compressed) break;
         }
-        const picked = fits.find((y) => y.json || y.f.compressed) ?? (fits.length === 1 ? fits[0] : null);
-        const sure = picked && enough(evidenceBits(picked.f, B.length, bs) - Math.min(bs * TEXT_BITS, Math.log2(ivs.length))) ? picked : null;
+        // 2026-12-07 网易云音乐 params：IV 是加密函数里的局部变量，记录时还没赋值，不在候选里；明文却在（记录到的参数）。
+        // 传进来的某个值从第二个分组起与解出来的一字不差：它就是明文，IV = 第一个分组解密的结果 ⊕ 明文的第一个分组（算出来的）。
+        // 算出来的 IV 正好是某个候选（字面量、全 0、与密钥相同）的，写那个候选的来历。证据：对上的每个字节 8 比特，加上填充
+        const exact = ((): { x: (typeof ivs)[number]; f: NonNullable<ReturnType<typeof finish>> } | null => {
+          const fr = finish(rest, bs);
+          if (!fr || fr.compressed) return null;
+          const padBits = evidenceBits({ ...fr, text: null }, rest.length, bs);
+          if (!enough(padBits + 8 * fr.plain.length - Math.log2(Math.max(1, plainCands.length)))) return null;
+          for (const s of plainCands) {
+            if (s.bytes.length !== bs + fr.plain.length || !sameBytes(s.bytes.subarray(bs), fr.plain)) continue;
+            const f = finish(concatBytes(s.bytes.subarray(0, bs), rest), bs);
+            if (!f || f.plain.length !== s.bytes.length) continue;
+            const ivb = xor(s.bytes.subarray(0, bs));
+            const known = ivs.find((y) => sameBytes(y.iv, ivb));
+            if (known) return { x: known, f };
+            const t = readableText(ivb);
+            return { x: { iv: ivb, m: { bytes: ivb, how: t !== null ? 'UTF-8 文本' : '字节', source: { from: '由明文和密文算出（明文是' + s.from + '，从第二个分组起与解出来的一字不差；IV = 第一个分组解密的结果 ⊕ 明文的第一个分组）', ...(t !== null ? { text: t } : {}), near: true } } }, f };
+          }
+          return null;
+        })();
+        const fit = fits.find((y) => y.json || y.f.compressed) ?? (fits.length === 1 ? fits[0] : null);
+        const sure = exact ?? (fit && enough(evidenceBits(fit.f, B.length, bs) - Math.min(bs * TEXT_BITS, Math.log2(ivs.length))) ? fit : null);
         if (sure) {
           const { x, f } = sure;
+          // 严格核对过的（明文对上了传进来的值、整段是 JSON、解压成功）不标 ivLikely
+          const strict = sure === exact || fit?.json || f.compressed;
           const rule = x.rule ?? (x.m && sameBytes(x.m.bytes, m.bytes.subarray(0, bs)) ? 'key' as const : undefined);
-          return done({ ...hitBase, mode: 'CBC', padding: f.padding, iv: rule ? null : x.m, ...(rule ? { ivRule: rule } : {}), ...(sure.json || f.compressed ? {} : { ivLikely: true }), ...plainOf(f) });
+          return done({ ...hitBase, mode: 'CBC', padding: f.padding, iv: rule ? null : x.m, ...(rule ? { ivRule: rule } : {}), ...(strict ? {} : { ivLikely: true }), ...plainOf(f) });
         }
         const f = finish(rest, bs);
         if (f && (f.text !== null || f.compressed) && enough(evidenceBits(f, rest.length, bs))) {
