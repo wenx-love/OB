@@ -48,6 +48,11 @@ export interface VmHandler {
   /** 处理代码在分析所用源码里的起止 */
   start: number | null;
   end: number | null;
+  /**
+   * 处理代码的语句（显示时看分支做了什么）：switch 几个 case 共用一段时是最后一个 case 的语句（node 是第一个 case，给说明文字定位用），
+   * if 树是叶子语句，表分发是处理函数体的语句（箭头函数的表达式体就是那个表达式）
+   */
+  stmts: t.Node[];
 }
 
 export interface VmInterpreter {
@@ -1036,7 +1041,7 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
     const first = h.stmts[0]?.node, last = h.stmts[h.stmts.length - 1]?.node;
     handlers.push({ labels: h.labels, node: h.node, kind: c.kind, detail: c.detail, detailNode: c.detailNode ?? null, operands: reads[i],
       operandFrom: kept[i].map((o) => ({ stream: o.stream, helper: o.helper, program: o.program, pc: o.pc, helperNode: o.helperNode })), stateParam: h.stateParam,
-      start: h.fn ? h.fn.node.start ?? null : first?.start ?? null, end: h.fn ? h.fn.node.end ?? null : last?.end ?? null });
+      start: h.fn ? h.fn.node.start ?? null : first?.start ?? null, end: h.fn ? h.fn.node.end ?? null : last?.end ?? null, stmts: h.stmts.map((s) => s.node) });
   });
   const n = handlers.length;
   const operandHandlers = reads.filter((x) => x > 0).length;
@@ -1129,12 +1134,13 @@ function kindFromGetter(h: VmHandler): boolean {
   return h.kind === 'call' && (h.operandFrom ?? []).some((o) => o.helper !== null && o.helper === h.detail);
 }
 
-/** 分支的语句：case 里的、if 树叶子块里的、处理函数体里的 */
-function branchStatements(node: t.Node): t.Statement[] {
-  if (t.isSwitchCase(node)) return node.consequent.length === 1 && t.isBlockStatement(node.consequent[0]) ? node.consequent[0].body : node.consequent;
-  if (t.isBlockStatement(node)) return node.body;
-  if (t.isFunction(node)) return t.isBlockStatement(node.body) ? node.body.body : [t.expressionStatement(node.body as t.Expression)];
-  return t.isStatement(node) ? [node] : [];
+/**
+ * 分支的语句（h.stmts：case 里的、if 树的叶子、处理函数体里的），只有一个块时展开。
+ * 不用 h.node：switch 几个 case 共用一段时它是第一个 case，语句在最后一个 case 里（ob-recover-cf 的 P24）
+ */
+function branchStatements(h: VmHandler): t.Node[] {
+  const list = h.stmts ?? [];
+  return list.length === 1 && t.isBlockStatement(list[0]) ? list[0].body : list;
 }
 
 /**
@@ -1169,12 +1175,14 @@ function getterOnlyTargets(h: VmHandler): { targets: t.Identifier[]; plain: bool
     targets.push(left);
     return true;
   };
-  for (const st of branchStatements(h.node)) {
+  for (const st of branchStatements(h)) {
     if (t.isBreakStatement(st) || t.isContinueStatement(st)) { if (st.label) return null; continue; }
     if (t.isEmptyStatement(st)) continue;
     if (t.isVariableDeclaration(st)) { for (const d of st.declarations) if (!assign(d.id, d.init)) return null; continue; }
-    if (!t.isExpressionStatement(st)) return null;
-    const list = t.isSequenceExpression(st.expression) ? st.expression.expressions : [st.expression];
+    // 箭头函数处理代码的表达式体：x => (r = rd())
+    const ex = t.isExpressionStatement(st) ? st.expression : t.isExpression(st) ? st : null;
+    if (!ex) return null;
+    const list = t.isSequenceExpression(ex) ? ex.expressions : [ex];
     for (const e of list) if (!t.isAssignmentExpression(e, { operator: '=' }) || !assign(e.left, e.right)) return null;
   }
   return targets.length && calls ? { targets, plain } : null;
