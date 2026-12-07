@@ -258,7 +258,13 @@ export function initVmPanel(ctx: VmPanelCtx) {
     const vm = traceVms[Number(r.label)];
     const [op, top, second, depth] = v.args;
     const code = op && op[0] === 'n' ? Number(op[1]) : null;
-    const h = vm && code !== null ? vm.handlers.find((x) => x.labels.includes(code)) : null;
+    // 2026-12-07 用户（指令序号）：if 树叶子的标签是它实际处理的操作码，连续的一段写成 "a–b"，落在段里的也算这个分支
+    const has = (labels: (number | string)[], n: number) => labels.some((l) => {
+      if (l === n) return true;
+      const m = typeof l === 'string' ? /^(-?\d+)–(-?\d+)$/.exec(l) : null;
+      return !!m && n >= Number(m[1]) && n <= Number(m[2]);
+    });
+    const h = vm && code !== null ? vm.handlers.find((x) => has(x.labels, code)) : null;
     return '指令 ' + (code ?? '?') + (h ? '（' + (h.kindText ?? VM_KIND_TEXT[h.kind] + (h.detail ? ' ' + h.detail : '')) + '）' : '') + ' · 栈顶 ' + previewText(top, 60) + ' · 次栈顶 ' + previewText(second, 60) + ' · 栈深 ' + previewText(depth);
   }
   function cells(i: number): HTMLElement {

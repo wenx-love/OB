@@ -170,7 +170,7 @@ export interface VmInterpreterView {
   /** kindText：逐条记录里写的类别（handlerKindText，和 note、kinds 一个口径） */
   handlers: { labels: (number | string)[]; kind: VmOpKind; detail: string; kindText: string; operands: number; stateParam: string | null; start: number | null; end: number | null; note: string }[];
   histogram: Partial<Record<VmOpKind, number>>;
-  /** 分支类别的计数（显示用，多的在前）：类别来自取值调用的分支，只存进变量的算「读操作数」，另有别的操作的算「其他」，见 jsvmp kindCounts */
+  /** 分支类别的计数（显示用，多的在前），见 jsvmp kindCounts。经取值函数读操作数的分支由 classify 归成「读操作数」等，不算「调用」 */
   kinds: [string, number][];
   evidence: string[];
   /** 右栏那一行的说明（显示名） */

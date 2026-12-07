@@ -17,17 +17,22 @@ import * as t from '@babel/types';
 import type { NodePath, Scope } from '@babel/traverse';
 import { traverse, generate } from './transforms/_common.js';
 
+// 2026-12-07 用户（只修会误导结论的标签）：operand = 读操作数。双流解释器（瑞数 RS6）经同层取值函数读操作数的分支
+// 原来归成「调用（_$gZ）」，取值调用不是分支真正做的事，见 classify
 export type VmOpKind = 'push-const' | 'load' | 'store' | 'get-prop' | 'set-prop' | 'arith' | 'compare' | 'unary' | 'call' | 'new'
-  | 'jump' | 'cond-jump' | 'return' | 'throw' | 'try' | 'alloc' | 'closure' | 'stack' | 'other';
+  | 'jump' | 'cond-jump' | 'return' | 'throw' | 'try' | 'alloc' | 'closure' | 'stack' | 'operand' | 'other';
 
 export const VM_KIND_TEXT: Record<VmOpKind, string> = {
   'push-const': '压入常量', load: '读变量', store: '写变量', 'get-prop': '读属性', 'set-prop': '写属性', arith: '运算', compare: '比较',
   unary: '一元运算', call: '调用', new: '构造', jump: '跳转', 'cond-jump': '条件跳转', return: '返回', throw: '抛出', try: '异常处理',
-  alloc: '新建数组或对象', closure: '造函数', stack: '栈操作', other: '其他',
+  alloc: '新建数组或对象', closure: '造函数', stack: '栈操作', operand: '读操作数', other: '其他',
 };
 
 export interface VmHandler {
-  /** switch 的 case 值（几个 case 共用一段时都列出）、处理函数在表里的下标或键、if 树叶子对应的操作码（范围写成 "a–b"） */
+  /**
+   * switch 的 case 值（几个 case 共用一段时都列出）、处理函数在表里的下标或键、if 树叶子实际处理的操作码
+   * （按条件走下来能到这个叶子的值；连续的一段写成 "a–b"，最外层不知道上界的那一段写它的起点）
+   */
   labels: (number | string)[];
   /** 行尾说明挂在这个节点上：case、处理函数、if 树的叶子语句 */
   node: t.Node;
@@ -306,6 +311,11 @@ function labelValue(n: t.Node | null | undefined): number | string {
 
 interface RawHandler {
   labels: (number | string)[];
+  /**
+   * 2026-12-07：判定（density、字符串 case 的比例）用的标签。if 树的 labels 改成了叶子实际处理的操作码，判定仍按改前的标签算
+   * （按 === 分出的 else 分支保留整个区间），判定结果不变。只有 if 树给；其余分发和 labels 相同
+   */
+  gateLabels?: (number | string)[];
   node: t.Node;
   /** 处理代码：语句（switch、if 树）或函数（表） */
   stmts: NodePath[];
@@ -338,7 +348,22 @@ function ifTreeHandlers(root: NodePath<t.IfStatement>, v: string): RawHandler[] 
     if (t.isIdentifier(test.right, { name: v }) && t.isNumericLiteral(test.left)) return { op: flip[test.operator], n: test.left.value };
     return null;
   };
-  const visit = (p: NodePath, lo: number, hi: number, depth: number) => {
+  /**
+   * 2026-12-07 用户（只修会误导结论的标签）：叶子实际处理的操作码 = [lo, hi] 去掉一路上按 === 比较过、走了 else 的值。
+   * 原来 else 那边保留整个区间，瑞数每轮 23–25 个叶子标成「指令 84–87」，实际只处理 87（ob-recover-cf 的真值对照：
+   * 13 轮和 vm-case 的 1326 个叶子各处理 1 个操作码），逐条记录按操作码也找不到这些分支。
+   * 连续的一段写成 "a–b"；最外层上界不知道的那一段照原来的约定写它的起点
+   */
+  const exactLabels = (lo: number, hi: number, excl: number[]): (number | string)[] => {
+    const res: (number | string)[] = [];
+    const span = (a: number, b: number) => { if (a <= b) res.push(a === b ? a : a + '–' + b); };
+    let from = lo;
+    for (const x of [...new Set(excl)].filter((y) => y >= lo && y <= hi).sort((y, z) => y - z)) { span(from, x - 1); from = x + 1; }
+    if (Number.isFinite(hi)) span(from, hi);
+    else res.push(from);
+    return res;
+  };
+  const visit = (p: NodePath, lo: number, hi: number, depth: number, excl: number[]) => {
     let s: NodePath = p;
     if (s.isBlockStatement() && s.node.body.length === 1) s = s.get('body')[0] as NodePath;
     const c = s.isIfStatement() ? cmp(s.node.test) : null;
@@ -352,15 +377,19 @@ function ifTreeHandlers(root: NodePath<t.IfStatement>, v: string): RawHandler[] 
         case '>=': a = [Math.max(lo, c.n), hi]; b = [lo, Math.min(hi, c.n - 1)]; break;
         default: a = [c.n, c.n]; b = [lo, hi];
       }
-      visit(ifp.get('consequent'), a[0], a[1], depth + 1);
-      if (ifp.node.alternate) visit(ifp.get('alternate') as NodePath, b[0], b[1], depth + 1);
+      const eq = c.op === '===' || c.op === '==';
+      visit(ifp.get('consequent'), a[0], a[1], depth + 1, eq ? [] : excl);
+      // === 走 else 的一边：比较过的这个值不在这一边
+      if (ifp.node.alternate) visit(ifp.get('alternate') as NodePath, b[0], b[1], depth + 1, eq ? [...excl, c.n] : excl);
       return;
     }
-    // 最外层的上界不知道：比较的数里最大的那一段就是最后一个操作码
-    const label: number | string = lo === hi || !Number.isFinite(hi) ? lo : lo + '–' + hi;
-    out.push({ labels: [label], node: p.node, stmts: [p], fn: null, stateParam: null });
+    // 改前的标签（判定用，见 RawHandler.gateLabels）。最外层的上界不知道：比较的数里最大的那一段就是最后一个操作码
+    const legacy: number | string = lo === hi || !Number.isFinite(hi) ? lo : lo + '–' + hi;
+    const exact = exactLabels(lo, hi, excl);
+    // 走不到的叶子（区间里的值都比较过了）：没有更准的写法，照旧
+    out.push({ labels: exact.length ? exact : [legacy], gateLabels: [legacy], node: p.node, stmts: [p], fn: null, stateParam: null });
   };
-  visit(root, 0, Infinity, 0);
+  visit(root, 0, Infinity, 0, []);
   return out;
 }
 
@@ -701,6 +730,11 @@ interface ClassifyCtx {
   consts: Set<string>;
   sub: Map<string, string>;
   functionHandlers: boolean;
+  /**
+   * 2026-12-07 用户（读操作数分类）：这个分支经哪些同层零参取值函数读另一条流的操作数（瑞数的 _$gZ）。
+   * 调用它们是读操作数，不是「调用」。判定用的类别传空集合（照改前的口径），见 evaluate
+   */
+  getters: Set<string>;
 }
 
 const ARITH = new Set(['+', '-', '*', '/', '%', '**', '&', '|', '^', '<<', '>>', '>>>']);
@@ -734,6 +768,21 @@ function classify(h: RawHandler, ctx: ClassifyCtx): { kind: VmOpKind; detail: st
     });
   }
   const isValue = (x: any): boolean => fromStack(x);
+  // 经同层取值函数读操作数（_$gZ()）：不算调用；分支没做别的事就归「读操作数」，压进栈的算「压入常量（字节码里的数）」
+  const isGetterCall = (x: any): boolean => t.isCallExpression(x) && t.isIdentifier(x.callee) && ctx.getters.has(x.callee.name) && x.arguments.length === 0;
+  // 下标里有取值调用（input[next()]）：和下标里直接读字节码（input[code[pc++]]）一样，是按操作数读变量表
+  const hasGetterCall = (y: any): boolean => {
+    if (!ctx.getters.size) return false;
+    let hit = false;
+    const walk = (z: any) => {
+      if (hit || !z || typeof z.type !== 'string' || t.isFunction(z)) return;
+      if (isGetterCall(z)) { hit = true; return; }
+      for (const k of t.VISITOR_KEYS[z.type] ?? []) { const v = z[k]; if (Array.isArray(v)) v.forEach(walk); else walk(v); }
+    };
+    walk(y);
+    return hit;
+  };
+  let operandRead = false;
   let ret = false, thr = false, tryS = false, closure = false;
   let jump: 'cond' | 'plain' | null = null;
   let call: string | null = null, nw = false;
@@ -750,7 +799,8 @@ function classify(h: RawHandler, ctx: ClassifyCtx): { kind: VmOpKind; detail: st
       const cond = t.isConditionalExpression(x.right) || anc.some((a) => t.isIfStatement(a) || t.isConditionalExpression(a) || t.isLogicalExpression(a));
       jump = cond ? 'cond' : jump ?? 'plain';
     }
-    if (t.isCallExpression(x)) {
+    if (isGetterCall(x)) operandRead = true;
+    else if (t.isCallExpression(x)) {
       const name = memberName(x.callee);
       const objKey = t.isMemberExpression(x.callee) ? keyOf(x.callee.object, sub) : null;
       if (objKey === ctx.stackKey || objKey === ctx.programKey) stackOps++;
@@ -771,7 +821,7 @@ function classify(h: RawHandler, ctx: ClassifyCtx): { kind: VmOpKind; detail: st
       if (x.computed && ok && ctx.registers.has(ok)) load ??= '寄存器';
       else if (x.computed && ok && ctx.consts.has(ok)) pushConst ??= '常量表';
       else if (isValue(x.object) && !isStackExpr(x)) getProp = true;
-      else if (x.computed && ok && ok !== ctx.stackKey && ok !== ctx.programKey && !ctx.consts.has(ok) && readsIn(x.property, sub).length + (t.isMemberExpression(x.property) && ctx.consts.has(keyOf((x.property as any).object, sub) ?? '') ? 1 : 0) > 0) { load ??= ok; loadNode ??= x.object; }
+      else if (x.computed && ok && ok !== ctx.stackKey && ok !== ctx.programKey && !ctx.consts.has(ok) && (readsIn(x.property, sub).length + (t.isMemberExpression(x.property) && ctx.consts.has(keyOf((x.property as any).object, sub) ?? '') ? 1 : 0) > 0 || hasGetterCall(x.property))) { load ??= ok; loadNode ??= x.object; }
     }
     if (t.isBinaryExpression(x) && (isValue(x.left) || isValue(x.right))) {
       if (ARITH.has(x.operator)) arith ??= x.operator;
@@ -780,7 +830,7 @@ function classify(h: RawHandler, ctx: ClassifyCtx): { kind: VmOpKind; detail: st
     if (t.isUnaryExpression(x) && isValue(x.argument)) unary ??= x.operator;
     if (t.isCallExpression(parent) && key === 'arguments' && t.isMemberExpression(parent.callee) && memberName(parent.callee) === 'push' && keyOf(parent.callee.object, sub) === ctx.stackKey) {
       if (t.isArrayExpression(x) || t.isObjectExpression(x)) alloc = true;
-      else if (readAt(x, sub)) pushConst ??= '字节码里的数';
+      else if (readAt(x, sub) || isGetterCall(x)) pushConst ??= '字节码里的数';
       else if (t.isLiteral(x) || t.isUnaryExpression(x, { operator: 'void' }) || t.isIdentifier(x, { name: 'undefined' })) pushConst ??= '字面量';
     }
   });
@@ -802,6 +852,7 @@ function classify(h: RawHandler, ctx: ClassifyCtx): { kind: VmOpKind; detail: st
   if (load) return { kind: 'load', detail: load, ...(loadNode && load !== '寄存器' ? { detailNode: loadNode } : {}) };
   if (pushConst) return { kind: 'push-const', detail: pushConst };
   if (stackOps > 0) return { kind: 'stack', detail: '' };
+  if (operandRead) return { kind: 'operand', detail: '' };
   return { kind: 'other', detail: '' };
 }
 
@@ -987,8 +1038,8 @@ export function detectInterpreters(ast: t.File): VmInterpreter[] {
 
 function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolved, lp: NodePath<t.Loop>, stateBase: string | null): VmInterpreter | null {
   const { programKey, pcKey } = r.read;
-  // 字符串 case：控制流平坦化
-  const allLabels = raw.flatMap((h) => h.labels).filter((l) => l !== 'default');
+  // 字符串 case：控制流平坦化。判定用改前的标签（RawHandler.gateLabels：if 树叶子改成实际操作码之前的写法），判定结果不变
+  const allLabels = raw.flatMap((h) => h.gateLabels ?? h.labels).filter((l) => l !== 'default');
   const strings = allLabels.filter((l) => typeof l === 'string' && !/^-?\d+–/.test(l) && !l.includes('…')).length;
   if (kind === 'switch' && strings > allLabels.length / 2) return null;
   const subOf = (h: RawHandler): Map<string, string> => {
@@ -1035,8 +1086,14 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
   for (const [k, w] of written) if (k !== stackKey) (w ? registers : consts).add(k);
   const handlers: VmHandler[] = [];
   const histogram: Partial<Record<VmOpKind, number>> = {};
+  // 判定（regHandlers、jumpHandlers 的门槛）用的类别：照改前的口径，取值函数的调用也算「调用」（2026-12-07 用户：classify 的类别
+  // 喂进门槛，改了读操作数的分类之后判定必须不变）。只有经取值函数读操作数的分支（双流解释器）两种口径可能不同，才另算一次
+  const gateKinds: VmOpKind[] = [];
   raw.forEach((h, i) => {
-    const c = classify(h, { programKey, pcKey, stackKey, registers, consts, sub: subOf(h), functionHandlers: kind === 'table' });
+    const ctx: ClassifyCtx = { programKey, pcKey, stackKey, registers, consts, sub: subOf(h), functionHandlers: kind === 'table', getters: new Set() };
+    const getters = new Set(kept[i].map((o) => o.helper).filter((x): x is string => !!x));
+    const c = classify(h, getters.size ? { ...ctx, getters } : ctx);
+    gateKinds.push(getters.size ? classify(h, ctx).kind : c.kind);
     histogram[c.kind] = (histogram[c.kind] ?? 0) + 1;
     const first = h.stmts[0]?.node, last = h.stmts[h.stmts.length - 1]?.node;
     handlers.push({ labels: h.labels, node: h.node, kind: c.kind, detail: c.detail, detailNode: c.detailNode ?? null, operands: reads[i],
@@ -1046,8 +1103,8 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
   const n = handlers.length;
   const operandHandlers = reads.filter((x) => x > 0).length;
   const stackHandlers = stackKey ? facts.filter((f) => f.stackUses.has(stackKey!)).length : 0;
-  const regHandlers = handlers.filter((h) => h.kind === 'load' || h.kind === 'store').length;
-  const jumpHandlers = handlers.filter((h) => h.kind === 'jump' || h.kind === 'cond-jump').length;
+  const regHandlers = gateKinds.filter((k) => k === 'load' || k === 'store').length;
+  const jumpHandlers = gateKinds.filter((k) => k === 'jump' || k === 'cond-jump').length;
   const nums = allLabels.filter((l): l is number => typeof l === 'number');
   const density = kind === 'table' ? 1 : nums.length ? new Set(nums).size / (Math.max(...nums) - Math.min(...nums) + 1) : 0;
   const high = n >= 16 && operandHandlers >= 3 && (stackHandlers >= 4 || regHandlers >= 4) && jumpHandlers >= 1 && density >= 0.5;
@@ -1127,14 +1184,6 @@ export function interpreterNote(vm: VmInterpreter, show: (n: t.Node) => string):
 }
 
 /**
- * classify 按代码形状归成了「调用（取值函数）」：这个类别来自读操作数的那次调用（_$gZ()），不是分支真正做的事。
- * 判定（门槛、histogram）照旧用 classify 的结果，下面几个函数只管显示
- */
-function kindFromGetter(h: VmHandler): boolean {
-  return h.kind === 'call' && (h.operandFrom ?? []).some((o) => o.helper !== null && o.helper === h.detail);
-}
-
-/**
  * 分支的语句（h.stmts：case 里的、if 树的叶子、处理函数体里的），只有一个块时展开。
  * 不用 h.node：switch 几个 case 共用一段时它是第一个 case，语句在最后一个 case 里（ob-recover-cf 的 P24）
  */
@@ -1144,13 +1193,12 @@ function branchStatements(h: VmHandler): t.Node[] {
 }
 
 /**
- * 2026-12-07（ob-recover-cf 审查 A2 标签）：分支只是把取值函数读到的操作数存进变量时（瑞数每轮 7 个：_$_W = _$gZ()、
+ * 2026-12-07（ob-recover-cf 审查 A2 标签）：「读操作数」的分支只是把取值函数读到的操作数存进变量时（瑞数每轮 7 个：_$_W = _$gZ()、
  * _$_G = _$gZ() * 55295 + _$gZ()），给出存进的变量；plain 表示每句右边就是一次取值调用。
- * 每一句都得是「变量 = 表达式」（或 var 声明、break、continue），表达式里只有取值函数调用、字面量和运算符。
- * S.push(rd())、R[rd()] = S.pop() 这类不算：类别不能只写「读操作数」，否则藏掉了压栈、写寄存器
+ * 每一句都得是「变量 = 表达式」（或 var 声明、break、continue），表达式里只有取值函数调用、字面量和运算符
  */
 function getterOnlyTargets(h: VmHandler): { targets: t.Identifier[]; plain: boolean } | null {
-  if (!kindFromGetter(h)) return null;
+  if (h.kind !== 'operand') return null;
   const helpers = new Set((h.operandFrom ?? []).map((o) => o.helper).filter((x): x is string => !!x));
   let calls = 0;
   const ok = (x: t.Node | null | undefined): boolean => {
@@ -1188,30 +1236,14 @@ function getterOnlyTargets(h: VmHandler): { targets: t.Identifier[]; plain: bool
   return targets.length && calls ? { targets, plain } : null;
 }
 
-/** 逐条记录里写的分支类别：和 handlerNote、kindCounts 一个口径 */
+/** 逐条记录里写的分支类别：和 handlerNote、kindCounts 一个口径（读操作数的分类在 classify 里，2026-12-07） */
 export function handlerKindText(h: VmHandler): string {
-  if (getterOnlyTargets(h)) return '读操作数';
-  if (kindFromGetter(h)) return '读操作数，另有别的操作';
   return VM_KIND_TEXT[h.kind] + (h.detail ? ' ' + h.detail : '');
 }
 
-/**
- * 分支类别的计数（显示用，多的在前）。类别来自取值调用的分支不算「调用」：
- * 只是把操作数存进变量的归成「读操作数」，另有别的操作的归成「其他」（按代码形状没分出类别）
- */
+/** 分支类别的计数（显示用，多的在前） */
 export function kindCounts(vm: Pick<VmInterpreter, 'handlers' | 'histogram'>): [string, number][] {
-  const counts = new Map<string, number>();
-  for (const [k, n] of Object.entries(vm.histogram)) counts.set(VM_KIND_TEXT[k as VmOpKind], n ?? 0);
-  const fromGetter = vm.handlers.filter(kindFromGetter);
-  if (fromGetter.length) {
-    const call = VM_KIND_TEXT.call;
-    const left = (counts.get(call) ?? 0) - fromGetter.length;
-    if (left > 0) counts.set(call, left); else counts.delete(call);
-    const pure = fromGetter.filter((h) => getterOnlyTargets(h)).length;
-    if (pure) counts.set('读操作数', pure);
-    if (fromGetter.length > pure) counts.set(VM_KIND_TEXT.other, (counts.get(VM_KIND_TEXT.other) ?? 0) + fromGetter.length - pure);
-  }
-  return [...counts].sort((a, b) => b[1] - a[1]);
+  return Object.entries(vm.histogram).map(([k, n]) => [VM_KIND_TEXT[k as VmOpKind], n ?? 0] as [string, number]).sort((a, b) => b[1] - a[1]);
 }
 
 export function handlerNote(h: VmHandler, show?: (n: t.Node) => string): string {
@@ -1222,8 +1254,7 @@ export function handlerNote(h: VmHandler, show?: (n: t.Node) => string): string 
   const from = h.operandFrom ?? [];
   if (!from.length) return head + '：' + kind + (h.operands ? '，读 ' + h.operands + ' 个操作数' : '');
   // 2026-12-07 指令 A2：操作数来自另一条流（瑞数 RS6）时写明来自哪条流、经哪个取值函数读。
-  // 类别来自取值调用（_$_W = _$gZ() 被归成「调用（_$gZ）」）时不写这个类别：只是存进变量的写「读 N 个操作数存入 _$_W」，
-  // 另有别的操作的写明「另有别的操作」（按代码形状没分出类别）
+  // 类别是「读操作数」时不再重复写类别：只是存进变量的写「读 N 个操作数存入 _$_W」
   const name = (n: t.Node | null, raw: string): string => (n && show ? show(n) : raw);
   const streams: string[] = [], helpers: string[] = [];
   for (const o of from) {
@@ -1232,10 +1263,9 @@ export function handlerNote(h: VmHandler, show?: (n: t.Node) => string): string 
     if (o.helper) { const hn = name(o.helperNode, o.helper); if (!helpers.includes(hn)) helpers.push(hn); }
   }
   const main = h.operands - from.length;
-  const fromGetter = kindFromGetter(h);
-  const only = fromGetter ? getterOnlyTargets(h) : null;
+  const operand = h.kind === 'operand';
+  const only = getterOnlyTargets(h);
   const into = only ? (only.plain ? '存入 ' : '，算出的值存入 ') + only.targets.map((id) => name(id, id.name)).join('、') : '';
-  return head + '：' + (fromGetter ? '' : kind + '，') + '读 ' + h.operands + ' 个操作数' + into + '，' + (main ? main + ' 个来自取指那条流，' + from.length + ' 个' : '')
-    + '来自 ' + streams.join('、') + (helpers.length ? '，经同层 ' + helpers.join('、') + ' 读取' : '')
-    + (fromGetter && !only ? '；分支里另有别的操作，按代码形状没分出类别' : '');
+  return head + '：' + (operand ? '' : kind + '，') + '读 ' + h.operands + ' 个操作数' + into + '，' + (main ? main + ' 个来自取指那条流，' + from.length + ' 个' : '')
+    + '来自 ' + streams.join('、') + (helpers.length ? '，经同层 ' + helpers.join('、') + ' 读取' : '');
 }
