@@ -163,7 +163,7 @@ function init(): void {
     const v = sidebarVisible();
     app.dataset.sidebar = v ? 'open' : 'closed';
     btnSidebar.setAttribute('aria-pressed', String(v));
-    btnSidebar.title = v ? '折叠文件列表' : '展开文件列表';
+    btnSidebar.title = v ? '折叠「文件」列表' : '展开「文件」列表';
   };
 
   const toggleSidebar = (): void => {

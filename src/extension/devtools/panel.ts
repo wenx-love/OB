@@ -508,7 +508,7 @@ if (chrome.devtools?.network) {
       if (navLog.length > 20) navLog.shift();
       if (same) {
         documentIdentity = now;
-        setStatus('同一文档内的地址变化（pushState 或 hash），脚本列表保留');
+        setStatus('同一文档内的地址变化（pushState 或 hash），「文件」列表保留');
         return;
       }
       fileHistory.archive(previousUrl, url, scripts);
@@ -589,7 +589,7 @@ function selectPausedScript(scriptId: string): void {
   if (sc) userPicked = true;
   if (!sc || activeScript === sc) return;
   const d = discoveredScripts.get(scriptId);
-  rtLog('info', d && !d.url ? '断点停在动态执行的脚本 VM' + scriptId + ' 里：已加进文件列表并选中' : '断点停在 ' + shortUrl(sc.url) + ' 里：已选中它，解码值应用到它的右栏');
+  rtLog('info', d && !d.url ? '断点停在动态执行的脚本 VM' + scriptId + ' 里：已加进「文件」列表并选中' : '断点停在 ' + shortUrl(sc.url) + ' 里：已选中它，解码值应用到它的右栏');
   selectScriptSoon(sc, scriptLi(sc));
 }
 
@@ -616,7 +616,7 @@ function selectScript(script: Script, li?: HTMLElement): void {
   // 2026-12-02 不下断点也能解码：选中的脚本已分析完时马上试（没分析完的等分析完成时再试）
   setTimeout(tryDecodeWithoutPause, 0);
 
-  // 侧栏高亮。2026-12-06：从请求详情里点开的（挑战页、瑞数一节的「在脚本列表里打开它」）没给行：按行上记的脚本找
+  // 侧栏高亮。2026-12-06：从请求详情里点开的（挑战页、瑞数一节的「在「文件」列表里打开它」）没给行：按行上记的脚本找
   for (const el of scriptListEl.children) {
     (el as HTMLElement).classList.remove('active');
   }
@@ -696,7 +696,7 @@ async function clearSiteCache(): Promise<string> {
   manualPanel?.rerun();
   if (activeScript) { ++pickSeq; selectScript(activeScript); }
   rtLog('info', '已清理 ' + origin + ' 的插件缓存');
-  return '已清理 ' + origin + ' 的插件缓存：保存的脚本与还原结果、上次选中的文件，以及这次取得的解码值、断点值和请求证据。页面当前加载的脚本仍在列表里，正在按当前页面重新生成（停在断点上时重新分析这一处断点）。';
+  return '已清理 ' + origin + ' 的插件缓存：保存的脚本与还原结果、上次选中的文件，以及这次取得的解码值、断点值和请求证据。页面当前加载的脚本仍在「文件」列表里，正在按当前页面重新生成（停在断点上时重新分析这一处断点）。';
 }
 btnClearSite?.addEventListener('click', async () => {
   if (!clearSiteArmed) {
@@ -2553,7 +2553,7 @@ async function jumpToFunction(loc: FnLoc, fromRight = false): Promise<string> {
   const seq = ++jumpSeq;
   const ds = discoveredScripts.get(loc.scriptId);
   const sc = ds && typeof ds.source === 'string' ? scripts.find((x) => x.url === ds.url && x.source === ds.source) : scripts.find((x) => x.scriptId === loc.scriptId);
-  if (!sc) return '这个函数所在的脚本不在左侧列表里（可能是页面动态生成的代码）';
+  if (!sc) return '这个函数所在的脚本不在「文件」列表里（可能是页面动态生成的代码）';
   const sl = ds?.startLine ?? sc.startLine ?? 0;
   const scol = ds?.startColumn ?? sc.startColumn ?? 0;
   const line = loc.lineNumber - sl;
@@ -3099,7 +3099,7 @@ function renderRequestList(): void {
     return [d];
   };
   const want: HTMLElement[] = shown.length === 0
-    ? [reqEmpty(listed.length ? '没有匹配的请求' : hidden ? '这里的请求的类型都没勾选，已隐藏' : !reqTypes.size ? '设置里没有勾选要列出的请求类型' : '连接调试器后，页面发出的请求会列在这里（列哪些类型在设置里选，默认 Fetch/XHR）'), ...hiddenNote()]
+    ? [reqEmpty(listed.length ? '没有匹配的请求' : hidden ? '这里的请求的类型都没勾选，已隐藏' : !reqTypes.size ? '设置里没有勾选要列出的请求类型' : '点「连接」后，页面发出的请求会列在这里（列哪些类型在设置里选，默认 Fetch/XHR）'), ...hiddenNote()]
     : [...shown.map(requestRow), ...hiddenNote()];
   // 2026-12-05 用户：「请求这里有点卡…点不了另一个请求…滚动也卡」。原来每来一个请求就把整个列表的行全部换成新的（页面轮询时几秒一次）：
   // 鼠标按下和松开之间赶上一次，这一下点击就没了（按下的那一行已经不在页面上）；滚到下面看时内容也跟着跳。
@@ -3687,7 +3687,7 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
       out.push(provClick(provHead('ok', '加密方式', '页面没有算，是写死在脚本里的常量（' + spot.text + '，点这里定位）'), '在代码里定位这个值', spot.jump));
       return settled();
     }
-    // 不在左侧列表里的脚本：页面 HTML 里的内联脚本（服务器生成页面时写进去的值常在这里，例如 window.xxx = '…'）、运行时生成的脚本
+    // 不在「文件」列表里的脚本：页面 HTML 里的内联脚本（服务器生成页面时写进去的值常在这里，例如 window.xxx = '…'）、运行时生成的脚本
     for (const d of discoveredScripts.values()) {
       if (retiredScriptIds.has(d.scriptId) || typeof d.source !== 'string' || d.source.length > 3_000_000 || scripts.some((sc) => sc.url === d.url && sc.source === d.source)) continue;
       if (d.url && (d.url === r.url || urlCarries(d.url, v))) continue;
@@ -3703,7 +3703,7 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
       const inline = !!d.url && (d.startLine > 0 || d.startColumn > 0);
       // 2026-12-05 用户：「页面没有算，是页面 HTML 里的内联脚本写着的」写简单一点，直接写服务器生成页面时写进 HTML 的内联脚本里
       out.push(provHead('ok', '加密方式', inline ? SERVER_HTML + '的内联脚本里（' + pageName(d.url) + ' 第 ' + (d.startLine + lineOf(d.source, at)) + ' 行）'
-        : '页面没有算，是' + (d.url ? '脚本 ' + shortUrl(d.url) + ' 里写着的（第 ' + lineOf(d.source, at) + ' 行；这个脚本不在左侧列表里）' : '页面运行时生成的一段脚本里写着的（eval 或 new Function 的代码）')));
+        : '页面没有算，是' + (d.url ? '脚本 ' + shortUrl(d.url) + ' 里写着的（第 ' + lineOf(d.source, at) + ' 行；这个脚本不在「文件」列表里）' : '页面运行时生成的一段脚本里写着的（eval 或 new Function 的代码）')));
       out.push(provLine('info', '原文：' + around(d.source, at)));
       if (inline) out.push(provEvidence(SERVER_HTML_NOTE));
       return settled();
@@ -4157,7 +4157,7 @@ interface RecPoint {
   pending?: { key: string; point: CallRecordPoint }[];
   /** 已经在记录的、它调用的函数 */
   kids: number[];
-  /** 它调用的函数里，所在脚本不在左侧列表里（或对不上函数）的 */
+  /** 它调用的函数里，所在脚本不在「文件」列表里（或对不上函数）的 */
   unlisted: number;
   muted?: 'hot' | 'nested' | 'dull';
 }
@@ -4745,7 +4745,7 @@ function expandOnPath(): void {
 /** 找出要记录的函数（认出的加密函数，加上最近看的那个字段的写入位置所在的函数），让后台在它们的入口和返回处开始记录 */
 async function startCallRecording(): Promise<void> {
   if (callRec.starting || callRec.active) return;
-  if (rtStatus !== 'connected' || !rtPort) { callRec.note = '要先连接调试器'; updateCallRecBar(); return; }
+  if (rtStatus !== 'connected' || !rtPort) { callRec.note = '要先点「连接」'; updateCallRecBar(); return; }
   callRec.starting = true;
   callRec.note = '';
   updateCallRecBar();
@@ -4815,7 +4815,7 @@ async function startCallRecording(): Promise<void> {
     const watches: CallRecordWatch[] = wf && !(sf && sf.field === wf.field && sf.seeds.length) ? wf.watches : [];
     // 2026-12-06 spa14：页面里有 WASM 模块的，后台也在它们导出的函数上记录（脚本里没认出加密函数也开始）
     if (!points.length && !seeds.length && !watches.length && !(wasmPanel?.count() ?? 0)) {
-      callRec.note = !scripts.length ? '还没有脚本（先连接调试器、打开页面）'
+      callRec.note = !scripts.length ? '还没有脚本（先点「连接」，再打开页面）'
         : '在 ' + scripts.length + ' 个脚本里没认出加密函数（CryptoJS 的入口、名字像摘要 / 加密 / 签名的函数、含摘要常量的函数都没有）'
           + (sf ? '，「' + sf.field + '」也没找到可以开始追的写入位置' : '。先点一个加密字段：找到它的写入位置后再开始记录，会从写它的函数往里追');
       return;
@@ -5247,7 +5247,7 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
     // 退休后调试器里没有了，源码取存下来的那一份
     const len = d ? String(d.source).length : cap ? cap.source.length : null;
     const h = provHead('ok', label, url, { hint: [what, req?.status ? '返回 ' + req.status : cap ? '返回 ' + cap.status : '', len !== null ? len.toLocaleString() + ' 个字符' + (cap?.truncated && !d ? '，只存了前面这些' : '') : ''].filter(Boolean).join('，') });
-    return sc ? provClick(h, '在脚本列表里打开它', () => { ++pickSeq; selectScript(sc); }) : h;
+    return sc ? provClick(h, '在「文件」列表里打开它', () => { ++pickSeq; selectScript(sc); }) : h;
   };
   if (ch || seed.length) {
     kids.push(provHead('ok', '挑战页', (ch ? '打开 ' + shortUrl(ch.url) : '页面文档') + ' 返回 412' + (seed.length ? '，同时用 Set-Cookie 发了 ' + seed.map((x) => x.name + '（' + (x.s.httpOnly ? 'HttpOnly，' : '') + cookieLifeText(x.s) + '）').join('、') : '')));
@@ -5348,7 +5348,7 @@ function challengeSection(r: NetworkRequestInfo): HTMLElement | null {
   for (const url of urls.slice(0, 4)) {
     const src = scriptSourceOf(url);
     const h = provHead('ok', '挑战页加载的脚本', url, { hint: src ? src.text.length.toLocaleString() + ' 个字符' + (src.truncated ? '，只存了前面这些' : '') : '没有拿到源码' });
-    kids.push(provClick(h, '在脚本列表里打开它', () => {
+    kids.push(provClick(h, '在「文件」列表里打开它', () => {
       const s = scriptSourceOf(url);
       const sc = scripts.find((x) => x.url === url) ?? (s ? addScript(url, s.text, undefined, shortUrl(url) + '（挑战页加载的）') : null);
       if (sc) { ++pickSeq; selectScript(sc); } else setStatus('没有拿到这个脚本的源码');
@@ -6214,14 +6214,14 @@ function traceStatusLine(c: CallRecordRow): HTMLElement | null {
   if (!m.resolved) return recPoints[c.point]?.kind === 'named' || m.kind === 'traced' ? provLine('info', '往里追：它调用了哪些函数，要等它下一次被调用时求；' + again) : null;
   if (m.resolved.found === 0) return provLine('ok', '它里面没有再调用页面自己的函数（代码里列出的 ' + m.resolved.tried + ' 处调用，运行时求出来都是浏览器自带的函数，或求不出来）：这个值最早是从这个函数里出来的（是它算的，或者它把手里的数据换成了这个写法——看它的代码和传给它的值）');
   const kids = m.kids.map((i) => recPoints[i]).filter((k): k is RecPoint => !!k);
-  if (!kids.length) return provLine('info', '它调用的 ' + m.resolved.found + ' 个页面函数没能加进来记录' + (m.unlisted ? '（' + m.unlisted + ' 个所在的脚本不在左侧列表里，或对不上函数）' : m.depth >= TRACE_DEPTH_MAX ? '（已经往里追了 ' + m.depth + ' 层）' : '（记录的函数到了上限）') + '：再往里定不了');
+  if (!kids.length) return provLine('info', '它调用的 ' + m.resolved.found + ' 个页面函数没能加进来记录' + (m.unlisted ? '（' + m.unlisted + ' 个所在的脚本不在「文件」列表里，或对不上函数）' : m.depth >= TRACE_DEPTH_MAX ? '（已经往里追了 ' + m.depth + ' 层）' : '（记录的函数到了上限）') + '：再往里定不了');
   if (kids.some((k) => k.ok && k.armedAt > c.time)) return provLine('info', '往里追：它调用的 ' + kids.length + ' 个页面函数是这次调用之后才开始记录的；' + again);
   const inside = cryptoCalls.filter((x) => nestedIn(x, c)).length;
   const hot = kids.filter((k) => k.muted === 'hot' || k.muted === 'dull');
   const failed = kids.filter((k) => !k.ok);
   return provLine(hot.length || failed.length || m.unlisted ? 'info' : 'ok', '它调用的 ' + kids.length + ' 个页面函数也记录了（这次调用期间进了 ' + inside + ' 次），没有一个返回这个值：这个值最早是从这个函数里出来的（是它算的，或者它把手里的数据换成了这个写法——看它的代码和传给它的值）'
     + (hot.length ? '；其中 ' + hot.length + ' 个调用太频繁或一直不返回字符串、没有一直记录（' + hot.slice(0, 3).map((k) => k.label).join('、') + '），是它们算的话这里看不到' : '')
-    + (failed.length ? '；' + failed.length + ' 个没设上断点' : '') + (m.unlisted ? '；另有 ' + m.unlisted + ' 个所在的脚本不在左侧列表里，没有记录' : ''));
+    + (failed.length ? '；' + failed.length + ' 个没设上断点' : '') + (m.unlisted ? '；另有 ' + m.unlisted + ' 个所在的脚本不在「文件」列表里，没有记录' : ''));
 }
 /**
  * RSA：记录到的一次模幂在本地用大整数重算核对过了，请求里的值就是它的返回值。
@@ -7117,7 +7117,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   }
   // 上面已经写了是谁加的（停在浏览器自带的函数上看到的）：源码里找不到的不再写
   if (hooked) lines.push(...hooked.lines);
-  else if (byScript.size === 0) { if (!nat?.found) lines.push(provHead('warn', '写入位置', '找不到'), provEvidence('这次请求调用栈上的脚本都不在左侧列表里')); }
+  else if (byScript.size === 0) { if (!nat?.found) lines.push(provHead('warn', '写入位置', '找不到'), provEvidence('这次请求调用栈上的脚本都不在「文件」列表里')); }
   // 2026-12-05 用户：「这句话搜不到就不用写」——名字是运行时算出来的，上面已经写了；这里只指回上面的调用栈，不再解释搜不到
   else if (found.length === 0 && recorded?.nameComputed) lines.push(provHead('info', '写入位置', '见上面「加密位置」的调用栈'));
   else if (found.length === 0 && nat?.found) { /* 上面已经写了 */ }
@@ -8609,7 +8609,7 @@ function renderRequestDetail(r: NetworkRequestInfo): void {
   const redirFrom = redirectOf.get(r);
   if (redirFrom && r.redirectFrom) stack.body.appendChild(provLine('info', '服务器把 ' + shortReqUrl(redirFrom.url) + ' 重定向（' + r.redirectFrom.status + '）到这里，这一次是浏览器跟着发的' + (r.frames.length ? '：下面是重定向之前那一次的调用栈' : '')));
   if (r.frames.length === 0) {
-    stack.body.appendChild(provLine('info muted', '没有调用栈：不是页面脚本发出的，或调试器连接之前就发出了'));
+    stack.body.appendChild(provLine('info muted', '没有调用栈：不是页面脚本发出的，或在点「连接」之前就发出了'));
     reqDetailEl.replaceChildren(...kids);
     return;
   }
@@ -9845,7 +9845,7 @@ async function setBreakpointAtLine(pre: HTMLPreElement | null, ln: number): Prom
   if (!pre || !sc || ln < 0) return;
   const off = paneLineOffset(pre, sc, ln);
   if (off < 0) { setStatus('这一行没有对应的原文位置（例如插件加的注释），换一行下断点'); return; }
-  if (rtStatus !== 'connected') { setStatus('调试器没有连接：先连接调试器再下断点'); return; }
+  if (rtStatus !== 'connected') { setStatus('未连接：先点「连接」再下断点'); return; }
   const d = runtimeOf(sc);
   const pos = cdpPosOf(sc, off, d);
   if (!pos) return;
@@ -11086,7 +11086,7 @@ type RuntimeResolution =
  * 过期（已退役）、缺失、重名且源码相同都给出具体状态，不猜。验收脚本经 __obRecoverPanel.resolveSelected 读它
  */
 function resolveSelectedRuntimeScript(script: Script | null): RuntimeResolution {
-  if (!script) return { kind: 'none-selected', message: '请先在左侧选择脚本。' };
+  if (!script) return { kind: 'none-selected', message: '请先在「文件」列表里选一个脚本。' };
   const live = Array.from(discoveredScripts.values()).filter((d) => !retiredScriptIds.has(d.scriptId) && d.url === script.url);
   const same = live.filter((d) => d.source === script.source);
   if (same.length === 0) {
@@ -11097,7 +11097,7 @@ function resolveSelectedRuntimeScript(script: Script | null): RuntimeResolution 
         ? `所选脚本 ${shortUrl(script.url)} 属于刷新前的旧文档，已过期。请等待新文档中的脚本被调试器发现后重新选择。`
         : live.length > 0
           ? `当前文档中 ${shortUrl(script.url)} 的运行时源码与所选内容不一致（同 URL 不同源码）。`
-          : `调试器尚未在当前文档中看到 ${shortUrl(script.url)}。请确认已连接调试器，必要时刷新页面。`,
+          : `调试器尚未在当前文档中看到 ${shortUrl(script.url)}。请确认已点「连接」（状态显示「已连接」），必要时刷新页面。`,
     };
   }
   if (same.length > 1) {
@@ -11203,7 +11203,7 @@ function handlePageReset(reason: string): void {
 // ── 2026-12-04 路线第 6 项：「虚拟机」页 ──
 /** 选中脚本在当前文档里对应的调试器脚本（按 URL 与源码；不要求静态分析完成） */
 function liveScriptOf(sc: Script): { d: any | null; why: string } {
-  if (rtStatus !== 'connected') return { d: null, why: '先连接调试器' };
+  if (rtStatus !== 'connected') return { d: null, why: '先点「连接」' };
   const live = [...discoveredScripts.values()].filter((d) => !retiredScriptIds.has(d.scriptId) && d.url === sc.url && d.source === sc.source);
   if (live.length === 1) return { d: live[0], why: '' };
   return { d: null, why: live.length ? '当前文档里有 ' + live.length + ' 个 URL 与源码都相同的脚本，无法确定是哪一个' : '调试器还没在当前文档里看到这个脚本（必要时刷新页面）' };
@@ -11443,7 +11443,7 @@ async function applyVerified(target?: Script): Promise<string> {
     const resolvedScripts = scripts.filter((s) => s.url === script.url && s.source === script.source);
     if (resolvedScripts.length !== 1) {
       return resolvedScripts.length === 0
-        ? '当前选中的脚本没有对应的运行时脚本（URL 与源码都相同的已发现脚本）：可能调试器未连接、页面已刷新，或脚本内容与运行时不一致。不做任何替换，请连接调试器并刷新页面后重试。'
+        ? '当前选中的脚本没有对应的运行时脚本（URL 与源码都相同的已发现脚本）：可能还没点「连接」、页面已刷新，或脚本内容与运行时不一致。不做任何替换，请点「连接」并刷新页面后重试。'
         : `当前选中的脚本对应 ${resolvedScripts.length} 个运行时脚本（URL 与源码都相同），无法唯一确定，不做任何替换。`;
     }
     script.scriptId = resolvedScripts[0].scriptId;

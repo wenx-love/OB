@@ -50,7 +50,7 @@ export function initWasmPanel(ctx: WasmPanelCtx) {
   // 标签上的个数（和「请求」标签一样）
   const badge = document.getElementById('dock-wasm-badge');
   const body = el('div', 'wasm-body');
-  body.appendChild(el('div', 'empty-state', '连接调试器后，页面编译的 WASM 模块会列在这里（刷新页面才能看到连接之前就编译好的模块）'));
+  body.appendChild(el('div', 'empty-state', '点「连接」后，页面编译的 WASM 模块会列在这里（刷新页面才能看到点「连接」之前就编译好的模块）'));
   root.append(body);
   const mods = new Map<string, Mod>();
 
@@ -102,7 +102,7 @@ export function initWasmPanel(ctx: WasmPanelCtx) {
     const shown = [...mods.values()].filter((m) => !m.sameAs);
     if (badge) badge.textContent = shown.length ? String(shown.length) : '';
     body.innerHTML = '';
-    if (shown.length === 0) { body.appendChild(el('div', 'empty-state', '还没有看到 WASM 模块（连接调试器后刷新页面）')); return; }
+    if (shown.length === 0) { body.appendChild(el('div', 'empty-state', '还没有看到 WASM 模块（点「连接」后刷新页面）')); return; }
     for (const m of shown) {
       const box = el('div', 'wasm-mod');
       const head = el('div', 'wasm-head');

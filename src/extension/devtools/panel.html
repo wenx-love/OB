@@ -15,18 +15,18 @@
         <h3>文件</h3>
         <input id='script-search' type='search' placeholder='搜索文件' spellcheck='false' autocomplete='off' title='按文件地址搜索（不分大小写，空格分开的几个词都要出现）'>
         <span id='script-count'>0</span>
-        <button id='btn-collapse-sidebar' class='icon-btn' title='折叠文件列表'>«</button>
+        <button id='btn-collapse-sidebar' class='icon-btn' title='折叠「文件」列表'>«</button>
       </div>
       <ul id='script-list'></ul>
     </aside>
 
     <!-- 侧栏拖拽手柄（可选功能） -->
-    <div class='resize-handle' id='resize-sidebar' title='拖动调整文件列表宽度（可选）'></div>
+    <div class='resize-handle' id='resize-sidebar' title='拖动调整「文件」列表的宽度（可选）'></div>
 
     <main id='main'>
       <!-- 顶部工具栏 -->
       <header class='toolbar' id='toolbar'>
-        <button id='btn-toggle-sidebar' class='icon-btn' title='折叠文件列表' aria-pressed='true'>☰</button>
+        <button id='btn-toggle-sidebar' class='icon-btn' title='折叠「文件」列表' aria-pressed='true'>☰</button>
         <button id='btn-recover' class='btn btn-primary' disabled>还原</button>
         <button id='btn-copy-original' class='btn btn-ghost' title='复制原始代码' disabled><span class='ic'>⎘</span><span class='lbl-long'>复制</span>原始</button>
         <button id='btn-copy-recovered' class='btn btn-ghost' title='复制还原代码' disabled><span class='ic'>⎘</span><span class='lbl-long'>复制</span>还原</button>
@@ -166,7 +166,7 @@
               <button id='btn-refresh-discovery' class='btn btn-sm'>刷新</button>
             </div>
             <div id='decoder-list' class='decoder-list'>
-              <div class='empty-state'>连接后自动发现解码函数...</div>
+              <div class='empty-state'>点「连接」后自动发现解码函数...</div>
             </div>
           </section>
 
@@ -208,7 +208,7 @@
                   <input id='req-filter' type='search' placeholder='按地址筛选' spellcheck='false' autocomplete='off'>
                   <button id='btn-req-collapse' class='icon-btn' title='收起请求列表'>«</button>
                 </div>
-                <div id='req-list' class='req-list'><div class='empty-state'>连接调试器后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里</div></div>
+                <div id='req-list' class='req-list'><div class='empty-state'>点「连接」后，页面脚本发出的请求（XHR、fetch、JSONP、打点）会列在这里</div></div>
               </div>
               <!-- 2026-12-05 用户：请求列表像文件列表那样可以收起来。收起后只留这一条窄栏，点它展开 -->
               <button id='req-list-rail' class='req-list-rail' title='展开请求列表' hidden><span class='req-rail-arrow'>»</span><span class='req-rail-label'>请求</span><span class='req-rail-count' id='req-rail-count'></span></button>

@@ -163,7 +163,7 @@ export function initVmPanel(ctx: VmPanelCtx) {
     list.innerHTML = '';
     vmSel.innerHTML = '';
     const s = ctx.selected();
-    if (!s) { list.appendChild(el('div', 'empty-state', '先在左侧选一个脚本')); return; }
+    if (!s) { list.appendChild(el('div', 'empty-state', '先在「文件」列表里选一个脚本')); return; }
     const head = el('div', 'req-hint', s.name + '：' + (s.noView ? '还原视图还没生成（点「还原」或下断点后自动生成），生成后列出认出的解释器' : s.interpreters.length ? '认出 ' + s.interpreters.length + ' 个 JSVMP 解释器' : '没有认出 JSVMP 解释器（不影响记录原生函数的调用）'));
     list.appendChild(head);
     s.interpreters.forEach((v, i) => {
@@ -201,7 +201,7 @@ export function initVmPanel(ctx: VmPanelCtx) {
 
   async function start(): Promise<void> {
     const s = ctx.selected();
-    if (!s) { setStatus('先在左侧选一个脚本'); return; }
+    if (!s) { setStatus('先在「文件」列表里选一个脚本'); return; }
     if (!s.runtimeId) { setStatus(s.why); return; }
     const natives = NATIVES.filter((n) => groups[n.group].checked).map((n) => ({ label: n.label, expression: n.expression, result: n.result }));
     const ops: VmTracePlan['ops'] = [];
