@@ -23,24 +23,47 @@ import type { CallRecordPlan, CallRecordPoint, CallRecordRow, CallRecordValue, C
 import { wasmBreakpoints, wasmModuleName, wasmFrameUrl, wasmParams, wasmStackTop, wasmMemory, wasmPauseAt, noHits, isWasmFrame, WasmLeftovers, WASM_RUNTIME, type WasmModuleFuncs } from './wasm-frames.js';
 
 /**
- * 在页面里只读执行（this 是 WASM 模块的 WebAssembly.Memory）：内存里连续的可见字符（不含空格）拆成像密钥的片段。
- * 按引号、逗号、分号、括号、=、: 再拆一次（gdtv.cn 的密钥在一段解密出来的配置里：s="…"）。只扫前 32 MB，最多 2000 个
+ * 在页面里只读执行（this 是 WASM 模块的 WebAssembly.Memory）：从 start 起扫 len 个字节，连续的可见字符（不含空格）拆成像密钥的片段
+ * （8～128 个字符），按引号、逗号、分号、括号、=、: 再拆一次（gdtv.cn 的密钥在一段解密出来的配置里：s="…"）。
+ * 返回 { t: 片段, next: 下次从哪里扫（扫到头回到 0）}。一次最多 2000 个。
+ * 2026-12-07 cf 复核（Chrome 155 实测）：原来一次扫前 32 MB，页面停 1～2.6 秒；凑满 2000 个就停，后面的永远扫不到；
+ * 还调了 push、split、String.fromCharCode.apply——页面改写过这些方法时，「只读」的扫描会执行页面的代码。
+ * 现在分段扫、记着扫到哪里；只用下标、比较、+=，不调用页面能换掉的方法（字符按下面这张表拼）
  */
-const MEM_TOKENS = String.raw`function () {
-  var u8 = new Uint8Array(this.buffer), n = Math.min(u8.length, 33554432), out = [], seen = Object.create(null), s = -1;
-  function add(t) { if (t.length >= 8 && t.length <= 128 && !seen[t]) { seen[t] = 1; out.push(t); } }
-  for (var i = 0; i <= n && out.length < 2000; i++) {
-    var c = i < n ? u8[i] : 0;
-    if (c > 0x20 && c < 0x7f) { if (s < 0) s = i; }
-    else if (s >= 0) { if (i - s >= 8) { var run = String.fromCharCode.apply(null, u8.subarray(s, Math.min(i, s + 4096))); add(run); run.split(/["'\x60,;\[\]{}()<>=:]+/).forEach(add); } s = -1; }
+export const MEM_TOKENS = String.raw`function (start, len) {
+  var u8 = new Uint8Array(this.buffer), n = u8.length;
+  var CH = "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_\`abcdefghijklmnopqrstuvwxyz{|}~";
+  var SP = new Uint8Array(128);
+  SP[34] = SP[39] = SP[96] = SP[44] = SP[59] = SP[91] = SP[93] = SP[123] = SP[125] = SP[40] = SP[41] = SP[60] = SP[62] = SP[61] = SP[58] = 1;
+  var out = { t: [], next: 0 }, t = out.t, seen = {};
+  function add(x) { var k = '\u0001' + x; if (seen[k] !== 1) { seen[k] = 1; t[t.length] = x; } }
+  function str(a, b) { var x = ''; for (var k = a; k < b; k++) x += CH[u8[k] - 33]; return x; }
+  function emit(a, b) {
+    if (b - a < 8) return;
+    if (b - a > 4096) b = a + 4096;
+    if (b - a <= 128) add(str(a, b));
+    for (var p = a, k = a; k <= b; k++) {
+      if (k === b || SP[u8[k]] === 1) { if (k - p >= 8 && k - p <= 128 && !(p === a && k === b)) add(str(p, k)); p = k + 1; }
+    }
   }
+  if (!(start >= 0 && start < n)) start = 0;
+  var end = start + len > n ? n : start + len, i = start, s = -1;
+  if (i > 0) while (i < n && u8[i] > 32 && u8[i] < 127) i++;
+  for (; i < end || (s >= 0 && i < n && i - s < 4096); i++) {
+    var c = u8[i];
+    if (c > 32 && c < 127) { if (s < 0) s = i; continue; }
+    if (s >= 0) { emit(s, i); s = -1; if (t.length >= 2000) { out.next = i; return out; } }
+  }
+  if (s >= 0) emit(s, i);
+  out.next = i >= n ? 0 : i;
   return out;
 }`;
 /** 同一个模块隔多久才再读一次内存（一次页面加载里导出函数可能被调用几十次） */
-const MEM_EVERY_MS = 1500;
-/** 一次最多发几个新片段；一个模块一共最多记几个 */
-const MEM_PER_ROW = 400;
-const MEM_PER_MODULE = 4000;
+const MEM_EVERY_MS = 1000;
+/** 一次扫多少个字节（cf 实测：32 MB 大多是 0 时约 1 秒，4 MB 约 0.12 秒） */
+const MEM_CHUNK = 4 * 1024 * 1024;
+/** 一个模块一共最多发几个片段 */
+const MEM_PER_MODULE = 30000;
 import { assignedAt, callArgsAt, lineStarts, offsetAt } from './call-site.js';
 
 type Send = (method: string, params?: Record<string, unknown>) => Promise<any>;
@@ -263,7 +286,7 @@ export class CallRecorder {
   /** 记录结束、函数太频繁不再记录时撤不掉、还留在模块里的 WASM 断点：停在那里直接继续，脚本再报上来时清掉 */
   private leftovers = new WasmLeftovers();
   /** 每个模块（WasmFnRec.key 的 # 前面）：发过的内存片段、上次读的时间 */
-  private memSeen = new Map<string, { sent: Set<string>; at: number }>();
+  private memSeen = new Map<string, { sent: Set<string>; at: number; cursor: number }>();
   /** 记录着的时候关了浏览器缓存（停止时打开） */
   private cacheOff = false;
   /** 停在浏览器自带的函数上时取调用处的实参用的源码（按脚本编号，最近几份；太大的记 null 不取） */
@@ -751,23 +774,26 @@ export class CallRecorder {
     }
   }
 
-  /** 停在 WASM 导出函数出口时：模块内存里还没发过的像密钥的片段（同一个模块 MEM_EVERY_MS 内只读一次）；读不到给 null */
+  /** 停在 WASM 导出函数出口时：模块内存里接着上次扫的下一段，还没发过的像密钥的片段（同一个模块 MEM_EVERY_MS 内只读一次）；读不到给 null */
   private async wasmTokens(frame: any, f: WasmFnRec): Promise<string[] | null> {
     const mod = f.key.split('#')[0];
-    const st = this.memSeen.get(mod) ?? { sent: new Set<string>(), at: 0 };
+    const st = this.memSeen.get(mod) ?? { sent: new Set<string>(), at: 0, cursor: 0 };
     this.memSeen.set(mod, st);
     if (Date.now() - st.at < MEM_EVERY_MS || st.sent.size >= MEM_PER_MODULE) return null;
     st.at = Date.now();
     const mem = await wasmMemory(this.send, frame);
     if (!mem) return null;
-    const r = await this.send('Runtime.callFunctionOn', { objectId: mem, functionDeclaration: MEM_TOKENS, returnByValue: true });
-    const list: unknown[] = Array.isArray(r?.result?.value) ? r.result.value : [];
+    // silent：DevTools 勾了「在出现异常时暂停」时，扫描里抛的异常不停下
+    const r = await this.send('Runtime.callFunctionOn', { objectId: mem, functionDeclaration: MEM_TOKENS, arguments: [{ value: st.cursor }, { value: MEM_CHUNK }], returnByValue: true, silent: true });
+    const v = r?.exceptionDetails ? null : r?.result?.value;
+    if (!v || !Array.isArray(v.t)) return null;
+    st.cursor = typeof v.next === 'number' && v.next >= 0 ? v.next : 0;
     const fresh: string[] = [];
-    for (const t of list) {
+    for (const t of v.t as unknown[]) {
       if (typeof t !== 'string' || st.sent.has(t)) continue;
       st.sent.add(t);
       fresh.push(t);
-      if (fresh.length >= MEM_PER_ROW || st.sent.size >= MEM_PER_MODULE) break;
+      if (st.sent.size >= MEM_PER_MODULE) break;
     }
     return fresh;
   }

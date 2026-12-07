@@ -56,9 +56,12 @@ export function secretShape(value: string, depth = 0): string | null {
   if (/^[\d\s,.:;|_/-]+$/.test(v)) return null; // 几个数字或时间戳连在一起、日期
   if (/^(true|false|null|undefined|NaN)$/i.test(v)) return null;
   if (/^[a-z]+\/[\w.+-]+(\s*;.*)?$/i.test(v)) return null; // MIME 类型
-  // 地址、路径。2026-12-07 gdtv.cn：Base64 的签名也会以 / 开头（64 个里有一个），原来当成路径、收进了明文字段；
-  // 带 + 或 =、没有 ? . # &、按 Base64 解得开的不是路径（32 个字节的摘要写成 Base64 末尾都有 =）
-  if (/^(https?:|\/\/|\/)/i.test(v) && !(/^\//.test(v) && /[+=]/.test(v) && !/[?.#&]/.test(v) && base64Canonical(v))) return null;
+  // 地址、路径。2026-12-07 gdtv.cn：Base64 的签名也会以 / 开头（64 个里有一个），原来当成路径、收进了明文字段。
+  // 以 / 开头、按 Base64 解得开、没有 ? . # &、没有一段是小写的词（api、user 这类），并且带 + 或 =（或 40 个字符以上、大小写字母和数字都有：
+  // 48 个字节的密文、HMAC-SHA384 写成 Base64 末尾没有 =，cf 复核）的不是路径
+  const b64Slash = /^\//.test(v) && v.length >= 16 && !/[?.#&]/.test(v) && !v.split('/').some((s) => /^[a-z]{3,}$/.test(s))
+    && (/[+=]/.test(v) || (v.length >= 40 && /[A-Z]/.test(v) && /[a-z]/.test(v) && /\d/.test(v))) && !!base64Canonical(v);
+  if (/^(https?:|\/\/|\/)/i.test(v) && !b64Slash) return null;
   if (/^[{[]/.test(v)) return null; // JSON 文本
   if (UUID.test(v)) return 'UUID';
   // 2026-12-07 gdtv.cn 的 x-itouchtv-device-id（WEB_ 后面接一个 UUID）：原来落到下面按 Base64 的字符集认，标成了 Base64
@@ -174,9 +177,10 @@ export function secretTag(f: WireField): string | null {
  * 和普通请求头一起收在「其余明文字段」里。
  * 这里只按名字、值的样子分，不下结论：
  *   - secret（签名 / 摘要候选）：值看起来是算出来的（secretTag）；
- *   - key（密钥候选）：名字的最后一个词是 key、appKey、accessKey、ak 这类，值是一段不带空白的串。可能是签名用的 AppKey，也可能只是标识；
+ *   - 值的样子就是算出来的（64 个以上的十六进制字符、40 个以上的 Base64）、名字里有 enc、sign、token 这类词的，不按名字分（下面两类都不算）；
+ *   - key（密钥候选）：名字的最后一个词是 key、appKey、accessKey、ak 这类，值是一段带数字、不带空白的串。可能是签名用的 AppKey，也可能只是标识；
  *     签名真正用的密钥要由「加密方式」核对出来（gdtv 的签名密钥就不是它）；
- *   - device（设备 ID）：UUID（可以带 WEB_ 这样的前缀）且名字里有 device、udid、uuid 这类词，或前缀加 UUID 的；
+ *   - device（设备 ID）：名字里有 device、udid、uuid 这类词，值是 UUID（可以带 WEB_ 这样的前缀）、一串数字或十六进制；
  *   - timestamp（时间戳）：10 位（秒）、13 位（毫秒）数字，和发请求的时间相差不到一天；
  *   - 其余是普通字段。
  */
@@ -189,6 +193,16 @@ export const FIELD_KINDS: { key: 'key' | 'device' | 'timestamp'; label: string; 
 /** 名字拆成词：x-itouchtv-ca-key → x itouchtv ca key；appKey → app Key */
 const wordsOf = (name: string): string[] => name.split(/[-_.\s]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/).filter(Boolean).map((w) => w.toLowerCase());
 const KEY_WORDS = new Set(['key', 'appkey', 'apikey', 'accesskey', 'accesskeyid', 'ak', 'keyid', 'secretid', 'clientkey']);
+const APP_KEY_WORDS = new Set([...KEY_WORDS].filter((w) => w !== 'key'));
+/** 名字里有这些词的是密文、签名、令牌，不按名字归成密钥候选、设备 ID */
+const CIPHER_WORDS = new Set(['enc', 'encrypt', 'encrypted', 'sec', 'sign', 'signature', 'sig', 'token', 'cipher', 'crypt', 'crypto', 'hmac', 'hash', 'digest', 'nonce']);
+/** 值的样子就是算出来的：64 个以上的十六进制字符；40 个以上、大小写字母和数字都有、按 Base64 解得开的 */
+function strongSecret(v: string): boolean {
+  // WEB_ 接 UUID 也是 40 个字符、大小写字母和数字都有、按 URL 写法的 Base64 解得开
+  if (UUID.test(v) || prefixedUuid(v)) return false;
+  if (/^[0-9a-f]{64,}$/i.test(v) && /[a-f]/i.test(v)) return true;
+  return v.length >= 40 && /^[A-Za-z0-9+/_-]+={0,2}$/.test(v) && /[A-Z]/.test(v) && /[a-z]/.test(v) && /\d/.test(v) && !!base64Canonical(v);
+}
 const DEVICE_WORDS = new Set(['device', 'deviceid', 'devid', 'did', 'udid', 'uuid', 'imei', 'visitorid']);
 function nameHas(f: WireField, set: Set<string>, lastOnly: boolean): boolean {
   const w = wordsOf(f.field || f.path);
@@ -213,11 +227,21 @@ export function fieldKind(f: WireField, near?: number): { kind: FieldKind; tag: 
   if (signed) return { kind: 'secret', tag: signed };
   const unit = near === undefined ? null : timestampUnit(v, near);
   if (unit) return { kind: 'timestamp', tag: unit + '时间戳' };
-  if (v.length >= 6 && v.length <= 256 && !/\s/.test(v) && nameHas(f, KEY_WORDS, true)) return { kind: 'key', tag: /^\d+$/.test(v) ? v.length + ' 位数字' : secretShape(v) ?? v.length + ' 个字符' };
-  const pu = prefixedUuid(v);
-  if (pu) return { kind: 'device', tag: 'UUID（' + pu.prefix + ' 开头）' };
-  if (UUID.test(v) && nameHas(f, DEVICE_WORDS, false)) return { kind: 'device', tag: 'UUID' };
-  if (/^[\w-]{8,64}$/.test(v) && nameHas(f, DEVICE_WORDS, false) && !/^[0-9a-f]+$/i.test(v)) return { kind: 'device', tag: v.length + ' 个字符' };
+  // 2026-12-07 cf 复核：网易云的 encSecKey（RSA 密文，256 个十六进制字符）、encryptKey、aesKey 原来按名字归成了密钥候选，
+  // x-device-sign、deviceToken 归成了设备 ID。值的样子就是算出来的、名字里有 enc、sign、token 这类词的，都不按名字分
+  if (!strongSecret(v) && !nameHas(f, CIPHER_WORDS, false)) {
+    const pu = prefixedUuid(v);
+    const idLike = !!pu || UUID.test(v);
+    // 密钥候选：要有数字（sortKey=createTime 这类不算）；UUID 只在名字是 appKey、apiKey 这类时算（Idempotency-Key 不算）
+    if (v.length >= 6 && v.length <= 256 && !/\s/.test(v) && /\d/.test(v) && (idLike ? nameHas(f, APP_KEY_WORDS, true) : nameHas(f, KEY_WORDS, true))) return { kind: 'key', tag: /^\d+$/.test(v) ? v.length + ' 位数字' : secretShape(v) ?? v.length + ' 个字符' };
+    // 设备 ID：名字是 device、udid 这类，值是常见的设备 ID 的样子（UUID、带前缀的 UUID、一串数字、十六进制）
+    if (nameHas(f, DEVICE_WORDS, false)) {
+      if (pu) return { kind: 'device', tag: 'UUID（' + pu.prefix + ' 开头）' };
+      if (UUID.test(v)) return { kind: 'device', tag: 'UUID' };
+      if (/^\d{8,32}$/.test(v)) return { kind: 'device', tag: v.length + ' 位数字' };
+      if (/^[0-9a-f]{16,64}$/i.test(v)) return { kind: 'device', tag: v.length + ' 位十六进制' };
+    }
+  }
   const tag = secretTag(f);
   return tag ? { kind: 'secret', tag } : { kind: 'plain', tag: null };
 }

@@ -4153,7 +4153,7 @@ const CRYPTO_CALLS_MAX = 3000;
  * 签名的 HMAC 密钥是模块解密后放在内存里的，脚本里没有；核对加密方式时当候选密钥。只在面板内存里，不存盘，换页面不清（同一个模块）
  */
 const wasmMemTokens = new Map<string, { fn: string; time: number }>();
-const WASM_MEM_MAX = 8000;
+const WASM_MEM_MAX = 30000;
 function addWasmMem(row: CallRecordRow): void {
   for (const t of row.mem ?? []) if (!wasmMemTokens.has(t)) wasmMemTokens.set(t, { fn: row.label, time: row.time });
   // 最早的先丢
@@ -4958,7 +4958,7 @@ function updateCallRecBar(): void {
   const n = cryptoCalls.length;
   if (callRec.starting) {
     text.textContent = callRec.note || '正在找脚本里的加密函数…';
-    bar.replaceChildren(text);
+    bar.replaceChildren(text, ...(rtIsPaused && rtPauseInfo ? [pauseNotice(rtPauseInfo)] : []));
     recBarText = text.textContent;
     publishRecState();
     return;
@@ -5000,11 +5000,11 @@ function pauseWhyText(info: DebuggerPausedInfo): string {
   const at = where ? '（' + where + '）' : '';
   const r = info.reason;
   if (r === 'exception' || r === 'promiseRejection') return '页面停在抛出异常的地方' + at + '：DevTools「源代码」里勾了「在出现异常时暂停」，不是记录器停的';
-  const kinds: Record<string, string> = { XHR: 'XHR / fetch 断点', DOM: 'DOM 断点', EventListener: '事件监听器断点', CSPViolation: 'CSP 违规断点' };
-  if (kinds[r]) return '页面停在你在「源代码」面板里勾的' + kinds[r] + '上' + at + '，不是记录器的断点';
   if ((info.hitBreakpoints ?? []).length) return '这是你的断点，不是记录器断点：页面停在你在 OB-Recover 里下的断点上' + at;
+  if (r === 'step') return '你在单步执行' + at + '，不是记录器停的';
   if (wasm) return '页面停在 WASM 里' + at + '，没有插件的断点：是你在「源代码」里下的断点，或者刷新前留在模块里、调试器已经认不出的断点，不是记录器在读';
-  if (r === 'other') return '这是你的断点，不是记录器断点：页面停在你在「源代码」面板里下的断点上（或页面里的 debugger 语句）' + at;
+  // 插件这条调试连接里，「源代码」里下的断点、按的暂停、XHR / DOM / 事件监听器断点和页面里的 debugger 语句都是 other（cf 在 Chrome 155 上实测）
+  if (r === 'other') return '这是你的断点，不是记录器断点：你在「源代码」里下的断点（含 XHR、DOM、事件监听器断点）、按了暂停，或者页面里的 debugger 语句' + at;
   return '页面停着（' + r + '）' + at + '，不是记录器停的';
 }
 /** 「源代码」面板侧栏「OB-Recover 记录」（devtools.ts 的 recPane）：DevTools 切到「源代码」后也能继续执行、停止记录 */
@@ -10552,7 +10552,7 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       rtHitBreakpoints = Array.isArray(ev.info?.hitBreakpoints) ? ev.info.hitBreakpoints : [];
       rtPausedScriptId = ev.info?.callFrames?.[0]?.location?.scriptId ?? null;
       rtPauseInfo = ev.info ?? null;
-      if (callRec.active) updateCallRecBar();
+      if (callRec.active || callRec.starting) updateCallRecBar();
       if (Array.isArray(ev.info?.callFrames)) {
         pauseTrail.push({ time: Date.now(), frames: ev.info.callFrames.slice(0, 16).map((f: any) => ({ scriptId: String(f.location?.scriptId ?? ''), lineNumber: f.location?.lineNumber ?? 0, columnNumber: f.location?.columnNumber ?? 0 })) });
         if (pauseTrail.length > 300) pauseTrail.splice(0, pauseTrail.length - 300);
@@ -10573,7 +10573,7 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       rtHitBreakpoints = [];
       rtPausedScriptId = null;
       rtPauseInfo = null;
-      if (callRec.active) updateCallRecBar();
+      if (callRec.active || callRec.starting) updateCallRecBar();
       rtPauseEl.textContent = '运行中';
       rtPauseEl.className = 'rt-value rt-badge running';
       rtScriptIdEl.textContent = '—';
@@ -10756,6 +10756,8 @@ function updateRtStatusUI(): void {
     rtRuntimeEl.textContent = '—';
     rtRuntimeEl.className   = 'rt-value rt-badge';
     rtIsPaused = false;
+    rtPauseInfo = null;
+    updateCallRecBar();
     manualPanel?.onResumed();
     rtPauseEl.textContent = '—';
     rtPauseEl.className = 'rt-value rt-badge';
