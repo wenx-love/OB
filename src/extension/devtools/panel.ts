@@ -37,6 +37,7 @@ import { standardVectorMatch, findingNote, type CryptoFinding } from '../../core
 import { valueShape, digestsOfSize, requestAtoms, variantsFromFindings, variantMatches, jwtKeyAmong, keyLike, type Atom, type DigestKind } from '../../core/field-verdict.js';
 import { uuidFits, uuidLayoutAfter, uuidLayoutText, uuidHowText, uuidKindText, type UuidSource, type UuidGen, type UuidLayout } from '../../core/uuid-detect.js';
 import { splitSecretFields, classifyFields, FIELD_KINDS, SECRET_GROUPS, groupOf, secretTag, jsonpCallback, jsonpParts } from '../../core/request-secrets.js';
+import { openEnvelope, couldBeEnvelope, base64Tables, envelopeFieldShape } from '../../core/value-envelope.js';
 import { classifyPayload, readablePlain, sha256Hex, type DecryptCandidate, type OutsideRef } from '../../core/response-decode.js';
 import { isBinaryString, latin1Bytes, bytesString, base64ToBytes, hexDump, knownBinaryFormat, utf8TextOf, binaryFacts, bytesArgCode } from '../../core/binary-payload.js';
 import type { CryptoVectorResult } from '../../core/restored-view.js';
@@ -6945,6 +6946,46 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
   return res;
 }
 
+/** 各个脚本原文里换过顺序的 Base64 字母表（value-envelope.ts 的 base64Tables）：按脚本记着，源码换了重找。11 MB 的脚本找一遍十几毫秒 */
+const base64TablesOf = new WeakMap<Script, { len: number; tables: { table: string; at: number }[] }>();
+function scriptBase64Tables(): { sc: Script; table: string; at: number }[] {
+  const out: { sc: Script; table: string; at: number }[] = [];
+  for (const sc of scripts) {
+    let c = base64TablesOf.get(sc);
+    if (!c || c.len !== sc.source.length) { c = { len: sc.source.length, tables: base64Tables(sc.source) }; base64TablesOf.set(sc, c); }
+    for (const x of c.tables) if (!out.some((y) => y.table === x.table)) out.push({ sc, table: x.table, at: x.at });
+  }
+  return out;
+}
+/**
+ * 2026-12-07 用户（请求页四站实测）：值是「前缀 + Base64 包着的 JSON」（字母表可能是脚本里换过顺序的）时，整个值重算不出来，面板只写了「不确定」。
+ * 把这一层拆开：前缀、用的哪张字母表（脚本里的点了定位）、里面每个字段的值和样子。只是解码，里面的字段怎么算的不在这里说
+ */
+function envelopeLines(value: string, near: number): HTMLElement[] {
+  if (isBinaryString(value) || valueShape(value).jwt) return [];
+  let env = openEnvelope(value);
+  let at: { sc: Script; table: string; at: number } | null = null;
+  // 标准的两种字母表解不开、去掉前缀后又全是 Base64 的字符：再试脚本里换过顺序的字母表
+  if (!env && couldBeEnvelope(value)) {
+    const found = scriptBase64Tables();
+    if (found.length) env = openEnvelope(value, found.map((x) => x.table));
+    at = env?.table ? found.find((x) => x.table === env!.table) ?? null : null;
+  }
+  if (!env) return [];
+  const how = env.alphabet === 'standard' ? 'Base64' : env.alphabet === 'url' ? 'Base64（URL 写法）' : 'Base64（字母表换过顺序）';
+  const total = env.fields.length + env.more;
+  const out: HTMLElement[] = [provHead('info', '值的结构', (env.prefix ? '「' + env.prefix + '」后面是 ' : '整个值是 ') + how + ' 包着的一段 JSON，里面 ' + total + ' 个字段' + (env.more ? '（下面列前 ' + env.fields.length + ' 个）' : ''))];
+  out[0].dataset.role = 'envelope';
+  if (at) {
+    const spot = codeSpot(at.sc, at.sc.source, at.at, false);
+    out.push(provLink('info', '字母表 "' + at.table + '" 写在 ' + spot.text + '（点这里定位）', '在代码里定位这张字母表', spot.jump));
+  }
+  // 一个字段一行：名字、值（长的只留开头）、样子。字符串写成带引号的，和别的参数框一个排法
+  const cut = (t: string): string => (t.length > 120 ? t.slice(0, 120) + '…' : t);
+  out.push(paramBox(env.fields.map((x) => x.path + '：' + (x.type === 'string' ? JSON.stringify(cut(x.value)) : x.value) + '——' + envelopeFieldShape(x, near))));
+  return out;
+}
+
 async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTMLElement): Promise<void> {
   const seq = ++provSeq;
   dropLocalJobs('field');
@@ -6963,6 +7004,8 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   const lag = vs.stamp ? Math.round((r.time - vs.stamp.ms) / 1000) : null;
   lines.push(provHead('info', '值', vs.text + (lag === null ? '' : Math.abs(lag) <= 2 ? '，就是发这个请求的时间' : lag > 0 ? '，比发这个请求早 ' + fmtSeconds(lag) : '，比发这个请求晚 ' + fmtSeconds(-lag))));
   lines.push(bodyBlock(f.value, { encoded: true }));
+  // 2026-12-07 用户（请求页四站实测）：值是「前缀 + Base64 包着的 JSON」的，把这一层拆开
+  lines.push(...envelopeLines(f.value, r.time));
   const distinct = [...new Set(vals)];
   // 2026-12-06 华能电商（瑞数）：怎么变（每个请求都换 / 一次页面加载里不变、刷新后换）、各个值共有的那一段
   const change = valueChangeLines(r, f);
