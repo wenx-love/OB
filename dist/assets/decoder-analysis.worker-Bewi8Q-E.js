@@ -54573,7 +54573,8 @@ function valueInts(value) {
   if (b && b.length >= 8 && !/^[0-9a-f]+$/i.test(v)) out.push({ x: BigInt("0x" + (hexOf(b) || "0")), output: "Base64" });
   return out;
 }
-function matchModPow(value, calls, maxMs = 1500) {
+function matchModPow(value, calls, maxMs = 1500, texts = []) {
+  const known = new Set(texts);
   const ints = valueInts(value);
   if (!ints.length) return null;
   const began = Date.now();
@@ -54594,9 +54595,10 @@ function matchModPow(value, calls, maxMs = 1500) {
         const k = bits2 + 7 >> 3;
         const sp = splitPadding(b.x, k);
         let body = sp.body, reversed = false;
-        if (sp.padding.kind !== "unknown" && sp.padding.kind !== "pkcs1-sig" && readable$1(body) === null) {
+        if (sp.padding.kind !== "unknown" && sp.padding.kind !== "pkcs1-sig") {
           const r = body.slice().reverse();
-          if (readable$1(r) !== null) {
+          const fwd = readable$1(body), rev = readable$1(r);
+          if (rev !== null && (fwd === null || known.has(rev) && !known.has(fwd))) {
             body = r;
             reversed = true;
           }
@@ -54901,6 +54903,12 @@ function searchCipher(value, sources, opts = {}) {
   let partial = null;
   const enough = (bits2) => bits2 >= 27 + Math.log2(Math.max(1, stats.tried));
   const nearIvs = mats.filter((x) => x.source.near && !x.source.derived).slice(0, 64);
+  const plainCands = [];
+  for (const s of sources) {
+    if (plainCands.length >= 4096) break;
+    const b = typeof s.text === "string" ? s.text.length <= 1 << 20 ? utf8Bytes(s.text) : null : s.bytes && s.bytes.length <= 1 << 20 ? Uint8Array.from(s.bytes) : null;
+    if (b && b.length > 8 && !s.derived) plainCands.push({ bytes: b, from: s.from });
+  }
   let n2 = 0;
   for (const { bytes: B, input } of inputs) {
     const base2 = { input, inputBytes: B.length };
@@ -54988,12 +54996,30 @@ function searchCipher(value, sources, opts = {}) {
           fits.push({ x, f: f2, json });
           if (json || f2.compressed) break;
         }
-        const picked = fits.find((y) => y.json || y.f.compressed) ?? (fits.length === 1 ? fits[0] : null);
-        const sure = picked && enough(evidenceBits(picked.f, B.length, bs) - Math.min(bs * TEXT_BITS, Math.log2(ivs.length))) ? picked : null;
+        const exact = (() => {
+          const fr = finish(rest, bs);
+          if (!fr || fr.compressed) return null;
+          const padBits = evidenceBits({ ...fr, text: null }, rest.length, bs);
+          if (!enough(padBits + 8 * fr.plain.length - Math.log2(Math.max(1, plainCands.length)))) return null;
+          for (const s of plainCands) {
+            if (s.bytes.length !== bs + fr.plain.length || !sameBytes(s.bytes.subarray(bs), fr.plain)) continue;
+            const f2 = finish(concatBytes(s.bytes.subarray(0, bs), rest), bs);
+            if (!f2 || f2.plain.length !== s.bytes.length) continue;
+            const ivb = xor2(s.bytes.subarray(0, bs));
+            const known = ivs.find((y) => sameBytes(y.iv, ivb));
+            if (known) return { x: known, f: f2 };
+            const t = readableText(ivb);
+            return { x: { iv: ivb, m: { bytes: ivb, how: t !== null ? "UTF-8 文本" : "字节", source: { from: "由明文和密文算出（明文是" + s.from + "，从第二个分组起与解出来的一字不差；IV = 第一个分组解密的结果 ⊕ 明文的第一个分组）", ...t !== null ? { text: t } : {}, near: true } } }, f: f2 };
+          }
+          return null;
+        })();
+        const fit = fits.find((y) => y.json || y.f.compressed) ?? (fits.length === 1 ? fits[0] : null);
+        const sure = exact ?? (fit && enough(evidenceBits(fit.f, B.length, bs) - Math.min(bs * TEXT_BITS, Math.log2(ivs.length))) ? fit : null);
         if (sure) {
           const { x, f: f2 } = sure;
+          const strict = sure === exact || fit?.json || f2.compressed;
           const rule = x.rule ?? (x.m && sameBytes(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
-          return done({ ...hitBase, mode: "CBC", padding: f2.padding, iv: rule ? null : x.m, ...rule ? { ivRule: rule } : {}, ...sure.json || f2.compressed ? {} : { ivLikely: true }, ...plainOf(f2) });
+          return done({ ...hitBase, mode: "CBC", padding: f2.padding, iv: rule ? null : x.m, ...rule ? { ivRule: rule } : {}, ...strict ? {} : { ivLikely: true }, ...plainOf(f2) });
         }
         const f = finish(rest, bs);
         if (f && (f.text !== null || f.compressed) && enough(evidenceBits(f, rest.length, bs))) {
@@ -59459,7 +59485,7 @@ function runJob(j) {
       return { sites, literals };
     }
     case "rsa-match":
-      return matchModPow(j.value, j.calls, j.maxMs);
+      return matchModPow(j.value, j.calls, j.maxMs, j.texts);
     case "rsa-decrypt-calls":
       return decryptByModPow(j.value, j.calls, j.maxMs);
     case "rsa-key-spot":

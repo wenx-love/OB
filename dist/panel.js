@@ -5120,7 +5120,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-B2BVgHgl.js",
+          "/assets/decoder-analysis.worker-Bewi8Q-E.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -12344,6 +12344,12 @@ function searchCipher(value, sources, opts = {}) {
   let partial = null;
   const enough = (bits) => bits >= 27 + Math.log2(Math.max(1, stats.tried));
   const nearIvs = mats.filter((x) => x.source.near && !x.source.derived).slice(0, 64);
+  const plainCands = [];
+  for (const s of sources) {
+    if (plainCands.length >= 4096) break;
+    const b = typeof s.text === "string" ? s.text.length <= 1 << 20 ? utf8Bytes(s.text) : null : s.bytes && s.bytes.length <= 1 << 20 ? Uint8Array.from(s.bytes) : null;
+    if (b && b.length > 8 && !s.derived) plainCands.push({ bytes: b, from: s.from });
+  }
   let n2 = 0;
   for (const { bytes: B, input } of inputs) {
     const base = { input, inputBytes: B.length };
@@ -12431,12 +12437,30 @@ function searchCipher(value, sources, opts = {}) {
           fits2.push({ x, f: f2, json });
           if (json || f2.compressed) break;
         }
-        const picked = fits2.find((y) => y.json || y.f.compressed) ?? (fits2.length === 1 ? fits2[0] : null);
-        const sure = picked && enough(evidenceBits(picked.f, B.length, bs) - Math.min(bs * TEXT_BITS, Math.log2(ivs.length))) ? picked : null;
+        const exact = (() => {
+          const fr = finish(rest, bs);
+          if (!fr || fr.compressed) return null;
+          const padBits = evidenceBits({ ...fr, text: null }, rest.length, bs);
+          if (!enough(padBits + 8 * fr.plain.length - Math.log2(Math.max(1, plainCands.length)))) return null;
+          for (const s of plainCands) {
+            if (s.bytes.length !== bs + fr.plain.length || !sameBytes$1(s.bytes.subarray(bs), fr.plain)) continue;
+            const f2 = finish(concatBytes(s.bytes.subarray(0, bs), rest), bs);
+            if (!f2 || f2.plain.length !== s.bytes.length) continue;
+            const ivb = xor2(s.bytes.subarray(0, bs));
+            const known = ivs.find((y) => sameBytes$1(y.iv, ivb));
+            if (known) return { x: known, f: f2 };
+            const t = readableText(ivb);
+            return { x: { iv: ivb, m: { bytes: ivb, how: t !== null ? "UTF-8 文本" : "字节", source: { from: "由明文和密文算出（明文是" + s.from + "，从第二个分组起与解出来的一字不差；IV = 第一个分组解密的结果 ⊕ 明文的第一个分组）", ...t !== null ? { text: t } : {}, near: true } } }, f: f2 };
+          }
+          return null;
+        })();
+        const fit = fits2.find((y) => y.json || y.f.compressed) ?? (fits2.length === 1 ? fits2[0] : null);
+        const sure = exact ?? (fit && enough(evidenceBits(fit.f, B.length, bs) - Math.min(bs * TEXT_BITS, Math.log2(ivs.length))) ? fit : null);
         if (sure) {
           const { x, f: f2 } = sure;
+          const strict = sure === exact || fit?.json || f2.compressed;
           const rule = x.rule ?? (x.m && sameBytes$1(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
-          return done({ ...hitBase, mode: "CBC", padding: f2.padding, iv: rule ? null : x.m, ...rule ? { ivRule: rule } : {}, ...sure.json || f2.compressed ? {} : { ivLikely: true }, ...plainOf(f2) });
+          return done({ ...hitBase, mode: "CBC", padding: f2.padding, iv: rule ? null : x.m, ...rule ? { ivRule: rule } : {}, ...strict ? {} : { ivLikely: true }, ...plainOf(f2) });
         }
         const f = finish(rest, bs);
         if (f && (f.text !== null || f.compressed) && enough(evidenceBits(f, rest.length, bs))) {
@@ -14175,7 +14199,8 @@ function valueInts(value) {
   if (b && b.length >= 8 && !/^[0-9a-f]+$/i.test(v)) out.push({ x: BigInt("0x" + (hexOf$1(b) || "0")), output: "Base64" });
   return out;
 }
-function matchModPow(value, calls, maxMs = 1500) {
+function matchModPow(value, calls, maxMs = 1500, texts = []) {
+  const known = new Set(texts);
   const ints = valueInts(value);
   if (!ints.length) return null;
   const began = Date.now();
@@ -14196,9 +14221,10 @@ function matchModPow(value, calls, maxMs = 1500) {
         const k = bits + 7 >> 3;
         const sp = splitPadding(b.x, k);
         let body = sp.body, reversed = false;
-        if (sp.padding.kind !== "unknown" && sp.padding.kind !== "pkcs1-sig" && readable$1(body) === null) {
+        if (sp.padding.kind !== "unknown" && sp.padding.kind !== "pkcs1-sig") {
           const r = body.slice().reverse();
-          if (readable$1(r) !== null) {
+          const fwd = readable$1(body), rev = readable$1(r);
+          if (rev !== null && (fwd === null || known.has(rev) && !known.has(fwd))) {
             body = r;
             reversed = true;
           }
@@ -15083,7 +15109,7 @@ function runJob(j) {
       return { sites, literals };
     }
     case "rsa-match":
-      return matchModPow(j.value, j.calls, j.maxMs);
+      return matchModPow(j.value, j.calls, j.maxMs, j.texts);
     case "rsa-decrypt-calls":
       return decryptByModPow(j.value, j.calls, j.maxMs);
     case "rsa-key-spot":
@@ -15677,7 +15703,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-B2BVgHgl.js",
+        "/assets/decoder-analysis.worker-Bewi8Q-E.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -16835,7 +16861,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-B2BVgHgl.js",
+          "/assets/decoder-analysis.worker-Bewi8Q-E.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -21871,7 +21897,8 @@ async function recordedVerdictLines(r, f, alive, progress) {
   }
   const sm2Note = "记录到 " + cryptoCalls.length + " 次加密调用，里面没有 SM2 加密内部的 SM3 调用（输入是 x2 ‖ 明文 ‖ y2、或以 x2 ‖ y2 开头的那种）：C3 和 C2 的先后、明文核对不了" + (callRec.startedAt > r.time ? sameThroughLoad(r, f) ? "。这次请求是开始记录之前发的：" + recomputeHint(r, f) : "。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求" : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? "。这次请求是停止记录之后发的：点记录期间发的那一次请求，或点「再记录」后让页面再发一次" : "（页面里算 SM3 的函数没认出来，或没有记录到）");
   const bigCalls = [...before, ...after].filter((c) => c.ret?.big && c.ret.h).slice(0, 200).map((c) => ({ id: c.seq, nums: c.args.filter((a) => a.big && a.h && a.frame === 0).map((a) => ({ name: a.name, hex: a.h })), ret: c.ret.h }));
-  const rsa = bigCalls.length ? await localTry({ job: "rsa-match", value: v, calls: bigCalls, maxMs: 2e3 }, "field", "加密方式核对：重算记录到的模幂出错") : null;
+  const recTexts = bigCalls.length ? [...new Set([...before, ...after].flatMap((c) => [...c.args.map((a) => a.s), c.ret?.s]).filter((s) => typeof s === "string" && s.length >= 1 && s.length <= 512))].slice(0, 400) : [];
+  const rsa = bigCalls.length ? await localTry({ job: "rsa-match", value: v, calls: bigCalls, maxMs: 2e3, texts: recTexts }, "field", "加密方式核对：重算记录到的模幂出错") : null;
   if (!alive()) return null;
   const rsaCall = rsa ? byId2.get(rsa.id) ?? null : null;
   const matches = search?.matches ?? [];
@@ -22717,7 +22744,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-B2BVgHgl.js",
+        "/assets/decoder-analysis.worker-Bewi8Q-E.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
