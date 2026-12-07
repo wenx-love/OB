@@ -1,4 +1,5 @@
 import type { VmTraceRow, ReaderParts } from '../../core/vm-trace-page.js';
+import type { ChallengeRoundMeta } from '../../core/ruishu-round.js';
 /**
  * CDP 调试器类型定义
  */
@@ -140,9 +141,13 @@ export interface DebuggerPanelMessage {
      * 2026-12-06 华能电商（瑞数）：返回 412、202 的文档（挑战页）的 HTML，返回时就取下来（页面接着就重新打开，浏览器不再留它）。
      * 用户：「插件显示瑞数的地方没有从 412 响应 HTML 里提取挑战 JS 地址」
      */
-    | { kind: 'network-document-html'; requestId: string; url: string; status: number; html: string; truncated?: boolean }
+    | { kind: 'network-document-html'; requestId: string; url: string; status: number; html: string; truncated?: boolean;
+        /** 2026-12-07 指令 B（导出这一轮）：配对用的 loaderId、返回头、Set-Cookie 的名字和值、请求时的 UA（只在挑战页上给） */
+        round?: ChallengeRoundMeta }
     /** 2026-12-06 华能电商（瑞数）：挑战页加载的外链脚本（r="m" 的挑战 JS）的源码，返回完就取下来。用户要「复制源码」；页面接着就重新打开，之后取不到 */
-    | { kind: 'network-challenge-script'; requestId: string; url: string; documentURL: string; status: number; source: string; truncated?: boolean }
+    | { kind: 'network-challenge-script'; requestId: string; url: string; documentURL: string; status: number; source: string; truncated?: boolean;
+        /** 2026-12-07 指令 B：加载它的文档的 loaderId（和挑战页的对上才算同一轮） */
+        loaderId?: string }
     /** 2026-12-04：请求实际带上的 Cookie（Network.requestWillBeSentExtraInfo；HttpOnly 的不带：页面脚本读写不到） */
     | { kind: 'network-request-extra'; requestId: string; cookies: { name: string; value: string }[]; httpOnly?: string[] }
     /** 页面刷新、导航或调试器断开：旧 scriptId 全部失效（reason 以 page 开头表示页面换了文档） */

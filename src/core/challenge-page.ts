@@ -33,8 +33,8 @@ export interface ChallengeFacts {
   inline: number;
 }
 
-/** 标签里的属性：名字转小写；只有名字的给空字符串 */
-function attrsOf(s: string): Record<string, string> {
+/** 标签里的属性：名字转小写；只有名字的给空字符串（ruishu-round 导出这一轮时也用） */
+export function attrsOf(s: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const m of s.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
     const k = m[1].toLowerCase();

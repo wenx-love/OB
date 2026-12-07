@@ -6,6 +6,7 @@ import { isDebuggerStatementAt, muteBreakpointParams, shouldMuteAnonymous, stack
 import { FIRST_STATEMENT_URL } from './call-recorder.js';
 import { isWasmFrame } from './wasm-frames.js';
 import { setCookieExpiry } from '../../core/value-history.js';
+import { parseSetCookie, type ChallengeRoundMeta } from '../../core/ruishu-round.js';
 import type {
   DebuggerConnectionStatus,
   DebuggerPausedInfo,
@@ -403,7 +404,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     if (p && p.response) {
       const status = Number(p.response.status) || 0;
       if (p.type === 'Document' && CHALLENGE_STATUSES.has(status)) {
-        challengeDocs.set(tabId + '|' + String(p.requestId), { url: String(p.response.url || ''), status });
+        challengeDocs.set(tabId + '|' + String(p.requestId), { url: String(p.response.url || ''), status, loaderId: p.loaderId ? String(p.loaderId) : null,
+          protocol: String(p.response.protocol || ''), statusText: String(p.response.statusText || ''), headers: p.response.headers ?? {}, at: Date.now() });
         if (challengeDocs.size > 50) challengeDocs.delete(challengeDocs.keys().next().value as string);
         if (p.loaderId) challengePageAt.set(tabId, { loaderId: String(p.loaderId), at: Date.now() });
       }
@@ -424,10 +426,18 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     if (doc) {
       challengeDocs.delete(tabId + '|' + id);
       void sendCommand(tabId, 'Network.getResponseBody', { requestId: id }, 5000).then((r: any) => {
+        // 2026-12-07 指令 B（导出这一轮）：配对用的 loaderId、返回头（原始的优先）、Set-Cookie 的名字和值、请求时的 UA。
+        // 取到 HTML 之后再拿原始返回头：responseReceivedExtraInfo 偶尔比 loadingFinished 晚到
+        const extra = challengeExtra.get(tabId + '|' + id);
+        challengeExtra.delete(tabId + '|' + id);
+        const headers = headerPairs(extra?.headers ?? doc.headers);
+        const round: ChallengeRoundMeta = { loaderId: doc.loaderId, protocol: doc.protocol, statusText: doc.statusText, headersText: extra?.headersText ?? null, headers,
+          setCookies: headers.filter(([k]) => k.toLowerCase() === 'set-cookie').map(([, v]) => parseSetCookie(v)).filter((c): c is NonNullable<typeof c> => !!c).map((c) => ({ name: c.name, value: c.value })),
+          userAgent: docUa.get(tabId + '|' + id) ?? null, capturedAt: doc.at };
         const html = bodyText(r);
         if (!html || !attachedTabs.has(tabId)) return;
         const max = 512_000;
-        emit(tabId, { type: 'debugger-event', event: { kind: 'network-document-html', requestId: id, url: doc.url, status: doc.status, html: html.slice(0, max), ...(html.length > max ? { truncated: true } : {}) } });
+        emit(tabId, { type: 'debugger-event', event: { kind: 'network-document-html', requestId: id, url: doc.url, status: doc.status, html: html.slice(0, max), ...(html.length > max ? { truncated: true } : {}), round } });
       }).catch(() => { /* 已经换了文档：取不到 */ });
     }
     // 挑战页加载的外链脚本：同样返回完就取源码
@@ -437,13 +447,20 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       void sendCommand(tabId, 'Network.getResponseBody', { requestId: id }, 5000).then((r: any) => {
         const source = bodyText(r);
         if (!source || !attachedTabs.has(tabId)) return;
-        emit(tabId, { type: 'debugger-event', event: { kind: 'network-challenge-script', requestId: id, url: js.url, documentURL: js.documentURL, status: js.status ?? 0, source: source.slice(0, CHALLENGE_SCRIPT_MAX), ...(source.length > CHALLENGE_SCRIPT_MAX ? { truncated: true } : {}) } });
+        emit(tabId, { type: 'debugger-event', event: { kind: 'network-challenge-script', requestId: id, url: js.url, documentURL: js.documentURL, status: js.status ?? 0, source: source.slice(0, CHALLENGE_SCRIPT_MAX), ...(source.length > CHALLENGE_SCRIPT_MAX ? { truncated: true } : {}), loaderId: js.loaderId } });
       }).catch(() => { /* 取不到：不当出错 */ });
     }
   } else if (method === 'Network.responseReceivedExtraInfo') {
     // 2026-12-06：每个返回（文档、412 的挑战页也算）用 Set-Cookie 设了哪些 Cookie：只要名字和 HttpOnly，不要值。
     // 「这个 Cookie 是服务器发的、页面脚本读不到」要靠它（瑞数、加速乐那种页面）；与列表显示哪些类型无关
     const p = params as any;
+    // 2026-12-07 指令 B（导出这一轮）：挑战页常用状态码的返回，原始返回头留一份（Set-Cookie 只在这里看得全），取 HTML 时交给面板。
+    // 已知不是文档的不留；不知道类型的（页面重置清掉了 reqMeta）也留，取 HTML 时只用文档的那一份，最多 30 个
+    const xm = p?.requestId ? reqMetaOf(tabId).get(String(p.requestId)) : undefined;
+    if (p?.requestId && CHALLENGE_STATUSES.has(Number(p.statusCode)) && (!xm || xm.type === 'Document')) {
+      challengeExtra.set(tabId + '|' + String(p.requestId), { headersText: typeof p.headersText === 'string' ? p.headersText : null, headers: p.headers ?? {} });
+      if (challengeExtra.size > 30) challengeExtra.delete(challengeExtra.keys().next().value as string);
+    }
     const cookies = setCookieNamesOf(p?.headers);
     if (p?.requestId && cookies.length) {
       const m = reqMetaOf(tabId).get(String(p.requestId));
@@ -471,10 +488,15 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const p = params as any;
     // 每个请求的地址、类型、所在文档：Set-Cookie 到的时候要知道是哪个返回设的（重定向时同一个 requestId 换地址，先到的 Set-Cookie 属于前一个地址）
     if (p?.requestId && p.request) reqMetaOf(tabId).set(String(p.requestId), { url: String(p.request.url || ''), type: String(p.type || ''), documentURL: String(p.documentURL || '') });
+    // 2026-12-07 指令 B（导出这一轮）：请求文档时的 User-Agent（iv8 复放要用同一个）
+    if (p?.requestId && p.type === 'Document' && p.request?.headers) {
+      const ua = p.request.headers['User-Agent'] ?? p.request.headers['user-agent'];
+      if (ua) { docUa.set(tabId + '|' + String(p.requestId), String(ua)); if (docUa.size > 50) docUa.delete(docUa.keys().next().value as string); }
+    }
     // 挑战页（一分钟内返回 412、202 的那一次加载的文档）加载的外链脚本：返回完取源码（见 challengeScriptReqs）
     const cp = challengePageAt.get(tabId);
     if (cp && p?.type === 'Script' && p.request && p.loaderId && String(p.loaderId) === cp.loaderId && Date.now() - cp.at < 60_000) {
-      challengeScriptReqs.set(tabId + '|' + String(p.requestId), { url: String(p.request.url || ''), documentURL: String(p.documentURL || '') });
+      challengeScriptReqs.set(tabId + '|' + String(p.requestId), { url: String(p.request.url || ''), documentURL: String(p.documentURL || ''), loaderId: String(p.loaderId) });
       if (challengeScriptReqs.size > 50) challengeScriptReqs.delete(challengeScriptReqs.keys().next().value as string);
     }
     const req = networkRequestOf(p);
@@ -728,7 +750,21 @@ const POST_DATA_MAX = 32768;
  * 2026-12-06 华能电商（瑞数）：返回了 412、202 的文档（挑战页），等返回内容收完（loadingFinished）就取它的 HTML。
  * 键：标签页 + '|' + requestId。不放在 reqMeta 里：挑战页一提交，页面重置就清掉了 reqMeta，loadingFinished 在那之后才到
  */
-const challengeDocs = new Map<string, { url: string; status: number }>();
+const challengeDocs = new Map<string, { url: string; status: number; loaderId: string | null; protocol: string; statusText: string; headers: Record<string, unknown>; at: number }>();
+/**
+ * 2026-12-07 用户（指令 B，导出这一轮）：挑战页的配对信息、返回头、Set-Cookie 的值和请求时的 UA，取 HTML 时一起交给面板。
+ * docUa：标签页|requestId → 请求文档时的 User-Agent（页面重置会清掉 reqMeta，单独留）；
+ * challengeExtra：标签页|requestId → 原始返回头（responseReceivedExtraInfo：HTTP/1.1 才有 headersText；Set-Cookie 只在这里看得全）。
+ * Set-Cookie 的值只在挑战页（返回 412、202 这类的文档）上交给面板，面板只在用户点「导出这一轮」时写进 round.secret.json
+ */
+const docUa = new Map<string, string>();
+const challengeExtra = new Map<string, { headersText: string | null; headers: Record<string, unknown> }>();
+/** 返回头一行一个：同名的多个头（Set-Cookie）CDP 用换行连在一起，拆开 */
+function headerPairs(h: Record<string, unknown>): [string, string][] {
+  const out: [string, string][] = [];
+  for (const [k, v] of Object.entries(h ?? {})) for (const line of String(v).split('\n')) out.push([k, line]);
+  return out;
+}
 /**
  * 2026-12-06 同花顺：直接打开接口地址，服务器先返回 401 的页面，它加载保护脚本、写 Cookie，再打开同一个地址（这次 200）。
  * 挑战页常用的状态码都先存下 HTML 和它加载的脚本：401、403、412、429、503，和 202。
@@ -743,7 +779,7 @@ const CHALLENGE_STATUSES = new Set([202, 401, 403, 412, 429, 503]);
  * 不按地址认：页面把地址改回挑战页的地址再刷新时，新文档的脚本地址和文档地址都对得上（华能电商刷新后的 200 页就是这样）
  */
 const challengePageAt = new Map<number, { loaderId: string; at: number }>();
-const challengeScriptReqs = new Map<string, { url: string; documentURL: string; status?: number }>();
+const challengeScriptReqs = new Map<string, { url: string; documentURL: string; status?: number; loaderId: string }>();
 const CHALLENGE_SCRIPT_MAX = 3_000_000;
 /** 2026-12-06 同花顺：报过 Network.requestServedFromCache 的请求（tabId|requestId），返回到了就删 */
 const servedFromCache = new Set<string>();

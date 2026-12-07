@@ -54,6 +54,7 @@ import { runLocalJob, type VmInterpreterSpot, type LocalJob, type SitesResult, t
 import { nodeDecryptCode } from '../../core/cipher-export.js';
 import { valueLifecycle, sharedBlock, msTimestampParam, expiryText, type SharedBlock } from '../../core/value-history.js';
 import { challengeFacts, type ChallengeFacts } from '../../core/challenge-page.js';
+import { buildRound, type ChallengeRoundMeta, type RoundBundle } from '../../core/ruishu-round.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { plainJson, candidatesKey } from '../../core/view-key.js';
 
@@ -2789,8 +2790,11 @@ const pastLoads: NetworkRequestInfo[][] = [];
  * 页面接着就重新打开，浏览器不再留它）。按 requestId，最多留 8 个。「瑞数」一节从里面取挑战 JS 的地址
  */
 // 2026-12-06 同花顺：挑战页常用的状态码都存（401、403、412、429、503、202，见 cdp-client 的 CHALLENGE_STATUSES）；at：面板收到的时间
-interface ChallengePage { url: string; status: number; html: string; truncated?: boolean; facts: ChallengeFacts; at: number }
+// 2026-12-07 指令 B：round：配对用的 loaderId、返回头、Set-Cookie 的值、请求时的 UA（cdp-client 在挑战页上给；只在「导出这一轮」时用）
+interface ChallengePage { url: string; status: number; html: string; truncated?: boolean; facts: ChallengeFacts; at: number; round?: ChallengeRoundMeta | null }
 const challengePages = new Map<string, ChallengePage>();
+/** 2026-12-07 指令 B：挑战页加载的外链脚本，按 loaderId + '|' + 地址（导出这一轮时按 loaderId 配对），最多 16 个 */
+const roundBundles = new Map<string, RoundBundle>();
 // 2026-12-06 用户：「可以复制提取到的 JS」。412/202 文档加载它的脚本（挑战 JS、保护脚本）的源码，返回时就由 cdp-client 一起存下
 // （network-challenge-script，按文档的 loaderId 配对，不按地址——chng 刷新后回到同一个地址）。页面重新打开后浏览器会丢掉这些脚本，
 // 这里留着用于「复制源码」。按地址留，最多 8 个
@@ -5212,6 +5216,29 @@ function riverLayers(): HTMLElement {
   return table;
 }
 /**
+ * 2026-12-07 用户（指令 B，docs/P47-RUISHU-NEXT-INSTRUCTION.md）：「导出这一轮」。挑战页那次返回（HTML、返回头、Set-Cookie）
+ * 和它响应体里 r="m" 的外链（同一个 loaderId 加载的）拼成五个文件（ruishu-round.ts），交给导出窗口写到用户选的目录，给 iv8 复放。
+ * 不发请求，只导出已经抓到的那一轮；拼不成同一轮的不导出，状态栏写原因。
+ * 面板是 DevTools 里的第三方 iframe，弹不出选目录的对话框（ob-recover-42 实测）：开一个扩展自己的窗口（ruishu-export.html），
+ * 它加载完发 ready，这里再把这一轮交过去。manifest 不加权限
+ */
+let pendingRound: import('../../core/ruishu-round.js').RoundExport | null = null;
+let exportWin: Window | null = null;
+async function exportRound(page: ChallengePage): Promise<void> {
+  const r = await buildRound({ url: page.url, status: page.status, html: page.html, truncated: page.truncated, meta: page.round ?? null }, [...roundBundles.values()], navigator.userAgent);
+  if (!r.ok) { setStatus('导出这一轮：' + r.why); return; }
+  pendingRound = r.round;
+  // 同名窗口已经开着：重新加载它，加载完再要一次
+  exportWin = window.open(chrome.runtime.getURL('ruishu-export.html'), 'ob-ruishu-export', 'popup,width=760,height=700');
+  if (!exportWin) { pendingRound = null; setStatus('导出这一轮：浏览器没让打开导出窗口'); return; }
+  setStatus('导出这一轮：在打开的窗口里选项目目录、点「导出到这个目录」');
+}
+// 种子 Cookie 的值只交给这里打开的那个导出窗口
+window.addEventListener('message', (e: MessageEvent) => {
+  if (e.origin !== location.origin || (e.data as { type?: string })?.type !== 'ob-ruishu-export-ready' || !pendingRound || !exportWin || e.source !== exportWin) return;
+  exportWin.postMessage({ type: 'ob-ruishu-export-round', round: pendingRound }, location.origin);
+});
+/**
  * 2026-12-06 用户（华能电商 ec.chng.com.cn）读了自己整理的「瑞数 Cookie 与 Token 生成流程」后：「瑞数这里还是不太行……再去改进一下插件」。
  * 那份流程是三层：服务器发种子 Cookie（412 挑战页，HttpOnly）→ 保护脚本算出脚本 Cookie、页面重新打开 → 之后每个接口请求现算一个参数。
  * 认出是瑞数（riverMarkers：两个以上标志、至少一个是它特有的）时，在请求详情里把这次看到的每一层写出来，每一行都是这次实际看到的：
@@ -5267,6 +5294,8 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
       kids.push(provLine('info', '412 返回的 HTML（' + page.html.length.toLocaleString() + ' 个字符' + (page.truncated ? '，只存了前面这些' : '') + '，点开看全部）：'));
       kids.push(bodyBlock(page.html, { plain: true }));
       kids.push(copyLine('复制 412 的 HTML', () => page.html));
+      // 2026-12-07 用户（指令 B）：这一轮（412 的 HTML 和返回头、它 r="m" 的外链、种子 Cookie）导出成一个目录，给 iv8 复放
+      kids.push(actionLink('导出这一轮', '导出成一个目录（seed.html、seed.header、challenge.js、round.json，种子 Cookie 的值单独放在 round.secret.json）：python main.py --round <目录>', () => { void exportRound(page); }));
     } else if (rs.ts || rs.guard.length) kids.push(provEvidence('页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值' + (rs.guard.length ? '，保护脚本 ' + rs.guard.slice(0, 3).map((g) => shortUrl(g.url) + '（' + g.size.toLocaleString() + ' 个字符）').join('、') + '读它' : '')
       + '。HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发'));
   }
@@ -10540,7 +10569,7 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
     case 'network-document-html': {
       challengePages.delete(ev.requestId);
       // 只读一遍 HTML（几 KB），「瑞数」一节每次显示都用这一份
-      challengePages.set(ev.requestId, { url: ev.url, status: ev.status, html: ev.html, ...(ev.truncated ? { truncated: true } : {}), facts: challengeFacts(ev.html, ev.url), at: Date.now() });
+      challengePages.set(ev.requestId, { url: ev.url, status: ev.status, html: ev.html, ...(ev.truncated ? { truncated: true } : {}), facts: challengeFacts(ev.html, ev.url), at: Date.now(), round: ev.round ?? null });
       while (challengePages.size > 8) challengePages.delete(challengePages.keys().next().value as string);
       // 挑战页之后重新打开的文档要列出来（listedOne）
       scheduleRequests();
@@ -10551,6 +10580,11 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       challengeScripts.delete(ev.url);
       challengeScripts.set(ev.url, { url: ev.url, documentURL: ev.documentURL, status: ev.status, source: ev.source, ...(ev.truncated ? { truncated: true } : {}), at: Date.now() });
       while (challengeScripts.size > 8) challengeScripts.delete(challengeScripts.keys().next().value as string);
+      // 2026-12-07 指令 B：按「这一次加载 + 地址」再留一份，导出这一轮时和挑战页按 loaderId 配对（同一个地址的后一轮不会顶掉前一轮）
+      if (ev.loaderId) {
+        roundBundles.set(ev.loaderId + '|' + ev.url, { url: ev.url, loaderId: ev.loaderId, source: ev.source, ...(ev.truncated ? { truncated: true } : {}) });
+        while (roundBundles.size > 16) roundBundles.delete(roundBundles.keys().next().value as string);
+      }
       listChallengeScripts();
       break;
     }

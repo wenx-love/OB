@@ -13,6 +13,9 @@ Thumbs.db
 .idea/
 .vscode/
 
+# 不上传：「瑞数」一节「导出这一轮」写出的轮次目录（round.secret.json 含种子 Cookie 的原值）
+js_reverse_cache/
+
 # 不上传：早期 Phase 0 写入审计的过程产物（含本机路径、账户 SID、文件系统快照），产品与测试都不用
 phase4.7/
 

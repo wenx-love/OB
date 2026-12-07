@@ -25,6 +25,8 @@ export default defineConfig({
         panel: resolve(__dirname, 'src/extension/devtools/panel.ts'),
         'panel-early': resolve(__dirname, 'src/extension/devtools/panel-early.ts'),
         sandbox: resolve(__dirname, 'src/extension/sandbox/sandbox.ts'),
+        // 2026-12-07 指令 B：「导出这一轮」的导出窗口（扩展自己的顶层页面，选目录、写文件）
+        'ruishu-export': resolve(__dirname, 'src/extension/devtools/ruishu-export.ts'),
       },
       output: {
         entryFileNames: '[name].js',
@@ -41,7 +43,7 @@ export default defineConfig({
       generateBundle() {
         const ext = resolve(__dirname, 'src/extension');
         const files = ['manifest.json', 'devtools/devtools.html', 'devtools/panel.html',
-          'devtools/panel.css', 'devtools/panel-layout.css', 'sandbox/sandbox.html'];
+          'devtools/panel.css', 'devtools/panel-layout.css', 'sandbox/sandbox.html', 'devtools/ruishu-export.html'];
         for (const file of files) {
           this.emitFile({ type: 'asset', fileName: basename(file), source: readFileSync(resolve(ext, file)) });
         }

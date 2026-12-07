@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang='zh-CN'>
+<head>
+  <meta charset='utf-8'>
+  <title>导出这一轮（瑞数）</title>
+  <!-- 2026-12-07 用户（指令 B）：「瑞数」一节「导出这一轮」打开的窗口。面板弹不出选目录的对话框，由这个扩展自己的页面选目录、写文件 -->
+  <style>
+    body { font: 13px/1.6 system-ui, 'Microsoft YaHei', sans-serif; margin: 16px 20px; color: #1f2328; }
+    h1 { font-size: 16px; margin: 0 0 10px; }
+    .muted { color: #59636e; }
+    .warn { color: #9a6700; }
+    .bad { color: #cf222e; }
+    .ok { color: #1a7f37; }
+    table { border-collapse: collapse; margin: 10px 0; width: 100%; }
+    th, td { border-bottom: 1px solid #d1d9e0; padding: 3px 8px; text-align: left; vertical-align: top; }
+    td.num { text-align: right; white-space: nowrap; }
+    code { font: 12px ui-monospace, Consolas, monospace; word-break: break-all; }
+    .tag { display: inline-block; padding: 0 6px; border-radius: 8px; background: #fff1e5; color: #9a3412; font-size: 12px; }
+    .row { margin: 4px 0; }
+    button { font: inherit; padding: 3px 12px; margin-right: 8px; }
+    #result { margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <h1>导出这一轮（瑞数）</h1>
+  <div id='summary' class='muted'>等面板把这一轮交过来……</div>
+  <div id='notes'></div>
+  <table id='files' hidden>
+    <thead><tr><th>文件</th><th>字节</th><th>sha256</th><th></th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <div id='target' class='row'></div>
+  <div class='row'>
+    <button id='btn-pick'>选择项目目录…</button>
+    <button id='btn-write' disabled>导出到这个目录</button>
+  </div>
+  <div id='result'></div>
+  <script type='module' src='ruishu-export.js'></script>
+</body>
+</html>
