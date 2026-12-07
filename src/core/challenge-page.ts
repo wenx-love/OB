@@ -12,6 +12,9 @@
  * 只读这段文字，不执行
  */
 
+import * as t from '@babel/types';
+import { parseCode } from './parser.js';
+
 export interface ChallengeScript {
   /** 补全后的地址 */
   url: string;
@@ -29,6 +32,13 @@ export interface ChallengeFacts {
   metas: { id: string; chars: number; rm: boolean }[];
   /** 最后调用的入口函数（_$ 开头） */
   entry: string | null;
+  /**
+   * 入口怎么找到的（2026-12-07 用户，指令 C 修 2）：
+   *  - tail：某段内联脚本以 _$xx(); 收尾（412 挑战页的写法）；
+   *  - call：没有这样收尾的，r="m" 的内联脚本里任意一处 _$xx( 调用（不要求在末尾），取最后一处；
+   *  - null：HTML 里没有调用——该页面由 bundle 自行启动（bundleSelfStart 看保护脚本顶层是不是立即调用的函数）
+   */
+  entryHow: 'tail' | 'call' | null;
   /** 内联脚本几段 */
   inline: number;
 }
@@ -43,11 +53,23 @@ export function attrsOf(s: string): Record<string, string> {
   return out;
 }
 
+/** 一段脚本里最后一处 _$xx( 调用的名字（不要求在末尾；成员调用 x._$y(、函数声明 function _$xx( 不算）；没有返回 null */
+export function lastEntryCall(body: string): string | null {
+  let name: string | null = null;
+  for (const c of body.matchAll(/(^|[^\w$.])(_\$[\w$]+)\s*\(/g)) {
+    // 只看名字前面一小段（整段往前看，脚本长、调用多时是平方级）
+    const at = c.index! + c[1].length;
+    if (!/\bfunction\s*$/.test(body.slice(Math.max(0, at - 24), at))) name = c[2];
+  }
+  return name;
+}
+
 export function challengeFacts(html: string, base: string): ChallengeFacts {
   const scripts: ChallengeScript[] = [];
   const metas: ChallengeFacts['metas'] = [];
   let ts = null as ChallengeFacts['ts'];
   let entry: string | null = null;
+  let anyCall: string | null = null;
   let inline = 0;
   for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
     const a = attrsOf(m[1]);
@@ -74,7 +96,11 @@ export function challengeFacts(html: string, base: string): ChallengeFacts {
     }
     const e = /(?:^|[;}\s])(_\$[\w$]+)\s*\(\s*\)\s*;?\s*$/.exec(body);
     if (e) entry = e[1];
+    // 回退：r="m" 的内联脚本里任意一处 _$xx( 调用
+    else if (rm) anyCall = lastEntryCall(body) ?? anyCall;
   }
+  const entryHow: ChallengeFacts['entryHow'] = entry ? 'tail' : anyCall ? 'call' : null;
+  if (!entry) entry = anyCall;
   for (const m of html.matchAll(/<meta\b([^>]*)>/gi)) {
     const a = attrsOf(m[1]);
     if (a.content === undefined) continue;
@@ -82,5 +108,37 @@ export function challengeFacts(html: string, base: string): ChallengeFacts {
     if (!rm && !(a.id && a.content.length >= 32)) continue;
     metas.push({ id: a.id ?? '', chars: a.content.length, rm });
   }
-  return { chars: html.length, scripts, ts, metas, entry, inline };
+  return { chars: html.length, scripts, ts, metas, entry, entryHow, inline };
+}
+
+/**
+ * 2026-12-07 用户（指令 C 修 2）：200-seed 的页面（首访就返回 200）HTML 里没有 _$xx() 调用，是保护脚本自己启动的。
+ * 看保护脚本顶层最后一条语句（if (…) { … } 里的最后一条也算）是不是立即调用的函数：
+ * (function(){…})(…)、!function(){…}(…)、(function(){…}).call(this, …)、(() => {…})()。是就返回这条语句的位置；不是、解析不了返回 null。
+ * 13 轮实测的 bundle 全是这个形状（412 的也一样：它跑起来定义入口，412 的 HTML 再调用），所以入口先看 HTML（challengeFacts 的 tail、call），
+ * HTML 里没有调用才用它下结论。解析整个保护脚本，别在面板主线程上对大脚本调用
+ */
+export function bundleSelfStart(js: string): { start: number; end: number } | null {
+  let ast: t.File;
+  try { ast = parseCode(js, { errorRecovery: false }); } catch { return null; }
+  const iife = (e: t.Node | null | undefined): boolean => {
+    if (t.isUnaryExpression(e) && e.operator !== 'delete' && e.operator !== 'typeof') return iife(e.argument);
+    if (t.isSequenceExpression(e)) return iife(e.expressions[e.expressions.length - 1]);
+    if (!t.isCallExpression(e)) return false;
+    let callee: t.Node = e.callee;
+    if (t.isMemberExpression(callee) && !callee.computed && (t.isIdentifier(callee.property, { name: 'call' }) || t.isIdentifier(callee.property, { name: 'apply' }))) callee = callee.object;
+    return t.isFunctionExpression(callee) || t.isArrowFunctionExpression(callee);
+  };
+  const last = (stmts: t.Statement[]): t.Statement | null => {
+    for (let i = stmts.length - 1; i >= 0; i--) if (!t.isEmptyStatement(stmts[i])) return stmts[i];
+    return null;
+  };
+  let s = last(ast.program.body);
+  while (s) {
+    if (t.isExpressionStatement(s)) return iife(s.expression) ? { start: s.start ?? 0, end: s.end ?? 0 } : null;
+    if (t.isIfStatement(s)) s = t.isBlockStatement(s.consequent) ? last(s.consequent.body) : s.consequent;
+    else if (t.isBlockStatement(s)) s = last(s.body);
+    else return null;
+  }
+  return null;
 }

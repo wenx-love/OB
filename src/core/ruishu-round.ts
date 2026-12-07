@@ -24,7 +24,8 @@
  *     seed.html 是原样的响应，改不了：出现了就把它也标「含凭据」。
  */
 import { parseCode } from './parser.js';
-import { parseSetCookie, setCookieAttrs, isDeletion, type SetCookie } from './set-cookie.js';
+import { parseSetCookie, setCookieAttrs, isDeletion, defaultPath, type SetCookie } from './set-cookie.js';
+import { lastEntryCall } from './challenge-page.js';
 export { parseSetCookie } from './set-cookie.js';
 
 /** 挑战页那次返回的元数据（cdp-client 在返回 412 的文档上记下）。值只在面板内存里，导出时写进 round.secret.json */
@@ -38,8 +39,10 @@ export interface ChallengeRoundMeta {
   headersText: string | null;
   /** 返回头，一行一个（多个 Set-Cookie 拆开） */
   headers: [string, string][];
-  /** 这次返回用 Set-Cookie 发的 Cookie（名字、值、名字值之后的属性）；没有「=」的名字是空的 */
+  /** 这次返回用 Set-Cookie 发的 Cookie（名字、值、名字值之后的属性）；没有「=」的名字是空的。浏览器拒收的不在这里（见 blockedSetCookies） */
   setCookies: SetCookie[];
+  /** 浏览器拒收的 Set-Cookie（responseReceivedExtraInfo.blockedCookies）：名字和原因；不算种子 */
+  blockedSetCookies?: { name: string; reasons: string[] }[];
   /** 收到了这次返回的原始返回头（responseReceivedExtraInfo）。没收到时 Set-Cookie 可能不全：不导出 */
   extraInfo: boolean;
   /** 请求挑战页时实际带上的 Cookie（requestWillBeSentExtraInfo 的 associatedCookies 里没被拦下的）；没收到为 null：不导出 */
@@ -208,17 +211,31 @@ export function htmlTags(input: string): HtmlTag[] {
   return out;
 }
 
-/** 响应体里 r='m' 的外链脚本（按页面地址补全，去重；注释、原样文本里的不算：浏览器不执行它们，例如 IE 的条件注释） */
+/**
+ * 响应体里 r='m' 的外链脚本（按文档的基准地址补全，去重；注释、原样文本里的不算：浏览器不执行它们，例如 IE 的条件注释）。
+ * 基准地址按 HTML 规范：第一个带 href 的 <base>（按页面地址补全），没有就是页面地址。浏览器准备脚本时才补全 src，
+ * 所以只管它后面的脚本（cf 新发现 11：原来不看 <base href>）
+ */
 export function rmScriptSrcs(html: string, base: string): string[] {
   const out: string[] = [];
+  let docBase = base;
+  let based = false;
   for (const t of htmlTags(html)) {
+    if (t.name === 'base' && !based && t.attrs.href !== undefined) {
+      based = true;
+      try { docBase = new URL(t.attrs.href.trim(), base).href; } catch { /* <base href> 补不全：用页面地址 */ }
+      continue;
+    }
     if (t.name !== 'script' || t.attrs.r !== 'm' || !t.attrs.src) continue;
     let url = t.attrs.src.trim();
-    try { url = new URL(url, base).href; } catch { /* 地址不完整：照原样 */ }
+    try { url = new URL(url, docBase).href; } catch { /* 地址不完整：照原样 */ }
     if (!out.includes(url)) out.push(url);
   }
   return out;
 }
+
+/** 去掉地址里的 #片段（请求不带它，CDP 的 request.url 也没有） */
+const noHash = (u: string): string => { const i = u.indexOf('#'); return i < 0 ? u : u.slice(0, i); };
 
 /**
  * JS 字符串字面量里的转义还原（语法树解析不了的脚本才用：取 $_ts.cd 的值）。八进制按 V8 非严格模式：
@@ -244,21 +261,44 @@ function tsByAst(code: string, module: boolean, nsds: Set<number>, cds: Set<stri
   let ast: any;
   try { ast = parseCode(code, { sourceType: module ? 'module' : 'script', errorRecovery: true }); } catch { return false; }
   const skip = new Set(['loc', 'start', 'end', 'extra', 'leadingComments', 'trailingComments', 'innerComments', 'comments', 'tokens', 'errors']);
-  const walk = (node: any): void => {
-    if (!node || typeof node !== 'object') return;
-    if (Array.isArray(node)) { for (const x of node) walk(x); return; }
-    if (node.type === 'AssignmentExpression' && node.operator === '=' && node.left?.type === 'MemberExpression' && node.left.object?.type === 'Identifier' && node.left.object.name === '$_ts') {
-      const p = node.left.property;
-      const key = !node.left.computed && p?.type === 'Identifier' ? p.name : node.left.computed && p?.type === 'StringLiteral' ? p.value : null;
+  const keyOf = (m: any): string | null => !m.computed && m.property?.type === 'Identifier' ? m.property.name : m.computed && m.property?.type === 'StringLiteral' ? m.property.value : null;
+  // $_ts，或者全局对象上的 $_ts：window.$_ts、self.$_ts、globalThis.$_ts、window['$_ts']（cf 新发现 10：原来只认 $_ts 这个名字）
+  const isTs = (o: any): boolean => (o?.type === 'Identifier' && o.name === '$_ts')
+    || (o?.type === 'MemberExpression' && o.object?.type === 'Identifier' && ['window', 'self', 'globalThis', 'top', 'parent'].includes(o.object.name) && keyOf(o) === '$_ts');
+  // 字符串常量：字面量、字面量用 + 拼起来的、没有插值的模板字符串。a+b+c 是往左嵌套的，沿左边循环展开（拼得再长也不递归）
+  const constString = (n: any): string | null => {
+    const parts: any[] = [];
+    let x = n;
+    while (x?.type === 'BinaryExpression' && x.operator === '+') { parts.push(x.right); x = x.left; }
+    parts.push(x);
+    let out = '';
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
+      const s = p?.type === 'StringLiteral' ? p.value
+        : p?.type === 'TemplateLiteral' && p.expressions.length === 0 ? (p.quasis[0]?.value?.cooked ?? null)
+        : p?.type === 'BinaryExpression' && p.operator === '+' ? constString(p)
+        : null;
+      if (s === null || s === undefined) return null;
+      out += s;
+    }
+    return out;
+  };
+  // 用显式的栈走语法树：嵌套再深（长长的 a+b+c…）也不爆调用栈（Babel 能解析出来的，这里都走得完）
+  const stack: any[] = [ast.program];
+  while (stack.length) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object') continue;
+    if (Array.isArray(node)) { for (let i = node.length - 1; i >= 0; i--) stack.push(node[i]); continue; }
+    if (node.type === 'AssignmentExpression' && node.operator === '=' && node.left?.type === 'MemberExpression' && isTs(node.left.object)) {
+      const key = keyOf(node.left);
       const r = node.right;
       if (key === 'nsd') {
         const v = r?.type === 'NumericLiteral' ? r.value : r?.type === 'UnaryExpression' && r.operator === '-' && r.argument?.type === 'NumericLiteral' ? -r.argument.value : null;
         if (v !== null) nsds.add(v);
-      } else if (key === 'cd' && r?.type === 'StringLiteral') cds.add(r.value);
+      } else if (key === 'cd') { const s = constString(r); if (s !== null) cds.add(s); }
     }
-    for (const k of Object.keys(node)) if (!skip.has(k)) walk(node[k]);
-  };
-  walk(ast.program);
+    for (const k of Object.keys(node)) if (!skip.has(k)) stack.push(node[k]);
+  }
   return true;
 }
 
@@ -322,7 +362,8 @@ export async function seedHeaderText(status: number, meta: Pick<ChallengeRoundMe
     const m = /^set-cookie\s*:\s*(.*)$/i.exec(lines[i]);
     if (!m) continue;
     const c = parseSetCookie(m[1]);
-    if (!c) continue;
+    // 名字和值都是空的（「Set-Cookie: ; Path=/」「=;」、空的）：浏览器整条忽略。照样写成「=<记号>」，值槽过用户的断言（cf 新发现 7：原来原样留着，按没打码拒）
+    if (!c) { const semi = m[1].indexOf(';'); lines[i] = 'Set-Cookie: =' + hold('') + (semi < 0 ? '' : m[1].slice(semi)); continue; }
     lines[i] = 'Set-Cookie: ' + c.name + '=' + hold(c.value) + c.rest;
   }
   for (const v of hide) if (v) hold(v);
@@ -346,7 +387,23 @@ export function setCookieSlots(header: string): { name: string; ok: boolean }[] 
 
 /** 用户断言的第二条：text 里出现了 v 的某一段（min 个字符以上）没有。查每个长 min 的窗口就够：更长的片段一定含着一个 */
 export function hasFragment(text: string, v: string, min = 8): boolean {
-  for (let i = 0; i + min <= v.length; i++) if (text.includes(v.slice(i, i + min))) return true;
+  return hasAnyFragment(text, fragmentWindows([v], min), min);
+}
+
+/** 这些原值所有长 min 的窗口 */
+export function fragmentWindows(vals: string[], min = 8): Set<string> {
+  const set = new Set<string>();
+  for (const v of vals) for (let i = 0; i + min <= v.length; i++) set.add(v.slice(i, i + min));
+  return set;
+}
+
+/**
+ * text 里有没有 windows 里的某一段。text 只扫一遍、每个位置查一次集合
+ * （cf 新发现 4：原来每个窗口在全文里 includes 一次，480 KB 的 seed.html、10 个 4000 字符的种子要 10 秒，在面板主线程上）
+ */
+export function hasAnyFragment(text: string, windows: Set<string>, min = 8): boolean {
+  if (!windows.size) return false;
+  for (let i = 0; i + min <= text.length; i++) if (windows.has(text.slice(i, i + min))) return true;
   return false;
 }
 
@@ -377,18 +434,24 @@ const CLEAR_RETRY = '清掉这个站点的 Cookie 后刷新页面，等挑战页
  * Path 或 Domain 不同的同名 Cookie 在浏览器里是两个，值不一样就不导出。没有名字、值是空的不放进种子（iv8 不收）。
  * 这次请求带的：412 发了同名的绝不用请求里的，值不一样不导出；412 没发的、HttpOnly 的补成种子（source "request"）
  */
-function seedCookiesOf(meta: ChallengeRoundMeta): { ok: true; list: Seed[]; notes: string[] } | { ok: false; why: string } {
+function seedCookiesOf(meta: ChallengeRoundMeta, url: string): { ok: true; list: Seed[]; notes: string[] } | { ok: false; why: string } {
   const notes: string[] = [];
   const date = Date.parse(meta.headers.find(([k]) => k.toLowerCase() === 'date')?.[1] ?? '');
   const now = Number.isFinite(date) ? date : meta.capturedAt;
   const groups = new Map<string, Map<string, SetCookie>>();
+  // 没写 Path（或者 Path 不以「/」开头）的用默认 Path（cf 新发现 8：S=v1 和 S=v2; Path=/ 在根目录的页面上是同一个 Cookie）
+  const dp = defaultPath(url);
   for (const c of meta.setCookies) {
     const a = setCookieAttrs(c.rest);
-    const key = (a.path ?? '') + '|' + (a.domain ?? '');
+    const key = (a.path ?? dp) + '|' + (a.domain ?? '');
     let g = groups.get(c.name);
     if (!g) groups.set(c.name, (g = new Map()));
     g.delete(key);
     g.set(key, c);
+  }
+  // 浏览器拒收的 Set-Cookie：浏览器里没有它，复放也不该带（cdp-client 已经从 setCookies 里去掉，这里只说一声）
+  for (const b of meta.blockedSetCookies ?? []) {
+    notes.push('412 用 Set-Cookie 发了 ' + (b.name || '没有名字的 Cookie') + '，浏览器没收' + (b.reasons.length ? '（' + b.reasons.join('、') + '）' : '') + '：不算种子');
   }
   const list: Seed[] = [];
   const answered = new Map<string, string | null>();
@@ -412,6 +475,8 @@ function seedCookiesOf(meta: ChallengeRoundMeta): { ok: true; list: Seed[]; note
     const l = req.get(c.name);
     if (l) l.push(c); else req.set(c.name, [c]);
   }
+  /** 请求带的、412 没发、不是 HttpOnly 的：页面脚本也写得了，分不清是不是服务器发的，不当种子，只列名字（cf 新发现 6） */
+  const plain: string[] = [];
   for (const [name, l] of req) {
     if (answered.has(name)) {
       const v = answered.get(name);
@@ -419,7 +484,7 @@ function seedCookiesOf(meta: ChallengeRoundMeta): { ok: true; list: Seed[]; note
       continue;
     }
     const ho = l.filter((c) => c.httpOnly);
-    if (!ho.length) continue;
+    if (!ho.length) { if (name) plain.push(name); continue; }
     if (!name) { notes.push('这次请求带了没有名字的 HttpOnly Cookie：iv8 不收没有名字的，没放进种子'); continue; }
     const vals = [...new Set(ho.map((c) => c.value))];
     if (vals.length > 1) return { ok: false, why: '这次请求带了 ' + ho.length + ' 个 HttpOnly 的 ' + name + '（Path 或 Domain 不同），值不一样：分不清 iv8 该用哪个，不导出。' + CLEAR_RETRY };
@@ -427,6 +492,8 @@ function seedCookiesOf(meta: ChallengeRoundMeta): { ok: true; list: Seed[]; note
     list.push({ name, value: vals[0], source: 'request' });
     notes.push('种子取自请求，可能是陈旧值，复放可能失败：' + name + '（412 没有用 Set-Cookie 重发，用的是这次请求带的值）');
   }
+  if (plain.length) notes.push('这次请求还带了 ' + plain.length + ' 个不是 HttpOnly 的 Cookie：' + plain.join('、')
+    + '。页面脚本也写得了这种 Cookie，分不清是不是服务器发的，没当种子；复放要用到服务器发的那种，得自己补');
   // 种子是空的：412 什么都没发、请求也没带 HttpOnly 的，照直说；不然是发了、带了但都当不了种子（删掉的、空值、没有名字的），上面每个都有一条（ob-recover-41）
   if (!list.length) {
     const sent = meta.setCookies.length > 0 || (meta.requestCookies ?? []).some((c) => c.httpOnly);
@@ -453,7 +520,8 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   if (!srcs.length) return { ok: false, why: '这一轮挑战页的响应体里没有 r="m" 的外链脚本' };
   if (srcs.length > 1) return { ok: false, why: '这一轮挑战页的响应体里有 ' + srcs.length + ' 个不同的 r="m" 外链，分不清哪个是挑战 JS：' + srcs.join('、') };
   const challengeJs = srcs[0];
-  const same = bundles.filter((b) => b.url === challengeJs);
+  // src 带 #片段 时 challengeJs 照 HTML 写（iv8 按它找 resources），和抓到的比对时去掉片段（cf 新发现 11）
+  const same = bundles.filter((b) => noHash(b.url) === noHash(challengeJs));
   const bundle = same.find((b) => b.loaderId === meta.loaderId);
   if (!bundle) {
     const other = same.find((b) => b.loaderId && b.loaderId !== meta.loaderId);
@@ -470,8 +538,17 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   const ua = meta.userAgent || fallbackUa || '';
   if (!meta.userAgent) notes.push(ua ? '请求挑战页时的 User-Agent 没记下，round.json 里写的是这个浏览器的 navigator.userAgent' : '没有 User-Agent：iv8 要它，round.json 里写的是空字符串');
   const entry = IV8_ENTRY_RE.exec(seed.html)?.[1] ?? null;
-  if (!entry) notes.push('seed.html 里没有 r="m" 的内联入口调用（_$xx();）：iv8 会跳过入口调用，round.json 的 entry 写 null');
-  const seeds = seedCookiesOf(meta);
+  if (!entry) {
+    // 2026-12-07（实测：第二个 412 的入口是 _$$t();）：HTML 里调用了入口，iv8 的正则没认出来时说清楚为什么，不说「没有入口」
+    const seen = htmlTags(seed.html).filter((x) => x.name === 'script' && x.attrs.r === 'm' && x.attrs.src === undefined && x.text)
+      .map((x) => lastEntryCall(x.text!)).filter((x): x is string => !!x).pop();
+    notes.push(!seen ? 'seed.html 里没有 r="m" 的内联入口调用（_$xx();）：iv8 会跳过入口调用，round.json 的 entry 写 null'
+      : 'seed.html 调用了入口 ' + seen + '()，iv8 的入口正则认不出' + (/^_\$[A-Za-z0-9_]+$/.test(seen)
+        ? '（它只认 <script r="m"> 一开头就是 _$xx(); 的写法）'
+        : '名字里 _$ 后面的 $（它只认 _$ 后面跟字母、数字、下划线）')
+        + '：iv8 会跳过入口调用，round.json 的 entry 写 null。要 iv8 调到它，得改 main.py 的 ROUND_ENTRY_RE');
+  }
+  const seeds = seedCookiesOf(meta, seed.url);
   if (!seeds.ok) return seeds;
   notes.push(...seeds.notes);
   const list = seeds.list;
@@ -496,21 +573,25 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   const unmasked = setCookieSlots(header).filter((s) => !s.ok);
   if (unmasked.length) return { ok: false, why: 'seed.header 里有 Set-Cookie 的值没打成 <redacted chars=N sha256=HEX>（' + unmasked.map((s) => s.name || '没有名字的').join('、') + '），不导出' };
   const protect = [...new Set([...setCookieValues(meta), ...list.map((c) => c.value)])].filter((v) => v.length >= 8);
-  if (protect.some((v) => hasFragment(header, v))) {
+  const guard = fragmentWindows(protect);
+  if (hasAnyFragment(header, guard)) {
     // 去掉记号还查得到：原值真的漏了；查不到：原值和记号本身重合（比如值就叫 redacted），用户的断言照样过不了
     const bare = header.replace(/<redacted chars=\d+ sha256=[0-9a-f]{64}>/g, '');
-    return { ok: false, why: protect.some((v) => hasFragment(bare, v)) ? '打码之后 seed.header 里还有 Cookie 原值里的一段（8 个字符以上），不导出'
+    return { ok: false, why: hasAnyFragment(bare, guard) ? '打码之后 seed.header 里还有 Cookie 原值里的一段（8 个字符以上），不导出'
       : 'Cookie 原值里的一段（8 个字符以上）和打码记号本身重合（例如值就是 redacted），seed.header 过不了「不出现原值片段」的核对，不导出' };
   }
-  if (protect.some((v) => hasFragment(roundText, v))) return { ok: false, why: 'round.json 里出现了 Cookie 原值里的一段（8 个字符以上，例如值和页面地址、UA 里的某一段相同），不导出' };
-  // seed.html 是原样的响应，改不了：种子的原值（片段）在里面就把它也标「含凭据」（cf 低 14）
-  const htmlSecret = list.some((c) => hasFragment(seed.html, c.value));
+  if (hasAnyFragment(roundText, guard)) return { ok: false, why: 'round.json 里出现了 Cookie 原值里的一段（8 个字符以上，例如值和页面地址、UA 里的某一段相同），不导出' };
+  // seed.html、challenge.js 是原样抓到的，改不了：种子的原值（片段）在里面就把它也标「含凭据」（cf 低 14；challenge.js 是 cf 新发现 5）
+  const seedWindows = fragmentWindows(list.map((c) => c.value));
+  const htmlSecret = hasAnyFragment(seed.html, seedWindows);
   if (htmlSecret) notes.push('种子 Cookie 原值里的一段（8 个字符以上）出现在 seed.html 里（412 的响应体本来就带着，改不了）：seed.html 也含凭据，别随目录一起分享');
+  const jsSecret = hasAnyFragment(bundle.source, seedWindows);
+  if (jsSecret) notes.push('种子 Cookie 原值里的一段（8 个字符以上）出现在 challenge.js 里（抓到的挑战 JS 本来就带着，改不了）：challenge.js 也含凭据，别随目录一起分享');
   const file = async (name: string, text: string, secret?: boolean): Promise<RoundFile> => ({ name, text, bytes: utf8Bytes(text), sha256: await sha256Hex(text), ...(secret ? { secret: true } : {}) });
   const files = [
     await file('seed.html', seed.html, htmlSecret),
     await file('seed.header', header),
-    await file('challenge.js', bundle.source),
+    await file('challenge.js', bundle.source, jsSecret),
     await file('round.json', roundText),
     await file('round.secret.json', secretText, true),
   ];

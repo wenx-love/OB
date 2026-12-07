@@ -435,12 +435,17 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
         const round = doc.status === 412 ? await roundMetaOf(key, doc) : undefined;
         docReqCookies.delete(key);
         challengeExtra.delete(key);
+        markRoundDone(key);
         // 正文没取到：412 照样交给面板（「导出这一轮」写明为什么不导出），别的状态码和原来一样算了
         if ((!html && !round) || !attachedTabs.has(tabId)) return;
         const max = 512_000;
         emit(tabId, { type: 'debugger-event', event: { kind: 'network-document-html', requestId: id, url: doc.url, status: doc.status, html: html.slice(0, max), ...(html.length > max ? { truncated: true } : {}), ...(round ? { round } : {}) } });
       })().catch(() => { /* 取不到：不当出错 */ });
-    } else docReqCookies.delete(tabId + '|' + id);
+    } else {
+      // 不是挑战页的文档：请求 Cookie（含 HttpOnly 的值）删掉，晚到的 requestWillBeSentExtraInfo 也不再存（cf 复核新发现 3）
+      const key = tabId + '|' + id;
+      if (docReqCookies.delete(key) || reqMetaOf(tabId).get(id)?.type === 'Document') markRoundDone(key);
+    }
     // 挑战页加载的外链脚本：同样返回完就取源码
     const js = challengeScriptReqs.get(tabId + '|' + id);
     if (js) {
@@ -451,6 +456,15 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
         emit(tabId, { type: 'debugger-event', event: { kind: 'network-challenge-script', requestId: id, url: js.url, documentURL: js.documentURL, status: js.status ?? 0, source: source.slice(0, CHALLENGE_SCRIPT_MAX), ...(source.length > CHALLENGE_SCRIPT_MAX ? { truncated: true } : {}), loaderId: js.loaderId } });
       }).catch(() => { /* 取不到：不当出错 */ });
     }
+  } else if (method === 'Network.loadingFailed') {
+    // 2026-12-07 用户（cf 复核新发现 3）：取消的导航、下载这些加载失败的，挑战页暂存（含 HttpOnly Cookie 的值）当场删，晚到的也不再存
+    const key = tabId + '|' + String((params as any)?.requestId ?? '');
+    challengeDocs.delete(key);
+    challengeExtra.delete(key);
+    docReqCookies.delete(key);
+    docUa.delete(key);
+    challengeScriptReqs.delete(key);
+    markRoundDone(key);
   } else if (method === 'Network.responseReceivedExtraInfo') {
     // 2026-12-06：每个返回（文档、412 的挑战页也算）用 Set-Cookie 设了哪些 Cookie：只要名字和 HttpOnly，不要值。
     // 「这个 Cookie 是服务器发的、页面脚本读不到」要靠它（瑞数、加速乐那种页面）；与列表显示哪些类型无关
@@ -459,8 +473,10 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     // 只留 412（cf 审查低 15：只有 412 能导出，别的状态码不留 Set-Cookie 原值）；已知不是文档的不留；
     // 不知道类型的（页面重置清掉了 reqMeta）也留，取 HTML 时只用文档的那一份，最多 30 个
     const xm = p?.requestId ? reqMetaOf(tabId).get(String(p.requestId)) : undefined;
-    if (p?.requestId && Number(p.statusCode) === 412 && (!xm || xm.type === 'Document')) {
-      challengeExtra.set(tabId + '|' + String(p.requestId), { headersText: typeof p.headersText === 'string' ? p.headersText : null, headers: p.headers ?? {} });
+    if (p?.requestId && Number(p.statusCode) === 412 && (!xm || xm.type === 'Document') && !roundDone.has(tabId + '|' + String(p.requestId))) {
+      const blocked = (Array.isArray(p.blockedCookies) ? p.blockedCookies : []).filter((b: any) => b && typeof b.cookieLine === 'string')
+        .map((b: any) => ({ line: String(b.cookieLine), reasons: Array.isArray(b.blockedReasons) ? b.blockedReasons.map(String) : [] }));
+      challengeExtra.set(tabId + '|' + String(p.requestId), { headersText: typeof p.headersText === 'string' ? p.headersText : null, headers: p.headers ?? {}, blocked });
       if (challengeExtra.size > 30) challengeExtra.delete(challengeExtra.keys().next().value as string);
     }
     const cookies = setCookieNamesOf(p?.headers);
@@ -490,9 +506,14 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     // 浏览器里已经有种子、412 不再用 Set-Cookie 重发时，从这里补。不交给面板的别处；已知不是文档的不留，
     // 还不知道类型的（这条比 requestWillBeSent 先到）先留，requestWillBeSent 说不是文档就删；最多 30 个
     const dm = p?.requestId ? reqMetaOf(tabId).get(String(p.requestId)) : undefined;
-    if (p?.requestId && (!dm || dm.type === 'Document')) {
-      docReqCookies.set(tabId + '|' + String(p.requestId), list.filter((c: any) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).slice(0, 100)
-        .map((c: any) => ({ name: String(c.cookie.name ?? ''), value: String(c.cookie.value ?? ''), httpOnly: !!c.cookie.httpOnly })));
+    if (p?.requestId && (!dm || dm.type === 'Document') && !roundDone.has(tabId + '|' + String(p.requestId))) {
+      const h = p.headers ?? {};
+      const host = String(h.Host ?? h.host ?? h[':authority'] ?? '').trim().toLowerCase() || null;
+      docReqCookies.set(tabId + '|' + String(p.requestId), {
+        host,
+        list: list.filter((c: any) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).slice(0, 100)
+          .map((c: any) => ({ name: String(c.cookie.name ?? ''), value: String(c.cookie.value ?? ''), httpOnly: !!c.cookie.httpOnly })),
+      });
       if (docReqCookies.size > 30) docReqCookies.delete(docReqCookies.keys().next().value as string);
     }
   } else if (method === 'Network.requestWillBeSent') {
@@ -541,6 +562,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   log(tabId, 'warn', `调试器已断开: ${reason}`);
   hooks.onReset?.(tabId, 'debugger detached: ' + reason);
   attachedTabs.delete(tabId);
+  forgetRoundState(tabId);
   firstStmtScripts.delete(tabId);
   resetAwaitingDocument.delete(tabId);
   clearDebuggerSkipState(tabId, false);
@@ -633,6 +655,7 @@ export async function detach(tabId: number): Promise<void> {
     });
 
     attachedTabs.delete(tabId);
+    forgetRoundState(tabId);
     clearDebuggerSkipState(tabId, false);
     rejectPending(tabId, '调试器已断开（主动断开）');
     tabStatus.set(tabId, 'disconnected');
@@ -772,24 +795,51 @@ const challengeDocs = new Map<string, { url: string; status: number; loaderId: s
  * Set-Cookie 的值、请求 Cookie 的值只在返回 412 的文档上交给面板，面板只在用户点「导出这一轮」时写进 round.secret.json
  */
 const docUa = new Map<string, string>();
-const challengeExtra = new Map<string, { headersText: string | null; headers: Record<string, unknown> }>();
-const docReqCookies = new Map<string, { name: string; value: string; httpOnly: boolean }[]>();
+/** blocked：浏览器拒收的 Set-Cookie 原行和原因（responseReceivedExtraInfo.blockedCookies），不算种子 */
+const challengeExtra = new Map<string, { headersText: string | null; headers: Record<string, unknown>; blocked: { line: string; reasons: string[] }[] }>();
+/** host：请求头里的 Host / :authority（重定向时核对是不是最后一跳的） */
+const docReqCookies = new Map<string, { host: string | null; list: { name: string; value: string; httpOnly: boolean }[] }>();
+/**
+ * 2026-12-07 用户（cf 复核 c501f2a 新发现 3）：已经交给面板、或者加载失败的文档。晚到的原始返回头、请求 Cookie 不再存
+ * （原来 2 秒之后才到的会在删过之后又被存进去，一直留在后台内存里）；最多记 200 个
+ */
+const roundDone = new Set<string>();
+function markRoundDone(key: string): void {
+  roundDone.add(key);
+  if (roundDone.size > 200) roundDone.delete(roundDone.values().next().value as string);
+}
+/** 一个标签页的挑战页暂存全部清掉（断开调试器、关标签页：cf 复核新发现 3，原来只在取完 HTML 时删） */
+function forgetRoundState(tabId: number): void {
+  const p = tabId + '|';
+  for (const m of [challengeDocs, challengeExtra, docReqCookies, docUa, challengeScriptReqs] as Map<string, unknown>[]) {
+    for (const k of [...m.keys()]) if (k.startsWith(p)) m.delete(k);
+  }
+  for (const k of [...roundDone]) if (k.startsWith(p)) roundDone.delete(k);
+}
 /**
  * 2026-12-07 用户（导出这一轮，cf 审查中 1）：返回 412 的那次加载的元数据。原始返回头（responseReceivedExtraInfo）偶尔比正文晚到：
  * 最多等 2 秒；还没到就记下 extraInfo: false，面板不导出（原来不出声地改用 responseReceived 的头，那里没有 Set-Cookie，种子就空了）
  */
-async function roundMetaOf(key: string, doc: { loaderId: string | null; protocol: string; statusText: string; headers: Record<string, unknown>; at: number }): Promise<ChallengeRoundMeta> {
+async function roundMetaOf(key: string, doc: { url: string; loaderId: string | null; protocol: string; statusText: string; headers: Record<string, unknown>; at: number }): Promise<ChallengeRoundMeta> {
   let extra = challengeExtra.get(key);
   for (let t = 0; !extra && t < 20; t++) {
     await new Promise((ok) => setTimeout(ok, 100));
     extra = challengeExtra.get(key);
   }
   const headers = headerPairs(extra?.headers ?? doc.headers);
+  // 浏览器拒收的 Set-Cookie 不算种子（浏览器里没有它，复放也不该带）
+  const blocked = extra?.blocked ?? [];
+  const refused = new Set(blocked.map((b) => b.line.trim()));
+  // 重定向时最后一跳的 requestWillBeSentExtraInfo 没来，留着的是前一跳（可能是别的站）的 Cookie：主机对不上就当没收到（cf 复核）
+  const rc = docReqCookies.get(key);
+  let host = '';
+  try { host = new URL(doc.url).host.toLowerCase(); } catch { /* 地址不完整：不核对 */ }
   return {
     loaderId: doc.loaderId, protocol: doc.protocol, statusText: doc.statusText, headersText: extra?.headersText ?? null, headers,
-    setCookies: extra ? headers.filter(([k]) => k.toLowerCase() === 'set-cookie').map(([, v]) => parseSetCookie(v)).filter((c): c is NonNullable<typeof c> => !!c) : [],
+    setCookies: extra ? headers.filter(([k, v]) => k.toLowerCase() === 'set-cookie' && !refused.has(v.trim())).map(([, v]) => parseSetCookie(v)).filter((c): c is NonNullable<typeof c> => !!c) : [],
+    ...(blocked.length ? { blockedSetCookies: blocked.map((b) => ({ name: parseSetCookie(b.line)?.name ?? '', reasons: b.reasons })) } : {}),
     extraInfo: !!extra,
-    requestCookies: docReqCookies.get(key) ?? null,
+    requestCookies: rc && (!rc.host || !host || rc.host === host) ? rc.list : null,
     userAgent: docUa.get(key) ?? null,
     capturedAt: doc.at,
   };

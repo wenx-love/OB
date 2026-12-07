@@ -368,19 +368,23 @@ function analyzeFunction(
   const body = getFunctionBody(funcNode);
   if (!body) return null;
 
+  // 2026-12-06 同花顺 chameleon：没有形参、经 arguments[…] 读实参（function Kn(){var r=arguments[t[31]];…}）
+  const viaArguments = fn.paramCount === 0 && readsOwnArguments(funcNode);
+  // 2026-12-07 用户（指令 C 修 1）：不是解码函数形状的不进候选（没有带值的 return、没有实参可解、工厂、转发 trampoline）
+  if (notDecoderShape(funcNode, fn.paramCount, viaArguments)) return null;
+
   const evidence: string[] = [];
   const deps: DependencyInfo[] = [];
 
   // ── 特征检测 ────────────────────────────────
   const hasIndexOffset = detectIndexOffset(body, fn.paramNames);
-  const { hasAccess, arrayName } = detectStringArrayAccess(body, fn.paramNames, ast, source);
+  const { hasAccess, arrayName } = detectStringArrayAccess(funcNode, fn.paramNames);
   const hasBase64 = detectBase64(body, tableReads);
   const hasRC4 = detectRC4(body);
   const hasRotation = detectRotation(body);
   const hasReverse = detectReverseJoin(body);
-  // 2026-12-06 同花顺 chameleon：没有形参、经 arguments[…] 读实参（function Kn(){var r=arguments[t[31]];…}）
-  const viaArguments = fn.paramCount === 0 && readsOwnArguments(funcNode);
-  const hasReturn = detectReturn(body);
+  // 自己有带值的 return（notDecoderShape 已经查过；嵌套函数里的不算）
+  const hasReturn = true;
   const hasMultipleReturn = detectMultipleReturn(body);
   const callCount = callCounts.get(fn.name) ?? 0;
 
@@ -440,6 +444,9 @@ function analyzeFunction(
   if (score >= 6) confidence = 'high';
   else if (score >= 3) confidence = 'medium';
   else return null; // 分数太低，不认为是候选
+  // 2026-12-07 用户（指令 C 修 1）：自己有取指分发循环的是解释器，调用处的值是它跑的那段字节码算出来的，不是查表解码（瑞数 RS6 的 _$lG、_$_Y）。
+  // 要遍历循环体，只对评上分的查
+  if (hasOwnDispatchLoop(funcNode)) return null;
 
   // 补充：分析闭包变量（只对通过评分的候选做，需要完整遍历 AST）
   const closureVars = detectClosureVariables(funcNode, ast, fn.paramNames);
@@ -635,31 +642,24 @@ function detectIndexOffset(body: t.Statement[], paramNames: string[]): boolean {
 }
 
 /** 检测字符串数组访问：identifier[expression-using-param] */
-function detectStringArrayAccess(
-  body: t.Statement[],
-  paramNames: string[],
-  ast: File,
-  source: string,
-): { hasAccess: boolean; arrayName: string | null } {
+/**
+ * 用形参作下标读数组：arr[param]、arr[param - offset]、arr[helper(param)]。
+ * 2026-12-07 用户（指令 C 修 1）：只算函数自己读（嵌套函数的同名形参不算），写（arr[i] = x、arr[i]++、delete arr[i]）不算——
+ * 瑞数 RS6 的 _$_Y 里是 _$lQ[_$_G] = _$_S，原来被记成「字符串数组访问」
+ */
+function detectStringArrayAccess(fn: t.Function, paramNames: string[]): { hasAccess: boolean; arrayName: string | null } {
   let hasAccess = false;
   let arrayName: string | null = null;
-
-  const visitor = {
-    MemberExpression(path: any) {
-      const node = path.node as t.MemberExpression;
-      if (!node.computed) return;
-      if (!t.isIdentifier(node.object)) return;
-
-      const objName = node.object.name;
-
-      // 检查索引表达式是否用到了参数
-      if (!isIndexExpression(node.property, paramNames)) return;
-
-      hasAccess = true;
-      if (!arrayName) arrayName = objName;
-    },
-  };
-  traverseBody(body, visitor);
+  const writes = new Set<t.Node>();
+  // walkOwn 先父后子：赋值、自增、delete 的目标先记下，轮到它自己时跳过
+  walkOwn(fn, (n) => {
+    if (t.isAssignmentExpression(n)) writes.add(n.left);
+    else if (t.isUpdateExpression(n) || t.isUnaryExpression(n, { operator: 'delete' })) writes.add(n.argument);
+    if (!t.isMemberExpression(n) || !n.computed || !t.isIdentifier(n.object) || writes.has(n)) return;
+    if (!isIndexExpression(n.property, paramNames)) return;
+    hasAccess = true;
+    if (!arrayName) arrayName = n.object.name;
+  });
   return { hasAccess, arrayName };
 }
 
@@ -767,30 +767,165 @@ function programTableReads(ast: File): Map<t.Node, TableRead> {
   return out;
 }
 
-/** 检测旋转逻辑（push / shift 循环） */
+/** x.name(…) 的 x（成员名写成字符串也算）；不是这个调用时返回 null */
+function methodTarget(n: t.Node | null | undefined, name: string): t.Expression | null {
+  if (!t.isCallExpression(n) || !t.isMemberExpression(n.callee)) return null;
+  const prop = n.callee.property;
+  const ok = n.callee.computed ? t.isStringLiteral(prop, { value: name }) : t.isIdentifier(prop, { name });
+  return ok ? n.callee.object : null;
+}
+
+/**
+ * 检测旋转：X.push(X.shift()) 或 X.unshift(X.pop())——同一个数组，一头取出放到另一头。
+ * 2026-12-07 用户（指令 C 修 1）：原来任何 push / shift 都算，瑞数 RS6 的代码生成函数到处 push 字符串，全被记成「旋转逻辑」
+ */
 function detectRotation(body: t.Statement[]): boolean {
   let found = false;
-  const visitor = {
+  traverseBody(body, {
     CallExpression(path: any) {
-      const node = path.node as t.CallExpression;
-      if (
-        t.isMemberExpression(node.callee) &&
-        t.isIdentifier(node.callee.property) &&
-        (node.callee.property.name === 'push' || node.callee.property.name === 'shift')
-      ) {
-        found = true;
+      const n = path.node as t.CallExpression;
+      for (const [put, take] of [['push', 'shift'], ['unshift', 'pop']] as const) {
+        const target = methodTarget(n, put);
+        const from = target && methodTarget(n.arguments[0], take);
+        if (target && from && t.isNodesEquivalent(target, from)) found = true;
       }
     },
-  };
-  traverseBody(body, visitor);
+  });
   return found;
 }
 
-/** 检测是否存在 return 语句 */
-function detectReturn(body: t.Statement[]): boolean {
+/** 函数自己的节点，先父后子；不进嵌套的函数（箭头函数也是另一个函数） */
+function walkOwn(fn: t.Function, visit: (n: t.Node) => void): void {
+  const walk = (n: t.Node): void => {
+    visit(n);
+    for (const key of (t.VISITOR_KEYS as Record<string, string[]>)[n.type] ?? []) {
+      const v = (n as any)[key];
+      if (Array.isArray(v)) { for (const c of v) if (c && typeof c.type === 'string' && !t.isFunction(c)) walk(c); }
+      else if (v && typeof v.type === 'string' && !t.isFunction(v)) walk(v);
+    }
+  };
+  walk(fn.body);
+}
+
+/** 函数自己的 return（不算嵌套函数里的），以及自己声明的函数名（function f(){}、var f = function(){}）、自己赋值过的名字 */
+function ownShape(fn: t.Function): { returns: t.ReturnStatement[]; localFns: Set<string>; assigned: Set<string> } {
+  const returns: t.ReturnStatement[] = [];
+  const localFns = new Set<string>();
+  const assigned = new Set<string>();
+  const block = t.isBlockStatement(fn.body) ? fn.body : null;
+  // 嵌套的函数声明不进 walkOwn：在这里先记名字（只看函数体里的语句和块，不进嵌套函数）
+  const declsIn = (stmts: t.Statement[]): void => {
+    for (const s of stmts) {
+      if (t.isFunctionDeclaration(s) && s.id) localFns.add(s.id.name);
+      else if (t.isBlockStatement(s)) declsIn(s.body);
+    }
+  };
+  if (block) declsIn(block.body);
+  walkOwn(fn, (n) => {
+    if (t.isReturnStatement(n)) returns.push(n);
+    else if (t.isVariableDeclarator(n) && t.isIdentifier(n.id) && (t.isFunctionExpression(n.init) || t.isArrowFunctionExpression(n.init))) localFns.add(n.id.name);
+    else if (t.isAssignmentExpression(n) && t.isIdentifier(n.left)) assigned.add(n.left.name);
+  });
+  return { returns, localFns, assigned };
+}
+
+/** 转发 trampoline（指令 C 修 1 原文）：只有 var x = [N…]、Array.prototype.push.apply(x, arguments)、return F.apply(this, x)；或只有 return F.apply(this, arguments) */
+function isForwardingTrampoline(fn: t.Function): boolean {
+  if (!t.isBlockStatement(fn.body)) return false;
+  const st = fn.body.body;
+  const applyThis = (e: t.Node | null | undefined, arg: (a: t.Node) => boolean): boolean => {
+    const target = methodTarget(e, 'apply');
+    const c = e as t.CallExpression;
+    return !!target && c.arguments.length === 2 && t.isThisExpression(c.arguments[0]) && arg(c.arguments[1]);
+  };
+  const isArguments = (a: t.Node): boolean => t.isIdentifier(a, { name: 'arguments' });
+  if (st.length === 1 && t.isReturnStatement(st[0])) return applyThis(st[0].argument, isArguments);
+  const arrays = new Set<string>();
+  let pushed = false;
+  for (let i = 0; i < st.length; i++) {
+    const s = st[i];
+    if (t.isVariableDeclaration(s) && s.declarations.every((d) => t.isIdentifier(d.id) && t.isArrayExpression(d.init) && d.init.elements.every((e) => t.isNumericLiteral(e)))) {
+      for (const d of s.declarations) arrays.add((d.id as t.Identifier).name);
+      continue;
+    }
+    if (t.isExpressionStatement(s)) {
+      // Array.prototype.push.apply(x, arguments)
+      const e = s.expression;
+      const push = methodTarget(e, 'apply');
+      const isProtoPush = t.isMemberExpression(push) && !push.computed && t.isIdentifier(push.property, { name: 'push' })
+        && t.isMemberExpression(push.object) && !push.object.computed && t.isIdentifier(push.object.object, { name: 'Array' }) && t.isIdentifier(push.object.property, { name: 'prototype' });
+      const args = (e as t.CallExpression).arguments ?? [];
+      if (!isProtoPush || args.length !== 2 || !t.isIdentifier(args[0]) || !arrays.has(args[0].name) || !isArguments(args[1])) return false;
+      pushed = true;
+      continue;
+    }
+    return i === st.length - 1 && pushed && t.isReturnStatement(s) && applyThis(s.argument, (a) => t.isIdentifier(a) && arrays.has(a.name));
+  }
+  return false;
+}
+
+/**
+ * 解释器的取指分发循环：函数自己有一个循环，循环里取一条指令 v = A[p++]（或 A[++p]、A.charCodeAt(p++)），
+ * 再拿 v 和数字字面量比较（if 树、switch 的 case）至少 16 次。控制流平坦化的 switch 用字符串标签，不算
+ */
+function hasOwnDispatchLoop(fn: t.Function): boolean {
+  const isFetch = (e: t.Node | null | undefined): boolean => {
+    if (t.isMemberExpression(e) && e.computed && t.isUpdateExpression(e.property, { operator: '++' })) return true;
+    const s = methodTarget(e, 'charCodeAt');
+    return !!s && t.isUpdateExpression((e as t.CallExpression).arguments[0], { operator: '++' });
+  };
+  const CMP = new Set(['===', '==', '!==', '!=', '<', '<=', '>', '>=']);
+  const inLoop = (body: t.Node, visit: (n: t.Node) => void): void => {
+    const walk = (n: t.Node): void => {
+      visit(n);
+      for (const key of (t.VISITOR_KEYS as Record<string, string[]>)[n.type] ?? []) {
+        const v = (n as any)[key];
+        if (Array.isArray(v)) { for (const c of v) if (c && typeof c.type === 'string' && !t.isFunction(c)) walk(c); }
+        else if (v && typeof v.type === 'string' && !t.isFunction(v)) walk(v);
+      }
+    };
+    walk(body);
+  };
   let found = false;
-  traverseBody(body, { ReturnStatement() { found = true; } });
+  walkOwn(fn, (n) => {
+    if (found || !(t.isWhileStatement(n) || t.isDoWhileStatement(n) || t.isForStatement(n))) return;
+    const fetched = new Set<string>();
+    let cmp = 0;
+    inLoop(n.body, (x) => {
+      if (t.isAssignmentExpression(x, { operator: '=' }) && t.isIdentifier(x.left) && isFetch(x.right)) fetched.add(x.left.name);
+      else if (t.isVariableDeclarator(x) && t.isIdentifier(x.id) && isFetch(x.init)) fetched.add(x.id.name);
+      else if (t.isSwitchStatement(x) && isFetch(x.discriminant)) cmp += x.cases.filter((c) => t.isNumericLiteral(c.test)).length;
+    });
+    if (!fetched.size && cmp < 16) return;
+    inLoop(n.body, (x) => {
+      if (t.isBinaryExpression(x) && CMP.has(x.operator)
+        && ((t.isIdentifier(x.left) && fetched.has(x.left.name) && t.isNumericLiteral(x.right)) || (t.isIdentifier(x.right) && fetched.has(x.right.name) && t.isNumericLiteral(x.left)))) cmp++;
+      else if (t.isSwitchStatement(x) && t.isIdentifier(x.discriminant) && fetched.has(x.discriminant.name)) cmp += x.cases.filter((c) => t.isNumericLiteral(c.test)).length;
+    });
+    if (cmp >= 16) found = true;
+  });
   return found;
+}
+
+/**
+ * 2026-12-07 用户（指令 C 修 1）：瑞数 RS6 的 13 轮每轮 8–9 个假候选，逐个看过——随机数发生器的工厂、洗牌、解释器本体、
+ * 读下一个字符码、代码生成函数；证据多半来自嵌套函数里的 return、任意的 push、对数组的写。
+ * 解码函数的调用处拿到的是解出来的值，所以它自己要返回一个值、要有实参可解。下面几种不是解码函数（返回原因，是解码函数的形状返回 null）：
+ *  - 自己（不算嵌套函数）没有带值的 return：调用处拿到的是 undefined；
+ *  - 没有形参、也不读 arguments：调用处没有实参可解（没有形参、经 arguments[…] 读实参的照常算）；
+ *  - 带值的 return 全都返回函数（函数表达式、本函数里声明而且没再赋值的函数）：造函数的工厂；
+ *  - 转发 trampoline（指令原文的形状）。
+ * 取指分发循环（解释器）要遍历循环体，放在评分之后再查：notInterpreter
+ */
+function notDecoderShape(fn: t.Function, paramCount: number, readsArguments: boolean): string | null {
+  const { returns, localFns, assigned } = ownShape(fn);
+  const valued = returns.filter((r) => r.argument);
+  if (!valued.length) return '自己没有带值的 return';
+  if (paramCount === 0 && !readsArguments) return '没有形参，也不读 arguments';
+  const isFn = (e: t.Node): boolean => t.isFunctionExpression(e) || t.isArrowFunctionExpression(e) || (t.isIdentifier(e) && localFns.has(e.name) && !assigned.has(e.name));
+  if (valued.every((r) => isFn(r.argument!))) return '返回的全是函数（工厂）';
+  if (isForwardingTrampoline(fn)) return '转发 trampoline';
+  return null;
 }
 
 /** 检测是否存在多个 return 分支 */

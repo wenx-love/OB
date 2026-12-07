@@ -54,7 +54,7 @@ import { describeCall, type ProcCall } from '../../core/call-process.js';
 import { runLocalJob, type VmInterpreterSpot, type LocalJob, type SitesResult, type CipherResult, type CryptoResult, type DigestResult, type FnAt, type RelatedResult, type FieldScan, type ExportStatic } from '../../core/local-analysis.js';
 import { nodeDecryptCode } from '../../core/cipher-export.js';
 import { valueLifecycle, sharedBlock, msTimestampParam, expiryText, type SharedBlock } from '../../core/value-history.js';
-import { challengeFacts, type ChallengeFacts } from '../../core/challenge-page.js';
+import { challengeFacts, lastEntryCall, type ChallengeFacts } from '../../core/challenge-page.js';
 import { buildRound, type ChallengeRoundMeta, type RoundBundle } from '../../core/ruishu-round.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { plainJson, candidatesKey } from '../../core/view-key.js';
@@ -5488,6 +5488,8 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
     const h = provHead('ok', label, url, { hint: [what, req?.status ? '返回 ' + req.status : cap ? '返回 ' + cap.status : '', len !== null ? len.toLocaleString() + ' 个字符' + (cap?.truncated && !d ? '，只存了前面这些' : '') : ''].filter(Boolean).join('，') });
     return sc ? provClick(h, '在「文件」列表里打开它', () => { ++pickSeq; selectScript(sc); }) : h;
   };
+  /** 没有 412 时在「挑战页」下列过的保护脚本（② 不再列） */
+  const shownGuard: string[] = [];
   if (ch || seed.length) {
     kids.push(provHead('ok', '挑战页', (ch ? '打开 ' + shortUrl(ch.url) : '页面文档') + ' 返回 412' + (seed.length ? '，同时用 Set-Cookie 发了 ' + seed.map((x) => x.name + '（' + (x.s.httpOnly ? 'HttpOnly，' : '') + cookieLifeText(x.s) + '）').join('、') : '')));
     if (page && cf) {
@@ -5502,7 +5504,10 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
         kids.push(provLine('info', '$_ts：' + [cf.ts.nsd !== null ? 'nsd = ' + cf.ts.nsd : '', cf.ts.cdChars !== null ? 'cd ' + cf.ts.cdChars.toLocaleString() + ' 个字符' : '', other.length ? '另外赋值了 ' + other.join('、') : ''].filter(Boolean).join('，') + '（412 页面里的内联脚本赋值）'));
       }
       for (const m of cf.metas.filter((x) => x.rm).slice(0, 2)) kids.push(provLine('info', 'meta' + (m.id ? ' id="' + m.id + '"' : '') + ' r="m"：content ' + m.chars + ' 个字符'));
-      if (cf.entry) kids.push(provLine('info', '入口：412 页面最后调用 ' + cf.entry + '()'));
+      // 2026-12-07 用户（指令 C 修 2）：入口按 HTML 里怎么调用的写；HTML 里没有调用的，写明由保护脚本自己启动
+      kids.push(provLine('info', cf.entry
+        ? '入口：412 页面' + (cf.entryHow === 'call' ? '调用 ' + cf.entry + '()（r="m" 的内联脚本里，不在末尾）' : '最后调用 ' + cf.entry + '()')
+        : '入口：该页面由 bundle 自行启动（412 页面里没有调用 _$xx()）'));
       if (page.html) {
         kids.push(provLine('info', '412 返回的 HTML（' + page.html.length.toLocaleString() + ' 个字符' + (page.truncated ? '，只存了前面这些' : '') + '，点开看全部）：'));
         kids.push(bodyBlock(page.html, { plain: true }));
@@ -5512,11 +5517,21 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
       kids.push(actionLink('导出这一轮', '导出成一个目录（seed.html、seed.header、challenge.js、round.json，种子 Cookie 的值单独放在 round.secret.json）：python main.py --round <目录>', () => { void exportRound(page); }));
     } else if (rs.ts || rs.guard.length) kids.push(provEvidence('页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值' + (rs.guard.length ? '，保护脚本 ' + rs.guard.slice(0, 3).map((g) => shortUrl(g.url) + '（' + g.size.toLocaleString() + ' 个字符）').join('、') + '读它' : '')
       + '。HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发'));
+  } else if (rs.ts && rs.guard.length) {
+    // 2026-12-07 用户（指令 C 修 2）：首访就返回 200 的瑞数页面没有 412 挑战页；HTML 里也没有调用 _$xx() 的，该页面由 bundle 自行启动。
+    // 看这一页的内联脚本（调试器拿到的：地址是页面地址，不从第 0 行第 0 列开始）里有没有调用；不在面板主线程上解析保护脚本
+    const doc = docs.filter((x) => x.status === 200).pop();
+    const call = [...discoveredScripts.values()]
+      .filter((d) => typeof d.source === 'string' && !d.isDynamic && (d.startLine > 0 || d.startColumn > 0) && hostOf(d.url) === host)
+      .map((d) => lastEntryCall(String(d.source))).filter((x): x is string => !!x).pop();
+    kids.push(provHead('ok', '挑战页', '没有 412：' + (doc ? shortUrl(doc.url) + ' 直接返回 200' : '这一页直接返回 200') + '，$_ts 和保护脚本就在这一页里'));
+    for (const g of rs.guard.slice(0, 2)) { kids.push(scriptHead('保护脚本', g.url, '读 $_ts 的外链脚本')); kids.push(...copyScript(g.url)); shownGuard.push(g.url); }
+    kids.push(provLine('info', call ? '入口：这一页的内联脚本调用 ' + call + '()' : '入口：该页面由 bundle 自行启动（这一页的内联脚本里没有调用 _$xx()）'));
   }
   // ② 挑战页之后页面自己重新打开文档：地址里加了一个毫秒时间戳的参数
   const again = docs.filter((x) => !ch || x.time >= ch.time).map((x) => ({ x, ts: msTimestampParam(x.url, x.time) })).find((y) => y.ts && y.x !== ch);
-  // 重新打开的这一页的保护脚本（读 $_ts 的外链脚本；挑战页里的挑战 JS 不再列）
-  const known = new Set(challengeJs.map((s) => s.url));
+  // 重新打开的这一页的保护脚本（读 $_ts 的外链脚本；挑战页里的挑战 JS、上面没有 412 时列过的不再列）
+  const known = new Set([...challengeJs.map((s) => s.url), ...shownGuard]);
   const guard2 = rs.guard.filter((g) => !known.has(g.url)).slice(0, 2);
   // 重新打开文档时带上的、服务器没有用 Set-Cookie 设过的 Cookie：挑战页上的脚本写的
   const written = again ? (again.x.cookies ?? []).filter((c) => !cookieSetBy(c.name).length).map((c) => c.name) : [];
