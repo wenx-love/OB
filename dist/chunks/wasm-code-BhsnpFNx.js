@@ -1,3 +1,154 @@
+function wasmModuleName(url) {
+  if (/^data:/i.test(url)) return "内嵌的 WASM 模块";
+  if (!/^https?:/i.test(url)) return "WASM 模块";
+  const tail = url.split(/[?#]/)[0].split("/").filter(Boolean).pop() ?? "";
+  try {
+    return tail ? decodeURIComponent(tail) : "WASM 模块";
+  } catch {
+    return tail;
+  }
+}
+function wasmFrameUrl(url) {
+  if (!/^data:/i.test(url) || url.length <= 120) return url;
+  let h = 2166136261;
+  for (let i = 0; i < url.length; i++) {
+    h ^= url.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return "data:（内嵌的 WASM 模块，" + url.length + " 个字符，" + (h >>> 0).toString(16) + "）";
+}
+function wasmBytesKey(bytes) {
+  let h = 2166136261;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= bytes[i];
+    h = Math.imul(h, 16777619);
+  }
+  return "bytes:" + bytes.length + ":" + (h >>> 0).toString(16);
+}
+function wasmPauseAt(params) {
+  const top = params?.callFrames?.[0];
+  if (!isWasmFrame(top)) return null;
+  const loc = top.location ?? {};
+  return String(loc.scriptId ?? "") + ":" + Number(loc.columnNumber ?? -1);
+}
+const noHits = (params) => !(Array.isArray(params?.hitBreakpoints) && params.hitBreakpoints.length > 0);
+class WasmLeftovers {
+  at = /* @__PURE__ */ new Map();
+  temp = /* @__PURE__ */ new Set();
+  add(scriptId, cols) {
+    let s = this.at.get(scriptId);
+    if (!s) {
+      s = /* @__PURE__ */ new Set();
+      this.at.set(scriptId, s);
+    }
+    for (const c of cols) s.add(c);
+  }
+  /** 不再算留下的（记录又在这一处下好了自己的断点） */
+  drop(scriptId, col) {
+    const s = this.at.get(scriptId);
+    if (!s) return;
+    s.delete(col);
+    if (!s.size) this.at.delete(scriptId);
+  }
+  get size() {
+    let n = 0;
+    for (const s of this.at.values()) n += s.size;
+    return n;
+  }
+  has(scriptId) {
+    return this.at.has(scriptId);
+  }
+  /** 停在留下的某一处（没有命中本会话的断点，或命中的只是清的时候临时下的） */
+  matches(params) {
+    const at = wasmPauseAt(params);
+    if (!at) return false;
+    const hits = Array.isArray(params?.hitBreakpoints) ? params.hitBreakpoints.map(String) : [];
+    if (!hits.every((h) => this.temp.has(h))) return false;
+    const i = at.lastIndexOf(":");
+    return this.at.get(at.slice(0, i))?.has(Number(at.slice(i + 1))) ?? false;
+  }
+  /** 调试器重新报上了这个脚本：每一处再下一个、再撤掉（撤完才从记着的里去掉，清的过程中停下也认得） */
+  async sweep(send, scriptId) {
+    const cols = this.at.get(scriptId);
+    if (!cols) return;
+    for (const col of [...cols]) {
+      let id = "";
+      try {
+        const r = await send("Debugger.setBreakpoint", { location: { scriptId, lineNumber: 0, columnNumber: col } });
+        id = String(r?.breakpointId ?? "");
+        if (id) {
+          this.temp.add(id);
+          await send("Debugger.removeBreakpoint", { breakpointId: id });
+        }
+      } catch {
+      }
+      if (id) this.temp.delete(id);
+      this.drop(scriptId, col);
+    }
+  }
+  clear() {
+    this.at.clear();
+    this.temp.clear();
+  }
+}
+const isWasmFrame = (f) => Array.isArray(f?.scopeChain) && f.scopeChain.some((s) => s?.type === "wasm-expression-stack");
+async function valueOf(send, o) {
+  if (!o) return null;
+  if (o.type === "number") return { type: "f64", text: String(o.unserializableValue ?? o.value) };
+  if (o.type === "bigint") return { type: "i64", text: String(o.unserializableValue ?? o.description ?? "").replace(/n$/, "") };
+  if (o.subtype !== "wasmvalue" || !o.objectId) return null;
+  const pr = await send("Runtime.getProperties", { objectId: o.objectId, ownProperties: true });
+  const list = Array.isArray(pr?.result) ? pr.result : [];
+  const type = String(list.find((x) => x?.name === "type")?.value?.value ?? o.description ?? "");
+  const v = list.find((x) => x?.name === "value")?.value;
+  if (!v) return null;
+  if (v.type === "number") return { type, text: String(v.unserializableValue ?? v.value) };
+  if (v.type === "bigint") return { type, text: String(v.unserializableValue ?? v.description ?? "").replace(/n$/, "") };
+  if (v.type === "string") return { type, text: String(v.value) };
+  return { type, text: String(v.description ?? v.type) };
+}
+async function scopeProps(send, frame, type) {
+  const s = (frame?.scopeChain ?? []).find((x) => x?.type === type);
+  if (!s?.object?.objectId) return null;
+  const pr = await send("Runtime.getProperties", { objectId: s.object.objectId, ownProperties: true });
+  return Array.isArray(pr?.result) ? pr.result : null;
+}
+async function wasmParams(send, frame, n) {
+  if (n <= 0) return [];
+  const list = await scopeProps(send, frame, "local");
+  if (!list) return [];
+  return Promise.all(list.slice(0, n).map((x) => valueOf(send, x?.value).catch(() => null)));
+}
+async function wasmStackTop(send, frame, n) {
+  if (n <= 0) return [];
+  const list = await scopeProps(send, frame, "wasm-expression-stack");
+  const st = list?.find((x) => x?.name === "stack")?.value;
+  if (!st?.objectId) return [];
+  const pr = await send("Runtime.getProperties", { objectId: st.objectId, ownProperties: true });
+  const items = (Array.isArray(pr?.result) ? pr.result : []).filter((x) => /^\d+$/.test(String(x?.name))).sort((a, b) => Number(a.name) - Number(b.name));
+  return Promise.all(items.slice(Math.max(0, items.length - n)).map((x) => valueOf(send, x?.value).catch(() => null)));
+}
+async function wasmMemory(send, frame) {
+  const list = await scopeProps(send, frame, "module");
+  const mems = list?.find((x) => x?.name === "memories")?.value;
+  if (!mems?.objectId) return null;
+  const pr = await send("Runtime.getProperties", { objectId: mems.objectId, ownProperties: true });
+  const first = (Array.isArray(pr?.result) ? pr.result : []).find((x) => x?.value?.objectId && x.value.className === "Memory");
+  return first?.value?.objectId ?? null;
+}
+function wasmBreakpoints(m, keep) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const f of m.funcs) {
+    if (seen.has(f.index) || !keep(f)) continue;
+    seen.add(f.index);
+    const exits = f.exits.filter((x) => x !== f.entry);
+    out.push({ f, at: f.entry, role: exits.length === f.exits.length ? "entry" : "both" });
+    for (const x of exits) out.push({ f, at: x, role: "exit" });
+  }
+  return out;
+}
+const WASM_RUNTIME = /^(?:_?_?wbindgen|__wbg_|__externref|stack(?:Save|Restore|Alloc)$|_?initialize$|__wasm_call_ctors$|_?malloc$|_?free$|_?realloc$|_?calloc$|_?emscripten_|__errno_location$|_?fflush$|setThrew$|dynCall_|__getTypeName$|__embind_|_start$|__cxa_|__funcs_on_exit$|__stdio_exit$|__set_stack_limits$|run$|resume$|getsp$)/;
 function valueLifecycle(cur, prev) {
   const n = cur.length;
   const distinct = new Set(cur).size;
@@ -960,19 +1111,31 @@ function uses64(e) {
 export {
   ENTRY_READER as E,
   FN_SOURCE_MAX as F,
-  readerExpression as a,
-  rangeCondition as b,
-  expiryText as c,
-  dispatchExpression as d,
-  exportedFunctions as e,
-  sharedBlock as f,
-  functionExpr as g,
-  evalExpr as h,
-  exprText as i,
-  functionJs as j,
-  msTimestampParam as k,
-  msTimestampNear as m,
+  WasmLeftovers as W,
+  WASM_RUNTIME as a,
+  wasmFrameUrl as b,
+  wasmModuleName as c,
+  wasmPauseAt as d,
+  wasmParams as e,
+  wasmStackTop as f,
+  wasmMemory as g,
+  readerExpression as h,
+  isWasmFrame as i,
+  exportedFunctions as j,
+  wasmBytesKey as k,
+  dispatchExpression as l,
+  rangeCondition as m,
+  noHits as n,
+  msTimestampNear as o,
+  expiryText as p,
+  sharedBlock as q,
   resultExpression as r,
   setCookieExpiry as s,
-  valueLifecycle as v
+  functionExpr as t,
+  evalExpr as u,
+  valueLifecycle as v,
+  wasmBreakpoints as w,
+  exprText as x,
+  functionJs as y,
+  msTimestampParam as z
 };

@@ -48545,7 +48545,8 @@ function evaluate(kind, raw, r, lp, stateBase) {
       operandFrom: kept[i].map((o) => ({ stream: o.stream, helper: o.helper, program: o.program, pc: o.pc, helperNode: o.helperNode })),
       stateParam: h.stateParam,
       start: h.fn ? h.fn.node.start ?? null : first?.start ?? null,
-      end: h.fn ? h.fn.node.end ?? null : last?.end ?? null
+      end: h.fn ? h.fn.node.end ?? null : last?.end ?? null,
+      stmts: h.stmts.map((s) => s.node)
     });
   });
   const n = handlers.length;
@@ -48621,19 +48622,73 @@ function interpreterNote(vm, show) {
   const top = kindCounts(vm).slice(0, 6).map(([k, v]) => k + " " + v).join("、");
   return "JSVMP 解释器（" + how + "，" + vm.handlers.length + " 个分支，" + (vm.confidence === "high" ? "把握大" : "把握一般") + "）：指令指针 " + show(vm.pcNode) + "，字节码 " + show(vm.programNode) + (vm.programLength !== null ? "（" + vm.programLength + " 项）" : "（运行时组装，长度未知）") + (vm.stackNode ? "，操作数栈 " + show(vm.stackNode) : "") + "。分支类别按代码形状推测：" + top + "。不反编译；运行时记录见「虚拟机」页";
 }
-function readsViaGetterOnly(h) {
+function kindFromGetter(h) {
   return h.kind === "call" && (h.operandFrom ?? []).some((o) => o.helper !== null && o.helper === h.detail);
+}
+function branchStatements(h) {
+  const list = h.stmts ?? [];
+  return list.length === 1 && libExports$1.isBlockStatement(list[0]) ? list[0].body : list;
+}
+function getterOnlyTargets(h) {
+  if (!kindFromGetter(h)) return null;
+  const helpers = new Set((h.operandFrom ?? []).map((o) => o.helper).filter((x) => !!x));
+  let calls = 0;
+  const ok = (x) => {
+    if (!x) return false;
+    if (libExports$1.isCallExpression(x)) {
+      if (!libExports$1.isIdentifier(x.callee) || !helpers.has(x.callee.name) || x.arguments.length) return false;
+      calls++;
+      return true;
+    }
+    if (libExports$1.isNumericLiteral(x) || libExports$1.isStringLiteral(x)) return true;
+    if (libExports$1.isBinaryExpression(x)) return !libExports$1.isPrivateName(x.left) && ok(x.left) && ok(x.right);
+    if (libExports$1.isUnaryExpression(x)) return ["-", "+", "~", "!"].includes(x.operator) && ok(x.argument);
+    if (libExports$1.isParenthesizedExpression(x)) return ok(x.expression);
+    return false;
+  };
+  const targets = [];
+  let plain = true;
+  const assign = (left, right) => {
+    const before = calls;
+    if (!libExports$1.isIdentifier(left) || !ok(right)) return false;
+    if (!libExports$1.isCallExpression(right) || calls !== before + 1) plain = false;
+    targets.push(left);
+    return true;
+  };
+  for (const st of branchStatements(h)) {
+    if (libExports$1.isBreakStatement(st) || libExports$1.isContinueStatement(st)) {
+      if (st.label) return null;
+      continue;
+    }
+    if (libExports$1.isEmptyStatement(st)) continue;
+    if (libExports$1.isVariableDeclaration(st)) {
+      for (const d of st.declarations) if (!assign(d.id, d.init)) return null;
+      continue;
+    }
+    const ex = libExports$1.isExpressionStatement(st) ? st.expression : libExports$1.isExpression(st) ? st : null;
+    if (!ex) return null;
+    const list = libExports$1.isSequenceExpression(ex) ? ex.expressions : [ex];
+    for (const e of list) if (!libExports$1.isAssignmentExpression(e, { operator: "=" }) || !assign(e.left, e.right)) return null;
+  }
+  return targets.length && calls ? { targets, plain } : null;
+}
+function handlerKindText(h) {
+  if (getterOnlyTargets(h)) return "读操作数";
+  if (kindFromGetter(h)) return "读操作数，另有别的操作";
+  return VM_KIND_TEXT[h.kind] + (h.detail ? " " + h.detail : "");
 }
 function kindCounts(vm) {
   const counts = /* @__PURE__ */ new Map();
   for (const [k, n] of Object.entries(vm.histogram)) counts.set(VM_KIND_TEXT[k], n ?? 0);
-  const getter = vm.handlers.filter(readsViaGetterOnly).length;
-  if (getter) {
+  const fromGetter = vm.handlers.filter(kindFromGetter);
+  if (fromGetter.length) {
     const call = VM_KIND_TEXT.call;
-    const left = (counts.get(call) ?? 0) - getter;
+    const left = (counts.get(call) ?? 0) - fromGetter.length;
     if (left > 0) counts.set(call, left);
     else counts.delete(call);
-    counts.set("读操作数", getter);
+    const pure = fromGetter.filter((h) => getterOnlyTargets(h)).length;
+    if (pure) counts.set("读操作数", pure);
+    if (fromGetter.length > pure) counts.set(VM_KIND_TEXT.other, (counts.get(VM_KIND_TEXT.other) ?? 0) + fromGetter.length - pure);
   }
   return [...counts].sort((a, b) => b[1] - a[1]);
 }
@@ -48655,7 +48710,10 @@ function handlerNote(h, show) {
     }
   }
   const main = h.operands - from.length;
-  return head + "：" + (readsViaGetterOnly(h) ? "" : kind + "，") + "读 " + h.operands + " 个操作数，" + (main ? main + " 个来自取指那条流，" + from.length + " 个" : "") + "来自 " + streams.join("、") + (helpers.length ? "，经同层 " + helpers.join("、") + " 读取" : "");
+  const fromGetter = kindFromGetter(h);
+  const only = fromGetter ? getterOnlyTargets(h) : null;
+  const into = only ? (only.plain ? "存入 " : "，算出的值存入 ") + only.targets.map((id) => name(id, id.name)).join("、") : "";
+  return head + "：" + (fromGetter ? "" : kind + "，") + "读 " + h.operands + " 个操作数" + into + "，" + (main ? main + " 个来自取指那条流，" + from.length + " 个" : "") + "来自 " + streams.join("、") + (helpers.length ? "，经同层 " + helpers.join("、") + " 读取" : "") + (fromGetter && !only ? "；分支里另有别的操作，按代码形状没分出类别" : "");
 }
 const generate = typeof _generate === "function" ? _generate : _generate.default;
 {
@@ -48765,60 +48823,61 @@ const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Obje
   __proto__: null
 }, Symbol.toStringTag, { value: "Module" }));
 export {
-  applyPrivateCache as $,
+  isSelfReplacementOf as $,
   detectCryptoConstants as A,
   findingNote as B,
   interpreterNote as C,
   handlerNote as D,
-  kindCounts as E,
-  hashCandidates as F,
-  generateCodeWithLineOrigins as G,
-  moveNotesToLineEndMapped as H,
-  sha256 as I,
-  replacementOf as J,
-  findFunctionPathsByEntry as K,
-  analyzeFunctionFeatures as L,
-  helperReportFor as M,
-  resolveCalleeIdentity as N,
-  resolveWrappedCall as O,
-  argsCallee as P,
-  hasConstMemberArgs as Q,
-  callArgValues as R,
+  handlerKindText as E,
+  kindCounts as F,
+  hashCandidates as G,
+  generateCodeWithLineOrigins as H,
+  moveNotesToLineEndMapped as I,
+  sha256 as J,
+  replacementOf as K,
+  findFunctionPathsByEntry as L,
+  analyzeFunctionFeatures as M,
+  helperReportFor as N,
+  resolveCalleeIdentity as O,
+  resolveWrappedCall as P,
+  argsCallee as Q,
+  hasConstMemberArgs as R,
   STANDARD_VECTORS as S,
-  checkArgValues as T,
-  checkArg as U,
-  functionOfBinding as V,
-  MAX_HELPER_DEPTH as W,
-  resolveFunctionName as X,
-  wrapperInnerCallOf as Y,
-  isSelfReplacementOf as Z,
+  callArgValues as T,
+  checkArgValues as U,
+  checkArg as V,
+  functionOfBinding as W,
+  MAX_HELPER_DEPTH as X,
+  resolveFunctionName as Y,
+  wrapperInnerCallOf as Z,
   _traverse as _,
   analyzeCallDeterminism as a,
-  cacheShapeRecipe as a0,
-  arrayTables as a1,
-  tableElementText as a2,
-  libExports$3 as a3,
-  guessByShape as a4,
-  publishedNames as a5,
-  standardVectorMatch as a6,
-  freeGlobalReads as a7,
-  globalValuesExpression as a8,
-  parseGlobalValues as a9,
-  resolvePauseBindings as aa,
-  informative as ab,
-  structuralNamesAt as ac,
-  listEvalDecoderCalls as ad,
-  pausedFunctionRange as ae,
-  VM_KIND_TEXT as af,
-  fnName as ag,
-  extractWireFields as ah,
-  requestLabel as ai,
-  matchPauseValues as aj,
-  lineStartOffsets as ak,
-  validateCaptures as al,
-  planSemanticNames as am,
-  observedConstantFields as an,
-  recordFieldObservations as ao,
+  applyPrivateCache as a0,
+  cacheShapeRecipe as a1,
+  arrayTables as a2,
+  tableElementText as a3,
+  libExports$3 as a4,
+  guessByShape as a5,
+  publishedNames as a6,
+  standardVectorMatch as a7,
+  freeGlobalReads as a8,
+  globalValuesExpression as a9,
+  parseGlobalValues as aa,
+  resolvePauseBindings as ab,
+  informative as ac,
+  structuralNamesAt as ad,
+  listEvalDecoderCalls as ae,
+  pausedFunctionRange as af,
+  VM_KIND_TEXT as ag,
+  fnName as ah,
+  extractWireFields as ai,
+  requestLabel as aj,
+  matchPauseValues as ak,
+  lineStartOffsets as al,
+  validateCaptures as am,
+  planSemanticNames as an,
+  observedConstantFields as ao,
+  recordFieldObservations as ap,
   generateCode as b,
   computeScriptHash as c,
   getScriptAst as d,

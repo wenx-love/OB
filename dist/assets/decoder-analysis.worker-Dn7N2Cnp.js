@@ -51104,7 +51104,8 @@ function evaluate(kind, raw, r, lp, stateBase) {
       operandFrom: kept[i].map((o) => ({ stream: o.stream, helper: o.helper, program: o.program, pc: o.pc, helperNode: o.helperNode })),
       stateParam: h.stateParam,
       start: h.fn ? h.fn.node.start ?? null : first?.start ?? null,
-      end: h.fn ? h.fn.node.end ?? null : last?.end ?? null
+      end: h.fn ? h.fn.node.end ?? null : last?.end ?? null,
+      stmts: h.stmts.map((s) => s.node)
     });
   });
   const n = handlers.length;
@@ -51180,19 +51181,73 @@ function interpreterNote(vm, show) {
   const top = kindCounts(vm).slice(0, 6).map(([k, v]) => k + " " + v).join("、");
   return "JSVMP 解释器（" + how + "，" + vm.handlers.length + " 个分支，" + (vm.confidence === "high" ? "把握大" : "把握一般") + "）：指令指针 " + show(vm.pcNode) + "，字节码 " + show(vm.programNode) + (vm.programLength !== null ? "（" + vm.programLength + " 项）" : "（运行时组装，长度未知）") + (vm.stackNode ? "，操作数栈 " + show(vm.stackNode) : "") + "。分支类别按代码形状推测：" + top + "。不反编译；运行时记录见「虚拟机」页";
 }
-function readsViaGetterOnly(h) {
+function kindFromGetter(h) {
   return h.kind === "call" && (h.operandFrom ?? []).some((o) => o.helper !== null && o.helper === h.detail);
+}
+function branchStatements(h) {
+  const list = h.stmts ?? [];
+  return list.length === 1 && libExports$2.isBlockStatement(list[0]) ? list[0].body : list;
+}
+function getterOnlyTargets(h) {
+  if (!kindFromGetter(h)) return null;
+  const helpers = new Set((h.operandFrom ?? []).map((o) => o.helper).filter((x) => !!x));
+  let calls = 0;
+  const ok = (x) => {
+    if (!x) return false;
+    if (libExports$2.isCallExpression(x)) {
+      if (!libExports$2.isIdentifier(x.callee) || !helpers.has(x.callee.name) || x.arguments.length) return false;
+      calls++;
+      return true;
+    }
+    if (libExports$2.isNumericLiteral(x) || libExports$2.isStringLiteral(x)) return true;
+    if (libExports$2.isBinaryExpression(x)) return !libExports$2.isPrivateName(x.left) && ok(x.left) && ok(x.right);
+    if (libExports$2.isUnaryExpression(x)) return ["-", "+", "~", "!"].includes(x.operator) && ok(x.argument);
+    if (libExports$2.isParenthesizedExpression(x)) return ok(x.expression);
+    return false;
+  };
+  const targets = [];
+  let plain = true;
+  const assign = (left, right) => {
+    const before = calls;
+    if (!libExports$2.isIdentifier(left) || !ok(right)) return false;
+    if (!libExports$2.isCallExpression(right) || calls !== before + 1) plain = false;
+    targets.push(left);
+    return true;
+  };
+  for (const st of branchStatements(h)) {
+    if (libExports$2.isBreakStatement(st) || libExports$2.isContinueStatement(st)) {
+      if (st.label) return null;
+      continue;
+    }
+    if (libExports$2.isEmptyStatement(st)) continue;
+    if (libExports$2.isVariableDeclaration(st)) {
+      for (const d of st.declarations) if (!assign(d.id, d.init)) return null;
+      continue;
+    }
+    const ex = libExports$2.isExpressionStatement(st) ? st.expression : libExports$2.isExpression(st) ? st : null;
+    if (!ex) return null;
+    const list = libExports$2.isSequenceExpression(ex) ? ex.expressions : [ex];
+    for (const e of list) if (!libExports$2.isAssignmentExpression(e, { operator: "=" }) || !assign(e.left, e.right)) return null;
+  }
+  return targets.length && calls ? { targets, plain } : null;
+}
+function handlerKindText(h) {
+  if (getterOnlyTargets(h)) return "读操作数";
+  if (kindFromGetter(h)) return "读操作数，另有别的操作";
+  return VM_KIND_TEXT[h.kind] + (h.detail ? " " + h.detail : "");
 }
 function kindCounts(vm) {
   const counts = /* @__PURE__ */ new Map();
   for (const [k, n] of Object.entries(vm.histogram)) counts.set(VM_KIND_TEXT[k], n ?? 0);
-  const getter = vm.handlers.filter(readsViaGetterOnly).length;
-  if (getter) {
+  const fromGetter = vm.handlers.filter(kindFromGetter);
+  if (fromGetter.length) {
     const call = VM_KIND_TEXT.call;
-    const left = (counts.get(call) ?? 0) - getter;
+    const left = (counts.get(call) ?? 0) - fromGetter.length;
     if (left > 0) counts.set(call, left);
     else counts.delete(call);
-    counts.set("读操作数", getter);
+    const pure = fromGetter.filter((h) => getterOnlyTargets(h)).length;
+    if (pure) counts.set("读操作数", pure);
+    if (fromGetter.length > pure) counts.set(VM_KIND_TEXT.other, (counts.get(VM_KIND_TEXT.other) ?? 0) + fromGetter.length - pure);
   }
   return [...counts].sort((a, b) => b[1] - a[1]);
 }
@@ -51214,7 +51269,10 @@ function handlerNote(h, show) {
     }
   }
   const main = h.operands - from.length;
-  return head + "：" + (readsViaGetterOnly(h) ? "" : kind + "，") + "读 " + h.operands + " 个操作数，" + (main ? main + " 个来自取指那条流，" + from.length + " 个" : "") + "来自 " + streams.join("、") + (helpers.length ? "，经同层 " + helpers.join("、") + " 读取" : "");
+  const fromGetter = kindFromGetter(h);
+  const only = fromGetter ? getterOnlyTargets(h) : null;
+  const into = only ? (only.plain ? "存入 " : "，算出的值存入 ") + only.targets.map((id) => name(id, id.name)).join("、") : "";
+  return head + "：" + (fromGetter ? "" : kind + "，") + "读 " + h.operands + " 个操作数" + into + "，" + (main ? main + " 个来自取指那条流，" + from.length + " 个" : "") + "来自 " + streams.join("、") + (helpers.length ? "，经同层 " + helpers.join("、") + " 读取" : "") + (fromGetter && !only ? "；分支里另有别的操作，按代码形状没分出类别" : "");
 }
 const OBF = /^(?:[A-Za-z]\d*_)?_0x[0-9a-fA-F]{2,}$/;
 const RESERVED$1 = new Set("break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return super switch this throw true try typeof var void while with yield let static implements interface package private protected public await arguments eval undefined NaN Infinity".split(" "));
@@ -52806,6 +52864,7 @@ async function buildRestoredView(script, dry, opts = {}) {
         labels: h.labels,
         kind: h.kind,
         detail: h.detail,
+        kindText: handlerKindText(h),
         operands: h.operands,
         stateParam: h.stateParam,
         start: hs && hs.exact ? hs.offset : null,

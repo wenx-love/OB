@@ -1,5 +1,5 @@
-import { _ as _traverse$1, I as sha256$1, J as replacementOf, d as getScriptAst, K as findFunctionPathsByEntry, L as analyzeFunctionFeatures, M as helperReportFor, f as findCallPathsAt, N as resolveCalleeIdentity, O as resolveWrappedCall, P as argsCallee, Q as hasConstMemberArgs, R as callArgValues, T as checkArgValues, U as checkArg, e as replacementParentProblem, V as functionOfBinding, W as MAX_HELPER_DEPTH, l as libExports, p as parseCode, X as resolveFunctionName, Y as wrapperInnerCallOf, Z as isSelfReplacementOf, $ as applyPrivateCache, a0 as cacheShapeRecipe, t as traverse$3, a1 as arrayTables, k as arrayTableReads, a2 as tableElementText, a3 as libExports$1, g as generate, a4 as guessByShape, a5 as publishedNames, a6 as standardVectorMatch, a7 as freeGlobalReads, a8 as globalValuesExpression, a9 as parseGlobalValues, aa as resolvePauseBindings, ab as informative, ac as structuralNamesAt, ad as listEvalDecoderCalls, ae as pausedFunctionRange, af as VM_KIND_TEXT, ag as fnName$3, A as detectCryptoConstants, v as detectInterpreters, F as hashCandidates, ah as extractWireFields, ai as requestLabel, aj as matchPauseValues, ak as lineStartOffsets, al as validateCaptures, am as planSemanticNames, an as observedConstantFields, B as findingNote, ao as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-FnGyiic0.js";
-import { a as readerExpression, d as dispatchExpression, b as rangeCondition, m as msTimestampNear, c as expiryText, F as FN_SOURCE_MAX, v as valueLifecycle, f as sharedBlock, e as exportedFunctions, g as functionExpr, h as evalExpr, i as exprText, j as functionJs, k as msTimestampParam } from "./chunks/wasm-code-DScVFas7.js";
+import { _ as _traverse$1, J as sha256$1, K as replacementOf, d as getScriptAst, L as findFunctionPathsByEntry, M as analyzeFunctionFeatures, N as helperReportFor, f as findCallPathsAt, O as resolveCalleeIdentity, P as resolveWrappedCall, Q as argsCallee, R as hasConstMemberArgs, T as callArgValues, U as checkArgValues, V as checkArg, e as replacementParentProblem, W as functionOfBinding, X as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Y as resolveFunctionName, Z as wrapperInnerCallOf, $ as isSelfReplacementOf, a0 as applyPrivateCache, a1 as cacheShapeRecipe, t as traverse$3, a2 as arrayTables, k as arrayTableReads, a3 as tableElementText, a4 as libExports$1, g as generate, a5 as guessByShape, a6 as publishedNames, a7 as standardVectorMatch, a8 as freeGlobalReads, a9 as globalValuesExpression, aa as parseGlobalValues, ab as resolvePauseBindings, ac as informative, ad as structuralNamesAt, ae as listEvalDecoderCalls, af as pausedFunctionRange, ag as VM_KIND_TEXT, ah as fnName$3, A as detectCryptoConstants, v as detectInterpreters, G as hashCandidates, ai as extractWireFields, aj as requestLabel, ak as matchPauseValues, al as lineStartOffsets, am as validateCaptures, an as planSemanticNames, ao as observedConstantFields, B as findingNote, ap as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-Df4pvw25.js";
+import { h as readerExpression, l as dispatchExpression, m as rangeCondition, b as wasmFrameUrl, o as msTimestampNear, p as expiryText, F as FN_SOURCE_MAX, v as valueLifecycle, q as sharedBlock, j as exportedFunctions, t as functionExpr, u as evalExpr, x as exprText, y as functionJs, z as msTimestampParam } from "./chunks/wasm-code-BhsnpFNx.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -5120,7 +5120,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-B-MUelov.js",
+          "/assets/decoder-analysis.worker-Dn7N2Cnp.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -7763,7 +7763,7 @@ function initVmPanel(ctx) {
     const [op, top, second, depth] = v.args;
     const code = op && op[0] === "n" ? Number(op[1]) : null;
     const h = vm && code !== null ? vm.handlers.find((x) => x.labels.includes(code)) : null;
-    return "指令 " + (code ?? "?") + (h ? "（" + VM_KIND_TEXT[h.kind] + (h.detail ? " " + h.detail : "") + "）" : "") + " · 栈顶 " + previewText(top, 60) + " · 次栈顶 " + previewText(second, 60) + " · 栈深 " + previewText(depth);
+    return "指令 " + (code ?? "?") + (h ? "（" + (h.kindText ?? VM_KIND_TEXT[h.kind] + (h.detail ? " " + h.detail : "")) + "）" : "") + " · 栈顶 " + previewText(top, 60) + " · 次栈顶 " + previewText(second, 60) + " · 栈深 " + previewText(depth);
   }
   function cells(i) {
     const r = rows[i];
@@ -7987,7 +7987,8 @@ function initWasmPanel(ctx) {
   body.appendChild(el("div", "empty-state", "连接调试器后，页面编译的 WASM 模块会列在这里（刷新页面才能看到连接之前就编译好的模块）"));
   root.append(body);
   const mods = /* @__PURE__ */ new Map();
-  const short = (m) => m.url.startsWith("wasm://") ? m.url.replace(/^wasm:\/\/wasm\//, "wasm/") : m.url.split("/").pop() || m.url;
+  const short = (m) => /^data:/i.test(m.url) ? "内嵌的 WASM 模块" : m.url.startsWith("wasm://") ? m.url.replace(/^wasm:\/\/wasm\//, "wasm/") : m.url.split("/").pop() || m.url;
+  const fileBase = (m) => /^data:/i.test(m.url) ? "inline-wasm" : short(m).replace(/[^\w.-]+/g, "_");
   function download(name, data, type) {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([data], { type }));
@@ -8046,7 +8047,7 @@ function initWasmPanel(ctx) {
       if (m.bytes) {
         const dl = el("button", "vm-btn small", "下载 .wasm");
         dl.title = "离线调用导出函数时用";
-        dl.addEventListener("click", () => download(short(m).replace(/[^\w.-]+/g, "_") + ".wasm", m.bytes.slice().buffer, "application/wasm"));
+        dl.addEventListener("click", () => download(fileBase(m) + ".wasm", m.bytes.slice().buffer, "application/wasm"));
         tools.appendChild(dl);
       }
       const n = ctx.calls(m.scriptId).length;
@@ -8059,7 +8060,7 @@ function initWasmPanel(ctx) {
           ctx.log("info", "WASM：先在「虚拟机」页勾选「WASM 导出函数的调用」并开始记录");
           return;
         }
-        download(short(m).replace(/[^\w.-]+/g, "_") + "-cases.json", testCases(m), "application/json");
+        download(fileBase(m) + "-cases.json", testCases(m), "application/json");
       });
       tools.appendChild(tc);
       head.appendChild(tools);
@@ -8126,7 +8127,7 @@ function initWasmPanel(ctx) {
       const m = mods.get(scriptId);
       if (m?.bytes) return m.bytes;
       if (url) {
-        for (const o of mods.values()) if (o.url === url && o.bytes) return o.bytes;
+        for (const o of mods.values()) if ((o.url === url || wasmFrameUrl(o.url) === url) && o.bytes) return o.bytes;
       }
       return null;
     },
@@ -15702,7 +15703,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-B-MUelov.js",
+        "/assets/decoder-analysis.worker-Dn7N2Cnp.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -16860,7 +16861,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-B-MUelov.js",
+          "/assets/decoder-analysis.worker-Dn7N2Cnp.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -22743,7 +22744,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-B-MUelov.js",
+        "/assets/decoder-analysis.worker-Dn7N2Cnp.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
