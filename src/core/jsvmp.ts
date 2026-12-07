@@ -397,14 +397,15 @@ interface HandlerFacts {
   mainReads: number;
   /**
    * 另一条流的读取：另一个容器、指针自带 ++ 前进、是读不是写；直接写在分支里的，或经同层零参函数读的。按出现的先后。
-   * 算不算操作数要等所有分支看完，在 evaluate 里定：分发够不够大、有没有解释器式的跳转、容器有没有被写过、是不是取指那个容器换了个名字
+   * 算不算操作数要等所有分支看完，在 evaluate 里定：分发够不够大、有没有解释器式的跳转、指针有没有被分支重新定位、
+   * 容器有没有被写过、是不是取指那个容器换了个名字
    */
-  otherReads: { programKey: string; stream: string; helper: string | null }[];
+  otherReads: { programKey: string; pcKey: string; stream: string; helper: string | null }[];
   /** 处理代码往里写的容器：X[…] = …、X[…] += …、X[…]++、X.push(…)/pop/shift/unshift/splice */
   writes: Set<string>;
   /**
-   * 有没有解释器式的跳转：往回跳（pc -= …、pc += -k、pc--、pc = pc - k），或跳到字节码给的位置（pc = 读取、pc += 读取，含经取值函数、临时变量的）。
-   * 只在分发够大时看（factsOf 的 level 不是 null）
+   * 有没有解释器式的跳转：往回跳至少 2 格（pc -= k、pc += -k、pc = pc - k，k 不是常数或 ≥ 2），或跳到另一条流给的位置
+   * （pc = 读取、pc += 读取：另一条流里带 ++ 的读取、取值函数的调用，或存了它们的临时变量）。只在分发够大时看（factsOf 的 level 不是 null）
    */
   vmJump: boolean;
   stackUses: Map<string, number>;
@@ -453,17 +454,20 @@ const isWriteTarget = (parent: any, key: string): boolean => (t.isAssignmentExpr
 const WRITE_METHODS = new Set([...STACK_METHODS, 'set', 'fill', 'copyWithin', 'reverse', 'sort']);
 
 /**
- * 容器（写成标识符的）在它的作用域里任何地方被写过：X[…] = …、X[…]++、X.push(…)/pop/…/set/fill、Array.prototype.push.apply(X, …)。
- * 处理代码之外的也算——往下长的栈 function push(v){ S[--sp] = v } 带形参、不展开，出栈 S[sp++] 却是 ++（2026-12-07 ob-recover-cf 的反例）。
+ * 容器（写成标识符的）在解释时被写过：X[…] = …、X[…]++、X.push(…)/pop/…/set/fill、Array.prototype.push.apply(X, …)，
+ * 写在解释器循环里，或写在别的函数里——往下长的栈 function push(v){ S[--sp] = v } 带形参、不展开，出栈 S[sp++] 却是 ++（2026-12-07 ob-recover-cf 的反例）。
+ * 解释器函数自己在循环之前写的不算：那是开头把字节码解码进数组（ops.push(…)、ops[i] = …），解释时照样只读。
  * 字节码流在解释时只读。成员链（st.b）不在这里查，只看处理代码里的写（factsOf）
  */
-function writtenInScope(key: string, level: Scope): boolean {
+function writtenInScope(key: string, level: Scope, loop: t.Node): boolean {
   if (!t.isValidIdentifier(key)) return false;
   const b = level.getBinding(key);
   if (!b) return false;
   return b.referencePaths.some((p) => {
     const m = p.parentPath;
     if (!m) return false;
+    const fp = p.getFunctionParent();
+    if ((fp ? fp.node : null) === (level.path.isProgram() ? null : level.path.node) && !p.findParent((q) => q.node === loop)) return false;
     if (m.isMemberExpression() && m.node.object === p.node) {
       if (m.node.computed) return isWriteTarget(m.parent, m.parentKey as string);
       return WRITE_METHODS.has(memberName(m.node) ?? '') && t.isCallExpression(m.parent) && m.parent.callee === m.node;
@@ -475,13 +479,42 @@ function writtenInScope(key: string, level: Scope): boolean {
   });
 }
 
-/** KEY 是 OTHER 换了个名字：var s2 = src、s2 = src（同一个容器换个名字读，仍是同一条流） */
-function aliasOf(key: string, other: string, level: Scope): boolean {
-  if (!t.isValidIdentifier(key)) return false;
-  const b = level.getBinding(key);
-  if (!b) return false;
-  const from = [b.path.isVariableDeclarator() ? b.path.node.init : null, ...b.constantViolations.map((v) => (v.isAssignmentExpression({ operator: '=' }) ? v.node.right : null))];
-  return from.some((n) => !!n && keyOf(n) === other);
+/**
+ * 容器的来源：自己，加上沿 var a = b、a = b 往回追（最多 3 层）到的名字。两条流的来源有交集，就是同一个容器换了名字
+ * （var c2 = code; var ops = c2、var cs = enc.c, ops = enc.c——ob-recover-cf 的反例）
+ */
+function rootsOf(key: string, level: Scope): Set<string> {
+  const out = new Set([key]);
+  let frontier = [key];
+  for (let hop = 0; hop < 3 && frontier.length; hop++) {
+    const next: string[] = [];
+    for (const k of frontier) {
+      const b = t.isValidIdentifier(k) ? level.getBinding(k) : undefined;
+      if (!b) continue;
+      const from = [b.path.isVariableDeclarator() ? b.path.node.init : null, ...b.constantViolations.map((v) => (v.isAssignmentExpression({ operator: '=' }) ? v.node.right : null))];
+      for (const n of from) {
+        const s = n ? keyOf(n) : null;
+        if (s && !out.has(s)) { out.add(s); next.push(s); }
+      }
+    }
+    frontier = next;
+  }
+  return out;
+}
+
+/**
+ * 把指针重新定位的赋值，返回指针的键：q = …、q += x、q -= x（x 不是常数）。按常数步进的不算：q += 2、q -= 1、q = q + 2；q++、q-- 也不是赋值。
+ * 瑞数每轮有两处：_$_d = 0、_$_d += _$_G（ob-recover-41 逐轮核过）
+ */
+function relocated(x: t.Node, sub: Map<string, string>): string | null {
+  if (!t.isAssignmentExpression(x)) return null;
+  const k = keyOf(x.left, sub);
+  if (!k) return null;
+  const v = x.right;
+  const lit = (n: t.Node): boolean => t.isNumericLiteral(n) || (t.isUnaryExpression(n, { operator: '-' }) && t.isNumericLiteral(n.argument));
+  if ((x.operator === '+=' || x.operator === '-=') && lit(v)) return null;
+  if (x.operator === '=' && t.isBinaryExpression(v) && (v.operator === '+' || v.operator === '-') && keyOf(v.left, sub) === k && lit(v.right)) return null;
+  return k;
 }
 
 /**
@@ -534,7 +567,7 @@ function factsOf(h: RawHandler, programKey: string, pcKey: string, sub: Map<stri
       if (r.pcKey === pcKey && !helper) f.mainReads++;
       return;
     }
-    if (!written && advances(r)) f.otherReads.push({ programKey: r.programKey, stream: r.programKey + '[' + r.pcKey + ']', helper });
+    if (!written && advances(r)) f.otherReads.push({ programKey: r.programKey, pcKey: r.pcKey, stream: r.programKey + '[' + r.pcKey + ']', helper });
   };
   // 直接存了操作数的临时变量（a = C[pc++]）
   const operandTemps = new Set<string>();
@@ -544,7 +577,8 @@ function factsOf(h: RawHandler, programKey: string, pcKey: string, sub: Map<stri
     if (t.isAssignmentExpression(x, { operator: '=' }) && t.isIdentifier(x.left) && own(readAt(x.right, sub))) operandTemps.add(x.left.name);
   });
   const isOperand = (p: t.Node): boolean => readAt(p, sub)?.programKey === programKey || (t.isIdentifier(p) && operandTemps.has(p.name));
-  // 字节码给的数（看解释器式的跳转用）：取指那条流的读取、指针自带 ++ 的读取、取值函数的调用，和存了它们的临时变量
+  // 另一条流给的数（看解释器式的跳转用）：另一条流里指针自带 ++ 的读取、取值函数的调用，和存了它们的临时变量。
+  // 取指那条流读出的长度不算：pos += buf[pos++] 是解码器跳过负载（2026-12-07 ob-recover-cf 的反例）
   const getterCalls = new Set<t.Node>(getters.map((g) => g.call));
   const dataTemps = new Set<string>();
   const fromData = (v: t.Node): boolean => {
@@ -552,7 +586,7 @@ function factsOf(h: RawHandler, programKey: string, pcKey: string, sub: Map<stri
     const walk = (y: any) => {
       if (hit || !y || typeof y.type !== 'string' || t.isFunction(y)) return;
       const r = readAt(y, sub);
-      if ((r && (r.programKey === programKey || advances(r))) || getterCalls.has(y) || (t.isIdentifier(y) && dataTemps.has(y.name))) { hit = true; return; }
+      if ((r && r.programKey !== programKey && advances(r)) || getterCalls.has(y) || (t.isIdentifier(y) && dataTemps.has(y.name))) { hit = true; return; }
       for (const k of t.VISITOR_KEYS[y.type] ?? []) { const c = y[k]; if (Array.isArray(c)) c.forEach(walk); else walk(c); }
     };
     walk(v);
@@ -570,12 +604,13 @@ function factsOf(h: RawHandler, programKey: string, pcKey: string, sub: Map<stri
     if (t.isFunction(x) && x !== h.fn?.node) return;
     const r = readAt(x, sub);
     if (r) take(r, isWriteTarget(parent, key), null);
-    // 解释器式的跳转：往回跳，或跳到字节码给的位置。跳到末尾（i = n）、跳到另一个游标（i = j）不算——回放、打印、词法分析都这样（ob-recover-41 的反例）
-    if (level && t.isUpdateExpression(x) && x.operator === '--' && keyOf(x.argument, sub) === pcKey) f.vmJump = true;
+    // 解释器式的跳转：往回跳至少 2 格，或跳到另一条流给的位置。跳到末尾（i = n）、跳到另一个游标（i = j）不算——回放、打印、词法分析都这样（ob-recover-41 的反例）；
+    // 退一格（pc--、pc -= 1）也不算，那是词法分析器、解码器把多读的一个字符退回去（ob-recover-41、ob-recover-cf 的反例）。瑞数的跳转都是 _$cv += -k，k ≥ 5
     if (level && t.isAssignmentExpression(x) && keyOf(x.left, sub) === pcKey) {
       const v = x.right;
-      const back = x.operator === '-=' || (x.operator === '+=' && (t.isUnaryExpression(v, { operator: '-' }) || (t.isNumericLiteral(v) && v.value < 0)))
-        || (x.operator === '=' && t.isBinaryExpression(v, { operator: '-' }) && keyOf(v.left, sub) === pcKey);
+      const far = (n: t.Node): boolean => !(t.isNumericLiteral(n) && n.value < 2);
+      const back = (x.operator === '-=' && far(v)) || (x.operator === '+=' && t.isUnaryExpression(v, { operator: '-' }) && far(v.argument))
+        || (x.operator === '=' && t.isBinaryExpression(v, { operator: '-' }) && keyOf(v.left, sub) === pcKey && far(v.right));
       if (back || ((x.operator === '=' || x.operator === '+=') && fromData(v))) f.vmJump = true;
     }
     if (t.isMemberExpression(x) && x.computed && isWriteTarget(parent, key)) {
@@ -909,17 +944,22 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
   // 另一条流（双流解释器，瑞数 RS6）的读取算操作数，要满足：
   // - 分发够大（DUAL_STREAM_MIN_HANDLERS），而且有解释器式的跳转（HandlerFacts.vmJump）——解释的是带循环、分支的程序。
   //   瑞数的跳转都是 _$cv += -65 这样往回跳；画布回放、代码打印、数字顺序的平坦化只往前走，最多跳到末尾 i = n（ob-recover-cf、ob-recover-41 的反例）；
-  // - 容器在处理代码里、在它的作用域里都没被写过（数组栈、缓冲区不是字节码流）；不是取指那个容器换了个名字。
+  // - 这条流的指针被某个分支重新定位过（relocated）：程序跳回去、调用、返回时，操作数也得跟着回去。
+  //   只按顺序读一遍的旁表——解码器的字符串表、词法分析器的插值、回放的参数——指针只往前走（ob-recover-41 的反例）；
+  // - 容器在处理代码里没被写过，解释时也没被写过（数组栈、缓冲区不是字节码流）；不是取指那个容器换了个名字（沿赋值往回追 3 层）。
   // 不满足时和原来一样，只认取指那条流
   const dual = big && facts.some((f) => f.vmJump);
+  const moved = new Set<string>();
+  if (dual) raw.forEach((h) => eachNode(h, (x) => { const k = relocated(x, subOf(h)); if (k) moved.add(k); }));
   const writtenTo = new Set(facts.flatMap((f) => [...f.writes]));
+  const mainRoots = dual ? rootsOf(programKey, level) : new Set<string>();
   const streamOk = new Map<string, boolean>();
   const isStream = (key: string): boolean => {
     let ok = streamOk.get(key);
-    if (ok === undefined) streamOk.set(key, ok = !writtenTo.has(key) && !writtenInScope(key, level) && !aliasOf(key, programKey, level) && !aliasOf(programKey, key, level));
+    if (ok === undefined) streamOk.set(key, ok = !writtenTo.has(key) && !writtenInScope(key, level, lp.node) && ![...rootsOf(key, level)].some((x) => mainRoots.has(x)));
     return ok;
   };
-  const kept = facts.map((f) => (dual ? f.otherReads.filter((o) => isStream(o.programKey)) : []));
+  const kept = facts.map((f) => (dual ? f.otherReads.filter((o) => moved.has(o.pcKey) && isStream(o.programKey)) : []));
   // 每个分支从字节码读的操作数：取指那条流的，加上另一条流的
   const reads = facts.map((f, i) => f.mainReads + kept[i].length);
   // 操作数栈：push / pop 用得最多的那个
