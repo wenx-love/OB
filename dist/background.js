@@ -246,8 +246,8 @@ const MEM_TOKENS = String.raw`function (start, len) {
   var CH = "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_\`abcdefghijklmnopqrstuvwxyz{|}~";
   var SP = new Uint8Array(128);
   SP[34] = SP[39] = SP[96] = SP[44] = SP[59] = SP[91] = SP[93] = SP[123] = SP[125] = SP[40] = SP[41] = SP[60] = SP[62] = SP[61] = SP[58] = 1;
-  var out = { t: [], next: 0 }, t = out.t, seen = {};
-  function add(x) { var k = '\u0001' + x; if (seen[k] !== 1) { seen[k] = 1; t[t.length] = x; } }
+  var t = '', count = 0, seen = {};
+  function add(x) { var k = '\u0001' + x; if (seen[k] !== 1) { seen[k] = 1; t += (count ? '\u0000' : '') + x; count++; } }
   function str(a, b) { var x = ''; for (var k = a; k < b; k++) x += CH[u8[k] - 33]; return x; }
   function emit(a, b) {
     if (b - a < 8) return;
@@ -259,15 +259,14 @@ const MEM_TOKENS = String.raw`function (start, len) {
   }
   if (!(start >= 0 && start < n)) start = 0;
   var end = start + len > n ? n : start + len, i = start, s = -1;
-  if (i > 0) while (i < n && u8[i] > 32 && u8[i] < 127) i++;
+  if (i > 0 && u8[i - 1] > 32 && u8[i - 1] < 127) while (i < n && u8[i] > 32 && u8[i] < 127) i++;
   for (; i < end || (s >= 0 && i < n && i - s < 4096); i++) {
     var c = u8[i];
     if (c > 32 && c < 127) { if (s < 0) s = i; continue; }
-    if (s >= 0) { emit(s, i); s = -1; if (t.length >= 2000) { out.next = i; return out; } }
+    if (s >= 0) { emit(s, i); s = -1; if (count >= 2000) return { t: t, next: i }; }
   }
   if (s >= 0) emit(s, i);
-  out.next = i >= n ? 0 : i;
-  return out;
+  return { t: t, next: i >= n ? 0 : i };
 }`;
 const MEM_EVERY_MS = 1e3;
 const MEM_CHUNK = 4 * 1024 * 1024;
@@ -923,11 +922,11 @@ class CallRecorder {
     if (!mem) return null;
     const r = await this.send("Runtime.callFunctionOn", { objectId: mem, functionDeclaration: MEM_TOKENS, arguments: [{ value: st.cursor }, { value: MEM_CHUNK }], returnByValue: true, silent: true });
     const v = r?.exceptionDetails ? null : r?.result?.value;
-    if (!v || !Array.isArray(v.t)) return null;
+    if (!v || typeof v.t !== "string") return null;
     st.cursor = typeof v.next === "number" && v.next >= 0 ? v.next : 0;
     const fresh = [];
-    for (const t of v.t) {
-      if (typeof t !== "string" || st.sent.has(t)) continue;
+    for (const t of v.t ? v.t.split("\0") : []) {
+      if (!t || st.sent.has(t)) continue;
       st.sent.add(t);
       fresh.push(t);
       if (st.sent.size >= MEM_PER_MODULE) break;
