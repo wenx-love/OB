@@ -111,7 +111,12 @@ export function valueShape(value: string, near?: number): ValueShape {
   if (segs.length >= 3 && segs.every((x) => /^[0-9a-fA-F]{4,}$/.test(x)) && /[a-fA-F]/.test(v) && v.length - segs.length + 1 >= 24) {
     return { bytes: null, enc: null, text: v.length + ' 个字符，' + segs.length + ' 段十六进制用「' + v[segs[0].length] + '」连着（各段 ' + segs.map((x) => x.length).join('、') + ' 个字符）' };
   }
-  if (/^\d+$/.test(v)) return { bytes: null, enc: null, text: v.length + ' 个字符，全是数字' };
+  if (/^\d+$/.test(v)) {
+    // 2026-12-07 gdtv 的 X-ITOUCHTV-Ca-Timestamp：整个值就是一个时间戳（13 位毫秒、10 位秒），与 near（发请求的时间）差不到一天。原来只写「13 个字符，全是数字」
+    const ms = near === undefined ? null : v.length === 13 ? Number(v) : v.length === 10 ? Number(v) * 1000 : null;
+    if (ms !== null && near !== undefined && msTimestampNear(String(ms), near) !== null) return { bytes: null, enc: null, text: v.length + ' 个字符，' + (v.length === 13 ? '毫秒' : '秒级') + '时间戳（' + localTime(ms) + '）', stamp: { ms } };
+    return { bytes: null, enc: null, text: v.length + ' 个字符，全是数字' };
+  }
   const hx = v.length >= 8 ? hexBytes(v) : null;
   if (hx) return { bytes: hx, enc: /[A-F]/.test(v) && !/[a-f]/.test(v) ? 'HEX' : 'hex', text: v.length + ' 个字符，十六进制' + (/[A-F]/.test(v) && !/[a-f]/.test(v) ? '（大写）' : '') + '，' + hx.length + ' 个字节' };
   const b = v.length >= 12 ? base64Canonical(v) : null;

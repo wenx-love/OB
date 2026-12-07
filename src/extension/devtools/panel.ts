@@ -49,7 +49,9 @@ import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PA
 import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn, ComputedHeaderWrite, ValueAssign, ValueFlow, ValueReturn, ValuePass } from '../../core/crypto-calls.js';
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
 import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
-import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
+import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, wasmCallGraph, dataHasText, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
+import { glueImportUses, glueExportCalls, wasmBuilders, webpackModuleAt, type WasmBuilder, type GlueCall } from '../../core/wasm-glue.js';
+import { wasmFrameUrl } from '../debugger/wasm-frames.js';
 import { describeCall, type ProcCall } from '../../core/call-process.js';
 import { runLocalJob, type VmInterpreterSpot, type LocalJob, type SitesResult, type CipherResult, type CryptoResult, type DigestResult, type FnAt, type RelatedResult, type FieldScan, type ExportStatic } from '../../core/local-analysis.js';
 import { nodeDecryptCode } from '../../core/cipher-export.js';
@@ -4052,7 +4054,7 @@ function uuidLines(g: UuidGen, s: UuidSource, layout: UuidLayout, at: UuidAt, n:
 /**
  * 来源没能直接确定的：用请求里的值在本地重算摘要、当密文在本地解；都核对不出来就写「不确定」和查过什么（origin 是 fieldOriginLines 的结果）
  */
-async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: { sc: Script; restored: boolean; code: string; writers: FieldWriter[] }[], origin: FieldOrigin, recorded: RecordedVerdict | null, alive: () => boolean, progress: (text: string) => void, why: HTMLElement[] = []): Promise<HTMLElement[] | null> {
+async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: { sc: Script; restored: boolean; code: string; writers: FieldWriter[] }[], origin: FieldOrigin, recorded: RecordedVerdict | null, alive: () => boolean, progress: (text: string) => void, why: HTMLElement[] = [], wasm: WasmLead | null = null): Promise<HTMLElement[] | null> {
   const out: HTMLElement[] = [...origin.lines];
   const v = f.value;
   const shape = valueShape(v);
@@ -4065,6 +4067,16 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   const twin = await cookieTwinLines(r, f, alive, progress);
   if (!alive() || twin === null) return null;
   if (twin.length) return [...out, ...twin];
+  // 2026-12-07 gdtv 的 X-ITOUCHTV-Ca-Timestamp：整个值就是发这个请求那一刻的时间戳：没有加密；是 WASM 导出函数写的、它会读当前时间的，写明怎么读的
+  const st = wholeStamp(v, r.time);
+  if (st) return [...out, ...stampVerdictLines(st, r.time, wasm)];
+  // 2026-12-07 gdtv 的 X-ITOUCHTV-Ca-Signature（用户：「不要在 Ca-Signature 上爆破标准摘要（275514 次）和标准密码（3310 种组合）」）：
+  // JS 里没有写它的代码、页面里的 WASM 导出函数构造了请求头的，不在 JS 里重算、试解密。记录加密调用时记下了模块内存里的串的，
+  // 只拿这些串当密钥、盐重算摘要和 HMAC（gdtv 的 HMAC 密钥就在那里），别的照旧不试
+  const wasmOnly = !!wasm && !prepared.some((p) => p.writers.length);
+  const mineMod = wasmOnly ? wasmModuleMatcher(wasm!.mod) : null;
+  const memToks = mineMod ? [...wasmMemTokens.values()].filter((x) => mineMod(x.url)).length : 0;
+  if (wasmOnly && !memToks) return [...out, ...wasmSignLines(r, f, wasm!, null)];
   // ④ 摘要：用这次请求里的值、写入位置和摘要调用附近的字面量，在本地按标准实现重算
   progress('正在核对「' + f.path + '」的加密方式：用请求里的值在本地重算…');
   await new Promise<void>((res) => setTimeout(res, 0));
@@ -4083,7 +4095,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
     if (fs.length) allFindings.push(fs);
     for (const x of fs) if (x.status === 'modified' && x.modified.length) modified.push({ sc, f: x });
   };
-  for (const p of prepared.slice(0, 8)) {
+  for (const p of wasmOnly ? [] : prepared.slice(0, 8)) {
     const lits = await localTry<SecretSource[]>({ job: 'salts', code: p.code, offsets: p.writers.slice(0, 6).map((w) => w.start), hashCall: HASH_CALL.source }, 'field', '加密方式核对：分析 ' + shortUrl(p.sc.url) + ' 出错');
     if (!alive()) return null;
     for (const x of lits ?? []) {
@@ -4096,7 +4108,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
     if (cr) addFindings(p.sc, cr.findings);
   }
   // 摘要的实现常常在单独的库里、不在调用栈上：原文里有标准摘要常量的脚本也看（最多 8 个；一对常量只剩一个的多半改过，排前面），找改过的常量
-  const libs = scripts.filter((sc) => !prepared.some((x) => x.sc === sc) && sc.source.length <= 3_000_000 && DIGEST_MARK.test(sc.source))
+  const libs = (wasmOnly ? [] : scripts).filter((sc) => !prepared.some((x) => x.sc === sc) && sc.source.length <= 3_000_000 && DIGEST_MARK.test(sc.source))
     .map((sc) => ({ sc, odd: DIGEST_PAIRS.some(([a, b]) => a.test(sc.source) !== b.test(sc.source)) }))
     .sort((a, b) => Number(b.odd) - Number(a.odd)).slice(0, 8).map((x) => x.sc);
   for (const sc of libs) {
@@ -4146,6 +4158,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
     out.push(provEvidence('依据：用这次请求里的值在本地' + (m.changes ? '按改过的常量' : '按标准实现') + '重算，结果与这个值一个字符不差'));
     return out;
   }
+  if (wasmOnly) return [...out, ...wasmSignLines(r, f, wasm!, { tokens: salts.length, tried: dg?.tried ?? 0 })];
   // ⑤ 密文：脚本里加密调用附近的字面量、它闭包里的值当密钥，在本地按标准算法解开
   let cipher: LocalDecrypt | null = null;
   if (shape.bytes && shape.bytes.length >= 8) {
@@ -4244,10 +4257,10 @@ const CRYPTO_CALLS_MAX = 3000;
  * 2026-12-07 gdtv.cn：记录加密调用时，WASM 导出函数返回那一刻模块内存里像密钥的片段（call-recorder 读的）：文字 → 哪个导出函数。
  * 签名的 HMAC 密钥是模块解密后放在内存里的，脚本里没有；核对加密方式时当候选密钥。只在面板内存里，不存盘，换页面不清（同一个模块）
  */
-const wasmMemTokens = new Map<string, { fn: string; time: number }>();
+const wasmMemTokens = new Map<string, { fn: string; time: number; /** 模块的地址（记录里 WASM 帧的地址） */ url: string }>();
 const WASM_MEM_MAX = 30000;
 function addWasmMem(row: CallRecordRow): void {
-  for (const t of row.mem ?? []) if (!wasmMemTokens.has(t)) wasmMemTokens.set(t, { fn: row.label, time: row.time });
+  for (const t of row.mem ?? []) if (!wasmMemTokens.has(t)) wasmMemTokens.set(t, { fn: row.label, time: row.time, url: row.frames[0]?.url ?? '' });
   // 最早的先丢
   for (const t of wasmMemTokens.keys()) { if (wasmMemTokens.size <= WASM_MEM_MAX) break; wasmMemTokens.delete(t); }
 }
@@ -7094,6 +7107,167 @@ function envelopeLines(value: string, near: number): HTMLElement[] {
   return out;
 }
 
+// ── WASM 写的字段 ──
+// 2026-12-07 gdtv.cn（用户：X-ITOUCHTV-Ca-Timestamp「写入位置：没找到」，要写成「WASM 导出函数 a 返回的 Map 字段」、加密方式写
+// 「WASM 内部 new Date().getTime()，毫秒时间戳」，Ca-Signature 不要在 JS 里爆破摘要；「最好是所有类似的网站都能分析出来，比如另一个网站是TimeStamp，也能分析出来」）。
+// 请求头是 WASM 导出函数构造好、装在 Map 里返回给 JS 的，字段名在 WASM 里是加密的，JS 脚本里没有，按名字找写入位置找不到。
+// 按页面里 WASM 模块的字节和 JS 胶水（core/wasm-code.ts、core/wasm-glue.ts，只读源码，不执行）：
+//   - 哪个导出函数沿直接调用会构造 Map / 对象 / Headers 并往里写键值（或直接 setRequestHeader），会不会读当前时间；
+//   - 胶水里调用它的地方（JS 调用点）、所在的 webpack 模块；记录过它的调用的，JS 里是谁调的（调用栈）；
+//   - 这个字段是不是它写的：字段名写在模块的数据里，或记录加密调用时导出函数返回那一刻模块内存里有这个字段的值（任一次请求的）。
+//     两样都没有时只是线索：写入位置写「不确定」，不当结论
+interface WasmModuleFacts { builders: WasmBuilder[]; glue: Script; calls: GlueCall[] }
+const wasmFactsBy = new Map<string, WasmModuleFacts>();
+interface WasmLead { mod: { scriptId: string; url: string; name: string; bytes: Uint8Array }; b: WasmBuilder; glue: Script; calls: GlueCall[]; link: string | null }
+
+function wasmModuleFacts(m: { scriptId: string; bytes: Uint8Array }): WasmModuleFacts | null {
+  const key = m.scriptId + '|' + m.bytes.length;
+  const had = wasmFactsBy.get(key);
+  if (had) return had;
+  try {
+    const g = wasmCallGraph(m.bytes);
+    // 胶水：导入的名字（wasm-bindgen 的名字带哈希，够长）出现得最多的脚本
+    const names = [...new Set(g.importNames)].filter((n) => n.length >= 12 && /^[A-Za-z_$][\w$]*$/.test(n)).sort((a, b) => b.length - a.length);
+    let glue: Script | null = null;
+    let best = 0;
+    for (const sc of names.length ? scripts : []) {
+      if (!sc.source.includes(names[0]) && !(names[1] && sc.source.includes(names[1]))) continue;
+      const n = names.filter((x) => sc.source.includes(x)).length;
+      if (n > best) { best = n; glue = sc; }
+    }
+    // 胶水还没加载（或不在「文件」列表里）：不记，下次再找
+    if (!glue) return null;
+    const builders = wasmBuilders(g, glueImportUses(glue.source, g.importNames));
+    const facts: WasmModuleFacts = { builders, glue, calls: builders.length ? glueExportCalls(glue.source, builders.map((b) => b.exportName)) : [] };
+    wasmFactsBy.set(key, facts);
+    if (wasmFactsBy.size > 16) wasmFactsBy.delete(wasmFactsBy.keys().next().value as string);
+    return facts;
+  } catch { return null; }
+}
+
+/** 记录里 WASM 帧的地址是不是这个模块（data: 地址在记录里只写了长度和摘要；页面里只有一个模块时不用比） */
+function wasmModuleMatcher(m: { url: string }): (url: string) => boolean {
+  if ((wasmPanel?.modules().length ?? 0) <= 1) return () => true;
+  const short = wasmFrameUrl(m.url);
+  return (url) => url === m.url || url === short;
+}
+
+/** JS 里找不到写这个字段的代码时：页面里构造请求头的 WASM 导出函数（只有一个说得清是哪个的才给） */
+function wasmLeadFor(f: WireField): WasmLead | null {
+  const mods = wasmPanel?.modules() ?? [];
+  if (!mods.length) return null;
+  // 同一个字段（同一处、同名）在各次请求里的值：够长、不会碰巧在内存里出现的
+  const vals = [...new Set(requests.flatMap((x) => wireFieldsOf(x).filter((g) => g.where === f.where && g.path === f.path).map((g) => g.value)))].filter((v) => v.length >= 8).slice(-200);
+  const leads: WasmLead[] = [];
+  for (const m of mods) {
+    const facts = wasmModuleFacts(m);
+    if (!facts?.builders.length) continue;
+    // 几个导出函数都会构造的：胶水里有调用点的那个；还分不出就不写
+    const bs = facts.builders.length === 1 ? facts.builders : facts.builders.filter((b) => facts.calls.some((c) => c.exportName === b.exportName));
+    if (bs.length !== 1) continue;
+    let link: string | null = null;
+    if (f.field.length >= 4 && dataHasText(m.bytes, f.field, f.where === 'header')) link = '字段名「' + f.field + '」写在这个模块的数据里';
+    if (!link && vals.length) {
+      const mine = wasmModuleMatcher(m);
+      const toks = [...wasmMemTokens].filter(([, x]) => mine(x.url));
+      let hit = toks.find(([t]) => vals.includes(t));
+      if (!hit) hit = toks.find(([t]) => t.length > 8 && vals.some((v) => t.includes(v)));
+      if (hit) {
+        const v = vals.find((s) => hit![0] === s || hit![0].includes(s))!;
+        link = '记录加密调用时，' + hit[1].fn + ' 返回那一刻模块的内存里有这个字段的值（' + (v === f.value ? '就是这次请求的值' : '同一字段另一次请求的值') + '）';
+      }
+    }
+    leads.push({ mod: m, b: bs[0], glue: facts.glue, calls: facts.calls.filter((c) => c.exportName === bs[0].exportName), link });
+  }
+  // 确定写了它的模块只有一个就是它；都只是线索时，只有一个模块会构造才写
+  const linked = leads.filter((x) => x.link);
+  return linked.length === 1 ? linked[0] : linked.length === 0 && leads.length === 1 ? leads[0] : null;
+}
+
+function wasmWhere(w: WasmLead): string {
+  return 'WASM 导出函数 ' + w.b.exportName + (w.b.container === 'setRequestHeader' ? ' 里调用 setRequestHeader 写的' : ' 返回的 ' + w.b.container + ' 里的字段');
+}
+
+/** JS 调用点（胶水里调用这个导出函数的地方）；记录过它的调用的，JS 里是谁调的（调用栈上胶水之外的几帧） */
+function wasmCallRows(w: WasmLead): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  for (const c of w.calls.slice(0, 2)) {
+    const spot = codeSpot(w.glue, w.glue.source, c.at, false);
+    out.push(provLink('info', 'JS 调用点：' + (c.fn?.label ? c.fn.label + '（' + c.fn.params + ' 个参数）' : '这里') + ' 调用导出函数 ' + c.exportName + '——' + spot.text + (c.module ? '，webpack 模块 ' + c.module : '') + '（点这里定位）', '在代码里定位这个调用', spot.jump));
+  }
+  const mine = wasmModuleMatcher(w.mod);
+  const row = [...cryptoCalls].reverse().find((c) => c.kind === 'wasm' && c.label.includes('导出函数 ' + w.b.exportName + '（') && mine(c.frames[0]?.url ?? ''));
+  let n = 0;
+  for (const fr of row?.frames.slice(1) ?? []) {
+    if (n >= 3) break;
+    const at = frameScriptOffset(fr);
+    // 胶水里那一帧（上面「JS 调用点」已经写了）不再列；刷新过的页面里同一个脚本是另一个对象，按地址比
+    if (!at || at.sc === w.glue || (at.sc.url && at.sc.url === w.glue.url)) continue;
+    n++;
+    const spot = codeSpot(at.sc, at.sc.source, at.offset, false);
+    const mod = webpackModuleAt(at.sc.source, at.offset);
+    out.push(provLink('info', (n === 1 ? '记录到的调用方：' : '再往上：') + (fr.functionName || '（匿名函数）') + '——' + spot.text + (mod ? '，webpack 模块 ' + mod.id : '') + '（点这里定位）', '在代码里定位这一帧', spot.jump));
+  }
+  return out;
+}
+
+/** 写入位置：WASM 导出函数构造的请求头 */
+function wasmWriterLines(r: NetworkRequestInfo, f: WireField, w: WasmLead): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  if (w.link) out.push(provHead('info', '写入位置', wasmWhere(w)));
+  else {
+    out.push(provHead('warn', '写入位置', '不确定', { hint: 'JS 脚本里没有写「' + f.field + '」的代码。页面里的 WASM 模块（' + w.mod.name + '）的导出函数 ' + w.b.exportName
+      + (w.b.container === 'setRequestHeader' ? ' 会直接调用 setRequestHeader' : ' 会构造一个 ' + w.b.container + ' 返回给 JS') + (w.b.clock ? '，还会读当前时间（' + w.b.clock + '）' : '')
+      + '，可能是它写的' }));
+  }
+  out.push(...wasmCallRows(w));
+  if (!w.link) {
+    if (callRec.active) out.push(provLine('info', '正在记录加密调用：' + recomputeHint(r, f) + '。' + w.b.exportName + ' 返回时模块内存里有这个字段的值，就能确定是它写的'));
+    else out.push(actionLink('要确定是不是它写的：点这里开始记录加密调用，然后' + recomputeHint(r, f) + '（' + w.b.exportName + ' 返回时模块内存里有这个字段的值，就是它写的）', '在脚本里认出的加密函数和 WASM 导出函数上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); }));
+  }
+  if (w.link) out.push(provEvidence('依据：JS 脚本里没有写「' + f.field + '」的代码；' + w.link + '；' + w.b.exportName + ' 沿直接调用会经胶水的导入'
+    + (w.b.container === 'setRequestHeader' ? '调用 setRequestHeader' : '构造 ' + w.b.container + '、往里写键值') + '，胶水把它的返回值交给 JS'));
+  return out;
+}
+
+/** 整个值就是发请求那一刻的时间戳（13 位毫秒、10 位秒；与发这个请求的时间相差不到 3 秒） */
+function wholeStamp(v: string, at: number): { ms: number; unit: '毫秒' | '秒级' } | null {
+  const t = v.trim();
+  const ms = /^1\d{12}$/.test(t) ? Number(t) : /^1\d{9}$/.test(t) ? Number(t) * 1000 : null;
+  return ms !== null && at > 0 && Math.abs(at - ms) <= 3000 ? { ms, unit: t.length === 13 ? '毫秒' : '秒级' } : null;
+}
+
+/** 时间戳的加密方式（算法）和输入。写它的是 WASM 导出函数、沿直接调用会读当前时间的：写明在 WASM 里怎么读的 */
+function stampVerdictLines(st: { ms: number; unit: string }, at: number, w: WasmLead | null): HTMLElement[] {
+  const unit = st.unit + '时间戳';
+  if (w?.link && w.b.clock) {
+    return [
+      provHead('ok', '加密方式', 'WASM 内部 ' + w.b.clock + '，' + unit),
+      provLine('info', '输入：调用导出函数 ' + w.b.exportName + ' 那一刻的当前时间（经导入 ' + (w.b.clock === 'Date.now()' ? 'Date.now()' : 'new Date()、getTime()') + ' 取的），没有加密'),
+      provEvidence('依据：值与发这个请求的时间相差 ' + Math.abs(at - st.ms) + ' 毫秒；' + w.b.exportName + ' 沿直接调用会调用胶水里做 ' + w.b.clock + ' 的导入；' + w.link),
+    ];
+  }
+  return [provHead('ok', '加密方式', '没有加密：' + unit + '，就是发这个请求的时间'), provLine('info', '输入：发这个请求时的当前时间'),
+    provEvidence('依据：值与发这个请求的时间相差 ' + Math.abs(at - st.ms) + ' 毫秒')];
+}
+
+/** WASM 写的签名一类的字段：不在 JS 里爆破。tried：拿记录到的模块内存里的串重算过的（没算出来） */
+function wasmSignLines(r: NetworkRequestInfo, f: WireField, w: WasmLead, tried: { tokens: number; tried: number } | null): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const caller = w.calls[0]?.fn;
+  if (w.link) {
+    out.push(provHead('warn', '加密方式', '签名在 WASM 内部，无法从 JS 静态还原'));
+    out.push(provLine('info', '输入：传给导出函数 ' + w.b.exportName + ' 的参数' + (caller?.label ? '（JS 调用点 ' + caller.label + ' 的 ' + caller.params + ' 个参数）' : '') + '；在 WASM 里怎么拼、用什么算法：不确定'));
+  } else {
+    out.push(provHead('warn', '加密方式', '不确定', { hint: 'JS 脚本里没有写这个字段的代码；页面里 WASM 模块的导出函数 ' + w.b.exportName + (w.b.container === 'setRequestHeader' ? ' 会直接调用 setRequestHeader' : ' 会构造 ' + w.b.container + ' 返回给 JS') + '，多半是在 WASM 里算的，所以没有在 JS 里重算摘要、试解密' }));
+  }
+  if (tried) out.push(provEvidence('重算：用 ' + w.b.exportName + ' 返回时模块内存里的 ' + tried.tokens + ' 个串当密钥、盐，按标准摘要和 HMAC 的常见拼法算了 ' + tried.tried + ' 次，没有算出这个值', { hide: true }));
+  else if (!w.link) { /* 「开始记录」写在下面的写入位置里 */ }
+  else if (callRec.active) out.push(provLine('info', '正在记录加密调用：' + recomputeHint(r, f)));
+  else out.push(actionLink('要看 WASM 里用的密钥和拼出来的串：点这里开始记录加密调用，然后' + recomputeHint(r, f) + '（记下 ' + w.b.exportName + ' 返回时模块内存里的串，拿来按 HMAC、标准摘要重算）', '在脚本里认出的加密函数和 WASM 导出函数上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); }));
+  return out;
+}
+
 async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTMLElement): Promise<void> {
   const seq = ++provSeq;
   dropLocalJobs('field');
@@ -7420,7 +7594,11 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     }
   }
   // 上面已经写了是谁加的（停在浏览器自带的函数上看到的）：源码里找不到的不再写
+  // 2026-12-07 gdtv：JS 里没找到写它的代码：页面里的 WASM 导出函数构造了请求头的（确定是它写的，或只是线索）
+  const wasm = found.length === 0 && !hooked ? wasmLeadFor(f) : null;
   if (hooked) lines.push(...hooked.lines);
+  // 确定是 WASM 写的：浏览器自带的函数上看到的（谁调的 setRequestHeader）上面写了，这里写它是哪里来的；只是线索时，只在源码里找不到的时候写
+  else if (wasm && (wasm.link || (!nat?.found && !recorded?.nameComputed))) lines.push(...wasmWriterLines(r, f, wasm));
   else if (byScript.size === 0) { if (!nat?.found) lines.push(provHead('warn', '写入位置', '找不到'), provEvidence('这次请求调用栈上的脚本都不在「文件」列表里')); }
   // 2026-12-05 用户：「这句话搜不到就不用写」——名字是运行时算出来的，上面已经写了；这里只指回上面的调用栈，不再解释搜不到
   else if (found.length === 0 && recorded?.nameComputed) lines.push(provHead('info', '写入位置', '见上面「加密位置」的调用栈'));
@@ -7496,7 +7674,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   out.replaceChildren(...lines);
   // 写入位置已经显示出来；加密方式核对完再填到值的下面
   if (!verdictPending) return;
-  const verdict = await fieldVerdictLines(r, f, prepared, origin, recorded, () => seq === provSeq, (text) => { if (seq === provSeq) verdictPending.textContent = text; }, nat?.why ?? []);
+  const verdict = await fieldVerdictLines(r, f, prepared, origin, recorded, () => seq === provSeq, (text) => { if (seq === provSeq) verdictPending.textContent = text; }, nat?.why ?? [], wasm);
   if (seq !== provSeq || !verdict) return;
   verdictPending.replaceWith(...verdict);
 }

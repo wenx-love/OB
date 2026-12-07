@@ -192,6 +192,10 @@ export function initWasmPanel(ctx: WasmPanelCtx) {
       if (url) for (const o of mods.values()) if ((o.url === url || wasmFrameUrl(o.url) === url) && o.bytes) return o.bytes;
       return null;
     },
+    /** 2026-12-07 gdtv：有字节的模块（字节相同的只给先列出来的那个）：找哪个导出函数构造了请求头（字段溯源） */
+    modules(): { scriptId: string; url: string; name: string; bytes: Uint8Array }[] {
+      return [...mods.values()].filter((m) => m.bytes && !m.sameAs).map((m) => ({ scriptId: m.scriptId, url: m.url, name: short(m), bytes: m.bytes! }));
+    },
     /** 页面里有几个 WASM 模块 */
     count(): number { return mods.size; },
     onPageReset(): void { mods.clear(); render(); },

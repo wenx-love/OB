@@ -178,11 +178,17 @@ function scanExits(b: Uint8Array, entry: number, end: number): { exits: number[]
 
 interface Body { start: number; entry: number; end: number; locals: string[] }
 
-interface Parsed { types: { params: string[]; results: string[] }[]; funcType: number[]; imported: number; exports: { name: string; index: number }[]; bodies: Body[] }
+interface Parsed {
+  types: { params: string[]; results: string[] }[]; funcType: number[]; imported: number; exports: { name: string; index: number }[]; bodies: Body[];
+  /** 导入的函数的名字（按函数下标） */
+  importNames: string[];
+  /** 数据段：在模块里的字节范围、写到内存的地址（主动段的偏移是 i32 常量时） */
+  data: { start: number; end: number; address: number | null }[];
+}
 
 function parseModule(b: Uint8Array): Parsed {
   if (b.length < 8 || b[0] !== 0x00 || b[1] !== 0x61 || b[2] !== 0x73 || b[3] !== 0x6d) throw new Error('不是 WASM 模块（开头不是 \\0asm）');
-  const out: Parsed = { types: [], funcType: [], imported: 0, exports: [], bodies: [] };
+  const out: Parsed = { types: [], funcType: [], imported: 0, exports: [], bodies: [], importNames: [], data: [] };
   const r = new R(b, 8);
   while (r.p < b.length) {
     const id = r.byte();
@@ -203,9 +209,10 @@ function parseModule(b: Uint8Array): Parsed {
     } else if (id === 2) {
       const n = s.vec();
       for (let i = 0; i < n; i++) {
-        s.name(); s.name();
+        s.name();
+        const nm = s.name();
         const k = s.byte();
-        if (k === 0) { out.funcType.push(s.u32()); out.imported++; }
+        if (k === 0) { out.funcType.push(s.u32()); out.imported++; out.importNames.push(nm); }
         else if (k === 1) { s.byte(); s.limits(); }
         else if (k === 2) s.limits();
         else if (k === 3) { s.byte(); s.byte(); }
@@ -239,6 +246,26 @@ function parseModule(b: Uint8Array): Parsed {
         out.bodies.push({ start: bodyStart, entry: s.p, end: bodyEnd, locals });
         s.p = bodyEnd;
       }
+    } else if (id === 11) {
+      const n = s.vec();
+      for (let i = 0; i < n; i++) {
+        const flag = s.u32();
+        let address: number | null = null;
+        if (flag === 0 || flag === 2) {
+          if (flag === 2) s.u32();
+          // 偏移是 i32.const N（再接 end）时记下地址；别的写法（global.get……）不知道地址
+          if (s.b[s.p] === 0x41) {
+            const save = s.p;
+            s.p++;
+            const v = Number(s.sleb(32));
+            if (s.b[s.p] === 0x0b) { s.p++; address = v >>> 0; } else { s.p = save; s.skipConstExpr(); }
+          } else s.skipConstExpr();
+        } else if (flag !== 1) break;
+        const len = s.u32();
+        if (s.p + len > end) break;
+        out.data.push({ start: s.p, end: s.p + len, address });
+        s.p += len;
+      }
     }
     r.p = end;
   }
@@ -257,6 +284,92 @@ export function exportedFunctions(bytes: Uint8Array): WasmFunc[] {
     out.push({ name: e.name, index: e.index, params: t.params, results: t.results, entry: body.entry, exits, end: body.end, ...(partial ? { partial: true } : {}) });
   }
   return out;
+}
+
+// ── 调用图 ───────────────────────────────────────────────────────────
+// 2026-12-07 gdtv.cn（用户：X-ITOUCHTV-Ca-Timestamp「写入位置：没找到」；实际是 WASM 导出函数 a 经导入 new Date()、getTime() 取当前时间，
+// 经导入 new Map()、Map.set 把请求头写进 Map 返回给 JS。「最好是所有类似的网站都能分析出来」）：
+// 每个函数直接调用了哪些函数（call、return_call），从一个导出函数沿直接调用能走到哪些导入。
+// 间接调用（call_indirect、call_ref）不跟：走到的导入一定会被调用到（只要那条路径执行），走不到的不能说一定不调用
+
+export interface WasmCallGraph {
+  /** 导入的函数个数（函数下标里排在前面） */
+  imported: number;
+  /** 导入的函数的名字（按函数下标） */
+  importNames: string[];
+  /** 导出的函数 */
+  exports: { name: string; index: number }[];
+  /** 模块自己定义的函数（下标减去 imported）：直接调用的函数下标 */
+  callees: number[][];
+  /** 有间接调用、或指令没认全（直接调用可能没列全） */
+  open: boolean[];
+}
+
+export function wasmCallGraph(bytes: Uint8Array): WasmCallGraph {
+  const m = parseModule(bytes);
+  const callees: number[][] = [];
+  const open: boolean[] = [];
+  for (const body of m.bodies) {
+    const out = new Set<number>();
+    let o = false;
+    if (body.end - body.entry > MAX_SCAN_BODY) o = true;
+    else {
+      const r = new R(bytes, body.entry, body.end);
+      try {
+        while (r.p < body.end) {
+          const op = r.byte();
+          if (op === 0x10 || op === 0x12) { out.add(r.u32()); continue; }
+          if (op === 0x11 || op === 0x13 || op === 0x14 || op === 0x15) o = true;
+          if (op === 0x1f) { skipBlockType(r); const n = r.vec(); for (let i = 0; i < n; i++) { const k = r.byte(); if (k < 2) r.u32(); r.u32(); } continue; }
+          skipImmediates(r, op);
+        }
+      } catch { o = true; }
+    }
+    callees.push([...out]);
+    open.push(o);
+  }
+  return { imported: m.imported, importNames: m.importNames, exports: m.exports, callees, open };
+}
+
+/** 从函数 from 沿直接调用走到的导入（导入的函数下标）；open：路上有间接调用或没认全的函数（可能还调用了别的） */
+export function reachedImports(g: WasmCallGraph, from: number): { imports: Set<number>; open: boolean } {
+  const imports = new Set<number>();
+  if (from < g.imported) { imports.add(from); return { imports, open: false }; }
+  const seen = new Set<number>([from]);
+  const todo = [from];
+  let open = false;
+  while (todo.length) {
+    const f = todo.pop()!;
+    const i = f - g.imported;
+    if (g.open[i]) open = true;
+    for (const c of g.callees[i] ?? []) {
+      if (c < g.imported) { imports.add(c); continue; }
+      if (seen.has(c)) continue;
+      seen.add(c);
+      todo.push(c);
+    }
+  }
+  return { imports, open };
+}
+
+/**
+ * 数据段里有没有这串字（ASCII；caseless：不分大小写，请求头的名字不分大小写）。
+ * 字符串被模块加密、运行时才解出来的（gdtv 的 lizhi.wasm 就是），这里找不到
+ */
+export function dataHasText(bytes: Uint8Array, text: string, caseless: boolean): boolean {
+  if (!text || /[^\x20-\x7e]/.test(text)) return false;
+  const m = parseModule(bytes);
+  const low = (c: number): number => (caseless && c >= 0x41 && c <= 0x5a ? c + 32 : c);
+  const want = Array.from(caseless ? text.toLowerCase() : text, (c) => c.charCodeAt(0));
+  for (const d of m.data) {
+    for (let i = d.start; i + want.length <= d.end; i++) {
+      if (low(bytes[i]) !== want[0]) continue;
+      let k = 1;
+      while (k < want.length && low(bytes[i + k]) === want[k]) k++;
+      if (k === want.length) return true;
+    }
+  }
+  return false;
 }
 
 // ── 算式 ──────────────────────────────────────────────────────────────
