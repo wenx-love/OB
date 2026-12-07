@@ -69,12 +69,32 @@ function namesIn(n: t.Node | null | undefined, at?: NodePath): string[] {
 const HEADERISH = /header/i;
 const isHeaderish = (n: t.Node | null | undefined, at?: NodePath): boolean => namesIn(n, at).some((s) => HEADERISH.test(s));
 
+/**
+ * 写进去的对象是个变量，名字看不出来，可它在别处被当成请求头用了：{ headers: G }、x.headers = G、new Headers(G)、setHeaders(G)。
+ * 2026-12-07 回归扫描：G["x-trace"] = …; send({ headers: G }) 原来只算「同名属性」；同一个脚本里另有一处明确写进请求头的，
+ * 这两处真正的写入就被筛掉了。按作用域找这个变量的每一处引用
+ */
+function usedAsHeaders(p: NodePath, obj: t.Node | null | undefined): boolean {
+  if (!t.isIdentifier(obj)) return false;
+  const b = p.scope.getBinding(obj.name);
+  if (!b) return false;
+  return b.referencePaths.some((r) => {
+    const par = r.parentPath;
+    if (!par) return false;
+    const n: any = par.node;
+    if (par.isObjectProperty() && n.value === r.node && !par.parentPath?.isObjectPattern()) { const k = keyOf(n.key, n.computed); return !!k && HEADERISH.test(k); }
+    if (par.isAssignmentExpression() && n.right === r.node) return isHeaderish(n.left, par);
+    if ((par.isCallExpression() || par.isNewExpression()) && n.arguments.includes(r.node)) return isHeaderish(n.callee, par);
+    return false;
+  });
+}
+
 /** 这一处写入明确是写进请求头 */
 function writesHeader(kind: WriterKind, p: NodePath): boolean {
   const n: any = p.node;
   if (kind === 'header') return true;
-  if (kind === 'assign') return isHeaderish(n.left.object, p);
-  if (kind === 'append') return isHeaderish(n.callee.object, p);
+  if (kind === 'assign') return isHeaderish(n.left.object, p) || usedAsHeaders(p, n.left.object);
+  if (kind === 'append') return isHeaderish(n.callee.object, p) || usedAsHeaders(p, n.callee.object);
   if (kind !== 'object-key') return false;
   // 对象字面量的键：这个对象是 headers 的值、赋给名字带 header 的变量或属性、new Headers({…})、传给名字带 header 的函数
   const obj = p.parentPath;
@@ -83,7 +103,7 @@ function writesHeader(kind: WriterKind, p: NodePath): boolean {
   const h: any = host.node;
   if (host.isObjectProperty() && h.value === obj.node) { const k = keyOf(h.key, h.computed) ?? (h.computed ? constString(host, h.key)?.value ?? null : null); return !!k && HEADERISH.test(k); }
   if (host.isAssignmentExpression() && h.right === obj.node) return isHeaderish(h.left, p);
-  if (host.isVariableDeclarator() && h.init === obj.node) return t.isIdentifier(h.id) && HEADERISH.test(h.id.name);
+  if (host.isVariableDeclarator() && h.init === obj.node) return t.isIdentifier(h.id) && (HEADERISH.test(h.id.name) || usedAsHeaders(host, h.id));
   if ((host.isNewExpression() || host.isCallExpression()) && h.arguments.includes(obj.node)) {
     // Object.assign(x.headers, { m: … })：看第一个参数
     if (namesIn(h.callee).join('.') === 'assign.Object') return isHeaderish(h.arguments[0], p);
