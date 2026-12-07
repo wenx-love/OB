@@ -48038,7 +48038,7 @@ function rootsOf(key, level) {
     const next = [];
     for (const k of frontier) {
       const b = bindingOf(k);
-      if (!b || reused(k)) continue;
+      if (!b || hop > 0 && reused(k)) continue;
       const from = [];
       if (b.path.isVariableDeclarator() && libExports$1.isIdentifier(b.path.node.id, { name: k })) from.push(b.path.node.init);
       for (const v of b.constantViolations) if (v.isAssignmentExpression({ operator: "=" }) && libExports$1.isIdentifier(v.node.left, { name: k })) from.push(v.node.right);

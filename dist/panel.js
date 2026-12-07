@@ -1,4 +1,4 @@
-import { _ as _traverse$1, I as sha256$1, J as replacementOf, d as getScriptAst, K as findFunctionPathsByEntry, L as analyzeFunctionFeatures, M as helperReportFor, f as findCallPathsAt, N as resolveCalleeIdentity, O as resolveWrappedCall, P as argsCallee, Q as hasConstMemberArgs, R as callArgValues, T as checkArgValues, U as checkArg, e as replacementParentProblem, V as functionOfBinding, W as MAX_HELPER_DEPTH, l as libExports, p as parseCode, X as resolveFunctionName, Y as wrapperInnerCallOf, Z as isSelfReplacementOf, $ as applyPrivateCache, a0 as cacheShapeRecipe, t as traverse$3, a1 as arrayTables, k as arrayTableReads, a2 as tableElementText, a3 as libExports$1, g as generate, a4 as guessByShape, a5 as publishedNames, a6 as standardVectorMatch, a7 as freeGlobalReads, a8 as globalValuesExpression, a9 as parseGlobalValues, aa as resolvePauseBindings, ab as informative, ac as structuralNamesAt, ad as listEvalDecoderCalls, ae as pausedFunctionRange, af as VM_KIND_TEXT, ag as fnName$3, A as detectCryptoConstants, v as detectInterpreters, F as hashCandidates, ah as extractWireFields, ai as requestLabel, aj as matchPauseValues, ak as lineStartOffsets, al as validateCaptures, am as planSemanticNames, an as observedConstantFields, B as findingNote, ao as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-Bfqo_6oL.js";
+import { _ as _traverse$1, I as sha256$1, J as replacementOf, d as getScriptAst, K as findFunctionPathsByEntry, L as analyzeFunctionFeatures, M as helperReportFor, f as findCallPathsAt, N as resolveCalleeIdentity, O as resolveWrappedCall, P as argsCallee, Q as hasConstMemberArgs, R as callArgValues, T as checkArgValues, U as checkArg, e as replacementParentProblem, V as functionOfBinding, W as MAX_HELPER_DEPTH, l as libExports, p as parseCode, X as resolveFunctionName, Y as wrapperInnerCallOf, Z as isSelfReplacementOf, $ as applyPrivateCache, a0 as cacheShapeRecipe, t as traverse$3, a1 as arrayTables, k as arrayTableReads, a2 as tableElementText, a3 as libExports$1, g as generate, a4 as guessByShape, a5 as publishedNames, a6 as standardVectorMatch, a7 as freeGlobalReads, a8 as globalValuesExpression, a9 as parseGlobalValues, aa as resolvePauseBindings, ab as informative, ac as structuralNamesAt, ad as listEvalDecoderCalls, ae as pausedFunctionRange, af as VM_KIND_TEXT, ag as fnName$3, A as detectCryptoConstants, v as detectInterpreters, F as hashCandidates, ah as extractWireFields, ai as requestLabel, aj as matchPauseValues, ak as lineStartOffsets, al as validateCaptures, am as planSemanticNames, an as observedConstantFields, B as findingNote, ao as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-FnGyiic0.js";
 import { a as readerExpression, d as dispatchExpression, b as rangeCondition, m as msTimestampNear, c as expiryText, F as FN_SOURCE_MAX, v as valueLifecycle, f as sharedBlock, e as exportedFunctions, g as functionExpr, h as evalExpr, i as exprText, j as functionJs, k as msTimestampParam } from "./chunks/wasm-code-DScVFas7.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -5120,7 +5120,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-DEWt6PU3.js",
+          "/assets/decoder-analysis.worker-B-MUelov.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -15702,7 +15702,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-DEWt6PU3.js",
+        "/assets/decoder-analysis.worker-B-MUelov.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -16860,7 +16860,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-DEWt6PU3.js",
+          "/assets/decoder-analysis.worker-B-MUelov.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -22743,7 +22743,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-DEWt6PU3.js",
+        "/assets/decoder-analysis.worker-B-MUelov.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
