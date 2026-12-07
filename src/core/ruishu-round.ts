@@ -419,14 +419,20 @@ function seedCookiesOf(meta: ChallengeRoundMeta): { ok: true; list: Seed[]; note
       continue;
     }
     const ho = l.filter((c) => c.httpOnly);
-    if (!name || !ho.length) continue;
+    if (!ho.length) continue;
+    if (!name) { notes.push('这次请求带了没有名字的 HttpOnly Cookie：iv8 不收没有名字的，没放进种子'); continue; }
     const vals = [...new Set(ho.map((c) => c.value))];
     if (vals.length > 1) return { ok: false, why: '这次请求带了 ' + ho.length + ' 个 HttpOnly 的 ' + name + '（Path 或 Domain 不同），值不一样：分不清 iv8 该用哪个，不导出。' + CLEAR_RETRY };
-    if (!vals[0]) continue;
+    if (!vals[0]) { notes.push('这次请求带的 HttpOnly 的 ' + name + ' 是空值：iv8 不收空值，没放进种子'); continue; }
     list.push({ name, value: vals[0], source: 'request' });
     notes.push('种子取自请求，可能是陈旧值，复放可能失败：' + name + '（412 没有用 Set-Cookie 重发，用的是这次请求带的值）');
   }
-  if (!list.length) notes.push('种子 Cookie 是空的：412 没有用 Set-Cookie 发，这次请求也没带 HttpOnly 的 Cookie');
+  // 种子是空的：412 什么都没发、请求也没带 HttpOnly 的，照直说；不然是发了、带了但都当不了种子（删掉的、空值、没有名字的），上面每个都有一条（ob-recover-41）
+  if (!list.length) {
+    const sent = meta.setCookies.length > 0 || (meta.requestCookies ?? []).some((c) => c.httpOnly);
+    notes.push(sent ? '种子 Cookie 是空的：412 用 Set-Cookie 发的、这次请求带的 HttpOnly Cookie 都不能当种子（原因见上面几条）'
+      : '种子 Cookie 是空的：412 没有用 Set-Cookie 发，这次请求也没带 HttpOnly 的 Cookie');
+  }
   return { ok: true, list, notes };
 }
 
