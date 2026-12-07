@@ -20,7 +20,27 @@
  * 读出各自的 [[FunctionLocation]] 报给面板；面板把它们也加进来记录（add），哪一个的返回值是请求里的值，就接着往它里面追。
  */
 import type { CallRecordPlan, CallRecordPoint, CallRecordRow, CallRecordValue, CallRecordFrame, CallRecordFound, CallRecordWatch, CallRecordHooked } from './types.js';
-import { wasmBreakpoints, wasmModuleName, wasmFrameUrl, wasmParams, wasmStackTop, wasmPauseAt, noHits, isWasmFrame, WasmLeftovers, WASM_RUNTIME, type WasmModuleFuncs } from './wasm-frames.js';
+import { wasmBreakpoints, wasmModuleName, wasmFrameUrl, wasmParams, wasmStackTop, wasmMemory, wasmPauseAt, noHits, isWasmFrame, WasmLeftovers, WASM_RUNTIME, type WasmModuleFuncs } from './wasm-frames.js';
+
+/**
+ * 在页面里只读执行（this 是 WASM 模块的 WebAssembly.Memory）：内存里连续的可见字符（不含空格）拆成像密钥的片段。
+ * 按引号、逗号、分号、括号、=、: 再拆一次（gdtv.cn 的密钥在一段解密出来的配置里：s="…"）。只扫前 32 MB，最多 2000 个
+ */
+const MEM_TOKENS = String.raw`function () {
+  var u8 = new Uint8Array(this.buffer), n = Math.min(u8.length, 33554432), out = [], seen = Object.create(null), s = -1;
+  function add(t) { if (t.length >= 8 && t.length <= 128 && !seen[t]) { seen[t] = 1; out.push(t); } }
+  for (var i = 0; i <= n && out.length < 2000; i++) {
+    var c = i < n ? u8[i] : 0;
+    if (c > 0x20 && c < 0x7f) { if (s < 0) s = i; }
+    else if (s >= 0) { if (i - s >= 8) { var run = String.fromCharCode.apply(null, u8.subarray(s, Math.min(i, s + 4096))); add(run); run.split(/["'\x60,;\[\]{}()<>=:]+/).forEach(add); } s = -1; }
+  }
+  return out;
+}`;
+/** 同一个模块隔多久才再读一次内存（一次页面加载里导出函数可能被调用几十次） */
+const MEM_EVERY_MS = 1500;
+/** 一次最多发几个新片段；一个模块一共最多记几个 */
+const MEM_PER_ROW = 400;
+const MEM_PER_MODULE = 4000;
 import { assignedAt, callArgsAt, lineStarts, offsetAt } from './call-site.js';
 
 type Send = (method: string, params?: Record<string, unknown>) => Promise<any>;
@@ -242,6 +262,8 @@ export class CallRecorder {
   private wasmLive = new Set<string>();
   /** 记录结束、函数太频繁不再记录时撤不掉、还留在模块里的 WASM 断点：停在那里直接继续，脚本再报上来时清掉 */
   private leftovers = new WasmLeftovers();
+  /** 每个模块（WasmFnRec.key 的 # 前面）：发过的内存片段、上次读的时间 */
+  private memSeen = new Map<string, { sent: Set<string>; at: number }>();
   /** 记录着的时候关了浏览器缓存（停止时打开） */
   private cacheOff = false;
   /** 停在浏览器自带的函数上时取调用处的实参用的源码（按脚本编号，最近几份；太大的记 null 不取） */
@@ -347,6 +369,7 @@ export class CallRecorder {
     this.wasmAt.clear();
     this.wasmStale.clear();
     this.wasmArmed.clear();
+    this.memSeen.clear();
     this.hookedNow = null;
     this.watches = mergeWatches(plan.watches ?? []);
     this.watchArmed = false;
@@ -712,6 +735,9 @@ export class CallRecorder {
           o.row.out = ++this.tick;
           const v = vals[0];
           if (v) o.row.ret = { s: v.text }; else o.row.note = '没读到返回值';
+          // 2026-12-07 gdtv.cn：签名在 WASM 里用 HMAC-SHA256 算，密钥是模块解密后放在内存里的一个串，脚本里没有。返回时读一遍内存
+          const mem = await this.wasmTokens(top, f).catch(() => null);
+          if (mem?.length) o.row.mem = mem;
           o.row.paused = (o.row.paused ?? 0) + Date.now() - t0;
           this.push(o.row);
         }
@@ -723,6 +749,27 @@ export class CallRecorder {
       this.pausedTotal += Date.now() - began;
       if (this.active && this.plan && this.seq >= this.plan.maxRows) void this.stop('到了条数上限（' + this.plan.maxRows + ' 条）');
     }
+  }
+
+  /** 停在 WASM 导出函数出口时：模块内存里还没发过的像密钥的片段（同一个模块 MEM_EVERY_MS 内只读一次）；读不到给 null */
+  private async wasmTokens(frame: any, f: WasmFnRec): Promise<string[] | null> {
+    const mod = f.key.split('#')[0];
+    const st = this.memSeen.get(mod) ?? { sent: new Set<string>(), at: 0 };
+    this.memSeen.set(mod, st);
+    if (Date.now() - st.at < MEM_EVERY_MS || st.sent.size >= MEM_PER_MODULE) return null;
+    st.at = Date.now();
+    const mem = await wasmMemory(this.send, frame);
+    if (!mem) return null;
+    const r = await this.send('Runtime.callFunctionOn', { objectId: mem, functionDeclaration: MEM_TOKENS, returnByValue: true });
+    const list: unknown[] = Array.isArray(r?.result?.value) ? r.result.value : [];
+    const fresh: string[] = [];
+    for (const t of list) {
+      if (typeof t !== 'string' || st.sent.has(t)) continue;
+      st.sent.add(t);
+      fresh.push(t);
+      if (fresh.length >= MEM_PER_ROW || st.sent.size >= MEM_PER_MODULE) break;
+    }
+    return fresh;
   }
 
   /** WASM 导出函数进得太频繁：撤掉它的断点 */

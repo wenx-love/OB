@@ -9,6 +9,8 @@
 import { WireField } from './semantic-names.js';
 import { isBinaryString } from './binary-payload.js';
 import { base64Canonical } from './algo-kit.js';
+import { prefixedUuid } from './field-verdict.js';
+import { msTimestampNear } from './value-history.js';
 
 export type SecretGroup = 'header' | 'cookie' | 'query' | 'body';
 
@@ -54,9 +56,14 @@ export function secretShape(value: string, depth = 0): string | null {
   if (/^[\d\s,.:;|_/-]+$/.test(v)) return null; // 几个数字或时间戳连在一起、日期
   if (/^(true|false|null|undefined|NaN)$/i.test(v)) return null;
   if (/^[a-z]+\/[\w.+-]+(\s*;.*)?$/i.test(v)) return null; // MIME 类型
-  if (/^(https?:|\/\/|\/)/i.test(v)) return null; // 地址、路径
+  // 地址、路径。2026-12-07 gdtv.cn：Base64 的签名也会以 / 开头（64 个里有一个），原来当成路径、收进了明文字段；
+  // 带 + 或 =、没有 ? . # &、按 Base64 解得开的不是路径（32 个字节的摘要写成 Base64 末尾都有 =）
+  if (/^(https?:|\/\/|\/)/i.test(v) && !(/^\//.test(v) && /[+=]/.test(v) && !/[?.#&]/.test(v) && base64Canonical(v))) return null;
   if (/^[{[]/.test(v)) return null; // JSON 文本
   if (UUID.test(v)) return 'UUID';
+  // 2026-12-07 gdtv.cn 的 x-itouchtv-device-id（WEB_ 后面接一个 UUID）：原来落到下面按 Base64 的字符集认，标成了 Base64
+  const pu = prefixedUuid(v);
+  if (pu) return 'UUID（' + pu.prefix + ' 开头）';
   // JWT 的头部是 JSON，Base64 之后以 eyJ 开头（2026-12-06 易盾的 cb：两段之间碰巧有两个 . 的随机串被标成了 JWT，点开又不是）
   if (/^eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$/.test(v)) return 'JWT';
   if (/\s/.test(v)) return null; // 带空白的是文字
@@ -161,17 +168,85 @@ export function secretTag(f: WireField): string | null {
   return secretShape(f.value) ?? signedNumber(f);
 }
 
-/** 按组分开：看起来加密的在 secret，其余在 plain（都按组的先后，组里保持原来的顺序） */
-export function splitSecretFields(fields: WireField[]): { secret: { f: WireField; tag: string }[]; plain: WireField[] } {
-  const secret: { f: WireField; tag: string }[] = [];
-  const plain: WireField[] = [];
+/**
+ * 2026-12-07 用户（gdtv.cn 的 news 接口，五个 x-itouchtv-* 请求头）：签名、密钥、设备 ID、时间戳要分开，不能只有「加密字段」和「其余明文字段」两类：
+ * x-itouchtv-device-id（WEB_ 接 UUID）被标成 Base64 密文；x-itouchtv-ca-key（32 位数字）、x-itouchtv-ca-timestamp（13 位数字）
+ * 和普通请求头一起收在「其余明文字段」里。
+ * 这里只按名字、值的样子分，不下结论：
+ *   - secret（签名 / 摘要候选）：值看起来是算出来的（secretTag）；
+ *   - key（密钥候选）：名字的最后一个词是 key、appKey、accessKey、ak 这类，值是一段不带空白的串。可能是签名用的 AppKey，也可能只是标识；
+ *     签名真正用的密钥要由「加密方式」核对出来（gdtv 的签名密钥就不是它）；
+ *   - device（设备 ID）：UUID（可以带 WEB_ 这样的前缀）且名字里有 device、udid、uuid 这类词，或前缀加 UUID 的；
+ *   - timestamp（时间戳）：10 位（秒）、13 位（毫秒）数字，和发请求的时间相差不到一天；
+ *   - 其余是普通字段。
+ */
+export type FieldKind = 'secret' | 'key' | 'device' | 'timestamp' | 'plain';
+export const FIELD_KINDS: { key: 'key' | 'device' | 'timestamp'; label: string; tip: string }[] = [
+  { key: 'key', label: '密钥候选', tip: '名字是 key、appKey、accessKey 这类的：可能是签名用的 AppKey，也可能只是标识；签名真正用的密钥看签名字段的「加密方式」' },
+  { key: 'device', label: '设备 ID', tip: 'UUID（可以带 WEB_ 这样的前缀），名字是 device、udid 这类的：同一次页面加载里一般不变，不是密文' },
+  { key: 'timestamp', label: '时间戳', tip: '10 位（秒）、13 位（毫秒）的数字，和发请求的时间相差不到一天' },
+];
+/** 名字拆成词：x-itouchtv-ca-key → x itouchtv ca key；appKey → app Key */
+const wordsOf = (name: string): string[] => name.split(/[-_.\s]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/).filter(Boolean).map((w) => w.toLowerCase());
+const KEY_WORDS = new Set(['key', 'appkey', 'apikey', 'accesskey', 'accesskeyid', 'ak', 'keyid', 'secretid', 'clientkey']);
+const DEVICE_WORDS = new Set(['device', 'deviceid', 'devid', 'did', 'udid', 'uuid', 'imei', 'visitorid']);
+function nameHas(f: WireField, set: Set<string>, lastOnly: boolean): boolean {
+  const w = wordsOf(f.field || f.path);
+  if (!w.length) return false;
+  const last = w[w.length - 1], two = w.length >= 2 ? w[w.length - 2] + last : last;
+  if (set.has(last) || set.has(two)) return true;
+  return !lastOnly && w.some((x) => set.has(x));
+}
+/** 发请求时间附近的 10 位（秒）、13 位（毫秒）时间戳：单位；不是的给 null */
+export function timestampUnit(value: string, near: number): '秒' | '毫秒' | null {
+  const v = value.trim();
+  if (/^\d{13}$/.test(v)) return msTimestampNear(v, near) !== null ? '毫秒' : null;
+  if (/^\d{10}$/.test(v)) return msTimestampNear(v + '000', near) !== null ? '秒' : null;
+  return null;
+}
+export function fieldKind(f: WireField, near?: number): { kind: FieldKind; tag: string | null } {
+  if (f.where === 'raw-body') { const t = secretTag(f); return t ? { kind: 'secret', tag: t } : { kind: 'plain', tag: null }; }
+  if (f.where === 'header' && isPlainHeader(f.path)) return { kind: 'plain', tag: null };
+  if (f.where === 'cookie' && isTrackingCookie(f.path)) return { kind: 'plain', tag: null };
+  const v = f.value.trim();
+  const signed = signedNumber(f);
+  if (signed) return { kind: 'secret', tag: signed };
+  const unit = near === undefined ? null : timestampUnit(v, near);
+  if (unit) return { kind: 'timestamp', tag: unit + '时间戳' };
+  if (v.length >= 6 && v.length <= 256 && !/\s/.test(v) && nameHas(f, KEY_WORDS, true)) return { kind: 'key', tag: /^\d+$/.test(v) ? v.length + ' 位数字' : secretShape(v) ?? v.length + ' 个字符' };
+  const pu = prefixedUuid(v);
+  if (pu) return { kind: 'device', tag: 'UUID（' + pu.prefix + ' 开头）' };
+  if (UUID.test(v) && nameHas(f, DEVICE_WORDS, false)) return { kind: 'device', tag: 'UUID' };
+  if (/^[\w-]{8,64}$/.test(v) && nameHas(f, DEVICE_WORDS, false) && !/^[0-9a-f]+$/i.test(v)) return { kind: 'device', tag: v.length + ' 个字符' };
+  const tag = secretTag(f);
+  return tag ? { kind: 'secret', tag } : { kind: 'plain', tag: null };
+}
+
+export interface FieldKinds {
+  secret: { f: WireField; tag: string }[];
+  key: { f: WireField; tag: string }[];
+  device: { f: WireField; tag: string }[];
+  timestamp: { f: WireField; tag: string }[];
+  plain: WireField[];
+}
+/** 按种类分开（near：发请求的时间，认时间戳用；不给就不认时间戳）。各类都按组（请求头、Cookie、请求参数、请求体）的先后，组里保持原来的顺序 */
+export function classifyFields(fields: WireField[], near?: number): FieldKinds {
+  const out: FieldKinds = { secret: [], key: [], device: [], timestamp: [], plain: [] };
   for (const f of fields) {
-    const tag = secretTag(f);
-    if (tag) secret.push({ f, tag });
-    else plain.push(f);
+    const k = fieldKind(f, near);
+    if (k.kind === 'plain' || !k.tag) out.plain.push(f);
+    else out[k.kind].push({ f, tag: k.tag });
   }
   const order = (w: WireField['where']) => SECRET_GROUPS.findIndex((g) => g.key === groupOf(w));
-  secret.sort((a, b) => order(a.f.where) - order(b.f.where));
-  plain.sort((a, b) => order(a.where) - order(b.where));
-  return { secret, plain };
+  for (const list of [out.secret, out.key, out.device, out.timestamp]) list.sort((a, b) => order(a.f.where) - order(b.f.where));
+  out.plain.sort((a, b) => order(a.where) - order(b.where));
+  return out;
+}
+
+/** 按组分开：签名 / 摘要候选在 secret，其余（密钥候选、设备 ID、时间戳、普通字段）在 plain（都按组的先后，组里保持原来的顺序） */
+export function splitSecretFields(fields: WireField[], near?: number): { secret: { f: WireField; tag: string }[]; plain: WireField[] } {
+  const k = classifyFields(fields, near);
+  const order = (w: WireField['where']) => SECRET_GROUPS.findIndex((g) => g.key === groupOf(w));
+  const plain = [...k.key, ...k.device, ...k.timestamp].map((x) => x.f).concat(k.plain).sort((a, b) => order(a.where) - order(b.where));
+  return { secret: k.secret, plain };
 }

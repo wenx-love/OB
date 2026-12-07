@@ -90,11 +90,20 @@ export function jwtKeyAmong(jwt: JwtParts, salts: Atom[]): Atom | null {
   return null;
 }
 /** near：发这个请求的时间（毫秒）。给了才认分段里的时间戳 */
+/** 前面带一小段字母前缀（WEB_、android-、ios）的 UUID：前缀和版本位；不是的给 null */
+export function prefixedUuid(value: string): { prefix: string; version: string } | null {
+  const m = /^([A-Za-z][A-Za-z0-9]{0,15}[_-]?)([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-([0-9a-fA-F])[0-9a-fA-F]{3}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/.exec(value.trim());
+  return m ? { prefix: m[1], version: m[3] } : null;
+}
 export function valueShape(value: string, near?: number): ValueShape {
   const v = value.trim();
   // UUID 的写法：8-4-4-4-12；第三段的第一位是版本
   const uu = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-([0-9a-fA-F])[0-9a-fA-F]{3}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.exec(v);
   if (uu) return { bytes: null, enc: null, text: '36 个字符，UUID 的写法（32 个十六进制字符分成 5 段）' + (uu[1] === '4' ? '，版本位是 4：按 UUID 的规范，这一版是随机生成的' : /[1-8]/.test(uu[1]) ? '，版本位是 ' + uu[1] : '') };
+  // 2026-12-07 gdtv.cn 的 x-itouchtv-device-id：「WEB_」后面接一个 UUID，共 40 个字符。字母、数字、_、- 都在 Base64 的 URL 写法里，
+  // 原来按 Base64 解成了 30 个字节，写成「Base64（URL 写法）」，像是密文
+  const pu = prefixedUuid(v);
+  if (pu) return { bytes: null, enc: null, text: v.length + ' 个字符，「' + pu.prefix + '」后面接一个 UUID（32 个十六进制字符分成 5 段）' + (pu.version === '4' ? '，版本位是 4：按 UUID 的规范，这一版是随机生成的' : /[1-8]/.test(pu.version) ? '，版本位是 ' + pu.version : '') };
   const jwt = jwtOf(v);
   if (jwt) return { bytes: null, enc: null, text: v.length + ' 个字符，' + (/^Bearer\s/i.test(v) ? 'Bearer 后面是 ' : '') + 'JWT 的写法（三段 Base64 用 . 连着：头部、载荷、签名）', jwt };
   // 几段十六进制用 - : . 连着：不是一整段编码
@@ -283,6 +292,27 @@ export interface DigestSearch {
 }
 
 const SEPS = ['', '&', '|', ':', ',', '_', '-', '.', '#', '/', '\n'];
+
+/**
+ * 盐里像密钥的在前：16～128 个字符、大小写字母和数字都有、不同的字符多；长度是密钥常见的 16、24、32、44、48、64 个字符的再往前。
+ * 带空白的、只有小写字母的（普通单词）、中间夹着引号、括号、=、: 这类分隔符的（配置的一整行，里面的值另有一个片段）在后。
+ * 同样像的保持原来的先后
+ */
+export function keyLike(salts: Atom[]): Atom[] {
+  const score = (t: string): number => {
+    if (/\s/.test(t) || t.length < 8 || t.length > 256) return -10;
+    let s = t.length >= 16 && t.length <= 128 ? 2 : 0;
+    if (/[A-Z]/.test(t)) s++;
+    if (/[a-z]/.test(t)) s++;
+    if (/\d/.test(t)) s++;
+    if (new Set(t).size >= 10) s++;
+    if (/^[a-z]+$/.test(t)) s -= 3;
+    if ([16, 24, 32, 44, 48, 64].includes(t.length)) s++;
+    if (/["'`,;[\]{}()<>:]|=(?!=*$)/.test(t)) s -= 2;
+    return s;
+  };
+  return salts.map((a, i) => ({ a, i, s: score(a.text) })).sort((x, y) => y.s - x.s || x.i - y.i).map((x) => x.a);
+}
 const SALT_SEPS = ['', '&', '|', ':', '_'];
 
 /**
@@ -348,8 +378,43 @@ export function recomputeDigest(value: string, atoms: Atom[], extra: DigestKind[
   // 整段的值（正文原文、路径、拼好的参数串）：两段、三段的拼法里各最多用一个
   const wholes = fields.filter((a) => a.kind !== 'field' && a.text.length <= 8192).slice(0, 6);
   let m: DigestMatch | null;
+  /**
+   * 按行拼的签名串（API 网关的写法：请求方法、地址、时间戳……一行一个，末尾可能还有一个换行），直接取摘要或 HMAC。
+   * 2026-12-07 gdtv.cn 的 X-ITOUCHTV-Ca-Signature = Base64(HMAC-SHA256(密钥, "GET\n" + 完整地址 + "\n" + 毫秒时间戳 + "\n"))，
+   * 密钥是 WASM 内存里的一个串（不是请求头里的 X-ITOUCHTV-Ca-Key）。原来的拼法最多两段，三段的只用 ''、&、| 这些连，算不出。
+   * 地址必有；另取一到两个短的值（时间戳在前）或请求体，排列各种先后；请求方法只放在最前。密钥：请求里的短值、像密钥的盐（最多 40 个）。
+   * 最多约 840 种消息，自己限时 700 毫秒（不算进整体的超时，超了接着试后面的拼法）
+   */
+  const lineHead = fields.find((a) => a.label === '请求方法');
+  const lineUrls = ['完整地址', '路径加查询串', '路径'].map((l) => fields.find((a) => a.label === l)).filter((a): a is Atom => !!a);
+  const stamped = small.filter((a) => /^\d{10}(?:\d{3})?$/.test(a.text));
+  const lineRest = [...stamped, ...small.filter((a) => !stamped.includes(a)), ...fields.filter((a) => a.label === '请求体原文' && a.text.length <= 8192)].slice(0, 5);
+  const lineKeys = [...small.filter((a) => a.text.length >= 6 && a.text.length <= 128), ...keyLike(salts).slice(0, 40)];
+  const tryLines = (): DigestMatch | null => {
+    if (!lineUrls.length || !lineRest.length) return null;
+    const deadline = Date.now() + 700;
+    const orders: Atom[][] = [];
+    for (const u of lineUrls) {
+      for (const a of lineRest) orders.push([u, a], [a, u]);
+      for (const a of lineRest) for (const b of lineRest) if (a !== b) orders.push([u, a, b], [a, u, b], [a, b, u]);
+    }
+    for (const seq of orders) for (const head of lineHead ? [true, false] : [false]) for (const tail of [true, false]) {
+      const list = head ? [lineHead!, ...seq] : seq;
+      const parts: (Atom | { sep: string })[] = [];
+      list.forEach((a, i) => { if (i) parts.push({ sep: '\n' }); parts.push(a); });
+      if (tail) parts.push({ sep: '\n' });
+      const msg = join(parts);
+      let hit = tryMsg(parts, msg);
+      if (hit) return hit;
+      for (const key of lineKeys) { if (!list.includes(key) && (hit = tryMsg(parts, msg, key))) return hit; }
+      if (Date.now() > deadline) return null;
+    }
+    return null;
+  };
   // ① 单个值
   for (const a of fields) { if ((m = tryParts([a]))) return done(m); }
+  // 请求里有像时间戳的短值（10、13 位数字）时，按行拼的签名串先试：它限时，后面加盐、两段、HMAC 的组合多，放在后面可能等不到
+  if (stamped.length && (m = tryLines())) return done(m);
   // ② 值加盐：盐在前、在后、两头；常见的 &key=盐
   for (const a of fields) for (const s of salts) {
     for (const sep of SALT_SEPS) {
@@ -374,6 +439,7 @@ export function recomputeDigest(value: string, atoms: Atom[], extra: DigestKind[
     }
     if (late()) return done(null);
   }
+  if (!stamped.length && (m = tryLines())) return done(m);
   // ⑤ 套两层：摘要的十六进制再做一次，或后面再接盐
   for (const a of fields) {
     if ((m = tryDouble([a]))) return done(m);

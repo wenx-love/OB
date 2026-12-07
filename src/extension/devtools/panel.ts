@@ -34,9 +34,9 @@ import { extractWireFields, requestLabel, matchPauseValues, planSemanticNames, t
 import { fieldShapes, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from '../../core/field-writers.js';
 import type { ViewGain } from '../../core/view-gain.js';
 import { standardVectorMatch, findingNote, type CryptoFinding } from '../../core/crypto-detect.js';
-import { valueShape, digestsOfSize, requestAtoms, variantsFromFindings, variantMatches, jwtKeyAmong, type Atom, type DigestKind } from '../../core/field-verdict.js';
+import { valueShape, digestsOfSize, requestAtoms, variantsFromFindings, variantMatches, jwtKeyAmong, keyLike, type Atom, type DigestKind } from '../../core/field-verdict.js';
 import { uuidFits, uuidLayoutAfter, uuidLayoutText, uuidHowText, uuidKindText, type UuidSource, type UuidGen, type UuidLayout } from '../../core/uuid-detect.js';
-import { splitSecretFields, SECRET_GROUPS, groupOf, secretTag, jsonpCallback, jsonpParts } from '../../core/request-secrets.js';
+import { splitSecretFields, classifyFields, FIELD_KINDS, SECRET_GROUPS, groupOf, secretTag, jsonpCallback, jsonpParts } from '../../core/request-secrets.js';
 import { classifyPayload, readablePlain, sha256Hex, type DecryptCandidate, type OutsideRef } from '../../core/response-decode.js';
 import { isBinaryString, latin1Bytes, bytesString, base64ToBytes, hexDump, knownBinaryFormat, utf8TextOf, binaryFacts, bytesArgCode } from '../../core/binary-payload.js';
 import type { CryptoVectorResult } from '../../core/restored-view.js';
@@ -3248,7 +3248,9 @@ function reqSection(title: string, tip?: string, count?: number): { box: HTMLEle
  * 只列值看起来是页面算出来的字段（request-secrets.ts，按形状推测），分四组；其余的收在最后一行，点开才列
  */
 function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
-  const split = splitSecretFields(wireFieldsOf(r));
+  // 2026-12-07 用户（gdtv.cn）：签名、密钥、设备 ID、时间戳分开列（request-secrets.ts 的 classifyFields）；「加密字段」里只剩签名 / 摘要候选
+  const kinds = classifyFields(wireFieldsOf(r), r.time);
+  const split = { secret: kinds.secret, plain: kinds.plain };
   // 2026-12-06 易盾报告：JSONP 的回调名（返回内容开头调用的函数）不是加密字段，收进明文
   const jp = jsonpOfUrl(r.url);
   const isCallback = (f: WireField): boolean => !!jp && f.where === 'query' && f.path === jp.param && f.value === jp.name;
@@ -3274,7 +3276,7 @@ function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
     }
   }
   if (secret.length > 0) prefetchStackViews(r);
-  const { box, body } = reqSection('加密字段', '值看起来是页面算出来的字段（按值的样子挑出来的：摘要、密文、编码、签名、随机串；名字是 sign、token 这类的整数也算）。点一个看它的值、加密方式（核对不出来的写不确定）和写入位置', secret.length);
+  const { box, body } = reqSection('加密字段', '签名、摘要候选：值看起来是页面算出来的字段（按值的样子挑出来的：摘要、密文、编码、签名、随机串；名字是 sign、token 这类的整数也算）。密钥候选、设备 ID、时间戳另列一行。点一个看它的值、加密方式（核对不出来的写不确定）和写入位置', secret.length);
   const out = document.createElement('div');
   out.className = 'req-prov';
   const chipOf = (f: WireField, tag: string | null): HTMLButtonElement => {
@@ -3315,6 +3317,23 @@ function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
   body.appendChild(callRecBarEl());
   body.append(...groupsOf(secret, 'secret'));
   if (!secret.length) body.appendChild(provLine('info muted', '没有看起来加密的字段'));
+  // 密钥候选、设备 ID、时间戳：各一行，点开和加密字段一样看值、写入位置
+  for (const k of FIELD_KINDS) {
+    const list = kinds[k.key];
+    if (!list.length) continue;
+    const row = document.createElement('div');
+    row.className = 'req-group kind';
+    row.dataset.kind = k.key;
+    const label = document.createElement('span');
+    label.className = 'req-group-label';
+    label.textContent = k.label;
+    label.title = k.tip;
+    const chips = document.createElement('div');
+    chips.className = 'req-field-list';
+    for (const x of list.slice(0, 30)) chips.appendChild(chipOf(x.f, x.tag));
+    row.append(label, chips);
+    body.appendChild(row);
+  }
   if (r.postDataTruncated) body.appendChild(provLine('warn', r.postData !== undefined ? '正文太大，只拆了前 32 KB' : '正文太大，没有随请求记录下来'));
   if (plain.length) {
     // 按形状推测会漏：其余字段收起来，需要时点开
@@ -3996,6 +4015,9 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   }
   // 长一些、不像普通单词的字面量在前（更像密钥、盐）
   salts.sort((a, b) => Number(/^[a-z]+$/i.test(a.text) || a.text.length < 4) - Number(/^[a-z]+$/i.test(b.text) || b.text.length < 4));
+  // 2026-12-07 gdtv.cn：记录加密调用时 WASM 导出函数返回那一刻内存里的片段，最像密钥的 60 个放在最前（脚本里的字面量照旧在后面）
+  const wasmSalts: Atom[] = keyLike([...wasmMemTokens].filter(([t]) => t !== v).map(([t, x]) => ({ label: x.fn + ' 返回时内存里的串', text: t, kind: 'salt' as const }))).slice(0, 60);
+  salts.unshift(...wasmSalts);
   if (shape.jwt) {
     const key = jwtKeyAmong(shape.jwt, salts);
     const at = key ? saltAt.get(key.text) : undefined;
@@ -4025,6 +4047,9 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
       const spot = codeSpot(at.sc, at.code, at.at, at.restored);
       out.push(provLink('info', a.label + ' 写在 ' + spot.text + '（点这里定位）', '在代码里定位这个字面量', spot.jump));
     }
+    // 密钥是 WASM 内存里的串：脚本里没有它的位置可点，值写进参数框
+    const memKeys = m.atoms.filter((a) => a.kind === 'salt' && wasmMemTokens.has(a.text));
+    if (memKeys.length) out.push(paramBox([...new Set(memKeys.map((a) => a.text))].map((t) => (m.hmac ? '密钥：' : '盐：') + JSON.stringify(t) + '——' + wasmMemTokens.get(t)!.fn + ' 返回时在模块的内存里（' + t.length + ' 个字符），脚本里没有')));
     for (const c of m.changes ?? []) out.push(provLine('warn', '与标准 ' + m.kindName.replace('改过的 ', '') + ' 不同的地方：' + c + '（别的都与标准相同：只换这几个常量就算出了线上的值）'));
     out.push(provEvidence('依据：用这次请求里的值在本地' + (m.changes ? '按改过的常量' : '按标准实现') + '重算，结果与这个值一个字符不差'));
     return out;
@@ -4123,6 +4148,17 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
 /** 这次页面加载里记录到的加密调用 */
 const cryptoCalls: CallRecordRow[] = [];
 const CRYPTO_CALLS_MAX = 3000;
+/**
+ * 2026-12-07 gdtv.cn：记录加密调用时，WASM 导出函数返回那一刻模块内存里像密钥的片段（call-recorder 读的）：文字 → 哪个导出函数。
+ * 签名的 HMAC 密钥是模块解密后放在内存里的，脚本里没有；核对加密方式时当候选密钥。只在面板内存里，不存盘，换页面不清（同一个模块）
+ */
+const wasmMemTokens = new Map<string, { fn: string; time: number }>();
+const WASM_MEM_MAX = 8000;
+function addWasmMem(row: CallRecordRow): void {
+  for (const t of row.mem ?? []) if (!wasmMemTokens.has(t)) wasmMemTokens.set(t, { fn: row.label, time: row.time });
+  // 最早的先丢
+  for (const t of wasmMemTokens.keys()) { if (wasmMemTokens.size <= WASM_MEM_MAX) break; wasmMemTokens.delete(t); }
+}
 const CALL_POINTS_MAX = 160;
 /** 往里追（页面自己写的算法）：最多几层、一共加多少个函数 */
 const TRACE_DEPTH_MAX = 5;
@@ -4207,6 +4243,7 @@ function onCallRecordEvent(ev: CallRecordEvent): void {
   if (ev.kind === 'call-record-rows') {
     // 停在浏览器自带的函数上记到的（kind native / hook）另放：它们不是加密函数
     for (const row of ev.rows) (row.kind === 'native' || row.kind === 'hook' ? nativeCalls : cryptoCalls).push(row);
+    for (const row of ev.rows) if (row.mem?.length) addWasmMem(row);
     // 2026-12-06 同花顺：停在浏览器自带的 setRequestHeader、document.cookie 的写入上，看到了是谁写的：没有起点的字段从它往里追
     for (const row of ev.rows) if (row.kind === 'native' && (row.what === 'set-header' || row.what === 'cookie')) void seedFromNative(row);
     if (cryptoCalls.length > CRYPTO_CALLS_MAX) cryptoCalls.splice(0, cryptoCalls.length - CRYPTO_CALLS_MAX);
@@ -4815,7 +4852,8 @@ async function startCallRecording(): Promise<void> {
     }
     // ③ 盯浏览器自带的函数：最近点的是请求参数、请求头、Cookie，源码里又没找到写它的位置（瑞数那种：页面换掉了 XMLHttpRequest 的方法，名字是运行时算的）
     const selReq = reqSelected ? requests.find((x) => x.requestId === reqSelected) : undefined;
-    const wf = watchFor ?? (selReq && !points.length && !seeds.length ? { field: '', watches: watchesFor(selReq) } : null);
+    // 2026-12-07 gdtv.cn：选了请求、没点字段就开始记录时，原来认出了加密函数就不盯 setRequestHeader，签名头是谁写的一直是「没找到」。现在都盯
+    const wf = watchFor ?? (selReq ? { field: '', watches: watchesFor(selReq) } : null);
     const watches: CallRecordWatch[] = wf && !(sf && sf.field === wf.field && sf.seeds.length) ? wf.watches : [];
     // 2026-12-06 spa14：页面里有 WASM 模块的，后台也在它们导出的函数上记录（脚本里没认出加密函数也开始）
     if (!points.length && !seeds.length && !watches.length && !(wasmPanel?.count() ?? 0)) {
@@ -4908,19 +4946,21 @@ function callRecBarEl(): HTMLElement {
 }
 function updateCallRecBar(): void {
   const bar = callRecBar;
-  if (!bar) return;
+  if (!bar) { recBarText = callRec.active ? '正在记录加密调用，已记录 ' + cryptoCalls.length + ' 次' : callRec.starting ? (callRec.note || '正在找脚本里的加密函数…') : callRec.note; publishRecState(); return; }
   const text = document.createElement('span');
   text.className = 'req-rec-text';
   const btn = document.createElement('button');
   btn.className = 'req-rec-btn';
   btn.title = '在脚本里认出的摘要、HMAC、加密、签名函数，和最近看的那个字段的写入位置所在的函数（认不出加密函数时从它往里追）的入口和返回处下断点，页面调用它们时只读地读参数和返回值、立刻继续（不改页面里的任何东西）。'
     + '记录到的调用用来核对请求里的加密字段：返回值就是字段的值——加密位置确定；拿参数在本地重算出同样的值——算法、密钥也确定。'
-    + '点过请求参数、请求头、Cookie 字段、源码里又找不到写它的位置时，还会停在浏览器自带的 XMLHttpRequest.open、fetch、setRequestHeader、document.cookie 的写入上，看是哪段代码调用的（页面换掉了这些方法时也看得出来）。'
+    + '选了请求（或点过请求参数、请求头、Cookie 字段）时，还会停在浏览器自带的 XMLHttpRequest.open、fetch、setRequestHeader、document.cookie 的写入上，看是哪段代码调用的（页面换掉了这些方法时也看得出来）。'
     + '记录期间这些函数每调用一次页面会停一下再继续；浏览器不用缓存（让页面再发的请求都真的发到服务器）；你自己单步调试时先停止记录';
   const n = cryptoCalls.length;
   if (callRec.starting) {
     text.textContent = callRec.note || '正在找脚本里的加密函数…';
     bar.replaceChildren(text);
+    recBarText = text.textContent;
+    publishRecState();
     return;
   }
   if (callRec.active) {
@@ -4931,15 +4971,71 @@ function updateCallRecBar(): void {
       + (callRec.hooked ? '页面已经把 ' + callRec.hooked + ' 换成了自己的函数：要看是哪段代码调用浏览器自带的那个，记录着的时候刷新页面。' : '')
       + '让页面再发一次请求（重新搜索、翻页或刷新页面），再点新请求里的加密字段；返回内容是加密的，点新的那条请求看「返回内容」。'
       // 2026-12-07 93：记录着的时候刷新页面，DevTools 会自己切到「源代码」面板
-      + '刷新页面后 DevTools 可能自己切到「源代码」面板，切回 OB-Recover 再点';
+      + '刷新页面后 DevTools 可能自己切到「源代码」面板：切回 OB-Recover 再点；「源代码」右边栏的「OB-Recover 记录」标签页里也能继续执行、停止记录';
     btn.textContent = '停止记录';
     btn.addEventListener('click', stopCallRecording);
+    // 页面停着：记录器自己的断点读完会立刻继续，交到面板的暂停都不是它的。写清是谁停的，给「继续执行」
+    recBarText = '正在记录加密调用，已记录 ' + n + ' 次' + (nativeCalls.length ? '，停在浏览器自带的函数上 ' + nativeCalls.length + ' 次' : '');
+    publishRecState();
+    if (rtIsPaused && rtPauseInfo) { bar.replaceChildren(text, btn, pauseNotice(rtPauseInfo)); return; }
   } else {
     text.textContent = (n ? '已记录 ' + n + ' 次加密调用。' : '') + (nativeCalls.length ? '停在浏览器自带的函数上 ' + nativeCalls.length + ' 次。' : '') + (callRec.note ? callRec.note : n ? '' : '加密方式、加密位置核对不出来时：点右边开始记录，再让页面发一次请求');
     btn.textContent = n ? '再记录' : '记录加密调用';
     btn.addEventListener('click', () => { void startCallRecording(); });
+    recBarText = text.textContent;
+    publishRecState();
   }
   bar.replaceChildren(text, btn);
+}
+
+/**
+ * 2026-12-07 用户（gdtv.cn）：「用户反馈记录后刷新会一直停住」「页面停留在非记录器断点时，是否显示暂停原因和“继续执行”按钮」。
+ * 记录器自己的断点（加密函数、WASM 导出函数、浏览器自带的函数、刷新后留在 WASM 模块里的）由后台读完立刻继续，不会交到面板；
+ * 交到面板的暂停按 reason 和断点说是谁停的。调试器只告诉插件自己下的断点（hitBreakpoints），在「源代码」里下的断点停下时是空的
+ */
+function pauseWhyText(info: DebuggerPausedInfo): string {
+  const top = info.callFrames[0];
+  const wasm = !!top && (/^\$/.test(top.functionName) || /^wasm:|^data:application\/wasm|\.wasm(?:[?#]|$)/i.test(top.url));
+  const where = top ? (top.functionName && top.functionName !== '(anonymous)' ? top.functionName + '，' : '') + (wasm ? 'WASM 模块' : top.url ? shortUrl(top.url) : '没有地址的脚本') : '';
+  const at = where ? '（' + where + '）' : '';
+  const r = info.reason;
+  if (r === 'exception' || r === 'promiseRejection') return '页面停在抛出异常的地方' + at + '：DevTools「源代码」里勾了「在出现异常时暂停」，不是记录器停的';
+  const kinds: Record<string, string> = { XHR: 'XHR / fetch 断点', DOM: 'DOM 断点', EventListener: '事件监听器断点', CSPViolation: 'CSP 违规断点' };
+  if (kinds[r]) return '页面停在你在「源代码」面板里勾的' + kinds[r] + '上' + at + '，不是记录器的断点';
+  if ((info.hitBreakpoints ?? []).length) return '这是你的断点，不是记录器断点：页面停在你在 OB-Recover 里下的断点上' + at;
+  if (wasm) return '页面停在 WASM 里' + at + '，没有插件的断点：是你在「源代码」里下的断点，或者刷新前留在模块里、调试器已经认不出的断点，不是记录器在读';
+  if (r === 'other') return '这是你的断点，不是记录器断点：页面停在你在「源代码」面板里下的断点上（或页面里的 debugger 语句）' + at;
+  return '页面停着（' + r + '）' + at + '，不是记录器停的';
+}
+/** 「源代码」面板侧栏「OB-Recover 记录」（devtools.ts 的 recPane）：DevTools 切到「源代码」后也能继续执行、停止记录 */
+const recChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('ob-recover-rec') : null;
+let recBarText = '';
+function publishRecState(): void {
+  if (!recChannel) return;
+  const tabId = chrome.devtools.inspectedWindow.tabId;
+  const pause = rtIsPaused && rtPauseInfo && (callRec.active || callRec.starting) ? pauseWhyText(rtPauseInfo) : null;
+  try { recChannel.postMessage({ type: 'ob-rec-state', tabId, active: callRec.active, starting: callRec.starting, text: recBarText, calls: cryptoCalls.length, pause }); } catch { /* 面板正在关 */ }
+}
+recChannel?.addEventListener('message', (e: MessageEvent) => {
+  const d = e.data as { type?: string; tabId?: number } | null;
+  if (!d || d.tabId !== chrome.devtools.inspectedWindow.tabId) return;
+  if (d.type === 'ob-rec-hello') publishRecState();
+  else if (d.type === 'ob-rec-resume') { if (rtPort && rtIsPaused) rtPort.postMessage({ type: 'debugger-resume', tabId: chrome.devtools.inspectedWindow.tabId }); }
+  else if (d.type === 'ob-rec-stop') { if (callRec.active) stopCallRecording(); }
+});
+function pauseNotice(info: DebuggerPausedInfo): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'req-rec-pause';
+  const t = document.createElement('span');
+  t.className = 'req-rec-text';
+  t.textContent = pauseWhyText(info) + '。记录器自己的断点读完参数、返回值会立刻继续';
+  const go = document.createElement('button');
+  go.className = 'req-rec-btn';
+  go.textContent = '继续执行';
+  go.title = '让页面接着执行（同 DevTools 的 F8）；断点还在，下次走到还会停';
+  go.addEventListener('click', () => { if (rtPort && rtIsPaused) rtPort.postMessage({ type: 'debugger-resume', tabId: inspectedTabId }); });
+  row.append(t, go);
+  return row;
 }
 
 // ── 2026-12-06 盯浏览器自带的函数（debugger/types.ts 的 CallRecordWatch）：请求参数、请求头、Cookie 是谁加的 ──
@@ -4953,7 +5049,9 @@ let watchFor: { field: string; watches: CallRecordWatch[] } | null = null;
 const WATCH_TEXT: Record<CallRecordWatch['what'], string> = { 'xhr-open': 'XMLHttpRequest.open', fetch: 'fetch', 'set-header': 'setRequestHeader', cookie: 'document.cookie 的写入' };
 /** 一个请求里值像加密的请求头、Cookie 盯着（只在写这几个名字时停）；open、fetch 都盯（看是谁调用的、XMLHttpRequest 的方法换没换）。同一个函数只给一项（后台按函数下断点） */
 function watchesFor(r: NetworkRequestInfo): CallRecordWatch[] {
-  const secret = splitSecretFields(wireFieldsOf(r)).secret.map((x) => x.f);
+  // 只盯签名 / 摘要候选。2026-12-07 gdtv.cn 实测：密钥候选、设备 ID、时间戳也一起盯，页面加载时每个请求设 4 个头，
+  // setRequestHeader 2 秒里停了 40 多次、被当成太频繁不再盯，后面的请求都没记到
+  const secret = classifyFields(wireFieldsOf(r), r.time).secret.map((x) => x.f);
   const names = (where: WireField['where']): string[] => [...new Set(secret.filter((g) => g.where === where).map((g) => g.field))].slice(0, 12);
   const out: CallRecordWatch[] = [{ what: 'xhr-open' }, { what: 'fetch' }];
   const hs = names('header'), cs = names('cookie');
@@ -5111,7 +5209,9 @@ const firstHooked = (c: CallRecordRow, from: number): number => { for (let i = f
 function matchHeader(r: NetworkRequestInfo, f: WireField): NativeMatch | null {
   if (f.value.length < 4) return null;
   const name = f.field.toLowerCase();
-  const named = nativeCalls.filter((x) => x.what === 'set-header' && x.time <= r.time + 1000 && r.time - x.time < 60_000 && (x.names ?? []).some((n) => n.toLowerCase() === name));
+  // 一个请求里有几个像加密的请求头时一起盯（条件里有几个名字）：参数里读得到是哪个名字的，只算那个名字
+  const argNamed = (x: CallRecordRow): string | null => { for (const a of x.args) if (typeof a.s === 'string' && (x.names ?? []).some((n) => n.toLowerCase() === a.s!.toLowerCase())) return a.s.toLowerCase(); return null; };
+  const named = nativeCalls.filter((x) => x.what === 'set-header' && x.time <= r.time + 1000 && r.time - x.time < 60_000 && (x.names ?? []).some((n) => n.toLowerCase() === name) && (argNamed(x) ?? name) === name);
   const c = named.filter((x) => x.args.some((a) => a.s === f.value)).sort((a, b) => b.time - a.time)[0];
   if (c) return { c, adder: -1, hookedFrame: firstHooked(c, c.kind === 'hook' ? 1 : 0), exact: true };
   // 帧里没读到这个值：这次请求的 open（帧里有这次请求的完整地址的那一次）之后、发出之前，只有这一次设这个名字的请求头，就是它
@@ -5465,6 +5565,8 @@ async function nativeFieldLines(r: NetworkRequestInfo, f: WireField, alive: () =
       lines.push(provLine('ok', '帧 #' + at + ' 调用' + (c.kind === 'hook' ? '页面换上去的' : '浏览器自带的') + ' setRequestHeader 设了「' + f.field + '」，'
         + (va ? '调用处写的 ' + (na ? na.name + '（读出来是 "' + na.s + '"）、' : '') + va.name + ' 读出来就是这次请求里的值'
           : m.exact ? '调用栈上读到的值就是这次请求里的值' : '这次请求的 open 之后、发出之前只有这一次设这个请求头（调用栈上没读到值）')));
+      // 2026-12-07 用户（gdtv.cn）：「找到后显示“由哪个函数写入、在哪个请求前调用”」
+      { const ms = r.time - c.time; lines.push(provLine('info', '在这次请求（' + r.method + ' ' + shortUrl(r.url) + '）发出' + (ms > 0 ? '前 ' + ms + ' 毫秒' : '之前') + '设的')); }
       if (k >= 0) {
         const hk = hookedAs(c, c.frames[k]);
         lines.push(provLine('ok', '这时在页面换上去的 ' + hk.join(' / ') + ' 里（帧 #' + k + '）' + (c.frames[k + 1] ? '：调用它的代码（帧 #' + (k + 1) + '，' + nativeFrameText(c.frames[k + 1]) + '）没有设这个请求头' : '')));
@@ -10306,6 +10408,8 @@ let rtRuntimeEnabled = false;
 let rtIsPaused = false;
 /** 这次暂停命中的插件断点（Debugger.paused 的 hitBreakpoints；只含插件这条调试连接下的断点） */
 let rtHitBreakpoints: string[] = [];
+/** 这次暂停（记录加密调用时，记录栏和「源代码」侧栏据此说是谁停的） */
+let rtPauseInfo: DebuggerPausedInfo | null = null;
 
 /** 用户点了「连接」、还没连上（见下面 requestConnect 的说明）。connectPort 里要读，声明在第一次调用它之前 */
 let connectWanted = false;
@@ -10447,6 +10551,8 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       rtIsPaused = true;
       rtHitBreakpoints = Array.isArray(ev.info?.hitBreakpoints) ? ev.info.hitBreakpoints : [];
       rtPausedScriptId = ev.info?.callFrames?.[0]?.location?.scriptId ?? null;
+      rtPauseInfo = ev.info ?? null;
+      if (callRec.active) updateCallRecBar();
       if (Array.isArray(ev.info?.callFrames)) {
         pauseTrail.push({ time: Date.now(), frames: ev.info.callFrames.slice(0, 16).map((f: any) => ({ scriptId: String(f.location?.scriptId ?? ''), lineNumber: f.location?.lineNumber ?? 0, columnNumber: f.location?.columnNumber ?? 0 })) });
         if (pauseTrail.length > 300) pauseTrail.splice(0, pauseTrail.length - 300);
@@ -10466,6 +10572,8 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       rtIsPaused = false;
       rtHitBreakpoints = [];
       rtPausedScriptId = null;
+      rtPauseInfo = null;
+      if (callRec.active) updateCallRecBar();
       rtPauseEl.textContent = '运行中';
       rtPauseEl.className = 'rt-value rt-badge running';
       rtScriptIdEl.textContent = '—';
