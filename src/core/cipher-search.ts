@@ -371,9 +371,10 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
           fits.push({ x, f, json });
           if (json || f.compressed) break;
         }
-        // 2026-12-07 网易云音乐 params：IV 是加密函数里的局部变量，记录时还没赋值，不在候选里；明文却在（记录到的参数）。
-        // 传进来的某个值从第二个分组起与解出来的一字不差：它就是明文，IV = 第一个分组解密的结果 ⊕ 明文的第一个分组（算出来的）。
-        // 算出来的 IV 正好是某个候选（字面量、全 0、与密钥相同）的，写那个候选的来历。证据：对上的每个字节 8 比特，加上填充
+        // 2026-12-07 网易云音乐 params：真正的 IV（记录到的变量 d.iv）在候选里，却写了「IV：没找到」——还有别的候选也读得通。
+        // IV 和明文开头都是 ASCII 时，第一个分组解密的结果（IV ⊕ 明文开头）是 ASCII，再和别的 ASCII 候选（MD5 的十六进制……）异或常常还是可见字符。
+        // 明文在（记录到的参数）时就能定：传进来的某个值从第二个分组起与解出来的一字不差，它就是明文，IV = 第一个分组解密的结果 ⊕ 明文的第一个分组。
+        // 算出来的 IV 正好是某个候选（记录到的变量、字面量、全 0、与密钥相同）的，写那个候选的来历。证据：对上的每个字节 8 比特，加上填充
         const exact = ((): { x: (typeof ivs)[number]; f: NonNullable<ReturnType<typeof finish>> } | null => {
           const fr = finish(rest, bs);
           if (!fr || fr.compressed) return null;
