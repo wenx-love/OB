@@ -11,7 +11,7 @@
  */
 import { ENTRY_READER, resultExpression, readerExpression, type VmTraceRow, type ReaderParts } from '../../core/vm-trace-page.js';
 import type { VmTracePlan, VmTraceReader } from './types.js';
-import { wasmBreakpoints, wasmParams, wasmStackTop, wasmMemory, isWasmFrame, type WasmModuleFuncs, type WasmValue } from './wasm-frames.js';
+import { wasmBreakpoints, wasmParams, wasmStackTop, wasmMemory, isWasmFrame, WasmLeftovers, type WasmModuleFuncs, type WasmValue } from './wasm-frames.js';
 
 type Send = (method: string, params?: Record<string, unknown>) => Promise<any>;
 
@@ -32,7 +32,7 @@ type Bp =
    * 2026-12-04 路线第 7 项：WASM 导出函数。2026-12-06 spa14：断点按字节位置下在函数的入口（参数是前几个局部变量，调用方 JS 是下一帧）
    * 和出口（return、最后的 end：返回值在表达式栈顶）；key：哪个模块的哪个函数（出口对上同一次调用）
    */
-  | { kind: 'wasm'; label: string; role: 'entry' | 'exit' | 'both'; params: number; results: number; key: string };
+  | { kind: 'wasm'; label: string; role: 'entry' | 'exit' | 'both'; params: number; results: number; key: string; sid: string; col: number };
 
 /** CDP 的 RemoteObject 写成预览（与页面里的预览同一格式） */
 function remotePreview(o: any): unknown[] {
@@ -80,6 +80,11 @@ export class VmTracer {
   private busy: Promise<void> = Promise.resolve();
   /** 进了还没返回的 WASM 调用（出口对上同一个函数、调用栈一样深的那一次） */
   private wasmOpen: { key: string; depth: number; row: VmTraceRow }[] = [];
+  /**
+   * 2026-12-07 gdtv.cn：页面刷新时记录随之结束，可 V8 沿用同一个 WASM 脚本，按脚本编号下的断点还在模块里、调试器却不认了
+   * （停下时 hitBreakpoints 是空的，撤不掉；见 wasm-frames.ts 的 WasmLeftovers）。记下这些位置：停在那里直接继续，脚本再报上来时清掉
+   */
+  private leftovers = new WasmLeftovers();
 
   constructor(private send: Send, private hooks: VmTracerHooks) {}
 
@@ -148,7 +153,8 @@ export class VmTracer {
         try {
           const r = await this.send('Debugger.setBreakpoint', { location: { scriptId: m.scriptId, lineNumber: 0, columnNumber: b.at } });
           if (!r?.breakpointId) continue;
-          this.bps.set(r.breakpointId, { kind: 'wasm', label, role: b.role, params: b.f.params.length, results: b.f.results.length, key: m.scriptId + '#' + b.f.index });
+          this.bps.set(r.breakpointId, { kind: 'wasm', label, role: b.role, params: b.f.params.length, results: b.f.results.length, key: m.scriptId + '#' + b.f.index, sid: String(m.scriptId), col: b.at });
+          this.leftovers.drop(String(m.scriptId), b.at);
           if (b.role !== 'exit') st.ok = true;
         } catch (e: any) { st.error ??= String(e?.message ?? e).slice(0, 160); }
       }
@@ -201,6 +207,11 @@ export class VmTracer {
 
   /** 返回 true：这次暂停是记录用的，已处理（不交给面板） */
   onPaused(params: any): boolean {
+    // 记录结束前页面刷新过、还留在 WASM 模块里的断点：直接继续，不交给面板
+    if (this.leftovers.matches(params)) {
+      this.busy = this.busy.then(() => this.hooks.quiet('Debugger.resume').catch(() => undefined));
+      return true;
+    }
     const hits: string[] = Array.isArray(params?.hitBreakpoints) ? params.hitBreakpoints : [];
     const ours = hits.filter((h) => this.bps.has(h));
     if (this.pendingStep) {
@@ -382,9 +393,23 @@ export class VmTracer {
     this.hooks.emit({ kind: 'vm-trace-stopped', reason, total: this.seq, skipped: this.skipped });
   }
 
-  /** 页面刷新、调试器断开：断点随旧文档失效，不用撤 */
+  /**
+   * 后台：调试器报了一个 WASM 脚本。页面刷新后 V8 沿用同一个脚本时会用同一个编号再报一次：留在里面的旧断点在同一处再下、再撤，清掉
+   */
+  onWasmScript(scriptId: string): void {
+    const sid = String(scriptId);
+    if (!this.leftovers.has(sid)) return;
+    this.busy = this.busy.then(() => this.leftovers.sweep(this.send, sid)).catch(() => undefined);
+  }
+
+  /**
+   * 页面刷新、调试器断开：JS 的断点随旧文档失效，不用撤。2026-12-07 gdtv.cn：WASM 的不一定——V8 沿用同一个脚本时还在模块里，
+   * 记成留下的（页面刷新时；调试器断开了就管不了了）
+   */
   reset(reason: string): void {
+    if (!reason.startsWith('页面')) this.leftovers.clear();
     if (!this.active) return;
+    if (reason.startsWith('页面')) for (const bp of this.bps.values()) if (bp.kind === 'wasm') this.leftovers.add(bp.sid, [bp.col]);
     this.active = false;
     if (this.stopTimer) { clearTimeout(this.stopTimer); this.stopTimer = null; }
     for (const w of this.waiting.values()) w(null);

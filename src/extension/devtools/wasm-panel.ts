@@ -13,6 +13,7 @@
  *     （stackSave、_initialize……）收在「另外 N 个」里，点开再看；导入少的直接列出，多的收起来
  */
 import { inspectWasm, sigText, type WasmModuleInfo } from '../../core/wasm-inspect.js';
+import { wasmFrameUrl } from '../debugger/wasm-frames.js';
 
 export interface WasmCall {
   seq: number;
@@ -53,7 +54,9 @@ export function initWasmPanel(ctx: WasmPanelCtx) {
   root.append(body);
   const mods = new Map<string, Mod>();
 
-  const short = (m: Mod): string => (m.url.startsWith('wasm://') ? m.url.replace(/^wasm:\/\/wasm\//, 'wasm/') : m.url.split('/').pop() || m.url);
+  // 2026-12-07 gdtv.cn：data: 地址（整个模块的 Base64）原来取最后一个「/」之后的一段，名字成了 Base64 的末尾
+  const short = (m: Mod): string => (/^data:/i.test(m.url) ? '内嵌的 WASM 模块' : m.url.startsWith('wasm://') ? m.url.replace(/^wasm:\/\/wasm\//, 'wasm/') : m.url.split('/').pop() || m.url);
+  const fileBase = (m: Mod): string => (/^data:/i.test(m.url) ? 'inline-wasm' : short(m).replace(/[^\w.-]+/g, '_'));
 
   function download(name: string, data: BlobPart, type: string): void {
     const a = document.createElement('a');
@@ -111,7 +114,7 @@ export function initWasmPanel(ctx: WasmPanelCtx) {
       if (m.bytes) {
         const dl = el('button', 'vm-btn small', '下载 .wasm');
         dl.title = '离线调用导出函数时用';
-        dl.addEventListener('click', () => download(short(m).replace(/[^\w.-]+/g, '_') + '.wasm', m.bytes!.slice().buffer as ArrayBuffer, 'application/wasm'));
+        dl.addEventListener('click', () => download(fileBase(m) + '.wasm', m.bytes!.slice().buffer as ArrayBuffer, 'application/wasm'));
         tools.appendChild(dl);
       }
       const n = ctx.calls(m.scriptId).length;
@@ -120,7 +123,7 @@ export function initWasmPanel(ctx: WasmPanelCtx) {
       tc.title = n ? '记录到的调用（参数、返回值、按地址读到的内存）连同模块的 SHA-256 写成 JSON' : '还没有记录到调用：到「虚拟机」页勾选「WASM 导出函数的调用」，开始记录后在页面上操作';
       tc.addEventListener('click', () => {
         if (!ctx.calls(m.scriptId).length) { ctx.showVmPane(); ctx.log('info', 'WASM：先在「虚拟机」页勾选「WASM 导出函数的调用」并开始记录'); return; }
-        download(short(m).replace(/[^\w.-]+/g, '_') + '-cases.json', testCases(m), 'application/json');
+        download(fileBase(m) + '-cases.json', testCases(m), 'application/json');
       });
       tools.appendChild(tc);
       head.appendChild(tools);
@@ -185,7 +188,8 @@ export function initWasmPanel(ctx: WasmPanelCtx) {
     bytesOf(scriptId: string, url = ''): Uint8Array | null {
       const m = mods.get(scriptId);
       if (m?.bytes) return m.bytes;
-      if (url) for (const o of mods.values()) if (o.url === url && o.bytes) return o.bytes;
+      // 记录里 data: 地址只写了长度和摘要（wasmFrameUrl）
+      if (url) for (const o of mods.values()) if ((o.url === url || wasmFrameUrl(o.url) === url) && o.bytes) return o.bytes;
       return null;
     },
     /** 页面里有几个 WASM 模块 */

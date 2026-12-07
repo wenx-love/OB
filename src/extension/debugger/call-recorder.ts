@@ -20,7 +20,7 @@
  * 读出各自的 [[FunctionLocation]] 报给面板；面板把它们也加进来记录（add），哪一个的返回值是请求里的值，就接着往它里面追。
  */
 import type { CallRecordPlan, CallRecordPoint, CallRecordRow, CallRecordValue, CallRecordFrame, CallRecordFound, CallRecordWatch, CallRecordHooked } from './types.js';
-import { wasmBreakpoints, wasmModuleName, wasmParams, wasmStackTop, isWasmFrame, WASM_RUNTIME, type WasmModuleFuncs } from './wasm-frames.js';
+import { wasmBreakpoints, wasmModuleName, wasmFrameUrl, wasmParams, wasmStackTop, wasmPauseAt, noHits, isWasmFrame, WasmLeftovers, WASM_RUNTIME, type WasmModuleFuncs } from './wasm-frames.js';
 import { assignedAt, callArgsAt, lineStarts, offsetAt } from './call-site.js';
 
 type Send = (method: string, params?: Record<string, unknown>) => Promise<any>;
@@ -41,7 +41,8 @@ export interface CallRecorderHooks {
  * 导出函数（有返回值的，运行时的栈、分配内存那些不要）上下断点：入口读参数，出口（return、最后的 end）读表达式栈顶的返回值（wasm-frames.ts）。
  * 有地址的模块按地址下：刷新页面后 V8 在新加载的同一个模块里重新放上
  */
-interface WasmBp { fn: number; role: 'entry' | 'exit' | 'both'; byUrl: boolean }
+/** sid、col：下在哪个 WASM 脚本的哪个字节位置（刷新后调试器报不出这个断点的编号时按位置认，见 wasm-frames.ts 的 WasmLeftovers） */
+interface WasmBp { fn: number; role: 'entry' | 'exit' | 'both'; byUrl: boolean; sid: string; col: number }
 /** 最多记录几个 WASM 导出函数（名字像签名、加解密的排在前面）：大的模块导出几百个函数，一个个下断点要好几秒 */
 const WASM_FNS_MAX = 160;
 const WASM_SIGNER = /sign|encrypt|decrypt|crypt|hash|md5|sha|hmac|aes|sm[234]|token|encode|digest|nonce|cipher|key/i;
@@ -228,6 +229,19 @@ export class CallRecorder {
   private wasmBps = new Map<string, WasmBp>();
   private wasmFns: WasmFnRec[] = [];
   private wasmOpen: { fn: number; depth: number; row: CallRecordRow }[] = [];
+  /**
+   * 2026-12-07 gdtv.cn：WASM 断点按位置（脚本编号:字节位置）。页面刷新后 V8 沿用同一个 WASM 脚本，刷新前下的断点还在，
+   * 停下时调试器却报不出编号（hitBreakpoints 是空的）：按位置认出是哪个函数的入口、出口
+   */
+  private wasmAt = new Map<string, WasmBp>();
+  /** 页面刷新之后调试器还没重新报上来的 WASM 脚本（上面的断点调试器不认：报不出编号、撤不掉）；报上来时在同一处重新下 */
+  private wasmStale = new Set<string>();
+  /** 下过断点的 WASM 脚本（编号）：记录着的时候新报上来的别的模块也下上 */
+  private wasmArmed = new Set<string>();
+  /** 这一份文档里调试器报过的 WASM 脚本（编号） */
+  private wasmLive = new Set<string>();
+  /** 记录结束、函数太频繁不再记录时撤不掉、还留在模块里的 WASM 断点：停在那里直接继续，脚本再报上来时清掉 */
+  private leftovers = new WasmLeftovers();
   /** 记录着的时候关了浏览器缓存（停止时打开） */
   private cacheOff = false;
   /** 停在浏览器自带的函数上时取调用处的实参用的源码（按脚本编号，最近几份；太大的记 null 不取） */
@@ -330,6 +344,9 @@ export class CallRecorder {
     this.wasmBps.clear();
     this.wasmFns = [];
     this.wasmOpen = [];
+    this.wasmAt.clear();
+    this.wasmStale.clear();
+    this.wasmArmed.clear();
     this.hookedNow = null;
     this.watches = mergeWatches(plan.watches ?? []);
     this.watchArmed = false;
@@ -362,39 +379,91 @@ export class CallRecorder {
     return { points, watches, wasm };
   }
 
-  /** 页面里 WASM 模块导出的、有返回值的函数：入口、出口各下断点 */
-  private async armWasm(): Promise<{ label: string; ok: boolean; error?: string }[]> {
+  /**
+   * 页面里 WASM 模块导出的、有返回值的函数：入口、出口各下断点。fresh：只下还没下过的模块（记录着的时候调试器新报上来的：
+   * 刷新后 V8 重新编译了同样的字节、或页面新加载的模块）；同一份模块（key 相同）的函数还是同一条，已经不再记录的不下
+   */
+  private async armWasm(fresh = false): Promise<{ label: string; ok: boolean; error?: string }[]> {
     let mods: WasmModuleFuncs[] = [];
     try { mods = this.hooks.wasm?.() ?? []; } catch { mods = []; }
+    if (fresh) mods = mods.filter((m) => !this.wasmArmed.has(String(m.scriptId)));
+    if (!mods.length) return [];
+    const keyOf = (m: WasmModuleFuncs, index: number): string => (m.key ?? (/^https?:/i.test(m.url) ? m.url : m.scriptId)) + '#' + index;
     const state = new Map<number, { entry: boolean; error?: string }>();
-    // 名字像签名、加解密的在前；太多时只留前面的
-    const order = mods.flatMap((m) => m.funcs.filter((f) => f.results.length > 0 && !WASM_RUNTIME.test(f.name)).map((f) => ({ m, f })))
-      .sort((a, b) => Number(WASM_SIGNER.test(b.f.name)) - Number(WASM_SIGNER.test(a.f.name))).slice(0, WASM_FNS_MAX);
-    const keep = new Set(order.map((x) => x.f));
+    // 名字像签名、加解密的在前；太多时只留前面的（新报上来的模块里已经在记录的函数不占名额）
+    const known = (m: WasmModuleFuncs, index: number): WasmFnRec | undefined => this.wasmFns.find((x) => x.key === keyOf(m, index));
+    const cands = mods.flatMap((m) => m.funcs.filter((f) => f.results.length > 0 && !WASM_RUNTIME.test(f.name) && !known(m, f.index)?.muted).map((f) => ({ m, f })));
+    const order = cands.filter((x) => !known(x.m, x.f.index))
+      .sort((a, b) => Number(WASM_SIGNER.test(b.f.name)) - Number(WASM_SIGNER.test(a.f.name))).slice(0, Math.max(0, WASM_FNS_MAX - this.wasmFns.length));
+    const keep = new Set([...order, ...cands.filter((x) => known(x.m, x.f.index))].map((x) => x.f));
     for (const m of mods) {
+      const sid = String(m.scriptId);
+      this.wasmArmed.add(sid);
+      this.wasmLive.add(sid);
       const byUrl = /^https?:/i.test(m.url);
       for (const b of wasmBreakpoints(m, (f) => keep.has(f))) {
         // 有地址的按地址下：同一个地址的模块（字节相同、编译了几次）只算一份
-        const key = (byUrl ? m.url : m.scriptId) + '#' + b.f.index;
+        const key = keyOf(m, b.f.index);
         let fi = this.wasmFns.findIndex((x) => x.key === key);
-        if (fi < 0) fi = this.wasmFns.push({ key, label: 'WASM 导出函数 ' + b.f.name + '（' + wasmModuleName(m.url) + '）', name: b.f.name, url: m.url, params: b.f.params.length, results: b.f.results.length, recent: [], muted: false }) - 1;
+        if (fi < 0) fi = this.wasmFns.push({ key, label: 'WASM 导出函数 ' + b.f.name + '（' + wasmModuleName(m.url) + '）', name: b.f.name, url: wasmFrameUrl(m.url), params: b.f.params.length, results: b.f.results.length, recent: [], muted: false }) - 1;
         const st = state.get(fi) ?? { entry: false };
         state.set(fi, st);
+        const bp: WasmBp = { fn: fi, role: b.role, byUrl, sid, col: b.at };
         try {
           const r = byUrl ? await this.send('Debugger.setBreakpointByUrl', { url: m.url, lineNumber: 0, columnNumber: b.at })
-            : await this.send('Debugger.setBreakpoint', { location: { scriptId: m.scriptId, lineNumber: 0, columnNumber: b.at } });
+            : await this.send('Debugger.setBreakpoint', { location: { scriptId: sid, lineNumber: 0, columnNumber: b.at } });
           const id = String(r?.breakpointId ?? '');
           if (!id) continue;
-          this.wasmBps.set(id, { fn: fi, role: b.role, byUrl });
+          this.wasmBps.set(id, bp);
+          this.wasmAt.set(sid + ':' + b.at, bp);
+          this.leftovers.drop(sid, b.at);
           if (b.role !== 'exit') st.entry = true;
         } catch (e: any) {
-          // 同一个地址已经下过（同一个模块编译了几次）：算下上了
-          if (/already exists/i.test(String(e?.message ?? e)) && b.role !== 'exit') st.entry = true;
-          else st.error ??= String(e?.message ?? e).slice(0, 160);
+          // 同一个地址已经下过（同一个模块编译了几次，调试器把按地址下的断点也放进了这一个）：算下上了
+          if (/already exists/i.test(String(e?.message ?? e))) {
+            this.wasmAt.set(sid + ':' + b.at, bp);
+            if (b.role !== 'exit') st.entry = true;
+          } else st.error ??= String(e?.message ?? e).slice(0, 160);
         }
       }
     }
     return [...state].map(([fi, st]) => ({ label: this.wasmFns[fi].label, ok: st.entry, ...(st.entry ? {} : { error: st.error ?? '设不上断点' }) }));
+  }
+
+  /**
+   * 后台：调试器报了一个 WASM 脚本（字节已经取好）。页面刷新后 V8 沿用同一个脚本时会用同一个编号再报一次：
+   * 记录着的、刷新前按脚本编号下的断点在同一处重新下（之后停下报得出编号，停止时撤得掉）；没下过的模块下上；
+   * 留在模块里的旧断点清掉
+   */
+  onWasmScript(scriptId: string): void {
+    const sid = String(scriptId);
+    this.wasmLive.add(sid);
+    this.busy = this.busy.then(async () => {
+      try {
+        if (this.active && this.wasmStale.has(sid)) await this.readoptWasm(sid);
+        else if (this.active && !this.wasmArmed.has(sid)) {
+          const got = await this.armWasm(true);
+          const ok = got.filter((x) => x.ok);
+          if (ok.length) this.hooks.log('info', '记录加密调用：调试器新报上来的 WASM 模块上也下好了断点（' + [...new Set(ok.map((x) => x.label))].slice(0, 4).join('、') + (ok.length > 4 ? ' 等 ' + ok.length + ' 个' : '') + '）');
+        }
+        if (this.leftovers.has(sid)) await this.leftovers.sweep(this.send, sid);
+      } catch (e: any) {
+        this.hooks.log('warn', '记录加密调用：在新报上来的 WASM 模块上下断点时出错：' + String(e?.message ?? e).slice(0, 160));
+      }
+    });
+  }
+
+  /** 刷新后沿用的 WASM 脚本：刷新前按脚本编号下的断点在同一处再下一次（按地址下的调试器自己放回去了） */
+  private async readoptWasm(sid: string): Promise<void> {
+    this.wasmStale.delete(sid);
+    for (const bp of [...this.wasmAt.values()]) {
+      if (bp.sid !== sid || bp.byUrl || this.wasmFns[bp.fn]?.muted) continue;
+      try {
+        const r = await this.send('Debugger.setBreakpoint', { location: { scriptId: sid, lineNumber: 0, columnNumber: bp.col } });
+        const id = String(r?.breakpointId ?? '');
+        if (id) this.wasmBps.set(id, bp);
+      } catch { /* 已经有了 */ }
+    }
   }
 
   /**
@@ -506,6 +575,20 @@ export class CallRecorder {
     if (isFirstStatementPause(params)) {
       this.busy = this.busy.then(() => this.onFirstStatement(params, gen));
       return true;
+    }
+    // 2026-12-07 gdtv.cn：撤不掉、还留在 WASM 模块里的断点（停止记录前页面刷新过）：直接继续，不交给面板
+    if (this.leftovers.matches(params)) {
+      this.busy = this.busy.then(() => this.resumeIf(gen));
+      return true;
+    }
+    // 刷新后沿用的 WASM 脚本：刷新前下的断点还在，停下时报不出编号（hitBreakpoints 是空的）：按位置认
+    if (this.active && noHits(params)) {
+      const at = wasmPauseAt(params);
+      const bp = at ? this.wasmAt.get(at) : undefined;
+      if (bp) {
+        this.busy = this.busy.then(() => this.handleWasm(params, [bp], true, gen));
+        return true;
+      }
     }
     const hits: string[] = Array.isArray(params?.hitBreakpoints) ? params.hitBreakpoints.map(String) : [];
     // WASM 导出函数的入口、出口
@@ -656,6 +739,12 @@ export class CallRecorder {
       this.wasmBps.delete(id);
       this.retire(id);
       void this.send('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined);
+    }
+    // 刷新后还没重新下的（调试器不认、撤不掉）：记成留下的，停在那里直接继续，脚本再报上来时清掉
+    for (const [at, b] of [...this.wasmAt]) {
+      if (b.fn !== fi) continue;
+      this.wasmAt.delete(at);
+      if (this.wasmStale.has(b.sid)) this.leftovers.add(b.sid, [b.col]);
     }
     this.hooks.log('info', '记录加密调用：' + f.label + ' ' + (HOT_WINDOW_MS / 1000) + ' 秒里被调用了 ' + HOT_HITS + ' 多次，不再记录它');
     return true;
@@ -1053,9 +1142,17 @@ export class CallRecorder {
     this.bps.clear();
     this.wbps.clear();
     this.wasmBps.clear();
+    // 页面刷新后还没在同一处重新下的 WASM 断点：调试器不认，按编号撤不掉，记成留下的（见 WasmLeftovers）
+    const stale = new Set<string>();
+    for (const b of this.wasmAt.values()) if (this.wasmStale.has(b.sid)) { this.leftovers.add(b.sid, [b.col]); stale.add(b.sid); }
+    this.wasmAt.clear();
+    this.wasmStale.clear();
+    this.wasmArmed.clear();
     try { await this.busy; } catch { /* 忽略 */ }
     await this.dropFirstStmt();
     await Promise.all(ids.map((id) => this.send('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined)));
+    // 调试器已经重新报上来的脚本现在就清（还没报的等报上来时清）
+    for (const sid of stale) if (this.wasmLive.has(sid)) await this.leftovers.sweep(this.send, sid);
     await this.setCache(false);
     this.flushOpen();
     this.flush();
@@ -1067,12 +1164,18 @@ export class CallRecorder {
    * 调试器断开：全部失效，记录结束
    */
   reset(reason: string): void {
+    // 换了文档：调试器报过的 WASM 脚本要重新报；调试器断开：留下的断点也管不了了
+    this.wasmLive.clear();
+    if (!reason.startsWith('page')) this.leftovers.clear();
     if (!this.active) return;
     this.flushOpen();
     this.flush();
     if (reason.startsWith('page')) {
       for (const [id, b] of [...this.bps]) if (!b.byUrl) this.bps.delete(id);
-      for (const [id, b] of [...this.wasmBps]) if (!b.byUrl) this.wasmBps.delete(id);
+      // 2026-12-07 gdtv.cn：WASM 的断点不丢。实测页面刷新后 V8 沿用同一个 WASM 脚本（编号不变），按脚本编号下的断点还在、照样停，
+      // 原来在这里把它们从记着的里去掉，停下时又报不出编号（hitBreakpoints 是空的），当成用户的断点交给了面板，页面一直停在函数入口。
+      // 现在都留着：停下时按位置认（wasmAt），调试器把脚本重新报上来时在同一处重新下（onWasmScript）
+      for (const b of this.wasmAt.values()) this.wasmStale.add(b.sid);
       // 盯着的浏览器自带函数随旧文档失效：新文档的第一段脚本前重新下（「脚本第一条语句前暂停」一直开着）
       const old = [...this.wbps.keys()];
       for (const id of old) this.retire(id);
@@ -1091,6 +1194,10 @@ export class CallRecorder {
     this.bps.clear();
     this.wbps.clear();
     this.wasmBps.clear();
+    if (reason.startsWith('页面')) for (const b of this.wasmAt.values()) this.leftovers.add(b.sid, [b.col]);
+    this.wasmAt.clear();
+    this.wasmStale.clear();
+    this.wasmArmed.clear();
     // 调试器断开时打开的东西都已经没了；页面跳转后结束的：撤掉
     if (reason.startsWith('页面')) { void this.dropFirstStmt(); void this.setCache(false); } else { this.firstStmt = null; this.cacheOff = false; }
     this.hooks.emit({ kind: 'call-record-stopped', reason, total: this.seq });

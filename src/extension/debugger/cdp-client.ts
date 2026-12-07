@@ -4,6 +4,7 @@
  */
 import { isDebuggerStatementAt, muteBreakpointParams, shouldMuteAnonymous, stackHasRecursion } from '../../core/debugger-statement.js';
 import { FIRST_STATEMENT_URL } from './call-recorder.js';
+import { isWasmFrame } from './wasm-frames.js';
 import { setCookieExpiry } from '../../core/value-history.js';
 import type {
   DebuggerConnectionStatus,
@@ -373,7 +374,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     // 记录加密调用自己加在新文档最前面的那句 debugger（call-recorder.ts）：不是页面的，不按反调试处理。
     // 认脚本编号：暂停给的帧没有地址（CallFrame.url 已经不填了），脚本解析时给的地址是它的 sourceURL
     if (p?.reason === 'other' && firstStmtScripts.get(tabId)?.has(String(p.callFrames?.[0]?.location?.scriptId ?? ''))) { p.obFirstStatement = true; deliverPaused(tabId, p); return; }
-    if (!skipDebuggerOff.has(tabId) && p?.reason === 'other' && !(Array.isArray(p.hitBreakpoints) && p.hitBreakpoints.length)) {
+    // 2026-12-07 gdtv.cn：停在 WASM 里的（WASM 没有 debugger 语句）不用看是不是 debugger：原来要取一遍这个脚本的源码，
+    // WASM 脚本给的是整个模块的字节（几百 KB），每次都取
+    if (!skipDebuggerOff.has(tabId) && p?.reason === 'other' && !(Array.isArray(p.hitBreakpoints) && p.hitBreakpoints.length) && !isWasmFrame(p.callFrames?.[0])) {
       void skipIfDebuggerStatement(tabId, '', p).then(
         (skipped) => { if (!skipped && attachedTabs.has(tabId)) deliverPaused(tabId, p); },
         () => { if (attachedTabs.has(tabId)) deliverPaused(tabId, p); },
