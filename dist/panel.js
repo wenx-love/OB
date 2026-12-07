@@ -11725,6 +11725,26 @@ function jsonpCallback(url, response) {
   });
   return hit;
 }
+const JSONP_HEAD = new RegExp(
+  `^\\uFEFF?(?:\\s|\\/\\*[\\s\\S]*?\\*\\/|\\/\\/[^\\n]*\\n|;|try\\s*\\{)*(?:typeof\\s+[\\w$.]+\\s*[!=]==?\\s*(['"])(?:function|undefined)\\1\\s*&&\\s*)?(?:[\\w$.]+\\s*&&\\s*)?(?:(?:window|self|globalThis)\\[(['"])[A-Za-z_$][\\w$]*\\2\\]|[A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)*)\\s*\\(\\s*(?=[{[])`
+);
+const JSONP_TAIL = /\s*\)\s*;?\s*(?:\}\s*catch\s*\(\s*[\w$]+\s*\)\s*\{[^{}]*\}\s*;?\s*)?$/;
+function jsonpParts(text) {
+  const m = JSONP_HEAD.exec(text.slice(0, 600));
+  if (!m) return null;
+  const head = m[0];
+  const from = Math.max(head.length, text.length - 300);
+  const t = JSONP_TAIL.exec(text.slice(from));
+  if (!t) return null;
+  let value;
+  try {
+    value = JSON.parse(text.slice(head.length, from + t.index));
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== "object") return null;
+  return { head, value, tail: text.slice(from + t.index) };
+}
 const SIGNED_WORDS = /* @__PURE__ */ new Set(["sign", "signature", "sig", "token", "hash", "digest", "checksum", "crc", "encrypt", "encrypted", "enc", "cipher", "ciphertext", "secret"]);
 function signedNumber(f) {
   const v = f.value.trim();
@@ -18769,10 +18789,10 @@ function provHead(cls, label, text, o = {}) {
   if (o.tip) d.title = o.tip;
   return d;
 }
-function provEvidence(text) {
+function provEvidence(text, o = {}) {
   const d = provLine("info", text);
   d.dataset.role = "ev";
-  if (text.startsWith("依据：")) d.style.display = "none";
+  if (o.hide || text.startsWith("依据：")) d.style.display = "none";
   return d;
 }
 function provClick(el, tip, onClick) {
@@ -19547,10 +19567,10 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
   const sized = shape.bytes ? digestsOfSize(shape.bytes.length) : [];
   if (sized.length) out.push(provEvidence("值是 " + shape.text + "：" + sized.join("、") + " 的输出" + (shape.bytes.length === 64 ? "、SM2 或 ECDSA 签名的 r ‖ s" : "") + "是这么长，但别的 " + shape.bytes.length * 8 + " 位的值（截短的摘要、随机数、密文）也是，只凭长度定不了"));
   if (dg && dg.kinds.length) {
-    out.push(provEvidence("重算摘要：用这次请求里的 " + atoms.length + " 个值" + (salts.length ? "、写入位置和摘要调用附近的 " + salts.length + " 个字面量" : "") + "，按 " + dg.kinds.join("、") + "（连同 HMAC、套两层）的常见拼法在本地算了 " + dg.tried + " 次，没有一次算出这个值" + (dg.timedOut ? "（组合太多，没试完）" : "") + "——可能是拼法不在试过的这些里，也可能输入里有请求之外的东西（密钥、设备信息、别的接口给的值、随机数），或者算法不是标准的"));
+    out.push(provEvidence("重算摘要：用这次请求里的 " + atoms.length + " 个值" + (salts.length ? "、写入位置和摘要调用附近的 " + salts.length + " 个字面量" : "") + "，按 " + dg.kinds.join("、") + "（连同 HMAC、套两层）的常见拼法在本地算了 " + dg.tried + " 次，没有一次算出这个值" + (dg.timedOut ? "（组合太多，没试完）" : "") + "——可能是拼法不在试过的这些里，也可能输入里有请求之外的东西（密钥、设备信息、别的接口给的值、随机数），或者算法不是标准的", { hide: true }));
   }
   if (cipher) {
-    out.push(provEvidence(cipher.used.length ? "当密文解：" + cipher.used.length + " 个脚本里的 " + cipher.siteCount + " 处加密调用附近的 " + cipher.literals + " 个字面量" + (cipher.live ? "、加密函数闭包里读到的 " + cipher.live + " 个值" : "") + "当密钥，按标准的 AES / SM4 / 3DES / DES / RC4 试了 " + cipher.tried + " 种组合，都解不开" + (shape.bytes && shape.bytes.length <= 32 ? "（密文只有 " + shape.bytes.length + " 个字节：这么多组合里碰巧解出几个可见字符的不算，要填充和明文加起来的证据足够才算）" : "") : "当密文解：脚本里没找到写成 x.encrypt(…) 的加密调用，没有可以试的密钥"));
+    out.push(provEvidence(cipher.used.length ? "当密文解：" + cipher.used.length + " 个脚本里的 " + cipher.siteCount + " 处加密调用附近的 " + cipher.literals + " 个字面量" + (cipher.live ? "、加密函数闭包里读到的 " + cipher.live + " 个值" : "") + "当密钥，按标准的 AES / SM4 / 3DES / DES / RC4 试了 " + cipher.tried + " 种组合，都解不开" + (shape.bytes && shape.bytes.length <= 32 ? "（密文只有 " + shape.bytes.length + " 个字节：这么多组合里碰巧解出几个可见字符的不算，要填充和明文加起来的证据足够才算）" : "") : "当密文解：脚本里没找到写成 x.encrypt(…) 的加密调用，没有可以试的密钥", { hide: true }));
   }
   const checked = [.../* @__PURE__ */ new Set([...modified.map((x) => x.sc), ...prepared.map((x) => x.sc), ...libs])].slice(0, 8);
   const own = new Set(prepared.filter((x) => x.writers.length).map((x) => x.sc));
@@ -21489,7 +21509,7 @@ async function processLines(c, alive) {
   if (proc.folded) tail.push("另有 " + proc.folded + " 次调用只是换写法（文字 ↔ 字节、十六进制、Base64、把几段接起来），已经并进上面各步");
   if (others.length) tail.push("「每次相同 / 每次不同」是和同一个函数的另外 " + others.length + " 次调用比出来的");
   tail.push("每一步写的都是这次调用里记录到的值，按值对出来的；函数里面具体怎么算，点那一步看代码");
-  out.push(provEvidence(tail.join("；")));
+  out.push(provEvidence(tail.join("；"), { hide: true }));
   return out;
 }
 function traceStatusLine(c) {
@@ -22498,10 +22518,11 @@ async function showBodyProvenance(r, f, out) {
     const h = got.hit;
     lines.push(provHead("ok", "明文", "", { hint: candHitHint(h, "请求体") }));
     lines.push(bodyBlock(plainTextOf(h.plain, h.json), { plain: true }));
-    lines.push(provHead("warn", "加密方式", "不确定"), provEvidence("上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法" + (local.used.length ? "；在本地按标准的 AES / SM4 / 3DES / DES / RC4 试了 " + local.tried + " 种组合，都解不开" : "")));
+    lines.push(provHead("warn", "加密方式", "不确定"), provEvidence("上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法"));
+    if (local.used.length) lines.push(provEvidence("在本地按标准的 AES / SM4 / 3DES / DES / RC4 试了 " + local.tried + " 种组合，都解不开", { hide: true }));
   } else {
     lines.push(provHead("warn", "加密方式", "不确定"));
-    lines.push(provEvidence("没解出来。" + (local.used.length ? "在本地按标准的 AES / SM4 / 3DES / DES / RC4 试了 " + local.tried + " 种组合（" + local.siteCount + " 处加密调用附近的 " + local.literals + " 个字面量" + (local.live ? "、加密函数闭包里的 " + local.live + " 个值" : "") + "当密钥），都解不开" : "脚本里没找到写成 x.encrypt(…) 的加密调用，没有可以在本地试的密钥") + "；" + (cands.length ? "页面里的解密函数试了 " + Math.min(cands.length, 16) + " 个，都没解出明文：" + got.tries.slice(0, 4).join("；") : "页面里没找到解密函数（名字像 decrypt，或里面调用了 x.decrypt(…)）")));
+    lines.push(provEvidence("没解出来。" + (local.used.length ? "在本地按标准的 AES / SM4 / 3DES / DES / RC4 试了 " + local.tried + " 种组合（" + local.siteCount + " 处加密调用附近的 " + local.literals + " 个字面量" + (local.live ? "、加密函数闭包里的 " + local.live + " 个值" : "") + "当密钥），都解不开" : "脚本里没找到写成 x.encrypt(…) 的加密调用，没有可以在本地试的密钥") + "；" + (cands.length ? "页面里的解密函数试了 " + Math.min(cands.length, 16) + " 个，都没解出明文：" + got.tries.slice(0, 4).join("；") : "页面里没找到解密函数（名字像 decrypt，或里面调用了 x.decrypt(…)）"), { hide: true }));
   }
   const during = callRec.startedAt > 0 && r.time >= callRec.startedAt && (callRec.active || !callRec.stoppedAt || r.time <= callRec.stoppedAt);
   if (recorded.note) lines.push(provLine("info", recorded.note));
@@ -22598,6 +22619,9 @@ function bodyBlock(text, o = {}) {
             pretty = JSON.stringify(JSON.parse(s), null, 2);
           } catch {
           }
+        } else {
+          const jp = jsonpParts(s);
+          if (jp) pretty = jp.head.trimEnd() + JSON.stringify(jp.value, null, 2) + jp.tail.trimStart();
         }
       }
       if (pretty !== null) shown = pretty;
@@ -23665,7 +23689,7 @@ async function showResponseIn(r, out) {
   if (recPlain) {
     lines.push(provHead("ok", "明文", "", { hint: "记录到的这次解密调用（" + recPlain.label + "）返回的" }));
     lines.push(bodyBlock(plainTextOf(recPlain.text, recPlain.json), { plain: true }));
-    lines.push(provHead("warn", "加密方式", "不确定"), provEvidence("上面的明文是页面自己的解密函数这次返回的，由此看不出它用的是什么算法；" + localNote([local])));
+    lines.push(provHead("warn", "加密方式", "不确定"), provEvidence("上面的明文是页面自己的解密函数这次返回的，由此看不出它用的是什么算法"), provEvidence(localNote([local]), { hide: true }));
     lines.push(...recPlace ?? [], ...pairLines(recPlain.text, recPlain.json, "").lines);
     finish2(false);
     return;
@@ -23687,7 +23711,12 @@ async function showResponseIn(r, out) {
       await showLocal(partial);
       return;
     }
-    finish2(false, provHead("warn", "加密方式", "不确定"), provEvidence("没解出来。" + localNote(locals) + "。在调用栈上的脚本和当前脚本里也没找到解密函数（名字像 decrypt / decode，或里面调用了 AES.decrypt 一类的函数）。可以在处理返回内容的地方下断点，看是哪个函数把它变成明文的"));
+    finish2(
+      false,
+      provHead("warn", "加密方式", "不确定"),
+      provEvidence("没解出来。" + localNote(locals) + "。在调用栈上的脚本和当前脚本里也没找到解密函数（名字像 decrypt / decode，或里面调用了 AES.decrypt 一类的函数）", { hide: true }),
+      provEvidence("可以在处理返回内容的地方下断点，看是哪个函数把它变成明文的")
+    );
     return;
   }
   if (value.length > 512 * 1024) {
@@ -23722,7 +23751,7 @@ async function showResponseIn(r, out) {
       await showLocal(partial);
       return;
     }
-    finish2(false, provHead("warn", "加密方式", "不确定"), provEvidence("没解出来。" + localNote(locals) + "。页面里的函数试了 " + Math.min(cands.length, 16) + " 个候选，都没解出明文：" + tries.slice(0, 6).join("；")), ...recPlace ?? [recordHintLine()]);
+    finish2(false, provHead("warn", "加密方式", "不确定"), provEvidence("没解出来。" + localNote(locals) + "。页面里的函数试了 " + Math.min(cands.length, 16) + " 个候选，都没解出明文：" + tries.slice(0, 6).join("；"), { hide: true }), ...recPlace ?? [recordHintLine()]);
     return;
   }
   const h = hit;
@@ -23732,7 +23761,7 @@ async function showResponseIn(r, out) {
     const det = localHitLines(partial, info.encoded[0].path);
     if (!await withParamOrigins(partial.hit, det, r, "返回内容 " + info.encoded[0].path, () => seq === respSeq)) return;
     lines.push(...det);
-  } else lines.push(provHead("warn", "加密方式", "不确定"), provEvidence("上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法；" + localNote(locals)));
+  } else lines.push(provHead("warn", "加密方式", "不确定"), provEvidence("上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法"), provEvidence(localNote(locals), { hide: true }));
   const place = recPlace ?? await codePlaceRows({ sc: h.sc, code: h.sc.source, restored: false }, { start: h.o.start, end: h.o.end, fn: h.c.label }, "解密", "resp", () => seq === respSeq, false);
   if (seq !== respSeq || !place) return;
   lines.push(...place);
