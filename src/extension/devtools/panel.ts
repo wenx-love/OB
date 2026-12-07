@@ -5015,7 +5015,7 @@ async function vmBelow(c: CallRecordRow, upTo: number, alive: () => boolean): Pr
 function vmText(c: CallRecordRow, v: { frame: number; spot: VmInterpreterSpot }, did: string): string {
   const s = v.spot;
   return '帧 #' + v.frame + '（' + nativeFrameText(c.frames[v.frame]) + '）在一个 JSVMP 解释器里：函数 ' + (s.fnName || '(匿名函数)') + '，' + DISPATCH_TEXT[s.dispatch] + '，' + s.handlers + ' 个处理分支'
-    + (s.programLength ? '，字节码 ' + s.programLength + ' 个' : '') + '。' + did + '是解释器一条条执行字节码做的，算法不以源码的形式出现';
+    + (s.programLength !== null ? '，字节码 ' + s.programLength + ' 个' : '，字节码运行时组装，长度未知') + '。' + did + '是解释器一条条执行字节码做的，算法不以源码的形式出现';
 }
 /** 一帧在哪：左侧列表里有这个脚本的照常写；没有的（eval 出来的）写「没有地址的脚本」和它有多大 */
 function nativeFrameText(fr: CallRecordFrame): string {

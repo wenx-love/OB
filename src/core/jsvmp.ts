@@ -38,6 +38,11 @@ export interface VmHandler {
   detailNode: t.Node | null;
   /** 处理代码里另外从字节码读的操作数个数 */
   operands: number;
+  /**
+   * 2026-12-07 指令 A2：operands 里从另一条流读的那些（双流解释器，见 VmInterpreter.streams），每个一项：流的写法 Y[q]、
+   * 经哪个同层取值函数读的（原名）；节点给说明文字用，还原视图里显示改名之后的名字。取指那条流的读取不在这里
+   */
+  operandFrom: { stream: string; helper: string | null; program: t.Node; pc: t.Node; helperNode: t.Node | null }[];
   /** 表分发：处理函数里状态对象的参数名（在处理函数里读 pc 要用它）；其余为 null */
   stateParam: string | null;
   /** 处理代码在分析所用源码里的起止 */
@@ -72,8 +77,10 @@ export interface VmInterpreter {
    * 只是标识，不是可以求值的写法：charCodeAt 的流在页面里求 _$as[_$_d] 得到的是字符，不是字符编码
    */
   streams: string[];
+  /** 另一条流经哪些同层取值函数读（原名，瑞数是 _$gZ 这样的一个）；直接写在分支里读的不算 */
+  operandHelpers: string[];
   evidence: string[];
-  /** 字节码是字面量（数组、字符串）时的长度 */
+  /** 字节码是字面量（数组、字符串）时的长度；运行时才组装出来的（瑞数）为 null，evidence 里写明 */
   programLength: number | null;
 }
 
@@ -400,7 +407,7 @@ interface HandlerFacts {
    * 算不算操作数要等所有分支看完，在 evaluate 里定：分发够不够大、有没有解释器式的跳转、指针有没有被分支重新定位、
    * 容器有没有被写过、是不是取指那个容器换了个名字
    */
-  otherReads: { programKey: string; pcKey: string; stream: string; helper: string | null }[];
+  otherReads: { programKey: string; pcKey: string; stream: string; helper: string | null; program: t.Node; pc: t.Node; helperNode: t.Node | null }[];
   /** 处理代码往里写的容器：X[…] = …、X[…] += …、X[…]++、X.push(…)/pop/shift/unshift/splice */
   writes: Set<string>;
   /**
@@ -593,14 +600,14 @@ function factsOf(h: RawHandler, programKey: string, pcKey: string, sub: Map<stri
   const f: HandlerFacts = { mainReads: 0, otherReads: [], writes: new Set(), vmJump: false, carried: new Set(), stackUses: new Map(), operandIndexed: new Map() };
   const getters = level ? helperReads(h, level) : [];
   // 操作数：取指那条流在分支里的直读（和原来一样）；另一条流（双流解释器，瑞数 RS6）见 HandlerFacts.otherReads
-  const take = (r: ProgramRead, written: boolean, helper: string | null): void => {
+  const take = (r: ProgramRead, written: boolean, helper: string | null, helperNode: t.Node | null = null): void => {
     if (r.programKey === programKey) {
       // 取指的容器只认分支里用取指的指针直读。经函数读的不算：peek()、next()、u8() 是词法分析、二进制解码的读取接口；
       // 同一个容器换个指针读（s.charCodeAt(j++) 向前看）也不是另一条流（2026-12-07 ob-recover-41 的反例）
       if (r.pcKey === pcKey && !helper) f.mainReads++;
       return;
     }
-    if (!written && advances(r)) f.otherReads.push({ programKey: r.programKey, pcKey: r.pcKey, stream: r.programKey + '[' + r.pcKey + ']', helper });
+    if (!written && advances(r)) f.otherReads.push({ programKey: r.programKey, pcKey: r.pcKey, stream: r.programKey + '[' + r.pcKey + ']', helper, program: r.program, pc: r.pc, helperNode });
   };
   // 直接存了操作数的临时变量（a = C[pc++]）
   const operandTemps = new Set<string>();
@@ -664,7 +671,7 @@ function factsOf(h: RawHandler, programKey: string, pcKey: string, sub: Map<stri
       }
     }
   });
-  for (const { name, reads } of getters) for (const r of reads) take(r, false, name);
+  for (const { name, reads, call } of getters) for (const r of reads) take(r, false, name, call.callee);
   if (level) {
     // 每个指针在这个分支里最早一次重新定位在哪结束；读取（经取值函数的按调用处）在它之后开始的，是定位之后再读
     const relocEnd = new Map<string, number>();
@@ -1026,7 +1033,8 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
     const c = classify(h, { programKey, pcKey, stackKey, registers, consts, sub: subOf(h), functionHandlers: kind === 'table' });
     histogram[c.kind] = (histogram[c.kind] ?? 0) + 1;
     const first = h.stmts[0]?.node, last = h.stmts[h.stmts.length - 1]?.node;
-    handlers.push({ labels: h.labels, node: h.node, kind: c.kind, detail: c.detail, detailNode: c.detailNode ?? null, operands: reads[i], stateParam: h.stateParam,
+    handlers.push({ labels: h.labels, node: h.node, kind: c.kind, detail: c.detail, detailNode: c.detailNode ?? null, operands: reads[i],
+      operandFrom: kept[i].map((o) => ({ stream: o.stream, helper: o.helper, program: o.program, pc: o.pc, helperNode: o.helperNode })), stateParam: h.stateParam,
       start: h.fn ? h.fn.node.start ?? null : first?.start ?? null, end: h.fn ? h.fn.node.end ?? null : last?.end ?? null });
   });
   const n = handlers.length;
@@ -1040,6 +1048,7 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
   const medium = n >= 10 && operandHandlers >= 2 && (stackHandlers >= 3 || regHandlers >= 3 || jumpHandlers >= 1) && density >= 0.3;
   if (!high && !medium) return null;
   const fn = lp.getFunctionParent() as NodePath<t.Function> | null;
+  const programLength = programLengthOf(r.read, r.fetchStmt, fn);
   // 字节码流：取指的那条在前，其余按用到它的分支数从多到少
   const main = programKey + '[' + pcKey + ']';
   const others = new Map<string, number>();
@@ -1055,6 +1064,8 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
     ...(stackKey ? [stackHandlers + ' 个分支用操作数栈 ' + stackKey] : []),
     ...(regHandlers ? [regHandlers + ' 个分支读写寄存器'] : []),
     jumpHandlers + ' 个分支改写指令指针（跳转）',
+    // 2026-12-07 指令 A2：源码里不是字面量（瑞数的字节码运行时才组装出来），写明，不留空
+    ...(programLength === null ? ['字节码运行时组装，长度未知'] : []),
   ];
   let stackNode = stackKey ? findKeyNode(raw, stackKey, (h) => subOf(h)) : null;
   // 表分发：栈是状态对象的属性，显示时接在取指处的状态对象节点后面（改名后跟着变）
@@ -1079,8 +1090,9 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
     handlers,
     histogram,
     streams: [main, ...second],
+    operandHelpers: helperNames,
     evidence,
-    programLength: programLengthOf(r.read, r.fetchStmt, fn),
+    programLength,
   };
 }
 
@@ -1101,16 +1113,49 @@ function findKeyNode(raw: RawHandler[], key: string, subOf: (h: RawHandler) => M
 /** 解释器那一行的说明；show 把节点写成右栏里显示的样子（改名之后） */
 export function interpreterNote(vm: VmInterpreter, show: (n: t.Node) => string): string {
   const how = vm.dispatch === 'switch' ? 'switch 分发' : vm.dispatch === 'table' ? '处理函数表分发' : 'if 树分发';
-  const top = Object.entries(vm.histogram).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => VM_KIND_TEXT[k as VmOpKind] + ' ' + v).join('、');
+  const top = kindCounts(vm).slice(0, 6).map(([k, v]) => k + ' ' + v).join('、');
   return 'JSVMP 解释器（' + how + '，' + vm.handlers.length + ' 个分支，' + (vm.confidence === 'high' ? '把握大' : '把握一般') + '）：指令指针 ' + show(vm.pcNode)
-    + '，字节码 ' + show(vm.programNode) + (vm.programLength !== null ? '（' + vm.programLength + ' 项）' : '')
+    + '，字节码 ' + show(vm.programNode) + (vm.programLength !== null ? '（' + vm.programLength + ' 项）' : '（运行时组装，长度未知）')
     + (vm.stackNode ? '，操作数栈 ' + show(vm.stackNode) : '')
     + '。分支类别按代码形状推测：' + top + '。不反编译；运行时记录见「虚拟机」页';
+}
+
+/** 分支里只是调用取值函数读操作数（_$_W = _$gZ()）：按代码形状归成了「调用（_$gZ）」，显示时写成读操作数 */
+function readsViaGetterOnly(h: VmHandler): boolean {
+  return h.kind === 'call' && (h.operandFrom ?? []).some((o) => o.helper !== null && o.helper === h.detail);
+}
+
+/** 分支类别的计数（显示用，多的在前）：只调用取值函数读操作数的分支归成「读操作数」，不算「调用」 */
+export function kindCounts(vm: Pick<VmInterpreter, 'handlers' | 'histogram'>): [string, number][] {
+  const counts = new Map<string, number>();
+  for (const [k, n] of Object.entries(vm.histogram)) counts.set(VM_KIND_TEXT[k as VmOpKind], n ?? 0);
+  const getter = vm.handlers.filter(readsViaGetterOnly).length;
+  if (getter) {
+    const call = VM_KIND_TEXT.call;
+    const left = (counts.get(call) ?? 0) - getter;
+    if (left > 0) counts.set(call, left); else counts.delete(call);
+    counts.set('读操作数', getter);
+  }
+  return [...counts].sort((a, b) => b[1] - a[1]);
 }
 
 export function handlerNote(h: VmHandler, show?: (n: t.Node) => string): string {
   const labels = h.labels.filter((l) => l !== 'default');
   const head = labels.length ? '指令 ' + labels.join('、') : '其余指令';
   const detail = h.detailNode && show ? show(h.detailNode) : h.detail;
-  return head + '：' + VM_KIND_TEXT[h.kind] + (detail ? '（' + detail + '）' : '') + (h.operands ? '，读 ' + h.operands + ' 个操作数' : '');
+  const kind = VM_KIND_TEXT[h.kind] + (detail ? '（' + detail + '）' : '');
+  const from = h.operandFrom ?? [];
+  if (!from.length) return head + '：' + kind + (h.operands ? '，读 ' + h.operands + ' 个操作数' : '');
+  // 2026-12-07 指令 A2：操作数来自另一条流（瑞数 RS6）时写明来自哪条流、经哪个取值函数读。
+  // 分支里只是调用取值函数（_$_W = _$gZ()）时，按代码形状归的「调用（_$gZ）」不对：那是在读操作数，不写这个类别
+  const name = (n: t.Node | null, raw: string): string => (n && show ? show(n) : raw);
+  const streams: string[] = [], helpers: string[] = [];
+  for (const o of from) {
+    const st = show ? show(o.program) + '[' + show(o.pc) + ']' : o.stream;
+    if (!streams.includes(st)) streams.push(st);
+    if (o.helper) { const hn = name(o.helperNode, o.helper); if (!helpers.includes(hn)) helpers.push(hn); }
+  }
+  const main = h.operands - from.length;
+  return head + '：' + (readsViaGetterOnly(h) ? '' : kind + '，') + '读 ' + h.operands + ' 个操作数，' + (main ? main + ' 个来自取指那条流，' + from.length + ' 个' : '')
+    + '来自 ' + streams.join('、') + (helpers.length ? '，经同层 ' + helpers.join('、') + ' 读取' : '');
 }

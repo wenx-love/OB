@@ -176,8 +176,10 @@ export function initVmPanel(ctx: VmPanelCtx) {
         void ctx.jump(cdpLoc(s, v.fetch.lineNumber, v.fetch.columnNumber)).then((why) => { if (why) ctx.log('warn', '定位解释器：' + why); });
       });
       line1.appendChild(go);
-      const line2 = el('div', 'vm-item-sub', '指令指针 ' + v.pc + '，取指 ' + v.opcode + (v.stack ? '，栈 ' + v.stack : '') + (v.programLength !== null ? '，字节码 ' + v.programLength + ' 项' : ''));
-      const hist = Object.entries(v.histogram).sort((a, b) => b[1] - a[1]).map(([k, n]) => VM_KIND_TEXT[k as keyof typeof VM_KIND_TEXT] + ' ' + n).join('、');
+      // 双流解释器（瑞数）：操作码一条流、操作数另一条流，两条都写出来
+      const operand = v.streams && v.streams.length > 1 ? ' / 操作数 ' + v.streams.slice(1).join('、') + (v.operandHelpers?.length ? '（经同层 ' + v.operandHelpers.join('、') + ' 读取）' : '') : '';
+      const line2 = el('div', 'vm-item-sub', '指令指针 ' + v.pc + '，取指 ' + v.opcode + operand + (v.stack ? '，栈 ' + v.stack : '') + (v.programLength !== null ? '，字节码 ' + v.programLength + ' 项' : '，字节码运行时组装，长度未知'));
+      const hist = (v.kinds ?? Object.entries(v.histogram).sort((a, b) => b[1] - a[1]).map(([k, n]) => [VM_KIND_TEXT[k as keyof typeof VM_KIND_TEXT], n] as [string, number])).map(([k, n]) => k + ' ' + n).join('、');
       const line3 = el('div', 'vm-item-sub', '分支类别（按代码形状推测）：' + hist);
       box.append(line1, line2, line3);
       list.appendChild(box);

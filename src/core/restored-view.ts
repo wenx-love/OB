@@ -44,7 +44,7 @@ import { annotateEvalStrings, attachEvalAnnotations, type EvalArgEvidence } from
 import { applySemanticNames, moveNotesToLineEndMapped, addLineNote, type SemanticPlanItem } from './semantic-names.js';
 import { removeDeadDecoders, implicitGlobalAssignments } from './dead-decoder.js';
 import { detectCryptoConstants, findingNote, hashCandidates, STANDARD_VECTORS } from './crypto-detect.js';
-import { detectInterpreters, interpreterNote, handlerNote, type VmOpKind } from './jsvmp.js';
+import { detectInterpreters, interpreterNote, handlerNote, kindCounts, type VmOpKind } from './jsvmp.js';
 import { isDirectEvalCall } from './eval-scope.js';
 import { apiRoleNames, isFixedBinding } from './api-roles.js';
 import { applyReadableNames } from './readable-names.js';
@@ -163,8 +163,14 @@ export interface VmInterpreterView {
   stack: string | null;
   stateBase: string | null;
   programLength: number | null;
+  /** 字节码流（原名，Y[q]）：第一条是取指的那条，其余是另外读操作数的流（双流解释器，瑞数）；见 VmInterpreter.streams */
+  streams: string[];
+  /** 另一条流经哪些同层取值函数读（原名） */
+  operandHelpers: string[];
   handlers: { labels: (number | string)[]; kind: VmOpKind; detail: string; operands: number; stateParam: string | null; start: number | null; end: number | null; note: string }[];
   histogram: Partial<Record<VmOpKind, number>>;
+  /** 分支类别的计数（显示用，多的在前）：只调用取值函数读操作数的分支算「读操作数」，见 jsvmp kindCounts */
+  kinds: [string, number][];
   evidence: string[];
   /** 右栏那一行的说明（显示名） */
   note: string;
@@ -819,7 +825,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
       fn: fs0 && fs0.exact && typeof v.fn!.end === 'number' ? { start: fs0.offset, end: Math.max(fs0.offset, mapEnd(v.fn!.end)) } : null,
       fetch: { offset: fo.offset, lineNumber: pos.line - 1, columnNumber: pos.column },
       pc: v.pc, program: v.program, opcode: v.opcode, stack: v.stack, stateBase: v.stateBase, programLength: v.programLength,
-      handlers, histogram: v.histogram, evidence: v.evidence, note,
+      streams: v.streams, operandHelpers: v.operandHelpers, handlers, histogram: v.histogram, kinds: kindCounts(v), evidence: v.evidence, note,
     });
     changes.push({ kind: 'static', rule: 'jsvmp-interpreter', line: pos.line, column: pos.column, exact: true, original: v.evidence[0], replaced: note });
   }
