@@ -6,7 +6,8 @@ import { isDebuggerStatementAt, muteBreakpointParams, shouldMuteAnonymous, stack
 import { FIRST_STATEMENT_URL } from './call-recorder.js';
 import { isWasmFrame } from './wasm-frames.js';
 import { setCookieExpiry } from '../../core/value-history.js';
-import { parseSetCookie, type ChallengeRoundMeta } from '../../core/ruishu-round.js';
+import type { ChallengeRoundMeta } from '../../core/ruishu-round.js';
+import { parseSetCookie } from '../../core/set-cookie.js';
 import type {
   DebuggerConnectionStatus,
   DebuggerPausedInfo,
@@ -424,22 +425,22 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const id = String((params as any)?.requestId ?? '');
     const doc = challengeDocs.get(tabId + '|' + id);
     if (doc) {
-      challengeDocs.delete(tabId + '|' + id);
-      void sendCommand(tabId, 'Network.getResponseBody', { requestId: id }, 5000).then((r: any) => {
-        // 2026-12-07 指令 B（导出这一轮）：配对用的 loaderId、返回头（原始的优先）、Set-Cookie 的名字和值、请求时的 UA。
-        // 取到 HTML 之后再拿原始返回头：responseReceivedExtraInfo 偶尔比 loadingFinished 晚到
-        const extra = challengeExtra.get(tabId + '|' + id);
-        challengeExtra.delete(tabId + '|' + id);
-        const headers = headerPairs(extra?.headers ?? doc.headers);
-        const round: ChallengeRoundMeta = { loaderId: doc.loaderId, protocol: doc.protocol, statusText: doc.statusText, headersText: extra?.headersText ?? null, headers,
-          setCookies: headers.filter(([k]) => k.toLowerCase() === 'set-cookie').map(([, v]) => parseSetCookie(v)).filter((c): c is NonNullable<typeof c> => !!c).map((c) => ({ name: c.name, value: c.value })),
-          userAgent: docUa.get(tabId + '|' + id) ?? null, capturedAt: doc.at };
-        const html = bodyText(r);
-        if (!html || !attachedTabs.has(tabId)) return;
+      const key = tabId + '|' + id;
+      challengeDocs.delete(key);
+      void (async () => {
+        let html = '';
+        try { html = bodyText(await sendCommand(tabId, 'Network.getResponseBody', { requestId: id }, 5000)); } catch { /* 已经换了文档：取不到 */ }
+        // 2026-12-07 指令 B（导出这一轮）：只在返回 412 的文档上给配对用的 loaderId、返回头（原始的优先）、Set-Cookie 的名字和值、
+        // 请求实际带的 Cookie、请求时的 UA。别的状态码不给（cf 审查低 15：原来 202、401、403、429、503 也把 Set-Cookie 原值送进面板）
+        const round = doc.status === 412 ? await roundMetaOf(key, doc) : undefined;
+        docReqCookies.delete(key);
+        challengeExtra.delete(key);
+        // 正文没取到：412 照样交给面板（「导出这一轮」写明为什么不导出），别的状态码和原来一样算了
+        if ((!html && !round) || !attachedTabs.has(tabId)) return;
         const max = 512_000;
-        emit(tabId, { type: 'debugger-event', event: { kind: 'network-document-html', requestId: id, url: doc.url, status: doc.status, html: html.slice(0, max), ...(html.length > max ? { truncated: true } : {}), round } });
-      }).catch(() => { /* 已经换了文档：取不到 */ });
-    }
+        emit(tabId, { type: 'debugger-event', event: { kind: 'network-document-html', requestId: id, url: doc.url, status: doc.status, html: html.slice(0, max), ...(html.length > max ? { truncated: true } : {}), ...(round ? { round } : {}) } });
+      })().catch(() => { /* 取不到：不当出错 */ });
+    } else docReqCookies.delete(tabId + '|' + id);
     // 挑战页加载的外链脚本：同样返回完就取源码
     const js = challengeScriptReqs.get(tabId + '|' + id);
     if (js) {
@@ -454,10 +455,11 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     // 2026-12-06：每个返回（文档、412 的挑战页也算）用 Set-Cookie 设了哪些 Cookie：只要名字和 HttpOnly，不要值。
     // 「这个 Cookie 是服务器发的、页面脚本读不到」要靠它（瑞数、加速乐那种页面）；与列表显示哪些类型无关
     const p = params as any;
-    // 2026-12-07 指令 B（导出这一轮）：挑战页常用状态码的返回，原始返回头留一份（Set-Cookie 只在这里看得全），取 HTML 时交给面板。
-    // 已知不是文档的不留；不知道类型的（页面重置清掉了 reqMeta）也留，取 HTML 时只用文档的那一份，最多 30 个
+    // 2026-12-07 指令 B（导出这一轮）：返回 412 的，原始返回头留一份（Set-Cookie 只在这里看得全），取 HTML 时交给面板。
+    // 只留 412（cf 审查低 15：只有 412 能导出，别的状态码不留 Set-Cookie 原值）；已知不是文档的不留；
+    // 不知道类型的（页面重置清掉了 reqMeta）也留，取 HTML 时只用文档的那一份，最多 30 个
     const xm = p?.requestId ? reqMetaOf(tabId).get(String(p.requestId)) : undefined;
-    if (p?.requestId && CHALLENGE_STATUSES.has(Number(p.statusCode)) && (!xm || xm.type === 'Document')) {
+    if (p?.requestId && Number(p.statusCode) === 412 && (!xm || xm.type === 'Document')) {
       challengeExtra.set(tabId + '|' + String(p.requestId), { headersText: typeof p.headersText === 'string' ? p.headersText : null, headers: p.headers ?? {} });
       if (challengeExtra.size > 30) challengeExtra.delete(challengeExtra.keys().next().value as string);
     }
@@ -484,10 +486,21 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     // 2026-12-06：HttpOnly 的只给名字（值不要）：请求详情里写「另外带了这几个 HttpOnly 的 Cookie，是服务器发的」（加速乐的 __jsluid_s 这种）
     const httpOnly = list.filter((c: any) => c && c.cookie && c.cookie.httpOnly && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).slice(0, 60).map((c: any) => String(c.cookie.name));
     if (p?.requestId && (cookies.length || httpOnly.length)) emit(tabId, { type: 'debugger-event', event: { kind: 'network-request-extra', requestId: String(p.requestId), cookies, ...(httpOnly.length ? { httpOnly } : {}) } });
+    // 2026-12-07 用户（导出这一轮，中 2）：请求文档时实际带上的 Cookie（含 HttpOnly 的值）留一份，只给返回 412 的挑战页用：
+    // 浏览器里已经有种子、412 不再用 Set-Cookie 重发时，从这里补。不交给面板的别处；已知不是文档的不留，
+    // 还不知道类型的（这条比 requestWillBeSent 先到）先留，requestWillBeSent 说不是文档就删；最多 30 个
+    const dm = p?.requestId ? reqMetaOf(tabId).get(String(p.requestId)) : undefined;
+    if (p?.requestId && (!dm || dm.type === 'Document')) {
+      docReqCookies.set(tabId + '|' + String(p.requestId), list.filter((c: any) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).slice(0, 100)
+        .map((c: any) => ({ name: String(c.cookie.name ?? ''), value: String(c.cookie.value ?? ''), httpOnly: !!c.cookie.httpOnly })));
+      if (docReqCookies.size > 30) docReqCookies.delete(docReqCookies.keys().next().value as string);
+    }
   } else if (method === 'Network.requestWillBeSent') {
     const p = params as any;
     // 每个请求的地址、类型、所在文档：Set-Cookie 到的时候要知道是哪个返回设的（重定向时同一个 requestId 换地址，先到的 Set-Cookie 属于前一个地址）
     if (p?.requestId && p.request) reqMetaOf(tabId).set(String(p.requestId), { url: String(p.request.url || ''), type: String(p.type || ''), documentURL: String(p.documentURL || '') });
+    // 先到的 requestWillBeSentExtraInfo 留下的请求 Cookie：不是文档的删掉（只给挑战页用）
+    if (p?.requestId && p.type !== 'Document') docReqCookies.delete(tabId + '|' + String(p.requestId));
     // 2026-12-07 指令 B（导出这一轮）：请求文档时的 User-Agent（iv8 复放要用同一个）
     if (p?.requestId && p.type === 'Document' && p.request?.headers) {
       const ua = p.request.headers['User-Agent'] ?? p.request.headers['user-agent'];
@@ -755,10 +768,32 @@ const challengeDocs = new Map<string, { url: string; status: number; loaderId: s
  * 2026-12-07 用户（指令 B，导出这一轮）：挑战页的配对信息、返回头、Set-Cookie 的值和请求时的 UA，取 HTML 时一起交给面板。
  * docUa：标签页|requestId → 请求文档时的 User-Agent（页面重置会清掉 reqMeta，单独留）；
  * challengeExtra：标签页|requestId → 原始返回头（responseReceivedExtraInfo：HTTP/1.1 才有 headersText；Set-Cookie 只在这里看得全）。
- * Set-Cookie 的值只在挑战页（返回 412、202 这类的文档）上交给面板，面板只在用户点「导出这一轮」时写进 round.secret.json
+ * docReqCookies：标签页|requestId → 请求文档时实际带上的 Cookie（名字、值、HttpOnly；requestWillBeSentExtraInfo）。
+ * Set-Cookie 的值、请求 Cookie 的值只在返回 412 的文档上交给面板，面板只在用户点「导出这一轮」时写进 round.secret.json
  */
 const docUa = new Map<string, string>();
 const challengeExtra = new Map<string, { headersText: string | null; headers: Record<string, unknown> }>();
+const docReqCookies = new Map<string, { name: string; value: string; httpOnly: boolean }[]>();
+/**
+ * 2026-12-07 用户（导出这一轮，cf 审查中 1）：返回 412 的那次加载的元数据。原始返回头（responseReceivedExtraInfo）偶尔比正文晚到：
+ * 最多等 2 秒；还没到就记下 extraInfo: false，面板不导出（原来不出声地改用 responseReceived 的头，那里没有 Set-Cookie，种子就空了）
+ */
+async function roundMetaOf(key: string, doc: { loaderId: string | null; protocol: string; statusText: string; headers: Record<string, unknown>; at: number }): Promise<ChallengeRoundMeta> {
+  let extra = challengeExtra.get(key);
+  for (let t = 0; !extra && t < 20; t++) {
+    await new Promise((ok) => setTimeout(ok, 100));
+    extra = challengeExtra.get(key);
+  }
+  const headers = headerPairs(extra?.headers ?? doc.headers);
+  return {
+    loaderId: doc.loaderId, protocol: doc.protocol, statusText: doc.statusText, headersText: extra?.headersText ?? null, headers,
+    setCookies: extra ? headers.filter(([k]) => k.toLowerCase() === 'set-cookie').map(([, v]) => parseSetCookie(v)).filter((c): c is NonNullable<typeof c> => !!c) : [],
+    extraInfo: !!extra,
+    requestCookies: docReqCookies.get(key) ?? null,
+    userAgent: docUa.get(key) ?? null,
+    capturedAt: doc.at,
+  };
+}
 /** 返回头一行一个：同名的多个头（Set-Cookie）CDP 用换行连在一起，拆开 */
 function headerPairs(h: Record<string, unknown>): [string, string][] {
   const out: [string, string][] = [];

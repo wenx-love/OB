@@ -5324,19 +5324,39 @@ function riverLayers(): HTMLElement {
  */
 let pendingRound: import('../../core/ruishu-round.js').RoundExport | null = null;
 let exportWin: Window | null = null;
+/**
+ * 2026-12-07 用户（cf 审查后的修复）：拼的时候出错写进状态栏（低 9：原来按钮像没反应）；拼不成时已经开着的导出窗口也清掉上一轮（低 6）；
+ * 窗口开着就直接把这一轮交过去，不重新加载它（低 5：重新加载会打断正在写的那一轮）
+ */
 async function exportRound(page: ChallengePage): Promise<void> {
-  const r = await buildRound({ url: page.url, status: page.status, html: page.html, truncated: page.truncated, meta: page.round ?? null }, [...roundBundles.values()], navigator.userAgent);
-  if (!r.ok) { setStatus('导出这一轮：' + r.why); return; }
+  let r: import('../../core/ruishu-round.js').RoundResult;
+  try {
+    r = await buildRound({ url: page.url, status: page.status, html: page.html, truncated: page.truncated, meta: page.round ?? null }, [...roundBundles.values()], navigator.userAgent);
+  } catch (e) {
+    r = { ok: false, why: '拼这一轮时出错：' + (e instanceof Error ? e.message : String(e)) };
+  }
+  const open = !!exportWin && !exportWin.closed;
+  if (!r.ok) {
+    pendingRound = null;
+    if (open) exportWin!.postMessage({ type: 'ob-ruishu-export-none', why: r.why }, location.origin);
+    setStatus('导出这一轮：' + r.why);
+    return;
+  }
   pendingRound = r.round;
-  // 同名窗口已经开着：重新加载它，加载完再要一次
-  exportWin = window.open(chrome.runtime.getURL('ruishu-export.html'), 'ob-ruishu-export', 'popup,width=760,height=700');
-  if (!exportWin) { pendingRound = null; setStatus('导出这一轮：浏览器没让打开导出窗口'); return; }
-  setStatus('导出这一轮：在打开的窗口里选项目目录、点「导出到这个目录」');
+  if (open) {
+    exportWin!.postMessage({ type: 'ob-ruishu-export-round', round: pendingRound }, location.origin);
+    exportWin!.focus();
+  } else {
+    exportWin = window.open(chrome.runtime.getURL('ruishu-export.html'), 'ob-ruishu-export', 'popup,width=760,height=700');
+    if (!exportWin) { pendingRound = null; setStatus('导出这一轮：浏览器没让打开导出窗口'); return; }
+  }
+  const stale = r.round.json.seedCookies.some((c) => c.source === 'request');
+  setStatus('导出这一轮：在打开的窗口里选项目目录、点「导出到这个目录」' + (stale ? '（种子取自请求，可能是陈旧值，复放可能失败）' : ''));
 }
-// 种子 Cookie 的值只交给这里打开的那个导出窗口
+// 种子 Cookie 的值只交给这里打开的那个导出窗口。窗口（重新）加载完来要：有这一轮就给，没有就告诉它
 window.addEventListener('message', (e: MessageEvent) => {
-  if (e.origin !== location.origin || (e.data as { type?: string })?.type !== 'ob-ruishu-export-ready' || !pendingRound || !exportWin || e.source !== exportWin) return;
-  exportWin.postMessage({ type: 'ob-ruishu-export-round', round: pendingRound }, location.origin);
+  if (e.origin !== location.origin || (e.data as { type?: string })?.type !== 'ob-ruishu-export-ready' || !exportWin || e.source !== exportWin) return;
+  exportWin.postMessage(pendingRound ? { type: 'ob-ruishu-export-round', round: pendingRound } : { type: 'ob-ruishu-export-none', why: '面板里没有要导出的一轮：在「瑞数」一节再点一次「导出这一轮」' }, location.origin);
 });
 /**
  * 2026-12-06 用户（华能电商 ec.chng.com.cn）读了自己整理的「瑞数 Cookie 与 Token 生成流程」后：「瑞数这里还是不太行……再去改进一下插件」。
@@ -5391,9 +5411,11 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
       }
       for (const m of cf.metas.filter((x) => x.rm).slice(0, 2)) kids.push(provLine('info', 'meta' + (m.id ? ' id="' + m.id + '"' : '') + ' r="m"：content ' + m.chars + ' 个字符'));
       if (cf.entry) kids.push(provLine('info', '入口：412 页面最后调用 ' + cf.entry + '()'));
-      kids.push(provLine('info', '412 返回的 HTML（' + page.html.length.toLocaleString() + ' 个字符' + (page.truncated ? '，只存了前面这些' : '') + '，点开看全部）：'));
-      kids.push(bodyBlock(page.html, { plain: true }));
-      kids.push(copyLine('复制 412 的 HTML', () => page.html));
+      if (page.html) {
+        kids.push(provLine('info', '412 返回的 HTML（' + page.html.length.toLocaleString() + ' 个字符' + (page.truncated ? '，只存了前面这些' : '') + '，点开看全部）：'));
+        kids.push(bodyBlock(page.html, { plain: true }));
+        kids.push(copyLine('复制 412 的 HTML', () => page.html));
+      } else kids.push(provLine('warn', '412 的正文没取到（返回头到了，正文是空的）：刷新页面，等挑战页重新出现'));
       // 2026-12-07 用户（指令 B）：这一轮（412 的 HTML 和返回头、它 r="m" 的外链、种子 Cookie）导出成一个目录，给 iv8 复放
       kids.push(actionLink('导出这一轮', '导出成一个目录（seed.html、seed.header、challenge.js、round.json，种子 Cookie 的值单独放在 round.secret.json）：python main.py --round <目录>', () => { void exportRound(page); }));
     } else if (rs.ts || rs.guard.length) kids.push(provEvidence('页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值' + (rs.guard.length ? '，保护脚本 ' + rs.guard.slice(0, 3).map((g) => shortUrl(g.url) + '（' + g.size.toLocaleString() + ' 个字符）').join('、') + '读它' : '')

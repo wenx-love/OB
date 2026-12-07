@@ -7,8 +7,12 @@
  * 写到 <所选目录>/js_reverse_cache/ruishu/rounds/<host>-<时间>/（所选目录本身就叫 js_reverse_cache 时写到它下面的 ruishu/rounds/…）。
  * 选过的目录记在这个页面的 IndexedDB 里，下次导出时再要一次写权限（浏览器会问）。不写扩展目录、不写临时目录，不发请求。
  * 写完把每个文件读回来核对字节数和 sha256
+ * 2026-12-07 用户（cf 审查后的修复）：round.json 最后写，写坏了（中断、读回来对不上）删掉这个目录（低 5）；面板拼不成这一轮时清掉显示（低 6）；
+ * 所选目录本身叫 js_reverse_cache 时提示在上一级运行（低 7）；种子写明来源，取自请求的提示「可能是陈旧值，复放可能失败」（中 2）；
+ * 含凭据的文件都列出来（seed.html 也可能是，低 14）
  */
 import type { RoundExport, RoundFile } from '../../core/ruishu-round.js';
+import { exportTarget, writeOrder, credentialWarning } from '../../core/round-target.js';
 
 let round: RoundExport | null = null;
 let root: FileSystemDirectoryHandle | null = null;
@@ -53,24 +57,33 @@ async function saveRoot(h: FileSystemDirectoryHandle): Promise<void> {
   });
 }
 
-/** 所选目录下的相对路径：所选目录本身叫 js_reverse_cache 时不再套一层 */
-const subdirs = (h: FileSystemDirectoryHandle): string[] => (h.name === 'js_reverse_cache' ? ['ruishu', 'rounds'] : ['js_reverse_cache', 'ruishu', 'rounds']);
+/** 面板拼不成这一轮时给的原因（窗口里清掉上一轮，写这个） */
+let none: string | null = null;
 
 function render(): void {
   const s = $('summary');
   s.className = '';
   s.textContent = '';
-  if (!round) { s.className = 'muted'; s.textContent = '等面板把这一轮交过来……'; return; }
+  if (!round) {
+    s.className = none ? 'bad' : 'muted';
+    s.textContent = none ? '这一轮导不出来：' + none : '等面板把这一轮交过来……';
+    $('notes').textContent = '';
+    ($('files') as HTMLTableElement).hidden = true;
+    $('target').textContent = '';
+    ($('btn-write') as HTMLButtonElement).disabled = true;
+    ($('btn-pick') as HTMLButtonElement).disabled = busy;
+    return;
+  }
   const j = round.json;
   const line = (k: string, v: string) => { const d = el('div', 'row'); d.append(el('span', 'muted', k + '：'), el('code', '', v)); s.append(d); };
   line('页面', j.url + '（返回 ' + j.status + '）');
   line('抓到的时间', new Date(j.capturedAt).toLocaleString());
   line('挑战 JS', j.challengeJs);
   line('入口', j.entry ?? '（没有，iv8 会跳过入口调用）');
-  line('种子 Cookie', j.seedCookies.length ? j.seedCookies.map((c) => c.name + '（' + c.valueChars + ' 个字符）').join('、') : '（没有）');
+  line('种子 Cookie', j.seedCookies.length ? j.seedCookies.map((c) => c.name + '（' + c.valueChars + ' 个字符，' + (c.source === 'request' ? '取自这次请求带的 Cookie' : '取自 412 的 Set-Cookie') + '）').join('、') : '（没有）');
   const notes = $('notes');
   notes.textContent = '';
-  for (const n of round.notes) notes.append(el('div', 'row warn', n));
+  for (const n of round.notes) notes.append(el('div', 'row ' + (n.startsWith('种子取自请求') ? 'bad' : 'warn'), n));
   const table = $('files') as HTMLTableElement;
   const body = table.tBodies[0];
   body.textContent = '';
@@ -85,7 +98,7 @@ function render(): void {
   table.hidden = false;
   const t = $('target');
   t.textContent = '';
-  if (root) t.append(el('span', 'muted', '写到：'), el('code', '', [root.name, ...subdirs(root), round.dir].join('/') + '/'));
+  if (root) t.append(el('span', 'muted', '写到：'), el('code', '', root.name + '/' + exportTarget(root.name, round.dir).rel + '/'));
   else t.append(el('span', 'muted', '先选项目目录（例如 iv8 的 main.py 所在的目录）。会写到它下面的 js_reverse_cache/ruishu/rounds/' + round.dir + '/'));
   ($('btn-write') as HTMLButtonElement).disabled = !root || busy;
   ($('btn-pick') as HTMLButtonElement).disabled = busy;
@@ -123,20 +136,30 @@ async function exportNow(): Promise<void> {
       say('bad', '没有得到这个目录的写权限，没写');
       return;
     }
+    const r = round;
     let dir = root;
-    for (const s of subdirs(root)) dir = await dir.getDirectoryHandle(s, { create: true });
+    for (const s of exportTarget(root.name, r.dir).subdirs) dir = await dir.getDirectoryHandle(s, { create: true });
     // 同一秒导出两次：目录名加 -2、-3，不覆盖已有的
-    let name = round.dir;
-    for (let n = 2; await exists(dir, name); n++) name = round.dir + '-' + n;
+    let name = r.dir;
+    for (let n = 2; await exists(dir, name); n++) name = r.dir + '-' + n;
     const out = await dir.getDirectoryHandle(name, { create: true });
+    const t = exportTarget(root.name, name);
+    // round.json 最后写；中途出错、读回来对不上：删掉这个目录，不留半截的一轮
     const bad: string[] = [];
-    for (const f of round.files) if (!(await writeFile(out, f))) bad.push(f.name);
-    const rel = [...subdirs(root), name].join('/');
-    if (bad.length) { say('bad', '写完读回来核对不上：' + bad.join('、')); return; }
-    say('ok', '已写入 ' + root.name + '/' + rel + '/，' + round.files.length + ' 个文件，读回来核对字节数和 sha256 都一致');
-    say('warn', 'round.secret.json 含种子 Cookie 的原值（凭据），别随目录一起分享');
+    let err: unknown = null;
+    try {
+      for (const f of writeOrder(r.files)) if (!(await writeFile(out, f))) { bad.push(f.name); break; }
+    } catch (e) { err = e; }
+    if (err || bad.length) {
+      const gone = await dir.removeEntry(name, { recursive: true }).then(() => true, () => false);
+      say('bad', (err ? '写的时候出错：' + (err instanceof Error ? err.message : String(err)) : '写完读回来核对不上：' + bad.join('、'))
+        + (gone ? '。已删掉这个目录，没留半截的一轮' : '。这个目录没删掉：' + root.name + '/' + t.rel + '/，里面是半截的一轮，别拿去复放'));
+      return;
+    }
+    say('ok', '已写入 ' + root.name + '/' + t.rel + '/，' + r.files.length + ' 个文件，读回来核对字节数和 sha256 都一致');
+    say('warn', credentialWarning(r.files));
     const cmd = el('div', 'row');
-    cmd.append(el('span', 'muted', '在 ' + root.name + ' 目录里运行：'), el('code', '', 'python main.py --round ' + rel));
+    cmd.append(el('span', 'muted', '在 ' + t.runIn + '里运行：'), el('code', '', t.cmd));
     $('result').append(cmd);
   } catch (e) {
     say('bad', '导出失败：' + (e instanceof Error ? e.message : String(e)));
@@ -163,9 +186,12 @@ $('btn-write').addEventListener('click', () => { void exportNow(); });
 // 只收打开这个窗口的面板发来的（同一个扩展）
 window.addEventListener('message', (e: MessageEvent) => {
   if (e.origin !== location.origin || e.source !== window.opener) return;
-  const d = e.data as { type?: string; round?: RoundExport };
-  if (d?.type !== 'ob-ruishu-export-round' || !d.round) return;
-  round = d.round;
+  const d = e.data as { type?: string; round?: RoundExport; why?: string };
+  if (d?.type !== 'ob-ruishu-export-round' && d?.type !== 'ob-ruishu-export-none') return;
+  // 正在写上一轮：不换（换了会把写到一半的和新的一轮搅在一起）
+  if (busy) { say('warn', '正在写上一轮，写完再在面板里点一次「导出这一轮」'); return; }
+  if (d.type === 'ob-ruishu-export-round' && d.round) { round = d.round; none = null; }
+  else { round = null; none = d.why ?? '面板没给原因'; }
   $('result').textContent = '';
   render();
 });
