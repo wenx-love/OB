@@ -1,5 +1,5 @@
-import { _ as _traverse$1, J as sha256$1, K as replacementOf, d as getScriptAst, L as findFunctionPathsByEntry, M as analyzeFunctionFeatures, N as helperReportFor, f as findCallPathsAt, O as resolveCalleeIdentity, P as resolveWrappedCall, Q as argsCallee, R as hasConstMemberArgs, T as callArgValues, U as checkArgValues, V as checkArg, e as replacementParentProblem, W as functionOfBinding, X as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Y as resolveFunctionName, Z as wrapperInnerCallOf, $ as isSelfReplacementOf, a0 as applyPrivateCache, a1 as cacheShapeRecipe, t as traverse$3, a2 as arrayTables, k as arrayTableReads, a3 as tableElementText, a4 as libExports$1, g as generate, a5 as guessByShape, a6 as publishedNames, a7 as standardVectorMatch, a8 as freeGlobalReads, a9 as globalValuesExpression, aa as parseGlobalValues, ab as resolvePauseBindings, ac as informative, ad as structuralNamesAt, ae as listEvalDecoderCalls, af as pausedFunctionRange, ag as VM_KIND_TEXT, ah as fnName$3, A as detectCryptoConstants, v as detectInterpreters, G as hashCandidates, ai as extractWireFields, aj as requestLabel, ak as matchPauseValues, al as lineStartOffsets, am as validateCaptures, an as planSemanticNames, ao as observedConstantFields, B as findingNote, ap as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-B75ttM72.js";
-import { h as readerExpression, l as dispatchExpression, m as rangeCondition, b as wasmFrameUrl, o as msTimestampNear, p as expiryText, F as FN_SOURCE_MAX, v as valueLifecycle, q as sharedBlock, j as exportedFunctions, t as functionExpr, u as evalExpr, x as exprText, y as functionJs, z as msTimestampParam } from "./chunks/wasm-code-BhsnpFNx.js";
+import { _ as _traverse$1, J as sha256$1, K as replacementOf, d as getScriptAst, L as findFunctionPathsByEntry, M as analyzeFunctionFeatures, N as helperReportFor, f as findCallPathsAt, O as resolveCalleeIdentity, P as resolveWrappedCall, Q as argsCallee, R as hasConstMemberArgs, T as callArgValues, U as checkArgValues, V as checkArg, e as replacementParentProblem, W as functionOfBinding, X as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Y as resolveFunctionName, Z as wrapperInnerCallOf, $ as isSelfReplacementOf, a0 as applyPrivateCache, a1 as cacheShapeRecipe, t as traverse$3, a2 as arrayTables, k as arrayTableReads, a3 as tableElementText, a4 as libExports$1, g as generate, a5 as guessByShape, a6 as publishedNames, a7 as standardVectorMatch, a8 as freeGlobalReads, a9 as globalValuesExpression, aa as parseGlobalValues, ab as resolvePauseBindings, ac as informative, ad as structuralNamesAt, ae as listEvalDecoderCalls, af as pausedFunctionRange, ag as VM_KIND_TEXT, ah as fnName$3, A as detectCryptoConstants, v as detectInterpreters, G as hashCandidates, ai as extractWireFields, aj as requestLabel, ak as matchPauseValues, al as lineStartOffsets, am as validateCaptures, an as planSemanticNames, ao as observedConstantFields, B as findingNote, ap as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-CKElAFUJ.js";
+import { h as readerExpression, l as dispatchExpression, m as rangeCondition, b as wasmFrameUrl, o as msTimestampNear, q as challengeFacts, t as expiryText, F as FN_SOURCE_MAX, v as valueLifecycle, u as sharedBlock, j as exportedFunctions, x as functionExpr, y as evalExpr, z as exprText, A as functionJs, B as msTimestampParam, C as buildRound } from "./chunks/wasm-code-CgBdgvTd.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -5120,7 +5120,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-B1ChuJP-.js",
+          "/assets/decoder-analysis.worker-j9Dva9OD.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -15477,58 +15477,6 @@ function nodeDecryptCode(h, where, at) {
   L.push("console.log(decrypt(data));");
   return { name, text: L.join("\n") + "\n" };
 }
-function attrsOf(s) {
-  const out = {};
-  for (const m of s.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
-    const k = m[1].toLowerCase();
-    if (!(k in out)) out[k] = m[2] ?? m[3] ?? m[4] ?? "";
-  }
-  return out;
-}
-function challengeFacts(html, base) {
-  const scripts2 = [];
-  const metas = [];
-  let ts = null;
-  let entry = null;
-  let inline = 0;
-  for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
-    const a = attrsOf(m[1]);
-    const rm = a.r === "m";
-    if (a.src) {
-      let url = a.src.trim();
-      try {
-        url = new URL(url, base).href;
-      } catch {
-      }
-      if (!scripts2.some((s) => s.url === url)) scripts2.push({ url, rm });
-      continue;
-    }
-    inline++;
-    const body = m[2];
-    if (/\$_ts\b/.test(body)) {
-      const nsd = /\$_ts\.nsd\s*=\s*(-?\d+)/.exec(body)?.[1] ?? null;
-      const cd = /\$_ts\.cd\s*=\s*(["'])((?:\\[\s\S]|(?!\1)[^\\])*)\1/.exec(body)?.[2];
-      const keys = [...new Set([...body.matchAll(/\$_ts\.([A-Za-z_$][\w$]*)\s*=(?!=)/g)].map((x) => x[1]))];
-      if (nsd !== null || cd !== void 0 || keys.length) {
-        ts = {
-          nsd: nsd ?? ts?.nsd ?? null,
-          cdChars: cd !== void 0 ? cd.length : ts?.cdChars ?? null,
-          keys: [.../* @__PURE__ */ new Set([...ts?.keys ?? [], ...keys])]
-        };
-      }
-    }
-    const e = /(?:^|[;}\s])(_\$[\w$]+)\s*\(\s*\)\s*;?\s*$/.exec(body);
-    if (e) entry = e[1];
-  }
-  for (const m of html.matchAll(/<meta\b([^>]*)>/gi)) {
-    const a = attrsOf(m[1]);
-    if (a.content === void 0) continue;
-    const rm = a.r === "m";
-    if (!rm && !(a.id && a.content.length >= 32)) continue;
-    metas.push({ id: a.id ?? "", chars: a.content.length, rm });
-  }
-  return { chars: html.length, scripts: scripts2, ts, metas, entry, inline };
-}
 const MAX_QUEUE = 64;
 const QUEUE_FULL = `分析队列已满（上限 ${MAX_QUEUE}），该脚本未分析`;
 const TIMEOUT_MS = 10 * 60 * 1e3;
@@ -15708,7 +15656,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-B1ChuJP-.js",
+        "/assets/decoder-analysis.worker-j9Dva9OD.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -16866,7 +16814,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-B1ChuJP-.js",
+          "/assets/decoder-analysis.worker-j9Dva9OD.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -18425,6 +18373,7 @@ const cookieLifeText = (s) => s.expires !== void 0 ? "有效期" + expiryText(s.
 const PAST_LOADS = 3;
 const pastLoads = [];
 const challengePages = /* @__PURE__ */ new Map();
+const roundBundles = /* @__PURE__ */ new Map();
 const challengeScripts = /* @__PURE__ */ new Map();
 const pageKeyOf = (u) => {
   try {
@@ -20674,6 +20623,27 @@ function riverLayers() {
   }
   return table;
 }
+let pendingRound = null;
+let exportWin = null;
+async function exportRound(page) {
+  const r = await buildRound({ url: page.url, status: page.status, html: page.html, truncated: page.truncated, meta: page.round ?? null }, [...roundBundles.values()], navigator.userAgent);
+  if (!r.ok) {
+    setStatus("导出这一轮：" + r.why);
+    return;
+  }
+  pendingRound = r.round;
+  exportWin = window.open(chrome.runtime.getURL("ruishu-export.html"), "ob-ruishu-export", "popup,width=760,height=700");
+  if (!exportWin) {
+    pendingRound = null;
+    setStatus("导出这一轮：浏览器没让打开导出窗口");
+    return;
+  }
+  setStatus("导出这一轮：在打开的窗口里选项目目录、点「导出到这个目录」");
+}
+window.addEventListener("message", (e) => {
+  if (e.origin !== location.origin || e.data?.type !== "ob-ruishu-export-ready" || !pendingRound || !exportWin || e.source !== exportWin) return;
+  exportWin.postMessage({ type: "ob-ruishu-export-round", round: pendingRound }, location.origin);
+});
 function riverSection(r) {
   if (!r.url.startsWith("http")) return null;
   const mk = riverMarkers(r);
@@ -20724,6 +20694,9 @@ function riverSection(r) {
       kids.push(provLine("info", "412 返回的 HTML（" + page.html.length.toLocaleString() + " 个字符" + (page.truncated ? "，只存了前面这些" : "") + "，点开看全部）："));
       kids.push(bodyBlock(page.html, { plain: true }));
       kids.push(copyLine("复制 412 的 HTML", () => page.html));
+      kids.push(actionLink("导出这一轮", "导出成一个目录（seed.html、seed.header、challenge.js、round.json，种子 Cookie 的值单独放在 round.secret.json）：python main.py --round <目录>", () => {
+        void exportRound(page);
+      }));
     } else if (rs.ts || rs.guard.length) kids.push(provEvidence("页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值" + (rs.guard.length ? "，保护脚本 " + rs.guard.slice(0, 3).map((g2) => shortUrl(g2.url) + "（" + g2.size.toLocaleString() + " 个字符）").join("、") + "读它" : "") + "。HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发"));
   }
   const again = docs.filter((x) => !ch || x.time >= ch.time).map((x) => ({ x, ts: msTimestampParam(x.url, x.time) })).find((y) => y.ts && y.x !== ch);
@@ -22749,7 +22722,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-B1ChuJP-.js",
+        "/assets/decoder-analysis.worker-j9Dva9OD.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -25605,7 +25578,7 @@ function handleDebuggerEvent(msg) {
     }
     case "network-document-html": {
       challengePages.delete(ev.requestId);
-      challengePages.set(ev.requestId, { url: ev.url, status: ev.status, html: ev.html, ...ev.truncated ? { truncated: true } : {}, facts: challengeFacts(ev.html, ev.url), at: Date.now() });
+      challengePages.set(ev.requestId, { url: ev.url, status: ev.status, html: ev.html, ...ev.truncated ? { truncated: true } : {}, facts: challengeFacts(ev.html, ev.url), at: Date.now(), round: ev.round ?? null });
       while (challengePages.size > 8) challengePages.delete(challengePages.keys().next().value);
       scheduleRequests();
       break;
@@ -25614,6 +25587,10 @@ function handleDebuggerEvent(msg) {
       challengeScripts.delete(ev.url);
       challengeScripts.set(ev.url, { url: ev.url, documentURL: ev.documentURL, status: ev.status, source: ev.source, ...ev.truncated ? { truncated: true } : {}, at: Date.now() });
       while (challengeScripts.size > 8) challengeScripts.delete(challengeScripts.keys().next().value);
+      if (ev.loaderId) {
+        roundBundles.set(ev.loaderId + "|" + ev.url, { url: ev.url, loaderId: ev.loaderId, source: ev.source, ...ev.truncated ? { truncated: true } : {} });
+        while (roundBundles.size > 16) roundBundles.delete(roundBundles.keys().next().value);
+      }
       listChallengeScripts();
       break;
     }

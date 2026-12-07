@@ -48343,7 +48343,7 @@ function classify(h, ctx) {
   if (load) return { kind: "load", detail: load, ...loadNode && load !== "寄存器" ? { detailNode: loadNode } : {} };
   if (pushConst) return { kind: "push-const", detail: pushConst };
   if (stackOps > 0) return { kind: "stack", detail: "" };
-  if (operandRead) return { kind: "operand", detail: "" };
+  if (operandRead && pureOperandReads(unwrapBlock(h.stmts.map((s) => s.node)), ctx.getters)) return { kind: "operand", detail: "" };
   return { kind: "other", detail: "" };
 }
 function fnNameOf(fn) {
@@ -48666,12 +48666,16 @@ function interpreterNote(vm, show) {
   return "JSVMP 解释器（" + how + "，" + vm.handlers.length + " 个分支，" + (vm.confidence === "high" ? "把握大" : "把握一般") + "）：指令指针 " + show(vm.pcNode) + "，字节码 " + show(vm.programNode) + (vm.programLength !== null ? "（" + vm.programLength + " 项）" : "（运行时组装，长度未知）") + (vm.stackNode ? "，操作数栈 " + show(vm.stackNode) : "") + "。分支类别按代码形状推测：" + top + "。不反编译；运行时记录见「虚拟机」页";
 }
 function branchStatements(h) {
-  const list = h.stmts ?? [];
+  return unwrapBlock(h.stmts ?? []);
+}
+function unwrapBlock(list) {
   return list.length === 1 && libExports$1.isBlockStatement(list[0]) ? list[0].body : list;
 }
 function getterOnlyTargets(h) {
   if (h.kind !== "operand") return null;
-  const helpers = new Set((h.operandFrom ?? []).map((o) => o.helper).filter((x) => !!x));
+  return pureOperandReads(branchStatements(h), new Set((h.operandFrom ?? []).map((o) => o.helper).filter((x) => !!x)));
+}
+function pureOperandReads(stmts, helpers) {
   let calls = 0;
   const ok = (x) => {
     if (!x) return false;
@@ -48695,7 +48699,7 @@ function getterOnlyTargets(h) {
     targets.push(left);
     return true;
   };
-  for (const st of branchStatements(h)) {
+  for (const st of stmts) {
     if (libExports$1.isBreakStatement(st) || libExports$1.isContinueStatement(st)) {
       if (st.label) return null;
       continue;
