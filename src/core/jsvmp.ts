@@ -14,7 +14,7 @@
  * 调用方在改名之前调用（写法里是页面里的原名），显示用的名字在改名之后从同一批节点重新生成。
  */
 import * as t from '@babel/types';
-import type { NodePath } from '@babel/traverse';
+import type { NodePath, Scope } from '@babel/traverse';
 import { traverse, generate } from './transforms/_common.js';
 
 export type VmOpKind = 'push-const' | 'load' | 'store' | 'get-prop' | 'set-prop' | 'arith' | 'compare' | 'unary' | 'call' | 'new'
@@ -66,6 +66,12 @@ export interface VmInterpreter {
   stateBase: string | null;
   handlers: VmHandler[];
   histogram: Partial<Record<VmOpKind, number>>;
+  /**
+   * 字节码流，写成 program[pc]：第一条是取指的那条；其余是处理代码里另外读操作数的流，按用到它的分支数从多到少
+   * （瑞数 RS6：操作码走 _$ll[_$cv++]，操作数走 _$as.charCodeAt(_$_d++)，见 factsOf；只在 64 个分支以上的分发里认）。
+   * 只是标识，不是可以求值的写法：charCodeAt 的流在页面里求 _$as[_$_d] 得到的是字符，不是字符编码
+   */
+  streams: string[];
   evidence: string[];
   /** 字节码是字面量（数组、字符串）时的长度 */
   programLength: number | null;
@@ -387,7 +393,15 @@ function tableHandlers(call: NodePath<t.CallExpression>, stateBase: string | nul
 // ── 处理代码的形状 ──
 
 interface HandlerFacts {
-  reads: number;
+  /** 取指那条流在处理代码里的直读次数（下标怎么写都算，和原来一样） */
+  mainReads: number;
+  /**
+   * 另一条流的读取：另一个容器、指针自带 ++ 前进、是读不是写；直接写在分支里的，或经同层零参函数读的。按出现的先后。
+   * 算不算操作数要等所有分支看完（evaluate）：分发不够大（DUAL_STREAM_MIN_HANDLERS）不算；这个容器在处理代码里被写过（数组栈、缓冲区）不算
+   */
+  otherReads: { programKey: string; stream: string; helper: string | null }[];
+  /** 处理代码往里写的容器：X[…] = …、X[…] += …、X[…]++、X.push(…)/pop/shift/unshift/splice */
+  writes: Set<string>;
   stackUses: Map<string, number>;
   /** 用字节码操作数当下标的容器：键 → 是否被写 */
   operandIndexed: Map<string, boolean>;
@@ -411,8 +425,75 @@ function eachNode(h: RawHandler, fn: (x: any, parent: any, key: string, ancestor
   for (const s of h.stmts) walk(s.node, null, '', []);
 }
 
-function factsOf(h: RawHandler, programKey: string, pcKey: string, sub: Map<string, string>): HandlerFacts {
-  const f: HandlerFacts = { reads: 0, stackUses: new Map(), operandIndexed: new Map() };
+/**
+ * 另一条流的读取算操作数要求的最少处理分支数（evaluate）。混淆器的解释器指令多（瑞数 RS6 的 13 轮是 92–102 个分支）；
+ * 按另一个数组读参数的手写程序——printf、事件回放、调度场解析器、数字顺序的控制流平坦化——按几十个符号分发
+ * （2026-12-07 ob-recover-41 的 11 个能跑的反例都不超过 32 个分支）
+ */
+const DUAL_STREAM_MIN_HANDLERS = 64;
+
+/**
+ * 读取自己把指针往前推：P[q++]、P[++q]、P.charCodeAt(q++)。只写 P[q] 的分不清是一条流还是按下标查表，不算；
+ * -- 也不算：数组栈的出栈 S[--sp]、S[sp--] 是这个样子（2026-12-07 ob-recover-cf 的反例）
+ */
+function advances(r: ProgramRead): boolean {
+  const i = t.isMemberExpression(r.node) ? r.node.property : t.isCallExpression(r.node) ? r.node.arguments[0] : null;
+  return t.isUpdateExpression(i) && i.operator === '++';
+}
+
+/** 写进去的（a[i++] = …、a[i++] += …、a[i++]++）不是读取 */
+const isWriteTarget = (parent: any, key: string): boolean => (t.isAssignmentExpression(parent) && key === 'left') || t.isUpdateExpression(parent);
+
+/**
+ * 2026-12-07 瑞数 RS6（docs/P47-RUISHU-ROUNDS-GAP-REPORT.md 3.3）：操作数藏在同层的零参函数里（function _$gZ(){ return _$as.charCodeAt(_$_d++); }）。
+ * 处理代码里零实参调用的这种函数，它的字节码读取算这个分支的。要求它是取值函数：和解释器循环在同一个函数里声明（循环在顶层时是整个脚本）、
+ * 没有形参、名字没被改写、函数体只有一句 return，读取就在 return 的值里（别的零参函数，比如做初始化的，不算——ob-recover-cf 的反例）。
+ * 只展开一层：不进它里面的嵌套函数，它再调用的函数也不展开。每处调用各算一遍（调用两次就读两个操作数）
+ */
+function helperReads(h: RawHandler, level: Scope): { name: string; reads: ProgramRead[] }[] {
+  const out: { name: string; reads: ProgramRead[] }[] = [];
+  const cache = new Map<t.Node, ProgramRead[]>();
+  const check = (p: NodePath<t.CallExpression>) => {
+    const c = p.node;
+    if (!t.isIdentifier(c.callee) || c.arguments.length !== 0) return;
+    const b = p.scope.getBinding(c.callee.name);
+    if (!b || b.scope !== level || b.constantViolations.length > 0 || !b.path.isFunctionDeclaration() || b.path.node.params.length !== 0) return;
+    const body = b.path.node.body.body;
+    const ret = body.length === 1 && t.isReturnStatement(body[0]) ? body[0].argument : null;
+    if (!ret) return;
+    let reads = cache.get(ret);
+    if (!reads) {
+      const got: ProgramRead[] = [];
+      const walk = (x: any, parent: any, key: string) => {
+        if (!x || typeof x.type !== 'string' || t.isFunction(x)) return;
+        const r = readAt(x);
+        if (r && !isWriteTarget(parent, key)) got.push(r);
+        for (const k of t.VISITOR_KEYS[x.type] ?? []) { const v = x[k]; if (Array.isArray(v)) v.forEach((e) => walk(e, x, k)); else walk(v, x, k); }
+      };
+      walk(ret, null, '');
+      cache.set(ret, reads = got);
+    }
+    if (reads.length) out.push({ name: c.callee.name, reads });
+  };
+  for (const s of h.stmts) {
+    if (s.isCallExpression()) check(s as NodePath<t.CallExpression>);
+    s.traverse({ Function(q: NodePath) { q.skip(); }, CallExpression(q: NodePath<t.CallExpression>) { check(q); } } as any);
+  }
+  return out;
+}
+
+function factsOf(h: RawHandler, programKey: string, pcKey: string, sub: Map<string, string>, level: Scope): HandlerFacts {
+  const f: HandlerFacts = { mainReads: 0, otherReads: [], writes: new Set(), stackUses: new Map(), operandIndexed: new Map() };
+  // 操作数：取指那条流在分支里的直读（和原来一样）；另一条流（双流解释器，瑞数 RS6）见 HandlerFacts.otherReads
+  const take = (r: ProgramRead, written: boolean, helper: string | null): void => {
+    if (r.programKey === programKey) {
+      // 取指的容器只认分支里用取指的指针直读。经函数读的不算：peek()、next()、u8() 是词法分析、二进制解码的读取接口；
+      // 同一个容器换个指针读（s.charCodeAt(j++) 向前看）也不是另一条流（2026-12-07 ob-recover-41 的反例）
+      if (r.pcKey === pcKey && !helper) f.mainReads++;
+      return;
+    }
+    if (!written && advances(r)) f.otherReads.push({ programKey: r.programKey, stream: r.programKey + '[' + r.pcKey + ']', helper });
+  };
   // 直接存了操作数的临时变量（a = C[pc++]）
   const operandTemps = new Set<string>();
   eachNode(h, (x) => {
@@ -424,9 +505,14 @@ function factsOf(h: RawHandler, programKey: string, pcKey: string, sub: Map<stri
   eachNode(h, (x, parent, key) => {
     if (t.isFunction(x) && x !== h.fn?.node) return;
     const r = readAt(x, sub);
-    if (r && r.programKey === programKey && r.pcKey === pcKey) f.reads++;
+    if (r) take(r, isWriteTarget(parent, key), null);
+    if (t.isMemberExpression(x) && x.computed && isWriteTarget(parent, key)) {
+      const k = keyOf(x.object, sub);
+      if (k) f.writes.add(k);
+    }
     if (t.isCallExpression(x) && t.isMemberExpression(x.callee) && STACK_METHODS.has(memberName(x.callee) ?? '')) {
       const k = keyOf(x.callee.object, sub);
+      if (k) f.writes.add(k);
       if (k && k !== programKey) f.stackUses.set(k, (f.stackUses.get(k) ?? 0) + 1);
     }
     if (t.isMemberExpression(x) && x.computed && isOperand(x.property)) {
@@ -437,6 +523,7 @@ function factsOf(h: RawHandler, programKey: string, pcKey: string, sub: Map<stri
       }
     }
   });
+  for (const { name, reads } of helperReads(h, level)) for (const r of reads) take(r, false, name);
   return f;
 }
 
@@ -743,7 +830,15 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
     if (stateBase && h.stateParam) m.set(h.stateParam, stateBase);
     return m;
   };
-  const facts = raw.map((h) => factsOf(h, programKey, pcKey, subOf(h)));
+  // 同层：解释器循环所在的函数（在顶层时是整个脚本）
+  const level = lp.scope.getFunctionParent() ?? lp.scope.getProgramParent();
+  const facts = raw.map((h) => factsOf(h, programKey, pcKey, subOf(h), level));
+  // 另一条流的读取只在大的分发里算操作数（DUAL_STREAM_MIN_HANDLERS），不够大时和原来一样只认取指那条流；
+  // 处理代码往里写过的容器（数组栈、缓冲区）不是字节码流，它的读取也不算
+  const writtenTo = new Set(facts.flatMap((f) => [...f.writes]));
+  const kept = facts.map((f) => (raw.length >= DUAL_STREAM_MIN_HANDLERS ? f.otherReads.filter((o) => !writtenTo.has(o.programKey)) : []));
+  // 每个分支从字节码读的操作数：取指那条流的，加上另一条流的
+  const reads = facts.map((f, i) => f.mainReads + kept[i].length);
   // 操作数栈：push / pop 用得最多的那个
   const stackCount = new Map<string, number>();
   for (const f of facts) for (const k of f.stackUses.keys()) stackCount.set(k, (stackCount.get(k) ?? 0) + 1);
@@ -759,11 +854,11 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
     const c = classify(h, { programKey, pcKey, stackKey, registers, consts, sub: subOf(h), functionHandlers: kind === 'table' });
     histogram[c.kind] = (histogram[c.kind] ?? 0) + 1;
     const first = h.stmts[0]?.node, last = h.stmts[h.stmts.length - 1]?.node;
-    handlers.push({ labels: h.labels, node: h.node, kind: c.kind, detail: c.detail, detailNode: c.detailNode ?? null, operands: facts[i].reads, stateParam: h.stateParam,
+    handlers.push({ labels: h.labels, node: h.node, kind: c.kind, detail: c.detail, detailNode: c.detailNode ?? null, operands: reads[i], stateParam: h.stateParam,
       start: h.fn ? h.fn.node.start ?? null : first?.start ?? null, end: h.fn ? h.fn.node.end ?? null : last?.end ?? null });
   });
   const n = handlers.length;
-  const operandHandlers = facts.filter((f) => f.reads > 0).length;
+  const operandHandlers = reads.filter((x) => x > 0).length;
   const stackHandlers = stackKey ? facts.filter((f) => f.stackUses.has(stackKey!)).length : 0;
   const regHandlers = handlers.filter((h) => h.kind === 'load' || h.kind === 'store').length;
   const jumpHandlers = handlers.filter((h) => h.kind === 'jump' || h.kind === 'cond-jump').length;
@@ -773,10 +868,18 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
   const medium = n >= 10 && operandHandlers >= 2 && (stackHandlers >= 3 || regHandlers >= 3 || jumpHandlers >= 1) && density >= 0.3;
   if (!high && !medium) return null;
   const fn = lp.getFunctionParent() as NodePath<t.Function> | null;
+  // 字节码流：取指的那条在前，其余按用到它的分支数从多到少
+  const main = programKey + '[' + pcKey + ']';
+  const others = new Map<string, number>();
+  for (const k of kept) for (const s of new Set(k.map((o) => o.stream))) others.set(s, (others.get(s) ?? 0) + 1);
+  const second = [...others].sort((a, b) => b[1] - a[1]).map(([k]) => k);
+  const helpersOf = (i: number): string[] => kept[i].flatMap((o) => (o.helper ? [o.helper] : []));
+  const helperNames = [...new Set(facts.flatMap((_f, i) => helpersOf(i)))];
+  const viaHelper = facts.filter((_f, i) => helpersOf(i).length > 0).length;
   const evidence = [
-    '取指 ' + text(r.read.node),
+    second.length ? '取指 ' + main + ' / 操作数 ' + second.join('、') : '取指 ' + text(r.read.node),
     n + ' 个处理分支',
-    operandHandlers + ' 个分支从字节码读操作数',
+    operandHandlers + ' 个分支从字节码读操作数' + (viaHelper ? '（其中 ' + viaHelper + ' 个经同层零参函数 ' + helperNames.join('、') + ' 读）' : ''),
     ...(stackKey ? [stackHandlers + ' 个分支用操作数栈 ' + stackKey] : []),
     ...(regHandlers ? [regHandlers + ' 个分支读写寄存器'] : []),
     jumpHandlers + ' 个分支改写指令指针（跳转）',
@@ -803,6 +906,7 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
     stateBase,
     handlers,
     histogram,
+    streams: [main, ...second],
     evidence,
     programLength: programLengthOf(r.read, r.fetchStmt, fn),
   };
