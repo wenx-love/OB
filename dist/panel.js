@@ -1,4 +1,4 @@
-import { _ as _traverse$1, J as sha256$1, K as replacementOf, d as getScriptAst, L as findFunctionPathsByEntry, M as analyzeFunctionFeatures, N as helperReportFor, f as findCallPathsAt, O as resolveCalleeIdentity, P as resolveWrappedCall, Q as argsCallee, R as hasConstMemberArgs, T as callArgValues, U as checkArgValues, V as checkArg, e as replacementParentProblem, W as functionOfBinding, X as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Y as resolveFunctionName, Z as wrapperInnerCallOf, $ as isSelfReplacementOf, a0 as applyPrivateCache, a1 as cacheShapeRecipe, t as traverse$3, a2 as arrayTables, k as arrayTableReads, a3 as tableElementText, a4 as libExports$1, g as generate, a5 as guessByShape, a6 as publishedNames, a7 as standardVectorMatch, a8 as freeGlobalReads, a9 as globalValuesExpression, aa as parseGlobalValues, ab as resolvePauseBindings, ac as informative, ad as structuralNamesAt, ae as listEvalDecoderCalls, af as pausedFunctionRange, ag as VM_KIND_TEXT, ah as fnName$3, A as detectCryptoConstants, v as detectInterpreters, G as hashCandidates, ai as extractWireFields, aj as requestLabel, ak as matchPauseValues, al as lineStartOffsets, am as validateCaptures, an as planSemanticNames, ao as observedConstantFields, B as findingNote, ap as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-Df4pvw25.js";
+import { _ as _traverse$1, J as sha256$1, K as replacementOf, d as getScriptAst, L as findFunctionPathsByEntry, M as analyzeFunctionFeatures, N as helperReportFor, f as findCallPathsAt, O as resolveCalleeIdentity, P as resolveWrappedCall, Q as argsCallee, R as hasConstMemberArgs, T as callArgValues, U as checkArgValues, V as checkArg, e as replacementParentProblem, W as functionOfBinding, X as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Y as resolveFunctionName, Z as wrapperInnerCallOf, $ as isSelfReplacementOf, a0 as applyPrivateCache, a1 as cacheShapeRecipe, t as traverse$3, a2 as arrayTables, k as arrayTableReads, a3 as tableElementText, a4 as libExports$1, g as generate, a5 as guessByShape, a6 as publishedNames, a7 as standardVectorMatch, a8 as freeGlobalReads, a9 as globalValuesExpression, aa as parseGlobalValues, ab as resolvePauseBindings, ac as informative, ad as structuralNamesAt, ae as listEvalDecoderCalls, af as pausedFunctionRange, ag as VM_KIND_TEXT, ah as fnName$3, A as detectCryptoConstants, v as detectInterpreters, G as hashCandidates, ai as extractWireFields, aj as requestLabel, ak as matchPauseValues, al as lineStartOffsets, am as validateCaptures, an as planSemanticNames, ao as observedConstantFields, B as findingNote, ap as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-B75ttM72.js";
 import { h as readerExpression, l as dispatchExpression, m as rangeCondition, b as wasmFrameUrl, o as msTimestampNear, p as expiryText, F as FN_SOURCE_MAX, v as valueLifecycle, q as sharedBlock, j as exportedFunctions, t as functionExpr, u as evalExpr, x as exprText, y as functionJs, z as msTimestampParam } from "./chunks/wasm-code-BhsnpFNx.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -1399,7 +1399,7 @@ function init() {
     const v = sidebarVisible();
     app.dataset.sidebar = v ? "open" : "closed";
     btnSidebar.setAttribute("aria-pressed", String(v));
-    btnSidebar.title = v ? "折叠文件列表" : "展开文件列表";
+    btnSidebar.title = v ? "折叠「文件」列表" : "展开「文件」列表";
   };
   const toggleSidebar = () => {
     if (sizeClass === "sm") {
@@ -5120,7 +5120,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-Dn7N2Cnp.js",
+          "/assets/decoder-analysis.worker-B1ChuJP-.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -7640,7 +7640,7 @@ function initVmPanel(ctx) {
     vmSel.innerHTML = "";
     const s = ctx.selected();
     if (!s) {
-      list2.appendChild(el("div", "empty-state", "先在左侧选一个脚本"));
+      list2.appendChild(el("div", "empty-state", "先在「文件」列表里选一个脚本"));
       return;
     }
     const head = el("div", "req-hint", s.name + "：" + (s.noView ? "还原视图还没生成（点「还原」或下断点后自动生成），生成后列出认出的解释器" : s.interpreters.length ? "认出 " + s.interpreters.length + " 个 JSVMP 解释器" : "没有认出 JSVMP 解释器（不影响记录原生函数的调用）"));
@@ -7683,7 +7683,7 @@ function initVmPanel(ctx) {
   async function start() {
     const s = ctx.selected();
     if (!s) {
-      setStatus2("先在左侧选一个脚本");
+      setStatus2("先在「文件」列表里选一个脚本");
       return;
     }
     if (!s.runtimeId) {
@@ -7762,7 +7762,12 @@ function initVmPanel(ctx) {
     const vm = traceVms[Number(r.label)];
     const [op, top, second, depth] = v.args;
     const code = op && op[0] === "n" ? Number(op[1]) : null;
-    const h = vm && code !== null ? vm.handlers.find((x) => x.labels.includes(code)) : null;
+    const has = (labels, n) => labels.some((l) => {
+      if (l === n) return true;
+      const m = typeof l === "string" ? /^(-?\d+)–(-?\d+)$/.exec(l) : null;
+      return !!m && n >= Number(m[1]) && n <= Number(m[2]);
+    });
+    const h = vm && code !== null ? vm.handlers.find((x) => has(x.labels, code)) : null;
     return "指令 " + (code ?? "?") + (h ? "（" + (h.kindText ?? VM_KIND_TEXT[h.kind] + (h.detail ? " " + h.detail : "")) + "）" : "") + " · 栈顶 " + previewText(top, 60) + " · 次栈顶 " + previewText(second, 60) + " · 栈深 " + previewText(depth);
   }
   function cells(i) {
@@ -7984,7 +7989,7 @@ function initWasmPanel(ctx) {
   };
   const badge = document.getElementById("dock-wasm-badge");
   const body = el("div", "wasm-body");
-  body.appendChild(el("div", "empty-state", "连接调试器后，页面编译的 WASM 模块会列在这里（刷新页面才能看到连接之前就编译好的模块）"));
+  body.appendChild(el("div", "empty-state", "点「连接」后，页面编译的 WASM 模块会列在这里（刷新页面才能看到点「连接」之前就编译好的模块）"));
   root.append(body);
   const mods = /* @__PURE__ */ new Map();
   const short = (m) => /^data:/i.test(m.url) ? "内嵌的 WASM 模块" : m.url.startsWith("wasm://") ? m.url.replace(/^wasm:\/\/wasm\//, "wasm/") : m.url.split("/").pop() || m.url;
@@ -8033,7 +8038,7 @@ function initWasmPanel(ctx) {
     if (badge) badge.textContent = shown.length ? String(shown.length) : "";
     body.innerHTML = "";
     if (shown.length === 0) {
-      body.appendChild(el("div", "empty-state", "还没有看到 WASM 模块（连接调试器后刷新页面）"));
+      body.appendChild(el("div", "empty-state", "还没有看到 WASM 模块（点「连接」后刷新页面）"));
       return;
     }
     for (const m of shown) {
@@ -15703,7 +15708,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-Dn7N2Cnp.js",
+        "/assets/decoder-analysis.worker-B1ChuJP-.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -16278,7 +16283,7 @@ if (chrome.devtools?.network) {
       if (navLog.length > 20) navLog.shift();
       if (same2) {
         documentIdentity = now;
-        setStatus("同一文档内的地址变化（pushState 或 hash），脚本列表保留");
+        setStatus("同一文档内的地址变化（pushState 或 hash），「文件」列表保留");
         return;
       }
       fileHistory.archive(previousUrl, url, scripts);
@@ -16338,7 +16343,7 @@ function selectPausedScript(scriptId) {
   if (sc) userPicked = true;
   if (!sc || activeScript === sc) return;
   const d = discoveredScripts.get(scriptId);
-  rtLog("info", d && !d.url ? "断点停在动态执行的脚本 VM" + scriptId + " 里：已加进文件列表并选中" : "断点停在 " + shortUrl(sc.url) + " 里：已选中它，解码值应用到它的右栏");
+  rtLog("info", d && !d.url ? "断点停在动态执行的脚本 VM" + scriptId + " 里：已加进「文件」列表并选中" : "断点停在 " + shortUrl(sc.url) + " 里：已选中它，解码值应用到它的右栏");
   selectScriptSoon(sc, scriptLi(sc));
 }
 function restoreIfCaptured(script) {
@@ -16428,7 +16433,7 @@ async function clearSiteCache() {
     selectScript(activeScript);
   }
   rtLog("info", "已清理 " + origin + " 的插件缓存");
-  return "已清理 " + origin + " 的插件缓存：保存的脚本与还原结果、上次选中的文件，以及这次取得的解码值、断点值和请求证据。页面当前加载的脚本仍在列表里，正在按当前页面重新生成（停在断点上时重新分析这一处断点）。";
+  return "已清理 " + origin + " 的插件缓存：保存的脚本与还原结果、上次选中的文件，以及这次取得的解码值、断点值和请求证据。页面当前加载的脚本仍在「文件」列表里，正在按当前页面重新生成（停在断点上时重新分析这一处断点）。";
 }
 btnClearSite?.addEventListener("click", async () => {
   if (!clearSiteArmed) {
@@ -16861,7 +16866,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-Dn7N2Cnp.js",
+          "/assets/decoder-analysis.worker-B1ChuJP-.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -18218,7 +18223,7 @@ async function jumpToFunction(loc, fromRight = false) {
   const seq = ++jumpSeq;
   const ds = discoveredScripts.get(loc.scriptId);
   const sc = ds && typeof ds.source === "string" ? scripts.find((x) => x.url === ds.url && x.source === ds.source) : scripts.find((x) => x.scriptId === loc.scriptId);
-  if (!sc) return "这个函数所在的脚本不在左侧列表里（可能是页面动态生成的代码）";
+  if (!sc) return "这个函数所在的脚本不在「文件」列表里（可能是页面动态生成的代码）";
   const sl = ds?.startLine ?? sc.startLine ?? 0;
   const scol = ds?.startColumn ?? sc.startColumn ?? 0;
   const line = loc.lineNumber - sl;
@@ -18705,7 +18710,7 @@ function renderRequestList() {
     d.addEventListener("click", () => document.getElementById("btn-settings")?.click());
     return [d];
   };
-  const want = shown.length === 0 ? [reqEmpty(listed.length ? "没有匹配的请求" : hidden ? "这里的请求的类型都没勾选，已隐藏" : !reqTypes.size ? "设置里没有勾选要列出的请求类型" : "连接调试器后，页面发出的请求会列在这里（列哪些类型在设置里选，默认 Fetch/XHR）"), ...hiddenNote()] : [...shown.map(requestRow), ...hiddenNote()];
+  const want = shown.length === 0 ? [reqEmpty(listed.length ? "没有匹配的请求" : hidden ? "这里的请求的类型都没勾选，已隐藏" : !reqTypes.size ? "设置里没有勾选要列出的请求类型" : "点「连接」后，页面发出的请求会列在这里（列哪些类型在设置里选，默认 Fetch/XHR）"), ...hiddenNote()] : [...shown.map(requestRow), ...hiddenNote()];
   let cur = reqListEl.firstElementChild;
   for (const el of want) {
     if (cur === el) {
@@ -19268,7 +19273,7 @@ async function fieldOriginLines(r, f, alive, progress) {
         return settled();
       }
       const inline = !!d.url && (d.startLine > 0 || d.startColumn > 0);
-      out.push(provHead("ok", "加密方式", inline ? SERVER_HTML + "的内联脚本里（" + pageName(d.url) + " 第 " + (d.startLine + lineOf(d.source, at)) + " 行）" : "页面没有算，是" + (d.url ? "脚本 " + shortUrl(d.url) + " 里写着的（第 " + lineOf(d.source, at) + " 行；这个脚本不在左侧列表里）" : "页面运行时生成的一段脚本里写着的（eval 或 new Function 的代码）")));
+      out.push(provHead("ok", "加密方式", inline ? SERVER_HTML + "的内联脚本里（" + pageName(d.url) + " 第 " + (d.startLine + lineOf(d.source, at)) + " 行）" : "页面没有算，是" + (d.url ? "脚本 " + shortUrl(d.url) + " 里写着的（第 " + lineOf(d.source, at) + " 行；这个脚本不在「文件」列表里）" : "页面运行时生成的一段脚本里写着的（eval 或 new Function 的代码）")));
       out.push(provLine("info", "原文：" + around(d.source, at)));
       if (inline) out.push(provEvidence(SERVER_HTML_NOTE));
       return settled();
@@ -20205,7 +20210,7 @@ function expandOnPath() {
 async function startCallRecording() {
   if (callRec.starting || callRec.active) return;
   if (rtStatus !== "connected" || !rtPort) {
-    callRec.note = "要先连接调试器";
+    callRec.note = "要先点「连接」";
     updateCallRecBar();
     return;
   }
@@ -20282,7 +20287,7 @@ async function startCallRecording() {
     const wf = watchFor ?? (selReq && !points.length && !seeds.length ? { field: "", watches: watchesFor(selReq) } : null);
     const watches = wf && !(sf && sf.field === wf.field && sf.seeds.length) ? wf.watches : [];
     if (!points.length && !seeds.length && !watches.length && !(wasmPanel?.count() ?? 0)) {
-      callRec.note = !scripts.length ? "还没有脚本（先连接调试器、打开页面）" : "在 " + scripts.length + " 个脚本里没认出加密函数（CryptoJS 的入口、名字像摘要 / 加密 / 签名的函数、含摘要常量的函数都没有）" + (sf ? "，「" + sf.field + "」也没找到可以开始追的写入位置" : "。先点一个加密字段：找到它的写入位置后再开始记录，会从写它的函数往里追");
+      callRec.note = !scripts.length ? "还没有脚本（先点「连接」，再打开页面）" : "在 " + scripts.length + " 个脚本里没认出加密函数（CryptoJS 的入口、名字像摘要 / 加密 / 签名的函数、含摘要常量的函数都没有）" + (sf ? "，「" + sf.field + "」也没找到可以开始追的写入位置" : "。先点一个加密字段：找到它的写入位置后再开始记录，会从写它的函数往里追");
       return;
     }
     const rank = { traced: 0, helper: 1, named: 2, core: 3 };
@@ -20694,7 +20699,7 @@ function riverSection(r) {
     const sc = scripts.find((x) => x.url === url);
     const len = d ? String(d.source).length : cap ? cap.source.length : null;
     const h = provHead("ok", label, url, { hint: [what, req?.status ? "返回 " + req.status : cap ? "返回 " + cap.status : "", len !== null ? len.toLocaleString() + " 个字符" + (cap?.truncated && !d ? "，只存了前面这些" : "") : ""].filter(Boolean).join("，") });
-    return sc ? provClick(h, "在脚本列表里打开它", () => {
+    return sc ? provClick(h, "在「文件」列表里打开它", () => {
       ++pickSeq;
       selectScript(sc);
     }) : h;
@@ -20784,7 +20789,7 @@ function challengeSection(r) {
   for (const url of urls.slice(0, 4)) {
     const src = scriptSourceOf(url);
     const h = provHead("ok", "挑战页加载的脚本", url, { hint: src ? src.text.length.toLocaleString() + " 个字符" + (src.truncated ? "，只存了前面这些" : "") : "没有拿到源码" });
-    kids.push(provClick(h, "在脚本列表里打开它", () => {
+    kids.push(provClick(h, "在「文件」列表里打开它", () => {
       const s = scriptSourceOf(url);
       const sc = scripts.find((x) => x.url === url) ?? (s ? addScript(url, s.text, void 0, shortUrl(url) + "（挑战页加载的）") : null);
       if (sc) {
@@ -21546,12 +21551,12 @@ function traceStatusLine(c) {
   if (!m.resolved) return recPoints[c.point]?.kind === "named" || m.kind === "traced" ? provLine("info", "往里追：它调用了哪些函数，要等它下一次被调用时求；" + again) : null;
   if (m.resolved.found === 0) return provLine("ok", "它里面没有再调用页面自己的函数（代码里列出的 " + m.resolved.tried + " 处调用，运行时求出来都是浏览器自带的函数，或求不出来）：这个值最早是从这个函数里出来的（是它算的，或者它把手里的数据换成了这个写法——看它的代码和传给它的值）");
   const kids = m.kids.map((i) => recPoints[i]).filter((k) => !!k);
-  if (!kids.length) return provLine("info", "它调用的 " + m.resolved.found + " 个页面函数没能加进来记录" + (m.unlisted ? "（" + m.unlisted + " 个所在的脚本不在左侧列表里，或对不上函数）" : m.depth >= TRACE_DEPTH_MAX ? "（已经往里追了 " + m.depth + " 层）" : "（记录的函数到了上限）") + "：再往里定不了");
+  if (!kids.length) return provLine("info", "它调用的 " + m.resolved.found + " 个页面函数没能加进来记录" + (m.unlisted ? "（" + m.unlisted + " 个所在的脚本不在「文件」列表里，或对不上函数）" : m.depth >= TRACE_DEPTH_MAX ? "（已经往里追了 " + m.depth + " 层）" : "（记录的函数到了上限）") + "：再往里定不了");
   if (kids.some((k) => k.ok && k.armedAt > c.time)) return provLine("info", "往里追：它调用的 " + kids.length + " 个页面函数是这次调用之后才开始记录的；" + again);
   const inside2 = cryptoCalls.filter((x) => nestedIn(x, c)).length;
   const hot = kids.filter((k) => k.muted === "hot" || k.muted === "dull");
   const failed = kids.filter((k) => !k.ok);
-  return provLine(hot.length || failed.length || m.unlisted ? "info" : "ok", "它调用的 " + kids.length + " 个页面函数也记录了（这次调用期间进了 " + inside2 + " 次），没有一个返回这个值：这个值最早是从这个函数里出来的（是它算的，或者它把手里的数据换成了这个写法——看它的代码和传给它的值）" + (hot.length ? "；其中 " + hot.length + " 个调用太频繁或一直不返回字符串、没有一直记录（" + hot.slice(0, 3).map((k) => k.label).join("、") + "），是它们算的话这里看不到" : "") + (failed.length ? "；" + failed.length + " 个没设上断点" : "") + (m.unlisted ? "；另有 " + m.unlisted + " 个所在的脚本不在左侧列表里，没有记录" : ""));
+  return provLine(hot.length || failed.length || m.unlisted ? "info" : "ok", "它调用的 " + kids.length + " 个页面函数也记录了（这次调用期间进了 " + inside2 + " 次），没有一个返回这个值：这个值最早是从这个函数里出来的（是它算的，或者它把手里的数据换成了这个写法——看它的代码和传给它的值）" + (hot.length ? "；其中 " + hot.length + " 个调用太频繁或一直不返回字符串、没有一直记录（" + hot.slice(0, 3).map((k) => k.label).join("、") + "），是它们算的话这里看不到" : "") + (failed.length ? "；" + failed.length + " 个没设上断点" : "") + (m.unlisted ? "；另有 " + m.unlisted + " 个所在的脚本不在「文件」列表里，没有记录" : ""));
 }
 async function rsaLines(rsa, c, r, when, alive) {
   const out = [];
@@ -22412,7 +22417,7 @@ async function showFieldProvenance(r, f, out) {
   }
   if (hooked) lines.push(...hooked.lines);
   else if (byScript.size === 0) {
-    if (!nat?.found) lines.push(provHead("warn", "写入位置", "找不到"), provEvidence("这次请求调用栈上的脚本都不在左侧列表里"));
+    if (!nat?.found) lines.push(provHead("warn", "写入位置", "找不到"), provEvidence("这次请求调用栈上的脚本都不在「文件」列表里"));
   } else if (found.length === 0 && recorded?.nameComputed) lines.push(provHead("info", "写入位置", "见上面「加密位置」的调用栈"));
   else if (found.length === 0 && nat?.found) ;
   else if (found.length === 0) lines.push(provHead("warn", "写入位置", "没找到"), provEvidence(searched + "没找到写「" + f.field + "」的代码：字段名可能是运行时拼出来的、还没解码（在发请求的位置下断点，解码后再看），也可能是浏览器或别的脚本加的" + (f.where === "query" || f.where === "header" || f.where === "cookie" ? "。开始记录加密调用、再刷新页面让它发一次这个请求：会停在浏览器自带的 " + (f.where === "query" ? "XMLHttpRequest.open、fetch" : f.where === "header" ? "setRequestHeader" : "document.cookie 的写入") + " 上，看是哪段代码加的" : "")));
@@ -22744,7 +22749,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-Dn7N2Cnp.js",
+        "/assets/decoder-analysis.worker-B1ChuJP-.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -23872,7 +23877,7 @@ function renderRequestDetail(r) {
   const redirFrom = redirectOf.get(r);
   if (redirFrom && r.redirectFrom) stack.body.appendChild(provLine("info", "服务器把 " + shortReqUrl(redirFrom.url) + " 重定向（" + r.redirectFrom.status + "）到这里，这一次是浏览器跟着发的" + (r.frames.length ? "：下面是重定向之前那一次的调用栈" : "")));
   if (r.frames.length === 0) {
-    stack.body.appendChild(provLine("info muted", "没有调用栈：不是页面脚本发出的，或调试器连接之前就发出了"));
+    stack.body.appendChild(provLine("info muted", "没有调用栈：不是页面脚本发出的，或在点「连接」之前就发出了"));
     reqDetailEl.replaceChildren(...kids);
     return;
   }
@@ -24948,7 +24953,7 @@ async function setBreakpointAtLine(pre, ln) {
     return;
   }
   if (rtStatus !== "connected") {
-    setStatus("调试器没有连接：先连接调试器再下断点");
+    setStatus("未连接：先点「连接」再下断点");
     return;
   }
   const d = runtimeOf(sc);
@@ -26016,14 +26021,14 @@ minConfSel?.addEventListener("change", () => {
   rtLog("info", "解码函数门槛：" + (minConfidence === "medium" ? "高和中等可信度" : "只用高可信度") + "（下一次断点起生效）");
 });
 function resolveSelectedRuntimeScript(script) {
-  if (!script) return { kind: "none-selected", message: "请先在左侧选择脚本。" };
+  if (!script) return { kind: "none-selected", message: "请先在「文件」列表里选一个脚本。" };
   const live = Array.from(discoveredScripts.values()).filter((d) => !retiredScriptIds.has(d.scriptId) && d.url === script.url);
   const same2 = live.filter((d) => d.source === script.source);
   if (same2.length === 0) {
     const retired = Array.from(discoveredScripts.values()).some((d) => retiredScriptIds.has(d.scriptId) && d.url === script.url && d.source === script.source);
     return {
       kind: "missing",
-      message: retired ? `所选脚本 ${shortUrl(script.url)} 属于刷新前的旧文档，已过期。请等待新文档中的脚本被调试器发现后重新选择。` : live.length > 0 ? `当前文档中 ${shortUrl(script.url)} 的运行时源码与所选内容不一致（同 URL 不同源码）。` : `调试器尚未在当前文档中看到 ${shortUrl(script.url)}。请确认已连接调试器，必要时刷新页面。`
+      message: retired ? `所选脚本 ${shortUrl(script.url)} 属于刷新前的旧文档，已过期。请等待新文档中的脚本被调试器发现后重新选择。` : live.length > 0 ? `当前文档中 ${shortUrl(script.url)} 的运行时源码与所选内容不一致（同 URL 不同源码）。` : `调试器尚未在当前文档中看到 ${shortUrl(script.url)}。请确认已点「连接」（状态显示「已连接」），必要时刷新页面。`
     };
   }
   if (same2.length > 1) {
@@ -26102,7 +26107,7 @@ function handlePageReset(reason) {
   scheduleDecoderList();
 }
 function liveScriptOf(sc) {
-  if (rtStatus !== "connected") return { d: null, why: "先连接调试器" };
+  if (rtStatus !== "connected") return { d: null, why: "先点「连接」" };
   const live = [...discoveredScripts.values()].filter((d) => !retiredScriptIds.has(d.scriptId) && d.url === sc.url && d.source === sc.source);
   if (live.length === 1) return { d: live[0], why: "" };
   return { d: null, why: live.length ? "当前文档里有 " + live.length + " 个 URL 与源码都相同的脚本，无法确定是哪一个" : "调试器还没在当前文档里看到这个脚本（必要时刷新页面）" };
@@ -26377,7 +26382,7 @@ async function applyVerified(target) {
     const tA2 = tA1;
     const resolvedScripts = scripts2.filter((s) => s.url === script.url && s.source === script.source);
     if (resolvedScripts.length !== 1) {
-      return resolvedScripts.length === 0 ? "当前选中的脚本没有对应的运行时脚本（URL 与源码都相同的已发现脚本）：可能调试器未连接、页面已刷新，或脚本内容与运行时不一致。不做任何替换，请连接调试器并刷新页面后重试。" : `当前选中的脚本对应 ${resolvedScripts.length} 个运行时脚本（URL 与源码都相同），无法唯一确定，不做任何替换。`;
+      return resolvedScripts.length === 0 ? "当前选中的脚本没有对应的运行时脚本（URL 与源码都相同的已发现脚本）：可能还没点「连接」、页面已刷新，或脚本内容与运行时不一致。不做任何替换，请点「连接」并刷新页面后重试。" : `当前选中的脚本对应 ${resolvedScripts.length} 个运行时脚本（URL 与源码都相同），无法唯一确定，不做任何替换。`;
     }
     script.scriptId = resolvedScripts[0].scriptId;
     script.startLine = resolvedScripts[0].startLine;

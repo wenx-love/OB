@@ -50255,6 +50255,7 @@ const VM_KIND_TEXT = {
   alloc: "新建数组或对象",
   closure: "造函数",
   stack: "栈操作",
+  operand: "读操作数",
   other: "其他"
 };
 function keyOf$2(n, sub) {
@@ -50455,7 +50456,21 @@ function ifTreeHandlers(root, v) {
     if (libExports$2.isIdentifier(test.right, { name: v }) && libExports$2.isNumericLiteral(test.left)) return { op: flip[test.operator], n: test.left.value };
     return null;
   };
-  const visit = (p, lo, hi, depth) => {
+  const exactLabels = (lo, hi, excl) => {
+    const res = [];
+    const span = (a, b) => {
+      if (a <= b) res.push(a === b ? a : a + "–" + b);
+    };
+    let from = lo;
+    for (const x of [...new Set(excl)].filter((y) => y >= lo && y <= hi).sort((y, z) => y - z)) {
+      span(from, x - 1);
+      from = x + 1;
+    }
+    if (Number.isFinite(hi)) span(from, hi);
+    else res.push(from);
+    return res;
+  };
+  const visit = (p, lo, hi, depth, excl) => {
     let s = p;
     if (s.isBlockStatement() && s.node.body.length === 1) s = s.get("body")[0];
     const c = s.isIfStatement() ? cmp(s.node.test) : null;
@@ -50483,14 +50498,16 @@ function ifTreeHandlers(root, v) {
           a = [c.n, c.n];
           b = [lo, hi];
       }
-      visit(ifp.get("consequent"), a[0], a[1], depth + 1);
-      if (ifp.node.alternate) visit(ifp.get("alternate"), b[0], b[1], depth + 1);
+      const eq = c.op === "===" || c.op === "==";
+      visit(ifp.get("consequent"), a[0], a[1], depth + 1, eq ? [] : excl);
+      if (ifp.node.alternate) visit(ifp.get("alternate"), b[0], b[1], depth + 1, eq ? [...excl, c.n] : excl);
       return;
     }
-    const label = lo === hi || !Number.isFinite(hi) ? lo : lo + "–" + hi;
-    out.push({ labels: [label], node: p.node, stmts: [p], fn: null, stateParam: null });
+    const legacy = lo === hi || !Number.isFinite(hi) ? lo : lo + "–" + hi;
+    const exact = exactLabels(lo, hi, excl);
+    out.push({ labels: exact.length ? exact : [legacy], gateLabels: [legacy], node: p.node, stmts: [p], fn: null, stateParam: null });
   };
-  visit(root, 0, Infinity, 0);
+  visit(root, 0, Infinity, 0, []);
   return out;
 }
 function tableHandlers(call, stateBase) {
@@ -50790,6 +50807,26 @@ function classify(h, ctx) {
     });
   }
   const isValue = (x) => fromStack(x);
+  const isGetterCall = (x) => libExports$2.isCallExpression(x) && libExports$2.isIdentifier(x.callee) && ctx.getters.has(x.callee.name) && x.arguments.length === 0;
+  const hasGetterCall = (y) => {
+    if (!ctx.getters.size) return false;
+    let hit = false;
+    const walk2 = (z) => {
+      if (hit || !z || typeof z.type !== "string" || libExports$2.isFunction(z)) return;
+      if (isGetterCall(z)) {
+        hit = true;
+        return;
+      }
+      for (const k of libExports$2.VISITOR_KEYS[z.type] ?? []) {
+        const v = z[k];
+        if (Array.isArray(v)) v.forEach(walk2);
+        else walk2(v);
+      }
+    };
+    walk2(y);
+    return hit;
+  };
+  let operandRead = false;
   let ret = false, thr = false, tryS = false, closure = false;
   let jump = null;
   let call = null, nw = false;
@@ -50809,7 +50846,8 @@ function classify(h, ctx) {
       const cond = libExports$2.isConditionalExpression(x.right) || anc.some((a) => libExports$2.isIfStatement(a) || libExports$2.isConditionalExpression(a) || libExports$2.isLogicalExpression(a));
       jump = cond ? "cond" : jump ?? "plain";
     }
-    if (libExports$2.isCallExpression(x)) {
+    if (isGetterCall(x)) operandRead = true;
+    else if (libExports$2.isCallExpression(x)) {
       const name = memberName$1(x.callee);
       const objKey = libExports$2.isMemberExpression(x.callee) ? keyOf$2(x.callee.object, sub) : null;
       if (objKey === ctx.stackKey || objKey === ctx.programKey) stackOps++;
@@ -50830,7 +50868,7 @@ function classify(h, ctx) {
       if (x.computed && ok && ctx.registers.has(ok)) load ??= "寄存器";
       else if (x.computed && ok && ctx.consts.has(ok)) pushConst ??= "常量表";
       else if (isValue(x.object) && !isStackExpr(x)) getProp = true;
-      else if (x.computed && ok && ok !== ctx.stackKey && ok !== ctx.programKey && !ctx.consts.has(ok) && readsIn(x.property, sub).length + (libExports$2.isMemberExpression(x.property) && ctx.consts.has(keyOf$2(x.property.object, sub) ?? "") ? 1 : 0) > 0) {
+      else if (x.computed && ok && ok !== ctx.stackKey && ok !== ctx.programKey && !ctx.consts.has(ok) && (readsIn(x.property, sub).length + (libExports$2.isMemberExpression(x.property) && ctx.consts.has(keyOf$2(x.property.object, sub) ?? "") ? 1 : 0) > 0 || hasGetterCall(x.property))) {
         load ??= ok;
         loadNode ??= x.object;
       }
@@ -50842,7 +50880,7 @@ function classify(h, ctx) {
     if (libExports$2.isUnaryExpression(x) && isValue(x.argument)) unary2 ??= x.operator;
     if (libExports$2.isCallExpression(parent) && key === "arguments" && libExports$2.isMemberExpression(parent.callee) && memberName$1(parent.callee) === "push" && keyOf$2(parent.callee.object, sub) === ctx.stackKey) {
       if (libExports$2.isArrayExpression(x) || libExports$2.isObjectExpression(x)) alloc = true;
-      else if (readAt(x, sub)) pushConst ??= "字节码里的数";
+      else if (readAt(x, sub) || isGetterCall(x)) pushConst ??= "字节码里的数";
       else if (libExports$2.isLiteral(x) || libExports$2.isUnaryExpression(x, { operator: "void" }) || libExports$2.isIdentifier(x, { name: "undefined" })) pushConst ??= "字面量";
     }
   });
@@ -50864,6 +50902,7 @@ function classify(h, ctx) {
   if (load) return { kind: "load", detail: load, ...loadNode && load !== "寄存器" ? { detailNode: loadNode } : {} };
   if (pushConst) return { kind: "push-const", detail: pushConst };
   if (stackOps > 0) return { kind: "stack", detail: "" };
+  if (operandRead) return { kind: "operand", detail: "" };
   return { kind: "other", detail: "" };
 }
 function fnNameOf(fn) {
@@ -51052,7 +51091,7 @@ function detectInterpreters(ast) {
 }
 function evaluate(kind, raw, r, lp, stateBase) {
   const { programKey, pcKey } = r.read;
-  const allLabels = raw.flatMap((h) => h.labels).filter((l) => l !== "default");
+  const allLabels = raw.flatMap((h) => h.gateLabels ?? h.labels).filter((l) => l !== "default");
   const strings = allLabels.filter((l) => typeof l === "string" && !/^-?\d+–/.test(l) && !l.includes("…")).length;
   if (kind === "switch" && strings > allLabels.length / 2) return null;
   const subOf = (h) => {
@@ -51090,8 +51129,12 @@ function evaluate(kind, raw, r, lp, stateBase) {
   for (const [k, w] of written) if (k !== stackKey) (w ? registers : consts).add(k);
   const handlers = [];
   const histogram = {};
+  const gateKinds = [];
   raw.forEach((h, i) => {
-    const c = classify(h, { programKey, pcKey, stackKey, registers, consts, sub: subOf(h), functionHandlers: kind === "table" });
+    const ctx = { programKey, pcKey, stackKey, registers, consts, sub: subOf(h), functionHandlers: kind === "table", getters: /* @__PURE__ */ new Set() };
+    const getters = new Set(kept[i].map((o) => o.helper).filter((x) => !!x));
+    const c = classify(h, getters.size ? { ...ctx, getters } : ctx);
+    gateKinds.push(getters.size ? classify(h, ctx).kind : c.kind);
     histogram[c.kind] = (histogram[c.kind] ?? 0) + 1;
     const first = h.stmts[0]?.node, last = h.stmts[h.stmts.length - 1]?.node;
     handlers.push({
@@ -51111,8 +51154,8 @@ function evaluate(kind, raw, r, lp, stateBase) {
   const n = handlers.length;
   const operandHandlers = reads.filter((x) => x > 0).length;
   const stackHandlers = stackKey ? facts.filter((f) => f.stackUses.has(stackKey)).length : 0;
-  const regHandlers = handlers.filter((h) => h.kind === "load" || h.kind === "store").length;
-  const jumpHandlers = handlers.filter((h) => h.kind === "jump" || h.kind === "cond-jump").length;
+  const regHandlers = gateKinds.filter((k) => k === "load" || k === "store").length;
+  const jumpHandlers = gateKinds.filter((k) => k === "jump" || k === "cond-jump").length;
   const nums = allLabels.filter((l) => typeof l === "number");
   const density = kind === "table" ? 1 : nums.length ? new Set(nums).size / (Math.max(...nums) - Math.min(...nums) + 1) : 0;
   const high = n >= 16 && operandHandlers >= 3 && (stackHandlers >= 4 || regHandlers >= 4) && jumpHandlers >= 1 && density >= 0.5;
@@ -51181,15 +51224,12 @@ function interpreterNote(vm, show) {
   const top = kindCounts(vm).slice(0, 6).map(([k, v]) => k + " " + v).join("、");
   return "JSVMP 解释器（" + how + "，" + vm.handlers.length + " 个分支，" + (vm.confidence === "high" ? "把握大" : "把握一般") + "）：指令指针 " + show(vm.pcNode) + "，字节码 " + show(vm.programNode) + (vm.programLength !== null ? "（" + vm.programLength + " 项）" : "（运行时组装，长度未知）") + (vm.stackNode ? "，操作数栈 " + show(vm.stackNode) : "") + "。分支类别按代码形状推测：" + top + "。不反编译；运行时记录见「虚拟机」页";
 }
-function kindFromGetter(h) {
-  return h.kind === "call" && (h.operandFrom ?? []).some((o) => o.helper !== null && o.helper === h.detail);
-}
 function branchStatements(h) {
   const list = h.stmts ?? [];
   return list.length === 1 && libExports$2.isBlockStatement(list[0]) ? list[0].body : list;
 }
 function getterOnlyTargets(h) {
-  if (!kindFromGetter(h)) return null;
+  if (h.kind !== "operand") return null;
   const helpers = new Set((h.operandFrom ?? []).map((o) => o.helper).filter((x) => !!x));
   let calls = 0;
   const ok = (x) => {
@@ -51232,24 +51272,10 @@ function getterOnlyTargets(h) {
   return targets.length && calls ? { targets, plain } : null;
 }
 function handlerKindText(h) {
-  if (getterOnlyTargets(h)) return "读操作数";
-  if (kindFromGetter(h)) return "读操作数，另有别的操作";
   return VM_KIND_TEXT[h.kind] + (h.detail ? " " + h.detail : "");
 }
 function kindCounts(vm) {
-  const counts = /* @__PURE__ */ new Map();
-  for (const [k, n] of Object.entries(vm.histogram)) counts.set(VM_KIND_TEXT[k], n ?? 0);
-  const fromGetter = vm.handlers.filter(kindFromGetter);
-  if (fromGetter.length) {
-    const call = VM_KIND_TEXT.call;
-    const left = (counts.get(call) ?? 0) - fromGetter.length;
-    if (left > 0) counts.set(call, left);
-    else counts.delete(call);
-    const pure = fromGetter.filter((h) => getterOnlyTargets(h)).length;
-    if (pure) counts.set("读操作数", pure);
-    if (fromGetter.length > pure) counts.set(VM_KIND_TEXT.other, (counts.get(VM_KIND_TEXT.other) ?? 0) + fromGetter.length - pure);
-  }
-  return [...counts].sort((a, b) => b[1] - a[1]);
+  return Object.entries(vm.histogram).map(([k, n]) => [VM_KIND_TEXT[k], n ?? 0]).sort((a, b) => b[1] - a[1]);
 }
 function handlerNote(h, show) {
   const labels = h.labels.filter((l) => l !== "default");
@@ -51269,10 +51295,10 @@ function handlerNote(h, show) {
     }
   }
   const main = h.operands - from.length;
-  const fromGetter = kindFromGetter(h);
-  const only = fromGetter ? getterOnlyTargets(h) : null;
+  const operand = h.kind === "operand";
+  const only = getterOnlyTargets(h);
   const into = only ? (only.plain ? "存入 " : "，算出的值存入 ") + only.targets.map((id) => name(id, id.name)).join("、") : "";
-  return head + "：" + (fromGetter ? "" : kind + "，") + "读 " + h.operands + " 个操作数" + into + "，" + (main ? main + " 个来自取指那条流，" + from.length + " 个" : "") + "来自 " + streams.join("、") + (helpers.length ? "，经同层 " + helpers.join("、") + " 读取" : "") + (fromGetter && !only ? "；分支里另有别的操作，按代码形状没分出类别" : "");
+  return head + "：" + (operand ? "" : kind + "，") + "读 " + h.operands + " 个操作数" + into + "，" + (main ? main + " 个来自取指那条流，" + from.length + " 个" : "") + "来自 " + streams.join("、") + (helpers.length ? "，经同层 " + helpers.join("、") + " 读取" : "");
 }
 const OBF = /^(?:[A-Za-z]\d*_)?_0x[0-9a-fA-F]{2,}$/;
 const RESERVED$1 = new Set("break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return super switch this throw true try typeof var void while with yield let static implements interface package private protected public await arguments eval undefined NaN Infinity".split(" "));
