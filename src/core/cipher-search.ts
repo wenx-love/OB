@@ -35,6 +35,14 @@ export interface SecretSource {
   script?: string;
   /** 不是原样的值，是按常见做法从它变出来的（切前几个字符、MD5、SHA-256）；from 里写着怎么变的 */
   derived?: boolean;
+  /**
+   * 2026-12-07：加密 / 解密调用里写明的 IV——选项对象里的 iv，静态求出来的（decrypt-sites.ts 的 declaredSources），
+   * 或者在闭包里读到的那个参数的 iv（sourcesFromPage）。searchCipher 先用它解 CBC 的第一个分组，通得过就是它，不再和别的候选一起挑
+   */
+  role?: 'iv';
+  /** 同一个选项对象里写明的模式、填充（role 为 iv 时才有） */
+  mode?: CipherMode | 'GCM';
+  padding?: Padding;
 }
 
 export interface KeyMaterial {
@@ -171,6 +179,8 @@ export interface CipherHit {
   ivLikely?: boolean;
   /** IV 没找到：CBC 从第二个分组起与 IV 无关，明文少开头的一个分组 */
   ivUnknown?: boolean;
+  /** IV 是调用里写明的那个（SecretSource.role = 'iv'），用它解出来开头的分组也读得通，写明的里只有它通得过 */
+  ivDeclared?: boolean;
   /** 明文（去掉填充） */
   plain: Bytes;
   /** 明文按 UTF-8 的文本（压缩过的是解压之后的）；不是文本时为 null */
@@ -259,7 +269,28 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
     if (b64 && b64.length >= 8 && !(hx && /^[0-9a-f]+$|^[0-9A-F]+$/.test(v))) inputs.push({ bytes: b64, input: 'Base64' });
   }
   const stats: CipherSearchStats = { inputs: inputs.map((i) => i.input), keys: mats.length, passphrases: passes.length, tried: 0, ms: 0, timedOut: false };
-  const done = (hit: CipherHit | null): { hit: CipherHit | null; stats: CipherSearchStats } => { stats.ms = Date.now() - t0; return { hit, stats }; };
+  // 调用里写明的 IV（role: 'iv'）：按字节去重。写成字符串的（闭包里读到的）十六进制、UTF-8 两种读法都算写明的
+  const declaredIvs: (KeyMaterial & { mode?: CipherMode | 'GCM'; padding?: Padding })[] = [];
+  for (const s of sources) {
+    if (s.role !== 'iv') continue;
+    // 带着写成的字符串的（Utf8.parse("…") 等）：how 按字符串和字节对得上的那种读法记，导出代码照原样写回去
+    const howOf = (b: Bytes, t: string | undefined): KeyMaterial['how'] => t === undefined ? '字节' : sameBytes(b, utf8Bytes(t)) ? 'UTF-8 文本'
+      : sameBytes(b, hexBytes(t) ?? new Uint8Array(0)) ? '十六进制' : sameBytes(b, base64Bytes(t) ?? new Uint8Array(0)) ? 'Base64' : '字节';
+    const reads: [Bytes | null, KeyMaterial['how']][] = s.bytes ? [[Uint8Array.from(s.bytes), howOf(Uint8Array.from(s.bytes), typeof s.text === 'string' ? s.text : undefined)]]
+      : typeof s.text === 'string' ? [[hexBytes(s.text), '十六进制'], [utf8Bytes(s.text), 'UTF-8 文本']] : [];
+    for (const [b, how] of reads) if (b && (b.length === 8 || b.length === 12 || b.length === 16) && !declaredIvs.some((x) => sameBytes(x.bytes, b))) declaredIvs.push({ bytes: b, how, source: s, mode: s.mode, padding: s.padding });
+  }
+  /** 这个分组长度上、写明的模式不是别的（没写当 CBC：CryptoJS 的默认）的写明的 IV */
+  const declaredCbc = (bs: number) => declaredIvs.filter((x) => x.bytes.length === bs && (!x.mode || x.mode === 'CBC'));
+  /** 写明了填充的先试它 */
+  const padOrder = (p?: Padding): Padding[] => (p ? [p, ...PADDINGS.filter((x) => x !== p)] : PADDINGS);
+  const done = (found: CipherHit | null): { hit: CipherHit | null; stats: CipherSearchStats } => {
+    stats.ms = Date.now() - t0;
+    // 别的路上解出来的 IV 和写明的那个一样（GCM、CTR……）：来历写成调用里写明的（只换显示，不改结论的把握）
+    let hit = found;
+    if (hit?.iv && !hit.ivDeclared && !hit.ivLikely) { const d = declaredIvs.find((x) => sameBytes(x.bytes, hit!.iv!.bytes)); if (d) hit = { ...hit, iv: d }; }
+    return { hit, stats };
+  };
   const cache = new Map<string, BlockCipher>();
   const cipherOf = (algo: CipherName, m: KeyMaterial): BlockCipher | null => {
     if (!KEY_SIZES[algo].includes(m.bytes.length)) return null;
@@ -329,6 +360,12 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
         ];
         const xor = (iv: Bytes): Bytes => { const o = new Uint8Array(bs); for (let i = 0; i < bs; i++) o[i] = d1[i] ^ iv[i]; return o; };
         if (B.length === bs) {
+          // 只有一个分组：调用里写明的 IV 先试（见下面多个分组时的说明）
+          const dIvs = declaredCbc(bs);
+          const dOk = dIvs.map((x) => ({ x, f: finish(xor(x.bytes), bs, padOrder(x.padding)) })).filter((y) => y.f && (y.f.text !== null || y.f.compressed));
+          if (dOk.length === 1 && enough(evidenceBits(dOk[0].f!, bs, bs) - Math.log2(dIvs.length))) {
+            return done({ ...hitBase, mode: 'CBC', padding: dOk[0].f!.padding, iv: dOk[0].x, ivDeclared: true, ...plainOf(dOk[0].f!) });
+          }
           const one = ivsOf();
           for (const x of one) {
             const f = finish(xor(x.iv), bs);
@@ -358,6 +395,23 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
           continue;
         }
         const rest = decryptMode(c, 'CBC', B, new Uint8Array(bs))!.subarray(bs);
+        // 2026-12-07 用户报告（离线，只给实现和一段密文）：加密调用写明了 {iv: CryptoJS.enc.Utf8.parse(…), mode: CBC, padding: Pkcs7}，
+        // 那个 IV 却和一堆字面量（还有它们的 MD5、前 16 个字符……）一起当候选，明文是「时间戳 + 常量」不是 JSON，别的候选也读得通，就写了「IV：没找到」。
+        // 调用里写明的 IV 先试：用它解出来开头的分组读得通、整段连同填充通过核对，并且写明的里只有它通得过——它是代码写着的，不是从候选里挑的，
+        // 就是它。通不过的（变量后来改了、写明的不止一个都通得过）照旧往下走：候选、没找到
+        const dIvs = declaredCbc(bs);
+        if (dIvs.length) {
+          const dOk: { x: (typeof dIvs)[number]; f: Finished }[] = [];
+          for (const x of dIvs) {
+            const p1 = xor(x.bytes);
+            if (!headLooksPlain(p1, bs, false)) continue;
+            const f = finish(concatBytes(p1, rest), bs, padOrder(x.padding));
+            if (f && (f.text !== null || f.compressed)) dOk.push({ x, f });
+          }
+          if (dOk.length === 1 && enough(evidenceBits(dOk[0].f, B.length, bs) - Math.log2(dIvs.length))) {
+            return done({ ...hitBase, mode: 'CBC', padding: dOk[0].f.padding, iv: dOk[0].x, ivDeclared: true, ...plainOf(dOk[0].f) });
+          }
+        }
         // 第一个分组是 D(C1) ^ IV：候选的 IV 都是可见字符时，错的 IV 也常常异或出可见字符。整段是合法的 JSON 才确定是这个 IV；
         // 明文不是 JSON 时，只有一个候选读得通才用它（标 ivLikely：开头这一个分组没法严格核对），不止一个就当没找到
         const ivs = ivsOf();
@@ -548,7 +602,8 @@ export function describeHit(h: CipherHit): string[] {
   if (h.padding) out.push('填充：' + (h.padding === 'None' ? (h.mode === 'CTR' || h.mode === 'CFB' || h.mode === 'OFB' ? '不填充（' + h.mode + ' 模式不需要填充：明文多长，密文就多长）' : '不填充（明文长度正好是分组的整数倍）') : h.padding === 'Zero' ? '末尾补 0' : h.padding));
   out.push('依据：用上面的密钥在本地按标准 ' + cipherName(h) + ' 解这段密文，'
     + (h.mode === 'GCM' ? '认证标签对得上' : (h.padding && h.padding !== 'None' && h.padding !== 'Zero' ? '填充合法、' : '') + (h.compressed ? '解出来是 ' + h.compressed + ' 压缩数据，解压成功、校验和（' + (h.compressed === 'gzip' ? 'CRC-32' : 'Adler-32') + '）对得上' : '解出来整段是读得通的文本'))
-    + '——密钥、模式、填充有一样不对都得不到这个结果');
+    + '——密钥、模式、填充有一样不对都得不到这个结果'
+    + (h.ivDeclared ? '；IV 是调用里写明的那个，开头的分组用它解出来也读得通' : ''));
   return out;
 }
 
@@ -589,6 +644,9 @@ export const PAGE_SECRETS_FN = `function(value){
   return out;
 }`;
 
+/** closureProbes（decrypt-sites.ts）给调用参数起的名字的开头：「加密调用的第 3 个参数 …」「解密调用的第 3 个参数 …」 */
+export const CALL_ARG_WHAT = /^(加密|解密)调用的第 \d+ 个参数 /;
+
 /** PAGE_SECRETS_FN 的结果 → 来源。what：这个值是什么（f 的闭包变量 a、c() 的返回值） */
 export function sourcesFromPage(found: unknown, what: string): SecretSource[] {
   if (!Array.isArray(found)) return [];
@@ -596,8 +654,10 @@ export function sourcesFromPage(found: unknown, what: string): SecretSource[] {
   for (const it of found as { p?: unknown; s?: unknown; b?: unknown; w?: unknown }[]) {
     if (!it || typeof it !== 'object') continue;
     const from = what + (typeof it.p === 'string' && it.p ? ' 的 ' + it.p : '') + (it.w ? '（CryptoJS 的 WordArray）' : '');
-    if (typeof it.s === 'string') out.push({ from, text: it.s, near: true });
-    else if (Array.isArray(it.b) && it.b.every((x) => typeof x === 'number')) out.push({ from, bytes: it.b as number[], near: true });
+    // 加密 / 解密调用的参数（选项对象）里的 iv：调用里写明的 IV
+    const role = CALL_ARG_WHAT.test(what) && typeof it.p === 'string' && /^iv$/i.test(it.p) ? { role: 'iv' as const } : {};
+    if (typeof it.s === 'string') out.push({ from, text: it.s, near: true, ...role });
+    else if (Array.isArray(it.b) && it.b.every((x) => typeof x === 'number')) out.push({ from, bytes: it.b as number[], near: true, ...role });
   }
   return out;
 }

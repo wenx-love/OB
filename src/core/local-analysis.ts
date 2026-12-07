@@ -9,7 +9,7 @@
  */
 import _traverse from '@babel/traverse';
 import { parseCode } from './parser.js';
-import { decryptSites, withText, nearRanges, secretLiterals, fnRangeAt, callOffsets, moduleRanges, type DecryptSite } from './decrypt-sites.js';
+import { decryptSites, withText, nearRanges, secretLiterals, declaredSources, fnRangeAt, callOffsets, moduleRanges, type DecryptSite } from './decrypt-sites.js';
 import { callerChain, moduleAt, type ChainImport, type ChainResult } from './call-chain.js';
 import { modPowEntries, matchModPow, decryptByModPow, modulusSpot, type BigCall, type RsaVerdict, type RsaCallDecrypt } from './rsa-check.js';
 import { searchCipher, decodeOnly, type SecretSource, type CipherHit, type CipherSearchStats } from './cipher-search.js';
@@ -240,6 +240,8 @@ function runJob(j: LocalJob): LocalResult {
       const sites = withText(decryptSites(ast as any, j.kind), j.code);
       let literals: SecretSource[] = [];
       if (sites.length) { try { literals = secretLiterals(ast as any, nearRanges(ast as any, sites.slice(0, 8)), ''); } catch { literals = []; } }
+      // 调用里写明的 iv（带着 mode、padding）：cipher-search 先用它解 CBC 的第一个分组
+      literals.push(...declaredSources(sites));
       return { sites, literals };
     }
     case 'rsa-match':

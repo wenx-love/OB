@@ -16,6 +16,7 @@ import type { NodePath, Binding } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
 import type { SecretSource } from './cipher-search.js';
+import { utf8Bytes, hexBytes, base64Bytes, type CipherMode, type Padding } from './algo-kit.js';
 
 export interface ClosureRead {
   /** 声明在函数外面的名字 */
@@ -59,6 +60,34 @@ export interface DecryptSite {
   reads: ClosureRead[];
   /** 越大越像业务代码里解返回内容的地方（库内部的转发排在后面） */
   score: number;
+  /** 调用里写明的 iv、mode、padding（静态求得出来的才有，见 declaredOptions） */
+  declared?: DeclaredOptions;
+}
+
+/** 调用里写明的一个 iv：求出来的字节，和从写法一路追到写死的值的每一步（显示用） */
+export interface DeclaredIv {
+  bytes: number[];
+  /** 写成的字符串（Utf8 / Hex / Base64.parse 的参数、直接写的字符串）：导出代码照原样写回去 */
+  text?: string;
+  /** iv = CryptoJS.enc.Utf8.parse(SECRET_ID)；SECRET_ID = "…" */
+  steps: string[];
+  /** iv 的值在原文里的位置 */
+  at: number;
+}
+
+/**
+ * 2026-12-07 用户报告（离线，只给实现和一段密文）：加密调用写明了 {iv: CryptoJS.enc.Utf8.parse(…), mode: CryptoJS.mode.CBC, padding: CryptoJS.pad.Pkcs7}，
+ * 面板却把 IV 和一堆字面量一起当候选试，明文不是 JSON、别的候选也读得通，结论写成「IV：没找到」。
+ * 这里把调用参数里的选项对象（有 iv / mode / padding 的那个）静态求出来：只认写死的——字面量、只赋值一次的变量、它们用 + 拼起来的，
+ * 和 X.enc.Utf8 / Hex / Base64 / Latin1.parse(…)、字节数组。求不出来的不给（cipher-search 照旧当候选试）。
+ */
+export interface DeclaredOptions {
+  /** 调用的写法（CryptoJS.AES.encrypt） */
+  call: string;
+  /** 一个写成字符串的 iv 可能有两种读法（十六进制、UTF-8），都给 */
+  ivs: DeclaredIv[];
+  mode?: CipherMode | 'GCM';
+  padding?: Padding;
 }
 
 const CIPHER_NAME = /^(AES|DES|TripleDES|DES3|SM4|sm4|RC4|RC4Drop|Rabbit|RabbitLegacy|Blowfish)$/;
@@ -211,13 +240,15 @@ export function decryptSites(ast: File, kind: 'decrypt' | 'encrypt' = 'decrypt')
       let parses = false;
       f?.traverse({ CallExpression(q: NodePath<t.CallExpression>) { const cc = q.node.callee; if (t.isMemberExpression(cc) && t.isIdentifier(cc.object, { name: 'JSON' }) && t.isIdentifier(cc.property, { name: jsonFn })) parses = true; } } as any);
       const label = f ? fnLabel(f) : '';
-      const score = (cipher ? 4 : 0) + (args.slice(1).some((a) => !a.local) ? 3 : 0) + (firstFromParam ? 1 : 0) + (parses ? 2 : 0) + (f && CALL.test(label) ? 1 : 0)
+      const declared = declaredOptions(p);
+      const score =(cipher ? 4 : 0) + (args.slice(1).some((a) => !a.local) ? 3 : 0) + (firstFromParam ? 1 : 0) + (parses ? 2 : 0) + (f && CALL.test(label) ? 1 : 0)
         // 库内部的转发：每个参数都是原样传下去的形参
         - (args.length >= 3 && args.every((a) => a.local && a.names.length === 0) && !cipher ? 3 : 0);
       out.push({
         fn: fnNode && f ? { start: fnNode.start!, end: fnNode.end!, label, params, ...fnIdentity(f), outer } : null,
         kind, start: p.node.start, end: p.node.end,
         callee: '', cipher, args, reads, score,
+        ...(declared ? { declared } : {}),
         _callee: [c.start!, c.end!],
       } as DecryptSite & { _callee: [number, number] });
     },
@@ -384,6 +415,207 @@ export function closureProbes(site: DecryptSite, secretsFn: string): ClosureProb
   for (const r of site.reads) {
     const e = r.kind === 'call0' ? r.name + '()' : r.name;
     out.push({ id: (r.kind === 'call0' ? 'call:' : 'var:') + r.name, expression: wrap(e), names: r.closure ? [r.name] : [], what: r.kind === 'call0' ? e + ' 的返回值（' + label + ' 用到的函数）' : label + ' 用到的外层变量 ' + r.name });
+  }
+  return out;
+}
+
+// ── 调用里写明的 iv、mode、padding（DeclaredOptions）──
+
+/** 编码器的 parse：X.enc.Utf8.parse(s) 等。名字是 CryptoJS 的写法，打包改名后末尾的这两段照旧 */
+const ENCODERS = new Set(['Utf8', 'Hex', 'Base64', 'Base64url', 'Latin1']);
+const MODES: Record<string, CipherMode | 'GCM'> = { CBC: 'CBC', ECB: 'ECB', CTR: 'CTR', CTRGLADMAN: 'CTR', CFB: 'CFB', OFB: 'OFB', GCM: 'GCM' };
+const IV_LENS = new Set([8, 12, 16]);
+
+/** 显示用的写法（只给这里认得的几种；长字符串截短） */
+function show(n: t.Node | null | undefined, depth = 0): string {
+  if (!n || depth > 6) return '…';
+  if (t.isIdentifier(n)) return n.name;
+  if (t.isThisExpression(n)) return 'this';
+  if (t.isStringLiteral(n)) return JSON.stringify(n.value.length > 48 ? n.value.slice(0, 48) + '…' : n.value);
+  if (t.isNumericLiteral(n)) return String(n.value);
+  if (t.isTemplateLiteral(n)) return n.expressions.length ? '`…`' : JSON.stringify(n.quasis[0].value.cooked ?? '');
+  if (t.isMemberExpression(n)) return show(n.object, depth + 1) + (n.computed ? '[' + show(n.property, depth + 1) + ']' : '.' + show(n.property, depth + 1));
+  if (t.isCallExpression(n) || t.isNewExpression(n)) return (t.isNewExpression(n) ? 'new ' : '') + show(n.callee as t.Node, depth + 1) + '(' + n.arguments.map((x) => show(x as t.Node, depth + 1)).join(', ') + ')';
+  if (t.isBinaryExpression(n)) return show(n.left as t.Node, depth + 1) + ' ' + n.operator + ' ' + show(n.right, depth + 1);
+  if (t.isArrayExpression(n)) return '[' + n.elements.length + ' 个元素]';
+  if (t.isObjectExpression(n)) return '{…}';
+  return '…';
+}
+
+const memberName = (m: t.MemberExpression): string | null => (!m.computed && t.isIdentifier(m.property) ? m.property.name : t.isStringLiteral(m.property) ? m.property.value : null);
+const keyName = (p: NodePath<t.ObjectProperty>): string | null => {
+  const k = p.node.key;
+  return t.isStringLiteral(k) ? k.value : !p.node.computed && t.isIdentifier(k) ? k.name : null;
+};
+
+/**
+ * 这处引用会不会改到变量指着的对象：通过它给成员赋值、删成员、调它（或它的成员）上的方法（iv.concat(…)、arr.fill(…)），
+ * 或者把它当 Object.assign / Object.defineProperty 的第一个参数
+ */
+function writesThrough(r: NodePath): boolean {
+  const pp = r.parentPath;
+  if (pp?.isCallExpression() && pp.node.arguments[0] === r.node && /(^|\.)(assign|defineProperty|defineProperties|setPrototypeOf)$/.test(show(pp.node.callee as t.Node))) return true;
+  let cur: NodePath = r;
+  while (cur.parentPath?.isMemberExpression() && cur.parentPath.node.object === cur.node) cur = cur.parentPath;
+  if (cur === r) return false;
+  const up = cur.parentPath;
+  return !!up && ((up.isAssignmentExpression() && up.node.left === cur.node) || up.isUpdateExpression() || (up.isUnaryExpression() && up.node.operator === 'delete')
+    || ((up.isCallExpression() || up.isOptionalCallExpression()) && up.node.callee === cur.node && t.isMemberExpression(cur.node) && MUTATORS.has(memberName(cur.node) ?? '')));
+}
+/** 会改自己的方法：WordArray 的 concat、clamp，数组、类型化数组的这些 */
+const MUTATORS = new Set(['concat', 'clamp', 'set', 'fill', 'push', 'pop', 'shift', 'unshift', 'splice', 'reverse', 'sort', 'copyWithin']);
+
+/**
+ * 沿着只赋值一次的变量（const，或者声明后再没改过的 var / let；不是解构、不是参数）找到写死的初值；每跨一次在 steps 里记一笔。
+ * 不是变量的原样返回；追不下去返回 null
+ */
+function constInit(p: NodePath, steps: string[]): NodePath | null {
+  let cur = p;
+  for (let i = 0; i < 6 && cur.isIdentifier(); i++) {
+    const b = cur.scope.getBinding(cur.node.name);
+    if (!b || !b.constant || !b.path.isVariableDeclarator() || !t.isIdentifier(b.path.node.id)) return null;
+    const init = b.path.get('init') as NodePath;
+    if (!init.node) return null;
+    // 变量没再赋值，可它指着的对象可能被改过：opts.iv = …、Object.assign(opts, …)、iv.concat(…)（WordArray 的 concat 改的是自己）——写明的就不算数
+    if (!t.isStringLiteral(init.node) && !t.isNumericLiteral(init.node) && !t.isTemplateLiteral(init.node) && !t.isBinaryExpression(init.node) && b.referencePaths.some(writesThrough)) return null;
+    steps.push(cur.node.name + ' = ' + show(init.node));
+    cur = init;
+  }
+  return cur.isIdentifier() ? null : cur;
+}
+
+/** 写死的字符串：字面量、没有插值的模板、只赋值一次的变量、用 + 拼起来的（数字只在和字符串相加时算） */
+function constString(p: NodePath, steps: string[], depth = 0): string | null {
+  const v = constAtom(p, steps, depth);
+  return typeof v === 'string' ? v : null;
+}
+function constAtom(p: NodePath, steps: string[], depth: number): string | number | null {
+  if (depth > 8) return null;
+  const q = constInit(p, steps);
+  if (!q) return null;
+  const n = q.node;
+  if (t.isStringLiteral(n) || t.isNumericLiteral(n)) return n.value;
+  if (t.isTemplateLiteral(n)) return n.expressions.length === 0 ? n.quasis[0].value.cooked ?? null : null;
+  if (t.isBinaryExpression(n) && n.operator === '+') {
+    const l = constAtom(q.get('left') as NodePath, steps, depth + 1);
+    if (l === null) return null;
+    const r = constAtom(q.get('right') as NodePath, steps, depth + 1);
+    if (r === null) return null;
+    return typeof l === 'number' && typeof r === 'number' ? l + r : String(l) + String(r);
+  }
+  return null;
+}
+
+/** 字节数组字面量：每个元素都是 0～255 的整数 */
+function byteArray(n: t.ArrayExpression): number[] | null {
+  const out: number[] = [];
+  for (const e of n.elements) { if (!t.isNumericLiteral(e) || !Number.isInteger(e.value) || e.value < 0 || e.value > 255) return null; out.push(e.value); }
+  return out;
+}
+
+/** 一种读法：字节，和写成的字符串（Utf8 / Hex / Base64.parse 的参数、直接写的字符串；导出代码照原样写回去用） */
+type IvReading = { bytes: number[]; text?: string };
+
+/** 写成 iv 的那个表达式 → 字节（可能不止一种读法）。认不得的返回空 */
+function constIvBytes(p: NodePath, steps: string[]): IvReading[] {
+  const q = constInit(p, steps);
+  if (!q) return [];
+  const n = q.node;
+  // X.enc.Utf8.parse("…")、Hex / Base64 / Latin1.parse(…)；编码器也可以先存在变量里（var U = X.enc.Utf8; U.parse(…)）
+  if (t.isCallExpression(n) && t.isMemberExpression(n.callee) && memberName(n.callee) === 'parse' && n.arguments.length >= 1) {
+    const ep = constInit(q.get('callee.object') as NodePath, steps);
+    const enc = ep && ep.isMemberExpression() ? memberName(ep.node) : null;
+    if (!enc || !ENCODERS.has(enc)) return [];
+    const s = constString(q.get('arguments.0') as NodePath, steps);
+    if (s === null) return [];
+    if (enc === 'Utf8') return [{ bytes: [...utf8Bytes(s)], text: s }];
+    if (enc === 'Latin1') return [...s].every((c) => c.charCodeAt(0) < 256) ? [{ bytes: [...s].map((c) => c.charCodeAt(0)) }] : [];
+    const b = enc === 'Hex' ? hexBytes(s) : base64Bytes(s);
+    return b ? [{ bytes: [...b], text: s }] : [];
+  }
+  // [1, 2, …]、new Uint8Array([…])、Uint8Array.from([…])
+  if (t.isArrayExpression(n)) { const b = byteArray(n); return b ? [{ bytes: b }] : []; }
+  if ((t.isNewExpression(n) || t.isCallExpression(n)) && /(^|\.)Uint8Array(\.from)?$/.test(show(n.callee as t.Node)) && n.arguments.length === 1) {
+    const a = constInit(q.get('arguments.0') as NodePath, steps);
+    const b = a && a.isArrayExpression() ? byteArray(a.node) : null;
+    return b ? [{ bytes: b }] : [];
+  }
+  // 直接写成字符串的（sm-crypto 的 iv 是十六进制）：库怎么读看不出来，十六进制、UTF-8 两种读法都给
+  const s = constString(q, steps);
+  if (s === null) return [];
+  const h = hexBytes(s);
+  return [...(h && h.length ? [{ bytes: [...h], text: s }] : []), { bytes: [...utf8Bytes(s)], text: s }];
+}
+
+/** mode / padding 写的是什么：X.mode.CBC 取最后一段；写成字符串的（'cbc'、'pkcs#7'）取字符串 */
+function constWord(p: NodePath): string | null {
+  const q = constInit(p, []);
+  if (!q) return null;
+  if (q.isMemberExpression()) return memberName(q.node);
+  return constString(q, []);
+}
+function modeOf(w: string | null): CipherMode | 'GCM' | undefined {
+  if (!w) return undefined;
+  const u = w.toUpperCase();
+  return MODES[u] ?? MODES[/^AES-(CBC|CTR|GCM)$/.exec(u)?.[1] ?? ''];
+}
+function paddingOf(w: string | null): Padding | undefined {
+  if (!w) return undefined;
+  const u = w.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return u === 'pkcs7' || u === 'pkcs5' ? 'PKCS7' : u === 'zeropadding' || u === 'zero' ? 'Zero' : u === 'nopadding' || u === 'none' ? 'None'
+    : u === 'iso10126' ? 'ISO 10126' : u === 'ansix923' ? 'ANSI X.923' : undefined;
+}
+
+/** 调用参数里写明的选项：第一个带 iv / mode / padding 的对象字面量（也可以先存在只赋值一次的变量里） */
+function declaredOptions(p: NodePath<t.CallExpression>): DeclaredOptions | undefined {
+  // 先看第 2 个起的参数（CryptoJS 的 cfg、sm4 的 options）；第 1 个最后看（WebCrypto 的 algorithm 在第 1 个；
+  // CryptoJS 第 1 个参数可以是 {ciphertext, iv}，那个 iv 解密时不用）
+  const all = p.get('arguments') as NodePath[];
+  for (const a of [...all.slice(1), ...all.slice(0, 1)]) {
+    const o = constInit(a, []);
+    if (!o || !o.isObjectExpression()) continue;
+    const props = (o.get('properties') as NodePath[]).filter((x) => x.isObjectProperty()) as NodePath<t.ObjectProperty>[];
+    const prop = (re: RegExp) => props.find((x) => { const k = keyName(x); return k !== null && re.test(k); });
+    const ivP = prop(/^iv$/i), modeP = prop(/^mode$/i), padP = prop(/^padding$/i);
+    if (!ivP && !modeP && !padP) continue;
+    const out: DeclaredOptions = { call: show(p.node.callee as t.Node), ivs: [] };
+    if (ivP) {
+      const v = ivP.get('value') as NodePath;
+      const steps: string[] = [];
+      const found = constIvBytes(v, steps).filter((r) => IV_LENS.has(r.bytes.length));
+      for (const r of found) out.ivs.push({ ...r, steps: v.isIdentifier() ? steps : [show(v.node), ...steps], at: v.node.start ?? p.node.start! });
+    }
+    // WebCrypto 把模式写在 name 里：{ name: 'AES-CBC', iv }
+    const nameP = modeP ? null : prop(/^name$/);
+    const mode = modeOf(modeP ? constWord(modeP.get('value') as NodePath) : nameP ? constWord(nameP.get('value') as NodePath) : null);
+    if (mode) out.mode = mode;
+    const padding = paddingOf(padP ? constWord(padP.get('value') as NodePath) : null);
+    if (padding) out.padding = padding;
+    if (out.ivs.length || out.mode || out.padding) return out;
+  }
+  return undefined;
+}
+
+/**
+ * 调用里写明的 iv → 来源（role: 'iv'，带着同一个选项对象里写明的 mode、padding）。cipher-search 先用它们解 CBC 的第一个分组，
+ * 通得过就是它；同样的字节只给一次
+ */
+export function declaredSources(sites: DecryptSite[]): SecretSource[] {
+  const out: SecretSource[] = [];
+  const seen = new Set<string>();
+  for (const s of sites) {
+    const d = s.declared;
+    if (!d) continue;
+    for (const iv of d.ivs) {
+      const k = iv.bytes.join(',');
+      if (seen.has(k) || out.length >= 32) continue;
+      seen.add(k);
+      out.push({
+        from: (s.kind === 'encrypt' ? '加密' : '解密') + '调用 ' + d.call + ' 写明的 iv：' + iv.steps.join('；'),
+        bytes: iv.bytes, ...(iv.text !== undefined ? { text: iv.text } : {}), near: true, at: iv.at, role: 'iv',
+        ...(d.mode ? { mode: d.mode } : {}), ...(d.padding ? { padding: d.padding } : {}),
+      });
+    }
   }
   return out;
 }
