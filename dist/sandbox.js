@@ -1,4 +1,4 @@
-import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, p as parseCode, b as generateCode, c as computeScriptHash, d as getScriptAst, f as findCallPathsAt, e as replacementParentProblem, h as literalTextOf, j as libExports$1, k as arrayTableReads, m as itemMayYield, n as isDirectEvalCall, o as evalStringInfo, q as annotateEvalStrings, s as attachEvalAnnotations, w as writtenGlobals, u as readsFreeGlobal, v as detectInterpreters, x as applySemanticNames, y as fieldValueText, z as addLineNote, A as detectCryptoConstants, B as findingNote, C as interpreterNote, D as handlerNote, E as hashCandidates, S as STANDARD_VECTORS, F as generateCodeWithLineOrigins, G as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-DU68eT1Z.js";
+import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, p as parseCode, b as generateCode, c as computeScriptHash, d as getScriptAst, f as findCallPathsAt, e as replacementParentProblem, h as literalTextOf, j as libExports$1, k as arrayTableReads, m as itemMayYield, n as isDirectEvalCall, o as evalStringInfo, q as annotateEvalStrings, s as attachEvalAnnotations, w as writtenGlobals, u as readsFreeGlobal, v as detectInterpreters, x as applySemanticNames, y as fieldValueText, z as addLineNote, A as detectCryptoConstants, B as findingNote, C as interpreterNote, D as handlerNote, E as kindCounts, F as hashCandidates, S as STANDARD_VECTORS, G as generateCodeWithLineOrigins, H as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-Bfqo_6oL.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -4123,8 +4123,11 @@ async function buildRestoredView(script, dry, opts = {}) {
       stack: v.stack,
       stateBase: v.stateBase,
       programLength: v.programLength,
+      streams: v.streams,
+      operandHelpers: v.operandHelpers,
       handlers,
       histogram: v.histogram,
+      kinds: kindCounts(v),
       evidence: v.evidence,
       note
     });

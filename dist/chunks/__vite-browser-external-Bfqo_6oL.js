@@ -47987,8 +47987,133 @@ function eachNode(h, fn) {
   };
   for (const s of h.stmts) walk(s.node, null, "", []);
 }
-function factsOf(h, programKey, pcKey, sub) {
-  const f = { reads: 0, stackUses: /* @__PURE__ */ new Map(), operandIndexed: /* @__PURE__ */ new Map() };
+const DUAL_STREAM_MIN_HANDLERS = 64;
+const DUAL_STREAM_MIN_JUMP_BRANCHES = 2;
+function advances(r) {
+  const i = libExports$1.isMemberExpression(r.node) ? r.node.property : libExports$1.isCallExpression(r.node) ? r.node.arguments[0] : null;
+  return libExports$1.isUpdateExpression(i) && i.operator === "++";
+}
+const isWriteTarget = (parent, key) => libExports$1.isAssignmentExpression(parent) && key === "left" || libExports$1.isUpdateExpression(parent);
+const WRITE_METHODS = /* @__PURE__ */ new Set([...STACK_METHODS, "set", "fill", "copyWithin", "reverse", "sort"]);
+function writtenInScope(key, level, loop) {
+  if (!libExports$1.isValidIdentifier(key)) return false;
+  const b = level.getBinding(key);
+  if (!b) return false;
+  return b.referencePaths.some((p) => {
+    const m = p.parentPath;
+    if (!m) return false;
+    const fp = p.getFunctionParent();
+    const levelNode = level.path.isProgram() ? null : level.path.node;
+    if ((fp ? fp.node : null) === levelNode) {
+      if (!p.findParent((q) => q.node === loop)) return false;
+    } else {
+      let top = fp;
+      while (top) {
+        const up = top.parentPath?.getFunctionParent() ?? null;
+        if ((up ? up.node : null) === levelNode) break;
+        top = up;
+      }
+      const fb = top && top.isFunctionDeclaration() && top.node.id ? level.getBinding(top.node.id.name) : null;
+      if (fb && fb.constantViolations.length === 0 && fb.referencePaths.every((r) => (r.getFunctionParent()?.node ?? null) === levelNode && !r.findParent((q) => q.node === loop))) return false;
+    }
+    if (m.isMemberExpression() && m.node.object === p.node) {
+      if (m.node.computed) return isWriteTarget(m.parent, m.parentKey);
+      return WRITE_METHODS.has(memberName(m.node) ?? "") && libExports$1.isCallExpression(m.parent) && m.parent.callee === m.node;
+    }
+    if (m.isCallExpression() && p.listKey === "arguments" && p.key === 0 && libExports$1.isMemberExpression(m.node.callee) && ["apply", "call"].includes(memberName(m.node.callee) ?? "")) {
+      return WRITE_METHODS.has(memberName(m.node.callee.object) ?? "");
+    }
+    return false;
+  });
+}
+function rootsOf(key, level) {
+  const bindingOf = (k) => libExports$1.isValidIdentifier(k) ? level.getBinding(k) : void 0;
+  const reused = (k) => {
+    const b = bindingOf(k);
+    return !!b && (b.path.isVariableDeclarator() && b.path.node.init ? 1 : 0) + (b.kind === "param" ? 1 : 0) + b.constantViolations.length > 1;
+  };
+  const out = /* @__PURE__ */ new Set([key]);
+  let frontier = [key];
+  for (let hop = 0; hop < 3 && frontier.length; hop++) {
+    const next = [];
+    for (const k of frontier) {
+      const b = bindingOf(k);
+      if (!b || reused(k)) continue;
+      const from = [];
+      if (b.path.isVariableDeclarator() && libExports$1.isIdentifier(b.path.node.id, { name: k })) from.push(b.path.node.init);
+      for (const v of b.constantViolations) if (v.isAssignmentExpression({ operator: "=" }) && libExports$1.isIdentifier(v.node.left, { name: k })) from.push(v.node.right);
+      for (const n of from) {
+        const s = n ? keyOf(n) : null;
+        if (s && !out.has(s) && !reused(s)) {
+          out.add(s);
+          next.push(s);
+        }
+      }
+    }
+    frontier = next;
+  }
+  return out;
+}
+function relocated(x, sub) {
+  if (!libExports$1.isAssignmentExpression(x)) return null;
+  const k = keyOf(x.left, sub);
+  if (!k) return null;
+  const v = x.right;
+  const lit = (n) => libExports$1.isNumericLiteral(n) || libExports$1.isUnaryExpression(n, { operator: "-" }) && libExports$1.isNumericLiteral(n.argument);
+  if ((x.operator === "+=" || x.operator === "-=") && lit(v)) return null;
+  const step = (n) => libExports$1.isBinaryExpression(n) && (n.operator === "|" || n.operator === ">>>") && libExports$1.isNumericLiteral(n.right, { value: 0 }) ? step(n.left) : libExports$1.isBinaryExpression(n) && (n.operator === "+" || n.operator === "-") && (keyOf(n.left, sub) === k && lit(n.right) || n.operator === "+" && lit(n.left) && keyOf(n.right, sub) === k);
+  if (x.operator === "=" && step(v)) return null;
+  return k;
+}
+function helperReads(h, level) {
+  const out = [];
+  const cache2 = /* @__PURE__ */ new Map();
+  const check = (p) => {
+    const c = p.node;
+    if (!libExports$1.isIdentifier(c.callee) || c.arguments.length !== 0) return;
+    const b = p.scope.getBinding(c.callee.name);
+    if (!b || b.scope !== level || b.constantViolations.length > 0 || !b.path.isFunctionDeclaration() || b.path.node.params.length !== 0) return;
+    const body = b.path.node.body.body;
+    const ret = body.length === 1 && libExports$1.isReturnStatement(body[0]) ? body[0].argument : null;
+    if (!ret) return;
+    let reads = cache2.get(ret);
+    if (!reads) {
+      const got = [];
+      const walk = (x, parent, key) => {
+        if (!x || typeof x.type !== "string" || libExports$1.isFunction(x)) return;
+        const r = readAt(x);
+        if (r && !isWriteTarget(parent, key)) got.push(r);
+        for (const k of libExports$1.VISITOR_KEYS[x.type] ?? []) {
+          const v = x[k];
+          if (Array.isArray(v)) v.forEach((e) => walk(e, x, k));
+          else walk(v, x, k);
+        }
+      };
+      walk(ret, null, "");
+      cache2.set(ret, reads = got);
+    }
+    if (reads.length) out.push({ name: c.callee.name, reads, call: c });
+  };
+  for (const s of h.stmts) {
+    if (s.isCallExpression()) check(s);
+    s.traverse({ Function(q) {
+      q.skip();
+    }, CallExpression(q) {
+      check(q);
+    } });
+  }
+  return out;
+}
+function factsOf(h, programKey, pcKey, sub, level) {
+  const f = { mainReads: 0, otherReads: [], writes: /* @__PURE__ */ new Set(), vmJump: false, carried: /* @__PURE__ */ new Set(), stackUses: /* @__PURE__ */ new Map(), operandIndexed: /* @__PURE__ */ new Map() };
+  const getters = level ? helperReads(h, level) : [];
+  const take = (r, written, helper, helperNode = null) => {
+    if (r.programKey === programKey) {
+      if (r.pcKey === pcKey && !helper) f.mainReads++;
+      return;
+    }
+    if (!written && advances(r)) f.otherReads.push({ programKey: r.programKey, pcKey: r.pcKey, stream: r.programKey + "[" + r.pcKey + "]", helper, program: r.program, pc: r.pc, helperNode });
+  };
   const operandTemps = /* @__PURE__ */ new Set();
   eachNode(h, (x) => {
     const own = (r) => !!r && r.programKey === programKey && r.pcKey === pcKey;
@@ -47996,12 +48121,51 @@ function factsOf(h, programKey, pcKey, sub) {
     if (libExports$1.isAssignmentExpression(x, { operator: "=" }) && libExports$1.isIdentifier(x.left) && own(readAt(x.right, sub))) operandTemps.add(x.left.name);
   });
   const isOperand = (p) => readAt(p, sub)?.programKey === programKey || libExports$1.isIdentifier(p) && operandTemps.has(p.name);
+  const getterCalls = new Set(getters.filter((g) => g.reads.some((r) => r.programKey !== programKey && advances(r))).map((g) => g.call));
+  const dataTemps = /* @__PURE__ */ new Set();
+  const fromData = (v) => {
+    let hit = false;
+    const walk = (y) => {
+      if (hit || !y || typeof y.type !== "string" || libExports$1.isFunction(y)) return;
+      const r = readAt(y, sub);
+      if (r && r.programKey !== programKey && advances(r) || getterCalls.has(y) || libExports$1.isIdentifier(y) && dataTemps.has(y.name)) {
+        hit = true;
+        return;
+      }
+      for (const k of libExports$1.VISITOR_KEYS[y.type] ?? []) {
+        const c = y[k];
+        if (Array.isArray(c)) c.forEach(walk);
+        else walk(c);
+      }
+    };
+    walk(v);
+    return hit;
+  };
+  if (level) {
+    for (let round = 0; round < 2; round++) {
+      eachNode(h, (x) => {
+        if (libExports$1.isVariableDeclarator(x) && libExports$1.isIdentifier(x.id) && x.init && fromData(x.init)) dataTemps.add(x.id.name);
+        if (libExports$1.isAssignmentExpression(x, { operator: "=" }) && libExports$1.isIdentifier(x.left) && keyOf(x.left, sub) !== pcKey && fromData(x.right)) dataTemps.add(x.left.name);
+      });
+    }
+  }
   eachNode(h, (x, parent, key) => {
     if (libExports$1.isFunction(x) && x !== h.fn?.node) return;
     const r = readAt(x, sub);
-    if (r && r.programKey === programKey && r.pcKey === pcKey) f.reads++;
+    if (r) take(r, isWriteTarget(parent, key), null);
+    if (level && libExports$1.isAssignmentExpression(x) && keyOf(x.left, sub) === pcKey) {
+      const v = x.right;
+      const far = (n) => !(libExports$1.isNumericLiteral(n) && n.value < 2);
+      const back = x.operator === "-=" && far(v) || x.operator === "+=" && libExports$1.isUnaryExpression(v, { operator: "-" }) && far(v.argument) || x.operator === "=" && libExports$1.isBinaryExpression(v, { operator: "-" }) && keyOf(v.left, sub) === pcKey && far(v.right);
+      if (back || (x.operator === "=" || x.operator === "+=") && fromData(v)) f.vmJump = true;
+    }
+    if (libExports$1.isMemberExpression(x) && x.computed && isWriteTarget(parent, key)) {
+      const k = keyOf(x.object, sub);
+      if (k) f.writes.add(k);
+    }
     if (libExports$1.isCallExpression(x) && libExports$1.isMemberExpression(x.callee) && STACK_METHODS.has(memberName(x.callee) ?? "")) {
       const k = keyOf(x.callee.object, sub);
+      if (k) f.writes.add(k);
       if (k && k !== programKey) f.stackUses.set(k, (f.stackUses.get(k) ?? 0) + 1);
     }
     if (libExports$1.isMemberExpression(x) && x.computed && isOperand(x.property)) {
@@ -48012,6 +48176,23 @@ function factsOf(h, programKey, pcKey, sub) {
       }
     }
   });
+  for (const { name, reads, call } of getters) for (const r of reads) take(r, false, name, call.callee);
+  if (level) {
+    const relocEnd = /* @__PURE__ */ new Map();
+    eachNode(h, (x) => {
+      const k = relocated(x, sub);
+      if (k) relocEnd.set(k, Math.min(relocEnd.get(k) ?? Infinity, x.end ?? 0));
+    });
+    const carry = (pcKey2, at) => {
+      if (!((relocEnd.get(pcKey2) ?? Infinity) < (at ?? 0))) f.carried.add(pcKey2);
+    };
+    eachNode(h, (x, parent, key) => {
+      if (libExports$1.isFunction(x) && x !== h.fn?.node) return;
+      const r = readAt(x, sub);
+      if (r && r.programKey !== programKey && advances(r) && !isWriteTarget(parent, key)) carry(r.pcKey, x.start);
+    });
+    for (const g of getters) for (const r of g.reads) if (r.programKey !== programKey && advances(r)) carry(r.pcKey, g.call.start);
+  }
   return f;
 }
 const ARITH = /* @__PURE__ */ new Set(["+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>"]);
@@ -48320,7 +48501,26 @@ function evaluate(kind, raw, r, lp, stateBase) {
     if (stateBase && h.stateParam) m.set(h.stateParam, stateBase);
     return m;
   };
-  const facts = raw.map((h) => factsOf(h, programKey, pcKey, subOf(h)));
+  const level = lp.scope.getFunctionParent() ?? lp.scope.getProgramParent();
+  const big = raw.length >= DUAL_STREAM_MIN_HANDLERS;
+  const facts = raw.map((h) => factsOf(h, programKey, pcKey, subOf(h), big ? level : null));
+  const dual = big && facts.filter((f) => f.vmJump).length >= DUAL_STREAM_MIN_JUMP_BRANCHES;
+  const moved = /* @__PURE__ */ new Set();
+  if (dual) raw.forEach((h) => eachNode(h, (x) => {
+    const k = relocated(x, subOf(h));
+    if (k) moved.add(k);
+  }));
+  const writtenTo = new Set(facts.flatMap((f) => [...f.writes]));
+  const mainRoots = dual ? rootsOf(programKey, level) : /* @__PURE__ */ new Set();
+  const streamOk = /* @__PURE__ */ new Map();
+  const isStream = (key) => {
+    let ok = streamOk.get(key);
+    if (ok === void 0) streamOk.set(key, ok = !writtenTo.has(key) && !writtenInScope(key, level, lp.node) && ![...rootsOf(key, level)].some((x) => mainRoots.has(x)));
+    return ok;
+  };
+  const carried = new Set(facts.flatMap((f) => [...f.carried]));
+  const kept = facts.map((f) => dual ? f.otherReads.filter((o) => moved.has(o.pcKey) && carried.has(o.pcKey) && isStream(o.programKey)) : []);
+  const reads = facts.map((f, i) => f.mainReads + kept[i].length);
   const stackCount = /* @__PURE__ */ new Map();
   for (const f of facts) for (const k of f.stackUses.keys()) stackCount.set(k, (stackCount.get(k) ?? 0) + 1);
   let stackKey = null;
@@ -48341,14 +48541,15 @@ function evaluate(kind, raw, r, lp, stateBase) {
       kind: c.kind,
       detail: c.detail,
       detailNode: c.detailNode ?? null,
-      operands: facts[i].reads,
+      operands: reads[i],
+      operandFrom: kept[i].map((o) => ({ stream: o.stream, helper: o.helper, program: o.program, pc: o.pc, helperNode: o.helperNode })),
       stateParam: h.stateParam,
       start: h.fn ? h.fn.node.start ?? null : first?.start ?? null,
       end: h.fn ? h.fn.node.end ?? null : last?.end ?? null
     });
   });
   const n = handlers.length;
-  const operandHandlers = facts.filter((f) => f.reads > 0).length;
+  const operandHandlers = reads.filter((x) => x > 0).length;
   const stackHandlers = stackKey ? facts.filter((f) => f.stackUses.has(stackKey)).length : 0;
   const regHandlers = handlers.filter((h) => h.kind === "load" || h.kind === "store").length;
   const jumpHandlers = handlers.filter((h) => h.kind === "jump" || h.kind === "cond-jump").length;
@@ -48358,13 +48559,23 @@ function evaluate(kind, raw, r, lp, stateBase) {
   const medium = n >= 10 && operandHandlers >= 2 && (stackHandlers >= 3 || regHandlers >= 3 || jumpHandlers >= 1) && density >= 0.3;
   if (!high && !medium) return null;
   const fn = lp.getFunctionParent();
+  const programLength = programLengthOf(r.read, r.fetchStmt, fn);
+  const main = programKey + "[" + pcKey + "]";
+  const others = /* @__PURE__ */ new Map();
+  for (const k of kept) for (const s of new Set(k.map((o) => o.stream))) others.set(s, (others.get(s) ?? 0) + 1);
+  const second = [...others].sort((a, b) => b[1] - a[1]).map(([k]) => k);
+  const helpersOf = (i) => kept[i].flatMap((o) => o.helper ? [o.helper] : []);
+  const helperNames = [...new Set(facts.flatMap((_f, i) => helpersOf(i)))];
+  const viaHelper = facts.filter((_f, i) => helpersOf(i).length > 0).length;
   const evidence = [
-    "取指 " + text(r.read.node),
+    second.length ? "取指 " + main + " / 操作数 " + second.join("、") : "取指 " + text(r.read.node),
     n + " 个处理分支",
-    operandHandlers + " 个分支从字节码读操作数",
+    operandHandlers + " 个分支从字节码读操作数" + (viaHelper ? "（其中 " + viaHelper + " 个经同层零参函数 " + helperNames.join("、") + " 读）" : ""),
     ...stackKey ? [stackHandlers + " 个分支用操作数栈 " + stackKey] : [],
     ...regHandlers ? [regHandlers + " 个分支读写寄存器"] : [],
-    jumpHandlers + " 个分支改写指令指针（跳转）"
+    jumpHandlers + " 个分支改写指令指针（跳转）",
+    // 2026-12-07 指令 A2：源码里不是字面量（瑞数的字节码运行时才组装出来），写明，不留空
+    ...programLength === null ? ["字节码运行时组装，长度未知"] : []
   ];
   let stackNode = stackKey ? findKeyNode(raw, stackKey, (h) => subOf(h)) : null;
   if (!stackNode && stackKey && stateBase && stackKey.startsWith(stateBase + ".") && libExports$1.isMemberExpression(r.read.pc)) {
@@ -48387,8 +48598,10 @@ function evaluate(kind, raw, r, lp, stateBase) {
     stateBase,
     handlers,
     histogram,
+    streams: [main, ...second],
+    operandHelpers: helperNames,
     evidence,
-    programLength: programLengthOf(r.read, r.fetchStmt, fn)
+    programLength
   };
 }
 function findKeyNode(raw, key, subOf) {
@@ -48405,14 +48618,44 @@ function findKeyNode(raw, key, subOf) {
 }
 function interpreterNote(vm, show) {
   const how = vm.dispatch === "switch" ? "switch 分发" : vm.dispatch === "table" ? "处理函数表分发" : "if 树分发";
-  const top = Object.entries(vm.histogram).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => VM_KIND_TEXT[k] + " " + v).join("、");
-  return "JSVMP 解释器（" + how + "，" + vm.handlers.length + " 个分支，" + (vm.confidence === "high" ? "把握大" : "把握一般") + "）：指令指针 " + show(vm.pcNode) + "，字节码 " + show(vm.programNode) + (vm.programLength !== null ? "（" + vm.programLength + " 项）" : "") + (vm.stackNode ? "，操作数栈 " + show(vm.stackNode) : "") + "。分支类别按代码形状推测：" + top + "。不反编译；运行时记录见「虚拟机」页";
+  const top = kindCounts(vm).slice(0, 6).map(([k, v]) => k + " " + v).join("、");
+  return "JSVMP 解释器（" + how + "，" + vm.handlers.length + " 个分支，" + (vm.confidence === "high" ? "把握大" : "把握一般") + "）：指令指针 " + show(vm.pcNode) + "，字节码 " + show(vm.programNode) + (vm.programLength !== null ? "（" + vm.programLength + " 项）" : "（运行时组装，长度未知）") + (vm.stackNode ? "，操作数栈 " + show(vm.stackNode) : "") + "。分支类别按代码形状推测：" + top + "。不反编译；运行时记录见「虚拟机」页";
+}
+function readsViaGetterOnly(h) {
+  return h.kind === "call" && (h.operandFrom ?? []).some((o) => o.helper !== null && o.helper === h.detail);
+}
+function kindCounts(vm) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const [k, n] of Object.entries(vm.histogram)) counts.set(VM_KIND_TEXT[k], n ?? 0);
+  const getter = vm.handlers.filter(readsViaGetterOnly).length;
+  if (getter) {
+    const call = VM_KIND_TEXT.call;
+    const left = (counts.get(call) ?? 0) - getter;
+    if (left > 0) counts.set(call, left);
+    else counts.delete(call);
+    counts.set("读操作数", getter);
+  }
+  return [...counts].sort((a, b) => b[1] - a[1]);
 }
 function handlerNote(h, show) {
   const labels = h.labels.filter((l) => l !== "default");
   const head = labels.length ? "指令 " + labels.join("、") : "其余指令";
   const detail = h.detailNode && show ? show(h.detailNode) : h.detail;
-  return head + "：" + VM_KIND_TEXT[h.kind] + (detail ? "（" + detail + "）" : "") + (h.operands ? "，读 " + h.operands + " 个操作数" : "");
+  const kind = VM_KIND_TEXT[h.kind] + (detail ? "（" + detail + "）" : "");
+  const from = h.operandFrom ?? [];
+  if (!from.length) return head + "：" + kind + (h.operands ? "，读 " + h.operands + " 个操作数" : "");
+  const name = (n, raw) => n && show ? show(n) : raw;
+  const streams = [], helpers = [];
+  for (const o of from) {
+    const st = show ? show(o.program) + "[" + show(o.pc) + "]" : o.stream;
+    if (!streams.includes(st)) streams.push(st);
+    if (o.helper) {
+      const hn = name(o.helperNode, o.helper);
+      if (!helpers.includes(hn)) helpers.push(hn);
+    }
+  }
+  const main = h.operands - from.length;
+  return head + "：" + (readsViaGetterOnly(h) ? "" : kind + "，") + "读 " + h.operands + " 个操作数，" + (main ? main + " 个来自取指那条流，" + from.length + " 个" : "") + "来自 " + streams.join("、") + (helpers.length ? "，经同层 " + helpers.join("、") + " 读取" : "");
 }
 const generate = typeof _generate === "function" ? _generate : _generate.default;
 {
@@ -48522,59 +48765,60 @@ const __viteBrowserExternal = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Obje
   __proto__: null
 }, Symbol.toStringTag, { value: "Module" }));
 export {
-  cacheShapeRecipe as $,
+  applyPrivateCache as $,
   detectCryptoConstants as A,
   findingNote as B,
   interpreterNote as C,
   handlerNote as D,
-  hashCandidates as E,
-  generateCodeWithLineOrigins as F,
-  moveNotesToLineEndMapped as G,
-  sha256 as H,
-  replacementOf as I,
-  findFunctionPathsByEntry as J,
-  analyzeFunctionFeatures as K,
-  helperReportFor as L,
-  resolveCalleeIdentity as M,
-  resolveWrappedCall as N,
-  argsCallee as O,
-  hasConstMemberArgs as P,
-  callArgValues as Q,
-  checkArgValues as R,
+  kindCounts as E,
+  hashCandidates as F,
+  generateCodeWithLineOrigins as G,
+  moveNotesToLineEndMapped as H,
+  sha256 as I,
+  replacementOf as J,
+  findFunctionPathsByEntry as K,
+  analyzeFunctionFeatures as L,
+  helperReportFor as M,
+  resolveCalleeIdentity as N,
+  resolveWrappedCall as O,
+  argsCallee as P,
+  hasConstMemberArgs as Q,
+  callArgValues as R,
   STANDARD_VECTORS as S,
-  checkArg as T,
-  functionOfBinding as U,
-  MAX_HELPER_DEPTH as V,
-  resolveFunctionName as W,
-  wrapperInnerCallOf as X,
-  isSelfReplacementOf as Y,
-  applyPrivateCache as Z,
+  checkArgValues as T,
+  checkArg as U,
+  functionOfBinding as V,
+  MAX_HELPER_DEPTH as W,
+  resolveFunctionName as X,
+  wrapperInnerCallOf as Y,
+  isSelfReplacementOf as Z,
   _traverse as _,
   analyzeCallDeterminism as a,
-  arrayTables as a0,
-  tableElementText as a1,
-  libExports$3 as a2,
-  guessByShape as a3,
-  publishedNames as a4,
-  standardVectorMatch as a5,
-  freeGlobalReads as a6,
-  globalValuesExpression as a7,
-  parseGlobalValues as a8,
-  resolvePauseBindings as a9,
-  informative as aa,
-  structuralNamesAt as ab,
-  listEvalDecoderCalls as ac,
-  pausedFunctionRange as ad,
-  VM_KIND_TEXT as ae,
-  fnName as af,
-  extractWireFields as ag,
-  requestLabel as ah,
-  matchPauseValues as ai,
-  lineStartOffsets as aj,
-  validateCaptures as ak,
-  planSemanticNames as al,
-  observedConstantFields as am,
-  recordFieldObservations as an,
+  cacheShapeRecipe as a0,
+  arrayTables as a1,
+  tableElementText as a2,
+  libExports$3 as a3,
+  guessByShape as a4,
+  publishedNames as a5,
+  standardVectorMatch as a6,
+  freeGlobalReads as a7,
+  globalValuesExpression as a8,
+  parseGlobalValues as a9,
+  resolvePauseBindings as aa,
+  informative as ab,
+  structuralNamesAt as ac,
+  listEvalDecoderCalls as ad,
+  pausedFunctionRange as ae,
+  VM_KIND_TEXT as af,
+  fnName as ag,
+  extractWireFields as ah,
+  requestLabel as ai,
+  matchPauseValues as aj,
+  lineStartOffsets as ak,
+  validateCaptures as al,
+  planSemanticNames as am,
+  observedConstantFields as an,
+  recordFieldObservations as ao,
   generateCode as b,
   computeScriptHash as c,
   getScriptAst as d,

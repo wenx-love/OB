@@ -1,4 +1,4 @@
-import { _ as _traverse$1, H as sha256$1, I as replacementOf, d as getScriptAst, J as findFunctionPathsByEntry, K as analyzeFunctionFeatures, L as helperReportFor, f as findCallPathsAt, M as resolveCalleeIdentity, N as resolveWrappedCall, O as argsCallee, P as hasConstMemberArgs, Q as callArgValues, R as checkArgValues, T as checkArg, e as replacementParentProblem, U as functionOfBinding, V as MAX_HELPER_DEPTH, l as libExports, p as parseCode, W as resolveFunctionName, X as wrapperInnerCallOf, Y as isSelfReplacementOf, Z as applyPrivateCache, $ as cacheShapeRecipe, t as traverse$3, a0 as arrayTables, k as arrayTableReads, a1 as tableElementText, a2 as libExports$1, g as generate, a3 as guessByShape, a4 as publishedNames, a5 as standardVectorMatch, a6 as freeGlobalReads, a7 as globalValuesExpression, a8 as parseGlobalValues, a9 as resolvePauseBindings, aa as informative, ab as structuralNamesAt, ac as listEvalDecoderCalls, ad as pausedFunctionRange, ae as VM_KIND_TEXT, af as fnName$3, A as detectCryptoConstants, v as detectInterpreters, E as hashCandidates, ag as extractWireFields, ah as requestLabel, ai as matchPauseValues, aj as lineStartOffsets, ak as validateCaptures, al as planSemanticNames, am as observedConstantFields, B as findingNote, an as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-DU68eT1Z.js";
+import { _ as _traverse$1, I as sha256$1, J as replacementOf, d as getScriptAst, K as findFunctionPathsByEntry, L as analyzeFunctionFeatures, M as helperReportFor, f as findCallPathsAt, N as resolveCalleeIdentity, O as resolveWrappedCall, P as argsCallee, Q as hasConstMemberArgs, R as callArgValues, T as checkArgValues, U as checkArg, e as replacementParentProblem, V as functionOfBinding, W as MAX_HELPER_DEPTH, l as libExports, p as parseCode, X as resolveFunctionName, Y as wrapperInnerCallOf, Z as isSelfReplacementOf, $ as applyPrivateCache, a0 as cacheShapeRecipe, t as traverse$3, a1 as arrayTables, k as arrayTableReads, a2 as tableElementText, a3 as libExports$1, g as generate, a4 as guessByShape, a5 as publishedNames, a6 as standardVectorMatch, a7 as freeGlobalReads, a8 as globalValuesExpression, a9 as parseGlobalValues, aa as resolvePauseBindings, ab as informative, ac as structuralNamesAt, ad as listEvalDecoderCalls, ae as pausedFunctionRange, af as VM_KIND_TEXT, ag as fnName$3, A as detectCryptoConstants, v as detectInterpreters, F as hashCandidates, ah as extractWireFields, ai as requestLabel, aj as matchPauseValues, ak as lineStartOffsets, al as validateCaptures, am as planSemanticNames, an as observedConstantFields, B as findingNote, ao as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-Bfqo_6oL.js";
 import { a as readerExpression, d as dispatchExpression, b as rangeCondition, m as msTimestampNear, c as expiryText, F as FN_SOURCE_MAX, v as valueLifecycle, f as sharedBlock, e as exportedFunctions, g as functionExpr, h as evalExpr, i as exprText, j as functionJs, k as msTimestampParam } from "./chunks/wasm-code-DScVFas7.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -5120,7 +5120,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-Bewi8Q-E.js",
+          "/assets/decoder-analysis.worker-DEWt6PU3.js",
           import.meta.url
         ), { type: "module" });
         w2.onmessage = (ev) => {
@@ -7660,8 +7660,9 @@ function initVmPanel(ctx) {
         });
       });
       line1.appendChild(go);
-      const line2 = el("div", "vm-item-sub", "指令指针 " + v.pc + "，取指 " + v.opcode + (v.stack ? "，栈 " + v.stack : "") + (v.programLength !== null ? "，字节码 " + v.programLength + " 项" : ""));
-      const hist = Object.entries(v.histogram).sort((a, b) => b[1] - a[1]).map(([k, n]) => VM_KIND_TEXT[k] + " " + n).join("、");
+      const operand = v.streams && v.streams.length > 1 ? " / 操作数 " + v.streams.slice(1).join("、") + (v.operandHelpers?.length ? "（经同层 " + v.operandHelpers.join("、") + " 读取）" : "") : "";
+      const line2 = el("div", "vm-item-sub", "指令指针 " + v.pc + "，取指 " + v.opcode + operand + (v.stack ? "，栈 " + v.stack : "") + (v.programLength !== null ? "，字节码 " + v.programLength + " 项" : "，字节码运行时组装，长度未知"));
+      const hist = (v.kinds ?? Object.entries(v.histogram).sort((a, b) => b[1] - a[1]).map(([k, n]) => [VM_KIND_TEXT[k], n])).map(([k, n]) => k + " " + n).join("、");
       const line3 = el("div", "vm-item-sub", "分支类别（按代码形状推测）：" + hist);
       box.append(line1, line2, line3);
       list2.appendChild(box);
@@ -15442,19 +15443,17 @@ function sm4Parts(h) {
 function nodeDecryptCode(h, where, at) {
   const name = "decrypt-response.js";
   const lib = h.algo === "SM4" ? "sm-crypto" : "crypto-js";
-  const usage = "在文件所在的目录装好 " + lib + "（npm install " + lib + "），再运行 node " + name + "，输出这次的明文；解别的返回内容时，把代码里的 data 换成那一段密文";
   const bin = h.input === "二进制";
   const value = bin ? at.value : at.value.trim();
   const raw = bin ? latin1Bytes$1(value) : h.input === "十六进制" ? hexBytes(value) : base64Bytes(value);
-  if (!raw || raw.length !== h.inputBytes) return { name, text: "", usage, unsupported: "这段密文与解出来的那一段对不上（" + h.input + "，应当解码出 " + h.inputBytes + " 字节），没有导出" };
+  if (!raw || raw.length !== h.inputBytes) return { name, text: "", unsupported: "这段密文与解出来的那一段对不上（" + h.input + "，应当解码出 " + h.inputBytes + " 字节），没有导出" };
   const parts = h.algo === "SM4" ? sm4Parts(h) : cryptoJsParts(h, raw, h.input === "Base64" && /[-_]/.test(value));
-  if ("unsupported" in parts) return { name, text: "", usage, unsupported: parts.unsupported };
+  if ("unsupported" in parts) return { name, text: "", unsupported: parts.unsupported };
   const kind = bin ? "二进制" : h.input;
   const L = [];
   L.push("// OB-Recover 导出：返回内容解密（" + cipherName(h) + "）");
   L.push("// 来源：" + oneLine(where));
-  for (const d of describeHit(h)) L.push("// " + oneLine(d));
-  L.push("// 用法：npm install " + lib + "，再运行 node " + name + "，输出这次的明文");
+  for (const d of describeHit(h)) if (!d.startsWith("依据：")) L.push("// " + oneLine(d));
   L.push(lib === "crypto-js" ? "const CryptoJS = require('crypto-js');" : "const { sm4 } = require('sm-crypto');");
   if (h.compressed) L.push("const zlib = require('zlib');   // 解压用 Node 自带的 zlib");
   L.push("", ...parts.pre, "");
@@ -15470,7 +15469,7 @@ function nodeDecryptCode(h, where, at) {
   L.push(bin ? "const data = Buffer.from(" + str(base64Of$1(raw)) + ", 'base64');   // 二进制的密文，这里写成 Base64 再转回字节" : "const data = " + str(value) + ";");
   L.push("");
   L.push("console.log(decrypt(data));");
-  return { name, text: L.join("\n") + "\n", usage };
+  return { name, text: L.join("\n") + "\n" };
 }
 function attrsOf(s) {
   const out = {};
@@ -15703,7 +15702,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-Bewi8Q-E.js",
+        "/assets/decoder-analysis.worker-DEWt6PU3.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -16861,7 +16860,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-Bewi8Q-E.js",
+          "/assets/decoder-analysis.worker-DEWt6PU3.js",
           import.meta.url
         ), { type: "module" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
@@ -20485,7 +20484,7 @@ async function vmBelow(c, upTo, alive) {
 }
 function vmText(c, v, did) {
   const s = v.spot;
-  return "帧 #" + v.frame + "（" + nativeFrameText(c.frames[v.frame]) + "）在一个 JSVMP 解释器里：函数 " + (s.fnName || "(匿名函数)") + "，" + DISPATCH_TEXT[s.dispatch] + "，" + s.handlers + " 个处理分支" + (s.programLength ? "，字节码 " + s.programLength + " 个" : "") + "。" + did + "是解释器一条条执行字节码做的，算法不以源码的形式出现";
+  return "帧 #" + v.frame + "（" + nativeFrameText(c.frames[v.frame]) + "）在一个 JSVMP 解释器里：函数 " + (s.fnName || "(匿名函数)") + "，" + DISPATCH_TEXT[s.dispatch] + "，" + s.handlers + " 个处理分支" + (s.programLength !== null ? "，字节码 " + s.programLength + " 个" : "，字节码运行时组装，长度未知") + "。" + did + "是解释器一条条执行字节码做的，算法不以源码的形式出现";
 }
 function nativeFrameText(fr) {
   if (frameScriptOffset(fr)) return frameSpot(fr).text;
@@ -22744,7 +22743,7 @@ function pumpLocalJobs(lane) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-Bewi8Q-E.js",
+        "/assets/decoder-analysis.worker-DEWt6PU3.js",
         import.meta.url
       ), { type: "module" });
       w.onmessage = (ev) => {
@@ -23622,7 +23621,7 @@ async function showResponseIn(r, out) {
         showExport("导出解密代码", [{ kind: "warn", text: ex.unsupported }], null);
         return;
       }
-      showExport("导出解密代码", [{ kind: "ok", text: cipherName(h2) + "：已经用这段代码用的算法、密钥在本地解出了这次的返回内容" }, { kind: "info", text: "用法：" + ex.usage }], { name: ex.name, text: ex.text });
+      showExport("导出解密代码", [{ kind: "ok", text: cipherName(h2) + "：已经用这段代码用的算法、密钥在本地解出了这次的返回内容" }], { name: ex.name, text: ex.text });
     });
     lines.push(btn2);
     if (local2.notes.length) lines.push(provLine("info", local2.notes.slice(0, 4).join("；")));
