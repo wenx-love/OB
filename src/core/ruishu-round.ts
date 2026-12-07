@@ -55,8 +55,12 @@ export interface RoundFile { name: string; text: string; bytes: number; sha256: 
 export interface RoundExport { dir: string; files: RoundFile[]; json: RoundJson; notes: string[] }
 export type RoundResult = { ok: true; round: RoundExport } | { ok: false; why: string };
 
-/** iv8（D:\AI-TEST\main.py）取入口函数的正则，原样照抄：在整份 seed.html 上取，注释也算 */
-export const IV8_ENTRY_RE = /<script[^>]*r=['"]m['"][^>]*>\s*(_\$[A-Za-z0-9_]+)\s*\(\s*\)\s*;/;
+/**
+ * iv8（D:\AI-TEST\main.py）取入口函数的正则，在整份 seed.html 上取，注释也算。它跑在 Python 里：\s 换成 Python 的空白字符
+ * （JS 的 \s 多一个 \uFEFF、少 \x1c-\x1f 和 \x85），取到的和 iv8 一样
+ */
+const PY_WS = '[\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]';
+export const IV8_ENTRY_RE = new RegExp(`<script[^>]*r=['"]m['"][^>]*>${PY_WS}*(_\\$[A-Za-z0-9_]+)${PY_WS}*\\(${PY_WS}*\\)${PY_WS}*;`);
 
 const enc = new TextEncoder();
 export const utf8Bytes = (s: string): number => enc.encode(s).length;
