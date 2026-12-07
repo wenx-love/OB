@@ -6065,6 +6065,229 @@ function declaredSources(sites) {
     declared: { call: d.call, ...facts(d), open }
   }));
 }
+class WorkerBudget {
+  /** limit：所有 Worker 加起来最多算多少字节；log：关了哪个闲着的 Worker（可以不给）；graceMs：闲着的说「过会儿」时最多等多久 */
+  constructor(limit, log = () => void 0, graceMs = 0) {
+    this.limit = limit;
+    this.log = log;
+    this.graceMs = graceMs;
+  }
+  slots = /* @__PURE__ */ new Map();
+  waiters = [];
+  pumping = false;
+  again = false;
+  wakeTimer = null;
+  /**
+   * 登记一个位置。dropIdle：这个位置的 Worker 闲着（没有放行了还没做完的活）时把它关掉，关了返回 true；现在关不得返回 false。
+   * 位置一直在：Worker 关掉之后，下一个活放行时它的主人再开新的。
+   * last：重开的代价大的（里面留着接下来要用的解析结果），别的闲着的都关了还不够才关它
+   */
+  open(label, dropIdle, opts = {}) {
+    const slot = { label, held: 0, busy: false };
+    this.slots.set(slot, { drop: dropIdle, last: opts.last === true });
+    return slot;
+  }
+  /** 这个位置不用了（它的 Worker 已经关掉、不会再开）：还在等的活也不再放行 */
+  close(slot) {
+    if (!slot || !this.slots.delete(slot)) return;
+    slot.held = 0;
+    slot.busy = false;
+    this.waiters = this.waiters.filter((w) => w.slot !== slot);
+    this.pump();
+  }
+  /** 这个位置的 Worker 被它的主人关掉了（闲置到点、出错、用户取消）：占的还回去，正在算的也算结束 */
+  released(slot) {
+    if (!slot || !this.slots.has(slot)) return;
+    slot.held = 0;
+    slot.busy = false;
+    this.pump();
+  }
+  /**
+   * 这个位置要开始一个估计占 bytes 的活：放行了才 resolve，做完（成功、出错、超时）调用 end。
+   * 位置已经 close 的永远不 resolve（主人不会再用它）
+   */
+  begin(slot, bytes) {
+    return new Promise((resolve) => {
+      if (!this.slots.has(slot)) return;
+      this.waiters.push({ slot, bytes: Math.max(0, bytes), start: resolve });
+      this.pump();
+    });
+  }
+  /** 这个活做完了。Worker 还开着，它占的继续算在这个位置头上 */
+  end(slot) {
+    if (!slot || !this.slots.has(slot)) return;
+    slot.busy = false;
+    this.pump();
+  }
+  /**
+   * 这个活做完了，但等这一轮事件和它引出的微任务跑完再算数：主人拿到结果后马上接着要做的下一个活，这时已经排上了，
+   * 别的活要地方时看得见它（见「接着做的活先做」）。不用定时器：面板不在前台时定时器会被拖到一秒一次
+   */
+  endSoon(slot) {
+    if (!slot || !this.slots.has(slot)) return;
+    defer(() => this.end(slot));
+  }
+  /** 这个位置上还没放行的活不做了（用户取消）：从队里去掉。返回去掉了几个 */
+  cancel(slot) {
+    const before = this.waiters.length;
+    this.waiters = this.waiters.filter((w) => w.slot !== slot);
+    if (this.waiters.length !== before) this.pump();
+    return before - this.waiters.length;
+  }
+  /** 有闲着的 Worker 现在肯让出来了（它那一连串活做完了）：再看一遍等着的活 */
+  poke() {
+    this.pump();
+  }
+  /** 现在一共算了多少字节 */
+  total() {
+    let n = 0;
+    for (const s of this.slots.keys()) n += s.held;
+    return n;
+  }
+  /** 还没放行的活有几个 */
+  waiting() {
+    return this.waiters.length;
+  }
+  pump() {
+    if (this.pumping) {
+      this.again = true;
+      return;
+    }
+    this.pumping = true;
+    try {
+      do {
+        this.again = false;
+        for (let i = 0; i < this.waiters.length; ) {
+          const w = this.waiters[i];
+          if (w.slot.busy) {
+            i++;
+            continue;
+          }
+          const ok = this.admit(w);
+          if (ok === "later") {
+            i++;
+            continue;
+          }
+          if (!ok) break;
+          this.waiters.splice(i, 1);
+          w.slot.busy = true;
+          w.slot.held = Math.max(w.slot.held, w.bytes);
+          w.start();
+        }
+      } while (this.again);
+    } finally {
+      this.pumping = false;
+    }
+  }
+  /** ms 之后再看一遍等着的活（等「过会儿」的到点） */
+  wake(ms) {
+    if (this.wakeTimer !== null) clearTimeout(this.wakeTimer);
+    this.wakeTimer = setTimeout(() => {
+      this.wakeTimer = null;
+      this.pump();
+    }, Math.max(0, ms));
+  }
+  /**
+   * 放不放得下；放不下、关掉闲着的就够（或者别的都不在算）时，关闲着的：重开代价小的在前，占得多的在前，够了就停。
+   * 'later'：只差说「过会儿」的 Worker 没让出来，等它（到点强制关）
+   */
+  admit(w) {
+    const mine = Math.max(w.slot.held, w.bytes);
+    let busyHeld = 0, busyOthers = 0, idleHeld = 0;
+    for (const s of this.slots.keys()) {
+      if (s === w.slot) continue;
+      if (s.busy) {
+        busyHeld += s.held;
+        busyOthers++;
+      } else idleHeld += s.held;
+    }
+    if (busyHeld + idleHeld + mine <= this.limit) return true;
+    if (busyHeld + mine > this.limit && busyOthers > 0) return false;
+    const idle = [...this.slots].filter(([s]) => s !== w.slot && !s.busy && s.held > 0).sort((x, y) => Number(x[1].last) - Number(y[1].last) || y[0].held - x[0].held);
+    const force = w.since !== void 0 && Date.now() - w.since >= this.graceMs;
+    let others = busyHeld + idleHeld;
+    let later = false;
+    for (const [s, o] of idle) {
+      if (others + mine <= this.limit) break;
+      if (!force && this.waiters.some((x) => x.slot === s && x.bytes <= s.held)) {
+        later = true;
+        continue;
+      }
+      const was = s.held;
+      let dropped = false;
+      try {
+        dropped = o.drop(force);
+      } catch {
+        dropped = false;
+      }
+      if (dropped === "later" && !force) {
+        later = true;
+        continue;
+      }
+      if (dropped !== true) continue;
+      this.log("内存预算：" + w.slot.label + " 要开始一个估计占 " + mb(w.bytes) + " MB 的活，先关掉闲着的 " + s.label + "（" + mb(was) + " MB）");
+      others -= was;
+      s.held = 0;
+    }
+    if (others + mine <= this.limit) return true;
+    if (later) {
+      if (w.since === void 0) w.since = Date.now();
+      this.wake(w.since + this.graceMs - Date.now());
+      return "later";
+    }
+    return busyOthers === 0;
+  }
+}
+const mb = (n) => Math.round(n / 1048576);
+let deferPort = null;
+function defer(fn) {
+  if (typeof MessageChannel !== "function") {
+    setTimeout(fn, 0);
+    return;
+  }
+  if (!deferPort) {
+    const ch = new MessageChannel();
+    const queue = [];
+    ch.port1.onmessage = () => {
+      const next = queue.shift();
+      if (next) next();
+    };
+    ch.port1.unref?.();
+    deferPort = { post: () => ch.port2.postMessage(0), queue };
+  }
+  deferPort.queue.push(fn);
+  deferPort.post();
+}
+const PANEL_WORKER_LIMIT = 2500 * 1048576;
+const ANALYSIS_BYTES_PER_CHAR = 250;
+const LOCAL_BYTES_PER_CHAR = 400;
+const VIEW_BYTES_PER_CHAR = 450;
+const PLAN_BYTES_PER_CHAR = 400;
+const PANEL_GRACE_MS = 2e4;
+let budgetLog = () => void 0;
+const panelBudget = new WorkerBudget(PANEL_WORKER_LIMIT, (text) => budgetLog(text), PANEL_GRACE_MS);
+function setBudgetLog(fn) {
+  budgetLog = fn;
+}
+function estimateBytes(chars, perChar, floor = 48 * 1048576) {
+  return Math.max(floor, Math.round(chars * perChar));
+}
+function sourceChars(job) {
+  let n = 0;
+  const one = (o) => {
+    if (!o || typeof o !== "object") return;
+    for (const k of ["code", "source"]) if (typeof o[k] === "string") n += o[k].length;
+  };
+  const all = (j) => {
+    if (!j || typeof j !== "object") return;
+    one(j);
+    one(j.script);
+    for (const k of ["scripts", "sources"]) if (Array.isArray(j[k])) for (const x of j[k]) one(x);
+  };
+  all(job);
+  all(job?.params);
+  return n;
+}
 const NL = String.fromCharCode(10);
 const MAX_ROUTE_NOTES = 40;
 const REQUEST_TIMEOUT_MS = 15e3;
@@ -6302,15 +6525,43 @@ function initManualPanel(ctx) {
   let planWorkerBroken = false;
   let planReqId = 0;
   const planPending = /* @__PURE__ */ new Map();
+  const planSlot = panelBudget.open("不下断点解码的 Worker", (force) => {
+    if (planPending.size > 0) return false;
+    if (globalTask && !force) return "later";
+    if (planWorker) {
+      try {
+        planWorker.terminate();
+      } catch {
+      }
+      planWorker = null;
+    }
+    return true;
+  }, { last: true });
+  function planChars(req) {
+    if (req.op === "validate-dry" && Array.isArray(req.captures) && Array.isArray(req.scripts)) {
+      const ids = /* @__PURE__ */ new Set();
+      for (const c of req.captures) ids.add(c?.scriptId);
+      let n = 0;
+      for (const sc of req.scripts) if (ids.has(sc?.scriptId) && typeof sc.source === "string") n += sc.source.length;
+      return n;
+    }
+    return sourceChars(req);
+  }
   function offThread(req, timeoutMs = PLAN_TIMEOUT_MS) {
     if (planWorkerBroken || typeof Worker === "undefined") return Promise.resolve(null);
+    return panelBudget.begin(planSlot, estimateBytes(planChars(req), PLAN_BYTES_PER_CHAR)).then(() => postOffThread(req, timeoutMs)).finally(() => {
+      panelBudget.endSoon(planSlot);
+    });
+  }
+  function postOffThread(req, timeoutMs) {
+    if (planWorkerBroken) return Promise.resolve(null);
     try {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
           "/assets/decoder-analysis.worker-DhG4t-VU.js",
           import.meta.url
-        ), { type: "module" });
+        ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
           const d = ev.data;
           const done = planPending.get(d?.id);
@@ -6327,6 +6578,7 @@ function initManualPanel(ctx) {
           } catch {
           }
           planWorker = null;
+          panelBudget.released(planSlot);
         };
         planWorker = w2;
       }
@@ -7844,6 +8096,7 @@ function initManualPanel(ctx) {
     })().finally(() => {
       globalQueued.delete(scriptId);
       if (globalTask === mine) globalTask = null;
+      if (!globalTask) panelBudget.poke();
     });
     globalQueued.set(scriptId, mine);
     globalTask = mine;
@@ -13557,19 +13810,19 @@ function matchCalls(value, calls, opts = {}) {
     const kinds = [...full.map((k) => [k, true]), ...sliced.map((k) => [k, false])];
     outer:
       for (const [k, isFull] of kinds) {
-        for (const m of forms) for (const mb of m.list) {
-          const got = check(k, k.fn(mb.b), isFull);
+        for (const m of forms) for (const mb2 of m.list) {
+          const got = check(k, k.fn(mb2.b), isFull);
           if (got) {
-            hit = { id: c.id, how: "recomputed", kind: k.name, ...k.changes ? { changes: k.changes } : {}, msg: m.i, msgAs: mb.as, ...got };
+            hit = { id: c.id, how: "recomputed", kind: k.name, ...k.changes ? { changes: k.changes } : {}, msg: m.i, msgAs: mb2.as, ...got };
             break outer;
           }
         }
         for (const m of forms) for (const ky of forms) {
           if (m.i === ky.i) continue;
-          for (const mb of m.list) for (const kb of ky.list) {
-            const got = check(k, hmacWith(k, kb.b, mb.b), isFull);
+          for (const mb2 of m.list) for (const kb of ky.list) {
+            const got = check(k, hmacWith(k, kb.b, mb2.b), isFull);
             if (got) {
-              hit = { id: c.id, how: "recomputed", kind: k.name, ...k.changes ? { changes: k.changes } : {}, hmac: true, msg: m.i, key: ky.i, msgAs: mb.as, keyAs: kb.as, ...got };
+              hit = { id: c.id, how: "recomputed", kind: k.name, ...k.changes ? { changes: k.changes } : {}, hmac: true, msg: m.i, key: ky.i, msgAs: mb2.as, keyAs: kb.as, ...got };
               break outer;
             }
           }
@@ -16906,6 +17159,9 @@ class DecoderAnalysisClient {
   history = [];
   disposed = false;
   workerBroken = false;
+  /** 排在队首、正在等内存预算放行的任务（还在队列里） */
+  admitting = null;
+  idleTimer = 0;
   constructor(hooks = {}) {
     this.hooks = hooks;
     this.timeoutMs = hooks.timeoutMs ?? TIMEOUT_MS;
@@ -17024,11 +17280,46 @@ class DecoderAnalysisClient {
       wait();
     });
   }
-  /** 串行推进队列：并发上限为 1 */
+  /** 串行推进队列：并发上限为 1。给了内存预算的，队首的任务先等放行 */
   pump() {
-    if (this.disposed || this.inflight) return;
-    const next = this.queue.shift();
-    if (!next) return;
+    if (this.disposed || this.inflight || this.admitting) return;
+    const gate = this.hooks.budget;
+    if (!gate) {
+      const next = this.queue.shift();
+      if (!next) {
+        this.idleSoon();
+        return;
+      }
+      this.start(next);
+      return;
+    }
+    const head = this.queue[0];
+    if (!head) {
+      this.idleSoon();
+      return;
+    }
+    this.clearIdle();
+    this.admitting = head;
+    void gate.begin(head.job.source.length).then(() => {
+      if (this.admitting !== head) {
+        gate.end();
+        return;
+      }
+      this.admitting = null;
+      const i = this.queue.indexOf(head);
+      if (this.disposed || head.done || i < 0) {
+        gate.end();
+        this.pump();
+        return;
+      }
+      this.queue.splice(i, 1);
+      head.admitted = true;
+      this.start(head);
+    });
+  }
+  /** 开始一个任务（已经从队列里取出来） */
+  start(next) {
+    this.clearIdle();
     const w = this.ensureWorker();
     if (!w) {
       this.finish(next, { kind: "error", error: "分析 Worker 不可用" });
@@ -17057,7 +17348,7 @@ class DecoderAnalysisClient {
         /* @vite-ignore */
         "/assets/decoder-analysis.worker-DhG4t-VU.js",
         import.meta.url
-      ), { type: "module" });
+      ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
         if (this.worker !== w) return;
         this.onWorkerMessage(ev.data);
@@ -17089,6 +17380,8 @@ class DecoderAnalysisClient {
     p.done = true;
     if (p.timer) g.clearTimeout(p.timer);
     if (this.inflight === p) this.inflight = null;
+    const admitted = p.admitted === true;
+    p.admitted = false;
     this.active.delete(p.key);
     this.cache.set(p.key, outcome);
     p.info.status = outcome.kind === "result" && outcome.result.analyzed !== false ? "succeeded" : "failed";
@@ -17101,6 +17394,7 @@ class DecoderAnalysisClient {
     this.publish(p, true);
     p.resolve(outcome);
     this.pump();
+    if (admitted) this.hooks.budget?.end();
   }
   /** 当前 Worker 已死亡：只结束该 Worker 的在飞任务，队列继续用新 Worker */
   handleWorkerFailure(w, reason) {
@@ -17110,6 +17404,7 @@ class DecoderAnalysisClient {
       w.terminate();
     } catch {
     }
+    this.hooks.budget?.released();
     this.hooks.onWorkerUnavailable?.(reason);
     const cur = this.inflight;
     if (cur) this.finish(cur, { kind: "error", error: reason });
@@ -17135,6 +17430,7 @@ class DecoderAnalysisClient {
         w.terminate();
       } catch {
       }
+      this.hooks.budget?.released();
     }
     if (this.queue.length > MAX_QUEUE) this.queue.length = MAX_QUEUE;
     this.hooks.onWorkerUnavailable?.(reason);
@@ -17160,6 +17456,11 @@ class DecoderAnalysisClient {
    * 在飞行与排队的任务全部以显式错误结束；清空去重缓存，因为旧脚本已过期。
    */
   cancelAll(reason) {
+    this.clearIdle();
+    if (this.admitting) {
+      this.admitting = null;
+      this.hooks.budget?.cancel();
+    }
     if (this.inflight) {
       const cur = this.inflight;
       this.inflight = null;
@@ -17182,6 +17483,7 @@ class DecoderAnalysisClient {
         w.terminate();
       } catch {
       }
+      this.hooks.budget?.released();
     }
     this.workerBroken = false;
   }
@@ -17203,6 +17505,10 @@ class DecoderAnalysisClient {
    * 正在分析的是优先任务时不打断
    */
   preemptInflight() {
+    if (this.admitting && !this.admitting.priority) {
+      this.admitting = null;
+      this.hooks.budget?.cancel();
+    }
     const cur = this.inflight;
     if (!cur || cur.priority || cur.done) return;
     if (cur.timer) g.clearTimeout(cur.timer);
@@ -17214,10 +17520,50 @@ class DecoderAnalysisClient {
       w?.terminate();
     } catch {
     }
+    cur.admitted = false;
+    if (w) this.hooks.budget?.released();
     cur.info.status = "queued";
     delete cur.info.startedAt;
     this.queue.unshift(cur);
     this.publish(cur);
+  }
+  /** 队列空了：过 idleMs 还空着就把 Worker 关掉（没给 idleMs 的不关） */
+  idleSoon() {
+    const ms = this.hooks.idleMs;
+    if (ms === void 0 || !this.worker || this.idleTimer) return;
+    this.idleTimer = g.setTimeout(() => {
+      this.idleTimer = 0;
+      if (this.disposed || this.inflight || this.admitting || this.queue.length > 0) return;
+      const w = this.worker;
+      if (!w) return;
+      this.worker = null;
+      try {
+        w.terminate();
+      } catch {
+      }
+      this.hooks.budget?.released();
+    }, ms);
+  }
+  clearIdle() {
+    if (this.idleTimer) {
+      g.clearTimeout(this.idleTimer);
+      this.idleTimer = 0;
+    }
+  }
+  /**
+   * 内存预算要地方：Worker 闲着（没有正在分析的任务）就关掉，返回 true；正在分析返回 false。
+   * 排着的任务不受影响，轮到时再开新的
+   */
+  dropIdleWorker() {
+    if (this.inflight) return false;
+    this.clearIdle();
+    const w = this.worker;
+    this.worker = null;
+    try {
+      w?.terminate();
+    } catch {
+    }
+    return true;
   }
   /** 这个脚本正在 Worker 里分析 */
   isRunning(scriptId) {
@@ -17264,7 +17610,18 @@ const discoveredScripts = /* @__PURE__ */ new Map();
 const allCandidates = [];
 const candidateScript = /* @__PURE__ */ new WeakMap();
 const latestAnalysisTask = /* @__PURE__ */ new Map();
+const ANALYSIS_IDLE_MS = 5e3;
+const analysisSlot = panelBudget.open("分析脚本的 Worker", () => analysisClient.dropIdleWorker());
 const analysisClient = new DecoderAnalysisClient({
+  budget: {
+    begin: (chars) => panelBudget.begin(analysisSlot, estimateBytes(chars, ANALYSIS_BYTES_PER_CHAR)),
+    end: () => panelBudget.end(analysisSlot),
+    released: () => panelBudget.released(analysisSlot),
+    cancel: () => {
+      panelBudget.cancel(analysisSlot);
+    }
+  },
+  idleMs: ANALYSIS_IDLE_MS,
   onWorkerUnavailable: (reason) => {
     rtLog("error", `分析 Worker 不可用：${reason}`);
   },
@@ -17274,6 +17631,7 @@ const analysisClient = new DecoderAnalysisClient({
     if (task.status !== "queued" && task.status !== "running" && overflowWaiting.size) scheduleOverflowPump();
   }
 });
+setBudgetLog((text) => rtLog("info", text));
 const overflowWaiting = /* @__PURE__ */ new Map();
 const anonSourceFirst = /* @__PURE__ */ new Map();
 let anonDuplicates = 0;
@@ -18199,6 +18557,7 @@ function dropViewWorker(vw, why) {
     vw.w.terminate();
   } catch {
   }
+  panelBudget.close(vw.slot);
   const job = vw.job;
   vw.job = null;
   if (job) job.reject(new Error(why));
@@ -18215,8 +18574,13 @@ function pumpViewJobs() {
           /* @vite-ignore */
           "/assets/decoder-analysis.worker-DhG4t-VU.js",
           import.meta.url
-        ), { type: "module" });
-        const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
+        ), { type: "module", name: "ob-view" });
+        const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
+        made.slot = panelBudget.open("还原视图的 Worker", () => {
+          if (made.job) return false;
+          dropViewWorker(made, "让出内存");
+          return true;
+        });
         w.onmessage = (ev) => {
           const d = ev.data;
           const job2 = made.job;
@@ -18226,6 +18590,7 @@ function pumpViewJobs() {
             clearTimeout(made.jobTimer);
             made.jobTimer = null;
           }
+          panelBudget.end(made.slot);
           if (d.ok && d.result) job2.resolve(d.result);
           else job2.reject(new Error(String(d.error ?? "Worker 没有返回结果")));
           if (job2.chars >= VIEW_BIG_CHARS) dropViewWorker(made, "用完");
@@ -18257,15 +18622,21 @@ function pumpViewJobs() {
     }
     worker.job = job;
     worker.id = ++viewReqId;
-    worker.jobTimer = window.setTimeout(() => {
-      dropViewWorker(worker, "还原视图超时 (" + VIEW_JOB_TIMEOUT_MS / 1e3 + "s)");
-      pumpViewJobs();
-    }, VIEW_JOB_TIMEOUT_MS);
-    try {
-      worker.w.postMessage({ id: worker.id, op: "restore-view", params: job.params });
-    } catch (e) {
-      dropViewWorker(worker, "向 Worker 发送失败：" + String(e?.message ?? e));
-    }
+    void panelBudget.begin(worker.slot, estimateBytes(job.chars, VIEW_BYTES_PER_CHAR)).then(() => {
+      if (worker.job !== job) {
+        panelBudget.end(worker.slot);
+        return;
+      }
+      worker.jobTimer = window.setTimeout(() => {
+        dropViewWorker(worker, "还原视图超时 (" + VIEW_JOB_TIMEOUT_MS / 1e3 + "s)");
+        pumpViewJobs();
+      }, VIEW_JOB_TIMEOUT_MS);
+      try {
+        worker.w.postMessage({ id: worker.id, op: "restore-view", params: job.params });
+      } catch (e) {
+        dropViewWorker(worker, "向 Worker 发送失败：" + String(e?.message ?? e));
+      }
+    });
   }
 }
 function restoreViewInPool(params, chars) {
@@ -24476,8 +24847,17 @@ function codeKey(sc, restored, code) {
   for (let i = 0; i < code.length; i += step) h = Math.imul(h, 31) + code.charCodeAt(i) | 0;
   return localKey(sc, restored, code) + ":" + h;
 }
-const newLane = () => ({ queue: [], running: null, worker: null, jobTimer: null, idleTimer: null });
-const localLanes = { resp: newLane(), field: newLane(), rec: newLane() };
+const LANE_LABEL = { resp: "分析返回内容的 Worker", field: "分析加密字段的 Worker", rec: "分析记录到的加密调用的 Worker" };
+const newLane = (owner) => {
+  const lane = { queue: [], running: null, worker: null, jobTimer: null, idleTimer: null, owner, slot: null, admitted: false };
+  lane.slot = panelBudget.open(LANE_LABEL[owner], () => {
+    if (lane.admitted) return false;
+    stopLocalWorker(lane);
+    return true;
+  });
+  return lane;
+};
+const localLanes = { resp: newLane("resp"), field: newLane("field"), rec: newLane("rec") };
 let localWorkerBroken = false;
 let localWorkerAnswered = false;
 let localJobId = 0;
@@ -24500,11 +24880,14 @@ function stopLocalWorker(lane) {
     }
     lane.worker = null;
   }
+  lane.admitted = false;
+  panelBudget.released(lane.slot);
 }
 function failLocalRunning(lane, why) {
   const p = lane.running;
   lane.running = null;
-  stopLocalWorker(lane);
+  if (p && !lane.admitted) panelBudget.cancel(lane.slot);
+  else stopLocalWorker(lane);
   if (p) p.reject(new Error(why));
 }
 function pumpLocalJobs(lane) {
@@ -24515,19 +24898,31 @@ function pumpLocalJobs(lane) {
     clearTimeout(lane.idleTimer);
     lane.idleTimer = null;
   }
+  void panelBudget.begin(lane.slot, estimateBytes(sourceChars(p.job), LOCAL_BYTES_PER_CHAR)).then(() => {
+    if (lane.running !== p) {
+      panelBudget.end(lane.slot);
+      return;
+    }
+    lane.admitted = true;
+    startLocalJob(lane, p);
+  });
+}
+function startLocalJob(lane, p) {
   if (!localWorkerBroken && !lane.worker) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
         "/assets/decoder-analysis.worker-DhG4t-VU.js",
         import.meta.url
-      ), { type: "module" });
+      ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
         const d = ev.data;
         const cur = lane.running;
         if (lane.worker !== w || !cur || d?.id !== cur.id) return;
         localWorkerAnswered = true;
         lane.running = null;
+        lane.admitted = false;
+        panelBudget.endSoon(lane.slot);
         if (lane.jobTimer !== null) {
           clearTimeout(lane.jobTimer);
           lane.jobTimer = null;
@@ -24565,6 +24960,8 @@ function pumpLocalJobs(lane) {
       } catch (err) {
         p.reject(err instanceof Error ? err : new Error(String(err)));
       }
+      lane.admitted = false;
+      panelBudget.end(lane.slot);
       pumpLocalJobs(lane);
     }, 0);
     return;
@@ -25604,10 +26001,10 @@ function renderRequestDetail(r) {
   const kids = [];
   const head = document.createElement("div");
   head.className = "req-head";
-  const mb = document.createElement("span");
-  mb.className = "req-badge method m-" + r.method.toLowerCase();
-  mb.textContent = r.method;
-  head.appendChild(mb);
+  const mb2 = document.createElement("span");
+  mb2.className = "req-badge method m-" + r.method.toLowerCase();
+  mb2.textContent = r.method;
+  head.appendChild(mb2);
   if (reqTypeLabel(r.type, r.mimeType)) {
     const k = document.createElement("span");
     k.className = "req-badge kind";
