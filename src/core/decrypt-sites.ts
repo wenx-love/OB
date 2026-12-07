@@ -15,8 +15,8 @@ import * as t from '@babel/types';
 import type { NodePath, Binding } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
-import type { SecretSource } from './cipher-search.js';
-import { utf8Bytes, hexBytes, base64Bytes, type CipherMode, type Padding } from './algo-kit.js';
+import type { SecretSource, DeclaredCall } from './cipher-search.js';
+import { utf8Bytes, hexBytes, base64Bytes, type CipherMode, type CipherName } from './algo-kit.js';
 
 export interface ClosureRead {
   /** 声明在函数外面的名字 */
@@ -60,14 +60,14 @@ export interface DecryptSite {
   reads: ClosureRead[];
   /** 越大越像业务代码里解返回内容的地方（库内部的转发排在后面） */
   score: number;
-  /** 调用里写明的 iv、mode、padding（静态求得出来的才有，见 declaredOptions） */
+  /** 认得的加密库调用里写明的 iv、模式和这处调用的密钥（静态求，见 declaredOptions）；别的调用没有 */
   declared?: DeclaredOptions;
 }
 
-/** 调用里写明的一个 iv：求出来的字节，和从写法一路追到写死的值的每一步（显示用） */
+/** 调用里写明的 iv：求出来的字节（按库实际用的长度），和从写法一路追到写死的值的每一步（显示用） */
 export interface DeclaredIv {
   bytes: number[];
-  /** 写成的字符串（Utf8 / Hex / Base64.parse 的参数、直接写的字符串）：导出代码照原样写回去 */
+  /** 写成的字符串（Utf8 / Hex / Base64.parse 的参数、sm-crypto 的十六进制）：导出代码照原样写回去 */
   text?: string;
   /** iv = CryptoJS.enc.Utf8.parse(SECRET_ID)；SECRET_ID = "…" */
   steps: string[];
@@ -75,19 +75,31 @@ export interface DeclaredIv {
   at: number;
 }
 
+/** 认得的加密库：参数的意思、模式的默认值、iv 怎么读，都按库自己的规矩 */
+export type CryptoLib = 'CryptoJS' | 'sm-crypto' | 'WebCrypto';
+
 /**
  * 2026-12-07 用户报告（离线，只给实现和一段密文）：加密调用写明了 {iv: CryptoJS.enc.Utf8.parse(…), mode: CryptoJS.mode.CBC, padding: CryptoJS.pad.Pkcs7}，
  * 面板却把 IV 和一堆字面量一起当候选试，明文不是 JSON、别的候选也读得通，结论写成「IV：没找到」。
- * 这里把调用参数里的选项对象（有 iv / mode / padding 的那个）静态求出来：只认写死的——字面量、只赋值一次的变量、它们用 + 拼起来的，
- * 和 X.enc.Utf8 / Hex / Base64 / Latin1.parse(…)、字节数组。求不出来的不给（cipher-search 照旧当候选试）。
+ * 这里把认得的加密库调用的选项和密钥静态求出来：只认写死的——字面量、只赋值一次的变量、它们用 + 拼起来的，
+ * 和 X.enc.Utf8 / Hex / Base64 / Latin1.parse(…)、字节数组；指着对象的变量还要每一处引用都只是读。
+ * 求不出来的照实标出来（iv: null）：cipher-search 要知道还有哪些调用的 iv 不知道，才能说这段密文的 IV 就是写明的那个。
  */
 export interface DeclaredOptions {
   /** 调用的写法（CryptoJS.AES.encrypt） */
   call: string;
-  /** 一个写成字符串的 iv 可能有两种读法（十六进制、UTF-8），都给 */
-  ivs: DeclaredIv[];
+  lib: CryptoLib;
+  /** 调用的算法；WebCrypto 的 name 求不出来时没有 */
+  alg?: CipherName;
+  /** 实际用的模式（写明的；没写按库的默认：CryptoJS 是 CBC，sm-crypto 是 ECB）；求不出来时没有 */
   mode?: CipherMode | 'GCM';
-  padding?: Padding;
+  /**
+   * 静态求出来的 iv；null：要用 iv 可求不出来（是参数、变量后来改过、选项对象后面展开了别的对象……）；
+   * 没有：这处调用不用另给的 iv（ECB），或者没写 iv（要 iv 的模式会抛错）
+   */
+  iv?: DeclaredIv | null;
+  /** 这处调用的密钥（静态求出来的字节）；求不出来时没有 */
+  key?: number[];
 }
 
 const CIPHER_NAME = /^(AES|DES|TripleDES|DES3|SM4|sm4|RC4|RC4Drop|Rabbit|RabbitLegacy|Blowfish)$/;
@@ -419,12 +431,14 @@ export function closureProbes(site: DecryptSite, secretsFn: string): ClosureProb
   return out;
 }
 
-// ── 调用里写明的 iv、mode、padding（DeclaredOptions）──
+// ── 调用里写明的 iv、模式（DeclaredOptions）──
 
-/** 编码器的 parse：X.enc.Utf8.parse(s) 等。名字是 CryptoJS 的写法，打包改名后末尾的这两段照旧 */
+/** 编码器：X.enc.Utf8.parse(s) 等（CryptoJS 的写法，打包改名后 .enc.Utf8.parse 照旧） */
 const ENCODERS = new Set(['Utf8', 'Hex', 'Base64', 'Base64url', 'Latin1']);
 const MODES: Record<string, CipherMode | 'GCM'> = { CBC: 'CBC', ECB: 'ECB', CTR: 'CTR', CTRGLADMAN: 'CTR', CFB: 'CFB', OFB: 'OFB', GCM: 'GCM' };
-const IV_LENS = new Set([8, 12, 16]);
+const BLOCK: Record<CipherName, number> = { AES: 16, SM4: 16, DES: 8, '3DES': 8 };
+/** 全局对象：经典脚本顶层的 var 是它的属性 */
+const GLOBAL_OBJ = new Set(['window', 'self', 'globalThis', 'top', 'parent', 'frames']);
 
 /** 显示用的写法（只给这里认得的几种；长字符串截短） */
 function show(n: t.Node | null | undefined, depth = 0): string {
@@ -449,35 +463,147 @@ const keyName = (p: NodePath<t.ObjectProperty>): string | null => {
 };
 
 /**
- * 这处引用会不会改到变量指着的对象：通过它给成员赋值、删成员、调它（或它的成员）上的方法（iv.concat(…)、arr.fill(…)），
- * 或者把它当 Object.assign / Object.defineProperty 的第一个参数
+ * 认得的加密库调用：CryptoJS 的 X.AES / DES / TripleDES.encrypt|decrypt(数据, 密钥, cfg)，sm-crypto 的 sm4.encrypt|decrypt(数据, 密钥, options)，
+ * WebCrypto 的 crypto.subtle.encrypt|decrypt(algorithm, key, data)。别的（自己包的 encrypt(…)、认不出的库）不知道参数是什么意思，不求
  */
-function writesThrough(r: NodePath): boolean {
-  const pp = r.parentPath;
-  if (pp?.isCallExpression() && pp.node.arguments[0] === r.node && /(^|\.)(assign|defineProperty|defineProperties|setPrototypeOf)$/.test(show(pp.node.callee as t.Node))) return true;
-  let cur: NodePath = r;
-  while (cur.parentPath?.isMemberExpression() && cur.parentPath.node.object === cur.node) cur = cur.parentPath;
-  if (cur === r) return false;
-  const up = cur.parentPath;
-  return !!up && ((up.isAssignmentExpression() && up.node.left === cur.node) || up.isUpdateExpression() || (up.isUnaryExpression() && up.node.operator === 'delete')
-    || ((up.isCallExpression() || up.isOptionalCallExpression()) && up.node.callee === cur.node && t.isMemberExpression(cur.node) && MUTATORS.has(memberName(cur.node) ?? '')));
+function cryptoCall(n: t.CallExpression): { lib: CryptoLib; alg?: CipherName } | null {
+  const c = n.callee;
+  if (!t.isMemberExpression(c)) return null;
+  const m = memberName(c);
+  if (m !== 'encrypt' && m !== 'decrypt') return null;
+  const o = c.object;
+  const on = t.isMemberExpression(o) ? memberName(o) : t.isIdentifier(o) ? o.name : null;
+  if (on === 'AES') return { lib: 'CryptoJS', alg: 'AES' };
+  if (on === 'DES') return { lib: 'CryptoJS', alg: 'DES' };
+  if (on === 'TripleDES') return { lib: 'CryptoJS', alg: '3DES' };
+  if (on === 'sm4') return { lib: 'sm-crypto', alg: 'SM4' };
+  if (on === 'subtle') return { lib: 'WebCrypto' };
+  return null;
 }
-/** 会改自己的方法：WordArray 的 concat、clamp，数组、类型化数组的这些 */
-const MUTATORS = new Set(['concat', 'clamp', 'set', 'fill', 'push', 'pop', 'shift', 'unshift', 'splice', 'reverse', 'sort', 'copyWithin']);
+
+interface ProgramFacts {
+  /** 有 eval(…) 或 with：哪个变量都可能被改，静态值不算数 */
+  dynamic: boolean;
+  /** window.X = …、self.X、globalThis.X、顶层的 this.X、Object.defineProperty(window, "X", …) 写过的名字（经典脚本顶层的 var 是全局变量） */
+  globals: Set<string>;
+  /** 写全局对象时属性名是算出来的：哪个都可能 */
+  anyGlobal: boolean;
+  module: boolean;
+}
+const programFacts = new WeakMap<t.Node, ProgramFacts>();
+/** 整个脚本只看一遍（大脚本里成千上万处调用共用） */
+function factsOf(p: NodePath): ProgramFacts {
+  const prog = p.scope.getProgramParent().path;
+  const had = programFacts.get(prog.node);
+  if (had) return had;
+  const F: ProgramFacts = { dynamic: false, globals: new Set(), anyGlobal: false, module: (prog.node as t.Program).sourceType === 'module' };
+  const isGlobalObj = (q: NodePath, n: t.Node | null | undefined): boolean => !!n
+    && ((t.isIdentifier(n) && GLOBAL_OBJ.has(n.name) && !q.scope.hasBinding(n.name, { noGlobals: true })) || (t.isThisExpression(n) && !q.getFunctionParent()));
+  const write = (q: NodePath, target: t.Node | null | undefined): void => {
+    if (!t.isMemberExpression(target) || !isGlobalObj(q, target.object)) return;
+    const k = memberName(target);
+    if (k === null) F.anyGlobal = true; else F.globals.add(k);
+  };
+  prog.traverse({
+    WithStatement() { F.dynamic = true; },
+    CallExpression(q: NodePath<t.CallExpression>) {
+      const c = q.node.callee;
+      if (t.isIdentifier(c, { name: 'eval' }) && !q.scope.hasBinding('eval', { noGlobals: true })) F.dynamic = true;
+      // Object.defineProperty(window, "X", …)、Reflect.set(window, "X", …)、Object.assign(window, {…})
+      const a0 = q.node.arguments[0] as t.Node | undefined;
+      if (a0 && t.isMemberExpression(c) && /^(defineProperty|defineProperties|set|assign|extend|merge)$/.test(memberName(c) ?? '') && isGlobalObj(q, a0)) {
+        const a1 = q.node.arguments[1];
+        if (t.isStringLiteral(a1)) F.globals.add(a1.value); else F.anyGlobal = true;
+      }
+    },
+    AssignmentExpression(q: NodePath<t.AssignmentExpression>) { write(q, q.node.left); },
+    UpdateExpression(q: NodePath<t.UpdateExpression>) { write(q, q.node.argument); },
+    // 解构、for…of / for…in 的目标里的 window.X
+    MemberExpression(q: NodePath<t.MemberExpression>) {
+      const up = q.parentPath;
+      if (up && (up.isArrayPattern() || up.isRestElement() || (up.isObjectProperty() && up.node.value === q.node && !!up.parentPath?.isObjectPattern())
+        || (up.isAssignmentPattern() && up.node.left === q.node) || ((up.isForOfStatement() || up.isForInStatement()) && up.node.left === q.node))) write(q, q.node);
+    },
+  } as any);
+  programFacts.set(prog.node, F);
+  return F;
+}
 
 /**
- * 沿着只赋值一次的变量（const，或者声明后再没改过的 var / let；不是解构、不是参数）找到写死的初值；每跨一次在 steps 里记一笔。
- * 不是变量的原样返回；追不下去返回 null
+ * 这个变量的值静态看就是声明时给的：只赋值一次（const，或者声明后再没改过的 var / let；不是解构、不是参数）；脚本里没有 eval / with；
+ * var 要写在函数体或脚本的最外层（条件分支、循环里的不一定执行过），同一层里用在声明之后（变量提升，之前还是 undefined）；
+ * 经典脚本顶层的 var 是全局变量，再看有没有 window.X = … 一类的写入
  */
-function constInit(p: NodePath, steps: string[]): NodePath | null {
+function stableBinding(b: Binding, use: NodePath): boolean {
+  if (!b.constant || !b.path.isVariableDeclarator() || !t.isIdentifier(b.path.node.id)) return false;
+  const facts = factsOf(use);
+  if (facts.dynamic) return false;
+  const decl = b.path.parentPath;
+  if (!decl?.isVariableDeclaration()) return false;
+  if (decl.node.kind !== 'var') return true;
+  const holder = decl.parentPath;
+  const atProgram = !!holder?.isProgram();
+  if (!atProgram && !(holder?.isBlockStatement() && holder.parentPath?.isFunction())) return false;
+  if (use.getFunctionParent()?.node === b.path.getFunctionParent()?.node && (use.node.start ?? 0) < (b.path.node.end ?? 0)) return false;
+  return !(atProgram && !facts.module && (facts.anyGlobal || facts.globals.has(b.path.node.id.name)));
+}
+
+const readOnly = new WeakMap<Binding, boolean>();
+/**
+ * 变量指着的对象（选项对象、WordArray、字节数组）有没有可能被改过：每一处引用都只是读才算没改——
+ * 当认得的加密调用的参数、当直接写在这种调用参数里的对象字面量的属性值（或者存在同样只这么用的变量里）、x.toString(…)、X.enc.Y.stringify(x)、
+ * 拷进 new Uint8Array(x)。别的用法（传给别的函数、存到别处、读出成员来用……）都当它可能被改过。每个变量只看一遍
+ */
+function onlyReadByCrypto(b: Binding): boolean {
+  let v = readOnly.get(b);
+  if (v === undefined) {
+    readOnly.set(b, false);
+    v = b.referencePaths.every(cryptoRead);
+    readOnly.set(b, v);
+  }
+  return v;
+}
+function cryptoRead(r: NodePath): boolean {
+  const pp = r.parentPath;
+  if (!pp) return false;
+  if ((pp.isCallExpression() || pp.isNewExpression()) && (pp.node.arguments as t.Node[]).includes(r.node)) {
+    if (pp.isCallExpression() && cryptoCall(pp.node)) return true;
+    const c = pp.node.callee;
+    if (/(^|\.)Uint8Array(\.from)?$/.test(show(c as t.Node)) && pp.node.arguments.length === 1) return true;
+    return pp.isCallExpression() && t.isMemberExpression(c) && memberName(c) === 'stringify' && t.isMemberExpression(c.object) && ENCODERS.has(memberName(c.object) ?? '');
+  }
+  if (pp.isMemberExpression() && pp.node.object === r.node) {
+    const call = pp.parentPath;
+    return memberName(pp.node) === 'toString' && !!call?.isCallExpression() && call.node.callee === pp.node;
+  }
+  if (pp.isObjectProperty() && pp.node.value === r.node) {
+    const obj = pp.parentPath;
+    const up = obj?.parentPath;
+    if (!obj?.isObjectExpression() || !up) return false;
+    if (up.isCallExpression() && (up.node.arguments as t.Node[]).includes(obj.node)) return !!cryptoCall(up.node);
+    if (up.isVariableDeclarator() && up.node.init === obj.node && t.isIdentifier(up.node.id)) {
+      const ob = up.scope.getBinding(up.node.id.name);
+      return !!ob && ob.constant && onlyReadByCrypto(ob);
+    }
+  }
+  return false;
+}
+
+/** 字符串、数字、拼起来的：值不会被改，只要变量没再赋值 */
+const primitiveInit = (n: t.Node): boolean => t.isStringLiteral(n) || t.isNumericLiteral(n) || t.isTemplateLiteral(n) || t.isBinaryExpression(n);
+
+/**
+ * 沿着只赋值一次的变量（stableBinding）找到写死的初值；每跨一次在 steps 里记一笔。不是变量的原样返回；追不下去返回 null。
+ * ro：初值是对象时还要它只被读过（onlyReadByCrypto）。编码器、mode 这类库里的对象不用（ro = false）
+ */
+function constInit(p: NodePath, steps: string[], ro = true): NodePath | null {
   let cur = p;
   for (let i = 0; i < 6 && cur.isIdentifier(); i++) {
     const b = cur.scope.getBinding(cur.node.name);
-    if (!b || !b.constant || !b.path.isVariableDeclarator() || !t.isIdentifier(b.path.node.id)) return null;
+    if (!b || !stableBinding(b, cur)) return null;
     const init = b.path.get('init') as NodePath;
     if (!init.node) return null;
-    // 变量没再赋值，可它指着的对象可能被改过：opts.iv = …、Object.assign(opts, …)、iv.concat(…)（WordArray 的 concat 改的是自己）——写明的就不算数
-    if (!t.isStringLiteral(init.node) && !t.isNumericLiteral(init.node) && !t.isTemplateLiteral(init.node) && !t.isBinaryExpression(init.node) && b.referencePaths.some(writesThrough)) return null;
+    if (ro && !primitiveInit(init.node) && !onlyReadByCrypto(b)) return null;
     steps.push(cur.node.name + ' = ' + show(init.node));
     cur = init;
   }
@@ -513,43 +639,83 @@ function byteArray(n: t.ArrayExpression): number[] | null {
   return out;
 }
 
-/** 一种读法：字节，和写成的字符串（Utf8 / Hex / Base64.parse 的参数、直接写的字符串；导出代码照原样写回去用） */
+/** 一种读法：字节，和写成的字符串（导出代码照原样写回去用） */
 type IvReading = { bytes: number[]; text?: string };
 
-/** 写成 iv 的那个表达式 → 字节（可能不止一种读法）。认不得的返回空 */
-function constIvBytes(p: NodePath, steps: string[]): IvReading[] {
-  const q = constInit(p, steps);
-  if (!q) return [];
+/** 写成了自己的对象字面量（var enc = { Utf8: { parse: … } }）：不是加密库的编码器 */
+function ownObject(p: NodePath): boolean {
+  const q = constInit(p, [], false);
+  return !!q && q.isObjectExpression();
+}
+
+/**
+ * X.enc.Utf8 / Hex / Base64 / Base64url / Latin1.parse(写死的字符串) → 字节。编码器要写成 X.enc.Y（也可以先存在变量里），X 不能是自己写的对象字面量。
+ * CryptoJS 的 Base64 只认标准字母表（- _ 当成 0），Base64url 只认 - _：用了另一套字母表的不求
+ */
+function encoderParse(q: NodePath, steps: string[]): IvReading | null {
   const n = q.node;
-  // X.enc.Utf8.parse("…")、Hex / Base64 / Latin1.parse(…)；编码器也可以先存在变量里（var U = X.enc.Utf8; U.parse(…)）
-  if (t.isCallExpression(n) && t.isMemberExpression(n.callee) && memberName(n.callee) === 'parse' && n.arguments.length >= 1) {
-    const ep = constInit(q.get('callee.object') as NodePath, steps);
-    const enc = ep && ep.isMemberExpression() ? memberName(ep.node) : null;
-    if (!enc || !ENCODERS.has(enc)) return [];
-    const s = constString(q.get('arguments.0') as NodePath, steps);
-    if (s === null) return [];
-    if (enc === 'Utf8') return [{ bytes: [...utf8Bytes(s)], text: s }];
-    if (enc === 'Latin1') return [...s].every((c) => c.charCodeAt(0) < 256) ? [{ bytes: [...s].map((c) => c.charCodeAt(0)) }] : [];
-    const b = enc === 'Hex' ? hexBytes(s) : base64Bytes(s);
-    return b ? [{ bytes: [...b], text: s }] : [];
-  }
-  // [1, 2, …]、new Uint8Array([…])、Uint8Array.from([…])
-  if (t.isArrayExpression(n)) { const b = byteArray(n); return b ? [{ bytes: b }] : []; }
+  if (!t.isCallExpression(n) || !t.isMemberExpression(n.callee) || memberName(n.callee) !== 'parse' || n.arguments.length < 1) return null;
+  const ep = constInit(q.get('callee.object') as NodePath, steps, false);
+  if (!ep?.isMemberExpression()) return null;
+  const enc = memberName(ep.node);
+  if (!enc || !ENCODERS.has(enc)) return null;
+  const encObj = constInit(ep.get('object') as NodePath, steps, false);
+  if (!encObj?.isMemberExpression() || memberName(encObj.node) !== 'enc' || ownObject(encObj.get('object') as NodePath)) return null;
+  const s = constString(q.get('arguments.0') as NodePath, steps);
+  if (s === null) return null;
+  if (enc === 'Utf8') return { bytes: [...utf8Bytes(s)], text: s };
+  if (enc === 'Latin1') return [...s].every((c) => c.charCodeAt(0) < 256) ? { bytes: [...s].map((c) => c.charCodeAt(0)) } : null;
+  if (enc === 'Hex') { const h = hexBytes(s); return h ? { bytes: [...h], text: s } : null; }
+  if (!(enc === 'Base64' ? /^[A-Za-z0-9+/]*={0,2}$/ : /^[A-Za-z0-9_-]*={0,2}$/).test(s)) return null;
+  const b = base64Bytes(s);
+  return b ? { bytes: [...b], text: s } : null;
+}
+
+/** 写成字节的：[1, 2, …]、new Uint8Array([…])、Uint8Array.from([…])、new TextEncoder().encode("…") */
+function bytesValue(q: NodePath, steps: string[]): IvReading | null {
+  const n = q.node;
+  if (t.isArrayExpression(n)) { const b = byteArray(n); return b ? { bytes: b } : null; }
   if ((t.isNewExpression(n) || t.isCallExpression(n)) && /(^|\.)Uint8Array(\.from)?$/.test(show(n.callee as t.Node)) && n.arguments.length === 1) {
     const a = constInit(q.get('arguments.0') as NodePath, steps);
     const b = a && a.isArrayExpression() ? byteArray(a.node) : null;
-    return b ? [{ bytes: b }] : [];
+    return b ? { bytes: b } : null;
   }
-  // 直接写成字符串的（sm-crypto 的 iv 是十六进制）：库怎么读看不出来，十六进制、UTF-8 两种读法都给
-  const s = constString(q, steps);
-  if (s === null) return [];
-  const h = hexBytes(s);
-  return [...(h && h.length ? [{ bytes: [...h], text: s }] : []), { bytes: [...utf8Bytes(s)], text: s }];
+  if (t.isCallExpression(n) && t.isMemberExpression(n.callee) && memberName(n.callee) === 'encode' && t.isNewExpression(n.callee.object)
+    && t.isIdentifier(n.callee.object.callee, { name: 'TextEncoder' }) && n.arguments.length === 1) {
+    const s = constString(q.get('arguments.0') as NodePath, steps);
+    return s === null ? null : { bytes: [...utf8Bytes(s)], text: s };
+  }
+  return null;
 }
 
-/** mode / padding 写的是什么：X.mode.CBC 取最后一段；写成字符串的（'cbc'、'pkcs#7'）取字符串 */
+/** 这处调用的 iv：CryptoJS 只认编码器 parse 出来的 WordArray（写成字符串、数组会抛错）；sm-crypto 是十六进制字符串或字节数组；WebCrypto 是字节 */
+function ivValue(lib: CryptoLib, v: NodePath, steps: string[]): IvReading | null {
+  const q = constInit(v, steps);
+  if (!q) return null;
+  if (lib === 'CryptoJS') return encoderParse(q, steps);
+  const b = bytesValue(q, steps);
+  if (b || lib === 'WebCrypto') return b;
+  const s = constString(q, steps);
+  const h = s === null ? null : hexBytes(s);
+  return h ? { bytes: [...h], text: s! } : null;
+}
+
+/** 这处调用的密钥：静态求出来的字节；CryptoJS 写成字符串的是口令（IV 由口令和盐派生，写明的 iv 不用）；WebCrypto 的 CryptoKey、求不出来的 null */
+function keyValue(lib: CryptoLib, k: NodePath | undefined): number[] | 'passphrase' | null {
+  if (!k?.node || lib === 'WebCrypto') return null;
+  const q = constInit(k, []);
+  if (!q) return null;
+  if (lib === 'CryptoJS') return constString(q, []) !== null ? 'passphrase' : encoderParse(q, [])?.bytes ?? null;
+  const b = bytesValue(q, []);
+  if (b) return b.bytes;
+  const s = constString(q, []);
+  const h = s === null ? null : hexBytes(s);
+  return h && h.length === 16 ? [...h] : null;
+}
+
+/** mode 写的是什么：X.mode.CBC 取最后一段；写成字符串的取字符串 */
 function constWord(p: NodePath): string | null {
-  const q = constInit(p, []);
+  const q = constInit(p, [], false);
   if (!q) return null;
   if (q.isMemberExpression()) return memberName(q.node);
   return constString(q, []);
@@ -559,63 +725,102 @@ function modeOf(w: string | null): CipherMode | 'GCM' | undefined {
   const u = w.toUpperCase();
   return MODES[u] ?? MODES[/^AES-(CBC|CTR|GCM)$/.exec(u)?.[1] ?? ''];
 }
-function paddingOf(w: string | null): Padding | undefined {
-  if (!w) return undefined;
-  const u = w.toLowerCase().replace(/[^a-z0-9]/g, '');
-  return u === 'pkcs7' || u === 'pkcs5' ? 'PKCS7' : u === 'zeropadding' || u === 'zero' ? 'Zero' : u === 'nopadding' || u === 'none' ? 'None'
-    : u === 'iso10126' ? 'ISO 10126' : u === 'ansix923' ? 'ANSI X.923' : undefined;
-}
 
-/** 调用参数里写明的选项：第一个带 iv / mode / padding 的对象字面量（也可以先存在只赋值一次的变量里） */
-function declaredOptions(p: NodePath<t.CallExpression>): DeclaredOptions | undefined {
-  // 先看第 2 个起的参数（CryptoJS 的 cfg、sm4 的 options）；第 1 个最后看（WebCrypto 的 algorithm 在第 1 个；
-  // CryptoJS 第 1 个参数可以是 {ciphertext, iv}，那个 iv 解密时不用）
-  const all = p.get('arguments') as NodePath[];
-  for (const a of [...all.slice(1), ...all.slice(0, 1)]) {
-    const o = constInit(a, []);
-    if (!o || !o.isObjectExpression()) continue;
-    const props = (o.get('properties') as NodePath[]).filter((x) => x.isObjectProperty()) as NodePath<t.ObjectProperty>[];
-    const prop = (re: RegExp) => props.find((x) => { const k = keyName(x); return k !== null && re.test(k); });
-    const ivP = prop(/^iv$/i), modeP = prop(/^mode$/i), padP = prop(/^padding$/i);
-    if (!ivP && !modeP && !padP) continue;
-    const out: DeclaredOptions = { call: show(p.node.callee as t.Node), ivs: [] };
-    if (ivP) {
-      const v = ivP.get('value') as NodePath;
-      const steps: string[] = [];
-      const found = constIvBytes(v, steps).filter((r) => IV_LENS.has(r.bytes.length));
-      for (const r of found) out.ivs.push({ ...r, steps: v.isIdentifier() ? steps : [show(v.node), ...steps], at: v.node.start ?? p.node.start! });
+/**
+ * 选项对象里某个键最后一次写的值。后面再有展开（...x）、算出来的键、同名的 getter / setter 时求不出来（null）——
+ * 运行时用的是后面那个；没写 undefined（写了展开的，键可能在展开的对象里：null）
+ */
+function lastProp(o: NodePath<t.ObjectExpression>, name: string): NodePath | null | undefined {
+  const ps = o.get('properties') as NodePath[];
+  for (let i = ps.length - 1; i >= 0; i--) {
+    const x = ps[i];
+    if (x.isSpreadElement()) return null;
+    if (x.isObjectMethod()) {
+      const k = !x.node.computed && t.isIdentifier(x.node.key) ? x.node.key.name : t.isStringLiteral(x.node.key) ? x.node.key.value : null;
+      if (k === null || k === name) return null;
+      continue;
     }
-    // WebCrypto 把模式写在 name 里：{ name: 'AES-CBC', iv }
-    const nameP = modeP ? null : prop(/^name$/);
-    const mode = modeOf(modeP ? constWord(modeP.get('value') as NodePath) : nameP ? constWord(nameP.get('value') as NodePath) : null);
-    if (mode) out.mode = mode;
-    const padding = paddingOf(padP ? constWord(padP.get('value') as NodePath) : null);
-    if (padding) out.padding = padding;
-    if (out.ivs.length || out.mode || out.padding) return out;
+    if (!x.isObjectProperty()) continue;
+    const k = keyName(x as NodePath<t.ObjectProperty>);
+    if (k === null) return null;
+    if (k === name) return x.get('value') as NodePath;
   }
   return undefined;
 }
 
 /**
- * 调用里写明的 iv → 来源（role: 'iv'，带着同一个选项对象里写明的 mode、padding）。cipher-search 先用它们解 CBC 的第一个分组，
- * 通得过就是它；同样的字节只给一次
+ * 认得的加密库调用里写明的 iv、模式，和这处调用的密钥（都是静态求的，求不出来的照实标出来）。
+ * CryptoJS：X.AES.encrypt(数据, 密钥, cfg)——密钥写成字符串是口令（写明的 iv 不用，不给）；cfg 里没写 mode 是 CBC，没写 iv 时 CBC 会抛错；
+ *   iv 比分组长只用开头一个分组，短的右边补 0（不看 sigBytes）。
+ * sm-crypto：sm4.encrypt(数据, 密钥, options)——mode 正好是 'cbc' 才是 CBC，别的（不写、写 'CBC'）都是 ECB；iv 字符串按十六进制读。
+ * WebCrypto：crypto.subtle.encrypt({ name: 'AES-CBC', iv }, key, data)——key 是 CryptoKey，求不出来；CTR 的计数器写在 counter 里。
+ */
+function declaredOptions(p: NodePath<t.CallExpression>): DeclaredOptions | undefined {
+  const lib = cryptoCall(p.node);
+  if (!lib) return undefined;
+  const args = p.get('arguments') as NodePath[];
+  const key = keyValue(lib.lib, lib.lib === 'WebCrypto' ? undefined : args[1]);
+  if (key === 'passphrase') return undefined;
+  const out: DeclaredOptions = { call: show(p.node.callee as t.Node), lib: lib.lib, ...(lib.alg ? { alg: lib.alg } : {}), ...(key ? { key } : {}) };
+  const optArg = lib.lib === 'WebCrypto' ? args[0] : args[2];
+  // 没有选项：CryptoJS 是 CBC（没有 iv 会抛错），sm-crypto 是 ECB
+  if (!optArg?.node) return { ...out, mode: lib.lib === 'sm-crypto' ? 'ECB' : 'CBC' };
+  const o = constInit(optArg, []);
+  // WebCrypto 的算法写成字符串（"RSA-OAEP"）：没有地方放 iv，要 iv 的算法这么写会抛错
+  if (lib.lib === 'WebCrypto' && o && constString(o, []) !== null) return out;
+  if (!o?.isObjectExpression()) return { ...out, iv: null };
+  const ob = o as NodePath<t.ObjectExpression>;
+  if (lib.lib === 'WebCrypto') {
+    const nameP = lastProp(ob, 'name');
+    const mode = nameP ? modeOf(constWord(nameP)) : undefined;
+    if (mode) { out.mode = mode; out.alg = 'AES'; }
+  } else {
+    const modeP = lastProp(ob, 'mode');
+    if (modeP === undefined) out.mode = lib.lib === 'CryptoJS' ? 'CBC' : 'ECB';
+    else if (modeP !== null) {
+      const w = constWord(modeP);
+      const mode = lib.lib === 'sm-crypto' ? (w === null ? undefined : w === 'cbc' ? 'CBC' : 'ECB') : modeOf(w);
+      if (mode) out.mode = mode;
+    }
+  }
+  if (out.mode === 'ECB') return out;
+  const ivP = lastProp(ob, lib.lib === 'WebCrypto' && out.mode === 'CTR' ? 'counter' : 'iv');
+  // 没写 iv：要 iv 的模式会抛错，这处调用加不出要 iv 的密文
+  if (ivP === undefined) return out;
+  const steps: string[] = [];
+  const r = ivP && ivValue(lib.lib, ivP, steps);
+  if (!ivP || !r) return { ...out, iv: null };
+  let bytes = r.bytes;
+  if (lib.lib === 'CryptoJS' && out.alg) {
+    const bs = BLOCK[out.alg];
+    if (bytes.length > bs) { bytes = bytes.slice(0, bs); steps.push('CryptoJS 只用开头的 ' + bs + ' 个字节'); }
+    else if (bytes.length < bs) { bytes = [...bytes, ...new Array<number>(bs - bytes.length).fill(0)]; steps.push('不到 ' + bs + ' 个字节，CryptoJS 在右边补 0'); }
+  }
+  out.iv = { bytes, ...(r.text !== undefined ? { text: r.text } : {}), steps: ivP.isIdentifier() ? steps : [show(ivP.node), ...steps], at: ivP.node.start ?? p.node.start! };
+  return out;
+}
+
+/**
+ * 调用里写明的 iv → 来源（declared：写它的那处调用的算法、模式、密钥，和同一个脚本里 iv 求不出来的调用）。
+ * cipher-search 只在这把密钥就是那处调用的密钥、用到这把密钥的调用写明的 iv 都求出来了时，才把它当成这段密文的 IV
  */
 export function declaredSources(sites: DecryptSite[]): SecretSource[] {
-  const out: SecretSource[] = [];
+  const facts = (d: DeclaredOptions): Omit<DeclaredCall, 'call' | 'open'> => ({ ...(d.alg ? { alg: d.alg } : {}), ...(d.mode ? { mode: d.mode } : {}), ...(d.key ? { key: d.key } : {}) });
+  const found: { s: DecryptSite; d: DeclaredOptions; iv: DeclaredIv }[] = [];
   const seen = new Set<string>();
   for (const s of sites) {
     const d = s.declared;
-    if (!d) continue;
-    for (const iv of d.ivs) {
-      const k = iv.bytes.join(',');
-      if (seen.has(k) || out.length >= 32) continue;
-      seen.add(k);
-      out.push({
-        from: (s.kind === 'encrypt' ? '加密' : '解密') + '调用 ' + d.call + ' 写明的 iv：' + iv.steps.join('；'),
-        bytes: iv.bytes, ...(iv.text !== undefined ? { text: iv.text } : {}), near: true, at: iv.at, role: 'iv',
-        ...(d.mode ? { mode: d.mode } : {}), ...(d.padding ? { padding: d.padding } : {}),
-      });
-    }
+    if (!d?.iv) continue;
+    const k = JSON.stringify([d.iv.bytes, d.alg, d.mode, d.key]);
+    if (!seen.has(k)) { seen.add(k); found.push({ s, d, iv: d.iv }); }
   }
-  return out;
+  if (!found.length) return [];
+  const unknown = sites.filter((s) => s.declared?.iv === null).map((s) => facts(s.declared!));
+  // 太多、带不完的：当成有一处什么都不知道的调用（写明的哪个都不能说就是这段密文的 IV）
+  const open: DeclaredCall['open'] = unknown.length > 64 || found.length > 32 ? [{}] : unknown;
+  return found.slice(0, 32).map(({ s, d, iv }) => ({
+    from: (s.kind === 'encrypt' ? '加密' : '解密') + '调用 ' + d.call + ' 写明的 iv：' + iv.steps.join('；'),
+    bytes: iv.bytes, ...(iv.text !== undefined ? { text: iv.text } : {}), near: true, at: iv.at,
+    declared: { call: d.call, ...facts(d), open },
+  }));
 }
