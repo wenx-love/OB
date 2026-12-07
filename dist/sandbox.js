@@ -1,4 +1,4 @@
-import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, p as parseCode, b as generateCode, c as computeScriptHash, d as getScriptAst, f as findCallPathsAt, e as replacementParentProblem, h as literalTextOf, j as libExports$1, k as arrayTableReads, m as itemMayYield, n as isDirectEvalCall, o as evalStringInfo, q as annotateEvalStrings, s as attachEvalAnnotations, w as writtenGlobals, u as readsFreeGlobal, v as detectInterpreters, x as applySemanticNames, y as fieldValueText, z as addLineNote, A as detectCryptoConstants, B as findingNote, C as interpreterNote, D as handlerNote, E as handlerKindText, F as kindCounts, G as hashCandidates, S as STANDARD_VECTORS, H as generateCodeWithLineOrigins, I as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-CKElAFUJ.js";
+import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, p as parseCode, b as generateCode, c as computeScriptHash, d as getScriptAst, f as findCallPathsAt, e as replacementParentProblem, h as literalTextOf, j as libExports$1, k as arrayTableReads, m as itemMayYield, n as isDirectEvalCall, o as evalStringInfo, q as annotateEvalStrings, s as attachEvalAnnotations, w as writtenGlobals, u as readsFreeGlobal, v as detectInterpreters, x as applySemanticNames, y as fieldValueText, z as addLineNote, A as detectCryptoConstants, B as findingNote, C as interpreterNote, D as handlerNote, E as handlerKindText, F as kindCounts, G as hashCandidates, S as STANDARD_VECTORS, H as generateCodeWithLineOrigins, I as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-DB6LDwSg.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -4536,6 +4536,7 @@ function buildRestoredViewFromParams(params) {
     cryptoVectors: Array.isArray(params.cryptoVectors) ? params.cryptoVectors : []
   });
 }
+const formatWorkerUrl = "/assets/format.worker-YNp2eCyq.js";
 async function sandboxEval(code) {
   return new Promise((resolve, reject) => {
     const iframe = document.createElement("iframe");
@@ -4666,3 +4667,14 @@ window.addEventListener("message", async (event) => {
   }
 });
 window.parent.postMessage({ type: "sandbox-ready" }, "*");
+void fetch(formatWorkerUrl).then((r) => r.text()).then((code) => {
+  const fw = new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })), { name: "ob-recover-format" });
+  fw.addEventListener("error", (e) => {
+    console.warn("[OB-Recover] 格式化 Worker 出错：", e.message);
+  });
+  const ch = new MessageChannel();
+  fw.postMessage({ port: ch.port1 }, [ch.port1]);
+  window.parent.postMessage({ type: "sandbox-format-port" }, "*", [ch.port2]);
+}).catch((err) => {
+  console.warn("[OB-Recover] 格式化 Worker 开不了：", err && err.message ? err.message : err);
+});

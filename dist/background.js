@@ -1,4 +1,4 @@
-import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, p as parseSetCookie, s as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, r as resultExpression, h as readerExpression, j as exportedFunctions, k as wasmBytesKey } from "./chunks/wasm-code-BVfCPlQe.js";
+import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, p as parseSetCookie, s as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, r as resultExpression, h as readerExpression, j as exportedFunctions, k as wasmBytesKey } from "./chunks/wasm-code-DpxZ3XqH.js";
 function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
   const line = lineNumber - startLine;
   if (line < 0) return -1;
@@ -1816,12 +1816,16 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
         const round = doc.status === 412 ? await roundMetaOf(key, doc) : void 0;
         docReqCookies.delete(key);
         challengeExtra.delete(key);
+        markRoundDone(key);
         if (!html && !round || !attachedTabs.has(tabId)) return;
         const max = 512e3;
         emit(tabId, { type: "debugger-event", event: { kind: "network-document-html", requestId: id, url: doc.url, status: doc.status, html: html.slice(0, max), ...html.length > max ? { truncated: true } : {}, ...round ? { round } : {} } });
       })().catch(() => {
       });
-    } else docReqCookies.delete(tabId + "|" + id);
+    } else {
+      const key = tabId + "|" + id;
+      if (docReqCookies.delete(key) || reqMetaOf(tabId).get(id)?.type === "Document") markRoundDone(key);
+    }
     const js = challengeScriptReqs.get(tabId + "|" + id);
     if (js) {
       challengeScriptReqs.delete(tabId + "|" + id);
@@ -1832,11 +1836,20 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       }).catch(() => {
       });
     }
+  } else if (method === "Network.loadingFailed") {
+    const key = tabId + "|" + String(params?.requestId ?? "");
+    challengeDocs.delete(key);
+    challengeExtra.delete(key);
+    docReqCookies.delete(key);
+    docUa.delete(key);
+    challengeScriptReqs.delete(key);
+    markRoundDone(key);
   } else if (method === "Network.responseReceivedExtraInfo") {
     const p = params;
     const xm = p?.requestId ? reqMetaOf(tabId).get(String(p.requestId)) : void 0;
-    if (p?.requestId && Number(p.statusCode) === 412 && (!xm || xm.type === "Document")) {
-      challengeExtra.set(tabId + "|" + String(p.requestId), { headersText: typeof p.headersText === "string" ? p.headersText : null, headers: p.headers ?? {} });
+    if (p?.requestId && Number(p.statusCode) === 412 && (!xm || xm.type === "Document") && !roundDone.has(tabId + "|" + String(p.requestId))) {
+      const blocked = (Array.isArray(p.blockedCookies) ? p.blockedCookies : []).filter((b) => b && typeof b.cookieLine === "string").map((b) => ({ line: String(b.cookieLine), reasons: Array.isArray(b.blockedReasons) ? b.blockedReasons.map(String) : [] }));
+      challengeExtra.set(tabId + "|" + String(p.requestId), { headersText: typeof p.headersText === "string" ? p.headersText : null, headers: p.headers ?? {}, blocked });
       if (challengeExtra.size > 30) challengeExtra.delete(challengeExtra.keys().next().value);
     }
     const cookies = setCookieNamesOf(p?.headers);
@@ -1857,8 +1870,13 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const httpOnly = list.filter((c) => c && c.cookie && c.cookie.httpOnly && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).slice(0, 60).map((c) => String(c.cookie.name));
     if (p?.requestId && (cookies.length || httpOnly.length)) emit(tabId, { type: "debugger-event", event: { kind: "network-request-extra", requestId: String(p.requestId), cookies, ...httpOnly.length ? { httpOnly } : {} } });
     const dm = p?.requestId ? reqMetaOf(tabId).get(String(p.requestId)) : void 0;
-    if (p?.requestId && (!dm || dm.type === "Document")) {
-      docReqCookies.set(tabId + "|" + String(p.requestId), list.filter((c) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).slice(0, 100).map((c) => ({ name: String(c.cookie.name ?? ""), value: String(c.cookie.value ?? ""), httpOnly: !!c.cookie.httpOnly })));
+    if (p?.requestId && (!dm || dm.type === "Document") && !roundDone.has(tabId + "|" + String(p.requestId))) {
+      const h = p.headers ?? {};
+      const host = String(h.Host ?? h.host ?? h[":authority"] ?? "").trim().toLowerCase() || null;
+      docReqCookies.set(tabId + "|" + String(p.requestId), {
+        host,
+        list: list.filter((c) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).slice(0, 100).map((c) => ({ name: String(c.cookie.name ?? ""), value: String(c.cookie.value ?? ""), httpOnly: !!c.cookie.httpOnly }))
+      });
       if (docReqCookies.size > 30) docReqCookies.delete(docReqCookies.keys().next().value);
     }
   } else if (method === "Network.requestWillBeSent") {
@@ -1902,6 +1920,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   log(tabId, "warn", `调试器已断开: ${reason}`);
   hooks.onReset?.(tabId, "debugger detached: " + reason);
   attachedTabs.delete(tabId);
+  forgetRoundState(tabId);
   firstStmtScripts.delete(tabId);
   resetAwaitingDocument.delete(tabId);
   clearDebuggerSkipState(tabId, false);
@@ -1973,6 +1992,7 @@ async function detach(tabId) {
       });
     });
     attachedTabs.delete(tabId);
+    forgetRoundState(tabId);
     clearDebuggerSkipState(tabId, false);
     rejectPending(tabId, "调试器已断开（主动断开）");
     tabStatus.set(tabId, "disconnected");
@@ -2062,6 +2082,18 @@ const challengeDocs = /* @__PURE__ */ new Map();
 const docUa = /* @__PURE__ */ new Map();
 const challengeExtra = /* @__PURE__ */ new Map();
 const docReqCookies = /* @__PURE__ */ new Map();
+const roundDone = /* @__PURE__ */ new Set();
+function markRoundDone(key) {
+  roundDone.add(key);
+  if (roundDone.size > 200) roundDone.delete(roundDone.values().next().value);
+}
+function forgetRoundState(tabId) {
+  const p = tabId + "|";
+  for (const m of [challengeDocs, challengeExtra, docReqCookies, docUa, challengeScriptReqs]) {
+    for (const k of [...m.keys()]) if (k.startsWith(p)) m.delete(k);
+  }
+  for (const k of [...roundDone]) if (k.startsWith(p)) roundDone.delete(k);
+}
 async function roundMetaOf(key, doc) {
   let extra = challengeExtra.get(key);
   for (let t = 0; !extra && t < 20; t++) {
@@ -2069,15 +2101,24 @@ async function roundMetaOf(key, doc) {
     extra = challengeExtra.get(key);
   }
   const headers = headerPairs(extra?.headers ?? doc.headers);
+  const blocked = extra?.blocked ?? [];
+  const refused = new Set(blocked.map((b) => b.line.trim()));
+  const rc = docReqCookies.get(key);
+  let host = "";
+  try {
+    host = new URL(doc.url).host.toLowerCase();
+  } catch {
+  }
   return {
     loaderId: doc.loaderId,
     protocol: doc.protocol,
     statusText: doc.statusText,
     headersText: extra?.headersText ?? null,
     headers,
-    setCookies: extra ? headers.filter(([k]) => k.toLowerCase() === "set-cookie").map(([, v]) => parseSetCookie(v)).filter((c) => !!c) : [],
+    setCookies: extra ? headers.filter(([k, v]) => k.toLowerCase() === "set-cookie" && !refused.has(v.trim())).map(([, v]) => parseSetCookie(v)).filter((c) => !!c) : [],
+    ...blocked.length ? { blockedSetCookies: blocked.map((b) => ({ name: parseSetCookie(b.line)?.name ?? "", reasons: b.reasons })) } : {},
     extraInfo: !!extra,
-    requestCookies: docReqCookies.get(key) ?? null,
+    requestCookies: rc && (!rc.host || !host || rc.host === host) ? rc.list : null,
     userAgent: docUa.get(key) ?? null,
     capturedAt: doc.at
   };

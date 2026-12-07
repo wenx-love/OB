@@ -48355,12 +48355,15 @@ function fnNameOf(fn) {
   if (p?.isObjectProperty()) return text(p.node.key);
   return null;
 }
-function programLengthOf(read, at, fn) {
-  const lit = (n) => libExports$1.isArrayExpression(n) ? n.elements.length : libExports$1.isStringLiteral(n) ? n.value.length : null;
-  const ofIdentifier = (scope2, name) => {
+function programLiteralOf(read, at, fn) {
+  const lit = (n) => libExports$1.isArrayExpression(n) ? { length: n.elements.length, numeric: n.elements.length > 0 && n.elements.every((e) => libExports$1.isNumericLiteral(e) || libExports$1.isUnaryExpression(e) && e.operator === "-" && libExports$1.isNumericLiteral(e.argument)) } : libExports$1.isStringLiteral(n) ? { length: n.value.length, numeric: false } : null;
+  const ofIdentifier = (scope2, name, depth = 0) => {
     const b = scope2.scope.getBinding(name);
     if (!b) return null;
-    if (b.path.isVariableDeclarator() && b.constantViolations.length === 0) return lit(b.path.node.init);
+    if (b.path.isVariableDeclarator() && b.constantViolations.length === 0) {
+      const init = b.path.node.init;
+      return libExports$1.isIdentifier(init) && depth < 3 ? ofIdentifier(b.path, init.name, depth + 1) : lit(init);
+    }
     if (b.kind === "param" && fn) {
       const idx = fn.node.params.findIndex((p2) => libExports$1.isIdentifier(p2, { name }));
       const fb = fn.isFunctionDeclaration() && fn.node.id ? fn.parentPath?.scope.getBinding(fn.node.id.name) : null;
@@ -48389,6 +48392,12 @@ function programLengthOf(read, at, fn) {
     }
   }
   return null;
+}
+function entryOf(read, at) {
+  if (!libExports$1.isIdentifier(read.pc)) return null;
+  const b = at.scope.getBinding(read.pc.name);
+  const init = b?.path.isVariableDeclarator() ? b.path.node.init : null;
+  return libExports$1.isNumericLiteral(init) && init.value > 0 ? init.value : null;
 }
 function looksLikeFlatteningOrder(read, at) {
   if (!libExports$1.isIdentifier(read.program)) return false;
@@ -48599,11 +48608,13 @@ function evaluate(kind, raw, r, lp, stateBase) {
   const jumpHandlers = gateKinds.filter((k) => k === "jump" || k === "cond-jump").length;
   const nums = allLabels.filter((l) => typeof l === "number");
   const density = kind === "table" ? 1 : nums.length ? new Set(nums).size / (Math.max(...nums) - Math.min(...nums) + 1) : 0;
-  const high = n >= 16 && operandHandlers >= 3 && (stackHandlers >= 4 || regHandlers >= 4) && jumpHandlers >= 1 && density >= 0.5;
-  const medium = n >= 10 && operandHandlers >= 2 && (stackHandlers >= 3 || regHandlers >= 3 || jumpHandlers >= 1) && density >= 0.3;
-  if (!high && !medium) return null;
   const fn = lp.getFunctionParent();
-  const programLength = programLengthOf(r.read, r.fetchStmt, fn);
+  const literal2 = programLiteralOf(r.read, r.fetchStmt, fn);
+  const literalBytecode = !!literal2 && literal2.numeric && literal2.length >= Math.max(256, 8 * raw.length);
+  const high = n >= 16 && operandHandlers >= 3 && (stackHandlers >= 4 || regHandlers >= 4) && jumpHandlers >= 1 && density >= 0.5;
+  const medium = n >= 10 && operandHandlers >= 2 && (stackHandlers >= 3 || regHandlers >= 3 || jumpHandlers >= 1) && (density >= 0.3 || literalBytecode);
+  if (!high && !medium) return null;
+  const programLength = literal2?.length ?? null;
   const main = programKey + "[" + pcKey + "]";
   const others = /* @__PURE__ */ new Map();
   for (const k of kept) for (const s of new Set(k.map((o) => o.stream))) others.set(s, (others.get(s) ?? 0) + 1);
@@ -48619,7 +48630,9 @@ function evaluate(kind, raw, r, lp, stateBase) {
     ...regHandlers ? [regHandlers + " 个分支读写寄存器"] : [],
     jumpHandlers + " 个分支改写指令指针（跳转）",
     // 2026-12-07 指令 A2：源码里不是字面量（瑞数的字节码运行时才组装出来），写明，不留空
-    ...programLength === null ? ["字节码运行时组装，长度未知"] : []
+    ...programLength === null ? ["字节码运行时组装，长度未知"] : [],
+    ...literal2?.numeric ? ["字节码是源码里写死的 " + literal2.length + " 个数字"] : [],
+    ...entryOf(r.read, r.fetchStmt) !== null ? ["从字节码的第 " + entryOf(r.read, r.fetchStmt) + " 个开始执行"] : []
   ];
   let stackNode = stackKey ? findKeyNode(raw, stackKey, (h) => subOf(h)) : null;
   if (!stackNode && stackKey && stateBase && stackKey.startsWith(stateBase + ".") && libExports$1.isMemberExpression(r.read.pc)) {
@@ -48744,6 +48757,112 @@ function handlerNote(h, show) {
   const only = getterOnlyTargets(h);
   const into = only ? (only.plain ? "存入 " : "，算出的值存入 ") + only.targets.map((id) => name(id, id.name)).join("、") : "";
   return head + "：" + (operand ? "" : kind + "，") + "读 " + h.operands + " 个操作数" + into + "，" + (main ? main + " 个来自取指那条流，" + from.length + " 个" : "") + "来自 " + streams.join("、") + (helpers.length ? "，经同层 " + helpers.join("、") + " 读取" : "");
+}
+function methodNameOf(p) {
+  const n = p.node;
+  if (libExports$1.isObjectMethod(n) || libExports$1.isClassMethod(n)) return !n.computed && libExports$1.isIdentifier(n.key) ? n.key.name : libExports$1.isStringLiteral(n.key) ? n.key.value : null;
+  const up = p.parentPath;
+  if (up?.isObjectProperty() && up.node.value === n) {
+    const k = up.node.key;
+    return !up.node.computed && libExports$1.isIdentifier(k) ? k.name : libExports$1.isStringLiteral(k) ? k.value : null;
+  }
+  if (up?.isAssignmentExpression() && up.node.right === n) return memberName(up.node.left);
+  return null;
+}
+function vmReturnChain(ast, fnStart, vms = detectInterpreters(ast)) {
+  const hostOf = /* @__PURE__ */ new Map();
+  for (const v of vms) if (v.fn && !hostOf.has(v.fn)) hostOf.set(v.fn, v);
+  if (!hostOf.size) return null;
+  const byMethod = /* @__PURE__ */ new Map();
+  let exact = null;
+  let inner = null;
+  traverse(ast, {
+    Function(p) {
+      const { start, end } = p.node;
+      if (start === fnStart && !exact) exact = p;
+      else if (start != null && end != null && start <= fnStart && fnStart < end && (!inner || inner.node.start < start)) inner = p;
+      const m = methodNameOf(p);
+      if (m) {
+        const l = byMethod.get(m);
+        if (l) l.push(p);
+        else byMethod.set(m, [p]);
+      }
+    }
+  });
+  const from = exact ?? inner;
+  if (!from) return null;
+  const returnedCalls = (f) => {
+    const out = [];
+    const unwrap = (e, depth = 0) => {
+      if (!e || depth > 8) return;
+      if (libExports$1.isAwaitExpression(e) || libExports$1.isParenthesizedExpression(e)) {
+        unwrap(libExports$1.isAwaitExpression(e) ? e.argument : e.expression, depth + 1);
+        return;
+      }
+      if (libExports$1.isSequenceExpression(e)) {
+        unwrap(e.expressions[e.expressions.length - 1], depth + 1);
+        return;
+      }
+      if (libExports$1.isConditionalExpression(e)) {
+        unwrap(e.consequent, depth + 1);
+        unwrap(e.alternate, depth + 1);
+        return;
+      }
+      if (libExports$1.isLogicalExpression(e)) {
+        unwrap(e.left, depth + 1);
+        unwrap(e.right, depth + 1);
+        return;
+      }
+      if (libExports$1.isCallExpression(e)) {
+        if (libExports$1.isMemberExpression(e.callee) && memberName(e.callee) === "resolve" && e.arguments.length === 1) {
+          unwrap(e.arguments[0], depth + 1);
+          return;
+        }
+        out.push(e);
+      }
+    };
+    if (libExports$1.isArrowFunctionExpression(f.node) && !libExports$1.isBlockStatement(f.node.body)) unwrap(f.node.body);
+    f.traverse({
+      Function(p) {
+        p.skip();
+      },
+      ReturnStatement(p) {
+        unwrap(p.node.argument);
+      }
+    });
+    return out;
+  };
+  const targetsOf = (c, f) => {
+    const callee = c.callee;
+    if (libExports$1.isIdentifier(callee)) {
+      const b = f.scope.getBinding(callee.name);
+      if (!b) return [];
+      if (b.path.isFunctionDeclaration()) return [b.path];
+      if (b.path.isVariableDeclarator() && b.constant) {
+        const init = b.path.get("init");
+        return init.isFunction() ? [init] : [];
+      }
+      return [];
+    }
+    const m = libExports$1.isMemberExpression(callee) ? memberName(callee) : null;
+    const defs = m ? byMethod.get(m) : void 0;
+    return defs && defs.length === 1 ? defs : [];
+  };
+  const seen2 = /* @__PURE__ */ new Set();
+  const walk = (f, path2) => {
+    if (seen2.has(f.node)) return null;
+    seen2.add(f.node);
+    const steps = [...path2, { name: fnNameOf(f) ?? methodNameOf(f) ?? "(匿名函数)", start: f.node.start ?? 0, end: f.node.end ?? 0 }];
+    const vm = hostOf.get(f.node);
+    if (vm) return { steps, vm };
+    if (steps.length > 4) return null;
+    for (const c of returnedCalls(f)) for (const g of targetsOf(c, f)) {
+      const r = walk(g, steps);
+      if (r) return r;
+    }
+    return null;
+  };
+  return walk(from, []);
 }
 const generate = typeof _generate === "function" ? _generate : _generate.default;
 {
@@ -48900,14 +49019,15 @@ export {
   pausedFunctionRange as af,
   VM_KIND_TEXT as ag,
   fnName as ah,
-  extractWireFields as ai,
-  requestLabel as aj,
-  matchPauseValues as ak,
-  lineStartOffsets as al,
-  validateCaptures as am,
-  planSemanticNames as an,
-  observedConstantFields as ao,
-  recordFieldObservations as ap,
+  vmReturnChain as ai,
+  extractWireFields as aj,
+  requestLabel as ak,
+  matchPauseValues as al,
+  lineStartOffsets as am,
+  validateCaptures as an,
+  planSemanticNames as ao,
+  observedConstantFields as ap,
+  recordFieldObservations as aq,
   generateCode as b,
   computeScriptHash as c,
   getScriptAst as d,

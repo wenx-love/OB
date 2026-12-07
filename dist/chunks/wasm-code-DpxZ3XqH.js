@@ -248,6 +248,49 @@ function parseSetCookie(v) {
   const c = eq < 0 ? { name: "", value: pair.trim(), rest } : { name: pair.slice(0, eq).trim(), value: pair.slice(eq + 1).trim(), rest };
   return c.name || c.value ? c : null;
 }
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+function cookieDate(s) {
+  const tokens = s.split(/[\x09\x20-\x2F\x3B-\x40\x5B-\x60\x7B-\x7E]+/).filter(Boolean);
+  let time = null;
+  let day = null, month = null, year = null;
+  for (const tok of tokens) {
+    let m;
+    if (!time && (m = /^(\d{1,2}):(\d{1,2}):(\d{1,2})(?:\D[\s\S]*)?$/.exec(tok))) {
+      time = [+m[1], +m[2], +m[3]];
+      continue;
+    }
+    if (day === null && (m = /^(\d{1,2})(?:\D[\s\S]*)?$/.exec(tok))) {
+      day = +m[1];
+      continue;
+    }
+    const mon = MONTHS.indexOf(tok.slice(0, 3).toLowerCase());
+    if (month === null && mon >= 0) {
+      month = mon;
+      continue;
+    }
+    if (year === null && (m = /^(\d{2,4})(?:\D[\s\S]*)?$/.exec(tok))) {
+      year = +m[1];
+      continue;
+    }
+  }
+  if (year !== null && year >= 70 && year <= 99) year += 1900;
+  else if (year !== null && year <= 69) year += 2e3;
+  if (!time || day === null || month === null || year === null) return null;
+  if (day < 1 || day > 31 || year < 1601 || time[0] > 23 || time[1] > 59 || time[2] > 59) return null;
+  const t = Date.UTC(year, month, day, time[0], time[1], time[2]);
+  return new Date(t).getUTCDate() === day ? t : null;
+}
+function defaultPath(url) {
+  let p;
+  try {
+    p = new URL(url).pathname;
+  } catch {
+    return "/";
+  }
+  if (!p.startsWith("/")) return "/";
+  const i = p.lastIndexOf("/");
+  return i <= 0 ? "/" : p.slice(0, i);
+}
 function setCookieAttrs(rest) {
   const out = { maxAge: null, expires: null, path: null, domain: null };
   for (const part of rest.split(";")) {
@@ -256,10 +299,10 @@ function setCookieAttrs(rest) {
     const v = eq < 0 ? "" : part.slice(eq + 1).trim();
     if (k === "max-age" && /^-?\d+$/.test(v)) out.maxAge = Number(v);
     else if (k === "expires") {
-      const t = Date.parse(v);
-      if (Number.isFinite(t)) out.expires = t;
-    } else if (k === "path") out.path = v;
-    else if (k === "domain") out.domain = v.toLowerCase().replace(/^\./, "");
+      const t = cookieDate(v);
+      if (t !== null) out.expires = t;
+    } else if (k === "path") out.path = v.startsWith("/") ? v : null;
+    else if (k === "domain" && v) out.domain = v.toLowerCase().replace(/^\./, "");
   }
   return out;
 }
@@ -574,7 +617,7 @@ function scanExits(b, entry, end) {
 }
 function parseModule(b) {
   if (b.length < 8 || b[0] !== 0 || b[1] !== 97 || b[2] !== 115 || b[3] !== 109) throw new Error("不是 WASM 模块（开头不是 \\0asm）");
-  const out = { types: [], funcType: [], imported: 0, exports: [], bodies: [] };
+  const out = { types: [], funcType: [], imported: 0, exports: [], bodies: [], importNames: [], data: [] };
   const r = new R(b, 8);
   while (r.p < b.length) {
     const id = r.byte();
@@ -599,11 +642,12 @@ function parseModule(b) {
       const n = s.vec();
       for (let i = 0; i < n; i++) {
         s.name();
-        s.name();
+        const nm = s.name();
         const k = s.byte();
         if (k === 0) {
           out.funcType.push(s.u32());
           out.imported++;
+          out.importNames.push(nm);
         } else if (k === 1) {
           s.byte();
           s.limits();
@@ -643,6 +687,31 @@ function parseModule(b) {
         out.bodies.push({ start: bodyStart, entry: s.p, end: bodyEnd, locals });
         s.p = bodyEnd;
       }
+    } else if (id === 11) {
+      const n = s.vec();
+      for (let i = 0; i < n; i++) {
+        const flag = s.u32();
+        let address = null;
+        if (flag === 0 || flag === 2) {
+          if (flag === 2) s.u32();
+          if (s.b[s.p] === 65) {
+            const save = s.p;
+            s.p++;
+            const v = Number(s.sleb(32));
+            if (s.b[s.p] === 11) {
+              s.p++;
+              address = v >>> 0;
+            } else {
+              s.p = save;
+              s.skipConstExpr();
+            }
+          } else s.skipConstExpr();
+        } else if (flag !== 1) break;
+        const len = s.u32();
+        if (s.p + len > end) break;
+        out.data.push({ start: s.p, end: s.p + len, address });
+        s.p += len;
+      }
     }
     r.p = end;
   }
@@ -659,6 +728,85 @@ function exportedFunctions(bytes) {
     out.push({ name: e.name, index: e.index, params: t.params, results: t.results, entry: body.entry, exits, end: body.end, ...partial ? { partial: true } : {} });
   }
   return out;
+}
+function wasmCallGraph(bytes) {
+  const m = parseModule(bytes);
+  const callees = [];
+  const open = [];
+  for (const body of m.bodies) {
+    const out = /* @__PURE__ */ new Set();
+    let o = false;
+    if (body.end - body.entry > MAX_SCAN_BODY) o = true;
+    else {
+      const r = new R(bytes, body.entry, body.end);
+      try {
+        while (r.p < body.end) {
+          const op = r.byte();
+          if (op === 16 || op === 18) {
+            out.add(r.u32());
+            continue;
+          }
+          if (op === 17 || op === 19 || op === 20 || op === 21) o = true;
+          if (op === 31) {
+            skipBlockType(r);
+            const n = r.vec();
+            for (let i = 0; i < n; i++) {
+              const k = r.byte();
+              if (k < 2) r.u32();
+              r.u32();
+            }
+            continue;
+          }
+          skipImmediates(r, op);
+        }
+      } catch {
+        o = true;
+      }
+    }
+    callees.push([...out]);
+    open.push(o);
+  }
+  return { imported: m.imported, importNames: m.importNames, exports: m.exports, callees, open };
+}
+function reachedImports(g, from) {
+  const imports = /* @__PURE__ */ new Set();
+  if (from < g.imported) {
+    imports.add(from);
+    return { imports, open: false };
+  }
+  const seen = /* @__PURE__ */ new Set([from]);
+  const todo = [from];
+  let open = false;
+  while (todo.length) {
+    const f = todo.pop();
+    const i = f - g.imported;
+    if (g.open[i]) open = true;
+    for (const c of g.callees[i] ?? []) {
+      if (c < g.imported) {
+        imports.add(c);
+        continue;
+      }
+      if (seen.has(c)) continue;
+      seen.add(c);
+      todo.push(c);
+    }
+  }
+  return { imports, open };
+}
+function dataHasText(bytes, text, caseless) {
+  if (!text || /[^\x20-\x7e]/.test(text)) return false;
+  const m = parseModule(bytes);
+  const low = (c) => caseless && c >= 65 && c <= 90 ? c + 32 : c;
+  const want = Array.from(caseless ? text.toLowerCase() : text, (c) => c.charCodeAt(0));
+  for (const d of m.data) {
+    for (let i = d.start; i + want.length <= d.end; i++) {
+      if (low(bytes[i]) !== want[0]) continue;
+      let k = 1;
+      while (k < want.length && low(bytes[i + k]) === want[k]) k++;
+      if (k === want.length) return true;
+    }
+  }
+  return false;
 }
 const BIN32 = {
   106: "add",
@@ -1137,11 +1285,15 @@ function uses64(e) {
   return false;
 }
 export {
-  exprText as A,
-  functionJs as B,
-  msTimestampParam as C,
+  dataHasText as A,
+  functionExpr as B,
+  evalExpr as C,
+  exprText as D,
   ENTRY_READER as E,
   FN_SOURCE_MAX as F,
+  functionJs as G,
+  wasmCallGraph as H,
+  msTimestampParam as I,
   WasmLeftovers as W,
   WASM_RUNTIME as a,
   wasmFrameUrl as b,
@@ -1159,14 +1311,14 @@ export {
   noHits as n,
   msTimestampNear as o,
   parseSetCookie as p,
-  setCookieAttrs as q,
+  reachedImports as q,
   resultExpression as r,
   setCookieExpiry as s,
-  isDeletion as t,
-  expiryText as u,
-  valueLifecycle as v,
+  defaultPath as t,
+  setCookieAttrs as u,
+  isDeletion as v,
   wasmBreakpoints as w,
-  sharedBlock as x,
-  functionExpr as y,
-  evalExpr as z
+  expiryText as x,
+  valueLifecycle as y,
+  sharedBlock as z
 };
