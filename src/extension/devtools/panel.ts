@@ -6589,7 +6589,9 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
       : '（页面里算 SM3 的函数没认出来，或没有记录到）');
   // RSA：记录到的模幂调用（底数、指数、模、返回值都是大整数）里，返回值就是这个值的那一次，在本地重算核对
   const bigCalls: BigCall[] = [...before, ...after].filter((c) => c.ret?.big && c.ret.h).slice(0, 200).map((c) => ({ id: c.seq, nums: c.args.filter((a) => a.big && a.h && a.frame === 0).map((a) => ({ name: a.name, hex: a.h! })), ret: c.ret!.h! }));
-  const rsa = bigCalls.length ? await localTry<RsaVerdict | null>({ job: 'rsa-match', value: v, calls: bigCalls, maxMs: 2000 }, 'field', '加密方式核对：重算记录到的模幂出错') : null;
+  // 同一次记录里读到的字符串（外面那层 encryptedString 收到的参数……）：底数正着、倒着都读得通时按它定方向（2026-12-07 网易云音乐）
+  const recTexts = bigCalls.length ? [...new Set([...before, ...after].flatMap((c) => [...c.args.map((a) => a.s), c.ret?.s]).filter((s): s is string => typeof s === 'string' && s.length >= 1 && s.length <= 512))].slice(0, 400) : [];
+  const rsa = bigCalls.length ? await localTry<RsaVerdict | null>({ job: 'rsa-match', value: v, calls: bigCalls, maxMs: 2000, texts: recTexts }, 'field', '加密方式核对：重算记录到的模幂出错') : null;
   if (!alive()) return null;
   const rsaCall = rsa ? byId.get(rsa.id) ?? null : null;
   const matches = search?.matches ?? [];

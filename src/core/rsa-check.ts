@@ -214,9 +214,12 @@ function valueInts(value: string): { x: bigint; output: RsaVerdict['output'] }[]
 
 /**
  * 记录到的模幂调用里，哪一次的返回值就是请求里的这个值：重算核对过的才算。
- * 三个数谁是底数、指数、模：模比返回值和底数都大；剩下的两个各当一次底数，重算对得上的那种就是
+ * 三个数谁是底数、指数、模：模比返回值和底数都大；剩下的两个各当一次底数，重算对得上的那种就是。
+ * texts：同一次记录里读到的字符串（外面那层加密函数收到的参数……）。2026-12-07 网易云音乐：RSA.js 的 encryptedString 把 16 个字符
+ * 按「低字节在前」拼成底数，倒过来的字节（9Jn0…）和原来的（Jhc9…）都读得通；记录里有其中一个方向的，就按那个方向
  */
-export function matchModPow(value: string, calls: BigCall[], maxMs = 1500): RsaVerdict | null {
+export function matchModPow(value: string, calls: BigCall[], maxMs = 1500, texts: string[] = []): RsaVerdict | null {
+  const known = new Set(texts);
   const ints = valueInts(value);
   if (!ints.length) return null;
   const began = Date.now();
@@ -237,10 +240,11 @@ export function matchModPow(value: string, calls: BigCall[], maxMs = 1500): RsaV
         const k = (bits + 7) >> 3;
         const sp = splitPadding(b.x, k);
         let body = sp.body, reversed = false;
-        // 明文倒过来放的（有的页面自己写的 RSA）：正着读不通、倒过来读得通
-        if (sp.padding.kind !== 'unknown' && sp.padding.kind !== 'pkcs1-sig' && readable(body) === null) {
+        // 明文倒过来放的（有的页面自己写的 RSA）：正着读不通、倒过来读得通；两个方向都读得通时，按记录里出现过的那个方向
+        if (sp.padding.kind !== 'unknown' && sp.padding.kind !== 'pkcs1-sig') {
           const r = body.slice().reverse();
-          if (readable(r) !== null) { body = r; reversed = true; }
+          const fwd = readable(body), rev = readable(r);
+          if (rev !== null && (fwd === null || (known.has(rev) && !known.has(fwd)))) { body = r; reversed = true; }
         }
         return { id: c.id, bits, n: n.x.toString(16), e: e.x.toString(16), names: { base: b.name, e: e.name, n: n.name }, output: hit.output, padding: sp.padding, text: sp.padding.kind === 'unknown' ? null : readable(body), hex: hexOf(body), reversed };
       }

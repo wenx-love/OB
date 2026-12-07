@@ -81,14 +81,18 @@ export const OBJECT_READER = 'function(){var M=65536;function hx(g,n){var s="";f
   + 'if(typeof v.length==="number"&&v.length>0&&v.length<=M&&typeof v[0]==="number"){for(var i=0;i<v.length;i++){var b=v[i];if(!(b>=0&&b<=255&&(b|0)===b))return null}return hx(function(j){return v[j]},v.length)}'
   + 'return null}'
   // 大整数（模幂的底数、指数、模）：jsbn / JSEncrypt（每位 DB 个比特，放在 this[0..t-1]；forge 放在 data 里）、BN.js（words，每位 26 个比特）、
-  // RSA.js（digits，每位 16 个比特）、sjcl（limbs，每位 radix 个比特）。只读属性，用 BigInt 拼起来
-  + 'function bn(v){if(!v||typeof v!=="object"||typeof BigInt!=="function")return null;var a=null,n=0,w=0;'
+  // RSA.js（digits，每位 16 个比特）、sjcl（limbs，每位 radix 个比特）。只读属性。
+  // 2026-12-07 网易云音乐（用户转来的报告、截图：BarrettMu_powMod「返回的是 BigInt，不是字符串或字节」）：RSA.js 在顶层定义了自己的
+  // function BigInt(a){…}，把浏览器自带的盖掉了，原来用全局的 BigInt 拼，调到的是页面的构造函数（写全局变量），V8 按副作用拒绝。
+  // 不用页面里的任何全局函数：从低位起逐位放进累加器，满 4 个比特写一位十六进制（只用运算符，每位最多 32 个比特，累加器不超过 2^53）
+  + 'function bn(v){if(!v||typeof v!=="object")return null;var a=null,n=0,w=0;'
   + 'if(typeof v.t==="number"&&typeof v.s==="number"&&typeof v.DB==="number"){if(v.s!==0)return null;a=Array.isArray(v.data)?v.data:v;n=v.t;w=v.DB}'
   + 'else if(Array.isArray(v.words)&&typeof v.negative==="number"&&typeof v.length==="number"){if(v.negative!==0||v.red)return null;a=v.words;n=v.length;w=26}'
   + 'else if(Array.isArray(v.digits)&&typeof v.isNeg==="boolean"){if(v.isNeg)return null;a=v.digits;n=a.length;w=16}'
   + 'else if(Array.isArray(v.limbs)&&typeof v.radix==="number"){a=v.limbs;n=a.length;w=v.radix}'
-  + 'else return null;if(!(n>=0&&n<=2048&&w>=8&&w<=32))return null;var r=BigInt(0),W=BigInt(w);'
-  + 'for(var i=n-1;i>=0;i--){var d=a[i];if(typeof d!=="number"||d<0||d!==Math.floor(d))return null;r=(r<<W)+BigInt(d)}var s=r.toString(16);return s.length%2?"0"+s:s}'
+  + 'else return null;if(!(n>=0&&n<=2048&&w>=8&&w<=32))return null;var X="0123456789abcdef",P=[1,2,4,8],o=[],c=0,k=0,i,d,q;'
+  + 'for(i=0;i<n;i++){d=a[i];if(typeof d!=="number"||!(d>=0&&d<281474976710656)||d%1!==0)return null;c+=d*P[k];k+=w;while(k>=4){q=c%16;o[o.length]=X[q];c=(c-q)/16;k-=4}}'
+  + 'while(c>0){q=c%16;o[o.length]=X[q];c=(c-q)/16}var s="";for(i=o.length-1;i>=0;i--){if(s===""&&o[i]==="0")continue;s+=o[i]}if(s==="")s="0";return s.length%2?"0"+s:s}'
   + 'var g=bn(this);if(g!==null)return"n"+g;'
   + 'var h=by(this);if(h!==null)return"h"+h;var o={},c=0,ks=Object.keys(this);for(var i=0;i<ks.length&&c<8;i++){var k=ks[i],d=Object.getOwnPropertyDescriptor(this,k);if(!d||!("value" in d))continue;'
   + 'var x=d.value;if(typeof x==="string"){if(x.length<=4096){o[k]="s"+x;c++}}else{var gg=bn(x);if(gg!==null){o[k]="n"+gg;c++}else{var hh=by(x);if(hh!==null){o[k]="h"+hh;c++}}}}'

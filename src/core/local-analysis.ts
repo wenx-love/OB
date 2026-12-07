@@ -42,7 +42,7 @@ export type LocalJob =
   /** 从一个位置按调用关系往外找（offset），或从引入这些导出的地方接着找（imports：别的脚本，用完不留语法树） */
   | { job: 'call-chain'; code: string; offset?: number; imports?: ChainImport[] }
   /** 记录到的模幂调用里，哪一次的返回值就是这个值（本地用大整数重算核对），底数按填充拆开 */
-  | { job: 'rsa-match'; value: string; calls: BigCall[]; maxMs?: number }
+  | { job: 'rsa-match'; value: string; calls: BigCall[]; maxMs?: number; texts?: string[] }
   /** 这个值是 RSA 密文：用记录到的模幂调用（私钥运算，可以是 CRT 的两次）在本地重算解开 */
   | { job: 'rsa-decrypt-calls'; value: string; calls: BigCall[]; maxMs?: number }
   /** 模写在代码的哪个字面量里 */
@@ -243,7 +243,7 @@ function runJob(j: LocalJob): LocalResult {
       return { sites, literals };
     }
     case 'rsa-match':
-      return matchModPow(j.value, j.calls, j.maxMs);
+      return matchModPow(j.value, j.calls, j.maxMs, j.texts);
     case 'rsa-decrypt-calls':
       return decryptByModPow(j.value, j.calls, j.maxMs);
     case 'rsa-key-spot':
