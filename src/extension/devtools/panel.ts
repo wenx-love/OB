@@ -59,6 +59,7 @@ import { valueLifecycle, sharedBlock, msTimestampParam, expiryText, type SharedB
 import { challengeFacts, lastEntryCall, type ChallengeFacts } from '../../core/challenge-page.js';
 import { buildRound, type ChallengeRoundMeta, type RoundBundle } from '../../core/ruishu-round.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
+import { panelBudget, setBudgetLog, estimateBytes, sourceChars, ANALYSIS_BYTES_PER_CHAR, LOCAL_BYTES_PER_CHAR, VIEW_BYTES_PER_CHAR, type BudgetSlot } from './worker-budget.js';
 import { plainJson, candidatesKey } from '../../core/view-key.js';
 
 interface Script {
@@ -84,7 +85,19 @@ const candidateScript = new WeakMap<CandidateDecoder, DiscoveredScript>();
 // 分析函数本身未变（同一个 discoverDecoders），只是换了执行线程。
 // 每个 scriptId 最近一次分析任务（请求编号、源码版本、状态、耗时），说明「分析还没完成」时给出当前状态
 const latestAnalysisTask = new Map<string, AnalysisTaskInfo>();
+// 2026-12-07 内存预算（worker-budget.ts）：面板和它的 Worker 合用 4 GB。一个 4.7 MB 脚本的页面上点加密字段，
+// 这个 Worker 分析完留下的 870 MB 垃圾闲着不回收，和找写入位置、解码、核对加密方式的几个 Worker 叠到 3.2～3.6 GB，再多一点面板就不回应。
+// 所以：每个任务按源码大小报一个估计值，放行了才开始；别的活放不下时这个 Worker 闲着就关掉；队列空了几秒也关（下一个任务来了再开）
+const ANALYSIS_IDLE_MS = 5000;
+const analysisSlot: BudgetSlot = panelBudget.open('分析脚本的 Worker', () => analysisClient.dropIdleWorker());
 const analysisClient = new DecoderAnalysisClient({
+  budget: {
+    begin: (chars) => panelBudget.begin(analysisSlot, estimateBytes(chars, ANALYSIS_BYTES_PER_CHAR)),
+    end: () => panelBudget.end(analysisSlot),
+    released: () => panelBudget.released(analysisSlot),
+    cancel: () => { panelBudget.cancel(analysisSlot); },
+  },
+  idleMs: ANALYSIS_IDLE_MS,
   onWorkerUnavailable: (reason) => {
     rtLog('error', `分析 Worker 不可用：${reason}`);
   },
@@ -94,6 +107,7 @@ const analysisClient = new DecoderAnalysisClient({
     if (task.status !== 'queued' && task.status !== 'running' && overflowWaiting.size) scheduleOverflowPump();
   },
 });
+setBudgetLog((text) => rtLog('info', text));
 /**
  * 2026-12-01 jianyu360：页面上的脚本超过队列上限（64）时，多出来的被拒（「分析队列已满」）后再也没人分析。
  * 记在这里，按发现顺序，队列空出位置就重排
@@ -1177,7 +1191,7 @@ const VIEW_JOB_TIMEOUT_MS = 300000;
 const VIEW_POOL_CHARS = Math.floor(1900 * 1048576 / 450);
 const VIEW_BIG_CHARS = 400_000;
 interface ViewJob { params: unknown; chars: number; resolve: (v: RestoredView) => void; reject: (e: Error) => void }
-interface ViewWorker { w: Worker; job: ViewJob | null; id: number; idleTimer: number | null; jobTimer: number | null }
+interface ViewWorker { w: Worker; job: ViewJob | null; id: number; idleTimer: number | null; jobTimer: number | null; slot: BudgetSlot }
 const viewWorkers: ViewWorker[] = [];
 const viewJobs: ViewJob[] = [];
 let viewPoolBroken = false;
@@ -1188,6 +1202,7 @@ function dropViewWorker(vw: ViewWorker, why: string): void {
   if (vw.idleTimer !== null) clearTimeout(vw.idleTimer);
   if (vw.jobTimer !== null) clearTimeout(vw.jobTimer);
   try { vw.w.terminate(); } catch { /* 已经结束 */ }
+  panelBudget.close(vw.slot);
   const job = vw.job;
   vw.job = null;
   if (job) job.reject(new Error(why));
@@ -1201,14 +1216,17 @@ function pumpViewJobs(): void {
     let vw = viewWorkers.find((x) => !x.job);
     if (!vw && viewWorkers.length < VIEW_POOL_MAX) {
       try {
-        const w = new Worker(new URL('../workers/decoder-analysis.worker.ts', import.meta.url), { type: 'module' });
-        const made: ViewWorker = { w, job: null, id: 0, idleTimer: null, jobTimer: null };
+        const w = new Worker(new URL('../workers/decoder-analysis.worker.ts', import.meta.url), { type: 'module', name: 'ob-view' });
+        const made: ViewWorker = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null as unknown as BudgetSlot };
+        // 内存预算（worker-budget.ts）：别的活放不下时，闲着的这个 Worker 关掉让出内存
+        made.slot = panelBudget.open('还原视图的 Worker', () => { if (made.job) return false; dropViewWorker(made, '让出内存'); return true; });
         w.onmessage = (ev: MessageEvent) => {
           const d = ev.data;
           const job = made.job;
           if (!job || d?.id !== made.id) return;
           made.job = null;
           if (made.jobTimer !== null) { clearTimeout(made.jobTimer); made.jobTimer = null; }
+          panelBudget.end(made.slot);
           if (d.ok && d.result) job.resolve(d.result as RestoredView);
           else job.reject(new Error(String(d.error ?? 'Worker 没有返回结果')));
           // 算过大脚本的：堆里留着几百 MB，关掉才还回去
@@ -1231,8 +1249,12 @@ function pumpViewJobs(): void {
     if (worker.idleTimer !== null) { clearTimeout(worker.idleTimer); worker.idleTimer = null; }
     worker.job = job;
     worker.id = ++viewReqId;
-    worker.jobTimer = window.setTimeout(() => { dropViewWorker(worker, '还原视图超时 (' + VIEW_JOB_TIMEOUT_MS / 1000 + 's)'); pumpViewJobs(); }, VIEW_JOB_TIMEOUT_MS);
-    try { worker.w.postMessage({ id: worker.id, op: 'restore-view', params: job.params }); } catch (e: any) { dropViewWorker(worker, '向 Worker 发送失败：' + String(e?.message ?? e)); }
+    // 内存预算放行了才开始算，计时也从那时起。等的时候这个 Worker 被关掉（出错）就不会放行：这个活已经在 dropViewWorker 里交代了
+    void panelBudget.begin(worker.slot, estimateBytes(job.chars, VIEW_BYTES_PER_CHAR)).then(() => {
+      if (worker.job !== job) { panelBudget.end(worker.slot); return; }
+      worker.jobTimer = window.setTimeout(() => { dropViewWorker(worker, '还原视图超时 (' + VIEW_JOB_TIMEOUT_MS / 1000 + 's)'); pumpViewJobs(); }, VIEW_JOB_TIMEOUT_MS);
+      try { worker.w.postMessage({ id: worker.id, op: 'restore-view', params: job.params }); } catch (e: any) { dropViewWorker(worker, '向 Worker 发送失败：' + String(e?.message ?? e)); }
+    });
   }
 }
 function restoreViewInPool(params: unknown, chars: number): Promise<RestoredView> {
@@ -7950,9 +7972,16 @@ function codeKey(sc: Script, restored: boolean, code: string): string {
 // 用户点了别的请求（别的字段）：这一类排着的活去掉；正在算的连 Worker 一起停掉（同步的计算中途停不下来），下一个活来了再开。
 type LocalOwner = 'resp' | 'field' | 'rec';
 interface LocalPending { id: number; job: LocalJob; resolve: (v: any) => void; reject: (e: Error) => void }
-interface LocalLane { queue: LocalPending[]; running: LocalPending | null; worker: Worker | null; jobTimer: number | null; idleTimer: number | null }
-const newLane = (): LocalLane => ({ queue: [], running: null, worker: null, jobTimer: null, idleTimer: null });
-const localLanes: Record<LocalOwner, LocalLane> = { resp: newLane(), field: newLane(), rec: newLane() };
+/** admitted：正在算的这个活内存预算已经放行（发给了 Worker）；running 有了、admitted 还没有，就是在等放行 */
+interface LocalLane { queue: LocalPending[]; running: LocalPending | null; worker: Worker | null; jobTimer: number | null; idleTimer: number | null; owner: LocalOwner; slot: BudgetSlot; admitted: boolean }
+const LANE_LABEL: Record<LocalOwner, string> = { resp: '分析返回内容的 Worker', field: '分析加密字段的 Worker', rec: '分析记录到的加密调用的 Worker' };
+const newLane = (owner: LocalOwner): LocalLane => {
+  const lane: LocalLane = { queue: [], running: null, worker: null, jobTimer: null, idleTimer: null, owner, slot: null as unknown as BudgetSlot, admitted: false };
+  // 内存预算（worker-budget.ts）：别的活放不下时，没有正在算的活的这个 Worker 关掉让出内存（里面留着的语法树下次重新解析）
+  lane.slot = panelBudget.open(LANE_LABEL[owner], () => { if (lane.admitted) return false; stopLocalWorker(lane); return true; });
+  return lane;
+};
+const localLanes: Record<LocalOwner, LocalLane> = { resp: newLane('resp'), field: newLane('field'), rec: newLane('rec') };
 /** Worker 开不了（一个活都没做成就出错）：以后在面板的主线程上算，结果一样，只是算的时候界面会卡 */
 let localWorkerBroken = false;
 let localWorkerAnswered = false;
@@ -7964,11 +7993,15 @@ function stopLocalWorker(lane: LocalLane): void {
   if (lane.jobTimer !== null) { clearTimeout(lane.jobTimer); lane.jobTimer = null; }
   if (lane.idleTimer !== null) { clearTimeout(lane.idleTimer); lane.idleTimer = null; }
   if (lane.worker) { try { lane.worker.terminate(); } catch { /* 已经结束 */ } lane.worker = null; }
+  lane.admitted = false;
+  panelBudget.released(lane.slot);
 }
 function failLocalRunning(lane: LocalLane, why: string): void {
   const p = lane.running;
   lane.running = null;
-  stopLocalWorker(lane);
+  // 还在等内存预算放行的：不等了，Worker 留着（里面的语法树还用得上）；正在算的：连 Worker 一起停掉
+  if (p && !lane.admitted) panelBudget.cancel(lane.slot);
+  else stopLocalWorker(lane);
   if (p) p.reject(new Error(why));
 }
 function pumpLocalJobs(lane: LocalLane): void {
@@ -7976,15 +8009,29 @@ function pumpLocalJobs(lane: LocalLane): void {
   const p = lane.queue.shift()!;
   lane.running = p;
   if (lane.idleTimer !== null) { clearTimeout(lane.idleTimer); lane.idleTimer = null; }
+  // 2026-12-07 内存预算放行了才开始（worker-budget.ts）：面板和它的 Worker 合用 4 GB，几个 Worker 的大活叠在一起占满了面板就不回应。
+  // 按这个活要解析的源码大小估计；不带源码的（重算摘要、试密钥）按下限算
+  void panelBudget.begin(lane.slot, estimateBytes(sourceChars(p.job), LOCAL_BYTES_PER_CHAR)).then(() => {
+    // 等的时候用户点了别的（这个活已经取消）：把放行还回去
+    if (lane.running !== p) { panelBudget.end(lane.slot); return; }
+    lane.admitted = true;
+    startLocalJob(lane, p);
+  });
+}
+/** 开始算一个已经放行的活 */
+function startLocalJob(lane: LocalLane, p: LocalPending): void {
   if (!localWorkerBroken && !lane.worker) {
     try {
-      const w = new Worker(new URL('../workers/decoder-analysis.worker.ts', import.meta.url), { type: 'module' });
+      const w = new Worker(new URL('../workers/decoder-analysis.worker.ts', import.meta.url), { type: 'module', name: 'ob-local-' + lane.owner });
       w.onmessage = (ev: MessageEvent) => {
         const d = ev.data;
         const cur = lane.running;
         if (lane.worker !== w || !cur || d?.id !== cur.id) return;
         localWorkerAnswered = true;
         lane.running = null;
+        lane.admitted = false;
+        // 拿到结果的那段代码多半马上接着发下一个活：等它排上了再把放行还回去（endSoon），别的活要地方时不会把这个 Worker 白白关掉
+        panelBudget.endSoon(lane.slot);
         if (lane.jobTimer !== null) { clearTimeout(lane.jobTimer); lane.jobTimer = null; }
         if (d.ok) cur.resolve(d.result);
         else cur.reject(new Error(String(d.error ?? 'Worker 没有返回结果')));
@@ -8013,6 +8060,8 @@ function pumpLocalJobs(lane: LocalLane): void {
       if (lane.running !== p) return;
       lane.running = null;
       try { p.resolve(runLocalJob(p.job)); } catch (err: any) { p.reject(err instanceof Error ? err : new Error(String(err))); }
+      lane.admitted = false;
+      panelBudget.end(lane.slot);
       pumpLocalJobs(lane);
     }, 0);
     return;

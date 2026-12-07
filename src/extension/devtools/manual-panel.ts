@@ -29,6 +29,7 @@ import type { DecoderCapture, RuntimeValue } from '../debugger/capture-types.js'
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo, ClosureTarget, ClosureEvalRequest, ClosureEvalResult } from '../debugger/manual-capture.js';
 import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js';
 import { freeGlobalReads, globalValuesExpression, parseGlobalValues, type GlobalValue } from '../../core/page-globals.js';
+import { panelBudget, estimateBytes, sourceChars, PLAN_BYTES_PER_CHAR } from './worker-budget.js';
 
 const NL = String.fromCharCode(10);
 /** Phase 6：一次断点最多说明的分支数（每个要在暂停帧里求一次值） */
@@ -485,6 +486,28 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
   let planWorkerBroken = false;
   let planReqId = 0;
   const planPending = new Map<number, (r: unknown) => void>();
+  // 2026-12-07 内存预算（worker-budget.ts）：面板和它的 Worker 合用 4 GB。这个 Worker 解码一个 4.7 MB 的脚本时到过 1.6 GB，
+  // 算完留下的垃圾闲着不回收。每个请求按要解析的源码大小报一个估计值，放行了才发给 Worker；别的活放不下、别的闲着的都关了还不够时，
+  // 这个 Worker 没有在算的请求就关掉（排最后：里面留着解析过的脚本和位置索引，关了下次要重新解析）。
+  // 正在不下断点解码一个脚本时（规划、验证一步接一步，用的都是这里解析过的那一份；实测中途被关掉，这一步从 12 秒变成 37 秒）先不关：
+  // 要地方的活等这一轮做完，等得太久了（force）才关
+  const planSlot = panelBudget.open('不下断点解码的 Worker', (force) => {
+    if (planPending.size > 0) return false;
+    if (globalTask && !force) return 'later';
+    if (planWorker) { try { planWorker.terminate(); } catch { /* 已经结束 */ } planWorker = null; }
+    return true;
+  }, { last: true });
+  /** 一个请求要解析多少个字符的源码：验证与预检只解析有解码值的脚本，别的按请求里带的源码算 */
+  function planChars(req: Record<string, unknown>): number {
+    if (req.op === 'validate-dry' && Array.isArray(req.captures) && Array.isArray(req.scripts)) {
+      const ids = new Set<unknown>();
+      for (const c of req.captures as { scriptId?: unknown }[]) ids.add(c?.scriptId);
+      let n = 0;
+      for (const sc of req.scripts as { scriptId?: unknown; source?: unknown }[]) if (ids.has(sc?.scriptId) && typeof sc.source === 'string') n += sc.source.length;
+      return n;
+    }
+    return sourceChars(req);
+  }
   /**
    * timeoutMs：等多久就不等了（交回 null，调用方照旧在主线程上算）。
    * 2026-12-06 nhsa：面板应用解码值之前的验证与预检也用这一个实例（ManualPanel.offThread）：规划时解析过的脚本、建过的位置索引接着用。
@@ -492,9 +515,16 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
    */
   function offThread<T>(req: Record<string, unknown>, timeoutMs = PLAN_TIMEOUT_MS): Promise<T | null> {
     if (planWorkerBroken || typeof Worker === 'undefined') return Promise.resolve(null);
+    // 内存预算放行了才发给 Worker（等多久的计时也从那时起）；做完、超时、出错都把放行还回去
+    return panelBudget.begin(planSlot, estimateBytes(planChars(req), PLAN_BYTES_PER_CHAR))
+      .then(() => postOffThread<T>(req, timeoutMs))
+      .finally(() => { panelBudget.endSoon(planSlot); });
+  }
+  function postOffThread<T>(req: Record<string, unknown>, timeoutMs: number): Promise<T | null> {
+    if (planWorkerBroken) return Promise.resolve(null);
     try {
       if (!planWorker) {
-        const w = new Worker(new URL('../workers/decoder-analysis.worker.ts', import.meta.url), { type: 'module' });
+        const w = new Worker(new URL('../workers/decoder-analysis.worker.ts', import.meta.url), { type: 'module', name: 'ob-plan' });
         w.onmessage = (ev: MessageEvent) => {
           const d = ev.data;
           const done = planPending.get(d?.id);
@@ -508,6 +538,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
           planPending.clear();
           try { w.terminate(); } catch { /* 已经结束 */ }
           planWorker = null;
+          panelBudget.released(planSlot);
         };
         planWorker = w;
       }
@@ -2068,6 +2099,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     })().finally(() => {
       globalQueued.delete(scriptId);
       if (globalTask === mine) globalTask = null;
+      // 这一轮做完了：等着这个 Worker 让出内存的活可以开始了
+      if (!globalTask) panelBudget.poke();
     });
     globalQueued.set(scriptId, mine);
     globalTask = mine;

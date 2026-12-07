@@ -50,6 +50,17 @@ export interface AnalysisClientHooks {
   createWorker?: () => Worker;
   /** 测试注入点：超时阈值（毫秒）。生产不传，用 TIMEOUT_MS。 */
   timeoutMs?: number;
+  /**
+   * 2026-12-07 内存预算（worker-budget.ts）：面板和它的 Worker 合用 4 GB，几个 Worker 的大活叠在一起占满了面板就不回应。
+   * 面板里才给：每个任务开始前 begin(源码字符数) 等放行，做完 end()；Worker 关掉时 released()；
+   * 等放行的时候不等了（优先任务要先来、任务取消）cancel()。不给时和原来一样，任务马上开始
+   */
+  budget?: { begin(chars: number): Promise<void>; end(): void; released(): void; cancel(): void };
+  /**
+   * 队列空了之后隔多久把 Worker 关掉（毫秒）。实测分析完一个 4.7 MB 的脚本，Worker 里 870 MB 的垃圾在它闲着的时候一直不回收，
+   * 关掉才还回去；下一个任务来了再开新的。不给就一直留着（原来的行为）
+   */
+  idleMs?: number;
 }
 
 /** 队列上限：超出后新任务显式失败，不静默丢弃、不伪装成功 */
@@ -90,6 +101,8 @@ interface Pending {
   done: boolean;
   /** 选中的、断点停在的脚本：排在队首，队列满时也收下 */
   priority?: boolean;
+  /** 内存预算已经放行、还没告诉它做完 */
+  admitted?: boolean;
 }
 
 export class DecoderAnalysisClient {
@@ -105,6 +118,9 @@ export class DecoderAnalysisClient {
   private history: AnalysisTaskInfo[] = [];
   private disposed = false;
   private workerBroken = false;
+  /** 排在队首、正在等内存预算放行的任务（还在队列里） */
+  private admitting: Pending | null = null;
+  private idleTimer = 0;
 
   constructor(hooks: AnalysisClientHooks = {}) {
     this.hooks = hooks;
@@ -221,12 +237,35 @@ export class DecoderAnalysisClient {
     });
   }
 
-  /** 串行推进队列：并发上限为 1 */
+  /** 串行推进队列：并发上限为 1。给了内存预算的，队首的任务先等放行 */
   private pump(): void {
-    if (this.disposed || this.inflight) return;
-    const next = this.queue.shift();
-    if (!next) return;
+    if (this.disposed || this.inflight || this.admitting) return;
+    const gate = this.hooks.budget;
+    if (!gate) {
+      const next = this.queue.shift();
+      if (!next) { this.idleSoon(); return; }
+      this.start(next);
+      return;
+    }
+    const head = this.queue[0];
+    if (!head) { this.idleSoon(); return; }
+    this.clearIdle();
+    this.admitting = head;
+    void gate.begin(head.job.source.length).then(() => {
+      // 等的时候不等了的都先 cancel 过（这里不会来）；来了却对不上的，把放行还回去
+      if (this.admitting !== head) { gate.end(); return; }
+      this.admitting = null;
+      const i = this.queue.indexOf(head);
+      if (this.disposed || head.done || i < 0) { gate.end(); this.pump(); return; }
+      this.queue.splice(i, 1);
+      head.admitted = true;
+      this.start(head);
+    });
+  }
 
+  /** 开始一个任务（已经从队列里取出来） */
+  private start(next: Pending): void {
+    this.clearIdle();
     const w = this.ensureWorker();
     if (!w) {
       this.finish(next, { kind: 'error', error: '分析 Worker 不可用' });
@@ -259,7 +298,7 @@ export class DecoderAnalysisClient {
       // 面板据此创建同源 ES module Worker；测试可注入替代实现。
       const w = this.hooks.createWorker
         ? this.hooks.createWorker()
-        : new Worker(new URL('../workers/decoder-analysis.worker.ts', import.meta.url), { type: 'module' });
+        : new Worker(new URL('../workers/decoder-analysis.worker.ts', import.meta.url), { type: 'module', name: 'ob-analysis' });
       w.onmessage = (ev: MessageEvent<any>) => {
         if (this.worker !== w) return;
         this.onWorkerMessage(ev.data);
@@ -293,6 +332,8 @@ export class DecoderAnalysisClient {
     p.done = true;
     if (p.timer) g.clearTimeout(p.timer);
     if (this.inflight === p) this.inflight = null;
+    const admitted = p.admitted === true;
+    p.admitted = false;
     this.active.delete(p.key);
     this.cache.set(p.key, outcome);
     p.info.status = outcome.kind === 'result' && outcome.result.analyzed !== false ? 'succeeded' : 'failed';
@@ -305,6 +346,8 @@ export class DecoderAnalysisClient {
     this.publish(p, true);
     p.resolve(outcome);
     this.pump();
+    // 下一个任务排上了再把放行还回去：别的活要地方时看得见这个 Worker 还有活，不急着关它
+    if (admitted) this.hooks.budget?.end();
   }
 
   /** 当前 Worker 已死亡：只结束该 Worker 的在飞任务，队列继续用新 Worker */
@@ -312,6 +355,7 @@ export class DecoderAnalysisClient {
     if (this.worker !== w) return;
     this.worker = null;
     try { w.terminate(); } catch { /* ignore */ }
+    this.hooks.budget?.released();
     this.hooks.onWorkerUnavailable?.(reason);
     const cur = this.inflight;
     if (cur) this.finish(cur, { kind: 'error', error: reason });
@@ -333,6 +377,7 @@ export class DecoderAnalysisClient {
     if (w) {
       this.worker = null;
       try { w.terminate(); } catch { /* ignore */ }
+      this.hooks.budget?.released();
     }
     if (this.queue.length > MAX_QUEUE) this.queue.length = MAX_QUEUE;
     this.hooks.onWorkerUnavailable?.(reason);
@@ -360,6 +405,8 @@ export class DecoderAnalysisClient {
    * 在飞行与排队的任务全部以显式错误结束；清空去重缓存，因为旧脚本已过期。
    */
   cancelAll(reason: string): void {
+    this.clearIdle();
+    if (this.admitting) { this.admitting = null; this.hooks.budget?.cancel(); }
     if (this.inflight) {
       const cur = this.inflight;
       this.inflight = null;
@@ -379,6 +426,7 @@ export class DecoderAnalysisClient {
     if (w) {
       this.worker = null;
       try { w.terminate(); } catch { /* ignore */ }
+      this.hooks.budget?.released();
     }
     this.workerBroken = false;
   }
@@ -403,6 +451,8 @@ export class DecoderAnalysisClient {
    * 正在分析的是优先任务时不打断
    */
   private preemptInflight(): void {
+    // 还在等内存预算放行的普通任务：不等了（它留在队列里），让优先任务先来
+    if (this.admitting && !this.admitting.priority) { this.admitting = null; this.hooks.budget?.cancel(); }
     const cur = this.inflight;
     if (!cur || cur.priority || cur.done) return;
     if (cur.timer) g.clearTimeout(cur.timer);
@@ -411,10 +461,43 @@ export class DecoderAnalysisClient {
     const w = this.worker;
     this.worker = null;
     try { w?.terminate(); } catch { /* ignore */ }
+    cur.admitted = false;
+    if (w) this.hooks.budget?.released();
     cur.info.status = 'queued';
     delete cur.info.startedAt;
     this.queue.unshift(cur);
     this.publish(cur);
+  }
+
+  /** 队列空了：过 idleMs 还空着就把 Worker 关掉（没给 idleMs 的不关） */
+  private idleSoon(): void {
+    const ms = this.hooks.idleMs;
+    if (ms === undefined || !this.worker || this.idleTimer) return;
+    this.idleTimer = g.setTimeout(() => {
+      this.idleTimer = 0;
+      if (this.disposed || this.inflight || this.admitting || this.queue.length > 0) return;
+      const w = this.worker;
+      if (!w) return;
+      this.worker = null;
+      try { w.terminate(); } catch { /* ignore */ }
+      this.hooks.budget?.released();
+    }, ms);
+  }
+  private clearIdle(): void {
+    if (this.idleTimer) { g.clearTimeout(this.idleTimer); this.idleTimer = 0; }
+  }
+
+  /**
+   * 内存预算要地方：Worker 闲着（没有正在分析的任务）就关掉，返回 true；正在分析返回 false。
+   * 排着的任务不受影响，轮到时再开新的
+   */
+  dropIdleWorker(): boolean {
+    if (this.inflight) return false;
+    this.clearIdle();
+    const w = this.worker;
+    this.worker = null;
+    try { w?.terminate(); } catch { /* ignore */ }
+    return true;
   }
 
   /** 这个脚本正在 Worker 里分析 */
