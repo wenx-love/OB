@@ -7319,7 +7319,9 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     loc.className = 'req-loc';
     // 原文压缩成一行时只写行号定不了位：把列也写出来
     const rawCol = x.restored ? 0 : x.w.start - (lineStartsOfScript(x.sc)[x.w.line - 1] ?? 0);
-    loc.textContent = scriptLabel(x.sc) + (x.restored ? ' 还原后第 ' : ' 第 ') + x.w.line + ' 行' + (rawCol >= 200 ? '第 ' + (rawCol + 1) + ' 列' : '') + (x.w.fn ? ' · ' + (x.w.fn.name || '(匿名函数)') : ' · 顶层');
+    loc.textContent = scriptLabel(x.sc) + (x.restored ? ' 还原后第 ' : ' 第 ') + x.w.line + ' 行' + (rawCol >= 200 ? '第 ' + (rawCol + 1) + ' 列' : '') + (x.w.fn ? ' · ' + (x.w.fn.name || '(匿名函数)') : ' · 顶层')
+      // 2026-12-07 用户（请求页四站实测）：字段名先放进变量再写的（var R = "X-Sign"; r.headers[R] = …），写明这个变量是什么
+      + (x.w.keyVar ? ' · 字段名写的是变量 ' + x.w.keyVar.name + '（声明时是 ' + JSON.stringify(x.w.keyVar.value) + '）' : '');
     const code = document.createElement('code');
     code.className = 'req-writer-code';
     code.textContent = x.w.text;

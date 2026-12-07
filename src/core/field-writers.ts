@@ -43,15 +43,20 @@ export interface FieldWriter {
    * 2026-12-04 用户（mashangpa 请求头 m）：只按名字找，把哈希库里的 this.m = 32768 也列了出来
    */
   toHeader?: boolean;
+  /**
+   * 字段名在这一处写的是一个变量（var R = "X-Sign"; r.headers[R] = …）：变量名、声明时给的字面量、声明的位置。
+   * 这个变量只在声明时给了一个字符串字面量、之后没再赋值，所以按那个字面量认（见 constString）
+   */
+  keyVar?: { name: string; value: string; start: number; end: number };
 }
 
-/** 一段成员链 / 名字里出现的标识符和静态键（a.headers["m"] → a headers m），用来看它是不是请求头 */
-function namesIn(n: t.Node | null | undefined): string[] {
+/** 一段成员链 / 名字里出现的标识符和静态键（a.headers["m"] → a headers m），用来看它是不是请求头。at：按它的作用域认写成常量变量的键 */
+function namesIn(n: t.Node | null | undefined, at?: NodePath): string[] {
   const out: string[] = [];
   for (let x: any = n; x; ) {
     if (t.isIdentifier(x)) { out.push(x.name); break; }
     if (t.isMemberExpression(x) || t.isOptionalMemberExpression(x)) {
-      const k = keyOf(x.property, x.computed);
+      const k = keyOf(x.property, x.computed) ?? (at && x.computed ? constString(at, x.property)?.value ?? null : null);
       if (k) out.push(k);
       x = x.object;
       continue;
@@ -62,27 +67,27 @@ function namesIn(n: t.Node | null | undefined): string[] {
   return out;
 }
 const HEADERISH = /header/i;
-const isHeaderish = (n: t.Node | null | undefined): boolean => namesIn(n).some((s) => HEADERISH.test(s));
+const isHeaderish = (n: t.Node | null | undefined, at?: NodePath): boolean => namesIn(n, at).some((s) => HEADERISH.test(s));
 
 /** 这一处写入明确是写进请求头 */
 function writesHeader(kind: WriterKind, p: NodePath): boolean {
   const n: any = p.node;
   if (kind === 'header') return true;
-  if (kind === 'assign') return isHeaderish(n.left.object);
-  if (kind === 'append') return isHeaderish(n.callee.object);
+  if (kind === 'assign') return isHeaderish(n.left.object, p);
+  if (kind === 'append') return isHeaderish(n.callee.object, p);
   if (kind !== 'object-key') return false;
   // 对象字面量的键：这个对象是 headers 的值、赋给名字带 header 的变量或属性、new Headers({…})、传给名字带 header 的函数
   const obj = p.parentPath;
   const host = obj?.parentPath;
   if (!obj || !host) return false;
   const h: any = host.node;
-  if (host.isObjectProperty() && h.value === obj.node) { const k = keyOf(h.key, h.computed); return !!k && HEADERISH.test(k); }
-  if (host.isAssignmentExpression() && h.right === obj.node) return isHeaderish(h.left);
+  if (host.isObjectProperty() && h.value === obj.node) { const k = keyOf(h.key, h.computed) ?? (h.computed ? constString(host, h.key)?.value ?? null : null); return !!k && HEADERISH.test(k); }
+  if (host.isAssignmentExpression() && h.right === obj.node) return isHeaderish(h.left, p);
   if (host.isVariableDeclarator() && h.init === obj.node) return t.isIdentifier(h.id) && HEADERISH.test(h.id.name);
   if ((host.isNewExpression() || host.isCallExpression()) && h.arguments.includes(obj.node)) {
     // Object.assign(x.headers, { m: … })：看第一个参数
-    if (namesIn(h.callee).join('.') === 'assign.Object') return isHeaderish(h.arguments[0]);
-    return isHeaderish(h.callee);
+    if (namesIn(h.callee).join('.') === 'assign.Object') return isHeaderish(h.arguments[0], p);
+    return isHeaderish(h.callee, p);
   }
   return false;
 }
@@ -110,6 +115,26 @@ const keyOf = (k: t.Node, computed: boolean): string | null => {
   return null;
 };
 
+/**
+ * 2026-12-07 用户（请求页四站实测）：var R = "X-Sign"; r.headers[R] = sign(…) 这样把字段名先放进变量再写的，一处写入也找不到。
+ * 标识符 n 在 at 这里读出来是哪个字符串：它绑定的变量（按作用域找，同名的内层变量、参数不会认错）用 var / let / const 声明，
+ * 声明时给的就是一个字符串字面量（或不带 ${} 的模板字符串），之后没有再赋值、没有重复声明。
+ * 不认：参数、解构出来的、函数和类的名字、赋过值的；和这一处在同一个函数里、声明却写在它后面的（执行到这里时还没有值）。
+ * 返回字面量和声明的位置；不是这种变量给 null
+ */
+function constString(at: NodePath, n: t.Node | null | undefined): { value: string; name: string; start: number; end: number } | null {
+  if (!t.isIdentifier(n)) return null;
+  const b = at.scope.getBinding(n.name);
+  if (!b || b.constantViolations.length > 0 || !b.path.isVariableDeclarator()) return null;
+  const d = b.path.node;
+  if (!t.isIdentifier(d.id) || d.start == null || d.end == null) return null;
+  const init = d.init;
+  const value = t.isStringLiteral(init) ? init.value : t.isTemplateLiteral(init) && init.expressions.length === 0 ? init.quasis[0]?.value.cooked ?? null : null;
+  if (value === null || value === undefined) return null;
+  if (n.start != null && n.start < d.end && b.path.getFunctionParent()?.node === at.getFunctionParent()?.node) return null;
+  return { value, name: n.name, start: d.start, end: d.end };
+}
+
 function fnName(f: NodePath<t.Function>): string {
   const n = f.node as any;
   if (n.id && t.isIdentifier(n.id)) return n.id.name;
@@ -132,7 +157,8 @@ const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /**
  * 代码里所有写字段 field 的位置：对象字面量的键、x.field = …、append / set("field", …)、setRequestHeader("field", …)、
- * 字符串或模板里的 ?field= / &field=。请求头不分大小写（ignoreCase）
+ * 字符串或模板里的 ?field= / &field=。请求头不分大小写（ignoreCase）。
+ * 键、名字写成变量的（var R = "field"; x[R] = …、{ [R]: … }、set(R, …)）：变量只在声明时给过这个字符串字面量就认，见 constString
  */
 export function findFieldWriters(ast: File, code: string, field: string, ignoreCase = false, cookie = false): FieldWriter[] {
   const out: FieldWriter[] = [];
@@ -146,7 +172,20 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
     if (b - a > 400) return (pos > a ? '… ' : '') + code.slice(pos, Math.min(b, pos + 160)).trim();
     return code.slice(a, b).trim().slice(0, 160);
   };
-  const add = (kind: WriterKind, node: t.Node, p: NodePath): void => {
+  // 键、名字：直接写的（a.k、a["k"]、"k"），或写成了只在声明时给过一个字符串字面量的变量（见 constString）；via 是那个变量
+  type Via = NonNullable<ReturnType<typeof constString>>;
+  const keyAt = (p: NodePath, k: t.Node, computed: boolean): { key: string | null; via?: Via } => {
+    const key = keyOf(k, computed);
+    if (key !== null || !computed) return { key };
+    const via = constString(p, k);
+    return via ? { key: via.value, via } : { key: null };
+  };
+  const nameArg = (p: NodePath, a: t.Node | undefined): { key: string | null; via?: Via } => {
+    if (t.isStringLiteral(a)) return { key: a.value };
+    const via = constString(p, a);
+    return via ? { key: via.value, via } : { key: null };
+  };
+  const add = (kind: WriterKind, node: t.Node, p: NodePath, via?: Via): void => {
     if (node.start == null || node.end == null || seen.has(node.start)) return;
     seen.add(node.start);
     const f = p.getFunctionParent() as NodePath<t.Function> | null;
@@ -155,6 +194,7 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
       fn: f && f.node.start != null && f.node.end != null ? { start: f.node.start, end: f.node.end, name: fnName(f) } : null,
       conds: conditionalArms(p),
       ...(ignoreCase && !cookie ? { toHeader: writesHeader(kind, p) } : {}),
+      ...(via ? { keyVar: { name: via.name, value: via.value, start: via.start, end: via.end } } : {}),
     };
     writerPaths.set(w, p);
     out.push(w);
@@ -201,7 +241,9 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
       CallExpression(p: NodePath<t.CallExpression>) {
         const a0 = p.node.arguments[0];
         const c = p.node.callee;
-        if (t.isStringLiteral(a0) && a0.value === field && p.node.arguments.length >= 2 && cookieName(c) && !readsOrRemoves(ownName(c)) && !onCookieString(c)) add('cookie', p.node, p);
+        if (p.node.arguments.length < 2 || !cookieName(c) || readsOrRemoves(ownName(c)) || onCookieString(c)) return;
+        const name = nameArg(p, a0 as t.Node | undefined);
+        if (name.key === field) add('cookie', p.node, p, name.via);
       },
     } as any);
     return out.sort((a, b) => a.start - b.start);
@@ -220,20 +262,24 @@ export function findFieldWriters(ast: File, code: string, field: string, ignoreC
     ObjectProperty(p: NodePath<t.ObjectProperty>) {
       // 解构（const { sign } = x）是读，不是写
       if (p.parentPath.isObjectPattern()) return;
-      if (same(keyOf(p.node.key, p.node.computed)) && !definesFn(p.node.value, p)) add('object-key', p.node, p);
+      const k = keyAt(p, p.node.key, p.node.computed);
+      if (same(k.key) && !definesFn(p.node.value, p)) add('object-key', p.node, p, k.via);
     },
     AssignmentExpression(p: NodePath<t.AssignmentExpression>) {
       const l = p.node.left;
-      if (t.isMemberExpression(l) && same(keyOf(l.property, l.computed)) && !definesFn(p.node.right, p)) add('assign', p.node, p);
+      if (!t.isMemberExpression(l)) return;
+      const k = keyAt(p, l.property, l.computed);
+      if (same(k.key) && !definesFn(p.node.right, p)) add('assign', p.node, p, k.via);
     },
     CallExpression(p: NodePath<t.CallExpression>) {
       const c = p.node.callee;
       if (!t.isMemberExpression(c)) return;
       const m = keyOf(c.property, c.computed);
-      const a0 = p.node.arguments[0];
-      if (!t.isStringLiteral(a0)) return;
-      if ((m === 'append' || m === 'set') && same(a0.value)) add('append', p.node, p);
-      else if (m === 'setRequestHeader' && a0.value.toLowerCase() === field.toLowerCase()) add('header', p.node, p);
+      if (m !== 'append' && m !== 'set' && m !== 'setRequestHeader') return;
+      const name = nameArg(p, p.node.arguments[0] as t.Node | undefined);
+      if (name.key === null) return;
+      if (m !== 'setRequestHeader' && same(name.key)) add('append', p.node, p, name.via);
+      else if (m === 'setRequestHeader' && name.key.toLowerCase() === field.toLowerCase()) add('header', p.node, p, name.via);
     },
     StringLiteral(p: NodePath<t.StringLiteral>) {
       if (inQuery.test(p.node.value)) add('query-string', p.node, p);
