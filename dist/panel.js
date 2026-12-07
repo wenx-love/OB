@@ -1,5 +1,5 @@
 import { _ as _traverse$1, J as sha256$1, K as replacementOf, d as getScriptAst, L as findFunctionPathsByEntry, M as analyzeFunctionFeatures, N as helperReportFor, f as findCallPathsAt, O as resolveCalleeIdentity, P as resolveWrappedCall, Q as argsCallee, R as hasConstMemberArgs, T as callArgValues, U as checkArgValues, V as checkArg, e as replacementParentProblem, W as functionOfBinding, X as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Y as resolveFunctionName, Z as wrapperInnerCallOf, $ as isSelfReplacementOf, a0 as applyPrivateCache, a1 as cacheShapeRecipe, t as traverse$3, a2 as arrayTables, k as arrayTableReads, a3 as tableElementText, a4 as libExports$1, g as generate, a5 as guessByShape, a6 as publishedNames, a7 as standardVectorMatch, a8 as freeGlobalReads, a9 as globalValuesExpression, aa as parseGlobalValues, ab as resolvePauseBindings, ac as informative, ad as structuralNamesAt, ae as listEvalDecoderCalls, af as pausedFunctionRange, ag as VM_KIND_TEXT, ah as fnName$3, A as detectCryptoConstants, v as detectInterpreters, G as hashCandidates, ai as extractWireFields, aj as requestLabel, ak as matchPauseValues, al as lineStartOffsets, am as validateCaptures, an as planSemanticNames, ao as observedConstantFields, B as findingNote, ap as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-CKElAFUJ.js";
-import { h as readerExpression, l as dispatchExpression, m as rangeCondition, b as wasmFrameUrl, o as msTimestampNear, q as challengeFacts, t as expiryText, F as FN_SOURCE_MAX, v as valueLifecycle, u as sharedBlock, j as exportedFunctions, x as functionExpr, y as evalExpr, z as exprText, A as functionJs, B as msTimestampParam, C as buildRound } from "./chunks/wasm-code-CgBdgvTd.js";
+import { h as readerExpression, l as dispatchExpression, m as rangeCondition, b as wasmFrameUrl, o as msTimestampNear, q as setCookieAttrs, t as isDeletion, p as parseSetCookie, u as expiryText, F as FN_SOURCE_MAX, v as valueLifecycle, x as sharedBlock, j as exportedFunctions, y as functionExpr, z as evalExpr, A as exprText, B as functionJs, C as msTimestampParam } from "./chunks/wasm-code-BVfCPlQe.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -4506,7 +4506,7 @@ function decryptCandidates(ast) {
   });
   return [...out.values()].sort((a, b) => a.rank - b.rank || a.start - b.start);
 }
-async function sha256Hex$1(text) {
+async function sha256Hex$2(text) {
   const buf = await crypto.subtle.digest("SHA-256", typeof text === "string" ? new TextEncoder().encode(text) : text);
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -9624,7 +9624,7 @@ function fieldShapes(values) {
   return [...m].map(([shape, count]) => ({ shape, count })).sort((a, b) => b.count - a.count);
 }
 const encoder = new TextEncoder();
-const utf8Bytes = (s) => encoder.encode(s);
+const utf8Bytes$1 = (s) => encoder.encode(s);
 function utf8Text(b) {
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(b);
@@ -10534,10 +10534,10 @@ function jwtOf(v) {
 function jwtKeyAmong(jwt, salts) {
   const algo = { HS256: "SHA-256", HS384: "SHA-384", HS512: "SHA-512" }[jwt.alg];
   if (!algo || jwt.sig.length !== DIGESTS[algo].size) return null;
-  const msg = utf8Bytes(jwt.signed);
+  const msg = utf8Bytes$1(jwt.signed);
   for (const a of salts) {
     if (!a.text.length || a.text.length > 512) continue;
-    const keys = [utf8Bytes(a.text), ...base64Bytes(a.text) && a.text.length >= 16 ? [base64Bytes(a.text)] : []];
+    const keys = [utf8Bytes$1(a.text), ...base64Bytes(a.text) && a.text.length >= 16 ? [base64Bytes(a.text)] : []];
     for (const k of keys) {
       const d = hmac(algo, k, msg);
       if (d.every((x, i) => x === jwt.sig[i])) return a;
@@ -10619,7 +10619,7 @@ function variantsFromFindings(findings) {
   return out;
 }
 function variantMatches(k, input, got) {
-  const d = k.fn(utf8Bytes(input));
+  const d = k.fn(utf8Bytes$1(input));
   const g2 = got.trim();
   return g2.toLowerCase() === hexOf$1(d) || g2 === base64Of$1(d);
 }
@@ -10737,16 +10737,16 @@ function recomputeDigest(value, atoms, extra = [], opts = {}) {
   const B = (a) => {
     let b = enc2.get(a);
     if (!b) {
-      b = utf8Bytes(a.text);
+      b = utf8Bytes$1(a.text);
       enc2.set(a, b);
     }
     return b;
   };
-  const sepB = new Map(SEPS.map((s) => [s, utf8Bytes(s)]));
+  const sepB = new Map(SEPS.map((s) => [s, utf8Bytes$1(s)]));
   const join = (parts) => {
     let len = 0;
     const bs = parts.map((p) => {
-      const b = "sep" in p ? sepB.get(p.sep) ?? utf8Bytes(p.sep) : B(p);
+      const b = "sep" in p ? sepB.get(p.sep) ?? utf8Bytes$1(p.sep) : B(p);
       len += b.length;
       return b;
     });
@@ -10782,7 +10782,7 @@ function recomputeDigest(value, atoms, extra = [], opts = {}) {
     const msg = join(parts);
     for (const ik of inners) for (const upper of [false, true]) {
       const h = hexOf$1(ik.fn(msg));
-      const text = utf8Bytes(upper ? h.toUpperCase() : h);
+      const text = utf8Bytes$1(upper ? h.toUpperCase() : h);
       const m2 = tryMsg(parts, tail ? (() => {
         const t = B(tail);
         const o = new Uint8Array(text.length + t.length);
@@ -12296,7 +12296,7 @@ function keyMaterial(sources) {
   for (const s of sources) {
     if (s.bytes) add(Uint8Array.from(s.bytes), "字节", s);
     if (typeof s.text !== "string" || s.text.length < 8 || s.text.length > 64) continue;
-    add(utf8Bytes(s.text), "UTF-8 文本", s);
+    add(utf8Bytes$1(s.text), "UTF-8 文本", s);
     const h = hexBytes(s.text);
     if (h) add(h, "十六进制", s);
     const b = s.text.length >= 11 && /[A-Za-z]/.test(s.text) ? base64Bytes(s.text) : null;
@@ -12305,8 +12305,8 @@ function keyMaterial(sources) {
   let derived = 0;
   for (const s of sources) {
     if (!s.near || typeof s.text !== "string" || s.text.length < 1 || s.text.length > 128 || s.derived || ++derived > 240) continue;
-    const as = (text, what) => add(utf8Bytes(text), "UTF-8 文本", { ...s, from: what, text, derived: true });
-    const raw = utf8Bytes(s.text);
+    const as = (text, what) => add(utf8Bytes$1(text), "UTF-8 文本", { ...s, from: what, text, derived: true });
+    const raw = utf8Bytes$1(s.text);
     for (const n of [8, 16, 24, 32]) if (raw.length > n && s.text.length > n) as(s.text.slice(0, n), s.from + " 的前 " + n + " 个字符");
     const m = hexOf$1(md5(raw));
     as(m, "MD5(" + s.from + ") 的十六进制");
@@ -12413,10 +12413,10 @@ function finish(out, bs, paddings = PADDINGS) {
 }
 const TEXT_BITS = 1.3;
 function evidenceBits(f, total, bs) {
-  const pad = f.padding === "None" ? 0 : f.padding === "ISO 10126" ? Math.log2(256 / bs) : 8 * (total - f.plain.length);
-  if (f.compressed) return pad + 48;
-  if (f.text === null) return pad;
-  return pad + f.plain.length * TEXT_BITS + (f.text.trim().length >= 4 && isJson(f.text) ? 16 : 0);
+  const pad2 = f.padding === "None" ? 0 : f.padding === "ISO 10126" ? Math.log2(256 / bs) : 8 * (total - f.plain.length);
+  if (f.compressed) return pad2 + 48;
+  if (f.text === null) return pad2;
+  return pad2 + f.plain.length * TEXT_BITS + (f.text.trim().length >= 4 && isJson(f.text) ? 16 : 0);
 }
 const plainOf = (f) => ({ plain: f.plain, text: f.text, ...f.compressed ? { compressed: f.compressed, inflated: f.inflated } : {} });
 function searchCipher(value, sources, opts = {}) {
@@ -12470,7 +12470,7 @@ function searchCipher(value, sources, opts = {}) {
   const plainCands = [];
   for (const s of sources) {
     if (plainCands.length >= 4096) break;
-    const b = typeof s.text === "string" ? s.text.length <= 1 << 20 ? utf8Bytes(s.text) : null : s.bytes && s.bytes.length <= 1 << 20 ? Uint8Array.from(s.bytes) : null;
+    const b = typeof s.text === "string" ? s.text.length <= 1 << 20 ? utf8Bytes$1(s.text) : null : s.bytes && s.bytes.length <= 1 << 20 ? Uint8Array.from(s.bytes) : null;
     if (b && b.length > 8 && !s.derived) plainCands.push({ bytes: b, from: s.from });
   }
   let n2 = 0;
@@ -12481,13 +12481,13 @@ function searchCipher(value, sources, opts = {}) {
       for (const p of passes) {
         for (const [algo, kl, il] of [["AES", 32, 16], ["3DES", 24, 8], ["DES", 8, 8]]) {
           if (data.length % il !== 0 || data.length === 0) continue;
-          const d = evpBytesToKey(utf8Bytes(p.text), salt, kl, il);
+          const d = evpBytesToKey(utf8Bytes$1(p.text), salt, kl, il);
           const c = blockCipher(algo, d.key);
           for (const mode of ["CBC", "ECB"]) {
             stats.tried++;
             const out = decryptMode(c, mode, data, mode === "CBC" ? d.iv : null);
             const f = finish(out, il, ["PKCS7"]);
-            if (f && enough(evidenceBits(f, out.length, il))) return done({ ...base, algo, keyBits: kl * 8, mode, padding: f.padding, key: { bytes: utf8Bytes(p.text), how: "UTF-8 文本", source: p }, derived: { key: d.key, iv: d.iv, salt }, iv: null, ...plainOf(f) });
+            if (f && enough(evidenceBits(f, out.length, il))) return done({ ...base, algo, keyBits: kl * 8, mode, padding: f.padding, key: { bytes: utf8Bytes$1(p.text), how: "UTF-8 文本", source: p }, derived: { key: d.key, iv: d.iv, salt }, iv: null, ...plainOf(f) });
           }
         }
         if (late()) break;
@@ -12643,12 +12643,12 @@ function searchCipher(value, sources, opts = {}) {
       }
     }
     for (const p of passes) {
-      const key = utf8Bytes(p.text);
+      const key = utf8Bytes$1(p.text);
       if (key.length < 4 || key.length > 256) continue;
       stats.tried++;
       if (!textStart(rc4(key, B.subarray(0, Math.min(B.length, 48))))) continue;
       const text = readableText(rc4(key, B));
-      if (text !== null && B.length >= 16 && enough(B.length * TEXT_BITS + (text.trim().length >= 4 && isJson(text) ? 16 : 0))) return done({ ...base, algo: "RC4", keyBits: key.length * 8, mode: null, padding: null, key: { bytes: key, how: "UTF-8 文本", source: p }, iv: null, plain: utf8Bytes(text), text });
+      if (text !== null && B.length >= 16 && enough(B.length * TEXT_BITS + (text.trim().length >= 4 && isJson(text) ? 16 : 0))) return done({ ...base, algo: "RC4", keyBits: key.length * 8, mode: null, padding: null, key: { bytes: key, how: "UTF-8 文本", source: p }, iv: null, plain: utf8Bytes$1(text), text });
       if (late()) break;
     }
   }
@@ -12876,7 +12876,7 @@ function bytesOf(v) {
     return b ? [{ b, as: "bytes" }] : [];
   }
   if (typeof v.s !== "string") return [];
-  const out = [{ b: utf8Bytes(v.s), as: "utf8" }];
+  const out = [{ b: utf8Bytes$1(v.s), as: "utf8" }];
   if (/[\x80-\xff]/.test(v.s)) {
     const l = latin1Bytes(v.s);
     if (l) out.push({ b: l, as: "latin1" });
@@ -13673,13 +13673,13 @@ function bytesLabelText(b) {
   return ok ? { text: String.fromCharCode(...b), hex: false } : { text: hexOf$1(b), hex: true };
 }
 const SUB_MAX = 8;
-const enc = new TextEncoder();
+const enc$1 = new TextEncoder();
 const hexOf = (b) => {
   let s = "";
   for (let i = 0; i < b.length; i++) s += (b[i] < 16 ? "0" : "") + b[i].toString(16);
   return s;
 };
-const textHex = (s) => hexOf(enc.encode(s));
+const textHex = (s) => hexOf(enc$1.encode(s));
 const bytesOfHex = (h) => {
   const o = new Uint8Array(h.length >> 1);
   for (let i = 0; i < o.length; i++) o[i] = parseInt(h.substr(i * 2, 2), 16);
@@ -15371,7 +15371,7 @@ const oneLine = (s) => s.replace(/[\r\n]+/g, " ");
 function written(m) {
   const t = m.source.text;
   if (typeof t !== "string") return null;
-  if (m.how === "UTF-8 文本" && wellFormed(t) && sameBytes(m.bytes, utf8Bytes(t))) return { as: "Utf8", text: t };
+  if (m.how === "UTF-8 文本" && wellFormed(t) && sameBytes(m.bytes, utf8Bytes$1(t))) return { as: "Utf8", text: t };
   if (m.how === "十六进制" && /^[0-9a-fA-F]+$/.test(t) && sameBytes(m.bytes, hexBytes(t))) return { as: "Hex", text: t };
   if (m.how === "Base64" && /^[A-Za-z0-9+/]+={0,2}$/.test(t) && sameBytes(m.bytes, base64Bytes(t))) return { as: "Base64", text: t };
   return null;
@@ -15520,7 +15520,7 @@ function sm4Parts(h) {
     else if (h.ivRule === "key") pre.push("const iv = key;   // IV 与密钥相同");
     else if (h.ivRule !== "prefix") pre.push("const iv = '" + "00".repeat(16) + "';   // IV 没找到：CBC 从第二个分组起与 IV 无关，这里用全 0 的 IV 解，解完去掉开头的 16 个字节");
   }
-  const strip = (pad, bySm) => pad === "PKCS7" && bySm || pad === "None" || !pad ? [] : pad === "Zero" ? ["let end = out.length;", "while (end > 0 && out[end - 1] === 0) end--;   // 去掉末尾补的 0", "out = out.subarray(0, end);"] : ["out = out.subarray(0, out.length - out[out.length - 1]);   // 去掉填充：最后一个字节是填充的长度"];
+  const strip = (pad2, bySm) => pad2 === "PKCS7" && bySm || pad2 === "None" || !pad2 ? [] : pad2 === "Zero" ? ["let end = out.length;", "while (end > 0 && out[end - 1] === 0) end--;   // 去掉末尾补的 0", "out = out.subarray(0, end);"] : ["out = out.subarray(0, out.length - out[out.length - 1]);   // 去掉填充：最后一个字节是填充的长度"];
   if (mode === "ECB" || mode === "CBC") {
     let hex;
     if (h.ivRule === "prefix") {
@@ -15592,6 +15592,469 @@ function nodeDecryptCode(h, where, at) {
   L.push("");
   L.push("console.log(decrypt(data));");
   return { name, text: L.join("\n") + "\n" };
+}
+function attrsOf(s) {
+  const out = {};
+  for (const m of s.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+    const k = m[1].toLowerCase();
+    if (!(k in out)) out[k] = m[2] ?? m[3] ?? m[4] ?? "";
+  }
+  return out;
+}
+function challengeFacts(html, base) {
+  const scripts2 = [];
+  const metas = [];
+  let ts = null;
+  let entry = null;
+  let inline = 0;
+  for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    const a = attrsOf(m[1]);
+    const rm = a.r === "m";
+    if (a.src) {
+      let url = a.src.trim();
+      try {
+        url = new URL(url, base).href;
+      } catch {
+      }
+      if (!scripts2.some((s) => s.url === url)) scripts2.push({ url, rm });
+      continue;
+    }
+    inline++;
+    const body = m[2];
+    if (/\$_ts\b/.test(body)) {
+      const nsd = /\$_ts\.nsd\s*=\s*(-?\d+)/.exec(body)?.[1] ?? null;
+      const cd = /\$_ts\.cd\s*=\s*(["'])((?:\\[\s\S]|(?!\1)[^\\])*)\1/.exec(body)?.[2];
+      const keys = [...new Set([...body.matchAll(/\$_ts\.([A-Za-z_$][\w$]*)\s*=(?!=)/g)].map((x) => x[1]))];
+      if (nsd !== null || cd !== void 0 || keys.length) {
+        ts = {
+          nsd: nsd ?? ts?.nsd ?? null,
+          cdChars: cd !== void 0 ? cd.length : ts?.cdChars ?? null,
+          keys: [.../* @__PURE__ */ new Set([...ts?.keys ?? [], ...keys])]
+        };
+      }
+    }
+    const e = /(?:^|[;}\s])(_\$[\w$]+)\s*\(\s*\)\s*;?\s*$/.exec(body);
+    if (e) entry = e[1];
+  }
+  for (const m of html.matchAll(/<meta\b([^>]*)>/gi)) {
+    const a = attrsOf(m[1]);
+    if (a.content === void 0) continue;
+    const rm = a.r === "m";
+    if (!rm && !(a.id && a.content.length >= 32)) continue;
+    metas.push({ id: a.id ?? "", chars: a.content.length, rm });
+  }
+  return { chars: html.length, scripts: scripts2, ts, metas, entry, inline };
+}
+const PY_WS = "[\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]";
+const IV8_ENTRY_RE = new RegExp(`<script[^>]*r=['"]m['"][^>]*>${PY_WS}*(_\\$[A-Za-z0-9_]+)${PY_WS}*\\(${PY_WS}*\\)${PY_WS}*;`);
+const enc = new TextEncoder();
+const utf8Bytes = (s) => enc.encode(s).length;
+async function sha256Hex$1(s) {
+  const d = await crypto.subtle.digest("SHA-256", enc.encode(s));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+const HTML_WS = /[\t\n\f ]/;
+const RAW_TEXT = /* @__PURE__ */ new Set(["script", "style", "xmp", "iframe", "noembed", "noframes", "noscript", "textarea", "title"]);
+const NAMED_REFS = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+const LEGACY_REFS = /* @__PURE__ */ new Set(["amp", "lt", "gt", "quot", "nbsp"]);
+const C1_REMAP = {
+  128: 8364,
+  130: 8218,
+  131: 402,
+  132: 8222,
+  133: 8230,
+  134: 8224,
+  135: 8225,
+  136: 710,
+  137: 8240,
+  138: 352,
+  139: 8249,
+  140: 338,
+  142: 381,
+  145: 8216,
+  146: 8217,
+  147: 8220,
+  148: 8221,
+  149: 8226,
+  150: 8211,
+  151: 8212,
+  152: 732,
+  153: 8482,
+  154: 353,
+  155: 8250,
+  156: 339,
+  158: 382,
+  159: 376
+};
+function decodeAttr(s) {
+  return s.replace(/&(?:#[xX]([0-9a-fA-F]+);?|#([0-9]+);?|([a-zA-Z][a-zA-Z0-9]*)(;?))/g, (m, hex, dec, name, semi, at, str2) => {
+    if (hex !== void 0 || dec !== void 0) {
+      let cp = hex !== void 0 ? parseInt(hex, 16) : parseInt(dec, 10);
+      if (!Number.isFinite(cp) || cp === 0 || cp > 1114111 || cp >= 55296 && cp <= 57343) return "�";
+      cp = C1_REMAP[cp] ?? cp;
+      return String.fromCodePoint(cp);
+    }
+    if (semi && NAMED_REFS[name] !== void 0) return NAMED_REFS[name];
+    if (!semi && LEGACY_REFS.has(name) && str2[at + m.length] !== "=") return NAMED_REFS[name];
+    return m;
+  });
+}
+function htmlTags(input) {
+  const html = input.replace(/\r\n?/g, "\n");
+  const n = html.length;
+  const out = [];
+  let i = 0;
+  while (i < n) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) break;
+    const c1 = html[lt + 1] ?? "";
+    if (html.startsWith("<!--", lt)) {
+      const a = lt + 4;
+      if (html[a] === ">") {
+        i = a + 1;
+        continue;
+      }
+      if (html.startsWith("->", a)) {
+        i = a + 2;
+        continue;
+      }
+      const e1 = html.indexOf("-->", a), e2 = html.indexOf("--!>", a);
+      if (e1 < 0 && e2 < 0) break;
+      i = e2 < 0 || e1 >= 0 && e1 < e2 ? e1 + 3 : e2 + 4;
+      continue;
+    }
+    if (c1 === "!" || c1 === "?" || c1 === "/") {
+      const gt = html.indexOf(">", lt + 2);
+      if (gt < 0) break;
+      i = gt + 1;
+      continue;
+    }
+    if (!/[A-Za-z]/.test(c1)) {
+      i = lt + 1;
+      continue;
+    }
+    let j = lt + 1;
+    while (j < n && !HTML_WS.test(html[j]) && html[j] !== "/" && html[j] !== ">") j++;
+    const name = html.slice(lt + 1, j).toLowerCase();
+    const attrs = {};
+    for (; ; ) {
+      while (j < n && (HTML_WS.test(html[j]) || html[j] === "/")) j++;
+      if (j >= n || html[j] === ">") break;
+      let k = j + 1;
+      while (k < n && !HTML_WS.test(html[k]) && html[k] !== "/" && html[k] !== ">" && html[k] !== "=") k++;
+      const an = html.slice(j, k).toLowerCase();
+      j = k;
+      while (j < n && HTML_WS.test(html[j])) j++;
+      let av = "";
+      if (html[j] === "=") {
+        j++;
+        while (j < n && HTML_WS.test(html[j])) j++;
+        const q = html[j];
+        if (q === '"' || q === "'") {
+          const e = html.indexOf(q, j + 1);
+          av = html.slice(j + 1, e < 0 ? n : e);
+          j = e < 0 ? n : e + 1;
+        } else {
+          let e = j;
+          while (e < n && !HTML_WS.test(html[e]) && html[e] !== ">") e++;
+          av = html.slice(j, e);
+          j = e;
+        }
+      }
+      if (!(an in attrs)) attrs[an] = decodeAttr(av);
+    }
+    if (j >= n) break;
+    j++;
+    const tag = { name, attrs };
+    out.push(tag);
+    if (name === "plaintext") break;
+    if (RAW_TEXT.has(name)) {
+      const re = new RegExp("</" + name + "(?=[\\t\\n\\f />])", "gi");
+      re.lastIndex = j;
+      const m = re.exec(html);
+      if (name === "script") tag.text = html.slice(j, m ? m.index : n);
+      if (!m) break;
+      const gt = html.indexOf(">", m.index);
+      i = gt < 0 ? n : gt + 1;
+      continue;
+    }
+    i = j;
+  }
+  return out;
+}
+function rmScriptSrcs(html, base) {
+  const out = [];
+  for (const t of htmlTags(html)) {
+    if (t.name !== "script" || t.attrs.r !== "m" || !t.attrs.src) continue;
+    let url = t.attrs.src.trim();
+    try {
+      url = new URL(url, base).href;
+    } catch {
+    }
+    if (!out.includes(url)) out.push(url);
+  }
+  return out;
+}
+function decodeJsString(raw) {
+  const simple = { n: "\n", r: "\r", t: "	", b: "\b", f: "\f", v: "\v" };
+  return raw.replace(/\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([0-3][0-7]{0,2}|[4-7][0-7]?)|(\r\n|[\s\S]))/g, (_m, cp, u4, x2, oct, c) => {
+    if (cp) {
+      const v = parseInt(cp, 16);
+      return v <= 1114111 ? String.fromCodePoint(v) : "�";
+    }
+    if (u4) return String.fromCharCode(parseInt(u4, 16));
+    if (x2) return String.fromCharCode(parseInt(x2, 16));
+    if (oct) return String.fromCharCode(parseInt(oct, 8));
+    if (c === "\r\n" || c === "\n" || c === "\r" || c === "\u2028" || c === "\u2029") return "";
+    return simple[c] ?? c;
+  });
+}
+const JS_TYPES = /^(module|(application|text)\/(x-)?(ecma|java)script|text\/javascript1\.[0-5]|text\/(jscript|livescript))$/i;
+function tsByAst(code, module, nsds, cds) {
+  let ast;
+  try {
+    ast = parseCode(code, { sourceType: module ? "module" : "script", errorRecovery: true });
+  } catch {
+    return false;
+  }
+  const skip = /* @__PURE__ */ new Set(["loc", "start", "end", "extra", "leadingComments", "trailingComments", "innerComments", "comments", "tokens", "errors"]);
+  const walk2 = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const x of node) walk2(x);
+      return;
+    }
+    if (node.type === "AssignmentExpression" && node.operator === "=" && node.left?.type === "MemberExpression" && node.left.object?.type === "Identifier" && node.left.object.name === "$_ts") {
+      const p = node.left.property;
+      const key = !node.left.computed && p?.type === "Identifier" ? p.name : node.left.computed && p?.type === "StringLiteral" ? p.value : null;
+      const r = node.right;
+      if (key === "nsd") {
+        const v = r?.type === "NumericLiteral" ? r.value : r?.type === "UnaryExpression" && r.operator === "-" && r.argument?.type === "NumericLiteral" ? -r.argument.value : null;
+        if (v !== null) nsds.add(v);
+      } else if (key === "cd" && r?.type === "StringLiteral") cds.add(r.value);
+    }
+    for (const k of Object.keys(node)) if (!skip.has(k)) walk2(node[k]);
+  };
+  walk2(ast.program);
+  return true;
+}
+function tsValues(html) {
+  const nsds = /* @__PURE__ */ new Set();
+  const cds = /* @__PURE__ */ new Set();
+  for (const t of htmlTags(html)) {
+    if (t.name !== "script" || t.attrs.src !== void 0 || t.text === void 0) continue;
+    const type = (t.attrs.type ?? "").trim();
+    if (type && !JS_TYPES.test(type)) continue;
+    if (tsByAst(t.text, type.toLowerCase() === "module", nsds, cds)) continue;
+    for (const x of t.text.matchAll(/\$_ts\.nsd\s*=\s*(-?\d+)/g)) nsds.add(Number(x[1]));
+    for (const x of t.text.matchAll(/\$_ts\.cd\s*=\s*(["'])((?:\\[\s\S]|(?!\1)[^\\])*)\1/g)) cds.add(decodeJsString(x[2]));
+  }
+  const conflict = nsds.size > 1 ? "$_ts.nsd 赋了 " + nsds.size + " 个不同的值" : cds.size > 1 ? "$_ts.cd 赋了 " + cds.size + " 个不同的值" : null;
+  return { nsd: nsds.size ? [...nsds][0] : null, cd: cds.size ? [...cds][0] : null, conflict };
+}
+function rmMetas(html) {
+  return htmlTags(html).filter((t) => t.name === "meta" && t.attrs.r === "m" && t.attrs.content !== void 0).map((t) => ({ id: t.attrs.id ?? "", chars: t.attrs.content.length, rm: true }));
+}
+const protocolLabel = (p) => {
+  const x = p.toLowerCase();
+  if (x === "http/1.0") return "HTTP/1.0";
+  if (x === "h2" || x === "http/2" || x === "http/2.0") return "HTTP/2";
+  if (x.startsWith("h3") || x === "quic" || x === "http/3") return "HTTP/3";
+  return "HTTP/1.1";
+};
+async function redactMark(v) {
+  return "<redacted chars=" + v.length + " sha256=" + await sha256Hex$1(v) + ">";
+}
+async function seedHeaderText(status, meta, hide = []) {
+  const raw = meta.headersText && /^HTTP\/\d/.test(meta.headersText) ? meta.headersText : protocolLabel(meta.protocol) + " " + status + (meta.statusText ? " " + meta.statusText : "") + "\r\n" + meta.headers.map(([k, v]) => k + ": " + v + "\r\n").join("") + "\r\n";
+  const vals = [];
+  const index = /* @__PURE__ */ new Map();
+  const hold = (v) => {
+    let k = index.get(v);
+    if (k === void 0) {
+      k = vals.length;
+      index.set(v, k);
+      vals.push(v);
+    }
+    return "\0" + k + "\0";
+  };
+  const lines = raw.split(/(\r?\n)/);
+  for (let i = 0; i < lines.length; i += 2) {
+    const m = /^set-cookie\s*:\s*(.*)$/i.exec(lines[i]);
+    if (!m) continue;
+    const c = parseSetCookie(m[1]);
+    if (!c) continue;
+    lines[i] = "Set-Cookie: " + c.name + "=" + hold(c.value) + c.rest;
+  }
+  for (const v of hide) if (v) hold(v);
+  let text = lines.join("");
+  for (const v of [...vals].sort((a, b) => b.length - a.length)) if (v.length >= 8) text = text.split(v).join(hold(v));
+  const marks = await Promise.all(vals.map(redactMark));
+  return text.replace(/\u0000(\d+)\u0000/g, (_m, k) => marks[Number(k)]);
+}
+const REDACTED_SLOT = /^<redacted chars=\d+ sha256=[0-9a-f]{64}>$/;
+function setCookieSlots(header) {
+  return header.split(/\r?\n/).filter((l) => /^set-cookie\s*:/i.test(l)).map((line) => {
+    const v = line.slice(line.indexOf(":") + 1).trim();
+    const semi = v.indexOf(";");
+    const pair = semi < 0 ? v : v.slice(0, semi);
+    const eq = pair.indexOf("=");
+    return { name: eq < 0 ? "" : pair.slice(0, eq), ok: eq >= 0 && REDACTED_SLOT.test(pair.slice(eq + 1).trim()) };
+  });
+}
+function hasFragment(text, v, min = 8) {
+  for (let i = 0; i + min <= v.length; i++) if (text.includes(v.slice(i, i + min))) return true;
+  return false;
+}
+const pad = (n, w = 2) => String(n).padStart(w, "0");
+function roundDirName(url, at) {
+  let host = "page";
+  try {
+    host = new URL(url).host.replace(/:/g, "_");
+  } catch {
+  }
+  const d = new Date(at);
+  return host + "-" + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + "-" + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+}
+function setCookieValues(meta) {
+  const raw = [
+    ...(meta.headersText ?? "").split(/\r?\n/).map((l) => /^set-cookie\s*:\s*(.*)$/i.exec(l)?.[1]).filter((v) => v !== void 0),
+    ...meta.headers.filter(([k]) => k.toLowerCase() === "set-cookie").map(([, v]) => v)
+  ];
+  return [...meta.setCookies.map((c) => c.value), ...raw.map((v) => parseSetCookie(v)?.value ?? "")].filter(Boolean);
+}
+const RETRY = "：点「连接」之后刷新页面，等挑战页重新出现再导出";
+const CLEAR_RETRY = "清掉这个站点的 Cookie 后刷新页面，等挑战页重新出现再导出";
+function seedCookiesOf(meta) {
+  const notes = [];
+  const date = Date.parse(meta.headers.find(([k]) => k.toLowerCase() === "date")?.[1] ?? "");
+  const now = Number.isFinite(date) ? date : meta.capturedAt;
+  const groups = /* @__PURE__ */ new Map();
+  for (const c of meta.setCookies) {
+    const a = setCookieAttrs(c.rest);
+    const key = (a.path ?? "") + "|" + (a.domain ?? "");
+    let g2 = groups.get(c.name);
+    if (!g2) groups.set(c.name, g2 = /* @__PURE__ */ new Map());
+    g2.delete(key);
+    g2.set(key, c);
+  }
+  const list2 = [];
+  const answered = /* @__PURE__ */ new Map();
+  for (const [name, g2] of groups) {
+    const all = [...g2.values()];
+    if (!name) {
+      answered.set(name, null);
+      notes.push("412 用 Set-Cookie 发了没有名字的 Cookie（" + all.map((c) => c.value.length + " 个字符").join("、") + "）：iv8 不收没有名字的，没放进种子；seed.header 里照样打了码");
+      continue;
+    }
+    const live = all.filter((c) => !isDeletion(c, now));
+    if (!live.length) {
+      answered.set(name, null);
+      notes.push("412 用 Set-Cookie 删掉了 " + name + "（Max-Age=0 或者过期时间已过）：不算种子");
+      continue;
+    }
+    const vals = [...new Set(live.map((c) => c.value))];
+    if (vals.length > 1) return { ok: false, why: "412 用 Set-Cookie 发了 " + live.length + " 个 " + name + "（Path 或 Domain 不同，浏览器里是 " + live.length + " 个同名的 Cookie），值不一样：分不清 iv8 该用哪个，不导出" };
+    answered.set(name, vals[0]);
+    if (!vals[0]) {
+      notes.push("412 用 Set-Cookie 把 " + name + " 设成了空值：iv8 不收空值，没放进种子");
+      continue;
+    }
+    list2.push({ name, value: vals[0], source: "response" });
+  }
+  const req = /* @__PURE__ */ new Map();
+  for (const c of meta.requestCookies ?? []) {
+    const l = req.get(c.name);
+    if (l) l.push(c);
+    else req.set(c.name, [c]);
+  }
+  for (const [name, l] of req) {
+    if (answered.has(name)) {
+      const v = answered.get(name);
+      if (v !== null && v !== void 0 && l.some((c) => c.value !== v)) return { ok: false, why: "412 用 Set-Cookie 发的 " + name + " 和这次请求带的 " + name + " 值不一样：分不清 iv8 该用哪个，不导出。" + CLEAR_RETRY };
+      continue;
+    }
+    const ho = l.filter((c) => c.httpOnly);
+    if (!name || !ho.length) continue;
+    const vals = [...new Set(ho.map((c) => c.value))];
+    if (vals.length > 1) return { ok: false, why: "这次请求带了 " + ho.length + " 个 HttpOnly 的 " + name + "（Path 或 Domain 不同），值不一样：分不清 iv8 该用哪个，不导出。" + CLEAR_RETRY };
+    if (!vals[0]) continue;
+    list2.push({ name, value: vals[0], source: "request" });
+    notes.push("种子取自请求，可能是陈旧值，复放可能失败：" + name + "（412 没有用 Set-Cookie 重发，用的是这次请求带的值）");
+  }
+  if (!list2.length) notes.push("种子 Cookie 是空的：412 没有用 Set-Cookie 发，这次请求也没带 HttpOnly 的 Cookie");
+  return { ok: true, list: list2, notes };
+}
+async function buildRound(seed, bundles, fallbackUa) {
+  const meta = seed.meta;
+  if (!meta) return { ok: false, why: "这一轮抓到时还没有记下配对用的信息（文档的 loaderId、返回头、Set-Cookie）" + RETRY };
+  if (seed.status !== 412) return { ok: false, why: "只导出返回 412 的挑战页（这一页返回 " + seed.status + "）" };
+  if (!meta.extraInfo) return { ok: false, why: "没收到这次 412 的原始返回头（responseReceivedExtraInfo），Set-Cookie 可能没抓全，导出的种子 Cookie 会缺" + RETRY };
+  if (!meta.requestCookies) return { ok: false, why: "没收到这次请求实际带的 Cookie（requestWillBeSentExtraInfo），核对不了种子 Cookie" + RETRY };
+  if (!meta.loaderId) return { ok: false, why: "这一轮挑战页没有 loaderId，配不上它加载的外链" + RETRY };
+  if (!seed.html.trim()) return { ok: false, why: "这一轮 412 的正文没取到（返回头到了，正文是空的），seed.html 会是空的" + RETRY };
+  if (seed.truncated) return { ok: false, why: "挑战页的 HTML 太长，只存了前面一段，导出的 seed.html 会不完整" };
+  const srcs = rmScriptSrcs(seed.html, seed.url);
+  if (!srcs.length) return { ok: false, why: '这一轮挑战页的响应体里没有 r="m" 的外链脚本' };
+  if (srcs.length > 1) return { ok: false, why: "这一轮挑战页的响应体里有 " + srcs.length + ' 个不同的 r="m" 外链，分不清哪个是挑战 JS：' + srcs.join("、") };
+  const challengeJs = srcs[0];
+  const same2 = bundles.filter((b) => b.url === challengeJs);
+  const bundle = same2.find((b) => b.loaderId === meta.loaderId);
+  if (!bundle) {
+    const other = same2.find((b) => b.loaderId && b.loaderId !== meta.loaderId);
+    return { ok: false, why: other ? "抓到的 " + challengeJs + " 是另一轮加载的（文档的 loaderId 不同），不能和这一轮的 HTML 拼在一起" : "这一轮的挑战 JS（" + challengeJs + "）没有抓到源码" + RETRY };
+  }
+  if (bundle.truncated) return { ok: false, why: "挑战 JS 太长，只存了前面一段，导出的 challenge.js 会不完整" };
+  if (!bundle.source.trim()) return { ok: false, why: "这一轮的挑战 JS（" + challengeJs + "）抓到的是空的" + RETRY };
+  const ts = tsValues(seed.html);
+  if (ts.conflict) return { ok: false, why: "挑战页的内联脚本里" + ts.conflict + "，分不清用哪个" };
+  if (ts.nsd === null || ts.cd === null) return { ok: false, why: "挑战页的内联脚本里没有找到 " + (ts.nsd === null ? "$_ts.nsd" : "$_ts.cd") + " 的赋值" };
+  const notes = [];
+  const ua = meta.userAgent || fallbackUa || "";
+  if (!meta.userAgent) notes.push(ua ? "请求挑战页时的 User-Agent 没记下，round.json 里写的是这个浏览器的 navigator.userAgent" : "没有 User-Agent：iv8 要它，round.json 里写的是空字符串");
+  const entry = IV8_ENTRY_RE.exec(seed.html)?.[1] ?? null;
+  if (!entry) notes.push('seed.html 里没有 r="m" 的内联入口调用（_$xx();）：iv8 会跳过入口调用，round.json 的 entry 写 null');
+  const seeds = seedCookiesOf(meta);
+  if (!seeds.ok) return seeds;
+  notes.push(...seeds.notes);
+  const list2 = seeds.list;
+  const json = {
+    url: seed.url,
+    capturedAt: new Date(meta.capturedAt).toISOString(),
+    userAgent: ua,
+    status: seed.status,
+    challengeJs,
+    entry,
+    seedCookies: await Promise.all(list2.map(async (c) => ({ name: c.name, valueChars: c.value.length, valueSha256: await sha256Hex$1(c.value), source: c.source }))),
+    bundle: { file: "challenge.js", bytes: utf8Bytes(bundle.source), sha256: await sha256Hex$1(bundle.source) },
+    seedHtml: { file: "seed.html", bytes: utf8Bytes(seed.html), sha256: await sha256Hex$1(seed.html) },
+    ts: { nsd: ts.nsd, cdChars: ts.cd.length, cdSha256: await sha256Hex$1(ts.cd) },
+    metas: rmMetas(seed.html)
+  };
+  const header = await seedHeaderText(seed.status, meta, list2.map((c) => c.value));
+  const roundText = JSON.stringify(json, null, 2) + "\n";
+  const secretText = JSON.stringify({ seedCookies: list2.map((c) => ({ name: c.name, value: c.value })) }, null, 2) + "\n";
+  const unmasked = setCookieSlots(header).filter((s) => !s.ok);
+  if (unmasked.length) return { ok: false, why: "seed.header 里有 Set-Cookie 的值没打成 <redacted chars=N sha256=HEX>（" + unmasked.map((s) => s.name || "没有名字的").join("、") + "），不导出" };
+  const protect = [.../* @__PURE__ */ new Set([...setCookieValues(meta), ...list2.map((c) => c.value)])].filter((v) => v.length >= 8);
+  if (protect.some((v) => hasFragment(header, v))) {
+    const bare = header.replace(/<redacted chars=\d+ sha256=[0-9a-f]{64}>/g, "");
+    return { ok: false, why: protect.some((v) => hasFragment(bare, v)) ? "打码之后 seed.header 里还有 Cookie 原值里的一段（8 个字符以上），不导出" : "Cookie 原值里的一段（8 个字符以上）和打码记号本身重合（例如值就是 redacted），seed.header 过不了「不出现原值片段」的核对，不导出" };
+  }
+  if (protect.some((v) => hasFragment(roundText, v))) return { ok: false, why: "round.json 里出现了 Cookie 原值里的一段（8 个字符以上，例如值和页面地址、UA 里的某一段相同），不导出" };
+  const htmlSecret = list2.some((c) => hasFragment(seed.html, c.value));
+  if (htmlSecret) notes.push("种子 Cookie 原值里的一段（8 个字符以上）出现在 seed.html 里（412 的响应体本来就带着，改不了）：seed.html 也含凭据，别随目录一起分享");
+  const file = async (name, text, secret) => ({ name, text, bytes: utf8Bytes(text), sha256: await sha256Hex$1(text), ...secret ? { secret: true } : {} });
+  const files = [
+    await file("seed.html", seed.html, htmlSecret),
+    await file("seed.header", header),
+    await file("challenge.js", bundle.source),
+    await file("round.json", roundText),
+    await file("round.secret.json", secretText, true)
+  ];
+  const empty = files.filter((f) => !f.text.trim()).map((f) => f.name);
+  if (empty.length) return { ok: false, why: empty.join("、") + " 是空的，不导出" };
+  return { ok: true, round: { dir: roundDirName(seed.url, meta.capturedAt), files, json, notes } };
 }
 const MAX_QUEUE = 64;
 const QUEUE_FULL = `分析队列已满（上限 ${MAX_QUEUE}），该脚本未分析`;
@@ -16594,7 +17057,7 @@ const sourceDigests = /* @__PURE__ */ new Map();
 async function sourceDigest(src) {
   const got = sourceDigests.get(src);
   if (got) return got;
-  const d = await sha256Hex$1(src);
+  const d = await sha256Hex$2(src);
   if (sourceDigests.size >= SOURCE_DIGEST_MAX) sourceDigests.delete(sourceDigests.keys().next().value);
   sourceDigests.set(src, d);
   return d;
@@ -16619,7 +17082,7 @@ async function viewCacheKey(params) {
     pieces.push(JSON.stringify(k) + ":" + s);
     parts[k] = s.length > 2e5 ? "len " + s.length : fnv32(s);
   }
-  return { key: await sha256Hex$1("{" + pieces.join(",") + "}"), parts };
+  return { key: await sha256Hex$2("{" + pieces.join(",") + "}"), parts };
 }
 function viewCacheGet(key, scriptId) {
   const e = viewCache.get(key);
@@ -20841,23 +21304,37 @@ function riverLayers() {
 let pendingRound = null;
 let exportWin = null;
 async function exportRound(page) {
-  const r = await buildRound({ url: page.url, status: page.status, html: page.html, truncated: page.truncated, meta: page.round ?? null }, [...roundBundles.values()], navigator.userAgent);
+  let r;
+  try {
+    r = await buildRound({ url: page.url, status: page.status, html: page.html, truncated: page.truncated, meta: page.round ?? null }, [...roundBundles.values()], navigator.userAgent);
+  } catch (e) {
+    r = { ok: false, why: "拼这一轮时出错：" + (e instanceof Error ? e.message : String(e)) };
+  }
+  const open = !!exportWin && !exportWin.closed;
   if (!r.ok) {
+    pendingRound = null;
+    if (open) exportWin.postMessage({ type: "ob-ruishu-export-none", why: r.why }, location.origin);
     setStatus("导出这一轮：" + r.why);
     return;
   }
   pendingRound = r.round;
-  exportWin = window.open(chrome.runtime.getURL("ruishu-export.html"), "ob-ruishu-export", "popup,width=760,height=700");
-  if (!exportWin) {
-    pendingRound = null;
-    setStatus("导出这一轮：浏览器没让打开导出窗口");
-    return;
+  if (open) {
+    exportWin.postMessage({ type: "ob-ruishu-export-round", round: pendingRound }, location.origin);
+    exportWin.focus();
+  } else {
+    exportWin = window.open(chrome.runtime.getURL("ruishu-export.html"), "ob-ruishu-export", "popup,width=760,height=700");
+    if (!exportWin) {
+      pendingRound = null;
+      setStatus("导出这一轮：浏览器没让打开导出窗口");
+      return;
+    }
   }
-  setStatus("导出这一轮：在打开的窗口里选项目目录、点「导出到这个目录」");
+  const stale = r.round.json.seedCookies.some((c) => c.source === "request");
+  setStatus("导出这一轮：在打开的窗口里选项目目录、点「导出到这个目录」" + (stale ? "（种子取自请求，可能是陈旧值，复放可能失败）" : ""));
 }
 window.addEventListener("message", (e) => {
-  if (e.origin !== location.origin || e.data?.type !== "ob-ruishu-export-ready" || !pendingRound || !exportWin || e.source !== exportWin) return;
-  exportWin.postMessage({ type: "ob-ruishu-export-round", round: pendingRound }, location.origin);
+  if (e.origin !== location.origin || e.data?.type !== "ob-ruishu-export-ready" || !exportWin || e.source !== exportWin) return;
+  exportWin.postMessage(pendingRound ? { type: "ob-ruishu-export-round", round: pendingRound } : { type: "ob-ruishu-export-none", why: "面板里没有要导出的一轮：在「瑞数」一节再点一次「导出这一轮」" }, location.origin);
 });
 function riverSection(r) {
   if (!r.url.startsWith("http")) return null;
@@ -20906,9 +21383,11 @@ function riverSection(r) {
       }
       for (const m of cf.metas.filter((x) => x.rm).slice(0, 2)) kids.push(provLine("info", "meta" + (m.id ? ' id="' + m.id + '"' : "") + ' r="m"：content ' + m.chars + " 个字符"));
       if (cf.entry) kids.push(provLine("info", "入口：412 页面最后调用 " + cf.entry + "()"));
-      kids.push(provLine("info", "412 返回的 HTML（" + page.html.length.toLocaleString() + " 个字符" + (page.truncated ? "，只存了前面这些" : "") + "，点开看全部）："));
-      kids.push(bodyBlock(page.html, { plain: true }));
-      kids.push(copyLine("复制 412 的 HTML", () => page.html));
+      if (page.html) {
+        kids.push(provLine("info", "412 返回的 HTML（" + page.html.length.toLocaleString() + " 个字符" + (page.truncated ? "，只存了前面这些" : "") + "，点开看全部）："));
+        kids.push(bodyBlock(page.html, { plain: true }));
+        kids.push(copyLine("复制 412 的 HTML", () => page.html));
+      } else kids.push(provLine("warn", "412 的正文没取到（返回头到了，正文是空的）：刷新页面，等挑战页重新出现"));
       kids.push(actionLink("导出这一轮", "导出成一个目录（seed.html、seed.header、challenge.js、round.json，种子 Cookie 的值单独放在 round.secret.json）：python main.py --round <目录>", () => {
         void exportRound(page);
       }));
@@ -21752,16 +22231,16 @@ function traceStatusLine(c) {
 }
 async function rsaLines(rsa, c, r, when, alive) {
   const out = [];
-  const pad = rsa.padding;
+  const pad2 = rsa.padding;
   const e = BigInt("0x" + rsa.e);
   const eBits = e.toString(2).length;
-  const priv = eBits > 64 || pad.kind === "pkcs1-sig";
-  const padText = pad.kind === "pkcs1-enc" ? "PKCS#1 v1.5 填充" : pad.kind === "oaep" ? "OAEP 填充（" + pad.hash + "，标签为空）" : pad.kind === "pkcs1-sig" ? "PKCS#1 v1.5 签名填充" + (pad.digest ? "（摘要是 " + pad.digest + "）" : "") : "没有填充（明文的字节直接当整数）";
-  out.push(pad.kind === "unknown" ? provHead("warn", "加密方式", "RSA " + (priv ? "私钥运算" : "公钥加密") + "，填充不确定") : provHead("ok", "加密方式", "RSA " + (priv ? "私钥运算（签名）" : "公钥加密") + "，" + padText + (rsa.reversed ? "（不是标准的：明文是倒过来放进去的）" : pad.kind === "none" ? "" : "（标准的）")));
-  if (pad.kind === "unknown") out.push(provEvidence("模幂是确定的（见下面的依据）；底数按模的长度写开，对不上 PKCS#1 v1.5、OAEP（SHA-1 / SHA-256，空标签），也不是直接的明文：填充是页面自己的，或用了别的摘要、带标签的 OAEP"));
+  const priv = eBits > 64 || pad2.kind === "pkcs1-sig";
+  const padText = pad2.kind === "pkcs1-enc" ? "PKCS#1 v1.5 填充" : pad2.kind === "oaep" ? "OAEP 填充（" + pad2.hash + "，标签为空）" : pad2.kind === "pkcs1-sig" ? "PKCS#1 v1.5 签名填充" + (pad2.digest ? "（摘要是 " + pad2.digest + "）" : "") : "没有填充（明文的字节直接当整数）";
+  out.push(pad2.kind === "unknown" ? provHead("warn", "加密方式", "RSA " + (priv ? "私钥运算" : "公钥加密") + "，填充不确定") : provHead("ok", "加密方式", "RSA " + (priv ? "私钥运算（签名）" : "公钥加密") + "，" + padText + (rsa.reversed ? "（不是标准的：明文是倒过来放进去的）" : pad2.kind === "none" ? "" : "（标准的）")));
+  if (pad2.kind === "unknown") out.push(provEvidence("模幂是确定的（见下面的依据）；底数按模的长度写开，对不上 PKCS#1 v1.5、OAEP（SHA-1 / SHA-256，空标签），也不是直接的明文：填充是页面自己的，或用了别的摘要、带标签的 OAEP"));
   out.push(provLine("info", "这个值 = 底数^e mod n，写成 " + rsa.output + "。模 n：" + rsa.bits + " 位；指数 e：" + (eBits <= 53 ? Number(e) + "（0x" + rsa.e + "）" : eBits + " 位")));
-  if (pad.kind !== "unknown") {
-    out.push(provHead("info", pad.kind === "pkcs1-sig" ? "填充里的内容" + (pad.digest ? "（" + pad.digest + " 摘要）" : "") : "明文", "", rsa.reversed ? { hint: "填充里是倒着放的，这里已经正过来" } : {}));
+  if (pad2.kind !== "unknown") {
+    out.push(provHead("info", pad2.kind === "pkcs1-sig" ? "填充里的内容" + (pad2.digest ? "（" + pad2.digest + " 摘要）" : "") : "明文", "", rsa.reversed ? { hint: "填充里是倒着放的，这里已经正过来" } : {}));
     out.push(bodyBlock(rsa.text ?? rsa.hex, rsa.text !== null ? { plain: true } : { encoded: true }));
   }
   const onStack = c.frames.map((fr) => frameScriptOffset(fr)?.sc).filter((x) => !!x);
@@ -21793,8 +22272,8 @@ async function rsaLines(rsa, c, r, when, alive) {
   }
   out.push(keyLine ?? provLine("info", "公钥：脚本的字面量和更早的返回内容里都没找到这个模（是运行时拼出来或算出来的）。模（十六进制）："));
   if (!keyLine) out.push(bodyBlock(rsa.n, { encoded: true }));
-  const shape = pad.kind === "pkcs1-enc" ? "底数按模的长度写开是 00 02 + " + pad.random + " 个非零的随机字节 + 00 + 明文" : pad.kind === "pkcs1-sig" ? "底数按模的长度写开是 00 01 + " + pad.fill + " 个 FF + 00 + 内容" : pad.kind === "oaep" ? "底数按 OAEP 用 MGF1（" + pad.hash + "）解开，数据块开头是空标签的 " + pad.hash + " 摘要，后面是 00…01 + 明文" : pad.kind === "none" ? "底数的字节直接就是明文" : "";
-  out.push(provEvidence("依据：" + when + "页面调用了 " + c.label + "。记录到的底数（" + rsa.names.base + "）、指数（" + rsa.names.e + "）、模（" + rsa.names.n + "）在本地用大整数重算 底数^e mod n，结果与它的返回值相同；返回值写成 " + rsa.output + " 就是这个值" + (shape ? "；" + shape : "") + (pad.kind === "pkcs1-enc" || pad.kind === "oaep" ? "。同样的明文每次的值都不同，是因为填充里有随机字节" : "")));
+  const shape = pad2.kind === "pkcs1-enc" ? "底数按模的长度写开是 00 02 + " + pad2.random + " 个非零的随机字节 + 00 + 明文" : pad2.kind === "pkcs1-sig" ? "底数按模的长度写开是 00 01 + " + pad2.fill + " 个 FF + 00 + 内容" : pad2.kind === "oaep" ? "底数按 OAEP 用 MGF1（" + pad2.hash + "）解开，数据块开头是空标签的 " + pad2.hash + " 摘要，后面是 00…01 + 明文" : pad2.kind === "none" ? "底数的字节直接就是明文" : "";
+  out.push(provEvidence("依据：" + when + "页面调用了 " + c.label + "。记录到的底数（" + rsa.names.base + "）、指数（" + rsa.names.e + "）、模（" + rsa.names.n + "）在本地用大整数重算 底数^e mod n，结果与它的返回值相同；返回值写成 " + rsa.output + " 就是这个值" + (shape ? "；" + shape : "") + (pad2.kind === "pkcs1-enc" || pad2.kind === "oaep" ? "。同样的明文每次的值都不同，是因为填充里有随机字节" : "")));
   return out;
 }
 const sm2KeysBy = /* @__PURE__ */ new Map();
@@ -23328,9 +23807,9 @@ async function keyLayerLines(e, key, r, alive) {
   if (!alive()) return null;
   const facts = encodingFacts(e.value);
   if (rsa && (rsa.hex === keyHex || keyText !== void 0 && rsa.text === keyText)) {
-    const pad = rsa.padding;
-    const padText = pad.kind === "pkcs1-enc" ? "PKCS#1 v1.5 填充" : pad.kind === "oaep" ? "OAEP 填充（" + pad.hash + "，标签为空）" : pad.kind === "pkcs1-sig" ? "PKCS#1 v1.5 签名填充（用公钥解开的）" : "没有填充";
-    const shape = pad.kind === "pkcs1-enc" ? "00 02 + " + pad.random + " 个非零的随机字节 + 00 + " + rsa.hex.length / 2 + " 个字节" : pad.kind === "oaep" ? "OAEP 的块（用 MGF1 解开掩码，标签的摘要对得上），里面是 " + rsa.hex.length / 2 + " 个字节" : "";
+    const pad2 = rsa.padding;
+    const padText = pad2.kind === "pkcs1-enc" ? "PKCS#1 v1.5 填充" : pad2.kind === "oaep" ? "OAEP 填充（" + pad2.hash + "，标签为空）" : pad2.kind === "pkcs1-sig" ? "PKCS#1 v1.5 签名填充（用公钥解开的）" : "没有填充";
+    const shape = pad2.kind === "pkcs1-enc" ? "00 02 + " + pad2.random + " 个非零的随机字节 + 00 + " + rsa.hex.length / 2 + " 个字节" : pad2.kind === "oaep" ? "OAEP 的块（用 MGF1 解开掩码，标签的摘要对得上），里面是 " + rsa.hex.length / 2 + " 个字节" : "";
     const used = rsa.ids.map((id) => pows.find((c) => c.seq === id)).filter((c) => !!c);
     const label = used[0]?.label ?? "模幂函数";
     return [
@@ -23705,7 +24184,7 @@ async function showResponseIn(r, out) {
       bin = null;
     }
   }
-  const sha = await sha256Hex$1(bin ?? body);
+  const sha = await sha256Hex$2(bin ?? body);
   if (seq !== respSeq) return;
   lines.push(provLine("info", [r.status ? "状态 " + r.status : "", r.mimeType || "", (bin ? "二进制 " + bin.length + " 个字节" : body.length + " 个字符") + (got.truncated ? "（只取了前 2 MB）" : ""), "SHA-256 " + sha.slice(0, 16) + "…"].filter(Boolean).join(" · ")));
   if (got.via) lines.push(provLine("info", "返回内容：" + got.via));

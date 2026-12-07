@@ -1,4 +1,4 @@
-import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, p as parseSetCookie, s as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, r as resultExpression, h as readerExpression, j as exportedFunctions, k as wasmBytesKey } from "./chunks/wasm-code-CgBdgvTd.js";
+import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, p as parseSetCookie, s as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, r as resultExpression, h as readerExpression, j as exportedFunctions, k as wasmBytesKey } from "./chunks/wasm-code-BVfCPlQe.js";
 function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
   const line = lineNumber - startLine;
   if (line < 0) return -1;
@@ -1805,28 +1805,23 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const id = String(params?.requestId ?? "");
     const doc = challengeDocs.get(tabId + "|" + id);
     if (doc) {
-      challengeDocs.delete(tabId + "|" + id);
-      void sendCommand(tabId, "Network.getResponseBody", { requestId: id }, 5e3).then((r) => {
-        const extra = challengeExtra.get(tabId + "|" + id);
-        challengeExtra.delete(tabId + "|" + id);
-        const headers = headerPairs(extra?.headers ?? doc.headers);
-        const round = {
-          loaderId: doc.loaderId,
-          protocol: doc.protocol,
-          statusText: doc.statusText,
-          headersText: extra?.headersText ?? null,
-          headers,
-          setCookies: headers.filter(([k]) => k.toLowerCase() === "set-cookie").map(([, v]) => parseSetCookie(v)).filter((c) => !!c).map((c) => ({ name: c.name, value: c.value })),
-          userAgent: docUa.get(tabId + "|" + id) ?? null,
-          capturedAt: doc.at
-        };
-        const html = bodyText(r);
-        if (!html || !attachedTabs.has(tabId)) return;
+      const key = tabId + "|" + id;
+      challengeDocs.delete(key);
+      void (async () => {
+        let html = "";
+        try {
+          html = bodyText(await sendCommand(tabId, "Network.getResponseBody", { requestId: id }, 5e3));
+        } catch {
+        }
+        const round = doc.status === 412 ? await roundMetaOf(key, doc) : void 0;
+        docReqCookies.delete(key);
+        challengeExtra.delete(key);
+        if (!html && !round || !attachedTabs.has(tabId)) return;
         const max = 512e3;
-        emit(tabId, { type: "debugger-event", event: { kind: "network-document-html", requestId: id, url: doc.url, status: doc.status, html: html.slice(0, max), ...html.length > max ? { truncated: true } : {}, round } });
-      }).catch(() => {
+        emit(tabId, { type: "debugger-event", event: { kind: "network-document-html", requestId: id, url: doc.url, status: doc.status, html: html.slice(0, max), ...html.length > max ? { truncated: true } : {}, ...round ? { round } : {} } });
+      })().catch(() => {
       });
-    }
+    } else docReqCookies.delete(tabId + "|" + id);
     const js = challengeScriptReqs.get(tabId + "|" + id);
     if (js) {
       challengeScriptReqs.delete(tabId + "|" + id);
@@ -1840,7 +1835,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   } else if (method === "Network.responseReceivedExtraInfo") {
     const p = params;
     const xm = p?.requestId ? reqMetaOf(tabId).get(String(p.requestId)) : void 0;
-    if (p?.requestId && CHALLENGE_STATUSES.has(Number(p.statusCode)) && (!xm || xm.type === "Document")) {
+    if (p?.requestId && Number(p.statusCode) === 412 && (!xm || xm.type === "Document")) {
       challengeExtra.set(tabId + "|" + String(p.requestId), { headersText: typeof p.headersText === "string" ? p.headersText : null, headers: p.headers ?? {} });
       if (challengeExtra.size > 30) challengeExtra.delete(challengeExtra.keys().next().value);
     }
@@ -1861,9 +1856,15 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const cookies = list.filter((c) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length) && !c.cookie.httpOnly).slice(0, 60).map((c) => ({ name: String(c.cookie.name), value: String(c.cookie.value ?? "").slice(0, 4096) }));
     const httpOnly = list.filter((c) => c && c.cookie && c.cookie.httpOnly && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).slice(0, 60).map((c) => String(c.cookie.name));
     if (p?.requestId && (cookies.length || httpOnly.length)) emit(tabId, { type: "debugger-event", event: { kind: "network-request-extra", requestId: String(p.requestId), cookies, ...httpOnly.length ? { httpOnly } : {} } });
+    const dm = p?.requestId ? reqMetaOf(tabId).get(String(p.requestId)) : void 0;
+    if (p?.requestId && (!dm || dm.type === "Document")) {
+      docReqCookies.set(tabId + "|" + String(p.requestId), list.filter((c) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).slice(0, 100).map((c) => ({ name: String(c.cookie.name ?? ""), value: String(c.cookie.value ?? ""), httpOnly: !!c.cookie.httpOnly })));
+      if (docReqCookies.size > 30) docReqCookies.delete(docReqCookies.keys().next().value);
+    }
   } else if (method === "Network.requestWillBeSent") {
     const p = params;
     if (p?.requestId && p.request) reqMetaOf(tabId).set(String(p.requestId), { url: String(p.request.url || ""), type: String(p.type || ""), documentURL: String(p.documentURL || "") });
+    if (p?.requestId && p.type !== "Document") docReqCookies.delete(tabId + "|" + String(p.requestId));
     if (p?.requestId && p.type === "Document" && p.request?.headers) {
       const ua = p.request.headers["User-Agent"] ?? p.request.headers["user-agent"];
       if (ua) {
@@ -2060,6 +2061,27 @@ const POST_DATA_MAX = 32768;
 const challengeDocs = /* @__PURE__ */ new Map();
 const docUa = /* @__PURE__ */ new Map();
 const challengeExtra = /* @__PURE__ */ new Map();
+const docReqCookies = /* @__PURE__ */ new Map();
+async function roundMetaOf(key, doc) {
+  let extra = challengeExtra.get(key);
+  for (let t = 0; !extra && t < 20; t++) {
+    await new Promise((ok) => setTimeout(ok, 100));
+    extra = challengeExtra.get(key);
+  }
+  const headers = headerPairs(extra?.headers ?? doc.headers);
+  return {
+    loaderId: doc.loaderId,
+    protocol: doc.protocol,
+    statusText: doc.statusText,
+    headersText: extra?.headersText ?? null,
+    headers,
+    setCookies: extra ? headers.filter(([k]) => k.toLowerCase() === "set-cookie").map(([, v]) => parseSetCookie(v)).filter((c) => !!c) : [],
+    extraInfo: !!extra,
+    requestCookies: docReqCookies.get(key) ?? null,
+    userAgent: docUa.get(key) ?? null,
+    capturedAt: doc.at
+  };
+}
 function headerPairs(h) {
   const out = [];
   for (const [k, v] of Object.entries(h ?? {})) for (const line of String(v).split("\n")) out.push([k, line]);

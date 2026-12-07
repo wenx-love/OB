@@ -1,3 +1,20 @@
+function exportTarget(rootName, dir) {
+  const inCache = rootName === "js_reverse_cache";
+  const subdirs = inCache ? ["ruishu", "rounds"] : ["js_reverse_cache", "ruishu", "rounds"];
+  return {
+    subdirs,
+    rel: [...subdirs, dir].join("/"),
+    runIn: inCache ? "js_reverse_cache 的上一级目录" : rootName + " 目录",
+    cmd: "python main.py --round js_reverse_cache/ruishu/rounds/" + dir
+  };
+}
+function writeOrder(files) {
+  return [...files.filter((f) => f.name !== "round.json"), ...files.filter((f) => f.name === "round.json")];
+}
+function credentialWarning(files) {
+  const names = files.filter((f) => f.secret).map((f) => f.name);
+  return names.join("、") + " 含种子 Cookie 的原值（凭据），别随目录一起分享";
+}
 let round = null;
 let root = null;
 let busy = false;
@@ -39,14 +56,19 @@ async function saveRoot(h) {
     t.onerror = () => bad(t.error);
   });
 }
-const subdirs = (h) => h.name === "js_reverse_cache" ? ["ruishu", "rounds"] : ["js_reverse_cache", "ruishu", "rounds"];
+let none = null;
 function render() {
   const s = $("summary");
   s.className = "";
   s.textContent = "";
   if (!round) {
-    s.className = "muted";
-    s.textContent = "等面板把这一轮交过来……";
+    s.className = none ? "bad" : "muted";
+    s.textContent = none ? "这一轮导不出来：" + none : "等面板把这一轮交过来……";
+    $("notes").textContent = "";
+    $("files").hidden = true;
+    $("target").textContent = "";
+    $("btn-write").disabled = true;
+    $("btn-pick").disabled = busy;
     return;
   }
   const j = round.json;
@@ -59,10 +81,10 @@ function render() {
   line("抓到的时间", new Date(j.capturedAt).toLocaleString());
   line("挑战 JS", j.challengeJs);
   line("入口", j.entry ?? "（没有，iv8 会跳过入口调用）");
-  line("种子 Cookie", j.seedCookies.length ? j.seedCookies.map((c) => c.name + "（" + c.valueChars + " 个字符）").join("、") : "（没有）");
+  line("种子 Cookie", j.seedCookies.length ? j.seedCookies.map((c) => c.name + "（" + c.valueChars + " 个字符，" + (c.source === "request" ? "取自这次请求带的 Cookie" : "取自 412 的 Set-Cookie") + "）").join("、") : "（没有）");
   const notes = $("notes");
   notes.textContent = "";
-  for (const n of round.notes) notes.append(el("div", "row warn", n));
+  for (const n of round.notes) notes.append(el("div", "row " + (n.startsWith("种子取自请求") ? "bad" : "warn"), n));
   const table = $("files");
   const body = table.tBodies[0];
   body.textContent = "";
@@ -77,7 +99,7 @@ function render() {
   table.hidden = false;
   const t = $("target");
   t.textContent = "";
-  if (root) t.append(el("span", "muted", "写到："), el("code", "", [root.name, ...subdirs(root), round.dir].join("/") + "/"));
+  if (root) t.append(el("span", "muted", "写到："), el("code", "", root.name + "/" + exportTarget(root.name, round.dir).rel + "/"));
   else t.append(el("span", "muted", "先选项目目录（例如 iv8 的 main.py 所在的目录）。会写到它下面的 js_reverse_cache/ruishu/rounds/" + round.dir + "/"));
   $("btn-write").disabled = !root || busy;
   $("btn-pick").disabled = busy;
@@ -114,22 +136,32 @@ async function exportNow() {
       say("bad", "没有得到这个目录的写权限，没写");
       return;
     }
+    const r = round;
     let dir = root;
-    for (const s of subdirs(root)) dir = await dir.getDirectoryHandle(s, { create: true });
-    let name = round.dir;
-    for (let n = 2; await exists(dir, name); n++) name = round.dir + "-" + n;
+    for (const s of exportTarget(root.name, r.dir).subdirs) dir = await dir.getDirectoryHandle(s, { create: true });
+    let name = r.dir;
+    for (let n = 2; await exists(dir, name); n++) name = r.dir + "-" + n;
     const out = await dir.getDirectoryHandle(name, { create: true });
+    const t = exportTarget(root.name, name);
     const bad = [];
-    for (const f of round.files) if (!await writeFile(out, f)) bad.push(f.name);
-    const rel = [...subdirs(root), name].join("/");
-    if (bad.length) {
-      say("bad", "写完读回来核对不上：" + bad.join("、"));
+    let err = null;
+    try {
+      for (const f of writeOrder(r.files)) if (!await writeFile(out, f)) {
+        bad.push(f.name);
+        break;
+      }
+    } catch (e) {
+      err = e;
+    }
+    if (err || bad.length) {
+      const gone = await dir.removeEntry(name, { recursive: true }).then(() => true, () => false);
+      say("bad", (err ? "写的时候出错：" + (err instanceof Error ? err.message : String(err)) : "写完读回来核对不上：" + bad.join("、")) + (gone ? "。已删掉这个目录，没留半截的一轮" : "。这个目录没删掉：" + root.name + "/" + t.rel + "/，里面是半截的一轮，别拿去复放"));
       return;
     }
-    say("ok", "已写入 " + root.name + "/" + rel + "/，" + round.files.length + " 个文件，读回来核对字节数和 sha256 都一致");
-    say("warn", "round.secret.json 含种子 Cookie 的原值（凭据），别随目录一起分享");
+    say("ok", "已写入 " + root.name + "/" + t.rel + "/，" + r.files.length + " 个文件，读回来核对字节数和 sha256 都一致");
+    say("warn", credentialWarning(r.files));
     const cmd = el("div", "row");
-    cmd.append(el("span", "muted", "在 " + root.name + " 目录里运行："), el("code", "", "python main.py --round " + rel));
+    cmd.append(el("span", "muted", "在 " + t.runIn + "里运行："), el("code", "", t.cmd));
     $("result").append(cmd);
   } catch (e) {
     say("bad", "导出失败：" + (e instanceof Error ? e.message : String(e)));
@@ -158,8 +190,18 @@ $("btn-write").addEventListener("click", () => {
 window.addEventListener("message", (e) => {
   if (e.origin !== location.origin || e.source !== window.opener) return;
   const d = e.data;
-  if (d?.type !== "ob-ruishu-export-round" || !d.round) return;
-  round = d.round;
+  if (d?.type !== "ob-ruishu-export-round" && d?.type !== "ob-ruishu-export-none") return;
+  if (busy) {
+    say("warn", "正在写上一轮，写完再在面板里点一次「导出这一轮」");
+    return;
+  }
+  if (d.type === "ob-ruishu-export-round" && d.round) {
+    round = d.round;
+    none = null;
+  } else {
+    round = null;
+    none = d.why ?? "面板没给原因";
+  }
   $("result").textContent = "";
   render();
 });

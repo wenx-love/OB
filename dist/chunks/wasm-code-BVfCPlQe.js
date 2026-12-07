@@ -240,212 +240,33 @@ function expiryText(until, from) {
   const span = days >= 365 * 1.5 ? "约 " + Math.round(days / 365) + " 年" : days >= 60 ? "约 " + Math.round(days / 30) + " 个月" : days >= 2 ? "约 " + Math.round(days) + " 天" : ms >= 72e5 ? "约 " + Math.round(ms / 36e5) + " 小时" : "约 " + Math.max(1, Math.round(ms / 6e4)) + " 分钟";
   return "到 " + day + "（" + span + "）";
 }
-function attrsOf(s) {
-  const out = {};
-  for (const m of s.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
-    const k = m[1].toLowerCase();
-    if (!(k in out)) out[k] = m[2] ?? m[3] ?? m[4] ?? "";
-  }
-  return out;
-}
-function challengeFacts(html, base) {
-  const scripts = [];
-  const metas = [];
-  let ts = null;
-  let entry = null;
-  let inline = 0;
-  for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
-    const a = attrsOf(m[1]);
-    const rm = a.r === "m";
-    if (a.src) {
-      let url = a.src.trim();
-      try {
-        url = new URL(url, base).href;
-      } catch {
-      }
-      if (!scripts.some((s) => s.url === url)) scripts.push({ url, rm });
-      continue;
-    }
-    inline++;
-    const body = m[2];
-    if (/\$_ts\b/.test(body)) {
-      const nsd = /\$_ts\.nsd\s*=\s*(-?\d+)/.exec(body)?.[1] ?? null;
-      const cd = /\$_ts\.cd\s*=\s*(["'])((?:\\[\s\S]|(?!\1)[^\\])*)\1/.exec(body)?.[2];
-      const keys = [...new Set([...body.matchAll(/\$_ts\.([A-Za-z_$][\w$]*)\s*=(?!=)/g)].map((x) => x[1]))];
-      if (nsd !== null || cd !== void 0 || keys.length) {
-        ts = {
-          nsd: nsd ?? ts?.nsd ?? null,
-          cdChars: cd !== void 0 ? cd.length : ts?.cdChars ?? null,
-          keys: [.../* @__PURE__ */ new Set([...ts?.keys ?? [], ...keys])]
-        };
-      }
-    }
-    const e = /(?:^|[;}\s])(_\$[\w$]+)\s*\(\s*\)\s*;?\s*$/.exec(body);
-    if (e) entry = e[1];
-  }
-  for (const m of html.matchAll(/<meta\b([^>]*)>/gi)) {
-    const a = attrsOf(m[1]);
-    if (a.content === void 0) continue;
-    const rm = a.r === "m";
-    if (!rm && !(a.id && a.content.length >= 32)) continue;
-    metas.push({ id: a.id ?? "", chars: a.content.length, rm });
-  }
-  return { chars: html.length, scripts, ts, metas, entry, inline };
-}
-const PY_WS = "[\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]";
-const IV8_ENTRY_RE = new RegExp(`<script[^>]*r=['"]m['"][^>]*>${PY_WS}*(_\\$[A-Za-z0-9_]+)${PY_WS}*\\(${PY_WS}*\\)${PY_WS}*;`);
-const enc = new TextEncoder();
-const utf8Bytes = (s) => enc.encode(s).length;
-async function sha256Hex(s) {
-  const d = await crypto.subtle.digest("SHA-256", enc.encode(s));
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-const stripComments = (html) => html.replace(/<!--[\s\S]*?-->/g, "");
-function rmScriptSrcs(html, base) {
-  const out = [];
-  for (const m of stripComments(html).matchAll(/<script\b([^>]*)>/gi)) {
-    const a = attrsOf(m[1]);
-    if (a.r !== "m" || !a.src) continue;
-    let url = a.src.trim();
-    try {
-      url = new URL(url, base).href;
-    } catch {
-    }
-    if (!out.includes(url)) out.push(url);
-  }
-  return out;
-}
-function decodeJsString(raw) {
-  const simple = { n: "\n", r: "\r", t: "	", b: "\b", f: "\f", v: "\v" };
-  return raw.replace(/\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([0-7]{1,3})|(\r\n|[\s\S]))/g, (_m, cp, u4, x2, oct, c) => {
-    if (cp) return String.fromCodePoint(parseInt(cp, 16));
-    if (u4) return String.fromCharCode(parseInt(u4, 16));
-    if (x2) return String.fromCharCode(parseInt(x2, 16));
-    if (oct) return String.fromCharCode(parseInt(oct, 8));
-    if (c === "\r\n" || c === "\n" || c === "\r" || c === "\u2028" || c === "\u2029") return "";
-    return simple[c] ?? c;
-  });
-}
-function tsValues(html) {
-  const nsds = /* @__PURE__ */ new Set();
-  const cds = /* @__PURE__ */ new Set();
-  for (const m of stripComments(html).matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
-    if (attrsOf(m[1]).src) continue;
-    for (const x of m[2].matchAll(/\$_ts\.nsd\s*=\s*(-?\d+)/g)) nsds.add(Number(x[1]));
-    for (const x of m[2].matchAll(/\$_ts\.cd\s*=\s*(["'])((?:\\[\s\S]|(?!\1)[^\\])*)\1/g)) cds.add(decodeJsString(x[2]));
-  }
-  const conflict = nsds.size > 1 ? "$_ts.nsd 赋了 " + nsds.size + " 个不同的值" : cds.size > 1 ? "$_ts.cd 赋了 " + cds.size + " 个不同的值" : null;
-  return { nsd: nsds.size ? [...nsds][0] : null, cd: cds.size ? [...cds][0] : null, conflict };
-}
-const decodeEntities = (s) => s.replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, (_m, e) => e[0] === "#" ? String.fromCodePoint(e[1] === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)) : { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" }[e]);
-function rmMetas(html) {
-  const out = [];
-  const body = stripComments(html).replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "");
-  for (const m of body.matchAll(/<meta\b([^>]*)>/gi)) {
-    const a = attrsOf(m[1]);
-    if (a.r !== "m" || a.content === void 0) continue;
-    out.push({ id: a.id ?? "", chars: decodeEntities(a.content).length, rm: true });
-  }
-  return out;
-}
 function parseSetCookie(v) {
   const semi = v.indexOf(";");
   const pair = semi < 0 ? v : v.slice(0, semi);
+  const rest = semi < 0 ? "" : v.slice(semi);
   const eq = pair.indexOf("=");
-  if (eq < 0) return null;
-  return { name: pair.slice(0, eq).trim(), value: pair.slice(eq + 1).trim(), rest: semi < 0 ? "" : v.slice(semi) };
+  const c = eq < 0 ? { name: "", value: pair.trim(), rest } : { name: pair.slice(0, eq).trim(), value: pair.slice(eq + 1).trim(), rest };
+  return c.name || c.value ? c : null;
 }
-const protocolLabel = (p) => {
-  const x = p.toLowerCase();
-  if (x === "http/1.0") return "HTTP/1.0";
-  if (x === "h2" || x === "http/2" || x === "http/2.0") return "HTTP/2";
-  if (x.startsWith("h3") || x === "quic" || x === "http/3") return "HTTP/3";
-  return "HTTP/1.1";
-};
-async function seedHeaderText(status, meta) {
-  const raw = meta.headersText && /^HTTP\/\d/.test(meta.headersText) ? meta.headersText : protocolLabel(meta.protocol) + " " + status + (meta.statusText ? " " + meta.statusText : "") + "\r\n" + meta.headers.map(([k, v]) => k + ": " + v + "\r\n").join("") + "\r\n";
-  const lines = raw.split(/(\r?\n)/);
-  const marks = /* @__PURE__ */ new Map();
-  for (let i = 0; i < lines.length; i += 2) {
-    const m = /^set-cookie\s*:\s*(.*)$/i.exec(lines[i]);
-    if (!m) continue;
-    const c = parseSetCookie(m[1]);
-    if (!c) continue;
-    const mark = "<redacted chars=" + c.value.length + " sha256=" + await sha256Hex(c.value) + ">";
-    if (c.value) marks.set(c.value, mark);
-    lines[i] = "Set-Cookie: " + c.name + "=" + mark + c.rest;
+function setCookieAttrs(rest) {
+  const out = { maxAge: null, expires: null, path: null, domain: null };
+  for (const part of rest.split(";")) {
+    const eq = part.indexOf("=");
+    const k = (eq < 0 ? part : part.slice(0, eq)).trim().toLowerCase();
+    const v = eq < 0 ? "" : part.slice(eq + 1).trim();
+    if (k === "max-age" && /^-?\d+$/.test(v)) out.maxAge = Number(v);
+    else if (k === "expires") {
+      const t = Date.parse(v);
+      if (Number.isFinite(t)) out.expires = t;
+    } else if (k === "path") out.path = v;
+    else if (k === "domain") out.domain = v.toLowerCase().replace(/^\./, "");
   }
-  let text = lines.join("");
-  for (const [v, mark] of [...marks].sort((a, b) => b[0].length - a[0].length)) if (v.length >= 8) text = text.split(v).join(mark);
-  return text;
+  return out;
 }
-const pad = (n, w = 2) => String(n).padStart(w, "0");
-function roundDirName(url, at) {
-  let host = "page";
-  try {
-    host = new URL(url).host.replace(/:/g, "_");
-  } catch {
-  }
-  const d = new Date(at);
-  return host + "-" + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + "-" + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
-}
-async function buildRound(seed, bundles, fallbackUa) {
-  const meta = seed.meta;
-  if (!meta) return { ok: false, why: "这一轮抓到时还没有记下配对用的信息（文档的 loaderId、返回头、Set-Cookie）：点「连接」之后刷新页面，等挑战页重新出现再导出" };
-  if (seed.truncated) return { ok: false, why: "挑战页的 HTML 太长，只存了前面一段，导出的 seed.html 会不完整" };
-  const srcs = rmScriptSrcs(seed.html, seed.url);
-  if (!srcs.length) return { ok: false, why: '这一轮挑战页的响应体里没有 r="m" 的外链脚本' };
-  if (srcs.length > 1) return { ok: false, why: "这一轮挑战页的响应体里有 " + srcs.length + ' 个不同的 r="m" 外链，分不清哪个是挑战 JS：' + srcs.join("、") };
-  const challengeJs = srcs[0];
-  const same = bundles.filter((b) => b.url === challengeJs);
-  const bundle = same.find((b) => !!meta.loaderId && b.loaderId === meta.loaderId);
-  if (!bundle) {
-    const other = same.find((b) => b.loaderId && b.loaderId !== meta.loaderId);
-    return { ok: false, why: other ? "抓到的 " + challengeJs + " 是另一轮加载的（文档的 loaderId 不同），不能和这一轮的 HTML 拼在一起" : "这一轮的挑战 JS（" + challengeJs + "）没有抓到源码：点「连接」之后刷新页面，等挑战页重新出现再导出" };
-  }
-  if (bundle.truncated) return { ok: false, why: "挑战 JS 太长，只存了前面一段，导出的 challenge.js 会不完整" };
-  const ts = tsValues(seed.html);
-  if (ts.conflict) return { ok: false, why: "挑战页的内联脚本里" + ts.conflict + "，分不清用哪个" };
-  if (ts.nsd === null || ts.cd === null) return { ok: false, why: "挑战页的内联脚本里没有找到 " + (ts.nsd === null ? "$_ts.nsd" : "$_ts.cd") + " 的赋值" };
-  const notes = [];
-  const ua = meta.userAgent || fallbackUa || "";
-  if (!meta.userAgent) notes.push(ua ? "请求挑战页时的 User-Agent 没记下，round.json 里写的是这个浏览器的 navigator.userAgent" : "没有 User-Agent：iv8 要它，round.json 里写的是空字符串");
-  const entry = IV8_ENTRY_RE.exec(seed.html)?.[1] ?? null;
-  if (!entry) notes.push('seed.html 里没有 r="m" 的内联入口调用（_$xx();）：iv8 会跳过入口调用，round.json 的 entry 写 null');
-  const cookies = /* @__PURE__ */ new Map();
-  for (const c of meta.setCookies) cookies.set(c.name, c.value);
-  if (!cookies.size) notes.push("这一轮的挑战页没有用 Set-Cookie 发 Cookie：seedCookies 是空的");
-  const seedCookies = await Promise.all([...cookies].map(async ([name, value]) => ({ name, valueChars: value.length, valueSha256: await sha256Hex(value) })));
-  const json = {
-    url: seed.url,
-    capturedAt: new Date(meta.capturedAt).toISOString(),
-    userAgent: ua,
-    status: seed.status,
-    challengeJs,
-    entry,
-    seedCookies,
-    bundle: { file: "challenge.js", bytes: utf8Bytes(bundle.source), sha256: await sha256Hex(bundle.source) },
-    seedHtml: { file: "seed.html", bytes: utf8Bytes(seed.html), sha256: await sha256Hex(seed.html) },
-    ts: { nsd: ts.nsd, cdChars: ts.cd.length, cdSha256: await sha256Hex(ts.cd) },
-    metas: rmMetas(seed.html)
-  };
-  const header = await seedHeaderText(seed.status, meta);
-  const roundText = JSON.stringify(json, null, 2) + "\n";
-  const secretText = JSON.stringify({ seedCookies: [...cookies].map(([name, value]) => ({ name, value })) }, null, 2) + "\n";
-  for (const v of cookies.values()) {
-    if (v.length < 8) continue;
-    if (header.includes(v) || roundText.includes(v)) return { ok: false, why: "打码之后 seed.header 或 round.json 里还有种子 Cookie 的原值，不导出" };
-    if (seed.html.includes(v)) notes.push("种子 Cookie 的值原样出现在 seed.html 里（响应体本来就带着），这个文件也含凭据");
-  }
-  const file = async (name, text, secret) => ({ name, text, bytes: utf8Bytes(text), sha256: await sha256Hex(text), ...secret ? { secret: true } : {} });
-  const files = [
-    await file("seed.html", seed.html),
-    await file("seed.header", header),
-    await file("challenge.js", bundle.source),
-    await file("round.json", roundText),
-    await file("round.secret.json", secretText, true)
-  ];
-  return { ok: true, round: { dir: roundDirName(seed.url, meta.capturedAt), files, json, notes } };
+function isDeletion(c, now) {
+  const a = setCookieAttrs(c.rest);
+  if (a.maxAge !== null) return a.maxAge <= 0;
+  return a.expires !== null && a.expires <= now;
 }
 const FN_SOURCE_MAX = 2e5;
 const PREVIEW_SRC = 'var D=2000;function P(v,d){var t=typeof v;if(t==="string")return v.length>D?["s",v.slice(0,D),v.length]:["s",v];if(t==="number")return["n",String(v)];if(t==="boolean")return["b",v];if(t==="undefined")return["u"];if(v===null)return["z"];if(t==="bigint")return["g",String(v)];if(t==="symbol")return["y"];if(t==="function")return["f",String(v.name)];if(Array.isArray(v)){if(d)return["a",v.length];var o=[],n=Math.min(v.length,64);for(var i=0;i<n;i++)o.push(P(v[i],1));return["a",v.length,o];}if(ArrayBuffer.isView(v)&&typeof v.length==="number"){var q=[],m=Math.min(v.length,512);for(var j=0;j<m;j++)q.push(v[j]);return["t",Object.prototype.toString.call(v),v.length,q];}return["o",Object.prototype.toString.call(v)];}function T(f){try{return P(f())}catch(e){return["x",String(e&&e.message||e).slice(0,120)]}}function L(f){try{var A=f(),o=[],n=Math.min(A.length,32);for(var i=0;i<n;i++)o.push(P(A[i]));return o}catch(e){return[["x",String(e&&e.message||e).slice(0,120)]]}}';
@@ -1316,9 +1137,9 @@ function uses64(e) {
   return false;
 }
 export {
-  functionJs as A,
-  msTimestampParam as B,
-  buildRound as C,
+  exprText as A,
+  functionJs as B,
+  msTimestampParam as C,
   ENTRY_READER as E,
   FN_SOURCE_MAX as F,
   WasmLeftovers as W,
@@ -1338,14 +1159,14 @@ export {
   noHits as n,
   msTimestampNear as o,
   parseSetCookie as p,
-  challengeFacts as q,
+  setCookieAttrs as q,
   resultExpression as r,
   setCookieExpiry as s,
-  expiryText as t,
-  sharedBlock as u,
+  isDeletion as t,
+  expiryText as u,
   valueLifecycle as v,
   wasmBreakpoints as w,
-  functionExpr as x,
-  evalExpr as y,
-  exprText as z
+  sharedBlock as x,
+  functionExpr as y,
+  evalExpr as z
 };
