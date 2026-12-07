@@ -121,6 +121,9 @@ body { overflow: hidden; }
 .req-prov-line { padding: 2px 0; line-height: 1.55; }
 .req-rec-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; padding: 5px 8px; font-size: 11px; line-height: 1.5; color: #57606a; background: #f6f8fa; border: 1px solid #e4e8ec; border-radius: 4px; }
 .req-rec-bar .req-rec-text { flex: 1 1 auto; min-width: 0; }
+/* 记录时页面停着（不是记录器停的）：另起一行，说是谁停的、给继续执行 */
+.req-rec-bar { flex-wrap: wrap; }
+.req-rec-pause { flex: 1 0 100%; display: flex; align-items: center; gap: 10px; padding-top: 4px; border-top: 1px dashed #e4e8ec; color: #9a6700; }
 .req-rec-btn { flex: none; font: inherit; font-size: 11px; padding: 1px 8px; border: 1px solid #c9d1d9; border-radius: 4px; background: #ffffff; color: #1a56b8; cursor: pointer; white-space: nowrap; }
 .req-rec-btn:hover { background: #e6eefb; }
 .req-prov-line.info { color: #424a53; }

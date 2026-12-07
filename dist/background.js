@@ -1,4 +1,4 @@
-import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, p as parseSetCookie, s as setCookieExpiry, F as FN_SOURCE_MAX, g as wasmMemory, E as ENTRY_READER, r as resultExpression, h as readerExpression, j as exportedFunctions, k as wasmBytesKey } from "./chunks/wasm-code-CgBdgvTd.js";
+import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, p as parseSetCookie, s as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, r as resultExpression, h as readerExpression, j as exportedFunctions, k as wasmBytesKey } from "./chunks/wasm-code-CgBdgvTd.js";
 function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
   const line = lineNumber - startLine;
   if (line < 0) return -1;
@@ -241,6 +241,37 @@ function assignedAt(src, at) {
   const text = src.slice(start, end).trim();
   return end === src.length && text ? text : null;
 }
+const MEM_TOKENS = String.raw`function (start, len) {
+  var u8 = new Uint8Array(this.buffer), n = u8.length;
+  var CH = "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_\`abcdefghijklmnopqrstuvwxyz{|}~";
+  var SP = new Uint8Array(128);
+  SP[34] = SP[39] = SP[96] = SP[44] = SP[59] = SP[91] = SP[93] = SP[123] = SP[125] = SP[40] = SP[41] = SP[60] = SP[62] = SP[61] = SP[58] = 1;
+  var out = { t: [], next: 0 }, t = out.t, seen = {};
+  function add(x) { var k = '\u0001' + x; if (seen[k] !== 1) { seen[k] = 1; t[t.length] = x; } }
+  function str(a, b) { var x = ''; for (var k = a; k < b; k++) x += CH[u8[k] - 33]; return x; }
+  function emit(a, b) {
+    if (b - a < 8) return;
+    if (b - a > 4096) b = a + 4096;
+    if (b - a <= 128) add(str(a, b));
+    for (var p = a, k = a; k <= b; k++) {
+      if (k === b || SP[u8[k]] === 1) { if (k - p >= 8 && k - p <= 128 && !(p === a && k === b)) add(str(p, k)); p = k + 1; }
+    }
+  }
+  if (!(start >= 0 && start < n)) start = 0;
+  var end = start + len > n ? n : start + len, i = start, s = -1;
+  if (i > 0) while (i < n && u8[i] > 32 && u8[i] < 127) i++;
+  for (; i < end || (s >= 0 && i < n && i - s < 4096); i++) {
+    var c = u8[i];
+    if (c > 32 && c < 127) { if (s < 0) s = i; continue; }
+    if (s >= 0) { emit(s, i); s = -1; if (t.length >= 2000) { out.next = i; return out; } }
+  }
+  if (s >= 0) emit(s, i);
+  out.next = i >= n ? 0 : i;
+  return out;
+}`;
+const MEM_EVERY_MS = 1e3;
+const MEM_CHUNK = 4 * 1024 * 1024;
+const MEM_PER_MODULE = 3e4;
 const WASM_FNS_MAX = 160;
 const WASM_SIGNER = /sign|encrypt|decrypt|crypt|hash|md5|sha|hmac|aes|sm[234]|token|encode|digest|nonce|cipher|key/i;
 const MAX_TEXT = 2e5;
@@ -398,6 +429,8 @@ class CallRecorder {
   wasmLive = /* @__PURE__ */ new Set();
   /** 记录结束、函数太频繁不再记录时撤不掉、还留在模块里的 WASM 断点：停在那里直接继续，脚本再报上来时清掉 */
   leftovers = new WasmLeftovers();
+  /** 每个模块（WasmFnRec.key 的 # 前面）：发过的内存片段、上次读的时间 */
+  memSeen = /* @__PURE__ */ new Map();
   /** 记录着的时候关了浏览器缓存（停止时打开） */
   cacheOff = false;
   /** 停在浏览器自带的函数上时取调用处的实参用的源码（按脚本编号，最近几份；太大的记 null 不取） */
@@ -505,6 +538,7 @@ class CallRecorder {
     this.wasmAt.clear();
     this.wasmStale.clear();
     this.wasmArmed.clear();
+    this.memSeen.clear();
     this.hookedNow = null;
     this.watches = mergeWatches(plan.watches ?? []);
     this.watchArmed = false;
@@ -864,6 +898,8 @@ class CallRecorder {
           const v = vals[0];
           if (v) o.row.ret = { s: v.text };
           else o.row.note = "没读到返回值";
+          const mem = await this.wasmTokens(top, f).catch(() => null);
+          if (mem?.length) o.row.mem = mem;
           o.row.paused = (o.row.paused ?? 0) + Date.now() - t0;
           this.push(o.row);
         }
@@ -875,6 +911,28 @@ class CallRecorder {
       this.pausedTotal += Date.now() - began;
       if (this.active && this.plan && this.seq >= this.plan.maxRows) void this.stop("到了条数上限（" + this.plan.maxRows + " 条）");
     }
+  }
+  /** 停在 WASM 导出函数出口时：模块内存里接着上次扫的下一段，还没发过的像密钥的片段（同一个模块 MEM_EVERY_MS 内只读一次）；读不到给 null */
+  async wasmTokens(frame, f) {
+    const mod = f.key.split("#")[0];
+    const st = this.memSeen.get(mod) ?? { sent: /* @__PURE__ */ new Set(), at: 0, cursor: 0 };
+    this.memSeen.set(mod, st);
+    if (Date.now() - st.at < MEM_EVERY_MS || st.sent.size >= MEM_PER_MODULE) return null;
+    st.at = Date.now();
+    const mem = await wasmMemory(this.send, frame);
+    if (!mem) return null;
+    const r = await this.send("Runtime.callFunctionOn", { objectId: mem, functionDeclaration: MEM_TOKENS, arguments: [{ value: st.cursor }, { value: MEM_CHUNK }], returnByValue: true, silent: true });
+    const v = r?.exceptionDetails ? null : r?.result?.value;
+    if (!v || !Array.isArray(v.t)) return null;
+    st.cursor = typeof v.next === "number" && v.next >= 0 ? v.next : 0;
+    const fresh = [];
+    for (const t of v.t) {
+      if (typeof t !== "string" || st.sent.has(t)) continue;
+      st.sent.add(t);
+      fresh.push(t);
+      if (st.sent.size >= MEM_PER_MODULE) break;
+    }
+    return fresh;
   }
   /** WASM 导出函数进得太频繁：撤掉它的断点 */
   wasmTooHot(fi) {

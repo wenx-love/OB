@@ -55481,10 +55481,16 @@ function jwtOf(v) {
   const alg = String(JSON.parse(header).alg ?? "");
   return { header, payload, alg, algName: JWT_ALG[alg] ?? null, signed: m[1] + "." + m[2], sig: (m[3] ? base64Bytes(m[3]) : null) ?? new Uint8Array(0) };
 }
+function prefixedUuid(value) {
+  const m = /^([A-Za-z][A-Za-z0-9]{0,15}[_-]?)([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-([0-9a-fA-F])[0-9a-fA-F]{3}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/.exec(value.trim());
+  return m ? { prefix: m[1], version: m[3] } : null;
+}
 function valueShape(value, near2) {
   const v = value.trim();
   const uu = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-([0-9a-fA-F])[0-9a-fA-F]{3}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.exec(v);
   if (uu) return { bytes: null, enc: null, text: "36 个字符，UUID 的写法（32 个十六进制字符分成 5 段）" + (uu[1] === "4" ? "，版本位是 4：按 UUID 的规范，这一版是随机生成的" : /[1-8]/.test(uu[1]) ? "，版本位是 " + uu[1] : "") };
+  const pu = prefixedUuid(v);
+  if (pu) return { bytes: null, enc: null, text: v.length + " 个字符，「" + pu.prefix + "」后面接一个 UUID（32 个十六进制字符分成 5 段）" + (pu.version === "4" ? "，版本位是 4：按 UUID 的规范，这一版是随机生成的" : /[1-8]/.test(pu.version) ? "，版本位是 " + pu.version : "") };
   const jwt = jwtOf(v);
   if (jwt) return { bytes: null, enc: null, text: v.length + " 个字符，" + (/^Bearer\s/i.test(v) ? "Bearer 后面是 " : "") + "JWT 的写法（三段 Base64 用 . 连着：头部、载荷、签名）", jwt };
   const segs = v.split(/[-:.]/);
@@ -55544,6 +55550,21 @@ function variantsFromFindings(findings) {
   return out;
 }
 const SEPS = ["", "&", "|", ":", ",", "_", "-", ".", "#", "/", "\n"];
+function keyLike(salts) {
+  const score = (t) => {
+    if (/\s/.test(t) || t.length < 8 || t.length > 256) return -10;
+    let s = t.length >= 16 && t.length <= 128 ? 2 : 0;
+    if (/[A-Z]/.test(t)) s++;
+    if (/[a-z]/.test(t)) s++;
+    if (/\d/.test(t)) s++;
+    if (new Set(t).size >= 10) s++;
+    if (/^[a-z]+$/.test(t)) s -= 3;
+    if ([16, 24, 32, 44, 48, 64].includes(t.length)) s++;
+    if (/["'`,;[\]{}()<>:]|=(?!=*$)/.test(t)) s -= 2;
+    return s;
+  };
+  return salts.map((a, i) => ({ a, i, s: score(a.text) })).sort((x, y) => y.s - x.s || x.i - y.i).map((x) => x.a);
+}
 const SALT_SEPS = ["", "&", "|", ":", "_"];
 function recomputeDigest(value, atoms, extra = [], opts = {}) {
   const t0 = Date.now();
@@ -55633,9 +55654,41 @@ function recomputeDigest(value, atoms, extra = [], opts = {}) {
   const small = fields.filter((a) => a.kind === "field" && a.text.length <= 256).slice(0, 12);
   const wholes = fields.filter((a) => a.kind !== "field" && a.text.length <= 8192).slice(0, 6);
   let m;
+  const lineHead = fields.find((a) => a.label === "请求方法");
+  const lineUrls = ["完整地址", "路径加查询串", "路径"].map((l) => fields.find((a) => a.label === l)).filter((a) => !!a);
+  const stamped = small.filter((a) => /^\d{10}(?:\d{3})?$/.test(a.text));
+  const lineRest = [...stamped, ...small.filter((a) => !stamped.includes(a)), ...fields.filter((a) => a.label === "请求体原文" && a.text.length <= 8192)].slice(0, 5);
+  const lineKeys = [...small.filter((a) => a.text.length >= 6 && a.text.length <= 128), ...keyLike(salts).slice(0, 40)];
+  const tryLines = () => {
+    if (!lineUrls.length || !lineRest.length) return null;
+    const deadline = Date.now() + 700;
+    const orders = [];
+    for (const u of lineUrls) {
+      for (const a of lineRest) orders.push([u, a], [a, u]);
+      for (const a of lineRest) for (const b of lineRest) if (a !== b) orders.push([u, a, b], [a, u, b], [a, b, u]);
+    }
+    for (const seq of orders) for (const head of lineHead ? [true, false] : [false]) for (const tail of [true, false]) {
+      const list = head ? [lineHead, ...seq] : seq;
+      const parts = [];
+      list.forEach((a, i) => {
+        if (i) parts.push({ sep: "\n" });
+        parts.push(a);
+      });
+      if (tail) parts.push({ sep: "\n" });
+      const msg = join(parts);
+      let hit = tryMsg(parts, msg);
+      if (hit) return hit;
+      for (const key of lineKeys) {
+        if (!list.includes(key) && (hit = tryMsg(parts, msg, key))) return hit;
+      }
+      if (Date.now() > deadline) return null;
+    }
+    return null;
+  };
   for (const a of fields) {
     if (m = tryParts([a])) return done(m);
   }
+  if (stamped.length && (m = tryLines())) return done(m);
   for (const a of fields) for (const s of salts) {
     for (const sep of SALT_SEPS) {
       if ((m = tryParts(sep ? [a, { sep }, s] : [a, s])) || (m = tryParts(sep ? [s, { sep }, a] : [s, a]))) return done(m);
@@ -55664,6 +55717,7 @@ function recomputeDigest(value, atoms, extra = [], opts = {}) {
     }
     if (late()) return done(null);
   }
+  if (!stamped.length && (m = tryLines())) return done(m);
   for (const a of fields) {
     if (m = tryDouble([a])) return done(m);
     for (const s of salts.slice(0, 60)) {
