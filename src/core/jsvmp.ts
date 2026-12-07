@@ -525,7 +525,8 @@ function rootsOf(key: string, level: Scope): Set<string> {
     const next: string[] = [];
     for (const k of frontier) {
       const b = bindingOf(k);
-      if (!b || reused(k)) continue;
+      // 起点自己被赋值不止一次也照追它的赋值（var ops = code; … ops = code 还是同一个容器）；被复用的中间名字不追（加入时已排除）
+      if (!b || (hop > 0 && reused(k))) continue;
       const from: (t.Node | null | undefined)[] = [];
       if (b.path.isVariableDeclarator() && t.isIdentifier(b.path.node.id, { name: k })) from.push(b.path.node.init);
       for (const v of b.constantViolations) if (v.isAssignmentExpression({ operator: '=' }) && t.isIdentifier(v.node.left, { name: k })) from.push(v.node.right);
