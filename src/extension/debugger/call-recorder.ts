@@ -25,18 +25,21 @@ import { wasmBreakpoints, wasmModuleName, wasmFrameUrl, wasmParams, wasmStackTop
 /**
  * 在页面里只读执行（this 是 WASM 模块的 WebAssembly.Memory）：从 start 起扫 len 个字节，连续的可见字符（不含空格）拆成像密钥的片段
  * （8～128 个字符），按引号、逗号、分号、括号、=、: 再拆一次（gdtv.cn 的密钥在一段解密出来的配置里：s="…"）。
- * 返回 { t: 片段, next: 下次从哪里扫（扫到头回到 0）}。一次最多 2000 个。
+ * 返回 { t: 片段（用 \u0000 连成一个字符串）, next: 下次从哪里扫（扫到头回到 0）}。一次最多 2000 个。
  * 2026-12-07 cf 复核（Chrome 155 实测）：原来一次扫前 32 MB，页面停 1～2.6 秒；凑满 2000 个就停，后面的永远扫不到；
  * 还调了 push、split、String.fromCharCode.apply——页面改写过这些方法时，「只读」的扫描会执行页面的代码。
- * 现在分段扫、记着扫到哪里；只用下标、比较、+=，不调用页面能换掉的方法（字符按下面这张表拼）
+ * 现在分段扫、记着扫到哪里；只用下标、比较、+=，不调用页面能换掉的方法（字符按下面这张表拼）。
+ * cf 再复核：片段原来写进数组，页面在 Array.prototype 上定义 "0" 的 setter 时会被调用：改成连成一个字符串；
+ * 一段的起点只有前一个字节也是可见字符时才是上一段没扫完的那一串（原来一串正好从分段边界开始时，每一圈都跳过它）。
+ * 还剩：全局的 Uint8Array、Memory 的 buffer 取值器页面也能换掉（很少见）
  */
 export const MEM_TOKENS = String.raw`function (start, len) {
   var u8 = new Uint8Array(this.buffer), n = u8.length;
   var CH = "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_\`abcdefghijklmnopqrstuvwxyz{|}~";
   var SP = new Uint8Array(128);
   SP[34] = SP[39] = SP[96] = SP[44] = SP[59] = SP[91] = SP[93] = SP[123] = SP[125] = SP[40] = SP[41] = SP[60] = SP[62] = SP[61] = SP[58] = 1;
-  var out = { t: [], next: 0 }, t = out.t, seen = {};
-  function add(x) { var k = '\u0001' + x; if (seen[k] !== 1) { seen[k] = 1; t[t.length] = x; } }
+  var t = '', count = 0, seen = {};
+  function add(x) { var k = '\u0001' + x; if (seen[k] !== 1) { seen[k] = 1; t += (count ? '\u0000' : '') + x; count++; } }
   function str(a, b) { var x = ''; for (var k = a; k < b; k++) x += CH[u8[k] - 33]; return x; }
   function emit(a, b) {
     if (b - a < 8) return;
@@ -48,15 +51,14 @@ export const MEM_TOKENS = String.raw`function (start, len) {
   }
   if (!(start >= 0 && start < n)) start = 0;
   var end = start + len > n ? n : start + len, i = start, s = -1;
-  if (i > 0) while (i < n && u8[i] > 32 && u8[i] < 127) i++;
+  if (i > 0 && u8[i - 1] > 32 && u8[i - 1] < 127) while (i < n && u8[i] > 32 && u8[i] < 127) i++;
   for (; i < end || (s >= 0 && i < n && i - s < 4096); i++) {
     var c = u8[i];
     if (c > 32 && c < 127) { if (s < 0) s = i; continue; }
-    if (s >= 0) { emit(s, i); s = -1; if (t.length >= 2000) { out.next = i; return out; } }
+    if (s >= 0) { emit(s, i); s = -1; if (count >= 2000) return { t: t, next: i }; }
   }
   if (s >= 0) emit(s, i);
-  out.next = i >= n ? 0 : i;
-  return out;
+  return { t: t, next: i >= n ? 0 : i };
 }`;
 /** 同一个模块隔多久才再读一次内存（一次页面加载里导出函数可能被调用几十次） */
 const MEM_EVERY_MS = 1000;
@@ -786,11 +788,11 @@ export class CallRecorder {
     // silent：DevTools 勾了「在出现异常时暂停」时，扫描里抛的异常不停下
     const r = await this.send('Runtime.callFunctionOn', { objectId: mem, functionDeclaration: MEM_TOKENS, arguments: [{ value: st.cursor }, { value: MEM_CHUNK }], returnByValue: true, silent: true });
     const v = r?.exceptionDetails ? null : r?.result?.value;
-    if (!v || !Array.isArray(v.t)) return null;
+    if (!v || typeof v.t !== 'string') return null;
     st.cursor = typeof v.next === 'number' && v.next >= 0 ? v.next : 0;
     const fresh: string[] = [];
-    for (const t of v.t as unknown[]) {
-      if (typeof t !== 'string' || st.sent.has(t)) continue;
+    for (const t of v.t ? (v.t as string).split('\u0000') : []) {
+      if (!t || st.sent.has(t)) continue;
       st.sent.add(t);
       fresh.push(t);
       if (st.sent.size >= MEM_PER_MODULE) break;
