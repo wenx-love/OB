@@ -8,6 +8,7 @@ import { applyVerifiedReplacements } from '../../core/verified-replacer.js';
 import { buildRestoredViewFromParams } from '../../core/restored-view.js';
 import type { DryRunResult } from '../../core/replacement-dryrun.js';
 import type { ValidationScript } from '../../core/capture-validation.js';
+import formatWorkerUrl from './format.worker.ts?worker&url';
 
 /**
  * 在隔离 iframe 中执行代码。
@@ -151,3 +152,18 @@ window.addEventListener('message', async (event) => {
 });
 
 window.parent.postMessage({ type: 'sandbox-ready' }, '*');
+
+// 2026-12-07 gdtv：格式化原始代码放在这个进程里的一个 Worker 上（format.worker.ts），面板经这里交过去的端口直接和它说话，
+// 不排在这个页面主线程上的还原视图后面。
+// 这个页面是不透明来源：按扩展地址开不了 Worker，模块 Worker 从 blob 地址开也不行（Chrome：Refused to cross-origin redirects of the top-level worker script），
+// 所以读出 Worker 的代码（打包成一个文件，没有 import / export），从 blob 地址开普通 Worker；manifest 的沙箱 CSP 里有 worker-src blob:。
+// 开不了就不交端口，面板照旧发 format 到这里
+void fetch(formatWorkerUrl).then((r) => r.text()).then((code) => {
+  const fw = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })), { name: 'ob-recover-format' });
+  fw.addEventListener('error', (e) => { console.warn('[OB-Recover] 格式化 Worker 出错：', e.message); });
+  const ch = new MessageChannel();
+  fw.postMessage({ port: ch.port1 }, [ch.port1]);
+  window.parent.postMessage({ type: 'sandbox-format-port' }, '*', [ch.port2]);
+}).catch((err: any) => {
+  console.warn('[OB-Recover] 格式化 Worker 开不了：', err && err.message ? err.message : err);
+});

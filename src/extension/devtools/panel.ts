@@ -1331,40 +1331,122 @@ function callSandbox(method: string, params: any): Promise<any> {
   }));
 }
 
-/** 等 sandbox ready 后再格式化原始代码 */
-function formatOriginal(script: Script): void {
-  const doFormat = () => {
-    callSandbox('format', { code: script.source }).then((res: any) => {
-      (script as any)._formatted = res.code;
-      (script as any)._formattedOrigins = Array.isArray(res.lineOrigins) ? res.lineOrigins : undefined;
-      if (res.posMap) formattedPosOf.set(script, res.posMap);
-      if (activeScript === script) {
-        renderCodeWithLineNumbers(codeOriginal, res.code, { key: script.url + '|orig', origins: (script as any)._formattedOrigins ?? null });
-        statsOriginal.textContent = `${formatBytes(res.code.length)} (已格式化)`;
-        applyPauseMark(script, true);
-      }
-    }).catch((err: any) => {
-      console.warn('[OB-Recover] Format failed, using simple format:', err.message);
-      // Babel 解析失败时用简单格式化（加换行缩进）
-      const simple = simpleFormat(script.source);
-      (script as any)._formatted = simple;
-      if (activeScript === script) {
-        renderCodeWithLineNumbers(codeOriginal, simple);
-        statsOriginal.textContent = `${formatBytes(simple.length)} (简单格式化)`;
-      }
-    });
+// ── 格式化原始代码 ──
+// 2026-12-07 gdtv（用户：点请求详情里调用栈的一行，「左边的代码出现的好慢，改进」）：client_1bf3e7ba.js 4.7 MB、压成一行，
+// 左栏要等格式化结果才显示。格式化本身约 2 秒，原来在沙箱页的主线程上做，排在还原视图后面（沙箱页按新的请求证据、摘要核对结果
+// 重算大脚本的还原视图，一次十几秒），点了 18 秒才出来；15 秒时先退回显示原文（一行 4.7 MB，排版又占 2.7 秒），只能标到「第 2 行」，
+// 格式化结果来了把标记冲掉、回到第 1 行。
+// 现在沙箱页开一个格式化用的 Worker（format.worker.ts，在沙箱页的进程里），把通它的端口交给面板，面板直接在这个端口上请它格式化：
+// 不排在沙箱页主线程的活后面，也不占面板进程的内存（面板和它的 Worker 共用 4 GB，gdtv 上点加密字段时已经到 3.5 GB）。
+// 用户正在打开的排最前；同一个脚本正在格式化就等那一次，不再发第二次；请求详情里列出调用栈时，栈上的脚本先在后台格式化好。
+// 端口还没交来、出错或超时时，用户打开的这一次改走沙箱页（与原来相同），后台的就不做了；解析不了的（沙箱页里也一样）直接用简单格式化
+interface FormatResult { code: string; lineOrigins?: number[]; posMap?: Int32Array }
+/** urgent：0 是后台预先格式化；用户打开的按先后编号，最后打开的先算 */
+interface FmtJob { script: Script; urgent: number; resolve: (v: FormatResult) => void; reject: (e: Error) => void }
+const FMT_TIMEOUT_MS = 120000;
+const fmtJobs: FmtJob[] = [];
+const fmtInFlight = new WeakMap<Script, Promise<void>>();
+/** 沙箱页交来、接通格式化 Worker 的端口（Worker 回了 ready 才用） */
+let fmtPort: MessagePort | null = null;
+let fmtJob: FmtJob | null = null;
+let fmtId = 0;
+let fmtUrgentSeq = 0;
+let fmtTimer: number | null = null;
+window.addEventListener('message', (e) => {
+  if (!e.data || e.data.type !== 'sandbox-format-port' || e.source !== sandboxEl.contentWindow || !e.ports[0]) return;
+  const port = e.ports[0];
+  port.onmessage = (ev: MessageEvent) => {
+    const d = ev.data;
+    if (d?.ready) { fmtPort = port; pumpFormatJobs(); return; }
+    const job = fmtJob;
+    if (!job || port !== fmtPort || d?.id !== fmtId) return;
+    fmtJob = null;
+    if (fmtTimer !== null) { clearTimeout(fmtTimer); fmtTimer = null; }
+    if (d.ok && d.result && typeof d.result.code === 'string') job.resolve(d.result as FormatResult);
+    else job.reject(Object.assign(new Error(String(d?.error ?? '格式化 Worker 没有返回结果')), { parse: d?.ok === false }));
+    pumpFormatJobs();
   };
-  if (sandboxReady) {
-    doFormat();
-  } else {
-    const check = setInterval(() => {
-      if (sandboxReady) {
-        clearInterval(check);
-        doFormat();
-      }
-    }, 200);
-    setTimeout(() => clearInterval(check), 10000);
+});
+function pumpFormatJobs(): void {
+  if (fmtJob || fmtJobs.length === 0) return;
+  let next = 0;
+  for (let i = 1; i < fmtJobs.length; i++) if (fmtJobs[i].urgent > fmtJobs[next].urgent) next = i;
+  const job = fmtJobs.splice(next, 1)[0];
+  const port = fmtPort;
+  if (!port) { job.reject(new Error('格式化 Worker 还没接上')); pumpFormatJobs(); return; }
+  fmtJob = job;
+  const id = ++fmtId;
+  fmtTimer = window.setTimeout(() => {
+    // 没回音：这个端口不再用（沙箱页重新加载时会交来新的），这一次按失败处理
+    fmtTimer = null;
+    if (fmtJob !== job) return;
+    fmtJob = null;
+    if (fmtPort === port) fmtPort = null;
+    job.reject(new Error('格式化超时 (' + FMT_TIMEOUT_MS / 1000 + 's)'));
+    pumpFormatJobs();
+  }, FMT_TIMEOUT_MS);
+  try { port.postMessage({ id, source: job.script.source }); } catch (e: any) {
+    if (fmtTimer !== null) { clearTimeout(fmtTimer); fmtTimer = null; }
+    fmtJob = null;
+    if (fmtPort === port) fmtPort = null;
+    job.reject(new Error('发给格式化 Worker 失败：' + String(e?.message ?? e)));
+    pumpFormatJobs();
   }
+}
+/**
+ * 格式化原始代码，结果记在脚本上（_formatted、_formattedOrigins、formattedPosOf）；这个脚本正显示着就换上格式化结果。
+ * urgent：用户正在打开它（选中脚本）；否则是后台预先格式化（prefetchFormat）
+ */
+function formatScript(script: Script, urgent: boolean): void {
+  if ((script as any)._formatted) return;
+  if (fmtInFlight.has(script)) {
+    // 已经排着（后台的）：提到最前
+    const j = urgent ? fmtJobs.find((x) => x.script === script) : undefined;
+    if (j) j.urgent = ++fmtUrgentSeq;
+    return;
+  }
+  const viaWorker = new Promise<FormatResult>((resolve, reject) => {
+    fmtJobs.push({ script, urgent: urgent ? ++fmtUrgentSeq : 0, resolve, reject });
+    pumpFormatJobs();
+  });
+  const p = viaWorker.catch((err: any) => {
+    if (err?.parse) throw err; // 解析不了：沙箱页里也一样，不再算一遍
+    // 后台的不改走沙箱页（不占它的主线程），留到用户打开时再格式化
+    if (!urgent) throw Object.assign(new Error('后台格式化没做成：' + String(err?.message ?? err)), { skip: true });
+    rtLog('info', '格式化改在沙箱页里做（' + String(err?.message ?? err) + '）：' + shortUrl(script.url));
+    return callSandbox('format', { code: script.source }) as Promise<FormatResult>;
+  }).then((res) => {
+    (script as any)._formatted = res.code;
+    (script as any)._formattedOrigins = Array.isArray(res.lineOrigins) ? res.lineOrigins : undefined;
+    if (res.posMap) formattedPosOf.set(script, res.posMap);
+    if (activeScript === script) {
+      renderCodeWithLineNumbers(codeOriginal, res.code, { key: script.url + '|orig', origins: (script as any)._formattedOrigins ?? null });
+      statsOriginal.textContent = `${formatBytes(res.code.length)} (已格式化)`;
+      applyPauseMark(script, true);
+      rejumpAfterFormat(script);
+    }
+  }, (err: any) => {
+    if (err?.skip) return;
+    console.warn('[OB-Recover] Format failed, using simple format:', err?.message ?? err);
+    // Babel 解析失败时用简单格式化（加换行缩进）
+    const simple = simpleFormat(script.source);
+    (script as any)._formatted = simple;
+    if (activeScript === script) {
+      renderCodeWithLineNumbers(codeOriginal, simple);
+      statsOriginal.textContent = `${formatBytes(simple.length)} (简单格式化)`;
+    }
+  }).finally(() => { if (fmtInFlight.get(script) === p) fmtInFlight.delete(script); });
+  fmtInFlight.set(script, p);
+}
+/** 用户正在打开这个脚本：格式化原始代码（见 formatScript） */
+function formatOriginal(script: Script): void {
+  formatScript(script, true);
+}
+/** 后台预先格式化的脚本最大多少字符：实测格式化时的堆约是源码每个字符 170 字节（4.95 M 字符约 835 MB，在沙箱页的进程里，那里同时可能在生成还原视图）；更大的等用户打开时再格式化 */
+const FMT_PREFETCH_MAX_CHARS = 6_000_000;
+/** 调用栈上的这几个脚本先在后台格式化好：点调用栈的一行时左栏不用再等（只排还没格式化、没在格式化的） */
+function prefetchFormat(list: Script[]): void {
+  for (const sc of list) if (!(sc as any)._formatted && !fmtInFlight.has(sc) && sc.source.length <= FMT_PREFETCH_MAX_CHARS) formatScript(sc, false);
 }
 
 /** 简单格式化：在 ; } { 后插入换行，加基本缩进 */
@@ -2551,6 +2633,14 @@ for (const pre of [codeOriginal, codeRecovered]) {
  */
 /** 每次跳转加一：还原视图生成好之前用户又点了别的，前一次跳转就不再把代码栏拉回去 */
 let jumpSeq = 0;
+/** 最近一次定位的目标（原文偏移）：格式化结果晚到、把左栏换成格式化后的代码时再标一次（rejumpAfterFormat） */
+let lastJump: { sc: Script; offset: number; seq: number; at: number } | null = null;
+/** 左栏刚换上格式化后的代码：最近一次定位就在这个脚本、之后没再点别的（2 分钟内）就把那一行再标出来，不让它回到第 1 行 */
+function rejumpAfterFormat(sc: Script): void {
+  const j = lastJump;
+  if (!j || j.sc !== sc || j.seq !== jumpSeq || Date.now() - j.at > 120000) return;
+  flashRow(codeOriginal, lineForOffset((sc as any)._formattedOrigins, j.offset), true);
+}
 async function jumpToFunction(loc: FnLoc, fromRight = false): Promise<string> {
   const seq = ++jumpSeq;
   const ds = discoveredScripts.get(loc.scriptId);
@@ -2563,6 +2653,7 @@ async function jumpToFunction(loc: FnLoc, fromRight = false): Promise<string> {
   const starts = lineStartOffsets(sc.source);
   if (line < 0 || line >= starts.length || col < 0) return '位置不在这个脚本里';
   const offset = starts[line] + col;
+  lastJump = { sc, offset, seq, at: Date.now() };
   if (activeScript !== sc) {
     selectScriptSoon(sc, scriptLi(sc));
     const ok = await waitUntil(() => activeScript === sc && paneCodeText(codeOriginal) === ((sc as any)._formatted ?? sc.source), 20000);
@@ -6071,6 +6162,8 @@ function callFrameRow(fr: CallRecordFrame, tag: string, strong: boolean): HTMLEl
   row.append(tg, loc, code);
   row.title = '在代码里定位这一行';
   row.addEventListener('click', () => jumpToFrame(fr));
+  const at = frameScriptOffset(fr);
+  if (at) prefetchFormat([at.sc]);
   return row;
 }
 /** 一个值最早出现在哪一帧：从读到它的那一帧往上，局部变量里还有它的最外面一帧。null：读过的几帧里都有（更上面的没读，定不了） */
