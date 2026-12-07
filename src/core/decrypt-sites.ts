@@ -488,6 +488,10 @@ interface ProgramFacts {
   globals: Set<string>;
   /** 写全局对象时属性名是算出来的：哪个都可能 */
   anyGlobal: boolean;
+  /** 经由全局对象碰过的名字（window.X 读、写都算）：顶层 var 指着的对象可以这样拿到再改，window.cfg.iv = … */
+  globalRefs: Set<string>;
+  /** window[算出来的名字]：哪个都可能 */
+  anyGlobalRef: boolean;
   module: boolean;
 }
 const programFacts = new WeakMap<t.Node, ProgramFacts>();
@@ -496,7 +500,7 @@ function factsOf(p: NodePath): ProgramFacts {
   const prog = p.scope.getProgramParent().path;
   const had = programFacts.get(prog.node);
   if (had) return had;
-  const F: ProgramFacts = { dynamic: false, globals: new Set(), anyGlobal: false, module: (prog.node as t.Program).sourceType === 'module' };
+  const F: ProgramFacts = { dynamic: false, globals: new Set(), anyGlobal: false, globalRefs: new Set(), anyGlobalRef: false, module: (prog.node as t.Program).sourceType === 'module' };
   const isGlobalObj = (q: NodePath, n: t.Node | null | undefined): boolean => !!n
     && ((t.isIdentifier(n) && GLOBAL_OBJ.has(n.name) && !q.scope.hasBinding(n.name, { noGlobals: true })) || (t.isThisExpression(n) && !q.getFunctionParent()));
   const write = (q: NodePath, target: t.Node | null | undefined): void => {
@@ -518,15 +522,41 @@ function factsOf(p: NodePath): ProgramFacts {
     },
     AssignmentExpression(q: NodePath<t.AssignmentExpression>) { write(q, q.node.left); },
     UpdateExpression(q: NodePath<t.UpdateExpression>) { write(q, q.node.argument); },
-    // 解构、for…of / for…in 的目标里的 window.X
     MemberExpression(q: NodePath<t.MemberExpression>) {
-      const up = q.parentPath;
-      if (up && (up.isArrayPattern() || up.isRestElement() || (up.isObjectProperty() && up.node.value === q.node && !!up.parentPath?.isObjectPattern())
-        || (up.isAssignmentPattern() && up.node.left === q.node) || ((up.isForOfStatement() || up.isForInStatement()) && up.node.left === q.node))) write(q, q.node);
+      if (isGlobalObj(q, q.node.object)) {
+        const k = memberName(q.node);
+        if (k === null) F.anyGlobalRef = true; else F.globalRefs.add(k);
+      }
+      // 解构、for…of / for…in 的目标里的 window.X
+      if (patternTarget(q)) write(q, q.node);
     },
   } as any);
   programFacts.set(prog.node, F);
   return F;
+}
+
+/** 写在解构、for…of / for…in 的目标位置上：会被赋值 */
+function patternTarget(q: NodePath): boolean {
+  const up = q.parentPath;
+  return !!up && (up.isArrayPattern() || up.isRestElement() || (up.isObjectProperty() && up.node.value === q.node && !!up.parentPath?.isObjectPattern())
+    || (up.isAssignmentPattern() && up.node.left === q.node) || ((up.isForOfStatement() || up.isForInStatement()) && up.node.left === q.node));
+}
+/** 这个位置会被写：赋值的左边、++ / --、delete、解构和 for 的目标 */
+function written(q: NodePath): boolean {
+  const up = q.parentPath;
+  return !!up && ((up.isAssignmentExpression() && up.node.left === q.node) || up.isUpdateExpression() || (up.isUnaryExpression() && up.node.operator === 'delete') || patternTarget(q));
+}
+
+/**
+ * 变量指着的对象别处也能拿到：经典脚本顶层的 var 经由 window.X 碰过（拿到对象就能改它的成员）；
+ * 导出的（别的模块拿得到）
+ */
+function exposedObject(b: Binding): boolean {
+  const decl = b.path.parentPath;
+  if (decl?.parentPath?.isExportNamedDeclaration() || decl?.parentPath?.isExportDefaultDeclaration()) return true;
+  if (!decl?.isVariableDeclaration() || decl.node.kind !== 'var' || !decl.parentPath?.isProgram()) return false;
+  const facts = factsOf(b.path);
+  return !facts.module && (facts.anyGlobalRef || facts.globalRefs.has(b.identifier.name));
 }
 
 /**
@@ -552,22 +582,30 @@ const readOnly = new WeakMap<Binding, boolean>();
 /**
  * 变量指着的对象（选项对象、WordArray、字节数组）有没有可能被改过：每一处引用都只是读才算没改——
  * 当认得的加密调用的参数、当直接写在这种调用参数里的对象字面量的属性值（或者存在同样只这么用的变量里）、x.toString(…)、X.enc.Y.stringify(x)、
- * 拷进 new Uint8Array(x)。别的用法（传给别的函数、存到别处、读出成员来用……）都当它可能被改过。每个变量只看一遍
+ * 拷进 new Uint8Array(x)、console.log(x)、JSON.stringify(x)。别的用法（传给别的函数、存到别处、读出成员来用……）都当它可能被改过；
+ * 别处也拿得到这个对象的（exposedObject）也是。每个变量只看一遍
  */
 function onlyReadByCrypto(b: Binding): boolean {
   let v = readOnly.get(b);
   if (v === undefined) {
     readOnly.set(b, false);
-    v = b.referencePaths.every(cryptoRead);
+    v = !exposedObject(b) && b.referencePaths.every(cryptoRead);
     readOnly.set(b, v);
   }
   return v;
+}
+/** console.X(…)、JSON.stringify(x)（不带 replacer：replacer 拿得到每个值）：只读，不改参数 */
+function printCall(pp: NodePath<t.CallExpression>): boolean {
+  const c = pp.node.callee;
+  if (!t.isMemberExpression(c) || !t.isIdentifier(c.object) || pp.scope.hasBinding(c.object.name, { noGlobals: true })) return false;
+  if (c.object.name === 'console') return memberName(c) !== null;
+  return c.object.name === 'JSON' && memberName(c) === 'stringify' && pp.node.arguments.length === 1;
 }
 function cryptoRead(r: NodePath): boolean {
   const pp = r.parentPath;
   if (!pp) return false;
   if ((pp.isCallExpression() || pp.isNewExpression()) && (pp.node.arguments as t.Node[]).includes(r.node)) {
-    if (pp.isCallExpression() && cryptoCall(pp.node)) return true;
+    if (pp.isCallExpression() && (cryptoCall(pp.node) || printCall(pp))) return true;
     const c = pp.node.callee;
     if (/(^|\.)Uint8Array(\.from)?$/.test(show(c as t.Node)) && pp.node.arguments.length === 1) return true;
     return pp.isCallExpression() && t.isMemberExpression(c) && memberName(c) === 'stringify' && t.isMemberExpression(c.object) && ENCODERS.has(memberName(c.object) ?? '');
@@ -610,7 +648,69 @@ function constInit(p: NodePath, steps: string[], ro = true): NodePath | null {
   return cur.isIdentifier() ? null : cur;
 }
 
-/** 写死的字符串：字面量、没有插值的模板、只赋值一次的变量、用 + 拼起来的（数字只在和字符串相加时算） */
+/**
+ * 配置对象的成员：cfg.iv、CONFIG.aes.iv、cfg["iv"]——只赋值一次的变量指着的对象字面量，这个对象只被读过成员（memberReadOnly），
+ * 取最后一次写的那个键。求出来的是写在字面量里的值（再交给 constAtom 往下追）
+ */
+function memberValue(q: NodePath<t.MemberExpression>, steps: string[]): NodePath | null {
+  const names: string[] = [];
+  let cur: NodePath = q;
+  while (cur.isMemberExpression()) {
+    const k = memberName(cur.node);
+    if (k === null || names.length >= 4) return null;
+    names.unshift(k);
+    cur = cur.get('object') as NodePath;
+  }
+  if (!cur.isIdentifier()) return null;
+  const b = cur.scope.getBinding(cur.node.name);
+  if (!b || !stableBinding(b, cur) || !memberReadOnly(b)) return null;
+  let v = b.path.get('init') as NodePath;
+  for (const k of names) {
+    if (!v.isObjectExpression()) return null;
+    const x = lastProp(v, k);
+    if (!x) return null;
+    v = x;
+  }
+  steps.push(show(q.node) + ' = ' + show(v.node));
+  return v;
+}
+
+const memberRO = new WeakMap<Binding, boolean>();
+/**
+ * 配置对象有没有可能被改过：初值是对象字面量，每一处引用都是一路读成员、读到写死的原始值（字符串、数字……）为止，
+ * 那个成员不被写（赋值、++、delete、解构的目标）。整个对象拿去用（传给函数、存到别处、展开）、读到对象或函数（cfg.init()）、
+ * 读到字面量里没有的键（可能在原型上）都当它可能被改过；别处也拿得到的（exposedObject）也是。每个变量只看一遍
+ */
+function memberReadOnly(b: Binding): boolean {
+  let v = memberRO.get(b);
+  if (v === undefined) {
+    memberRO.set(b, false);
+    const init = b.path.get('init') as NodePath;
+    v = init.isObjectExpression() && !exposedObject(b) && b.referencePaths.every((r) => primitiveRead(r, init));
+    memberRO.set(b, v);
+  }
+  return v;
+}
+function primitiveRead(r: NodePath, obj: NodePath<t.ObjectExpression>): boolean {
+  let cur = r;
+  let v: NodePath = obj;
+  for (let i = 0; i < 4; i++) {
+    const pp = cur.parentPath;
+    if (!pp?.isMemberExpression() || pp.node.object !== cur.node) return false;
+    const k = memberName(pp.node);
+    if (k === null || !v.isObjectExpression()) return false;
+    const x = lastProp(v, k);
+    if (!x) return false;
+    cur = pp;
+    if (x.isObjectExpression()) { v = x; continue; }
+    if (written(pp)) return false;
+    const q = constInit(x, []);
+    return !!q && (primitiveInit(q.node) || t.isBooleanLiteral(q.node) || t.isNullLiteral(q.node));
+  }
+  return false;
+}
+
+/** 写死的字符串：字面量、没有插值的模板、只赋值一次的变量、配置对象的成员、用 + 拼起来的（数字只在和字符串相加时算） */
 function constString(p: NodePath, steps: string[], depth = 0): string | null {
   const v = constAtom(p, steps, depth);
   return typeof v === 'string' ? v : null;
@@ -619,6 +719,10 @@ function constAtom(p: NodePath, steps: string[], depth: number): string | number
   if (depth > 8) return null;
   const q = constInit(p, steps);
   if (!q) return null;
+  if (q.isMemberExpression()) {
+    const v = memberValue(q, steps);
+    return v ? constAtom(v, steps, depth + 1) : null;
+  }
   const n = q.node;
   if (t.isStringLiteral(n) || t.isNumericLiteral(n)) return n.value;
   if (t.isTemplateLiteral(n)) return n.expressions.length === 0 ? n.quasis[0].value.cooked ?? null : null;
@@ -713,12 +817,13 @@ function keyValue(lib: CryptoLib, k: NodePath | undefined): number[] | 'passphra
   return h && h.length === 16 ? [...h] : null;
 }
 
-/** mode 写的是什么：X.mode.CBC 取最后一段；写成字符串的取字符串 */
+/** mode 写的是什么：写成字符串的（也可以是配置对象的成员）取字符串；X.mode.CBC 取最后一段 */
 function constWord(p: NodePath): string | null {
   const q = constInit(p, [], false);
   if (!q) return null;
-  if (q.isMemberExpression()) return memberName(q.node);
-  return constString(q, []);
+  const s = constString(q, []);
+  if (s !== null || !q.isMemberExpression()) return s;
+  return memberName(q.node);
 }
 function modeOf(w: string | null): CipherMode | 'GCM' | undefined {
   if (!w) return undefined;
@@ -778,8 +883,9 @@ function declaredOptions(p: NodePath<t.CallExpression>): DeclaredOptions | undef
     const modeP = lastProp(ob, 'mode');
     if (modeP === undefined) out.mode = lib.lib === 'CryptoJS' ? 'CBC' : 'ECB';
     else if (modeP !== null) {
-      const w = constWord(modeP);
-      const mode = lib.lib === 'sm-crypto' ? (w === null ? undefined : w === 'cbc' ? 'CBC' : 'ECB') : modeOf(w);
+      // sm-crypto 的 mode 是字符串：求不出字符串的（opts.mode 这类）不知道是哪个
+      const s = lib.lib === 'sm-crypto' ? constString(modeP, []) : null;
+      const mode = lib.lib === 'sm-crypto' ? (s === null ? undefined : s === 'cbc' ? 'CBC' : 'ECB') : modeOf(constWord(modeP));
       if (mode) out.mode = mode;
     }
   }
