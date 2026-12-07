@@ -871,11 +871,25 @@ function fnNameOf(fn: NodePath<t.Function> | null): string | null {
 
 /** 字节码是字面量（或解释器函数的参数、调用处传的是字面量变量）时的长度 */
 function programLengthOf(read: ProgramRead, at: NodePath, fn: NodePath<t.Function> | null): number | null {
-  const lit = (n: t.Node | null | undefined): number | null => (t.isArrayExpression(n) ? n.elements.length : t.isStringLiteral(n) ? n.value.length : null);
-  const ofIdentifier = (scope: NodePath, name: string): number | null => {
+  return programLiteralOf(read, at, fn)?.length ?? null;
+}
+
+/**
+ * 字节码的字面量（数组、字符串）：长度，和是不是一个个数字（数组的元素全是数字字面量，负数也算）。
+ * 2026-12-07 京东 js_security_v3_main：每个解释器函数先 var b = _2xdwe 换个短名，再从自己的入口（var e = 5136）读全局的那一份字节码——
+ * 沿 var x = y 这样的别名往回追，最多 3 层
+ */
+function programLiteralOf(read: ProgramRead, at: NodePath, fn: NodePath<t.Function> | null): { length: number; numeric: boolean } | null {
+  const lit = (n: t.Node | null | undefined): { length: number; numeric: boolean } | null => (t.isArrayExpression(n)
+    ? { length: n.elements.length, numeric: n.elements.length > 0 && n.elements.every((e) => t.isNumericLiteral(e) || (t.isUnaryExpression(e) && e.operator === '-' && t.isNumericLiteral(e.argument))) }
+    : t.isStringLiteral(n) ? { length: n.value.length, numeric: false } : null);
+  const ofIdentifier = (scope: NodePath, name: string, depth = 0): { length: number; numeric: boolean } | null => {
     const b = scope.scope.getBinding(name);
     if (!b) return null;
-    if (b.path.isVariableDeclarator() && b.constantViolations.length === 0) return lit(b.path.node.init);
+    if (b.path.isVariableDeclarator() && b.constantViolations.length === 0) {
+      const init = b.path.node.init;
+      return t.isIdentifier(init) && depth < 3 ? ofIdentifier(b.path as NodePath, init.name, depth + 1) : lit(init);
+    }
     if (b.kind === 'param' && fn) {
       const idx = fn.node.params.findIndex((p) => t.isIdentifier(p, { name }));
       const fb = fn.isFunctionDeclaration() && fn.node.id ? fn.parentPath?.scope.getBinding(fn.node.id.name) : null;
@@ -905,6 +919,14 @@ function programLengthOf(read: ProgramRead, at: NodePath, fn: NodePath<t.Functio
     }
   }
   return null;
+}
+
+/** 指令指针的初值是大于 0 的数字字面量（var e = 5136）：这个解释器从字节码的这里开始执行（几个函数共用一份字节码时各有各的入口） */
+function entryOf(read: ProgramRead, at: NodePath): number | null {
+  if (!t.isIdentifier(read.pc)) return null;
+  const b = at.scope.getBinding(read.pc.name);
+  const init = b?.path.isVariableDeclarator() ? b.path.node.init : null;
+  return t.isNumericLiteral(init) && init.value > 0 ? init.value : null;
 }
 
 /** 控制流平坦化的顺序数组：来自 "…".split(…) 或全是字符串的数组 */
@@ -1108,11 +1130,17 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
   const jumpHandlers = gateKinds.filter((k) => k === 'jump' || k === 'cond-jump').length;
   const nums = allLabels.filter((l): l is number => typeof l === 'number');
   const density = kind === 'table' ? 1 : nums.length ? new Set(nums).size / (Math.max(...nums) - Math.min(...nums) + 1) : 0;
-  const high = n >= 16 && operandHandlers >= 3 && (stackHandlers >= 4 || regHandlers >= 4) && jumpHandlers >= 1 && density >= 0.5;
-  const medium = n >= 10 && operandHandlers >= 2 && (stackHandlers >= 3 || regHandlers >= 3 || jumpHandlers >= 1) && density >= 0.3;
-  if (!high && !medium) return null;
   const fn = lp.getFunctionParent() as NodePath<t.Function> | null;
-  const programLength = programLengthOf(r.read, r.fetchStmt, fn);
+  const literal = programLiteralOf(r.read, r.fetchStmt, fn);
+  // 字节码是源码里写死的一长串数字（至少 256 个、至少是分支数的 8 倍）：按下标一个个取出来分发的就是字节码。
+  // 2026-12-07 京东 js_security_v3_main：几十个解释器函数共用一份字节码和同一套操作码，每个函数的 switch 只放自己用到的那些
+  // （case 1、2、5、7、11、14、18、23、32…），标签密度只有 0.11～0.26——这时不看密度，其余门槛照旧。
+  // 控制流平坦化的顺序数组和分支数差不多长，查表的下标不是 pc++，都到不了这里
+  const literalBytecode = !!literal && literal.numeric && literal.length >= Math.max(256, 8 * raw.length);
+  const high = n >= 16 && operandHandlers >= 3 && (stackHandlers >= 4 || regHandlers >= 4) && jumpHandlers >= 1 && density >= 0.5;
+  const medium = n >= 10 && operandHandlers >= 2 && (stackHandlers >= 3 || regHandlers >= 3 || jumpHandlers >= 1) && (density >= 0.3 || literalBytecode);
+  if (!high && !medium) return null;
+  const programLength = literal?.length ?? null;
   // 字节码流：取指的那条在前，其余按用到它的分支数从多到少
   const main = programKey + '[' + pcKey + ']';
   const others = new Map<string, number>();
@@ -1130,6 +1158,8 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
     jumpHandlers + ' 个分支改写指令指针（跳转）',
     // 2026-12-07 指令 A2：源码里不是字面量（瑞数的字节码运行时才组装出来），写明，不留空
     ...(programLength === null ? ['字节码运行时组装，长度未知'] : []),
+    ...(literal?.numeric ? ['字节码是源码里写死的 ' + literal.length + ' 个数字'] : []),
+    ...(entryOf(r.read, r.fetchStmt) !== null ? ['从字节码的第 ' + entryOf(r.read, r.fetchStmt) + ' 个开始执行'] : []),
   ];
   let stackNode = stackKey ? findKeyNode(raw, stackKey, (h) => subOf(h)) : null;
   // 表分发：栈是状态对象的属性，显示时接在取指处的状态对象节点后面（改名后跟着变）
@@ -1278,4 +1308,106 @@ export function handlerNote(h: VmHandler, show?: (n: t.Node) => string): string 
   const into = only ? (only.plain ? '存入 ' : '，算出的值存入 ') + only.targets.map((id) => name(id, id.name)).join('、') : '';
   return head + '：' + (operand ? '' : kind + '，') + '读 ' + h.operands + ' 个操作数' + into + '，' + (main ? main + ' 个来自取指那条流，' + from.length + ' 个' : '')
     + '来自 ' + streams.join('、') + (helpers.length ? '，经同层 ' + helpers.join('、') + ' 读取' : '');
+}
+
+// ── 返回值是解释器算的（vmReturnChain）──
+
+/** vmReturnChain 的一步：函数的显示名和在原文里的起止 */
+export interface VmChainStep {
+  name: string;
+  start: number;
+  end: number;
+}
+
+/** 从起点函数到字节码解释器所在的函数：一路上每一步，和那个解释器 */
+export interface VmReturnChain {
+  steps: VmChainStep[];
+  vm: VmInterpreter;
+}
+
+/** 方法定义的名字：X.prototype.m = function、X.m = function、{ m: function }、{ m() {} }、class 的 m() {} */
+function methodNameOf(p: NodePath<t.Function>): string | null {
+  const n = p.node;
+  if (t.isObjectMethod(n) || t.isClassMethod(n)) return !n.computed && t.isIdentifier(n.key) ? n.key.name : t.isStringLiteral(n.key) ? n.key.value : null;
+  const up = p.parentPath;
+  if (up?.isObjectProperty() && up.node.value === n) { const k = up.node.key; return !up.node.computed && t.isIdentifier(k) ? k.name : t.isStringLiteral(k) ? k.value : null; }
+  if (up?.isAssignmentExpression() && up.node.right === n) return memberName(up.node.left);
+  return null;
+}
+
+/**
+ * 2026-12-07 用户报告（请求页四站实测，P1-4）：一种 SDK 的 sign(x) 是 return Promise.resolve(this.signSync(x))，signSync 是 return this.X(x)，
+ * X 就是字节码解释器（for(;;) switch(b[e++]) {… case 23: return m.pop(); …}）——签名是解释器一条条执行字节码算出来的。
+ * 从 fnStart 处的函数（起点正好在 fnStart 的；没有就取包着 fnStart 的最里层）出发，沿「return 一个调用」往下追，最多 4 层，追到解释器所在的函数就停。
+ * 认得的写法：return f(…)（f 是函数声明，或只赋值一次、初值是函数的变量）；return this.m(…) / x.m(…)（同一份脚本里叫 m 的方法定义只有一个）；
+ * 外面包着 await、X.resolve(…)、逗号表达式的最后一项、条件表达式和 && / || 的两边；在 try 里的 return 也算。名字不唯一、求不出来的调用不跟
+ */
+export function vmReturnChain(ast: t.File, fnStart: number, vms: VmInterpreter[] = detectInterpreters(ast)): VmReturnChain | null {
+  const hostOf = new Map<t.Node, VmInterpreter>();
+  for (const v of vms) if (v.fn && !hostOf.has(v.fn)) hostOf.set(v.fn, v);
+  if (!hostOf.size) return null;
+  const byMethod = new Map<string, NodePath<t.Function>[]>();
+  let exact: NodePath<t.Function> | null = null;
+  let inner: NodePath<t.Function> | null = null;
+  traverse(ast as any, {
+    Function(p: NodePath<t.Function>) {
+      const { start, end } = p.node;
+      if (start === fnStart && !exact) exact = p;
+      else if (start != null && end != null && start <= fnStart && fnStart < end && (!inner || inner.node.start! < start)) inner = p;
+      const m = methodNameOf(p);
+      if (m) { const l = byMethod.get(m); if (l) l.push(p); else byMethod.set(m, [p]); }
+    },
+  } as any);
+  const from = (exact ?? inner) as NodePath<t.Function> | null;
+  if (!from) return null;
+
+  // 这个函数自己（不进里面的函数）return 出去的调用
+  const returnedCalls = (f: NodePath<t.Function>): t.CallExpression[] => {
+    const out: t.CallExpression[] = [];
+    const unwrap = (e: t.Node | null | undefined, depth = 0): void => {
+      if (!e || depth > 8) return;
+      if (t.isAwaitExpression(e) || t.isParenthesizedExpression(e)) { unwrap(t.isAwaitExpression(e) ? e.argument : e.expression, depth + 1); return; }
+      if (t.isSequenceExpression(e)) { unwrap(e.expressions[e.expressions.length - 1], depth + 1); return; }
+      if (t.isConditionalExpression(e)) { unwrap(e.consequent, depth + 1); unwrap(e.alternate, depth + 1); return; }
+      if (t.isLogicalExpression(e)) { unwrap(e.left, depth + 1); unwrap(e.right, depth + 1); return; }
+      if (t.isCallExpression(e)) {
+        // Promise.resolve(x)：返回值就是 x 的
+        if (t.isMemberExpression(e.callee) && memberName(e.callee) === 'resolve' && e.arguments.length === 1) { unwrap(e.arguments[0] as t.Node, depth + 1); return; }
+        out.push(e);
+      }
+    };
+    if (t.isArrowFunctionExpression(f.node) && !t.isBlockStatement(f.node.body)) unwrap(f.node.body);
+    f.traverse({
+      Function(p: NodePath) { p.skip(); },
+      ReturnStatement(p: NodePath<t.ReturnStatement>) { unwrap(p.node.argument); },
+    } as any);
+    return out;
+  };
+  // 调用的是哪个函数
+  const targetsOf = (c: t.CallExpression, f: NodePath<t.Function>): NodePath<t.Function>[] => {
+    const callee = c.callee;
+    if (t.isIdentifier(callee)) {
+      const b = f.scope.getBinding(callee.name);
+      if (!b) return [];
+      if (b.path.isFunctionDeclaration()) return [b.path as NodePath<t.Function>];
+      if (b.path.isVariableDeclarator() && b.constant) { const init = b.path.get('init') as NodePath; return init.isFunction() ? [init as NodePath<t.Function>] : []; }
+      return [];
+    }
+    const m = t.isMemberExpression(callee) ? memberName(callee) : null;
+    const defs = m ? byMethod.get(m) : undefined;
+    return defs && defs.length === 1 ? defs : [];
+  };
+
+  const seen = new Set<t.Node>();
+  const walk = (f: NodePath<t.Function>, path: VmChainStep[]): VmReturnChain | null => {
+    if (seen.has(f.node)) return null;
+    seen.add(f.node);
+    const steps = [...path, { name: fnNameOf(f) ?? methodNameOf(f) ?? '(匿名函数)', start: f.node.start ?? 0, end: f.node.end ?? 0 }];
+    const vm = hostOf.get(f.node);
+    if (vm) return { steps, vm };
+    if (steps.length > 4) return null;
+    for (const c of returnedCalls(f)) for (const g of targetsOf(c, f)) { const r = walk(g, steps); if (r) return r; }
+    return null;
+  };
+  return walk(from, []);
 }

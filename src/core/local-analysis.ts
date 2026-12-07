@@ -23,7 +23,7 @@ import { argFields, type ArgAsk } from './arg-fields.js';
 import { uuidSources, uuidGensNamed, type UuidSource, type UuidGen } from './uuid-detect.js';
 import { parseSm2Cipher, verifySm2, sm2KeySpots, sm2KeyUses, sm2SignMatch, type Sm2KeySpot, type Sm2KeyUse, type Sm2Verified, type Sm2SignMatch } from './sm2.js';
 import { rsaDecryptWithKeys, rsaKeySpots, type RsaKeyDecrypt, type RsaKeySpot } from './rsa-key.js';
-import { detectInterpreters } from './jsvmp.js';
+import { detectInterpreters, vmReturnChain, type VmInterpreter, type VmChainStep } from './jsvmp.js';
 import { viewGain, sourceMayName, stringTableHas, type ViewGain } from './view-gain.js';
 
 /** 一个函数在原文里的范围和它的参数个数、名字（按定义位置在页面里找函数对象用） */
@@ -115,10 +115,14 @@ export type LocalJob =
   /** 代码里写着的 RSA 密钥（私钥、公钥） */
   | { job: 'rsa-key-spots'; code: string }
   /** 2026-12-06 chng（瑞数）：调用栈上的一帧在不在 JSVMP 解释器里（任意脚本，含 eval 生成的；只看代码形状） */
-  | { job: 'vm-interpreters'; code: string };
+  | { job: 'vm-interpreters'; code: string }
+  /** 从 fnStart 处的函数沿 return 的调用往下追，追到字节码解释器所在的函数（jsvmp.ts vmReturnChain） */
+  | { job: 'vm-return-chain'; code: string; fnStart: number };
 
 /** 认出的一个解释器（vm-interpreters）：函数的起止、分发的写法、处理分支有几个、字节码多长（字面量时） */
 export interface VmInterpreterSpot { fnName: string | null; fn: { start: number; end: number } | null; loop: { start: number; end: number }; dispatch: 'switch' | 'table' | 'if-tree'; confidence: 'high' | 'medium'; handlers: number; programLength: number | null }
+/** vm-return-chain：起点函数到解释器所在函数的每一步，和那个解释器（依据原样给，字段结论里不写算法） */
+export interface VmReturnChainSpot { steps: VmChainStep[]; spot: VmInterpreterSpot & { evidence: string[] } }
 
 export interface SitesResult { sites: DecryptSite[]; literals: SecretSource[] }
 export interface CipherResult { hit: CipherHit | null; stats: CipherSearchStats }
@@ -149,7 +153,7 @@ export interface DigestResult {
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[] }
 /** field-scan 的结果。gain：还原视图比原文多得出什么（要等还原视图）；null 时 writers 是原文里的写入位置 */
 export interface FieldScan { gain: ViewGain; writers: FieldWriter[] | null }
-export type LocalResult = FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow;
+export type LocalResult = FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow;
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -228,6 +232,14 @@ function variantsOf(findings: CryptoFinding[][]): DigestKind[] {
   const out: DigestKind[] = [];
   for (const fs of findings) for (const k of variantsFromFindings(fs)) if (!out.some((x) => x.name === k.name && (x.changes ?? []).join() === (k.changes ?? []).join())) out.push(k);
   return out;
+}
+
+/** 认出的解释器 → 交回面板的摘要（不带语法树节点） */
+function vmSpot(v: VmInterpreter): VmInterpreterSpot {
+  return {
+    fnName: v.fnName, fn: v.fn && typeof v.fn.start === 'number' && typeof v.fn.end === 'number' ? { start: v.fn.start, end: v.fn.end } : null,
+    loop: { start: v.loop.start ?? 0, end: v.loop.end ?? 0 }, dispatch: v.dispatch, confidence: v.confidence, handlers: v.handlers.length, programLength: v.programLength ?? null,
+  };
 }
 
 export function runLocalJob(j: LocalJob): LocalResult {
@@ -352,9 +364,11 @@ function runJob(j: LocalJob): LocalResult {
     case 'rsa-key-spots':
       return rsaKeySpots(j.code);
     case 'vm-interpreters':
-      return detectInterpreters(astOnce(j.code) as any).slice(0, 12).map((v): VmInterpreterSpot => ({
-        fnName: v.fnName, fn: v.fn && typeof v.fn.start === 'number' && typeof v.fn.end === 'number' ? { start: v.fn.start, end: v.fn.end } : null,
-        loop: { start: v.loop.start ?? 0, end: v.loop.end ?? 0 }, dispatch: v.dispatch, confidence: v.confidence, handlers: v.handlers.length, programLength: v.programLength ?? null,
-      }));
+      // 2026-12-07：原来截到前 12 个。一份 SDK 脚本里认出 29 个，签名用的那几个排在第 13 个以后，帧对不上（vmOfFrame）。每个只有一百多字节
+      return detectInterpreters(astOnce(j.code) as any).slice(0, 200).map(vmSpot);
+    case 'vm-return-chain': {
+      const c = vmReturnChain(astOnce(j.code) as any, j.fnStart);
+      return c ? { steps: c.steps, spot: { ...vmSpot(c.vm), evidence: c.vm.evidence } } : null;
+    }
   }
 }
