@@ -474,6 +474,15 @@ export function formulaText(m: DigestMatch): string {
   return call + (m.slice ? ' 的十六进制的第 ' + (m.slice.from + 1) + '～' + m.slice.to + ' 个字符' : '') + '，写成' + (/^[A-Za-z]/.test(m.output) ? ' ' : '') + m.output;
 }
 
+/**
+ * 2026-12-07 用户：「把加密相关参数的放一个框里包括要加密的消息什么的」。实际送进摘要的消息（各段照顺序拼起来；套了两层时是里面一层的输入）
+ * 和 HMAC 的密钥，给参数框用
+ */
+export function formulaInput(m: DigestMatch): { message: string; key?: string; inner?: boolean } {
+  const message = m.parts.map((p) => ('sep' in p ? p.sep : p.text)).join('');
+  return { message, ...(m.hmacKey ? { key: m.hmacKey.text } : {}), ...(m.inner ? { inner: true } : {}) };
+}
+
 /** 各段的值（核对时照着拼） */
 export function formulaValues(m: DigestMatch): string[] {
   const out: string[] = [];

@@ -14,7 +14,7 @@ import { callerChain, moduleAt, type ChainImport, type ChainResult } from './cal
 import { modPowEntries, matchModPow, decryptByModPow, modulusSpot, type BigCall, type RsaVerdict, type RsaCallDecrypt } from './rsa-check.js';
 import { searchCipher, decodeOnly, type SecretSource, type CipherHit, type CipherSearchStats } from './cipher-search.js';
 import { detectCryptoConstants, hashCandidates, type CryptoFinding } from './crypto-detect.js';
-import { recomputeDigest, variantsFromFindings, formulaText, formulaValues, type Atom, type DigestKind } from './field-verdict.js';
+import { recomputeDigest, variantsFromFindings, formulaText, formulaValues, formulaInput, type Atom, type DigestKind } from './field-verdict.js';
 import { decryptCandidates, outsideRefsFor, outsideRefFor, type DecryptCandidate, type OutsideRef } from './response-decode.js';
 import { planFunctionExport, pageFunctionAt, nestedFnRanges, type ExportPlan, type ExportReject, type PageFunctionRef } from './function-export.js';
 import { cryptoEntries, matchCalls, explainText, jsonForms, paramsAt, traceFns, computedHeaderWrites, valueAssigns, valueFlow, ownNames, type ValueFlow, type TraceFn, type CryptoEntry, type RecordedCall, type CallSearch, type TextPart } from './crypto-calls.js';
@@ -25,6 +25,9 @@ import { parseSm2Cipher, verifySm2, sm2KeySpots, sm2KeyUses, sm2SignMatch, type 
 import { rsaDecryptWithKeys, rsaKeySpots, type RsaKeyDecrypt, type RsaKeySpot } from './rsa-key.js';
 import { detectInterpreters, vmReturnChain, type VmInterpreter, type VmChainStep } from './jsvmp.js';
 import { viewGain, sourceMayName, stringTableHas, type ViewGain } from './view-gain.js';
+import { xorEnvelope, scriptLiterals, type EnvelopeSample, type XorEnvelope } from './xor-envelope.js';
+import { charTableOf, type CharTable } from './char-table.js';
+import { envelopeWriter, type EnvelopeWriter } from './envelope-writer.js';
 
 /** 一个函数在原文里的范围和它的参数个数、名字（按定义位置在页面里找函数对象用） */
 export interface FnAt { start: number; end: number; arity: number; names: string[] }
@@ -117,7 +120,11 @@ export type LocalJob =
   /** 2026-12-06 chng（瑞数）：调用栈上的一帧在不在 JSVMP 解释器里（任意脚本，含 eval 生成的；只看代码形状） */
   | { job: 'vm-interpreters'; code: string }
   /** 从 fnStart 处的函数沿 return 的调用往下追，追到字节码解释器所在的函数（jsvmp.ts vmReturnChain） */
-  | { job: 'vm-return-chain'; code: string; fnStart: number };
+  | { job: 'vm-return-chain'; code: string; fnStart: number }
+  /** 自定义编码的信封（分段明文 → 循环密钥异或 → Base64）：这一页带这个字段的各次请求一起认，认出来再在脚本里找写入位置。stack：这次请求的调用栈经过这个脚本 */
+  | { job: 'xor-lead'; samples: EnvelopeSample[]; field: string; scripts: { code: string; stack: boolean }[] };
+/** xor-lead 的结果：writer.script 是传进来的 scripts 里的下标 */
+export interface XorLead { env: XorEnvelope; writer: { script: number; w: EnvelopeWriter } | null }
 
 /** 认出的一个解释器（vm-interpreters）：函数的起止、分发的写法、处理分支有几个、字节码多长（字面量时） */
 export interface VmInterpreterSpot { fnName: string | null; fn: { start: number; end: number } | null; loop: { start: number; end: number }; dispatch: 'switch' | 'table' | 'if-tree'; confidence: 'high' | 'medium'; handlers: number; programLength: number | null }
@@ -142,6 +149,11 @@ export interface DigestResult {
     text: string;
     /** 各段的值（formulaValues） */
     values: string[];
+    /** 实际送进摘要的消息（套了两层时是里面一层的输入）、HMAC 的密钥（formulaInput，参数框用） */
+    message?: string;
+    key?: string;
+    /** 套了两层：message 是里面一层的输入 */
+    inner?: boolean;
     /** 参与的值（拼进去的各段、套在外面的盐、HMAC 的密钥） */
     atoms: Atom[];
   };
@@ -153,7 +165,7 @@ export interface DigestResult {
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[] }
 /** field-scan 的结果。gain：还原视图比原文多得出什么（要等还原视图）；null 时 writers 是原文里的写入位置 */
 export interface FieldScan { gain: ViewGain; writers: FieldWriter[] | null }
-export type LocalResult = FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow;
+export type LocalResult = XorLead | FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow;
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -292,7 +304,7 @@ function runJob(j: LocalJob): LocalResult {
       const m = r.match;
       return {
         match: m ? {
-          kindName: m.kind.name, ...(m.kind.changes ? { changes: m.kind.changes } : {}), hmac: !!m.hmacKey, text: formulaText(m), values: formulaValues(m),
+          kindName: m.kind.name, ...(m.kind.changes ? { changes: m.kind.changes } : {}), hmac: !!m.hmacKey, text: formulaText(m), values: formulaValues(m), ...formulaInput(m),
           atoms: [...m.parts.filter((p): p is Atom => !('sep' in p)), ...(m.inner?.tail ? [m.inner.tail] : []), ...(m.hmacKey ? [m.hmacKey] : [])],
         } : null,
         kinds: r.kinds, tried: r.tried, ms: r.ms, timedOut: r.timedOut,
@@ -370,5 +382,40 @@ function runJob(j: LocalJob): LocalResult {
       const c = vmReturnChain(astOnce(j.code) as any, j.fnStart);
       return c ? { steps: c.steps, spot: { ...vmSpot(c.vm), evidence: c.vm.evidence } } : null;
     }
+    case 'xor-lead': return xorLead(j);
   }
+}
+
+// 每个脚本的字符串字面量、写死的数、拼字的字符表（同一批脚本接着点别的字段时不再读；留最近的 40 个）
+const scriptLits = new Map<string, { strings: string[]; numbers: number[]; ct: CharTable | null }>();
+function scriptLitsOf(code: string): { strings: string[]; numbers: number[]; ct: CharTable | null } {
+  const key = astKey(code);
+  const hit = scriptLits.get(key);
+  if (hit) { scriptLits.delete(key); scriptLits.set(key, hit); return hit; }
+  const l = scriptLiterals(code);
+  const ct = charTableOf(code, () => astOf(code));
+  const v = { strings: ct ? [...l.strings, ...ct.aliases.values()] : l.strings, numbers: l.numbers, ct };
+  scriptLits.set(key, v);
+  while (scriptLits.size > 40) scriptLits.delete(scriptLits.keys().next().value as string);
+  return v;
+}
+/**
+ * 2026-12-07 七麦 analysis：认「分段明文 → 循环密钥异或 → Base64」这一类（core/xor-envelope.ts），认出来了再找写入位置：
+ * 含时间那段减去的数的脚本、有拼字字符表的脚本、这次请求调用栈上的脚本，最多看 20 个（core/envelope-writer.ts）。
+ * 只读值和源码；在 Worker 里做（读每个脚本的字面量、解析找写入位置都不轻，不放在面板的主线程上）
+ */
+function xorLead(j: { samples: EnvelopeSample[]; field: string; scripts: { code: string; stack: boolean }[] }): XorLead | null {
+  const lits = j.scripts.map((s) => scriptLitsOf(s.code));
+  // 有字符表的、调用栈上的脚本的字面量排在前面（字面量多时后面的会被截掉）
+  const order = j.scripts.map((_, i) => i).sort((a, b) => Number(!!lits[b].ct || j.scripts[b].stack) - Number(!!lits[a].ct || j.scripts[a].stack));
+  const env = xorEnvelope(j.samples, { literals: order.flatMap((i) => lits[i].strings), numbers: order.flatMap((i) => lits[i].numbers) });
+  if (!env) return null;
+  const nums = env.segs.flatMap((s) => (s.role.kind === 'time-offset' && s.role.literal !== null ? [String(s.role.literal)] : []));
+  const cand = order.filter((i) => nums.some((n) => j.scripts[i].code.includes(n)) || !!lits[i].ct || j.scripts[i].stack).slice(0, 20);
+  for (const i of cand) {
+    let w: EnvelopeWriter | null = null;
+    try { w = envelopeWriter(j.scripts[i].code, env, j.field, lits[i].ct, astOf(j.scripts[i].code)); } catch { w = null; }
+    if (w) return { env, writer: { script: i, w } };
+  }
+  return { env, writer: null };
 }

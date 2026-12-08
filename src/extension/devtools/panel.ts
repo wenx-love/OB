@@ -50,6 +50,9 @@ import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextP
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
 import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, wasmCallGraph, dataHasText, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
+import type { XorEnvelope, EnvelopeSample, EnvelopeRole, HiddenString } from '../../core/xor-envelope.js';
+import type { EnvelopeWriter } from '../../core/envelope-writer.js';
+import type { XorLead } from '../../core/local-analysis.js';
 import { glueImportUses, glueExportCalls, wasmBuilders, webpackModuleAt, type WasmBuilder, type GlueCall } from '../../core/wasm-glue.js';
 import { wasmFrameUrl } from '../debugger/wasm-frames.js';
 import { describeCall, type ProcCall } from '../../core/call-process.js';
@@ -4163,6 +4166,14 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
     const m = dg.match;
     out.push(provHead('ok', '加密方式', (m.hmac ? 'HMAC-' : '') + m.kindName + (m.changes ? '（不是标准的：常量改过，改的地方见下面）' : '（标准的）')));
     out.push(provLine('info', '这个值 = ' + m.text));
+    // 2026-12-07 用户（截图：AES 的密钥框）：「其它的加密能不能也像AES这样，清楚一点，把加密相关参数的放一个框里包括要加密的消息什么的」。
+    // 实际送进摘要的消息、HMAC 的密钥、WASM 内存里取到的盐放进一个框；各段的值、字面量写在哪照旧写在框下面
+    const memOf = (t: string): string => { const w = wasmMemTokens.get(t); return w ? ' · ' + w.fn + ' 返回时在模块的内存里，脚本里没有' : ''; };
+    const boxRows: ParamRow[] = [];
+    if (m.message !== undefined) boxRows.push({ k: m.inner ? '里层的输入' : '消息', v: m.message, m: m.message.length + ' 个字符' });
+    if (m.key !== undefined) boxRows.push({ k: '密钥', v: m.key, m: m.key.length + ' 个字符' + (m.atoms.find((a) => a.text === m.key) ? ' · ' + m.atoms.find((a) => a.text === m.key)!.label : '') + memOf(m.key) });
+    for (const t of new Set(m.atoms.filter((a) => a.kind === 'salt' && a.text !== m.key && wasmMemTokens.has(a.text)).map((a) => a.text))) boxRows.push({ k: '盐', v: t, m: t.length + ' 个字符' + memOf(t) });
+    if (boxRows.length) out.push(paramBox(boxRows));
     for (const x of m.values) out.push(provLine('info', '其中 ' + x));
     // 同一个字面量在前后各用一次（盐 + … + 盐）：写在哪只写一次
     const placed = new Set<string>();
@@ -4173,9 +4184,6 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
       const spot = codeSpot(at.sc, at.code, at.at, at.restored);
       out.push(provLink('info', a.label + ' 写在 ' + spot.text + '（点这里定位）', '在代码里定位这个字面量', spot.jump));
     }
-    // 密钥是 WASM 内存里的串：脚本里没有它的位置可点，值写进参数框
-    const memKeys = m.atoms.filter((a) => a.kind === 'salt' && wasmMemTokens.has(a.text));
-    if (memKeys.length) out.push(paramBox([...new Set(memKeys.map((a) => a.text))].map((t) => (m.hmac ? '密钥：' : '盐：') + JSON.stringify(t) + '——' + wasmMemTokens.get(t)!.fn + ' 返回时在模块的内存里（' + t.length + ' 个字符），脚本里没有')));
     for (const c of m.changes ?? []) out.push(provLine('warn', '与标准 ' + m.kindName.replace('改过的 ', '') + ' 不同的地方：' + c + '（别的都与标准相同：只换这几个常量就算出了线上的值）'));
     out.push(provEvidence('依据：用这次请求里的值在本地' + (m.changes ? '按改过的常量' : '按标准实现') + '重算，结果与这个值一个字符不差'));
     return out;
@@ -6364,23 +6372,21 @@ function jsonSourcesNear(c: CallRecordRow, atoms: Atom[]): { label: string; text
   }
   return out;
 }
-async function explainCallValue(what: string, a: CallValue, as: string | undefined, atoms: Atom[], alive: () => boolean, c: CallRecordRow): Promise<HTMLElement[] | null> {
-  const out: HTMLElement[] = [];
-  const who = what.startsWith('参数') ? '（' : '（变量 ' + a.name + (a.frame > 0 ? '，往上第 ' + a.frame + ' 帧' : '') + '，';
-  if (a.h !== undefined) {
-    out.push(provLine('info', what + who + a.h.length / 2 + ' 个字节，下面是十六进制）：'));
-    out.push(bodyBlock(a.h, { encoded: true }));
-    return out;
-  }
+/**
+ * 记录到的一个参数（消息、密钥……）：参数框里的一行（值本身、长度、变量名），拼成它的式子（"appCode=" + 请求体字段 data.appCode + …），
+ * 和框下面的说明（其中哪一段写在脚本里、是哪个函数返回的、其余是调用时算出来的）
+ */
+async function explainCallParam(what: string, a: CallValue, as: string | undefined, atoms: Atom[], alive: () => boolean, c: CallRecordRow): Promise<{ row: ParamRow; formula: string | null; notes: HTMLElement[] } | null> {
+  const notes: HTMLElement[] = [];
+  const named = what.startsWith('参数') ? '' : '变量 ' + a.name + (a.frame > 0 ? '（往上第 ' + a.frame + ' 帧）' : '');
+  if (a.h !== undefined) return { row: { k: what, v: a.h, m: a.h.length / 2 + ' 个字节，十六进制' + (named ? ' · ' + named : '') }, formula: null, notes };
   const s = a.s ?? '';
   const parts = (await localTry<TextPart[]>({ job: 'explain-text', text: s, atoms: atoms.filter((x) => x.kind !== 'salt').map((x) => ({ label: x.label, text: x.text })), json: /[{[]/.test(s) ? jsonSourcesNear(c, atoms) : [] }, 'field', '加密方式核对：拆 ' + what + ' 出错')) ?? [{ text: s }];
   if (!alive()) return null;
   const labelled = parts.some((p) => p.label);
   // 「参数 t」后面接中文时空一格：参数 t 不在这次请求里
   const whatSp = /[!-~]$/.test(what) ? what + ' ' : what;
-  out.push(provLine('info', what + who + s.length + ' 个字符' + (as === 'latin1' ? '，每个字符当一个字节' : '') + '）'
-    + (labelled ? ' = ' + parts.map((p) => p.label ?? quoteShort(p.text)).join(' + ') : '：')));
-  out.push(bodyBlock(s, { plain: true }));
+  const out = notes;
   // 对不上请求里的值的几段：是不是写死在脚本、页面里（先在这次调用的调用栈经过的脚本里找）
   let unknown = 0;
   const stack = stackSources(c);
@@ -6406,6 +6412,24 @@ async function explainCallValue(what: string, a: CallValue, as: string | undefin
     const pointed = !!outermostHolder(c, a);
     out.push(provLine('info', labelled || parts.length > 1 ? '其余对不上的部分不在这次请求里，也不是脚本或页面 HTML 里写死的值：是调用时算出来的'
       : whatSp + '不在这次请求里，也不是脚本或页面 HTML 里写死的值：是调用时算出来的' + (pointed ? '（怎么算的，看下面调用栈里标着「' + whatSp + '在…」的那一行）' : '（是从更上面的调用一路传下来的，看下面的调用栈）')));
+  }
+  return { row: { k: what, v: s, m: s.length + ' 个字符' + (as === 'latin1' ? '，每个字符当一个字节' : '') + (named ? ' · ' + named : '') }, formula: labelled ? parts.map((p) => p.label ?? quoteShort(p.text)).join(' + ') : null, notes };
+}
+/** 同上，一个参数单独写：「消息（变量 x，N 个字符） = … + …」一行、值、说明（不在参数框里的地方用） */
+async function explainCallValue(what: string, a: CallValue, as: string | undefined, atoms: Atom[], alive: () => boolean, c: CallRecordRow): Promise<HTMLElement[] | null> {
+  const p = await explainCallParam(what, a, as, atoms, alive, c);
+  if (!p) return null;
+  const who = what.startsWith('参数') ? '（' : '（变量 ' + a.name + (a.frame > 0 ? '，往上第 ' + a.frame + ' 帧' : '') + '，';
+  if (a.h !== undefined) return [provLine('info', what + who + a.h.length / 2 + ' 个字节，下面是十六进制）：'), bodyBlock(a.h, { encoded: true })];
+  const s = a.s ?? '';
+  return [provLine('info', what + who + s.length + ' 个字符' + (as === 'latin1' ? '，每个字符当一个字节' : '') + '）' + (p.formula ? ' = ' + p.formula : '：')), bodyBlock(s, { plain: true }), ...p.notes];
+}
+/** 几个参数放进一个框（extra：不是记录到的参数、另外算出来的，如由私钥算出的公钥），各自是怎么拼成的、说明写在框下面 */
+function paramsBlock(ps: { row: ParamRow; formula: string | null; notes: HTMLElement[] }[], extra: ParamRow[] = []): HTMLElement[] {
+  const out: HTMLElement[] = [paramBox([...ps.map((p) => p.row), ...extra])];
+  for (const p of ps) {
+    if (p.formula) out.push(provLine('info', p.row.k + ' = ' + p.formula));
+    out.push(...p.notes);
   }
   return out;
 }
@@ -6536,11 +6560,17 @@ async function rsaLines(rsa: RsaVerdict, c: CallRecordRow, r: NetworkRequestInfo
     ? provHead('warn', '加密方式', 'RSA ' + (priv ? '私钥运算' : '公钥加密') + '，填充不确定')
     : provHead('ok', '加密方式', 'RSA ' + (priv ? '私钥运算（签名）' : '公钥加密') + '，' + padText + (rsa.reversed ? '（不是标准的：明文是倒过来放进去的）' : pad.kind === 'none' ? '' : '（标准的）')));
   if (pad.kind === 'unknown') out.push(provEvidence('模幂是确定的（见下面的依据）；底数按模的长度写开，对不上 PKCS#1 v1.5、OAEP（SHA-1 / SHA-256，空标签），也不是直接的明文：填充是页面自己的，或用了别的摘要、带标签的 OAEP'));
-  out.push(provLine('info', '这个值 = 底数^e mod n，写成 ' + rsa.output + '。模 n：' + rsa.bits + ' 位；指数 e：' + (eBits <= 53 ? Number(e) + '（0x' + rsa.e + '）' : eBits + ' 位')));
+  out.push(provLine('info', '这个值 = 底数^e mod n，写成 ' + rsa.output));
+  // 2026-12-07 用户：要加密的明文、模、指数放进一个框（和 AES 的密钥框一样）
+  const rsaRows: ParamRow[] = [];
   if (pad.kind !== 'unknown') {
-    out.push(provHead('info', pad.kind === 'pkcs1-sig' ? '填充里的内容' + (pad.digest ? '（' + pad.digest + ' 摘要）' : '') : '明文', '', rsa.reversed ? { hint: '填充里是倒着放的，这里已经正过来' } : {}));
-    out.push(bodyBlock(rsa.text ?? rsa.hex, rsa.text !== null ? { plain: true } : { encoded: true }));
+    const t = rsa.text;
+    rsaRows.push({ k: pad.kind === 'pkcs1-sig' ? '填充里的内容' : '明文', v: t ?? rsa.hex, m: (t !== null ? t.length + ' 个字符' : rsa.hex.length / 2 + ' 个字节，十六进制')
+      + (pad.kind === 'pkcs1-sig' && pad.digest ? ' · ' + pad.digest + ' 摘要' : '') + (rsa.reversed ? ' · 填充里是倒着放的，这里已经正过来' : '') });
   }
+  rsaRows.push({ k: '模 n', v: rsa.n, m: rsa.bits + ' 位，十六进制' });
+  rsaRows.push({ k: '指数 e', v: eBits <= 53 ? String(Number(e)) : rsa.e, m: eBits <= 53 ? '十六进制 0x' + rsa.e : eBits + ' 位，十六进制' });
+  out.push(paramBox(rsaRows));
   // 公钥（模）写在哪：调用栈上的脚本先找，再找别的脚本，再找更早的返回内容
   const onStack = c.frames.map((fr) => frameScriptOffset(fr)?.sc).filter((x): x is Script => !!x);
   const order = [...new Set([...onStack, ...scripts])].filter((sc) => sc.source.length <= 3_000_000).slice(0, 40);
@@ -6566,8 +6596,7 @@ async function rsaLines(rsa: RsaVerdict, c: CallRecordRow, r: NetworkRequestInfo
       if (spot) { keyLine = provLine('info', '公钥：是更早的返回内容给的（' + requestLabel({ method: x.method, url: x.url }) + '；' + (spot.how === 'der' ? '里面 Base64 的公钥解开后的模' : '里面十六进制的模') + '与记录到的模相同）'); break; }
     }
   }
-  out.push(keyLine ?? provLine('info', '公钥：脚本的字面量和更早的返回内容里都没找到这个模（是运行时拼出来或算出来的）。模（十六进制）：'));
-  if (!keyLine) out.push(bodyBlock(rsa.n, { encoded: true }));
+  out.push(keyLine ?? provLine('info', '公钥：脚本的字面量和更早的返回内容里都没找到这个模（是运行时拼出来或算出来的）'));
   const shape = pad.kind === 'pkcs1-enc' ? '底数按模的长度写开是 00 02 + ' + pad.random + ' 个非零的随机字节 + 00 + 明文'
     : pad.kind === 'pkcs1-sig' ? '底数按模的长度写开是 00 01 + ' + pad.fill + ' 个 FF + 00 + 内容'
     : pad.kind === 'oaep' ? '底数按 OAEP 用 MGF1（' + pad.hash + '）解开，数据块开头是空标签的 ' + pad.hash + ' 摘要，后面是 00…01 + 明文'
@@ -6648,8 +6677,10 @@ async function sm2VerdictLines(c: Sm2Cipher, ver: { v: Sm2Verified; call: CallRe
   // 公钥：记录到的加密那次调用的参数里有的，就是这次用的；没有记录时脚本里只有一个的照实写「只有这一个」
   const used = ver ? sm2KeyInCall(ver.outer ?? ver.call) : null;
   const usedAt = used ? keys.find((k) => k.key === used.key) ?? null : null;
-  const rows: string[] = [];
+  const rows: (string | ParamRow)[] = [];
   const clicks: { prefix: string; jump: () => void }[] = [];
+  // 2026-12-07 用户：要加密的明文也放进框里（核对出来的时候）
+  if (ver) { const t = utf8TextOf(ver.v.plain); rows.push({ k: '明文', v: t ?? [...ver.v.plain].map((b) => (b < 16 ? '0' : '') + b.toString(16)).join(''), m: t !== null ? t.length + ' 个字符' : ver.v.plain.length + ' 个字节，十六进制' }); }
   if (used) {
     rows.push('公钥：65 字节，十六进制 ' + used.key + '——加密时传进去的（' + (ver!.outer ?? ver!.call).label + ' 的参数 ' + used.name + '）' + (usedAt ? '，写在 ' + usedAt.text + (usedAt.jump ? '（点这里定位）' : '') : '；脚本的字面量里没有它（是运行时拼出来的或从接口取的）'));
     if (usedAt?.jump) clicks.push({ prefix: '公钥：', jump: usedAt.jump });
@@ -6686,9 +6717,6 @@ async function sm2VerdictLines(c: Sm2Cipher, ver: { v: Sm2Verified; call: CallRe
     }
   }
   if (ver) {
-    const t = utf8TextOf(ver.v.plain);
-    out.push(provHead('info', '明文', ''));
-    out.push(bodyBlock(t ?? [...ver.v.plain].map((b) => (b < 16 ? '0' : '') + b.toString(16)).join(''), t !== null ? { plain: true } : { encoded: true }));
     out.push(provEvidence('依据：' + ver.when + '页面调用了 ' + ver.call.label + '，记录到的输入' + (ver.v.from === 'c3' ? '是 x2 ‖ 明文 ‖ y2' : '以 x2 ‖ y2 开头') + '，(x2, y2) 在 SM2 曲线上。'
       + '用它在本地按标准的 KDF（SM3）算出 ' + n + ' 个字节的密钥流，与 C2 异或得出明文，再算 SM3(x2 ‖ 明文 ‖ y2)，与 C3 一个字节不差；C1 也在曲线上'));
     return out;
@@ -6830,10 +6858,14 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
   const inputs = async (m: CallMatch, c: CallRecordRow): Promise<boolean> => {
     const msg = m.msg !== undefined ? c.args[m.msg] : undefined;
     const key = m.key !== undefined ? c.args[m.key] : undefined;
-    if (msg) { const l = await explainCallValue('消息', msg, m.msgAs, atoms, alive, c); if (!l) return false; out.push(...l); }
+    // 2026-12-07 用户：消息、密钥放进一个框（和 AES 的密钥框一样），怎么拼成的写在框下面
+    const ps: { row: ParamRow; formula: string | null; notes: HTMLElement[] }[] = [];
+    const extra: ParamRow[] = [];
+    if (msg) { const p = await explainCallParam('消息', msg, m.msgAs, atoms, alive, c); if (!p) return false; ps.push(p); }
     const kt = key ? (key.s !== undefined ? 's' + key.s : 'h' + key.h) : '';
-    if (key && keysShown.has(kt)) out.push(provLine('info', '密钥与上面的是同一个'));
-    else if (key) { keysShown.add(kt); const l = await explainCallValue('密钥', key, m.keyAs, atoms, alive, c); if (!l) return false; out.push(...l); }
+    if (key && keysShown.has(kt)) extra.push({ k: '密钥', v: key.s ?? key.h ?? '', m: '与上面的是同一个' });
+    else if (key) { keysShown.add(kt); const p = await explainCallParam('密钥', key, m.keyAs, atoms, alive, c); if (!p) return false; ps.push(p); }
+    if (ps.length || extra.length) out.push(...paramsBlock(ps, extra));
     for (const ch of m.changes ?? []) out.push(provLine('warn', '与标准 ' + (m.kind ?? '').replace('改过的 ', '') + ' 不同的地方：' + ch + '（别的都与标准相同：只换这几个常量就算出了线上的值）'));
     return true;
   };
@@ -6931,17 +6963,21 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     const { m, call: c } = sm2s;
     shown = c;
     const shape = valueShape(v);
-    const hashText = m.hash === 'za' ? 'SM3withSM2：摘要 = SM3(Z ‖ 消息)，Z 按标准由用户 ID "' + m.userId + '" 和公钥算出' : m.hash === 'sm3' ? '摘要 = SM3(消息)，不带 Z 值' : '传进去的消息本身就是摘要';
+    const hashText = m.hash === 'za' ? 'SM3withSM2：摘要 = SM3(Z ‖ 消息)，Z 由用户 ID 和公钥按标准算出' : m.hash === 'sm3' ? '摘要 = SM3(消息)，不带 Z 值' : '传进去的消息本身就是摘要';
     out.push(provHead('ok', '加密方式', 'SM2 签名（' + hashText + '）'));
-    const arg = (i: number): string => '变量 ' + (c.args[i]?.name ?? '?');
-    out.push(provLine('info', '这个值 = 用' + (m.keyKind === 'private' ? '私钥（' + arg(m.key) + '）' : '公钥（' + arg(m.key) + '）对应的私钥') + '对消息（' + arg(m.msg) + '）做的 SM2 签名：r、s 两个 32 字节的整数'
+    out.push(provLine('info', '这个值 = 用' + (m.keyKind === 'private' ? '私钥' : '公钥对应的私钥') + '对消息做的 SM2 签名：r、s 两个 32 字节的整数'
       + (m.der ? '按 DER 写' : '接在一起') + '，写成' + (shape.enc === 'base64' || shape.enc === 'base64url' ? ' Base64' : '十六进制')
       + '。签名里有随机数，同样的消息每次签出来都不同，所以不重算比对，用公钥验签'));
+    // 2026-12-07 用户（截图：SM2 签名的几行）：消息、私钥、公钥、用户 ID 放进一个框（和 AES 的密钥框一样），消息怎么拼成的写在框下面
     const msgArg = c.args[m.msg];
-    if (msgArg) { const l = await explainCallValue('消息', msgArg, m.msgAs === 'utf8' ? undefined : m.msgAs, atoms, alive, c); if (!l) return null; out.push(...l); }
     const keyArg = c.args[m.key];
-    if (keyArg) { const l = await explainCallValue(m.keyKind === 'private' ? '私钥' : '公钥', keyArg, undefined, atoms, alive, c); if (!l) return null; out.push(...l); }
-    if (m.keyKind === 'private') { out.push(provLine('info', '公钥（由私钥算出，验签用这个）：')); out.push(bodyBlock(m.publicKey, { encoded: true })); }
+    const ps: { row: ParamRow; formula: string | null; notes: HTMLElement[] }[] = [];
+    if (msgArg) { const p = await explainCallParam('消息', msgArg, m.msgAs === 'utf8' ? undefined : m.msgAs, atoms, alive, c); if (!p) return null; ps.push(p); }
+    if (keyArg) { const p = await explainCallParam(m.keyKind === 'private' ? '私钥' : '公钥', keyArg, undefined, atoms, alive, c); if (!p) return null; ps.push(p); }
+    const extra: ParamRow[] = [];
+    if (m.keyKind === 'private') extra.push({ k: '公钥', v: m.publicKey, m: m.publicKey.length / 2 + ' 个字节，十六进制 · 由私钥算出，验签用这个' });
+    if (m.hash === 'za' && m.userId !== undefined) extra.push({ k: '用户 ID', v: m.userId, m: m.userId.length + ' 个字符 · 算 Z 值用的' + (m.userId === '1234567812345678' ? '（标准的默认值）' : '') });
+    out.push(...paramsBlock(ps, extra));
     out.push(provEvidence('依据：' + when(c) + '页面调用了 ' + c.label + '，用记录到的' + (m.keyKind === 'private' ? '私钥算出公钥' : '公钥') + '，对记录到的消息按标准 SM2 验这个值，验签通过'
       + (returned && returned.id === c.seq ? '；它的返回值' + (returned.retAs === 'hex' ? '（十六进制写的）' : '') + '换成' + (returned.output ?? '') + '就是这个值' : '')
       + '——消息、密钥、算法有一样不对都验不过'));
@@ -7129,6 +7165,125 @@ function envelopeLines(value: string, near: number): HTMLElement[] {
   return out;
 }
 
+// ── 自定义编码的信封：分段明文 → 循环密钥逐字符异或 → Base64 ──
+/**
+ * 2026-12-07 用户（七麦 analysis：「加密方式：不确定」「写入位置：没找到」，按标准 AES / SM4 / 3DES / DES / RC4 试了 27055 种组合）：
+ * 「这条的关键不是再试更多标准算法，而是让插件认识 @# 结构 + 固定 XOR + 伪 Base64 这一类自定义编码；七麦只是其中一个样本」。
+ * 这一页里带这个字段的各个请求（不同接口）一起看：脚本里的字面量先各当一次密钥，再用接口路径当已知明文反推循环的密钥（core/xor-envelope.ts），
+ * 解出来的明文分段认出各是什么，除了路径还有一段在请求里核对上了才认；认出来就不再试标准的摘要、密文。
+ * 写入位置用解出来的东西回到脚本里找：时间那段减去的写死的数、用同一个密钥藏起来的字段名（core/envelope-writer.ts），
+ * 拼字别名按作用域换回字面量给人看（core/char-table.ts）。都在本地分析的 Worker 里做（xor-lead）；只读值和源码，不执行页面的代码
+ */
+interface XorLeadView { env: XorEnvelope; samples: EnvelopeSample[]; w: EnvelopeWriter | null; sc: Script | null }
+/** 一个请求当信封的样本：接口路径、地址里别的参数（按先后）、正文第一层的字段，都不含这个字段自己 */
+function envelopeSampleOf(x: NetworkRequestInfo, f: WireField, value: string): EnvelopeSample | null {
+  let u: URL;
+  try { u = new URL(x.url); } catch { return null; }
+  const query: { name: string; value: string }[] = [];
+  u.searchParams.forEach((v, k) => { if (!(f.where === 'query' && k === f.field)) query.push({ name: k, value: v }); });
+  const body = wireFieldsOf(x).filter((g) => (g.where === 'form' || g.where === 'body') && !/[.[]/.test(g.path) && !(g.where === f.where && g.path === f.path)).map((g) => ({ name: g.path, value: g.value }));
+  return { value, path: u.pathname, query, body, time: x.time };
+}
+async function xorLeadFor(r: NetworkRequestInfo, f: WireField): Promise<XorLeadView | null> {
+  const v = f.value.trim();
+  if (v.length < 12 || !/^[A-Za-z0-9+/_-]+={0,2}$/.test(v)) return null;
+  const first = envelopeSampleOf(r, f, v);
+  if (!first) return null;
+  const samples: EnvelopeSample[] = [first];
+  const seen = new Set([v]);
+  for (const x of requests) {
+    if (samples.length >= 12) break;
+    if (x === r) continue;
+    const val = sameFieldIn(x, r, f).map((s) => s.trim()).find((s) => !seen.has(s));
+    if (!val) continue;
+    const s = envelopeSampleOf(x, f, val);
+    if (s) { samples.push(s); seen.add(val); }
+  }
+  const pool = scripts.filter((sc) => sc.source.length <= 3_000_000);
+  const onStack = new Set(r.frames.map((fr) => frameScriptOffset(fr)?.sc).filter((x): x is Script => !!x));
+  const res = await localTry<XorLead | null>({ job: 'xor-lead', samples, field: f.field, scripts: pool.map((sc) => ({ code: sc.source, stack: onStack.has(sc) })) }, 'field', '自定义编码核对出错');
+  if (!res) return null;
+  const sc = res.writer ? pool[res.writer.script] ?? null : null;
+  return { env: res.env, samples, w: sc ? res.writer!.w : null, sc };
+}
+/** 脚本里用同一个密钥藏起来的串：字段名、分隔符排在前面，最多列 6 个 */
+function hiddenList(found: HiddenString[], field: string, sep: string | null): string {
+  const rank = (t: string): number => (t === field ? 0 : t === sep ? 1 : 2);
+  const texts = [...new Set(found.map((h) => h.text))].sort((a, b) => rank(a) - rank(b));
+  return texts.slice(0, 6).map((t) => JSON.stringify(t) + (t === field ? '（就是这个字段名）' : t === sep ? '（分隔符）' : '')).join('、') + (texts.length > 6 ? ' 等 ' + texts.length + ' 个串' : '');
+}
+/** 明文的一段是什么（参数框里那一行的说明） */
+function envelopeSegText(role: EnvelopeRole, lead: XorLeadView): string {
+  switch (role.kind) {
+    case 'path': return '接口路径';
+    case 'fields-b64': {
+      const where = role.withBody ? '地址参数和正文字段' : '地址里别的参数';
+      // 这一页的值按字典序和照原来的先后拼出来一样（分不出）时，拼它的代码里有 .sort() 的照代码写
+      const sorted = role.order === 'sorted' || (role.order === 'either' && !!lead.w && /\.sort\(\)/.test(lead.w.code));
+      const order = sorted ? '按字典序排好' : role.order === 'given' ? '照原来的先后' : '';
+      return role.names.length
+        ? where + '（' + role.names.slice(0, 8).join('、') + (role.names.length > 8 ? ' 等 ' + role.names.length + ' 个' : '') + '）的值' + order + '拼起来（' + JSON.stringify(role.text.length > 60 ? role.text.slice(0, 60) + '…' : role.text) + '），再 Base64（UTF-8）'
+        : '空：这个请求' + (role.withBody ? '' : '地址里') + '没有别的参数（有参数时是它们的值' + order + '拼起来再 Base64）';
+    }
+    case 'b64': return 'Base64，解开是 ' + JSON.stringify(role.text.length > 60 ? role.text.slice(0, 60) + '…' : role.text);
+    case 'time-offset': return role.literal !== null
+      ? '发请求的时间（毫秒）减去 ' + role.literal + '（脚本里写死的）' + (role.rest !== null && role.rest !== 0 ? '，再减去约 ' + role.rest + '（不是写死的数，各次请求都一样）' : '')
+      : '发请求的时间（毫秒）减去约 ' + role.delta + '（各次请求都一样）';
+    case 'stamp': return '发请求的时间，' + role.unit + '时间戳';
+    case 'field': return '字段 ' + role.name + ' 的值';
+    case 'const': return lead.samples.length > 1 ? '各次请求都一样的常量' : '常量';
+    default: return '这一段认不出是什么';
+  }
+}
+function xorLeadLines(r: NetworkRequestInfo, f: WireField, lead: XorLeadView): HTMLElement[] {
+  const { env, w, sc } = lead;
+  const out: HTMLElement[] = [];
+  const L = env.key.length;
+  const segN = env.segs.length;
+  out.push(provHead('ok', '加密方式', '自定义编码：' + (env.sep ? '明文分 ' + segN + ' 段用 ' + JSON.stringify(env.sep) + ' 连起来，' : '') + '逐字符和 ' + L + ' 个字符的密钥循环异或，再 Base64'
+    + '（不是 AES、MD5、HMAC 这类标准算法）'));
+  // 密钥：脚本里有这个字面量的照它写；脚本自己用这个密钥藏了别的串的，按脚本的起点写；都没有就从明文第 1 个字符起写
+  const canon = env.literal ? { text: env.literal.text, shift: env.literal.shift } : w?.hidden ? { text: w.hidden.canon, shift: w.hidden.shift } : { text: env.key, shift: 0 };
+  const idx = canon.shift ? '(i + ' + canon.shift + ') % ' + L : 'i % ' + L;
+  out.push(provLine('info', '这个值 = Base64(明文 ⊕ 密钥)：明文第 i 个字符和密钥第 ' + idx + ' 个字符异或（i 从 0 数）。' + (env.utf8 ? '外层 Base64 是先 encodeURIComponent、再把 %XX 还原成字节的写法（等于 UTF-8 的 Base64）' : '')));
+  const keyFrom = env.literal ? '脚本里写着这个字面量'
+    : w?.hidden ? '脚本里没有直接写，是运行时算出来的；用这一页带它的各个请求（不同接口）的值和接口路径反推出来。脚本里还用它异或藏了 ' + hiddenList(w.hidden.found, f.field, env.sep)
+    : '用这一页带它的各个请求（不同接口）的值和接口路径反推出来；脚本里没有这个字面量';
+  const rows = ['密钥：' + JSON.stringify(canon.text) + '——' + L + ' 个字符，' + keyFrom, '明文：' + JSON.stringify(env.plains[0] ?? '') + '——' + (env.plains[0] ?? '').length + ' 个字符'];
+  env.segs.forEach((s, i) => rows.push('第 ' + (i + 1) + ' 段：' + JSON.stringify(s.text) + '——' + envelopeSegText(s.role, lead)));
+  out.push(paramBox(rows));
+  // 写入位置
+  if (w && sc) {
+    const spot = codeSpot(sc, sc.source, w.fnAt, false);
+    const what = w.interceptor ? 'axios 请求拦截器（interceptors.request.use 注册的函数）' : w.callee ? '传给 ' + w.callee + ' 的函数' : '函数';
+    out.push(provClick(provHead('ok', '写入位置', what + '——' + spot.text + (w.module ? '，webpack 模块 ' + w.module : '') + '（点这里定位）'), '在代码里定位这个函数', spot.jump));
+    const by = [...new Set(w.anchors.map((a) => (a.kind === 'number' ? '写死的数 ' + a.text : a.kind === 'name' ? '字段名 ' + JSON.stringify(a.text) : '用同一个密钥藏起来的字段名 ' + JSON.stringify(a.text) + '（解出来是 ' + f.field + '）')))];
+    out.push(provEvidence('依据：' + by.join('、') + ' 都在这个函数里', { hide: true }));
+    out.push(provLine('info', '拼这个值的代码（字符表拼出来的名字已换回字面量）：'));
+    out.push(bodyBlock(w.code, { plain: true }));
+  } else {
+    out.push(provHead('warn', '写入位置', '不确定', { hint: '算法和明文是从这一页的值反推出来的；已加载的脚本里没找到拼它的代码（时间那段减去的数、字段名），或者找到的不止一处、分不出是哪一处' }));
+  }
+  // 输入
+  const ins: string[] = [];
+  const consts: string[] = [];
+  for (const s of env.segs) {
+    const k = s.role.kind;
+    if (k === 'fields-b64' && s.role.kind === 'fields-b64') {
+      const sorted = s.role.order === 'sorted' || (s.role.order === 'either' && !!w && /\.sort\(\)/.test(w.code));
+      ins.push((s.role.withBody ? '别的地址参数和正文字段的值' : '别的地址参数的值') + (sorted ? '（按字典序拼接）' : ''));
+    }
+    else if (k === 'path') ins.push('接口路径');
+    else if (k === 'time-offset' || k === 'stamp') ins.push('Date.now()');
+    else if (k === 'field' && s.role.kind === 'field') ins.push('字段 ' + s.role.name);
+    if (s.role.kind === 'time-offset' && s.role.literal !== null) consts.push(String(s.role.literal));
+    if (k === 'const') consts.push(JSON.stringify(s.text));
+  }
+  if (env.sep) consts.push('分隔符 ' + JSON.stringify(env.sep));
+  consts.push('密钥 ' + JSON.stringify(canon.text));
+  out.push(provHead('info', '输入', [...new Set(ins)].join('、') + '；常量：' + consts.join('、')));
+  return out;
+}
 // ── WASM 写的字段 ──
 // 2026-12-07 gdtv.cn（用户：X-ITOUCHTV-Ca-Timestamp「写入位置：没找到」，要写成「WASM 导出函数 a 返回的 Map 字段」、加密方式写
 // 「WASM 内部 new Date().getTime()，毫秒时间戳」，Ca-Signature 不要在 JS 里爆破摘要；「最好是所有类似的网站都能分析出来，比如另一个网站是TimeStamp，也能分析出来」）。
@@ -7326,6 +7481,13 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   if (seq !== provSeq || !origin) return;
   if (origin.settled) lines.push(...origin.lines);
   if (origin.final) { out.replaceChildren(...lines); return; }
+  // 2026-12-07 七麦 analysis：「分段明文 → 循环密钥异或 → Base64」这一类认出来了：算法、明文各段、写入位置、输入都写出来，
+  // 不再试标准的摘要、密文（用户：「检测到 @# 结构后直接走自定义编码规则……不要 27055 种组合乱撞」）
+  if (!origin.settled) {
+    const xl = await xorLeadFor(r, f);
+    if (seq !== provSeq) return;
+    if (xl) { lines.push(...xorLeadLines(r, f, xl)); out.replaceChildren(...lines); return; }
+  }
   // 记录到的加密调用里有算出这个值的：马上写出来（加密位置、能重算的连算法一起），不用等找写入位置
   let recorded: RecordedVerdict | null = null;
   let sm2Settled = false;
@@ -8253,12 +8415,16 @@ function hitDetails(h: CipherHit): HTMLElement[] {
   if (ev) out.push(ev);
   return out;
 }
+/** 参数框里的一行，值原样写（不加引号、不转义）：k 名字，v 值本身，m 下面的小字（长度、变量名、来历） */
+interface ParamRow { k: string; v: string; m: string }
 /**
  * 2026-12-05 用户（截图：密钥、IV 两行）：「如果是有密钥、IV这种能不能像上面这样有个框把他们一起写进去」。
  * 参数（密钥、IV、口令、盐……）放进一个框，一个参数一行：左边是名字，右边上面是值本身（等宽字体），下面一行小字是长度、十六进制、来历。
- * 每一行的文字和原来那一行一样（「密钥：32 字节，"…"（十六进制 …）——记录到的变量 c」），只是分了几段、换了排法
+ * 每一行的文字和原来那一行一样（「密钥：32 字节，"…"（十六进制 …）——记录到的变量 c」），只是分了几段、换了排法。
+ * 2026-12-07 用户（截图：AES 的密钥框、SM2 签名的几行）：「其它的加密能不能也像AES这样，清楚一点，把加密相关参数的放一个框里包括要加密的消息什么的」。
+ * 也收 ParamRow（消息、私钥、公钥、用户 ID 这类值原样写的）；值超过 600 个字符的先显示前面一段，点一下展开
  */
-function paramBox(lines: string[]): HTMLDivElement {
+function paramBox(lines: (string | ParamRow)[]): HTMLDivElement {
   const box = document.createElement('div');
   box.className = 'req-params';
   box.dataset.role = 'params';
@@ -8266,6 +8432,22 @@ function paramBox(lines: string[]): HTMLDivElement {
   for (const line of lines) {
     const row = provLine('info', '');
     row.dataset.role = 'param';
+    if (typeof line !== 'string') {
+      row.append(span('pk', line.k + '：'));
+      const val = span('pv', '');
+      const full = line.v.length > 20_000 ? line.v.slice(0, 20_000) + '…（共 ' + line.v.length + ' 个字符）' : line.v;
+      const pt = span('pt', full.length > 600 ? full.slice(0, 600) + '…' : full);
+      if (full.length > 600) {
+        let open = false;
+        pt.title = '共 ' + line.v.length + ' 个字符：点一下展开 / 收起';
+        pt.style.cursor = 'pointer';
+        pt.addEventListener('click', () => { open = !open; pt.textContent = open ? full : full.slice(0, 600) + '…'; });
+      }
+      val.append(pt, span('pm', line.m));
+      row.append(val);
+      box.append(row);
+      continue;
+    }
     const cut = line.indexOf('：');
     const label = cut > 0 && cut <= 12 ? line.slice(0, cut + 1) : '';
     const rest = line.slice(label.length);
