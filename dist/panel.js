@@ -2111,7 +2111,7 @@ function computeCapturePlan(source, ownerStart, ast) {
   return found.plan ?? { supported: false, reason: "function node not found at the given offset", returns: [], paramNames: [] };
 }
 const _traverse = typeof _traverse$1 === "function" ? _traverse$1 : _traverse$1.default;
-const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const IDENT$1 = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const MAX_STRING_ARG = 2e3;
 const MAX_EXPRESSION = 1e3;
 const FINGERPRINT_EDGE = 120;
@@ -2201,7 +2201,7 @@ function bindsTo(declNode, fn) {
   return libExports.isVariableDeclarator(declNode) && declNode.init === fn;
 }
 function planManualCapture(script, functionEntry, functionName, callLocation) {
-  if (!IDENT.test(functionName)) return reject("invalid-input", "解码函数名不是合法标识符：" + functionName);
+  if (!IDENT$1.test(functionName)) return reject("invalid-input", "解码函数名不是合法标识符：" + functionName);
   if (!script || !script.scriptId || typeof script.source !== "string") return reject("invalid-input", "脚本信息不完整（缺少 scriptId 或源码）");
   const { ast } = getScriptAst(script);
   if (!ast) return reject("ast-unavailable", "脚本源码无法解析为 AST");
@@ -4571,10 +4571,10 @@ function hexBytes(h) {
   for (let i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16);
   return out;
 }
-const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64$1 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const B64_REV = (() => {
   const m = new Int16Array(128).fill(-1);
-  for (let i = 0; i < 64; i++) m[B64.charCodeAt(i)] = i;
+  for (let i = 0; i < 64; i++) m[B64$1.charCodeAt(i)] = i;
   m[45] = 62;
   m[95] = 63;
   return m;
@@ -4604,7 +4604,7 @@ function base64Of$1(b) {
   let s = "";
   for (let i = 0; i < b.length; i += 3) {
     const x = b[i] << 16 | (b[i + 1] ?? 0) << 8 | (b[i + 2] ?? 0);
-    s += B64[x >>> 18] + B64[x >>> 12 & 63] + (i + 1 < b.length ? B64[x >>> 6 & 63] : "=") + (i + 2 < b.length ? B64[x & 63] : "=");
+    s += B64$1[x >>> 18] + B64$1[x >>> 12 & 63] + (i + 1 < b.length ? B64$1[x >>> 6 & 63] : "=") + (i + 2 < b.length ? B64$1[x & 63] : "=");
   }
   return s;
 }
@@ -6041,7 +6041,7 @@ function memberValue(q, steps) {
   }
   if (!cur.isIdentifier()) return null;
   const b = cur.scope.getBinding(cur.node.name);
-  const lit = b && stableBinding(b, cur) ? literalOf(b) : null;
+  const lit = b && stableBinding(b, cur) ? literalOf$1(b) : null;
   if (!lit || !(names.length === 1 && lit.frozen || memberReadOnly(b))) return null;
   let v = lit.obj;
   for (const k of names) {
@@ -6053,7 +6053,7 @@ function memberValue(q, steps) {
   steps.push(show(q.node) + " = " + show(v.node));
   return v;
 }
-function literalOf(b) {
+function literalOf$1(b) {
   const init2 = b.path.get("init");
   if (init2.isObjectExpression()) return { obj: init2, frozen: false };
   if (!init2.isCallExpression() || init2.node.arguments.length !== 1) return null;
@@ -6080,7 +6080,7 @@ function memberReadOnly(b) {
   let v = memberRO.get(b);
   if (v === void 0) {
     memberRO.set(b, false);
-    const lit = literalOf(b);
+    const lit = literalOf$1(b);
     v = !!lit && harmlessMembersAreData(lit.obj.node) && !exposedObject(b) && b.referencePaths.every((r) => primitiveRead(r, lit.obj));
     memberRO.set(b, v);
   }
@@ -6802,7 +6802,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-FezEk8we.js",
+          "/assets/decoder-analysis.worker-BBOKd8mn.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -8842,8 +8842,8 @@ function memoryText(bytes) {
   let n = bytes.indexOf(0);
   if (n < 0) n = bytes.length;
   const head = bytes.slice(0, n);
-  const printable = head.length >= 2 && head.every((b) => b >= 32 && b < 127 || b === 9 || b === 10 || b === 13 || b >= 128);
-  if (printable) {
+  const printable2 = head.length >= 2 && head.every((b) => b >= 32 && b < 127 || b === 9 || b === 10 || b === 13 || b >= 128);
+  if (printable2) {
     try {
       return { text: new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(head)), printable: true };
     } catch {
@@ -11778,6 +11778,10 @@ function formulaText(m) {
   const call = m.hmacKey ? "HMAC-" + m.kind.name + "(密钥 = " + m.hmacKey.label + "，消息 = " + inner + ")" : m.kind.name + "(" + inner + ")";
   return call + (m.slice ? " 的十六进制的第 " + (m.slice.from + 1) + "～" + m.slice.to + " 个字符" : "") + "，写成" + (/^[A-Za-z]/.test(m.output) ? " " : "") + m.output;
 }
+function formulaInput(m) {
+  const message = m.parts.map((p) => "sep" in p ? p.sep : p.text).join("");
+  return { message, ...m.hmacKey ? { key: m.hmacKey.text } : {}, ...m.inner ? { inner: true } : {} };
+}
 function formulaValues(m) {
   const out = [];
   for (const p of [...m.parts, ...m.inner?.tail ? [m.inner.tail] : [], ...m.hmacKey ? [m.hmacKey] : []]) if (!("sep" in p) && p.kind !== "salt") out.push(p.label + " = " + quote(p.text));
@@ -13767,8 +13771,8 @@ function decodeOnly(value) {
 }
 function bytesLabel(b) {
   const t = utf8Text(b);
-  const printable = t !== null && /^[\x20-\x7e]+$/.test(t);
-  return printable ? JSON.stringify(t) + "（十六进制 " + hexOf$1(b) + "）" : "十六进制 " + hexOf$1(b);
+  const printable2 = t !== null && /^[\x20-\x7e]+$/.test(t);
+  return printable2 ? JSON.stringify(t) + "（十六进制 " + hexOf$1(b) + "）" : "十六进制 " + hexOf$1(b);
 }
 function cipherName(h) {
   return (h.algo === "AES" ? "AES-" + h.keyBits : h.algo) + (h.mode ? "-" + h.mode : "");
@@ -16366,6 +16370,637 @@ function stringTableHas(ast, names) {
   }
   return hit;
 }
+const B64 = /^[A-Za-z0-9+/]*={0,2}$/;
+const B64URL = /^[A-Za-z0-9_-]*={0,2}$/;
+function b64Bytes(s) {
+  const t = s.trim();
+  const url = !B64.test(t) && B64URL.test(t);
+  if (!url && !B64.test(t)) return null;
+  const n = t.replace(/=+$/, "");
+  if (n.length % 4 === 1) return null;
+  const std = url ? n.replace(/-/g, "+").replace(/_/g, "/") : n;
+  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const out = [];
+  let buf = 0, bits = 0;
+  for (const ch of std) {
+    buf = buf << 6 | A.indexOf(ch);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push(buf >> bits & 255);
+    }
+  }
+  return { bytes: new Uint8Array(out), url };
+}
+function charsOf(b) {
+  if (b.every((x) => x < 128)) return { codes: Array.from(b), utf8: false };
+  try {
+    const s = new TextDecoder("utf-8", { fatal: true }).decode(b);
+    const codes = Array.from(s, (c) => c.charCodeAt(0));
+    return codes.every((c) => c < 256) ? { codes, utf8: true } : null;
+  } catch {
+    return null;
+  }
+}
+const printable = (c) => c >= 32 && c <= 126;
+function fromCodes(codes) {
+  let s = "";
+  for (let i = 0; i < codes.length; i += 4096) s += String.fromCharCode(...Array.prototype.slice.call(codes, i, i + 4096));
+  return s;
+}
+function b64Text(s) {
+  if (s === "") return "";
+  if (s.length < 4 || s.length % 4 !== 0) return null;
+  const b = b64Bytes(s);
+  if (!b || b.url) return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(b.bytes);
+  } catch {
+    return null;
+  }
+}
+const MAX_BYTES = 8192;
+function* keyCandidates(cs, maxLen, budget) {
+  const order = [...cs].sort((a, b) => b.path.length - a.path.length);
+  for (let L = 1; L <= maxLen; L++) {
+    const key = new Int16Array(L).fill(-1);
+    const sols = /* @__PURE__ */ new Map();
+    const dfs = (k) => {
+      if (sols.size > 4 || budget.n <= 0) return;
+      if (k === order.length) {
+        if (key.every((x) => x >= 0)) {
+          const a = Array.from(key);
+          sols.set(a.join(","), a);
+        }
+        return;
+      }
+      const { codes: c, path: P } = order[k];
+      for (let p = 0; p + P.length <= c.length; p++) {
+        if (sols.size > 4 || --budget.n <= 0) return;
+        const set = [];
+        let ok = true;
+        for (let j = 0; j < P.length; j++) {
+          const ph = (p + j) % L;
+          const kv = c[p + j] ^ P.charCodeAt(j);
+          if (key[ph] < 0) {
+            if (!printable(kv)) {
+              ok = false;
+              break;
+            }
+            key[ph] = kv;
+            set.push(ph);
+          } else if (key[ph] !== kv) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) for (const x of order) {
+          for (let i = 0; i < x.codes.length; i++) {
+            const kk = key[i % L];
+            if (kk >= 0 && !printable(x.codes[i] ^ kk)) {
+              ok = false;
+              break;
+            }
+          }
+          if (!ok) break;
+        }
+        if (ok) dfs(k + 1);
+        for (const ph of set) key[ph] = -1;
+      }
+    };
+    dfs(0);
+    if (budget.n <= 0) return;
+    if (sols.size) yield { L, sols: [...sols.values()].slice(0, 4), more: sols.size > 4 };
+  }
+}
+function literalOf(key, literals) {
+  const L = key.length;
+  const k = fromCodes(key);
+  for (const lit of literals) {
+    if (lit.length !== L) continue;
+    const at = (lit + lit).indexOf(k);
+    if (at >= 0) return { text: lit, shift: at };
+  }
+  return null;
+}
+const isDigits = (s) => /^\d+$/.test(s);
+function separatorOf(plains, paths) {
+  const first = plains[0];
+  const cands = /* @__PURE__ */ new Set();
+  for (let n = 1; n <= 3; n++) for (let i = 0; i + n <= first.length; i++) {
+    const s = first.slice(i, i + n);
+    if (/^[^A-Za-z0-9"'`\\]+$/.test(s) && !/^[=+/]+$/.test(s)) cands.add(s);
+  }
+  let cut = null;
+  let best = null;
+  for (const s of cands) {
+    const counts = plains.map((p) => p.split(s).length - 1);
+    if (!counts.every((x) => x === counts[0]) || counts[0] < 1) continue;
+    const n = counts[0];
+    if (plains.every((p, i) => p.split(s).includes(paths[i]))) {
+      if (!cut || s.length > cut.s.length || s.length === cut.s.length && n > cut.n) cut = { s, n };
+    }
+    if (n >= 2 && (!best || n > best.n || n === best.n && s.length > best.s.length)) best = { s, n };
+  }
+  return (cut ?? best)?.s ?? null;
+}
+function roleOf(seg, idx, samples, segsOf, numbers, used) {
+  const s = samples[0];
+  const all = samples.map((x, i) => ({ x, g: segsOf[i]?.[idx], path: used[i] })).filter((y) => typeof y.g === "string");
+  if (all.every((y) => y.g === y.path)) return { role: { kind: "path" }, proof: false };
+  for (const withBody of [false, true]) {
+    if (withBody && !all.some((y) => y.x.body.length)) continue;
+    let sorted = true;
+    let given = true;
+    let some = false;
+    for (const y of all) {
+      const txt2 = b64Text(y.g);
+      const vals = (withBody ? [...y.x.query, ...y.x.body] : y.x.query).map((f) => f.value);
+      sorted &&= txt2 === [...vals].sort().join("");
+      given &&= txt2 === vals.join("");
+      some ||= !!txt2;
+      if (!sorted && !given) break;
+    }
+    if ((sorted || given) && some) {
+      const fs = withBody ? [...s.query, ...s.body] : s.query;
+      return { role: { kind: "fields-b64", order: sorted && given ? "either" : sorted ? "sorted" : "given", names: fs.map((x) => x.name), text: b64Text(seg) ?? "", withBody }, proof: true };
+    }
+  }
+  if (isDigits(seg) && seg.length >= 9 && all.every((y) => isDigits(y.g))) {
+    const n = Number(seg);
+    if (seg.length === 13 && all.every((y) => Math.abs(y.x.time - Number(y.g)) <= 3e3)) return { role: { kind: "stamp", unit: "毫秒" }, proof: true };
+    if (seg.length === 10 && all.every((y) => Math.abs(y.x.time - Number(y.g) * 1e3) <= 3e3)) return { role: { kind: "stamp", unit: "秒" }, proof: true };
+    const deltas = all.map((y) => y.x.time - Number(y.g));
+    const d = Math.min(...deltas);
+    const steady = Math.max(...deltas) - d <= 5e3;
+    const near = numbers.filter((x) => x !== 0 && Math.abs(d - x) <= 6e5);
+    const literal = near.length === 1 ? near[0] : null;
+    const moves = new Set(all.map((y) => y.g)).size >= 2;
+    if (steady && (moves || literal !== null) && Math.abs(s.time - n) >= 6e4) return { role: { kind: "time-offset", delta: d, literal, rest: literal === null ? null : d - literal }, proof: true };
+  }
+  const names = [...s.query, ...s.body].filter((x) => x.value.length >= 2 && x.value === seg).map((x) => x.name).filter((name, i, a) => a.indexOf(name) === i && all.every((y) => [...y.x.query, ...y.x.body].some((z) => z.name === name && z.value === y.g)));
+  if (names.length === 1) return { role: { kind: "field", name: names[0] }, proof: seg.length >= 4 };
+  const txt = b64Text(seg);
+  if (txt && /^[\x20-\x7e]+$/.test(txt)) return { role: { kind: "b64", text: txt }, proof: false };
+  if (all.length > 1 && all.every((y) => y.g === seg)) return { role: { kind: "const" }, proof: false };
+  return { role: { kind: "other" }, proof: false };
+}
+const dropFirst = (p) => {
+  const m = /^\/[^/]+(\/.+)$/.exec(p);
+  return m ? m[1] : null;
+};
+const pathOnly = (p) => p.replace(/[?#].*$/, "");
+function judge(cs, samples, key, numbers) {
+  const L = key.length;
+  const plains = samples.map(() => null);
+  for (const c of cs) {
+    const codes = new Array(c.codes.length);
+    for (let i = 0; i < c.codes.length; i++) {
+      const x = c.codes[i] ^ key[i % L];
+      if (!printable(x)) return null;
+      codes[i] = x;
+    }
+    const p = fromCodes(codes);
+    if (!p.includes(c.path)) return null;
+    plains[c.i] = p;
+  }
+  const got = cs.map((c) => plains[c.i]);
+  const sep = separatorOf(got, cs.map((c) => c.path));
+  const segsOf = plains.map((p) => p === null ? null : sep ? p.split(sep) : [p]);
+  const used = samples.map((s, i) => cs.find((c) => c.i === i)?.path ?? pathOnly(s.path));
+  const judged = segsOf[0].map((text, idx) => ({ text, ...roleOf(text, idx, samples, segsOf, numbers, used) }));
+  const at = /* @__PURE__ */ new Map();
+  for (const c of cs) {
+    const p = plains[c.i];
+    for (let pos2 = p.indexOf(c.path); pos2 >= 0; pos2 = p.indexOf(c.path, pos2 + 1)) {
+      for (let j = 0; j < c.path.length; j++) {
+        const a = pos2 + j;
+        let s = at.get(a % L);
+        if (!s) at.set(a % L, s = /* @__PURE__ */ new Set());
+        s.add(a);
+      }
+    }
+  }
+  let checks = 0;
+  for (const s of at.values()) checks += s.size - 1;
+  return { plains, sep, segs: judged.map(({ text, role }) => ({ text, role })), proofs: judged.filter((x) => x.proof).length, checks };
+}
+const confirmed = (j) => j.proofs > 0 || j.checks >= 8;
+function xorEnvelope(samples, o = {}) {
+  if (!samples.length) return null;
+  const vals = samples.map((s) => s.value.trim());
+  const mark = vals.find((v) => /[-_+/]/.test(v));
+  const url = !!mark && /[-_]/.test(mark) && !/[+/]/.test(mark);
+  const raw = [];
+  let utf8 = false;
+  vals.forEach((v, i) => {
+    if (url ? /[+/]/.test(v) : /[-_]/.test(v)) return;
+    const b = b64Bytes(v);
+    if (!b || b.bytes.length < 8 || b.bytes.length > MAX_BYTES) return;
+    const ch = charsOf(b.bytes);
+    if (!ch) return;
+    utf8 ||= ch.utf8;
+    raw.push({ i, codes: ch.codes });
+  });
+  if (!raw.length || raw[0].i !== 0) return null;
+  const literals = [...new Set((o.literals ?? []).filter((x) => x.length >= 4 && x.length <= 64 && /^[\x20-\x7e]+$/.test(x)))].slice(0, 1e5);
+  const numbers = [...new Set(o.numbers ?? [])];
+  const budget = { n: o.budget ?? 3e6 };
+  for (const trim of [false, true]) {
+    const cs = [];
+    for (const r of raw) {
+      const p = trim ? dropFirst(pathOnly(samples[r.i].path)) : pathOnly(samples[r.i].path);
+      if (p && p.length >= 4) cs.push({ i: r.i, codes: r.codes, path: p });
+    }
+    if (!cs.length || cs[0].i !== 0 || trim && cs.length < raw.length) continue;
+    let pick = null;
+    const hits2 = /* @__PURE__ */ new Map();
+    const c0 = cs[0].codes;
+    for (const lit of literals) {
+      const L = lit.length;
+      for (let sh = 0; sh < L; sh++) {
+        let ok = true;
+        for (let j = 0; j < c0.length; j++) if (!printable(c0[j] ^ lit.charCodeAt((j + sh) % L))) {
+          ok = false;
+          break;
+        }
+        if (!ok) continue;
+        const k = Array.from({ length: L }, (_, j) => lit.charCodeAt((j + sh) % L));
+        const id = k.join(",");
+        if (hits2.has(id)) continue;
+        const jd = judge(cs, samples, k, numbers);
+        if (jd && confirmed(jd)) hits2.set(id, { key: k, j: jd });
+      }
+      if (hits2.size > 1) break;
+    }
+    if (hits2.size === 1) {
+      const h = [...hits2.values()][0];
+      pick = { key: h.key, j: h.j, how: "literal" };
+    }
+    if (!pick && cs.reduce((n, c) => n + c.codes.length - c.path.length, 0) >= 16) {
+      for (const { sols, more } of keyCandidates(cs, Math.min(64, Math.max(...cs.map((c) => c.codes.length))), budget)) {
+        const ok = sols.map((k) => ({ k, j: judge(cs, samples, k, numbers) })).filter((x) => !!x.j && confirmed(x.j));
+        if (!ok.length) continue;
+        if (ok.length === 1 && !more) pick = { key: ok[0].k, j: ok[0].j, how: "known-plaintext" };
+        break;
+      }
+    }
+    if (!pick) continue;
+    return {
+      outer: url ? "base64url" : "base64",
+      utf8,
+      key: fromCodes(pick.key),
+      literal: literalOf(pick.key, literals),
+      how: pick.how,
+      plains: pick.j.plains,
+      sep: pick.j.sep,
+      segs: pick.j.segs,
+      samples: cs.length
+    };
+  }
+  return null;
+}
+function scriptLiterals(src, max = 2e4) {
+  const strings = /* @__PURE__ */ new Set();
+  const numbers = /* @__PURE__ */ new Set();
+  const re = /(["'])([^"'\\\n]{2,64})\1/g;
+  let m;
+  while ((m = re.exec(src)) && strings.size < max) strings.add(m[2]);
+  const nr = /(?<![\w.$])\d{9,16}(?![\w.])/g;
+  while ((m = nr.exec(src)) && numbers.size < max) {
+    const n = Number(m[0]);
+    if (Number.isSafeInteger(n)) numbers.add(n);
+  }
+  return { strings: [...strings], numbers: [...numbers] };
+}
+function hiddenStrings(key, cands, known) {
+  const L = key.length;
+  const bytes = cands.map((c) => {
+    if (c.literal.length < 4 || c.literal.length % 4 !== 0 || !B64.test(c.literal)) return null;
+    const b = b64Bytes(c.literal);
+    return b && b.bytes.length >= 2 && b.bytes.length <= 256 ? b.bytes : null;
+  });
+  const want = new Set(known.filter((k) => k.length >= 2));
+  let best = null;
+  let tie = false;
+  for (let r2 = 0; r2 < L; r2++) {
+    const hit = /* @__PURE__ */ new Set();
+    bytes.forEach((b) => {
+      if (!b) return;
+      let s = "";
+      for (let j = 0; j < b.length; j++) s += String.fromCharCode(b[j] ^ key.charCodeAt((j + r2) % L));
+      if (want.has(s)) hit.add(s);
+    });
+    const long = [...hit].some((s) => s.length >= 4);
+    if (!long && hit.size < 2) continue;
+    if (!best || hit.size > best.hits) {
+      best = { r: r2, hits: hit.size, long };
+      tie = false;
+    } else if (hit.size === best.hits) tie = true;
+  }
+  if (!best || tie) return null;
+  const r = best.r;
+  const found = [];
+  bytes.forEach((b, i) => {
+    if (!b) return;
+    let s = "";
+    for (let j = 0; j < b.length; j++) {
+      const c = b[j] ^ key.charCodeAt((j + r) % L);
+      if (!printable(c)) return;
+      s += String.fromCharCode(c);
+    }
+    if (!want.has(s) && !(s.length >= 5 && /^[A-Za-z_$][\w$]*$/.test(s))) return;
+    found.push({ literal: cands[i].literal, text: s, alias: cands[i].alias, at: cands[i].at });
+  });
+  return { canon: key.slice(r) + key.slice(0, r), shift: (L - r) % L, found };
+}
+const BUILDER = /function\s*\(\s*([\w$]+)\s*\)\s*\{\s*return\s+function\s*\(\s*\)\s*\{\s*for\s*\(\s*var\s+([\w$]+)\s*=\s*arguments\s*,\s*([\w$]+)\s*=\s*(?:""|'')\s*,\s*([\w$]+)\s*=\s*0\s*,\s*([\w$]+)\s*=\s*\2\s*\.\s*length\s*;\s*\4\s*<\s*\5\s*;\s*\4\s*\+\+\s*\)\s*\3\s*\+=\s*\1\s*\[\s*\2\s*\[\s*\4\s*\]\s*\]\s*;?\s*return\s+\3\s*;?\s*\}\s*\}\s*\(\s*\[/g;
+function readStringArray(src, from, max = 2e5) {
+  const out = [];
+  let i = from;
+  const end = Math.min(src.length, from + max);
+  for (; ; ) {
+    while (i < end && /[\s,]/.test(src[i])) i++;
+    if (i >= end) return null;
+    if (src[i] === "]") return out;
+    const q = src[i];
+    if (q !== '"' && q !== "'") return null;
+    i++;
+    let s = "";
+    while (i < end && src[i] !== q) {
+      const c = src[i];
+      if (c === "\n") return null;
+      if (c !== "\\") {
+        s += c;
+        i++;
+        continue;
+      }
+      const d = src[i + 1];
+      if (d === "u") {
+        if (src[i + 2] === "{") {
+          const close = src.indexOf("}", i + 3);
+          if (close < 0) return null;
+          s += String.fromCodePoint(parseInt(src.slice(i + 3, close), 16));
+          i = close + 1;
+          continue;
+        }
+        const h = src.slice(i + 2, i + 6);
+        if (!/^[0-9a-fA-F]{4}$/.test(h)) return null;
+        s += String.fromCharCode(parseInt(h, 16));
+        i += 6;
+        continue;
+      }
+      if (d === "x") {
+        const h = src.slice(i + 2, i + 4);
+        if (!/^[0-9a-fA-F]{2}$/.test(h)) return null;
+        s += String.fromCharCode(parseInt(h, 16));
+        i += 4;
+        continue;
+      }
+      const esc2 = { n: "\n", t: "	", r: "\r", b: "\b", f: "\f", v: "\v", "0": "\0" };
+      s += esc2[d] ?? d;
+      i += 2;
+    }
+    if (i >= end) return null;
+    out.push(s);
+    i++;
+  }
+}
+function decodeCall(call, table) {
+  let s = "";
+  for (const a of call.arguments) {
+    if (!libExports.isNumericLiteral(a) || !Number.isInteger(a.value) || a.value < 0 || a.value >= table.length) return null;
+    s += table[a.value];
+  }
+  return s;
+}
+const IDENT = /^[A-Za-z_$][\w$]*$/;
+const numText = (n) => n < 0 || Object.is(n, -0) ? "(" + String(n) + ")" : String(n);
+function editFor(p, v) {
+  const node = p.node;
+  const parent = p.parent;
+  if ((libExports.isCallExpression(parent) || libExports.isNewExpression(parent)) && parent.callee === node) return null;
+  if (libExports.isObjectProperty(parent) && parent.shorthand) return null;
+  if ((libExports.isMemberExpression(parent) || libExports.isOptionalMemberExpression(parent)) && parent.computed && parent.property === node) {
+    if (typeof v === "string" && !parent.optional && parent.object.end != null && parent.end != null) {
+      return { start: parent.object.end, end: parent.end, text: IDENT.test(v) ? "." + v : "[" + JSON.stringify(v) + "]" };
+    }
+  }
+  if (node.start == null || node.end == null) return null;
+  return { start: node.start, end: node.end, text: typeof v === "string" ? JSON.stringify(v) : numText(v) };
+}
+function charTableOf(src, ast) {
+  BUILDER.lastIndex = 0;
+  let table = null;
+  while (BUILDER.exec(src)) {
+    const tb = readStringArray(src, BUILDER.lastIndex);
+    if (tb && tb.length >= 16 && tb.filter((x) => x.length === 1).length >= tb.length * 0.9) {
+      table = tb;
+      break;
+    }
+  }
+  if (!table) return null;
+  const tbl = table;
+  let file;
+  try {
+    file = typeof ast === "function" ? ast() : ast ?? parseCode(src);
+  } catch {
+    return null;
+  }
+  const calls = /* @__PURE__ */ new Map();
+  traverse$3(file, {
+    CallExpression(p) {
+      const c = p.node.callee;
+      if (!libExports.isIdentifier(c) || !p.node.arguments.length || decodeCall(p.node, tbl) === null) return;
+      const b = p.scope.getBinding(c.name);
+      if (b) calls.set(b, (calls.get(b) ?? 0) + 1);
+    }
+  });
+  let fnB = null;
+  let best = 0;
+  for (const [b, n] of calls) if (n > best) {
+    fnB = b;
+    best = n;
+  }
+  if (!fnB || best < 10) return null;
+  const fnBinding = fnB;
+  const fn = fnBinding.identifier.name;
+  const isBuilderCall = (n, scope) => libExports.isCallExpression(n) && libExports.isIdentifier(n.callee) && scope.getBinding(n.callee.name) === fnBinding;
+  const aliases = /* @__PURE__ */ new Map();
+  const aliasAt2 = /* @__PURE__ */ new Map();
+  const valueAt = /* @__PURE__ */ new Map();
+  const numbers = /* @__PURE__ */ new Map();
+  const uses = /* @__PURE__ */ new Map();
+  const bindings = /* @__PURE__ */ new Map();
+  for (const [name, b] of Object.entries(fnBinding.scope.bindings)) {
+    if (b === fnBinding || !["var", "let", "const"].includes(b.kind) || !b.path.isVariableDeclarator()) continue;
+    const init2 = b.path.node.init;
+    const writes = [];
+    if (init2) writes.push({ at: b.path.node.start ?? -1, value: init2 });
+    let bad = false;
+    for (const v of b.constantViolations) {
+      const n = v.node;
+      if (libExports.isAssignmentExpression(n) && n.operator === "=" && libExports.isIdentifier(n.left, { name })) writes.push({ at: n.start ?? -1, value: n.right });
+      else bad = true;
+    }
+    if (bad || writes.length !== 1) continue;
+    const { at, value } = writes[0];
+    const scope = b.path.scope;
+    if (isBuilderCall(value, scope)) {
+      const s = decodeCall(value, tbl);
+      if (s === null) continue;
+      aliases.set(name, s);
+    } else if (libExports.isStringLiteral(value)) aliases.set(name, value.value);
+    else if (libExports.isNumericLiteral(value)) numbers.set(name, value.value);
+    else if (libExports.isUnaryExpression(value, { operator: "-" }) && libExports.isNumericLiteral(value.argument)) numbers.set(name, -value.argument.value);
+    else continue;
+    aliasAt2.set(name, at);
+    valueAt.set(name, value.start ?? -1);
+    uses.set(name, b.referencePaths.map((r) => r.node.start ?? -1).filter((x) => x >= 0));
+    bindings.set(name, b);
+  }
+  const edits = [];
+  for (const r of fnBinding.referencePaths) {
+    const call = r.parent;
+    if (!libExports.isCallExpression(call) || call.callee !== r.node || call.start == null || call.end == null) continue;
+    const s = decodeCall(call, tbl);
+    if (s !== null) edits.push({ start: call.start, end: call.end, text: JSON.stringify(s) });
+  }
+  for (const [name, b] of bindings) {
+    const v = aliases.has(name) ? aliases.get(name) : numbers.get(name);
+    for (const r of b.referencePaths) if (r.isIdentifier()) {
+      const e = editFor(r, v);
+      if (e) edits.push(e);
+    }
+  }
+  edits.sort((a, b) => a.start - b.start || b.end - a.end);
+  const per = /* @__PURE__ */ new Map();
+  for (const b of bindings.values()) {
+    const d = b.path.parent;
+    per.set(d, (per.get(d) ?? 0) + 1);
+  }
+  let decl = null;
+  let most = 0;
+  for (const [d, n] of per) if (n > most && d.start != null && d.end != null) {
+    decl = { start: d.start, end: d.end };
+    most = n;
+  }
+  return { fn, table: tbl, aliases, aliasAt: aliasAt2, valueAt, numbers, uses, decl, edits, src };
+}
+function applyEdits(text, base, edits) {
+  let out = "";
+  let at = 0;
+  for (const e of edits) {
+    const s = e.start - base;
+    const en = e.end - base;
+    if (s < at || en > text.length || s < 0) continue;
+    out += text.slice(at, s) + e.text;
+    at = en;
+  }
+  return out + text.slice(at);
+}
+function restoreRange(src, start, end, ct) {
+  const text = src.slice(start, end);
+  if (ct.src !== src) return text;
+  let lo = 0;
+  let hi = ct.edits.length;
+  while (lo < hi) {
+    const mid = lo + hi >> 1;
+    if (ct.edits[mid].start < start) lo = mid + 1;
+    else hi = mid;
+  }
+  const inside2 = [];
+  for (let i = lo; i < ct.edits.length && ct.edits[i].start < end; i++) if (ct.edits[i].end <= end) inside2.push(ct.edits[i]);
+  return applyEdits(text, start, inside2);
+}
+function aliasUses(_src, name, ct, max = 50) {
+  return (ct.uses.get(name) ?? []).slice(0, max);
+}
+const B64LIT = /^[A-Za-z0-9+/]{2,340}={0,2}$/;
+function envelopeWriter(src, env, field, ct, ast) {
+  let file;
+  try {
+    file = ast ?? parseCode(src);
+  } catch {
+    return null;
+  }
+  const lits = new Set(env.segs.flatMap((s) => s.role.kind === "time-offset" && s.role.literal !== null ? [s.role.literal] : []));
+  const fns = [];
+  const numbers = [];
+  const names = [];
+  const cands = [];
+  const asAlias = new Set(ct ? [...ct.valueAt.values()] : []);
+  const nameRe = new RegExp("(?:^|[?&])" + field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "=");
+  traverse$3(file, {
+    noScope: true,
+    Function(p) {
+      const n = p.node;
+      if (n.start != null && n.end != null) fns.push({ start: n.start, end: n.end, node: n, parent: p.parent });
+    },
+    NumericLiteral(p) {
+      const n = p.node;
+      if (!lits.has(n.value) || n.extra?.raw !== String(n.value) || n.start == null) return;
+      if ((libExports.isObjectProperty(p.parent) || libExports.isClassProperty(p.parent) || libExports.isObjectMethod(p.parent) || libExports.isClassMethod(p.parent)) && p.parent.key === n && !p.parent.computed) return;
+      numbers.push({ at: n.start, text: String(n.value) });
+    },
+    StringLiteral(p) {
+      const n = p.node;
+      if (n.start == null) return;
+      if (n.value === field || nameRe.test(n.value)) names.push({ at: n.start, text: n.value });
+      if (B64LIT.test(n.value) && n.value.length % 4 === 0 && !asAlias.has(n.start) && cands.length < 2e4) cands.push({ literal: n.value, alias: null, at: n.start });
+    }
+  });
+  if (ct && ct.src === src) {
+    for (const [name, v] of ct.aliases) if (v.length >= 4 && v.length % 4 === 0 && B64LIT.test(v)) cands.push({ literal: v, alias: name, at: ct.aliasAt.get(name) ?? -1 });
+  }
+  const known = [field, ...env.sep ? [env.sep] : []];
+  const hidden = hiddenStrings(env.key, cands, known);
+  const anchors = numbers.map((n) => ({ kind: "number", ...n }));
+  for (const h of hidden?.found ?? []) {
+    if (h.text !== field) continue;
+    const at = h.alias ? ct && ct.src === src ? aliasUses(src, h.alias, ct) : [] : [h.at];
+    for (const x of at) anchors.push({ kind: "field", at: x, text: h.literal });
+  }
+  for (const n of names) anchors.push({ kind: "name", ...n });
+  if (!anchors.length) return null;
+  const fnOf = (at) => {
+    let best = null;
+    for (const f of fns) if (f.start <= at && at < f.end && (!best || f.end - f.start < best.end - best.start)) best = f;
+    return best;
+  };
+  const modOf = (at) => webpackModuleAt(src, at)?.id ?? null;
+  const nums = anchors.filter((a) => a.kind === "number");
+  const fields = anchors.filter((a) => a.kind !== "number");
+  const related = (n, f) => {
+    const mn = modOf(n);
+    if (mn !== null && mn === modOf(f)) return true;
+    const fa = fnOf(f);
+    const na = fnOf(n);
+    return !!fa && fa.start <= n && n < fa.end || !!na && na.start <= f && f < na.end;
+  };
+  let picks = nums.length && fields.length ? nums.filter((n) => fields.some((f) => related(n.at, f.at))) : nums.length ? nums : fields;
+  if (!picks.length) picks = fields;
+  const chosen = new Set(picks.map((a) => fnOf(a.at)));
+  if (chosen.size !== 1) return null;
+  const fn = [...chosen][0];
+  if (!fn) return null;
+  const restore = (a, b) => ct ? restoreRange(src, a, b, ct) : src.slice(a, b);
+  const restored = restore(fn.start, fn.end);
+  const parent = fn.parent;
+  const callee = libExports.isCallExpression(parent) && parent.arguments.includes(fn.node) && parent.callee.start != null && parent.callee.end != null ? restore(parent.callee.start, parent.callee.end) : null;
+  return {
+    fnAt: fn.start,
+    fnEnd: fn.end - 1,
+    at: picks[0].at,
+    anchors,
+    callee,
+    interceptor: !!callee && /interceptors\.request\.use$/.test(callee),
+    // 模块头的 { 在函数开头之后：按定位的那一处认模块
+    module: modOf(picks[0].at),
+    code: restored.length > 1600 ? restored.slice(0, 1600) + "…" : restored,
+    hidden
+  };
+}
 const traverse = typeof _traverse$1 === "function" ? _traverse$1 : _traverse$1.default;
 const AST_KEEP = 10;
 const AST_KEEP_CHARS = 3e6;
@@ -16508,6 +17143,7 @@ function runJob(j) {
           hmac: !!m.hmacKey,
           text: formulaText(m),
           values: formulaValues(m),
+          ...formulaInput(m),
           atoms: [...m.parts.filter((p) => !("sep" in p)), ...m.inner?.tail ? [m.inner.tail] : [], ...m.hmacKey ? [m.hmacKey] : []]
         } : null,
         kinds: r.kinds,
@@ -16592,7 +17228,43 @@ function runJob(j) {
       const c = vmReturnChain(astOnce(j.code), j.fnStart);
       return c ? { steps: c.steps, spot: { ...vmSpot(c.vm), evidence: c.vm.evidence } } : null;
     }
+    case "xor-lead":
+      return xorLead(j);
   }
+}
+const scriptLits = /* @__PURE__ */ new Map();
+function scriptLitsOf(code) {
+  const key = astKey(code);
+  const hit = scriptLits.get(key);
+  if (hit) {
+    scriptLits.delete(key);
+    scriptLits.set(key, hit);
+    return hit;
+  }
+  const l = scriptLiterals(code);
+  const ct = charTableOf(code, () => astOf(code));
+  const v = { strings: ct ? [...l.strings, ...ct.aliases.values()] : l.strings, numbers: l.numbers, ct };
+  scriptLits.set(key, v);
+  while (scriptLits.size > 40) scriptLits.delete(scriptLits.keys().next().value);
+  return v;
+}
+function xorLead(j) {
+  const lits = j.scripts.map((s) => scriptLitsOf(s.code));
+  const order = j.scripts.map((_, i) => i).sort((a, b) => Number(!!lits[b].ct || j.scripts[b].stack) - Number(!!lits[a].ct || j.scripts[a].stack));
+  const env = xorEnvelope(j.samples, { literals: order.flatMap((i) => lits[i].strings), numbers: order.flatMap((i) => lits[i].numbers) });
+  if (!env) return null;
+  const nums = env.segs.flatMap((s) => s.role.kind === "time-offset" && s.role.literal !== null ? [String(s.role.literal)] : []);
+  const cand = order.filter((i) => nums.some((n) => j.scripts[i].code.includes(n)) || !!lits[i].ct || j.scripts[i].stack).slice(0, 20);
+  for (const i of cand) {
+    let w = null;
+    try {
+      w = envelopeWriter(j.scripts[i].code, env, j.field, lits[i].ct, astOf(j.scripts[i].code));
+    } catch {
+      w = null;
+    }
+    if (w) return { env, writer: { script: i, w } };
+  }
+  return { env, writer: null };
 }
 const WHOLE = "(正文)";
 const I = "    ";
@@ -17589,7 +18261,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-FezEk8we.js",
+        "/assets/decoder-analysis.worker-BBOKd8mn.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -18815,7 +19487,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-FezEk8we.js",
+          "/assets/decoder-analysis.worker-BBOKd8mn.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -21619,6 +22291,15 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
     const m = dg.match;
     out.push(provHead("ok", "加密方式", (m.hmac ? "HMAC-" : "") + m.kindName + (m.changes ? "（不是标准的：常量改过，改的地方见下面）" : "（标准的）")));
     out.push(provLine("info", "这个值 = " + m.text));
+    const memOf = (t) => {
+      const w = wasmMemTokens.get(t);
+      return w ? " · " + w.fn + " 返回时在模块的内存里，脚本里没有" : "";
+    };
+    const boxRows = [];
+    if (m.message !== void 0) boxRows.push({ k: m.inner ? "里层的输入" : "消息", v: m.message, m: m.message.length + " 个字符" });
+    if (m.key !== void 0) boxRows.push({ k: "密钥", v: m.key, m: m.key.length + " 个字符" + (m.atoms.find((a) => a.text === m.key) ? " · " + m.atoms.find((a) => a.text === m.key).label : "") + memOf(m.key) });
+    for (const t of new Set(m.atoms.filter((a) => a.kind === "salt" && a.text !== m.key && wasmMemTokens.has(a.text)).map((a) => a.text))) boxRows.push({ k: "盐", v: t, m: t.length + " 个字符" + memOf(t) });
+    if (boxRows.length) out.push(paramBox(boxRows));
     for (const x of m.values) out.push(provLine("info", "其中 " + x));
     const placed = /* @__PURE__ */ new Set();
     for (const a of m.atoms) {
@@ -21628,8 +22309,6 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
       const spot = codeSpot(at.sc, at.code, at.at, at.restored);
       out.push(provLink("info", a.label + " 写在 " + spot.text + "（点这里定位）", "在代码里定位这个字面量", spot.jump));
     }
-    const memKeys = m.atoms.filter((a) => a.kind === "salt" && wasmMemTokens.has(a.text));
-    if (memKeys.length) out.push(paramBox([...new Set(memKeys.map((a) => a.text))].map((t) => (m.hmac ? "密钥：" : "盐：") + JSON.stringify(t) + "——" + wasmMemTokens.get(t).fn + " 返回时在模块的内存里（" + t.length + " 个字符），脚本里没有")));
     for (const c of m.changes ?? []) out.push(provLine("warn", "与标准 " + m.kindName.replace("改过的 ", "") + " 不同的地方：" + c + "（别的都与标准相同：只换这几个常量就算出了线上的值）"));
     out.push(provEvidence("依据：用这次请求里的值在本地" + (m.changes ? "按改过的常量" : "按标准实现") + "重算，结果与这个值一个字符不差"));
     return out;
@@ -23620,21 +24299,16 @@ function jsonSourcesNear(c, atoms) {
   }
   return out;
 }
-async function explainCallValue(what, a, as, atoms, alive, c) {
-  const out = [];
-  const who = what.startsWith("参数") ? "（" : "（变量 " + a.name + (a.frame > 0 ? "，往上第 " + a.frame + " 帧" : "") + "，";
-  if (a.h !== void 0) {
-    out.push(provLine("info", what + who + a.h.length / 2 + " 个字节，下面是十六进制）："));
-    out.push(bodyBlock(a.h, { encoded: true }));
-    return out;
-  }
+async function explainCallParam(what, a, as, atoms, alive, c) {
+  const notes = [];
+  const named = what.startsWith("参数") ? "" : "变量 " + a.name + (a.frame > 0 ? "（往上第 " + a.frame + " 帧）" : "");
+  if (a.h !== void 0) return { row: { k: what, v: a.h, m: a.h.length / 2 + " 个字节，十六进制" + (named ? " · " + named : "") }, formula: null, notes };
   const s = a.s ?? "";
   const parts = await localTry({ job: "explain-text", text: s, atoms: atoms.filter((x) => x.kind !== "salt").map((x) => ({ label: x.label, text: x.text })), json: /[{[]/.test(s) ? jsonSourcesNear(c, atoms) : [] }, "field", "加密方式核对：拆 " + what + " 出错") ?? [{ text: s }];
   if (!alive()) return null;
   const labelled = parts.some((p) => p.label);
   const whatSp = /[!-~]$/.test(what) ? what + " " : what;
-  out.push(provLine("info", what + who + s.length + " 个字符" + (as === "latin1" ? "，每个字符当一个字节" : "") + "）" + (labelled ? " = " + parts.map((p) => p.label ?? quoteShort(p.text)).join(" + ") : "：")));
-  out.push(bodyBlock(s, { plain: true }));
+  const out = notes;
   let unknown = 0;
   const stack = stackSources(c);
   for (const p of [...new Map(parts.filter((x) => !x.label).map((x) => [x.text, x])).values()].slice(0, 4)) {
@@ -23663,6 +24337,22 @@ async function explainCallValue(what, a, as, atoms, alive, c) {
   if (unknown) {
     const pointed = !!outermostHolder(c, a);
     out.push(provLine("info", labelled || parts.length > 1 ? "其余对不上的部分不在这次请求里，也不是脚本或页面 HTML 里写死的值：是调用时算出来的" : whatSp + "不在这次请求里，也不是脚本或页面 HTML 里写死的值：是调用时算出来的" + (pointed ? "（怎么算的，看下面调用栈里标着「" + whatSp + "在…」的那一行）" : "（是从更上面的调用一路传下来的，看下面的调用栈）")));
+  }
+  return { row: { k: what, v: s, m: s.length + " 个字符" + (as === "latin1" ? "，每个字符当一个字节" : "") + (named ? " · " + named : "") }, formula: labelled ? parts.map((p) => p.label ?? quoteShort(p.text)).join(" + ") : null, notes };
+}
+async function explainCallValue(what, a, as, atoms, alive, c) {
+  const p = await explainCallParam(what, a, as, atoms, alive, c);
+  if (!p) return null;
+  const who = what.startsWith("参数") ? "（" : "（变量 " + a.name + (a.frame > 0 ? "，往上第 " + a.frame + " 帧" : "") + "，";
+  if (a.h !== void 0) return [provLine("info", what + who + a.h.length / 2 + " 个字节，下面是十六进制）："), bodyBlock(a.h, { encoded: true })];
+  const s = a.s ?? "";
+  return [provLine("info", what + who + s.length + " 个字符）" + (p.formula ? " = " + p.formula : "：")), bodyBlock(s, { plain: true }), ...p.notes];
+}
+function paramsBlock(ps, extra = []) {
+  const out = [paramBox([...ps.map((p) => p.row), ...extra])];
+  for (const p of ps) {
+    if (p.formula) out.push(provLine("info", p.row.k + " = " + p.formula));
+    out.push(...p.notes);
   }
   return out;
 }
@@ -23777,11 +24467,15 @@ async function rsaLines(rsa, c, r, when, alive) {
   const padText = pad2.kind === "pkcs1-enc" ? "PKCS#1 v1.5 填充" : pad2.kind === "oaep" ? "OAEP 填充（" + pad2.hash + "，标签为空）" : pad2.kind === "pkcs1-sig" ? "PKCS#1 v1.5 签名填充" + (pad2.digest ? "（摘要是 " + pad2.digest + "）" : "") : "没有填充（明文的字节直接当整数）";
   out.push(pad2.kind === "unknown" ? provHead("warn", "加密方式", "RSA " + (priv ? "私钥运算" : "公钥加密") + "，填充不确定") : provHead("ok", "加密方式", "RSA " + (priv ? "私钥运算（签名）" : "公钥加密") + "，" + padText + (rsa.reversed ? "（不是标准的：明文是倒过来放进去的）" : pad2.kind === "none" ? "" : "（标准的）")));
   if (pad2.kind === "unknown") out.push(provEvidence("模幂是确定的（见下面的依据）；底数按模的长度写开，对不上 PKCS#1 v1.5、OAEP（SHA-1 / SHA-256，空标签），也不是直接的明文：填充是页面自己的，或用了别的摘要、带标签的 OAEP"));
-  out.push(provLine("info", "这个值 = 底数^e mod n，写成 " + rsa.output + "。模 n：" + rsa.bits + " 位；指数 e：" + (eBits <= 53 ? Number(e) + "（0x" + rsa.e + "）" : eBits + " 位")));
+  out.push(provLine("info", "这个值 = 底数^e mod n，写成 " + rsa.output));
+  const rsaRows = [];
   if (pad2.kind !== "unknown") {
-    out.push(provHead("info", pad2.kind === "pkcs1-sig" ? "填充里的内容" + (pad2.digest ? "（" + pad2.digest + " 摘要）" : "") : "明文", "", rsa.reversed ? { hint: "填充里是倒着放的，这里已经正过来" } : {}));
-    out.push(bodyBlock(rsa.text ?? rsa.hex, rsa.text !== null ? { plain: true } : { encoded: true }));
+    const t = rsa.text;
+    rsaRows.push({ k: pad2.kind === "pkcs1-sig" ? "填充里的内容" : "明文", v: t ?? rsa.hex, m: (t !== null ? t.length + " 个字符" : rsa.hex.length / 2 + " 个字节，十六进制") + (pad2.kind === "pkcs1-sig" && pad2.digest ? " · " + pad2.digest + " 摘要" : "") + (rsa.reversed ? " · 填充里是倒着放的，这里已经正过来" : "") });
   }
+  rsaRows.push({ k: "模 n", v: rsa.n, m: rsa.bits + " 位，十六进制" });
+  rsaRows.push({ k: "指数 e", v: eBits <= 53 ? String(Number(e)) : rsa.e, m: eBits <= 53 ? "十六进制 0x" + rsa.e : eBits + " 位，十六进制" });
+  out.push(paramBox(rsaRows));
   const onStack = c.frames.map((fr) => frameScriptOffset(fr)?.sc).filter((x) => !!x);
   const order = [.../* @__PURE__ */ new Set([...onStack, ...scripts])].filter((sc) => sc.source.length <= 3e6).slice(0, 40);
   let keyLine = null;
@@ -23809,8 +24503,7 @@ async function rsaLines(rsa, c, r, when, alive) {
       }
     }
   }
-  out.push(keyLine ?? provLine("info", "公钥：脚本的字面量和更早的返回内容里都没找到这个模（是运行时拼出来或算出来的）。模（十六进制）："));
-  if (!keyLine) out.push(bodyBlock(rsa.n, { encoded: true }));
+  out.push(keyLine ?? provLine("info", "公钥：脚本的字面量和更早的返回内容里都没找到这个模（是运行时拼出来或算出来的）"));
   const shape = pad2.kind === "pkcs1-enc" ? "底数按模的长度写开是 00 02 + " + pad2.random + " 个非零的随机字节 + 00 + 明文" : pad2.kind === "pkcs1-sig" ? "底数按模的长度写开是 00 01 + " + pad2.fill + " 个 FF + 00 + 内容" : pad2.kind === "oaep" ? "底数按 OAEP 用 MGF1（" + pad2.hash + "）解开，数据块开头是空标签的 " + pad2.hash + " 摘要，后面是 00…01 + 明文" : pad2.kind === "none" ? "底数的字节直接就是明文" : "";
   out.push(provEvidence("依据：" + when + "页面调用了 " + c.label + "。记录到的底数（" + rsa.names.base + "）、指数（" + rsa.names.e + "）、模（" + rsa.names.n + "）在本地用大整数重算 底数^e mod n，结果与它的返回值相同；返回值写成 " + rsa.output + " 就是这个值" + (shape ? "；" + shape : "") + (pad2.kind === "pkcs1-enc" || pad2.kind === "oaep" ? "。同样的明文每次的值都不同，是因为填充里有随机字节" : "")));
   return out;
@@ -23881,6 +24574,10 @@ async function sm2VerdictLines(c, ver, note, during, alive, progress) {
   const usedAt = used ? keys.find((k) => k.key === used.key) ?? null : null;
   const rows = [];
   const clicks = [];
+  if (ver) {
+    const t = utf8TextOf(ver.v.plain);
+    rows.push({ k: "明文", v: t ?? [...ver.v.plain].map((b) => (b < 16 ? "0" : "") + b.toString(16)).join(""), m: t !== null ? t.length + " 个字符" : ver.v.plain.length + " 个字节，十六进制" });
+  }
   if (used) {
     rows.push("公钥：65 字节，十六进制 " + used.key + "——加密时传进去的（" + (ver.outer ?? ver.call).label + " 的参数 " + used.name + "）" + (usedAt ? "，写在 " + usedAt.text + (usedAt.jump ? "（点这里定位）" : "") : "；脚本的字面量里没有它（是运行时拼出来的或从接口取的）"));
     if (usedAt?.jump) clicks.push({ prefix: "公钥：", jump: usedAt.jump });
@@ -23916,9 +24613,6 @@ async function sm2VerdictLines(c, ver, note, during, alive, progress) {
     }
   }
   if (ver) {
-    const t = utf8TextOf(ver.v.plain);
-    out.push(provHead("info", "明文", ""));
-    out.push(bodyBlock(t ?? [...ver.v.plain].map((b) => (b < 16 ? "0" : "") + b.toString(16)).join(""), t !== null ? { plain: true } : { encoded: true }));
     out.push(provEvidence("依据：" + ver.when + "页面调用了 " + ver.call.label + "，记录到的输入" + (ver.v.from === "c3" ? "是 x2 ‖ 明文 ‖ y2" : "以 x2 ‖ y2 开头") + "，(x2, y2) 在 SM2 曲线上。用它在本地按标准的 KDF（SM3）算出 " + n + " 个字节的密钥流，与 C2 异或得出明文，再算 SM3(x2 ‖ 明文 ‖ y2)，与 C3 一个字节不差；C1 也在曲线上"));
     return out;
   }
@@ -24054,19 +24748,22 @@ async function recordedVerdictLines(r, f, alive, progress) {
   const inputs = async (m, c) => {
     const msg = m.msg !== void 0 ? c.args[m.msg] : void 0;
     const key = m.key !== void 0 ? c.args[m.key] : void 0;
+    const ps = [];
+    const extra = [];
     if (msg) {
-      const l = await explainCallValue("消息", msg, m.msgAs, atoms, alive, c);
-      if (!l) return false;
-      out.push(...l);
+      const p = await explainCallParam("消息", msg, m.msgAs, atoms, alive, c);
+      if (!p) return false;
+      ps.push(p);
     }
     const kt = key ? key.s !== void 0 ? "s" + key.s : "h" + key.h : "";
-    if (key && keysShown.has(kt)) out.push(provLine("info", "密钥与上面的是同一个"));
+    if (key && keysShown.has(kt)) extra.push({ k: "密钥", v: key.s ?? key.h ?? "", m: "与上面的是同一个" });
     else if (key) {
       keysShown.add(kt);
-      const l = await explainCallValue("密钥", key, m.keyAs, atoms, alive, c);
-      if (!l) return false;
-      out.push(...l);
+      const p = await explainCallParam("密钥", key, m.keyAs, atoms, alive, c);
+      if (!p) return false;
+      ps.push(p);
     }
+    if (ps.length || extra.length) out.push(...paramsBlock(ps, extra));
     for (const ch of m.changes ?? []) out.push(provLine("warn", "与标准 " + (m.kind ?? "").replace("改过的 ", "") + " 不同的地方：" + ch + "（别的都与标准相同：只换这几个常量就算出了线上的值）"));
     return true;
   };
@@ -24150,26 +24847,26 @@ async function recordedVerdictLines(r, f, alive, progress) {
     const { m, call: c } = sm2s;
     shown = c;
     const shape = valueShape(v);
-    const hashText = m.hash === "za" ? 'SM3withSM2：摘要 = SM3(Z ‖ 消息)，Z 按标准由用户 ID "' + m.userId + '" 和公钥算出' : m.hash === "sm3" ? "摘要 = SM3(消息)，不带 Z 值" : "传进去的消息本身就是摘要";
+    const hashText = m.hash === "za" ? "SM3withSM2：摘要 = SM3(Z ‖ 消息)，Z 由用户 ID 和公钥按标准算出" : m.hash === "sm3" ? "摘要 = SM3(消息)，不带 Z 值" : "传进去的消息本身就是摘要";
     out.push(provHead("ok", "加密方式", "SM2 签名（" + hashText + "）"));
-    const arg = (i) => "变量 " + (c.args[i]?.name ?? "?");
-    out.push(provLine("info", "这个值 = 用" + (m.keyKind === "private" ? "私钥（" + arg(m.key) + "）" : "公钥（" + arg(m.key) + "）对应的私钥") + "对消息（" + arg(m.msg) + "）做的 SM2 签名：r、s 两个 32 字节的整数" + (m.der ? "按 DER 写" : "接在一起") + "，写成" + (shape.enc === "base64" || shape.enc === "base64url" ? " Base64" : "十六进制") + "。签名里有随机数，同样的消息每次签出来都不同，所以不重算比对，用公钥验签"));
+    out.push(provLine("info", "这个值 = 用" + (m.keyKind === "private" ? "私钥" : "公钥对应的私钥") + "对消息做的 SM2 签名：r、s 两个 32 字节的整数" + (m.der ? "按 DER 写" : "接在一起") + "，写成" + (shape.enc === "base64" || shape.enc === "base64url" ? " Base64" : "十六进制") + "。签名里有随机数，同样的消息每次签出来都不同，所以不重算比对，用公钥验签"));
     const msgArg = c.args[m.msg];
-    if (msgArg) {
-      const l = await explainCallValue("消息", msgArg, m.msgAs === "utf8" ? void 0 : m.msgAs, atoms, alive, c);
-      if (!l) return null;
-      out.push(...l);
-    }
     const keyArg = c.args[m.key];
+    const ps = [];
+    if (msgArg) {
+      const p = await explainCallParam("消息", msgArg, m.msgAs === "utf8" ? void 0 : m.msgAs, atoms, alive, c);
+      if (!p) return null;
+      ps.push(p);
+    }
     if (keyArg) {
-      const l = await explainCallValue(m.keyKind === "private" ? "私钥" : "公钥", keyArg, void 0, atoms, alive, c);
-      if (!l) return null;
-      out.push(...l);
+      const p = await explainCallParam(m.keyKind === "private" ? "私钥" : "公钥", keyArg, void 0, atoms, alive, c);
+      if (!p) return null;
+      ps.push(p);
     }
-    if (m.keyKind === "private") {
-      out.push(provLine("info", "公钥（由私钥算出，验签用这个）："));
-      out.push(bodyBlock(m.publicKey, { encoded: true }));
-    }
+    const extra = [];
+    if (m.keyKind === "private") extra.push({ k: "公钥", v: m.publicKey, m: m.publicKey.length / 2 + " 个字节，十六进制 · 由私钥算出，验签用这个" });
+    if (m.hash === "za" && m.userId !== void 0) extra.push({ k: "用户 ID", v: m.userId, m: m.userId.length + " 个字符 · 算 Z 值用的" + (m.userId === "1234567812345678" ? "（标准的默认值）" : "") });
+    out.push(...paramsBlock(ps, extra));
     out.push(provEvidence("依据：" + when(c) + "页面调用了 " + c.label + "，用记录到的" + (m.keyKind === "private" ? "私钥算出公钥" : "公钥") + "，对记录到的消息按标准 SM2 验这个值，验签通过" + (returned && returned.id === c.seq ? "；它的返回值" + (returned.retAs === "hex" ? "（十六进制写的）" : "") + "换成" + (returned.output ?? "") + "就是这个值" : "") + "——消息、密钥、算法有一样不对都验不过"));
     shownMarks = [...msgArg ? [{ what: "消息", verb: "拼成", value: msgArg }] : [], ...keyArg ? [{ what: m.keyKind === "private" ? "私钥" : "公钥", verb: "给出", value: keyArg }] : []];
     produced = c.kind === "traced" || c.kind === "named";
@@ -24350,6 +25047,116 @@ function envelopeLines(value, near) {
   out.push(paramBox(env.fields.map((x) => x.path + "：" + (x.type === "string" ? JSON.stringify(cut(x.value)) : x.value) + "——" + envelopeFieldShape(x, near))));
   return out;
 }
+function envelopeSampleOf(x, f, value) {
+  let u;
+  try {
+    u = new URL(x.url);
+  } catch {
+    return null;
+  }
+  const query = [];
+  u.searchParams.forEach((v, k) => {
+    if (!(f.where === "query" && k === f.field)) query.push({ name: k, value: v });
+  });
+  const body = wireFieldsOf(x).filter((g2) => (g2.where === "form" || g2.where === "body") && !/[.[]/.test(g2.path) && !(g2.where === f.where && g2.path === f.path)).map((g2) => ({ name: g2.path, value: g2.value }));
+  return { value, path: u.pathname, query, body, time: x.time };
+}
+async function xorLeadFor(r, f) {
+  const v = f.value.trim();
+  if (v.length < 12 || !/^[A-Za-z0-9+/_-]+={0,2}$/.test(v)) return null;
+  const first = envelopeSampleOf(r, f, v);
+  if (!first) return null;
+  const samples = [first];
+  const seen = /* @__PURE__ */ new Set([v]);
+  for (const x of requests) {
+    if (samples.length >= 12) break;
+    if (x === r) continue;
+    const val = sameFieldIn(x, r, f).map((s2) => s2.trim()).find((s2) => !seen.has(s2));
+    if (!val) continue;
+    const s = envelopeSampleOf(x, f, val);
+    if (s) {
+      samples.push(s);
+      seen.add(val);
+    }
+  }
+  const pool = scripts.filter((sc2) => sc2.source.length <= 3e6);
+  const onStack = new Set(r.frames.map((fr) => frameScriptOffset(fr)?.sc).filter((x) => !!x));
+  const res = await localTry({ job: "xor-lead", samples, field: f.field, scripts: pool.map((sc2) => ({ code: sc2.source, stack: onStack.has(sc2) })) }, "field", "自定义编码核对出错");
+  if (!res) return null;
+  const sc = res.writer ? pool[res.writer.script] ?? null : null;
+  return { env: res.env, samples, w: sc ? res.writer.w : null, sc };
+}
+function hiddenList(found, field, sep) {
+  const rank = (t) => t === field ? 0 : t === sep ? 1 : 2;
+  const texts = [...new Set(found.map((h) => h.text))].sort((a, b) => rank(a) - rank(b));
+  return texts.slice(0, 6).map((t) => JSON.stringify(t) + (t === field ? "（就是这个字段名）" : t === sep ? "（分隔符）" : "")).join("、") + (texts.length > 6 ? " 等 " + texts.length + " 个串" : "");
+}
+function envelopeSegText(role, lead) {
+  switch (role.kind) {
+    case "path":
+      return "接口路径";
+    case "fields-b64": {
+      const where = role.withBody ? "地址参数和正文字段" : "地址里别的参数";
+      const sorted = role.order === "sorted" || role.order === "either" && !!lead.w && /\.sort\(\)/.test(lead.w.code);
+      const order = sorted ? "按字典序排好" : role.order === "given" ? "照原来的先后" : "";
+      return role.names.length ? where + "（" + role.names.slice(0, 8).join("、") + (role.names.length > 8 ? " 等 " + role.names.length + " 个" : "") + "）的值" + order + "拼起来（" + JSON.stringify(role.text.length > 60 ? role.text.slice(0, 60) + "…" : role.text) + "），再 Base64（UTF-8）" : "空：这个请求" + (role.withBody ? "" : "地址里") + "没有别的参数（有参数时是它们的值" + order + "拼起来再 Base64）";
+    }
+    case "b64":
+      return "Base64，解开是 " + JSON.stringify(role.text.length > 60 ? role.text.slice(0, 60) + "…" : role.text);
+    case "time-offset":
+      return role.literal !== null ? "发请求的时间（毫秒）减去 " + role.literal + "（脚本里写死的）" + (role.rest !== null && role.rest !== 0 ? "，再减去约 " + role.rest + "（不是写死的数，各次请求都一样）" : "") : "发请求的时间（毫秒）减去约 " + role.delta + "（各次请求都一样）";
+    case "stamp":
+      return "发请求的时间，" + role.unit + "时间戳";
+    case "field":
+      return "字段 " + role.name + " 的值";
+    case "const":
+      return lead.samples.length > 1 ? "各次请求都一样的常量" : "常量";
+    default:
+      return "这一段认不出是什么";
+  }
+}
+function xorLeadLines(r, f, lead) {
+  const { env, w, sc } = lead;
+  const out = [];
+  const L = env.key.length;
+  const segN = env.segs.length;
+  out.push(provHead("ok", "加密方式", "自定义编码：" + (env.sep ? "明文分 " + segN + " 段用 " + JSON.stringify(env.sep) + " 连起来，" : "") + "逐字符和 " + L + " 个字符的密钥循环异或，再 Base64（不是 AES、MD5、HMAC 这类标准算法）"));
+  const canon2 = env.literal ? { text: env.literal.text, shift: env.literal.shift } : w?.hidden ? { text: w.hidden.canon, shift: w.hidden.shift } : { text: env.key, shift: 0 };
+  const idx = canon2.shift ? "(i + " + canon2.shift + ") % " + L : "i % " + L;
+  out.push(provLine("info", "这个值 = Base64(明文 ⊕ 密钥)：明文第 i 个字符和密钥第 " + idx + " 个字符异或（i 从 0 数）。" + (env.utf8 ? "外层 Base64 是先 encodeURIComponent、再把 %XX 还原成字节的写法（等于 UTF-8 的 Base64）" : "")));
+  const keyFrom = env.literal ? "脚本里写着这个字面量" : w?.hidden ? "脚本里没有直接写，是运行时算出来的；用这一页带它的各个请求（不同接口）的值和接口路径反推出来。脚本里还用它异或藏了 " + hiddenList(w.hidden.found, f.field, env.sep) : "用这一页带它的各个请求（不同接口）的值和接口路径反推出来；脚本里没有这个字面量";
+  const rows = ["密钥：" + JSON.stringify(canon2.text) + "——" + L + " 个字符，" + keyFrom, "明文：" + JSON.stringify(env.plains[0] ?? "") + "——" + (env.plains[0] ?? "").length + " 个字符"];
+  env.segs.forEach((s, i) => rows.push("第 " + (i + 1) + " 段：" + JSON.stringify(s.text) + "——" + envelopeSegText(s.role, lead)));
+  out.push(paramBox(rows));
+  if (w && sc) {
+    const spot = codeSpot(sc, sc.source, w.fnAt, false);
+    const what = w.interceptor ? "axios 请求拦截器（interceptors.request.use 注册的函数）" : w.callee ? "传给 " + w.callee + " 的函数" : "函数";
+    out.push(provClick(provHead("ok", "写入位置", what + "——" + spot.text + (w.module ? "，webpack 模块 " + w.module : "") + "（点这里定位）"), "在代码里定位这个函数", spot.jump));
+    const by = [...new Set(w.anchors.map((a) => a.kind === "number" ? "写死的数 " + a.text : a.kind === "name" ? "字段名 " + JSON.stringify(a.text) : "用同一个密钥藏起来的字段名 " + JSON.stringify(a.text) + "（解出来是 " + f.field + "）"))];
+    out.push(provEvidence("依据：" + by.join("、") + " 都在这个函数里", { hide: true }));
+    out.push(provLine("info", "拼这个值的代码（字符表拼出来的名字已换回字面量）："));
+    out.push(bodyBlock(w.code, { plain: true }));
+  } else {
+    out.push(provHead("warn", "写入位置", "不确定", { hint: "算法和明文是从这一页的值反推出来的；已加载的脚本里没找到拼它的代码（时间那段减去的数、字段名），或者找到的不止一处、分不出是哪一处" }));
+  }
+  const ins = [];
+  const consts = [];
+  for (const s of env.segs) {
+    const k = s.role.kind;
+    if (k === "fields-b64" && s.role.kind === "fields-b64") {
+      const sorted = s.role.order === "sorted" || s.role.order === "either" && !!w && /\.sort\(\)/.test(w.code);
+      ins.push((s.role.withBody ? "别的地址参数和正文字段的值" : "别的地址参数的值") + (sorted ? "（按字典序拼接）" : ""));
+    } else if (k === "path") ins.push("接口路径");
+    else if (k === "time-offset" || k === "stamp") ins.push("Date.now()");
+    else if (k === "field" && s.role.kind === "field") ins.push("字段 " + s.role.name);
+    if (s.role.kind === "time-offset" && s.role.literal !== null) consts.push(String(s.role.literal));
+    if (k === "const") consts.push(JSON.stringify(s.text));
+  }
+  if (env.sep) consts.push("分隔符 " + JSON.stringify(env.sep));
+  consts.push("密钥 " + JSON.stringify(canon2.text));
+  out.push(provHead("info", "输入", [...new Set(ins)].join("、") + "；常量：" + consts.join("、")));
+  return out;
+}
 const wasmFactsBy = /* @__PURE__ */ new Map();
 function wasmModuleFacts(m) {
   const key = m.scriptId + "|" + m.bytes.length;
@@ -24517,6 +25324,15 @@ async function showFieldProvenance(r, f, out) {
   if (origin.final) {
     out.replaceChildren(...lines);
     return;
+  }
+  if (!origin.settled) {
+    const xl = await xorLeadFor(r, f);
+    if (seq !== provSeq) return;
+    if (xl) {
+      lines.push(...xorLeadLines(r, f, xl));
+      out.replaceChildren(...lines);
+      return;
+    }
   }
   let recorded = null;
   let sm2Settled = false;
@@ -24722,10 +25538,10 @@ async function showFieldProvenance(r, f, out) {
     if (!got) return;
     res = got;
   }
-  const confirmed = () => res.related.some((ws, i) => ws.some((w) => w.role === "last" || w.role === "on-stack" || w.role === "called-before" || !!prepared[i]?.rec.some((o) => o >= w.start && o <= w.end)));
+  const confirmed2 = () => res.related.some((ws, i) => ws.some((w) => w.role === "last" || w.role === "on-stack" || w.role === "called-before" || !!prepared[i]?.rec.some((o) => o >= w.start && o <= w.end)));
   let extraLeft = PROV_EXTRA_MAX;
   let skipped = 0;
-  if (byScript.size > 0 && !confirmed()) {
+  if (byScript.size > 0 && !confirmed2()) {
     const more = (sc) => {
       const e = byScript.get(sc);
       return prepare(sc, e?.scriptId ?? liveScriptId(sc) ?? "", e?.stack ?? [], !e);
@@ -24745,7 +25561,7 @@ async function showFieldProvenance(r, f, out) {
       if (!got) return;
       res = got;
     }
-    if (!confirmed() && res.wanted.length && extraLeft > 0) {
+    if (!confirmed2() && res.wanted.length && extraLeft > 0) {
       const bridges = rest.filter((sc) => !prepared.some((p) => p.sc === sc) && definesWanted(sc, res.wanted)).slice(0, Math.min(2, extraLeft));
       if (!await startViews(bridges)) return;
       for (const sc of bridges) {
@@ -25155,7 +25971,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-FezEk8we.js",
+        "/assets/decoder-analysis.worker-BBOKd8mn.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
@@ -25426,6 +26242,25 @@ function paramBox(lines) {
   for (const line of lines) {
     const row = provLine("info", "");
     row.dataset.role = "param";
+    if (typeof line !== "string") {
+      row.append(span2("pk", line.k + "："));
+      const val2 = span2("pv", "");
+      const full = line.v.length > 2e4 ? line.v.slice(0, 2e4) + "…（共 " + line.v.length + " 个字符）" : line.v;
+      const pt = span2("pt", full.length > 600 ? full.slice(0, 600) + "…" : full);
+      if (full.length > 600) {
+        let open = false;
+        pt.title = "共 " + line.v.length + " 个字符：点一下展开 / 收起";
+        pt.style.cursor = "pointer";
+        pt.addEventListener("click", () => {
+          open = !open;
+          pt.textContent = open ? full : full.slice(0, 600) + "…";
+        });
+      }
+      val2.append(pt, span2("pm", line.m));
+      row.append(val2);
+      box.append(row);
+      continue;
+    }
     const cut = line.indexOf("：");
     const label = cut > 0 && cut <= 12 ? line.slice(0, cut + 1) : "";
     const rest = line.slice(label.length);
