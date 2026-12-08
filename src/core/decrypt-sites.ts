@@ -482,55 +482,155 @@ function cryptoCall(n: t.CallExpression): { lib: CryptoLib; alg?: CipherName } |
 }
 
 interface ProgramFacts {
-  /** 有 eval(…) 或 with：哪个变量都可能被改，静态值不算数 */
+  /** 直接调用的 eval(…)、with：哪个变量都可能被改，静态值不算数 */
   dynamic: boolean;
-  /** window.X = …、self.X、globalThis.X、顶层的 this.X、Object.defineProperty(window, "X", …) 写过的名字（经典脚本顶层的 var 是全局变量） */
-  globals: Set<string>;
-  /** 写全局对象时属性名是算出来的：哪个都可能 */
-  anyGlobal: boolean;
-  /** 经由全局对象碰过的名字（window.X 读、写都算）：顶层 var 指着的对象可以这样拿到再改，window.cfg.iv = … */
-  globalRefs: Set<string>;
-  /** window[算出来的名字]：哪个都可能 */
-  anyGlobalRef: boolean;
+  /**
+   * 在全局作用域里跑字符串代码：Function(…)、new Function(…)、不是直接调用的 eval（(0, eval)(…)、var e = eval、window.eval(…)）、
+   * setTimeout("…")、x.constructor("…")。经典脚本顶层声明的变量（var / let / const）它们都碰得到，函数里的碰不到
+   */
+  globalCode: boolean;
+  /**
+   * 写过的成员名：x.NAME = …、x["NAME"] = …、++、delete、解构和 for 的目标、Reflect.set(x, "NAME", …)、Object.defineProperty(x, "NAME", …)、
+   * Object.assign(x, { NAME: … })……，x 是本脚本里只赋值一次的对象字面量、数组字面量以外的任何东西。全局对象拿到手的写法数不完
+   * （var w = window、函数里的 this、(window || {})、document.defaultView），按名字看：经典脚本顶层的 var 是全局对象上的同名属性
+   */
+  written: Set<string>;
+  /** 读出来、还可能接着改的成员名（同上）：顶层 var 指着的对象这样拿到就能改它的成员。拿去比较、判断、看类型、当函数调的不算（harmlessRead） */
+  read: Set<string>;
+  /** 全局对象上算出来的名字（window[k]）：只知道开头的（"cb_" + n）记开头，什么都不知道的记 '' */
+  writePrefixes: string[];
+  readPrefixes: string[];
+  /** 本脚本给 console、console.X、JSON、JSON.stringify 赋过值：它们不算只读 */
+  printReplaced: boolean;
   module: boolean;
 }
 const programFacts = new WeakMap<t.Node, ProgramFacts>();
+const PRINT = new Set(['console', 'JSON']);
+/** 读出来的值只拿去比较、判断真假、看类型、当函数调（对象调不了），或者只取它的 length、字符串方法的结果：改不了它 */
+const HARMLESS_MEMBERS = new Set(['length', 'toLowerCase', 'toUpperCase', 'toLocaleLowerCase', 'toLocaleUpperCase', 'trim', 'trimStart', 'trimEnd', 'indexOf', 'lastIndexOf',
+  'includes', 'startsWith', 'endsWith', 'charAt', 'charCodeAt', 'codePointAt', 'slice', 'substring', 'substr', 'split', 'replace', 'replaceAll', 'match', 'search', 'padStart', 'padEnd',
+  'localeCompare', 'normalize', 'at']);
+function harmlessRead(q: NodePath): boolean {
+  const up = q.parentPath;
+  if (!up) return false;
+  if ((up.isCallExpression() || up.isOptionalCallExpression() || up.isNewExpression()) && up.node.callee === q.node) return true;
+  if ((up.isMemberExpression() || up.isOptionalMemberExpression()) && up.node.object === q.node) {
+    const m = memberName(up.node as t.MemberExpression);
+    if (m === 'length') return !written(up);
+    if (m === null || !HARMLESS_MEMBERS.has(m)) return false;
+    const call = up.parentPath;
+    return !!call && (call.isCallExpression() || call.isOptionalCallExpression()) && call.node.callee === up.node;
+  }
+  if (up.isBinaryExpression() && /^(===|!==|==|!=|<|<=|>|>=|instanceof|in)$/.test(up.node.operator)) return true;
+  if (up.isUnaryExpression() && /^(typeof|!|void)$/.test(up.node.operator)) return true;
+  if (up.isExpressionStatement()) return true;
+  if (up.isLogicalExpression({ operator: '&&' }) && up.node.left === q.node) return true;
+  if ((up.isIfStatement() || up.isWhileStatement() || up.isDoWhileStatement() || up.isForStatement() || up.isConditionalExpression()) && (up.node as { test?: t.Node | null }).test === q.node) return true;
+  return (up.isSwitchStatement() && up.node.discriminant === q.node) || (up.isSwitchCase() && up.node.test === q.node);
+}
+/**
+ * window[k] 的 k：写死的开头（"cb_" + n、`cb_${n}`，或者只赋值一次、初值是这种写法的变量）；不知道的 ''。
+ * 变量是经典脚本顶层的、又被按名字写过或者脚本里有全局字符串代码的，也不知道（F 要先看完整个脚本）
+ */
+function keyPrefix(q: NodePath, n: t.Node, F: ProgramFacts, depth = 0): string {
+  if (t.isStringLiteral(n)) return n.value;
+  if (t.isTemplateLiteral(n)) return n.quasis[0]?.value.cooked ?? '';
+  if (t.isBinaryExpression(n) && n.operator === '+') return keyPrefix(q, n.left as t.Node, F, depth);
+  if (!t.isIdentifier(n) || depth > 4) return '';
+  const b = q.scope.getBinding(n.name);
+  if (!b?.constant || !b.path.isVariableDeclarator() || !b.path.node.init) return '';
+  if (b.path.parentPath?.parentPath?.isProgram() && !F.module && (F.globalCode || F.written.has(n.name))) return '';
+  return keyPrefix(b.path, b.path.node.init, F, depth + 1);
+}
+const hits = (name: string, prefixes: string[]): boolean => prefixes.some((p) => name.startsWith(p));
+const stringish = (n: t.Node | undefined): boolean => !!n && (t.isStringLiteral(n) || t.isTemplateLiteral(n) || (t.isBinaryExpression(n) && n.operator === '+'));
+
 /** 整个脚本只看一遍（大脚本里成千上万处调用共用） */
 function factsOf(p: NodePath): ProgramFacts {
   const prog = p.scope.getProgramParent().path;
   const had = programFacts.get(prog.node);
   if (had) return had;
-  const F: ProgramFacts = { dynamic: false, globals: new Set(), anyGlobal: false, globalRefs: new Set(), anyGlobalRef: false, module: (prog.node as t.Program).sourceType === 'module' };
+  const F: ProgramFacts = { dynamic: false, globalCode: false, written: new Set(), read: new Set(), writePrefixes: [], readPrefixes: [], printReplaced: false,
+    module: (prog.node as t.Program).sourceType === 'module' };
+  /** 算出来的名字，看完整个脚本再求开头（keyPrefix 要用 written、globalCode） */
+  const keys: { q: NodePath; n: t.Node; write: boolean }[] = [];
+  const unbound = (q: NodePath, name: string): boolean => !q.scope.hasBinding(name, { noGlobals: true });
   const isGlobalObj = (q: NodePath, n: t.Node | null | undefined): boolean => !!n
-    && ((t.isIdentifier(n) && GLOBAL_OBJ.has(n.name) && !q.scope.hasBinding(n.name, { noGlobals: true })) || (t.isThisExpression(n) && !q.getFunctionParent()));
-  const write = (q: NodePath, target: t.Node | null | undefined): void => {
-    if (!t.isMemberExpression(target) || !isGlobalObj(q, target.object)) return;
-    const k = memberName(target);
-    if (k === null) F.anyGlobal = true; else F.globals.add(k);
+    && ((t.isIdentifier(n) && GLOBAL_OBJ.has(n.name) && unbound(q, n.name)) || (t.isThisExpression(n) && !q.getFunctionParent()));
+  /** 本函数里只赋值一次的对象、数组字面量：不会是全局对象 */
+  const localObj = (q: NodePath, n: t.Node): boolean => {
+    if (!t.isIdentifier(n)) return false;
+    const b = q.scope.getBinding(n.name);
+    const init = b?.constant && b.path.isVariableDeclarator() ? b.path.node.init : null;
+    return !!init && (t.isObjectExpression(init) || t.isArrayExpression(init));
+  };
+  const printTarget = (q: NodePath, n: t.Node): boolean => (t.isIdentifier(n) && PRINT.has(n.name) && unbound(q, n.name)) || (t.isMemberExpression(n) && PRINT.has(memberName(n) ?? ''));
+  const member = (q: NodePath<t.MemberExpression | t.OptionalMemberExpression>): void => {
+    const n = q.node as t.MemberExpression;
+    const k = memberName(n);
+    const w = written(q);
+    if (w && printTarget(q, n.object)) F.printReplaced = true;
+    if (k === 'eval') F.globalCode = true;
+    if (k === null) {
+      if (!isGlobalObj(q, n.object) || t.isNumericLiteral(n.property)) return;
+      if (w || !harmlessRead(q)) keys.push({ q, n: n.property, write: w });
+      // window["ev" + "al"]("…")
+      const call = q.parentPath;
+      if (call?.isCallExpression() && call.node.callee === n && stringish(call.node.arguments[0] as t.Node)) F.globalCode = true;
+      return;
+    }
+    if (localObj(q, n.object)) return;
+    if (w) F.written.add(k); else if (!harmlessRead(q)) F.read.add(k);
+  };
+  const call = (q: NodePath<t.CallExpression | t.NewExpression>): void => {
+    const c = q.node.callee;
+    const args = q.node.arguments as t.Node[];
+    if (q.isCallExpression() && t.isIdentifier(c, { name: 'eval' }) && unbound(q, 'eval')) F.dynamic = true;
+    const name = t.isIdentifier(c) ? (unbound(q, c.name) ? c.name : null) : t.isMemberExpression(c) ? memberName(c) : null;
+    if (name === 'Function') F.globalCode = true;
+    if ((name === 'setTimeout' || name === 'setInterval' || name === 'execScript' || name === 'constructor') && stringish(args[0])) F.globalCode = true;
+    const m = t.isMemberExpression(c) ? memberName(c) : null;
+    if (!m) return;
+    const a0 = args[0];
+    // Reflect.get(x, "X")、Object.getOwnPropertyDescriptor(x, "X")：按名字读；Object.values(window)、entries：哪个都读到了
+    if (/^(get|getOwnPropertyDescriptor)$/.test(m) && args.length >= 2) {
+      if (t.isStringLiteral(args[1])) { if (!localObj(q, a0)) F.read.add(args[1].value); } else if (isGlobalObj(q, a0)) keys.push({ q, n: args[1], write: false });
+      return;
+    }
+    if (/^(values|entries|getOwnPropertyDescriptors)$/.test(m) && a0 && isGlobalObj(q, a0)) { F.readPrefixes.push(''); return; }
+    // Object.defineProperty(x, "X", …)、Reflect.set(x, "X", …)、Object.assign(x, { X })、$.extend(x, { X })
+    if (!/^(defineProperty|defineProperties|set|assign|extend|merge)$/.test(m) || args.length < 2 || (m === 'set' && args.length < 3)) return;
+    if (printTarget(q, a0)) F.printReplaced = true;
+    const global = isGlobalObj(q, a0);
+    if (!global && localObj(q, a0)) return;
+    if (m === 'defineProperty' || m === 'set') {
+      if (t.isStringLiteral(args[1])) F.written.add(args[1].value); else if (global) keys.push({ q, n: args[1], write: true });
+      return;
+    }
+    for (const a of args.slice(1)) {
+      if (!t.isObjectExpression(a)) { if (global) F.writePrefixes.push(''); continue; }
+      for (const x of a.properties) {
+        const k = t.isSpreadElement(x) ? null : t.isStringLiteral(x.key) ? x.key.value : !x.computed && t.isIdentifier(x.key) ? x.key.name : null;
+        if (k !== null) F.written.add(k); else if (global) F.writePrefixes.push('');
+      }
+    }
   };
   prog.traverse({
     WithStatement() { F.dynamic = true; },
-    CallExpression(q: NodePath<t.CallExpression>) {
-      const c = q.node.callee;
-      if (t.isIdentifier(c, { name: 'eval' }) && !q.scope.hasBinding('eval', { noGlobals: true })) F.dynamic = true;
-      // Object.defineProperty(window, "X", …)、Reflect.set(window, "X", …)、Object.assign(window, {…})
-      const a0 = q.node.arguments[0] as t.Node | undefined;
-      if (a0 && t.isMemberExpression(c) && /^(defineProperty|defineProperties|set|assign|extend|merge)$/.test(memberName(c) ?? '') && isGlobalObj(q, a0)) {
-        const a1 = q.node.arguments[1];
-        if (t.isStringLiteral(a1)) F.globals.add(a1.value); else F.anyGlobal = true;
-      }
+    CallExpression: call,
+    NewExpression: call,
+    // 不是直接调用的 eval：var e = eval、(0, eval)(…)、[eval][0](…)
+    Identifier(q: NodePath<t.Identifier>) {
+      if (q.node.name !== 'eval' || !q.isReferencedIdentifier() || !unbound(q, 'eval')) return;
+      const up = q.parentPath;
+      if (!(up?.isCallExpression() && up.node.callee === q.node)) F.globalCode = true;
     },
-    AssignmentExpression(q: NodePath<t.AssignmentExpression>) { write(q, q.node.left); },
-    UpdateExpression(q: NodePath<t.UpdateExpression>) { write(q, q.node.argument); },
-    MemberExpression(q: NodePath<t.MemberExpression>) {
-      if (isGlobalObj(q, q.node.object)) {
-        const k = memberName(q.node);
-        if (k === null) F.anyGlobalRef = true; else F.globalRefs.add(k);
-      }
-      // 解构、for…of / for…in 的目标里的 window.X
-      if (patternTarget(q)) write(q, q.node);
-    },
+    AssignmentExpression(q: NodePath<t.AssignmentExpression>) { if (printTarget(q, q.node.left)) F.printReplaced = true; },
+    MemberExpression: member,
+    OptionalMemberExpression: member,
   } as any);
+  if (F.written.has('console') || F.written.has('JSON')) F.printReplaced = true;
+  for (const k of keys) (k.write ? F.writePrefixes : F.readPrefixes).push(keyPrefix(k.q, k.n, F));
   programFacts.set(prog.node, F);
   return F;
 }
@@ -548,21 +648,26 @@ function written(q: NodePath): boolean {
 }
 
 /**
- * 变量指着的对象别处也能拿到：经典脚本顶层的 var 经由 window.X 碰过（拿到对象就能改它的成员）；
- * 导出的（别的模块拿得到）
+ * 变量指着的对象别处也能拿到：导出的（别的模块拿得到）；经典脚本顶层声明的，脚本里有在全局作用域跑的字符串代码；
+ * 经典脚本顶层的 var，按名字读出来可能接着改的（x.NAME.iv = …，x 可能就是全局对象）、写过的、window[算出来的名字] 可能是它的
  */
 function exposedObject(b: Binding): boolean {
   const decl = b.path.parentPath;
   if (decl?.parentPath?.isExportNamedDeclaration() || decl?.parentPath?.isExportDefaultDeclaration()) return true;
-  if (!decl?.isVariableDeclaration() || decl.node.kind !== 'var' || !decl.parentPath?.isProgram()) return false;
+  if (!decl?.isVariableDeclaration() || !decl.parentPath?.isProgram()) return false;
   const facts = factsOf(b.path);
-  return !facts.module && (facts.anyGlobalRef || facts.globalRefs.has(b.identifier.name));
+  if (facts.module) return false;
+  if (facts.globalCode) return true;
+  if (decl.node.kind !== 'var') return false;
+  const name = b.identifier.name;
+  return facts.written.has(name) || facts.read.has(name) || hits(name, facts.writePrefixes) || hits(name, facts.readPrefixes);
 }
 
 /**
- * 这个变量的值静态看就是声明时给的：只赋值一次（const，或者声明后再没改过的 var / let；不是解构、不是参数）；脚本里没有 eval / with；
- * var 要写在函数体或脚本的最外层（条件分支、循环里的不一定执行过），同一层里用在声明之后（变量提升，之前还是 undefined）；
- * 经典脚本顶层的 var 是全局变量，再看有没有 window.X = … 一类的写入
+ * 这个变量的值静态看就是声明时给的：只赋值一次（const，或者声明后再没改过的 var / let；不是解构、不是参数）；脚本里没有直接的 eval / with；
+ * var 要写在函数体或脚本的最外层（条件分支、循环里的不一定执行过），同一层里用在声明之后（变量提升，之前还是 undefined）。
+ * 经典脚本顶层声明的：脚本里有在全局作用域跑的字符串代码时，var / let 都可能被它改；var 还是全局对象的属性，按名字有过写入（x.NAME = …）、
+ * window[算出来的名字] 可能是它的，都不算。页面上别的脚本也能改经典脚本顶层的变量，这里只看得见这一个脚本
  */
 function stableBinding(b: Binding, use: NodePath): boolean {
   if (!b.constant || !b.path.isVariableDeclarator() || !t.isIdentifier(b.path.node.id)) return false;
@@ -570,12 +675,16 @@ function stableBinding(b: Binding, use: NodePath): boolean {
   if (facts.dynamic) return false;
   const decl = b.path.parentPath;
   if (!decl?.isVariableDeclaration()) return false;
-  if (decl.node.kind !== 'var') return true;
   const holder = decl.parentPath;
   const atProgram = !!holder?.isProgram();
+  if (atProgram && !facts.module) {
+    const name = b.path.node.id.name;
+    if (facts.globalCode && decl.node.kind !== 'const') return false;
+    if (decl.node.kind === 'var' && (facts.written.has(name) || hits(name, facts.writePrefixes))) return false;
+  }
+  if (decl.node.kind !== 'var') return true;
   if (!atProgram && !(holder?.isBlockStatement() && holder.parentPath?.isFunction())) return false;
-  if (use.getFunctionParent()?.node === b.path.getFunctionParent()?.node && (use.node.start ?? 0) < (b.path.node.end ?? 0)) return false;
-  return !(atProgram && !facts.module && (facts.anyGlobal || facts.globals.has(b.path.node.id.name)));
+  return !(use.getFunctionParent()?.node === b.path.getFunctionParent()?.node && (use.node.start ?? 0) < (b.path.node.end ?? 0));
 }
 
 const readOnly = new WeakMap<Binding, boolean>();
@@ -594,12 +703,15 @@ function onlyReadByCrypto(b: Binding): boolean {
   }
   return v;
 }
-/** console.X(…)、JSON.stringify(x)（不带 replacer：replacer 拿得到每个值）：只读，不改参数 */
+/** console.X(…)、JSON.stringify(x)（不带 replacer：replacer 拿得到每个值）：只读，不改参数。本脚本换过它们的不算 */
 function printCall(pp: NodePath<t.CallExpression>): boolean {
   const c = pp.node.callee;
   if (!t.isMemberExpression(c) || !t.isIdentifier(c.object) || pp.scope.hasBinding(c.object.name, { noGlobals: true })) return false;
-  if (c.object.name === 'console') return memberName(c) !== null;
-  return c.object.name === 'JSON' && memberName(c) === 'stringify' && pp.node.arguments.length === 1;
+  const m = memberName(c);
+  const facts = factsOf(pp);
+  if (m === null || facts.printReplaced || facts.written.has(m)) return false;
+  if (c.object.name === 'console') return true;
+  return c.object.name === 'JSON' && m === 'stringify' && pp.node.arguments.length === 1;
 }
 function cryptoRead(r: NodePath): boolean {
   const pp = r.parentPath;
@@ -652,19 +764,21 @@ function constInit(p: NodePath, steps: string[], ro = true): NodePath | null {
  * 配置对象的成员：cfg.iv、CONFIG.aes.iv、cfg["iv"]——只赋值一次的变量指着的对象字面量，这个对象只被读过成员（memberReadOnly），
  * 取最后一次写的那个键。求出来的是写在字面量里的值（再交给 constAtom 往下追）
  */
-function memberValue(q: NodePath<t.MemberExpression>, steps: string[]): NodePath | null {
+function memberValue(q: NodePath<t.MemberExpression | t.OptionalMemberExpression>, steps: string[]): NodePath | null {
   const names: string[] = [];
   let cur: NodePath = q;
-  while (cur.isMemberExpression()) {
-    const k = memberName(cur.node);
+  while (cur.isMemberExpression() || cur.isOptionalMemberExpression()) {
+    const k = memberName(cur.node as t.MemberExpression);
     if (k === null || names.length >= 4) return null;
     names.unshift(k);
     cur = cur.get('object') as NodePath;
   }
   if (!cur.isIdentifier()) return null;
   const b = cur.scope.getBinding(cur.node.name);
-  if (!b || !stableBinding(b, cur) || !memberReadOnly(b)) return null;
-  let v = b.path.get('init') as NodePath;
+  const lit = b && stableBinding(b, cur) ? literalOf(b) : null;
+  // Object.freeze 过的：自己的成员谁也改不了（套在里面的对象没冻上，要照常看）
+  if (!lit || !((names.length === 1 && lit.frozen) || memberReadOnly(b!))) return null;
+  let v: NodePath = lit.obj;
   for (const k of names) {
     if (!v.isObjectExpression()) return null;
     const x = lastProp(v, k);
@@ -675,32 +789,65 @@ function memberValue(q: NodePath<t.MemberExpression>, steps: string[]): NodePath
   return v;
 }
 
+/** 配置对象的字面量：var cfg = { … }，或者 Object.freeze({ … })（本脚本没换过 Object.freeze 才算冻上了） */
+function literalOf(b: Binding): { obj: NodePath<t.ObjectExpression>; frozen: boolean } | null {
+  const init = b.path.get('init') as NodePath;
+  if (init.isObjectExpression()) return { obj: init, frozen: false };
+  if (!init.isCallExpression() || init.node.arguments.length !== 1) return null;
+  const c = init.node.callee;
+  const a = init.get('arguments.0') as NodePath;
+  if (!t.isMemberExpression(c) || !t.isIdentifier(c.object, { name: 'Object' }) || memberName(c) !== 'freeze' || init.scope.hasBinding('Object', { noGlobals: true }) || !a.isObjectExpression()) return null;
+  return { obj: a, frozen: !factsOf(init).written.has('freeze') };
+}
+/** 字面量里键名是 __proto__ 的（定了原型，原型上的 getter 读一下就会跑） */
+const hasProto = (o: t.ObjectExpression): boolean => o.properties.some((x) => !t.isSpreadElement(x) && ((t.isIdentifier(x.key) && x.key.name === '__proto__') || (t.isStringLiteral(x.key) && x.key.value === '__proto__')));
+/** 原型上拿到这些会改对象、拿回对象本身或者调它自己的方法（valueOf 返回 this，__defineGetter__ 装 getter，toLocaleString 调 this.toString） */
+const PROTO_UNSAFE = new Set(['__proto__', '__defineGetter__', '__defineSetter__', 'valueOf', 'constructor', 'toLocaleString']);
+/** 只有数据：没有方法、getter / setter、展开、toJSON / __proto__ 这种键（JSON.stringify 会调 toJSON 和 getter） */
+function plainData(o: t.ObjectExpression): boolean {
+  return o.properties.every((x) => t.isObjectProperty(x) && !x.computed && !(t.isIdentifier(x.key) && /^(toJSON|__proto__)$/.test(x.key.name))
+    && !(t.isStringLiteral(x.key) && /^(toJSON|__proto__)$/.test(x.key.value)) && (!t.isObjectExpression(x.value) || plainData(x.value)));
+}
+/** getter / setter，或者叫 length、字符串方法名的方法（别处读 x.cfg.length、调 x.cfg.trim() 不算改它，前提是这些不是它自己的代码） */
+function harmlessMembersAreData(o: t.ObjectExpression): boolean {
+  return o.properties.every((x) => {
+    if (t.isSpreadElement(x)) return true;
+    const k = t.isIdentifier(x.key) && !x.computed ? x.key.name : t.isStringLiteral(x.key) ? x.key.value : null;
+    if (t.isObjectMethod(x)) return x.kind === 'method' && (k === null ? false : !HARMLESS_MEMBERS.has(k));
+    return !(k !== null && HARMLESS_MEMBERS.has(k) && (t.isFunctionExpression(x.value) || t.isArrowFunctionExpression(x.value)));
+  });
+}
+
 const memberRO = new WeakMap<Binding, boolean>();
 /**
  * 配置对象有没有可能被改过：初值是对象字面量，每一处引用都是一路读成员、读到写死的原始值（字符串、数字……）为止，
- * 那个成员不被写（赋值、++、delete、解构的目标）。整个对象拿去用（传给函数、存到别处、展开）、读到对象或函数（cfg.init()）、
- * 读到字面量里没有的键（可能在原型上）都当它可能被改过；别处也拿得到的（exposedObject）也是。每个变量只看一遍
+ * 那个成员不被写（赋值、++、delete、解构的目标）；读字面量里没有的键（原型上的）、整个对象交给 console.log / JSON.stringify 也算读。
+ * 整个对象拿去用（传给函数、存到别处、展开）、读到对象或函数（cfg.init()）都当它可能被改过；别处也拿得到的（exposedObject）也是。每个变量只看一遍
  */
 function memberReadOnly(b: Binding): boolean {
   let v = memberRO.get(b);
   if (v === undefined) {
     memberRO.set(b, false);
-    const init = b.path.get('init') as NodePath;
-    v = init.isObjectExpression() && !exposedObject(b) && b.referencePaths.every((r) => primitiveRead(r, init));
+    const lit = literalOf(b);
+    v = !!lit && harmlessMembersAreData(lit.obj.node) && !exposedObject(b) && b.referencePaths.every((r) => primitiveRead(r, lit.obj));
     memberRO.set(b, v);
   }
   return v;
 }
 function primitiveRead(r: NodePath, obj: NodePath<t.ObjectExpression>): boolean {
+  const pc = r.parentPath;
+  if (pc?.isCallExpression() && (pc.node.arguments as t.Node[]).includes(r.node)) return printCall(pc) && plainData(obj.node);
   let cur = r;
   let v: NodePath = obj;
   for (let i = 0; i < 4; i++) {
     const pp = cur.parentPath;
-    if (!pp?.isMemberExpression() || pp.node.object !== cur.node) return false;
-    const k = memberName(pp.node);
+    if (!(pp?.isMemberExpression() || pp?.isOptionalMemberExpression()) || (pp.node as t.MemberExpression).object !== cur.node) return false;
+    const k = memberName(pp.node as t.MemberExpression);
     if (k === null || !v.isObjectExpression()) return false;
     const x = lastProp(v, k);
-    if (!x) return false;
+    if (x === null) return false;
+    // 字面量里没有的键：读到的是原型上的，改不了这个对象（页面按这个名字在原型上装过东西的、会拿回对象本身的除外）
+    if (x === undefined) return !written(pp) && !PROTO_UNSAFE.has(k) && !hasProto(v.node) && !factsOf(pp).written.has(k);
     cur = pp;
     if (x.isObjectExpression()) { v = x; continue; }
     if (written(pp)) return false;
@@ -719,8 +866,8 @@ function constAtom(p: NodePath, steps: string[], depth: number): string | number
   if (depth > 8) return null;
   const q = constInit(p, steps);
   if (!q) return null;
-  if (q.isMemberExpression()) {
-    const v = memberValue(q, steps);
+  if (q.isMemberExpression() || q.isOptionalMemberExpression()) {
+    const v = memberValue(q as NodePath<t.MemberExpression | t.OptionalMemberExpression>, steps);
     return v ? constAtom(v, steps, depth + 1) : null;
   }
   const n = q.node;
