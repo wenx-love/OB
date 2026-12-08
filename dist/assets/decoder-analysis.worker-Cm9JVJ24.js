@@ -60938,7 +60938,7 @@ function separatorCands(plains, paths) {
   const cands = /* @__PURE__ */ new Set();
   for (let n = 1; n <= 3; n++) for (let i = 0; i + n <= first.length; i++) {
     const s = first.slice(i, i + n);
-    if (/^[^A-Za-z0-9"'`\\]+$/.test(s) && !/^[=+/]+$/.test(s)) cands.add(s);
+    if (/^[^A-Za-z0-9"'`\\]+$/.test(s) && !/^[=+/]+$/.test(s) || /^%[0-9A-Fa-f]{2}$/.test(s)) cands.add(s);
   }
   const cut = [];
   let best = null;
@@ -60976,8 +60976,11 @@ function roleOf(seg, idx, samples, segsOf, numbers, used) {
   if (isDigits(seg) && seg.length >= 9 && all.every((y) => isDigits(y.g))) {
     const n = Number(seg);
     const lagOf = (ms2) => {
-      const all2 = all.map((y) => y.x.time - Number(y.g) * ms2);
-      return all2.every((d2) => d2 >= -3e3 && d2 <= 6e4) ? Math.max(0, ...all2) : null;
+      const ds = all.map((y) => y.x.time - Number(y.g) * ms2);
+      if (!ds.every((d2) => d2 >= -3e3 && d2 <= 6e4)) return null;
+      const hi = Math.max(...ds);
+      if (hi <= 3e3) return Math.max(0, hi);
+      return ds.length >= 2 && hi - Math.min(...ds) <= 2e3 ? hi : null;
     };
     const lms = seg.length === 13 ? lagOf(1) : null;
     if (lms !== null) return { role: { kind: "stamp", unit: "毫秒", lag: lms }, proof: true };
@@ -60985,7 +60988,7 @@ function roleOf(seg, idx, samples, segsOf, numbers, used) {
     if (ls !== null) return { role: { kind: "stamp", unit: "秒", lag: ls }, proof: true };
     const deltas = all.map((y) => y.x.time - Number(y.g));
     const d = Math.min(...deltas);
-    const steady = Math.max(...deltas) - d <= 5e3;
+    const steady = Math.max(...deltas) - d <= 2e3;
     const near2 = numbers.filter((x) => x !== 0 && Math.abs(d - x) <= 6e5);
     const literal2 = near2.length === 1 ? near2[0] : null;
     const moves = new Set(all.map((y) => y.g)).size >= 2;
@@ -61023,36 +61026,56 @@ function judge(cs, samples, key, numbers) {
   for (const sep2 of separatorCands(got, cs.map((c) => c.path))) {
     const segsOf = plains.map((p) => p === null ? null : sep2 ? p.split(sep2) : [p]);
     const judged2 = segsOf[0].map((text2, idx) => ({ text: text2, ...roleOf(text2, idx, samples, segsOf, numbers, used) }));
-    const score = [judged2.filter((x) => x.proof).length, judged2.filter((x) => x.text !== "" && x.role.kind !== "other").length, sep2?.length ?? 0, sep2 ? got[0].split(sep2).length : 0];
+    const known = judged2.filter((x) => x.text !== "" && x.role.kind !== "other" && !(x.role.kind === "const" && /^[^A-Za-z0-9]+$/.test(x.text))).length;
+    const score = [judged2.filter((x) => x.proof).length, known, sep2 && /^[=+/]|[=+/]$/.test(sep2) ? 0 : 1, sep2?.length ?? 0, sep2 ? got[0].split(sep2).length : 0];
     const diff = pick ? score.findIndex((v, i) => v !== pick.score[i]) : 0;
     if (!pick || diff >= 0 && score[diff] > pick.score[diff]) pick = { sep: sep2, judged: judged2, score };
   }
   const { sep, judged } = pick;
+  const gcd = (a, b) => {
+    while (b) [a, b] = [b, a % b];
+    return a;
+  };
   const at = /* @__PURE__ */ new Map();
+  const note = (a, pair) => {
+    let m = at.get(a % L);
+    if (!m) at.set(a % L, m = /* @__PURE__ */ new Map());
+    let s = m.get(a);
+    if (!s) m.set(a, s = /* @__PURE__ */ new Set());
+    s.add(pair);
+  };
+  const evidence = () => {
+    let checks2 = 0;
+    let g = 0;
+    for (const m of at.values()) {
+      if (m.size < 2) continue;
+      const one = /* @__PURE__ */ new Set();
+      let multi = false;
+      for (const s of m.values()) {
+        if (s.size > 1) {
+          multi = true;
+          break;
+        }
+        one.add([...s][0]);
+      }
+      if (!multi && one.size < 2) continue;
+      const as = [...m.keys()];
+      checks2 += as.length - 1;
+      for (const x of as) g = gcd(g, Math.abs(x - as[0]));
+    }
+    return { checks: checks2, g };
+  };
   for (const c of cs) {
     const p = plains[c.i];
     for (let pos2 = p.indexOf(c.path); pos2 >= 0; pos2 = p.indexOf(c.path, pos2 + 1)) {
       for (let j = 0; j < c.path.length; j++) {
         const a = pos2 + j;
-        let m = at.get(a % L);
-        if (!m) at.set(a % L, m = /* @__PURE__ */ new Map());
-        const pair = c.codes[a] * 256 + p.charCodeAt(a);
-        if (!m.has(pair)) m.set(pair, a);
+        note(a, c.codes[a] * 256 + p.charCodeAt(a));
       }
     }
   }
-  let checks = 0;
-  let g = 0;
-  const gcd = (a, b) => {
-    while (b) [a, b] = [b, a % b];
-    return a;
-  };
-  for (const m of at.values()) {
-    const ps = [...m.values()];
-    checks += ps.length - 1;
-    for (const x of ps) g = gcd(g, Math.abs(x - ps[0]));
-  }
-  if (g !== L) checks = 0;
+  const ev = evidence();
+  const checks = ev.g === L ? ev.checks : 0;
   const segsAll = plains.map((p) => p === null ? null : sep ? p.split(sep) : [p]);
   judged.forEach((x, idx) => {
     if (!x.proof) return;
@@ -61062,20 +61085,10 @@ function judge(cs, samples, key, numbers) {
       let off = 0;
       for (let k = 0; k < idx; k++) off += segs[k].length + (sep?.length ?? 0);
       const p = plains[c.i];
-      for (let a = off; a < off + segs[idx].length; a++) {
-        let m = at.get(a % L);
-        if (!m) at.set(a % L, m = /* @__PURE__ */ new Map());
-        const pair = c.codes[a] * 256 + p.charCodeAt(a);
-        if (!m.has(pair)) m.set(pair, a);
-      }
+      for (let a = off; a < off + segs[idx].length; a++) note(a, c.codes[a] * 256 + p.charCodeAt(a));
     }
   });
-  let G = 0;
-  for (const m of at.values()) {
-    const ps = [...m.values()];
-    for (const x of ps) G = gcd(G, Math.abs(x - ps[0]));
-  }
-  return { plains, sep, segs: judged.map(({ text: text2, role }) => ({ text: text2, role })), proofs: judged.filter((x) => x.proof).length, checks, period: G === L };
+  return { plains, sep, segs: judged.map(({ text: text2, role }) => ({ text: text2, role })), proofs: judged.filter((x) => x.proof).length, checks, period: evidence().g === L };
 }
 const confirmed = (j) => j.proofs > 0 || j.checks >= 8;
 function minPeriod(k) {
