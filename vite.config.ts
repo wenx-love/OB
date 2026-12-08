@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import { basename, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
+import { fillSandboxCsp } from './build/sandbox-csp';
 
 export default defineConfig({
   resolve: {
@@ -45,7 +46,11 @@ export default defineConfig({
         const files = ['manifest.json', 'devtools/devtools.html', 'devtools/panel.html',
           'devtools/panel.css', 'devtools/panel-layout.css', 'sandbox/sandbox.html', 'devtools/ruishu-export.html'];
         for (const file of files) {
-          this.emitFile({ type: 'asset', fileName: basename(file), source: readFileSync(resolve(ext, file)) });
+          // 2026-12-08：沙箱 CSP 里 srcdoc 内联脚本的 sha256 由这里从 sandbox.ts 算出来填进 manifest（不手抄，见 build/sandbox-csp.ts）
+          const source = file === 'manifest.json'
+            ? fillSandboxCsp(readFileSync(resolve(ext, file), 'utf8'), readFileSync(resolve(ext, 'sandbox/sandbox.ts'), 'utf8'))
+            : readFileSync(resolve(ext, file));
+          this.emitFile({ type: 'asset', fileName: basename(file), source });
         }
         const png = Buffer.from(
           'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',

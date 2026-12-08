@@ -78,6 +78,8 @@ function evalInFreshFrame(code: string, timeoutMs = 20000): Promise<unknown> {
     const frame = document.createElement('iframe');
     frame.style.display = 'none';
     const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    // srcdoc 继承父页（sandbox.html）的 CSP：下面这段内联脚本靠 manifest 沙箱 CSP 里它的 sha256 放行（没有 unsafe-inline），别删。
+    // hash 是构建时从这里的原文算出来的（build/sandbox-csp.ts），改了脚本重新构建即可；test/sandbox-csp-hash.test.ts 会核对
     frame.srcdoc = '<!doctype html><meta charset="utf-8"><script>window.addEventListener("message",function(e){var d=e.data||{};var r;try{r={ok:true,value:(0,eval)(d.code)};}catch(err){r={ok:false,error:String(err&&err.message||err)};}e.source.postMessage({nonce:d.nonce,r:r},"*");});<\/script>';
     let timer = 0;
     const cleanup = (): void => { clearTimeout(timer); window.removeEventListener('message', onMsg); frame.remove(); };

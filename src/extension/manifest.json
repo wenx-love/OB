@@ -18,7 +18,7 @@
     ]
   },
   "content_security_policy": {
-    "sandbox": "sandbox allow-scripts allow-forms allow-popups allow-modals; script-src 'self' 'unsafe-inline' 'unsafe-eval'; child-src 'self'; worker-src 'self' blob:;"
+    "sandbox": "sandbox allow-scripts allow-forms allow-popups allow-modals; script-src 'self' 'unsafe-eval' 'sha256-FILLED-BY-BUILD'; child-src 'self'; worker-src 'self' blob:;"
   },
   "icons": {
     "16": "icon16.png",
