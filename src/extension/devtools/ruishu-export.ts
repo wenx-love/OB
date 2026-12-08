@@ -10,9 +10,12 @@
  * 2026-12-07 用户（cf 审查后的修复）：round.json 最后写，写坏了（中断、读回来对不上）删掉这个目录（低 5）；面板拼不成这一轮时清掉显示（低 6）；
  * 所选目录本身叫 js_reverse_cache 时提示在上一级运行（低 7）；种子写明来源，取自请求的提示「可能是陈旧值，复放可能失败」（中 2）；
  * 含凭据的文件都列出来（seed.html 也可能是，低 14）
+ * 2026-12-08 用户（报告 8.10 第 1 条）：写盘交给 core/round-writer.ts——每一步限时 10 秒，超时、出错、核对不上都删掉半截目录；
+ * 写完自检五个文件齐全、sha256 与内存里的一致才报成功；关窗口、崩溃留下的半截目录（带标记文件）下次导出时删。正在写时关窗口，浏览器先问一声
  */
-import type { RoundExport, RoundFile } from '../../core/ruishu-round.js';
-import { exportTarget, writeOrder, credentialWarning } from '../../core/round-target.js';
+import type { RoundExport } from '../../core/ruishu-round.js';
+import { exportTarget, credentialWarning } from '../../core/round-target.js';
+import { writeRound, sweepHalfRounds, withTimeout, STEP_MS, type WDir } from '../../core/round-writer.js';
 
 let round: RoundExport | null = null;
 let root: FileSystemDirectoryHandle | null = null;
@@ -25,7 +28,6 @@ const el = (tag: string, cls?: string, text?: string): HTMLElement => {
   if (text !== undefined) e.textContent = text;
   return e;
 };
-const hex = (buf: ArrayBuffer): string => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 
 // ── 选过的目录：存在这个页面的 IndexedDB 里（目录句柄可以存，权限下次再要） ──
 const DB = 'ob-ruishu-export', STORE = 'kv', KEY = 'root';
@@ -114,16 +116,6 @@ async function exists(dir: FileSystemDirectoryHandle, name: string): Promise<boo
   try { await dir.getDirectoryHandle(name); return true; } catch { return false; }
 }
 
-/** 写一个文件，读回来核对字节数和 sha256 */
-async function writeFile(dir: FileSystemDirectoryHandle, f: RoundFile): Promise<boolean> {
-  const fh = await dir.getFileHandle(f.name, { create: true });
-  const w = await (fh as any).createWritable();
-  await w.write(f.text);
-  await w.close();
-  const buf = await (await fh.getFile()).arrayBuffer();
-  return buf.byteLength === f.bytes && hex(await crypto.subtle.digest('SHA-256', buf)) === f.sha256;
-}
-
 async function exportNow(): Promise<void> {
   if (!round || !root || busy) return;
   busy = true;
@@ -138,25 +130,24 @@ async function exportNow(): Promise<void> {
     }
     const r = round;
     let dir = root;
-    for (const s of exportTarget(root.name, r.dir).subdirs) dir = await dir.getDirectoryHandle(s, { create: true });
+    for (const s of exportTarget(root.name, r.dir).subdirs) dir = await withTimeout(dir.getDirectoryHandle(s, { create: true }), STEP_MS, '打开目录 ' + s);
+    // 上次关窗口、崩溃、超时删不掉留下的半截目录（带标记文件、写下超过 5 分钟的）：先删掉；5 分钟内的可能是另一个导出窗口正在写，不碰
+    const swept = await sweepHalfRounds(dir as unknown as WDir);
+    if (swept.removed.length) say('warn', '删掉了上次留下的半截目录：' + swept.removed.join('、'));
+    if (swept.left.length) say('bad', '上次留下的半截目录删不掉：' + swept.left.join('、') + '，里面不是完整的一轮，别拿去复放');
     // 同一秒导出两次：目录名加 -2、-3，不覆盖已有的
     let name = r.dir;
     for (let n = 2; await exists(dir, name); n++) name = r.dir + '-' + n;
-    const out = await dir.getDirectoryHandle(name, { create: true });
     const t = exportTarget(root.name, name);
-    // round.json 最后写；中途出错、读回来对不上：删掉这个目录，不留半截的一轮
-    const bad: string[] = [];
-    let err: unknown = null;
-    try {
-      for (const f of writeOrder(r.files)) if (!(await writeFile(out, f))) { bad.push(f.name); break; }
-    } catch (e) { err = e; }
-    if (err || bad.length) {
-      const gone = await dir.removeEntry(name, { recursive: true }).then(() => true, () => false);
-      say('bad', (err ? '写的时候出错：' + (err instanceof Error ? err.message : String(err)) : '写完读回来核对不上：' + bad.join('、'))
-        + (gone ? '。已删掉这个目录，没留半截的一轮' : '。这个目录没删掉：' + root.name + '/' + t.rel + '/，里面是半截的一轮，别拿去复放'));
+    // round.json 最后写；每一步限时；超时、出错、读回来对不上、自检不过：删掉这个目录，不留半截的一轮
+    const res = await writeRound(dir as unknown as WDir, name, r.files);
+    if (!res.ok) {
+      say('bad', '导出失败：' + res.why
+        + (res.timedOut ? '。可能是杀毒软件在扫刚写的文件（Windows Defender 的云查询不通时会这样），过一会儿再导出一次' : '')
+        + (res.removed ? '。已删掉这个目录，没留半截的一轮' : '。这个目录没删掉：' + root.name + '/' + t.rel + '/，里面是半截的一轮，别拿去复放；下次导出时会再删'));
       return;
     }
-    say('ok', '已写入 ' + root.name + '/' + t.rel + '/，' + r.files.length + ' 个文件，读回来核对字节数和 sha256 都一致');
+    say('ok', '已写入 ' + root.name + '/' + t.rel + '/，' + r.files.length + ' 个文件，读回来核对字节数和 sha256 都一致；写完自检：' + r.files.length + ' 个文件都在、没有多的，sha256 与内存里的一致');
     say('warn', credentialWarning(r.files));
     const cmd = el('div', 'row');
     cmd.append(el('span', 'muted', '在 ' + t.runIn + '里运行：'), el('code', '', t.cmd));
@@ -182,6 +173,8 @@ $('btn-pick').addEventListener('click', async () => {
   }
 });
 $('btn-write').addEventListener('click', () => { void exportNow(); });
+// 正在写时关窗口：浏览器先问一声（真关了，留下的目录带着标记文件，下次导出时删）
+window.addEventListener('beforeunload', (e) => { if (busy) { e.preventDefault(); e.returnValue = ''; } });
 
 // 只收打开这个窗口的面板发来的（同一个扩展）
 window.addEventListener('message', (e: MessageEvent) => {
