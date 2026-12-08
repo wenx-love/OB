@@ -44606,6 +44606,22 @@ function memberName$3(m) {
   if (!m.computed) return libExports$2.isIdentifier(m.property) ? m.property.name : null;
   return constString$2(m.property);
 }
+function writeTargetOf(q) {
+  let x = q;
+  for (; ; ) {
+    const up2 = x.parentPath;
+    if (!up2) return null;
+    const inPattern = up2.isArrayPattern() || up2.isObjectPattern() || up2.isRestElement() || up2.isAssignmentPattern() && x.key === "left" || up2.isObjectProperty() && x.key === "value" && !!up2.parentPath?.isObjectPattern();
+    if (!inPattern) break;
+    x = up2;
+  }
+  const up = x.parentPath;
+  if (up.isAssignmentExpression() && x.key === "left") return { node: up.node, how: x === q ? "赋值" : "解构赋值" };
+  if (up.isUpdateExpression()) return { node: up.node, how: "自增自减" };
+  if (up.isUnaryExpression({ operator: "delete" })) return { node: up.node, how: "delete" };
+  if ((up.isForInStatement() || up.isForOfStatement()) && x.key === "left") return { node: up.node, how: "for 循环" };
+  return null;
+}
 const globalBodies = /* @__PURE__ */ new Map();
 function returnsGlobalObject(body, depth = 0) {
   if (depth > 3 || body.length > 300) return false;
@@ -44652,7 +44668,7 @@ function inertBranch(n) {
   if (libExports$2.isConditionalExpression(n)) return inertBranch(n.test) && inertBranch(n.consequent) && inertBranch(n.alternate);
   return false;
 }
-function globalIdiomRefs(special, safeName) {
+function globalIdiomRefs(special, safeName, readOnly2) {
   const makers = /* @__PURE__ */ new Set();
   const getters = /* @__PURE__ */ new Set();
   const holders = /* @__PURE__ */ new Set();
@@ -44706,12 +44722,27 @@ function globalIdiomRefs(special, safeName) {
     }
     return false;
   };
+  const fillAt = (m, isSite) => {
+    const k = memberName$3(m.node);
+    if (!readOnly2 || k === null || !readOnly2.fillable(k)) return false;
+    const sameSlot = (q) => (q.isMemberExpression() || q.isOptionalMemberExpression()) && memberName$3(q.node) === k && isSite(q.get("object"));
+    const up = m.parentPath;
+    if (up.isAssignmentExpression() && m.key === "left" && (up.node.operator === "||=" || up.node.operator === "??=")) return sameSlot(m) && discarded(up);
+    let or = null;
+    if (up.isLogicalExpression({ operator: "||" }) && m.key === "left") or = up;
+    else if (up.isAssignmentExpression({ operator: "=" }) && m.key === "left" && up.key === "right" && up.parentPath.isLogicalExpression({ operator: "||" })) or = up.parentPath;
+    if (!or || !discarded(or)) return false;
+    const right = or.get("right");
+    return sameSlot(or.get("left")) && right.isAssignmentExpression({ operator: "=" }) && sameSlot(right.get("left"));
+  };
   const useOk = (p, depth = 0) => {
     const up = p.parentPath;
     if (depth > 8) return false;
     if ((up.isMemberExpression() || up.isOptionalMemberExpression()) && p.key === "object") {
       const k = memberName$3(up.node);
-      return k !== null && safeName(k);
+      if (k === null || !safeName(k)) return false;
+      if (!readOnly2) return true;
+      return up.key === "callee" && up.parentPath.isCallExpression() || fillAt(up, isGlobal);
     }
     if (up.isVariableDeclarator() && p.key === "init" && libExports$2.isIdentifier(up.node.id)) return holders.has(bindingAt(up, up.node.id.name));
     if (up.isAssignmentExpression({ operator: "=" }) && p.key === "right" && libExports$2.isIdentifier(up.node.left)) return holders.has(bindingAt(up, up.node.left.name)) && (discarded(up) || useOk(up, depth + 1));
@@ -44723,9 +44754,11 @@ function globalIdiomRefs(special, safeName) {
     return false;
   };
   const seen = /* @__PURE__ */ new Set();
+  const flowed = [];
   const flow2 = (p) => {
     if (seen.has(p.node)) return;
     seen.add(p.node);
+    flowed.push(p);
     const up = p.parentPath;
     const hold = (b) => {
       if (b && !holders.has(b)) {
@@ -44821,7 +44854,36 @@ function globalIdiomRefs(special, safeName) {
     }
     if (ok) out.add(p.node);
   }
-  return out;
+  const writes = [];
+  if (readOnly2) {
+    const flowedNodes = new Set(flowed.map((q) => q.node));
+    const isSite = (q) => flowedNodes.has(q.node);
+    const reported = /* @__PURE__ */ new Set();
+    const report = (node2, how, name, viaMember) => {
+      if (!reported.has(node2)) {
+        reported.add(node2);
+        writes.push({ node: node2, how, name, viaMember });
+      }
+    };
+    for (const s of flowed) {
+      if (libExports$2.isIdentifier(s.node) && !bindingAt(s, s.node.name)) continue;
+      const m = s.parentPath;
+      if (!((m.isMemberExpression() || m.isOptionalMemberExpression()) && s.key === "object")) continue;
+      const name = memberName$3(m.node) ?? "（算出来的名字）";
+      let top = m;
+      while ((top.parentPath.isMemberExpression() || top.parentPath.isOptionalMemberExpression()) && top.key === "object") top = top.parentPath;
+      const w = writeTargetOf(top);
+      if (w) {
+        if (!(top === m && fillAt(m, isSite))) report(w.node, w.how, name, top !== m);
+        continue;
+      }
+      if (top !== m && top.key === "callee" && top.parentPath.isCallExpression()) {
+        const last = memberName$3(top.node);
+        if (last !== null && readOnly2.mutating(last)) report(top.parentPath.node, `调用 .${last}()`, name, true);
+      }
+    }
+  }
+  return { excused: out, writes };
 }
 const SANDBOX_SAFE_GLOBALS = /* @__PURE__ */ new Set([
   "undefined",
@@ -44920,7 +44982,7 @@ function refsOf(stmt, programScope) {
     }
   });
   if (special.length > 0) {
-    const ok = globalIdiomRefs(special, (k) => SANDBOX_SAFE_GLOBALS.has(k));
+    const ok = globalIdiomRefs(special, (k) => SANDBOX_SAFE_GLOBALS.has(k)).excused;
     for (const p of special) if (!ok.has(p.node)) out.globals.add(p.node.name);
   }
   return out;
@@ -45388,6 +45450,7 @@ function analyzeFunctionFeatures(fnPath) {
   const selfNames = collectSelfNames(fnPath);
   const calledScriptFns = /* @__PURE__ */ new Set();
   const calledUnbound = /* @__PURE__ */ new Set();
+  const idiomRefs = [];
   const functionCalls = [];
   const add = (list, category, message, node2) => {
     if (list.length >= MAX_PER_LIST) return;
@@ -45401,8 +45464,67 @@ function analyzeFunctionFeatures(fnPath) {
     return false;
   };
   const isPrototypeOf = (m) => libExports$2.isMemberExpression(m) && libExports$2.isIdentifier(m.object) && (m.computed ? libExports$2.isStringLiteral(m.property, { value: "prototype" }) : libExports$2.isIdentifier(m.property, { name: "prototype" }));
+  const discarded = (q) => q.parentPath.isExpressionStatement() || q.parentPath.isSequenceExpression() && q.parentPath.parentPath.isExpressionStatement();
+  const freshLiteral = (n) => libExports$2.isArrayExpression(n) || libExports$2.isObjectExpression(n) || libExports$2.isFunctionExpression(n) || libExports$2.isArrowFunctionExpression(n);
+  const classes2 = /* @__PURE__ */ new Map();
+  const buildClass = (b) => {
+    const ctor = b.path.isFunctionDeclaration() ? b.path : b.path.isVariableDeclarator() && libExports$2.isFunctionExpression(b.path.node.init) ? b.path.get("init") : null;
+    if (!ctor) return null;
+    const fns = [ctor];
+    const methods2 = /* @__PURE__ */ new Set();
+    for (const r of b.referencePaths) {
+      const pp = r.parentPath;
+      if (pp.isNewExpression() && r.key === "callee") {
+        const up = pp.parentPath;
+        if (discarded(pp)) continue;
+        if (up.isMemberExpression() && pp.key === "object" && memberName$3(up.node) !== null && up.key === "callee" && up.parentPath.isCallExpression()) continue;
+        return null;
+      }
+      if (pp.isMemberExpression() && r.key === "object" && isPrototypeOf(pp.node)) {
+        const q = pp.parentPath;
+        const a = q.parentPath;
+        const name = q.isMemberExpression() && pp.key === "object" ? memberName$3(q.node) : null;
+        if (name !== null && q.key === "left" && a.isAssignmentExpression({ operator: "=" }) && libExports$2.isFunctionExpression(a.node.right) && discarded(a)) {
+          fns.push(a.get("right"));
+          methods2.add(name);
+          continue;
+        }
+      }
+      return null;
+    }
+    const thisPaths = [];
+    for (const f of fns) {
+      f.traverse({
+        Function(q) {
+          if (!q.isArrowFunctionExpression()) q.skip();
+        },
+        ThisExpression(q) {
+          thisPaths.push(q);
+        }
+      });
+    }
+    const fields = /* @__PURE__ */ new Map();
+    const reads = [];
+    for (const q of thisPaths) {
+      const m = q.parentPath;
+      const name = (m.isMemberExpression() || m.isOptionalMemberExpression()) && q.key === "object" ? memberName$3(m.node) : null;
+      if (name === null) return null;
+      const w = writeTargetOf(m);
+      if (!w) {
+        reads.push({ name, m });
+        continue;
+      }
+      const isFresh = libExports$2.isAssignmentExpression(w.node, { operator: "=" }) && w.node.left === m.node && freshLiteral(w.node.right);
+      fields.set(name, (fields.get(name) ?? true) && isFresh);
+    }
+    for (const { name, m } of reads) {
+      const direct = m.key === "callee" && m.parentPath.isCallExpression();
+      if ((methods2.has(name) || !fields.has(name)) && !direct) return null;
+    }
+    return { fns: new Set(fns.map((f) => f.node)), freshFields: new Set([...fields].filter(([, v]) => v).map(([k]) => k)) };
+  };
   const localClassOf = (fn) => {
-    if (fn.node === fnPath.node || !fn.findParent((q) => q.node === fnPath.node)) return false;
+    if (fn.node === fnPath.node || !fn.findParent((q) => q.node === fnPath.node)) return null;
     let name = null;
     let scope2 = fn.scope.parent;
     const par = fn.parentPath;
@@ -45419,20 +45541,20 @@ function analyzeFunctionFeatures(fnPath) {
         scope2 = par.scope;
       }
     }
-    if (!name || !scope2) return false;
+    if (!name || !scope2) return null;
     const b = scope2.getBinding(name);
-    if (!b || !isLocal(b) || b.constantViolations.length > 0) return false;
-    return b.referencePaths.every((r) => {
-      const pp = r.parentPath;
-      if (pp?.isNewExpression() && pp.node.callee === r.node) return true;
-      return !!pp?.isMemberExpression() && pp.node.object === r.node && isPrototypeOf(pp.node);
-    });
+    if (!b || !isLocal(b) || b.constantViolations.length > 0) return null;
+    if (!classes2.has(b)) classes2.set(b, buildClass(b));
+    const c = classes2.get(b) ?? null;
+    return c && c.fns.has(fn.node) ? c : null;
   };
-  const checkWrite = (root, viaMember, p, node2, how) => {
+  const checkWrite = (root, viaMember, p, node2, how, obj) => {
     if (!root) return;
     if (libExports$2.isThisExpression(root)) {
       const owner = p.findParent((q) => q.isFunction() && !q.isArrowFunctionExpression());
-      if (owner && localClassOf(owner)) {
+      const cls = owner ? localClassOf(owner) : null;
+      const field = (libExports$2.isMemberExpression(obj) || libExports$2.isOptionalMemberExpression(obj)) && libExports$2.isThisExpression(obj.object) ? memberName$3(obj) : null;
+      if (cls && (libExports$2.isThisExpression(obj) || field !== null && cls.freshFields.has(field))) {
         add(notes, "self-memoization", `${how}：写入函数内 new 出来的对象（局部构造函数的 this），不影响函数外部`, node2);
         return;
       }
@@ -45453,6 +45575,7 @@ function analyzeFunctionFeatures(fnPath) {
       if (!p.isReferencedIdentifier()) return;
       const name = p.node.name;
       if (p.scope.getBinding(name)) return;
+      if (GLOBAL_IDIOM_NAMES.has(name)) idiomRefs.push(p);
       if (TIME_GLOBALS.has(name)) add(blocking, "time-source", `引用了全局 ${name}（时间来源）`, p.node);
       else if (name === "crypto") add(blocking, "random-source", "引用了全局 crypto（随机来源）", p.node);
       else if (ENV_GLOBALS.has(name)) add(blocking, "environment-read", `读取了运行环境 ${name}`, p.node);
@@ -45466,25 +45589,25 @@ function analyzeFunctionFeatures(fnPath) {
     },
     AssignmentExpression(p) {
       const left = p.node.left;
-      if (libExports$2.isMemberExpression(left) || libExports$2.isOptionalMemberExpression(left)) checkWrite(rootOf$1(left), true, p, p.node, "赋值");
+      if (libExports$2.isMemberExpression(left) || libExports$2.isOptionalMemberExpression(left)) checkWrite(rootOf$1(left), true, p, p.node, "赋值", left.object);
       else if (libExports$2.isIdentifier(left)) checkWrite(left, false, p, p.node, "赋值");
       else for (const id of Object.values(libExports$2.getBindingIdentifiers(left))) checkWrite(id, false, p, p.node, "解构赋值");
     },
     UpdateExpression(p) {
       const arg = p.node.argument;
-      if (libExports$2.isMemberExpression(arg) || libExports$2.isOptionalMemberExpression(arg)) checkWrite(rootOf$1(arg), true, p, p.node, "自增自减");
+      if (libExports$2.isMemberExpression(arg) || libExports$2.isOptionalMemberExpression(arg)) checkWrite(rootOf$1(arg), true, p, p.node, "自增自减", arg.object);
       else if (libExports$2.isIdentifier(arg)) checkWrite(arg, false, p, p.node, "自增自减");
     },
     UnaryExpression(p) {
       if (p.node.operator !== "delete") return;
       const arg = p.node.argument;
-      if (libExports$2.isMemberExpression(arg) || libExports$2.isOptionalMemberExpression(arg)) checkWrite(rootOf$1(arg), true, p, p.node, "delete");
+      if (libExports$2.isMemberExpression(arg) || libExports$2.isOptionalMemberExpression(arg)) checkWrite(rootOf$1(arg), true, p, p.node, "delete", arg.object);
     },
     CallExpression(p) {
       const callee = p.node.callee;
       if (libExports$2.isMemberExpression(callee)) {
         const prop = callee.computed ? libExports$2.isStringLiteral(callee.property) ? callee.property.value : null : libExports$2.isIdentifier(callee.property) ? callee.property.name : null;
-        if (prop && MUTATING_METHODS.has(prop)) checkWrite(rootOf$1(callee.object), true, p, p.node, `调用 .${prop}()`);
+        if (prop && MUTATING_METHODS.has(prop)) checkWrite(rootOf$1(callee.object), true, p, p.node, `调用 .${prop}()`, callee.object);
       } else if (libExports$2.isIdentifier(callee)) {
         const b = p.scope.getBinding(callee.name);
         if (b && !isLocal(b)) calledScriptFns.add(callee.name);
@@ -45493,9 +45616,10 @@ function analyzeFunctionFeatures(fnPath) {
       }
     }
   });
-  if (functionCalls.length > 0) {
-    const ok = globalIdiomRefs(functionCalls, (k) => PURE_GLOBAL_CALLS.has(k));
-    if (functionCalls.some((p) => !ok.has(p.node))) calledUnbound.add("Function");
+  if (idiomRefs.length > 0) {
+    const idiom = globalIdiomRefs(idiomRefs, (k) => PURE_GLOBAL_CALLS.has(k), { fillable: (k) => PURE_GLOBAL_CALLS.has(k), mutating: (k) => MUTATING_METHODS.has(k) });
+    for (const w of idiom.writes) add(blocking, "global-write", `${w.how}：经全局对象写入全局 ${w.name}${w.viaMember ? " 的属性" : ""}`, w.node);
+    if (functionCalls.some((p) => !idiom.excused.has(p.node))) calledUnbound.add("Function");
   }
   if (calledScriptFns.size > 0) {
     add(notes, "calls-script-function", `调用了脚本内其他函数：${Array.from(calledScriptFns).slice(0, 8).join(", ")}（静态检查不追踪它们的内部行为）`, fnPath.node);
