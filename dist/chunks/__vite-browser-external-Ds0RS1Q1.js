@@ -43397,6 +43397,238 @@ function findCallPathsAtRaw(ast, pos) {
   }
   return [...idx.get(pos.lineNumber + 1 + ":" + pos.columnNumber) ?? []];
 }
+const GLOBAL_IDIOM_NAMES = /* @__PURE__ */ new Set(["window", "Function", "self", "globalThis", "global", "process", "require"]);
+function constString(n) {
+  if (libExports$1.isStringLiteral(n)) return n.value;
+  if (libExports$1.isTemplateLiteral(n) && n.expressions.length === 0) return n.quasis.map((q) => q.value.cooked ?? "").join("");
+  if (libExports$1.isBinaryExpression(n, { operator: "+" })) {
+    const a = constString(n.left);
+    const b = a === null ? null : constString(n.right);
+    return b === null ? null : a + b;
+  }
+  return null;
+}
+function memberName$1(m) {
+  if (!m.computed) return libExports$1.isIdentifier(m.property) ? m.property.name : null;
+  return constString(m.property);
+}
+const globalBodies = /* @__PURE__ */ new Map();
+function returnsGlobalObject(body, depth = 0) {
+  if (depth > 3 || body.length > 300) return false;
+  const hit = globalBodies.get(body);
+  if (hit !== void 0) return hit;
+  let ok = false;
+  try {
+    const prog = parseCode("(function(){" + body + "\n})").program.body;
+    const fn = prog.length === 1 && libExports$1.isExpressionStatement(prog[0]) && libExports$1.isFunctionExpression(prog[0].expression) ? prog[0].expression : null;
+    const ret = fn && fn.body.directives.length === 0 && fn.body.body.length === 1 && libExports$1.isReturnStatement(fn.body.body[0]) ? fn.body.body[0].argument : null;
+    if (libExports$1.isThisExpression(ret)) ok = true;
+    else if (libExports$1.isCallExpression(ret) && ret.arguments.length === 0 && (libExports$1.isCallExpression(ret.callee) || libExports$1.isNewExpression(ret.callee)) && ret.callee.arguments.length === 1) {
+      const c = ret.callee.callee;
+      const isFn = libExports$1.isIdentifier(c, { name: "Function" }) || libExports$1.isMemberExpression(c) && libExports$1.isFunction(c.object) && memberName$1(c) === "constructor";
+      const inner = constString(ret.callee.arguments[0]);
+      ok = isFn && inner !== null && returnsGlobalObject(inner, depth + 1);
+    }
+  } catch {
+    ok = false;
+  }
+  if (globalBodies.size > 64) globalBodies.clear();
+  globalBodies.set(body, ok);
+  return ok;
+}
+function globalGetterMaker(p) {
+  const n = p.node;
+  if (!(libExports$1.isCallExpression(n) || libExports$1.isNewExpression(n)) || n.arguments.length !== 1 || !libExports$1.isIdentifier(n.callee, { name: "Function" }) || p.scope.getBinding("Function")) return false;
+  const s = constString(n.arguments[0]);
+  return s !== null && returnsGlobalObject(s);
+}
+function windowGuard(c) {
+  const n = c.node.test;
+  if (!libExports$1.isBinaryExpression(n) || !["===", "!==", "==", "!="].includes(n.operator) || c.scope.getBinding("window")) return null;
+  const typeofWindow = (x) => libExports$1.isUnaryExpression(x, { operator: "typeof" }) && libExports$1.isIdentifier(x.argument, { name: "window" });
+  const undef = (x) => libExports$1.isStringLiteral(x, { value: "undefined" });
+  if (!(typeofWindow(n.left) && undef(n.right) || undef(n.left) && typeofWindow(n.right))) return null;
+  return n.operator.startsWith("!") ? "consequent" : "alternate";
+}
+function inertBranch(n) {
+  if (libExports$1.isThisExpression(n) || libExports$1.isIdentifier(n) || libExports$1.isStringLiteral(n) || libExports$1.isNumericLiteral(n) || libExports$1.isBooleanLiteral(n) || libExports$1.isNullLiteral(n)) return true;
+  if (libExports$1.isUnaryExpression(n) && ["typeof", "!", "void"].includes(n.operator)) return inertBranch(n.argument);
+  if (libExports$1.isBinaryExpression(n) && ["===", "!==", "==", "!="].includes(n.operator)) return inertBranch(n.left) && inertBranch(n.right);
+  if (libExports$1.isLogicalExpression(n)) return inertBranch(n.left) && inertBranch(n.right);
+  if (libExports$1.isConditionalExpression(n)) return inertBranch(n.test) && inertBranch(n.consequent) && inertBranch(n.alternate);
+  return false;
+}
+function globalIdiomRefs(special, safeName) {
+  const makers = /* @__PURE__ */ new Set();
+  const getters = /* @__PURE__ */ new Set();
+  const holders = /* @__PURE__ */ new Set();
+  const bindingAt = (p, name) => p.scope.getBinding(name) ?? null;
+  const fnBinding = (fn) => {
+    if (fn.isFunctionDeclaration() && fn.node.id) {
+      const b = bindingAt(fn.parentPath, fn.node.id.name);
+      return b && b.path.node === fn.node ? b : null;
+    }
+    const up = fn.parentPath;
+    if ((fn.isFunctionExpression() || fn.isArrowFunctionExpression()) && up.isVariableDeclarator() && fn.key === "init" && libExports$1.isIdentifier(up.node.id)) return bindingAt(up, up.node.id.name);
+    return null;
+  };
+  const getterFn = (b) => {
+    if (b.kind === "hoisted" && b.path.isFunctionDeclaration()) return b.path;
+    if (["var", "let", "const"].includes(b.kind) && b.path.isVariableDeclarator()) {
+      const init = b.path.get("init");
+      if (init.isFunctionExpression() || init.isArrowFunctionExpression() && libExports$1.isBlockStatement(init.node.body)) return init;
+    }
+    return null;
+  };
+  const discarded = (a) => a.parentPath.isExpressionStatement() || a.parentPath.isSequenceExpression() && a.parentPath.parentPath.isExpressionStatement();
+  const calledBare = (r) => r.key === "callee" && r.parentPath.isCallExpression() && r.parentPath.node.arguments.length === 0;
+  const writesOf = (b) => {
+    if (!["var", "let", "const"].includes(b.kind)) return null;
+    const out2 = [];
+    for (const w of [b.path, ...b.constantViolations]) {
+      if (w.isVariableDeclarator() && libExports$1.isIdentifier(w.node.id)) {
+        if (w.node.init) out2.push(w.get("init"));
+      } else if (w.isAssignmentExpression({ operator: "=" }) && libExports$1.isIdentifier(w.node.left)) out2.push(w.get("right"));
+      else return null;
+    }
+    return out2;
+  };
+  const isGlobal = (p) => {
+    const n = p.node;
+    if (libExports$1.isIdentifier(n)) {
+      const b = bindingAt(p, n.name);
+      return b ? holders.has(b) : n.name === "window";
+    }
+    if (libExports$1.isCallExpression(n) && n.arguments.length === 0) {
+      const c = p.get("callee");
+      if (globalGetterMaker(c)) return true;
+      if (!libExports$1.isIdentifier(c.node)) return false;
+      const b = bindingAt(c, c.node.name);
+      return !!b && (makers.has(b) || getters.has(b));
+    }
+    if (p.isConditionalExpression()) {
+      const live = windowGuard(p);
+      return !!live && inertBranch(p.node[live === "consequent" ? "alternate" : "consequent"]) && isGlobal(p.get(live));
+    }
+    return false;
+  };
+  const useOk = (p, depth = 0) => {
+    const up = p.parentPath;
+    if (depth > 8) return false;
+    if ((up.isMemberExpression() || up.isOptionalMemberExpression()) && p.key === "object") {
+      const k = memberName$1(up.node);
+      return k !== null && safeName(k);
+    }
+    if (up.isVariableDeclarator() && p.key === "init" && libExports$1.isIdentifier(up.node.id)) return holders.has(bindingAt(up, up.node.id.name));
+    if (up.isAssignmentExpression({ operator: "=" }) && p.key === "right" && libExports$1.isIdentifier(up.node.left)) return holders.has(bindingAt(up, up.node.left.name)) && (discarded(up) || useOk(up, depth + 1));
+    if (up.isReturnStatement()) {
+      const fn = up.getFunctionParent();
+      return !!fn && getters.has(fnBinding(fn));
+    }
+    if (up.isConditionalExpression() && p.key !== "test") return isGlobal(up) && useOk(up, depth + 1);
+    return false;
+  };
+  const seen2 = /* @__PURE__ */ new Set();
+  const flow2 = (p) => {
+    if (seen2.has(p.node)) return;
+    seen2.add(p.node);
+    const up = p.parentPath;
+    const hold = (b) => {
+      if (b && !holders.has(b)) {
+        holders.add(b);
+        for (const r of b.referencePaths) flow2(r);
+      }
+    };
+    if (up.isVariableDeclarator() && p.key === "init" && libExports$1.isIdentifier(up.node.id)) hold(bindingAt(up, up.node.id.name));
+    else if (up.isAssignmentExpression({ operator: "=" }) && p.key === "right" && libExports$1.isIdentifier(up.node.left)) {
+      hold(bindingAt(up, up.node.left.name));
+      flow2(up);
+    } else if (up.isReturnStatement()) {
+      const fn = up.getFunctionParent();
+      const b = fn ? fnBinding(fn) : null;
+      if (b && !getters.has(b)) {
+        getters.add(b);
+        for (const r of b.referencePaths) if (calledBare(r)) flow2(r.parentPath);
+      }
+    } else if (up.isConditionalExpression() && p.key !== "test") flow2(up);
+  };
+  const makerTarget = (m) => {
+    const up = m.parentPath;
+    if (up.isVariableDeclarator() && m.key === "init" && libExports$1.isIdentifier(up.node.id)) return bindingAt(up, up.node.id.name);
+    if (up.isAssignmentExpression({ operator: "=" }) && m.key === "right" && libExports$1.isIdentifier(up.node.left) && discarded(up)) return bindingAt(up, up.node.left.name);
+    return null;
+  };
+  for (const p of special) {
+    const name = p.node.name;
+    if (name === "Function" && p.key === "callee" && globalGetterMaker(p.parentPath)) {
+      const m = p.parentPath;
+      if (m.key === "callee" && calledBare(m)) flow2(m.parentPath);
+      else {
+        const F = makerTarget(m);
+        if (F && !makers.has(F)) {
+          makers.add(F);
+          for (const r of F.referencePaths) if (calledBare(r)) flow2(r.parentPath);
+        }
+      }
+    } else if (name === "window" && !p.parentPath.isUnaryExpression({ operator: "typeof" })) flow2(p);
+  }
+  const validMaker = (b) => {
+    const ws = writesOf(b);
+    if (!ws || ws.length === 0 || !ws.every((w) => globalGetterMaker(w) && makerTarget(w) === b)) return false;
+    return b.referencePaths.every((r) => calledBare(r) && useOk(r.parentPath));
+  };
+  const validGetter = (b) => {
+    const fn = getterFn(b);
+    if (!fn || b.constantViolations.length > 0) return false;
+    const rets = [];
+    fn.traverse({ Function(q) {
+      q.skip();
+    }, ReturnStatement(q) {
+      rets.push(q);
+    } });
+    if (rets.length === 0 || !rets.every((q) => !!q.node.argument && isGlobal(q.get("argument")))) return false;
+    return b.referencePaths.every((r) => calledBare(r) && useOk(r.parentPath));
+  };
+  const validHolder = (b) => {
+    const ws = writesOf(b);
+    return !!ws && ws.every((w) => isGlobal(w)) && b.referencePaths.every((r) => useOk(r));
+  };
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const [set, valid] of [[makers, validMaker], [getters, validGetter], [holders, validHolder]]) {
+      for (const b of [...set]) if (!valid(b)) {
+        set.delete(b);
+        changed = true;
+      }
+    }
+  }
+  const guardedBy = (p) => {
+    for (let q = p; q.parentPath; q = q.parentPath) {
+      const up = q.parentPath;
+      if (up.isConditionalExpression()) {
+        const live = windowGuard(up);
+        if (live && (q.key === "test" || q.key !== live)) return up;
+      }
+      if (!q.isExpression() || !up.isExpression()) return null;
+    }
+    return null;
+  };
+  const out = /* @__PURE__ */ new Set();
+  for (const p of special) {
+    const name = p.node.name;
+    let ok = false;
+    if (name === "Function") {
+      const m = p.parentPath;
+      if (p.key === "callee" && globalGetterMaker(m)) ok = m.key === "callee" && calledBare(m) ? useOk(m.parentPath) : makers.has(makerTarget(m));
+    } else {
+      const c = guardedBy(p);
+      if (c) ok = isGlobal(c) && useOk(c);
+      else if (name === "window") ok = useOk(p);
+    }
+    if (ok) out.add(p.node);
+  }
+  return out;
+}
 const TIME_GLOBALS = /* @__PURE__ */ new Set(["Date", "performance"]);
 const ENV_GLOBALS = /* @__PURE__ */ new Set(["document", "navigator", "location", "localStorage", "sessionStorage", "history"]);
 const IO_GLOBALS = /* @__PURE__ */ new Set(["fetch", "XMLHttpRequest", "WebSocket", "setTimeout", "setInterval", "requestAnimationFrame", "console", "alert", "confirm", "prompt"]);
@@ -43427,6 +43659,7 @@ function analyzeFunctionFeatures(fnPath) {
   const selfNames = collectSelfNames(fnPath);
   const calledScriptFns = /* @__PURE__ */ new Set();
   const calledUnbound = /* @__PURE__ */ new Set();
+  const functionCalls = [];
   const add = (list, category, message, node2) => {
     if (list.length >= MAX_PER_LIST) return;
     const loc = node2.loc?.start;
@@ -43438,6 +43671,7 @@ function analyzeFunctionFeatures(fnPath) {
     }
     return false;
   };
+  const isPrototypeOf = (m) => libExports$1.isMemberExpression(m) && libExports$1.isIdentifier(m.object) && (m.computed ? libExports$1.isStringLiteral(m.property, { value: "prototype" }) : libExports$1.isIdentifier(m.property, { name: "prototype" }));
   const localClassOf = (fn) => {
     if (fn.node === fnPath.node || !fn.findParent((q) => q.node === fnPath.node)) return false;
     let name = null;
@@ -43451,7 +43685,7 @@ function analyzeFunctionFeatures(fnPath) {
       scope2 = par.scope;
     } else if (par?.isAssignmentExpression({ operator: "=" }) && par.node.right === fn.node && libExports$1.isMemberExpression(par.node.left)) {
       const obj = par.node.left.object;
-      if (libExports$1.isMemberExpression(obj) && libExports$1.isIdentifier(obj.object) && libExports$1.isIdentifier(obj.property, { name: "prototype" }) && !obj.computed) {
+      if (isPrototypeOf(obj)) {
         name = obj.object.name;
         scope2 = par.scope;
       }
@@ -43462,7 +43696,7 @@ function analyzeFunctionFeatures(fnPath) {
     return b.referencePaths.every((r) => {
       const pp = r.parentPath;
       if (pp?.isNewExpression() && pp.node.callee === r.node) return true;
-      return !!pp?.isMemberExpression() && pp.node.object === r.node && !pp.node.computed && libExports$1.isIdentifier(pp.node.property, { name: "prototype" });
+      return !!pp?.isMemberExpression() && pp.node.object === r.node && isPrototypeOf(pp.node);
     });
   };
   const checkWrite = (root, viaMember, p, node2, how) => {
@@ -43525,10 +43759,15 @@ function analyzeFunctionFeatures(fnPath) {
       } else if (libExports$1.isIdentifier(callee)) {
         const b = p.scope.getBinding(callee.name);
         if (b && !isLocal(b)) calledScriptFns.add(callee.name);
+        else if (!b && callee.name === "Function") functionCalls.push(p.get("callee"));
         else if (!b && !PURE_GLOBAL_CALLS.has(callee.name) && !TIME_GLOBALS.has(callee.name) && !ENV_GLOBALS.has(callee.name) && !IO_GLOBALS.has(callee.name) && callee.name !== "crypto") calledUnbound.add(callee.name);
       }
     }
   });
+  if (functionCalls.length > 0) {
+    const ok = globalIdiomRefs(functionCalls, (k) => PURE_GLOBAL_CALLS.has(k));
+    if (functionCalls.some((p) => !ok.has(p.node))) calledUnbound.add("Function");
+  }
   if (calledScriptFns.size > 0) {
     add(notes, "calls-script-function", `调用了脚本内其他函数：${Array.from(calledScriptFns).slice(0, 8).join(", ")}（静态检查不追踪它们的内部行为）`, fnPath.node);
   }
@@ -49200,29 +49439,31 @@ export {
   cacheShapeRecipe as a1,
   arrayTables as a2,
   tableElementText as a3,
-  libExports$3 as a4,
-  guessByShape as a5,
-  publishedNames as a6,
-  standardVectorMatch as a7,
-  freeGlobalReads as a8,
-  globalValuesExpression as a9,
-  parseGlobalValues as aa,
-  resolvePauseBindings as ab,
-  informative as ac,
-  structuralNamesAt as ad,
-  listEvalDecoderCalls as ae,
-  pausedFunctionRange as af,
-  VM_KIND_TEXT as ag,
-  fnName as ah,
-  vmReturnChain as ai,
-  extractWireFields as aj,
-  requestLabel as ak,
-  matchPauseValues as al,
-  lineStartOffsets as am,
-  validateCaptures as an,
-  planSemanticNames as ao,
-  observedConstantFields as ap,
-  recordFieldObservations as aq,
+  globalIdiomRefs as a4,
+  GLOBAL_IDIOM_NAMES as a5,
+  libExports$3 as a6,
+  guessByShape as a7,
+  publishedNames as a8,
+  standardVectorMatch as a9,
+  freeGlobalReads as aa,
+  globalValuesExpression as ab,
+  parseGlobalValues as ac,
+  resolvePauseBindings as ad,
+  informative as ae,
+  structuralNamesAt as af,
+  listEvalDecoderCalls as ag,
+  pausedFunctionRange as ah,
+  VM_KIND_TEXT as ai,
+  fnName as aj,
+  vmReturnChain as ak,
+  extractWireFields as al,
+  requestLabel as am,
+  matchPauseValues as an,
+  lineStartOffsets as ao,
+  validateCaptures as ap,
+  planSemanticNames as aq,
+  observedConstantFields as ar,
+  recordFieldObservations as as,
   generateCode as b,
   computeScriptHash as c,
   getScriptAst as d,

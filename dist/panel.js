@@ -1,4 +1,4 @@
-import { _ as _traverse$1, J as sha256$1, K as replacementOf, d as getScriptAst, L as findFunctionPathsByEntry, M as analyzeFunctionFeatures, N as helperReportFor, f as findCallPathsAt, O as resolveCalleeIdentity, P as resolveWrappedCall, Q as argsCallee, R as hasConstMemberArgs, T as callArgValues, U as checkArgValues, V as checkArg, e as replacementParentProblem, W as functionOfBinding, X as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Y as resolveFunctionName, Z as wrapperInnerCallOf, $ as isSelfReplacementOf, a0 as applyPrivateCache, a1 as cacheShapeRecipe, t as traverse$3, a2 as arrayTables, k as arrayTableReads, a3 as tableElementText, a4 as libExports$1, g as generate, a5 as guessByShape, a6 as publishedNames, a7 as standardVectorMatch, a8 as freeGlobalReads, a9 as globalValuesExpression, aa as parseGlobalValues, ab as resolvePauseBindings, ac as informative, ad as structuralNamesAt, ae as listEvalDecoderCalls, af as pausedFunctionRange, ag as VM_KIND_TEXT, ah as fnName$3, A as detectCryptoConstants, ai as vmReturnChain, v as detectInterpreters, G as hashCandidates, aj as extractWireFields, ak as requestLabel, al as matchPauseValues, am as lineStartOffsets, an as validateCaptures, ao as planSemanticNames, ap as observedConstantFields, B as findingNote, aq as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-DRBH-dJ3.js";
+import { _ as _traverse$1, J as sha256$1, K as replacementOf, d as getScriptAst, L as findFunctionPathsByEntry, M as analyzeFunctionFeatures, N as helperReportFor, f as findCallPathsAt, O as resolveCalleeIdentity, P as resolveWrappedCall, Q as argsCallee, R as hasConstMemberArgs, T as callArgValues, U as checkArgValues, V as checkArg, e as replacementParentProblem, W as functionOfBinding, X as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Y as resolveFunctionName, Z as wrapperInnerCallOf, $ as isSelfReplacementOf, a0 as applyPrivateCache, a1 as cacheShapeRecipe, t as traverse$3, a2 as arrayTables, k as arrayTableReads, a3 as tableElementText, a4 as globalIdiomRefs, a5 as GLOBAL_IDIOM_NAMES, a6 as libExports$1, g as generate, a7 as guessByShape, a8 as publishedNames, a9 as standardVectorMatch, aa as freeGlobalReads, ab as globalValuesExpression, ac as parseGlobalValues, ad as resolvePauseBindings, ae as informative, af as structuralNamesAt, ag as listEvalDecoderCalls, ah as pausedFunctionRange, ai as VM_KIND_TEXT, aj as fnName$3, A as detectCryptoConstants, ak as vmReturnChain, v as detectInterpreters, G as hashCandidates, al as extractWireFields, am as requestLabel, an as matchPauseValues, ao as lineStartOffsets, ap as validateCaptures, aq as planSemanticNames, ar as observedConstantFields, B as findingNote, as as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-Ds0RS1Q1.js";
 import { h as readerExpression, l as dispatchExpression, m as rangeCondition, b as wasmFrameUrl, o as msTimestampNear, q as reachedImports, t as defaultPath, u as setCookieAttrs, v as isDeletion, p as parseSetCookie, x as expiryText, F as FN_SOURCE_MAX, y as valueLifecycle, z as sharedBlock, A as dataHasText, j as exportedFunctions, B as functionExpr, C as evalExpr, D as exprText, G as functionJs, H as wasmCallGraph, I as msTimestampParam } from "./chunks/wasm-code-DpxZ3XqH.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -2690,12 +2690,15 @@ function refsOf(stmt, programScope) {
     return false;
   };
   const out = { top: /* @__PURE__ */ new Set(), globals: /* @__PURE__ */ new Set(), bound: /* @__PURE__ */ new Map(), evalOrWith: false };
+  const special = [];
   const visit = (p) => {
     const name = p.node.name;
     if (name === "arguments" && p.getFunctionParent()) return;
     const b = p.scope.getBinding(name);
-    if (!b) out.globals.add(name);
-    else if (b.scope === programScope) {
+    if (!b) {
+      if (GLOBAL_IDIOM_NAMES.has(name)) special.push(p);
+      else out.globals.add(name);
+    } else if (b.scope === programScope) {
       if (b.kind === "param" || b.kind === "local") {
         out.globals.add(name);
         out.bound.set(name, b);
@@ -2723,6 +2726,10 @@ function refsOf(stmt, programScope) {
       if (libExports.isIdentifier(p.node.callee, { name: "eval" })) out.evalOrWith = true;
     }
   });
+  if (special.length > 0) {
+    const ok = globalIdiomRefs(special, (k) => SANDBOX_SAFE_GLOBALS.has(k));
+    for (const p of special) if (!ok.has(p.node)) out.globals.add(p.node.name);
+  }
   return out;
 }
 function declaredNames(n) {
@@ -6802,7 +6809,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-DnLe6ve3.js",
+          "/assets/decoder-analysis.worker-w0KJKKLA.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -8362,6 +8369,7 @@ function initManualPanel(ctx) {
     const frame = { index: -1, pauseId: -1, callFrameId: "", functionName: "", scriptId, scriptUrl: script.url, location: { lineNumber: 0, columnNumber: 0 }, scopeTypes: [], contextId: script.executionContextId };
     const waiting = [];
     const notTop = [];
+    const needsPage = [];
     const seen = /* @__PURE__ */ new Set();
     let inModule = false;
     for (const cand of cands) {
@@ -8376,7 +8384,8 @@ function initManualPanel(ctx) {
       const top = sandboxPlans.get(pk0);
       if (!top.ok) {
         if (top.code === "parse-failed") return;
-        notTop.push(cand.name);
+        if (top.code === "not-top-level") notTop.push(cand.name);
+        else needsPage.push("解码函数 " + cand.name + " 不下断点解不了：" + top.message + "。在 Sources 里下断点，可以读到页面这次算出的值");
         continue;
       }
       if (top.module) {
@@ -8405,6 +8414,7 @@ function initManualPanel(ctx) {
     }
     if (waiting.length === 0) {
       if (notTop.length) ctx.log("info", "解码函数 " + notTop.join("、") + " 不在脚本顶层（全局读不到）：要在 Sources 里下断点才能解码");
+      for (const l of needsPage) ctx.log("info", l);
       return;
     }
     const where = inModule ? "解码函数在模块脚本的顶层，在页面里按模块里的函数找到模块作用域" : "解码函数在脚本顶层";
@@ -8432,6 +8442,7 @@ function initManualPanel(ctx) {
     const okSamples = sampleLines.filter((l) => l.startsWith("✅")).length;
     const lines = ["没有断点：" + where + "，在页面里只读核对（不暂停页面，求值同样禁止副作用）。", ...okSamples ? ["页面里直接求出 " + okSamples + " 个值作为核对样本" + (blockedRoots.size ? "（" + [...blockedRoots].join("、") + " 调用时会写缓存，页面拒绝求值）" : "")] : blockedRoots.size ? ["在页面里直接求值被拒绝（" + [...blockedRoots].join("、") + " 调用时会写缓存），改用字符串数组核对"] : [], ...sb.lines];
     if (notTop.length) lines.push("解码函数 " + notTop.join("、") + " 不在脚本顶层：要在 Sources 里下断点才能解码它的调用");
+    lines.push(...needsPage);
     await readPageGlobals({ ...frame, moduleAnchors: void 0 }, script, null, []).catch(() => void 0);
     if (paused) return;
     let applied = "";
@@ -18442,7 +18453,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-DnLe6ve3.js",
+        "/assets/decoder-analysis.worker-w0KJKKLA.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -19668,7 +19679,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-DnLe6ve3.js",
+          "/assets/decoder-analysis.worker-w0KJKKLA.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -26166,7 +26177,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-DnLe6ve3.js",
+        "/assets/decoder-analysis.worker-w0KJKKLA.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
