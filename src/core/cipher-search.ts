@@ -40,6 +40,11 @@ export interface SecretSource {
    * 只有这把密钥就是那处调用的密钥、用到这把密钥的调用写明的 IV 都求出来了，searchCipher 才说这段密文的 IV 就是写明的那个
    */
   declared?: DeclaredCall;
+  /**
+   * 2026-12-08 用户定的 (d)：写明的 IV 的值经过经典脚本顶层的 var / let，页面上别的脚本按名字就能改（decrypt-sites.ts 的 DeclaredIv.maybe）。
+   * 照样拿它解；只凭它定下来的 IV 标「可能」（CipherHit.ivWhy），这是原因。只在带着 declared 的来源上有
+   */
+  maybe?: string;
 }
 
 /** 写明 IV 的那处调用（decrypt-sites.ts 的 DeclaredOptions，去掉 iv 本身） */
@@ -189,8 +194,16 @@ export interface CipherHit {
   iv: KeyMaterial | null;
   /** IV 不是另外给的：全 0、与密钥相同、带在密文开头 */
   ivRule?: 'zero' | 'key' | 'prefix';
-  /** 明文不是 JSON，候选里只有这一个 IV 读得通：开头的一个分组没法严格核对（其余部分与 IV 无关，是确定的） */
+  /**
+   * 明文不是 JSON，候选里只有这一个 IV 读得通：开头的一个分组没法严格核对（其余部分与 IV 无关，是确定的）。
+   * 也可能是 ivWhy 说的原因：IV 是调用里写明的那个，可页面上别的代码能改它
+   */
   ivLikely?: boolean;
+  /**
+   * 2026-12-08 (d)：ivLikely 的原因不是明文核对不了——IV 是调用里写明的那个（同 ivDeclared 的条件），可它写在经典脚本顶层的 var / let 上
+   * （或者用这把密钥的另一处调用写明的 iv 是这样），页面上别的代码能改。这时不标 ivDeclared
+   */
+  ivWhy?: string;
   /** IV 没找到：CBC 从第二个分组起与 IV 无关，明文少开头的一个分组 */
   ivUnknown?: boolean;
   /**
@@ -304,15 +317,18 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
    * 只要还有用这把密钥（或密钥求不出来）、可能是 CBC、IV 却求不出来的调用，就不给：这段密文可能是它加的，真正的 IV 不在写明的里面，
    * 写明的那个解出来开头的分组照样常常读得通（两个 IV 都是数字或十六进制字符时，异或出来的差别很小）
    */
-  const declaredFor = (algo: CipherName, bs: number, kb: Bytes): { own: DeclaredIv[]; all: DeclaredIv[] } | null => {
+  const declaredFor = (algo: CipherName, bs: number, kb: Bytes): { own: DeclaredIv[]; all: DeclaredIv[]; maybe?: DeclaredIv } | null => {
     const cbc = (d: { alg?: CipherName; mode?: CipherMode | 'GCM' }): boolean => (!d.alg || d.alg === algo) && (!d.mode || d.mode === 'CBC');
     const usable = declaredIvs.filter((x) => x.bytes.length === bs && cbc(x.call));
     const own = usable.filter((x) => keyIs(x.call.key, kb));
     if (!own.length) return null;
     if (declaredIvs.some((x) => x.call.open.some((o) => cbc(o) && (!o.key || keyIs(o.key, kb))))) return null;
     const all: DeclaredIv[] = [];
-    for (const x of [...own, ...usable.filter((y) => !y.call.key)]) if (!all.some((y) => sameBytes(y.bytes, x.bytes))) all.push(x);
-    return { own, all };
+    const mine = [...own, ...usable.filter((y) => !y.call.key)];
+    for (const x of mine) if (!all.some((y) => sameBytes(y.bytes, x.bytes))) all.push(x);
+    // (d)：其中有页面上别的代码能改的（写在经典脚本顶层的 var / let 上）：运行时的 IV 可能不是写明的哪一个，通得过的那个只是可能
+    const maybe = mine.find((x) => x.source.maybe);
+    return { own, all, ...(maybe ? { maybe } : {}) };
   };
   const done = (found: CipherHit | null): { hit: CipherHit | null; stats: CipherSearchStats } => {
     stats.ms = Date.now() - t0;
@@ -489,7 +505,10 @@ export function searchCipher(value: string, sources: SecretSource[], opts: { max
             if (f && (f.compressed || (f.text !== null && !brokenJson(f.text)))) ok.push({ x, f });
           }
           if (ok.length === 1 && dec.own.includes(ok[0].x) && enough(evidenceBits(ok[0].f, B.length, bs) - Math.log2(dec.all.length))) {
-            return done({ ...hitBase, mode: 'CBC', padding: ok[0].f.padding, iv: ok[0].x, ivDeclared: true, ...plainOf(ok[0].f) });
+            // 2026-12-08 用户定的 (d)：写在经典脚本顶层的 var / let 上的，照样用，标「可能」并写明原因
+            const x = ok[0].x;
+            const why = x.source.maybe ?? (dec.maybe ? '用这把密钥的另一处调用 ' + dec.maybe.call.call + ' 写明的 iv ' + dec.maybe.source.maybe : undefined);
+            return done({ ...hitBase, mode: 'CBC', padding: ok[0].f.padding, iv: x, ...(why ? { ivLikely: true, ivWhy: why } : { ivDeclared: true }), ...plainOf(ok[0].f) });
           }
         }
         if (sure) return done(hitOf(sure, false));
@@ -631,7 +650,9 @@ export function describeHit(h: CipherHit): string[] {
     out.push('密钥：' + h.key.bytes.length + ' 字节，' + bytesLabel(h.key.bytes) + (h.key.how === '十六进制' || h.key.how === 'Base64' ? '，代码里写成 ' + h.key.how + ' ' + JSON.stringify(h.key.source.text ?? '') : '') + '——' + h.key.source.from);
   }
   if (h.mode && h.mode !== 'ECB' && !h.derived) {
-    if (h.iv) out.push('IV：' + h.iv.bytes.length + ' 字节，' + bytesLabel(h.iv.bytes) + '——' + h.iv.source.from + (h.ivLikely ? '。明文不是 JSON，开头的 ' + bs + ' 个字节没法严格核对（候选里只有这一个读得通）；其余部分与 IV 无关，是确定的' : ''));
+    if (h.iv) out.push('IV：' + h.iv.bytes.length + ' 字节，' + bytesLabel(h.iv.bytes) + '——' + h.iv.source.from + (!h.ivLikely ? ''
+      : h.ivWhy ? '。可能是这个：' + h.ivWhy + '（不是它的话，明文只有开头的 ' + bs + ' 个字节不对）'
+        : '。明文不是 JSON，开头的 ' + bs + ' 个字节没法严格核对（候选里只有这一个读得通）；其余部分与 IV 无关，是确定的'));
     else if (h.ivRule === 'zero') out.push('IV：' + bs + ' 个 0 字节');
     else if (h.ivRule === 'key') out.push('IV：与密钥' + (h.key.bytes.length === bs ? '相同' : '的前 ' + bs + ' 个字节相同'));
     else if (h.ivRule === 'prefix') out.push('IV：带在密文开头（前 ' + (h.mode === 'GCM' ? h.inputBytes - h.plain.length - 16 : bs) + ' 个字节），后面才是密文' + (h.mode === 'GCM' ? '，最后 16 个字节是认证标签' : ''));
@@ -641,7 +662,7 @@ export function describeHit(h: CipherHit): string[] {
   out.push('依据：用上面的密钥在本地按标准 ' + cipherName(h) + ' 解这段密文，'
     + (h.mode === 'GCM' ? '认证标签对得上' : (h.padding && h.padding !== 'None' && h.padding !== 'Zero' ? '填充合法、' : '') + (h.compressed ? '解出来是 ' + h.compressed + ' 压缩数据，解压成功、校验和（' + (h.compressed === 'gzip' ? 'CRC-32' : 'Adler-32') + '）对得上' : '解出来整段是读得通的文本'))
     + '——密钥、模式、填充有一样不对都得不到这个结果'
-    + (h.ivDeclared ? '；IV 是调用里写明的那个，开头的分组用它解出来也读得通' : ''));
+    + (h.ivDeclared || h.ivWhy ? '；IV 是调用里写明的那个，开头的分组用它解出来也读得通' : ''));
   return out;
 }
 
