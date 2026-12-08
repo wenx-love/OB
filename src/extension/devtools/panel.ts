@@ -6437,6 +6437,11 @@ function paramsBlock(ps: { row: ParamRow; formula: string | null; notes: HTMLEle
   return out;
 }
 interface RecordedVerdict { lines: HTMLElement[]; settled: boolean; note: string; nameComputed?: boolean; located?: boolean; process?: HTMLElement[];
+  /**
+   * lines 里「加密位置」这一段（标题、调用栈）从第几行起；没有这一段时没有。
+   * 2026-12-08 用户：「加密方式要写在加密位置的前面」——这里没定下加密方式时，后面核对出来的加密方式插在这一行前面
+   */
+  placeAt?: number;
   /** 算出这个值的那次加密调用（上面写了它的调用栈）的各帧：写入位置在这些帧经过的地方的，就是这次的值的写入位置 */
   frames?: { scriptId: string; lineNumber: number; columnNumber: number }[] }
 /**
@@ -7015,7 +7020,8 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     out.push(provHead('ok', '加密位置', c.label));
     const w = await wasmVerdictLines(c, v, r, f, alive);
     if (!w) return null;
-    out.push(...w.lines);
+    // 2026-12-08 用户：「加密方式要写在加密位置的前面」：函数体核对出了加密方式的，加密方式、算式、参数这几行挪到加密位置前面
+    if (w.settled) { out.splice(placeAt, 0, ...w.lines); placeAt += w.lines.length; } else out.push(...w.lines);
     res.settled = w.settled;
     res.located = true;
     if (!w.settled) res.note = w.note;
@@ -7039,11 +7045,14 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
       if (!alive()) return null;
       if (cr?.hit) {
         const h = cr.hit;
-        out.push(provHead('ok', '加密方式', cipherName(h) + (h.padding && h.padding !== 'None' ? '，填充 ' + (h.padding === 'Zero' ? '补 0' : h.padding) : '')));
+        const m: HTMLElement[] = [provHead('ok', '加密方式', cipherName(h) + (h.padding && h.padding !== 'None' ? '，填充 ' + (h.padding === 'Zero' ? '补 0' : h.padding) : ''))];
         const det = hitDetails(h);
         if (!(await withParamOrigins(h, det, r, f.where + ' ' + f.path, alive, f))) return null;
-        out.push(...det);
-        if (h.text !== null) { out.push(provHead('info', '解开后的明文', '')); out.push(bodyBlock(h.text, { plain: true })); }
+        m.push(...det);
+        if (h.text !== null) { m.push(provHead('info', '解开后的明文', '')); m.push(bodyBlock(h.text, { plain: true })); }
+        // 2026-12-08 用户：「加密方式要写在加密位置的前面」：加密方式、密钥、解开后的明文这几行挪到加密位置前面
+        out.splice(placeAt, 0, ...m);
+        placeAt += m.length;
         res.settled = true;
       }
     }
@@ -7067,7 +7076,7 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     if (!res.settled && sm2c) res.note = sm2Note;
     else if (!res.settled) {
       res.note = (produced ? c.label + ' 不是认出的标准算法入口；' : '') + '拿这次调用的参数按标准的' + (search?.kinds.length ? ' ' + search.kinds.join('、') + '（连同 HMAC）' : '摘要') + '重算不出这个值' + (c.what === 'cipher' ? '，当密文用这些参数当密钥也解不开' : '')
-        + (produced ? '：算法是页面自己写的，或在标准算法外面又处理过（它的代码见上面「加密位置」里标着「算出这个值的函数」的那一行）' : '');
+        + (produced ? '：算法是页面自己写的，或在标准算法外面又处理过（它的代码见下面「加密位置」里标着「算出这个值的函数」的那一行）' : '');
       // 过程从最外面那个也返回这个值的函数写起（往里追之后，最里面返回这个值的常常只是把几段接起来的那个函数）
       const procTop = outer.length ? outer[outer.length - 1] : c;
       if (produced) { try { res.process = await processLines(procTop, alive); if (!alive()) return null; } catch (e: any) { rtLog('warn', '写加密过程出错：' + String(e?.message ?? e)); } }
@@ -7109,9 +7118,12 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     // 库里一层层传出来的：调用栈按认出的加密函数写（加密函数、加密函数内部、这里调用了加密），不写「算出这个值的函数」
     const st = await callStackRows(shown, shownMarks, alive, produced && !through, '加密', 'field', through);
     if (!st) return null;
-    if (st.place && shown.frames.length > 1) { if (placeAt >= 0) out[placeAt] = placeHead('加密', st.place); else out.push(placeHead('加密', st.place)); }
+    if (st.place && shown.frames.length > 1) { if (placeAt >= 0) out[placeAt] = placeHead('加密', st.place); else { placeAt = out.length; out.push(placeHead('加密', st.place)); } }
+    // 没有标题的（只有一帧）：这一段从调用栈的第一行起
+    if (placeAt < 0 && st.rows.length) placeAt = out.length;
     out.push(...st.rows);
   }
+  if (placeAt >= 0) res.placeAt = placeAt;
   // 字段的名字也是算出来的（一串十六进制）：同样拿记录到的调用去对
   if (/^[0-9a-f]{16,}$/i.test(f.field) && !/[.[]/.test(f.path)) {
     const ns = await localTry<CallSearch>({ job: 'match-calls', value: f.field, calls, findings, maxMs: 2500, slice: true }, 'field', '加密方式核对：对字段的名字出错');
@@ -7507,8 +7519,11 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
       lines.push(...l);
       sm2Settled = true;
     }
+    const recAt = lines.length;
     lines.push(...recorded.lines);
-    verdictAt = lines.length;
+    // 2026-12-08 用户（截图：加密位置和它的调用栈排在前面，「加密方式：UUID（第 4 版，随机生成）」排在后面）：「加密方式要写在加密位置的前面」。
+    // 记录到的这几行没定下加密方式时，后面核对出来的加密方式（定了的、不确定的）插在加密位置这一段前面
+    verdictAt = recorded.placeAt !== undefined ? recAt + recorded.placeAt : lines.length;
   }
   const settledEarly = origin.settled || !!recorded?.settled || sm2Settled;
   const headEnd = lines.length;
@@ -7893,9 +7908,11 @@ async function showBodyProvenance(r: NetworkRequestInfo, f: WireField, out: HTML
   // ② 记录到的加密调用里返回了这段请求体的
   const recorded = await recordedVerdictLines(r, f, alive, progress);
   if (!alive() || !recorded) return;
+  const recAt = lines.length;
   lines.push(...recorded.lines);
   if (recorded.located) {
-    if (!recorded.settled) lines.push(provHead('warn', '加密方式', '不确定'), ...(recorded.note ? [provEvidence(recorded.note)] : []), ...(recorded.process ?? []));
+    // 2026-12-08 用户：「加密方式要写在加密位置的前面」：没定下加密方式的，「不确定」和它的说明、加密过程插在加密位置这一段前面
+    if (!recorded.settled) lines.splice(recorded.placeAt !== undefined ? recAt + recorded.placeAt : lines.length, 0, provHead('warn', '加密方式', '不确定'), ...(recorded.note ? [provEvidence(recorded.note)] : []), ...(recorded.process ?? []));
     out.replaceChildren(...lines);
     return;
   }
