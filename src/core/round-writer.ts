@@ -12,6 +12,10 @@
  *   ③ 只写一轮的那五个文件：交来的名字不是正好这五个，一个都不写；
  *   ④ 目录建好先看是不是空的：不空（可能是另一个导出窗口在写同名的一轮）就不写，也不删；
  *   ⑤ 查目录在不在也限时（dirExists，导出窗口用）。
+ * 7a 第二轮（审 5449798）的 L1～L4，再改了：
+ *   L1 删标记那一步超时（还没返回）时，不按「标记还在」下结论，按「说不准、手动删」提示；
+ *   L2、L3 同一个浏览器里一次只让一个导出窗口清理、写（withExportLock，Web Locks）：不会有两个窗口同时写同名目录，也不会清理时删掉另一个窗口刚放下的标记；
+ *   L4 删目录时目录已经不在（NotFoundError）算删掉了；查名字时同名的是文件（TypeMismatchError）算名字已被占。
  * 纯逻辑，只用到目录句柄的几个方法：导出窗口传真的 FileSystemDirectoryHandle，单测传内存里的假目录
  */
 import { writeOrder } from './round-target.js';
@@ -53,6 +57,9 @@ export interface RoundFileLike { name: string; text: string; bytes: number; sha2
  */
 export type WriteOutcome = { ok: true; files: number }
   | { ok: false; why: string; timedOut: boolean; removed: boolean; left?: 'marked' | 'unmarked' | 'untouched' | 'none' };
+
+/** 浏览器给的 DOMException 按 name 认（NotFoundError、TypeMismatchError） */
+const isNamed = (e: unknown, name: string): boolean => !!e && typeof e === 'object' && (e as { name?: unknown }).name === name;
 
 class StepTimeout extends Error {
   constructor(readonly what: string, readonly ms: number) { super(what + ' 超过 ' + Math.round(ms / 1000) + ' 秒没完成'); }
@@ -143,6 +150,8 @@ export async function writeRound(parent: WDir, name: string, files: RoundFileLik
   let out: WDir | null = null;
   /** 目录建好时是空的：失败时才删它（7a 低 ④：别的窗口在写的同名目录不碰） */
   let mine = false;
+  /** 正在删标记文件（7a 第二轮 L1：这一步超时时它还没返回，过后可能删成，标记在不在说不准） */
+  let removingMark = false;
   try {
     out = await step(parent.getDirectoryHandle(name, { create: true }), '建目录 ' + name);
     const before = await step(listNames(out), '看目录是不是空的');
@@ -159,7 +168,9 @@ export async function writeRound(parent: WDir, name: string, files: RoundFileLik
       if (problems.length) why = '写完自检不过：' + problems.join('；');
     }
     if (!why) {
+      removingMark = true;
       await step(out.removeEntry(WRITING_MARK), '删标记文件');
+      removingMark = false;
       const names = await step(listNames(out), '写完再看一遍目录');
       const want = files.map((f) => f.name).sort();
       if (JSON.stringify(names) !== JSON.stringify(want)) why = '写完自检不过：目录里是 ' + names.join('、') + '，应该正好是 ' + want.join('、');
@@ -171,9 +182,12 @@ export async function writeRound(parent: WDir, name: string, files: RoundFileLik
   if (!why) return { ok: true, files: files.length };
   // 建目录、看目录那两步就没成：不知道目录是不是这次建的空目录，不删
   if (!mine) return { ok: false, why, timedOut, removed: false, left: out ? 'untouched' : 'none' };
-  const removed = await withTimeout(parent.removeEntry(name, { recursive: true }), stepMs, '删半截目录').then(() => true, () => false);
+  // 目录已经不在（别处删了）也算删掉了（7a 第二轮 L4）
+  const removed = await withTimeout(parent.removeEntry(name, { recursive: true }), stepMs, '删半截目录').then(() => true, (e) => isNamed(e, 'NotFoundError'));
   if (removed) return { ok: false, why, timedOut, removed };
-  // 没删掉：看目录里现在还有没有标记（7a 低 ①：删标记那一步超时、后来又删成了，目录里就没有标记，下次不会自动删）
+  // 没删掉：看目录里现在还有没有标记（7a 低 ①：删标记那一步超时、后来又删成了，目录里就没有标记，下次不会自动删）。
+  // 删标记那一步超时、还没返回时，现在看到的标记过后可能就没了，不按「带着标记」说（7a 第二轮 L1）
+  if (timedOut && removingMark) return { ok: false, why, timedOut, removed, left: 'unmarked' };
   const marked = await withTimeout(out!.getFileHandle(WRITING_MARK), stepMs, '看标记').then(() => true, () => false);
   return { ok: false, why, timedOut, removed, left: marked ? 'marked' : 'unmarked' };
 }
@@ -201,13 +215,36 @@ export async function sweepHalfRounds(rounds: WDir, stepMs = STEP_MS, now = Date
     const at = await withTimeout(d.h.getFileHandle(WRITING_MARK).then(markedAt), stepMs, '看标记').then((t) => t, () => null);
     if (at === null) continue;
     if (now - at < STALE_MS) { busy.push(d.name); continue; }
-    const ok = await withTimeout(rounds.removeEntry(d.name, { recursive: true }), stepMs, '删半截目录').then(() => true, () => false);
+    const ok = await withTimeout(rounds.removeEntry(d.name, { recursive: true }), stepMs, '删半截目录').then(() => true, (e) => isNamed(e, 'NotFoundError'));
     (ok ? removed : left).push(d.name);
   }
   return { removed, left, busy };
 }
 
-/** 查 parent 下有没有叫 name 的目录，限时（7a 低 ⑤）。超时抛出「查目录 X 超过 N 秒没完成」，由调用方报出来 */
+/**
+ * 查 parent 下这个名字有没有被占，限时（7a 低 ⑤）。同名的是文件（TypeMismatchError）也算占了（7a 第二轮 L4）。
+ * 超时抛出「查目录 X 超过 N 秒没完成」，由调用方报出来
+ */
 export function dirExists(parent: WDir, name: string, stepMs = STEP_MS): Promise<boolean> {
-  return withTimeout(parent.getDirectoryHandle(name).then(() => true, () => false), stepMs, '查目录 ' + name);
+  return withTimeout(parent.getDirectoryHandle(name).then(() => true, (e) => isNamed(e, 'TypeMismatchError')), stepMs, '查目录 ' + name);
+}
+
+/** navigator.locks 用到的部分 */
+export interface LockManagerLike {
+  request(name: string, opts: { ifAvailable: boolean }, cb: (lock: unknown) => Promise<boolean>): Promise<boolean>;
+}
+/** 导出窗口写盘用的锁名（同一个扩展的各个窗口共用） */
+export const EXPORT_LOCK = 'ob-recover-ruishu-export';
+
+/**
+ * 同一个浏览器里一次只让一个导出窗口清理、查名字、写（7a 第二轮 L2、L3）。拿不到锁不排队，返回 false，由调用方提示「另一个导出窗口正在写」；
+ * 拿到了跑 fn，返回 true。没有 navigator.locks 时直接跑（不同浏览器、不同 profile 写同一个目录时，仍然靠 STALE_MS）
+ */
+export async function withExportLock(locks: LockManagerLike | undefined, fn: () => Promise<void>): Promise<boolean> {
+  if (!locks) { await fn(); return true; }
+  return locks.request(EXPORT_LOCK, { ifAvailable: true }, async (lock) => {
+    if (!lock) return false;
+    await fn();
+    return true;
+  });
 }
