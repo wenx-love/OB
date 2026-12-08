@@ -6802,7 +6802,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-BBOKd8mn.js",
+          "/assets/decoder-analysis.worker-oc-sXfzQ.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -14757,6 +14757,422 @@ function bytesLabelText(b) {
   for (let i = 0; i < b.length && ok; i++) ok = b[i] >= 32 && b[i] < 127;
   return ok ? { text: String.fromCharCode(...b), hex: false } : { text: hexOf$1(b), hex: true };
 }
+const B64 = /^[A-Za-z0-9+/]*={0,2}$/;
+const B64URL = /^[A-Za-z0-9_-]*={0,2}$/;
+function b64Bytes(s) {
+  const t = s.trim();
+  const url = !B64.test(t) && B64URL.test(t);
+  if (!url && !B64.test(t)) return null;
+  const n = t.replace(/=+$/, "");
+  if (n.length % 4 === 1) return null;
+  const std = url ? n.replace(/-/g, "+").replace(/_/g, "/") : n;
+  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const out = [];
+  let buf = 0, bits = 0;
+  for (const ch of std) {
+    buf = buf << 6 | A.indexOf(ch);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push(buf >> bits & 255);
+    }
+  }
+  return { bytes: new Uint8Array(out), url };
+}
+function charsOf(b) {
+  if (b.every((x) => x < 128)) return { codes: Array.from(b), utf8: false };
+  try {
+    const s = new TextDecoder("utf-8", { fatal: true }).decode(b);
+    const codes = Array.from(s, (c) => c.charCodeAt(0));
+    return codes.every((c) => c < 256) ? { codes, utf8: true } : null;
+  } catch {
+    return null;
+  }
+}
+const printable = (c) => c >= 32 && c <= 126;
+function fromCodes(codes) {
+  let s = "";
+  for (let i = 0; i < codes.length; i += 4096) s += String.fromCharCode(...Array.prototype.slice.call(codes, i, i + 4096));
+  return s;
+}
+function b64Text(s) {
+  if (s === "") return "";
+  if (s.length < 4 || s.length % 4 !== 0) return null;
+  const b = b64Bytes(s);
+  if (!b || b.url) return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(b.bytes);
+  } catch {
+    return null;
+  }
+}
+const MAX_BYTES = 8192;
+function* keyCandidates(cs, maxLen, budget) {
+  const order = [...cs].sort((a, b) => b.path.length - a.path.length);
+  for (let L = 1; L <= maxLen; L++) {
+    const key = new Int16Array(L).fill(-1);
+    const sols = /* @__PURE__ */ new Map();
+    const dfs = (k) => {
+      if (sols.size > 4 || budget.n <= 0) return;
+      if (k === order.length) {
+        if (key.every((x) => x >= 0)) {
+          const a = Array.from(key);
+          sols.set(a.join(","), a);
+        }
+        return;
+      }
+      const { codes: c, path: P } = order[k];
+      for (let p = 0; p + P.length <= c.length; p++) {
+        if (sols.size > 4 || --budget.n <= 0) return;
+        const set = [];
+        let ok = true;
+        for (let j = 0; j < P.length; j++) {
+          const ph = (p + j) % L;
+          const kv = c[p + j] ^ P.charCodeAt(j);
+          if (key[ph] < 0) {
+            if (!printable(kv)) {
+              ok = false;
+              break;
+            }
+            key[ph] = kv;
+            set.push(ph);
+          } else if (key[ph] !== kv) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) for (const x of order) {
+          for (let i = 0; i < x.codes.length; i++) {
+            const kk = key[i % L];
+            if (kk >= 0 && !printable(x.codes[i] ^ kk)) {
+              ok = false;
+              break;
+            }
+          }
+          if (!ok) break;
+        }
+        if (ok) dfs(k + 1);
+        for (const ph of set) key[ph] = -1;
+      }
+    };
+    dfs(0);
+    if (budget.n <= 0) return;
+    if (sols.size) yield { L, sols: [...sols.values()].slice(0, 4), more: sols.size > 4 };
+  }
+}
+function literalOf(key, literals) {
+  const L = key.length;
+  const k = fromCodes(key);
+  for (const lit of literals) {
+    if (lit.length !== L) continue;
+    const at = (lit + lit).indexOf(k);
+    if (at >= 0) return { text: lit, shift: at };
+  }
+  return null;
+}
+const isDigits = (s) => /^\d+$/.test(s);
+function separatorCands(plains, paths) {
+  const first = plains[0];
+  const cands = /* @__PURE__ */ new Set();
+  for (let n = 1; n <= 3; n++) for (let i = 0; i + n <= first.length; i++) {
+    const s = first.slice(i, i + n);
+    if (/^[^A-Za-z0-9"'`\\]+$/.test(s) && !/^[=+/]+$/.test(s)) cands.add(s);
+  }
+  const cut = [];
+  let best = null;
+  for (const s of cands) {
+    const counts = plains.map((p) => p.split(s).length - 1);
+    if (!counts.every((x) => x === counts[0]) || counts[0] < 1) continue;
+    const n = counts[0];
+    if (plains.every((p, i) => p.split(s).includes(paths[i]))) cut.push(s);
+    if (n >= 2 && (!best || n > best.n || n === best.n && s.length > best.s.length)) best = { s, n };
+  }
+  return cut.length ? cut.slice(0, 40) : [best?.s ?? null];
+}
+function roleOf(seg, idx, samples, segsOf, numbers, used) {
+  const s = samples[0];
+  const all = samples.map((x, i) => ({ x, g: segsOf[i]?.[idx], path: used[i] })).filter((y) => typeof y.g === "string");
+  if (all.every((y) => y.g === y.path)) return { role: { kind: "path" }, proof: false };
+  for (const withBody of [false, true]) {
+    if (withBody && !all.some((y) => y.x.body.length)) continue;
+    let sorted = true;
+    let given = true;
+    let some = false;
+    for (const y of all) {
+      const txt2 = b64Text(y.g);
+      const vals = (withBody ? [...y.x.query, ...y.x.body] : y.x.query).map((f) => f.value);
+      sorted &&= txt2 === [...vals].sort().join("");
+      given &&= txt2 === vals.join("");
+      some ||= !!txt2;
+      if (!sorted && !given) break;
+    }
+    if ((sorted || given) && some) {
+      const fs = withBody ? [...s.query, ...s.body] : s.query;
+      return { role: { kind: "fields-b64", order: sorted && given ? "either" : sorted ? "sorted" : "given", names: fs.map((x) => x.name), text: b64Text(seg) ?? "", withBody }, proof: true };
+    }
+  }
+  if (isDigits(seg) && seg.length >= 9 && all.every((y) => isDigits(y.g))) {
+    const n = Number(seg);
+    const lagOf = (ms) => {
+      const all2 = all.map((y) => y.x.time - Number(y.g) * ms);
+      return all2.every((d2) => d2 >= -3e3 && d2 <= 6e4) ? Math.max(0, ...all2) : null;
+    };
+    const lms = seg.length === 13 ? lagOf(1) : null;
+    if (lms !== null) return { role: { kind: "stamp", unit: "毫秒", lag: lms }, proof: true };
+    const ls = seg.length === 10 ? lagOf(1e3) : null;
+    if (ls !== null) return { role: { kind: "stamp", unit: "秒", lag: ls }, proof: true };
+    const deltas = all.map((y) => y.x.time - Number(y.g));
+    const d = Math.min(...deltas);
+    const steady = Math.max(...deltas) - d <= 5e3;
+    const near = numbers.filter((x) => x !== 0 && Math.abs(d - x) <= 6e5);
+    const literal = near.length === 1 ? near[0] : null;
+    const moves = new Set(all.map((y) => y.g)).size >= 2;
+    if (steady && (moves || literal !== null) && Math.abs(s.time - n) >= 6e4) return { role: { kind: "time-offset", delta: d, literal, rest: literal === null ? null : d - literal }, proof: true };
+  }
+  const names = [...s.query, ...s.body].filter((x) => x.value.length >= 2 && x.value === seg).map((x) => x.name).filter((name, i, a) => a.indexOf(name) === i && all.every((y) => [...y.x.query, ...y.x.body].some((z) => z.name === name && z.value === y.g)));
+  if (names.length === 1) return { role: { kind: "field", name: names[0] }, proof: seg.length >= 4 };
+  const txt = b64Text(seg);
+  if (txt && /^[\x20-\x7e]+$/.test(txt)) return { role: { kind: "b64", text: txt }, proof: false };
+  if (all.length > 1 && all.every((y) => y.g === seg)) return { role: { kind: "const" }, proof: false };
+  return { role: { kind: "other" }, proof: false };
+}
+const dropFirst = (p) => {
+  const m = /^\/[^/]+(\/.+)$/.exec(p);
+  return m ? m[1] : null;
+};
+const pathOnly = (p) => p.replace(/[?#].*$/, "");
+function judge(cs, samples, key, numbers) {
+  const L = key.length;
+  const plains = samples.map(() => null);
+  for (const c of cs) {
+    const codes = new Array(c.codes.length);
+    for (let i = 0; i < c.codes.length; i++) {
+      const x = c.codes[i] ^ key[i % L];
+      if (!printable(x)) return null;
+      codes[i] = x;
+    }
+    const p = fromCodes(codes);
+    if (!p.includes(c.path)) return null;
+    plains[c.i] = p;
+  }
+  const got = cs.map((c) => plains[c.i]);
+  const used = samples.map((s, i) => cs.find((c) => c.i === i)?.path ?? pathOnly(s.path));
+  let pick = null;
+  for (const sep2 of separatorCands(got, cs.map((c) => c.path))) {
+    const segsOf = plains.map((p) => p === null ? null : sep2 ? p.split(sep2) : [p]);
+    const judged2 = segsOf[0].map((text, idx) => ({ text, ...roleOf(text, idx, samples, segsOf, numbers, used) }));
+    const score = [judged2.filter((x) => x.proof).length, judged2.filter((x) => x.text !== "" && x.role.kind !== "other").length, sep2?.length ?? 0, sep2 ? got[0].split(sep2).length : 0];
+    const diff = pick ? score.findIndex((v, i) => v !== pick.score[i]) : 0;
+    if (!pick || diff >= 0 && score[diff] > pick.score[diff]) pick = { sep: sep2, judged: judged2, score };
+  }
+  const { sep, judged } = pick;
+  const at = /* @__PURE__ */ new Map();
+  for (const c of cs) {
+    const p = plains[c.i];
+    for (let pos2 = p.indexOf(c.path); pos2 >= 0; pos2 = p.indexOf(c.path, pos2 + 1)) {
+      for (let j = 0; j < c.path.length; j++) {
+        const a = pos2 + j;
+        let m = at.get(a % L);
+        if (!m) at.set(a % L, m = /* @__PURE__ */ new Map());
+        const pair = c.codes[a] * 256 + p.charCodeAt(a);
+        if (!m.has(pair)) m.set(pair, a);
+      }
+    }
+  }
+  let checks = 0;
+  let g2 = 0;
+  const gcd = (a, b) => {
+    while (b) [a, b] = [b, a % b];
+    return a;
+  };
+  for (const m of at.values()) {
+    const ps = [...m.values()];
+    checks += ps.length - 1;
+    for (const x of ps) g2 = gcd(g2, Math.abs(x - ps[0]));
+  }
+  if (g2 !== L) checks = 0;
+  const segsAll = plains.map((p) => p === null ? null : sep ? p.split(sep) : [p]);
+  judged.forEach((x, idx) => {
+    if (!x.proof) return;
+    for (const c of cs) {
+      const segs = segsAll[c.i];
+      if (!segs || idx >= segs.length) continue;
+      let off = 0;
+      for (let k = 0; k < idx; k++) off += segs[k].length + (sep?.length ?? 0);
+      const p = plains[c.i];
+      for (let a = off; a < off + segs[idx].length; a++) {
+        let m = at.get(a % L);
+        if (!m) at.set(a % L, m = /* @__PURE__ */ new Map());
+        const pair = c.codes[a] * 256 + p.charCodeAt(a);
+        if (!m.has(pair)) m.set(pair, a);
+      }
+    }
+  });
+  let G = 0;
+  for (const m of at.values()) {
+    const ps = [...m.values()];
+    for (const x of ps) G = gcd(G, Math.abs(x - ps[0]));
+  }
+  return { plains, sep, segs: judged.map(({ text, role }) => ({ text, role })), proofs: judged.filter((x) => x.proof).length, checks, period: G === L };
+}
+const confirmed = (j) => j.proofs > 0 || j.checks >= 8;
+function minPeriod(k) {
+  for (let d = 1; d < k.length; d++) if (k.length % d === 0 && k.every((x, i) => x === k[i % d])) return d;
+  return k.length;
+}
+function envelopeMaybe(s) {
+  const b = b64Bytes(s.value);
+  if (!b || b.bytes.length < 8 || b.bytes.length > MAX_BYTES) return false;
+  const ch = charsOf(b.bytes);
+  if (!ch || ch.codes.some((c2) => c2 >= 128)) return false;
+  const c = ch.codes;
+  const full = pathOnly(s.path);
+  for (const p of [full, dropFirst(full)]) {
+    if (!p || p.length < 4 || p.length > c.length) continue;
+    for (let o = 0; o + p.length <= c.length; o++) {
+      let ok = true;
+      for (let j = 0; j < p.length; j++) if (!printable(c[o + j] ^ p.charCodeAt(j))) {
+        ok = false;
+        break;
+      }
+      if (ok) return true;
+    }
+  }
+  return false;
+}
+function xorEnvelope(samples, o = {}) {
+  if (!samples.length) return null;
+  const vals = samples.map((s) => s.value.trim());
+  const mark = vals.find((v) => /[-_+/]/.test(v));
+  const url = !!mark && /[-_]/.test(mark) && !/[+/]/.test(mark);
+  const raw = [];
+  let utf8 = false;
+  vals.forEach((v, i) => {
+    if (url ? /[+/]/.test(v) : /[-_]/.test(v)) return;
+    const b = b64Bytes(v);
+    if (!b || b.bytes.length < 8 || b.bytes.length > MAX_BYTES) return;
+    const ch = charsOf(b.bytes);
+    if (!ch) return;
+    utf8 ||= ch.utf8;
+    raw.push({ i, codes: ch.codes });
+  });
+  if (!raw.length || raw[0].i !== 0) return null;
+  const literals = [...new Set((o.literals ?? []).filter((x) => x.length >= 4 && x.length <= 64 && /^[\x20-\x7e]+$/.test(x)))].slice(0, 1e5);
+  const numbers = [...new Set(o.numbers ?? [])];
+  const budget = { n: o.budget ?? 3e6 };
+  for (const trim of [false, true]) {
+    const cs = [];
+    for (const r of raw) {
+      const p = trim ? dropFirst(pathOnly(samples[r.i].path)) : pathOnly(samples[r.i].path);
+      if (p && p.length >= 4) cs.push({ i: r.i, codes: r.codes, path: p });
+    }
+    if (!cs.length || cs[0].i !== 0 || trim && cs.length < raw.length) continue;
+    let pick = null;
+    const hits2 = /* @__PURE__ */ new Map();
+    const c0 = cs[0].codes;
+    for (const lit of literals) {
+      const L = lit.length;
+      for (let sh = 0; sh < L; sh++) {
+        let ok = true;
+        for (let j = 0; j < c0.length; j++) if (!printable(c0[j] ^ lit.charCodeAt((j + sh) % L))) {
+          ok = false;
+          break;
+        }
+        if (!ok) continue;
+        const k = Array.from({ length: L }, (_, j) => lit.charCodeAt((j + sh) % L));
+        const id = k.join(",");
+        if (hits2.has(id)) continue;
+        const jd = judge(cs, samples, k, numbers);
+        if (jd && confirmed(jd)) hits2.set(id, { key: k, j: jd });
+      }
+      if (hits2.size > 1) break;
+    }
+    if (hits2.size === 1) {
+      const h = [...hits2.values()][0];
+      pick = { key: h.key, j: h.j, how: "literal" };
+    }
+    if (!pick && cs.reduce((n, c) => n + c.codes.length - c.path.length, 0) >= 16) {
+      const found = [];
+      let unsure = false;
+      for (const { L, sols, more } of keyCandidates(cs, Math.min(64, Math.max(...cs.map((c) => c.codes.length))), budget)) {
+        const ok = sols.filter((k) => minPeriod(k) === L).map((k) => ({ k, j: judge(cs, samples, k, numbers) })).filter((x) => !!x.j && confirmed(x.j) && x.j.period);
+        if (ok.length && more) unsure = true;
+        found.push(...ok);
+      }
+      if (budget.n <= 0) unsure = true;
+      const top = Math.max(-1, ...found.map((x) => x.j.proofs));
+      const best = found.filter((x) => x.j.proofs === top);
+      if (!unsure && best.length === 1) pick = { key: best[0].k, j: best[0].j, how: "known-plaintext" };
+    }
+    if (!pick) continue;
+    return {
+      outer: url ? "base64url" : "base64",
+      utf8,
+      key: fromCodes(pick.key),
+      literal: literalOf(pick.key, literals),
+      how: pick.how,
+      plains: pick.j.plains,
+      sep: pick.j.sep,
+      segs: pick.j.segs,
+      samples: cs.length
+    };
+  }
+  return null;
+}
+function scriptLiterals(src, max = 2e4) {
+  const strings = /* @__PURE__ */ new Set();
+  const numbers = /* @__PURE__ */ new Set();
+  const re = /(["'])([^"'\\\n]{2,64})\1/g;
+  let m;
+  while ((m = re.exec(src)) && strings.size < max) strings.add(m[2]);
+  const nr = /(?<![\w.$])\d{9,16}(?![\w.])/g;
+  while ((m = nr.exec(src)) && numbers.size < max) {
+    const n = Number(m[0]);
+    if (Number.isSafeInteger(n)) numbers.add(n);
+  }
+  return { strings: [...strings], numbers: [...numbers] };
+}
+function hiddenStrings(key, cands, known) {
+  const L = key.length;
+  const bytes = cands.map((c) => {
+    if (c.literal.length < 4 || c.literal.length % 4 !== 0 || !B64.test(c.literal)) return null;
+    const b = b64Bytes(c.literal);
+    return b && b.bytes.length >= 2 && b.bytes.length <= 256 ? b.bytes : null;
+  });
+  const want = new Set(known.filter((k) => k.length >= 2));
+  let best = null;
+  let tie = false;
+  for (let r2 = 0; r2 < L; r2++) {
+    const hit = /* @__PURE__ */ new Set();
+    bytes.forEach((b) => {
+      if (!b) return;
+      let s = "";
+      for (let j = 0; j < b.length; j++) s += String.fromCharCode(b[j] ^ key.charCodeAt((j + r2) % L));
+      if (want.has(s)) hit.add(s);
+    });
+    const long = [...hit].some((s) => s.length >= 4);
+    if (!long && hit.size < 2) continue;
+    if (!best || hit.size > best.hits) {
+      best = { r: r2, hits: hit.size, long };
+      tie = false;
+    } else if (hit.size === best.hits) tie = true;
+  }
+  if (!best || tie) return null;
+  const r = best.r;
+  const found = [];
+  bytes.forEach((b, i) => {
+    if (!b) return;
+    let s = "";
+    for (let j = 0; j < b.length; j++) {
+      const c = b[j] ^ key.charCodeAt((j + r) % L);
+      if (!printable(c)) return;
+      s += String.fromCharCode(c);
+    }
+    if (!want.has(s) && !(s.length >= 5 && /^[A-Za-z_$][\w$]*$/.test(s))) return;
+    found.push({ literal: cands[i].literal, text: s, alias: cands[i].alias, at: cands[i].at });
+  });
+  return { canon: key.slice(r) + key.slice(0, r), shift: (L - r) % L, found };
+}
 const ID = /^[A-Za-z_$][\w$]*$/;
 const esc$1 = (s) => s.replace(/[$]/g, "\\$");
 function matchBrace(src, open, limit = 4e6) {
@@ -16370,350 +16786,6 @@ function stringTableHas(ast, names) {
   }
   return hit;
 }
-const B64 = /^[A-Za-z0-9+/]*={0,2}$/;
-const B64URL = /^[A-Za-z0-9_-]*={0,2}$/;
-function b64Bytes(s) {
-  const t = s.trim();
-  const url = !B64.test(t) && B64URL.test(t);
-  if (!url && !B64.test(t)) return null;
-  const n = t.replace(/=+$/, "");
-  if (n.length % 4 === 1) return null;
-  const std = url ? n.replace(/-/g, "+").replace(/_/g, "/") : n;
-  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const out = [];
-  let buf = 0, bits = 0;
-  for (const ch of std) {
-    buf = buf << 6 | A.indexOf(ch);
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      out.push(buf >> bits & 255);
-    }
-  }
-  return { bytes: new Uint8Array(out), url };
-}
-function charsOf(b) {
-  if (b.every((x) => x < 128)) return { codes: Array.from(b), utf8: false };
-  try {
-    const s = new TextDecoder("utf-8", { fatal: true }).decode(b);
-    const codes = Array.from(s, (c) => c.charCodeAt(0));
-    return codes.every((c) => c < 256) ? { codes, utf8: true } : null;
-  } catch {
-    return null;
-  }
-}
-const printable = (c) => c >= 32 && c <= 126;
-function fromCodes(codes) {
-  let s = "";
-  for (let i = 0; i < codes.length; i += 4096) s += String.fromCharCode(...Array.prototype.slice.call(codes, i, i + 4096));
-  return s;
-}
-function b64Text(s) {
-  if (s === "") return "";
-  if (s.length < 4 || s.length % 4 !== 0) return null;
-  const b = b64Bytes(s);
-  if (!b || b.url) return null;
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(b.bytes);
-  } catch {
-    return null;
-  }
-}
-const MAX_BYTES = 8192;
-function* keyCandidates(cs, maxLen, budget) {
-  const order = [...cs].sort((a, b) => b.path.length - a.path.length);
-  for (let L = 1; L <= maxLen; L++) {
-    const key = new Int16Array(L).fill(-1);
-    const sols = /* @__PURE__ */ new Map();
-    const dfs = (k) => {
-      if (sols.size > 4 || budget.n <= 0) return;
-      if (k === order.length) {
-        if (key.every((x) => x >= 0)) {
-          const a = Array.from(key);
-          sols.set(a.join(","), a);
-        }
-        return;
-      }
-      const { codes: c, path: P } = order[k];
-      for (let p = 0; p + P.length <= c.length; p++) {
-        if (sols.size > 4 || --budget.n <= 0) return;
-        const set = [];
-        let ok = true;
-        for (let j = 0; j < P.length; j++) {
-          const ph = (p + j) % L;
-          const kv = c[p + j] ^ P.charCodeAt(j);
-          if (key[ph] < 0) {
-            if (!printable(kv)) {
-              ok = false;
-              break;
-            }
-            key[ph] = kv;
-            set.push(ph);
-          } else if (key[ph] !== kv) {
-            ok = false;
-            break;
-          }
-        }
-        if (ok) for (const x of order) {
-          for (let i = 0; i < x.codes.length; i++) {
-            const kk = key[i % L];
-            if (kk >= 0 && !printable(x.codes[i] ^ kk)) {
-              ok = false;
-              break;
-            }
-          }
-          if (!ok) break;
-        }
-        if (ok) dfs(k + 1);
-        for (const ph of set) key[ph] = -1;
-      }
-    };
-    dfs(0);
-    if (budget.n <= 0) return;
-    if (sols.size) yield { L, sols: [...sols.values()].slice(0, 4), more: sols.size > 4 };
-  }
-}
-function literalOf(key, literals) {
-  const L = key.length;
-  const k = fromCodes(key);
-  for (const lit of literals) {
-    if (lit.length !== L) continue;
-    const at = (lit + lit).indexOf(k);
-    if (at >= 0) return { text: lit, shift: at };
-  }
-  return null;
-}
-const isDigits = (s) => /^\d+$/.test(s);
-function separatorOf(plains, paths) {
-  const first = plains[0];
-  const cands = /* @__PURE__ */ new Set();
-  for (let n = 1; n <= 3; n++) for (let i = 0; i + n <= first.length; i++) {
-    const s = first.slice(i, i + n);
-    if (/^[^A-Za-z0-9"'`\\]+$/.test(s) && !/^[=+/]+$/.test(s)) cands.add(s);
-  }
-  let cut = null;
-  let best = null;
-  for (const s of cands) {
-    const counts = plains.map((p) => p.split(s).length - 1);
-    if (!counts.every((x) => x === counts[0]) || counts[0] < 1) continue;
-    const n = counts[0];
-    if (plains.every((p, i) => p.split(s).includes(paths[i]))) {
-      if (!cut || s.length > cut.s.length || s.length === cut.s.length && n > cut.n) cut = { s, n };
-    }
-    if (n >= 2 && (!best || n > best.n || n === best.n && s.length > best.s.length)) best = { s, n };
-  }
-  return (cut ?? best)?.s ?? null;
-}
-function roleOf(seg, idx, samples, segsOf, numbers, used) {
-  const s = samples[0];
-  const all = samples.map((x, i) => ({ x, g: segsOf[i]?.[idx], path: used[i] })).filter((y) => typeof y.g === "string");
-  if (all.every((y) => y.g === y.path)) return { role: { kind: "path" }, proof: false };
-  for (const withBody of [false, true]) {
-    if (withBody && !all.some((y) => y.x.body.length)) continue;
-    let sorted = true;
-    let given = true;
-    let some = false;
-    for (const y of all) {
-      const txt2 = b64Text(y.g);
-      const vals = (withBody ? [...y.x.query, ...y.x.body] : y.x.query).map((f) => f.value);
-      sorted &&= txt2 === [...vals].sort().join("");
-      given &&= txt2 === vals.join("");
-      some ||= !!txt2;
-      if (!sorted && !given) break;
-    }
-    if ((sorted || given) && some) {
-      const fs = withBody ? [...s.query, ...s.body] : s.query;
-      return { role: { kind: "fields-b64", order: sorted && given ? "either" : sorted ? "sorted" : "given", names: fs.map((x) => x.name), text: b64Text(seg) ?? "", withBody }, proof: true };
-    }
-  }
-  if (isDigits(seg) && seg.length >= 9 && all.every((y) => isDigits(y.g))) {
-    const n = Number(seg);
-    if (seg.length === 13 && all.every((y) => Math.abs(y.x.time - Number(y.g)) <= 3e3)) return { role: { kind: "stamp", unit: "毫秒" }, proof: true };
-    if (seg.length === 10 && all.every((y) => Math.abs(y.x.time - Number(y.g) * 1e3) <= 3e3)) return { role: { kind: "stamp", unit: "秒" }, proof: true };
-    const deltas = all.map((y) => y.x.time - Number(y.g));
-    const d = Math.min(...deltas);
-    const steady = Math.max(...deltas) - d <= 5e3;
-    const near = numbers.filter((x) => x !== 0 && Math.abs(d - x) <= 6e5);
-    const literal = near.length === 1 ? near[0] : null;
-    const moves = new Set(all.map((y) => y.g)).size >= 2;
-    if (steady && (moves || literal !== null) && Math.abs(s.time - n) >= 6e4) return { role: { kind: "time-offset", delta: d, literal, rest: literal === null ? null : d - literal }, proof: true };
-  }
-  const names = [...s.query, ...s.body].filter((x) => x.value.length >= 2 && x.value === seg).map((x) => x.name).filter((name, i, a) => a.indexOf(name) === i && all.every((y) => [...y.x.query, ...y.x.body].some((z) => z.name === name && z.value === y.g)));
-  if (names.length === 1) return { role: { kind: "field", name: names[0] }, proof: seg.length >= 4 };
-  const txt = b64Text(seg);
-  if (txt && /^[\x20-\x7e]+$/.test(txt)) return { role: { kind: "b64", text: txt }, proof: false };
-  if (all.length > 1 && all.every((y) => y.g === seg)) return { role: { kind: "const" }, proof: false };
-  return { role: { kind: "other" }, proof: false };
-}
-const dropFirst = (p) => {
-  const m = /^\/[^/]+(\/.+)$/.exec(p);
-  return m ? m[1] : null;
-};
-const pathOnly = (p) => p.replace(/[?#].*$/, "");
-function judge(cs, samples, key, numbers) {
-  const L = key.length;
-  const plains = samples.map(() => null);
-  for (const c of cs) {
-    const codes = new Array(c.codes.length);
-    for (let i = 0; i < c.codes.length; i++) {
-      const x = c.codes[i] ^ key[i % L];
-      if (!printable(x)) return null;
-      codes[i] = x;
-    }
-    const p = fromCodes(codes);
-    if (!p.includes(c.path)) return null;
-    plains[c.i] = p;
-  }
-  const got = cs.map((c) => plains[c.i]);
-  const sep = separatorOf(got, cs.map((c) => c.path));
-  const segsOf = plains.map((p) => p === null ? null : sep ? p.split(sep) : [p]);
-  const used = samples.map((s, i) => cs.find((c) => c.i === i)?.path ?? pathOnly(s.path));
-  const judged = segsOf[0].map((text, idx) => ({ text, ...roleOf(text, idx, samples, segsOf, numbers, used) }));
-  const at = /* @__PURE__ */ new Map();
-  for (const c of cs) {
-    const p = plains[c.i];
-    for (let pos2 = p.indexOf(c.path); pos2 >= 0; pos2 = p.indexOf(c.path, pos2 + 1)) {
-      for (let j = 0; j < c.path.length; j++) {
-        const a = pos2 + j;
-        let s = at.get(a % L);
-        if (!s) at.set(a % L, s = /* @__PURE__ */ new Set());
-        s.add(a);
-      }
-    }
-  }
-  let checks = 0;
-  for (const s of at.values()) checks += s.size - 1;
-  return { plains, sep, segs: judged.map(({ text, role }) => ({ text, role })), proofs: judged.filter((x) => x.proof).length, checks };
-}
-const confirmed = (j) => j.proofs > 0 || j.checks >= 8;
-function xorEnvelope(samples, o = {}) {
-  if (!samples.length) return null;
-  const vals = samples.map((s) => s.value.trim());
-  const mark = vals.find((v) => /[-_+/]/.test(v));
-  const url = !!mark && /[-_]/.test(mark) && !/[+/]/.test(mark);
-  const raw = [];
-  let utf8 = false;
-  vals.forEach((v, i) => {
-    if (url ? /[+/]/.test(v) : /[-_]/.test(v)) return;
-    const b = b64Bytes(v);
-    if (!b || b.bytes.length < 8 || b.bytes.length > MAX_BYTES) return;
-    const ch = charsOf(b.bytes);
-    if (!ch) return;
-    utf8 ||= ch.utf8;
-    raw.push({ i, codes: ch.codes });
-  });
-  if (!raw.length || raw[0].i !== 0) return null;
-  const literals = [...new Set((o.literals ?? []).filter((x) => x.length >= 4 && x.length <= 64 && /^[\x20-\x7e]+$/.test(x)))].slice(0, 1e5);
-  const numbers = [...new Set(o.numbers ?? [])];
-  const budget = { n: o.budget ?? 3e6 };
-  for (const trim of [false, true]) {
-    const cs = [];
-    for (const r of raw) {
-      const p = trim ? dropFirst(pathOnly(samples[r.i].path)) : pathOnly(samples[r.i].path);
-      if (p && p.length >= 4) cs.push({ i: r.i, codes: r.codes, path: p });
-    }
-    if (!cs.length || cs[0].i !== 0 || trim && cs.length < raw.length) continue;
-    let pick = null;
-    const hits2 = /* @__PURE__ */ new Map();
-    const c0 = cs[0].codes;
-    for (const lit of literals) {
-      const L = lit.length;
-      for (let sh = 0; sh < L; sh++) {
-        let ok = true;
-        for (let j = 0; j < c0.length; j++) if (!printable(c0[j] ^ lit.charCodeAt((j + sh) % L))) {
-          ok = false;
-          break;
-        }
-        if (!ok) continue;
-        const k = Array.from({ length: L }, (_, j) => lit.charCodeAt((j + sh) % L));
-        const id = k.join(",");
-        if (hits2.has(id)) continue;
-        const jd = judge(cs, samples, k, numbers);
-        if (jd && confirmed(jd)) hits2.set(id, { key: k, j: jd });
-      }
-      if (hits2.size > 1) break;
-    }
-    if (hits2.size === 1) {
-      const h = [...hits2.values()][0];
-      pick = { key: h.key, j: h.j, how: "literal" };
-    }
-    if (!pick && cs.reduce((n, c) => n + c.codes.length - c.path.length, 0) >= 16) {
-      for (const { sols, more } of keyCandidates(cs, Math.min(64, Math.max(...cs.map((c) => c.codes.length))), budget)) {
-        const ok = sols.map((k) => ({ k, j: judge(cs, samples, k, numbers) })).filter((x) => !!x.j && confirmed(x.j));
-        if (!ok.length) continue;
-        if (ok.length === 1 && !more) pick = { key: ok[0].k, j: ok[0].j, how: "known-plaintext" };
-        break;
-      }
-    }
-    if (!pick) continue;
-    return {
-      outer: url ? "base64url" : "base64",
-      utf8,
-      key: fromCodes(pick.key),
-      literal: literalOf(pick.key, literals),
-      how: pick.how,
-      plains: pick.j.plains,
-      sep: pick.j.sep,
-      segs: pick.j.segs,
-      samples: cs.length
-    };
-  }
-  return null;
-}
-function scriptLiterals(src, max = 2e4) {
-  const strings = /* @__PURE__ */ new Set();
-  const numbers = /* @__PURE__ */ new Set();
-  const re = /(["'])([^"'\\\n]{2,64})\1/g;
-  let m;
-  while ((m = re.exec(src)) && strings.size < max) strings.add(m[2]);
-  const nr = /(?<![\w.$])\d{9,16}(?![\w.])/g;
-  while ((m = nr.exec(src)) && numbers.size < max) {
-    const n = Number(m[0]);
-    if (Number.isSafeInteger(n)) numbers.add(n);
-  }
-  return { strings: [...strings], numbers: [...numbers] };
-}
-function hiddenStrings(key, cands, known) {
-  const L = key.length;
-  const bytes = cands.map((c) => {
-    if (c.literal.length < 4 || c.literal.length % 4 !== 0 || !B64.test(c.literal)) return null;
-    const b = b64Bytes(c.literal);
-    return b && b.bytes.length >= 2 && b.bytes.length <= 256 ? b.bytes : null;
-  });
-  const want = new Set(known.filter((k) => k.length >= 2));
-  let best = null;
-  let tie = false;
-  for (let r2 = 0; r2 < L; r2++) {
-    const hit = /* @__PURE__ */ new Set();
-    bytes.forEach((b) => {
-      if (!b) return;
-      let s = "";
-      for (let j = 0; j < b.length; j++) s += String.fromCharCode(b[j] ^ key.charCodeAt((j + r2) % L));
-      if (want.has(s)) hit.add(s);
-    });
-    const long = [...hit].some((s) => s.length >= 4);
-    if (!long && hit.size < 2) continue;
-    if (!best || hit.size > best.hits) {
-      best = { r: r2, hits: hit.size, long };
-      tie = false;
-    } else if (hit.size === best.hits) tie = true;
-  }
-  if (!best || tie) return null;
-  const r = best.r;
-  const found = [];
-  bytes.forEach((b, i) => {
-    if (!b) return;
-    let s = "";
-    for (let j = 0; j < b.length; j++) {
-      const c = b[j] ^ key.charCodeAt((j + r) % L);
-      if (!printable(c)) return;
-      s += String.fromCharCode(c);
-    }
-    if (!want.has(s) && !(s.length >= 5 && /^[A-Za-z_$][\w$]*$/.test(s))) return;
-    found.push({ literal: cands[i].literal, text: s, alias: cands[i].alias, at: cands[i].at });
-  });
-  return { canon: key.slice(r) + key.slice(0, r), shift: (L - r) % L, found };
-}
 const BUILDER = /function\s*\(\s*([\w$]+)\s*\)\s*\{\s*return\s+function\s*\(\s*\)\s*\{\s*for\s*\(\s*var\s+([\w$]+)\s*=\s*arguments\s*,\s*([\w$]+)\s*=\s*(?:""|'')\s*,\s*([\w$]+)\s*=\s*0\s*,\s*([\w$]+)\s*=\s*\2\s*\.\s*length\s*;\s*\4\s*<\s*\5\s*;\s*\4\s*\+\+\s*\)\s*\3\s*\+=\s*\1\s*\[\s*\2\s*\[\s*\4\s*\]\s*\]\s*;?\s*return\s+\3\s*;?\s*\}\s*\}\s*\(\s*\[/g;
 function readStringArray(src, from, max = 2e5) {
   const out = [];
@@ -16776,18 +16848,29 @@ function decodeCall(call, table) {
 }
 const IDENT = /^[A-Za-z_$][\w$]*$/;
 const numText = (n) => n < 0 || Object.is(n, -0) ? "(" + String(n) + ")" : String(n);
-function editFor(p, v) {
+function editFor(p, v, text) {
   const node = p.node;
   const parent = p.parent;
   if ((libExports.isCallExpression(parent) || libExports.isNewExpression(parent)) && parent.callee === node) return null;
   if (libExports.isObjectProperty(parent) && parent.shorthand) return null;
-  if ((libExports.isMemberExpression(parent) || libExports.isOptionalMemberExpression(parent)) && parent.computed && parent.property === node) {
-    if (typeof v === "string" && !parent.optional && parent.object.end != null && parent.end != null) {
-      return { start: parent.object.end, end: parent.end, text: IDENT.test(v) ? "." + v : "[" + JSON.stringify(v) + "]" };
-    }
-  }
   if (node.start == null || node.end == null) return null;
-  return { start: node.start, end: node.end, text: typeof v === "string" ? JSON.stringify(v) : numText(v) };
+  if ((libExports.isMemberExpression(parent) || libExports.isOptionalMemberExpression(parent)) && parent.computed && parent.property === node) {
+    if (typeof v === "string" && !parent.optional && parent.end != null) {
+      let lb = node.start - 1;
+      while (lb >= 0 && /\s/.test(text[lb])) lb--;
+      const obj = parent.object;
+      const intObj = libExports.isNumericLiteral(obj) && /^\d+$/.test(String(obj.extra?.raw ?? ""));
+      if (lb >= 0 && text[lb] === "[" && text[parent.end - 1] === "]") {
+        const dot = IDENT.test(v) && !intObj;
+        const after = /[\w$]/.test(text[parent.end] ?? "") ? " " : "";
+        return { start: lb, end: parent.end, text: dot ? "." + v + after : "[" + JSON.stringify(v) + "]" };
+      }
+    }
+    return { start: node.start, end: node.end, text: typeof v === "string" ? JSON.stringify(v) : numText(v) };
+  }
+  const asObject = (libExports.isMemberExpression(parent) || libExports.isOptionalMemberExpression(parent)) && parent.object === node;
+  const lit = typeof v === "string" ? JSON.stringify(v) : asObject ? "(" + String(v) + ")" : numText(v);
+  return { start: node.start, end: node.end, text: lit };
 }
 function charTableOf(src, ast) {
   BUILDER.lastIndex = 0;
@@ -16869,7 +16952,7 @@ function charTableOf(src, ast) {
   for (const [name, b] of bindings) {
     const v = aliases.has(name) ? aliases.get(name) : numbers.get(name);
     for (const r of b.referencePaths) if (r.isIdentifier()) {
-      const e = editFor(r, v);
+      const e = editFor(r, v, src);
       if (e) edits.push(e);
     }
   }
@@ -18315,7 +18398,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-BBOKd8mn.js",
+        "/assets/decoder-analysis.worker-oc-sXfzQ.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -19541,7 +19624,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-BBOKd8mn.js",
+          "/assets/decoder-analysis.worker-oc-sXfzQ.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -25119,7 +25202,7 @@ async function xorLeadFor(r, f) {
   const v = f.value.trim();
   if (v.length < 12 || !/^[A-Za-z0-9+/_-]+={0,2}$/.test(v)) return null;
   const first = envelopeSampleOf(r, f, v);
-  if (!first) return null;
+  if (!first || !envelopeMaybe(first)) return null;
   const samples = [first];
   const seen = /* @__PURE__ */ new Set([v]);
   for (const x of requests) {
@@ -25160,7 +25243,7 @@ function envelopeSegText(role, lead) {
     case "time-offset":
       return role.literal !== null ? "发请求的时间（毫秒）减去 " + role.literal + "（脚本里写死的）" + (role.rest !== null && role.rest !== 0 ? "，再减去约 " + role.rest + "（不是写死的数，各次请求都一样）" : "") : "发请求的时间（毫秒）减去约 " + role.delta + "（各次请求都一样）";
     case "stamp":
-      return "发请求的时间，" + role.unit + "时间戳";
+      return (role.lag > 3e3 ? "时间戳，比发请求早约 " + Math.round(role.lag / 1e3) + " 秒" : "发请求的时间") + "（" + role.unit + "时间戳）";
     case "field":
       return "字段 " + role.name + " 的值";
     case "const":
@@ -26025,7 +26108,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-BBOKd8mn.js",
+        "/assets/decoder-analysis.worker-oc-sXfzQ.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {

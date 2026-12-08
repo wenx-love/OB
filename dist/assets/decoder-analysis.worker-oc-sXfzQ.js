@@ -60802,25 +60802,23 @@ function literalOf(key, literals) {
   return null;
 }
 const isDigits = (s) => /^\d+$/.test(s);
-function separatorOf(plains, paths) {
+function separatorCands(plains, paths) {
   const first = plains[0];
   const cands = /* @__PURE__ */ new Set();
   for (let n = 1; n <= 3; n++) for (let i = 0; i + n <= first.length; i++) {
     const s = first.slice(i, i + n);
     if (/^[^A-Za-z0-9"'`\\]+$/.test(s) && !/^[=+/]+$/.test(s)) cands.add(s);
   }
-  let cut = null;
+  const cut = [];
   let best = null;
   for (const s of cands) {
     const counts = plains.map((p) => p.split(s).length - 1);
     if (!counts.every((x) => x === counts[0]) || counts[0] < 1) continue;
     const n = counts[0];
-    if (plains.every((p, i) => p.split(s).includes(paths[i]))) {
-      if (!cut || s.length > cut.s.length || s.length === cut.s.length && n > cut.n) cut = { s, n };
-    }
+    if (plains.every((p, i) => p.split(s).includes(paths[i]))) cut.push(s);
     if (n >= 2 && (!best || n > best.n || n === best.n && s.length > best.s.length)) best = { s, n };
   }
-  return (cut ?? best)?.s ?? null;
+  return cut.length ? cut.slice(0, 40) : [best?.s ?? null];
 }
 function roleOf(seg, idx, samples, segsOf, numbers, used) {
   const s = samples[0];
@@ -60846,8 +60844,14 @@ function roleOf(seg, idx, samples, segsOf, numbers, used) {
   }
   if (isDigits(seg) && seg.length >= 9 && all.every((y) => isDigits(y.g))) {
     const n = Number(seg);
-    if (seg.length === 13 && all.every((y) => Math.abs(y.x.time - Number(y.g)) <= 3e3)) return { role: { kind: "stamp", unit: "毫秒" }, proof: true };
-    if (seg.length === 10 && all.every((y) => Math.abs(y.x.time - Number(y.g) * 1e3) <= 3e3)) return { role: { kind: "stamp", unit: "秒" }, proof: true };
+    const lagOf = (ms2) => {
+      const all2 = all.map((y) => y.x.time - Number(y.g) * ms2);
+      return all2.every((d2) => d2 >= -3e3 && d2 <= 6e4) ? Math.max(0, ...all2) : null;
+    };
+    const lms = seg.length === 13 ? lagOf(1) : null;
+    if (lms !== null) return { role: { kind: "stamp", unit: "毫秒", lag: lms }, proof: true };
+    const ls = seg.length === 10 ? lagOf(1e3) : null;
+    if (ls !== null) return { role: { kind: "stamp", unit: "秒", lag: ls }, proof: true };
     const deltas = all.map((y) => y.x.time - Number(y.g));
     const d = Math.min(...deltas);
     const steady = Math.max(...deltas) - d <= 5e3;
@@ -60883,27 +60887,70 @@ function judge(cs, samples, key, numbers) {
     plains[c.i] = p;
   }
   const got = cs.map((c) => plains[c.i]);
-  const sep = separatorOf(got, cs.map((c) => c.path));
-  const segsOf = plains.map((p) => p === null ? null : sep ? p.split(sep) : [p]);
   const used = samples.map((s, i) => cs.find((c) => c.i === i)?.path ?? pathOnly(s.path));
-  const judged = segsOf[0].map((text2, idx) => ({ text: text2, ...roleOf(text2, idx, samples, segsOf, numbers, used) }));
+  let pick = null;
+  for (const sep2 of separatorCands(got, cs.map((c) => c.path))) {
+    const segsOf = plains.map((p) => p === null ? null : sep2 ? p.split(sep2) : [p]);
+    const judged2 = segsOf[0].map((text2, idx) => ({ text: text2, ...roleOf(text2, idx, samples, segsOf, numbers, used) }));
+    const score = [judged2.filter((x) => x.proof).length, judged2.filter((x) => x.text !== "" && x.role.kind !== "other").length, sep2?.length ?? 0, sep2 ? got[0].split(sep2).length : 0];
+    const diff = pick ? score.findIndex((v, i) => v !== pick.score[i]) : 0;
+    if (!pick || diff >= 0 && score[diff] > pick.score[diff]) pick = { sep: sep2, judged: judged2, score };
+  }
+  const { sep, judged } = pick;
   const at = /* @__PURE__ */ new Map();
   for (const c of cs) {
     const p = plains[c.i];
     for (let pos2 = p.indexOf(c.path); pos2 >= 0; pos2 = p.indexOf(c.path, pos2 + 1)) {
       for (let j = 0; j < c.path.length; j++) {
         const a = pos2 + j;
-        let s = at.get(a % L);
-        if (!s) at.set(a % L, s = /* @__PURE__ */ new Set());
-        s.add(a);
+        let m = at.get(a % L);
+        if (!m) at.set(a % L, m = /* @__PURE__ */ new Map());
+        const pair = c.codes[a] * 256 + p.charCodeAt(a);
+        if (!m.has(pair)) m.set(pair, a);
       }
     }
   }
   let checks = 0;
-  for (const s of at.values()) checks += s.size - 1;
-  return { plains, sep, segs: judged.map(({ text: text2, role }) => ({ text: text2, role })), proofs: judged.filter((x) => x.proof).length, checks };
+  let g = 0;
+  const gcd = (a, b) => {
+    while (b) [a, b] = [b, a % b];
+    return a;
+  };
+  for (const m of at.values()) {
+    const ps = [...m.values()];
+    checks += ps.length - 1;
+    for (const x of ps) g = gcd(g, Math.abs(x - ps[0]));
+  }
+  if (g !== L) checks = 0;
+  const segsAll = plains.map((p) => p === null ? null : sep ? p.split(sep) : [p]);
+  judged.forEach((x, idx) => {
+    if (!x.proof) return;
+    for (const c of cs) {
+      const segs = segsAll[c.i];
+      if (!segs || idx >= segs.length) continue;
+      let off = 0;
+      for (let k = 0; k < idx; k++) off += segs[k].length + (sep?.length ?? 0);
+      const p = plains[c.i];
+      for (let a = off; a < off + segs[idx].length; a++) {
+        let m = at.get(a % L);
+        if (!m) at.set(a % L, m = /* @__PURE__ */ new Map());
+        const pair = c.codes[a] * 256 + p.charCodeAt(a);
+        if (!m.has(pair)) m.set(pair, a);
+      }
+    }
+  });
+  let G = 0;
+  for (const m of at.values()) {
+    const ps = [...m.values()];
+    for (const x of ps) G = gcd(G, Math.abs(x - ps[0]));
+  }
+  return { plains, sep, segs: judged.map(({ text: text2, role }) => ({ text: text2, role })), proofs: judged.filter((x) => x.proof).length, checks, period: G === L };
 }
 const confirmed = (j) => j.proofs > 0 || j.checks >= 8;
+function minPeriod(k) {
+  for (let d = 1; d < k.length; d++) if (k.length % d === 0 && k.every((x, i) => x === k[i % d])) return d;
+  return k.length;
+}
 function xorEnvelope(samples, o = {}) {
   if (!samples.length) return null;
   const vals = samples.map((s) => s.value.trim());
@@ -60956,12 +61003,17 @@ function xorEnvelope(samples, o = {}) {
       pick = { key: h.key, j: h.j, how: "literal" };
     }
     if (!pick && cs.reduce((n, c) => n + c.codes.length - c.path.length, 0) >= 16) {
-      for (const { sols, more } of keyCandidates(cs, Math.min(64, Math.max(...cs.map((c) => c.codes.length))), budget)) {
-        const ok = sols.map((k) => ({ k, j: judge(cs, samples, k, numbers) })).filter((x) => !!x.j && confirmed(x.j));
-        if (!ok.length) continue;
-        if (ok.length === 1 && !more) pick = { key: ok[0].k, j: ok[0].j, how: "known-plaintext" };
-        break;
+      const found = [];
+      let unsure = false;
+      for (const { L, sols, more } of keyCandidates(cs, Math.min(64, Math.max(...cs.map((c) => c.codes.length))), budget)) {
+        const ok = sols.filter((k) => minPeriod(k) === L).map((k) => ({ k, j: judge(cs, samples, k, numbers) })).filter((x) => !!x.j && confirmed(x.j) && x.j.period);
+        if (ok.length && more) unsure = true;
+        found.push(...ok);
       }
+      if (budget.n <= 0) unsure = true;
+      const top = Math.max(-1, ...found.map((x) => x.j.proofs));
+      const best = found.filter((x) => x.j.proofs === top);
+      if (!unsure && best.length === 1) pick = { key: best[0].k, j: best[0].j, how: "known-plaintext" };
     }
     if (!pick) continue;
     return {
@@ -61094,18 +61146,29 @@ function decodeCall(call, table) {
 }
 const IDENT = /^[A-Za-z_$][\w$]*$/;
 const numText = (n) => n < 0 || Object.is(n, -0) ? "(" + String(n) + ")" : String(n);
-function editFor(p, v) {
+function editFor(p, v, text2) {
   const node2 = p.node;
   const parent = p.parent;
   if ((libExports$2.isCallExpression(parent) || libExports$2.isNewExpression(parent)) && parent.callee === node2) return null;
   if (libExports$2.isObjectProperty(parent) && parent.shorthand) return null;
-  if ((libExports$2.isMemberExpression(parent) || libExports$2.isOptionalMemberExpression(parent)) && parent.computed && parent.property === node2) {
-    if (typeof v === "string" && !parent.optional && parent.object.end != null && parent.end != null) {
-      return { start: parent.object.end, end: parent.end, text: IDENT.test(v) ? "." + v : "[" + JSON.stringify(v) + "]" };
-    }
-  }
   if (node2.start == null || node2.end == null) return null;
-  return { start: node2.start, end: node2.end, text: typeof v === "string" ? JSON.stringify(v) : numText(v) };
+  if ((libExports$2.isMemberExpression(parent) || libExports$2.isOptionalMemberExpression(parent)) && parent.computed && parent.property === node2) {
+    if (typeof v === "string" && !parent.optional && parent.end != null) {
+      let lb = node2.start - 1;
+      while (lb >= 0 && /\s/.test(text2[lb])) lb--;
+      const obj = parent.object;
+      const intObj = libExports$2.isNumericLiteral(obj) && /^\d+$/.test(String(obj.extra?.raw ?? ""));
+      if (lb >= 0 && text2[lb] === "[" && text2[parent.end - 1] === "]") {
+        const dot = IDENT.test(v) && !intObj;
+        const after = /[\w$]/.test(text2[parent.end] ?? "") ? " " : "";
+        return { start: lb, end: parent.end, text: dot ? "." + v + after : "[" + JSON.stringify(v) + "]" };
+      }
+    }
+    return { start: node2.start, end: node2.end, text: typeof v === "string" ? JSON.stringify(v) : numText(v) };
+  }
+  const asObject = (libExports$2.isMemberExpression(parent) || libExports$2.isOptionalMemberExpression(parent)) && parent.object === node2;
+  const lit = typeof v === "string" ? JSON.stringify(v) : asObject ? "(" + String(v) + ")" : numText(v);
+  return { start: node2.start, end: node2.end, text: lit };
 }
 function charTableOf(src, ast) {
   BUILDER.lastIndex = 0;
@@ -61187,7 +61250,7 @@ function charTableOf(src, ast) {
   for (const [name, b] of bindings) {
     const v = aliases.has(name) ? aliases.get(name) : numbers.get(name);
     for (const r of b.referencePaths) if (r.isIdentifier()) {
-      const e = editFor(r, v);
+      const e = editFor(r, v, src);
       if (e) edits.push(e);
     }
   }
