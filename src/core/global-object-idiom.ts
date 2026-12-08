@@ -132,6 +132,8 @@ export interface GlobalObjectWrite {
 export interface GlobalIdiom {
   /** special 里属于「取全局对象」写法、可以放行的那些标识符节点 */
   excused: Set<t.Node>;
+  /** 给了 readOnly 时：看过的经（可能是）全局对象的写入节点，记进 writes 的和「没有才补」豁免的都在里面（function-features 的别名规则不再重复判这些） */
+  covered: Set<t.Node>;
   /** 给了 readOnly 时：经（可能是）全局对象的写入，「没有才补」除外 */
   writes: GlobalObjectWrite[];
 }
@@ -312,6 +314,7 @@ export function globalIdiomRefs(special: NodePath[], safeName: (name: string) =>
   }
   // 静态特征检查要知道经全局对象写了什么：看一路上所有可能是全局对象的表达式（放行与否都算）
   const writes: GlobalObjectWrite[] = [];
+  const covered = new Set<t.Node>();
   if (readOnly) {
     const flowedNodes = new Set(flowed.map((q) => q.node));
     const isSite = (q: NodePath): boolean => flowedNodes.has(q.node);
@@ -329,15 +332,16 @@ export function globalIdiomRefs(special: NodePath[], safeName: (name: string) =>
       while ((top.parentPath!.isMemberExpression() || top.parentPath!.isOptionalMemberExpression()) && top.key === 'object') top = top.parentPath!;
       const w = writeTargetOf(top);
       if (w) {
+        covered.add(w.node);
         if (!(top === m && fillAt(m, isSite))) report(w.node, w.how, name, top !== m);
         continue;
       }
       // G[k].push(…)、G[k][m].splice(…)：改的是 G[k]（或更深）的那个对象
       if (top !== m && top.key === 'callee' && top.parentPath!.isCallExpression()) {
         const last = memberName(top.node as t.MemberExpression);
-        if (last !== null && readOnly.mutating(last)) report(top.parentPath!.node, `调用 .${last}()`, name, true);
+        if (last !== null && readOnly.mutating(last)) { covered.add(top.parentPath!.node); report(top.parentPath!.node, `调用 .${last}()`, name, true); }
       }
     }
   }
-  return { excused: out, writes };
+  return { excused: out, writes, covered };
 }

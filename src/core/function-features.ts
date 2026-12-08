@@ -86,6 +86,8 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
   // 没有绑定的 Function、window……：「取全局对象」写法（global-object-idiom.ts）里的 Function(…) 不算无法分析的全局函数，
   // 经全局对象的写入算写入全局
   const idiomRefs: NodePath[] = [];
+  /** 经局部变量别名的写入（aliasOf），全局对象那一步之后再记 */
+  const aliasWrites: Array<{ node: t.Node; list: FunctionFeature[]; category: FeatureCategory; message: string }> = [];
   const functionCalls: NodePath[] = [];
 
   const add = (list: FunctionFeature[], category: FeatureCategory, message: string, node: t.Node): void => {
@@ -188,6 +190,43 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
     const c = classes.get(b) ?? null;
     return c && c.fns.has(fn.node) ? c : null;
   };
+  /**
+   * 2026-12-08 复核（42 扫了 46 个真站脚本、76 个解码函数：解码函数里没有这种写法，库代码里有 172 处）：
+   * 局部变量装着外面的对象时，经它写就是写外面。局部变量（var / let / const）的某一次写入（声明的初值、此后的 =）是
+   * 外层的名字（var t = tbl）、外层名字的成员（var c = f.data）、外层函数的无参调用（const a = _0x4c1d()）、
+   * 或者又是这样的局部变量（var u = t）时，经它的写（赋值、更深一层、++/--、delete、改对象的方法）按写外层的根算。
+   * 有一次写入是外面的就算（写入时机分不清，可能写到外面就拦）；外层根是函数自己（缓存）时照旧只记一条提示。
+   * 参数别名（(function(t){ t.push(x) })(tbl)）、经对象和数组转手的别名不在这里
+   */
+  const aliasOf = (b: Binding, seen: Set<Binding> = new Set()): { name: string; bound: boolean; call: boolean } | null => {
+    if (seen.has(b) || seen.size > 8 || !['var', 'let', 'const'].includes(b.kind)) return null;
+    seen.add(b);
+    const values: NodePath[] = [];
+    if (b.path.isVariableDeclarator() && t.isIdentifier(b.path.node.id) && b.path.node.init) values.push(b.path.get('init') as NodePath);
+    for (const w of b.constantViolations) if (w.isAssignmentExpression({ operator: '=' }) && t.isIdentifier(w.node.left)) values.push(w.get('right') as NodePath);
+    let self: { name: string; bound: boolean; call: boolean } | null = null;
+    for (const v of values) {
+      let name: string | null = null;
+      let call = false;
+      if (v.isIdentifier()) name = v.node.name;
+      else if (v.isMemberExpression() || v.isOptionalMemberExpression()) { const r = rootOf(v.node); if (r && t.isIdentifier(r)) name = r.name; }
+      else if (v.isCallExpression() && v.node.arguments.length === 0 && t.isIdentifier(v.node.callee)) { name = v.node.callee.name; call = true; }
+      if (name === null) continue;
+      const vb = v.scope.getBinding(name);
+      // 无参调用：只认外层（脚本里的）函数；没有绑定的全局函数（Object()、Array()）给的是新对象
+      if (call && (!vb || isLocal(vb))) continue;
+      if (vb && isLocal(vb)) {
+        const up = aliasOf(vb, seen);
+        if (up && !selfNames.has(up.name)) return up;
+        if (up) self = up;
+        continue;
+      }
+      const hit = { name, bound: !!vb, call };
+      if (!selfNames.has(name)) return hit;
+      self = hit;
+    }
+    return self;
+  };
   /** 写入目标的根 root（名字或 this）；obj 是被改的那个对象（obj[k] = …、obj.push(…) 的 obj） */
   const checkWrite = (root: t.Identifier | t.ThisExpression | null, viaMember: boolean, p: NodePath<any>, node: t.Node, how: string, obj?: t.Node): void => {
     if (!root) return;
@@ -204,7 +243,17 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
       return;
     }
     const b = p.scope.getBinding(root.name);
-    if (b && isLocal(b)) return;
+    if (b && isLocal(b)) {
+      const a = viaMember ? aliasOf(b) : null;
+      if (!a) return;
+      const what = a.name + (a.call ? '() 给的对象' : '');
+      const via = `${how}：经局部变量 ${root.name}（装着 ${what}）`;
+      // 先记下：变量装的是全局对象（G = window、getGlobal()……）时由「取全局对象」那一步判（它豁免「没有才补」），见下面 idiom.covered
+      if (selfNames.has(a.name)) aliasWrites.push({ node, list: notes, category: 'self-memoization', message: `${via}写入函数自身 ${a.name} 的缓存或属性（常见的解码结果缓存写法）` });
+      else if (!a.bound) aliasWrites.push({ node, list: blocking, category: 'global-write', message: `${via}写入全局 ${a.name}` });
+      else aliasWrites.push({ node, list: blocking, category: 'outer-state-write', message: `${via}写入函数外部变量 ${what}` });
+      return;
+    }
     if (selfNames.has(root.name)) {
       add(notes, 'self-memoization', `${how}：写入函数自身 ${root.name} 的缓存或属性（常见的解码结果缓存写法）`, node);
       return;
@@ -260,12 +309,15 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
     },
   });
 
+  let covered = new Set<t.Node>();
   if (idiomRefs.length > 0) {
     // 全局对象上只认直接调用纯内置函数、「没有才补」纯内置函数（这些名字页面里都有：扩展只跑在 Chrome 里，这句不执行）
     const idiom = globalIdiomRefs(idiomRefs, (k) => PURE_GLOBAL_CALLS.has(k), { fillable: (k) => PURE_GLOBAL_CALLS.has(k), mutating: (k) => MUTATING_METHODS.has(k) });
     for (const w of idiom.writes) add(blocking, 'global-write', `${w.how}：经全局对象写入全局 ${w.name}${w.viaMember ? ' 的属性' : ''}`, w.node);
+    covered = idiom.covered;
     if (functionCalls.some((p) => !idiom.excused.has(p.node))) calledUnbound.add('Function');
   }
+  for (const w of aliasWrites) if (!covered.has(w.node)) add(w.list, w.category, w.message, w.node);
   if (calledScriptFns.size > 0) {
     add(notes, 'calls-script-function', `调用了脚本内其他函数：${Array.from(calledScriptFns).slice(0, 8).join(', ')}（静态检查不追踪它们的内部行为）`, fnPath.node);
   }
