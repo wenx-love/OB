@@ -1,4 +1,4 @@
-import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, p as parseCode, b as generateCode, c as computeScriptHash, d as getScriptAst, f as findCallPathsAt, e as replacementParentProblem, h as literalTextOf, j as libExports$1, k as arrayTableReads, m as itemMayYield, n as isDirectEvalCall, o as evalStringInfo, q as annotateEvalStrings, s as attachEvalAnnotations, w as writtenGlobals, u as readsFreeGlobal, v as detectInterpreters, x as applySemanticNames, y as fieldValueText, z as addLineNote, A as detectCryptoConstants, B as findingNote, C as interpreterNote, D as handlerNote, E as handlerKindText, F as kindCounts, G as hashCandidates, S as STANDARD_VECTORS, H as generateCodeWithLineOrigins, I as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-DB6LDwSg.js";
+import { _ as _traverse, l as libExports, a as analyzeCallDeterminism, i as isStaticValue, t as traverse$3, r as rec, g as generate, p as parseCode, b as generateCode, c as computeScriptHash, d as getScriptAst, f as findCallPathsAt, e as replacementParentProblem, h as literalTextOf, j as libExports$1, k as arrayTableReads, m as itemMayYield, n as isDirectEvalCall, o as evalStringInfo, q as annotateEvalStrings, s as attachEvalAnnotations, w as writtenGlobals, u as readsFreeGlobal, v as detectInterpreters, x as applySemanticNames, y as fieldValueText, z as addLineNote, A as detectCryptoConstants, B as findingNote, C as interpreterNote, D as handlerNote, E as handlerKindText, F as kindCounts, G as hashCandidates, S as STANDARD_VECTORS, H as generateCodeWithLineOrigins, I as moveNotesToLineEndMapped } from "./chunks/__vite-browser-external-n8ptzE1v.js";
 const traverse$2 = typeof _traverse === "function" ? _traverse : _traverse.default;
 function detectDecoders(ast, code) {
   const decoders = [];
@@ -4130,7 +4130,13 @@ async function buildRestoredView(script, dry, opts = {}) {
       histogram: v.histogram,
       kinds: kindCounts(v),
       evidence: v.evidence,
-      note
+      note,
+      family: v.family ?? null,
+      calls: v.calls,
+      calledBy: v.calledBy,
+      outsideCalls: v.outsideCalls,
+      unclear: v.unclear,
+      inside: v.inside ?? null
     });
     changes.push({ kind: "static", rule: "jsvmp-interpreter", line: pos.line, column: pos.column, exact: true, original: v.evidence[0], replaced: note });
   }

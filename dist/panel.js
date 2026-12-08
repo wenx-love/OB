@@ -1,4 +1,4 @@
-import { _ as _traverse$1, J as sha256$1, K as replacementOf, d as getScriptAst, L as findFunctionPathsByEntry, M as analyzeFunctionFeatures, N as helperReportFor, f as findCallPathsAt, O as resolveCalleeIdentity, P as resolveWrappedCall, Q as argsCallee, R as hasConstMemberArgs, T as callArgValues, U as checkArgValues, V as checkArg, e as replacementParentProblem, W as functionOfBinding, X as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Y as resolveFunctionName, Z as wrapperInnerCallOf, $ as isSelfReplacementOf, a0 as applyPrivateCache, a1 as cacheShapeRecipe, t as traverse$3, a2 as arrayTables, k as arrayTableReads, a3 as tableElementText, a4 as libExports$1, g as generate, a5 as guessByShape, a6 as publishedNames, a7 as standardVectorMatch, a8 as freeGlobalReads, a9 as globalValuesExpression, aa as parseGlobalValues, ab as resolvePauseBindings, ac as informative, ad as structuralNamesAt, ae as listEvalDecoderCalls, af as pausedFunctionRange, ag as VM_KIND_TEXT, ah as fnName$3, A as detectCryptoConstants, ai as vmReturnChain, v as detectInterpreters, G as hashCandidates, aj as extractWireFields, ak as requestLabel, al as matchPauseValues, am as lineStartOffsets, an as validateCaptures, ao as planSemanticNames, ap as observedConstantFields, B as findingNote, aq as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-DB6LDwSg.js";
+import { _ as _traverse$1, J as sha256$1, K as replacementOf, d as getScriptAst, L as findFunctionPathsByEntry, M as analyzeFunctionFeatures, N as helperReportFor, f as findCallPathsAt, O as resolveCalleeIdentity, P as resolveWrappedCall, Q as argsCallee, R as hasConstMemberArgs, T as callArgValues, U as checkArgValues, V as checkArg, e as replacementParentProblem, W as functionOfBinding, X as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Y as resolveFunctionName, Z as wrapperInnerCallOf, $ as isSelfReplacementOf, a0 as applyPrivateCache, a1 as cacheShapeRecipe, t as traverse$3, a2 as arrayTables, k as arrayTableReads, a3 as tableElementText, a4 as libExports$1, g as generate, a5 as guessByShape, a6 as publishedNames, a7 as standardVectorMatch, a8 as freeGlobalReads, a9 as globalValuesExpression, aa as parseGlobalValues, ab as resolvePauseBindings, ac as informative, ad as structuralNamesAt, ae as listEvalDecoderCalls, af as pausedFunctionRange, ag as VM_KIND_TEXT, ah as fnName$3, A as detectCryptoConstants, ai as vmReturnChain, v as detectInterpreters, G as hashCandidates, aj as extractWireFields, ak as requestLabel, al as matchPauseValues, am as lineStartOffsets, an as validateCaptures, ao as planSemanticNames, ap as observedConstantFields, B as findingNote, aq as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-n8ptzE1v.js";
 import { h as readerExpression, l as dispatchExpression, m as rangeCondition, b as wasmFrameUrl, o as msTimestampNear, q as reachedImports, t as defaultPath, u as setCookieAttrs, v as isDeletion, p as parseSetCookie, x as expiryText, F as FN_SOURCE_MAX, y as valueLifecycle, z as sharedBlock, A as dataHasText, j as exportedFunctions, B as functionExpr, C as evalExpr, D as exprText, G as functionJs, H as wasmCallGraph, I as msTimestampParam } from "./chunks/wasm-code-DpxZ3XqH.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -6802,7 +6802,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-oc-sXfzQ.js",
+          "/assets/decoder-analysis.worker-BePSGkwv.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -8940,17 +8940,15 @@ function buildCallReader(source, ast, offset, interpreters) {
     args = argTexts(call.arguments);
   }
   let pc = null;
-  for (const v of interpreters) {
-    if (!v.fn || offset < v.fn.start || offset >= v.fn.end) {
-      const h = v.dispatch === "table" ? v.handlers.find((x) => x.start !== null && x.end !== null && offset >= x.start && offset < x.end) : null;
-      if (h && h.stateParam && v.stateBase && v.pc.startsWith(v.stateBase + ".")) {
-        pc = h.stateParam + v.pc.slice(v.stateBase.length);
-        break;
-      }
-      continue;
+  let inner = null;
+  for (const v of interpreters) if (v.fn && offset >= v.fn.start && offset < v.fn.end && (!inner || v.fn.start >= inner.fn.start)) inner = v;
+  if (inner) pc = inner.pc;
+  else for (const v of interpreters) {
+    const h = v.dispatch === "table" ? v.handlers.find((x) => x.start !== null && x.end !== null && offset >= x.start && offset < x.end) : null;
+    if (h && h.stateParam && v.stateBase && v.pc.startsWith(v.stateBase + ".")) {
+      pc = h.stateParam + v.pc.slice(v.stateBase.length);
+      break;
     }
-    pc = v.pc;
-    break;
   }
   let resultExpr = null;
   const parentOf = (target) => {
@@ -9319,6 +9317,7 @@ function initVmPanel(ctx) {
       }, 3e4);
     });
   }
+  const openState = /* @__PURE__ */ new Map();
   function renderList() {
     list2.innerHTML = "";
     vmSel.innerHTML = "";
@@ -9329,12 +9328,22 @@ function initVmPanel(ctx) {
     }
     const head = el("div", "req-hint", s.name + "：" + (s.noView ? "还原视图还没生成（点「还原」或下断点后自动生成），生成后列出认出的解释器" : s.interpreters.length ? "认出 " + s.interpreters.length + " 个 JSVMP 解释器" : "没有认出 JSVMP 解释器（不影响记录原生函数的调用）"));
     list2.appendChild(head);
+    let largest = 0;
     s.interpreters.forEach((v, i) => {
-      const box = el("div", "vm-item");
+      if (v.handlers.length > s.interpreters[largest].handlers.length) largest = i;
+    });
+    s.interpreters.forEach((v, i) => {
+      const box = el("details", "vm-item");
+      const key = s.name + ":" + v.fetch.offset;
+      box.open = openState.get(key) ?? i === largest;
+      box.addEventListener("toggle", () => {
+        openState.set(key, box.open);
+      });
       const how = v.dispatch === "switch" ? "switch" : v.dispatch === "table" ? "处理函数表" : "if 树";
-      const line1 = el("div", "vm-item-head", "#" + (i + 1) + " " + (v.fnName ?? "(匿名函数)") + " · " + how + " · " + v.handlers.length + " 个分支 · 第 " + (v.fetch.lineNumber + 1) + " 行");
+      const line1 = el("summary", "vm-item-head", "#" + (i + 1) + " " + (v.fnName ?? "(匿名函数)") + " · " + how + " · " + v.handlers.length + " 个分支 · 第 " + (v.fetch.lineNumber + 1) + " 行");
       const go = el("button", "vm-btn small", "定位");
-      go.addEventListener("click", () => {
+      go.addEventListener("click", (e) => {
+        e.preventDefault();
         if (!s.runtimeId) {
           ctx.log("warn", "定位解释器：" + s.why);
           return;
@@ -9348,7 +9357,7 @@ function initVmPanel(ctx) {
       const line2 = el("div", "vm-item-sub", "指令指针 " + v.pc + "，取指 " + v.opcode + operand + (v.stack ? "，栈 " + v.stack : "") + (v.programLength !== null ? "，字节码 " + v.programLength + " 项" : "，字节码运行时组装，长度未知"));
       const hist = (v.kinds ?? Object.entries(v.histogram).sort((a, b) => b[1] - a[1]).map(([k, n]) => [VM_KIND_TEXT[k], n])).map(([k, n]) => k + " " + n).join("、");
       const line3 = el("div", "vm-item-sub", "分支类别（按代码形状推测）：" + hist);
-      box.append(line1, line2, line3);
+      box.append(line1, line2, line3, ...familyLines(v, s.interpreters).map((t) => el("div", "vm-item-sub", t)));
       list2.appendChild(box);
       const o = el("option");
       o.value = String(i);
@@ -9659,6 +9668,27 @@ function initVmPanel(ctx) {
   };
 }
 const USES_THIS = /* @__PURE__ */ new Set(["charCodeAt", "charAt", "substring", "substr", "slice", "split", "concat", "replace", "join", "Number#toString", "Date#getTime", "XMLHttpRequest#open", "XMLHttpRequest#setRequestHeader", "XMLHttpRequest#send", "TextEncoder#encode"]);
+function familyLines(v, all) {
+  const out = [];
+  const name = (x) => x.fnName ?? "(匿名函数)";
+  if (v.family) {
+    const mates = all.filter((o) => o !== v && o.family && o.family.table === v.family.table);
+    if (v.family.lead) out.push("同一组：字节码取自 " + v.family.table + "[" + v.family.slot + "]，和 " + v.family.lead + " 用同一张表；单独看没过门槛，按同一组认");
+    else if (mates.length) out.push("同一组：字节码取自 " + v.family.table + "[" + v.family.slot + "]；同一张表另有 " + mates.map((o) => name(o) + "（" + o.family.table + "[" + o.family.slot + "]）").join("、"));
+  }
+  if (v.inside) out.push("函数写在 " + v.inside + " 里面");
+  const nested = (c) => c.nested ? "（其中 " + c.nested + " 处在内层函数里）" : "";
+  const rel = [];
+  const calls = v.calls ?? [];
+  const others = calls.filter((c) => c.name !== v.fnName), self = calls.find((c) => c.name === v.fnName);
+  if (others.length) rel.push("调用 " + others.map((c) => c.name + " " + c.sites + " 处" + nested(c)).join("、"));
+  if (self) rel.push("调用自己 " + self.sites + " 处" + nested(self));
+  for (const c of v.calledBy ?? []) rel.push("被 " + c.name + " 调用 " + c.sites + " 处" + nested(c));
+  if (v.outsideCalls) rel.push("解释器以外的代码调用它 " + v.outsideCalls + " 处");
+  if (rel.length) out.push("调用关系（静态可证的）：" + rel.join("；"));
+  for (const u of v.unclear ?? []) out.push(u);
+  return out;
+}
 const RUNTIME_EXPORT = /^(?:_initialize|_start|__wasm_call_ctors|__indirect_function_table|stackSave|stackRestore|stackAlloc|stackGetCurrent|emscripten_\w+|_emscripten_\w+|__errno_location|__stdio_exit|fflush|__data_end|__heap_base|__dso_handle|__stack_pointer|__wbindgen_\w+|__wbg_\w+)$/;
 const KIND_TEXT = { memory: "内存", table: "函数表", global: "全局变量", tag: "异常标签" };
 function initWasmPanel(ctx) {
@@ -18398,7 +18428,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-oc-sXfzQ.js",
+        "/assets/decoder-analysis.worker-BePSGkwv.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -19624,7 +19654,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-oc-sXfzQ.js",
+          "/assets/decoder-analysis.worker-BePSGkwv.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -23439,10 +23469,12 @@ async function vmOfFrame(fr, alive) {
   const col = fr.lineNumber === sl ? fr.columnNumber - (ds?.startColumn ?? 0) : fr.columnNumber;
   if (line < 0 || line >= starts.length || col < 0) return void 0;
   const off = starts[line] + col;
-  return spots.find((s) => {
+  let hit = null;
+  for (const s of spots) {
     const g2 = s.fn ?? s.loop;
-    return off >= g2.start && off <= g2.end;
-  }) ?? null;
+    if (off >= g2.start && off <= g2.end && (!hit || g2.start >= (hit.fn ?? hit.loop).start)) hit = s;
+  }
+  return hit;
 }
 const DISPATCH_TEXT = { switch: "switch 分发", table: "处理函数表分发", "if-tree": "if 判断树分发" };
 async function vmBelow(c, upTo, alive) {
@@ -26108,7 +26140,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-oc-sXfzQ.js",
+        "/assets/decoder-analysis.worker-BePSGkwv.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {

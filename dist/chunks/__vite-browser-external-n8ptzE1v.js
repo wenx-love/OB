@@ -48399,6 +48399,109 @@ function entryOf(read, at) {
   const init = b?.path.isVariableDeclarator() ? b.path.node.init : null;
   return libExports$1.isNumericLiteral(init) && init.value > 0 ? init.value : null;
 }
+function tableSlotOf(read, lp) {
+  if (!libExports$1.isIdentifier(read.program)) return null;
+  const b = lp.scope.getBinding(read.program.name);
+  if (!b || b.constantViolations.length > 0 || !b.path.isVariableDeclarator()) return null;
+  const init = b.path.node.init;
+  if (!libExports$1.isMemberExpression(init) || !init.computed || !libExports$1.isIdentifier(init.object) || !libExports$1.isNumericLiteral(init.property)) return null;
+  const tb = b.path.scope.getBinding(init.object.name);
+  return tb ? { table: init.object.name, slot: init.property.value, binding: tb } : null;
+}
+function pcFromParam(read, lp, fn) {
+  if (!fn || !libExports$1.isIdentifier(read.pc)) return false;
+  const b = lp.scope.getBinding(read.pc.name);
+  if (!b || b.scope !== fn.scope || !b.path.isVariableDeclarator() || !libExports$1.isIdentifier(b.path.node.init)) return false;
+  const pb = b.path.scope.getBinding(b.path.node.init.name);
+  return !!pb && pb.kind === "param" && pb.scope === fn.scope;
+}
+const evalExtra = /* @__PURE__ */ new WeakMap();
+function nameBindingOf(fn) {
+  const n = fn.node;
+  let name = null, binding2;
+  if (libExports$1.isFunctionDeclaration(n) && n.id) {
+    name = n.id.name;
+    binding2 = fn.parentPath?.scope.getBinding(name);
+  } else if (fn.parentPath?.isVariableDeclarator() && libExports$1.isIdentifier(fn.parentPath.node.id) && fn.parentPath.node.init === n) {
+    name = fn.parentPath.node.id.name;
+    binding2 = fn.parentPath.scope.getBinding(name);
+  }
+  if (!name) return null;
+  if (!binding2 || binding2.path.node !== n && binding2.path.node !== fn.parentPath?.node) return { name, binding: null, why: "名字 " + name + " 绑定不到这个函数" };
+  if (binding2.constantViolations.length > 0) return { name, binding: null, why: "名字 " + name + " 被重新赋值或重复声明过" };
+  return { name, binding: binding2, why: null };
+}
+function linkInterpreters(vms) {
+  const fnOf = (v) => evalExtra.get(v)?.fn ?? null;
+  const label = (v) => v.fnName ?? "(匿名函数，第 " + (v.fn?.start ?? 0) + " 字符起)";
+  const innermost = (at, except) => {
+    let best = null;
+    for (const v of vms) {
+      if (v === except || except && v.fn === except.fn || !v.fn || v.fn.start == null || v.fn.end == null || at < v.fn.start || at >= v.fn.end) continue;
+      if (!best || v.fn.start >= best.fn.start) best = v;
+    }
+    return best;
+  };
+  const calls = /* @__PURE__ */ new Map();
+  for (const v of vms) {
+    v.calls = [];
+    v.calledBy = [];
+    v.outsideCalls = 0;
+    v.unclear = [];
+    v.inside = v.fn && v.fn.start != null ? (() => {
+      const o = innermost(v.fn.start, v);
+      return o ? label(o) : null;
+    })() : null;
+  }
+  for (const v of vms) {
+    const fn = fnOf(v);
+    if (!fn) continue;
+    const nb = nameBindingOf(fn);
+    if (!nb) {
+      v.unclear.push("函数没有名字，谁调用它关系不明");
+      continue;
+    }
+    if (!nb.binding) {
+      v.unclear.push(nb.why + "，谁调用它关系不明");
+      continue;
+    }
+    let asValue = 0;
+    for (const ref of nb.binding.referencePaths) {
+      const p = ref.parentPath;
+      let call = null;
+      if (p?.isCallExpression() && p.node.callee === ref.node) call = p;
+      else if (p?.isMemberExpression() && p.node.object === ref.node && (memberName(p.node) === "call" || memberName(p.node) === "apply") && p.parentPath?.isCallExpression() && p.parentPath.node.callee === p.node) call = p.parentPath;
+      if (!call) {
+        asValue++;
+        continue;
+      }
+      const caller = innermost(call.node.start ?? -1, null);
+      if (!caller) {
+        v.outsideCalls++;
+        continue;
+      }
+      let m = calls.get(caller);
+      if (!m) calls.set(caller, m = /* @__PURE__ */ new Map());
+      const e = m.get(v) ?? { sites: 0, nested: 0 };
+      e.sites++;
+      if (call.getFunctionParent()?.node !== caller.fn) e.nested++;
+      m.set(v, e);
+    }
+    if (asValue) v.unclear.push(nb.name + " 另有 " + asValue + " 处被当作值用（传参、赋值），经那里的调用关系不明");
+  }
+  for (const [caller, m] of calls) for (const [callee, e] of m) {
+    caller.calls.push({ name: label(callee), sites: e.sites, nested: e.nested });
+    if (callee !== caller) callee.calledBy.push({ name: label(caller), sites: e.sites, nested: e.nested });
+  }
+  for (let i = 0; i < vms.length; i++) for (let j = i + 1; j < vms.length; j++) {
+    const a = vms[i], b = vms[j];
+    const ta = evalExtra.get(a)?.table, tb = evalExtra.get(b)?.table;
+    if (!ta || ta !== tb) continue;
+    if (calls.get(a)?.has(b) || calls.get(b)?.has(a)) continue;
+    a.unclear.push("和 " + label(b) + "：两边的代码里都没有对方的直接调用，关系不明");
+    b.unclear.push("和 " + label(a) + "：两边的代码里都没有对方的直接调用，关系不明");
+  }
+}
 function looksLikeFlatteningOrder(read, at) {
   if (!libExports$1.isIdentifier(read.program)) return false;
   const b = at.scope.getBinding(read.program.name);
@@ -48531,12 +48634,28 @@ function detectInterpreters(ast) {
           if (!raw || raw.length < 10) continue;
           const vm = evaluate(cand.kind, raw, r, lp, stateBase);
           if (!vm) continue;
-          seenFetch.add(r.fetchStmt.node);
+          if (!evalExtra.get(vm).companion) seenFetch.add(r.fetchStmt.node);
           out.push(vm);
         }
       }
     }
   });
+  return withFamilies(out);
+}
+function withFamilies(all) {
+  const gated = all.filter((v) => !evalExtra.get(v).companion);
+  const fetched = new Set(gated.map((v) => v.fetch));
+  const out = all.filter((v) => {
+    const x = evalExtra.get(v);
+    if (!x.companion) return true;
+    if (fetched.has(v.fetch)) return false;
+    const lead = gated.find((g) => evalExtra.get(g).table === x.table && g.family.slot !== v.family.slot);
+    if (!lead) return false;
+    v.family.lead = lead.fnName ?? lead.program;
+    fetched.add(v.fetch);
+    return true;
+  });
+  if (out.length > 1) linkInterpreters(out);
   return out;
 }
 function evaluate(kind, raw, r, lp, stateBase) {
@@ -48613,7 +48732,9 @@ function evaluate(kind, raw, r, lp, stateBase) {
   const literalBytecode = !!literal2 && literal2.numeric && literal2.length >= Math.max(256, 8 * raw.length);
   const high = n >= 16 && operandHandlers >= 3 && (stackHandlers >= 4 || regHandlers >= 4) && jumpHandlers >= 1 && density >= 0.5;
   const medium = n >= 10 && operandHandlers >= 2 && (stackHandlers >= 3 || regHandlers >= 3 || jumpHandlers >= 1) && (density >= 0.3 || literalBytecode);
-  if (!high && !medium) return null;
+  const slot = tableSlotOf(r.read, lp);
+  const companion = !high && !medium && !!slot && jumpHandlers >= 1 && density >= 0.3 && pcFromParam(r.read, lp, fn);
+  if (!high && !medium && !companion) return null;
   const programLength = literal2?.length ?? null;
   const main = programKey + "[" + pcKey + "]";
   const others = /* @__PURE__ */ new Map();
@@ -48632,13 +48753,14 @@ function evaluate(kind, raw, r, lp, stateBase) {
     // 2026-12-07 指令 A2：源码里不是字面量（瑞数的字节码运行时才组装出来），写明，不留空
     ...programLength === null ? ["字节码运行时组装，长度未知"] : [],
     ...literal2?.numeric ? ["字节码是源码里写死的 " + literal2.length + " 个数字"] : [],
-    ...entryOf(r.read, r.fetchStmt) !== null ? ["从字节码的第 " + entryOf(r.read, r.fetchStmt) + " 个开始执行"] : []
+    ...entryOf(r.read, r.fetchStmt) !== null ? ["从字节码的第 " + entryOf(r.read, r.fetchStmt) + " 个开始执行"] : [],
+    ...companion ? ["单独看没过门槛（" + operandHandlers + " 个分支从字节码读操作数、" + jumpHandlers + " 个跳转）；字节码取自 " + slot.table + "[" + slot.slot + "]，指令指针的初值是函数的参数，和过了门槛的解释器用同一张表 " + slot.table + "，按同一组认"] : []
   ];
   let stackNode = stackKey ? findKeyNode(raw, stackKey, (h) => subOf(h)) : null;
   if (!stackNode && stackKey && stateBase && stackKey.startsWith(stateBase + ".") && libExports$1.isMemberExpression(r.read.pc)) {
     stackNode = libExports$1.memberExpression(r.read.pc.object, libExports$1.identifier(stackKey.slice(stateBase.length + 1)));
   }
-  return {
+  const vm = {
     dispatch: kind,
     confidence: high ? "high" : "medium",
     fnName: fnNameOf(fn),
@@ -48658,8 +48780,11 @@ function evaluate(kind, raw, r, lp, stateBase) {
     streams: [main, ...second],
     operandHelpers: helperNames,
     evidence,
-    programLength
+    programLength,
+    family: slot ? { table: slot.table, slot: slot.slot, lead: null } : null
   };
+  evalExtra.set(vm, { fn, table: slot?.binding ?? null, companion });
+  return vm;
 }
 function findKeyNode(raw, key, subOf) {
   for (const h of raw) {
