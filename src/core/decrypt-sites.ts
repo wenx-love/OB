@@ -848,45 +848,90 @@ function factsOf(p: NodePath): ProgramFacts {
     return decl?.isVariableDeclaration() && decl.node.kind === 'var' && decl.parentPath?.isProgram() ? n.name : null;
   };
   const replacedName = (name: string): boolean => F.written.has(name) || hits(name, F.writePrefixes);
+  /** 解构里 name 在哪：最外层那一项的键名；在数组解构、算出来的键、...rest 下面的 null；不在里面的 undefined */
+  const patternKey = (pat: t.Node, name: string): string | null | undefined => {
+    const has = (x: t.Node | null | undefined): boolean => !!x && (t.isIdentifier(x) ? x.name === name : t.isAssignmentPattern(x) ? has(x.left) : t.isRestElement(x) ? has(x.argument)
+      : t.isObjectPattern(x) ? x.properties.some((pp) => has(t.isRestElement(pp) ? pp : (pp.value as t.Node))) : t.isArrayPattern(x) ? x.elements.some((e) => has(e)) : false);
+    if (!t.isObjectPattern(pat)) return has(pat) ? null : undefined;
+    for (const pp of pat.properties) {
+      if (t.isRestElement(pp)) { if (has(pp)) return null; continue; }
+      if (!has(pp.value as t.Node)) continue;
+      return !pp.computed && t.isIdentifier(pp.key) ? pp.key.name : t.isStringLiteral(pp.key) ? pp.key.value : null;
+    }
+    return undefined;
+  };
+  /** 函数 return 出来的（不进里面套的函数；箭头函数的表达式体就是它）：有一个是库对象就算 */
+  const returnsRoot = (fn: NodePath, depth: number): string => {
+    if (!fn.isFunction()) return '';
+    const body = fn.get('body') as NodePath;
+    if (!body.isBlockStatement()) return libRoot(body, depth);
+    let r = '';
+    body.traverse({
+      Function(x: NodePath) { x.skip(); },
+      ReturnStatement(x: NodePath<t.ReturnStatement>) { if (!r) r = libRoot(x.get('argument') as NodePath, depth); },
+    });
+    return r;
+  };
   /**
    * 库对象的根：require("…")、import 进来的（还有 __importDefault(require("…"))）是 '*'；LIB_ROOTS 里的全局变量（CryptoJS、JSON、Object……）是它的名字；
-   * 成员链上有 enc、Utf8 这类名字的（X.enc.Utf8，求值时不管 X 是谁都认）是最前面的全局变量名。经成员、变量、解构（var { Hex: H } = CryptoJS.enc、
-   * var { JSON: J } = window）、形参转手的照样认。不是库对象的 ''
+   * 成员链上有 enc、Utf8 这类名字的（X.enc.Utf8，求值时不管 X 是谁都认）是最前面的全局变量名。经成员、变量、解构（可以套：var { Hex: H } = CryptoJS.enc、
+   * var { enc: { Utf8 } } = CryptoJS、var { JSON: J } = window）、形参、数组和对象字面量（[CryptoJS][0]）、立即调用或脚本自己声明的函数的返回值转手的照样认。不是库对象的 ''
    */
-  const libRoot = (q: NodePath, n: t.Node | null | undefined, depth = 0): string => {
-    if (!n || depth > 8) return '';
+  const libRoot = (p: NodePath | null | undefined, depth = 0): string => {
+    const n = p?.node;
+    if (!p || !n || depth > 8) return '';
     if (requireCall(n) || (t.isCallExpression(n) && n.arguments.length === 1 && requireCall(n.arguments[0]))) return '*';
-    if (t.isLogicalExpression(n)) return libRoot(q, n.left, depth + 1) || libRoot(q, n.right, depth + 1);
-    if (t.isSequenceExpression(n)) return libRoot(q, n.expressions[n.expressions.length - 1], depth + 1);
-    if (t.isAssignmentExpression(n) && n.operator === '=') return libRoot(q, n.right, depth + 1);
-    if (t.isMemberExpression(n) || t.isOptionalMemberExpression(n)) {
-      const k = memberName(n as t.MemberExpression);
-      if (isGlobalObj(q, n.object)) return k !== null && LIB_ROOTS.has(k) ? k : '';
-      const r = libRoot(q, n.object, depth + 1);
+    if (p.isLogicalExpression()) return libRoot(p.get('left'), depth + 1) || libRoot(p.get('right'), depth + 1);
+    if (p.isConditionalExpression()) return libRoot(p.get('consequent'), depth + 1) || libRoot(p.get('alternate'), depth + 1);
+    if (p.isSequenceExpression()) { const xs = p.get('expressions'); return libRoot(xs[xs.length - 1], depth + 1); }
+    if (p.isAssignmentExpression({ operator: '=' })) return libRoot(p.get('right') as NodePath, depth + 1);
+    if (p.isCallExpression()) {
+      const c = p.get('callee') as NodePath;
+      let fn: NodePath | null = c.isFunctionExpression() || c.isArrowFunctionExpression() ? c : null;
+      if (!fn && c.isIdentifier()) {
+        const b = c.scope.getBinding(c.node.name);
+        if (b?.constant && b.path.isFunctionDeclaration()) fn = b.path;
+        else if (b?.constant && b.path.isVariableDeclarator()) { const i = b.path.get('init') as NodePath; if (i.isFunctionExpression() || i.isArrowFunctionExpression()) fn = i; }
+      }
+      return fn ? returnsRoot(fn, depth + 1) : '';
+    }
+    if (p.isMemberExpression() || p.isOptionalMemberExpression()) {
+      const m = n as t.MemberExpression;
+      const o = p.get('object') as NodePath;
+      const k = memberName(m);
+      if (isGlobalObj(p, m.object)) return k !== null && LIB_ROOTS.has(k) ? k : '';
+      if (o.isArrayExpression()) {
+        const el = t.isNumericLiteral(m.property) ? (o.get('elements') as NodePath[])[m.property.value] : undefined;
+        return el?.node && !el.isSpreadElement() ? libRoot(el, depth + 1) : '';
+      }
+      if (o.isObjectExpression()) {
+        const pr = (o.get('properties') as NodePath[]).find((x) => x.isObjectProperty() && !x.node.computed && (t.isIdentifier(x.node.key, { name: k ?? '' }) || t.isStringLiteral(x.node.key, { value: k ?? '' })));
+        return pr ? libRoot(pr.get('value') as NodePath, depth + 1) : '';
+      }
+      const r = libRoot(o, depth + 1);
       if (r || (k !== 'enc' && !ENCODERS.has(k ?? ''))) return r;
       let cur: t.Node = n;
       while (t.isMemberExpression(cur) || t.isOptionalMemberExpression(cur)) cur = cur.object;
-      return t.isIdentifier(cur) && unbound(q, cur.name) && !GLOBAL_OBJ.has(cur.name) ? cur.name : '';
+      return t.isIdentifier(cur) && unbound(p, cur.name) && !GLOBAL_OBJ.has(cur.name) ? cur.name : '';
     }
-    if (!t.isIdentifier(n)) return '';
-    if (unbound(q, n.name)) return LIB_ROOTS.has(n.name) ? n.name : '';
-    const b = q.scope.getBinding(n.name);
+    if (!p.isIdentifier()) return '';
+    const name = p.node.name;
+    if (unbound(p, name)) return LIB_ROOTS.has(name) ? name : '';
+    const b = p.scope.getBinding(name);
     if (!b) return '';
     if (b.kind === 'module') return '*';
     if (b.kind === 'param') {
-      for (const a of argsFor(b)) { const r = libRoot(a, a.node, depth + 1); if (r) return r; }
+      for (const a of argsFor(b)) { const r = libRoot(a, depth + 1); if (r) return r; }
       return '';
     }
     const d = b.path;
     if (!b.constant || !d.isVariableDeclarator() || !d.node.init) return '';
     const init = d.get('init') as NodePath;
-    if (t.isIdentifier(d.node.id)) return libRoot(init, init.node, depth + 1);
-    if (!t.isObjectPattern(d.node.id)) return '';
-    const p = d.node.id.properties.find((x): x is t.ObjectProperty => t.isObjectProperty(x) && t.isIdentifier(x.value, { name: n.name }));
-    const key = !p ? null : !p.computed && t.isIdentifier(p.key) ? p.key.name : t.isStringLiteral(p.key) ? p.key.value : null;
-    if (key === null) return '';
-    if (isGlobalObj(init, init.node)) return LIB_ROOTS.has(key) ? key : '';
-    return libRoot(init, init.node, depth + 1);
+    if (t.isIdentifier(d.node.id)) return libRoot(init, depth + 1);
+    const top = patternKey(d.node.id, name);
+    if (top === undefined) return '';
+    if (isGlobalObj(init, init.node)) return top !== null && LIB_ROOTS.has(top) ? top : '';
+    return libRoot(init, depth + 1);
   };
   /** 脚本自己建的对象：只赋值一次的对象、数组字面量（localObj），方法里的 this，自己声明的函数、类 */
   const ownObj = (q: NodePath, n: t.Node): boolean => {
@@ -909,13 +954,17 @@ function factsOf(p: NodePath): ProgramFacts {
     const k = evalKey(p);
     if (k !== null && SENSITIVE.has(k) && !ownObj(q, obj)) F.libReplaced = true;
   };
-  /** 往 obj 上按名字写成员 k：换的是库方法、内置函数的（CryptoJS.enc.Utf8.parse = …、window.unescape = …）记下来 */
-  const libWrite = (q: NodePath, obj: t.Node, k: string): void => {
-    if (!LIB_FNS.has(k)) return;
-    if (isGlobalObj(q, obj)) { if (GLOBAL_FNS.has(k)) F.libReplaced = true; return; }
-    const r = libRoot(q, obj);
+  /** 加密库的全局变量：往它们的任何成员上写都算换了库（CryptoJS.AES = { … }）；console、JSON 这些只看 LIB_FNS 里的名字 */
+  const CRYPTO_ROOTS = new Set(['CryptoJS', 'sm4', 'smCrypto']);
+  /**
+   * 往 o 上按名字写成员 k：换的是库方法、内置函数的（CryptoJS.enc.Utf8.parse = …、window.unescape = …）记下来。
+   * require、import 来的库对象，往哪个成员上写都算（CryptoJS.enc.Utf8 = { … }、CryptoJS.algo.AES.createEncryptor = …）
+   */
+  const libWrite = (o: NodePath, k: string | null): void => {
+    if (isGlobalObj(o, o.node)) { if (k !== null && GLOBAL_FNS.has(k)) F.libReplaced = true; return; }
+    const r = libRoot(o);
     if (r === '*') F.libReplaced = true;
-    else if (r !== '') libWrites.push({ root: r, name: k });
+    else if (r !== '' && k !== null && (LIB_FNS.has(k) || CRYPTO_ROOTS.has(r) || !LIB_ROOTS.has(r))) libWrites.push({ root: r, name: k });
   };
   /** var x = window.N || {}、var x = window.N：x 是页面上别的脚本放的全局对象 N（或者新建的空对象）。返回 N */
   const foreignOf = (q: NodePath, n: t.Node): string | null => {
@@ -1114,7 +1163,7 @@ function factsOf(p: NodePath): ProgramFacts {
     }
     if (k === null) {
       if (t.isNumericLiteral(n.property)) return;
-      if (w) sensitiveWrite(q, n.object, q.get('property') as NodePath);
+      if (w) { sensitiveWrite(q, n.object, q.get('property') as NodePath); libWrite(q.get('object') as NodePath, null); }
       if (!w && ctorEscapes(q)) ctorKeys.push({ q, n: n.property });
       if (isGlobalObj(q, n.object)) {
         if (w || !harmlessRead(q)) keys.push({ q, n: n.property, write: w, fn: w && fnValue(q) });
@@ -1148,7 +1197,7 @@ function factsOf(p: NodePath): ProgramFacts {
     }
     if (w) {
       F.written.add(k);
-      libWrite(q, n.object, k);
+      libWrite(q.get('object') as NodePath, k);
     } else if (!harmlessRead(q)) F.read.add(k);
   };
   const call = (q: NodePath<t.CallExpression | t.NewExpression>): void => {
@@ -1202,13 +1251,14 @@ function factsOf(p: NodePath): ProgramFacts {
     if (!/^(defineProperty|defineProperties|set|assign|extend|merge)$/.test(m) || args.length < 2 || (m === 'set' && args.length < 3)) return;
     if (printTarget(q, a0)) F.printReplaced = true;
     const global = isGlobalObj(q, a0);
+    libWrite((q.get('arguments') as NodePath[])[0], null);
     const effects = (global: boolean, shared: boolean, root: string): void => {
       const unknownKey = (): void => {
         if (global) wp(''); else if (shared) F.memberPrefixes.push({ root, prefix: '' }); else unknownWrite(q, a0);
       };
       const named = (k: string): void => {
         F.written.add(k);
-        libWrite(q, a0, k);
+        libWrite((q.get('arguments') as NodePath[])[0], k);
       };
       if (m === 'defineProperty' || m === 'set') {
         sensitiveWrite(q, a0, (q.get('arguments') as NodePath[])[1]);
