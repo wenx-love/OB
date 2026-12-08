@@ -159,6 +159,9 @@ export function initVmPanel(ctx: VmPanelCtx) {
     });
   }
 
+  /** 解释器列表里各项展开没有（按脚本名和取指位置记，用户点过的才记） */
+  const openState = new Map<string, boolean>();
+
   function renderList(): void {
     list.innerHTML = '';
     vmSel.innerHTML = '';
@@ -166,12 +169,20 @@ export function initVmPanel(ctx: VmPanelCtx) {
     if (!s) { list.appendChild(el('div', 'empty-state', '先在「文件」列表里选一个脚本')); return; }
     const head = el('div', 'req-hint', s.name + '：' + (s.noView ? '还原视图还没生成（点「还原」或下断点后自动生成），生成后列出认出的解释器' : s.interpreters.length ? '认出 ' + s.interpreters.length + ' 个 JSVMP 解释器' : '没有认出 JSVMP 解释器（不影响记录原生函数的调用）'));
     list.appendChild(head);
+    // 2026-12-08 用户（D）：一个脚本里认出几个解释器时，默认展开分支最多的那个，其余收起（点标题展开）；用户点开、收起的，重画时照旧
+    let largest = 0;
+    s.interpreters.forEach((v, i) => { if (v.handlers.length > s.interpreters[largest].handlers.length) largest = i; });
     s.interpreters.forEach((v, i) => {
-      const box = el('div', 'vm-item');
+      const box = el('details', 'vm-item');
+      const key = s.name + ':' + v.fetch.offset;
+      box.open = openState.get(key) ?? i === largest;
+      box.addEventListener('toggle', () => { openState.set(key, box.open); });
       const how = v.dispatch === 'switch' ? 'switch' : v.dispatch === 'table' ? '处理函数表' : 'if 树';
-      const line1 = el('div', 'vm-item-head', '#' + (i + 1) + ' ' + (v.fnName ?? '(匿名函数)') + ' · ' + how + ' · ' + v.handlers.length + ' 个分支 · 第 ' + (v.fetch.lineNumber + 1) + ' 行');
+      const line1 = el('summary', 'vm-item-head', '#' + (i + 1) + ' ' + (v.fnName ?? '(匿名函数)') + ' · ' + how + ' · ' + v.handlers.length + ' 个分支 · 第 ' + (v.fetch.lineNumber + 1) + ' 行');
       const go = el('button', 'vm-btn small', '定位');
-      go.addEventListener('click', () => {
+      go.addEventListener('click', (e) => {
+        // 按钮在标题里：点它只定位，不展开、收起
+        e.preventDefault();
         if (!s.runtimeId) { ctx.log('warn', '定位解释器：' + s.why); return; }
         void ctx.jump(cdpLoc(s, v.fetch.lineNumber, v.fetch.columnNumber)).then((why) => { if (why) ctx.log('warn', '定位解释器：' + why); });
       });
@@ -181,7 +192,7 @@ export function initVmPanel(ctx: VmPanelCtx) {
       const line2 = el('div', 'vm-item-sub', '指令指针 ' + v.pc + '，取指 ' + v.opcode + operand + (v.stack ? '，栈 ' + v.stack : '') + (v.programLength !== null ? '，字节码 ' + v.programLength + ' 项' : '，字节码运行时组装，长度未知'));
       const hist = (v.kinds ?? Object.entries(v.histogram).sort((a, b) => b[1] - a[1]).map(([k, n]) => [VM_KIND_TEXT[k as keyof typeof VM_KIND_TEXT], n] as [string, number])).map(([k, n]) => k + ' ' + n).join('、');
       const line3 = el('div', 'vm-item-sub', '分支类别（按代码形状推测）：' + hist);
-      box.append(line1, line2, line3);
+      box.append(line1, line2, line3, ...familyLines(v, s.interpreters).map((t) => el('div', 'vm-item-sub', t)));
       list.appendChild(box);
       const o = el('option');
       o.value = String(i);
@@ -441,3 +452,29 @@ export function initVmPanel(ctx: VmPanelCtx) {
 }
 
 const USES_THIS = new Set(['charCodeAt', 'charAt', 'substring', 'substr', 'slice', 'split', 'concat', 'replace', 'join', 'Number#toString', 'Date#getTime', 'XMLHttpRequest#open', 'XMLHttpRequest#setRequestHeader', 'XMLHttpRequest#send', 'TextEncoder#encode']);
+
+/**
+ * 2026-12-08 用户（D）：解释器那一项里同一组、调用关系的几行（原名）。调用只写静态可证的（jsvmp linkInterpreters）；
+ * 证不出来的原样写（里面都带「关系不明」）
+ */
+export function familyLines(v: VmInterpreterView, all: VmInterpreterView[]): string[] {
+  const out: string[] = [];
+  const name = (x: VmInterpreterView) => x.fnName ?? '(匿名函数)';
+  if (v.family) {
+    const mates = all.filter((o) => o !== v && o.family && o.family.table === v.family!.table);
+    if (v.family.lead) out.push('同一组：字节码取自 ' + v.family.table + '[' + v.family.slot + ']，和 ' + v.family.lead + ' 用同一张表；单独看没过门槛，按同一组认');
+    else if (mates.length) out.push('同一组：字节码取自 ' + v.family.table + '[' + v.family.slot + ']；同一张表另有 ' + mates.map((o) => name(o) + '（' + o.family!.table + '[' + o.family!.slot + ']）').join('、'));
+  }
+  if (v.inside) out.push('函数写在 ' + v.inside + ' 里面');
+  const nested = (c: { nested: number }) => (c.nested ? '（其中 ' + c.nested + ' 处在内层函数里）' : '');
+  const rel: string[] = [];
+  const calls = v.calls ?? [];
+  const others = calls.filter((c) => c.name !== v.fnName), self = calls.find((c) => c.name === v.fnName);
+  if (others.length) rel.push('调用 ' + others.map((c) => c.name + ' ' + c.sites + ' 处' + nested(c)).join('、'));
+  if (self) rel.push('调用自己 ' + self.sites + ' 处' + nested(self));
+  for (const c of v.calledBy ?? []) rel.push('被 ' + c.name + ' 调用 ' + c.sites + ' 处' + nested(c));
+  if (v.outsideCalls) rel.push('解释器以外的代码调用它 ' + v.outsideCalls + ' 处');
+  if (rel.length) out.push('调用关系（静态可证的）：' + rel.join('；'));
+  for (const u of v.unclear ?? []) out.push(u);
+  return out;
+}

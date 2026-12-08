@@ -175,6 +175,13 @@ export interface VmInterpreterView {
   evidence: string[];
   /** 右栏那一行的说明（显示名） */
   note: string;
+  /** 2026-12-08 用户（D）：同一组（同一张字节码表的不同格）、静态可证的调用关系、证不出来的原因；见 jsvmp VmInterpreter 同名字段（原名） */
+  family?: { table: string; slot: number; lead: string | null } | null;
+  calls?: { name: string; sites: number; nested: number }[];
+  calledBy?: { name: string; sites: number; nested: number }[];
+  outsideCalls?: number;
+  unclear?: string[];
+  inside?: string | null;
 }
 
 /** 面板在页面里用 "abc" 核对名字像标准摘要的函数的结果（at 为原文位置） */
@@ -827,6 +834,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
       fetch: { offset: fo.offset, lineNumber: pos.line - 1, columnNumber: pos.column },
       pc: v.pc, program: v.program, opcode: v.opcode, stack: v.stack, stateBase: v.stateBase, programLength: v.programLength,
       streams: v.streams, operandHelpers: v.operandHelpers, handlers, histogram: v.histogram, kinds: kindCounts(v), evidence: v.evidence, note,
+      family: v.family ?? null, calls: v.calls, calledBy: v.calledBy, outsideCalls: v.outsideCalls, unclear: v.unclear, inside: v.inside ?? null,
     });
     changes.push({ kind: 'static', rule: 'jsvmp-interpreter', line: pos.line, column: pos.column, exact: true, original: v.evidence[0], replaced: note });
   }

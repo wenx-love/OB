@@ -14,7 +14,7 @@
  * 调用方在改名之前调用（写法里是页面里的原名），显示用的名字在改名之后从同一批节点重新生成。
  */
 import * as t from '@babel/types';
-import type { NodePath, Scope } from '@babel/traverse';
+import type { NodePath, Scope, Binding } from '@babel/traverse';
 import { traverse, generate } from './transforms/_common.js';
 
 // 2026-12-07 用户（只修会误导结论的标签）：operand = 读操作数。双流解释器（瑞数 RS6）经同层取值函数读操作数的分支
@@ -92,6 +92,25 @@ export interface VmInterpreter {
   evidence: string[];
   /** 字节码是字面量（数组、字符串）时的长度；运行时才组装出来的（瑞数）为 null，evidence 里写明 */
   programLength: number | null;
+  /**
+   * 2026-12-08 用户（D）：同一组——几个分发循环的字节码取自同一张表的不同格（瑞数：_$bl[1]、_$bl[2]、_$bl[3]）。
+   * table：表的原名；slot：这一格；lead：门槛之外按同一组认的（companion）挂在哪个过了门槛的解释器后面，过了门槛的是 null。
+   * 字节码不是「表[数字]」的、或者表的名字指向的不是同一个绑定的，是 null
+   */
+  family?: { table: string; slot: number; lead: string | null } | null;
+  /**
+   * 静态可证的调用（直接调用、.call、.apply，按作用域绑定认）：这个解释器函数的代码里调用了哪些解释器（自己也算）、各几处；
+   * nested：其中在它里面定义的内层函数里的处数（那些要内层函数被调用才执行）
+   */
+  calls?: { name: string; sites: number; nested: number }[];
+  /** 哪些别的解释器的代码里调用了它、各几处 */
+  calledBy?: { name: string; sites: number; nested: number }[];
+  /** 解释器以外的代码里调用它的处数 */
+  outsideCalls?: number;
+  /** 证不出调用关系的原因（函数没有名字、名字被重新赋值、函数被当作值传出去……）；同一组里没找到直接调用的，写「和 X：关系不明」 */
+  unclear?: string[];
+  /** 词法上套在哪个解释器函数里（最里面那个） */
+  inside?: string | null;
 }
 
 // ── 写法与键 ──
@@ -929,6 +948,106 @@ function entryOf(read: ProgramRead, at: NodePath): number | null {
   return t.isNumericLiteral(init) && init.value > 0 ? init.value : null;
 }
 
+/**
+ * 2026-12-08 用户（D）：字节码是 var P = T[数字] 取出来的（瑞数：var _$fN = _$bl[2]）——表 T 的绑定和这一格。
+ * P 只在声明处赋值一次（之后没被改写）才算；T 按作用域绑定认，几个循环的 T 是同一个绑定才算同一组
+ */
+function tableSlotOf(read: ProgramRead, lp: NodePath<t.Loop>): { table: string; slot: number; binding: Binding } | null {
+  if (!t.isIdentifier(read.program)) return null;
+  const b = lp.scope.getBinding(read.program.name);
+  if (!b || b.constantViolations.length > 0 || !b.path.isVariableDeclarator()) return null;
+  const init = b.path.node.init;
+  if (!t.isMemberExpression(init) || !init.computed || !t.isIdentifier(init.object) || !t.isNumericLiteral(init.property)) return null;
+  const tb = b.path.scope.getBinding(init.object.name);
+  return tb ? { table: init.object.name, slot: init.property.value, binding: tb } : null;
+}
+
+/** 指令指针的初值是解释器函数自己的参数（var pc = 参数）：从哪里开始执行由调用方给（瑞数 _$_Y(_$da, …) 里 var _$jR = _$da） */
+function pcFromParam(read: ProgramRead, lp: NodePath<t.Loop>, fn: NodePath<t.Function> | null): boolean {
+  if (!fn || !t.isIdentifier(read.pc)) return false;
+  const b = lp.scope.getBinding(read.pc.name);
+  if (!b || b.scope !== fn.scope || !b.path.isVariableDeclarator() || !t.isIdentifier(b.path.node.init)) return false;
+  const pb = b.path.scope.getBinding(b.path.node.init.name);
+  return !!pb && pb.kind === 'param' && pb.scope === fn.scope;
+}
+
+/** evaluate 留给 detectInterpreters 的：所在函数、字节码表的绑定、是不是门槛之外按同一组认的候选 */
+const evalExtra = new WeakMap<VmInterpreter, { fn: NodePath<t.Function> | null; table: Binding | null; companion: boolean }>();
+
+/** 解释器函数名字的绑定：函数声明、var f = function…（名字没被改写过才认） */
+function nameBindingOf(fn: NodePath<t.Function>): { name: string; binding: Binding | null; why: string | null } | null {
+  const n = fn.node;
+  let name: string | null = null, binding: Binding | undefined;
+  if (t.isFunctionDeclaration(n) && n.id) { name = n.id.name; binding = fn.parentPath?.scope.getBinding(name); }
+  else if (fn.parentPath?.isVariableDeclarator() && t.isIdentifier(fn.parentPath.node.id) && fn.parentPath.node.init === n) { name = fn.parentPath.node.id.name; binding = fn.parentPath.scope.getBinding(name); }
+  if (!name) return null;
+  if (!binding || (binding.path.node !== n && binding.path.node !== fn.parentPath?.node)) return { name, binding: null, why: '名字 ' + name + ' 绑定不到这个函数' };
+  if (binding.constantViolations.length > 0) return { name, binding: null, why: '名字 ' + name + ' 被重新赋值或重复声明过' };
+  return { name, binding, why: null };
+}
+
+/**
+ * 2026-12-08 用户（D）：谁调用谁只认静态可证的。按名字的作用域绑定找调用：f(…)、f.call(…)、f.apply(…)；
+ * 调用处算在包着它的最里面那个解释器函数名下（在它里面定义的内层函数里的，nested 另计）。
+ * 名字当作值用的（传参、赋给别的变量）经那里的调用看不出来，写明；同一组里两边都找不到对方直接调用的，写「关系不明」
+ */
+function linkInterpreters(vms: VmInterpreter[]): void {
+  const fnOf = (v: VmInterpreter) => evalExtra.get(v)?.fn ?? null;
+  const label = (v: VmInterpreter) => v.fnName ?? '(匿名函数，第 ' + (v.fn?.start ?? 0) + ' 字符起)';
+  // except：算「写在谁里面」时排除它自己，和同一个函数里的别的循环
+  const innermost = (at: number, except: VmInterpreter | null): VmInterpreter | null => {
+    let best: VmInterpreter | null = null;
+    for (const v of vms) {
+      if (v === except || (except && v.fn === except.fn) || !v.fn || v.fn.start == null || v.fn.end == null || at < v.fn.start || at >= v.fn.end) continue;
+      if (!best || v.fn.start >= best.fn!.start!) best = v;
+    }
+    return best;
+  };
+  const calls = new Map<VmInterpreter, Map<VmInterpreter, { sites: number; nested: number }>>();
+  for (const v of vms) {
+    v.calls = []; v.calledBy = []; v.outsideCalls = 0; v.unclear = [];
+    v.inside = v.fn && v.fn.start != null ? (() => { const o = innermost(v.fn.start, v); return o ? label(o) : null; })() : null;
+  }
+  for (const v of vms) {
+    const fn = fnOf(v);
+    if (!fn) continue;
+    const nb = nameBindingOf(fn);
+    if (!nb) { v.unclear!.push('函数没有名字，谁调用它关系不明'); continue; }
+    if (!nb.binding) { v.unclear!.push(nb.why + '，谁调用它关系不明'); continue; }
+    let asValue = 0;
+    for (const ref of nb.binding.referencePaths) {
+      const p = ref.parentPath;
+      let call: NodePath | null = null;
+      if (p?.isCallExpression() && p.node.callee === ref.node) call = p;
+      else if (p?.isMemberExpression() && p.node.object === ref.node && (memberName(p.node) === 'call' || memberName(p.node) === 'apply')
+        && p.parentPath?.isCallExpression() && p.parentPath.node.callee === p.node) call = p.parentPath;
+      if (!call) { asValue++; continue; }
+      const caller = innermost(call.node.start ?? -1, null);
+      if (!caller) { v.outsideCalls!++; continue; }
+      let m = calls.get(caller);
+      if (!m) calls.set(caller, m = new Map());
+      const e = m.get(v) ?? { sites: 0, nested: 0 };
+      e.sites++;
+      if (call.getFunctionParent()?.node !== caller.fn) e.nested++;
+      m.set(v, e);
+    }
+    if (asValue) v.unclear!.push(nb.name + ' 另有 ' + asValue + ' 处被当作值用（传参、赋值），经那里的调用关系不明');
+  }
+  for (const [caller, m] of calls) for (const [callee, e] of m) {
+    caller.calls!.push({ name: label(callee), sites: e.sites, nested: e.nested });
+    if (callee !== caller) callee.calledBy!.push({ name: label(caller), sites: e.sites, nested: e.nested });
+  }
+  // 同一组（同一张字节码表）里两两看：哪边都没有对方的直接调用，写「关系不明」
+  for (let i = 0; i < vms.length; i++) for (let j = i + 1; j < vms.length; j++) {
+    const a = vms[i], b = vms[j];
+    const ta = evalExtra.get(a)?.table, tb = evalExtra.get(b)?.table;
+    if (!ta || ta !== tb) continue;
+    if (calls.get(a)?.has(b) || calls.get(b)?.has(a)) continue;
+    a.unclear!.push('和 ' + label(b) + '：两边的代码里都没有对方的直接调用，关系不明');
+    b.unclear!.push('和 ' + label(a) + '：两边的代码里都没有对方的直接调用，关系不明');
+  }
+}
+
 /** 控制流平坦化的顺序数组：来自 "…".split(…) 或全是字符串的数组 */
 function looksLikeFlatteningOrder(read: ProgramRead, at: NodePath): boolean {
   if (!t.isIdentifier(read.program)) return false;
@@ -1050,12 +1169,35 @@ export function detectInterpreters(ast: t.File): VmInterpreter[] {
           if (!raw || raw.length < 10) continue;
           const vm = evaluate(cand.kind, raw, r, lp, stateBase);
           if (!vm) continue;
-          seenFetch.add(r.fetchStmt.node);
+          // 同一组的候选：先占位，不记 seenFetch（最后没留下的，和原来一样什么都不算）
+          if (!evalExtra.get(vm)!.companion) seenFetch.add(r.fetchStmt.node);
           out.push(vm);
         }
       }
     },
   } as any);
+  return withFamilies(out);
+}
+
+/**
+ * 2026-12-08 用户（D）：门槛之外按同一组认的候选，只在同一张字节码表（同一个绑定、另一格）里有过了门槛的解释器时留下，lead 写那个解释器；
+ * 没有就去掉——没有过门槛的解释器的脚本，结果和原来一样。留下的再算静态可证的调用关系
+ */
+function withFamilies(all: VmInterpreter[]): VmInterpreter[] {
+  const gated = all.filter((v) => !evalExtra.get(v)!.companion);
+  // 同一处取指只算一次（候选没记 seenFetch，别的分发写法可能又认到它）
+  const fetched = new Set<t.Node>(gated.map((v) => v.fetch));
+  const out = all.filter((v) => {
+    const x = evalExtra.get(v)!;
+    if (!x.companion) return true;
+    if (fetched.has(v.fetch)) return false;
+    const lead = gated.find((g) => evalExtra.get(g)!.table === x.table && g.family!.slot !== v.family!.slot);
+    if (!lead) return false;
+    v.family!.lead = lead.fnName ?? lead.program;
+    fetched.add(v.fetch);
+    return true;
+  });
+  if (out.length > 1) linkInterpreters(out);
   return out;
 }
 
@@ -1139,7 +1281,12 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
   const literalBytecode = !!literal && literal.numeric && literal.length >= Math.max(256, 8 * raw.length);
   const high = n >= 16 && operandHandlers >= 3 && (stackHandlers >= 4 || regHandlers >= 4) && jumpHandlers >= 1 && density >= 0.5;
   const medium = n >= 10 && operandHandlers >= 2 && (stackHandlers >= 3 || regHandlers >= 3 || jumpHandlers >= 1) && (density >= 0.3 || literalBytecode);
-  if (!high && !medium) return null;
+  // 2026-12-08 用户（D）：门槛不动。没过门槛的，满足四条先记成「同一组」的候选：字节码是「表[数字]」、指针初值是所在函数的参数、
+  // 有跳转、编号密度 ≥0.3。detectInterpreters 里还要有过了门槛、字节码取自同一张表另一格的解释器才留下（没有过门槛的就一个都不留，fp-scan 不变）。
+  // 瑞数第 0 格那个只跑一次的引导循环没有跳转，不算
+  const slot = tableSlotOf(r.read, lp);
+  const companion = !high && !medium && !!slot && jumpHandlers >= 1 && density >= 0.3 && pcFromParam(r.read, lp, fn);
+  if (!high && !medium && !companion) return null;
   const programLength = literal?.length ?? null;
   // 字节码流：取指的那条在前，其余按用到它的分支数从多到少
   const main = programKey + '[' + pcKey + ']';
@@ -1160,13 +1307,14 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
     ...(programLength === null ? ['字节码运行时组装，长度未知'] : []),
     ...(literal?.numeric ? ['字节码是源码里写死的 ' + literal.length + ' 个数字'] : []),
     ...(entryOf(r.read, r.fetchStmt) !== null ? ['从字节码的第 ' + entryOf(r.read, r.fetchStmt) + ' 个开始执行'] : []),
+    ...(companion ? ['单独看没过门槛（' + operandHandlers + ' 个分支从字节码读操作数、' + jumpHandlers + ' 个跳转）；字节码取自 ' + slot!.table + '[' + slot!.slot + ']，指令指针的初值是函数的参数，和过了门槛的解释器用同一张表 ' + slot!.table + '，按同一组认'] : []),
   ];
   let stackNode = stackKey ? findKeyNode(raw, stackKey, (h) => subOf(h)) : null;
   // 表分发：栈是状态对象的属性，显示时接在取指处的状态对象节点后面（改名后跟着变）
   if (!stackNode && stackKey && stateBase && stackKey.startsWith(stateBase + '.') && t.isMemberExpression(r.read.pc)) {
     stackNode = t.memberExpression(r.read.pc.object as t.Expression, t.identifier(stackKey.slice(stateBase.length + 1)));
   }
-  return {
+  const vm: VmInterpreter = {
     dispatch: kind,
     confidence: high ? 'high' : 'medium',
     fnName: fnNameOf(fn),
@@ -1187,7 +1335,10 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
     operandHelpers: helperNames,
     evidence,
     programLength,
+    family: slot ? { table: slot.table, slot: slot.slot, lead: null } : null,
   };
+  evalExtra.set(vm, { fn, table: slot?.binding ?? null, companion });
+  return vm;
 }
 
 /** 显示用：处理代码里写法等于 key 的第一个节点（表分发时取指处的状态对象没有对应节点，就不给） */

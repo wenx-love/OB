@@ -131,14 +131,13 @@ export function buildCallReader(source: string, ast: File, offset: number, inter
   } else { shape = 'plain'; args = argTexts(call.arguments); }
   // 解释器里的调用：顺带读 pc（表分发时在处理函数里，用处理函数的参数代替状态对象）
   let pc: string | null = null;
-  for (const v of interpreters) {
-    if (!v.fn || offset < v.fn.start || offset >= v.fn.end) {
-      const h = v.dispatch === 'table' ? v.handlers.find((x) => x.start !== null && x.end !== null && offset >= x.start && offset < x.end) : null;
-      if (h && h.stateParam && v.stateBase && v.pc.startsWith(v.stateBase + '.')) { pc = h.stateParam + v.pc.slice(v.stateBase.length); break; }
-      continue;
-    }
-    pc = v.pc;
-    break;
+  // 2026-12-08 用户（D）：解释器函数套着解释器函数（瑞数 _$lG 里有 _$_Y，_$_Y 里有 _$$$）：包着调用点的取最里面那个（起点最靠后的）
+  let inner: VmInterpreterView | null = null;
+  for (const v of interpreters) if (v.fn && offset >= v.fn.start && offset < v.fn.end && (!inner || v.fn.start >= inner.fn!.start)) inner = v;
+  if (inner) pc = inner.pc;
+  else for (const v of interpreters) {
+    const h = v.dispatch === 'table' ? v.handlers.find((x) => x.start !== null && x.end !== null && offset >= x.start && offset < x.end) : null;
+    if (h && h.stateParam && v.stateBase && v.pc.startsWith(v.stateBase + '.')) { pc = h.stateParam + v.pc.slice(v.stateBase.length); break; }
   }
   // 结果存在哪：x = 调用、var x = 调用、S.push(调用)
   let resultExpr: string | null = null;

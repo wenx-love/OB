@@ -5237,7 +5237,10 @@ async function vmOfFrame(fr: CallRecordFrame, alive: () => boolean): Promise<VmI
   const col = fr.lineNumber === sl ? fr.columnNumber - (ds?.startColumn ?? 0) : fr.columnNumber;
   if (line < 0 || line >= starts.length || col < 0) return undefined;
   const off = starts[line] + col;
-  return spots.find((s) => { const g = s.fn ?? s.loop; return off >= g.start && off <= g.end; }) ?? null;
+  // 2026-12-08 用户（D）：解释器函数套着解释器函数（瑞数 _$lG 里有 _$_Y，_$_Y 里有 _$$$）：包着这一帧的取最里面那个（起点最靠后的）
+  let hit: VmInterpreterSpot | null = null;
+  for (const s of spots) { const g = s.fn ?? s.loop; if (off >= g.start && off <= g.end && (!hit || g.start >= (hit.fn ?? hit.loop).start)) hit = s; }
+  return hit;
 }
 const DISPATCH_TEXT: Record<VmInterpreterSpot['dispatch'], string> = { switch: 'switch 分发', table: '处理函数表分发', 'if-tree': 'if 判断树分发' };
 /** 往下数的几帧（调用浏览器自带的函数的那一段）里第一个在 JSVMP 解释器里的：那一帧和解释器 */
