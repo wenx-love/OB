@@ -47037,6 +47037,18 @@ const BROWSER_HEADERS = /* @__PURE__ */ new Set([
 ]);
 const MAX_FIELDS = 500;
 const RAW_BODY = "(正文)";
+function encodedBodyNotForm(text2) {
+  const s = text2.trim();
+  if (!s.includes("=")) return true;
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    try {
+      if (typeof JSON.parse(s) === "string") return true;
+    } catch {
+    }
+  }
+  const m = /^([^=&]+)(={1,2})$/.exec(s);
+  return !!m && s.length % 4 === 0 && m[1].length >= 16 && /^[A-Za-z0-9+/_-]+$/.test(m[1]);
+}
 function extractWireFields(req) {
   const out = [];
   const add = (where, path2, field, value) => {
@@ -47092,7 +47104,7 @@ function extractWireFields(req) {
         else if (path2) add("body", path2, field, v);
       };
       walk(json, "", "", 0);
-    } else if (/x-www-form-urlencoded/i.test(pd?.mimeType ?? "") || /^[^=&\s]+=[^&]*(&[^=&\s]+=[^&]*)*$/.test(trimmed)) {
+    } else if (!encodedBodyNotForm(trimmed) && (/x-www-form-urlencoded/i.test(pd?.mimeType ?? "") || /^[^=&\s]+=[^&]*(&[^=&\s]+=[^&]*)*$/.test(trimmed))) {
       try {
         new URLSearchParams(trimmed).forEach((v, k) => add("form", k, k, v));
       } catch {
@@ -49630,8 +49642,8 @@ export {
   pausedFunctionRange as ah,
   VM_KIND_TEXT as ai,
   fnName as aj,
-  vmReturnChain as ak,
-  extractWireFields as al,
+  extractWireFields as ak,
+  vmReturnChain as al,
   requestLabel as am,
   matchPauseValues as an,
   lineStartOffsets as ao,

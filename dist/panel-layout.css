@@ -616,3 +616,5 @@ tr.code-row.jump-line td.line-code { background: rgba(59, 130, 246, 0.16); trans
 .wasm-more > summary { color: #888888; font-size: 11px; cursor: pointer; user-select: none; padding: 1px 0; }
 .wasm-more > summary:hover { color: #4a4a8a; }
 .wasm-more[open] > summary { margin-bottom: 2px; }
+/* 2026-12-08 用户：「和明文、指数、模这些放一块，写成PEM」——PEM 的换行照原样显示、照原样复制 */
+.req-params .pt.ml { white-space: pre-wrap; }

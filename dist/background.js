@@ -345,6 +345,10 @@ const frameOf = (f) => ({
   columnNumber: Number(f.location?.columnNumber ?? 0),
   ...f.functionLocation ? { fn: { lineNumber: Number(f.functionLocation.lineNumber ?? 0), columnNumber: Number(f.functionLocation.columnNumber ?? 0) } } : {}
 });
+const frameFn = (f) => {
+  const at = f?.functionLocation;
+  return at ? String(at.scriptId ?? f?.location?.scriptId ?? "") + ":" + Number(at.lineNumber ?? 0) + ":" + Number(at.columnNumber ?? 0) : String(f?.location?.scriptId ?? "") + "#" + String(f?.functionName ?? "");
+};
 function intHex(v) {
   try {
     const text = v.type === "bigint" ? String(v.unserializableValue ?? v.description ?? "").replace(/n$/, "") : Number.isSafeInteger(v.value) ? String(v.value) : "";
@@ -376,6 +380,8 @@ class CallRecorder {
   stopTimer = null;
   /** 进了还没返回的调用（按函数，后进先出） */
   open = /* @__PURE__ */ new Map();
+  /** 进了还没返回的调用进入时的调用栈有几帧、第 0 帧是哪个函数（见 stillRunning） */
+  openAt = /* @__PURE__ */ new WeakMap();
   /** 正在执行的加密、解密调用里面已经记了几次摘要调用 */
   digestsIn = /* @__PURE__ */ new WeakMap();
   /** 正在执行的 traced 调用里面，每个算法内部函数各读了几次（按块调用的内部函数用完自己的次数，不占算签名的那个的） */
@@ -810,7 +816,8 @@ class CallRecorder {
         const p = plan.points[bp.point];
         if (!p || this.muted.has(bp.point)) continue;
         if (bp.role === "entry") {
-          if (p.kind === "core" && this.insideRecorded(bp.point, p)) continue;
+          const stack = Array.isArray(params.callFrames) ? params.callFrames : [];
+          if (p.kind === "core" && this.insideRecorded(bp.point, p, stack)) continue;
           if (this.tooHot(bp.point, p)) continue;
           const row = await this.readEntry(params, bp.point, p);
           const hasReturn = [...this.bps.values()].some((b) => b.point === bp.point && b.role === "return");
@@ -818,6 +825,7 @@ class CallRecorder {
           if (hasReturn) {
             const l = this.open.get(bp.point) ?? [];
             l.push(row);
+            this.openAt.set(row, { depth: stack.length, fn: frameFn(top) });
             if (l.length > 64) this.push(l.shift());
             this.open.set(bp.point, l);
           } else this.push(row);
@@ -1119,9 +1127,10 @@ class CallRecorder {
    * 2026-12-06 kugou（signature，开始记录后的第一次请求还是「不确定」）：从写入位置往里追的函数（traced）不算外面那一层——
    * infSign 的 f 把签名写进参数对象、返回 null，摘要的输入只在它里面的 MD5 内部函数的参数里；按外面已经记了跳过，第一次请求就没有一处记到。
    * 和加密里的摘要一样，每次 traced 调用里每个内部函数最多读 DIGESTS_IN_CIPHER 次：按块调用的内部函数（每 64 字节进一次）再多的不读，
-   * 算进「太频繁」。按函数分开算：按块的那个先用完次数时，后面算签名的那个照样读得到
+   * 算进「太频繁」。按函数分开算：按块的那个先用完次数时，后面算签名的那个照样读得到。
+   * 进了没等到返回、已经不在调用栈里的（抛了异常退出的）不算外面那一层（见 stillRunning）
    */
-  insideRecorded(index, p) {
+  insideRecorded(index, p, stack) {
     const now = Date.now();
     let inside = false;
     let last = null;
@@ -1134,12 +1143,14 @@ class CallRecorder {
       }
       if (live.length) {
         this.open.set(k, live);
+        const running = live.filter((r) => this.stillRunning(r, stack));
+        if (!running.length) continue;
         if (this.plan?.points[k]?.kind === "traced") {
-          for (const r of live) if (!traced || (r.in ?? 0) > (traced.in ?? 0)) traced = r;
+          for (const r of running) if (!traced || (r.in ?? 0) > (traced.in ?? 0)) traced = r;
           continue;
         }
         inside = true;
-        for (const r of live) if (!last || (r.in ?? 0) > (last.in ?? 0)) last = r;
+        for (const r of running) if (!last || (r.in ?? 0) > (last.in ?? 0)) last = r;
       } else this.open.delete(k);
     }
     if (!inside) {
@@ -1169,6 +1180,19 @@ class CallRecorder {
       this.hooks.log("info", "记录加密调用：" + p.label + " 是别的已记录的加密函数内部调用的（外面那一层已经记了参数和返回值），不再单独记录它");
     }
     return true;
+  }
+  /**
+   * 进了还没返回的那次调用现在是不是还在执行：它的函数还在这次暂停的调用栈里，而且在进入时的那一层
+   * （调用它的那几帧没变，它下面的帧数和进入时一样）。
+   * 2026-12-08 birdreport（用户：「记住我要的是所有网站都能分析的插件」）：页面只有公钥，包装库加密后拿公钥「解密」核对，
+   * 解密里的模幂抛了异常、被外面接住，返回处的断点不会停。原来 5 秒内都算它们还在执行：接着算 sign 的 MD5 内部函数
+   * 被当成「在别的已记录函数里面，外面那一层已经记了」跳过，连着三次就撤掉了——刷新后第一个请求的 sign 核对不出来
+   */
+  stillRunning(r, stack) {
+    const at = this.openAt.get(r);
+    if (!at) return true;
+    const k = stack.length - at.depth;
+    return k >= 1 && frameFn(stack[k]) === at.fn;
   }
   /** 这个函数进得太频繁（按块算的内部函数、循环里的散列）：撤掉它的断点 */
   tooHot(index, p) {

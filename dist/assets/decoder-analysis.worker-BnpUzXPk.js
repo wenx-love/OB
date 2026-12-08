@@ -61013,6 +61013,14 @@ function rsaKeySpots(code, max = 8) {
   }
   return out;
 }
+function rsaModuli(code) {
+  const out = [];
+  for (const s of rsaKeySpots(code)) {
+    const key = parseRsaKey(s.text);
+    if (key) out.push({ start: s.start, end: s.end, kind: key.kind, format: key.format, bits: key.bits, n: key.n.toString(16) });
+  }
+  return out;
+}
 const FOLDABLE = /* @__PURE__ */ new Set(["+", "-", "*", "/", "%", "**", "==", "!=", "===", "!==", "<", "<=", ">", ">=", "<<", ">>", ">>>", "&", "|", "^"]);
 const MAX_VALUES = 4096;
 const DISPATCH = /^\d+(?:\|\d+)+$/;
@@ -62476,6 +62484,8 @@ function runJob(j) {
       return rsaDecryptWithKeys(j.keys, j.ciphers, j.maxMs);
     case "rsa-key-spots":
       return rsaKeySpots(j.code);
+    case "rsa-moduli":
+      return rsaModuli(j.code);
     case "vm-interpreters":
       return detectInterpreters(astOnce(j.code)).slice(0, 200).map(vmSpot);
     case "vm-return-chain": {
