@@ -93,19 +93,35 @@ function decodeCall(call: t.CallExpression, table: string[]): string | null {
 const IDENT = /^[A-Za-z_$][\w$]*$/;
 const numText = (n: number): string => (n < 0 || Object.is(n, -0) ? '(' + String(n) + ')' : String(n));
 
-/** 一处引用换成什么：取属性的 [别名] 换成 .名字 或 ["…"]；当值用的换成字面量；被调用的、对象简写属性里的不换 */
-function editFor(p: NodePath<t.Identifier>, v: string | number): Edit | null {
+/**
+ * 一处引用换成什么：取属性的 [别名] 换成 .名字 或 ["…"]；当值用的换成字面量；被调用的、对象简写属性里的不换。text：位置所在的那段源码。
+ * 2026-12-08 54（第二轮）：(e||{})[qt] 原来从 object.end 换起，Babel 里带括号的表达式 object.end 在右括号之前，换完成了 (e||{}.url。
+ * 现在从 [ 换起；[ 前面不是只有空白（夹着注释）时只换名字本身；换出来的 .名字 后面紧跟字母数字的补一个空格；
+ * 整数后面不接 .名字（1.toFixed 不合法），数当对象用时加括号
+ */
+function editFor(p: NodePath<t.Identifier>, v: string | number, text: string): Edit | null {
   const node = p.node;
   const parent = p.parent;
   if ((t.isCallExpression(parent) || t.isNewExpression(parent)) && parent.callee === node) return null;
   if (t.isObjectProperty(parent) && parent.shorthand) return null;
-  if ((t.isMemberExpression(parent) || t.isOptionalMemberExpression(parent)) && parent.computed && parent.property === node) {
-    if (typeof v === 'string' && !parent.optional && parent.object.end != null && parent.end != null) {
-      return { start: parent.object.end, end: parent.end, text: IDENT.test(v) ? '.' + v : '[' + JSON.stringify(v) + ']' };
-    }
-  }
   if (node.start == null || node.end == null) return null;
-  return { start: node.start, end: node.end, text: typeof v === 'string' ? JSON.stringify(v) : numText(v) };
+  if ((t.isMemberExpression(parent) || t.isOptionalMemberExpression(parent)) && parent.computed && parent.property === node) {
+    if (typeof v === 'string' && !parent.optional && parent.end != null) {
+      let lb = node.start - 1;
+      while (lb >= 0 && /\s/.test(text[lb])) lb--;
+      const obj = parent.object;
+      const intObj = t.isNumericLiteral(obj) && /^\d+$/.test(String(obj.extra?.raw ?? ''));
+      if (lb >= 0 && text[lb] === '[' && text[parent.end - 1] === ']') {
+        const dot = IDENT.test(v) && !intObj;
+        const after = /[\w$]/.test(text[parent.end] ?? '') ? ' ' : '';
+        return { start: lb, end: parent.end, text: dot ? '.' + v + after : '[' + JSON.stringify(v) + ']' };
+      }
+    }
+    return { start: node.start, end: node.end, text: typeof v === 'string' ? JSON.stringify(v) : numText(v) };
+  }
+  const asObject = (t.isMemberExpression(parent) || t.isOptionalMemberExpression(parent)) && parent.object === node;
+  const lit = typeof v === 'string' ? JSON.stringify(v) : asObject ? '(' + String(v) + ')' : numText(v);
+  return { start: node.start, end: node.end, text: lit };
 }
 
 /** 认出拼字函数和字符表；没有给 null。ast：已经解析好的语法树或取它的函数（Worker 里留着的；先用正则认出拼字函数才取），没有就现解析 */
@@ -184,7 +200,7 @@ export function charTableOf(src: string, ast?: File | (() => File)): CharTable |
   }
   for (const [name, b] of bindings) {
     const v = aliases.has(name) ? aliases.get(name)! : numbers.get(name)!;
-    for (const r of b.referencePaths) if (r.isIdentifier()) { const e = editFor(r, v); if (e) edits.push(e); }
+    for (const r of b.referencePaths) if (r.isIdentifier()) { const e = editFor(r, v, src); if (e) edits.push(e); }
   }
   edits.sort((a, b) => a.start - b.start || b.end - a.end);
   // 外层那条声明了这些别名的 var 语句（声明的别名最多的那条）
@@ -231,8 +247,9 @@ export function restoreAliases(code: string, ct: CharTable, scope: string = code
   if (off < 0) return code;
   let file: File | null = null;
   let shift = 0;
+  let text = scope;
   for (const [pre, post] of [['', ''], ['(', ')']] as const) {
-    try { file = parseCode(pre + scope + post, { errorRecovery: false }); shift = pre.length; break; } catch { /* 再包一层括号试 */ }
+    try { text = pre + scope + post; file = parseCode(text, { errorRecovery: false }); shift = pre.length; break; } catch { /* 再包一层括号试 */ }
   }
   if (!file) return code;
   const edits: Edit[] = [];
@@ -248,7 +265,7 @@ export function restoreAliases(code: string, ct: CharTable, scope: string = code
       const name = p.node.name;
       const v = ct.aliases.has(name) ? ct.aliases.get(name)! : ct.numbers.get(name);
       if (v === undefined || !p.isReferencedIdentifier() || !free(p, name)) return;
-      const e = editFor(p, v);
+      const e = editFor(p, v, text);
       if (e) edits.push(e);
     },
   });

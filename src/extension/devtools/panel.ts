@@ -50,7 +50,7 @@ import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextP
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
 import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, wasmCallGraph, dataHasText, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
-import type { XorEnvelope, EnvelopeSample, EnvelopeRole, HiddenString } from '../../core/xor-envelope.js';
+import { envelopeMaybe, type XorEnvelope, type EnvelopeSample, type EnvelopeRole, type HiddenString } from '../../core/xor-envelope.js';
 import type { EnvelopeWriter } from '../../core/envelope-writer.js';
 import type { XorLead } from '../../core/local-analysis.js';
 import { glueImportUses, glueExportCalls, wasmBuilders, webpackModuleAt, type WasmBuilder, type GlueCall } from '../../core/wasm-glue.js';
@@ -7188,7 +7188,8 @@ async function xorLeadFor(r: NetworkRequestInfo, f: WireField): Promise<XorLeadV
   const v = f.value.trim();
   if (v.length < 12 || !/^[A-Za-z0-9+/_-]+={0,2}$/.test(v)) return null;
   const first = envelopeSampleOf(r, f, v);
-  if (!first) return null;
+  // 一定认不出的（十六进制、普通签名、Base64 的文字……）不把整页的脚本送去 Worker：不然每个加密字段一点下去都要等它被预算放行
+  if (!first || !envelopeMaybe(first)) return null;
   const samples: EnvelopeSample[] = [first];
   const seen = new Set([v]);
   for (const x of requests) {
@@ -7229,7 +7230,7 @@ function envelopeSegText(role: EnvelopeRole, lead: XorLeadView): string {
     case 'time-offset': return role.literal !== null
       ? '发请求的时间（毫秒）减去 ' + role.literal + '（脚本里写死的）' + (role.rest !== null && role.rest !== 0 ? '，再减去约 ' + role.rest + '（不是写死的数，各次请求都一样）' : '')
       : '发请求的时间（毫秒）减去约 ' + role.delta + '（各次请求都一样）';
-    case 'stamp': return '发请求的时间，' + role.unit + '时间戳';
+    case 'stamp': return (role.lag > 3000 ? '时间戳，比发请求早约 ' + Math.round(role.lag / 1000) + ' 秒' : '发请求的时间') + '（' + role.unit + '时间戳）';
     case 'field': return '字段 ' + role.name + ' 的值';
     case 'const': return lead.samples.length > 1 ? '各次请求都一样的常量' : '常量';
     default: return '这一段认不出是什么';

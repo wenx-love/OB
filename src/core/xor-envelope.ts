@@ -35,7 +35,8 @@ export type EnvelopeRole =
   | { kind: 'fields-b64'; order: 'sorted' | 'given' | 'either'; names: string[]; text: string; withBody: boolean }
   | { kind: 'b64'; text: string }
   | { kind: 'time-offset'; delta: number; literal: number | null; rest: number | null }
-  | { kind: 'stamp'; unit: '毫秒' | '秒' }
+  /** lag：各次请求里时间戳比发请求早的最多的那个（毫秒；签好名排队、重发的请求会早几十秒） */
+  | { kind: 'stamp'; unit: '毫秒' | '秒'; lag: number }
   | { kind: 'field'; name: string }
   | { kind: 'const' }
   | { kind: 'other' };
@@ -168,24 +169,25 @@ function literalOf(key: number[], literals: readonly string[]): { text: string; 
 const isDigits = (s: string): boolean => /^\d+$/.test(s);
 
 /**
- * 分隔符：每个明文里出现的次数一样、不是字母数字的 1～3 个字符（不收引号、反斜杠：那是 JSON、转义）。
- * 按它分开后接口路径正好是完整的一段的优先（日期里的 - 比真的分隔符 | 多也不会盖过它；$$$ 不会认成 $），其中取长的；
- * 都不是时退回：出现 2 次以上、次数最多的，次数相同取长的
+ * 分隔符的候选：每个明文里出现的次数一样、不是字母数字的 1～3 个字符（不收引号、反斜杠：那是 JSON、转义）。
+ * 按它分开后接口路径正好是完整的一段的都列出来（日期里的 - 比真的分隔符 | 多也不会盖过它），由 judge 按分出来的段挑；
+ * 都不是时退回一个：出现 2 次以上、次数最多的，次数相同取长的。
+ * 2026-12-08 54：原来在能切出路径的里取最长的，路径旁边是空段、带 = 的 Base64 时把邻居吃进分隔符（@#@#… 认成 @#@）
  */
-function separatorOf(plains: string[], paths: string[]): string | null {
+function separatorCands(plains: string[], paths: string[]): (string | null)[] {
   const first = plains[0];
   const cands = new Set<string>();
   for (let n = 1; n <= 3; n++) for (let i = 0; i + n <= first.length; i++) { const s = first.slice(i, i + n); if (/^[^A-Za-z0-9"'`\\]+$/.test(s) && !/^[=+/]+$/.test(s)) cands.add(s); }
-  let cut: { s: string; n: number } | null = null;
+  const cut: string[] = [];
   let best: { s: string; n: number } | null = null;
   for (const s of cands) {
     const counts = plains.map((p) => p.split(s).length - 1);
     if (!counts.every((x) => x === counts[0]) || counts[0] < 1) continue;
     const n = counts[0];
-    if (plains.every((p, i) => p.split(s).includes(paths[i]))) { if (!cut || s.length > cut.s.length || (s.length === cut.s.length && n > cut.n)) cut = { s, n }; }
+    if (plains.every((p, i) => p.split(s).includes(paths[i]))) cut.push(s);
     if (n >= 2 && (!best || n > best.n || (n === best.n && s.length > best.s.length))) best = { s, n };
   }
-  return (cut ?? best)?.s ?? null;
+  return cut.length ? cut.slice(0, 40) : [best?.s ?? null];
 }
 
 /**
@@ -218,8 +220,12 @@ function roleOf(seg: string, idx: number, samples: EnvelopeSample[], segsOf: (st
   }
   if (isDigits(seg) && seg.length >= 9 && all.every((y) => isDigits(y.g))) {
     const n = Number(seg);
-    if (seg.length === 13 && all.every((y) => Math.abs(y.x.time - Number(y.g)) <= 3000)) return { role: { kind: 'stamp', unit: '毫秒' }, proof: true };
-    if (seg.length === 10 && all.every((y) => Math.abs(y.x.time - Number(y.g) * 1000) <= 3000)) return { role: { kind: 'stamp', unit: '秒' }, proof: true };
+    // 时间戳：比发请求早 60 秒以内、晚 3 秒以内（2026-12-08 54：签好名排队、重发的请求早十几秒，原来 3 秒外、60 秒内两头都不算）
+    const lagOf = (ms: number): number | null => { const all2 = all.map((y) => y.x.time - Number(y.g) * ms); return all2.every((d) => d >= -3000 && d <= 60_000) ? Math.max(0, ...all2) : null; };
+    const lms = seg.length === 13 ? lagOf(1) : null;
+    if (lms !== null) return { role: { kind: 'stamp', unit: '毫秒', lag: lms }, proof: true };
+    const ls = seg.length === 10 ? lagOf(1000) : null;
+    if (ls !== null) return { role: { kind: 'stamp', unit: '秒', lag: ls }, proof: true };
     // 当前时间减去一个数：各次请求的这一段跟着各自发请求的时间走（「发请求的时间 − 这一段」相差不到 5 秒），而且这一段不是每次都一样
     // （每次都一样的长数字是手机号这类常量）；只有一个值、或各次都一样时，要脚本里写死的数在差的 10 分钟之内（只有一个）才认。
     // 发请求比算这个值晚几毫秒，取最小的那个差最接近减去的数
@@ -246,7 +252,11 @@ const dropFirst = (p: string): string | null => { const m = /^\/[^/]+(\/.+)$/.ex
 /** 只要路径：传进来的带着查询串、# 的去掉 */
 const pathOnly = (p: string): string => p.replace(/[?#].*$/, '');
 
-interface Judged { plains: (string | null)[]; sep: string | null; segs: { text: string; role: EnvelopeRole }[]; proofs: number; checks: number }
+/**
+ * period：验过的地方（由路径推出密钥的位置、核对上的段的位置）在密钥的同一位上相差的公约数正好是密钥长度——
+ * 循环长度真的是 L，不是 2L、3L（那样的话没验过的那一半可能不一样）
+ */
+interface Judged { plains: (string | null)[]; sep: string | null; segs: { text: string; role: EnvelopeRole }[]; proofs: number; checks: number; period: boolean }
 
 /**
  * 拿一个密钥解各次请求：都是可见字符、都含自己的接口路径才往下看；分段、认每一段。
@@ -263,20 +273,61 @@ function judge(cs: Cipher[], samples: EnvelopeSample[], key: number[], numbers: 
     plains[c.i] = p;
   }
   const got = cs.map((c) => plains[c.i]!);
-  const sep = separatorOf(got, cs.map((c) => c.path));
-  const segsOf = plains.map((p) => (p === null ? null : sep ? p.split(sep) : [p]));
   const used = samples.map((s, i) => cs.find((c) => c.i === i)?.path ?? pathOnly(s.path));
-  const judged = segsOf[0]!.map((text, idx) => ({ text, ...roleOf(text, idx, samples, segsOf, numbers, used) }));
-  const at = new Map<number, Set<number>>();
+  let pick: { sep: string | null; judged: { text: string; role: EnvelopeRole; proof: boolean }[]; score: number[] } | null = null;
+  for (const sep of separatorCands(got, cs.map((c) => c.path))) {
+    const segsOf = plains.map((p) => (p === null ? null : sep ? p.split(sep) : [p]));
+    const judged = segsOf[0]!.map((text, idx) => ({ text, ...roleOf(text, idx, samples, segsOf, numbers, used) }));
+    const score = [judged.filter((x) => x.proof).length, judged.filter((x) => x.text !== '' && x.role.kind !== 'other').length, sep?.length ?? 0, sep ? got[0].split(sep).length : 0];
+    const diff = pick ? score.findIndex((v, i) => v !== pick!.score[i]) : 0;
+    if (!pick || (diff >= 0 && score[diff] > pick.score[diff])) pick = { sep, judged, score };
+  }
+  const { sep, judged } = pick!;
+  // 重复推出：密钥的同一位在不同的位置上由接口路径推出、对上了。密文和明文都一样的两处（同一段路径摆在同一个位置、定宽记录里重复的那段）
+  // 推出的必然一样，不算；推出的位置相差的公约数要正好是密钥长度（都差 2L 的倍数时，验的是 2L 那一圈，L 的这一半没有被验过）
+  const at = new Map<number, Map<number, number>>();
   for (const c of cs) {
     const p = plains[c.i]!;
     for (let pos = p.indexOf(c.path); pos >= 0; pos = p.indexOf(c.path, pos + 1)) {
-      for (let j = 0; j < c.path.length; j++) { const a = pos + j; let s = at.get(a % L); if (!s) at.set(a % L, (s = new Set())); s.add(a); }
+      for (let j = 0; j < c.path.length; j++) {
+        const a = pos + j;
+        let m = at.get(a % L);
+        if (!m) at.set(a % L, (m = new Map()));
+        const pair = c.codes[a] * 256 + p.charCodeAt(a);
+        if (!m.has(pair)) m.set(pair, a);
+      }
     }
   }
   let checks = 0;
-  for (const s of at.values()) checks += s.size - 1;
-  return { plains, sep, segs: judged.map(({ text, role }) => ({ text, role })), proofs: judged.filter((x) => x.proof).length, checks };
+  let g = 0;
+  const gcd = (a: number, b: number): number => { while (b) [a, b] = [b, a % b]; return a; };
+  for (const m of at.values()) {
+    const ps = [...m.values()];
+    checks += ps.length - 1;
+    for (const x of ps) g = gcd(g, Math.abs(x - ps[0]));
+  }
+  if (g !== L) checks = 0;
+  // 核对上的段在各个样本里的位置也放进去（密文、明文一样的那一处不算），再看公约数
+  const segsAll = plains.map((p) => (p === null ? null : sep ? p.split(sep) : [p]));
+  judged.forEach((x, idx) => {
+    if (!x.proof) return;
+    for (const c of cs) {
+      const segs = segsAll[c.i];
+      if (!segs || idx >= segs.length) continue;
+      let off = 0;
+      for (let k = 0; k < idx; k++) off += segs[k].length + (sep?.length ?? 0);
+      const p = plains[c.i]!;
+      for (let a = off; a < off + segs[idx].length; a++) {
+        let m = at.get(a % L);
+        if (!m) at.set(a % L, (m = new Map()));
+        const pair = c.codes[a] * 256 + p.charCodeAt(a);
+        if (!m.has(pair)) m.set(pair, a);
+      }
+    }
+  });
+  let G = 0;
+  for (const m of at.values()) { const ps = [...m.values()]; for (const x of ps) G = gcd(G, Math.abs(x - ps[0])); }
+  return { plains, sep, segs: judged.map(({ text, role }) => ({ text, role })), proofs: judged.filter((x) => x.proof).length, checks, period: G === L };
 }
 
 /**
@@ -286,6 +337,35 @@ function judge(cs: Cipher[], samples: EnvelopeSample[], key: number[], numbers: 
  * 数字、小写字母的密钥有一成多会给出一个更短的错密钥；普通的 Base64 文字（JSON、查询串、JWT）也会被当成信封
  */
 const confirmed = (j: Judged): boolean => j.proofs > 0 || j.checks >= 8;
+/** 一圈密钥最短的循环长度（abcabc → 3） */
+function minPeriod(k: readonly number[]): number {
+  for (let d = 1; d < k.length; d++) if (k.length % d === 0 && k.every((x, i) => x === k[i % d])) return d;
+  return k.length;
+}
+
+/**
+ * 不用脚本就能排除的：xorEnvelope 认得出的值一定满足这几条（面板先用它挡掉，不满足的不把整页的脚本送去 Worker）。
+ * 用户点的那个值是 Base64、解开 8～8192 个字节、按字符看都小于 0x80（可见字符和可见字符的密钥异或出来都小于 0x80），
+ * 而且接口路径（或去掉开头一段的）能摆在某个位置上、和那里的字符异或出来全是可见字符（那就是密钥的一段）。
+ * 2026-12-08 54：原来十六进制、普通的签名、Base64 的文字一点下去都要等这个活被放行
+ */
+export function envelopeMaybe(s: EnvelopeSample): boolean {
+  const b = b64Bytes(s.value);
+  if (!b || b.bytes.length < 8 || b.bytes.length > MAX_BYTES) return false;
+  const ch = charsOf(b.bytes);
+  if (!ch || ch.codes.some((c) => c >= 0x80)) return false;
+  const c = ch.codes;
+  const full = pathOnly(s.path);
+  for (const p of [full, dropFirst(full)]) {
+    if (!p || p.length < 4 || p.length > c.length) continue;
+    for (let o = 0; o + p.length <= c.length; o++) {
+      let ok = true;
+      for (let j = 0; j < p.length; j++) if (!printable(c[o + j] ^ p.charCodeAt(j))) { ok = false; break; }
+      if (ok) return true;
+    }
+  }
+  return false;
+}
 
 /**
  * samples[0] 是用户点的那一次。literals：脚本里的字符串字面量（先拿它们当密钥各试一次；也看反推出的密钥是不是其中一个的轮换）；
@@ -342,13 +422,21 @@ export function xorEnvelope(samples: EnvelopeSample[], o: { literals?: readonly 
     if (hits.size === 1) { const h = [...hits.values()][0]; pick = { key: h.key, j: h.j, how: 'literal' }; }
     // 2. 已知明文（接口路径）反推。只靠路径定下来的字符之外，至少还要有 16 个字符解出来是可见字符才算（值太短时什么密钥都「解得开」）；
     //    同一个长度上有两个解都核对得上：不认
+    //    2026-12-08 54（第二轮）：原来取第一个有解的长度。真密钥 16 位时，一个 8 位的错密钥在一半的位置上和它一样，
+    //    第一段碰巧落在那一半里就核对上了。现在各个长度都试完，核对上的段最多的那个唯一才认；一样多的不止一个就不给
     if (!pick && cs.reduce((n, c) => n + c.codes.length - c.path.length, 0) >= 16) {
-      for (const { sols, more } of keyCandidates(cs, Math.min(64, Math.max(...cs.map((c) => c.codes.length))), budget)) {
-        const ok = sols.map((k) => ({ k, j: judge(cs, samples, k, numbers) })).filter((x): x is { k: number[]; j: Judged } => !!x.j && confirmed(x.j));
-        if (!ok.length) continue;
-        if (ok.length === 1 && !more) pick = { key: ok[0].k, j: ok[0].j, how: 'known-plaintext' };
-        break;
+      const found: { k: number[]; j: Judged }[] = [];
+      let unsure = false;
+      for (const { L, sols, more } of keyCandidates(cs, Math.min(64, Math.max(...cs.map((c) => c.codes.length))), budget)) {
+        const ok = sols.filter((k) => minPeriod(k) === L).map((k) => ({ k, j: judge(cs, samples, k, numbers) })).filter((x): x is { k: number[]; j: Judged } => !!x.j && confirmed(x.j) && x.j.period);
+        if (ok.length && more) unsure = true;
+        found.push(...ok);
       }
+      // 试的步数用完了：没试完的长度上可能还有，不点名
+      if (budget.n <= 0) unsure = true;
+      const top = Math.max(-1, ...found.map((x) => x.j.proofs));
+      const best = found.filter((x) => x.j.proofs === top);
+      if (!unsure && best.length === 1) pick = { key: best[0].k, j: best[0].j, how: 'known-plaintext' };
     }
     if (!pick) continue;
     return {
