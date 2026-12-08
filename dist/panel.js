@@ -25066,7 +25066,10 @@ async function recordedVerdictLines(r, f, alive, progress) {
     out.push(provHead("ok", "加密位置", c.label));
     const w = await wasmVerdictLines(c, v, r, f, alive);
     if (!w) return null;
-    out.push(...w.lines);
+    if (w.settled) {
+      out.splice(placeAt, 0, ...w.lines);
+      placeAt += w.lines.length;
+    } else out.push(...w.lines);
     res.settled = w.settled;
     res.located = true;
     if (!w.settled) res.note = w.note;
@@ -25083,14 +25086,16 @@ async function recordedVerdictLines(r, f, alive, progress) {
       if (!alive()) return null;
       if (cr?.hit) {
         const h = cr.hit;
-        out.push(provHead("ok", "加密方式", cipherName(h) + (h.padding && h.padding !== "None" ? "，填充 " + (h.padding === "Zero" ? "补 0" : h.padding) : "")));
+        const m = [provHead("ok", "加密方式", cipherName(h) + (h.padding && h.padding !== "None" ? "，填充 " + (h.padding === "Zero" ? "补 0" : h.padding) : ""))];
         const det = hitDetails(h);
         if (!await withParamOrigins(h, det, r, f.where + " " + f.path, alive, f)) return null;
-        out.push(...det);
+        m.push(...det);
         if (h.text !== null) {
-          out.push(provHead("info", "解开后的明文", ""));
-          out.push(bodyBlock(h.text, { plain: true }));
+          m.push(provHead("info", "解开后的明文", ""));
+          m.push(bodyBlock(h.text, { plain: true }));
         }
+        out.splice(placeAt, 0, ...m);
+        placeAt += m.length;
         res.settled = true;
       }
     }
@@ -25119,7 +25124,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
     }
     if (!res.settled && sm2c) res.note = sm2Note;
     else if (!res.settled) {
-      res.note = (produced ? c.label + " 不是认出的标准算法入口；" : "") + "拿这次调用的参数按标准的" + (search?.kinds.length ? " " + search.kinds.join("、") + "（连同 HMAC）" : "摘要") + "重算不出这个值" + (c.what === "cipher" ? "，当密文用这些参数当密钥也解不开" : "") + (produced ? "：算法是页面自己写的，或在标准算法外面又处理过（它的代码见上面「加密位置」里标着「算出这个值的函数」的那一行）" : "");
+      res.note = (produced ? c.label + " 不是认出的标准算法入口；" : "") + "拿这次调用的参数按标准的" + (search?.kinds.length ? " " + search.kinds.join("、") + "（连同 HMAC）" : "摘要") + "重算不出这个值" + (c.what === "cipher" ? "，当密文用这些参数当密钥也解不开" : "") + (produced ? "：算法是页面自己写的，或在标准算法外面又处理过（它的代码见下面「加密位置」里标着「算出这个值的函数」的那一行）" : "");
       const procTop = outer2.length ? outer2[outer2.length - 1] : c;
       if (produced) {
         try {
@@ -25159,10 +25164,15 @@ async function recordedVerdictLines(r, f, alive, progress) {
     if (!st) return null;
     if (st.place && shown.frames.length > 1) {
       if (placeAt >= 0) out[placeAt] = placeHead("加密", st.place);
-      else out.push(placeHead("加密", st.place));
+      else {
+        placeAt = out.length;
+        out.push(placeHead("加密", st.place));
+      }
     }
+    if (placeAt < 0 && st.rows.length) placeAt = out.length;
     out.push(...st.rows);
   }
+  if (placeAt >= 0) res.placeAt = placeAt;
   if (/^[0-9a-f]{16,}$/i.test(f.field) && !/[.[]/.test(f.path)) {
     const ns = await localTry({ job: "match-calls", value: f.field, calls, findings, maxMs: 2500, slice: true }, "field", "加密方式核对：对字段的名字出错");
     if (!alive()) return null;
@@ -25520,8 +25530,9 @@ async function showFieldProvenance(r, f, out) {
       lines.push(...l);
       sm2Settled = true;
     }
+    const recAt2 = lines.length;
     lines.push(...recorded.lines);
-    verdictAt = lines.length;
+    verdictAt = recorded.placeAt !== void 0 ? recAt2 + recorded.placeAt : lines.length;
   }
   const settledEarly = origin.settled || !!recorded?.settled || sm2Settled;
   const headEnd = lines.length;
@@ -25872,9 +25883,10 @@ async function showBodyProvenance(r, f, out) {
   progress("正在核对请求体…");
   const recorded = await recordedVerdictLines(r, f, alive, progress);
   if (!alive() || !recorded) return;
+  const recAt = lines.length;
   lines.push(...recorded.lines);
   if (recorded.located) {
-    if (!recorded.settled) lines.push(provHead("warn", "加密方式", "不确定"), ...recorded.note ? [provEvidence(recorded.note)] : [], ...recorded.process ?? []);
+    if (!recorded.settled) lines.splice(recorded.placeAt !== void 0 ? recAt + recorded.placeAt : lines.length, 0, provHead("warn", "加密方式", "不确定"), ...recorded.note ? [provEvidence(recorded.note)] : [], ...recorded.process ?? []);
     out.replaceChildren(...lines);
     return;
   }
