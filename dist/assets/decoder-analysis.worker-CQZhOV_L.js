@@ -61616,9 +61616,10 @@ function separatorCands(plains, paths) {
   }
   return cut.length ? cut.slice(0, 40) : [best?.s ?? null];
 }
-function roleOf(seg, idx, samples, segsOf, numbers, used) {
+function roleOf(seg, idx, samples, segsOf, numbers, used, sepLen) {
   const s = samples[0];
-  const all = samples.map((x, i) => ({ x, g: segsOf[i]?.[idx], path: used[i] })).filter((y) => typeof y.g === "string");
+  const atOf = (segs) => segs.slice(0, idx).reduce((n, x) => n + x.length + sepLen, 0);
+  const all = samples.map((x, i) => ({ x, g: segsOf[i]?.[idx], path: used[i], at: segsOf[i] ? atOf(segsOf[i]) : -1 })).filter((y) => typeof y.g === "string");
   if (all.every((y) => y.g === y.path)) return { role: { kind: "path" }, proof: false };
   for (const withBody of [false, true]) {
     if (withBody && !all.some((y) => y.x.body.length)) continue;
@@ -61645,7 +61646,7 @@ function roleOf(seg, idx, samples, segsOf, numbers, used) {
       if (!ds.every((d2) => d2 >= -3e3 && d2 <= 6e4)) return null;
       const hi = Math.max(...ds);
       if (hi <= 3e3) return Math.max(0, hi);
-      return ds.length >= 2 && hi - Math.min(...ds) <= 2e3 ? hi : null;
+      return ds.length >= 2 && hi - Math.min(...ds) <= 2e3 && new Set(all.map((y) => y.at)).size >= 2 ? hi : null;
     };
     const lms = seg.length === 13 ? lagOf(1) : null;
     if (lms !== null) return { role: { kind: "stamp", unit: "毫秒", lag: lms }, proof: true };
@@ -61653,11 +61654,13 @@ function roleOf(seg, idx, samples, segsOf, numbers, used) {
     if (ls !== null) return { role: { kind: "stamp", unit: "秒", lag: ls }, proof: true };
     const deltas = all.map((y) => y.x.time - Number(y.g));
     const d = Math.min(...deltas);
-    const steady = Math.max(...deltas) - d <= 2e3;
+    const jitter = Math.max(...deltas) - d;
+    const steady = jitter <= 2e3;
     const near2 = numbers.filter((x) => x !== 0 && Math.abs(d - x) <= 6e5);
     const literal2 = near2.length === 1 ? near2[0] : null;
-    const moves = new Set(all.map((y) => y.g)).size >= 2;
-    if (steady && (moves || literal2 !== null) && Math.abs(s.time - n) >= 6e4) return { role: { kind: "time-offset", delta: d, literal: literal2, rest: literal2 === null ? null : d - literal2 }, proof: true };
+    const vs = all.map((y) => Number(y.g));
+    const moves = new Set(all.map((y) => y.g)).size >= 2 && Math.max(...vs) - Math.min(...vs) > 2 * jitter;
+    if (d > 0 && steady && (moves || literal2 !== null) && Math.abs(s.time - n) >= 6e4) return { role: { kind: "time-offset", delta: d, literal: literal2, rest: literal2 === null ? null : d - literal2 }, proof: true };
   }
   const names = [...s.query, ...s.body].filter((x) => x.value.length >= 2 && x.value === seg).map((x) => x.name).filter((name, i, a) => a.indexOf(name) === i && all.every((y) => [...y.x.query, ...y.x.body].some((z) => z.name === name && z.value === y.g)));
   if (names.length === 1) return { role: { kind: "field", name: names[0] }, proof: seg.length >= 4 };
@@ -61690,9 +61693,11 @@ function judge(cs, samples, key, numbers) {
   let pick = null;
   for (const sep2 of separatorCands(got, cs.map((c) => c.path))) {
     const segsOf = plains.map((p) => p === null ? null : sep2 ? p.split(sep2) : [p]);
-    const judged2 = segsOf[0].map((text2, idx) => ({ text: text2, ...roleOf(text2, idx, samples, segsOf, numbers, used) }));
+    const judged2 = segsOf[0].map((text2, idx) => ({ text: text2, ...roleOf(text2, idx, samples, segsOf, numbers, used, sep2?.length ?? 0) }));
     const known = judged2.filter((x) => x.text !== "" && x.role.kind !== "other" && !(x.role.kind === "const" && /^[^A-Za-z0-9]+$/.test(x.text))).length;
-    const score = [judged2.filter((x) => x.proof).length, known, sep2 && /^[=+/]|[=+/]$/.test(sep2) ? 0 : 1, sep2?.length ?? 0, sep2 ? got[0].split(sep2).length : 0];
+    const marks = new Set([...sep2 ?? ""].filter((ch) => !/[A-Za-z0-9]/.test(ch)));
+    const bleed = judged2.filter((x) => x.text !== "" && (marks.has(x.text[0]) || marks.has(x.text[x.text.length - 1]))).length;
+    const score = [judged2.filter((x) => x.proof).length, known, sep2 && /^[=+/]|[=+/]$/.test(sep2) ? 0 : 1, -bleed, sep2?.length ?? 0, sep2 ? got[0].split(sep2).length : 0];
     const diff = pick ? score.findIndex((v, i) => v !== pick.score[i]) : 0;
     if (!pick || diff >= 0 && score[diff] > pick.score[diff]) pick = { sep: sep2, judged: judged2, score };
   }
@@ -61753,9 +61758,26 @@ function judge(cs, samples, key, numbers) {
       for (let a = off; a < off + segs[idx].length; a++) note(a, c.codes[a] * 256 + p.charCodeAt(a));
     }
   });
-  return { plains, sep, segs: judged.map(({ text: text2, role }) => ({ text: text2, role })), proofs: judged.filter((x) => x.proof).length, checks, period: evidence().g === L };
+  const whole = cs.every((c) => {
+    const p = plains[c.i];
+    const full = pathOnly(samples[c.i].path);
+    for (const path2 of /* @__PURE__ */ new Set([c.path, full, full.replace(/^\//, "")])) {
+      if (path2.length < 4) continue;
+      for (let pos2 = p.indexOf(path2); pos2 >= 0; pos2 = p.indexOf(path2, pos2 + 1)) {
+        const end = pos2 + path2.length;
+        const left = pos2 === 0 || !!sep && p.slice(0, pos2).endsWith(sep);
+        const right = end === p.length || !!sep && p.startsWith(sep, end) || p[end] === "?" || p[end] === "#";
+        if (left && right) return true;
+      }
+    }
+    return false;
+  });
+  const low = new Set(key).size <= 2 && (L === 1 || L >= 4);
+  const strong = !whole ? 0 : judged.filter((x) => x.proof && (x.role.kind === "field" || x.role.kind === "fields-b64") && x.text.length >= 14).length;
+  return { plains, sep, segs: judged.map(({ text: text2, role }) => ({ text: text2, role })), proofs: whole ? judged.filter((x) => x.proof).length : 0, checks: whole ? checks : 0, period: evidence().g === L, low, strong };
 }
 const confirmed = (j) => j.proofs > 0 || j.checks >= 8;
+const choosable = (j) => !j.low || j.strong > 0;
 function minPeriod(k) {
   for (let d = 1; d < k.length; d++) if (k.length % d === 0 && k.every((x, i) => x === k[i % d])) return d;
   return k.length;
@@ -61809,7 +61831,7 @@ function xorEnvelope(samples, o = {}) {
     }
     if (hits2.size === 1) {
       const h = [...hits2.values()][0];
-      pick = { key: h.key, j: h.j, how: "literal" };
+      if (choosable(h.j)) pick = { key: h.key, j: h.j, how: "literal" };
     }
     if (!pick && cs.reduce((n, c) => n + c.codes.length - c.path.length, 0) >= 16) {
       const found = [];
@@ -61822,7 +61844,7 @@ function xorEnvelope(samples, o = {}) {
       if (budget.n <= 0) unsure = true;
       const top = Math.max(-1, ...found.map((x) => x.j.proofs));
       const best = found.filter((x) => x.j.proofs === top);
-      if (!unsure && best.length === 1) pick = { key: best[0].k, j: best[0].j, how: "known-plaintext" };
+      if (!unsure && best.length === 1 && choosable(best[0].j)) pick = { key: best[0].k, j: best[0].j, how: "known-plaintext" };
     }
     if (!pick) continue;
     return {
