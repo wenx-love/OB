@@ -40,6 +40,7 @@ import { splitSecretFields, classifyFields, FIELD_KINDS, SECRET_GROUPS, groupOf,
 import { openEnvelope, couldBeEnvelope, base64Tables, envelopeFieldShape } from '../../core/value-envelope.js';
 import { classifyPayload, readablePlain, sha256Hex, type DecryptCandidate, type OutsideRef } from '../../core/response-decode.js';
 import { isBinaryString, latin1Bytes, bytesString, base64ToBytes, hexDump, knownBinaryFormat, utf8TextOf, binaryFacts, bytesArgCode } from '../../core/binary-payload.js';
+import { bodyFacts, rsaKeyFor, sameBytesWritten, type BodyFacts, type RsaModulus } from '../../core/body-facts.js';
 import type { CryptoVectorResult } from '../../core/restored-view.js';
 import { closureProbes, type DecryptSite } from '../../core/decrypt-sites.js';
 import type { ChainResult, ChainRow } from '../../core/call-chain.js';
@@ -3017,6 +3018,20 @@ function sameThroughLoad(r: NetworkRequestInfo, f: WireField): 'load' | 'stored'
   if (others.size < 2) return null;
   return 'load';
 }
+/**
+ * 2026-12-08 birdreport（刷新后第一个请求的 X-Captcha-Ticket：每个请求都换的值，刷新后第一个请求带的却是刷新前发过的那一个）：
+ * 刷新前的页面加载里有请求带过一模一样的值——这次页面加载多半没有重算，是存着读出来的，记录不到算它的调用。
+ * 这次页面加载里后来有请求换了新值的，指过去；没有的，说清掉本地存储再刷新。不是这种情况给 null
+ */
+function carriedOverText(r: NetworkRequestInfo, f: WireField): string | null {
+  const h = fieldHistory(r, f);
+  if (f.value.length < 8 || !h.prev.some((l) => l.includes(f.value))) return null;
+  const seenBefore = new Set(h.prev.flat());
+  const newer = requests.some((x) => x !== r && x.time > r.time && sameFieldIn(x, r, f).some((v) => v !== f.value && !seenBefore.has(v)));
+  return '这个值刷新前的页面加载里就有请求带过（一模一样）：这次页面加载多半没有重算它，是存着读出来的，所以记录不到算它的调用'
+    + (newer ? '。这次页面加载里后来的请求换了新值：点那个请求里的这个字段，看新值是怎么来的'
+      : '。要看它是怎么来的：在 DevTools「应用」里清掉这个网站的 Local Storage、Session Storage、IndexedDB（存在那里的登录状态也会清掉），再刷新页面，再点新请求里的这个字段');
+}
 /** 这次页面加载没有算这个值：刷新前就有，而且是存着读出来的（Cookie 的值，或时间戳也没变） */
 function keptFromBefore(r: NetworkRequestInfo, f: WireField): boolean {
   const w = sameThroughLoad(r, f);
@@ -3395,7 +3410,7 @@ function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
     }
   }
   if (secret.length > 0) prefetchStackViews(r);
-  const { box, body } = reqSection('加密字段', '签名、摘要候选：值看起来是页面算出来的字段（按值的样子挑出来的：摘要、密文、编码、签名、随机串；名字是 sign、token 这类的整数也算）。密钥候选、设备 ID、时间戳另列一行。点一个看它的值、加密方式（核对不出来的写不确定）和写入位置', secret.length);
+  const { box, body } = reqSection('加密字段', '签名、摘要候选：值看起来是页面算出来的字段（按值的样子挑出来的：摘要、密文、编码、签名、随机串；名字是 sign、token 这类的整数也算）。密钥候选、设备 ID、请求 ID、人机验证票据、时间戳另列一行。点一个看它的值、加密方式（核对不出来的写不确定）和写入位置', secret.length);
   const out = document.createElement('div');
   out.className = 'req-prov';
   const chipOf = (f: WireField, tag: string | null): HTMLButtonElement => {
@@ -3436,7 +3451,7 @@ function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
   body.appendChild(callRecBarEl());
   body.append(...groupsOf(secret, 'secret'));
   if (!secret.length) body.appendChild(provLine('info muted', '没有看起来加密的字段'));
-  // 密钥候选、设备 ID、时间戳：各一行，点开和加密字段一样看值、写入位置
+  // 密钥候选、设备 ID、请求 ID、人机验证票据、时间戳：各一行，点开和加密字段一样看值、写入位置
   for (const k of FIELD_KINDS) {
     const list = kinds[k.key];
     if (!list.length) continue;
@@ -3470,6 +3485,172 @@ function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
   }
   body.appendChild(out);
   return box;
+}
+/** 请求头里写的 Content-Type（页面没写的是 null） */
+function contentTypeOf(r: NetworkRequestInfo): string | null {
+  return (r.headers ?? []).find((h) => h.name.toLowerCase() === 'content-type')?.value ?? null;
+}
+/**
+ * 记录到的调用里返回了这次请求的整段正文的（加密它的那次调用，离发请求最近的一次）。
+ * 只是换写法的不算（hex2b64：传给它的十六进制和返回的 Base64 是同一串字节；原样传进去又原样返回的也不算）：传给它的不是明文
+ */
+function bodyProducer(r: NetworkRequestInfo): CallRecordRow | null {
+  const body = (r.postData ?? '').trim();
+  if (body.length < 16 || r.postDataTruncated) return null;
+  let best: CallRecordRow | null = null;
+  for (const c of cryptoCalls) {
+    if (c.ret?.s !== body || c.time > r.time + 300 || (best && c.time <= best.time)) continue;
+    if (c.args.some((a) => a.frame === 0 && ((a.s !== undefined && sameBytesWritten(a.s, body)) || (a.h !== undefined && sameBytesWritten(a.h, body))))) continue;
+    best = c;
+  }
+  return best;
+}
+/**
+ * 2026-12-08 birdreport：正文是加密的，记录到了加密它的那次调用：传给它的字符串（它自己这一帧的）就是请求体加密前的明文。
+ * 核对别的字段（sign = MD5(明文 + requestid + timestamp)）时当这次请求里的一个值；点的就是整段正文时不用
+ */
+function bodyPlainAtoms(r: NetworkRequestInfo, f: WireField): Atom[] {
+  const made = f.where === 'raw-body' ? null : bodyProducer(r);
+  if (!made) return [];
+  const body = (r.postData ?? '').trim();
+  return made.args.filter((a) => a.frame === 0 && a.s !== undefined && a.s.length >= 2 && a.s !== body).slice(0, 3)
+    .map((a) => ({ label: '请求体加密前的明文（传给 ' + made.label + ' 的 ' + a.name + '）', text: a.s!, kind: 'whole' as const }));
+}
+/** 每个脚本里写着的 RSA 密钥的模（Worker 里找；按脚本留着，同一页上的请求都用） */
+const rsaModuliBy = new Map<string, RsaModulus[]>();
+interface BodyRsa { sc: Script; key: RsaModulus; blocks: number }
+/** 每个请求的正文像不像用页面脚本里写着的 RSA 密钥加密的（「请求体」一节和点字段时共用） */
+const bodyRsaBy = new WeakMap<NetworkRequestInfo, Promise<BodyRsa | null>>();
+/**
+ * 2026-12-08 birdreport：请求体像不像 RSA 加密的密文——解码后的字节数是页面脚本里写着的某把 RSA 密钥的模长的整数倍，
+ * 每一段按整数都比模小（body-facts.ts 的 rsaKeyFor）。发这次请求的调用栈上的脚本在前。
+ * 在「返回内容」那一节的 Worker 里找：换了请求时和那一节剩下的活一起取消（取消了的不留，下次再看）。
+ * 那一节开始时会取消上一个请求剩下的活，所以要在它开始之后再调
+ */
+function bodyRsaOf(r: NetworkRequestInfo, bytes: Uint8Array): Promise<BodyRsa | null> {
+  const had = bodyRsaBy.get(r);
+  if (had) return had;
+  const p = (async (): Promise<BodyRsa | null> => {
+    const near: Script[] = [];
+    for (const fr of r.frames) { const at = frameScriptOffset(fr); if (at && !near.includes(at.sc)) near.push(at.sc); }
+    for (const sc of [...near, ...scripts.filter((s) => !near.includes(s))]) {
+      if (sc.source.length > 3_000_000) continue;
+      const k = codeKey(sc, false, sc.source);
+      let keys = rsaModuliBy.get(k);
+      if (!keys) {
+        keys = await localJob<RsaModulus[]>({ job: 'rsa-moduli', code: sc.source }, 'resp');
+        if (rsaModuliBy.size >= 256) rsaModuliBy.delete(rsaModuliBy.keys().next().value as string);
+        rsaModuliBy.set(k, keys);
+      }
+      const hit = keys.length ? rsaKeyFor(bytes, keys) : null;
+      if (hit) return { sc, ...hit };
+    }
+    return null;
+  })();
+  p.catch(() => { if (bodyRsaBy.get(r) === p) bodyRsaBy.delete(r); });
+  bodyRsaBy.set(r, p);
+  return p;
+}
+/** 「请求体」一节：记录到了加密整段正文的那次调用 */
+const madeLine = (made: CallRecordRow): HTMLElement => provHead('ok', '明文', '请求里没有，记录到了', { hint: '加密它的那次调用是 ' + made.label + '：点上面「加密字段」里的「(正文)」看明文和加密位置' });
+/** 正文解码后的字节数够不够像 RSA 密文的（至少 512 位的一段，整 32 字节）：才去和脚本里的密钥比 */
+const rsaSized = (facts: BodyFacts): boolean => !!facts.bytes && facts.bytes.length >= 64 && facts.bytes.length % 32 === 0;
+/** 浏览器、库都会带的请求头（看脚本和请求有没有关系时不算） */
+const STD_HEADER = /^(accept|accept-[\w-]+|content-type|content-length|user-agent|referer|origin|host|connection|cache-control|pragma|sec-[\w-]+|x-requested-with|if-[\w-]+|range|dnt|priority|cookie|upgrade-insecure-requests)$/i;
+/**
+ * 写着这把密钥的脚本和这个请求有看得出的关系：在发这次请求的调用栈上，或者代码里带引号写着这个请求的自定义请求头名、地址路径的末尾两段。
+ * 只凭模长、大小对得上的字节随机的也常常满足（rsaBlocks）：页面里有一把公钥、这个请求却是别的加密（长度碰巧一样）时，不说「公钥加密，无明文」
+ */
+function rsaTied(r: NetworkRequestInfo, sc: Script): boolean {
+  if (r.frames.some((fr) => frameScriptOffset(fr)?.sc === sc)) return true;
+  const src = sc.source;
+  // 短的名字（sign、ts）在不相干的脚本里也常写着，不算
+  const names = (r.headers ?? []).map((h) => h.name).filter((n) => n.length >= 6 && !STD_HEADER.test(n));
+  if (names.some((n) => ['"', "'", '`'].some((q) => src.includes(q + n + q)))) return true;
+  try {
+    const tail = new URL(r.url).pathname.split('/').filter(Boolean).slice(-2).join('/');
+    if (tail.length >= 6 && src.includes(tail)) return true;
+  } catch { /* 地址解析不了 */ }
+  return false;
+}
+/** 「请求体」一节里像不像 RSA 密文的几行 */
+function bodyRsaLines(r: NetworkRequestInfo, facts: BodyFacts, hit: BodyRsa | null): HTMLElement[] {
+  const n = facts.bytes?.length ?? 0;
+  const out: HTMLElement[] = [];
+  const made = bodyProducer(r);
+  const tied = !!hit && (!!made || rsaTied(r, hit.sc));
+  if (hit && tied) {
+    const { sc, key, blocks } = hit;
+    const spot = codeSpot(sc, sc.source, key.start, false);
+    out.push(provLink('info', '像 RSA 加密的密文：' + n + ' 个字节正好是 ' + (blocks > 1 ? blocks + ' 段 ' : '') + key.bits + ' 位 RSA 的密文；' + spot.text + '写着一把 ' + key.bits + ' 位的 RSA ' + (key.kind === 'public' ? '公钥' : '私钥') + '（点这里定位）', '在代码里定位这把密钥', spot.jump));
+    out.push(provEvidence('依据：解码后的字节数是这把密钥的模长（' + ((key.bits + 7) >> 3) + ' 个字节）的整数倍，每一段按整数都比它的模小；随机的字节也常常这样，所以只说像'));
+  } else {
+    if (facts.rsaBits) out.push(provLine('info', '长度和 ' + facts.rsaBits + ' 位 RSA 的一段密文一样（' + n + ' 个字节），分组加密的密文也可能是这个长度：只凭长度定不了'));
+    out.push(provEvidence(hit ? codeSpot(hit.sc, hit.sc.source, hit.key.start, false).text + '写着一把模长对得上的 RSA 密钥，但那个脚本不在发这次请求的调用栈上，也没写这个请求的请求头名、地址：不说是用它加密的'
+      : '页面脚本里没找到模长对得上的 RSA 密钥（可能是运行时拼出来的、从接口取的）', { hide: true }));
+  }
+  // 记录到了加密它的调用：明文有了（是不是 RSA 都一样）
+  if (made) out.push(madeLine(made));
+  // 对得上的是公钥、和这个请求有关系：公钥加密的没有私钥解不开（页面里有对得上的私钥的，页面自己解得开，不这么说）
+  else if (hit && tied && hit.key.kind === 'public') out.push(provHead('info', '明文', '公钥加密，无明文', { hint: '公钥加密的密文只有私钥解得开，插件不试着解；请求里也没有它的明文。' + (callRec.active ? '正在记录加密调用：让页面再发一次这个请求，点新请求里的「(正文)」看明文' : '要看明文：点上面的「记录加密调用」，让页面再发一次这个请求，点新请求里的「(正文)」') }));
+  return out;
+}
+/**
+ * 2026-12-08 用户（birdreport 的 activity/search：Content-Type 写的是表单，正文整段是 RSA 密文的 Base64，原来按表单拆开，详情里没有正文这一项）：
+ * 「POST 请求体即使不是 key=value 表单，也要有“请求体”区域」「显示 Content-Type、原始长度、是否 Base64、是否像 RSA 密文、是否为原始字符串而非字段」
+ * 「RSA 公钥密文不要尝试私钥解密，明确写“公钥加密，无明文”」。
+ * 带正文的请求（和 POST、PUT、PATCH 没带正文的）都有这一节：Content-Type、长度、写法（拆成了字段，还是整段是一个值、什么编码）、像不像 RSA 密文、正文本身。
+ * 加密方式、加密位置照旧点「加密字段」里的字段看。像不像 RSA 要和脚本里的密钥比（Worker 里），等「返回内容」那一节开始之后再比（见 bodyRsaOf）
+ */
+function renderBodySection(r: NetworkRequestInfo): HTMLElement | null {
+  const has = r.postData !== undefined;
+  if (!has && !r.postDataTruncated && !/^(POST|PUT|PATCH)$/i.test(r.method)) return null;
+  const { box, body } = reqSection('请求体', 'Content-Type、长度、写法（拆成了字段，还是整段是一个值）、像不像 RSA 密文；加密方式、加密位置点上面「加密字段」里的字段看');
+  const ct = contentTypeOf(r);
+  if (!has) {
+    if (ct) body.appendChild(provHead('info', 'Content-Type', ct));
+    body.appendChild(provLine('info', r.postDataTruncated ? '正文太大，没有随请求记录下来' : '没有正文'));
+    return box;
+  }
+  const text = r.postData!;
+  const facts = bodyFacts(text, ct);
+  const said = facts.ctSays === 'form' ? '表单' : facts.ctSays === 'json' ? 'JSON' : '';
+  body.appendChild(provHead('info', 'Content-Type', ct ?? '页面没写', said ? { hint: '写的是 ' + said + '，正文却不是：整段按一个值看，没有按 ' + said + ' 拆' } : {}));
+  body.appendChild(provHead('info', '长度', facts.chars + (facts.kind === 'binary' ? ' 个字节' : ' 个字符') + (r.postDataTruncated ? '（只记下了前 32 KB）' : '')));
+  body.appendChild(provHead('info', '写法', facts.shape));
+  const rsaAt = document.createElement('div');
+  body.appendChild(rsaAt);
+  body.appendChild(facts.kind === 'binary' && facts.bytes ? bodyBlock(hexDump(facts.bytes), { encoded: true }) : bodyBlock(text, facts.kind === 'value' ? { encoded: true } : {}));
+  if (!r.postDataTruncated && (facts.kind === 'value' || facts.kind === 'binary') && rsaSized(facts)) {
+    const bytes = facts.bytes!;
+    if (facts.rsaBits) rsaAt.appendChild(provLine('info', '正在和页面脚本里写着的 RSA 密钥比…'));
+    // 等「返回内容」那一节开始（它开始时会取消上一个请求剩下的活）。这一节重画时也会取消：还在页面上的，再比一次（最多三次）
+    const check = (left: number): void => {
+      if (!box.isConnected) return;
+      bodyRsaOf(r, bytes).then((hit) => { if (rsaAt.isConnected) rsaAt.replaceChildren(...bodyRsaLines(r, facts, hit)); }, (e) => {
+        if (!rsaAt.isConnected) return;
+        if (String((e as any)?.message ?? e) === LOCAL_CANCELLED && left > 0) { setTimeout(() => check(left - 1), 0); return; }
+        rsaAt.replaceChildren();
+      });
+    };
+    setTimeout(() => check(2), 0);
+  } else if (facts.kind === 'value' || facts.kind === 'binary') {
+    const made = bodyProducer(r);
+    if (made) rsaAt.appendChild(madeLine(made));
+  }
+  return box;
+}
+/**
+ * 2026-12-08 用户（birdreport 的 sign）：请求体是 RSA 公钥加密的密文、请求里没有它的明文时，sign 写「无法确认，因为请求体是 RSA 公钥密文」，
+ * 不按长度说是 MD5。记录到了加密请求体的调用（明文有了）的不写
+ */
+async function bodyRsaNote(r: NetworkRequestInfo, f: WireField): Promise<HTMLElement | null> {
+  if (f.where === 'raw-body' || r.postData === undefined || r.postDataTruncated || bodyProducer(r)) return null;
+  const facts = bodyFacts(r.postData, contentTypeOf(r));
+  if ((facts.kind !== 'value' && facts.kind !== 'binary') || !rsaSized(facts)) return null;
+  const hit = await bodyRsaOf(r, facts.bytes!).catch(() => null);
+  if (!hit || hit.key.kind !== 'public' || !rsaTied(r, hit.sc)) return null;
+  return provLine('info', '无法确认：请求体是 RSA 公钥加密的密文，请求里没有它的明文。这个值要是用请求体的明文算的，只凭这次请求核对不了' + (callRec.active ? '' : '；记录到加密请求体的那次调用就有明文了（点下面这一行开始记录）'));
 }
 /** 调用栈一帧所在的脚本（左侧列表里的）与它在原文里的偏移 */
 function frameScriptOffset(fr: { scriptId: string; lineNumber: number; columnNumber: number }): { sc: Script; offset: number } | null {
@@ -4106,7 +4287,8 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   progress('正在核对「' + f.path + '」的加密方式：用请求里的值在本地重算…');
   await new Promise<void>((res) => setTimeout(res, 0));
   if (!alive()) return null;
-  const atoms = requestAtoms(fields, { method: r.method, url: r.url, ...(r.postData !== undefined ? { postData: r.postData } : {}) }, f);
+  // 2026-12-08 birdreport：正文是加密的、记录到了加密它的调用时，它的明文也算这次请求里的值（排在整段的值最前，三段的拼法里用得上）
+  const atoms = [...bodyPlainAtoms(r, f), ...requestAtoms(fields, { method: r.method, url: r.url, ...(r.postData !== undefined ? { postData: r.postData } : {}) }, f)];
   const salts: Atom[] = [];
   /** 字面量写在哪里（按它的文字记：重算在 Worker 里做，回来的是副本，不是这里的对象） */
   const saltAt = new Map<string, { sc: Script; code: string; at: number; restored: boolean }>();
@@ -4208,6 +4390,10 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   }
   // ⑥ 都核对不出来：照实写不确定，和查过什么；why：看得出原因的（在 JSVMP 解释器里算的）
   out.push(provHead('warn', '加密方式', '不确定'), ...why);
+  // 2026-12-08 用户（birdreport 的 sign）：请求体是 RSA 公钥密文、没有明文时写明核对不了的原因
+  const rsaNote = await bodyRsaNote(r, f);
+  if (!alive()) return null;
+  if (rsaNote) out.push(rsaNote);
   // 记录加密调用：没记录过的给一个入口；记录过的写对的结果
   // 2026-12-05 用户：「已经触发3次了，还是不确定，这句话是不是得改一下，就不要说再发一次请求了吧」。
   // 这次请求是记录期间发的还对不上：再发也一样，照实写记录到了什么、差在哪；只有开始记录之前发的请求才说再发一次
@@ -6854,7 +7040,8 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
   const hexish = /^[0-9a-f]+$/i.test(v);
   const search = await localTry<CallSearch>({ job: 'match-calls', value: v, calls, findings, maxMs: 2500, slice: hexish && v.length % 2 === 0 && !digestsOfSize(v.length / 2).length }, 'field', '加密方式核对：对记录到的加密调用出错');
   if (!alive()) return null;
-  const atoms = requestAtoms(wireFieldsOf(r), { method: r.method, url: r.url, ...(r.postData !== undefined ? { postData: r.postData } : {}) }, f);
+  // 2026-12-08 birdreport：消息里有请求体加密前的明文时，标成「请求体加密前的明文」（原来标的是碰巧读到它的那次调用的变量）
+  const atoms = [...bodyPlainAtoms(r, f), ...requestAtoms(wireFieldsOf(r), { method: r.method, url: r.url, ...(r.postData !== undefined ? { postData: r.postData } : {}) }, f)];
   const when = (c: CallRecordRow): string => (c.time <= r.time + 300 ? '发这次请求之前 ' + fmtAgo(Math.max(0, r.time - c.time)) : '发这次请求之后 ' + fmtAgo(c.time - r.time) + '（同样的输入又算了一次）');
   const formula = (m: CallMatch, c: CallRecordRow): string => {
     const name = (m.hmac ? 'HMAC-' : '') + m.kind;
@@ -7006,6 +7193,9 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
   } else if (rsa && rsaCall) {
     // 加密位置：模幂是库的最里面一层，调用栈上第一个不在库里的帧就是业务代码里调用加密的那一处
     shown = rsaCall;
+    // 2026-12-08 birdreport：JSEncrypt 和调用它的 beforeSend 写在同一个脚本里，只按「第一个不在库那个脚本里的帧」标到了 jQuery 的 ajax。
+    // 外面一层层也返回这个值的加密函数（RSAKey.encryptLong、JSEncrypt.encryptLong）是库里的几层，加密位置在它们外面那一帧（和别的加密一样，见 libraryLayers）
+    through = libraryLayers(rsaCall, returnedAll.filter((x) => x.c !== rsaCall && nestedIn(rsaCall, x.c)).map((x) => x.c).sort((a, b) => (b.in ?? 0) - (a.in ?? 0)));
     const l = await rsaLines(rsa, rsaCall, r, when(rsaCall), alive);
     if (!l) return null;
     out.push(...l);
@@ -7105,12 +7295,18 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
   } else if (sm2c) res.note = sm2Note;
   else {
     const n = before.length;
+    // 往里追的起点是不是这个字段（请求头的名字不分大小写）
+    const seedIsThis = !!callRec.seedField && callRec.seedField.toLowerCase() === (f.where === 'header' ? f.path.toLowerCase() : f.path.toLowerCase());
+    const carried = carriedOverText(r, f);
     res.note = '记录到 ' + cryptoCalls.length + ' 次加密调用（发这次请求之前的 ' + n + ' 次）：没有哪一次的返回值是这个值' + (search?.kinds.length ? '，拿它们的参数按标准的 ' + search.kinds.join('、') + '（连同 HMAC）重算也算不出' : '')
       + (search?.timedOut ? '（调用太多，没对完）' : '') + (callRec.startedAt > r.time ? (sameThroughLoad(r, f) ? '。这次请求是开始记录之前发的：' + recomputeHint(r, f) : '。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求')
         : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? '。这次请求是停止记录之后发的，算它的那几次调用没有记录：点记录期间发的那一次请求，或点「再记录」后让页面再发一次'
         : keptFromBefore(r, f) ? '。' + recomputeHint(r, f)
+        : carried ? '。' + carried
         : '。算它的函数不在记录着的函数里（名字被压缩了、算法是页面自己写的），或者算出来之后又处理过'
-          + (callRec.seeds ? '；正在从写「' + callRec.seedField + '」的函数往里追（已追到 ' + recPoints.filter((m) => m.kind === 'traced' && m.depth >= 1 && m.ok).length + ' 个函数）：每发一次请求追深一层，' + (sameThroughLoad(r, f) ? recomputeHint(r, f) : '让页面再发一次，再点新请求里的这个字段')
+          + (callRec.seeds && seedIsThis ? '；正在从写「' + callRec.seedField + '」的函数往里追（已追到 ' + recPoints.filter((m) => m.kind === 'traced' && m.depth >= 1 && m.ok).length + ' 个函数）：每发一次请求追深一层，' + (sameThroughLoad(r, f) ? recomputeHint(r, f) : '让页面再发一次，再点新请求里的这个字段')
+            // 2026-12-08 birdreport：点的是 x-captcha-ticket，记录是从写 sign 的函数开始追的，原来照样说「正在从写「sign」的函数往里追」
+            : callRec.seeds ? '；这次记录是从写「' + callRec.seedField + '」的函数往里追的，追不到这个字段' + (callRec.active ? '：要从这个字段追，先点「停止记录」，再点这个字段下面的「记录加密调用」' : '：点「再记录」会从这个字段的写入位置所在的函数往里追')
             : callRec.active ? '' : '；点「再记录」会从这个字段的写入位置所在的函数往里追'));
   }
   if (shown) {
@@ -9322,6 +9518,9 @@ function renderRequestDetail(r: NetworkRequestInfo): void {
   if (r.cached) kids.push(provLine('warn', '这次的返回是浏览器缓存里的：请求没有发到服务器，也没带 Cookie' + (callRec.active ? '' : '。记录加密调用时浏览器不用缓存，那时让页面再发的请求会真的发出去')));
   // 2026-12-02 路线第 2 项：请求里的字段，点一个看是哪里写的
   kids.push(renderRequestFields(r));
+  // 2026-12-08 用户（birdreport）：带正文的请求都有「请求体」一节（整段是一个值、不是 key=value 的也有）
+  const bodySec = renderBodySection(r);
+  if (bodySec) kids.push(bodySec);
   // 2026-12-06（公安部 app.mps.gov.cn 的 JSONP、瑞数的 412 挑战页）：带上的 HttpOnly 的 Cookie 不当字段列（2026-12-04 用户只要页面能算的），
   // 在这里写一行：它们只能由服务器用 Set-Cookie 设，页面脚本读不到也改不了；见到了设它的响应就写是哪个
   if (r.httpOnlyCookies?.length) {

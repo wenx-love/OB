@@ -23,6 +23,7 @@ import { argFields, type ArgAsk } from './arg-fields.js';
 import { uuidSources, uuidGensNamed, type UuidSource, type UuidGen } from './uuid-detect.js';
 import { parseSm2Cipher, verifySm2, sm2KeySpots, sm2KeyUses, sm2SignMatch, type Sm2KeySpot, type Sm2KeyUse, type Sm2Verified, type Sm2SignMatch } from './sm2.js';
 import { rsaDecryptWithKeys, rsaKeySpots, type RsaKeyDecrypt, type RsaKeySpot } from './rsa-key.js';
+import { rsaModuli } from './body-facts.js';
 import { detectInterpreters, vmReturnChain, type VmInterpreter, type VmChainStep } from './jsvmp.js';
 import { viewGain, sourceMayName, stringTableHas, type ViewGain } from './view-gain.js';
 import { xorEnvelope, scriptLiterals, type EnvelopeSample, type XorEnvelope } from './xor-envelope.js';
@@ -117,6 +118,8 @@ export type LocalJob =
   | { job: 'rsa-key-decrypt'; keys: string[]; ciphers: string[]; maxMs?: number }
   /** 代码里写着的 RSA 密钥（私钥、公钥） */
   | { job: 'rsa-key-spots'; code: string }
+  /** 2026-12-08 birdreport：代码里写着的 RSA 密钥的模（面板拿请求体比：像不像用它加密的；body-facts.ts 的 rsaModuli） */
+  | { job: 'rsa-moduli'; code: string }
   /** 2026-12-06 chng（瑞数）：调用栈上的一帧在不在 JSVMP 解释器里（任意脚本，含 eval 生成的；只看代码形状） */
   | { job: 'vm-interpreters'; code: string }
   /** 从 fnStart 处的函数沿 return 的调用往下追，追到字节码解释器所在的函数（jsvmp.ts vmReturnChain） */
@@ -375,6 +378,8 @@ function runJob(j: LocalJob): LocalResult {
       return rsaDecryptWithKeys(j.keys, j.ciphers, j.maxMs);
     case 'rsa-key-spots':
       return rsaKeySpots(j.code);
+    case 'rsa-moduli':
+      return rsaModuli(j.code);
     case 'vm-interpreters':
       // 2026-12-07：原来截到前 12 个。一份 SDK 脚本里认出 29 个，签名用的那几个排在第 13 个以后，帧对不上（vmOfFrame）。每个只有一百多字节
       return detectInterpreters(astOnce(j.code) as any).slice(0, 200).map(vmSpot);

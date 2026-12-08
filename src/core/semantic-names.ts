@@ -56,6 +56,24 @@ const BROWSER_HEADERS = new Set([
 const MAX_FIELDS = 500;
 const RAW_BODY = '(正文)';
 
+/**
+ * 2026-12-08 用户：「POST 请求体即使不是 key=value 表单，也要有“请求体”区域」。
+ * - 起因：birdreport 的 activity/search，Content-Type 写的是表单，正文却整段是 RSA 密文的 Base64（172 个字符，末尾一个 =）。
+ * - 原来照 Content-Type 拆成了一个表单字段：名字是整段密文（+ 变成了空格），值是空的；整段正文「(正文)」因此不列。
+ * - 现在整段是一个编码过的值的，不当表单拆：
+ *   - 一个 = 也没有；
+ *   - 或者只有末尾一两个 =（Base64 的填充），没有 &，长度是 4 的倍数，前面至少 16 个 Base64 字符。
+ * - 拆得出一个 key=value 的（data=…、a=1&b=）照旧拆。
+ * - 整段是一个 JSON 字符串（"…"，引号里的 Base64 带着 = 填充）的也不拆：表单不会是一个合法的 JSON 字符串。
+ */
+export function encodedBodyNotForm(text: string): boolean {
+  const s = text.trim();
+  if (!s.includes('=')) return true;
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) { try { if (typeof JSON.parse(s) === 'string') return true; } catch { /* 不是 JSON 字符串 */ } }
+  const m = /^([^=&]+)(={1,2})$/.exec(s);
+  return !!m && s.length % 4 === 0 && m[1].length >= 16 && /^[A-Za-z0-9+/_-]+$/.test(m[1]);
+}
+
 export function extractWireFields(req: WireRequestLike): WireField[] {
   const out: WireField[] = [];
   const add = (where: WireWhere, path: string, field: string, value: unknown) => {
@@ -90,7 +108,7 @@ export function extractWireFields(req: WireRequestLike): WireField[] {
         else if (path) add('body', path, field, v);
       };
       walk(json, '', '', 0);
-    } else if (/x-www-form-urlencoded/i.test(pd?.mimeType ?? '') || /^[^=&\s]+=[^&]*(&[^=&\s]+=[^&]*)*$/.test(trimmed)) {
+    } else if (!encodedBodyNotForm(trimmed) && (/x-www-form-urlencoded/i.test(pd?.mimeType ?? '') || /^[^=&\s]+=[^&]*(&[^=&\s]+=[^&]*)*$/.test(trimmed))) {
       try { new URLSearchParams(trimmed).forEach((v, k) => add("form", k, k, v)); } catch { /* ignore */ }
     }
   }

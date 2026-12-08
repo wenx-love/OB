@@ -184,10 +184,12 @@ export function secretTag(f: WireField): string | null {
  *   - timestamp（时间戳）：10 位（秒）、13 位（毫秒）数字，和发请求的时间相差不到一天；
  *   - 其余是普通字段。
  */
-export type FieldKind = 'secret' | 'key' | 'device' | 'timestamp' | 'plain';
-export const FIELD_KINDS: { key: 'key' | 'device' | 'timestamp'; label: string; tip: string }[] = [
+export type FieldKind = 'secret' | 'key' | 'device' | 'id' | 'captcha' | 'timestamp' | 'plain';
+export const FIELD_KINDS: { key: 'key' | 'device' | 'id' | 'captcha' | 'timestamp'; label: string; tip: string }[] = [
   { key: 'key', label: '密钥候选', tip: '名字是 key、appKey、accessKey 这类的：可能是签名用的 AppKey，也可能只是标识；签名真正用的密钥看签名字段的「加密方式」' },
   { key: 'device', label: '设备 ID', tip: 'UUID（可以带 WEB_ 这样的前缀），名字是 device、udid 这类的：同一次页面加载里一般不变，不是密文' },
+  { key: 'id', label: '请求 ID', tip: '名字是 requestId、traceId 这类、值是 UUID、十六进制或随机串的：按名字和值的样子归的，一般是每个请求随机生成的编号，不是签名。点开看值和写入位置' },
+  { key: 'captcha', label: '人机验证票据', tip: '名字里有 captcha 这类词、值看起来是算出来的：按名字归的，一般是人机验证（验证码、工作量证明）得到的票据，单独发，和签名是两回事。点开看值和写入位置' },
   { key: 'timestamp', label: '时间戳', tip: '10 位（秒）、13 位（毫秒）的数字，和发请求的时间相差不到一天' },
 ];
 /** 名字拆成词：x-itouchtv-ca-key → x itouchtv ca key；appKey → app Key */
@@ -204,6 +206,15 @@ function strongSecret(v: string): boolean {
   return v.length >= 40 && /^[A-Za-z0-9+/_-]+={0,2}$/.test(v) && /[A-Z]/.test(v) && /[a-z]/.test(v) && /\d/.test(v) && !!base64Canonical(v);
 }
 const DEVICE_WORDS = new Set(['device', 'deviceid', 'devid', 'did', 'udid', 'uuid', 'imei', 'visitorid']);
+/**
+ * 2026-12-08 用户（birdreport 的 requestid、x-captcha-ticket，和 sign 一样是 32 位十六进制，都列在「加密字段」里）：
+ * 「requestid = UUID / 随机 ID」「x-captcha-ticket = 独立 POW / 验证码票据，不要混进 sign 公式」。
+ * 请求 ID：名字的最后一个词（或最后两个词连起来）是这些；人机验证票据：名字里有这些词
+ */
+const ID_WORDS = new Set(['requestid', 'reqid', 'traceid', 'spanid', 'msgid', 'messageid', 'transid', 'transactionid', 'correlationid']);
+const CAPTCHA_WORDS = new Set(['captcha', 'recaptcha', 'hcaptcha', 'geetest', 'turnstile']);
+/** 去掉了 - 的 UUID（第 4 版：第 13 个字符是 4，第 17 个是 8、9、a、b） */
+const UUID_BARE = /^[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$/i;
 function nameHas(f: WireField, set: Set<string>, lastOnly: boolean): boolean {
   const w = wordsOf(f.field || f.path);
   if (!w.length) return false;
@@ -222,6 +233,9 @@ export function fieldKind(f: WireField, near?: number): { kind: FieldKind; tag: 
   if (f.where === 'raw-body') { const t = secretTag(f); return t ? { kind: 'secret', tag: t } : { kind: 'plain', tag: null }; }
   if (f.where === 'header' && isPlainHeader(f.path)) return { kind: 'plain', tag: null };
   if (f.where === 'cookie' && isTrackingCookie(f.path)) return { kind: 'plain', tag: null };
+  // 人机验证票据：名字里有 captcha 这类词（captchaToken 这种带 token 的也算），值看起来是算出来的（本来会列进「加密字段」的）。
+  // 验证码图片的地址、用户输入的几个字符、时间戳不算
+  if (nameHas(f, CAPTCHA_WORDS, false)) { const t = secretTag(f); if (t) return { kind: 'captcha', tag: t }; }
   const v = f.value.trim();
   const signed = signedNumber(f);
   if (signed) return { kind: 'secret', tag: signed };
@@ -241,6 +255,14 @@ export function fieldKind(f: WireField, near?: number): { kind: FieldKind; tag: 
       if (/^\d{8,32}$/.test(v)) return { kind: 'device', tag: v.length + ' 位数字' };
       if (/^[0-9a-f]{16,64}$/i.test(v)) return { kind: 'device', tag: v.length + ' 位十六进制' };
     }
+    // 请求 ID：名字是 requestId、traceId 这类，值是 UUID、一串十六进制、或不带空白的随机串
+    if (nameHas(f, ID_WORDS, true)) {
+      if (pu) return { kind: 'id', tag: 'UUID（' + pu.prefix + ' 开头）' };
+      if (UUID.test(v)) return { kind: 'id', tag: 'UUID' };
+      if (UUID_BARE.test(v)) return { kind: 'id', tag: 'UUID（去掉了 -）' };
+      if (/^[0-9a-f]{16,64}$/i.test(v)) return { kind: 'id', tag: v.length + ' 位十六进制' };
+      if (/^[A-Za-z0-9_-]{16,64}$/.test(v) && /\d/.test(v) && /[A-Za-z]/.test(v)) return { kind: 'id', tag: v.length + ' 个字符的随机串' };
+    }
   }
   const tag = secretTag(f);
   return tag ? { kind: 'secret', tag } : { kind: 'plain', tag: null };
@@ -250,27 +272,29 @@ export interface FieldKinds {
   secret: { f: WireField; tag: string }[];
   key: { f: WireField; tag: string }[];
   device: { f: WireField; tag: string }[];
+  id: { f: WireField; tag: string }[];
+  captcha: { f: WireField; tag: string }[];
   timestamp: { f: WireField; tag: string }[];
   plain: WireField[];
 }
 /** 按种类分开（near：发请求的时间，认时间戳用；不给就不认时间戳）。各类都按组（请求头、Cookie、请求参数、请求体）的先后，组里保持原来的顺序 */
 export function classifyFields(fields: WireField[], near?: number): FieldKinds {
-  const out: FieldKinds = { secret: [], key: [], device: [], timestamp: [], plain: [] };
+  const out: FieldKinds = { secret: [], key: [], device: [], id: [], captcha: [], timestamp: [], plain: [] };
   for (const f of fields) {
     const k = fieldKind(f, near);
     if (k.kind === 'plain' || !k.tag) out.plain.push(f);
     else out[k.kind].push({ f, tag: k.tag });
   }
   const order = (w: WireField['where']) => SECRET_GROUPS.findIndex((g) => g.key === groupOf(w));
-  for (const list of [out.secret, out.key, out.device, out.timestamp]) list.sort((a, b) => order(a.f.where) - order(b.f.where));
+  for (const list of [out.secret, out.key, out.device, out.id, out.captcha, out.timestamp]) list.sort((a, b) => order(a.f.where) - order(b.f.where));
   out.plain.sort((a, b) => order(a.where) - order(b.where));
   return out;
 }
 
-/** 按组分开：签名 / 摘要候选在 secret，其余（密钥候选、设备 ID、时间戳、普通字段）在 plain（都按组的先后，组里保持原来的顺序） */
+/** 按组分开：签名 / 摘要候选在 secret，其余（密钥候选、设备 ID、请求 ID、人机验证票据、时间戳、普通字段）在 plain（都按组的先后，组里保持原来的顺序） */
 export function splitSecretFields(fields: WireField[], near?: number): { secret: { f: WireField; tag: string }[]; plain: WireField[] } {
   const k = classifyFields(fields, near);
   const order = (w: WireField['where']) => SECRET_GROUPS.findIndex((g) => g.key === groupOf(w));
-  const plain = [...k.key, ...k.device, ...k.timestamp].map((x) => x.f).concat(k.plain).sort((a, b) => order(a.where) - order(b.where));
+  const plain = [...k.key, ...k.device, ...k.id, ...k.captcha, ...k.timestamp].map((x) => x.f).concat(k.plain).sort((a, b) => order(a.where) - order(b.where));
   return { secret: k.secret, plain };
 }
