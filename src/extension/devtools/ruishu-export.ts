@@ -15,7 +15,7 @@
  */
 import type { RoundExport } from '../../core/ruishu-round.js';
 import { exportTarget, credentialWarning } from '../../core/round-target.js';
-import { writeRound, sweepHalfRounds, withTimeout, STEP_MS, type WDir } from '../../core/round-writer.js';
+import { writeRound, sweepHalfRounds, dirExists, withTimeout, STEP_MS, type WDir } from '../../core/round-writer.js';
 
 let round: RoundExport | null = null;
 let root: FileSystemDirectoryHandle | null = null;
@@ -112,10 +112,6 @@ function say(cls: string, text: string): HTMLElement {
   return d;
 }
 
-async function exists(dir: FileSystemDirectoryHandle, name: string): Promise<boolean> {
-  try { await dir.getDirectoryHandle(name); return true; } catch { return false; }
-}
-
 async function exportNow(): Promise<void> {
   if (!round || !root || busy) return;
   busy = true;
@@ -135,16 +131,24 @@ async function exportNow(): Promise<void> {
     const swept = await sweepHalfRounds(dir as unknown as WDir);
     if (swept.removed.length) say('warn', '删掉了上次留下的半截目录：' + swept.removed.join('、'));
     if (swept.left.length) say('bad', '上次留下的半截目录删不掉：' + swept.left.join('、') + '，里面不是完整的一轮，别拿去复放');
+    if (swept.busy.length) say('warn', swept.busy.join('、') + ' 带着 5 分钟内放下的标记，可能另一个导出窗口还在写，没碰；它要是半截的，5 分钟后再导出时会删');
     // 同一秒导出两次：目录名加 -2、-3，不覆盖已有的
     let name = r.dir;
-    for (let n = 2; await exists(dir, name); n++) name = r.dir + '-' + n;
+    // 查目录在不在也限时（ob-recover-7a 低 ⑤）：卡住时报「查目录 X 超过 10 秒没完成」
+    for (let n = 2; await dirExists(dir as unknown as WDir, name); n++) name = r.dir + '-' + n;
     const t = exportTarget(root.name, name);
     // round.json 最后写；每一步限时；超时、出错、读回来对不上、自检不过：删掉这个目录，不留半截的一轮
     const res = await writeRound(dir as unknown as WDir, name, r.files);
     if (!res.ok) {
+      // 没删掉时按目录现在的样子说（ob-recover-7a 低 ①：删标记那一步超时、后来又删成了，目录里就没有标记，下次不会自动删）
+      const at = root.name + '/' + t.rel + '/';
+      const left = res.removed ? '。已删掉这个目录，没留半截的一轮'
+        : res.left === 'marked' ? '。这个目录没删掉：' + at + '，里面带着标记文件，是半截的一轮，别拿去复放；下次导出时（5 分钟以后）会删'
+        : res.left === 'unmarked' ? '。这个目录没删掉：' + at + '，里面已经没有标记文件，是不是完整的一轮说不准（删它的那一步还没返回），别拿去复放；下次导出不会自动删，请手动删掉'
+        : res.left === 'untouched' ? '。' + at + ' 没动'
+        : '';
       say('bad', '导出失败：' + res.why
-        + (res.timedOut ? '。可能是杀毒软件在扫刚写的文件（Windows Defender 的云查询不通时会这样），过一会儿再导出一次' : '')
-        + (res.removed ? '。已删掉这个目录，没留半截的一轮' : '。这个目录没删掉：' + root.name + '/' + t.rel + '/，里面是半截的一轮，别拿去复放；下次导出时会再删'));
+        + (res.timedOut ? '。可能是杀毒软件在扫刚写的文件（Windows Defender 的云查询不通时会这样），过一会儿再导出一次' : '') + left);
       return;
     }
     say('ok', '已写入 ' + root.name + '/' + t.rel + '/，' + r.files.length + ' 个文件，读回来核对字节数和 sha256 都一致；写完自检：' + r.files.length + ' 个文件都在、没有多的，sha256 与内存里的一致');

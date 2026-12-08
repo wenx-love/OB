@@ -3,9 +3,15 @@
  *   1. 写入超时：每一步（建目录、写一个文件并读回、自检、删标记）超过 10 秒，提示并删掉半截目录；
  *   2. 失败、中断都清理半截目录：出错、读回核对不上、超时，当场删；关窗口、崩溃这类当场删不了的，靠目录里的标记文件，下次导出时删；
  *   3. 写完自检：目录里正好是这五个文件，每个读回来的字节数和 sha256 与内存里的一致，才算成功。
- * 根因（同日查的）：Chrome 用 File System Access 写完一个文件、关闭时，会给它打「来自网络」的标记（Zone.Identifier），
+ * 根因（同日查的，未证实，记 P1）：Chrome 用 File System Access 写完一个文件、关闭时，会给它打「来自网络」的标记（Zone.Identifier），
  * 这一步会让杀毒软件扫这个文件，扫完 close() 才返回。12-08 10:02 那次，Windows Defender 的云查询一直失败（10:03:38 起），
- * 扫 challenge.js 一直不返回，导出就停在了 challenge.js 之后。
+ * 导出停在了 challenge.js 之后。
+ * 2026-12-08 ob-recover-7a 审查 3e0c449 的 5 条低（都不是假成功），这一版改了：
+ *   ① 当场没删掉目录时，按目录里实际还有没有标记写提示（原来一律写「半截的、下次会删」）；
+ *   ② 标记文件里记下写下的时间（浏览器的钟），清理时按它判断是不是 5 分钟前的，不用文件系统的修改时间（两边的钟可能不一样）；
+ *   ③ 只写一轮的那五个文件：交来的名字不是正好这五个，一个都不写；
+ *   ④ 目录建好先看是不是空的：不空（可能是另一个导出窗口在写同名的一轮）就不写，也不删；
+ *   ⑤ 查目录在不在也限时（dirExists，导出窗口用）。
  * 纯逻辑，只用到目录句柄的几个方法：导出窗口传真的 FileSystemDirectoryHandle，单测传内存里的假目录
  */
 import { writeOrder } from './round-target.js';
@@ -13,12 +19,18 @@ import { writeOrder } from './round-target.js';
 /** 每一步最多等多久（毫秒） */
 export const STEP_MS = 10_000;
 /**
- * 标记文件写下超过这么久（毫秒）才算没人在写了：一次导出最多 9 步、每步限时 10 秒，5 分钟内的可能是另一个导出窗口正在写，不碰
+ * 标记文件写下超过这么久（毫秒）才算没人在写了：一次导出最多 10 步、每步限时 10 秒，5 分钟内的可能是另一个导出窗口正在写，不碰
  */
 export const STALE_MS = 5 * 60_000;
 /** 写的过程中放在这一轮目录里的标记文件：写完、自检通过才删。下次导出时，带着它、而且写下超过 STALE_MS 的目录是半截的一轮，删掉 */
 export const WRITING_MARK = '.ob-writing';
-const MARK_TEXT = 'OB-Recover 正在写这一轮。写完、自检通过后会删掉这个文件；它还在，说明这一轮是半截的，别拿去复放，下次导出时会删掉这个目录。\n';
+/** 一轮的五个文件（用户定的目录契约） */
+export const ROUND_FILES = ['seed.html', 'seed.header', 'challenge.js', 'round.json', 'round.secret.json'] as const;
+
+/** 标记文件的内容：第一行是写下的时间（浏览器的 Date.now()，毫秒），清理时按它算过了多久 */
+function markText(now: number): string {
+  return now + '\nOB-Recover 正在写这一轮。写完、自检通过后会删掉这个文件；它还在，说明这一轮是半截的，别拿去复放，下次导出时会删掉这个目录。\n';
+}
 
 /** 用到的目录句柄方法（FileSystemDirectoryHandle 的子集） */
 export interface WDir {
@@ -34,7 +46,13 @@ export interface WFile {
 /** 一轮里的一个文件：内容、导出时算的字节数和 sha256 */
 export interface RoundFileLike { name: string; text: string; bytes: number; sha256: string }
 
-export type WriteOutcome = { ok: true; files: number } | { ok: false; why: string; timedOut: boolean; removed: boolean };
+/**
+ * 写的结果。没写成时：removed 是当场删掉了这个目录；没删掉时 left 说目录现在的样子——
+ * marked：带着标记，下次导出时删；unmarked：没有标记（删的那一步还没返回，里面是什么说不准），下次导出不会自动删，要手动删；
+ * untouched：目录原来就有东西，或者不知道目录是不是这次建的，没写、没删；none：一个文件都没写，没建目录
+ */
+export type WriteOutcome = { ok: true; files: number }
+  | { ok: false; why: string; timedOut: boolean; removed: boolean; left?: 'marked' | 'unmarked' | 'untouched' | 'none' };
 
 class StepTimeout extends Error {
   constructor(readonly what: string, readonly ms: number) { super(what + ' 超过 ' + Math.round(ms / 1000) + ' 秒没完成'); }
@@ -74,12 +92,24 @@ async function listNames(dir: WDir): Promise<string[]> {
   return out.sort();
 }
 
+/** 交来的文件名不是正好一轮的五个（缺、多、重名）时，说哪里不对；对的时候 null */
+export function notARound(files: RoundFileLike[]): string | null {
+  const names = files.map((f) => f.name);
+  const missing = ROUND_FILES.filter((n) => !names.includes(n));
+  const extra = names.filter((n) => !(ROUND_FILES as readonly string[]).includes(n));
+  const dup = [...new Set(names.filter((n, i) => names.indexOf(n) !== i))];
+  if (!missing.length && !extra.length && !dup.length) return null;
+  return [missing.length ? '缺 ' + missing.join('、') : '', extra.length ? '多出 ' + extra.join('、') : '', dup.length ? '重名 ' + dup.join('、') : ''].filter(Boolean).join('；');
+}
+
 /**
- * 写完自检：目录里正好是这几个文件（mark 为 true 时另有标记文件），每个读回来的字节数、sha256 与内存里的一致
+ * 写完自检：交来的正好是一轮的五个文件；目录里正好是这五个（mark 为 true 时另有标记文件）；每个读回来的字节数、sha256 与内存里的一致
  * （内存里的：按文件内容现算一遍，也要等于导出时算的 f.sha256）。返回不对的地方，空数组就是通过
  */
 export async function checkRound(dir: WDir, files: RoundFileLike[], mark: boolean): Promise<string[]> {
   const problems: string[] = [];
+  const bad = notARound(files);
+  if (bad) problems.push('交来的不是一轮的五个文件（' + bad + '）');
   const want = files.map((f) => f.name);
   const names = await listNames(dir);
   const missing = want.filter((n) => !names.includes(n));
@@ -100,16 +130,27 @@ export async function checkRound(dir: WDir, files: RoundFileLike[], mark: boolea
 }
 
 /**
- * 在 parent 下建 name 目录，写这一轮。顺序：标记文件 → 各文件（round.json 最后，见 writeOrder）→ 自检（带着标记）→ 删标记 → 再看一遍目录正好五个文件。
- * 任何一步出错、核对不上、超时：删掉 name 目录（删也限时）。删不掉时标记文件还在，下次 sweepHalfRounds 删
+ * 在 parent 下建 name 目录，写这一轮。顺序：核对交来的是那五个文件 → 建目录、看它是空的 → 标记文件 → 各文件（round.json 最后，见 writeOrder）
+ * → 自检（带着标记）→ 删标记 → 再看一遍目录正好五个文件。
+ * 任何一步出错、核对不上、超时：删掉 name 目录（删也限时）；不是这次建的空目录不删。删不掉时按目录里还有没有标记写 left
  */
-export async function writeRound(parent: WDir, name: string, files: RoundFileLike[], stepMs = STEP_MS): Promise<WriteOutcome> {
+export async function writeRound(parent: WDir, name: string, files: RoundFileLike[], stepMs = STEP_MS, now = Date.now()): Promise<WriteOutcome> {
   const step = <T>(p: Promise<T>, what: string) => withTimeout(p, stepMs, what);
+  const bad = notARound(files);
+  if (bad) return { ok: false, why: '交来的不是一轮的五个文件（' + bad + '），一个都没写', timedOut: false, removed: false, left: 'none' };
   let why: string | null = null;
   let timedOut = false;
+  let out: WDir | null = null;
+  /** 目录建好时是空的：失败时才删它（7a 低 ④：别的窗口在写的同名目录不碰） */
+  let mine = false;
   try {
-    const out = await step(parent.getDirectoryHandle(name, { create: true }), '建目录 ' + name);
-    await step(writeText(out, WRITING_MARK, MARK_TEXT), '写标记文件');
+    out = await step(parent.getDirectoryHandle(name, { create: true }), '建目录 ' + name);
+    const before = await step(listNames(out), '看目录是不是空的');
+    if (before.length) {
+      return { ok: false, why: '目录 ' + name + ' 里原来就有东西（' + before.join('、') + '），可能是另一个导出窗口在写同名的一轮；没写，也没删', timedOut: false, removed: false, left: 'untouched' };
+    }
+    mine = true;
+    await step(writeText(out, WRITING_MARK, markText(now)), '写标记文件');
     for (const f of writeOrder(files)) {
       if (!(await step(writeAndCheck(out, f), '写 ' + f.name))) { why = '写完读回来核对不上：' + f.name; break; }
     }
@@ -128,8 +169,20 @@ export async function writeRound(parent: WDir, name: string, files: RoundFileLik
     why = timedOut ? (e as Error).message + '（停在这一步）' : '写的时候出错：' + (e instanceof Error ? e.message : String(e));
   }
   if (!why) return { ok: true, files: files.length };
+  // 建目录、看目录那两步就没成：不知道目录是不是这次建的空目录，不删
+  if (!mine) return { ok: false, why, timedOut, removed: false, left: out ? 'untouched' : 'none' };
   const removed = await withTimeout(parent.removeEntry(name, { recursive: true }), stepMs, '删半截目录').then(() => true, () => false);
-  return { ok: false, why, timedOut, removed };
+  if (removed) return { ok: false, why, timedOut, removed };
+  // 没删掉：看目录里现在还有没有标记（7a 低 ①：删标记那一步超时、后来又删成了，目录里就没有标记，下次不会自动删）
+  const marked = await withTimeout(out!.getFileHandle(WRITING_MARK), stepMs, '看标记').then(() => true, () => false);
+  return { ok: false, why, timedOut, removed, left: marked ? 'marked' : 'unmarked' };
+}
+
+/** 标记写下的时间：先读第一行记的浏览器时间（7a 低 ②）；读不出来（内容坏了）才用文件的修改时间 */
+async function markedAt(fh: WFile): Promise<number> {
+  const f = await fh.getFile();
+  const m = /^(\d{10,})\n/.exec(new TextDecoder().decode(await f.arrayBuffer()));
+  return m ? Number(m[1]) : f.lastModified;
 }
 
 /**
@@ -145,11 +198,16 @@ export async function sweepHalfRounds(rounds: WDir, stepMs = STEP_MS, now = Date
     })(), stepMs, '列出 rounds 目录');
   } catch { return { removed, left, busy }; }
   for (const d of dirs) {
-    const at = await withTimeout(d.h.getFileHandle(WRITING_MARK).then((fh) => fh.getFile()), stepMs, '看标记').then((f) => f.lastModified, () => null);
+    const at = await withTimeout(d.h.getFileHandle(WRITING_MARK).then(markedAt), stepMs, '看标记').then((t) => t, () => null);
     if (at === null) continue;
     if (now - at < STALE_MS) { busy.push(d.name); continue; }
     const ok = await withTimeout(rounds.removeEntry(d.name, { recursive: true }), stepMs, '删半截目录').then(() => true, () => false);
     (ok ? removed : left).push(d.name);
   }
   return { removed, left, busy };
+}
+
+/** 查 parent 下有没有叫 name 的目录，限时（7a 低 ⑤）。超时抛出「查目录 X 超过 N 秒没完成」，由调用方报出来 */
+export function dirExists(parent: WDir, name: string, stepMs = STEP_MS): Promise<boolean> {
+  return withTimeout(parent.getDirectoryHandle(name).then(() => true, () => false), stepMs, '查目录 ' + name);
 }
