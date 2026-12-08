@@ -25,6 +25,7 @@ import { traverse } from './transforms/_common.js';
 import { parseCode } from './parser.js';
 import type { RuntimeValue } from '../extension/debugger/capture-types.js';
 import { arrayTables, arrayTableReads, tableElementText, type ArrayTable, type TableRead } from './array-tables.js';
+import { GLOBAL_IDIOM_NAMES, globalIdiomRefs } from './global-object-idiom.js';
 
 /** 沙箱里允许引用的全局名字：只有确定性的内置对象与函数（没有 Date、Math.random 以外的随机源也不行——Math 整体放行，但运行时核对会兜底） */
 export const SANDBOX_SAFE_GLOBALS = new Set([
@@ -114,12 +115,13 @@ interface StmtRefs {
 function refsOf(stmt: NodePath, programScope: any): StmtRefs {
   const inside = (p: NodePath | null | undefined): boolean => { for (let q: NodePath | null | undefined = p; q; q = q.parentPath) if (q.node === stmt.node) return true; return false; };
   const out: StmtRefs = { top: new Set(), globals: new Set(), bound: new Map(), evalOrWith: false };
+  const special: NodePath[] = [];
   const visit = (p: NodePath): void => {
     const name = (p.node as t.Identifier).name;
     // 普通函数里的 arguments 是隐式的局部变量，作用域分析里没有它的绑定
     if (name === 'arguments' && p.getFunctionParent()) return;
     const b = p.scope.getBinding(name);
-    if (!b) out.globals.add(name);
+    if (!b) { if (GLOBAL_IDIOM_NAMES.has(name)) special.push(p); else out.globals.add(name); }
     // 切出的是函数体时：那个函数的参数、函数表达式自己的名字不是函数体里的声明，沙箱里没有
     else if (b.scope === programScope) { if (b.kind === 'param' || b.kind === 'local') { out.globals.add(name); out.bound.set(name, b); } else out.top.add(name); }
     // 2026-12-01：解码函数在函数体里（政采云：整段 OB 包在 (function(){…})() 里）时，外层函数的变量不在沙箱里，按外部引用处理
@@ -144,6 +146,11 @@ function refsOf(stmt: NodePath, programScope: any): StmtRefs {
       if (t.isIdentifier(p.node.callee, { name: 'eval' })) out.evalOrWith = true;
     },
   } as any);
+  // 「取全局对象」写法里的 Function、window 不算页面环境（见 globalIdiomRefs）；其余的照旧
+  if (special.length > 0) {
+    const ok = globalIdiomRefs(special, (k) => SANDBOX_SAFE_GLOBALS.has(k));
+    for (const p of special) if (!ok.has(p.node)) out.globals.add((p.node as t.Identifier).name);
+  }
   // 语句本身是函数声明时，它的名字不是引用
   return out;
 }

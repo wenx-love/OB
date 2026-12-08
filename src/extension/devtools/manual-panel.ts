@@ -2133,6 +2133,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const frame: GlobalFrame = { index: -1, pauseId: -1, callFrameId: '', functionName: '', scriptId, scriptUrl: script.url, location: { lineNumber: 0, columnNumber: 0 }, scopeTypes: [], contextId: script.executionContextId };
     const waiting: CallSiteChoice[] = [];
     const notTop: string[] = [];
+    // 2026-12-08 birdreport：在顶层、但切出的代码引用了页面环境（或有 eval、with），原来也算进 notTop，日志说成「不在脚本顶层」
+    const needsPage: string[] = [];
     const seen = new Set<string>();
     // ES module：顶层的名字不在全局上。用模块顶层、从不重新赋值的函数找到模块作用域，在那里求值（沙箱计划给出这些函数）
     let inModule = false;
@@ -2149,7 +2151,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       const top = sandboxPlans.get(pk0)!;
       if (!top.ok) {
         if (top.code === 'parse-failed') return; // 脚本解析不了：和原来一样不做
-        notTop.push(cand.name as string);
+        if (top.code === 'not-top-level') notTop.push(cand.name as string);
+        else needsPage.push('解码函数 ' + cand.name + ' 不下断点解不了：' + top.message + '。在 Sources 里下断点，可以读到页面这次算出的值');
         continue;
       }
       if (top.module) {
@@ -2171,6 +2174,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     }
     if (waiting.length === 0) {
       if (notTop.length) ctx.log('info', '解码函数 ' + notTop.join('、') + ' 不在脚本顶层（全局读不到）：要在 Sources 里下断点才能解码');
+      for (const l of needsPage) ctx.log('info', l);
       return;
     }
     const where = inModule ? '解码函数在模块脚本的顶层，在页面里按模块里的函数找到模块作用域' : '解码函数在脚本顶层';
@@ -2201,6 +2205,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const okSamples = sampleLines.filter((l) => l.startsWith('✅')).length;
     const lines = ['没有断点：' + where + '，在页面里只读核对（不暂停页面，求值同样禁止副作用）。', ...(okSamples ? ['页面里直接求出 ' + okSamples + ' 个值作为核对样本' + (blockedRoots.size ? '（' + [...blockedRoots].join('、') + ' 调用时会写缓存，页面拒绝求值）' : '')] : blockedRoots.size ? ['在页面里直接求值被拒绝（' + [...blockedRoots].join('、') + ' 调用时会写缓存），改用字符串数组核对'] : []), ...sb.lines];
     if (notTop.length) lines.push('解码函数 ' + notTop.join('、') + ' 不在脚本顶层：要在 Sources 里下断点才能解码它的调用');
+    lines.push(...needsPage);
     // 页面全局变量（Gas = "headers"……）：在脚本的执行上下文里只读地读出值，和解码值一起应用（名字在 Worker 里算）
     // 页面全局变量只在全局上读（模块作用域里的名字不是全局变量）
     await readPageGlobals({ ...frame, moduleAnchors: undefined }, script, null, []).catch(() => undefined);

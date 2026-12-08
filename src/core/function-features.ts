@@ -1,5 +1,6 @@
 import type { NodePath, Binding } from '@babel/traverse';
 import * as t from '@babel/types';
+import { globalIdiomRefs } from './global-object-idiom.js';
 
 /**
  * Phase 3.2：函数静态特征（只读 AST 分析，不执行任何代码）。
@@ -74,6 +75,8 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
   const selfNames = collectSelfNames(fnPath);
   const calledScriptFns = new Set<string>();
   const calledUnbound = new Set<string>();
+  // 调用 Function(…) 的地方：「取全局对象」写法（global-object-idiom.ts）里的不算无法分析的全局函数
+  const functionCalls: NodePath[] = [];
 
   const add = (list: FunctionFeature[], category: FeatureCategory, message: string, node: t.Node): void => {
     if (list.length >= MAX_PER_LIST) return;
@@ -94,6 +97,10 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
    * 再 new d(l).m()。这里的 this 是函数内 new 出来的对象，写它不影响函数外部。条件：this 所在的（非箭头）函数在被分析的函数里面，
    * 它是局部绑定 d 的值或 d.prototype.m 的值，而 d 在被分析的函数里只出现在 new d(…) 和 d.prototype 里（没有被当普通函数调用、没有传出去）
    */
+  // d.prototype，或 d['prototype']（2026-12-08 birdreport aes.util.js：老版本 obfuscator.io 把属性都写成方括号，
+  // self-defending 是 _0x5b30a4['prototype']['checkState']=function(){…this…}，原来认不出、104 个解码值全被拦下）
+  const isPrototypeOf = (m: t.Node): m is t.MemberExpression => t.isMemberExpression(m) && t.isIdentifier(m.object)
+    && (m.computed ? t.isStringLiteral(m.property, { value: 'prototype' }) : t.isIdentifier(m.property, { name: 'prototype' }));
   const localClassOf = (fn: NodePath<any>): boolean => {
     if (fn.node === fnPath.node || !fn.findParent((q) => q.node === fnPath.node)) return false;
     let name: string | null = null;
@@ -103,7 +110,7 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
     else if (par?.isVariableDeclarator() && par.node.init === fn.node && t.isIdentifier(par.node.id)) { name = par.node.id.name; scope = par.scope; }
     else if (par?.isAssignmentExpression({ operator: '=' }) && par.node.right === fn.node && t.isMemberExpression(par.node.left)) {
       const obj = par.node.left.object;
-      if (t.isMemberExpression(obj) && t.isIdentifier(obj.object) && t.isIdentifier(obj.property, { name: 'prototype' }) && !obj.computed) { name = obj.object.name; scope = par.scope; }
+      if (isPrototypeOf(obj)) { name = (obj.object as t.Identifier).name; scope = par.scope; }
     }
     if (!name || !scope) return false;
     const b = scope.getBinding(name);
@@ -111,7 +118,7 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
     return b.referencePaths.every((r) => {
       const pp = r.parentPath;
       if (pp?.isNewExpression() && pp.node.callee === r.node) return true;
-      return !!pp?.isMemberExpression() && pp.node.object === r.node && !pp.node.computed && t.isIdentifier(pp.node.property, { name: 'prototype' });
+      return !!pp?.isMemberExpression() && pp.node.object === r.node && isPrototypeOf(pp.node);
     });
   };
   const checkWrite = (root: t.Identifier | t.ThisExpression | null, viaMember: boolean, p: NodePath<any>, node: t.Node, how: string): void => {
@@ -175,11 +182,16 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
       } else if (t.isIdentifier(callee)) {
         const b = p.scope.getBinding(callee.name);
         if (b && !isLocal(b)) calledScriptFns.add(callee.name);
+        else if (!b && callee.name === 'Function') functionCalls.push(p.get('callee') as NodePath);
         else if (!b && !PURE_GLOBAL_CALLS.has(callee.name) && !TIME_GLOBALS.has(callee.name) && !ENV_GLOBALS.has(callee.name) && !IO_GLOBALS.has(callee.name) && callee.name !== 'crypto') calledUnbound.add(callee.name);
       }
     },
   });
 
+  if (functionCalls.length > 0) {
+    const ok = globalIdiomRefs(functionCalls, (k) => PURE_GLOBAL_CALLS.has(k));
+    if (functionCalls.some((p) => !ok.has(p.node))) calledUnbound.add('Function');
+  }
   if (calledScriptFns.size > 0) {
     add(notes, 'calls-script-function', `调用了脚本内其他函数：${Array.from(calledScriptFns).slice(0, 8).join(', ')}（静态检查不追踪它们的内部行为）`, fnPath.node);
   }
