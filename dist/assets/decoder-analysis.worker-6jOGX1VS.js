@@ -44855,6 +44855,7 @@ function globalIdiomRefs(special, safeName, readOnly2) {
     if (ok) out.add(p.node);
   }
   const writes = [];
+  const covered = /* @__PURE__ */ new Set();
   if (readOnly2) {
     const flowedNodes = new Set(flowed.map((q) => q.node));
     const isSite = (q) => flowedNodes.has(q.node);
@@ -44874,16 +44875,20 @@ function globalIdiomRefs(special, safeName, readOnly2) {
       while ((top.parentPath.isMemberExpression() || top.parentPath.isOptionalMemberExpression()) && top.key === "object") top = top.parentPath;
       const w = writeTargetOf(top);
       if (w) {
+        covered.add(w.node);
         if (!(top === m && fillAt(m, isSite))) report(w.node, w.how, name, top !== m);
         continue;
       }
       if (top !== m && top.key === "callee" && top.parentPath.isCallExpression()) {
         const last = memberName$3(top.node);
-        if (last !== null && readOnly2.mutating(last)) report(top.parentPath.node, `调用 .${last}()`, name, true);
+        if (last !== null && readOnly2.mutating(last)) {
+          covered.add(top.parentPath.node);
+          report(top.parentPath.node, `调用 .${last}()`, name, true);
+        }
       }
     }
   }
-  return { excused: out, writes };
+  return { excused: out, writes, covered };
 }
 const SANDBOX_SAFE_GLOBALS = /* @__PURE__ */ new Set([
   "undefined",
@@ -45451,6 +45456,7 @@ function analyzeFunctionFeatures(fnPath) {
   const calledScriptFns = /* @__PURE__ */ new Set();
   const calledUnbound = /* @__PURE__ */ new Set();
   const idiomRefs = [];
+  const aliasWrites = [];
   const functionCalls = [];
   const add = (list, category, message, node2) => {
     if (list.length >= MAX_PER_LIST) return;
@@ -45548,6 +45554,39 @@ function analyzeFunctionFeatures(fnPath) {
     const c = classes2.get(b) ?? null;
     return c && c.fns.has(fn.node) ? c : null;
   };
+  const aliasOf = (b, seen = /* @__PURE__ */ new Set()) => {
+    if (seen.has(b) || seen.size > 8 || !["var", "let", "const"].includes(b.kind)) return null;
+    seen.add(b);
+    const values = [];
+    if (b.path.isVariableDeclarator() && libExports$2.isIdentifier(b.path.node.id) && b.path.node.init) values.push(b.path.get("init"));
+    for (const w of b.constantViolations) if (w.isAssignmentExpression({ operator: "=" }) && libExports$2.isIdentifier(w.node.left)) values.push(w.get("right"));
+    let self2 = null;
+    for (const v of values) {
+      let name = null;
+      let call = false;
+      if (v.isIdentifier()) name = v.node.name;
+      else if (v.isMemberExpression() || v.isOptionalMemberExpression()) {
+        const r = rootOf$1(v.node);
+        if (r && libExports$2.isIdentifier(r)) name = r.name;
+      } else if (v.isCallExpression() && v.node.arguments.length === 0 && libExports$2.isIdentifier(v.node.callee)) {
+        name = v.node.callee.name;
+        call = true;
+      }
+      if (name === null) continue;
+      const vb = v.scope.getBinding(name);
+      if (call && (!vb || isLocal(vb))) continue;
+      if (vb && isLocal(vb)) {
+        const up = aliasOf(vb, seen);
+        if (up && !selfNames.has(up.name)) return up;
+        if (up) self2 = up;
+        continue;
+      }
+      const hit = { name, bound: !!vb, call };
+      if (!selfNames.has(name)) return hit;
+      self2 = hit;
+    }
+    return self2;
+  };
   const checkWrite = (root, viaMember, p, node2, how, obj) => {
     if (!root) return;
     if (libExports$2.isThisExpression(root)) {
@@ -45562,7 +45601,16 @@ function analyzeFunctionFeatures(fnPath) {
       return;
     }
     const b = p.scope.getBinding(root.name);
-    if (b && isLocal(b)) return;
+    if (b && isLocal(b)) {
+      const a = viaMember ? aliasOf(b) : null;
+      if (!a) return;
+      const what = a.name + (a.call ? "() 给的对象" : "");
+      const via = `${how}：经局部变量 ${root.name}（装着 ${what}）`;
+      if (selfNames.has(a.name)) aliasWrites.push({ node: node2, list: notes, category: "self-memoization", message: `${via}写入函数自身 ${a.name} 的缓存或属性（常见的解码结果缓存写法）` });
+      else if (!a.bound) aliasWrites.push({ node: node2, list: blocking, category: "global-write", message: `${via}写入全局 ${a.name}` });
+      else aliasWrites.push({ node: node2, list: blocking, category: "outer-state-write", message: `${via}写入函数外部变量 ${what}` });
+      return;
+    }
     if (selfNames.has(root.name)) {
       add(notes, "self-memoization", `${how}：写入函数自身 ${root.name} 的缓存或属性（常见的解码结果缓存写法）`, node2);
       return;
@@ -45616,11 +45664,14 @@ function analyzeFunctionFeatures(fnPath) {
       }
     }
   });
+  let covered = /* @__PURE__ */ new Set();
   if (idiomRefs.length > 0) {
     const idiom = globalIdiomRefs(idiomRefs, (k) => PURE_GLOBAL_CALLS.has(k), { fillable: (k) => PURE_GLOBAL_CALLS.has(k), mutating: (k) => MUTATING_METHODS.has(k) });
     for (const w of idiom.writes) add(blocking, "global-write", `${w.how}：经全局对象写入全局 ${w.name}${w.viaMember ? " 的属性" : ""}`, w.node);
+    covered = idiom.covered;
     if (functionCalls.some((p) => !idiom.excused.has(p.node))) calledUnbound.add("Function");
   }
+  for (const w of aliasWrites) if (!covered.has(w.node)) add(w.list, w.category, w.message, w.node);
   if (calledScriptFns.size > 0) {
     add(notes, "calls-script-function", `调用了脚本内其他函数：${Array.from(calledScriptFns).slice(0, 8).join(", ")}（静态检查不追踪它们的内部行为）`, fnPath.node);
   }
