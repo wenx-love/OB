@@ -18,7 +18,10 @@ function credentialWarning(files) {
 const STEP_MS = 1e4;
 const STALE_MS = 5 * 6e4;
 const WRITING_MARK = ".ob-writing";
-const MARK_TEXT = "OB-Recover 正在写这一轮。写完、自检通过后会删掉这个文件；它还在，说明这一轮是半截的，别拿去复放，下次导出时会删掉这个目录。\n";
+const ROUND_FILES = ["seed.html", "seed.header", "challenge.js", "round.json", "round.secret.json"];
+function markText(now) {
+  return now + "\nOB-Recover 正在写这一轮。写完、自检通过后会删掉这个文件；它还在，说明这一轮是半截的，别拿去复放，下次导出时会删掉这个目录。\n";
+}
 class StepTimeout extends Error {
   constructor(what, ms) {
     super(what + " 超过 " + Math.round(ms / 1e3) + " 秒没完成");
@@ -59,8 +62,18 @@ async function listNames(dir) {
   for await (const [name] of dir.entries()) out.push(name);
   return out.sort();
 }
+function notARound(files) {
+  const names = files.map((f) => f.name);
+  const missing = ROUND_FILES.filter((n) => !names.includes(n));
+  const extra = names.filter((n) => !ROUND_FILES.includes(n));
+  const dup = [...new Set(names.filter((n, i) => names.indexOf(n) !== i))];
+  if (!missing.length && !extra.length && !dup.length) return null;
+  return [missing.length ? "缺 " + missing.join("、") : "", extra.length ? "多出 " + extra.join("、") : "", dup.length ? "重名 " + dup.join("、") : ""].filter(Boolean).join("；");
+}
 async function checkRound(dir, files, mark) {
   const problems = [];
+  const bad = notARound(files);
+  if (bad) problems.push("交来的不是一轮的五个文件（" + bad + "）");
   const want = files.map((f) => f.name);
   const names = await listNames(dir);
   const missing = want.filter((n) => !names.includes(n));
@@ -79,13 +92,22 @@ async function checkRound(dir, files, mark) {
   }
   return problems;
 }
-async function writeRound(parent, name, files, stepMs = STEP_MS) {
+async function writeRound(parent, name, files, stepMs = STEP_MS, now = Date.now()) {
   const step = (p, what) => withTimeout(p, stepMs, what);
+  const bad = notARound(files);
+  if (bad) return { ok: false, why: "交来的不是一轮的五个文件（" + bad + "），一个都没写", timedOut: false, removed: false, left: "none" };
   let why = null;
   let timedOut = false;
+  let out = null;
+  let mine = false;
   try {
-    const out = await step(parent.getDirectoryHandle(name, { create: true }), "建目录 " + name);
-    await step(writeText(out, WRITING_MARK, MARK_TEXT), "写标记文件");
+    out = await step(parent.getDirectoryHandle(name, { create: true }), "建目录 " + name);
+    const before = await step(listNames(out), "看目录是不是空的");
+    if (before.length) {
+      return { ok: false, why: "目录 " + name + " 里原来就有东西（" + before.join("、") + "），可能是另一个导出窗口在写同名的一轮；没写，也没删", timedOut: false, removed: false, left: "untouched" };
+    }
+    mine = true;
+    await step(writeText(out, WRITING_MARK, markText(now)), "写标记文件");
     for (const f of writeOrder(files)) {
       if (!await step(writeAndCheck(out, f), "写 " + f.name)) {
         why = "写完读回来核对不上：" + f.name;
@@ -107,8 +129,16 @@ async function writeRound(parent, name, files, stepMs = STEP_MS) {
     why = timedOut ? e.message + "（停在这一步）" : "写的时候出错：" + (e instanceof Error ? e.message : String(e));
   }
   if (!why) return { ok: true, files: files.length };
+  if (!mine) return { ok: false, why, timedOut, removed: false, left: out ? "untouched" : "none" };
   const removed = await withTimeout(parent.removeEntry(name, { recursive: true }), stepMs, "删半截目录").then(() => true, () => false);
-  return { ok: false, why, timedOut, removed };
+  if (removed) return { ok: false, why, timedOut, removed };
+  const marked = await withTimeout(out.getFileHandle(WRITING_MARK), stepMs, "看标记").then(() => true, () => false);
+  return { ok: false, why, timedOut, removed, left: marked ? "marked" : "unmarked" };
+}
+async function markedAt(fh) {
+  const f = await fh.getFile();
+  const m = /^(\d{10,})\n/.exec(new TextDecoder().decode(await f.arrayBuffer()));
+  return m ? Number(m[1]) : f.lastModified;
 }
 async function sweepHalfRounds(rounds, stepMs = STEP_MS, now = Date.now()) {
   const removed = [], left = [], busy2 = [];
@@ -121,7 +151,7 @@ async function sweepHalfRounds(rounds, stepMs = STEP_MS, now = Date.now()) {
     return { removed, left, busy: busy2 };
   }
   for (const d of dirs) {
-    const at = await withTimeout(d.h.getFileHandle(WRITING_MARK).then((fh) => fh.getFile()), stepMs, "看标记").then((f) => f.lastModified, () => null);
+    const at = await withTimeout(d.h.getFileHandle(WRITING_MARK).then(markedAt), stepMs, "看标记").then((t) => t, () => null);
     if (at === null) continue;
     if (now - at < STALE_MS) {
       busy2.push(d.name);
@@ -131,6 +161,9 @@ async function sweepHalfRounds(rounds, stepMs = STEP_MS, now = Date.now()) {
     (ok ? removed : left).push(d.name);
   }
   return { removed, left, busy: busy2 };
+}
+function dirExists(parent, name, stepMs = STEP_MS) {
+  return withTimeout(parent.getDirectoryHandle(name).then(() => true, () => false), stepMs, "查目录 " + name);
 }
 let round = null;
 let root = null;
@@ -225,14 +258,6 @@ function say(cls, text) {
   $("result").append(d);
   return d;
 }
-async function exists(dir, name) {
-  try {
-    await dir.getDirectoryHandle(name);
-    return true;
-  } catch {
-    return false;
-  }
-}
 async function exportNow() {
   if (!round || !root || busy) return;
   busy = true;
@@ -250,12 +275,15 @@ async function exportNow() {
     const swept = await sweepHalfRounds(dir);
     if (swept.removed.length) say("warn", "删掉了上次留下的半截目录：" + swept.removed.join("、"));
     if (swept.left.length) say("bad", "上次留下的半截目录删不掉：" + swept.left.join("、") + "，里面不是完整的一轮，别拿去复放");
+    if (swept.busy.length) say("warn", swept.busy.join("、") + " 带着 5 分钟内放下的标记，可能另一个导出窗口还在写，没碰；它要是半截的，5 分钟后再导出时会删");
     let name = r.dir;
-    for (let n = 2; await exists(dir, name); n++) name = r.dir + "-" + n;
+    for (let n = 2; await dirExists(dir, name); n++) name = r.dir + "-" + n;
     const t = exportTarget(root.name, name);
     const res = await writeRound(dir, name, r.files);
     if (!res.ok) {
-      say("bad", "导出失败：" + res.why + (res.timedOut ? "。可能是杀毒软件在扫刚写的文件（Windows Defender 的云查询不通时会这样），过一会儿再导出一次" : "") + (res.removed ? "。已删掉这个目录，没留半截的一轮" : "。这个目录没删掉：" + root.name + "/" + t.rel + "/，里面是半截的一轮，别拿去复放；下次导出时会再删"));
+      const at = root.name + "/" + t.rel + "/";
+      const left = res.removed ? "。已删掉这个目录，没留半截的一轮" : res.left === "marked" ? "。这个目录没删掉：" + at + "，里面带着标记文件，是半截的一轮，别拿去复放；下次导出时（5 分钟以后）会删" : res.left === "unmarked" ? "。这个目录没删掉：" + at + "，里面已经没有标记文件，是不是完整的一轮说不准（删它的那一步还没返回），别拿去复放；下次导出不会自动删，请手动删掉" : res.left === "untouched" ? "。" + at + " 没动" : "";
+      say("bad", "导出失败：" + res.why + (res.timedOut ? "。可能是杀毒软件在扫刚写的文件（Windows Defender 的云查询不通时会这样），过一会儿再导出一次" : "") + left);
       return;
     }
     say("ok", "已写入 " + root.name + "/" + t.rel + "/，" + r.files.length + " 个文件，读回来核对字节数和 sha256 都一致；写完自检：" + r.files.length + " 个文件都在、没有多的，sha256 与内存里的一致");
