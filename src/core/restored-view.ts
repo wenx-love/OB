@@ -167,6 +167,8 @@ export interface VmInterpreterView {
   streams: string[];
   /** 另一条流经哪些同层取值函数读（原名） */
   operandHelpers: string[];
+  /** 2026-12-08 用户（报告 8.10 第 3 条）：经同一组组长（owner）的同层取值函数（helper）读操作数（原名）；见 jsvmp VmInterpreter.operandVia */
+  operandVia?: { helper: string; owner: string }[];
   /** kindText：逐条记录里写的类别（handlerKindText，和 note、kinds 一个口径） */
   handlers: { labels: (number | string)[]; kind: VmOpKind; detail: string; kindText: string; operands: number; stateParam: string | null; start: number | null; end: number | null; note: string }[];
   histogram: Partial<Record<VmOpKind, number>>;
@@ -833,7 +835,7 @@ export async function buildRestoredView(script: ValidationScript, dry: DryRunRes
       fn: fs0 && fs0.exact && typeof v.fn!.end === 'number' ? { start: fs0.offset, end: Math.max(fs0.offset, mapEnd(v.fn!.end)) } : null,
       fetch: { offset: fo.offset, lineNumber: pos.line - 1, columnNumber: pos.column },
       pc: v.pc, program: v.program, opcode: v.opcode, stack: v.stack, stateBase: v.stateBase, programLength: v.programLength,
-      streams: v.streams, operandHelpers: v.operandHelpers, handlers, histogram: v.histogram, kinds: kindCounts(v), evidence: v.evidence, note,
+      streams: v.streams, operandHelpers: v.operandHelpers, operandVia: v.operandVia, handlers, histogram: v.histogram, kinds: kindCounts(v), evidence: v.evidence, note,
       family: v.family ?? null, calls: v.calls, calledBy: v.calledBy, outsideCalls: v.outsideCalls, unclear: v.unclear, inside: v.inside ?? null,
     });
     changes.push({ kind: 'static', rule: 'jsvmp-interpreter', line: pos.line, column: pos.column, exact: true, original: v.evidence[0], replaced: note });

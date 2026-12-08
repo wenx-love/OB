@@ -48,6 +48,11 @@ export interface VmHandler {
    * 经哪个同层取值函数读的（原名）；节点给说明文字用，还原视图里显示改名之后的名字。取指那条流的读取不在这里
    */
   operandFrom: { stream: string; helper: string | null; program: t.Node; pc: t.Node; helperNode: t.Node | null }[];
+  /**
+   * 2026-12-08 用户（报告 8.10 第 3 条）：operandFrom 里的取值函数不是这个解释器同层的，是同一组组长（这个名字）的同层取值函数
+   * （瑞数 _$_Y、_$$$ 的分支调用 _$lG 的 _$gZ 读操作数）；同层的、没有的为 undefined
+   */
+  operandVia?: string;
   /** 表分发：处理函数里状态对象的参数名（在处理函数里读 pc 要用它）；其余为 null */
   stateParam: string | null;
   /** 处理代码在分析所用源码里的起止 */
@@ -111,6 +116,8 @@ export interface VmInterpreter {
   unclear?: string[];
   /** 词法上套在哪个解释器函数里（最里面那个） */
   inside?: string | null;
+  /** 2026-12-08 用户（报告 8.10 第 3 条）：经同一组组长（owner）的同层取值函数（helper）读操作数（原名） */
+  operandVia?: { helper: string; owner: string }[];
 }
 
 // ── 写法与键 ──
@@ -617,14 +624,15 @@ function relocated(x: t.Node, sub: Map<string, string>): string | null {
  * 没有形参、名字没被改写、函数体只有一句 return，读取就在 return 的值里（别的零参函数，比如做初始化的，不算——ob-recover-cf 的反例）。
  * 只展开一层：不进它里面的嵌套函数，它再调用的函数也不展开。每处调用各算一遍（调用两次就读两个操作数）
  */
-function helperReads(h: RawHandler, level: Scope): { name: string; reads: ProgramRead[]; call: t.CallExpression }[] {
+function helperReads(h: RawHandler, level: Scope | null, accept?: (b: Binding) => boolean): { name: string; reads: ProgramRead[]; call: t.CallExpression }[] {
   const out: { name: string; reads: ProgramRead[]; call: t.CallExpression }[] = [];
   const cache = new Map<t.Node, ProgramRead[]>();
   const check = (p: NodePath<t.CallExpression>) => {
     const c = p.node;
     if (!t.isIdentifier(c.callee) || c.arguments.length !== 0) return;
     const b = p.scope.getBinding(c.callee.name);
-    if (!b || b.scope !== level || b.constantViolations.length > 0 || !b.path.isFunctionDeclaration() || b.path.node.params.length !== 0) return;
+    // accept：同一组的解释器认组长的同层取值函数（按绑定认，见 adoptLeadHelpers）；不给时只认这个解释器同层的
+    if (!b || (accept ? !accept(b) : b.scope !== level) || b.constantViolations.length > 0 || !b.path.isFunctionDeclaration() || b.path.node.params.length !== 0) return;
     const body = b.path.node.body.body;
     const ret = body.length === 1 && t.isReturnStatement(body[0]) ? body[0].argument : null;
     if (!ret) return;
@@ -972,7 +980,13 @@ function pcFromParam(read: ProgramRead, lp: NodePath<t.Loop>, fn: NodePath<t.Fun
 }
 
 /** evaluate 留给 detectInterpreters 的：所在函数、字节码表的绑定、是不是门槛之外按同一组认的候选 */
-const evalExtra = new WeakMap<VmInterpreter, { fn: NodePath<t.Function> | null; table: Binding | null; companion: boolean }>();
+const evalExtra = new WeakMap<VmInterpreter, {
+  fn: NodePath<t.Function> | null; table: Binding | null; companion: boolean;
+  /** 处理分支（带路径）、给它分类用的上下文、解释器循环所在的作用域（找同层取值函数） */
+  raw: RawHandler[]; ctxOf: (h: RawHandler) => ClassifyCtx; level: Scope;
+  /** 门槛用的计数：读操作数的分支、跳转分支 */
+  operandHandlers: number; jumpHandlers: number;
+}>();
 
 /** 解释器函数名字的绑定：函数声明、var f = function…（名字没被改写过才认） */
 function nameBindingOf(fn: NodePath<t.Function>): { name: string; binding: Binding | null; why: string | null } | null {
@@ -1183,6 +1197,62 @@ export function detectInterpreters(ast: t.File): VmInterpreter[] {
  * 2026-12-08 用户（D）：门槛之外按同一组认的候选，只在同一张字节码表（同一个绑定、另一格）里有过了门槛的解释器时留下，lead 写那个解释器；
  * 没有就去掉——没有过门槛的解释器的脚本，结果和原来一样。留下的再算静态可证的调用关系
  */
+/**
+ * 2026-12-08 用户（报告 8.10 第 3 条）：同一组的解释器（瑞数 _$_Y、_$$$）的分支调用组长 _$lG 的同层取值函数 _$gZ 读操作数
+ * （_$gZ 读 _$as[_$_d]）。按绑定认：调用处的名字解析到组长那个取值函数（没被遮住、没被改写）才算。认到的：
+ * 分支的 operands、operandFrom 加上，operandVia 写组长；分支类别按「调用取值函数是读操作数」重新归；依据第 3 条照实写。
+ * 门槛在这之前已经判完，不受影响。返回组长名、取值函数名、这样读的分支数；一个都没有时 null
+ */
+function adoptLeadHelpers(v: VmInterpreter, lead: VmInterpreter): { owner: string; helpers: string[]; handlers: number } | null {
+  const xl = evalExtra.get(lead)!, xv = evalExtra.get(v)!;
+  const owner = lead.fnName ?? lead.program;
+  // 组长的同层取值函数：绑定 → 名字、它读的那条流
+  const helpers = new Map<Binding, { name: string; programKey: string }>();
+  for (const h of lead.handlers) for (const o of h.operandFrom) {
+    if (!o.helper) continue;
+    const b = xl.level.getBinding(o.helper);
+    const pk = keyOf(o.program);
+    if (b && pk && !helpers.has(b)) helpers.set(b, { name: o.helper, programKey: pk });
+  }
+  if (!helpers.size) return null;
+  const used = new Set<string>(), streams = new Set<string>();
+  let n = 0;
+  xv.raw.forEach((rh, i) => {
+    const got = helperReads(rh, null, (b) => helpers.has(b));
+    const from: VmHandler['operandFrom'] = [];
+    for (const g of got) {
+      const pk = [...helpers.values()].find((x) => x.name === g.name)?.programKey;
+      for (const r of g.reads) {
+        if (r.programKey !== pk || !advances(r)) continue;
+        from.push({ stream: r.programKey + '[' + r.pcKey + ']', helper: g.name, program: r.program, pc: r.pc, helperNode: g.call.callee });
+      }
+    }
+    if (!from.length) return;
+    const vh = v.handlers[i];
+    vh.operands += from.length;
+    vh.operandFrom = [...vh.operandFrom, ...from];
+    vh.operandVia = owner;
+    const c = classify(rh, { ...xv.ctxOf(rh), getters: new Set(from.map((o) => o.helper!)) });
+    vh.kind = c.kind; vh.detail = c.detail; vh.detailNode = c.detailNode ?? null;
+    for (const o of from) { used.add(o.helper!); streams.add(o.stream); }
+    n++;
+  });
+  if (!n) return null;
+  // 类别计数、流、依据第 3 条（读操作数那条）跟着改
+  const histogram: Partial<Record<VmOpKind, number>> = {};
+  for (const h of v.handlers) histogram[h.kind] = (histogram[h.kind] ?? 0) + 1;
+  v.histogram = histogram;
+  for (const st of streams) if (!v.streams.includes(st)) v.streams.push(st);
+  v.operandVia = [...used].map((helper) => ({ helper, owner }));
+  // 依据第 1 条：取指那条之外另有操作数流时，和过了门槛的双流解释器一样写「取指 X / 操作数 Y」
+  if (v.evidence[0]?.startsWith('取指 ') && !v.evidence[0].includes(' / 操作数 ')) v.evidence[0] = '取指 ' + v.streams[0] + ' / 操作数 ' + v.streams.slice(1).join('、');
+  const line = n + ' 个分支经 ' + owner + ' 的同层 ' + [...used].join('、') + ' 从 ' + [...streams].join('、') + ' 读操作数';
+  const at = v.evidence.findIndex((e) => / 个分支从字节码读操作数/.test(e));
+  if (at >= 0) v.evidence[at] = xv.operandHandlers === 0 ? line : v.evidence[at] + '；另有 ' + line;
+  else v.evidence.push(line);
+  return { owner, helpers: [...used], handlers: n };
+}
+
 function withFamilies(all: VmInterpreter[]): VmInterpreter[] {
   const gated = all.filter((v) => !evalExtra.get(v)!.companion);
   // 同一处取指只算一次（候选没记 seenFetch，别的分发写法可能又认到它）
@@ -1195,6 +1265,12 @@ function withFamilies(all: VmInterpreter[]): VmInterpreter[] {
     if (!lead) return false;
     v.family!.lead = lead.fnName ?? lead.program;
     fetched.add(v.fetch);
+    const via = adoptLeadHelpers(v, lead);
+    const x2 = evalExtra.get(v)!;
+    const where = '字节码取自 ' + v.family!.table + '[' + v.family!.slot + ']，指令指针的初值是函数的参数，和过了门槛的解释器用同一张表 ' + v.family!.table + '，按同一组认';
+    v.evidence.push(via
+      ? '单独看没过门槛（门槛只数直接读字节码、或经本函数同层取值函数读操作数的分支，这里的 ' + via.handlers + ' 个分支经外层 ' + via.owner + ' 的 ' + via.helpers.join('、') + ' 读，不算进去；' + x2.jumpHandlers + ' 个跳转）；' + where
+      : '单独看没过门槛（' + x2.operandHandlers + ' 个分支从字节码读操作数、' + x2.jumpHandlers + ' 个跳转）；' + where);
     return true;
   });
   if (out.length > 1) linkInterpreters(out);
@@ -1307,7 +1383,6 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
     ...(programLength === null ? ['字节码运行时组装，长度未知'] : []),
     ...(literal?.numeric ? ['字节码是源码里写死的 ' + literal.length + ' 个数字'] : []),
     ...(entryOf(r.read, r.fetchStmt) !== null ? ['从字节码的第 ' + entryOf(r.read, r.fetchStmt) + ' 个开始执行'] : []),
-    ...(companion ? ['单独看没过门槛（' + operandHandlers + ' 个分支从字节码读操作数、' + jumpHandlers + ' 个跳转）；字节码取自 ' + slot!.table + '[' + slot!.slot + ']，指令指针的初值是函数的参数，和过了门槛的解释器用同一张表 ' + slot!.table + '，按同一组认'] : []),
   ];
   let stackNode = stackKey ? findKeyNode(raw, stackKey, (h) => subOf(h)) : null;
   // 表分发：栈是状态对象的属性，显示时接在取指处的状态对象节点后面（改名后跟着变）
@@ -1337,7 +1412,9 @@ function evaluate(kind: VmInterpreter['dispatch'], raw: RawHandler[], r: Resolve
     programLength,
     family: slot ? { table: slot.table, slot: slot.slot, lead: null } : null,
   };
-  evalExtra.set(vm, { fn, table: slot?.binding ?? null, companion });
+  evalExtra.set(vm, { fn, table: slot?.binding ?? null, companion, raw, level,
+    ctxOf: (h) => ({ programKey, pcKey, stackKey, registers, consts, sub: subOf(h), functionHandlers: kind === 'table', getters: new Set() }),
+    operandHandlers, jumpHandlers });
   return vm;
 }
 
@@ -1429,7 +1506,14 @@ function pureOperandReads(stmts: t.Node[], helpers: Set<string>): { targets: t.I
 
 /** 逐条记录里写的分支类别：和 handlerNote、kindCounts 一个口径（读操作数的分类在 classify 里，2026-12-07） */
 export function handlerKindText(h: VmHandler): string {
+  // 2026-12-08 用户（报告 8.10 第 3 条）：经同一组组长的取值函数读的，标「读操作数（经 _$gZ）」
+  if (h.operandVia && h.kind === 'operand') return VM_KIND_TEXT.operand + '（经 ' + viaHelpers(h).join('、') + '）';
   return VM_KIND_TEXT[h.kind] + (h.detail ? ' ' + h.detail : '');
+}
+
+/** 分支经组长的哪些取值函数读操作数（原名） */
+function viaHelpers(h: VmHandler): string[] {
+  return [...new Set((h.operandFrom ?? []).map((o) => o.helper).filter((x): x is string => !!x))];
 }
 
 /** 分支类别的计数（显示用，多的在前） */
@@ -1457,6 +1541,11 @@ export function handlerNote(h: VmHandler, show?: (n: t.Node) => string): string 
   const operand = h.kind === 'operand';
   const only = getterOnlyTargets(h);
   const into = only ? (only.plain ? '存入 ' : '，算出的值存入 ') + only.targets.map((id) => name(id, id.name)).join('、') : '';
+  // 2026-12-08 用户（报告 8.10 第 3 条）：经同一组组长的同层取值函数读的（瑞数 _$_Y、_$$$ 经 _$lG 的 _$gZ）
+  if (h.operandVia) {
+    return head + '：读操作数（经 ' + helpers.join('、') + '）' + (operand ? '' : '，' + kind) + '，读 ' + h.operands + ' 个操作数' + into + '，'
+      + (main ? main + ' 个来自取指那条流，' + from.length + ' 个' : '') + '来自 ' + streams.join('、') + '，' + helpers.join('、') + ' 是 ' + h.operandVia + ' 的同层取值函数';
+  }
   return head + '：' + (operand ? '' : kind + '，') + '读 ' + h.operands + ' 个操作数' + into + '，' + (main ? main + ' 个来自取指那条流，' + from.length + ' 个' : '')
     + '来自 ' + streams.join('、') + (helpers.length ? '，经同层 ' + helpers.join('、') + ' 读取' : '');
 }

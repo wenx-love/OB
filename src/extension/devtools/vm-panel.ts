@@ -188,7 +188,9 @@ export function initVmPanel(ctx: VmPanelCtx) {
       });
       line1.appendChild(go);
       // 双流解释器（瑞数）：操作码一条流、操作数另一条流，两条都写出来
-      const operand = v.streams && v.streams.length > 1 ? ' / 操作数 ' + v.streams.slice(1).join('、') + (v.operandHelpers?.length ? '（经同层 ' + v.operandHelpers.join('、') + ' 读取）' : '') : '';
+      // 2026-12-08 用户（报告 8.10 第 3 条）：同一组的（瑞数 _$_Y）经组长的同层取值函数读，写「经 _$lG 的同层 _$gZ 读取」
+      const via = v.operandVia?.length ? [...new Set(v.operandVia.map((o) => o.owner))].map((o) => o + ' 的同层 ' + v.operandVia!.filter((x) => x.owner === o).map((x) => x.helper).join('、')).join('；') : '';
+      const operand = v.streams && v.streams.length > 1 ? ' / 操作数 ' + v.streams.slice(1).join('、') + (v.operandHelpers?.length ? '（经同层 ' + v.operandHelpers.join('、') + ' 读取）' : via ? '（经 ' + via + ' 读取）' : '') : '';
       const line2 = el('div', 'vm-item-sub', '指令指针 ' + v.pc + '，取指 ' + v.opcode + operand + (v.stack ? '，栈 ' + v.stack : '') + (v.programLength !== null ? '，字节码 ' + v.programLength + ' 项' : '，字节码运行时组装，长度未知'));
       const hist = (v.kinds ?? Object.entries(v.histogram).sort((a, b) => b[1] - a[1]).map(([k, n]) => [VM_KIND_TEXT[k as keyof typeof VM_KIND_TEXT], n] as [string, number])).map(([k, n]) => k + ' ' + n).join('、');
       const line3 = el('div', 'vm-item-sub', '分支类别（按代码形状推测）：' + hist);
