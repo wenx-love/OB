@@ -486,7 +486,9 @@ interface ProgramFacts {
   dynamic: boolean;
   /**
    * 在全局作用域里跑字符串代码：Function(…)、new Function(…)、不是直接调用的 eval（(0, eval)(…)、var e = eval、window.eval(…)）、
-   * setTimeout("…")、x.constructor("…")。经典脚本顶层声明的变量（var / let / const）它们都碰得到，函数里的碰不到
+   * setTimeout("…")、x.constructor("…")。拿到 Function 构造函数的写法数不完（var F = Function、Function.call(…)、Reflect.construct(Function, …)、
+   * var C = f.constructor、f["constr" + "uctor"](…)），所以 Function、x.constructor、名字可能是这几个的 x[k] 只要拿去用了都算（ctorEscapes）。
+   * 经典脚本顶层声明的变量（var / let / const）它们都碰得到，函数里的碰不到
    */
   globalCode: boolean;
   /**
@@ -500,8 +502,18 @@ interface ProgramFacts {
   /** 全局对象上算出来的名字（window[k]）：只知道开头的（"cb_" + n）记开头，什么都不知道的记 '' */
   writePrefixes: string[];
   readPrefixes: string[];
-  /** 本脚本给 console、console.X、JSON、JSON.stringify 赋过值：它们不算只读 */
+  /**
+   * 共用的对象（Object、JSON、console、CryptoJS 这类全局变量，它们的成员，经变量、形参转手的）上算出来的成员名（Object["free" + "ze"] = …）：
+   * root 是链最前面的全局变量名，'' 是不知道
+   */
+  memberPrefixes: { root: string; prefix: string }[];
+  /** 本脚本给 console、console.X、JSON、JSON.stringify 赋过值（window["con" + "sole"] = … 也算）：它们不算只读 */
   printReplaced: boolean;
+  /**
+   * Object.prototype 可能被本脚本改过：Object.prototype、x.__proto__、Object.getPrototypeOf(…) 拿去写成员、存进变量、传给函数（defineProperty……），
+   * 或者用过 __defineGetter__ / __defineSetter__。改过就不信读字面量里没有的键（原型上的 getter）、JSON.stringify（原型上的 toJSON）
+   */
+  protoTouched: boolean;
   module: boolean;
 }
 const programFacts = new WeakMap<t.Node, ProgramFacts>();
@@ -521,6 +533,12 @@ function harmlessRead(q: NodePath): boolean {
     const call = up.parentPath;
     return !!call && (call.isCallExpression() || call.isOptionalCallExpression()) && call.node.callee === up.node;
   }
+  return inertUse(q);
+}
+/** 只拿来比较、判断真假、看类型，或者单独一句：值本身没被拿去用 */
+function inertUse(q: NodePath): boolean {
+  const up = q.parentPath;
+  if (!up) return false;
   if (up.isBinaryExpression() && /^(===|!==|==|!=|<|<=|>|>=|instanceof|in)$/.test(up.node.operator)) return true;
   if (up.isUnaryExpression() && /^(typeof|!|void)$/.test(up.node.operator)) return true;
   if (up.isExpressionStatement()) return true;
@@ -544,24 +562,190 @@ function keyPrefix(q: NodePath, n: t.Node, F: ProgramFacts, depth = 0): string {
 }
 const hits = (name: string, prefixes: string[]): boolean => prefixes.some((p) => name.startsWith(p));
 const stringish = (n: t.Node | undefined): boolean => !!n && (t.isStringLiteral(n) || t.isTemplateLiteral(n) || (t.isBinaryExpression(n) && n.operator === '+'));
+/** 拿到手就能在全局作用域里跑字符串代码的成员名：x.constructor（函数的是 Function）、window.Function、window.eval */
+const CODE_RUNNERS = ['constructor', 'Function', 'eval'];
+/**
+ * 交给 Function / eval 也跑不出代码的参数：数字、true / false、null、函数和类（转成字符串是一段不调用的声明，eval 不跑不是字符串的）、
+ * 只有数据的对象字面量（转成 "[object Object]"）
+ */
+function inertArg(n: t.Node): boolean {
+  if (t.isNumericLiteral(n) || t.isBooleanLiteral(n) || t.isNullLiteral(n) || t.isFunctionExpression(n) || t.isArrowFunctionExpression(n) || t.isClassExpression(n)) return true;
+  return t.isObjectExpression(n) && n.properties.every((x) => t.isObjectProperty(x) && !x.computed
+    && !/^(toString|valueOf|__proto__)$/.test(t.isIdentifier(x.key) ? x.key.name : t.isStringLiteral(x.key) ? x.key.value : ''));
+}
+const callOf = (c: NodePath | null | undefined, callee: t.Node): c is NodePath<t.CallExpression | t.OptionalCallExpression | t.NewExpression> =>
+  !!c && (c.isCallExpression() || c.isOptionalCallExpression() || c.isNewExpression()) && c.node.callee === callee;
+/**
+ * q 的值可能是 Function 构造函数（或 eval）：这样用它能不能跑字符串代码。带着可能是代码的参数调用、new；读 .call / .apply / .bind、别的成员；
+ * 赋给变量、传参、放进数组对象、返回……都算。只比较、看类型、判断真假、单独一句、读 .prototype / .name / .length、写它的成员、
+ * 不带参数（或只带 inertArg）调用的不算。
+ * callsOnly：名字一点不知道的 x[k]，和 window[k](…) 一样只算带着字符串代码的调用（x[k]("…")、x[k].call(null, "…")、
+ * 只赋值一次、初值是字符串的变量也算）；拿去存、传，参数是别的值（JSONP 的 window[cb](data)）的不算
+ */
+function ctorEscapes(q: NodePath, callsOnly = false): boolean {
+  const up = q.parentPath;
+  if (!up) return false;
+  const args = (c: NodePath<t.CallExpression | t.OptionalCallExpression | t.NewExpression>): NodePath[] => c.get('arguments') as NodePath[];
+  if (callOf(up, q.node)) return callsOnly ? args(up).some(codeArg) : !(up.node.arguments as t.Node[]).every(inertArg);
+  if ((up.isMemberExpression() || up.isOptionalMemberExpression()) && up.node.object === q.node) {
+    if (written(up)) return false;
+    const m = memberName(up.node as t.MemberExpression);
+    if (m === 'call' || m === 'apply' || m === 'bind') {
+      if (!callsOnly) return true;
+      const c = up.parentPath;
+      if (!callOf(c, up.node)) return false;
+      const rest = args(c).slice(1);
+      // x[k].apply(null, ["…"])
+      return m === 'apply' ? rest.some((a) => a.isArrayExpression() && (a.get('elements') as NodePath[]).some((e) => !!e.node && codeArg(e))) : rest.some(codeArg);
+    }
+    return !callsOnly && !(m !== null && /^(prototype|name|length)$/.test(m));
+  }
+  return !callsOnly && !inertUse(q);
+}
+/** 可能是一段代码的参数：写死的字符串（拼起来的、模板），或者只赋值一次、初值是这种的变量 */
+function codeArg(a: NodePath): boolean {
+  if (stringish(a.node)) return true;
+  if (!a.isIdentifier()) return false;
+  const b = a.scope.getBinding(a.node.name);
+  return !!b?.constant && b.path.isVariableDeclarator() && t.isIdentifier(b.path.node.id) && stringish(b.path.node.init ?? undefined);
+}
+/** Object.prototype 这类拿到手只读一个成员（.hasOwnProperty、.toString，再拿去 .call）或者拿去比较：改不了它 */
+function protoHarmless(q: NodePath): boolean {
+  const up = q.parentPath;
+  if (up && (up.isMemberExpression() || up.isOptionalMemberExpression()) && up.node.object === q.node) {
+    const m = memberName(up.node as t.MemberExpression);
+    return m !== null && !written(up) && !/^(__defineGetter__|__defineSetter__|__proto__)$/.test(m);
+  }
+  return inertUse(q);
+}
+/**
+ * root.name（console.log、JSON.stringify、Object.freeze、CryptoJS.enc.Hex.stringify）可能被本脚本换过：按名字写过这个成员、
+ * root 本身被换过（console = …、window["con" + "sole"] = …），或者共用对象上算出来的成员名对得上（root 是 '' 时哪个都算）
+ */
+function replacedMember(F: ProgramFacts, root: string, name: string): boolean {
+  return F.written.has(name) || (root !== '' && (F.written.has(root) || hits(root, F.writePrefixes)))
+    || F.memberPrefixes.some((m) => (m.root === '' || root === '' || m.root === root) && name.startsWith(m.prefix));
+}
 
 /** 整个脚本只看一遍（大脚本里成千上万处调用共用） */
 function factsOf(p: NodePath): ProgramFacts {
   const prog = p.scope.getProgramParent().path;
   const had = programFacts.get(prog.node);
   if (had) return had;
-  const F: ProgramFacts = { dynamic: false, globalCode: false, written: new Set(), read: new Set(), writePrefixes: [], readPrefixes: [], printReplaced: false,
-    module: (prog.node as t.Program).sourceType === 'module' };
+  const F: ProgramFacts = { dynamic: false, globalCode: false, written: new Set(), read: new Set(), writePrefixes: [], readPrefixes: [], memberPrefixes: [],
+    printReplaced: false, protoTouched: false, module: (prog.node as t.Program).sourceType === 'module' };
   /** 算出来的名字，看完整个脚本再求开头（keyPrefix 要用 written、globalCode） */
   const keys: { q: NodePath; n: t.Node; write: boolean }[] = [];
+  /** 共用对象上算出来的成员名（写），同上 */
+  const memberKeys: { q: NodePath; n: t.Node; root: string }[] = [];
+  /** 名字算出来的 x[k]、Reflect.get(x, k)，拿去用了（ctorEscapes）：名字可能是 constructor / Function / eval 的，就是拿到了 Function 或 eval */
+  const ctorKeys: { q: NodePath; n: t.Node }[] = [];
   const unbound = (q: NodePath, name: string): boolean => !q.scope.hasBinding(name, { noGlobals: true });
-  const isGlobalObj = (q: NodePath, n: t.Node | null | undefined): boolean => !!n
-    && ((t.isIdentifier(n) && GLOBAL_OBJ.has(n.name) && unbound(q, n.name)) || (t.isThisExpression(n) && !q.getFunctionParent()));
-  /** 本函数里只赋值一次的对象、数组字面量：不会是全局对象 */
+
+  /** 对象、数组字面量里的各个值（套着的字面量往里拆） */
+  const literalValues = (lit: NodePath, out: NodePath[]): void => {
+    const kids = lit.isObjectExpression() ? (lit.get('properties') as NodePath[]).filter((x) => x.isObjectProperty()).map((x) => x.get('value') as NodePath)
+      : lit.isArrayExpression() ? (lit.get('elements') as NodePath[]).filter((x) => !!x.node) : [];
+    for (const k of kids) if (k.isObjectExpression() || k.isArrayExpression()) literalValues(k, out); else out.push(k);
+  };
+  /** 形参在看得见的调用处收到的实参：立即调用的 (function (g) {…})(this)、.call(x, …)，有名字的函数按名字直接调的 */
+  const argsFor = (b: Binding): NodePath[] => {
+    const fn = b.scope.path;
+    if (!fn.isFunction()) return [];
+    const idx = (fn.node.params as t.Node[]).indexOf(b.path.node);
+    if (idx < 0) return [];
+    const calls: { c: NodePath<t.CallExpression>; at: number }[] = [];
+    const up = fn.parentPath;
+    if (up?.isCallExpression() && up.node.callee === fn.node) calls.push({ c: up, at: idx });
+    const callIt = up?.parentPath;
+    if (up?.isMemberExpression() && up.node.object === fn.node && memberName(up.node) === 'call' && callIt?.isCallExpression() && callIt.node.callee === up.node) calls.push({ c: callIt, at: idx + 1 });
+    const id = fn.isFunctionDeclaration() ? fn.node.id : up?.isVariableDeclarator() && up.node.init === fn.node && t.isIdentifier(up.node.id) ? up.node.id : null;
+    const fb = id ? (fn.isFunctionDeclaration() ? fn.parentPath : up)?.scope.getBinding(id.name) : undefined;
+    for (const r of fb?.referencePaths ?? []) {
+      const c = r.parentPath;
+      if (c?.isCallExpression() && c.node.callee === r.node) calls.push({ c, at: idx });
+    }
+    return calls.map(({ c, at }) => (c.get('arguments') as NodePath[])[at]).filter((a): a is NodePath => !!a?.node && !a.isSpreadElement());
+  };
+  /** 变量看得见的取值：声明时的初值（解构字面量的，字面量里的各个值）、后来 = 的、重复声明的初值，形参看 argsFor */
+  const valuesOf = (b: Binding): NodePath[] => {
+    const out: NodePath[] = [];
+    const decl = (d: NodePath): void => {
+      if (!d.isVariableDeclarator()) return;
+      const init = d.get('init') as NodePath;
+      if (!init.node) return;
+      if (t.isIdentifier(d.node.id)) out.push(init);
+      else if (init.isObjectExpression() || init.isArrayExpression()) literalValues(init, out);
+    };
+    decl(b.path);
+    if (b.kind === 'param') out.push(...argsFor(b));
+    for (const c of b.constantViolations) {
+      if (c.isAssignmentExpression({ operator: '=' }) && t.isIdentifier(c.node.left)) out.push(c.get('right') as NodePath);
+      else decl(c);
+    }
+    return out;
+  };
+  /** n 是 base 认得的东西，或者只经过 (a || b)、a ? b : c、(a, b)、(x = a)、变量、形参转手的（每个变量只看一遍） */
+  const via = (q: NodePath, n: t.Node | null | undefined, base: (q: NodePath, n: t.Node) => boolean, memo: Map<Binding, boolean>, depth = 0): boolean => {
+    if (!n || depth > 8) return false;
+    if (base(q, n)) return true;
+    if (t.isLogicalExpression(n)) return via(q, n.left, base, memo, depth + 1) || via(q, n.right, base, memo, depth + 1);
+    if (t.isConditionalExpression(n)) return via(q, n.consequent, base, memo, depth + 1) || via(q, n.alternate, base, memo, depth + 1);
+    if (t.isSequenceExpression(n)) return via(q, n.expressions[n.expressions.length - 1], base, memo, depth + 1);
+    if (t.isAssignmentExpression(n) && n.operator === '=') return via(q, n.right, base, memo, depth + 1);
+    if (!t.isIdentifier(n)) return false;
+    const b = q.scope.getBinding(n.name);
+    if (!b) return false;
+    let v = memo.get(b);
+    if (v === undefined) {
+      memo.set(b, false);
+      v = valuesOf(b).some((x) => via(x, x.node, base, memo, depth + 1));
+      memo.set(b, v);
+    }
+    return v;
+  };
+  const memoGlobal = new Map<Binding, boolean>(), memoShared = new Map<Binding, boolean>(), memoObject = new Map<Binding, boolean>();
+  /** this 是全局对象：经典脚本顶层；非严格模式下直接调用的函数（(function(){ … })()、.call(null / undefined / 全局对象)）里，箭头函数跟外层 */
+  const thisIsGlobal = (q: NodePath): boolean => {
+    let f = q.getFunctionParent();
+    while (f?.isArrowFunctionExpression()) f = f.parentPath?.getFunctionParent() ?? null;
+    if (!f) return true;
+    if (q.isInStrictMode()) return false;
+    const up = f.parentPath;
+    if (up?.isCallExpression() && up.node.callee === f.node) return true;
+    const c = up?.parentPath;
+    if (!(up?.isMemberExpression() && up.node.object === f.node && /^(call|apply)$/.test(memberName(up.node) ?? '') && c?.isCallExpression() && c.node.callee === up.node)) return false;
+    const a0 = c.node.arguments[0] as t.Node | undefined;
+    return !a0 || t.isNullLiteral(a0) || t.isIdentifier(a0, { name: 'undefined' }) || isGlobalObj(c, a0);
+  };
+  /**
+   * 全局对象：window、self、globalThis、top、parent、frames、x.defaultView、window.self 这类、thisIsGlobal 的 this，
+   * 以及经变量（var w = window、var { w } = { w: window }）、形参（(function (g) {…})(this)）转手的
+   */
+  const globalBase = (q: NodePath, n: t.Node): boolean => (t.isIdentifier(n) && GLOBAL_OBJ.has(n.name) && unbound(q, n.name)) || (t.isThisExpression(n) && thisIsGlobal(q))
+    || (t.isMemberExpression(n) && (memberName(n) === 'defaultView' || (GLOBAL_OBJ.has(memberName(n) ?? '') && isGlobalObj(q, n.object))));
+  const isGlobalObj = (q: NodePath, n: t.Node | null | undefined): boolean => via(q, n, globalBase, memoGlobal);
+  /** 共用的对象：全局对象、全局变量（Object、JSON、console、CryptoJS……）、它们的成员，或者经变量、形参转手的这些 */
+  const sharedBase = (q: NodePath, n: t.Node): boolean => isGlobalObj(q, n) || (t.isIdentifier(n) && n.name !== 'undefined' && n.name !== 'arguments' && unbound(q, n.name))
+    || (t.isMemberExpression(n) && memberName(n) !== null && sharedObj(q, n.object));
+  const sharedObj = (q: NodePath, n: t.Node | null | undefined): boolean => via(q, n, sharedBase, memoShared);
+  /** 成员链最前面的全局变量名（window.Object.x 是 Object）；经变量转手的、不知道的 '' */
+  const rootOf = (q: NodePath, n: t.Node): string => {
+    const names: string[] = [];
+    let cur = n;
+    while (t.isMemberExpression(cur) && memberName(cur) !== null) { names.unshift(memberName(cur)!); cur = cur.object; }
+    if (!t.isIdentifier(cur) || !unbound(q, cur.name)) return '';
+    return GLOBAL_OBJ.has(cur.name) ? names[0] ?? '' : cur.name;
+  };
+  /** Object 构造函数：Object、window.Object、x.constructor（对象字面量的 constructor 就是它），或者经变量转手的 */
+  const objectBase = (q: NodePath, n: t.Node): boolean => (t.isIdentifier(n, { name: 'Object' }) && unbound(q, 'Object'))
+    || (t.isMemberExpression(n) && (memberName(n) === 'constructor' || (memberName(n) === 'Object' && isGlobalObj(q, n.object))));
+  const objectCtor = (q: NodePath, n: t.Node): boolean => via(q, n, objectBase, memoObject);
+  /** 本函数里只赋值一次的对象、数组字面量（var o = {}，不是解构出来的）：不会是全局对象 */
   const localObj = (q: NodePath, n: t.Node): boolean => {
     if (!t.isIdentifier(n)) return false;
     const b = q.scope.getBinding(n.name);
-    const init = b?.constant && b.path.isVariableDeclarator() ? b.path.node.init : null;
+    const init = b?.constant && b.path.isVariableDeclarator() && t.isIdentifier(b.path.node.id) ? b.path.node.init : null;
     return !!init && (t.isObjectExpression(init) || t.isArrayExpression(init));
   };
   const printTarget = (q: NodePath, n: t.Node): boolean => (t.isIdentifier(n) && PRINT.has(n.name) && unbound(q, n.name)) || (t.isMemberExpression(n) && PRINT.has(memberName(n) ?? ''));
@@ -571,12 +755,20 @@ function factsOf(p: NodePath): ProgramFacts {
     const w = written(q);
     if (w && printTarget(q, n.object)) F.printReplaced = true;
     if (k === 'eval') F.globalCode = true;
+    // x.constructor、window.Function：存下来、带参数调、.call / .apply / .bind
+    if ((k === 'constructor' || k === 'Function') && !w && ctorEscapes(q)) F.globalCode = true;
+    // Object.prototype、x.__proto__ 拿去改、存、传
+    if (!w && ((k === 'prototype' && objectCtor(q, n.object)) || k === '__proto__') && !protoHarmless(q)) F.protoTouched = true;
+    if (k === '__defineGetter__' || k === '__defineSetter__') F.protoTouched = true;
     if (k === null) {
-      if (!isGlobalObj(q, n.object) || t.isNumericLiteral(n.property)) return;
-      if (w || !harmlessRead(q)) keys.push({ q, n: n.property, write: w });
-      // window["ev" + "al"]("…")
-      const call = q.parentPath;
-      if (call?.isCallExpression() && call.node.callee === n && stringish(call.node.arguments[0] as t.Node)) F.globalCode = true;
+      if (t.isNumericLiteral(n.property)) return;
+      if (!w && ctorEscapes(q)) ctorKeys.push({ q, n: n.property });
+      if (isGlobalObj(q, n.object)) {
+        if (w || !harmlessRead(q)) keys.push({ q, n: n.property, write: w });
+        // window["ev" + "al"]("…")
+        const call = q.parentPath;
+        if (call?.isCallExpression() && call.node.callee === n && stringish(call.node.arguments[0] as t.Node)) F.globalCode = true;
+      } else if (w && sharedObj(q, n.object)) memberKeys.push({ q, n: n.property, root: rootOf(q, n.object) });
       return;
     }
     if (localObj(q, n.object)) return;
@@ -592,8 +784,19 @@ function factsOf(p: NodePath): ProgramFacts {
     const m = t.isMemberExpression(c) ? memberName(c) : null;
     if (!m) return;
     const a0 = args[0];
+    // Object.getPrototypeOf(…)、Reflect.getPrototypeOf(…)：拿到原型去改、存、传
+    if (m === 'getPrototypeOf' && !protoHarmless(q)) F.protoTouched = true;
+    // x.__defineGetter__("X", …)：在 x 上装 getter / setter，x 可能是 Object.prototype、全局对象
+    if ((m === '__defineGetter__' || m === '__defineSetter__') && a0) {
+      const target = (c as t.MemberExpression).object;
+      if (t.isStringLiteral(a0)) F.written.add(a0.value);
+      else if (isGlobalObj(q, target)) keys.push({ q, n: a0, write: true });
+      else memberKeys.push({ q, n: a0, root: '' });
+      return;
+    }
     // Reflect.get(x, "X")、Object.getOwnPropertyDescriptor(x, "X")：按名字读；Object.values(window)、entries：哪个都读到了
     if (/^(get|getOwnPropertyDescriptor)$/.test(m) && args.length >= 2) {
+      if (ctorEscapes(q)) ctorKeys.push({ q, n: args[1] });
       if (t.isStringLiteral(args[1])) { if (!localObj(q, a0)) F.read.add(args[1].value); } else if (isGlobalObj(q, a0)) keys.push({ q, n: args[1], write: false });
       return;
     }
@@ -603,15 +806,21 @@ function factsOf(p: NodePath): ProgramFacts {
     if (printTarget(q, a0)) F.printReplaced = true;
     const global = isGlobalObj(q, a0);
     if (!global && localObj(q, a0)) return;
+    const shared = !global && sharedObj(q, a0);
+    const unknownKey = (): void => {
+      if (global) F.writePrefixes.push(''); else if (shared) F.memberPrefixes.push({ root: rootOf(q, a0), prefix: '' });
+    };
     if (m === 'defineProperty' || m === 'set') {
-      if (t.isStringLiteral(args[1])) F.written.add(args[1].value); else if (global) keys.push({ q, n: args[1], write: true });
+      if (t.isStringLiteral(args[1])) F.written.add(args[1].value);
+      else if (global) keys.push({ q, n: args[1], write: true });
+      else if (shared) memberKeys.push({ q, n: args[1], root: rootOf(q, a0) });
       return;
     }
     for (const a of args.slice(1)) {
-      if (!t.isObjectExpression(a)) { if (global) F.writePrefixes.push(''); continue; }
+      if (!t.isObjectExpression(a)) { unknownKey(); continue; }
       for (const x of a.properties) {
         const k = t.isSpreadElement(x) ? null : t.isStringLiteral(x.key) ? x.key.value : !x.computed && t.isIdentifier(x.key) ? x.key.name : null;
-        if (k !== null) F.written.add(k); else if (global) F.writePrefixes.push('');
+        if (k !== null) F.written.add(k); else unknownKey();
       }
     }
   };
@@ -619,18 +828,35 @@ function factsOf(p: NodePath): ProgramFacts {
     WithStatement() { F.dynamic = true; },
     CallExpression: call,
     NewExpression: call,
-    // 不是直接调用的 eval：var e = eval、(0, eval)(…)、[eval][0](…)
     Identifier(q: NodePath<t.Identifier>) {
-      if (q.node.name !== 'eval' || !q.isReferencedIdentifier() || !unbound(q, 'eval')) return;
-      const up = q.parentPath;
-      if (!(up?.isCallExpression() && up.node.callee === q.node)) F.globalCode = true;
+      const name = q.node.name;
+      if ((name !== 'eval' && name !== 'Function') || !q.isReferencedIdentifier() || !unbound(q, name)) return;
+      // 不是直接调用的 eval：var e = eval、(0, eval)(…)、[eval][0](…)
+      if (name === 'eval') {
+        const up = q.parentPath;
+        if (!(up?.isCallExpression() && up.node.callee === q.node)) F.globalCode = true;
+        return;
+      }
+      // Function 拿去用了：var F = Function、Reflect.construct(Function, …)、Function.call(…)
+      if (ctorEscapes(q)) F.globalCode = true;
     },
-    AssignmentExpression(q: NodePath<t.AssignmentExpression>) { if (printTarget(q, q.node.left)) F.printReplaced = true; },
+    AssignmentExpression(q: NodePath<t.AssignmentExpression>) {
+      if (printTarget(q, q.node.left)) F.printReplaced = true;
+      // 给没声明的名字赋值（Object = …、Uint8Array = …）：写的是全局对象上的同名属性
+      if (t.isIdentifier(q.node.left) && unbound(q, q.node.left.name)) F.written.add(q.node.left.name);
+    },
     MemberExpression: member,
     OptionalMemberExpression: member,
   } as any);
-  if (F.written.has('console') || F.written.has('JSON')) F.printReplaced = true;
+  // 名字可能是 constructor / Function / eval 的 x[k]（一点不知道的只算带参数的调用）：先定 globalCode，keyPrefix 要看它
+  for (const k of ctorKeys) {
+    if (F.globalCode) break;
+    const pre = keyPrefix(k.q, k.n, F);
+    if (CODE_RUNNERS.some((r) => r.startsWith(pre)) && ctorEscapes(k.q, pre === '')) F.globalCode = true;
+  }
   for (const k of keys) (k.write ? F.writePrefixes : F.readPrefixes).push(keyPrefix(k.q, k.n, F));
+  for (const k of memberKeys) F.memberPrefixes.push({ root: k.root, prefix: keyPrefix(k.q, k.n, F) });
+  if ([...PRINT].some((r) => F.written.has(r) || hits(r, F.writePrefixes))) F.printReplaced = true;
   programFacts.set(prog.node, F);
   return F;
 }
@@ -703,15 +929,23 @@ function onlyReadByCrypto(b: Binding): boolean {
   }
   return v;
 }
-/** console.X(…)、JSON.stringify(x)（不带 replacer：replacer 拿得到每个值）：只读，不改参数。本脚本换过它们的不算 */
+/**
+ * console.X(…)、JSON.stringify(x)（不带 replacer：replacer 拿得到每个值）：只读，不改参数。本脚本换过它们的不算（replacedMember）；
+ * JSON.stringify 还会调原型上的 toJSON：本脚本动过 Object.prototype、写过叫 toJSON 的成员的也不算
+ */
 function printCall(pp: NodePath<t.CallExpression>): boolean {
   const c = pp.node.callee;
   if (!t.isMemberExpression(c) || !t.isIdentifier(c.object) || pp.scope.hasBinding(c.object.name, { noGlobals: true })) return false;
   const m = memberName(c);
   const facts = factsOf(pp);
-  if (m === null || facts.printReplaced || facts.written.has(m)) return false;
+  if (m === null || facts.printReplaced || replacedMember(facts, c.object.name, m)) return false;
   if (c.object.name === 'console') return true;
-  return c.object.name === 'JSON' && m === 'stringify' && pp.node.arguments.length === 1;
+  return c.object.name === 'JSON' && m === 'stringify' && pp.node.arguments.length === 1 && !facts.protoTouched && !facts.written.has('toJSON');
+}
+/** 成员链最前面的变量名（CryptoJS.enc.Hex.stringify 是 CryptoJS），不是变量的 '' */
+function chainRoot(n: t.Node): string {
+  while (t.isMemberExpression(n)) n = n.object;
+  return t.isIdentifier(n) ? n.name : '';
 }
 function cryptoRead(r: NodePath): boolean {
   const pp = r.parentPath;
@@ -720,7 +954,9 @@ function cryptoRead(r: NodePath): boolean {
     if (pp.isCallExpression() && (cryptoCall(pp.node) || printCall(pp))) return true;
     const c = pp.node.callee;
     if (/(^|\.)Uint8Array(\.from)?$/.test(show(c as t.Node)) && pp.node.arguments.length === 1) return true;
-    return pp.isCallExpression() && t.isMemberExpression(c) && memberName(c) === 'stringify' && t.isMemberExpression(c.object) && ENCODERS.has(memberName(c.object) ?? '');
+    // X.enc.Hex.stringify(x)：本脚本换过这个方法的（CryptoJS.enc.Hex.stringify = …）不算
+    return pp.isCallExpression() && t.isMemberExpression(c) && memberName(c) === 'stringify' && t.isMemberExpression(c.object) && ENCODERS.has(memberName(c.object) ?? '')
+      && !replacedMember(factsOf(pp), chainRoot(c), 'stringify');
   }
   if (pp.isMemberExpression() && pp.node.object === r.node) {
     const call = pp.parentPath;
@@ -797,7 +1033,7 @@ function literalOf(b: Binding): { obj: NodePath<t.ObjectExpression>; frozen: boo
   const c = init.node.callee;
   const a = init.get('arguments.0') as NodePath;
   if (!t.isMemberExpression(c) || !t.isIdentifier(c.object, { name: 'Object' }) || memberName(c) !== 'freeze' || init.scope.hasBinding('Object', { noGlobals: true }) || !a.isObjectExpression()) return null;
-  return { obj: a, frozen: !factsOf(init).written.has('freeze') };
+  return { obj: a, frozen: !replacedMember(factsOf(init), 'Object', 'freeze') };
 }
 /** 字面量里键名是 __proto__ 的（定了原型，原型上的 getter 读一下就会跑） */
 const hasProto = (o: t.ObjectExpression): boolean => o.properties.some((x) => !t.isSpreadElement(x) && ((t.isIdentifier(x.key) && x.key.name === '__proto__') || (t.isStringLiteral(x.key) && x.key.value === '__proto__')));
@@ -846,8 +1082,8 @@ function primitiveRead(r: NodePath, obj: NodePath<t.ObjectExpression>): boolean 
     if (k === null || !v.isObjectExpression()) return false;
     const x = lastProp(v, k);
     if (x === null) return false;
-    // 字面量里没有的键：读到的是原型上的，改不了这个对象（页面按这个名字在原型上装过东西的、会拿回对象本身的除外）
-    if (x === undefined) return !written(pp) && !PROTO_UNSAFE.has(k) && !hasProto(v.node) && !factsOf(pp).written.has(k);
+    // 字面量里没有的键：读到的是原型上的，改不了这个对象（页面按这个名字在原型上装过东西的、动过 Object.prototype 的、会拿回对象本身的除外）
+    if (x === undefined) return !written(pp) && !PROTO_UNSAFE.has(k) && !hasProto(v.node) && !factsOf(pp).written.has(k) && !factsOf(pp).protoTouched;
     cur = pp;
     if (x.isObjectExpression()) { v = x; continue; }
     if (written(pp)) return false;
