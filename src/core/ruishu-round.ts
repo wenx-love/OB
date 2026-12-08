@@ -22,6 +22,13 @@
  *   - 用户的断言（双规则）：seed.header 每一行 Set-Cookie 的值槽都是 <redacted chars=N sha256=HEX>；seed.header、round.json、seed.html
  *     全文不出现 round.secret.json 里任何原值中 8 个字符以上的片段。导出前这里先按它查一遍：seed.header、round.json 不满足就不导出；
  *     seed.html 是原样的响应，改不了：出现了就把它也标「含凭据」。
+ *
+ * 2026-12-08 用户（cf 复核 bcffa89 第 1 条：412 发的同名 Set-Cookie 被浏览器拒收）：不阻断导出。
+ *   - 被拒收的那个照样进 seedCookies，标 accepted:false；收下的、从请求补的标 accepted:true。语义钉死：accepted:false = 只作记录，不进复放种子
+ *     （iv8 的 main.py 缺省当 true，false 直接跳过）。值仍只进 round.secret.json，那一项也带 accepted:false（main.py 在那里也按它跳过）；
+ *   - round.json 顶层加 warnings：哪个名字被拒、浏览器给的原因；
+ *   - 412 发了同名的（收没收都算）就绝不用请求里那个：被拒的名字不再从请求补，请求带的值不一样也不阻断，写进 warnings；
+ *   - 提示文字：「被浏览器拒收（<name>）：已记录，复放时不使用」。
  */
 import { parseCode } from './parser.js';
 import { parseSetCookie, setCookieAttrs, isDeletion, defaultPath, type SetCookie } from './set-cookie.js';
@@ -64,12 +71,16 @@ export interface RoundJson {
   status: number;
   challengeJs: string;
   entry: string | null;
-  seedCookies: { name: string; valueChars: number; valueSha256: string; source: SeedSource }[];
+  /** accepted:false = 浏览器拒收了这个 Set-Cookie：只作记录，不进复放种子（2026-12-08 用户） */
+  seedCookies: { name: string; valueChars: number; valueSha256: string; source: SeedSource; accepted: boolean }[];
   bundle: { file: 'challenge.js'; bytes: number; sha256: string };
   seedHtml: { file: 'seed.html'; bytes: number; sha256: string };
   ts: { nsd: number; cdChars: number; cdSha256: string };
   metas: { id: string; chars: number; rm: boolean }[];
+  /** 导出照常、但复放要知道的事。现在只有一种：412 发的 Set-Cookie 被浏览器拒收（名字、浏览器给的原因）；没有就是空数组 */
+  warnings: RoundWarning[];
 }
+export interface RoundWarning { kind: 'set-cookie-rejected'; name: string; reasons: string[]; text: string }
 
 /** secret：含凭据（round.secret.json；种子值也出现在 seed.html 里时还有它） */
 export interface RoundFile { name: string; text: string; bytes: number; sha256: string; secret?: boolean }
@@ -425,16 +436,37 @@ function setCookieValues(meta: ChallengeRoundMeta): string[] {
   return [...meta.setCookies.map((c) => c.value), ...raw.map((v) => parseSetCookie(v)?.value ?? '')].filter(Boolean);
 }
 
-interface Seed { name: string; value: string; source: SeedSource }
+/** accepted：false 是浏览器拒收的 Set-Cookie，只作记录，不进复放种子 */
+interface Seed { name: string; value: string; source: SeedSource; accepted: boolean }
 const RETRY = '：点「连接」之后刷新页面，等挑战页重新出现再导出';
 const CLEAR_RETRY = '清掉这个站点的 Cookie 后刷新页面，等挑战页重新出现再导出';
+
+/**
+ * 412 返回头里名字是 name、被浏览器拒收的那几行。cdp-client 交来的 setCookies 是收下的（拒收的原行已去掉，同一行原文不会既收又拒），
+ * 所以从返回头的 Set-Cookie 里按名字取，逐个抵掉收下的，剩下的就是拒收的
+ */
+function refusedSetCookiesOf(meta: ChallengeRoundMeta, name: string): SetCookie[] {
+  const left = meta.setCookies.filter((c) => c.name === name).map((c) => c.value + '\u0000' + c.rest);
+  const out: SetCookie[] = [];
+  for (const [k, v] of meta.headers) {
+    if (k.toLowerCase() !== 'set-cookie') continue;
+    const c = parseSetCookie(v);
+    if (!c || c.name !== name) continue;
+    const i = left.indexOf(c.value + '\u0000' + c.rest);
+    if (i >= 0) { left.splice(i, 1); continue; }
+    out.push(c);
+  }
+  return out;
+}
 
 /**
  * 种子 Cookie（中 2）。412 用 Set-Cookie 发的：同名、同 Path、同 Domain 的后到的覆盖先到的（浏览器也是）；删 Cookie 的不算；
  * Path 或 Domain 不同的同名 Cookie 在浏览器里是两个，值不一样就不导出。没有名字、值是空的不放进种子（iv8 不收）。
  * 这次请求带的：412 发了同名的绝不用请求里的，值不一样不导出；412 没发的、HttpOnly 的补成种子（source "request"）
+ * 2026-12-08 用户：412 发的被浏览器拒收的，照样进种子、标 accepted:false（只作记录，不进复放种子），写进 warnings；不阻断导出，
+ * 也不从请求补同名的（请求带的值不一样也只写进 warnings）
  */
-function seedCookiesOf(meta: ChallengeRoundMeta, url: string): { ok: true; list: Seed[]; notes: string[] } | { ok: false; why: string } {
+function seedCookiesOf(meta: ChallengeRoundMeta, url: string): { ok: true; list: Seed[]; notes: string[]; warnings: RoundWarning[] } | { ok: false; why: string } {
   const notes: string[] = [];
   const date = Date.parse(meta.headers.find(([k]) => k.toLowerCase() === 'date')?.[1] ?? '');
   const now = Number.isFinite(date) ? date : meta.capturedAt;
@@ -448,10 +480,6 @@ function seedCookiesOf(meta: ChallengeRoundMeta, url: string): { ok: true; list:
     if (!g) groups.set(c.name, (g = new Map()));
     g.delete(key);
     g.set(key, c);
-  }
-  // 浏览器拒收的 Set-Cookie：浏览器里没有它，复放也不该带（cdp-client 已经从 setCookies 里去掉，这里只说一声）
-  for (const b of meta.blockedSetCookies ?? []) {
-    notes.push('412 用 Set-Cookie 发了 ' + (b.name || '没有名字的 Cookie') + '，浏览器没收' + (b.reasons.length ? '（' + b.reasons.join('、') + '）' : '') + '：不算种子');
   }
   const list: Seed[] = [];
   const answered = new Map<string, string | null>();
@@ -468,7 +496,35 @@ function seedCookiesOf(meta: ChallengeRoundMeta, url: string): { ok: true; list:
     if (vals.length > 1) return { ok: false, why: '412 用 Set-Cookie 发了 ' + live.length + ' 个 ' + name + '（Path 或 Domain 不同，浏览器里是 ' + live.length + ' 个同名的 Cookie），值不一样：分不清 iv8 该用哪个，不导出' };
     answered.set(name, vals[0]);
     if (!vals[0]) { notes.push('412 用 Set-Cookie 把 ' + name + ' 设成了空值：iv8 不收空值，没放进种子'); continue; }
-    list.push({ name, value: vals[0], source: 'response' });
+    list.push({ name, value: vals[0], source: 'response', accepted: true });
+  }
+  // 浏览器拒收的 Set-Cookie（cdp-client 已经从 setCookies 里去掉）：照样记下，accepted:false，复放时不使用；写进 warnings（2026-12-08 用户）
+  const warnings: RoundWarning[] = [];
+  const refused = new Map<string, RoundWarning>();
+  const blockedByName = new Map<string, string[]>();
+  for (const b of meta.blockedSetCookies ?? []) {
+    const r = blockedByName.get(b.name) ?? [];
+    for (const x of b.reasons) if (!r.includes(x)) r.push(x);
+    blockedByName.set(b.name, r);
+  }
+  for (const [name, reasons] of blockedByName) {
+    const why = reasons.length ? '（浏览器给的原因：' + reasons.join('、') + '）' : '';
+    const w: RoundWarning = { kind: 'set-cookie-rejected', name, reasons, text: '412 用 Set-Cookie 发的 ' + (name || '没有名字的 Cookie') + ' 被浏览器拒收' + why + '：已记录，复放时不使用' };
+    warnings.push(w);
+    if (!name) { notes.push('被浏览器拒收（没有名字的 Cookie）：已记录，复放时不使用' + why + '；iv8 不收没有名字的，没放进 seedCookies'); continue; }
+    refused.set(name, w);
+    let extra = '';
+    if (answered.has(name)) extra = '；同名的另一个 ' + name + ' 浏览器收下了，种子用的是收下的那个';
+    else {
+      const live = refusedSetCookiesOf(meta, name).filter((c) => !isDeletion(c, now));
+      const vals = [...new Set(live.map((c) => c.value))];
+      if (!live.length) extra = '；它是删 Cookie 的（或者返回头里没有这一行），没有值可记';
+      else if (vals.length > 1) extra = '；它发了 ' + vals.length + ' 个不同的值，分不清记哪个，没放进 seedCookies';
+      else if (!vals[0]) extra = '；值是空的，没放进 seedCookies';
+      else list.push({ name, value: vals[0], source: 'response', accepted: false });
+    }
+    w.text += extra;
+    notes.push('被浏览器拒收（' + name + '）：已记录，复放时不使用' + why + extra);
   }
   const req = new Map<string, { value: string; httpOnly: boolean }[]>();
   for (const c of meta.requestCookies ?? []) {
@@ -483,13 +539,24 @@ function seedCookiesOf(meta: ChallengeRoundMeta, url: string): { ok: true; list:
       if (v !== null && v !== undefined && l.some((c) => c.value !== v)) return { ok: false, why: '412 用 Set-Cookie 发的 ' + name + ' 和这次请求带的 ' + name + ' 值不一样：分不清 iv8 该用哪个，不导出。' + CLEAR_RETRY };
       continue;
     }
+    // 412 发了同名的、被浏览器拒收：也算发了，绝不用请求里那个；值不一样不阻断导出，写进 warnings（2026-12-08 用户）
+    const w = refused.get(name);
+    if (w) {
+      const v = list.find((s) => s.name === name && !s.accepted)?.value;
+      if (l.some((c) => c.value !== v)) {
+        const t = '；这次请求带的 ' + name + ' 是另一个值，也没用（412 发了同名的就不用请求里的）';
+        w.text += t;
+        notes.push('这次请求带的 ' + name + ' 和 412 发的（被浏览器拒收的）不是同一个值：没用请求里的（412 发了同名的就不用请求里的）');
+      }
+      continue;
+    }
     const ho = l.filter((c) => c.httpOnly);
     if (!ho.length) { if (name) plain.push(name); continue; }
     if (!name) { notes.push('这次请求带了没有名字的 HttpOnly Cookie：iv8 不收没有名字的，没放进种子'); continue; }
     const vals = [...new Set(ho.map((c) => c.value))];
     if (vals.length > 1) return { ok: false, why: '这次请求带了 ' + ho.length + ' 个 HttpOnly 的 ' + name + '（Path 或 Domain 不同），值不一样：分不清 iv8 该用哪个，不导出。' + CLEAR_RETRY };
     if (!vals[0]) { notes.push('这次请求带的 HttpOnly 的 ' + name + ' 是空值：iv8 不收空值，没放进种子'); continue; }
-    list.push({ name, value: vals[0], source: 'request' });
+    list.push({ name, value: vals[0], source: 'request', accepted: true });
     notes.push('种子取自请求，可能是陈旧值，复放可能失败：' + name + '（412 没有用 Set-Cookie 重发，用的是这次请求带的值）');
   }
   if (plain.length) notes.push('这次请求还带了 ' + plain.length + ' 个不是 HttpOnly 的 Cookie：' + plain.join('、')
@@ -499,8 +566,8 @@ function seedCookiesOf(meta: ChallengeRoundMeta, url: string): { ok: true; list:
     const sent = meta.setCookies.length > 0 || (meta.requestCookies ?? []).some((c) => c.httpOnly);
     notes.push(sent ? '种子 Cookie 是空的：412 用 Set-Cookie 发的、这次请求带的 HttpOnly Cookie 都不能当种子（原因见上面几条）'
       : '种子 Cookie 是空的：412 没有用 Set-Cookie 发，这次请求也没带 HttpOnly 的 Cookie');
-  }
-  return { ok: true, list, notes };
+  } else if (!list.some((c) => c.accepted)) notes.push('能用来复放的种子 Cookie 是空的：seedCookies 里只有被浏览器拒收的（accepted:false，只作记录）');
+  return { ok: true, list, notes, warnings };
 }
 
 /**
@@ -560,15 +627,17 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
     status: seed.status,
     challengeJs,
     entry,
-    seedCookies: await Promise.all(list.map(async (c) => ({ name: c.name, valueChars: c.value.length, valueSha256: await sha256Hex(c.value), source: c.source }))),
+    seedCookies: await Promise.all(list.map(async (c) => ({ name: c.name, valueChars: c.value.length, valueSha256: await sha256Hex(c.value), source: c.source, accepted: c.accepted }))),
     bundle: { file: 'challenge.js', bytes: utf8Bytes(bundle.source), sha256: await sha256Hex(bundle.source) },
     seedHtml: { file: 'seed.html', bytes: utf8Bytes(seed.html), sha256: await sha256Hex(seed.html) },
     ts: { nsd: ts.nsd, cdChars: ts.cd.length, cdSha256: await sha256Hex(ts.cd) },
     metas: rmMetas(seed.html),
+    warnings: seeds.warnings,
   };
   const header = await seedHeaderText(seed.status, meta, list.map((c) => c.value));
   const roundText = JSON.stringify(json, null, 2) + '\n';
-  const secretText = JSON.stringify({ seedCookies: list.map((c) => ({ name: c.name, value: c.value })) }, null, 2) + '\n';
+  // 被浏览器拒收的那项在 secret 里也带 accepted:false（main.py 在 secret 上也按它跳过，不进复放种子）；收下的照旧只有 name、value
+  const secretText = JSON.stringify({ seedCookies: list.map((c) => (c.accepted ? { name: c.name, value: c.value } : { name: c.name, value: c.value, accepted: false })) }, null, 2) + '\n';
   // 用户的断言（双规则）先在这里查一遍：Cookie 原值（412 发的、从请求补的）只能在 round.secret.json 里
   const unmasked = setCookieSlots(header).filter((s) => !s.ok);
   if (unmasked.length) return { ok: false, why: 'seed.header 里有 Set-Cookie 的值没打成 <redacted chars=N sha256=HEX>（' + unmasked.map((s) => s.name || '没有名字的').join('、') + '），不导出' };

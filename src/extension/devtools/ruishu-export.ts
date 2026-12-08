@@ -80,7 +80,7 @@ function render(): void {
   line('抓到的时间', new Date(j.capturedAt).toLocaleString());
   line('挑战 JS', j.challengeJs);
   line('入口', j.entry ?? '（没有，iv8 会跳过入口调用）');
-  line('种子 Cookie', j.seedCookies.length ? j.seedCookies.map((c) => c.name + '（' + c.valueChars + ' 个字符，' + (c.source === 'request' ? '取自这次请求带的 Cookie' : '取自 412 的 Set-Cookie') + '）').join('、') : '（没有）');
+  line('种子 Cookie', j.seedCookies.length ? j.seedCookies.map((c) => c.name + '（' + c.valueChars + ' 个字符，' + (c.source === 'request' ? '取自这次请求带的 Cookie' : '取自 412 的 Set-Cookie') + (c.accepted === false ? '，被浏览器拒收：已记录，复放时不使用' : '') + '）').join('、') : '（没有）');
   const notes = $('notes');
   notes.textContent = '';
   for (const n of round.notes) notes.append(el('div', 'row ' + (n.startsWith('种子取自请求') ? 'bad' : 'warn'), n));
