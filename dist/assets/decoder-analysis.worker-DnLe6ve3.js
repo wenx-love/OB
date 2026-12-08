@@ -50749,14 +50749,14 @@ function relocated(x, sub) {
   if (x.operator === "=" && step(v)) return null;
   return k;
 }
-function helperReads(h, level) {
+function helperReads(h, level, accept) {
   const out = [];
   const cache2 = /* @__PURE__ */ new Map();
   const check = (p) => {
     const c = p.node;
     if (!libExports$2.isIdentifier(c.callee) || c.arguments.length !== 0) return;
     const b = p.scope.getBinding(c.callee.name);
-    if (!b || b.scope !== level || b.constantViolations.length > 0 || !b.path.isFunctionDeclaration() || b.path.node.params.length !== 0) return;
+    if (!b || (accept ? !accept(b) : b.scope !== level) || b.constantViolations.length > 0 || !b.path.isFunctionDeclaration() || b.path.node.params.length !== 0) return;
     const body = b.path.node.body.body;
     const ret = body.length === 1 && libExports$2.isReturnStatement(body[0]) ? body[0].argument : null;
     if (!ret) return;
@@ -51309,6 +51309,57 @@ function detectInterpreters(ast) {
   });
   return withFamilies(out);
 }
+function adoptLeadHelpers(v, lead) {
+  const xl = evalExtra.get(lead), xv = evalExtra.get(v);
+  const owner = lead.fnName ?? lead.program;
+  const helpers = /* @__PURE__ */ new Map();
+  for (const h of lead.handlers) for (const o of h.operandFrom) {
+    if (!o.helper) continue;
+    const b = xl.level.getBinding(o.helper);
+    const pk = keyOf$2(o.program);
+    if (b && pk && !helpers.has(b)) helpers.set(b, { name: o.helper, programKey: pk });
+  }
+  if (!helpers.size) return null;
+  const used = /* @__PURE__ */ new Set(), streams = /* @__PURE__ */ new Set();
+  let n = 0;
+  xv.raw.forEach((rh, i) => {
+    const got = helperReads(rh, null, (b) => helpers.has(b));
+    const from = [];
+    for (const g of got) {
+      const pk = [...helpers.values()].find((x) => x.name === g.name)?.programKey;
+      for (const r of g.reads) {
+        if (r.programKey !== pk || !advances(r)) continue;
+        from.push({ stream: r.programKey + "[" + r.pcKey + "]", helper: g.name, program: r.program, pc: r.pc, helperNode: g.call.callee });
+      }
+    }
+    if (!from.length) return;
+    const vh = v.handlers[i];
+    vh.operands += from.length;
+    vh.operandFrom = [...vh.operandFrom, ...from];
+    vh.operandVia = owner;
+    const c = classify(rh, { ...xv.ctxOf(rh), getters: new Set(from.map((o) => o.helper)) });
+    vh.kind = c.kind;
+    vh.detail = c.detail;
+    vh.detailNode = c.detailNode ?? null;
+    for (const o of from) {
+      used.add(o.helper);
+      streams.add(o.stream);
+    }
+    n++;
+  });
+  if (!n) return null;
+  const histogram = {};
+  for (const h of v.handlers) histogram[h.kind] = (histogram[h.kind] ?? 0) + 1;
+  v.histogram = histogram;
+  for (const st of streams) if (!v.streams.includes(st)) v.streams.push(st);
+  v.operandVia = [...used].map((helper) => ({ helper, owner }));
+  if (v.evidence[0]?.startsWith("取指 ") && !v.evidence[0].includes(" / 操作数 ")) v.evidence[0] = "取指 " + v.streams[0] + " / 操作数 " + v.streams.slice(1).join("、");
+  const line = n + " 个分支经 " + owner + " 的同层 " + [...used].join("、") + " 从 " + [...streams].join("、") + " 读操作数";
+  const at = v.evidence.findIndex((e) => / 个分支从字节码读操作数/.test(e));
+  if (at >= 0) v.evidence[at] = xv.operandHandlers === 0 ? line : v.evidence[at] + "；另有 " + line;
+  else v.evidence.push(line);
+  return { owner, helpers: [...used], handlers: n };
+}
 function withFamilies(all) {
   const gated = all.filter((v) => !evalExtra.get(v).companion);
   const fetched = new Set(gated.map((v) => v.fetch));
@@ -51320,6 +51371,10 @@ function withFamilies(all) {
     if (!lead) return false;
     v.family.lead = lead.fnName ?? lead.program;
     fetched.add(v.fetch);
+    const via = adoptLeadHelpers(v, lead);
+    const x2 = evalExtra.get(v);
+    const where = "字节码取自 " + v.family.table + "[" + v.family.slot + "]，指令指针的初值是函数的参数，和过了门槛的解释器用同一张表 " + v.family.table + "，按同一组认";
+    v.evidence.push(via ? "单独看没过门槛（门槛只数直接读字节码、或经本函数同层取值函数读操作数的分支，这里的 " + via.handlers + " 个分支经外层 " + via.owner + " 的 " + via.helpers.join("、") + " 读，不算进去；" + x2.jumpHandlers + " 个跳转）；" + where : "单独看没过门槛（" + x2.operandHandlers + " 个分支从字节码读操作数、" + x2.jumpHandlers + " 个跳转）；" + where);
     return true;
   });
   if (out.length > 1) linkInterpreters(out);
@@ -51420,8 +51475,7 @@ function evaluate(kind, raw, r, lp, stateBase) {
     // 2026-12-07 指令 A2：源码里不是字面量（瑞数的字节码运行时才组装出来），写明，不留空
     ...programLength === null ? ["字节码运行时组装，长度未知"] : [],
     ...literal2?.numeric ? ["字节码是源码里写死的 " + literal2.length + " 个数字"] : [],
-    ...entryOf(r.read, r.fetchStmt) !== null ? ["从字节码的第 " + entryOf(r.read, r.fetchStmt) + " 个开始执行"] : [],
-    ...companion ? ["单独看没过门槛（" + operandHandlers + " 个分支从字节码读操作数、" + jumpHandlers + " 个跳转）；字节码取自 " + slot.table + "[" + slot.slot + "]，指令指针的初值是函数的参数，和过了门槛的解释器用同一张表 " + slot.table + "，按同一组认"] : []
+    ...entryOf(r.read, r.fetchStmt) !== null ? ["从字节码的第 " + entryOf(r.read, r.fetchStmt) + " 个开始执行"] : []
   ];
   let stackNode = stackKey ? findKeyNode(raw, stackKey, (h) => subOf(h)) : null;
   if (!stackNode && stackKey && stateBase && stackKey.startsWith(stateBase + ".") && libExports$2.isMemberExpression(r.read.pc)) {
@@ -51450,7 +51504,16 @@ function evaluate(kind, raw, r, lp, stateBase) {
     programLength,
     family: slot ? { table: slot.table, slot: slot.slot, lead: null } : null
   };
-  evalExtra.set(vm, { fn, table: slot?.binding ?? null, companion });
+  evalExtra.set(vm, {
+    fn,
+    table: slot?.binding ?? null,
+    companion,
+    raw,
+    level,
+    ctxOf: (h) => ({ programKey, pcKey, stackKey, registers, consts, sub: subOf(h), functionHandlers: kind === "table", getters: /* @__PURE__ */ new Set() }),
+    operandHandlers,
+    jumpHandlers
+  });
   return vm;
 }
 function findKeyNode(raw, key, subOf) {
@@ -51522,7 +51585,11 @@ function pureOperandReads(stmts, helpers) {
   return targets.length && calls ? { targets, plain } : null;
 }
 function handlerKindText(h) {
+  if (h.operandVia && h.kind === "operand") return VM_KIND_TEXT.operand + "（经 " + viaHelpers(h).join("、") + "）";
   return VM_KIND_TEXT[h.kind] + (h.detail ? " " + h.detail : "");
+}
+function viaHelpers(h) {
+  return [...new Set((h.operandFrom ?? []).map((o) => o.helper).filter((x) => !!x))];
 }
 function kindCounts(vm) {
   return Object.entries(vm.histogram).map(([k, n]) => [VM_KIND_TEXT[k], n ?? 0]).sort((a, b) => b[1] - a[1]);
@@ -51548,6 +51615,9 @@ function handlerNote(h, show2) {
   const operand = h.kind === "operand";
   const only = getterOnlyTargets(h);
   const into = only ? (only.plain ? "存入 " : "，算出的值存入 ") + only.targets.map((id) => name(id, id.name)).join("、") : "";
+  if (h.operandVia) {
+    return head + "：读操作数（经 " + helpers.join("、") + "）" + (operand ? "" : "，" + kind) + "，读 " + h.operands + " 个操作数" + into + "，" + (main ? main + " 个来自取指那条流，" + from.length + " 个" : "") + "来自 " + streams.join("、") + "，" + helpers.join("、") + " 是 " + h.operandVia + " 的同层取值函数";
+  }
   return head + "：" + (operand ? "" : kind + "，") + "读 " + h.operands + " 个操作数" + into + "，" + (main ? main + " 个来自取指那条流，" + from.length + " 个" : "") + "来自 " + streams.join("、") + (helpers.length ? "，经同层 " + helpers.join("、") + " 读取" : "");
 }
 function methodNameOf(p) {
@@ -53270,6 +53340,7 @@ async function buildRestoredView(script, dry, opts = {}) {
       programLength: v.programLength,
       streams: v.streams,
       operandHelpers: v.operandHelpers,
+      operandVia: v.operandVia,
       handlers,
       histogram: v.histogram,
       kinds: kindCounts(v),

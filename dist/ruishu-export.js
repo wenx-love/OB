@@ -15,6 +15,123 @@ function credentialWarning(files) {
   const names = files.filter((f) => f.secret).map((f) => f.name);
   return names.join("、") + " 含种子 Cookie 的原值（凭据），别随目录一起分享";
 }
+const STEP_MS = 1e4;
+const STALE_MS = 5 * 6e4;
+const WRITING_MARK = ".ob-writing";
+const MARK_TEXT = "OB-Recover 正在写这一轮。写完、自检通过后会删掉这个文件；它还在，说明这一轮是半截的，别拿去复放，下次导出时会删掉这个目录。\n";
+class StepTimeout extends Error {
+  constructor(what, ms) {
+    super(what + " 超过 " + Math.round(ms / 1e3) + " 秒没完成");
+    this.what = what;
+    this.ms = ms;
+  }
+}
+function withTimeout(p, ms, what) {
+  return new Promise((ok, bad) => {
+    const t = setTimeout(() => bad(new StepTimeout(what, ms)), ms);
+    p.then((v) => {
+      clearTimeout(t);
+      ok(v);
+    }, (e) => {
+      clearTimeout(t);
+      bad(e);
+    });
+  });
+}
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+async function sha256Hex(data) {
+  return hex(await globalThis.crypto.subtle.digest("SHA-256", data));
+}
+const utf8 = (s) => new TextEncoder().encode(s);
+async function writeText(dir, name, text) {
+  const fh = await dir.getFileHandle(name, { create: true });
+  const w = await fh.createWritable();
+  await w.write(text);
+  await w.close();
+}
+async function writeAndCheck(dir, f) {
+  await writeText(dir, f.name, f.text);
+  const buf = await (await (await dir.getFileHandle(f.name)).getFile()).arrayBuffer();
+  return buf.byteLength === f.bytes && await sha256Hex(buf) === f.sha256;
+}
+async function listNames(dir) {
+  const out = [];
+  for await (const [name] of dir.entries()) out.push(name);
+  return out.sort();
+}
+async function checkRound(dir, files, mark) {
+  const problems = [];
+  const want = files.map((f) => f.name);
+  const names = await listNames(dir);
+  const missing = want.filter((n) => !names.includes(n));
+  const extra = names.filter((n) => !want.includes(n) && !(n === WRITING_MARK));
+  if (missing.length) problems.push("缺 " + missing.join("、"));
+  if (extra.length) problems.push("多出 " + extra.join("、"));
+  for (const f of files) {
+    if (missing.includes(f.name)) continue;
+    const buf = await (await (await dir.getFileHandle(f.name)).getFile()).arrayBuffer();
+    const disk = await sha256Hex(buf);
+    const mem = await sha256Hex(utf8(f.text));
+    if (mem !== f.sha256) problems.push(f.name + " 内存里的内容和导出时算的 sha256 对不上");
+    if (buf.byteLength !== utf8(f.text).length || disk !== mem) {
+      problems.push(f.name + " 盘上 " + buf.byteLength + " 字节、sha256 " + disk.slice(0, 12) + "…，内存里 " + utf8(f.text).length + " 字节、" + mem.slice(0, 12) + "…");
+    }
+  }
+  return problems;
+}
+async function writeRound(parent, name, files, stepMs = STEP_MS) {
+  const step = (p, what) => withTimeout(p, stepMs, what);
+  let why = null;
+  let timedOut = false;
+  try {
+    const out = await step(parent.getDirectoryHandle(name, { create: true }), "建目录 " + name);
+    await step(writeText(out, WRITING_MARK, MARK_TEXT), "写标记文件");
+    for (const f of writeOrder(files)) {
+      if (!await step(writeAndCheck(out, f), "写 " + f.name)) {
+        why = "写完读回来核对不上：" + f.name;
+        break;
+      }
+    }
+    if (!why) {
+      const problems = await step(checkRound(out, files, true), "写完自检");
+      if (problems.length) why = "写完自检不过：" + problems.join("；");
+    }
+    if (!why) {
+      await step(out.removeEntry(WRITING_MARK), "删标记文件");
+      const names = await step(listNames(out), "写完再看一遍目录");
+      const want = files.map((f) => f.name).sort();
+      if (JSON.stringify(names) !== JSON.stringify(want)) why = "写完自检不过：目录里是 " + names.join("、") + "，应该正好是 " + want.join("、");
+    }
+  } catch (e) {
+    timedOut = e instanceof StepTimeout;
+    why = timedOut ? e.message + "（停在这一步）" : "写的时候出错：" + (e instanceof Error ? e.message : String(e));
+  }
+  if (!why) return { ok: true, files: files.length };
+  const removed = await withTimeout(parent.removeEntry(name, { recursive: true }), stepMs, "删半截目录").then(() => true, () => false);
+  return { ok: false, why, timedOut, removed };
+}
+async function sweepHalfRounds(rounds, stepMs = STEP_MS, now = Date.now()) {
+  const removed = [], left = [], busy2 = [];
+  const dirs = [];
+  try {
+    await withTimeout((async () => {
+      for await (const [name, h] of rounds.entries()) if (h.kind === "directory") dirs.push({ name, h });
+    })(), stepMs, "列出 rounds 目录");
+  } catch {
+    return { removed, left, busy: busy2 };
+  }
+  for (const d of dirs) {
+    const at = await withTimeout(d.h.getFileHandle(WRITING_MARK).then((fh) => fh.getFile()), stepMs, "看标记").then((f) => f.lastModified, () => null);
+    if (at === null) continue;
+    if (now - at < STALE_MS) {
+      busy2.push(d.name);
+      continue;
+    }
+    const ok = await withTimeout(rounds.removeEntry(d.name, { recursive: true }), stepMs, "删半截目录").then(() => true, () => false);
+    (ok ? removed : left).push(d.name);
+  }
+  return { removed, left, busy: busy2 };
+}
 let round = null;
 let root = null;
 let busy = false;
@@ -25,7 +142,6 @@ const el = (tag, cls, text) => {
   if (text !== void 0) e.textContent = text;
   return e;
 };
-const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 const DB = "ob-ruishu-export", STORE = "kv", KEY = "root";
 function db() {
   return new Promise((ok, bad) => {
@@ -117,14 +233,6 @@ async function exists(dir, name) {
     return false;
   }
 }
-async function writeFile(dir, f) {
-  const fh = await dir.getFileHandle(f.name, { create: true });
-  const w = await fh.createWritable();
-  await w.write(f.text);
-  await w.close();
-  const buf = await (await fh.getFile()).arrayBuffer();
-  return buf.byteLength === f.bytes && hex(await crypto.subtle.digest("SHA-256", buf)) === f.sha256;
-}
 async function exportNow() {
   if (!round || !root || busy) return;
   busy = true;
@@ -138,27 +246,19 @@ async function exportNow() {
     }
     const r = round;
     let dir = root;
-    for (const s of exportTarget(root.name, r.dir).subdirs) dir = await dir.getDirectoryHandle(s, { create: true });
+    for (const s of exportTarget(root.name, r.dir).subdirs) dir = await withTimeout(dir.getDirectoryHandle(s, { create: true }), STEP_MS, "打开目录 " + s);
+    const swept = await sweepHalfRounds(dir);
+    if (swept.removed.length) say("warn", "删掉了上次留下的半截目录：" + swept.removed.join("、"));
+    if (swept.left.length) say("bad", "上次留下的半截目录删不掉：" + swept.left.join("、") + "，里面不是完整的一轮，别拿去复放");
     let name = r.dir;
     for (let n = 2; await exists(dir, name); n++) name = r.dir + "-" + n;
-    const out = await dir.getDirectoryHandle(name, { create: true });
     const t = exportTarget(root.name, name);
-    const bad = [];
-    let err = null;
-    try {
-      for (const f of writeOrder(r.files)) if (!await writeFile(out, f)) {
-        bad.push(f.name);
-        break;
-      }
-    } catch (e) {
-      err = e;
-    }
-    if (err || bad.length) {
-      const gone = await dir.removeEntry(name, { recursive: true }).then(() => true, () => false);
-      say("bad", (err ? "写的时候出错：" + (err instanceof Error ? err.message : String(err)) : "写完读回来核对不上：" + bad.join("、")) + (gone ? "。已删掉这个目录，没留半截的一轮" : "。这个目录没删掉：" + root.name + "/" + t.rel + "/，里面是半截的一轮，别拿去复放"));
+    const res = await writeRound(dir, name, r.files);
+    if (!res.ok) {
+      say("bad", "导出失败：" + res.why + (res.timedOut ? "。可能是杀毒软件在扫刚写的文件（Windows Defender 的云查询不通时会这样），过一会儿再导出一次" : "") + (res.removed ? "。已删掉这个目录，没留半截的一轮" : "。这个目录没删掉：" + root.name + "/" + t.rel + "/，里面是半截的一轮，别拿去复放；下次导出时会再删"));
       return;
     }
-    say("ok", "已写入 " + root.name + "/" + t.rel + "/，" + r.files.length + " 个文件，读回来核对字节数和 sha256 都一致");
+    say("ok", "已写入 " + root.name + "/" + t.rel + "/，" + r.files.length + " 个文件，读回来核对字节数和 sha256 都一致；写完自检：" + r.files.length + " 个文件都在、没有多的，sha256 与内存里的一致");
     say("warn", credentialWarning(r.files));
     const cmd = el("div", "row");
     cmd.append(el("span", "muted", "在 " + t.runIn + "里运行："), el("code", "", t.cmd));
@@ -186,6 +286,12 @@ $("btn-pick").addEventListener("click", async () => {
 });
 $("btn-write").addEventListener("click", () => {
   void exportNow();
+});
+window.addEventListener("beforeunload", (e) => {
+  if (busy) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
 });
 window.addEventListener("message", (e) => {
   if (e.origin !== location.origin || e.source !== window.opener) return;

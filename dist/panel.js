@@ -1,4 +1,4 @@
-import { _ as _traverse$1, J as sha256$1, K as replacementOf, d as getScriptAst, L as findFunctionPathsByEntry, M as analyzeFunctionFeatures, N as helperReportFor, f as findCallPathsAt, O as resolveCalleeIdentity, P as resolveWrappedCall, Q as argsCallee, R as hasConstMemberArgs, T as callArgValues, U as checkArgValues, V as checkArg, e as replacementParentProblem, W as functionOfBinding, X as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Y as resolveFunctionName, Z as wrapperInnerCallOf, $ as isSelfReplacementOf, a0 as applyPrivateCache, a1 as cacheShapeRecipe, t as traverse$3, a2 as arrayTables, k as arrayTableReads, a3 as tableElementText, a4 as libExports$1, g as generate, a5 as guessByShape, a6 as publishedNames, a7 as standardVectorMatch, a8 as freeGlobalReads, a9 as globalValuesExpression, aa as parseGlobalValues, ab as resolvePauseBindings, ac as informative, ad as structuralNamesAt, ae as listEvalDecoderCalls, af as pausedFunctionRange, ag as VM_KIND_TEXT, ah as fnName$3, A as detectCryptoConstants, ai as vmReturnChain, v as detectInterpreters, G as hashCandidates, aj as extractWireFields, ak as requestLabel, al as matchPauseValues, am as lineStartOffsets, an as validateCaptures, ao as planSemanticNames, ap as observedConstantFields, B as findingNote, aq as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-n8ptzE1v.js";
+import { _ as _traverse$1, J as sha256$1, K as replacementOf, d as getScriptAst, L as findFunctionPathsByEntry, M as analyzeFunctionFeatures, N as helperReportFor, f as findCallPathsAt, O as resolveCalleeIdentity, P as resolveWrappedCall, Q as argsCallee, R as hasConstMemberArgs, T as callArgValues, U as checkArgValues, V as checkArg, e as replacementParentProblem, W as functionOfBinding, X as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Y as resolveFunctionName, Z as wrapperInnerCallOf, $ as isSelfReplacementOf, a0 as applyPrivateCache, a1 as cacheShapeRecipe, t as traverse$3, a2 as arrayTables, k as arrayTableReads, a3 as tableElementText, a4 as libExports$1, g as generate, a5 as guessByShape, a6 as publishedNames, a7 as standardVectorMatch, a8 as freeGlobalReads, a9 as globalValuesExpression, aa as parseGlobalValues, ab as resolvePauseBindings, ac as informative, ad as structuralNamesAt, ae as listEvalDecoderCalls, af as pausedFunctionRange, ag as VM_KIND_TEXT, ah as fnName$3, A as detectCryptoConstants, ai as vmReturnChain, v as detectInterpreters, G as hashCandidates, aj as extractWireFields, ak as requestLabel, al as matchPauseValues, am as lineStartOffsets, an as validateCaptures, ao as planSemanticNames, ap as observedConstantFields, B as findingNote, aq as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-DRBH-dJ3.js";
 import { h as readerExpression, l as dispatchExpression, m as rangeCondition, b as wasmFrameUrl, o as msTimestampNear, q as reachedImports, t as defaultPath, u as setCookieAttrs, v as isDeletion, p as parseSetCookie, x as expiryText, F as FN_SOURCE_MAX, y as valueLifecycle, z as sharedBlock, A as dataHasText, j as exportedFunctions, B as functionExpr, C as evalExpr, D as exprText, G as functionJs, H as wasmCallGraph, I as msTimestampParam } from "./chunks/wasm-code-DpxZ3XqH.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -6802,7 +6802,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-Cm9JVJ24.js",
+          "/assets/decoder-analysis.worker-DnLe6ve3.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -9353,7 +9353,8 @@ function initVmPanel(ctx) {
         });
       });
       line1.appendChild(go);
-      const operand = v.streams && v.streams.length > 1 ? " / 操作数 " + v.streams.slice(1).join("、") + (v.operandHelpers?.length ? "（经同层 " + v.operandHelpers.join("、") + " 读取）" : "") : "";
+      const via = v.operandVia?.length ? [...new Set(v.operandVia.map((o2) => o2.owner))].map((o2) => o2 + " 的同层 " + v.operandVia.filter((x) => x.owner === o2).map((x) => x.helper).join("、")).join("；") : "";
+      const operand = v.streams && v.streams.length > 1 ? " / 操作数 " + v.streams.slice(1).join("、") + (v.operandHelpers?.length ? "（经同层 " + v.operandHelpers.join("、") + " 读取）" : via ? "（经 " + via + " 读取）" : "") : "";
       const line2 = el("div", "vm-item-sub", "指令指针 " + v.pc + "，取指 " + v.opcode + operand + (v.stack ? "，栈 " + v.stack : "") + (v.programLength !== null ? "，字节码 " + v.programLength + " 项" : "，字节码运行时组装，长度未知"));
       const hist = (v.kinds ?? Object.entries(v.histogram).sort((a, b) => b[1] - a[1]).map(([k, n]) => [VM_KIND_TEXT[k], n])).map(([k, n]) => k + " " + n).join("、");
       const line3 = el("div", "vm-item-sub", "分支类别（按代码形状推测）：" + hist);
@@ -18441,7 +18442,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-Cm9JVJ24.js",
+        "/assets/decoder-analysis.worker-DnLe6ve3.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -19667,7 +19668,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-Cm9JVJ24.js",
+          "/assets/decoder-analysis.worker-DnLe6ve3.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -26165,7 +26166,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-Cm9JVJ24.js",
+        "/assets/decoder-analysis.worker-DnLe6ve3.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
