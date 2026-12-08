@@ -15,7 +15,7 @@
  * PKCS#1 v1.5 加密填充且里面是至少 8 个字节读得通的文本。PKCS#1 v1.5 加密填充的结构很弱（00 02、8 个非零字节、00：错的密钥约 16 万次碰上一次），
  * 里面又不是文本的，strong 为 false：要和记录到的返回值对上才能下结论
  */
-import { hexBytes, hexOf, base64Bytes, utf8Text, type Bytes } from './algo-kit.js';
+import { hexBytes, hexOf, base64Bytes, base64Of, utf8Text, type Bytes } from './algo-kit.js';
 import { modPow, splitPadding, type RsaPadding } from './rsa-check.js';
 
 export interface RsaKey {
@@ -112,6 +112,43 @@ function keyBodies(text: string): { der: Bytes; armored: boolean }[] {
   const der = base64Bytes(body);
   if (der) out.push({ der, armored: false });
   return out;
+}
+
+// ── 写成 PEM（SPKI 公钥） ──
+
+/** DER 的长度：128 以下一个字节，否则 0x80 + 字节数，后面是大端的长度 */
+function derLen(n: number): number[] {
+  if (n < 0x80) return [n];
+  const out: number[] = [];
+  for (let x = n; x > 0; x = Math.floor(x / 256)) out.unshift(x & 0xff);
+  return [0x80 | out.length, ...out];
+}
+const derOf = (tag: number, body: number[]): number[] => [tag, ...derLen(body.length), ...body];
+/** INTEGER：大端、最少的字节；最高位是 1 的前面补一个 00（不然读成负数） */
+function derInt(x: bigint): number[] {
+  let h = x.toString(16);
+  if (h.length % 2) h = '0' + h;
+  const b = Array.from(hexBytes(h) ?? []);
+  if (!b.length) b.push(0);
+  if (b[0] & 0x80) b.unshift(0);
+  return derOf(0x02, b);
+}
+/** rsaEncryption（1.2.840.113549.1.1.1）的 AlgorithmIdentifier，参数是 NULL */
+const RSA_ALG_ID = [0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00];
+
+/**
+ * 2026-12-08 用户（passport.fang.com 的登录：公钥是 GET …/pwdpublickeyinit 返回的十六进制模、指数，页面拼成 PEM 再交给 JSEncrypt）：
+ * 「分析运行时密钥时，插件只给“来源说明”，不给实际值」「和明文、指数、模这些放一块，写成PEM」「记住我要的是所有网站通用的插件」。
+ * 模 n、指数 e 写成 SPKI 公钥（-----BEGIN PUBLIC KEY-----，Base64 每行 64 个字符）：和 OpenSSL、node:crypto 导出的写法一样，
+ * JSEncrypt.setPublicKey、crypto.createPublicKey 都认。不管公钥是写在脚本里、更早的返回内容给的，还是运行时拼的，只用 n、e
+ */
+export function rsaPublicPem(n: bigint, e: bigint): string {
+  const pkcs1 = derOf(0x30, [...derInt(n), ...derInt(e)]);
+  const spki = derOf(0x30, [...RSA_ALG_ID, ...derOf(0x03, [0x00, ...pkcs1])]);
+  const b64 = base64Of(new Uint8Array(spki));
+  const lines: string[] = [];
+  for (let i = 0; i < b64.length; i += 64) lines.push(b64.slice(i, i + 64));
+  return '-----BEGIN PUBLIC KEY-----\n' + lines.join('\n') + '\n-----END PUBLIC KEY-----';
 }
 
 /** 一段文字里的 RSA 密钥（私钥、公钥都认）；认不出返回 null */

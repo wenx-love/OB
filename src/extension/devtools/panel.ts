@@ -41,6 +41,7 @@ import { openEnvelope, couldBeEnvelope, base64Tables, envelopeFieldShape } from 
 import { classifyPayload, readablePlain, sha256Hex, type DecryptCandidate, type OutsideRef } from '../../core/response-decode.js';
 import { isBinaryString, latin1Bytes, bytesString, base64ToBytes, hexDump, knownBinaryFormat, utf8TextOf, binaryFacts, bytesArgCode } from '../../core/binary-payload.js';
 import { bodyFacts, rsaKeyFor, sameBytesWritten, type BodyFacts, type RsaModulus } from '../../core/body-facts.js';
+import { rsaPublicPem } from '../../core/rsa-key.js';
 import type { CryptoVectorResult } from '../../core/restored-view.js';
 import { closureProbes, type DecryptSite } from '../../core/decrypt-sites.js';
 import type { ChainResult, ChainRow } from '../../core/call-chain.js';
@@ -6764,6 +6765,9 @@ async function rsaLines(rsa: RsaVerdict, c: CallRecordRow, r: NetworkRequestInfo
   }
   rsaRows.push({ k: '模 n', v: rsa.n, m: rsa.bits + ' 位，十六进制' });
   rsaRows.push({ k: '指数 e', v: eBits <= 53 ? String(Number(e)) : rsa.e, m: eBits <= 53 ? '十六进制 0x' + rsa.e : eBits + ' 位，十六进制' });
+  // 2026-12-08 用户（passport.fang.com：公钥是更早的返回内容给的十六进制模、指数，原来只写了来源）：「和明文、指数、模这些放一块，写成PEM」。
+  // 公钥加密的都写：写在脚本里的、返回内容给的、运行时拼的都一样，只用上面的模和指数（私钥运算的指数不是公钥，不写）
+  if (!priv) rsaRows.push({ k: '公钥', v: rsaPublicPem(BigInt('0x' + rsa.n), e), m: 'PEM（SPKI），由上面的模 n、指数 e 写成', pre: true });
   out.push(paramBox(rsaRows));
   // 公钥（模）写在哪：调用栈上的脚本先找，再找别的脚本，再找更早的返回内容
   const onStack = c.frames.map((fr) => frameScriptOffset(fr)?.sc).filter((x): x is Script => !!x);
@@ -8633,7 +8637,8 @@ function hitDetails(h: CipherHit): HTMLElement[] {
   return out;
 }
 /** 参数框里的一行，值原样写（不加引号、不转义）：k 名字，v 值本身，m 下面的小字（长度、变量名、来历） */
-interface ParamRow { k: string; v: string; m: string }
+/** pre：值里的换行照原样显示、照原样复制（PEM） */
+interface ParamRow { k: string; v: string; m: string; pre?: boolean }
 /**
  * 2026-12-05 用户（截图：密钥、IV 两行）：「如果是有密钥、IV这种能不能像上面这样有个框把他们一起写进去」。
  * 参数（密钥、IV、口令、盐……）放进一个框，一个参数一行：左边是名字，右边上面是值本身（等宽字体），下面一行小字是长度、十六进制、来历。
@@ -8653,12 +8658,14 @@ function paramBox(lines: (string | ParamRow)[]): HTMLDivElement {
       row.append(span('pk', line.k + '：'));
       const val = span('pv', '');
       const full = line.v.length > 20_000 ? line.v.slice(0, 20_000) + '…（共 ' + line.v.length + ' 个字符）' : line.v;
-      const pt = span('pt', full.length > 600 ? full.slice(0, 600) + '…' : full);
-      if (full.length > 600) {
+      // 换行要照原样的（PEM）整段显示：8192 位的公钥写成 PEM 也不到 1500 个字符
+      const cap = line.pre ? 4000 : 600;
+      const pt = span('pt' + (line.pre ? ' ml' : ''), full.length > cap ? full.slice(0, cap) + '…' : full);
+      if (full.length > cap) {
         let open = false;
         pt.title = '共 ' + line.v.length + ' 个字符：点一下展开 / 收起';
         pt.style.cursor = 'pointer';
-        pt.addEventListener('click', () => { open = !open; pt.textContent = open ? full : full.slice(0, 600) + '…'; });
+        pt.addEventListener('click', () => { open = !open; pt.textContent = open ? full : full.slice(0, cap) + '…'; });
       }
       val.append(pt, span('pm', line.m));
       row.append(val);
