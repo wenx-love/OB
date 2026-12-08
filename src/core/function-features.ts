@@ -1,6 +1,6 @@
 import type { NodePath, Binding } from '@babel/traverse';
 import * as t from '@babel/types';
-import { globalIdiomRefs } from './global-object-idiom.js';
+import { GLOBAL_IDIOM_NAMES, globalIdiomRefs, memberName, writeTargetOf } from './global-object-idiom.js';
 
 /**
  * Phase 3.2：函数静态特征（只读 AST 分析，不执行任何代码）。
@@ -48,6 +48,14 @@ const MAX_PER_LIST = 20;
 /** 可以确认不依赖脚本状态、不产生外部副作用的内置函数：调用它们不算「无法分析的全局函数」 */
 const PURE_GLOBAL_CALLS = new Set(['atob', 'btoa', 'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'String', 'Number', 'Boolean', 'BigInt', 'Array', 'Object', 'Symbol', 'RegExp', 'Error', 'TypeError', 'RangeError', 'decodeURIComponent', 'encodeURIComponent', 'decodeURI', 'encodeURI', 'escape', 'unescape']);
 
+/** 解码函数里的局部构造函数（见 analyzeFunctionFeatures 里的 localClassOf） */
+interface LocalClass {
+  /** 构造函数本身和原型上的方法 */
+  fns: Set<t.Node>;
+  /** 每次赋的都是新建的数组、对象、函数字面量的字段 */
+  freshFields: Set<string>;
+}
+
 function rootOf(node: t.Node | null | undefined): t.Identifier | t.ThisExpression | null {
   let cur: t.Node | null | undefined = node;
   while (cur && (t.isMemberExpression(cur) || t.isOptionalMemberExpression(cur))) cur = cur.object;
@@ -75,7 +83,9 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
   const selfNames = collectSelfNames(fnPath);
   const calledScriptFns = new Set<string>();
   const calledUnbound = new Set<string>();
-  // 调用 Function(…) 的地方：「取全局对象」写法（global-object-idiom.ts）里的不算无法分析的全局函数
+  // 没有绑定的 Function、window……：「取全局对象」写法（global-object-idiom.ts）里的 Function(…) 不算无法分析的全局函数，
+  // 经全局对象的写入算写入全局
+  const idiomRefs: NodePath[] = [];
   const functionCalls: NodePath[] = [];
 
   const add = (list: FunctionFeature[], category: FeatureCategory, message: string, node: t.Node): void => {
@@ -94,15 +104,74 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
 
   /**
    * 2026-12-01 jianyu360：obfuscator.io 的 self-defending 在解码函数里定义 const d=function(a){this.x=a,…}、d.prototype.m=function(){…this…}，
-   * 再 new d(l).m()。这里的 this 是函数内 new 出来的对象，写它不影响函数外部。条件：this 所在的（非箭头）函数在被分析的函数里面，
-   * 它是局部绑定 d 的值或 d.prototype.m 的值，而 d 在被分析的函数里只出现在 new d(…) 和 d.prototype 里（没有被当普通函数调用、没有传出去）
+   * 再 new d(l).m()。这里的 this 是函数内 new 出来的对象，写它不影响函数外部。
+   * 2026-12-08 复核收紧：K.prototype.constructor.call(o)、K['prototype']['m']['call'](o) 让 this 指到外部对象 o，原来也当局部放行。现在要求：
+   * - d 是被分析的函数里的局部绑定，只出现在 new d(…).m(…)（或整条语句 new d(…)）和 d.prototype.m = function(){…}（整条语句）里；
+   * - 类里的函数（d 和这些方法，连同其中的箭头函数）里，this 只作为常量名字的成员 this.f 出现；
+   *   原型上的方法、类里没赋过值的名字（constructor、__proto__……）只直接调用 this.m(…)；
+   * - this.f[k] = …、this.f.push(…) 改的是字段里装的对象：这个字段每次赋的都是新建的数组、对象、函数字面量才算局部，再深的写入不算。
    */
   // d.prototype，或 d['prototype']（2026-12-08 birdreport aes.util.js：老版本 obfuscator.io 把属性都写成方括号，
   // self-defending 是 _0x5b30a4['prototype']['checkState']=function(){…this…}，原来认不出、104 个解码值全被拦下）
   const isPrototypeOf = (m: t.Node): m is t.MemberExpression => t.isMemberExpression(m) && t.isIdentifier(m.object)
     && (m.computed ? t.isStringLiteral(m.property, { value: 'prototype' }) : t.isIdentifier(m.property, { name: 'prototype' }));
-  const localClassOf = (fn: NodePath<any>): boolean => {
-    if (fn.node === fnPath.node || !fn.findParent((q) => q.node === fnPath.node)) return false;
+  /** 整条语句就是它，或逗号表达式里的一项（值没人用） */
+  const discarded = (q: NodePath): boolean => q.parentPath!.isExpressionStatement()
+    || (q.parentPath!.isSequenceExpression() && q.parentPath!.parentPath!.isExpressionStatement());
+  const freshLiteral = (n: t.Node | null | undefined): boolean => t.isArrayExpression(n) || t.isObjectExpression(n) || t.isFunctionExpression(n) || t.isArrowFunctionExpression(n);
+  const classes = new Map<Binding, LocalClass | null>();
+  const buildClass = (b: Binding): LocalClass | null => {
+    const ctor = b.path.isFunctionDeclaration() ? b.path
+      : b.path.isVariableDeclarator() && t.isFunctionExpression(b.path.node.init) ? b.path.get('init') as NodePath : null;
+    if (!ctor) return null;
+    const fns: NodePath[] = [ctor];
+    const methods = new Set<string>();
+    for (const r of b.referencePaths) {
+      const pp = r.parentPath!;
+      if (pp.isNewExpression() && r.key === 'callee') {
+        const up = pp.parentPath!;
+        if (discarded(pp)) continue;
+        if (up.isMemberExpression() && pp.key === 'object' && memberName(up.node) !== null && up.key === 'callee' && up.parentPath!.isCallExpression()) continue;
+        return null;
+      }
+      if (pp.isMemberExpression() && r.key === 'object' && isPrototypeOf(pp.node)) {
+        const q = pp.parentPath!;
+        const a = q.parentPath!;
+        const name = q.isMemberExpression() && pp.key === 'object' ? memberName(q.node) : null;
+        if (name !== null && q.key === 'left' && a.isAssignmentExpression({ operator: '=' }) && t.isFunctionExpression(a.node.right) && discarded(a)) {
+          fns.push(a.get('right') as NodePath);
+          methods.add(name);
+          continue;
+        }
+      }
+      return null;
+    }
+    const thisPaths: NodePath[] = [];
+    for (const f of fns) {
+      f.traverse({
+        Function(q: NodePath) { if (!q.isArrowFunctionExpression()) q.skip(); },
+        ThisExpression(q: NodePath) { thisPaths.push(q); },
+      } as any);
+    }
+    const fields = new Map<string, boolean>();
+    const reads: Array<{ name: string; m: NodePath }> = [];
+    for (const q of thisPaths) {
+      const m = q.parentPath!;
+      const name = (m.isMemberExpression() || m.isOptionalMemberExpression()) && q.key === 'object' ? memberName(m.node as t.MemberExpression) : null;
+      if (name === null) return null;
+      const w = writeTargetOf(m);
+      if (!w) { reads.push({ name, m }); continue; }
+      const isFresh = t.isAssignmentExpression(w.node, { operator: '=' }) && w.node.left === m.node && freshLiteral(w.node.right);
+      fields.set(name, (fields.get(name) ?? true) && isFresh);
+    }
+    for (const { name, m } of reads) {
+      const direct = m.key === 'callee' && m.parentPath!.isCallExpression();
+      if ((methods.has(name) || !fields.has(name)) && !direct) return null;
+    }
+    return { fns: new Set(fns.map((f) => f.node)), freshFields: new Set([...fields].filter(([, v]) => v).map(([k]) => k)) };
+  };
+  const localClassOf = (fn: NodePath<any>): LocalClass | null => {
+    if (fn.node === fnPath.node || !fn.findParent((q) => q.node === fnPath.node)) return null;
     let name: string | null = null;
     let scope = fn.scope.parent;
     const par = fn.parentPath;
@@ -112,20 +181,22 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
       const obj = par.node.left.object;
       if (isPrototypeOf(obj)) { name = (obj.object as t.Identifier).name; scope = par.scope; }
     }
-    if (!name || !scope) return false;
+    if (!name || !scope) return null;
     const b = scope.getBinding(name);
-    if (!b || !isLocal(b) || b.constantViolations.length > 0) return false;
-    return b.referencePaths.every((r) => {
-      const pp = r.parentPath;
-      if (pp?.isNewExpression() && pp.node.callee === r.node) return true;
-      return !!pp?.isMemberExpression() && pp.node.object === r.node && isPrototypeOf(pp.node);
-    });
+    if (!b || !isLocal(b) || b.constantViolations.length > 0) return null;
+    if (!classes.has(b)) classes.set(b, buildClass(b));
+    const c = classes.get(b) ?? null;
+    return c && c.fns.has(fn.node) ? c : null;
   };
-  const checkWrite = (root: t.Identifier | t.ThisExpression | null, viaMember: boolean, p: NodePath<any>, node: t.Node, how: string): void => {
+  /** 写入目标的根 root（名字或 this）；obj 是被改的那个对象（obj[k] = …、obj.push(…) 的 obj） */
+  const checkWrite = (root: t.Identifier | t.ThisExpression | null, viaMember: boolean, p: NodePath<any>, node: t.Node, how: string, obj?: t.Node): void => {
     if (!root) return;
     if (t.isThisExpression(root)) {
       const owner = p.findParent((q) => q.isFunction() && !q.isArrowFunctionExpression());
-      if (owner && localClassOf(owner)) {
+      const cls = owner ? localClassOf(owner) : null;
+      // 改的是 this 本身，或每次都装着新建字面量的字段 this.f
+      const field = (t.isMemberExpression(obj) || t.isOptionalMemberExpression(obj)) && t.isThisExpression(obj.object) ? memberName(obj) : null;
+      if (cls && (t.isThisExpression(obj) || (field !== null && cls.freshFields.has(field)))) {
         add(notes, 'self-memoization', `${how}：写入函数内 new 出来的对象（局部构造函数的 this），不影响函数外部`, node);
         return;
       }
@@ -147,6 +218,7 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
       if (!p.isReferencedIdentifier()) return;
       const name = p.node.name;
       if (p.scope.getBinding(name)) return;
+      if (GLOBAL_IDIOM_NAMES.has(name)) idiomRefs.push(p);
       if (TIME_GLOBALS.has(name)) add(blocking, 'time-source', `引用了全局 ${name}（时间来源）`, p.node);
       else if (name === 'crypto') add(blocking, 'random-source', '引用了全局 crypto（随机来源）', p.node);
       else if (ENV_GLOBALS.has(name)) add(blocking, 'environment-read', `读取了运行环境 ${name}`, p.node);
@@ -160,25 +232,25 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
     },
     AssignmentExpression(p) {
       const left = p.node.left;
-      if (t.isMemberExpression(left) || t.isOptionalMemberExpression(left)) checkWrite(rootOf(left), true, p, p.node, '赋值');
+      if (t.isMemberExpression(left) || t.isOptionalMemberExpression(left)) checkWrite(rootOf(left), true, p, p.node, '赋值', left.object);
       else if (t.isIdentifier(left)) checkWrite(left, false, p, p.node, '赋值');
       else for (const id of Object.values(t.getBindingIdentifiers(left))) checkWrite(id as t.Identifier, false, p, p.node, '解构赋值');
     },
     UpdateExpression(p) {
       const arg = p.node.argument;
-      if (t.isMemberExpression(arg) || t.isOptionalMemberExpression(arg)) checkWrite(rootOf(arg), true, p, p.node, '自增自减');
+      if (t.isMemberExpression(arg) || t.isOptionalMemberExpression(arg)) checkWrite(rootOf(arg), true, p, p.node, '自增自减', arg.object);
       else if (t.isIdentifier(arg)) checkWrite(arg, false, p, p.node, '自增自减');
     },
     UnaryExpression(p) {
       if (p.node.operator !== 'delete') return;
       const arg = p.node.argument;
-      if (t.isMemberExpression(arg) || t.isOptionalMemberExpression(arg)) checkWrite(rootOf(arg), true, p, p.node, 'delete');
+      if (t.isMemberExpression(arg) || t.isOptionalMemberExpression(arg)) checkWrite(rootOf(arg), true, p, p.node, 'delete', arg.object);
     },
     CallExpression(p) {
       const callee = p.node.callee;
       if (t.isMemberExpression(callee)) {
         const prop = callee.computed ? (t.isStringLiteral(callee.property) ? callee.property.value : null) : (t.isIdentifier(callee.property) ? callee.property.name : null);
-        if (prop && MUTATING_METHODS.has(prop)) checkWrite(rootOf(callee.object), true, p, p.node, `调用 .${prop}()`);
+        if (prop && MUTATING_METHODS.has(prop)) checkWrite(rootOf(callee.object), true, p, p.node, `调用 .${prop}()`, callee.object);
       } else if (t.isIdentifier(callee)) {
         const b = p.scope.getBinding(callee.name);
         if (b && !isLocal(b)) calledScriptFns.add(callee.name);
@@ -188,9 +260,11 @@ export function analyzeFunctionFeatures(fnPath: NodePath<t.Function>): FunctionF
     },
   });
 
-  if (functionCalls.length > 0) {
-    const ok = globalIdiomRefs(functionCalls, (k) => PURE_GLOBAL_CALLS.has(k));
-    if (functionCalls.some((p) => !ok.has(p.node))) calledUnbound.add('Function');
+  if (idiomRefs.length > 0) {
+    // 全局对象上只认直接调用纯内置函数、「没有才补」纯内置函数（这些名字页面里都有：扩展只跑在 Chrome 里，这句不执行）
+    const idiom = globalIdiomRefs(idiomRefs, (k) => PURE_GLOBAL_CALLS.has(k), { fillable: (k) => PURE_GLOBAL_CALLS.has(k), mutating: (k) => MUTATING_METHODS.has(k) });
+    for (const w of idiom.writes) add(blocking, 'global-write', `${w.how}：经全局对象写入全局 ${w.name}${w.viaMember ? ' 的属性' : ''}`, w.node);
+    if (functionCalls.some((p) => !idiom.excused.has(p.node))) calledUnbound.add('Function');
   }
   if (calledScriptFns.size > 0) {
     add(notes, 'calls-script-function', `调用了脚本内其他函数：${Array.from(calledScriptFns).slice(0, 8).join(', ')}（静态检查不追踪它们的内部行为）`, fnPath.node);

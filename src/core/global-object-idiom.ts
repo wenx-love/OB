@@ -30,9 +30,28 @@ function constString(n: t.Node | null | undefined): string | null {
 }
 
 /** G.atob、G['atob'] 读写的名字；算出来的名字给 null */
-function memberName(m: t.MemberExpression | t.OptionalMemberExpression): string | null {
+export function memberName(m: t.MemberExpression | t.OptionalMemberExpression): string | null {
   if (!m.computed) return t.isIdentifier(m.property) ? m.property.name : null;
   return constString(m.property);
+}
+
+/** q 是被写的目标时给出整个写入表达式：赋值（含解构）的左边、++ / --、delete、for (… in / of) 的左边 */
+export function writeTargetOf(q: NodePath): { node: t.Node; how: string } | null {
+  let x = q;
+  for (;;) {
+    const up = x.parentPath;
+    if (!up) return null;
+    const inPattern = up.isArrayPattern() || up.isObjectPattern() || up.isRestElement() || (up.isAssignmentPattern() && x.key === 'left')
+      || (up.isObjectProperty() && x.key === 'value' && !!up.parentPath?.isObjectPattern());
+    if (!inPattern) break;
+    x = up;
+  }
+  const up = x.parentPath!;
+  if (up.isAssignmentExpression() && x.key === 'left') return { node: up.node, how: x === q ? '赋值' : '解构赋值' };
+  if (up.isUpdateExpression()) return { node: up.node, how: '自增自减' };
+  if (up.isUnaryExpression({ operator: 'delete' })) return { node: up.node, how: 'delete' };
+  if ((up.isForInStatement() || up.isForOfStatement()) && x.key === 'left') return { node: up.node, how: 'for 循环' };
+  return null;
 }
 
 const globalBodies = new Map<string, boolean>();
@@ -90,12 +109,41 @@ function inertBranch(n: t.Node): boolean {
 }
 
 /**
- * special（refsOf 记下的、没有绑定的 GLOBAL_IDIOM_NAMES 引用）里，属于「取全局对象」写法、可以放行的那些标识符节点。
+ * 静态特征检查（function-features.ts）的要求。解码调用换成字面量以后，这段代码在页面里不再执行，经全局对象的写入也就丢了
+ * （2026-12-08 复核：G['String'] = …、G['String']['fromCharCode'] = …、无条件的 G['atob'] = … 原来都放行，也不算写入全局）。
+ * 所以全局对象上只认两种用法：直接调用内置函数 G[k](…)；「没有才补」G[k] || (G[k] = …)（整条语句），k 是页面里一定有的内置，这句在页面里不执行
+ */
+export interface GlobalIdiomReadOnly {
+  /** 页面里一定有、「没有才补」不会执行的名字 */
+  fillable: (name: string) => boolean;
+  /** 会改调用对象的方法名（push、splice……）：G[k].push(…) 也算写入 */
+  mutating: (name: string) => boolean;
+}
+
+/** 经全局对象的写入：G[k] = …（viaMember 为 false）；G[k][m] = …、G[k].push(…)（viaMember 为 true） */
+export interface GlobalObjectWrite {
+  node: t.Node;
+  /** 写入方式：赋值、自增自减、delete…… */
+  how: string;
+  name: string;
+  viaMember: boolean;
+}
+
+export interface GlobalIdiom {
+  /** special 里属于「取全局对象」写法、可以放行的那些标识符节点 */
+  excused: Set<t.Node>;
+  /** 给了 readOnly 时：经（可能是）全局对象的写入，「没有才补」除外 */
+  writes: GlobalObjectWrite[];
+}
+
+/**
+ * special（没有绑定的 GLOBAL_IDIOM_NAMES 引用）里，属于「取全局对象」写法、可以放行的那些标识符节点。
  * safeName：全局对象上允许读写的名字（沙箱规划给沙箱里有的内置函数，静态特征检查给纯内置函数）。
  * 全局对象的去向只认三种：变量 G（每次写入都是全局对象）、函数 H（每个 return 都是全局对象，只被无参调用）、F = Function(常量)（只被无参调用）。
- * 最后都只能落到「读写安全内置函数的名字」上。先假定找到的都算，不满足的剔掉，反复做到不变
+ * 最后都只能落到「读写安全内置函数的名字」上；给了 readOnly 时只能落到「直接调用」和「没有才补」上（见 GlobalIdiomReadOnly）。
+ * 先假定找到的都算，不满足的剔掉，反复做到不变
  */
-export function globalIdiomRefs(special: NodePath[], safeName: (name: string) => boolean): Set<t.Node> {
+export function globalIdiomRefs(special: NodePath[], safeName: (name: string) => boolean, readOnly?: GlobalIdiomReadOnly): GlobalIdiom {
   const makers = new Set<any>();
   const getters = new Set<any>();
   const holders = new Set<any>();
@@ -145,13 +193,33 @@ export function globalIdiomRefs(special: NodePath[], safeName: (name: string) =>
     }
     return false;
   };
+  /**
+   * 「没有才补」：m 是 G1[k] || (G2[k] = …) 里的 G1[k] 或 G2[k]（整条语句），或者 G[k] ||= …、G[k] ??= …（整条语句）；
+   * 两边是同一个名字，对象都是全局对象（isSite），k 在页面里一定有
+   */
+  const fillAt = (m: NodePath, isSite: (q: NodePath) => boolean): boolean => {
+    const k = memberName(m.node as t.MemberExpression);
+    if (!readOnly || k === null || !readOnly.fillable(k)) return false;
+    const sameSlot = (q: NodePath): boolean => (q.isMemberExpression() || q.isOptionalMemberExpression())
+      && memberName(q.node as t.MemberExpression) === k && isSite(q.get('object') as NodePath);
+    const up = m.parentPath!;
+    if (up.isAssignmentExpression() && m.key === 'left' && (up.node.operator === '||=' || up.node.operator === '??=')) return sameSlot(m) && discarded(up);
+    let or: NodePath | null = null;
+    if (up.isLogicalExpression({ operator: '||' }) && m.key === 'left') or = up;
+    else if (up.isAssignmentExpression({ operator: '=' }) && m.key === 'left' && up.key === 'right' && up.parentPath!.isLogicalExpression({ operator: '||' })) or = up.parentPath!;
+    if (!or || !discarded(or)) return false;
+    const right = or.get('right') as NodePath;
+    return sameSlot(or.get('left') as NodePath) && right.isAssignmentExpression({ operator: '=' }) && sameSlot(right.get('left') as NodePath);
+  };
   /** 全局对象（表达式 p 的值）只落到允许的地方 */
   const useOk = (p: NodePath, depth = 0): boolean => {
     const up = p.parentPath!;
     if (depth > 8) return false;
     if ((up.isMemberExpression() || up.isOptionalMemberExpression()) && p.key === 'object') {
       const k = memberName(up.node as t.MemberExpression);
-      return k !== null && safeName(k);
+      if (k === null || !safeName(k)) return false;
+      if (!readOnly) return true;
+      return (up.key === 'callee' && up.parentPath!.isCallExpression()) || fillAt(up, isGlobal);
     }
     if (up.isVariableDeclarator() && p.key === 'init' && t.isIdentifier(up.node.id)) return holders.has(bindingAt(up, up.node.id.name));
     if (up.isAssignmentExpression({ operator: '=' }) && p.key === 'right' && t.isIdentifier(up.node.left)) return holders.has(bindingAt(up, up.node.left.name)) && (discarded(up) || useOk(up, depth + 1));
@@ -159,11 +227,13 @@ export function globalIdiomRefs(special: NodePath[], safeName: (name: string) =>
     if (up.isConditionalExpression() && p.key !== 'test') return isGlobal(up) && useOk(up, depth + 1);
     return false;
   };
-  // 从 special 出发找出候选的 G、H、F
+  // 从 special 出发找出候选的 G、H、F；flowed 是一路上值可能是全局对象的表达式
   const seen = new Set<t.Node>();
+  const flowed: NodePath[] = [];
   const flow = (p: NodePath): void => {
     if (seen.has(p.node)) return;
     seen.add(p.node);
+    flowed.push(p);
     const up = p.parentPath!;
     const hold = (b: any): void => { if (b && !holders.has(b)) { holders.add(b); for (const r of b.referencePaths) flow(r); } };
     if (up.isVariableDeclarator() && p.key === 'init' && t.isIdentifier(up.node.id)) hold(bindingAt(up, up.node.id.name));
@@ -240,5 +310,34 @@ export function globalIdiomRefs(special: NodePath[], safeName: (name: string) =>
     }
     if (ok) out.add(p.node);
   }
-  return out;
+  // 静态特征检查要知道经全局对象写了什么：看一路上所有可能是全局对象的表达式（放行与否都算）
+  const writes: GlobalObjectWrite[] = [];
+  if (readOnly) {
+    const flowedNodes = new Set(flowed.map((q) => q.node));
+    const isSite = (q: NodePath): boolean => flowedNodes.has(q.node);
+    const reported = new Set<t.Node>();
+    const report = (node: t.Node, how: string, name: string, viaMember: boolean): void => {
+      if (!reported.has(node)) { reported.add(node); writes.push({ node, how, name, viaMember }); }
+    };
+    for (const s of flowed) {
+      // 没有绑定的 window[k] = …：静态特征检查自己按「写入全局 window 的属性」拦下
+      if (t.isIdentifier(s.node) && !bindingAt(s, s.node.name)) continue;
+      const m = s.parentPath!;
+      if (!((m.isMemberExpression() || m.isOptionalMemberExpression()) && s.key === 'object')) continue;
+      const name = memberName(m.node as t.MemberExpression) ?? '（算出来的名字）';
+      let top: NodePath = m;
+      while ((top.parentPath!.isMemberExpression() || top.parentPath!.isOptionalMemberExpression()) && top.key === 'object') top = top.parentPath!;
+      const w = writeTargetOf(top);
+      if (w) {
+        if (!(top === m && fillAt(m, isSite))) report(w.node, w.how, name, top !== m);
+        continue;
+      }
+      // G[k].push(…)、G[k][m].splice(…)：改的是 G[k]（或更深）的那个对象
+      if (top !== m && top.key === 'callee' && top.parentPath!.isCallExpression()) {
+        const last = memberName(top.node as t.MemberExpression);
+        if (last !== null && readOnly.mutating(last)) report(top.parentPath!.node, `调用 .${last}()`, name, true);
+      }
+    }
+  }
+  return { excused: out, writes };
 }

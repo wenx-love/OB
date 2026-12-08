@@ -146,9 +146,10 @@ function refsOf(stmt: NodePath, programScope: any): StmtRefs {
       if (t.isIdentifier(p.node.callee, { name: 'eval' })) out.evalOrWith = true;
     },
   } as any);
-  // 「取全局对象」写法里的 Function、window 不算页面环境（见 globalIdiomRefs）；其余的照旧
+  // 「取全局对象」写法里的 Function、window 不算页面环境（见 globalIdiomRefs）；其余的照旧。
+  // 沙箱里读写都放行：写进去的只留在沙箱自己的全局对象里，算出的值与页面相同
   if (special.length > 0) {
-    const ok = globalIdiomRefs(special, (k) => SANDBOX_SAFE_GLOBALS.has(k));
+    const ok = globalIdiomRefs(special, (k) => SANDBOX_SAFE_GLOBALS.has(k)).excused;
     for (const p of special) if (!ok.has(p.node)) out.globals.add((p.node as t.Identifier).name);
   }
   // 语句本身是函数声明时，它的名字不是引用
