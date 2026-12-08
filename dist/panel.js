@@ -17887,6 +17887,22 @@ function setCookieValues(meta) {
 }
 const RETRY = "：点「连接」之后刷新页面，等挑战页重新出现再导出";
 const CLEAR_RETRY = "清掉这个站点的 Cookie 后刷新页面，等挑战页重新出现再导出";
+function refusedSetCookiesOf(meta, name) {
+  const left = meta.setCookies.filter((c) => c.name === name).map((c) => c.value + "\0" + c.rest);
+  const out = [];
+  for (const [k, v] of meta.headers) {
+    if (k.toLowerCase() !== "set-cookie") continue;
+    const c = parseSetCookie(v);
+    if (!c || c.name !== name) continue;
+    const i = left.indexOf(c.value + "\0" + c.rest);
+    if (i >= 0) {
+      left.splice(i, 1);
+      continue;
+    }
+    out.push(c);
+  }
+  return out;
+}
 function seedCookiesOf(meta, url) {
   const notes = [];
   const date = Date.parse(meta.headers.find(([k]) => k.toLowerCase() === "date")?.[1] ?? "");
@@ -17900,9 +17916,6 @@ function seedCookiesOf(meta, url) {
     if (!g2) groups.set(c.name, g2 = /* @__PURE__ */ new Map());
     g2.delete(key);
     g2.set(key, c);
-  }
-  for (const b of meta.blockedSetCookies ?? []) {
-    notes.push("412 用 Set-Cookie 发了 " + (b.name || "没有名字的 Cookie") + "，浏览器没收" + (b.reasons.length ? "（" + b.reasons.join("、") + "）" : "") + "：不算种子");
   }
   const list2 = [];
   const answered = /* @__PURE__ */ new Map();
@@ -17926,7 +17939,37 @@ function seedCookiesOf(meta, url) {
       notes.push("412 用 Set-Cookie 把 " + name + " 设成了空值：iv8 不收空值，没放进种子");
       continue;
     }
-    list2.push({ name, value: vals[0], source: "response" });
+    list2.push({ name, value: vals[0], source: "response", accepted: true });
+  }
+  const warnings = [];
+  const refused = /* @__PURE__ */ new Map();
+  const blockedByName = /* @__PURE__ */ new Map();
+  for (const b of meta.blockedSetCookies ?? []) {
+    const r = blockedByName.get(b.name) ?? [];
+    for (const x of b.reasons) if (!r.includes(x)) r.push(x);
+    blockedByName.set(b.name, r);
+  }
+  for (const [name, reasons] of blockedByName) {
+    const why = reasons.length ? "（浏览器给的原因：" + reasons.join("、") + "）" : "";
+    const w = { kind: "set-cookie-rejected", name, reasons, text: "412 用 Set-Cookie 发的 " + (name || "没有名字的 Cookie") + " 被浏览器拒收" + why + "：已记录，复放时不使用" };
+    warnings.push(w);
+    if (!name) {
+      notes.push("被浏览器拒收（没有名字的 Cookie）：已记录，复放时不使用" + why + "；iv8 不收没有名字的，没放进 seedCookies");
+      continue;
+    }
+    refused.set(name, w);
+    let extra = "";
+    if (answered.has(name)) extra = "；同名的另一个 " + name + " 浏览器收下了，种子用的是收下的那个";
+    else {
+      const live = refusedSetCookiesOf(meta, name).filter((c) => !isDeletion(c, now));
+      const vals = [...new Set(live.map((c) => c.value))];
+      if (!live.length) extra = "；它是删 Cookie 的（或者返回头里没有这一行），没有值可记";
+      else if (vals.length > 1) extra = "；它发了 " + vals.length + " 个不同的值，分不清记哪个，没放进 seedCookies";
+      else if (!vals[0]) extra = "；值是空的，没放进 seedCookies";
+      else list2.push({ name, value: vals[0], source: "response", accepted: false });
+    }
+    w.text += extra;
+    notes.push("被浏览器拒收（" + name + "）：已记录，复放时不使用" + why + extra);
   }
   const req = /* @__PURE__ */ new Map();
   for (const c of meta.requestCookies ?? []) {
@@ -17939,6 +17982,16 @@ function seedCookiesOf(meta, url) {
     if (answered.has(name)) {
       const v = answered.get(name);
       if (v !== null && v !== void 0 && l.some((c) => c.value !== v)) return { ok: false, why: "412 用 Set-Cookie 发的 " + name + " 和这次请求带的 " + name + " 值不一样：分不清 iv8 该用哪个，不导出。" + CLEAR_RETRY };
+      continue;
+    }
+    const w = refused.get(name);
+    if (w) {
+      const v = list2.find((s) => s.name === name && !s.accepted)?.value;
+      if (l.some((c) => c.value !== v)) {
+        const t = "；这次请求带的 " + name + " 是另一个值，也没用（412 发了同名的就不用请求里的）";
+        w.text += t;
+        notes.push("这次请求带的 " + name + " 和 412 发的（被浏览器拒收的）不是同一个值：没用请求里的（412 发了同名的就不用请求里的）");
+      }
       continue;
     }
     const ho = l.filter((c) => c.httpOnly);
@@ -17956,15 +18009,15 @@ function seedCookiesOf(meta, url) {
       notes.push("这次请求带的 HttpOnly 的 " + name + " 是空值：iv8 不收空值，没放进种子");
       continue;
     }
-    list2.push({ name, value: vals[0], source: "request" });
+    list2.push({ name, value: vals[0], source: "request", accepted: true });
     notes.push("种子取自请求，可能是陈旧值，复放可能失败：" + name + "（412 没有用 Set-Cookie 重发，用的是这次请求带的值）");
   }
   if (plain.length) notes.push("这次请求还带了 " + plain.length + " 个不是 HttpOnly 的 Cookie：" + plain.join("、") + "。页面脚本也写得了这种 Cookie，分不清是不是服务器发的，没当种子；复放要用到服务器发的那种，得自己补");
   if (!list2.length) {
     const sent = meta.setCookies.length > 0 || (meta.requestCookies ?? []).some((c) => c.httpOnly);
     notes.push(sent ? "种子 Cookie 是空的：412 用 Set-Cookie 发的、这次请求带的 HttpOnly Cookie 都不能当种子（原因见上面几条）" : "种子 Cookie 是空的：412 没有用 Set-Cookie 发，这次请求也没带 HttpOnly 的 Cookie");
-  }
-  return { ok: true, list: list2, notes };
+  } else if (!list2.some((c) => c.accepted)) notes.push("能用来复放的种子 Cookie 是空的：seedCookies 里只有被浏览器拒收的（accepted:false，只作记录）");
+  return { ok: true, list: list2, notes, warnings };
 }
 async function buildRound(seed, bundles, fallbackUa) {
   const meta = seed.meta;
@@ -18009,15 +18062,16 @@ async function buildRound(seed, bundles, fallbackUa) {
     status: seed.status,
     challengeJs,
     entry,
-    seedCookies: await Promise.all(list2.map(async (c) => ({ name: c.name, valueChars: c.value.length, valueSha256: await sha256Hex$1(c.value), source: c.source }))),
+    seedCookies: await Promise.all(list2.map(async (c) => ({ name: c.name, valueChars: c.value.length, valueSha256: await sha256Hex$1(c.value), source: c.source, accepted: c.accepted }))),
     bundle: { file: "challenge.js", bytes: utf8Bytes(bundle.source), sha256: await sha256Hex$1(bundle.source) },
     seedHtml: { file: "seed.html", bytes: utf8Bytes(seed.html), sha256: await sha256Hex$1(seed.html) },
     ts: { nsd: ts.nsd, cdChars: ts.cd.length, cdSha256: await sha256Hex$1(ts.cd) },
-    metas: rmMetas(seed.html)
+    metas: rmMetas(seed.html),
+    warnings: seeds.warnings
   };
   const header = await seedHeaderText(seed.status, meta, list2.map((c) => c.value));
   const roundText = JSON.stringify(json, null, 2) + "\n";
-  const secretText = JSON.stringify({ seedCookies: list2.map((c) => ({ name: c.name, value: c.value })) }, null, 2) + "\n";
+  const secretText = JSON.stringify({ seedCookies: list2.map((c) => c.accepted ? { name: c.name, value: c.value } : { name: c.name, value: c.value, accepted: false }) }, null, 2) + "\n";
   const unmasked = setCookieSlots(header).filter((s) => !s.ok);
   if (unmasked.length) return { ok: false, why: "seed.header 里有 Set-Cookie 的值没打成 <redacted chars=N sha256=HEX>（" + unmasked.map((s) => s.name || "没有名字的").join("、") + "），不导出" };
   const protect = [.../* @__PURE__ */ new Set([...setCookieValues(meta), ...list2.map((c) => c.value)])].filter((v) => v.length >= 8);
