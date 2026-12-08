@@ -177,7 +177,7 @@ const isDigits = (s: string): boolean => /^\d+$/.test(s);
 function separatorCands(plains: string[], paths: string[]): (string | null)[] {
   const first = plains[0];
   const cands = new Set<string>();
-  for (let n = 1; n <= 3; n++) for (let i = 0; i + n <= first.length; i++) { const s = first.slice(i, i + n); if (/^[^A-Za-z0-9"'`\\]+$/.test(s) && !/^[=+/]+$/.test(s)) cands.add(s); }
+  for (let n = 1; n <= 3; n++) for (let i = 0; i + n <= first.length; i++) { const s = first.slice(i, i + n); if ((/^[^A-Za-z0-9"'`\\]+$/.test(s) && !/^[=+/]+$/.test(s)) || /^%[0-9A-Fa-f]{2}$/.test(s)) cands.add(s); }
   const cut: string[] = [];
   let best: { s: string; n: number } | null = null;
   for (const s of cands) {
@@ -221,17 +221,25 @@ function roleOf(seg: string, idx: number, samples: EnvelopeSample[], segsOf: (st
   if (isDigits(seg) && seg.length >= 9 && all.every((y) => isDigits(y.g))) {
     const n = Number(seg);
     // 时间戳：比发请求早 60 秒以内、晚 3 秒以内（2026-12-08 54：签好名排队、重发的请求早十几秒，原来 3 秒外、60 秒内两头都不算）
-    const lagOf = (ms: number): number | null => { const all2 = all.map((y) => y.x.time - Number(y.g) * ms); return all2.every((d) => d >= -3000 && d <= 60_000) ? Math.max(0, ...all2) : null; };
+    //   都在发请求前后 3 秒内：就是发请求时取的。更早的要几次请求一起看、早的秒数相差不到 2 秒（54 第三轮：只有 0 和 1 的密钥解错了，
+    //   时间戳的数字只变低位，错成差 10 秒的也落在 60 秒里）
+    const lagOf = (ms: number): number | null => {
+      const ds = all.map((y) => y.x.time - Number(y.g) * ms);
+      if (!ds.every((d) => d >= -3000 && d <= 60_000)) return null;
+      const hi = Math.max(...ds);
+      if (hi <= 3000) return Math.max(0, hi);
+      return ds.length >= 2 && hi - Math.min(...ds) <= 2000 ? hi : null;
+    };
     const lms = seg.length === 13 ? lagOf(1) : null;
     if (lms !== null) return { role: { kind: 'stamp', unit: '毫秒', lag: lms }, proof: true };
     const ls = seg.length === 10 ? lagOf(1000) : null;
     if (ls !== null) return { role: { kind: 'stamp', unit: '秒', lag: ls }, proof: true };
-    // 当前时间减去一个数：各次请求的这一段跟着各自发请求的时间走（「发请求的时间 − 这一段」相差不到 5 秒），而且这一段不是每次都一样
+    // 当前时间减去一个数：各次请求的这一段跟着各自发请求的时间走（「发请求的时间 − 这一段」相差不到 2 秒），而且这一段不是每次都一样
     // （每次都一样的长数字是手机号这类常量）；只有一个值、或各次都一样时，要脚本里写死的数在差的 10 分钟之内（只有一个）才认。
     // 发请求比算这个值晚几毫秒，取最小的那个差最接近减去的数
     const deltas = all.map((y) => y.x.time - Number(y.g));
     const d = Math.min(...deltas);
-    const steady = Math.max(...deltas) - d <= 5000;
+    const steady = Math.max(...deltas) - d <= 2000;
     const near = numbers.filter((x) => x !== 0 && Math.abs(d - x) <= 600_000);
     const literal = near.length === 1 ? near[0] : null;
     const moves = new Set(all.map((y) => y.g)).size >= 2;
@@ -278,36 +286,52 @@ function judge(cs: Cipher[], samples: EnvelopeSample[], key: number[], numbers: 
   for (const sep of separatorCands(got, cs.map((c) => c.path))) {
     const segsOf = plains.map((p) => (p === null ? null : sep ? p.split(sep) : [p]));
     const judged = segsOf[0]!.map((text, idx) => ({ text, ...roleOf(text, idx, samples, segsOf, numbers, used) }));
-    const score = [judged.filter((x) => x.proof).length, judged.filter((x) => x.text !== '' && x.role.kind !== 'other').length, sep?.length ?? 0, sep ? got[0].split(sep).length : 0];
+    // 认得出的段不算只由标点组成的常量（~!~ 拆成 ~ 时中间的 ! 各次都一样，不能因此抬高 ~）；头尾带 = + / 的分隔符
+    // （token=@# 里的 =@#）打平时让给不带的
+    const known = judged.filter((x) => x.text !== '' && x.role.kind !== 'other' && !(x.role.kind === 'const' && /^[^A-Za-z0-9]+$/.test(x.text))).length;
+    const score = [judged.filter((x) => x.proof).length, known, sep && /^[=+/]|[=+/]$/.test(sep) ? 0 : 1, sep?.length ?? 0, sep ? got[0].split(sep).length : 0];
     const diff = pick ? score.findIndex((v, i) => v !== pick!.score[i]) : 0;
     if (!pick || (diff >= 0 && score[diff] > pick.score[diff])) pick = { sep, judged, score };
   }
   const { sep, judged } = pick!;
-  // 重复推出：密钥的同一位在不同的位置上由接口路径推出、对上了。密文和明文都一样的两处（同一段路径摆在同一个位置、定宽记录里重复的那段）
-  // 推出的必然一样，不算；推出的位置相差的公约数要正好是密钥长度（都差 2L 的倍数时，验的是 2L 那一圈，L 的这一半没有被验过）
-  const at = new Map<number, Map<number, number>>();
+  // 重复推出：密钥的同一位（按 L 取余相同）在两处推出、对上了，算一次凭据，要两处的绝对位置不同、（密文，明文）也不同：
+  //   - 绝对位置相同（两个请求的路径摆在同一个位置）：不管循环是多长都用同一位密钥，验不了循环长度（2026-12-08 54 第三轮）；
+  //   - 密文、明文都一样（定宽记录里重复的那段）：推出的必然一样（第二轮）。
+  // 凭据所在的位置相差的公约数要正好是 L（都差 2L 的倍数时，验的是 2L 那一圈，L 的这一半没有被验过）。
+  // 一位上：只有一个绝对位置、或各个位置都只有同一对（密文，明文）时没有凭据；否则每个位置都能和另一个位置配成凭据
+  const gcd = (a: number, b: number): number => { while (b) [a, b] = [b, a % b]; return a; };
+  const at = new Map<number, Map<number, Set<number>>>();
+  const note = (a: number, pair: number): void => {
+    let m = at.get(a % L);
+    if (!m) at.set(a % L, (m = new Map()));
+    let s = m.get(a);
+    if (!s) m.set(a, (s = new Set()));
+    s.add(pair);
+  };
+  const evidence = (): { checks: number; g: number } => {
+    let checks = 0;
+    let g = 0;
+    for (const m of at.values()) {
+      if (m.size < 2) continue;
+      const one = new Set<number>();
+      let multi = false;
+      for (const s of m.values()) { if (s.size > 1) { multi = true; break; } one.add([...s][0]); }
+      if (!multi && one.size < 2) continue;
+      const as = [...m.keys()];
+      checks += as.length - 1;
+      for (const x of as) g = gcd(g, Math.abs(x - as[0]));
+    }
+    return { checks, g };
+  };
   for (const c of cs) {
     const p = plains[c.i]!;
     for (let pos = p.indexOf(c.path); pos >= 0; pos = p.indexOf(c.path, pos + 1)) {
-      for (let j = 0; j < c.path.length; j++) {
-        const a = pos + j;
-        let m = at.get(a % L);
-        if (!m) at.set(a % L, (m = new Map()));
-        const pair = c.codes[a] * 256 + p.charCodeAt(a);
-        if (!m.has(pair)) m.set(pair, a);
-      }
+      for (let j = 0; j < c.path.length; j++) { const a = pos + j; note(a, c.codes[a] * 256 + p.charCodeAt(a)); }
     }
   }
-  let checks = 0;
-  let g = 0;
-  const gcd = (a: number, b: number): number => { while (b) [a, b] = [b, a % b]; return a; };
-  for (const m of at.values()) {
-    const ps = [...m.values()];
-    checks += ps.length - 1;
-    for (const x of ps) g = gcd(g, Math.abs(x - ps[0]));
-  }
-  if (g !== L) checks = 0;
-  // 核对上的段在各个样本里的位置也放进去（密文、明文一样的那一处不算），再看公约数
+  const ev = evidence();
+  const checks = ev.g === L ? ev.checks : 0;
+  // 核对上的段在各个样本里的位置也放进去，再看公约数（period）
   const segsAll = plains.map((p) => (p === null ? null : sep ? p.split(sep) : [p]));
   judged.forEach((x, idx) => {
     if (!x.proof) return;
@@ -317,17 +341,10 @@ function judge(cs: Cipher[], samples: EnvelopeSample[], key: number[], numbers: 
       let off = 0;
       for (let k = 0; k < idx; k++) off += segs[k].length + (sep?.length ?? 0);
       const p = plains[c.i]!;
-      for (let a = off; a < off + segs[idx].length; a++) {
-        let m = at.get(a % L);
-        if (!m) at.set(a % L, (m = new Map()));
-        const pair = c.codes[a] * 256 + p.charCodeAt(a);
-        if (!m.has(pair)) m.set(pair, a);
-      }
+      for (let a = off; a < off + segs[idx].length; a++) note(a, c.codes[a] * 256 + p.charCodeAt(a));
     }
   });
-  let G = 0;
-  for (const m of at.values()) { const ps = [...m.values()]; for (const x of ps) G = gcd(G, Math.abs(x - ps[0])); }
-  return { plains, sep, segs: judged.map(({ text, role }) => ({ text, role })), proofs: judged.filter((x) => x.proof).length, checks, period: G === L };
+  return { plains, sep, segs: judged.map(({ text, role }) => ({ text, role })), proofs: judged.filter((x) => x.proof).length, checks, period: evidence().g === L };
 }
 
 /**
