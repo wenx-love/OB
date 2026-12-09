@@ -537,12 +537,21 @@ interface ProgramFacts {
   /** console / JSON 可能被换成了当场写的函数（window[k] = function(){…}，k 不知道）：printCall 还要看 Function.prototype、Object.prototype 上有没有装同名的方法 */
   printFn: boolean;
   /**
-   * 改写迹象（2026-12-08 用户定）：跑字符串代码（globalCodeRaw、setTimeout(code)、setTimeout`…`、window[k](…)）、插 script 元素、document.write、
+   * 改写迹象（2026-12-08 用户定）：跑字符串代码（globalCodeRaw、setTimeout(code)、setTimeout`…`、window[k](…)）、往 script 元素里写代码、document.write 写跑得了代码的 HTML
+   * （2026-12-09 收窄：只设外部地址的 script 元素、写不带代码的 HTML 不算，见 scriptEl、inertHtml）、
    * 不认得的对象上算出来的名字的写（getGlobal()[k] = …）。经典脚本顶层 var / let 放的字符串、数字当 IV 的，看见了就不给值
    */
   signs: boolean;
   /** 换掉了库方法、内置函数（CryptoJS.enc.Utf8.parse = …、unescape = …）：哪种 IV 都可能被改出别的值，都不给 */
   libReplaced: boolean;
+  /**
+   * 代码入口（2026-12-09，5d 的探针 adv-h）：浏览器里能跑看不见的代码、又不算改写迹象的写法——
+   * 写 innerHTML / outerHTML / srcdoc、insertAdjacentHTML、createContextualFragment，写的 HTML 求不出或者跑得了代码（inertHtml）；
+   * 写 location / href / src / action / formAction、location.assign / replace、window.open、import(…)，地址开头求不出或者是 javascript: / data: / blob:；
+   * setAttribute 的名字求不出、以 on 开头，或者是写地址、写 srcdoc 的名字而值不对。
+   * 经典脚本顶层 const 放的字符串、数字，有它就退回标「可能」（同 ef510a0）；var / let 不看它（迹象照旧让它们不给值）
+   */
+  codeEntry: boolean;
 }
 const programFacts = new WeakMap<t.Node, ProgramFacts>();
 const PRINT = new Set(['console', 'JSON']);
@@ -682,13 +691,65 @@ const literalKey = (n: t.Node): string | null => {
   return t.isIdentifier(n.key) ? n.key.name : t.isStringLiteral(n.key) ? n.key.value : null;
 };
 
+// ── 2026-12-09 用户的决定 2（script 元素的迹象收窄成往 script 元素里写代码）、5d 的探针（代码入口 codeEntry）用的 ──
+/** script 元素上写了就是往里写代码的成员 */
+const CODE_PROPS = new Set(['text', 'textContent', 'innerText', 'innerHTML', 'outerHTML', 'outerText', 'nodeValue', 'data']);
+/** script 元素上读出来能拿到它里面的节点、属性、所在文档、原型的成员 */
+const EL_RISKY_READS = new Set(['attributes', 'firstChild', 'lastChild', 'childNodes', 'children', 'firstElementChild', 'lastElementChild', 'shadowRoot', 'ownerDocument',
+  '__proto__', 'constructor', 'content', 'getRootNode']);
+/** 把元素放进页面的方法 */
+const EL_INSERT = new Set(['appendChild', 'insertBefore', 'append', 'prepend', 'replaceChild', 'after', 'before', 'replaceWith', 'insertAdjacentElement']);
+/** 元素当参数、只拿去比一比的方法 */
+const EL_QUERY = new Set(['contains', 'compareDocumentPosition', 'isSameNode', 'isEqualNode']);
+/** script 元素上调了也写不进代码的方法 */
+const EL_SAFE_CALLS = new Set(['addEventListener', 'removeEventListener', 'getAttribute', 'hasAttribute', 'remove']);
+/** 浏览器当 JavaScript 跑的 type（不是这些的，插进页面时不开始，以后往里写代码还会跑） */
+const JS_TYPE = /^(?:(?:text|application)\/(?:x-)?(?:javascript|ecmascript)|text\/jscript|module)?$/;
+/** 地址这样开头的，内容就是代码 */
+const BAD_SCHEMES = ['javascript:', 'data:', 'blob:'];
+/** 写进去的是 HTML 的成员、写进去的是地址的成员、setAttribute 写地址的名字 */
+const HTML_SINKS = new Set(['innerHTML', 'outerHTML', 'srcdoc']);
+const URL_SINKS = new Set(['href', 'src', 'action', 'formAction', 'location']);
+const URL_ATTRS = new Set(['src', 'href', 'action', 'formaction', 'data']);
+/** 原型上装了 getter / setter 就能截住 script 元素的构造函数 */
+const DOM_CTORS = /^(?:HTML\w*Element|SVG\w*Element|Element|Node|EventTarget|Document|DocumentFragment|CharacterData|Text|ShadowRoot)$/;
+const XHTML_NS = 'http://www.w3.org/1999/xhtml';
+/** document 上一定在页面里的元素：document.head / body / documentElement；按 id、选择器找到的；按标签、类名找到的一串里的第几个 */
+const DOC_PARTS = new Set(['head', 'body', 'documentElement']);
+const DOC_FINDS = new Set(['getElementById', 'querySelector']);
+const DOC_LISTS = new Set(['getElementsByTagName', 'getElementsByClassName', 'getElementsByName', 'querySelectorAll']);
+type Pre = { s: string; done: boolean };
+/** 开头接上后面（几选一 × 几选一）；太多了算不知道 */
+const joinPre = (a: Pre[], b: Pre[]): Pre[] | null => {
+  const out: Pre[] = [];
+  for (const x of a) {
+    if (!x.done) { out.push(x); continue; }
+    for (const y of b) out.push({ s: x.s + y.s, done: y.done });
+  }
+  return out.length > 64 ? null : out;
+};
+/** 浏览器解析地址时去掉的：开头的空白、控制字符，中间的 tab、换行；协议名不分大小写 */
+const urlStart = (s: string): string => s.replace(/[\t\n\r]/g, '').replace(/^[\u0000-\u0020]+/, '').toLowerCase();
+/**
+ * 写进页面的 HTML 跑不了代码（5d 定的三条）：没有 <script（不分大小写）；没有 =（onerror=、href=javascript: 都要带 =）；
+ * 每个 < 在下一个 < 之前都有 > 收尾（document.write("<scr") 再 document.write("ipt>…") 拼不出标签）
+ */
+const inertHtml = (s: string): boolean => {
+  if (/<script/i.test(s) || s.includes('=')) return false;
+  for (let i = s.indexOf('<'); i >= 0; i = s.indexOf('<', i + 1)) {
+    const close = s.indexOf('>', i), next = s.indexOf('<', i + 1);
+    if (close < 0 || (next >= 0 && next < close)) return false;
+  }
+  return true;
+};
+
 /** 整个脚本只看一遍（大脚本里成千上万处调用共用） */
 function factsOf(p: NodePath): ProgramFacts {
   const prog = p.scope.getProgramParent().path;
   const had = programFacts.get(prog.node);
   if (had) return had;
   const F: ProgramFacts = { dynamic: false, globalCode: false, globalCodeRaw: false, written: new Set(), read: new Set(), writePrefixes: [], plainWritePrefixes: [], readPrefixes: [],
-    memberPrefixes: [], printReplaced: false, printFn: false, protoTouched: false, unknownWrites: false, signs: false, libReplaced: false, module: (prog.node as t.Program).sourceType === 'module' };
+    memberPrefixes: [], printReplaced: false, printFn: false, protoTouched: false, unknownWrites: false, signs: false, libReplaced: false, codeEntry: false, module: (prog.node as t.Program).sourceType === 'module' };
   /** 算出来的名字，看完整个脚本再求开头（keyPrefix 要用 written、globalCodeRaw）。fn：写进去的是新写的函数（window[cb] = function(){…}） */
   const keys: { q: NodePath; n: t.Node; write: boolean; fn?: boolean }[] = [];
   /** 共用对象上算出来的成员名（写），同上。style：写在 X.style[k] 上的，看完整个脚本再定算不算 */
@@ -707,8 +768,12 @@ function factsOf(p: NodePath): ProgramFacts {
   const protoUnless: (() => boolean)[] = [];
   /** 看完整个脚本才定的写：经典脚本顶层 var 的字面量（同名的全局属性被换过才算）、var x = window.N || {} 上的 */
   const later: (() => void)[] = [];
+  /** 原型、库方法、名字的写都定了以后才判的（script 元素那几条） */
+  const afterAll: (() => void)[] = [];
   /** 脚本里有没有：setPrototypeOf、new.target、Proxy、键名叫 style / toString 的字面量或类成员 */
   let setProto = false, newTarget = false, proxy = false, styleKey = false, toStringKey = false;
+  /** 拿 DOM 构造函数的原型去写、存、传（HTMLScriptElement.prototype、x.constructor.prototype）：script 元素的 src 这类 setter 可能被换了 */
+  let domProto = false;
   /** unknownWrites 里可能写在全局对象上的（改写迹象）：严格模式的函数、方法里 this[k] = … 的不算 */
   let aliasWrite = false;
   /** console / JSON 当值拿去用了（放进字面量 { style: console }、[console]、传给函数）：再有不认得的对象上算出来的名字的写，就可能写到它们的成员上 */
@@ -1161,11 +1226,264 @@ function factsOf(p: NodePath): ProgramFacts {
   const getterProbe = (x: NodePath | null | undefined): boolean => !!x && (x.isMemberExpression() || x.isOptionalMemberExpression())
     && /^(__defineGetter__|__defineSetter__)$/.test(memberName(x.node as t.MemberExpression) ?? '') && !written(x) && inertUse(x);
 
+  /**
+   * 值可能是哪几个串开头（几选一；done：整个串就是它）：字面量、模板串、拼接、条件、|| / && / ??、逗号、只赋值一次的变量。
+   * 经典脚本顶层的 var 不跟（全局对象上按名字改得了）；形参、函数调用的结果不跟。不知道的 null
+   */
+  const prefixes = (p: NodePath | null | undefined, depth = 0): Pre[] | null => {
+    const n = p?.node;
+    if (!p || !n || depth > 8) return null;
+    if (t.isStringLiteral(n)) return [{ s: n.value, done: true }];
+    if (t.isNumericLiteral(n) || t.isBooleanLiteral(n)) return [{ s: String(n.value), done: true }];
+    if (t.isNullLiteral(n)) return [{ s: 'null', done: true }];
+    if (t.isTemplateLiteral(n)) {
+      let acc: Pre[] | null = [{ s: n.quasis[0].value.cooked ?? '', done: true }];
+      for (let i = 0; i < n.expressions.length && acc; i++) {
+        acc = joinPre(acc, prefixes(p.get(`expressions.${i}`) as NodePath, depth + 1) ?? [{ s: '', done: false }]);
+        if (acc) acc = joinPre(acc, [{ s: n.quasis[i + 1].value.cooked ?? '', done: true }]);
+      }
+      return acc;
+    }
+    if (t.isBinaryExpression(n, { operator: '+' })) {
+      const l = prefixes(p.get('left') as NodePath, depth + 1);
+      return l && joinPre(l, prefixes(p.get('right') as NodePath, depth + 1) ?? [{ s: '', done: false }]);
+    }
+    if (t.isConditionalExpression(n) || t.isLogicalExpression(n)) {
+      const two = t.isConditionalExpression(n) ? ['consequent', 'alternate'] : ['left', 'right'];
+      const a = prefixes(p.get(two[0]) as NodePath, depth + 1);
+      const b = a && prefixes(p.get(two[1]) as NodePath, depth + 1);
+      return a && b ? [...a, ...b] : null;
+    }
+    if (t.isSequenceExpression(n)) return prefixes(p.get(`expressions.${n.expressions.length - 1}`) as NodePath, depth + 1);
+    if (t.isIdentifier(n)) {
+      const b = p.scope.getBinding(n.name);
+      if (!b?.constant || !b.path.isVariableDeclarator() || !t.isIdentifier(b.path.node.id) || !b.path.node.init) return null;
+      if (!F.module && b.kind === 'var' && b.scope.path.isProgram()) return null;
+      return prefixes(b.path.get('init') as NodePath, depth + 1);
+    }
+    return null;
+  };
+  /** 求得出的唯一一个串；求不出、可能是好几个的 null */
+  const strOf = (p: NodePath | null | undefined): string | null => {
+    const ps = prefixes(p);
+    return ps?.length === 1 && ps[0].done ? ps[0].s : null;
+  };
+  /** 地址里不会是代码：每一种可能的开头都求得出，不是 javascript: / data: / blob:（也不会接成它们） */
+  const safeUrl = (p: NodePath | null | undefined): boolean => {
+    const ps = prefixes(p);
+    return !!ps && ps.every(({ s: v, done }) => {
+      const u = urlStart(v);
+      if (BAD_SCHEMES.some((x) => u.startsWith(x))) return false;
+      return done || (u !== '' && !BAD_SCHEMES.some((x) => x.startsWith(u)));
+    });
+  };
+  /** 写进页面的 HTML 跑不了代码：每一种可能的值都求得出，都过 inertHtml */
+  const safeHtml = (p: NodePath | null | undefined): boolean => {
+    const ps = prefixes(p);
+    return !!ps && ps.every((x) => x.done && inertHtml(x.s));
+  };
+  /** setAttribute / setAttributeNS 的名字、值（i 是名字的位置）不会写进代码 */
+  const safeAttr = (q: NodePath, i: number): boolean => {
+    const name = strOf(q.get(`arguments.${i}`) as NodePath)?.toLowerCase() ?? null;
+    if (name === null || name.startsWith('on')) return false;
+    const v = q.get(`arguments.${i + 1}`) as NodePath;
+    if (name === 'srcdoc') return safeHtml(v);
+    return URL_ATTRS.has(name) || name.endsWith(':href') ? safeUrl(v) : true;
+  };
+  const isDoc = (p: NodePath): boolean => (p.isIdentifier({ name: 'document' }) && unbound(p, 'document'))
+    || (p.isMemberExpression() && memberName(p.node) === 'document' && isGlobalObj(p, p.node.object));
+  const isLocation = (q: NodePath, o: t.Node): boolean => (t.isIdentifier(o, { name: 'location' }) && unbound(q, 'location')) || (t.isMemberExpression(o) && memberName(o) === 'location');
+  /**
+   * 一定在页面里的元素：document.head / body / documentElement、document.getElementById / querySelector(…)、document.getElementsByTagName(…)[i]、
+   * document.scripts[i]、它们的 parentNode，经只赋值一次的变量、|| / ?: 两边都是。names：用到的成员名（被按名字写过就不算）；vars：经过的经典脚本顶层 var
+   */
+  const connected = (p: NodePath, names: string[], vars: string[], depth = 0): boolean => {
+    const n = p.node;
+    if (!n || depth > 6) return false;
+    if (t.isLogicalExpression(n)) return connected(p.get('left') as NodePath, names, vars, depth + 1) && connected(p.get('right') as NodePath, names, vars, depth + 1);
+    if (t.isConditionalExpression(n)) return connected(p.get('consequent') as NodePath, names, vars, depth + 1) && connected(p.get('alternate') as NodePath, names, vars, depth + 1);
+    if (t.isIdentifier(n)) {
+      const b = p.scope.getBinding(n.name);
+      if (!b?.constant || !b.path.isVariableDeclarator() || !t.isIdentifier(b.path.node.id) || !b.path.node.init) return false;
+      if (!F.module && b.kind === 'var' && b.scope.path.isProgram()) vars.push(n.name);
+      return connected(b.path.get('init') as NodePath, names, vars, depth + 1);
+    }
+    if (t.isMemberExpression(n)) {
+      const k = memberName(n);
+      const o = p.get('object') as NodePath;
+      if (k !== null && DOC_PARTS.has(k) && isDoc(o)) { names.push(k); return true; }
+      if ((k === 'parentNode' || k === 'parentElement') && connected(o, names, vars, depth + 1)) { names.push(k); return true; }
+      if (n.computed && t.isNumericLiteral(n.property)) {
+        const on = o.node;
+        if (t.isCallExpression(on) && t.isMemberExpression(on.callee)) {
+          const fn = memberName(on.callee);
+          if (fn !== null && DOC_LISTS.has(fn) && isDoc(o.get('callee.object') as NodePath)) { names.push(fn); return true; }
+        }
+        if (t.isMemberExpression(on) && memberName(on) === 'scripts' && isDoc(o.get('object') as NodePath)) { names.push('scripts'); return true; }
+      }
+      return false;
+    }
+    if (t.isCallExpression(n) && t.isMemberExpression(n.callee)) {
+      const fn = memberName(n.callee);
+      if (fn !== null && DOC_FINDS.has(fn) && isDoc(p.get('callee.object') as NodePath)) { names.push(fn); return true; }
+    }
+    return false;
+  };
+  /** 调用的结果没拿去用 */
+  const discarded = (p: NodePath): boolean => {
+    const up = p.parentPath;
+    if (!up) return false;
+    if (up.isExpressionStatement() || up.isUnaryExpression({ operator: 'void' })) return true;
+    if (up.isSequenceExpression()) { const xs = up.node.expressions; return xs[xs.length - 1] !== p.node || discarded(up); }
+    if (up.isLogicalExpression() && up.node.right === p.node) return discarded(up);
+    if (up.isConditionalExpression() && up.node.test !== p.node) return discarded(up);
+    return false;
+  };
+  /** a 自己就是一句（a; 或者 x, a, y;）：那一句 */
+  const stmtOf = (a: NodePath): NodePath | null => {
+    const up = a.parentPath;
+    if (up?.isExpressionStatement()) return up;
+    if (up?.isSequenceExpression() && up.parentPath?.isExpressionStatement()) return up.parentPath;
+    return null;
+  };
+  const jsType = (v: NodePath): boolean => { const x = strOf(v); return x !== null && JS_TYPE.test(x.trim().toLowerCase()); };
+  type ElUse = { kind: 'ok' | 'src' | 'insert'; at?: NodePath } | null;
+  /** script 元素的成员：s.src = 地址、s.type = …、s.async = …、s.setAttribute(…)、读 s.parentNode……（见 scriptEl） */
+  const elMember = (mp: NodePath<t.MemberExpression>): ElUse => {
+    const k = mp.node.computed ? strOf(mp.get('property') as NodePath) : memberName(mp.node);
+    const a = mp.parentPath;
+    if (k === null || !a) return null;
+    const ok: ElUse = { kind: 'ok' };
+    if (a.isAssignmentExpression() && a.node.left === mp.node) {
+      const eq = a.node.operator === '=';
+      const v = a.get('right') as NodePath;
+      if (CODE_PROPS.has(k) || k === 'language' || k === '__proto__') return null;
+      if (k === 'src') return eq && safeUrl(v) ? { kind: 'src', at: a } : null;
+      if (k === 'type') return eq && jsType(v) ? ok : null;
+      // on… 属性赋字符串浏览器不编译（只认函数）；别的成员写了也不是代码
+      return ok;
+    }
+    if (written(mp)) return null;
+    if (a.isCallExpression() && a.node.callee === mp.node) {
+      if (EL_SAFE_CALLS.has(k)) return ok;
+      if (k !== 'setAttribute' && k !== 'removeAttribute') return null;
+      const name = strOf(a.get('arguments.0') as NodePath)?.toLowerCase() ?? null;
+      if (name === null) return null;
+      if (k === 'removeAttribute') return name === 'src' ? null : ok;
+      const v = a.get('arguments.1') as NodePath;
+      if (name === 'src') return safeUrl(v) ? { kind: 'src', at: a } : null;
+      if (name === 'type') return jsType(v) ? ok : null;
+      return name === 'language' || name.startsWith('on') ? null : ok;
+    }
+    return EL_RISKY_READS.has(k) ? null : ok;
+  };
+  /** script 元素的变量用到的一处（见 scriptEl）；别的用法 null */
+  const elUse = (r: NodePath, names: string[], vars: string[]): ElUse => {
+    const up = r.parentPath;
+    const ok: ElUse = { kind: 'ok' };
+    if (!up) return null;
+    if (up.isExpressionStatement()) return ok;
+    if (up.isBinaryExpression() && /^(?:===|!==|==|!=)$/.test(up.node.operator)) return ok;
+    if (up.isUnaryExpression() && /^(?:!|typeof|void)$/.test(up.node.operator)) return ok;
+    if ((up.isIfStatement() || up.isWhileStatement() || up.isDoWhileStatement() || up.isForStatement() || up.isConditionalExpression()) && (up.node as { test?: t.Node | null }).test === r.node) return ok;
+    if (up.isLogicalExpression({ operator: '&&' }) && up.node.left === r.node) return ok;
+    if (up.isMemberExpression() && up.node.object === r.node) return elMember(up);
+    if (up.isCallExpression() && t.isMemberExpression(up.node.callee) && up.node.arguments.some((x) => x === r.node)) {
+      const m = memberName(up.node.callee);
+      if (m !== null && EL_QUERY.has(m)) return ok;
+      if (m !== null && (EL_INSERT.has(m) || m === 'removeChild') && discarded(up)) {
+        names.push(m);
+        if (m === 'removeChild') return ok;
+        return connected(up.get('callee.object') as NodePath, names, vars) ? { kind: 'insert' } : null;
+      }
+    }
+    return null;
+  };
+  /**
+   * 2026-12-09 用户定（决定 2）：document.createElement("script") 只设外部地址的不算改写迹象。q 是那个 createElement 调用，认的样子：
+   * - 元素放进一个变量（var s = …、s = …;），这个变量只这样赋过这一次值；
+   * - 每处用到它的地方都是：写 src（地址开头求得出、不是 javascript: / data: / blob:）、type（JavaScript 的类型）、on…、别的不写代码的成员；
+   *   setAttribute（名字求得出，src、type 同上，不是 on…）、removeAttribute（不是 src）、addEventListener、getAttribute、hasAttribute、remove；
+   *   读不拿到它里面的节点、属性、文档、原型的成员；比较、判断、看类型；
+   *   当 appendChild / insertBefore 这类方法的参数放进一定在页面里的元素（connected），返回值不用；removeChild 拿出来，返回值不用；
+   * - 放进页面的每一处都和创建它的那句在同一个函数、同一串语句里，在一句直接设 src 的语句之后：放进去时就开始加载外部地址，以后再往里写代码也不跑；
+   * - 经典脚本顶层的 var 还得没有按名字读写过（全局对象上拿得到）；用到的成员名、经过的顶层 var 没有按名字写过，DOM 原型、Object.prototype 没动过。
+   * 写 text / textContent / innerHTML、appendChild 文本、append、算不出的成员名、交给别的函数、Object.assign：都算往里写代码。只设 src 不放进页面的不跑，也不算
+   */
+  const scriptEl = (q: NodePath): boolean => {
+    const up = q.parentPath;
+    let id: t.Node | null | undefined = null;
+    let stmt: NodePath | null | undefined = null;
+    if (up?.isVariableDeclarator() && up.node.init === q.node) { id = up.node.id; stmt = up.parentPath; }
+    else if (up?.isAssignmentExpression({ operator: '=' }) && up.node.right === q.node && up.parentPath?.isExpressionStatement()) { id = up.node.left; stmt = up.parentPath; }
+    if (!up || !t.isIdentifier(id) || !stmt?.parentPath || typeof stmt.key !== 'number' || !stmt.listKey) return false;
+    const b = up.scope.getBinding(id.name);
+    if (!b || !b.path.isVariableDeclarator()) return false;
+    const once = up.isVariableDeclarator() ? b.path.node === up.node && b.constantViolations.length === 0
+      : !b.path.node.init && b.constantViolations.length === 1 && b.constantViolations[0].node === up.node;
+    if (!once) return false;
+    const box = stmt.parentPath.node, list = stmt.listKey, at0 = stmt.key, fn = stmt.getFunctionParent()?.node ?? null;
+    const at = (r: NodePath): number => {
+      const x = r.findParent((y) => y.parentPath?.node === box && y.listKey === list);
+      return x && typeof x.key === 'number' ? x.key : -1;
+    };
+    let srcAt = Infinity;
+    const inserts: NodePath[] = [];
+    const names: string[] = [], vars: string[] = [];
+    for (const r of b.referencePaths) {
+      const u = elUse(r, names, vars);
+      if (!u) return false;
+      if (u.kind === 'insert') inserts.push(r);
+      if (u.kind === 'src' && u.at) {
+        const es = stmtOf(u.at);
+        if (es && es.parentPath?.node === box && es.listKey === list && typeof es.key === 'number' && es.key > at0) srcAt = Math.min(srcAt, es.key);
+      }
+    }
+    for (const r of inserts) if ((r.getFunctionParent()?.node ?? null) !== fn || at(r) <= srcAt) return false;
+    const top = !F.module && b.kind === 'var' && b.scope.path.isProgram() ? id.name : null;
+    afterAll.push(() => {
+      const exposed = top !== null && (F.written.has(top) || F.read.has(top) || hits(top, F.writePrefixes) || hits(top, F.readPrefixes));
+      if (exposed || vars.some(replacedName) || names.some(nameWritten) || domProto || setProto || F.protoTouched) F.signs = true;
+    });
+    return true;
+  };
+  /** 代码入口里的调用（见 codeEntry）：insertAdjacentHTML、createContextualFragment、location.assign / replace、window.open、open、import(…)、setAttribute */
+  const entryCall = (q: NodePath<t.CallExpression | t.NewExpression | t.OptionalCallExpression>): void => {
+    const c = q.node.callee;
+    const arg = (i: number): NodePath => q.get(`arguments.${i}`) as NodePath;
+    const has0 = q.node.arguments.length > 0;
+    if (t.isImport(c) && !safeUrl(arg(0))) F.codeEntry = true;
+    if (t.isIdentifier(c, { name: 'open' }) && unbound(q, 'open') && has0 && !safeUrl(arg(0))) F.codeEntry = true;
+    if (!t.isMemberExpression(c) && !t.isOptionalMemberExpression(c)) return;
+    const m = memberName(c as t.MemberExpression);
+    if (m === 'insertAdjacentHTML' && !safeHtml(arg(1))) F.codeEntry = true;
+    if (m === 'createContextualFragment' && !safeHtml(arg(0))) F.codeEntry = true;
+    if ((m === 'assign' || m === 'replace') && isLocation(q, c.object) && !safeUrl(arg(0))) F.codeEntry = true;
+    if (m === 'open' && has0 && isGlobalObj(q, c.object) && !safeUrl(arg(0))) F.codeEntry = true;
+    if ((m === 'setAttribute' || m === 'setAttributeNS') && !safeAttr(q, m === 'setAttributeNS' ? 1 : 0)) F.codeEntry = true;
+  };
+
   const member = (q: NodePath<t.MemberExpression | t.OptionalMemberExpression>): void => {
     const n = q.node as t.MemberExpression;
     const k = memberName(n);
     const w = written(q);
     if (w && printTarget(q, n.object)) F.printReplaced = true;
+    const kk = k ?? (n.computed ? strOf(q.get('property') as NodePath) : null);
+    // 代码入口：el.innerHTML = 跑得了代码的 HTML、a.href = "javascript:…"、location.href = 求不出开头的地址
+    if (w && kk !== null && (HTML_SINKS.has(kk) || URL_SINKS.has(kk))) {
+      const a = q.parentPath!;
+      const v = a.isAssignmentExpression({ operator: '=' }) && a.node.left === n ? a.get('right') as NodePath : null;
+      if (!(v ? (HTML_SINKS.has(kk) ? safeHtml(v) : safeUrl(v)) : a.isUnaryExpression({ operator: 'delete' }))) F.codeEntry = true;
+    }
+    // HTMLScriptElement.prototype、x.constructor.prototype 拿去写、存、传（只读它的一个成员的不算）
+    if (kk === 'prototype') {
+      const o = n.object;
+      const on = t.isIdentifier(o) ? (unbound(q, o.name) ? o.name : null) : t.isMemberExpression(o) ? memberName(o) : null;
+      if (on !== null && (DOM_CTORS.test(on) || on === 'constructor')) {
+        const up = q.parentPath;
+        if (!(up?.isMemberExpression() && up.node.object === n && memberName(up.node) !== null && !written(up))) domProto = true;
+      }
+    }
     if (k === 'eval') code();
     if (k === 'setPrototypeOf') setProto = true;
     // window.setTimeout(…) 这类：第一个参数不一定是函数的，是改写迹象
@@ -1226,18 +1544,27 @@ function factsOf(p: NodePath): ProgramFacts {
     const args = q.node.arguments as t.Node[];
     // 直接调用的 eval：名字叫 eval 的就算（var eval = window.eval 以后 eval("…") 也是直接调用，改得了这个函数里的变量）
     if (q.isCallExpression() && t.isIdentifier(c, { name: 'eval' })) F.dynamic = true;
+    entryCall(q);
     const name = t.isIdentifier(c) ? (unbound(q, c.name) ? c.name : null) : t.isMemberExpression(c) ? memberName(c) : null;
     if (name === 'Function') code();
     if ((name === 'setTimeout' || name === 'setInterval' || name === 'execScript' || name === 'constructor') && stringish(args[0])) code();
     const m = t.isMemberExpression(c) ? memberName(c) : null;
     if (!m) return;
     const a0 = args[0];
-    // 插 script 元素、document.write：改写迹象
+    // 往 script 元素里写代码、document.write 写跑得了代码的 HTML：改写迹象（2026-12-09 收窄，见 scriptEl、inertHtml）。
+    // 标签写死不是 script 的不算；标签求得出是 script（"scr" + "ipt"）、求不出的照旧算；createElementNS 只认 XHTML 的
     if ((m === 'createElement' || m === 'createElementNS') && args.length >= 1) {
-      const tag = args[args.length === 1 || m === 'createElement' ? 0 : 1];
-      if (!t.isStringLiteral(tag) || tag.value.toLowerCase() === 'script') F.signs = true;
+      const ns = m === 'createElementNS';
+      const tag = args[ns ? 1 : 0];
+      if (!t.isStringLiteral(tag)) { const v = strOf(q.get(`arguments.${ns ? 1 : 0}`) as NodePath); if (v === null || v.toLowerCase() === 'script') F.signs = true; }
+      else if (tag.value.toLowerCase() === 'script') {
+        const ok = args.length === (ns ? 2 : 1) && (!ns || strOf(q.get('arguments.0') as NodePath) === XHTML_NS) && scriptEl(q);
+        if (!ok) F.signs = true;
+      }
     }
-    if ((m === 'write' || m === 'writeln') && t.isMemberExpression(c) && (t.isIdentifier(c.object, { name: 'document' }) || (t.isMemberExpression(c.object) && memberName(c.object) === 'document'))) F.signs = true;
+    if ((m === 'write' || m === 'writeln') && t.isMemberExpression(c) && (t.isIdentifier(c.object, { name: 'document' }) || (t.isMemberExpression(c.object) && memberName(c.object) === 'document'))) {
+      if (!args.every((_, i) => safeHtml(q.get(`arguments.${i}`) as NodePath))) F.signs = true;
+    }
     // Object.getPrototypeOf(…)、Reflect.getPrototypeOf(…)：拿到原型去改、存、传
     if (m === 'getPrototypeOf' && !protoHarmless(q)) {
       const ok = protoLoop(q);
@@ -1313,6 +1640,7 @@ function factsOf(p: NodePath): ProgramFacts {
   /** 对象字面量、类成员的键名：叫 style、toString 的记下来 */
   const keyed = (q: NodePath): void => {
     const k = literalKey(q.node);
+    if (k !== null && HTML_SINKS.has(k) && q.parentPath?.isObjectExpression() && !(q.isObjectProperty() && safeHtml(q.get('value') as NodePath))) F.codeEntry = true;
     if (k === 'style') styleKey = true;
     if (k === 'toString') toStringKey = true;
   };
@@ -1320,6 +1648,7 @@ function factsOf(p: NodePath): ProgramFacts {
     WithStatement() { F.dynamic = true; },
     CallExpression: call,
     NewExpression: call,
+    OptionalCallExpression: entryCall,
     MetaProperty(q: NodePath<t.MetaProperty>) { if (q.node.meta.name === 'new' && q.node.property.name === 'target') newTarget = true; },
     ObjectProperty: keyed,
     ObjectMethod: keyed,
@@ -1358,6 +1687,8 @@ function factsOf(p: NodePath): ProgramFacts {
       // 给没声明的名字赋值（Object = …、Uint8Array = …）：写的是全局对象上的同名属性。换的是 unescape 这类内置函数的，是改写迹象
       if (t.isIdentifier(q.node.left) && unbound(q, q.node.left.name)) {
         F.written.add(q.node.left.name);
+        // 代码入口：location = "javascript:…"
+        if (q.node.left.name === 'location' && !(q.node.operator === '=' && safeUrl(q.get('right') as NodePath))) F.codeEntry = true;
         if (GLOBAL_FNS.has(q.node.left.name)) F.libReplaced = true;
       }
     },
@@ -1401,6 +1732,7 @@ function factsOf(p: NodePath): ProgramFacts {
   if (libWrites.some((x) => x.root !== '' && !replacedName(x.root) && !prog.scope.hasOwnBinding(x.root))
     || [...GLOBAL_FNS].some((x) => F.writePrefixes.some((pre) => pre !== '' && x.startsWith(pre)))
     || [...LIB_FNS].some((x) => F.memberPrefixes.some((m) => m.root !== '' && m.root !== 'exports' && m.root !== 'module' && !replacedName(m.root) && x.startsWith(m.prefix)))) F.libReplaced = true;
+  for (const f of afterAll) f();
   if (F.globalCodeRaw || F.dynamic || aliasWrite) F.signs = true;
   programFacts.set(prog.node, F);
   return F;
@@ -1624,7 +1956,9 @@ function topLabel(b: Binding): TopMark | null {
   if (prog.node.sourceType === 'module' || cjsBefore(prog, decl.node)) return prim ? null : { why: TOP_OBJ_MODULE, prim: false };
   if (!prim) return { why: TOP_OBJ_PAGE, prim: false };
   if (decl.node.kind !== 'const') return { why: TOP_PRIM_PAGE, prim: true };
-  return CONST_PRIM_MAYBE ? { why: TOP_CONST_PAGE, prim: false } : { why: '', prim: true };
+  if (CONST_PRIM_MAYBE) return { why: TOP_CONST_PAGE, prim: false };
+  // 2026-12-09（5d 的 adv-h）：脚本里有代码入口（codeEntry）的，看不见的代码能换掉 encrypt，退回标「可能」（同 ef510a0）；有迹象的照样不给值
+  return factsOf(b.path).codeEntry ? { why: TOP_CONST_PAGE, prim: true } : { why: '', prim: true };
 }
 
 /**
