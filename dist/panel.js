@@ -4590,7 +4590,7 @@ function refOfFunction(f, source) {
   return libExports.isValidIdentifier(key) ? base + "." + key : base + "[" + JSON.stringify(key) + "]";
 }
 const encoder = new TextEncoder();
-const utf8Bytes$1 = (s) => encoder.encode(s);
+const utf8Bytes$2 = (s) => encoder.encode(s);
 function utf8Text(b) {
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(b);
@@ -4609,10 +4609,10 @@ function hexBytes(h) {
   for (let i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16);
   return out;
 }
-const B64$1 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64$2 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const B64_REV = (() => {
   const m = new Int16Array(128).fill(-1);
-  for (let i = 0; i < 64; i++) m[B64$1.charCodeAt(i)] = i;
+  for (let i = 0; i < 64; i++) m[B64$2.charCodeAt(i)] = i;
   m[45] = 62;
   m[95] = 63;
   return m;
@@ -4636,13 +4636,13 @@ function base64Canonical(s) {
   const b = base64Bytes(s);
   if (!b) return null;
   const std = s.replace(/=+$/, "").replace(/-/g, "+").replace(/_/g, "/");
-  return base64Of$1(b).replace(/=+$/, "") === std ? b : null;
+  return base64Of$2(b).replace(/=+$/, "") === std ? b : null;
 }
-function base64Of$1(b) {
+function base64Of$2(b) {
   let s = "";
   for (let i = 0; i < b.length; i += 3) {
     const x = b[i] << 16 | (b[i + 1] ?? 0) << 8 | (b[i + 2] ?? 0);
-    s += B64$1[x >>> 18] + B64$1[x >>> 12 & 63] + (i + 1 < b.length ? B64$1[x >>> 6 & 63] : "=") + (i + 2 < b.length ? B64$1[x & 63] : "=");
+    s += B64$2[x >>> 18] + B64$2[x >>> 12 & 63] + (i + 1 < b.length ? B64$2[x >>> 6 & 63] : "=") + (i + 2 < b.length ? B64$2[x & 63] : "=");
   }
   return s;
 }
@@ -7435,7 +7435,7 @@ function encoderParse(q, steps) {
   if (!encObj?.isMemberExpression() || memberName$1(encObj.node) !== "enc" || ownObject(encObj.get("object"))) return null;
   const s = constString$1(q.get("arguments.0"), steps);
   if (s === null) return null;
-  if (enc2 === "Utf8") return { bytes: [...utf8Bytes$1(s)], text: s };
+  if (enc2 === "Utf8") return { bytes: [...utf8Bytes$2(s)], text: s };
   if (enc2 === "Latin1") return [...s].every((c) => c.charCodeAt(0) < 256) ? { bytes: [...s].map((c) => c.charCodeAt(0)) } : null;
   if (enc2 === "Hex") {
     const h = hexBytes(s);
@@ -7458,7 +7458,7 @@ function bytesValue(q, steps) {
   }
   if (libExports.isCallExpression(n) && libExports.isMemberExpression(n.callee) && memberName$1(n.callee) === "encode" && libExports.isNewExpression(n.callee.object) && libExports.isIdentifier(n.callee.object.callee, { name: "TextEncoder" }) && n.arguments.length === 1) {
     const s = constString$1(q.get("arguments.0"), steps);
-    return s === null ? null : { bytes: [...utf8Bytes$1(s)], text: s };
+    return s === null ? null : { bytes: [...utf8Bytes$2(s)], text: s };
   }
   return null;
 }
@@ -12796,10 +12796,10 @@ function jwtOf(v) {
 function jwtKeyAmong(jwt, salts) {
   const algo = { HS256: "SHA-256", HS384: "SHA-384", HS512: "SHA-512" }[jwt.alg];
   if (!algo || jwt.sig.length !== DIGESTS[algo].size) return null;
-  const msg = utf8Bytes$1(jwt.signed);
+  const msg = utf8Bytes$2(jwt.signed);
   for (const a of salts) {
     if (!a.text.length || a.text.length > 512) continue;
-    const keys = [utf8Bytes$1(a.text), ...base64Bytes(a.text) && a.text.length >= 16 ? [base64Bytes(a.text)] : []];
+    const keys = [utf8Bytes$2(a.text), ...base64Bytes(a.text) && a.text.length >= 16 ? [base64Bytes(a.text)] : []];
     for (const k of keys) {
       const d = hmac(algo, k, msg);
       if (d.every((x, i) => x === jwt.sig[i])) return a;
@@ -12885,9 +12885,9 @@ function variantsFromFindings(findings) {
   return out;
 }
 function variantMatches(k, input, got) {
-  const d = k.fn(utf8Bytes$1(input));
+  const d = k.fn(utf8Bytes$2(input));
   const g2 = got.trim();
-  return g2.toLowerCase() === hexOf$1(d) || g2 === base64Of$1(d);
+  return g2.toLowerCase() === hexOf$1(d) || g2 === base64Of$2(d);
 }
 const SKIP_HEADERS = /^(user-agent|accept|accept-.*|content-type|content-length|referer|origin|host|connection|cache-control|pragma|sec-.*|upgrade-insecure-requests|x-requested-with|if-.*|range|dnt|priority)$/i;
 const WHERE = { query: "query 参数 ", body: "请求体字段 ", form: "表单字段 ", header: "请求头 ", cookie: "Cookie " };
@@ -13003,16 +13003,16 @@ function recomputeDigest(value, atoms, extra = [], opts = {}) {
   const B = (a) => {
     let b = enc2.get(a);
     if (!b) {
-      b = utf8Bytes$1(a.text);
+      b = utf8Bytes$2(a.text);
       enc2.set(a, b);
     }
     return b;
   };
-  const sepB = new Map(SEPS.map((s) => [s, utf8Bytes$1(s)]));
+  const sepB = new Map(SEPS.map((s) => [s, utf8Bytes$2(s)]));
   const join = (parts) => {
     let len = 0;
     const bs = parts.map((p) => {
-      const b = "sep" in p ? sepB.get(p.sep) ?? utf8Bytes$1(p.sep) : B(p);
+      const b = "sep" in p ? sepB.get(p.sep) ?? utf8Bytes$2(p.sep) : B(p);
       len += b.length;
       return b;
     });
@@ -13048,7 +13048,7 @@ function recomputeDigest(value, atoms, extra = [], opts = {}) {
     const msg = join(parts);
     for (const ik of inners) for (const upper of [false, true]) {
       const h = hexOf$1(ik.fn(msg));
-      const text = utf8Bytes$1(upper ? h.toUpperCase() : h);
+      const text = utf8Bytes$2(upper ? h.toUpperCase() : h);
       const m2 = tryMsg(parts, tail ? (() => {
         const t = B(tail);
         const o = new Uint8Array(text.length + t.length);
@@ -14684,7 +14684,7 @@ const RSA_ALG_ID = [48, 13, 6, 9, 42, 134, 72, 134, 247, 13, 1, 1, 1, 5, 0];
 function rsaPublicPem(n, e) {
   const pkcs1 = derOf(48, [...derInt(n), ...derInt(e)]);
   const spki = derOf(48, [...RSA_ALG_ID, ...derOf(3, [0, ...pkcs1])]);
-  const b64 = base64Of$1(new Uint8Array(spki));
+  const b64 = base64Of$2(new Uint8Array(spki));
   const lines = [];
   for (let i = 0; i < b64.length; i += 64) lines.push(b64.slice(i, i + 64));
   return "-----BEGIN PUBLIC KEY-----\n" + lines.join("\n") + "\n-----END PUBLIC KEY-----";
@@ -15242,7 +15242,7 @@ function keyMaterial(sources) {
   for (const s of sources) {
     if (s.bytes) add(Uint8Array.from(s.bytes), "字节", s);
     if (typeof s.text !== "string" || s.text.length < 8 || s.text.length > 64) continue;
-    add(utf8Bytes$1(s.text), "UTF-8 文本", s);
+    add(utf8Bytes$2(s.text), "UTF-8 文本", s);
     const h = hexBytes(s.text);
     if (h) add(h, "十六进制", s);
     const b = s.text.length >= 11 && /[A-Za-z]/.test(s.text) ? base64Bytes(s.text) : null;
@@ -15251,8 +15251,8 @@ function keyMaterial(sources) {
   let derived = 0;
   for (const s of sources) {
     if (!s.near || typeof s.text !== "string" || s.text.length < 1 || s.text.length > 128 || s.derived || ++derived > 240) continue;
-    const as = (text, what) => add(utf8Bytes$1(text), "UTF-8 文本", { ...s, from: what, text, derived: true });
-    const raw = utf8Bytes$1(s.text);
+    const as = (text, what) => add(utf8Bytes$2(text), "UTF-8 文本", { ...s, from: what, text, derived: true });
+    const raw = utf8Bytes$2(s.text);
     for (const n of [8, 16, 24, 32]) if (raw.length > n && s.text.length > n) as(s.text.slice(0, n), s.from + " 的前 " + n + " 个字符");
     const m = hexOf$1(md5(raw));
     as(m, "MD5(" + s.from + ") 的十六进制");
@@ -15388,7 +15388,7 @@ function searchCipher(value, sources, opts = {}) {
     if (b64 && b64.length >= 8 && !(hx && /^[0-9a-f]+$|^[0-9A-F]+$/.test(v))) inputs.push({ bytes: b64, input: "Base64" });
   }
   const stats = { inputs: inputs.map((i) => i.input), keys: mats.length, passphrases: passes.length, tried: 0, ms: 0, timedOut: false };
-  const howOf = (b, t) => t === void 0 ? "字节" : sameBytes$1(b, utf8Bytes$1(t)) ? "UTF-8 文本" : sameBytes$1(b, hexBytes(t) ?? new Uint8Array(0)) ? "十六进制" : sameBytes$1(b, base64Bytes(t) ?? new Uint8Array(0)) ? "Base64" : "字节";
+  const howOf = (b, t) => t === void 0 ? "字节" : sameBytes$1(b, utf8Bytes$2(t)) ? "UTF-8 文本" : sameBytes$1(b, hexBytes(t) ?? new Uint8Array(0)) ? "十六进制" : sameBytes$1(b, base64Bytes(t) ?? new Uint8Array(0)) ? "Base64" : "字节";
   const declaredIvs = [];
   for (const s of sources) {
     if (!s.declared || !s.bytes) continue;
@@ -15449,7 +15449,7 @@ function searchCipher(value, sources, opts = {}) {
   const plainCands = [];
   for (const s of sources) {
     if (plainCands.length >= 4096) break;
-    const b = typeof s.text === "string" ? s.text.length <= 1 << 20 ? utf8Bytes$1(s.text) : null : s.bytes && s.bytes.length <= 1 << 20 ? Uint8Array.from(s.bytes) : null;
+    const b = typeof s.text === "string" ? s.text.length <= 1 << 20 ? utf8Bytes$2(s.text) : null : s.bytes && s.bytes.length <= 1 << 20 ? Uint8Array.from(s.bytes) : null;
     if (b && b.length > 8 && !s.derived) plainCands.push({ bytes: b, from: s.from });
   }
   let n2 = 0;
@@ -15460,13 +15460,13 @@ function searchCipher(value, sources, opts = {}) {
       for (const p of passes) {
         for (const [algo, kl, il] of [["AES", 32, 16], ["3DES", 24, 8], ["DES", 8, 8]]) {
           if (data.length % il !== 0 || data.length === 0) continue;
-          const d = evpBytesToKey(utf8Bytes$1(p.text), salt, kl, il);
+          const d = evpBytesToKey(utf8Bytes$2(p.text), salt, kl, il);
           const c = blockCipher(algo, d.key);
           for (const mode of ["CBC", "ECB"]) {
             stats.tried++;
             const out = decryptMode(c, mode, data, mode === "CBC" ? d.iv : null);
             const f = finish(out, il, ["PKCS7"]);
-            if (f && enough(evidenceBits(f, out.length, il))) return done({ ...base, algo, keyBits: kl * 8, mode, padding: f.padding, key: { bytes: utf8Bytes$1(p.text), how: "UTF-8 文本", source: p }, derived: { key: d.key, iv: d.iv, salt }, iv: null, ...plainOf(f) });
+            if (f && enough(evidenceBits(f, out.length, il))) return done({ ...base, algo, keyBits: kl * 8, mode, padding: f.padding, key: { bytes: utf8Bytes$2(p.text), how: "UTF-8 文本", source: p }, derived: { key: d.key, iv: d.iv, salt }, iv: null, ...plainOf(f) });
           }
         }
         if (late()) break;
@@ -15638,12 +15638,12 @@ function searchCipher(value, sources, opts = {}) {
       }
     }
     for (const p of passes) {
-      const key = utf8Bytes$1(p.text);
+      const key = utf8Bytes$2(p.text);
       if (key.length < 4 || key.length > 256) continue;
       stats.tried++;
       if (!textStart(rc4(key, B.subarray(0, Math.min(B.length, 48))))) continue;
       const text = readableText(rc4(key, B));
-      if (text !== null && B.length >= 16 && enough(B.length * TEXT_BITS + (text.trim().length >= 4 && isJson(text) ? 16 : 0))) return done({ ...base, algo: "RC4", keyBits: key.length * 8, mode: null, padding: null, key: { bytes: key, how: "UTF-8 文本", source: p }, iv: null, plain: utf8Bytes$1(text), text });
+      if (text !== null && B.length >= 16 && enough(B.length * TEXT_BITS + (text.trim().length >= 4 && isJson(text) ? 16 : 0))) return done({ ...base, algo: "RC4", keyBits: key.length * 8, mode: null, padding: null, key: { bytes: key, how: "UTF-8 文本", source: p }, iv: null, plain: utf8Bytes$2(text), text });
       if (late()) break;
     }
   }
@@ -15871,7 +15871,7 @@ function bytesOf(v) {
     return b ? [{ b, as: "bytes" }] : [];
   }
   if (typeof v.s !== "string") return [];
-  const out = [{ b: utf8Bytes$1(v.s), as: "utf8" }];
+  const out = [{ b: utf8Bytes$2(v.s), as: "utf8" }];
   if (/[\x80-\xff]/.test(v.s)) {
     const l = latin1Bytes(v.s);
     if (l) out.push({ b: l, as: "latin1" });
@@ -16012,7 +16012,7 @@ function outputName(enc2) {
 function bytesForms(h) {
   const b = hexBytes(h);
   if (!b) return [];
-  const b64 = base64Of$1(b);
+  const b64 = base64Of$2(b);
   return [h.toLowerCase(), h.toUpperCase(), b64, b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")];
 }
 function explainText(text, atoms) {
@@ -16953,101 +16953,181 @@ function iv8ReproFile(plan, values, kinds, c, env, head) {
   }
   return P.join("\n") + "\n";
 }
-const MAX_RET = 262144;
-const MIN_PART_TEXT = 12;
-const MIN_PART_BYTES = 8;
-const MIN_WHOLE = 8;
-const isHexText = (s) => /^[0-9a-fA-F]+$/.test(s);
-function bytesIndex(hay, needle) {
-  if (needle.length === 0 || needle.length > hay.length) return -1;
-  outer:
-    for (let i = 0; i + needle.length <= hay.length; i++) {
-      for (let k = 0; k < needle.length; k++) if (hay[i + k] !== needle[k]) continue outer;
-      return i;
+class IrError extends Error {
+}
+const asText = (v) => Array.isArray(v) ? v.join("") : v;
+function utf8Bytes$1(s) {
+  return Array.from(new TextEncoder().encode(s));
+}
+const B64$1 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function base64Of$1(bytes, url, pad2) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i], b = bytes[i + 1], c = bytes[i + 2];
+    const n = a << 16 | (b ?? 0) << 8 | (c ?? 0);
+    out += B64$1[n >> 18 & 63] + B64$1[n >> 12 & 63] + (b === void 0 ? "=" : B64$1[n >> 6 & 63]) + (c === void 0 ? "=" : B64$1[n & 63]);
+  }
+  if (url) out = out.replace(/\+/g, "-").replace(/\//g, "_");
+  return pad2 ? out : out.replace(/=+$/, "");
+}
+function evalNode(n, s, run, trace) {
+  let v;
+  switch (n.op) {
+    case "path": {
+      const segs = s.path.split("/");
+      v = n.drop > 0 ? "/" + segs.slice(1 + n.drop).join("/") : s.path;
+      break;
     }
-  return -1;
-}
-function textBytes(s) {
-  const t = s.trim();
-  if (t.length < 16) return null;
-  if (isHexText(t) && t.length % 2 === 0) {
-    const b = hexBytes(t);
-    return b ? { b, as: "hex" } : null;
-  }
-  if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(t) && /[g-zG-Z+/_-]/.test(t)) {
-    const b = base64Bytes(t);
-    return b ? { b, as: "base64" } : null;
-  }
-  return null;
-}
-function pieceOfReturn(want, calls) {
-  const texts = [...new Set(want.texts)].filter((t) => t.length >= MIN_WHOLE);
-  const wantBytes = want.bytes.length >= MIN_WHOLE ? want.bytes : null;
-  for (const c of calls) {
-    const r = c.ret;
-    if (!r) continue;
-    const ok = (len, of, part) => len === of || len >= part;
-    if (typeof r.s === "string" && r.s.length <= MAX_RET) {
-      const s = r.s;
-      for (const t of texts) {
-        const at = s.indexOf(t);
-        if (at >= 0 && ok(t.length, s.length, MIN_PART_TEXT)) return { id: c.id, form: "text", from: at, to: at + t.length, of: s.length };
-      }
-      if (isHexText(s)) {
-        const low = s.toLowerCase();
-        for (const t of texts) {
-          if (!isHexText(t)) continue;
-          const at = low.indexOf(t.toLowerCase());
-          if (at >= 0 && ok(t.length, s.length, MIN_PART_TEXT)) return { id: c.id, form: t === t.toUpperCase() ? "upper" : "lower", from: at, to: at + t.length, of: s.length };
+    case "params": {
+      const vals = (n.from === "query" ? s.query : [...s.query, ...s.body]).map((x) => x.value);
+      v = n.order === "sorted" ? [...vals].sort() : vals;
+      break;
+    }
+    case "field": {
+      const f = [...s.query, ...s.body].find((x) => x.name === n.name);
+      if (!f) throw new IrError("这次请求里没有字段 " + n.name);
+      v = f.value;
+      break;
+    }
+    case "time": {
+      const clock = run.clock ?? s.time;
+      const t = clock - n.minus - n.runtime;
+      v = String(n.unit === "s" ? Math.floor(t / 1e3) : t);
+      break;
+    }
+    case "const":
+      v = n.value;
+      break;
+    case "join": {
+      const x = evalNode(n.of, s, run, trace);
+      v = Array.isArray(x) ? x.join(n.sep) : x;
+      break;
+    }
+    case "base64": {
+      const x = asText(evalNode(n.of, s, run, trace));
+      let bytes;
+      if (n.utf8) bytes = utf8Bytes$1(x);
+      else {
+        bytes = [];
+        for (let i = 0; i < x.length; i++) {
+          const c = x.charCodeAt(i);
+          if (c > 255) throw new IrError("有超过 255 的字符，不能按每个字符一个字节转 Base64");
+          bytes.push(c);
         }
       }
-      const tb = wantBytes ? textBytes(s) : null;
-      if (tb && wantBytes) {
-        const at = bytesIndex(tb.b, wantBytes);
-        if (at >= 0 && ok(wantBytes.length, tb.b.length, MIN_PART_BYTES)) return { id: c.id, form: "bytes", retAs: tb.as, from: at, to: at + wantBytes.length, of: tb.b.length };
-      }
-    } else if (typeof r.h === "string" && r.h.length <= MAX_RET) {
-      const h = r.h.toLowerCase();
-      for (const t of texts) {
-        if (!isHexText(t)) continue;
-        const at = h.indexOf(t.toLowerCase());
-        if (at >= 0 && ok(t.length, h.length, MIN_PART_TEXT)) return { id: c.id, form: /[A-F]/.test(t) ? "HEX" : "hex", from: at, to: at + t.length, of: h.length };
-      }
-      const b = hexBytes(h);
-      if (b && b.length <= 65536) {
-        const b64 = base64Of$1(b);
-        for (const t of texts) {
-          if (!/^[A-Za-z0-9+/]+={0,2}$/.test(t)) continue;
-          const at = b64.indexOf(t);
-          if (at >= 0 && ok(t.length, b64.length, MIN_PART_TEXT)) return { id: c.id, form: "base64", from: at, to: at + t.length, of: b64.length };
-        }
-      }
-      if (b && wantBytes) {
-        const at = bytesIndex(b, wantBytes);
-        if (at >= 0 && ok(wantBytes.length, b.length, MIN_PART_BYTES)) return { id: c.id, form: "bytes", from: at, to: at + wantBytes.length, of: b.length };
+      v = base64Of$1(bytes, n.url, n.pad);
+      break;
+    }
+    case "concat":
+      v = n.parts.map((p) => asText(evalNode(p, s, run, trace))).join(n.sep);
+      break;
+    case "xor": {
+      const x = asText(evalNode(n.of, s, run, trace));
+      const L = n.key.length;
+      if (!L) throw new IrError("密钥是空的");
+      let out = "";
+      for (let i = 0; i < x.length; i++) out += String.fromCharCode(x.charCodeAt(i) ^ n.key.charCodeAt((i + n.shift) % L));
+      v = out;
+      break;
+    }
+    case "urlencode":
+      v = encodeURIComponent(asText(evalNode(n.of, s, run, trace)));
+      break;
+    case "unknown":
+      throw new IrError("认不出的一段：" + n.what);
+  }
+  if (trace) trace.set(n, asText(v));
+  return v;
+}
+function runPipeline(root, s, run = {}) {
+  const trace = /* @__PURE__ */ new Map();
+  try {
+    return { value: asText(evalNode(root, s, run, trace)), trace };
+  } catch (e) {
+    if (e instanceof IrError) return { error: e.message };
+    throw e;
+  }
+}
+function hasUnknown(n) {
+  if (n.op === "unknown") return true;
+  if ("of" in n) return hasUnknown(n.of);
+  if (n.op === "concat") return n.parts.some(hasUnknown);
+  return false;
+}
+function unsureOf(n) {
+  const own = "unsure" in n && n.unsure ? n.unsure : [];
+  const kids = "of" in n ? unsureOf(n.of) : n.op === "concat" ? n.parts.flatMap(unsureOf) : [];
+  return [...kids, ...own];
+}
+function stepsOf(root) {
+  const out = [];
+  const walk2 = (n) => {
+    if ("of" in n) walk2(n.of);
+    if (n.op === "concat") n.parts.forEach(walk2);
+    out.push(n);
+  };
+  walk2(root);
+  return out;
+}
+function stepText(n, no) {
+  const q = (x) => JSON.stringify(x);
+  switch (n.op) {
+    case "path":
+      return "接口路径" + (n.drop ? "（去掉开头的 " + n.drop + " 段）" : "");
+    case "params":
+      return (n.from === "query" ? "其余地址参数的值" : "其余地址参数和请求体字段的值") + (n.order === "sorted" ? "，按字典序排好" : "，照原来的先后");
+    case "field":
+      return "字段 " + n.name + " 的值";
+    case "time":
+      return "发请求的时间（" + (n.unit === "s" ? "秒" : "毫秒") + "）" + (n.minus ? "减去 " + n.minus : "") + (n.runtime ? (n.minus ? "，再" : "") + "减去 " + n.runtime + "（页面运行时算的偏移，各次相同）" : "");
+    case "const":
+      return "常量 " + q(n.value);
+    case "join":
+      return "把第 " + no.get(n.of) + " 步拼成一串" + (n.sep ? "，中间用 " + q(n.sep) : "");
+    case "base64":
+      return "第 " + no.get(n.of) + " 步" + (n.utf8 ? "按 UTF-8 转成字节，" : "") + "再" + (n.url ? " URL 写法的" : " ") + "Base64" + (n.pad ? "" : "（不带 =）");
+    case "concat":
+      return "用 " + q(n.sep) + " 把第 " + n.parts.map((p) => no.get(p)).join("、") + " 步连起来";
+    case "xor":
+      return "第 " + no.get(n.of) + " 步逐字符和密钥 " + q(n.key) + (n.shift ? "（从第 " + (n.shift + 1) + " 个字符起）" : "") + "循环异或";
+    case "urlencode":
+      return "第 " + no.get(n.of) + " 步 URL 编码（放进地址里）";
+    case "unknown":
+      return "认不出：" + n.what;
+  }
+}
+function verifyPipeline(root, samples, o = {}) {
+  const unknown = hasUnknown(root);
+  const order = stepsOf(root);
+  const fails = [];
+  let exact = 0;
+  samples.forEach((s, i) => {
+    const r = runPipeline(root, s, { clock: o.clock?.(s, i) });
+    if ("error" in r) {
+      fails.push({ sample: i, at: null, got: null, want: s.value, error: r.error });
+      return;
+    }
+    const exp = o.expect?.(s, i) ?? null;
+    const enc2 = root.op === "urlencode";
+    const decoded = enc2 ? r.trace.get(root.of) : r.value;
+    const rawOk = !enc2 || s.raw === void 0 || r.value === s.raw;
+    if (decoded === s.value && rawOk) {
+      exact++;
+      return;
+    }
+    let at = null;
+    if (exp) for (const n of order) {
+      const w = exp.get(n);
+      if (w !== void 0 && r.trace.get(n) !== w) {
+        at = n;
+        break;
       }
     }
-  }
-  return null;
-}
-function pieceText(p) {
-  const whole = p.from === 0 && p.to === p.of;
-  const form = p.form === "hex" ? "写成十六进制（小写）" : p.form === "HEX" ? "写成十六进制（大写）" : p.form === "base64" ? "写成 Base64" : p.form === "bytes" && p.retAs ? p.retAs === "hex" ? "（十六进制写的字节）" : "（Base64 写的字节）" : "";
-  const range2 = whole ? "" : (/[A-Za-z0-9]$/.test(form) ? " " : "") + "的第 " + (p.from + 1) + "～" + p.to + (p.form === "bytes" ? " 个字节" : " 个字符");
-  const fold = p.form === "upper" ? "大写" : p.form === "lower" ? "小写" : "";
-  return "输出" + form + range2 + (fold ? whole ? "（换成" + fold + "）" : "，换成" + fold : "");
-}
-function textPiece(hay, t) {
-  if (t.length < MIN_WHOLE) return null;
-  if (hay === t) return { from: 0, to: t.length, of: t.length };
-  if (t.length < MIN_PART_TEXT) return null;
-  const at = hay.indexOf(t);
-  return at >= 0 ? { from: at, to: at + t.length, of: hay.length } : null;
-}
-function bytesLabelText(b) {
-  let ok = b.length > 0;
-  for (let i = 0; i < b.length && ok; i++) ok = b[i] >= 32 && b[i] < 127;
-  return ok ? { text: String.fromCharCode(...b), hex: false } : { text: hexOf$1(b), hex: true };
+    if (!at && decoded === s.value && !rawOk) at = root;
+    fails.push({ sample: i, at, got: at ? r.trace.get(at) ?? null : decoded, want: at ? exp?.get(at) ?? (at === root ? s.raw ?? s.value : s.value) : s.value });
+  });
+  const unsure = unsureOf(root);
+  return { n: samples.length, exact, fails, unknown, unsure, confirmed: !unknown && !unsure.length && samples.length >= 3 && exact === samples.length };
 }
 const B64 = /^[A-Za-z0-9+/]*={0,2}$/;
 const B64URL = /^[A-Za-z0-9_-]*={0,2}$/;
@@ -17639,6 +17719,184 @@ function hiddenStrings(key, cands, known) {
     found.push({ literal: cands[i].literal, text: s, alias: cands[i].alias, at: cands[i].at });
   });
   return { canon: key.slice(r) + key.slice(0, r), shift: (L - r) % L, found };
+}
+const dropSegs = (p, k) => k > 0 ? "/" + p.split("/").slice(1 + k).join("/") : p;
+function envelopePipeline(env, samples, o) {
+  if (!samples.length || env.plains.length !== samples.length) return null;
+  const sep = env.sep ?? "";
+  const segsOf = env.plains.map((p) => p === null ? null : env.sep ? p.split(env.sep) : [p]);
+  const nSeg = env.segs.length;
+  if (segsOf.some((g2) => g2 !== null && g2.length !== nSeg)) return null;
+  const clocks = samples.map(() => void 0);
+  const parts = env.segs.map((seg, k) => {
+    const r = seg.role;
+    const vals2 = segsOf.map((g2) => g2 ? g2[k] : null);
+    switch (r.kind) {
+      case "path": {
+        const drop = [0, 1].find((d) => samples.every((s, i) => vals2[i] === null || vals2[i] === dropSegs(s.path, d)));
+        return drop === void 0 ? { op: "unknown", what: "接口路径的写法各次不同" } : { op: "path", drop, ev: "各次请求的这一段都是自己的接口路径" };
+      }
+      case "fields-b64": {
+        const order = r.order === "either" ? o.sortedHint ? "sorted" : "given" : r.order;
+        const ev = "各次请求的这一段 Base64 解开都是" + (r.withBody ? "地址参数和请求体字段" : "其余地址参数") + "的值" + (r.order === "either" ? "（这一页按字典序和照原来的先后拼出来一样" + (o.sortedHint ? "，写它的代码里有 .sort()" : "") + "）" : r.order === "sorted" ? "按字典序拼起来" : "照原来的先后拼起来");
+        const unsure2 = r.order === "either" && !o.sortedHint ? ["参数按字典序还是照原来的先后拼：这一页两种拼出来一样"] : void 0;
+        return { op: "base64", utf8: true, url: false, pad: true, ev, of: { op: "join", sep: "", of: { op: "params", from: r.withBody ? "query+body" : "query", order, ...unsure2 ? { unsure: unsure2 } : {} } } };
+      }
+      case "time-offset": {
+        const minus = r.literal ?? r.delta;
+        const runtime = r.literal !== null ? r.rest ?? 0 : 0;
+        samples.forEach((_, i) => {
+          if (vals2[i] !== null) clocks[i] = Number(vals2[i]) + minus + runtime;
+        });
+        return { op: "time", unit: "ms", minus, runtime, ev: r.literal !== null ? "减去的 " + r.literal + " 写在脚本里；剩下的 " + runtime + " 各次请求都一样" : "各次请求的这一段都等于发请求的时间减去 " + r.delta };
+      }
+      case "stamp": {
+        const ms = r.unit === "秒" ? 1e3 : 1;
+        samples.forEach((_, i) => {
+          if (vals2[i] !== null) clocks[i] = Number(vals2[i]) * ms;
+        });
+        return { op: "time", unit: r.unit === "秒" ? "s" : "ms", minus: 0, runtime: 0, ev: "各次请求的这一段都是发请求时的时间戳" };
+      }
+      case "field":
+        return { op: "field", name: r.name, ev: "各次请求的这一段都是字段 " + r.name + " 的值" };
+      case "const":
+        return { op: "const", value: seg.text, ev: "各次请求的这一段都一样" };
+      case "b64": {
+        const same2 = vals2.every((v) => v === null || v === seg.text);
+        return same2 ? { op: "const", value: seg.text, ev: "各次请求的这一段都一样" } : { op: "unknown", what: "第 " + (k + 1) + " 段（Base64，解开是 " + JSON.stringify(r.text.slice(0, 40)) + "，各次不同、不知道从哪来）" };
+      }
+      default:
+        return { op: "unknown", what: "第 " + (k + 1) + " 段（" + JSON.stringify(seg.text.slice(0, 40)) + "）" };
+    }
+  });
+  const body = env.sep ? { op: "concat", sep, parts, ev: "各次请求解出的明文都按 " + JSON.stringify(sep) + " 分成 " + nSeg + " 段" } : parts[0];
+  const rot = (k) => k.text.length === env.key.length && Array.from(env.key).every((c, j) => k.text[(j + k.shift) % k.text.length] === c);
+  const given = !env.literal && o.key && rot(o.key) ? o.key : null;
+  const key = env.literal ? env.literal.text : given ? given.text : env.key;
+  const shift = env.literal ? env.literal.shift : given ? given.shift : 0;
+  const xor2 = { op: "xor", key, shift, of: body, ev: env.literal ? "密钥写在脚本里（" + JSON.stringify(env.literal.text) + "）" : given ? given.ev : "密钥用各次请求的值和接口路径反推出来" };
+  const vals = samples.map((s) => s.value.trim());
+  const sawUrl = vals.some((v) => /[-_]/.test(v));
+  const sawStd = vals.some((v) => /[+/]/.test(v));
+  const url = sawUrl ? true : sawStd ? false : env.outer === "base64url";
+  const sawPad = vals.some((v) => /=$/.test(v));
+  const sawBare = vals.some((v) => v.length % 4 !== 0);
+  const pad2 = sawPad ? true : sawBare ? false : !url;
+  const unsure = [];
+  if (!sawUrl && !sawStd) unsure.push("外层 Base64 是标准写法（+ /）还是 URL 写法（- _）：这一页的值里这几个字符都没有");
+  if (!sawPad && !sawBare) unsure.push("外层 Base64 带不带 =：这一页的值都不用补 =");
+  const outer2 = { op: "base64", utf8: env.utf8, url, pad: pad2, of: xor2, ev: "线上的值是" + (url ? " URL 写法的" : "") + " Base64" + (pad2 ? "" : "，不带 ="), ...unsure.length ? { unsure } : {} };
+  const root = o.inQuery ? { op: "urlencode", of: outer2, ev: "这个字段在地址里" } : outer2;
+  const expect = samples.map((s, i) => {
+    const g2 = segsOf[i];
+    if (!g2) return null;
+    const m = /* @__PURE__ */ new Map();
+    parts.forEach((p, k) => m.set(p, g2[k]));
+    if (body !== parts[0]) m.set(body, env.plains[i]);
+    const b = b64Bytes(s.value);
+    if (b) m.set(xor2, env.utf8 ? new TextDecoder().decode(b.bytes) : String.fromCharCode(...b.bytes));
+    m.set(outer2, s.value.trim());
+    if (o.inQuery && s.raw !== void 0) m.set(root, s.raw);
+    return m;
+  });
+  const skew = clocks.every((c) => c === void 0) ? [] : clocks.map((c, i) => c === void 0 ? NaN : c - samples[i].time);
+  return { root, clocks, skew, expect };
+}
+const MAX_RET = 262144;
+const MIN_PART_TEXT = 12;
+const MIN_PART_BYTES = 8;
+const MIN_WHOLE = 8;
+const isHexText = (s) => /^[0-9a-fA-F]+$/.test(s);
+function bytesIndex(hay, needle) {
+  if (needle.length === 0 || needle.length > hay.length) return -1;
+  outer:
+    for (let i = 0; i + needle.length <= hay.length; i++) {
+      for (let k = 0; k < needle.length; k++) if (hay[i + k] !== needle[k]) continue outer;
+      return i;
+    }
+  return -1;
+}
+function textBytes(s) {
+  const t = s.trim();
+  if (t.length < 16) return null;
+  if (isHexText(t) && t.length % 2 === 0) {
+    const b = hexBytes(t);
+    return b ? { b, as: "hex" } : null;
+  }
+  if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(t) && /[g-zG-Z+/_-]/.test(t)) {
+    const b = base64Bytes(t);
+    return b ? { b, as: "base64" } : null;
+  }
+  return null;
+}
+function pieceOfReturn(want, calls) {
+  const texts = [...new Set(want.texts)].filter((t) => t.length >= MIN_WHOLE);
+  const wantBytes = want.bytes.length >= MIN_WHOLE ? want.bytes : null;
+  for (const c of calls) {
+    const r = c.ret;
+    if (!r) continue;
+    const ok = (len, of, part) => len === of || len >= part;
+    if (typeof r.s === "string" && r.s.length <= MAX_RET) {
+      const s = r.s;
+      for (const t of texts) {
+        const at = s.indexOf(t);
+        if (at >= 0 && ok(t.length, s.length, MIN_PART_TEXT)) return { id: c.id, form: "text", from: at, to: at + t.length, of: s.length };
+      }
+      if (isHexText(s)) {
+        const low = s.toLowerCase();
+        for (const t of texts) {
+          if (!isHexText(t)) continue;
+          const at = low.indexOf(t.toLowerCase());
+          if (at >= 0 && ok(t.length, s.length, MIN_PART_TEXT)) return { id: c.id, form: t === t.toUpperCase() ? "upper" : "lower", from: at, to: at + t.length, of: s.length };
+        }
+      }
+      const tb = wantBytes ? textBytes(s) : null;
+      if (tb && wantBytes) {
+        const at = bytesIndex(tb.b, wantBytes);
+        if (at >= 0 && ok(wantBytes.length, tb.b.length, MIN_PART_BYTES)) return { id: c.id, form: "bytes", retAs: tb.as, from: at, to: at + wantBytes.length, of: tb.b.length };
+      }
+    } else if (typeof r.h === "string" && r.h.length <= MAX_RET) {
+      const h = r.h.toLowerCase();
+      for (const t of texts) {
+        if (!isHexText(t)) continue;
+        const at = h.indexOf(t.toLowerCase());
+        if (at >= 0 && ok(t.length, h.length, MIN_PART_TEXT)) return { id: c.id, form: /[A-F]/.test(t) ? "HEX" : "hex", from: at, to: at + t.length, of: h.length };
+      }
+      const b = hexBytes(h);
+      if (b && b.length <= 65536) {
+        const b64 = base64Of$2(b);
+        for (const t of texts) {
+          if (!/^[A-Za-z0-9+/]+={0,2}$/.test(t)) continue;
+          const at = b64.indexOf(t);
+          if (at >= 0 && ok(t.length, b64.length, MIN_PART_TEXT)) return { id: c.id, form: "base64", from: at, to: at + t.length, of: b64.length };
+        }
+      }
+      if (b && wantBytes) {
+        const at = bytesIndex(b, wantBytes);
+        if (at >= 0 && ok(wantBytes.length, b.length, MIN_PART_BYTES)) return { id: c.id, form: "bytes", from: at, to: at + wantBytes.length, of: b.length };
+      }
+    }
+  }
+  return null;
+}
+function pieceText(p) {
+  const whole = p.from === 0 && p.to === p.of;
+  const form = p.form === "hex" ? "写成十六进制（小写）" : p.form === "HEX" ? "写成十六进制（大写）" : p.form === "base64" ? "写成 Base64" : p.form === "bytes" && p.retAs ? p.retAs === "hex" ? "（十六进制写的字节）" : "（Base64 写的字节）" : "";
+  const range2 = whole ? "" : (/[A-Za-z0-9]$/.test(form) ? " " : "") + "的第 " + (p.from + 1) + "～" + p.to + (p.form === "bytes" ? " 个字节" : " 个字符");
+  const fold = p.form === "upper" ? "大写" : p.form === "lower" ? "小写" : "";
+  return "输出" + form + range2 + (fold ? whole ? "（换成" + fold + "）" : "，换成" + fold : "");
+}
+function textPiece(hay, t) {
+  if (t.length < MIN_WHOLE) return null;
+  if (hay === t) return { from: 0, to: t.length, of: t.length };
+  if (t.length < MIN_PART_TEXT) return null;
+  const at = hay.indexOf(t);
+  return at >= 0 ? { from: at, to: at + t.length, of: hay.length } : null;
+}
+function bytesLabelText(b) {
+  let ok = b.length > 0;
+  for (let i = 0; i < b.length && ok; i++) ok = b[i] >= 32 && b[i] < 127;
+  return ok ? { text: String.fromCharCode(...b), hex: false } : { text: hexOf$1(b), hex: true };
 }
 const ID = /^[A-Za-z_$][\w$]*$/;
 const esc$1 = (s) => s.replace(/[$]/g, "\\$");
@@ -19419,7 +19677,7 @@ const oneLine = (s) => s.replace(/[\r\n]+/g, " ");
 function written(m) {
   const t = m.source.text;
   if (typeof t !== "string") return null;
-  if (m.how === "UTF-8 文本" && wellFormed(t) && sameBytes(m.bytes, utf8Bytes$1(t))) return { as: "Utf8", text: t };
+  if (m.how === "UTF-8 文本" && wellFormed(t) && sameBytes(m.bytes, utf8Bytes$2(t))) return { as: "Utf8", text: t };
   if (m.how === "十六进制" && /^[0-9a-fA-F]+$/.test(t) && sameBytes(m.bytes, hexBytes(t))) return { as: "Hex", text: t };
   if (m.how === "Base64" && /^[A-Za-z0-9+/]+={0,2}$/.test(t) && sameBytes(m.bytes, base64Bytes(t))) return { as: "Base64", text: t };
   return null;
@@ -19636,7 +19894,7 @@ function nodeDecryptCode(h, where, at) {
   const from = at.path !== WHOLE ? "(await response.json())" + accessor(at.path) : bin ? "Buffer.from(await response.arrayBuffer())" : at.quoted ? "await response.json()" : "await response.text()";
   L.push("// data：密文。这里放的是这次抓到的那一段：" + (at.path === WHOLE ? "整段返回内容" : "返回内容里 " + oneLine(at.path) + " 的值") + "（" + kind + "）。");
   L.push("// 解别的返回内容时把它换掉，例如自己发请求拿到的：const data = " + from + ";");
-  L.push(bin ? "const data = Buffer.from(" + str(base64Of$1(raw)) + ", 'base64');   // 二进制的密文，这里写成 Base64 再转回字节" : "const data = " + str(value) + ";");
+  L.push(bin ? "const data = Buffer.from(" + str(base64Of$2(raw)) + ", 'base64');   // 二进制的密文，这里写成 Base64 再转回字节" : "const data = " + str(value) + ";");
   L.push("");
   L.push("console.log(decrypt(data));");
   return { name, text: L.join("\n") + "\n" };
@@ -27437,6 +27695,21 @@ function envelopeLines(value, near) {
   out.push(paramBox(env.fields.map((x) => x.path + "：" + (x.type === "string" ? JSON.stringify(cut2(x.value)) : x.value) + "——" + envelopeFieldShape(x, near))));
   return out;
 }
+function rawQueryValue(url, name) {
+  const q = url.indexOf("?");
+  if (q < 0) return void 0;
+  for (const part of url.slice(q + 1).split("#")[0].split("&")) {
+    const i = part.indexOf("=");
+    const k = i < 0 ? part : part.slice(0, i);
+    let dk = k;
+    try {
+      dk = decodeURIComponent(k.replace(/\+/g, " "));
+    } catch {
+    }
+    if (dk === name) return i < 0 ? "" : part.slice(i + 1);
+  }
+  return void 0;
+}
 function envelopeSampleOf(x, f, value) {
   let u;
   try {
@@ -27457,6 +27730,8 @@ async function xorLeadFor(r, f) {
   const first = envelopeSampleOf(r, f, v);
   if (!first || !envelopeMaybe(first)) return null;
   const samples = [first];
+  const raw = (x) => f.where === "query" ? rawQueryValue(x.url, f.field) : void 0;
+  const raws = [raw(r)];
   const seen = /* @__PURE__ */ new Set([v]);
   for (const x of requests) {
     if (samples.length >= 12) break;
@@ -27466,6 +27741,7 @@ async function xorLeadFor(r, f) {
     const s = envelopeSampleOf(x, f, val);
     if (s) {
       samples.push(s);
+      raws.push(raw(x));
       seen.add(val);
     }
   }
@@ -27474,7 +27750,34 @@ async function xorLeadFor(r, f) {
   const res = await localTry({ job: "xor-lead", samples, field: f.field, scripts: pool.map((sc2) => ({ code: sc2.source, stack: onStack.has(sc2) })) }, "field", "自定义编码核对出错");
   if (!res) return null;
   const sc = res.writer ? pool[res.writer.script] ?? null : null;
-  return { env: res.env, samples, w: sc ? res.writer.w : null, sc };
+  return { env: res.env, samples, raws, w: sc ? res.writer.w : null, sc };
+}
+function pipelineLines(lead, f) {
+  const samples = lead.samples.map((s, i) => lead.raws[i] !== void 0 ? { ...s, raw: lead.raws[i] } : s);
+  const hid = lead.w?.hidden;
+  const key = hid ? { text: hid.canon, shift: hid.shift, ev: "密钥用各次请求的值和接口路径反推出来；脚本里用它藏了 " + hid.found.length + " 个串，起点照脚本" } : void 0;
+  const p = envelopePipeline(lead.env, samples, { inQuery: f.where === "query", sortedHint: !!lead.w && /\.sort\(\)/.test(lead.w.code), key });
+  if (!p) return [];
+  const v = verifyPipeline(p.root, samples, { clock: (_, i) => p.clocks[i], expect: (_, i) => p.expect[i] });
+  const steps = stepsOf(p.root);
+  const no = new Map(steps.map((n, i) => [n, i + 1]));
+  const out = [];
+  if (v.unknown) out.push(provHead("warn", "管线", "有认不出的一段，还不能执行"));
+  else if (v.confirmed) out.push(provHead("ok", "管线", steps.length + " 步；这一页 " + v.n + " 个请求按它算出的值和线上的逐字相同"));
+  else if (v.exact === v.n) {
+    const why = [...v.unsure.length ? ["这一页看不出来：" + v.unsure.join("；")] : [], ...v.n < 3 ? ["要 3 个以上的请求"] : []];
+    out.push(provHead("info", "管线", steps.length + " 步；这一页 " + v.n + " 个请求都对上了", { hint: why.join("；") + "。翻页、换条件，让页面多发几个带这个字段的请求，再点这个字段" }));
+  } else {
+    const f0 = v.fails[0];
+    out.push(provHead("warn", "管线", "这一页 " + v.n + " 个请求里 " + (v.n - v.exact) + " 个算出的值和线上的不一样" + (f0.at ? "：第 " + no.get(f0.at) + " 步对不上" : "")));
+  }
+  const box = paramBox(steps.map((n, i) => "第 " + (i + 1) + " 步：" + stepText(n, no)));
+  Array.from(box.children).forEach((row, i) => {
+    const ev = steps[i]?.ev;
+    if (ev) row.title = ev;
+  });
+  out.push(box);
+  return out;
 }
 function hiddenList(found, field, sep) {
   const rank = (t) => t === field ? 0 : t === sep ? 1 : 2;
@@ -27518,6 +27821,7 @@ function xorLeadLines(r, f, lead) {
   const rows = ["密钥：" + JSON.stringify(canon2.text) + "——" + L + " 个字符，" + keyFrom, "明文：" + JSON.stringify(env.plains[0] ?? "") + "——" + (env.plains[0] ?? "").length + " 个字符"];
   env.segs.forEach((s, i) => rows.push("第 " + (i + 1) + " 段：" + JSON.stringify(s.text) + "——" + envelopeSegText(s.role, lead)));
   out.push(paramBox(rows));
+  out.push(...pipelineLines(lead, f));
   if (w && sc) {
     const spot = codeSpot(sc, sc.source, w.fnAt, false);
     const what = w.interceptor ? "axios 请求拦截器（interceptors.request.use 注册的函数）" : w.callee ? "传给 " + w.callee + " 的函数" : "函数";
@@ -28727,8 +29031,8 @@ const labelInText = (label) => (/^[\u4e00-\u9fff]/.test(label) ? "" : " ") + lab
 function keyOrigin(h, r) {
   const hex = Array.from(h.key.bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   const text = h.key.source.text;
-  const asText = h.key.how === "UTF-8 文本" ? new TextDecoder().decode(h.key.bytes) : void 0;
-  const row = cryptoCalls.filter((c) => c.time >= r.time - 50 && c.time <= r.time + 12e4 && c.ret && !c.ret.big && (c.ret.s !== void 0 && c.ret.s.length >= 8 && (c.ret.s === text || c.ret.s === asText) || c.ret.h === hex)).sort((a, b) => (a.out ?? a.in ?? 0) - (b.out ?? b.in ?? 0) || a.time - b.time)[0];
+  const asText2 = h.key.how === "UTF-8 文本" ? new TextDecoder().decode(h.key.bytes) : void 0;
+  const row = cryptoCalls.filter((c) => c.time >= r.time - 50 && c.time <= r.time + 12e4 && c.ret && !c.ret.big && (c.ret.s !== void 0 && c.ret.s.length >= 8 && (c.ret.s === text || c.ret.s === asText2) || c.ret.h === hex)).sort((a, b) => (a.out ?? a.in ?? 0) - (b.out ?? b.in ?? 0) || a.time - b.time)[0];
   return row ? { hit: h, row, role: "ret" } : null;
 }
 async function recordedKeyDecrypt(value, r, alive) {
