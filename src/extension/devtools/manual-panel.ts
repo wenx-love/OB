@@ -129,7 +129,7 @@ export interface ManualPanel {
    * 2026-12-02 路线第 4 项：导出函数时，在暂停帧里读这次调用的输入、外部名字的值（只收纯数据），再用同样的输入在页面里只读调用它，
    * 得到页面算出的结果。[start, end) 是函数在原文里的范围（右栏对回来的）；reads 用原名，closure 只在这个函数自己的帧里读。没有暂停时返回 null
    */
-  exportProbe(target: { url: string; source: string; scriptId?: string }, start: number, end: number, reads: Array<{ name: string; kind: 'closure' | 'global' }>, known?: { args: string; expected: string }, pre?: ExportStatic | null): Promise<ExportProbe | null>;
+  exportProbe(target: { url: string; source: string; scriptId?: string }, start: number, end: number, reads: Array<{ name: string; kind: 'closure' | 'global' }>, known?: { args: string; expected: string | null }, pre?: ExportStatic | null): Promise<ExportProbe | null>;
   /**
    * 2026-12-02 路线第 3 项：名字像标准摘要的函数（与 CryptoJS 的摘要）用 "abc" 在页面里只读调用一次，与标准结果比。
    * 暂停时先在这个脚本的帧里调用，再在脚本所在的执行上下文里（只有全局读得到的函数）；按名字取到的必须是同一个函数（看定义位置）。
@@ -220,6 +220,8 @@ export type CallValues =
     frame: string;
     /** 页面的地址、navigator.userAgent（要用 iv8 补环境时写进脚本）；读不到 null */
     page: { url: string; userAgent: string } | null;
+    /** 被调的是对象的方法时，那个对象自己和它原型上的属性名（认 sm-crypto 的 sm2 这类库自己的函数）；不是方法、读不到时 null */
+    calleeKeys: string[] | null;
   }
   | { ok: false; reason: string };
 
@@ -1957,7 +1959,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return out;
   }
 
-  async function exportProbe(target: { url: string; source: string; scriptId?: string }, start: number, end: number, reads: Array<{ name: string; kind: 'closure' | 'global' }>, known?: { args: string; expected: string }, pre?: ExportStatic | null): Promise<ExportProbe | null> {
+  async function exportProbe(target: { url: string; source: string; scriptId?: string }, start: number, end: number, reads: Array<{ name: string; kind: 'closure' | 'global' }>, known?: { args: string; expected: string | null }, pre?: ExportStatic | null): Promise<ExportProbe | null> {
     if (!paused && !known) return null;
     let fr: ManualFrameInfo[] = [];
     if (paused) {
@@ -2095,8 +2097,16 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     const pg = await readJson(frame, '[String(location.href), String(navigator.userAgent)]');
     let page: { url: string; userAgent: string } | null = null;
     try { const v = 'json' in pg ? JSON.parse(pg.json) : null; if (Array.isArray(v) && typeof v[0] === 'string' && typeof v[1] === 'string') page = { url: v[0], userAgent: v[1] }; } catch { /* 读不到就不写 */ }
+    // 只读地列出对象自己和原型上的属性名（Object.keys、getOwnPropertyNames 不调用页面的代码）
+    let calleeKeys: string[] | null = null;
+    if (plan.calleeObject) {
+      const o = plan.calleeObject;
+      const k = await readJson(frame, 'Object.keys(Object(' + o + ')).concat(Object.getOwnPropertyNames(Object.getPrototypeOf(Object(' + o + ')) || {}))');
+      try { const v = 'json' in k ? JSON.parse(k.json) : null; if (Array.isArray(v)) calleeKeys = v.filter((x): x is string => typeof x === 'string').slice(0, 500); } catch { /* 读不到就不认 */ }
+    }
     return {
       page,
+      calleeKeys,
       ok: true,
       callee: plan.callee,
       argTexts: plan.args.map((x) => x.text),

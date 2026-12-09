@@ -50,7 +50,7 @@ import { parseSm2Cipher, sm2PointHex, type Sm2Cipher, type Sm2Verified, type Sm2
 import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PAGE_SECRETS_FN, type SecretSource, type CipherHit } from '../../core/cipher-search.js';
 import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn, ComputedHeaderWrite, ValueAssign, ValueFlow, ValueReturn, ValuePass } from '../../core/crypto-calls.js';
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
-import { standardReproCode, reproName, classifyMissing, nodeReproFile, iv8ReproFile } from '../../core/repro-code.js';
+import { standardReproCode, reproName, classifyMissing, nodeReproFile, iv8ReproFile, libraryCallOf, libraryCallCode, recordedReturn } from '../../core/repro-code.js';
 import type { SelectionRequest } from '../../core/selection-eval.js';
 import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, wasmCallGraph, dataHasText, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
@@ -11106,7 +11106,7 @@ function describeExternal(x: ExportExternal): string {
 type KnownCase = { args: string; expected: string; source: 'page' | 'pause' | 'sandbox'; note?: string };
 
 /** 导出函数要用的页面里的值：右栏函数与外部名字对回原文（取原名），再在页面里只读地读 */
-async function exportValuesFor(sc: Script, plan: Extract<ReturnType<typeof planFunctionExport>, { ok: true }>, known?: { args: string; expected: string }, owner: LocalOwner = 'field', alive?: () => boolean) {
+async function exportValuesFor(sc: Script, plan: Extract<ReturnType<typeof planFunctionExport>, { ok: true }>, known?: { args: string; expected: string | null }, owner: LocalOwner = 'field', alive?: () => boolean) {
   const pm = restoredPosOf.get(sc);
   const fnR = pm ? mapRange(pm, 'gen-to-input', plan.target.start, plan.target.end, sc.source) : null;
   // 外部名字在页面里的原名：右栏改过名的，按声明位置对回原文取那里的名字
@@ -11204,11 +11204,17 @@ async function reproduceAt(s: { fn: FnLoc; req?: SelectionRequest; shown: string
   let args: unknown[] | null = null;
   let expected: unknown;
   let haveExpected = false;
-  if (call && call.ok) {
-    try { const v = call.args !== null ? JSON.parse(call.args) : null; if (Array.isArray(v)) args = v; } catch { /* 读到的不是 JSON */ }
-    if (call.expected !== null && call.expected !== 'undefined') { try { expected = JSON.parse(call.expected); haveExpected = true; } catch { /* 同上 */ } }
+  if (call && call.ok) { try { const v = call.args !== null ? JSON.parse(call.args) : null; if (Array.isArray(v)) args = v; } catch { /* 读到的不是 JSON */ } }
+  // 页面算出的结果：只读调用一次；V8 不让（用了 btoa、随机数……）时，用「记录加密调用」记到的同一个函数、同样输入的那次调用的返回值
+  let expectedJson: string | null = call && call.ok ? call.expected : null;
+  let fromRecord = false;
+  if (call && call.ok && args && expectedJson === null) {
+    const rec = recordedReturn(cryptoCalls, s.fn, args);
+    if (rec) { expectedJson = rec; fromRecord = true; }
   }
+  if (expectedJson !== null && expectedJson !== 'undefined') { try { expected = JSON.parse(expectedJson); haveExpected = true; } catch { /* 同上 */ } }
   const callee = named || (call && call.ok ? call.callee : '');
+  const whose = fromRecord ? '「记录加密调用」记到的那次调用（输入和断点时这次相同）' : '断点时这次调用的输入';
   // ② 标准算法
   if (call && call.ok && args && haveExpected && typeof expected === 'string' && expected.length >= 8) {
     const a = args;
@@ -11218,17 +11224,27 @@ async function reproduceAt(s: { fn: FnLoc; req?: SelectionRequest; shown: string
     const m = search?.matches.find((x) => x.how === 'recomputed');
     const std = m ? standardReproCode(m, { callee, args: a.map((v, i) => ({ text: call.argTexts[i] ?? '', value: v })), expected, fnAt, callAt }) : null;
     if (std) {
-      showExport(title, [{ kind: 'ok', text: '✅ 标准 ' + std.algo + '：断点时这次调用的输入，在本地算出的和页面算出的一样' }], { name: reproName(callee) + '.js', text: std.code });
+      showExport(title, [{ kind: 'ok', text: '✅ 标准 ' + std.algo + '：' + whose + '，在本地算出的和页面算出的一样' }], { name: reproName(callee) + '.js', text: std.code });
       rtLog('info', title + '：标准 ' + std.algo);
       return;
     }
+  }
+  // ②b 页面调用的就是库自己的函数（sm-crypto 的 sm2.doEncrypt）：照用户的复现.js 用 require 写，不切库的内部（切出来缺打包时的模块加载函数）
+  const lc = call && call.ok && args ? libraryCallOf(callee || call.callee, call.calleeKeys, args) : null;
+  if (lc && call && call.ok && args) {
+    const a = args;
+    const code = libraryCallCode(lc, { callee: callee || call.callee, args: a.map((v, i) => ({ text: call.argTexts[i] ?? '', value: v })), expected: expectedJson, fnAt, callAt });
+    showExport(title, [{ kind: 'info', text: lc.what + "：写成 require('sm-crypto')，输入照断点时这次的" + (lc.random ? '；每次带随机数，结果每次都不同，没法和页面算出的逐字比' : '；插件里没有 sm-crypto，没有核对') }], { name: lc.method + '.js', text: code });
+    rtLog('info', title + '：' + lc.what);
+    return;
   }
   // ③ 切出页面的代码
   const lines: ExportLine[] = [];
   if (!call) lines.push({ kind: 'warn', text: '没有暂停，读不到这次调用的输入' });
   else if (!call.ok) lines.push({ kind: 'warn', text: call.reason });
   else if (call.args === null) lines.push({ kind: 'warn', text: '这次调用的输入读不成纯数据：' + (call.argsReason ?? '') });
-  else if (call.expected === null) lines.push({ kind: 'warn', text: /副作用/.test(call.expectedReason ?? '') ? 'V8 的只读检查没让调用这个函数（里面有它确认不了安全的写法）；插件不在页面里执行可能有副作用的代码，结果请自己核对' : '页面里调用它没有得到纯数据结果：' + (call.expectedReason ?? '') });
+  else if (fromRecord) lines.push({ kind: 'info', text: '页面里不让只读调用它：页面算出的结果取自' + whose });
+  else if (call.expected === null) lines.push({ kind: 'warn', text: /副作用/.test(call.expectedReason ?? '') ? 'V8 的只读检查没让调用这个函数（里面有它确认不了安全的写法）；插件不在页面里执行可能有副作用的代码。「记录加密调用」记到同样输入的那次调用后，再点「复现代码」就用它的结果核对' : '页面里调用它没有得到纯数据结果：' + (call.expectedReason ?? '') });
   if (!fsc) { showExport(title, [...lines, { kind: 'bad', text: '这个函数所在的脚本不在「文件」列表里（可能是页面动态生成的代码），切不出它的代码' }], null); return; }
   const line = s.fn.lineNumber - sl;
   const col = s.fn.lineNumber === sl ? s.fn.columnNumber - (ds?.startColumn ?? fsc.startColumn ?? 0) : s.fn.columnNumber;
@@ -11248,19 +11264,25 @@ async function reproduceAt(s: { fn: FnLoc; req?: SelectionRequest; shown: string
   if (seq !== exportSeq) return;
   if (!plan) { showExport(title, [...lines, { kind: 'bad', text: '没能切出这个函数' }], null); return; }
   if (!plan.ok) { showExport(title, [...lines, { kind: 'bad', text: plan.message }], null); return; }
-  const known = call && call.ok && call.args !== null && call.expected !== null ? { args: call.args, expected: call.expected } : undefined;
+  // 读到了输入就交给它（页面算出的结果没有也一样）：不在这个函数自己的帧里时，按定义位置找到页面里的这个函数，在它的闭包里读外层的值
+  const known = call && call.ok && call.args !== null ? { args: call.args, expected: expectedJson } : undefined;
   const { probe, values, reasons } = await exportValuesFor(fsc, plan, known, 'field', () => seq === exportSeq);
   if (seq !== exportSeq) return;
-  // 页面里没能只读调用它（例如用了 btoa、atob，V8 不让）：读到的输入照样写进文件
-  const c: ExportCase | null = known ? { args: known.args, expected: known.expected }
-    : call && call.ok && call.args !== null ? { args: call.args }
+  // 页面里没能只读调用它（例如用了 btoa、atob，V8 不让）、也没有记录到的：读到的输入照样写进文件
+  const c: ExportCase | null = known ? { args: known.args, ...(known.expected !== null ? { expected: known.expected } : {}) }
     : probe && probe.args !== null ? { args: probe.args, ...(probe.expected !== null ? { expected: probe.expected } : {}) } : null;
   const kinds = classifyMissing(plan, values);
   const head = ['复现 ' + plan.target.label + (fnAt ? '（页面里的函数在 ' + fnAt + '）' : '')];
   const libText = [...new Set(kinds.libs.map((l) => l.lib))].join('、');
+  // r(0)、r(4) 这样按编号加载模块的：说清它是什么，不只说「不是纯数据」
+  const missingText = (x: ExportExternal): string => {
+    const ids = kinds.loaders.get(x.name);
+    if (ids) return x.name + '（打包时的模块加载函数：' + ids.slice(0, 3).map((i) => x.name + '(' + i + ')').join('、') + (ids.length > 3 ? ' 等' : '') + ' 是同一个脚本里打包进来的模块）';
+    return describeExternal(x) + (reasons.has(x.name) ? '——' + reasons.get(x.name) : '');
+  };
   let file: { name: string; text: string };
   if (kinds.other.length) {
-    lines.push({ kind: 'warn', text: '还缺页面里的 ' + kinds.other.map((x) => describeExternal(x) + (reasons.has(x.name) ? '——' + reasons.get(x.name) : '')).join('；') + '：这段代码还不能单独运行' });
+    lines.push({ kind: 'warn', text: '还缺页面里的 ' + kinds.other.map(missingText).join('；') + '：这段代码还不能单独运行' });
     file = { name: exportFileName(plan), text: nodeReproFile(plan, values, kinds, c, [...head, '还缺页面里的 ' + kinds.other.map((x) => x.name).join('、') + '，补上之前运行会报错']) };
   } else if (kinds.browser.length) {
     const page = call && call.ok && call.page ? call.page : { url: sc?.url ?? fsc.url, userAgent: navigator.userAgent };
@@ -11278,7 +11300,7 @@ async function reproduceAt(s: { fn: FnLoc; req?: SelectionRequest; shown: string
         if (!r0) lines.push({ kind: 'bad', text: '沙箱没有返回结果' });
         else if (!r0.ok) lines.push({ kind: 'bad', text: '❌ 切出的代码在沙箱里报错：' + String(r0.error).slice(0, 200) });
         else if (c.expected === undefined) lines.push({ kind: 'info', text: '切出的代码在沙箱里用断点时这次的输入算出：' + got.slice(0, 200) + '（页面里没能调用它，没有和页面核对）' });
-        else if (got === c.expected) lines.push({ kind: 'ok', text: '✅ 断点时这次调用的输入，切出的代码在沙箱里算出的和页面算出的一样' });
+        else if (got === c.expected) lines.push({ kind: 'ok', text: '✅ ' + whose + '，切出的代码在沙箱里算出的和页面算出的一样' });
         else lines.push({ kind: 'bad', text: '❌ 结果不一致：页面 ' + c.expected.slice(0, 120) + '，切出的代码 ' + got.slice(0, 120) });
       } catch (e: any) {
         lines.push({ kind: 'bad', text: '沙箱运行失败：' + String(e?.message ?? e) });

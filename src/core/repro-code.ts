@@ -36,7 +36,7 @@ export interface ReproCall {
   callAt: string;
 }
 
-const RESERVED = new Set(['CryptoJS', 'sm3', 'require', 'module', 'console', 'Buffer']);
+const RESERVED = new Set(['CryptoJS', 'sm2', 'sm3', 'sm4', 'require', 'module', 'console', 'Buffer']);
 
 /** 生成的代码里函数的名字：被调函数是名字或成员（a.b.md5）时取最后一段；都不是时 encrypt */
 export function reproName(callee: string): string {
@@ -118,6 +118,107 @@ export function standardReproCode(m: CallMatch, c: ReproCall): { code: string; a
   return { code: L.join('\n') + '\n', algo };
 }
 
+// ── 页面直接调用的是库自己的函数（sm-crypto 的 sm2.doEncrypt）：照用户的复现.js 用 require 写，不切库的内部 ──
+// 2026-12-09 用户（知网，选中 sm2.doEncrypt 点「复现代码」：切出的是 sm-crypto 的内部，「还缺页面里的 r」）：
+// 「有些值没有复现出来比如这个r，能不能让插件自己弄出来」。r 是 sm-crypto 打包时的模块加载函数（r(0).BigInteger、r(1).sm3），
+// 不是数据；页面调用的就是 sm-crypto 的 sm2.doEncrypt，用户自己的复现.js 写的是 const {sm2} = require('sm-crypto'); sm2.doEncrypt(plaintext, publicKey, 0)
+
+/** 被调函数的方法名：a.b.doEncrypt、x["doEncrypt"] → doEncrypt；本身是名字的就是它 */
+export function lastProp(callee: string): string {
+  const s = callee.trim();
+  const m = /(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*(["'])([^"'\\]+)\2\s*\])\s*$/.exec(s);
+  return m ? (m[1] ?? m[3]) : t.isValidIdentifier(s) ? s : '';
+}
+
+/** sm-crypto 的 sm2 对象上的方法（页面里读到的对象有其中 4 个以上，就是 sm-crypto 的 sm2） */
+const SM2_API = ['doEncrypt', 'doDecrypt', 'doSignature', 'doVerifySignature', 'generateKeyPairHex', 'getPublicKeyFromPrivateKey', 'getPoint', 'verifyPublicKey'];
+const SM2_CALLS: Record<string, { what: string; random: boolean }> = {
+  doEncrypt: { what: 'SM2 加密', random: true },
+  doDecrypt: { what: 'SM2 解密', random: false },
+  doSignature: { what: 'SM2 签名', random: true },
+  doVerifySignature: { what: 'SM2 验签', random: false },
+};
+
+export interface LibraryCall {
+  obj: 'sm2' | 'sm4';
+  method: string;
+  /** 说明：sm-crypto 的 SM2 加密，cipherMode 0（C1C2C3） */
+  what: string;
+  /** 每次结果都不同（带随机数）：没法和页面算出的逐字比 */
+  random: boolean;
+}
+
+/**
+ * 被调函数是不是库自己的函数。keys：页面里被调函数所在的对象自己和它原型上的属性名（evaluateCall 只读读的），读不到时 null（不认）。
+ * sm-crypto 的 sm2：对象上有 doEncrypt、doDecrypt、doSignature、doVerifySignature 这些方法里的 4 个以上（不看对象叫什么，webpack 里的模块对象也认）；
+ * sm4：被调的写成 sm4.encrypt / sm4.decrypt，对象上有 encrypt、decrypt
+ */
+export function libraryCallOf(callee: string, keys: string[] | null, args: unknown[]): LibraryCall | null {
+  if (!keys) return null;
+  const method = lastProp(callee);
+  const has = new Set(keys);
+  if (SM2_CALLS[method] && SM2_API.filter((k) => has.has(k)).length >= 4) {
+    const c = SM2_CALLS[method];
+    const mode = method === 'doEncrypt' || method === 'doDecrypt' ? (args[2] === 0 || args[2] === '0' ? 0 : 1) : null;
+    return { obj: 'sm2', method, random: c.random, what: 'sm-crypto 的 ' + c.what + (mode !== null ? '，cipherMode ' + mode + '（' + (mode === 0 ? 'C1C2C3' : 'C1C3C2') + '）' : '') };
+  }
+  if (/(^|\.)sm4\s*\.\s*(encrypt|decrypt)$/.test(callee.trim()) && has.has('encrypt') && has.has('decrypt')) {
+    return { obj: 'sm4', method, random: false, what: 'sm-crypto 的 SM4 ' + (method === 'encrypt' ? '加密' : '解密') };
+  }
+  return null;
+}
+
+/** 参数原文是一个字面量（数字、字符串、true / false / null）：代码里照值写，不另起常量 */
+const LITERAL = /^(?:-?\d+(?:\.\d+)?|true|false|null|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$/;
+
+/** 库自己的函数写成 require 的复现代码：断点时这次调用的输入写在代码里，页面算出的写在注释里 */
+export function libraryCallCode(lc: LibraryCall, c: { callee: string; args: ReproArg[]; expected: string | null; fnAt: string; callAt: string }): string {
+  const L: string[] = [];
+  L.push('const { ' + lc.obj + " } = require('sm-crypto');");
+  L.push('');
+  L.push('');
+  L.push('// ' + lc.obj + '.' + lc.method + '：' + lc.what + (c.fnAt ? '（页面里的函数在 ' + c.fnAt + '）' : ''));
+  if (lc.random) L.push('// 每次带随机数，结果每次都不同，和页面算出的不会逐字相同');
+  L.push('');
+  L.push('');
+  const lit = c.args.map((a) => LITERAL.test(a.text.trim()));
+  const names = argNames(c.args.map((a, i) => (lit[i] ? { ...a, text: '' } : a)), lc.method);
+  L.push('// 断点时这次调用的输入：' + cut(c.callee + '(' + c.args.map((a) => a.text).join(', ') + ')', 120) + (c.callAt ? '（' + c.callAt + '）' : ''));
+  c.args.forEach((a, i) => { if (!lit[i]) L.push('const ' + names[i] + ' = ' + literal(a.value) + ';' + (names[i] !== a.text.trim() ? ' // 原文：' + cut(a.text.replace(/\s+/g, ' '), 80) : '')); });
+  L.push('');
+  L.push('console.log(' + lc.obj + '.' + lc.method + '(' + c.args.map((a, i) => (lit[i] ? literal(a.value) : names[i])).join(', ') + '));');
+  if (c.expected !== null) L.push('// 页面' + (lc.random ? '这次' : '') + '算出的' + (lc.random ? '（每次都不同）' : '') + '：' + cut(c.expected, 2000));
+  return L.join('\n') + '\n';
+}
+
+// ── 「记录加密调用」记到的同一次调用：页面里不让只读调用时，用它的返回值当页面算出的 ──
+
+/** 记录到的一次调用里这里用到的几样（CallRecordRow） */
+export interface RecordedRow {
+  frames: { scriptId: string; fn?: { lineNumber: number; columnNumber: number } }[];
+  args: { frame: number; at?: number; s?: string }[];
+  ret?: { s?: string };
+}
+
+/**
+ * 2026-12-09 用户：「比如使用加密调用记录这里，就能自己得到」。同一个函数（第 0 帧的函数起点和悬停给的函数位置相同）、
+ * 字符串参数都和断点时这次相同的那次调用（最近的在前），返回的字符串写成 JSON；没有这样的一次时 null
+ */
+export function recordedReturn(rows: RecordedRow[], fn: { scriptId: string; lineNumber: number; columnNumber: number }, args: unknown[]): string | null {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const c = rows[i];
+    const f0 = c.frames[0];
+    if (!f0 || f0.scriptId !== fn.scriptId || !f0.fn || f0.fn.lineNumber !== fn.lineNumber || f0.fn.columnNumber !== fn.columnNumber) continue;
+    if (typeof c.ret?.s !== 'string') continue;
+    // 函数自己这一帧的参数排在局部变量的最前面（at 0、1……）
+    const own = new Map(c.args.filter((a) => a.frame === 0 && typeof a.at === 'number').map((a) => [a.at as number, a.s]));
+    const strings = args.map((v, k) => ({ v, k })).filter((x) => typeof x.v === 'string');
+    if (!strings.length || !strings.every((x) => own.get(x.k) === x.v)) continue;
+    return JSON.stringify(c.ret.s);
+  }
+  return null;
+}
+
 /** Base64 换成 URL 写法；页面的值没有 = 时也去掉 */
 function b64url(padded: boolean): string {
   return ".replace(/\\+/g, '-').replace(/\\//g, '_')" + (padded ? '' : ".replace(/=+$/, '')");
@@ -180,6 +281,16 @@ export interface MissingKinds {
   dropPieces: Set<string>;
   browser: ExportExternal[];
   other: ExportExternal[];
+  /** other 里被当成模块加载函数用的（r(0)、n("abc")：打包工具把别的模块按编号加载进来），和它加载的几个编号 */
+  loaders: Map<string, string[]>;
+}
+
+/** 切出的代码里 name(编号) 这样的调用：打包工具（webpack）的模块加载函数按编号加载同一个脚本里的模块 */
+function loaderIds(pieces: { code: string }[], name: string): string[] {
+  const re = new RegExp('(?<![\\w$.])' + name.replace(/\$/g, '\\$') + '\\(\\s*(\\d+|"[^"\\\\]*"|\'[^\'\\\\]*\')\\s*\\)', 'g');
+  const ids = new Set<string>();
+  for (const p of pieces) for (const m of p.code.matchAll(re)) ids.add(m[1]);
+  return [...ids];
 }
 
 /** 一段切出的代码里，名字 name 的用法：成员路径的第一段（o.AES.encrypt → AES）；有别的用法（当值传走、调用它）记 '' */
@@ -199,7 +310,7 @@ function memberHeads(code: string, name: string, out: string[]): void {
 }
 
 export function classifyMissing(plan: ExportPlan, values: ExportValues): MissingKinds {
-  const out: MissingKinds = { libs: [], dropPieces: new Set(), browser: [], other: [] };
+  const out: MissingKinds = { libs: [], dropPieces: new Set(), browser: [], other: [], loaders: new Map() };
   let missing = missingExternals(plan, values);
   // webpack：var o = n(123)（n 是模块函数的参数，没读到值），o 的用法全是 crypto-js 的成员——o 换成 crypto-js，这一句不切
   const loaders = new Set(missing.filter((x) => x.kind === 'closure').map((x) => x.name));
@@ -226,7 +337,11 @@ export function classifyMissing(plan: ExportPlan, values: ExportValues): Missing
     const lib = libraryOf(x);
     if (lib) out.libs.push({ name: x.name, lib });
     else if (x.kind === 'global' && BROWSER_GLOBALS.has(x.name)) out.browser.push(x);
-    else out.other.push(x);
+    else {
+      out.other.push(x);
+      const ids = loaderIds(plan.pieces.filter((p) => !out.dropPieces.has(p.name)), x.name);
+      if (ids.length) out.loaders.set(x.name, ids);
+    }
   }
   return out;
 }

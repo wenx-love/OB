@@ -117,7 +117,11 @@ export function planSelectionEval(ast: File, source: string, req: SelectionReque
  * 和悬停求值一样挑帧（整个调用里的变量都要看得到），每个参数、整个调用都在那一帧里只读求（已解码的调用先换成值）
  */
 export type CallPlan =
-  | { ok: true; frameIndex: number; start: number; end: number; callee: string; args: { text: string; expression: string }[]; call: string }
+  | {
+    ok: true; frameIndex: number; start: number; end: number; callee: string; args: { text: string; expression: string }[]; call: string;
+    /** 被调的是对象的方法（sm2.doEncrypt）时，那个对象的写法（已解码的换成值）：读它有哪些方法，认库自己的函数；不是方法时 null */
+    calleeObject: string | null;
+  }
   | { ok: false; reason: string };
 
 export function planCallEval(ast: File, source: string, req: SelectionRequest, frames: FrameAt[], decoded: DecodedSpan[]): CallPlan {
@@ -142,6 +146,7 @@ export function planCallEval(ast: File, source: string, req: SelectionRequest, f
     callee: source.slice(n.callee.start as number, n.callee.end as number),
     args: n.arguments.map((a) => ({ text: source.slice(a.start as number, a.end as number), expression: sub(a) })),
     call: sub(n),
+    calleeObject: t.isMemberExpression(n.callee) || t.isOptionalMemberExpression(n.callee) ? sub(n.callee.object) : null,
   };
 }
 
