@@ -52,6 +52,8 @@ import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextP
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
 import { standardReproCode, reproName, classifyMissing, nodeReproFile, iv8ReproFile, libraryCallOf, libraryCallCode, recordedReturn } from '../../core/repro-code.js';
 import type { SelectionRequest } from '../../core/selection-eval.js';
+import { verifyPipeline, stepsOf, stepText, type IrNode, type IrSample } from '../../core/algorithm-ir.js';
+import { envelopePipeline } from '../../core/algorithm-synthesis.js';
 import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, wasmCallGraph, dataHasText, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
 import { envelopeMaybe, type XorEnvelope, type EnvelopeSample, type EnvelopeRole, type HiddenString } from '../../core/xor-envelope.js';
@@ -7443,7 +7445,21 @@ function envelopeLines(value: string, near: number): HTMLElement[] {
  * 写入位置用解出来的东西回到脚本里找：时间那段减去的写死的数、用同一个密钥藏起来的字段名（core/envelope-writer.ts），
  * 拼字别名按作用域换回字面量（core/char-table.ts；换回后的代码只用来看拼之前有没有 .sort()，2026-12-09 起不显示）。都在本地分析的 Worker 里做（xor-lead）；只读值和源码，不执行页面的代码
  */
-interface XorLeadView { env: XorEnvelope; samples: EnvelopeSample[]; w: EnvelopeWriter | null; sc: Script | null }
+/** raws：各个样本这个字段在地址里原样的写法（URL 编码过的；不在地址里的没有），验证管线最后一步 URL 编码用 */
+interface XorLeadView { env: XorEnvelope; samples: EnvelopeSample[]; raws: (string | undefined)[]; w: EnvelopeWriter | null; sc: Script | null }
+/** 地址里某个参数原样的写法（不解码）；没有这个参数时 undefined */
+function rawQueryValue(url: string, name: string): string | undefined {
+  const q = url.indexOf('?');
+  if (q < 0) return undefined;
+  for (const part of url.slice(q + 1).split('#')[0].split('&')) {
+    const i = part.indexOf('=');
+    const k = i < 0 ? part : part.slice(0, i);
+    let dk = k;
+    try { dk = decodeURIComponent(k.replace(/\+/g, ' ')); } catch { /* 原样 */ }
+    if (dk === name) return i < 0 ? '' : part.slice(i + 1);
+  }
+  return undefined;
+}
 /** 一个请求当信封的样本：接口路径、地址里别的参数（按先后）、正文第一层的字段，都不含这个字段自己 */
 function envelopeSampleOf(x: NetworkRequestInfo, f: WireField, value: string): EnvelopeSample | null {
   let u: URL;
@@ -7460,6 +7476,8 @@ async function xorLeadFor(r: NetworkRequestInfo, f: WireField): Promise<XorLeadV
   // 一定认不出的（十六进制、普通签名、Base64 的文字……）不把整页的脚本送去 Worker：不然每个加密字段一点下去都要等它被预算放行
   if (!first || !envelopeMaybe(first)) return null;
   const samples: EnvelopeSample[] = [first];
+  const raw = (x: NetworkRequestInfo): string | undefined => (f.where === 'query' ? rawQueryValue(x.url, f.field) : undefined);
+  const raws: (string | undefined)[] = [raw(r)];
   const seen = new Set([v]);
   for (const x of requests) {
     if (samples.length >= 12) break;
@@ -7467,14 +7485,46 @@ async function xorLeadFor(r: NetworkRequestInfo, f: WireField): Promise<XorLeadV
     const val = sameFieldIn(x, r, f).map((s) => s.trim()).find((s) => !seen.has(s));
     if (!val) continue;
     const s = envelopeSampleOf(x, f, val);
-    if (s) { samples.push(s); seen.add(val); }
+    if (s) { samples.push(s); raws.push(raw(x)); seen.add(val); }
   }
   const pool = scripts.filter((sc) => sc.source.length <= 3_000_000);
   const onStack = new Set(r.frames.map((fr) => frameScriptOffset(fr)?.sc).filter((x): x is Script => !!x));
   const res = await localTry<XorLead | null>({ job: 'xor-lead', samples, field: f.field, scripts: pool.map((sc) => ({ code: sc.source, stack: onStack.has(sc) })) }, 'field', '自定义编码核对出错');
   if (!res) return null;
   const sc = res.writer ? pool[res.writer.script] ?? null : null;
-  return { env: res.env, samples, w: sc ? res.writer!.w : null, sc };
+  return { env: res.env, samples, raws, w: sc ? res.writer!.w : null, sc };
+}
+/**
+ * 2026-12-09 用户（docs/OB-Recover-未知自定义算法分析开发流程.md，第 1 步）：认出的结构写成能执行的管线（core/algorithm-ir.ts、algorithm-synthesis.ts），
+ * 用这一页带这个字段的各个请求逐字验证：3 个以上全部逐字相同才算定了；对不上的写出是第几步。
+ * 时间那一步用这次解出的时间推回去的时钟（页面签名时的 Date.now() 拿不到）。每一步的依据放在悬停说明里，不另起一行
+ */
+function pipelineLines(lead: XorLeadView, f: WireField): HTMLElement[] {
+  const samples: IrSample[] = lead.samples.map((s, i) => (lead.raws[i] !== undefined ? { ...s, raw: lead.raws[i] } : s));
+  // 密钥和上面参数框里写的一样：脚本自己用这个密钥藏了别的串的，按脚本的起点写
+  const hid = lead.w?.hidden;
+  const key = hid ? { text: hid.canon, shift: hid.shift, ev: '密钥用各次请求的值和接口路径反推出来；脚本里用它藏了 ' + hid.found.length + ' 个串，起点照脚本' } : undefined;
+  const p = envelopePipeline(lead.env, samples, { inQuery: f.where === 'query', sortedHint: !!lead.w && /\.sort\(\)/.test(lead.w.code), key });
+  if (!p) return [];
+  const v = verifyPipeline(p.root, samples, { clock: (_, i) => p.clocks[i], expect: (_, i) => p.expect[i] });
+  const steps = stepsOf(p.root);
+  const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
+  const out: HTMLElement[] = [];
+  if (v.unknown) out.push(provHead('warn', '管线', '有认不出的一段，还不能执行'));
+  else if (v.confirmed) out.push(provHead('ok', '管线', steps.length + ' 步；这一页 ' + v.n + ' 个请求按它算出的值和线上的逐字相同'));
+  else if (v.exact === v.n) {
+    // 没定的原因：这一页看不出来的写法（换一个请求可能就不一样）、请求不到 3 个
+    const why = [...(v.unsure.length ? ['这一页看不出来：' + v.unsure.join('；')] : []), ...(v.n < 3 ? ['要 3 个以上的请求'] : [])];
+    out.push(provHead('info', '管线', steps.length + ' 步；这一页 ' + v.n + ' 个请求都对上了', { hint: why.join('；') + '。翻页、换条件，让页面多发几个带这个字段的请求，再点这个字段' }));
+  }
+  else {
+    const f0 = v.fails[0];
+    out.push(provHead('warn', '管线', '这一页 ' + v.n + ' 个请求里 ' + (v.n - v.exact) + ' 个算出的值和线上的不一样' + (f0.at ? '：第 ' + no.get(f0.at) + ' 步对不上' : '')));
+  }
+  const box = paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)));
+  Array.from(box.children).forEach((row, i) => { const ev = steps[i]?.ev; if (ev) (row as HTMLElement).title = ev; });
+  out.push(box);
+  return out;
 }
 /** 脚本里用同一个密钥藏起来的串：字段名、分隔符排在前面，最多列 6 个 */
 function hiddenList(found: HiddenString[], field: string, sep: string | null): string {
@@ -7522,6 +7572,8 @@ function xorLeadLines(r: NetworkRequestInfo, f: WireField, lead: XorLeadView): H
   const rows = ['密钥：' + JSON.stringify(canon.text) + '——' + L + ' 个字符，' + keyFrom, '明文：' + JSON.stringify(env.plains[0] ?? '') + '——' + (env.plains[0] ?? '').length + ' 个字符'];
   env.segs.forEach((s, i) => rows.push('第 ' + (i + 1) + ' 段：' + JSON.stringify(s.text) + '——' + envelopeSegText(s.role, lead)));
   out.push(paramBox(rows));
+  // 2026-12-09 用户（未知自定义算法，第 1 步）：写成能执行的管线，用这一页的各个请求逐字验证（接在加密方式后面、写入位置前面）
+  out.push(...pipelineLines(lead, f));
   // 写入位置
   if (w && sc) {
     const spot = codeSpot(sc, sc.source, w.fnAt, false);
