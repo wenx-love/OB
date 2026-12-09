@@ -25830,30 +25830,43 @@ function riverScripts() {
   riverScriptsKept = { key, ts, guard };
   return riverScriptsKept;
 }
-function riverLayers() {
-  const rows = [
-    ["挑战层", '412 + 挑战页 HTML + $_ts（nsd、cd）+ r="m" 保护脚本 + 入口调用（名字每次变）', "让浏览器现场执行这段 JS"],
-    ["令牌层", "服务器发的 Cookie 与脚本算出的 Cookie 成对（名字只差最后一个字符；有的资料记作 S/T、O/P）", "脚本写的那个是加密数据包（含指纹、时间戳、随机数），服务端据此确认挑战确实在真浏览器里跑过"],
-    ["运行时层", "第二段保护脚本 + 每个接口请求现算的参数（地址后缀，有时还有请求头）", "保护后续业务接口；旧值不能重用"]
-  ];
-  const table = document.createElement("table");
-  table.className = "river-layers";
-  table.style.cssText = "border-collapse:collapse;width:100%;margin:4px 0;";
-  const cell = (tag, text, head) => {
-    const c = document.createElement(tag);
-    c.textContent = text;
-    c.style.cssText = "border:1px solid rgba(128,128,128,0.3);padding:3px 6px;text-align:left;vertical-align:top;" + (head ? "font-weight:600;white-space:nowrap;" : "");
-    return c;
-  };
-  const headRow = document.createElement("tr");
-  headRow.append(cell("th", "层", true), cell("th", "表现", true), cell("th", "作用", true));
-  table.appendChild(headRow);
-  for (const [a, b, c] of rows) {
-    const tr = document.createElement("tr");
-    tr.append(cell("td", a), cell("td", b), cell("td", c));
-    table.appendChild(tr);
+const RIVER_STEPS = [
+  {
+    title: "挑战页：服务器先返回 412",
+    what: '第一次打开页面时，服务器先不给业务页面，返回 412 的挑战页，同时用 Set-Cookie 发一个 HttpOnly 的种子 Cookie（页面脚本读不到）。挑战页的 HTML 很短：内联脚本给 $_ts（nsd、cd）赋值，再加载一个 r="m" 的外链脚本，就是挑战 JS。有的网站第一次就返回 200，$_ts 和保护脚本直接写在这一页里',
+    how: '看页面文档那次请求的状态码和 Set-Cookie 发的 Cookie；点开下面 412 返回的 HTML，找 $_ts 的赋值和 r="m" 脚本的地址（这个地址每一轮可能不同，要从当次的 HTML 里取）；点挑战 JS 那一行，在「文件」里打开它'
+  },
+  {
+    title: "挑战 JS 算出配对的 Cookie",
+    what: "挑战 JS 在浏览器里执行，读 $_ts，算出另一个 Cookie 写进 document.cookie。它和服务器发的种子 Cookie 成对，名字只差最后一个字符；服务器凭这一对确认挑战确实在浏览器里执行过，这一对必须是同一轮的",
+    how: "看挑战页之后的请求带的 Cookie：服务器没有用 Set-Cookie 设过、名字和种子 Cookie 只差最后一个字符的那个，就是挑战 JS 算出来的；点上面「加密字段」里的它，看每次的值怎么变"
+  },
+  {
+    title: "带上这对 Cookie 重新打开页面",
+    what: "页面带上这对 Cookie 重新请求同一个地址（地址后面多了一个毫秒时间戳的参数），这次返回 200 的业务页面。业务页面里也有 $_ts 和第二段保护脚本，所以判断进没进业务页，要看返回的内容，不能只看有没有 $_ts",
+    how: "在「请求」里找挑战页之后的那次页面文档请求，看它的状态码、地址里多出的参数和带的 Cookie；点这一页的保护脚本，在「文件」里打开它"
+  },
+  {
+    title: "第二段保护脚本给每个接口请求现算参数",
+    what: "第二段保护脚本换掉了页面的 XMLHttpRequest。之后页面发的每个接口请求，发出前都被它加上一个参数（在地址里，有时请求头里还有一个，两个值不同），每个请求现算，旧值不能再用",
+    how: "看同一个网站的几个接口请求：每个都带、值每次都换的地址参数和请求头就是它加的；点上面「加密字段」里的它看值怎么变；开始「记录加密调用」再刷新页面，能看到是哪个函数在发出前加上的"
   }
-  return table;
+];
+function riverStep(n) {
+  const s = RIVER_STEPS[n - 1];
+  const h = document.createElement("div");
+  h.className = "req-prov-line river-step";
+  h.textContent = "第 " + n + " 步：" + s.title;
+  const line = (label, text) => {
+    const d = document.createElement("div");
+    d.className = "req-prov-line info river-sub";
+    const b = document.createElement("span");
+    b.className = "req-prov-label";
+    b.textContent = label + "：";
+    d.append(b, text);
+    return d;
+  };
+  return [h, line("干什么", s.what), line("怎么做", s.how)];
 }
 let pendingRound = null;
 let exportWin = null;
@@ -25894,14 +25907,15 @@ function riverSection(r) {
   if (!r.url.startsWith("http")) return null;
   const mk = riverMarkers(r);
   if (mk.all.length < 2 || mk.specific < 1) return null;
-  const sec = reqSection("瑞数（River Security）", "这次看到的瑞数的各层：挑战页、重新打开的文档、成对的 Cookie、每个请求都加的参数");
+  const sec = reqSection("瑞数（River Security）", "瑞数的分析流程：每一步干什么、怎么做，和这次看到的");
   const host = hostOf(r.url);
   const loads = [...pastLoads, requests];
   const docs = loads.flat().filter((x) => x.type === "Document" && hostOf(x.url) === host).sort((a, b) => a.time - b.time);
   const kids = [];
-  kids.push(provEvidence("认出的依据（" + mk.all.length + " 个互相独立的标志，其中 " + mk.specific + " 个是它特有的）：" + mk.all.join("；")));
-  kids.push(provLine("info", "瑞数把验证拆成三层（这是防护结构的说明；这次实际看到的各层在下面逐项列出）："));
-  kids.push(riverLayers());
+  kids.push(provEvidence("认出的依据（" + mk.all.length + " 个互相独立的标志，其中 " + mk.specific + " 个是它特有的）：" + mk.all.join("；"), { hide: true }));
+  const seen = (from) => {
+    if (kids.slice(from).some((k) => k.style.display !== "none")) kids.splice(from, 0, provLine("info river-seen", "这次看到的："));
+  };
   const ch = docs.filter((x) => x.status === 412).pop();
   const seed = [...cookieSetters.entries()].map(([name, l]) => ({ name, s: l.filter((s) => s.document && s.status === 412 && hostOf(s.url) === host).pop() })).filter((x) => !!x.s);
   const rs = riverScripts();
@@ -25921,13 +25935,15 @@ function riverSection(r) {
     }) : h;
   };
   const shownGuard = [];
+  kids.push(...riverStep(1));
+  const o1 = kids.length;
   if (ch || seed.length) {
     kids.push(provHead("ok", "挑战页", (ch ? "打开 " + shortUrl(ch.url) : "页面文档") + " 返回 412" + (seed.length ? "，同时用 Set-Cookie 发了 " + seed.map((x) => x.name + "（" + (x.s.httpOnly ? "HttpOnly，" : "") + cookieLifeText(x.s) + "）").join("、") : "")));
     if (page && cf) {
       if (seed.some((x) => x.s.httpOnly)) kids.push(provEvidence("HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发"));
-      const seen = [...challengePages.values()].filter((p) => hostOf(p.url) === host).map((p) => p.facts.scripts.filter((s) => s.rm).map((s) => s.url).join(" ")).filter(Boolean);
-      const urls = new Set(seen);
-      const differ = urls.size < 2 ? "" : urls.size === seen.length ? "，这 " + seen.length + " 次挑战页的地址都不同" : "，这 " + seen.length + " 次挑战页里有 " + urls.size + " 个不同的地址";
+      const seen2 = [...challengePages.values()].filter((p) => hostOf(p.url) === host).map((p) => p.facts.scripts.filter((s) => s.rm).map((s) => s.url).join(" ")).filter(Boolean);
+      const urls = new Set(seen2);
+      const differ = urls.size < 2 ? "" : urls.size === seen2.length ? "，这 " + seen2.length + " 次挑战页的地址都不同" : "，这 " + seen2.length + " 次挑战页里有 " + urls.size + " 个不同的地址";
       for (const s of challengeJs) {
         kids.push(scriptHead("挑战 JS", s.url, (s.rm ? '412 页面里 r="m" 的外链脚本' : "412 页面里的外链脚本") + differ));
         kids.push(...copyScript(s.url));
@@ -25958,18 +25974,13 @@ function riverSection(r) {
     }
     kids.push(provLine("info", call ? "入口：这一页的内联脚本调用 " + call + "()" : "入口：该页面由 bundle 自行启动（这一页的内联脚本里没有调用 _$xx()）"));
   }
+  seen(o1);
   const again = docs.filter((x) => !ch || x.time >= ch.time).map((x) => ({ x, ts: msTimestampParam(x.url, x.time) })).find((y) => y.ts && y.x !== ch);
   const known = /* @__PURE__ */ new Set([...challengeJs.map((s) => s.url), ...shownGuard]);
   const guard2 = rs.guard.filter((g2) => !known.has(g2.url)).slice(0, 2);
   const written2 = again ? (again.x.cookies ?? []).filter((c) => !cookieSetBy(c.name).length).map((c) => c.name) : [];
-  if (again?.ts) {
-    kids.push(provHead("ok", "重新打开文档", shortUrl(again.x.url) + (again.x.status ? "，返回 " + again.x.status : "")));
-    for (const g2 of guard2) {
-      kids.push(scriptHead("这一页的保护脚本", g2.url, "读 $_ts 的外链脚本"));
-      kids.push(...copyScript(g2.url));
-    }
-    kids.push(provEvidence("参数 " + again.ts.name + " 的值是毫秒时间戳（离发出这个请求 " + Math.abs(again.ts.delta) + " 毫秒）" + (written2.length ? "；这次带上了页面脚本写的 Cookie " + written2.slice(0, 3).join("、") + "（服务器没有用 Set-Cookie 设过）" : "")));
-  }
+  kids.push(...riverStep(2));
+  const o2 = kids.length;
   const httpOnly = r.httpOnlyCookies ?? [];
   const pairs = (r.cookies ?? []).map((c) => ({ c, o: httpOnly.find((n) => n !== c.name && n.length === c.name.length && n.length >= 6 && n.slice(0, -1) === c.name.slice(0, -1)) })).filter((p) => !!p.o);
   for (const p of pairs.slice(0, 2)) {
@@ -25979,6 +25990,21 @@ function riverSection(r) {
     kids.push(provHead("ok", "Cookie", p.o + "（服务器发的" + (os ? "，" + cookieLifeText(os) : "") + "）和 " + p.c.name + "（页面脚本写的" + (lc.kind === "per-request" ? "，每个请求都换新值" : "") + "）成对"));
     if (!cookieSetBy(p.c.name).length) kids.push(provEvidence(p.c.name + " 服务器没有用 Set-Cookie 设过" + (lc.kind === "per-request" ? "；这次页面加载的 " + lc.n + " 个请求带了 " + lc.n + " 个不同的值：发每个请求之前都重写了" : "")));
   }
+  if (!pairs.length && written2.length) kids.push(provHead("ok", "页面脚本写的 Cookie", written2.slice(0, 3).join("、") + "（重新打开页面时带上的，服务器没有用 Set-Cookie 设过）"));
+  seen(o2);
+  kids.push(...riverStep(3));
+  const o3 = kids.length;
+  if (again?.ts) {
+    kids.push(provHead("ok", "重新打开文档", shortUrl(again.x.url) + (again.x.status ? "，返回 " + again.x.status : "")));
+    for (const g2 of guard2) {
+      kids.push(scriptHead("这一页的保护脚本", g2.url, "读 $_ts 的外链脚本"));
+      kids.push(...copyScript(g2.url));
+    }
+    kids.push(provEvidence("参数 " + again.ts.name + " 的值是毫秒时间戳（离发出这个请求 " + Math.abs(again.ts.delta) + " 毫秒）"));
+  }
+  seen(o3);
+  kids.push(...riverStep(4));
+  const o4 = kids.length;
   const xhrs = requests.filter((x) => hostOf(x.url) === host && reqCatOf(x) === "xhr");
   const added = /* @__PURE__ */ new Map();
   for (const g2 of wireFieldsOf(r).filter((g22) => g22.where === "query" || g22.where === "header")) {
@@ -25991,8 +26017,9 @@ function riverSection(r) {
   }
   if (added.size) {
     kids.push(provHead("ok", "每个请求都加", [...added].map(([n, w]) => n + "（" + w.join("、") + "）").join("、")));
-    kids.push(provEvidence("这次页面加载里发往 " + host + " 的接口请求都带着它，每个请求的值都不同；点上面的字段看它的值怎么变、各个值共有的一段。开始记录加密调用再刷新页面，能看到是哪个函数在发出前加上的"));
+    kids.push(provEvidence("这次页面加载里发往 " + host + " 的接口请求都带着它，每个请求的值都不同"));
   }
+  seen(o4);
   const steps = [];
   if (ch && page) {
     const w = written2.slice(0, 2).join("、");
