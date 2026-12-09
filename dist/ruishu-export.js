@@ -1,24 +1,8 @@
-function exportTarget(rootName, dir) {
-  const inCache = rootName === "js_reverse_cache";
-  const subdirs = inCache ? ["ruishu", "rounds"] : ["js_reverse_cache", "ruishu", "rounds"];
-  return {
-    subdirs,
-    rel: [...subdirs, dir].join("/"),
-    runIn: inCache ? "js_reverse_cache 的上一级目录" : rootName + " 目录",
-    cmd: "python main.py --round js_reverse_cache/ruishu/rounds/" + dir
-  };
-}
-function writeOrder(files) {
-  return [...files.filter((f) => f.name !== "round.json"), ...files.filter((f) => f.name === "round.json")];
-}
-function credentialWarning(files) {
-  const names = files.filter((f) => f.secret).map((f) => f.name);
-  return names.join("、") + " 含种子 Cookie 的原值（凭据），别随目录一起分享";
-}
+import { w as writeOrder, R as ROUND_FILE, e as exportTarget, c as credentialWarning } from "./chunks/round-target-B1xxifI8.js";
 const STEP_MS = 1e4;
 const STALE_MS = 5 * 6e4;
 const WRITING_MARK = ".ob-writing";
-const ROUND_FILES = ["seed.html", "seed.header", "challenge.js", "round.json", "round.secret.json"];
+const ROUND_FILES = [ROUND_FILE.html, ROUND_FILE.header, ROUND_FILE.bundle, ROUND_FILE.meta, ROUND_FILE.secret];
 function markText(now) {
   return now + "\nOB-Recover 正在写这一轮。写完、自检通过后会删掉这个文件；它还在，说明这一轮是半截的，别拿去复放，下次导出时会删掉这个目录。\n";
 }

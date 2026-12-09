@@ -1,5 +1,6 @@
 import { _ as _traverse$1, J as sha256$1, K as replacementOf, d as getScriptAst, L as findFunctionPathsByEntry, M as analyzeFunctionFeatures, N as helperReportFor, f as findCallPathsAt, O as resolveCalleeIdentity, P as resolveWrappedCall, Q as argsCallee, R as hasConstMemberArgs, T as callArgValues, U as checkArgValues, V as checkArg, e as replacementParentProblem, W as functionOfBinding, X as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Y as resolveFunctionName, Z as wrapperInnerCallOf, $ as isSelfReplacementOf, a0 as applyPrivateCache, a1 as cacheShapeRecipe, t as traverse$3, a2 as arrayTables, k as arrayTableReads, a3 as tableElementText, a4 as globalIdiomRefs, a5 as GLOBAL_IDIOM_NAMES, a6 as libExports$1, g as generate, a7 as guessByShape, a8 as publishedNames, a9 as standardVectorMatch, aa as freeGlobalReads, ab as globalValuesExpression, ac as parseGlobalValues, ad as resolvePauseBindings, ae as informative, af as structuralNamesAt, ag as listEvalDecoderCalls, ah as pausedFunctionRange, ai as VM_KIND_TEXT, aj as fnName$3, ak as extractWireFields, A as detectCryptoConstants, al as vmReturnChain, v as detectInterpreters, G as hashCandidates, am as requestLabel, an as matchPauseValues, ao as lineStartOffsets, ap as validateCaptures, aq as planSemanticNames, ar as observedConstantFields, B as findingNote, as as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-CEDyCTdx.js";
 import { h as readerExpression, l as dispatchExpression, m as rangeCondition, b as wasmFrameUrl, o as msTimestampNear, q as reachedImports, t as defaultPath, u as setCookieAttrs, v as isDeletion, p as parseSetCookie, x as expiryText, F as FN_SOURCE_MAX, y as valueLifecycle, z as sharedBlock, A as dataHasText, j as exportedFunctions, B as functionExpr, C as evalExpr, D as exprText, G as functionJs, H as wasmCallGraph, I as msTimestampParam } from "./chunks/wasm-code-DpxZ3XqH.js";
+import { R as ROUND_FILE } from "./chunks/round-target-B1xxifI8.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -5970,6 +5971,55 @@ const literalKey = (n) => {
   if (!(libExports.isObjectProperty(n) || libExports.isObjectMethod(n) || libExports.isClassMethod(n) || libExports.isClassProperty(n)) || n.computed) return null;
   return libExports.isIdentifier(n.key) ? n.key.name : libExports.isStringLiteral(n.key) ? n.key.value : null;
 };
+const CODE_PROPS = /* @__PURE__ */ new Set(["text", "textContent", "innerText", "innerHTML", "outerHTML", "outerText", "nodeValue", "data"]);
+const EL_RISKY_READS = /* @__PURE__ */ new Set([
+  "attributes",
+  "firstChild",
+  "lastChild",
+  "childNodes",
+  "children",
+  "firstElementChild",
+  "lastElementChild",
+  "shadowRoot",
+  "ownerDocument",
+  "__proto__",
+  "constructor",
+  "content",
+  "getRootNode"
+]);
+const EL_INSERT = /* @__PURE__ */ new Set(["appendChild", "insertBefore", "append", "prepend", "replaceChild", "after", "before", "replaceWith", "insertAdjacentElement"]);
+const EL_QUERY = /* @__PURE__ */ new Set(["contains", "compareDocumentPosition", "isSameNode", "isEqualNode"]);
+const EL_SAFE_CALLS = /* @__PURE__ */ new Set(["addEventListener", "removeEventListener", "getAttribute", "hasAttribute", "remove"]);
+const JS_TYPE = /^(?:(?:text|application)\/(?:x-)?(?:javascript|ecmascript)|text\/jscript|module)?$/;
+const BAD_SCHEMES = ["javascript:", "data:", "blob:"];
+const HTML_SINKS = /* @__PURE__ */ new Set(["innerHTML", "outerHTML", "srcdoc"]);
+const URL_SINKS = /* @__PURE__ */ new Set(["href", "src", "action", "formAction", "location"]);
+const URL_ATTRS = /* @__PURE__ */ new Set(["src", "href", "action", "formaction", "data"]);
+const DOM_CTORS = /^(?:HTML\w*Element|SVG\w*Element|Element|Node|EventTarget|Document|DocumentFragment|CharacterData|Text|ShadowRoot)$/;
+const XHTML_NS = "http://www.w3.org/1999/xhtml";
+const DOC_PARTS = /* @__PURE__ */ new Set(["head", "body", "documentElement"]);
+const DOC_FINDS = /* @__PURE__ */ new Set(["getElementById", "querySelector"]);
+const DOC_LISTS = /* @__PURE__ */ new Set(["getElementsByTagName", "getElementsByClassName", "getElementsByName", "querySelectorAll"]);
+const joinPre = (a, b) => {
+  const out = [];
+  for (const x of a) {
+    if (!x.done) {
+      out.push(x);
+      continue;
+    }
+    for (const y of b) out.push({ s: x.s + y.s, done: y.done });
+  }
+  return out.length > 64 ? null : out;
+};
+const urlStart = (s) => s.replace(/[\t\n\r]/g, "").replace(/^[\u0000-\u0020]+/, "").toLowerCase();
+const inertHtml = (s) => {
+  if (/<script/i.test(s) || s.includes("=")) return false;
+  for (let i = s.indexOf("<"); i >= 0; i = s.indexOf("<", i + 1)) {
+    const close = s.indexOf(">", i), next = s.indexOf("<", i + 1);
+    if (close < 0 || next >= 0 && next < close) return false;
+  }
+  return true;
+};
 function factsOf(p) {
   const prog = p.scope.getProgramParent().path;
   const had = programFacts.get(prog.node);
@@ -5990,6 +6040,7 @@ function factsOf(p) {
     unknownWrites: false,
     signs: false,
     libReplaced: false,
+    codeEntry: false,
     module: prog.node.sourceType === "module"
   };
   const keys = [];
@@ -6000,7 +6051,9 @@ function factsOf(p) {
   const codeUnless = [];
   const protoUnless = [];
   const later = [];
+  const afterAll = [];
   let setProto = false, newTarget = false, proxy = false, styleKey = false, toStringKey = false;
+  let domProto = false;
   let aliasWrite = false;
   let printEscape = false;
   const methodThis = (q, target) => {
@@ -6024,6 +6077,22 @@ function factsOf(p) {
   const codeIf = (ok) => {
     F.globalCodeRaw = true;
     codeUnless.push(ok);
+  };
+  const inertIndirectEval = (q) => {
+    const seq = q.parentPath;
+    if (!seq?.isSequenceExpression()) return false;
+    const xs = seq.node.expressions;
+    if (xs[xs.length - 1] !== q.node || !xs.slice(0, -1).every((x) => libExports.isLiteral(x) && !libExports.isTemplateLiteral(x))) return false;
+    const call2 = seq.parentPath;
+    if (!call2?.isCallExpression() || call2.node.callee !== seq.node || call2.node.arguments.length !== 1) return false;
+    const a = call2.node.arguments[0];
+    if (!libExports.isStringLiteral(a)) return false;
+    const src = a.value.trim().replace(/;$/, "").trim();
+    if (!/^(?:\d+(?:\.\d+)?|"[^"\\\r\n]*"|'[^'\\\r\n]*'|true|false|null|void 0)$/.test(src)) return false;
+    later.push(() => {
+      if (replacedName("eval") || F.unknownWrites) code();
+    });
+    return true;
   };
   const wp = (pre, fn = false) => {
     F.writePrefixes.push(pre);
@@ -6402,11 +6471,255 @@ function factsOf(p) {
     return () => !replacedMember(F, "Object", "getPrototypeOf") && !replacedMember(F, "Reflect", "getPrototypeOf") && !F.unknownWrites;
   };
   const getterProbe = (x) => !!x && (x.isMemberExpression() || x.isOptionalMemberExpression()) && /^(__defineGetter__|__defineSetter__)$/.test(memberName$1(x.node) ?? "") && !written$1(x) && inertUse(x);
+  const prefixes = (p2, depth = 0) => {
+    const n = p2?.node;
+    if (!p2 || !n || depth > 8) return null;
+    if (libExports.isStringLiteral(n)) return [{ s: n.value, done: true }];
+    if (libExports.isNumericLiteral(n) || libExports.isBooleanLiteral(n)) return [{ s: String(n.value), done: true }];
+    if (libExports.isNullLiteral(n)) return [{ s: "null", done: true }];
+    if (libExports.isTemplateLiteral(n)) {
+      let acc = [{ s: n.quasis[0].value.cooked ?? "", done: true }];
+      for (let i = 0; i < n.expressions.length && acc; i++) {
+        acc = joinPre(acc, prefixes(p2.get(`expressions.${i}`), depth + 1) ?? [{ s: "", done: false }]);
+        if (acc) acc = joinPre(acc, [{ s: n.quasis[i + 1].value.cooked ?? "", done: true }]);
+      }
+      return acc;
+    }
+    if (libExports.isBinaryExpression(n, { operator: "+" })) {
+      const l = prefixes(p2.get("left"), depth + 1);
+      return l && joinPre(l, prefixes(p2.get("right"), depth + 1) ?? [{ s: "", done: false }]);
+    }
+    if (libExports.isConditionalExpression(n) || libExports.isLogicalExpression(n)) {
+      const two2 = libExports.isConditionalExpression(n) ? ["consequent", "alternate"] : ["left", "right"];
+      const a = prefixes(p2.get(two2[0]), depth + 1);
+      const b = a && prefixes(p2.get(two2[1]), depth + 1);
+      return a && b ? [...a, ...b] : null;
+    }
+    if (libExports.isSequenceExpression(n)) return prefixes(p2.get(`expressions.${n.expressions.length - 1}`), depth + 1);
+    if (libExports.isIdentifier(n)) {
+      const b = p2.scope.getBinding(n.name);
+      if (!b?.constant || !b.path.isVariableDeclarator() || !libExports.isIdentifier(b.path.node.id) || !b.path.node.init) return null;
+      if (!F.module && b.kind === "var" && b.scope.path.isProgram()) return null;
+      return prefixes(b.path.get("init"), depth + 1);
+    }
+    return null;
+  };
+  const strOf = (p2) => {
+    const ps = prefixes(p2);
+    return ps?.length === 1 && ps[0].done ? ps[0].s : null;
+  };
+  const safeUrl = (p2) => {
+    const ps = prefixes(p2);
+    return !!ps && ps.every(({ s: v, done }) => {
+      const u = urlStart(v);
+      if (BAD_SCHEMES.some((x) => u.startsWith(x))) return false;
+      return done || u !== "" && !BAD_SCHEMES.some((x) => x.startsWith(u));
+    });
+  };
+  const safeHtml = (p2) => {
+    const ps = prefixes(p2);
+    return !!ps && ps.every((x) => x.done && inertHtml(x.s));
+  };
+  const safeAttr = (q, i) => {
+    const name = strOf(q.get(`arguments.${i}`))?.toLowerCase() ?? null;
+    if (name === null || name.startsWith("on")) return false;
+    const v = q.get(`arguments.${i + 1}`);
+    if (name === "srcdoc") return safeHtml(v);
+    return URL_ATTRS.has(name) || name.endsWith(":href") ? safeUrl(v) : true;
+  };
+  const isDoc = (p2) => p2.isIdentifier({ name: "document" }) && unbound(p2, "document") || p2.isMemberExpression() && memberName$1(p2.node) === "document" && isGlobalObj(p2, p2.node.object);
+  const isLocation = (q, o) => libExports.isIdentifier(o, { name: "location" }) && unbound(q, "location") || libExports.isMemberExpression(o) && memberName$1(o) === "location";
+  const connected = (p2, names, vars, depth = 0) => {
+    const n = p2.node;
+    if (!n || depth > 6) return false;
+    if (libExports.isLogicalExpression(n)) return connected(p2.get("left"), names, vars, depth + 1) && connected(p2.get("right"), names, vars, depth + 1);
+    if (libExports.isConditionalExpression(n)) return connected(p2.get("consequent"), names, vars, depth + 1) && connected(p2.get("alternate"), names, vars, depth + 1);
+    if (libExports.isIdentifier(n)) {
+      const b = p2.scope.getBinding(n.name);
+      if (!b?.constant || !b.path.isVariableDeclarator() || !libExports.isIdentifier(b.path.node.id) || !b.path.node.init) return false;
+      if (!F.module && b.kind === "var" && b.scope.path.isProgram()) vars.push(n.name);
+      return connected(b.path.get("init"), names, vars, depth + 1);
+    }
+    if (libExports.isMemberExpression(n)) {
+      const k = memberName$1(n);
+      const o = p2.get("object");
+      if (k !== null && DOC_PARTS.has(k) && isDoc(o)) {
+        names.push(k);
+        return true;
+      }
+      if ((k === "parentNode" || k === "parentElement") && connected(o, names, vars, depth + 1)) {
+        names.push(k);
+        return true;
+      }
+      if (n.computed && libExports.isNumericLiteral(n.property)) {
+        const on = o.node;
+        if (libExports.isCallExpression(on) && libExports.isMemberExpression(on.callee)) {
+          const fn = memberName$1(on.callee);
+          if (fn !== null && DOC_LISTS.has(fn) && isDoc(o.get("callee.object"))) {
+            names.push(fn);
+            return true;
+          }
+        }
+        if (libExports.isMemberExpression(on) && memberName$1(on) === "scripts" && isDoc(o.get("object"))) {
+          names.push("scripts");
+          return true;
+        }
+      }
+      return false;
+    }
+    if (libExports.isCallExpression(n) && libExports.isMemberExpression(n.callee)) {
+      const fn = memberName$1(n.callee);
+      if (fn !== null && DOC_FINDS.has(fn) && isDoc(p2.get("callee.object"))) {
+        names.push(fn);
+        return true;
+      }
+    }
+    return false;
+  };
+  const discarded = (p2) => {
+    const up = p2.parentPath;
+    if (!up) return false;
+    if (up.isExpressionStatement() || up.isUnaryExpression({ operator: "void" })) return true;
+    if (up.isSequenceExpression()) {
+      const xs = up.node.expressions;
+      return xs[xs.length - 1] !== p2.node || discarded(up);
+    }
+    if (up.isLogicalExpression() && up.node.right === p2.node) return discarded(up);
+    if (up.isConditionalExpression() && up.node.test !== p2.node) return discarded(up);
+    return false;
+  };
+  const stmtOf = (a) => {
+    const up = a.parentPath;
+    if (up?.isExpressionStatement()) return up;
+    if (up?.isSequenceExpression() && up.parentPath?.isExpressionStatement()) return up.parentPath;
+    return null;
+  };
+  const jsType = (v) => {
+    const x = strOf(v);
+    return x !== null && JS_TYPE.test(x.trim().toLowerCase());
+  };
+  const elMember = (mp) => {
+    const k = mp.node.computed ? strOf(mp.get("property")) : memberName$1(mp.node);
+    const a = mp.parentPath;
+    if (k === null || !a) return null;
+    const ok = { kind: "ok" };
+    if (a.isAssignmentExpression() && a.node.left === mp.node) {
+      const eq = a.node.operator === "=";
+      const v = a.get("right");
+      if (CODE_PROPS.has(k) || k === "language" || k === "__proto__") return null;
+      if (k === "src") return eq && safeUrl(v) ? { kind: "src", at: a } : null;
+      if (k === "type") return eq && jsType(v) ? ok : null;
+      return ok;
+    }
+    if (written$1(mp)) return null;
+    if (a.isCallExpression() && a.node.callee === mp.node) {
+      if (EL_SAFE_CALLS.has(k)) return ok;
+      if (k !== "setAttribute" && k !== "removeAttribute") return null;
+      const name = strOf(a.get("arguments.0"))?.toLowerCase() ?? null;
+      if (name === null) return null;
+      if (k === "removeAttribute") return name === "src" ? null : ok;
+      const v = a.get("arguments.1");
+      if (name === "src") return safeUrl(v) ? { kind: "src", at: a } : null;
+      if (name === "type") return jsType(v) ? ok : null;
+      return name === "language" || name.startsWith("on") ? null : ok;
+    }
+    return EL_RISKY_READS.has(k) ? null : ok;
+  };
+  const elUse = (r, names, vars) => {
+    const up = r.parentPath;
+    const ok = { kind: "ok" };
+    if (!up) return null;
+    if (up.isExpressionStatement()) return ok;
+    if (up.isBinaryExpression() && /^(?:===|!==|==|!=)$/.test(up.node.operator)) return ok;
+    if (up.isUnaryExpression() && /^(?:!|typeof|void)$/.test(up.node.operator)) return ok;
+    if ((up.isIfStatement() || up.isWhileStatement() || up.isDoWhileStatement() || up.isForStatement() || up.isConditionalExpression()) && up.node.test === r.node) return ok;
+    if (up.isLogicalExpression({ operator: "&&" }) && up.node.left === r.node) return ok;
+    if (up.isMemberExpression() && up.node.object === r.node) return elMember(up);
+    if (up.isCallExpression() && libExports.isMemberExpression(up.node.callee) && up.node.arguments.some((x) => x === r.node)) {
+      const m = memberName$1(up.node.callee);
+      if (m !== null && EL_QUERY.has(m)) return ok;
+      if (m !== null && (EL_INSERT.has(m) || m === "removeChild") && discarded(up)) {
+        names.push(m);
+        if (m === "removeChild") return ok;
+        return connected(up.get("callee.object"), names, vars) ? { kind: "insert" } : null;
+      }
+    }
+    return null;
+  };
+  const scriptEl = (q) => {
+    const up = q.parentPath;
+    let id = null;
+    let stmt = null;
+    if (up?.isVariableDeclarator() && up.node.init === q.node) {
+      id = up.node.id;
+      stmt = up.parentPath;
+    } else if (up?.isAssignmentExpression({ operator: "=" }) && up.node.right === q.node && up.parentPath?.isExpressionStatement()) {
+      id = up.node.left;
+      stmt = up.parentPath;
+    }
+    if (!up || !libExports.isIdentifier(id) || !stmt?.parentPath || typeof stmt.key !== "number" || !stmt.listKey) return false;
+    const b = up.scope.getBinding(id.name);
+    if (!b || !b.path.isVariableDeclarator()) return false;
+    const once = up.isVariableDeclarator() ? b.path.node === up.node && b.constantViolations.length === 0 : !b.path.node.init && b.constantViolations.length === 1 && b.constantViolations[0].node === up.node;
+    if (!once) return false;
+    const box = stmt.parentPath.node, list2 = stmt.listKey, at0 = stmt.key, fn = stmt.getFunctionParent()?.node ?? null;
+    const at = (r) => {
+      const x = r.findParent((y) => y.parentPath?.node === box && y.listKey === list2);
+      return x && typeof x.key === "number" ? x.key : -1;
+    };
+    let srcAt = Infinity;
+    const inserts = [];
+    const names = [], vars = [];
+    for (const r of b.referencePaths) {
+      const u = elUse(r, names, vars);
+      if (!u) return false;
+      if (u.kind === "insert") inserts.push(r);
+      if (u.kind === "src" && u.at) {
+        const es = stmtOf(u.at);
+        if (es && es.parentPath?.node === box && es.listKey === list2 && typeof es.key === "number" && es.key > at0) srcAt = Math.min(srcAt, es.key);
+      }
+    }
+    for (const r of inserts) if ((r.getFunctionParent()?.node ?? null) !== fn || at(r) <= srcAt) return false;
+    const top = !F.module && b.kind === "var" && b.scope.path.isProgram() ? id.name : null;
+    afterAll.push(() => {
+      const exposed = top !== null && (F.written.has(top) || F.read.has(top) || hits(top, F.writePrefixes) || hits(top, F.readPrefixes));
+      if (exposed || vars.some(replacedName) || names.some(nameWritten) || domProto || setProto || F.protoTouched) F.signs = true;
+    });
+    return true;
+  };
+  const entryCall = (q) => {
+    const c = q.node.callee;
+    const arg = (i) => q.get(`arguments.${i}`);
+    const has0 = q.node.arguments.length > 0;
+    if (libExports.isImport(c) && !safeUrl(arg(0))) F.codeEntry = true;
+    if (libExports.isIdentifier(c, { name: "open" }) && unbound(q, "open") && has0 && !safeUrl(arg(0))) F.codeEntry = true;
+    if (!libExports.isMemberExpression(c) && !libExports.isOptionalMemberExpression(c)) return;
+    const m = memberName$1(c);
+    if (m === "insertAdjacentHTML" && !safeHtml(arg(1))) F.codeEntry = true;
+    if (m === "createContextualFragment" && !safeHtml(arg(0))) F.codeEntry = true;
+    if ((m === "assign" || m === "replace") && isLocation(q, c.object) && !safeUrl(arg(0))) F.codeEntry = true;
+    if (m === "open" && has0 && isGlobalObj(q, c.object) && !safeUrl(arg(0))) F.codeEntry = true;
+    if ((m === "setAttribute" || m === "setAttributeNS") && !safeAttr(q, m === "setAttributeNS" ? 1 : 0)) F.codeEntry = true;
+  };
   const member = (q) => {
     const n = q.node;
     const k = memberName$1(n);
     const w = written$1(q);
     if (w && printTarget(q, n.object)) F.printReplaced = true;
+    const kk = k ?? (n.computed ? strOf(q.get("property")) : null);
+    if (w && kk !== null && (HTML_SINKS.has(kk) || URL_SINKS.has(kk))) {
+      const a = q.parentPath;
+      const v = a.isAssignmentExpression({ operator: "=" }) && a.node.left === n ? a.get("right") : null;
+      if (!(v ? HTML_SINKS.has(kk) ? safeHtml(v) : safeUrl(v) : a.isUnaryExpression({ operator: "delete" }))) F.codeEntry = true;
+    }
+    if (kk === "prototype") {
+      const o = n.object;
+      const on = libExports.isIdentifier(o) ? unbound(q, o.name) ? o.name : null : libExports.isMemberExpression(o) ? memberName$1(o) : null;
+      if (on !== null && (DOM_CTORS.test(on) || on === "constructor")) {
+        const up = q.parentPath;
+        if (!(up?.isMemberExpression() && up.node.object === n && memberName$1(up.node) !== null && !written$1(up))) domProto = true;
+      }
+    }
     if (k === "eval") code();
     if (k === "setPrototypeOf") setProto = true;
     if (k !== null && TIMERS.has(k) && !w && !(callOf(q.parentPath, n) && fnArg(q, q.parentPath.node.arguments[0]))) F.signs = true;
@@ -6478,6 +6791,7 @@ function factsOf(p) {
     const c = q.node.callee;
     const args = q.node.arguments;
     if (q.isCallExpression() && libExports.isIdentifier(c, { name: "eval" })) F.dynamic = true;
+    entryCall(q);
     const name = libExports.isIdentifier(c) ? unbound(q, c.name) ? c.name : null : libExports.isMemberExpression(c) ? memberName$1(c) : null;
     if (name === "Function") code();
     if ((name === "setTimeout" || name === "setInterval" || name === "execScript" || name === "constructor") && stringish(args[0])) code();
@@ -6485,10 +6799,19 @@ function factsOf(p) {
     if (!m) return;
     const a0 = args[0];
     if ((m === "createElement" || m === "createElementNS") && args.length >= 1) {
-      const tag = args[args.length === 1 || m === "createElement" ? 0 : 1];
-      if (!libExports.isStringLiteral(tag) || tag.value.toLowerCase() === "script") F.signs = true;
+      const ns = m === "createElementNS";
+      const tag = args[ns ? 1 : 0];
+      if (!libExports.isStringLiteral(tag)) {
+        const v = strOf(q.get(`arguments.${ns ? 1 : 0}`));
+        if (v === null || v.toLowerCase() === "script") F.signs = true;
+      } else if (tag.value.toLowerCase() === "script") {
+        const ok = args.length === (ns ? 2 : 1) && (!ns || strOf(q.get("arguments.0")) === XHTML_NS) && scriptEl(q);
+        if (!ok) F.signs = true;
+      }
     }
-    if ((m === "write" || m === "writeln") && libExports.isMemberExpression(c) && (libExports.isIdentifier(c.object, { name: "document" }) || libExports.isMemberExpression(c.object) && memberName$1(c.object) === "document")) F.signs = true;
+    if ((m === "write" || m === "writeln") && libExports.isMemberExpression(c) && (libExports.isIdentifier(c.object, { name: "document" }) || libExports.isMemberExpression(c.object) && memberName$1(c.object) === "document")) {
+      if (!args.every((_, i) => safeHtml(q.get(`arguments.${i}`)))) F.signs = true;
+    }
     if (m === "getPrototypeOf" && !protoHarmless(q)) {
       const ok = protoLoop(q);
       if (ok) protoUnless.push(ok);
@@ -6574,6 +6897,7 @@ function factsOf(p) {
   };
   const keyed = (q) => {
     const k = literalKey(q.node);
+    if (k !== null && HTML_SINKS.has(k) && q.parentPath?.isObjectExpression() && !(q.isObjectProperty() && safeHtml(q.get("value")))) F.codeEntry = true;
     if (k === "style") styleKey = true;
     if (k === "toString") toStringKey = true;
   };
@@ -6583,6 +6907,7 @@ function factsOf(p) {
     },
     CallExpression: call,
     NewExpression: call,
+    OptionalCallExpression: entryCall,
     MetaProperty(q) {
       if (q.node.meta.name === "new" && q.node.property.name === "target") newTarget = true;
     },
@@ -6607,7 +6932,7 @@ function factsOf(p) {
       if (name !== "eval" && name !== "Function") return;
       if (name === "eval") {
         const up = q.parentPath;
-        if (!(up?.isCallExpression() && up.node.callee === q.node)) code();
+        if (!(up?.isCallExpression() && up.node.callee === q.node) && !inertIndirectEval(q)) code();
         return;
       }
       if (ctorEscapes(q)) {
@@ -6620,6 +6945,7 @@ function factsOf(p) {
       if (printTarget(q, q.node.left)) F.printReplaced = true;
       if (libExports.isIdentifier(q.node.left) && unbound(q, q.node.left.name)) {
         F.written.add(q.node.left.name);
+        if (q.node.left.name === "location" && !(q.node.operator === "=" && safeUrl(q.get("right")))) F.codeEntry = true;
         if (GLOBAL_FNS.has(q.node.left.name)) F.libReplaced = true;
       }
     },
@@ -6656,6 +6982,7 @@ function factsOf(p) {
   if (protoUnless.some((ok) => !ok())) F.protoTouched = true;
   if (codeUnless.some((ok) => !ok())) F.globalCode = true;
   if (libWrites.some((x) => x.root !== "" && !replacedName(x.root) && !prog.scope.hasOwnBinding(x.root)) || [...GLOBAL_FNS].some((x) => F.writePrefixes.some((pre) => pre !== "" && x.startsWith(pre))) || [...LIB_FNS].some((x) => F.memberPrefixes.some((m) => m.root !== "" && m.root !== "exports" && m.root !== "module" && !replacedName(m.root) && x.startsWith(m.prefix)))) F.libReplaced = true;
+  for (const f of afterAll) f();
   if (F.globalCodeRaw || F.dynamic || aliasWrite) F.signs = true;
   programFacts.set(prog.node, F);
   return F;
@@ -6748,7 +7075,7 @@ function cryptoRead(r, b) {
     const name = chainRoot(c);
     const root = aliasRoot(pp, name);
     if (root === null) return false;
-    if (b && topLabel(b)) return !F.written.has("stringify") && !F.memberPrefixes.some((m) => (m.root === "" || root === "" || m.root === root) && "stringify".startsWith(m.prefix));
+    if (b && topLabel(b)?.why) return !F.written.has("stringify") && !F.memberPrefixes.some((m) => (m.root === "" || root === "" || m.root === root) && "stringify".startsWith(m.prefix));
     if (replacedMember(F, root, "stringify")) return false;
     return root === name || !replacedMember(F, name, "stringify") || !F.unknownWrites;
   }
@@ -6777,7 +7104,7 @@ const pageSteps = /* @__PURE__ */ new WeakMap();
 const markSteps = (steps, m) => {
   if (!m) return;
   const had = pageSteps.get(steps);
-  pageSteps.set(steps, had ? { why: had.why, prim: had.prim || m.prim } : m);
+  pageSteps.set(steps, had ? { why: had.why || m.why, prim: had.prim || m.prim } : m);
 };
 function primitiveValue(b) {
   if (!b.path.isVariableDeclarator()) return false;
@@ -6813,7 +7140,7 @@ function topLabel(b) {
   if (prog.node.sourceType === "module" || cjsBefore(prog, decl.node)) return prim ? null : { why: TOP_OBJ_MODULE, prim: false };
   if (!prim) return { why: TOP_OBJ_PAGE, prim: false };
   if (decl.node.kind !== "const") return { why: TOP_PRIM_PAGE, prim: true };
-  return { why: TOP_CONST_PAGE, prim: false };
+  return factsOf(b.path).codeEntry ? { why: TOP_CONST_PAGE, prim: true } : { why: "", prim: true };
 }
 function constInit(p, steps, ro = true) {
   let cur = p;
@@ -7081,7 +7408,9 @@ function declaredOptions(p) {
       steps.push("不到 " + bs + " 个字节，CryptoJS 在右边补 0");
     }
   }
-  const mark = pageSteps.get(steps) ?? pageSteps.get(optSteps);
+  const m1 = pageSteps.get(steps), m2 = pageSteps.get(optSteps);
+  const mark = m1 ?? m2;
+  const why = m1?.why || m2?.why;
   const facts = factsOf(p);
   if (facts.libReplaced || mark?.prim && facts.signs) return { ...out, iv: null };
   out.iv = {
@@ -7089,7 +7418,7 @@ function declaredOptions(p) {
     ...r.text !== void 0 ? { text: r.text } : {},
     steps: ivP.isIdentifier() ? steps : [show(ivP.node), ...steps],
     at: ivP.node.start ?? p.node.start,
-    ...mark ? { maybe: mark.why } : {}
+    ...why ? { maybe: why } : {}
   };
   return out;
 }
@@ -7617,7 +7946,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-DyjEKzGb.js",
+          "/assets/decoder-analysis.worker-DHon7vJw.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -13102,7 +13431,7 @@ function armOf(x) {
   }
   return LOOPS.has(n.type) && (key === "body" || key === "update") ? x.node : null;
 }
-const covers = (n, s, e) => n.start != null && n.end != null && n.start <= s && e <= n.end;
+const covers$1 = (n, s, e) => n.start != null && n.end != null && n.start <= s && e <= n.end;
 function reachingDef(use, b) {
   const name = use.node.name;
   const defs = [];
@@ -13134,15 +13463,15 @@ function reachingDef(use, b) {
   if (!chosen || chosen.path.node.start == null) return null;
   const pick = chosen;
   const ps = pick.path.node.start, pe = pick.path.node.end;
-  const onceIn = (loop) => libExports.isForStatement(loop) && !!loop.init && covers(loop.init, ps, pe) || (libExports.isForInStatement(loop) || libExports.isForOfStatement(loop)) && covers(loop.right, ps, pe);
+  const onceIn = (loop) => libExports.isForStatement(loop) && !!loop.init && covers$1(loop.init, ps, pe) || (libExports.isForInStatement(loop) || libExports.isForOfStatement(loop)) && covers$1(loop.right, ps, pe);
   for (let q = use.parentPath; q && q.node !== fn; q = q.parentPath) {
-    if (!LOOPS.has(q.node.type) || covers(q.node, ps, pe) && !onceIn(q.node)) continue;
+    if (!LOOPS.has(q.node.type) || covers$1(q.node, ps, pe) && !onceIn(q.node)) continue;
     const loop = q.node;
-    if (defs.some((d) => d !== pick && covers(loop, d.path.node.start, d.path.node.end))) return null;
+    if (defs.some((d) => d !== pick && covers$1(loop, d.path.node.start, d.path.node.end))) return null;
   }
   for (let x = pick.path; x.parentPath && x.node !== fn; x = x.parentPath) {
     const arm = armOf(x);
-    if (arm && !covers(arm, us, ue)) return null;
+    if (arm && !covers$1(arm, us, ue)) return null;
   }
   return pick.value;
 }
@@ -16428,7 +16757,144 @@ function judge(cs, samples, key, numbers) {
   });
   const low = new Set(key).size <= 2 && (L === 1 || L >= 4);
   const strong = !whole ? 0 : judged.filter((x) => x.proof && (x.role.kind === "field" || x.role.kind === "fields-b64") && x.text.length >= 14).length;
-  return { plains, sep, segs: judged.map(({ text, role }) => ({ text, role })), proofs: whole ? judged.filter((x) => x.proof).length : 0, checks: whole ? checks : 0, period: evidence().g === L, low, strong };
+  return { plains, sep, segs: judged.map(({ text, role }) => ({ text, role })), proofAt: judged.map((x) => x.proof), proofs: whole ? judged.filter((x) => x.proof).length : 0, checks: whole ? checks : 0, period: evidence().g === L, low, strong };
+}
+const ROUNDS_UPTO = 20;
+const TIGHT = 20;
+const LAG_MAX = 6e4;
+const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function covers(cs, samples, L, j) {
+  const sep = j.sep;
+  const sepLen = sep?.length ?? 0;
+  const plains = cs.map((c) => j.plains[c.i]);
+  const segsOf = plains.map((p) => sep ? p.split(sep) : [p]);
+  const cols = plains.map((p) => ({ n: p.length, pin: new Uint8Array(p.length), sepAt: new Int8Array(p.length).fill(-1), clean: new Uint8Array(p.length), flank: new Uint8Array(p.length), tExp: new Int8Array(p.length).fill(-1), tSeg: new Int16Array(p.length).fill(-1) }));
+  const alnum = (ch) => !!ch && /[A-Za-z0-9]/.test(ch);
+  const fixed = (g2, k, w, lag) => {
+    const d = g2.charCodeAt(k) - 48;
+    for (let e = 0; e <= 9; e++) {
+      if (e === d) continue;
+      const alt = lag - (e - d) * w;
+      if (alt >= -3e3 && alt <= LAG_MAX) return false;
+    }
+    return true;
+  };
+  const stampLike = j.segs.map((_, idx) => {
+    if (j.proofAt[idx]) return 0;
+    const gs = segsOf.map((s) => s[idx]);
+    if (!gs.every((g2) => typeof g2 === "string" && isDigits(g2) && g2.length === gs[0].length)) return 0;
+    const ms = gs[0].length === 13 ? 1 : gs[0].length === 10 ? 1e3 : 0;
+    return ms && cs.every((c, i) => {
+      const lag = samples[c.i].time - Number(gs[i]) * ms;
+      return lag >= -3e3 && lag <= LAG_MAX;
+    }) ? ms : 0;
+  });
+  let broken = false;
+  cs.forEach((c, ci) => {
+    const p = plains[ci];
+    const col = cols[ci];
+    const s = samples[c.i];
+    for (let pos2 = p.indexOf(c.path); pos2 >= 0; pos2 = p.indexOf(c.path, pos2 + 1)) col.pin.fill(1, pos2, pos2 + c.path.length);
+    for (const f of [...s.query, ...s.body]) for (const v of [f.value, f.name + "=" + f.value]) {
+      if (v.length < 4) continue;
+      for (let pos2 = p.indexOf(v); pos2 >= 0; pos2 = p.indexOf(v, pos2 + 1)) if (!alnum(p[pos2 - 1]) && !alnum(p[pos2 + v.length])) col.pin.fill(1, pos2, pos2 + v.length);
+    }
+    const segs = segsOf[ci];
+    let off = 0;
+    segs.forEach((g2, idx) => {
+      const role = j.segs[idx]?.role;
+      if (role && j.proofAt[idx]) {
+        if (role.kind === "field" || role.kind === "fields-b64") {
+          col.pin.fill(1, off, off + g2.length);
+          if (role.kind === "fields-b64") {
+            const data = g2.replace(/=+$/, "");
+            const v = B64_CHARS.indexOf(data[data.length - 1] ?? "A");
+            if (data.length % 4 === 2 ? (v & 15) !== 0 : data.length % 4 === 3 && (v & 3) !== 0) broken = true;
+          }
+        } else if (role.kind === "stamp" || role.kind === "time-offset") {
+          const ms = role.kind === "stamp" && role.unit === "秒" ? 1e3 : 1;
+          const lag = s.time - Number(g2) * ms;
+          const lead = /^0*(?=\d)/.exec(g2)?.[0].length ?? 0;
+          for (let k = lead; k < g2.length; k++) {
+            const w = 10 ** (g2.length - 1 - k) * ms;
+            col.tExp[off + k] = Math.round(Math.log10(w));
+            col.tSeg[off + k] = idx;
+            if (role.kind === "stamp" ? fixed(g2, k, w, lag) : role.literal !== null && w >= 1e7) col.pin[off + k] = 1;
+          }
+        }
+      } else if (stampLike[idx]) {
+        const ms = stampLike[idx];
+        const lag = s.time - Number(g2) * ms;
+        for (let k = 0; k < g2.length; k++) if (fixed(g2, k, 10 ** (g2.length - 1 - k) * ms, lag)) col.pin[off + k] = 1;
+      }
+      off += g2.length;
+      if (idx < segs.length - 1) {
+        for (let k = 0; k < sepLen; k++) col.sepAt[off + k] = k;
+        off += sepLen;
+      }
+    });
+  });
+  if (broken) return false;
+  if (sep) cols.forEach((col, ci) => {
+    const p = plains[ci];
+    for (let a = 0; a < col.n; a++) {
+      if (col.sepAt[a] !== 0) continue;
+      const next = p.indexOf(sep, a + 1);
+      if (next < 0 || next >= a + sepLen) col.clean.fill(1, a, a + sepLen);
+    }
+    for (let a = 0; a < col.n; a++) {
+      if (col.sepAt[a] !== 0 || a > 0 && col.sepAt[a - 1] >= 0) continue;
+      let end = a;
+      let clean = true;
+      while (end < col.n && col.sepAt[end] === 0) {
+        if (!col.clean[end]) clean = false;
+        end += sepLen;
+      }
+      if (clean && a >= 1 && end < col.n && col.pin[a - 1] && col.pin[end]) col.flank.fill(1, a, end);
+    }
+  });
+  const jitter = /* @__PURE__ */ new Map();
+  j.segs.forEach((x, idx) => {
+    if (!j.proofAt[idx] || x.role.kind !== "stamp" && x.role.kind !== "time-offset") return;
+    const ms = x.role.kind === "stamp" && x.role.unit === "秒" ? 1e3 : 1;
+    const ds = cs.map((c, ci) => samples[c.i].time - Number(segsOf[ci][idx]) * ms);
+    jitter.set(idx, Math.max(...ds) - Math.min(...ds));
+  });
+  const minDiff = (a, b) => a < b ? minDiff(b, a) : a === b ? 0 : b < 0 ? 10 ** a : a - b === 1 ? 10 ** b : 10 ** a - 9 * 10 ** b;
+  const span2 = Math.max(...cols.map((c) => c.n));
+  const proven = (M) => {
+    const sepRes = Array.from({ length: sepLen }, () => /* @__PURE__ */ new Set());
+    for (const c of cols) for (let a = 0; a < c.n; a++) if (c.sepAt[a] >= 0 && c.clean[a]) sepRes[c.sepAt[a]].add(a % M);
+    for (let r = 0; r < Math.min(M, span2); r++) {
+      let ok = false;
+      let onlySep = true;
+      let onlySepTime = true;
+      for (const c of cols) for (let a = r; a < c.n; a += M) {
+        if (c.pin[a]) ok = true;
+        if (c.sepAt[a] < 0) {
+          onlySep = false;
+          if (c.tExp[a] < 0) onlySepTime = false;
+        } else if (c.flank[a] && (sepRes[c.sepAt[a]].size > 1 || sepLen === 1 && j.proofs > 0)) ok = true;
+      }
+      if (ok) continue;
+      let tight = false;
+      if (cols.length >= 2) for (const [sg, jit] of jitter) {
+        const tops = cols.map((c) => {
+          let t = -1;
+          for (let a = r; a < c.n; a += M) if (c.tSeg[a] === sg && c.tExp[a] > t) t = c.tExp[a];
+          return t;
+        });
+        let pull = 0;
+        for (let x = 0; x < tops.length; x++) for (let y = x + 1; y < tops.length; y++) pull = Math.max(pull, minDiff(tops[x], tops[y]));
+        if (pull > LAG_MAX + jit) ok = true;
+        if (pull > 0 && pull >= TIGHT * (jit + 1)) tight = true;
+      }
+      if (!ok && !(tight && onlySepTime && !onlySep)) return false;
+    }
+    return true;
+  };
+  for (let M = 2 * L; M === 2 * L || M <= ROUNDS_UPTO; M += L) if (!proven(M)) return false;
+  return true;
 }
 const confirmed = (j) => j.proofs > 0 || j.checks >= 8;
 const choosable = (j) => !j.low || j.strong > 0;
@@ -16522,6 +16988,8 @@ function xorEnvelope(samples, o = {}) {
     }
     if (!pick) continue;
     if (cs.length === 1 && new Set(pick.key).size === 2) return null;
+    const written2 = !pick.j.low && (pick.how === "literal" || !!literalOf(pick.key, literals));
+    if (!written2 && !covers(cs, samples, pick.key.length, pick.j)) return null;
     return {
       outer: url ? "base64url" : "base64",
       utf8,
@@ -19017,7 +19485,7 @@ function seedCookiesOf(meta, url) {
     const all = [...g2.values()];
     if (!name) {
       answered.set(name, null);
-      notes.push("412 用 Set-Cookie 发了没有名字的 Cookie（" + all.map((c) => c.value.length + " 个字符").join("、") + "）：iv8 不收没有名字的，没放进种子；seed.header 里照样打了码");
+      notes.push("412 用 Set-Cookie 发了没有名字的 Cookie（" + all.map((c) => c.value.length + " 个字符").join("、") + "）：iv8 不收没有名字的，没放进种子；" + ROUND_FILE.header + " 里照样打了码");
       continue;
     }
     const live = all.filter((c) => !isDeletion(c, now));
@@ -19120,8 +19588,8 @@ async function buildRound(seed, bundles, fallbackUa) {
   if (!meta.extraInfo) return { ok: false, why: "没收到这次 412 的原始返回头（responseReceivedExtraInfo），Set-Cookie 可能没抓全，导出的种子 Cookie 会缺" + RETRY };
   if (!meta.requestCookies) return { ok: false, why: "没收到这次请求实际带的 Cookie（requestWillBeSentExtraInfo），核对不了种子 Cookie" + RETRY };
   if (!meta.loaderId) return { ok: false, why: "这一轮挑战页没有 loaderId，配不上它加载的外链" + RETRY };
-  if (!seed.html.trim()) return { ok: false, why: "这一轮 412 的正文没取到（返回头到了，正文是空的），seed.html 会是空的" + RETRY };
-  if (seed.truncated) return { ok: false, why: "挑战页的 HTML 太长，只存了前面一段，导出的 seed.html 会不完整" };
+  if (!seed.html.trim()) return { ok: false, why: "这一轮 412 的正文没取到（返回头到了，正文是空的），" + ROUND_FILE.html + " 会是空的" + RETRY };
+  if (seed.truncated) return { ok: false, why: "挑战页的 HTML 太长，只存了前面一段，导出的 " + ROUND_FILE.html + " 会不完整" };
   const srcs = rmScriptSrcs(seed.html, seed.url);
   if (!srcs.length) return { ok: false, why: '这一轮挑战页的响应体里没有 r="m" 的外链脚本' };
   if (srcs.length > 1) return { ok: false, why: "这一轮挑战页的响应体里有 " + srcs.length + ' 个不同的 r="m" 外链，分不清哪个是挑战 JS：' + srcs.join("、") };
@@ -19132,18 +19600,18 @@ async function buildRound(seed, bundles, fallbackUa) {
     const other = same2.find((b) => b.loaderId && b.loaderId !== meta.loaderId);
     return { ok: false, why: other ? "抓到的 " + challengeJs + " 是另一轮加载的（文档的 loaderId 不同），不能和这一轮的 HTML 拼在一起" : "这一轮的挑战 JS（" + challengeJs + "）没有抓到源码" + RETRY };
   }
-  if (bundle.truncated) return { ok: false, why: "挑战 JS 太长，只存了前面一段，导出的 challenge.js 会不完整" };
+  if (bundle.truncated) return { ok: false, why: "挑战 JS 太长，只存了前面一段，导出的 " + ROUND_FILE.bundle + " 会不完整" };
   if (!bundle.source.trim()) return { ok: false, why: "这一轮的挑战 JS（" + challengeJs + "）抓到的是空的" + RETRY };
   const ts = tsValues(seed.html);
   if (ts.conflict) return { ok: false, why: "挑战页的内联脚本里" + ts.conflict + "，分不清用哪个" };
   if (ts.nsd === null || ts.cd === null) return { ok: false, why: "挑战页的内联脚本里没有找到 " + (ts.nsd === null ? "$_ts.nsd" : "$_ts.cd") + " 的赋值" };
   const notes = [];
   const ua = meta.userAgent || fallbackUa || "";
-  if (!meta.userAgent) notes.push(ua ? "请求挑战页时的 User-Agent 没记下，round.json 里写的是这个浏览器的 navigator.userAgent" : "没有 User-Agent：iv8 要它，round.json 里写的是空字符串");
+  if (!meta.userAgent) notes.push(ua ? "请求挑战页时的 User-Agent 没记下，" + ROUND_FILE.meta + " 里写的是这个浏览器的 navigator.userAgent" : "没有 User-Agent：iv8 要它，" + ROUND_FILE.meta + " 里写的是空字符串");
   const entry = IV8_ENTRY_RE.exec(seed.html)?.[1] ?? null;
   if (!entry) {
     const seen = htmlTags(seed.html).filter((x) => x.name === "script" && x.attrs.r === "m" && x.attrs.src === void 0 && x.text).map((x) => lastEntryCall(x.text)).filter((x) => !!x).pop();
-    notes.push(!seen ? 'seed.html 里没有 r="m" 的内联入口调用（_$xx();）：iv8 会跳过入口调用，round.json 的 entry 写 null' : "seed.html 调用了入口 " + seen + "()，iv8 的入口正则认不出" + (/^_\$[A-Za-z0-9_]+$/.test(seen) ? '（它只认 <script r="m"> 一开头就是 _$xx(); 的写法）' : "名字里 _$ 后面的 $（它只认 _$ 后面跟字母、数字、下划线）") + "：iv8 会跳过入口调用，round.json 的 entry 写 null。要 iv8 调到它，得改 main.py 的 ROUND_ENTRY_RE");
+    notes.push(!seen ? ROUND_FILE.html + ' 里没有 r="m" 的内联入口调用（_$xx();）：iv8 会跳过入口调用，' + ROUND_FILE.meta + " 的 entry 写 null" : ROUND_FILE.html + " 调用了入口 " + seen + "()，iv8 的入口正则认不出" + (/^_\$[A-Za-z0-9_]+$/.test(seen) ? '（它只认 <script r="m"> 一开头就是 _$xx(); 的写法）' : "名字里 _$ 后面的 $（它只认 _$ 后面跟字母、数字、下划线）") + "：iv8 会跳过入口调用，" + ROUND_FILE.meta + " 的 entry 写 null。要 iv8 调到它，得改 main.py 的 ROUND_ENTRY_RE");
   }
   const seeds = seedCookiesOf(meta, seed.url);
   if (!seeds.ok) return seeds;
@@ -19157,8 +19625,8 @@ async function buildRound(seed, bundles, fallbackUa) {
     challengeJs,
     entry,
     seedCookies: await Promise.all(list2.map(async (c) => ({ name: c.name, valueChars: c.value.length, valueSha256: await sha256Hex$1(c.value), source: c.source, accepted: c.accepted }))),
-    bundle: { file: "challenge.js", bytes: utf8Bytes(bundle.source), sha256: await sha256Hex$1(bundle.source) },
-    seedHtml: { file: "seed.html", bytes: utf8Bytes(seed.html), sha256: await sha256Hex$1(seed.html) },
+    bundle: { file: ROUND_FILE.bundle, bytes: utf8Bytes(bundle.source), sha256: await sha256Hex$1(bundle.source) },
+    seedHtml: { file: ROUND_FILE.html, bytes: utf8Bytes(seed.html), sha256: await sha256Hex$1(seed.html) },
     ts: { nsd: ts.nsd, cdChars: ts.cd.length, cdSha256: await sha256Hex$1(ts.cd) },
     metas: rmMetas(seed.html),
     warnings: seeds.warnings
@@ -19167,26 +19635,26 @@ async function buildRound(seed, bundles, fallbackUa) {
   const roundText = JSON.stringify(json, null, 2) + "\n";
   const secretText = JSON.stringify({ seedCookies: list2.map((c) => c.accepted ? { name: c.name, value: c.value } : { name: c.name, value: c.value, accepted: false }) }, null, 2) + "\n";
   const unmasked = setCookieSlots(header).filter((s) => !s.ok);
-  if (unmasked.length) return { ok: false, why: "seed.header 里有 Set-Cookie 的值没打成 <redacted chars=N sha256=HEX>（" + unmasked.map((s) => s.name || "没有名字的").join("、") + "），不导出" };
+  if (unmasked.length) return { ok: false, why: ROUND_FILE.header + " 里有 Set-Cookie 的值没打成 <redacted chars=N sha256=HEX>（" + unmasked.map((s) => s.name || "没有名字的").join("、") + "），不导出" };
   const protect = [.../* @__PURE__ */ new Set([...setCookieValues(meta), ...list2.map((c) => c.value)])].filter((v) => v.length >= 8);
   const guard = fragmentWindows(protect);
   if (hasAnyFragment(header, guard)) {
     const bare = header.replace(/<redacted chars=\d+ sha256=[0-9a-f]{64}>/g, "");
-    return { ok: false, why: hasAnyFragment(bare, guard) ? "打码之后 seed.header 里还有 Cookie 原值里的一段（8 个字符以上），不导出" : "Cookie 原值里的一段（8 个字符以上）和打码记号本身重合（例如值就是 redacted），seed.header 过不了「不出现原值片段」的核对，不导出" };
+    return { ok: false, why: hasAnyFragment(bare, guard) ? "打码之后 " + ROUND_FILE.header + " 里还有 Cookie 原值里的一段（8 个字符以上），不导出" : "Cookie 原值里的一段（8 个字符以上）和打码记号本身重合（例如值就是 redacted），" + ROUND_FILE.header + " 过不了「不出现原值片段」的核对，不导出" };
   }
-  if (hasAnyFragment(roundText, guard)) return { ok: false, why: "round.json 里出现了 Cookie 原值里的一段（8 个字符以上，例如值和页面地址、UA 里的某一段相同），不导出" };
+  if (hasAnyFragment(roundText, guard)) return { ok: false, why: ROUND_FILE.meta + " 里出现了 Cookie 原值里的一段（8 个字符以上，例如值和页面地址、UA 里的某一段相同），不导出" };
   const seedWindows = fragmentWindows(list2.map((c) => c.value));
   const htmlSecret = hasAnyFragment(seed.html, seedWindows);
-  if (htmlSecret) notes.push("种子 Cookie 原值里的一段（8 个字符以上）出现在 seed.html 里（412 的响应体本来就带着，改不了）：seed.html 也含凭据，别随目录一起分享");
+  if (htmlSecret) notes.push("种子 Cookie 原值里的一段（8 个字符以上）出现在 " + ROUND_FILE.html + " 里（412 的响应体本来就带着，改不了）：" + ROUND_FILE.html + " 也含凭据，别随目录一起分享");
   const jsSecret = hasAnyFragment(bundle.source, seedWindows);
-  if (jsSecret) notes.push("种子 Cookie 原值里的一段（8 个字符以上）出现在 challenge.js 里（抓到的挑战 JS 本来就带着，改不了）：challenge.js 也含凭据，别随目录一起分享");
+  if (jsSecret) notes.push("种子 Cookie 原值里的一段（8 个字符以上）出现在 " + ROUND_FILE.bundle + " 里（抓到的挑战 JS 本来就带着，改不了）：" + ROUND_FILE.bundle + " 也含凭据，别随目录一起分享");
   const file = async (name, text, secret) => ({ name, text, bytes: utf8Bytes(text), sha256: await sha256Hex$1(text), ...secret ? { secret: true } : {} });
   const files = [
-    await file("seed.html", seed.html, htmlSecret),
-    await file("seed.header", header),
-    await file("challenge.js", bundle.source, jsSecret),
-    await file("round.json", roundText),
-    await file("round.secret.json", secretText, true)
+    await file(ROUND_FILE.html, seed.html, htmlSecret),
+    await file(ROUND_FILE.header, header),
+    await file(ROUND_FILE.bundle, bundle.source, jsSecret),
+    await file(ROUND_FILE.meta, roundText),
+    await file(ROUND_FILE.secret, secretText, true)
   ];
   const empty = files.filter((f) => !f.text.trim()).map((f) => f.name);
   if (empty.length) return { ok: false, why: empty.join("、") + " 是空的，不导出" };
@@ -19409,7 +19877,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-DyjEKzGb.js",
+        "/assets/decoder-analysis.worker-DHon7vJw.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -20635,7 +21103,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-DyjEKzGb.js",
+          "/assets/decoder-analysis.worker-DHon7vJw.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -22914,17 +23382,12 @@ function bodyRsaLines(r, facts, hit) {
   return out;
 }
 function renderBodySection(r) {
-  const has = r.postData !== void 0;
-  if (!has && !r.postDataTruncated && !/^(POST|PUT|PATCH)$/i.test(r.method)) return null;
-  const { box, body } = reqSection("请求体", "Content-Type、长度、写法（拆成了字段，还是整段是一个值）、像不像 RSA 密文；加密方式、加密位置点上面「加密字段」里的字段看");
-  const ct = contentTypeOf(r);
-  if (!has) {
-    if (ct) body.appendChild(provHead("info", "Content-Type", ct));
-    body.appendChild(provLine("info", r.postDataTruncated ? "正文太大，没有随请求记录下来" : "没有正文"));
-    return box;
-  }
   const text = r.postData;
+  if (text === void 0 || !text.trim()) return null;
+  const ct = contentTypeOf(r);
   const facts = bodyFacts(text, ct);
+  if (facts.kind === "form" || facts.kind === "json") return null;
+  const { box, body } = reqSection("请求体", "Content-Type、长度、写法（整段是一个值，不是 key=value 字段）、像不像 RSA 密文；加密方式、加密位置点上面「加密字段」里的字段看");
   const said = facts.ctSays === "form" ? "表单" : facts.ctSays === "json" ? "JSON" : "";
   body.appendChild(provHead("info", "Content-Type", ct ?? "页面没写", said ? { hint: "写的是 " + said + "，正文却不是：整段按一个值看，没有按 " + said + " 拆" } : {}));
   body.appendChild(provHead("info", "长度", facts.chars + (facts.kind === "binary" ? " 个字节" : " 个字符") + (r.postDataTruncated ? "（只记下了前 32 KB）" : "")));
@@ -24888,7 +25351,7 @@ function riverSection(r) {
         kids.push(bodyBlock(page.html, { plain: true }));
         kids.push(copyLine("复制 412 的 HTML", () => page.html));
       } else kids.push(provLine("warn", "412 的正文没取到（返回头到了，正文是空的）：刷新页面，等挑战页重新出现"));
-      kids.push(actionLink("导出这一轮", "导出成一个目录（seed.html、seed.header、challenge.js、round.json，种子 Cookie 的值单独放在 round.secret.json）：python main.py --round <目录>", () => {
+      kids.push(actionLink("导出这一轮", "导出成一个目录（" + [ROUND_FILE.html, ROUND_FILE.header, ROUND_FILE.bundle, ROUND_FILE.meta].join("、") + "，种子 Cookie 的值单独放在 " + ROUND_FILE.secret + "）：python main.py --round <目录>", () => {
         void exportRound(page);
       }));
     } else if (rs.ts || rs.guard.length) kids.push(provEvidence("页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值" + (rs.guard.length ? "，保护脚本 " + rs.guard.slice(0, 3).map((g2) => shortUrl(g2.url) + "（" + g2.size.toLocaleString() + " 个字符）").join("、") + "读它" : "") + "。HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发"));
@@ -26428,7 +26891,7 @@ function xorLeadLines(r, f, lead) {
   const out = [];
   const L = env.key.length;
   const segN = env.segs.length;
-  out.push(provHead("ok", "加密方式", "自定义编码：" + (env.sep ? "明文分 " + segN + " 段用 " + JSON.stringify(env.sep) + " 连起来，" : "") + "逐字符和 " + L + " 个字符的密钥循环异或，再 Base64（不是 AES、MD5、HMAC 这类标准算法）"));
+  out.push(provHead("ok", "加密方式", "自定义编码：" + (env.sep ? "明文分 " + segN + " 段用 " + JSON.stringify(env.sep) + " 连起来，" : "") + "逐字符和 " + L + " 个字符的密钥循环异或，再 Base64"));
   const canon2 = env.literal ? { text: env.literal.text, shift: env.literal.shift } : w?.hidden ? { text: w.hidden.canon, shift: w.hidden.shift } : { text: env.key, shift: 0 };
   const idx = canon2.shift ? "(i + " + canon2.shift + ") % " + L : "i % " + L;
   out.push(provLine("info", "这个值 = Base64(明文 ⊕ 密钥)：明文第 i 个字符和密钥第 " + idx + " 个字符异或（i 从 0 数）。" + (env.utf8 ? "外层 Base64 是先 encodeURIComponent、再把 %XX 还原成字节的写法（等于 UTF-8 的 Base64）" : "")));
@@ -26442,8 +26905,6 @@ function xorLeadLines(r, f, lead) {
     out.push(provClick(provHead("ok", "写入位置", what + "——" + spot.text + (w.module ? "，webpack 模块 " + w.module : "") + "（点这里定位）"), "在代码里定位这个函数", spot.jump));
     const by = [...new Set(w.anchors.map((a) => a.kind === "number" ? "写死的数 " + a.text : a.kind === "name" ? "字段名 " + JSON.stringify(a.text) : "用同一个密钥藏起来的字段名 " + JSON.stringify(a.text) + "（解出来是 " + f.field + "）"))];
     out.push(provEvidence("依据：" + by.join("、") + " 都在这个函数里", { hide: true }));
-    out.push(provLine("info", "拼这个值的代码（字符表拼出来的名字已换回字面量）："));
-    out.push(bodyBlock(w.code, { plain: true }));
   } else {
     out.push(provHead("warn", "写入位置", "不确定", { hint: "算法和明文是从这一页的值反推出来的；已加载的脚本里没找到拼它的代码（时间那段减去的数、字段名），或者找到的不止一处、分不出是哪一处" }));
   }
@@ -27281,7 +27742,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-DyjEKzGb.js",
+        "/assets/decoder-analysis.worker-DHon7vJw.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
