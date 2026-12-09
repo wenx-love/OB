@@ -282,9 +282,10 @@ const pathOnly = (p: string): string => p.replace(/[?#].*$/, '');
 
 /**
  * period：验过的地方（由路径推出密钥的位置、核对上的段的位置）在密钥的同一位上相差的公约数正好是密钥长度——
- * 循环长度真的是 L，不是 2L、3L（那样的话没验过的那一半可能不一样）
+ * 循环长度真的是 L，不是 2L、3L（那样的话没验过的那一半可能不一样）。
+ * proofAt：segs 里的各段在请求里核对上了没有（和 segs 同序）
  */
-interface Judged { plains: (string | null)[]; sep: string | null; segs: { text: string; role: EnvelopeRole }[]; proofs: number; checks: number; period: boolean; low: boolean; strong: number }
+interface Judged { plains: (string | null)[]; sep: string | null; segs: { text: string; role: EnvelopeRole }[]; proofAt: boolean[]; proofs: number; checks: number; period: boolean; low: boolean; strong: number }
 
 /**
  * 拿一个密钥解各次请求：都是可见字符、都含自己的接口路径才往下看；分段、认每一段。
@@ -390,7 +391,181 @@ function judge(cs: Cipher[], samples: EnvelopeSample[], key: number[], numbers: 
   const low = new Set(key).size <= 2 && (L === 1 || L >= 4);
   const strong = !whole ? 0 : judged.filter((x) => x.proof && (x.role.kind === 'field' || x.role.kind === 'fields-b64') && x.text.length >= 14).length;
   // 路径两边不是边界时，重复推出也不算（54 第四轮复核后的批量：3 位的错密钥把 /login 摆在 .abbnuntV1/login 里，只凭重复推出就认了）
-  return { plains, sep, segs: judged.map(({ text, role }) => ({ text, role })), proofs: whole ? judged.filter((x) => x.proof).length : 0, checks: whole ? checks : 0, period: evidence().g === L, low, strong };
+  return { plains, sep, segs: judged.map(({ text, role }) => ({ text, role })), proofAt: judged.map((x) => x.proof), proofs: whole ? judged.filter((x) => x.proof).length : 0, checks: whole ? checks : 0, period: evidence().g === L, low, strong };
+}
+
+/** 整圈数查到多少位（见 covers）：两圈之外，密钥短时三圈、四圈……不超过这么多位的也要盖住 */
+const ROUNDS_UPTO = 20;
+/** 时间值的低位（见 covers）：这一位错了两次的时间差被拉开的量，要有解出来的抖动的这么多倍才放过 */
+const TIGHT = 20;
+/** 发请求比算时间晚，认到多少毫秒（时间戳「早 60 秒以内」的那个 60 秒） */
+const LAG_MAX = 60_000;
+const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/**
+ * 核对过的位置盖不盖得住这个密钥的每一位（L：密钥长度；j：judge 给这个密钥的结果）。
+ * 2026-12-09 用户：「核对位置要盖住密钥两圈每位，否则不给值」。
+ *
+ * 真密钥可以是「近似周期」的——两圈只差一位（983676384 983636384）。短的那一圈在核对得到的地方处处对得上，
+ * 错的那一位只落在核对不了的字符上：kw= 这样的前缀、请求里没有的词、时间值的低位、分隔符。judge 的 period 只看
+ * 「验过的位置相差的公约数是 L」，两圈里的第二圈有没有每一位都被验过，它不看。
+ * 这里把各次明文的列按 M 取余（M = 2L；密钥短时还有 3L、4L……到 ROUNDS_UPTO 位为止：真密钥 ababababababaaab 给出 ab，
+ * 是 8 圈里错一位），每个余数上都要有一列核对过——那一位密钥要是错的，这一列就对不上。
+ *
+ * 核对过的列：
+ *   - 接口路径（明文里的每一处）；
+ *   - 请求自己的参数值、「名字=值」（4 个字符以上、两边不是字母数字）；逐字对上的段（field、fields-b64）；
+ *   - 时间戳：这一位换成别的数字，就落到「比发请求早 60 秒以内、晚 3 秒以内」之外的那几位（10 万毫秒以上的位都是；
+ *     1 万毫秒那一位只在换不了的时候是：它是 0、请求又只晚了几秒）。没算成时间戳（各次早的秒数差得多、只有一个请求又早了
+ *     3 秒以上）但各次都落在这个范围里的 13 / 10 位数，高位一样算；
+ *   - 时间减常数、脚本里写着那个数：万秒以上的位（差出 10 分钟就不认这个数了）。
+ *   时间值开头的 0 不算数位（页面写出来的数开头没有 0；错的密钥把紧挨着的分隔符解成 0 时数值不变）。
+ * 按余数看的：
+ *   - 时间值：两次请求里这一位密钥碰到的是不同的数位，它错了两次「发请求的时间 − 这一段」的差会被拉开（minDiff）；
+ *     拉开的比 60 秒加上解出来的抖动还多，就是核对过；
+ *   - 分隔符：它所在的一串（中间是空段、连着的几处）前一列、后一列都核对过，而且同一个字符还落在别的余数上
+ *     （这一位错了的话两处解不成同一个字符）。::::: 这样分不清哪两个字符是一处的不算。
+ * 参数的 Base64 最后一个字符的低几位解码时用不到：那几位不是 0 的（写法不规范），就是错的密钥解出来的，不给。
+ *
+ * 两处核对不了、照样放过的（现有的测试要它们给值；按字面的规则它们该是 null，要不要收由用户定）：
+ *   - 一个字符的分隔符只落在一个余数上、两边都核对过、另有核对上的段：放过。「/v2/search|时间戳|kw=phone」配 7 位的密钥，
+ *     两个 | 正好相隔 14 列（两条测试）。真密钥是两圈、错的那一位正好是分隔符那一位时，会把 | 给成 }；
+ *   - 一个余数上只有时间值的数字和分隔符，各次请求里碰到的数位不同、解出来的各次时间差又很齐（抖动不到被拉开量的 1/TIGHT）：放过。
+ *     七麦线上那两个值的第 28～30 列只有时间值 10 万毫秒以下的位（真脚本那条测试），解出来的抖动是 1 毫秒。
+ * 不在这条规则里的：真密钥超过 ROUNDS_UPTO 位、给出来的那一圈又不是它的一半的（8 位、6 位的密钥，真的是 24 位），照样会给错。
+ *
+ * 量的（39，2026-12-09；改前 → 改后，对 / 错）：
+ *   - cf 的两批对抗（各 40000 例、各 4 组种子）：W1 5764/9、5762/5、5764/12、5841/8 → 5397/0、5375/0、5380/0、5458/0；
+ *     W3 8180/121、8323/141、8340/118、8374/118 → 5804/0、5862/0、5914/0、5994/0；
+ *   - cf 的批量：B 5207/0 → 4231/0，C 7013/1 → 3982/0，只有一个请求的 1750/0 → 1206/0（d3 的生成器那批 1688/1 → 1181/0，剩的那个 02020102 没了）；
+ *   - 七麦那种排法的对抗（参数的 Base64、路径、时间值、常量；6 组种子各 40000 例）：合计 95314/5949 → 71796/2，
+ *     剩的 2 例就是上面说的 24 位（只有 0、1、2 的密钥）；
+ *   - 只查两圈、不查更多圈：W1 那批还剩 7 例错、W3 那批 6 例（都是两三位的密钥，真密钥 8～18 位）。
+ * 只会把原来给的变成不给：null→对、null→错、对→错 都是 0。少给的那些，盖不住的那一位上多半是没核对上的时间值、
+ * 只有一个请求时时间戳的低位或分隔符、请求里没有的词。
+ */
+function covers(cs: Cipher[], samples: EnvelopeSample[], L: number, j: Judged): boolean {
+  const sep = j.sep;
+  const sepLen = sep?.length ?? 0;
+  const plains = cs.map((c) => j.plains[c.i]!);
+  const segsOf = plains.map((p) => (sep ? p.split(sep) : [p]));
+  // pin：核对过的列。sepAt：分隔符的第几个字符；clean：这一处分隔符没有和另一处交叠；flank：它那一串的前后两列都核对过。
+  // tExp、tSeg：核对上的时间值里这一位的权重（10 的几次方毫秒）、是第几段
+  const cols = plains.map((p) => ({ n: p.length, pin: new Uint8Array(p.length), sepAt: new Int8Array(p.length).fill(-1), clean: new Uint8Array(p.length), flank: new Uint8Array(p.length), tExp: new Int8Array(p.length).fill(-1), tSeg: new Int16Array(p.length).fill(-1) }));
+  const alnum = (ch: string | undefined): boolean => !!ch && /[A-Za-z0-9]/.test(ch);
+  // 时间戳的第 k 位（权重 w 毫秒）换成别的数字都落到范围之外
+  const fixed = (g: string, k: number, w: number, lag: number): boolean => {
+    const d = g.charCodeAt(k) - 48;
+    for (let e = 0; e <= 9; e++) { if (e === d) continue; const alt = lag - (e - d) * w; if (alt >= -3000 && alt <= LAG_MAX) return false; }
+    return true;
+  };
+  // 没核对上的段：各次都是 13 位（毫秒）或 10 位（秒）的数、都落在各自发请求的时间前后：它的单位，不是的 0
+  const stampLike = j.segs.map((_, idx) => {
+    if (j.proofAt[idx]) return 0;
+    const gs = segsOf.map((s) => s[idx]);
+    if (!gs.every((g) => typeof g === 'string' && isDigits(g) && g.length === gs[0].length)) return 0;
+    const ms = gs[0].length === 13 ? 1 : gs[0].length === 10 ? 1000 : 0;
+    return ms && cs.every((c, i) => { const lag = samples[c.i].time - Number(gs[i]) * ms; return lag >= -3000 && lag <= LAG_MAX; }) ? ms : 0;
+  });
+  let broken = false;
+  cs.forEach((c, ci) => {
+    const p = plains[ci];
+    const col = cols[ci];
+    const s = samples[c.i];
+    for (let pos = p.indexOf(c.path); pos >= 0; pos = p.indexOf(c.path, pos + 1)) col.pin.fill(1, pos, pos + c.path.length);
+    for (const f of [...s.query, ...s.body]) for (const v of [f.value, f.name + '=' + f.value]) {
+      if (v.length < 4) continue;
+      for (let pos = p.indexOf(v); pos >= 0; pos = p.indexOf(v, pos + 1)) if (!alnum(p[pos - 1]) && !alnum(p[pos + v.length])) col.pin.fill(1, pos, pos + v.length);
+    }
+    const segs = segsOf[ci];
+    let off = 0;
+    segs.forEach((g, idx) => {
+      const role = j.segs[idx]?.role;
+      if (role && j.proofAt[idx]) {
+        if (role.kind === 'field' || role.kind === 'fields-b64') {
+          col.pin.fill(1, off, off + g.length);
+          if (role.kind === 'fields-b64') {
+            const data = g.replace(/=+$/, '');
+            const v = B64_CHARS.indexOf(data[data.length - 1] ?? 'A');
+            if (data.length % 4 === 2 ? (v & 15) !== 0 : data.length % 4 === 3 && (v & 3) !== 0) broken = true;
+          }
+        } else if (role.kind === 'stamp' || role.kind === 'time-offset') {
+          const ms = role.kind === 'stamp' && role.unit === '秒' ? 1000 : 1;
+          const lag = s.time - Number(g) * ms;
+          // 开头的 0 不算数位：页面写出来的数开头没有 0，错的密钥把紧挨着的分隔符解成 0 时数值不变（:: 解成 :0，分隔符成了 :）
+          const lead = /^0*(?=\d)/.exec(g)?.[0].length ?? 0;
+          for (let k = lead; k < g.length; k++) {
+            const w = 10 ** (g.length - 1 - k) * ms;
+            col.tExp[off + k] = Math.round(Math.log10(w));
+            col.tSeg[off + k] = idx;
+            if (role.kind === 'stamp' ? fixed(g, k, w, lag) : role.literal !== null && w >= 1e7) col.pin[off + k] = 1;
+          }
+        }
+      } else if (stampLike[idx]) {
+        const ms = stampLike[idx];
+        const lag = s.time - Number(g) * ms;
+        for (let k = 0; k < g.length; k++) if (fixed(g, k, 10 ** (g.length - 1 - k) * ms, lag)) col.pin[off + k] = 1;
+      }
+      off += g.length;
+      if (idx < segs.length - 1) { for (let k = 0; k < sepLen; k++) col.sepAt[off + k] = k; off += sepLen; }
+    });
+  });
+  if (broken) return false;
+  if (sep) cols.forEach((col, ci) => {
+    const p = plains[ci];
+    for (let a = 0; a < col.n; a++) {
+      if (col.sepAt[a] !== 0) continue;
+      const next = p.indexOf(sep, a + 1);
+      if (next < 0 || next >= a + sepLen) col.clean.fill(1, a, a + sepLen);
+    }
+    for (let a = 0; a < col.n; a++) {
+      if (col.sepAt[a] !== 0 || (a > 0 && col.sepAt[a - 1] >= 0)) continue; // 只看一串的开头
+      let end = a;
+      let clean = true;
+      while (end < col.n && col.sepAt[end] === 0) { if (!col.clean[end]) clean = false; end += sepLen; }
+      if (clean && a >= 1 && end < col.n && col.pin[a - 1] && col.pin[end]) col.flank.fill(1, a, end);
+    }
+  });
+  // 核对上的时间段 → 各次请求「发请求的时间 − 这一段」最大和最小差多少毫秒（解出来的抖动）
+  const jitter = new Map<number, number>();
+  j.segs.forEach((x, idx) => {
+    if (!j.proofAt[idx] || (x.role.kind !== 'stamp' && x.role.kind !== 'time-offset')) return;
+    const ms = x.role.kind === 'stamp' && x.role.unit === '秒' ? 1000 : 1;
+    const ds = cs.map((c, ci) => samples[c.i].time - Number(segsOf[ci][idx]) * ms);
+    jitter.set(idx, Math.max(...ds) - Math.min(...ds));
+  });
+  // 两次请求里同一位密钥碰到时间值的 10^a、10^b 毫秒那一位（-1：没碰到）：这一位错了，两次的差至少被拉开这么多毫秒
+  const minDiff = (a: number, b: number): number => (a < b ? minDiff(b, a) : a === b ? 0 : b < 0 ? 10 ** a : a - b === 1 ? 10 ** b : 10 ** a - 9 * 10 ** b);
+  const span = Math.max(...cols.map((c) => c.n));
+  const proven = (M: number): boolean => {
+    // 分隔符的第 k 个字符落在哪些余数上
+    const sepRes: Set<number>[] = Array.from({ length: sepLen }, () => new Set<number>());
+    for (const c of cols) for (let a = 0; a < c.n; a++) if (c.sepAt[a] >= 0 && c.clean[a]) sepRes[c.sepAt[a]].add(a % M);
+    for (let r = 0; r < Math.min(M, span); r++) {
+      let ok = false;
+      let onlySep = true;
+      let onlySepTime = true;
+      for (const c of cols) for (let a = r; a < c.n; a += M) {
+        if (c.pin[a]) ok = true;
+        if (c.sepAt[a] < 0) { onlySep = false; if (c.tExp[a] < 0) onlySepTime = false; }
+        else if (c.flank[a] && (sepRes[c.sepAt[a]].size > 1 || (sepLen === 1 && j.proofs > 0))) ok = true;
+      }
+      if (ok) continue;
+      let tight = false;
+      if (cols.length >= 2) for (const [sg, jit] of jitter) {
+        // 各次请求里这一位密钥碰到的这个时间值的数位（一次碰到两位的取高的）
+        const tops = cols.map((c) => { let t = -1; for (let a = r; a < c.n; a += M) if (c.tSeg[a] === sg && c.tExp[a] > t) t = c.tExp[a]; return t; });
+        let pull = 0;
+        for (let x = 0; x < tops.length; x++) for (let y = x + 1; y < tops.length; y++) pull = Math.max(pull, minDiff(tops[x], tops[y]));
+        if (pull > LAG_MAX + jit) ok = true;
+        if (pull > 0 && pull >= TIGHT * (jit + 1)) tight = true;
+      }
+      if (!ok && !(tight && onlySepTime && !onlySep)) return false;
+    }
+    return true;
+  };
+  for (let M = 2 * L; M === 2 * L || M <= ROUNDS_UPTO; M += L) if (!proven(M)) return false;
+  return true;
 }
 
 /**
@@ -508,6 +683,10 @@ export function xorEnvelope(samples: EnvelopeSample[], o: { literals?: readonly 
     //   只有一个请求，没有别的请求可以对；只有两种字符的密钥，核对一个字符只值 1 比特。cf 量的单请求那批（7200 例）里
     //   给错的 4 个密钥有 3 个是这种（"10" 两个、"ab" 一个）。只有一种字符的（一位的密钥）不在内：路径的每个字符都要异或出同一个值
     if (cs.length === 1 && new Set(pick.key).size === 2) return null;
+    // 2026-12-09 用户：「核对位置要盖住密钥两圈每位，否则不给值」（covers）。密钥就是脚本里写着的字面量（或它的轮换）时不查：
+    //   一圈多长是脚本自己写着的（R3 那条测试要它给值）。只有一两种字符的密钥照样查：1010、abab 这样的串脚本里碰巧就有
+    const written = !pick.j.low && (pick.how === 'literal' || !!literalOf(pick.key, literals));
+    if (!written && !covers(cs, samples, pick.key.length, pick.j)) return null;
     return {
       outer: url ? 'base64url' : 'base64',
       utf8,
