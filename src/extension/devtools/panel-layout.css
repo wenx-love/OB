@@ -136,6 +136,10 @@ body { overflow: hidden; }
 .req-prov-line.info[data-role='head'] .req-prov-label { color: #1f2328; }
 .req-prov-line .req-prov-hint { margin-left: 4px; font-size: 11px; color: #7d8590; }
 .req-prov-line[data-role='ev'] { color: #6e7781; font-size: 11px; }
+/* 2026-12-09 用户：瑞数一节「只要分析流程」「每一步要干什么，要怎么做，说清楚」。每一步一个标题条，下面「干什么」「怎么做」，再是「这次看到的」（panel.ts 的 riverStep） */
+.req-prov-line.river-step { margin-top: 14px; padding: 3px 8px; font-weight: 700; color: #1f2328; background: #f6f8fa; border-left: 3px solid #0969da; border-radius: 0 4px 4px 0; }
+.req-prov-line.river-sub { padding-left: 11px; }
+.req-prov-line.river-seen { margin-top: 4px; padding-left: 11px; font-size: 11px; color: #8c959f; }
 /* 参数框（panel.ts 的 paramBox）：密钥、IV 这类参数一起放在一个框里，一个参数一行——左边名字，右边上面是值、下面小字是长度、十六进制、来历 */
 .req-params { margin: 5px 0 6px; padding: 2px 10px; background: #fafbfc; border: 1px solid #dfe5ec; border-left: 3px solid #9db7d5; border-radius: 4px; }
 .req-params > .req-prov-line { display: grid; grid-template-columns: minmax(44px, max-content) 1fr; column-gap: 10px; align-items: baseline; margin: 0; padding: 6px 0; line-height: 1.5; }
