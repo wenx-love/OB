@@ -55589,9 +55589,90 @@ const EL_QUERY = /* @__PURE__ */ new Set(["contains", "compareDocumentPosition",
 const EL_SAFE_CALLS = /* @__PURE__ */ new Set(["addEventListener", "removeEventListener", "getAttribute", "hasAttribute", "remove"]);
 const JS_TYPE = /^(?:(?:text|application)\/(?:x-)?(?:javascript|ecmascript)|text\/jscript|module)?$/;
 const BAD_SCHEMES = ["javascript:", "data:", "blob:"];
-const HTML_SINKS = /* @__PURE__ */ new Set(["innerHTML", "outerHTML", "srcdoc"]);
-const URL_SINKS = /* @__PURE__ */ new Set(["href", "src", "action", "formAction", "location"]);
-const URL_ATTRS = /* @__PURE__ */ new Set(["src", "href", "action", "formaction", "data"]);
+const CLOSED_GLOBALS = /* @__PURE__ */ new Set([
+  ...[...LIB_ROOTS].filter((x) => x !== "Function" && x !== "Reflect"),
+  "Math",
+  "JSON",
+  "Date",
+  "String",
+  "Number",
+  "Boolean",
+  "Array",
+  "Object",
+  "RegExp",
+  "Symbol",
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "Promise",
+  "BigInt",
+  "Int8Array",
+  "Uint8Array",
+  "Uint8ClampedArray",
+  "Int16Array",
+  "Uint16Array",
+  "Int32Array",
+  "Uint32Array",
+  "Float32Array",
+  "Float64Array",
+  "BigInt64Array",
+  "BigUint64Array",
+  "ArrayBuffer",
+  "DataView",
+  "TextEncoder",
+  "TextDecoder",
+  "parseInt",
+  "parseFloat",
+  "isNaN",
+  "isFinite",
+  "encodeURI",
+  "encodeURIComponent",
+  "decodeURI",
+  "decodeURIComponent",
+  "escape",
+  "unescape",
+  "btoa",
+  "atob",
+  "console",
+  "undefined",
+  "NaN",
+  "Infinity",
+  "Error",
+  "TypeError",
+  "RangeError",
+  "SyntaxError",
+  "ReferenceError",
+  "crypto",
+  "arguments"
+]);
+const CLOSED_DENY_NAMES = /* @__PURE__ */ new Set([
+  "constructor",
+  "__proto__",
+  "prepareStackTrace",
+  "captureStackTrace",
+  "getPrototypeOf",
+  "setPrototypeOf",
+  "getOwnPropertyDescriptor",
+  "getOwnPropertyDescriptors",
+  "getOwnPropertyNames",
+  "getOwnPropertySymbols",
+  "__lookupGetter__",
+  "__lookupSetter__",
+  "__defineGetter__",
+  "__defineSetter__",
+  "caller",
+  "eval",
+  "Function",
+  "setTimeout",
+  "setInterval",
+  "setImmediate",
+  "execScript",
+  "globalThis",
+  "window",
+  "self"
+]);
+const EXPORT_DENY = /* @__PURE__ */ new Set(["location", "document", "open", "name", "top", "parent", "frames", "opener", "history", "navigator", "status", "require", "module", "exports", "define"]);
 const DOM_CTORS = /^(?:HTML\w*Element|SVG\w*Element|Element|Node|EventTarget|Document|DocumentFragment|CharacterData|Text|ShadowRoot)$/;
 const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const DOC_PARTS = /* @__PURE__ */ new Set(["head", "body", "documentElement"]);
@@ -55637,7 +55718,7 @@ function factsOf(p) {
     unknownWrites: false,
     signs: false,
     libReplaced: false,
-    codeEntry: false,
+    closed: false,
     module: prog.node.sourceType === "module"
   };
   const keys = [];
@@ -56117,15 +56198,7 @@ function factsOf(p) {
     const ps = prefixes(p2);
     return !!ps && ps.every((x) => x.done && inertHtml(x.s));
   };
-  const safeAttr = (q, i) => {
-    const name = strOf(q.get(`arguments.${i}`))?.toLowerCase() ?? null;
-    if (name === null || name.startsWith("on")) return false;
-    const v = q.get(`arguments.${i + 1}`);
-    if (name === "srcdoc") return safeHtml(v);
-    return URL_ATTRS.has(name) || name.endsWith(":href") ? safeUrl(v) : true;
-  };
   const isDoc = (p2) => p2.isIdentifier({ name: "document" }) && unbound(p2, "document") || p2.isMemberExpression() && memberName$1(p2.node) === "document" && isGlobalObj(p2, p2.node.object);
-  const isLocation = (q, o) => libExports$2.isIdentifier(o, { name: "location" }) && unbound(q, "location") || libExports$2.isMemberExpression(o) && memberName$1(o) === "location";
   const connected = (p2, names, vars, depth = 0) => {
     const n = p2.node;
     if (!n || depth > 6) return false;
@@ -56284,19 +56357,42 @@ function factsOf(p) {
     });
     return true;
   };
-  const entryCall = (q) => {
-    const c = q.node.callee;
-    const arg = (i) => q.get(`arguments.${i}`);
-    const has0 = q.node.arguments.length > 0;
-    if (libExports$2.isImport(c) && !safeUrl(arg(0))) F.codeEntry = true;
-    if (libExports$2.isIdentifier(c, { name: "open" }) && unbound(q, "open") && has0 && !safeUrl(arg(0))) F.codeEntry = true;
-    if (!libExports$2.isMemberExpression(c) && !libExports$2.isOptionalMemberExpression(c)) return;
-    const m = memberName$1(c);
-    if (m === "insertAdjacentHTML" && !safeHtml(arg(1))) F.codeEntry = true;
-    if (m === "createContextualFragment" && !safeHtml(arg(0))) F.codeEntry = true;
-    if ((m === "assign" || m === "replace") && isLocation(q, c.object) && !safeUrl(arg(0))) F.codeEntry = true;
-    if (m === "open" && has0 && isGlobalObj(q, c.object) && !safeUrl(arg(0))) F.codeEntry = true;
-    if ((m === "setAttribute" || m === "setAttributeNS") && !safeAttr(q, m === "setAttributeNS" ? 1 : 0)) F.codeEntry = true;
+  let open = false;
+  const numKey = (p2, seen = /* @__PURE__ */ new Set(), depth = 0) => {
+    const n = p2.node;
+    if (!n || depth > 8) return false;
+    if (libExports$2.isNumericLiteral(n) || libExports$2.isBigIntLiteral(n) || libExports$2.isUpdateExpression(n)) return true;
+    if (libExports$2.isUnaryExpression(n)) return /^[-+~]$/.test(n.operator);
+    if (libExports$2.isBinaryExpression(n)) {
+      if (n.operator !== "+") return /^(?:-|\*|\/|%|\*\*|<<|>>|>>>|&|\||\^)$/.test(n.operator);
+      return numKey(p2.get("left"), seen, depth + 1) && numKey(p2.get("right"), seen, depth + 1);
+    }
+    if (libExports$2.isConditionalExpression(n)) return numKey(p2.get("consequent"), seen, depth + 1) && numKey(p2.get("alternate"), seen, depth + 1);
+    if (libExports$2.isSequenceExpression(n)) return numKey(p2.get(`expressions.${n.expressions.length - 1}`), seen, depth + 1);
+    if (!libExports$2.isIdentifier(n)) return false;
+    const b = p2.scope.getBinding(n.name);
+    if (!b || !b.path.isVariableDeclarator() || !libExports$2.isIdentifier(b.path.node.id)) return false;
+    const decl = b.path.parentPath;
+    if (decl?.parentPath && (decl.parentPath.isForInStatement() || decl.parentPath.isForOfStatement()) && decl.parentPath.node.left === decl.node) return false;
+    if (seen.has(b)) return true;
+    seen.add(b);
+    const init = b.path.get("init");
+    if (init.node && !numKey(init, seen, depth + 1)) return false;
+    return b.constantViolations.every((c) => c.isUpdateExpression() || c.isAssignmentExpression() && libExports$2.isIdentifier(c.node.left) && /^(?:=|\+=|-=|\*=|\/=|%=|<<=|>>=|>>>=|&=|\|=|\^=|\*\*=)$/.test(c.node.operator) && (c.node.operator !== "=" && c.node.operator !== "+=" || numKey(c.get("right"), seen, depth + 1)));
+  };
+  const closedGlobal = (q, name) => {
+    const up = q.parentPath;
+    if (up?.isUnaryExpression({ operator: "typeof" })) return true;
+    if (CLOSED_GLOBALS.has(name)) return true;
+    const mem = up?.isMemberExpression() && up.node.object === q.node ? memberName$1(up.node) : null;
+    if (name === "require") return !!up?.isCallExpression() && up.node.callee === q.node && up.node.arguments.length === 1 && libExports$2.isStringLiteral(up.node.arguments[0]);
+    if (name === "exports") return mem !== null;
+    if (name === "module") return mem === "exports";
+    if (name === "window" || name === "self" || name === "globalThis") {
+      const a = up?.parentPath;
+      return mem !== null && !CLOSED_GLOBALS.has(mem) && !CLOSED_DENY_NAMES.has(mem) && !EXPORT_DENY.has(mem) && !/^on/i.test(mem) && !!a?.isAssignmentExpression({ operator: "=" }) && a.node.left === up.node && !!a.parentPath?.isExpressionStatement();
+    }
+    return false;
   };
   const member = (q) => {
     const n = q.node;
@@ -56304,10 +56400,14 @@ function factsOf(p) {
     const w = written(q);
     if (w && printTarget(q, n.object)) F.printReplaced = true;
     const kk = k ?? (n.computed ? strOf(q.get("property")) : null);
-    if (w && kk !== null && (HTML_SINKS.has(kk) || URL_SINKS.has(kk))) {
-      const a = q.parentPath;
-      const v = a.isAssignmentExpression({ operator: "=" }) && a.node.left === n ? a.get("right") : null;
-      if (!(v ? HTML_SINKS.has(kk) ? safeHtml(v) : safeUrl(v) : a.isUnaryExpression({ operator: "delete" }))) F.codeEntry = true;
+    if (!open) {
+      if (kk !== null) {
+        if (CLOSED_DENY_NAMES.has(kk)) open = true;
+      } else if (n.computed && !numKey(q.get("property")) && !(libExports$2.isMemberExpression(n.property) && !n.property.computed && libExports$2.isIdentifier(n.property.object, { name: "Symbol" }) && unbound(q, "Symbol"))) open = true;
+      if (kk === "prototype" && libExports$2.isIdentifier(n.object) && unbound(q, n.object.name)) {
+        const up = q.parentPath;
+        if (!(up?.isMemberExpression() && up.node.object === n && memberName$1(up.node) !== null && !written(up))) open = true;
+      }
     }
     if (kk === "prototype") {
       const o = n.object;
@@ -56388,7 +56488,7 @@ function factsOf(p) {
     const c = q.node.callee;
     const args = q.node.arguments;
     if (q.isCallExpression() && libExports$2.isIdentifier(c, { name: "eval" })) F.dynamic = true;
-    entryCall(q);
+    if (libExports$2.isImport(c)) open = true;
     const name = libExports$2.isIdentifier(c) ? unbound(q, c.name) ? c.name : null : libExports$2.isMemberExpression(c) ? memberName$1(c) : null;
     if (name === "Function") code();
     if ((name === "setTimeout" || name === "setInterval" || name === "execScript" || name === "constructor") && stringish(args[0])) code();
@@ -56494,7 +56594,11 @@ function factsOf(p) {
   };
   const keyed = (q) => {
     const k = literalKey(q.node);
-    if (k !== null && HTML_SINKS.has(k) && q.parentPath?.isObjectExpression() && !(q.isObjectProperty() && safeHtml(q.get("value")))) F.codeEntry = true;
+    if (!open && k !== null && CLOSED_DENY_NAMES.has(k) && !(libExports$2.isClassMethod(q.node) && q.node.kind === "constructor")) open = true;
+    if (!open && q.isObjectProperty() && q.node.computed && q.parentPath?.isObjectPattern()) {
+      const key = strOf(q.get("key"));
+      if (key === null ? !numKey(q.get("key")) : CLOSED_DENY_NAMES.has(key)) open = true;
+    }
     if (k === "style") styleKey = true;
     if (k === "toString") toStringKey = true;
   };
@@ -56504,9 +56608,24 @@ function factsOf(p) {
     },
     CallExpression: call,
     NewExpression: call,
-    OptionalCallExpression: entryCall,
     MetaProperty(q) {
       if (q.node.meta.name === "new" && q.node.property.name === "target") newTarget = true;
+      if (q.node.meta.name === "import" && !(q.parentPath?.isMemberExpression() && q.parentPath.node.object === q.node && !q.parentPath.node.computed && !written(q.parentPath))) open = true;
+    },
+    ImportExpression() {
+      open = true;
+    },
+    StringLiteral(q) {
+      if (!open && CLOSED_DENY_NAMES.has(q.node.value)) open = true;
+    },
+    TemplateLiteral(q) {
+      if (!open && q.node.quasis.some((x) => CLOSED_DENY_NAMES.has(x.value.cooked ?? ""))) open = true;
+    },
+    // 封闭脚本：this 只在严格模式的函数里（类里面、"use strict"、模块），或者 ES 模块顶层
+    ThisExpression(q) {
+      if (open) return;
+      const fn = q.findParent((x) => x.isFunction() && !x.isArrowFunctionExpression() || x.isClassProperty() || x.isClassPrivateProperty() || x.isStaticBlock() || x.isClassAccessorProperty());
+      if (fn ? !q.isInStrictMode() : !F.module) open = true;
     },
     ObjectProperty: keyed,
     ObjectMethod: keyed,
@@ -56514,6 +56633,7 @@ function factsOf(p) {
     ClassProperty: keyed,
     Identifier(q) {
       const name = q.node.name;
+      if (!open && (q.isReferencedIdentifier() || written(q)) && unbound(q, name) && !closedGlobal(q, name)) open = true;
       if (name !== "eval" && name !== "Function" && name !== "Proxy" && !TIMERS.has(name) && !PRINT.has(name) || !q.isReferencedIdentifier() || !unbound(q, name)) return;
       if (name === "Proxy") proxy = true;
       if (PRINT.has(name)) {
@@ -56542,7 +56662,6 @@ function factsOf(p) {
       if (printTarget(q, q.node.left)) F.printReplaced = true;
       if (libExports$2.isIdentifier(q.node.left) && unbound(q, q.node.left.name)) {
         F.written.add(q.node.left.name);
-        if (q.node.left.name === "location" && !(q.node.operator === "=" && safeUrl(q.get("right")))) F.codeEntry = true;
         if (GLOBAL_FNS.has(q.node.left.name)) F.libReplaced = true;
       }
     },
@@ -56581,6 +56700,7 @@ function factsOf(p) {
   if (libWrites.some((x) => x.root !== "" && !replacedName(x.root) && !prog.scope.hasOwnBinding(x.root)) || [...GLOBAL_FNS].some((x) => F.writePrefixes.some((pre) => pre !== "" && x.startsWith(pre))) || [...LIB_FNS].some((x) => F.memberPrefixes.some((m) => m.root !== "" && m.root !== "exports" && m.root !== "module" && !replacedName(m.root) && x.startsWith(m.prefix)))) F.libReplaced = true;
   for (const f of afterAll) f();
   if (F.globalCodeRaw || F.dynamic || aliasWrite) F.signs = true;
+  F.closed = !open && !F.signs && !F.dynamic && !F.globalCodeRaw && !F.protoTouched && !setProto && !F.libReplaced;
   programFacts.set(prog.node, F);
   return F;
 }
@@ -56695,8 +56815,8 @@ function cryptoRead(r, b) {
 const primitiveInit = (n) => libExports$2.isStringLiteral(n) || libExports$2.isNumericLiteral(n) || libExports$2.isTemplateLiteral(n) || libExports$2.isBinaryExpression(n);
 const TOP_OBJ_PAGE = "写在经典脚本顶层的对象，页面上别的代码能改";
 const TOP_PRIM_PAGE = "写在经典脚本顶层的变量里，页面上别的代码能把它整个换掉";
-const TOP_CONST_PAGE = "写在经典脚本顶层，页面上别的代码读得到它所在的作用域";
 const TOP_OBJ_MODULE = "写在模块顶层的对象，只建一次、一直留着，拿到它的代码都能改";
+const TOP_OPEN = "脚本碰得到页面（全局对象、document、别的库、算不出名字的成员……），经它们跑的看不见的代码可能换掉用这个 IV 的函数";
 const pageSteps = /* @__PURE__ */ new WeakMap();
 const markSteps = (steps, m) => {
   if (!m) return;
@@ -56734,10 +56854,11 @@ function topLabel(b) {
   const prog = decl?.parentPath;
   if (!decl?.isVariableDeclaration() || !prog?.isProgram() || !b.path.isVariableDeclarator()) return null;
   const prim = primitiveValue(b);
-  if (prog.node.sourceType === "module" || cjsBefore(prog, decl.node)) return prim ? null : { why: TOP_OBJ_MODULE, prim: false };
+  const closed = factsOf(b.path).closed;
+  if (prog.node.sourceType === "module" || cjsBefore(prog, decl.node)) return !prim ? { why: TOP_OBJ_MODULE, prim: false } : closed ? null : { why: TOP_OPEN, prim: false };
   if (!prim) return { why: TOP_OBJ_PAGE, prim: false };
   if (decl.node.kind !== "const") return { why: TOP_PRIM_PAGE, prim: true };
-  return factsOf(b.path).codeEntry ? { why: TOP_CONST_PAGE, prim: true } : { why: "", prim: true };
+  return closed ? { why: "", prim: true } : { why: TOP_OPEN, prim: true };
 }
 function constInit(p, steps, ro = true) {
   let cur = p;
