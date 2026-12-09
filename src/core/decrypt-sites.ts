@@ -727,6 +727,25 @@ function factsOf(p: NodePath): ProgramFacts {
   const unbound = (q: NodePath, name: string): boolean => !q.scope.hasBinding(name, { noGlobals: true });
   const code = (): void => { F.globalCode = true; F.globalCodeRaw = true; };
   const codeIf = (ok: () => boolean): void => { F.globalCodeRaw = true; codeUnless.push(ok); };
+  /**
+   * (0, eval)("1")：间接调用全局的 eval，跑的是一个看得见、只有一个字面量的代码（数字、不带转义的引号串、true / false / null、void 0），什么也改不了。
+   * 只认这一种（2026-12-09）：模板串、拼接、变量、直接 eval、new Function、setTimeout(字符串) 照旧算；
+   * 脚本自己写过 eval（window.eval = …）、不认得的对象上有算出来的名字的写，照旧算跑字符串代码
+   */
+  const inertIndirectEval = (q: NodePath): boolean => {
+    const seq = q.parentPath;
+    if (!seq?.isSequenceExpression()) return false;
+    const xs = seq.node.expressions;
+    if (xs[xs.length - 1] !== q.node || !xs.slice(0, -1).every((x) => t.isLiteral(x) && !t.isTemplateLiteral(x))) return false;
+    const call = seq.parentPath;
+    if (!call?.isCallExpression() || call.node.callee !== seq.node || call.node.arguments.length !== 1) return false;
+    const a = call.node.arguments[0];
+    if (!t.isStringLiteral(a)) return false;
+    const src = a.value.trim().replace(/;$/, '').trim();
+    if (!/^(?:\d+(?:\.\d+)?|"[^"\\\r\n]*"|'[^'\\\r\n]*'|true|false|null|void 0)$/.test(src)) return false;
+    later.push(() => { if (replacedName('eval') || F.unknownWrites) code(); });
+    return true;
+  };
   const wp = (pre: string, fn = false): void => { F.writePrefixes.push(pre); if (!fn) F.plainWritePrefixes.push(pre); };
   /** 按名字、算出来的名字写过叫 name 的成员（哪个对象上都算） */
   const nameWritten = (name: string): boolean => F.written.has(name) || hits(name, F.writePrefixes) || F.memberPrefixes.some((m) => name.startsWith(m.prefix));
@@ -958,7 +977,9 @@ function factsOf(p: NodePath): ProgramFacts {
   const CRYPTO_ROOTS = new Set(['CryptoJS', 'sm4', 'smCrypto']);
   /**
    * 往 o 上按名字写成员 k：换的是库方法、内置函数的（CryptoJS.enc.Utf8.parse = …、window.unescape = …）记下来。
-   * require、import 来的库对象，往哪个成员上写都算（CryptoJS.enc.Utf8 = { … }、CryptoJS.algo.AES.createEncryptor = …）
+   * require、import 来的库对象，往哪个成员上写都算（CryptoJS.enc.Utf8 = { … }、CryptoJS.algo.AES.createEncryptor = …）。
+   * 已知局限（2026-12-09 用户定）：来历解析不了的对象（随便一个函数调用的结果、形参）上按名字写 parse / stringify 不算换了库，函数里的 IV 照样定了；
+   * 一律降级会让真实打包脚本里大批函数内的 IV 从定了变成可能
    */
   const libWrite = (o: NodePath, k: string | null): void => {
     if (isGlobalObj(o, o.node)) { if (k !== null && GLOBAL_FNS.has(k)) F.libReplaced = true; return; }
@@ -1320,10 +1341,10 @@ function factsOf(p: NodePath): ProgramFacts {
         return;
       }
       if (name !== 'eval' && name !== 'Function') return;
-      // 不是直接调用的 eval：var e = eval、(0, eval)(…)、[eval][0](…)
+      // 不是直接调用的 eval：var e = eval、(0, eval)(…)、[eval][0](…)。(0, eval)("1") 这种跑的是看得见、只有字面量的代码，什么也改不了，不算
       if (name === 'eval') {
         const up = q.parentPath;
-        if (!(up?.isCallExpression() && up.node.callee === q.node)) code();
+        if (!(up?.isCallExpression() && up.node.callee === q.node) && !inertIndirectEval(q)) code();
         return;
       }
       // Function 拿去用了：var F = Function、Reflect.construct(Function, …)、Function.call(…)（Vue 组件 props 的类型不算）
@@ -1509,7 +1530,7 @@ function cryptoRead(r: NodePath, b?: Binding): boolean {
     const root = aliasRoot(pp, name);
     if (root === null) return false;
     // 顶层变量里放的对象（IV 已经标「可能」）：链头被写过不算数（同一个文件里的 crypto-js 自己写 root.CryptoJS = …）
-    if (b && topLabel(b)) return !F.written.has('stringify') && !F.memberPrefixes.some((m) => (m.root === '' || root === '' || m.root === root) && 'stringify'.startsWith(m.prefix));
+    if (b && topLabel(b)?.why) return !F.written.has('stringify') && !F.memberPrefixes.some((m) => (m.root === '' || root === '' || m.root === root) && 'stringify'.startsWith(m.prefix));
     if (replacedMember(F, root, 'stringify')) return false;
     // 经别名换了链头才认的：不认得的对象上有算出来的名字的写，就照 ec47d5d 不认
     return root === name || !replacedMember(F, name, 'stringify') || !F.unknownWrites;
@@ -1535,22 +1556,25 @@ function cryptoRead(r: NodePath, b?: Binding): boolean {
 const primitiveInit = (n: t.Node): boolean => t.isStringLiteral(n) || t.isNumericLiteral(n) || t.isTemplateLiteral(n) || t.isBinaryExpression(n);
 
 /**
- * 经典脚本顶层 const 放字符串、数字的标不标「可能」。2026-12-08 用户的表按字面是「可能」；
- * const 的绑定改不了（别的脚本重新声明会 SyntaxError），等用户定，要标「定了」把这里改成 false
+ * 经典脚本顶层 const 放字符串、数字的标不标「可能」。2026-12-09 用户定：标「定了」（const 的绑定改不了，别的脚本重新声明会 SyntaxError、赋值会 TypeError）。
+ * 脚本里有改写迹象的照样不给值：看不见的那段代码改不了 const，可它能把用这个 IV 的函数、库换掉
  */
-const CONST_PRIM_MAYBE = true;
+const CONST_PRIM_MAYBE = false;
 /** (d) 的原因 */
 const TOP_OBJ_PAGE = '写在经典脚本顶层的对象，页面上别的代码能改';
 const TOP_PRIM_PAGE = '写在经典脚本顶层的变量里，页面上别的代码能把它整个换掉';
 const TOP_CONST_PAGE = '写在经典脚本顶层，页面上别的代码读得到它所在的作用域';
 const TOP_OBJ_MODULE = '写在模块顶层的对象，只建一次、一直留着，拿到它的代码都能改';
-/** 求值时跨过的顶层变量（constInit、memberValue 记；declaredOptions 看 iv 的那份和选项对象的那份）：原因，prim 是经典脚本顶层 var / let 放的字符串、数字 */
+/**
+ * 求值时跨过的顶层变量（constInit、memberValue 记；declaredOptions 看 iv 的那份和选项对象的那份）：why 是标「可能」的原因（空的不标，定了）；
+ * prim 是经典脚本顶层放的字符串、数字（var / let，还有不标「可能」的 const），脚本里有改写迹象就不给值
+ */
 type TopMark = { why: string; prim: boolean };
 const pageSteps = new WeakMap<string[], TopMark>();
 const markSteps = (steps: string[], m: TopMark | null): void => {
   if (!m) return;
   const had = pageSteps.get(steps);
-  pageSteps.set(steps, had ? { why: had.why, prim: had.prim || m.prim } : m);
+  pageSteps.set(steps, had ? { why: had.why || m.why, prim: had.prim || m.prim } : m);
 };
 /** 只赋值一次的变量的初值（经 var a = b 转手的看最后那个）是字符串、数字这种原始值 */
 function primitiveValue(b: Binding): boolean {
@@ -1588,7 +1612,8 @@ function cjsBefore(prog: NodePath<t.Program>, decl: t.Node): boolean {
 /**
  * 2026-12-08 用户定的 (d)，两个轴：
  * - 模块（ES 模块，或者 cjsBefore 认出的 CommonJS）：顶层变量放对象的标「可能」，放字符串、数字的标定了；
- * - 经典脚本：顶层的 var / let 都标「可能」（放字符串、数字的，脚本里有改写迹象就不给值）；const 放对象的标「可能」，放原始值的看 CONST_PRIM_MAYBE。
+ * - 经典脚本：顶层的 var / let 都标「可能」（放字符串、数字的，脚本里有改写迹象就不给值）；const 放对象的标「可能」，放原始值的看 CONST_PRIM_MAYBE
+ *   （2026-12-09 起不标「可能」，有改写迹象照样不给值）。
  * 函数里的变量每次调用新建，不算
  */
 function topLabel(b: Binding): TopMark | null {
@@ -1599,7 +1624,7 @@ function topLabel(b: Binding): TopMark | null {
   if (prog.node.sourceType === 'module' || cjsBefore(prog, decl.node)) return prim ? null : { why: TOP_OBJ_MODULE, prim: false };
   if (!prim) return { why: TOP_OBJ_PAGE, prim: false };
   if (decl.node.kind !== 'const') return { why: TOP_PRIM_PAGE, prim: true };
-  return CONST_PRIM_MAYBE ? { why: TOP_CONST_PAGE, prim: false } : null;
+  return CONST_PRIM_MAYBE ? { why: TOP_CONST_PAGE, prim: false } : { why: '', prim: true };
 }
 
 /**
@@ -1918,12 +1943,16 @@ function declaredOptions(p: NodePath<t.CallExpression>): DeclaredOptions | undef
     if (bytes.length > bs) { bytes = bytes.slice(0, bs); steps.push('CryptoJS 只用开头的 ' + bs + ' 个字节'); }
     else if (bytes.length < bs) { bytes = [...bytes, ...new Array<number>(bs - bytes.length).fill(0)]; steps.push('不到 ' + bs + ' 个字节，CryptoJS 在右边补 0'); }
   }
-  const mark = pageSteps.get(steps) ?? pageSteps.get(optSteps);
+  const m1 = pageSteps.get(steps), m2 = pageSteps.get(optSteps);
+  const mark = m1 ?? m2;
+  const why = m1?.why || m2?.why;
   const facts = factsOf(p);
-  // 换掉了库方法、内置函数：哪种 IV 都可能被改出别的值；经典脚本顶层 var / let 放的字符串、数字，脚本里有改写迹象：不给值
+  // 换掉了库方法、内置函数：哪种 IV 都可能被改出别的值；经典脚本顶层放的字符串、数字（var / let / const），脚本里有改写迹象：不给值。
+  // 已知局限（2026-12-09 用户定，P2，既有问题、不是这一轮带进来的）：函数里的局部 IV 不看改写迹象。看不见的代码（字符串代码、往 script 元素里写的代码）
+  // 换掉 encrypt 或库函数时，这里照样给值、标定了，值可能是错的（5d 的对抗里函数内局部两行 96 例，ef510a0 上一样）
   if (facts.libReplaced || (mark?.prim && facts.signs)) return { ...out, iv: null };
   out.iv = { bytes, ...(r.text !== undefined ? { text: r.text } : {}), steps: ivP.isIdentifier() ? steps : [show(ivP.node), ...steps], at: ivP.node.start ?? p.node.start!,
-    ...(mark ? { maybe: mark.why } : {}) };
+    ...(why ? { maybe: why } : {}) };
   return out;
 }
 
