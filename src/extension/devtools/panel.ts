@@ -3601,21 +3601,18 @@ function bodyRsaLines(r: NetworkRequestInfo, facts: BodyFacts, hit: BodyRsa | nu
  * 2026-12-08 用户（birdreport 的 activity/search：Content-Type 写的是表单，正文整段是 RSA 密文的 Base64，原来按表单拆开，详情里没有正文这一项）：
  * 「POST 请求体即使不是 key=value 表单，也要有“请求体”区域」「显示 Content-Type、原始长度、是否 Base64、是否像 RSA 密文、是否为原始字符串而非字段」
  * 「RSA 公钥密文不要尝试私钥解密，明确写“公钥加密，无明文”」。
- * 带正文的请求（和 POST、PUT、PATCH 没带正文的）都有这一节：Content-Type、长度、写法（拆成了字段，还是整段是一个值、什么编码）、像不像 RSA 密文、正文本身。
+ * 2026-12-09 用户（七麦登录，表单正文 username=…&password=…）：「不需要请求体这栏」；问了范围，用户选「只去掉拆成字段的」：
+ * 拆成了字段的正文（表单、JSON，字段上面已经列了）和没有正文的（正文太大没记下来的，上面字段那一节已经写了）都没有这一节。
+ * 整段是一个值的（整段密文、二进制、一段文字）照旧有：Content-Type、长度、写法、像不像 RSA 密文、正文本身。
  * 加密方式、加密位置照旧点「加密字段」里的字段看。像不像 RSA 要和脚本里的密钥比（Worker 里），等「返回内容」那一节开始之后再比（见 bodyRsaOf）
  */
 function renderBodySection(r: NetworkRequestInfo): HTMLElement | null {
-  const has = r.postData !== undefined;
-  if (!has && !r.postDataTruncated && !/^(POST|PUT|PATCH)$/i.test(r.method)) return null;
-  const { box, body } = reqSection('请求体', 'Content-Type、长度、写法（拆成了字段，还是整段是一个值）、像不像 RSA 密文；加密方式、加密位置点上面「加密字段」里的字段看');
+  const text = r.postData;
+  if (text === undefined || !text.trim()) return null;
   const ct = contentTypeOf(r);
-  if (!has) {
-    if (ct) body.appendChild(provHead('info', 'Content-Type', ct));
-    body.appendChild(provLine('info', r.postDataTruncated ? '正文太大，没有随请求记录下来' : '没有正文'));
-    return box;
-  }
-  const text = r.postData!;
   const facts = bodyFacts(text, ct);
+  if (facts.kind === 'form' || facts.kind === 'json') return null;
+  const { box, body } = reqSection('请求体', 'Content-Type、长度、写法（整段是一个值，不是 key=value 字段）、像不像 RSA 密文；加密方式、加密位置点上面「加密字段」里的字段看');
   const said = facts.ctSays === 'form' ? '表单' : facts.ctSays === 'json' ? 'JSON' : '';
   body.appendChild(provHead('info', 'Content-Type', ct ?? '页面没写', said ? { hint: '写的是 ' + said + '，正文却不是：整段按一个值看，没有按 ' + said + ' 拆' } : {}));
   body.appendChild(provHead('info', '长度', facts.chars + (facts.kind === 'binary' ? ' 个字节' : ' 个字符') + (r.postDataTruncated ? '（只记下了前 32 KB）' : '')));
@@ -7389,7 +7386,7 @@ function envelopeLines(value: string, near: number): HTMLElement[] {
  * 这一页里带这个字段的各个请求（不同接口）一起看：脚本里的字面量先各当一次密钥，再用接口路径当已知明文反推循环的密钥（core/xor-envelope.ts），
  * 解出来的明文分段认出各是什么，除了路径还有一段在请求里核对上了才认；认出来就不再试标准的摘要、密文。
  * 写入位置用解出来的东西回到脚本里找：时间那段减去的写死的数、用同一个密钥藏起来的字段名（core/envelope-writer.ts），
- * 拼字别名按作用域换回字面量给人看（core/char-table.ts）。都在本地分析的 Worker 里做（xor-lead）；只读值和源码，不执行页面的代码
+ * 拼字别名按作用域换回字面量（core/char-table.ts；换回后的代码只用来看拼之前有没有 .sort()，2026-12-09 起不显示）。都在本地分析的 Worker 里做（xor-lead）；只读值和源码，不执行页面的代码
  */
 interface XorLeadView { env: XorEnvelope; samples: EnvelopeSample[]; w: EnvelopeWriter | null; sc: Script | null }
 /** 一个请求当信封的样本：接口路径、地址里别的参数（按先后）、正文第一层的字段，都不含这个字段自己 */
@@ -7458,8 +7455,8 @@ function xorLeadLines(r: NetworkRequestInfo, f: WireField, lead: XorLeadView): H
   const out: HTMLElement[] = [];
   const L = env.key.length;
   const segN = env.segs.length;
-  out.push(provHead('ok', '加密方式', '自定义编码：' + (env.sep ? '明文分 ' + segN + ' 段用 ' + JSON.stringify(env.sep) + ' 连起来，' : '') + '逐字符和 ' + L + ' 个字符的密钥循环异或，再 Base64'
-    + '（不是 AES、MD5、HMAC 这类标准算法）'));
+  // 2026-12-09 用户：「（不是 AES、MD5、HMAC 这类标准算法）」如果不是的话这句话就不用说——只写它是什么
+  out.push(provHead('ok', '加密方式', '自定义编码：' + (env.sep ? '明文分 ' + segN + ' 段用 ' + JSON.stringify(env.sep) + ' 连起来，' : '') + '逐字符和 ' + L + ' 个字符的密钥循环异或，再 Base64'));
   // 密钥：脚本里有这个字面量的照它写；脚本自己用这个密钥藏了别的串的，按脚本的起点写；都没有就从明文第 1 个字符起写
   const canon = env.literal ? { text: env.literal.text, shift: env.literal.shift } : w?.hidden ? { text: w.hidden.canon, shift: w.hidden.shift } : { text: env.key, shift: 0 };
   const idx = canon.shift ? '(i + ' + canon.shift + ') % ' + L : 'i % ' + L;
@@ -7477,8 +7474,8 @@ function xorLeadLines(r: NetworkRequestInfo, f: WireField, lead: XorLeadView): H
     out.push(provClick(provHead('ok', '写入位置', what + '——' + spot.text + (w.module ? '，webpack 模块 ' + w.module : '') + '（点这里定位）'), '在代码里定位这个函数', spot.jump));
     const by = [...new Set(w.anchors.map((a) => (a.kind === 'number' ? '写死的数 ' + a.text : a.kind === 'name' ? '字段名 ' + JSON.stringify(a.text) : '用同一个密钥藏起来的字段名 ' + JSON.stringify(a.text) + '（解出来是 ' + f.field + '）')))];
     out.push(provEvidence('依据：' + by.join('、') + ' 都在这个函数里', { hide: true }));
-    out.push(provLine('info', '拼这个值的代码（字符表拼出来的名字已换回字面量）：'));
-    out.push(bodyBlock(w.code, { plain: true }));
+    // 2026-12-09 用户（七麦登录请求的截图）圈出「拼这个值的代码（字符表拼出来的名字已换回字面量）」和下面的代码：「这个也不要」。
+    // 只留上面写入位置这一行，点它在代码里定位
   } else {
     out.push(provHead('warn', '写入位置', '不确定', { hint: '算法和明文是从这一页的值反推出来的；已加载的脚本里没找到拼它的代码（时间那段减去的数、字段名），或者找到的不止一处、分不出是哪一处' }));
   }
@@ -9527,7 +9524,7 @@ function renderRequestDetail(r: NetworkRequestInfo): void {
   if (r.cached) kids.push(provLine('warn', '这次的返回是浏览器缓存里的：请求没有发到服务器，也没带 Cookie' + (callRec.active ? '' : '。记录加密调用时浏览器不用缓存，那时让页面再发的请求会真的发出去')));
   // 2026-12-02 路线第 2 项：请求里的字段，点一个看是哪里写的
   kids.push(renderRequestFields(r));
-  // 2026-12-08 用户（birdreport）：带正文的请求都有「请求体」一节（整段是一个值、不是 key=value 的也有）
+  // 2026-12-08 用户（birdreport）：整段是一个值、不是 key=value 的正文有「请求体」一节；2026-12-09 用户：拆成了字段的（表单、JSON）和没有正文的不要这一节
   const bodySec = renderBodySection(r);
   if (bodySec) kids.push(bodySec);
   // 2026-12-06（公安部 app.mps.gov.cn 的 JSONP、瑞数的 412 挑战页）：带上的 HttpOnly 的 Cookie 不当字段列（2026-12-04 用户只要页面能算的），
