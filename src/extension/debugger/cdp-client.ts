@@ -792,7 +792,7 @@ const challengeDocs = new Map<string, { url: string; status: number; loaderId: s
  * docUa：标签页|requestId → 请求文档时的 User-Agent（页面重置会清掉 reqMeta，单独留）；
  * challengeExtra：标签页|requestId → 原始返回头（responseReceivedExtraInfo：HTTP/1.1 才有 headersText；Set-Cookie 只在这里看得全）。
  * docReqCookies：标签页|requestId → 请求文档时实际带上的 Cookie（名字、值、HttpOnly；requestWillBeSentExtraInfo）。
- * Set-Cookie 的值、请求 Cookie 的值只在返回 412 的文档上交给面板，面板只在用户点「导出这一轮」时写进 round.secret.json
+ * Set-Cookie 的值、请求 Cookie 的值只在返回 412 的文档上交给面板，面板只在用户点「导出这一轮」时写进 种子Cookie值-含凭据.json（原来叫 round.secret.json）
  */
 const docUa = new Map<string, string>();
 /** blocked：浏览器拒收的 Set-Cookie 原行和原因（responseReceivedExtraInfo.blockedCookies），不算种子 */

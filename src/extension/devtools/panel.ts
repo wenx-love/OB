@@ -63,6 +63,7 @@ import { nodeDecryptCode } from '../../core/cipher-export.js';
 import { valueLifecycle, sharedBlock, msTimestampParam, expiryText, type SharedBlock } from '../../core/value-history.js';
 import { challengeFacts, lastEntryCall, type ChallengeFacts } from '../../core/challenge-page.js';
 import { buildRound, type ChallengeRoundMeta, type RoundBundle } from '../../core/ruishu-round.js';
+import { ROUND_FILE } from '../../core/round-target.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { panelBudget, setBudgetLog, estimateBytes, sourceChars, ANALYSIS_BYTES_PER_CHAR, LOCAL_BYTES_PER_CHAR, VIEW_BYTES_PER_CHAR, type BudgetSlot } from './worker-budget.js';
 import { plainJson, candidatesKey } from '../../core/view-key.js';
@@ -5747,7 +5748,8 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
         kids.push(copyLine('复制 412 的 HTML', () => page.html));
       } else kids.push(provLine('warn', '412 的正文没取到（返回头到了，正文是空的）：刷新页面，等挑战页重新出现'));
       // 2026-12-07 用户（指令 B）：这一轮（412 的 HTML 和返回头、它 r="m" 的外链、种子 Cookie）导出成一个目录，给 iv8 复放
-      kids.push(actionLink('导出这一轮', '导出成一个目录（seed.html、seed.header、challenge.js、round.json，种子 Cookie 的值单独放在 round.secret.json）：python main.py --round <目录>', () => { void exportRound(page); }));
+      // 2026-12-09 用户：五个文件用人能看懂的名字（ROUND_FILE）
+      kids.push(actionLink('导出这一轮', '导出成一个目录（' + [ROUND_FILE.html, ROUND_FILE.header, ROUND_FILE.bundle, ROUND_FILE.meta].join('、') + '，种子 Cookie 的值单独放在 ' + ROUND_FILE.secret + '）：python main.py --round <目录>', () => { void exportRound(page); }));
     } else if (rs.ts || rs.guard.length) kids.push(provEvidence('页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值' + (rs.guard.length ? '，保护脚本 ' + rs.guard.slice(0, 3).map((g) => shortUrl(g.url) + '（' + g.size.toLocaleString() + ' 个字符）').join('、') + '读它' : '')
       + '。HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发'));
   } else if (rs.ts && rs.guard.length) {

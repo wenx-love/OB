@@ -29,8 +29,13 @@
  *   - round.json 顶层加 warnings：哪个名字被拒、浏览器给的原因；
  *   - 412 发了同名的（收没收都算）就绝不用请求里那个：被拒的名字不再从请求补，请求带的值不一样也不阻断，写进 warnings；
  *   - 提示文字：「被浏览器拒收（<name>）：已记录，复放时不使用」。
+ *
+ * 2026-12-09 用户：五个文件改成人能看懂的名字（round-target.ts 的 ROUND_FILE），iv8 的 main.py 新旧两套都认：
+ *   seed.html → 412返回的HTML.html、seed.header → 412返回头.txt、challenge.js → 挑战JS.js、round.json → 这一轮的说明.json、
+ *   round.secret.json → 种子Cookie值-含凭据.json。上面和下面注释里的旧名字指的是同一个文件；界面上的提示都用新名字
  */
 import { parseCode } from './parser.js';
+import { ROUND_FILE as F } from './round-target.js';
 import { parseSetCookie, setCookieAttrs, isDeletion, defaultPath, type SetCookie } from './set-cookie.js';
 import { lastEntryCall } from './challenge-page.js';
 export { parseSetCookie } from './set-cookie.js';
@@ -73,8 +78,8 @@ export interface RoundJson {
   entry: string | null;
   /** accepted:false = 浏览器拒收了这个 Set-Cookie：只作记录，不进复放种子（2026-12-08 用户） */
   seedCookies: { name: string; valueChars: number; valueSha256: string; source: SeedSource; accepted: boolean }[];
-  bundle: { file: 'challenge.js'; bytes: number; sha256: string };
-  seedHtml: { file: 'seed.html'; bytes: number; sha256: string };
+  bundle: { file: typeof F.bundle; bytes: number; sha256: string };
+  seedHtml: { file: typeof F.html; bytes: number; sha256: string };
   ts: { nsd: number; cdChars: number; cdSha256: string };
   metas: { id: string; chars: number; rm: boolean }[];
   /** 导出照常、但复放要知道的事。现在只有一种：412 发的 Set-Cookie 被浏览器拒收（名字、浏览器给的原因）；没有就是空数组 */
@@ -487,7 +492,7 @@ function seedCookiesOf(meta: ChallengeRoundMeta, url: string): { ok: true; list:
     const all = [...g.values()];
     if (!name) {
       answered.set(name, null);
-      notes.push('412 用 Set-Cookie 发了没有名字的 Cookie（' + all.map((c) => c.value.length + ' 个字符').join('、') + '）：iv8 不收没有名字的，没放进种子；seed.header 里照样打了码');
+      notes.push('412 用 Set-Cookie 发了没有名字的 Cookie（' + all.map((c) => c.value.length + ' 个字符').join('、') + '）：iv8 不收没有名字的，没放进种子；' + F.header + ' 里照样打了码');
       continue;
     }
     const live = all.filter((c) => !isDeletion(c, now));
@@ -581,8 +586,8 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   if (!meta.extraInfo) return { ok: false, why: '没收到这次 412 的原始返回头（responseReceivedExtraInfo），Set-Cookie 可能没抓全，导出的种子 Cookie 会缺' + RETRY };
   if (!meta.requestCookies) return { ok: false, why: '没收到这次请求实际带的 Cookie（requestWillBeSentExtraInfo），核对不了种子 Cookie' + RETRY };
   if (!meta.loaderId) return { ok: false, why: '这一轮挑战页没有 loaderId，配不上它加载的外链' + RETRY };
-  if (!seed.html.trim()) return { ok: false, why: '这一轮 412 的正文没取到（返回头到了，正文是空的），seed.html 会是空的' + RETRY };
-  if (seed.truncated) return { ok: false, why: '挑战页的 HTML 太长，只存了前面一段，导出的 seed.html 会不完整' };
+  if (!seed.html.trim()) return { ok: false, why: '这一轮 412 的正文没取到（返回头到了，正文是空的），' + F.html + ' 会是空的' + RETRY };
+  if (seed.truncated) return { ok: false, why: '挑战页的 HTML 太长，只存了前面一段，导出的 ' + F.html + ' 会不完整' };
   const srcs = rmScriptSrcs(seed.html, seed.url);
   if (!srcs.length) return { ok: false, why: '这一轮挑战页的响应体里没有 r="m" 的外链脚本' };
   if (srcs.length > 1) return { ok: false, why: '这一轮挑战页的响应体里有 ' + srcs.length + ' 个不同的 r="m" 外链，分不清哪个是挑战 JS：' + srcs.join('、') };
@@ -595,7 +600,7 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
     return { ok: false, why: other ? '抓到的 ' + challengeJs + ' 是另一轮加载的（文档的 loaderId 不同），不能和这一轮的 HTML 拼在一起'
       : '这一轮的挑战 JS（' + challengeJs + '）没有抓到源码' + RETRY };
   }
-  if (bundle.truncated) return { ok: false, why: '挑战 JS 太长，只存了前面一段，导出的 challenge.js 会不完整' };
+  if (bundle.truncated) return { ok: false, why: '挑战 JS 太长，只存了前面一段，导出的 ' + F.bundle + ' 会不完整' };
   if (!bundle.source.trim()) return { ok: false, why: '这一轮的挑战 JS（' + challengeJs + '）抓到的是空的' + RETRY };
   const ts = tsValues(seed.html);
   if (ts.conflict) return { ok: false, why: '挑战页的内联脚本里' + ts.conflict + '，分不清用哪个' };
@@ -603,17 +608,17 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
 
   const notes: string[] = [];
   const ua = meta.userAgent || fallbackUa || '';
-  if (!meta.userAgent) notes.push(ua ? '请求挑战页时的 User-Agent 没记下，round.json 里写的是这个浏览器的 navigator.userAgent' : '没有 User-Agent：iv8 要它，round.json 里写的是空字符串');
+  if (!meta.userAgent) notes.push(ua ? '请求挑战页时的 User-Agent 没记下，' + F.meta + ' 里写的是这个浏览器的 navigator.userAgent' : '没有 User-Agent：iv8 要它，' + F.meta + ' 里写的是空字符串');
   const entry = IV8_ENTRY_RE.exec(seed.html)?.[1] ?? null;
   if (!entry) {
     // 2026-12-07（实测：第二个 412 的入口是 _$$t();）：HTML 里调用了入口，iv8 的正则没认出来时说清楚为什么，不说「没有入口」
     const seen = htmlTags(seed.html).filter((x) => x.name === 'script' && x.attrs.r === 'm' && x.attrs.src === undefined && x.text)
       .map((x) => lastEntryCall(x.text!)).filter((x): x is string => !!x).pop();
-    notes.push(!seen ? 'seed.html 里没有 r="m" 的内联入口调用（_$xx();）：iv8 会跳过入口调用，round.json 的 entry 写 null'
-      : 'seed.html 调用了入口 ' + seen + '()，iv8 的入口正则认不出' + (/^_\$[A-Za-z0-9_]+$/.test(seen)
+    notes.push(!seen ? F.html + ' 里没有 r="m" 的内联入口调用（_$xx();）：iv8 会跳过入口调用，' + F.meta + ' 的 entry 写 null'
+      : F.html + ' 调用了入口 ' + seen + '()，iv8 的入口正则认不出' + (/^_\$[A-Za-z0-9_]+$/.test(seen)
         ? '（它只认 <script r="m"> 一开头就是 _$xx(); 的写法）'
         : '名字里 _$ 后面的 $（它只认 _$ 后面跟字母、数字、下划线）')
-        + '：iv8 会跳过入口调用，round.json 的 entry 写 null。要 iv8 调到它，得改 main.py 的 ROUND_ENTRY_RE');
+        + '：iv8 会跳过入口调用，' + F.meta + ' 的 entry 写 null。要 iv8 调到它，得改 main.py 的 ROUND_ENTRY_RE');
   }
   const seeds = seedCookiesOf(meta, seed.url);
   if (!seeds.ok) return seeds;
@@ -628,8 +633,8 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
     challengeJs,
     entry,
     seedCookies: await Promise.all(list.map(async (c) => ({ name: c.name, valueChars: c.value.length, valueSha256: await sha256Hex(c.value), source: c.source, accepted: c.accepted }))),
-    bundle: { file: 'challenge.js', bytes: utf8Bytes(bundle.source), sha256: await sha256Hex(bundle.source) },
-    seedHtml: { file: 'seed.html', bytes: utf8Bytes(seed.html), sha256: await sha256Hex(seed.html) },
+    bundle: { file: F.bundle, bytes: utf8Bytes(bundle.source), sha256: await sha256Hex(bundle.source) },
+    seedHtml: { file: F.html, bytes: utf8Bytes(seed.html), sha256: await sha256Hex(seed.html) },
     ts: { nsd: ts.nsd, cdChars: ts.cd.length, cdSha256: await sha256Hex(ts.cd) },
     metas: rmMetas(seed.html),
     warnings: seeds.warnings,
@@ -640,29 +645,29 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   const secretText = JSON.stringify({ seedCookies: list.map((c) => (c.accepted ? { name: c.name, value: c.value } : { name: c.name, value: c.value, accepted: false })) }, null, 2) + '\n';
   // 用户的断言（双规则）先在这里查一遍：Cookie 原值（412 发的、从请求补的）只能在 round.secret.json 里
   const unmasked = setCookieSlots(header).filter((s) => !s.ok);
-  if (unmasked.length) return { ok: false, why: 'seed.header 里有 Set-Cookie 的值没打成 <redacted chars=N sha256=HEX>（' + unmasked.map((s) => s.name || '没有名字的').join('、') + '），不导出' };
+  if (unmasked.length) return { ok: false, why: F.header + ' 里有 Set-Cookie 的值没打成 <redacted chars=N sha256=HEX>（' + unmasked.map((s) => s.name || '没有名字的').join('、') + '），不导出' };
   const protect = [...new Set([...setCookieValues(meta), ...list.map((c) => c.value)])].filter((v) => v.length >= 8);
   const guard = fragmentWindows(protect);
   if (hasAnyFragment(header, guard)) {
     // 去掉记号还查得到：原值真的漏了；查不到：原值和记号本身重合（比如值就叫 redacted），用户的断言照样过不了
     const bare = header.replace(/<redacted chars=\d+ sha256=[0-9a-f]{64}>/g, '');
-    return { ok: false, why: hasAnyFragment(bare, guard) ? '打码之后 seed.header 里还有 Cookie 原值里的一段（8 个字符以上），不导出'
-      : 'Cookie 原值里的一段（8 个字符以上）和打码记号本身重合（例如值就是 redacted），seed.header 过不了「不出现原值片段」的核对，不导出' };
+    return { ok: false, why: hasAnyFragment(bare, guard) ? '打码之后 ' + F.header + ' 里还有 Cookie 原值里的一段（8 个字符以上），不导出'
+      : 'Cookie 原值里的一段（8 个字符以上）和打码记号本身重合（例如值就是 redacted），' + F.header + ' 过不了「不出现原值片段」的核对，不导出' };
   }
-  if (hasAnyFragment(roundText, guard)) return { ok: false, why: 'round.json 里出现了 Cookie 原值里的一段（8 个字符以上，例如值和页面地址、UA 里的某一段相同），不导出' };
+  if (hasAnyFragment(roundText, guard)) return { ok: false, why: F.meta + ' 里出现了 Cookie 原值里的一段（8 个字符以上，例如值和页面地址、UA 里的某一段相同），不导出' };
   // seed.html、challenge.js 是原样抓到的，改不了：种子的原值（片段）在里面就把它也标「含凭据」（cf 低 14；challenge.js 是 cf 新发现 5）
   const seedWindows = fragmentWindows(list.map((c) => c.value));
   const htmlSecret = hasAnyFragment(seed.html, seedWindows);
-  if (htmlSecret) notes.push('种子 Cookie 原值里的一段（8 个字符以上）出现在 seed.html 里（412 的响应体本来就带着，改不了）：seed.html 也含凭据，别随目录一起分享');
+  if (htmlSecret) notes.push('种子 Cookie 原值里的一段（8 个字符以上）出现在 ' + F.html + ' 里（412 的响应体本来就带着，改不了）：' + F.html + ' 也含凭据，别随目录一起分享');
   const jsSecret = hasAnyFragment(bundle.source, seedWindows);
-  if (jsSecret) notes.push('种子 Cookie 原值里的一段（8 个字符以上）出现在 challenge.js 里（抓到的挑战 JS 本来就带着，改不了）：challenge.js 也含凭据，别随目录一起分享');
+  if (jsSecret) notes.push('种子 Cookie 原值里的一段（8 个字符以上）出现在 ' + F.bundle + ' 里（抓到的挑战 JS 本来就带着，改不了）：' + F.bundle + ' 也含凭据，别随目录一起分享');
   const file = async (name: string, text: string, secret?: boolean): Promise<RoundFile> => ({ name, text, bytes: utf8Bytes(text), sha256: await sha256Hex(text), ...(secret ? { secret: true } : {}) });
   const files = [
-    await file('seed.html', seed.html, htmlSecret),
-    await file('seed.header', header),
-    await file('challenge.js', bundle.source, jsSecret),
-    await file('round.json', roundText),
-    await file('round.secret.json', secretText, true),
+    await file(F.html, seed.html, htmlSecret),
+    await file(F.header, header),
+    await file(F.bundle, bundle.source, jsSecret),
+    await file(F.meta, roundText),
+    await file(F.secret, secretText, true),
   ];
   const empty = files.filter((f) => !f.text.trim()).map((f) => f.name);
   if (empty.length) return { ok: false, why: empty.join('、') + ' 是空的，不导出' };

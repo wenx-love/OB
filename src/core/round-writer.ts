@@ -18,7 +18,7 @@
  *   L4 删目录时目录已经不在（NotFoundError）算删掉了；查名字时同名的是文件（TypeMismatchError）算名字已被占。
  * 纯逻辑，只用到目录句柄的几个方法：导出窗口传真的 FileSystemDirectoryHandle，单测传内存里的假目录
  */
-import { writeOrder } from './round-target.js';
+import { writeOrder, ROUND_FILE } from './round-target.js';
 
 /** 每一步最多等多久（毫秒） */
 export const STEP_MS = 10_000;
@@ -28,8 +28,8 @@ export const STEP_MS = 10_000;
 export const STALE_MS = 5 * 60_000;
 /** 写的过程中放在这一轮目录里的标记文件：写完、自检通过才删。下次导出时，带着它、而且写下超过 STALE_MS 的目录是半截的一轮，删掉 */
 export const WRITING_MARK = '.ob-writing';
-/** 一轮的五个文件（用户定的目录契约） */
-export const ROUND_FILES = ['seed.html', 'seed.header', 'challenge.js', 'round.json', 'round.secret.json'] as const;
+/** 一轮的五个文件（用户定的目录契约；2026-12-09 起是人能看懂的名字，见 ROUND_FILE） */
+export const ROUND_FILES = [ROUND_FILE.html, ROUND_FILE.header, ROUND_FILE.bundle, ROUND_FILE.meta, ROUND_FILE.secret] as const;
 
 /** 标记文件的内容：第一行是写下的时间（浏览器的 Date.now()，毫秒），清理时按它算过了多久 */
 function markText(now: number): string {
@@ -137,7 +137,7 @@ export async function checkRound(dir: WDir, files: RoundFileLike[], mark: boolea
 }
 
 /**
- * 在 parent 下建 name 目录，写这一轮。顺序：核对交来的是那五个文件 → 建目录、看它是空的 → 标记文件 → 各文件（round.json 最后，见 writeOrder）
+ * 在 parent 下建 name 目录，写这一轮。顺序：核对交来的是那五个文件 → 建目录、看它是空的 → 标记文件 → 各文件（说明文件最后，见 writeOrder）
  * → 自检（带着标记）→ 删标记 → 再看一遍目录正好五个文件。
  * 任何一步出错、核对不上、超时：删掉 name 目录（删也限时）；不是这次建的空目录不删。删不掉时按目录里还有没有标记写 left
  */
