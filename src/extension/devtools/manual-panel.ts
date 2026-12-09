@@ -18,7 +18,7 @@ import { listEvalDecoderCalls, type EvalArgEvidence } from '../../core/eval-anno
 import { resolvePauseBindings, informative, structuralNamesAt, pausedFunctionRange, type PauseValue, type ResolvedPauseValue, type StructuralItem } from '../../core/semantic-names.js';
 import { heldDecoderResults, type HeldResult } from '../../core/held-results.js';
 import { routeReport, decideRoute, decides } from '../../core/branch-route.js';
-import { planSelectionEval, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
+import { planSelectionEval, planCallEval, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
 import { pageFunctionAt, offsetDirectlyIn, offsetDirectlyInRanges, pageJsonExpression } from '../../core/function-export.js';
 import type { ExportStatic } from '../../core/local-analysis.js';
 import { standardVectorMatch } from '../../core/crypto-detect.js';
@@ -118,6 +118,11 @@ export interface ManualPanel {
    * 没有暂停时返回 null（不显示）；decoded 为右栏用的已验证替换（原文偏移 → 值的写法）
    */
   evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string } | null>;
+  /**
+   * 2026-12-09 悬停提示框的「复现代码」：选中的函数在断点处的这次调用（md5(signatureold) 里选中 md5）。
+   * 每个参数、整个调用的结果都在挑好的那一帧里只读求，写成 JSON（只收纯数据；V8 拒绝的给原因）。没有暂停时返回 null
+   */
+  evaluateCall(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<CallValues | null>;
   /** 2026-12-02：断点读到的对象变量的完整写法（点开行尾的值时用）；暂停变了或取不到返回 null */
   fullObject(objectId: string, pauseId: number): Promise<string | null>;
   /**
@@ -198,6 +203,26 @@ export interface ExportProbe {
   expectedError?: string;
 }
 
+/** 断点处的一次调用（evaluateCall）：参数、结果都是 JSON 文本；读不了的为 null，带原因 */
+export type CallValues =
+  | {
+    ok: true;
+    /** 原文里被调函数、每个参数的写法 */
+    callee: string;
+    argTexts: string[];
+    /** 这次调用的输入（JSON 数组） */
+    args: string | null;
+    argsReason?: string;
+    /** 页面里只读调用一次得到的结果（JSON；返回 undefined 时是 undefined） */
+    expected: string | null;
+    expectedReason?: string;
+    /** 在哪一帧求的 */
+    frame: string;
+    /** 页面的地址、navigator.userAgent（要用 iv8 补环境时写进脚本）；读不到 null */
+    page: { url: string; userAgent: string } | null;
+  }
+  | { ok: false; reason: string };
+
 interface CallSiteChoice {
   cand: CandidateDecoder;
   entry: CdpPosition;
@@ -238,6 +263,7 @@ function noopPanel(): ManualPanel {
     rerun() {},
     clearRecords() {},
     evaluateSelection: async () => null,
+    evaluateCall: async () => null,
     fullObject: async () => null,
     exportProbe: async () => null,
     checkHashVectors: async () => [],
@@ -2021,7 +2047,8 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     return out;
   }
 
-  async function evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string } | null> {
+  /** 悬停求值、读断点处的一次调用都要的：暂停的各帧（这个脚本的帧带原文偏移）和这个脚本的语法树。没有暂停时 null */
+  async function selectionScope(target: { url: string; source: string; scriptId?: string }): Promise<{ fr: ManualFrameInfo[]; framesAt: FrameAt[]; ast: ReturnType<typeof parseCode> } | { reason: string } | null> {
     if (!paused) return null;
     let fr = frames;
     if (fr.length === 0) {
@@ -2049,8 +2076,43 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
         ast = selAst.ast;
       }
     } catch {
-      return { ok: false, text: '脚本解析失败，不能求值' };
+      return { reason: '脚本解析失败，不能求值' };
     }
+    return { fr, framesAt, ast };
+  }
+
+  async function evaluateCall(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<CallValues | null> {
+    const s = await selectionScope(target);
+    if (!s) return null;
+    if ('reason' in s) return { ok: false, reason: s.reason };
+    const plan = planCallEval(s.ast, target.source, req, s.framesAt, decoded);
+    if (!plan.ok) return { ok: false, reason: plan.reason };
+    const frame = s.fr.find((f) => f.index === plan.frameIndex);
+    if (!frame) return null;
+    const a = await readJson(frame, '[' + plan.args.map((x) => x.expression).join(', ') + ']');
+    // 输入读不成纯数据时不调用：结果没法和输入对上
+    const c = 'json' in a ? await readJson(frame, plan.call) : null;
+    const pg = await readJson(frame, '[String(location.href), String(navigator.userAgent)]');
+    let page: { url: string; userAgent: string } | null = null;
+    try { const v = 'json' in pg ? JSON.parse(pg.json) : null; if (Array.isArray(v) && typeof v[0] === 'string' && typeof v[1] === 'string') page = { url: v[0], userAgent: v[1] }; } catch { /* 读不到就不写 */ }
+    return {
+      page,
+      ok: true,
+      callee: plan.callee,
+      argTexts: plan.args.map((x) => x.text),
+      args: 'json' in a ? a.json : null,
+      ...('reason' in a ? { argsReason: a.reason } : {}),
+      expected: c && 'json' in c ? c.json : null,
+      ...(c && 'reason' in c ? { expectedReason: c.reason } : {}),
+      frame: '帧 #' + frame.index + ' ' + (frame.functionName || '(匿名函数)'),
+    };
+  }
+
+  async function evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string } | null> {
+    const s = await selectionScope(target);
+    if (!s) return null;
+    if ('reason' in s) return { ok: false, text: s.reason };
+    const { fr, framesAt, ast } = s;
     const plan = planSelectionEval(ast, target.source, req, framesAt, decoded);
     if (!plan.ok) return { ok: false, text: plan.reason };
     const frame = fr.find((f) => f.index === plan.frameIndex);
@@ -2299,6 +2361,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     rerun,
     clearRecords,
     evaluateSelection,
+    evaluateCall,
     exportProbe,
     checkHashVectors,
     tryDecrypt,

@@ -1,0 +1,363 @@
+/**
+ * 2026-12-09 用户（知网登录：左栏 var signature = md5(signatureold) 上选中 md5 悬停，提示框里函数代码下面圈了一个空位写「复现代码」）：
+ * 「像这种对加密参数加密的函数这里能不能加个复现代码？如果需要补环境的话用iv8，你默认我本地有crypto-js、npm install jsencrypt这些库」。
+ *
+ * 复现代码用断点时这次调用的输入、页面只读调用一次算出的结果来写，写法照用户自己的复现.js（crypto-js、sm-crypto、jsencrypt 用 require，
+ * 输入写在代码里，不读文件、不读命令行）：
+ *   - 拿这次的输入在本地按标准算法重算出了页面的结果（crypto-calls.ts 的 matchCalls：MD5、SHA-1/224/256/384/512、SM3 和它们的 HMAC）：
+ *     standardReproCode 用 crypto-js 写（SM3 用 sm-crypto），函数名、参数照页面这次的调用；
+ *   - 不是标准算法：面板切出函数和它依赖的代码（function-export.ts）；页面加载的 crypto-js、jsencrypt、sm-crypto 换成 require（libraryOf），
+ *     还缺浏览器环境（window、document、navigator……）的写成 iv8 的 Python 脚本（iv8Script，写法见 Skill 的 iv8 Provider）
+ */
+import * as t from '@babel/types';
+import type { NodePath } from '@babel/traverse';
+import { parseCode } from './parser.js';
+import { traverse } from './transforms/_common.js';
+import type { CallMatch } from './crypto-calls.js';
+import type { ExportExternal, ExportPlan, ExportValues, ExportCase } from './function-export.js';
+import { missingExternals, valueCode } from './function-export.js';
+
+export interface ReproArg {
+  /** 原文里这个参数的写法 */
+  text: string;
+  /** 断点时的值 */
+  value: unknown;
+}
+
+export interface ReproCall {
+  /** 被调函数的写法（右栏里还原后的名字优先） */
+  callee: string;
+  args: ReproArg[];
+  /** 页面算出的结果 */
+  expected: string;
+  /** 函数在哪里（脚本地址 第 N 行） */
+  fnAt: string;
+  /** 这次调用在哪里 */
+  callAt: string;
+}
+
+const RESERVED = new Set(['CryptoJS', 'sm3', 'require', 'module', 'console', 'Buffer']);
+
+/** 生成的代码里函数的名字：被调函数是名字或成员（a.b.md5）时取最后一段；都不是时 encrypt */
+export function reproName(callee: string): string {
+  const last = callee.trim().split('.').pop() ?? '';
+  return t.isValidIdentifier(last) && !RESERVED.has(last) ? last : 'encrypt';
+}
+
+/** 参数在代码里的常量名：原文写的是一个名字就用它（重名、保留的名字换成 argN） */
+function argNames(args: ReproArg[], fnName: string): string[] {
+  const used = new Set([fnName, ...RESERVED]);
+  return args.map((a, i) => {
+    const x = a.text.trim();
+    const name = t.isValidIdentifier(x) && !used.has(x) ? x : 'arg' + (i + 1);
+    used.add(name);
+    return name;
+  });
+}
+
+const literal = (v: unknown): string => JSON.stringify(v) ?? 'undefined';
+const cut = (s: string, n: number): string => (s.length > n ? s.slice(0, n) + '…' : s);
+
+const CJS_HASH: Record<string, string> = { MD5: 'MD5', 'SHA-1': 'SHA1', 'SHA-224': 'SHA224', 'SHA-256': 'SHA256', 'SHA-384': 'SHA384', 'SHA-512': 'SHA512' };
+const OUTPUT_TEXT: Record<string, string> = {
+  '十六进制（小写）': '小写十六进制', '十六进制（大写）': '大写十六进制', Base64: 'Base64', 'Base64（URL 写法）': 'URL 写法的 Base64',
+};
+
+/**
+ * 标准算法（matchCalls 拿这次调用的参数重算出了页面的结果）写成 crypto-js / sm-crypto 的代码。
+ * 改过常量的、输入是字节的、输出不是十六进制或 Base64 的不写（返回 null，面板改为切出页面的代码）
+ */
+export function standardReproCode(m: CallMatch, c: ReproCall): { code: string; algo: string } | null {
+  if (m.how !== 'recomputed' || !m.kind || m.changes?.length || m.msg === undefined || m.slice) return null;
+  if (m.msgAs === 'bytes' || (m.hmac && (m.key === undefined || m.keyAs === 'bytes'))) return null;
+  const out = m.output ?? '';
+  if (!(out in OUTPUT_TEXT)) return null;
+  const sm3 = m.kind === 'SM3';
+  const cjs = CJS_HASH[m.kind];
+  if (!sm3 && !cjs) return null;
+  const name = reproName(c.callee);
+  // 函数的参数：消息、密钥按这次调用的位置；别的参数（不影响结果的开关）照样留着
+  const params = c.args.map((_, i) => (i === m.msg ? (m.hmac ? 'msg' : 'text') : m.hmac && i === m.key ? 'key' : 'arg' + (i + 1)));
+  const msgP = params[m.msg];
+  const keyP = m.hmac ? params[m.key!] : '';
+  const algo = (m.hmac ? 'HMAC-' : '') + m.kind;
+  const padded = c.expected.trim().endsWith('=');
+  const L: string[] = [];
+  let body: string;
+  if (sm3) {
+    L.push("const { sm3 } = require('sm-crypto');");
+    // sm-crypto 的 sm3：字符串按 UTF-8；密钥是字符串时当十六进制读，所以密钥一律给字节数组
+    const bytes = (p: string, as: CallMatch['msgAs']): string => (as === 'latin1' ? 'Array.from(' + p + ', (ch) => ch.charCodeAt(0))' : 'Array.from(Buffer.from(' + p + ', \'utf8\'))');
+    const msgE = m.msgAs === 'latin1' ? bytes(msgP, 'latin1') : msgP;
+    const hex = m.hmac ? 'sm3(' + msgE + ', { key: ' + bytes(keyP, m.keyAs) + ' })' : 'sm3(' + msgE + ')';
+    body = out === '十六进制（大写）' ? hex + '.toUpperCase()'
+      : out === '十六进制（小写）' ? hex
+      : 'Buffer.from(' + hex + ", 'hex').toString('base64')" + (out === 'Base64（URL 写法）' ? b64url(padded) : '');
+  } else {
+    L.push("const CryptoJS = require('crypto-js');");
+    const enc = (p: string, as: CallMatch['msgAs']): string => (as === 'latin1' ? 'CryptoJS.enc.Latin1.parse(' + p + ')' : p);
+    const call = m.hmac ? 'CryptoJS.Hmac' + cjs + '(' + enc(msgP, m.msgAs) + ', ' + enc(keyP, m.keyAs) + ')' : 'CryptoJS.' + cjs + '(' + enc(msgP, m.msgAs) + ')';
+    body = out === '十六进制（大写）' ? call + '.toString().toUpperCase()'
+      : out === '十六进制（小写）' ? call + '.toString()'
+      : call + '.toString(CryptoJS.enc.Base64)' + (out === 'Base64（URL 写法）' ? b64url(padded) : '');
+  }
+  L.push('');
+  L.push('');
+  L.push('// ' + name + '：标准 ' + algo + '，结果是' + OUTPUT_TEXT[out] + (c.fnAt ? '（页面里的函数在 ' + c.fnAt + '）' : ''));
+  L.push('function ' + name + '(' + params.join(', ') + ') {');
+  L.push('    return ' + body + ';');
+  L.push('}');
+  L.push('');
+  L.push('');
+  const names = argNames(c.args, name);
+  L.push('// 断点时这次调用的输入：' + cut(c.callee + '(' + c.args.map((a) => a.text).join(', ') + ')', 120) + (c.callAt ? '（' + c.callAt + '）' : ''));
+  c.args.forEach((a, i) => L.push('const ' + names[i] + ' = ' + literal(a.value) + ';' + (names[i] !== a.text.trim() ? ' // 原文：' + cut(a.text.replace(/\s+/g, ' '), 80) : '')));
+  L.push('');
+  L.push('console.log(' + name + '(' + names.join(', ') + '));');
+  L.push('// 页面算出的：' + literal(c.expected));
+  return { code: L.join('\n') + '\n', algo };
+}
+
+/** Base64 换成 URL 写法；页面的值没有 = 时也去掉 */
+function b64url(padded: boolean): string {
+  return ".replace(/\\+/g, '-').replace(/\\//g, '_')" + (padded ? '' : ".replace(/=+$/, '')");
+}
+
+// ── 切出页面代码时：页面加载的库换成 require，浏览器环境用 iv8 补 ──
+
+export type LibName = 'crypto-js' | 'jsencrypt' | 'sm-crypto';
+
+/** crypto-js 顶层的成员：一个名字的用法全是这些（至少有一个是算法、编码）时，它就是页面加载的 crypto-js */
+const CJS_ROOT = /^(AES|DES|TripleDES|RC4|RC4Drop|Rabbit|RabbitLegacy|MD5|SHA1|SHA224|SHA256|SHA384|SHA512|SHA3|RIPEMD160|Hmac(MD5|SHA1|SHA224|SHA256|SHA384|SHA512|SHA3|RIPEMD160)|PBKDF2|EvpKDF|enc|mode|pad|lib|algo|format|kdf|x64)$/;
+const CJS_STRONG = /^(AES|DES|TripleDES|RC4|Rabbit|MD5|SHA1|SHA224|SHA256|SHA384|SHA512|SHA3|RIPEMD160|Hmac\w+|PBKDF2|EvpKDF|enc)$/;
+/** sm-crypto 的 sm2、sm3、sm4 用到的方法 */
+const SM_USES: Record<string, RegExp> = {
+  sm2: /^(doEncrypt|doDecrypt|doSignature|doVerifySignature|generateKeyPairHex|getPublicKeyFromPrivateKey|compressPublicKeyHex|comparePublicKeyHex|getPoint|verifyPublicKey)$/,
+  sm4: /^(encrypt|decrypt)$/,
+};
+
+/**
+ * 缺的页面名字是不是用户本地有的库（2026-12-09 用户：「你默认我本地有crypto-js、npm install jsencrypt这些库」）：
+ *   - 用法全是 crypto-js 的成员（CryptoJS.AES.encrypt、o.enc.Utf8.parse……，webpack 里的模块对象也一样认）→ crypto-js；
+ *   - 名字是 JSEncrypt（new JSEncrypt()）→ jsencrypt；
+ *   - 名字是 sm2 / sm3 / sm4，用法是 sm-crypto 的方法（sm2.doEncrypt……；sm3 只被直接调用）→ sm-crypto。
+ * 认不出的返回 null（照旧列为缺的页面环境）
+ */
+export function libraryOf(x: ExportExternal): LibName | null {
+  const rest = x.uses.map((u) => (u === x.name ? '' : u.startsWith(x.name + '.') ? u.slice(x.name.length + 1) : null));
+  if (rest.some((r) => r === null)) return null;
+  const heads = (rest as string[]).filter((r) => r !== '').map((r) => r.split('.')[0]);
+  if (x.name === 'JSEncrypt') return heads.every((h) => h === 'prototype' || h === 'default') ? 'jsencrypt' : null;
+  if (x.name === 'sm3' && heads.length === 0) return 'sm-crypto';
+  if ((x.name === 'sm2' || x.name === 'sm4') && heads.length && heads.every((h) => SM_USES[x.name].test(h))) return 'sm-crypto';
+  if (heads.length && heads.every((h) => CJS_ROOT.test(h)) && heads.some((h) => CJS_STRONG.test(h))) return 'crypto-js';
+  return null;
+}
+
+/** 在 Node 里拿到这个库的写法 */
+export function requireCode(name: string, lib: LibName): string {
+  if (lib === 'sm-crypto') return 'const ' + name + " = require('sm-crypto')." + name + ';';
+  return 'const ' + name + " = require('" + lib + "');";
+}
+
+/**
+ * 浏览器才有的全局（Node 里没有，要补环境）。atob、btoa、TextEncoder、URL、setTimeout、crypto.getRandomValues 这些 Node 18+ 自己有，不算
+ */
+const BROWSER_GLOBALS = new Set([
+  'window', 'self', 'top', 'parent', 'frames', 'document', 'navigator', 'location', 'history', 'screen', 'localStorage', 'sessionStorage',
+  'indexedDB', 'XMLHttpRequest', 'Image', 'Element', 'HTMLElement', 'HTMLCanvasElement', 'HTMLDocument', 'Node', 'Event', 'CustomEvent',
+  'MutationObserver', 'DOMParser', 'FileReader', 'Blob', 'webkitURL', 'devicePixelRatio', 'innerWidth', 'innerHeight', 'outerWidth', 'outerHeight',
+  'screenX', 'screenY', 'pageXOffset', 'pageYOffset', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'matchMedia', 'alert',
+  'name', 'origin', 'chrome', 'external', 'opener', 'closed', 'frameElement', 'customElements', 'visualViewport', 'speechSynthesis',
+  'RTCPeerConnection', 'WebGLRenderingContext', 'AudioContext', 'OfflineAudioContext', 'webkitRequestAnimationFrame', 'ActiveXObject',
+]);
+
+/** 导出的代码还缺的页面名字分三类：本地有的库、浏览器环境、别的（页面自己的对象、函数——补不上） */
+export interface MissingKinds {
+  /** 换成库的名字（缺的页面名字，或 webpack 里 var o = n(123) 加载的模块对象） */
+  libs: { name: string; lib: LibName }[];
+  /** 换成库之后不用再切进文件的依赖（var o = n(123)） */
+  dropPieces: Set<string>;
+  browser: ExportExternal[];
+  other: ExportExternal[];
+}
+
+/** 一段切出的代码里，名字 name 的用法：成员路径的第一段（o.AES.encrypt → AES）；有别的用法（当值传走、调用它）记 '' */
+function memberHeads(code: string, name: string, out: string[]): void {
+  let ast: t.File;
+  try { ast = parseCode(code) as t.File; } catch { out.push(''); return; }
+  traverse(ast, {
+    Identifier(p: NodePath<t.Identifier>) {
+      if (p.node.name !== name || !(p as any).isReferencedIdentifier() || p.scope.getBinding(name)) return;
+      const m = p.parentPath;
+      if (m?.isMemberExpression() && m.node.object === p.node) {
+        const k = !m.node.computed && t.isIdentifier(m.node.property) ? m.node.property.name : t.isStringLiteral(m.node.property) ? m.node.property.value : '';
+        out.push(k);
+      } else out.push('');
+    },
+  } as any);
+}
+
+export function classifyMissing(plan: ExportPlan, values: ExportValues): MissingKinds {
+  const out: MissingKinds = { libs: [], dropPieces: new Set(), browser: [], other: [] };
+  let missing = missingExternals(plan, values);
+  // webpack：var o = n(123)（n 是模块函数的参数，没读到值），o 的用法全是 crypto-js 的成员——o 换成 crypto-js，这一句不切
+  const loaders = new Set(missing.filter((x) => x.kind === 'closure').map((x) => x.name));
+  for (const p of plan.pieces) {
+    const m = /^var ([A-Za-z_$][\w$]*) = ([A-Za-z_$][\w$]*)\((\d+|"[^"\\]*"|'[^'\\]*')\);?$/.exec(p.code.trim());
+    if (!m || !loaders.has(m[2]) || m[1] !== p.name) continue;
+    const heads: string[] = [];
+    for (const q of plan.pieces) if (q !== p) memberHeads(q.code, m[1], heads);
+    if (heads.length && heads.every((h) => CJS_ROOT.test(h)) && heads.some((h) => CJS_STRONG.test(h))) {
+      out.libs.push({ name: m[1], lib: 'crypto-js' });
+      out.dropPieces.add(p.name);
+    }
+  }
+  // 加载函数 n 只在不切的那几句里用到：不再算缺
+  if (out.dropPieces.size) {
+    missing = missing.filter((x) => {
+      if (!loaders.has(x.name)) return true;
+      const heads: string[] = [];
+      for (const q of plan.pieces) if (!out.dropPieces.has(q.name)) memberHeads(q.code, x.name, heads);
+      return heads.length > 0;
+    });
+  }
+  for (const x of missing) {
+    const lib = libraryOf(x);
+    if (lib) out.libs.push({ name: x.name, lib });
+    else if (x.kind === 'global' && BROWSER_GLOBALS.has(x.name)) out.browser.push(x);
+    else out.other.push(x);
+  }
+  return out;
+}
+
+/** 页面里的值、依赖、函数本身：Node 和 iv8 共用的那一段 JS（'use strict' 和库的 require 不在里面） */
+function exportBody(plan: ExportPlan, values: ExportValues, kinds: MissingKinds): string[] {
+  const L: string[] = [];
+  const vals = plan.externals.filter((x) => x.name in values);
+  for (const x of vals) L.push('var ' + x.name + ' = ' + valueCode(values[x.name]) + '; // 断点时页面里的值' + (x.kind === 'global' ? '（页面全局）' : ''));
+  if (vals.length) L.push('');
+  for (const p of plan.pieces) {
+    if (kinds.dropPieces.has(p.name)) continue;
+    L.push(p.code);
+    L.push('');
+  }
+  return L;
+}
+
+const callOf = (plan: ExportPlan, argsCode: string): string => plan.target.callee + '.apply(' + (plan.target.thisArg ?? 'undefined') + ', ' + argsCode + ')';
+
+/**
+ * 切出的代码写成 Node 里能跑的复现文件：库用 require，断点时这次调用的输入写在代码里，打印结果；页面算出的写在注释里
+ */
+export function nodeReproFile(plan: ExportPlan, values: ExportValues, kinds: MissingKinds, c: ExportCase | null, head: string[]): string {
+  const L: string[] = [];
+  if (plan.strict) L.push("'use strict';");
+  for (const l of kinds.libs) L.push(requireCode(l.name, l.lib));
+  if (kinds.libs.length) { L.push(''); L.push(''); }
+  for (const h of head) L.push('// ' + h);
+  L.push(...exportBody(plan, values, kinds));
+  L.push('');
+  if (c) {
+    L.push('// 断点时这次调用的输入');
+    L.push('const args = ' + valueCode(c.args) + ';');
+    L.push('');
+    L.push('console.log(' + callOf(plan, 'args') + ');');
+    if (c.expected !== undefined) L.push('// 页面算出的：' + cut(c.expected, 2000));
+  } else {
+    L.push('module.exports = { ' + JSON.stringify(plan.target.methodKey ?? plan.target.callee) + ': ' + plan.target.callee + ' };');
+  }
+  return L.join('\n') + '\n';
+}
+
+/** Python 的字符串字面量：放得进 r"""…""" 的原样放，不然写成转义的字符串 */
+function pyString(s: string): string {
+  if (!s.includes('"""') && !s.endsWith('\\') && !/\r/.test(s)) return 'r"""\n' + s + '\n"""';
+  return JSON.stringify(s);
+}
+
+/** 在 iv8 里加载本地 node_modules 里的库（UMD 写法，在浏览器环境里挂到 window 上） */
+const LIB_FILE: Record<LibName, string> = {
+  'crypto-js': 'node_modules/crypto-js/crypto-js.js',
+  jsencrypt: 'node_modules/jsencrypt/bin/jsencrypt.min.js',
+  'sm-crypto': 'node_modules/sm-crypto/dist/{name}.js',
+};
+/** UMD 挂到 window 上的名字 */
+const LIB_GLOBAL: Record<LibName, string> = { 'crypto-js': 'CryptoJS', jsencrypt: 'JSEncrypt', 'sm-crypto': '{name}' };
+
+/**
+ * 还缺浏览器环境（window、document、navigator……）时写成 iv8 的 Python 脚本（Skill：references/providers/implementation/iv8）：
+ * 用页面的地址、User-Agent 建 iv8.JSContext，把切出的代码放进去执行，再用断点时的输入调用，打印结果并和页面算出的比。
+ * 库从本地 node_modules 读进 iv8（crypto-js、jsencrypt 的 UMD 写法在浏览器环境里挂到 window 上）
+ */
+export function iv8ReproFile(plan: ExportPlan, values: ExportValues, kinds: MissingKinds, c: ExportCase | null, env: { url: string; userAgent: string }, head: string[]): string {
+  const libs = kinds.libs;
+  const js: string[] = [];
+  if (plan.strict) js.push("'use strict';");
+  // 库挂在 window 上的名字和代码里用的名字不同时（webpack 里的模块对象 o）补一句
+  for (const l of libs) {
+    const g = LIB_GLOBAL[l.lib].replace('{name}', l.name);
+    if (g !== l.name) js.push('var ' + l.name + ' = window.' + g + ';');
+  }
+  if (js.length) js.push('');
+  js.push(...exportBody(plan, values, kinds));
+  const P: string[] = [];
+  for (const h of head) P.push('# ' + h);
+  P.push('import json');
+  P.push('from pathlib import Path');
+  P.push('from urllib.parse import urlparse');
+  P.push('');
+  P.push('import iv8');
+  P.push('');
+  P.push('');
+  P.push('PAGE_URL = ' + JSON.stringify(env.url) + '  # 断点时页面的地址');
+  P.push('USER_AGENT = ' + JSON.stringify(env.userAgent) + '  # 断点时页面的 navigator.userAgent');
+  if (libs.length) P.push('PROJECT_DIR = Path(__file__).resolve().parent  # 装了 ' + [...new Set(libs.map((l) => l.lib))].join('、') + ' 的目录（里面有 node_modules）');
+  P.push('');
+  P.push('# 切出的代码：断点时页面里的值、依赖、函数本身');
+  P.push('JS_CODE = ' + pyString(js.join('\n')));
+  P.push('');
+  if (c) {
+    P.push('# 断点时这次调用的输入（JS 写法）');
+    P.push('ARGS_JS = ' + JSON.stringify(valueCode(c.args)));
+    if (c.expected !== undefined) P.push('EXPECTED = ' + JSON.stringify(c.expected) + '  # 页面算出的结果（JSON）');
+    P.push('');
+  }
+  P.push('');
+  P.push('def build_environment(page_url):');
+  P.push('    u = urlparse(page_url)');
+  P.push('    return {');
+  P.push('        "location": {');
+  P.push('            "href": page_url,');
+  P.push('            "origin": f"{u.scheme}://{u.netloc}",');
+  P.push('            "protocol": f"{u.scheme}:",');
+  P.push('            "host": u.netloc,');
+  P.push('            "hostname": u.hostname or "",');
+  P.push('            "port": str(u.port or ""),');
+  P.push('            "pathname": u.path or "/",');
+  P.push('            "search": f"?{u.query}" if u.query else "",');
+  P.push('            "hash": f"#{u.fragment}" if u.fragment else "",');
+  P.push('        },');
+  P.push('        "navigator": {');
+  P.push('            "userAgent": USER_AGENT,');
+  P.push('            "platform": "Win32",');
+  P.push('            "language": "zh-CN",');
+  P.push('            "languages": ["zh-CN", "zh"],');
+  P.push('            "webdriver": False,');
+  P.push('        },');
+  P.push('    }');
+  P.push('');
+  P.push('');
+  P.push('with iv8.JSContext(environment=build_environment(PAGE_URL), config={"timezone": "Asia/Shanghai"}) as ctx:');
+  for (const file of [...new Set(libs.map((l) => LIB_FILE[l.lib].replace('{name}', l.name)))]) {
+    P.push('    ctx.eval((PROJECT_DIR / ' + JSON.stringify(file) + ').read_text(encoding="utf-8"), name=' + JSON.stringify(file) + ')');
+  }
+  P.push('    ctx.eval(JS_CODE, name=PAGE_URL)');
+  if (c) {
+    // 结果写成 JSON 文本再交给 Python，和页面算出的（也是 JSON 文本）直接比；结果是字节的只打印
+    P.push('    result = ctx.eval(' + JSON.stringify('JSON.stringify(' + plan.target.callee + '.apply(' + (plan.target.thisArg ?? 'undefined') + ', ') + ' + ARGS_JS + "))")');
+    P.push('    print(json.loads(result) if isinstance(result, str) else result)');
+    if (c.expected !== undefined && !c.expected.includes('\\u0000ob-bytes')) P.push('    print("和页面算出的一样" if result == EXPECTED else "和页面算出的不一样")');
+  }
+  return P.join('\n') + '\n';
+}

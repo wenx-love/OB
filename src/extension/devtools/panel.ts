@@ -50,6 +50,8 @@ import { parseSm2Cipher, sm2PointHex, type Sm2Cipher, type Sm2Verified, type Sm2
 import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PAGE_SECRETS_FN, type SecretSource, type CipherHit } from '../../core/cipher-search.js';
 import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn, ComputedHeaderWrite, ValueAssign, ValueFlow, ValueReturn, ValuePass } from '../../core/crypto-calls.js';
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
+import { standardReproCode, reproName, classifyMissing, nodeReproFile, iv8ReproFile } from '../../core/repro-code.js';
+import type { SelectionRequest } from '../../core/selection-eval.js';
 import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, wasmCallGraph, dataHasText, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
 import { envelopeMaybe, type XorEnvelope, type EnvelopeSample, type EnvelopeRole, type HiddenString } from '../../core/xor-envelope.js';
@@ -2318,7 +2320,8 @@ document.body.appendChild(selTip);
 /** 暂停或继续一次加一：换了暂停，之前的结果作废 */
 let selPauseGen = 0;
 type FnLoc = { scriptId: string; lineNumber: number; columnNumber: number };
-let selEval: { key: string; done: boolean; ok: boolean; text: string; fn?: FnLoc; fnSource?: string } | null = null;
+/** req：选区在原文里的查找范围；shown：选区在那一栏里的文字（右栏是还原后的名字）。「复现代码」据此找到这次调用 */
+let selEval: { key: string; done: boolean; ok: boolean; text: string; fn?: FnLoc; fnSource?: string; req?: SelectionRequest; shown?: string } | null = null;
 /** 提示框的锚点（选区第一段与最后一段的位置）：内容变了（函数代码格式化完）重新摆放时用 */
 let selAnchor: { first: DOMRect; last: DOMRect } | null = null;
 /** 设置「悬停显示位置」（2026-12-01 用户）：above 上方（默认）、below 下方、auto 哪边空间大放哪边 */
@@ -2390,7 +2393,7 @@ async function runSelEval(): Promise<void> {
   if (!sc || !r || !manualPanel) { hideSelTip(); return; }
   if (selEval && selEval.key === r.key) { maybeShowSelTip(); return; }
   hideSelTip();
-  const mine = { key: r.key, done: false, ok: false, text: '' } as NonNullable<typeof selEval>;
+  const mine = { key: r.key, done: false, ok: false, text: '', req: r.req, shown: (paneSelection(r.key.startsWith('R|') ? codeRecovered : codeOriginal)?.text ?? '').trim() } as NonNullable<typeof selEval>;
   selEval = mine;
   maybeShowSelTip();
   let res: { ok: boolean; text: string; functionLocation?: FnLoc; functionSource?: string } | null = null;
@@ -2549,6 +2552,14 @@ function renderSelTip(): void {
       const fromRight = !!selEval && selEval.key.startsWith('R|');
       go.addEventListener('click', () => { hideSelTip(); void jumpToFunction(fn, fromRight).then((why) => { if (why) rtLog('info', '跳到定义：' + why); }); });
       bar.appendChild(go);
+      // 2026-12-09 用户（知网登录，选中 md5(signatureold) 里的 md5 悬停）：「像这种对加密参数加密的函数这里能不能加个复现代码？」
+      const rep = document.createElement('button');
+      rep.className = 'btn btn-sm';
+      rep.textContent = '复现代码';
+      rep.title = '用断点时这次调用的输入，写出能在本地运行的代码';
+      const snap = { fn, req: selEval.req, shown: selEval.shown ?? '', sc: activeScript };
+      rep.addEventListener('click', () => { hideSelTip(); void reproduceAt(snap); });
+      bar.appendChild(rep);
     }
     kids.push(bar);
   }
@@ -11161,6 +11172,117 @@ async function exportFunctionAt(sc: Script, offset: number, known?: KnownCase): 
       else lines.push({ kind: 'bad', text: '❌ 结果不一致：页面 ' + probe.expected.slice(0, 120) + '，导出的代码 ' + String(r0.value).slice(0, 120) });
     } catch (e: any) {
       lines.push({ kind: 'bad', text: '沙箱运行失败：' + String(e?.message ?? e) });
+    }
+  }
+  showExport(title, lines, file);
+  rtLog('info', title + '：' + lines.map((l) => l.text).join(' / '));
+}
+
+/**
+ * 2026-12-09 用户（知网登录：断点停在 var signature = md5(signatureold) 这一行，选中 md5 悬停，提示框里函数代码下面圈了一个空位写「复现代码」）：
+ * 「像这种对加密参数加密的函数这里能不能加个复现代码？如果需要补环境的话用iv8，你默认我本地有crypto-js、npm install jsencrypt这些库」。
+ * ① 断点处这次调用的输入、页面只读调用一次算出的结果（manualPanel.evaluateCall）；
+ * ② 拿输入在本地按标准算法重算出了页面的结果（Worker 里的 matchCalls）：照用户自己的复现.js 用 crypto-js / sm-crypto 写（repro-code.ts）；
+ * ③ 不是标准算法：切出页面里这个函数和它依赖的代码（同「导出这个函数」），页面加载的 crypto-js、jsencrypt、sm-crypto 换成 require，
+ *    还缺浏览器环境的写成 iv8 的 Python 脚本；只用纯 JS 的在沙箱里用同一组输入跑一次，和页面算出的比
+ */
+async function reproduceAt(s: { fn: FnLoc; req?: SelectionRequest; shown: string; sc: Script | null }): Promise<void> {
+  const seq = ++exportSeq;
+  const sc = s.sc;
+  const named = /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(s.shown) ? s.shown : '';
+  const title = '复现 ' + (named || '这个函数');
+  showExport(title, [{ kind: 'info', text: '正在读断点时这次调用的输入…' }], null);
+  // ① 这次调用
+  const call = sc && s.req && manualPanel ? await manualPanel.evaluateCall({ url: sc.url, source: sc.source, scriptId: sc.scriptId }, s.req, decodedSpansOf.get(sc) ?? []) : null;
+  if (seq !== exportSeq) return;
+  const lineIn = (src: string, offset: number): number => src.slice(0, Math.max(0, offset)).split('\n').length;
+  const callAt = sc && s.req ? shortUrl(sc.url) + ' 第 ' + lineIn(sc.source, s.req.approxStart) + ' 行' : '';
+  const ds = discoveredScripts.get(s.fn.scriptId);
+  const fsc = ds && typeof ds.source === 'string' ? scripts.find((x) => x.url === ds.url && x.source === ds.source) : scripts.find((x) => x.scriptId === s.fn.scriptId);
+  const sl = ds?.startLine ?? fsc?.startLine ?? 0;
+  const fnAt = fsc ? shortUrl(fsc.url) + ' 第 ' + (s.fn.lineNumber - sl + 1) + ' 行' : '';
+  let args: unknown[] | null = null;
+  let expected: unknown;
+  let haveExpected = false;
+  if (call && call.ok) {
+    try { const v = call.args !== null ? JSON.parse(call.args) : null; if (Array.isArray(v)) args = v; } catch { /* 读到的不是 JSON */ }
+    if (call.expected !== null && call.expected !== 'undefined') { try { expected = JSON.parse(call.expected); haveExpected = true; } catch { /* 同上 */ } }
+  }
+  const callee = named || (call && call.ok ? call.callee : '');
+  // ② 标准算法
+  if (call && call.ok && args && haveExpected && typeof expected === 'string' && expected.length >= 8) {
+    const a = args;
+    const rc: RecordedCall = { id: 0, args: a.map((v, i) => ({ name: call.argTexts[i] ?? 'arg' + (i + 1), frame: 0, ...(typeof v === 'string' ? { s: v } : {}) })), ret: { s: expected } };
+    const search = await localTry<CallSearch>({ job: 'match-calls', value: expected, calls: [rc], findings: [], maxMs: 1500, slice: false }, 'field', '复现代码：按标准算法核对出错');
+    if (seq !== exportSeq) return;
+    const m = search?.matches.find((x) => x.how === 'recomputed');
+    const std = m ? standardReproCode(m, { callee, args: a.map((v, i) => ({ text: call.argTexts[i] ?? '', value: v })), expected, fnAt, callAt }) : null;
+    if (std) {
+      showExport(title, [{ kind: 'ok', text: '✅ 标准 ' + std.algo + '：断点时这次调用的输入，在本地算出的和页面算出的一样' }], { name: reproName(callee) + '.js', text: std.code });
+      rtLog('info', title + '：标准 ' + std.algo);
+      return;
+    }
+  }
+  // ③ 切出页面的代码
+  const lines: ExportLine[] = [];
+  if (!call) lines.push({ kind: 'warn', text: '没有暂停，读不到这次调用的输入' });
+  else if (!call.ok) lines.push({ kind: 'warn', text: call.reason });
+  else if (call.args === null) lines.push({ kind: 'warn', text: '这次调用的输入读不成纯数据：' + (call.argsReason ?? '') });
+  else if (call.expected === null) lines.push({ kind: 'warn', text: /副作用/.test(call.expectedReason ?? '') ? 'V8 的只读检查没让调用这个函数（里面有它确认不了安全的写法）；插件不在页面里执行可能有副作用的代码，结果请自己核对' : '页面里调用它没有得到纯数据结果：' + (call.expectedReason ?? '') });
+  if (!fsc) { showExport(title, [...lines, { kind: 'bad', text: '这个函数所在的脚本不在「文件」列表里（可能是页面动态生成的代码），切不出它的代码' }], null); return; }
+  const line = s.fn.lineNumber - sl;
+  const col = s.fn.lineNumber === sl ? s.fn.columnNumber - (ds?.startColumn ?? fsc.startColumn ?? 0) : s.fn.columnNumber;
+  const starts = lineStartOffsets(fsc.source);
+  if (line < 0 || line >= starts.length || col < 0) { showExport(title, [...lines, { kind: 'bad', text: '函数的位置不在这个脚本里' }], null); return; }
+  const offset = starts[line] + col;
+  if (typeof fsc.recovered !== 'string') {
+    showExport(title, [...lines, { kind: 'info', text: '正在生成 ' + shortUrl(fsc.url) + ' 的还原视图，再从里面切出这个函数…' }], null);
+    try { await ensureRestoredView(fsc); } catch (e: any) { rtLog('warn', '复现代码：生成还原视图失败：' + String(e?.message ?? e)); }
+    if (seq !== exportSeq) return;
+  }
+  const pm = restoredPosOf.get(fsc);
+  const rs = pm && typeof fsc.recovered === 'string' ? mapRange(pm, 'input-to-gen', offset, offset + 1, fsc.recovered)?.start : undefined;
+  if (rs === undefined || typeof fsc.recovered !== 'string') { showExport(title, [...lines, { kind: 'bad', text: '在还原后代码里找不到这个函数' }], null); return; }
+  showExport(title, [...lines, { kind: 'info', text: '正在切出这个函数和它依赖的代码…' }], null);
+  const plan = await localTry<ReturnType<typeof planFunctionExport>>({ job: 'export-plan', code: fsc.recovered, at: rs + 1 }, 'field', '复现代码：切出它的代码出错');
+  if (seq !== exportSeq) return;
+  if (!plan) { showExport(title, [...lines, { kind: 'bad', text: '没能切出这个函数' }], null); return; }
+  if (!plan.ok) { showExport(title, [...lines, { kind: 'bad', text: plan.message }], null); return; }
+  const known = call && call.ok && call.args !== null && call.expected !== null ? { args: call.args, expected: call.expected } : undefined;
+  const { probe, values, reasons } = await exportValuesFor(fsc, plan, known, 'field', () => seq === exportSeq);
+  if (seq !== exportSeq) return;
+  // 页面里没能只读调用它（例如用了 btoa、atob，V8 不让）：读到的输入照样写进文件
+  const c: ExportCase | null = known ? { args: known.args, expected: known.expected }
+    : call && call.ok && call.args !== null ? { args: call.args }
+    : probe && probe.args !== null ? { args: probe.args, ...(probe.expected !== null ? { expected: probe.expected } : {}) } : null;
+  const kinds = classifyMissing(plan, values);
+  const head = ['复现 ' + plan.target.label + (fnAt ? '（页面里的函数在 ' + fnAt + '）' : '')];
+  const libText = [...new Set(kinds.libs.map((l) => l.lib))].join('、');
+  let file: { name: string; text: string };
+  if (kinds.other.length) {
+    lines.push({ kind: 'warn', text: '还缺页面里的 ' + kinds.other.map((x) => describeExternal(x) + (reasons.has(x.name) ? '——' + reasons.get(x.name) : '')).join('；') + '：这段代码还不能单独运行' });
+    file = { name: exportFileName(plan), text: nodeReproFile(plan, values, kinds, c, [...head, '还缺页面里的 ' + kinds.other.map((x) => x.name).join('、') + '，补上之前运行会报错']) };
+  } else if (kinds.browser.length) {
+    const page = call && call.ok && call.page ? call.page : { url: sc?.url ?? fsc.url, userAgent: navigator.userAgent };
+    lines.push({ kind: 'info', text: '用到了浏览器环境（' + kinds.browser.map((x) => describeExternal(x)).join('、') + '）：写成 iv8 的 Python 脚本' + (libText ? '，' + libText + ' 从本地 node_modules 读' : '') + '。插件里跑不了 iv8，没有核对' });
+    file = { name: plan.target.label.replace(/[^\w$.-]+/g, '_') + '.py', text: iv8ReproFile(plan, values, kinds, c, page, head) };
+  } else {
+    file = { name: exportFileName(plan), text: nodeReproFile(plan, values, kinds, c, head) };
+    if (kinds.libs.length) lines.push({ kind: 'info', text: '用到了 ' + libText + '：写成了 require，本地装好就能运行；插件里没有这些库，没有核对' });
+    else if (c) {
+      try {
+        const res: any = await callSandbox('export-run', { code: buildExportCheck(plan, values, [c.args]) });
+        if (seq !== exportSeq) return;
+        const r0 = Array.isArray(res) ? res[0] : null;
+        const got = r0 ? String(r0.value ?? 'undefined') : '';
+        if (!r0) lines.push({ kind: 'bad', text: '沙箱没有返回结果' });
+        else if (!r0.ok) lines.push({ kind: 'bad', text: '❌ 切出的代码在沙箱里报错：' + String(r0.error).slice(0, 200) });
+        else if (c.expected === undefined) lines.push({ kind: 'info', text: '切出的代码在沙箱里用断点时这次的输入算出：' + got.slice(0, 200) + '（页面里没能调用它，没有和页面核对）' });
+        else if (got === c.expected) lines.push({ kind: 'ok', text: '✅ 断点时这次调用的输入，切出的代码在沙箱里算出的和页面算出的一样' });
+        else lines.push({ kind: 'bad', text: '❌ 结果不一致：页面 ' + c.expected.slice(0, 120) + '，切出的代码 ' + got.slice(0, 120) });
+      } catch (e: any) {
+        lines.push({ kind: 'bad', text: '沙箱运行失败：' + String(e?.message ?? e) });
+      }
     }
   }
   showExport(title, lines, file);

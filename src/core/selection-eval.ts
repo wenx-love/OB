@@ -104,9 +104,51 @@ export function planSelectionEval(ast: File, source: string, req: SelectionReque
   }
   const p = findNode(ast, req, expr.type, compact(expr));
   if (!p) return { ok: false, reason: '在原文里没找到选中的这段（请选中一个完整的表达式）' };
-  const node = p.node;
-  const start = node.start as number;
-  const end = node.end as number;
+  const start = p.node.start as number;
+  const end = p.node.end as number;
+  const pick = pickFrame(ast, p, frames);
+  if (!pick.ok) return pick;
+  return { ok: true, start, end, frameIndex: pick.frameIndex, ...substitute(source, start, end, decoded) };
+}
+
+/**
+ * 2026-12-09 用户（知网登录：断点停在 var signature = md5(signatureold) 这一行，选中 md5 悬停，函数代码下面要一个「复现代码」）：
+ * 复现要这次调用的输入和页面算出的结果。选中的是一个调用里的被调函数（md5(x) 里的 md5），或者选中了整个调用：
+ * 和悬停求值一样挑帧（整个调用里的变量都要看得到），每个参数、整个调用都在那一帧里只读求（已解码的调用先换成值）
+ */
+export type CallPlan =
+  | { ok: true; frameIndex: number; start: number; end: number; callee: string; args: { text: string; expression: string }[]; call: string }
+  | { ok: false; reason: string };
+
+export function planCallEval(ast: File, source: string, req: SelectionRequest, frames: FrameAt[], decoded: DecodedSpan[]): CallPlan {
+  const expr = parseSelection(req.text);
+  if (!expr) return { ok: false, reason: '选中的不是一个完整的表达式' };
+  const p = findNode(ast, req, expr.type, compact(expr));
+  if (!p) return { ok: false, reason: '在原文里没找到选中的这段' };
+  const parent = p.parentPath;
+  const call: NodePath | null = p.isCallExpression() || p.isOptionalCallExpression() ? p
+    : parent && (parent.isCallExpression() || parent.isOptionalCallExpression()) && (parent.node as t.CallExpression).callee === p.node ? parent : null;
+  if (!call) return { ok: false, reason: '选中的函数不是在这里被调用（例如 md5(x) 里的 md5），读不到这次调用的输入' };
+  const n = call.node as t.CallExpression;
+  if (n.arguments.some((a) => !t.isExpression(a))) return { ok: false, reason: '调用里有展开的参数（...x），读不了这次调用的输入' };
+  const pick = pickFrame(ast, call, frames);
+  if (!pick.ok) return pick;
+  const sub = (x: t.Node): string => substitute(source, x.start as number, x.end as number, decoded).expression;
+  return {
+    ok: true,
+    frameIndex: pick.frameIndex,
+    start: n.start as number,
+    end: n.end as number,
+    callee: source.slice(n.callee.start as number, n.callee.end as number),
+    args: n.arguments.map((a) => ({ text: source.slice(a.start as number, a.end as number), expression: sub(a) })),
+    call: sub(n),
+  };
+}
+
+/** 在哪一帧求 p 这一段：见文件开头第 2 条 */
+function pickFrame(ast: File, p: NodePath, frames: FrameAt[]): { ok: true; frameIndex: number } | { ok: false; reason: string } {
+  const start = p.node.start as number;
+  const end = p.node.end as number;
 
   // 表达式用到的变量：选区里自己声明的（选中了一个函数表达式）不算
   const ids: NodePath<t.Identifier>[] = [];
@@ -144,9 +186,9 @@ export function planSelectionEval(ast: File, source: string, req: SelectionReque
     if (bad) { lastWhy = invisibleWhy(bad, S, f.offset); continue; }
     const frameFn = S.isFunction() ? S : S.getFunctionParent();
     if (usesThis && (exprFn ? exprFn.node : null) !== (frameFn ? frameFn.node : null)) { lastWhy = '用到了 this / arguments，只能在它所在的函数正暂停时求值'; continue; }
-    return { ok: true, start, end, frameIndex: f.index, ...substitute(source, start, end, decoded) };
+    return { ok: true, frameIndex: f.index };
   }
-  if (allGlobal && frames.length > 0) return { ok: true, start, end, frameIndex: frames[0].index, ...substitute(source, start, end, decoded) };
+  if (allGlobal && frames.length > 0) return { ok: true, frameIndex: frames[0].index };
   if (!frames.some((f) => f.offset !== null)) return { ok: false, reason: '暂停的调用栈里没有这个脚本的帧（断点停在别的脚本里）' };
   return { ok: false, reason: lastWhy || '暂停的帧里看不到这段代码用到的变量' };
 }
