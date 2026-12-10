@@ -29,13 +29,15 @@ export function devBrief(c: EvidenceCase): string {
   out.push('');
 
   out.push('## 已确认的');
-  if (p) {
+  // 12-10 Codex 任务 D：有对不上的、有认不出的一段时，管线各步不算已确认，写在「还不清楚的」里
+  const pipeOk = !!p && p.exact === p.n && p.n > 0 && !p.unknown;
+  if (p && pipeOk) {
     out.push('管线（先算的在前）：' + (p.exact === p.n ? '这一页 ' + p.n + ' 个样本按它算出的值和线上的逐字相同' : p.n + ' 个样本里 ' + p.exact + ' 个逐字相同'));
     out.push(list(p.steps.map((s) => s)));
     if (p.unsure.length) out.push('其中这一页的值定不下来的：\n' + list(p.unsure));
   }
   const ok = c.panelLines.filter((l) => l.kind === 'ok' && !l.code).map((l) => l.text);
-  out.push(p ? (ok.length ? '面板上的结论：\n' + list(ok) : '') : list(ok));
+  out.push(pipeOk ? (ok.length ? '面板上的结论：\n' + list(ok) : '') : list(ok));
   out.push('');
 
   out.push('## 核对过的、已排除的（面板上不显示的依据）');
@@ -61,6 +63,7 @@ export function devBrief(c: EvidenceCase): string {
 
   out.push('## 还不清楚的');
   out.push(list(c.unknowns));
+  if (p && !pipeOk) out.push('候选管线（先算的在前；' + p.n + ' 个样本里 ' + p.exact + ' 个逐字相同' + (p.unknown ? '，有认不出的一段' : '') + '）：\n' + list(p.steps));
   out.push('');
 
   out.push('## 还缺什么');
@@ -80,8 +83,8 @@ export function devBrief(c: EvidenceCase): string {
   ].join('\n'));
   out.push('');
 
-  out.push('## 样本（最多 5 个，已脱敏）');
-  for (const s of c.samples.slice(0, 5)) {
+  out.push('## 样本（已脱敏）');
+  for (const s of c.samples) {
     out.push('- ' + new Date(s.time).toISOString() + '  ' + caseWhereLabel(c.field.location) + ' ' + c.field.path + ' = ' + s.value);
     out.push('  ' + s.request.method + ' ' + s.request.url);
     if (typeof s.request.body === 'string' && s.request.body) out.push('  正文：' + (s.request.body.length > 600 ? s.request.body.slice(0, 600) + '…' : s.request.body));

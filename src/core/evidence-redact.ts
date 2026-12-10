@@ -59,11 +59,13 @@ const isIdentity = (raw: string, area: Area): boolean => {
   if (area === 'header') {
     const last = words[words.length - 1];
     return /[\u4e00-\u9fff]/.test(name) ? IDENTITY_TEXT.test(name)
-      : words.some((w, i) => w === 'user' || w === 'mobile' ? i === words.length - 1 || (w === 'mobile' && /^(no|num|number)$/.test(words[i + 1])) : IDENTITY_WORDS.has(w) || /username|phone|email/.test(w))
+      : words.some((w, i) => w === 'user' || w === 'mobile' ? i === words.length - 1 || (w === 'mobile' && /^(no|num|number)$/.test(words[i + 1])) : IDENTITY_WORDS.has(w) || /username|phone|email/.test(w) || IDENTITY_RUN(w))
         || (last !== undefined && IDENTITY_TAIL.test(last) && last !== 'user');
   }
   return IDENTITY_TEXT.test(name) || words.some((w) => IDENTITY_WORDS.has(w) || IDENTITY_RUN(w));
 };
+/** 名字像用户名、手机号、邮箱（证据包说明文字里「名字=值」按它再抹） */
+export const isIdentityName = (name: string): boolean => isIdentity(name, 'query');
 const PRIVATE_HEADER = /^cookie$|token|session|auth|api[-_]?key/i;
 // 像令牌的长值：标准、URL 写法的 Base64 和 JWT（. 分段）都算；= 只在末尾
 const BASE64 = /^[A-Za-z0-9+/_.-]+={0,2}$/;
@@ -81,7 +83,8 @@ function mask(value: string, rule: Rule, recorded = false): string {
   if (rule === 'header') {
     if (recorded && HEADER_MARK.test(value)) return value;
     const chars = [...value];
-    return chars.slice(0, 4).join('') + '…<' + chars.length + ' 个字符>';
+    // 12-10 Codex 任务 D：短值留前 4 个字等于整个露出来；12 个字符以上才留开头（最多露三分之一）
+    return (chars.length >= 12 ? chars.slice(0, 4).join('') : '') + '…<' + chars.length + ' 个字符>';
   }
   if (rule === 'identity') {
     const chars = [...value];
@@ -300,8 +303,9 @@ function redactJsonValue(root: Json, bodyRule: BodyRule, replace: Replace): Json
  * hidden：给了就把被换掉的原值收进去（证据包里的说明文字按值再抹一遍：面板的话里可能引了某个 Cookie、令牌的值）。
  * 结果的形状不变。
  */
-export function redactForEvidence<R extends EvidenceRequest>(r: R, keep?: EvidenceKeep, hidden?: Set<string>): EvidenceResult<R>;
-export function redactForEvidence(r: EvidenceRequest, keep: EvidenceKeep = {}, hidden?: Set<string>): EvidenceRequest & { redacted: string[] } {
+export type HiddenSink = Set<string> | ((value: string, path: string) => void);
+export function redactForEvidence<R extends EvidenceRequest>(r: R, keep?: EvidenceKeep, hidden?: HiddenSink): EvidenceResult<R>;
+export function redactForEvidence(r: EvidenceRequest, keep: EvidenceKeep = {}, hidden?: HiddenSink): EvidenceRequest & { redacted: string[] } {
   const kept: Record<Area, Set<string>> = {
     query: new Set(keep.query), body: new Set(keep.body), cookie: new Set(keep.cookie),
     header: new Set(Array.from(keep.header ?? [], name => name.toLowerCase())),
@@ -317,7 +321,9 @@ export function redactForEvidence(r: EvidenceRequest, keep: EvidenceKeep = {}, h
     return isIdentity(name, area) ? 'identity' : 'ordinary';
   }
   function replace(path: string, before: unknown, after: string): string {
-    if (hidden && before !== after && before !== null && before !== undefined) hidden.add(String(before));
+    if (hidden && before !== after && before !== null && before !== undefined) {
+      if (typeof hidden === 'function') hidden(String(before), path); else hidden.add(String(before));
+    }
     // 只沿用当前仍可见的打码记录。上游带来的旧路径不会让新明文免检，也不会凭空出现在结果里。
     if (before !== after || (previous.has(path) &&
       (after.includes(PASSWORD_MARK) || LENGTH_MARK.test(after) || HEADER_MARK.test(after) || IDENTITY_MARK.test(after)))) {
