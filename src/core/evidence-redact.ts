@@ -44,6 +44,8 @@ const isPassword = (raw: string): boolean => {
   return /password|passwd|pwd|passcode|passphrase|pincode|密码|口令/i.test(name)
     || nameWords(name).some((w) => PASSWORD_WORDS.has(w) || (PASSWORD_TAIL.test(w) && !NOT_PASSWORD.has(w)));
 };
+/** 名字像密码（证据包里这种字段的值连 keep 也不留） */
+export const isPasswordName = (name: string): boolean => isPassword(name);
 // 用户名一类：原来只认整个名字（mobileNo、phoneNumber、user_name 的值整段留着），现在按词认，连写的常见几种和中文名也认。
 // 请求头里 user、mobile 只在最后一个词才算（X-User、X-Mobile 算；User-Agent、X-Mobile-Version 不算）
 const IDENTITY_WORDS = new Set(['username', 'user', 'uname', 'account', 'acct', 'phone', 'mobile', 'tel', 'cellphone', 'email', 'mail']);
@@ -294,8 +296,12 @@ function redactJsonValue(root: Json, bodyRule: BodyRule, replace: Replace): Json
  * 返回请求副本。redacted 只列实际改变的字段路径，同名参数各自处理、路径去重。
  * 密码名优先于 keep。header 的 keep 忽略大小写，其余按原名匹配。字符数取 Unicode 码点数。
  */
-export function redactForEvidence<R extends EvidenceRequest>(r: R, keep?: EvidenceKeep): EvidenceResult<R>;
-export function redactForEvidence(r: EvidenceRequest, keep: EvidenceKeep = {}): EvidenceRequest & { redacted: string[] } {
+/**
+ * hidden：给了就把被换掉的原值收进去（证据包里的说明文字按值再抹一遍：面板的话里可能引了某个 Cookie、令牌的值）。
+ * 结果的形状不变。
+ */
+export function redactForEvidence<R extends EvidenceRequest>(r: R, keep?: EvidenceKeep, hidden?: Set<string>): EvidenceResult<R>;
+export function redactForEvidence(r: EvidenceRequest, keep: EvidenceKeep = {}, hidden?: Set<string>): EvidenceRequest & { redacted: string[] } {
   const kept: Record<Area, Set<string>> = {
     query: new Set(keep.query), body: new Set(keep.body), cookie: new Set(keep.cookie),
     header: new Set(Array.from(keep.header ?? [], name => name.toLowerCase())),
@@ -311,6 +317,7 @@ export function redactForEvidence(r: EvidenceRequest, keep: EvidenceKeep = {}): 
     return isIdentity(name, area) ? 'identity' : 'ordinary';
   }
   function replace(path: string, before: unknown, after: string): string {
+    if (hidden && before !== after && before !== null && before !== undefined) hidden.add(String(before));
     // 只沿用当前仍可见的打码记录。上游带来的旧路径不会让新明文免检，也不会凭空出现在结果里。
     if (before !== after || (previous.has(path) &&
       (after.includes(PASSWORD_MARK) || LENGTH_MARK.test(after) || HEADER_MARK.test(after) || IDENTITY_MARK.test(after)))) {

@@ -54,6 +54,8 @@ import { standardReproCode, reproName, classifyMissing, nodeReproFile, iv8ReproF
 import type { SelectionRequest } from '../../core/selection-eval.js';
 import { verifyPipeline, stepsOf, stepText, type IrNode, type IrSample } from '../../core/algorithm-ir.js';
 import { envelopePipeline } from '../../core/algorithm-synthesis.js';
+import { buildEvidenceCase, type CaseLineIn, type CasePipelineIn, type CaseRequestIn } from '../../core/evidence-case.js';
+import { devBrief } from '../../core/dev-brief.js';
 import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, wasmCallGraph, dataHasText, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
 import { envelopeMaybe, type XorEnvelope, type EnvelopeSample, type EnvelopeRole, type HiddenString } from '../../core/xor-envelope.js';
@@ -3442,7 +3444,10 @@ function renderRequestFields(r: NetworkRequestInfo): HTMLElement {
       box.querySelectorAll('.req-field.active').forEach((x) => x.classList.remove('active'));
       b.classList.add('active');
       // 整段请求体：没有字段名可找写入位置，按密文找页面里的加解密函数
-      void (f.where === 'raw-body' ? showBodyProvenance(r, f, out) : showFieldProvenance(r, f, out));
+      const shown = f.where === 'raw-body' ? showBodyProvenance(r, f, out) : showFieldProvenance(r, f, out);
+      // 2026-12-10 未知自定义算法第 2 步：解释不了的（加密方式不确定、管线没定下来）在最后给「复制开发者简报」「保存证据包」
+      const mine = provSeq;
+      void shown.then(() => { if (mine === provSeq) addCaseButtons(r, f, out); });
     });
     return b;
   };
@@ -7524,7 +7529,90 @@ function pipelineLines(lead: XorLeadView, f: WireField): HTMLElement[] {
   const box = paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)));
   Array.from(box.children).forEach((row, i) => { const ev = steps[i]?.ev; if (ev) (row as HTMLElement).title = ev; });
   out.push(box);
+  const f0 = v.fails[0];
+  pipelineOfHead.set(out[0], {
+    steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: v.n, exact: v.exact, unknown: v.unknown, unsure: v.unsure, confirmed: v.confirmed,
+    ...(f0 ? { firstFail: { sample: f0.sample + 1, step: f0.at ? no.get(f0.at) ?? null : null } } : {}),
+  });
   return out;
+}
+/** 管线那一行 → 它的步骤和验证结果（证据包用） */
+const pipelineOfHead = new WeakMap<HTMLElement, CasePipelineIn>();
+
+/**
+ * 2026-12-10 未知自定义算法第 2 步（开发流程文档 A4、C3、M5「失败时自动生成断点、源码片段、未知节点；一键复制给开发 AI」）：
+ * 字段的分析写完后，加密方式写了不确定、或管线没定下来的，最后加两个按钮：复制开发者简报、保存证据包（case.json）。
+ * 内容取自面板上这一栏的各行（看得见的结论，和不显示的依据：试过的、怎么核对的）、同一接口带这个字段的请求；
+ * 脱敏在 evidence-case.ts（密码、Cookie 值、完整令牌、手机号；说明文字里按值再抹一遍）。只在本机，不上传
+ */
+function addCaseButtons(r: NetworkRequestInfo, f: WireField, out: HTMLElement): void {
+  if (out.querySelector('[data-role="case"]')) return;
+  const heads = Array.from(out.querySelectorAll<HTMLElement>('[data-role="head"]'));
+  const pipeHead = heads.find((h) => pipelineOfHead.has(h));
+  const pipeline = pipeHead ? pipelineOfHead.get(pipeHead) : undefined;
+  const unexplained = heads.some((h) => /加密方式|管线|写入位置/.test(h.querySelector('.req-prov-label')?.textContent ?? '') && /不确定|认不出/.test(h.textContent ?? '')) || (!!pipeline && !pipeline.confirmed);
+  if (!unexplained) return;
+  const collect = (): CaseLineIn[] => {
+    const lines: CaseLineIn[] = [];
+    const walk = (el: Element): void => {
+      if (!(el instanceof HTMLElement) || el.dataset.role === 'case') return;
+      if (el.tagName === 'PRE') { lines.push({ kind: 'info', text: el.textContent ?? '', code: true }); return; }
+      if (el.classList.contains('req-prov-line') && el.dataset.role !== 'params') {
+        const kind = ['ok', 'warn', 'info'].find((k) => el.classList.contains(k)) ?? 'info';
+        lines.push({ kind, text: el.textContent ?? '', hidden: el.style.display === 'none', head: el.dataset.role === 'head' });
+        if (el.title) lines.push({ kind: 'info', text: el.title, hidden: true });
+        return;
+      }
+      for (const c of Array.from(el.children)) walk(c);
+    };
+    for (const c of Array.from(out.children)) walk(c);
+    return lines;
+  };
+  const build = () => {
+    const label = requestLabel({ method: r.method, url: r.url });
+    // 同一接口的在前；同一站点别的接口带同一个字段的也算（七麦的 analysis 各接口都有，管线就是在它们上面核对的）
+    const host = (u: string): string => { try { return new URL(u).host; } catch { return ''; } };
+    const sameEp = requests.filter((x) => x !== r && requestLabel({ method: x.method, url: x.url }) === label);
+    const same = [r, ...sameEp, ...requests.filter((x) => x !== r && !sameEp.includes(x) && host(x.url) === host(r.url))];
+    const reqs: CaseRequestIn[] = [];
+    const values: string[] = [];
+    for (const x of same) {
+      const g = wireFieldsOf(x).find((g) => g.where === f.where && g.path === f.path);
+      if (!g) continue;
+      reqs.push({ method: x.method, url: x.url, time: x.time, ...(x.headers ? { headers: x.headers } : {}), ...(x.cookies ? { cookies: x.cookies } : {}), ...(x.postData !== undefined ? { body: x.postData } : {}) });
+      values.push(g.value);
+    }
+    return buildEvidenceCase({ field: { where: f.where, path: f.path, name: f.field }, requests: reqs, values, lines: collect(), ...(pipeline ? { pipeline } : {}) });
+  };
+  const row = provLine('info', '');
+  row.dataset.role = 'case';
+  const btn = (text: string, tip: string, on: (b: HTMLButtonElement) => void): HTMLButtonElement => {
+    const b = document.createElement('button');
+    b.className = 'btn btn-sm';
+    b.textContent = text;
+    b.title = tip;
+    b.addEventListener('click', () => on(b));
+    return b;
+  };
+  const tip = '密码、Cookie 值、完整令牌、手机号已遮盖；只在本机，不上传';
+  row.append(
+    btn('复制开发者简报', '把这个字段的样本、已确认的、试过的、写入栈、还缺什么、建议断点写成一段文字，贴给开发 AI 或人接着分析。' + tip, (b) => {
+      const text = devBrief(build());
+      void navigator.clipboard.writeText(text).then(() => { b.textContent = '已复制'; setStatus('✅ 已复制开发者简报（' + text.length.toLocaleString() + ' 个字符）'); }, (e) => setStatus('复制失败：' + (e instanceof Error ? e.message : String(e))));
+    }),
+    btn('保存证据包', '把样本请求、面板上的结论和依据存成 case.json。' + tip, () => {
+      const c = build();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(c, null, 2)], { type: 'application/json' }));
+      a.download = c.caseId + '.case.json';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    }),
+  );
+  row.style.display = 'flex';
+  row.style.gap = '6px';
+  out.appendChild(row);
 }
 /** 脚本里用同一个密钥藏起来的串：字段名、分隔符排在前面，最多列 6 个 */
 function hiddenList(found: HiddenString[], field: string, sep: string | null): string {
