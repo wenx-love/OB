@@ -197,6 +197,8 @@ export interface CallRecordPoint {
   end: { lineNumber: number; columnNumber: number };
   /** 这个函数里调用的函数（表达式原文，只有读变量、读属性、不带参数的取值调用这几种写法） */
   resolve?: string[];
+  /** 2026-12-10 第 4 步：写字段的函数。它执行期间页面调用的浏览器自带函数（sort、join、btoa、Date……）也记（见 call-recorder 的 PRIMS） */
+  prims?: boolean;
 }
 /** 在一个函数里求出来的、它调用的函数：表达式原文和 V8 给的函数位置（参数表开始的地方） */
 export interface CallRecordFound { expr: string; scriptId: string; lineNumber: number; columnNumber: number }
@@ -249,6 +251,9 @@ export interface CallRecordRow {
   args: CallRecordValue[];
   /** 读了前几帧的局部变量 */
   read?: number;
+  /** kind prim（写字段的函数执行期间调用的浏览器自带函数）：在哪一次写字段的调用里（那一行的 seq）、调用处写了几个实参 */
+  within?: number;
+  argc?: number;
   ret?: { s?: string; h?: string; big?: boolean };
   /** 函数自己的参数里的数字、布尔值（原样的写法，如 16、false）；at：在参数里排第几。只用来把调用写给人看，不参与核对 */
   lits?: { name: string; text: string; at: number }[];

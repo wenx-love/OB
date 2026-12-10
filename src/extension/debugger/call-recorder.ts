@@ -191,6 +191,26 @@ function watchCondition(w: CallRecordWatch): string | undefined {
   return undefined;
 }
 
+/**
+ * 2026-12-10 未知自定义算法第 4 步（原语记录）：写字段的函数（CallRecordPoint.prims）执行期间页面调用的浏览器自带函数。
+ * 进入它时在这几个函数上下函数调用断点，它返回时撤掉：只记它执行的那一段，页面别的代码调用这些函数不停。
+ * 读调用处的实参（只读求值）；同一次里一个函数记到 PRIM_PER_CALL 次就撤掉它的断点（异或那种逐个字符的循环不拖慢页面）。
+ * 页面换掉了的（不是浏览器自带的）照样记，标出来
+ */
+export const PRIMS: { what: string; expr: string; label: string }[] = [
+  { what: 'sort', expr: 'Array.prototype.sort', label: 'Array.prototype.sort' },
+  { what: 'join', expr: 'Array.prototype.join', label: 'Array.prototype.join' },
+  { what: 'btoa', expr: 'btoa', label: 'btoa' },
+  { what: 'Date', expr: 'Date', label: 'new Date' },
+  { what: 'Date.now', expr: 'Date.now', label: 'Date.now' },
+  { what: 'encodeURIComponent', expr: 'encodeURIComponent', label: 'encodeURIComponent' },
+  { what: 'fromCharCode', expr: 'String.fromCharCode', label: 'String.fromCharCode' },
+  { what: 'charCodeAt', expr: 'String.prototype.charCodeAt', label: 'String.prototype.charCodeAt' },
+];
+const PRIM_PER_CALL = 4;
+/** 写字段的函数一直没返回（抛了异常）时，最多记这么多条就都撤掉 */
+const PRIM_ROWS_MAX = 80;
+
 /** 同一个函数上只能下一个断点（实测第二个报 Breakpoint at specified location already exists）：同一个函数的合成一个，名字合在一起，有一个不限名字的就不限 */
 function mergeWatches(ws: CallRecordWatch[]): CallRecordWatch[] {
   const by = new Map<CallRecordWatch['what'], CallRecordWatch>();
@@ -303,6 +323,12 @@ export class CallRecorder {
   private memSeen = new Map<string, { sent: Set<string>; at: number; cursor: number }>();
   /** 记录着的时候关了浏览器缓存（停止时打开） */
   private cacheOff = false;
+  /** 原语断点（见 PRIMS）：哪一个、是不是浏览器自带的 */
+  private pbps = new Map<string, { prim: number; native: boolean }>();
+  /** 进了还没返回的写字段的调用（函数、那一行），原语记在最里面那一次下 */
+  private primOpen: { fn: string; row: CallRecordRow }[] = [];
+  private primCount = new Map<number, number>();
+  private primRows = 0;
   /** 停在浏览器自带的函数上时取调用处的实参用的源码（按脚本编号，最近几份；太大的记 null 不取） */
   private sources = new Map<string, { src: string; starts: number[] } | null>();
 
@@ -391,6 +417,8 @@ export class CallRecorder {
     if (this.active) await this.stop('重新开始');
     this.plan = plan;
     this.bps.clear();
+    this.pbps.clear();
+    this.primOpen = [];
     this.open.clear();
     this.recent.clear();
     this.muted.clear();
@@ -658,6 +686,12 @@ export class CallRecorder {
       this.busy = this.busy.then(() => this.handleWasm(params, wasmHits.map((h) => this.wasmBps.get(h)!), !foreign, gen));
       return !foreign;
     }
+    const prim = hits.filter((h) => this.pbps.has(h));
+    if (prim.length) {
+      const foreign = hits.some((h) => !this.pbps.has(h) && !this.retired.has(h));
+      this.busy = this.busy.then(() => this.handlePrim(params, this.pbps.get(prim[0])!, !foreign, gen));
+      return !foreign;
+    }
     const watched = hits.filter((h) => this.wbps.has(h));
     if (watched.length) {
       const foreign = hits.some((h) => !this.wbps.has(h) && !this.bps.has(h) && !this.retired.has(h));
@@ -708,6 +742,7 @@ export class CallRecorder {
             const l = this.open.get(bp.point) ?? [];
             l.push(row);
             this.openAt.set(row, { depth: stack.length, fn: frameFn(top) });
+            if (p.prims) { this.primOpen.push({ fn: frameFn(top), row }); if (this.primOpen.length === 1) await this.armPrims(top.callFrameId); }
             if (l.length > 64) this.push(l.shift()!);
             this.open.set(bp.point, l);
           }
@@ -720,6 +755,11 @@ export class CallRecorder {
             row = await this.readEntry(params, bp.point, p);
           }
           await this.readReturn(top, row);
+          if (p.prims) {
+            const k = this.primOpen.findIndex((x) => x.row === row);
+            if (k >= 0) this.primOpen.splice(k, 1);
+            if (!this.primOpen.length) await this.disarmPrims();
+          }
           // 返回处这个函数里的变量都有值了：它调用的函数在这里求
           await this.resolveCallees(top, bp.point, p);
           this.push(row);
@@ -868,6 +908,75 @@ export class CallRecorder {
    * 停在盯着的函数上：记调用栈（第 0 帧是调用它的代码）和前几帧里的字符串（arguments 和局部变量，含数组、arguments 里的；只读）。
    * 不读它自己的参数（浏览器自带的函数没有 JS 的帧）：要的地址、请求头名、Cookie 名由条件、请求本身给出
    */
+  /** 写字段的函数进入了：在 PRIMS 上下断点（在这一帧里取这些函数，页面换掉了的取到的是页面的） */
+  private async armPrims(callFrameId: string): Promise<void> {
+    if (!callFrameId || this.pbps.size) return;
+    this.primCount.clear();
+    this.primRows = 0;
+    for (let i = 0; i < PRIMS.length; i++) {
+      try {
+        const r = await this.send('Debugger.evaluateOnCallFrame', { callFrameId, expression: PRIMS[i].expr, throwOnSideEffect: true, silent: true, objectGroup: GROUP });
+        const o = r?.result;
+        if (r?.exceptionDetails || !o?.objectId || o.type !== 'function') continue;
+        const loc = await this.locationOf(o.objectId);
+        const bp = await this.send('Debugger.setBreakpointOnFunctionCall', { objectId: o.objectId });
+        const id = String(bp?.breakpointId ?? '');
+        if (id) this.pbps.set(id, { prim: i, native: !loc });
+      } catch { /* 这一个不记 */ }
+    }
+    void this.send('Runtime.releaseObjectGroup', { objectGroup: GROUP }).catch(() => undefined);
+  }
+
+  private async disarmPrims(only?: number): Promise<void> {
+    const ids = [...this.pbps].filter(([, b]) => only === undefined || b.prim === only).map(([id]) => id);
+    for (const id of ids) { this.retire(id); this.pbps.delete(id); }
+    if (only === undefined) this.primOpen = [];
+    await Promise.all(ids.map((id) => this.send('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined)));
+  }
+
+  /** 停在一个原语上：调用栈里有进了还没返回的写字段的函数才记（它抛了异常没返回时都撤掉） */
+  private async handlePrim(params: any, b: { prim: number; native: boolean }, resume: boolean, gen: number): Promise<void> {
+    const began = Date.now();
+    try {
+      const frames: any[] = Array.isArray(params.callFrames) ? params.callFrames : [];
+      const top = frames[0];
+      if (!this.active || !top) return;
+      const fns = new Set(frames.map(frameFn));
+      const owner = [...this.primOpen].reverse().find((x) => fns.has(x.fn));
+      if (!owner || this.primRows >= PRIM_ROWS_MAX) { await this.disarmPrims(); return; }
+      const n = (this.primCount.get(b.prim) ?? 0) + 1;
+      this.primCount.set(b.prim, n);
+      this.primRows++;
+      const pr = PRIMS[b.prim];
+      const exprs = await this.callSiteExprs(top);
+      const args = exprs ? await this.callSiteValues(top, 'fetch').catch(() => [] as CallRecordValue[]) : [];
+      const row: CallRecordRow = {
+        seq: ++this.seq, time: Date.now(), point: -1, in: ++this.tick, label: pr.label + (b.native ? '' : '（页面换上去的）'),
+        kind: 'prim', what: pr.what, frames: frames.slice(0, 4).map(frameOf), args, within: owner.row.seq,
+        ...(exprs ? { argc: exprs.length } : {}),
+        ...(b.native ? {} : { note: 'hook' }),
+      };
+      row.out = ++this.tick;
+      row.paused = Date.now() - began;
+      this.push(row);
+      if (n >= PRIM_PER_CALL) await this.disarmPrims(b.prim);
+    } catch (e: any) {
+      this.hooks.log('warn', '记录加密调用：读这次调用时出错：' + String(e?.message ?? e).slice(0, 160));
+    } finally {
+      if (resume) await this.resumeIf(gen);
+      this.pausedTotal += Date.now() - began;
+    }
+  }
+
+  /** 停在调用处时这次调用写的实参（表达式原文）；取不到源码时 null */
+  private async callSiteExprs(frame: any): Promise<string[] | null> {
+    const scriptId = String(frame?.location?.scriptId ?? '');
+    if (!scriptId) return null;
+    const s = await this.sourceOf(scriptId);
+    if (!s) return null;
+    return callArgsAt(s.src, offsetAt(s.src, s.starts, Number(frame.location.lineNumber ?? 0), Number(frame.location.columnNumber ?? 0)));
+  }
+
   private async handleWatch(params: any, hit: { watch: number; native: boolean }[], resume: boolean, gen: number): Promise<void> {
     const began = Date.now();
     try {
@@ -1250,10 +1359,12 @@ export class CallRecorder {
     this.active = false;
     if (this.stopTimer) { clearTimeout(this.stopTimer); this.stopTimer = null; }
     // 先都算作撤掉了的（撤的过程中命中的直接继续），再一个个撤
-    const ids = [...this.bps.keys(), ...this.wbps.keys(), ...this.wasmBps.keys()];
+    const ids = [...this.bps.keys(), ...this.wbps.keys(), ...this.wasmBps.keys(), ...this.pbps.keys()];
     for (const id of ids) this.retire(id);
     this.bps.clear();
     this.wbps.clear();
+    this.pbps.clear();
+    this.primOpen = [];
     this.wasmBps.clear();
     // 页面刷新后还没在同一处重新下的 WASM 断点：调试器不认，按编号撤不掉，记成留下的（见 WasmLeftovers）
     const stale = new Set<string>();
@@ -1290,9 +1401,11 @@ export class CallRecorder {
       // 现在都留着：停下时按位置认（wasmAt），调试器把脚本重新报上来时在同一处重新下（onWasmScript）
       for (const b of this.wasmAt.values()) this.wasmStale.add(b.sid);
       // 盯着的浏览器自带函数随旧文档失效：新文档的第一段脚本前重新下（「脚本第一条语句前暂停」一直开着）
-      const old = [...this.wbps.keys()];
+      const old = [...this.wbps.keys(), ...this.pbps.keys()];
       for (const id of old) this.retire(id);
       this.wbps.clear();
+      this.pbps.clear();
+      this.primOpen = [];
       this.watchArmed = false;
       // 旧文档的暂停随跳转结束了。这里不动 pauseGen：新文档的暂停到了自己会加一，读旧暂停的那一段就不再发「继续」；
       // 在这里加，万一重置晚于新文档最前面那次暂停到达，那次暂停就没人放行，页面停住
@@ -1307,6 +1420,8 @@ export class CallRecorder {
     this.bps.clear();
     this.wbps.clear();
     this.wasmBps.clear();
+    this.pbps.clear();
+    this.primOpen = [];
     if (reason.startsWith('页面')) for (const b of this.wasmAt.values()) this.leftovers.add(b.sid, [b.col]);
     this.wasmAt.clear();
     this.wasmStale.clear();

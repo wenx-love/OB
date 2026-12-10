@@ -4582,7 +4582,8 @@ type CallRecordEvent = { kind: 'call-record-rows'; rows: CallRecordRow[] } | { k
 function onCallRecordEvent(ev: CallRecordEvent): void {
   if (ev.kind === 'call-record-rows') {
     // 停在浏览器自带的函数上记到的（kind native / hook）另放：它们不是加密函数
-    for (const row of ev.rows) (row.kind === 'native' || row.kind === 'hook' ? nativeCalls : cryptoCalls).push(row);
+    for (const row of ev.rows) (row.kind === 'prim' ? primCalls : row.kind === 'native' || row.kind === 'hook' ? nativeCalls : cryptoCalls).push(row);
+    if (primCalls.length > PRIM_CALLS_MAX) primCalls.splice(0, primCalls.length - PRIM_CALLS_MAX);
     for (const row of ev.rows) if (row.mem?.length) addWasmMem(row);
     // 2026-12-06 同花顺：停在浏览器自带的 setRequestHeader、document.cookie 的写入上，看到了是谁写的：没有起点的字段从它往里追
     for (const row of ev.rows) if (row.kind === 'native' && (row.what === 'set-header' || row.what === 'cookie')) void seedFromNative(row);
@@ -5158,7 +5159,8 @@ async function startCallRecording(): Promise<void> {
         if (!fn) return;
         const tp = tracedPoint(sc, d, fn, '写「' + seedField + '」的函数 ' + (fn.name || '(匿名函数)') + '（' + shortUrl(sc.url) + '）');
         const pre = list[k]?.pre, chain = list[k]?.chain;
-        if (tp && !seeds.some((x) => x.key === tp.key)) seeds.push({ ...tp, depth: 0, ...(pre?.length ? { pre } : {}), ...(chain?.length ? { chain } : {}) });
+        // 2026-12-10 第 4 步：写字段的函数执行期间也记它调用的浏览器自带函数（sort、join、btoa、Date……）
+        if (tp && !seeds.some((x) => x.key === tp.key)) seeds.push({ ...tp, point: { ...tp.point, prims: true }, depth: 0, ...(pre?.length ? { pre } : {}), ...(chain?.length ? { chain } : {}) });
       });
     }
     // ② 认出的加密函数
@@ -5195,7 +5197,8 @@ async function startCallRecording(): Promise<void> {
     // 2026-12-07 gdtv.cn：选了请求、没点字段就开始记录时，原来认出了加密函数就不盯 setRequestHeader，签名头是谁写的一直是「没找到」。现在都盯
     const wf = watchFor ?? (selReq ? { field: '', watches: watchesFor(selReq) } : null);
     const watches: CallRecordWatch[] = wf && !(sf && sf.field === wf.field && sf.seeds.length) ? [...wf.watches] : [];
-    if (btoaWanted && !watches.some((w) => w.what === 'btoa')) watches.push({ what: 'btoa' });
+    // 有写字段的函数时 btoa 在它执行期间记（原语记录）；同一个函数上只能下一个断点，这里就不全局盯
+    if (btoaWanted && !seeds.length && !watches.some((w) => w.what === 'btoa')) watches.push({ what: 'btoa' });
     // 2026-12-06 spa14：页面里有 WASM 模块的，后台也在它们导出的函数上记录（脚本里没认出加密函数也开始）
     if (!points.length && !seeds.length && !watches.length && !(wasmPanel?.count() ?? 0)) {
       callRec.note = !scripts.length ? '还没有脚本（先点「连接」，再打开页面）'
@@ -7535,6 +7538,8 @@ function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): 
   const box = paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)));
   Array.from(box.children).forEach((row, i) => { const ev = steps[i]?.ev; if (ev) (row as HTMLElement).title = ev; });
   out.push(box);
+  const pl = primLine(r);
+  if (pl) out.push(pl);
   // Base64 的写法还没定：记录加密调用时也盯浏览器自带的 btoa
   const b64Open = !st && v.unsure.some((u) => /Base64/.test(u));
   if (b64Open) {
@@ -7559,11 +7564,41 @@ function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): 
  * 2026-12-10 未知自定义算法第 3 步（用户：「存成候选规则」）：站点规则只存本机（chrome.storage.local），不进仓库。
  * 匹配站点 + 字段；规则是管线 JSON，不存代码。逻辑在 core/site-rules.ts
  */
+/** 2026-12-10 第 4 步：写字段的函数执行期间页面调用的浏览器自带函数（记录器的 PRIMS），按记录的先后 */
+const primCalls: CallRecordRow[] = [];
+const PRIM_CALLS_MAX = 600;
+/**
+ * 发这个请求之前最近那一次写字段的调用里页面调用的浏览器自带函数，按先后写成一行：sort → join("") → btoa("MQ==") → new Date → …
+ * 连着的同一个函数合成一个（×N）；实参是字符串的写前 24 个字符。没记到时 null
+ */
+function primLine(r: NetworkRequestInfo): HTMLElement | null {
+  const near = primCalls.filter((c) => c.time <= r.time + 1000 && r.time - c.time < 10_000);
+  if (!near.length) return null;
+  const last = near[near.length - 1].within;
+  const group = near.filter((c) => c.within === last).sort((a, b) => a.seq - b.seq);
+  const short = (s: string): string => JSON.stringify(s.length > 24 ? s.slice(0, 24) : s).replace(/"$/, s.length > 24 ? '…"' : '"');
+  const one = (c: CallRecordRow): string => {
+    const a = c.args.find((x) => x.frame === 0 && x.arg === 0 && typeof x.s === 'string');
+    const how = c.what === 'sort' && c.argc === 0 ? '（没传比较函数：按字典序）' : '';
+    return c.label + (a?.s !== undefined ? '(' + short(a.s) + ')' : '') + how;
+  };
+  const parts: { text: string; n: number }[] = [];
+  for (const c of group) {
+    const t = one(c), prev = parts[parts.length - 1];
+    if (prev && prev.text.split('(')[0] === t.split('(')[0] && c.what !== 'btoa' && c.what !== 'join') prev.n++;
+    else parts.push({ text: t, n: 1 });
+  }
+  // 记录器同一次里一个函数记到 4 次就不再记（逐个字符的循环）
+  const counts = new Map<string, number>();
+  for (const c of group) counts.set(c.what, (counts.get(c.what) ?? 0) + 1);
+  const capped = [...counts.values()].some((n) => n >= 4) ? '（同一个函数调用多的只记了前 4 次）' : '';
+  return provLine('info', '写这个字段时页面调用的浏览器自带函数（按先后）：' + parts.map((p) => p.text + (p.n > 1 ? ' ×' + p.n : '')).join(' → ') + capped);
+}
 /** 记录加密调用时要不要也盯浏览器自带的 btoa（最近点的字段管线里有 Base64 的写法没定） */
 let btoaWanted: string | null = null;
 /** 记到的交给浏览器自带 btoa 的串（调用处的第一个实参；页面换掉了 btoa 的不算） */
 function btoaArgs(): string[] {
-  return nativeCalls.filter((c) => c.what === 'btoa' && c.kind === 'native').flatMap((c) => c.args.filter((a) => a.frame === 0 && a.arg === 0 && typeof a.s === 'string').map((a) => a.s!));
+  return [...nativeCalls.filter((c) => c.what === 'btoa' && c.kind === 'native'), ...primCalls.filter((c) => c.what === 'btoa' && c.note !== 'hook')].flatMap((c) => c.args.filter((a) => a.frame === 0 && a.arg === 0 && typeof a.s === 'string').map((a) => a.s!));
 }
 const RULES_KEY = 'obSiteRules';
 let siteRules: SiteRule[] = [];
@@ -8036,7 +8071,11 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   if (!origin.settled) {
     const xl = await xorLeadFor(r, f);
     if (seq !== provSeq) return;
-    if (xl) { lines.push(...xorLeadLines(r, f, xl)); out.replaceChildren(...lines); return; }
+    if (xl) {
+      // 2026-12-10 第 4 步：记录加密调用时从拼这个值的函数开始（它执行期间记页面调用的浏览器自带函数）
+      if (xl.w && xl.sc) traceSeedsFor = { field: f.field, header: f.where === 'header', seeds: [{ sc: xl.sc, start: xl.w.at, end: xl.w.at + 1 }], scan: [xl.sc], value: f.value };
+      lines.push(...xorLeadLines(r, f, xl)); out.replaceChildren(...lines); return;
+    }
     // 2026-12-10 第 3 步：这一页合成不出、本机有规则：用规则；对不上的照实写一行，接着走原来的分析
     const ro = ruleOnlyLines(r, f);
     if (ro?.ok) { lines.push(...ro.lines); out.replaceChildren(...lines); return; }
@@ -12605,6 +12644,7 @@ function handlePageReset(reason: string): void {
   clearRequests(keep);
   cryptoCalls.length = 0;
   nativeCalls.length = 0;
+  primCalls.length = 0;
   // 记录着时刷新：新文档里在页面的脚本之前就盯上了浏览器自带的函数，「页面已经换掉了」不再成立
   if (callRec.active) callRec.hooked = '';
   recentValuesKept = null;
@@ -12745,6 +12785,7 @@ manualPanel = initManualPanel({
     }) })) };
   },
   /** 停在浏览器自带的函数上记到的调用（只有形状：帧数、读到几个字符串、换掉了几个方法、条件里的名字） */
+  primCalls: () => primCalls.map((c) => ({ what: c.what, label: c.label, within: c.within, argc: c.argc, strings: c.args.length, paused: c.paused ?? 0 })),
   nativeCalls: () => nativeCalls.map((c) => ({ kind: c.kind, what: c.what, time: c.time, frames: c.frames.length, top: c.frames.slice(0, 4).map((f) => (f.url ? 'url' : 'nourl') + ':' + (f.functionName || '(anon)').length), read: c.read ?? 0, strings: c.args.length, hooked: c.hooked?.length ?? 0, names: c.names ?? [], paused: c.paused ?? 0 })),
   callRecordState: () => ({ ...callRec, trace: recPoints.map((m, i) => ({ i, label: m.label, kind: m.kind, ok: m.ok, depth: m.depth, standard: m.standard ?? null, resolved: m.resolved ?? null, pending: m.pending?.length ?? 0, kids: m.kids, unlisted: m.unlisted, muted: m.muted ?? null })), calls: cryptoCalls.map((c) => ({ seq: c.seq, time: c.time, point: c.point, in: c.in ?? 0, out: c.out ?? 0, label: c.label, kind: c.kind, what: c.what, frames: c.frames.length, read: c.read ?? 0, args: c.args.length, ret: c.ret ? (c.ret.s !== undefined ? 's' + c.ret.s.length : 'h' + (c.ret.h ?? '').length) : null, note: c.note ?? null, paused: c.paused ?? 0 })) }),
   // Phase 5：当前的命名证据与计划（只含字段名、请求、长度与匹配方式，不含原值）
