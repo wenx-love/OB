@@ -17829,10 +17829,11 @@ const isIdentity = (raw, area) => {
   const words = nameWords(name);
   if (area === "header") {
     const last = words[words.length - 1];
-    return /[\u4e00-\u9fff]/.test(name) ? IDENTITY_TEXT.test(name) : words.some((w, i) => w === "user" || w === "mobile" ? i === words.length - 1 || w === "mobile" && /^(no|num|number)$/.test(words[i + 1]) : IDENTITY_WORDS.has(w) || /username|phone|email/.test(w)) || last !== void 0 && IDENTITY_TAIL.test(last) && last !== "user";
+    return /[\u4e00-\u9fff]/.test(name) ? IDENTITY_TEXT.test(name) : words.some((w, i) => w === "user" || w === "mobile" ? i === words.length - 1 || w === "mobile" && /^(no|num|number)$/.test(words[i + 1]) : IDENTITY_WORDS.has(w) || /username|phone|email/.test(w) || IDENTITY_RUN(w)) || last !== void 0 && IDENTITY_TAIL.test(last) && last !== "user";
   }
   return IDENTITY_TEXT.test(name) || words.some((w) => IDENTITY_WORDS.has(w) || IDENTITY_RUN(w));
 };
+const isIdentityName = (name) => isIdentity(name, "query");
 const PRIVATE_HEADER = /^cookie$|token|session|auth|api[-_]?key/i;
 const BASE64 = /^[A-Za-z0-9+/_.-]+={0,2}$/;
 const LENGTH_MARK = /^<\d+ 个字符>$/;
@@ -17846,7 +17847,7 @@ function mask(value, rule, recorded = false) {
   if (rule === "header") {
     if (recorded && HEADER_MARK.test(value)) return value;
     const chars = [...value];
-    return chars.slice(0, 4).join("") + "…<" + chars.length + " 个字符>";
+    return (chars.length >= 12 ? chars.slice(0, 4).join("") : "") + "…<" + chars.length + " 个字符>";
   }
   if (rule === "identity") {
     const chars = [...value];
@@ -18054,7 +18055,10 @@ function redactForEvidence(r, keep = {}, hidden) {
     return isIdentity(name, area) ? "identity" : "ordinary";
   }
   function replace(path, before, after) {
-    if (hidden && before !== after && before !== null && before !== void 0) hidden.add(String(before));
+    if (hidden && before !== after && before !== null && before !== void 0) {
+      if (typeof hidden === "function") hidden(String(before), path);
+      else hidden.add(String(before));
+    }
     if (before !== after || previous.has(path) && (after.includes(PASSWORD_MARK) || LENGTH_MARK.test(after) || HEADER_MARK.test(after) || IDENTITY_MARK.test(after))) {
       changed.add(path);
     }
@@ -18127,88 +18131,129 @@ function valueShape(values) {
   const cls = /^[0-9a-f]+$/.test(all) ? "小写十六进制" : /^[0-9A-F]+$/.test(all) ? "大写十六进制" : /^\d+$/.test(all) ? "数字" : /^[A-Za-z0-9+/]+=*$/.test(all.replace(/=+(?=.)/g, "")) && v.every((x) => /^[A-Za-z0-9+/]+=*$/.test(x)) ? "Base64 字符" : v.every((x) => /^[A-Za-z0-9_-]+=*$/.test(x)) ? "URL 写法的 Base64 字符" : "混合字符";
   return (lens.length === 1 ? lens[0] + " 个字符" : lens[0] + "–" + lens[lens.length - 1] + " 个字符") + "，" + cls;
 }
-function scrubber(secrets) {
-  const forms = /* @__PURE__ */ new Set();
-  for (const s of secrets) {
-    if ([...s].length < 4) continue;
-    forms.add(s);
-    const enc2 = encodeURIComponent(s);
-    if (enc2 !== s) {
-      forms.add(enc2);
-      forms.add(enc2.replace(/%20/g, "+"));
-    }
-  }
-  const list2 = [...forms].sort((a, b) => b.length - a.length);
+function charAlt(c) {
+  const lit = c.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
+  const pct = Array.from(new TextEncoder().encode(c), (b) => "%" + b.toString(16).padStart(2, "0").toUpperCase().replace(/[A-F]/g, (h) => "[" + h + h.toLowerCase() + "]")).join("");
+  return "(?:" + [lit, pct, ...c === " " ? ["\\+"] : []].join("|") + ")";
+}
+function valuesRegex(values) {
+  const list2 = [...new Set(values)].filter((v) => [...v].length >= 4).sort((a, b) => b.length - a.length);
+  if (!list2.length) return null;
+  const alnum = /[A-Za-z0-9]/;
+  return new RegExp(list2.map((v) => {
+    const cs = [...v];
+    const body = cs.map(charAlt).join("");
+    if (cs.length >= 8) return body;
+    return (alnum.test(cs[0]) ? "(?<![A-Za-z0-9])" : "") + body + (alnum.test(cs[cs.length - 1]) ? "(?![A-Za-z0-9])" : "");
+  }).join("|"), "g");
+}
+const ASSIGN = /([A-Za-z_\u4e00-\u9fff][\w\-\u4e00-\u9fff]*)(\s*[=:：]\s*["'「]?)([^\s"'」;&,，；<>]+)/g;
+const SCHEME = /\b(Bearer|Basic|Token)(\s+)([A-Za-z0-9._~+/=-]{4,})/g;
+const COOKIE_LINE = /(Cookie\s*[:：]\s*)([^\n]*)/gi;
+function scrubber(secrets, maskedNames, targets) {
+  const secretRe = valuesRegex(secrets);
+  const targetRe = valuesRegex(targets);
   let n = 0;
+  const secretName = (name) => isPasswordName(name) || isIdentityName(name) || maskedNames.has(name);
+  const named = (t) => t.replace(COOKIE_LINE, (_, head, rest) => {
+    n++;
+    return head + rest.replace(/([^=;\s]+)=([^;]*)/g, (_m, k) => k + "=" + MASK);
+  }).replace(SCHEME, (_, s, sp) => {
+    n++;
+    return s + sp + MASK;
+  }).replace(ASSIGN, (m, name, sep, value) => secretName(name) && value !== MASK && !LENGTHY.test(value) ? (n++, name + sep + MASK) : m);
+  const byValue = (t) => secretRe ? t.replace(secretRe, () => {
+    n++;
+    return MASK;
+  }) : t;
   return {
     run: (t) => {
-      let out = t;
-      for (const s of list2) {
-        if (!out.includes(s)) continue;
-        const parts = out.split(s);
-        n += parts.length - 1;
-        out = parts.join(MASK);
+      const s = named(t);
+      if (!targetRe) return byValue(s);
+      let out = "", at = 0;
+      for (const m of s.matchAll(targetRe)) {
+        out += byValue(s.slice(at, m.index)) + m[0];
+        at = m.index + m[0].length;
       }
-      return out;
+      return out + byValue(s.slice(at));
     },
     count: () => n
   };
 }
+const LENGTHY = /^<[^>]*>$|^\S*\*\*\*\S*$|…<\d+/;
 function idOf(method, path, field, now) {
   const base = (method + " " + path + " " + field).replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase().slice(0, 60);
   return (base || "case") + "-" + new Date(now).toISOString().slice(0, 10);
+}
+const toReq = (r) => ({ method: r.method, url: r.url, ...r.headers ? { headers: r.headers } : {}, ...r.cookies ? { cookies: r.cookies } : {}, ...r.body !== void 0 ? { body: r.body } : {} });
+function scrubRequest(v, run) {
+  if (typeof v === "string") return run(v);
+  if (Array.isArray(v)) return v.map((x) => scrubRequest(x, run));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "name" || k === "method" ? x : scrubRequest(x, run)]));
+  return v;
 }
 function buildEvidenceCase(input) {
   const now = input.now ?? Date.now();
   const { field } = input;
   const first = input.requests[0];
-  let origin = "", path = "";
-  try {
-    const u = new URL(first?.url ?? "");
-    origin = u.origin;
-    path = u.pathname;
-  } catch {
-    path = first?.url ?? "";
-  }
   const keep = keepFor(field);
   const targetIsPassword = isPasswordName(field.name);
-  const hidden = /* @__PURE__ */ new Set();
-  const kept = new Set(targetIsPassword ? [] : input.values);
-  const samples = input.requests.slice(0, SAMPLE_CAP).map((r, i) => {
-    const req = { method: r.method, url: r.url, ...r.headers ? { headers: r.headers } : {}, ...r.cookies ? { cookies: r.cookies } : {}, ...r.body !== void 0 ? { body: r.body } : {} };
-    const red = redactForEvidence(req, keep, hidden);
-    return { time: r.time, value: targetIsPassword ? "<redacted>" : input.values[i] ?? "", request: red };
-  });
-  for (const r of input.requests.slice(SAMPLE_CAP)) redactForEvidence({ method: r.method, url: r.url, headers: r.headers, cookies: r.cookies, body: r.body }, keep, hidden);
-  if (targetIsPassword) for (const v of input.values) hidden.add(v);
-  for (const v of kept) hidden.delete(v);
-  const scrub = scrubber(hidden);
+  const targets = targetIsPassword ? [] : input.values.slice(0, SAMPLE_CAP);
+  const secrets = /* @__PURE__ */ new Set();
+  const maskedNames = /* @__PURE__ */ new Set();
+  const sink = (value, path2) => {
+    secrets.add(value);
+    const name = /\["(.*)"\]$/.exec(path2)?.[1] ?? path2.split(".").pop() ?? "";
+    if (name) maskedNames.add(name);
+    if (/^(header|cookie)/.test(path2)) for (const part of value.split(/[;\s]+/)) {
+      const v = part.includes("=") ? part.slice(part.indexOf("=") + 1) : part;
+      if (v && !/^(Bearer|Basic|Token|Digest)$/i.test(v)) secrets.add(v);
+    }
+  };
+  for (const r of input.requests) redactForEvidence(toReq(r), {}, sink);
+  if (targetIsPassword) for (const v of input.values) secrets.add(v);
+  else {
+    for (const v of input.values) secrets.delete(v);
+    maskedNames.delete(field.name);
+  }
+  const scrub = scrubber(secrets, maskedNames, targets);
   const text = (t, code) => {
     const s = scrub.run(t);
     return code && s.length > CODE_CAP ? s.slice(0, CODE_CAP) + "…（共 " + s.length + " 个字符）" : s;
   };
+  const samples = input.requests.slice(0, SAMPLE_CAP).map((r, i) => {
+    const red = redactForEvidence(toReq(r), keep);
+    if (field.where === "raw-body" && !targetIsPassword && r.body !== void 0) red.body = r.body;
+    return { time: r.time, value: targetIsPassword ? "<redacted>" : input.values[i] ?? "", request: scrubRequest(red, scrub.run) };
+  });
+  let origin = "", path = "";
+  try {
+    const u = new URL(first?.url ?? "");
+    origin = u.origin;
+    path = scrub.run(u.pathname);
+  } catch {
+    path = scrub.run(first?.url ?? "");
+  }
   const panelLines = input.lines.filter((l) => !l.hidden && l.text.trim()).map((l) => ({ kind: l.kind, text: text(l.text, l.code), ...l.code ? { code: true } : {} }));
   const checks = input.lines.filter((l) => l.hidden && l.text.trim()).map((l) => text(l.text.replace(/^依据：/, "")));
-  const p = input.pipeline;
+  const p0 = input.pipeline;
+  const p = p0 ? { ...p0, steps: p0.steps.map((s) => scrub.run(s)), unsure: p0.unsure.map((s) => scrub.run(s)) } : void 0;
+  const settled = !!p && p.confirmed && p.n >= 3 && p.exact === p.n && !p.unknown && !p.unsure.length;
   const unknowns = [];
   if (p?.unknown) unknowns.push("管线里有认不出的一段（见管线各步里写「认不出」的那一步）");
-  for (const u of p?.unsure ?? []) unknowns.push(scrub.run(u));
-  const uncertain = panelLines.filter((l) => /不确定/.test(l.text)).map((l) => l.text);
-  for (const u of uncertain) if (!unknowns.includes(u)) unknowns.push(u);
-  const hasWriter = panelLines.some((l) => /^(写入位置|加密位置)/.test(l.text) && !/不确定|没找到/.test(l.text));
-  const level = p?.confirmed ? "L3" : p ? "L2" : hasWriter ? "L1" : "L0";
+  for (const u of p?.unsure ?? []) unknowns.push(u);
+  for (const l of panelLines) if (!l.code && /不确定/.test(l.text) && !unknowns.includes(l.text)) unknowns.push(l.text);
+  const NOT_FOUND = /不确定|没找到|找不到|未找到|没有/;
+  const writers = panelLines.filter((l) => !l.code).map((l) => /^(写入位置|加密位置)[：:]\s*(.+)$/.exec(l.text)?.[2]?.trim()).filter((x) => !!x && !NOT_FOUND.test(x));
+  const level = settled ? "L3" : p ? "L2" : writers.length ? "L1" : "L0";
   const missing = [];
   const n = input.requests.length;
   if (n < 3) missing.push("样本只有 " + n + " 个：再让页面发 " + (3 - n) + " 个以上带这个字段的请求（翻页、换条件），多组逐字一致才能定下来");
-  if (p && !p.confirmed && p.exact < p.n) missing.push(p.n - p.exact + " 个样本按管线算出的值和线上的不一样" + (p.firstFail?.step ? "：从第 " + p.firstFail.step + " 步开始" : ""));
-  for (const u of p?.unsure ?? []) missing.push("这一页的值定不下来：" + scrub.run(u));
-  if (!hasWriter) missing.push("写这个字段的代码：在 Sources 里搜字段名「" + field.name + "」，或在面板「记录加密调用」后再发一次请求");
+  if (p && p.exact < p.n) missing.push(p.n - p.exact + " 个样本按管线算出的值和线上的不一样" + (p.firstFail?.step ? "：从第 " + p.firstFail.step + " 步开始" : ""));
+  for (const u of p?.unsure ?? []) missing.push("这一页的值定不下来：" + u);
+  if (!writers.length) missing.push("写这个字段的代码：在 Sources 里搜字段名「" + field.name + "」，或在面板「记录加密调用」后再发一次请求");
   if (!p) missing.push("算法：写入处的代码里，这个值由哪些输入、经过哪几步算出来");
-  const breakpoints = [];
-  for (const l of panelLines) {
-    const m = /^(写入位置|加密位置)[：:]\s*(.+)$/.exec(l.text);
-    if (m && !/不确定|没找到/.test(m[2])) breakpoints.push(m[2].trim() + "（在这一行下断点，看传进来的参数和算出来的值）");
-  }
+  const breakpoints = writers.map((w) => w + "（在这一行下断点，看传进来的参数和算出来的值）");
   if (field.where === "header") breakpoints.push("XMLHttpRequest.prototype.setRequestHeader 或 fetch：请求头名是「" + field.name + "」时停");
   else if (field.where === "cookie") breakpoints.push("document.cookie 的写入：写的串含「" + field.name + "=」时停");
   breakpoints.push("XHR/fetch 断点：地址含「" + path + "」；停下后在调用栈里往上找拼「" + field.name + "」的那一帧");
@@ -18221,7 +18266,7 @@ function buildEvidenceCase(input) {
     endpoint: { method: first?.method ?? "", origin, path },
     field: { location: field.where, path: field.path, name: field.name, shape: targetIsPassword ? "" : valueShape(input.values) },
     samples,
-    ...p ? { pipeline: { ...p, steps: p.steps.map((s) => scrub.run(s)), unsure: p.unsure.map((s) => scrub.run(s)) } } : {},
+    ...p ? { pipeline: p } : {},
     panelLines,
     checks,
     unknowns,
@@ -18251,13 +18296,14 @@ function devBrief(c) {
   out.push("现在到哪一步：" + LEVEL_TEXT[c.level]);
   out.push("");
   out.push("## 已确认的");
-  if (p) {
+  const pipeOk = !!p && p.exact === p.n && p.n > 0 && !p.unknown;
+  if (p && pipeOk) {
     out.push("管线（先算的在前）：" + (p.exact === p.n ? "这一页 " + p.n + " 个样本按它算出的值和线上的逐字相同" : p.n + " 个样本里 " + p.exact + " 个逐字相同"));
     out.push(list(p.steps.map((s) => s)));
     if (p.unsure.length) out.push("其中这一页的值定不下来的：\n" + list(p.unsure));
   }
   const ok = c.panelLines.filter((l) => l.kind === "ok" && !l.code).map((l) => l.text);
-  out.push(p ? ok.length ? "面板上的结论：\n" + list(ok) : "" : list(ok));
+  out.push(pipeOk ? ok.length ? "面板上的结论：\n" + list(ok) : "" : list(ok));
   out.push("");
   out.push("## 核对过的、已排除的（面板上不显示的依据）");
   out.push(list(c.checks));
@@ -18277,6 +18323,7 @@ function devBrief(c) {
   out.push("");
   out.push("## 还不清楚的");
   out.push(list(c.unknowns));
+  if (p && !pipeOk) out.push("候选管线（先算的在前；" + p.n + " 个样本里 " + p.exact + " 个逐字相同" + (p.unknown ? "，有认不出的一段" : "") + "）：\n" + list(p.steps));
   out.push("");
   out.push("## 还缺什么");
   out.push(list(c.missing));
@@ -18292,8 +18339,8 @@ function devBrief(c) {
     "4. 用下面的样本核对：同样的输入算出同样的值，3 个以上样本逐字相同才算定下来"
   ].join("\n"));
   out.push("");
-  out.push("## 样本（最多 5 个，已脱敏）");
-  for (const s of c.samples.slice(0, 5)) {
+  out.push("## 样本（已脱敏）");
+  for (const s of c.samples) {
     out.push("- " + new Date(s.time).toISOString() + "  " + caseWhereLabel(c.field.location) + " " + c.field.path + " = " + s.value);
     out.push("  " + s.request.method + " " + s.request.url);
     if (typeof s.request.body === "string" && s.request.body) out.push("  正文：" + (s.request.body.length > 600 ? s.request.body.slice(0, 600) + "…" : s.request.body));
