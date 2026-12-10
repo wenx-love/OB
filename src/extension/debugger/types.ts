@@ -95,6 +95,8 @@ export interface NetworkRequestInfo {
   postData?: string;
   /** 2026-12-04：请求带上的 Cookie（不含 HttpOnly；requestWillBeSentExtraInfo 到了才有） */
   cookies?: { name: string; value: string }[];
+  /** 2026-12-10 用户（右键复制成 Python / fetch 请求）：浏览器实际发出的请求头（requestWillBeSentExtraInfo：Accept-Language、Origin 这些发请求时还没有的也在）。Cookie 那一行不在这里 */
+  sentHeaders?: { name: string; value: string }[];
   /** 2026-12-06 同花顺：返回是浏览器从缓存里拿的，这个请求没有发到服务器（没带 Cookie） */
   cached?: boolean;
   /** 正文超过上限被截断，或太大没有随事件给出 */
@@ -149,7 +151,7 @@ export interface DebuggerPanelMessage {
         /** 2026-12-07 指令 B：加载它的文档的 loaderId（和挑战页的对上才算同一轮） */
         loaderId?: string }
     /** 2026-12-04：请求实际带上的 Cookie（Network.requestWillBeSentExtraInfo；HttpOnly 的不带：页面脚本读写不到） */
-    | { kind: 'network-request-extra'; requestId: string; cookies: { name: string; value: string }[]; httpOnly?: string[] }
+    | { kind: 'network-request-extra'; requestId: string; cookies: { name: string; value: string }[]; httpOnly?: string[]; headers?: { name: string; value: string }[] }
     /** 页面刷新、导航或调试器断开：旧 scriptId 全部失效（reason 以 page 开头表示页面换了文档） */
     | { kind: 'page-reset'; reason: string }
     | { kind: 'manual-capture'; record: ManualCaptureRecord }
@@ -285,6 +287,10 @@ export type PanelCommand =
   /** 2026-12-04 用户：右键行号「下断点 / 放开断点」。url 有值时按地址下（刷新后仍有效），没有地址的按内容哈希（同样内容的新脚本也有效），再不行按脚本编号；行列是 CDP 的（内联脚本相对整个文档） */
   | { type: 'debugger-set-breakpoint'; tabId: number; requestId: number; url?: string; scriptHash?: string; scriptId?: string; lineNumber: number; columnNumber: number }
   | { type: 'debugger-remove-breakpoint'; tabId: number; requestId: number; breakpointId: string }
+  /** 2026-12-10 用户（右键复制成 Python 请求）：这个地址现在会带上的 Cookie（含 HttpOnly 的值）。结果按 requestId 回（breakpoint-response） */
+  | { type: 'network-get-cookies'; tabId: number; requestId: number; url: string }
+  /** 2026-12-10 同上：正文超过 32 KB 时面板只存了前一部分，复制时要整个正文（netRequestId：浏览器的请求编号；requestId 是这次问答的编号） */
+  | { type: 'network-get-post-data'; tabId: number; requestId: number; netRequestId: string }
   | { type: 'debugger-get-source'; tabId: number; scriptId: string; id?: number }
   | { type: 'debugger-get-status'; tabId: number }
   | { type: 'debugger-list-scripts'; tabId: number }

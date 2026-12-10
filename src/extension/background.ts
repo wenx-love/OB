@@ -345,6 +345,31 @@ async function handlePanelCommand(
         break;
       }
 
+      case 'network-get-cookies': {
+        // 2026-12-10 用户（右键复制成 Python 请求）：这个地址现在会带上的 Cookie，含 HttpOnly 的值（面板平时不留这些值：只在用户点复制时取，写进复制的代码）。
+        // 结果和断点的一样按 requestId 回
+        try {
+          const r: any = await cdp.sendCommand(msg.tabId, 'Network.getCookies', { urls: [msg.url] });
+          const cookies = (Array.isArray(r?.cookies) ? r.cookies : []).map((c: any) => ({ name: String(c?.name ?? ''), value: String(c?.value ?? ''), httpOnly: !!c?.httpOnly }));
+          port.postMessage({ type: 'breakpoint-response', requestId: msg.requestId, ok: true, data: { cookies } });
+        } catch (e: any) {
+          port.postMessage({ type: 'breakpoint-response', requestId: msg.requestId, ok: false, error: String(e?.message ?? e) });
+        }
+        break;
+      }
+
+      case 'network-get-post-data': {
+        // 2026-12-10 用户（右键复制成 Python / fetch 请求）：正文超过 32 KB 时面板只存了前一部分，复制时向浏览器要整个正文（4 MB 以内）
+        try {
+          const r: any = await cdp.sendCommand(msg.tabId, 'Network.getRequestPostData', { requestId: msg.netRequestId });
+          const ok = typeof r?.postData === 'string' && r.postData.length <= 6_000_000;
+          port.postMessage({ type: 'breakpoint-response', requestId: msg.requestId, ok, ...(ok ? { data: { postData: r.postData, base64Encoded: !!r.base64Encoded } } : { error: '正文太大' }) });
+        } catch (e: any) {
+          port.postMessage({ type: 'breakpoint-response', requestId: msg.requestId, ok: false, error: String(e?.message ?? e) });
+        }
+        break;
+      }
+
       case 'debugger-set-skip-statements': {
         cdp.setSkipDebuggerStatements(msg.tabId, msg.enabled);
         break;

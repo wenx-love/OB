@@ -57,6 +57,7 @@ import { envelopePipeline } from '../../core/algorithm-synthesis.js';
 import { buildEvidenceCase, type CaseLineIn, type CasePipelineIn, type CaseRequestIn } from '../../core/evidence-case.js';
 import { devBrief } from '../../core/dev-brief.js';
 import { settleByBtoa } from '../../core/btoa-settle.js';
+import { pythonCode, fetchCode, copyHeaders, type CopyRequestIn } from '../../core/request-code.js';
 import { pipelineFromCall, pipelineFromMatch, pipelineFormula, type DigestStd } from '../../core/digest-pipeline.js';
 import type { DigestCall } from '../../core/digest-inputs.js';
 import { applyPage, findRule, parseRules, pipelineShape, putRule, rollback, scriptHash, setEnabled, ruleRun, type PageInput, type RuleRun, type RuleScript, type SiteRule } from '../../core/site-rules.js';
@@ -3160,12 +3161,13 @@ function scheduleRequests(): void {
 }
 reqFilterEl?.addEventListener('input', () => renderRequestList());
 /** requestWillBeSentExtraInfo 可能比 requestWillBeSent 先到：Cookie 先存着，请求来了再挂上 */
-const pendingCookies = new Map<string, { cookies: { name: string; value: string }[]; httpOnly?: string[] }>();
+const pendingCookies = new Map<string, { cookies: { name: string; value: string }[]; httpOnly?: string[]; headers?: { name: string; value: string }[] }>();
 /** 2026-12-06：httpOnly：同时带上的 HttpOnly 的 Cookie 的名字（只有名字） */
-function onRequestCookies(requestId: string, cookies: { name: string; value: string }[], httpOnly?: string[]): void {
+/** 2026-12-10：headers：浏览器实际发出的请求头（右键复制成 Python / fetch 请求用；只有它时不重画详情） */
+function onRequestCookies(requestId: string, cookies: { name: string; value: string }[], httpOnly?: string[], headers?: { name: string; value: string }[]): void {
   const r = requests.find((x) => x.requestId === requestId);
-  if (r) { if (cookies.length) r.cookies = cookies; if (httpOnly?.length) r.httpOnlyCookies = httpOnly; if (reqSelected === requestId) renderRequestDetail(r); return; }
-  pendingCookies.set(requestId, { cookies, ...(httpOnly?.length ? { httpOnly } : {}) });
+  if (r) { if (headers?.length) r.sentHeaders = headers; if (cookies.length) r.cookies = cookies; if (httpOnly?.length) r.httpOnlyCookies = httpOnly; if ((cookies.length || httpOnly?.length) && reqSelected === requestId) renderRequestDetail(r); return; }
+  pendingCookies.set(requestId, { cookies, ...(httpOnly?.length ? { httpOnly } : {}), ...(headers?.length ? { headers } : {}) });
   if (pendingCookies.size > 200) pendingCookies.delete(pendingCookies.keys().next().value as string);
 }
 /**
@@ -3183,7 +3185,7 @@ function redirectRoot(r: NetworkRequestInfo): NetworkRequestInfo {
 }
 function onNetworkRequest(r: NetworkRequestInfo): void {
   const ck = pendingCookies.get(r.requestId);
-  if (ck) { if (ck.cookies.length) r.cookies = ck.cookies; if (ck.httpOnly?.length) r.httpOnlyCookies = ck.httpOnly; pendingCookies.delete(r.requestId); }
+  if (ck) { if (ck.cookies.length) r.cookies = ck.cookies; if (ck.httpOnly?.length) r.httpOnlyCookies = ck.httpOnly; if (ck.headers?.length) r.sentHeaders = ck.headers; pendingCookies.delete(r.requestId); }
   if (r.redirectFrom) {
     const prev = [...requests].reverse().find((x) => x.requestId === r.requestId);
     if (prev) {
@@ -3296,6 +3298,8 @@ function requestRow(r: NetworkRequestInfo): HTMLElement {
       made.classList.add('active');
       renderRequestDetail(r);
     });
+    // 2026-12-10 用户：右键「复制为 Python 请求」「复制为 fetch 请求」
+    made.addEventListener('contextmenu', (e) => showRequestMenu(e, r));
     reqRowOf.set(r, made);
     row = made;
   }
@@ -11099,6 +11103,8 @@ codeRecovered.addEventListener('contextmenu', handleContextMenu);
 
 function handleContextMenu(e: MouseEvent): void {
   const pre = e.currentTarget as HTMLPreElement;
+  ctxCopyPython.hidden = ctxCopyFetch.hidden = true;
+  ctxReq = null;
   // 2026-12-04 用户：「右键行号可以选择放开断点和下断点」
   const ln = activeScript ? gutterLineAt(pre, e) : -1;
   ctxBpSet.hidden = ctxBpRemove.hidden = ln < 0;
@@ -11310,6 +11316,70 @@ ctxBpRemove.addEventListener('click', () => {
   if (ctxBpRemoveMode === 'sources') openLineInSources(ctxPane, ctxBpLine);
   else void removeBreakpointsAtLine(ctxPane, ctxBpLine);
 });
+// ── 2026-12-10 用户（截图：左边的「请求」列表）：「右键请求，可以选择复制 Python 请求或者复制 Fetch 发请求（按钮名字你自己取一下）」 ──
+// 写法在 core/request-code.ts（Python 照用户给的例子）。请求头用浏览器实际发出的（后台从 requestWillBeSentExtraInfo 交来）补上发请求时知道的；
+// Cookie：面板记着的（不含 HttpOnly 的值）加上点复制时向后台要的这个地址现在的 HttpOnly 的（只放进复制的代码，不存）；没连接取不到的写成注释
+const ctxCopyPython = document.getElementById('ctx-copy-python') as HTMLElement;
+const ctxCopyFetch = document.getElementById('ctx-copy-fetch') as HTMLElement;
+let ctxReq: NetworkRequestInfo | null = null;
+function showRequestMenu(e: MouseEvent, r: NetworkRequestInfo): void {
+  // 套接字不是一次请求：用浏览器自己的菜单
+  if (r.type === 'WebSocket') return;
+  e.preventDefault();
+  ctxReq = r;
+  ctxPane = null;
+  hideSelTip();
+  for (const it of [ctxLocate, ctxToRecovered, ctxToOriginal, ctxExport, ctxCopy, ctxBpSet, ctxBpRemove]) it.hidden = true;
+  ctxCopyPython.hidden = ctxCopyFetch.hidden = false;
+  showContextMenuAt(e);
+}
+/** 复制要用的：方法、地址、请求头、Cookie、正文。withCookies：要 HttpOnly 的 Cookie 的值（向后台要） */
+async function copyInputOf(r: NetworkRequestInfo, withCookies: boolean): Promise<CopyRequestIn> {
+  const cookies = [...(r.cookies ?? [])];
+  const missing: string[] = [];
+  const httpOnly = (r.httpOnlyCookies ?? []).filter((n) => !cookies.some((c) => c.name === n));
+  if (withCookies && httpOnly.length) {
+    const got = rtStatus === 'connected' ? await bpRequest({ type: 'network-get-cookies', url: r.url }) : null;
+    const jar: { name: string; value: string }[] = got?.ok && Array.isArray(got.data?.cookies) ? got.data.cookies : [];
+    for (const n of httpOnly) { const c = jar.find((x) => x.name === n); if (c) cookies.push({ name: n, value: c.value }); else missing.push(n); }
+  }
+  // 正文超过 32 KB 时面板只存了前一部分（或者没存）：向浏览器要整个正文
+  let body = r.postData, truncated = !!r.postDataTruncated;
+  if (truncated && rtStatus === 'connected') {
+    const got = await bpRequest({ type: 'network-get-post-data', netRequestId: r.requestId });
+    if (got.ok && typeof got.data?.postData === 'string') { body = got.data.base64Encoded ? bodyFromBase64(got.data.postData) : got.data.postData; truncated = false; }
+  }
+  return {
+    method: r.method, url: r.url, headers: copyHeaders(r.sentHeaders, r.headers), cookies, ...(missing.length ? { cookiesWithoutValue: missing } : {}),
+    ...(body !== undefined ? { body, binary: isBinaryString(body) } : {}), ...(truncated ? { truncated: true } : {}),
+  };
+}
+/** Base64 的正文：是 UTF-8 的文本时解成文本，不然每个字节一个字符（同后台的 postBodyOf） */
+function bodyFromBase64(b64: string): string {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return bin; }
+}
+async function copyRequestAs(kind: 'python' | 'fetch'): Promise<void> {
+  contextMenu.classList.remove('visible');
+  const r = ctxReq;
+  ctxReq = null;
+  if (!r) return;
+  const input = await copyInputOf(r, kind === 'python');
+  const text = kind === 'python' ? pythonCode(input) : fetchCode(input);
+  const what = kind === 'python' ? 'Python 请求' : 'fetch 请求';
+  const miss = (input.cookiesWithoutValue?.length ? '；' + input.cookiesWithoutValue.length + ' 个 HttpOnly 的 Cookie 没取到值（没连接），写成了注释' : '')
+    + (input.truncated ? '；正文太大，浏览器那里取不到整个的：代码里注明了' : '');
+  try {
+    await navigator.clipboard.writeText(text);
+    setStatus('✅ 已复制为 ' + what + '（' + text.length.toLocaleString() + ' 个字符）' + miss);
+  } catch (e: any) {
+    setStatus('复制失败：' + String(e?.message ?? e));
+  }
+}
+ctxCopyPython.addEventListener('click', () => { void copyRequestAs('python'); });
+ctxCopyFetch.addEventListener('click', () => { void copyRequestAs('fetch'); });
 // 点菜单时不让选区丢掉（复制、定位都要用到选区）
 contextMenu.addEventListener('mousedown', (e) => e.preventDefault());
 document.addEventListener('click', () => { contextMenu.classList.remove('visible'); });
@@ -12066,7 +12136,7 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
     }
 
     case 'network-request-extra': {
-      onRequestCookies(ev.requestId, ev.cookies, ev.httpOnly);
+      onRequestCookies(ev.requestId, ev.cookies, ev.httpOnly, ev.headers);
       break;
     }
 
