@@ -56,7 +56,7 @@ import { verifyPipeline, stepsOf, stepText, type IrNode, type IrSample } from '.
 import { envelopePipeline } from '../../core/algorithm-synthesis.js';
 import { buildEvidenceCase, type CaseLineIn, type CasePipelineIn, type CaseRequestIn } from '../../core/evidence-case.js';
 import { devBrief } from '../../core/dev-brief.js';
-import { applyPage, findRule, parseRules, pipelineShape, putRule, rollback, scriptHash, setEnabled, type PageInput, type SiteRule } from '../../core/site-rules.js';
+import { applyPage, findRule, parseRules, pipelineShape, putRule, rollback, scriptHash, setEnabled, ruleRun, type PageInput, type RuleRun, type RuleScript, type SiteRule } from '../../core/site-rules.js';
 import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, wasmCallGraph, dataHasText, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
 import { envelopeMaybe, type XorEnvelope, type EnvelopeSample, type EnvelopeRole, type HiddenString } from '../../core/xor-envelope.js';
@@ -7531,7 +7531,7 @@ function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): 
   Array.from(box.children).forEach((row, i) => { const ev = steps[i]?.ev; if (ev) (row as HTMLElement).title = ev; });
   out.push(box);
   // 2026-12-10 第 3 步：站点规则（本机）。核对过的存起来，以后打开接着核对、累积；存的那一版对不上的照实写
-  const rl = ruleLines(lead, f, r, p, samples, v);
+  const rl = ruleLines(f, r, { root: p.root, verdict: v, samples, scripts: lead.sc ? [{ url: lead.sc.url, hash: scriptHash(lead.sc.source) }] : [] });
   if (rl.head) out[0] = rl.head;
   out.push(...rl.lines);
   const settledByRule = !!rl.head;
@@ -7553,20 +7553,30 @@ function saveRules(): void { void chrome.storage.local.set({ [RULES_KEY]: siteRu
 /** 这次打开面板已经算进规则的请求（按值）：同一页点两次不重复累积 */
 const ruleCounted = new Map<string, Set<string>>();
 
-/** 规则那一行（和按钮）；head：规则累积下来定了、这一页单看没定时，换掉管线那一行 */
-function ruleLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo, p: NonNullable<ReturnType<typeof envelopePipeline>>, samples: IrSample[], v: ReturnType<typeof verifyPipeline>): { head?: HTMLElement; lines: HTMLElement[] } {
+/** 这一页用来核对规则的：这一页自己合成的管线（有的话）和它的核对结果、样本、写入的脚本 */
+interface RulePage { root?: IrNode; verdict?: ReturnType<typeof verifyPipeline>; samples: IrSample[]; scripts: RuleScript[] }
+/**
+ * 规则那一行（和按钮）。head：规则累积下来定了、这一页单看没定时，换掉管线那一行。
+ * run / ruleVerdict：存的那一版在这一页跑的结果（这一页没有自己的管线、或者和存的不一样时才跑）
+ */
+function ruleLines(f: WireField, r: NetworkRequestInfo, page: RulePage): { head?: HTMLElement; lines: HTMLElement[]; rule?: SiteRule; run?: RuleRun; ruleVerdict?: ReturnType<typeof verifyPipeline> } {
   let origin = '';
   try { origin = new URL(r.url).origin; } catch { return { lines: [] }; }
+  const { samples, verdict: v } = page;
   const existing = findRule(siteRules, origin, f.where, f.path);
-  // 存的那一版和这一页合成的不一样：用存的跑一遍（时间那一步的运行时偏移用这一页反推的）
-  const pageRuntime = ((): number | undefined => { let rt: number | undefined; JSON.stringify(p.root, (k, x) => { if (k === 'runtime' && rt === undefined) rt = x; return x; }); return rt; })();
-  const ruleVerdict = existing?.enabled && pipelineShape(existing.pipeline) !== pipelineShape(p.root)
-    ? verifyPipeline(JSON.parse(JSON.stringify(existing.pipeline), (k, x) => (k === 'runtime' && pageRuntime !== undefined ? pageRuntime : x)) as IrNode, samples, { clock: (_, i) => p.clocks[i] })
-    : undefined;
+  // 存的那一版和这一页合成的不一样（或者这一页合成不出）：用存的跑一遍——用规则里的密钥把值解开、取出时间那一段推回这一页的运行时偏移
+  let run: RuleRun | undefined;
+  let ruleVerdict: ReturnType<typeof verifyPipeline> | undefined;
+  if (existing?.enabled && (!page.root || pipelineShape(existing.pipeline) !== pipelineShape(page.root))) {
+    run = ruleRun(existing.pipeline, samples);
+    const rv = verifyPipeline(run.root, samples, { clock: (_, i) => run!.clocks[i] });
+    // 各请求推出的偏移差了 5 秒以上：时间那一步对不上这一页（规则的时间写法不对）
+    ruleVerdict = run.skew > 5000 ? { ...rv, exact: 0 } : rv;
+  }
   const counted = ruleCounted.get(origin + ' ' + f.path) ?? new Set<string>();
   const input: PageInput = {
-    origin, field: { where: f.where, path: f.path }, root: p.root, verdict: v, ...(ruleVerdict ? { ruleVerdict } : {}),
-    endpoints: [...new Set(samples.map((s) => s.path))], scripts: lead.sc ? [{ url: lead.sc.url, hash: scriptHash(lead.sc.source) }] : [],
+    origin, field: { where: f.where, path: f.path }, ...(page.root && v ? { root: page.root, verdict: v } : {}), ...(ruleVerdict ? { ruleVerdict } : {}),
+    endpoints: [...new Set(samples.map((s) => s.path))], scripts: page.scripts,
     fresh: samples.filter((s) => !counted.has(s.value)).length, now: Date.now(),
   };
   const { rule, change } = applyPage(existing, input);
@@ -7578,14 +7588,14 @@ function ruleLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo, p: No
     ruleCounted.set(origin + ' ' + f.path, counted);
   }
   const cand = rule.status === 'candidate';
-  const tally = '累计 ' + rule.requests + ' 个请求（' + rule.pages + ' 次打开）都对上了';
+  const tally = '累计 ' + rule.requests + ' 个请求（分 ' + rule.pages + ' 次核对）都对上了';
   const scriptsChanged = !!existing && change === 'updated' && existing.scripts.length > 0 && input.scripts.length > 0 && !existing.scripts.some((x) => input.scripts.some((y) => y.url === x.url && y.hash === x.hash));
   const line = change === 'created'
     ? provHead(cand ? 'info' : 'ok', '规则', cand ? '存在本机（候选）' : '存在本机', { hint: cand ? '以后打开这个站点会拿新的请求接着核对，看不出来的那处有一次的值定下来就定了' : '下次打开这个站点，点这个字段直接用它核对' })
     : change === 'verified' ? provHead(cand ? 'info' : 'ok', '规则', '本机第 ' + rule.version + ' 版，' + tally, cand ? { hint: '还没定：' + rule.unsure.join('；') } : {})
       : change === 'promoted' ? provHead('ok', '规则', '本机第 ' + rule.version + ' 版，' + tally + '；之前看不出来的那处这一次的值定下来了')
         : change === 'updated' ? provHead('warn', '规则', '本机存的第 ' + (rule.version - 1) + ' 版这一页对不上' + (scriptsChanged ? '（写它的脚本换了）' : '') + '，换成这一页的第 ' + rule.version + ' 版' + (cand ? '（候选）' : ''))
-          : change === 'failed' ? provHead('warn', '规则', '本机存的第 ' + rule.version + ' 版这一页对不上', { hint: '这一页的值也没能合成出全都对上的管线，所以没有改存的规则' })
+          : change === 'failed' ? provHead('warn', '规则', '本机存的第 ' + rule.version + ' 版这一页对不上', { hint: (ruleVerdict ? ruleVerdict.n - ruleVerdict.exact + ' 个请求按它算出的值和线上的不一样；' : '') + (page.root ? '这一页的值也没能合成出全都对上的管线，所以没有改存的规则' : '这一页的请求不够，合成不出新的管线，所以没有改存的规则') })
             : provHead('info', '规则', '本机存的这条已停用');
   const row = provLine('info', '');
   row.style.display = 'flex';
@@ -7605,9 +7615,46 @@ function ruleLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo, p: No
   const prev = rule.history[0];
   if (prev) row.append(btn('回滚到第 ' + prev.version + ' 版', '换回上一版的管线（这一版丢掉）', () => { const back = rollback(rule); if (back) put(back, '已回滚到第 ' + back.version + ' 版：再点这个字段起用它'); }));
   // 规则累积下来定了（之前打开时那处定下来了）、这一页单看没定：管线那一行照规则写
-  const head = rule.enabled && !cand && !v.confirmed && v.exact === v.n && !v.unknown && (change === 'verified' || change === 'promoted')
-    ? provHead('ok', '管线', stepsOf(p.root).length + ' 步；这一页 ' + v.n + ' 个请求按它算出的值和线上的逐字相同') : undefined;
-  return { ...(head ? { head } : {}), lines: [line, row] };
+  const head = page.root && v && rule.enabled && !cand && !v.confirmed && v.exact === v.n && !v.unknown && (change === 'verified' || change === 'promoted')
+    ? provHead('ok', '管线', stepsOf(page.root).length + ' 步；这一页 ' + v.n + ' 个请求按它算出的值和线上的逐字相同') : undefined;
+  return { ...(head ? { head } : {}), lines: [line, row], rule, ...(run ? { run } : {}), ...(ruleVerdict ? { ruleVerdict } : {}) };
+}
+
+/**
+ * 2026-12-10 第 3 步：这一页合成不出管线（例如只有一个请求、反推不出密钥）、本机有这个站点这个字段的规则：直接用规则。
+ * ok：这一页的请求按规则算出的值和线上的逐字相同（写出加密方式、管线、规则）；不 ok：只写规则那一行（照实写对不上），接着走原来的分析
+ */
+function ruleOnlyLines(r: NetworkRequestInfo, f: WireField): { ok: boolean; lines: HTMLElement[] } | null {
+  let origin = '';
+  try { origin = new URL(r.url).origin; } catch { return null; }
+  const rule0 = findRule(siteRules, origin, f.where, f.path);
+  if (!rule0?.enabled) return null;
+  const raw = (x: NetworkRequestInfo): string | undefined => (f.where === 'query' ? rawQueryValue(x.url, f.field) : undefined);
+  const v0 = f.value.trim();
+  const first = envelopeSampleOf(r, f, v0);
+  if (!first) return null;
+  const samples: IrSample[] = [{ ...first, ...(raw(r) !== undefined ? { raw: raw(r) } : {}) }];
+  const seen = new Set([v0]);
+  for (const x of requests) {
+    if (samples.length >= 12) break;
+    if (x === r) continue;
+    const val = sameFieldIn(x, r, f).map((s) => s.trim()).find((s) => !seen.has(s));
+    if (!val) continue;
+    const s = envelopeSampleOf(x, f, val);
+    if (s) { samples.push({ ...s, ...(raw(x) !== undefined ? { raw: raw(x) } : {}) }); seen.add(val); }
+  }
+  const rl = ruleLines(f, r, { samples, scripts: [] });
+  const rv = rl.ruleVerdict, run = rl.run, rule = rl.rule;
+  if (!rv || !run || !rule) return null;
+  if (rv.exact !== rv.n || rv.unknown) return { ok: false, lines: rl.lines };
+  const steps = stepsOf(run.root);
+  const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
+  const cand = rule.status === 'candidate';
+  const head = cand
+    ? provHead('info', '加密方式', '按本机存的规则（第 ' + rule.version + ' 版）算：这一页 ' + rv.n + ' 个请求都对上了', { hint: '规则还没定：' + rule.unsure.join('；') })
+    : provHead('ok', '加密方式', '按本机存的规则（第 ' + rule.version + ' 版）算：' + steps.length + ' 步，这一页 ' + rv.n + ' 个请求算出的值和线上的逐字相同');
+  pipelineOfHead.set(head, { steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: rv.n, exact: rv.exact, unknown: false, unsure: cand ? rule.unsure : [], confirmed: !cand });
+  return { ok: true, lines: [head, paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no))), ...rl.lines] };
 }
 
 /** 管线那一行 → 它的步骤和验证结果（证据包用） */
@@ -7971,6 +8018,10 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     const xl = await xorLeadFor(r, f);
     if (seq !== provSeq) return;
     if (xl) { lines.push(...xorLeadLines(r, f, xl)); out.replaceChildren(...lines); return; }
+    // 2026-12-10 第 3 步：这一页合成不出、本机有规则：用规则；对不上的照实写一行，接着走原来的分析
+    const ro = ruleOnlyLines(r, f);
+    if (ro?.ok) { lines.push(...ro.lines); out.replaceChildren(...lines); return; }
+    if (ro) lines.push(...ro.lines);
   }
   // 记录到的加密调用里有算出这个值的：马上写出来（加密位置、能重算的连算法一起），不用等找写入位置
   let recorded: RecordedVerdict | null = null;

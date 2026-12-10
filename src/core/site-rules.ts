@@ -273,3 +273,66 @@ export function scriptHash(src: string): string {
   }
   return 'fnv64:' + a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0') + ':' + src.length;
 }
+
+// ── 这一页合成不出管线时（例如只有一个请求，反推不出密钥）直接用存的规则 ──
+/** Base64 解成字符串（每个字节一个字符，utf8 时按 UTF-8 解）；不是 Base64 时 null */
+function unBase64(v: string, url: boolean, utf8: boolean): string | null {
+  const std = url ? v.replace(/-/g, '+').replace(/_/g, '/') : v;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(std) || (url ? /[+/]/.test(v) : /[-_]/.test(v))) return null;
+  const pad = std.replace(/=+$/, '');
+  if (pad.length % 4 === 1) return null;
+  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const bytes: number[] = [];
+  let acc = 0, bits = 0;
+  for (const c of pad) { acc = (acc << 6) | A.indexOf(c); bits += 6; if (bits >= 8) { bits -= 8; bytes.push((acc >> bits) & 0xff); } }
+  if (!utf8) return String.fromCharCode(...bytes);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes)); } catch { return null; }
+}
+/** 从线上的值往回解到时间那一段：外层 urlencode（值已经是解码后的）→ base64 → xor → concat 里的 time。拿不到时 null */
+export function timeOfValue(root: IrNode, value: string): { t: number; node: Extract<IrNode, { op: 'time' }> } | null {
+  let n: IrNode = root, v = value;
+  for (let guard = 0; guard < 8; guard++) {
+    if (n.op === 'urlencode') { n = n.of; continue; }
+    if (n.op === 'base64') { const d = unBase64(v, n.url, n.utf8); if (d === null) return null; v = d; n = n.of; continue; }
+    if (n.op === 'xor') { let o = ''; for (let i = 0; i < v.length; i++) o += String.fromCharCode(v.charCodeAt(i) ^ n.key.charCodeAt((i + n.shift) % n.key.length)); v = o; n = n.of; continue; }
+    if (n.op === 'concat') {
+      const segs = n.sep ? v.split(n.sep) : [v];
+      if (segs.length !== n.parts.length) return null;
+      const i = n.parts.findIndex((p) => p.op === 'time');
+      if (i < 0) return null;
+      const node = n.parts[i] as Extract<IrNode, { op: 'time' }>;
+      if (!/^-?\d+$/.test(segs[i])) return null;
+      return { t: Number(segs[i]), node };
+    }
+    return null;
+  }
+  return null;
+}
+export interface RuleRun {
+  /** 时间那一步换成这一页的运行时偏移以后的管线 */
+  root: IrNode;
+  /** 各样本的时钟（解出的时间推回去的） */
+  clocks: (number | undefined)[];
+  /** 这一页的运行时偏移（发请求的时间 − 减去的数 − 解出的时间，取第一个样本的）；管线里没有时间那一步时 null */
+  runtime: number | null;
+  /** 各样本推出的偏移和它最多差多少毫秒（应该只有几毫秒到几百毫秒） */
+  skew: number;
+}
+/**
+ * 用存的管线在这一页跑：时间那一步，用规则里的密钥把线上的值解开、取出时间那一段，推回这一页的运行时偏移。
+ * 这样时间那一段按定义对得上，别的各步（参数、路径、常量、密钥、外层写法）逐字核对
+ */
+export function ruleRun(root: IrNode, samples: { time: number; value: string }[]): RuleRun {
+  const tv = samples.map((s) => timeOfValue(root, s.value));
+  const first = tv.findIndex((x) => x !== null);
+  if (first < 0) return { root, clocks: samples.map(() => undefined), runtime: null, skew: 0 };
+  const node = tv[first]!.node;
+  const scale = node.unit === 's' ? 1000 : 1;
+  const est = (i: number): number | null => (tv[i] ? samples[i].time - node.minus - tv[i]!.t * scale : null);
+  const runtime = est(first)!;
+  const skew = Math.max(0, ...samples.map((_, i) => est(i)).filter((x): x is number => x !== null).map((x) => Math.abs(x - runtime)));
+  const swapped = JSON.parse(JSON.stringify(root), (k, x) => (k === 'runtime' ? runtime : x)) as IrNode;
+  // 秒的：时钟取这一秒的开头再加上偏移的毫秒，算出来的秒数和解出的一样
+  const clocks = tv.map((x) => (x ? x.t * scale + node.minus + runtime : undefined));
+  return { root: swapped, clocks, runtime, skew };
+}
