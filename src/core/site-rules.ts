@@ -12,7 +12,7 @@
  * 管线里时间那一步减去的运行时偏移每次加载都不同：比较两条管线是不是同一条时不算它，每次用当页反推出来的。
  * 纯函数，不碰 chrome.*；存取在面板里。
  */
-import type { IrNode } from './algorithm-ir.js';
+import { hasUnknown, type IrNode } from './algorithm-ir.js';
 
 export const RULE_FORMAT = 'ob-recover-rule';
 const HISTORY_CAP = 5;
@@ -161,54 +161,102 @@ export function setEnabled(r: SiteRule, enabled: boolean, now: number): SiteRule
 export function rollback(r: SiteRule): SiteRule | null {
   const [prev, ...rest] = r.history;
   if (!prev) return null;
-  return { ...r, ...prev, history: rest };
+  // 只拿版本内容（不让旧版里夹带的别的字段改掉规则的身份）
+  return { ...r, ...bodyOf({ ...r, ...prev } as SiteRule), history: rest };
 }
 
-// ── 从存储里读回来的（可能被改过、版本不对）：逐项检查，不对的整条不要 ──
-const OPS: Record<string, (n: Record<string, unknown>) => boolean> = {
-  path: (n) => typeof n.drop === 'number',
-  params: (n) => (n.from === 'query' || n.from === 'query+body') && (n.order === 'sorted' || n.order === 'given'),
-  field: (n) => typeof n.name === 'string',
-  time: (n) => (n.unit === 'ms' || n.unit === 's') && typeof n.minus === 'number' && typeof n.runtime === 'number',
-  const: (n) => typeof n.value === 'string',
-  join: (n) => typeof n.sep === 'string' && isNode(n.of),
-  base64: (n) => typeof n.utf8 === 'boolean' && typeof n.url === 'boolean' && typeof n.pad === 'boolean' && isNode(n.of),
-  concat: (n) => typeof n.sep === 'string' && Array.isArray(n.parts) && n.parts.every(isNode),
-  xor: (n) => typeof n.key === 'string' && n.key.length > 0 && Number.isInteger(n.shift) && isNode(n.of),
-  urlencode: (n) => isNode(n.of),
-  unknown: (n) => typeof n.what === 'string',
+// ── 从存储里读回来的（可能被改过、别的版本写的）：逐项检查，按认识的字段重新搭一份；不对的整条不要 ──
+// 2026-12-10 Codex 任务 E、DeepSeek 任务 D 找出的：原型上的名字（__proto__、toString）当节点类型、嵌套深度没往下传
+// （parts.every 还把下标当成了深度）、NaN / Infinity / 负数 / 第 0 版、1 MB 的串、历史版本不成序列或夹带别的规则的 id
+const MAX_DEPTH = 40;
+const RULE_ONLY = ['format', 'id', 'enabled', 'createdAt', 'match', 'history'];
+const WHERES = new Set(['body', 'form', 'query', 'header', 'cookie', 'raw-body']);
+const MAX_NODES = 2000;
+const MAX_STR = 65536;
+const own = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
+const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x) && !own(x, '__proto__');
+const str = (x: unknown, nonEmpty = false): x is string => typeof x === 'string' && x.length <= MAX_STR && (!nonEmpty || x.length > 0);
+const int = (x: unknown, min: number): x is number => Number.isSafeInteger(x) && (x as number) >= min;
+const num = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+const strList = (x: unknown, max: number): x is string[] => Array.isArray(x) && x.length <= max && x.every((s) => str(s));
+const time = (x: unknown): x is string => str(x) && Number.isFinite(Date.parse(x));
+
+function readNode(x: unknown, depth: number, budget: { n: number }): IrNode | null {
+  if (depth > MAX_DEPTH || --budget.n < 0 || !isObj(x) || !str(x.op) || !own(OPS_READ, x.op)) return null;
+  return OPS_READ[x.op](x, (c) => readNode(c, depth + 1, budget));
+}
+type Child = (x: unknown) => IrNode | null;
+const unsureOk = (n: Record<string, unknown>): boolean => n.unsure === undefined || strList(n.unsure, 20);
+const OPS_READ: Record<string, (n: Record<string, unknown>, child: Child) => IrNode | null> = {
+  path: (n) => (int(n.drop, 0) && n.drop <= 16 ? { op: 'path', drop: n.drop } : null),
+  params: (n) => ((n.from === 'query' || n.from === 'query+body') && (n.order === 'sorted' || n.order === 'given') && unsureOk(n)
+    ? { op: 'params', from: n.from, order: n.order, ...(n.unsure ? { unsure: [...n.unsure as string[]] } : {}) } : null),
+  field: (n) => (str(n.name, true) ? { op: 'field', name: n.name } : null),
+  time: (n) => ((n.unit === 'ms' || n.unit === 's') && num(n.minus) && num(n.runtime) ? { op: 'time', unit: n.unit, minus: n.minus, runtime: n.runtime } : null),
+  const: (n) => (str(n.value) ? { op: 'const', value: n.value } : null),
+  join: (n, c) => { const of = str(n.sep) ? c(n.of) : null; return of ? { op: 'join', sep: n.sep as string, of } : null; },
+  base64: (n, c) => {
+    if (typeof n.utf8 !== 'boolean' || typeof n.url !== 'boolean' || typeof n.pad !== 'boolean' || !unsureOk(n)) return null;
+    const of = c(n.of);
+    return of ? { op: 'base64', utf8: n.utf8, url: n.url, pad: n.pad, of, ...(n.unsure ? { unsure: [...n.unsure as string[]] } : {}) } : null;
+  },
+  concat: (n, c) => {
+    if (!str(n.sep) || !Array.isArray(n.parts) || !n.parts.length || n.parts.length > 64) return null;
+    const parts: IrNode[] = [];
+    for (const p of n.parts) { const x = c(p); if (!x) return null; parts.push(x); }
+    return { op: 'concat', sep: n.sep, parts };
+  },
+  xor: (n, c) => { const of = str(n.key, true) && int(n.shift, 0) ? c(n.of) : null; return of ? { op: 'xor', key: n.key as string, shift: n.shift as number, of } : null; },
+  urlencode: (n, c) => { const of = c(n.of); return of ? { op: 'urlencode', of } : null; },
+  unknown: (n) => (str(n.what) ? { op: 'unknown', what: n.what } : null),
 };
-function isNode(x: unknown, depth = 0): x is IrNode {
-  if (depth > 40 || !x || typeof x !== 'object' || Array.isArray(x)) return false;
-  const n = x as Record<string, unknown>;
-  const check = typeof n.op === 'string' ? OPS[n.op] : undefined;
-  return !!check && check(n);
+
+function readBody(x: unknown): RuleBody | null {
+  if (!isObj(x)) return null;
+  if (!int(x.version, 1) || (x.status !== 'confirmed' && x.status !== 'candidate') || !int(x.requests, 1) || !int(x.pages, 1)
+    || !strList(x.unsure, 20) || !strList(x.endpoints, 500) || !time(x.updatedAt) || !Array.isArray(x.scripts) || x.scripts.length > 50) return null;
+  const scripts: RuleScript[] = [];
+  for (const s of x.scripts) { if (!isObj(s) || !str(s.url) || !str(s.hash)) return null; scripts.push({ url: s.url, hash: s.hash }); }
+  const pipeline = readNode(x.pipeline, 0, { n: MAX_NODES });
+  // 存进去的从来不会有认不出的一段；定了的必须真的够
+  if (!pipeline || hasUnknown(pipeline) || (x.status === 'confirmed' && !settled(x.requests, x.unsure))) return null;
+  return { version: x.version, status: x.status, pipeline, scripts, requests: x.requests, pages: x.pages, unsure: [...x.unsure], endpoints: [...x.endpoints], updatedAt: x.updatedAt };
 }
-const strs = (x: unknown): x is string[] => Array.isArray(x) && x.every((s) => typeof s === 'string');
-function isBody(x: unknown): x is RuleBody {
-  if (!x || typeof x !== 'object') return false;
-  const b = x as Record<string, unknown>;
-  return Number.isInteger(b.version) && (b.status === 'confirmed' || b.status === 'candidate') && isNode(b.pipeline)
-    && Array.isArray(b.scripts) && b.scripts.every((s) => !!s && typeof (s as RuleScript).url === 'string' && typeof (s as RuleScript).hash === 'string')
-    && Number.isInteger(b.requests) && Number.isInteger(b.pages) && strs(b.unsure) && strs(b.endpoints) && typeof b.updatedAt === 'string'
-    // 定了的必须真的够：读回来的说定了但累积不够、还有没定的，不认
-    && (b.status === 'candidate' || settled(b.requests as number, b.unsure as string[]));
+
+function readRule(x: unknown): SiteRule | null {
+  if (!isObj(x) || x.format !== RULE_FORMAT || typeof x.enabled !== 'boolean' || !time(x.createdAt) || !isObj(x.match) || !Array.isArray(x.history) || x.history.length > HISTORY_CAP) return null;
+  const m = x.match;
+  // 12-10 Codex 任务 E：id 用空格拼，origin 里带空格、位置不是那 6 种时会撞——这样的不收；找规则也按匹配范围逐项比（findRule）
+  if (!str(m.origin, true) || /\s/.test(m.origin) || !WHERES.has(m.where as string) || !str(m.path, true) || x.id !== ruleId(m.origin, m.where as string, m.path)) return null;
+  const body = readBody(x);
+  if (!body || Date.parse(x.createdAt as string) > Date.parse(body.updatedAt)) return null;
+  // 历史：新的在前，版本号严格变小、都比当前小，时间不晚于后一版
+  const history: RuleBody[] = [];
+  let newer = body;
+  for (const h of x.history) {
+    // 旧版里只能有版本内容：夹带 id、match 这类规则级的字段（想借回滚改掉规则身份）整条不要
+    if (isObj(h) && RULE_ONLY.some((k) => own(h, k))) return null;
+    const b = readBody(h);
+    if (!b || b.version >= newer.version || Date.parse(b.updatedAt) > Date.parse(newer.updatedAt)) return null;
+    history.push(b);
+    newer = b;
+  }
+  return { format: RULE_FORMAT, id: x.id as string, enabled: x.enabled, createdAt: x.createdAt as string, match: { origin: m.origin, where: m.where as string, path: m.path }, history, ...body };
 }
+
 export function parseRules(x: unknown): SiteRule[] {
   if (!Array.isArray(x)) return [];
-  return x.filter((r): r is SiteRule => {
-    if (!isBody(r)) return false;
-    const s = r as unknown as Record<string, unknown>;
-    const m = s.match as Record<string, unknown> | undefined;
-    return s.format === RULE_FORMAT && typeof s.enabled === 'boolean' && typeof s.createdAt === 'string'
-      && !!m && typeof m.origin === 'string' && typeof m.where === 'string' && typeof m.path === 'string'
-      && s.id === ruleId(m.origin, m.where, m.path) && Array.isArray(s.history) && s.history.every(isBody);
-  });
+  const out: SiteRule[] = [];
+  for (const r of x) {
+    const v = readRule(r);
+    // 同一个站点同一个字段只留一条（后写的）
+    if (v) { const i = out.findIndex((o) => o.id === v.id); if (i >= 0) out.splice(i, 1); out.push(v); }
+  }
+  return out;
 }
 
 export function findRule(rules: SiteRule[], origin: string, where: string, path: string): SiteRule | undefined {
-  const id = ruleId(origin, where, path);
-  return rules.find((r) => r.id === id);
+  return rules.find((r) => r.match.origin === origin && r.match.where === where && r.match.path === path);
 }
 /** 换掉（或加上）一条 */
 export function putRule(rules: SiteRule[], r: SiteRule): SiteRule[] {
