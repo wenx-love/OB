@@ -1917,8 +1917,8 @@ async function dryRunReplacements(report, scripts2, options = {}) {
       reject2(g2, null, [{ code: "location-list-truncated", message: "该函数的调用位置列表被截断（超过上限），无法确认所有调用点，整组拒绝" }]);
       continue;
     }
-    const scriptHash = scriptHashes.get(g2.scriptId);
-    if (!scriptHash) {
+    const scriptHash2 = scriptHashes.get(g2.scriptId);
+    if (!scriptHash2) {
       reject2(g2, null, [{ code: "script-hash-unavailable", message: "脚本哈希计算失败" }]);
       continue;
     }
@@ -1999,7 +1999,7 @@ async function dryRunReplacements(report, scripts2, options = {}) {
         functionName: g2.functionName,
         scriptId: g2.scriptId,
         scriptUrl: g2.scriptUrl,
-        scriptHash,
+        scriptHash: scriptHash2,
         position: { lineNumber: loc.lineNumber, columnNumber: loc.columnNumber },
         start: node.start,
         end: node.end,
@@ -10536,13 +10536,13 @@ function rowMatches(v, needle) {
 function inputsOf(values, i) {
   const me = values[i];
   const ins = [me.receiver, ...me.args];
-  const strs = ins.flatMap((p) => p && p[0] === "s" ? [String(p[1])] : p && p[0] === "a" && Array.isArray(p[2]) ? p[2].filter((x) => x && x[0] === "s").map((x) => String(x[1])) : []).concat(me.memory.filter((m) => m.printable && m.where !== "返回值").map((m) => m.text));
+  const strs2 = ins.flatMap((p) => p && p[0] === "s" ? [String(p[1])] : p && p[0] === "a" && Array.isArray(p[2]) ? p[2].filter((x) => x && x[0] === "s").map((x) => String(x[1])) : []).concat(me.memory.filter((m) => m.printable && m.where !== "返回值").map((m) => m.text));
   const nums = new Set(ins.flatMap((p) => p && p[0] === "n" ? [String(p[1])] : p && p[0] === "a" && Array.isArray(p[2]) ? p[2].filter((x) => x && x[0] === "n").map((x) => String(x[1])) : []));
   const out = [];
   for (let j = i - 1; j >= 0 && j >= i - 200; j--) {
     const r = values[j].result;
     if (!r) continue;
-    if (r[0] === "s" && String(r[1]).length >= 2 && strs.some((s) => s.includes(String(r[1])))) out.push(j);
+    if (r[0] === "s" && String(r[1]).length >= 2 && strs2.some((s) => s.includes(String(r[1])))) out.push(j);
     else if (r[0] === "n" && nums.has(String(r[1]))) out.push(j);
   }
   return out;
@@ -15369,12 +15369,12 @@ function searchCipher(value, sources, opts = {}) {
   const t0 = Date.now();
   const maxMs = opts.maxMs ?? 4e3;
   const mats = keyMaterial(sources);
-  const passes = [];
+  const passes2 = [];
   {
     const seen = /* @__PURE__ */ new Set();
     for (const s of [...sources].sort((a, b) => Number(!!b.near) - Number(!!a.near))) if (typeof s.text === "string" && s.text.length >= 1 && s.text.length <= 256 && !seen.has(s.text)) {
       seen.add(s.text);
-      passes.push(s);
+      passes2.push(s);
     }
   }
   const inputs = [];
@@ -15387,7 +15387,7 @@ function searchCipher(value, sources, opts = {}) {
     const b64 = base64Bytes(v);
     if (b64 && b64.length >= 8 && !(hx && /^[0-9a-f]+$|^[0-9A-F]+$/.test(v))) inputs.push({ bytes: b64, input: "Base64" });
   }
-  const stats = { inputs: inputs.map((i) => i.input), keys: mats.length, passphrases: passes.length, tried: 0, ms: 0, timedOut: false };
+  const stats = { inputs: inputs.map((i) => i.input), keys: mats.length, passphrases: passes2.length, tried: 0, ms: 0, timedOut: false };
   const howOf = (b, t) => t === void 0 ? "字节" : sameBytes$1(b, utf8Bytes$2(t)) ? "UTF-8 文本" : sameBytes$1(b, hexBytes(t) ?? new Uint8Array(0)) ? "十六进制" : sameBytes$1(b, base64Bytes(t) ?? new Uint8Array(0)) ? "Base64" : "字节";
   const declaredIvs = [];
   for (const s of sources) {
@@ -15457,7 +15457,7 @@ function searchCipher(value, sources, opts = {}) {
     const base = { input, inputBytes: B.length };
     if (B.length >= 24 && utf8Text(B.subarray(0, 8)) === "Salted__") {
       const salt = B.subarray(8, 16), data = B.subarray(16);
-      for (const p of passes) {
+      for (const p of passes2) {
         for (const [algo, kl, il] of [["AES", 32, 16], ["3DES", 24, 8], ["DES", 8, 8]]) {
           if (data.length % il !== 0 || data.length === 0) continue;
           const d = evpBytesToKey(utf8Bytes$2(p.text), salt, kl, il);
@@ -15637,7 +15637,7 @@ function searchCipher(value, sources, opts = {}) {
         if (late()) break outer;
       }
     }
-    for (const p of passes) {
+    for (const p of passes2) {
       const key = utf8Bytes$2(p.text);
       if (key.length < 4 || key.length > 256) continue;
       stats.tried++;
@@ -16503,7 +16503,7 @@ function valueFlow(ast, code, offset) {
     }
   });
   const returns = [];
-  const passes = [];
+  const passes2 = [];
   const followed = [];
   for (const p of leaves) {
     const n = p.node;
@@ -16535,16 +16535,16 @@ function valueFlow(ast, code, offset) {
   for (const b of followed) {
     for (const ref of b.referencePaths) {
       const call = ref.parentPath;
-      if (passes.length >= 8 || !call?.isCallExpression() || ref.listKey !== "arguments" || !inFn(call)) continue;
+      if (passes2.length >= 8 || !call?.isCallExpression() || ref.listKey !== "arguments" || !inFn(call)) continue;
       const c = call.node;
       const callee = readableCallee(c.callee);
-      if (!callee || c.start == null || c.end == null || passes.some((x) => x.start === c.start)) continue;
+      if (!callee || c.start == null || c.end == null || passes2.some((x) => x.start === c.start)) continue;
       const args = c.arguments.filter((a) => a.start != null && a.end != null).map((a) => ({ start: a.start, end: a.end }));
       if (args.length !== c.arguments.length) continue;
-      passes.push({ start: c.start, end: c.end, text: text(c), callee, valueArg: Number(ref.key), args });
+      passes2.push({ start: c.start, end: c.end, text: text(c), callee, valueArg: Number(ref.key), args });
     }
   }
-  return { returns, passes };
+  return { returns, passes: passes2 };
 }
 function ownNames(ast, offset, mode) {
   let pick2 = null;
@@ -18238,14 +18238,14 @@ function buildEvidenceCase(input) {
   const checks = input.lines.filter((l) => l.hidden && l.text.trim()).map((l) => text(l.text.replace(/^依据：/, "")));
   const p0 = input.pipeline;
   const p = p0 ? { ...p0, steps: p0.steps.map((s) => scrub.run(s)), unsure: p0.unsure.map((s) => scrub.run(s)) } : void 0;
-  const settled = !!p && p.confirmed && p.n >= 3 && p.exact === p.n && !p.unknown && !p.unsure.length;
+  const settled2 = !!p && p.confirmed && p.n >= 3 && p.exact === p.n && !p.unknown && !p.unsure.length;
   const unknowns = [];
   if (p?.unknown) unknowns.push("管线里有认不出的一段（见管线各步里写「认不出」的那一步）");
   for (const u of p?.unsure ?? []) unknowns.push(u);
   for (const l of panelLines) if (!l.code && /不确定/.test(l.text) && !unknowns.includes(l.text)) unknowns.push(l.text);
   const NOT_FOUND = /不确定|没找到|找不到|未找到|没有/;
   const writers = panelLines.filter((l) => !l.code).map((l) => /^(写入位置|加密位置)[：:]\s*(.+)$/.exec(l.text)?.[2]?.trim()).filter((x) => !!x && !NOT_FOUND.test(x));
-  const level = settled ? "L3" : p ? "L2" : writers.length ? "L1" : "L0";
+  const level = settled2 ? "L3" : p ? "L2" : writers.length ? "L1" : "L0";
   const missing = [];
   const n = input.requests.length;
   if (n < 3) missing.push("样本只有 " + n + " 个：再让页面发 " + (3 - n) + " 个以上带这个字段的请求（翻页、换条件），多组逐字一致才能定下来");
@@ -18349,6 +18349,141 @@ function devBrief(c) {
   out.push("## 面板上的原话");
   out.push(list(c.panelLines.filter((l) => !l.code).map((l) => l.text)));
   return out.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
+}
+const RULE_FORMAT = "ob-recover-rule";
+const HISTORY_CAP = 5;
+const ruleId = (origin, where, path) => origin + " " + where + " " + path;
+function pipelineShape(n) {
+  return JSON.stringify(n, (k, v) => k === "ev" ? void 0 : k === "runtime" ? 0 : v);
+}
+function stripEv(n) {
+  return JSON.parse(JSON.stringify(n, (k, v) => k === "ev" ? void 0 : v));
+}
+const settled = (requests2, unsure) => requests2 >= 3 && unsure.length === 0;
+const sameScripts = (a, b) => {
+  if (!a.length || !b.length) return true;
+  const byUrl = new Map(a.map((s) => [s.url, s.hash]));
+  const shared = b.filter((s) => byUrl.has(s.url));
+  return shared.length > 0 && shared.every((s) => byUrl.get(s.url) === s.hash);
+};
+const union = (a, b) => [.../* @__PURE__ */ new Set([...a, ...b])].sort();
+const storable = (v) => !!v && !v.unknown && v.n >= 3 && v.exact === v.n;
+const passes = (v) => !!v && !v.unknown && v.n > 0 && v.exact === v.n;
+function bodyOf(r) {
+  const { version, status, pipeline, scripts: scripts2, requests: requests2, pages, unsure, endpoints, updatedAt } = r;
+  return { version, status, pipeline, scripts: scripts2, requests: requests2, pages, unsure, endpoints, updatedAt };
+}
+function applyPage(existing, page) {
+  const at = new Date(page.now).toISOString();
+  const fresh = (root, v, version) => ({
+    version,
+    status: v.confirmed && settled(v.n, v.unsure) ? "confirmed" : "candidate",
+    pipeline: stripEv(root),
+    scripts: page.scripts,
+    requests: v.n,
+    pages: 1,
+    unsure: [...v.unsure].sort(),
+    endpoints: [...new Set(page.endpoints)].sort(),
+    updatedAt: at
+  });
+  if (!existing) {
+    if (!page.root || !storable(page.verdict)) return { rule: null, change: "none" };
+    return {
+      rule: { format: RULE_FORMAT, id: ruleId(page.origin, page.field.where, page.field.path), enabled: true, createdAt: at, match: { origin: page.origin, ...page.field }, history: [], ...fresh(page.root, page.verdict, 1) },
+      change: "created"
+    };
+  }
+  if (!existing.enabled) return { rule: existing, change: "disabled" };
+  const scriptsOk = sameScripts(existing.scripts, page.scripts);
+  const sameShape = !!page.root && pipelineShape(page.root) === pipelineShape(existing.pipeline);
+  const ruleOk = scriptsOk && (sameShape ? passes(page.verdict) : passes(page.ruleVerdict));
+  if (ruleOk) {
+    const v = sameShape ? page.verdict : page.ruleVerdict;
+    const unsure = sameShape ? existing.unsure.filter((u) => page.verdict.unsure.includes(u)) : existing.unsure;
+    const add = Math.min(page.fresh ?? v.n, v.n);
+    const requests2 = existing.requests + add;
+    const status = settled(requests2, unsure) ? "confirmed" : "candidate";
+    const rule = {
+      ...existing,
+      requests: requests2,
+      pages: existing.pages + (add > 0 ? 1 : 0),
+      unsure,
+      status,
+      endpoints: union(existing.endpoints, page.endpoints),
+      scripts: page.scripts.length ? page.scripts : existing.scripts,
+      updatedAt: at,
+      // 时间那一步的运行时偏移照最近一次的
+      ...sameShape && page.root ? { pipeline: stripEv(page.root) } : {}
+    };
+    return { rule, change: existing.status === "candidate" && status === "confirmed" ? "promoted" : "verified" };
+  }
+  if (page.root && storable(page.verdict)) {
+    const rule = {
+      ...existing,
+      ...fresh(page.root, page.verdict, existing.version + 1),
+      history: [bodyOf(existing), ...existing.history].slice(0, HISTORY_CAP)
+    };
+    return { rule, change: "updated" };
+  }
+  return { rule: existing, change: "failed" };
+}
+function setEnabled(r, enabled, now) {
+  return { ...r, enabled, updatedAt: new Date(now).toISOString() };
+}
+function rollback(r) {
+  const [prev, ...rest] = r.history;
+  if (!prev) return null;
+  return { ...r, ...prev, history: rest };
+}
+const OPS = {
+  path: (n) => typeof n.drop === "number",
+  params: (n) => (n.from === "query" || n.from === "query+body") && (n.order === "sorted" || n.order === "given"),
+  field: (n) => typeof n.name === "string",
+  time: (n) => (n.unit === "ms" || n.unit === "s") && typeof n.minus === "number" && typeof n.runtime === "number",
+  const: (n) => typeof n.value === "string",
+  join: (n) => typeof n.sep === "string" && isNode(n.of),
+  base64: (n) => typeof n.utf8 === "boolean" && typeof n.url === "boolean" && typeof n.pad === "boolean" && isNode(n.of),
+  concat: (n) => typeof n.sep === "string" && Array.isArray(n.parts) && n.parts.every(isNode),
+  xor: (n) => typeof n.key === "string" && n.key.length > 0 && Number.isInteger(n.shift) && isNode(n.of),
+  urlencode: (n) => isNode(n.of),
+  unknown: (n) => typeof n.what === "string"
+};
+function isNode(x, depth = 0) {
+  if (depth > 40 || !x || typeof x !== "object" || Array.isArray(x)) return false;
+  const n = x;
+  const check = typeof n.op === "string" ? OPS[n.op] : void 0;
+  return !!check && check(n);
+}
+const strs = (x) => Array.isArray(x) && x.every((s) => typeof s === "string");
+function isBody(x) {
+  if (!x || typeof x !== "object") return false;
+  const b = x;
+  return Number.isInteger(b.version) && (b.status === "confirmed" || b.status === "candidate") && isNode(b.pipeline) && Array.isArray(b.scripts) && b.scripts.every((s) => !!s && typeof s.url === "string" && typeof s.hash === "string") && Number.isInteger(b.requests) && Number.isInteger(b.pages) && strs(b.unsure) && strs(b.endpoints) && typeof b.updatedAt === "string" && (b.status === "candidate" || settled(b.requests, b.unsure));
+}
+function parseRules(x) {
+  if (!Array.isArray(x)) return [];
+  return x.filter((r) => {
+    if (!isBody(r)) return false;
+    const s = r;
+    const m = s.match;
+    return s.format === RULE_FORMAT && typeof s.enabled === "boolean" && typeof s.createdAt === "string" && !!m && typeof m.origin === "string" && typeof m.where === "string" && typeof m.path === "string" && s.id === ruleId(m.origin, m.where, m.path) && Array.isArray(s.history) && s.history.every(isBody);
+  });
+}
+function findRule(rules, origin, where, path) {
+  const id = ruleId(origin, where, path);
+  return rules.find((r) => r.id === id);
+}
+function putRule(rules, r) {
+  return [...rules.filter((x) => x.id !== r.id), r];
+}
+function scriptHash(src) {
+  let a = 2166136261, b = 16777619 ^ src.length;
+  for (let i = 0; i < src.length; i++) {
+    const c = src.charCodeAt(i);
+    a = Math.imul(a ^ c, 16777619) >>> 0;
+    b = Math.imul(b ^ c ^ i & 255, 16777619) >>> 0;
+  }
+  return "fnv64:" + a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0") + ":" + src.length;
 }
 const MAX_RET = 262144;
 const MIN_PART_TEXT = 12;
@@ -19416,7 +19551,7 @@ function gainOf(ast, field, ignoreCase, cookie) {
   };
   const memo = /* @__PURE__ */ new Map();
   const busy = /* @__PURE__ */ new Set();
-  const union = (into, r) => {
+  const union2 = (into, r) => {
     if (r === "many") return false;
     if (r) for (const v of r) into.add(v);
     return into.size <= MAX_VALUES;
@@ -19483,12 +19618,12 @@ function gainOf(ast, field, ignoreCase, cookie) {
         if (c === "many" || c.some((x) => !!x)) {
           const r = ev(n.consequent, env);
           if (r) any = true;
-          if (!union(out, r)) return "many";
+          if (!union2(out, r)) return "many";
         }
         if (c === "many" || c.some((x) => !x)) {
           const r = ev(n.alternate, env);
           if (r) any = true;
-          if (!union(out, r)) return "many";
+          if (!union2(out, r)) return "many";
         }
         return any ? [...out] : null;
       }
@@ -19504,7 +19639,7 @@ function gainOf(ast, field, ignoreCase, cookie) {
           if (v.type === "FunctionExpression") continue;
           const r = ev(v, null);
           if (r) any = true;
-          if (!union(out, r)) return "many";
+          if (!union2(out, r)) return "many";
         }
         return any ? [...out] : null;
       }
@@ -19523,7 +19658,7 @@ function gainOf(ast, field, ignoreCase, cookie) {
           f.params.forEach((p, i) => inner.set(p.name, ev(n.arguments[i], null)));
           const r = ev(f.body.body[0].argument, inner);
           if (r) any = true;
-          if (!union(out, r)) return "many";
+          if (!union2(out, r)) return "many";
         }
         return any ? [...out] : null;
       }
@@ -19624,23 +19759,23 @@ function stringTableHas(ast, names) {
     const n = stack.pop();
     if (!n || typeof n.type !== "string") continue;
     if (n.type === "ArrayExpression" && n.elements.length >= 10) {
-      let strs = 0;
+      let strs2 = 0;
       let named = false;
       let plain = 0;
       for (const e of n.elements) {
         if (!e || e.type !== "StringLiteral") continue;
-        strs++;
+        strs2++;
         if (PLAIN.has(e.value)) plain++;
         if (!named) {
           const v = e.value.toLowerCase().replace(/decodeuri(component)?/g, "");
           named = low.some((x) => v.includes(x));
         }
       }
-      if (strs === n.elements.length && (named || strs >= 200 && plain < 2)) {
+      if (strs2 === n.elements.length && (named || strs2 >= 200 && plain < 2)) {
         hit = true;
         break;
       }
-      if (strs === n.elements.length) continue;
+      if (strs2 === n.elements.length) continue;
     }
     for (const k of KEYS[n.type] ?? []) {
       const c = n[k];
@@ -25092,7 +25227,7 @@ async function fieldOriginLines(r, f, alive, progress) {
   const out = [];
   const v = f.value;
   const res = { lines: out, settled: false, looked: 0, pageDocs: 0, otherScripts: 0 };
-  const settled = () => {
+  const settled2 = () => {
     res.settled = true;
     return res;
   };
@@ -25101,14 +25236,14 @@ async function fieldOriginLines(r, f, alive, progress) {
   if (!v.trim()) {
     out.push(provHead("ok", "加密方式", "没有加密：这个字段是空的"));
     res.final = true;
-    return settled();
+    return settled2();
   }
   const jp = f.where === "query" ? jsonpOfUrl(r.url) : null;
   if (jp && f.path === jp.param && v === jp.name) {
     out.push(provHead("ok", "加密方式", "没有加密，是 JSONP 的回调函数名"));
     out.push(provLine("info", "这个请求的返回内容是一段脚本，开头调用的就是 " + jp.name + "(…)：页面先定义这个函数，再用它接收返回的数据"));
     res.final = true;
-    return settled();
+    return settled2();
   }
   const jwt = valueShape$1(v).jwt;
   if (jwt) {
@@ -25122,7 +25257,7 @@ async function fieldOriginLines(r, f, alive, progress) {
     if (dec && (dec.text.trim().length >= 16 || /^[[{]/.test(dec.text.trim()))) {
       out.push(provHead("ok", "加密方式", "没有加密，只是编码（" + dec.steps.join(" → ") + "之后就是读得通的文本）"));
       out.push(bodyBlock(dec.text, { plain: true }));
-      return settled();
+      return settled2();
     }
   }
   const inCode = (code) => {
@@ -25145,10 +25280,10 @@ async function fieldOriginLines(r, f, alive, progress) {
         if (!jsonpEarlier(sc.url, r, v)) continue;
         out.push(provClick(provHead("ok", "加密方式", "页面没有算，是更早的返回内容给的（" + requestLabel({ method: "GET", url: sc.url }) + " 的 JSONP 返回内容，点这里定位）"), "在返回内容里定位这个值", spot.jump));
         out.push(provEvidence("这个值原样出现在那次 JSONP 请求的返回内容里：是服务器给的，页面原样带上"));
-        return settled();
+        return settled2();
       }
       out.push(provClick(provHead("ok", "加密方式", "页面没有算，是写死在脚本里的常量（" + spot.text + "，点这里定位）"), "在代码里定位这个值", spot.jump));
-      return settled();
+      return settled2();
     }
     for (const d of discoveredScripts.values()) {
       if (retiredScriptIds.has(d.scriptId) || typeof d.source !== "string" || d.source.length > 3e6 || scripts.some((sc) => sc.url === d.url && sc.source === d.source)) continue;
@@ -25160,13 +25295,13 @@ async function fieldOriginLines(r, f, alive, progress) {
         if (!jsonpEarlier(d.url, r, v)) continue;
         out.push(provHead("ok", "加密方式", "页面没有算，是更早的返回内容给的（" + requestLabel({ method: "GET", url: d.url }) + "，JSONP）"));
         out.push(provEvidence("这个值原样出现在那次 JSONP 请求的返回内容里：是服务器给的，页面原样带上"));
-        return settled();
+        return settled2();
       }
       const inline = !!d.url && (d.startLine > 0 || d.startColumn > 0);
       out.push(provHead("ok", "加密方式", inline ? SERVER_HTML + "的内联脚本里（" + pageName(d.url) + " 第 " + (d.startLine + lineOf(d.source, at)) + " 行）" : "页面没有算，是" + (d.url ? "脚本 " + shortUrl(d.url) + " 里写着的（第 " + lineOf(d.source, at) + " 行；这个脚本不在「文件」列表里）" : "页面运行时生成的一段脚本里写着的（eval 或 new Function 的代码）")));
       out.push(provLine("info", "原文：" + around(d.source, at)));
       if (inline) out.push(provEvidence(SERVER_HTML_NOTE));
-      return settled();
+      return settled2();
     }
     progress("正在核对「" + f.path + "」的加密方式：看它是不是写在页面的 HTML 里…");
     const docs = await pageDocuments();
@@ -25179,14 +25314,14 @@ async function fieldOriginLines(r, f, alive, progress) {
         out.push(provHead("ok", "加密方式", SERVER_HTML + "的" + hit.where + "里（" + pageName(d.url) + "）"));
         out.push(provLine("info", "原文：" + around(hit.code, hit.at)));
         out.push(provEvidence(SERVER_HTML_NOTE));
-        return settled();
+        return settled2();
       }
       const at = inCode(d.content);
       if (at < 0) continue;
       out.push(provHead("ok", "加密方式", SERVER_HTML + "里（" + pageName(d.url) + " 第 " + lineOf(d.content, at) + " 行）"));
       out.push(provLine("info", "原文：" + around(d.content, at)));
       out.push(provEvidence(SERVER_HTML_NOTE));
-      return settled();
+      return settled2();
     }
   }
   if (v.length >= 8 && manualPanel && !EMPTY_DIGESTS.has(v.toLowerCase()) && !EMPTY_DIGESTS.has(v)) {
@@ -25207,13 +25342,13 @@ async function fieldOriginLines(r, f, alive, progress) {
       rememberServerGave(v, label, r);
       out.push(provHead("ok", "加密方式", "页面没有算，是" + (prior ? "刷新前那次页面加载里" : "") + "更早的返回内容给的（" + label + "）" + keptIn(r, f)));
       out.push(provEvidence("这个值原样出现在那次的返回内容里：是服务器给的，页面原样带上"));
-      return settled();
+      return settled2();
     }
     const g2 = serverGave.get(siteOfLoad(r) + " " + v);
     if (g2 && g2.load !== pageLoadId && fieldHistory(r, f).prev.some((l) => l.includes(v))) {
       out.push(provHead("ok", "加密方式", "页面没有算，是刷新前那次页面加载里更早的返回内容给的（" + g2.label + "）" + keptIn(r, f)));
       out.push(provEvidence("刷新前点这个字段时，这个值原样出现在那次的返回内容里；这次页面加载没有再发那个请求，是存着读出来的"));
-      return settled();
+      return settled2();
     }
   }
   return res;
@@ -25821,8 +25956,8 @@ async function valueChain(start, alive) {
       if (!alive()) return null;
       const names = [.../* @__PURE__ */ new Set([...vf.returns.map((x) => x.callee).filter((c) => !!c), ...tf.callees])].filter((c) => !/^this\b/.test(c) && !own.has(rootOf(c))).slice(0, 16);
       const evals = names.map((c, i) => ({ id: "fn" + i, target: "f", expression: c, names: namesIn(c), want: "function" }));
-      const passes = vf.passes.slice(0, 4).map((x) => ({ ...x, read: x.args.map(() => void 0) }));
-      passes.forEach((x, pi) => x.args.forEach((a, ai) => {
+      const passes2 = vf.passes.slice(0, 4).map((x) => ({ ...x, read: x.args.map(() => void 0) }));
+      passes2.forEach((x, pi) => x.args.forEach((a, ai) => {
         if (ai === x.valueArg || ai > 3) return;
         const e = sc.source.slice(a.start, a.end);
         if (e.length > 80 || /^["'`\d]/.test(e) || /\bthis\b/.test(e) || namesIn(e).some((n) => own.has(n))) return;
@@ -25839,13 +25974,13 @@ async function valueChain(start, alive) {
         callees.push(found);
         if (vf.returns.some((x) => x.callee === c)) next.push(found);
       });
-      passes.forEach((x, pi) => x.args.forEach((_, ai) => {
+      passes2.forEach((x, pi) => x.args.forEach((_, ai) => {
         const v = got("p" + pi + "_" + ai);
         if (v?.ok && typeof v.value === "string") x.read[ai] = v.value;
       }));
       const d = runtimeOf(sc);
       const leads = vf.returns.some((x) => x.callee && callees.some((c) => c.expr === x.callee));
-      steps.push({ sc, at: at.offset, label: fd.expr, ...d ? { key: recKey(sc, d, tf.bodyStart) } : {}, returns: vf.returns, passes, callees, ...leads ? { leads: true } : {} });
+      steps.push({ sc, at: at.offset, label: fd.expr, ...d ? { key: recKey(sc, d, tf.bodyStart) } : {}, returns: vf.returns, passes: passes2, callees, ...leads ? { leads: true } : {} });
     }
     level = next;
   }
@@ -27871,7 +28006,7 @@ async function wasmVerdictLines(c, v, r, f, alive) {
     }
     return { label: "参数 " + (i + 1), line: "", id: ident("", i) };
   });
-  let settled = false;
+  let settled2 = false;
   if (expr) {
     let got = null;
     try {
@@ -27884,20 +28019,20 @@ async function wasmVerdictLines(c, v, r, f, alive) {
       out.push(provHead("ok", "加密方式", "WASM 函数 " + name + "（" + wasmModuleLabel(fr, c.label) + " 导出的，整数运算）"));
       out.push(provLine("info", f.path + " = " + t.text + (t.notes.length ? "（" + t.notes.join("；") + "）" : "")));
       out.push(provEvidence("依据：拿这次调用的参数（" + params.map((a) => a.s).join("，") + "）按 WASM 的规则算这个函数体，结果 " + got + " 就是这个值"));
-      settled = true;
+      settled2 = true;
     } else why = "函数体写成算式后，拿这次调用的参数重算对不上";
   }
-  if (!settled) out.push(provLine("info", "这个值是 WASM 函数 " + name + "（" + wasmModuleLabel(fr, c.label) + " 导出的）的返回值" + (why ? "；函数体" + (why.startsWith("函数体") ? why.slice(3) : why) + "，没写成算式，要看算法到「WASM」页看这个函数" : "")));
+  if (!settled2) out.push(provLine("info", "这个值是 WASM 函数 " + name + "（" + wasmModuleLabel(fr, c.label) + " 导出的）的返回值" + (why ? "；函数体" + (why.startsWith("函数体") ? why.slice(3) : why) + "，没写成算式，要看算法到「WASM」页看这个函数" : "")));
   params.forEach((a, i) => out.push(provLine("info", "参数 " + (i + 1) + " = " + a.s + (roles[i].line ? "：" + roles[i].line : ""))));
   for (const w of pickedWhy) out.push(provEvidence(w));
-  if (settled && expr) {
+  if (settled2 && expr) {
     const js = functionJs(name, expr, roles.map((x) => x.id));
     if (js) {
       out.push(provLine("info", "写成 JS（与 WASM 算的一样）："));
       out.push(bodyBlock(js, { plain: true }));
     }
   }
-  return { lines: out, settled, note: settled ? "" : "WASM 函数 " + name + " 的返回值就是这个值" + (why ? "；函数体" + (why.startsWith("函数体") ? why.slice(3) : why) + "，没写成算式" : "") };
+  return { lines: out, settled: settled2, note: settled2 ? "" : "WASM 函数 " + name + " 的返回值就是这个值" + (why ? "；函数体" + (why.startsWith("函数体") ? why.slice(3) : why) + "，没写成算式" : "") };
 }
 const wasmModuleLabel = (fr, label = "") => {
   const tail = fr ? fr.url.split(/[?#]/)[0].split("/").filter(Boolean).pop() ?? "" : "";
@@ -28304,7 +28439,7 @@ async function xorLeadFor(r, f) {
   const sc = res.writer ? pool[res.writer.script] ?? null : null;
   return { env: res.env, samples, raws, w: sc ? res.writer.w : null, sc };
 }
-function pipelineLines(lead, f) {
+function pipelineLines(lead, f, r) {
   const samples = lead.samples.map((s, i) => lead.raws[i] !== void 0 ? { ...s, raw: lead.raws[i] } : s);
   const hid = lead.w?.hidden;
   const key = hid ? { text: hid.canon, shift: hid.shift, ev: "密钥用各次请求的值和接口路径反推出来；脚本里用它藏了 " + hid.found.length + " 个串，起点照脚本" } : void 0;
@@ -28329,17 +28464,100 @@ function pipelineLines(lead, f) {
     if (ev) row.title = ev;
   });
   out.push(box);
+  const rl = ruleLines(lead, f, r, p, samples, v);
+  if (rl.head) out[0] = rl.head;
+  out.push(...rl.lines);
+  const settledByRule = !!rl.head;
   const f0 = v.fails[0];
   pipelineOfHead.set(out[0], {
     steps: steps.map((n, i) => "第 " + (i + 1) + " 步：" + stepText(n, no)),
     n: v.n,
     exact: v.exact,
     unknown: v.unknown,
-    unsure: v.unsure,
-    confirmed: v.confirmed,
+    unsure: settledByRule ? [] : v.unsure,
+    confirmed: v.confirmed || settledByRule,
     ...f0 ? { firstFail: { sample: f0.sample + 1, step: f0.at ? no.get(f0.at) ?? null : null } } : {}
   });
   return out;
+}
+const RULES_KEY = "obSiteRules";
+let siteRules = [];
+void (async () => {
+  try {
+    siteRules = parseRules((await chrome.storage.local.get(RULES_KEY))[RULES_KEY]);
+  } catch {
+  }
+})();
+function saveRules() {
+  void chrome.storage.local.set({ [RULES_KEY]: siteRules }).catch(() => {
+  });
+}
+const ruleCounted = /* @__PURE__ */ new Map();
+function ruleLines(lead, f, r, p, samples, v) {
+  let origin = "";
+  try {
+    origin = new URL(r.url).origin;
+  } catch {
+    return { lines: [] };
+  }
+  const existing = findRule(siteRules, origin, f.where, f.path);
+  const pageRuntime = (() => {
+    let rt;
+    JSON.stringify(p.root, (k, x) => {
+      if (k === "runtime" && rt === void 0) rt = x;
+      return x;
+    });
+    return rt;
+  })();
+  const ruleVerdict = existing?.enabled && pipelineShape(existing.pipeline) !== pipelineShape(p.root) ? verifyPipeline(JSON.parse(JSON.stringify(existing.pipeline), (k, x) => k === "runtime" && pageRuntime !== void 0 ? pageRuntime : x), samples, { clock: (_, i) => p.clocks[i] }) : void 0;
+  const counted = ruleCounted.get(origin + " " + f.path) ?? /* @__PURE__ */ new Set();
+  const input = {
+    origin,
+    field: { where: f.where, path: f.path },
+    root: p.root,
+    verdict: v,
+    ...ruleVerdict ? { ruleVerdict } : {},
+    endpoints: [...new Set(samples.map((s) => s.path))],
+    scripts: lead.sc ? [{ url: lead.sc.url, hash: scriptHash(lead.sc.source) }] : [],
+    fresh: samples.filter((s) => !counted.has(s.value)).length,
+    now: Date.now()
+  };
+  const { rule, change } = applyPage(existing, input);
+  if (!rule) return { lines: [] };
+  if (change !== "failed" && change !== "disabled") {
+    siteRules = putRule(siteRules, rule);
+    saveRules();
+    for (const s of samples) counted.add(s.value);
+    ruleCounted.set(origin + " " + f.path, counted);
+  }
+  const cand = rule.status === "candidate";
+  const tally = "累计 " + rule.requests + " 个请求（" + rule.pages + " 次打开）都对上了";
+  const scriptsChanged = !!existing && change === "updated" && existing.scripts.length > 0 && input.scripts.length > 0 && !existing.scripts.some((x) => input.scripts.some((y) => y.url === x.url && y.hash === x.hash));
+  const line = change === "created" ? provHead(cand ? "info" : "ok", "规则", cand ? "存在本机（候选）" : "存在本机", { hint: cand ? "以后打开这个站点会拿新的请求接着核对，看不出来的那处有一次的值定下来就定了" : "下次打开这个站点，点这个字段直接用它核对" }) : change === "verified" ? provHead(cand ? "info" : "ok", "规则", "本机第 " + rule.version + " 版，" + tally, cand ? { hint: "还没定：" + rule.unsure.join("；") } : {}) : change === "promoted" ? provHead("ok", "规则", "本机第 " + rule.version + " 版，" + tally + "；之前看不出来的那处这一次的值定下来了") : change === "updated" ? provHead("warn", "规则", "本机存的第 " + (rule.version - 1) + " 版这一页对不上" + (scriptsChanged ? "（写它的脚本换了）" : "") + "，换成这一页的第 " + rule.version + " 版" + (cand ? "（候选）" : "")) : change === "failed" ? provHead("warn", "规则", "本机存的第 " + rule.version + " 版这一页对不上", { hint: "这一页的值也没能合成出全都对上的管线，所以没有改存的规则" }) : provHead("info", "规则", "本机存的这条已停用");
+  const row = provLine("info", "");
+  row.style.display = "flex";
+  row.style.gap = "6px";
+  const btn = (text, tip, on) => {
+    const b = document.createElement("button");
+    b.className = "btn btn-sm";
+    b.textContent = text;
+    b.title = tip;
+    b.addEventListener("click", on);
+    return b;
+  };
+  const put = (next, msg) => {
+    siteRules = putRule(siteRules, next);
+    saveRules();
+    row.replaceChildren(document.createTextNode(msg));
+  };
+  row.append(rule.enabled ? btn("停用这条规则", "以后点这个字段不再用、也不再更新这条规则（规则留着，可以再启用）", () => put(setEnabled(rule, false, Date.now()), "已停用：再点这个字段起不再用它")) : btn("启用这条规则", "再点这个字段起接着用、接着核对", () => put(setEnabled(rule, true, Date.now()), "已启用：再点这个字段起接着用")));
+  const prev = rule.history[0];
+  if (prev) row.append(btn("回滚到第 " + prev.version + " 版", "换回上一版的管线（这一版丢掉）", () => {
+    const back = rollback(rule);
+    if (back) put(back, "已回滚到第 " + back.version + " 版：再点这个字段起用它");
+  }));
+  const head = rule.enabled && !cand && !v.confirmed && v.exact === v.n && !v.unknown && (change === "verified" || change === "promoted") ? provHead("ok", "管线", stepsOf(p.root).length + " 步；这一页 " + v.n + " 个请求按它算出的值和线上的逐字相同") : void 0;
+  return { ...head ? { head } : {}, lines: [line, row] };
 }
 const pipelineOfHead = /* @__PURE__ */ new WeakMap();
 function addCaseButtons(r, f, out) {
@@ -28467,7 +28685,7 @@ function xorLeadLines(r, f, lead) {
   const rows = ["密钥：" + JSON.stringify(canon2.text) + "——" + L + " 个字符，" + keyFrom, "明文：" + JSON.stringify(env.plains[0] ?? "") + "——" + (env.plains[0] ?? "").length + " 个字符"];
   env.segs.forEach((s, i) => rows.push("第 " + (i + 1) + " 段：" + JSON.stringify(s.text) + "——" + envelopeSegText(s.role, lead)));
   out.push(paramBox(rows));
-  out.push(...pipelineLines(lead, f));
+  out.push(...pipelineLines(lead, f, r));
   if (w && sc) {
     const spot = codeSpot(sc, sc.source, w.fnAt, false);
     const what = w.interceptor ? "axios 请求拦截器（interceptors.request.use 注册的函数）" : w.callee ? "传给 " + w.callee + " 的函数" : "函数";
