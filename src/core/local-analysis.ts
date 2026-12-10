@@ -9,6 +9,8 @@
  */
 import _traverse from '@babel/traverse';
 import { parseCode } from './parser.js';
+import { digestCalls, type DigestCall } from './digest-inputs.js';
+import { DIGESTS, type DigestName } from './algo-kit.js';
 import { decryptSites, withText, nearRanges, secretLiterals, declaredSources, fnRangeAt, callOffsets, moduleRanges, type DecryptSite } from './decrypt-sites.js';
 import { callerChain, moduleAt, type ChainImport, type ChainResult } from './call-chain.js';
 import { modPowEntries, matchModPow, decryptByModPow, modulusSpot, type BigCall, type RsaVerdict, type RsaCallDecrypt } from './rsa-check.js';
@@ -59,6 +61,8 @@ export type LocalJob =
   | { job: 'crypto'; code: string }
   /** 这些位置和名字像摘要、签名的调用所在的模块里的字面量（可能是盐、密钥） */
   | { job: 'salts'; code: string; offsets: number[]; hashCall: string }
+  /** 2026-12-10 写这个字段的函数里调用的摘要函数：实参的各段、各段作为哪个字段发出去（core/digest-inputs.ts） */
+  | { job: 'digest-inputs'; code: string; offsets: number[]; hashCall: string }
   /** 用这些值重算摘要；findings 是各脚本里认出的常量，改过的会换进标准实现一并试 */
   | { job: 'digest'; value: string; atoms: Atom[]; findings: CryptoFinding[][]; maxMs: number }
   /** 名字像解密、或里面调用了解密函数的函数（在页面里只读调用的候选） */
@@ -159,6 +163,9 @@ export interface DigestResult {
     inner?: boolean;
     /** 参与的值（拼进去的各段、套在外面的盐、HMAC 的密钥） */
     atoms: Atom[];
+    /** 2026-12-10 写成管线用：拼法的各段（照顺序，sep 是夹在中间的分隔符）；std：标准摘要、不是 HMAC、没有套两层、没截取时的算法和输出写法 */
+    parts?: (Atom | { sep: string })[];
+    std?: { alg: DigestName; out: 'hex' | 'HEX' | 'base64' };
   };
   kinds: string[];
   tried: number;
@@ -168,7 +175,7 @@ export interface DigestResult {
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[] }
 /** field-scan 的结果。gain：还原视图比原文多得出什么（要等还原视图）；null 时 writers 是原文里的写入位置 */
 export interface FieldScan { gain: ViewGain; writers: FieldWriter[] | null }
-export type LocalResult = XorLead | FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow;
+export type LocalResult = DigestCall[] | XorLead | FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow;
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -297,6 +304,8 @@ function runJob(j: LocalJob): LocalResult {
       }
       return { findings: detectCryptoConstants(ast as any), cands };
     }
+    case 'digest-inputs':
+      return digestCalls(astOf(j.code) as any, j.code, j.offsets, new RegExp(j.hashCall, 'i'));
     case 'salts': {
       const ast = astOf(j.code);
       const offs = [...j.offsets, ...callOffsets(ast as any, new RegExp(j.hashCall, 'i'), 60)];
@@ -309,6 +318,11 @@ function runJob(j: LocalJob): LocalResult {
         match: m ? {
           kindName: m.kind.name, ...(m.kind.changes ? { changes: m.kind.changes } : {}), hmac: !!m.hmacKey, text: formulaText(m), values: formulaValues(m), ...formulaInput(m),
           atoms: [...m.parts.filter((p): p is Atom => !('sep' in p)), ...(m.inner?.tail ? [m.inner.tail] : []), ...(m.hmacKey ? [m.hmacKey] : [])],
+          parts: m.parts,
+          ...(() => {
+            const out = m.output === '十六进制（小写）' ? 'hex' as const : m.output === '十六进制（大写）' ? 'HEX' as const : m.output === 'Base64' ? 'base64' as const : null;
+            return !m.hmacKey && !m.inner && !m.slice && !m.kind.changes && out && Object.prototype.hasOwnProperty.call(DIGESTS, m.kind.name) ? { std: { alg: m.kind.name as DigestName, out } } : {};
+          })(),
         } : null,
         kinds: r.kinds, tried: r.tried, ms: r.ms, timedOut: r.timedOut,
       };

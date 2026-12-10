@@ -9,6 +9,8 @@
  */
 
 /** 一次请求里管线能用的输入，和要算出的那个值 */
+import { DIGESTS, hexOf, base64Of as bytesBase64, type DigestName } from './algo-kit.js';
+
 export interface IrSample {
   /** 接口路径（/rank/offline），不带查询串 */
   path: string;
@@ -49,6 +51,10 @@ export type IrNode =
   | { op: 'xor'; key: string; shift: number; of: IrNode; ev?: string }
   /** 放进地址里时的 URL 编码（encodeURIComponent） */
   | { op: 'urlencode'; of: IrNode; ev?: string }
+  /**
+   * 2026-12-10（mashangpa 第 4 题）：标准摘要。输入按 UTF-8 转成字节，输出写成十六进制（hex 小写、HEX 大写）或 Base64
+   */
+  | { op: 'digest'; alg: DigestName; out: 'hex' | 'HEX' | 'base64'; of: IrNode; ev?: string; unsure?: string[] }
   /** 认不出的一段：管线不能执行 */
   | { op: 'unknown'; what: string; ev?: string };
 
@@ -105,6 +111,13 @@ function evalNode(n: IrNode, s: IrSample, run: IrRun, trace: Map<IrNode, string>
       break;
     }
     case 'const': v = n.value; break;
+    case 'digest': {
+      const d = DIGESTS[n.alg];
+      if (!d) throw new IrError('不认识的摘要算法 ' + n.alg);
+      const bytes = d.fn(new TextEncoder().encode(asText(evalNode(n.of, s, run, trace))));
+      v = n.out === 'base64' ? bytesBase64(bytes) : n.out === 'HEX' ? hexOf(bytes).toUpperCase() : hexOf(bytes);
+      break;
+    }
     case 'join': {
       const x = evalNode(n.of, s, run, trace);
       v = Array.isArray(x) ? x.join(n.sep) : x;
@@ -190,6 +203,7 @@ export function stepText(n: IrNode, no: Map<IrNode, number>): string {
     case 'concat': return '用 ' + q(n.sep) + ' 把第 ' + n.parts.map((p) => no.get(p)).join('、') + ' 步连起来';
     case 'xor': return '第 ' + no.get(n.of) + ' 步逐字符和密钥 ' + q(n.key) + (n.shift ? '（从第 ' + (n.shift + 1) + ' 个字符起）' : '') + '循环异或';
     case 'urlencode': return '第 ' + no.get(n.of) + ' 步 URL 编码（放进地址里）';
+    case 'digest': return '第 ' + no.get(n.of) + ' 步按 UTF-8 转成字节算 ' + n.alg + '，写成' + (n.out === 'base64' ? ' Base64' : '十六进制（' + (n.out === 'HEX' ? '大写' : '小写') + '）');
     case 'unknown': return '认不出：' + n.what;
   }
 }

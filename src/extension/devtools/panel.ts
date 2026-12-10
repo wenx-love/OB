@@ -57,6 +57,8 @@ import { envelopePipeline } from '../../core/algorithm-synthesis.js';
 import { buildEvidenceCase, type CaseLineIn, type CasePipelineIn, type CaseRequestIn } from '../../core/evidence-case.js';
 import { devBrief } from '../../core/dev-brief.js';
 import { settleByBtoa } from '../../core/btoa-settle.js';
+import { pipelineFromCall, pipelineFromMatch, pipelineFormula, type DigestStd } from '../../core/digest-pipeline.js';
+import type { DigestCall } from '../../core/digest-inputs.js';
 import { applyPage, findRule, parseRules, pipelineShape, putRule, rollback, scriptHash, setEnabled, ruleRun, type PageInput, type RuleRun, type RuleScript, type SiteRule } from '../../core/site-rules.js';
 import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, wasmCallGraph, dataHasText, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
@@ -4366,7 +4368,10 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   if (dg && dg.match) {
     const m = dg.match;
     out.push(provHead('ok', '加密方式', (m.hmac ? 'HMAC-' : '') + m.kindName + (m.changes ? '（不是标准的：常量改过，改的地方见下面）' : '（标准的）')));
-    out.push(provLine('info', '这个值 = ' + m.text));
+    // 2026-12-10 用户（mashangpa 第 4 题）：标准摘要写成管线，公式、输入照管线写（代码里摘要调用的各段优先）；写不成的照原来的写法
+    const dp = m.std ? await digestPipe(r, f, m.std, m.parts ?? [], prepared, alive) : null;
+    if (!alive()) return null;
+    out.push(provLine('info', '这个值 = ' + (dp?.formula ?? m.text)));
     // 2026-12-07 用户（截图：AES 的密钥框）：「其它的加密能不能也像AES这样，清楚一点，把加密相关参数的放一个框里包括要加密的消息什么的」。
     // 实际送进摘要的消息、HMAC 的密钥、WASM 内存里取到的盐放进一个框；各段的值、字面量写在哪照旧写在框下面
     const memOf = (t: string): string => { const w = wasmMemTokens.get(t); return w ? ' · ' + w.fn + ' 返回时在模块的内存里，脚本里没有' : ''; };
@@ -4375,9 +4380,10 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
     if (m.key !== undefined) boxRows.push({ k: '密钥', v: m.key, m: m.key.length + ' 个字符' + (m.atoms.find((a) => a.text === m.key) ? ' · ' + m.atoms.find((a) => a.text === m.key)!.label : '') + memOf(m.key) });
     for (const t of new Set(m.atoms.filter((a) => a.kind === 'salt' && a.text !== m.key && wasmMemTokens.has(a.text)).map((a) => a.text))) boxRows.push({ k: '盐', v: t, m: t.length + ' 个字符' + memOf(t) });
     if (boxRows.length) out.push(paramBox(boxRows));
-    for (const x of m.values) out.push(provLine('info', '其中 ' + x));
-    // 同一个字面量在前后各用一次（盐 + … + 盐）：写在哪只写一次
-    const placed = new Set<string>();
+    if (dp) out.push(...dp.inputs);
+    else for (const x of m.values) out.push(provLine('info', '其中 ' + x));
+    // 同一个字面量在前后各用一次（盐 + … + 盐）：写在哪只写一次（管线的输入里已经写了位置的不再写）
+    const placed = new Set<string>(dp?.placed ?? []);
     for (const a of m.atoms) {
       const at = a.kind === 'salt' && !placed.has(a.text) ? saltAt.get(a.text) : undefined;
       if (!at) continue;
@@ -4386,6 +4392,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
       out.push(provLink('info', a.label + ' 写在 ' + spot.text + '（点这里定位）', '在代码里定位这个字面量', spot.jump));
     }
     for (const c of m.changes ?? []) out.push(provLine('warn', '与标准 ' + m.kindName.replace('改过的 ', '') + ' 不同的地方：' + c + '（别的都与标准相同：只换这几个常量就算出了线上的值）'));
+    if (dp) out.push(...dp.pipe);
     out.push(provEvidence('依据：用这次请求里的值在本地' + (m.changes ? '按改过的常量' : '按标准实现') + '重算，结果与这个值一个字符不差'));
     return out;
   }
@@ -7510,6 +7517,92 @@ async function xorLeadFor(r: NetworkRequestInfo, f: WireField): Promise<XorLeadV
  * 用这一页带这个字段的各个请求逐字验证：3 个以上全部逐字相同才算定了；对不上的写出是第几步。
  * 时间那一步用这次解出的时间推回去的时钟（页面签名时的 Date.now() 拿不到）。每一步的依据放在悬停说明里，不另起一行
  */
+/**
+ * 2026-12-10 用户（mashangpa 第 4 题）：sign = MD5("tuling" + timestamp + pageNumber)。重算找到的「参数按名字排序、只把值连起来」
+ * 在这一个请求上和它一样，但不是页面的算法。这里写成管线（core/digest-pipeline.ts）：
+ *   - 先看代码：写这个字段的函数里摘要调用的各段（core/digest-inputs.ts），字面量写成常量、变量写成它作为哪个字段发出去；
+ *   - 代码里读不出的，用重算找到的拼法，参数串拆成它的各个字段，「固定这几个还是全部参数排好」看不出来时记在 unsure 里。
+ * 用同一接口带这个字段的各个请求逐字验证：3 个以上全对、没有看不出来的地方才算定了。规则照第 3 步存本机
+ */
+async function digestPipe(r: NetworkRequestInfo, f: WireField, std: DigestStd, parts: (Atom | { sep: string })[], prepared: { sc: Script; restored: boolean; code: string; writers: FieldWriter[] }[], alive: () => boolean): Promise<{ formula: string; inputs: HTMLElement[]; pipe: HTMLElement[]; placed: string[] } | null> {
+  if (f.where !== 'query' && f.where !== 'body' && f.where !== 'form') return null;
+  const v0 = f.value.trim();
+  const first = envelopeSampleOf(r, f, v0);
+  if (!first) return null;
+  // 同一接口带这个字段的请求（值各不相同）
+  const label = requestLabel({ method: r.method, url: r.url });
+  const samples: IrSample[] = [first];
+  const seen = new Set([v0]);
+  for (const x of requests) {
+    if (samples.length >= 12) break;
+    if (x === r || requestLabel({ method: x.method, url: x.url }) !== label) continue;
+    const val = sameFieldIn(x, r, f).map((t) => t.trim()).find((t) => !seen.has(t));
+    if (!val) continue;
+    const smp = envelopeSampleOf(x, f, val);
+    if (smp) { samples.push(smp); seen.add(val); }
+  }
+  const has = (name: string): boolean => samples.every((smp) => [...smp.query, ...smp.body].some((q) => q.name === name));
+  // ① 代码：写这个字段的函数里的摘要调用
+  let code: { root: IrNode; v: ReturnType<typeof verifyPipeline>; call: DigestCall; p: (typeof prepared)[number] } | null = null;
+  for (const p of prepared.slice(0, 8)) {
+    if (code || !p.writers.length) continue;
+    const calls = await localTry<DigestCall[]>({ job: 'digest-inputs', code: p.code, offsets: p.writers.slice(0, 6).map((w) => w.start), hashCall: HASH_CALL.source }, 'field', '加密方式核对：分析 ' + shortUrl(p.sc.url) + ' 出错');
+    if (!alive()) return null;
+    for (const call of calls ?? []) {
+      const root = pipelineFromCall(call, std, has);
+      if (!root) continue;
+      const v = verifyPipeline(root, samples);
+      if (v.exact === v.n) { code = { root, v, call, p }; break; }
+    }
+  }
+  // ② 重算找到的拼法
+  const root = code?.root ?? pipelineFromMatch(parts, std);
+  if (!root) return null;
+  const v = code?.v ?? verifyPipeline(root, samples);
+  const formula = pipelineFormula(root);
+  // 有对不上的请求就不用管线：照原来的写法（只说这一个请求重算对上的拼法），别的站点的显示不变
+  if (!formula || v.exact < v.n) return null;
+  const inputs: HTMLElement[] = [];
+  if (code) {
+    const { call, p } = code;
+    const spot = (at: number) => codeSpot(p.sc, p.code, at, p.restored);
+    const where = (call.fn?.name ? call.fn.name + ' 里' : '');
+    const c0 = spot(call.at);
+    inputs.push(provLink('info', '摘要调用：' + call.callee + '(…) 写在 ' + c0.text + (where ? '（' + where + '）' : '') + '（点这里定位）', '在代码里定位这次摘要调用', c0.jump));
+    for (const part of call.parts) {
+      if (part.kind === 'lit') { if (part.text) { const sp = spot(part.at); inputs.push(provLink('info', JSON.stringify(part.text) + '：字面量，写在 ' + sp.text + '（点这里定位）', '在代码里定位这个字面量', sp.jump)); } continue; }
+      if (part.kind !== 'ref' || !part.field) continue;
+      const val = [...first.query, ...first.body].find((q) => q.name === part.field)?.value;
+      const fromText = part.source === 'param' ? (call.fn?.name ? call.fn.name + ' 的参数 ' : '函数的参数 ') + part.name
+        : part.source === 'time' ? part.name + ' = ' + (part.init ?? '') + '（页面取时' + (val && /^\d{13}$/.test(val) ? (r.time >= Number(val) ? '；这次比发请求早 ' + (r.time - Number(val)) : '；这次比发请求晚 ' + (Number(val) - r.time)) + ' 毫秒' : '') + '）'
+          : part.init ? part.name + ' = ' + part.init : '变量 ' + part.name;
+      const sp = spot(part.fieldAt ?? part.at);
+      inputs.push(provLink('info', part.field + '：' + fromText + '，作为' + (f.where === 'query' ? '地址参数 ' : '字段 ') + part.field + ' 发出' + (val !== undefined ? '（这次是 ' + JSON.stringify(val.length > 40 ? val.slice(0, 40) + '…' : val) + '）' : '') + '，写在 ' + sp.text + '（点这里定位）', '在代码里定位它', sp.jump));
+    }
+  } else {
+    // 重算找到的拼法：各个字段这次的值
+    const fieldsUsed = stepsOf(root).filter((n): n is Extract<IrNode, { op: 'field' }> => n.op === 'field').map((n) => n.name);
+    const vals = [...new Set(fieldsUsed)].map((n) => n + ' = ' + JSON.stringify([...first.query, ...first.body].find((q) => q.name === n)?.value ?? ''));
+    if (vals.length) inputs.push(provLine('info', '其中 ' + vals.join('、') + '（这次请求里的值）'));
+  }
+  const steps = stepsOf(root);
+  const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
+  const pipe: HTMLElement[] = [];
+  if (v.confirmed) pipe.push(provHead('ok', '管线', steps.length + ' 步；这一页 ' + v.n + ' 个请求按它算出的值和线上的逐字相同'));
+  else {
+    const why = [...(v.unsure.length ? ['这一页看不出来：' + v.unsure.join('；')] : []), ...(v.n < 3 ? ['要 3 个以上的请求'] : [])];
+    pipe.push(provHead('info', '管线', steps.length + ' 步；这一页 ' + v.n + ' 个请求都对上了', { hint: why.join('；') + '。翻页、换条件，让页面多发几个带这个字段的请求，再点这个字段' }));
+  }
+  const box = paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)));
+  Array.from(box.children).forEach((row, i) => { const ev = steps[i]?.ev; if (ev) (row as HTMLElement).title = ev; });
+  pipe.push(box);
+  const rl = ruleLines(f, r, { root, verdict: v, samples, scripts: code ? [{ url: code.p.sc.url, hash: scriptHash(code.p.sc.source) }] : [] });
+  if (rl.head) pipe[0] = rl.head;
+  pipe.push(...rl.lines);
+  const settledByRule = !!rl.head;
+  pipelineOfHead.set(pipe[0], { steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: v.n, exact: v.exact, unknown: v.unknown, unsure: settledByRule ? [] : v.unsure, confirmed: v.confirmed || settledByRule });
+  return { formula, inputs, pipe, placed: code ? code.call.parts.filter((x) => x.kind === 'lit').map((x) => (x as { text: string }).text) : [] };
+}
 function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): HTMLElement[] {
   const samples: IrSample[] = lead.samples.map((s, i) => (lead.raws[i] !== undefined ? { ...s, raw: lead.raws[i] } : s));
   // 密钥和上面参数框里写的一样：脚本自己用这个密钥藏了别的串的，按脚本的起点写

@@ -197,6 +197,11 @@ export interface Atom {
   text: string;
   /** salt：脚本里的字面量（密钥、盐）；canon：由参数拼出来的串 */
   kind: 'field' | 'whole' | 'canon' | 'salt';
+  /** 2026-12-10（mashangpa 第 4 题）写成管线用。field：哪个字段、在哪；canon 里「只把值连起来」的：是哪几个字段的值、按什么先后 */
+  name?: string;
+  where?: string;
+  fields?: string[];
+  order?: 'sorted' | 'given';
 }
 
 const SKIP_HEADERS = /^(user-agent|accept|accept-.*|content-type|content-length|referer|origin|host|connection|cache-control|pragma|sec-.*|upgrade-insecure-requests|x-requested-with|if-.*|range|dnt|priority)$/i;
@@ -211,10 +216,10 @@ const WHERE: Record<string, string> = { query: 'query 参数 ', body: '请求体
 export function requestAtoms(fields: WireField[], req: { method: string; url: string; postData?: string }, self: WireField): Atom[] {
   const out: Atom[] = [];
   const seen = new Set<string>();
-  const add = (label: string, text: string, kind: Atom['kind']): void => {
+  const add = (label: string, text: string, kind: Atom['kind'], more: Partial<Atom> = {}): void => {
     if (!text || text.length > 65536 || seen.has(text) || text === self.value) return;
     seen.add(text);
-    out.push({ label, text, kind });
+    out.push({ label, text, kind, ...more });
   };
   const isSelf = (f: WireField): boolean => f.where === self.where && f.path === self.path;
   const params = fields.filter((f) => (f.where === 'query' || f.where === 'body' || f.where === 'form') && !isSelf(f) && !/[.[]/.test(f.path));
@@ -232,9 +237,9 @@ export function requestAtoms(fields: WireField[], req: { method: string; url: st
     add(what + '按名字排序拼成 k=v&k=v', sorted.map((f) => f.field + '=' + f.value).join('&'), 'canon');
     if (nonEmpty.length !== sorted.length) add(what + '（去掉空值）按名字排序拼成 k=v&k=v', nonEmpty.map((f) => f.field + '=' + f.value).join('&'), 'canon');
     add(what + '按名字排序、名字和值直接连起来', sorted.map((f) => f.field + f.value).join(''), 'canon');
-    add(what + '按名字排序、只把值连起来', sorted.map((f) => f.value).join(''), 'canon');
+    add(what + '按名字排序、只把值连起来', sorted.map((f) => f.value).join(''), 'canon', { fields: sorted.map((f) => f.path), order: 'sorted' });
     add(what + '按原来的顺序拼成 k=v&k=v', list.map((f) => f.field + '=' + f.value).join('&'), 'canon');
-    add(what + '按原来的顺序、只把值连起来', list.map((f) => f.value).join(''), 'canon');
+    add(what + '按原来的顺序、只把值连起来', list.map((f) => f.value).join(''), 'canon', { fields: list.map((f) => f.path), order: 'given' });
     joined.push([what + '按名字排序拼成 k=vk=v', sorted.map((f) => f.field + '=' + f.value).join('')]);
     if (nonEmpty.length !== sorted.length) joined.push([what + '（去掉空值）按名字排序拼成 k=vk=v', nonEmpty.map((f) => f.field + '=' + f.value).join('')]);
     joined.push([what + '按原来的顺序拼成 k=vk=v', list.map((f) => f.field + '=' + f.value).join('')]);
@@ -267,7 +272,7 @@ export function requestAtoms(fields: WireField[], req: { method: string; url: st
   for (const f of [...rest].sort((x, y) => rank(x) - rank(y))) {
     if (rank(f) === 9 || (f.where === 'cookie' && ++cookies > 8)) continue;
     if (f.value.length > 4096) continue;
-    add((WHERE[f.where] ?? '') + f.path, f.value, 'field');
+    add((WHERE[f.where] ?? '') + f.path, f.value, 'field', { name: f.path, where: f.where });
   }
   add('请求方法', req.method.toUpperCase(), 'whole');
   return out;

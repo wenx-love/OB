@@ -12,6 +12,7 @@
  * 管线里时间那一步减去的运行时偏移每次加载都不同：比较两条管线是不是同一条时不算它，每次用当页反推出来的。
  * 纯函数，不碰 chrome.*；存取在面板里。
  */
+import { DIGESTS, type DigestName } from './algo-kit.js';
 import { hasUnknown, type IrNode } from './algorithm-ir.js';
 
 export const RULE_FORMAT = 'ob-recover-rule';
@@ -214,6 +215,12 @@ const OPS_READ: Record<string, (n: Record<string, unknown>, child: Child) => IrN
   },
   xor: (n, c) => { const of = str(n.key, true) && int(n.shift, 0) ? c(n.of) : null; return of ? { op: 'xor', key: n.key as string, shift: n.shift as number, of } : null; },
   urlencode: (n, c) => { const of = c(n.of); return of ? { op: 'urlencode', of } : null; },
+  // 2026-12-10 标准摘要（mashangpa 第 4 题）：算法、输出写法只认这几种
+  digest: (n, c) => {
+    if (!str(n.alg) || !own(DIGESTS, n.alg) || (n.out !== 'hex' && n.out !== 'HEX' && n.out !== 'base64') || !unsureOk(n)) return null;
+    const of = c(n.of);
+    return of ? { op: 'digest', alg: n.alg as DigestName, out: n.out, of, ...(n.unsure ? { unsure: [...n.unsure as string[]] } : {}) } : null;
+  },
   unknown: (n) => (str(n.what) ? { op: 'unknown', what: n.what } : null),
 };
 
