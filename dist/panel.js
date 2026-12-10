@@ -12421,7 +12421,7 @@ function relateAcrossScripts(scripts2) {
   for (const c of ctxs) for (const f of c.fns) ctxOfFn.set(f, c);
   const wanted = /* @__PURE__ */ new Map();
   const baseName = (u) => u.replace(/[?#].*$/, "").replace(/^.*[\\/]/, "");
-  const byName = (name, globalOnly) => {
+  const byName2 = (name, globalOnly) => {
     if (name.length < 3) return [];
     const out = [];
     const tops = [];
@@ -12485,14 +12485,14 @@ function relateAcrossScripts(scripts2) {
     if (libExports.isIdentifier(callee)) {
       const name2 = callee.name;
       const b = p.scope.getBinding(name2);
-      if (!b) return { targets: byName(name2, true), name: name2 };
+      if (!b) return { targets: byName2(name2, true), name: name2 };
       if (b.path.isImportSpecifier() || b.path.isImportDefaultSpecifier()) {
         const src = b.path.parent.source.value;
         const imp = b.path.isImportDefaultSpecifier() ? "default" : libExports.isIdentifier(b.path.node.imported) ? b.path.node.imported.name : b.path.node.imported.value;
         const got = bySource(src, imp);
         if (got === null) {
           wanted.set("i:" + src, { kind: "import", source: src });
-          return { targets: byName(imp, false), name: imp };
+          return { targets: byName2(imp, false), name: imp };
         }
         return { targets: got, name: imp };
       }
@@ -12509,14 +12509,14 @@ function relateAcrossScripts(scripts2) {
         const got = byModule(mod, name);
         if (got !== null) return { targets: got, name };
         wanted.set("w:" + mod, { kind: "webpack", module: mod });
-        return { targets: byName(name, false), name };
+        return { targets: byName2(name, false), name };
       }
       if (b?.path.isImportNamespaceSpecifier()) {
         const src = b.path.parent.source.value;
         const got = bySource(src, name);
         if (got !== null) return { targets: got, name };
         wanted.set("i:" + src, { kind: "import", source: src });
-        return { targets: byName(name, false), name };
+        return { targets: byName2(name, false), name };
       }
       const init2 = b?.path.isVariableDeclarator() ? b.path.get("init") : null;
       const facs = init2 ? moduleFactories(c, init2) : [];
@@ -12541,7 +12541,7 @@ function relateAcrossScripts(scripts2) {
       const sib = siblingMethod(c, p, name);
       if (sib.fns.length) return { targets: local(sib.fns, sib.exact), name };
     }
-    return { targets: byName(name, false), name };
+    return { targets: byName2(name, false), name };
   };
   const frames = [];
   for (const c of ctxs) {
@@ -18411,6 +18411,323 @@ function settleByBtoa(root, samples, clocks, btoaArgs2) {
     seen.forEach((i) => hit.add(i));
   }
   return steps ? { root: out, steps, samples: [...hit].sort((a, b) => a - b) } : null;
+}
+function copyHeaders(sent, known) {
+  const by = /* @__PURE__ */ new Map();
+  for (const h of sent ?? []) if (!by.has(h.name.toLowerCase())) by.set(h.name.toLowerCase(), { name: h.name, value: h.value });
+  for (const h of known ?? []) {
+    const k = h.name.toLowerCase();
+    const had = by.get(k);
+    by.set(k, had ? { name: h.name, value: had.value } : { name: h.name, value: h.value });
+  }
+  return [...by.values()].filter((h) => h.name && !h.name.startsWith(":") && h.name.toLowerCase() !== "cookie");
+}
+function pyStr(s, q = '"') {
+  let out = q;
+  for (const ch of s) {
+    const c = ch.codePointAt(0);
+    if (ch === "\\") out += "\\\\";
+    else if (ch === q) out += "\\" + q;
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "	") out += "\\t";
+    else if (c < 32 || c === 127) out += "\\x" + c.toString(16).padStart(2, "0");
+    else if (c >= 55296 && c <= 57343) out += "\\u" + c.toString(16).padStart(4, "0");
+    else out += ch;
+  }
+  return out + q;
+}
+function pyBytes(s) {
+  let out = "b'";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i) & 255;
+    if (c === 92) out += "\\\\";
+    else if (c === 39) out += "\\'";
+    else if (c === 10) out += "\\n";
+    else if (c === 13) out += "\\r";
+    else if (c === 9) out += "\\t";
+    else if (c >= 32 && c < 127) out += String.fromCharCode(c);
+    else out += "\\x" + c.toString(16).padStart(2, "0");
+  }
+  return out + "'";
+}
+const NUM = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+const STR = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
+function pyJsonStr(s, ascii2) {
+  let out = '"';
+  for (let k = 0; k < s.length; k++) {
+    const ch = s[k], c = s.charCodeAt(k);
+    if (ch === '"') out += '\\"';
+    else if (ch === "\\") out += "\\\\";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "	") out += "\\t";
+    else if (ch === "\b") out += "\\b";
+    else if (ch === "\f") out += "\\f";
+    else if (c < 32 || ascii2 && c > 126) out += "\\u" + c.toString(16).padStart(4, "0");
+    else if (c >= 55296 && c <= 56319 && k + 1 < s.length && s.charCodeAt(k + 1) >= 56320 && s.charCodeAt(k + 1) <= 57343) {
+      out += ch + s[k + 1];
+      k++;
+    } else if (c >= 55296 && c <= 57343) return null;
+    else out += ch;
+  }
+  return out + '"';
+}
+function pyFloat(x) {
+  if (Number.isNaN(x)) return "NaN";
+  if (!Number.isFinite(x)) return x > 0 ? "Infinity" : "-Infinity";
+  if (x === 0) return Object.is(x, -0) ? "-0.0" : "0.0";
+  const sign = x < 0 ? "-" : "";
+  const m = /^(\d)(?:\.(\d+))?e([+-]\d+)$/.exec(Math.abs(x).toExponential());
+  if (!m) return String(x);
+  const digits = m[1] + (m[2] ?? "");
+  const decpt = Number(m[3]) + 1;
+  if (decpt <= -4 || decpt > 16) {
+    const e = decpt - 1;
+    return sign + digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "") + "e" + (e < 0 ? "-" : "+") + String(Math.abs(e)).padStart(2, "0");
+  }
+  if (decpt <= 0) return sign + "0." + "0".repeat(-decpt) + digits;
+  if (decpt >= digits.length) return sign + digits + "0".repeat(decpt - digits.length) + ".0";
+  return sign + digits.slice(0, decpt) + "." + digits.slice(decpt);
+}
+function jsonPy(text) {
+  let i = 0;
+  let compactOk = true, asciiOk = true;
+  const ws = () => {
+    while (i < text.length && (text[i] === " " || text[i] === "	" || text[i] === "\n" || text[i] === "\r")) i++;
+  };
+  const bad = () => {
+    throw new SyntaxError("json");
+  };
+  const str2 = () => {
+    STR.lastIndex = i;
+    const m = STR.exec(text);
+    if (!m) return bad();
+    i += m[0].length;
+    return JSON.parse(m[0]);
+  };
+  const strV = (s) => {
+    const c = pyJsonStr(s, false);
+    if (c === null) compactOk = false;
+    return { lit: pyStr(s), c: c ?? "", a: pyJsonStr(s, true) };
+  };
+  const value = (ind, depth) => {
+    if (depth > 200) bad();
+    ws();
+    const ch = text[i];
+    if (ch === "{" || ch === "[") {
+      const obj = ch === "{", close = obj ? "}" : "]";
+      i++;
+      ws();
+      if (text[i] === close) {
+        i++;
+        const e = obj ? "{}" : "[]";
+        return { lit: e, c: e, a: e };
+      }
+      const lits = [], cs = [], as = [];
+      const keys = /* @__PURE__ */ new Set();
+      for (; ; ) {
+        ws();
+        let k = null;
+        if (obj) {
+          if (text[i] !== '"') bad();
+          const name = str2();
+          if (keys.has(name)) compactOk = asciiOk = false;
+          keys.add(name);
+          k = strV(name);
+          ws();
+          if (text[i] !== ":") bad();
+          i++;
+        }
+        const v = value(ind + "    ", depth + 1);
+        lits.push(ind + "    " + (k ? k.lit + ": " : "") + v.lit);
+        cs.push((k ? k.c + ":" : "") + v.c);
+        as.push((k ? k.a + ": " : "") + v.a);
+        ws();
+        if (text[i] === ",") {
+          i++;
+          continue;
+        }
+        if (text[i] === close) {
+          i++;
+          break;
+        }
+        bad();
+      }
+      const open = obj ? "{" : "[";
+      return { lit: open + "\n" + lits.join(",\n") + "\n" + ind + close, c: open + cs.join(",") + close, a: open + as.join(", ") + close };
+    }
+    if (ch === '"') return strV(str2());
+    if (text.startsWith("true", i)) {
+      i += 4;
+      return { lit: "True", c: "true", a: "true" };
+    }
+    if (text.startsWith("false", i)) {
+      i += 5;
+      return { lit: "False", c: "false", a: "false" };
+    }
+    if (text.startsWith("null", i)) {
+      i += 4;
+      return { lit: "None", c: "null", a: "null" };
+    }
+    NUM.lastIndex = i;
+    const m = NUM.exec(text);
+    if (!m) return bad();
+    i += m[0].length;
+    const py = /[.eE]/.test(m[0]) ? pyFloat(Number(m[0])) : BigInt(m[0]).toString();
+    return { lit: m[0], c: py, a: py };
+  };
+  try {
+    const out = value("", 0);
+    ws();
+    if (i !== text.length) return null;
+    return { literal: out.lit, compact: compactOk ? out.c : null, ascii: asciiOk ? out.a : null };
+  } catch {
+    return null;
+  }
+}
+function quotePlus(s) {
+  try {
+    return encodeURIComponent(s).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase()).replace(/%20/g, "+");
+  } catch {
+    return null;
+  }
+}
+function splitForm(q) {
+  if (!q) return null;
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const part of q.split("&")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) return null;
+    let k, v;
+    try {
+      k = decodeURIComponent(part.slice(0, eq).replace(/\+/g, " "));
+      v = decodeURIComponent(part.slice(eq + 1).replace(/\+/g, " "));
+    } catch {
+      return null;
+    }
+    if (seen.has(k)) return null;
+    seen.add(k);
+    out.push([k, v]);
+  }
+  const again = out.map(([k, v]) => {
+    const a = quotePlus(k), b = quotePlus(v);
+    return a === null || b === null ? null : a + "=" + b;
+  });
+  return again.every((x) => x !== null) && again.join("&") === q ? out : null;
+}
+function pyDict(items, more = []) {
+  if (!items.length && !more.length) return "{}";
+  const lines = items.map(([k, v]) => "    " + pyStr(k) + ": " + pyStr(v));
+  const body = lines.join(",\n") + (lines.length && more.length ? "," : "") + (more.length ? (lines.length ? "\n" : "") + more.map((m) => "    " + m).join("\n") : "");
+  return "{\n" + body + "\n}";
+}
+const PY_SKIP = /* @__PURE__ */ new Set(["cookie", "host", "content-length", "accept-encoding"]);
+const byName = (a, b) => {
+  const x = a.name.toLowerCase(), y = b.name.toLowerCase();
+  return x < y ? -1 : x > y ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+};
+function pythonCode(r) {
+  const L = [];
+  const args = [];
+  let useJson = false;
+  const headers = r.headers.filter((h) => !h.name.startsWith(":") && !PY_SKIP.has(h.name.toLowerCase())).sort(byName);
+  if (headers.length) {
+    L.push("headers = " + pyDict(headers.map((h) => [h.name, h.value])));
+    args.push("headers=headers");
+  }
+  const noValue = r.cookiesWithoutValue ?? [];
+  if (r.cookies.length || noValue.length) {
+    const notes = noValue.map((n) => "# " + pyStr(n) + ': "",  # HttpOnly 的 Cookie，这次没取到值（先点「连接」再复制，或者从浏览器里抄）');
+    L.push("cookies = " + pyDict(r.cookies.map((c) => [c.name, c.value]), notes));
+    args.push("cookies=cookies");
+  }
+  const noHash2 = r.url.split("#")[0];
+  const qi = noHash2.indexOf("?");
+  const params = qi >= 0 ? splitForm(noHash2.slice(qi + 1)) : null;
+  const url = params ? noHash2.slice(0, qi) : noHash2;
+  if (params) {
+    L.push("params = " + pyDict(params));
+    args.push("params=params");
+  }
+  const method = r.method.toUpperCase();
+  const sends = method !== "GET" && method !== "HEAD";
+  if (r.truncated && sends && (r.body === void 0 || r.body === "")) L.push("# 这个请求带着正文，面板没有记下（太大）：下面没有写 data");
+  if (r.body !== void 0 && r.body !== "" && sends) {
+    if (r.truncated) L.push("# 正文太长，面板只存了前一部分：下面的 data 不完整");
+    const ct = (r.headers.find((h) => h.name.toLowerCase() === "content-type")?.value ?? "").toLowerCase();
+    const json = !r.binary && /json/.test(ct) ? jsonPy(r.body) : null;
+    const form = !r.binary && json === null && /x-www-form-urlencoded/.test(ct) ? splitForm(r.body) : null;
+    if (r.binary) {
+      L.push("data = " + pyBytes(r.body));
+      args.push("data=data");
+    } else if (json && json.compact === r.body) {
+      L.push("data = " + json.literal);
+      L.push('data = json.dumps(data, ensure_ascii=False, separators=(",", ":"))');
+      args.push('data=data.encode("utf-8")');
+      useJson = true;
+    } else if (json && json.ascii === r.body) {
+      L.push("data = " + json.literal);
+      args.push("json=data");
+    } else if (form) {
+      L.push("data = " + pyDict(form));
+      args.push("data=data");
+    } else {
+      if (json) L.push("# 正文照原样发：写成字典再用 json.dumps 转回去和原来的不一样（空格、转义、数字的写法）");
+      L.push("data = " + pyStr(r.body));
+      args.push(/[^\x00-\x7f]/.test(r.body) ? 'data=data.encode("utf-8")' : "data=data");
+    }
+  }
+  const simple = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"].includes(method);
+  const call = simple ? "requests." + method.toLowerCase() + "(" + pyStr(url, "'") : "requests.request(" + pyStr(method, "'") + ", " + pyStr(url, "'");
+  L.push("response = " + call + (args.length ? ", " + args.join(", ") : "") + ")");
+  L.push("", "#如果返回的是JSON格式的", "print(response.json())", "# 如果返回的不是JSON格式的", "print(response.text)", "");
+  return [...useJson ? ["import json", ""] : [], "import requests", "", "", ...L].join("\n");
+}
+const FETCH_SKIP = /* @__PURE__ */ new Set([
+  "accept-charset",
+  "accept-encoding",
+  "access-control-request-headers",
+  "access-control-request-method",
+  "connection",
+  "content-length",
+  "cookie",
+  "cookie2",
+  "date",
+  "dnt",
+  "expect",
+  "host",
+  "keep-alive",
+  "origin",
+  "referer",
+  "set-cookie",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "via",
+  "user-agent"
+]);
+function fetchCode(r) {
+  const method = r.method.toUpperCase();
+  const url = r.url.split("#")[0];
+  const headers = r.headers.map((h) => ({ name: h.name.toLowerCase(), value: h.value })).filter((h) => !h.name.startsWith(":") && !h.name.startsWith("sec-") && !h.name.startsWith("proxy-") && !FETCH_SKIP.has(h.name)).sort(byName);
+  const referrer = r.headers.find((h) => h.name.toLowerCase() === "referer")?.value;
+  const hasBody = r.body !== void 0 && r.body !== "" && method !== "GET" && method !== "HEAD";
+  const body = !hasBody ? "null" : r.binary ? "new Uint8Array([" + Array.from(r.body, (c) => c.charCodeAt(0) & 255).join(", ") + "])" : JSON.stringify(r.body);
+  const L = [];
+  if (hasBody && r.truncated) L.push("// 正文太长，面板只存了前一部分：下面的 body 不完整");
+  else if (r.truncated && method !== "GET" && method !== "HEAD") L.push("// 这个请求带着正文，面板没有记下（太大）：下面的 body 是 null");
+  L.push("fetch(" + JSON.stringify(url) + ", {");
+  L.push(headers.length ? '  "headers": {\n' + headers.map((h) => "    " + JSON.stringify(h.name) + ": " + JSON.stringify(h.value)).join(",\n") + "\n  }," : '  "headers": {},');
+  if (referrer) L.push('  "referrer": ' + JSON.stringify(referrer) + ",");
+  L.push('  "body": ' + body + ",");
+  L.push('  "method": ' + JSON.stringify(method) + ",");
+  L.push('  "mode": "cors",');
+  L.push('  "credentials": "include"');
+  L.push("}).then((res) => res.text()).then((text) => console.log(text));");
+  return L.join("\n") + "\n";
 }
 const ofParts = (nodes) => nodes.length === 1 ? nodes[0] : { op: "concat", sep: "", parts: nodes };
 const WHERE_TEXT = { query: "地址参数", body: "请求体字段", form: "表单字段" };
@@ -24867,15 +25184,16 @@ function scheduleRequests() {
 }
 reqFilterEl?.addEventListener("input", () => renderRequestList());
 const pendingCookies = /* @__PURE__ */ new Map();
-function onRequestCookies(requestId, cookies, httpOnly) {
+function onRequestCookies(requestId, cookies, httpOnly, headers) {
   const r = requests.find((x) => x.requestId === requestId);
   if (r) {
+    if (headers?.length) r.sentHeaders = headers;
     if (cookies.length) r.cookies = cookies;
     if (httpOnly?.length) r.httpOnlyCookies = httpOnly;
-    if (reqSelected === requestId) renderRequestDetail(r);
+    if ((cookies.length || httpOnly?.length) && reqSelected === requestId) renderRequestDetail(r);
     return;
   }
-  pendingCookies.set(requestId, { cookies, ...httpOnly?.length ? { httpOnly } : {} });
+  pendingCookies.set(requestId, { cookies, ...httpOnly?.length ? { httpOnly } : {}, ...headers?.length ? { headers } : {} });
   if (pendingCookies.size > 200) pendingCookies.delete(pendingCookies.keys().next().value);
 }
 const redirectOf = /* @__PURE__ */ new WeakMap();
@@ -24893,6 +25211,7 @@ function onNetworkRequest(r) {
   if (ck) {
     if (ck.cookies.length) r.cookies = ck.cookies;
     if (ck.httpOnly?.length) r.httpOnlyCookies = ck.httpOnly;
+    if (ck.headers?.length) r.sentHeaders = ck.headers;
     pendingCookies.delete(r.requestId);
   }
   if (r.redirectFrom) {
@@ -25019,6 +25338,7 @@ function requestRow(r) {
       made.classList.add("active");
       renderRequestDetail(r);
     });
+    made.addEventListener("contextmenu", (e) => showRequestMenu(e, r));
     reqRowOf.set(r, made);
     row = made;
   }
@@ -32156,6 +32476,8 @@ codeOriginal.addEventListener("contextmenu", handleContextMenu);
 codeRecovered.addEventListener("contextmenu", handleContextMenu);
 function handleContextMenu(e) {
   const pre = e.currentTarget;
+  ctxCopyPython.hidden = ctxCopyFetch.hidden = true;
+  ctxReq = null;
   const ln = activeScript ? gutterLineAt(pre, e) : -1;
   ctxBpSet.hidden = ctxBpRemove.hidden = ln < 0;
   if (ln >= 0 && activeScript) {
@@ -32376,6 +32698,82 @@ ctxBpRemove.addEventListener("click", () => {
   contextMenu.classList.remove("visible");
   if (ctxBpRemoveMode === "sources") openLineInSources(ctxPane, ctxBpLine);
   else void removeBreakpointsAtLine(ctxPane, ctxBpLine);
+});
+const ctxCopyPython = document.getElementById("ctx-copy-python");
+const ctxCopyFetch = document.getElementById("ctx-copy-fetch");
+let ctxReq = null;
+function showRequestMenu(e, r) {
+  if (r.type === "WebSocket") return;
+  e.preventDefault();
+  ctxReq = r;
+  ctxPane = null;
+  hideSelTip();
+  for (const it of [ctxLocate, ctxToRecovered, ctxToOriginal, ctxExport, ctxCopy, ctxBpSet, ctxBpRemove]) it.hidden = true;
+  ctxCopyPython.hidden = ctxCopyFetch.hidden = false;
+  showContextMenuAt(e);
+}
+async function copyInputOf(r, withCookies) {
+  const cookies = [...r.cookies ?? []];
+  const missing = [];
+  const httpOnly = (r.httpOnlyCookies ?? []).filter((n) => !cookies.some((c) => c.name === n));
+  if (withCookies && httpOnly.length) {
+    const got = rtStatus === "connected" ? await bpRequest({ type: "network-get-cookies", url: r.url }) : null;
+    const jar = got?.ok && Array.isArray(got.data?.cookies) ? got.data.cookies : [];
+    for (const n of httpOnly) {
+      const c = jar.find((x) => x.name === n);
+      if (c) cookies.push({ name: n, value: c.value });
+      else missing.push(n);
+    }
+  }
+  let body = r.postData, truncated = !!r.postDataTruncated;
+  if (truncated && rtStatus === "connected") {
+    const got = await bpRequest({ type: "network-get-post-data", netRequestId: r.requestId });
+    if (got.ok && typeof got.data?.postData === "string") {
+      body = got.data.base64Encoded ? bodyFromBase64(got.data.postData) : got.data.postData;
+      truncated = false;
+    }
+  }
+  return {
+    method: r.method,
+    url: r.url,
+    headers: copyHeaders(r.sentHeaders, r.headers),
+    cookies,
+    ...missing.length ? { cookiesWithoutValue: missing } : {},
+    ...body !== void 0 ? { body, binary: isBinaryString(body) } : {},
+    ...truncated ? { truncated: true } : {}
+  };
+}
+function bodyFromBase64(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return bin;
+  }
+}
+async function copyRequestAs(kind) {
+  contextMenu.classList.remove("visible");
+  const r = ctxReq;
+  ctxReq = null;
+  if (!r) return;
+  const input = await copyInputOf(r, kind === "python");
+  const text = kind === "python" ? pythonCode(input) : fetchCode(input);
+  const what = kind === "python" ? "Python 请求" : "fetch 请求";
+  const miss = (input.cookiesWithoutValue?.length ? "；" + input.cookiesWithoutValue.length + " 个 HttpOnly 的 Cookie 没取到值（没连接），写成了注释" : "") + (input.truncated ? "；正文太大，浏览器那里取不到整个的：代码里注明了" : "");
+  try {
+    await navigator.clipboard.writeText(text);
+    setStatus("✅ 已复制为 " + what + "（" + text.length.toLocaleString() + " 个字符）" + miss);
+  } catch (e) {
+    setStatus("复制失败：" + String(e?.message ?? e));
+  }
+}
+ctxCopyPython.addEventListener("click", () => {
+  void copyRequestAs("python");
+});
+ctxCopyFetch.addEventListener("click", () => {
+  void copyRequestAs("fetch");
 });
 contextMenu.addEventListener("mousedown", (e) => e.preventDefault());
 document.addEventListener("click", () => {
@@ -33103,7 +33501,7 @@ function handleDebuggerEvent(msg) {
       break;
     }
     case "network-request-extra": {
-      onRequestCookies(ev.requestId, ev.cookies, ev.httpOnly);
+      onRequestCookies(ev.requestId, ev.cookies, ev.httpOnly, ev.headers);
       break;
     }
     case "network-response": {

@@ -2016,7 +2016,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const list = Array.isArray(p?.associatedCookies) ? p.associatedCookies : [];
     const cookies = list.filter((c) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length) && !c.cookie.httpOnly).slice(0, 60).map((c) => ({ name: String(c.cookie.name), value: String(c.cookie.value ?? "").slice(0, 4096) }));
     const httpOnly = list.filter((c) => c && c.cookie && c.cookie.httpOnly && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).slice(0, 60).map((c) => String(c.cookie.name));
-    if (p?.requestId && (cookies.length || httpOnly.length)) emit(tabId, { type: "debugger-event", event: { kind: "network-request-extra", requestId: String(p.requestId), cookies, ...httpOnly.length ? { httpOnly } : {} } });
+    const sent = Object.entries(p?.headers ?? {}).filter(([k]) => k && !k.startsWith(":") && k.toLowerCase() !== "cookie").slice(0, 80).map(([name, value]) => ({ name, value: String(value).slice(0, 8192) }));
+    if (p?.requestId && (cookies.length || httpOnly.length || sent.length)) emit(tabId, { type: "debugger-event", event: { kind: "network-request-extra", requestId: String(p.requestId), cookies, ...httpOnly.length ? { httpOnly } : {}, ...sent.length ? { headers: sent } : {} } });
     const dm = p?.requestId ? reqMetaOf(tabId).get(String(p.requestId)) : void 0;
     if (p?.requestId && (!dm || dm.type === "Document") && !roundDone.has(tabId + "|" + String(p.requestId))) {
       const h = p.headers ?? {};
@@ -4104,6 +4105,26 @@ async function handlePanelCommand(msg, port) {
         try {
           const data = msg.type === "debugger-set-breakpoint" ? await setUserBreakpoint(msg.tabId, { url: msg.url, scriptHash: msg.scriptHash, scriptId: msg.scriptId, lineNumber: msg.lineNumber, columnNumber: msg.columnNumber }) : (await removeUserBreakpoint(msg.tabId, msg.breakpointId), {});
           port.postMessage({ type: "breakpoint-response", requestId: msg.requestId, ok: true, data });
+        } catch (e) {
+          port.postMessage({ type: "breakpoint-response", requestId: msg.requestId, ok: false, error: String(e?.message ?? e) });
+        }
+        break;
+      }
+      case "network-get-cookies": {
+        try {
+          const r = await sendCommand(msg.tabId, "Network.getCookies", { urls: [msg.url] });
+          const cookies = (Array.isArray(r?.cookies) ? r.cookies : []).map((c) => ({ name: String(c?.name ?? ""), value: String(c?.value ?? ""), httpOnly: !!c?.httpOnly }));
+          port.postMessage({ type: "breakpoint-response", requestId: msg.requestId, ok: true, data: { cookies } });
+        } catch (e) {
+          port.postMessage({ type: "breakpoint-response", requestId: msg.requestId, ok: false, error: String(e?.message ?? e) });
+        }
+        break;
+      }
+      case "network-get-post-data": {
+        try {
+          const r = await sendCommand(msg.tabId, "Network.getRequestPostData", { requestId: msg.netRequestId });
+          const ok = typeof r?.postData === "string" && r.postData.length <= 6e6;
+          port.postMessage({ type: "breakpoint-response", requestId: msg.requestId, ok, ...ok ? { data: { postData: r.postData, base64Encoded: !!r.base64Encoded } } : { error: "正文太大" } });
         } catch (e) {
           port.postMessage({ type: "breakpoint-response", requestId: msg.requestId, ok: false, error: String(e?.message ?? e) });
         }
