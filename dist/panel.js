@@ -18544,6 +18544,76 @@ function scriptHash(src) {
   }
   return "fnv64:" + a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0") + ":" + src.length;
 }
+function unBase64(v, url, utf8) {
+  const std = url ? v.replace(/-/g, "+").replace(/_/g, "/") : v;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(std) || (url ? /[+/]/.test(v) : /[-_]/.test(v))) return null;
+  const pad2 = std.replace(/=+$/, "");
+  if (pad2.length % 4 === 1) return null;
+  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const bytes = [];
+  let acc = 0, bits = 0;
+  for (const c of pad2) {
+    acc = acc << 6 | A.indexOf(c);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push(acc >> bits & 255);
+    }
+  }
+  if (!utf8) return String.fromCharCode(...bytes);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes));
+  } catch {
+    return null;
+  }
+}
+function timeOfValue(root, value) {
+  let n = root, v = value;
+  for (let guard = 0; guard < 8; guard++) {
+    if (n.op === "urlencode") {
+      n = n.of;
+      continue;
+    }
+    if (n.op === "base64") {
+      const d = unBase64(v, n.url, n.utf8);
+      if (d === null) return null;
+      v = d;
+      n = n.of;
+      continue;
+    }
+    if (n.op === "xor") {
+      let o = "";
+      for (let i = 0; i < v.length; i++) o += String.fromCharCode(v.charCodeAt(i) ^ n.key.charCodeAt((i + n.shift) % n.key.length));
+      v = o;
+      n = n.of;
+      continue;
+    }
+    if (n.op === "concat") {
+      const segs = n.sep ? v.split(n.sep) : [v];
+      if (segs.length !== n.parts.length) return null;
+      const i = n.parts.findIndex((p) => p.op === "time");
+      if (i < 0) return null;
+      const node = n.parts[i];
+      if (!/^-?\d+$/.test(segs[i])) return null;
+      return { t: Number(segs[i]), node };
+    }
+    return null;
+  }
+  return null;
+}
+function ruleRun(root, samples) {
+  const tv = samples.map((s) => timeOfValue(root, s.value));
+  const first = tv.findIndex((x) => x !== null);
+  if (first < 0) return { root, clocks: samples.map(() => void 0), runtime: null, skew: 0 };
+  const node = tv[first].node;
+  const scale = node.unit === "s" ? 1e3 : 1;
+  const est = (i) => tv[i] ? samples[i].time - node.minus - tv[i].t * scale : null;
+  const runtime = est(first);
+  const skew = Math.max(0, ...samples.map((_, i) => est(i)).filter((x) => x !== null).map((x) => Math.abs(x - runtime)));
+  const swapped = JSON.parse(JSON.stringify(root), (k, x) => k === "runtime" ? runtime : x);
+  const clocks = tv.map((x) => x ? x.t * scale + node.minus + runtime : void 0);
+  return { root: swapped, clocks, runtime, skew };
+}
 const MAX_RET = 262144;
 const MIN_PART_TEXT = 12;
 const MIN_PART_BYTES = 8;
@@ -28523,7 +28593,7 @@ function pipelineLines(lead, f, r) {
     if (ev) row.title = ev;
   });
   out.push(box);
-  const rl = ruleLines(lead, f, r, p, samples, v);
+  const rl = ruleLines(f, r, { root: p.root, verdict: v, samples, scripts: lead.sc ? [{ url: lead.sc.url, hash: scriptHash(lead.sc.source) }] : [] });
   if (rl.head) out[0] = rl.head;
   out.push(...rl.lines);
   const settledByRule = !!rl.head;
@@ -28552,32 +28622,30 @@ function saveRules() {
   });
 }
 const ruleCounted = /* @__PURE__ */ new Map();
-function ruleLines(lead, f, r, p, samples, v) {
+function ruleLines(f, r, page) {
   let origin = "";
   try {
     origin = new URL(r.url).origin;
   } catch {
     return { lines: [] };
   }
+  const { samples, verdict: v } = page;
   const existing = findRule(siteRules, origin, f.where, f.path);
-  const pageRuntime = (() => {
-    let rt;
-    JSON.stringify(p.root, (k, x) => {
-      if (k === "runtime" && rt === void 0) rt = x;
-      return x;
-    });
-    return rt;
-  })();
-  const ruleVerdict = existing?.enabled && pipelineShape(existing.pipeline) !== pipelineShape(p.root) ? verifyPipeline(JSON.parse(JSON.stringify(existing.pipeline), (k, x) => k === "runtime" && pageRuntime !== void 0 ? pageRuntime : x), samples, { clock: (_, i) => p.clocks[i] }) : void 0;
+  let run;
+  let ruleVerdict;
+  if (existing?.enabled && (!page.root || pipelineShape(existing.pipeline) !== pipelineShape(page.root))) {
+    run = ruleRun(existing.pipeline, samples);
+    const rv = verifyPipeline(run.root, samples, { clock: (_, i) => run.clocks[i] });
+    ruleVerdict = run.skew > 5e3 ? { ...rv, exact: 0 } : rv;
+  }
   const counted = ruleCounted.get(origin + " " + f.path) ?? /* @__PURE__ */ new Set();
   const input = {
     origin,
     field: { where: f.where, path: f.path },
-    root: p.root,
-    verdict: v,
+    ...page.root && v ? { root: page.root, verdict: v } : {},
     ...ruleVerdict ? { ruleVerdict } : {},
     endpoints: [...new Set(samples.map((s) => s.path))],
-    scripts: lead.sc ? [{ url: lead.sc.url, hash: scriptHash(lead.sc.source) }] : [],
+    scripts: page.scripts,
     fresh: samples.filter((s) => !counted.has(s.value)).length,
     now: Date.now()
   };
@@ -28590,9 +28658,9 @@ function ruleLines(lead, f, r, p, samples, v) {
     ruleCounted.set(origin + " " + f.path, counted);
   }
   const cand = rule.status === "candidate";
-  const tally = "累计 " + rule.requests + " 个请求（" + rule.pages + " 次打开）都对上了";
+  const tally = "累计 " + rule.requests + " 个请求（分 " + rule.pages + " 次核对）都对上了";
   const scriptsChanged = !!existing && change === "updated" && existing.scripts.length > 0 && input.scripts.length > 0 && !existing.scripts.some((x) => input.scripts.some((y) => y.url === x.url && y.hash === x.hash));
-  const line = change === "created" ? provHead(cand ? "info" : "ok", "规则", cand ? "存在本机（候选）" : "存在本机", { hint: cand ? "以后打开这个站点会拿新的请求接着核对，看不出来的那处有一次的值定下来就定了" : "下次打开这个站点，点这个字段直接用它核对" }) : change === "verified" ? provHead(cand ? "info" : "ok", "规则", "本机第 " + rule.version + " 版，" + tally, cand ? { hint: "还没定：" + rule.unsure.join("；") } : {}) : change === "promoted" ? provHead("ok", "规则", "本机第 " + rule.version + " 版，" + tally + "；之前看不出来的那处这一次的值定下来了") : change === "updated" ? provHead("warn", "规则", "本机存的第 " + (rule.version - 1) + " 版这一页对不上" + (scriptsChanged ? "（写它的脚本换了）" : "") + "，换成这一页的第 " + rule.version + " 版" + (cand ? "（候选）" : "")) : change === "failed" ? provHead("warn", "规则", "本机存的第 " + rule.version + " 版这一页对不上", { hint: "这一页的值也没能合成出全都对上的管线，所以没有改存的规则" }) : provHead("info", "规则", "本机存的这条已停用");
+  const line = change === "created" ? provHead(cand ? "info" : "ok", "规则", cand ? "存在本机（候选）" : "存在本机", { hint: cand ? "以后打开这个站点会拿新的请求接着核对，看不出来的那处有一次的值定下来就定了" : "下次打开这个站点，点这个字段直接用它核对" }) : change === "verified" ? provHead(cand ? "info" : "ok", "规则", "本机第 " + rule.version + " 版，" + tally, cand ? { hint: "还没定：" + rule.unsure.join("；") } : {}) : change === "promoted" ? provHead("ok", "规则", "本机第 " + rule.version + " 版，" + tally + "；之前看不出来的那处这一次的值定下来了") : change === "updated" ? provHead("warn", "规则", "本机存的第 " + (rule.version - 1) + " 版这一页对不上" + (scriptsChanged ? "（写它的脚本换了）" : "") + "，换成这一页的第 " + rule.version + " 版" + (cand ? "（候选）" : "")) : change === "failed" ? provHead("warn", "规则", "本机存的第 " + rule.version + " 版这一页对不上", { hint: (ruleVerdict ? ruleVerdict.n - ruleVerdict.exact + " 个请求按它算出的值和线上的不一样；" : "") + (page.root ? "这一页的值也没能合成出全都对上的管线，所以没有改存的规则" : "这一页的请求不够，合成不出新的管线，所以没有改存的规则") }) : provHead("info", "规则", "本机存的这条已停用");
   const row = provLine("info", "");
   row.style.display = "flex";
   row.style.gap = "6px";
@@ -28615,8 +28683,45 @@ function ruleLines(lead, f, r, p, samples, v) {
     const back = rollback(rule);
     if (back) put(back, "已回滚到第 " + back.version + " 版：再点这个字段起用它");
   }));
-  const head = rule.enabled && !cand && !v.confirmed && v.exact === v.n && !v.unknown && (change === "verified" || change === "promoted") ? provHead("ok", "管线", stepsOf(p.root).length + " 步；这一页 " + v.n + " 个请求按它算出的值和线上的逐字相同") : void 0;
-  return { ...head ? { head } : {}, lines: [line, row] };
+  const head = page.root && v && rule.enabled && !cand && !v.confirmed && v.exact === v.n && !v.unknown && (change === "verified" || change === "promoted") ? provHead("ok", "管线", stepsOf(page.root).length + " 步；这一页 " + v.n + " 个请求按它算出的值和线上的逐字相同") : void 0;
+  return { ...head ? { head } : {}, lines: [line, row], rule, ...run ? { run } : {}, ...ruleVerdict ? { ruleVerdict } : {} };
+}
+function ruleOnlyLines(r, f) {
+  let origin = "";
+  try {
+    origin = new URL(r.url).origin;
+  } catch {
+    return null;
+  }
+  const rule0 = findRule(siteRules, origin, f.where, f.path);
+  if (!rule0?.enabled) return null;
+  const raw = (x) => f.where === "query" ? rawQueryValue(x.url, f.field) : void 0;
+  const v0 = f.value.trim();
+  const first = envelopeSampleOf(r, f, v0);
+  if (!first) return null;
+  const samples = [{ ...first, ...raw(r) !== void 0 ? { raw: raw(r) } : {} }];
+  const seen = /* @__PURE__ */ new Set([v0]);
+  for (const x of requests) {
+    if (samples.length >= 12) break;
+    if (x === r) continue;
+    const val = sameFieldIn(x, r, f).map((s2) => s2.trim()).find((s2) => !seen.has(s2));
+    if (!val) continue;
+    const s = envelopeSampleOf(x, f, val);
+    if (s) {
+      samples.push({ ...s, ...raw(x) !== void 0 ? { raw: raw(x) } : {} });
+      seen.add(val);
+    }
+  }
+  const rl = ruleLines(f, r, { samples, scripts: [] });
+  const rv = rl.ruleVerdict, run = rl.run, rule = rl.rule;
+  if (!rv || !run || !rule) return null;
+  if (rv.exact !== rv.n || rv.unknown) return { ok: false, lines: rl.lines };
+  const steps = stepsOf(run.root);
+  const no = new Map(steps.map((n, i) => [n, i + 1]));
+  const cand = rule.status === "candidate";
+  const head = cand ? provHead("info", "加密方式", "按本机存的规则（第 " + rule.version + " 版）算：这一页 " + rv.n + " 个请求都对上了", { hint: "规则还没定：" + rule.unsure.join("；") }) : provHead("ok", "加密方式", "按本机存的规则（第 " + rule.version + " 版）算：" + steps.length + " 步，这一页 " + rv.n + " 个请求算出的值和线上的逐字相同");
+  pipelineOfHead.set(head, { steps: steps.map((n, i) => "第 " + (i + 1) + " 步：" + stepText(n, no)), n: rv.n, exact: rv.exact, unknown: false, unsure: cand ? rule.unsure : [], confirmed: !cand });
+  return { ok: true, lines: [head, paramBox(steps.map((n, i) => "第 " + (i + 1) + " 步：" + stepText(n, no))), ...rl.lines] };
 }
 const pipelineOfHead = /* @__PURE__ */ new WeakMap();
 function addCaseButtons(r, f, out) {
@@ -28948,6 +29053,13 @@ async function showFieldProvenance(r, f, out) {
       out.replaceChildren(...lines);
       return;
     }
+    const ro = ruleOnlyLines(r, f);
+    if (ro?.ok) {
+      lines.push(...ro.lines);
+      out.replaceChildren(...lines);
+      return;
+    }
+    if (ro) lines.push(...ro.lines);
   }
   let recorded = null;
   let sm2Settled = false;
