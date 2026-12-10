@@ -295,13 +295,15 @@ const WATCH_EXPR = {
   "xhr-open": "XMLHttpRequest.prototype.open",
   fetch: "fetch",
   "set-header": "XMLHttpRequest.prototype.setRequestHeader",
-  cookie: "Object.getOwnPropertyDescriptor(Document.prototype, 'cookie').set"
+  cookie: "Object.getOwnPropertyDescriptor(Document.prototype, 'cookie').set",
+  btoa: "btoa"
 };
 const WATCH_LABEL = {
   "xhr-open": "XMLHttpRequest.open",
   fetch: "fetch",
   "set-header": "XMLHttpRequest.setRequestHeader",
-  cookie: "document.cookie 的写入"
+  cookie: "document.cookie 的写入",
+  btoa: "btoa"
 };
 const HOOKABLE = ["XMLHttpRequest.prototype.open", "XMLHttpRequest.prototype.send", "XMLHttpRequest.prototype.setRequestHeader", "fetch"];
 const STRINGS_READER = 'function(){var o=[];var n=this.length>>>0;if(n>40)n=40;for(var i=0;i<n;i++){var v=this[i];if(typeof v==="string"&&v.length<=20000)o.push(v)}return o}';
@@ -318,6 +320,7 @@ function watchCondition(w) {
   if (w.what === "cookie" && names.length) {
     return 'typeof arguments[0] === "string" && (' + names.map((n) => "(arguments[0] >= " + JSON.stringify(n + "=") + " && arguments[0] < " + JSON.stringify(n + ">") + ")").join(" || ") + ")";
   }
+  if (w.what === "btoa") return 'typeof arguments[0] === "string" && arguments[0].length >= 16';
   return void 0;
 }
 function mergeWatches(ws) {
@@ -1015,7 +1018,7 @@ class CallRecorder {
         args: [],
         ...w.names?.length ? { names: w.names.slice(0, 12) } : {}
       };
-      const got = await Promise.all(frames.slice(0, WATCH_FRAMES).map((f, i) => this.frameStrings(f, i).catch(() => [])));
+      const got = await Promise.all(frames.slice(0, w.what === "btoa" ? 1 : WATCH_FRAMES).map((f, i) => this.frameStrings(f, i).catch(() => [])));
       if (h.native) {
         const call = await this.callSiteValues(top, w.what).catch(() => []);
         const seen = new Set(call.map((v) => v.s));
@@ -1023,7 +1026,7 @@ class CallRecorder {
         for (const g of got) row.args.push(...g.filter((v) => !(v.frame === 0 && v.s !== void 0 && seen.has(v.s))));
       } else for (const g of got) row.args.push(...g);
       row.read = got.length;
-      const hk = await this.readHooked(top.callFrameId);
+      const hk = w.what === "btoa" ? [] : await this.readHooked(top.callFrameId);
       if (hk.length) row.hooked = hk;
       row.out = ++this.tick;
       row.paused = Date.now() - began;

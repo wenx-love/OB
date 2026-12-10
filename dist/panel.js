@@ -18350,14 +18350,74 @@ function devBrief(c) {
   out.push(list(c.panelLines.filter((l) => !l.code).map((l) => l.text)));
   return out.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
 }
+function latin1(x, utf8) {
+  if (!utf8) {
+    for (let i = 0; i < x.length; i++) if (x.charCodeAt(i) > 255) return null;
+    return x;
+  }
+  let out = "";
+  for (const b of new TextEncoder().encode(x)) out += String.fromCharCode(b);
+  return out;
+}
+function replaceNode(n, from, to) {
+  if (n === from) return to;
+  if (n.op === "concat") {
+    const parts = n.parts.map((p) => replaceNode(p, from, to));
+    return parts.every((p, i) => p === n.parts[i]) ? n : { ...n, parts };
+  }
+  if ("of" in n) {
+    const of = replaceNode(n.of, from, to);
+    return of === n.of ? n : { ...n, of };
+  }
+  return n;
+}
+function base64Nodes(n, out = []) {
+  if (n.op === "base64") out.push(n);
+  if (n.op === "concat") n.parts.forEach((p) => base64Nodes(p, out));
+  else if ("of" in n) base64Nodes(n.of, out);
+  return out;
+}
+function settleByBtoa(root, samples, clocks, btoaArgs2) {
+  const given = new Set(btoaArgs2.filter((a) => a.length > 0));
+  if (!given.size) return null;
+  const open = base64Nodes(root).filter((b) => b.unsure?.length);
+  if (!open.length) return null;
+  const runs = samples.map((s, i) => runPipeline(root, s, { clock: clocks[i] }));
+  let out = root, steps = 0;
+  const hit = /* @__PURE__ */ new Set();
+  for (const b of open) {
+    const seen = [];
+    runs.forEach((r, i) => {
+      if ("error" in r) return;
+      const x = r.trace.get(b.of);
+      if (x === void 0) return;
+      const bytes = latin1(x, b.utf8);
+      if (bytes !== null && bytes.length > 0 && given.has(bytes)) seen.push(i);
+    });
+    if (!seen.length) continue;
+    const { unsure: _drop, ...rest } = b;
+    const fixed = { ...rest, url: false, pad: true, ev: "页面把这一步的字节交给了浏览器自带的 btoa（标准写法：+ /，补 =）" };
+    out = replaceNode(out, b, fixed);
+    steps++;
+    seen.forEach((i) => hit.add(i));
+  }
+  return steps ? { root: out, steps, samples: [...hit].sort((a, b) => a - b) } : null;
+}
 const RULE_FORMAT = "ob-recover-rule";
 const HISTORY_CAP = 5;
 const ruleId = (origin, where, path) => origin + " " + where + " " + path;
 function pipelineShape(n) {
-  return JSON.stringify(n, (k, v) => k === "ev" ? void 0 : k === "runtime" ? 0 : v);
+  return JSON.stringify(n, (k, v) => k === "ev" || k === "unsure" ? void 0 : k === "runtime" ? 0 : v);
 }
-function stripEv(n) {
-  return JSON.parse(JSON.stringify(n, (k, v) => k === "ev" ? void 0 : v));
+function stripEv(n, allowed) {
+  return JSON.parse(JSON.stringify(n, (k, v) => {
+    if (k === "ev") return void 0;
+    if (k === "unsure" && allowed && Array.isArray(v)) {
+      const kept = v.filter((u) => allowed.includes(u));
+      return kept.length ? kept : void 0;
+    }
+    return v;
+  }));
 }
 const settled = (requests2, unsure) => requests2 >= 3 && unsure.length === 0;
 const sameScripts = (a, b) => {
@@ -18413,7 +18473,7 @@ function applyPage(existing, page) {
       scripts: page.scripts.length ? page.scripts : existing.scripts,
       updatedAt: at,
       // 时间那一步的运行时偏移照最近一次的
-      ...sameShape && page.root ? { pipeline: stripEv(page.root) } : {}
+      ...sameShape && page.root ? { pipeline: stripEv(page.root, unsure) } : {}
     };
     return { rule, change: existing.status === "candidate" && status === "confirmed" ? "promoted" : "verified" };
   }
@@ -26470,7 +26530,8 @@ async function startCallRecording() {
     }
     const selReq = reqSelected ? requests.find((x) => x.requestId === reqSelected) : void 0;
     const wf = watchFor ?? (selReq ? { field: "", watches: watchesFor(selReq) } : null);
-    const watches = wf && !(sf && sf.field === wf.field && sf.seeds.length) ? wf.watches : [];
+    const watches = wf && !(sf && sf.field === wf.field && sf.seeds.length) ? [...wf.watches] : [];
+    if (btoaWanted && !watches.some((w) => w.what === "btoa")) watches.push({ what: "btoa" });
     if (!points.length && !seeds.length && !watches.length && !(wasmPanel?.count() ?? 0)) {
       callRec.note = !scripts.length ? "还没有脚本（先点「连接」，再打开页面）" : "在 " + scripts.length + " 个脚本里没认出加密函数（CryptoJS 的入口、名字像摘要 / 加密 / 签名的函数、含摘要常量的函数都没有）" + (sf ? "，「" + sf.field + "」也没找到可以开始追的写入位置" : "。先点一个加密字段：找到它的写入位置后再开始记录，会从写它的函数往里追");
       return;
@@ -26662,7 +26723,7 @@ function pauseNotice(info) {
 const nativeCalls = [];
 const NATIVE_CALLS_MAX = 400;
 let watchFor = null;
-const WATCH_TEXT = { "xhr-open": "XMLHttpRequest.open", fetch: "fetch", "set-header": "setRequestHeader", cookie: "document.cookie 的写入" };
+const WATCH_TEXT = { "xhr-open": "XMLHttpRequest.open", fetch: "fetch", "set-header": "setRequestHeader", cookie: "document.cookie 的写入", btoa: "btoa" };
 function watchesFor(r) {
   const secret = classifyFields(wireFieldsOf(r), r.time).secret.map((x) => x.f);
   const names = (where) => [...new Set(secret.filter((g2) => g2.where === where).map((g2) => g2.field))].slice(0, 12);
@@ -28572,8 +28633,10 @@ function pipelineLines(lead, f, r) {
   const samples = lead.samples.map((s, i) => lead.raws[i] !== void 0 ? { ...s, raw: lead.raws[i] } : s);
   const hid = lead.w?.hidden;
   const key = hid ? { text: hid.canon, shift: hid.shift, ev: "密钥用各次请求的值和接口路径反推出来；脚本里用它藏了 " + hid.found.length + " 个串，起点照脚本" } : void 0;
-  const p = envelopePipeline(lead.env, samples, { inQuery: f.where === "query", sortedHint: !!lead.w && /\.sort\(\)/.test(lead.w.code), key });
-  if (!p) return [];
+  const p0 = envelopePipeline(lead.env, samples, { inQuery: f.where === "query", sortedHint: !!lead.w && /\.sort\(\)/.test(lead.w.code), key });
+  if (!p0) return [];
+  const st = settleByBtoa(p0.root, samples, p0.clocks, btoaArgs());
+  const p = st ? { ...p0, root: st.root } : p0;
   const v = verifyPipeline(p.root, samples, { clock: (_, i) => p.clocks[i], expect: (_, i) => p.expect[i] });
   const steps = stepsOf(p.root);
   const no = new Map(steps.map((n, i) => [n, i + 1]));
@@ -28593,6 +28656,15 @@ function pipelineLines(lead, f, r) {
     if (ev) row.title = ev;
   });
   out.push(box);
+  const b64Open = !st && v.unsure.some((u) => /Base64/.test(u));
+  if (b64Open) {
+    btoaWanted = f.field;
+    const how = "让页面再发一个带这个字段的请求，再点这个字段：页面把这一步的字节交给浏览器自带的 btoa 时，Base64 的写法就定下来了";
+    if (callRec.active) out.push(provLine("info", "正在记录加密调用：" + how));
+    else out.push(actionLink("要定 Base64 的写法：点这里开始记录加密调用，" + how, "在浏览器自带的 btoa 上记录页面交给它的串（只读，不改页面）", () => {
+      void startCallRecording();
+    }));
+  }
   const rl = ruleLines(f, r, { root: p.root, verdict: v, samples, scripts: lead.sc ? [{ url: lead.sc.url, hash: scriptHash(lead.sc.source) }] : [] });
   if (rl.head) out[0] = rl.head;
   out.push(...rl.lines);
@@ -28608,6 +28680,10 @@ function pipelineLines(lead, f, r) {
     ...f0 ? { firstFail: { sample: f0.sample + 1, step: f0.at ? no.get(f0.at) ?? null : null } } : {}
   });
   return out;
+}
+let btoaWanted = null;
+function btoaArgs() {
+  return nativeCalls.filter((c) => c.what === "btoa" && c.kind === "native").flatMap((c) => c.args.filter((a) => a.frame === 0 && a.arg === 0 && typeof a.s === "string").map((a) => a.s));
 }
 const RULES_KEY = "obSiteRules";
 let siteRules = [];
@@ -28660,7 +28736,7 @@ function ruleLines(f, r, page) {
   const cand = rule.status === "candidate";
   const tally = "累计 " + rule.requests + " 个请求（分 " + rule.pages + " 次核对）都对上了";
   const scriptsChanged = !!existing && change === "updated" && existing.scripts.length > 0 && input.scripts.length > 0 && !existing.scripts.some((x) => input.scripts.some((y) => y.url === x.url && y.hash === x.hash));
-  const line = change === "created" ? provHead(cand ? "info" : "ok", "规则", cand ? "存在本机（候选）" : "存在本机", { hint: cand ? "以后打开这个站点会拿新的请求接着核对，看不出来的那处有一次的值定下来就定了" : "下次打开这个站点，点这个字段直接用它核对" }) : change === "verified" ? provHead(cand ? "info" : "ok", "规则", "本机第 " + rule.version + " 版，" + tally, cand ? { hint: "还没定：" + rule.unsure.join("；") } : {}) : change === "promoted" ? provHead("ok", "规则", "本机第 " + rule.version + " 版，" + tally + "；之前看不出来的那处这一次的值定下来了") : change === "updated" ? provHead("warn", "规则", "本机存的第 " + (rule.version - 1) + " 版这一页对不上" + (scriptsChanged ? "（写它的脚本换了）" : "") + "，换成这一页的第 " + rule.version + " 版" + (cand ? "（候选）" : "")) : change === "failed" ? provHead("warn", "规则", "本机存的第 " + rule.version + " 版这一页对不上", { hint: (ruleVerdict ? ruleVerdict.n - ruleVerdict.exact + " 个请求按它算出的值和线上的不一样；" : "") + (page.root ? "这一页的值也没能合成出全都对上的管线，所以没有改存的规则" : "这一页的请求不够，合成不出新的管线，所以没有改存的规则") }) : provHead("info", "规则", "本机存的这条已停用");
+  const line = change === "created" ? provHead(cand ? "info" : "ok", "规则", cand ? "存在本机（候选）" : "存在本机", { hint: cand ? "以后打开这个站点会拿新的请求接着核对，看不出来的那处有一次的值定下来就定了" : "下次打开这个站点，点这个字段直接用它核对" }) : change === "verified" ? provHead(cand ? "info" : "ok", "规则", "本机第 " + rule.version + " 版，" + tally, cand ? { hint: "还没定：" + rule.unsure.join("；") } : {}) : change === "promoted" ? provHead("ok", "规则", "本机第 " + rule.version + " 版，" + tally + "；之前看不出来的那处这一次定下来了") : change === "updated" ? provHead("warn", "规则", "本机存的第 " + (rule.version - 1) + " 版这一页对不上" + (scriptsChanged ? "（写它的脚本换了）" : "") + "，换成这一页的第 " + rule.version + " 版" + (cand ? "（候选）" : "")) : change === "failed" ? provHead("warn", "规则", "本机存的第 " + rule.version + " 版这一页对不上", { hint: (ruleVerdict ? ruleVerdict.n - ruleVerdict.exact + " 个请求按它算出的值和线上的不一样；" : "") + (page.root ? "这一页的值也没能合成出全都对上的管线，所以没有改存的规则" : "这一页的请求不够，合成不出新的管线，所以没有改存的规则") }) : provHead("info", "规则", "本机存的这条已停用");
   const row = provLine("info", "");
   row.style.display = "flex";
   row.style.gap = "6px";
