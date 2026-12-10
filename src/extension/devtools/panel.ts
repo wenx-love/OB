@@ -56,6 +56,7 @@ import { verifyPipeline, stepsOf, stepText, type IrNode, type IrSample } from '.
 import { envelopePipeline } from '../../core/algorithm-synthesis.js';
 import { buildEvidenceCase, type CaseLineIn, type CasePipelineIn, type CaseRequestIn } from '../../core/evidence-case.js';
 import { devBrief } from '../../core/dev-brief.js';
+import { applyPage, findRule, parseRules, pipelineShape, putRule, rollback, scriptHash, setEnabled, type PageInput, type SiteRule } from '../../core/site-rules.js';
 import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, wasmCallGraph, dataHasText, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
 import { envelopeMaybe, type XorEnvelope, type EnvelopeSample, type EnvelopeRole, type HiddenString } from '../../core/xor-envelope.js';
@@ -7504,7 +7505,7 @@ async function xorLeadFor(r: NetworkRequestInfo, f: WireField): Promise<XorLeadV
  * 用这一页带这个字段的各个请求逐字验证：3 个以上全部逐字相同才算定了；对不上的写出是第几步。
  * 时间那一步用这次解出的时间推回去的时钟（页面签名时的 Date.now() 拿不到）。每一步的依据放在悬停说明里，不另起一行
  */
-function pipelineLines(lead: XorLeadView, f: WireField): HTMLElement[] {
+function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): HTMLElement[] {
   const samples: IrSample[] = lead.samples.map((s, i) => (lead.raws[i] !== undefined ? { ...s, raw: lead.raws[i] } : s));
   // 密钥和上面参数框里写的一样：脚本自己用这个密钥藏了别的串的，按脚本的起点写
   const hid = lead.w?.hidden;
@@ -7529,13 +7530,86 @@ function pipelineLines(lead: XorLeadView, f: WireField): HTMLElement[] {
   const box = paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)));
   Array.from(box.children).forEach((row, i) => { const ev = steps[i]?.ev; if (ev) (row as HTMLElement).title = ev; });
   out.push(box);
+  // 2026-12-10 第 3 步：站点规则（本机）。核对过的存起来，以后打开接着核对、累积；存的那一版对不上的照实写
+  const rl = ruleLines(lead, f, r, p, samples, v);
+  if (rl.head) out[0] = rl.head;
+  out.push(...rl.lines);
+  const settledByRule = !!rl.head;
   const f0 = v.fails[0];
   pipelineOfHead.set(out[0], {
-    steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: v.n, exact: v.exact, unknown: v.unknown, unsure: v.unsure, confirmed: v.confirmed,
+    steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: v.n, exact: v.exact, unknown: v.unknown, unsure: settledByRule ? [] : v.unsure, confirmed: v.confirmed || settledByRule,
     ...(f0 ? { firstFail: { sample: f0.sample + 1, step: f0.at ? no.get(f0.at) ?? null : null } } : {}),
   });
   return out;
 }
+/**
+ * 2026-12-10 未知自定义算法第 3 步（用户：「存成候选规则」）：站点规则只存本机（chrome.storage.local），不进仓库。
+ * 匹配站点 + 字段；规则是管线 JSON，不存代码。逻辑在 core/site-rules.ts
+ */
+const RULES_KEY = 'obSiteRules';
+let siteRules: SiteRule[] = [];
+void (async () => { try { siteRules = parseRules((await chrome.storage.local.get(RULES_KEY))[RULES_KEY]); } catch { /* 读不到就当没有规则 */ } })();
+function saveRules(): void { void chrome.storage.local.set({ [RULES_KEY]: siteRules }).catch(() => { /* 存不下：这次照常显示，下次没有规则 */ }); }
+/** 这次打开面板已经算进规则的请求（按值）：同一页点两次不重复累积 */
+const ruleCounted = new Map<string, Set<string>>();
+
+/** 规则那一行（和按钮）；head：规则累积下来定了、这一页单看没定时，换掉管线那一行 */
+function ruleLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo, p: NonNullable<ReturnType<typeof envelopePipeline>>, samples: IrSample[], v: ReturnType<typeof verifyPipeline>): { head?: HTMLElement; lines: HTMLElement[] } {
+  let origin = '';
+  try { origin = new URL(r.url).origin; } catch { return { lines: [] }; }
+  const existing = findRule(siteRules, origin, f.where, f.path);
+  // 存的那一版和这一页合成的不一样：用存的跑一遍（时间那一步的运行时偏移用这一页反推的）
+  const pageRuntime = ((): number | undefined => { let rt: number | undefined; JSON.stringify(p.root, (k, x) => { if (k === 'runtime' && rt === undefined) rt = x; return x; }); return rt; })();
+  const ruleVerdict = existing?.enabled && pipelineShape(existing.pipeline) !== pipelineShape(p.root)
+    ? verifyPipeline(JSON.parse(JSON.stringify(existing.pipeline), (k, x) => (k === 'runtime' && pageRuntime !== undefined ? pageRuntime : x)) as IrNode, samples, { clock: (_, i) => p.clocks[i] })
+    : undefined;
+  const counted = ruleCounted.get(origin + ' ' + f.path) ?? new Set<string>();
+  const input: PageInput = {
+    origin, field: { where: f.where, path: f.path }, root: p.root, verdict: v, ...(ruleVerdict ? { ruleVerdict } : {}),
+    endpoints: [...new Set(samples.map((s) => s.path))], scripts: lead.sc ? [{ url: lead.sc.url, hash: scriptHash(lead.sc.source) }] : [],
+    fresh: samples.filter((s) => !counted.has(s.value)).length, now: Date.now(),
+  };
+  const { rule, change } = applyPage(existing, input);
+  if (!rule) return { lines: [] };
+  if (change !== 'failed' && change !== 'disabled') {
+    siteRules = putRule(siteRules, rule);
+    saveRules();
+    for (const s of samples) counted.add(s.value);
+    ruleCounted.set(origin + ' ' + f.path, counted);
+  }
+  const cand = rule.status === 'candidate';
+  const tally = '累计 ' + rule.requests + ' 个请求（' + rule.pages + ' 次打开）都对上了';
+  const scriptsChanged = !!existing && change === 'updated' && existing.scripts.length > 0 && input.scripts.length > 0 && !existing.scripts.some((x) => input.scripts.some((y) => y.url === x.url && y.hash === x.hash));
+  const line = change === 'created'
+    ? provHead(cand ? 'info' : 'ok', '规则', cand ? '存在本机（候选）' : '存在本机', { hint: cand ? '以后打开这个站点会拿新的请求接着核对，看不出来的那处有一次的值定下来就定了' : '下次打开这个站点，点这个字段直接用它核对' })
+    : change === 'verified' ? provHead(cand ? 'info' : 'ok', '规则', '本机第 ' + rule.version + ' 版，' + tally, cand ? { hint: '还没定：' + rule.unsure.join('；') } : {})
+      : change === 'promoted' ? provHead('ok', '规则', '本机第 ' + rule.version + ' 版，' + tally + '；之前看不出来的那处这一次的值定下来了')
+        : change === 'updated' ? provHead('warn', '规则', '本机存的第 ' + (rule.version - 1) + ' 版这一页对不上' + (scriptsChanged ? '（写它的脚本换了）' : '') + '，换成这一页的第 ' + rule.version + ' 版' + (cand ? '（候选）' : ''))
+          : change === 'failed' ? provHead('warn', '规则', '本机存的第 ' + rule.version + ' 版这一页对不上', { hint: '这一页的值也没能合成出全都对上的管线，所以没有改存的规则' })
+            : provHead('info', '规则', '本机存的这条已停用');
+  const row = provLine('info', '');
+  row.style.display = 'flex';
+  row.style.gap = '6px';
+  const btn = (text: string, tip: string, on: () => void): HTMLButtonElement => {
+    const b = document.createElement('button');
+    b.className = 'btn btn-sm';
+    b.textContent = text;
+    b.title = tip;
+    b.addEventListener('click', on);
+    return b;
+  };
+  const put = (next: SiteRule, msg: string): void => { siteRules = putRule(siteRules, next); saveRules(); row.replaceChildren(document.createTextNode(msg)); };
+  row.append(rule.enabled
+    ? btn('停用这条规则', '以后点这个字段不再用、也不再更新这条规则（规则留着，可以再启用）', () => put(setEnabled(rule, false, Date.now()), '已停用：再点这个字段起不再用它'))
+    : btn('启用这条规则', '再点这个字段起接着用、接着核对', () => put(setEnabled(rule, true, Date.now()), '已启用：再点这个字段起接着用')));
+  const prev = rule.history[0];
+  if (prev) row.append(btn('回滚到第 ' + prev.version + ' 版', '换回上一版的管线（这一版丢掉）', () => { const back = rollback(rule); if (back) put(back, '已回滚到第 ' + back.version + ' 版：再点这个字段起用它'); }));
+  // 规则累积下来定了（之前打开时那处定下来了）、这一页单看没定：管线那一行照规则写
+  const head = rule.enabled && !cand && !v.confirmed && v.exact === v.n && !v.unknown && (change === 'verified' || change === 'promoted')
+    ? provHead('ok', '管线', stepsOf(p.root).length + ' 步；这一页 ' + v.n + ' 个请求按它算出的值和线上的逐字相同') : undefined;
+  return { ...(head ? { head } : {}), lines: [line, row] };
+}
+
 /** 管线那一行 → 它的步骤和验证结果（证据包用） */
 const pipelineOfHead = new WeakMap<HTMLElement, CasePipelineIn>();
 
@@ -7661,7 +7735,7 @@ function xorLeadLines(r: NetworkRequestInfo, f: WireField, lead: XorLeadView): H
   env.segs.forEach((s, i) => rows.push('第 ' + (i + 1) + ' 段：' + JSON.stringify(s.text) + '——' + envelopeSegText(s.role, lead)));
   out.push(paramBox(rows));
   // 2026-12-09 用户（未知自定义算法，第 1 步）：写成能执行的管线，用这一页的各个请求逐字验证（接在加密方式后面、写入位置前面）
-  out.push(...pipelineLines(lead, f));
+  out.push(...pipelineLines(lead, f, r));
   // 写入位置
   if (w && sc) {
     const spot = codeSpot(sc, sc.source, w.fnAt, false);
