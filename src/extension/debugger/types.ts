@@ -207,7 +207,8 @@ export interface CallRecordFound { expr: string; scriptId: string; lineNumber: n
  * 调用它的那一帧就是加上参数、设请求头、写 Cookie 的代码；往上找到收到的地址里还没有这个参数的那一帧，再往上就是业务代码
  */
 export interface CallRecordWatch {
-  what: 'xhr-open' | 'fetch' | 'set-header' | 'cookie';
+  /** btoa（2026-12-10 第 4 步）：页面把哪一串交给了浏览器自带的 btoa（定 Base64 的写法） */
+  what: 'xhr-open' | 'fetch' | 'set-header' | 'cookie' | 'btoa';
   /** set-header：只在这几个请求头名上停；cookie：只在写这几个 Cookie 时停 */
   names?: string[];
 }

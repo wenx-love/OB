@@ -56,6 +56,7 @@ import { verifyPipeline, stepsOf, stepText, type IrNode, type IrSample } from '.
 import { envelopePipeline } from '../../core/algorithm-synthesis.js';
 import { buildEvidenceCase, type CaseLineIn, type CasePipelineIn, type CaseRequestIn } from '../../core/evidence-case.js';
 import { devBrief } from '../../core/dev-brief.js';
+import { settleByBtoa } from '../../core/btoa-settle.js';
 import { applyPage, findRule, parseRules, pipelineShape, putRule, rollback, scriptHash, setEnabled, ruleRun, type PageInput, type RuleRun, type RuleScript, type SiteRule } from '../../core/site-rules.js';
 import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, wasmCallGraph, dataHasText, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
@@ -5193,7 +5194,8 @@ async function startCallRecording(): Promise<void> {
     const selReq = reqSelected ? requests.find((x) => x.requestId === reqSelected) : undefined;
     // 2026-12-07 gdtv.cn：选了请求、没点字段就开始记录时，原来认出了加密函数就不盯 setRequestHeader，签名头是谁写的一直是「没找到」。现在都盯
     const wf = watchFor ?? (selReq ? { field: '', watches: watchesFor(selReq) } : null);
-    const watches: CallRecordWatch[] = wf && !(sf && sf.field === wf.field && sf.seeds.length) ? wf.watches : [];
+    const watches: CallRecordWatch[] = wf && !(sf && sf.field === wf.field && sf.seeds.length) ? [...wf.watches] : [];
+    if (btoaWanted && !watches.some((w) => w.what === 'btoa')) watches.push({ what: 'btoa' });
     // 2026-12-06 spa14：页面里有 WASM 模块的，后台也在它们导出的函数上记录（脚本里没认出加密函数也开始）
     if (!points.length && !seeds.length && !watches.length && !(wasmPanel?.count() ?? 0)) {
       callRec.note = !scripts.length ? '还没有脚本（先点「连接」，再打开页面）'
@@ -5385,7 +5387,7 @@ const nativeCalls: CallRecordRow[] = [];
 const NATIVE_CALLS_MAX = 400;
 /** 最近点的请求参数、请求头、Cookie 字段所在请求要盯的函数（开始记录时用） */
 let watchFor: { field: string; watches: CallRecordWatch[] } | null = null;
-const WATCH_TEXT: Record<CallRecordWatch['what'], string> = { 'xhr-open': 'XMLHttpRequest.open', fetch: 'fetch', 'set-header': 'setRequestHeader', cookie: 'document.cookie 的写入' };
+const WATCH_TEXT: Record<CallRecordWatch['what'], string> = { 'xhr-open': 'XMLHttpRequest.open', fetch: 'fetch', 'set-header': 'setRequestHeader', cookie: 'document.cookie 的写入', btoa: 'btoa' };
 /** 一个请求里值像加密的请求头、Cookie 盯着（只在写这几个名字时停）；open、fetch 都盯（看是谁调用的、XMLHttpRequest 的方法换没换）。同一个函数只给一项（后台按函数下断点） */
 function watchesFor(r: NetworkRequestInfo): CallRecordWatch[] {
   // 只盯签名 / 摘要候选。2026-12-07 gdtv.cn 实测：密钥候选、设备 ID、时间戳也一起盯，页面加载时每个请求设 4 个头，
@@ -7510,8 +7512,11 @@ function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): 
   // 密钥和上面参数框里写的一样：脚本自己用这个密钥藏了别的串的，按脚本的起点写
   const hid = lead.w?.hidden;
   const key = hid ? { text: hid.canon, shift: hid.shift, ev: '密钥用各次请求的值和接口路径反推出来；脚本里用它藏了 ' + hid.found.length + ' 个串，起点照脚本' } : undefined;
-  const p = envelopePipeline(lead.env, samples, { inQuery: f.where === 'query', sortedHint: !!lead.w && /\.sort\(\)/.test(lead.w.code), key });
-  if (!p) return [];
+  const p0 = envelopePipeline(lead.env, samples, { inQuery: f.where === 'query', sortedHint: !!lead.w && /\.sort\(\)/.test(lead.w.code), key });
+  if (!p0) return [];
+  // 2026-12-10 第 4 步：Base64 的写法这一页的值看不出来时，看记录加密调用记到的、交给浏览器自带 btoa 的串
+  const st = settleByBtoa(p0.root, samples, p0.clocks, btoaArgs());
+  const p = st ? { ...p0, root: st.root } : p0;
   const v = verifyPipeline(p.root, samples, { clock: (_, i) => p.clocks[i], expect: (_, i) => p.expect[i] });
   const steps = stepsOf(p.root);
   const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
@@ -7530,6 +7535,14 @@ function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): 
   const box = paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)));
   Array.from(box.children).forEach((row, i) => { const ev = steps[i]?.ev; if (ev) (row as HTMLElement).title = ev; });
   out.push(box);
+  // Base64 的写法还没定：记录加密调用时也盯浏览器自带的 btoa
+  const b64Open = !st && v.unsure.some((u) => /Base64/.test(u));
+  if (b64Open) {
+    btoaWanted = f.field;
+    const how = '让页面再发一个带这个字段的请求，再点这个字段：页面把这一步的字节交给浏览器自带的 btoa 时，Base64 的写法就定下来了';
+    if (callRec.active) out.push(provLine('info', '正在记录加密调用：' + how));
+    else out.push(actionLink('要定 Base64 的写法：点这里开始记录加密调用，' + how, '在浏览器自带的 btoa 上记录页面交给它的串（只读，不改页面）', () => { void startCallRecording(); }));
+  }
   // 2026-12-10 第 3 步：站点规则（本机）。核对过的存起来，以后打开接着核对、累积；存的那一版对不上的照实写
   const rl = ruleLines(f, r, { root: p.root, verdict: v, samples, scripts: lead.sc ? [{ url: lead.sc.url, hash: scriptHash(lead.sc.source) }] : [] });
   if (rl.head) out[0] = rl.head;
@@ -7546,6 +7559,12 @@ function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): 
  * 2026-12-10 未知自定义算法第 3 步（用户：「存成候选规则」）：站点规则只存本机（chrome.storage.local），不进仓库。
  * 匹配站点 + 字段；规则是管线 JSON，不存代码。逻辑在 core/site-rules.ts
  */
+/** 记录加密调用时要不要也盯浏览器自带的 btoa（最近点的字段管线里有 Base64 的写法没定） */
+let btoaWanted: string | null = null;
+/** 记到的交给浏览器自带 btoa 的串（调用处的第一个实参；页面换掉了 btoa 的不算） */
+function btoaArgs(): string[] {
+  return nativeCalls.filter((c) => c.what === 'btoa' && c.kind === 'native').flatMap((c) => c.args.filter((a) => a.frame === 0 && a.arg === 0 && typeof a.s === 'string').map((a) => a.s!));
+}
 const RULES_KEY = 'obSiteRules';
 let siteRules: SiteRule[] = [];
 void (async () => { try { siteRules = parseRules((await chrome.storage.local.get(RULES_KEY))[RULES_KEY]); } catch { /* 读不到就当没有规则 */ } })();
@@ -7593,7 +7612,7 @@ function ruleLines(f: WireField, r: NetworkRequestInfo, page: RulePage): { head?
   const line = change === 'created'
     ? provHead(cand ? 'info' : 'ok', '规则', cand ? '存在本机（候选）' : '存在本机', { hint: cand ? '以后打开这个站点会拿新的请求接着核对，看不出来的那处有一次的值定下来就定了' : '下次打开这个站点，点这个字段直接用它核对' })
     : change === 'verified' ? provHead(cand ? 'info' : 'ok', '规则', '本机第 ' + rule.version + ' 版，' + tally, cand ? { hint: '还没定：' + rule.unsure.join('；') } : {})
-      : change === 'promoted' ? provHead('ok', '规则', '本机第 ' + rule.version + ' 版，' + tally + '；之前看不出来的那处这一次的值定下来了')
+      : change === 'promoted' ? provHead('ok', '规则', '本机第 ' + rule.version + ' 版，' + tally + '；之前看不出来的那处这一次定下来了')
         : change === 'updated' ? provHead('warn', '规则', '本机存的第 ' + (rule.version - 1) + ' 版这一页对不上' + (scriptsChanged ? '（写它的脚本换了）' : '') + '，换成这一页的第 ' + rule.version + ' 版' + (cand ? '（候选）' : ''))
           : change === 'failed' ? provHead('warn', '规则', '本机存的第 ' + rule.version + ' 版这一页对不上', { hint: (ruleVerdict ? ruleVerdict.n - ruleVerdict.exact + ' 个请求按它算出的值和线上的不一样；' : '') + (page.root ? '这一页的值也没能合成出全都对上的管线，所以没有改存的规则' : '这一页的请求不够，合成不出新的管线，所以没有改存的规则') })
             : provHead('info', '规则', '本机存的这条已停用');

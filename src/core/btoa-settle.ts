@@ -1,0 +1,84 @@
+/**
+ * 2026-12-10 未知自定义算法第 4 步（原语记录）：管线里一步 Base64 的写法（标准还是 URL 写法、带不带 =）这一页的值看不出来时，
+ * 看页面是不是把这一步的字节交给了浏览器自带的 btoa。
+ *
+ * 记录加密调用时在浏览器自带的 btoa 上下函数调用断点（页面换掉了的不算：那是页面自己的函数），读调用处的第一个实参。
+ * 某个请求的这一步按管线算出的字节（UTF-8 的先转成字节，每个字节一个字符）正好是交给 btoa 的实参：页面这一步用的是 btoa，
+ * btoa 只有一种写法——标准字符表（+ /）、补 =。这一步的 unsure 去掉，写法改成标准的；调用方再整条核对一遍（线上的值要逐字对上）。
+ *
+ * 只定这一步自己的写法。btoa 之后页面要是还改了字符（比如 + 换成 -），那是另外一步：这一页的值里没有这些字符就看不出来，
+ * 以后的请求里出现时，整条核对会对不上（规则照实写对不上），不会当成定了的。
+ */
+import type { IrNode, IrSample } from './algorithm-ir.js';
+import { runPipeline } from './algorithm-ir.js';
+
+/** 字节按每个字节一个字符写成字符串（btoa 收的就是这种） */
+function latin1(x: string, utf8: boolean): string | null {
+  if (!utf8) {
+    for (let i = 0; i < x.length; i++) if (x.charCodeAt(i) > 255) return null;
+    return x;
+  }
+  let out = '';
+  for (const b of new TextEncoder().encode(x)) out += String.fromCharCode(b);
+  return out;
+}
+
+/** 把树里的一个节点换掉（其余的照原样，返回新的树） */
+function replaceNode(n: IrNode, from: IrNode, to: IrNode): IrNode {
+  if (n === from) return to;
+  if (n.op === 'concat') {
+    const parts = n.parts.map((p) => replaceNode(p, from, to));
+    return parts.every((p, i) => p === n.parts[i]) ? n : { ...n, parts };
+  }
+  if ('of' in n) {
+    const of = replaceNode(n.of, from, to);
+    return of === n.of ? n : ({ ...n, of } as IrNode);
+  }
+  return n;
+}
+
+function base64Nodes(n: IrNode, out: Extract<IrNode, { op: 'base64' }>[] = []): Extract<IrNode, { op: 'base64' }>[] {
+  if (n.op === 'base64') out.push(n);
+  if (n.op === 'concat') n.parts.forEach((p) => base64Nodes(p, out));
+  else if ('of' in n) base64Nodes(n.of, out);
+  return out;
+}
+
+export interface BtoaSettled {
+  root: IrNode;
+  /** 定下来的几步（按管线里的先后） */
+  steps: number;
+  /** 哪几个样本（下标）这一步的字节正好交给了 btoa */
+  samples: number[];
+}
+
+/**
+ * root：管线；samples、clocks：和 verifyPipeline 用的一样；btoaArgs：记录到的交给浏览器自带 btoa 的实参。
+ * 没有一步能定下来时返回 null
+ */
+export function settleByBtoa(root: IrNode, samples: IrSample[], clocks: (number | undefined)[], btoaArgs: string[]): BtoaSettled | null {
+  const given = new Set(btoaArgs.filter((a) => a.length > 0));
+  if (!given.size) return null;
+  const open = base64Nodes(root).filter((b) => b.unsure?.length);
+  if (!open.length) return null;
+  const runs = samples.map((s, i) => runPipeline(root, s, { clock: clocks[i] }));
+  let out = root, steps = 0;
+  const hit = new Set<number>();
+  for (const b of open) {
+    const seen: number[] = [];
+    runs.forEach((r, i) => {
+      if ('error' in r) return;
+      const x = r.trace.get(b.of);
+      if (x === undefined) return;
+      const bytes = latin1(x, b.utf8);
+      if (bytes !== null && bytes.length > 0 && given.has(bytes)) seen.push(i);
+    });
+    if (!seen.length) continue;
+    const { unsure: _drop, ...rest } = b;
+    const fixed: IrNode = { ...rest, url: false, pad: true, ev: '页面把这一步的字节交给了浏览器自带的 btoa（标准写法：+ /，补 =）' };
+    out = replaceNode(out, b, fixed);
+    steps++;
+    seen.forEach((i) => hit.add(i));
+  }
+  return steps ? { root: out, steps, samples: [...hit].sort((a, b) => a - b) } : null;
+}

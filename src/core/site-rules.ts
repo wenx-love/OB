@@ -50,11 +50,17 @@ export const ruleId = (origin: string, where: string, path: string): string => o
 
 /** 管线的样子：去掉说明（ev），运行时偏移不算 */
 export function pipelineShape(n: IrNode): string {
-  return JSON.stringify(n, (k, v) => (k === 'ev' ? undefined : k === 'runtime' ? 0 : v));
+  // unsure 只是「这一页看不出来」的记号，不改算法（2026-12-10 第 4 步：记到 btoa 把外层写法定下来的那一页，和候选规则是同一条管线）
+  return JSON.stringify(n, (k, v) => (k === 'ev' || k === 'unsure' ? undefined : k === 'runtime' ? 0 : v));
 }
 
-function stripEv(n: IrNode): IrNode {
-  return JSON.parse(JSON.stringify(n, (k, v) => (k === 'ev' ? undefined : v))) as IrNode;
+function stripEv(n: IrNode, allowed?: string[]): IrNode {
+  // allowed：规则还没定的那几处；管线各步上别的 unsure 记号去掉（规则已经定了的，不因为这一页看不出来又写回去）
+  return JSON.parse(JSON.stringify(n, (k, v) => {
+    if (k === 'ev') return undefined;
+    if (k === 'unsure' && allowed && Array.isArray(v)) { const kept = v.filter((u: unknown) => allowed.includes(u as string)); return kept.length ? kept : undefined; }
+    return v;
+  })) as IrNode;
 }
 
 const settled = (requests: number, unsure: string[]): boolean => requests >= 3 && unsure.length === 0;
@@ -139,7 +145,7 @@ export function applyPage(existing: SiteRule | undefined, page: PageInput): { ru
       ...existing, requests, pages: existing.pages + (add > 0 ? 1 : 0), unsure, status, endpoints: union(existing.endpoints, page.endpoints),
       scripts: page.scripts.length ? page.scripts : existing.scripts, updatedAt: at,
       // 时间那一步的运行时偏移照最近一次的
-      ...(sameShape && page.root ? { pipeline: stripEv(page.root) } : {}),
+      ...(sameShape && page.root ? { pipeline: stripEv(page.root, unsure) } : {}),
     };
     return { rule, change: existing.status === 'candidate' && status === 'confirmed' ? 'promoted' : 'verified' };
   }

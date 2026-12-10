@@ -159,9 +159,10 @@ const WATCH_EXPR: Record<CallRecordWatch['what'], string> = {
   fetch: 'fetch',
   'set-header': 'XMLHttpRequest.prototype.setRequestHeader',
   cookie: "Object.getOwnPropertyDescriptor(Document.prototype, 'cookie').set",
+  btoa: 'btoa',
 };
 export const WATCH_LABEL: Record<CallRecordWatch['what'], string> = {
-  'xhr-open': 'XMLHttpRequest.open', fetch: 'fetch', 'set-header': 'XMLHttpRequest.setRequestHeader', cookie: 'document.cookie 的写入',
+  'xhr-open': 'XMLHttpRequest.open', fetch: 'fetch', 'set-header': 'XMLHttpRequest.setRequestHeader', cookie: 'document.cookie 的写入', btoa: 'btoa',
 };
 /** 停下时看这几个现在是不是页面自己的函数（换掉了没有） */
 const HOOKABLE = ['XMLHttpRequest.prototype.open', 'XMLHttpRequest.prototype.send', 'XMLHttpRequest.prototype.setRequestHeader', 'fetch'];
@@ -185,6 +186,8 @@ function watchCondition(w: CallRecordWatch): string | undefined {
   if (w.what === 'cookie' && names.length) {
     return 'typeof arguments[0] === "string" && (' + names.map((n) => '(arguments[0] >= ' + JSON.stringify(n + '=') + ' && arguments[0] < ' + JSON.stringify(n + '>') + ')').join(' || ') + ')';
   }
+  // btoa：短的串（页面常拿它编码几个字符的标记）不停
+  if (w.what === 'btoa') return 'typeof arguments[0] === "string" && arguments[0].length >= 16';
   return undefined;
 }
 
@@ -885,7 +888,8 @@ export class CallRecorder {
         args: [],
         ...(w.names?.length ? { names: w.names.slice(0, 12) } : {}),
       };
-      const got = await Promise.all(frames.slice(0, WATCH_FRAMES).map((f, i) => this.frameStrings(f, i).catch(() => [] as CallRecordValue[])));
+      // btoa：要的只是交给它的那一串（调用处的实参），只读调用它的那一帧，少停一会
+      const got = await Promise.all(frames.slice(0, w.what === 'btoa' ? 1 : WATCH_FRAMES).map((f, i) => this.frameStrings(f, i).catch(() => [] as CallRecordValue[])));
       // 停在浏览器自带的函数上：第 0 帧这次调用写的实参（闭包里的变量也读得到）放在最前
       if (h.native) {
         const call = await this.callSiteValues(top, w.what).catch(() => [] as CallRecordValue[]);
@@ -895,7 +899,7 @@ export class CallRecorder {
       } else for (const g of got) row.args.push(...g);
       row.read = got.length;
       // 写 Cookie 时也读：看是不是在页面换上去的 XMLHttpRequest 方法里写的
-      const hk = await this.readHooked(top.callFrameId);
+      const hk = w.what === 'btoa' ? [] : await this.readHooked(top.callFrameId);
       if (hk.length) row.hooked = hk;
       row.out = ++this.tick;
       row.paused = Date.now() - began;
