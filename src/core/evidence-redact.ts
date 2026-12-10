@@ -30,16 +30,38 @@ function nameWords(name: string): string[] {
   return name.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z\d]+/).filter(Boolean);
 }
 // 2026-12-09 7a 复核：原来按子串认（/password|pwd|pass|secret|pin/），shipping、pinyin、passport、opinion 都算密码，
-// 密码又压过 keep，名字碰巧这样的算法输入会被抹掉、本地验证用不了。改成按词认；password、passwd、pwd、secret 够特别，连写的（userpassword、clientsecret）也认
+// 密码又压过 keep，名字碰巧这样的算法输入会被抹掉、本地验证用不了。改成按词认。
+// 12-10（DeepSeek 任务 C 找出的漏）：连写的 loginpass、devicepin、clientsecret 认词尾；password、passwd、pwd 在哪都认；
+// 中文名（密码、口令）也认；secretary、bypass、compass、spin 这类普通词不算。名字先按 URL 解码再认（JSON 里的键可能还是 %E5…）
+function plainName(name: string): string {
+  try { return decodeURIComponent(name); } catch { return name; }
+}
 const PASSWORD_WORDS = new Set(['password', 'passwd', 'pwd', 'pass', 'passcode', 'passphrase', 'secret', 'pin', 'pincode']);
-const isPassword = (name: string): boolean => nameWords(name).some((w) => PASSWORD_WORDS.has(w)) || /password|passwd|pwd|secret/i.test(name);
-// 用户名一类：原来只认整个名字（mobileNo、phoneNumber、user_name 的值整段留着）。地址参数、请求体、Cookie 按词认，连写的常见几种也认；
-// 请求头照旧只认整个名字（User-Agent 不是用户名）
-const IDENTITY = /^(username|user|account|phone|mobile|tel|email)$/i;
+const PASSWORD_TAIL = /(pass|passcode|passphrase|pin|pincode|secret)$/;
+const NOT_PASSWORD = new Set(['bypass', 'compass', 'trespass', 'surpass', 'overpass', 'underpass', 'spin', 'kingpin', 'hairpin', 'tailspin']);
+const isPassword = (raw: string): boolean => {
+  const name = plainName(raw);
+  return /password|passwd|pwd|passcode|passphrase|pincode|密码|口令/i.test(name)
+    || nameWords(name).some((w) => PASSWORD_WORDS.has(w) || (PASSWORD_TAIL.test(w) && !NOT_PASSWORD.has(w)));
+};
+// 用户名一类：原来只认整个名字（mobileNo、phoneNumber、user_name 的值整段留着），现在按词认，连写的常见几种和中文名也认。
+// 请求头里 user、mobile 只在最后一个词才算（X-User、X-Mobile 算；User-Agent、X-Mobile-Version 不算）
 const IDENTITY_WORDS = new Set(['username', 'user', 'uname', 'account', 'acct', 'phone', 'mobile', 'tel', 'cellphone', 'email', 'mail']);
-const isIdentity = (name: string, area: Area): boolean => (area === 'header'
-  ? IDENTITY.test(name)
-  : nameWords(name).some((w) => IDENTITY_WORDS.has(w)) || /username|phone|mobile|email/i.test(name));
+const IDENTITY_TEXT = /username|phone|email|mobile|手机|电话|邮箱|邮件|账号|帐号|账户|帐户|用户名/i;
+// 连写的：account、uname、mail 在哪都算（认错只是把没 keep 的值截成 3***2），tel 只认词尾（hotel、intel 除外），user 认词头词尾
+const IDENTITY_TAIL = /(mail|account|acct|user|uname)$/;
+const IDENTITY_RUN = (w: string): boolean => /account|acct|uname|mail/.test(w) || (/tel$/.test(w) && !/^(hotel|intel|motel)$/.test(w)) || /^user|user$/.test(w);
+const isIdentity = (raw: string, area: Area): boolean => {
+  const name = plainName(raw);
+  const words = nameWords(name);
+  if (area === 'header') {
+    const last = words[words.length - 1];
+    return /[\u4e00-\u9fff]/.test(name) ? IDENTITY_TEXT.test(name)
+      : words.some((w, i) => w === 'user' || w === 'mobile' ? i === words.length - 1 || (w === 'mobile' && /^(no|num|number)$/.test(words[i + 1])) : IDENTITY_WORDS.has(w) || /username|phone|email/.test(w))
+        || (last !== undefined && IDENTITY_TAIL.test(last) && last !== 'user');
+  }
+  return IDENTITY_TEXT.test(name) || words.some((w) => IDENTITY_WORDS.has(w) || IDENTITY_RUN(w));
+};
 const PRIVATE_HEADER = /^cookie$|token|session|auth|api[-_]?key/i;
 // 像令牌的长值：标准、URL 写法的 Base64 和 JWT（. 分段）都算；= 只在末尾
 const BASE64 = /^[A-Za-z0-9+/_.-]+={0,2}$/;
@@ -156,8 +178,9 @@ function contentTypeOf(headers: Fields | null | undefined): string {
 /** keep.header 可保留原始 Cookie 头，但其中明确命名的密码槽仍服从密码规则。 */
 function keptCookieHeader(value: string): string {
   return value.split(';').map(pair => {
-    const eq = pair.indexOf('=');
-    return eq >= 0 && isPassword(pair.slice(0, eq).trim()) ? pair.slice(0, eq + 1) + PASSWORD_MARK : pair;
+    let eq = pair.indexOf('='), sep = 1;
+    if (eq < 0) { eq = pair.search(/%3d/i); sep = 3; }
+    return eq >= 0 && isPassword(pair.slice(0, eq).trim()) ? pair.slice(0, eq + sep) + PASSWORD_MARK : pair;
   }).join(';');
 }
 
