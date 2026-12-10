@@ -323,6 +323,18 @@ function watchCondition(w) {
   if (w.what === "btoa") return 'typeof arguments[0] === "string" && arguments[0].length >= 16';
   return void 0;
 }
+const PRIMS = [
+  { what: "sort", expr: "Array.prototype.sort", label: "Array.prototype.sort" },
+  { what: "join", expr: "Array.prototype.join", label: "Array.prototype.join" },
+  { what: "btoa", expr: "btoa", label: "btoa" },
+  { what: "Date", expr: "Date", label: "new Date" },
+  { what: "Date.now", expr: "Date.now", label: "Date.now" },
+  { what: "encodeURIComponent", expr: "encodeURIComponent", label: "encodeURIComponent" },
+  { what: "fromCharCode", expr: "String.fromCharCode", label: "String.fromCharCode" },
+  { what: "charCodeAt", expr: "String.prototype.charCodeAt", label: "String.prototype.charCodeAt" }
+];
+const PRIM_PER_CALL = 4;
+const PRIM_ROWS_MAX = 80;
 function mergeWatches(ws) {
   const by = /* @__PURE__ */ new Map();
   for (const w of ws) {
@@ -441,6 +453,12 @@ class CallRecorder {
   memSeen = /* @__PURE__ */ new Map();
   /** 记录着的时候关了浏览器缓存（停止时打开） */
   cacheOff = false;
+  /** 原语断点（见 PRIMS）：哪一个、是不是浏览器自带的 */
+  pbps = /* @__PURE__ */ new Map();
+  /** 进了还没返回的写字段的调用（函数、那一行），原语记在最里面那一次下 */
+  primOpen = [];
+  primCount = /* @__PURE__ */ new Map();
+  primRows = 0;
   /** 停在浏览器自带的函数上时取调用处的实参用的源码（按脚本编号，最近几份；太大的记 null 不取） */
   sources = /* @__PURE__ */ new Map();
   /**
@@ -531,6 +549,8 @@ class CallRecorder {
     if (this.active) await this.stop("重新开始");
     this.plan = plan;
     this.bps.clear();
+    this.pbps.clear();
+    this.primOpen = [];
     this.open.clear();
     this.recent.clear();
     this.muted.clear();
@@ -781,6 +801,12 @@ class CallRecorder {
       this.busy = this.busy.then(() => this.handleWasm(params, wasmHits.map((h) => this.wasmBps.get(h)), !foreign2, gen));
       return !foreign2;
     }
+    const prim = hits.filter((h) => this.pbps.has(h));
+    if (prim.length) {
+      const foreign2 = hits.some((h) => !this.pbps.has(h) && !this.retired.has(h));
+      this.busy = this.busy.then(() => this.handlePrim(params, this.pbps.get(prim[0]), !foreign2, gen));
+      return !foreign2;
+    }
     const watched = hits.filter((h) => this.wbps.has(h));
     if (watched.length) {
       const foreign2 = hits.some((h) => !this.wbps.has(h) && !this.bps.has(h) && !this.retired.has(h));
@@ -829,6 +855,10 @@ class CallRecorder {
             const l = this.open.get(bp.point) ?? [];
             l.push(row);
             this.openAt.set(row, { depth: stack.length, fn: frameFn(top) });
+            if (p.prims) {
+              this.primOpen.push({ fn: frameFn(top), row });
+              if (this.primOpen.length === 1) await this.armPrims(top.callFrameId);
+            }
             if (l.length > 64) this.push(l.shift());
             this.open.set(bp.point, l);
           } else this.push(row);
@@ -839,6 +869,11 @@ class CallRecorder {
             row = await this.readEntry(params, bp.point, p);
           }
           await this.readReturn(top, row);
+          if (p.prims) {
+            const k = this.primOpen.findIndex((x) => x.row === row);
+            if (k >= 0) this.primOpen.splice(k, 1);
+            if (!this.primOpen.length) await this.disarmPrims();
+          }
           await this.resolveCallees(top, bp.point, p);
           this.push(row);
           if (p.kind === "traced" && bp.point >= this.initial) {
@@ -990,6 +1025,86 @@ class CallRecorder {
    * 停在盯着的函数上：记调用栈（第 0 帧是调用它的代码）和前几帧里的字符串（arguments 和局部变量，含数组、arguments 里的；只读）。
    * 不读它自己的参数（浏览器自带的函数没有 JS 的帧）：要的地址、请求头名、Cookie 名由条件、请求本身给出
    */
+  /** 写字段的函数进入了：在 PRIMS 上下断点（在这一帧里取这些函数，页面换掉了的取到的是页面的） */
+  async armPrims(callFrameId) {
+    if (!callFrameId || this.pbps.size) return;
+    this.primCount.clear();
+    this.primRows = 0;
+    for (let i = 0; i < PRIMS.length; i++) {
+      try {
+        const r = await this.send("Debugger.evaluateOnCallFrame", { callFrameId, expression: PRIMS[i].expr, throwOnSideEffect: true, silent: true, objectGroup: GROUP });
+        const o = r?.result;
+        if (r?.exceptionDetails || !o?.objectId || o.type !== "function") continue;
+        const loc = await this.locationOf(o.objectId);
+        const bp = await this.send("Debugger.setBreakpointOnFunctionCall", { objectId: o.objectId });
+        const id = String(bp?.breakpointId ?? "");
+        if (id) this.pbps.set(id, { prim: i, native: !loc });
+      } catch {
+      }
+    }
+    void this.send("Runtime.releaseObjectGroup", { objectGroup: GROUP }).catch(() => void 0);
+  }
+  async disarmPrims(only) {
+    const ids = [...this.pbps].filter(([, b]) => only === void 0 || b.prim === only).map(([id]) => id);
+    for (const id of ids) {
+      this.retire(id);
+      this.pbps.delete(id);
+    }
+    if (only === void 0) this.primOpen = [];
+    await Promise.all(ids.map((id) => this.send("Debugger.removeBreakpoint", { breakpointId: id }).catch(() => void 0)));
+  }
+  /** 停在一个原语上：调用栈里有进了还没返回的写字段的函数才记（它抛了异常没返回时都撤掉） */
+  async handlePrim(params, b, resume2, gen) {
+    const began = Date.now();
+    try {
+      const frames = Array.isArray(params.callFrames) ? params.callFrames : [];
+      const top = frames[0];
+      if (!this.active || !top) return;
+      const fns = new Set(frames.map(frameFn));
+      const owner = [...this.primOpen].reverse().find((x) => fns.has(x.fn));
+      if (!owner || this.primRows >= PRIM_ROWS_MAX) {
+        await this.disarmPrims();
+        return;
+      }
+      const n = (this.primCount.get(b.prim) ?? 0) + 1;
+      this.primCount.set(b.prim, n);
+      this.primRows++;
+      const pr = PRIMS[b.prim];
+      const exprs = await this.callSiteExprs(top);
+      const args = exprs ? await this.callSiteValues(top, "fetch").catch(() => []) : [];
+      const row = {
+        seq: ++this.seq,
+        time: Date.now(),
+        point: -1,
+        in: ++this.tick,
+        label: pr.label + (b.native ? "" : "（页面换上去的）"),
+        kind: "prim",
+        what: pr.what,
+        frames: frames.slice(0, 4).map(frameOf),
+        args,
+        within: owner.row.seq,
+        ...exprs ? { argc: exprs.length } : {},
+        ...b.native ? {} : { note: "hook" }
+      };
+      row.out = ++this.tick;
+      row.paused = Date.now() - began;
+      this.push(row);
+      if (n >= PRIM_PER_CALL) await this.disarmPrims(b.prim);
+    } catch (e) {
+      this.hooks.log("warn", "记录加密调用：读这次调用时出错：" + String(e?.message ?? e).slice(0, 160));
+    } finally {
+      if (resume2) await this.resumeIf(gen);
+      this.pausedTotal += Date.now() - began;
+    }
+  }
+  /** 停在调用处时这次调用写的实参（表达式原文）；取不到源码时 null */
+  async callSiteExprs(frame) {
+    const scriptId = String(frame?.location?.scriptId ?? "");
+    if (!scriptId) return null;
+    const s = await this.sourceOf(scriptId);
+    if (!s) return null;
+    return callArgsAt(s.src, offsetAt(s.src, s.starts, Number(frame.location.lineNumber ?? 0), Number(frame.location.columnNumber ?? 0)));
+  }
   async handleWatch(params, hit, resume2, gen) {
     const began = Date.now();
     try {
@@ -1400,10 +1515,12 @@ class CallRecorder {
       clearTimeout(this.stopTimer);
       this.stopTimer = null;
     }
-    const ids = [...this.bps.keys(), ...this.wbps.keys(), ...this.wasmBps.keys()];
+    const ids = [...this.bps.keys(), ...this.wbps.keys(), ...this.wasmBps.keys(), ...this.pbps.keys()];
     for (const id of ids) this.retire(id);
     this.bps.clear();
     this.wbps.clear();
+    this.pbps.clear();
+    this.primOpen = [];
     this.wasmBps.clear();
     const stale = /* @__PURE__ */ new Set();
     for (const b of this.wasmAt.values()) if (this.wasmStale.has(b.sid)) {
@@ -1438,9 +1555,11 @@ class CallRecorder {
     if (reason.startsWith("page")) {
       for (const [id, b] of [...this.bps]) if (!b.byUrl) this.bps.delete(id);
       for (const b of this.wasmAt.values()) this.wasmStale.add(b.sid);
-      const old = [...this.wbps.keys()];
+      const old = [...this.wbps.keys(), ...this.pbps.keys()];
       for (const id of old) this.retire(id);
       this.wbps.clear();
+      this.pbps.clear();
+      this.primOpen = [];
       this.watchArmed = false;
       if (old.length) this.busy = this.busy.then(() => Promise.all(old.map((id) => this.send("Debugger.removeBreakpoint", { breakpointId: id }).catch(() => void 0))).then(() => void 0));
       this.hookedNow = null;
@@ -1455,6 +1574,8 @@ class CallRecorder {
     this.bps.clear();
     this.wbps.clear();
     this.wasmBps.clear();
+    this.pbps.clear();
+    this.primOpen = [];
     if (reason.startsWith("页面")) for (const b of this.wasmAt.values()) this.leftovers.add(b.sid, [b.col]);
     this.wasmAt.clear();
     this.wasmStale.clear();

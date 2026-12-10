@@ -25922,7 +25922,8 @@ function onCallRecordResponse(msg) {
 }
 function onCallRecordEvent(ev) {
   if (ev.kind === "call-record-rows") {
-    for (const row of ev.rows) (row.kind === "native" || row.kind === "hook" ? nativeCalls : cryptoCalls).push(row);
+    for (const row of ev.rows) (row.kind === "prim" ? primCalls : row.kind === "native" || row.kind === "hook" ? nativeCalls : cryptoCalls).push(row);
+    if (primCalls.length > PRIM_CALLS_MAX) primCalls.splice(0, primCalls.length - PRIM_CALLS_MAX);
     for (const row of ev.rows) if (row.mem?.length) addWasmMem(row);
     for (const row of ev.rows) if (row.kind === "native" && (row.what === "set-header" || row.what === "cookie")) void seedFromNative(row);
     if (cryptoCalls.length > CRYPTO_CALLS_MAX) cryptoCalls.splice(0, cryptoCalls.length - CRYPTO_CALLS_MAX);
@@ -26498,7 +26499,7 @@ async function startCallRecording() {
         if (!fn) return;
         const tp = tracedPoint(sc, d, fn, "写「" + seedField + "」的函数 " + (fn.name || "(匿名函数)") + "（" + shortUrl(sc.url) + "）");
         const pre = list22[k]?.pre, chain = list22[k]?.chain;
-        if (tp && !seeds.some((x) => x.key === tp.key)) seeds.push({ ...tp, depth: 0, ...pre?.length ? { pre } : {}, ...chain?.length ? { chain } : {} });
+        if (tp && !seeds.some((x) => x.key === tp.key)) seeds.push({ ...tp, point: { ...tp.point, prims: true }, depth: 0, ...pre?.length ? { pre } : {}, ...chain?.length ? { chain } : {} });
       });
     }
     const points = [];
@@ -26531,7 +26532,7 @@ async function startCallRecording() {
     const selReq = reqSelected ? requests.find((x) => x.requestId === reqSelected) : void 0;
     const wf = watchFor ?? (selReq ? { field: "", watches: watchesFor(selReq) } : null);
     const watches = wf && !(sf && sf.field === wf.field && sf.seeds.length) ? [...wf.watches] : [];
-    if (btoaWanted && !watches.some((w) => w.what === "btoa")) watches.push({ what: "btoa" });
+    if (btoaWanted && !seeds.length && !watches.some((w) => w.what === "btoa")) watches.push({ what: "btoa" });
     if (!points.length && !seeds.length && !watches.length && !(wasmPanel?.count() ?? 0)) {
       callRec.note = !scripts.length ? "还没有脚本（先点「连接」，再打开页面）" : "在 " + scripts.length + " 个脚本里没认出加密函数（CryptoJS 的入口、名字像摘要 / 加密 / 签名的函数、含摘要常量的函数都没有）" + (sf ? "，「" + sf.field + "」也没找到可以开始追的写入位置" : "。先点一个加密字段：找到它的写入位置后再开始记录，会从写它的函数往里追");
       return;
@@ -28656,6 +28657,8 @@ function pipelineLines(lead, f, r) {
     if (ev) row.title = ev;
   });
   out.push(box);
+  const pl = primLine(r);
+  if (pl) out.push(pl);
   const b64Open = !st && v.unsure.some((u) => /Base64/.test(u));
   if (b64Open) {
     btoaWanted = f.field;
@@ -28681,9 +28684,33 @@ function pipelineLines(lead, f, r) {
   });
   return out;
 }
+const primCalls = [];
+const PRIM_CALLS_MAX = 600;
+function primLine(r) {
+  const near = primCalls.filter((c) => c.time <= r.time + 1e3 && r.time - c.time < 1e4);
+  if (!near.length) return null;
+  const last = near[near.length - 1].within;
+  const group = near.filter((c) => c.within === last).sort((a, b) => a.seq - b.seq);
+  const short = (s) => JSON.stringify(s.length > 24 ? s.slice(0, 24) : s).replace(/"$/, s.length > 24 ? '…"' : '"');
+  const one = (c) => {
+    const a = c.args.find((x) => x.frame === 0 && x.arg === 0 && typeof x.s === "string");
+    const how = c.what === "sort" && c.argc === 0 ? "（没传比较函数：按字典序）" : "";
+    return c.label + (a?.s !== void 0 ? "(" + short(a.s) + ")" : "") + how;
+  };
+  const parts = [];
+  for (const c of group) {
+    const t = one(c), prev = parts[parts.length - 1];
+    if (prev && prev.text.split("(")[0] === t.split("(")[0] && c.what !== "btoa" && c.what !== "join") prev.n++;
+    else parts.push({ text: t, n: 1 });
+  }
+  const counts = /* @__PURE__ */ new Map();
+  for (const c of group) counts.set(c.what, (counts.get(c.what) ?? 0) + 1);
+  const capped = [...counts.values()].some((n) => n >= 4) ? "（同一个函数调用多的只记了前 4 次）" : "";
+  return provLine("info", "写这个字段时页面调用的浏览器自带函数（按先后）：" + parts.map((p) => p.text + (p.n > 1 ? " ×" + p.n : "")).join(" → ") + capped);
+}
 let btoaWanted = null;
 function btoaArgs() {
-  return nativeCalls.filter((c) => c.what === "btoa" && c.kind === "native").flatMap((c) => c.args.filter((a) => a.frame === 0 && a.arg === 0 && typeof a.s === "string").map((a) => a.s));
+  return [...nativeCalls.filter((c) => c.what === "btoa" && c.kind === "native"), ...primCalls.filter((c) => c.what === "btoa" && c.note !== "hook")].flatMap((c) => c.args.filter((a) => a.frame === 0 && a.arg === 0 && typeof a.s === "string").map((a) => a.s));
 }
 const RULES_KEY = "obSiteRules";
 let siteRules = [];
@@ -29125,6 +29152,7 @@ async function showFieldProvenance(r, f, out) {
     const xl = await xorLeadFor(r, f);
     if (seq !== provSeq) return;
     if (xl) {
+      if (xl.w && xl.sc) traceSeedsFor = { field: f.field, header: f.where === "header", seeds: [{ sc: xl.sc, start: xl.w.at, end: xl.w.at + 1 }], scan: [xl.sc], value: f.value };
       lines.push(...xorLeadLines(r, f, xl));
       out.replaceChildren(...lines);
       return;
@@ -33301,6 +33329,7 @@ function handlePageReset(reason) {
   clearRequests(keep);
   cryptoCalls.length = 0;
   nativeCalls.length = 0;
+  primCalls.length = 0;
   if (callRec.active) callRec.hooked = "";
   recentValuesKept = null;
   pageDocsKept = null;
@@ -33466,6 +33495,7 @@ globalThis.__obRecoverPanel = {
     }) })) };
   },
   /** 停在浏览器自带的函数上记到的调用（只有形状：帧数、读到几个字符串、换掉了几个方法、条件里的名字） */
+  primCalls: () => primCalls.map((c) => ({ what: c.what, label: c.label, within: c.within, argc: c.argc, strings: c.args.length, paused: c.paused ?? 0 })),
   nativeCalls: () => nativeCalls.map((c) => ({ kind: c.kind, what: c.what, time: c.time, frames: c.frames.length, top: c.frames.slice(0, 4).map((f) => (f.url ? "url" : "nourl") + ":" + (f.functionName || "(anon)").length), read: c.read ?? 0, strings: c.args.length, hooked: c.hooked?.length ?? 0, names: c.names ?? [], paused: c.paused ?? 0 })),
   callRecordState: () => ({ ...callRec, trace: recPoints.map((m, i) => ({ i, label: m.label, kind: m.kind, ok: m.ok, depth: m.depth, standard: m.standard ?? null, resolved: m.resolved ?? null, pending: m.pending?.length ?? 0, kids: m.kids, unlisted: m.unlisted, muted: m.muted ?? null })), calls: cryptoCalls.map((c) => ({ seq: c.seq, time: c.time, point: c.point, in: c.in ?? 0, out: c.out ?? 0, label: c.label, kind: c.kind, what: c.what, frames: c.frames.length, read: c.read ?? 0, args: c.args.length, ret: c.ret ? c.ret.s !== void 0 ? "s" + c.ret.s.length : "h" + (c.ret.h ?? "").length : null, note: c.note ?? null, paused: c.paused ?? 0 })) }),
   // Phase 5：当前的命名证据与计划（只含字段名、请求、长度与匹配方式，不含原值）
