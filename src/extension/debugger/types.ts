@@ -1,5 +1,5 @@
 import type { VmTraceRow, ReaderParts } from '../../core/vm-trace-page.js';
-import type { ChallengeRoundMeta } from '../../core/ruishu-round.js';
+import type { ChallengeRoundMeta, ObservedRequest } from '../../core/ruishu-round.js';
 /**
  * CDP 调试器类型定义
  */
@@ -152,6 +152,17 @@ export interface DebuggerPanelMessage {
     | { kind: 'network-challenge-script'; requestId: string; url: string; documentURL: string; status: number; source: string; truncated?: boolean;
         /** 2026-12-07 指令 B：加载它的文档的 loaderId（和挑战页的对上才算同一轮） */
         loaderId?: string }
+    /**
+     * 2026-12-09 用户（瑞数导出改成两段）：412 之后同一个框架里的下一次加载（第 2 段）。from 是 412 文档的 loaderId，loaderId 是这次加载的。
+     * start：文档请求发出（linked：是 412 那一页自己发起的、没有用户手势、一分钟内；不是时 why）；doc：返回到了（200 的 HTML 收完才带 html 和返回头、Cookie）；
+     * script：这次加载的外链脚本（pending：请求发出了还没取到；dropped：没取的原因）；request：这次加载里的请求，只有名字
+     */
+    | { kind: 'round-stage2-start'; from: string; loaderId: string; url: string; linked: boolean; why?: string; initiatorType: string; requestedAt: number }
+    | { kind: 'round-stage2-doc'; from: string; loaderId: string; status: number; mimeType: string; html?: string; truncated?: boolean; meta?: ChallengeRoundMeta; why?: string;
+        /** 返回到的地址（重定向之后最后那一个；start 里的是一开始请求的地址） */
+        url?: string }
+    | { kind: 'round-stage2-script'; from: string; loaderId: string; order: number; url: string; source?: string; dropped?: string; pending?: boolean }
+    | { kind: 'round-stage2-request'; from: string; loaderId: string; request: ObservedRequest }
     /** 2026-12-04：请求实际带上的 Cookie（Network.requestWillBeSentExtraInfo；HttpOnly 的不带：页面脚本读写不到） */
     | { kind: 'network-request-extra'; requestId: string; cookies: { name: string; value: string }[]; httpOnly?: string[]; headers?: { name: string; value: string }[]; httpOnlyAt?: number[] }
     /** 页面刷新、导航或调试器断开：旧 scriptId 全部失效（reason 以 page 开头表示页面换了文档） */

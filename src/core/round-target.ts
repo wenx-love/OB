@@ -5,22 +5,59 @@
 interface NamedFile { name: string }
 
 /**
- * 2026-12-09 用户：一轮的五个文件用人能看懂的名字（原来是 seed.html、seed.header、challenge.js、round.json、round.secret.json）。
- * iv8 的 main.py 同日改成两套都认：目录里有 meta 那个名字就按这一套读，有 round.json 就按原来那套读（早先导出的、自己抓的轮次目录）。
+ * 2026-12-09 用户（两段导出那张卡）：一个目录一次导完两段——第 1 段是 412 和它 r='m' 的外链，第 2 段是同一次页面打开里接着来的 200 和它加载的脚本。
+ * round.json 是索引（stage1、stage2 列出各段的文件），iv8 的 main.py 按它读；脚本用「三位编号_地址里的文件名」（scriptFileName）。
+ * 同日早些时候用过一套中文名（412返回的HTML.html、412返回头.txt、挑战JS.js、这一轮的说明.json、种子Cookie值-含凭据.json），这张卡换成下面这套。
  * 名字只在这里写一次，写盘、自检、界面上的提示都用它
  */
 export const ROUND_FILE = {
-  /** 412 的响应体原样（原来叫 seed.html） */
-  html: '412返回的HTML.html',
-  /** 412 的返回头，Set-Cookie 的值打了码（原来叫 seed.header） */
-  header: '412返回头.txt',
-  /** 412 页 r='m' 外链的源码，同一次加载拿到的（原来叫 challenge.js） */
-  bundle: '挑战JS.js',
-  /** 这一轮的元数据，没有 Cookie 原值；iv8 有它才复放，所以最后写（原来叫 round.json） */
-  meta: '这一轮的说明.json',
-  /** 种子 Cookie 的原值（凭据）（原来叫 round.secret.json） */
-  secret: '种子Cookie值-含凭据.json',
+  /** 412 的响应体原样（最早叫 seed.html） */
+  html: '412.html',
+  /** 412 的返回头，Set-Cookie 的值打了码（最早叫 seed.header） */
+  header: '412.headers.txt',
+  /** 第 2 段：接着那次加载返回的 200 的 HTML（只有文档的 HTML，不存接口的返回） */
+  html2: '200.html',
+  /** 第 2 段：200 的返回头，Set-Cookie 的值打了码 */
+  header2: '200.headers.txt',
+  /** 索引和元数据，没有 Cookie 原值；iv8 有它才复放，所以最后写 */
+  meta: 'round.json',
+  /** Cookie 的原值（凭据），只在这个文件里 */
+  secret: 'round.secret.json',
+  /** 给人看的说明：两段各有什么、第 2 段缺了为什么、截断了什么 */
+  readme: '说明.md',
 } as const;
+
+/** 文件名里不能有的字符（Windows 也要能建） */
+const BAD_NAME_CHARS = /[<>:"/\\|?*\u0000-\u001f\u007f]/g;
+/**
+ * 第 n 个脚本（从 1 数，第 1 段的挑战 JS 是 1）的文件名：三位编号 + 下划线 + 地址里的文件名（真名）。
+ * 文件名按地址最后一段取（%xx 还原），不能放进文件名的字符换成下划线，太长的截短（留扩展名），不以 .js / .mjs 结尾的补 .js；
+ * 地址里没有文件名（以「/」结尾）的叫 script.js
+ */
+export function scriptFileName(n: number, url: string): string {
+  let path = url;
+  try { path = new URL(url).pathname; } catch { path = url.split(/[?#]/)[0]; }
+  let base = path.slice(path.lastIndexOf('/') + 1);
+  try { base = decodeURIComponent(base); } catch { /* 不是合法的 %xx：照原样 */ }
+  base = base.replace(BAD_NAME_CHARS, '_').replace(/[. ]+$/, '');
+  if (!base) base = 'script';
+  if (!/\.m?js$/i.test(base)) base += '.js';
+  if (base.length > 100) {
+    const ext = /\.m?js$/i.exec(base)![0];
+    base = base.slice(0, 100 - ext.length) + ext;
+  }
+  return String(n).padStart(3, '0') + '_' + base;
+}
+/** 第 2 段的脚本最多导出这么多个、合起来这么多字节（UTF-8），多的不导出，说明.md 写明（2026-12-09 用户） */
+export const STAGE2_MAX_SCRIPTS = 20;
+export const STAGE2_MAX_BYTES = 20 * 1024 * 1024;
+/** 第 2 段的文档要在 412 返回之后这么久之内请求，才算同一次页面打开（挑战脚本算完 Cookie 就重新打开，不会等这么久） */
+export const STAGE2_WINDOW_MS = 60_000;
+/** 第 2 段没导出的脚本的原因（后台抓的时候、拼的时候用同一句） */
+export const STAGE2_CAP_COUNT = '第 2 段的脚本超过 ' + STAGE2_MAX_SCRIPTS + ' 个，没导出';
+export const STAGE2_CAP_BYTES = '第 2 段的脚本合起来超过 20 MB，没导出';
+/** 一轮里脚本文件的名字（scriptFileName 写出来的样子） */
+export const SCRIPT_FILE_RE = /^(\d{3})_[^<>:"/\\|?*\u0000-\u001f\u007f]+\.m?js$/i;
 
 /**
  * 所选目录下的相对路径、给 iv8 的运行提示。所选目录本身就叫 js_reverse_cache 时不再套一层；
@@ -38,14 +75,14 @@ export function exportTarget(rootName: string, dir: string): { subdirs: string[]
 }
 
 /**
- * 写文件的顺序：说明文件（ROUND_FILE.meta，原来的 round.json）最后写（cf 低 5）。iv8 要它才复放：写到一半中断（关了窗口、面板又交来一轮），
+ * 写文件的顺序：索引（ROUND_FILE.meta，round.json）最后写（cf 低 5）。iv8 要它才复放：写到一半中断（关了窗口、面板又交来一轮），
  * 目录里没有它，iv8 直接报错，不会拿一个缺种子 Cookie 值的目录不出声地复放
  */
 export function writeOrder<T extends NamedFile>(files: T[]): T[] {
   return [...files.filter((f) => f.name !== ROUND_FILE.meta), ...files.filter((f) => f.name === ROUND_FILE.meta)];
 }
 
-/** 写完的提醒：哪些文件含凭据（ROUND_FILE.secret；种子值也出现在 412 的 HTML、挑战 JS 里时还有它们） */
+/** 写完的提醒：哪些文件含凭据（ROUND_FILE.secret；种子值也出现在 412 的 HTML、脚本里时还有它们） */
 export function credentialWarning(files: (NamedFile & { secret?: boolean })[]): string {
   const names = files.filter((f) => f.secret).map((f) => f.name);
   return names.join('、') + ' 含种子 Cookie 的原值（凭据），别随目录一起分享';

@@ -30,12 +30,21 @@
  *   - 412 发了同名的（收没收都算）就绝不用请求里那个：被拒的名字不再从请求补，请求带的值不一样也不阻断，写进 warnings；
  *   - 提示文字：「被浏览器拒收（<name>）：已记录，复放时不使用」。
  *
- * 2026-12-09 用户：五个文件改成人能看懂的名字（round-target.ts 的 ROUND_FILE），iv8 的 main.py 新旧两套都认：
- *   seed.html → 412返回的HTML.html、seed.header → 412返回头.txt、challenge.js → 挑战JS.js、round.json → 这一轮的说明.json、
- *   round.secret.json → 种子Cookie值-含凭据.json。上面和下面注释里的旧名字指的是同一个文件；界面上的提示都用新名字
+ * 2026-12-09 用户：五个文件改成人能看懂的名字；同日的两段导出那张卡又换成 round-target.ts 的 ROUND_FILE 那一套：
+ *   seed.html → 412.html、seed.header → 412.headers.txt、challenge.js → 001_<真名>.js、round.json、round.secret.json，另加 说明.md。
+ *   上面和下面注释里的旧名字指的是同一个文件；界面上的提示都用新名字。
+ *
+ * 2026-12-09 用户（两段导出那张卡）：「把两段整合成一轮，插件只负责抓 + 落盘」。
+ *   - 第 2 段：412 之后同一个框架里接着来的那次加载（200.html、200.headers.txt、它加载的脚本 002_… 起，按加载顺序编号）；
+ *   - round.json 变索引，旧字段照留：stage1 { html, header, scripts }、stage2 { state, html, header, scripts … }、
+ *     status { stage1: 412, stage2: 200 }（原来的数字 status 就是现在的 status.stage1）、observedRequests（第 2 段看到的请求，只有名字）、reproContract: 3；
+ *   - 硬约束：两段必须是同一次页面打开（cdp-client 认：412 之后同一个框架的下一次加载，是这一页自己发起的、没有用户手势、一分钟内），跨次不拼；
+ *     凭据只在 round.secret.json，412.headers.txt、200.headers.txt、round.json、200.html、说明.md 都不许出现原值（8 字符片段）；
+ *     第 2 段脚本最多 20 个、合起来 20 MB，多的不导出、说明.md 写明；200.html 只存文档的 HTML；
+ *     抓不到第 2 段时只导第 1 段，stage2 写 state: "missing" 和原因
  */
 import { parseCode } from './parser.js';
-import { ROUND_FILE as F } from './round-target.js';
+import { ROUND_FILE as F, scriptFileName, STAGE2_MAX_SCRIPTS, STAGE2_MAX_BYTES, STAGE2_WINDOW_MS, STAGE2_CAP_COUNT, STAGE2_CAP_BYTES } from './round-target.js';
 import { parseSetCookie, setCookieAttrs, isDeletion, defaultPath, type SetCookie } from './set-cookie.js';
 import { lastEntryCall } from './challenge-page.js';
 export { parseSetCookie } from './set-cookie.js';
@@ -68,22 +77,65 @@ export interface ChallengeRoundMeta {
 export interface RoundSeed { url: string; status: number; html: string; truncated?: boolean; meta?: ChallengeRoundMeta | null }
 export interface RoundBundle { url: string; loaderId?: string | null; source: string; truncated?: boolean }
 
+/**
+ * 第 2 段看到的一个请求，只有名字，不记值（2026-12-09 用户）。path 是地址的路径（「;」带的路径参数去掉：里面可能是会话号）；
+ * paramNames：查询参数的名字；headerNames：请求头的名字（页面设的和浏览器加的，Cookie 不在里面）；bodyNames：正文是表单或 JSON 对象时，字段的名字
+ */
+export interface ObservedRequest { method: string; type: string; host: string; path: string; paramNames: string[]; headerNames: string[]; bodyNames?: string[] }
+/** 第 2 段加载的一个外链脚本：order 是请求发出的先后；dropped：没抓（超过上限、加载失败……）的原因；pending：导出时还没加载完 */
+export interface Stage2Script { order: number; url: string; source?: string; truncated?: boolean; dropped?: string; pending?: boolean }
+/**
+ * 第 2 段：cdp-client 在 412 之后同一个框架里的下一次加载上抓到的（面板按 412 的 loaderId 存，导出时交给 buildRound）。
+ * linked：这次加载是 412 那一页自己发起的（发起方不是 other、没有用户手势、412 返回后一分钟内）；不是时 why 写为什么
+ */
+export interface RoundStage2 {
+  /** 412 文档的 loaderId */
+  from: string;
+  loaderId: string;
+  url: string;
+  linked: boolean;
+  why?: string;
+  initiatorType: string;
+  requestedAt: number;
+  /** 文档到了（返回头）才有；html 在正文收完、是 HTML 时才有；url：返回到的地址（经过重定向时是最后那一个，上面的 url 是一开始请求的） */
+  doc?: { status: number; mimeType: string; html?: string; truncated?: boolean; meta?: ChallengeRoundMeta | null; why?: string; url?: string };
+  scripts: Stage2Script[];
+  requests: ObservedRequest[];
+}
+
 export type SeedSource = 'response' | 'request';
+/** 一个 Cookie 的记号：名字、长度、sha256，没有值 */
+export interface CookieMark { name: string; valueChars: number; valueSha256: string; httpOnly?: boolean }
+/** round.json 里的一个脚本 */
+export interface RoundScript { file: string; url: string; bytes: number; sha256: string }
+export type RoundStage2Json =
+  | { state: 'ok'; url: string; html: typeof F.html2; header: typeof F.header2; scripts: RoundScript[];
+      /** 没导出的脚本和原因；truncated：有超过上限（20 个、20 MB）没导出的 */
+      dropped: { url: string; why: string }[]; truncated: boolean;
+      /** 200 用 Set-Cookie 发的；newCookies：200 的请求比 412 的请求多带的（或换了值的）、种子之外的 Cookie（挑战脚本写的那种） */
+      setCookies: CookieMark[]; newCookies: CookieMark[] }
+  | { state: 'missing'; why: string };
 export interface RoundJson {
   url: string;
   capturedAt: string;
   userAgent: string;
-  status: number;
+  /** 2026-12-09 用户：两段的状态码（原来是数字 412，就是现在的 stage1）；第 2 段缺了时 stage2 是 null */
+  status: { stage1: number; stage2: number | null };
   challengeJs: string;
   entry: string | null;
   /** accepted:false = 浏览器拒收了这个 Set-Cookie：只作记录，不进复放种子（2026-12-08 用户） */
   seedCookies: { name: string; valueChars: number; valueSha256: string; source: SeedSource; accepted: boolean }[];
-  bundle: { file: typeof F.bundle; bytes: number; sha256: string };
+  bundle: { file: string; bytes: number; sha256: string };
   seedHtml: { file: typeof F.html; bytes: number; sha256: string };
   ts: { nsd: number; cdChars: number; cdSha256: string };
   metas: { id: string; chars: number; rm: boolean }[];
   /** 导出照常、但复放要知道的事。现在只有一种：412 发的 Set-Cookie 被浏览器拒收（名字、浏览器给的原因）；没有就是空数组 */
   warnings: RoundWarning[];
+  /** 2026-12-09 用户（两段导出）：索引 */
+  stage1: { html: typeof F.html; header: typeof F.header; scripts: RoundScript[] };
+  stage2: RoundStage2Json;
+  observedRequests: ObservedRequest[];
+  reproContract: 3;
 }
 export interface RoundWarning { kind: 'set-cookie-rejected'; name: string; reasons: string[]; text: string }
 
@@ -575,11 +627,123 @@ function seedCookiesOf(meta: ChallengeRoundMeta, url: string): { ok: true; list:
   return { ok: true, list, notes, warnings };
 }
 
+/** 页面的 HTML 的 MIME 类型 */
+const HTML_MIME = /^(text\/html|application\/xhtml\+xml)$/i;
+
+/** 第 2 段拼好的（文件还没算 sha256）；missing：缺了第 2 段的原因 */
+type Stage2Built =
+  | { missing: string }
+  | { missing: null; url: string; html: string; meta: ChallengeRoundMeta;
+      scripts: { file: string; url: string; source: string }[]; dropped: { url: string; why: string }[]; truncated: boolean;
+      setCookies: { name: string; value: string }[]; newCookies: { name: string; value: string; httpOnly: boolean }[]; requests: ObservedRequest[] };
+
 /**
- * 拼出这一轮的五个文件。seed：挑战页那次返回（HTML 和元数据）；bundles：抓到的挑战页外链脚本（可以混着别的轮次，按 loaderId 和地址挑）；
- * fallbackUa：请求头里没记下 UA 时用的（面板给 navigator.userAgent）。拼不成同一轮、内容不全、过不了用户的断言时不导出，给原因
+ * 第 2 段能不能用（2026-12-09 用户的硬约束 1、2、5、6）：同一次页面打开、在这次加载里抓的、返回 200 的 HTML；不能用时给原因（只导第 1 段）。
+ * 脚本按请求发出的先后编号（002 起），最多 20 个、合起来 20 MB（约束 4），多的、没抓到的、没加载完的列进 dropped
  */
-export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallbackUa?: string): Promise<RoundResult> {
+function stage2Of(meta: ChallengeRoundMeta, seeds: Seed[], s: RoundStage2 | null | undefined): Stage2Built {
+  if (!s) return { missing: '没抓到这次 412 之后接着的那次加载：页面还没自己重新打开，或者重新打开时调试器没连着。等页面自己重新打开、加载完再导出' };
+  if (s.from !== meta.loaderId) return { missing: '抓到的第 2 段接在另一次 412 后面（loaderId 不同），不和这一次拼' };
+  if (!s.linked) return { missing: s.why ?? '412 之后的那次加载不是这一页自己发起的，不算同一次页面打开' };
+  const after = s.requestedAt - meta.capturedAt;
+  if (after > STAGE2_WINDOW_MS) return { missing: '接着那次加载在 412 返回 ' + Math.round(after / 1000) + ' 秒之后才发出，不算同一次页面打开' };
+  const d = s.doc;
+  if (!d) return { missing: '接着那次加载（' + s.url + '）还没返回：等页面加载完再导出' };
+  if (d.why) return { missing: d.why };
+  if (d.status !== 200) return { missing: '接着那次加载返回 ' + d.status + (d.status === 412 ? '（又是挑战页，挑战没过）' : '') + '，不是 200' };
+  if (!HTML_MIME.test(d.mimeType.trim())) return { missing: '接着那次加载返回的不是 HTML（' + (d.mimeType || '没有类型') + '）：' + F.html2 + ' 只存文档的 HTML' };
+  if (d.html === undefined) return { missing: '200 的正文还没收完：等页面加载完再导出' };
+  if (d.truncated) return { missing: '200 的 HTML 太长，只抓到前面一段，' + F.html2 + ' 会不完整' };
+  if (!d.html.trim()) return { missing: '200 的正文是空的' };
+  const m2 = d.meta;
+  if (!m2 || !m2.extraInfo) return { missing: '没收到 200 的原始返回头（Set-Cookie 只在那里看得全），' + F.header2 + ' 打不全码' };
+  // 脚本：按请求发出的先后；没抓到的、没加载完的、超过上限的列进 dropped
+  const scripts: { file: string; url: string; source: string }[] = [];
+  const dropped: { url: string; why: string }[] = [];
+  let bytes = 0;
+  let truncated = false;
+  for (const x of [...s.scripts].sort((a, b) => a.order - b.order)) {
+    const why = x.dropped ?? (x.pending ? '导出时还没加载完' : x.source === undefined ? '没抓到源码' : x.truncated ? '太长，只抓到前面一段' : !x.source.trim() ? '抓到的是空的' : null);
+    if (why) { dropped.push({ url: x.url, why }); if (why === STAGE2_CAP_COUNT || why === STAGE2_CAP_BYTES) truncated = true; continue; }
+    const b = utf8Bytes(x.source!);
+    if (scripts.length >= STAGE2_MAX_SCRIPTS) { dropped.push({ url: x.url, why: STAGE2_CAP_COUNT }); truncated = true; continue; }
+    if (bytes + b > STAGE2_MAX_BYTES) { dropped.push({ url: x.url, why: STAGE2_CAP_BYTES }); truncated = true; continue; }
+    bytes += b;
+    scripts.push({ file: scriptFileName(2 + scripts.length, x.url), url: x.url, source: x.source! });
+  }
+  // Cookie：200 用 Set-Cookie 发的（浏览器收下的），和 200 的请求比 412 的请求多带的（或换了值的）、种子之外的（挑战脚本写的那种）
+  const setCookies = m2.setCookies.filter((c) => c.name && c.value).map((c) => ({ name: c.name, value: c.value }));
+  const before = new Set((meta.requestCookies ?? []).map((c) => c.name + '\u0000' + c.value));
+  const seedPairs = new Set(seeds.map((c) => c.name + '\u0000' + c.value));
+  const newCookies = (m2.requestCookies ?? []).filter((c) => c.name && c.value && !before.has(c.name + '\u0000' + c.value) && !seedPairs.has(c.name + '\u0000' + c.value))
+    .map((c) => ({ name: c.name, value: c.value, httpOnly: c.httpOnly }));
+  // 地址写返回 200 的那一个（经过重定向时是最后那一个：ec.chng.com.cn 的 / → 302 → /channel/home/）
+  return { missing: null, url: d.url || s.url, html: d.html, meta: m2, scripts, dropped, truncated, setCookies, newCookies, requests: s.requests.map(cleanRequest) };
+}
+
+/** 只留名字（防后台交来多余的字段）；路径里「;」带的路径参数去掉（;jsessionid=… 这种是值） */
+function cleanRequest(r: ObservedRequest): ObservedRequest {
+  return {
+    method: String(r.method), type: String(r.type), host: String(r.host), path: String(r.path).replace(/;[^/]*/g, ''),
+    paramNames: (r.paramNames ?? []).map(String), headerNames: (r.headerNames ?? []).map(String), ...(r.bodyNames?.length ? { bodyNames: r.bodyNames.map(String) } : {}),
+  };
+}
+
+/** 说明.md：给人看的，没有 Cookie 原值（导出前和别的文件一样查一遍） */
+function readmeText(json: RoundJson, files: RoundFile[], notes: string[], droppedRequests: number): string {
+  const L: string[] = [];
+  let host = json.url;
+  try { host = new URL(json.url).host; } catch { /* 地址不完整：照原样 */ }
+  L.push('# 瑞数一轮：' + host, '');
+  L.push('- 页面：' + json.url);
+  L.push('- 抓到的时间：' + json.capturedAt);
+  L.push('- 状态码：第 1 段 ' + json.status.stage1 + '，第 2 段 ' + (json.status.stage2 ?? '没有'));
+  L.push('- 复放：python main.py --round js_reverse_cache/ruishu/rounds/<这个目录>（按 ' + F.meta + ' 的 stage1、stage2 读文件）');
+  L.push('', '## 第 1 段（' + json.status.stage1 + '）', '');
+  L.push('- ' + F.html + '：412 的响应体原样');
+  L.push('- ' + F.header + '：412 的返回头，Set-Cookie 的值打了码（只留名字、长度、sha256）');
+  for (const x of json.stage1.scripts) L.push('- ' + x.file + '：412 页 r="m" 的外链（挑战 JS），' + x.url);
+  L.push('- 种子 Cookie：' + (json.seedCookies.length ? json.seedCookies.map((c) => c.name + '（' + c.valueChars + ' 个字符，'
+    + (c.source === 'request' ? '取自这次请求带的' : '取自 412 的 Set-Cookie') + (c.accepted ? '' : '，被浏览器拒收，复放时不使用') + '）').join('、') : '没有') + '；值在 ' + F.secret);
+  const s2 = json.stage2;
+  L.push('', '## 第 2 段（' + (json.status.stage2 ?? '没有') + '）', '');
+  if (s2.state === 'missing') {
+    L.push('没有第 2 段：' + s2.why, '', F.meta + ' 里 stage2.state 是 "missing"，只导出了第 1 段。');
+  } else {
+    L.push('- 页面：' + s2.url + '（412 之后同一次页面打开里接着来的那次加载）');
+    L.push('- ' + F.html2 + '：200 的 HTML 原样（只有文档的 HTML，没有接口的返回）');
+    L.push('- ' + F.header2 + '：200 的返回头，Set-Cookie 的值打了码');
+    for (const x of s2.scripts) L.push('- ' + x.file + '：' + x.url);
+    if (!s2.scripts.length) L.push('- 这次加载没有导出外链脚本');
+    for (const x of s2.dropped) L.push('- 没导出：' + x.url + '（' + x.why + '）');
+    if (s2.truncated) L.push('', '第 2 段的脚本超过上限（' + STAGE2_MAX_SCRIPTS + ' 个、合起来 20 MB），只导出了按加载顺序的前 ' + s2.scripts.length + ' 个，超出的见上面「没导出」的几条。');
+    if (s2.setCookies.length) L.push('- 200 用 Set-Cookie 发的：' + s2.setCookies.map((c) => c.name + '（' + c.valueChars + ' 个字符）').join('、') + '；值在 ' + F.secret);
+    if (s2.newCookies.length) L.push('- 200 的请求比 412 的请求多带的 Cookie（种子之外，挑战脚本写的那种）：' + s2.newCookies.map((c) => c.name + '（' + c.valueChars + ' 个字符' + (c.httpOnly ? '，HttpOnly' : '') + '）').join('、') + '；值在 ' + F.secret);
+  }
+  L.push('', '## 第 2 段看到的请求（只有名字，不记值）', '');
+  const reqs = json.observedRequests;
+  if (!reqs.length) L.push(s2.state === 'missing' ? '没有第 2 段，没有记。' : '（没有）');
+  for (const r of reqs.slice(0, 100)) {
+    L.push('- ' + r.method + ' ' + r.host + r.path + '（' + r.type + '）' + (r.paramNames.length ? '，参数：' + r.paramNames.join('、') : '')
+      + (r.bodyNames?.length ? '，正文字段：' + r.bodyNames.join('、') : '') + (r.headerNames.length ? '，请求头：' + r.headerNames.join('、') : ''));
+  }
+  if (reqs.length > 100) L.push('- ……共 ' + reqs.length + ' 个，这里列了前 100 个，全部在 ' + F.meta + ' 的 observedRequests 里');
+  if (droppedRequests) L.push('- 另有 ' + droppedRequests + ' 个请求的地址里出现了 Cookie 原值里的一段，没有记');
+  L.push('', '## 含凭据的文件', '');
+  L.push(files.filter((f) => f.secret).map((f) => f.name).join('、') + ' 含 Cookie 的原值（凭据），别随目录一起分享。');
+  if (notes.length) {
+    L.push('', '## 导出时的提示', '');
+    for (const n of notes) L.push('- ' + n);
+  }
+  return L.join('\n') + '\n';
+}
+
+/**
+ * 拼出这一轮的文件。seed：挑战页那次返回（HTML 和元数据）；bundles：抓到的挑战页外链脚本（可以混着别的轮次，按 loaderId 和地址挑）；
+ * fallbackUa：请求头里没记下 UA 时用的（面板给 navigator.userAgent）；stage2：412 之后接着那次加载（第 2 段，cdp-client 抓的；没有就只导第 1 段）。
+ * 拼不成同一轮、内容不全、过不了用户的断言时不导出，给原因
+ */
+export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallbackUa?: string, stage2?: RoundStage2 | null): Promise<RoundResult> {
   const meta = seed.meta;
   if (!meta) return { ok: false, why: '这一轮抓到时还没有记下配对用的信息（文档的 loaderId、返回头、Set-Cookie）' + RETRY };
   if (seed.status !== 412) return { ok: false, why: '只导出返回 412 的挑战页（这一页返回 ' + seed.status + '）' };
@@ -600,7 +764,8 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
     return { ok: false, why: other ? '抓到的 ' + challengeJs + ' 是另一轮加载的（文档的 loaderId 不同），不能和这一轮的 HTML 拼在一起'
       : '这一轮的挑战 JS（' + challengeJs + '）没有抓到源码' + RETRY };
   }
-  if (bundle.truncated) return { ok: false, why: '挑战 JS 太长，只存了前面一段，导出的 ' + F.bundle + ' 会不完整' };
+  const bundleFile = scriptFileName(1, challengeJs);
+  if (bundle.truncated) return { ok: false, why: '挑战 JS 太长，只存了前面一段，导出的 ' + bundleFile + ' 会不完整' };
   if (!bundle.source.trim()) return { ok: false, why: '这一轮的挑战 JS（' + challengeJs + '）抓到的是空的' + RETRY };
   const ts = tsValues(seed.html);
   if (ts.conflict) return { ok: false, why: '挑战页的内联脚本里' + ts.conflict + '，分不清用哪个' };
@@ -625,50 +790,100 @@ export async function buildRound(seed: RoundSeed, bundles: RoundBundle[], fallba
   notes.push(...seeds.notes);
   const list = seeds.list;
 
+  const s2 = stage2Of(meta, list, stage2);
+  // 第 2 段的请求只有名字；名字、路径里出现了 Cookie 原值片段的不记（下面整个 round.json 还会再查一遍）
+  const stage2Vals = s2.missing === null ? [...setCookieValues(s2.meta), ...s2.setCookies.map((c) => c.value), ...s2.newCookies.map((c) => c.value)] : [];
+  const protect = [...new Set([...setCookieValues(meta), ...list.map((c) => c.value), ...stage2Vals])].filter((v) => v.length >= 8);
+  const guard = fragmentWindows(protect);
+  const allReqs = s2.missing === null ? s2.requests : [];
+  const observed = allReqs.filter((r) => !hasAnyFragment(JSON.stringify(r), guard));
+  const marks = (xs: { name: string; value: string; httpOnly?: boolean }[]): Promise<CookieMark[]> =>
+    Promise.all(xs.map(async (c) => ({ name: c.name, valueChars: c.value.length, valueSha256: await sha256Hex(c.value), ...(c.httpOnly !== undefined ? { httpOnly: c.httpOnly } : {}) })));
+  const script = async (file: string, url: string, text: string): Promise<RoundScript> => ({ file, url, bytes: utf8Bytes(text), sha256: await sha256Hex(text) });
+  const stage1Script = await script(bundleFile, challengeJs, bundle.source);
+
   const json: RoundJson = {
     url: seed.url,
     capturedAt: new Date(meta.capturedAt).toISOString(),
     userAgent: ua,
-    status: seed.status,
+    status: { stage1: seed.status, stage2: s2.missing === null ? 200 : null },
     challengeJs,
     entry,
     seedCookies: await Promise.all(list.map(async (c) => ({ name: c.name, valueChars: c.value.length, valueSha256: await sha256Hex(c.value), source: c.source, accepted: c.accepted }))),
-    bundle: { file: F.bundle, bytes: utf8Bytes(bundle.source), sha256: await sha256Hex(bundle.source) },
+    bundle: { file: bundleFile, bytes: stage1Script.bytes, sha256: stage1Script.sha256 },
     seedHtml: { file: F.html, bytes: utf8Bytes(seed.html), sha256: await sha256Hex(seed.html) },
     ts: { nsd: ts.nsd, cdChars: ts.cd.length, cdSha256: await sha256Hex(ts.cd) },
     metas: rmMetas(seed.html),
     warnings: seeds.warnings,
+    stage1: { html: F.html, header: F.header, scripts: [stage1Script] },
+    stage2: s2.missing !== null ? { state: 'missing', why: s2.missing } : {
+      state: 'ok', url: s2.url, html: F.html2, header: F.header2,
+      scripts: await Promise.all(s2.scripts.map((x) => script(x.file, x.url, x.source))),
+      dropped: s2.dropped, truncated: s2.truncated,
+      setCookies: await marks(s2.setCookies), newCookies: await marks(s2.newCookies),
+    },
+    observedRequests: observed,
+    reproContract: 3,
   };
   const header = await seedHeaderText(seed.status, meta, list.map((c) => c.value));
   const roundText = JSON.stringify(json, null, 2) + '\n';
-  // 被浏览器拒收的那项在 secret 里也带 accepted:false（main.py 在 secret 上也按它跳过，不进复放种子）；收下的照旧只有 name、value
-  const secretText = JSON.stringify({ seedCookies: list.map((c) => (c.accepted ? { name: c.name, value: c.value } : { name: c.name, value: c.value, accepted: false })) }, null, 2) + '\n';
-  // 用户的断言（双规则）先在这里查一遍：Cookie 原值（412 发的、从请求补的）只能在 round.secret.json 里
+  // 被浏览器拒收的那项在 secret 里也带 accepted:false（main.py 在 secret 上也按它跳过，不进复放种子）；收下的照旧只有 name、value。
+  // 第 2 段的 Cookie 原值（200 发的、200 的请求多带的）也只在这里
+  const secretText = JSON.stringify({
+    seedCookies: list.map((c) => (c.accepted ? { name: c.name, value: c.value } : { name: c.name, value: c.value, accepted: false })),
+    ...(s2.missing === null ? { stage2: { setCookies: s2.setCookies, newCookies: s2.newCookies.map((c) => ({ name: c.name, value: c.value })) } } : {}),
+  }, null, 2) + '\n';
+  // 用户的断言（双规则）先在这里查一遍：Cookie 原值（412 发的、从请求补的、第 2 段的）只能在 round.secret.json 里
   const unmasked = setCookieSlots(header).filter((s) => !s.ok);
   if (unmasked.length) return { ok: false, why: F.header + ' 里有 Set-Cookie 的值没打成 <redacted chars=N sha256=HEX>（' + unmasked.map((s) => s.name || '没有名字的').join('、') + '），不导出' };
-  const protect = [...new Set([...setCookieValues(meta), ...list.map((c) => c.value)])].filter((v) => v.length >= 8);
-  const guard = fragmentWindows(protect);
-  if (hasAnyFragment(header, guard)) {
+  const leak = (name: string, text: string): string | null => {
+    if (!hasAnyFragment(text, guard)) return null;
     // 去掉记号还查得到：原值真的漏了；查不到：原值和记号本身重合（比如值就叫 redacted），用户的断言照样过不了
-    const bare = header.replace(/<redacted chars=\d+ sha256=[0-9a-f]{64}>/g, '');
-    return { ok: false, why: hasAnyFragment(bare, guard) ? '打码之后 ' + F.header + ' 里还有 Cookie 原值里的一段（8 个字符以上），不导出'
-      : 'Cookie 原值里的一段（8 个字符以上）和打码记号本身重合（例如值就是 redacted），' + F.header + ' 过不了「不出现原值片段」的核对，不导出' };
-  }
+    const bare = text.replace(/<redacted chars=\d+ sha256=[0-9a-f]{64}>/g, '');
+    return hasAnyFragment(bare, guard) ? '打码之后 ' + name + ' 里还有 Cookie 原值里的一段（8 个字符以上），不导出'
+      : 'Cookie 原值里的一段（8 个字符以上）和打码记号本身重合（例如值就是 redacted），' + name + ' 过不了「不出现原值片段」的核对，不导出';
+  };
+  const headerLeak = leak(F.header, header);
+  if (headerLeak) return { ok: false, why: headerLeak };
   if (hasAnyFragment(roundText, guard)) return { ok: false, why: F.meta + ' 里出现了 Cookie 原值里的一段（8 个字符以上，例如值和页面地址、UA 里的某一段相同），不导出' };
-  // seed.html、challenge.js 是原样抓到的，改不了：种子的原值（片段）在里面就把它也标「含凭据」（cf 低 14；challenge.js 是 cf 新发现 5）
+  // 412.html、001 的挑战 JS 是原样抓到的，改不了：种子的原值（片段）在里面就把它也标「含凭据」（cf 低 14；挑战 JS 是 cf 新发现 5）
   const seedWindows = fragmentWindows(list.map((c) => c.value));
   const htmlSecret = hasAnyFragment(seed.html, seedWindows);
   if (htmlSecret) notes.push('种子 Cookie 原值里的一段（8 个字符以上）出现在 ' + F.html + ' 里（412 的响应体本来就带着，改不了）：' + F.html + ' 也含凭据，别随目录一起分享');
   const jsSecret = hasAnyFragment(bundle.source, seedWindows);
-  if (jsSecret) notes.push('种子 Cookie 原值里的一段（8 个字符以上）出现在 ' + F.bundle + ' 里（抓到的挑战 JS 本来就带着，改不了）：' + F.bundle + ' 也含凭据，别随目录一起分享');
+  if (jsSecret) notes.push('种子 Cookie 原值里的一段（8 个字符以上）出现在 ' + bundleFile + ' 里（抓到的挑战 JS 本来就带着，改不了）：' + bundleFile + ' 也含凭据，别随目录一起分享');
+  // 第 2 段的 Cookie 原值（200 发的、200 的请求多带的）出现在第 1 段原样抓到的文件里：同样标「含凭据」
+  const stage2Windows = fragmentWindows(stage2Vals);
+  const html2In1 = !htmlSecret && hasAnyFragment(seed.html, stage2Windows);
+  if (html2In1) notes.push('第 2 段的 Cookie 原值里的一段（8 个字符以上）出现在 ' + F.html + ' 里（412 的响应体本来就带着，改不了）：' + F.html + ' 也含凭据，别随目录一起分享');
+  const js2In1 = !jsSecret && hasAnyFragment(bundle.source, stage2Windows);
+  if (js2In1) notes.push('第 2 段的 Cookie 原值里的一段（8 个字符以上）出现在 ' + bundleFile + ' 里（抓到的挑战 JS 本来就带着，改不了）：' + bundleFile + ' 也含凭据，别随目录一起分享');
   const file = async (name: string, text: string, secret?: boolean): Promise<RoundFile> => ({ name, text, bytes: utf8Bytes(text), sha256: await sha256Hex(text), ...(secret ? { secret: true } : {}) });
   const files = [
-    await file(F.html, seed.html, htmlSecret),
+    await file(F.html, seed.html, htmlSecret || html2In1),
     await file(F.header, header),
-    await file(F.bundle, bundle.source, jsSecret),
-    await file(F.meta, roundText),
-    await file(F.secret, secretText, true),
+    await file(bundleFile, bundle.source, jsSecret || js2In1),
   ];
+  if (s2.missing === null) {
+    // 2026-12-09 用户：200.headers.txt、200.html 都不许出现原值，出现了不导出（200.html 是原样的，改不了）
+    const header2 = await seedHeaderText(200, s2.meta, stage2Vals);
+    const unmasked2 = setCookieSlots(header2).filter((s) => !s.ok);
+    if (unmasked2.length) return { ok: false, why: F.header2 + ' 里有 Set-Cookie 的值没打成 <redacted chars=N sha256=HEX>（' + unmasked2.map((s) => s.name || '没有名字的').join('、') + '），不导出' };
+    const header2Leak = leak(F.header2, header2);
+    if (header2Leak) return { ok: false, why: header2Leak };
+    if (hasAnyFragment(s2.html, guard)) return { ok: false, why: F.html2 + ' 里出现了 Cookie 原值里的一段（8 个字符以上；200 的 HTML 是原样的，改不了），不导出' };
+    files.push(await file(F.html2, s2.html), await file(F.header2, header2));
+    // 第 2 段的脚本是原样抓到的：原值片段在里面就标「含凭据」（和挑战 JS 一样）
+    for (const x of s2.scripts) {
+      const sec = hasAnyFragment(x.source, guard);
+      if (sec) notes.push('Cookie 原值里的一段（8 个字符以上）出现在 ' + x.file + ' 里（抓到的脚本本来就带着，改不了）：' + x.file + ' 也含凭据，别随目录一起分享');
+      files.push(await file(x.file, x.source, sec));
+    }
+  }
+  files.push(await file(F.meta, roundText), await file(F.secret, secretText, true));
+  const readme = readmeText(json, files, notes, allReqs.length - observed.length);
+  if (hasAnyFragment(readme, guard)) return { ok: false, why: F.readme + ' 里出现了 Cookie 原值里的一段（8 个字符以上），不导出' };
+  files.push(await file(F.readme, readme));
   const empty = files.filter((f) => !f.text.trim()).map((f) => f.name);
   if (empty.length) return { ok: false, why: empty.join('、') + ' 是空的，不导出' };
   return { ok: true, round: { dir: roundDirName(seed.url, meta.capturedAt), files, json, notes } };

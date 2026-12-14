@@ -73,7 +73,7 @@ import { runLocalJob, type VmInterpreterSpot, type LocalJob, type SitesResult, t
 import { nodeDecryptCode } from '../../core/cipher-export.js';
 import { valueLifecycle, sharedBlock, msTimestampParam, expiryText, type SharedBlock } from '../../core/value-history.js';
 import { challengeFacts, lastEntryCall, type ChallengeFacts } from '../../core/challenge-page.js';
-import { buildRound, type ChallengeRoundMeta, type RoundBundle } from '../../core/ruishu-round.js';
+import { buildRound, type ChallengeRoundMeta, type RoundBundle, type RoundStage2 } from '../../core/ruishu-round.js';
 import { ROUND_FILE } from '../../core/round-target.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { panelBudget, setBudgetLog, estimateBytes, sourceChars, ANALYSIS_BYTES_PER_CHAR, LOCAL_BYTES_PER_CHAR, VIEW_BYTES_PER_CHAR, type BudgetSlot } from './worker-budget.js';
@@ -2937,6 +2937,31 @@ interface ChallengePage { url: string; status: number; html: string; truncated?:
 const challengePages = new Map<string, ChallengePage>();
 /** 2026-12-07 指令 B：挑战页加载的外链脚本，按 loaderId + '|' + 地址（导出这一轮时按 loaderId 配对），最多 16 个 */
 const roundBundles = new Map<string, RoundBundle>();
+/**
+ * 2026-12-09 用户（瑞数导出改成两段）：412 之后同一次页面打开里接着那次加载（第 2 段：200 的 HTML、返回头、Cookie、它的脚本、请求名），
+ * cdp-client 的 round-stage2-* 交来，按 412 文档的 loaderId 存，「导出这一轮」时交给 buildRound。脚本合起来可到 20 MB，只留最近 4 条
+ */
+const roundStage2 = new Map<string, RoundStage2>();
+/** 第 2 段的事件：按 412 的 loaderId 找到那一条（loaderId 也要对上：同一个 412 后面只有一次接着的加载） */
+function onRoundStage2(ev: Extract<import('../debugger/types.js').DebuggerPanelMessage['event'], { kind: `round-stage2-${string}` }>): void {
+  if (ev.kind === 'round-stage2-start') {
+    roundStage2.delete(ev.from);
+    roundStage2.set(ev.from, { from: ev.from, loaderId: ev.loaderId, url: ev.url, linked: ev.linked, ...(ev.why ? { why: ev.why } : {}), initiatorType: ev.initiatorType, requestedAt: ev.requestedAt, scripts: [], requests: [] });
+    while (roundStage2.size > 4) roundStage2.delete(roundStage2.keys().next().value as string);
+    return;
+  }
+  const s = roundStage2.get(ev.from);
+  if (!s || s.loaderId !== ev.loaderId) return;
+  if (ev.kind === 'round-stage2-doc') {
+    s.doc = { status: ev.status, mimeType: ev.mimeType, ...(ev.url ? { url: ev.url } : {}), ...(ev.html !== undefined ? { html: ev.html } : {}), ...(ev.truncated ? { truncated: true } : {}), ...(ev.meta ? { meta: ev.meta } : {}), ...(ev.why ? { why: ev.why } : {}) };
+  } else if (ev.kind === 'round-stage2-script') {
+    const x = { order: ev.order, url: ev.url, ...(ev.source !== undefined ? { source: ev.source } : {}), ...(ev.dropped ? { dropped: ev.dropped } : {}), ...(ev.pending ? { pending: true } : {}) };
+    const i = s.scripts.findIndex((y) => y.order === ev.order);
+    if (i >= 0) s.scripts[i] = x; else s.scripts.push(x);
+  } else if (ev.kind === 'round-stage2-request') {
+    if (s.requests.length < 300) s.requests.push(ev.request);
+  }
+}
 // 2026-12-06 用户：「可以复制提取到的 JS」。412/202 文档加载它的脚本（挑战 JS、保护脚本）的源码，返回时就由 cdp-client 一起存下
 // （network-challenge-script，按文档的 loaderId 配对，不按地址——chng 刷新后回到同一个地址）。页面重新打开后浏览器会丢掉这些脚本，
 // 这里留着用于「复制源码」。按地址留，最多 8 个
@@ -5713,7 +5738,9 @@ let exportWin: Window | null = null;
 async function exportRound(page: ChallengePage): Promise<void> {
   let r: import('../../core/ruishu-round.js').RoundResult;
   try {
-    r = await buildRound({ url: page.url, status: page.status, html: page.html, truncated: page.truncated, meta: page.round ?? null }, [...roundBundles.values()], navigator.userAgent);
+    // 2026-12-09 用户：第 2 段（同一次页面打开里接着那次加载）一起交过去；没抓到就只导第 1 段，round.json 写 stage2.state="missing" 和原因
+    const stage2 = page.round?.loaderId ? roundStage2.get(page.round.loaderId) ?? null : null;
+    r = await buildRound({ url: page.url, status: page.status, html: page.html, truncated: page.truncated, meta: page.round ?? null }, [...roundBundles.values()], navigator.userAgent, stage2);
   } catch (e) {
     r = { ok: false, why: '拼这一轮时出错：' + (e instanceof Error ? e.message : String(e)) };
   }
@@ -5733,7 +5760,8 @@ async function exportRound(page: ChallengePage): Promise<void> {
     if (!exportWin) { pendingRound = null; setStatus('导出这一轮：浏览器没让打开导出窗口'); return; }
   }
   const stale = r.round.json.seedCookies.some((c) => c.source === 'request');
-  setStatus('导出这一轮：在打开的窗口里选项目目录、点「导出到这个目录」' + (stale ? '（种子取自请求，可能是陈旧值，复放可能失败）' : ''));
+  const s2 = r.round.json.stage2;
+  setStatus('导出这一轮：在打开的窗口里选项目目录、点「导出到这个目录」' + (s2.state === 'missing' ? '（只有第 1 段：' + s2.why + '）' : '（两段都有）') + (stale ? '（种子取自请求，可能是陈旧值，复放可能失败）' : ''));
 }
 // 种子 Cookie 的值只交给这里打开的那个导出窗口。窗口（重新）加载完来要：有这一轮就给，没有就告诉它
 window.addEventListener('message', (e: MessageEvent) => {
@@ -5810,8 +5838,10 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
         kids.push(copyLine('复制 412 的 HTML', () => page.html));
       } else kids.push(provLine('warn', '412 的正文没取到（返回头到了，正文是空的）：刷新页面，等挑战页重新出现'));
       // 2026-12-07 用户（指令 B）：这一轮（412 的 HTML 和返回头、它 r="m" 的外链、种子 Cookie）导出成一个目录，给 iv8 复放
-      // 2026-12-09 用户：五个文件用人能看懂的名字（ROUND_FILE）
-      kids.push(actionLink('导出这一轮', '导出成一个目录（' + [ROUND_FILE.html, ROUND_FILE.header, ROUND_FILE.bundle, ROUND_FILE.meta].join('、') + '，种子 Cookie 的值单独放在 ' + ROUND_FILE.secret + '）：python main.py --round <目录>', () => { void exportRound(page); }));
+      // 2026-12-09 用户（两段导出那张卡）：一个目录一次导完两段，文件名见 ROUND_FILE
+      kids.push(actionLink('导出这一轮', '导出成一个目录：第 1 段 ' + ROUND_FILE.html + '、' + ROUND_FILE.header + '、001_<挑战 JS 的文件名>；第 2 段（同一次页面打开里接着来的 200）'
+        + ROUND_FILE.html2 + '、' + ROUND_FILE.header2 + '、它加载的脚本（002_ 起）；索引 ' + ROUND_FILE.meta + '，' + ROUND_FILE.readme + ' 给人看，Cookie 的值单独放在 ' + ROUND_FILE.secret
+        + '：python main.py --round <目录>', () => { void exportRound(page); }));
     } else if (rs.ts || rs.guard.length) kids.push(provEvidence('页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值' + (rs.guard.length ? '，保护脚本 ' + rs.guard.slice(0, 3).map((g) => shortUrl(g.url) + '（' + g.size.toLocaleString() + ' 个字符）').join('、') + '读它' : '')
       + '。HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发'));
   } else if (rs.ts && rs.guard.length) {
@@ -12189,6 +12219,14 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
       while (challengePages.size > 8) challengePages.delete(challengePages.keys().next().value as string);
       // 挑战页之后重新打开的文档要列出来（listedOne）
       scheduleRequests();
+      break;
+    }
+
+    case 'round-stage2-start':
+    case 'round-stage2-doc':
+    case 'round-stage2-script':
+    case 'round-stage2-request': {
+      onRoundStage2(ev);
       break;
     }
 

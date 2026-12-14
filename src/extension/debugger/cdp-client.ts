@@ -6,7 +6,8 @@ import { isDebuggerStatementAt, muteBreakpointParams, shouldMuteAnonymous, stack
 import { FIRST_STATEMENT_URL } from './call-recorder.js';
 import { isWasmFrame } from './wasm-frames.js';
 import { setCookieExpiry } from '../../core/value-history.js';
-import type { ChallengeRoundMeta } from '../../core/ruishu-round.js';
+import type { ChallengeRoundMeta, ObservedRequest } from '../../core/ruishu-round.js';
+import { STAGE2_MAX_SCRIPTS, STAGE2_MAX_BYTES, STAGE2_WINDOW_MS, STAGE2_CAP_COUNT, STAGE2_CAP_BYTES } from '../../core/round-target.js';
 import { parseSetCookie } from '../../core/set-cookie.js';
 import type {
   DebuggerConnectionStatus,
@@ -404,6 +405,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const p = params as any;
     if (p && p.response) {
       const status = Number(p.response.status) || 0;
+      // 2026-12-09 用户（瑞数导出改成两段）：第 2 段的文档返回了；412 开一条新链（412 之后又是 412：前一条链的第 2 段就是这个 412）
+      if (p.type === 'Document') stage2DocResponse(tabId, p, status);
       if (p.type === 'Document' && CHALLENGE_STATUSES.has(status)) {
         challengeDocs.set(tabId + '|' + String(p.requestId), { url: String(p.response.url || ''), status, loaderId: p.loaderId ? String(p.loaderId) : null,
           protocol: String(p.response.protocol || ''), statusText: String(p.response.statusText || ''), headers: p.response.headers ?? {}, at: Date.now() });
@@ -441,11 +444,12 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
         const max = 512_000;
         emit(tabId, { type: 'debugger-event', event: { kind: 'network-document-html', requestId: id, url: doc.url, status: doc.status, html: html.slice(0, max), ...(html.length > max ? { truncated: true } : {}), ...(round ? { round } : {}) } });
       })().catch(() => { /* 取不到：不当出错 */ });
-    } else {
+    } else if (!stage2DocFinished(tabId, id)) {
       // 不是挑战页的文档：请求 Cookie（含 HttpOnly 的值）删掉，晚到的 requestWillBeSentExtraInfo 也不再存（cf 复核新发现 3）
       const key = tabId + '|' + id;
       if (docReqCookies.delete(key) || reqMetaOf(tabId).get(id)?.type === 'Document') markRoundDone(key);
     }
+    stage2ScriptFinished(tabId, id);
     // 挑战页加载的外链脚本：同样返回完就取源码
     const js = challengeScriptReqs.get(tabId + '|' + id);
     if (js) {
@@ -465,6 +469,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     docUa.delete(key);
     challengeScriptReqs.delete(key);
     markRoundDone(key);
+    stage2Failed(tabId, String((params as any)?.requestId ?? ''), String((params as any)?.errorText ?? ''));
   } else if (method === 'Network.responseReceivedExtraInfo') {
     // 2026-12-06：每个返回（文档、412 的挑战页也算）用 Set-Cookie 设了哪些 Cookie：只要名字和 HttpOnly，不要值。
     // 「这个 Cookie 是服务器发的、页面脚本读不到」要靠它（瑞数、加速乐那种页面）；与列表显示哪些类型无关
@@ -473,7 +478,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     // 只留 412（cf 审查低 15：只有 412 能导出，别的状态码不留 Set-Cookie 原值）；已知不是文档的不留；
     // 不知道类型的（页面重置清掉了 reqMeta）也留，取 HTML 时只用文档的那一份，最多 30 个
     const xm = p?.requestId ? reqMetaOf(tabId).get(String(p.requestId)) : undefined;
-    if (p?.requestId && Number(p.statusCode) === 412 && (!xm || xm.type === 'Document') && !roundDone.has(tabId + '|' + String(p.requestId))) {
+    if (p?.requestId && (Number(p.statusCode) === 412 || isStage2Doc(tabId, String(p.requestId))) && (!xm || xm.type === 'Document') && !roundDone.has(tabId + '|' + String(p.requestId))) {
       const blocked = (Array.isArray(p.blockedCookies) ? p.blockedCookies : []).filter((b: any) => b && typeof b.cookieLine === 'string')
         .map((b: any) => ({ line: String(b.cookieLine), reasons: Array.isArray(b.blockedReasons) ? b.blockedReasons.map(String) : [] }));
       challengeExtra.set(tabId + '|' + String(p.requestId), { headersText: typeof p.headersText === 'string' ? p.headersText : null, headers: p.headers ?? {}, blocked });
@@ -539,6 +544,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       challengeScriptReqs.set(tabId + '|' + String(p.requestId), { url: String(p.request.url || ''), documentURL: String(p.documentURL || ''), loaderId: String(p.loaderId) });
       if (challengeScriptReqs.size > 50) challengeScriptReqs.delete(challengeScriptReqs.keys().next().value as string);
     }
+    stage2Request(tabId, p);
     const req = networkRequestOf(p);
     if (req) emit(tabId, { type: 'debugger-event', event: { kind: 'network-request', request: req } });
   } else if (method === 'Debugger.scriptParsed') {
@@ -798,7 +804,7 @@ const challengeDocs = new Map<string, { url: string; status: number; loaderId: s
  * docUa：标签页|requestId → 请求文档时的 User-Agent（页面重置会清掉 reqMeta，单独留）；
  * challengeExtra：标签页|requestId → 原始返回头（responseReceivedExtraInfo：HTTP/1.1 才有 headersText；Set-Cookie 只在这里看得全）。
  * docReqCookies：标签页|requestId → 请求文档时实际带上的 Cookie（名字、值、HttpOnly；requestWillBeSentExtraInfo）。
- * Set-Cookie 的值、请求 Cookie 的值只在返回 412 的文档上交给面板，面板只在用户点「导出这一轮」时写进 种子Cookie值-含凭据.json（原来叫 round.secret.json）
+ * Set-Cookie 的值、请求 Cookie 的值只在返回 412 的文档（和它之后同一次页面打开里接着来的那次加载，见 stage2Chains）上交给面板，面板只在用户点「导出这一轮」时写进 round.secret.json
  */
 const docUa = new Map<string, string>();
 /** blocked：浏览器拒收的 Set-Cookie 原行和原因（responseReceivedExtraInfo.blockedCookies），不算种子 */
@@ -821,6 +827,8 @@ function forgetRoundState(tabId: number): void {
     for (const k of [...m.keys()]) if (k.startsWith(p)) m.delete(k);
   }
   for (const k of [...roundDone]) if (k.startsWith(p)) roundDone.delete(k);
+  stage2Chains.delete(tabId);
+  for (const k of [...stage2Scripts.keys()]) if (k.startsWith(p)) stage2Scripts.delete(k);
 }
 /**
  * 2026-12-07 用户（导出这一轮，cf 审查中 1）：返回 412 的那次加载的元数据。原始返回头（responseReceivedExtraInfo）偶尔比正文晚到：
@@ -872,6 +880,181 @@ const CHALLENGE_STATUSES = new Set([202, 401, 403, 412, 429, 503]);
 const challengePageAt = new Map<number, { loaderId: string; at: number }>();
 const challengeScriptReqs = new Map<string, { url: string; documentURL: string; status?: number; loaderId: string }>();
 const CHALLENGE_SCRIPT_MAX = 3_000_000;
+
+/**
+ * 2026-12-09 用户（瑞数导出改成两段：「两段必须同一次页面打开（同一 loaderId 链），跨次禁止拼」「200 阶段必须在这次加载里抓」）。
+ * 一条链：返回 412 的文档（from：它的 loaderId，frameId：它所在的框架）→ 同一个框架里的下一次加载（next）。
+ * next 算同一次页面打开（linked）要三条都对：文档请求的发起方不是 other（是页面脚本、HTML 这些发起的；手动刷新、地址栏打开、DevTools 刷新是 other），
+ * 没有用户手势（hasUserGesture），412 返回后一分钟内发出。再下一次加载来了，这条链就结束（之后的请求不算第 2 段）。
+ * 第 2 段要的：文档的返回头、原始返回头（Set-Cookie）、请求带的 Cookie、HTML（收完就取，页面再跳走浏览器就不留了），
+ * 这次加载的外链脚本（按请求发出的先后，最多 20 个、合起来 20 MB），这次加载里的请求（只有名字，最多 300 个不同的）。
+ * 都交给面板，面板只在用户点「导出这一轮」时用
+ */
+interface Stage2Chain {
+  from: string;
+  frameId: string;
+  at: number;
+  next: { requestId: string; loaderId: string; linked: boolean; url: string } | null;
+  doc?: { url: string; status: number; mimeType: string; protocol: string; statusText: string; headers: Record<string, unknown>; at: number };
+  /** 脚本的个数（按请求发出的先后编号）、取到的源码合起来的字节数 */
+  order: number;
+  bytes: number;
+  /** 记过的请求（方法、类型、主机、路径、名字一样的算一个） */
+  seen: Set<string>;
+}
+const stage2Chains = new Map<number, Stage2Chain>();
+/** 标签页|requestId → 第 2 段的一个外链脚本（链本身可能已经结束，这里留着它的引用，好接着算字节数） */
+const stage2Scripts = new Map<string, { chain: Stage2Chain; order: number; url: string }>();
+const STAGE2_MAX_REQUESTS = 300;
+const STAGE2_HTML_MAX = 8_000_000;
+
+const utf8Len = (s: string): number => new TextEncoder().encode(s).length;
+/** 查询参数、表单的参数名（按出现的先后，不重复） */
+function paramNamesOf(q: URLSearchParams): string[] {
+  const out: string[] = [];
+  q.forEach((_v, k) => { if (!out.includes(k)) out.push(k); });
+  return out;
+}
+/** 正文的字段名：JSON 对象取第一层的键，表单取参数名；别的不取。最多 50 个 */
+function bodyNamesOf(body: string | null, contentType: string): string[] {
+  if (!body) return [];
+  const t = body.trim();
+  if (t.startsWith('{')) {
+    try { const o = JSON.parse(t); return o && typeof o === 'object' && !Array.isArray(o) ? Object.keys(o).slice(0, 50) : []; } catch { return []; }
+  }
+  if (/x-www-form-urlencoded/i.test(contentType) || /^[\w.%\-[\]]+=[^\s]*$/.test(t)) {
+    try { return paramNamesOf(new URLSearchParams(t)).slice(0, 50); } catch { return []; }
+  }
+  return [];
+}
+/** 第 2 段的一个请求，只有名字（2026-12-09 用户：「只记名字，不记值」）；路径里「;」带的路径参数去掉 */
+function observedOf(p: any): ObservedRequest | null {
+  let u: URL;
+  try { u = new URL(String(p.request?.url || '')); } catch { return null; }
+  if (!/^(https?|wss?):$/.test(u.protocol)) return null;
+  const headers = p.request.headers && typeof p.request.headers === 'object' ? p.request.headers as Record<string, unknown> : {};
+  const ct = String(Object.entries(headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1] ?? '');
+  const bodyNames = bodyNamesOf(postBodyOf(p.request), ct);
+  return {
+    method: String(p.request.method || 'GET'), type: String(p.type || 'Other'), host: u.host, path: u.pathname.replace(/;[^/]*/g, ''),
+    paramNames: paramNamesOf(u.searchParams).slice(0, 50), headerNames: Object.keys(headers).slice(0, 50),
+    ...(bodyNames.length ? { bodyNames } : {}),
+  };
+}
+function emitStage2(tabId: number, event: any): void {
+  if (attachedTabs.has(tabId)) emit(tabId, { type: 'debugger-event', event });
+}
+/** 第 2 段的文档（链上 next 那个请求，而且算同一次页面打开） */
+function isStage2Doc(tabId: number, requestId: string): boolean {
+  const c = stage2Chains.get(tabId);
+  return !!c?.next?.linked && c.next.requestId === requestId;
+}
+/** requestWillBeSent：412 之后同一个框架的下一次加载、第 2 段里的脚本和请求 */
+function stage2Request(tabId: number, p: any): void {
+  const c = stage2Chains.get(tabId);
+  if (!c || !p?.requestId || !p.request) return;
+  const requestId = String(p.requestId);
+  const loaderId = p.loaderId ? String(p.loaderId) : '';
+  if (p.type === 'Document' && String(p.frameId || '') === c.frameId && loaderId && loaderId !== c.from) {
+    if (c.next) {
+      // 重定向（同一个请求换地址）不算新的一次加载；再下一次加载来了：这条链结束
+      if (c.next.requestId !== requestId) stage2Chains.delete(tabId);
+      else c.next.url = String(p.request.url || '');
+      if (c.next.requestId !== requestId) return;
+    } else {
+      const initiatorType = String(p.initiator?.type || '');
+      const after = Date.now() - c.at;
+      const why = initiatorType === 'other' || !initiatorType ? '412 之后的那次加载是浏览器发起的（手动刷新、地址栏打开这种，发起方是 ' + (initiatorType || '空的') + '），不是这一页自己重新打开的，不算同一次页面打开'
+        : p.hasUserGesture ? '412 之后的那次加载带着用户手势（点了链接、按钮这种），不是这一页自己重新打开的，不算同一次页面打开'
+        : after > STAGE2_WINDOW_MS ? '412 之后的那次加载在 412 返回 ' + Math.round(after / 1000) + ' 秒之后才发出，不算同一次页面打开'
+        : null;
+      c.next = { requestId, loaderId, linked: !why, url: String(p.request.url || '') };
+      emitStage2(tabId, { kind: 'round-stage2-start', from: c.from, loaderId, url: c.next.url, linked: !why, ...(why ? { why } : {}), initiatorType, requestedAt: Date.now() });
+    }
+  }
+  if (!c.next?.linked || loaderId !== c.next.loaderId) return;
+  const o = observedOf(p);
+  if (o && c.seen.size < STAGE2_MAX_REQUESTS) {
+    const k = JSON.stringify(o);
+    if (!c.seen.has(k)) { c.seen.add(k); emitStage2(tabId, { kind: 'round-stage2-request', from: c.from, loaderId, request: o }); }
+  }
+  if (p.type !== 'Script' || !/^https?:/i.test(String(p.request.url || ''))) return;
+  const key = tabId + '|' + requestId;
+  const known = stage2Scripts.get(key);
+  // 脚本重定向：同一个请求，地址换成后一个，编号不变
+  if (known) { known.url = String(p.request.url); return; }
+  const order = ++c.order;
+  if (order > STAGE2_MAX_SCRIPTS) { emitStage2(tabId, { kind: 'round-stage2-script', from: c.from, loaderId, order, url: String(p.request.url), dropped: STAGE2_CAP_COUNT }); return; }
+  stage2Scripts.set(key, { chain: c, order, url: String(p.request.url) });
+  emitStage2(tabId, { kind: 'round-stage2-script', from: c.from, loaderId, order, url: String(p.request.url), pending: true });
+}
+/** responseReceived 的文档：第 2 段的文档记下返回（不是 200 的 HTML 当场告诉面板）；返回 412 的开一条新链 */
+function stage2DocResponse(tabId: number, p: any, status: number): void {
+  const c = stage2Chains.get(tabId);
+  const requestId = String(p.requestId ?? '');
+  if (c?.next?.linked && c.next.requestId === requestId) {
+    const mimeType = String(p.response.mimeType || '');
+    c.doc = { url: String(p.response.url || ''), status, mimeType, protocol: String(p.response.protocol || ''), statusText: String(p.response.statusText || ''), headers: p.response.headers ?? {}, at: Date.now() };
+    if (status !== 200 || !/^(text\/html|application\/xhtml\+xml)$/i.test(mimeType.trim())) {
+      emitStage2(tabId, { kind: 'round-stage2-doc', from: c.from, loaderId: c.next.loaderId, status, mimeType, url: c.doc.url });
+    }
+  }
+  if (status === 412 && p.loaderId && p.frameId) {
+    stage2Chains.set(tabId, { from: String(p.loaderId), frameId: String(p.frameId), at: Date.now(), next: null, order: 0, bytes: 0, seen: new Set() });
+  }
+}
+/** loadingFinished：第 2 段的 200 HTML 收完了，取正文和返回头、Cookie 交给面板。是第 2 段的文档返回 true（暂存由这里删） */
+function stage2DocFinished(tabId: number, requestId: string): boolean {
+  const c = stage2Chains.get(tabId);
+  if (!c?.next?.linked || c.next.requestId !== requestId || !c.doc) return false;
+  const key = tabId + '|' + requestId;
+  const doc = c.doc;
+  const from = c.from, loaderId = c.next.loaderId;
+  if (doc.status !== 200 || !/^(text\/html|application\/xhtml\+xml)$/i.test(doc.mimeType.trim())) return false;
+  void (async () => {
+    let html: string | null = null;
+    try { html = bodyText(await sendCommand(tabId, 'Network.getResponseBody', { requestId }, 5000)); } catch { /* 已经换了文档：取不到 */ }
+    const meta = await roundMetaOf(key, { url: doc.url, loaderId, protocol: doc.protocol, statusText: doc.statusText, headers: doc.headers, at: doc.at });
+    docReqCookies.delete(key);
+    challengeExtra.delete(key);
+    docUa.delete(key);
+    markRoundDone(key);
+    // url：返回到的地址（经过重定向时是最后那一个，200.html 就是它的正文）
+    if (html === null) { emitStage2(tabId, { kind: 'round-stage2-doc', from, loaderId, status: doc.status, mimeType: doc.mimeType, url: doc.url, why: '200 的正文没取到（页面又换了文档，浏览器不留了）' }); return; }
+    emitStage2(tabId, { kind: 'round-stage2-doc', from, loaderId, status: doc.status, mimeType: doc.mimeType, url: doc.url, html: html.slice(0, STAGE2_HTML_MAX), ...(html.length > STAGE2_HTML_MAX ? { truncated: true } : {}), meta });
+  })().catch(() => { /* 取不到：不当出错 */ });
+  return true;
+}
+/** loadingFinished：第 2 段的外链脚本，取源码；合起来超过 20 MB 的不取 */
+function stage2ScriptFinished(tabId: number, requestId: string): void {
+  const key = tabId + '|' + requestId;
+  const s = stage2Scripts.get(key);
+  if (!s) return;
+  stage2Scripts.delete(key);
+  const base = { kind: 'round-stage2-script', from: s.chain.from, loaderId: s.chain.next?.loaderId ?? '', order: s.order, url: s.url };
+  void sendCommand(tabId, 'Network.getResponseBody', { requestId }, 5000).then((r: any) => {
+    const source = bodyText(r);
+    const b = utf8Len(source);
+    if (s.chain.bytes + b > STAGE2_MAX_BYTES) { emitStage2(tabId, { ...base, dropped: STAGE2_CAP_BYTES }); return; }
+    s.chain.bytes += b;
+    emitStage2(tabId, { ...base, source });
+  }).catch(() => emitStage2(tabId, { ...base, dropped: '取不到源码（浏览器已经不留这个脚本了）' }));
+}
+/** loadingFailed：第 2 段的脚本、文档加载失败 */
+function stage2Failed(tabId: number, requestId: string, errorText: string): void {
+  const key = tabId + '|' + requestId;
+  const s = stage2Scripts.get(key);
+  if (s) {
+    stage2Scripts.delete(key);
+    emitStage2(tabId, { kind: 'round-stage2-script', from: s.chain.from, loaderId: s.chain.next?.loaderId ?? '', order: s.order, url: s.url, dropped: '加载失败' + (errorText ? '（' + errorText + '）' : '') });
+  }
+  const c = stage2Chains.get(tabId);
+  if (c?.next && c.next.requestId === requestId) {
+    if (c.next.linked) emitStage2(tabId, { kind: 'round-stage2-doc', from: c.from, loaderId: c.next.loaderId, status: c.doc?.status ?? 0, mimeType: c.doc?.mimeType ?? '', why: '接着那次加载失败了' + (errorText ? '（' + errorText + '）' : '') });
+    // 还没返回就取消了（页面又发起了一次导航，前一次被顶掉）：空出位置，412 之后真正接着来的那次加载还算第 2 段
+    if (!c.doc) { c.next = null; c.order = 0; c.bytes = 0; c.seen.clear(); }
+  }
+}
 /** 2026-12-06 同花顺：报过 Network.requestServedFromCache 的请求（tabId|requestId），返回到了就删 */
 const servedFromCache = new Set<string>();
 /** Network.getResponseBody 的结果转成文字 */

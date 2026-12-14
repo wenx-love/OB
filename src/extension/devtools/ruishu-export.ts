@@ -12,10 +12,11 @@
  * 含凭据的文件都列出来（seed.html 也可能是，低 14）
  * 2026-12-08 用户（报告 8.10 第 1 条）：写盘交给 core/round-writer.ts——每一步限时 10 秒，超时、出错、核对不上都删掉半截目录；
  * 写完自检五个文件齐全、sha256 与内存里的一致才报成功；关窗口、崩溃留下的半截目录（带标记文件）下次导出时删。正在写时关窗口，浏览器先问一声
- * 2026-12-09 用户：五个文件改成人能看懂的名字（core/round-target.ts 的 ROUND_FILE），文件表里照写盘的名字列；上面说的 round.json、seed.html 是原来的名字
+ * 2026-12-09 用户：五个文件改成人能看懂的名字（core/round-target.ts 的 ROUND_FILE），文件表里照写盘的名字列；上面说的 seed.html 是原来的名字。
+ * 同日（两段导出那张卡）：一个目录两段，文件数不固定；摘要里多写第 2 段（有没有、几个脚本、缺了为什么）和看到的请求数
  */
 import type { RoundExport } from '../../core/ruishu-round.js';
-import { exportTarget, credentialWarning } from '../../core/round-target.js';
+import { exportTarget, credentialWarning, ROUND_FILE } from '../../core/round-target.js';
 import { writeRound, sweepHalfRounds, dirExists, withTimeout, withExportLock, STEP_MS, type WDir, type LockManagerLike } from '../../core/round-writer.js';
 
 let round: RoundExport | null = null;
@@ -79,9 +80,13 @@ function render(): void {
   }
   const j = round.json;
   const line = (k: string, v: string) => { const d = el('div', 'row'); d.append(el('span', 'muted', k + '：'), el('code', '', v)); s.append(d); };
-  line('页面', j.url + '（返回 ' + j.status + '）');
+  line('页面', j.url + '（返回 ' + j.status.stage1 + '）');
   line('抓到的时间', new Date(j.capturedAt).toLocaleString());
   line('挑战 JS', j.challengeJs);
+  const s2 = j.stage2;
+  line('第 2 段', s2.state === 'missing' ? '没有：' + s2.why + '（只导出第 1 段，' + ROUND_FILE.meta + ' 里 stage2.state 是 "missing"）'
+    : s2.url + '（返回 200，' + s2.scripts.length + ' 个脚本' + (s2.dropped.length ? '，' + s2.dropped.length + ' 个没导出' : '') + (s2.truncated ? '，超过上限，见 ' + ROUND_FILE.readme : '') + '）');
+  line('第 2 段看到的请求', j.observedRequests.length + ' 个（只有名字）');
   line('入口', j.entry ?? '（没有，iv8 会跳过入口调用）');
   line('种子 Cookie', j.seedCookies.length ? j.seedCookies.map((c) => c.name + '（' + c.valueChars + ' 个字符，' + (c.source === 'request' ? '取自这次请求带的 Cookie' : '取自 412 的 Set-Cookie') + (c.accepted === false ? '，被浏览器拒收：已记录，复放时不使用' : '') + '）').join('、') : '（没有）');
   const notes = $('notes');
@@ -141,7 +146,7 @@ async function exportNow(): Promise<void> {
       // 查目录在不在也限时（ob-recover-7a 低 ⑤）：卡住时报「查目录 X 超过 10 秒没完成」
       for (let n = 2; await dirExists(dir as unknown as WDir, name); n++) name = r.dir + '-' + n;
       const t = exportTarget(base.name, name);
-      // 说明文件（原来的 round.json）最后写；每一步限时；超时、出错、读回来对不上、自检不过：删掉这个目录，不留半截的一轮
+      // round.json 最后写；每一步限时；超时、出错、读回来对不上、自检不过：删掉这个目录，不留半截的一轮
       const res = await writeRound(dir as unknown as WDir, name, r.files);
       if (!res.ok) {
         // 没删掉时按目录现在的样子说（ob-recover-7a 低 ①：删标记那一步超时、后来又删成了，目录里就没有标记，下次不会自动删）

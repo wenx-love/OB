@@ -2,14 +2,16 @@
  * 2026-12-08 用户（报告 8.10 第 1 条）：「导出这一轮」写盘的三道保护。
  *   1. 写入超时：每一步（建目录、写一个文件并读回、自检、删标记）超过 10 秒，提示并删掉半截目录；
  *   2. 失败、中断都清理半截目录：出错、读回核对不上、超时，当场删；关窗口、崩溃这类当场删不了的，靠目录里的标记文件，下次导出时删；
- *   3. 写完自检：目录里正好是这五个文件，每个读回来的字节数和 sha256 与内存里的一致，才算成功。
+ *   3. 写完自检：目录里正好是交来的这些文件，每个读回来的字节数和 sha256 与内存里的一致，才算成功。
+ * 2026-12-09 用户（两段导出那张卡）：一轮不再是固定的五个文件——固定的 412.html、412.headers.txt、round.json、round.secret.json、说明.md，
+ * 第 1 段一个 001_ 开头的脚本；有第 2 段时再加 200.html、200.headers.txt 和 002_ 起的脚本（notARound 按这个样子核对）。
  * 根因（同日查的，未证实，记 P1）：Chrome 用 File System Access 写完一个文件、关闭时，会给它打「来自网络」的标记（Zone.Identifier），
  * 这一步会让杀毒软件扫这个文件，扫完 close() 才返回。12-08 10:02 那次，Windows Defender 的云查询一直失败（10:03:38 起），
  * 导出停在了 challenge.js 之后。
  * 2026-12-08 ob-recover-7a 审查 3e0c449 的 5 条低（都不是假成功），这一版改了：
  *   ① 当场没删掉目录时，按目录里实际还有没有标记写提示（原来一律写「半截的、下次会删」）；
  *   ② 标记文件里记下写下的时间（浏览器的钟），清理时按它判断是不是 5 分钟前的，不用文件系统的修改时间（两边的钟可能不一样）；
- *   ③ 只写一轮的那五个文件：交来的名字不是正好这五个，一个都不写；
+ *   ③ 只写一轮的那五个文件：交来的名字不是正好这五个，一个都不写（2026-12-09 起按一轮的样子核对，见 notARound）；
  *   ④ 目录建好先看是不是空的：不空（可能是另一个导出窗口在写同名的一轮）就不写，也不删；
  *   ⑤ 查目录在不在也限时（dirExists，导出窗口用）。
  * 7a 第二轮（审 5449798）的 L1～L4，再改了：
@@ -18,7 +20,7 @@
  *   L4 删目录时目录已经不在（NotFoundError）算删掉了；查名字时同名的是文件（TypeMismatchError）算名字已被占。
  * 纯逻辑，只用到目录句柄的几个方法：导出窗口传真的 FileSystemDirectoryHandle，单测传内存里的假目录
  */
-import { writeOrder, ROUND_FILE } from './round-target.js';
+import { writeOrder, ROUND_FILE, SCRIPT_FILE_RE } from './round-target.js';
 
 /** 每一步最多等多久（毫秒） */
 export const STEP_MS = 10_000;
@@ -28,8 +30,8 @@ export const STEP_MS = 10_000;
 export const STALE_MS = 5 * 60_000;
 /** 写的过程中放在这一轮目录里的标记文件：写完、自检通过才删。下次导出时，带着它、而且写下超过 STALE_MS 的目录是半截的一轮，删掉 */
 export const WRITING_MARK = '.ob-writing';
-/** 一轮的五个文件（用户定的目录契约；2026-12-09 起是人能看懂的名字，见 ROUND_FILE） */
-export const ROUND_FILES = [ROUND_FILE.html, ROUND_FILE.header, ROUND_FILE.bundle, ROUND_FILE.meta, ROUND_FILE.secret] as const;
+/** 一轮里每次都有的文件（用户定的目录契约，见 ROUND_FILE）；另有脚本（第 1 段的 001_…，第 2 段的 002_… 起）和第 2 段的两个文件 */
+export const ROUND_FILES = [ROUND_FILE.html, ROUND_FILE.header, ROUND_FILE.meta, ROUND_FILE.secret, ROUND_FILE.readme] as const;
 
 /** 标记文件的内容：第一行是写下的时间（浏览器的 Date.now()，毫秒），清理时按它算过了多久 */
 function markText(now: number): string {
@@ -99,24 +101,36 @@ async function listNames(dir: WDir): Promise<string[]> {
   return out.sort();
 }
 
-/** 交来的文件名不是正好一轮的五个（缺、多、重名）时，说哪里不对；对的时候 null */
+/**
+ * 交来的文件名不是一轮的样子时，说哪里不对；对的时候 null。一轮的样子：ROUND_FILES 都在；正好一个 001_ 开头的脚本（第 1 段）；
+ * 200.html、200.headers.txt 要么都有、要么都没有；002_ 起的脚本只在有第 2 段时有，编号不重；别的名字一个都不收；不重名
+ */
 export function notARound(files: RoundFileLike[]): string | null {
   const names = files.map((f) => f.name);
-  const missing = ROUND_FILES.filter((n) => !names.includes(n));
-  const extra = names.filter((n) => !(ROUND_FILES as readonly string[]).includes(n));
+  const fixed = [...ROUND_FILES, ROUND_FILE.html2, ROUND_FILE.header2] as string[];
+  const scripts = names.filter((n) => !fixed.includes(n) && SCRIPT_FILE_RE.test(n));
+  const nums = scripts.map((n) => SCRIPT_FILE_RE.exec(n)![1]);
+  const stage2 = [ROUND_FILE.html2, ROUND_FILE.header2].filter((n) => names.includes(n));
+  const missing: string[] = ROUND_FILES.filter((n) => !names.includes(n));
+  if (!nums.includes('001')) missing.push('第 1 段的脚本（001_…）');
+  if (stage2.length === 1) missing.push(stage2[0] === ROUND_FILE.html2 ? ROUND_FILE.header2 : ROUND_FILE.html2);
+  const extra = names.filter((n) => !fixed.includes(n) && !SCRIPT_FILE_RE.test(n));
+  if (!stage2.length) extra.push(...scripts.filter((n) => SCRIPT_FILE_RE.exec(n)![1] !== '001'));
   const dup = [...new Set(names.filter((n, i) => names.indexOf(n) !== i))];
-  if (!missing.length && !extra.length && !dup.length) return null;
-  return [missing.length ? '缺 ' + missing.join('、') : '', extra.length ? '多出 ' + extra.join('、') : '', dup.length ? '重名 ' + dup.join('、') : ''].filter(Boolean).join('；');
+  const dupNum = [...new Set(nums.filter((x, i) => nums.indexOf(x) !== i))].filter((x) => !dup.some((n) => n.startsWith(x + '_')));
+  if (!missing.length && !extra.length && !dup.length && !dupNum.length) return null;
+  return [missing.length ? '缺 ' + missing.join('、') : '', extra.length ? '多出 ' + extra.join('、') : '', dup.length ? '重名 ' + dup.join('、') : '',
+    dupNum.length ? '脚本编号重了 ' + dupNum.join('、') : ''].filter(Boolean).join('；');
 }
 
 /**
- * 写完自检：交来的正好是一轮的五个文件；目录里正好是这五个（mark 为 true 时另有标记文件）；每个读回来的字节数、sha256 与内存里的一致
+ * 写完自检：交来的是一轮的样子（notARound）；目录里正好是这些文件（mark 为 true 时另有标记文件）；每个读回来的字节数、sha256 与内存里的一致
  * （内存里的：按文件内容现算一遍，也要等于导出时算的 f.sha256）。返回不对的地方，空数组就是通过
  */
 export async function checkRound(dir: WDir, files: RoundFileLike[], mark: boolean): Promise<string[]> {
   const problems: string[] = [];
   const bad = notARound(files);
-  if (bad) problems.push('交来的不是一轮的五个文件（' + bad + '）');
+  if (bad) problems.push('交来的不是一轮的文件（' + bad + '）');
   const want = files.map((f) => f.name);
   const names = await listNames(dir);
   const missing = want.filter((n) => !names.includes(n));
@@ -137,14 +151,14 @@ export async function checkRound(dir: WDir, files: RoundFileLike[], mark: boolea
 }
 
 /**
- * 在 parent 下建 name 目录，写这一轮。顺序：核对交来的是那五个文件 → 建目录、看它是空的 → 标记文件 → 各文件（说明文件最后，见 writeOrder）
- * → 自检（带着标记）→ 删标记 → 再看一遍目录正好五个文件。
+ * 在 parent 下建 name 目录，写这一轮。顺序：核对交来的是一轮的样子 → 建目录、看它是空的 → 标记文件 → 各文件（round.json 最后，见 writeOrder）
+ * → 自检（带着标记）→ 删标记 → 再看一遍目录正好是这些文件。
  * 任何一步出错、核对不上、超时：删掉 name 目录（删也限时）；不是这次建的空目录不删。删不掉时按目录里还有没有标记写 left
  */
 export async function writeRound(parent: WDir, name: string, files: RoundFileLike[], stepMs = STEP_MS, now = Date.now()): Promise<WriteOutcome> {
   const step = <T>(p: Promise<T>, what: string) => withTimeout(p, stepMs, what);
   const bad = notARound(files);
-  if (bad) return { ok: false, why: '交来的不是一轮的五个文件（' + bad + '），一个都没写', timedOut: false, removed: false, left: 'none' };
+  if (bad) return { ok: false, why: '交来的不是一轮的文件（' + bad + '），一个都没写', timedOut: false, removed: false, left: 'none' };
   let why: string | null = null;
   let timedOut = false;
   let out: WDir | null = null;
