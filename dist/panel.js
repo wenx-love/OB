@@ -16987,6 +16987,12 @@ function evalNode(n, s, run, trace) {
       v = n.order === "sorted" ? [...vals].sort() : vals;
       break;
     }
+    case "pairs": {
+      const list2 = n.from === "query" ? s.query : [...s.query, ...s.body];
+      const kv = n.order === "sorted" ? [...list2].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : list2;
+      v = kv.map((x) => x.name + n.eq + x.value);
+      break;
+    }
     case "field": {
       const f = [...s.query, ...s.body].find((x) => x.name === n.name);
       if (!f) throw new IrError("这次请求里没有字段 " + n.name);
@@ -17044,6 +17050,23 @@ function evalNode(n, s, run, trace) {
     case "urlencode":
       v = encodeURIComponent(asText(evalNode(n.of, s, run, trace)));
       break;
+    case "hex": {
+      const x = asText(evalNode(n.of, s, run, trace));
+      let bytes;
+      if (n.utf8) bytes = utf8Bytes$1(x);
+      else {
+        bytes = [];
+        for (let i = 0; i < x.length; i++) {
+          const c = x.charCodeAt(i);
+          if (c > 255) throw new IrError("有超过 255 的字符，不能按每个字符一个字节转十六进制");
+          bytes.push(c);
+        }
+      }
+      let h = "";
+      for (const b of bytes) h += (b < 16 ? "0" : "") + b.toString(16);
+      v = n.upper ? h.toUpperCase() : h;
+      break;
+    }
     case "unknown":
       throw new IrError("认不出的一段：" + n.what);
   }
@@ -17068,7 +17091,7 @@ function hasUnknown(n) {
 function unsureOf(n) {
   const own2 = "unsure" in n && n.unsure ? n.unsure : [];
   const kids = "of" in n ? unsureOf(n.of) : n.op === "concat" ? n.parts.flatMap(unsureOf) : [];
-  return [...kids, ...own2];
+  return [.../* @__PURE__ */ new Set([...kids, ...own2])];
 }
 function stepsOf(root) {
   const out = [];
@@ -17089,6 +17112,8 @@ function stepText(n, no) {
       return (n.from === "query" ? "其余地址参数的值" : "其余地址参数和请求体字段的值") + (n.order === "sorted" ? "，按字典序排好" : "，照原来的先后");
     case "field":
       return "字段 " + n.name + " 的值";
+    case "pairs":
+      return (n.from === "query" ? "其余地址参数" : "其余地址参数和请求体字段") + "写成「名字" + n.eq + "值」" + (n.order === "sorted" ? "，按名字的字典序排好" : "，照原来的先后");
     case "time":
       return "发请求的时间（" + (n.unit === "s" ? "秒" : "毫秒") + "）" + (n.minus ? "减去 " + n.minus : "") + (n.runtime ? (n.minus ? "，再" : "") + "减去 " + n.runtime + "（页面运行时算的偏移，各次相同）" : "");
     case "const":
@@ -17103,6 +17128,8 @@ function stepText(n, no) {
       return "第 " + no.get(n.of) + " 步逐字符和密钥 " + q(n.key) + (n.shift ? "（从第 " + (n.shift + 1) + " 个字符起）" : "") + "循环异或";
     case "urlencode":
       return "第 " + no.get(n.of) + " 步 URL 编码（放进地址里）";
+    case "hex":
+      return "第 " + no.get(n.of) + " 步" + (n.utf8 ? "按 UTF-8 转成字节，" : "每个字符当一个字节，") + "写成十六进制（" + (n.upper ? "大写" : "小写") + "）";
     case "digest":
       return "第 " + no.get(n.of) + " 步按 UTF-8 转成字节算 " + n.alg + "，写成" + (n.out === "base64" ? " Base64" : "十六进制（" + (n.out === "HEX" ? "大写" : "小写") + "）");
     case "unknown":
@@ -18472,15 +18499,18 @@ function readNode(x, depth, budget) {
   return OPS_READ[x.op](x, (c) => readNode(c, depth + 1, budget));
 }
 const unsureOk = (n) => n.unsure === void 0 || strList(n.unsure, 20);
+const keepUnsure = (node, n) => !node || !unsureOk(n) ? null : n.unsure ? { ...node, unsure: [...n.unsure] } : node;
 const OPS_READ = {
-  path: (n) => int(n.drop, 0) && n.drop <= 16 ? { op: "path", drop: n.drop } : null,
+  path: (n) => keepUnsure(int(n.drop, 0) && n.drop <= 16 ? { op: "path", drop: n.drop } : null, n),
   params: (n) => (n.from === "query" || n.from === "query+body") && (n.order === "sorted" || n.order === "given") && unsureOk(n) ? { op: "params", from: n.from, order: n.order, ...n.unsure ? { unsure: [...n.unsure] } : {} } : null,
-  field: (n) => str$1(n.name, true) ? { op: "field", name: n.name } : null,
-  time: (n) => (n.unit === "ms" || n.unit === "s") && num(n.minus) && num(n.runtime) ? { op: "time", unit: n.unit, minus: n.minus, runtime: n.runtime } : null,
-  const: (n) => str$1(n.value) ? { op: "const", value: n.value } : null,
+  field: (n) => keepUnsure(str$1(n.name, true) ? { op: "field", name: n.name } : null, n),
+  // 2026-12-14 第 5 步：参数写成「名字=值」的列表
+  pairs: (n) => keepUnsure((n.from === "query" || n.from === "query+body") && (n.order === "sorted" || n.order === "given") && str$1(n.eq) && n.eq.length <= 16 ? { op: "pairs", from: n.from, order: n.order, eq: n.eq } : null, n),
+  time: (n) => keepUnsure((n.unit === "ms" || n.unit === "s") && num(n.minus) && num(n.runtime) ? { op: "time", unit: n.unit, minus: n.minus, runtime: n.runtime } : null, n),
+  const: (n) => keepUnsure(str$1(n.value) ? { op: "const", value: n.value } : null, n),
   join: (n, c) => {
     const of = str$1(n.sep) ? c(n.of) : null;
-    return of ? { op: "join", sep: n.sep, of } : null;
+    return keepUnsure(of ? { op: "join", sep: n.sep, of } : null, n);
   },
   base64: (n, c) => {
     if (typeof n.utf8 !== "boolean" || typeof n.url !== "boolean" || typeof n.pad !== "boolean" || !unsureOk(n)) return null;
@@ -18495,15 +18525,21 @@ const OPS_READ = {
       if (!x) return null;
       parts.push(x);
     }
-    return { op: "concat", sep: n.sep, parts };
+    return keepUnsure({ op: "concat", sep: n.sep, parts }, n);
   },
   xor: (n, c) => {
     const of = str$1(n.key, true) && int(n.shift, 0) ? c(n.of) : null;
-    return of ? { op: "xor", key: n.key, shift: n.shift, of } : null;
+    return keepUnsure(of ? { op: "xor", key: n.key, shift: n.shift, of } : null, n);
+  },
+  // 2026-12-14 第 5 步：转成字节再写成十六进制
+  hex: (n, c) => {
+    if (typeof n.utf8 !== "boolean" || typeof n.upper !== "boolean") return null;
+    const of = c(n.of);
+    return keepUnsure(of ? { op: "hex", utf8: n.utf8, upper: n.upper, of } : null, n);
   },
   urlencode: (n, c) => {
     const of = c(n.of);
-    return of ? { op: "urlencode", of } : null;
+    return keepUnsure(of ? { op: "urlencode", of } : null, n);
   },
   // 2026-12-10 标准摘要（mashangpa 第 4 题）：算法、输出写法只认这几种
   digest: (n, c) => {
@@ -18593,15 +18629,41 @@ function unBase64(v, url, utf8) {
     return null;
   }
 }
-function timeOfValue(root, value) {
+function unHex(v, utf8) {
+  if (v.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(v)) return null;
+  const bytes = new Uint8Array(v.length / 2);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(v.slice(2 * i, 2 * i + 2), 16);
+  if (!utf8) {
+    let o = "";
+    for (const b of bytes) o += String.fromCharCode(b);
+    return o;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+const fullSample = (s) => s && typeof s.path === "string" && Array.isArray(s.query) && Array.isArray(s.body) ? s : null;
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const hasTime = (n) => n.op === "time" || "of" in n && hasTime(n.of) || n.op === "concat" && n.parts.some(hasTime);
+function timeOfValue(root, value, sample) {
   let n = root, v = value;
-  for (let guard = 0; guard < 8; guard++) {
+  for (let guard = 0; guard < 16; guard++) {
+    if (n.op === "time") return /^-?\d+$/.test(v) ? { t: Number(v), node: n } : null;
     if (n.op === "urlencode") {
       n = n.of;
       continue;
     }
     if (n.op === "base64") {
       const d = unBase64(v, n.url, n.utf8);
+      if (d === null) return null;
+      v = d;
+      n = n.of;
+      continue;
+    }
+    if (n.op === "hex") {
+      const d = unHex(v, n.utf8);
       if (d === null) return null;
       v = d;
       n = n.of;
@@ -18615,20 +18677,48 @@ function timeOfValue(root, value) {
       continue;
     }
     if (n.op === "concat") {
-      const segs = n.sep ? v.split(n.sep) : [v];
-      if (segs.length !== n.parts.length) return null;
-      const i = n.parts.findIndex((p) => p.op === "time");
+      const i = n.parts.findIndex(hasTime);
       if (i < 0) return null;
-      const node = n.parts[i];
-      if (!/^-?\d+$/.test(segs[i])) return null;
-      return { t: Number(segs[i]), node };
+      const part = n.parts[i];
+      const segs = n.sep ? v.split(n.sep) : [v];
+      let mid;
+      if (segs.length === n.parts.length) mid = segs[i];
+      else {
+        const smp = fullSample(sample);
+        if (!smp) return null;
+        const timed = n.parts.filter(hasTime);
+        if (timed.some((p) => p.op !== "time") && timed.length > 1) return null;
+        let re = "^";
+        for (let k = 0; k < n.parts.length; k++) {
+          if (k) re += reEsc(n.sep);
+          const p = n.parts[k];
+          if (p.op === "time") {
+            re += "(-?\\d+)";
+            continue;
+          }
+          if (hasTime(p)) {
+            re += "([\\s\\S]*)";
+            continue;
+          }
+          const r = runPipeline(p, smp);
+          if ("error" in r) return null;
+          re += reEsc(r.value);
+        }
+        const m = new RegExp(re + "$").exec(v);
+        if (!m) return null;
+        mid = m[1];
+      }
+      if (part.op === "time") return /^-?\d+$/.test(mid) ? { t: Number(mid), node: part } : null;
+      n = part;
+      v = mid;
+      continue;
     }
     return null;
   }
   return null;
 }
 function ruleRun(root, samples) {
-  const tv = samples.map((s) => timeOfValue(root, s.value));
+  const tv = samples.map((s) => timeOfValue(root, s.value, s));
   const first = tv.findIndex((x) => x !== null);
   if (first < 0) return { root, clocks: samples.map(() => void 0), runtime: null, skew: 0 };
   const node = tv[first].node;
@@ -18636,7 +18726,8 @@ function ruleRun(root, samples) {
   const est = (i) => tv[i] ? samples[i].time - node.minus - tv[i].t * scale : null;
   const runtime = est(first);
   const skew = Math.max(0, ...samples.map((_, i) => est(i)).filter((x) => x !== null).map((x) => Math.abs(x - runtime)));
-  const swapped = JSON.parse(JSON.stringify(root), (k, x) => k === "runtime" ? runtime : x);
+  const shift = runtime - node.runtime;
+  const swapped = JSON.parse(JSON.stringify(root), (k, x) => k === "runtime" && typeof x === "number" ? x + shift : x);
   const clocks = tv.map((x) => x ? x.t * scale + node.minus + runtime : void 0);
   return { root: swapped, clocks, runtime, skew };
 }
