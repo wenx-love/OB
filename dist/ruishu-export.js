@@ -1,8 +1,8 @@
-import { w as writeOrder, R as ROUND_FILE, e as exportTarget, c as credentialWarning } from "./chunks/round-target-B1xxifI8.js";
+import { w as writeOrder, R as ROUND_FILE, S as SCRIPT_FILE_RE, e as exportTarget, c as credentialWarning } from "./chunks/round-target-DChGv7A3.js";
 const STEP_MS = 1e4;
 const STALE_MS = 5 * 6e4;
 const WRITING_MARK = ".ob-writing";
-const ROUND_FILES = [ROUND_FILE.html, ROUND_FILE.header, ROUND_FILE.bundle, ROUND_FILE.meta, ROUND_FILE.secret];
+const ROUND_FILES = [ROUND_FILE.html, ROUND_FILE.header, ROUND_FILE.meta, ROUND_FILE.secret, ROUND_FILE.readme];
 function markText(now) {
   return now + "\nOB-Recover 正在写这一轮。写完、自检通过后会删掉这个文件；它还在，说明这一轮是半截的，别拿去复放，下次导出时会删掉这个目录。\n";
 }
@@ -49,16 +49,29 @@ async function listNames(dir) {
 }
 function notARound(files) {
   const names = files.map((f) => f.name);
+  const fixed = [...ROUND_FILES, ROUND_FILE.html2, ROUND_FILE.header2];
+  const scripts = names.filter((n) => !fixed.includes(n) && SCRIPT_FILE_RE.test(n));
+  const nums = scripts.map((n) => SCRIPT_FILE_RE.exec(n)[1]);
+  const stage2 = [ROUND_FILE.html2, ROUND_FILE.header2].filter((n) => names.includes(n));
   const missing = ROUND_FILES.filter((n) => !names.includes(n));
-  const extra = names.filter((n) => !ROUND_FILES.includes(n));
+  if (!nums.includes("001")) missing.push("第 1 段的脚本（001_…）");
+  if (stage2.length === 1) missing.push(stage2[0] === ROUND_FILE.html2 ? ROUND_FILE.header2 : ROUND_FILE.html2);
+  const extra = names.filter((n) => !fixed.includes(n) && !SCRIPT_FILE_RE.test(n));
+  if (!stage2.length) extra.push(...scripts.filter((n) => SCRIPT_FILE_RE.exec(n)[1] !== "001"));
   const dup = [...new Set(names.filter((n, i) => names.indexOf(n) !== i))];
-  if (!missing.length && !extra.length && !dup.length) return null;
-  return [missing.length ? "缺 " + missing.join("、") : "", extra.length ? "多出 " + extra.join("、") : "", dup.length ? "重名 " + dup.join("、") : ""].filter(Boolean).join("；");
+  const dupNum = [...new Set(nums.filter((x, i) => nums.indexOf(x) !== i))].filter((x) => !dup.some((n) => n.startsWith(x + "_")));
+  if (!missing.length && !extra.length && !dup.length && !dupNum.length) return null;
+  return [
+    missing.length ? "缺 " + missing.join("、") : "",
+    extra.length ? "多出 " + extra.join("、") : "",
+    dup.length ? "重名 " + dup.join("、") : "",
+    dupNum.length ? "脚本编号重了 " + dupNum.join("、") : ""
+  ].filter(Boolean).join("；");
 }
 async function checkRound(dir, files, mark) {
   const problems = [];
   const bad = notARound(files);
-  if (bad) problems.push("交来的不是一轮的五个文件（" + bad + "）");
+  if (bad) problems.push("交来的不是一轮的文件（" + bad + "）");
   const want = files.map((f) => f.name);
   const names = await listNames(dir);
   const missing = want.filter((n) => !names.includes(n));
@@ -80,7 +93,7 @@ async function checkRound(dir, files, mark) {
 async function writeRound(parent, name, files, stepMs = STEP_MS, now = Date.now()) {
   const step = (p, what) => withTimeout(p, stepMs, what);
   const bad = notARound(files);
-  if (bad) return { ok: false, why: "交来的不是一轮的五个文件（" + bad + "），一个都没写", timedOut: false, removed: false, left: "none" };
+  if (bad) return { ok: false, why: "交来的不是一轮的文件（" + bad + "），一个都没写", timedOut: false, removed: false, left: "none" };
   let why = null;
   let timedOut = false;
   let out = null;
@@ -227,9 +240,12 @@ function render() {
     d.append(el("span", "muted", k + "："), el("code", "", v));
     s.append(d);
   };
-  line("页面", j.url + "（返回 " + j.status + "）");
+  line("页面", j.url + "（返回 " + j.status.stage1 + "）");
   line("抓到的时间", new Date(j.capturedAt).toLocaleString());
   line("挑战 JS", j.challengeJs);
+  const s2 = j.stage2;
+  line("第 2 段", s2.state === "missing" ? "没有：" + s2.why + "（只导出第 1 段，" + ROUND_FILE.meta + ' 里 stage2.state 是 "missing"）' : s2.url + "（返回 200，" + s2.scripts.length + " 个脚本" + (s2.dropped.length ? "，" + s2.dropped.length + " 个没导出" : "") + (s2.truncated ? "，超过上限，见 " + ROUND_FILE.readme : "") + "）");
+  line("第 2 段看到的请求", j.observedRequests.length + " 个（只有名字）");
   line("入口", j.entry ?? "（没有，iv8 会跳过入口调用）");
   line("种子 Cookie", j.seedCookies.length ? j.seedCookies.map((c) => c.name + "（" + c.valueChars + " 个字符，" + (c.source === "request" ? "取自这次请求带的 Cookie" : "取自 412 的 Set-Cookie") + (c.accepted === false ? "，被浏览器拒收：已记录，复放时不使用" : "") + "）").join("、") : "（没有）");
   const notes = $("notes");
