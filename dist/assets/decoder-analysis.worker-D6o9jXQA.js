@@ -59324,6 +59324,11 @@ const BINARY_OUTPUT = "二进制（原样）";
 const CAPPED_HEX = [2 * 65536, 2 * 32768];
 const MIN_SLICE = 16;
 const MAX_ARG = 2e5;
+function looseBytes(v) {
+  if (!/^[A-Za-z0-9+/_-]{8,}={0,2}$/.test(v) || v.replace(/=+$/, "").length % 4 === 1) return null;
+  const b = base64Bytes(v.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, ""));
+  return b && b.length >= 8 ? b : null;
+}
 function matchCalls(value, calls, opts = {}) {
   const t0 = Date.now();
   const maxMs = opts.maxMs ?? 2500;
@@ -59333,7 +59338,9 @@ function matchCalls(value, calls, opts = {}) {
   if (v.length < 8) return res;
   const shape = valueShape(v);
   const want = shape.bytes ?? (bin ? latin1Bytes(v) : null);
-  const wantHex = want ? hexOf(want) : null;
+  const loose = want || bin ? null : looseBytes(v);
+  const wantHex = want ? hexOf(want) : loose ? hexOf(loose) : null;
+  const outLabel = shape.enc || !loose ? outputName(shape.enc) : /[-_]/.test(v) ? "Base64（URL 写法）" : "Base64";
   const sameBytes2 = (h) => {
     if (!wantHex) return false;
     const x = h.toLowerCase();
@@ -59349,14 +59356,14 @@ function matchCalls(value, calls, opts = {}) {
       else if (!bin && v.length >= MIN_SLICE && r.s.length <= MAX_ARG && r.s.includes(v)) res.matches.push({ id: c.id, how: "returned-part" });
       else {
         const as = textBytesHex(r.s);
-        if (as && as.hex.length >= 16 && sameBytes2(as.hex)) res.matches.push({ id: c.id, how: "returned-bytes", output: outputName(shape.enc), retAs: as.as });
-        else if (!bin && want && r.s.length >= 8 && r.s.length === want.length) {
+        if (as && as.hex.length >= 16 && sameBytes2(as.hex)) res.matches.push({ id: c.id, how: "returned-bytes", output: outLabel, retAs: as.as });
+        else if (!bin && (want ?? loose) && r.s.length >= 8 && r.s.length === (want ?? loose).length) {
           const lb = latin1Bytes(r.s);
-          if (lb && sameBytes2(hexOf(lb))) res.matches.push({ id: c.id, how: "returned-bytes", output: outputName(shape.enc), retAs: "raw" });
+          if (lb && sameBytes2(hexOf(lb))) res.matches.push({ id: c.id, how: "returned-bytes", output: outLabel, retAs: "raw" });
         }
       }
     } else if (typeof r.h === "string" && r.h.length >= 16 && sameBytes2(r.h)) {
-      res.matches.push({ id: c.id, how: "returned-bytes", output: bin ? BINARY_OUTPUT : outputName(shape.enc) });
+      res.matches.push({ id: c.id, how: "returned-bytes", output: bin ? BINARY_OUTPUT : outLabel });
     }
   }
   const extra = opts.extra ?? [];
