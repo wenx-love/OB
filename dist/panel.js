@@ -18359,6 +18359,283 @@ function devBrief(c) {
   out.push(list(c.panelLines.filter((l) => !l.code).map((l) => l.text)));
   return out.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
 }
+const RULE_FORMAT = "ob-recover-rule";
+const HISTORY_CAP = 5;
+const ruleId = (origin, where, path) => origin + " " + where + " " + path;
+function pipelineShape(n) {
+  return JSON.stringify(n, (k, v) => k === "ev" || k === "unsure" ? void 0 : k === "runtime" ? 0 : v);
+}
+function stripEv(n, allowed) {
+  return JSON.parse(JSON.stringify(n, (k, v) => {
+    if (k === "ev") return void 0;
+    if (k === "unsure" && allowed && Array.isArray(v)) {
+      const kept = v.filter((u) => allowed.includes(u));
+      return kept.length ? kept : void 0;
+    }
+    return v;
+  }));
+}
+const settled = (requests2, unsure) => requests2 >= 3 && unsure.length === 0;
+const sameScripts = (a, b) => {
+  if (!a.length || !b.length) return true;
+  const byUrl = new Map(a.map((s) => [s.url, s.hash]));
+  const shared = b.filter((s) => byUrl.has(s.url));
+  return shared.length > 0 && shared.every((s) => byUrl.get(s.url) === s.hash);
+};
+const union = (a, b) => [.../* @__PURE__ */ new Set([...a, ...b])].sort();
+const storable = (v) => !!v && !v.unknown && v.n >= 3 && v.exact === v.n;
+const passes = (v) => !!v && !v.unknown && v.n > 0 && v.exact === v.n;
+function bodyOf(r) {
+  const { version, status, pipeline, scripts: scripts2, requests: requests2, pages, unsure, endpoints, updatedAt } = r;
+  return { version, status, pipeline, scripts: scripts2, requests: requests2, pages, unsure, endpoints, updatedAt };
+}
+function applyPage(existing, page) {
+  const at = new Date(page.now).toISOString();
+  const fresh = (root, v, version) => ({
+    version,
+    status: v.confirmed && settled(v.n, v.unsure) ? "confirmed" : "candidate",
+    pipeline: stripEv(root),
+    scripts: page.scripts,
+    requests: v.n,
+    pages: 1,
+    unsure: [...v.unsure].sort(),
+    endpoints: [...new Set(page.endpoints)].sort(),
+    updatedAt: at
+  });
+  if (!existing) {
+    if (!page.root || !storable(page.verdict)) return { rule: null, change: "none" };
+    return {
+      rule: { format: RULE_FORMAT, id: ruleId(page.origin, page.field.where, page.field.path), enabled: true, createdAt: at, match: { origin: page.origin, ...page.field }, history: [], ...fresh(page.root, page.verdict, 1) },
+      change: "created"
+    };
+  }
+  if (!existing.enabled) return { rule: existing, change: "disabled" };
+  const scriptsOk = sameScripts(existing.scripts, page.scripts);
+  const sameShape = !!page.root && pipelineShape(page.root) === pipelineShape(existing.pipeline);
+  const ruleOk = scriptsOk && (sameShape ? passes(page.verdict) : passes(page.ruleVerdict));
+  if (ruleOk) {
+    const v = sameShape ? page.verdict : page.ruleVerdict;
+    const unsure = sameShape ? existing.unsure.filter((u) => page.verdict.unsure.includes(u)) : existing.unsure;
+    const add = Math.min(page.fresh ?? v.n, v.n);
+    const requests2 = existing.requests + add;
+    const status = settled(requests2, unsure) ? "confirmed" : "candidate";
+    const rule = {
+      ...existing,
+      requests: requests2,
+      pages: existing.pages + (add > 0 ? 1 : 0),
+      unsure,
+      status,
+      endpoints: union(existing.endpoints, page.endpoints),
+      scripts: page.scripts.length ? page.scripts : existing.scripts,
+      updatedAt: at,
+      // 时间那一步的运行时偏移照最近一次的
+      ...sameShape && page.root ? { pipeline: stripEv(page.root, unsure) } : {}
+    };
+    return { rule, change: existing.status === "candidate" && status === "confirmed" ? "promoted" : "verified" };
+  }
+  if (page.root && storable(page.verdict)) {
+    const rule = {
+      ...existing,
+      ...fresh(page.root, page.verdict, existing.version + 1),
+      history: [bodyOf(existing), ...existing.history].slice(0, HISTORY_CAP)
+    };
+    return { rule, change: "updated" };
+  }
+  return { rule: existing, change: "failed" };
+}
+function setEnabled(r, enabled, now) {
+  return { ...r, enabled, updatedAt: new Date(now).toISOString() };
+}
+function rollback(r) {
+  const [prev, ...rest] = r.history;
+  if (!prev) return null;
+  return { ...r, ...bodyOf({ ...r, ...prev }), history: rest };
+}
+const MAX_DEPTH$1 = 40;
+const RULE_ONLY = ["format", "id", "enabled", "createdAt", "match", "history"];
+const WHERES = /* @__PURE__ */ new Set(["body", "form", "query", "header", "cookie", "raw-body"]);
+const MAX_NODES = 2e3;
+const MAX_STR = 65536;
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const isObj = (x) => !!x && typeof x === "object" && !Array.isArray(x) && !own(x, "__proto__");
+const str$1 = (x, nonEmpty = false) => typeof x === "string" && x.length <= MAX_STR && (!nonEmpty || x.length > 0);
+const int = (x, min) => Number.isSafeInteger(x) && x >= min;
+const num = (x) => typeof x === "number" && Number.isFinite(x);
+const strList = (x, max) => Array.isArray(x) && x.length <= max && x.every((s) => str$1(s));
+const time = (x) => str$1(x) && Number.isFinite(Date.parse(x));
+function readNode(x, depth, budget) {
+  if (depth > MAX_DEPTH$1 || --budget.n < 0 || !isObj(x) || !str$1(x.op) || !own(OPS_READ, x.op)) return null;
+  return OPS_READ[x.op](x, (c) => readNode(c, depth + 1, budget));
+}
+const unsureOk = (n) => n.unsure === void 0 || strList(n.unsure, 20);
+const OPS_READ = {
+  path: (n) => int(n.drop, 0) && n.drop <= 16 ? { op: "path", drop: n.drop } : null,
+  params: (n) => (n.from === "query" || n.from === "query+body") && (n.order === "sorted" || n.order === "given") && unsureOk(n) ? { op: "params", from: n.from, order: n.order, ...n.unsure ? { unsure: [...n.unsure] } : {} } : null,
+  field: (n) => str$1(n.name, true) ? { op: "field", name: n.name } : null,
+  time: (n) => (n.unit === "ms" || n.unit === "s") && num(n.minus) && num(n.runtime) ? { op: "time", unit: n.unit, minus: n.minus, runtime: n.runtime } : null,
+  const: (n) => str$1(n.value) ? { op: "const", value: n.value } : null,
+  join: (n, c) => {
+    const of = str$1(n.sep) ? c(n.of) : null;
+    return of ? { op: "join", sep: n.sep, of } : null;
+  },
+  base64: (n, c) => {
+    if (typeof n.utf8 !== "boolean" || typeof n.url !== "boolean" || typeof n.pad !== "boolean" || !unsureOk(n)) return null;
+    const of = c(n.of);
+    return of ? { op: "base64", utf8: n.utf8, url: n.url, pad: n.pad, of, ...n.unsure ? { unsure: [...n.unsure] } : {} } : null;
+  },
+  concat: (n, c) => {
+    if (!str$1(n.sep) || !Array.isArray(n.parts) || !n.parts.length || n.parts.length > 64) return null;
+    const parts = [];
+    for (const p of n.parts) {
+      const x = c(p);
+      if (!x) return null;
+      parts.push(x);
+    }
+    return { op: "concat", sep: n.sep, parts };
+  },
+  xor: (n, c) => {
+    const of = str$1(n.key, true) && int(n.shift, 0) ? c(n.of) : null;
+    return of ? { op: "xor", key: n.key, shift: n.shift, of } : null;
+  },
+  urlencode: (n, c) => {
+    const of = c(n.of);
+    return of ? { op: "urlencode", of } : null;
+  },
+  // 2026-12-10 标准摘要（mashangpa 第 4 题）：算法、输出写法只认这几种
+  digest: (n, c) => {
+    if (!str$1(n.alg) || !own(DIGESTS, n.alg) || n.out !== "hex" && n.out !== "HEX" && n.out !== "base64" || !unsureOk(n)) return null;
+    const of = c(n.of);
+    return of ? { op: "digest", alg: n.alg, out: n.out, of, ...n.unsure ? { unsure: [...n.unsure] } : {} } : null;
+  },
+  unknown: (n) => str$1(n.what) ? { op: "unknown", what: n.what } : null
+};
+function readBody(x) {
+  if (!isObj(x)) return null;
+  if (!int(x.version, 1) || x.status !== "confirmed" && x.status !== "candidate" || !int(x.requests, 1) || !int(x.pages, 1) || !strList(x.unsure, 20) || !strList(x.endpoints, 500) || !time(x.updatedAt) || !Array.isArray(x.scripts) || x.scripts.length > 50) return null;
+  const scripts2 = [];
+  for (const s of x.scripts) {
+    if (!isObj(s) || !str$1(s.url) || !str$1(s.hash)) return null;
+    scripts2.push({ url: s.url, hash: s.hash });
+  }
+  const pipeline = readNode(x.pipeline, 0, { n: MAX_NODES });
+  if (!pipeline || hasUnknown(pipeline) || x.status === "confirmed" && !settled(x.requests, x.unsure)) return null;
+  return { version: x.version, status: x.status, pipeline, scripts: scripts2, requests: x.requests, pages: x.pages, unsure: [...x.unsure], endpoints: [...x.endpoints], updatedAt: x.updatedAt };
+}
+function readRule(x) {
+  if (!isObj(x) || x.format !== RULE_FORMAT || typeof x.enabled !== "boolean" || !time(x.createdAt) || !isObj(x.match) || !Array.isArray(x.history) || x.history.length > HISTORY_CAP) return null;
+  const m = x.match;
+  if (!str$1(m.origin, true) || /\s/.test(m.origin) || !WHERES.has(m.where) || !str$1(m.path, true) || x.id !== ruleId(m.origin, m.where, m.path)) return null;
+  const body = readBody(x);
+  if (!body || Date.parse(x.createdAt) > Date.parse(body.updatedAt)) return null;
+  const history = [];
+  let newer = body;
+  for (const h of x.history) {
+    if (isObj(h) && RULE_ONLY.some((k) => own(h, k))) return null;
+    const b = readBody(h);
+    if (!b || b.version >= newer.version || Date.parse(b.updatedAt) > Date.parse(newer.updatedAt)) return null;
+    history.push(b);
+    newer = b;
+  }
+  return { format: RULE_FORMAT, id: x.id, enabled: x.enabled, createdAt: x.createdAt, match: { origin: m.origin, where: m.where, path: m.path }, history, ...body };
+}
+function parseRules(x) {
+  if (!Array.isArray(x)) return [];
+  const out = [];
+  for (const r of x) {
+    const v = readRule(r);
+    if (v) {
+      const i = out.findIndex((o) => o.id === v.id);
+      if (i >= 0) out.splice(i, 1);
+      out.push(v);
+    }
+  }
+  return out;
+}
+function findRule(rules, origin, where, path) {
+  return rules.find((r) => r.match.origin === origin && r.match.where === where && r.match.path === path);
+}
+function putRule(rules, r) {
+  return [...rules.filter((x) => x.id !== r.id), r];
+}
+function scriptHash(src) {
+  let a = 2166136261, b = 16777619 ^ src.length;
+  for (let i = 0; i < src.length; i++) {
+    const c = src.charCodeAt(i);
+    a = Math.imul(a ^ c, 16777619) >>> 0;
+    b = Math.imul(b ^ c ^ i & 255, 16777619) >>> 0;
+  }
+  return "fnv64:" + a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0") + ":" + src.length;
+}
+function unBase64(v, url, utf8) {
+  const std = url ? v.replace(/-/g, "+").replace(/_/g, "/") : v;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(std) || (url ? /[+/]/.test(v) : /[-_]/.test(v))) return null;
+  const pad2 = std.replace(/=+$/, "");
+  if (pad2.length % 4 === 1) return null;
+  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const bytes = [];
+  let acc = 0, bits = 0;
+  for (const c of pad2) {
+    acc = acc << 6 | A.indexOf(c);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push(acc >> bits & 255);
+    }
+  }
+  if (!utf8) return String.fromCharCode(...bytes);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes));
+  } catch {
+    return null;
+  }
+}
+function timeOfValue(root, value) {
+  let n = root, v = value;
+  for (let guard = 0; guard < 8; guard++) {
+    if (n.op === "urlencode") {
+      n = n.of;
+      continue;
+    }
+    if (n.op === "base64") {
+      const d = unBase64(v, n.url, n.utf8);
+      if (d === null) return null;
+      v = d;
+      n = n.of;
+      continue;
+    }
+    if (n.op === "xor") {
+      let o = "";
+      for (let i = 0; i < v.length; i++) o += String.fromCharCode(v.charCodeAt(i) ^ n.key.charCodeAt((i + n.shift) % n.key.length));
+      v = o;
+      n = n.of;
+      continue;
+    }
+    if (n.op === "concat") {
+      const segs = n.sep ? v.split(n.sep) : [v];
+      if (segs.length !== n.parts.length) return null;
+      const i = n.parts.findIndex((p) => p.op === "time");
+      if (i < 0) return null;
+      const node = n.parts[i];
+      if (!/^-?\d+$/.test(segs[i])) return null;
+      return { t: Number(segs[i]), node };
+    }
+    return null;
+  }
+  return null;
+}
+function ruleRun(root, samples) {
+  const tv = samples.map((s) => timeOfValue(root, s.value));
+  const first = tv.findIndex((x) => x !== null);
+  if (first < 0) return { root, clocks: samples.map(() => void 0), runtime: null, skew: 0 };
+  const node = tv[first].node;
+  const scale = node.unit === "s" ? 1e3 : 1;
+  const est = (i) => tv[i] ? samples[i].time - node.minus - tv[i].t * scale : null;
+  const runtime = est(first);
+  const skew = Math.max(0, ...samples.map((_, i) => est(i)).filter((x) => x !== null).map((x) => Math.abs(x - runtime)));
+  const swapped = JSON.parse(JSON.stringify(root), (k, x) => k === "runtime" ? runtime : x);
+  const clocks = tv.map((x) => x ? x.t * scale + node.minus + runtime : void 0);
+  return { root: swapped, clocks, runtime, skew };
+}
 function latin1$1(x, utf8) {
   if (!utf8) {
     for (let i = 0; i < x.length; i++) if (x.charCodeAt(i) > 255) return null;
@@ -18411,6 +18688,15 @@ function settleByBtoa(root, samples, clocks, btoaArgs2) {
     seen.forEach((i) => hit.add(i));
   }
   return steps ? { root: out, steps, samples: [...hit].sort((a, b) => a - b) } : null;
+}
+function settleRuleByBtoa(pipeline, samples, btoaArgs2) {
+  if (!btoaArgs2.length || !samples.length) return null;
+  const run = ruleRun(pipeline, samples);
+  if (run.skew > 5e3) return null;
+  const st = settleByBtoa(run.root, samples, run.clocks, btoaArgs2);
+  if (!st) return null;
+  const verdict = verifyPipeline(st.root, samples, { clock: (_, i) => run.clocks[i] });
+  return verdict.exact === verdict.n && !verdict.unknown ? { root: st.root, verdict } : null;
 }
 function copyHeaders(sent, known) {
   const by = /* @__PURE__ */ new Map();
@@ -18899,283 +19185,6 @@ function pipelineFormula(root) {
     else return null;
   }
   return root.alg + "(" + text.join(" + ") + ")，写成" + (root.out === "base64" ? " Base64" : "十六进制（" + (root.out === "HEX" ? "大写" : "小写") + "）");
-}
-const RULE_FORMAT = "ob-recover-rule";
-const HISTORY_CAP = 5;
-const ruleId = (origin, where, path) => origin + " " + where + " " + path;
-function pipelineShape(n) {
-  return JSON.stringify(n, (k, v) => k === "ev" || k === "unsure" ? void 0 : k === "runtime" ? 0 : v);
-}
-function stripEv(n, allowed) {
-  return JSON.parse(JSON.stringify(n, (k, v) => {
-    if (k === "ev") return void 0;
-    if (k === "unsure" && allowed && Array.isArray(v)) {
-      const kept = v.filter((u) => allowed.includes(u));
-      return kept.length ? kept : void 0;
-    }
-    return v;
-  }));
-}
-const settled = (requests2, unsure) => requests2 >= 3 && unsure.length === 0;
-const sameScripts = (a, b) => {
-  if (!a.length || !b.length) return true;
-  const byUrl = new Map(a.map((s) => [s.url, s.hash]));
-  const shared = b.filter((s) => byUrl.has(s.url));
-  return shared.length > 0 && shared.every((s) => byUrl.get(s.url) === s.hash);
-};
-const union = (a, b) => [.../* @__PURE__ */ new Set([...a, ...b])].sort();
-const storable = (v) => !!v && !v.unknown && v.n >= 3 && v.exact === v.n;
-const passes = (v) => !!v && !v.unknown && v.n > 0 && v.exact === v.n;
-function bodyOf(r) {
-  const { version, status, pipeline, scripts: scripts2, requests: requests2, pages, unsure, endpoints, updatedAt } = r;
-  return { version, status, pipeline, scripts: scripts2, requests: requests2, pages, unsure, endpoints, updatedAt };
-}
-function applyPage(existing, page) {
-  const at = new Date(page.now).toISOString();
-  const fresh = (root, v, version) => ({
-    version,
-    status: v.confirmed && settled(v.n, v.unsure) ? "confirmed" : "candidate",
-    pipeline: stripEv(root),
-    scripts: page.scripts,
-    requests: v.n,
-    pages: 1,
-    unsure: [...v.unsure].sort(),
-    endpoints: [...new Set(page.endpoints)].sort(),
-    updatedAt: at
-  });
-  if (!existing) {
-    if (!page.root || !storable(page.verdict)) return { rule: null, change: "none" };
-    return {
-      rule: { format: RULE_FORMAT, id: ruleId(page.origin, page.field.where, page.field.path), enabled: true, createdAt: at, match: { origin: page.origin, ...page.field }, history: [], ...fresh(page.root, page.verdict, 1) },
-      change: "created"
-    };
-  }
-  if (!existing.enabled) return { rule: existing, change: "disabled" };
-  const scriptsOk = sameScripts(existing.scripts, page.scripts);
-  const sameShape = !!page.root && pipelineShape(page.root) === pipelineShape(existing.pipeline);
-  const ruleOk = scriptsOk && (sameShape ? passes(page.verdict) : passes(page.ruleVerdict));
-  if (ruleOk) {
-    const v = sameShape ? page.verdict : page.ruleVerdict;
-    const unsure = sameShape ? existing.unsure.filter((u) => page.verdict.unsure.includes(u)) : existing.unsure;
-    const add = Math.min(page.fresh ?? v.n, v.n);
-    const requests2 = existing.requests + add;
-    const status = settled(requests2, unsure) ? "confirmed" : "candidate";
-    const rule = {
-      ...existing,
-      requests: requests2,
-      pages: existing.pages + (add > 0 ? 1 : 0),
-      unsure,
-      status,
-      endpoints: union(existing.endpoints, page.endpoints),
-      scripts: page.scripts.length ? page.scripts : existing.scripts,
-      updatedAt: at,
-      // 时间那一步的运行时偏移照最近一次的
-      ...sameShape && page.root ? { pipeline: stripEv(page.root, unsure) } : {}
-    };
-    return { rule, change: existing.status === "candidate" && status === "confirmed" ? "promoted" : "verified" };
-  }
-  if (page.root && storable(page.verdict)) {
-    const rule = {
-      ...existing,
-      ...fresh(page.root, page.verdict, existing.version + 1),
-      history: [bodyOf(existing), ...existing.history].slice(0, HISTORY_CAP)
-    };
-    return { rule, change: "updated" };
-  }
-  return { rule: existing, change: "failed" };
-}
-function setEnabled(r, enabled, now) {
-  return { ...r, enabled, updatedAt: new Date(now).toISOString() };
-}
-function rollback(r) {
-  const [prev, ...rest] = r.history;
-  if (!prev) return null;
-  return { ...r, ...bodyOf({ ...r, ...prev }), history: rest };
-}
-const MAX_DEPTH$1 = 40;
-const RULE_ONLY = ["format", "id", "enabled", "createdAt", "match", "history"];
-const WHERES = /* @__PURE__ */ new Set(["body", "form", "query", "header", "cookie", "raw-body"]);
-const MAX_NODES = 2e3;
-const MAX_STR = 65536;
-const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-const isObj = (x) => !!x && typeof x === "object" && !Array.isArray(x) && !own(x, "__proto__");
-const str$1 = (x, nonEmpty = false) => typeof x === "string" && x.length <= MAX_STR && (!nonEmpty || x.length > 0);
-const int = (x, min) => Number.isSafeInteger(x) && x >= min;
-const num = (x) => typeof x === "number" && Number.isFinite(x);
-const strList = (x, max) => Array.isArray(x) && x.length <= max && x.every((s) => str$1(s));
-const time = (x) => str$1(x) && Number.isFinite(Date.parse(x));
-function readNode(x, depth, budget) {
-  if (depth > MAX_DEPTH$1 || --budget.n < 0 || !isObj(x) || !str$1(x.op) || !own(OPS_READ, x.op)) return null;
-  return OPS_READ[x.op](x, (c) => readNode(c, depth + 1, budget));
-}
-const unsureOk = (n) => n.unsure === void 0 || strList(n.unsure, 20);
-const OPS_READ = {
-  path: (n) => int(n.drop, 0) && n.drop <= 16 ? { op: "path", drop: n.drop } : null,
-  params: (n) => (n.from === "query" || n.from === "query+body") && (n.order === "sorted" || n.order === "given") && unsureOk(n) ? { op: "params", from: n.from, order: n.order, ...n.unsure ? { unsure: [...n.unsure] } : {} } : null,
-  field: (n) => str$1(n.name, true) ? { op: "field", name: n.name } : null,
-  time: (n) => (n.unit === "ms" || n.unit === "s") && num(n.minus) && num(n.runtime) ? { op: "time", unit: n.unit, minus: n.minus, runtime: n.runtime } : null,
-  const: (n) => str$1(n.value) ? { op: "const", value: n.value } : null,
-  join: (n, c) => {
-    const of = str$1(n.sep) ? c(n.of) : null;
-    return of ? { op: "join", sep: n.sep, of } : null;
-  },
-  base64: (n, c) => {
-    if (typeof n.utf8 !== "boolean" || typeof n.url !== "boolean" || typeof n.pad !== "boolean" || !unsureOk(n)) return null;
-    const of = c(n.of);
-    return of ? { op: "base64", utf8: n.utf8, url: n.url, pad: n.pad, of, ...n.unsure ? { unsure: [...n.unsure] } : {} } : null;
-  },
-  concat: (n, c) => {
-    if (!str$1(n.sep) || !Array.isArray(n.parts) || !n.parts.length || n.parts.length > 64) return null;
-    const parts = [];
-    for (const p of n.parts) {
-      const x = c(p);
-      if (!x) return null;
-      parts.push(x);
-    }
-    return { op: "concat", sep: n.sep, parts };
-  },
-  xor: (n, c) => {
-    const of = str$1(n.key, true) && int(n.shift, 0) ? c(n.of) : null;
-    return of ? { op: "xor", key: n.key, shift: n.shift, of } : null;
-  },
-  urlencode: (n, c) => {
-    const of = c(n.of);
-    return of ? { op: "urlencode", of } : null;
-  },
-  // 2026-12-10 标准摘要（mashangpa 第 4 题）：算法、输出写法只认这几种
-  digest: (n, c) => {
-    if (!str$1(n.alg) || !own(DIGESTS, n.alg) || n.out !== "hex" && n.out !== "HEX" && n.out !== "base64" || !unsureOk(n)) return null;
-    const of = c(n.of);
-    return of ? { op: "digest", alg: n.alg, out: n.out, of, ...n.unsure ? { unsure: [...n.unsure] } : {} } : null;
-  },
-  unknown: (n) => str$1(n.what) ? { op: "unknown", what: n.what } : null
-};
-function readBody(x) {
-  if (!isObj(x)) return null;
-  if (!int(x.version, 1) || x.status !== "confirmed" && x.status !== "candidate" || !int(x.requests, 1) || !int(x.pages, 1) || !strList(x.unsure, 20) || !strList(x.endpoints, 500) || !time(x.updatedAt) || !Array.isArray(x.scripts) || x.scripts.length > 50) return null;
-  const scripts2 = [];
-  for (const s of x.scripts) {
-    if (!isObj(s) || !str$1(s.url) || !str$1(s.hash)) return null;
-    scripts2.push({ url: s.url, hash: s.hash });
-  }
-  const pipeline = readNode(x.pipeline, 0, { n: MAX_NODES });
-  if (!pipeline || hasUnknown(pipeline) || x.status === "confirmed" && !settled(x.requests, x.unsure)) return null;
-  return { version: x.version, status: x.status, pipeline, scripts: scripts2, requests: x.requests, pages: x.pages, unsure: [...x.unsure], endpoints: [...x.endpoints], updatedAt: x.updatedAt };
-}
-function readRule(x) {
-  if (!isObj(x) || x.format !== RULE_FORMAT || typeof x.enabled !== "boolean" || !time(x.createdAt) || !isObj(x.match) || !Array.isArray(x.history) || x.history.length > HISTORY_CAP) return null;
-  const m = x.match;
-  if (!str$1(m.origin, true) || /\s/.test(m.origin) || !WHERES.has(m.where) || !str$1(m.path, true) || x.id !== ruleId(m.origin, m.where, m.path)) return null;
-  const body = readBody(x);
-  if (!body || Date.parse(x.createdAt) > Date.parse(body.updatedAt)) return null;
-  const history = [];
-  let newer = body;
-  for (const h of x.history) {
-    if (isObj(h) && RULE_ONLY.some((k) => own(h, k))) return null;
-    const b = readBody(h);
-    if (!b || b.version >= newer.version || Date.parse(b.updatedAt) > Date.parse(newer.updatedAt)) return null;
-    history.push(b);
-    newer = b;
-  }
-  return { format: RULE_FORMAT, id: x.id, enabled: x.enabled, createdAt: x.createdAt, match: { origin: m.origin, where: m.where, path: m.path }, history, ...body };
-}
-function parseRules(x) {
-  if (!Array.isArray(x)) return [];
-  const out = [];
-  for (const r of x) {
-    const v = readRule(r);
-    if (v) {
-      const i = out.findIndex((o) => o.id === v.id);
-      if (i >= 0) out.splice(i, 1);
-      out.push(v);
-    }
-  }
-  return out;
-}
-function findRule(rules, origin, where, path) {
-  return rules.find((r) => r.match.origin === origin && r.match.where === where && r.match.path === path);
-}
-function putRule(rules, r) {
-  return [...rules.filter((x) => x.id !== r.id), r];
-}
-function scriptHash(src) {
-  let a = 2166136261, b = 16777619 ^ src.length;
-  for (let i = 0; i < src.length; i++) {
-    const c = src.charCodeAt(i);
-    a = Math.imul(a ^ c, 16777619) >>> 0;
-    b = Math.imul(b ^ c ^ i & 255, 16777619) >>> 0;
-  }
-  return "fnv64:" + a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0") + ":" + src.length;
-}
-function unBase64(v, url, utf8) {
-  const std = url ? v.replace(/-/g, "+").replace(/_/g, "/") : v;
-  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(std) || (url ? /[+/]/.test(v) : /[-_]/.test(v))) return null;
-  const pad2 = std.replace(/=+$/, "");
-  if (pad2.length % 4 === 1) return null;
-  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const bytes = [];
-  let acc = 0, bits = 0;
-  for (const c of pad2) {
-    acc = acc << 6 | A.indexOf(c);
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      bytes.push(acc >> bits & 255);
-    }
-  }
-  if (!utf8) return String.fromCharCode(...bytes);
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes));
-  } catch {
-    return null;
-  }
-}
-function timeOfValue(root, value) {
-  let n = root, v = value;
-  for (let guard = 0; guard < 8; guard++) {
-    if (n.op === "urlencode") {
-      n = n.of;
-      continue;
-    }
-    if (n.op === "base64") {
-      const d = unBase64(v, n.url, n.utf8);
-      if (d === null) return null;
-      v = d;
-      n = n.of;
-      continue;
-    }
-    if (n.op === "xor") {
-      let o = "";
-      for (let i = 0; i < v.length; i++) o += String.fromCharCode(v.charCodeAt(i) ^ n.key.charCodeAt((i + n.shift) % n.key.length));
-      v = o;
-      n = n.of;
-      continue;
-    }
-    if (n.op === "concat") {
-      const segs = n.sep ? v.split(n.sep) : [v];
-      if (segs.length !== n.parts.length) return null;
-      const i = n.parts.findIndex((p) => p.op === "time");
-      if (i < 0) return null;
-      const node = n.parts[i];
-      if (!/^-?\d+$/.test(segs[i])) return null;
-      return { t: Number(segs[i]), node };
-    }
-    return null;
-  }
-  return null;
-}
-function ruleRun(root, samples) {
-  const tv = samples.map((s) => timeOfValue(root, s.value));
-  const first = tv.findIndex((x) => x !== null);
-  if (first < 0) return { root, clocks: samples.map(() => void 0), runtime: null, skew: 0 };
-  const node = tv[first].node;
-  const scale = node.unit === "s" ? 1e3 : 1;
-  const est = (i) => tv[i] ? samples[i].time - node.minus - tv[i].t * scale : null;
-  const runtime = est(first);
-  const skew = Math.max(0, ...samples.map((_, i) => est(i)).filter((x) => x !== null).map((x) => Math.abs(x - runtime)));
-  const swapped = JSON.parse(JSON.stringify(root), (k, x) => k === "runtime" ? runtime : x);
-  const clocks = tv.map((x) => x ? x.t * scale + node.minus + runtime : void 0);
-  return { root: swapped, clocks, runtime, skew };
 }
 const MAX_RET = 262144;
 const MIN_PART_TEXT = 12;
@@ -29602,13 +29611,13 @@ function primLine(r) {
   const short = (s) => JSON.stringify(s.length > 24 ? s.slice(0, 24) : s).replace(/"$/, s.length > 24 ? '…"' : '"');
   const one = (c) => {
     const a = c.args.find((x) => x.frame === 0 && x.arg === 0 && typeof x.s === "string");
-    const how = c.what === "sort" && c.argc === 0 ? "（没传比较函数：按字典序）" : "";
+    const how = c.what === "sort" && c.argc === 0 ? "（没传比较函数：按字典序）" : c.what === "random" ? "（随机数）" : "";
     return c.label + (a?.s !== void 0 ? "(" + short(a.s) + ")" : "") + how;
   };
   const parts = [];
   for (const c of group) {
     const t = one(c), prev = parts[parts.length - 1];
-    if (prev && prev.text.split("(")[0] === t.split("(")[0] && c.what !== "btoa" && c.what !== "join") prev.n++;
+    if (prev && prev.text.split("(")[0] === t.split("(")[0] && c.what !== "btoa" && c.what !== "atob" && c.what !== "join") prev.n++;
     else parts.push({ text: t, n: 1 });
   }
   const counts = /* @__PURE__ */ new Map();
@@ -29723,16 +29732,34 @@ function ruleOnlyLines(r, f) {
       seen.add(val);
     }
   }
-  const rl = ruleLines(f, r, { samples, scripts: [] });
-  const rv = rl.ruleVerdict, run = rl.run, rule = rl.rule;
-  if (!rv || !run || !rule) return null;
+  const b64Open = (u) => u.some((x) => /Base64/.test(x));
+  let page = { samples, scripts: [] };
+  if (rule0.status === "candidate" && b64Open(rule0.unsure)) {
+    const st = settleRuleByBtoa(rule0.pipeline, samples, btoaArgs());
+    if (st) page = { root: st.root, verdict: st.verdict, samples, scripts: [] };
+  }
+  const rl = ruleLines(f, r, page);
+  const root = rl.run?.root ?? page.root, rv = rl.ruleVerdict ?? page.verdict, rule = rl.rule;
+  if (!rv || !root || !rule) return null;
   if (rv.exact !== rv.n || rv.unknown) return { ok: false, lines: rl.lines };
-  const steps = stepsOf(run.root);
+  const steps = stepsOf(root);
   const no = new Map(steps.map((n, i) => [n, i + 1]));
   const cand = rule.status === "candidate";
   const head = cand ? provHead("info", "加密方式", "按本机存的规则（第 " + rule.version + " 版）算：这一页 " + rv.n + " 个请求都对上了", { hint: "规则还没定：" + rule.unsure.join("；") }) : provHead("ok", "加密方式", "按本机存的规则（第 " + rule.version + " 版）算：" + steps.length + " 步，这一页 " + rv.n + " 个请求算出的值和线上的逐字相同");
   pipelineOfHead.set(head, { steps: steps.map((n, i) => "第 " + (i + 1) + " 步：" + stepText(n, no)), n: rv.n, exact: rv.exact, unknown: false, unsure: cand ? rule.unsure : [], confirmed: !cand });
-  return { ok: true, lines: [head, paramBox(steps.map((n, i) => "第 " + (i + 1) + " 步：" + stepText(n, no))), ...rl.lines] };
+  const lines = [head, paramBox(steps.map((n, i) => "第 " + (i + 1) + " 步：" + stepText(n, no)))];
+  const pl = primLine(r);
+  if (pl) lines.push(pl);
+  if (cand && b64Open(rule.unsure)) {
+    btoaWanted = f.field;
+    if (traceSeedsFor && traceSeedsFor.field !== f.field) traceSeedsFor = null;
+    const how = "让页面再发一个带这个字段的请求，再点这个字段：页面把这一步的字节交给浏览器自带的 btoa 时，Base64 的写法就定下来了";
+    if (callRec.active) lines.push(provLine("info", "正在记录加密调用：" + how));
+    else lines.push(actionLink("要定 Base64 的写法：点这里开始记录加密调用，" + how, "在浏览器自带的 btoa 上记录页面交给它的串（只读，不改页面）", () => {
+      void startCallRecording();
+    }));
+  }
+  return { ok: true, lines: [...lines, ...rl.lines] };
 }
 const pipelineOfHead = /* @__PURE__ */ new WeakMap();
 function addCaseButtons(r, f, out) {
