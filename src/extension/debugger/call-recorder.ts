@@ -164,9 +164,14 @@ const WATCH_EXPR: Record<CallRecordWatch['what'], string> = {
   'set-header': 'XMLHttpRequest.prototype.setRequestHeader',
   cookie: "Object.getOwnPropertyDescriptor(Document.prototype, 'cookie').set",
   btoa: 'btoa',
+  'subtle-encrypt': 'SubtleCrypto.prototype.encrypt',
+  'subtle-sign': 'SubtleCrypto.prototype.sign',
+  'subtle-digest': 'SubtleCrypto.prototype.digest',
+  'subtle-import': 'SubtleCrypto.prototype.importKey',
 };
 export const WATCH_LABEL: Record<CallRecordWatch['what'], string> = {
   'xhr-open': 'XMLHttpRequest.open', fetch: 'fetch', 'set-header': 'XMLHttpRequest.setRequestHeader', cookie: 'document.cookie 的写入', btoa: 'btoa',
+  'subtle-encrypt': 'crypto.subtle.encrypt', 'subtle-sign': 'crypto.subtle.sign', 'subtle-digest': 'crypto.subtle.digest', 'subtle-import': 'crypto.subtle.importKey',
 };
 /** 停下时看这几个现在是不是页面自己的函数（换掉了没有） */
 const HOOKABLE = ['XMLHttpRequest.prototype.open', 'XMLHttpRequest.prototype.send', 'XMLHttpRequest.prototype.setRequestHeader', 'fetch'];
@@ -192,6 +197,8 @@ function watchCondition(w: CallRecordWatch): string | undefined {
   }
   // btoa：短的串（页面常拿它编码几个字符的标记）不停
   if (w.what === 'btoa') return 'typeof arguments[0] === "string" && arguments[0].length >= 16';
+  // 2026-12-14 S5：只记原始字节导入的密钥（jwk、pkcs8 这些里面没有直接可比的字节）
+  if (w.what === 'subtle-import') return 'arguments[0] === "raw"';
   return undefined;
 }
 
@@ -577,6 +584,59 @@ export class CallRecorder {
    * 页面已经把它换成了自己的函数（[[FunctionLocation]] 有位置）：浏览器自带的那个拿不到，就盯页面换上去的那个——停在它的入口，
    * 收到的参数是业务代码传的（刷新页面后才盯得到浏览器自带的那个）。document 自己有 cookie 访问器的（页面改了写 Cookie 的路），两个都盯
    */
+  /**
+   * 2026-12-14 《加密位置从值出发》S5：停在 crypto.subtle 的 encrypt / sign / digest / importKey 上（停在调用它的那一帧）：调用处的每个实参
+   * 在这一帧里只读地求出来——字符串照记；字节（ArrayBuffer、TypedArray）记成十六进制；算法参数这种对象记它的字符串、字节属性
+   * （name、iv、counter、additionalData……，hash 是对象时另读 hash.name）。名字记成「#第几个实参」或「#第几个实参.属性」，arg 是第几个实参。
+   * 结果在 Promise 里，这里拿不到：面板拿这些在本地按 WebCrypto 重算，和请求里的值比（core/subtle-match.ts）
+   */
+  private async subtleArgs(frame: any): Promise<CallRecordValue[]> {
+    const scriptId = String(frame?.location?.scriptId ?? '');
+    if (!scriptId || !frame?.callFrameId) return [];
+    const s = await this.sourceOf(scriptId);
+    if (!s) return [];
+    const at = offsetAt(s.src, s.starts, Number(frame.location.lineNumber ?? 0), Number(frame.location.columnNumber ?? 0));
+    const exprs = callArgsAt(s.src, at);
+    const out: CallRecordValue[] = [];
+    const ev = async (expression: string): Promise<any> => {
+      const r = await this.send('Debugger.evaluateOnCallFrame', { callFrameId: frame.callFrameId, expression, throwOnSideEffect: true, silent: true, objectGroup: GROUP });
+      return r?.exceptionDetails ? null : r?.result ?? null;
+    };
+    for (let i = 0; i < exprs.length && i < 4; i++) {
+      const e = exprs[i];
+      if (!e || e.length > 400) continue;
+      try {
+        const v = await ev('(' + e + '\n)');
+        if (!v) continue;
+        if (v.type === 'string') { const text = String(v.value ?? ''); if (text.length <= 20000) out.push({ name: '#' + i, frame: 0, s: text, arg: i }); continue; }
+        if (v.type === 'number') { out.push({ name: '#' + i, frame: 0, s: String(v.value), arg: i }); continue; }
+        if (v.type !== 'object' || !v.objectId || v.subtype === 'null') continue;
+        const r = await this.readObject(v.objectId);
+        if (!r) continue;
+        if (r[0] === 'h') { out.push({ name: '#' + i, frame: 0, h: r.slice(1), arg: i }); continue; }
+        if (r[0] !== 'O' && r[0] !== 'o') continue;
+        const props: Record<string, string> = r[0] === 'O' ? JSON.parse(r.slice(1)) : {};
+        for (const [k, x] of Object.entries(props)) {
+          if (x[0] === 's') out.push({ name: '#' + i + '.' + k, frame: 0, s: x.slice(1), arg: i });
+          else if (x[0] === 'h') out.push({ name: '#' + i + '.' + k, frame: 0, h: x.slice(1), arg: i });
+        }
+        // { name: 'HMAC', hash: { name: 'SHA-256' } }：hash 是对象，读它的 name；数字参数（length、tagLength）也读
+        for (const k of ['hash', 'length', 'tagLength']) {
+          if (props[k] !== undefined) continue;
+          const g = await ev('(' + e + '\n)[' + JSON.stringify(k) + ']');
+          if (g?.type === 'number') out.push({ name: '#' + i + '.' + k, frame: 0, s: String(g.value), arg: i });
+          else if (g?.type === 'string') out.push({ name: '#' + i + '.' + k, frame: 0, s: String(g.value), arg: i });
+          else if (g?.type === 'object' && g.objectId && k === 'hash') {
+            const nm = await ev('(' + e + '\n).hash.name');
+            if (nm?.type === 'string') out.push({ name: '#' + i + '.hash', frame: 0, s: String(nm.value), arg: i });
+          }
+        }
+      } catch { /* 这一个不读 */ }
+    }
+    void this.send('Runtime.releaseObjectGroup', { objectGroup: GROUP }).catch(() => undefined);
+    return out;
+  }
+
   private async armWatches(callFrameId: string | null): Promise<{ ok: boolean; native?: boolean; error?: string }[]> {
     const out: { ok: boolean; native?: boolean; error?: string }[] = [];
     for (let i = 0; i < this.watches.length; i++) {
@@ -1019,17 +1079,18 @@ export class CallRecorder {
         ...(w.names?.length ? { names: w.names.slice(0, 12) } : {}),
       };
       // btoa：要的只是交给它的那一串（调用处的实参），只读调用它的那一帧，少停一会
-      const got = await Promise.all(frames.slice(0, w.what === 'btoa' ? 1 : WATCH_FRAMES).map((f, i) => this.frameStrings(f, i).catch(() => [] as CallRecordValue[])));
+      const subtle = w.what.startsWith('subtle-');
+      const got = await Promise.all(frames.slice(0, w.what === 'btoa' || subtle ? 1 : WATCH_FRAMES).map((f, i) => this.frameStrings(f, i).catch(() => [] as CallRecordValue[])));
       // 停在浏览器自带的函数上：第 0 帧这次调用写的实参（闭包里的变量也读得到）放在最前
       if (h.native) {
-        const call = await this.callSiteValues(top, w.what).catch(() => [] as CallRecordValue[]);
+        const call = subtle ? await this.subtleArgs(top).catch(() => [] as CallRecordValue[]) : await this.callSiteValues(top, w.what).catch(() => [] as CallRecordValue[]);
         const seen = new Set(call.map((v) => v.s));
         row.args.push(...call);
         for (const g of got) row.args.push(...g.filter((v) => !(v.frame === 0 && v.s !== undefined && seen.has(v.s))));
       } else for (const g of got) row.args.push(...g);
       row.read = got.length;
       // 写 Cookie 时也读：看是不是在页面换上去的 XMLHttpRequest 方法里写的
-      const hk = w.what === 'btoa' ? [] : await this.readHooked(top.callFrameId);
+      const hk = w.what === 'btoa' || subtle ? [] : await this.readHooked(top.callFrameId);
       if (hk.length) row.hooked = hk;
       row.out = ++this.tick;
       row.paused = Date.now() - began;

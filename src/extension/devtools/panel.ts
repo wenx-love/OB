@@ -50,6 +50,7 @@ import { parseSm2Cipher, sm2PointHex, type Sm2Cipher, type Sm2Verified, type Sm2
 import { describeHit, cipherName, sourcesFromPage, encodingFacts, decodeOnly, PAGE_SECRETS_FN, type SecretSource, type CipherHit } from '../../core/cipher-search.js';
 import type { CryptoEntry, RecordedCall, CallSearch, CallMatch, CallValue, TextPart, TraceFn, ComputedHeaderWrite, ValueAssign, ValueFlow, ValueReturn, ValuePass } from '../../core/crypto-calls.js';
 import type { ShapeCandidate } from '../../core/shape-candidates.js';
+import { subtleMatch, type SubtleHit } from '../../core/subtle-match.js';
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
 import { standardReproCode, reproName, classifyMissing, nodeReproFile, iv8ReproFile, libraryCallOf, libraryCallCode, recordedReturn } from '../../core/repro-code.js';
 import type { SelectionRequest } from '../../core/selection-eval.js';
@@ -5360,6 +5361,8 @@ async function startCallRecording(): Promise<void> {
     const watches: CallRecordWatch[] = wf && !(sf && sf.field === wf.field && sf.seeds.length) ? [...wf.watches] : [];
     // 有写字段的函数时 btoa 在它执行期间记（原语记录）；同一个函数上只能下一个断点，这里就不全局盯
     if (btoaWanted && !seeds.length && !watches.some((w) => w.what === 'btoa')) watches.push({ what: 'btoa' });
+    // 2026-12-14 S5：浏览器自带的 crypto.subtle（加密、签名、摘要，和导入原始密钥）都盯：加密交给浏览器做的，脚本里挑不出加密函数
+    for (const what of ['subtle-encrypt', 'subtle-sign', 'subtle-digest', 'subtle-import'] as const) if (!watches.some((w) => w.what === what)) watches.push({ what });
     // 2026-12-06 spa14：页面里有 WASM 模块的，后台也在它们导出的函数上记录（脚本里没认出加密函数也开始）
     if (!points.length && !shapes.length && !seeds.length && !watches.length && !(wasmPanel?.count() ?? 0)) {
       callRec.note = !scripts.length ? '还没有脚本（先点「连接」，再打开页面）'
@@ -5562,7 +5565,8 @@ const nativeCalls: CallRecordRow[] = [];
 const NATIVE_CALLS_MAX = 400;
 /** 最近点的请求参数、请求头、Cookie 字段所在请求要盯的函数（开始记录时用） */
 let watchFor: { field: string; watches: CallRecordWatch[] } | null = null;
-const WATCH_TEXT: Record<CallRecordWatch['what'], string> = { 'xhr-open': 'XMLHttpRequest.open', fetch: 'fetch', 'set-header': 'setRequestHeader', cookie: 'document.cookie 的写入', btoa: 'btoa' };
+const WATCH_TEXT: Record<CallRecordWatch['what'], string> = { 'xhr-open': 'XMLHttpRequest.open', fetch: 'fetch', 'set-header': 'setRequestHeader', cookie: 'document.cookie 的写入', btoa: 'btoa',
+  'subtle-encrypt': 'crypto.subtle', 'subtle-sign': 'crypto.subtle', 'subtle-digest': 'crypto.subtle', 'subtle-import': 'crypto.subtle' };
 /** 一个请求里值像加密的请求头、Cookie 盯着（只在写这几个名字时停）；open、fetch 都盯（看是谁调用的、XMLHttpRequest 的方法换没换）。同一个函数只给一项（后台按函数下断点） */
 function watchesFor(r: NetworkRequestInfo): CallRecordWatch[] {
   // 只盯签名 / 摘要候选。2026-12-07 gdtv.cn 实测：密钥候选、设备 ID、时间戳也一起盯，页面加载时每个请求设 4 个头，
@@ -5575,7 +5579,7 @@ function watchesFor(r: NetworkRequestInfo): CallRecordWatch[] {
   if (cs.length) out.push({ what: 'cookie', names: cs });
   return out;
 }
-const watchText = (ws: CallRecordWatch[]): string => ws.map((w) => WATCH_TEXT[w.what] + (w.names?.length ? '（' + w.names.join('、') + '）' : '')).join('、');
+const watchText = (ws: CallRecordWatch[]): string => [...new Set(ws.map((w) => WATCH_TEXT[w.what] + (w.names?.length ? '（' + w.names.join('、') + '）' : '')))].join('、');
 
 const srcWaiters = new Map<number, (source: string | null) => void>();
 let srcSeq = 0;
@@ -7269,6 +7273,45 @@ const wasmModuleLabel = (fr: CallRecordFrame | undefined, label = ''): string =>
   // 记录里的名字：WASM 导出函数 encrypt（Wasm.wasm）
   return /（([^（）]+)）$/.exec(label)?.[1] ?? 'WASM 模块';
 };
+/**
+ * 2026-12-14 《加密位置从值出发》S5：页面把加密交给了浏览器自带的 crypto.subtle。记录到的 encrypt / sign / digest 和 importKey 的实参
+ * （call-recorder.ts 的 subtleArgs）在本地按 WebCrypto 重算（core/subtle-match.ts），算出来的字节在这个值里才写：加密方式、密钥、IV、明文。
+ * located：前面已经定了加密位置，这里只写加密方式；没定时加密位置是调用 crypto.subtle 的那一行。没对上：空数组；用户已经点了别的字段：null
+ */
+async function subtleVerdictLines(r: NetworkRequestInfo, f: WireField, located: boolean, alive: () => boolean): Promise<HTMLElement[] | null> {
+  const rows = nativeCalls.filter((c) => typeof c.what === 'string' && c.what.startsWith('subtle-') && c.time <= r.time + 300);
+  if (!rows.some((c) => c.what !== 'subtle-import')) return [];
+  const v = isBinaryString(f.value) ? f.value : f.value.trim();
+  let hit: SubtleHit | null = null;
+  try { hit = await subtleMatch(v, rows.map((c) => ({ seq: c.seq, time: c.time, what: String(c.what), args: c.args }))); } catch { hit = null; }
+  if (!alive()) return null;
+  if (!hit) return [];
+  const call = rows.find((x) => x.seq === hit!.seq);
+  const out: HTMLElement[] = [provHead('ok', '加密方式', hit.algo + '（浏览器自带的 crypto.subtle）')];
+  const ps: ParamRow[] = [];
+  if (hit.key) ps.push({ k: '密钥', v: hit.key, m: hit.key.length / 2 + ' 个字节，十六进制 · 页面用 crypto.subtle.importKey 导入的原始密钥' });
+  if (hit.iv) ps.push({ k: 'IV', v: hit.iv, m: hit.iv.length / 2 + ' 个字节，十六进制' });
+  if (hit.counter) ps.push({ k: 'counter', v: hit.counter, m: hit.counter.length / 2 + ' 个字节，十六进制' });
+  if (hit.additionalData) ps.push({ k: '附加数据', v: hit.additionalData, m: hit.additionalData.length / 2 + ' 个字节，十六进制' });
+  const bytes = Uint8Array.from((hit.data.match(/../g) ?? []).map((x) => parseInt(x, 16)));
+  let text: string | null = null;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); if (/[\u0000-\u0008\u000e-\u001f]/.test(text)) text = null; } catch { text = null; }
+  ps.push(text !== null ? { k: hit.algo.startsWith('AES') ? '明文' : '消息', v: text, m: bytes.length + ' 个字节，UTF-8' } : { k: hit.algo.startsWith('AES') ? '明文' : '消息', v: hit.data, m: bytes.length + ' 个字节，十六进制' });
+  out.push(paramBox(ps));
+  const enc = { base64: 'Base64', base64url: 'URL 写法的 Base64', hex: '十六进制', raw: '原始字节' }[hit.enc];
+  const n = hit.out.length / 2;
+  const head = hit.at > 0 ? '前 ' + hit.at + ' 个字节' + (hit.iv && hit.at === hit.iv.length / 2 && hit.prefix.endsWith(hit.iv) ? '就是 IV' : '是另外拼上的') + '，' : '';
+  const sp = /^[A-Za-z]/.test(enc) ? ' ' : '';
+  out.push(provLine('info', hit.whole ? '这个值就是 crypto.subtle 算出来的 ' + n + ' 个字节，写成' + sp + enc
+    : '这个值是' + sp + enc + '：' + head + '从第 ' + (hit.at + 1) + ' 个字节起的 ' + n + ' 个字节是 crypto.subtle 算出来的' + (hit.algo === 'AES-GCM' ? '（密文连同 16 个字节的校验值）' : '')));
+  if (!located && call?.frames[0]) {
+    const what = String(call.what).replace('subtle-', '');
+    out.push(placeHead('加密', call.frames[0]));
+    out.push(provHead('info', '这次加密调用的调用栈', '', { hint: '点一行在代码里定位；加密位置标在行上' }));
+    call.frames.slice(0, 8).forEach((fr, i) => out.push(callFrameRow(fr, i === 0 ? '加密位置：这里调用了 crypto.subtle.' + what : '再往上 #' + i, i === 0)));
+  }
+  return out;
+}
 async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: () => boolean, progress: (text: string) => void): Promise<RecordedVerdict | null> {
   const out: HTMLElement[] = [];
   const res: RecordedVerdict = { lines: out, settled: false, note: '' };
@@ -8388,6 +8431,17 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     // 2026-12-08 用户（截图：加密位置和它的调用栈排在前面，「加密方式：UUID（第 4 版，随机生成）」排在后面）：「加密方式要写在加密位置的前面」。
     // 记录到的这几行没定下加密方式时，后面核对出来的加密方式（定了的、不确定的）插在加密位置这一段前面
     verdictAt = recorded.placeAt !== undefined ? recAt + recorded.placeAt : lines.length;
+  }
+  // 2026-12-14 S5：加密交给了浏览器自带的 crypto.subtle：记录到的调用在本地按 WebCrypto 重算，算出来的字节在这个值里才算定了。
+  // 前面已经定了加密位置的（按写法挑出的函数拼成了这个值），加密方式插在加密位置前面；没定的，连加密位置一起写
+  if (!origin.settled && recorded && !recorded.settled && !sm2Settled) {
+    const sl = await subtleVerdictLines(r, f, !!recorded.located, () => seq === provSeq);
+    if (seq !== provSeq || !sl) return;
+    if (sl.length) {
+      if (recorded.located) { lines.splice(verdictAt, 0, ...sl); verdictAt += sl.length; } else lines.push(...sl);
+      recorded.settled = true;
+      recorded.located = true;
+    }
   }
   const settledEarly = origin.settled || !!recorded?.settled || sm2Settled;
   const headEnd = lines.length;

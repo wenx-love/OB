@@ -232,7 +232,8 @@ export interface CallRecordFound { expr: string; scriptId: string; lineNumber: n
  */
 export interface CallRecordWatch {
   /** btoa（2026-12-10 第 4 步）：页面把哪一串交给了浏览器自带的 btoa（定 Base64 的写法） */
-  what: 'xhr-open' | 'fetch' | 'set-header' | 'cookie' | 'btoa';
+  /** subtle-*（2026-12-14 《加密位置从值出发》S5）：浏览器自带的 crypto.subtle 的 encrypt / sign / digest / importKey（只记 raw 格式的密钥）：读调用处的实参（算法参数、数据的字节、原始密钥） */
+  what: 'xhr-open' | 'fetch' | 'set-header' | 'cookie' | 'btoa' | 'subtle-encrypt' | 'subtle-sign' | 'subtle-digest' | 'subtle-import';
   /** set-header：只在这几个请求头名上停；cookie：只在写这几个 Cookie 时停 */
   names?: string[];
 }
