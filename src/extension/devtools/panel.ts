@@ -7931,6 +7931,8 @@ void (async () => { try { siteRules = parseRules((await chrome.storage.local.get
 function saveRules(): void { void chrome.storage.local.set({ [RULES_KEY]: siteRules }).catch(() => { /* 存不下：这次照常显示，下次没有规则 */ }); }
 /** 这次打开面板已经算进规则的请求（按值）：同一页点两次不重复累积 */
 const ruleCounted = new Map<string, Set<string>>();
+/** 2026-12-14（独立复核 #8）：按站点、字段在哪（地址、正文、请求头……）、字段名分开数：同名的地址参数和请求头不混在一起 */
+const countKey = (origin: string, f: WireField): string => origin + ' ' + f.where + ' ' + f.path;
 
 /** 这一页用来核对规则的：这一页自己合成的管线（有的话）和它的核对结果、样本、写入的脚本 */
 interface RulePage { root?: IrNode; verdict?: ReturnType<typeof verifyPipeline>; samples: IrSample[]; scripts: RuleScript[] }
@@ -7949,10 +7951,10 @@ function ruleLines(f: WireField, r: NetworkRequestInfo, page: RulePage): { head?
   if (existing?.enabled && (!page.root || pipelineShape(existing.pipeline) !== pipelineShape(page.root))) {
     run = ruleRun(existing.pipeline, samples);
     const rv = verifyPipeline(run.root, samples, { clock: (_, i) => run!.clocks[i] });
-    // 各请求推出的偏移差了 5 秒以上：时间那一步对不上这一页（规则的时间写法不对）
-    ruleVerdict = run.skew > 5000 ? { ...rv, exact: 0 } : rv;
+    // 各请求推出的偏移差得比 limit 还多（毫秒的 5 秒、秒的 6 秒，和搜索认时间时一样）：时间那一步对不上这一页（规则的时间写法不对）
+    ruleVerdict = run.skew > run.limit ? { ...rv, exact: 0 } : rv;
   }
-  const counted = ruleCounted.get(origin + ' ' + f.path) ?? new Set<string>();
+  const counted = ruleCounted.get(countKey(origin, f)) ?? new Set<string>();
   const input: PageInput = {
     origin, field: { where: f.where, path: f.path }, ...(page.root && v ? { root: page.root, verdict: v } : {}), ...(ruleVerdict ? { ruleVerdict } : {}),
     endpoints: [...new Set(samples.map((s) => s.path))], scripts: page.scripts,
@@ -7964,7 +7966,7 @@ function ruleLines(f: WireField, r: NetworkRequestInfo, page: RulePage): { head?
     siteRules = putRule(siteRules, rule);
     saveRules();
     for (const s of samples) counted.add(s.value);
-    ruleCounted.set(origin + ' ' + f.path, counted);
+    ruleCounted.set(countKey(origin, f), counted);
   }
   const cand = rule.status === 'candidate';
   const tally = '累计 ' + rule.requests + ' 个请求（分 ' + rule.pages + ' 次核对）都对上了';
@@ -8003,7 +8005,7 @@ function ruleLines(f: WireField, r: NetworkRequestInfo, page: RulePage): { head?
  * 2026-12-10 第 3 步：这一页合成不出管线（例如只有一个请求、反推不出密钥）、本机有这个站点这个字段的规则：直接用规则。
  * ok：这一页的请求按规则算出的值和线上的逐字相同（写出加密方式、管线、规则）；不 ok：只写规则那一行（照实写对不上），接着走原来的分析
  */
-async function ruleOnlyLines(r: NetworkRequestInfo, f: WireField): Promise<{ ok: boolean; lines: HTMLElement[] } | null> {
+async function ruleOnlyLines(r: NetworkRequestInfo, f: WireField, alive: () => boolean = () => true): Promise<{ ok: boolean; lines: HTMLElement[] } | null> {
   let origin = '';
   try { origin = new URL(r.url).origin; } catch { return null; }
   const rule0 = findRule(siteRules, origin, f.where, f.path);
@@ -8021,8 +8023,12 @@ async function ruleOnlyLines(r: NetworkRequestInfo, f: WireField): Promise<{ ok:
   // 2026-12-14 第 5 步：候选规则里还有 Base64 写法之外、单看值就分得出的地方（参数名各次都一样、两种拼法一样、两个字段的值一样……）：
   // 用这一页的请求再搜一次。搜出来和规则是同一条管线的，当成这一页的管线交给规则那一行：这一页的值分得出的那处就定了（同第 3 步）。
   // 要靠脚本里的字面量才查得出的几句（needsScript）这一页查不了，照旧留着；密钥、减去的数照规则里的给（常量的值不给：写死的还是算出来的要看脚本）
-  if (!page.root && rule0.status === 'candidate' && worthSearchAgain(rule0.unsure)) {
+  // 2026-12-14（独立复核 #1、#8）：这一页的请求都核对过了（同一页再点一次）：没有新的值，什么也定不下来，不再搜；
+  // 等搜的时候用户点了别的字段：不再往下（不存规则、不改 btoa 盯的字段）
+  const counted = ruleCounted.get(countKey(origin, f));
+  if (!page.root && rule0.status === 'candidate' && worthSearchAgain(rule0.unsure) && samples.some((s) => !counted?.has(s.value))) {
     const sl = await searchLeadFor(f, samples, ruleLiterals(rule0.pipeline));
+    if (!alive()) return null;
     const pg = sl ? pageFromSearch(rule0, sl) : null;
     if (pg) page = { ...pg, samples, scripts: [] };
   }
@@ -8060,8 +8066,8 @@ const pipelineOfHead = new WeakMap<HTMLElement, CasePipelineIn>();
 /** Base64 写法那两句（标准还是 URL 写法、带不带 =）：记到 btoa 就定得下来（btoa-settle.ts） */
 const B64_STYLE = /Base64 是标准写法|Base64 带不带 =/;
 interface SearchLead { root: IrNode; clocks: (number | undefined)[]; verdict: IrVerdict; samples: IrSample[]; cut: boolean }
-/** 加密方式那一行：搜到的管线把这一页带这个字段的每个不同的值都逐字算出来了（不到 12 个，fieldSamples 一个没漏） */
-const explainsAll = new WeakSet<HTMLElement>();
+/** 加密方式那一行 → 搜到的管线逐字算出来的值（全都对上时）：「同一字段有不止一种长度」那句里的值都在这里面，才去掉那句 */
+const explained = new WeakMap<HTMLElement, Set<string>>();
 /**
  * 这一页带这个字段的请求当样本：接口路径、地址里别的参数、正文第一层的字段，地址参数带原样的写法；值一样的只要一个，最多 12 个，r 在最前。
  * 同一个站点、同一类请求的都算（不同接口的也要：接口路径、参数不一样才看得出用的是哪些）
@@ -8084,8 +8090,10 @@ function fieldSamples(r: NetworkRequestInfo, f: WireField): IrSample[] {
   return samples;
 }
 /** 在 Worker 里搜（core/pipeline-search.ts）；少于 2 个不同的值不搜。consts：脚本里的字面量（常量、密钥、减去的数只从这里认） */
-async function searchLeadFor(f: WireField, samples: IrSample[], consts: string[]): Promise<SearchLead | null> {
-  if (samples.length < 2) return null;
+async function searchLeadFor(f: WireField, given: IrSample[], consts: string[]): Promise<SearchLead | null> {
+  if (given.length < 2) return null;
+  // 2026-12-14（独立复核 #1）：按发请求的先后排好再搜：点哪一个请求都是同一组样本、同样的先后，搜出来一样
+  const samples = [...given].sort((a, b) => a.time - b.time || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
   const res = await localTry<SearchResult | null>({ job: 'pipeline-search', input: { samples, consts, btoaArgs: btoaArgs(), inQuery: f.where === 'query' } }, 'field', '核对加密方式：搜算法的步骤出错');
   if (!res) return null;
   // Worker 送回来的是副本：这里再核对一遍（步骤编号、对不上的那一步按这里的节点）
@@ -8121,7 +8129,7 @@ function searchLeadLines(r: NetworkRequestInfo, f: WireField, sl: SearchLead, sc
     if (v.unsure.some((u) => B64_STYLE.test(u))) btoaWanted = f.field;
   }
   pipelineOfHead.set(head, casePipeOf(root, v, settled));
-  if (!v.unknown && v.exact === v.n && samples.length < 12) explainsAll.add(head);
+  if (!v.unknown && v.exact === v.n) explained.set(head, new Set(samples.map((s) => s.value)));
   const box = paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)));
   Array.from(box.children).forEach((row, i) => { const ev = steps[i]?.ev; if (ev) (row as HTMLElement).title = ev; });
   const lines: HTMLElement[] = [head, box];
@@ -8494,7 +8502,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
       lines.push(...xorLeadLines(r, f, xl)); out.replaceChildren(...lines); return;
     }
     // 2026-12-10 第 3 步：这一页合成不出、本机有规则：用规则；对不上的照实写一行，接着走原来的分析
-    const ro = await ruleOnlyLines(r, f);
+    const ro = await ruleOnlyLines(r, f, () => seq === provSeq);
     if (seq !== provSeq) return;
     if (ro?.ok) { lines.push(...ro.lines); out.replaceChildren(...lines); return; }
     if (ro) lines.push(...ro.lines);
@@ -8888,8 +8896,10 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   const verdict = await fieldVerdictLines(r, f, prepared, origin, recorded, () => seq === provSeq, (text) => { if (seq === provSeq) verdictPending.textContent = text; }, nat?.why ?? [], wasm);
   if (seq !== provSeq || !verdict) return;
   verdictPending.replaceWith(...verdict);
-  // 2026-12-14 第 5 步：搜到的管线把这一页带它的每个不同的值都逐字算出来了：长度不同是输入长短不同，不是有几条写入路径
-  if (lenWarn && verdict.some((h) => explainsAll.has(h))) { lenWarn.remove(); lines.splice(lines.indexOf(lenWarn), 1); }
+  // 2026-12-14 第 5 步：搜到的管线把那句提醒里的每一个值（同一个请求里的第二个、别的站点同名接口的也算）都逐字算出来了：
+  // 长度不同是输入长短不同，不是有几条写入路径（独立复核 #6：只看「全都对上」会把没搜到的值也算进去）
+  const ex = verdict.map((h) => explained.get(h)).find((x) => !!x);
+  if (lenWarn && ex && vals.every((x) => ex.has(x.trim()))) { lenWarn.remove(); lines.splice(lines.indexOf(lenWarn), 1); }
 }
 
 /**

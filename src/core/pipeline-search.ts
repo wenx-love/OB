@@ -10,13 +10,15 @@
  *     各次不一样、又不是时间的一段，往里再剥一层试试，还不行就是认不出的一段（管线不能执行，不算定了）；
  *   - 摘要：值算摘要各次都对上的才算——字段、参数串这些直接试；记录加密调用记到的中间值（锚点）也试，锚点再用上面的办法解释。
  * 这一页看不出来的照实记进 unsure（有它就不算定了）：两种来源各次的值都一样、字典序和原顺序拼出来一样、Base64 的写法看不出、
- * 十六进制的大小写看不出、减去的数脚本里没有、字段各次都一样（分不出是字段还是写死的常量）。
+ * 十六进制的大小写看不出、减去的数脚本里没有、字段各次都一样（分不出是字段还是写死的常量），
+ * 以及（2026-12-14 DeepSeek 任务 G、独立复核）值里没有要编码的字（先做没做 URL 编码看不出）、参数串算没算请求体字段或地址参数、
+ * 字段每次都是空的、几个字段正好是全部参数、常量像是当时的时间或日期。
  * 有上限：层数、每一层的候选数、总时间（到了就停，用已经找到的）。只做本地的纯计算。
  */
 import { DIGESTS, hexOf, base64Of, type DigestName } from './algo-kit.js';
 import { runPipeline, verifyPipeline, type IrNode, type IrSample, type IrVerdict } from './algorithm-ir.js';
 import { settleByBtoa } from './btoa-settle.js';
-import { pipelineShape } from './site-rules.js';
+import { pipelineShape, timeSkewLimit } from './site-rules.js';
 
 /** 记到的一个中间值：key 是它是什么（例如「btoa 第 1 次的实参」），values 和样本一一对应（这次没记到的是 undefined） */
 export interface SearchAnchor { key: string; label: string; values: (string | undefined)[] }
@@ -51,7 +53,7 @@ export interface SearchResult {
 }
 
 type Vals = string[];
-interface Term { node: IrNode; vals: Vals; cost: number; notes: string[]; kinds?: Set<string> }
+interface Term { node: IrNode; vals: Vals; cost: number; notes: string[]; kinds?: Set<string>; /** 「两种来源各次的值都一样」第 4 条以后的条数：不算进代价（和以前一样排先后） */ over?: number }
 interface Cand { node: IrNode; cost: number; clocks?: number[]; unknown: boolean }
 
 const MAX_DEPTH = 3;
@@ -146,8 +148,22 @@ function altNote(a: IrNode, b: IrNode): { kind: string; text: string } {
     if (a.sep !== b.sep) return { kind: 'sep:' + fa.key, text: '参数之间用什么隔开：这一页每次只有一个参数，分不出' };
     return { kind: 'order:' + fa.key, text: '参数按字典序还是照原来的先后拼：这一页两种拼出来一样' };
   }
+  // 参数串只差算不算请求体字段（这一页请求体的字段值都是空的）：和没有请求体时记的是同一句话（bodyNote），换一页时规则按原话比
+  if (fa && fb && a.op === 'join' && b.op === 'join' && a.of.op === b.of.op) return { kind: 'body:' + a.of.op, text: bodyNote(a) };
   return { kind: 'alt:' + (fb ? fb.key : shape(b)), text: qq(describe(a)) + '和' + qq(fb ? fb.text : describe(b)) + '这一页各次的值都一样，分不出是哪一个' };
 }
+/** 参数串那一步拼的是什么（不管从地址还是地址加请求体里取）：bodyNote、queryNote 里的来源，同一种拼法在哪一页都写成一样 */
+function listText(n: IrNode, from: string): string {
+  const of = n.op === 'join' ? n.of : n;
+  return qq(from + (of.op === 'pairs' ? '写成「名字' + of.eq + '值」' : '的值') + '拼起来');
+}
+/**
+ * 2026-12-14（DeepSeek 任务 G 的 S04、P03）：参数串算没算请求体字段，这一页分不出（请求都没有请求体，或者请求体的字段值都是空的）时记的话。
+ * 不管这一页是哪种情形、管线里用的是哪一种来源，都是这一句：换一页时规则按原话比（site-rules applyPage）
+ */
+const bodyNote = (n: IrNode): string => listText(n, '其余地址参数') + '算没算请求体字段：这一页分不出（请求体里有字段、值又不是空的请求分得出）';
+/** 2026-12-14（独立复核 #4）：反过来，参数串算没算地址参数（这一页地址里没有别的参数，或者值都是空的） */
+const queryNote = (n: IrNode): string => listText(n, '其余地址参数和请求体字段') + '算没算地址参数：这一页分不出（地址里有别的参数、值又不是空的请求分得出）';
 
 interface Ctx {
   samples: IrSample[];
@@ -220,13 +236,15 @@ function buildPool(c: Ctx): void {
     const note = altNote(had.node, t.node);
     if (c.sortedHint && note.kind.startsWith('order:')) {
       const sorted = [had, t].find((x) => JSON.stringify(x.node).includes('"order":"sorted"'));
-      if (sorted && sorted !== had) { sorted.notes = had.notes; sorted.kinds = had.kinds; by.set(k, sorted); out[out.indexOf(had)] = sorted; }
+      if (sorted && sorted !== had) { sorted.notes = had.notes; sorted.kinds = had.kinds; sorted.over = had.over; by.set(k, sorted); out[out.indexOf(had)] = sorted; }
       continue;
     }
     had.kinds ??= new Set();
     if (had.kinds.has(note.kind)) continue;
     had.kinds.add(note.kind);
-    if (!had.notes.includes(note.text) && had.notes.length < 4) had.notes.push(note.text);
+    // 2026-12-14（DeepSeek 任务 G 的 P01）：一条不少地记——换一页时规则按原话比，少记一条，那一页剩下的正好是它，就被当成定下来了。
+    // 代价只算前 4 条（和以前一样排先后）
+    if (!had.notes.includes(note.text)) { if (had.notes.length >= 4) had.over = (had.over ?? 0) + 1; had.notes.push(note.text); }
   }
   // ⑤ 各次的值都一样的来源（字段、只看了一个接口时的接口路径……）：分不出是取的它还是写死的常量
   for (const t of out) if (c.n > 1 && allSame(t.vals)) t.notes.push(qq(describe(t.node)) + '各次的值都一样，分不出是取的它还是写死的常量');
@@ -276,7 +294,8 @@ function solveTime(texts: Vals, c: Ctx): { node: IrNode; clocks: number[] } | nu
     const scale = unit === 's' ? 1000 : 1;
     const d = nums.map((x, i) => c.samples[i].time - x * scale);
     const spread = Math.max(...d) - Math.min(...d);
-    if (spread > (unit === 's' ? 6000 : 5000)) continue;
+    // 2026-12-14（DeepSeek 任务 G 的 N02）：和拿规则跑时（site-rules ruleRun 的 limit）用同一个数：这里认作时间的，规则那边也认
+    if (spread > timeSkewLimit(unit)) continue;
     const mean = d.reduce((a, b) => a + b, 0) / d.length;
     let minus = 0, runtime = 0;
     const notes: string[] = [];
@@ -376,7 +395,7 @@ function validate(sol: Sol, T: Vals, depth: number, c: Ctx): Cand | null {
   for (const s of sol.segs) {
     if (s.t) {
       parts.push(attach(s.t.node, s.t.notes));
-      cost += s.t.cost + s.t.notes.length * 5;
+      cost += s.t.cost + (s.t.notes.length - (s.t.over ?? 0)) * 5;
       continue;
     }
     const g = gapTexts[gi++];
@@ -419,11 +438,14 @@ function runNotes(n: IrNode, c: Ctx): IrNode {
   }
   if (n.op === 'concat') {
     const parts = n.parts.map((p) => runNotes(p, c));
-    const run = n.sep === '' ? fieldRun(parts, c) : null;
+    const run = n.sep === '' ? fieldRun(parts, c) ?? allParamsRun(parts, c) : null;
     if (run) parts[run.at] = withNotes(parts[run.at], [run.note]);
     return { ...n, parts };
   }
   if (n.op === 'const') {
+    // 2026-12-14（独立复核 #2）：常量里有一段像发请求时的时间（或那一天的日期）：这一页的请求离得太近（同一秒、同一天），它才各次都一样
+    const tl = timeLikeIn(n.value, c.samples);
+    if (tl) return withNotes(n, ['值里各次都一样的 ' + q(tl) + ' 像是发请求时的时间（或日期）：这一页的请求离得太近，分不出是写死的还是当时的时间（隔一阵再发的请求分得出）']);
     if (n.unsure?.length || grounded(n.value, c)) return n;
     const fixed = c.base.filter((t) => c.n > 1 && allSame(t.vals) && t.vals[0] !== '').slice(0, 2);
     if (!fixed.length) return n;
@@ -478,6 +500,43 @@ function fieldRun(parts: IrNode[], c: Ctx): { at: number; note: string } | null 
       const fs = parts.slice(i, j + 1).filter((x) => x.op === 'field');
       return { at: parts.indexOf(fs[0]), note: fs.map((x) => qq(describe(x))).join('') + '依次拼起来，还是' + qq(family(hit.node)!.text) + '：这一页各次都一样，分不出' };
     }
+  }
+  return null;
+}
+
+/**
+ * 2026-12-14（独立复核 #3）：两个以上字段（中间可以夹常量）依次拼成的一段，这几个字段正好是每个请求的全部参数（地址里的，或者地址加请求体的）：
+ * 页面写的是固定的这几个，还是全部参数（按名字排好、写成「名字:值」这些拼法管线里没有，fieldRun 比不出来），这一页分不出
+ */
+function allParamsRun(parts: IrNode[], c: Ctx): { at: number; note: string } | null {
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i].op !== 'field') continue;
+    const fs: IrNode[] = [];
+    let j = i;
+    for (; j < parts.length && (parts[j].op === 'field' || parts[j].op === 'const'); j++) if (parts[j].op === 'field') fs.push(parts[j]);
+    const names = [...new Set(fs.map((x) => (x.op === 'field' ? x.name : '')))].sort().join('\u0001');
+    const covers = (list: (s: IrSample) => { name: string }[]): boolean => c.samples.every((s) => [...new Set(list(s).map((x) => x.name))].sort().join('\u0001') === names);
+    if (fs.length >= 2 && (covers((s) => s.query) || covers((s) => [...s.query, ...s.body]))) {
+      return { at: i, note: fs.map((x) => qq(describe(x))).join('') + '依次拼起来：这几个正好是这一页每个请求的全部参数，分不出是固定的这几个还是全部参数（多带一个参数的请求分得出）' };
+    }
+    i = j;
+  }
+  return null;
+}
+
+/**
+ * 常量里像发请求时的时间（10 位的秒、13 位的毫秒，和发请求的时间差一天以内）或那一天的日期（年月日，前后差两天以内）的一段：没有就 null
+ */
+function timeLikeIn(v: string, S: IrSample[]): string | null {
+  for (const m of v.matchAll(/\d+/g)) {
+    const d = m[0];
+    if (d.length !== 10 && d.length !== 13) continue;
+    const t = Number(d) * (d.length === 10 ? 1000 : 1);
+    if (S.every((s) => Math.abs(s.time - t) <= DAY)) return d;
+  }
+  for (const m of v.matchAll(/(\d{4})([-/.]?)(\d{2})\2(\d{2})/g)) {
+    const t = Date.UTC(Number(m[1]), Number(m[3]) - 1, Number(m[4]));
+    if (S.every((s) => Math.abs(s.time - t) <= 2 * DAY)) return m[0];
   }
   return null;
 }
@@ -679,13 +738,15 @@ function digestOf(T: Vals, depth: number, c: Ctx): Cand[] {
     const bytes = DIGESTS[alg].fn(new TextEncoder().encode(v));
     return out === 'base64' ? base64Of(bytes) : out === 'HEX' ? hexOf(bytes).toUpperCase() : hexOf(bytes);
   };
+  // 2026-12-14（独立复核）：写成 Base64 的摘要，这一页的值里没有 + / 时，是标准写法还是 URL 写法看不出（和 Base64 那一步同一句话）
+  const alphaNote = (fmt: 'hex' | 'HEX' | 'base64'): string[] => (fmt === 'base64' ? b64Notes(T, false, true).filter((x) => x.startsWith('Base64 是标准写法')) : []);
   const out: Cand[] = [];
   // 来源直接算
   for (const t of c.base) {
     for (const a of algs) {
       if (over(c)) return out;
       if (t.vals.every((v, i) => enc(a.alg, a.out, v) === T[i])) {
-        out.push({ node: { op: 'digest', alg: a.alg, out: a.out, of: attach(t.node, t.notes), ev: describe(t.node) + '算 ' + a.alg + ' 各次都等于这个值' }, cost: t.cost + 2 + t.notes.length * 5, unknown: false });
+        out.push({ node: withNotes({ op: 'digest', alg: a.alg, out: a.out, of: attach(t.node, t.notes), ev: describe(t.node) + '算 ' + a.alg + ' 各次都等于这个值' } as IrNode, alphaNote(a.out)), cost: t.cost + 2 + (t.notes.length - (t.over ?? 0)) * 5, unknown: false });
       }
     }
   }
@@ -700,7 +761,7 @@ function digestOf(T: Vals, depth: number, c: Ctx): Cand[] {
       const known = subs.filter((x) => !x.unknown).slice(0, 3);
       for (const sub of known.length ? known : subs.slice(0, 1).concat(subs.length ? [] : [undefined as unknown as Cand])) {
         const of: IrNode = sub ? sub.node : { op: 'unknown', what: an.label + '（记到了，各次不同，不知道从哪来）' };
-        out.push({ node: { op: 'digest', alg: a.alg, out: a.out, of, ev: an.label + '算 ' + a.alg + ' 各次都等于这个值' }, cost: (sub ? sub.cost : 50) + 2, clocks: sub?.clocks, unknown: !sub || sub.unknown });
+        out.push({ node: withNotes({ op: 'digest', alg: a.alg, out: a.out, of, ev: an.label + '算 ' + a.alg + ' 各次都等于这个值' } as IrNode, alphaNote(a.out)), cost: (sub ? sub.cost : 50) + 2, clocks: sub?.clocks, unknown: !sub || sub.unknown });
       }
     }
   }
@@ -754,19 +815,29 @@ function flatten(n: IrNode): IrNode {
 }
 
 export const ASCII_NOTE = '转成字节时按 UTF-8 还是每个字符当一个字节：这一页这一步的字都是 ASCII，两种转出来一样';
-const nonDigit = (v: string): boolean => !/^\d*$/.test(v);
-/** 这一段读了请求里的文字（值里有数字以外的字符的字段、参数）：以后的请求里可能有中文这类字 */
+/** 值是发请求的时间（10 位的秒或 13 位的毫秒，和发请求的时间差一天以内）的字段：以后也是这样的数字，不会有要编码的字、中文这类字 */
+function timeField(name: string, S: IrSample[]): boolean {
+  return S.every((s) => {
+    const f = [...s.query, ...s.body].find((x) => x.name === name);
+    if (!f || !/^(\d{10}|\d{13})$/.test(f.value)) return false;
+    return Math.abs(s.time - Number(f.value) * (f.value.length === 10 ? 1000 : 1)) <= DAY;
+  });
+}
+/**
+ * 这一段读了请求里的文字（字段、参数）：以后的请求里可能有中文这类字。
+ * 2026-12-14（DeepSeek 任务 G 的 S03、独立复核 #4）：这一页全是数字的字段、参数也算——这一页是数字，不等于以后都是；只有值是发请求时间的字段不算
+ */
 function readsText(n: IrNode, S: IrSample[]): boolean {
   switch (n.op) {
-    case 'field': return S.some((s) => [...s.query, ...s.body].some((x) => x.name === n.name && nonDigit(x.value)));
-    case 'params': case 'pairs': return S.some((s) => (n.from === 'query' ? s.query : [...s.query, ...s.body]).some((x) => nonDigit(x.value)));
+    case 'field': return !timeField(n.name, S);
+    case 'params': case 'pairs': return S.some((s) => (n.from === 'query' ? s.query : [...s.query, ...s.body]).some((x) => !timeField(x.name, S)));
     case 'concat': return n.parts.some((p) => readsText(p, S));
     default: return 'of' in n ? readsText(n.of, S) : false;
   }
 }
 /**
  * 转成字节的那一步（Base64、十六进制）这一页的字都是 ASCII、又读了请求里的文字时，按 UTF-8 还是每个字符当一个字节这一页分不出：
- * 记在这一步的输入上（不记在 Base64 那一步上，见 isB64Note）。接口路径在地址里是编码过的、纯数字的字段，不算
+ * 记在这一步的输入上（不记在 Base64 那一步上，见 isB64Note）。接口路径在地址里是编码过的、值是发请求时间的字段，不算
  */
 function asciiNotes(root: IrNode, samples: IrSample[], clocks: (number | undefined)[]): IrNode {
   const traces: Map<IrNode, string>[] = [];
@@ -786,6 +857,85 @@ function asciiNotes(root: IrNode, samples: IrSample[], clocks: (number | undefin
     return out;
   };
   return walk(root);
+}
+
+/** 字段、参数串的值里没有要编码的字时记的话（前面是来源：同一个来源在两页记的是同一句） */
+export const URL_NOTE_TAIL = '先做没做 URL 编码：这一页它的值里没有要编码的字符，分不出（值里带空格、中文这类字的请求分得出）';
+/** 参数串：这一页没有值是空的参数时记的话（值是空的参数算不算） */
+export const EMPTY_NOTE_TAIL = '值是空的参数算不算：这一页没有值是空的参数，分不出（带空参数的请求分得出）';
+/** 参数的值拼成的串：按参数名排好再拼和这一步的排法这一页拼出来一样时记的话 */
+export const KEY_ORDER_TAIL = '和「按参数名排好再拼」这一页拼出来一样，分不出是哪一种（参数名和值排出来先后不一样的请求分得出）';
+/**
+ * 2026-12-14（DeepSeek 任务 G 的 S01、S02、S04，独立复核 #4）：这一页的值看不出来的另外几处，记在用到它的那一步上：
+ *   - 字段、参数串的值里没有 URL 编码会改的字：用之前先做没做 URL 编码（拼进去之前先编一次很常见），这一页两种一样；
+ *   - 参数串算没算请求体字段（这一页的请求都没有请求体、或者请求体的字段值都是空的）、算没算地址参数（反过来），两种一样；
+ *   - 有字段每次都是空的：拼没拼进去分不出（参数写成「名字=值」、或者参数的值用分隔符连起来时，空的也看得出来，不记）。
+ * 话按来源写、不按这一页的情形写：同一处在两页记的是同一句，换一页时规则按原话比（site-rules applyPage）。
+ * 值是发请求时间的字段不记第一处（以后也是这样的数字）
+ */
+function pageNotes(root: IrNode, samples: IrSample[], clocks: (number | undefined)[]): IrNode {
+  const traces: Map<IrNode, string>[] = [];
+  for (let i = 0; i < samples.length; i++) {
+    const r = runPipeline(root, samples[i], { clock: clocks[i] });
+    if ('error' in r) return root;
+    traces.push(r.trace);
+  }
+  const strs = (n: IrNode): string[] | null => { const v = traces.map((t) => t.get(n)); return v.every((x): x is string => typeof x === 'string') ? v : null; };
+  const urlSafe = (v: string[]): boolean => v.some((x) => x !== '') && v.every((x) => encodeURIComponent(x) === x);
+  const walk = (n: IrNode): IrNode => {
+    let out: IrNode = n;
+    if (n.op === 'concat') { const parts = n.parts.map(walk); if (parts.some((p, i) => p !== n.parts[i])) out = { ...n, parts }; }
+    else if ('of' in n) { const of = walk(n.of); if (of !== n.of) out = { ...n, of } as IrNode; }
+    const notes: string[] = [];
+    if (n.op === 'field' && !timeField(n.name, samples)) {
+      const v = strs(n);
+      if (v && urlSafe(v)) notes.push(qq(describe(n)) + URL_NOTE_TAIL);
+    } else if (n.op === 'join' && (n.of.op === 'params' || n.of.op === 'pairs')) {
+      const v = strs(n);
+      if (v) {
+        // 页面先把每个参数的值编码、再拼：只有参数的值里有要编码的字时才看得出（拼好的串里的分隔符、= 是拼的时候加的，不算）
+        const of = n.of;
+        const items = (s: IrSample): { name: string; value: string }[] => (of.from === 'query' ? s.query : [...s.query, ...s.body]);
+        if (urlSafe(samples.flatMap((s) => items(s).map((x) => x.value)))) notes.push(qq(describe(n)) + URL_NOTE_TAIL);
+        // 2026-12-14（自查）：值是空的参数算不算（不少签名规定空值不参与）：这一页一个值是空的参数都没有时分不出
+        if (samples.some((s) => items(s).length > 0) && samples.every((s) => items(s).every((x) => x.value !== ''))) notes.push(qq(describe(n)) + EMPTY_NOTE_TAIL);
+        // 2026-12-14（自查）：参数的值按参数名排好再拼（管线里没有这种排法）：这一页和这一步的排法拼出来一样时分不出。
+        // 别的话（「按字典序还是照原来的先后」）在不在都记：换一页时规则按原话比，少记一句就会被当成定下来
+        if (of.op === 'params' && samples.every((s, i) => [...items(s)].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).map((x) => x.value).join(n.sep) === v[i])) notes.push(qq(describe(n)) + KEY_ORDER_TAIL);
+        const from: 'query' | 'query+body' = n.of.from === 'query' ? 'query+body' : 'query';
+        const other: IrNode = { ...n, of: { ...n.of, from } };
+        if (samples.every((s, i) => evalTerm(other, s) === v[i])) notes.push(bodyNote(n));
+        // 只用请求体字段（管线里没有这种来源）：把请求体当地址参数算一遍
+        const bodyOnly: IrNode = { ...n, of: { ...n.of, from: 'query' } };
+        if (n.of.from === 'query+body' && samples.every((s, i) => evalTerm(bodyOnly, { ...s, query: s.body, body: [] }) === v[i])) notes.push(queryNote(n));
+      }
+    }
+    return notes.length ? withNotes(out, notes) : out;
+  };
+  let out = walk(root);
+  // 每次都是空的字段：管线里有参数写成「名字=值」、或者参数的值用分隔符连起来（盖得住它所在的地方）时看得出来
+  const shows = (inQuery: boolean): boolean => {
+    let hit = false;
+    const visit = (n: IrNode): void => {
+      if (n.op === 'join' && (n.of.op === 'pairs' || (n.of.op === 'params' && n.sep !== '')) && (inQuery || n.of.from === 'query+body')) hit = true;
+      if ('of' in n) visit(n.of);
+      if (n.op === 'concat') n.parts.forEach(visit);
+    };
+    visit(root);
+    return hit;
+  };
+  const names = new Set<string>();
+  for (const s of samples) for (const x of [...s.query, ...s.body]) names.add(x.name);
+  const empty: string[] = [];
+  for (const nm of names) {
+    // 带它的请求里它都是空的（有的请求没带它也一样：没带时页面多半当空的拼）
+    const has = samples.filter((s) => [...s.query, ...s.body].some((x) => x.name === nm));
+    if (!has.every((s) => [...s.query, ...s.body].every((x) => x.name !== nm || x.value === ''))) continue;
+    if (shows(has.every((s) => s.query.some((x) => x.name === nm)))) continue;
+    empty.push('字段 ' + nm + ' 这一页每次都是空的：拼没拼进去分不出（它有值的请求分得出）');
+  }
+  if (empty.length) out = attach(out, empty);
+  return out;
 }
 
 export const CUT_NOTE = '时间到了没搜完：别的写法没有找全，分不出是不是只有这一种';
@@ -862,6 +1012,9 @@ function perturb(s: IrSample, k: number): { what: string; s: IrSample }[] {
   }
   if (bd.length > 1) out.push({ what: '请求体字段换个先后', s: { ...s, body: [...bd].reverse() } });
   out.push({ what: '参数的值换成别的', s: { ...s, query: qy.map((x, i) => ({ name: x.name, value: 'z' + k + i + x.value })), body: bd.map((x, i) => ({ name: x.name, value: 'y' + k + i + x.value })) } });
+  // 2026-12-14（独立复核 #5）：再换一次长短不一的（前面加 1 到 3 个字符）：上面的前缀是 3 个字符，不改 Base64 按 3 个字节一组的对齐，
+  // 一整段的 Base64 和几段各自的 Base64 换了也一样
+  out.push({ what: '参数的值换成长短不一样的', s: { ...s, query: qy.map((x, i) => ({ name: x.name, value: 'w'.repeat((i % 3) + 1) + x.value })), body: bd.map((x, i) => ({ name: x.name, value: 'v'.repeat(((i + 1) % 3) + 1) + x.value })) } });
   out.push({ what: '多一个参数（别的接口参数不一样）', s: { ...s, query: [...qy, { name: 'zz' + k, value: 'v' + k }] } });
   const cut = s.path.lastIndexOf('/');
   out.push({ what: '换个接口', s: { ...s, path: s.path.slice(0, cut + 1) + 'q' + k + s.path.slice(cut + 1) } });
@@ -905,6 +1058,8 @@ export function searchPipeline(inp: SearchInput): SearchResult | null {
   let best: { root: IrNode; clocks: (number | undefined)[]; verdict: IrVerdict } | null = null;
   // 逐字对得上、没有认不出的一段的（找到的那条之外最多再看 4 条：有别的写法也对得上、换一组请求算出来不一样，这一页就分不出）
   const exacts: { root: IrNode; clocks: (number | undefined)[] }[] = [];
+  // 2026-12-14（独立复核 #7）：压平以后一样的（explain 按压平前的样子去的重）只算一条：不占对照别的写法的名额
+  const seenShapes = new Set<string>();
   for (const x of cands) {
     if (best && (best.verdict.unknown || exacts.length >= 5)) break;
     c.tried++;
@@ -917,10 +1072,13 @@ export function searchPipeline(inp: SearchInput): SearchResult | null {
       const st = settleByBtoa(root, samples, clocks, inp.btoaArgs);
       if (st) root = st.root;
     }
-    root = asciiNotes(root, samples, clocks);
+    root = pageNotes(asciiNotes(root, samples, clocks), samples, clocks);
     const verdict = verifyPipeline(root, samples, { clock: (_, i) => clocks[i] });
     // 认不出的一段之外都要逐字对上（搜出来的应当都对得上：对不上说明这里有毛病，不用它）
     if (!verdict.unknown && verdict.exact !== verdict.n) continue;
+    const sh = shape(root);
+    if (seenShapes.has(sh)) continue;
+    seenShapes.add(sh);
     if (!verdict.unknown) exacts.push({ root, clocks });
     if (!best) best = { root, clocks, verdict };
   }

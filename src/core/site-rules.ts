@@ -65,6 +65,17 @@ function stripEv(n: IrNode, allowed?: string[]): IrNode {
 }
 
 const settled = (requests: number, unsure: string[]): boolean => requests >= 3 && unsure.length === 0;
+/**
+ * 2026-12-14（DeepSeek 任务 G 的 P04）：两页记的是不是同一处看不出来的。第 5 步「这一页还有别的写法也逐字对得上，…时两种算出来不一样」那句
+ * （pipeline-search otherWayNote）中间改的是什么、句尾带不带「用到了脚本里别的字面量」，换一页、换个样本的先后都会变：比的时候都不看；别的话按原话比
+ */
+const OTHER_WAY = /^这一页还有别的写法也逐字对得上，[\s\S]*?时两种算出来不一样，分不出是哪一种/;
+export const noteKey = (u: string): string => (OTHER_WAY.test(u) ? '\u0001还有别的写法' : u);
+/**
+ * 2026-12-14（DeepSeek 任务 G 的 N02）：时间那一步各请求推出的偏移最多能差多少毫秒（发请求比算出值晚一些；秒的再加上这一秒里的零头）。
+ * 搜索（pipeline-search solveTime）和拿规则跑（ruleRun 的 limit）用同一个数：搜索认作时间的，规则那边也认
+ */
+export const timeSkewLimit = (unit: 'ms' | 's'): number => (unit === 's' ? 6000 : 5000);
 const sameScripts = (a: RuleScript[], b: RuleScript[]): boolean => {
   // 两边都知道写入的脚本：同一地址的内容哈希要相同（地址带版本号换了也算换了）；有一边不知道时不拿它判
   if (!a.length || !b.length) return true;
@@ -138,7 +149,9 @@ export function applyPage(existing: SiteRule | undefined, page: PageInput): { ru
   if (ruleOk) {
     const v = sameShape ? page.verdict! : page.ruleVerdict!;
     // 还没定下来的：这一页合成出同一条管线、而且这一页的值把它定下来了（这一页的 unsure 里没有它），就算定了
-    const unsure = sameShape ? existing.unsure.filter((u) => page.verdict!.unsure.includes(u)) : existing.unsure;
+    // 比的是同一处、不是同一个字（noteKey）：「还有别的写法」那句里改的是什么，换一页可能写得不一样
+    const keys = sameShape ? new Set(page.verdict!.unsure.map(noteKey)) : null;
+    const unsure = keys ? existing.unsure.filter((u) => keys.has(noteKey(u))) : existing.unsure;
     const add = Math.min(page.fresh ?? v.n, v.n);
     const requests = existing.requests + add;
     const status: RuleBody['status'] = settled(requests, unsure) ? 'confirmed' : 'candidate';
@@ -383,6 +396,8 @@ export interface RuleRun {
   runtime: number | null;
   /** 各样本推出的偏移和它最多差多少毫秒（应该只有几毫秒到几百毫秒） */
   skew: number;
+  /** skew 最多能到多少（timeSkewLimit：毫秒的 5 秒、秒的 6 秒）；超过就是时间那一步对不上这一页 */
+  limit: number;
 }
 /**
  * 用存的管线在这一页跑：时间那一步，用规则里的密钥把线上的值解开、取出时间那一段，推回这一页的运行时偏移。
@@ -391,7 +406,7 @@ export interface RuleRun {
 export function ruleRun(root: IrNode, samples: TimeSample[]): RuleRun {
   const tv = samples.map((s) => timeOfValue(root, s.value, s));
   const first = tv.findIndex((x) => x !== null);
-  if (first < 0) return { root, clocks: samples.map(() => undefined), runtime: null, skew: 0 };
+  if (first < 0) return { root, clocks: samples.map(() => undefined), runtime: null, skew: 0, limit: timeSkewLimit('ms') };
   const node = tv[first]!.node;
   const scale = node.unit === 's' ? 1000 : 1;
   const est = (i: number): number | null => (tv[i] ? samples[i].time - node.minus - tv[i]!.t * scale : null);
@@ -402,5 +417,5 @@ export function ruleRun(root: IrNode, samples: TimeSample[]): RuleRun {
   const swapped = JSON.parse(JSON.stringify(root), (k, x) => (k === 'runtime' && typeof x === 'number' ? x + shift : x)) as IrNode;
   // 秒的：时钟取这一秒的开头再加上偏移的毫秒，算出来的秒数和解出的一样
   const clocks = tv.map((x) => (x ? x.t * scale + node.minus + runtime : undefined));
-  return { root: swapped, clocks, runtime, skew };
+  return { root: swapped, clocks, runtime, skew, limit: timeSkewLimit(node.unit) };
 }
