@@ -63895,6 +63895,7 @@ function verifyPipeline(root, samples, o = {}) {
   const unsure = unsureOf(root);
   return { n: samples.length, exact, fails, unknown, unsure, confirmed: !unknown && !unsure.length && samples.length >= 3 && exact === samples.length };
 }
+const timeSkewLimit = (unit) => unit === "s" ? 6e3 : 5e3;
 function latin1(x, utf8) {
   if (!utf8) {
     for (let i = 0; i < x.length; i++) if (x.charCodeAt(i) > 255) return null;
@@ -64059,8 +64060,15 @@ function altNote(a, b) {
     if (a.sep !== b.sep) return { kind: "sep:" + fa.key, text: "参数之间用什么隔开：这一页每次只有一个参数，分不出" };
     return { kind: "order:" + fa.key, text: "参数按字典序还是照原来的先后拼：这一页两种拼出来一样" };
   }
+  if (fa && fb && a.op === "join" && b.op === "join" && a.of.op === b.of.op) return { kind: "body:" + a.of.op, text: bodyNote(a) };
   return { kind: "alt:" + (fb ? fb.key : shape(b)), text: qq(describe(a)) + "和" + qq(fb ? fb.text : describe(b)) + "这一页各次的值都一样，分不出是哪一个" };
 }
+function listText(n, from) {
+  const of = n.op === "join" ? n.of : n;
+  return qq(from + (of.op === "pairs" ? "写成「名字" + of.eq + "值」" : "的值") + "拼起来");
+}
+const bodyNote = (n) => listText(n, "其余地址参数") + "算没算请求体字段：这一页分不出（请求体里有字段、值又不是空的请求分得出）";
+const queryNote = (n) => listText(n, "其余地址参数和请求体字段") + "算没算地址参数：这一页分不出（地址里有别的参数、值又不是空的请求分得出）";
 const over = (c) => {
   if (c.cut) return true;
   if (c.now() > c.deadline) c.cut = true;
@@ -64119,6 +64127,7 @@ function buildPool(c) {
       if (sorted && sorted !== had) {
         sorted.notes = had.notes;
         sorted.kinds = had.kinds;
+        sorted.over = had.over;
         by.set(k, sorted);
         out[out.indexOf(had)] = sorted;
       }
@@ -64127,7 +64136,10 @@ function buildPool(c) {
     had.kinds ??= /* @__PURE__ */ new Set();
     if (had.kinds.has(note.kind)) continue;
     had.kinds.add(note.kind);
-    if (!had.notes.includes(note.text) && had.notes.length < 4) had.notes.push(note.text);
+    if (!had.notes.includes(note.text)) {
+      if (had.notes.length >= 4) had.over = (had.over ?? 0) + 1;
+      had.notes.push(note.text);
+    }
   }
   for (const t of out) if (c.n > 1 && allSame(t.vals)) t.notes.push(qq(describe(t.node)) + "各次的值都一样，分不出是取的它还是写死的常量");
   for (const t of out) if (t.node.op === "base64") t.notes.push(...b64Notes(t.vals, t.node.url, t.node.pad));
@@ -64184,7 +64196,7 @@ function solveTime(texts, c) {
     const scale = unit === "s" ? 1e3 : 1;
     const d = nums.map((x, i) => c.samples[i].time - x * scale);
     const spread = Math.max(...d) - Math.min(...d);
-    if (spread > (unit === "s" ? 6e3 : 5e3)) continue;
+    if (spread > timeSkewLimit(unit)) continue;
     const mean = d.reduce((a, b) => a + b, 0) / d.length;
     let minus = 0, runtime = 0;
     const notes = [];
@@ -64285,7 +64297,7 @@ function validate(sol, T, depth, c) {
   for (const s of sol.segs) {
     if (s.t) {
       parts.push(attach(s.t.node, s.t.notes));
-      cost += s.t.cost + s.t.notes.length * 5;
+      cost += s.t.cost + (s.t.notes.length - (s.t.over ?? 0)) * 5;
       continue;
     }
     const g = gapTexts[gi++];
@@ -64320,11 +64332,13 @@ function runNotes(n, c) {
   }
   if (n.op === "concat") {
     const parts = n.parts.map((p) => runNotes(p, c));
-    const run = n.sep === "" ? fieldRun(parts, c) : null;
+    const run = n.sep === "" ? fieldRun(parts, c) ?? allParamsRun(parts, c) : null;
     if (run) parts[run.at] = withNotes(parts[run.at], [run.note]);
     return { ...n, parts };
   }
   if (n.op === "const") {
+    const tl = timeLikeIn(n.value, c.samples);
+    if (tl) return withNotes(n, ["值里各次都一样的 " + q(tl) + " 像是发请求时的时间（或日期）：这一页的请求离得太近，分不出是写死的还是当时的时间（隔一阵再发的请求分得出）"]);
     if (n.unsure?.length || grounded(n.value, c)) return n;
     const fixed = c.base.filter((t) => c.n > 1 && allSame(t.vals) && t.vals[0] !== "").slice(0, 2);
     if (!fixed.length) return n;
@@ -64371,6 +64385,34 @@ function fieldRun(parts, c) {
       const fs = parts.slice(i, j + 1).filter((x) => x.op === "field");
       return { at: parts.indexOf(fs[0]), note: fs.map((x) => qq(describe(x))).join("") + "依次拼起来，还是" + qq(family(hit.node).text) + "：这一页各次都一样，分不出" };
     }
+  }
+  return null;
+}
+function allParamsRun(parts, c) {
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i].op !== "field") continue;
+    const fs = [];
+    let j = i;
+    for (; j < parts.length && (parts[j].op === "field" || parts[j].op === "const"); j++) if (parts[j].op === "field") fs.push(parts[j]);
+    const names = [...new Set(fs.map((x) => x.op === "field" ? x.name : ""))].sort().join("");
+    const covers2 = (list) => c.samples.every((s) => [...new Set(list(s).map((x) => x.name))].sort().join("") === names);
+    if (fs.length >= 2 && (covers2((s) => s.query) || covers2((s) => [...s.query, ...s.body]))) {
+      return { at: i, note: fs.map((x) => qq(describe(x))).join("") + "依次拼起来：这几个正好是这一页每个请求的全部参数，分不出是固定的这几个还是全部参数（多带一个参数的请求分得出）" };
+    }
+    i = j;
+  }
+  return null;
+}
+function timeLikeIn(v, S) {
+  for (const m of v.matchAll(/\d+/g)) {
+    const d = m[0];
+    if (d.length !== 10 && d.length !== 13) continue;
+    const t = Number(d) * (d.length === 10 ? 1e3 : 1);
+    if (S.every((s) => Math.abs(s.time - t) <= DAY)) return d;
+  }
+  for (const m of v.matchAll(/(\d{4})([-/.]?)(\d{2})\2(\d{2})/g)) {
+    const t = Date.UTC(Number(m[1]), Number(m[3]) - 1, Number(m[4]));
+    if (S.every((s) => Math.abs(s.time - t) <= 2 * DAY)) return m[0];
   }
   return null;
 }
@@ -64580,12 +64622,13 @@ function digestOf(T, depth, c) {
     const bytes = DIGESTS[alg].fn(new TextEncoder().encode(v));
     return out2 === "base64" ? base64Of$1(bytes) : out2 === "HEX" ? hexOf(bytes).toUpperCase() : hexOf(bytes);
   };
+  const alphaNote = (fmt) => fmt === "base64" ? b64Notes(T, false, true).filter((x) => x.startsWith("Base64 是标准写法")) : [];
   const out = [];
   for (const t of c.base) {
     for (const a of algs) {
       if (over(c)) return out;
       if (t.vals.every((v, i) => enc(a.alg, a.out, v) === T[i])) {
-        out.push({ node: { op: "digest", alg: a.alg, out: a.out, of: attach(t.node, t.notes), ev: describe(t.node) + "算 " + a.alg + " 各次都等于这个值" }, cost: t.cost + 2 + t.notes.length * 5, unknown: false });
+        out.push({ node: withNotes({ op: "digest", alg: a.alg, out: a.out, of: attach(t.node, t.notes), ev: describe(t.node) + "算 " + a.alg + " 各次都等于这个值" }, alphaNote(a.out)), cost: t.cost + 2 + (t.notes.length - (t.over ?? 0)) * 5, unknown: false });
       }
     }
   }
@@ -64599,7 +64642,7 @@ function digestOf(T, depth, c) {
       const known = subs.filter((x) => !x.unknown).slice(0, 3);
       for (const sub of known.length ? known : subs.slice(0, 1).concat(subs.length ? [] : [void 0])) {
         const of = sub ? sub.node : { op: "unknown", what: an.label + "（记到了，各次不同，不知道从哪来）" };
-        out.push({ node: { op: "digest", alg: a.alg, out: a.out, of, ev: an.label + "算 " + a.alg + " 各次都等于这个值" }, cost: (sub ? sub.cost : 50) + 2, clocks: sub?.clocks, unknown: !sub || sub.unknown });
+        out.push({ node: withNotes({ op: "digest", alg: a.alg, out: a.out, of, ev: an.label + "算 " + a.alg + " 各次都等于这个值" }, alphaNote(a.out)), cost: (sub ? sub.cost : 50) + 2, clocks: sub?.clocks, unknown: !sub || sub.unknown });
       }
     }
   }
@@ -64652,14 +64695,20 @@ function flatten(n) {
   return n;
 }
 const ASCII_NOTE = "转成字节时按 UTF-8 还是每个字符当一个字节：这一页这一步的字都是 ASCII，两种转出来一样";
-const nonDigit = (v) => !/^\d*$/.test(v);
+function timeField(name, S) {
+  return S.every((s) => {
+    const f = [...s.query, ...s.body].find((x) => x.name === name);
+    if (!f || !/^(\d{10}|\d{13})$/.test(f.value)) return false;
+    return Math.abs(s.time - Number(f.value) * (f.value.length === 10 ? 1e3 : 1)) <= DAY;
+  });
+}
 function readsText(n, S) {
   switch (n.op) {
     case "field":
-      return S.some((s) => [...s.query, ...s.body].some((x) => x.name === n.name && nonDigit(x.value)));
+      return !timeField(n.name, S);
     case "params":
     case "pairs":
-      return S.some((s) => (n.from === "query" ? s.query : [...s.query, ...s.body]).some((x) => nonDigit(x.value)));
+      return S.some((s) => (n.from === "query" ? s.query : [...s.query, ...s.body]).some((x) => !timeField(x.name, S)));
     case "concat":
       return n.parts.some((p) => readsText(p, S));
     default:
@@ -64690,6 +64739,74 @@ function asciiNotes(root, samples, clocks) {
   };
   return walk2(root);
 }
+const URL_NOTE_TAIL = "先做没做 URL 编码：这一页它的值里没有要编码的字符，分不出（值里带空格、中文这类字的请求分得出）";
+const EMPTY_NOTE_TAIL = "值是空的参数算不算：这一页没有值是空的参数，分不出（带空参数的请求分得出）";
+const KEY_ORDER_TAIL = "和「按参数名排好再拼」这一页拼出来一样，分不出是哪一种（参数名和值排出来先后不一样的请求分得出）";
+function pageNotes(root, samples, clocks) {
+  const traces = [];
+  for (let i = 0; i < samples.length; i++) {
+    const r = runPipeline(root, samples[i], { clock: clocks[i] });
+    if ("error" in r) return root;
+    traces.push(r.trace);
+  }
+  const strs = (n) => {
+    const v = traces.map((t) => t.get(n));
+    return v.every((x) => typeof x === "string") ? v : null;
+  };
+  const urlSafe = (v) => v.some((x) => x !== "") && v.every((x) => encodeURIComponent(x) === x);
+  const walk2 = (n) => {
+    let out2 = n;
+    if (n.op === "concat") {
+      const parts = n.parts.map(walk2);
+      if (parts.some((p, i) => p !== n.parts[i])) out2 = { ...n, parts };
+    } else if ("of" in n) {
+      const of = walk2(n.of);
+      if (of !== n.of) out2 = { ...n, of };
+    }
+    const notes = [];
+    if (n.op === "field" && !timeField(n.name, samples)) {
+      const v = strs(n);
+      if (v && urlSafe(v)) notes.push(qq(describe(n)) + URL_NOTE_TAIL);
+    } else if (n.op === "join" && (n.of.op === "params" || n.of.op === "pairs")) {
+      const v = strs(n);
+      if (v) {
+        const of = n.of;
+        const items = (s) => of.from === "query" ? s.query : [...s.query, ...s.body];
+        if (urlSafe(samples.flatMap((s) => items(s).map((x) => x.value)))) notes.push(qq(describe(n)) + URL_NOTE_TAIL);
+        if (samples.some((s) => items(s).length > 0) && samples.every((s) => items(s).every((x) => x.value !== ""))) notes.push(qq(describe(n)) + EMPTY_NOTE_TAIL);
+        if (of.op === "params" && samples.every((s, i) => [...items(s)].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0).map((x) => x.value).join(n.sep) === v[i])) notes.push(qq(describe(n)) + KEY_ORDER_TAIL);
+        const from = n.of.from === "query" ? "query+body" : "query";
+        const other = { ...n, of: { ...n.of, from } };
+        if (samples.every((s, i) => evalTerm(other, s) === v[i])) notes.push(bodyNote(n));
+        const bodyOnly = { ...n, of: { ...n.of, from: "query" } };
+        if (n.of.from === "query+body" && samples.every((s, i) => evalTerm(bodyOnly, { ...s, query: s.body, body: [] }) === v[i])) notes.push(queryNote(n));
+      }
+    }
+    return notes.length ? withNotes(out2, notes) : out2;
+  };
+  let out = walk2(root);
+  const shows = (inQuery) => {
+    let hit = false;
+    const visit = (n) => {
+      if (n.op === "join" && (n.of.op === "pairs" || n.of.op === "params" && n.sep !== "") && (inQuery || n.of.from === "query+body")) hit = true;
+      if ("of" in n) visit(n.of);
+      if (n.op === "concat") n.parts.forEach(visit);
+    };
+    visit(root);
+    return hit;
+  };
+  const names = /* @__PURE__ */ new Set();
+  for (const s of samples) for (const x of [...s.query, ...s.body]) names.add(x.name);
+  const empty = [];
+  for (const nm of names) {
+    const has = samples.filter((s) => [...s.query, ...s.body].some((x) => x.name === nm));
+    if (!has.every((s) => [...s.query, ...s.body].every((x) => x.name !== nm || x.value === ""))) continue;
+    if (shows(has.every((s) => s.query.some((x) => x.name === nm)))) continue;
+    empty.push("字段 " + nm + " 这一页每次都是空的：拼没拼进去分不出（它有值的请求分得出）");
+  }
+  if (empty.length) out = attach(out, empty);
+  return out;
+}
 const CUT_NOTE = "时间到了没搜完：别的写法没有找全，分不出是不是只有这一种";
 const otherWayNote = (what, lit = false) => "这一页还有别的写法也逐字对得上，" + what + "时两种算出来不一样，分不出是哪一种" + (lit ? OTHER_LIT : "");
 const OTHER_LIT = "（那种写法用到了脚本里别的字面量）";
@@ -64717,6 +64834,7 @@ function perturb(s, k) {
   }
   if (bd.length > 1) out.push({ what: "请求体字段换个先后", s: { ...s, body: [...bd].reverse() } });
   out.push({ what: "参数的值换成别的", s: { ...s, query: qy.map((x, i) => ({ name: x.name, value: "z" + k + i + x.value })), body: bd.map((x, i) => ({ name: x.name, value: "y" + k + i + x.value })) } });
+  out.push({ what: "参数的值换成长短不一样的", s: { ...s, query: qy.map((x, i) => ({ name: x.name, value: "w".repeat(i % 3 + 1) + x.value })), body: bd.map((x, i) => ({ name: x.name, value: "v".repeat((i + 1) % 3 + 1) + x.value })) } });
   out.push({ what: "多一个参数（别的接口参数不一样）", s: { ...s, query: [...qy, { name: "zz" + k, value: "v" + k }] } });
   const cut = s.path.lastIndexOf("/");
   out.push({ what: "换个接口", s: { ...s, path: s.path.slice(0, cut + 1) + "q" + k + s.path.slice(cut + 1) } });
@@ -64763,6 +64881,7 @@ function searchPipeline(inp) {
   const cands = explain(samples.map((s) => s.value), 0, c);
   let best = null;
   const exacts = [];
+  const seenShapes = /* @__PURE__ */ new Set();
   for (const x of cands) {
     if (best && (best.verdict.unknown || exacts.length >= 5)) break;
     c.tried++;
@@ -64773,9 +64892,12 @@ function searchPipeline(inp) {
       const st = settleByBtoa(root, samples, clocks, inp.btoaArgs);
       if (st) root = st.root;
     }
-    root = asciiNotes(root, samples, clocks);
+    root = pageNotes(asciiNotes(root, samples, clocks), samples, clocks);
     const verdict = verifyPipeline(root, samples, { clock: (_, i) => clocks[i] });
     if (!verdict.unknown && verdict.exact !== verdict.n) continue;
+    const sh = shape(root);
+    if (seenShapes.has(sh)) continue;
+    seenShapes.add(sh);
     if (!verdict.unknown) exacts.push({ root, clocks });
     if (!best) best = { root, clocks, verdict };
   }
