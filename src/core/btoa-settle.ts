@@ -38,6 +38,12 @@ function replaceNode(n: IrNode, from: IrNode, to: IrNode): IrNode {
   return n;
 }
 
+/**
+ * Base64 写法那两条没定的说明（标准还是 URL 写法、带不带 =）：btoa 只定这两条。合成（algorithm-synthesis.ts）写的是「外层 Base64 …」，
+ * 搜管线（pipeline-search.ts）写的是「Base64 …」。2026-12-14 f3 复核：原来把这一步的说明整个去掉，别的没定的也跟着没了
+ */
+const B64_NOTE = /Base64 是标准写法|Base64 带不带 =/;
+
 function base64Nodes(n: IrNode, out: Extract<IrNode, { op: 'base64' }>[] = []): Extract<IrNode, { op: 'base64' }>[] {
   if (n.op === 'base64') out.push(n);
   if (n.op === 'concat') n.parts.forEach((p) => base64Nodes(p, out));
@@ -60,7 +66,7 @@ export interface BtoaSettled {
 export function settleByBtoa(root: IrNode, samples: IrSample[], clocks: (number | undefined)[], btoaArgs: string[]): BtoaSettled | null {
   const given = new Set(btoaArgs.filter((a) => a.length > 0));
   if (!given.size) return null;
-  const open = base64Nodes(root).filter((b) => b.unsure?.length);
+  const open = base64Nodes(root).filter((b) => (b.unsure ?? []).some((x) => B64_NOTE.test(x)));
   if (!open.length) return null;
   const runs = samples.map((s, i) => runPipeline(root, s, { clock: clocks[i] }));
   let out = root, steps = 0;
@@ -75,8 +81,10 @@ export function settleByBtoa(root: IrNode, samples: IrSample[], clocks: (number 
       if (bytes !== null && bytes.length > 0 && given.has(bytes)) seen.push(i);
     });
     if (!seen.length) continue;
+    // 只去掉写法那两条，别的没定的照旧留着
+    const left = (b.unsure ?? []).filter((x) => !B64_NOTE.test(x));
     const { unsure: _drop, ...rest } = b;
-    const fixed: IrNode = { ...rest, url: false, pad: true, ev: '页面把这一步的字节交给了浏览器自带的 btoa（标准写法：+ /，补 =）' };
+    const fixed: IrNode = { ...rest, ...(left.length ? { unsure: left } : {}), url: false, pad: true, ev: '页面把这一步的字节交给了浏览器自带的 btoa（标准写法：+ /，补 =）' };
     out = replaceNode(out, b, fixed);
     steps++;
     seen.forEach((i) => hit.add(i));
