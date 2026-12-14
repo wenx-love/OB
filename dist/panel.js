@@ -8098,7 +8098,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-tsd7xvlT.js",
+          "/assets/decoder-analysis.worker-DX8DCXZG.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -15926,6 +15926,10 @@ function matchCalls(value, calls, opts = {}) {
       else {
         const as = textBytesHex(r.s);
         if (as && as.hex.length >= 16 && sameBytes2(as.hex)) res.matches.push({ id: c.id, how: "returned-bytes", output: outputName(shape.enc), retAs: as.as });
+        else if (!bin && want && r.s.length >= 8 && r.s.length === want.length) {
+          const lb = latin1Bytes(r.s);
+          if (lb && sameBytes2(hexOf$1(lb))) res.matches.push({ id: c.id, how: "returned-bytes", output: outputName(shape.enc), retAs: "raw" });
+        }
       }
     } else if (typeof r.h === "string" && r.h.length >= 16 && sameBytes2(r.h)) {
       res.matches.push({ id: c.id, how: "returned-bytes", output: bin ? BINARY_OUTPUT : outputName(shape.enc) });
@@ -20053,6 +20057,101 @@ function callerChain(ast, code, from) {
   rows.sort((a, b) => a.depth - b.depth);
   return { rows, imports };
 }
+const SHAPE_PER_SCRIPT = 60;
+const BIT_BIN = /* @__PURE__ */ new Set(["^", "&", "|", "<<", ">>", ">>>"]);
+const BIT_ASG = /* @__PURE__ */ new Set(["^=", "&=", "|=", "<<=", ">>=", ">>>="]);
+const CHR = /* @__PURE__ */ new Set(["charCodeAt", "fromCharCode", "codePointAt", "fromCodePoint"]);
+const ENC = /* @__PURE__ */ new Set(["btoa", "atob", "encodeURIComponent", "escape", "unescape"]);
+const ITER = /* @__PURE__ */ new Set(["map", "forEach", "reduce", "reduceRight", "filter", "some", "every", "replace", "replaceAll", "from", "sort", "find", "findIndex"]);
+const RADIX = /* @__PURE__ */ new Set([2, 16, 32, 36]);
+function callName(c) {
+  if (c?.type === "Identifier") return c.name;
+  if (c?.type !== "MemberExpression") return "";
+  if (!c.computed && c.property?.type === "Identifier") return c.property.name;
+  if (c.property?.type === "StringLiteral") return c.property.value;
+  return "";
+}
+function hiddenCall(c) {
+  return c?.type === "MemberExpression" && c.computed && c.property?.type !== "StringLiteral" && c.property?.type !== "NumericLiteral";
+}
+function scoreOf(f) {
+  const looping = f.loop > 0;
+  const core = looping && (f.bit >= 4 || f.imul > 0 || f.chr > 0 && f.bit > 0 || f.bit >= 1 && f.hidden > 0);
+  const encoding = looping && f.chr > 0 || f.radix > 0;
+  if (!core && !encoding) return 0;
+  return f.bit + 3 * f.imul + 2 * f.chr + 2 * f.radix + f.enc + (looping ? 2 : 0) + (f.xor > 0 ? 2 : 0);
+}
+function whyOf(f) {
+  const parts = [];
+  if (f.xor) parts.push("异或");
+  else if (f.bit) parts.push("位运算");
+  if (f.imul) parts.push("Math.imul");
+  if (f.chr) parts.push("字符转数字");
+  if (f.radix) parts.push("进制转换");
+  if (f.hidden && !f.chr && f.bit) parts.push("名字藏起来的调用");
+  return (f.loop ? "循环里有" : "有") + parts.join("、");
+}
+function shapeCandidates(ast, max = SHAPE_PER_SCRIPT) {
+  const out = [];
+  const stack = [];
+  const top = () => stack[stack.length - 1];
+  traverse$3(ast, {
+    Function: {
+      enter(p) {
+        const f = p.node;
+        if (f.start == null || f.end == null || f.body?.start == null) {
+          stack.push({ start: -1, end: -1, bodyStart: -1, name: "", bit: 0, xor: 0, imul: 0, chr: 0, radix: 0, enc: 0, loop: 0, hidden: 0 });
+          return;
+        }
+        const pp = p.parentPath;
+        const callback = !!pp?.isCallExpression?.() && pp.node.arguments.includes(f) && ITER.has(callName(pp.node.callee));
+        stack.push({ start: f.start, end: f.end, bodyStart: f.body.start, name: fnName$3(p), bit: 0, xor: 0, imul: 0, chr: 0, radix: 0, enc: 0, loop: callback ? 1 : 0, hidden: 0 });
+      },
+      exit() {
+        const f = stack.pop();
+        if (!f || f.start < 0) return;
+        const score = scoreOf(f);
+        if (score > 0) out.push({ label: "函数 " + (f.name || "(匿名函数)") + "（" + whyOf(f) + "）", start: f.start, end: f.end, bodyStart: f.bodyStart, score, size: f.end - f.start });
+      }
+    },
+    BinaryExpression(p) {
+      const f = top();
+      if (f && BIT_BIN.has(p.node.operator)) {
+        f.bit++;
+        if (p.node.operator === "^") f.xor++;
+      }
+    },
+    AssignmentExpression(p) {
+      const f = top();
+      if (f && BIT_ASG.has(p.node.operator)) {
+        f.bit++;
+        if (p.node.operator === "^=") f.xor++;
+      }
+    },
+    UnaryExpression(p) {
+      const f = top();
+      if (f && p.node.operator === "~") f.bit++;
+    },
+    CallExpression(p) {
+      const f = top();
+      if (!f) return;
+      const callee = p.node.callee;
+      const n = callName(callee);
+      if (hiddenCall(callee)) f.hidden++;
+      if (ITER.has(n) && p.node.arguments.some((a) => a.type === "FunctionExpression" || a.type === "ArrowFunctionExpression")) f.loop++;
+      if (CHR.has(n)) f.chr++;
+      else if (n === "imul") f.imul++;
+      else if (ENC.has(n)) f.enc++;
+      else if (n === "toString" && p.node.arguments.length === 1 && p.node.arguments[0].type === "NumericLiteral" && RADIX.has(p.node.arguments[0].value)) f.radix++;
+    },
+    "ForStatement|WhileStatement|DoWhileStatement|ForInStatement|ForOfStatement"() {
+      const f = top();
+      if (f) f.loop++;
+    }
+  });
+  out.sort((a, b) => b.score - a.score || a.size - b.size || a.start - b.start);
+  return out.slice(0, max).map(({ size: _size, ...c }) => c);
+}
 const keyName = (n, computed) => {
   if (!n) return null;
   if (libExports.isIdentifier(n) && !computed) return n.name;
@@ -21074,6 +21173,8 @@ function runJob(j) {
       const ast = astOnce(j.code);
       return [...cryptoEntries(ast), ...modPowEntries(ast).map((e) => ({ ...e, kind: "helper" }))].sort((a, b) => a.start - b.start);
     }
+    case "shape-candidates":
+      return shapeCandidates(astOnce(j.code));
     case "match-calls":
       return matchCalls(j.value, j.calls, { extra: variantsOf(j.findings), maxMs: j.maxMs, slice: j.slice });
     case "trace-fns":
@@ -22383,7 +22484,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-tsd7xvlT.js",
+        "/assets/decoder-analysis.worker-DX8DCXZG.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -23609,7 +23710,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-tsd7xvlT.js",
+          "/assets/decoder-analysis.worker-DX8DCXZG.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -25534,6 +25635,7 @@ function onNetworkRequest(r) {
     }
   }
   requests.push(r);
+  autoCount(r);
   if (callRec.active && (reqCatOf(r) === "xhr" || r.postData !== void 0)) scheduleExpand();
   if (requests.length > REQ_MAX) {
     const i = requests.findIndex((x) => !listedOne(x));
@@ -26653,7 +26755,8 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
   const again = recomputeHint(r, f);
   if (callRec.active) {
     if (!recorded?.note && !during) out.push(provLine("info", "正在记录加密调用：这次请求是开始记录之前发的。" + again));
-  } else {
+  } else if (autoStartFor(r, f)) out.push(provLine("info", "已开始记录加密调用：" + again));
+  else {
     out.push(actionLink("要确定它的加密位置和算法：点这里开始记录加密调用，然后" + again, "在脚本里认出的摘要、HMAC、加密、签名函数上记录页面的调用（只读，不改页面）", () => {
       void startCallRecording();
     }));
@@ -26709,6 +26812,9 @@ const callRec = {
   scripts: 0,
   seeds: 0,
   traced: 0,
+  /** 2026-12-14 《加密位置从值出发》：按代码写法挑出的函数有几个设上了断点、往上找到了几个调用它们的函数 */
+  shapes: 0,
+  climbed: 0,
   seedField: "",
   startedAt: 0,
   stoppedAt: 0,
@@ -26724,6 +26830,9 @@ let callRecBar = null;
 const ENTRY_SCAN_MAX = 8e6;
 const CRYPTO_ENTRY_MARK = /_createHmacHelper|_createHelper|decrypt|decipher|mod_?pow|pow(?:er)?_?mod|mod_?exp|exp_?mod|powm|md5|sha_?(?:1|224|256|384|512)|sm3|hmac|encrypt|sign(?:ature)?\b|1732584193|67452301|1779033703|6a09e667|1937774191|7380166f|909522486|36363636/i;
 const entriesBy = /* @__PURE__ */ new Map();
+const SHAPE_POINTS_MAX = 80;
+const SHAPE_MARK = /\^|<<|>>|imul|charCodeAt|fromCharCode|toString\(\s*(?:2|16|32|36)\s*\)/;
+const shapesBy = /* @__PURE__ */ new Map();
 const recPoints = [];
 const recKeyTo = /* @__PURE__ */ new Map();
 const recAdds = /* @__PURE__ */ new Map();
@@ -26764,10 +26873,15 @@ function onCallRecordEvent(ev) {
     const m = recPoints[ev.point];
     if (m) m.muted = ev.why;
     return;
+  } else if (ev.kind === "call-record-climbed") {
+    void onClimbed(ev.points);
+    return;
   } else {
     callRec.active = false;
     callRec.stoppedAt = Date.now();
-    callRec.note = "记录已停止（" + ev.reason + "）";
+    const gaveUp = autoActive ? autoStarted.get(autoActive) : void 0;
+    callRec.note = gaveUp?.done === "gave-up" ? "页面发了 " + gaveUp.seen + " 次带「" + gaveUp.field + "」的请求，还是没有定下来，已停止记录" : "记录已停止（" + ev.reason + "）";
+    autoActive = null;
     for (const g2 of recAdds.values()) g2(null);
     recAdds.clear();
     rtLog("info", "记录加密调用已停止（" + ev.reason + "），这一次共记录 " + ev.total + " 次调用");
@@ -26818,6 +26932,36 @@ async function onCallFound(index, found, tried) {
   meta.pending = pending;
   if (meta.depth === 0) await armChildren(index);
   else scheduleExpand();
+}
+async function onClimbed(points) {
+  for (const c of points) {
+    recPoints[c.index] = { label: c.label + (c.url ? "（" + shortUrl(c.url) + "）" : ""), kind: "traced", ok: true, depth: 0, key: "climb:" + c.index, armedAt: Date.now(), kids: [], unlisted: 0 };
+    callRec.climbed++;
+  }
+  updateCallRecBar();
+  for (const c of points) {
+    const at = frameScriptOffset(c.fn ?? { scriptId: c.scriptId, lineNumber: c.lineNumber, columnNumber: c.columnNumber });
+    if (!at || at.sc.source.length > 3e6) continue;
+    const fns = await localTry({ job: "trace-fns", code: at.sc.source, at: [{ offset: at.offset, mode: c.fn ? "loc" : "write" }] }, "rec", "记录加密调用：看 " + shortUrl(at.sc.url) + " 里的函数出错");
+    const fn = fns?.[0];
+    const meta = recPoints[c.index];
+    if (!fn || !meta || meta.key !== "climb:" + c.index) continue;
+    meta.label = "调用它的函数 " + (fn.name || "(匿名函数)") + "（" + shortUrl(at.sc.url) + "）";
+    const d = runtimeOf(at.sc);
+    if (d) {
+      const k = recKey(at.sc, d, fn.bodyStart);
+      if (!recKeyTo.has(k)) {
+        recKeyTo.set(k, c.index);
+        meta.key = k;
+      }
+    }
+    if (fn.callees.length && callRec.active && rtPort) {
+      try {
+        rtPort.postMessage({ type: "call-record-resolve", tabId: inspectedTabId, point: c.index, resolve: fn.callees });
+      } catch {
+      }
+    }
+  }
 }
 async function armChildren(index) {
   const meta = recPoints[index];
@@ -27230,6 +27374,7 @@ function inRequests(ret, vals) {
   const s = ret.s ?? "";
   if (s.length < 8) return false;
   if (vals.exact.has(s) || vals.lower.has(s.toLowerCase())) return true;
+  if (s.length <= 65536 && !/[^\u0000-\u00ff]/.test(s) && bytesForms(Array.from(s, (ch) => ch.charCodeAt(0).toString(16).padStart(2, "0")).join("")).some((x) => vals.exact.has(x))) return true;
   return s.length >= 16 && s.length <= 2e5 && vals.long.some((v) => v.includes(s) || s.includes(v));
 }
 function expandOnPath() {
@@ -27280,6 +27425,54 @@ function expandOnPath() {
       }
     })();
   }
+}
+const AUTO_TRIES = 3;
+const autoStarted = /* @__PURE__ */ new Map();
+let autoActive = null;
+function endpointOf(r) {
+  try {
+    const u = new URL(r.url);
+    return r.method + " " + u.origin + u.pathname;
+  } catch {
+    return r.method + " " + r.url.split("?")[0];
+  }
+}
+function autoStartFor(r, f) {
+  if (rtStatus !== "connected" || !rtPort || callRec.active || callRec.starting) return false;
+  const endpoint = endpointOf(r);
+  const k = endpoint + " " + f.where + " " + f.path;
+  if (autoStarted.has(k)) return false;
+  autoStarted.set(k, { field: f.field, where: f.where, path: f.path, endpoint, seen: 0 });
+  autoActive = k;
+  void startCallRecording();
+  return true;
+}
+function recordedFor(v, since) {
+  const vals = { exact: /* @__PURE__ */ new Set([v]), lower: /* @__PURE__ */ new Set([v.toLowerCase()]), long: v.length >= 16 && v.length <= 262144 ? [v] : [] };
+  return cryptoCalls.some((c) => c.time >= since && !!c.ret && inRequests(c.ret, vals));
+}
+function autoCount(r) {
+  const k = autoActive;
+  const a = k ? autoStarted.get(k) : void 0;
+  if (!k || !a || a.done || !callRec.active || r.time < callRec.startedAt || endpointOf(r) !== a.endpoint) return;
+  const wf = wireFieldsOf(r).find((x) => x.where === a.where && x.path === a.path);
+  if (!wf) return;
+  window.setTimeout(() => {
+    if (a.done || autoActive !== k) return;
+    a.seen++;
+    if (recordedFor(wf.value, callRec.startedAt)) a.done = "found";
+    else if (a.seen >= AUTO_TRIES) {
+      a.done = "gave-up";
+      stopCallRecording();
+      callRec.note = "页面发了 " + a.seen + " 次带「" + a.field + "」的请求，还是没有定下来，已停止记录";
+    }
+    updateCallRecBar();
+  }, 1500);
+}
+function autoBarText() {
+  const a = autoActive ? autoStarted.get(autoActive) : void 0;
+  if (!a) return "";
+  return a.done === "found" ? "；「" + a.field + "」已经对上了，点新请求里的这个字段看加密位置" : "；点到「" + a.field + "」时自动开始的，最多看 " + AUTO_TRIES + " 次请求，已看 " + a.seen + " 次";
 }
 async function startCallRecording() {
   if (callRec.starting || callRec.active) return;
@@ -27357,18 +27550,49 @@ async function startCallRecording() {
         points.push({ key: recKey(sc, d, e.bodyStart), depth: e.kind === "named" ? 1 : -1, point: { label: e.label + "（" + shortUrl(sc.url) + "）", kind: e.kind, what: e.what, scriptId: d.scriptId, .../^https?:/.test(sc.url) ? { url: sc.url } : {}, start, end, ...resolve } });
       }
     }
+    const shapes = [];
+    const knownKeys = new Set(points.map((x) => x.key));
+    for (const sc of scripts.filter((x) => x.source.length <= ENTRY_SCAN_MAX && SHAPE_MARK.test(x.source))) {
+      const d = runtimeOf(sc);
+      if (!d) continue;
+      const key = codeKey(sc, false, sc.source);
+      let cands = shapesBy.get(key) ?? null;
+      if (!cands) {
+        say2("正在按代码写法找 " + shortUrl(sc.url) + " 里做计算的函数…");
+        cands = await localTry({ job: "shape-candidates", code: sc.source }, "rec", "记录加密调用：分析 " + shortUrl(sc.url) + " 出错");
+        if (!cands) continue;
+        if (shapesBy.size >= 48) shapesBy.delete(shapesBy.keys().next().value);
+        shapesBy.set(key, cands);
+      }
+      for (const c of cands) {
+        const k = recKey(sc, d, c.bodyStart);
+        if (knownKeys.has(k)) continue;
+        const start = cdpPosOf(sc, c.bodyStart, d), end = cdpPosOf(sc, c.end, d);
+        if (!start || !end) continue;
+        knownKeys.add(k);
+        shapes.push({ key: k, depth: -1, score: c.score, point: { label: c.label + "（" + shortUrl(sc.url) + "）", kind: "shape", what: "fn", scriptId: d.scriptId, .../^https?:/.test(sc.url) ? { url: sc.url } : {}, start, end } });
+      }
+    }
+    shapes.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
     const selReq = reqSelected ? requests.find((x) => x.requestId === reqSelected) : void 0;
     const wf = watchFor ?? (selReq ? { field: "", watches: watchesFor(selReq) } : null);
     const watches = wf && !(sf && sf.field === wf.field && sf.seeds.length) ? [...wf.watches] : [];
     if (btoaWanted && !seeds.length && !watches.some((w) => w.what === "btoa")) watches.push({ what: "btoa" });
-    if (!points.length && !seeds.length && !watches.length && !(wasmPanel?.count() ?? 0)) {
+    if (!points.length && !shapes.length && !seeds.length && !watches.length && !(wasmPanel?.count() ?? 0)) {
       callRec.note = !scripts.length ? "还没有脚本（先点「连接」，再打开页面）" : "在 " + scripts.length + " 个脚本里没认出加密函数（CryptoJS 的入口、名字像摘要 / 加密 / 签名的函数、含摘要常量的函数都没有）" + (sf ? "，「" + sf.field + "」也没找到可以开始追的写入位置" : "。先点一个加密字段：找到它的写入位置后再开始记录，会从写它的函数往里追");
       return;
     }
-    const rank = { traced: 0, helper: 1, named: 2, core: 3 };
+    const rank = { traced: 0, helper: 1, named: 2, core: 3, shape: 4 };
     points.sort((a, b) => rank[a.point.kind] - rank[b.point.kind]);
     const seedKeys = new Set(seeds.map((x) => x.key));
-    const all = [...seeds, ...points.filter((x) => !seedKeys.has(x.key))];
+    const entryList = points.filter((x) => !seedKeys.has(x.key));
+    const shapeList = shapes.filter((x) => !seedKeys.has(x.key));
+    const room = Math.max(0, CALL_POINTS_MAX - seeds.length);
+    let shapeTake = Math.min(shapeList.length, SHAPE_POINTS_MAX, room);
+    const entryTake = Math.min(entryList.length, room - shapeTake);
+    shapeTake = Math.min(shapeList.length, room - entryTake);
+    const all = [...seeds, ...entryList.slice(0, entryTake), ...shapeList.slice(0, shapeTake)];
+    const allCount = seeds.length + entryList.length + shapeList.length;
     const sent = all.slice(0, CALL_POINTS_MAX);
     const plan = { points: sent.map((x) => x.point), maxRows: CRYPTO_CALLS_MAX, maxMs: 15 * 6e4, ...watches.length ? { watches } : {} };
     say2(plan.points.length ? "正在 " + plan.points.length + " 个函数上下断点…" : watches.length ? "正在浏览器自带的 " + watchText(watches) + " 上下断点…" : "正在 WASM 导出函数上下断点…");
@@ -27414,8 +27638,11 @@ async function startCallRecording() {
       recKeyTo.set(x.key, i);
     });
     const seedOk = sent.filter((x, i) => x.point.kind === "traced" && armed[i]?.ok).length;
+    const shapeOk = sent.filter((x, i) => x.point.kind === "shape" && armed[i]?.ok).length;
     callRec.active = true;
-    callRec.points = ok - seedOk;
+    callRec.points = ok - seedOk - shapeOk;
+    callRec.shapes = shapeOk;
+    callRec.climbed = 0;
     callRec.seeds = seedOk;
     callRec.traced = 0;
     callRec.seedField = seedOk && sf ? seedField : "";
@@ -27438,7 +27665,7 @@ async function startCallRecording() {
         }
       }
     })();
-    rtLog("info", "开始记录加密调用：" + (callRec.points ? "在 " + withEntries + " 个脚本的 " + callRec.points + " 个加密函数上" : "没认出加密函数") + (callRec.wasm ? "；在 " + callRec.wasm + " 上" : "") + (callRec.watching ? "；盯着浏览器自带的 " + callRec.watching + (callRec.hooked ? "（" + callRec.hooked + " 页面已经换成了自己的函数，盯的是换上去的那个；刷新页面后盯浏览器自带的）" : "") : "") + (seedOk ? "；从写「" + seedField + "」的 " + seedOk + " 个函数往里追" : "") + (ok < plan.points.length ? "（另外 " + (plan.points.length - ok) + " 个没设上断点）" : "") + (all.length > sent.length ? "（共 " + all.length + " 个，只记录前 " + sent.length + " 个）" : "") + "。让页面再发一次请求，再点新请求里的加密字段");
+    rtLog("info", "开始记录加密调用：" + (callRec.points ? "在 " + withEntries + " 个脚本的 " + callRec.points + " 个加密函数上" : "没认出加密函数") + (callRec.shapes ? "；在按代码写法挑出的 " + callRec.shapes + " 个函数上（停下时往上找调用它的函数）" : "") + (callRec.wasm ? "；在 " + callRec.wasm + " 上" : "") + (callRec.watching ? "；盯着浏览器自带的 " + callRec.watching + (callRec.hooked ? "（" + callRec.hooked + " 页面已经换成了自己的函数，盯的是换上去的那个；刷新页面后盯浏览器自带的）" : "") : "") + (seedOk ? "；从写「" + seedField + "」的 " + seedOk + " 个函数往里追" : "") + (ok < plan.points.length ? "（另外 " + (plan.points.length - ok) + " 个没设上断点）" : "") + (allCount > sent.length ? "（共 " + allCount + " 个，只记录前 " + sent.length + " 个）" : "") + "。让页面再发一次请求，再点新请求里的加密字段");
   } finally {
     callRec.starting = false;
     updateCallRecBar();
@@ -27479,7 +27706,7 @@ function updateCallRecBar() {
   }
   if (callRec.active) {
     const tracedOk = recPoints.filter((m) => m.kind === "traced" && m.depth >= 1 && m.ok).length;
-    text.textContent = "正在记录加密调用（" + [callRec.points ? callRec.scripts + " 个脚本里的 " + callRec.points + " 个加密函数" : "", callRec.wasm, callRec.seeds ? "从写「" + callRec.seedField + "」的 " + callRec.seeds + " 个函数往里追" + (tracedOk ? "，已追到 " + tracedOk + " 个函数" : "") : ""].filter(Boolean).join("；") + (callRec.watching ? (callRec.points || callRec.seeds ? "；" : "") + "盯着浏览器自带的 " + callRec.watching : "") + "），已记录 " + n + " 次" + (nativeCalls.length ? "，停在浏览器自带的函数上 " + nativeCalls.length + " 次" : "") + "。" + (callRec.hooked ? "页面已经把 " + callRec.hooked + " 换成了自己的函数：要看是哪段代码调用浏览器自带的那个，记录着的时候刷新页面。" : "") + "让页面再发一次请求（重新搜索、翻页或刷新页面），再点新请求里的加密字段；返回内容是加密的，点新的那条请求看「返回内容」。刷新页面后 DevTools 可能自己切到「源代码」面板：切回 OB-Recover 再点；「源代码」右边栏的「OB-Recover 记录」标签页里也能继续执行、停止记录";
+    text.textContent = "正在记录加密调用（" + [callRec.points ? callRec.scripts + " 个脚本里的 " + callRec.points + " 个加密函数" : "", callRec.shapes ? "按代码写法挑出的 " + callRec.shapes + " 个函数" + (callRec.climbed ? "，往上找到 " + callRec.climbed + " 个调用它们的函数" : "") : "", callRec.wasm, callRec.seeds ? "从写「" + callRec.seedField + "」的 " + callRec.seeds + " 个函数往里追" + (tracedOk ? "，已追到 " + tracedOk + " 个函数" : "") : ""].filter(Boolean).join("；") + (callRec.watching ? (callRec.points || callRec.seeds || callRec.shapes ? "；" : "") + "盯着浏览器自带的 " + callRec.watching : "") + "），已记录 " + n + " 次" + autoBarText() + (nativeCalls.length ? "，停在浏览器自带的函数上 " + nativeCalls.length + " 次" : "") + "。" + (callRec.hooked ? "页面已经把 " + callRec.hooked + " 换成了自己的函数：要看是哪段代码调用浏览器自带的那个，记录着的时候刷新页面。" : "") + "让页面再发一次请求（重新搜索、翻页或刷新页面），再点新请求里的加密字段；返回内容是加密的，点新的那条请求看「返回内容」。刷新页面后 DevTools 可能自己切到「源代码」面板：切回 OB-Recover 再点；「源代码」右边栏的「OB-Recover 记录」标签页里也能继续执行、停止记录";
     btn.textContent = "停止记录";
     btn.addEventListener("click", stopCallRecording);
     recBarText = "正在记录加密调用，已记录 " + n + " 次" + (nativeCalls.length ? "，停在浏览器自带的函数上 " + nativeCalls.length + " 次" : "");
@@ -28574,8 +28801,9 @@ async function callStackRows(c, marks, alive, produced = false, word = "加密",
     const frame = inside2 ? h.frame : h.frame + 1;
     if (frame < c.frames.length && frame > through) made.push({ what: m.what, verb: m.verb, frame, inside: inside2 });
   }
-  let biz = through > 0 ? Math.min(through + 1, c.frames.length - 1) : produced ? -1 : c.frames.findIndex((fr, i) => i > 0 && (fr.url !== first.url || fr.scriptId !== first.scriptId));
-  if (biz < 0 && !produced && c.frames.length > 2) {
+  const libLike = !produced || c.kind === "shape";
+  let biz = through > 0 ? Math.min(through + 1, c.frames.length - 1) : !libLike ? -1 : c.frames.findIndex((fr, i) => i > 0 && (fr.url !== first.url || fr.scriptId !== first.scriptId));
+  if (biz < 0 && libLike && c.frames.length > 2) {
     const ats = c.frames.slice(0, 10).map((fr) => frameScriptOffset(fr));
     const sc0 = ats[0]?.sc;
     if (sc0 && sc0.source.length <= 3e6 && ats.every((a) => !a || a.sc === sc0)) {
@@ -29212,7 +29440,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
     out.push(...paramsBlock(ps, extra));
     out.push(provEvidence("依据：" + when(c) + "页面调用了 " + c.label + "，用记录到的" + (m.keyKind === "private" ? "私钥算出公钥" : "公钥") + "，对记录到的消息按标准 SM2 验这个值，验签通过" + (returned && returned.id === c.seq ? "；它的返回值" + (returned.retAs === "hex" ? "（十六进制写的）" : "") + "换成" + (returned.output ?? "") + "就是这个值" : "") + "——消息、密钥、算法有一样不对都验不过"));
     shownMarks = [...msgArg ? [{ what: "消息", verb: "拼成", value: msgArg }] : [], ...keyArg ? [{ what: m.keyKind === "private" ? "私钥" : "公钥", verb: "给出", value: keyArg }] : []];
-    produced = c.kind === "traced" || c.kind === "named";
+    produced = c.kind === "traced" || c.kind === "named" || c.kind === "shape";
     res.settled = true;
     res.located = true;
   } else if (recomputed) {
@@ -29253,7 +29481,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
     shown = c;
     placeAt = out.length;
     out.push(provHead("ok", "加密位置", c.label));
-    out.push(provEvidence("依据：" + when(c) + (c.frames.length > 1 ? "页面从这一处调用了 " : "页面调用了 ") + c.label + "，" + (returned.how === "returned" ? "它的返回值就是这个值" : returned.how === "returned-bytes" && returned.output === BINARY_OUTPUT ? "它返回的字节原样就是这段请求体" : returned.how === "returned-bytes" && returned.retAs ? "它返回的是" + (returned.retAs === "hex" ? "十六进制" : " Base64 ") + "写的字节，换成" + (/^[A-Za-z]/.test(returned.output ?? "") ? " " : "") + returned.output + "就是这个值" : returned.how === "returned-bytes" ? "它返回的字节写成" + (/^[A-Za-z]/.test(returned.output ?? "") ? " " : "") + returned.output + "就是这个值" : "这个值是它的返回值里的一段")));
+    out.push(provEvidence("依据：" + when(c) + (c.frames.length > 1 ? "页面从这一处调用了 " : "页面调用了 ") + c.label + "，" + (returned.how === "returned" ? "它的返回值就是这个值" : returned.how === "returned-bytes" && returned.output === BINARY_OUTPUT ? "它返回的字节原样就是这段请求体" : returned.how === "returned-bytes" && returned.retAs === "raw" ? "它返回的是一串原始字节（每个字符一个字节），写成" + (/^[A-Za-z]/.test(returned.output ?? "") ? " " : "") + returned.output + "就是这个值" : returned.how === "returned-bytes" && returned.retAs ? "它返回的是" + (returned.retAs === "hex" ? "十六进制" : " Base64 ") + "写的字节，换成" + (/^[A-Za-z]/.test(returned.output ?? "") ? " " : "") + returned.output + "就是这个值" : returned.how === "returned-bytes" ? "它返回的字节写成" + (/^[A-Za-z]/.test(returned.output ?? "") ? " " : "") + returned.output + "就是这个值" : "这个值是它的返回值里的一段")));
     const sources = c.args.filter((a) => (a.s ?? a.h ?? "").length <= 4096).map((a) => a.s !== void 0 ? { from: "记录到的变量 " + a.name, text: a.s, near: true } : { from: "记录到的变量 " + a.name, bytes: (a.h.match(/../g) ?? []).map((x) => parseInt(x, 16)), near: true });
     const shape = valueShape$1(v);
     if (c.what === "cipher" && sources.length && shape.bytes && shape.bytes.length >= 8) {
@@ -29275,7 +29503,7 @@ async function recordedVerdictLines(r, f, alive, progress) {
       }
     }
     res.located = true;
-    produced = c.kind === "traced" || c.kind === "named";
+    produced = c.kind === "traced" || c.kind === "named" || c.kind === "shape";
     through = libraryLayers(c, outer2);
     for (const o of outer2.slice(0, 3)) {
       const own2 = o.args.filter((a) => a.frame === 0 && a.s !== void 0 && a.s.length >= 4).slice(0, 3);
@@ -30529,7 +30757,8 @@ async function showBodyProvenance(r, f, out) {
   else if (during) lines.push(provLine("info", "这次请求是记录期间发的，记录着的 " + (callRec.points + callRec.seeds) + " 个函数一次都没有被调用：加密它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样"));
   if (callRec.active) {
     if (!recorded.note && !during) lines.push(provLine("info", "正在记录加密调用：这次请求是开始记录之前发的。让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」，记录到的那次加密调用就是加密位置"));
-  } else lines.push(actionLink("要确定它的加密位置：点这里开始记录加密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」", "在脚本里认出的加密、解密、摘要、签名函数上记录页面的调用（只读，不改页面）", () => {
+  } else if (autoStartFor(r, f)) lines.push(provLine("info", "已开始记录加密调用：让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」"));
+  else lines.push(actionLink("要确定它的加密位置：点这里开始记录加密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」", "在脚本里认出的加密、解密、摘要、签名函数上记录页面的调用（只读，不改页面）", () => {
     void startCallRecording();
   }));
   out.replaceChildren(...lines);
@@ -30739,7 +30968,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-tsd7xvlT.js",
+        "/assets/decoder-analysis.worker-DX8DCXZG.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
@@ -33912,6 +34141,7 @@ function handleDebuggerEvent(msg) {
     case "call-record-rows":
     case "call-record-found":
     case "call-record-muted":
+    case "call-record-climbed":
     case "call-record-stopped": {
       onCallRecordEvent(ev);
       break;
@@ -34364,6 +34594,8 @@ function handlePageReset(reason) {
   const keep = doc && Date.now() - doc.time < 3e4 ? doc : void 0;
   archiveLoad(keep);
   clearRequests(keep);
+  for (const k of [...autoStarted.keys()]) if (k !== autoActive || !callRec.active) autoStarted.delete(k);
+  if (!callRec.active) autoActive = null;
   cryptoCalls.length = 0;
   nativeCalls.length = 0;
   primCalls.length = 0;

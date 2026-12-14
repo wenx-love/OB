@@ -59080,6 +59080,101 @@ function nestedFnRanges(ast, start, end) {
   });
   return out;
 }
+const SHAPE_PER_SCRIPT = 60;
+const BIT_BIN = /* @__PURE__ */ new Set(["^", "&", "|", "<<", ">>", ">>>"]);
+const BIT_ASG = /* @__PURE__ */ new Set(["^=", "&=", "|=", "<<=", ">>=", ">>>="]);
+const CHR = /* @__PURE__ */ new Set(["charCodeAt", "fromCharCode", "codePointAt", "fromCodePoint"]);
+const ENC = /* @__PURE__ */ new Set(["btoa", "atob", "encodeURIComponent", "escape", "unescape"]);
+const ITER = /* @__PURE__ */ new Set(["map", "forEach", "reduce", "reduceRight", "filter", "some", "every", "replace", "replaceAll", "from", "sort", "find", "findIndex"]);
+const RADIX = /* @__PURE__ */ new Set([2, 16, 32, 36]);
+function callName(c) {
+  if (c?.type === "Identifier") return c.name;
+  if (c?.type !== "MemberExpression") return "";
+  if (!c.computed && c.property?.type === "Identifier") return c.property.name;
+  if (c.property?.type === "StringLiteral") return c.property.value;
+  return "";
+}
+function hiddenCall(c) {
+  return c?.type === "MemberExpression" && c.computed && c.property?.type !== "StringLiteral" && c.property?.type !== "NumericLiteral";
+}
+function scoreOf(f) {
+  const looping = f.loop > 0;
+  const core2 = looping && (f.bit >= 4 || f.imul > 0 || f.chr > 0 && f.bit > 0 || f.bit >= 1 && f.hidden > 0);
+  const encoding = looping && f.chr > 0 || f.radix > 0;
+  if (!core2 && !encoding) return 0;
+  return f.bit + 3 * f.imul + 2 * f.chr + 2 * f.radix + f.enc + (looping ? 2 : 0) + (f.xor > 0 ? 2 : 0);
+}
+function whyOf(f) {
+  const parts = [];
+  if (f.xor) parts.push("异或");
+  else if (f.bit) parts.push("位运算");
+  if (f.imul) parts.push("Math.imul");
+  if (f.chr) parts.push("字符转数字");
+  if (f.radix) parts.push("进制转换");
+  if (f.hidden && !f.chr && f.bit) parts.push("名字藏起来的调用");
+  return (f.loop ? "循环里有" : "有") + parts.join("、");
+}
+function shapeCandidates(ast, max = SHAPE_PER_SCRIPT) {
+  const out = [];
+  const stack = [];
+  const top = () => stack[stack.length - 1];
+  traverse$6(ast, {
+    Function: {
+      enter(p) {
+        const f = p.node;
+        if (f.start == null || f.end == null || f.body?.start == null) {
+          stack.push({ start: -1, end: -1, bodyStart: -1, name: "", bit: 0, xor: 0, imul: 0, chr: 0, radix: 0, enc: 0, loop: 0, hidden: 0 });
+          return;
+        }
+        const pp = p.parentPath;
+        const callback = !!pp?.isCallExpression?.() && pp.node.arguments.includes(f) && ITER.has(callName(pp.node.callee));
+        stack.push({ start: f.start, end: f.end, bodyStart: f.body.start, name: fnName$2(p), bit: 0, xor: 0, imul: 0, chr: 0, radix: 0, enc: 0, loop: callback ? 1 : 0, hidden: 0 });
+      },
+      exit() {
+        const f = stack.pop();
+        if (!f || f.start < 0) return;
+        const score = scoreOf(f);
+        if (score > 0) out.push({ label: "函数 " + (f.name || "(匿名函数)") + "（" + whyOf(f) + "）", start: f.start, end: f.end, bodyStart: f.bodyStart, score, size: f.end - f.start });
+      }
+    },
+    BinaryExpression(p) {
+      const f = top();
+      if (f && BIT_BIN.has(p.node.operator)) {
+        f.bit++;
+        if (p.node.operator === "^") f.xor++;
+      }
+    },
+    AssignmentExpression(p) {
+      const f = top();
+      if (f && BIT_ASG.has(p.node.operator)) {
+        f.bit++;
+        if (p.node.operator === "^=") f.xor++;
+      }
+    },
+    UnaryExpression(p) {
+      const f = top();
+      if (f && p.node.operator === "~") f.bit++;
+    },
+    CallExpression(p) {
+      const f = top();
+      if (!f) return;
+      const callee = p.node.callee;
+      const n = callName(callee);
+      if (hiddenCall(callee)) f.hidden++;
+      if (ITER.has(n) && p.node.arguments.some((a) => a.type === "FunctionExpression" || a.type === "ArrowFunctionExpression")) f.loop++;
+      if (CHR.has(n)) f.chr++;
+      else if (n === "imul") f.imul++;
+      else if (ENC.has(n)) f.enc++;
+      else if (n === "toString" && p.node.arguments.length === 1 && p.node.arguments[0].type === "NumericLiteral" && RADIX.has(p.node.arguments[0].value)) f.radix++;
+    },
+    "ForStatement|WhileStatement|DoWhileStatement|ForInStatement|ForOfStatement"() {
+      const f = top();
+      if (f) f.loop++;
+    }
+  });
+  out.sort((a, b) => b.score - a.score || a.size - b.size || a.start - b.start);
+  return out.slice(0, max).map(({ size: _size, ...c }) => c);
+}
 const PRE = "(?:hex|b64|str|rstr|any|raw|bin|binl|get|calc|to|do)";
 const DIGEST = "(?:md5|sha_?1|sha_?224|sha_?256|sha_?384|sha_?512|sha_?3|sm3)";
 const DIGEST_NAME = new RegExp("^(?:" + PRE + "_?)?(?:hmac_?)?" + DIGEST + "(?:_?(?:hmac|hex|digest|str|string|encode|hash))?$", "i");
@@ -59255,6 +59350,10 @@ function matchCalls(value, calls, opts = {}) {
       else {
         const as = textBytesHex(r.s);
         if (as && as.hex.length >= 16 && sameBytes2(as.hex)) res.matches.push({ id: c.id, how: "returned-bytes", output: outputName(shape.enc), retAs: as.as });
+        else if (!bin && want && r.s.length >= 8 && r.s.length === want.length) {
+          const lb = latin1Bytes(r.s);
+          if (lb && sameBytes2(hexOf(lb))) res.matches.push({ id: c.id, how: "returned-bytes", output: outputName(shape.enc), retAs: "raw" });
+        }
       }
     } else if (typeof r.h === "string" && r.h.length >= 16 && sameBytes2(r.h)) {
       res.matches.push({ id: c.id, how: "returned-bytes", output: bin ? BINARY_OUTPUT : outputName(shape.enc) });
@@ -63780,6 +63879,8 @@ function runJob(j) {
       const ast = astOnce(j.code);
       return [...cryptoEntries(ast), ...modPowEntries(ast).map((e) => ({ ...e, kind: "helper" }))].sort((a, b) => a.start - b.start);
     }
+    case "shape-candidates":
+      return shapeCandidates(astOnce(j.code));
     case "match-calls":
       return matchCalls(j.value, j.calls, { extra: variantsOf(j.findings), maxMs: j.maxMs, slice: j.slice });
     case "trace-fns":

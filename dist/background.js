@@ -288,6 +288,8 @@ const READ_FRAMES_TRACED = 2;
 const RESOLVE_MAX = 32;
 const DULL_HITS = 8;
 const POINTS_MAX = 400;
+const CLIMB_FRAMES = 8;
+const CLIMB_MAX = 120;
 const GROUP = "ob-recover-call-record";
 const OBJECT_READER = 'function(){var M=65536;function hx(g,n){var s="";for(var i=0;i<n&&i<M;i++){var b=g(i)&255;s+=(b<16?"0":"")+b.toString(16)}return s}function by(v){if(!v||typeof v!=="object")return null;if(v.ciphertext&&v.ciphertext.words)v=v.ciphertext;var w=v.words,n=v.sigBytes;if(w&&typeof n==="number"&&typeof w.length==="number"&&n>=0&&n<=w.length*4)return hx(function(j){return w[j>>>2]>>>(24-(j%4)*8)},n);if(typeof v.byteLength==="number"){var u=v.buffer?new Uint8Array(v.buffer,v.byteOffset||0,v.byteLength):new Uint8Array(v);return hx(function(j){return u[j]},u.length)}if(typeof v.length==="number"&&v.length>0&&v.length<=M&&typeof v[0]==="number"){for(var i=0;i<v.length;i++){var b=v[i];if(!(b>=0&&b<=255&&(b|0)===b))return null}return hx(function(j){return v[j]},v.length)}return null}function bn(v){if(!v||typeof v!=="object")return null;var a=null,n=0,w=0;if(typeof v.t==="number"&&typeof v.s==="number"&&typeof v.DB==="number"){if(v.s!==0)return null;a=Array.isArray(v.data)?v.data:v;n=v.t;w=v.DB}else if(Array.isArray(v.words)&&typeof v.negative==="number"&&typeof v.length==="number"){if(v.negative!==0||v.red)return null;a=v.words;n=v.length;w=26}else if(Array.isArray(v.digits)&&typeof v.isNeg==="boolean"){if(v.isNeg)return null;a=v.digits;n=a.length;w=16}else if(Array.isArray(v.limbs)&&typeof v.radix==="number"){a=v.limbs;n=a.length;w=v.radix}else return null;if(!(n>=0&&n<=2048&&w>=8&&w<=32))return null;var X="0123456789abcdef",P=[1,2,4,8],o=[],c=0,k=0,i,d,q;for(i=0;i<n;i++){d=a[i];if(typeof d!=="number"||!(d>=0&&d<281474976710656)||d%1!==0)return null;c+=d*P[k];k+=w;while(k>=4){q=c%16;o[o.length]=X[q];c=(c-q)/16;k-=4}}while(c>0){q=c%16;o[o.length]=X[q];c=(c-q)/16}var s="";for(i=o.length-1;i>=0;i--){if(s===""&&o[i]==="0")continue;s+=o[i]}if(s==="")s="0";return s.length%2?"0"+s:s}var g=bn(this);if(g!==null)return"n"+g;var h=by(this);if(h!==null)return"h"+h;var o={},c=0,ks=Object.keys(this);for(var i=0;i<ks.length&&c<8;i++){var k=ks[i],d=Object.getOwnPropertyDescriptor(this,k);if(!d||!("value" in d))continue;var x=d.value;if(typeof x==="string"){if(x.length<=4096){o[k]="s"+x;c++}}else{var gg=bn(x);if(gg!==null){o[k]="n"+gg;c++}else{var hh=by(x);if(hh!==null){o[k]="h"+hh;c++}}}}return c?"O"+JSON.stringify(o):"o"}';
 const FIRST_STATEMENT_URL = "ob-recover-first-statement.js";
@@ -416,6 +418,9 @@ class CallRecorder {
   resolved = /* @__PURE__ */ new Set();
   /** 往里追到的函数连着几次没有返回字符串或字节 */
   dull = /* @__PURE__ */ new Map();
+  /** 往上找过的调用者（V8 给的函数位置）和一共加了几个 */
+  climbed = /* @__PURE__ */ new Set();
+  climbs = 0;
   /** 开始时给的函数个数（之后加进来的是往里追到的） */
   initial = 0;
   busy = Promise.resolve();
@@ -564,6 +569,8 @@ class CallRecorder {
     this.nested.clear();
     this.resolved.clear();
     this.dull.clear();
+    this.climbed.clear();
+    this.climbs = 0;
     this.wbps.clear();
     this.watchRecent.clear();
     this.watchMuted.clear();
@@ -855,6 +862,7 @@ class CallRecorder {
           const stack = Array.isArray(params.callFrames) ? params.callFrames : [];
           if (p.kind === "core" && this.insideRecorded(bp.point, p, stack)) continue;
           if (this.tooHot(bp.point, p)) continue;
+          if (p.kind === "shape") await this.climb(params, bp.point);
           const row = await this.readEntry(params, bp.point, p);
           const hasReturn = [...this.bps.values()].some((b) => b.point === bp.point && b.role === "return");
           if (!hasReturn) await this.resolveCallees(top, bp.point, p);
@@ -873,6 +881,7 @@ class CallRecorder {
           let row = this.open.get(bp.point)?.pop();
           if (!row) {
             if (this.tooHot(bp.point, p)) continue;
+            if (p.kind === "shape") await this.climb(params, bp.point);
             row = await this.readEntry(params, bp.point, p);
           }
           await this.readReturn(top, row);
@@ -1345,7 +1354,7 @@ class CallRecorder {
       args: []
     };
     const t0 = Date.now();
-    const depth = p.kind === "traced" ? READ_FRAMES_TRACED : READ_FRAMES;
+    const depth = p.kind === "traced" || p.kind === "shape" ? READ_FRAMES_TRACED : READ_FRAMES;
     const lits = [];
     const [got, self] = await Promise.all([
       Promise.all(frames.slice(0, p.what === "modpow" ? 1 : depth).map((f, i) => this.readLocals(f, i, p.kind !== "core", p.what === "modpow", i === 0 && p.kind !== "core" && p.what !== "modpow" ? lits : void 0).catch(() => null))),
@@ -1376,6 +1385,82 @@ class CallRecorder {
     } catch {
       return null;
     }
+  }
+  /**
+   * 2026-12-14 《加密位置从值出发》（用户：「能不能插件自己分析出加密位置，比如一个陌生的没见过的网站」；同意「按代码写法挑函数 + 停下时往上找调用者」）。
+   * 停在按写法挑出的函数（shape）里时，调用它的那几层还在执行：当场按每一层停的位置问 V8 这个函数里还能停的地方（restrictToFunction），
+   * 在它们的返回处下断点——同一次请求里它们返回时就记得到返回值（七麦：从异或函数往上，停在拦截器里写 analysis 的那一行）。
+   * 最多往上 CLIMB_FRAMES 层，一次记录一共 CLIMB_MAX 个；同一个函数（V8 给的函数位置）只加一次。新加的点按往里追的函数（traced）记，
+   * 报给面板（call-record-climbed）：面板把它们当成往里追的起点，求出它们调用的函数后用 setResolve 交回来
+   */
+  async climb(params, from) {
+    const plan = this.plan;
+    const frames = Array.isArray(params.callFrames) ? params.callFrames : [];
+    if (!plan || frames.length < 2) return;
+    const added = [];
+    for (let i = 1; i < Math.min(frames.length, CLIMB_FRAMES + 1); i++) {
+      if (this.climbs >= CLIMB_MAX || plan.points.length >= POINTS_MAX) break;
+      const fr = frames[i];
+      const loc = fr?.location;
+      const url = String(fr?.url ?? "");
+      if (!loc?.scriptId || isWasmFrame(fr) || /^(chrome-extension|devtools):/.test(url)) continue;
+      const fl = fr.functionLocation;
+      const key = fl?.scriptId ? "fn:" + fl.scriptId + ":" + fl.lineNumber + ":" + (fl.columnNumber ?? 0) : "at:" + loc.scriptId + ":" + loc.lineNumber + ":" + (loc.columnNumber ?? 0);
+      if (this.climbed.has(key)) continue;
+      this.climbed.add(key);
+      try {
+        const at = { lineNumber: Number(loc.lineNumber ?? 0), columnNumber: Number(loc.columnNumber ?? 0) };
+        const got = await this.send("Debugger.getPossibleBreakpoints", { start: { scriptId: String(loc.scriptId), ...at }, restrictToFunction: true });
+        const rets = (Array.isArray(got?.locations) ? got.locations : []).filter((l) => l.type === "return");
+        if (!rets.length) continue;
+        const index = plan.points.length;
+        const label = "调用它的函数 " + (String(fr.functionName ?? "") || "(匿名函数)");
+        const point = { label, kind: "traced", what: "fn", scriptId: String(loc.scriptId), .../^https?:/.test(url) ? { url } : {}, start: at, end: at };
+        plan.points.push(point);
+        this.climbs++;
+        let ok = false;
+        for (const r of rets.length > RETURNS_MAX ? [...rets.slice(0, RETURNS_MAX - 1), rets[rets.length - 1]] : rets) {
+          try {
+            const pos = { lineNumber: r.lineNumber, columnNumber: r.columnNumber ?? 0 };
+            const byUrl = !!point.url;
+            const b = byUrl ? await this.send("Debugger.setBreakpointByUrl", { url: point.url, ...pos }) : await this.send("Debugger.setBreakpoint", { location: { scriptId: point.scriptId, ...pos } });
+            const id = String(b?.breakpointId ?? "");
+            if (id) {
+              this.bps.set(id, { point: index, role: "return", byUrl });
+              ok = true;
+            }
+          } catch {
+          }
+        }
+        if (!ok) {
+          this.muted.add(index);
+          continue;
+        }
+        const row = {
+          seq: ++this.seq,
+          time: Date.now(),
+          point: index,
+          in: ++this.tick,
+          label,
+          kind: "traced",
+          what: "fn",
+          frames: frames.slice(i, i + 12).map((f) => ({ functionName: String(f.functionName ?? ""), scriptId: String(f.location?.scriptId ?? ""), url: String(f.url ?? ""), lineNumber: Number(f.location?.lineNumber ?? 0), columnNumber: Number(f.location?.columnNumber ?? 0) })),
+          args: await this.readLocals(fr, 0, true).catch(() => []),
+          read: 1
+        };
+        this.open.set(index, [row]);
+        this.openAt.set(row, { depth: frames.length - i, fn: frameFn(fr) });
+        added.push({ index, label, scriptId: point.scriptId, url, ...at, ...fl?.scriptId ? { fn: { scriptId: String(fl.scriptId), lineNumber: Number(fl.lineNumber ?? 0), columnNumber: Number(fl.columnNumber ?? 0) } } : {} });
+      } catch {
+      }
+    }
+    if (added.length) this.hooks.emit({ kind: "call-record-climbed", from, points: added });
+  }
+  /** 面板求出了往上找到的函数调用的函数（表达式原文）：它下一次停下时在那一帧里求（同 resolveCallees） */
+  setResolve(index, resolve) {
+    const p = this.plan?.points[index];
+    if (!p || this.resolved.has(index) || !resolve.length) return;
+    p.resolve = resolve.slice(0, RESOLVE_MAX);
   }
   /**
    * 这个函数里调用的函数：在这一帧里只读地求表达式（读变量、读属性；throwOnSideEffect 固定为 true，会改东西的求不出来、跳过），
@@ -4486,6 +4571,11 @@ async function handlePanelCommand(msg, port) {
           data = { success: false, error: String(e?.message ?? e) };
         }
         port.postMessage({ type: "call-record-add-response", ok: true, id: msg.id, data });
+        break;
+      }
+      // 2026-12-14 《加密位置从值出发》：往上找到的函数调用的函数（面板从代码里列出来的表达式），它下一次停下时求
+      case "call-record-resolve": {
+        callRecorders.get(msg.tabId)?.setResolve(Number(msg.point), Array.isArray(msg.resolve) ? msg.resolve.map(String) : []);
         break;
       }
       case "call-record-hooks": {
