@@ -6788,6 +6788,8 @@ function jsonSourcesNear(c: CallRecordRow, atoms: Atom[]): { label: string; text
  * 记录到的一个参数（消息、密钥……）：参数框里的一行（值本身、长度、变量名），拼成它的式子（"appCode=" + 请求体字段 data.appCode + …），
  * 和框下面的说明（其中哪一段写在脚本里、是哪个函数返回的、其余是调用时算出来的）
  */
+/** 字符串不是按 UTF-8 转成字节时补的话（每个字符一个字节；2026-12-14 match/1：每个字符两个字节） */
+const bytesAsText = (as: string | undefined): string => (as === 'latin1' ? '，每个字符当一个字节' : as === 'utf16le' ? '，按 UTF-16 转成字节（每个字符两个字节，低位在前）' : '');
 async function explainCallParam(what: string, a: CallValue, as: string | undefined, atoms: Atom[], alive: () => boolean, c: CallRecordRow): Promise<{ row: ParamRow; formula: string | null; notes: HTMLElement[] } | null> {
   const notes: HTMLElement[] = [];
   const named = what.startsWith('参数') ? '' : '变量 ' + a.name + (a.frame > 0 ? '（往上第 ' + a.frame + ' 帧）' : '');
@@ -6806,8 +6808,6 @@ async function explainCallParam(what: string, a: CallValue, as: string | undefin
   for (const p of [...new Map(parts.filter((x) => !x.label).map((x) => [x.text, x])).values()].slice(0, 4)) {
     const spot = p.text.length >= 8 ? await verbatimSpot(p.text, stack) : null;
     if (!alive()) return null;
-/** 字符串不是按 UTF-8 转成字节时补的话（每个字符一个字节；2026-12-14 match/1：每个字符两个字节） */
-const bytesAsText = (as: string | undefined): string => (as === 'latin1' ? '，每个字符当一个字节' : as === 'utf16le' ? '，按 UTF-16 转成字节（每个字符两个字节，低位在前）' : '');
     const whole = parts.length === 1 ? whatSp : '其中 ' + quoteShort(p.text) + ' ';
     const by = spot ? null : producedBy(p.text, c);
     const near = spot || by ? null : literalNear(c, p.text);
