@@ -299,14 +299,22 @@ const WATCH_EXPR = {
   fetch: "fetch",
   "set-header": "XMLHttpRequest.prototype.setRequestHeader",
   cookie: "Object.getOwnPropertyDescriptor(Document.prototype, 'cookie').set",
-  btoa: "btoa"
+  btoa: "btoa",
+  "subtle-encrypt": "SubtleCrypto.prototype.encrypt",
+  "subtle-sign": "SubtleCrypto.prototype.sign",
+  "subtle-digest": "SubtleCrypto.prototype.digest",
+  "subtle-import": "SubtleCrypto.prototype.importKey"
 };
 const WATCH_LABEL = {
   "xhr-open": "XMLHttpRequest.open",
   fetch: "fetch",
   "set-header": "XMLHttpRequest.setRequestHeader",
   cookie: "document.cookie 的写入",
-  btoa: "btoa"
+  btoa: "btoa",
+  "subtle-encrypt": "crypto.subtle.encrypt",
+  "subtle-sign": "crypto.subtle.sign",
+  "subtle-digest": "crypto.subtle.digest",
+  "subtle-import": "crypto.subtle.importKey"
 };
 const HOOKABLE = ["XMLHttpRequest.prototype.open", "XMLHttpRequest.prototype.send", "XMLHttpRequest.prototype.setRequestHeader", "fetch"];
 const STRINGS_READER = 'function(){var o=[];var n=this.length>>>0;if(n>40)n=40;for(var i=0;i<n;i++){var v=this[i];if(typeof v==="string"&&v.length<=20000)o.push(v)}return o}';
@@ -324,6 +332,7 @@ function watchCondition(w) {
     return 'typeof arguments[0] === "string" && (' + names.map((n) => "(arguments[0] >= " + JSON.stringify(n + "=") + " && arguments[0] < " + JSON.stringify(n + ">") + ")").join(" || ") + ")";
   }
   if (w.what === "btoa") return 'typeof arguments[0] === "string" && arguments[0].length >= 16';
+  if (w.what === "subtle-import") return 'arguments[0] === "raw"';
   return void 0;
 }
 const PRIMS = [
@@ -703,6 +712,68 @@ class CallRecorder {
    * 页面已经把它换成了自己的函数（[[FunctionLocation]] 有位置）：浏览器自带的那个拿不到，就盯页面换上去的那个——停在它的入口，
    * 收到的参数是业务代码传的（刷新页面后才盯得到浏览器自带的那个）。document 自己有 cookie 访问器的（页面改了写 Cookie 的路），两个都盯
    */
+  /**
+   * 2026-12-14 《加密位置从值出发》S5：停在 crypto.subtle 的 encrypt / sign / digest / importKey 上（停在调用它的那一帧）：调用处的每个实参
+   * 在这一帧里只读地求出来——字符串照记；字节（ArrayBuffer、TypedArray）记成十六进制；算法参数这种对象记它的字符串、字节属性
+   * （name、iv、counter、additionalData……，hash 是对象时另读 hash.name）。名字记成「#第几个实参」或「#第几个实参.属性」，arg 是第几个实参。
+   * 结果在 Promise 里，这里拿不到：面板拿这些在本地按 WebCrypto 重算，和请求里的值比（core/subtle-match.ts）
+   */
+  async subtleArgs(frame) {
+    const scriptId = String(frame?.location?.scriptId ?? "");
+    if (!scriptId || !frame?.callFrameId) return [];
+    const s = await this.sourceOf(scriptId);
+    if (!s) return [];
+    const at = offsetAt(s.src, s.starts, Number(frame.location.lineNumber ?? 0), Number(frame.location.columnNumber ?? 0));
+    const exprs = callArgsAt(s.src, at);
+    const out = [];
+    const ev = async (expression) => {
+      const r = await this.send("Debugger.evaluateOnCallFrame", { callFrameId: frame.callFrameId, expression, throwOnSideEffect: true, silent: true, objectGroup: GROUP });
+      return r?.exceptionDetails ? null : r?.result ?? null;
+    };
+    for (let i = 0; i < exprs.length && i < 4; i++) {
+      const e = exprs[i];
+      if (!e || e.length > 400) continue;
+      try {
+        const v = await ev("(" + e + "\n)");
+        if (!v) continue;
+        if (v.type === "string") {
+          const text = String(v.value ?? "");
+          if (text.length <= 2e4) out.push({ name: "#" + i, frame: 0, s: text, arg: i });
+          continue;
+        }
+        if (v.type === "number") {
+          out.push({ name: "#" + i, frame: 0, s: String(v.value), arg: i });
+          continue;
+        }
+        if (v.type !== "object" || !v.objectId || v.subtype === "null") continue;
+        const r = await this.readObject(v.objectId);
+        if (!r) continue;
+        if (r[0] === "h") {
+          out.push({ name: "#" + i, frame: 0, h: r.slice(1), arg: i });
+          continue;
+        }
+        if (r[0] !== "O" && r[0] !== "o") continue;
+        const props = r[0] === "O" ? JSON.parse(r.slice(1)) : {};
+        for (const [k, x] of Object.entries(props)) {
+          if (x[0] === "s") out.push({ name: "#" + i + "." + k, frame: 0, s: x.slice(1), arg: i });
+          else if (x[0] === "h") out.push({ name: "#" + i + "." + k, frame: 0, h: x.slice(1), arg: i });
+        }
+        for (const k of ["hash", "length", "tagLength"]) {
+          if (props[k] !== void 0) continue;
+          const g = await ev("(" + e + "\n)[" + JSON.stringify(k) + "]");
+          if (g?.type === "number") out.push({ name: "#" + i + "." + k, frame: 0, s: String(g.value), arg: i });
+          else if (g?.type === "string") out.push({ name: "#" + i + "." + k, frame: 0, s: String(g.value), arg: i });
+          else if (g?.type === "object" && g.objectId && k === "hash") {
+            const nm = await ev("(" + e + "\n).hash.name");
+            if (nm?.type === "string") out.push({ name: "#" + i + ".hash", frame: 0, s: String(nm.value), arg: i });
+          }
+        }
+      } catch {
+      }
+    }
+    void this.send("Runtime.releaseObjectGroup", { objectGroup: GROUP }).catch(() => void 0);
+    return out;
+  }
   async armWatches(callFrameId) {
     const out = [];
     for (let i = 0; i < this.watches.length; i++) {
@@ -1152,15 +1223,16 @@ class CallRecorder {
         args: [],
         ...w.names?.length ? { names: w.names.slice(0, 12) } : {}
       };
-      const got = await Promise.all(frames.slice(0, w.what === "btoa" ? 1 : WATCH_FRAMES).map((f, i) => this.frameStrings(f, i).catch(() => [])));
+      const subtle = w.what.startsWith("subtle-");
+      const got = await Promise.all(frames.slice(0, w.what === "btoa" || subtle ? 1 : WATCH_FRAMES).map((f, i) => this.frameStrings(f, i).catch(() => [])));
       if (h.native) {
-        const call = await this.callSiteValues(top, w.what).catch(() => []);
+        const call = subtle ? await this.subtleArgs(top).catch(() => []) : await this.callSiteValues(top, w.what).catch(() => []);
         const seen = new Set(call.map((v) => v.s));
         row.args.push(...call);
         for (const g of got) row.args.push(...g.filter((v) => !(v.frame === 0 && v.s !== void 0 && seen.has(v.s))));
       } else for (const g of got) row.args.push(...g);
       row.read = got.length;
-      const hk = w.what === "btoa" ? [] : await this.readHooked(top.callFrameId);
+      const hk = w.what === "btoa" || subtle ? [] : await this.readHooked(top.callFrameId);
       if (hk.length) row.hooked = hk;
       row.out = ++this.tick;
       row.paused = Date.now() - began;

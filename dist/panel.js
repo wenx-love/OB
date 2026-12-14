@@ -5146,32 +5146,32 @@ function blockCipher(algo, key) {
   return algo === "AES" ? aes(key) : algo === "DES" ? des(key) : algo === "3DES" ? tripleDes(key) : sm4(key);
 }
 function decryptMode(c, mode, data, iv, only = data.length) {
-  const bs = c.blockSize;
-  if (mode !== "ECB" && (!iv || iv.length !== bs)) return null;
-  const n = Math.min(data.length, Math.ceil(only / bs) * bs);
-  if ((mode === "ECB" || mode === "CBC") && (data.length % bs !== 0 || data.length === 0)) return null;
+  const bs2 = c.blockSize;
+  if (mode !== "ECB" && (!iv || iv.length !== bs2)) return null;
+  const n = Math.min(data.length, Math.ceil(only / bs2) * bs2);
+  if ((mode === "ECB" || mode === "CBC") && (data.length % bs2 !== 0 || data.length === 0)) return null;
   const out = new Uint8Array(n);
-  const tmp = new Uint8Array(bs);
+  const tmp = new Uint8Array(bs2);
   if (mode === "ECB") {
-    for (let o = 0; o < n; o += bs) c.decryptBlock(data, o, out, o);
+    for (let o = 0; o < n; o += bs2) c.decryptBlock(data, o, out, o);
     return out;
   }
   if (mode === "CBC") {
-    for (let o = 0; o < n; o += bs) {
+    for (let o = 0; o < n; o += bs2) {
       c.decryptBlock(data, o, out, o);
-      for (let i = 0; i < bs; i++) out[o + i] ^= o === 0 ? iv[i] : data[o - bs + i];
+      for (let i = 0; i < bs2; i++) out[o + i] ^= o === 0 ? iv[i] : data[o - bs2 + i];
     }
     return out;
   }
   const feed = Uint8Array.from(iv);
-  for (let o = 0; o < n; o += bs) {
+  for (let o = 0; o < n; o += bs2) {
     c.encryptBlock(feed, 0, tmp, 0);
-    for (let i = 0; i < bs && o + i < n; i++) out[o + i] = data[o + i] ^ tmp[i];
+    for (let i = 0; i < bs2 && o + i < n; i++) out[o + i] = data[o + i] ^ tmp[i];
     if (mode === "CFB") {
-      for (let i = 0; i < bs; i++) feed[i] = data[o + i] ?? 0;
+      for (let i = 0; i < bs2; i++) feed[i] = data[o + i] ?? 0;
     } else if (mode === "OFB") feed.set(tmp);
     else {
-      for (let i = bs - 1; i >= 0; i--) {
+      for (let i = bs2 - 1; i >= 0; i--) {
         feed[i] = feed[i] + 1 & 255;
         if (feed[i] !== 0) break;
       }
@@ -5541,8 +5541,8 @@ function decryptSites(ast, kind = "decrypt") {
           if (!ip.isReferencedIdentifier()) return;
           const b = ip.scope.getBinding(ip.node.name);
           if (!b) return;
-          const bs = b.identifier.start ?? -1;
-          if (bs >= a.node.start && bs < a.node.end) return;
+          const bs2 = b.identifier.start ?? -1;
+          if (bs2 >= a.node.start && bs2 < a.node.end) return;
           if (fnNode && inside(b, fnNode)) {
             local = true;
             return;
@@ -7550,13 +7550,13 @@ function declaredOptions(p) {
   if (!ivP || !r) return { ...out, iv: null };
   let bytes = r.bytes;
   if (lib.lib === "CryptoJS" && out.alg) {
-    const bs = BLOCK[out.alg];
-    if (bytes.length > bs) {
-      bytes = bytes.slice(0, bs);
-      steps.push("CryptoJS 只用开头的 " + bs + " 个字节");
-    } else if (bytes.length < bs) {
-      bytes = [...bytes, ...new Array(bs - bytes.length).fill(0)];
-      steps.push("不到 " + bs + " 个字节，CryptoJS 在右边补 0");
+    const bs2 = BLOCK[out.alg];
+    if (bytes.length > bs2) {
+      bytes = bytes.slice(0, bs2);
+      steps.push("CryptoJS 只用开头的 " + bs2 + " 个字节");
+    } else if (bytes.length < bs2) {
+      bytes = [...bytes, ...new Array(bs2 - bytes.length).fill(0)];
+      steps.push("不到 " + bs2 + " 个字节，CryptoJS 在右边补 0");
     }
   }
   const m1 = pageSteps.get(steps), m2 = pageSteps.get(optSteps);
@@ -9337,7 +9337,7 @@ function initManualPanel(ctx) {
   async function tryDecrypt(target, items, value, alive, argCode) {
     const where = await evalPlaces(target);
     const out = [];
-    const arg = argCode ?? JSON.stringify(value);
+    const arg2 = argCode ?? JSON.stringify(value);
     for (const it of items) {
       if (alive && !alive()) {
         out.push({ label: it.label, ref: it.ref, reason: "没有试（已经在看别的请求）" });
@@ -9352,7 +9352,7 @@ function initManualPanel(ctx) {
       for (const f of where) {
         const o = await definedAt(f, ref, target);
         if (o < it.start || o > it.end || it.nested.some((n) => o >= n.start && o <= n.end)) continue;
-        const r = await readJson(f, "(" + ref + ")(" + arg + ")");
+        const r = await readJson(f, "(" + ref + ")(" + arg2 + ")");
         res = "json" in r ? { label: it.label, ref, out: r.json, where: placeLabel(f) } : { label: it.label, ref, reason: r.reason, where: placeLabel(f) };
         break;
       }
@@ -12090,16 +12090,16 @@ function fnsOfBinding(ctx, b, depth = 0) {
 }
 function syncBodies(ctx, fn) {
   const body = fn.path.node.body;
-  let arg;
+  let arg2;
   if (libExports.isBlockStatement(body)) {
     const last = body.body[body.body.length - 1];
     if (!libExports.isReturnStatement(last) || !last.argument) return [];
-    arg = last.argument;
-  } else arg = body;
-  while (libExports.isSequenceExpression(arg)) arg = arg.expressions[arg.expressions.length - 1];
-  if (!libExports.isCallExpression(arg) && !libExports.isNewExpression(arg)) return [];
+    arg2 = last.argument;
+  } else arg2 = body;
+  while (libExports.isSequenceExpression(arg2)) arg2 = arg2.expressions[arg2.expressions.length - 1];
+  if (!libExports.isCallExpression(arg2) && !libExports.isNewExpression(arg2)) return [];
   const out = [];
-  let c = arg.callee;
+  let c = arg2.callee;
   while (libExports.isSequenceExpression(c)) c = c.expressions[c.expressions.length - 1];
   const key = libExports.isMemberExpression(c) ? keyOf(c.property, c.computed) : libExports.isIdentifier(c) ? c.name : null;
   if (libExports.isMemberExpression(c) && (key === "apply" || key === "call") && libExports.isIdentifier(c.object)) {
@@ -12113,7 +12113,7 @@ function syncBodies(ctx, fn) {
     return out.slice(0, 4);
   }
   if (key !== null && LATER_CALLBACK.has(key)) return [];
-  for (const a of arg.arguments) if (libExports.isFunction(a)) {
+  for (const a of arg2.arguments) if (libExports.isFunction(a)) {
     const f = ctx.byNode.get(a);
     if (f) out.push(f);
   }
@@ -13011,14 +13011,14 @@ function recomputeDigest(value, atoms, extra = [], opts = {}) {
   const sepB = new Map(SEPS.map((s) => [s, utf8Bytes$2(s)]));
   const join = (parts) => {
     let len = 0;
-    const bs = parts.map((p) => {
+    const bs2 = parts.map((p) => {
       const b = "sep" in p ? sepB.get(p.sep) ?? utf8Bytes$2(p.sep) : B(p);
       len += b.length;
       return b;
     });
     const o = new Uint8Array(len);
     let at = 0;
-    for (const b of bs) {
+    for (const b of bs2) {
       o.set(b, at);
       at += b.length;
     }
@@ -13201,11 +13201,11 @@ function broofaBits(n) {
   });
   return hit;
 }
-function callsProp(n, prop, arg) {
+function callsProp(n, prop, arg2) {
   let hit = false;
   libExports.traverseFast(n, (x) => {
     if (hit || x.type !== "CallExpression" || !libExports.isMemberExpression(x.callee) || keyName$3(x.callee.property, x.callee.computed) !== prop) return;
-    if (arg === void 0 || isNum(x.arguments[0], arg)) hit = true;
+    if (arg2 === void 0 || isNum(x.arguments[0], arg2)) hit = true;
   });
   return hit;
 }
@@ -14838,8 +14838,8 @@ function rsaKeyFor(bytes, keys) {
 function sameBytesWritten(a, b) {
   if (a === b) return true;
   const ways = (s) => [hexBytes(s), base64Canonical(s)].filter((x) => !!x && x.length >= 8);
-  const bs = ways(b);
-  return ways(a).some((x) => bs.some((y) => x.length === y.length && x.every((v, i) => v === y[i])));
+  const bs2 = ways(b);
+  return ways(a).some((x) => bs2.some((y) => x.length === y.length && x.every((v, i) => v === y[i])));
 }
 const SM2_P = 0xfffffffeffffffffffffffffffffffffffffffff00000000ffffffffffffffffn;
 const SM2_A = 0xfffffffeffffffffffffffffffffffffffffffff00000000fffffffffffffffcn;
@@ -15306,11 +15306,11 @@ function textStart(b, mid = false) {
   }
   return b.length > 0;
 }
-function headLooksPlain(b, bs, last, mid = false) {
+function headLooksPlain(b, bs2, last, mid = false) {
   if (compression(concatBytes(b, new Uint8Array(4)))) return true;
   if (!last) return textStart(b, mid);
   const n = b[b.length - 1];
-  if (n >= 1 && n <= bs && n <= b.length) {
+  if (n >= 1 && n <= bs2 && n <= b.length) {
     const body = b.subarray(0, b.length - n);
     if (body.length === 0 || textStart(body, mid)) return true;
   }
@@ -15342,10 +15342,10 @@ function inflated(u) {
   const r = kind === "gzip" ? gunzip(u) : zlibInflate(u);
   return r && r.end === u.length ? { kind, out: r.out } : null;
 }
-function finish(out, bs, paddings = PADDINGS) {
+function finish(out, bs2, paddings = PADDINGS) {
   for (const padding of paddings) {
     if (padding === "Zero" && out[out.length - 1] !== 0) continue;
-    const u = unpad(out, bs, padding);
+    const u = unpad(out, bs2, padding);
     if (!u || u.length === 0) continue;
     if (compression(u)) {
       const z = inflated(u);
@@ -15358,8 +15358,8 @@ function finish(out, bs, paddings = PADDINGS) {
   return null;
 }
 const TEXT_BITS = 1.3;
-function evidenceBits(f, total, bs) {
-  const pad2 = f.padding === "None" ? 0 : f.padding === "ISO 10126" ? Math.log2(256 / bs) : 8 * (total - f.plain.length);
+function evidenceBits(f, total, bs2) {
+  const pad2 = f.padding === "None" ? 0 : f.padding === "ISO 10126" ? Math.log2(256 / bs2) : 8 * (total - f.plain.length);
   if (f.compressed) return pad2 + 48;
   if (f.text === null) return pad2;
   return pad2 + f.plain.length * TEXT_BITS + (f.text.trim().length >= 4 && isJson(f.text) ? 16 : 0);
@@ -15396,9 +15396,9 @@ function searchCipher(value, sources, opts = {}) {
     declaredIvs.push({ bytes: b, how: howOf(b, typeof s.text === "string" ? s.text : void 0), source: s, call: s.declared });
   }
   const keyIs = (k, kb) => !!k && k.length === kb.length && k.every((x, i) => x === kb[i]);
-  const declaredFor = (algo, bs, kb) => {
+  const declaredFor = (algo, bs2, kb) => {
     const cbc = (d) => (!d.alg || d.alg === algo) && (!d.mode || d.mode === "CBC");
-    const usable = declaredIvs.filter((x) => x.bytes.length === bs && cbc(x.call));
+    const usable = declaredIvs.filter((x) => x.bytes.length === bs2 && cbc(x.call));
     const own2 = usable.filter((x) => keyIs(x.call.key, kb));
     if (!own2.length) return null;
     if (declaredIvs.some((x) => x.call.open.some((o) => cbc(o) && (!o.key || keyIs(o.key, kb))))) return null;
@@ -15477,78 +15477,78 @@ function searchCipher(value, sources, opts = {}) {
       for (const algo of ALGOS) {
         const c = cipherOf(algo, m);
         if (!c) continue;
-        const bs = c.blockSize;
-        if (B.length % bs !== 0 || B.length < bs) continue;
+        const bs2 = c.blockSize;
+        if (B.length % bs2 !== 0 || B.length < bs2) continue;
         stats.tried++;
-        const d1 = new Uint8Array(bs);
+        const d1 = new Uint8Array(bs2);
         c.decryptBlock(B, 0, d1, 0);
         const hitBase = { ...base, algo, keyBits: m.bytes.length * 8, key: m };
-        if (headLooksPlain(d1, bs, B.length === bs)) {
-          const f2 = finish(decryptMode(c, "ECB", B, null), bs);
-          if (f2 && enough(evidenceBits(f2, B.length, bs))) return done({ ...hitBase, mode: "ECB", padding: f2.padding, iv: null, ...plainOf(f2) });
+        if (headLooksPlain(d1, bs2, B.length === bs2)) {
+          const f2 = finish(decryptMode(c, "ECB", B, null), bs2);
+          if (f2 && enough(evidenceBits(f2, B.length, bs2))) return done({ ...hitBase, mode: "ECB", padding: f2.padding, iv: null, ...plainOf(f2) });
         }
         const ivsOf = () => [
-          ...mats.filter((x) => x.bytes.length === bs).map((x) => ({ iv: x.bytes, m: x })),
-          { iv: new Uint8Array(bs), m: null, rule: "zero" },
-          ...m.bytes.length >= bs ? [{ iv: m.bytes.subarray(0, bs), m: null, rule: "key" }] : []
+          ...mats.filter((x) => x.bytes.length === bs2).map((x) => ({ iv: x.bytes, m: x })),
+          { iv: new Uint8Array(bs2), m: null, rule: "zero" },
+          ...m.bytes.length >= bs2 ? [{ iv: m.bytes.subarray(0, bs2), m: null, rule: "key" }] : []
         ];
         const xor2 = (iv) => {
-          const o = new Uint8Array(bs);
-          for (let i = 0; i < bs; i++) o[i] = d1[i] ^ iv[i];
+          const o = new Uint8Array(bs2);
+          for (let i = 0; i < bs2; i++) o[i] = d1[i] ^ iv[i];
           return o;
         };
-        if (B.length === bs) {
+        if (B.length === bs2) {
           const one = ivsOf();
           for (const x of one) {
-            const f2 = finish(xor2(x.iv), bs);
-            if (f2 && f2.padding === "PKCS7" && (f2.compressed || f2.text !== null && isJson(f2.text)) && enough(evidenceBits(f2, bs, bs) - Math.log2(one.length))) {
-              const rule = x.rule ?? (x.m && sameBytes$1(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
+            const f2 = finish(xor2(x.iv), bs2);
+            if (f2 && f2.padding === "PKCS7" && (f2.compressed || f2.text !== null && isJson(f2.text)) && enough(evidenceBits(f2, bs2, bs2) - Math.log2(one.length))) {
+              const rule = x.rule ?? (x.m && sameBytes$1(x.m.bytes, m.bytes.subarray(0, bs2)) ? "key" : void 0);
               return done({ ...hitBase, mode: "CBC", padding: f2.padding, iv: rule ? null : x.m, ...rule ? { ivRule: rule } : {}, ...plainOf(f2) });
             }
           }
           continue;
         }
-        const p2 = new Uint8Array(bs);
-        c.decryptBlock(B, bs, p2, 0);
-        for (let i = 0; i < bs; i++) p2[i] ^= B[i];
-        if (!headLooksPlain(p2, bs, B.length === 2 * bs, true)) {
+        const p2 = new Uint8Array(bs2);
+        c.decryptBlock(B, bs2, p2, 0);
+        for (let i = 0; i < bs2; i++) p2[i] ^= B[i];
+        if (!headLooksPlain(p2, bs2, B.length === 2 * bs2, true)) {
           const zIvs = [
-            ...nearIvs.filter((y) => y.bytes.length === bs).map((y) => ({ iv: y.bytes, m: y })),
-            { iv: new Uint8Array(bs), m: null, rule: "zero" },
-            ...m.bytes.length >= bs ? [{ iv: m.bytes.subarray(0, bs), m: null, rule: "key" }] : []
+            ...nearIvs.filter((y) => y.bytes.length === bs2).map((y) => ({ iv: y.bytes, m: y })),
+            { iv: new Uint8Array(bs2), m: null, rule: "zero" },
+            ...m.bytes.length >= bs2 ? [{ iv: m.bytes.subarray(0, bs2), m: null, rule: "key" }] : []
           ];
           for (const x of zIvs) {
             const p1 = xor2(x.iv);
             if (!compression(concatBytes(p1, new Uint8Array(4)))) continue;
-            const f2 = finish(concatBytes(p1, decryptMode(c, "CBC", B, new Uint8Array(bs)).subarray(bs)), bs);
-            if (!f2?.compressed || !enough(evidenceBits(f2, B.length, bs) - Math.log2(zIvs.length))) continue;
-            const rule = x.rule ?? (x.m && sameBytes$1(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
+            const f2 = finish(concatBytes(p1, decryptMode(c, "CBC", B, new Uint8Array(bs2)).subarray(bs2)), bs2);
+            if (!f2?.compressed || !enough(evidenceBits(f2, B.length, bs2) - Math.log2(zIvs.length))) continue;
+            const rule = x.rule ?? (x.m && sameBytes$1(x.m.bytes, m.bytes.subarray(0, bs2)) ? "key" : void 0);
             return done({ ...hitBase, mode: "CBC", padding: f2.padding, iv: rule ? null : x.m, ...rule ? { ivRule: rule } : {}, ...plainOf(f2) });
           }
           continue;
         }
-        const rest = decryptMode(c, "CBC", B, new Uint8Array(bs)).subarray(bs);
+        const rest = decryptMode(c, "CBC", B, new Uint8Array(bs2)).subarray(bs2);
         const ivs = ivsOf();
         const fits2 = [];
         for (const x of ivs) {
           const p1 = xor2(x.iv);
-          if (!headLooksPlain(p1, bs, false)) continue;
-          const f2 = finish(concatBytes(p1, rest), bs);
+          if (!headLooksPlain(p1, bs2, false)) continue;
+          const f2 = finish(concatBytes(p1, rest), bs2);
           if (!f2) continue;
           const json = f2.text !== null && isJson(f2.text);
           fits2.push({ x, f: f2, json });
           if (json || f2.compressed) break;
         }
         const exact = (() => {
-          const fr = finish(rest, bs);
+          const fr = finish(rest, bs2);
           if (!fr || fr.compressed) return null;
-          const padBits = evidenceBits({ ...fr, text: null }, rest.length, bs);
+          const padBits = evidenceBits({ ...fr, text: null }, rest.length, bs2);
           if (!enough(padBits + 8 * fr.plain.length - Math.log2(Math.max(1, plainCands.length)))) return null;
           for (const s of plainCands) {
-            if (s.bytes.length !== bs + fr.plain.length || !sameBytes$1(s.bytes.subarray(bs), fr.plain)) continue;
-            const f2 = finish(concatBytes(s.bytes.subarray(0, bs), rest), bs);
+            if (s.bytes.length !== bs2 + fr.plain.length || !sameBytes$1(s.bytes.subarray(bs2), fr.plain)) continue;
+            const f2 = finish(concatBytes(s.bytes.subarray(0, bs2), rest), bs2);
             if (!f2 || f2.plain.length !== s.bytes.length) continue;
-            const ivb = xor2(s.bytes.subarray(0, bs));
+            const ivb = xor2(s.bytes.subarray(0, bs2));
             const known = ivs.find((y) => sameBytes$1(y.iv, ivb));
             if (known) return { x: known, f: f2 };
             const t = readableText(ivb);
@@ -15557,31 +15557,31 @@ function searchCipher(value, sources, opts = {}) {
           return null;
         })();
         const fit = fits2.find((y) => y.json || y.f.compressed) ?? (fits2.length === 1 ? fits2[0] : null);
-        const sure = exact ?? (fit && enough(evidenceBits(fit.f, B.length, bs) - Math.min(bs * TEXT_BITS, Math.log2(ivs.length))) ? fit : null);
+        const sure = exact ?? (fit && enough(evidenceBits(fit.f, B.length, bs2) - Math.min(bs2 * TEXT_BITS, Math.log2(ivs.length))) ? fit : null);
         const strict = !!sure && (sure === exact || !!fit?.json || !!sure.f.compressed);
         const hitOf = (s, sureIv) => {
-          const rule = s.x.rule ?? (s.x.m && sameBytes$1(s.x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
+          const rule = s.x.rule ?? (s.x.m && sameBytes$1(s.x.m.bytes, m.bytes.subarray(0, bs2)) ? "key" : void 0);
           return { ...hitBase, mode: "CBC", padding: s.f.padding, iv: rule ? null : s.x.m, ...rule ? { ivRule: rule } : {}, ...sureIv ? {} : { ivLikely: true }, ...plainOf(s.f) };
         };
         if (sure && strict) return done(hitOf(sure, true));
-        const dec = declaredFor(algo, bs, m.bytes);
+        const dec = declaredFor(algo, bs2, m.bytes);
         if (dec) {
           const ok = [];
           for (const x of dec.all) {
             const p1 = xor2(x.bytes);
-            if (!headLooksPlain(p1, bs, false)) continue;
-            const f2 = finish(concatBytes(p1, rest), bs);
+            if (!headLooksPlain(p1, bs2, false)) continue;
+            const f2 = finish(concatBytes(p1, rest), bs2);
             if (f2 && (f2.compressed || f2.text !== null && !brokenJson(f2.text))) ok.push({ x, f: f2 });
           }
-          if (ok.length === 1 && dec.own.includes(ok[0].x) && enough(evidenceBits(ok[0].f, B.length, bs) - Math.log2(dec.all.length))) {
+          if (ok.length === 1 && dec.own.includes(ok[0].x) && enough(evidenceBits(ok[0].f, B.length, bs2) - Math.log2(dec.all.length))) {
             const x = ok[0].x;
             const why = x.source.maybe ?? (dec.maybe ? "用这把密钥的另一处调用 " + dec.maybe.call.call + " 写明的 iv " + dec.maybe.source.maybe : void 0);
             return done({ ...hitBase, mode: "CBC", padding: ok[0].f.padding, iv: x, ...why ? { ivLikely: true, ivWhy: why } : { ivDeclared: true }, ...plainOf(ok[0].f) });
           }
         }
         if (sure) return done(hitOf(sure, false));
-        const f = finish(rest, bs);
-        if (f && (f.text !== null || f.compressed) && enough(evidenceBits(f, rest.length, bs))) {
+        const f = finish(rest, bs2);
+        if (f && (f.text !== null || f.compressed) && enough(evidenceBits(f, rest.length, bs2))) {
           const whole = !!f.compressed || isJson(f.text);
           const h = { ...hitBase, mode: "CBC", padding: f.padding, iv: null, ...plainOf(f), ...whole ? { ivRule: "prefix" } : { ivUnknown: true } };
           if (whole) return done(h);
@@ -15619,20 +15619,20 @@ function searchCipher(value, sources, opts = {}) {
       for (const algo of ALGOS) {
         const c = cipherOf(algo, m);
         if (!c) continue;
-        const bs = c.blockSize;
+        const bs2 = c.blockSize;
         const ivs = [
-          ...nearIvs.filter((x) => x.bytes.length === bs).map((x) => ({ iv: x.bytes, data: B, m: x })),
-          { iv: new Uint8Array(bs), data: B, m: null, rule: "zero" },
-          ...m.bytes.length >= bs ? [{ iv: m.bytes.subarray(0, bs), data: B, m: null, rule: "key" }] : [],
-          ...B.length > bs ? [{ iv: B.subarray(0, bs), data: B.subarray(bs), m: null, rule: "prefix" }] : []
+          ...nearIvs.filter((x) => x.bytes.length === bs2).map((x) => ({ iv: x.bytes, data: B, m: x })),
+          { iv: new Uint8Array(bs2), data: B, m: null, rule: "zero" },
+          ...m.bytes.length >= bs2 ? [{ iv: m.bytes.subarray(0, bs2), data: B, m: null, rule: "key" }] : [],
+          ...B.length > bs2 ? [{ iv: B.subarray(0, bs2), data: B.subarray(bs2), m: null, rule: "prefix" }] : []
         ];
         for (const x of ivs) for (const mode of ["CTR", "CFB", "OFB"]) {
           stats.tried++;
-          const head = decryptMode(c, mode, x.data, x.iv, Math.min(x.data.length, 2 * bs));
-          if (!headLooksPlain(head, bs, x.data.length <= 2 * bs)) continue;
+          const head = decryptMode(c, mode, x.data, x.iv, Math.min(x.data.length, 2 * bs2));
+          if (!headLooksPlain(head, bs2, x.data.length <= 2 * bs2)) continue;
           const out = decryptMode(c, mode, x.data, x.iv);
-          const f = finish(out, bs, x.data.length % bs === 0 ? ["PKCS7", "None"] : ["None"]);
-          if (f && enough(evidenceBits(f, out.length, bs))) return done({ ...base, algo, keyBits: m.bytes.length * 8, mode, padding: f.padding, key: m, iv: x.m, ...x.rule ? { ivRule: x.rule } : {}, ...plainOf(f) });
+          const f = finish(out, bs2, x.data.length % bs2 === 0 ? ["PKCS7", "None"] : ["None"]);
+          if (f && enough(evidenceBits(f, out.length, bs2))) return done({ ...base, algo, keyBits: m.bytes.length * 8, mode, padding: f.padding, key: m, iv: x.m, ...x.rule ? { ivRule: x.rule } : {}, ...plainOf(f) });
         }
         if (late()) break outer;
       }
@@ -15688,7 +15688,7 @@ function cipherName(h) {
   return (h.algo === "AES" ? "AES-" + h.keyBits : h.algo) + (h.mode ? "-" + h.mode : "");
 }
 function describeHit(h) {
-  const bs = h.algo === "AES" || h.algo === "SM4" ? 16 : 8;
+  const bs2 = h.algo === "AES" || h.algo === "SM4" ? 16 : 8;
   const out = [];
   out.push("密文：" + h.input + (h.input === "二进制" ? "，" : "，解码后 ") + h.inputBytes + " 字节" + (h.derived ? '；开头是 "Salted__" 加 8 字节的盐（CryptoJS 把密钥写成字符串时的格式，与 openssl enc 相同）' : ""));
   if (h.derived) {
@@ -15698,11 +15698,11 @@ function describeHit(h) {
     out.push("密钥：" + h.key.bytes.length + " 字节，" + bytesLabel(h.key.bytes) + (h.key.how === "十六进制" || h.key.how === "Base64" ? "，代码里写成 " + h.key.how + " " + JSON.stringify(h.key.source.text ?? "") : "") + "——" + h.key.source.from);
   }
   if (h.mode && h.mode !== "ECB" && !h.derived) {
-    if (h.iv) out.push("IV：" + h.iv.bytes.length + " 字节，" + bytesLabel(h.iv.bytes) + "——" + h.iv.source.from + (!h.ivLikely ? "" : h.ivWhy ? "。可能是这个：" + h.ivWhy + "（不是它的话，明文只有开头的 " + bs + " 个字节不对）" : "。明文不是 JSON，开头的 " + bs + " 个字节没法严格核对（候选里只有这一个读得通）；其余部分与 IV 无关，是确定的"));
-    else if (h.ivRule === "zero") out.push("IV：" + bs + " 个 0 字节");
-    else if (h.ivRule === "key") out.push("IV：与密钥" + (h.key.bytes.length === bs ? "相同" : "的前 " + bs + " 个字节相同"));
-    else if (h.ivRule === "prefix") out.push("IV：带在密文开头（前 " + (h.mode === "GCM" ? h.inputBytes - h.plain.length - 16 : bs) + " 个字节），后面才是密文" + (h.mode === "GCM" ? "，最后 16 个字节是认证标签" : ""));
-    else if (h.ivUnknown) out.push("IV：没找到。CBC 从第二个分组起与 IV 无关，所以下面的明文少开头的 " + bs + " 个字节");
+    if (h.iv) out.push("IV：" + h.iv.bytes.length + " 字节，" + bytesLabel(h.iv.bytes) + "——" + h.iv.source.from + (!h.ivLikely ? "" : h.ivWhy ? "。可能是这个：" + h.ivWhy + "（不是它的话，明文只有开头的 " + bs2 + " 个字节不对）" : "。明文不是 JSON，开头的 " + bs2 + " 个字节没法严格核对（候选里只有这一个读得通）；其余部分与 IV 无关，是确定的"));
+    else if (h.ivRule === "zero") out.push("IV：" + bs2 + " 个 0 字节");
+    else if (h.ivRule === "key") out.push("IV：与密钥" + (h.key.bytes.length === bs2 ? "相同" : "的前 " + bs2 + " 个字节相同"));
+    else if (h.ivRule === "prefix") out.push("IV：带在密文开头（前 " + (h.mode === "GCM" ? h.inputBytes - h.plain.length - 16 : bs2) + " 个字节），后面才是密文" + (h.mode === "GCM" ? "，最后 16 个字节是认证标签" : ""));
+    else if (h.ivUnknown) out.push("IV：没找到。CBC 从第二个分组起与 IV 无关，所以下面的明文少开头的 " + bs2 + " 个字节");
   }
   if (h.padding) out.push("填充：" + (h.padding === "None" ? h.mode === "CTR" || h.mode === "CFB" || h.mode === "OFB" ? "不填充（" + h.mode + " 模式不需要填充：明文多长，密文就多长）" : "不填充（明文长度正好是分组的整数倍）" : h.padding === "Zero" ? "末尾补 0" : h.padding));
   out.push("依据：用上面的密钥在本地按标准 " + cipherName(h) + " 解这段密文，" + (h.mode === "GCM" ? "认证标签对得上" : (h.padding && h.padding !== "None" && h.padding !== "Zero" ? "填充合法、" : "") + (h.compressed ? "解出来是 " + h.compressed + " 压缩数据，解压成功、校验和（" + (h.compressed === "gzip" ? "CRC-32" : "Adler-32") + "）对得上" : "解出来整段是读得通的文本")) + "——密钥、模式、填充有一样不对都得不到这个结果" + (h.ivDeclared || h.ivWhy ? "；IV 是调用里写明的那个，开头的分组用它解出来也读得通" : ""));
@@ -15751,6 +15751,103 @@ function sourcesFromPage(found, what) {
   }
   return out;
 }
+const MIN_BYTES = 16;
+const MAX_TRIES = 200;
+function valueForms(v) {
+  const out = [];
+  if (/^[0-9a-fA-F]+$/.test(v) && v.length % 2 === 0) {
+    const b = hexBytes(v.toLowerCase());
+    if (b) out.push({ b, enc: "hex" });
+  }
+  if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(v) && v.replace(/=+$/, "").length % 4 !== 1) {
+    const b = base64Bytes(v.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, ""));
+    if (b) out.push({ b, enc: /[-_]/.test(v) ? "base64url" : "base64" });
+  }
+  if (!/[^\u0000-ÿ]/.test(v)) out.push({ b: Uint8Array.from(v, (c) => c.charCodeAt(0)), enc: "raw" });
+  return out;
+}
+function indexOfBytes(hay, needle) {
+  if (!needle.length || needle.length > hay.length) return -1;
+  outer: for (let i = 0; i + needle.length <= hay.length; i++) {
+    for (let j = 0; j < needle.length; j++) if (hay[i + j] !== needle[j]) continue outer;
+    return i;
+  }
+  return -1;
+}
+const bs = (b) => new Uint8Array(b);
+const arg = (r, name) => r.args.find((a) => a.name === name);
+const bytesOf$1 = (v) => v?.h !== void 0 ? v.h === "" ? new Uint8Array(0) : hexBytes(v.h) : null;
+const textOf = (v) => v?.s;
+const algoName = (r, i) => (textOf(arg(r, "#" + i)) ?? textOf(arg(r, "#" + i + ".name")) ?? "").toUpperCase();
+async function subtleMatch(value, rows, opts = {}) {
+  const subtle = opts.subtle ?? globalThis.crypto?.subtle;
+  if (!subtle) return null;
+  const forms = valueForms(value.trim());
+  if (!forms.length) return null;
+  const maxTries = opts.maxTries ?? MAX_TRIES;
+  let tries = 0;
+  const found = (out) => {
+    if (out.length < MIN_BYTES) return null;
+    for (const f of forms) {
+      const at = indexOfBytes(f.b, out);
+      if (at >= 0) return { enc: f.enc, at, whole: at === 0 && out.length === f.b.length, prefix: hexOf$1(f.b.slice(Math.max(0, at - 64), at)) };
+    }
+    return null;
+  };
+  const byNew = [...rows].sort((a, b) => b.time - a.time || b.seq - a.seq);
+  const imports = byNew.filter((r) => r.what === "subtle-import").map((r) => ({ r, key: bytesOf$1(arg(r, "#1")), name: algoName(r, 2), hash: (textOf(arg(r, "#2.hash")) ?? "").toUpperCase() })).filter((k) => !!k.key && k.key.length > 0);
+  for (const op of byNew) {
+    if (tries >= maxTries) break;
+    if (op.what === "subtle-digest") {
+      const name = algoName(op, 0);
+      const data = bytesOf$1(arg(op, "#1"));
+      if (!/^SHA-(1|256|384|512)$/.test(name) || !data) continue;
+      tries++;
+      try {
+        const out = new Uint8Array(await subtle.digest(name, bs(data)));
+        const at = found(out);
+        if (at) return { seq: op.seq, algo: name, data: hexOf$1(data), out: hexOf$1(out), ...at };
+      } catch {
+      }
+    } else if (op.what === "subtle-encrypt") {
+      const name = algoName(op, 0);
+      const data = bytesOf$1(arg(op, "#2"));
+      if (!/^AES-(GCM|CBC|CTR)$/.test(name) || !data) continue;
+      const iv = bytesOf$1(arg(op, "#0.iv")), counter = bytesOf$1(arg(op, "#0.counter")), ad = bytesOf$1(arg(op, "#0.additionalData"));
+      const length = Number(textOf(arg(op, "#0.length")) ?? NaN), tagLength = Number(textOf(arg(op, "#0.tagLength")) ?? NaN);
+      const params = { name, ...iv ? { iv: bs(iv) } : {}, ...counter ? { counter: bs(counter) } : {}, ...ad ? { additionalData: bs(ad) } : {}, ...Number.isFinite(length) ? { length } : {}, ...Number.isFinite(tagLength) ? { tagLength } : {} };
+      for (const k of imports) {
+        if (k.r.time > op.time + 50 || ![16, 24, 32].includes(k.key.length) || k.name && k.name !== name) continue;
+        if (++tries > maxTries) break;
+        try {
+          const key = await subtle.importKey("raw", bs(k.key), { name }, false, ["encrypt"]);
+          const out = new Uint8Array(await subtle.encrypt(params, key, bs(data)));
+          const at = found(out);
+          if (at) return { seq: op.seq, keySeq: k.r.seq, algo: name, key: hexOf$1(k.key), ...iv ? { iv: hexOf$1(iv) } : {}, ...counter ? { counter: hexOf$1(counter) } : {}, ...ad ? { additionalData: hexOf$1(ad) } : {}, data: hexOf$1(data), out: hexOf$1(out), ...at };
+        } catch {
+        }
+      }
+    } else if (op.what === "subtle-sign") {
+      const name = algoName(op, 0);
+      const data = bytesOf$1(arg(op, "#2"));
+      if (name !== "HMAC" || !data) continue;
+      for (const k of imports) {
+        if (k.r.time > op.time + 50 || k.name && k.name !== "HMAC") continue;
+        for (const hash of k.hash ? [k.hash] : ["SHA-256", "SHA-1", "SHA-384", "SHA-512"]) {
+          if (++tries > maxTries) break;
+          try {
+            const key = await subtle.importKey("raw", bs(k.key), { name: "HMAC", hash }, false, ["sign"]);
+            const out = new Uint8Array(await subtle.sign("HMAC", key, bs(data)));
+            const at = found(out);
+            if (at) return { seq: op.seq, keySeq: k.r.seq, algo: "HMAC-" + hash, key: hexOf$1(k.key), data: hexOf$1(data), out: hexOf$1(out), ...at };
+          } catch {
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
 const PRE = "(?:hex|b64|str|rstr|any|raw|bin|binl|get|calc|to|do)";
 const DIGEST = "(?:md5|sha_?1|sha_?224|sha_?256|sha_?384|sha_?512|sha_?3|sm3)";
 const DIGEST_NAME = new RegExp("^(?:" + PRE + "_?)?(?:hmac_?)?" + DIGEST + "(?:_?(?:hmac|hex|digest|str|string|encode|hash))?$", "i");
@@ -15781,10 +15878,10 @@ function cryptoEntries(ast) {
   const seen = /* @__PURE__ */ new Set();
   const fnAt = /* @__PURE__ */ new Map();
   const add = (f, e) => {
-    const bs = bodyStartOf(f);
-    if (bs === null || f.start == null || f.end == null || seen.has(f.start)) return;
+    const bs2 = bodyStartOf(f);
+    if (bs2 === null || f.start == null || f.end == null || seen.has(f.start)) return;
     seen.add(f.start);
-    out.push({ ...e, bodyStart: bs, start: f.start, end: f.end });
+    out.push({ ...e, bodyStart: bs2, start: f.start, end: f.end });
   };
   const named = [];
   const pub = publishedNames(ast);
@@ -19844,10 +19941,10 @@ function digestCalls(ast, code, offsets, hashCall) {
       if (!fnPath) return;
       const fs = fnPath.node.start ?? 0, fe = fnPath.node.end ?? 0;
       if (!offsets.some((o) => o >= fs && o <= fe)) return;
-      const arg = node.arguments[0];
-      if (!libExports.isExpression(arg)) return;
+      const arg2 = node.arguments[0];
+      if (!libExports.isExpression(arg2)) return;
       const pieces = [];
-      flatten(arg, pieces);
+      flatten(arg2, pieces);
       const parts = pieces.map((p) => {
         const at = p.start ?? node.start ?? 0;
         if (libExports.isStringLiteral(p)) return { kind: "lit", text: p.value, at };
@@ -20291,19 +20388,19 @@ function argFields(ast, code, at, asks, argc = 0) {
   const scopeAt2 = found.getFunctionParent() ?? found.findParent((x) => x.isProgram());
   if (!scopeAt2) return asks.map(() => null);
   return asks.map((ask) => {
-    const arg = found.node.arguments[ask.index];
+    const arg2 = found.node.arguments[ask.index];
     const names = new Set(ask.names);
-    if (!arg || !names.size) return null;
-    if ((libExports.isMemberExpression(arg) || libExports.isOptionalMemberExpression(arg)) && !hasCall(arg)) {
-      const k = keyName(arg.property, arg.computed);
+    if (!arg2 || !names.size) return null;
+    if ((libExports.isMemberExpression(arg2) || libExports.isOptionalMemberExpression(arg2)) && !hasCall(arg2)) {
+      const k = keyName(arg2.property, arg2.computed);
       if (k && names.has(k)) return k;
     }
     let same2;
-    if (libExports.isIdentifier(arg)) {
-      const b = found.scope.getBinding(arg.name);
-      same2 = (n, p) => !!n && libExports.isIdentifier(n) && n.name === arg.name && p.scope.getBinding(arg.name) === b;
-    } else if ((libExports.isMemberExpression(arg) || libExports.isOptionalMemberExpression(arg)) && !hasCall(arg) && arg.start != null && arg.end != null) {
-      const text = code.slice(arg.start, arg.end);
+    if (libExports.isIdentifier(arg2)) {
+      const b = found.scope.getBinding(arg2.name);
+      same2 = (n, p) => !!n && libExports.isIdentifier(n) && n.name === arg2.name && p.scope.getBinding(arg2.name) === b;
+    } else if ((libExports.isMemberExpression(arg2) || libExports.isOptionalMemberExpression(arg2)) && !hasCall(arg2) && arg2.start != null && arg2.end != null) {
+      const text = code.slice(arg2.start, arg2.end);
       same2 = (n) => !!n && (libExports.isMemberExpression(n) || libExports.isOptionalMemberExpression(n)) && n.start != null && n.end != null && code.slice(n.start, n.end) === text;
     } else return null;
     const hit = /* @__PURE__ */ new Set();
@@ -21449,8 +21546,8 @@ function finishLines(h, bytesExpr, textExpr, hexExpr) {
   return h.text !== null ? ["return " + textExpr + ";   // 字节 → UTF-8 文本"] : ["return " + hexExpr + ";   // 明文不是文本（二进制），输出十六进制"];
 }
 function cryptoJsParts(h, raw, urlSafe) {
-  const bs = h.algo === "AES" ? 16 : 8;
-  const words = bs / 4;
+  const bs2 = h.algo === "AES" ? 16 : 8;
+  const words = bs2 / 4;
   const bin = h.input === "二进制";
   const parse = bin ? "CryptoJS.lib.WordArray.create(data)" : h.input === "十六进制" ? "CryptoJS.enc.Hex.parse(data.trim())" : "CryptoJS.enc.Base64.parse(data.trim()" + (urlSafe ? ".replace(/-/g, '+').replace(/_/g, '/')" : "") + ")";
   const parseNote = bin ? "返回内容的字节 → WordArray（crypto-js 里的字节串）" : h.input === "十六进制" ? "十六进制 → 字节" : urlSafe ? "URL 安全的 Base64：- _ 换回 + / 再解码成字节" : "Base64 → 字节";
@@ -21499,27 +21596,27 @@ function cryptoJsParts(h, raw, urlSafe) {
   if (mode !== "ECB") {
     hasIv = true;
     if (h.iv) pre.push("const iv = " + cjsBytes(h.iv) + ";");
-    else if (h.ivRule === "zero") pre.push("const iv = CryptoJS.enc.Hex.parse('" + "00".repeat(bs) + "');   // IV：" + bs + " 个 0 字节");
-    else if (h.ivRule === "key") pre.push(h.key.bytes.length === bs ? "const iv = key;   // IV 与密钥相同" : "const iv = CryptoJS.lib.WordArray.create(key.words.slice(0, " + words + "), " + bs + ");   // IV 是密钥的前 " + bs + " 个字节");
-    else if (h.ivRule !== "prefix") pre.push("const iv = CryptoJS.enc.Hex.parse('" + "00".repeat(bs) + "');   // IV 没找到：CBC 从第二个分组起与 IV 无关，这里用全 0 的 IV 解，解完去掉开头的 " + bs + " 个字节");
+    else if (h.ivRule === "zero") pre.push("const iv = CryptoJS.enc.Hex.parse('" + "00".repeat(bs2) + "');   // IV：" + bs2 + " 个 0 字节");
+    else if (h.ivRule === "key") pre.push(h.key.bytes.length === bs2 ? "const iv = key;   // IV 与密钥相同" : "const iv = CryptoJS.lib.WordArray.create(key.words.slice(0, " + words + "), " + bs2 + ");   // IV 是密钥的前 " + bs2 + " 个字节");
+    else if (h.ivRule !== "prefix") pre.push("const iv = CryptoJS.enc.Hex.parse('" + "00".repeat(bs2) + "');   // IV 没找到：CBC 从第二个分组起与 IV 无关，这里用全 0 的 IV 解，解完去掉开头的 " + bs2 + " 个字节");
   }
   if (mode === "CTR") {
-    const iv = h.iv ? h.iv.bytes : h.ivRule === "zero" ? new Uint8Array(bs) : h.ivRule === "key" ? h.key.bytes.subarray(0, bs) : h.ivRule === "prefix" ? raw.subarray(0, bs) : null;
-    const n = raw.length - (h.ivRule === "prefix" ? bs : 0);
-    if (iv && (iv[bs - 4] << 24 | iv[bs - 3] << 16 | iv[bs - 2] << 8 | iv[bs - 1]) >>> 0 > 4294967295 - (Math.ceil(n / bs) - 1)) {
+    const iv = h.iv ? h.iv.bytes : h.ivRule === "zero" ? new Uint8Array(bs2) : h.ivRule === "key" ? h.key.bytes.subarray(0, bs2) : h.ivRule === "prefix" ? raw.subarray(0, bs2) : null;
+    const n = raw.length - (h.ivRule === "prefix" ? bs2 : 0);
+    if (iv && (iv[bs2 - 4] << 24 | iv[bs2 - 3] << 16 | iv[bs2 - 2] << 8 | iv[bs2 - 1]) >>> 0 > 4294967295 - (Math.ceil(n / bs2) - 1)) {
       return { unsupported: "crypto-js 的 CTR 只在计数器的最后 32 位上加 1、不往前进位，这段密文解到中途最后 32 位会进位：用 crypto-js 解出来后半段不对。算法、密钥、IV 见上面的说明" };
     }
   }
   if (h.ivRule === "prefix") {
     fn.push("const raw = " + parse + ";   // " + parseNote);
-    fn.push("const iv = CryptoJS.lib.WordArray.create(raw.words.slice(0, " + words + "), " + bs + ");   // 开头 " + bs + " 个字节是 IV");
-    fn.push("const ciphertext = CryptoJS.lib.WordArray.create(raw.words.slice(" + words + "), raw.sigBytes - " + bs + ");   // 后面是密文");
+    fn.push("const iv = CryptoJS.lib.WordArray.create(raw.words.slice(0, " + words + "), " + bs2 + ");   // 开头 " + bs2 + " 个字节是 IV");
+    fn.push("const ciphertext = CryptoJS.lib.WordArray.create(raw.words.slice(" + words + "), raw.sigBytes - " + bs2 + ");   // 后面是密文");
   } else fn.push("const ciphertext = " + parse + ";   // " + parseNote);
   fn.push("const decrypted = " + CJS_ALGO[h.algo] + ".decrypt({ ciphertext }, key, {");
   if (hasIv) fn.push(I + "iv: iv,");
   fn.push(I + "mode: CryptoJS.mode." + mode + ",", I + "padding: CryptoJS.pad." + PAD[h.padding ?? "None"] + ",", "});");
   if (h.ivUnknown) {
-    fn.push("const plain = CryptoJS.lib.WordArray.create(decrypted.words.slice(" + words + "), decrypted.sigBytes - " + bs + ");   // 去掉开头的 " + bs + " 个字节（要用真正的 IV 才解得对）");
+    fn.push("const plain = CryptoJS.lib.WordArray.create(decrypted.words.slice(" + words + "), decrypted.sigBytes - " + bs2 + ");   // 去掉开头的 " + bs2 + " 个字节（要用真正的 IV 才解得对）");
     return done("plain");
   }
   return done("decrypted");
@@ -27678,6 +27775,7 @@ async function startCallRecording() {
     const wf = watchFor ?? (selReq ? { field: "", watches: watchesFor(selReq) } : null);
     const watches = wf && !(sf && sf.field === wf.field && sf.seeds.length) ? [...wf.watches] : [];
     if (btoaWanted && !seeds.length && !watches.some((w) => w.what === "btoa")) watches.push({ what: "btoa" });
+    for (const what of ["subtle-encrypt", "subtle-sign", "subtle-digest", "subtle-import"]) if (!watches.some((w) => w.what === what)) watches.push({ what });
     if (!points.length && !shapes.length && !seeds.length && !watches.length && !(wasmPanel?.count() ?? 0)) {
       callRec.note = !scripts.length ? "还没有脚本（先点「连接」，再打开页面）" : "在 " + scripts.length + " 个脚本里没认出加密函数（CryptoJS 的入口、名字像摘要 / 加密 / 签名的函数、含摘要常量的函数都没有）" + (sf ? "，「" + sf.field + "」也没找到可以开始追的写入位置" : "。先点一个加密字段：找到它的写入位置后再开始记录，会从写它的函数往里追");
       return;
@@ -27879,7 +27977,17 @@ function pauseNotice(info) {
 const nativeCalls = [];
 const NATIVE_CALLS_MAX = 400;
 let watchFor = null;
-const WATCH_TEXT = { "xhr-open": "XMLHttpRequest.open", fetch: "fetch", "set-header": "setRequestHeader", cookie: "document.cookie 的写入", btoa: "btoa" };
+const WATCH_TEXT = {
+  "xhr-open": "XMLHttpRequest.open",
+  fetch: "fetch",
+  "set-header": "setRequestHeader",
+  cookie: "document.cookie 的写入",
+  btoa: "btoa",
+  "subtle-encrypt": "crypto.subtle",
+  "subtle-sign": "crypto.subtle",
+  "subtle-digest": "crypto.subtle",
+  "subtle-import": "crypto.subtle"
+};
 function watchesFor(r) {
   const secret = classifyFields(wireFieldsOf(r), r.time).secret.map((x) => x.f);
   const names = (where) => [...new Set(secret.filter((g2) => g2.where === where).map((g2) => g2.field))].slice(0, 12);
@@ -27889,7 +27997,7 @@ function watchesFor(r) {
   if (cs.length) out.push({ what: "cookie", names: cs });
   return out;
 }
-const watchText = (ws) => ws.map((w) => WATCH_TEXT[w.what] + (w.names?.length ? "（" + w.names.join("、") + "）" : "")).join("、");
+const watchText = (ws) => [...new Set(ws.map((w) => WATCH_TEXT[w.what] + (w.names?.length ? "（" + w.names.join("、") + "）" : "")))].join("、");
 const srcWaiters = /* @__PURE__ */ new Map();
 let srcSeq = 0;
 function fetchScriptSource(scriptId) {
@@ -29388,6 +29496,48 @@ const wasmModuleLabel = (fr, label = "") => {
   if (fr && tail && !/^wasm:/.test(fr.url)) return tail;
   return /（([^（）]+)）$/.exec(label)?.[1] ?? "WASM 模块";
 };
+async function subtleVerdictLines(r, f, located, alive) {
+  const rows = nativeCalls.filter((c) => typeof c.what === "string" && c.what.startsWith("subtle-") && c.time <= r.time + 300);
+  if (!rows.some((c) => c.what !== "subtle-import")) return [];
+  const v = isBinaryString(f.value) ? f.value : f.value.trim();
+  let hit = null;
+  try {
+    hit = await subtleMatch(v, rows.map((c) => ({ seq: c.seq, time: c.time, what: String(c.what), args: c.args })));
+  } catch {
+    hit = null;
+  }
+  if (!alive()) return null;
+  if (!hit) return [];
+  const call = rows.find((x) => x.seq === hit.seq);
+  const out = [provHead("ok", "加密方式", hit.algo + "（浏览器自带的 crypto.subtle）")];
+  const ps = [];
+  if (hit.key) ps.push({ k: "密钥", v: hit.key, m: hit.key.length / 2 + " 个字节，十六进制 · 页面用 crypto.subtle.importKey 导入的原始密钥" });
+  if (hit.iv) ps.push({ k: "IV", v: hit.iv, m: hit.iv.length / 2 + " 个字节，十六进制" });
+  if (hit.counter) ps.push({ k: "counter", v: hit.counter, m: hit.counter.length / 2 + " 个字节，十六进制" });
+  if (hit.additionalData) ps.push({ k: "附加数据", v: hit.additionalData, m: hit.additionalData.length / 2 + " 个字节，十六进制" });
+  const bytes = Uint8Array.from((hit.data.match(/../g) ?? []).map((x) => parseInt(x, 16)));
+  let text = null;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (/[\u0000-\u0008\u000e-\u001f]/.test(text)) text = null;
+  } catch {
+    text = null;
+  }
+  ps.push(text !== null ? { k: hit.algo.startsWith("AES") ? "明文" : "消息", v: text, m: bytes.length + " 个字节，UTF-8" } : { k: hit.algo.startsWith("AES") ? "明文" : "消息", v: hit.data, m: bytes.length + " 个字节，十六进制" });
+  out.push(paramBox(ps));
+  const enc2 = { base64: "Base64", base64url: "URL 写法的 Base64", hex: "十六进制", raw: "原始字节" }[hit.enc];
+  const n = hit.out.length / 2;
+  const head = hit.at > 0 ? "前 " + hit.at + " 个字节" + (hit.iv && hit.at === hit.iv.length / 2 && hit.prefix.endsWith(hit.iv) ? "就是 IV" : "是另外拼上的") + "，" : "";
+  const sp = /^[A-Za-z]/.test(enc2) ? " " : "";
+  out.push(provLine("info", hit.whole ? "这个值就是 crypto.subtle 算出来的 " + n + " 个字节，写成" + sp + enc2 : "这个值是" + sp + enc2 + "：" + head + "从第 " + (hit.at + 1) + " 个字节起的 " + n + " 个字节是 crypto.subtle 算出来的" + (hit.algo === "AES-GCM" ? "（密文连同 16 个字节的校验值）" : "")));
+  if (!located && call?.frames[0]) {
+    const what = String(call.what).replace("subtle-", "");
+    out.push(placeHead("加密", call.frames[0]));
+    out.push(provHead("info", "这次加密调用的调用栈", "", { hint: "点一行在代码里定位；加密位置标在行上" }));
+    call.frames.slice(0, 8).forEach((fr, i) => out.push(callFrameRow(fr, i === 0 ? "加密位置：这里调用了 crypto.subtle." + what : "再往上 #" + i, i === 0)));
+  }
+  return out;
+}
 async function recordedVerdictLines(r, f, alive, progress) {
   const out = [];
   const res = { lines: out, settled: false, note: "" };
@@ -29412,8 +29562,8 @@ async function recordedVerdictLines(r, f, alive, progress) {
   const when = (c) => c.time <= r.time + 300 ? "发这次请求之前 " + fmtAgo(Math.max(0, r.time - c.time)) : "发这次请求之后 " + fmtAgo(c.time - r.time) + "（同样的输入又算了一次）";
   const formula = (m, c) => {
     const name = (m.hmac ? "HMAC-" : "") + m.kind;
-    const arg = (i) => i === void 0 ? "" : "变量 " + (c.args[i]?.name ?? "?");
-    return name + "(" + (m.hmac ? "密钥 = " + arg(m.key) + "，消息 = " + arg(m.msg) : arg(m.msg)) + ")" + (m.slice ? " 的十六进制（共 " + m.slice.of + " 个字符）的第 " + (m.slice.from + 1) + "～" + m.slice.to + " 个字符" : "，写成" + (/^[A-Za-z]/.test(m.output ?? "") ? " " : "") + m.output);
+    const arg2 = (i) => i === void 0 ? "" : "变量 " + (c.args[i]?.name ?? "?");
+    return name + "(" + (m.hmac ? "密钥 = " + arg2(m.key) + "，消息 = " + arg2(m.msg) : arg2(m.msg)) + ")" + (m.slice ? " 的十六进制（共 " + m.slice.of + " 个字符）的第 " + (m.slice.from + 1) + "～" + m.slice.to + " 个字符" : "，写成" + (/^[A-Za-z]/.test(m.output ?? "") ? " " : "") + m.output);
   };
   const keysShown = /* @__PURE__ */ new Set();
   const inputs = async (m, c) => {
@@ -30284,8 +30434,8 @@ function wasmLeadFor(f) {
   for (const m of mods) {
     const facts = wasmModuleFacts(m);
     if (!facts?.builders.length) continue;
-    const bs = facts.builders.length === 1 ? facts.builders : facts.builders.filter((b) => facts.calls.some((c) => c.exportName === b.exportName));
-    if (bs.length !== 1) continue;
+    const bs2 = facts.builders.length === 1 ? facts.builders : facts.builders.filter((b) => facts.calls.some((c) => c.exportName === b.exportName));
+    if (bs2.length !== 1) continue;
     let link = null;
     if (f.field.length >= 4 && dataHasText(m.bytes, f.field, f.where === "header")) link = "字段名「" + f.field + "」写在这个模块的数据里";
     if (!link && vals.length) {
@@ -30298,7 +30448,7 @@ function wasmLeadFor(f) {
         link = "记录加密调用时，" + hit[1].fn + " 返回那一刻模块的内存里有这个字段的值（" + (v === f.value ? "就是这次请求的值" : "同一字段另一次请求的值") + "）";
       }
     }
-    leads.push({ mod: m, b: bs[0], glue: facts.glue, calls: facts.calls.filter((c) => c.exportName === bs[0].exportName), link });
+    leads.push({ mod: m, b: bs2[0], glue: facts.glue, calls: facts.calls.filter((c) => c.exportName === bs2[0].exportName), link });
   }
   const linked = leads.filter((x) => x.link);
   return linked.length === 1 ? linked[0] : linked.length === 0 && leads.length === 1 ? leads[0] : null;
@@ -30448,6 +30598,18 @@ async function showFieldProvenance(r, f, out) {
     const recAt2 = lines.length;
     lines.push(...recorded.lines);
     verdictAt = recorded.placeAt !== void 0 ? recAt2 + recorded.placeAt : lines.length;
+  }
+  if (!origin.settled && recorded && !recorded.settled && !sm2Settled) {
+    const sl = await subtleVerdictLines(r, f, !!recorded.located, () => seq === provSeq);
+    if (seq !== provSeq || !sl) return;
+    if (sl.length) {
+      if (recorded.located) {
+        lines.splice(verdictAt, 0, ...sl);
+        verdictAt += sl.length;
+      } else lines.push(...sl);
+      recorded.settled = true;
+      recorded.located = true;
+    }
   }
   const settledEarly = origin.settled || !!recorded?.settled || sm2Settled;
   const headEnd = lines.length;
@@ -31421,8 +31583,8 @@ function recordedDecryptCall(value, r) {
   const same2 = (a) => a.s === value || hex !== null && a.h !== void 0 && (a.h === hex || a.h.length === 2 * 65536 && hex.startsWith(a.h));
   const hits2 = [];
   for (const c of cryptoCalls) {
-    const arg = c.args.find((a) => a.frame === 0 && same2(a)) ?? c.args.find(same2);
-    if (arg) hits2.push({ c, arg });
+    const arg2 = c.args.find((a) => a.frame === 0 && same2(a)) ?? c.args.find(same2);
+    if (arg2) hits2.push({ c, arg: arg2 });
   }
   if (!hits2.length) return null;
   const first = hits2.filter((x) => x.c.time >= r.time - 50).sort((a, b) => a.c.time - b.c.time)[0] ?? hits2.slice().sort((a, b) => b.c.time - a.c.time)[0];
@@ -31489,11 +31651,11 @@ async function keyLayerLines(e, key, r, alive) {
       provEvidence("依据：把 " + e.path + "（" + facts + "）当成一个整数，用发这次请求之后记录到的 " + rsa.ids.length + " 次模幂调用（" + label + "）的指数和模在本地重算，结果和页面那" + (rsa.crt ? "两" : "一") + "次算出来的一样" + (rsa.crt ? "；这两次的模是两个素数，相乘正好 " + rsa.bits + " 位——私钥按中国剩余定理分成两半算，合起来" : "；算出来") + "是 " + (shape || "明文") + "，这 " + rsa.hex.length / 2 + " 个字节就是上面的密钥")
     ];
   }
-  const arg = key.role === "ret" ? key.row.args.find((a) => a.s === e.value) : void 0;
-  if (arg) {
+  const arg2 = key.role === "ret" ? key.row.args.find((a) => a.s === e.value) : void 0;
+  if (arg2) {
     return [
       provHead("warn", "加密方式（" + e.path + "）", "不确定"),
-      provEvidence("记录到的事实：" + key.row.label + " 这次拿 " + e.path + "（变量 " + arg.name + "）算出了上面那把密钥。它里面没有记录到可以在本地重算核对的运算，由此定不了它用的是什么算法")
+      provEvidence("记录到的事实：" + key.row.label + " 这次拿 " + e.path + "（变量 " + arg2.name + "）算出了上面那把密钥。它里面没有记录到可以在本地重算核对的运算，由此定不了它用的是什么算法")
     ];
   }
   return null;
@@ -32012,16 +32174,16 @@ async function showResponseIn(r, out) {
   const rec = recordedDecryptCall(value, r);
   let recPlain = null;
   if (rec) {
-    const { c, arg } = rec;
+    const { c, arg: arg2 } = rec;
     const st = await callStackRows(c, [], () => seq === respSeq, false, "解密", "resp");
     if (seq !== respSeq || !st) return;
     const from = !!st.place && c.frames.length > 1;
     recPlace = [
       from ? placeHead("解密", st.place) : provHead("ok", "解密位置", c.label),
-      provEvidence("依据：" + (c.time >= r.time - 50 ? "发这次请求之后 " + fmtAgo(Math.max(0, c.time - r.time)) : "更早的一次请求返回过同样的密文，那时") + (from ? "页面从这一处调用了 " : "页面调用了 ") + c.label + "，" + (arg.frame === 0 ? "传给它的" : "调用它的那几层里的") + "变量 " + arg.name + " 就是这段密文" + (arg.s === void 0 ? "（解码后的字节）" : "")),
+      provEvidence("依据：" + (c.time >= r.time - 50 ? "发这次请求之后 " + fmtAgo(Math.max(0, c.time - r.time)) : "更早的一次请求返回过同样的密文，那时") + (from ? "页面从这一处调用了 " : "页面调用了 ") + c.label + "，" + (arg2.frame === 0 ? "传给它的" : "调用它的那几层里的") + "变量 " + arg2.name + " 就是这段密文" + (arg2.s === void 0 ? "（解码后的字节）" : "")),
       ...st.rows
     ];
-    const sources = c.args.filter((a) => a !== arg && (a.s ?? a.h ?? "").length >= 1 && (a.s ?? a.h ?? "").length <= 4096).map((a) => a.s !== void 0 ? { from: "记录到的变量 " + a.name, text: a.s, near: true } : { from: "记录到的变量 " + a.name, bytes: (a.h.match(/../g) ?? []).map((x) => parseInt(x, 16)), near: true });
+    const sources = c.args.filter((a) => a !== arg2 && (a.s ?? a.h ?? "").length >= 1 && (a.s ?? a.h ?? "").length <= 4096).map((a) => a.s !== void 0 ? { from: "记录到的变量 " + a.name, text: a.s, near: true } : { from: "记录到的变量 " + a.name, bytes: (a.h.match(/../g) ?? []).map((x) => parseInt(x, 16)), near: true });
     if (sources.length) {
       progress("正在用记录到的那次解密调用的参数当密钥，在本地按标准算法解…");
       const cr = await localTry({ job: "cipher", value, sources, maxMs: 2e3 }, "resp", "返回数据解密：用记录到的参数解密出错");
