@@ -33,24 +33,30 @@ export interface IrSample {
  */
 export type IrNode =
   /** 接口路径；drop：去掉开头几段（baseURL 里的 /api 这类前缀没拼进去） */
-  | { op: 'path'; drop: number; ev?: string }
+  | { op: 'path'; drop: number; ev?: string; unsure?: string[] }
   /** 别的参数的值（一个列表）：只有地址参数，或地址参数加请求体字段；按字典序排好或照原来的先后 */
   | { op: 'params'; from: 'query' | 'query+body'; order: 'sorted' | 'given'; ev?: string; unsure?: string[] }
   /** 某一个字段的值（地址参数或请求体字段） */
-  | { op: 'field'; name: string; ev?: string }
+  | { op: 'field'; name: string; ev?: string; unsure?: string[] }
+  /**
+   * 2026-12-14 第 5 步：别的参数写成「名字 + eq + 值」的列表（eq 一般是 =）；sorted 按名字的字典序排（名字一样的照原来的先后），given 照原来的先后
+   */
+  | { op: 'pairs'; from: 'query' | 'query+body'; order: 'sorted' | 'given'; eq: string; ev?: string; unsure?: string[] }
   /** 发请求时的时间（注入的时钟）减去 minus、再减去 runtime（页面运行时算的偏移，各次相同），按毫秒或秒写成十进制 */
-  | { op: 'time'; unit: 'ms' | 's'; minus: number; runtime: number; ev?: string }
-  | { op: 'const'; value: string; ev?: string }
+  | { op: 'time'; unit: 'ms' | 's'; minus: number; runtime: number; ev?: string; unsure?: string[] }
+  | { op: 'const'; value: string; ev?: string; unsure?: string[] }
   /** 列表拼成一串 */
-  | { op: 'join'; sep: string; of: IrNode; ev?: string }
+  | { op: 'join'; sep: string; of: IrNode; ev?: string; unsure?: string[] }
   /** Base64：utf8 先按 UTF-8 转成字节（encodeURIComponent 再把 %XX 还原的写法），否则每个字符当一个字节；url：- _ 的写法；pad：带不带 = */
   | { op: 'base64'; utf8: boolean; url: boolean; pad: boolean; of: IrNode; ev?: string; unsure?: string[] }
   /** 几段用分隔符连起来 */
-  | { op: 'concat'; sep: string; parts: IrNode[]; ev?: string }
+  | { op: 'concat'; sep: string; parts: IrNode[]; ev?: string; unsure?: string[] }
   /** 逐字符和密钥循环异或：第 i 个字符用 key[(i + shift) % key.length] */
-  | { op: 'xor'; key: string; shift: number; of: IrNode; ev?: string }
+  | { op: 'xor'; key: string; shift: number; of: IrNode; ev?: string; unsure?: string[] }
+  /** 2026-12-14 第 5 步：转成字节（utf8：按 UTF-8；否则每个字符当一个字节）再写成十六进制（upper：大写） */
+  | { op: 'hex'; utf8: boolean; upper: boolean; of: IrNode; ev?: string; unsure?: string[] }
   /** 放进地址里时的 URL 编码（encodeURIComponent） */
-  | { op: 'urlencode'; of: IrNode; ev?: string }
+  | { op: 'urlencode'; of: IrNode; ev?: string; unsure?: string[] }
   /**
    * 2026-12-10（mashangpa 第 4 题）：标准摘要。输入按 UTF-8 转成字节，输出写成十六进制（hex 小写、HEX 大写）或 Base64
    */
@@ -96,6 +102,13 @@ function evalNode(n: IrNode, s: IrSample, run: IrRun, trace: Map<IrNode, string>
     case 'params': {
       const vals = (n.from === 'query' ? s.query : [...s.query, ...s.body]).map((x) => x.value);
       v = n.order === 'sorted' ? [...vals].sort() : vals;
+      break;
+    }
+    case 'pairs': {
+      const list = n.from === 'query' ? s.query : [...s.query, ...s.body];
+      // sort 是稳定的：名字一样的照原来的先后
+      const kv = n.order === 'sorted' ? [...list].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) : list;
+      v = kv.map((x) => x.name + n.eq + x.value);
       break;
     }
     case 'field': {
@@ -145,6 +158,19 @@ function evalNode(n: IrNode, s: IrSample, run: IrRun, trace: Map<IrNode, string>
       break;
     }
     case 'urlencode': v = encodeURIComponent(asText(evalNode(n.of, s, run, trace))); break;
+    case 'hex': {
+      const x = asText(evalNode(n.of, s, run, trace));
+      let bytes: number[];
+      if (n.utf8) bytes = utf8Bytes(x);
+      else {
+        bytes = [];
+        for (let i = 0; i < x.length; i++) { const c = x.charCodeAt(i); if (c > 255) throw new IrError('有超过 255 的字符，不能按每个字符一个字节转十六进制'); bytes.push(c); }
+      }
+      let h = '';
+      for (const b of bytes) h += (b < 16 ? '0' : '') + b.toString(16);
+      v = n.upper ? h.toUpperCase() : h;
+      break;
+    }
     case 'unknown': throw new IrError('认不出的一段：' + n.what);
   }
   if (trace) trace.set(n, asText(v));
@@ -174,7 +200,8 @@ export function hasUnknown(n: IrNode): boolean {
 export function unsureOf(n: IrNode): string[] {
   const own = 'unsure' in n && n.unsure ? n.unsure : [];
   const kids = 'of' in n ? unsureOf(n.of) : n.op === 'concat' ? n.parts.flatMap(unsureOf) : [];
-  return [...kids, ...own];
+  // 同一句话挂在几步上（里外两层 Base64 都看不出写法……）只写一次
+  return [...new Set([...kids, ...own])];
 }
 
 /** 按先算输入、再算自己的顺序列出节点（显示成第 1、2、3… 步） */
@@ -196,6 +223,7 @@ export function stepText(n: IrNode, no: Map<IrNode, number>): string {
     case 'path': return '接口路径' + (n.drop ? '（去掉开头的 ' + n.drop + ' 段）' : '');
     case 'params': return (n.from === 'query' ? '其余地址参数的值' : '其余地址参数和请求体字段的值') + (n.order === 'sorted' ? '，按字典序排好' : '，照原来的先后');
     case 'field': return '字段 ' + n.name + ' 的值';
+    case 'pairs': return (n.from === 'query' ? '其余地址参数' : '其余地址参数和请求体字段') + '写成「名字' + n.eq + '值」' + (n.order === 'sorted' ? '，按名字的字典序排好' : '，照原来的先后');
     case 'time': return '发请求的时间（' + (n.unit === 's' ? '秒' : '毫秒') + '）' + (n.minus ? '减去 ' + n.minus : '') + (n.runtime ? (n.minus ? '，再' : '') + '减去 ' + n.runtime + '（页面运行时算的偏移，各次相同）' : '');
     case 'const': return '常量 ' + q(n.value);
     case 'join': return '把第 ' + no.get(n.of) + ' 步拼成一串' + (n.sep ? '，中间用 ' + q(n.sep) : '');
@@ -203,6 +231,7 @@ export function stepText(n: IrNode, no: Map<IrNode, number>): string {
     case 'concat': return '用 ' + q(n.sep) + ' 把第 ' + n.parts.map((p) => no.get(p)).join('、') + ' 步连起来';
     case 'xor': return '第 ' + no.get(n.of) + ' 步逐字符和密钥 ' + q(n.key) + (n.shift ? '（从第 ' + (n.shift + 1) + ' 个字符起）' : '') + '循环异或';
     case 'urlencode': return '第 ' + no.get(n.of) + ' 步 URL 编码（放进地址里）';
+    case 'hex': return '第 ' + no.get(n.of) + ' 步' + (n.utf8 ? '按 UTF-8 转成字节，' : '每个字符当一个字节，') + '写成十六进制（' + (n.upper ? '大写' : '小写') + '）';
     case 'digest': return '第 ' + no.get(n.of) + ' 步按 UTF-8 转成字节算 ' + n.alg + '，写成' + (n.out === 'base64' ? ' Base64' : '十六进制（' + (n.out === 'HEX' ? '大写' : '小写') + '）');
     case 'unknown': return '认不出：' + n.what;
   }

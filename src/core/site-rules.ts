@@ -13,7 +13,7 @@
  * 纯函数，不碰 chrome.*；存取在面板里。
  */
 import { DIGESTS, type DigestName } from './algo-kit.js';
-import { hasUnknown, type IrNode } from './algorithm-ir.js';
+import { hasUnknown, runPipeline, type IrNode, type IrSample } from './algorithm-ir.js';
 
 export const RULE_FORMAT = 'ob-recover-rule';
 const HISTORY_CAP = 5;
@@ -194,14 +194,19 @@ function readNode(x: unknown, depth: number, budget: { n: number }): IrNode | nu
 }
 type Child = (x: unknown) => IrNode | null;
 const unsureOk = (n: Record<string, unknown>): boolean => n.unsure === undefined || strList(n.unsure, 20);
+/** 2026-12-14 第 5 步：各种节点都可能带 unsure（这一页看不出来的地方），读回来照样带上，不合规矩的整条不要 */
+const keepUnsure = <T extends IrNode>(node: T | null, n: Record<string, unknown>): T | null => (!node || !unsureOk(n) ? null : n.unsure ? ({ ...node, unsure: [...n.unsure as string[]] }) : node);
 const OPS_READ: Record<string, (n: Record<string, unknown>, child: Child) => IrNode | null> = {
-  path: (n) => (int(n.drop, 0) && n.drop <= 16 ? { op: 'path', drop: n.drop } : null),
+  path: (n) => keepUnsure(int(n.drop, 0) && n.drop <= 16 ? { op: 'path', drop: n.drop } : null, n),
   params: (n) => ((n.from === 'query' || n.from === 'query+body') && (n.order === 'sorted' || n.order === 'given') && unsureOk(n)
     ? { op: 'params', from: n.from, order: n.order, ...(n.unsure ? { unsure: [...n.unsure as string[]] } : {}) } : null),
-  field: (n) => (str(n.name, true) ? { op: 'field', name: n.name } : null),
-  time: (n) => ((n.unit === 'ms' || n.unit === 's') && num(n.minus) && num(n.runtime) ? { op: 'time', unit: n.unit, minus: n.minus, runtime: n.runtime } : null),
-  const: (n) => (str(n.value) ? { op: 'const', value: n.value } : null),
-  join: (n, c) => { const of = str(n.sep) ? c(n.of) : null; return of ? { op: 'join', sep: n.sep as string, of } : null; },
+  field: (n) => keepUnsure(str(n.name, true) ? { op: 'field', name: n.name } : null, n),
+  // 2026-12-14 第 5 步：参数写成「名字=值」的列表
+  pairs: (n) => keepUnsure((n.from === 'query' || n.from === 'query+body') && (n.order === 'sorted' || n.order === 'given') && str(n.eq) && (n.eq as string).length <= 16
+    ? { op: 'pairs', from: n.from, order: n.order, eq: n.eq as string } : null, n),
+  time: (n) => keepUnsure((n.unit === 'ms' || n.unit === 's') && num(n.minus) && num(n.runtime) ? { op: 'time', unit: n.unit, minus: n.minus, runtime: n.runtime } : null, n),
+  const: (n) => keepUnsure(str(n.value) ? { op: 'const', value: n.value } : null, n),
+  join: (n, c) => { const of = str(n.sep) ? c(n.of) : null; return keepUnsure(of ? { op: 'join', sep: n.sep as string, of } : null, n); },
   base64: (n, c) => {
     if (typeof n.utf8 !== 'boolean' || typeof n.url !== 'boolean' || typeof n.pad !== 'boolean' || !unsureOk(n)) return null;
     const of = c(n.of);
@@ -211,10 +216,16 @@ const OPS_READ: Record<string, (n: Record<string, unknown>, child: Child) => IrN
     if (!str(n.sep) || !Array.isArray(n.parts) || !n.parts.length || n.parts.length > 64) return null;
     const parts: IrNode[] = [];
     for (const p of n.parts) { const x = c(p); if (!x) return null; parts.push(x); }
-    return { op: 'concat', sep: n.sep, parts };
+    return keepUnsure({ op: 'concat', sep: n.sep, parts }, n);
   },
-  xor: (n, c) => { const of = str(n.key, true) && int(n.shift, 0) ? c(n.of) : null; return of ? { op: 'xor', key: n.key as string, shift: n.shift as number, of } : null; },
-  urlencode: (n, c) => { const of = c(n.of); return of ? { op: 'urlencode', of } : null; },
+  xor: (n, c) => { const of = str(n.key, true) && int(n.shift, 0) ? c(n.of) : null; return keepUnsure(of ? { op: 'xor', key: n.key as string, shift: n.shift as number, of } : null, n); },
+  // 2026-12-14 第 5 步：转成字节再写成十六进制
+  hex: (n, c) => {
+    if (typeof n.utf8 !== 'boolean' || typeof n.upper !== 'boolean') return null;
+    const of = c(n.of);
+    return keepUnsure(of ? { op: 'hex', utf8: n.utf8, upper: n.upper, of } : null, n);
+  },
+  urlencode: (n, c) => { const of = c(n.of); return keepUnsure(of ? { op: 'urlencode', of } : null, n); },
   // 2026-12-10 标准摘要（mashangpa 第 4 题）：算法、输出写法只认这几种
   digest: (n, c) => {
     if (!str(n.alg) || !own(DIGESTS, n.alg) || (n.out !== 'hex' && n.out !== 'HEX' && n.out !== 'base64') || !unsureOk(n)) return null;
@@ -301,21 +312,63 @@ function unBase64(v: string, url: boolean, utf8: boolean): string | null {
   if (!utf8) return String.fromCharCode(...bytes);
   try { return new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes)); } catch { return null; }
 }
-/** 从线上的值往回解到时间那一段：外层 urlencode（值已经是解码后的）→ base64 → xor → concat 里的 time。拿不到时 null */
-export function timeOfValue(root: IrNode, value: string): { t: number; node: Extract<IrNode, { op: 'time' }> } | null {
+/** 十六进制解成字符串（每个字节一个字符，utf8 时按 UTF-8 解）；不是十六进制时 null */
+function unHex(v: string, utf8: boolean): string | null {
+  if (v.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(v)) return null;
+  const bytes = new Uint8Array(v.length / 2);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(v.slice(2 * i, 2 * i + 2), 16);
+  if (!utf8) { let o = ''; for (const b of bytes) o += String.fromCharCode(b); return o; }
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return null; }
+}
+/** 有这次请求的输入（路径、参数）时给 timeOfValue：拼接的分隔符是空的，靠算出别的各段找时间那一段 */
+type TimeSample = { time: number; value: string; path?: string; query?: { name: string; value: string }[]; body?: { name: string; value: string }[] };
+const fullSample = (s: TimeSample | undefined): IrSample | null => (s && typeof s.path === 'string' && Array.isArray(s.query) && Array.isArray(s.body) ? s as IrSample : null);
+/** 从线上的值往回解到时间那一段：外层 urlencode（值已经是解码后的）→ base64 / 十六进制 → xor → concat 里的 time。拿不到时 null */
+const reEsc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** 这一步（和它里面的几层）有没有时间那一步 */
+const hasTime = (n: IrNode): boolean => n.op === 'time' || ('of' in n && hasTime(n.of)) || (n.op === 'concat' && n.parts.some(hasTime));
+
+export function timeOfValue(root: IrNode, value: string, sample?: TimeSample): { t: number; node: Extract<IrNode, { op: 'time' }> } | null {
   let n: IrNode = root, v = value;
-  for (let guard = 0; guard < 8; guard++) {
+  for (let guard = 0; guard < 16; guard++) {
+    // 剥到最后就是时间本身（外面没有拼接）
+    if (n.op === 'time') return /^-?\d+$/.test(v) ? { t: Number(v), node: n } : null;
     if (n.op === 'urlencode') { n = n.of; continue; }
     if (n.op === 'base64') { const d = unBase64(v, n.url, n.utf8); if (d === null) return null; v = d; n = n.of; continue; }
+    if (n.op === 'hex') { const d = unHex(v, n.utf8); if (d === null) return null; v = d; n = n.of; continue; }
     if (n.op === 'xor') { let o = ''; for (let i = 0; i < v.length; i++) o += String.fromCharCode(v.charCodeAt(i) ^ n.key.charCodeAt((i + n.shift) % n.key.length)); v = o; n = n.of; continue; }
     if (n.op === 'concat') {
-      const segs = n.sep ? v.split(n.sep) : [v];
-      if (segs.length !== n.parts.length) return null;
-      const i = n.parts.findIndex((p) => p.op === 'time');
+      // 时间那一步在哪一段里（直接是时间，或者在这一段里面几层：第 5 步搜出来的会有）
+      const i = n.parts.findIndex(hasTime);
       if (i < 0) return null;
-      const node = n.parts[i] as Extract<IrNode, { op: 'time' }>;
-      if (!/^-?\d+$/.test(segs[i])) return null;
-      return { t: Number(segs[i]), node };
+      const part = n.parts[i];
+      const segs = n.sep ? v.split(n.sep) : [v];
+      let mid: string;
+      if (segs.length === n.parts.length) mid = segs[i];
+      else {
+        // 2026-12-14 第 5 步：分隔符是空的（或者别的段里也有分隔符）：用这次请求算出别的各段，时间那几段（同一个时间可以出现几次）当数字，
+        // 里面几层才有时间的那一段只能有一个；一次匹配，取第一段时间所在的那一段
+        const smp = fullSample(sample);
+        if (!smp) return null;
+        const timed = n.parts.filter(hasTime);
+        if (timed.some((p) => p.op !== 'time') && timed.length > 1) return null;
+        let re = '^';
+        for (let k = 0; k < n.parts.length; k++) {
+          if (k) re += reEsc(n.sep);
+          const p = n.parts[k];
+          if (p.op === 'time') { re += '(-?\\d+)'; continue; }
+          if (hasTime(p)) { re += '([\\s\\S]*)'; continue; }
+          const r = runPipeline(p, smp);
+          if ('error' in r) return null;
+          re += reEsc(r.value);
+        }
+        const m = new RegExp(re + '$').exec(v);
+        if (!m) return null;
+        mid = m[1];
+      }
+      if (part.op === 'time') return /^-?\d+$/.test(mid) ? { t: Number(mid), node: part } : null;
+      n = part; v = mid;
+      continue;
     }
     return null;
   }
@@ -335,8 +388,8 @@ export interface RuleRun {
  * 用存的管线在这一页跑：时间那一步，用规则里的密钥把线上的值解开、取出时间那一段，推回这一页的运行时偏移。
  * 这样时间那一段按定义对得上，别的各步（参数、路径、常量、密钥、外层写法）逐字核对
  */
-export function ruleRun(root: IrNode, samples: { time: number; value: string }[]): RuleRun {
-  const tv = samples.map((s) => timeOfValue(root, s.value));
+export function ruleRun(root: IrNode, samples: TimeSample[]): RuleRun {
+  const tv = samples.map((s) => timeOfValue(root, s.value, s));
   const first = tv.findIndex((x) => x !== null);
   if (first < 0) return { root, clocks: samples.map(() => undefined), runtime: null, skew: 0 };
   const node = tv[first]!.node;
@@ -344,7 +397,9 @@ export function ruleRun(root: IrNode, samples: { time: number; value: string }[]
   const est = (i: number): number | null => (tv[i] ? samples[i].time - node.minus - tv[i]!.t * scale : null);
   const runtime = est(first)!;
   const skew = Math.max(0, ...samples.map((_, i) => est(i)).filter((x): x is number => x !== null).map((x) => Math.abs(x - runtime)));
-  const swapped = JSON.parse(JSON.stringify(root), (k, x) => (k === 'runtime' ? runtime : x)) as IrNode;
+  // 几段时间各有偏移时（第 5 步搜出来的会有）：都平移同一个差，保留它们之间的差（只有一段、或者偏移都一样时和直接换成 runtime 一样）
+  const shift = runtime - node.runtime;
+  const swapped = JSON.parse(JSON.stringify(root), (k, x) => (k === 'runtime' && typeof x === 'number' ? x + shift : x)) as IrNode;
   // 秒的：时钟取这一秒的开头再加上偏移的毫秒，算出来的秒数和解出的一样
   const clocks = tv.map((x) => (x ? x.t * scale + node.minus + runtime : undefined));
   return { root: swapped, clocks, runtime, skew };
