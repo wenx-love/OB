@@ -51344,7 +51344,7 @@ function factsOf$1(h, programKey, pcKey, sub, level) {
   return f;
 }
 const ARITH = /* @__PURE__ */ new Set(["+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>"]);
-const COMPARE = /* @__PURE__ */ new Set(["<", ">", "<=", ">=", "==", "===", "!=", "!==", "in", "instanceof"]);
+const COMPARE$1 = /* @__PURE__ */ new Set(["<", ">", "<=", ">=", "==", "===", "!=", "!==", "in", "instanceof"]);
 function classify(h, ctx) {
   const { sub } = ctx;
   const isStackExpr = (x) => {
@@ -51447,7 +51447,7 @@ function classify(h, ctx) {
     }
     if (libExports$2.isBinaryExpression(x) && (isValue(x.left) || isValue(x.right))) {
       if (ARITH.has(x.operator)) arith ??= x.operator;
-      else if (COMPARE.has(x.operator)) compare ??= x.operator;
+      else if (COMPARE$1.has(x.operator)) compare ??= x.operator;
     }
     if (libExports$2.isUnaryExpression(x) && isValue(x.argument)) unary2 ??= x.operator;
     if (libExports$2.isCallExpression(parent) && key2 === "arguments" && libExports$2.isMemberExpression(parent.callee) && memberName$2(parent.callee) === "push" && keyOf$2(parent.callee.object, sub) === ctx.stackKey) {
@@ -59210,6 +59210,61 @@ function callName(c) {
 function hiddenCall(c) {
   return c?.type === "MemberExpression" && c.computed && c.property?.type !== "StringLiteral" && c.property?.type !== "NumericLiteral";
 }
+const COMPARE = /* @__PURE__ */ new Set(["===", "!==", "==", "!=", ">", "<", ">=", "<="]);
+const FOUND = /* @__PURE__ */ new Set(["indexOf", "lastIndexOf", "search", "findIndex"]);
+function flagLit(n) {
+  if (n?.type !== "NumericLiteral" || !Number.isInteger(n.value) || n.value <= 0 || n.value > 4294967295) return false;
+  let x = n.value >>> 0, c = 0;
+  while (x) {
+    c += x & 1;
+    x >>>= 1;
+  }
+  return c <= 2;
+}
+function clearLit(n) {
+  if (n?.type === "UnaryExpression" && n.operator === "~") return flagLit(n.argument);
+  if (n?.type === "UnaryExpression" && n.operator === "-" && n.argument?.type === "NumericLiteral" && Number.isInteger(n.argument.value)) return flagLit({ type: "NumericLiteral", value: n.argument.value - 1 });
+  return false;
+}
+function asTest(p) {
+  let cur = p;
+  for (let k = 0; k < 8; k++) {
+    const par = cur.parentPath;
+    const n = par?.node;
+    if (!n) return false;
+    if (par.isIfStatement() || par.isWhileStatement() || par.isDoWhileStatement() || par.isForStatement() || par.isConditionalExpression()) return n.test === cur.node;
+    if (par.isLogicalExpression()) return true;
+    if (par.isUnaryExpression() && n.operator === "!") return true;
+    if (par.isBinaryExpression() && COMPARE.has(n.operator)) return (n.left === cur.node ? n.right : n.left)?.type === "NumericLiteral";
+    if (par.isSequenceExpression()) {
+      if (n.expressions[n.expressions.length - 1] !== cur.node) return true;
+      cur = par;
+      continue;
+    }
+    if (par.isParenthesizedExpression?.()) {
+      cur = par;
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+function flagAnd(p) {
+  if (asTest(p)) return true;
+  const n = p.node, par = p.parent;
+  if (par?.type === "AssignmentExpression" && par.operator === "|=" && par.right === n) return flagLit(n.left) || flagLit(n.right);
+  return false;
+}
+function flagAssign(n) {
+  if (n.operator === "|=") return flagLit(n.right) || n.right?.type === "BinaryExpression" && n.right.operator === "&" && (flagLit(n.right.left) || flagLit(n.right.right));
+  if (n.operator === "&=") return clearLit(n.right);
+  return false;
+}
+function idiomNot(p) {
+  const n = p.node, par = p.parent;
+  if (n.argument?.type === "CallExpression" && FOUND.has(callName(n.argument.callee))) return true;
+  return par?.type === "AssignmentExpression" && par.operator === "&=" && par.right === n && flagLit(n.argument);
+}
 function scoreOf(f) {
   const looping = f.loop > 0;
   const core2 = looping && (f.bit >= 4 || f.imul > 0 || f.chr > 0 && f.bit > 0 || f.bit >= 1 && f.hidden > 0);
@@ -59252,21 +59307,19 @@ function shapeCandidates(ast, max = SHAPE_PER_SCRIPT) {
     },
     BinaryExpression(p) {
       const f = top();
-      if (f && BIT_BIN.has(p.node.operator)) {
-        f.bit++;
-        if (p.node.operator === "^") f.xor++;
-      }
+      if (!f || !BIT_BIN.has(p.node.operator) || p.node.operator === "&" && flagAnd(p)) return;
+      f.bit++;
+      if (p.node.operator === "^") f.xor++;
     },
     AssignmentExpression(p) {
       const f = top();
-      if (f && BIT_ASG.has(p.node.operator)) {
-        f.bit++;
-        if (p.node.operator === "^=") f.xor++;
-      }
+      if (!f || !BIT_ASG.has(p.node.operator) || flagAssign(p.node)) return;
+      f.bit++;
+      if (p.node.operator === "^=") f.xor++;
     },
     UnaryExpression(p) {
       const f = top();
-      if (f && p.node.operator === "~") f.bit++;
+      if (f && p.node.operator === "~" && !idiomNot(p)) f.bit++;
     },
     CallExpression(p) {
       const f = top();

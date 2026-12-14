@@ -287,11 +287,21 @@ const HOT_HITS_TRACED = 16;
 const READ_FRAMES_TRACED = 2;
 const RESOLVE_MAX = 32;
 const DULL_HITS = 8;
+const DULL_HITS_CLIMBED = 2;
 const POINTS_MAX = 400;
 const CLIMB_FRAMES = 8;
 const CLIMB_MAX = 120;
+const LAZY_MIN_TEXT = 6;
+const LAZY_MAX_BYTES = 16384;
+const NOT_BYTES = /* @__PURE__ */ new Set(["promise", "node", "regexp", "date", "map", "set", "weakmap", "weakset", "iterator", "generator", "error", "proxy", "weakref"]);
+const STALL_MS = 3e3;
+const STALL_PAUSES = 8;
+const STALL_POINT_HITS = 4;
+const PROBE_EXPR = "(async () => {})()";
 const GROUP = "ob-recover-call-record";
-const OBJECT_READER = 'function(){var M=65536;function hx(g,n){var s="";for(var i=0;i<n&&i<M;i++){var b=g(i)&255;s+=(b<16?"0":"")+b.toString(16)}return s}function by(v){if(!v||typeof v!=="object")return null;if(v.ciphertext&&v.ciphertext.words)v=v.ciphertext;var w=v.words,n=v.sigBytes;if(w&&typeof n==="number"&&typeof w.length==="number"&&n>=0&&n<=w.length*4)return hx(function(j){return w[j>>>2]>>>(24-(j%4)*8)},n);if(typeof v.byteLength==="number"){var u=v.buffer?new Uint8Array(v.buffer,v.byteOffset||0,v.byteLength):new Uint8Array(v);return hx(function(j){return u[j]},u.length)}if(typeof v.length==="number"&&v.length>0&&v.length<=M&&typeof v[0]==="number"){for(var i=0;i<v.length;i++){var b=v[i];if(!(b>=0&&b<=255&&(b|0)===b))return null}return hx(function(j){return v[j]},v.length)}return null}function bn(v){if(!v||typeof v!=="object")return null;var a=null,n=0,w=0;if(typeof v.t==="number"&&typeof v.s==="number"&&typeof v.DB==="number"){if(v.s!==0)return null;a=Array.isArray(v.data)?v.data:v;n=v.t;w=v.DB}else if(Array.isArray(v.words)&&typeof v.negative==="number"&&typeof v.length==="number"){if(v.negative!==0||v.red)return null;a=v.words;n=v.length;w=26}else if(Array.isArray(v.digits)&&typeof v.isNeg==="boolean"){if(v.isNeg)return null;a=v.digits;n=a.length;w=16}else if(Array.isArray(v.limbs)&&typeof v.radix==="number"){a=v.limbs;n=a.length;w=v.radix}else return null;if(!(n>=0&&n<=2048&&w>=8&&w<=32))return null;var X="0123456789abcdef",P=[1,2,4,8],o=[],c=0,k=0,i,d,q;for(i=0;i<n;i++){d=a[i];if(typeof d!=="number"||!(d>=0&&d<281474976710656)||d%1!==0)return null;c+=d*P[k];k+=w;while(k>=4){q=c%16;o[o.length]=X[q];c=(c-q)/16;k-=4}}while(c>0){q=c%16;o[o.length]=X[q];c=(c-q)/16}var s="";for(i=o.length-1;i>=0;i--){if(s===""&&o[i]==="0")continue;s+=o[i]}if(s==="")s="0";return s.length%2?"0"+s:s}var g=bn(this);if(g!==null)return"n"+g;var h=by(this);if(h!==null)return"h"+h;var o={},c=0,ks=Object.keys(this);for(var i=0;i<ks.length&&c<8;i++){var k=ks[i],d=Object.getOwnPropertyDescriptor(this,k);if(!d||!("value" in d))continue;var x=d.value;if(typeof x==="string"){if(x.length<=4096){o[k]="s"+x;c++}}else{var gg=bn(x);if(gg!==null){o[k]="n"+gg;c++}else{var hh=by(x);if(hh!==null){o[k]="h"+hh;c++}}}}return c?"O"+JSON.stringify(o):"o"}';
+const READ_URL = "ob-recover-read.js";
+const readFn = (fn) => fn + "\n//# sourceURL=" + READ_URL + "\n";
+const OBJECT_READER = 'function(){var M=65536;function hx(g,n){var s="";for(var i=0;i<n&&i<M;i++){var b=g(i)&255;s+=(b<16?"0":"")+b.toString(16)}return s}function by(v,L){if(!v||typeof v!=="object")return null;if(!L)L=1/0;if(v.ciphertext&&v.ciphertext.words)v=v.ciphertext;var w=v.words,n=v.sigBytes;if(w&&typeof n==="number"&&typeof w.length==="number"&&n>=0&&n<=w.length*4)return n>L?null:hx(function(j){return w[j>>>2]>>>(24-(j%4)*8)},n);if(typeof v.byteLength==="number"){if(v.byteLength>L)return null;var u=v.buffer?new Uint8Array(v.buffer,v.byteOffset||0,v.byteLength):new Uint8Array(v);return hx(function(j){return u[j]},u.length)}if(typeof v.length==="number"&&v.length>0&&v.length<=M&&v.length<=L&&typeof v[0]==="number"){for(var i=0;i<v.length;i++){var b=v[i];if(!(b>=0&&b<=255&&(b|0)===b))return null}return hx(function(j){return v[j]},v.length)}return null}function bn(v){if(!v||typeof v!=="object")return null;var a=null,n=0,w=0;if(typeof v.t==="number"&&typeof v.s==="number"&&typeof v.DB==="number"){if(v.s!==0)return null;a=Array.isArray(v.data)?v.data:v;n=v.t;w=v.DB}else if(Array.isArray(v.words)&&typeof v.negative==="number"&&typeof v.length==="number"){if(v.negative!==0||v.red)return null;a=v.words;n=v.length;w=26}else if(Array.isArray(v.digits)&&typeof v.isNeg==="boolean"){if(v.isNeg)return null;a=v.digits;n=a.length;w=16}else if(Array.isArray(v.limbs)&&typeof v.radix==="number"){a=v.limbs;n=a.length;w=v.radix}else return null;if(!(n>=0&&n<=2048&&w>=8&&w<=32))return null;var X="0123456789abcdef",P=[1,2,4,8],o=[],c=0,k=0,i,d,q;for(i=0;i<n;i++){d=a[i];if(typeof d!=="number"||!(d>=0&&d<281474976710656)||d%1!==0)return null;c+=d*P[k];k+=w;while(k>=4){q=c%16;o[o.length]=X[q];c=(c-q)/16;k-=4}}while(c>0){q=c%16;o[o.length]=X[q];c=(c-q)/16}var s="";for(i=o.length-1;i>=0;i--){if(s===""&&o[i]==="0")continue;s+=o[i]}if(s==="")s="0";return s.length%2?"0"+s:s}var g=bn(this);if(g!==null)return"n"+g;var h=by(this);if(h!==null)return"h"+h;var o={},c=0,ks=Object.keys(this);for(var i=0;i<ks.length&&i<200&&c<8;i++){var k=ks[i],d=Object.getOwnPropertyDescriptor(this,k);if(!d||!("value" in d))continue;var x=d.value;if(typeof x==="string"){if(x.length<=4096){o[k]="s"+x;c++}}else{var gg=bn(x);if(gg!==null){o[k]="n"+gg;c++}else{var hh=by(x,4096);if(hh!==null){o[k]="h"+hh;c++}}}}return c?"O"+JSON.stringify(o):"o"}';
 const FIRST_STATEMENT_URL = "ob-recover-first-statement.js";
 const isFirstStatementPause = (p) => p?.obFirstStatement === true;
 const WATCH_EXPR = {
@@ -382,6 +392,11 @@ const frameFn = (f) => {
   const at = f?.functionLocation;
   return at ? String(at.scriptId ?? f?.location?.scriptId ?? "") + ":" + Number(at.lineNumber ?? 0) + ":" + Number(at.columnNumber ?? 0) : String(f?.location?.scriptId ?? "") + "#" + String(f?.functionName ?? "");
 };
+const sizeOf = (v) => {
+  if (!/^(typedarray|arraybuffer|array|dataview)$/.test(String(v?.subtype ?? ""))) return 0;
+  const m = /\((\d+)\)$/.exec(String(v?.description ?? ""));
+  return m ? Number(m[1]) : 0;
+};
 function intHex(v) {
   try {
     const text = v.type === "bigint" ? String(v.unserializableValue ?? v.description ?? "").replace(/n$/, "") : Number.isSafeInteger(v.value) ? String(v.value) : "";
@@ -425,6 +440,10 @@ class CallRecorder {
   nested = /* @__PURE__ */ new Map();
   /** 已经求过它调用的函数的 */
   resolved = /* @__PURE__ */ new Set();
+  /** 进去时没读变量、返回时看返回值再读的行（见 LAZY_MIN_TEXT） */
+  lazyRows = /* @__PURE__ */ new WeakSet();
+  /** 往上找到的调用者（点的下标）：返回过字符串或字节才求它调用的函数 */
+  climbedIdx = /* @__PURE__ */ new Set();
   /** 往里追到的函数连着几次没有返回字符串或字节 */
   dull = /* @__PURE__ */ new Map();
   /** 往上找过的调用者（V8 给的函数位置）和一共加了几个 */
@@ -437,6 +456,12 @@ class CallRecorder {
   busy = Promise.resolve();
   /** 记录造成的暂停一共用了多少毫秒（页面这些时间停着） */
   pausedTotal = 0;
+  /** 在途的「页面这段脚本执行完了没有」探测（见 watchStall）：什么时候发的、第几次 */
+  probe = null;
+  probeGen = 0;
+  /** 探测发出以后停在猜的函数上的次数：一共几次、每个函数几次 */
+  stallPauses = 0;
+  stallHits = /* @__PURE__ */ new Map();
   /** 盯着的浏览器自带函数（见 CallRecordWatch） */
   watches = [];
   /** 盯着的函数上的断点：哪一个、断点下在浏览器自带的函数上还是页面换上去的函数上 */
@@ -582,7 +607,12 @@ class CallRecorder {
     this.dull.clear();
     this.climbed.clear();
     this.climbedAt.clear();
+    this.climbedIdx.clear();
+    this.lazyRows = /* @__PURE__ */ new WeakSet();
     this.climbs = 0;
+    this.probe = null;
+    this.stallPauses = 0;
+    this.stallHits.clear();
     this.wbps.clear();
     this.watchRecent.clear();
     this.watchMuted.clear();
@@ -926,19 +956,22 @@ class CallRecorder {
   async handle(params, hit, resume2, gen) {
     const plan = this.plan;
     const began = Date.now();
+    const guessed = /* @__PURE__ */ new Set();
     try {
       const top = params.callFrames?.[0];
       if (!plan || !top) return;
+      const stack = Array.isArray(params.callFrames) ? params.callFrames : [];
       for (const bp of [...hit].sort((a, b) => Number(a.role === "entry") - Number(b.role === "entry"))) {
         const p = plan.points[bp.point];
         if (!p || this.muted.has(bp.point)) continue;
+        if (p.kind === "shape" || p.kind === "traced") guessed.add(bp.point);
         if (bp.role === "entry") {
-          const stack = Array.isArray(params.callFrames) ? params.callFrames : [];
           if (p.kind === "core" && this.insideRecorded(bp.point, p, stack)) continue;
+          if (p.kind === "shape" && this.insideKnown(bp.point, p, stack, true)) continue;
           if (this.tooHot(bp.point, p)) continue;
           if (p.kind === "shape") await this.climb(params, bp.point);
-          const row = await this.readEntry(params, bp.point, p);
           const hasReturn = [...this.bps.values()].some((b) => b.point === bp.point && b.role === "return");
+          const row = hasReturn && this.lazy(bp.point, p) ? this.bareRow(params, bp.point, p) : await this.readEntry(params, bp.point, p);
           if (!hasReturn) await this.resolveCallees(top, bp.point, p);
           if (hasReturn) {
             const l = this.open.get(bp.point) ?? [];
@@ -954,24 +987,31 @@ class CallRecorder {
         } else {
           let row = this.open.get(bp.point)?.pop();
           if (!row) {
+            if (p.kind === "shape" && this.insideKnown(bp.point, p, stack, false)) continue;
             if (this.tooHot(bp.point, p)) continue;
             if (p.kind === "shape") await this.climb(params, bp.point);
-            row = await this.readEntry(params, bp.point, p);
+            row = this.lazy(bp.point, p) ? this.bareRow(params, bp.point, p) : await this.readEntry(params, bp.point, p);
           }
           await this.readReturn(top, row);
+          const worth = this.worthReading(top, row);
+          if (this.lazyRows.has(row)) {
+            this.lazyRows.delete(row);
+            if (worth) await this.readAtReturn(top, row);
+          }
           if (p.prims) {
             const k = this.primOpen.findIndex((x) => x.row === row);
             if (k >= 0) this.primOpen.splice(k, 1);
             if (!this.primOpen.length) await this.disarmPrims();
           }
-          await this.resolveCallees(top, bp.point, p);
+          if (worth || !this.climbedIdx.has(bp.point)) await this.resolveCallees(top, bp.point, p);
           this.push(row);
           if (p.kind === "traced" && bp.point >= this.initial) {
             const n = row.ret ? 0 : (this.dull.get(bp.point) ?? 0) + 1;
             this.dull.set(bp.point, n);
-            if (n >= DULL_HITS) {
+            const limit = this.climbedIdx.has(bp.point) ? DULL_HITS_CLIMBED : DULL_HITS;
+            if (n >= limit) {
               this.unarm(bp.point, "dull");
-              this.hooks.log("info", "记录加密调用：" + p.label + " 连着 " + DULL_HITS + " 次返回的都不是字符串或字节（取对象、取模块的工具函数），不再记录它");
+              this.hooks.log("info", "记录加密调用：" + p.label + " 连着 " + limit + " 次返回的都不是字符串或字节（取对象、取模块的工具函数），不再记录它");
             }
           }
         }
@@ -981,8 +1021,70 @@ class CallRecorder {
     } finally {
       if (resume2) await this.resumeIf(gen);
       this.pausedTotal += Date.now() - began;
+      if (resume2 && guessed.size) this.watchStall([...guessed]);
       if (this.active && plan && this.seq >= plan.maxRows) void this.stop("到了条数上限（" + plan.maxRows + " 条）");
     }
+  }
+  /**
+   * 页面是不是卡在一段长脚本里、记录的断点在里面一再停下（见 STALL_MS 前的说明）。停在猜的函数上、继续运行以后调用：
+   * 没有在途的探测就发一个；有的话记下这次停在了哪几个函数上，探测发出 STALL_MS 还没答复、又停了 STALL_PAUSES 次以上时，
+   * 撤掉这期间停了 STALL_POINT_HITS 次以上的。页面执行完那段脚本时探测答复，下一次停下时重新开始数
+   */
+  watchStall(points) {
+    if (!this.active) return;
+    const now = Date.now();
+    if (!this.probe) {
+      this.sendProbe(now);
+      return;
+    }
+    this.stallPauses++;
+    for (const i of points) this.stallHits.set(i, (this.stallHits.get(i) ?? 0) + 1);
+    if (now - this.probe.sent < STALL_MS || this.stallPauses < STALL_PAUSES) return;
+    const sec = Math.round((now - this.probe.sent) / 1e3);
+    const off = [...this.stallHits].filter(([i, n]) => n >= STALL_POINT_HITS && !this.muted.has(i)).map(([i]) => i);
+    this.probe = null;
+    this.stallPauses = 0;
+    this.stallHits.clear();
+    for (const i of off) {
+      this.unarm(i, "hot");
+      this.hooks.log("info", "记录加密调用：" + (this.plan?.points[i]?.label ?? "函数") + " 在页面一段 " + sec + " 秒还没执行完的脚本里一再停下，不再记录它，免得拖住页面");
+    }
+  }
+  sendProbe(now) {
+    const gen = ++this.probeGen;
+    this.probe = { sent: now, gen };
+    this.stallPauses = 0;
+    this.stallHits.clear();
+    const done = () => {
+      if (this.probe?.gen === gen) this.probe = null;
+    };
+    void this.send("Runtime.evaluate", { expression: PROBE_EXPR, awaitPromise: true, returnByValue: true, silent: true }).then(done, done);
+  }
+  /**
+   * 2026-12-14 DeepSeek 验收 G（网易云音乐点 params 后页面停住）：按写法挑出的函数在认出的加密函数（CryptoJS 的加密入口、名字像加密的）
+   * 里面被调用——AES 的轮函数、密钥扩展、分块处理都挑得出来，外面那次加密调用已经记了参数和返回值。原来每次照样停下读两帧的变量，
+   * 轮函数的局部变量里是五张 256 项的表、整段明文，一次加密停十几回、每回几百毫秒。和算法内部的函数一样：不读；count 时算一次，
+   * 连着 NESTED_HITS 次就撤掉。外面是按写法挑出的、往里追的函数时照样读（它们可能不返回值，值只在里面那层的返回里）
+   */
+  insideKnown(index, p, stack, count) {
+    const now = Date.now();
+    let inside = false;
+    for (const [k, l] of this.open) {
+      const kind = this.plan?.points[k]?.kind;
+      if (kind !== "helper" && kind !== "named") continue;
+      if (l.some((r) => now - r.time < OPEN_MAX_MS && this.stillRunning(r, stack))) {
+        inside = true;
+        break;
+      }
+    }
+    if (!inside || !count) return inside;
+    const n = (this.nested.get(index) ?? 0) + 1;
+    this.nested.set(index, n);
+    if (n >= NESTED_HITS) {
+      this.unarm(index, "nested");
+      this.hooks.log("info", "记录加密调用：" + p.label + " 是认出的加密函数内部调用的（外面那一层已经记了参数和返回值），不再单独记录它");
+    }
+    return true;
   }
   /**
    * 停在 WASM 导出函数的入口：页面脚本调用的才记（WASM 里面互相调用的不记），读参数，等它返回；
@@ -1056,7 +1158,7 @@ class CallRecorder {
     st.at = Date.now();
     const mem = await wasmMemory(this.send, frame);
     if (!mem) return null;
-    const r = await this.send("Runtime.callFunctionOn", { objectId: mem, functionDeclaration: MEM_TOKENS, arguments: [{ value: st.cursor }, { value: MEM_CHUNK }], returnByValue: true, silent: true });
+    const r = await this.send("Runtime.callFunctionOn", { objectId: mem, functionDeclaration: readFn(MEM_TOKENS), arguments: [{ value: st.cursor }, { value: MEM_CHUNK }], returnByValue: true, silent: true });
     const v = r?.exceptionDetails ? null : r?.result?.value;
     if (!v || typeof v.t !== "string") return null;
     st.cursor = typeof v.next === "number" && v.next >= 0 ? v.next : 0;
@@ -1257,7 +1359,7 @@ class CallRecorder {
       }
     };
     const readList = async (objectId) => {
-      const r = await this.send("Runtime.callFunctionOn", { objectId, functionDeclaration: STRINGS_READER, returnByValue: true, throwOnSideEffect: true, silent: true });
+      const r = await this.send("Runtime.callFunctionOn", { objectId, functionDeclaration: readFn(STRINGS_READER), returnByValue: true, throwOnSideEffect: true, silent: true });
       return Array.isArray(r?.result?.value) && !r.exceptionDetails ? r.result.value.filter((x) => typeof x === "string") : [];
     };
     if (frame?.callFrameId) {
@@ -1446,6 +1548,51 @@ class CallRecorder {
     row.paused = Date.now() - t0;
     return row;
   }
+  /** 记录中途加进来的函数（往上找到的、往里追到的）：进去时不读变量（见 LAZY_MIN_TEXT） */
+  lazy(index, p) {
+    return p.kind === "traced" && index >= this.initial;
+  }
+  /** 不读变量的一行：只记先后和调用栈，返回时看返回值再决定读不读 */
+  bareRow(params, index, p) {
+    const frames = Array.isArray(params.callFrames) ? params.callFrames : [];
+    const row = {
+      seq: ++this.seq,
+      time: Date.now(),
+      point: index,
+      in: ++this.tick,
+      label: p.label,
+      kind: p.kind,
+      what: p.what,
+      frames: frames.slice(0, 12).map((f) => ({ functionName: String(f.functionName ?? ""), scriptId: String(f.location?.scriptId ?? ""), url: String(f.url ?? ""), lineNumber: Number(f.location?.lineNumber ?? 0), columnNumber: Number(f.location?.columnNumber ?? 0) })),
+      args: [],
+      read: 0,
+      paused: 0
+    };
+    this.lazyRows.add(row);
+    return row;
+  }
+  /** 返回值值得读变量：至少 LAZY_MIN_TEXT 个字符的字符串，或一段字节、一个大整数（数字、对象、没有返回值的不读） */
+  worthReading(top, row) {
+    const v = top?.returnValue;
+    if (!v || !row.ret) return false;
+    if (v.type === "string") return String(v.value ?? "").length >= LAZY_MIN_TEXT;
+    return v.type === "bigint" || v.type === "object" && row.ret.h !== void 0;
+  }
+  /** 进去时没读的函数返回了字符串或字节：读它这一帧的变量（参数和算出的中间值；太长的字节不读，不读 this，见 LAZY_MAX_BYTES） */
+  async readAtReturn(top, row) {
+    const t0 = Date.now();
+    const lits = [];
+    try {
+      const got = await this.readLocals(top, 0, true, false, lits, LAZY_MAX_BYTES).catch(() => null);
+      if (got) {
+        row.args.push(...got);
+        row.read = 1;
+      }
+      if (lits.length) row.lits = lits.slice(0, 8);
+    } finally {
+      row.paused = (row.paused ?? 0) + Date.now() - t0;
+    }
+  }
   /** this 是一段字节、一个大整数的：算一个值；nums（模幂函数）：this 是别的对象时，它里面的大整数（模放在 this.modulus 里的写法） */
   async readThis(frame, nums = false) {
     const th = frame?.this;
@@ -1521,6 +1668,7 @@ class CallRecorder {
           }
           index = idx;
           this.climbedAt.set(key, idx);
+          this.climbedIdx.add(idx);
           added.push({ index: idx, label, scriptId: point.scriptId, url, ...at, ...fl?.scriptId ? { fn: { scriptId: String(fl.scriptId), lineNumber: Number(fl.lineNumber ?? 0), columnNumber: Number(fl.columnNumber ?? 0) } } : {} });
         } catch {
           continue;
@@ -1541,9 +1689,11 @@ class CallRecorder {
         kind: "traced",
         what: "fn",
         frames: frames.slice(i, i + 12).map((f) => ({ functionName: String(f.functionName ?? ""), scriptId: String(f.location?.scriptId ?? ""), url: String(f.url ?? ""), lineNumber: Number(f.location?.lineNumber ?? 0), columnNumber: Number(f.location?.columnNumber ?? 0) })),
-        args: await this.readLocals(fr, 0, true).catch(() => []),
-        read: 1
+        // 这时不读它的变量：返回了字符串或字节才读（见 LAZY_MIN_TEXT）
+        args: [],
+        read: 0
       };
+      this.lazyRows.add(row);
       l.push(row);
       if (l.length > 64) this.push(l.shift());
       this.open.set(index, l);
@@ -1588,7 +1738,7 @@ class CallRecorder {
     this.hooks.emit({ kind: "call-record-found", point: index, found: got.filter((x) => !!x), tried: exprs.length });
   }
   /** 一帧的局部作用域里的字符串和字节（入口处别的局部变量还没有值，读到的就是参数） */
-  async readLocals(frame, index, light = false, nums = false, lits) {
+  async readLocals(frame, index, light = false, nums = false, lits, cap = 0) {
     const scope = (frame.scopeChain ?? []).find((s) => s.type === "local");
     if (!scope?.object?.objectId) return [];
     const props = await this.send("Runtime.getProperties", { objectId: scope.object.objectId, ownProperties: true });
@@ -1613,7 +1763,7 @@ class CallRecorder {
       } else if (nums && (v.type === "number" || v.type === "bigint")) {
         const h = intHex(v);
         if (h) slots.push([{ name, frame: index, h, big: true }]);
-      } else if (v.type === "object" && v.objectId && v.subtype !== "null" && objects < maxObjects) {
+      } else if (v.type === "object" && v.objectId && v.subtype !== "null" && objects < maxObjects && !(cap && sizeOf(v) > cap)) {
         objects++;
         slots.push(this.readObject(v.objectId).then((r) => {
           if (!r) return [];
@@ -1632,7 +1782,7 @@ class CallRecorder {
   }
   async readObject(objectId) {
     try {
-      const r = await this.send("Runtime.callFunctionOn", { objectId, functionDeclaration: OBJECT_READER, returnByValue: true, throwOnSideEffect: true, silent: true });
+      const r = await this.send("Runtime.callFunctionOn", { objectId, functionDeclaration: readFn(OBJECT_READER), returnByValue: true, throwOnSideEffect: true, silent: true });
       return r?.result?.type === "string" && !r.exceptionDetails ? String(r.result.value) : null;
     } catch {
       return null;
@@ -1660,7 +1810,11 @@ class CallRecorder {
     } else if (v.type === "bigint" && intHex(v)) row.ret = { h: intHex(v), big: true };
     else if (v.type === "number" || v.type === "bigint") row.ret = { s: String(v.unserializableValue ?? v.value) };
     else if (v.type === "object" && v.objectId && v.subtype !== "null") {
-      const r = await this.readObject(v.objectId);
+      if (this.lazyRows.has(row) && sizeOf(v) > LAZY_MAX_BYTES) {
+        row.note = "返回的数组有 " + sizeOf(v) + " 项，太长，没有记";
+        return;
+      }
+      const r = NOT_BYTES.has(String(v.subtype ?? "")) ? null : await this.readObject(v.objectId);
       if (r && r[0] === "h") row.ret = { h: r.slice(1) };
       else if (r && r[0] === "n" && r.length > 1) row.ret = { h: r.slice(1), big: true };
       else row.note = v.subtype === "promise" ? "返回的是 Promise（结果要等它完成，没有记）" : "返回的是 " + String(v.className ?? "对象") + "，不是字符串或字节";
@@ -1700,6 +1854,7 @@ class CallRecorder {
   async stop(reason) {
     if (!this.active) return;
     this.active = false;
+    this.probe = null;
     if (this.stopTimer) {
       clearTimeout(this.stopTimer);
       this.stopTimer = null;
@@ -2248,6 +2403,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       firstStmtScripts.set(tabId, ids);
       return;
     }
+    if (params?.url === READ_URL) return;
     handleScriptParsed(tabId, params);
   } else if (method === "Runtime.executionContextCreated") {
     if (params?.context?.auxData?.isDefault === true) resetAwaitingDocument.delete(tabId);
