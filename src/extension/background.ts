@@ -547,6 +547,12 @@ async function handlePanelCommand(
         break;
       }
 
+      // 2026-12-14 《加密位置从值出发》：往上找到的函数调用的函数（面板从代码里列出来的表达式），它下一次停下时求
+      case 'call-record-resolve': {
+        callRecorders.get(msg.tabId)?.setResolve(Number(msg.point), Array.isArray(msg.resolve) ? msg.resolve.map(String) : []);
+        break;
+      }
+
       case 'call-record-hooks': {
         let data: any;
         try { data = { success: true, hooks: await getOrCreateRecorder(msg.tabId).hooksNow() }; }

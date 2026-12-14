@@ -19,6 +19,7 @@ import { detectCryptoConstants, hashCandidates, type CryptoFinding } from './cry
 import { recomputeDigest, variantsFromFindings, formulaText, formulaValues, formulaInput, type Atom, type DigestKind } from './field-verdict.js';
 import { decryptCandidates, outsideRefsFor, outsideRefFor, type DecryptCandidate, type OutsideRef } from './response-decode.js';
 import { planFunctionExport, pageFunctionAt, nestedFnRanges, type ExportPlan, type ExportReject, type PageFunctionRef } from './function-export.js';
+import { shapeCandidates } from './shape-candidates.js';
 import { cryptoEntries, matchCalls, explainText, jsonForms, paramsAt, traceFns, computedHeaderWrites, valueAssigns, valueFlow, ownNames, type ValueFlow, type TraceFn, type CryptoEntry, type RecordedCall, type CallSearch, type TextPart } from './crypto-calls.js';
 import { findFieldWriters, relateAcrossScripts, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from './field-writers.js';
 import { argFields, type ArgAsk } from './arg-fields.js';
@@ -75,6 +76,8 @@ export type LocalJob =
   | { job: 'export-plan'; code: string; at: number }
   /** 脚本里可以记录的加密函数（摘要、HMAC、加密、签名的入口） */
   | { job: 'crypto-entries'; code: string }
+  /** 2026-12-14 《加密位置从值出发》：按代码写法挑出的做计算的函数（shape-candidates.ts） */
+  | { job: 'shape-candidates'; code: string }
   /** 记录到的加密调用里，哪一次算出了 value（返回值就是它，或拿参数在本地重算出了它）；findings：改过常量的摘要一并试 */
   | { job: 'match-calls'; value: string; calls: RecordedCall[]; findings: CryptoFinding[][]; maxMs: number; slice: boolean }
   /** 这些位置各自对应的函数和它调用的函数（从写字段的函数往里追） */
@@ -337,6 +340,8 @@ function runJob(j: LocalJob): LocalResult {
       return planFunctionExport(j.code, j.at);
     case 'crypto-entries':
       { const ast = astOnce(j.code) as any; return [...cryptoEntries(ast), ...modPowEntries(ast).map((e) => ({ ...e, kind: 'helper' as const }))].sort((a, b) => a.start - b.start); }
+    case 'shape-candidates':
+      return shapeCandidates(astOnce(j.code) as any);
     case 'match-calls':
       return matchCalls(j.value, j.calls, { extra: variantsOf(j.findings), maxMs: j.maxMs, slice: j.slice });
     case 'trace-fns':

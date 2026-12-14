@@ -198,7 +198,8 @@ export interface CallMatch {
   /** 只取了十六进制的一段：第 from+1～to 个字符（共 of 个） */
   slice?: { from: number; to: number; of: number };
   /** returned-bytes 且返回值是字符串：它是按什么写的字节（十六进制、Base64），页面换了一种写法发出去 */
-  retAs?: 'hex' | 'base64';
+  /** raw：返回的是一串原始字节（每个字符一个字节），请求里是这些字节的 Base64 / 十六进制 */
+  retAs?: 'hex' | 'base64' | 'raw';
 }
 export interface CallSearch {
   /** 对上的（返回值对上的在前，重算对上的在后；同一次调用可以两样都对上） */
@@ -276,6 +277,9 @@ export function matchCalls(value: string, calls: RecordedCall[], opts: { extra?:
         // 2026-12-06 nhsa 的 signData：sm-crypto 的 doSignature 返回十六进制的字符串，页面换成 Base64 发出去——字节相同就是它返回的
         const as = textBytesHex(r.s);
         if (as && as.hex.length >= 16 && sameBytes(as.hex)) res.matches.push({ id: c.id, how: 'returned-bytes', output: outputName(shape.enc), retAs: as.as });
+        // 2026-12-14 《加密位置从值出发》S1（七麦 analysis）：异或函数返回 38 个字节的串（每个字符一个字节），页面再交给 btoa——
+        // 返回的原始字节就是请求里那段 Base64 的字节
+        else if (!bin && want && r.s.length >= 8 && r.s.length === want.length) { const lb = latin1Bytes(r.s); if (lb && sameBytes(hexOf(lb))) res.matches.push({ id: c.id, how: 'returned-bytes', output: outputName(shape.enc), retAs: 'raw' }); }
       }
     } else if (typeof r.h === 'string' && r.h.length >= 16 && sameBytes(r.h)) {
       res.matches.push({ id: c.id, how: 'returned-bytes', output: bin ? BINARY_OUTPUT : outputName(shape.enc) });

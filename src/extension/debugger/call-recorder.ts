@@ -19,7 +19,7 @@
  * （面板从代码里列出来的表达式）在这一帧里只读地求一遍（Debugger.evaluateOnCallFrame，throwOnSideEffect 固定为 true），
  * 读出各自的 [[FunctionLocation]] 报给面板；面板把它们也加进来记录（add），哪一个的返回值是请求里的值，就接着往它里面追。
  */
-import type { CallRecordPlan, CallRecordPoint, CallRecordRow, CallRecordValue, CallRecordFrame, CallRecordFound, CallRecordWatch, CallRecordHooked } from './types.js';
+import type { CallRecordPlan, CallRecordPoint, CallRecordRow, CallRecordValue, CallRecordFrame, CallRecordFound, CallRecordWatch, CallRecordHooked, CallRecordClimbed } from './types.js';
 import { wasmBreakpoints, wasmModuleName, wasmFrameUrl, wasmParams, wasmStackTop, wasmMemory, wasmPauseAt, noHits, isWasmFrame, WasmLeftovers, WASM_RUNTIME, type WasmModuleFuncs } from './wasm-frames.js';
 
 /**
@@ -72,7 +72,8 @@ type Send = (method: string, params?: Record<string, unknown>) => Promise<any>;
 
 export interface CallRecorderHooks {
   emit(ev: { kind: 'call-record-rows'; rows: CallRecordRow[] } | { kind: 'call-record-stopped'; reason: string; total: number }
-    | { kind: 'call-record-found'; point: number; found: CallRecordFound[]; tried: number } | { kind: 'call-record-muted'; point: number; why: 'hot' | 'nested' | 'dull' }): void;
+    | { kind: 'call-record-found'; point: number; found: CallRecordFound[]; tried: number } | { kind: 'call-record-muted'; point: number; why: 'hot' | 'nested' | 'dull' }
+    | { kind: 'call-record-climbed'; from: number; points: CallRecordClimbed[] }): void;
   /** 继续运行（resumed 事件不交给面板） */
   quiet(method: 'Debugger.resume'): Promise<void>;
   log(level: 'info' | 'warn', message: string): void;
@@ -115,6 +116,9 @@ const RESOLVE_MAX = 32;
 /** 往里追到的函数连着这么多次返回的都不是字符串、数字、字节（取模块、取对象的工具函数）：不再记录它 */
 const DULL_HITS = 8;
 const POINTS_MAX = 400;
+/** 2026-12-14 《加密位置从值出发》：停在按写法挑出的函数里时往上找几层调用者、一次记录里一共最多加几个（见 climb） */
+const CLIMB_FRAMES = 8;
+const CLIMB_MAX = 120;
 const GROUP = 'ob-recover-call-record';
 /**
  * 把一个对象读成字节或它的几个属性（只读）。返回：'h' + 十六进制（CryptoJS 的 WordArray / CipherParams 的密文、ArrayBuffer、
@@ -285,6 +289,9 @@ export class CallRecorder {
   private resolved = new Set<number>();
   /** 往里追到的函数连着几次没有返回字符串或字节 */
   private dull = new Map<number, number>();
+  /** 往上找过的调用者（V8 给的函数位置）和一共加了几个 */
+  private climbed = new Set<string>();
+  private climbs = 0;
   /** 开始时给的函数个数（之后加进来的是往里追到的） */
   private initial = 0;
   private busy: Promise<void> = Promise.resolve();
@@ -431,6 +438,8 @@ export class CallRecorder {
     this.nested.clear();
     this.resolved.clear();
     this.dull.clear();
+    this.climbed.clear();
+    this.climbs = 0;
     this.wbps.clear();
     this.watchRecent.clear();
     this.watchMuted.clear();
@@ -741,6 +750,7 @@ export class CallRecorder {
           const stack: any[] = Array.isArray(params.callFrames) ? params.callFrames : [];
           if (p.kind === 'core' && this.insideRecorded(bp.point, p, stack)) continue;
           if (this.tooHot(bp.point, p)) continue;
+          if (p.kind === 'shape') await this.climb(params, bp.point);
           const row = await this.readEntry(params, bp.point, p);
           const hasReturn = [...this.bps.values()].some((b) => b.point === bp.point && b.role === 'return');
           if (!hasReturn) await this.resolveCallees(top, bp.point, p);
@@ -758,6 +768,7 @@ export class CallRecorder {
           if (!row) {
             // 入口没记到（入口和返回是同一处，或入口的断点没设上）：在返回处读参数
             if (this.tooHot(bp.point, p)) continue;
+            if (p.kind === 'shape') await this.climb(params, bp.point);
             row = await this.readEntry(params, bp.point, p);
           }
           await this.readReturn(top, row);
@@ -1207,7 +1218,7 @@ export class CallRecorder {
     };
     const t0 = Date.now();
     // 几帧一起读（各自一次往返，不用一帧等一帧）
-    const depth = p.kind === 'traced' ? READ_FRAMES_TRACED : READ_FRAMES;
+    const depth = p.kind === 'traced' || p.kind === 'shape' ? READ_FRAMES_TRACED : READ_FRAMES;
     const lits: { name: string; text: string; at: number }[] = [];
     const [got, self] = await Promise.all([
       Promise.all(frames.slice(0, p.what === 'modpow' ? 1 : depth).map((f, i) => this.readLocals(f, i, p.kind !== 'core', p.what === 'modpow', i === 0 && p.kind !== 'core' && p.what !== 'modpow' ? lits : undefined).catch(() => null))),
@@ -1238,6 +1249,71 @@ export class CallRecorder {
     try {
       return Object.entries(JSON.parse(r.slice(1)) as Record<string, string>).filter(([, x]) => x[0] === 'n').slice(0, 4).map(([k, x]): CallRecordValue => ({ name: 'this.' + k, frame: 0, h: x.slice(1), big: true }));
     } catch { return null; }
+  }
+
+  /**
+   * 2026-12-14 《加密位置从值出发》（用户：「能不能插件自己分析出加密位置，比如一个陌生的没见过的网站」；同意「按代码写法挑函数 + 停下时往上找调用者」）。
+   * 停在按写法挑出的函数（shape）里时，调用它的那几层还在执行：当场按每一层停的位置问 V8 这个函数里还能停的地方（restrictToFunction），
+   * 在它们的返回处下断点——同一次请求里它们返回时就记得到返回值（七麦：从异或函数往上，停在拦截器里写 analysis 的那一行）。
+   * 最多往上 CLIMB_FRAMES 层，一次记录一共 CLIMB_MAX 个；同一个函数（V8 给的函数位置）只加一次。新加的点按往里追的函数（traced）记，
+   * 报给面板（call-record-climbed）：面板把它们当成往里追的起点，求出它们调用的函数后用 setResolve 交回来
+   */
+  private async climb(params: any, from: number): Promise<void> {
+    const plan = this.plan;
+    const frames: any[] = Array.isArray(params.callFrames) ? params.callFrames : [];
+    if (!plan || frames.length < 2) return;
+    const added: CallRecordClimbed[] = [];
+    for (let i = 1; i < Math.min(frames.length, CLIMB_FRAMES + 1); i++) {
+      if (this.climbs >= CLIMB_MAX || plan.points.length >= POINTS_MAX) break;
+      const fr = frames[i];
+      const loc = fr?.location;
+      const url = String(fr?.url ?? '');
+      if (!loc?.scriptId || isWasmFrame(fr) || /^(chrome-extension|devtools):/.test(url)) continue;
+      const fl = fr.functionLocation;
+      const key = fl?.scriptId ? 'fn:' + fl.scriptId + ':' + fl.lineNumber + ':' + (fl.columnNumber ?? 0) : 'at:' + loc.scriptId + ':' + loc.lineNumber + ':' + (loc.columnNumber ?? 0);
+      if (this.climbed.has(key)) continue;
+      this.climbed.add(key);
+      try {
+        const at = { lineNumber: Number(loc.lineNumber ?? 0), columnNumber: Number(loc.columnNumber ?? 0) };
+        const got = await this.send('Debugger.getPossibleBreakpoints', { start: { scriptId: String(loc.scriptId), ...at }, restrictToFunction: true });
+        const rets: any[] = (Array.isArray(got?.locations) ? got.locations : []).filter((l: any) => l.type === 'return');
+        if (!rets.length) continue;
+        const index = plan.points.length;
+        const label = '调用它的函数 ' + (String(fr.functionName ?? '') || '(匿名函数)');
+        const point: CallRecordPoint = { label, kind: 'traced', what: 'fn', scriptId: String(loc.scriptId), ...(/^https?:/.test(url) ? { url } : {}), start: at, end: at };
+        plan.points.push(point);
+        this.climbs++;
+        let ok = false;
+        for (const r of rets.length > RETURNS_MAX ? [...rets.slice(0, RETURNS_MAX - 1), rets[rets.length - 1]] : rets) {
+          try {
+            const pos = { lineNumber: r.lineNumber, columnNumber: r.columnNumber ?? 0 };
+            const byUrl = !!point.url;
+            const b = byUrl ? await this.send('Debugger.setBreakpointByUrl', { url: point.url, ...pos }) : await this.send('Debugger.setBreakpoint', { location: { scriptId: point.scriptId, ...pos } });
+            const id = String(b?.breakpointId ?? '');
+            if (id) { this.bps.set(id, { point: index, role: 'return', byUrl }); ok = true; }
+          } catch { /* 这一处已经有断点（它本来就在记录） */ }
+        }
+        if (!ok) { this.muted.add(index); continue; }
+        // 它这时正在执行（进去在先）：现在就记一条「进了还没返回」的，返回时接着记返回值——先后（in / out）对得上，
+        // 面板才分得出哪次调用是在它执行期间发生的（算出值的函数里最里面那个）。参数在这一帧里读（这时已经有值）
+        const row: CallRecordRow = {
+          seq: ++this.seq, time: Date.now(), point: index, in: ++this.tick, label, kind: 'traced', what: 'fn',
+          frames: frames.slice(i, i + 12).map((f): CallRecordFrame => ({ functionName: String(f.functionName ?? ''), scriptId: String(f.location?.scriptId ?? ''), url: String(f.url ?? ''), lineNumber: Number(f.location?.lineNumber ?? 0), columnNumber: Number(f.location?.columnNumber ?? 0) })),
+          args: await this.readLocals(fr, 0, true).catch(() => []), read: 1,
+        };
+        this.open.set(index, [row]);
+        this.openAt.set(row, { depth: frames.length - i, fn: frameFn(fr) });
+        added.push({ index, label, scriptId: point.scriptId, url, ...at, ...(fl?.scriptId ? { fn: { scriptId: String(fl.scriptId), lineNumber: Number(fl.lineNumber ?? 0), columnNumber: Number(fl.columnNumber ?? 0) } } : {}) });
+      } catch { /* 问不到这个函数里可以停的位置 */ }
+    }
+    if (added.length) this.hooks.emit({ kind: 'call-record-climbed', from, points: added });
+  }
+
+  /** 面板求出了往上找到的函数调用的函数（表达式原文）：它下一次停下时在那一帧里求（同 resolveCallees） */
+  setResolve(index: number, resolve: string[]): void {
+    const p = this.plan?.points[index];
+    if (!p || this.resolved.has(index) || !resolve.length) return;
+    p.resolve = resolve.slice(0, RESOLVE_MAX);
   }
 
   /**

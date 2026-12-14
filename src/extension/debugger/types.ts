@@ -177,6 +177,8 @@ export interface DebuggerPanelMessage {
     | { kind: 'call-record-stopped'; reason: string; total: number }
     | { kind: 'call-record-found'; point: number; found: CallRecordFound[]; tried: number }
     | { kind: 'call-record-muted'; point: number; why: 'hot' | 'nested' | 'dull' }
+    /** 2026-12-14 《加密位置从值出发》：停在按写法挑出的函数入口时，往上找到的调用者（已经在它们的返回处下了断点；index 是新加的点的下标） */
+    | { kind: 'call-record-climbed'; from: number; points: CallRecordClimbed[] }
     /** 2026-12-04 路线第 7 项：页面编译了一个 WASM 模块（字节是 base64；太大时不给，bytesError 说明） */
     | { kind: 'wasm-module'; scriptId: string; url: string; length: number; bytecode?: string; bytesError?: string };
 }
@@ -202,8 +204,11 @@ export interface VmTracePlan {
  */
 export interface CallRecordPoint {
   label: string;
-  /** helper / named：读这一帧的参数和返回值；core：算法内部的函数，只在入口读，往上多读几帧 */
-  kind: 'helper' | 'named' | 'core' | 'traced';
+  /**
+   * helper / named：读这一帧的参数和返回值；core：算法内部的函数，只在入口读，往上多读几帧；
+   * shape（2026-12-14 《加密位置从值出发》）：按代码写法挑出的做计算的函数（shape-candidates.ts）：停在入口时往上找调用者（call-recorder.ts 的 climb）
+   */
+  kind: 'helper' | 'named' | 'core' | 'traced' | 'shape';
   what: 'digest' | 'hmac' | 'cipher' | 'decipher' | 'sign' | 'modpow' | 'fn';
   scriptId: string;
   url?: string;
@@ -215,6 +220,8 @@ export interface CallRecordPoint {
   /** 2026-12-10 第 4 步：写字段的函数。它执行期间页面调用的浏览器自带函数（sort、join、btoa、Date……）也记（见 call-recorder 的 PRIMS） */
   prims?: boolean;
 }
+/** 往上找到的一个调用者：新加的点的下标、显示用的名字、停的位置（调用处）和 V8 给的函数位置 */
+export interface CallRecordClimbed { index: number; label: string; scriptId: string; url: string; lineNumber: number; columnNumber: number; fn?: { scriptId: string; lineNumber: number; columnNumber: number } }
 /** 在一个函数里求出来的、它调用的函数：表达式原文和 V8 给的函数位置（参数表开始的地方） */
 export interface CallRecordFound { expr: string; scriptId: string; lineNumber: number; columnNumber: number }
 /**
@@ -331,6 +338,8 @@ export type PanelCommand =
   /** 2026-12-05 开始、停止记录加密调用 */
   | { type: 'call-record-start'; tabId: number; plan: CallRecordPlan }
   | { type: 'call-record-add'; tabId: number; id: number; points: CallRecordPoint[] }
+  /** 2026-12-14 《加密位置从值出发》：往上找到的函数（point）调用的函数，面板从代码里列出来的表达式（后台在它下一次停下时求） */
+  | { type: 'call-record-resolve'; tabId: number; point: number; resolve: string[] }
   | { type: 'call-record-stop'; tabId: number }
   /** 2026-12-06 同花顺：现在 XMLHttpRequest 的方法、fetch 是不是页面换上去的函数（定义位置），不用记录也能问 */
   | { type: 'call-record-hooks'; tabId: number; id: number }
