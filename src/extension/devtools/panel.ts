@@ -54,7 +54,8 @@ import { subtleMatch, type SubtleHit } from '../../core/subtle-match.js';
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
 import { standardReproCode, reproName, classifyMissing, nodeReproFile, iv8ReproFile, libraryCallOf, libraryCallCode, recordedReturn } from '../../core/repro-code.js';
 import type { SelectionRequest } from '../../core/selection-eval.js';
-import { verifyPipeline, stepsOf, stepText, type IrNode, type IrSample } from '../../core/algorithm-ir.js';
+import { verifyPipeline, stepsOf, stepText, type IrNode, type IrSample, type IrVerdict } from '../../core/algorithm-ir.js';
+import { pageFromSearch, ruleLiterals, worthSearchAgain, type SearchResult } from '../../core/pipeline-search.js';
 import { envelopePipeline } from '../../core/algorithm-synthesis.js';
 import { buildEvidenceCase, type CaseLineIn, type CasePipelineIn, type CaseRequestIn } from '../../core/evidence-case.js';
 import { devBrief } from '../../core/dev-brief.js';
@@ -4447,8 +4448,23 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
       return out;
     }
   }
+  // 2026-12-14 未知自定义算法第 5 步（用户「做」）：标准的摘要、密文都核对不出来：用这一页带这个字段的几次请求搜一条能执行的管线
+  // （core/pipeline-search.ts，在 Worker 里，有时间上限；常量、密钥、减去的数只从写入位置和摘要调用附近的字面量里认）。
+  // 全都逐字对上、这一页看得出来的：写成加密方式，不再写不确定；对上了、有这一页分不出的地方：照旧写不确定，原因换成分不出什么、再抓什么样的请求，
+  // 步骤和规则照写，下面照旧给记录加密调用的入口；有认不出的一段的：面板不写，只进证据包和简报
+  const smp = fieldSamples(r, f);
+  if (smp.length >= 2) progress('正在核对「' + f.path + '」的加密方式：用这一页带它的 ' + smp.length + ' 个请求搜算法的步骤…');
+  const sl = await searchLeadFor(f, smp, salts.map((x) => x.text));
+  if (!alive()) return null;
+  const sw = sl && !sl.verdict.unknown && sl.verdict.exact === sl.verdict.n ? searchLeadLines(r, f, sl, prepared.filter((p) => p.writers.length).slice(0, 3).map((p) => ({ url: p.sc.url, hash: scriptHash(p.sc.source) }))) : null;
+  if (sw?.settled) return [...out, ...sw.lines];
   // ⑥ 都核对不出来：照实写不确定，和查过什么；why：看得出原因的（在 JSVMP 解释器里算的）
-  out.push(provHead('warn', '加密方式', '不确定'), ...why);
+  if (sw) out.push(...sw.lines, ...why);
+  else {
+    const head = provHead('warn', '加密方式', '不确定');
+    if (sl) pipelineOfHead.set(head, casePipeOf(sl.root, sl.verdict, false));
+    out.push(head, ...why);
+  }
   // 2026-12-08 用户（birdreport 的 sign）：请求体是 RSA 公钥密文、没有明文时写明核对不了的原因
   const rsaNote = await bodyRsaNote(r, f);
   if (!alive()) return null;
@@ -7987,25 +8003,13 @@ function ruleLines(f: WireField, r: NetworkRequestInfo, page: RulePage): { head?
  * 2026-12-10 第 3 步：这一页合成不出管线（例如只有一个请求、反推不出密钥）、本机有这个站点这个字段的规则：直接用规则。
  * ok：这一页的请求按规则算出的值和线上的逐字相同（写出加密方式、管线、规则）；不 ok：只写规则那一行（照实写对不上），接着走原来的分析
  */
-function ruleOnlyLines(r: NetworkRequestInfo, f: WireField): { ok: boolean; lines: HTMLElement[] } | null {
+async function ruleOnlyLines(r: NetworkRequestInfo, f: WireField): Promise<{ ok: boolean; lines: HTMLElement[] } | null> {
   let origin = '';
   try { origin = new URL(r.url).origin; } catch { return null; }
   const rule0 = findRule(siteRules, origin, f.where, f.path);
   if (!rule0?.enabled) return null;
-  const raw = (x: NetworkRequestInfo): string | undefined => (f.where === 'query' ? rawQueryValue(x.url, f.field) : undefined);
-  const v0 = f.value.trim();
-  const first = envelopeSampleOf(r, f, v0);
-  if (!first) return null;
-  const samples: IrSample[] = [{ ...first, ...(raw(r) !== undefined ? { raw: raw(r) } : {}) }];
-  const seen = new Set([v0]);
-  for (const x of requests) {
-    if (samples.length >= 12) break;
-    if (x === r) continue;
-    const val = sameFieldIn(x, r, f).map((s) => s.trim()).find((s) => !seen.has(s));
-    if (!val) continue;
-    const s = envelopeSampleOf(x, f, val);
-    if (s) { samples.push({ ...s, ...(raw(x) !== undefined ? { raw: raw(x) } : {}) }); seen.add(val); }
-  }
+  const samples = fieldSamples(r, f);
+  if (!samples.length) return null;
   // 2026-12-10 第 4 步收尾：候选规则里 Base64 的写法还没定：和这一页合成出管线时一样，看记录加密调用记到的、交给浏览器自带 btoa 的串。
   // 定下来的管线当成这一页的管线交给规则那一行（和规则是同一条管线：规则照第 3 步升成定了）
   const b64Open = (u: string[]): boolean => u.some((x) => /Base64/.test(x));
@@ -8013,6 +8017,14 @@ function ruleOnlyLines(r: NetworkRequestInfo, f: WireField): { ok: boolean; line
   if (rule0.status === 'candidate' && b64Open(rule0.unsure)) {
     const st = settleRuleByBtoa(rule0.pipeline, samples, btoaArgs());
     if (st) page = { root: st.root, verdict: st.verdict, samples, scripts: [] };
+  }
+  // 2026-12-14 第 5 步：候选规则里还有 Base64 写法之外、单看值就分得出的地方（参数名各次都一样、两种拼法一样、两个字段的值一样……）：
+  // 用这一页的请求再搜一次。搜出来和规则是同一条管线的，当成这一页的管线交给规则那一行：这一页的值分得出的那处就定了（同第 3 步）。
+  // 要靠脚本里的字面量才查得出的几句（needsScript）这一页查不了，照旧留着；密钥、减去的数照规则里的给（常量的值不给：写死的还是算出来的要看脚本）
+  if (!page.root && rule0.status === 'candidate' && worthSearchAgain(rule0.unsure)) {
+    const sl = await searchLeadFor(f, samples, ruleLiterals(rule0.pipeline));
+    const pg = sl ? pageFromSearch(rule0, sl) : null;
+    if (pg) page = { ...pg, samples, scripts: [] };
   }
   const rl = ruleLines(f, r, page);
   // 规则跑过一遍的（这一页没有定下来的管线，或者定下来的和规则不是同一条）照规则的写；否则照定下来的写
@@ -8043,6 +8055,81 @@ function ruleOnlyLines(r: NetworkRequestInfo, f: WireField): { ok: boolean; line
 
 /** 管线那一行 → 它的步骤和验证结果（证据包用） */
 const pipelineOfHead = new WeakMap<HTMLElement, CasePipelineIn>();
+
+// ── 2026-12-14 未知自定义算法第 5 步：超出已知结构的合成（core/pipeline-search.ts） ──
+/** Base64 写法那两句（标准还是 URL 写法、带不带 =）：记到 btoa 就定得下来（btoa-settle.ts） */
+const B64_STYLE = /Base64 是标准写法|Base64 带不带 =/;
+interface SearchLead { root: IrNode; clocks: (number | undefined)[]; verdict: IrVerdict; samples: IrSample[]; cut: boolean }
+/** 加密方式那一行：搜到的管线把这一页带这个字段的每个不同的值都逐字算出来了（不到 12 个，fieldSamples 一个没漏） */
+const explainsAll = new WeakSet<HTMLElement>();
+/**
+ * 这一页带这个字段的请求当样本：接口路径、地址里别的参数、正文第一层的字段，地址参数带原样的写法；值一样的只要一个，最多 12 个，r 在最前。
+ * 同一个站点、同一类请求的都算（不同接口的也要：接口路径、参数不一样才看得出用的是哪些）
+ */
+function fieldSamples(r: NetworkRequestInfo, f: WireField): IrSample[] {
+  const raw = (x: NetworkRequestInfo): string | undefined => (f.where === 'query' ? rawQueryValue(x.url, f.field) : undefined);
+  const v0 = f.value.trim();
+  const first = envelopeSampleOf(r, f, v0);
+  if (!first) return [];
+  const samples: IrSample[] = [{ ...first, ...(raw(r) !== undefined ? { raw: raw(r) } : {}) }];
+  const seen = new Set([v0]);
+  for (const x of requests) {
+    if (samples.length >= 12) break;
+    if (x === r) continue;
+    const val = sameFieldIn(x, r, f).map((s) => s.trim()).find((s) => !seen.has(s));
+    if (!val) continue;
+    const s = envelopeSampleOf(x, f, val);
+    if (s) { samples.push({ ...s, ...(raw(x) !== undefined ? { raw: raw(x) } : {}) }); seen.add(val); }
+  }
+  return samples;
+}
+/** 在 Worker 里搜（core/pipeline-search.ts）；少于 2 个不同的值不搜。consts：脚本里的字面量（常量、密钥、减去的数只从这里认） */
+async function searchLeadFor(f: WireField, samples: IrSample[], consts: string[]): Promise<SearchLead | null> {
+  if (samples.length < 2) return null;
+  const res = await localTry<SearchResult | null>({ job: 'pipeline-search', input: { samples, consts, btoaArgs: btoaArgs(), inQuery: f.where === 'query' } }, 'field', '核对加密方式：搜算法的步骤出错');
+  if (!res) return null;
+  // Worker 送回来的是副本：这里再核对一遍（步骤编号、对不上的那一步按这里的节点）
+  const verdict = verifyPipeline(res.root, samples, { clock: (_, i) => res.clocks[i] });
+  return { root: res.root, clocks: res.clocks, verdict, samples, cut: res.cut };
+}
+/** 证据包、简报里的管线：步骤、核对的结果 */
+function casePipeOf(root: IrNode, v: IrVerdict, settled: boolean): CasePipelineIn {
+  const steps = stepsOf(root);
+  const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
+  const f0 = v.fails[0];
+  return {
+    steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: v.n, exact: v.exact, unknown: v.unknown, unsure: settled ? [] : v.unsure, confirmed: settled,
+    ...(f0 ? { firstFail: { sample: f0.sample + 1, step: f0.at ? no.get(f0.at) ?? null : null } } : {}),
+  };
+}
+/**
+ * 搜到的、全都逐字对上的管线写成加密方式：这一页看得出来的（或者本机规则累积下来定了的）直接写结论；
+ * 有这一页分不出的地方：写不确定，原因是分不出什么、再抓什么样的请求能分出来（各句里写了的照写）。步骤照写，规则照第 3 步存本机。
+ * Base64 的写法没定时，记录加密调用也盯浏览器自带的 btoa（入口由调用的地方给）
+ */
+function searchLeadLines(r: NetworkRequestInfo, f: WireField, sl: SearchLead, scripts: RuleScript[]): { lines: HTMLElement[]; settled: boolean } {
+  const { root, verdict: v, samples } = sl;
+  const steps = stepsOf(root);
+  const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
+  const rl = ruleLines(f, r, { root, verdict: v, samples, scripts });
+  const settled = v.confirmed || !!rl.head;
+  let head: HTMLElement;
+  if (settled) head = provHead('ok', '加密方式', '按下面 ' + steps.length + ' 步算：这一页 ' + v.n + ' 个请求算出的值和线上的逐字相同');
+  else {
+    const why = [...(v.unsure.length ? ['这一页分不出：' + v.unsure.join('；')] : []), ...(v.n < 3 ? ['要 3 个以上的请求'] : [])];
+    head = provHead('warn', '加密方式', '不确定', { hint: '这一页 ' + v.n + ' 个请求按下面的步骤算都和线上的逐字相同；' + why.join('；') + '。翻页、换条件、换个接口，让页面多发几个带这个字段的请求，再点这个字段' });
+    if (v.unsure.some((u) => B64_STYLE.test(u))) btoaWanted = f.field;
+  }
+  pipelineOfHead.set(head, casePipeOf(root, v, settled));
+  if (!v.unknown && v.exact === v.n && samples.length < 12) explainsAll.add(head);
+  const box = paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)));
+  Array.from(box.children).forEach((row, i) => { const ev = steps[i]?.ev; if (ev) (row as HTMLElement).title = ev; });
+  const lines: HTMLElement[] = [head, box];
+  const pl = primLine(r);
+  if (pl) lines.push(pl);
+  lines.push(...rl.lines);
+  return { lines, settled };
+}
 
 /**
  * 2026-12-10 未知自定义算法第 2 步（开发流程文档 A4、C3、M5「失败时自动生成断点、源码片段、未知节点；一键复制给开发 AI」）：
@@ -8407,7 +8494,8 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
       lines.push(...xorLeadLines(r, f, xl)); out.replaceChildren(...lines); return;
     }
     // 2026-12-10 第 3 步：这一页合成不出、本机有规则：用规则；对不上的照实写一行，接着走原来的分析
-    const ro = ruleOnlyLines(r, f);
+    const ro = await ruleOnlyLines(r, f);
+    if (seq !== provSeq) return;
     if (ro?.ok) { lines.push(...ro.lines); out.replaceChildren(...lines); return; }
     if (ro) lines.push(...ro.lines);
   }
@@ -8455,8 +8543,10 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     lines.push(l);
   }
   // SM2 的密文：长度跟着明文变，DER 写法里 x、y 最高位是 1 时前面还要补一个 0——长度不同是这个缘故，不是有几条写入路径
+  let lenWarn: HTMLElement | null = null;
   if (new Set(shapes.map((s) => s.shape.split(' · ')[0])).size > 1 && ![...new Set(vals)].slice(0, 20).every((x) => !isBinaryString(x) && !!parseSm2Cipher(x.trim()))) {
-    lines.push(provLine('warn', '同一字段有不止一种长度：可能有不止一条写入路径（例如签名后又被包装函数改写、重试时换了值）。每一种都要对到实际发出的请求，再决定用哪一种'));
+    lenWarn = provLine('warn', '同一字段有不止一种长度：可能有不止一条写入路径（例如签名后又被包装函数改写、重试时换了值）。每一种都要对到实际发出的请求，再决定用哪一种');
+    lines.push(lenWarn);
   }
   // ② 断点时变量的值
   for (const snap of pauseSnaps) {
@@ -8798,6 +8888,8 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   const verdict = await fieldVerdictLines(r, f, prepared, origin, recorded, () => seq === provSeq, (text) => { if (seq === provSeq) verdictPending.textContent = text; }, nat?.why ?? [], wasm);
   if (seq !== provSeq || !verdict) return;
   verdictPending.replaceWith(...verdict);
+  // 2026-12-14 第 5 步：搜到的管线把这一页带它的每个不同的值都逐字算出来了：长度不同是输入长短不同，不是有几条写入路径
+  if (lenWarn && verdict.some((h) => explainsAll.has(h))) { lenWarn.remove(); lines.splice(lines.indexOf(lenWarn), 1); }
 }
 
 /**

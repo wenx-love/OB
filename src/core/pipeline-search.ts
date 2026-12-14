@@ -16,6 +16,7 @@
 import { DIGESTS, hexOf, base64Of, type DigestName } from './algo-kit.js';
 import { runPipeline, verifyPipeline, type IrNode, type IrSample, type IrVerdict } from './algorithm-ir.js';
 import { settleByBtoa } from './btoa-settle.js';
+import { pipelineShape } from './site-rules.js';
 
 /** 记到的一个中间值：key 是它是什么（例如「btoa 第 1 次的实参」），values 和样本一一对应（这次没记到的是 undefined） */
 export interface SearchAnchor { key: string; label: string; values: (string | undefined)[] }
@@ -788,8 +789,66 @@ function asciiNotes(root: IrNode, samples: IrSample[], clocks: (number | undefin
 }
 
 export const CUT_NOTE = '时间到了没搜完：别的写法没有找全，分不出是不是只有这一种';
-/** 这一页还有别的写法也逐字对得上、改一改请求时两种算出来不一样（what：改的是什么，告诉用户再看哪种请求分得出） */
-export const otherWayNote = (what: string): string => '这一页还有别的写法也逐字对得上，' + what + '时两种算出来不一样，分不出是哪一种';
+/**
+ * 这一页还有别的写法也逐字对得上、改一改请求时两种算出来不一样（what：改的是什么，告诉用户再看哪种请求分得出）。
+ * lit：那种写法用到了这条管线没用的脚本字面量（别的密钥、多个字符的分隔符、减去的别的数）：换一页时手里没有它，查不出它还对不对得上（needsScript）
+ */
+export const otherWayNote = (what: string, lit = false): string => '这一页还有别的写法也逐字对得上，' + what + '时两种算出来不一样，分不出是哪一种' + (lit ? OTHER_LIT : '');
+const OTHER_LIT = '（那种写法用到了脚本里别的字面量）';
+/**
+ * 规则换一页再核对时（面板拿那一页的请求再搜一次，看那一页的值能不能把规则里看不出来的地方定下来）：
+ * 这几句要靠写字段的脚本里的字面量、或者要搜全了才查得出（还有别的写法、搜到一半时间到了、写死的还是算出来的、减去的数脚本里有没有）。
+ * 那一页手里没有那些字面量，没查到不等于没有：照旧留着。只有单看值就分得出的那几句，才能因为那一页的值定下来
+ */
+export function needsScript(note: string): boolean {
+  return note.endsWith(OTHER_LIT) || note === CUT_NOTE || note.includes('是写死的，还是从它算出来的') || note.includes('在脚本里没找到');
+}
+/** 管线用到的、要靠脚本字面量才搜得出的：异或的密钥、减去的数、多个字符的分隔符（单个字符的分隔符、别的常量不靠字面量也搜得出） */
+function litsOf(n: IrNode, out = new Set<string>()): Set<string> {
+  if (n.op === 'xor') out.add('k:' + n.key);
+  if (n.op === 'time' && n.minus) out.add('m:' + n.minus);
+  if (n.op === 'const' && n.value.length >= 2 && n.value.length <= 4 && /^[^A-Za-z0-9+/=]+$/.test(n.value)) out.add('s:' + n.value);
+  if ('of' in n) litsOf(n.of, out);
+  if (n.op === 'concat') { if (n.sep.length >= 2) out.add('s:' + n.sep); for (const p of n.parts) litsOf(p, out); }
+  return out;
+}
+/** a 用到的这类字面量 b 都用到了（换一页时把 b 的字面量交给搜索，a 也搜得出来） */
+const litsWithin = (a: IrNode, b: IrNode): boolean => { const B = litsOf(b); return [...litsOf(a)].every((x) => B.has(x)); };
+/** Base64 写法那两句（标准还是 URL 写法、带不带 =；外层的也算，同 btoa-settle.ts）：记到 btoa 就定得下来 */
+const B64_STYLE = /Base64 是标准写法|Base64 带不带 =/;
+/** 候选规则里有单看值就分得出的地方（Base64 写法那两句之外、不靠脚本里的字面量的）：换一页值得用那一页的请求再搜一次 */
+export function worthSearchAgain(ruleUnsure: string[]): boolean {
+  return ruleUnsure.some((u) => !B64_STYLE.test(u) && !needsScript(u));
+}
+/**
+ * 换一页再搜时交给搜索的字面量：规则管线里的异或密钥、减去的数（脚本里没找到的不给）、常量和分隔符——那一页搜得出同一条管线，
+ * 也搜得出只用到这些字面量的别的写法（otherWayNote 不带 lit 的那种，换一页能重新查）。
+ * 常量给了，那一页就不会再记「写死的还是算出来的」：这句要看脚本，规则里有的照旧留着（needsScript）
+ */
+export function ruleLiterals(n: IrNode): string[] {
+  const out: string[] = [];
+  const walk = (x: IrNode): void => {
+    if (x.op === 'xor') out.push(x.key);
+    if (x.op === 'time' && x.minus && !(x.unsure ?? []).some(needsScript)) out.push(String(x.minus));
+    if (x.op === 'const') out.push(x.value);
+    if (x.op === 'concat' && x.sep) out.push(x.sep);
+    if ('of' in x) walk(x.of);
+    if (x.op === 'concat') x.parts.forEach(walk);
+  };
+  walk(n);
+  return [...new Set(out)];
+}
+/**
+ * 那一页搜出来的管线和规则是同一条（逐字都对上、没有认不出的一段）时，当成那一页的管线交给规则（site-rules.ts applyPage）：
+ * 看不出来的几句是那一页的，再加上规则里要靠脚本字面量才查得出、那一页查不了的（needsScript）。不是同一条的：null（照旧拿规则跑）
+ */
+export function pageFromSearch(rule: { pipeline: IrNode; unsure: string[] }, found: { root: IrNode; verdict: IrVerdict; cut?: boolean }): { root: IrNode; verdict: IrVerdict } | null {
+  const v = found.verdict;
+  // 那一页搜到一半时间到了：别的写法没找全，查不了规则里「还有别的写法」那几句，不拿它定
+  if (found.cut || v.unknown || v.exact !== v.n || pipelineShape(found.root) !== pipelineShape(rule.pipeline)) return null;
+  const unsure = [...new Set([...v.unsure, ...rule.unsure.filter(needsScript)])];
+  return { root: found.root, verdict: { ...v, unsure, confirmed: v.confirmed && !unsure.length } };
+}
 /**
  * 把这次请求改一改：换参数的先后、轮换参数的值（排序会变）、换掉参数的值、多一个参数（别的接口参数不一样）、接口路径改最后一段。
  * 接口路径开头那段不改：各次开头一样时「整段路径」和「常量 + 去掉开头一段」分不出，和 XOR 信封一样先用整段、不记（见第 5 步的决定）
@@ -868,9 +927,11 @@ export function searchPipeline(inp: SearchInput): SearchResult | null {
   if (!best) return null;
   if (!best.verdict.unknown) {
     const b0 = best;
-    const what = exacts.slice(1).map((e) => differ(b0.root, b0.clocks, e.root, e.clocks, samples)).find((x) => x !== null);
+    const diffs = exacts.slice(1).map((e) => ({ root: e.root, what: differ(b0.root, b0.clocks, e.root, e.clocks, samples) })).filter((x): x is { root: IrNode; what: string } => x.what !== null);
+    // 哪一种用到了这条没用的脚本字面量：换一页时查不了（needsScript）
+    const lit = diffs.some((x) => !litsWithin(x.root, b0.root));
     // 搜到一半时间到了：别的写法可能没找全，上面这一项查不全
-    const notes = [...(what ? [otherWayNote(what)] : []), ...(c.cut ? [CUT_NOTE] : [])];
+    const notes = [...(diffs.length ? [otherWayNote(diffs[0].what, lit)] : []), ...(c.cut ? [CUT_NOTE] : [])];
     if (notes.length) {
       const root = attach(b0.root, notes);
       best = { root, clocks: b0.clocks, verdict: verifyPipeline(root, samples, { clock: (_, i) => b0.clocks[i] }) };
