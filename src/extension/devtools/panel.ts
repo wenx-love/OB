@@ -56,7 +56,7 @@ import { verifyPipeline, stepsOf, stepText, type IrNode, type IrSample } from '.
 import { envelopePipeline } from '../../core/algorithm-synthesis.js';
 import { buildEvidenceCase, type CaseLineIn, type CasePipelineIn, type CaseRequestIn } from '../../core/evidence-case.js';
 import { devBrief } from '../../core/dev-brief.js';
-import { settleByBtoa } from '../../core/btoa-settle.js';
+import { settleByBtoa, settleRuleByBtoa } from '../../core/btoa-settle.js';
 import { pythonCode, fetchCode, copyHeaders, type CopyRequestIn } from '../../core/request-code.js';
 import { pipelineFromCall, pipelineFromMatch, pipelineFormula, type DigestStd } from '../../core/digest-pipeline.js';
 import type { DigestCall } from '../../core/digest-inputs.js';
@@ -7707,13 +7707,13 @@ function primLine(r: NetworkRequestInfo): HTMLElement | null {
   const short = (s: string): string => JSON.stringify(s.length > 24 ? s.slice(0, 24) : s).replace(/"$/, s.length > 24 ? '…"' : '"');
   const one = (c: CallRecordRow): string => {
     const a = c.args.find((x) => x.frame === 0 && x.arg === 0 && typeof x.s === 'string');
-    const how = c.what === 'sort' && c.argc === 0 ? '（没传比较函数：按字典序）' : '';
+    const how = c.what === 'sort' && c.argc === 0 ? '（没传比较函数：按字典序）' : c.what === 'random' ? '（随机数）' : '';
     return c.label + (a?.s !== undefined ? '(' + short(a.s) + ')' : '') + how;
   };
   const parts: { text: string; n: number }[] = [];
   for (const c of group) {
     const t = one(c), prev = parts[parts.length - 1];
-    if (prev && prev.text.split('(')[0] === t.split('(')[0] && c.what !== 'btoa' && c.what !== 'join') prev.n++;
+    if (prev && prev.text.split('(')[0] === t.split('(')[0] && c.what !== 'btoa' && c.what !== 'atob' && c.what !== 'join') prev.n++;
     else parts.push({ text: t, n: 1 });
   }
   // 记录器同一次里一个函数记到 4 次就不再记（逐个字符的循环）
@@ -7825,18 +7825,39 @@ function ruleOnlyLines(r: NetworkRequestInfo, f: WireField): { ok: boolean; line
     const s = envelopeSampleOf(x, f, val);
     if (s) { samples.push({ ...s, ...(raw(x) !== undefined ? { raw: raw(x) } : {}) }); seen.add(val); }
   }
-  const rl = ruleLines(f, r, { samples, scripts: [] });
-  const rv = rl.ruleVerdict, run = rl.run, rule = rl.rule;
-  if (!rv || !run || !rule) return null;
+  // 2026-12-10 第 4 步收尾：候选规则里 Base64 的写法还没定：和这一页合成出管线时一样，看记录加密调用记到的、交给浏览器自带 btoa 的串。
+  // 定下来的管线当成这一页的管线交给规则那一行（和规则是同一条管线：规则照第 3 步升成定了）
+  const b64Open = (u: string[]): boolean => u.some((x) => /Base64/.test(x));
+  let page: RulePage = { samples, scripts: [] };
+  if (rule0.status === 'candidate' && b64Open(rule0.unsure)) {
+    const st = settleRuleByBtoa(rule0.pipeline, samples, btoaArgs());
+    if (st) page = { root: st.root, verdict: st.verdict, samples, scripts: [] };
+  }
+  const rl = ruleLines(f, r, page);
+  // 规则跑过一遍的（这一页没有定下来的管线，或者定下来的和规则不是同一条）照规则的写；否则照定下来的写
+  const root = rl.run?.root ?? page.root, rv = rl.ruleVerdict ?? page.verdict, rule = rl.rule;
+  if (!rv || !root || !rule) return null;
   if (rv.exact !== rv.n || rv.unknown) return { ok: false, lines: rl.lines };
-  const steps = stepsOf(run.root);
+  const steps = stepsOf(root);
   const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
   const cand = rule.status === 'candidate';
   const head = cand
     ? provHead('info', '加密方式', '按本机存的规则（第 ' + rule.version + ' 版）算：这一页 ' + rv.n + ' 个请求都对上了', { hint: '规则还没定：' + rule.unsure.join('；') })
     : provHead('ok', '加密方式', '按本机存的规则（第 ' + rule.version + ' 版）算：' + steps.length + ' 步，这一页 ' + rv.n + ' 个请求算出的值和线上的逐字相同');
   pipelineOfHead.set(head, { steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: rv.n, exact: rv.exact, unknown: false, unsure: cand ? rule.unsure : [], confirmed: !cand });
-  return { ok: true, lines: [head, paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no))), ...rl.lines] };
+  const lines: HTMLElement[] = [head, paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)))];
+  const pl = primLine(r);
+  if (pl) lines.push(pl);
+  // 规则里 Base64 的写法还没定：记录加密调用时也盯浏览器自带的 btoa（同 pipelineLines）。写这个字段的函数这一页没找（没有合成），
+  // 上次点别的字段留下的起点不用：btoa 在全局盯
+  if (cand && b64Open(rule.unsure)) {
+    btoaWanted = f.field;
+    if (traceSeedsFor && traceSeedsFor.field !== f.field) traceSeedsFor = null;
+    const how = '让页面再发一个带这个字段的请求，再点这个字段：页面把这一步的字节交给浏览器自带的 btoa 时，Base64 的写法就定下来了';
+    if (callRec.active) lines.push(provLine('info', '正在记录加密调用：' + how));
+    else lines.push(actionLink('要定 Base64 的写法：点这里开始记录加密调用，' + how, '在浏览器自带的 btoa 上记录页面交给它的串（只读，不改页面）', () => { void startCallRecording(); }));
+  }
+  return { ok: true, lines: [...lines, ...rl.lines] };
 }
 
 /** 管线那一行 → 它的步骤和验证结果（证据包用） */

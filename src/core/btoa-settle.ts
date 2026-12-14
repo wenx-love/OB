@@ -9,8 +9,9 @@
  * 只定这一步自己的写法。btoa 之后页面要是还改了字符（比如 + 换成 -），那是另外一步：这一页的值里没有这些字符就看不出来，
  * 以后的请求里出现时，整条核对会对不上（规则照实写对不上），不会当成定了的。
  */
-import type { IrNode, IrSample } from './algorithm-ir.js';
-import { runPipeline } from './algorithm-ir.js';
+import type { IrNode, IrSample, IrVerdict } from './algorithm-ir.js';
+import { runPipeline, verifyPipeline } from './algorithm-ir.js';
+import { ruleRun } from './site-rules.js';
 
 /** 字节按每个字节一个字符写成字符串（btoa 收的就是这种） */
 function latin1(x: string, utf8: boolean): string | null {
@@ -81,4 +82,21 @@ export function settleByBtoa(root: IrNode, samples: IrSample[], clocks: (number 
     seen.forEach((i) => hit.add(i));
   }
   return steps ? { root: out, steps, samples: [...hit].sort((a, b) => a - b) } : null;
+}
+
+/**
+ * 2026-12-10 第 4 步收尾：这一页合成不出管线、只能用本机存的候选规则时，同样用 btoa 定规则里没定的 Base64 写法。
+ * 用规则的管线在这一页跑（时间那一步换成这一页推回的运行时偏移，core/site-rules.ts 的 ruleRun），算出这一步交给 Base64 的字节，
+ * 和 btoa 收到的一样就定这一步；定了以后这一页的请求还要全部逐字对上。
+ * 返回定下来的管线和它在这一页的核对结果（调用方当成这一页的管线交给 applyPage：和规则是同一条管线，规则照第 3 步升级）；定不了时 null
+ */
+export function settleRuleByBtoa(pipeline: IrNode, samples: IrSample[], btoaArgs: string[]): { root: IrNode; verdict: IrVerdict } | null {
+  if (!btoaArgs.length || !samples.length) return null;
+  const run = ruleRun(pipeline, samples);
+  // 各请求推回的运行时偏移差了 5 秒以上：规则的时间那一步对不上这一页（面板的 ruleLines 同样按 5 秒）
+  if (run.skew > 5000) return null;
+  const st = settleByBtoa(run.root, samples, run.clocks, btoaArgs);
+  if (!st) return null;
+  const verdict = verifyPipeline(st.root, samples, { clock: (_, i) => run.clocks[i] });
+  return verdict.exact === verdict.n && !verdict.unknown ? { root: st.root, verdict } : null;
 }

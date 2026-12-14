@@ -206,6 +206,12 @@ export const PRIMS: { what: string; expr: string; label: string }[] = [
   { what: 'encodeURIComponent', expr: 'encodeURIComponent', label: 'encodeURIComponent' },
   { what: 'fromCharCode', expr: 'String.fromCharCode', label: 'String.fromCharCode' },
   { what: 'charCodeAt', expr: 'String.prototype.charCodeAt', label: 'String.prototype.charCodeAt' },
+  // 2026-12-10 第 4 步收尾：开发流程文档 A3 列的另外几个（解码一侧、旧的 escape；Math.random 只看调没调，用来判断值里有没有随机数）
+  { what: 'atob', expr: 'atob', label: 'atob' },
+  { what: 'decodeURIComponent', expr: 'decodeURIComponent', label: 'decodeURIComponent' },
+  { what: 'escape', expr: 'escape', label: 'escape' },
+  { what: 'unescape', expr: 'unescape', label: 'unescape' },
+  { what: 'random', expr: 'Math.random', label: 'Math.random' },
 ];
 const PRIM_PER_CALL = 4;
 /** 写字段的函数一直没返回（抛了异常）时，最多记这么多条就都撤掉 */
@@ -913,17 +919,18 @@ export class CallRecorder {
     if (!callFrameId || this.pbps.size) return;
     this.primCount.clear();
     this.primRows = 0;
-    for (let i = 0; i < PRIMS.length; i++) {
+    // 页面停在写字段的函数入口等着：各个原语一起下（一个一个下，13 个要多停几十毫秒）
+    await Promise.all(PRIMS.map(async (pr, i) => {
       try {
-        const r = await this.send('Debugger.evaluateOnCallFrame', { callFrameId, expression: PRIMS[i].expr, throwOnSideEffect: true, silent: true, objectGroup: GROUP });
+        const r = await this.send('Debugger.evaluateOnCallFrame', { callFrameId, expression: pr.expr, throwOnSideEffect: true, silent: true, objectGroup: GROUP });
         const o = r?.result;
-        if (r?.exceptionDetails || !o?.objectId || o.type !== 'function') continue;
+        if (r?.exceptionDetails || !o?.objectId || o.type !== 'function') return;
         const loc = await this.locationOf(o.objectId);
         const bp = await this.send('Debugger.setBreakpointOnFunctionCall', { objectId: o.objectId });
         const id = String(bp?.breakpointId ?? '');
         if (id) this.pbps.set(id, { prim: i, native: !loc });
       } catch { /* 这一个不记 */ }
-    }
+    }));
     void this.send('Runtime.releaseObjectGroup', { objectGroup: GROUP }).catch(() => undefined);
   }
 
