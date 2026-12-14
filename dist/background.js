@@ -2016,8 +2016,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const list = Array.isArray(p?.associatedCookies) ? p.associatedCookies : [];
     const cookies = list.filter((c) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length) && !c.cookie.httpOnly).slice(0, 60).map((c) => ({ name: String(c.cookie.name), value: String(c.cookie.value ?? "").slice(0, 4096) }));
     const httpOnly = list.filter((c) => c && c.cookie && c.cookie.httpOnly && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).slice(0, 60).map((c) => String(c.cookie.name));
+    const httpOnlyAt = list.filter((c) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).map((c, i) => c.cookie.httpOnly ? i : -1).filter((i) => i >= 0).slice(0, 60);
     const sent = Object.entries(p?.headers ?? {}).filter(([k]) => k && !k.startsWith(":") && k.toLowerCase() !== "cookie").slice(0, 80).map(([name, value]) => ({ name, value: String(value).slice(0, 8192) }));
-    if (p?.requestId && (cookies.length || httpOnly.length || sent.length)) emit(tabId, { type: "debugger-event", event: { kind: "network-request-extra", requestId: String(p.requestId), cookies, ...httpOnly.length ? { httpOnly } : {}, ...sent.length ? { headers: sent } : {} } });
+    if (p?.requestId && (cookies.length || httpOnly.length || sent.length)) emit(tabId, { type: "debugger-event", event: { kind: "network-request-extra", requestId: String(p.requestId), cookies, ...httpOnly.length ? { httpOnly, httpOnlyAt } : {}, ...sent.length ? { headers: sent } : {} } });
     const dm = p?.requestId ? reqMetaOf(tabId).get(String(p.requestId)) : void 0;
     if (p?.requestId && (!dm || dm.type === "Document") && !roundDone.has(tabId + "|" + String(p.requestId))) {
       const h = p.headers ?? {};
@@ -4113,7 +4114,8 @@ async function handlePanelCommand(msg, port) {
       case "network-get-cookies": {
         try {
           const r = await sendCommand(msg.tabId, "Network.getCookies", { urls: [msg.url] });
-          const cookies = (Array.isArray(r?.cookies) ? r.cookies : []).map((c) => ({ name: String(c?.name ?? ""), value: String(c?.value ?? ""), httpOnly: !!c?.httpOnly }));
+          const list = (Array.isArray(r?.cookies) ? r.cookies : []).slice().sort((a, b) => String(b?.path ?? "").length - String(a?.path ?? "").length);
+          const cookies = list.map((c) => ({ name: String(c?.name ?? ""), value: String(c?.value ?? ""), httpOnly: !!c?.httpOnly }));
           port.postMessage({ type: "breakpoint-response", requestId: msg.requestId, ok: true, data: { cookies } });
         } catch (e) {
           port.postMessage({ type: "breakpoint-response", requestId: msg.requestId, ok: false, error: String(e?.message ?? e) });

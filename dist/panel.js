@@ -18359,7 +18359,7 @@ function devBrief(c) {
   out.push(list(c.panelLines.filter((l) => !l.code).map((l) => l.text)));
   return out.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
 }
-function latin1(x, utf8) {
+function latin1$1(x, utf8) {
   if (!utf8) {
     for (let i = 0; i < x.length; i++) if (x.charCodeAt(i) > 255) return null;
     return x;
@@ -18400,7 +18400,7 @@ function settleByBtoa(root, samples, clocks, btoaArgs2) {
       if ("error" in r) return;
       const x = r.trace.get(b.of);
       if (x === void 0) return;
-      const bytes = latin1(x, b.utf8);
+      const bytes = latin1$1(x, b.utf8);
       if (bytes !== null && bytes.length > 0 && given.has(bytes)) seen.push(i);
     });
     if (!seen.length) continue;
@@ -18617,11 +18617,85 @@ function splitForm(q) {
   });
   return again.every((x) => x !== null) && again.join("&") === q ? out : null;
 }
-function pyDict(items, more = []) {
+function pyDictExpr(items, more = []) {
   if (!items.length && !more.length) return "{}";
-  const lines = items.map(([k, v]) => "    " + pyStr(k) + ": " + pyStr(v));
+  const lines = items.map(([k, v]) => "    " + pyStr(k) + ": " + v);
   const body = lines.join(",\n") + (lines.length && more.length ? "," : "") + (more.length ? (lines.length ? "\n" : "") + more.map((m) => "    " + m).join("\n") : "");
   return "{\n" + body + "\n}";
+}
+function pyDict(items, more = []) {
+  return pyDictExpr(items.map(([k, v]) => [k, pyStr(v)]), more);
+}
+function wellFormed$1(s) {
+  return s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "�");
+}
+const CP1252 = "€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ";
+const CP1252_BYTE = new Map(Array.from(CP1252, (c, i) => [c.charCodeAt(0), 128 + i]));
+function headerBytes(v) {
+  const out = [];
+  for (const ch of v) {
+    const c = ch.codePointAt(0);
+    if (c <= 255) out.push(c);
+    else if (CP1252_BYTE.has(c)) out.push(CP1252_BYTE.get(c));
+    else for (const b of new TextEncoder().encode(ch)) out.push(b);
+  }
+  return out;
+}
+const latin1 = (bytes) => {
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return s;
+};
+const utf8Of = (bytes) => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes));
+  } catch {
+    return null;
+  }
+};
+function headerValueBytes(v) {
+  const b = headerBytes(v.replace(/^[ \t]+|[ \t]+$/g, ""));
+  return b.some((x) => x === 0 || x === 10 || x === 13) ? null : b;
+}
+function pyHeaderValue(bytes) {
+  if (bytes[0] === 11 || bytes[0] === 12) return null;
+  const s = latin1(bytes);
+  const ascii2 = bytes.every((b) => b < 128);
+  if (ascii2 && !(bytes[0] >= 28 && bytes[0] <= 31)) return pyStr(s);
+  const u8 = ascii2 ? null : utf8Of(bytes);
+  return u8 !== null ? pyStr(u8) + '.encode("utf-8")' : pyBytes(s);
+}
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+function urlRewrite(url) {
+  const m = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*([^#]*)/i.exec(url);
+  if (!m) return null;
+  const target = m[1].endsWith("?") && m[1].indexOf("?") === m[1].length - 1 ? m[1].slice(0, -1) : m[1];
+  const bad = /%(?![0-9A-Fa-f]{2})|%[0-9A-Fa-f]{2}|[^A-Za-z0-9\-._~!$&'()*+,;=:@/?%]/g;
+  for (let x = bad.exec(target); x; x = bad.exec(target)) {
+    const t = x[0];
+    if (t === "%") return target.slice(x.index, x.index + 6) + " 会发成 %25" + target.slice(x.index + 1, x.index + 6);
+    if (t.startsWith("%")) {
+      const c = String.fromCharCode(parseInt(t.slice(1), 16));
+      if (/[A-Za-z0-9\-._~]/.test(c)) return t + " 会发成 " + c;
+      if (t !== t.toUpperCase()) return t + " 会发成 " + t.toUpperCase();
+      continue;
+    }
+    return t + " 会发成 " + Array.from(new TextEncoder().encode(t), (b) => "%" + b.toString(16).toUpperCase().padStart(2, "0")).join("");
+  }
+  if (/(^|\/)\.\.?(\/|\?|$)/.test(target.split("?")[0])) return "路径里的 . 和 .. 会被去掉";
+  return null;
+}
+function urlLost(url) {
+  const m = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*([^#]*)/i.exec(url);
+  if (!m) return null;
+  const target = m[1];
+  const notes = [];
+  if (target.startsWith("//")) notes.push("路径开头的 // 会发成一个 /");
+  if (target.endsWith("?") && target.indexOf("?") === target.length - 1) notes.push("结尾单独的 ? 会被去掉");
+  return notes.length ? notes.join("，") : null;
+}
+function asciiUrl(url) {
+  return url.replace(/[^\x21-\x7e]/gu, (ch) => Array.from(new TextEncoder().encode(wellFormed$1(ch)), (b) => "%" + b.toString(16).toUpperCase().padStart(2, "0")).join(""));
 }
 const PY_SKIP = /* @__PURE__ */ new Set(["cookie", "host", "content-length", "accept-encoding"]);
 const byName = (a, b) => {
@@ -18632,20 +18706,42 @@ function pythonCode(r) {
   const L = [];
   const args = [];
   let useJson = false;
-  const headers = r.headers.filter((h) => !h.name.startsWith(":") && !PY_SKIP.has(h.name.toLowerCase())).sort(byName);
-  if (headers.length) {
-    L.push("headers = " + pyDict(headers.map((h) => [h.name, h.value])));
-    args.push("headers=headers");
+  const hs = [];
+  for (const h of [...r.headers].sort(byName)) {
+    if (h.name.startsWith(":") || PY_SKIP.has(h.name.toLowerCase())) continue;
+    const okName = HEADER_NAME.test(h.name);
+    const b = okName ? headerValueBytes(h.value) : null;
+    const v = b ? pyHeaderValue(b) : null;
+    if (v !== null) hs.push([h.name, v]);
+    else L.push("# 请求头 " + pyStr(h.name) + (!okName ? " 的名字不合规矩" : b ? " 的值开头是 \\v 或 \\f" : " 的值里有换行或 NUL") + "，requests 发不了，没写");
   }
   const noValue = r.cookiesWithoutValue ?? [];
-  if (r.cookies.length || noValue.length) {
+  const names = r.cookies.map((c) => c.name);
+  const dup = new Set(names).size < names.length;
+  const nameless = names.includes("");
+  const wide = r.cookies.some((c) => /[^\x20-\x7e]/.test(c.name + c.value));
+  const asLine = dup || nameless || wide;
+  if (asLine) {
+    const line = wellFormed$1(r.cookies.map((c) => c.name === "" ? c.value : c.name + "=" + c.value).join("; "));
+    hs.push(["Cookie", /[^\x00-\x7f]/.test(line) ? pyStr(line) + '.encode("utf-8")' : pyStr(line)]);
+    hs.sort((a, b) => byName({ name: a[0] }, { name: b[0] }));
+    L.push("# Cookie 照浏览器发的那一行写成请求头：" + (dup ? "有同名的，写成字典会只剩一个" : nameless ? "有没有名字的，写成字典会多出一个 =" : "值里有 ASCII 以外的字符，写成字典 requests 会发错"));
+    if (noValue.length) L.push("# Cookie 里还有 HttpOnly 的 " + noValue.join("、") + "，这次没取到值（先点「连接」再复制，或者从浏览器里抄）");
+  }
+  if (hs.length) {
+    L.push("headers = " + pyDictExpr(hs));
+    args.push("headers=headers");
+  }
+  if (!asLine && (r.cookies.length || noValue.length)) {
     const notes = noValue.map((n) => "# " + pyStr(n) + ': "",  # HttpOnly 的 Cookie，这次没取到值（先点「连接」再复制，或者从浏览器里抄）');
     L.push("cookies = " + pyDict(r.cookies.map((c) => [c.name, c.value]), notes));
     args.push("cookies=cookies");
   }
-  const noHash2 = r.url.split("#")[0];
+  const noHash2 = asciiUrl(r.url.split("#")[0]);
+  const rewrite = urlRewrite(noHash2);
+  const lost = urlLost(noHash2);
   const qi = noHash2.indexOf("?");
-  const params = qi >= 0 ? splitForm(noHash2.slice(qi + 1)) : null;
+  const params = rewrite === null && qi >= 0 ? splitForm(noHash2.slice(qi + 1)) : null;
   const url = params ? noHash2.slice(0, qi) : noHash2;
   if (params) {
     L.push("params = " + pyDict(params));
@@ -18653,21 +18749,22 @@ function pythonCode(r) {
   }
   const method = r.method.toUpperCase();
   const sends = method !== "GET" && method !== "HEAD";
-  if (r.truncated && sends && (r.body === void 0 || r.body === "")) L.push("# 这个请求带着正文，面板没有记下（太大）：下面没有写 data");
-  if (r.body !== void 0 && r.body !== "" && sends) {
+  const body = r.body === void 0 || r.binary ? r.body : wellFormed$1(r.body);
+  if (r.truncated && sends && (body === void 0 || body === "")) L.push("# 这个请求带着正文，面板没有记下（太大）：下面没有写 data");
+  if (body !== void 0 && body !== "" && sends) {
     if (r.truncated) L.push("# 正文太长，面板只存了前一部分：下面的 data 不完整");
     const ct = (r.headers.find((h) => h.name.toLowerCase() === "content-type")?.value ?? "").toLowerCase();
-    const json = !r.binary && /json/.test(ct) ? jsonPy(r.body) : null;
-    const form = !r.binary && json === null && /x-www-form-urlencoded/.test(ct) ? splitForm(r.body) : null;
+    const json = !r.binary && /json/.test(ct) ? jsonPy(body) : null;
+    const form = !r.binary && json === null && /x-www-form-urlencoded/.test(ct) ? splitForm(body) : null;
     if (r.binary) {
-      L.push("data = " + pyBytes(r.body));
+      L.push("data = " + pyBytes(body));
       args.push("data=data");
-    } else if (json && json.compact === r.body) {
+    } else if (json && json.compact === body) {
       L.push("data = " + json.literal);
       L.push('data = json.dumps(data, ensure_ascii=False, separators=(",", ":"))');
       args.push('data=data.encode("utf-8")');
       useJson = true;
-    } else if (json && json.ascii === r.body) {
+    } else if (json && json.ascii === body) {
       L.push("data = " + json.literal);
       args.push("json=data");
     } else if (form) {
@@ -18675,15 +18772,26 @@ function pythonCode(r) {
       args.push("data=data");
     } else {
       if (json) L.push("# 正文照原样发：写成字典再用 json.dumps 转回去和原来的不一样（空格、转义、数字的写法）");
-      L.push("data = " + pyStr(r.body));
-      args.push(/[^\x00-\x7f]/.test(r.body) ? 'data=data.encode("utf-8")' : "data=data");
+      L.push("data = " + pyStr(body));
+      args.push(/[^\x00-\x7f]/.test(body) ? 'data=data.encode("utf-8")' : "data=data");
     }
   }
-  const simple = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"].includes(method);
-  const call = simple ? "requests." + method.toLowerCase() + "(" + pyStr(url, "'") : "requests.request(" + pyStr(method, "'") + ", " + pyStr(url, "'");
-  L.push("response = " + call + (args.length ? ", " + args.join(", ") : "") + ")");
+  if (lost) L.push("# 这个地址 requests 发不出原样：" + lost);
+  if (rewrite === null) {
+    const simple = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"].includes(method);
+    const call = simple ? "requests." + method.toLowerCase() + "(" + pyStr(url, "'") : "requests.request(" + pyStr(method, "'") + ", " + pyStr(url, "'");
+    L.push("response = " + call + (args.length ? ", " + args.join(", ") : "") + ")");
+  } else {
+    L.push("url = " + pyStr(url, "'"));
+    L.push("# requests 发之前会改写这个地址（" + rewrite + "），和浏览器发的不一样：先照常准备好请求，再把地址换回原样，并让 urllib3 不再转义");
+    L.push("urllib3.util.url._encode_invalid_chars = lambda component, *args, **kwargs: component");
+    L.push("session = requests.Session()");
+    L.push("prepared = session.prepare_request(requests.Request(" + pyStr(method, "'") + ", url" + (args.length ? ", " + args.join(", ") : "") + "))");
+    L.push("prepared.url = url");
+    L.push("response = session.send(prepared)");
+  }
   L.push("", "#如果返回的是JSON格式的", "print(response.json())", "# 如果返回的不是JSON格式的", "print(response.text)", "");
-  return [...useJson ? ["import json", ""] : [], "import requests", "", "", ...L].join("\n");
+  return [...useJson ? ["import json", ""] : [], "import requests", ...rewrite === null ? [] : ["import urllib3.util.url"], "", "", ...L].join("\n");
 }
 const FETCH_SKIP = /* @__PURE__ */ new Set([
   "accept-charset",
@@ -18709,18 +18817,27 @@ const FETCH_SKIP = /* @__PURE__ */ new Set([
   "via",
   "user-agent"
 ]);
+const jsByteStr = (s) => JSON.stringify(s).replace(/[\u007f-ÿ]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 function fetchCode(r) {
   const method = r.method.toUpperCase();
   const url = r.url.split("#")[0];
-  const headers = r.headers.map((h) => ({ name: h.name.toLowerCase(), value: h.value })).filter((h) => !h.name.startsWith(":") && !h.name.startsWith("sec-") && !h.name.startsWith("proxy-") && !FETCH_SKIP.has(h.name)).sort(byName);
+  const notes = [];
+  const headers = [];
+  for (const h of [...r.headers].sort(byName)) {
+    const name = h.name.toLowerCase();
+    if (name.startsWith(":") || name.startsWith("sec-") || name.startsWith("proxy-") || FETCH_SKIP.has(name)) continue;
+    const b = HEADER_NAME.test(name) ? headerValueBytes(h.value) : null;
+    if (b) headers.push({ name, value: latin1(b) });
+    else notes.push("// 请求头 " + JSON.stringify(name) + (HEADER_NAME.test(name) ? " 的值里有换行或 NUL" : " 的名字不合规矩") + "，fetch 发不了，没写");
+  }
   const referrer = r.headers.find((h) => h.name.toLowerCase() === "referer")?.value;
   const hasBody = r.body !== void 0 && r.body !== "" && method !== "GET" && method !== "HEAD";
   const body = !hasBody ? "null" : r.binary ? "new Uint8Array([" + Array.from(r.body, (c) => c.charCodeAt(0) & 255).join(", ") + "])" : JSON.stringify(r.body);
-  const L = [];
+  const L = [...notes];
   if (hasBody && r.truncated) L.push("// 正文太长，面板只存了前一部分：下面的 body 不完整");
   else if (r.truncated && method !== "GET" && method !== "HEAD") L.push("// 这个请求带着正文，面板没有记下（太大）：下面的 body 是 null");
   L.push("fetch(" + JSON.stringify(url) + ", {");
-  L.push(headers.length ? '  "headers": {\n' + headers.map((h) => "    " + JSON.stringify(h.name) + ": " + JSON.stringify(h.value)).join(",\n") + "\n  }," : '  "headers": {},');
+  L.push(headers.length ? '  "headers": {\n' + headers.map((h) => "    " + JSON.stringify(h.name) + ": " + jsByteStr(h.value)).join(",\n") + "\n  }," : '  "headers": {},');
   if (referrer) L.push('  "referrer": ' + JSON.stringify(referrer) + ",");
   L.push('  "body": ' + body + ",");
   L.push('  "method": ' + JSON.stringify(method) + ",");
@@ -25184,16 +25301,19 @@ function scheduleRequests() {
 }
 reqFilterEl?.addEventListener("input", () => renderRequestList());
 const pendingCookies = /* @__PURE__ */ new Map();
-function onRequestCookies(requestId, cookies, httpOnly, headers) {
+function onRequestCookies(requestId, cookies, httpOnly, headers, httpOnlyAt) {
   const r = requests.find((x) => x.requestId === requestId);
   if (r) {
     if (headers?.length) r.sentHeaders = headers;
     if (cookies.length) r.cookies = cookies;
-    if (httpOnly?.length) r.httpOnlyCookies = httpOnly;
+    if (httpOnly?.length) {
+      r.httpOnlyCookies = httpOnly;
+      r.httpOnlyAt = httpOnlyAt;
+    }
     if ((cookies.length || httpOnly?.length) && reqSelected === requestId) renderRequestDetail(r);
     return;
   }
-  pendingCookies.set(requestId, { cookies, ...httpOnly?.length ? { httpOnly } : {}, ...headers?.length ? { headers } : {} });
+  pendingCookies.set(requestId, { cookies, ...httpOnly?.length ? { httpOnly } : {}, ...headers?.length ? { headers } : {}, ...httpOnlyAt?.length ? { httpOnlyAt } : {} });
   if (pendingCookies.size > 200) pendingCookies.delete(pendingCookies.keys().next().value);
 }
 const redirectOf = /* @__PURE__ */ new WeakMap();
@@ -25210,7 +25330,10 @@ function onNetworkRequest(r) {
   const ck = pendingCookies.get(r.requestId);
   if (ck) {
     if (ck.cookies.length) r.cookies = ck.cookies;
-    if (ck.httpOnly?.length) r.httpOnlyCookies = ck.httpOnly;
+    if (ck.httpOnly?.length) {
+      r.httpOnlyCookies = ck.httpOnly;
+      r.httpOnlyAt = ck.httpOnlyAt;
+    }
     if (ck.headers?.length) r.sentHeaders = ck.headers;
     pendingCookies.delete(r.requestId);
   }
@@ -32713,16 +32836,33 @@ function showRequestMenu(e, r) {
   showContextMenuAt(e);
 }
 async function copyInputOf(r, withCookies) {
-  const cookies = [...r.cookies ?? []];
+  const plain = r.cookies ?? [];
+  let cookies = [...plain];
   const missing = [];
-  const httpOnly = (r.httpOnlyCookies ?? []).filter((n) => !cookies.some((c) => c.name === n));
+  const httpOnly = r.httpOnlyCookies ?? [];
   if (withCookies && httpOnly.length) {
     const got = rtStatus === "connected" ? await bpRequest({ type: "network-get-cookies", url: r.url }) : null;
     const jar = got?.ok && Array.isArray(got.data?.cookies) ? got.data.cookies : [];
-    for (const n of httpOnly) {
-      const c = jar.find((x) => x.name === n);
-      if (c) cookies.push({ name: n, value: c.value });
-      else missing.push(n);
+    const seen = /* @__PURE__ */ new Map();
+    const vals = httpOnly.map((n) => {
+      const k = seen.get(n) ?? 0;
+      seen.set(n, k + 1);
+      const c = jar.filter((x) => x.name === n && x.httpOnly !== false)[k];
+      if (!c) missing.push(n);
+      return c ? { name: n, value: c.value } : null;
+    });
+    const at = r.httpOnlyAt;
+    const total = plain.length + httpOnly.length;
+    if (at && at.length === httpOnly.length && new Set(at).size === at.length && at.every((i) => i >= 0 && i < total)) {
+      const slot = new Map(at.map((i, k) => [i, k]));
+      cookies = [];
+      for (let i = 0, p = 0; i < total; i++) {
+        const k = slot.get(i);
+        if (k === void 0) cookies.push(plain[p++]);
+        else if (vals[k]) cookies.push(vals[k]);
+      }
+    } else {
+      for (const v of vals) if (v) cookies.push(v);
     }
   }
   let body = r.postData, truncated = !!r.postDataTruncated;
@@ -33501,7 +33641,7 @@ function handleDebuggerEvent(msg) {
       break;
     }
     case "network-request-extra": {
-      onRequestCookies(ev.requestId, ev.cookies, ev.httpOnly, ev.headers);
+      onRequestCookies(ev.requestId, ev.cookies, ev.httpOnly, ev.headers, ev.httpOnlyAt);
       break;
     }
     case "network-response": {
