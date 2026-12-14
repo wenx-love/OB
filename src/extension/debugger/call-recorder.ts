@@ -1264,7 +1264,8 @@ export class CallRecorder {
     if (!plan || frames.length < 2) return;
     const added: CallRecordClimbed[] = [];
     for (let i = 1; i < Math.min(frames.length, CLIMB_FRAMES + 1); i++) {
-      if (this.climbs >= CLIMB_MAX || plan.points.length >= POINTS_MAX) break;
+      // 停止记录了（stop 已经把当时的断点撤掉）：不再下新的，免得留下撤不掉的断点
+      if (!this.active || this.climbs >= CLIMB_MAX || plan.points.length >= POINTS_MAX) break;
       const fr = frames[i];
       const loc = fr?.location;
       const url = String(fr?.url ?? '');
@@ -1277,6 +1278,7 @@ export class CallRecorder {
         const at = { lineNumber: Number(loc.lineNumber ?? 0), columnNumber: Number(loc.columnNumber ?? 0) };
         const got = await this.send('Debugger.getPossibleBreakpoints', { start: { scriptId: String(loc.scriptId), ...at }, restrictToFunction: true });
         const rets: any[] = (Array.isArray(got?.locations) ? got.locations : []).filter((l: any) => l.type === 'return');
+        if (!this.active) break;
         if (!rets.length) continue;
         const index = plan.points.length;
         const label = '调用它的函数 ' + (String(fr.functionName ?? '') || '(匿名函数)');
@@ -1290,6 +1292,7 @@ export class CallRecorder {
             const byUrl = !!point.url;
             const b = byUrl ? await this.send('Debugger.setBreakpointByUrl', { url: point.url, ...pos }) : await this.send('Debugger.setBreakpoint', { location: { scriptId: point.scriptId, ...pos } });
             const id = String(b?.breakpointId ?? '');
+            if (id && !this.active) { void this.send('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined); continue; }
             if (id) { this.bps.set(id, { point: index, role: 'return', byUrl }); ok = true; }
           } catch { /* 这一处已经有断点（它本来就在记录） */ }
         }
