@@ -63,7 +63,8 @@ export function pipelineFromMatch(parts: MatchPart[], std: DigestStd): IrNode | 
  * 不是「摘要（常量、字段连起来）」这种形状时 null
  */
 export function pipelineFormula(root: IrNode): string | null {
-  if (root.op !== 'digest') return null;
+  // 2026-12-14（match/1）：按 UTF-16 转字节的、常量改过的写不成 MD5(…) 这种公式（会被当成标准的），不写，照步骤列
+  if (root.op !== 'digest' || root.enc || root.swap?.length) return null;
   const parts = root.of.op === 'concat' && root.of.sep === '' ? root.of.parts : [root.of];
   const text: string[] = [];
   for (const p of parts) {

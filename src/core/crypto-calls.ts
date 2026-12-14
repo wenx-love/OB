@@ -25,7 +25,7 @@ import type { Binding, NodePath } from '@babel/traverse';
 import type { File } from '@babel/types';
 import { traverse } from './transforms/_common.js';
 import { detectCryptoConstants, fnName, publishedNames } from './crypto-detect.js';
-import { type Bytes, utf8Bytes, hexOf, hexBytes, base64Of, base64Bytes, DIGESTS, type DigestName } from './algo-kit.js';
+import { type Bytes, utf8Bytes, utf16leBytes, hexOf, hexBytes, base64Of, base64Bytes, DIGESTS, type DigestName } from './algo-kit.js';
 import { isBinaryString } from './binary-payload.js';
 import { valueShape, digestsOfSize, type DigestKind } from './field-verdict.js';
 
@@ -190,9 +190,9 @@ export interface CallMatch {
   /** args 里的下标：消息、密钥 */
   msg?: number;
   key?: number;
-  /** 字符串按什么换成字节（latin1：每个字符一个字节，页面自己先转成了「二进制字符串」） */
-  msgAs?: 'utf8' | 'latin1' | 'bytes';
-  keyAs?: 'utf8' | 'latin1' | 'bytes';
+  /** 字符串按什么换成字节（latin1：每个字符一个字节，页面自己先转成了「二进制字符串」；utf16le：每个字符两个字节、低位在前） */
+  msgAs?: CallBytesAs;
+  keyAs?: CallBytesAs;
   /** 输出怎么写的 */
   output?: string;
   /** 只取了十六进制的一段：第 from+1～to 个字符（共 of 个） */
@@ -216,12 +216,17 @@ const latin1Bytes = (s: string): Bytes | null => {
   for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 255) return null; o[i] = c; }
   return o;
 };
-/** 一个值可以当成的字节：字符串按 UTF-8；全是 0～255 的字符且有 128 以上的，也按每个字符一个字节；字节原样 */
-function bytesOf(v: { s?: string; h?: string }): { b: Bytes; as: 'utf8' | 'latin1' | 'bytes' }[] {
+export type CallBytesAs = 'utf8' | 'latin1' | 'utf16le' | 'bytes';
+/**
+ * 一个值可以当成的字节：字符串按 UTF-8；全是 0～255 的字符且有 128 以上的，也按每个字符一个字节；字节原样。
+ * 2026-12-14（match/1：md5.js 的 chrsz = 16）：字符串也按 UTF-16（每个字符两个字节、低位在前）
+ */
+function bytesOf(v: { s?: string; h?: string }): { b: Bytes; as: CallBytesAs }[] {
   if (typeof v.h === 'string') { const b = v.h === '' ? new Uint8Array(0) : hexBytes(v.h); return b ? [{ b, as: 'bytes' }] : []; }
   if (typeof v.s !== 'string') return [];
-  const out: { b: Bytes; as: 'utf8' | 'latin1' | 'bytes' }[] = [{ b: utf8Bytes(v.s), as: 'utf8' }];
+  const out: { b: Bytes; as: CallBytesAs }[] = [{ b: utf8Bytes(v.s), as: 'utf8' }];
   if (/[\x80-\xff]/.test(v.s)) { const l = latin1Bytes(v.s); if (l) out.push({ b: l, as: 'latin1' }); }
+  if (v.s !== '') out.push({ b: utf16leBytes(v.s), as: 'utf16le' });
   return out;
 }
 const kindOf = (n: DigestName): DigestKind => ({ name: n, fn: DIGESTS[n].fn, size: DIGESTS[n].size, block: DIGESTS[n].block });

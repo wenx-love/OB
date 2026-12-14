@@ -68,12 +68,12 @@ const B64URL = B64.slice(0, 62) + '-_';
 /** obfuscator.io 解码字符串数组时用的字母表：小写字母在前 */
 const B64_OBFUSCATOR = B64.slice(26, 52) + B64.slice(0, 26) + B64.slice(52);
 
-/** 一组常量：至少 min 个出现在同一个函数（或脚本顶层）里才算 */
-interface Group { algo: string; part: string; values: number[]; min: number }
+/** 一组常量：至少 min 个出现在同一个函数（或脚本顶层）里才算。ordered：代码里常按标准的先后写（逐轮展开、或一张表），缺的按位置找（byPosition） */
+interface Group { algo: string; part: string; values: number[]; min: number; ordered?: true }
 const GROUPS: Group[] = [
-  { algo: 'MD5', part: '64 个轮常量', values: MD5_T, min: 8 },
+  { algo: 'MD5', part: '64 个轮常量', values: MD5_T, min: 8, ordered: true },
   { algo: 'SHA-1', part: '轮常量', values: SHA1_K, min: 3 },
-  { algo: 'SHA-256', part: '64 个轮常量', values: SHA256_K, min: 8 },
+  { algo: 'SHA-256', part: '64 个轮常量', values: SHA256_K, min: 8, ordered: true },
   { algo: 'SHA-256', part: '初始值', values: SHA256_INIT, min: 5 },
   { algo: 'SHA-224', part: '初始值', values: SHA224_INIT, min: 5 },
   { algo: 'SHA-512', part: '初始值（低 32 位）', values: SHA512_INIT_LO, min: 5 },
@@ -107,8 +107,8 @@ export interface CryptoFinding {
   status: 'standard' | 'modified' | 'partial';
   matched: number;
   total: number;
-  /** 改过的常量：标准值、代码里的值、位置 */
-  modified: { expected: number; found: number; start: number }[];
+  /** 改过的常量：标准值、代码里的值（32 位无符号）、位置；text：代码里写的超过 32 位（11261161415）时的原样 */
+  modified: { expected: number; found: number; start: number; text?: string }[];
   /** 所在函数（脚本顶层为 null）；body：函数体的起始位置 */
   fn: { start: number; end: number; name: string; body?: number } | null;
   /** 常量表存在一个变量里时：引用了这个变量的函数（各自函数体的起始位置）。按变量的绑定找，不是按名字搜 */
@@ -185,7 +185,8 @@ export function publishedNames(ast: File): Map<number, string[]> {
   return out;
 }
 
-interface Lit { value: number; start: number; node: t.Node; fnKey: number; fn: CryptoFinding['fn'] }
+/** wide：代码里写的超过 32 位（只拿来当改过的常量，不拿来对标准值）；text 是它原来的写法 */
+interface Lit { value: number; start: number; node: t.Node; fnKey: number; fn: CryptoFinding['fn']; wide?: true; text?: string }
 
 /** 整数字面量（含 -123 这种写法），换成 32 位无符号 */
 function intValue(p: NodePath<t.NumericLiteral>): { value: number; node: t.Node } | null {
@@ -195,6 +196,52 @@ function intValue(p: NodePath<t.NumericLiteral>): { value: number; node: t.Node 
   const signed = neg ? -v : v;
   if (signed < -0x80000000 || signed > 0xffffffff) return null;
   return { value: signed >>> 0, node: neg ? p.parentPath.node : p.node };
+}
+/**
+ * 2026-12-14 用户转来的 match/1：改过的 MD5 里有一个轮常量写成 11261161415（标准是 1126891415，多写了一位）。超过 32 位，
+ * 但页面的 safe_add 先 & 0xffff、>> 16，按 32 位算就是它除以 2^32 的余数。这种只拿来当改过的常量（按 32 位的值），原样留着显示
+ */
+function wideValue(p: NodePath<t.NumericLiteral>): { value: number; node: t.Node; text: string } | null {
+  const v = p.node.value;
+  if (!Number.isSafeInteger(v) || v <= 0xffffffff) return null;
+  const neg = p.parentPath.isUnaryExpression({ operator: '-' });
+  const m = v % 0x100000000;
+  const raw = typeof (p.node as any).extra?.raw === 'string' ? (p.node as any).extra.raw as string : String(v);
+  return { value: (neg ? 0x100000000 - m : m) % 0x100000000, node: neg ? p.parentPath.node : p.node, text: (neg ? '-' : '') + raw };
+}
+/** 各组的标准值：改过的常量不会是别的标准值（MD5 的初始值写在第一个轮常量前面，按位置找时不能当成改过的轮常量） */
+const KNOWN = (): Set<number> => new Set([...GROUPS.flatMap((g) => g.values), ...SHA1_INIT].map((v) => v >>> 0));
+/**
+ * 2026-12-14 用户转来的 match/1：逐轮展开的写法（md5_ff(a, b, c, d, x[k], 7, -680876936) 一共 64 行）常量按标准的先后出现。
+ * 这一页的 MD5 改了 6 个：十进制改了几位（-680976936）、多写一位（11261161415），和标准差得不止一点，near 认不出。按位置找：
+ * 对上的常量按位置排好、标准里的下标一路变大的够多（标准的先后）时，前后两个对上的之间缺几个、那中间又正好有几个不是任何标准值的大数，
+ * 就按先后一一对上。Skill：crypto-patterns.md「Modified standard algorithms」——常量逐个和标准比；结论仍要把这几个代进标准实现，
+ * 算得出页面的值才下（field-verdict、pipeline-search、crypto-calls）
+ */
+function byPosition(g: Group, hits: Lit[], spare: Lit[], missing: number[], taken: CryptoFinding['modified']): CryptoFinding['modified'] {
+  const idx = new Map<number, number>(g.values.map((v, i) => [v >>> 0, i]));
+  const seq: { i: number; start: number }[] = [];
+  for (const h of [...hits].sort((a, b) => a.start - b.start)) {
+    const i = idx.get(h.value);
+    if (i !== undefined && (!seq.length || i > seq[seq.length - 1].i)) seq.push({ i, start: h.start });
+  }
+  if (seq.length < Math.max(8, Math.ceil((g.values.length - missing.length) * 0.75))) return [];
+  const known = KNOWN();
+  const takenAt = new Set(taken.map((x) => x.start)), takenWant = new Set(taken.map((x) => x.expected));
+  const miss = new Set(missing.filter((v) => !takenWant.has(v >>> 0)).map((v) => idx.get(v >>> 0)!));
+  const free = spare.filter((l) => !takenAt.has(l.start) && !known.has(l.value));
+  const bounds = [{ i: -1, start: -Infinity }, ...seq, { i: g.values.length, start: Infinity }];
+  const out: CryptoFinding['modified'] = [];
+  for (let k = 0; k + 1 < bounds.length; k++) {
+    const lo = bounds[k], hi = bounds[k + 1];
+    const want: number[] = [];
+    for (let i = lo.i + 1; i < hi.i; i++) if (miss.has(i)) want.push(i);
+    if (!want.length) continue;
+    const between = free.filter((l) => l.start > lo.start && l.start < hi.start).sort((a, b) => a.start - b.start);
+    if (between.length !== want.length) continue;
+    want.forEach((i, j) => out.push({ expected: g.values[i] >>> 0, found: between[j].value, start: between[j].start, ...(between[j].text ? { text: between[j].text } : {}) }));
+  }
+  return out;
 }
 
 /** 代码里的加密算法常量（见文件开头） */
@@ -209,7 +256,12 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
   traverse(ast, {
     NumericLiteral(p: NodePath<t.NumericLiteral>) {
       const iv = intValue(p);
-      if (!iv || iv.node.start == null) return;
+      if (!iv) {
+        const w = wideValue(p);
+        if (w && w.node.start != null) { const { key, fn } = fnOf(p); lits.push({ value: w.value, start: w.node.start, node: w.node, fnKey: key, fn, wide: true, text: w.text }); }
+        return;
+      }
+      if (iv.node.start == null) return;
       const { key, fn } = fnOf(p);
       lits.push({ value: iv.value, start: iv.node.start, node: iv.node, fnKey: key, fn });
     },
@@ -243,17 +295,19 @@ export function detectCryptoConstants(ast: File): CryptoFinding[] {
   const used = new Set<Lit>();
   const groupIn = (g: Group, list: Lit[]): CryptoFinding | null => {
     const want = new Set(g.values.map((v) => v >>> 0));
-    const hits = list.filter((l) => want.has(l.value));
+    const hits = list.filter((l) => !l.wide && want.has(l.value));
     const distinct = new Set(hits.map((h) => h.value));
     if (distinct.size < g.min) return null;
     const missing = g.values.filter((v) => !distinct.has(v >>> 0));
     // 同一函数里、没对上任何一组的大数，和缺的标准值差一点：改过的常量
     const modified: CryptoFinding['modified'] = [];
-    const spare = list.filter((l) => !want.has(l.value) && !used.has(l) && l.value >= 0x10000);
+    const spare = list.filter((l) => (l.wide || !want.has(l.value)) && !used.has(l) && l.value >= 0x10000);
     for (const m of missing) {
       const c = spare.find((l) => near(l.value, m >>> 0) && !modified.some((x) => x.start === l.start));
-      if (c) modified.push({ expected: m >>> 0, found: c.value, start: c.start });
+      if (c) modified.push({ expected: m >>> 0, found: c.value, start: c.start, ...(c.text ? { text: c.text } : {}) });
     }
+    // 2026-12-14 用户转来的 match/1：按标准的先后写的，差得多的按位置找（byPosition）
+    if (g.ordered && missing.length > modified.length) modified.push(...byPosition(g, hits, spare, missing, modified));
     hits.forEach((h) => used.add(h));
     const first = hits.reduce((a, b) => (a.start <= b.start ? a : b));
     return {
@@ -305,7 +359,7 @@ export function findingNote(f: CryptoFinding): string {
   if (f.note) return f.note;
   if (f.status === 'standard') return '识别：' + f.algo + ' 的' + f.part + '（' + f.matched + '/' + f.total + ' 与标准相同）';
   if (f.status === 'partial') return '识别：像 ' + f.algo + ' 的' + f.part + '（只找到 ' + f.matched + '/' + f.total + ' 个，其余可能是运行时算的或被拆开写的）';
-  const diff = f.modified.slice(0, 3).map((m) => hex(m.found) + '（标准 ' + hex(m.expected) + '）').join('、');
+  const diff = f.modified.slice(0, 3).map((m) => (m.text ?? hex(m.found)) + '（标准 ' + hex(m.expected) + '）').join('、');
   return '识别：像 ' + f.algo + ' 的' + f.part + '，但改过' + (diff ? '：' + diff + (f.modified.length > 3 ? ' 等 ' + f.modified.length + ' 处' : '') : '') + '——标准库算不出同样的结果，要照这里的常量实现';
 }
 

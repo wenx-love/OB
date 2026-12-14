@@ -15,7 +15,9 @@
  * 字段每次都是空的、几个字段正好是全部参数、常量像是当时的时间或日期。
  * 有上限：层数、每一层的候选数、总时间（到了就停，用已经找到的）。只做本地的纯计算。
  */
-import { DIGESTS, hexOf, base64Of, type DigestName } from './algo-kit.js';
+import { DIGESTS, hexOf, base64Of, swappedDigest, utf16leBytes, type Bytes, type ConstSwap, type DigestName } from './algo-kit.js';
+import type { CryptoFinding } from './crypto-detect.js';
+import { variantsFromFindings } from './field-verdict.js';
 import { runPipeline, verifyPipeline, type IrNode, type IrSample, type IrVerdict } from './algorithm-ir.js';
 import { settleByBtoa } from './btoa-settle.js';
 import { pipelineShape, timeSkewLimit } from './site-rules.js';
@@ -34,6 +36,10 @@ export interface SearchInput {
   sortedHint?: boolean;
   /** 这个字段在地址里：最后一步是 URL 编码 */
   inQuery?: boolean;
+  /** 2026-12-14（match/1）：页面脚本里认出的、常量改过的摘要（crypto-detect 的结果）：摘要那一步也按改过的常量试 */
+  findings?: CryptoFinding[];
+  /** 改过常量的摘要（规则里存的那几种；换一页再搜时手里没有那段脚本） */
+  variants?: DigestVariant[];
   /** 最多用多少毫秒（默认 300） */
   budgetMs?: number;
   /** 测试用：取当前时间 */
@@ -52,8 +58,11 @@ export interface SearchResult {
   cut: boolean;
 }
 
+/** 常量改过的一种摘要：哪种算法、哪几个常量换成了什么 */
+export interface DigestVariant { alg: DigestName; swap: ConstSwap[] }
+
 type Vals = string[];
-interface Term { node: IrNode; vals: Vals; cost: number; notes: string[]; kinds?: Set<string>; /** 「两种来源各次的值都一样」第 4 条以后的条数：不算进代价（和以前一样排先后） */ over?: number }
+interface Term { node: IrNode; vals: Vals; cost: number; notes: string[]; kinds?: Set<string>; /** 「两种来源各次的值都一样」第 4 条以后的条数：不算进代价（和以前一样排先后） */ over?: number; /** 值里的时间当来源时：各样本的时钟 */ clocks?: number[] }
 interface Cand { node: IrNode; cost: number; clocks?: number[]; unknown: boolean }
 
 const MAX_DEPTH = 3;
@@ -127,7 +136,8 @@ function describe(n: IrNode): string {
     case 'base64': return describe(n.of) + '的 Base64';
     case 'urlencode': return describe(n.of) + '的 URL 编码';
     case 'hex': return describe(n.of) + '的十六进制';
-    case 'digest': return describe(n.of) + '的 ' + n.alg;
+    case 'digest': return describe(n.of) + '的 ' + (n.swap?.length ? '改过的 ' : '') + n.alg;
+    case 'time': return '发请求时的时间（' + (n.unit === 's' ? '秒' : n.whole ? '毫秒，到整秒' : '毫秒') + '）';
     default: return n.op;
   }
 }
@@ -172,6 +182,10 @@ interface Ctx {
   numConsts: number[];
   pool: Term[];
   base: Term[];
+  /** 值里直接有的时间（和它换个单位）：摘要的来源（timedTerms） */
+  timed: Term[];
+  /** 常量改过的摘要 */
+  variants: DigestVariant[];
   anchors: SearchAnchor[];
   sortedHint: boolean;
   deadline: number;
@@ -286,6 +300,20 @@ function b64Notes(vals: Vals, url: boolean, pad: boolean): string[] {
 }
 
 // ── 时间 ──
+/** (lo, hi] 里末尾 0 最多的整数（有几个时取离 mean 近的）；这一段是空的时取 mean 四舍五入 */
+function roundest(lo: number, hi: number, mean: number): number {
+  if (!(hi > lo)) return Math.round(mean);
+  for (let p = 15; p >= 0; p--) {
+    const step = 10 ** p;
+    let best: number | null = null;
+    for (let k = Math.floor(lo / step) + 1; k * step <= hi; k++) {
+      if (best === null || Math.abs(k * step - mean) < Math.abs(best - mean)) best = k * step;
+      if (k - Math.floor(lo / step) > 20) break;
+    }
+    if (best !== null) return best;
+  }
+  return Math.round(mean);
+}
 /** 各次不一样的一段数字当成时间：发请求的时间减去它，各次差不多（毫秒的 5 秒以内）才算 */
 function solveTime(texts: Vals, c: Ctx): { node: IrNode; clocks: number[] } | null {
   if (!texts.every((t) => /^-?\d{6,16}$/.test(t) && String(Number(t)) === t)) return null;
@@ -304,17 +332,19 @@ function solveTime(texts: Vals, c: Ctx): { node: IrNode; clocks: number[] } | nu
       runtime = Math.abs(mean) <= 5000 ? 0 : Math.round(mean);
       ev = runtime ? '各次请求的这一段都等于发请求的时间' + (unit === 's' ? '（秒）' : '') + '减去页面运行时算的偏移 ' + runtime + '（各次相同）' : '各次请求的这一段都是发请求时的时间戳' + (unit === 's' ? '（秒）' : '（毫秒）');
     } else {
-      // 减去的数：脚本里的字面量（秒的也试乘 1000），剩下的是页面运行时算的偏移
-      const lit = c.numConsts.flatMap((x) => (unit === 's' ? [x, x * 1000] : [x])).filter((x) => Math.abs(mean - x) <= DAY).sort((a, b) => Math.abs(mean - a) - Math.abs(mean - b))[0];
+      // 减去的数：脚本里的字面量（秒的也试乘 1000），剩下的是页面运行时算的偏移。
+      // 2026-12-14（match/1：Date.parse(new Date()) + 1e8）：加上的数也试（字面量当成负的减去的数；minus 小于 0 是加上）
+      const lit = c.numConsts.flatMap((x) => (unit === 's' ? [x, x * 1000] : [x])).flatMap((x) => [x, -x]).filter((x) => x !== 0 && Math.abs(mean - x) <= DAY).sort((a, b) => Math.abs(mean - a) - Math.abs(mean - b))[0];
       if (lit !== undefined) {
         minus = lit;
         const rest = mean - lit;
         runtime = Math.abs(rest) <= 5000 ? 0 : Math.round(rest);
-        ev = '减去的 ' + lit + ' 写在脚本里' + (runtime ? '；剩下的 ' + runtime + ' 各次请求都一样' : '');
+        ev = (lit < 0 ? '加上的 ' + -lit : '减去的 ' + lit) + ' 写在脚本里' + (runtime ? '；剩下的 ' + runtime + ' 各次请求都一样' : '');
       } else {
-        minus = Math.round(mean);
-        ev = '各次请求的这一段都等于发请求的时间减去 ' + minus;
-        notes.push('减去的 ' + minus + ' 在脚本里没找到（这一页各次都对得上）');
+        // 秒的：各次都对得上的那一段里取最整的数（时间只到秒，减去的数只看得出在哪一秒里；不取平均的零头）
+        minus = unit === 's' ? roundest(Math.max(...d) - 1000, Math.min(...d), mean) : Math.round(mean);
+        ev = '各次请求的这一段都等于发请求的时间' + (minus < 0 ? '加上 ' + -minus : '减去 ' + minus);
+        notes.push(minus < 0 ? '加上的 ' + -minus + ' 在脚本里没找到（这一页各次都对得上）' : '减去的 ' + minus + ' 在脚本里没找到（这一页各次都对得上）');
       }
     }
     const node = withNotes({ op: 'time', unit, minus, runtime, ev } as IrNode, notes);
@@ -723,7 +753,37 @@ function peelXor(T: Vals, depth: number, c: Ctx): Cand[] {
   return out;
 }
 
-/** 值是标准摘要：来源（字段、参数串……）或记到的中间值算出来各次都对得上 */
+/**
+ * 2026-12-14（match/1：md5(时间) + "丨" + 时间/1000）：值里直接有发请求的时间（10 位的秒、13 位的毫秒）时，它也当摘要的来源：
+ * 同一单位的，再加换个单位的（秒的换成「毫秒、到整秒」，毫秒的换成秒）。各样本按从前数、从后数第几段 10 位或 13 位的数字对齐
+ */
+function timedTerms(c: Ctx): Term[] {
+  const runs = c.samples.map((s) => [...s.value.matchAll(/\d+/g)].map((m) => m[0]).filter((d) => d.length === 10 || d.length === 13));
+  const out: Term[] = [];
+  const seen = new Set<string>();
+  for (let k = 0; k < Math.min(runs[0].length, 3); k++) {
+    for (const fromEnd of [false, true]) {
+      const texts = runs.map((r) => r[fromEnd ? r.length - 1 - k : k]);
+      if (texts.some((x) => x === undefined) || allSame(texts) || seen.has(key(texts))) continue;
+      seen.add(key(texts));
+      const tm = solveTime(texts, c);
+      if (!tm || tm.node.op !== 'time') continue;
+      const tn = tm.node;
+      const cost = 2 + (tn.unsure?.length ? 5 : 0);
+      out.push({ node: tn, vals: texts, cost, notes: [], clocks: tm.clocks });
+      const other: IrNode = tn.unit === 's'
+        ? { ...tn, unit: 'ms', whole: true, ev: '值里的时间（秒）换成毫秒（到整秒）' }
+        : { ...tn, unit: 's', ev: '值里的时间（毫秒）换成秒' };
+      out.push({ node: other, vals: texts.map((x) => (tn.unit === 's' ? String(Number(x) * 1000) : String(Math.floor(Number(x) / 1000)))), cost: cost + 0.5, notes: [], clocks: tm.clocks });
+    }
+  }
+  return out;
+}
+
+/** 摘要的一种算法：标准的或常量改过的；转字节按 UTF-8 或 UTF-16（小端） */
+interface DigestWay { alg: DigestName; out: 'hex' | 'HEX' | 'base64'; enc?: 'utf16le'; swap?: ConstSwap[]; fn: (m: Bytes) => Bytes; cost: number }
+
+/** 值是摘要：来源（字段、参数串、值里的时间……）或记到的中间值算出来各次都对得上 */
 function digestOf(T: Vals, depth: number, c: Ctx): Cand[] {
   const fmts: { out: 'hex' | 'HEX' | 'base64'; size: number }[] = [];
   if (T.every((v) => /^[0-9a-f]+$/.test(v) && v.length === T[0].length && v.length % 2 === 0)) fmts.push({ out: 'hex', size: T[0].length / 2 });
@@ -732,21 +792,34 @@ function digestOf(T: Vals, depth: number, c: Ctx): Cand[] {
     const b = b64Decode(T[0], false);
     if (b) fmts.push({ out: 'base64', size: b.length });
   }
-  const algs = fmts.flatMap((f) => (Object.keys(DIGESTS) as DigestName[]).filter((a) => DIGESTS[a].size === f.size).map((a) => ({ ...f, alg: a })));
-  if (!algs.length) return [];
-  const enc = (alg: DigestName, out: 'hex' | 'HEX' | 'base64', v: string): string => {
-    const bytes = DIGESTS[alg].fn(new TextEncoder().encode(v));
-    return out === 'base64' ? base64Of(bytes) : out === 'HEX' ? hexOf(bytes).toUpperCase() : hexOf(bytes);
+  const ways: DigestWay[] = [];
+  for (const f of fmts) {
+    const kinds: { alg: DigestName; swap?: ConstSwap[]; fn: (m: Bytes) => Bytes; cost: number }[] = [];
+    for (const a of Object.keys(DIGESTS) as DigestName[]) if (DIGESTS[a].size === f.size) kinds.push({ alg: a, fn: DIGESTS[a].fn, cost: 0 });
+    for (const v of c.variants) {
+      if (DIGESTS[v.alg].size !== f.size) continue;
+      const fn = swappedDigest(v.alg, v.swap);
+      if (fn) kinds.push({ alg: v.alg, swap: v.swap, fn, cost: 0.5 });
+    }
+    for (const k of kinds) for (const enc of [undefined, 'utf16le' as const]) ways.push({ ...k, out: f.out, ...(enc ? { enc } : {}), cost: k.cost + (enc ? 0.5 : 0) });
+  }
+  if (!ways.length) return [];
+  const calc = (w: DigestWay, v: string): string => {
+    const bytes = w.fn(w.enc ? utf16leBytes(v) : new TextEncoder().encode(v));
+    return w.out === 'base64' ? base64Of(bytes) : w.out === 'HEX' ? hexOf(bytes).toUpperCase() : hexOf(bytes);
   };
+  const nodeOf = (w: DigestWay, of: IrNode, ev: string): IrNode =>
+    withNotes({ op: 'digest', alg: w.alg, out: w.out, ...(w.enc ? { enc: w.enc } : {}), ...(w.swap ? { swap: w.swap } : {}), of, ev } as IrNode, alphaNote(w.out));
+  const name = (w: DigestWay): string => (w.swap ? '改过的 ' : '') + w.alg + (w.enc ? '（按 UTF-16 转字节）' : '');
   // 2026-12-14（独立复核）：写成 Base64 的摘要，这一页的值里没有 + / 时，是标准写法还是 URL 写法看不出（和 Base64 那一步同一句话）
   const alphaNote = (fmt: 'hex' | 'HEX' | 'base64'): string[] => (fmt === 'base64' ? b64Notes(T, false, true).filter((x) => x.startsWith('Base64 是标准写法')) : []);
   const out: Cand[] = [];
-  // 来源直接算
-  for (const t of c.base) {
-    for (const a of algs) {
+  // 来源直接算（值里的时间也是来源：带上它推回的时钟）
+  for (const t of [...c.base, ...c.timed]) {
+    for (const w of ways) {
       if (over(c)) return out;
-      if (t.vals.every((v, i) => enc(a.alg, a.out, v) === T[i])) {
-        out.push({ node: withNotes({ op: 'digest', alg: a.alg, out: a.out, of: attach(t.node, t.notes), ev: describe(t.node) + '算 ' + a.alg + ' 各次都等于这个值' } as IrNode, alphaNote(a.out)), cost: t.cost + 2 + (t.notes.length - (t.over ?? 0)) * 5, unknown: false });
+      if (t.vals.every((v, i) => calc(w, v) === T[i])) {
+        out.push({ node: nodeOf(w, attach(t.node, t.notes), describe(t.node) + '算 ' + name(w) + ' 各次都等于这个值'), cost: t.cost + 2 + w.cost + (t.notes.length - (t.over ?? 0)) * 5, ...(t.clocks ? { clocks: t.clocks } : {}), unknown: false });
       }
     }
   }
@@ -754,14 +827,14 @@ function digestOf(T: Vals, depth: number, c: Ctx): Cand[] {
   for (const an of c.anchors) {
     if (!an.values.every((v) => typeof v === 'string' && v.length > 0)) continue;
     const av = an.values as Vals;
-    for (const a of algs) {
+    for (const w of ways) {
       if (over(c)) return out;
-      if (!av.every((v, i) => enc(a.alg, a.out, v) === T[i])) continue;
+      if (!av.every((v, i) => calc(w, v) === T[i])) continue;
       const subs = depth < MAX_DEPTH ? explain(av, depth + 1, c).sort((x, y) => Number(x.unknown) - Number(y.unknown) || x.cost - y.cost) : [];
       const known = subs.filter((x) => !x.unknown).slice(0, 3);
       for (const sub of known.length ? known : subs.slice(0, 1).concat(subs.length ? [] : [undefined as unknown as Cand])) {
         const of: IrNode = sub ? sub.node : { op: 'unknown', what: an.label + '（记到了，各次不同，不知道从哪来）' };
-        out.push({ node: withNotes({ op: 'digest', alg: a.alg, out: a.out, of, ev: an.label + '算 ' + a.alg + ' 各次都等于这个值' } as IrNode, alphaNote(a.out)), cost: (sub ? sub.cost : 50) + 2, clocks: sub?.clocks, unknown: !sub || sub.unknown });
+        out.push({ node: nodeOf(w, of, an.label + '算 ' + name(w) + ' 各次都等于这个值'), cost: (sub ? sub.cost : 50) + 2 + w.cost, clocks: sub?.clocks, unknown: !sub || sub.unknown });
       }
     }
   }
@@ -1033,6 +1106,31 @@ function differ(a: IrNode, ca: (number | undefined)[], b: IrNode, cb: (number | 
   return null;
 }
 
+/** 常量改过的摘要：认出的（crypto-detect）和规则里存的，同一种只要一个 */
+function variantsOf(inp: SearchInput): DigestVariant[] {
+  const out: DigestVariant[] = [];
+  const seen = new Set<string>();
+  const add = (alg: DigestName, swap: ConstSwap[]): void => {
+    const k = alg + ':' + swap.map((x) => (x.from >>> 0) + '>' + (x.to >>> 0)).join(',');
+    if (!swap.length || seen.has(k)) return;
+    seen.add(k);
+    out.push({ alg, swap });
+  };
+  for (const v of inp.variants ?? []) add(v.alg, v.swap);
+  for (const k of variantsFromFindings(inp.findings ?? [])) if (k.alg && k.swaps) add(k.alg, k.swaps);
+  return out.slice(0, 8);
+}
+/** 规则里的管线用到的常量改过的摘要（换一页再搜时交给搜索：那一页手里不一定有那段脚本） */
+export function ruleVariants(n: IrNode): DigestVariant[] {
+  const out: DigestVariant[] = [];
+  const walk = (x: IrNode): void => {
+    if (x.op === 'digest' && x.swap?.length) out.push({ alg: x.alg, swap: x.swap });
+    if ('of' in x) walk(x.of);
+    if (x.op === 'concat') x.parts.forEach(walk);
+  };
+  walk(n);
+  return out;
+}
 /** 字面量里的数字（减去的数只从这里认） */
 function numbersOf(consts: string[]): number[] {
   return [...new Set(consts.filter((x) => /^-?\d{4,16}$/.test(x)).map(Number))];
@@ -1049,11 +1147,12 @@ export function searchPipeline(inp: SearchInput): SearchResult | null {
   if (!samples.length || samples.some((s) => !s.value) || allSame(samples.map((s) => s.value))) return null;
   const consts = [...new Set((inp.consts ?? []).filter((x) => typeof x === 'string' && x.length > 0 && x.length <= 4096))];
   const c: Ctx = {
-    samples, n: samples.length, consts, numConsts: numbersOf(consts), pool: [], base: [], sortedHint: !!inp.sortedHint,
+    samples, n: samples.length, consts, numConsts: numbersOf(consts), pool: [], base: [], timed: [], variants: variantsOf(inp), sortedHint: !!inp.sortedHint,
     anchors: (inp.anchors ?? []).filter((a) => a.values.length === samples.length),
     deadline: t0 + (inp.budgetMs ?? 300), now, cut: false, memo: new Map(), tried: 0,
   };
   buildPool(c);
+  c.timed = timedTerms(c);
   const cands = explain(samples.map((s) => s.value), 0, c);
   let best: { root: IrNode; clocks: (number | undefined)[]; verdict: IrVerdict } | null = null;
   // 逐字对得上、没有认不出的一段的（找到的那条之外最多再看 4 条：有别的写法也对得上、换一组请求算出来不一样，这一页就分不出）

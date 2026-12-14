@@ -87,15 +87,15 @@ export function standardReproCode(m: CallMatch, c: ReproCall): { code: string; a
   if (sm3) {
     L.push("const { sm3 } = require('sm-crypto');");
     // sm-crypto 的 sm3：字符串按 UTF-8；密钥是字符串时当十六进制读，所以密钥一律给字节数组
-    const bytes = (p: string, as: CallMatch['msgAs']): string => (as === 'latin1' ? 'Array.from(' + p + ', (ch) => ch.charCodeAt(0))' : 'Array.from(Buffer.from(' + p + ', \'utf8\'))');
-    const msgE = m.msgAs === 'latin1' ? bytes(msgP, 'latin1') : msgP;
+    const bytes = (p: string, as: CallMatch['msgAs']): string => (as === 'latin1' ? 'Array.from(' + p + ', (ch) => ch.charCodeAt(0))' : 'Array.from(Buffer.from(' + p + ', \'' + (as === 'utf16le' ? 'utf16le' : 'utf8') + '\'))');
+    const msgE = m.msgAs === 'latin1' || m.msgAs === 'utf16le' ? bytes(msgP, m.msgAs) : msgP;
     const hex = m.hmac ? 'sm3(' + msgE + ', { key: ' + bytes(keyP, m.keyAs) + ' })' : 'sm3(' + msgE + ')';
     body = out === '十六进制（大写）' ? hex + '.toUpperCase()'
       : out === '十六进制（小写）' ? hex
       : 'Buffer.from(' + hex + ", 'hex').toString('base64')" + (out === 'Base64（URL 写法）' ? b64url(padded) : '');
   } else {
     L.push("const CryptoJS = require('crypto-js');");
-    const enc = (p: string, as: CallMatch['msgAs']): string => (as === 'latin1' ? 'CryptoJS.enc.Latin1.parse(' + p + ')' : p);
+    const enc = (p: string, as: CallMatch['msgAs']): string => (as === 'latin1' ? 'CryptoJS.enc.Latin1.parse(' + p + ')' : as === 'utf16le' ? 'CryptoJS.enc.Utf16LE.parse(' + p + ')' : p);
     const call = m.hmac ? 'CryptoJS.Hmac' + cjs + '(' + enc(msgP, m.msgAs) + ', ' + enc(keyP, m.keyAs) + ')' : 'CryptoJS.' + cjs + '(' + enc(msgP, m.msgAs) + ')';
     body = out === '十六进制（大写）' ? call + '.toString().toUpperCase()'
       : out === '十六进制（小写）' ? call + '.toString()'

@@ -9,7 +9,7 @@
  */
 
 /** 一次请求里管线能用的输入，和要算出的那个值 */
-import { DIGESTS, hexOf, base64Of as bytesBase64, type DigestName } from './algo-kit.js';
+import { DIGESTS, hexOf, base64Of as bytesBase64, type DigestName, type ConstSwap, swappedDigest, utf16leBytes } from './algo-kit.js';
 
 export interface IrSample {
   /** 接口路径（/rank/offline），不带查询串 */
@@ -42,8 +42,11 @@ export type IrNode =
    * 2026-12-14 第 5 步：别的参数写成「名字 + eq + 值」的列表（eq 一般是 =）；sorted 按名字的字典序排（名字一样的照原来的先后），given 照原来的先后
    */
   | { op: 'pairs'; from: 'query' | 'query+body'; order: 'sorted' | 'given'; eq: string; ev?: string; unsure?: string[] }
-  /** 发请求时的时间（注入的时钟）减去 minus、再减去 runtime（页面运行时算的偏移，各次相同），按毫秒或秒写成十进制 */
-  | { op: 'time'; unit: 'ms' | 's'; minus: number; runtime: number; ev?: string; unsure?: string[] }
+  /**
+   * 发请求时的时间（注入的时钟）减去 minus、再减去 runtime（页面运行时算的偏移，各次相同），按毫秒或秒写成十进制。
+   * minus 是负数时是加上（match/1：Date.parse(new Date()) + 100000000）。whole：毫秒数只到整秒、末三位是 000（Date.parse(new Date()) 的写法）
+   */
+  | { op: 'time'; unit: 'ms' | 's'; minus: number; runtime: number; whole?: true; ev?: string; unsure?: string[] }
   | { op: 'const'; value: string; ev?: string; unsure?: string[] }
   /** 列表拼成一串 */
   | { op: 'join'; sep: string; of: IrNode; ev?: string; unsure?: string[] }
@@ -58,9 +61,11 @@ export type IrNode =
   /** 放进地址里时的 URL 编码（encodeURIComponent） */
   | { op: 'urlencode'; of: IrNode; ev?: string; unsure?: string[] }
   /**
-   * 2026-12-10（mashangpa 第 4 题）：标准摘要。输入按 UTF-8 转成字节，输出写成十六进制（hex 小写、HEX 大写）或 Base64
+   * 2026-12-10（mashangpa 第 4 题）：标准摘要。输入按 UTF-8 转成字节，输出写成十六进制（hex 小写、HEX 大写）或 Base64。
+   * 2026-12-14 用户转来的 match/1：enc 'utf16le'：按 UTF-16（小端）转成字节（老 md5.js 的 chrsz = 16）；swap：改过的常量
+   * （标准值换成脚本里的，见 algo-kit swappedDigest），只有 MD5、SHA-1、SHA-256、SM3 能换
    */
-  | { op: 'digest'; alg: DigestName; out: 'hex' | 'HEX' | 'base64'; of: IrNode; ev?: string; unsure?: string[] }
+  | { op: 'digest'; alg: DigestName; out: 'hex' | 'HEX' | 'base64'; enc?: 'utf16le'; swap?: ConstSwap[]; of: IrNode; ev?: string; unsure?: string[] }
   /** 认不出的一段：管线不能执行 */
   | { op: 'unknown'; what: string; ev?: string };
 
@@ -120,14 +125,17 @@ function evalNode(n: IrNode, s: IrSample, run: IrRun, trace: Map<IrNode, string>
     case 'time': {
       const clock = run.clock ?? s.time;
       const t = clock - n.minus - n.runtime;
-      v = String(n.unit === 's' ? Math.floor(t / 1000) : t);
+      v = String(n.unit === 's' ? Math.floor(t / 1000) : n.whole ? Math.floor(t / 1000) * 1000 : t);
       break;
     }
     case 'const': v = n.value; break;
     case 'digest': {
       const d = DIGESTS[n.alg];
       if (!d) throw new IrError('不认识的摘要算法 ' + n.alg);
-      const bytes = d.fn(new TextEncoder().encode(asText(evalNode(n.of, s, run, trace))));
+      const fn = n.swap?.length ? swappedDigest(n.alg, n.swap) : d.fn;
+      if (!fn) throw new IrError(n.alg + ' 的常量不能换');
+      const text = asText(evalNode(n.of, s, run, trace));
+      const bytes = fn(n.enc === 'utf16le' ? utf16leBytes(text) : new TextEncoder().encode(text));
       v = n.out === 'base64' ? bytesBase64(bytes) : n.out === 'HEX' ? hexOf(bytes).toUpperCase() : hexOf(bytes);
       break;
     }
@@ -217,6 +225,11 @@ export function stepsOf(root: IrNode): IrNode[] {
 }
 
 /** 一步写成人话；no：各个节点是第几步（concat 写它连起来的是哪几步） */
+/** 改过的常量写成人话（和面板「与标准不同的地方」同一种写法）：代码里写的超过 32 位的照原样，后面写按 32 位算的值 */
+function swapText(sw: readonly ConstSwap[]): string {
+  const hx = (x: number): string => '0x' + (x >>> 0).toString(16).padStart(8, '0');
+  return sw.length + ' 个常量和标准不同：' + sw.map((x) => hx(x.from) + ' 改成了 ' + (x.text ? x.text + '（按 32 位算是 ' + hx(x.to) + '）' : hx(x.to))).join('、');
+}
 export function stepText(n: IrNode, no: Map<IrNode, number>): string {
   const q = (x: string): string => JSON.stringify(x);
   switch (n.op) {
@@ -224,7 +237,9 @@ export function stepText(n: IrNode, no: Map<IrNode, number>): string {
     case 'params': return (n.from === 'query' ? '其余地址参数的值' : '其余地址参数和请求体字段的值') + (n.order === 'sorted' ? '，按字典序排好' : '，照原来的先后');
     case 'field': return '字段 ' + n.name + ' 的值';
     case 'pairs': return (n.from === 'query' ? '其余地址参数' : '其余地址参数和请求体字段') + '写成「名字' + n.eq + '值」' + (n.order === 'sorted' ? '，按名字的字典序排好' : '，照原来的先后');
-    case 'time': return '发请求的时间（' + (n.unit === 's' ? '秒' : '毫秒') + '）' + (n.minus ? '减去 ' + n.minus : '') + (n.runtime ? (n.minus ? '，再' : '') + '减去 ' + n.runtime + '（页面运行时算的偏移，各次相同）' : '');
+    // 2026-12-14 用户转来的 match/1：加上的（minus 是负数）写「加上 … 毫秒」（秒的那一步也是按毫秒加的）；whole：毫秒只到整秒
+    case 'time': return '发请求的时间（' + (n.unit === 's' ? '秒' : n.whole ? '毫秒，到整秒、末三位是 000' : '毫秒') + '）'
+      + (n.minus > 0 ? '减去 ' + n.minus : n.minus < 0 ? '加上 ' + -n.minus + ' 毫秒' : '') + (n.runtime ? (n.minus ? '，再' : '') + '减去 ' + n.runtime + '（页面运行时算的偏移，各次相同）' : '');
     case 'const': return '常量 ' + q(n.value);
     case 'join': return '把第 ' + no.get(n.of) + ' 步拼成一串' + (n.sep ? '，中间用 ' + q(n.sep) : '');
     case 'base64': return '第 ' + no.get(n.of) + ' 步' + (n.utf8 ? '按 UTF-8 转成字节，' : '') + '再' + (n.url ? ' URL 写法的' : ' ') + 'Base64' + (n.pad ? '' : '（不带 =）');
@@ -232,7 +247,8 @@ export function stepText(n: IrNode, no: Map<IrNode, number>): string {
     case 'xor': return '第 ' + no.get(n.of) + ' 步逐字符和密钥 ' + q(n.key) + (n.shift ? '（从第 ' + (n.shift + 1) + ' 个字符起）' : '') + '循环异或';
     case 'urlencode': return '第 ' + no.get(n.of) + ' 步 URL 编码（放进地址里）';
     case 'hex': return '第 ' + no.get(n.of) + ' 步' + (n.utf8 ? '按 UTF-8 转成字节，' : '每个字符当一个字节，') + '写成十六进制（' + (n.upper ? '大写' : '小写') + '）';
-    case 'digest': return '第 ' + no.get(n.of) + ' 步按 UTF-8 转成字节算 ' + n.alg + '，写成' + (n.out === 'base64' ? ' Base64' : '十六进制（' + (n.out === 'HEX' ? '大写' : '小写') + '）');
+    case 'digest': return '第 ' + no.get(n.of) + ' 步按 ' + (n.enc === 'utf16le' ? 'UTF-16（小端，每个字符两个字节）转成字节算' : 'UTF-8 转成字节算')
+      + (n.swap?.length ? '改过的 ' + n.alg + '（' + swapText(n.swap) + '，别的常量与标准相同）' : ' ' + n.alg) + '，写成' + (n.out === 'base64' ? ' Base64' : '十六进制（' + (n.out === 'HEX' ? '大写' : '小写') + '）');
     case 'unknown': return '认不出：' + n.what;
   }
 }

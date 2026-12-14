@@ -11,7 +11,7 @@ import _traverse from '@babel/traverse';
 import { parseCode } from './parser.js';
 import { digestCalls, type DigestCall } from './digest-inputs.js';
 import { DIGESTS, type DigestName } from './algo-kit.js';
-import { decryptSites, withText, nearRanges, secretLiterals, declaredSources, fnRangeAt, callOffsets, moduleRanges, type DecryptSite } from './decrypt-sites.js';
+import { decryptSites, withText, nearRanges, secretLiterals, numberLiterals, declaredSources, fnRangeAt, callOffsets, moduleRanges, type DecryptSite } from './decrypt-sites.js';
 import { callerChain, moduleAt, type ChainImport, type ChainResult } from './call-chain.js';
 import { modPowEntries, matchModPow, decryptByModPow, modulusSpot, type BigCall, type RsaVerdict, type RsaCallDecrypt } from './rsa-check.js';
 import { searchCipher, decodeOnly, type SecretSource, type CipherHit, type CipherSearchStats } from './cipher-search.js';
@@ -63,6 +63,8 @@ export type LocalJob =
   | { job: 'crypto'; code: string }
   /** 这些位置和名字像摘要、签名的调用所在的模块里的字面量（可能是盐、密钥） */
   | { job: 'salts'; code: string; offsets: number[]; hashCall: string }
+  /** 2026-12-14（match/1）：写入位置附近的整数字面量和只由数字算成的式子（第 5 步的搜索认「减去 / 加上的数」用） */
+  | { job: 'num-literals'; code: string; offsets: number[]; hashCall: string }
   /** 2026-12-10 写这个字段的函数里调用的摘要函数：实参的各段、各段作为哪个字段发出去（core/digest-inputs.ts） */
   | { job: 'digest-inputs'; code: string; offsets: number[]; hashCall: string }
   /** 用这些值重算摘要；findings 是各脚本里认出的常量，改过的会换进标准实现一并试 */
@@ -316,6 +318,11 @@ function runJob(j: LocalJob): LocalResult {
       const ast = astOf(j.code);
       const offs = [...j.offsets, ...callOffsets(ast as any, new RegExp(j.hashCall, 'i'), 60)];
       return secretLiterals(ast as any, moduleRanges(ast as any, offs), '').filter((s) => s.near && typeof s.text === 'string' && s.text.length <= 128);
+    }
+    case 'num-literals': {
+      const ast = astOf(j.code);
+      const offs = [...j.offsets, ...callOffsets(ast as any, new RegExp(j.hashCall, 'i'), 60)];
+      return numberLiterals(ast as any, moduleRanges(ast as any, offs), offs);
     }
     case 'digest': {
       const r = recomputeDigest(j.value, j.atoms, variantsOf(j.findings), { maxMs: j.maxMs });

@@ -409,6 +409,46 @@ export function secretLiterals(ast: File, near: { start: number; end: number }[]
   return out;
 }
 
+/**
+ * 2026-12-14（match/1：Date.parse(new Date()) + (16798545 + -72936737 + 156138192)）：near 里的整数字面量，和只由数字字面量加减乘成的式子
+ * （混淆器常把一个数拆成几段写）算出来的值；式子只取最外面那层。给第 5 步的搜索认「减去 / 加上的数」：4～16 位，去掉正负号，
+ * 离 offsets 近的在前，最多 max 个
+ */
+export function numberLiterals(ast: File, near: { start: number; end: number }[], offsets: number[], max = 64): string[] {
+  const isNear = (at: number): boolean => near.some((r) => at >= r.start && at < r.end);
+  const fold = (n: t.Node, depth = 0): number | null => {
+    if (depth > 12) return null;
+    if (t.isNumericLiteral(n)) return n.value;
+    if (t.isUnaryExpression(n) && (n.operator === '-' || n.operator === '+')) { const v = fold(n.argument, depth + 1); return v === null ? null : n.operator === '-' ? -v : v; }
+    if (t.isParenthesizedExpression(n)) return fold(n.expression, depth + 1);
+    if (t.isBinaryExpression(n) && (n.operator === '+' || n.operator === '-' || n.operator === '*')) {
+      const a = fold(n.left, depth + 1), b = fold(n.right, depth + 1);
+      if (a === null || b === null) return null;
+      return n.operator === '+' ? a + b : n.operator === '-' ? a - b : a * b;
+    }
+    return null;
+  };
+  const found: { text: string; at: number }[] = [];
+  const keep = (v: number | null, at: number): void => {
+    if (v === null || !Number.isSafeInteger(v) || Math.abs(v) < 1000 || Math.abs(v) >= 1e16) return;
+    found.push({ text: String(Math.abs(v)), at });
+  };
+  traverse(ast, {
+    NumericLiteral(p: NodePath<t.NumericLiteral>) { if (p.node.start != null && isNear(p.node.start)) keep(p.node.value, p.node.start); },
+    BinaryExpression(p: NodePath<t.BinaryExpression>) {
+      if (p.node.start == null || !isNear(p.node.start)) return;
+      // 外面那层也算得出来的：这一层只是一部分（A + B + C 里的 A + B），不收
+      const up = p.parentPath;
+      if (up && (up.isBinaryExpression() || up.isUnaryExpression() || up.isParenthesizedExpression()) && fold(up.node) !== null) return;
+      keep(fold(p.node), p.node.start);
+    },
+  } as any);
+  const dist = (at: number): number => Math.min(Infinity, ...offsets.map((o) => Math.abs(o - at)));
+  const out: string[] = [];
+  for (const x of found.sort((a, b) => dist(a.at) - dist(b.at))) { if (!out.includes(x.text)) out.push(x.text); if (out.length >= max) break; }
+  return out;
+}
+
 /** 在闭包里求值用的表达式：SECRETS 是 cipher-search.ts 的 PAGE_SECRETS_FN（把值里可能是密钥的东西列出来） */
 export interface ClosureProbe {
   id: string;

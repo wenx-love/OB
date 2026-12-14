@@ -55,7 +55,7 @@ import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
 import { standardReproCode, reproName, classifyMissing, nodeReproFile, iv8ReproFile, libraryCallOf, libraryCallCode, recordedReturn } from '../../core/repro-code.js';
 import type { SelectionRequest } from '../../core/selection-eval.js';
 import { verifyPipeline, stepsOf, stepText, type IrNode, type IrSample, type IrVerdict } from '../../core/algorithm-ir.js';
-import { pageFromSearch, ruleLiterals, worthSearchAgain, type SearchResult } from '../../core/pipeline-search.js';
+import { pageFromSearch, ruleLiterals, ruleVariants, worthSearchAgain, type DigestVariant, type SearchResult } from '../../core/pipeline-search.js';
 import { envelopePipeline } from '../../core/algorithm-synthesis.js';
 import { buildEvidenceCase, type CaseLineIn, type CasePipelineIn, type CaseRequestIn } from '../../core/evidence-case.js';
 import { devBrief } from '../../core/dev-brief.js';
@@ -3867,6 +3867,10 @@ const FIELD_WHERE: Record<string, string> = { query: 'query 参数 ', body: '请
 const HASH_CALL = /^(md5|hex_?md5|sha1|sha256|sha512|sha3|sm3|hmac\w*|\w*hmac|sign\w*|\w*sign|signature|getSign\w*|digest|hash\w*)$/i;
 /** 每个脚本里认出的摘要常量和名字像摘要的函数（在 Worker 里认；同一个页面上连着点几个字段，用的是同一批脚本） */
 const cryptoBy = new Map<string, CryptoResult>();
+/** 认出的、常量改过的摘要（按脚本分组）：重算记到的调用时也按改过的常量算 */
+function modifiedFindings(): CryptoFinding[][] {
+  return [...cryptoBy.values()].map((c) => c.findings.filter((x) => x.status === 'modified' && x.modified.length)).filter((x) => x.length);
+}
 async function cryptoOf(sc: Script, restored: boolean, code: string): Promise<CryptoResult | null> {
   const key = codeKey(sc, restored, code);
   let got = cryptoBy.get(key) ?? null;
@@ -4344,6 +4348,8 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   // 2026-12-08 birdreport：正文是加密的、记录到了加密它的调用时，它的明文也算这次请求里的值（排在整段的值最前，三段的拼法里用得上）
   const atoms = [...bodyPlainAtoms(r, f), ...requestAtoms(fields, { method: r.method, url: r.url, ...(r.postData !== undefined ? { postData: r.postData } : {}) }, f)];
   const salts: Atom[] = [];
+  /** 写入位置附近的整数字面量（第 5 步的搜索用） */
+  const numLits: string[] = [];
   /** 字面量写在哪里（按它的文字记：重算在 Worker 里做，回来的是副本，不是这里的对象） */
   const saltAt = new Map<string, { sc: Script; code: string; at: number; restored: boolean }>();
   const variantsOf = new Map<Script, DigestKind[]>();
@@ -4364,6 +4370,10 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
       salts.push({ label: x.from, text: x.text, kind: 'salt' });
       if (x.at !== undefined && !saltAt.has(x.text)) saltAt.set(x.text, { sc: p.sc, code: p.code, at: x.at, restored: p.restored });
     }
+    // 2026-12-14（match/1）：写入位置附近的整数字面量（和只由数字算成的式子）：只交给第 5 步的搜索认「减去 / 加上的数」，不当盐
+    const nums = await localTry<string[]>({ job: 'num-literals', code: p.code, offsets: p.writers.slice(0, 6).map((w) => w.start), hashCall: HASH_CALL.source }, 'field', '加密方式核对：分析 ' + shortUrl(p.sc.url) + ' 出错');
+    if (!alive()) return null;
+    for (const x of nums ?? []) if (numLits.length < 128 && !numLits.includes(x)) numLits.push(x);
     const cr = await cryptoOf(p.sc, p.restored, p.code);
     if (!alive()) return null;
     if (cr) addFindings(p.sc, cr.findings);
@@ -4453,7 +4463,8 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   // 步骤和规则照写，下面照旧给记录加密调用的入口；有认不出的一段的：面板不写，只进证据包和简报
   const smp = fieldSamples(r, f);
   if (smp.length >= 2) progress('正在核对「' + f.path + '」的加密方式：用这一页带它的 ' + smp.length + ' 个请求搜算法的步骤…');
-  const sl = await searchLeadFor(f, smp, salts.map((x) => x.text));
+  // 2026-12-14（match/1）：认出的、常量改过的摘要也交给搜索（摘要那一步按改过的常量试）
+  const sl = await searchLeadFor(f, smp, [...salts.map((x) => x.text), ...numLits], { findings: modified.map((x) => x.f) });
   if (!alive()) return null;
   const sw = sl && !sl.verdict.unknown && sl.verdict.exact === sl.verdict.n ? searchLeadLines(r, f, sl, prepared.filter((p) => p.writers.length).slice(0, 3).map((p) => ({ url: p.sc.url, hash: scriptHash(p.sc.source) }))) : null;
   if (sw?.settled) return [...out, ...sw.lines];
@@ -5207,7 +5218,8 @@ function expandOnPath(): void {
       try {
         const own = row.args.filter((x) => x.frame === 0);
         const value = row.ret!.s ?? row.ret!.h ?? '';
-        const got = own.length && value.length >= 8 ? await localTry<CallSearch>({ job: 'match-calls', value, calls: [{ id: row.seq, args: own }], findings: [], maxMs: 1200, slice: false }, 'rec', '记录加密调用：核对 ' + m.label + ' 出错') : null;
+        // 2026-12-14（match/1）：常量改过的摘要也算标准算法（认出的改过的常量交给重算）：是的话一样不往里追
+        const got = own.length && value.length >= 8 ? await localTry<CallSearch>({ job: 'match-calls', value, calls: [{ id: row.seq, args: own }], findings: modifiedFindings(), maxMs: 1200, slice: false }, 'rec', '记录加密调用：核对 ' + m.label + ' 出错') : null;
         let std = got?.matches.find((x) => x.how === 'recomputed')?.kind ?? '';
         if (!std && own.length && value.length >= 16) {
           const sources: SecretSource[] = own.filter((x) => (x.s ?? x.h ?? '').length <= 4096).map((x) => (x.s !== undefined ? { from: x.name, text: x.s, near: true } : { from: x.name, bytes: (x.h!.match(/../g) ?? []).map((y) => parseInt(y, 16)), near: true }));
@@ -6794,6 +6806,8 @@ async function explainCallParam(what: string, a: CallValue, as: string | undefin
   for (const p of [...new Map(parts.filter((x) => !x.label).map((x) => [x.text, x])).values()].slice(0, 4)) {
     const spot = p.text.length >= 8 ? await verbatimSpot(p.text, stack) : null;
     if (!alive()) return null;
+/** 字符串不是按 UTF-8 转成字节时补的话（每个字符一个字节；2026-12-14 match/1：每个字符两个字节） */
+const bytesAsText = (as: string | undefined): string => (as === 'latin1' ? '，每个字符当一个字节' : as === 'utf16le' ? '，按 UTF-16 转成字节（每个字符两个字节，低位在前）' : '');
     const whole = parts.length === 1 ? whatSp : '其中 ' + quoteShort(p.text) + ' ';
     const by = spot ? null : producedBy(p.text, c);
     const near = spot || by ? null : literalNear(c, p.text);
@@ -6813,7 +6827,7 @@ async function explainCallParam(what: string, a: CallValue, as: string | undefin
     out.push(provLine('info', labelled || parts.length > 1 ? '其余对不上的部分不在这次请求里，也不是脚本或页面 HTML 里写死的值：是调用时算出来的'
       : whatSp + '不在这次请求里，也不是脚本或页面 HTML 里写死的值：是调用时算出来的' + (pointed ? '（怎么算的，看下面调用栈里标着「' + whatSp + '在…」的那一行）' : '（是从更上面的调用一路传下来的，看下面的调用栈）')));
   }
-  return { row: { k: what, v: s, m: s.length + ' 个字符' + (as === 'latin1' ? '，每个字符当一个字节' : '') + (named ? ' · ' + named : '') }, formula: labelled ? parts.map((p) => p.label ?? quoteShort(p.text)).join(' + ') : null, notes };
+  return { row: { k: what, v: s, m: s.length + ' 个字符' + bytesAsText(as) + (named ? ' · ' + named : '') }, formula: labelled ? parts.map((p) => p.label ?? quoteShort(p.text)).join(' + ') : null, notes };
 }
 /** 同上，一个参数单独写：「消息（变量 x，N 个字符） = … + …」一行、值、说明（不在参数框里的地方用） */
 async function explainCallValue(what: string, a: CallValue, as: string | undefined, atoms: Atom[], alive: () => boolean, c: CallRecordRow): Promise<HTMLElement[] | null> {
@@ -6822,7 +6836,7 @@ async function explainCallValue(what: string, a: CallValue, as: string | undefin
   const who = what.startsWith('参数') ? '（' : '（变量 ' + a.name + (a.frame > 0 ? '，往上第 ' + a.frame + ' 帧' : '') + '，';
   if (a.h !== undefined) return [provLine('info', what + who + a.h.length / 2 + ' 个字节，下面是十六进制）：'), bodyBlock(a.h, { encoded: true })];
   const s = a.s ?? '';
-  return [provLine('info', what + who + s.length + ' 个字符' + (as === 'latin1' ? '，每个字符当一个字节' : '') + '）' + (p.formula ? ' = ' + p.formula : '：')), bodyBlock(s, { plain: true }), ...p.notes];
+  return [provLine('info', what + who + s.length + ' 个字符' + bytesAsText(as) + '）' + (p.formula ? ' = ' + p.formula : '：')), bodyBlock(s, { plain: true }), ...p.notes];
 }
 /** 几个参数放进一个框（extra：不是记录到的参数、另外算出来的，如由私钥算出的公钥），各自是怎么拼成的、说明写在框下面 */
 function paramsBlock(ps: { row: ParamRow; formula: string | null; notes: HTMLElement[] }[], extra: ParamRow[] = []): HTMLElement[] {
@@ -7971,7 +7985,7 @@ async function ruleOnlyLines(r: NetworkRequestInfo, f: WireField, alive: () => b
   // 等搜的时候用户点了别的字段：不再往下（不存规则、不改 btoa 盯的字段）
   const counted = ruleCounted.get(countKey(origin, f));
   if (!page.root && rule0.status === 'candidate' && worthSearchAgain(rule0.unsure) && samples.some((s) => !counted?.has(s.value))) {
-    const sl = await searchLeadFor(f, samples, ruleLiterals(rule0.pipeline));
+    const sl = await searchLeadFor(f, samples, ruleLiterals(rule0.pipeline), { variants: ruleVariants(rule0.pipeline) });
     if (!alive()) return null;
     const pg = sl ? pageFromSearch(rule0, sl) : null;
     if (pg) page = { ...pg, samples, scripts: [] };
@@ -8034,11 +8048,11 @@ function fieldSamples(r: NetworkRequestInfo, f: WireField): IrSample[] {
   return samples;
 }
 /** 在 Worker 里搜（core/pipeline-search.ts）；少于 2 个不同的值不搜。consts：脚本里的字面量（常量、密钥、减去的数只从这里认） */
-async function searchLeadFor(f: WireField, given: IrSample[], consts: string[]): Promise<SearchLead | null> {
+async function searchLeadFor(f: WireField, given: IrSample[], consts: string[], more: { findings?: CryptoFinding[]; variants?: DigestVariant[] } = {}): Promise<SearchLead | null> {
   if (given.length < 2) return null;
   // 2026-12-14（独立复核 #1）：按发请求的先后排好再搜：点哪一个请求都是同一组样本、同样的先后，搜出来一样
   const samples = [...given].sort((a, b) => a.time - b.time || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
-  const res = await localTry<SearchResult | null>({ job: 'pipeline-search', input: { samples, consts, btoaArgs: btoaArgs(), inQuery: f.where === 'query' } }, 'field', '核对加密方式：搜算法的步骤出错');
+  const res = await localTry<SearchResult | null>({ job: 'pipeline-search', input: { samples, consts, btoaArgs: btoaArgs(), inQuery: f.where === 'query', ...(more.findings?.length ? { findings: more.findings } : {}), ...(more.variants?.length ? { variants: more.variants } : {}) } }, 'field', '核对加密方式：搜算法的步骤出错');
   if (!res) return null;
   // Worker 送回来的是副本：这里再核对一遍（步骤编号、对不上的那一步按这里的节点）
   const verdict = verifyPipeline(res.root, samples, { clock: (_, i) => res.clocks[i] });

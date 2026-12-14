@@ -12,7 +12,7 @@
  * 管线里时间那一步减去的运行时偏移每次加载都不同：比较两条管线是不是同一条时不算它，每次用当页反推出来的。
  * 纯函数，不碰 chrome.*；存取在面板里。
  */
-import { DIGESTS, type DigestName } from './algo-kit.js';
+import { DIGESTS, SWAPPABLE, type ConstSwap, type DigestName } from './algo-kit.js';
 import { hasUnknown, runPipeline, type IrNode, type IrSample } from './algorithm-ir.js';
 
 export const RULE_FORMAT = 'ob-recover-rule';
@@ -198,6 +198,7 @@ const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 
 const str = (x: unknown, nonEmpty = false): x is string => typeof x === 'string' && x.length <= MAX_STR && (!nonEmpty || x.length > 0);
 const int = (x: unknown, min: number): x is number => Number.isSafeInteger(x) && (x as number) >= min;
 const num = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+const u32 = (x: unknown): x is number => Number.isInteger(x) && (x as number) >= 0 && (x as number) <= 0xffffffff;
 const strList = (x: unknown, max: number): x is string[] => Array.isArray(x) && x.length <= max && x.every((s) => str(s));
 const time = (x: unknown): x is string => str(x) && Number.isFinite(Date.parse(x));
 
@@ -217,7 +218,9 @@ const OPS_READ: Record<string, (n: Record<string, unknown>, child: Child) => IrN
   // 2026-12-14 第 5 步：参数写成「名字=值」的列表
   pairs: (n) => keepUnsure((n.from === 'query' || n.from === 'query+body') && (n.order === 'sorted' || n.order === 'given') && str(n.eq) && (n.eq as string).length <= 16
     ? { op: 'pairs', from: n.from, order: n.order, eq: n.eq as string } : null, n),
-  time: (n) => keepUnsure((n.unit === 'ms' || n.unit === 's') && num(n.minus) && num(n.runtime) ? { op: 'time', unit: n.unit, minus: n.minus, runtime: n.runtime } : null, n),
+  // 2026-12-14（match/1）：whole 只有毫秒的那一步才有（毫秒只到整秒）
+  time: (n) => keepUnsure((n.unit === 'ms' || n.unit === 's') && num(n.minus) && num(n.runtime) && (n.whole === undefined || (n.whole === true && n.unit === 'ms'))
+    ? { op: 'time', unit: n.unit, minus: n.minus, runtime: n.runtime, ...(n.whole ? { whole: true as const } : {}) } : null, n),
   const: (n) => keepUnsure(str(n.value) ? { op: 'const', value: n.value } : null, n),
   join: (n, c) => { const of = str(n.sep) ? c(n.of) : null; return keepUnsure(of ? { op: 'join', sep: n.sep as string, of } : null, n); },
   base64: (n, c) => {
@@ -242,8 +245,19 @@ const OPS_READ: Record<string, (n: Record<string, unknown>, child: Child) => IrN
   // 2026-12-10 标准摘要（mashangpa 第 4 题）：算法、输出写法只认这几种
   digest: (n, c) => {
     if (!str(n.alg) || !own(DIGESTS, n.alg) || (n.out !== 'hex' && n.out !== 'HEX' && n.out !== 'base64') || !unsureOk(n)) return null;
+    // 2026-12-14（match/1）：按 UTF-16 转字节；改过的常量（只有常量能换的几种，最多 64 个，都是 32 位无符号；原来的写法只认整数）
+    if (n.enc !== undefined && n.enc !== 'utf16le') return null;
+    let swap: ConstSwap[] | undefined;
+    if (n.swap !== undefined) {
+      if (!Array.isArray(n.swap) || !n.swap.length || n.swap.length > 64 || !SWAPPABLE.includes(n.alg as DigestName)) return null;
+      swap = [];
+      for (const x of n.swap) {
+        if (!isObj(x) || !u32(x.from) || !u32(x.to) || (x.text !== undefined && !(str(x.text) && /^-?(?:\d{1,20}|0x[0-9a-f]{1,16})$/i.test(x.text)))) return null;
+        swap.push({ from: x.from, to: x.to, ...(x.text !== undefined ? { text: x.text } : {}) });
+      }
+    }
     const of = c(n.of);
-    return of ? { op: 'digest', alg: n.alg as DigestName, out: n.out, of, ...(n.unsure ? { unsure: [...n.unsure as string[]] } : {}) } : null;
+    return of ? { op: 'digest', alg: n.alg as DigestName, out: n.out, ...(n.enc ? { enc: 'utf16le' as const } : {}), ...(swap ? { swap } : {}), of, ...(n.unsure ? { unsure: [...n.unsure as string[]] } : {}) } : null;
   },
   unknown: (n) => (str(n.what) ? { op: 'unknown', what: n.what } : null),
 };
@@ -338,6 +352,8 @@ type TimeSample = { time: number; value: string; path?: string; query?: { name: 
 const fullSample = (s: TimeSample | undefined): IrSample | null => (s && typeof s.path === 'string' && Array.isArray(s.query) && Array.isArray(s.body) ? s as IrSample : null);
 /** 从线上的值往回解到时间那一段：外层 urlencode（值已经是解码后的）→ base64 / 十六进制 → xor → concat 里的 time。拿不到时 null */
 const reEsc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** 摘要那一步写出来固定几个字符（十六进制、Base64）：和时间直接连着时按长度切开（不然摘要末尾的数字会算进时间） */
+const digestWidth = (n: IrNode): number | null => (n.op === 'digest' ? (n.out === 'base64' ? Math.ceil(DIGESTS[n.alg].size / 3) * 4 : DIGESTS[n.alg].size * 2) : null);
 /** 这一步（和它里面的几层）有没有时间那一步 */
 const hasTime = (n: IrNode): boolean => n.op === 'time' || ('of' in n && hasTime(n.of)) || (n.op === 'concat' && n.parts.some(hasTime));
 
@@ -351,8 +367,10 @@ export function timeOfValue(root: IrNode, value: string, sample?: TimeSample): {
     if (n.op === 'hex') { const d = unHex(v, n.utf8); if (d === null) return null; v = d; n = n.of; continue; }
     if (n.op === 'xor') { let o = ''; for (let i = 0; i < v.length; i++) o += String.fromCharCode(v.charCodeAt(i) ^ n.key.charCodeAt((i + n.shift) % n.key.length)); v = o; n = n.of; continue; }
     if (n.op === 'concat') {
-      // 时间那一步在哪一段里（直接是时间，或者在这一段里面几层：第 5 步搜出来的会有）
-      const i = n.parts.findIndex(hasTime);
+      // 时间那一步在哪一段里（直接是时间，或者在这一段里面几层：第 5 步搜出来的会有）。
+      // 2026-12-14（match/1：摘要(时间) + "丨" + 时间）：有直接是时间的一段时从它取，里面几层才有时间的那几段当成任意一段
+      const direct = n.parts.findIndex((p) => p.op === 'time');
+      const i = direct >= 0 ? direct : n.parts.findIndex(hasTime);
       if (i < 0) return null;
       const part = n.parts[i];
       const segs = n.sep ? v.split(n.sep) : [v];
@@ -364,20 +382,21 @@ export function timeOfValue(root: IrNode, value: string, sample?: TimeSample): {
         const smp = fullSample(sample);
         if (!smp) return null;
         const timed = n.parts.filter(hasTime);
-        if (timed.some((p) => p.op !== 'time') && timed.length > 1) return null;
+        if (direct < 0 && timed.length > 1) return null;
         let re = '^';
+        let group = 0, at = 1;
         for (let k = 0; k < n.parts.length; k++) {
           if (k) re += reEsc(n.sep);
           const p = n.parts[k];
-          if (p.op === 'time') { re += '(-?\\d+)'; continue; }
-          if (hasTime(p)) { re += '([\\s\\S]*)'; continue; }
+          if (p.op === 'time') { if (k === i) at = group + 1; group++; re += '(-?\\d+)'; continue; }
+          if (hasTime(p)) { if (k === i) at = group + 1; group++; const w = direct >= 0 ? digestWidth(p) : null; re += w ? '([\\s\\S]{' + w + '})' : direct >= 0 ? '([\\s\\S]*?)' : '([\\s\\S]*)'; continue; }
           const r = runPipeline(p, smp);
           if ('error' in r) return null;
           re += reEsc(r.value);
         }
         const m = new RegExp(re + '$').exec(v);
         if (!m) return null;
-        mid = m[1];
+        mid = m[at];
       }
       if (part.op === 'time') return /^-?\d+$/.test(mid) ? { t: Number(mid), node: part } : null;
       n = part; v = mid;

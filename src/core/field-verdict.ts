@@ -14,8 +14,7 @@
  * 签名常见的拼法：固定格式、排序后的参数串、JSON 正文、竖线分隔）。
  */
 import {
-  type Bytes, utf8Bytes, utf8Text, hexOf, hexBytes, base64Bytes, base64Canonical, base64Of, md5, sha1, sha256, sm3, hmac, type DigestName, DIGESTS,
-  MD5_T, MD5_INIT, SHA1_INIT, SHA1_K, SHA256_INIT, SHA256_K, SM3_IV, SM3_T,
+  type Bytes, utf8Bytes, utf8Text, hexOf, hexBytes, base64Bytes, base64Canonical, base64Of, hmac, type DigestName, DIGESTS, type ConstSwap, swappedDigest,
 } from './algo-kit.js';
 import type { CryptoFinding } from './crypto-detect.js';
 import { msTimestampNear } from './value-history.js';
@@ -142,6 +141,9 @@ export interface DigestKind {
   block: number;
   /** 改过的：改了哪几处（显示用） */
   changes?: string[];
+  /** 2026-12-14（match/1）改过的：是哪种标准算法、换了哪几个常量（第 5 步写进管线的摘要那一步，换一页时照样能算） */
+  alg?: DigestName;
+  swaps?: ConstSwap[];
 }
 const kindOf = (n: DigestName): DigestKind => ({ name: n, fn: DIGESTS[n].fn, size: DIGESTS[n].size, block: DIGESTS[n].block });
 function hmacWith(k: DigestKind, key: Bytes, msg: Bytes): Bytes {
@@ -168,17 +170,17 @@ export function variantsFromFindings(findings: CryptoFinding[]): DigestKind[] {
     groups.set(k, [...(groups.get(k) ?? []), f]);
   }
   for (const [k, list] of groups) {
-    const algo = k.split('@')[0];
-    const swap = new Map<number, number>();
+    const algo = k.split('@')[0] as DigestName;
+    const swaps: ConstSwap[] = [];
     const changes: string[] = [];
-    for (const f of list) for (const m of f.modified) { swap.set(m.expected >>> 0, m.found >>> 0); changes.push(f.part + '里的 ' + hex8(m.expected) + ' 改成了 ' + hex8(m.found)); }
-    const sw = (a: number[]): number[] => a.map((v) => swap.get(v >>> 0) ?? v);
-    const fn = algo === 'MD5' ? (m: Bytes) => md5(m, { t: sw(MD5_T()), init: sw(MD5_INIT) })
-      : algo === 'SHA-1' ? (m: Bytes) => sha1(m, { init: sw(SHA1_INIT), k: sw(SHA1_K) })
-      : algo === 'SHA-256' ? (m: Bytes) => sha256(m, { init: sw(SHA256_INIT()), k: sw(SHA256_K()) })
-      : (m: Bytes) => sm3(m, { iv: sw(SM3_IV), t: sw(SM3_T) });
-    const std = DIGESTS[algo as DigestName];
-    out.push({ name: '改过的 ' + algo, fn, size: std.size, block: std.block, changes });
+    for (const f of list) for (const m of f.modified) {
+      swaps.push({ from: m.expected >>> 0, to: m.found >>> 0, ...(m.text ? { text: m.text } : {}) });
+      changes.push(f.part + '里的 ' + hex8(m.expected) + ' 改成了 ' + (m.text ? m.text + '（按 32 位算是 ' + hex8(m.found) + '）' : hex8(m.found)));
+    }
+    const fn = swappedDigest(algo, swaps);
+    if (!fn) continue;
+    const std = DIGESTS[algo];
+    out.push({ name: '改过的 ' + algo, fn, size: std.size, block: std.block, changes, alg: algo, swaps });
   }
   return out;
 }

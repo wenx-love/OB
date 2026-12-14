@@ -23,6 +23,15 @@ export const utf8Bytes = (s: string): Bytes => encoder.encode(s);
 export function utf8Text(b: Bytes): string | null {
   try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { return null; }
 }
+/**
+ * 2026-12-14 用户转来的 match/1：老的 md5.js（chrsz = 16）把每个字符取 16 位、低字节在前放进去——就是 UTF-16（小端）的字节，
+ * 不是 UTF-8。同一个时间串按两种转字节，算出来的摘要不一样
+ */
+export function utf16leBytes(s: string): Bytes {
+  const o = new Uint8Array(s.length * 2);
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); o[2 * i] = c & 0xff; o[2 * i + 1] = c >>> 8; }
+  return o;
+}
 export function hexOf(b: Bytes): string {
   let s = '';
   for (let i = 0; i < b.length; i++) s += (b[i] < 16 ? '0' : '') + b[i].toString(16);
@@ -289,6 +298,25 @@ export const DIGESTS: Record<DigestName, { fn: (m: Bytes) => Bytes; size: number
   SM3: { fn: sm3, size: 32, block: 64 },
   CRC32: { fn: crc32, size: 4, block: 0 },
 };
+
+/**
+ * 改过的常量：标准值 from 换成代码里的值 to（都按 32 位无符号）。text：代码里的写法和 to 不是同一个数时（超过 32 位的 11261161415，
+ * 按 32 位算是 0x9f37afc7）照原样留着，显示用
+ */
+export interface ConstSwap { from: number; to: number; text?: string }
+/** 常量可以换的几种（初始值、轮常量是参数） */
+export const SWAPPABLE: readonly DigestName[] = ['MD5', 'SHA-1', 'SHA-256', 'SM3'];
+/** 把标准实现里的这些常量换成代码里的，得到一个可以在本地算的变体；不能换的算法返回 null */
+export function swappedDigest(alg: DigestName, swaps: readonly ConstSwap[]): ((m: Bytes) => Bytes) | null {
+  if (!SWAPPABLE.includes(alg)) return null;
+  const map = new Map<number, number>(swaps.map((s) => [s.from >>> 0, s.to >>> 0]));
+  const sw = (a: number[]): number[] => a.map((v) => map.get(v >>> 0) ?? v);
+  if (alg === 'MD5') { const v = { t: sw(MD5_T()), init: sw(MD5_INIT) }; return (m) => md5(m, v); }
+  if (alg === 'SHA-1') { const v = { init: sw(SHA1_INIT), k: sw(SHA1_K) }; return (m) => sha1(m, v); }
+  if (alg === 'SHA-256') { const v = { init: sw(SHA256_INIT()), k: sw(SHA256_K()) }; return (m) => sha256(m, v); }
+  const v = { iv: sw(SM3_IV), t: sw(SM3_T) };
+  return (m) => sm3(m, v);
+}
 
 /** HMAC：密钥比一个分组长时先摘要 */
 export function hmac(algo: DigestName, key: Bytes, msg: Bytes): Bytes {
