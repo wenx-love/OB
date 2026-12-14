@@ -51,6 +51,73 @@ function hiddenCall(c: any): boolean {
   return c?.type === 'MemberExpression' && c.computed && c.property?.type !== 'StringLiteral' && c.property?.type !== 'NumericLiteral';
 }
 
+/**
+ * 2026-12-14 DeepSeek 验收 G（Bilibili 点 w_rid 后页面卡死）：框架代码里的位运算大多是在看标志位，不是在算——Vue 的 patchElement 里
+ * if (patchFlag & 16)、patchFlag & 2 && …，move、hydrateNode 里 shapeFlag & 6，webpack 的 1 & o && …，SVG 路径库的 g.type & we.ARC。
+ * 原来这些都算位运算，循环里凑够 4 个就挑出来了；记录时停在 Vue 的渲染函数里，页面的一次更新再也做不完（同一份脚本里不经扩展、
+ * 只用一个调试会话停下马上继续也一样）。这几种不算：
+ *   - a & b 的结果只当真假用：if / while / for / 三元的条件，&& || 的一边，!，和数字比（!== 0、=== 4）；
+ *   - 设、清、带上标志：x |= 4、x |= y.flag & 16、x &= ~4（压缩后是 x &= -5）；
+ *   - ~s.indexOf(t) 这种「找到没有」的写法。
+ * 散列、加密里的位运算结果都接着算（移位、异或、下标、赋给变量），照样算。
+ */
+const COMPARE = new Set(['===', '!==', '==', '!=', '>', '<', '>=', '<=']);
+const FOUND = new Set(['indexOf', 'lastIndexOf', 'search', 'findIndex']);
+/** 像标志位的数字：不是 0 的正整数，最多两个比特（1、2、4、6、16、512…） */
+function flagLit(n: any): boolean {
+  if (n?.type !== 'NumericLiteral' || !Number.isInteger(n.value) || n.value <= 0 || n.value > 0xffffffff) return false;
+  let x = n.value >>> 0, c = 0;
+  while (x) { c += x & 1; x >>>= 1; }
+  return c <= 2;
+}
+/** 清标志位用的数：~4，或压缩后的 -5 */
+function clearLit(n: any): boolean {
+  if (n?.type === 'UnaryExpression' && n.operator === '~') return flagLit(n.argument);
+  if (n?.type === 'UnaryExpression' && n.operator === '-' && n.argument?.type === 'NumericLiteral' && Number.isInteger(n.argument.value)) return flagLit({ type: 'NumericLiteral', value: n.argument.value - 1 });
+  return false;
+}
+/** 这个 a & b 的结果只当真假用（条件、&& || 的一边、!、和数字比；逗号表达式里丢掉的也算） */
+function asTest(p: any): boolean {
+  let cur = p;
+  for (let k = 0; k < 8; k++) {
+    const par = cur.parentPath;
+    const n = par?.node;
+    if (!n) return false;
+    if (par.isIfStatement() || par.isWhileStatement() || par.isDoWhileStatement() || par.isForStatement() || par.isConditionalExpression()) return n.test === cur.node;
+    if (par.isLogicalExpression()) return true;
+    if (par.isUnaryExpression() && n.operator === '!') return true;
+    if (par.isBinaryExpression() && COMPARE.has(n.operator)) return (n.left === cur.node ? n.right : n.left)?.type === 'NumericLiteral';
+    if (par.isSequenceExpression()) {
+      if (n.expressions[n.expressions.length - 1] !== cur.node) return true;
+      cur = par;
+      continue;
+    }
+    if (par.isParenthesizedExpression?.()) { cur = par; continue; }
+    return false;
+  }
+  return false;
+}
+/** a & b 在看、带上标志位，不是在算（见上） */
+function flagAnd(p: any): boolean {
+  if (asTest(p)) return true;
+  const n = p.node, par = p.parent;
+  // x |= y.flag & 16：把别处的标志带过来
+  if (par?.type === 'AssignmentExpression' && par.operator === '|=' && par.right === n) return flagLit(n.left) || flagLit(n.right);
+  return false;
+}
+/** x |= 4、x |= y.flag & 16、x &= ~4：设、清标志位 */
+function flagAssign(n: any): boolean {
+  if (n.operator === '|=') return flagLit(n.right) || (n.right?.type === 'BinaryExpression' && n.right.operator === '&' && (flagLit(n.right.left) || flagLit(n.right.right)));
+  if (n.operator === '&=') return clearLit(n.right);
+  return false;
+}
+/** ~ 不算的：~s.indexOf(t)（找到没有）、x &= ~4 里清标志位的那个 */
+function idiomNot(p: any): boolean {
+  const n = p.node, par = p.parent;
+  if (n.argument?.type === 'CallExpression' && FOUND.has(callName(n.argument.callee))) return true;
+  return par?.type === 'AssignmentExpression' && par.operator === '&=' && par.right === n && flagLit(n.argument);
+}
+
 function scoreOf(f: Tally): number {
   const looping = f.loop > 0;
   const core = looping && (f.bit >= 4 || f.imul > 0 || (f.chr > 0 && f.bit > 0) || (f.bit >= 1 && f.hidden > 0));
@@ -92,9 +159,19 @@ export function shapeCandidates(ast: File, max = SHAPE_PER_SCRIPT): ShapeCandida
         if (score > 0) out.push({ label: '函数 ' + (f.name || '(匿名函数)') + '（' + whyOf(f) + '）', start: f.start, end: f.end, bodyStart: f.bodyStart, score, size: f.end - f.start });
       },
     },
-    BinaryExpression(p: any) { const f = top(); if (f && BIT_BIN.has(p.node.operator)) { f.bit++; if (p.node.operator === '^') f.xor++; } },
-    AssignmentExpression(p: any) { const f = top(); if (f && BIT_ASG.has(p.node.operator)) { f.bit++; if (p.node.operator === '^=') f.xor++; } },
-    UnaryExpression(p: any) { const f = top(); if (f && p.node.operator === '~') f.bit++; },
+    BinaryExpression(p: any) {
+      const f = top();
+      if (!f || !BIT_BIN.has(p.node.operator) || (p.node.operator === '&' && flagAnd(p))) return;
+      f.bit++;
+      if (p.node.operator === '^') f.xor++;
+    },
+    AssignmentExpression(p: any) {
+      const f = top();
+      if (!f || !BIT_ASG.has(p.node.operator) || flagAssign(p.node)) return;
+      f.bit++;
+      if (p.node.operator === '^=') f.xor++;
+    },
+    UnaryExpression(p: any) { const f = top(); if (f && p.node.operator === '~' && !idiomNot(p)) f.bit++; },
     CallExpression(p: any) {
       const f = top();
       if (!f) return;

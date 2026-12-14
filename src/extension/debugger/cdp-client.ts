@@ -3,7 +3,7 @@
  * 在 Background Service Worker 中运行
  */
 import { isDebuggerStatementAt, muteBreakpointParams, shouldMuteAnonymous, stackHasRecursion } from '../../core/debugger-statement.js';
-import { FIRST_STATEMENT_URL } from './call-recorder.js';
+import { FIRST_STATEMENT_URL, READ_URL } from './call-recorder.js';
 import { isWasmFrame } from './wasm-frames.js';
 import { setCookieExpiry } from '../../core/value-history.js';
 import type { ChallengeRoundMeta, ObservedRequest } from '../../core/ruishu-round.js';
@@ -556,6 +556,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       firstStmtScripts.set(tabId, ids);
       return;
     }
+    // 记录加密调用读值时交给 Runtime.callFunctionOn 的函数（每调一次 V8 编译出一段，见 call-recorder.ts 的 READ_URL）：不是页面的脚本
+    if ((params as any)?.url === READ_URL) return;
     handleScriptParsed(tabId, params as any);
   } else if (method === 'Runtime.executionContextCreated') {
     // 新文档的默认上下文（扩展的隔离世界 isDefault 为 false，不算）
