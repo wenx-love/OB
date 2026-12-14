@@ -26827,7 +26827,6 @@ function onNetworkRequest(r) {
     }
   }
   requests.push(r);
-  autoCount(r);
   if (callRec.active && (reqCatOf(r) === "xhr" || r.postData !== void 0)) scheduleExpand();
   if (requests.length > REQ_MAX) {
     const i = requests.findIndex((x) => !listedOne(x));
@@ -27958,8 +27957,7 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
   const again = recomputeHint(r, f);
   if (callRec.active) {
     if (!recorded?.note && !during) out.push(provLine("info", "正在记录加密调用：这次请求是开始记录之前发的。" + again));
-  } else if (autoStartFor(r, f)) out.push(provLine("info", "已开始记录加密调用：" + again));
-  else {
+  } else {
     out.push(actionLink("要确定它的加密位置和算法：点这里开始记录加密调用，然后" + again, "在脚本里认出的摘要、HMAC、加密、签名函数上记录页面的调用（只读，不改页面）", () => {
       void startCallRecording();
     }));
@@ -28082,9 +28080,7 @@ function onCallRecordEvent(ev) {
   } else {
     callRec.active = false;
     callRec.stoppedAt = Date.now();
-    const gaveUp = autoActive ? autoStarted.get(autoActive) : void 0;
-    callRec.note = gaveUp?.done === "gave-up" ? "页面发了 " + gaveUp.seen + " 次带「" + gaveUp.field + "」的请求，还是没有定下来，已停止记录" : "记录已停止（" + ev.reason + "）";
-    autoActive = null;
+    callRec.note = "记录已停止（" + ev.reason + "）";
     for (const g2 of recAdds.values()) g2(null);
     recAdds.clear();
     rtLog("info", "记录加密调用已停止（" + ev.reason + "），这一次共记录 " + ev.total + " 次调用");
@@ -28629,54 +28625,6 @@ function expandOnPath() {
     })();
   }
 }
-const AUTO_TRIES = 3;
-const autoStarted = /* @__PURE__ */ new Map();
-let autoActive = null;
-function endpointOf(r) {
-  try {
-    const u = new URL(r.url);
-    return r.method + " " + u.origin + u.pathname;
-  } catch {
-    return r.method + " " + r.url.split("?")[0];
-  }
-}
-function autoStartFor(r, f) {
-  if (rtStatus !== "connected" || !rtPort || callRec.active || callRec.starting) return false;
-  const endpoint = endpointOf(r);
-  const k = endpoint + " " + f.where + " " + f.path;
-  if (autoStarted.has(k)) return false;
-  autoStarted.set(k, { field: f.field, where: f.where, path: f.path, endpoint, seen: 0 });
-  autoActive = k;
-  void startCallRecording();
-  return true;
-}
-function recordedFor(v, since) {
-  const vals = { exact: /* @__PURE__ */ new Set([v]), lower: /* @__PURE__ */ new Set([v.toLowerCase()]), long: v.length >= 16 && v.length <= 262144 ? [v] : [] };
-  return cryptoCalls.some((c) => c.time >= since && !!c.ret && inRequests(c.ret, vals));
-}
-function autoCount(r) {
-  const k = autoActive;
-  const a = k ? autoStarted.get(k) : void 0;
-  if (!k || !a || a.done || !callRec.active || r.time < callRec.startedAt || endpointOf(r) !== a.endpoint) return;
-  const wf = wireFieldsOf(r).find((x) => x.where === a.where && x.path === a.path);
-  if (!wf) return;
-  window.setTimeout(() => {
-    if (a.done || autoActive !== k) return;
-    a.seen++;
-    if (recordedFor(wf.value, callRec.startedAt)) a.done = "found";
-    else if (a.seen >= AUTO_TRIES) {
-      a.done = "gave-up";
-      stopCallRecording();
-      callRec.note = "页面发了 " + a.seen + " 次带「" + a.field + "」的请求，还是没有定下来，已停止记录";
-    }
-    updateCallRecBar();
-  }, 1500);
-}
-function autoBarText() {
-  const a = autoActive ? autoStarted.get(autoActive) : void 0;
-  if (!a) return "";
-  return a.done === "found" ? "；「" + a.field + "」已经对上了，点新请求里的这个字段看加密位置" : "；点到「" + a.field + "」时自动开始的，最多看 " + AUTO_TRIES + " 次请求，已看 " + a.seen + " 次";
-}
 async function startCallRecording() {
   if (callRec.starting || callRec.active) return;
   if (rtStatus !== "connected" || !rtPort) {
@@ -28910,7 +28858,7 @@ function updateCallRecBar() {
   }
   if (callRec.active) {
     const tracedOk = recPoints.filter((m) => m.kind === "traced" && m.depth >= 1 && m.ok).length;
-    text.textContent = "正在记录加密调用（" + [callRec.points ? callRec.scripts + " 个脚本里的 " + callRec.points + " 个加密函数" : "", callRec.shapes ? "按代码写法挑出的 " + callRec.shapes + " 个函数" + (callRec.climbed ? "，往上找到 " + callRec.climbed + " 个调用它们的函数" : "") : "", callRec.wasm, callRec.seeds ? "从写「" + callRec.seedField + "」的 " + callRec.seeds + " 个函数往里追" + (tracedOk ? "，已追到 " + tracedOk + " 个函数" : "") : ""].filter(Boolean).join("；") + (callRec.watching ? (callRec.points || callRec.seeds || callRec.shapes ? "；" : "") + "盯着浏览器自带的 " + callRec.watching : "") + "），已记录 " + n + " 次" + autoBarText() + (nativeCalls.length ? "，停在浏览器自带的函数上 " + nativeCalls.length + " 次" : "") + "。" + (callRec.hooked ? "页面已经把 " + callRec.hooked + " 换成了自己的函数：要看是哪段代码调用浏览器自带的那个，记录着的时候刷新页面。" : "") + "让页面再发一次请求（重新搜索、翻页或刷新页面），再点新请求里的加密字段；返回内容是加密的，点新的那条请求看「返回内容」。刷新页面后 DevTools 可能自己切到「源代码」面板：切回 OB-Recover 再点；「源代码」右边栏的「OB-Recover 记录」标签页里也能继续执行、停止记录";
+    text.textContent = "正在记录加密调用（" + [callRec.points ? callRec.scripts + " 个脚本里的 " + callRec.points + " 个加密函数" : "", callRec.shapes ? "按代码写法挑出的 " + callRec.shapes + " 个函数" + (callRec.climbed ? "，往上找到 " + callRec.climbed + " 个调用它们的函数" : "") : "", callRec.wasm, callRec.seeds ? "从写「" + callRec.seedField + "」的 " + callRec.seeds + " 个函数往里追" + (tracedOk ? "，已追到 " + tracedOk + " 个函数" : "") : ""].filter(Boolean).join("；") + (callRec.watching ? (callRec.points || callRec.seeds || callRec.shapes ? "；" : "") + "盯着浏览器自带的 " + callRec.watching : "") + "），已记录 " + n + " 次" + (nativeCalls.length ? "，停在浏览器自带的函数上 " + nativeCalls.length + " 次" : "") + "。" + (callRec.hooked ? "页面已经把 " + callRec.hooked + " 换成了自己的函数：要看是哪段代码调用浏览器自带的那个，记录着的时候刷新页面。" : "") + "让页面再发一次请求（重新搜索、翻页或刷新页面），再点新请求里的加密字段；返回内容是加密的，点新的那条请求看「返回内容」。刷新页面后 DevTools 可能自己切到「源代码」面板：切回 OB-Recover 再点；「源代码」右边栏的「OB-Recover 记录」标签页里也能继续执行、停止记录";
     btn.textContent = "停止记录";
     btn.addEventListener("click", stopCallRecording);
     recBarText = "正在记录加密调用，已记录 " + n + " 次" + (nativeCalls.length ? "，停在浏览器自带的函数上 " + nativeCalls.length + " 次" : "");
@@ -32096,8 +32044,7 @@ async function showBodyProvenance(r, f, out) {
   else if (during) lines.push(provLine("info", "这次请求是记录期间发的，记录着的 " + (callRec.points + callRec.seeds) + " 个函数一次都没有被调用：加密它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样"));
   if (callRec.active) {
     if (!recorded.note && !during) lines.push(provLine("info", "正在记录加密调用：这次请求是开始记录之前发的。让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」，记录到的那次加密调用就是加密位置"));
-  } else if (autoStartFor(r, f)) lines.push(provLine("info", "已开始记录加密调用：让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」"));
-  else lines.push(actionLink("要确定它的加密位置：点这里开始记录加密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」", "在脚本里认出的加密、解密、摘要、签名函数上记录页面的调用（只读，不改页面）", () => {
+  } else lines.push(actionLink("要确定它的加密位置：点这里开始记录加密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」", "在脚本里认出的加密、解密、摘要、签名函数上记录页面的调用（只读，不改页面）", () => {
     void startCallRecording();
   }));
   out.replaceChildren(...lines);
@@ -35933,8 +35880,6 @@ function handlePageReset(reason) {
   const keep = doc && Date.now() - doc.time < 3e4 ? doc : void 0;
   archiveLoad(keep);
   clearRequests(keep);
-  for (const k of [...autoStarted.keys()]) if (k !== autoActive || !callRec.active) autoStarted.delete(k);
-  if (!callRec.active) autoActive = null;
   cryptoCalls.length = 0;
   nativeCalls.length = 0;
   primCalls.length = 0;
