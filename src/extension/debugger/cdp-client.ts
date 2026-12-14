@@ -501,10 +501,13 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       .map((c: any) => ({ name: String(c.cookie.name), value: String(c.cookie.value ?? '').slice(0, 4096) }));
     // 2026-12-06：HttpOnly 的只给名字（值不要）：请求详情里写「另外带了这几个 HttpOnly 的 Cookie，是服务器发的」（加速乐的 __jsluid_s 这种）
     const httpOnly = list.filter((c: any) => c && c.cookie && c.cookie.httpOnly && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length)).slice(0, 60).map((c: any) => String(c.cookie.name));
+    // 2026-12-10（右键复制成 Python）：HttpOnly 的在这次 Cookie 那一行里排第几（associatedCookies 的先后同那一行），复制时按浏览器的先后排；值照旧不要
+    const httpOnlyAt = list.filter((c: any) => c && c.cookie && !(Array.isArray(c.blockedReasons) && c.blockedReasons.length))
+      .map((c: any, i: number) => (c.cookie.httpOnly ? i : -1)).filter((i: number) => i >= 0).slice(0, 60);
     // 2026-12-10 用户（右键复制成 Python / fetch 请求）：浏览器实际发出的请求头。Cookie 那一行不交（HttpOnly 的值不留），HTTP/2 的 :authority 这些不要
     const sent = Object.entries((p?.headers ?? {}) as Record<string, unknown>).filter(([k]) => k && !k.startsWith(':') && k.toLowerCase() !== 'cookie').slice(0, 80)
       .map(([name, value]) => ({ name, value: String(value).slice(0, 8192) }));
-    if (p?.requestId && (cookies.length || httpOnly.length || sent.length)) emit(tabId, { type: 'debugger-event', event: { kind: 'network-request-extra', requestId: String(p.requestId), cookies, ...(httpOnly.length ? { httpOnly } : {}), ...(sent.length ? { headers: sent } : {}) } });
+    if (p?.requestId && (cookies.length || httpOnly.length || sent.length)) emit(tabId, { type: 'debugger-event', event: { kind: 'network-request-extra', requestId: String(p.requestId), cookies, ...(httpOnly.length ? { httpOnly, httpOnlyAt } : {}), ...(sent.length ? { headers: sent } : {}) } });
     // 2026-12-07 用户（导出这一轮，中 2）：请求文档时实际带上的 Cookie（含 HttpOnly 的值）留一份，只给返回 412 的挑战页用：
     // 浏览器里已经有种子、412 不再用 Set-Cookie 重发时，从这里补。不交给面板的别处；已知不是文档的不留，
     // 还不知道类型的（这条比 requestWillBeSent 先到）先留，requestWillBeSent 说不是文档就删；最多 30 个

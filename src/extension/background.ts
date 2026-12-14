@@ -350,7 +350,9 @@ async function handlePanelCommand(
         // 结果和断点的一样按 requestId 回
         try {
           const r: any = await cdp.sendCommand(msg.tabId, 'Network.getCookies', { urls: [msg.url] });
-          const cookies = (Array.isArray(r?.cookies) ? r.cookies : []).map((c: any) => ({ name: String(c?.name ?? ''), value: String(c?.value ?? ''), httpOnly: !!c?.httpOnly }));
+          // 同名的（不同路径上的）按路径长的在前排，同浏览器那一行（Network.getCookies 给的不按这个排）；sort 不改等长的先后
+          const list = (Array.isArray(r?.cookies) ? r.cookies : []).slice().sort((a: any, b: any) => String(b?.path ?? '').length - String(a?.path ?? '').length);
+          const cookies = list.map((c: any) => ({ name: String(c?.name ?? ''), value: String(c?.value ?? ''), httpOnly: !!c?.httpOnly }));
           port.postMessage({ type: 'breakpoint-response', requestId: msg.requestId, ok: true, data: { cookies } });
         } catch (e: any) {
           port.postMessage({ type: 'breakpoint-response', requestId: msg.requestId, ok: false, error: String(e?.message ?? e) });

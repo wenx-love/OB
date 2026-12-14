@@ -3161,13 +3161,14 @@ function scheduleRequests(): void {
 }
 reqFilterEl?.addEventListener('input', () => renderRequestList());
 /** requestWillBeSentExtraInfo 可能比 requestWillBeSent 先到：Cookie 先存着，请求来了再挂上 */
-const pendingCookies = new Map<string, { cookies: { name: string; value: string }[]; httpOnly?: string[]; headers?: { name: string; value: string }[] }>();
+const pendingCookies = new Map<string, { cookies: { name: string; value: string }[]; httpOnly?: string[]; headers?: { name: string; value: string }[]; httpOnlyAt?: number[] }>();
 /** 2026-12-06：httpOnly：同时带上的 HttpOnly 的 Cookie 的名字（只有名字） */
 /** 2026-12-10：headers：浏览器实际发出的请求头（右键复制成 Python / fetch 请求用；只有它时不重画详情） */
-function onRequestCookies(requestId: string, cookies: { name: string; value: string }[], httpOnly?: string[], headers?: { name: string; value: string }[]): void {
+/** 2026-12-10：httpOnlyAt：HttpOnly 的在 Cookie 那一行里排第几（复制成 Python 时按浏览器的先后排） */
+function onRequestCookies(requestId: string, cookies: { name: string; value: string }[], httpOnly?: string[], headers?: { name: string; value: string }[], httpOnlyAt?: number[]): void {
   const r = requests.find((x) => x.requestId === requestId);
-  if (r) { if (headers?.length) r.sentHeaders = headers; if (cookies.length) r.cookies = cookies; if (httpOnly?.length) r.httpOnlyCookies = httpOnly; if ((cookies.length || httpOnly?.length) && reqSelected === requestId) renderRequestDetail(r); return; }
-  pendingCookies.set(requestId, { cookies, ...(httpOnly?.length ? { httpOnly } : {}), ...(headers?.length ? { headers } : {}) });
+  if (r) { if (headers?.length) r.sentHeaders = headers; if (cookies.length) r.cookies = cookies; if (httpOnly?.length) { r.httpOnlyCookies = httpOnly; r.httpOnlyAt = httpOnlyAt; } if ((cookies.length || httpOnly?.length) && reqSelected === requestId) renderRequestDetail(r); return; }
+  pendingCookies.set(requestId, { cookies, ...(httpOnly?.length ? { httpOnly } : {}), ...(headers?.length ? { headers } : {}), ...(httpOnlyAt?.length ? { httpOnlyAt } : {}) });
   if (pendingCookies.size > 200) pendingCookies.delete(pendingCookies.keys().next().value as string);
 }
 /**
@@ -3185,7 +3186,7 @@ function redirectRoot(r: NetworkRequestInfo): NetworkRequestInfo {
 }
 function onNetworkRequest(r: NetworkRequestInfo): void {
   const ck = pendingCookies.get(r.requestId);
-  if (ck) { if (ck.cookies.length) r.cookies = ck.cookies; if (ck.httpOnly?.length) r.httpOnlyCookies = ck.httpOnly; if (ck.headers?.length) r.sentHeaders = ck.headers; pendingCookies.delete(r.requestId); }
+  if (ck) { if (ck.cookies.length) r.cookies = ck.cookies; if (ck.httpOnly?.length) { r.httpOnlyCookies = ck.httpOnly; r.httpOnlyAt = ck.httpOnlyAt; } if (ck.headers?.length) r.sentHeaders = ck.headers; pendingCookies.delete(r.requestId); }
   if (r.redirectFrom) {
     const prev = [...requests].reverse().find((x) => x.requestId === r.requestId);
     if (prev) {
@@ -11335,13 +11336,36 @@ function showRequestMenu(e: MouseEvent, r: NetworkRequestInfo): void {
 }
 /** 复制要用的：方法、地址、请求头、Cookie、正文。withCookies：要 HttpOnly 的 Cookie 的值（向后台要） */
 async function copyInputOf(r: NetworkRequestInfo, withCookies: boolean): Promise<CopyRequestIn> {
-  const cookies = [...(r.cookies ?? [])];
+  const plain = r.cookies ?? [];
+  let cookies = [...plain];
   const missing: string[] = [];
-  const httpOnly = (r.httpOnlyCookies ?? []).filter((n) => !cookies.some((c) => c.name === n));
+  const httpOnly = r.httpOnlyCookies ?? [];
   if (withCookies && httpOnly.length) {
     const got = rtStatus === 'connected' ? await bpRequest({ type: 'network-get-cookies', url: r.url }) : null;
-    const jar: { name: string; value: string }[] = got?.ok && Array.isArray(got.data?.cookies) ? got.data.cookies : [];
-    for (const n of httpOnly) { const c = jar.find((x) => x.name === n); if (c) cookies.push({ name: n, value: c.value }); else missing.push(n); }
+    const jar: { name: string; value: string; httpOnly?: boolean }[] = got?.ok && Array.isArray(got.data?.cookies) ? got.data.cookies : [];
+    // 同名的 HttpOnly Cookie（不同路径上的）：第 k 个对 Cookie 罐里第 k 个同名的 HttpOnly 的（后台已按路径长的在前排，同浏览器那一行）
+    const seen = new Map<string, number>();
+    const vals = httpOnly.map((n) => {
+      const k = seen.get(n) ?? 0;
+      seen.set(n, k + 1);
+      const c = jar.filter((x) => x.name === n && x.httpOnly !== false)[k];
+      if (!c) missing.push(n);
+      return c ? { name: n, value: c.value } : null;
+    });
+    // 按浏览器那一行的先后排（httpOnlyAt：HttpOnly 的排第几）；对不上（旧的记录、超过 60 个）时 HttpOnly 的放最后
+    const at = r.httpOnlyAt;
+    const total = plain.length + httpOnly.length;
+    if (at && at.length === httpOnly.length && new Set(at).size === at.length && at.every((i) => i >= 0 && i < total)) {
+      const slot = new Map(at.map((i, k) => [i, k] as [number, number]));
+      cookies = [];
+      for (let i = 0, p = 0; i < total; i++) {
+        const k = slot.get(i);
+        if (k === undefined) cookies.push(plain[p++]);
+        else if (vals[k]) cookies.push(vals[k]!);
+      }
+    } else {
+      for (const v of vals) if (v) cookies.push(v);
+    }
   }
   // 正文超过 32 KB 时面板只存了前一部分（或者没存）：向浏览器要整个正文
   let body = r.postData, truncated = !!r.postDataTruncated;
@@ -12136,7 +12160,7 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
     }
 
     case 'network-request-extra': {
-      onRequestCookies(ev.requestId, ev.cookies, ev.httpOnly, ev.headers);
+      onRequestCookies(ev.requestId, ev.cookies, ev.httpOnly, ev.headers, ev.httpOnlyAt);
       break;
     }
 

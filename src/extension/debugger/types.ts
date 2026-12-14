@@ -106,6 +106,8 @@ export interface NetworkRequestInfo {
   mimeType?: string;
   /** 2026-12-06：请求带上的 HttpOnly 的 Cookie 的名字（值不要；页面脚本读不到，服务器用 Set-Cookie 发的） */
   httpOnlyCookies?: string[];
+  /** 2026-12-10（右键复制成 Python）：httpOnlyCookies 每一个在这次 Cookie 那一行里排第几（从 0 数），复制时按浏览器的先后排 */
+  httpOnlyAt?: number[];
   /** 2026-12-06：谁发起的（script：页面脚本；parser：HTML 解析；other、preload…）。列表按类型筛选时 JSONP、打点算在 Fetch/XHR 里要看它 */
   initiatorType?: string;
   /** 这个请求是为哪个文档发的（文档的地址） */
@@ -151,7 +153,7 @@ export interface DebuggerPanelMessage {
         /** 2026-12-07 指令 B：加载它的文档的 loaderId（和挑战页的对上才算同一轮） */
         loaderId?: string }
     /** 2026-12-04：请求实际带上的 Cookie（Network.requestWillBeSentExtraInfo；HttpOnly 的不带：页面脚本读写不到） */
-    | { kind: 'network-request-extra'; requestId: string; cookies: { name: string; value: string }[]; httpOnly?: string[]; headers?: { name: string; value: string }[] }
+    | { kind: 'network-request-extra'; requestId: string; cookies: { name: string; value: string }[]; httpOnly?: string[]; headers?: { name: string; value: string }[]; httpOnlyAt?: number[] }
     /** 页面刷新、导航或调试器断开：旧 scriptId 全部失效（reason 以 page 开头表示页面换了文档） */
     | { kind: 'page-reset'; reason: string }
     | { kind: 'manual-capture'; record: ManualCaptureRecord }

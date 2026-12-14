@@ -265,12 +265,105 @@ export function splitForm(q: string): [string, string][] | null {
   return again.every((x) => x !== null) && again.join('&') === q ? out : null;
 }
 
-/** 字典写成 Python 的样子（每项一行，缩进 4 个空格）；more：放在最后的注释行 */
-function pyDict(items: [string, string][], more: string[] = []): string {
+/** 字典写成 Python 的样子（每项一行，缩进 4 个空格）；值是写好的 Python 表达式；more：放在最后的注释行 */
+function pyDictExpr(items: [string, string][], more: string[] = []): string {
   if (!items.length && !more.length) return '{}';
-  const lines = items.map(([k, v]) => '    ' + pyStr(k) + ': ' + pyStr(v));
+  const lines = items.map(([k, v]) => '    ' + pyStr(k) + ': ' + v);
   const body = lines.join(',\n') + (lines.length && more.length ? ',' : '') + (more.length ? (lines.length ? '\n' : '') + more.map((m) => '    ' + m).join('\n') : '');
   return '{\n' + body + '\n}';
+}
+/** 字典写成 Python 的样子，值是字符串 */
+function pyDict(items: [string, string][], more: string[] = []): string {
+  return pyDictExpr(items.map(([k, v]) => [k, pyStr(v)]), more);
+}
+
+/** 单独的代理项换成 U+FFFD：浏览器发文本时就是这么转成 UTF-8 的（转不了的字符 Python 的 encode("utf-8") 会出错） */
+export function wellFormed(s: string): string {
+  return s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '\ufffd');
+}
+
+// 2026-12-10 实测（D:\Temp\ob-recover\7a-copy\cdp-bytes.ts，页面发 X-B: e4 b8 ad e6 96 87 这 6 个字节）：CDP 报请求头的值时按单字节解，
+// requestWillBeSent 按 Latin-1（0x96 → U+0096），requestWillBeSentExtraInfo 按 Windows-1252（0x96 → U+2013 –、0x87 → U+2021 ‡）。
+// Cookie 不一样：associatedCookies、Network.getCookies 按 UTF-8 解，线上发的就是这个值的 UTF-8
+/** Windows-1252 的 0x80–0x9F */
+const CP1252 = '\u20ac\u0081\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\u008d\u017d\u008f\u0090\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\u009d\u017e\u0178';
+const CP1252_BYTE = new Map<number, number>(Array.from(CP1252, (c, i) => [c.charCodeAt(0), 0x80 + i] as [number, number]));
+/** 请求头的值还原成线上的字节：U+00FF 以内的一个字符一个字节（Latin-1），Windows-1252 的那几个字符换回 0x80–0x9F；别的字符（CDP 报不出来）按 UTF-8 */
+export function headerBytes(v: string): number[] {
+  const out: number[] = [];
+  for (const ch of v) {
+    const c = ch.codePointAt(0)!;
+    if (c <= 0xff) out.push(c);
+    else if (CP1252_BYTE.has(c)) out.push(CP1252_BYTE.get(c)!);
+    else for (const b of new TextEncoder().encode(ch)) out.push(b);
+  }
+  return out;
+}
+const latin1 = (bytes: number[]): string => { let s = ''; for (const b of bytes) s += String.fromCharCode(b); return s; };
+const utf8Of = (bytes: number[]): string | null => { try { return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(bytes)); } catch { return null; } };
+/** 去掉值首尾的空格、制表符（浏览器设请求头时也这么做）；值里有换行、NUL 的发不了：null */
+function headerValueBytes(v: string): number[] | null {
+  const b = headerBytes(v.replace(/^[ \t]+|[ \t]+$/g, ''));
+  return b.some((x) => x === 0 || x === 0x0a || x === 0x0d) ? null : b;
+}
+/**
+ * 请求头的值写成 Python：都是 ASCII 的写字符串；是 UTF-8 的（中文）写 "中文".encode("utf-8")；别的写成 b'…'（字节照原样发）。
+ * requests 检查值的开头不能是空白：字符串按 Unicode 算（\x1c–\x1f 也算），字节只算 ASCII 的空白，所以这些写成字节；开头是 \v、\f 的字节也不收：null
+ */
+function pyHeaderValue(bytes: number[]): string | null {
+  if (bytes[0] === 0x0b || bytes[0] === 0x0c) return null;
+  const s = latin1(bytes);
+  const ascii = bytes.every((b) => b < 0x80);
+  if (ascii && !(bytes[0] >= 0x1c && bytes[0] <= 0x1f)) return pyStr(s);
+  const u8 = ascii ? null : utf8Of(bytes);
+  return u8 !== null ? pyStr(u8) + '.encode("utf-8")' : pyBytes(s);
+}
+/** 请求头的名字：只能是 HTTP 的 token（requests、浏览器都只收这些） */
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+/**
+ * requests 会不会照原样发这个地址（主机后面的路径和参数）。实测 requests 2.32.4 + urllib3 2.5.0（D:\Temp\ob-recover\7a-copy\url-wire.py）：
+ * %7E、%41 这类不用转义的被解开（~、A），{ } | ^ [ ] 被转义，escape() 写的 %u4E2D 和单独的 % 被写成 %25…，小写的 %e4 改成大写，
+ * 路径里的 . 和 .. 段被删。只有这些都不会发生时才算照原样（拿不准的算「会改」：那样也照原样发，只是代码多几行）。
+ * 会改时返回一个例子（「%u4E2D 会发成 %25u4E2D」），照原样时 null。换回原样也改不了的两种另见 urlLost
+ */
+export function urlRewrite(url: string): string | null {
+  const m = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*([^#]*)/i.exec(url);
+  if (!m) return null; // 认不出的地址（不是 http(s)://…）：照常交给 requests，由它报错
+  const target = m[1].endsWith('?') && m[1].indexOf('?') === m[1].length - 1 ? m[1].slice(0, -1) : m[1];
+  const bad = /%(?![0-9A-Fa-f]{2})|%[0-9A-Fa-f]{2}|[^A-Za-z0-9\-._~!$&'()*+,;=:@/?%]/g;
+  for (let x = bad.exec(target); x; x = bad.exec(target)) {
+    const t = x[0];
+    if (t === '%') return target.slice(x.index, x.index + 6) + ' 会发成 %25' + target.slice(x.index + 1, x.index + 6);
+    if (t.startsWith('%')) {
+      const c = String.fromCharCode(parseInt(t.slice(1), 16));
+      if (/[A-Za-z0-9\-._~]/.test(c)) return t + ' 会发成 ' + c;
+      if (t !== t.toUpperCase()) return t + ' 会发成 ' + t.toUpperCase();
+      continue;
+    }
+    return t + ' 会发成 ' + Array.from(new TextEncoder().encode(t), (b) => '%' + b.toString(16).toUpperCase().padStart(2, '0')).join('');
+  }
+  if (/(^|\/)\.\.?(\/|\?|$)/.test(target.split('?')[0])) return '路径里的 . 和 .. 会被去掉';
+  return null;
+}
+
+/**
+ * 地址换回原样也发不出去的两种（requests 发之前拼请求行时改的：PreparedRequest.path_url、HTTPAdapter.request_url）：
+ * 主机后面以 // 开头的路径发成一个 /，结尾单独的 ?（参数是空的）被去掉。有就返回说明，不然 null
+ */
+export function urlLost(url: string): string | null {
+  const m = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*([^#]*)/i.exec(url);
+  if (!m) return null;
+  const target = m[1];
+  const notes: string[] = [];
+  if (target.startsWith('//')) notes.push('路径开头的 // 会发成一个 /');
+  if (target.endsWith('?') && target.indexOf('?') === target.length - 1) notes.push('结尾单独的 ? 会被去掉');
+  return notes.length ? notes.join('，') : null;
+}
+
+/** 地址里 ASCII 以外的字符、空格、控制字符按 UTF-8 写成 %XX（浏览器发的地址里没有这些；requests 照原样发时请求行只能是 ASCII） */
+function asciiUrl(url: string): string {
+  return url.replace(/[^\x21-\x7e]/gu, (ch) => Array.from(new TextEncoder().encode(wellFormed(ch)), (b) => '%' + b.toString(16).toUpperCase().padStart(2, '0')).join(''));
 }
 
 /** 不写进 Python 的请求头：Cookie 单独写；Host、Content-Length 由 requests 算；Accept-Encoding 要是带 br、zstd，requests 解不开 */
@@ -283,21 +376,46 @@ export function pythonCode(r: CopyRequestIn): string {
   const L: string[] = [];
   const args: string[] = [];
   let useJson = false;
-  const headers = r.headers.filter((h) => !h.name.startsWith(':') && !PY_SKIP.has(h.name.toLowerCase())).sort(byName);
-  if (headers.length) {
-    L.push('headers = ' + pyDict(headers.map((h) => [h.name, h.value])));
+  // 请求头：值还原成线上的字节再写（见 headerBytes）
+  const hs: [string, string][] = [];
+  for (const h of [...r.headers].sort(byName)) {
+    if (h.name.startsWith(':') || PY_SKIP.has(h.name.toLowerCase())) continue;
+    const okName = HEADER_NAME.test(h.name);
+    const b = okName ? headerValueBytes(h.value) : null;
+    const v = b ? pyHeaderValue(b) : null;
+    if (v !== null) hs.push([h.name, v]);
+    else L.push('# 请求头 ' + pyStr(h.name) + (!okName ? ' 的名字不合规矩' : b ? ' 的值开头是 \\v 或 \\f' : ' 的值里有换行或 NUL') + '，requests 发不了，没写');
+  }
+  // Cookie：线上发的是值的 UTF-8（2026-12-10 实测）。名字重复（不同路径上的同名 Cookie）、没有名字的、有 ASCII 以外的字符时，
+  // 写成字典会只剩一个、会多出 =、会按 Latin-1 发错：照浏览器那一行写成 Cookie 请求头（没有名字的只写值，同 Chrome）
+  const noValue = r.cookiesWithoutValue ?? [];
+  const names = r.cookies.map((c) => c.name);
+  const dup = new Set(names).size < names.length;
+  const nameless = names.includes('');
+  const wide = r.cookies.some((c) => /[^\x20-\x7e]/.test(c.name + c.value));
+  const asLine = dup || nameless || wide;
+  if (asLine) {
+    const line = wellFormed(r.cookies.map((c) => (c.name === '' ? c.value : c.name + '=' + c.value)).join('; '));
+    hs.push(['Cookie', /[^\x00-\x7f]/.test(line) ? pyStr(line) + '.encode("utf-8")' : pyStr(line)]);
+    hs.sort((a, b) => byName({ name: a[0], value: '' }, { name: b[0], value: '' }));
+    L.push('# Cookie 照浏览器发的那一行写成请求头：' + (dup ? '有同名的，写成字典会只剩一个' : nameless ? '有没有名字的，写成字典会多出一个 =' : '值里有 ASCII 以外的字符，写成字典 requests 会发错'));
+    if (noValue.length) L.push('# Cookie 里还有 HttpOnly 的 ' + noValue.join('、') + '，这次没取到值（先点「连接」再复制，或者从浏览器里抄）');
+  }
+  if (hs.length) {
+    L.push('headers = ' + pyDictExpr(hs));
     args.push('headers=headers');
   }
-  const noValue = r.cookiesWithoutValue ?? [];
-  if (r.cookies.length || noValue.length) {
+  if (!asLine && (r.cookies.length || noValue.length)) {
     const notes = noValue.map((n) => '# ' + pyStr(n) + ': "",  # HttpOnly 的 Cookie，这次没取到值（先点「连接」再复制，或者从浏览器里抄）');
     L.push('cookies = ' + pyDict(r.cookies.map((c) => [c.name, c.value]), notes));
     args.push('cookies=cookies');
   }
-  // 地址参数：拆成 params（重新编码一字不差时），不然照原样留在地址里
-  const noHash = r.url.split('#')[0];
+  // 地址参数：拆成 params（重新编码一字不差时），不然照原样留在地址里。requests 会改写的地址（urlRewrite）不拆，最后照原样发
+  const noHash = asciiUrl(r.url.split('#')[0]);
+  const rewrite = urlRewrite(noHash);
+  const lost = urlLost(noHash);
   const qi = noHash.indexOf('?');
-  const params = qi >= 0 ? splitForm(noHash.slice(qi + 1)) : null;
+  const params = rewrite === null && qi >= 0 ? splitForm(noHash.slice(qi + 1)) : null;
   const url = params ? noHash.slice(0, qi) : noHash;
   if (params) {
     L.push('params = ' + pyDict(params));
@@ -305,21 +423,23 @@ export function pythonCode(r: CopyRequestIn): string {
   }
   const method = r.method.toUpperCase();
   const sends = method !== 'GET' && method !== 'HEAD';
-  if (r.truncated && sends && (r.body === undefined || r.body === '')) L.push('# 这个请求带着正文，面板没有记下（太大）：下面没有写 data');
-  if (r.body !== undefined && r.body !== '' && sends) {
+  // 浏览器把文本正文里单独的代理项发成 U+FFFD
+  const body = r.body === undefined || r.binary ? r.body : wellFormed(r.body);
+  if (r.truncated && sends && (body === undefined || body === '')) L.push('# 这个请求带着正文，面板没有记下（太大）：下面没有写 data');
+  if (body !== undefined && body !== '' && sends) {
     if (r.truncated) L.push('# 正文太长，面板只存了前一部分：下面的 data 不完整');
     const ct = (r.headers.find((h) => h.name.toLowerCase() === 'content-type')?.value ?? '').toLowerCase();
-    const json = !r.binary && /json/.test(ct) ? jsonPy(r.body) : null;
-    const form = !r.binary && json === null && /x-www-form-urlencoded/.test(ct) ? splitForm(r.body) : null;
+    const json = !r.binary && /json/.test(ct) ? jsonPy(body) : null;
+    const form = !r.binary && json === null && /x-www-form-urlencoded/.test(ct) ? splitForm(body) : null;
     if (r.binary) {
-      L.push('data = ' + pyBytes(r.body));
+      L.push('data = ' + pyBytes(body));
       args.push('data=data');
-    } else if (json && json.compact === r.body) {
+    } else if (json && json.compact === body) {
       L.push('data = ' + json.literal);
       L.push('data = json.dumps(data, ensure_ascii=False, separators=(",", ":"))');
       args.push('data=data.encode("utf-8")');
       useJson = true;
-    } else if (json && json.ascii === r.body) {
+    } else if (json && json.ascii === body) {
       L.push('data = ' + json.literal);
       args.push('json=data');
     } else if (form) {
@@ -327,16 +447,28 @@ export function pythonCode(r: CopyRequestIn): string {
       args.push('data=data');
     } else {
       if (json) L.push('# 正文照原样发：写成字典再用 json.dumps 转回去和原来的不一样（空格、转义、数字的写法）');
-      L.push('data = ' + pyStr(r.body));
+      L.push('data = ' + pyStr(body));
       // 有中文的字符串 requests 按 Latin-1 发会出错：转成 UTF-8 的字节
-      args.push(/[^\x00-\x7f]/.test(r.body) ? 'data=data.encode("utf-8")' : 'data=data');
+      args.push(/[^\x00-\x7f]/.test(body) ? 'data=data.encode("utf-8")' : 'data=data');
     }
   }
-  const simple = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS'].includes(method);
-  const call = simple ? 'requests.' + method.toLowerCase() + '(' + pyStr(url, "'") : 'requests.request(' + pyStr(method, "'") + ', ' + pyStr(url, "'");
-  L.push('response = ' + call + (args.length ? ', ' + args.join(', ') : '') + ')');
+  if (lost) L.push('# 这个地址 requests 发不出原样：' + lost);
+  if (rewrite === null) {
+    const simple = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS'].includes(method);
+    const call = simple ? 'requests.' + method.toLowerCase() + '(' + pyStr(url, "'") : 'requests.request(' + pyStr(method, "'") + ', ' + pyStr(url, "'");
+    L.push('response = ' + call + (args.length ? ', ' + args.join(', ') : '') + ')');
+  } else {
+    // 2026-12-10 用户选的 A：还是 requests，先照常准备好请求，再把地址换回原样，并让 urllib3 发之前不再转义（换掉它的 _encode_invalid_chars）
+    L.push('url = ' + pyStr(url, "'"));
+    L.push('# requests 发之前会改写这个地址（' + rewrite + '），和浏览器发的不一样：先照常准备好请求，再把地址换回原样，并让 urllib3 不再转义');
+    L.push('urllib3.util.url._encode_invalid_chars = lambda component, *args, **kwargs: component');
+    L.push('session = requests.Session()');
+    L.push('prepared = session.prepare_request(requests.Request(' + pyStr(method, "'") + ', url' + (args.length ? ', ' + args.join(', ') : '') + '))');
+    L.push('prepared.url = url');
+    L.push('response = session.send(prepared)');
+  }
   L.push('', '#如果返回的是JSON格式的', 'print(response.json())', '# 如果返回的不是JSON格式的', 'print(response.text)', '');
-  return [...(useJson ? ['import json', ''] : []), 'import requests', '', '', ...L].join('\n');
+  return [...(useJson ? ['import json', ''] : []), 'import requests', ...(rewrite === null ? [] : ['import urllib3.util.url']), '', '', ...L].join('\n');
 }
 
 // ── fetch ──
@@ -345,21 +477,30 @@ export function pythonCode(r: CopyRequestIn): string {
 const FETCH_SKIP = new Set(['accept-charset', 'accept-encoding', 'access-control-request-headers', 'access-control-request-method', 'connection', 'content-length',
   'cookie', 'cookie2', 'date', 'dnt', 'expect', 'host', 'keep-alive', 'origin', 'referer', 'set-cookie', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'via', 'user-agent']);
 
+/** JS 的字符串字面量，字符都在 U+00FF 以内（请求头的值，每个字符一个字节）：0x7F 以上写成 \u00XX，看得见、粘贴不走样 */
+const jsByteStr = (s: string): string => JSON.stringify(s).replace(/[\u007f-ÿ]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+
 export function fetchCode(r: CopyRequestIn): string {
   const method = r.method.toUpperCase();
   const url = r.url.split('#')[0];
-  const headers = r.headers
-    .map((h) => ({ name: h.name.toLowerCase(), value: h.value }))
-    .filter((h) => !h.name.startsWith(':') && !h.name.startsWith('sec-') && !h.name.startsWith('proxy-') && !FETCH_SKIP.has(h.name))
-    .sort(byName);
+  // 请求头的值：fetch 只收每个字符一个字节的（ByteString），CDP 报的是按 Windows-1252 解出来的字（见 headerBytes）：换回字节再写
+  const notes: string[] = [];
+  const headers: CopyHeader[] = [];
+  for (const h of [...r.headers].sort(byName)) {
+    const name = h.name.toLowerCase();
+    if (name.startsWith(':') || name.startsWith('sec-') || name.startsWith('proxy-') || FETCH_SKIP.has(name)) continue;
+    const b = HEADER_NAME.test(name) ? headerValueBytes(h.value) : null;
+    if (b) headers.push({ name, value: latin1(b) });
+    else notes.push('// 请求头 ' + JSON.stringify(name) + (HEADER_NAME.test(name) ? ' 的值里有换行或 NUL' : ' 的名字不合规矩') + '，fetch 发不了，没写');
+  }
   const referrer = r.headers.find((h) => h.name.toLowerCase() === 'referer')?.value;
   const hasBody = r.body !== undefined && r.body !== '' && method !== 'GET' && method !== 'HEAD';
   const body = !hasBody ? 'null' : r.binary ? 'new Uint8Array([' + Array.from(r.body!, (c) => c.charCodeAt(0) & 0xff).join(', ') + '])' : JSON.stringify(r.body);
-  const L: string[] = [];
+  const L: string[] = [...notes];
   if (hasBody && r.truncated) L.push('// 正文太长，面板只存了前一部分：下面的 body 不完整');
   else if (r.truncated && method !== 'GET' && method !== 'HEAD') L.push('// 这个请求带着正文，面板没有记下（太大）：下面的 body 是 null');
   L.push('fetch(' + JSON.stringify(url) + ', {');
-  L.push(headers.length ? '  "headers": {\n' + headers.map((h) => '    ' + JSON.stringify(h.name) + ': ' + JSON.stringify(h.value)).join(',\n') + '\n  },' : '  "headers": {},');
+  L.push(headers.length ? '  "headers": {\n' + headers.map((h) => '    ' + JSON.stringify(h.name) + ': ' + jsByteStr(h.value)).join(',\n') + '\n  },' : '  "headers": {},');
   if (referrer) L.push('  "referrer": ' + JSON.stringify(referrer) + ',');
   L.push('  "body": ' + body + ',');
   L.push('  "method": ' + JSON.stringify(method) + ',');
