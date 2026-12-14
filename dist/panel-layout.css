@@ -140,6 +140,8 @@ body { overflow: hidden; }
 .req-prov-line.river-step { margin-top: 14px; padding: 3px 8px; font-weight: 700; color: #1f2328; background: #f6f8fa; border-left: 3px solid #0969da; border-radius: 0 4px 4px 0; }
 .req-prov-line.river-sub { padding-left: 11px; }
 .req-prov-line.river-seen { margin-top: 4px; padding-left: 11px; font-size: 11px; color: #8c959f; }
+/* 2026-12-14 用户：「把导出这一轮变成一个按钮放在最后面」：瑞数一节末尾的按钮，和上面第 4 步隔开（panel.ts 的 riverSection） */
+.req-prov-line.river-export { margin-top: 12px; }
 /* 参数框（panel.ts 的 paramBox）：密钥、IV 这类参数一起放在一个框里，一个参数一行——左边名字，右边上面是值、下面小字是长度、十六进制、来历 */
 .req-params { margin: 5px 0 6px; padding: 2px 10px; background: #fafbfc; border: 1px solid #dfe5ec; border-left: 3px solid #9db7d5; border-radius: 4px; }
 .req-params > .req-prov-line { display: grid; grid-template-columns: minmax(44px, max-content) 1fr; column-gap: 10px; align-items: baseline; margin: 0; padding: 6px 0; line-height: 1.5; }

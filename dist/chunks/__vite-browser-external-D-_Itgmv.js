@@ -47535,9 +47535,9 @@ const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const B64URL = B64.slice(0, 62) + "-_";
 const B64_OBFUSCATOR = B64.slice(26, 52) + B64.slice(0, 26) + B64.slice(52);
 const GROUPS = [
-  { algo: "MD5", part: "64 个轮常量", values: MD5_T, min: 8 },
+  { algo: "MD5", part: "64 个轮常量", values: MD5_T, min: 8, ordered: true },
   { algo: "SHA-1", part: "轮常量", values: SHA1_K, min: 3 },
-  { algo: "SHA-256", part: "64 个轮常量", values: SHA256_K, min: 8 },
+  { algo: "SHA-256", part: "64 个轮常量", values: SHA256_K, min: 8, ordered: true },
   { algo: "SHA-256", part: "初始值", values: SHA256_INIT, min: 5 },
   { algo: "SHA-224", part: "初始值", values: SHA224_INIT, min: 5 },
   { algo: "SHA-512", part: "初始值（低 32 位）", values: SHA512_INIT_LO, min: 5 },
@@ -47633,6 +47633,40 @@ function intValue(p) {
   if (signed < -2147483648 || signed > 4294967295) return null;
   return { value: signed >>> 0, node: neg ? p.parentPath.node : p.node };
 }
+function wideValue(p) {
+  const v = p.node.value;
+  if (!Number.isSafeInteger(v) || v <= 4294967295) return null;
+  const neg = p.parentPath.isUnaryExpression({ operator: "-" });
+  const m = v % 4294967296;
+  const raw = typeof p.node.extra?.raw === "string" ? p.node.extra.raw : String(v);
+  return { value: (neg ? 4294967296 - m : m) % 4294967296, node: neg ? p.parentPath.node : p.node, text: (neg ? "-" : "") + raw };
+}
+const KNOWN = () => new Set([...GROUPS.flatMap((g) => g.values), ...SHA1_INIT].map((v) => v >>> 0));
+function byPosition(g, hits, spare, missing, taken) {
+  const idx = new Map(g.values.map((v, i) => [v >>> 0, i]));
+  const seq = [];
+  for (const h of [...hits].sort((a, b) => a.start - b.start)) {
+    const i = idx.get(h.value);
+    if (i !== void 0 && (!seq.length || i > seq[seq.length - 1].i)) seq.push({ i, start: h.start });
+  }
+  if (seq.length < Math.max(8, Math.ceil((g.values.length - missing.length) * 0.75))) return [];
+  const known = KNOWN();
+  const takenAt = new Set(taken.map((x) => x.start)), takenWant = new Set(taken.map((x) => x.expected));
+  const miss = new Set(missing.filter((v) => !takenWant.has(v >>> 0)).map((v) => idx.get(v >>> 0)));
+  const free = spare.filter((l) => !takenAt.has(l.start) && !known.has(l.value));
+  const bounds = [{ i: -1, start: -Infinity }, ...seq, { i: g.values.length, start: Infinity }];
+  const out = [];
+  for (let k = 0; k + 1 < bounds.length; k++) {
+    const lo = bounds[k], hi = bounds[k + 1];
+    const want = [];
+    for (let i = lo.i + 1; i < hi.i; i++) if (miss.has(i)) want.push(i);
+    if (!want.length) continue;
+    const between = free.filter((l) => l.start > lo.start && l.start < hi.start).sort((a, b) => a.start - b.start);
+    if (between.length !== want.length) continue;
+    want.forEach((i, j) => out.push({ expected: g.values[i] >>> 0, found: between[j].value, start: between[j].start, ...between[j].text ? { text: between[j].text } : {} }));
+  }
+  return out;
+}
 function detectCryptoConstants(ast) {
   const lits = [];
   const arrays = [];
@@ -47644,7 +47678,15 @@ function detectCryptoConstants(ast) {
   traverse(ast, {
     NumericLiteral(p) {
       const iv = intValue(p);
-      if (!iv || iv.node.start == null) return;
+      if (!iv) {
+        const w = wideValue(p);
+        if (w && w.node.start != null) {
+          const { key: key2, fn: fn2 } = fnOf(p);
+          lits.push({ value: w.value, start: w.node.start, node: w.node, fnKey: key2, fn: fn2, wide: true, text: w.text });
+        }
+        return;
+      }
+      if (iv.node.start == null) return;
       const { key, fn } = fnOf(p);
       lits.push({ value: iv.value, start: iv.node.start, node: iv.node, fnKey: key, fn });
     },
@@ -47681,16 +47723,17 @@ function detectCryptoConstants(ast) {
   const used = /* @__PURE__ */ new Set();
   const groupIn = (g, list) => {
     const want = new Set(g.values.map((v) => v >>> 0));
-    const hits = list.filter((l) => want.has(l.value));
+    const hits = list.filter((l) => !l.wide && want.has(l.value));
     const distinct = new Set(hits.map((h) => h.value));
     if (distinct.size < g.min) return null;
     const missing = g.values.filter((v) => !distinct.has(v >>> 0));
     const modified = [];
-    const spare = list.filter((l) => !want.has(l.value) && !used.has(l) && l.value >= 65536);
+    const spare = list.filter((l) => (l.wide || !want.has(l.value)) && !used.has(l) && l.value >= 65536);
     for (const m of missing) {
       const c = spare.find((l) => near(l.value, m >>> 0) && !modified.some((x) => x.start === l.start));
-      if (c) modified.push({ expected: m >>> 0, found: c.value, start: c.start });
+      if (c) modified.push({ expected: m >>> 0, found: c.value, start: c.start, ...c.text ? { text: c.text } : {} });
     }
+    if (g.ordered && missing.length > modified.length) modified.push(...byPosition(g, hits, spare, missing, modified));
     hits.forEach((h) => used.add(h));
     const first = hits.reduce((a, b) => a.start <= b.start ? a : b);
     return {
@@ -47767,7 +47810,7 @@ function findingNote(f) {
   if (f.note) return f.note;
   if (f.status === "standard") return "识别：" + f.algo + " 的" + f.part + "（" + f.matched + "/" + f.total + " 与标准相同）";
   if (f.status === "partial") return "识别：像 " + f.algo + " 的" + f.part + "（只找到 " + f.matched + "/" + f.total + " 个，其余可能是运行时算的或被拆开写的）";
-  const diff = f.modified.slice(0, 3).map((m) => hex(m.found) + "（标准 " + hex(m.expected) + "）").join("、");
+  const diff = f.modified.slice(0, 3).map((m) => (m.text ?? hex(m.found)) + "（标准 " + hex(m.expected) + "）").join("、");
   return "识别：像 " + f.algo + " 的" + f.part + "，但改过" + (diff ? "：" + diff + (f.modified.length > 3 ? " 等 " + f.modified.length + " 处" : "") : "") + "——标准库算不出同样的结果，要照这里的常量实现";
 }
 const HEX_LEN = {

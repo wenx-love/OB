@@ -50491,9 +50491,9 @@ const B64$4 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 const B64URL$1 = B64$4.slice(0, 62) + "-_";
 const B64_OBFUSCATOR = B64$4.slice(26, 52) + B64$4.slice(0, 26) + B64$4.slice(52);
 const GROUPS = [
-  { algo: "MD5", part: "64 个轮常量", values: MD5_T$1, min: 8 },
+  { algo: "MD5", part: "64 个轮常量", values: MD5_T$1, min: 8, ordered: true },
   { algo: "SHA-1", part: "轮常量", values: SHA1_K$1, min: 3 },
-  { algo: "SHA-256", part: "64 个轮常量", values: SHA256_K$1, min: 8 },
+  { algo: "SHA-256", part: "64 个轮常量", values: SHA256_K$1, min: 8, ordered: true },
   { algo: "SHA-256", part: "初始值", values: SHA256_INIT$1, min: 5 },
   { algo: "SHA-224", part: "初始值", values: SHA224_INIT$1, min: 5 },
   { algo: "SHA-512", part: "初始值（低 32 位）", values: SHA512_INIT_LO, min: 5 },
@@ -50589,6 +50589,40 @@ function intValue(p) {
   if (signed < -2147483648 || signed > 4294967295) return null;
   return { value: signed >>> 0, node: neg ? p.parentPath.node : p.node };
 }
+function wideValue(p) {
+  const v = p.node.value;
+  if (!Number.isSafeInteger(v) || v <= 4294967295) return null;
+  const neg = p.parentPath.isUnaryExpression({ operator: "-" });
+  const m = v % 4294967296;
+  const raw = typeof p.node.extra?.raw === "string" ? p.node.extra.raw : String(v);
+  return { value: (neg ? 4294967296 - m : m) % 4294967296, node: neg ? p.parentPath.node : p.node, text: (neg ? "-" : "") + raw };
+}
+const KNOWN = () => new Set([...GROUPS.flatMap((g) => g.values), ...SHA1_INIT$1].map((v) => v >>> 0));
+function byPosition(g, hits2, spare, missing, taken) {
+  const idx = new Map(g.values.map((v, i) => [v >>> 0, i]));
+  const seq = [];
+  for (const h of [...hits2].sort((a, b) => a.start - b.start)) {
+    const i = idx.get(h.value);
+    if (i !== void 0 && (!seq.length || i > seq[seq.length - 1].i)) seq.push({ i, start: h.start });
+  }
+  if (seq.length < Math.max(8, Math.ceil((g.values.length - missing.length) * 0.75))) return [];
+  const known = KNOWN();
+  const takenAt = new Set(taken.map((x) => x.start)), takenWant = new Set(taken.map((x) => x.expected));
+  const miss = new Set(missing.filter((v) => !takenWant.has(v >>> 0)).map((v) => idx.get(v >>> 0)));
+  const free = spare.filter((l) => !takenAt.has(l.start) && !known.has(l.value));
+  const bounds = [{ i: -1, start: -Infinity }, ...seq, { i: g.values.length, start: Infinity }];
+  const out = [];
+  for (let k = 0; k + 1 < bounds.length; k++) {
+    const lo = bounds[k], hi = bounds[k + 1];
+    const want = [];
+    for (let i = lo.i + 1; i < hi.i; i++) if (miss.has(i)) want.push(i);
+    if (!want.length) continue;
+    const between = free.filter((l) => l.start > lo.start && l.start < hi.start).sort((a, b) => a.start - b.start);
+    if (between.length !== want.length) continue;
+    want.forEach((i, j) => out.push({ expected: g.values[i] >>> 0, found: between[j].value, start: between[j].start, ...between[j].text ? { text: between[j].text } : {} }));
+  }
+  return out;
+}
 function detectCryptoConstants(ast) {
   const lits = [];
   const arrays = [];
@@ -50600,7 +50634,15 @@ function detectCryptoConstants(ast) {
   traverse$6(ast, {
     NumericLiteral(p) {
       const iv = intValue(p);
-      if (!iv || iv.node.start == null) return;
+      if (!iv) {
+        const w = wideValue(p);
+        if (w && w.node.start != null) {
+          const { key: key22, fn: fn2 } = fnOf(p);
+          lits.push({ value: w.value, start: w.node.start, node: w.node, fnKey: key22, fn: fn2, wide: true, text: w.text });
+        }
+        return;
+      }
+      if (iv.node.start == null) return;
       const { key: key2, fn } = fnOf(p);
       lits.push({ value: iv.value, start: iv.node.start, node: iv.node, fnKey: key2, fn });
     },
@@ -50637,16 +50679,17 @@ function detectCryptoConstants(ast) {
   const used = /* @__PURE__ */ new Set();
   const groupIn = (g, list) => {
     const want = new Set(g.values.map((v) => v >>> 0));
-    const hits2 = list.filter((l) => want.has(l.value));
+    const hits2 = list.filter((l) => !l.wide && want.has(l.value));
     const distinct = new Set(hits2.map((h) => h.value));
     if (distinct.size < g.min) return null;
     const missing = g.values.filter((v) => !distinct.has(v >>> 0));
     const modified = [];
-    const spare = list.filter((l) => !want.has(l.value) && !used.has(l) && l.value >= 65536);
+    const spare = list.filter((l) => (l.wide || !want.has(l.value)) && !used.has(l) && l.value >= 65536);
     for (const m of missing) {
       const c = spare.find((l) => near(l.value, m >>> 0) && !modified.some((x) => x.start === l.start));
-      if (c) modified.push({ expected: m >>> 0, found: c.value, start: c.start });
+      if (c) modified.push({ expected: m >>> 0, found: c.value, start: c.start, ...c.text ? { text: c.text } : {} });
     }
+    if (g.ordered && missing.length > modified.length) modified.push(...byPosition(g, hits2, spare, missing, modified));
     hits2.forEach((h) => used.add(h));
     const first = hits2.reduce((a, b) => a.start <= b.start ? a : b);
     return {
@@ -50723,7 +50766,7 @@ function findingNote(f) {
   if (f.note) return f.note;
   if (f.status === "standard") return "识别：" + f.algo + " 的" + f.part + "（" + f.matched + "/" + f.total + " 与标准相同）";
   if (f.status === "partial") return "识别：像 " + f.algo + " 的" + f.part + "（只找到 " + f.matched + "/" + f.total + " 个，其余可能是运行时算的或被拆开写的）";
-  const diff = f.modified.slice(0, 3).map((m) => hex(m.found) + "（标准 " + hex(m.expected) + "）").join("、");
+  const diff = f.modified.slice(0, 3).map((m) => (m.text ?? hex(m.found)) + "（标准 " + hex(m.expected) + "）").join("、");
   return "识别：像 " + f.algo + " 的" + f.part + "，但改过" + (diff ? "：" + diff + (f.modified.length > 3 ? " 等 " + f.modified.length + " 处" : "") : "") + "——标准库算不出同样的结果，要照这里的常量实现";
 }
 const STANDARD_VECTORS = {
@@ -54306,6 +54349,15 @@ function utf8Text(b) {
     return null;
   }
 }
+function utf16leBytes(s) {
+  const o = new Uint8Array(s.length * 2);
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    o[2 * i] = c & 255;
+    o[2 * i + 1] = c >>> 8;
+  }
+  return o;
+}
 function hexOf(b) {
   let s = "";
   for (let i = 0; i < b.length; i++) s += (b[i] < 16 ? "0" : "") + b[i].toString(16);
@@ -54616,6 +54668,26 @@ const DIGESTS = {
   SM3: { fn: sm3, size: 32, block: 64 },
   CRC32: { fn: crc32, size: 4, block: 0 }
 };
+const SWAPPABLE = ["MD5", "SHA-1", "SHA-256", "SM3"];
+function swappedDigest(alg, swaps) {
+  if (!SWAPPABLE.includes(alg)) return null;
+  const map = new Map(swaps.map((s) => [s.from >>> 0, s.to >>> 0]));
+  const sw = (a) => a.map((v2) => map.get(v2 >>> 0) ?? v2);
+  if (alg === "MD5") {
+    const v2 = { t: sw(MD5_T()), init: sw(MD5_INIT) };
+    return (m) => md5(m, v2);
+  }
+  if (alg === "SHA-1") {
+    const v2 = { init: sw(SHA1_INIT), k: sw(SHA1_K) };
+    return (m) => sha1(m, v2);
+  }
+  if (alg === "SHA-256") {
+    const v2 = { init: sw(SHA256_INIT()), k: sw(SHA256_K()) };
+    return (m) => sha256(m, v2);
+  }
+  const v = { iv: sw(SM3_IV), t: sw(SM3_T) };
+  return (m) => sm3(m, v);
+}
 const AES_TABLES = lazy(() => {
   const mul = (a, b) => {
     let r = 0;
@@ -55453,6 +55525,47 @@ function secretLiterals(ast, near2, script, max = 8e3) {
       out.push({ from: "字面量（" + bytes.length + " 个字节的数组）", bytes, at: p.node.start, script, ...isNear(p.node.start) ? { near: true } : {} });
     }
   });
+  return out;
+}
+function numberLiterals(ast, near2, offsets, max = 64) {
+  const isNear = (at) => near2.some((r) => at >= r.start && at < r.end);
+  const fold = (n, depth = 0) => {
+    if (depth > 12) return null;
+    if (libExports$2.isNumericLiteral(n)) return n.value;
+    if (libExports$2.isUnaryExpression(n) && (n.operator === "-" || n.operator === "+")) {
+      const v = fold(n.argument, depth + 1);
+      return v === null ? null : n.operator === "-" ? -v : v;
+    }
+    if (libExports$2.isParenthesizedExpression(n)) return fold(n.expression, depth + 1);
+    if (libExports$2.isBinaryExpression(n) && (n.operator === "+" || n.operator === "-" || n.operator === "*")) {
+      const a = fold(n.left, depth + 1), b = fold(n.right, depth + 1);
+      if (a === null || b === null) return null;
+      return n.operator === "+" ? a + b : n.operator === "-" ? a - b : a * b;
+    }
+    return null;
+  };
+  const found = [];
+  const keep = (v, at) => {
+    if (v === null || !Number.isSafeInteger(v) || Math.abs(v) < 1e3 || Math.abs(v) >= 1e16) return;
+    found.push({ text: String(Math.abs(v)), at });
+  };
+  traverse$6(ast, {
+    NumericLiteral(p) {
+      if (p.node.start != null && isNear(p.node.start)) keep(p.node.value, p.node.start);
+    },
+    BinaryExpression(p) {
+      if (p.node.start == null || !isNear(p.node.start)) return;
+      const up = p.parentPath;
+      if (up && (up.isBinaryExpression() || up.isUnaryExpression() || up.isParenthesizedExpression()) && fold(up.node) !== null) return;
+      keep(fold(p.node), p.node.start);
+    }
+  });
+  const dist = (at) => Math.min(Infinity, ...offsets.map((o) => Math.abs(o - at)));
+  const out = [];
+  for (const x of found.sort((a, b) => dist(a.at) - dist(b.at))) {
+    if (!out.includes(x.text)) out.push(x.text);
+    if (out.length >= max) break;
+  }
   return out;
 }
 const ENCODERS = /* @__PURE__ */ new Set(["Utf8", "Hex", "Base64", "Base64url", "Latin1"]);
@@ -58392,16 +58505,16 @@ function variantsFromFindings(findings) {
   }
   for (const [k, list] of groups) {
     const algo = k.split("@")[0];
-    const swap = /* @__PURE__ */ new Map();
+    const swaps = [];
     const changes = [];
     for (const f of list) for (const m of f.modified) {
-      swap.set(m.expected >>> 0, m.found >>> 0);
-      changes.push(f.part + "里的 " + hex8(m.expected) + " 改成了 " + hex8(m.found));
+      swaps.push({ from: m.expected >>> 0, to: m.found >>> 0, ...m.text ? { text: m.text } : {} });
+      changes.push(f.part + "里的 " + hex8(m.expected) + " 改成了 " + (m.text ? m.text + "（按 32 位算是 " + hex8(m.found) + "）" : hex8(m.found)));
     }
-    const sw = (a) => a.map((v) => swap.get(v >>> 0) ?? v);
-    const fn = algo === "MD5" ? (m) => md5(m, { t: sw(MD5_T()), init: sw(MD5_INIT) }) : algo === "SHA-1" ? (m) => sha1(m, { init: sw(SHA1_INIT), k: sw(SHA1_K) }) : algo === "SHA-256" ? (m) => sha256(m, { init: sw(SHA256_INIT()), k: sw(SHA256_K()) }) : (m) => sm3(m, { iv: sw(SM3_IV), t: sw(SM3_T) });
+    const fn = swappedDigest(algo, swaps);
+    if (!fn) continue;
     const std = DIGESTS[algo];
-    out.push({ name: "改过的 " + algo, fn, size: std.size, block: std.block, changes });
+    out.push({ name: "改过的 " + algo, fn, size: std.size, block: std.block, changes, alg: algo, swaps });
   }
   return out;
 }
@@ -59300,6 +59413,7 @@ function bytesOf(v) {
     const l = latin1Bytes(v.s);
     if (l) out.push({ b: l, as: "latin1" });
   }
+  if (v.s !== "") out.push({ b: utf16leBytes(v.s), as: "utf16le" });
   return out;
 }
 const kindOf = (n) => ({ name: n, fn: DIGESTS[n].fn, size: DIGESTS[n].size, block: DIGESTS[n].block });
@@ -63761,7 +63875,7 @@ function evalNode(n, s, run, trace) {
     case "time": {
       const clock = run.clock ?? s.time;
       const t = clock - n.minus - n.runtime;
-      v = String(n.unit === "s" ? Math.floor(t / 1e3) : t);
+      v = String(n.unit === "s" ? Math.floor(t / 1e3) : n.whole ? Math.floor(t / 1e3) * 1e3 : t);
       break;
     }
     case "const":
@@ -63770,7 +63884,10 @@ function evalNode(n, s, run, trace) {
     case "digest": {
       const d = DIGESTS[n.alg];
       if (!d) throw new IrError("不认识的摘要算法 " + n.alg);
-      const bytes = d.fn(new TextEncoder().encode(asText(evalNode(n.of, s, run, trace))));
+      const fn = n.swap?.length ? swappedDigest(n.alg, n.swap) : d.fn;
+      if (!fn) throw new IrError(n.alg + " 的常量不能换");
+      const text2 = asText(evalNode(n.of, s, run, trace));
+      const bytes = fn(n.enc === "utf16le" ? utf16leBytes(text2) : new TextEncoder().encode(text2));
       v = n.out === "base64" ? base64Of$1(bytes) : n.out === "HEX" ? hexOf(bytes).toUpperCase() : hexOf(bytes);
       break;
     }
@@ -64044,7 +64161,9 @@ function describe(n) {
     case "hex":
       return describe(n.of) + "的十六进制";
     case "digest":
-      return describe(n.of) + "的 " + n.alg;
+      return describe(n.of) + "的 " + (n.swap?.length ? "改过的 " : "") + n.alg;
+    case "time":
+      return "发请求时的时间（" + (n.unit === "s" ? "秒" : n.whole ? "毫秒，到整秒" : "毫秒") + "）";
     default:
       return n.op;
   }
@@ -64189,6 +64308,19 @@ function b64Notes(vals, url, pad) {
   if (!pad && !vals.some((v) => v.length % 4 !== 0)) out.push("Base64 带不带 =：这一页的值都不用补 =");
   return out;
 }
+function roundest(lo, hi, mean) {
+  if (!(hi > lo)) return Math.round(mean);
+  for (let p = 15; p >= 0; p--) {
+    const step = 10 ** p;
+    let best = null;
+    for (let k = Math.floor(lo / step) + 1; k * step <= hi; k++) {
+      if (best === null || Math.abs(k * step - mean) < Math.abs(best - mean)) best = k * step;
+      if (k - Math.floor(lo / step) > 20) break;
+    }
+    if (best !== null) return best;
+  }
+  return Math.round(mean);
+}
 function solveTime(texts, c) {
   if (!texts.every((t) => /^-?\d{6,16}$/.test(t) && String(Number(t)) === t)) return null;
   const nums = texts.map(Number);
@@ -64205,16 +64337,16 @@ function solveTime(texts, c) {
       runtime = Math.abs(mean) <= 5e3 ? 0 : Math.round(mean);
       ev = runtime ? "各次请求的这一段都等于发请求的时间" + (unit === "s" ? "（秒）" : "") + "减去页面运行时算的偏移 " + runtime + "（各次相同）" : "各次请求的这一段都是发请求时的时间戳" + (unit === "s" ? "（秒）" : "（毫秒）");
     } else {
-      const lit = c.numConsts.flatMap((x) => unit === "s" ? [x, x * 1e3] : [x]).filter((x) => Math.abs(mean - x) <= DAY).sort((a, b) => Math.abs(mean - a) - Math.abs(mean - b))[0];
+      const lit = c.numConsts.flatMap((x) => unit === "s" ? [x, x * 1e3] : [x]).flatMap((x) => [x, -x]).filter((x) => x !== 0 && Math.abs(mean - x) <= DAY).sort((a, b) => Math.abs(mean - a) - Math.abs(mean - b))[0];
       if (lit !== void 0) {
         minus = lit;
         const rest = mean - lit;
         runtime = Math.abs(rest) <= 5e3 ? 0 : Math.round(rest);
-        ev = "减去的 " + lit + " 写在脚本里" + (runtime ? "；剩下的 " + runtime + " 各次请求都一样" : "");
+        ev = (lit < 0 ? "加上的 " + -lit : "减去的 " + lit) + " 写在脚本里" + (runtime ? "；剩下的 " + runtime + " 各次请求都一样" : "");
       } else {
-        minus = Math.round(mean);
-        ev = "各次请求的这一段都等于发请求的时间减去 " + minus;
-        notes.push("减去的 " + minus + " 在脚本里没找到（这一页各次都对得上）");
+        minus = unit === "s" ? roundest(Math.max(...d) - 1e3, Math.min(...d), mean) : Math.round(mean);
+        ev = "各次请求的这一段都等于发请求的时间" + (minus < 0 ? "加上 " + -minus : "减去 " + minus);
+        notes.push(minus < 0 ? "加上的 " + -minus + " 在脚本里没找到（这一页各次都对得上）" : "减去的 " + minus + " 在脚本里没找到（这一页各次都对得上）");
       }
     }
     const node2 = withNotes({ op: "time", unit, minus, runtime, ev }, notes);
@@ -64608,6 +64740,26 @@ function peelXor(T, depth, c) {
   }
   return out;
 }
+function timedTerms(c) {
+  const runs = c.samples.map((s) => [...s.value.matchAll(/\d+/g)].map((m) => m[0]).filter((d) => d.length === 10 || d.length === 13));
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (let k = 0; k < Math.min(runs[0].length, 3); k++) {
+    for (const fromEnd of [false, true]) {
+      const texts = runs.map((r) => r[fromEnd ? r.length - 1 - k : k]);
+      if (texts.some((x) => x === void 0) || allSame(texts) || seen.has(key(texts))) continue;
+      seen.add(key(texts));
+      const tm = solveTime(texts, c);
+      if (!tm || tm.node.op !== "time") continue;
+      const tn = tm.node;
+      const cost = 2 + (tn.unsure?.length ? 5 : 0);
+      out.push({ node: tn, vals: texts, cost, notes: [], clocks: tm.clocks });
+      const other = tn.unit === "s" ? { ...tn, unit: "ms", whole: true, ev: "值里的时间（秒）换成毫秒（到整秒）" } : { ...tn, unit: "s", ev: "值里的时间（毫秒）换成秒" };
+      out.push({ node: other, vals: texts.map((x) => tn.unit === "s" ? String(Number(x) * 1e3) : String(Math.floor(Number(x) / 1e3))), cost: cost + 0.5, notes: [], clocks: tm.clocks });
+    }
+  }
+  return out;
+}
 function digestOf(T, depth, c) {
   const fmts = [];
   if (T.every((v) => /^[0-9a-f]+$/.test(v) && v.length === T[0].length && v.length % 2 === 0)) fmts.push({ out: "hex", size: T[0].length / 2 });
@@ -64616,33 +64768,45 @@ function digestOf(T, depth, c) {
     const b = b64Decode(T[0], false);
     if (b) fmts.push({ out: "base64", size: b.length });
   }
-  const algs = fmts.flatMap((f) => Object.keys(DIGESTS).filter((a) => DIGESTS[a].size === f.size).map((a) => ({ ...f, alg: a })));
-  if (!algs.length) return [];
-  const enc = (alg, out2, v) => {
-    const bytes = DIGESTS[alg].fn(new TextEncoder().encode(v));
-    return out2 === "base64" ? base64Of$1(bytes) : out2 === "HEX" ? hexOf(bytes).toUpperCase() : hexOf(bytes);
+  const ways = [];
+  for (const f of fmts) {
+    const kinds = [];
+    for (const a of Object.keys(DIGESTS)) if (DIGESTS[a].size === f.size) kinds.push({ alg: a, fn: DIGESTS[a].fn, cost: 0 });
+    for (const v of c.variants) {
+      if (DIGESTS[v.alg].size !== f.size) continue;
+      const fn = swappedDigest(v.alg, v.swap);
+      if (fn) kinds.push({ alg: v.alg, swap: v.swap, fn, cost: 0.5 });
+    }
+    for (const k of kinds) for (const enc of [void 0, "utf16le"]) ways.push({ ...k, out: f.out, ...enc ? { enc } : {}, cost: k.cost + (enc ? 0.5 : 0) });
+  }
+  if (!ways.length) return [];
+  const calc = (w, v) => {
+    const bytes = w.fn(w.enc ? utf16leBytes(v) : new TextEncoder().encode(v));
+    return w.out === "base64" ? base64Of$1(bytes) : w.out === "HEX" ? hexOf(bytes).toUpperCase() : hexOf(bytes);
   };
+  const nodeOf = (w, of, ev) => withNotes({ op: "digest", alg: w.alg, out: w.out, ...w.enc ? { enc: w.enc } : {}, ...w.swap ? { swap: w.swap } : {}, of, ev }, alphaNote(w.out));
+  const name = (w) => (w.swap ? "改过的 " : "") + w.alg + (w.enc ? "（按 UTF-16 转字节）" : "");
   const alphaNote = (fmt) => fmt === "base64" ? b64Notes(T, false, true).filter((x) => x.startsWith("Base64 是标准写法")) : [];
   const out = [];
-  for (const t of c.base) {
-    for (const a of algs) {
+  for (const t of [...c.base, ...c.timed]) {
+    for (const w of ways) {
       if (over(c)) return out;
-      if (t.vals.every((v, i) => enc(a.alg, a.out, v) === T[i])) {
-        out.push({ node: withNotes({ op: "digest", alg: a.alg, out: a.out, of: attach(t.node, t.notes), ev: describe(t.node) + "算 " + a.alg + " 各次都等于这个值" }, alphaNote(a.out)), cost: t.cost + 2 + (t.notes.length - (t.over ?? 0)) * 5, unknown: false });
+      if (t.vals.every((v, i) => calc(w, v) === T[i])) {
+        out.push({ node: nodeOf(w, attach(t.node, t.notes), describe(t.node) + "算 " + name(w) + " 各次都等于这个值"), cost: t.cost + 2 + w.cost + (t.notes.length - (t.over ?? 0)) * 5, ...t.clocks ? { clocks: t.clocks } : {}, unknown: false });
       }
     }
   }
   for (const an of c.anchors) {
     if (!an.values.every((v) => typeof v === "string" && v.length > 0)) continue;
     const av = an.values;
-    for (const a of algs) {
+    for (const w of ways) {
       if (over(c)) return out;
-      if (!av.every((v, i) => enc(a.alg, a.out, v) === T[i])) continue;
+      if (!av.every((v, i) => calc(w, v) === T[i])) continue;
       const subs = depth < MAX_DEPTH ? explain(av, depth + 1, c).sort((x, y) => Number(x.unknown) - Number(y.unknown) || x.cost - y.cost) : [];
       const known = subs.filter((x) => !x.unknown).slice(0, 3);
       for (const sub of known.length ? known : subs.slice(0, 1).concat(subs.length ? [] : [void 0])) {
         const of = sub ? sub.node : { op: "unknown", what: an.label + "（记到了，各次不同，不知道从哪来）" };
-        out.push({ node: withNotes({ op: "digest", alg: a.alg, out: a.out, of, ev: an.label + "算 " + a.alg + " 各次都等于这个值" }, alphaNote(a.out)), cost: (sub ? sub.cost : 50) + 2, clocks: sub?.clocks, unknown: !sub || sub.unknown });
+        out.push({ node: nodeOf(w, of, an.label + "算 " + name(w) + " 各次都等于这个值"), cost: (sub ? sub.cost : 50) + 2 + w.cost, clocks: sub?.clocks, unknown: !sub || sub.unknown });
       }
     }
   }
@@ -64853,6 +65017,19 @@ function differ(a, ca, b, cb, samples) {
   }
   return null;
 }
+function variantsOf$1(inp) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const add = (alg, swap) => {
+    const k = alg + ":" + swap.map((x) => (x.from >>> 0) + ">" + (x.to >>> 0)).join(",");
+    if (!swap.length || seen.has(k)) return;
+    seen.add(k);
+    out.push({ alg, swap });
+  };
+  for (const v of inp.variants ?? []) add(v.alg, v.swap);
+  for (const k of variantsFromFindings(inp.findings ?? [])) if (k.alg && k.swaps) add(k.alg, k.swaps);
+  return out.slice(0, 8);
+}
 function numbersOf(consts) {
   return [...new Set(consts.filter((x) => /^-?\d{4,16}$/.test(x)).map(Number))];
 }
@@ -64869,6 +65046,8 @@ function searchPipeline(inp) {
     numConsts: numbersOf(consts),
     pool: [],
     base: [],
+    timed: [],
+    variants: variantsOf$1(inp),
     sortedHint: !!inp.sortedHint,
     anchors: (inp.anchors ?? []).filter((a) => a.values.length === samples.length),
     deadline: t0 + (inp.budgetMs ?? 300),
@@ -64878,6 +65057,7 @@ function searchPipeline(inp) {
     tried: 0
   };
   buildPool(c);
+  c.timed = timedTerms(c);
   const cands = explain(samples.map((s) => s.value), 0, c);
   let best = null;
   const exacts = [];
@@ -65047,6 +65227,11 @@ function runJob(j) {
       const ast = astOf(j.code);
       const offs = [...j.offsets, ...callOffsets(ast, new RegExp(j.hashCall, "i"), 60)];
       return secretLiterals(ast, moduleRanges(ast, offs), "").filter((s) => s.near && typeof s.text === "string" && s.text.length <= 128);
+    }
+    case "num-literals": {
+      const ast = astOf(j.code);
+      const offs = [...j.offsets, ...callOffsets(ast, new RegExp(j.hashCall, "i"), 60)];
+      return numberLiterals(ast, moduleRanges(ast, offs), offs);
     }
     case "digest": {
       const r = recomputeDigest(j.value, j.atoms, variantsOf(j.findings), { maxMs: j.maxMs });
