@@ -18661,6 +18661,7 @@ function replaceNode(n, from, to) {
   }
   return n;
 }
+const B64_NOTE = /Base64 是标准写法|Base64 带不带 =/;
 function base64Nodes(n, out = []) {
   if (n.op === "base64") out.push(n);
   if (n.op === "concat") n.parts.forEach((p) => base64Nodes(p, out));
@@ -18670,7 +18671,7 @@ function base64Nodes(n, out = []) {
 function settleByBtoa(root, samples, clocks, btoaArgs2) {
   const given = new Set(btoaArgs2.filter((a) => a.length > 0));
   if (!given.size) return null;
-  const open = base64Nodes(root).filter((b) => b.unsure?.length);
+  const open = base64Nodes(root).filter((b) => (b.unsure ?? []).some((x) => B64_NOTE.test(x)));
   if (!open.length) return null;
   const runs = samples.map((s, i) => runPipeline(root, s, { clock: clocks[i] }));
   let out = root, steps = 0;
@@ -18685,8 +18686,9 @@ function settleByBtoa(root, samples, clocks, btoaArgs2) {
       if (bytes !== null && bytes.length > 0 && given.has(bytes)) seen.push(i);
     });
     if (!seen.length) continue;
+    const left = (b.unsure ?? []).filter((x) => !B64_NOTE.test(x));
     const { unsure: _drop, ...rest } = b;
-    const fixed = { ...rest, url: false, pad: true, ev: "页面把这一步的字节交给了浏览器自带的 btoa（标准写法：+ /，补 =）" };
+    const fixed = { ...rest, ...left.length ? { unsure: left } : {}, url: false, pad: true, ev: "页面把这一步的字节交给了浏览器自带的 btoa（标准写法：+ /，补 =）" };
     out = replaceNode(out, b, fixed);
     steps++;
     seen.forEach((i) => hit.add(i));
