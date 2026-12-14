@@ -244,6 +244,16 @@ const MIN_SLICE = 16;
 const MAX_ARG = 200_000;
 
 /**
+ * 2026-12-14 DeepSeek 任务 F（F1）：8 个字节的 Base64 去掉 = 只有 11 个字符，valueShape 不当成 Base64（太短，普通字符串也常常像）。
+ * 这里只用来和记录到的返回值逐字节比：字节完全一样（至少 8 个）才算对上，碰巧的可能可以不计
+ */
+function looseBytes(v: string): Bytes | null {
+  if (!/^[A-Za-z0-9+/_-]{8,}={0,2}$/.test(v) || v.replace(/=+$/, '').length % 4 === 1) return null;
+  const b = base64Bytes(v.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, ''));
+  return b && b.length >= 8 ? b : null;
+}
+
+/**
  * 记录到的调用里，哪一次算出了 value。calls 按「最可能」排好（发这次请求之前、离得最近的在前），找到重算对上的就停。
  * slice：value 可能只是摘要十六进制里的一段（请求头的名字、截短的签名）——各种摘要都算，在十六进制里找
  */
@@ -257,7 +267,10 @@ export function matchCalls(value: string, calls: RecordedCall[], opts: { extra?:
   if (v.length < 8) return res;
   const shape = valueShape(v);
   const want = shape.bytes ?? (bin ? latin1Bytes(v) : null);
-  const wantHex = want ? hexOf(want) : null;
+  // 值的形状认不出字节、又像一段短的 Base64：只拿来和返回值逐字节比（不用来猜摘要、不用来重算）
+  const loose = want || bin ? null : looseBytes(v);
+  const wantHex = want ? hexOf(want) : loose ? hexOf(loose) : null;
+  const outLabel = shape.enc || !loose ? outputName(shape.enc) : /[-_]/.test(v) ? 'Base64（URL 写法）' : 'Base64';
   const sameBytes = (h: string): boolean => {
     if (!wantHex) return false;
     const x = h.toLowerCase();
@@ -276,13 +289,13 @@ export function matchCalls(value: string, calls: RecordedCall[], opts: { extra?:
       else {
         // 2026-12-06 nhsa 的 signData：sm-crypto 的 doSignature 返回十六进制的字符串，页面换成 Base64 发出去——字节相同就是它返回的
         const as = textBytesHex(r.s);
-        if (as && as.hex.length >= 16 && sameBytes(as.hex)) res.matches.push({ id: c.id, how: 'returned-bytes', output: outputName(shape.enc), retAs: as.as });
+        if (as && as.hex.length >= 16 && sameBytes(as.hex)) res.matches.push({ id: c.id, how: 'returned-bytes', output: outLabel, retAs: as.as });
         // 2026-12-14 《加密位置从值出发》S1（七麦 analysis）：异或函数返回 38 个字节的串（每个字符一个字节），页面再交给 btoa——
         // 返回的原始字节就是请求里那段 Base64 的字节
-        else if (!bin && want && r.s.length >= 8 && r.s.length === want.length) { const lb = latin1Bytes(r.s); if (lb && sameBytes(hexOf(lb))) res.matches.push({ id: c.id, how: 'returned-bytes', output: outputName(shape.enc), retAs: 'raw' }); }
+        else if (!bin && (want ?? loose) && r.s.length >= 8 && r.s.length === (want ?? loose)!.length) { const lb = latin1Bytes(r.s); if (lb && sameBytes(hexOf(lb))) res.matches.push({ id: c.id, how: 'returned-bytes', output: outLabel, retAs: 'raw' }); }
       }
     } else if (typeof r.h === 'string' && r.h.length >= 16 && sameBytes(r.h)) {
-      res.matches.push({ id: c.id, how: 'returned-bytes', output: bin ? BINARY_OUTPUT : outputName(shape.enc) });
+      res.matches.push({ id: c.id, how: 'returned-bytes', output: bin ? BINARY_OUTPUT : outLabel });
     }
   }
   // ② 重算

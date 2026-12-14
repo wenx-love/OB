@@ -291,6 +291,8 @@ export class CallRecorder {
   private dull = new Map<number, number>();
   /** 往上找过的调用者（V8 给的函数位置）和一共加了几个 */
   private climbed = new Set<string>();
+  /** 往上找到、设上了断点的调用者：V8 给的函数位置 → 点的下标 */
+  private climbedAt = new Map<string, number>();
   private climbs = 0;
   /** 开始时给的函数个数（之后加进来的是往里追到的） */
   private initial = 0;
@@ -439,6 +441,7 @@ export class CallRecorder {
     this.resolved.clear();
     this.dull.clear();
     this.climbed.clear();
+    this.climbedAt.clear();
     this.climbs = 0;
     this.wbps.clear();
     this.watchRecent.clear();
@@ -1263,52 +1266,72 @@ export class CallRecorder {
     const frames: any[] = Array.isArray(params.callFrames) ? params.callFrames : [];
     if (!plan || frames.length < 2) return;
     const added: CallRecordClimbed[] = [];
+    /** 这一次停下时新记的「进了还没返回」的行（由里到外），最后按由外到里给 in */
+    const opened: CallRecordRow[] = [];
     for (let i = 1; i < Math.min(frames.length, CLIMB_FRAMES + 1); i++) {
       // 停止记录了（stop 已经把当时的断点撤掉）：不再下新的，免得留下撤不掉的断点
-      if (!this.active || this.climbs >= CLIMB_MAX || plan.points.length >= POINTS_MAX) break;
+      if (!this.active) break;
       const fr = frames[i];
       const loc = fr?.location;
       const url = String(fr?.url ?? '');
       if (!loc?.scriptId || isWasmFrame(fr) || /^(chrome-extension|devtools):/.test(url)) continue;
       const fl = fr.functionLocation;
       const key = fl?.scriptId ? 'fn:' + fl.scriptId + ':' + fl.lineNumber + ':' + (fl.columnNumber ?? 0) : 'at:' + loc.scriptId + ':' + loc.lineNumber + ':' + (loc.columnNumber ?? 0);
-      if (this.climbed.has(key)) continue;
-      this.climbed.add(key);
-      try {
-        const at = { lineNumber: Number(loc.lineNumber ?? 0), columnNumber: Number(loc.columnNumber ?? 0) };
-        const got = await this.send('Debugger.getPossibleBreakpoints', { start: { scriptId: String(loc.scriptId), ...at }, restrictToFunction: true });
-        const rets: any[] = (Array.isArray(got?.locations) ? got.locations : []).filter((l: any) => l.type === 'return');
-        if (!this.active) break;
-        if (!rets.length) continue;
-        const index = plan.points.length;
-        const label = '调用它的函数 ' + (String(fr.functionName ?? '') || '(匿名函数)');
-        const point: CallRecordPoint = { label, kind: 'traced', what: 'fn', scriptId: String(loc.scriptId), ...(/^https?:/.test(url) ? { url } : {}), start: at, end: at };
-        plan.points.push(point);
-        this.climbs++;
-        let ok = false;
-        for (const r of rets.length > RETURNS_MAX ? [...rets.slice(0, RETURNS_MAX - 1), rets[rets.length - 1]] : rets) {
-          try {
-            const pos = { lineNumber: r.lineNumber, columnNumber: r.columnNumber ?? 0 };
-            const byUrl = !!point.url;
-            const b = byUrl ? await this.send('Debugger.setBreakpointByUrl', { url: point.url, ...pos }) : await this.send('Debugger.setBreakpoint', { location: { scriptId: point.scriptId, ...pos } });
-            const id = String(b?.breakpointId ?? '');
-            if (id && !this.active) { void this.send('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined); continue; }
-            if (id) { this.bps.set(id, { point: index, role: 'return', byUrl }); ok = true; }
-          } catch { /* 这一处已经有断点（它本来就在记录） */ }
-        }
-        if (!ok) { this.muted.add(index); continue; }
-        // 它这时正在执行（进去在先）：现在就记一条「进了还没返回」的，返回时接着记返回值——先后（in / out）对得上，
-        // 面板才分得出哪次调用是在它执行期间发生的（算出值的函数里最里面那个）。参数在这一帧里读（这时已经有值）
-        const row: CallRecordRow = {
-          seq: ++this.seq, time: Date.now(), point: index, in: ++this.tick, label, kind: 'traced', what: 'fn',
-          frames: frames.slice(i, i + 12).map((f): CallRecordFrame => ({ functionName: String(f.functionName ?? ''), scriptId: String(f.location?.scriptId ?? ''), url: String(f.url ?? ''), lineNumber: Number(f.location?.lineNumber ?? 0), columnNumber: Number(f.location?.columnNumber ?? 0) })),
-          args: await this.readLocals(fr, 0, true).catch(() => []), read: 1,
-        };
-        this.open.set(index, [row]);
-        this.openAt.set(row, { depth: frames.length - i, fn: frameFn(fr) });
-        added.push({ index, label, scriptId: point.scriptId, url, ...at, ...(fl?.scriptId ? { fn: { scriptId: String(fl.scriptId), lineNumber: Number(fl.lineNumber ?? 0), columnNumber: Number(fl.columnNumber ?? 0) } } : {}) });
-      } catch { /* 问不到这个函数里可以停的位置 */ }
+      let index = this.climbedAt.get(key);
+      if (index === undefined) {
+        // 第一次见到这个调用者：问它里面能停的地方，在返回处下断点
+        if (this.climbed.has(key) || this.climbs >= CLIMB_MAX || plan.points.length >= POINTS_MAX) continue;
+        this.climbed.add(key);
+        try {
+          const at = { lineNumber: Number(loc.lineNumber ?? 0), columnNumber: Number(loc.columnNumber ?? 0) };
+          const got = await this.send('Debugger.getPossibleBreakpoints', { start: { scriptId: String(loc.scriptId), ...at }, restrictToFunction: true });
+          const rets: any[] = (Array.isArray(got?.locations) ? got.locations : []).filter((l: any) => l.type === 'return');
+          if (!this.active) break;
+          if (!rets.length) continue;
+          const idx = plan.points.length;
+          const label = '调用它的函数 ' + (String(fr.functionName ?? '') || '(匿名函数)');
+          const point: CallRecordPoint = { label, kind: 'traced', what: 'fn', scriptId: String(loc.scriptId), ...(/^https?:/.test(url) ? { url } : {}), start: at, end: at };
+          plan.points.push(point);
+          this.climbs++;
+          let ok = false;
+          for (const r of rets.length > RETURNS_MAX ? [...rets.slice(0, RETURNS_MAX - 1), rets[rets.length - 1]] : rets) {
+            try {
+              const pos = { lineNumber: r.lineNumber, columnNumber: r.columnNumber ?? 0 };
+              const byUrl = !!point.url;
+              const bp = byUrl ? await this.send('Debugger.setBreakpointByUrl', { url: point.url, ...pos }) : await this.send('Debugger.setBreakpoint', { location: { scriptId: point.scriptId, ...pos } });
+              const id = String(bp?.breakpointId ?? '');
+              if (id && !this.active) { void this.send('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined); continue; }
+              if (id) { this.bps.set(id, { point: idx, role: 'return', byUrl }); ok = true; }
+            } catch { /* 这一处已经有断点（它本来就在记录） */ }
+          }
+          if (!ok) { this.muted.add(idx); continue; }
+          index = idx;
+          this.climbedAt.set(key, idx);
+          added.push({ index: idx, label, scriptId: point.scriptId, url, ...at, ...(fl?.scriptId ? { fn: { scriptId: String(fl.scriptId), lineNumber: Number(fl.lineNumber ?? 0), columnNumber: Number(fl.columnNumber ?? 0) } } : {}) });
+        } catch { continue; /* 问不到这个函数里可以停的位置 */ }
+      }
+      if (this.muted.has(index)) continue;
+      // 它这时正在执行（进去在先）：现在就记一条「进了还没返回」的，返回时接着记返回值——先后（in / out）对得上，面板才分得出
+      // 哪次调用是在它执行期间发生的（算出值的函数里最里面那个）。以前找到过的调用者也一样（同一个函数第二次、第三次被调用）；
+      // 同一深度已经有一条开着的就不再记。这一次算进「太频繁」（DeepSeek 任务 F 的 F3：原来第一次不算，阈值晚一拍）
+      const depth = frames.length - i;
+      const l = this.open.get(index) ?? [];
+      if (l.some((r) => this.openAt.get(r)?.depth === depth)) continue;
+      const p = plan.points[index];
+      if (!p || this.tooHot(index, p)) continue;
+      const row: CallRecordRow = {
+        seq: ++this.seq, time: Date.now(), point: index, in: 0, label: p.label, kind: 'traced', what: 'fn',
+        frames: frames.slice(i, i + 12).map((f): CallRecordFrame => ({ functionName: String(f.functionName ?? ''), scriptId: String(f.location?.scriptId ?? ''), url: String(f.url ?? ''), lineNumber: Number(f.location?.lineNumber ?? 0), columnNumber: Number(f.location?.columnNumber ?? 0) })),
+        args: await this.readLocals(fr, 0, true).catch(() => []), read: 1,
+      };
+      l.push(row);
+      if (l.length > 64) this.push(l.shift()!);
+      this.open.set(index, l);
+      this.openAt.set(row, { depth, fn: frameFn(fr) });
+      opened.push(row);
     }
+    // 外层的先进去（DeepSeek 任务 F 的 F2：原来按由里到外给，几层调用者时面板会把谁在谁里面判反）；停在的这个函数自己的行在这之后记
+    for (let k = opened.length - 1; k >= 0; k--) opened[k].in = ++this.tick;
     if (added.length) this.hooks.emit({ kind: 'call-record-climbed', from, points: added });
   }
 
