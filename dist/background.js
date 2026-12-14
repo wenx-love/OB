@@ -1399,7 +1399,7 @@ class CallRecorder {
     if (!plan || frames.length < 2) return;
     const added = [];
     for (let i = 1; i < Math.min(frames.length, CLIMB_FRAMES + 1); i++) {
-      if (this.climbs >= CLIMB_MAX || plan.points.length >= POINTS_MAX) break;
+      if (!this.active || this.climbs >= CLIMB_MAX || plan.points.length >= POINTS_MAX) break;
       const fr = frames[i];
       const loc = fr?.location;
       const url = String(fr?.url ?? "");
@@ -1412,6 +1412,7 @@ class CallRecorder {
         const at = { lineNumber: Number(loc.lineNumber ?? 0), columnNumber: Number(loc.columnNumber ?? 0) };
         const got = await this.send("Debugger.getPossibleBreakpoints", { start: { scriptId: String(loc.scriptId), ...at }, restrictToFunction: true });
         const rets = (Array.isArray(got?.locations) ? got.locations : []).filter((l) => l.type === "return");
+        if (!this.active) break;
         if (!rets.length) continue;
         const index = plan.points.length;
         const label = "调用它的函数 " + (String(fr.functionName ?? "") || "(匿名函数)");
@@ -1425,6 +1426,10 @@ class CallRecorder {
             const byUrl = !!point.url;
             const b = byUrl ? await this.send("Debugger.setBreakpointByUrl", { url: point.url, ...pos }) : await this.send("Debugger.setBreakpoint", { location: { scriptId: point.scriptId, ...pos } });
             const id = String(b?.breakpointId ?? "");
+            if (id && !this.active) {
+              void this.send("Debugger.removeBreakpoint", { breakpointId: id }).catch(() => void 0);
+              continue;
+            }
             if (id) {
               this.bps.set(id, { point: index, role: "return", byUrl });
               ok = true;
