@@ -5885,7 +5885,8 @@ window.addEventListener('message', (e: MessageEvent) => {
  * 认出是瑞数（riverMarkers：两个以上标志、至少一个是它特有的）时，在请求详情里把这次看到的每一层写出来，每一行都是这次实际看到的：
  * 挑战页和它发的 Cookie（有效期）、重新打开的文档（带毫秒时间戳的参数）、这次请求带的成对 Cookie、每个请求都加、每个请求都换的参数和请求头。
  * 2026-12-09 用户：「只要分析流程」「每一步要干什么，要怎么做，说清楚」——按四步排（RIVER_STEPS）：每一步先写干什么、怎么做，
- * 再接这一步这次看到的；末尾的「复现」照旧
+ * 再接这一步这次看到的；末尾的「复现」照旧。
+ * 2026-12-14 用户（截图）：「复制地址、源码这些的都不要显示，复现也不要显示了，再把导出这一轮变成一个按钮放在最后面」
  */
 function riverSection(r: NetworkRequestInfo): HTMLElement | null {
   if (!r.url.startsWith('http')) return null;
@@ -5933,12 +5934,14 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
       const seen = [...challengePages.values()].filter((p) => hostOf(p.url) === host).map((p) => p.facts.scripts.filter((s) => s.rm).map((s) => s.url).join(' ')).filter(Boolean);
       const urls = new Set(seen);
       const differ = urls.size < 2 ? '' : urls.size === seen.length ? '，这 ' + seen.length + ' 次挑战页的地址都不同' : '，这 ' + seen.length + ' 次挑战页里有 ' + urls.size + ' 个不同的地址';
-      for (const s of challengeJs) { kids.push(scriptHead('挑战 JS', s.url, (s.rm ? '412 页面里 r="m" 的外链脚本' : '412 页面里的外链脚本') + differ)); kids.push(...copyScript(s.url)); }
+      // 2026-12-14 用户（截图圈出挑战 JS 下面的「复制地址」「复制源码」和 $_ts、meta 两行）：「这里全都不要显示」「复制地址、源码这些的都不要显示」。
+      // 复制的几行不出（这一节里都不出，脚本和 HTML 在「导出这一轮」的目录里）；$_ts、meta 两行不显示（元素还在，核对脚本照样读得到）
+      for (const s of challengeJs) kids.push(scriptHead('挑战 JS', s.url, (s.rm ? '412 页面里 r="m" 的外链脚本' : '412 页面里的外链脚本') + differ));
       if (cf.ts) {
         const other = cf.ts.keys.filter((k) => k !== 'nsd' && k !== 'cd');
-        kids.push(provLine('info', '$_ts：' + [cf.ts.nsd !== null ? 'nsd = ' + cf.ts.nsd : '', cf.ts.cdChars !== null ? 'cd ' + cf.ts.cdChars.toLocaleString() + ' 个字符' : '', other.length ? '另外赋值了 ' + other.join('、') : ''].filter(Boolean).join('，') + '（412 页面里的内联脚本赋值）'));
+        kids.push(provEvidence('$_ts：' + [cf.ts.nsd !== null ? 'nsd = ' + cf.ts.nsd : '', cf.ts.cdChars !== null ? 'cd ' + cf.ts.cdChars.toLocaleString() + ' 个字符' : '', other.length ? '另外赋值了 ' + other.join('、') : ''].filter(Boolean).join('，') + '（412 页面里的内联脚本赋值）', { hide: true }));
       }
-      for (const m of cf.metas.filter((x) => x.rm).slice(0, 2)) kids.push(provLine('info', 'meta' + (m.id ? ' id="' + m.id + '"' : '') + ' r="m"：content ' + m.chars + ' 个字符'));
+      for (const m of cf.metas.filter((x) => x.rm).slice(0, 2)) kids.push(provEvidence('meta' + (m.id ? ' id="' + m.id + '"' : '') + ' r="m"：content ' + m.chars + ' 个字符', { hide: true }));
       // 2026-12-07 用户（指令 C 修 2）：入口按 HTML 里怎么调用的写；HTML 里没有调用的，写明由保护脚本自己启动
       kids.push(provLine('info', cf.entry
         ? '入口：412 页面' + (cf.entryHow === 'call' ? '调用 ' + cf.entry + '()（r="m" 的内联脚本里，不在末尾）' : '最后调用 ' + cf.entry + '()')
@@ -5946,13 +5949,8 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
       if (page.html) {
         kids.push(provLine('info', '412 返回的 HTML（' + page.html.length.toLocaleString() + ' 个字符' + (page.truncated ? '，只存了前面这些' : '') + '，点开看全部）：'));
         kids.push(bodyBlock(page.html, { plain: true }));
-        kids.push(copyLine('复制 412 的 HTML', () => page.html));
       } else kids.push(provLine('warn', '412 的正文没取到（返回头到了，正文是空的）：刷新页面，等挑战页重新出现'));
-      // 2026-12-07 用户（指令 B）：这一轮（412 的 HTML 和返回头、它 r="m" 的外链、种子 Cookie）导出成一个目录，给 iv8 复放
-      // 2026-12-09 用户（两段导出那张卡）：一个目录一次导完两段，文件名见 ROUND_FILE
-      kids.push(actionLink('导出这一轮', '导出成一个目录：第 1 段 ' + ROUND_FILE.html + '、' + ROUND_FILE.header + '、001_<挑战 JS 的文件名>；第 2 段（同一次页面打开里接着来的 200）'
-        + ROUND_FILE.html2 + '、' + ROUND_FILE.header2 + '、它加载的脚本（002_ 起）；索引 ' + ROUND_FILE.meta + '，' + ROUND_FILE.readme + ' 给人看，Cookie 的值单独放在 ' + ROUND_FILE.secret
-        + '：python main.py --round <目录>', () => { void exportRound(page); }));
+      // 「导出这一轮」在这一节最后面（见末尾）
     } else if (rs.ts || rs.guard.length) kids.push(provEvidence('页面里的内联脚本给 $_ts.nsd / $_ts.cd 赋值' + (rs.guard.length ? '，保护脚本 ' + rs.guard.slice(0, 3).map((g) => shortUrl(g.url) + '（' + g.size.toLocaleString() + ' 个字符）').join('、') + '读它' : '')
       + '。HttpOnly 的 Cookie 页面脚本读不到也改不了，只能由服务器发'));
   } else if (rs.ts && rs.guard.length) {
@@ -5963,7 +5961,7 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
       .filter((d) => typeof d.source === 'string' && !d.isDynamic && (d.startLine > 0 || d.startColumn > 0) && hostOf(d.url) === host)
       .map((d) => lastEntryCall(String(d.source))).filter((x): x is string => !!x).pop();
     kids.push(provHead('ok', '挑战页', '没有 412：' + (doc ? shortUrl(doc.url) + ' 直接返回 200' : '这一页直接返回 200') + '，$_ts 和保护脚本就在这一页里'));
-    for (const g of rs.guard.slice(0, 2)) { kids.push(scriptHead('保护脚本', g.url, '读 $_ts 的外链脚本')); kids.push(...copyScript(g.url)); shownGuard.push(g.url); }
+    for (const g of rs.guard.slice(0, 2)) { kids.push(scriptHead('保护脚本', g.url, '读 $_ts 的外链脚本')); shownGuard.push(g.url); }
     kids.push(provLine('info', call ? '入口：这一页的内联脚本调用 ' + call + '()' : '入口：该页面由 bundle 自行启动（这一页的内联脚本里没有调用 _$xx()）'));
   }
   seen(o1);
@@ -5995,7 +5993,7 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
   const o3 = kids.length;
   if (again?.ts) {
     kids.push(provHead('ok', '重新打开文档', shortUrl(again.x.url) + (again.x.status ? '，返回 ' + again.x.status : '')));
-    for (const g of guard2) { kids.push(scriptHead('这一页的保护脚本', g.url, '读 $_ts 的外链脚本')); kids.push(...copyScript(g.url)); }
+    for (const g of guard2) kids.push(scriptHead('这一页的保护脚本', g.url, '读 $_ts 的外链脚本'));
     kids.push(provEvidence('参数 ' + again.ts.name + ' 的值是毫秒时间戳（离发出这个请求 ' + Math.abs(again.ts.delta) + ' 毫秒）'));
   }
   seen(o3);
@@ -6020,7 +6018,7 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
   }
   seen(o4);
   // 复现：看到了挑战页的 HTML 时按这次看到的顺序写（用户整理的流程第 7 节：挑战页 → 挑战 JS → 写 Cookie、重新打开 → 第二份保护脚本 → 每个请求现算）
-  // 2026-12-06 用户决定保留这一节，照旧
+  // 2026-12-06 用户决定保留这一节，照旧。2026-12-14 用户（截图圈出这一节）：「复现也不要显示了」——照旧写出来，不显示（元素还在，核对脚本照样读得到）
   const steps: string[] = [];
   if (ch && page) {
     const w = written.slice(0, 2).join('、');
@@ -6030,10 +6028,30 @@ function riverSection(r: NetworkRequestInfo): HTMLElement | null {
     if (again?.ts) steps.push('带上 ' + [...seed.map((x) => x.name), ...written.slice(0, 2)].join('、') + ' 请求这个地址' + (again.x.status ? '，返回 ' + again.x.status : '') + (guard2.length ? '，再加载这一页的保护脚本' : ''));
     if (added.size) steps.push('之后的接口请求都在这个环境里发出：保护脚本给每个请求现算 ' + [...added.keys()].join('、') + '（每个请求都换，旧值不能再用），用它改过的地址、请求头和 Cookie 去发');
   }
+  const repro: HTMLElement[] = [];
   if (steps.length >= 3) {
-    kids.push(provHead('info', '复现', '按这次看到的顺序'));
-    steps.forEach((s, i) => kids.push(provLine('info', (i + 1) + '. ' + s)));
-  } else kids.push(provHead('info', '复现', '这些值由保护脚本在页面里现算（每个请求都换），要复现就让保护脚本为每个请求现算（浏览器或补环境执行），取它加上的参数、请求头和 Cookie；记下的旧值不当新请求的值用'));
+    repro.push(provHead('info', '复现', '按这次看到的顺序'));
+    steps.forEach((s, i) => repro.push(provLine('info', (i + 1) + '. ' + s)));
+  } else repro.push(provHead('info', '复现', '这些值由保护脚本在页面里现算（每个请求都换），要复现就让保护脚本为每个请求现算（浏览器或补环境执行），取它加上的参数、请求头和 Cookie；记下的旧值不当新请求的值用'));
+  for (const e of repro) e.style.display = 'none';
+  kids.push(...repro);
+  // 2026-12-07 用户（指令 B）：这一轮（412 的 HTML 和返回头、它 r="m" 的外链、种子 Cookie）导出成一个目录，给 iv8 复放
+  // 2026-12-09 用户（两段导出那张卡）：一个目录一次导完两段，文件名见 ROUND_FILE
+  // 2026-12-14 用户：「再把导出这一轮变成一个按钮放在最后面」（原来是第 1 步里 412 的 HTML 下面一行蓝字）。存下了 412 的 HTML 才有
+  if (page && cf) {
+    const btn = document.createElement('button');
+    btn.className = 'btn btn-sm';
+    btn.dataset.role = 'action';
+    btn.textContent = '导出这一轮';
+    btn.title = '导出成一个目录：第 1 段 ' + ROUND_FILE.html + '、' + ROUND_FILE.header + '、001_<挑战 JS 的文件名>；第 2 段（同一次页面打开里接着来的 200）'
+      + ROUND_FILE.html2 + '、' + ROUND_FILE.header2 + '、它加载的脚本（002_ 起）；索引 ' + ROUND_FILE.meta + '，' + ROUND_FILE.readme + ' 给人看，Cookie 的值单独放在 ' + ROUND_FILE.secret
+      + '：python main.py --round <目录>';
+    btn.addEventListener('click', () => { void exportRound(page); });
+    const row = document.createElement('div');
+    row.className = 'req-prov-line river-export';
+    row.appendChild(btn);
+    kids.push(row);
+  }
   sec.body.append(...kids);
   return sec.box;
 }
