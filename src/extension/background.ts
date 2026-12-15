@@ -145,6 +145,8 @@ cdp.setHooks({
   },
   onResumed: (tabId) => {
     manualCaptures.get(tabId)?.onResumed();
+    // 2026-12-15：页面被别人继续了（用户在 DevTools 里按了继续）：记录加密调用那次暂停算放行过了，读完、到时都不再发「继续」（call-recorder.ts onResumed）
+    callRecorders.get(tabId)?.onResumed();
   },
   onReset: (tabId, reason) => {
     // 页面刷新/导航：旧 scriptId 全部失效，清理脚本收集器（Phase 2 要求刷新后清理旧脚本状态）
