@@ -151,7 +151,8 @@ export async function checkRound(dir: WDir, files: RoundFileLike[], mark: boolea
 }
 
 /**
- * 在 parent 下建 name 目录，写这一轮。顺序：核对交来的是一轮的样子 → 建目录、看它是空的 → 标记文件 → 各文件（round.json 最后，见 writeOrder）
+ * 在 parent 下建 name 目录，写这一轮。顺序：核对交来的是一轮的样子 → 建目录、看它是空的 → 标记文件
+ * → 页面抓到的文件（同时写）→ 凭据、说明 → round.json 最后（见 writeOrder）
  * → 自检（带着标记）→ 删标记 → 再看一遍目录正好是这些文件。
  * 任何一步出错、核对不上、超时：删掉 name 目录（删也限时）；不是这次建的空目录不删。删不掉时按目录里还有没有标记写 left
  */
@@ -174,8 +175,23 @@ export async function writeRound(parent: WDir, name: string, files: RoundFileLik
     }
     mine = true;
     await step(writeText(out, WRITING_MARK, markText(now)), '写标记文件');
-    for (const f of writeOrder(files)) {
-      if (!(await step(writeAndCheck(out, f), '写 ' + f.name))) { why = '写完读回来核对不上：' + f.name; break; }
+    // 2026-12-15 用户（截图圈出「导出到这个目录」）：「导出到本地这里很慢，改进」。浏览器在每个文件 close() 时做下载安全检查，
+    // .html、.js 每个约 2 秒（Edge 实测：一个一个写这 14 个文件 19.3 秒，其中 close() 19.2 秒；同时写 3～4.5 秒）。
+    // 页面抓到的文件（HTML、返回头、脚本）同时写，每个照旧限时、读回来核对；有一个不对就按写的顺序报第一个，凭据、说明、round.json 不再写。
+    // 都成了再一个一个写凭据、说明，round.json 最后（有 round.json 就说明别的都写好了）
+    const order = writeOrder(files);
+    const tail = new Set<string>([ROUND_FILE.secret, ROUND_FILE.readme, ROUND_FILE.meta]);
+    const page = order.filter((f) => !tail.has(f.name));
+    const dir = out;
+    const done = await Promise.allSettled(page.map((f) => step(writeAndCheck(dir, f), '写 ' + f.name)));
+    for (let i = 0; i < done.length && !why; i++) {
+      const d = done[i];
+      if (d.status === 'rejected') throw d.reason;
+      if (!d.value) why = '写完读回来核对不上：' + page[i].name;
+    }
+    for (const f of order.filter((x) => tail.has(x.name))) {
+      if (why) break;
+      if (!(await step(writeAndCheck(out, f), '写 ' + f.name))) why = '写完读回来核对不上：' + f.name;
     }
     if (!why) {
       const problems = await step(checkRound(out, files, true), '写完自检');
