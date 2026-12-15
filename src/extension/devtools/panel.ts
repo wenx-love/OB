@@ -8182,8 +8182,12 @@ function ruleLines(f: WireField, r: NetworkRequestInfo, page: RulePage): { head?
         : change === 'updated' ? provHead('warn', '规则', '本机存的第 ' + (rule.version - 1) + ' 版这一页对不上' + (scriptsChanged ? '（写它的脚本换了）' : '') + '，换成这一页的第 ' + rule.version + ' 版')
           : change === 'failed' ? provHead('warn', '规则', '本机存的第 ' + rule.version + ' 版这一页对不上', { hint: (ruleVerdict ? ruleVerdict.n - ruleVerdict.exact + ' 个请求按它算出的值和线上的不一样；' : '') + (page.root ? '这一页的值也没能合成出全都对上的管线，所以没有改存的规则' : '这一页的请求不够，合成不出新的管线，所以没有改存的规则') })
             : provHead('info', '规则', '本机存的这条已停用');
+  // 2026-12-15 用户（截图圈出「规则：本机第 1 版，累计 7 个请求（分 4 次核对）都对上了」）：「规则就不用显示了」。
+  // 这一行都不显示（元素还在，核对脚本照样读得到，同 provEvidence 的 hide）。这一页对不上、没有用它（failed）时按钮也不显示：
+  // 上面没有一句说到规则，单独一个「停用这条规则」看不懂
+  line.style.display = 'none';
   const row = provLine('info', '');
-  row.style.display = 'flex';
+  row.style.display = change === 'failed' ? 'none' : 'flex';
   row.style.gap = '6px';
   const btn = (text: string, tip: string, on: () => void): HTMLButtonElement => {
     const b = document.createElement('button');
@@ -8247,6 +8251,8 @@ async function ruleOnlyLines(r: NetworkRequestInfo, f: WireField, alive: () => b
   const cand = rule.status === 'candidate';
   const head = provHead('ok', '加密方式', '按本机存的规则（第 ' + rule.version + ' 版）算：' + steps.length + ' 步，这一页 ' + rv.n + ' 个请求算出的值和线上的逐字相同');
   pipelineOfHead.set(head, { steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: rv.n, exact: rv.exact, unknown: false, unsure: [], confirmed: true });
+  // 2026-12-15：这些值都是按规则逐字算出来的（「同一字段有不止一种长度」那句看它，见 showFieldProvenance）
+  explained.set(head, new Set(samples.map((s) => s.value)));
   const lines: HTMLElement[] = [head, paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)))];
   const pl = primLine(r);
   if (pl) lines.push(pl);
@@ -8693,6 +8699,8 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   if (seq !== provSeq || !origin) return;
   if (origin.settled) lines.push(...origin.lines);
   if (origin.final) { out.replaceChildren(...lines); return; }
+  /** 本机存的规则定下的加密方式那几行（这一页的请求按规则算出的值和线上的逐字相同）；没有用规则时 null */
+  let byRule: HTMLElement[] | null = null;
   // 2026-12-07 七麦 analysis：「分段明文 → 循环密钥异或 → Base64」这一类认出来了：算法、明文各段、写入位置、输入都写出来，
   // 不再试标准的摘要、密文（用户：「检测到 @# 结构后直接走自定义编码规则……不要 27055 种组合乱撞」）
   if (!origin.settled) {
@@ -8703,11 +8711,13 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
       if (xl.w && xl.sc) traceSeedsFor = { field: f.field, header: f.where === 'header', seeds: [{ sc: xl.sc, start: xl.w.at, end: xl.w.at + 1 }], scan: [xl.sc], value: f.value };
       lines.push(...xorLeadLines(r, f, xl)); out.replaceChildren(...lines); return;
     }
-    // 2026-12-10 第 3 步：这一页合成不出、本机有规则：用规则；对不上的照实写一行，接着走原来的分析
+    // 2026-12-10 第 3 步：这一页合成不出、本机有规则：用规则；对不上的照实写一行，接着走原来的分析。
+    // 2026-12-15 用户（截图：按本机存的规则算出了加密方式，下面什么位置都没有）：「怎么没有加密位置了？改进」——原来用规则定下来就到此为止。
+    // 现在当作定下来的加密方式（写在加密位置前面），下面照常写记录到的加密位置、找写入位置，和按这一页的请求算出来时一样
     const ro = await ruleOnlyLines(r, f, () => seq === provSeq);
     if (seq !== provSeq) return;
-    if (ro?.ok) { lines.push(...ro.lines); out.replaceChildren(...lines); return; }
-    if (ro) lines.push(...ro.lines);
+    if (ro?.ok) { byRule = ro.lines; lines.push(...ro.lines); out.replaceChildren(...lines); }
+    else if (ro) lines.push(...ro.lines);
   }
   // 记录到的加密调用里有算出这个值的：马上写出来（加密位置、能重算的连算法一起），不用等找写入位置
   let recorded: RecordedVerdict | null = null;
@@ -8715,6 +8725,8 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   if (!origin.settled) {
     recorded = await recordedVerdictLines(r, f, () => seq === provSeq, (text) => { if (seq === provSeq) out.replaceChildren(...lines, provLine('info', text)); });
     if (seq !== provSeq || !recorded) return;
+    // 加密方式已经按规则定了（上面那几行）：记录里只要加密位置这一段（placeAt 起），记录自己核对出的加密方式不再写一遍；当作定了，后面不再核对
+    if (byRule) recorded = { ...recorded, settled: true, lines: recorded.placeAt !== undefined ? recorded.lines.slice(recorded.placeAt) : [], ...(recorded.placeAt !== undefined ? { placeAt: 0 } : {}) };
     // 2026-12-05 SM2（知网登录的 pwd）：记录里没核对出来的，只看值也认得出（C1 在 SM2 曲线上）：结论写在记录到的那几行（加密位置）前面，不用等找写入位置
     const sm2c = recorded.settled ? null : parseSm2Cipher(isBinaryString(f.value) ? '' : f.value);
     if (sm2c) {
@@ -8754,7 +8766,9 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   }
   // SM2 的密文：长度跟着明文变，DER 写法里 x、y 最高位是 1 时前面还要补一个 0——长度不同是这个缘故，不是有几条写入路径
   let lenWarn: HTMLElement | null = null;
-  if (new Set(shapes.map((s) => s.shape.split(' · ')[0])).size > 1 && ![...new Set(vals)].slice(0, 20).every((x) => !isBinaryString(x) && !!parseSm2Cipher(x.trim()))) {
+  // 2026-12-15：按规则定下加密方式、规则把这些值都逐字算出来了的：长度不同是输入长短不同，不写这句（同最后按搜到的管线去掉它）
+  const ruleEx = byRule?.map((h) => explained.get(h)).find((x) => !!x);
+  if (new Set(shapes.map((s) => s.shape.split(' · ')[0])).size > 1 && !(ruleEx && vals.every((x) => ruleEx.has(x.trim()))) && ![...new Set(vals)].slice(0, 20).every((x) => !isBinaryString(x) && !!parseSm2Cipher(x.trim()))) {
     lenWarn = provLine('warn', '同一字段有不止一种长度：可能有不止一条写入路径（例如签名后又被包装函数改写、重试时换了值）。每一种都要对到实际发出的请求，再决定用哪一种');
     lines.push(lenWarn);
   }
