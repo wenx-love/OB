@@ -215,29 +215,37 @@ export const readFn = (fn: string): string => fn + '\n//# sourceURL=' + READ_URL
  */
 // 2026-12-14 Bilibili（用户问记录时调试的时间能不能缩短）：上报脚本的 protobuf 编码器 this.buf 是几十 KB 的字节，读 this、读局部变量里的对象时
 // 每次都把它整段转成十六进制（检查副作用的模式下 64 KB 要 100 多毫秒）。对象的属性里的字节和属性里的字符串一样只读 4096 个以内的（L），最多看 200 个属性
-export const OBJECT_READER = 'function(){var M=65536;function hx(g,n){var s="";for(var i=0;i<n&&i<M;i++){var b=g(i)&255;s+=(b<16?"0":"")+b.toString(16)}return s}'
-  + 'function by(v,L){if(!v||typeof v!=="object")return null;if(!L)L=1/0;if(v.ciphertext&&v.ciphertext.words)v=v.ciphertext;var w=v.words,n=v.sigBytes;'
-  + 'if(w&&typeof n==="number"&&typeof w.length==="number"&&n>=0&&n<=w.length*4)return n>L?null:hx(function(j){return w[j>>>2]>>>(24-(j%4)*8)},n);'
-  + 'if(typeof v.byteLength==="number"){if(v.byteLength>L)return null;var u=v.buffer?new Uint8Array(v.buffer,v.byteOffset||0,v.byteLength):new Uint8Array(v);return hx(function(j){return u[j]},u.length)}'
-  + 'if(typeof v.length==="number"&&v.length>0&&v.length<=M&&v.length<=L&&typeof v[0]==="number"){for(var i=0;i<v.length;i++){var b=v[i];if(!(b>=0&&b<=255&&(b|0)===b))return null}return hx(function(j){return v[j]},v.length)}'
+// 2026-12-15 网易云音乐（用户：记录时刷新页面后卡十几秒，「怎么正确怎么来，要严谨」）：检查副作用（throwOnSideEffect）的模式下，V8 给执行到的、
+// 写了属性（o[k]=…）或给内层函数用到的变量赋了值的函数另存一份插了检查的字节码，调试器开着就一直留着；开着调试器时 V8 不缓存编译结果，
+// 每次 callFunctionOn 都是新编译的一份，于是越留越多，之后每一次检查副作用的求值（包括断点条件）开始、结束时都要把它们全部重新改一遍。
+// 原来的写法调 1500 次以后，一次最小的求值从 0.04 毫秒变成 7.5 毫秒（Node 22 实测；Chrome 159 调 1000 次后 0.8 → 10.5 毫秒），
+// 记录得越久每次停下越慢。现在不写任何属性，内层函数只用自己的参数和变量（结果拼成字符串，十六进制查表）；读页面对象的哪些属性、按什么顺序读，与原来相同
+export const OBJECT_READER = 'function(){'
+  // 字节：CryptoJS 的 WordArray / CipherParams 的密文、ArrayBuffer 和各种视图、全是 0～255 的整数的数组。L：最多几个字节（不给就不限），一次最多转 65536 个
+  + 'function by(v,L){if(!v||typeof v!=="object")return null;if(!L)L=1/0;if(v.ciphertext&&v.ciphertext.words)v=v.ciphertext;var X="0123456789abcdef",w=v.words,n=v.sigBytes,s="",i,b,u;'
+  + 'if(w&&typeof n==="number"&&typeof w.length==="number"&&n>=0&&n<=w.length*4){if(n>L)return null;for(i=0;i<n&&i<65536;i++){b=(w[i>>>2]>>>(24-(i%4)*8))&255;s+=X[b>>4]+X[b&15]}return s}'
+  + 'if(typeof v.byteLength==="number"){if(v.byteLength>L)return null;u=v.buffer?new Uint8Array(v.buffer,v.byteOffset||0,v.byteLength):new Uint8Array(v);n=u.length;for(i=0;i<n&&i<65536;i++){b=u[i]&255;s+=X[b>>4]+X[b&15]}return s}'
+  + 'if(typeof v.length==="number"&&v.length>0&&v.length<=65536&&v.length<=L&&typeof v[0]==="number"){for(i=0;i<v.length;i++){b=v[i];if(!(b>=0&&b<=255&&(b|0)===b))return null}n=v.length;for(i=0;i<n&&i<65536;i++){b=v[i]&255;s+=X[b>>4]+X[b&15]}return s}'
   + 'return null}'
   // 大整数（模幂的底数、指数、模）：jsbn / JSEncrypt（每位 DB 个比特，放在 this[0..t-1]；forge 放在 data 里）、BN.js（words，每位 26 个比特）、
   // RSA.js（digits，每位 16 个比特）、sjcl（limbs，每位 radix 个比特）。只读属性。
   // 2026-12-07 网易云音乐（用户转来的报告、截图：BarrettMu_powMod「返回的是 BigInt，不是字符串或字节」）：RSA.js 在顶层定义了自己的
   // function BigInt(a){…}，把浏览器自带的盖掉了，原来用全局的 BigInt 拼，调到的是页面的构造函数（写全局变量），V8 按副作用拒绝。
-  // 不用页面里的任何全局函数：从低位起逐位放进累加器，满 4 个比特写一位十六进制（只用运算符，每位最多 32 个比特，累加器不超过 2^53）
+  // 不用页面里的任何全局函数：从低位起逐位放进累加器，满 4 个比特在前面接上一位十六进制（只用运算符，每位最多 32 个比特，累加器不超过 2^53）
   + 'function bn(v){if(!v||typeof v!=="object")return null;var a=null,n=0,w=0;'
   + 'if(typeof v.t==="number"&&typeof v.s==="number"&&typeof v.DB==="number"){if(v.s!==0)return null;a=Array.isArray(v.data)?v.data:v;n=v.t;w=v.DB}'
   + 'else if(Array.isArray(v.words)&&typeof v.negative==="number"&&typeof v.length==="number"){if(v.negative!==0||v.red)return null;a=v.words;n=v.length;w=26}'
   + 'else if(Array.isArray(v.digits)&&typeof v.isNeg==="boolean"){if(v.isNeg)return null;a=v.digits;n=a.length;w=16}'
   + 'else if(Array.isArray(v.limbs)&&typeof v.radix==="number"){a=v.limbs;n=a.length;w=v.radix}'
-  + 'else return null;if(!(n>=0&&n<=2048&&w>=8&&w<=32))return null;var X="0123456789abcdef",P=[1,2,4,8],o=[],c=0,k=0,i,d,q;'
-  + 'for(i=0;i<n;i++){d=a[i];if(typeof d!=="number"||!(d>=0&&d<281474976710656)||d%1!==0)return null;c+=d*P[k];k+=w;while(k>=4){q=c%16;o[o.length]=X[q];c=(c-q)/16;k-=4}}'
-  + 'while(c>0){q=c%16;o[o.length]=X[q];c=(c-q)/16}var s="";for(i=o.length-1;i>=0;i--){if(s===""&&o[i]==="0")continue;s+=o[i]}if(s==="")s="0";return s.length%2?"0"+s:s}'
-  + 'var g=bn(this);if(g!==null)return"n"+g;'
-  + 'var h=by(this);if(h!==null)return"h"+h;var o={},c=0,ks=Object.keys(this);for(var i=0;i<ks.length&&i<200&&c<8;i++){var k=ks[i],d=Object.getOwnPropertyDescriptor(this,k);if(!d||!("value" in d))continue;'
-  + 'var x=d.value;if(typeof x==="string"){if(x.length<=4096){o[k]="s"+x;c++}}else{var gg=bn(x);if(gg!==null){o[k]="n"+gg;c++}else{var hh=by(x,4096);if(hh!==null){o[k]="h"+hh;c++}}}}'
-  + 'return c?"O"+JSON.stringify(o):"o"}';
+  + 'else return null;if(!(n>=0&&n<=2048&&w>=8&&w<=32))return null;var X="0123456789abcdef",P=[1,2,4,8],r="",s="",c=0,k=0,i,d,q;'
+  + 'for(i=0;i<n;i++){d=a[i];if(typeof d!=="number"||!(d>=0&&d<281474976710656)||d%1!==0)return null;c+=d*P[k];k+=w;while(k>=4){q=c%16;r=X[q]+r;c=(c-q)/16;k-=4}}'
+  + 'while(c>0){q=c%16;r=X[q]+r;c=(c-q)/16}for(i=0;i<r.length&&r[i]==="0";i++);for(;i<r.length;i++)s+=r[i];if(s==="")s="0";return s.length%2?"0"+s:s}'
+  // 普通对象：字符串、字节、大整数的属性，最多 8 个（拼成 JSON 的写法；__proto__ 照原来那样算一个、不写出来）
+  + 'var g=bn(this);if(g!==null)return"n"+g;var h=by(this);if(h!==null)return"h"+h;var j="",c=0,ks=Object.keys(this),i,k,d,x,e;'
+  + 'for(i=0;i<ks.length&&i<200&&c<8;i++){k=ks[i];d=Object.getOwnPropertyDescriptor(this,k);if(!d||!("value" in d))continue;x=d.value;e=null;'
+  + 'if(typeof x==="string"){if(x.length<=4096)e="s"+x}else{e=bn(x);if(e!==null)e="n"+e;else{e=by(x,4096);if(e!==null)e="h"+e}}'
+  + 'if(e===null)continue;c++;if(k!=="__proto__")j+=(j?",":"")+JSON.stringify(k)+":"+JSON.stringify(e)}'
+  + 'return c?"O{"+j+"}":"o"}';
 
 /**
  * 2026-12-06 浏览器自带的函数（types.ts 的 CallRecordWatch）。页面刷新后是新的一份函数，按函数下的断点随旧文档失效：
@@ -267,7 +275,7 @@ export const WATCH_LABEL: Record<CallRecordWatch['what'], string> = {
 /** 停下时看这几个现在是不是页面自己的函数（换掉了没有） */
 const HOOKABLE = ['XMLHttpRequest.prototype.open', 'XMLHttpRequest.prototype.send', 'XMLHttpRequest.prototype.setRequestHeader', 'fetch'];
 /** 一个类数组（arguments、数组）里的字符串（只读） */
-const STRINGS_READER = 'function(){var o=[];var n=this.length>>>0;if(n>40)n=40;for(var i=0;i<n;i++){var v=this[i];if(typeof v==="string"&&v.length<=20000)o.push(v)}return o}';
+export const STRINGS_READER = 'function(){var o=[];var n=this.length>>>0;if(n>40)n=40;for(var i=0;i<n;i++){var v=this[i];if(typeof v==="string"&&v.length<=20000)o.push(v)}return o}';
 const WATCH_FRAMES = 8;
 /**
  * 条件只用比较运算（页面能改的 String.prototype.indexOf 之类不调用）：Cookie 名是 N 的写入就是以 "N=" 开头的串，
