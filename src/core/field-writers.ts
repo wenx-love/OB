@@ -471,6 +471,36 @@ type ExportTo = { fns: Fn[] } | { module: string; name: string } | { source: str
 interface Site { path: NodePath<t.CallExpression | t.NewExpression>; node: t.CallExpression | t.NewExpression; arms: Range[] }
 interface Scan { sites: Site[]; globals: { name: string; start: number; end: number }[] }
 
+/** 写成 window.X(…) 这样调用全局函数时的那个全局对象 */
+const GLOBAL_OBJECTS = new Set(['window', 'self', 'globalThis', 'top', 'parent', 'frames']);
+/** 浏览器、JS 自带的全局函数和构造函数：调用它们不用去找哪个脚本定义了它们 */
+const BUILTIN_GLOBALS = new Set(['encodeURIComponent', 'decodeURIComponent', 'encodeURI', 'decodeURI', 'escape', 'unescape', 'parseInt', 'parseFloat', 'isNaN', 'isFinite',
+  'String', 'Number', 'Boolean', 'Object', 'Array', 'Function', 'Symbol', 'BigInt', 'Date', 'RegExp', 'Error', 'TypeError', 'RangeError', 'SyntaxError', 'JSON', 'Math', 'Reflect', 'Proxy',
+  'Promise', 'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'ArrayBuffer', 'DataView', 'Uint8Array', 'Uint16Array', 'Uint32Array', 'Int8Array', 'Int16Array', 'Int32Array', 'Float32Array', 'Float64Array',
+  'Uint8ClampedArray', 'BigInt64Array', 'BigUint64Array', 'TextEncoder', 'TextDecoder', 'URL', 'URLSearchParams', 'FormData', 'Headers', 'Request', 'Response', 'Blob', 'File', 'FileReader',
+  'XMLHttpRequest', 'fetch', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'setImmediate', 'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'queueMicrotask',
+  'structuredClone', 'atob', 'btoa', 'alert', 'confirm', 'prompt', 'eval', 'require', 'define', 'Image', 'Event', 'CustomEvent', 'MutationObserver', 'Worker', 'WebSocket', 'getComputedStyle', 'open', 'close', 'postMessage']);
+/**
+ * 2026-12-15（match/1：页面把请求代码分成两段 <script>，或者 eval 出来）：这一处调用的是一个全局函数——没声明的名字 X(…)，
+ * 或者 window.X(…)、self.X(…)、globalThis.X(…)——时它的名字；别的写法、浏览器自带的、太短的（找不准）给 null
+ */
+function globalCallee(site: Site): string | null {
+  const p = site.path;
+  let callee: t.Node = p.node.callee;
+  for (let i = 0; i < 4; i++) {
+    if (t.isSequenceExpression(callee)) callee = callee.expressions[callee.expressions.length - 1];
+    else if (t.isParenthesizedExpression(callee)) callee = callee.expression;
+    else if (t.isMemberExpression(callee) && (keyOf(callee.property, callee.computed) === 'call' || keyOf(callee.property, callee.computed) === 'apply')) callee = callee.object;
+    else break;
+  }
+  let name: string | null = null;
+  if (t.isIdentifier(callee)) name = p.scope.getBinding(callee.name) ? null : callee.name;
+  else if ((t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee)) && t.isIdentifier(callee.object) && GLOBAL_OBJECTS.has(callee.object.name) && !p.scope.getBinding(callee.object.name)) {
+    name = keyOf(callee.property, callee.computed);
+  }
+  return name && name.length >= 3 && /^[A-Za-z_$][\w$]*$/.test(name) && !BUILTIN_GLOBALS.has(name) ? name : null;
+}
+
 /** 一个脚本在这一次分析里的状态 */
 interface Ctx {
   s: ProvScript;
@@ -971,11 +1001,18 @@ function siblingMethod(ctx: Ctx, at: NodePath, name: string): { fns: FnInfo[]; e
 interface Target { ctx: Ctx; fn: FnInfo; exact: boolean; sync: boolean; callback?: string }
 
 /** 按调用栈给多个脚本里的写入位置分类（见上面的说明）。related[i] 是 scripts[i] 的写入位置，各自排好了先后 */
-export function relateAcrossScripts(scripts: ProvScript[]): { related: RelatedWriter[][]; wanted: WantedTarget[] } {
+export function relateAcrossScripts(scripts: ProvScript[]): { related: RelatedWriter[][]; wanted: WantedTarget[]; globals: string[] } {
   const ctxs = scripts.map(makeCtx);
   const ctxOfFn = new Map<FnInfo, Ctx>();
   for (const c of ctxs) for (const f of c.fns) ctxOfFn.set(f, c);
   const wanted = new Map<string, WantedTarget>();
+  /** 调用栈上的函数在发请求之前调用的全局函数里，给出的脚本里找不到定义的（名字 → 隔了几层调用） */
+  const unresolved = new Map<string, number>();
+  const noteUnresolved = (site: Site, targets: Target[], depth: number): void => {
+    if (targets.length) return;
+    const g = globalCallee(site);
+    if (g && (unresolved.get(g) ?? 99) > depth) unresolved.set(g, depth);
+  };
   const baseName = (u: string): string => u.replace(/[?#].*$/, '').replace(/^.*[\\/]/, '');
 
   /**
@@ -1161,6 +1198,7 @@ export function relateAcrossScripts(scripts: ProvScript[]): { related: RelatedWr
     for (const site of scanOf(f.ctx, f.host).sites) {
       if (!before(f, site.node.start!, site.node.end!)) continue;
       const { targets, name } = targetsAt(f.ctx, site);
+      noteUnresolved(site, targets, 1);
       const sure = site.arms.every((a) => f.offset >= a.start && f.offset <= a.end);
       for (const tg of targets) {
         offer(tg, { frame: f.frame, exact: tg.exact, certain: tg.exact && tg.sync && sure, depth: 1, caller, callCtx: f.ctx, line: site.node.loc?.start.line ?? 0, calledAs: tg.callback ? '' : name, through: [], ...(tg.callback ? { callback: tg.callback } : {}) });
@@ -1177,6 +1215,7 @@ export function relateAcrossScripts(scripts: ProvScript[]): { related: RelatedWr
     const me = displayName(c, fn) || '(匿名函数)';
     for (const site of scanOf(c, fn).sites) {
       const { targets } = targetsAt(c, site);
+      noteUnresolved(site, targets, r.depth + 1);
       for (const tg of targets) {
         if (tg.fn === fn) continue;
         offer(tg, { ...r, exact: r.exact && tg.exact, certain: r.certain && tg.exact && tg.sync && site.arms.length === 0, depth: r.depth + 1, calledAs: '', through: [...r.through, me], callback: undefined });
@@ -1250,7 +1289,9 @@ export function relateAcrossScripts(scripts: ProvScript[]): { related: RelatedWr
     if (last) last.role = 'last';
     return out.sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role] || Number(!!b.certain) - Number(!!a.certain) || (a.through?.length ?? 0) - (b.through?.length ?? 0) || (a.frame ?? 99) - (b.frame ?? 99) || b.start - a.start);
   });
-  return { related, wanted: [...wanted.values()] };
+  // 隔的层数少的在前，最多 12 个：面板去找定义它们的脚本（别的 <script>、eval 出来的），加进来再分类一次
+  const globals = [...unresolved].sort((a, b) => a[1] - b[1]).slice(0, 12).map(([n]) => n);
+  return { related, wanted: [...wanted.values()], globals };
 }
 
 /**

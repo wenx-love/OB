@@ -212,6 +212,8 @@ export interface CallRecordPoint {
   what: 'digest' | 'hmac' | 'cipher' | 'decipher' | 'sign' | 'modpow' | 'fn';
   scriptId: string;
   url?: string;
+  /** 2026-12-15：没有地址的脚本（eval / new Function 生成的）的 CDP 哈希：按哈希下断点，同样的代码再 eval 一次也停得到 */
+  hash?: string;
   /** 函数体开始、函数结束的位置（CDP 的行列；内联脚本相对整个文档） */
   start: { lineNumber: number; columnNumber: number };
   end: { lineNumber: number; columnNumber: number };

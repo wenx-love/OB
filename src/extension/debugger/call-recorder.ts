@@ -784,11 +784,15 @@ export class CallRecorder {
       const same = (a: any, b: any): boolean => a.lineNumber === b.lineNumber && (a.columnNumber ?? 0) === (b.columnNumber ?? 0);
       const set = async (loc: any, role: Bp['role']): Promise<boolean> => {
         const pos = { lineNumber: loc.lineNumber, columnNumber: loc.columnNumber ?? 0 };
+        // 2026-12-15：eval 出来的脚本按 CDP 的哈希下（同样的代码再 eval 一次也停得到；和按地址的一样，刷新后也还在）
         const byUrl = !!p.url;
-        const r = byUrl ? await this.send('Debugger.setBreakpointByUrl', { url: p.url, ...pos }) : await this.send('Debugger.setBreakpoint', { location: { scriptId: p.scriptId, ...pos } });
+        const byHash = !byUrl && !!p.hash;
+        const r = byUrl ? await this.send('Debugger.setBreakpointByUrl', { url: p.url, ...pos })
+          : byHash ? await this.send('Debugger.setBreakpointByUrl', { scriptHash: p.hash, ...pos })
+          : await this.send('Debugger.setBreakpoint', { location: { scriptId: p.scriptId, ...pos } });
         const id = String(r?.breakpointId ?? '');
         if (!id) return false;
-        this.bps.set(id, { point: index, role, byUrl });
+        this.bps.set(id, { point: index, role, byUrl: byUrl || byHash });
         return true;
       };
       // 只有一个可以停的位置（(e) => x 这种）：入口和返回是同一处，在返回处一起读

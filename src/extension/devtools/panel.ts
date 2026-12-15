@@ -614,6 +614,160 @@ function pausedScriptListed(scriptId: string): Script | null {
   if (inline) { sc.startLine = d.startLine ?? 0; sc.startColumn = d.startColumn ?? 0; }
   return sc;
 }
+
+// ── 2026-12-15（6d，猿人学 match/1）：页面 HTML 里的内联脚本、eval / new Function 生成的脚本，用到时进「文件」列表 ──
+// 原来它们只在断点停在里面、或认出高可信的解码函数时才加进列表；加密字段的写入位置、核对加密方式用的字面量和摘要常量、
+// 记录加密调用往上找到的调用者，都只在列表里的脚本里找。请求代码写在页面的 <script> 里、或者是 eval 出来的时候，
+// 面板写「这次请求调用栈上的脚本都不在「文件」列表里」。现在这几种用到时就加进列表：在这次请求（记录到的调用、发请求前的暂停）的调用栈上的；
+// 定义了调用栈上的函数在发请求前调用的全局函数的；像是写了这个字段的。eval 出来的不到 500 个字符的脚本后台不取源码（background.ts 的 tiny），用到时再向后台要
+/** 后台没取源码的小匿名脚本（script-parsed 报的）：同样内容（CDP 的哈希）只记最新的一个 */
+const tinyParsed = new Map<string, { scriptId: string; length: number }>();
+const TINY_PARSED_MAX = 4000;
+/** 一次最多向后台要几个小匿名脚本的源码 */
+const TINY_FETCH_MAX = 200;
+/** 向后台要来的小匿名脚本的源码（还没记成调试器看到的脚本；加进列表时才记） */
+const tinySource = new Map<string, string>();
+/** 要过源码的小匿名脚本（要不到的不再要） */
+const tinyTried = new Set<string>();
+/** 没有地址的脚本的 CDP 哈希：记录加密调用时在 eval 出来的脚本里按哈希下断点（同样的代码再 eval 一次也停得到） */
+const cdpHashOf = new Map<string, string>();
+const CDP_HASH_MAX = 20000;
+/** 不在列表里的脚本一次最多看几个、一共多少字符 */
+const UNLISTED_MAX = 300;
+const UNLISTED_CHARS = 20_000_000;
+/** 不在列表里的脚本：按调试器的脚本编号给同一个 Script 对象（还没加进列表，adoptScript 加进去） */
+const unlistedObj = new Map<string, Script>();
+const unlistedIdOf = new WeakMap<Script, string>();
+function noteScriptParsed(info: ScriptParsedInfo): void {
+  if (info.url || info.scriptLanguage === 'WebAssembly') return;
+  const id = String(info.scriptId);
+  if (info.hash) { cdpHashOf.set(id, info.hash); if (cdpHashOf.size > CDP_HASH_MAX) cdpHashOf.delete(cdpHashOf.keys().next().value as string); }
+  // 和后台判断不取源码的规则一样（background.ts 的 tiny）
+  const tiny = typeof info.length === 'number' ? info.length < 500 : info.endLine === info.startLine && info.endColumn - info.startColumn < 500;
+  if (!tiny) return;
+  const key = (info.hash || id) + ':' + (info.length ?? '');
+  tinyParsed.delete(key);
+  tinyParsed.set(key, { scriptId: id, length: info.length ?? 0 });
+  if (tinyParsed.size > TINY_PARSED_MAX) tinyParsed.delete(tinyParsed.keys().next().value as string);
+}
+function forgetUnlisted(): void {
+  tinyParsed.clear();
+  tinySource.clear();
+  tinyTried.clear();
+  cdpHashOf.clear();
+  unlistedObj.clear();
+}
+/** 要来的小匿名脚本记成调试器看到的脚本（和后台送来的一样） */
+function registerTiny(scriptId: string, src: string): DiscoveredScript {
+  const lines = src.split('\n');
+  const d: DiscoveredScript = { scriptId, url: '', startLine: 0, startColumn: 0, endLine: lines.length - 1, endColumn: lines[lines.length - 1].length, hash: '', isDynamic: true, source: src, analyzed: false };
+  tinySource.delete(scriptId);
+  handleScriptDiscovered(d);
+  return d;
+}
+/** 向后台要一个后台没取源码的匿名脚本的源码。null：要不到（页面换了文档、调试器断开） */
+async function tinySourceOf(scriptId: string): Promise<string | null> {
+  const kept = tinySource.get(scriptId);
+  if (kept) return kept;
+  if (retiredScriptIds.has(scriptId) || rtStatus !== 'connected' || tinyTried.has(scriptId)) return null;
+  tinyTried.add(scriptId);
+  const epoch = pageLoadId;
+  const src = await fetchScriptSource(scriptId);
+  if (!src || epoch !== pageLoadId || retiredScriptIds.has(scriptId)) return null;
+  tinySource.set(scriptId, src);
+  return src;
+}
+/** 后台没取源码的小匿名脚本：新的先要，最多 TINY_FETCH_MAX 个（同样内容的只要一个）。false：用户已经点了别的 */
+async function fetchTinyScripts(alive: () => boolean): Promise<boolean> {
+  const todo = [...tinyParsed.values()].reverse().filter((x) => !discoveredScripts.has(x.scriptId) && !tinySource.has(x.scriptId) && !tinyTried.has(x.scriptId)).slice(0, TINY_FETCH_MAX);
+  for (let i = 0; i < todo.length; i += 6) {
+    await Promise.all(todo.slice(i, i + 6).map((x) => tinySourceOf(x.scriptId)));
+    if (!alive()) return false;
+  }
+  return true;
+}
+const isInlineDiscovered = (d: DiscoveredScript): boolean => !!d.url && ((d.startLine ?? 0) > 0 || (d.startColumn ?? 0) > 0);
+function unlistedScriptOf(id: string, url: string, src: string, startLine: number, startColumn: number): Script {
+  const kept = unlistedObj.get(id);
+  if (kept && kept.source === src) return kept;
+  const inline = !!url && (startLine > 0 || startColumn > 0);
+  const sc: Script = { url, source: src, size: src.length, ...(url ? {} : { scriptId: id }), ...(inline ? { startLine, startColumn } : {}) };
+  unlistedObj.set(id, sc);
+  unlistedIdOf.set(sc, id);
+  return sc;
+}
+/**
+ * 不在列表里、有源码的页面脚本：页面 HTML 里的内联脚本、eval / new Function 生成的（新的在前）。内容相同的只给一个。
+ * similar：只差几个字面量的 eval 脚本（每次调用都 eval 一次的库）按长度和开头当成同一个，只给最新的
+ */
+function unlistedScripts(similar = false): Script[] {
+  const out: Script[] = [];
+  const seen = new Set<string>();
+  // 这些脚本要在面板主线程上用正则粗筛：最多 UNLISTED_MAX 个、一共 UNLISTED_CHARS 个字符（新的在前）
+  let chars = 0;
+  const take = (id: string, url: string, src: string, startLine: number, startColumn: number): void => {
+    if (out.length >= UNLISTED_MAX || chars + src.length > UNLISTED_CHARS) return;
+    if (!src || src.length > 3_000_000 || scripts.some((s) => s.url === url && s.source === src)) return;
+    const key = url + '\n' + src.length + '\n' + (similar && !url ? src.slice(0, 200) : src.slice(0, 200) + src.slice(-200) + src.length);
+    if (seen.has(key)) return;
+    seen.add(key);
+    chars += src.length;
+    out.push(unlistedScriptOf(id, url, src, startLine, startColumn));
+  };
+  const all = [...discoveredScripts.values()];
+  for (let i = all.length - 1; i >= 0; i--) {
+    const d = all[i];
+    if (retiredScriptIds.has(d.scriptId) || typeof d.source !== 'string') continue;
+    // 有地址、不是内联的（网络里收到的外部文件）不在这里管
+    if (d.url && !isInlineDiscovered(d)) continue;
+    take(d.scriptId, d.url, d.source, d.startLine ?? 0, d.startColumn ?? 0);
+  }
+  for (const [id, src] of [...tinySource].reverse()) if (!discoveredScripts.has(id) && !retiredScriptIds.has(id)) take(id, '', src, 0, 0);
+  return out;
+}
+/** 不在列表里的脚本加进列表（已经有同样的条目时给那一个）。null：拿不到它的源码 */
+function adoptScript(sc: Script): Script | null {
+  if (scripts.includes(sc)) return sc;
+  const id = unlistedIdOf.get(sc);
+  if (!id) return null;
+  if (!discoveredScripts.has(id)) { const src = tinySource.get(id); if (!src) return null; registerTiny(id, src); }
+  return pausedScriptListed(id);
+}
+/** 调用栈上（这次请求的、记录到的调用的、发请求前暂停时的）不在列表里的脚本加进列表：内联脚本、eval 出来的（源码后台没取的向后台要）。最多 40 个 */
+async function listFrameScripts(frames: { scriptId: string; url?: string; lineNumber: number; columnNumber: number }[], alive: () => boolean): Promise<void> {
+  const todo: { id: string; noUrl: boolean }[] = [];
+  for (const fr of frames) {
+    const id = String(fr.scriptId ?? '');
+    const url = typeof fr.url === 'string' ? fr.url : null;
+    if (!id || todo.some((x) => x.id === id) || (url && !/^https?:/.test(url))) continue;
+    if (frameScriptOffset(fr)) continue;
+    todo.push({ id, noUrl: url === '' || (url === null && cdpHashOf.has(id)) });
+    if (todo.length >= 40) break;
+  }
+  for (const x of todo) {
+    let d = discoveredScripts.get(x.id);
+    if ((!d || typeof d.source !== 'string' || !d.source) && x.noUrl) {
+      const src = await tinySourceOf(x.id);
+      if (!alive()) return;
+      if (src && !discoveredScripts.get(x.id)?.source) d = registerTiny(x.id, src);
+      else d = discoveredScripts.get(x.id);
+    }
+    if (d && typeof d.source === 'string' && d.source && d.source.length <= 3_000_000) pausedScriptListed(x.id);
+  }
+}
+/** 这段代码里定义了这几个全局函数之一（function X(…)、window.X = …、X = function …、var X = …、class X） */
+function definesGlobal(src: string, names: string[]): boolean {
+  if (!names.length) return false;
+  const alt = '(?:' + names.map((n) => n.replace(/\$/g, '\\$')).join('|') + ')';
+  // 先只看名字出现没有（约 0.2 ms/MB）；出现了才用下面这个慢的（约 5 ms/MB）：面板主线程上要看几十 MB 的脚本
+  if (!new RegExp(alt).test(src)) return false;
+  return new RegExp('(?:^|[^\\w$.])function\\s*\\*?\\s*' + alt + '\\s*\\(|(?:^|[^\\w$])(?:window|self|globalThis|top)\\s*(?:\\.\\s*' + alt + '|\\[\\s*["\']' + alt + '["\']\\s*\\])\\s*=(?!=)'
+    + '|(?:^|[^\\w$.])' + alt + '\\s*=\\s*(?:async\\b\\s*)?(?:function\\b|\\(|[\\w$]+\\s*=>)|(?:^|[^\\w$.])(?:var|let|const)\\s+' + alt + '\\s*=|(?:^|[^\\w$.])class\\s+' + alt + '\\b').test(src);
+}
+/** 页面 HTML 里的内联脚本（有地址，在文档里从第几行第几列开始） */
+function isInlineScript(sc: Script): boolean { return !!sc.url && ((sc.startLine ?? 0) > 0 || (sc.startColumn ?? 0) > 0); }
+/** 脚本里的第几行（从 1 开始）在页面上是第几行：内联脚本加上它在文档里的起始行（和「源代码」面板里这个 HTML 的行号一样） */
+function pageLine(sc: Script, line: number): number { return isInlineScript(sc) ? line + (sc.startLine ?? 0) : line; }
 /**
  * 断点命中、应用解码值之前：选中断点所在的脚本。
  * 2026-12-04 用户（mashangpa 第 8 题）：「清理了这个网站的缓存，已经点手动断点了，右边没有还原代码」——清理后刷新，列表自动选中的是
@@ -2696,8 +2850,15 @@ function rejumpAfterFormat(sc: Script): void {
 }
 async function jumpToFunction(loc: FnLoc, fromRight = false): Promise<string> {
   const seq = ++jumpSeq;
-  const ds = discoveredScripts.get(loc.scriptId);
-  const sc = ds && typeof ds.source === 'string' ? scripts.find((x) => x.url === ds.url && x.source === ds.source) : scripts.find((x) => x.scriptId === loc.scriptId);
+  let ds = discoveredScripts.get(loc.scriptId);
+  let sc = ds && typeof ds.source === 'string' ? scripts.find((x) => x.url === ds!.url && x.source === ds!.source) : scripts.find((x) => x.scriptId === loc.scriptId);
+  // 2026-12-15：页面 HTML 里的内联脚本、eval 出来的脚本还不在列表里：加进去再定位（eval 出来的小脚本后台没取源码的，向后台要）
+  if (!sc) {
+    await listFrameScripts([{ scriptId: loc.scriptId, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber }], () => seq === jumpSeq);
+    if (seq !== jumpSeq) return '';
+    ds = discoveredScripts.get(loc.scriptId);
+    sc = ds && typeof ds.source === 'string' ? scripts.find((x) => x.url === ds!.url && x.source === ds!.source) : undefined;
+  }
   if (!sc) return '这个函数所在的脚本不在「文件」列表里（可能是页面动态生成的代码）';
   const sl = ds?.startLine ?? sc.startLine ?? 0;
   const scol = ds?.startColumn ?? sc.startColumn ?? 0;
@@ -4065,6 +4226,15 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
         out.push(provEvidence('这个值原样出现在那次 JSONP 请求的返回内容里：是服务器给的，页面原样带上'));
         return settled();
       }
+      // 2026-12-15：内联脚本、eval 出来的脚本现在也会进列表（用到时才加）：和下面不在列表里时写得一样（点了能定位）
+      if (at >= 0 && (isInlineScript(sc) || !sc.url)) {
+        const inline = isInlineScript(sc);
+        out.push(provClick(provHead('ok', '加密方式', inline ? SERVER_HTML + '的内联脚本里（' + pageName(sc.url) + ' 第 ' + pageLine(sc, lineOf(sc.source, at)) + ' 行）'
+          : '页面没有算，是页面运行时生成的一段脚本里写着的（eval 或 new Function 的代码）'), '在代码里定位这个值', spot.jump));
+        out.push(provLine('info', '原文：' + around(sc.source, at)));
+        if (inline) out.push(provEvidence(SERVER_HTML_NOTE));
+        return settled();
+      }
       out.push(provClick(provHead('ok', '加密方式', '页面没有算，是写死在脚本里的常量（' + spot.text + '，点这里定位）'), '在代码里定位这个值', spot.jump));
       return settled();
     }
@@ -4379,11 +4549,12 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
     if (cr) addFindings(p.sc, cr.findings);
   }
   // 摘要的实现常常在单独的库里、不在调用栈上：原文里有标准摘要常量的脚本也看（最多 8 个；一对常量只剩一个的多半改过，排前面），找改过的常量
-  const libs = (wasmOnly ? [] : scripts).filter((sc) => !prepared.some((x) => x.sc === sc) && sc.source.length <= 3_000_000 && DIGEST_MARK.test(sc.source))
+  // 2026-12-15（猿人学 match/1：md5 库每次调用都 eval 一次）：还不在列表里的内联脚本、eval 出来的脚本也看（只差几个字面量的只看最新的一份）
+  const libs = (wasmOnly ? [] : [...scripts, ...(rtStatus === 'connected' ? unlistedScripts(true) : [])]).filter((sc) => !prepared.some((x) => x.sc === sc) && sc.source.length <= 3_000_000 && DIGEST_MARK.test(sc.source))
     .map((sc) => ({ sc, odd: DIGEST_PAIRS.some(([a, b]) => a.test(sc.source) !== b.test(sc.source)) }))
     .sort((a, b) => Number(b.odd) - Number(a.odd)).slice(0, 8).map((x) => x.sc);
   for (const sc of libs) {
-    if (!cryptoBy.has(codeKey(sc, false, sc.source))) progress('正在核对「' + f.path + '」的加密方式：看 ' + shortUrl(sc.url) + ' 里摘要算法的常量…');
+    if (!cryptoBy.has(codeKey(sc, false, sc.source))) progress('正在核对「' + f.path + '」的加密方式：看 ' + scriptLabel(sc) + ' 里摘要算法的常量…');
     const cr = await cryptoOf(sc, false, sc.source);
     if (!alive()) return null;
     if (cr) addFindings(sc, cr.findings);
@@ -4522,7 +4693,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   // 摘要在单独的库里（sign 写在 app.js、md5 在 md5.min.js）：写入位置所在的脚本里按名字调用了它的，也说（9d 复核）
   const calledByWriter = (name: string): boolean => prepared.some((x) => x.writers.length > 0 && new RegExp('(^|[^\\w$.])' + name.replace(/[$]/g, '\\$') + '\\s*\\(').test(x.code));
   for (const sc of checked) {
-    progress('正在核对「' + f.path + '」的加密方式：' + shortUrl(sc.url) + ' 里的摘要函数用固定输入核对（只读）…');
+    progress('正在核对「' + f.path + '」的加密方式：' + scriptLabel(sc) + ' 里的摘要函数用固定输入核对（只读）…');
     const vectors = await digestVectorsOf(sc);
     if (!alive()) return null;
     for (const cv of vectors) {
@@ -4531,7 +4702,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
       const hit = cv.result === 'different' && cv.got ? mine.find((k) => variantMatches(k, 'abc', cv.got!)) : undefined;
       const known = (findingsOf.get(sc) ?? []).some((x) => x.algo === cv.algo);
       const say = cv.result === 'standard' ? provEvidence : (t: string): HTMLDivElement => provLine('warn', t);
-      out.push(say(shortUrl(sc.url) + ' 里的 ' + cv.label + ' 在页面里用固定输入 "abc" 核对过：'
+      out.push(say(scriptLabel(sc) + ' 里的 ' + cv.label + ' 在页面里用固定输入 "abc" 核对过：'
         + (cv.result === 'standard' ? '与标准 ' + cv.algo + ' 相同（这个字段是不是它算的，要在写入位置下断点看）'
           : '结果是 ' + (cv.got ?? '') + '，与标准 ' + cv.algo + ' 不同。' + (hit ? '改的地方是：' + hit.changes!.join('；') + '——把标准实现的这几个常量换掉，本地算出的结果与页面的相同，别处没改'
             : mine.length ? '脚本里与标准不同的常量（' + mine.flatMap((k) => k.changes ?? []).slice(0, 4).join('；') + '）换进标准实现后，本地算出的结果与页面的仍然不同：别处也改了，改了哪里不确定'
@@ -4541,7 +4712,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   }
   for (const x of modified.slice(0, 4)) {
     if (cryptoVectorsFor(x.sc).some((cv) => cv.algo === x.f.algo && cv.result !== 'failed')) continue;
-    out.push(provLine('warn', shortUrl(x.sc.url) + ' 里像 ' + x.f.algo + ' 的' + x.f.part + '有 ' + x.f.modified.length + ' 个与标准不同：' + x.f.modified.slice(0, 3).map((m) => '0x' + m.expected.toString(16).padStart(8, '0') + ' 写成了 0x' + m.found.toString(16).padStart(8, '0')).join('、')
+    out.push(provLine('warn', scriptLabel(x.sc) + ' 里像 ' + x.f.algo + ' 的' + x.f.part + '有 ' + x.f.modified.length + ' 个与标准不同：' + x.f.modified.slice(0, 3).map((m) => '0x' + m.expected.toString(16).padStart(8, '0') + ' 写成了 0x' + m.found.toString(16).padStart(8, '0')).join('、')
       + '（没能在页面里用固定输入核对：改的是不是只有这几处不确定）'));
   }
   return out;
@@ -4637,10 +4808,18 @@ let hookSeedsKept: { field: string; value: string; seeds: TraceSeed[] } | null =
 const recKey = (sc: Script, d: DiscoveredScript, bodyStart: number): string => (/^https?:/.test(sc.url) ? sc.url : 'id:' + d.scriptId) + '#' + bodyStart;
 /** b 是在 a 执行期间被调用的 */
 const nestedIn = (b: CallRecordRow, a: CallRecordRow): boolean => a.in !== undefined && a.out !== undefined && b.in !== undefined && b.out !== undefined && a.in < b.in && b.out < a.out;
+/**
+ * 下断点的位置：有地址的按地址（刷新后 V8 在新加载的同一个脚本里重新放上）；2026-12-15 eval 出来的脚本按 CDP 的哈希（同样的代码再 eval 一次也停得到），都没有的按脚本编号
+ */
+function pointWhere(sc: Script, d: DiscoveredScript): { url: string } | { hash: string } | Record<string, never> {
+  if (/^https?:/.test(sc.url)) return { url: sc.url };
+  const hash = sc.url ? undefined : cdpHashOf.get(d.scriptId);
+  return hash ? { hash } : {};
+}
 function tracedPoint(sc: Script, d: DiscoveredScript, fn: TraceFn, label: string): { key: string; point: CallRecordPoint } | null {
   const start = cdpPosOf(sc, fn.bodyStart, d), end = cdpPosOf(sc, fn.end, d);
   if (!start || !end) return null;
-  return { key: recKey(sc, d, fn.bodyStart), point: { label, kind: 'traced', what: 'fn', scriptId: d.scriptId, ...(/^https?:/.test(sc.url) ? { url: sc.url } : {}), start, end, ...(fn.callees.length ? { resolve: fn.callees } : {}) } };
+  return { key: recKey(sc, d, fn.bodyStart), point: { label, kind: 'traced', what: 'fn', scriptId: d.scriptId, ...pointWhere(sc, d), start, end, ...(fn.callees.length ? { resolve: fn.callees } : {}) } };
 }
 
 function onCallRecordResponse(msg: any): void {
@@ -4697,6 +4876,9 @@ async function onCallFound(index: number, found: CallRecordFound[], tried: numbe
   if (!meta) return;
   meta.resolved = { found: found.length, tried };
   if (meta.depth < 0 || meta.depth >= TRACE_DEPTH_MAX || !found.length) return;
+  // 2026-12-15：在页面 HTML 里的内联脚本、eval 出来的脚本里的，先加进「文件」列表
+  await listFrameScripts(found, () => recPoints[index] === meta);
+  if (recPoints[index] !== meta) return;
   const bySc = new Map<Script, { offset: number; expr: string }[]>();
   for (const fd of found) {
     const at = frameScriptOffset(fd);
@@ -4736,6 +4918,8 @@ async function onClimbed(points: CallRecordClimbed[]): Promise<void> {
     callRec.climbed++;
   }
   updateCallRecBar();
+  // 2026-12-15：调用者在页面 HTML 里的内联脚本、eval 出来的脚本里的，先加进「文件」列表（往里追要它的源码）
+  await listFrameScripts(points.map((c) => ({ ...(c.fn ?? { scriptId: c.scriptId, lineNumber: c.lineNumber, columnNumber: c.columnNumber }), url: c.url })), () => true);
   for (const c of points) {
     const at = frameScriptOffset(c.fn ?? { scriptId: c.scriptId, lineNumber: c.lineNumber, columnNumber: c.columnNumber });
     if (!at || at.sc.source.length > 3_000_000) continue;
@@ -4829,6 +5013,7 @@ async function seedFromNative(row: CallRecordRow): Promise<void> {
   if (!field) return;
   const sf = traceSeedsFor;
   if (sf && sf.field.toLowerCase() === field.toLowerCase() && sf.seeds.length) return;
+  await listFrameScripts(row.what === 'cookie' ? row.frames.slice(0, 2) : row.frames.slice(0, 1), () => callRec.active);
   for (const fr of row.what === 'cookie' ? row.frames.slice(0, 2) : row.frames.slice(0, 1)) {
     const at = frameScriptOffset(fr);
     if (!at || at.sc.source.length > 3_000_000) continue;
@@ -5298,7 +5483,7 @@ async function startCallRecording(): Promise<void> {
         if (!start || !end) continue;
         const fn = e.kind === 'named' ? inner?.[named.indexOf(e)] ?? null : null;
         const resolve = fn && fn.bodyStart === e.bodyStart && fn.callees.length ? { resolve: fn.callees } : {};
-        points.push({ key: recKey(sc, d, e.bodyStart), depth: e.kind === 'named' ? 1 : -1, point: { label: e.label + '（' + shortUrl(sc.url) + '）', kind: e.kind, what: e.what, scriptId: d.scriptId, ...(/^https?:/.test(sc.url) ? { url: sc.url } : {}), start, end, ...resolve } });
+        points.push({ key: recKey(sc, d, e.bodyStart), depth: e.kind === 'named' ? 1 : -1, point: { label: e.label + '（' + scriptLabel(sc) + '）', kind: e.kind, what: e.what, scriptId: d.scriptId, ...pointWhere(sc, d), start, end, ...resolve } });
       }
     }
     // ②b 2026-12-14 《加密位置从值出发》：按代码写法挑出的做计算的函数（不看名字）。停在它们里面时后台往上找调用者（call-recorder.ts 的 climb）
@@ -5322,7 +5507,7 @@ async function startCallRecording(): Promise<void> {
         const start = cdpPosOf(sc, c.bodyStart, d), end = cdpPosOf(sc, c.end, d);
         if (!start || !end) continue;
         knownKeys.add(k);
-        shapes.push({ key: k, depth: -1, score: c.score, point: { label: c.label + '（' + shortUrl(sc.url) + '）', kind: 'shape', what: 'fn', scriptId: d.scriptId, ...(/^https?:/.test(sc.url) ? { url: sc.url } : {}), start, end } });
+        shapes.push({ key: k, depth: -1, score: c.score, point: { label: c.label + '（' + scriptLabel(sc) + '）', kind: 'shape', what: 'fn', scriptId: d.scriptId, ...pointWhere(sc, d), start, end } });
       }
     }
     shapes.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
@@ -6598,7 +6783,8 @@ function chainFrame(c: CallRecordRow, texts: string[], bytes: Uint8Array): CallR
   return c.frames[Math.min(Math.max(1, k), c.frames.length - 1)];
 }
 /** 左侧列表里的脚本叫什么：没有地址的（eval、new Function 生成的）写明，不留空 */
-const scriptLabel = (sc: Script): string => sc.url ? shortUrl(sc.url) : '没有地址的脚本（eval 之类生成的，' + sc.source.length.toLocaleString() + ' 个字符）';
+const scriptLabel = (sc: Script): string => sc.url ? shortUrl(sc.url) + (isInlineScript(sc) ? '（内联脚本）' : '')
+  : (sc.scriptId ? 'VM' + sc.scriptId + '（eval 之类生成的，' : '没有地址的脚本（eval 之类生成的，') + sc.source.length.toLocaleString() + ' 个字符）';
 /** 记录到的一帧在哪：脚本、行（有还原视图的写还原后的行；压成一行的脚本写第几列）、函数名，和那一行的代码 */
 function frameSpot(fr: CallRecordFrame): { text: string; code: string | null } {
   const fn = fr.functionName || '(匿名函数)';
@@ -6621,7 +6807,8 @@ function frameSpot(fr: CallRecordFrame): { text: string; code: string | null } {
   const ln = lineForOffset(starts, at.offset);
   const ls = ln >= 0 ? starts[ln] : 0;
   const le = ln >= 0 && ln + 1 < starts.length ? starts[ln + 1] : sc.source.length;
-  return { text: scriptLabel(sc) + ' 第 ' + (ln + 1) + ' 行' + (le - ls > 500 ? '第 ' + (at.offset - ls + 1) + ' 列' : '') + ' · ' + fn, code: sc.source.slice(at.offset, at.offset + 160).replace(/\s+/g, ' ') };
+  // 内联脚本的行号按页面（2026-12-15：内联脚本现在也会进列表；和写入位置那几行、「源代码」面板里 HTML 的行号一样）
+  return { text: scriptLabel(sc) + ' 第 ' + pageLine(sc, ln + 1) + ' 行' + (le - ls > 500 ? '第 ' + (at.offset - ls + 1) + ' 列' : '') + ' · ' + fn, code: sc.source.slice(at.offset, at.offset + 160).replace(/\s+/g, ' ') };
 }
 const jumpToFrame = (fr: CallRecordFrame): void => {
   void jumpToFunction({ scriptId: fr.scriptId, lineNumber: fr.lineNumber, columnNumber: fr.columnNumber }, true).then((why) => { if (why) setStatus('定位：' + why); });
@@ -8546,6 +8733,11 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   if (seq !== provSeq) return;
   if (nat?.lines.length) { lines.push(...nat.lines); out.replaceChildren(...lines, provLine('info', '正在找写「' + f.path + '」的位置…')); }
   // ③ 写入位置：这次请求调用栈上的脚本
+  // 2026-12-15（6d，猿人学 match/1）：调用栈上不在「文件」列表里的脚本——页面 HTML 里的内联脚本、eval 出来的——先加进列表（下面只在列表里的脚本里找）
+  if (rtStatus === 'connected') {
+    await listFrameScripts([...r.frames, ...(recorded?.frames ?? []), ...pauseTrail.filter((p) => p.time <= r.time).flatMap((p) => p.frames)], () => seq === provSeq);
+    if (seq !== provSeq) return;
+  }
   const byScript = new Map<Script, { scriptId: string; stack: StackOffset[] }>();
   r.frames.forEach((fr, i) => {
     const at = frameScriptOffset(fr);
@@ -8577,6 +8769,16 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     }
   }
   interface Prep { sc: Script; scriptId: string; restored: boolean; code: string; stack: StackOffset[]; paused: number[]; rec: number[]; writers: FieldWriter[]; offStack: boolean }
+  /**
+   * 按调用栈分类时给每个脚本的名字（写在「在 某某 第几行调用」里）。2026-12-15：一个页面的几段内联脚本名字相同，带上起点分开，显示时换回名字和页面上的行号（见 callAtText）
+   */
+  const relLabel = (p: Prep): string => scriptLabel(p.sc) + (isInlineScript(p.sc) ? '@' + (p.sc.startLine ?? 0) + ':' + (p.sc.startColumn ?? 0) : '') + (p.restored ? ' 还原后' : ' ');
+  /** 「在 某某 第几行」：内联脚本的行号按页面 */
+  const callAtText = (label: string, line: number | undefined): string => {
+    const p = prepared.find((x) => relLabel(x) === label);
+    if (!p) return label + '第 ' + line + ' 行';
+    return scriptLabel(p.sc) + (p.restored ? ' 还原后第 ' + line : ' 第 ' + pageLine(p.sc, line ?? 0)) + ' 行';
+  };
   const prepared: Prep[] = [];
   const progress = (text: string): void => { out.replaceChildren(...lines.slice(0, headEnd), provLine('info', text)); };
   const keepWriters = (wk: string, ws: FieldWriter[]): void => { if (writersBy.size >= 64) writersBy.delete(writersBy.keys().next().value as string); writersBy.set(wk, ws); };
@@ -8705,15 +8907,18 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   const relate = async (wantTargets = false): Promise<RelatedResult | null> => {
     if (!wantTargets && prepared.every((p) => p.writers.length === 0)) return { related: prepared.map(() => []), wanted: [] };
     // 写入位置由 Worker 用它自己找出来的那一批（分类要靠对象本身找回语法树里的节点），这里只给代码和调用栈
-    const list = prepared.map((p) => ({ label: scriptLabel(p.sc) + (p.restored ? ' 还原后' : ' '), url: p.sc.url, code: p.code, stack: p.stack }));
+    const list = prepared.map((p) => ({ label: relLabel(p), url: p.sc.url, code: p.code, stack: p.stack }));
     progress('正在按这次请求的调用栈核对找到的写入位置…');
     const got = await localTry<RelatedResult>({ job: 'relate-writers', scripts: list, field: f.field, header: f.where === 'header', cookie: f.where === 'cookie' }, 'field', '字段溯源：按调用栈给写入位置分类时出错');
     if (seq !== provSeq) return null;
     // 分类出错也要把找到的写入位置列出来（都按未确认），不能停在「正在找…」
     return got ?? { related: prepared.map((x) => x.writers.map((w) => ({ ...w, role: 'elsewhere' as const, frame: null }))), wanted: [] };
   };
-  /** 不在看过的脚本里、原文（或已有的还原后代码）里像是写了这个字段的脚本 */
-  const candidates = (): Script[] => scripts.filter((sc) => !prepared.some((p) => p.sc === sc) && mayWriteField(sc, f.field, f.where === 'header'));
+  /**
+   * 不在看过的脚本里、原文（或已有的还原后代码）里像是写了这个字段的脚本。
+   * 2026-12-15：还不在列表里的内联脚本、eval 出来的脚本也算（选中了才加进列表）
+   */
+  const candidates = (): Script[] => [...scripts, ...(rtStatus === 'connected' ? unlistedScripts() : [])].filter((sc) => !prepared.some((p) => p.sc === sc) && mayWriteField(sc, f.field, f.where === 'header'));
   let res: RelatedResult;
   { const got = await relate(byScript.size > 0 && prepared.every((p) => p.writers.length === 0) && candidates().length > PROV_EXTRA_MAX); if (!got) return; res = got; }
   // 调用栈上的脚本里没有确认的写入（在调用栈上的、发请求前调用过的）：写它的函数所在的脚本可能整个都不在调用栈上。
@@ -8731,14 +8936,42 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     const rank = (sc: Script): number => (byScript.has(sc) ? 0 : res.wanted.length && definesWanted(sc, res.wanted) ? 1 : 2);
     const ranked = withField.map((sc) => ({ sc, r: rank(sc) })).sort((a, b) => a.r - b.r).map((x) => x.sc);
     skipped = Math.max(0, ranked.length - extraLeft);
-    if (!(await startViews(ranked.slice(0, extraLeft)))) return;
-    for (const sc of ranked.slice(0, extraLeft)) { if (!(await more(sc))) return; extraLeft--; }
+    const pick = ranked.slice(0, extraLeft).map(adoptScript).filter((sc): sc is Script => !!sc);
+    if (!(await startViews(pick))) return;
+    for (const sc of pick) { if (!(await more(sc))) return; extraLeft--; }
     if (extraLeft < PROV_EXTRA_MAX) { const got = await relate(); if (!got) return; res = got; }
     if (!confirmed() && res.wanted.length && extraLeft > 0) {
       const bridges = rest.filter((sc) => !prepared.some((p) => p.sc === sc) && definesWanted(sc, res.wanted)).slice(0, Math.min(2, extraLeft));
       if (!(await startViews(bridges))) return;
       for (const sc of bridges) { if (!(await more(sc))) return; extraLeft--; }
       if (bridges.length) { const got = await relate(); if (!got) return; res = got; }
+    }
+  }
+  // 2026-12-15（6d，猿人学 match/1）：调用栈上的函数在发请求之前调用的全局函数（window.reqm()、reqm()），看过的脚本里没有它的定义：
+  // 定义它的脚本——列表里别的文件、页面里别的 <script>、eval 出来的——也拿来看。两段写在一个文件里时（c.html）这一处本来就找得到，
+  // 页面把它们分成两段 <script>、或者 eval 出来时也要找得到。已经有确认的写入时只看像是写了这个字段的；最多再看 3 个
+  if (byScript.size > 0 && rtStatus === 'connected') {
+    let left = 3;
+    for (let round = 0; round < 3 && left > 0 && res.globals?.length; round++) {
+      const names = res.globals;
+      const defined = (list: Script[]): Script[] => list.filter((sc) => !prepared.some((p) => p.sc === sc) && sc.source.length <= 3_000_000 && definesGlobal(sc.source, names));
+      let defs = defined([...scripts, ...unlistedScripts()]);
+      // 列表里和后台送来的脚本里都没有：可能在后台没取源码的小匿名脚本里（eval 出来的一个函数）
+      if (!defs.length) {
+        progress('正在找定义 ' + names.slice(0, 3).join('、') + ' 的脚本…');
+        if (!(await fetchTinyScripts(() => seq === provSeq))) return;
+        defs = defined(unlistedScripts());
+      }
+      const writes = (sc: Script): boolean => mayWriteField(sc, f.field, f.where === 'header');
+      const strict = confirmed();
+      const pick = defs.filter((sc) => !strict || writes(sc)).sort((a, b) => Number(writes(b)) - Number(writes(a)))
+        .slice(0, Math.min(2, left)).map(adoptScript).filter((sc): sc is Script => !!sc && !prepared.some((p) => p.sc === sc));
+      if (!pick.length) break;
+      if (!(await startViews(pick))) return;
+      for (const sc of pick) { if (!(await prepare(sc, liveScriptId(sc) ?? '', [], true))) return; left--; }
+      const got = await relate();
+      if (!got) return;
+      res = got;
     }
   }
   if (seq !== provSeq) return;
@@ -8818,7 +9051,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     const calledBy = x.w.role === 'called-before'
       ? (x.w.certain ? '' : '（静态推断）') + '（帧 #' + x.w.frame + ' ' + (x.w.via || '(匿名函数)')
         + (x.w.through?.length ? '，经 ' + x.w.through.join(' → ') + ' 调到这里' : '')
-        + (x.w.callScript ? '，在 ' + x.w.callScript + '第 ' + x.w.callLine + ' 行' : '') + (x.w.calledAs ? '，调用时用的名字是 ' + x.w.calledAs : '')
+        + (x.w.callScript ? '，在 ' + callAtText(x.w.callScript, x.w.callLine) : '') + (x.w.calledAs ? '，调用时用的名字是 ' + x.w.calledAs : '')
         + (x.w.callbackOf ? '，是它传给 ' + x.w.callbackOf + ' 的回调' : '') + '）'
       : x.w.role === 'used' ? '（静态推断）（帧 #' + x.w.frame + ' ' + (x.w.via || '(匿名函数)') + ' 用到了 ' + x.w.object + '）' : null;
     tag.textContent = ROLE_TEXT[x.w.role] + (calledBy !== null ? calledBy : x.w.role === 'callback' ? '（传给 ' + (x.w.via || '别的函数') + '，发请求前执行完已返回）'
@@ -8843,7 +9076,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     loc.className = 'req-loc';
     // 原文压缩成一行时只写行号定不了位：把列也写出来
     const rawCol = x.restored ? 0 : x.w.start - (lineStartsOfScript(x.sc)[x.w.line - 1] ?? 0);
-    loc.textContent = scriptLabel(x.sc) + (x.restored ? ' 还原后第 ' : ' 第 ') + x.w.line + ' 行' + (rawCol >= 200 ? '第 ' + (rawCol + 1) + ' 列' : '') + (x.w.fn ? ' · ' + (x.w.fn.name || '(匿名函数)') : ' · 顶层')
+    loc.textContent = scriptLabel(x.sc) + (x.restored ? ' 还原后第 ' + x.w.line : ' 第 ' + pageLine(x.sc, x.w.line)) + ' 行' + (rawCol >= 200 ? '第 ' + (rawCol + 1) + ' 列' : '') + (x.w.fn ? ' · ' + (x.w.fn.name || '(匿名函数)') : ' · 顶层')
       // 2026-12-07 用户（请求页四站实测）：字段名先放进变量再写的（var R = "X-Sign"; r.headers[R] = …），写明这个变量是什么
       + (x.w.keyVar ? ' · 字段名写的是变量 ' + x.w.keyVar.name + '（声明时是 ' + JSON.stringify(x.w.keyVar.value) + '）' : '');
     const code = document.createElement('code');
@@ -9393,7 +9626,7 @@ async function localDecrypt(value: string, list: Script[], skip: Set<string>, al
 function codeSpot(sc: Script, code: string, offset: number, restored: boolean): { text: string; jump: () => void } {
   const line = code.slice(0, offset).split('\n').length;
   return {
-    text: shortUrl(sc.url) + (restored ? ' 还原后第 ' : ' 第 ') + line + ' 行',
+    text: (sc.url && !isInlineScript(sc) ? shortUrl(sc.url) : scriptLabel(sc)) + (restored ? ' 还原后第 ' + line : ' 第 ' + pageLine(sc, line)) + ' 行',
     jump: () => {
       const pm = restoredPosOf.get(sc);
       const o = restored && pm ? mapRange(pm, 'gen-to-input', offset, offset + 1, sc.source)?.start ?? -1 : offset;
@@ -11527,7 +11760,7 @@ function runtimeOf(sc: Script): DiscoveredScript | undefined {
 }
 /** 断点在这个脚本原文里的偏移；不属于这个脚本返回 -1 */
 function bpOffset(sc: Script, b: UserBreakpoint, d: DiscoveredScript | undefined, starts: number[]): number {
-  if (b.url ? b.url !== sc.url : b.scriptHash ? !d || d.hash !== b.scriptHash : !d || d.scriptId !== b.scriptId) return -1;
+  if (b.url ? b.url !== sc.url : b.scriptHash ? !d || cdpHashOf.get(d.scriptId) !== b.scriptHash : !d || d.scriptId !== b.scriptId) return -1;
   const sl = d?.startLine ?? sc.startLine ?? 0;
   const scol = d?.startColumn ?? sc.startColumn ?? 0;
   const rl = b.lineNumber - sl;
@@ -11590,7 +11823,9 @@ async function setBreakpointAtLine(pre: HTMLPreElement | null, ln: number): Prom
   const { lineNumber, columnNumber } = pos;
   const byUrl = !!sc.url && /^(https?|file):/i.test(sc.url);
   if (!byUrl && !d) { setStatus('这个脚本不在当前页面里（刷新前的旧文件或历史记录），下不了断点'); return; }
-  const target = byUrl ? { url: sc.url } : d!.hash ? { scriptHash: d!.hash } : { scriptId: d!.scriptId };
+  // 2026-12-15：没有地址的按 CDP 的哈希下（脚本 d.hash 是后台自己算的，不是 CDP 的哈希：原来按它下的断点放不上、停不住）；没有就按脚本编号
+  const ch = !byUrl && d ? cdpHashOf.get(d.scriptId) : undefined;
+  const target = byUrl ? { url: sc.url } : ch ? { scriptHash: ch } : { scriptId: d!.scriptId };
   const r = await bpRequest({ type: 'debugger-set-breakpoint', ...target, lineNumber, columnNumber });
   const where = (sc.url ? shortUrl(sc.url) : '动态脚本') + ' 第 ' + (ln + 1) + ' 行';
   if (!r.ok || !r.data?.breakpointId) {
@@ -11601,10 +11836,10 @@ async function setBreakpointAtLine(pre: HTMLPreElement | null, ln: number): Prom
   }
   // V8 实际放下的位置（同一行或后面最近的可暂停处）；按地址下时可能落在同地址的别的脚本里，那时用要求的位置标
   const loc = r.data.location && (!d || r.data.location.scriptId === d.scriptId) ? r.data.location : null;
-  userBreakpoints.push({ id: String(r.data.breakpointId), url: byUrl ? sc.url : '', scriptHash: !byUrl && d?.hash ? d.hash : '', scriptId: d?.scriptId ?? '', lineNumber: loc ? loc.lineNumber : lineNumber, columnNumber: loc ? loc.columnNumber : columnNumber });
+  userBreakpoints.push({ id: String(r.data.breakpointId), url: byUrl ? sc.url : '', scriptHash: ch ?? '', scriptId: d?.scriptId ?? '', lineNumber: loc ? loc.lineNumber : lineNumber, columnNumber: loc ? loc.columnNumber : columnNumber });
   markBreakpointRows(activeScript);
   setStatus('已下断点：' + where + '。页面运行到这里会暂停，插件自动分析这一处（这个断点在「源代码」的断点列表里看不到，右键行号放开）');
-  rtLog('info', '已下断点：' + where + (byUrl ? '（按地址，刷新页面后仍有效）' : '（按脚本内容）'));
+  rtLog('info', '已下断点：' + where + (byUrl ? '（按地址，刷新页面后仍有效）' : ch ? '（按脚本内容）' : '（按脚本编号）'));
 }
 async function removeBreakpointsAtLine(pre: HTMLPreElement | null, ln: number): Promise<void> {
   const sc = activeScript;
@@ -12200,6 +12435,7 @@ import type {
   CallRecordPoint,
   CallRecordFrame,
   CallRecordWatch,
+  ScriptParsedInfo,
 } from '../debugger/types.js';
 
 // ── DOM refs ──
@@ -12409,6 +12645,7 @@ function handleDebuggerEvent(msg: DebuggerPanelMessage): void {
     }
 
     case 'script-parsed': {
+      noteScriptParsed(ev.info);
       const url = ev.info.url ? ev.info.url.split('/').pop() || ev.info.url : '(inline)';
       rtLog('event', `脚本已解析: [${ev.info.scriptId}] ${url}`);
       break;
@@ -13162,6 +13399,7 @@ function handlePageReset(reason: string): void {
   // 页面换了文档：摘要核对的结果（页面加载的 CryptoJS 可能不同）重新做
   cryptoVectorsBy.clear();
   for (const id of discoveredScripts.keys()) retiredScriptIds.add(id);
+  forgetUnlisted();
   manualPanel?.onPageReset();
   vmPanel?.onPageReset();
   wasmPanel?.onPageReset();
