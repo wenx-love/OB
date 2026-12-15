@@ -34558,7 +34558,6 @@ const ctxLocate = document.getElementById("ctx-locate");
 const ctxCopy = document.getElementById("ctx-copy");
 const ctxToRecovered = document.getElementById("ctx-to-recovered");
 const ctxToOriginal = document.getElementById("ctx-to-original");
-const ctxExport = document.getElementById("ctx-export");
 let ctxPane = null;
 codeOriginal.addEventListener("contextmenu", handleContextMenu);
 codeRecovered.addEventListener("contextmenu", handleContextMenu);
@@ -34573,7 +34572,7 @@ function handleContextMenu(e) {
     ctxPane = pre;
     ctxBpLine = ln;
     hideSelTip();
-    for (const it of [ctxLocate, ctxToRecovered, ctxToOriginal, ctxExport, ctxCopy]) it.hidden = true;
+    for (const it of [ctxLocate, ctxToRecovered, ctxToOriginal, ctxCopy]) it.hidden = true;
     const has = bpsOnPaneLine(pre, activeScript, ln).length > 0;
     const off = paneLineOffset(pre, activeScript, ln);
     ctxBpSet.textContent = "● 下断点（第 " + (ln + 1) + " 行）";
@@ -34599,7 +34598,6 @@ function handleContextMenu(e) {
   hideSelTip();
   ctxToRecovered.hidden = pre !== codeOriginal;
   ctxToOriginal.hidden = pre !== codeRecovered || sourceLayout();
-  ctxExport.hidden = pre !== codeRecovered;
   ctxToRecovered.classList.toggle("disabled", !(activeScript && typeof activeScript.recovered === "string"));
   showContextMenuAt(e);
 }
@@ -34796,7 +34794,7 @@ function showRequestMenu(e, r) {
   ctxReq = r;
   ctxPane = null;
   hideSelTip();
-  for (const it of [ctxLocate, ctxToRecovered, ctxToOriginal, ctxExport, ctxCopy, ctxBpSet, ctxBpRemove]) it.hidden = true;
+  for (const it of [ctxLocate, ctxToRecovered, ctxToOriginal, ctxCopy, ctxBpSet, ctxBpRemove]) it.hidden = true;
   ctxCopyPython.hidden = ctxCopyFetch.hidden = false;
   showContextMenuAt(e);
 }
@@ -35069,17 +35067,6 @@ ctxToRecovered.addEventListener("click", () => {
 ctxToOriginal.addEventListener("click", () => {
   contextMenu.classList.remove("visible");
   if (ctxPane === codeRecovered) void locateInOtherPane(codeRecovered);
-});
-ctxExport.addEventListener("click", () => {
-  contextMenu.classList.remove("visible");
-  if (ctxPane !== codeRecovered) return;
-  const sel = paneSelection(codeRecovered);
-  const sc = activeScript;
-  if (!sel || !sc || sel.code !== sc.recovered) {
-    setStatus("右栏的代码已经变了，请重新选中");
-    return;
-  }
-  void exportFunctionAt(sc, sel.fromOffset + (sel.text.length - sel.text.trimStart().length));
 });
 const exportDialog = document.getElementById("export-dialog");
 const exportTitle = document.getElementById("export-title");
