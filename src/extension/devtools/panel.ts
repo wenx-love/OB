@@ -18,6 +18,7 @@ import type { RestoredView } from '../../core/restored-view.js';
 import { initManualPanel, type ManualPanel, type ClosureFn } from './manual-panel.js';
 import { initVmPanel } from './vm-panel.js';
 import { initWasmPanel } from './wasm-panel.js';
+import { recGoneOf, type RecGone } from './rec-gone.js';
 import { buildCallReader } from '../../core/vm-trace.js';
 import { getScriptAst } from '../../core/capture-validation.js';
 import { FN_SOURCE_MAX } from '../debugger/capture-types.js';
@@ -639,7 +640,11 @@ const UNLISTED_CHARS = 20_000_000;
 /** 不在列表里的脚本：按调试器的脚本编号给同一个 Script 对象（还没加进列表，adoptScript 加进去） */
 const unlistedObj = new Map<string, Script>();
 const unlistedIdOf = new WeakMap<Script, string>();
+/** 2026-12-15：这次加载解析过的脚本地址，和这次加载从什么时候开始（页面重置时清空、重记）：记录着的函数所在的脚本这个页面有没有加载（rec-gone.ts） */
+const docUrls = new Set<string>();
+let docStartedAt = 0;
 function noteScriptParsed(info: ScriptParsedInfo): void {
+  if (info.url) docUrls.add(info.url);
   if (info.url || info.scriptLanguage === 'WebAssembly') return;
   const id = String(info.scriptId);
   if (info.hash) { cdpHashOf.set(id, info.hash); if (cdpHashOf.size > CDP_HASH_MAX) cdpHashOf.delete(cdpHashOf.keys().next().value as string); }
@@ -4654,7 +4659,11 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   if (recorded?.note && !why.length) out.push(provLine('info', recorded.note));
   if (recorded?.process?.length) out.push(...recorded.process);
   // 只盯着浏览器自带的函数（没有记录着的加密函数）、或已经写了 JSVMP 的原因：不写「记录着的函数一次都没有被调用」
-  if (recorded?.note || why.length || (during && callRec.points + callRec.seeds === 0)) { /* 已写，或没有可说的 */ } else if (during) {
+  const gone = during ? recGone(r) : null;
+  if (recorded?.note || why.length || (during && callRec.points + callRec.seeds === 0)) { /* 已写，或没有可说的 */ } else if (gone?.n) {
+    // 2026-12-15（6d，bilibili）：记录着的函数所在的脚本这个页面没有加载（刷新后加载的是另一版），它们这次根本不会被调用：不说「算它的函数不在记录着的函数里」
+    out.push(...goneLines(gone, '算的'));
+  } else if (during) {
     out.push(provLine('info', '这次请求是记录期间发的，记录着的 ' + (callRec.points + callRec.seeds) + ' 个函数一次都没有被调用：算它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样。'
       + (callRec.seeds ? '已经在从写「' + callRec.seedField + '」的函数往里追，它们这次也没有被调用：这次请求走的不是找到的那个写入位置'
         : '停止记录后点「再记录」，会从这个字段的写入位置所在的函数往里追（要先在下面找到它的写入位置）')));
@@ -4784,6 +4793,8 @@ interface RecPoint {
   /** 它调用的函数里，所在脚本不在「文件」列表里（或对不上函数）的 */
   unlisted: number;
   muted?: 'hot' | 'nested' | 'dull' | 'deep' | 'heap';
+  /** 2026-12-15：断点按这个地址下的（http(s) 脚本，和后台一样）：刷新后新文档里加载了同一个地址的脚本才放得上（rec-gone.ts） */
+  url?: string;
 }
 const recPoints: RecPoint[] = [];
 const recKeyTo = new Map<string, number>();
@@ -4860,6 +4871,10 @@ function onCallRecordEvent(ev: CallRecordEvent): void {
     for (const g of recAdds.values()) g(null);
     recAdds.clear();
     rtLog('info', '记录加密调用已停止（' + ev.reason + '），这一次共记录 ' + ev.total + ' 次调用');
+    // 2026-12-15 点了「在这个页面上重新开始记录」：停下来了，接着开始（10 秒内没停下来的不算）
+    const again = restartRecAt > 0 && Date.now() - restartRecAt < 10_000;
+    restartRecAt = 0;
+    if (again) void startCallRecording();
   }
   updateCallRecBar();
 }
@@ -4910,7 +4925,7 @@ async function onCallFound(index: number, found: CallRecordFound[], tried: numbe
  */
 async function onClimbed(points: CallRecordClimbed[]): Promise<void> {
   for (const c of points) {
-    recPoints[c.index] = { label: c.label + (c.url ? '（' + shortUrl(c.url) + '）' : ''), kind: 'traced', ok: true, depth: 0, key: 'climb:' + c.index, armedAt: Date.now(), kids: [], unlisted: 0 };
+    recPoints[c.index] = { label: c.label + (c.url ? '（' + shortUrl(c.url) + '）' : ''), kind: 'traced', ok: true, depth: 0, key: 'climb:' + c.index, armedAt: Date.now(), kids: [], unlisted: 0, ...(/^https?:/.test(c.url) ? { url: c.url } : {}) };
     callRec.climbed++;
   }
   updateCallRecBar();
@@ -4957,7 +4972,7 @@ async function armChildren(index: number): Promise<void> {
   }
   send.forEach((k, j) => {
     const ok = !!data.points?.[j]?.ok;
-    recPoints[base + j] = { label: k.point.label, kind: 'traced', ok, depth: meta.depth + 1, key: k.key, armedAt: Date.now(), kids: [], unlisted: 0 };
+    recPoints[base + j] = { label: k.point.label, kind: 'traced', ok, depth: meta.depth + 1, key: k.key, armedAt: Date.now(), kids: [], unlisted: 0, ...(k.point.url ? { url: k.point.url } : {}) };
     recKeyTo.set(k.key, base + j);
     meta.kids.push(base + j);
   });
@@ -4986,7 +5001,7 @@ async function armSeeds(list: { key: string; point: CallRecordPoint }[], field: 
   send.forEach((k, j) => {
     const armed = !!data.points?.[j]?.ok;
     if (armed) ok++;
-    recPoints[base + j] = { label: k.point.label, kind: 'traced', ok: armed, depth: 0, key: k.key, armedAt: Date.now(), kids: [], unlisted: 0 };
+    recPoints[base + j] = { label: k.point.label, kind: 'traced', ok: armed, depth: 0, key: k.key, armedAt: Date.now(), kids: [], unlisted: 0, ...(k.point.url ? { url: k.point.url } : {}) };
     recKeyTo.set(k.key, base + j);
   });
   callRec.seeds += ok;
@@ -5563,7 +5578,7 @@ async function startCallRecording(): Promise<void> {
     nativeSeedAsked.clear();
     recentValuesKept = null;
     const now = Date.now();
-    sent.forEach((x, i) => { recPoints.push({ label: x.point.label, kind: x.point.kind, ok: !!armed[i]?.ok, depth: x.depth, key: x.key, armedAt: now, kids: [], unlisted: 0 }); recKeyTo.set(x.key, i); });
+    sent.forEach((x, i) => { recPoints.push({ label: x.point.label, kind: x.point.kind, ok: !!armed[i]?.ok, depth: x.depth, key: x.key, armedAt: now, kids: [], unlisted: 0, ...(x.point.url ? { url: x.point.url } : {}) }); recKeyTo.set(x.key, i); });
     const seedOk = sent.filter((x, i) => x.point.kind === 'traced' && armed[i]?.ok).length;
     const shapeOk = sent.filter((x, i) => x.point.kind === 'shape' && armed[i]?.ok).length;
     callRec.active = true;
@@ -5607,6 +5622,25 @@ async function startCallRecording(): Promise<void> {
 }
 function stopCallRecording(): void {
   try { rtPort?.postMessage({ type: 'call-record-stop', tabId: inspectedTabId }); } catch { /* 后台断开时记录已经没了 */ }
+}
+/** 2026-12-15「在这个页面上重新开始记录」：记录着的先停，后台答复停了（call-record-stopped）以后接着开始，按这个页面加载的脚本重新找函数 */
+let restartRecAt = 0;
+function restartCallRecording(): void {
+  if (!callRec.active) { void startCallRecording(); return; }
+  restartRecAt = Date.now();
+  stopCallRecording();
+}
+/** 记录期间、这次加载之后发的请求：记录着的函数里，所在脚本这个页面没有加载的（rec-gone.ts）。之前发的（比如这次跳转的文档请求）是在旧页面里算的，不看 */
+function recGone(r: { time: number }): RecGone {
+  return r.time >= docStartedAt ? recGoneOf(recPoints, docUrls) : { n: 0, all: false, urls: [] };
+}
+/** 写出哪些脚本这个页面没有加载、所以看不出是谁算的；记录着时给重新开始记录的入口（停着时下面本来就有开始记录的入口） */
+function goneLines(g: RecGone, verb: string): HTMLElement[] {
+  const names = g.urls.slice(0, 3).map(shortUrl).join('、') + (g.urls.length > 3 ? ' 等 ' + g.urls.length + ' 个脚本' : '');
+  const out: HTMLElement[] = [provLine('info', '这次请求是记录期间发的，但' + (g.all ? '记录着的 ' + g.n + ' 个函数都在 ' : '记录着的函数里有 ' + g.n + ' 个在 ') + names + ' 里，'
+    + '这个页面（刷新或跳转后）没有加载' + (g.urls.length > 1 ? '这些脚本' : '它') + '：' + (g.all ? '它们这次不会被调用，看不出是谁' : '这些函数这次不会被调用，看不出是不是它们') + verb)];
+  if (callRec.active) out.push(actionLink('点这里在这个页面上重新开始记录，再让页面发一次这个请求', '先停止记录，再在这个页面加载的脚本里重新找函数、下断点', restartCallRecording));
+  return out;
 }
 /** 「加密字段」上面的一行：记录的状态和开关 */
 function callRecBarEl(): HTMLElement {
@@ -9200,6 +9234,7 @@ async function showBodyProvenance(r: NetworkRequestInfo, f: WireField, out: HTML
   // 加密位置：记录到那次加密调用才确定。和别的字段一样：这次请求是记录期间发的还对不上，再发也一样，不叫用户再发
   const during = callRec.startedAt > 0 && r.time >= callRec.startedAt && (callRec.active || !callRec.stoppedAt || r.time <= callRec.stoppedAt);
   if (recorded.note) lines.push(provLine('info', recorded.note));
+  else if (during && recGone(r).n) lines.push(...goneLines(recGone(r), '加密的'));
   else if (during) lines.push(provLine('info', '这次请求是记录期间发的，记录着的 ' + (callRec.points + callRec.seeds) + ' 个函数一次都没有被调用：加密它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样'));
   if (callRec.active) { if (!recorded.note && !during) lines.push(provLine('info', '正在记录加密调用：这次请求是开始记录之前发的。让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」，记录到的那次加密调用就是加密位置')); }
   // 2026-12-14 晚上用户：「遇到不确定的不要自动开启加密定位记录」：只给开始记录的入口
@@ -13383,6 +13418,8 @@ async function decodeForField(sc: Script, runtimeId: string): Promise<number> {
 /** 页面刷新或跳转：旧 scriptId 全部失效，在飞行与排队的分析任务作废，候选等新文档的脚本重新发现（调试器断开不用处理：后台已记日志） */
 function handlePageReset(reason: string): void {
   if (!reason.startsWith('page')) return;
+  docUrls.clear();
+  docStartedAt = Date.now();
   for (let i = userBreakpoints.length - 1; i >= 0; i--) if (!userBreakpoints[i].url && !userBreakpoints[i].scriptHash) userBreakpoints.splice(i, 1);
   rtLog('warn', '页面已刷新或跳转：刷新前的脚本编号作废，等新文档的脚本重新发现');
   // 2026-12-06：这次跳转的文档请求在页面重置之前就发出了：它（和它之后发的）留着，列表勾了「文档」时要有它
