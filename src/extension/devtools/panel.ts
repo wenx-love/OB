@@ -55,7 +55,7 @@ import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
 import { standardReproCode, reproName, classifyMissing, nodeReproFile, iv8ReproFile, libraryCallOf, libraryCallCode, recordedReturn } from '../../core/repro-code.js';
 import type { SelectionRequest } from '../../core/selection-eval.js';
 import { verifyPipeline, stepsOf, stepText, type IrNode, type IrSample, type IrVerdict } from '../../core/algorithm-ir.js';
-import { pageFromSearch, ruleLiterals, ruleVariants, worthSearchAgain, type DigestVariant, type SearchResult } from '../../core/pipeline-search.js';
+import { pageFromSearch, ruleLiterals, ruleVariants, worthSearchAgain, searchBudgetMs, type DigestVariant, type SearchResult } from '../../core/pipeline-search.js';
 import { envelopePipeline } from '../../core/algorithm-synthesis.js';
 import { buildEvidenceCase, type CaseLineIn, type CasePipelineIn, type CaseRequestIn } from '../../core/evidence-case.js';
 import { devBrief } from '../../core/dev-brief.js';
@@ -81,6 +81,7 @@ import { ROUND_FILE } from '../../core/round-target.js';
 import { DecoderAnalysisClient, QUEUE_FULL, type AnalysisTaskInfo } from './decoder-analysis-client.js';
 import { panelBudget, setBudgetLog, estimateBytes, sourceChars, ANALYSIS_BYTES_PER_CHAR, LOCAL_BYTES_PER_CHAR, VIEW_BYTES_PER_CHAR, type BudgetSlot } from './worker-budget.js';
 import { plainJson, candidatesKey } from '../../core/view-key.js';
+import { plainFieldWrite, escapedFieldWrite, definesGlobalIn } from '../../core/escaped-names.js';
 
 interface Script {
   url: string;
@@ -755,15 +756,8 @@ async function listFrameScripts(frames: { scriptId: string; url?: string; lineNu
     if (d && typeof d.source === 'string' && d.source && d.source.length <= 3_000_000) pausedScriptListed(x.id);
   }
 }
-/** 这段代码里定义了这几个全局函数之一（function X(…)、window.X = …、X = function …、var X = …、class X） */
-function definesGlobal(src: string, names: string[]): boolean {
-  if (!names.length) return false;
-  const alt = '(?:' + names.map((n) => n.replace(/\$/g, '\\$')).join('|') + ')';
-  // 先只看名字出现没有（约 0.2 ms/MB）；出现了才用下面这个慢的（约 5 ms/MB）：面板主线程上要看几十 MB 的脚本
-  if (!new RegExp(alt).test(src)) return false;
-  return new RegExp('(?:^|[^\\w$.])function\\s*\\*?\\s*' + alt + '\\s*\\(|(?:^|[^\\w$])(?:window|self|globalThis|top)\\s*(?:\\.\\s*' + alt + '|\\[\\s*["\']' + alt + '["\']\\s*\\])\\s*=(?!=)'
-    + '|(?:^|[^\\w$.])' + alt + '\\s*=\\s*(?:async\\b\\s*)?(?:function\\b|\\(|[\\w$]+\\s*=>)|(?:^|[^\\w$.])(?:var|let|const)\\s+' + alt + '\\s*=|(?:^|[^\\w$.])class\\s+' + alt + '\\b').test(src);
-}
+/** 这段代码里定义了这几个全局函数之一（function X(…)、window.X = …、window['X'] = …、X = function …、var X = …、class X；window['…'] 里的名字可以写成转义字）。见 core/escaped-names */
+function definesGlobal(src: string, names: string[]): boolean { return definesGlobalIn(src, names); }
 /** 页面 HTML 里的内联脚本（有地址，在文档里从第几行第几列开始） */
 function isInlineScript(sc: Script): boolean { return !!sc.url && ((sc.startLine ?? 0) > 0 || (sc.startColumn ?? 0) > 0); }
 /** 脚本里的第几行（从 1 开始）在页面上是第几行：内联脚本加上它在文档里的起始行（和「源代码」面板里这个 HTML 的行号一样） */
@@ -3921,13 +3915,15 @@ const PROV_SCRIPT_MAX = 6;
 const PROV_EXTRA_MAX = 4;
 /**
  * 这个脚本里像是有写这个字段的代码（name: / name = / "name", / &name=）：只用来挑要不要去看它。
- * 原文里字段名被混淆掉的，已经有还原视图时在还原后的代码里看
+ * 原文里字段名被混淆掉的，已经有还原视图时在还原后的代码里看。
+ * 2026-12-15（猿人学 match/1）：键名写成转义字的（o['\x6d'] = …）也算，给 'escaped'；原来就认得的给 'plain'
  */
-function mayWriteField(sc: Script, field: string, ignoreCase: boolean): boolean {
-  const esc = field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp('(?:^|[^\\w$])["\'`]?' + esc + '["\'`]?\\s*(?:[:=,)\\]]|\\+)', ignoreCase ? 'i' : '');
-  return re.test(sc.source) || (typeof sc.recovered === 'string' && re.test(sc.recovered));
+function fieldMention(sc: Script, field: string, ignoreCase: boolean): 'plain' | 'escaped' | null {
+  const texts = typeof sc.recovered === 'string' ? [sc.source, sc.recovered] : [sc.source];
+  if (texts.some((t) => plainFieldWrite(t, field, ignoreCase))) return 'plain';
+  return texts.some((t) => escapedFieldWrite(t, field, ignoreCase)) ? 'escaped' : null;
 }
+function mayWriteField(sc: Script, field: string, ignoreCase: boolean): boolean { return fieldMention(sc, field, ignoreCase) !== null; }
 /** 这个脚本里定义了调用栈上的函数调用到的模块（webpack 的模块号、import 的文件名）之一 */
 function definesWanted(sc: Script, wanted: WantedTarget[]): boolean {
   const base = (u: string): string => u.replace(/[?#].*$/, '').replace(/^.*[\\/]/, '');
@@ -8257,7 +8253,8 @@ async function searchLeadFor(f: WireField, given: IrSample[], consts: string[], 
   if (given.length < 2) return null;
   // 2026-12-14（独立复核 #1）：按发请求的先后排好再搜：点哪一个请求都是同一组样本、同样的先后，搜出来一样
   const samples = [...given].sort((a, b) => a.time - b.time || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
-  const res = await localTry<SearchResult | null>({ job: 'pipeline-search', input: { samples, consts, btoaArgs: btoaArgs(), inQuery: f.where === 'query', ...(more.findings?.length ? { findings: more.findings } : {}), ...(more.variants?.length ? { variants: more.variants } : {}) } }, 'field', '核对加密方式：搜算法的步骤出错');
+  // 2026-12-15（match/1）：搜索的时间按字面量多少给（searchBudgetMs），不再固定 300 ms
+  const res = await localTry<SearchResult | null>({ job: 'pipeline-search', input: { samples, consts, budgetMs: searchBudgetMs(consts.length), btoaArgs: btoaArgs(), inQuery: f.where === 'query', ...(more.findings?.length ? { findings: more.findings } : {}), ...(more.variants?.length ? { variants: more.variants } : {}) } }, 'field', '核对加密方式：搜算法的步骤出错');
   if (!res) return null;
   // Worker 送回来的是副本：这里再核对一遍（步骤编号、对不上的那一步按这里的节点）
   const verdict = verifyPipeline(res.root, samples, { clock: (_, i) => res.clocks[i] });
@@ -8918,7 +8915,10 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
    * 不在看过的脚本里、原文（或已有的还原后代码）里像是写了这个字段的脚本。
    * 2026-12-15：还不在列表里的内联脚本、eval 出来的脚本也算（选中了才加进列表）
    */
-  const candidates = (): Script[] => [...scripts, ...(rtStatus === 'connected' ? unlistedScripts() : [])].filter((sc) => !prepared.some((p) => p.sc === sc) && mayWriteField(sc, f.field, f.where === 'header'));
+  const candidateMentions = (): { sc: Script; escaped: boolean }[] => [...scripts, ...(rtStatus === 'connected' ? unlistedScripts() : [])]
+    .filter((sc) => !prepared.some((p) => p.sc === sc)).map((sc) => ({ sc, m: fieldMention(sc, f.field, f.where === 'header') }))
+    .filter((x) => x.m !== null).map((x) => ({ sc: x.sc, escaped: x.m === 'escaped' }));
+  const candidates = (): Script[] => candidateMentions().map((x) => x.sc);
   let res: RelatedResult;
   { const got = await relate(byScript.size > 0 && prepared.every((p) => p.writers.length === 0) && candidates().length > PROV_EXTRA_MAX); if (!got) return; res = got; }
   // 调用栈上的脚本里没有确认的写入（在调用栈上的、发请求前调用过的）：写它的函数所在的脚本可能整个都不在调用栈上。
@@ -8932,9 +8932,10 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     // 调用栈上排在第 6 个之后、前面没看的脚本也在候选里（带着它自己的帧）
     const more = (sc: Script): Promise<boolean> => { const e = byScript.get(sc); return prepare(sc, e?.scriptId ?? liveScriptId(sc) ?? '', e?.stack ?? [], !e); };
     const rest = scripts.filter((sc) => !prepared.some((p) => p.sc === sc));
-    const withField = candidates();
+    const withField = candidateMentions();
     const rank = (sc: Script): number => (byScript.has(sc) ? 0 : res.wanted.length && definesWanted(sc, res.wanted) ? 1 : 2);
-    const ranked = withField.map((sc) => ({ sc, r: rank(sc) })).sort((a, b) => a.r - b.r).map((x) => x.sc);
+    // 2026-12-15：同一档里，只有键名写成转义字才认得出的排在原来就认得的后面（原来挑中的不被挤掉）
+    const ranked = withField.map((x) => ({ sc: x.sc, r: rank(x.sc) * 2 + (x.escaped ? 1 : 0) })).sort((a, b) => a.r - b.r).map((x) => x.sc);
     skipped = Math.max(0, ranked.length - extraLeft);
     const pick = ranked.slice(0, extraLeft).map(adoptScript).filter((sc): sc is Script => !!sc);
     if (!(await startViews(pick))) return;

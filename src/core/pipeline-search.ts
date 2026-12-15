@@ -1137,6 +1137,15 @@ function numbersOf(consts: string[]): number[] {
 }
 
 /**
+ * 2026-12-15（猿人学 match/1）：面板给搜索的时间，按字面量多少给。字面量越多搜得越久（本机约每个 4 ms：102 个 0.3 秒，366 个 1.4 秒，528 个 2.4 秒），
+ * 固定 300 ms 时，写字段的函数大一点就搜不完，只能说「时间到了没搜完」。真站 eval 出来的 request 有 26 KB，带来 366 个字面量。
+ * 在 Worker 里搜，不卡面板；最多 3 秒（面板最多给 400 个字符串、128 个数）
+ */
+export function searchBudgetMs(consts: number): number {
+  return Math.min(3000, 300 + 5 * Math.max(0, consts));
+}
+
+/**
  * 搜一条管线。各次的值都一样（不是算出来的）、样本里缺值时 null；
  * 找到的：认不出的一段都没有的排在前面；返回的管线已经用全部样本核对过（verdict）
  */
