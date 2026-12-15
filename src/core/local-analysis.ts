@@ -230,6 +230,24 @@ function astOf(code: string): ReturnType<typeof parseCode> {
 function astOnce(code: string): ReturnType<typeof parseCode> {
   return asts.get(astKey(code))?.ast ?? parseCode(code);
 }
+/**
+ * 2026-12-15：面板对每个脚本先做 'salts' 再做 'num-literals'，两个活的写入位置和摘要调用的写法一样，「附近」也一样。
+ * 按语法树记下来（只有数字，不带路径；语法树不留了这份也跟着放掉），第二个活不再遍历、不再建一遍作用域
+ */
+type Near = { offs: number[]; ranges: { start: number; end: number }[] };
+const nearBy = new WeakMap<object, Map<string, Near>>();
+function nearOf(ast: object, offsets: number[], hashCall: string): Near {
+  const key = offsets.join(',') + '|' + hashCall;
+  let m = nearBy.get(ast);
+  if (!m) { m = new Map(); nearBy.set(ast, m); }
+  const hit = m.get(key);
+  if (hit) return hit;
+  const offs = [...offsets, ...callOffsets(ast as any, new RegExp(hashCall, 'i'), 60)];
+  const v: Near = { offs, ranges: moduleRanges(ast as any, offs) };
+  if (m.size >= 8) m.delete(m.keys().next().value as string);
+  m.set(key, v);
+  return v;
+}
 /** 一个活做完：留着的语法树多了就把遍历留下的路径、作用域清掉（按语法树留着的写入位置带着路径，一起不留） */
 function afterJob(): void {
   if (astsChars() <= AST_PATHS_KEEP_CHARS) return;
@@ -316,13 +334,12 @@ function runJob(j: LocalJob): LocalResult {
       return digestCalls(astOf(j.code) as any, j.code, j.offsets, new RegExp(j.hashCall, 'i'));
     case 'salts': {
       const ast = astOf(j.code);
-      const offs = [...j.offsets, ...callOffsets(ast as any, new RegExp(j.hashCall, 'i'), 60)];
-      return secretLiterals(ast as any, moduleRanges(ast as any, offs), '').filter((s) => s.near && typeof s.text === 'string' && s.text.length <= 128);
+      return secretLiterals(ast as any, nearOf(ast, j.offsets, j.hashCall).ranges, '').filter((s) => s.near && typeof s.text === 'string' && s.text.length <= 128);
     }
     case 'num-literals': {
       const ast = astOf(j.code);
-      const offs = [...j.offsets, ...callOffsets(ast as any, new RegExp(j.hashCall, 'i'), 60)];
-      return numberLiterals(ast as any, moduleRanges(ast as any, offs), offs);
+      const near = nearOf(ast, j.offsets, j.hashCall);
+      return numberLiterals(ast as any, near.ranges, near.offs);
     }
     case 'digest': {
       const r = recomputeDigest(j.value, j.atoms, variantsOf(j.findings), { maxMs: j.maxMs });

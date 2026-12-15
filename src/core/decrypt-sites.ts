@@ -306,7 +306,9 @@ export function withText(sites: DecryptSite[], code: string): DecryptSite[] {
 /** 名字对得上 re 的调用（f(…)、x.f(…)）在原文里的位置 */
 export function callOffsets(ast: File, re: RegExp, max = 200): number[] {
   const out: number[] = [];
+  // 只看节点本身，不看作用域：noScope，Babel 不用先把整个脚本的作用域建一遍（大脚本上这一步比遍历本身还慢）
   traverse(ast, {
+    noScope: true,
     CallExpression(p: NodePath<t.CallExpression>) {
       if (out.length >= max) { p.stop(); return; }
       const c = p.node.callee;
@@ -433,7 +435,9 @@ export function numberLiterals(ast: File, near: { start: number; end: number }[]
     if (v === null || !Number.isSafeInteger(v) || Math.abs(v) < 1000 || Math.abs(v) >= 1e16) return;
     found.push({ text: String(Math.abs(v)), at });
   };
+  // 只看节点和上一层节点的类型，不看作用域：noScope
   traverse(ast, {
+    noScope: true,
     NumericLiteral(p: NodePath<t.NumericLiteral>) { if (p.node.start != null && isNear(p.node.start)) keep(p.node.value, p.node.start); },
     BinaryExpression(p: NodePath<t.BinaryExpression>) {
       if (p.node.start == null || !isNear(p.node.start)) return;

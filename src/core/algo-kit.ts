@@ -19,9 +19,38 @@ export type Bytes = Uint8Array;
 
 const encoder = new TextEncoder();
 export const utf8Bytes = (s: string): Bytes => encoder.encode(s);
-/** 按 UTF-8 解成文本；不是合法的 UTF-8 返回 null */
+/**
+ * 是不是合法的 UTF-8：和 TextDecoder 的 fatal 一样的规则（WHATWG 的 UTF-8 解码）——不收超长编码、代理区（ED A0～BF）、
+ * 超过 U+10FFFF 的（F4 90 起）、80～C1 和 F5～FF 开头的、末尾截断的
+ */
+function validUtf8(b: Bytes): boolean {
+  const n = b.length;
+  let i = 0;
+  while (i < n) {
+    const c = b[i];
+    if (c < 0x80) { i++; continue; }
+    let need: number, lo = 0x80, hi = 0xbf;
+    if (c >= 0xc2 && c <= 0xdf) need = 1;
+    else if (c >= 0xe0 && c <= 0xef) { need = 2; if (c === 0xe0) lo = 0xa0; else if (c === 0xed) hi = 0x9f; }
+    else if (c >= 0xf0 && c <= 0xf4) { need = 3; if (c === 0xf0) lo = 0x90; else if (c === 0xf4) hi = 0x8f; }
+    else return false;
+    if (i + need >= n) return false;
+    const c1 = b[i + 1];
+    if (c1 < lo || c1 > hi) return false;
+    for (let k = 2; k <= need; k++) { const ck = b[i + k]; if (ck < 0x80 || ck > 0xbf) return false; }
+    i += need + 1;
+  }
+  return true;
+}
+const utf8Fatal = new TextDecoder('utf-8', { fatal: true });
+/**
+ * 按 UTF-8 解成文本；不是合法的 UTF-8 返回 null。
+ * 2026-12-15 bilibili 点 w_rid：密文搜索每试一个密钥都要看解出来的字节是不是文本，原来每次新建 TextDecoder、靠它抛异常说「不是」，
+ * 随机字节几乎都不是，单这一处 2.9 秒（一共 13.6 秒）。先自己查（规则同上），合法的才交给同一个 TextDecoder 解，结果一样
+ */
 export function utf8Text(b: Bytes): string | null {
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { return null; }
+  if (!validUtf8(b)) return null;
+  try { return utf8Fatal.decode(b); } catch { return null; }
 }
 /**
  * 2026-12-14 用户转来的 match/1：老的 md5.js（chrsz = 16）把每个字符取 16 位、低字节在前放进去——就是 UTF-16（小端）的字节，
