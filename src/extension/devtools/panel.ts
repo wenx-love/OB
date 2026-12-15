@@ -4783,7 +4783,7 @@ interface RecPoint {
   kids: number[];
   /** 它调用的函数里，所在脚本不在「文件」列表里（或对不上函数）的 */
   unlisted: number;
-  muted?: 'hot' | 'nested' | 'dull';
+  muted?: 'hot' | 'nested' | 'dull' | 'deep' | 'heap';
 }
 const recPoints: RecPoint[] = [];
 const recKeyTo = new Map<string, number>();
@@ -4830,7 +4830,7 @@ function onCallRecordResponse(msg: any): void {
   f?.(msg?.data ?? null);
 }
 type CallRecordEvent = { kind: 'call-record-rows'; rows: CallRecordRow[] } | { kind: 'call-record-stopped'; reason: string; total: number }
-  | { kind: 'call-record-found'; point: number; found: CallRecordFound[]; tried: number } | { kind: 'call-record-muted'; point: number; why: 'hot' | 'nested' | 'dull' }
+  | { kind: 'call-record-found'; point: number; found: CallRecordFound[]; tried: number } | { kind: 'call-record-muted'; point: number; why: 'hot' | 'nested' | 'dull' | 'deep' | 'heap' }
   | { kind: 'call-record-climbed'; from: number; points: CallRecordClimbed[] };
 function onCallRecordEvent(ev: CallRecordEvent): void {
   if (ev.kind === 'call-record-rows') {
@@ -7104,10 +7104,15 @@ async function processLines(c: CallRecordRow, alive: () => boolean): Promise<HTM
     const m = recPoints[top.point];
     const kidsMeta = (m?.kids ?? []).map((i) => recPoints[i]).filter((k): k is RecPoint => !!k);
     const hot = kidsMeta.filter((k) => k.muted === 'hot');
+    // 2026-12-15（6d 的记录器：调用栈很深、页面内存涨多了也会撤掉猜的函数）：原因照实写，不说成调用太频繁
+    const deepKids = kidsMeta.filter((k) => k.muted === 'deep');
+    const heapKids = kidsMeta.filter((k) => k.muted === 'heap');
+    const kidNames = (l: RecPoint[]): string => l.slice(0, 3).map((k) => nameOf(k.label)).join('、');
+    const mutedText = [hot.length ? kidNames(hot) + ' 调用太频繁（在循环里），没有逐次记录' : '', deepKids.length ? kidNames(deepKids) + ' 停在很深的调用里，记过一次就不再记录' : '', heapKids.length ? kidNames(heapKids) + ' 因为页面内存涨多了，不再记录' : ''].filter(Boolean);
     // 它里面的情况：没有再调用页面函数（算法就写在它里面）、里面的函数调用太频繁没逐次记、里面的还没开始记录
     const state = depth === 0 ? '' : m?.standard ? '是' + (/^[A-Za-z]/.test(m.standard) ? ' ' : '') + m.standard + '（标准的：拿它的参数在本地重算过）'
       : m?.resolved && m.resolved.found === 0 ? '它里面没有再调用页面自己的函数：怎么算的就写在这个函数里'
-      : hot.length ? '它里面的 ' + hot.slice(0, 3).map((k) => nameOf(k.label)).join('、') + ' 调用太频繁（在循环里），没有逐次记录'
+      : mutedText.length ? '它里面的 ' + mutedText.join('；')
       : kidsMeta.length && !direct.length && kidsMeta.some((k) => k.ok && k.armedAt > top.time) ? '它里面调用的函数是这次调用之后才开始记录的，页面再发一次请求后这里会接着往里写'
       // 只往结果用到了后面的函数里追（返回值进了请求，或传给了后面的步骤）：这个函数的结果没有原样用到，里面没有记录
       : m?.pending?.length ? '它里面还调用了 ' + m.pending.length + ' 个页面函数，没有往里记录（它的结果没有原样传给后面的步骤）' : '';
@@ -7159,9 +7164,14 @@ function traceStatusLine(c: CallRecordRow): HTMLElement | null {
   if (kids.some((k) => k.ok && k.armedAt > c.time)) return provLine('info', '往里追：它调用的 ' + kids.length + ' 个页面函数是这次调用之后才开始记录的；' + again);
   const inside = cryptoCalls.filter((x) => nestedIn(x, c)).length;
   const hot = kids.filter((k) => k.muted === 'hot' || k.muted === 'dull');
+  // 2026-12-15：调用栈很深、页面内存涨多了撤掉的也一样没有一直记录（是它们算的话这里看不到），原因照实写
+  const deepKids = kids.filter((k) => k.muted === 'deep');
+  const heapKids = kids.filter((k) => k.muted === 'heap');
   const failed = kids.filter((k) => !k.ok);
-  return provLine(hot.length || failed.length || m.unlisted ? 'info' : 'ok', '它调用的 ' + kids.length + ' 个页面函数也记录了（这次调用期间进了 ' + inside + ' 次），没有一个返回这个值：这个值最早是从这个函数里出来的（是它算的，或者它把手里的数据换成了这个写法——看它的代码和传给它的值）'
-    + (hot.length ? '；其中 ' + hot.length + ' 个调用太频繁或一直不返回字符串、没有一直记录（' + hot.slice(0, 3).map((k) => k.label).join('、') + '），是它们算的话这里看不到' : '')
+  const kidLabels = (l: RecPoint[]): string => l.slice(0, 3).map((k) => k.label).join('、');
+  const unseen = [hot.length ? hot.length + ' 个调用太频繁或一直不返回字符串、没有一直记录（' + kidLabels(hot) + '）' : '', deepKids.length ? deepKids.length + ' 个停在很深的调用里，记过一次就不再记录（' + kidLabels(deepKids) + '）' : '', heapKids.length ? heapKids.length + ' 个因为页面内存涨多了不再记录（' + kidLabels(heapKids) + '）' : ''].filter(Boolean);
+  return provLine(unseen.length || failed.length || m.unlisted ? 'info' : 'ok', '它调用的 ' + kids.length + ' 个页面函数也记录了（这次调用期间进了 ' + inside + ' 次），没有一个返回这个值：这个值最早是从这个函数里出来的（是它算的，或者它把手里的数据换成了这个写法——看它的代码和传给它的值）'
+    + (unseen.length ? '；其中 ' + unseen.join('；') + '，是它们算的话这里看不到' : '')
     + (failed.length ? '；' + failed.length + ' 个没设上断点' : '') + (m.unlisted ? '；另有 ' + m.unlisted + ' 个所在的脚本不在「文件」列表里，没有记录' : ''));
 }
 /**

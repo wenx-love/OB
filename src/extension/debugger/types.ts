@@ -176,7 +176,7 @@ export interface DebuggerPanelMessage {
     | { kind: 'call-record-rows'; rows: CallRecordRow[] }
     | { kind: 'call-record-stopped'; reason: string; total: number }
     | { kind: 'call-record-found'; point: number; found: CallRecordFound[]; tried: number }
-    | { kind: 'call-record-muted'; point: number; why: 'hot' | 'nested' | 'dull' }
+    | { kind: 'call-record-muted'; point: number; why: 'hot' | 'nested' | 'dull' | 'deep' | 'heap' }
     /** 2026-12-14 《加密位置从值出发》：停在按写法挑出的函数入口时，往上找到的调用者（已经在它们的返回处下了断点；index 是新加的点的下标） */
     | { kind: 'call-record-climbed'; from: number; points: CallRecordClimbed[] }
     /** 2026-12-04 路线第 7 项：页面编译了一个 WASM 模块（字节是 base64；太大时不给，bytesError 说明） */
