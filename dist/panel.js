@@ -11319,6 +11319,19 @@ function initWasmPanel(ctx) {
     refresh: render
   };
 }
+function recGoneOf(points, loaded) {
+  const urls = [];
+  let n = 0;
+  let ok = 0;
+  for (const m of points) {
+    if (!m?.ok) continue;
+    ok++;
+    if (!m.url || loaded.has(m.url)) continue;
+    n++;
+    if (!urls.includes(m.url)) urls.push(m.url);
+  }
+  return { n, all: n > 0 && n === ok, urls };
+}
 const KEYWORDS = /* @__PURE__ */ new Set([
   "break",
   "case",
@@ -24839,7 +24852,10 @@ const UNLISTED_MAX = 300;
 const UNLISTED_CHARS = 2e7;
 const unlistedObj = /* @__PURE__ */ new Map();
 const unlistedIdOf = /* @__PURE__ */ new WeakMap();
+const docUrls = /* @__PURE__ */ new Set();
+let docStartedAt = 0;
 function noteScriptParsed(info) {
+  if (info.url) docUrls.add(info.url);
   if (info.url || info.scriptLanguage === "WebAssembly") return;
   const id = String(info.scriptId);
   if (info.hash) {
@@ -28560,8 +28576,11 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
   const during = callRec.startedAt > 0 && r.time >= callRec.startedAt && (callRec.active || !callRec.stoppedAt || r.time <= callRec.stoppedAt);
   if (recorded?.note && !why.length) out.push(provLine("info", recorded.note));
   if (recorded?.process?.length) out.push(...recorded.process);
+  const gone = during ? recGone(r) : null;
   if (recorded?.note || why.length || during && callRec.points + callRec.seeds === 0) ;
-  else if (during) {
+  else if (gone?.n) {
+    out.push(...goneLines(gone, "算的"));
+  } else if (during) {
     out.push(provLine("info", "这次请求是记录期间发的，记录着的 " + (callRec.points + callRec.seeds) + " 个函数一次都没有被调用：算它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样。" + (callRec.seeds ? "已经在从写「" + callRec.seedField + "」的函数往里追，它们这次也没有被调用：这次请求走的不是找到的那个写入位置" : "停止记录后点「再记录」，会从这个字段的写入位置所在的函数往里追（要先在下面找到它的写入位置）")));
   }
   const again = recomputeHint(r, f);
@@ -28699,6 +28718,9 @@ function onCallRecordEvent(ev) {
     for (const g2 of recAdds.values()) g2(null);
     recAdds.clear();
     rtLog("info", "记录加密调用已停止（" + ev.reason + "），这一次共记录 " + ev.total + " 次调用");
+    const again = restartRecAt > 0 && Date.now() - restartRecAt < 1e4;
+    restartRecAt = 0;
+    if (again) void startCallRecording();
   }
   updateCallRecBar();
 }
@@ -28751,7 +28773,7 @@ async function onCallFound(index, found, tried) {
 }
 async function onClimbed(points) {
   for (const c of points) {
-    recPoints[c.index] = { label: c.label + (c.url ? "（" + shortUrl(c.url) + "）" : ""), kind: "traced", ok: true, depth: 0, key: "climb:" + c.index, armedAt: Date.now(), kids: [], unlisted: 0 };
+    recPoints[c.index] = { label: c.label + (c.url ? "（" + shortUrl(c.url) + "）" : ""), kind: "traced", ok: true, depth: 0, key: "climb:" + c.index, armedAt: Date.now(), kids: [], unlisted: 0, .../^https?:/.test(c.url) ? { url: c.url } : {} };
     callRec.climbed++;
   }
   updateCallRecBar();
@@ -28815,7 +28837,7 @@ async function armChildren(index) {
   }
   send.forEach((k, j) => {
     const ok = !!data.points?.[j]?.ok;
-    recPoints[base + j] = { label: k.point.label, kind: "traced", ok, depth: meta.depth + 1, key: k.key, armedAt: Date.now(), kids: [], unlisted: 0 };
+    recPoints[base + j] = { label: k.point.label, kind: "traced", ok, depth: meta.depth + 1, key: k.key, armedAt: Date.now(), kids: [], unlisted: 0, ...k.point.url ? { url: k.point.url } : {} };
     recKeyTo.set(k.key, base + j);
     meta.kids.push(base + j);
   });
@@ -28847,7 +28869,7 @@ async function armSeeds(list2, field) {
   send.forEach((k, j) => {
     const armed = !!data.points?.[j]?.ok;
     if (armed) ok++;
-    recPoints[base + j] = { label: k.point.label, kind: "traced", ok: armed, depth: 0, key: k.key, armedAt: Date.now(), kids: [], unlisted: 0 };
+    recPoints[base + j] = { label: k.point.label, kind: "traced", ok: armed, depth: 0, key: k.key, armedAt: Date.now(), kids: [], unlisted: 0, ...k.point.url ? { url: k.point.url } : {} };
     recKeyTo.set(k.key, base + j);
   });
   callRec.seeds += ok;
@@ -29405,7 +29427,7 @@ async function startCallRecording() {
     recentValuesKept = null;
     const now = Date.now();
     sent.forEach((x, i) => {
-      recPoints.push({ label: x.point.label, kind: x.point.kind, ok: !!armed[i]?.ok, depth: x.depth, key: x.key, armedAt: now, kids: [], unlisted: 0 });
+      recPoints.push({ label: x.point.label, kind: x.point.kind, ok: !!armed[i]?.ok, depth: x.depth, key: x.key, armedAt: now, kids: [], unlisted: 0, ...x.point.url ? { url: x.point.url } : {} });
       recKeyTo.set(x.key, i);
     });
     const seedOk = sent.filter((x, i) => x.point.kind === "traced" && armed[i]?.ok).length;
@@ -29447,6 +29469,24 @@ function stopCallRecording() {
     rtPort?.postMessage({ type: "call-record-stop", tabId: inspectedTabId });
   } catch {
   }
+}
+let restartRecAt = 0;
+function restartCallRecording() {
+  if (!callRec.active) {
+    void startCallRecording();
+    return;
+  }
+  restartRecAt = Date.now();
+  stopCallRecording();
+}
+function recGone(r) {
+  return r.time >= docStartedAt ? recGoneOf(recPoints, docUrls) : { n: 0, all: false, urls: [] };
+}
+function goneLines(g2, verb) {
+  const names = g2.urls.slice(0, 3).map(shortUrl).join("、") + (g2.urls.length > 3 ? " 等 " + g2.urls.length + " 个脚本" : "");
+  const out = [provLine("info", "这次请求是记录期间发的，但" + (g2.all ? "记录着的 " + g2.n + " 个函数都在 " : "记录着的函数里有 " + g2.n + " 个在 ") + names + " 里，这个页面（刷新或跳转后）没有加载" + (g2.urls.length > 1 ? "这些脚本" : "它") + "：" + (g2.all ? "它们这次不会被调用，看不出是谁" : "这些函数这次不会被调用，看不出是不是它们") + verb)];
+  if (callRec.active) out.push(actionLink("点这里在这个页面上重新开始记录，再让页面发一次这个请求", "先停止记录，再在这个页面加载的脚本里重新找函数、下断点", restartCallRecording));
+  return out;
 }
 function callRecBarEl() {
   const bar = document.createElement("div");
@@ -30821,7 +30861,13 @@ function traceStatusLine(c) {
   const heapKids = kids.filter((k) => k.muted === "heap");
   const failed = kids.filter((k) => !k.ok);
   const kidLabels = (l) => l.slice(0, 3).map((k) => k.label).join("、");
-  const unseen = [hot.length ? hot.length + " 个调用太频繁或一直不返回字符串、没有一直记录（" + kidLabels(hot) + "）" : "", deepKids.length ? deepKids.length + " 个停在很深的调用里，记过一次就不再记录（" + kidLabels(deepKids) + "）" : "", heapKids.length ? heapKids.length + " 个因为页面内存涨多了不再记录（" + kidLabels(heapKids) + "）" : ""].filter(Boolean);
+  const inner = kids.filter((k) => k.muted === "nested" || !k.muted && k.kind === "shape" && (m.kind === "helper" || m.kind === "named"));
+  const unseen = [
+    hot.length ? hot.length + " 个调用太频繁或一直不返回字符串、没有一直记录（" + kidLabels(hot) + "）" : "",
+    deepKids.length ? deepKids.length + " 个停在很深的调用里，记过一次就不再记录（" + kidLabels(deepKids) + "）" : "",
+    heapKids.length ? heapKids.length + " 个因为页面内存涨多了不再记录（" + kidLabels(heapKids) + "）" : "",
+    inner.length ? inner.length + " 个在记录着的加密函数里面调用时不单独记录（外面那一层已经记了参数和返回值）（" + kidLabels(inner) + "）" : ""
+  ].filter(Boolean);
   return provLine(unseen.length || failed.length || m.unlisted ? "info" : "ok", "它调用的 " + kids.length + " 个页面函数也记录了（这次调用期间进了 " + inside2 + " 次），没有一个返回这个值：这个值最早是从这个函数里出来的（是它算的，或者它把手里的数据换成了这个写法——看它的代码和传给它的值）" + (unseen.length ? "；其中 " + unseen.join("；") + "，是它们算的话这里看不到" : "") + (failed.length ? "；" + failed.length + " 个没设上断点" : "") + (m.unlisted ? "；另有 " + m.unlisted + " 个所在的脚本不在「文件」列表里，没有记录" : ""));
 }
 async function rsaLines(rsa, c, r, when, alive) {
@@ -32696,6 +32742,7 @@ async function showBodyProvenance(r, f, out) {
   }
   const during = callRec.startedAt > 0 && r.time >= callRec.startedAt && (callRec.active || !callRec.stoppedAt || r.time <= callRec.stoppedAt);
   if (recorded.note) lines.push(provLine("info", recorded.note));
+  else if (during && recGone(r).n) lines.push(...goneLines(recGone(r), "加密的"));
   else if (during) lines.push(provLine("info", "这次请求是记录期间发的，记录着的 " + (callRec.points + callRec.seeds) + " 个函数一次都没有被调用：加密它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样"));
   if (callRec.active) {
     if (!recorded.note && !during) lines.push(provLine("info", "正在记录加密调用：这次请求是开始记录之前发的。让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」，记录到的那次加密调用就是加密位置"));
@@ -36517,6 +36564,8 @@ async function decodeForField(sc, runtimeId) {
 }
 function handlePageReset(reason) {
   if (!reason.startsWith("page")) return;
+  docUrls.clear();
+  docStartedAt = Date.now();
   for (let i = userBreakpoints.length - 1; i >= 0; i--) if (!userBreakpoints[i].url && !userBreakpoints[i].scriptHash) userBreakpoints.splice(i, 1);
   rtLog("warn", "页面已刷新或跳转：刷新前的脚本编号作废，等新文档的脚本重新发现");
   let doc;
