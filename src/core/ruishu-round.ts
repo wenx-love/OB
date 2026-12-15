@@ -698,7 +698,7 @@ function readmeText(json: RoundJson, files: RoundFile[], notes: string[], droppe
   L.push('- 页面：' + json.url);
   L.push('- 抓到的时间：' + json.capturedAt);
   L.push('- 状态码：第 1 段 ' + json.status.stage1 + '，第 2 段 ' + (json.status.stage2 ?? '没有'));
-  L.push('- 复放：python main.py --round js_reverse_cache/ruishu/rounds/<这个目录>（按 ' + F.meta + ' 的 stage1、stage2 读文件）');
+  L.push('- 复放：python main.py --round <这个目录>（按 ' + F.meta + ' 的 stage1、stage2 读文件）');
   L.push('', '## 第 1 段（' + json.status.stage1 + '）', '');
   L.push('- ' + F.html + '：412 的响应体原样');
   L.push('- ' + F.header + '：412 的返回头，Set-Cookie 的值打了码（只留名字、长度、sha256）');

@@ -1,6 +1,6 @@
 import { _ as _traverse$1, J as sha256$1, K as replacementOf, d as getScriptAst, L as findFunctionPathsByEntry, M as analyzeFunctionFeatures, N as helperReportFor, f as findCallPathsAt, O as resolveCalleeIdentity, P as resolveWrappedCall, Q as argsCallee, R as hasConstMemberArgs, T as callArgValues, U as checkArgValues, V as checkArg, e as replacementParentProblem, W as functionOfBinding, X as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Y as resolveFunctionName, Z as wrapperInnerCallOf, $ as isSelfReplacementOf, a0 as applyPrivateCache, a1 as cacheShapeRecipe, t as traverse$3, a2 as arrayTables, k as arrayTableReads, a3 as tableElementText, a4 as globalIdiomRefs, a5 as GLOBAL_IDIOM_NAMES, a6 as libExports$1, g as generate, a7 as guessByShape, a8 as publishedNames, a9 as standardVectorMatch, aa as freeGlobalReads, ab as globalValuesExpression, ac as parseGlobalValues, ad as resolvePauseBindings, ae as informative, af as structuralNamesAt, ag as listEvalDecoderCalls, ah as pausedFunctionRange, ai as VM_KIND_TEXT, aj as fnName$3, ak as extractWireFields, A as detectCryptoConstants, al as vmReturnChain, v as detectInterpreters, G as hashCandidates, am as requestLabel, an as matchPauseValues, ao as lineStartOffsets, ap as validateCaptures, aq as planSemanticNames, ar as observedConstantFields, B as findingNote, as as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-D-_Itgmv.js";
 import { h as readerExpression, l as dispatchExpression, m as rangeCondition, b as wasmFrameUrl, o as msTimestampNear, q as reachedImports, t as defaultPath, u as setCookieAttrs, v as isDeletion, p as parseSetCookie, x as expiryText, F as FN_SOURCE_MAX, y as valueLifecycle, z as sharedBlock, A as dataHasText, j as exportedFunctions, B as functionExpr, C as evalExpr, D as exprText, G as functionJs, H as wasmCallGraph, I as msTimestampParam } from "./chunks/wasm-code-DpxZ3XqH.js";
-import { R as ROUND_FILE, s as scriptFileName, a as STAGE2_WINDOW_MS, b as STAGE2_MAX_SCRIPTS, f as STAGE2_CAP_COUNT, d as STAGE2_MAX_BYTES, g as STAGE2_CAP_BYTES } from "./chunks/round-target-DChGv7A3.js";
+import { R as ROUND_FILE, s as scriptFileName, a as STAGE2_WINDOW_MS, b as STAGE2_MAX_SCRIPTS, f as STAGE2_CAP_COUNT, d as STAGE2_MAX_BYTES, g as STAGE2_CAP_BYTES } from "./chunks/round-target-pUrWc3xf.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
 const isIdPart$1 = (c) => isIdStart$1(c) || c >= 48 && c <= 57;
@@ -23706,7 +23706,7 @@ function readmeText(json, files, notes, droppedRequests) {
   L.push("- 页面：" + json.url);
   L.push("- 抓到的时间：" + json.capturedAt);
   L.push("- 状态码：第 1 段 " + json.status.stage1 + "，第 2 段 " + (json.status.stage2 ?? "没有"));
-  L.push("- 复放：python main.py --round js_reverse_cache/ruishu/rounds/<这个目录>（按 " + ROUND_FILE.meta + " 的 stage1、stage2 读文件）");
+  L.push("- 复放：python main.py --round <这个目录>（按 " + ROUND_FILE.meta + " 的 stage1、stage2 读文件）");
   L.push("", "## 第 1 段（" + json.status.stage1 + "）", "");
   L.push("- " + ROUND_FILE.html + "：412 的响应体原样");
   L.push("- " + ROUND_FILE.header + "：412 的返回头，Set-Cookie 的值打了码（只留名字、长度、sha256）");

@@ -60,17 +60,16 @@ export const STAGE2_CAP_BYTES = '第 2 段的脚本合起来超过 20 MB，没�
 export const SCRIPT_FILE_RE = /^(\d{3})_[^<>:"/\\|?*\u0000-\u001f\u007f]+\.m?js$/i;
 
 /**
- * 所选目录下的相对路径、给 iv8 的运行提示。所选目录本身就叫 js_reverse_cache 时不再套一层；
- * 这时 main.py 在它的上一级，提示也要写上一级、路径带上 js_reverse_cache/（cf 低 7：原来提示「在 js_reverse_cache 目录里运行」，路径少一层）
+ * 所选目录下的相对路径、给 iv8 的运行提示。
+ * 2026-12-15 用户：导出到本地时不要套那么多子目录 —— 现在直接写在所选目录下面（一轮一个 <host>-<时间> 文件夹），
+ * 不再套 js_reverse_cache/ruishu/rounds 三层（原来那样；选的目录本身叫 js_reverse_cache 时也直接写它下面）。
  */
 export function exportTarget(rootName: string, dir: string): { subdirs: string[]; rel: string; runIn: string; cmd: string } {
-  const inCache = rootName === 'js_reverse_cache';
-  const subdirs = inCache ? ['ruishu', 'rounds'] : ['js_reverse_cache', 'ruishu', 'rounds'];
   return {
-    subdirs,
-    rel: [...subdirs, dir].join('/'),
-    runIn: inCache ? 'js_reverse_cache 的上一级目录' : rootName + ' 目录',
-    cmd: 'python main.py --round js_reverse_cache/ruishu/rounds/' + dir,
+    subdirs: [],
+    rel: dir,
+    runIn: rootName + ' 目录',
+    cmd: 'python main.py --round ' + dir,
   };
 }
 

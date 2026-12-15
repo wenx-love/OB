@@ -43,13 +43,11 @@ const STAGE2_CAP_COUNT = "第 2 段的脚本超过 " + STAGE2_MAX_SCRIPTS + " �
 const STAGE2_CAP_BYTES = "第 2 段的脚本合起来超过 20 MB，没导出";
 const SCRIPT_FILE_RE = /^(\d{3})_[^<>:"/\\|?*\u0000-\u001f\u007f]+\.m?js$/i;
 function exportTarget(rootName, dir) {
-  const inCache = rootName === "js_reverse_cache";
-  const subdirs = inCache ? ["ruishu", "rounds"] : ["js_reverse_cache", "ruishu", "rounds"];
   return {
-    subdirs,
-    rel: [...subdirs, dir].join("/"),
-    runIn: inCache ? "js_reverse_cache 的上一级目录" : rootName + " 目录",
-    cmd: "python main.py --round js_reverse_cache/ruishu/rounds/" + dir
+    subdirs: [],
+    rel: dir,
+    runIn: rootName + " 目录",
+    cmd: "python main.py --round " + dir
   };
 }
 function writeOrder(files) {

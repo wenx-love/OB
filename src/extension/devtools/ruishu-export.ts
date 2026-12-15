@@ -4,11 +4,12 @@
  * NotAllowedError: Third party iframes are not allowed to show a file picker）。面板用 window.open 打开这个扩展自己的顶层页面，
  * 用 postMessage 把这一轮（五个文件）交过来，用户在这里点按钮选目录、写文件。manifest 不加权限（不用 chrome.downloads）。
  * 42 号还测到：窗口不可见时 showDirectoryPicker 直接 AbortError，不弹对话框——只在用户点这里的按钮时调。
- * 写到 <所选目录>/js_reverse_cache/ruishu/rounds/<host>-<时间>/（所选目录本身就叫 js_reverse_cache 时写到它下面的 ruishu/rounds/…）。
+ * 写到 <所选目录>/<host>-<时间>/（2026-12-15 用户：不套 js_reverse_cache/ruishu/rounds 子了）。
  * 选过的目录记在这个页面的 IndexedDB 里，下次导出时再要一次写权限（浏览器会问）。不写扩展目录、不写临时目录，不发请求。
  * 写完把每个文件读回来核对字节数和 sha256
  * 2026-12-07 用户（cf 审查后的修复）：round.json 最后写，写坏了（中断、读回来对不上）删掉这个目录（低 5）；面板拼不成这一轮时清掉显示（低 6）；
- * 所选目录本身叫 js_reverse_cache 时提示在上一级运行（低 7）；种子写明来源，取自请求的提示「可能是陈旧值，复放可能失败」（中 2）；
+ * 所选目录本身叫 js_reverse_cache 时曾提示在上一级运行（低 7，2026-12-15 起不再套子目录，直接写所选目录下，这条提示已经按新布局改）；
+ * 种子写明来源，取自请求的提示「可能是陈旧值，复放可能失败」（中 2）；
  * 含凭据的文件都列出来（seed.html 也可能是，低 14）
  * 2026-12-08 用户（报告 8.10 第 1 条）：写盘交给 core/round-writer.ts——每一步限时 10 秒，超时、出错、核对不上都删掉半截目录；
  * 写完自检五个文件齐全、sha256 与内存里的一致才报成功；关窗口、崩溃留下的半截目录（带标记文件）下次导出时删。正在写时关窗口，浏览器先问一声
@@ -107,7 +108,7 @@ function render(): void {
   const t = $('target');
   t.textContent = '';
   if (root) t.append(el('span', 'muted', '写到：'), el('code', '', root.name + '/' + exportTarget(root.name, round.dir).rel + '/'));
-  else t.append(el('span', 'muted', '先选项目目录（例如 iv8 的 main.py 所在的目录）。会写到它下面的 js_reverse_cache/ruishu/rounds/' + round.dir + '/'));
+  else t.append(el('span', 'muted', '先选项目目录（例如 iv8 的 main.py 所在的目录）。会写到它下面：' + round.dir + '/'));
   ($('btn-write') as HTMLButtonElement).disabled = !root || busy;
   ($('btn-pick') as HTMLButtonElement).disabled = busy;
 }

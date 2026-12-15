@@ -1,5 +1,5 @@
 import { W as WasmLeftovers, a as WASM_RUNTIME, w as wasmBreakpoints, b as wasmFrameUrl, c as wasmModuleName, n as noHits, d as wasmPauseAt, i as isWasmFrame, e as wasmParams, f as wasmStackTop, g as wasmMemory, p as parseSetCookie, s as setCookieExpiry, F as FN_SOURCE_MAX, E as ENTRY_READER, r as resultExpression, h as readerExpression, j as exportedFunctions, k as wasmBytesKey } from "./chunks/wasm-code-DpxZ3XqH.js";
-import { a as STAGE2_WINDOW_MS, b as STAGE2_MAX_SCRIPTS, d as STAGE2_MAX_BYTES, f as STAGE2_CAP_COUNT, g as STAGE2_CAP_BYTES } from "./chunks/round-target-DChGv7A3.js";
+import { a as STAGE2_WINDOW_MS, b as STAGE2_MAX_SCRIPTS, d as STAGE2_MAX_BYTES, f as STAGE2_CAP_COUNT, g as STAGE2_CAP_BYTES } from "./chunks/round-target-pUrWc3xf.js";
 function offsetInScript(source, lineNumber, columnNumber, startLine = 0, startColumn = 0) {
   const line = lineNumber - startLine;
   if (line < 0) return -1;

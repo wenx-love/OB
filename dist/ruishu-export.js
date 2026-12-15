@@ -1,4 +1,4 @@
-import { w as writeOrder, R as ROUND_FILE, S as SCRIPT_FILE_RE, e as exportTarget, c as credentialWarning } from "./chunks/round-target-DChGv7A3.js";
+import { w as writeOrder, R as ROUND_FILE, S as SCRIPT_FILE_RE, e as exportTarget, c as credentialWarning } from "./chunks/round-target-pUrWc3xf.js";
 const STEP_MS = 1e4;
 const STALE_MS = 5 * 6e4;
 const WRITING_MARK = ".ob-writing";
@@ -274,7 +274,7 @@ function render() {
   const t = $("target");
   t.textContent = "";
   if (root) t.append(el("span", "muted", "写到："), el("code", "", root.name + "/" + exportTarget(root.name, round.dir).rel + "/"));
-  else t.append(el("span", "muted", "先选项目目录（例如 iv8 的 main.py 所在的目录）。会写到它下面的 js_reverse_cache/ruishu/rounds/" + round.dir + "/"));
+  else t.append(el("span", "muted", "先选项目目录（例如 iv8 的 main.py 所在的目录）。会写到它下面：" + round.dir + "/"));
   $("btn-write").disabled = !root || busy;
   $("btn-pick").disabled = busy;
 }
