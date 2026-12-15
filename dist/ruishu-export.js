@@ -107,11 +107,19 @@ async function writeRound(parent, name, files, stepMs = STEP_MS, now = Date.now(
     }
     mine = true;
     await step(writeText(out, WRITING_MARK, markText(now)), "写标记文件");
-    for (const f of writeOrder(files)) {
-      if (!await step(writeAndCheck(out, f), "写 " + f.name)) {
-        why = "写完读回来核对不上：" + f.name;
-        break;
-      }
+    const order = writeOrder(files);
+    const tail = /* @__PURE__ */ new Set([ROUND_FILE.secret, ROUND_FILE.readme, ROUND_FILE.meta]);
+    const page = order.filter((f) => !tail.has(f.name));
+    const dir = out;
+    const done = await Promise.allSettled(page.map((f) => step(writeAndCheck(dir, f), "写 " + f.name)));
+    for (let i = 0; i < done.length && !why; i++) {
+      const d = done[i];
+      if (d.status === "rejected") throw d.reason;
+      if (!d.value) why = "写完读回来核对不上：" + page[i].name;
+    }
+    for (const f of order.filter((x) => tail.has(x.name))) {
+      if (why) break;
+      if (!await step(writeAndCheck(out, f), "写 " + f.name)) why = "写完读回来核对不上：" + f.name;
     }
     if (!why) {
       const problems = await step(checkRound(out, files, true), "写完自检");
