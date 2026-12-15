@@ -7203,7 +7203,11 @@ function traceStatusLine(c: CallRecordRow): HTMLElement | null {
   const heapKids = kids.filter((k) => k.muted === 'heap');
   const failed = kids.filter((k) => !k.ok);
   const kidLabels = (l: RecPoint[]): string => l.slice(0, 3).map((k) => k.label).join('、');
-  const unseen = [hot.length ? hot.length + ' 个调用太频繁或一直不返回字符串、没有一直记录（' + kidLabels(hot) + '）' : '', deepKids.length ? deepKids.length + ' 个停在很深的调用里，记过一次就不再记录（' + kidLabels(deepKids) + '）' : '', heapKids.length ? heapKids.length + ' 个因为页面内存涨多了不再记录（' + kidLabels(heapKids) + '）' : ''].filter(Boolean);
+  // 2026-12-15（7b 本地页：sign 里调用的 mix）：在认出的加密函数（CryptoJS 的入口、名字像加密 / 签名的）里面调用的、按代码写法挑出的函数，记录器不单独记
+  // （call-recorder.ts 的 insideKnown：外面这一层已经记了参数和返回值）；在别的记录着的函数里面调用、已经撤掉了的（nested）也一样。没记到，不是没有返回这个值
+  const inner = kids.filter((k) => k.muted === 'nested' || (!k.muted && k.kind === 'shape' && (m.kind === 'helper' || m.kind === 'named')));
+  const unseen = [hot.length ? hot.length + ' 个调用太频繁或一直不返回字符串、没有一直记录（' + kidLabels(hot) + '）' : '', deepKids.length ? deepKids.length + ' 个停在很深的调用里，记过一次就不再记录（' + kidLabels(deepKids) + '）' : '', heapKids.length ? heapKids.length + ' 个因为页面内存涨多了不再记录（' + kidLabels(heapKids) + '）' : '',
+    inner.length ? inner.length + ' 个在记录着的加密函数里面调用时不单独记录（外面那一层已经记了参数和返回值）（' + kidLabels(inner) + '）' : ''].filter(Boolean);
   return provLine(unseen.length || failed.length || m.unlisted ? 'info' : 'ok', '它调用的 ' + kids.length + ' 个页面函数也记录了（这次调用期间进了 ' + inside + ' 次），没有一个返回这个值：这个值最早是从这个函数里出来的（是它算的，或者它把手里的数据换成了这个写法——看它的代码和传给它的值）'
     + (unseen.length ? '；其中 ' + unseen.join('；') + '，是它们算的话这里看不到' : '')
     + (failed.length ? '；' + failed.length + ' 个没设上断点' : '') + (m.unlisted ? '；另有 ' + m.unlisted + ' 个所在的脚本不在「文件」列表里，没有记录' : ''));
