@@ -5,36 +5,209 @@
   <title>导出这一轮（瑞数）</title>
   <!-- 2026-12-07 用户（指令 B）：「瑞数」一节「导出这一轮」打开的窗口。面板弹不出选目录的对话框，由这个扩展自己的页面选目录、写文件 -->
   <style>
-    body { font: 13px/1.6 system-ui, 'Microsoft YaHei', sans-serif; margin: 16px 20px; color: #1f2328; }
-    h1 { font-size: 16px; margin: 0 0 10px; }
-    .muted { color: #59636e; }
-    .warn { color: #9a6700; }
-    .bad { color: #cf222e; }
-    .ok { color: #1a7f37; }
-    table { border-collapse: collapse; margin: 10px 0; width: 100%; }
-    th, td { border-bottom: 1px solid #d1d9e0; padding: 3px 8px; text-align: left; vertical-align: top; }
-    td.num { text-align: right; white-space: nowrap; }
-    code { font: 12px ui-monospace, Consolas, monospace; word-break: break-all; }
-    .tag { display: inline-block; padding: 0 6px; border-radius: 8px; background: #fff1e5; color: #9a3412; font-size: 12px; }
-    .row { margin: 4px 0; }
-    button { font: inherit; padding: 3px 12px; margin-right: 8px; }
-    #result { margin-top: 12px; }
+    :root {
+      color-scheme: light dark;
+      --page: #f4f7fb;
+      --surface: #fff;
+      --head: #eaf0f8;
+      --line: #d8e0ec;
+      --rule: #e8edf4;
+      --ink: #19283e;
+      --muted: #51647d;
+      --accent: #225ad6;
+      --hover: #eff5ff;
+      --ok: #116943;
+      --bad: #b52036;
+      --warn: #914000;
+      --warning-bg: #fff4dc;
+      --warning-line: #f2c174;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --page: #101722;
+        --surface: #182232;
+        --head: #223148;
+        --line: #34445c;
+        --rule: #29374c;
+        --ink: #edf3ff;
+        --muted: #b1c1d9;
+        --accent: #92b9ff;
+        --hover: #213653;
+        --ok: #79e2b2;
+        --bad: #ff9da6;
+        --warn: #ffd18b;
+        --warning-bg: #402c19;
+        --warning-line: #aa7136;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      max-width: 960px;
+      margin: auto;
+      padding: 14px 18px 0;
+      background: var(--page);
+      color: var(--ink);
+      font: 13px/20px system-ui, 'Microsoft YaHei UI', sans-serif;
+      overflow-wrap: anywhere;
+    }
+    h1, button, .actions { display: flex; align-items: center; }
+    h1 { gap: 10px; margin: 0 0 12px; font-size: 18px; line-height: 1.4; }
+    svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    h1 svg {
+      width: 32px;
+      height: 32px;
+      padding: 6px;
+      border-radius: 9px;
+      color: white;
+      background: linear-gradient(140deg, #337eee, #214ec5);
+    }
+    .muted { color: var(--muted); }
+    code { font: 12px/20px 'Cascadia Mono', Consolas, 'Microsoft YaHei UI', monospace; }
+    #summary, #files {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      box-shadow: 0 2px 4px #101f3806;
+    }
+    #summary { padding: 10px 14px; }
+    #summary .row { display: grid; grid-template-columns: 9.5em minmax(0, 1fr); }
+    #summary code { font: inherit; text-wrap: pretty; }
+    #summary .row:first-child code { color: var(--accent); }
+
+    /* 给字节、摘要和凭据标记留出稳定的列宽，长文件名在第一列内折行。 */
+    #files {
+      table-layout: fixed;
+      border-spacing: 0;
+      margin-top: 12px;
+      width: 100%;
+      overflow: hidden;
+    }
+    th, td { text-align: left; padding: 2px 12px; }
+    th { padding-block: 5px; background: var(--head); color: var(--muted); font-weight: 600; }
+    th:nth-child(2) { width: 104px; }
+    th:nth-child(3) { width: 170px; }
+    th:last-child { width: 98px; }
+    th:nth-child(2), .num { text-align: right; font-variant-numeric: tabular-nums; }
+    td { border-top: 1px solid var(--rule); line-height: 19px; }
+    td code { display: block; color: var(--muted); line-height: inherit; }
+    td[title] { cursor: help; }
+    tbody tr:hover { background: var(--hover); }
+    tbody tr:has(.tag) { background: color-mix(in srgb, var(--warning-bg) 60%, var(--surface)); }
+    .tag {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 7px;
+      border-radius: 5px;
+      font-size: 12px;
+      font-weight: 700;
+      line-height: 18px;
+    }
+    .tag::before, .tag::after { content: ''; border-radius: 2px; }
+    .tag::before { width: 10px; height: 8px; margin-top: 4px; background: currentColor; }
+    .tag::after {
+      position: absolute;
+      top: 3px;
+      left: 8px;
+      width: 4px;
+      height: 5px;
+      border: 2px solid;
+      border-radius: 5px 5px 0 0;
+    }
+    td:first-child::before {
+      content: '';
+      display: inline-block;
+      margin-right: 8px;
+      vertical-align: -1px;
+      width: 10px;
+      height: 13px;
+      background: linear-gradient(225deg, transparent 3px, var(--muted) 3px) top right / 5px 5px no-repeat, var(--accent);
+      clip-path: polygon(0 0, 6px 0, 100% 4px, 100% 100%, 0 100%);
+      opacity: .65;
+    }
+
+    footer { padding-block: 12px 14px; background: var(--page); }
+    #target:not(:empty) { margin-bottom: 9px; }
+    #target:has(code) { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
+    .actions { justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
+    button {
+      justify-content: center;
+      gap: 7px;
+      padding: 7px 14px;
+      border-radius: 7px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--ink);
+      font: inherit;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:enabled:hover { background: var(--hover); border-color: var(--accent); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    #btn-write:enabled { background: #255eda; color: white; border-color: transparent; }
+    #btn-write:enabled:hover { background: #174bc5; }
+    button:disabled { background: var(--head); color: var(--muted); cursor: not-allowed; }
+
+    #notes .row, #result .row, #summary.bad {
+      margin-top: 8px;
+      padding: 7px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+    }
+    .ok { color: var(--ok); }
+    .bad { color: var(--bad); }
+    :is(#notes, #result) :is(.ok, .bad), #summary.bad {
+      background: color-mix(in srgb, currentColor 8%, var(--surface));
+      border-color: color-mix(in srgb, currentColor 32%, var(--surface));
+      border-left: 4px solid;
+    }
+    .tag, #notes .warn, #result .warn {
+      color: var(--warn);
+      background: var(--warning-bg);
+      border: 1px solid var(--warning-line);
+    }
+    #notes .warn, #result .warn { border-left: 4px solid; }
+    #result .warn, .bad { font-weight: 700; }
+    #result code { display: block; margin-top: 3px; }
+    /* 首次查看时不遮住表尾的凭据标签；导出后让新增的提醒直接可见。 */
+    @media (min-height: 620px) {
+      footer:has(#result .row) { position: sticky; bottom: 0; box-shadow: 0 -5px 8px -5px #162f5726; }
+    }
+    @media (max-width: 620px) {
+      body { padding: 10px 10px 0; }
+      #summary { padding: 8px 10px; }
+      th, td { padding-inline: 7px; }
+      th:nth-child(2) { width: 88px; }
+      th:nth-child(3) { width: 152px; }
+      th:last-child { width: 86px; }
+    }
+    @media (max-width: 460px) {
+      #summary .row { grid-template-columns: 1fr; }
+      #summary .row + .row { margin-top: 6px; }
+      th:nth-child(2) { width: 20%; }
+      th:nth-child(3) { width: 30%; }
+      .actions button { flex: 1 1 auto; }
+    }
   </style>
 </head>
 <body>
-  <h1>导出这一轮（瑞数）</h1>
+  <h1><svg aria-hidden='true' viewBox='0 0 24 24'><path d='M12 15V3m-5 5 5-5 5 5M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6'/></svg>导出这一轮（瑞数）</h1>
   <div id='summary' class='muted'>等面板把这一轮交过来……</div>
   <div id='notes'></div>
   <table id='files' hidden>
     <thead><tr><th>文件</th><th>字节</th><th>sha256</th><th></th></tr></thead>
     <tbody></tbody>
   </table>
-  <div id='target' class='row'></div>
-  <div class='row'>
-    <button id='btn-pick'>选择项目目录…</button>
-    <button id='btn-write' disabled>导出到这个目录</button>
-  </div>
-  <div id='result'></div>
+  <footer>
+    <div id='target' class='row'></div>
+    <div class='row actions'>
+      <button id='btn-pick'><svg aria-hidden='true' viewBox='0 0 24 24'><path d='M3 19V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v2M3 19l3-8h16l-3 8a1.5 1.5 0 0 1-1.4 1H4.5A1.5 1.5 0 0 1 3 19Z'/></svg>选择项目目录…</button>
+      <button id='btn-write' disabled><svg aria-hidden='true' viewBox='0 0 24 24'><path d='M12 15V3m-5 5 5-5 5 5M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6'/></svg>导出到这个目录</button>
+    </div>
+    <div id='result'></div>
+  </footer>
   <script type='module' src='ruishu-export.js'></script>
 </body>
 </html>
