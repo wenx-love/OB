@@ -31784,8 +31784,9 @@ function ruleLines(f, r, page) {
   const tally = "累计 " + rule.requests + " 个请求（分 " + rule.pages + " 次核对）都对上了";
   const scriptsChanged = !!existing && change === "updated" && existing.scripts.length > 0 && input.scripts.length > 0 && !existing.scripts.some((x) => input.scripts.some((y) => y.url === x.url && y.hash === x.hash));
   const line = change === "created" ? provHead("ok", "规则", "存在本机", { hint: "下次打开这个站点，点这个字段直接用它核对" }) : change === "verified" || change === "promoted" ? provHead("ok", "规则", "本机第 " + rule.version + " 版，" + tally) : change === "updated" ? provHead("warn", "规则", "本机存的第 " + (rule.version - 1) + " 版这一页对不上" + (scriptsChanged ? "（写它的脚本换了）" : "") + "，换成这一页的第 " + rule.version + " 版") : change === "failed" ? provHead("warn", "规则", "本机存的第 " + rule.version + " 版这一页对不上", { hint: (ruleVerdict ? ruleVerdict.n - ruleVerdict.exact + " 个请求按它算出的值和线上的不一样；" : "") + (page.root ? "这一页的值也没能合成出全都对上的管线，所以没有改存的规则" : "这一页的请求不够，合成不出新的管线，所以没有改存的规则") }) : provHead("info", "规则", "本机存的这条已停用");
+  line.style.display = "none";
   const row = provLine("info", "");
-  row.style.display = "flex";
+  row.style.display = change === "failed" ? "none" : "flex";
   row.style.gap = "6px";
   const btn = (text, tip, on) => {
     const b = document.createElement("button");
@@ -31842,6 +31843,7 @@ async function ruleOnlyLines(r, f, alive = () => true) {
   const cand = rule.status === "candidate";
   const head = provHead("ok", "加密方式", "按本机存的规则（第 " + rule.version + " 版）算：" + steps.length + " 步，这一页 " + rv.n + " 个请求算出的值和线上的逐字相同");
   pipelineOfHead.set(head, { steps: steps.map((n, i) => "第 " + (i + 1) + " 步：" + stepText(n, no)), n: rv.n, exact: rv.exact, unknown: false, unsure: [], confirmed: true });
+  explained.set(head, new Set(samples.map((s) => s.value)));
   const lines = [head, paramBox(steps.map((n, i) => "第 " + (i + 1) + " 步：" + stepText(n, no)))];
   const pl = primLine(r);
   if (pl) lines.push(pl);
@@ -32242,6 +32244,7 @@ async function showFieldProvenance(r, f, out) {
     out.replaceChildren(...lines);
     return;
   }
+  let byRule = null;
   if (!origin.settled) {
     const xl = await xorLeadFor(r, f);
     if (seq !== provSeq) return;
@@ -32254,11 +32257,10 @@ async function showFieldProvenance(r, f, out) {
     const ro = await ruleOnlyLines(r, f, () => seq === provSeq);
     if (seq !== provSeq) return;
     if (ro?.ok) {
+      byRule = ro.lines;
       lines.push(...ro.lines);
       out.replaceChildren(...lines);
-      return;
-    }
-    if (ro) lines.push(...ro.lines);
+    } else if (ro) lines.push(...ro.lines);
   }
   let recorded = null;
   let sm2Settled = false;
@@ -32267,6 +32269,7 @@ async function showFieldProvenance(r, f, out) {
       if (seq === provSeq) out.replaceChildren(...lines, provLine("info", text));
     });
     if (seq !== provSeq || !recorded) return;
+    if (byRule) recorded = { ...recorded, settled: true, lines: recorded.placeAt !== void 0 ? recorded.lines.slice(recorded.placeAt) : [], ...recorded.placeAt !== void 0 ? { placeAt: 0 } : {} };
     const sm2c = recorded.settled ? null : parseSm2Cipher(isBinaryString(f.value) ? "" : f.value);
     if (sm2c) {
       const during = callRec.startedAt > 0 && r.time >= callRec.startedAt && (callRec.active || !callRec.stoppedAt || r.time <= callRec.stoppedAt);
@@ -32304,7 +32307,8 @@ async function showFieldProvenance(r, f, out) {
     lines.push(l);
   }
   let lenWarn = null;
-  if (new Set(shapes.map((s) => s.shape.split(" · ")[0])).size > 1 && ![...new Set(vals)].slice(0, 20).every((x) => !isBinaryString(x) && !!parseSm2Cipher(x.trim()))) {
+  const ruleEx = byRule?.map((h) => explained.get(h)).find((x) => !!x);
+  if (new Set(shapes.map((s) => s.shape.split(" · ")[0])).size > 1 && !(ruleEx && vals.every((x) => ruleEx.has(x.trim()))) && ![...new Set(vals)].slice(0, 20).every((x) => !isBinaryString(x) && !!parseSm2Cipher(x.trim()))) {
     lenWarn = provLine("warn", "同一字段有不止一种长度：可能有不止一条写入路径（例如签名后又被包装函数改写、重试时换了值）。每一种都要对到实际发出的请求，再决定用哪一种");
     lines.push(lenWarn);
   }
