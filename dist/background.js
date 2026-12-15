@@ -878,10 +878,11 @@ class CallRecorder {
       const set = async (loc, role) => {
         const pos = { lineNumber: loc.lineNumber, columnNumber: loc.columnNumber ?? 0 };
         const byUrl = !!p.url;
-        const r = byUrl ? await this.send("Debugger.setBreakpointByUrl", { url: p.url, ...pos }) : await this.send("Debugger.setBreakpoint", { location: { scriptId: p.scriptId, ...pos } });
+        const byHash = !byUrl && !!p.hash;
+        const r = byUrl ? await this.send("Debugger.setBreakpointByUrl", { url: p.url, ...pos }) : byHash ? await this.send("Debugger.setBreakpointByUrl", { scriptHash: p.hash, ...pos }) : await this.send("Debugger.setBreakpoint", { location: { scriptId: p.scriptId, ...pos } });
         const id = String(r?.breakpointId ?? "");
         if (!id) return false;
-        this.bps.set(id, { point: index, role, byUrl });
+        this.bps.set(id, { point: index, role, byUrl: byUrl || byHash });
         return true;
       };
       const entryOk = retList.some((r) => same(entry, r)) ? false : await set(entry, "entry").catch(() => false);

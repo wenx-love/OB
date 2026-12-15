@@ -8203,7 +8203,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-78_YzU-w.js",
+          "/assets/decoder-analysis.worker-BDZwjQOG.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -12041,6 +12041,113 @@ function armsAboveIifes(fn) {
 }
 const SYNC_CALLBACK = /* @__PURE__ */ new Set(["forEach", "map", "filter", "reduce", "reduceRight", "some", "every", "find", "findIndex", "findLast", "flatMap", "sort", "replace", "replaceAll", "each", "forOwn", "forIn", "mapValues", "mapKeys", "times"]);
 const LATER_CALLBACK = /* @__PURE__ */ new Set(["then", "catch", "finally", "setTimeout", "setInterval", "setImmediate", "requestAnimationFrame", "requestIdleCallback", "queueMicrotask", "nextTick", "addEventListener", "on", "once", "subscribe", "use", "bind", "debounce", "throttle"]);
+const GLOBAL_OBJECTS = /* @__PURE__ */ new Set(["window", "self", "globalThis", "top", "parent", "frames"]);
+const BUILTIN_GLOBALS = /* @__PURE__ */ new Set([
+  "encodeURIComponent",
+  "decodeURIComponent",
+  "encodeURI",
+  "decodeURI",
+  "escape",
+  "unescape",
+  "parseInt",
+  "parseFloat",
+  "isNaN",
+  "isFinite",
+  "String",
+  "Number",
+  "Boolean",
+  "Object",
+  "Array",
+  "Function",
+  "Symbol",
+  "BigInt",
+  "Date",
+  "RegExp",
+  "Error",
+  "TypeError",
+  "RangeError",
+  "SyntaxError",
+  "JSON",
+  "Math",
+  "Reflect",
+  "Proxy",
+  "Promise",
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "WeakRef",
+  "ArrayBuffer",
+  "DataView",
+  "Uint8Array",
+  "Uint16Array",
+  "Uint32Array",
+  "Int8Array",
+  "Int16Array",
+  "Int32Array",
+  "Float32Array",
+  "Float64Array",
+  "Uint8ClampedArray",
+  "BigInt64Array",
+  "BigUint64Array",
+  "TextEncoder",
+  "TextDecoder",
+  "URL",
+  "URLSearchParams",
+  "FormData",
+  "Headers",
+  "Request",
+  "Response",
+  "Blob",
+  "File",
+  "FileReader",
+  "XMLHttpRequest",
+  "fetch",
+  "setTimeout",
+  "setInterval",
+  "clearTimeout",
+  "clearInterval",
+  "setImmediate",
+  "requestAnimationFrame",
+  "cancelAnimationFrame",
+  "requestIdleCallback",
+  "queueMicrotask",
+  "structuredClone",
+  "atob",
+  "btoa",
+  "alert",
+  "confirm",
+  "prompt",
+  "eval",
+  "require",
+  "define",
+  "Image",
+  "Event",
+  "CustomEvent",
+  "MutationObserver",
+  "Worker",
+  "WebSocket",
+  "getComputedStyle",
+  "open",
+  "close",
+  "postMessage"
+]);
+function globalCallee(site) {
+  const p = site.path;
+  let callee = p.node.callee;
+  for (let i = 0; i < 4; i++) {
+    if (libExports.isSequenceExpression(callee)) callee = callee.expressions[callee.expressions.length - 1];
+    else if (libExports.isParenthesizedExpression(callee)) callee = callee.expression;
+    else if (libExports.isMemberExpression(callee) && (keyOf(callee.property, callee.computed) === "call" || keyOf(callee.property, callee.computed) === "apply")) callee = callee.object;
+    else break;
+  }
+  let name = null;
+  if (libExports.isIdentifier(callee)) name = p.scope.getBinding(callee.name) ? null : callee.name;
+  else if ((libExports.isMemberExpression(callee) || libExports.isOptionalMemberExpression(callee)) && libExports.isIdentifier(callee.object) && GLOBAL_OBJECTS.has(callee.object.name) && !p.scope.getBinding(callee.object.name)) {
+    name = keyOf(callee.property, callee.computed);
+  }
+  return name && name.length >= 3 && /^[A-Za-z_$][\w$]*$/.test(name) && !BUILTIN_GLOBALS.has(name) ? name : null;
+}
 function makeCtx(s) {
   const fns = functionsOf(s.ast);
   const byNode = /* @__PURE__ */ new Map();
@@ -12525,6 +12632,12 @@ function relateAcrossScripts(scripts2) {
   const ctxOfFn = /* @__PURE__ */ new Map();
   for (const c of ctxs) for (const f of c.fns) ctxOfFn.set(f, c);
   const wanted = /* @__PURE__ */ new Map();
+  const unresolved = /* @__PURE__ */ new Map();
+  const noteUnresolved = (site, targets, depth) => {
+    if (targets.length) return;
+    const g2 = globalCallee(site);
+    if (g2 && (unresolved.get(g2) ?? 99) > depth) unresolved.set(g2, depth);
+  };
   const baseName = (u) => u.replace(/[?#].*$/, "").replace(/^.*[\\/]/, "");
   const byName2 = (name, globalOnly) => {
     if (name.length < 3) return [];
@@ -12695,6 +12808,7 @@ function relateAcrossScripts(scripts2) {
     for (const site of scanOf(f.ctx, f.host).sites) {
       if (!before(f, site.node.start, site.node.end)) continue;
       const { targets, name } = targetsAt(f.ctx, site);
+      noteUnresolved(site, targets, 1);
       const sure = site.arms.every((a) => f.offset >= a.start && f.offset <= a.end);
       for (const tg of targets) {
         offer(tg, { frame: f.frame, exact: tg.exact, certain: tg.exact && tg.sync && sure, depth: 1, caller, callCtx: f.ctx, line: site.node.loc?.start.line ?? 0, calledAs: tg.callback ? "" : name, through: [], ...tg.callback ? { callback: tg.callback } : {} });
@@ -12710,6 +12824,7 @@ function relateAcrossScripts(scripts2) {
     const me = displayName(c, fn) || "(匿名函数)";
     for (const site of scanOf(c, fn).sites) {
       const { targets } = targetsAt(c, site);
+      noteUnresolved(site, targets, r.depth + 1);
       for (const tg of targets) {
         if (tg.fn === fn) continue;
         offer(tg, { ...r, exact: r.exact && tg.exact, certain: r.certain && tg.exact && tg.sync && site.arms.length === 0, depth: r.depth + 1, calledAs: "", through: [...r.through, me], callback: void 0 });
@@ -12779,7 +12894,8 @@ function relateAcrossScripts(scripts2) {
     if (last) last.role = "last";
     return out.sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role] || Number(!!b.certain) - Number(!!a.certain) || (a.through?.length ?? 0) - (b.through?.length ?? 0) || (a.frame ?? 99) - (b.frame ?? 99) || b.start - a.start);
   });
-  return { related, wanted: [...wanted.values()] };
+  const globals = [...unresolved].sort((a, b) => a[1] - b[1]).slice(0, 12).map(([n]) => n);
+  return { related, wanted: [...wanted.values()], globals };
 }
 function callbackOf(fn) {
   const par = fn.parentPath;
@@ -23956,7 +24072,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-78_YzU-w.js",
+        "/assets/decoder-analysis.worker-BDZwjQOG.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -24653,6 +24769,141 @@ function pausedScriptListed(scriptId) {
   }
   return sc;
 }
+const tinyParsed = /* @__PURE__ */ new Map();
+const TINY_PARSED_MAX = 4e3;
+const TINY_FETCH_MAX = 200;
+const tinySource = /* @__PURE__ */ new Map();
+const tinyTried = /* @__PURE__ */ new Set();
+const cdpHashOf = /* @__PURE__ */ new Map();
+const CDP_HASH_MAX = 2e4;
+const UNLISTED_MAX = 300;
+const UNLISTED_CHARS = 2e7;
+const unlistedObj = /* @__PURE__ */ new Map();
+const unlistedIdOf = /* @__PURE__ */ new WeakMap();
+function noteScriptParsed(info) {
+  if (info.url || info.scriptLanguage === "WebAssembly") return;
+  const id = String(info.scriptId);
+  if (info.hash) {
+    cdpHashOf.set(id, info.hash);
+    if (cdpHashOf.size > CDP_HASH_MAX) cdpHashOf.delete(cdpHashOf.keys().next().value);
+  }
+  const tiny = typeof info.length === "number" ? info.length < 500 : info.endLine === info.startLine && info.endColumn - info.startColumn < 500;
+  if (!tiny) return;
+  const key2 = (info.hash || id) + ":" + (info.length ?? "");
+  tinyParsed.delete(key2);
+  tinyParsed.set(key2, { scriptId: id, length: info.length ?? 0 });
+  if (tinyParsed.size > TINY_PARSED_MAX) tinyParsed.delete(tinyParsed.keys().next().value);
+}
+function forgetUnlisted() {
+  tinyParsed.clear();
+  tinySource.clear();
+  tinyTried.clear();
+  cdpHashOf.clear();
+  unlistedObj.clear();
+}
+function registerTiny(scriptId, src) {
+  const lines = src.split("\n");
+  const d = { scriptId, url: "", startLine: 0, startColumn: 0, endLine: lines.length - 1, endColumn: lines[lines.length - 1].length, hash: "", isDynamic: true, source: src, analyzed: false };
+  tinySource.delete(scriptId);
+  handleScriptDiscovered(d);
+  return d;
+}
+async function tinySourceOf(scriptId) {
+  const kept = tinySource.get(scriptId);
+  if (kept) return kept;
+  if (retiredScriptIds.has(scriptId) || rtStatus !== "connected" || tinyTried.has(scriptId)) return null;
+  tinyTried.add(scriptId);
+  const epoch = pageLoadId;
+  const src = await fetchScriptSource(scriptId);
+  if (!src || epoch !== pageLoadId || retiredScriptIds.has(scriptId)) return null;
+  tinySource.set(scriptId, src);
+  return src;
+}
+async function fetchTinyScripts(alive) {
+  const todo = [...tinyParsed.values()].reverse().filter((x) => !discoveredScripts.has(x.scriptId) && !tinySource.has(x.scriptId) && !tinyTried.has(x.scriptId)).slice(0, TINY_FETCH_MAX);
+  for (let i = 0; i < todo.length; i += 6) {
+    await Promise.all(todo.slice(i, i + 6).map((x) => tinySourceOf(x.scriptId)));
+    if (!alive()) return false;
+  }
+  return true;
+}
+const isInlineDiscovered = (d) => !!d.url && ((d.startLine ?? 0) > 0 || (d.startColumn ?? 0) > 0);
+function unlistedScriptOf(id, url, src, startLine, startColumn) {
+  const kept = unlistedObj.get(id);
+  if (kept && kept.source === src) return kept;
+  const inline = !!url && (startLine > 0 || startColumn > 0);
+  const sc = { url, source: src, size: src.length, ...url ? {} : { scriptId: id }, ...inline ? { startLine, startColumn } : {} };
+  unlistedObj.set(id, sc);
+  unlistedIdOf.set(sc, id);
+  return sc;
+}
+function unlistedScripts(similar = false) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  let chars = 0;
+  const take = (id, url, src, startLine, startColumn) => {
+    if (out.length >= UNLISTED_MAX || chars + src.length > UNLISTED_CHARS) return;
+    if (!src || src.length > 3e6 || scripts.some((s) => s.url === url && s.source === src)) return;
+    const key2 = url + "\n" + src.length + "\n" + (similar && !url ? src.slice(0, 200) : src.slice(0, 200) + src.slice(-200) + src.length);
+    if (seen.has(key2)) return;
+    seen.add(key2);
+    chars += src.length;
+    out.push(unlistedScriptOf(id, url, src, startLine, startColumn));
+  };
+  const all = [...discoveredScripts.values()];
+  for (let i = all.length - 1; i >= 0; i--) {
+    const d = all[i];
+    if (retiredScriptIds.has(d.scriptId) || typeof d.source !== "string") continue;
+    if (d.url && !isInlineDiscovered(d)) continue;
+    take(d.scriptId, d.url, d.source, d.startLine ?? 0, d.startColumn ?? 0);
+  }
+  for (const [id, src] of [...tinySource].reverse()) if (!discoveredScripts.has(id) && !retiredScriptIds.has(id)) take(id, "", src, 0, 0);
+  return out;
+}
+function adoptScript(sc) {
+  if (scripts.includes(sc)) return sc;
+  const id = unlistedIdOf.get(sc);
+  if (!id) return null;
+  if (!discoveredScripts.has(id)) {
+    const src = tinySource.get(id);
+    if (!src) return null;
+    registerTiny(id, src);
+  }
+  return pausedScriptListed(id);
+}
+async function listFrameScripts(frames, alive) {
+  const todo = [];
+  for (const fr of frames) {
+    const id = String(fr.scriptId ?? "");
+    const url = typeof fr.url === "string" ? fr.url : null;
+    if (!id || todo.some((x) => x.id === id) || url && !/^https?:/.test(url)) continue;
+    if (frameScriptOffset(fr)) continue;
+    todo.push({ id, noUrl: url === "" || url === null && cdpHashOf.has(id) });
+    if (todo.length >= 40) break;
+  }
+  for (const x of todo) {
+    let d = discoveredScripts.get(x.id);
+    if ((!d || typeof d.source !== "string" || !d.source) && x.noUrl) {
+      const src = await tinySourceOf(x.id);
+      if (!alive()) return;
+      if (src && !discoveredScripts.get(x.id)?.source) d = registerTiny(x.id, src);
+      else d = discoveredScripts.get(x.id);
+    }
+    if (d && typeof d.source === "string" && d.source && d.source.length <= 3e6) pausedScriptListed(x.id);
+  }
+}
+function definesGlobal(src, names) {
+  if (!names.length) return false;
+  const alt = "(?:" + names.map((n) => n.replace(/\$/g, "\\$")).join("|") + ")";
+  if (!new RegExp(alt).test(src)) return false;
+  return new RegExp("(?:^|[^\\w$.])function\\s*\\*?\\s*" + alt + "\\s*\\(|(?:^|[^\\w$])(?:window|self|globalThis|top)\\s*(?:\\.\\s*" + alt + `|\\[\\s*["']` + alt + `["']\\s*\\])\\s*=(?!=)|(?:^|[^\\w$.])` + alt + "\\s*=\\s*(?:async\\b\\s*)?(?:function\\b|\\(|[\\w$]+\\s*=>)|(?:^|[^\\w$.])(?:var|let|const)\\s+" + alt + "\\s*=|(?:^|[^\\w$.])class\\s+" + alt + "\\b").test(src);
+}
+function isInlineScript(sc) {
+  return !!sc.url && ((sc.startLine ?? 0) > 0 || (sc.startColumn ?? 0) > 0);
+}
+function pageLine(sc, line) {
+  return isInlineScript(sc) ? line + (sc.startLine ?? 0) : line;
+}
 function selectPausedScript(scriptId) {
   const sc = pausedScriptListed(scriptId);
   if (sc) userPicked = true;
@@ -25182,7 +25433,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-78_YzU-w.js",
+          "/assets/decoder-analysis.worker-BDZwjQOG.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -26643,8 +26894,14 @@ function rejumpAfterFormat(sc) {
 }
 async function jumpToFunction(loc, fromRight = false) {
   const seq = ++jumpSeq;
-  const ds = discoveredScripts.get(loc.scriptId);
-  const sc = ds && typeof ds.source === "string" ? scripts.find((x) => x.url === ds.url && x.source === ds.source) : scripts.find((x) => x.scriptId === loc.scriptId);
+  let ds = discoveredScripts.get(loc.scriptId);
+  let sc = ds && typeof ds.source === "string" ? scripts.find((x) => x.url === ds.url && x.source === ds.source) : scripts.find((x) => x.scriptId === loc.scriptId);
+  if (!sc) {
+    await listFrameScripts([{ scriptId: loc.scriptId, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber }], () => seq === jumpSeq);
+    if (seq !== jumpSeq) return "";
+    ds = discoveredScripts.get(loc.scriptId);
+    sc = ds && typeof ds.source === "string" ? scripts.find((x) => x.url === ds.url && x.source === ds.source) : void 0;
+  }
   if (!sc) return "这个函数所在的脚本不在「文件」列表里（可能是页面动态生成的代码）";
   const sl = ds?.startLine ?? sc.startLine ?? 0;
   const scol = ds?.startColumn ?? sc.startColumn ?? 0;
@@ -27871,6 +28128,13 @@ async function fieldOriginLines(r, f, alive, progress) {
         out.push(provEvidence("这个值原样出现在那次 JSONP 请求的返回内容里：是服务器给的，页面原样带上"));
         return settled2();
       }
+      if (at >= 0 && (isInlineScript(sc) || !sc.url)) {
+        const inline = isInlineScript(sc);
+        out.push(provClick(provHead("ok", "加密方式", inline ? SERVER_HTML + "的内联脚本里（" + pageName(sc.url) + " 第 " + pageLine(sc, lineOf(sc.source, at)) + " 行）" : "页面没有算，是页面运行时生成的一段脚本里写着的（eval 或 new Function 的代码）"), "在代码里定位这个值", spot.jump));
+        out.push(provLine("info", "原文：" + around(sc.source, at)));
+        if (inline) out.push(provEvidence(SERVER_HTML_NOTE));
+        return settled2();
+      }
       out.push(provClick(provHead("ok", "加密方式", "页面没有算，是写死在脚本里的常量（" + spot.text + "，点这里定位）"), "在代码里定位这个值", spot.jump));
       return settled2();
     }
@@ -28141,9 +28405,9 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
     if (!alive()) return null;
     if (cr) addFindings(p.sc, cr.findings);
   }
-  const libs = (wasmOnly ? [] : scripts).filter((sc) => !prepared.some((x) => x.sc === sc) && sc.source.length <= 3e6 && DIGEST_MARK.test(sc.source)).map((sc) => ({ sc, odd: DIGEST_PAIRS.some(([a, b]) => a.test(sc.source) !== b.test(sc.source)) })).sort((a, b) => Number(b.odd) - Number(a.odd)).slice(0, 8).map((x) => x.sc);
+  const libs = (wasmOnly ? [] : [...scripts, ...rtStatus === "connected" ? unlistedScripts(true) : []]).filter((sc) => !prepared.some((x) => x.sc === sc) && sc.source.length <= 3e6 && DIGEST_MARK.test(sc.source)).map((sc) => ({ sc, odd: DIGEST_PAIRS.some(([a, b]) => a.test(sc.source) !== b.test(sc.source)) })).sort((a, b) => Number(b.odd) - Number(a.odd)).slice(0, 8).map((x) => x.sc);
   for (const sc of libs) {
-    if (!cryptoBy.has(codeKey(sc, false, sc.source))) progress("正在核对「" + f.path + "」的加密方式：看 " + shortUrl(sc.url) + " 里摘要算法的常量…");
+    if (!cryptoBy.has(codeKey(sc, false, sc.source))) progress("正在核对「" + f.path + "」的加密方式：看 " + scriptLabel(sc) + " 里摘要算法的常量…");
     const cr = await cryptoOf(sc, false, sc.source);
     if (!alive()) return null;
     if (cr) addFindings(sc, cr.findings);
@@ -28261,7 +28525,7 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
   const own2 = new Set(prepared.filter((x) => x.writers.length).map((x) => x.sc));
   const calledByWriter = (name) => prepared.some((x) => x.writers.length > 0 && new RegExp("(^|[^\\w$.])" + name.replace(/[$]/g, "\\$") + "\\s*\\(").test(x.code));
   for (const sc of checked) {
-    progress("正在核对「" + f.path + "」的加密方式：" + shortUrl(sc.url) + " 里的摘要函数用固定输入核对（只读）…");
+    progress("正在核对「" + f.path + "」的加密方式：" + scriptLabel(sc) + " 里的摘要函数用固定输入核对（只读）…");
     const vectors = await digestVectorsOf(sc);
     if (!alive()) return null;
     for (const cv of vectors) {
@@ -28270,12 +28534,12 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
       const hit = cv.result === "different" && cv.got ? mine.find((k) => variantMatches(k, "abc", cv.got)) : void 0;
       const known = (findingsOf.get(sc) ?? []).some((x) => x.algo === cv.algo);
       const say2 = cv.result === "standard" ? provEvidence : (t) => provLine("warn", t);
-      out.push(say2(shortUrl(sc.url) + " 里的 " + cv.label + ' 在页面里用固定输入 "abc" 核对过：' + (cv.result === "standard" ? "与标准 " + cv.algo + " 相同（这个字段是不是它算的，要在写入位置下断点看）" : "结果是 " + (cv.got ?? "") + "，与标准 " + cv.algo + " 不同。" + (hit ? "改的地方是：" + hit.changes.join("；") + "——把标准实现的这几个常量换掉，本地算出的结果与页面的相同，别处没改" : mine.length ? "脚本里与标准不同的常量（" + mine.flatMap((k) => k.changes ?? []).slice(0, 4).join("；") + "）换进标准实现后，本地算出的结果与页面的仍然不同：别处也改了，改了哪里不确定" : known ? "脚本里认出的 " + cv.algo + " 常量都与标准相同，改的不是这些常量（移位、轮函数、填充或输出的写法），改了哪里不确定" : "脚本里没认出它的常量表（可能是运行时算出来的），改了哪里不确定"))));
+      out.push(say2(scriptLabel(sc) + " 里的 " + cv.label + ' 在页面里用固定输入 "abc" 核对过：' + (cv.result === "standard" ? "与标准 " + cv.algo + " 相同（这个字段是不是它算的，要在写入位置下断点看）" : "结果是 " + (cv.got ?? "") + "，与标准 " + cv.algo + " 不同。" + (hit ? "改的地方是：" + hit.changes.join("；") + "——把标准实现的这几个常量换掉，本地算出的结果与页面的相同，别处没改" : mine.length ? "脚本里与标准不同的常量（" + mine.flatMap((k) => k.changes ?? []).slice(0, 4).join("；") + "）换进标准实现后，本地算出的结果与页面的仍然不同：别处也改了，改了哪里不确定" : known ? "脚本里认出的 " + cv.algo + " 常量都与标准相同，改的不是这些常量（移位、轮函数、填充或输出的写法），改了哪里不确定" : "脚本里没认出它的常量表（可能是运行时算出来的），改了哪里不确定"))));
     }
   }
   for (const x of modified.slice(0, 4)) {
     if (cryptoVectorsFor(x.sc).some((cv) => cv.algo === x.f.algo && cv.result !== "failed")) continue;
-    out.push(provLine("warn", shortUrl(x.sc.url) + " 里像 " + x.f.algo + " 的" + x.f.part + "有 " + x.f.modified.length + " 个与标准不同：" + x.f.modified.slice(0, 3).map((m) => "0x" + m.expected.toString(16).padStart(8, "0") + " 写成了 0x" + m.found.toString(16).padStart(8, "0")).join("、") + "（没能在页面里用固定输入核对：改的是不是只有这几处不确定）"));
+    out.push(provLine("warn", scriptLabel(x.sc) + " 里像 " + x.f.algo + " 的" + x.f.part + "有 " + x.f.modified.length + " 个与标准不同：" + x.f.modified.slice(0, 3).map((m) => "0x" + m.expected.toString(16).padStart(8, "0") + " 写成了 0x" + m.found.toString(16).padStart(8, "0")).join("、") + "（没能在页面里用固定输入核对：改的是不是只有这几处不确定）"));
   }
   return out;
 }
@@ -28329,10 +28593,15 @@ let traceSeedsFor = null;
 let hookSeedsKept = null;
 const recKey = (sc, d, bodyStart) => (/^https?:/.test(sc.url) ? sc.url : "id:" + d.scriptId) + "#" + bodyStart;
 const nestedIn = (b, a) => a.in !== void 0 && a.out !== void 0 && b.in !== void 0 && b.out !== void 0 && a.in < b.in && b.out < a.out;
+function pointWhere(sc, d) {
+  if (/^https?:/.test(sc.url)) return { url: sc.url };
+  const hash = sc.url ? void 0 : cdpHashOf.get(d.scriptId);
+  return hash ? { hash } : {};
+}
 function tracedPoint(sc, d, fn, label) {
   const start = cdpPosOf(sc, fn.bodyStart, d), end = cdpPosOf(sc, fn.end, d);
   if (!start || !end) return null;
-  return { key: recKey(sc, d, fn.bodyStart), point: { label, kind: "traced", what: "fn", scriptId: d.scriptId, .../^https?:/.test(sc.url) ? { url: sc.url } : {}, start, end, ...fn.callees.length ? { resolve: fn.callees } : {} } };
+  return { key: recKey(sc, d, fn.bodyStart), point: { label, kind: "traced", what: "fn", scriptId: d.scriptId, ...pointWhere(sc, d), start, end, ...fn.callees.length ? { resolve: fn.callees } : {} } };
 }
 function onCallRecordResponse(msg) {
   if (msg?.type === "call-record-add-response") {
@@ -28379,6 +28648,8 @@ async function onCallFound(index, found, tried) {
   if (!meta) return;
   meta.resolved = { found: found.length, tried };
   if (meta.depth < 0 || meta.depth >= TRACE_DEPTH_MAX || !found.length) return;
+  await listFrameScripts(found, () => recPoints[index] === meta);
+  if (recPoints[index] !== meta) return;
   const bySc = /* @__PURE__ */ new Map();
   for (const fd of found) {
     const at = frameScriptOffset(fd);
@@ -28425,6 +28696,7 @@ async function onClimbed(points) {
     callRec.climbed++;
   }
   updateCallRecBar();
+  await listFrameScripts(points.map((c) => ({ ...c.fn ?? { scriptId: c.scriptId, lineNumber: c.lineNumber, columnNumber: c.columnNumber }, url: c.url })), () => true);
   for (const c of points) {
     const at = frameScriptOffset(c.fn ?? { scriptId: c.scriptId, lineNumber: c.lineNumber, columnNumber: c.columnNumber });
     if (!at || at.sc.source.length > 3e6) continue;
@@ -28532,6 +28804,7 @@ async function seedFromNative(row) {
   if (!field) return;
   const sf = traceSeedsFor;
   if (sf && sf.field.toLowerCase() === field.toLowerCase() && sf.seeds.length) return;
+  await listFrameScripts(row.what === "cookie" ? row.frames.slice(0, 2) : row.frames.slice(0, 1), () => callRec.active);
   for (const fr of row.what === "cookie" ? row.frames.slice(0, 2) : row.frames.slice(0, 1)) {
     const at = frameScriptOffset(fr);
     if (!at || at.sc.source.length > 3e6) continue;
@@ -28985,7 +29258,7 @@ async function startCallRecording() {
         if (!start || !end) continue;
         const fn = e.kind === "named" ? inner?.[named.indexOf(e)] ?? null : null;
         const resolve = fn && fn.bodyStart === e.bodyStart && fn.callees.length ? { resolve: fn.callees } : {};
-        points.push({ key: recKey(sc, d, e.bodyStart), depth: e.kind === "named" ? 1 : -1, point: { label: e.label + "（" + shortUrl(sc.url) + "）", kind: e.kind, what: e.what, scriptId: d.scriptId, .../^https?:/.test(sc.url) ? { url: sc.url } : {}, start, end, ...resolve } });
+        points.push({ key: recKey(sc, d, e.bodyStart), depth: e.kind === "named" ? 1 : -1, point: { label: e.label + "（" + scriptLabel(sc) + "）", kind: e.kind, what: e.what, scriptId: d.scriptId, ...pointWhere(sc, d), start, end, ...resolve } });
       }
     }
     const shapes = [];
@@ -29008,7 +29281,7 @@ async function startCallRecording() {
         const start = cdpPosOf(sc, c.bodyStart, d), end = cdpPosOf(sc, c.end, d);
         if (!start || !end) continue;
         knownKeys.add(k);
-        shapes.push({ key: k, depth: -1, score: c.score, point: { label: c.label + "（" + shortUrl(sc.url) + "）", kind: "shape", what: "fn", scriptId: d.scriptId, .../^https?:/.test(sc.url) ? { url: sc.url } : {}, start, end } });
+        shapes.push({ key: k, depth: -1, score: c.score, point: { label: c.label + "（" + scriptLabel(sc) + "）", kind: "shape", what: "fn", scriptId: d.scriptId, ...pointWhere(sc, d), start, end } });
       }
     }
     shapes.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
@@ -30150,7 +30423,7 @@ function chainFrame(c, texts, bytes) {
   if (user) while (k < c.frames.length && k < user.frames.length && same2(c.frames[k], user.frames[k])) k++;
   return c.frames[Math.min(Math.max(1, k), c.frames.length - 1)];
 }
-const scriptLabel = (sc) => sc.url ? shortUrl(sc.url) : "没有地址的脚本（eval 之类生成的，" + sc.source.length.toLocaleString() + " 个字符）";
+const scriptLabel = (sc) => sc.url ? shortUrl(sc.url) + (isInlineScript(sc) ? "（内联脚本）" : "") : (sc.scriptId ? "VM" + sc.scriptId + "（eval 之类生成的，" : "没有地址的脚本（eval 之类生成的，") + sc.source.length.toLocaleString() + " 个字符）";
 function frameSpot(fr) {
   const fn = fr.functionName || "(匿名函数)";
   const at = frameScriptOffset(fr);
@@ -30171,7 +30444,7 @@ function frameSpot(fr) {
   const ln = lineForOffset(starts, at.offset);
   const ls = ln >= 0 ? starts[ln] : 0;
   const le = ln >= 0 && ln + 1 < starts.length ? starts[ln + 1] : sc.source.length;
-  return { text: scriptLabel(sc) + " 第 " + (ln + 1) + " 行" + (le - ls > 500 ? "第 " + (at.offset - ls + 1) + " 列" : "") + " · " + fn, code: sc.source.slice(at.offset, at.offset + 160).replace(/\s+/g, " ") };
+  return { text: scriptLabel(sc) + " 第 " + pageLine(sc, ln + 1) + " 行" + (le - ls > 500 ? "第 " + (at.offset - ls + 1) + " 列" : "") + " · " + fn, code: sc.source.slice(at.offset, at.offset + 160).replace(/\s+/g, " ") };
 }
 const jumpToFrame = (fr) => {
   void jumpToFunction({ scriptId: fr.scriptId, lineNumber: fr.lineNumber, columnNumber: fr.columnNumber }, true).then((why) => {
@@ -31952,6 +32225,10 @@ async function showFieldProvenance(r, f, out) {
     lines.push(...nat.lines);
     out.replaceChildren(...lines, provLine("info", "正在找写「" + f.path + "」的位置…"));
   }
+  if (rtStatus === "connected") {
+    await listFrameScripts([...r.frames, ...recorded?.frames ?? [], ...pauseTrail.filter((p) => p.time <= r.time).flatMap((p) => p.frames)], () => seq === provSeq);
+    if (seq !== provSeq) return;
+  }
   const byScript = /* @__PURE__ */ new Map();
   r.frames.forEach((fr, i) => {
     const at = frameScriptOffset(fr);
@@ -31979,6 +32256,12 @@ async function showFieldProvenance(r, f, out) {
       pausedAt.set(at.sc, list2);
     }
   }
+  const relLabel = (p) => scriptLabel(p.sc) + (isInlineScript(p.sc) ? "@" + (p.sc.startLine ?? 0) + ":" + (p.sc.startColumn ?? 0) : "") + (p.restored ? " 还原后" : " ");
+  const callAtText = (label2, line) => {
+    const p = prepared.find((x) => relLabel(x) === label2);
+    if (!p) return label2 + "第 " + line + " 行";
+    return scriptLabel(p.sc) + (p.restored ? " 还原后第 " + line : " 第 " + pageLine(p.sc, line ?? 0)) + " 行";
+  };
   const prepared = [];
   const progress = (text) => {
     out.replaceChildren(...lines.slice(0, headEnd), provLine("info", text));
@@ -32096,13 +32379,13 @@ async function showFieldProvenance(r, f, out) {
   for (const [sc, e] of firstScripts) if (!await prepare(sc, e.scriptId, e.stack, false)) return;
   const relate = async (wantTargets = false) => {
     if (!wantTargets && prepared.every((p) => p.writers.length === 0)) return { related: prepared.map(() => []), wanted: [] };
-    const list2 = prepared.map((p) => ({ label: scriptLabel(p.sc) + (p.restored ? " 还原后" : " "), url: p.sc.url, code: p.code, stack: p.stack }));
+    const list2 = prepared.map((p) => ({ label: relLabel(p), url: p.sc.url, code: p.code, stack: p.stack }));
     progress("正在按这次请求的调用栈核对找到的写入位置…");
     const got = await localTry({ job: "relate-writers", scripts: list2, field: f.field, header: f.where === "header", cookie: f.where === "cookie" }, "field", "字段溯源：按调用栈给写入位置分类时出错");
     if (seq !== provSeq) return null;
     return got ?? { related: prepared.map((x) => x.writers.map((w) => ({ ...w, role: "elsewhere", frame: null }))), wanted: [] };
   };
-  const candidates = () => scripts.filter((sc) => !prepared.some((p) => p.sc === sc) && mayWriteField(sc, f.field, f.where === "header"));
+  const candidates = () => [...scripts, ...rtStatus === "connected" ? unlistedScripts() : []].filter((sc) => !prepared.some((p) => p.sc === sc) && mayWriteField(sc, f.field, f.where === "header"));
   let res;
   {
     const got = await relate(byScript.size > 0 && prepared.every((p) => p.writers.length === 0) && candidates().length > PROV_EXTRA_MAX);
@@ -32122,8 +32405,9 @@ async function showFieldProvenance(r, f, out) {
     const rank = (sc) => byScript.has(sc) ? 0 : res.wanted.length && definesWanted(sc, res.wanted) ? 1 : 2;
     const ranked = withField.map((sc) => ({ sc, r: rank(sc) })).sort((a, b) => a.r - b.r).map((x) => x.sc);
     skipped = Math.max(0, ranked.length - extraLeft);
-    if (!await startViews(ranked.slice(0, extraLeft))) return;
-    for (const sc of ranked.slice(0, extraLeft)) {
+    const pick2 = ranked.slice(0, extraLeft).map(adoptScript).filter((sc) => !!sc);
+    if (!await startViews(pick2)) return;
+    for (const sc of pick2) {
       if (!await more(sc)) return;
       extraLeft--;
     }
@@ -32144,6 +32428,31 @@ async function showFieldProvenance(r, f, out) {
         if (!got) return;
         res = got;
       }
+    }
+  }
+  if (byScript.size > 0 && rtStatus === "connected") {
+    let left = 3;
+    for (let round = 0; round < 3 && left > 0 && res.globals?.length; round++) {
+      const names = res.globals;
+      const defined = (list2) => list2.filter((sc) => !prepared.some((p) => p.sc === sc) && sc.source.length <= 3e6 && definesGlobal(sc.source, names));
+      let defs = defined([...scripts, ...unlistedScripts()]);
+      if (!defs.length) {
+        progress("正在找定义 " + names.slice(0, 3).join("、") + " 的脚本…");
+        if (!await fetchTinyScripts(() => seq === provSeq)) return;
+        defs = defined(unlistedScripts());
+      }
+      const writes = (sc) => mayWriteField(sc, f.field, f.where === "header");
+      const strict = confirmed2();
+      const pick2 = defs.filter((sc) => !strict || writes(sc)).sort((a, b) => Number(writes(b)) - Number(writes(a))).slice(0, Math.min(2, left)).map(adoptScript).filter((sc) => !!sc && !prepared.some((p) => p.sc === sc));
+      if (!pick2.length) break;
+      if (!await startViews(pick2)) return;
+      for (const sc of pick2) {
+        if (!await prepare(sc, liveScriptId(sc) ?? "", [], true)) return;
+        left--;
+      }
+      const got = await relate();
+      if (!got) return;
+      res = got;
     }
   }
   if (seq !== provSeq) return;
@@ -32205,7 +32514,7 @@ async function showFieldProvenance(r, f, out) {
     row.className = "req-writer role-" + x.w.role;
     const tag = document.createElement("span");
     tag.className = "req-tag" + (x.w.role === "elsewhere" || x.w.role === "after-call" ? " lib" : "");
-    const calledBy = x.w.role === "called-before" ? (x.w.certain ? "" : "（静态推断）") + "（帧 #" + x.w.frame + " " + (x.w.via || "(匿名函数)") + (x.w.through?.length ? "，经 " + x.w.through.join(" → ") + " 调到这里" : "") + (x.w.callScript ? "，在 " + x.w.callScript + "第 " + x.w.callLine + " 行" : "") + (x.w.calledAs ? "，调用时用的名字是 " + x.w.calledAs : "") + (x.w.callbackOf ? "，是它传给 " + x.w.callbackOf + " 的回调" : "") + "）" : x.w.role === "used" ? "（静态推断）（帧 #" + x.w.frame + " " + (x.w.via || "(匿名函数)") + " 用到了 " + x.w.object + "）" : null;
+    const calledBy = x.w.role === "called-before" ? (x.w.certain ? "" : "（静态推断）") + "（帧 #" + x.w.frame + " " + (x.w.via || "(匿名函数)") + (x.w.through?.length ? "，经 " + x.w.through.join(" → ") + " 调到这里" : "") + (x.w.callScript ? "，在 " + callAtText(x.w.callScript, x.w.callLine) : "") + (x.w.calledAs ? "，调用时用的名字是 " + x.w.calledAs : "") + (x.w.callbackOf ? "，是它传给 " + x.w.callbackOf + " 的回调" : "") + "）" : x.w.role === "used" ? "（静态推断）（帧 #" + x.w.frame + " " + (x.w.via || "(匿名函数)") + " 用到了 " + x.w.object + "）" : null;
     tag.textContent = ROLE_TEXT[x.w.role] + (calledBy !== null ? calledBy : x.w.role === "callback" ? "（传给 " + (x.w.via || "别的函数") + "，发请求前执行完已返回）" : x.w.frame !== null && x.w.role !== "last" && x.w.role !== "elsewhere" ? "（帧 #" + x.w.frame + (x.w.via ? " " + x.w.via : "") + "）" : x.w.role === "last" ? "（帧 #" + x.w.frame + "）" : "");
     if (ROLE_TIP[x.w.role]) tag.title = ROLE_TIP[x.w.role];
     if (x.rec === "line" && x.w.role !== "last" && x.w.role !== "on-stack") {
@@ -32224,7 +32533,7 @@ async function showFieldProvenance(r, f, out) {
     const loc = document.createElement("span");
     loc.className = "req-loc";
     const rawCol = x.restored ? 0 : x.w.start - (lineStartsOfScript(x.sc)[x.w.line - 1] ?? 0);
-    loc.textContent = scriptLabel(x.sc) + (x.restored ? " 还原后第 " : " 第 ") + x.w.line + " 行" + (rawCol >= 200 ? "第 " + (rawCol + 1) + " 列" : "") + (x.w.fn ? " · " + (x.w.fn.name || "(匿名函数)") : " · 顶层") + (x.w.keyVar ? " · 字段名写的是变量 " + x.w.keyVar.name + "（声明时是 " + JSON.stringify(x.w.keyVar.value) + "）" : "");
+    loc.textContent = scriptLabel(x.sc) + (x.restored ? " 还原后第 " + x.w.line : " 第 " + pageLine(x.sc, x.w.line)) + " 行" + (rawCol >= 200 ? "第 " + (rawCol + 1) + " 列" : "") + (x.w.fn ? " · " + (x.w.fn.name || "(匿名函数)") : " · 顶层") + (x.w.keyVar ? " · 字段名写的是变量 " + x.w.keyVar.name + "（声明时是 " + JSON.stringify(x.w.keyVar.value) + "）" : "");
     const code = document.createElement("code");
     code.className = "req-writer-code";
     code.textContent = x.w.text;
@@ -32548,7 +32857,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-78_YzU-w.js",
+        "/assets/decoder-analysis.worker-BDZwjQOG.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
@@ -32765,7 +33074,7 @@ async function localDecrypt(value, list2, skip, alive, progress, kind = "decrypt
 function codeSpot(sc, code, offset, restored) {
   const line = code.slice(0, offset).split("\n").length;
   return {
-    text: shortUrl(sc.url) + (restored ? " 还原后第 " : " 第 ") + line + " 行",
+    text: (sc.url && !isInlineScript(sc) ? shortUrl(sc.url) : scriptLabel(sc)) + (restored ? " 还原后第 " + line : " 第 " + pageLine(sc, line)) + " 行",
     jump: () => {
       const pm = restoredPosOf.get(sc);
       const o = restored && pm ? mapRange(pm, "gen-to-input", offset, offset + 1, sc.source)?.start ?? -1 : offset;
@@ -34718,7 +35027,7 @@ function runtimeOf(sc) {
   return [...discoveredScripts.values()].find((d) => !retiredScriptIds.has(d.scriptId) && d.url === sc.url && d.source === sc.source);
 }
 function bpOffset(sc, b, d, starts) {
-  if (b.url ? b.url !== sc.url : b.scriptHash ? !d || d.hash !== b.scriptHash : !d || d.scriptId !== b.scriptId) return -1;
+  if (b.url ? b.url !== sc.url : b.scriptHash ? !d || cdpHashOf.get(d.scriptId) !== b.scriptHash : !d || d.scriptId !== b.scriptId) return -1;
   const sl = d?.startLine ?? sc.startLine ?? 0;
   const scol = d?.startColumn ?? sc.startColumn ?? 0;
   const rl = b.lineNumber - sl;
@@ -34790,7 +35099,8 @@ async function setBreakpointAtLine(pre, ln) {
     setStatus("这个脚本不在当前页面里（刷新前的旧文件或历史记录），下不了断点");
     return;
   }
-  const target = byUrl ? { url: sc.url } : d.hash ? { scriptHash: d.hash } : { scriptId: d.scriptId };
+  const ch = !byUrl && d ? cdpHashOf.get(d.scriptId) : void 0;
+  const target = byUrl ? { url: sc.url } : ch ? { scriptHash: ch } : { scriptId: d.scriptId };
   const r = await bpRequest({ type: "debugger-set-breakpoint", ...target, lineNumber, columnNumber });
   const where = (sc.url ? shortUrl(sc.url) : "动态脚本") + " 第 " + (ln + 1) + " 行";
   if (!r.ok || !r.data?.breakpointId) {
@@ -34800,10 +35110,10 @@ async function setBreakpointAtLine(pre, ln) {
     return;
   }
   const loc = r.data.location && (!d || r.data.location.scriptId === d.scriptId) ? r.data.location : null;
-  userBreakpoints.push({ id: String(r.data.breakpointId), url: byUrl ? sc.url : "", scriptHash: !byUrl && d?.hash ? d.hash : "", scriptId: d?.scriptId ?? "", lineNumber: loc ? loc.lineNumber : lineNumber, columnNumber: loc ? loc.columnNumber : columnNumber });
+  userBreakpoints.push({ id: String(r.data.breakpointId), url: byUrl ? sc.url : "", scriptHash: ch ?? "", scriptId: d?.scriptId ?? "", lineNumber: loc ? loc.lineNumber : lineNumber, columnNumber: loc ? loc.columnNumber : columnNumber });
   markBreakpointRows(activeScript);
   setStatus("已下断点：" + where + "。页面运行到这里会暂停，插件自动分析这一处（这个断点在「源代码」的断点列表里看不到，右键行号放开）");
-  rtLog("info", "已下断点：" + where + (byUrl ? "（按地址，刷新页面后仍有效）" : "（按脚本内容）"));
+  rtLog("info", "已下断点：" + where + (byUrl ? "（按地址，刷新页面后仍有效）" : ch ? "（按脚本内容）" : "（按脚本编号）"));
 }
 async function removeBreakpointsAtLine(pre, ln) {
   const sc = activeScript;
@@ -35594,6 +35904,7 @@ function handleDebuggerEvent(msg) {
       break;
     }
     case "script-parsed": {
+      noteScriptParsed(ev.info);
       const url = ev.info.url ? ev.info.url.split("/").pop() || ev.info.url : "(inline)";
       rtLog("event", `脚本已解析: [${ev.info.scriptId}] ${url}`);
       break;
@@ -36171,6 +36482,7 @@ function handlePageReset(reason) {
   updateCallRecBar();
   cryptoVectorsBy.clear();
   for (const id of discoveredScripts.keys()) retiredScriptIds.add(id);
+  forgetUnlisted();
   manualPanel?.onPageReset();
   vmPanel?.onPageReset();
   wasmPanel?.onPageReset();

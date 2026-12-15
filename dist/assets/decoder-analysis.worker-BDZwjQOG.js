@@ -52923,7 +52923,7 @@ const SKIP = /* @__PURE__ */ new Set([
   "$",
   "jQuery"
 ]);
-const GLOBAL_OBJECTS = /* @__PURE__ */ new Set(["window", "self", "globalThis", "top", "parent", "frames"]);
+const GLOBAL_OBJECTS$1 = /* @__PURE__ */ new Set(["window", "self", "globalThis", "top", "parent", "frames"]);
 function hasDirectEval(block, cache2) {
   let r = cache2.get(block);
   if (r !== void 0) return r;
@@ -53019,7 +53019,7 @@ function writtenGlobals(ast, depth = 0) {
     for (const name of Object.keys(ids)) if (!p.scope.getBinding(name)) out.add(name);
   };
   const memberOfGlobal = (n) => {
-    if (!libExports$2.isMemberExpression(n) || !libExports$2.isIdentifier(n.object) || !GLOBAL_OBJECTS.has(n.object.name)) return;
+    if (!libExports$2.isMemberExpression(n) || !libExports$2.isIdentifier(n.object) || !GLOBAL_OBJECTS$1.has(n.object.name)) return;
     if (!n.computed && libExports$2.isIdentifier(n.property)) out.add(n.property.name);
     else if (libExports$2.isStringLiteral(n.property)) out.add(n.property.value);
   };
@@ -60515,6 +60515,113 @@ function armsAboveIifes(fn) {
 }
 const SYNC_CALLBACK = /* @__PURE__ */ new Set(["forEach", "map", "filter", "reduce", "reduceRight", "some", "every", "find", "findIndex", "findLast", "flatMap", "sort", "replace", "replaceAll", "each", "forOwn", "forIn", "mapValues", "mapKeys", "times"]);
 const LATER_CALLBACK = /* @__PURE__ */ new Set(["then", "catch", "finally", "setTimeout", "setInterval", "setImmediate", "requestAnimationFrame", "requestIdleCallback", "queueMicrotask", "nextTick", "addEventListener", "on", "once", "subscribe", "use", "bind", "debounce", "throttle"]);
+const GLOBAL_OBJECTS = /* @__PURE__ */ new Set(["window", "self", "globalThis", "top", "parent", "frames"]);
+const BUILTIN_GLOBALS = /* @__PURE__ */ new Set([
+  "encodeURIComponent",
+  "decodeURIComponent",
+  "encodeURI",
+  "decodeURI",
+  "escape",
+  "unescape",
+  "parseInt",
+  "parseFloat",
+  "isNaN",
+  "isFinite",
+  "String",
+  "Number",
+  "Boolean",
+  "Object",
+  "Array",
+  "Function",
+  "Symbol",
+  "BigInt",
+  "Date",
+  "RegExp",
+  "Error",
+  "TypeError",
+  "RangeError",
+  "SyntaxError",
+  "JSON",
+  "Math",
+  "Reflect",
+  "Proxy",
+  "Promise",
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "WeakRef",
+  "ArrayBuffer",
+  "DataView",
+  "Uint8Array",
+  "Uint16Array",
+  "Uint32Array",
+  "Int8Array",
+  "Int16Array",
+  "Int32Array",
+  "Float32Array",
+  "Float64Array",
+  "Uint8ClampedArray",
+  "BigInt64Array",
+  "BigUint64Array",
+  "TextEncoder",
+  "TextDecoder",
+  "URL",
+  "URLSearchParams",
+  "FormData",
+  "Headers",
+  "Request",
+  "Response",
+  "Blob",
+  "File",
+  "FileReader",
+  "XMLHttpRequest",
+  "fetch",
+  "setTimeout",
+  "setInterval",
+  "clearTimeout",
+  "clearInterval",
+  "setImmediate",
+  "requestAnimationFrame",
+  "cancelAnimationFrame",
+  "requestIdleCallback",
+  "queueMicrotask",
+  "structuredClone",
+  "atob",
+  "btoa",
+  "alert",
+  "confirm",
+  "prompt",
+  "eval",
+  "require",
+  "define",
+  "Image",
+  "Event",
+  "CustomEvent",
+  "MutationObserver",
+  "Worker",
+  "WebSocket",
+  "getComputedStyle",
+  "open",
+  "close",
+  "postMessage"
+]);
+function globalCallee(site) {
+  const p = site.path;
+  let callee = p.node.callee;
+  for (let i = 0; i < 4; i++) {
+    if (libExports$2.isSequenceExpression(callee)) callee = callee.expressions[callee.expressions.length - 1];
+    else if (libExports$2.isParenthesizedExpression(callee)) callee = callee.expression;
+    else if (libExports$2.isMemberExpression(callee) && (keyOf(callee.property, callee.computed) === "call" || keyOf(callee.property, callee.computed) === "apply")) callee = callee.object;
+    else break;
+  }
+  let name = null;
+  if (libExports$2.isIdentifier(callee)) name = p.scope.getBinding(callee.name) ? null : callee.name;
+  else if ((libExports$2.isMemberExpression(callee) || libExports$2.isOptionalMemberExpression(callee)) && libExports$2.isIdentifier(callee.object) && GLOBAL_OBJECTS.has(callee.object.name) && !p.scope.getBinding(callee.object.name)) {
+    name = keyOf(callee.property, callee.computed);
+  }
+  return name && name.length >= 3 && /^[A-Za-z_$][\w$]*$/.test(name) && !BUILTIN_GLOBALS.has(name) ? name : null;
+}
 function makeCtx(s) {
   const fns = functionsOf(s.ast);
   const byNode = /* @__PURE__ */ new Map();
@@ -60999,6 +61106,12 @@ function relateAcrossScripts(scripts) {
   const ctxOfFn = /* @__PURE__ */ new Map();
   for (const c of ctxs) for (const f of c.fns) ctxOfFn.set(f, c);
   const wanted = /* @__PURE__ */ new Map();
+  const unresolved = /* @__PURE__ */ new Map();
+  const noteUnresolved = (site, targets, depth) => {
+    if (targets.length) return;
+    const g = globalCallee(site);
+    if (g && (unresolved.get(g) ?? 99) > depth) unresolved.set(g, depth);
+  };
   const baseName = (u) => u.replace(/[?#].*$/, "").replace(/^.*[\\/]/, "");
   const byName = (name, globalOnly) => {
     if (name.length < 3) return [];
@@ -61169,6 +61282,7 @@ function relateAcrossScripts(scripts) {
     for (const site of scanOf(f.ctx, f.host).sites) {
       if (!before(f, site.node.start, site.node.end)) continue;
       const { targets, name } = targetsAt(f.ctx, site);
+      noteUnresolved(site, targets, 1);
       const sure = site.arms.every((a) => f.offset >= a.start && f.offset <= a.end);
       for (const tg of targets) {
         offer(tg, { frame: f.frame, exact: tg.exact, certain: tg.exact && tg.sync && sure, depth: 1, caller, callCtx: f.ctx, line: site.node.loc?.start.line ?? 0, calledAs: tg.callback ? "" : name, through: [], ...tg.callback ? { callback: tg.callback } : {} });
@@ -61184,6 +61298,7 @@ function relateAcrossScripts(scripts) {
     const me = displayName(c, fn) || "(匿名函数)";
     for (const site of scanOf(c, fn).sites) {
       const { targets } = targetsAt(c, site);
+      noteUnresolved(site, targets, r.depth + 1);
       for (const tg of targets) {
         if (tg.fn === fn) continue;
         offer(tg, { ...r, exact: r.exact && tg.exact, certain: r.certain && tg.exact && tg.sync && site.arms.length === 0, depth: r.depth + 1, calledAs: "", through: [...r.through, me], callback: void 0 });
@@ -61253,7 +61368,8 @@ function relateAcrossScripts(scripts) {
     if (last) last.role = "last";
     return out.sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role] || Number(!!b.certain) - Number(!!a.certain) || (a.through?.length ?? 0) - (b.through?.length ?? 0) || (a.frame ?? 99) - (b.frame ?? 99) || b.start - a.start);
   });
-  return { related, wanted: [...wanted.values()] };
+  const globals = [...unresolved].sort((a, b) => a[1] - b[1]).slice(0, 12).map(([n]) => n);
+  return { related, wanted: [...wanted.values()], globals };
 }
 function callbackOf(fn) {
   const par = fn.parentPath;
