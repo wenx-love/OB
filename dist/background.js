@@ -312,7 +312,49 @@ const HEAP_SOFT_MB = 600;
 const HEAP_HARD_MB = 1500;
 const READ_URL = "ob-recover-read.js";
 const readFn = (fn) => fn + "\n//# sourceURL=" + READ_URL + "\n";
-const OBJECT_READER = 'function(){function by(v,L){if(!v||typeof v!=="object")return null;if(!L)L=1/0;if(v.ciphertext&&v.ciphertext.words)v=v.ciphertext;var X="0123456789abcdef",w=v.words,n=v.sigBytes,s="",i,b,u;if(w&&typeof n==="number"&&typeof w.length==="number"&&n>=0&&n<=w.length*4){if(n>L)return null;for(i=0;i<n&&i<65536;i++){b=(w[i>>>2]>>>(24-(i%4)*8))&255;s+=X[b>>4]+X[b&15]}return s}if(typeof v.byteLength==="number"){if(v.byteLength>L)return null;u=v.buffer?new Uint8Array(v.buffer,v.byteOffset||0,v.byteLength):new Uint8Array(v);n=u.length;for(i=0;i<n&&i<65536;i++){b=u[i]&255;s+=X[b>>4]+X[b&15]}return s}if(typeof v.length==="number"&&v.length>0&&v.length<=65536&&v.length<=L&&typeof v[0]==="number"){for(i=0;i<v.length;i++){b=v[i];if(!(b>=0&&b<=255&&(b|0)===b))return null}n=v.length;for(i=0;i<n&&i<65536;i++){b=v[i]&255;s+=X[b>>4]+X[b&15]}return s}return null}function bn(v){if(!v||typeof v!=="object")return null;var a=null,n=0,w=0;if(typeof v.t==="number"&&typeof v.s==="number"&&typeof v.DB==="number"){if(v.s!==0)return null;a=Array.isArray(v.data)?v.data:v;n=v.t;w=v.DB}else if(Array.isArray(v.words)&&typeof v.negative==="number"&&typeof v.length==="number"){if(v.negative!==0||v.red)return null;a=v.words;n=v.length;w=26}else if(Array.isArray(v.digits)&&typeof v.isNeg==="boolean"){if(v.isNeg)return null;a=v.digits;n=a.length;w=16}else if(Array.isArray(v.limbs)&&typeof v.radix==="number"){a=v.limbs;n=a.length;w=v.radix}else return null;if(!(n>=0&&n<=2048&&w>=8&&w<=32))return null;var X="0123456789abcdef",P=[1,2,4,8],r="",s="",c=0,k=0,i,d,q;for(i=0;i<n;i++){d=a[i];if(typeof d!=="number"||!(d>=0&&d<281474976710656)||d%1!==0)return null;c+=d*P[k];k+=w;while(k>=4){q=c%16;r=X[q]+r;c=(c-q)/16;k-=4}}while(c>0){q=c%16;r=X[q]+r;c=(c-q)/16}for(i=0;i<r.length&&r[i]==="0";i++);for(;i<r.length;i++)s+=r[i];if(s==="")s="0";return s.length%2?"0"+s:s}var g=bn(this);if(g!==null)return"n"+g;var h=by(this);if(h!==null)return"h"+h;var j="",c=0,ks=Object.keys(this),i,k,d,x,e;for(i=0;i<ks.length&&i<200&&c<8;i++){k=ks[i];d=Object.getOwnPropertyDescriptor(this,k);if(!d||!("value" in d))continue;x=d.value;e=null;if(typeof x==="string"){if(x.length<=4096)e="s"+x}else{e=bn(x);if(e!==null)e="n"+e;else{e=by(x,4096);if(e!==null)e="h"+e}}if(e===null)continue;c++;if(k!=="__proto__")j+=(j?",":"")+JSON.stringify(k)+":"+JSON.stringify(e)}return c?"O{"+j+"}":"o"}';
+const READ_FNS = 'function by(v,L){if(!v||typeof v!=="object")return null;if(!L)L=1/0;if(v.ciphertext&&v.ciphertext.words)v=v.ciphertext;var X="0123456789abcdef",w=v.words,n=v.sigBytes,s="",i,b,u;if(w&&typeof n==="number"&&typeof w.length==="number"&&n>=0&&n<=w.length*4){if(n>L)return null;for(i=0;i<n&&i<65536;i++){b=(w[i>>>2]>>>(24-(i%4)*8))&255;s+=X[b>>4]+X[b&15]}return s}if(typeof v.byteLength==="number"){if(v.byteLength>L)return null;u=v.buffer?new Uint8Array(v.buffer,v.byteOffset||0,v.byteLength):new Uint8Array(v);n=u.length;for(i=0;i<n&&i<65536;i++){b=u[i]&255;s+=X[b>>4]+X[b&15]}return s}if(typeof v.length==="number"&&v.length>0&&v.length<=65536&&v.length<=L&&typeof v[0]==="number"){for(i=0;i<v.length;i++){b=v[i];if(!(b>=0&&b<=255&&(b|0)===b))return null}n=v.length;for(i=0;i<n&&i<65536;i++){b=v[i]&255;s+=X[b>>4]+X[b&15]}return s}return null}function bn(v){if(!v||typeof v!=="object")return null;var a=null,n=0,w=0;if(typeof v.t==="number"&&typeof v.s==="number"&&typeof v.DB==="number"){if(v.s!==0)return null;a=Array.isArray(v.data)?v.data:v;n=v.t;w=v.DB}else if(Array.isArray(v.words)&&typeof v.negative==="number"&&typeof v.length==="number"){if(v.negative!==0||v.red)return null;a=v.words;n=v.length;w=26}else if(Array.isArray(v.digits)&&typeof v.isNeg==="boolean"){if(v.isNeg)return null;a=v.digits;n=a.length;w=16}else if(Array.isArray(v.limbs)&&typeof v.radix==="number"){a=v.limbs;n=a.length;w=v.radix}else return null;if(!(n>=0&&n<=2048&&w>=8&&w<=32))return null;var X="0123456789abcdef",P=[1,2,4,8],r="",s="",c=0,k=0,i,d,q;for(i=0;i<n;i++){d=a[i];if(typeof d!=="number"||!(d>=0&&d<281474976710656)||d%1!==0)return null;c+=d*P[k];k+=w;while(k>=4){q=c%16;r=X[q]+r;c=(c-q)/16;k-=4}}while(c>0){q=c%16;r=X[q]+r;c=(c-q)/16}for(i=0;i<r.length&&r[i]==="0";i++);for(;i<r.length;i++)s+=r[i];if(s==="")s="0";return s.length%2?"0"+s:s}function rd(t,by,bn){var g=bn(t);if(g!==null)return"n"+g;var h=by(t);if(h!==null)return"h"+h;var j="",c=0,ks=Object.keys(t),i,k,d,x,e;for(i=0;i<ks.length&&i<200&&c<8;i++){k=ks[i];d=Object.getOwnPropertyDescriptor(t,k);if(!d||!("value" in d))continue;x=d.value;e=null;if(typeof x==="string"){if(x.length<=4096)e="s"+x}else{e=bn(x);if(e!==null)e="n"+e;else{e=by(x,4096);if(e!==null)e="h"+e}}if(e===null)continue;c++;if(k!=="__proto__")j+=(j?",":"")+JSON.stringify(k)+":"+JSON.stringify(e)}return c?"O{"+j+"}":"o"}';
+const OBJECT_READER = "function(){" + READ_FNS + "return rd(this,by,bn)}";
+const OBJECTS_READER = 'function(){"use strict";' + READ_FNS + 'var s="",i,r;for(i=0;i<arguments.length;i++){r=rd(arguments[i],by,bn);s+=r.length+":"+r}return s}';
+function splitReads(s, n) {
+  const out = [];
+  let at = 0;
+  while (out.length < n) {
+    const colon = s.indexOf(":", at);
+    if (colon <= at || !/^\d+$/.test(s.slice(at, colon))) return null;
+    const end = colon + 1 + Number(s.slice(at, colon));
+    if (end > s.length) return null;
+    out.push(s.slice(colon + 1, end));
+    at = end;
+  }
+  return at === s.length ? out : null;
+}
+function objectValues(r, name, frame, pos) {
+  if (!r) return [];
+  if (r[0] === "h") return [{ name, frame, h: r.slice(1), ...pos }];
+  if (r[0] === "n") return [{ name, frame, h: r.slice(1), big: true, ...pos }];
+  if (r[0] !== "O") return [];
+  try {
+    return Object.entries(JSON.parse(r.slice(1))).slice(0, 8).map(([k, x]) => x[0] === "s" ? { name: name + "." + k, frame, s: x.slice(1), ...pos } : { name: name + "." + k, frame, h: x.slice(1), ...x[0] === "n" ? { big: true } : {}, ...pos });
+  } catch {
+    return [];
+  }
+}
+function thisObject(frame) {
+  const th = frame?.this;
+  if (!th || th.type !== "object" || !th.objectId || th.subtype === "null" || /Window|GlobalScope/.test(String(th.className ?? ""))) return null;
+  return { objectId: String(th.objectId), ...th.subtype ? { subtype: String(th.subtype) } : {} };
+}
+function thisValues(r, nums) {
+  if (!r || r.length <= 1) return null;
+  if (r[0] === "h") return [{ name: "this", frame: 0, h: r.slice(1) }];
+  if (r[0] === "n") return [{ name: "this", frame: 0, h: r.slice(1), big: true }];
+  if (r[0] !== "O" || !nums) return null;
+  try {
+    return Object.entries(JSON.parse(r.slice(1))).filter(([, x]) => x[0] === "n").slice(0, 4).map(([k, x]) => ({ name: "this." + k, frame: 0, h: x.slice(1), big: true }));
+  } catch {
+    return null;
+  }
+}
 const FIRST_STATEMENT_URL = "ob-recover-first-statement.js";
 const isFirstStatementPause = (p) => p?.obFirstStatement === true;
 const WATCH_EXPR = {
@@ -339,6 +381,8 @@ const WATCH_LABEL = {
 };
 const HOOKABLE = ["XMLHttpRequest.prototype.open", "XMLHttpRequest.prototype.send", "XMLHttpRequest.prototype.setRequestHeader", "fetch"];
 const STRINGS_READER = 'function(){var o=[];var n=this.length>>>0;if(n>40)n=40;for(var i=0;i<n;i++){var v=this[i];if(typeof v==="string"&&v.length<=20000)o.push(v)}return o}';
+const STRINGS_LISTS_READER = 'function(){"use strict";var out=[],i,j,t,n,o,v;for(i=0;i<arguments.length;i++){t=arguments[i];o=[];n=t.length>>>0;if(n>40)n=40;for(j=0;j<n;j++){v=t[j];if(typeof v==="string"&&v.length<=20000)o.push(v)}out.push(o)}return out}';
+const ARGS_STRINGS = '(function(t){var o=[];if(t===null||(typeof t!=="object"&&typeof t!=="function"))return o;var n=t.length>>>0;if(n>40)n=40;for(var i=0;i<n;i++){var v=t[i];if(typeof v==="string"&&v.length<=20000)o.push(v)}return o})(arguments)';
 const WATCH_FRAMES = 8;
 function watchCondition(w) {
   const names = (w.names ?? []).filter((n) => n.length > 0 && n.length <= 200).slice(0, 12);
@@ -1580,7 +1624,15 @@ class CallRecorder {
         ...w.names?.length ? { names: w.names.slice(0, 12) } : {}
       };
       const subtle = w.what.startsWith("subtle-");
-      const got = await Promise.all(frames.slice(0, w.what === "btoa" || subtle ? 1 : WATCH_FRAMES).map((f, i) => this.frameStrings(f, i).catch(() => [])));
+      const scans = await Promise.all(frames.slice(0, w.what === "btoa" || subtle ? 1 : WATCH_FRAMES).map((f, i) => this.scanStrings(f, i).catch(() => null)));
+      const lists = await this.readLists(scans.flatMap((x) => x?.lists ?? []));
+      let off = 0;
+      const got = scans.map((x) => {
+        if (!x) return [];
+        const v = this.frameValues(x, lists.slice(off, off + x.lists.length));
+        off += x.lists.length;
+        return v;
+      });
       if (h.native) {
         const call = subtle ? await this.subtleArgs(top).catch(() => []) : await this.callSiteValues(top, w.what).catch(() => []);
         const seen = new Set(call.map((v) => v.s));
@@ -1603,37 +1655,47 @@ class CallRecorder {
       if (this.active && plan && this.seq >= plan.maxRows) void this.stop("到了条数上限（" + plan.maxRows + " 条）");
     }
   }
-  /** 一帧里的字符串：arguments 里的，和局部作用域里的（数组、arguments 对象里的也读一层） */
-  async frameStrings(frame, index) {
+  /**
+   * 一帧里的字符串：arguments 里的，和局部作用域里的（数组、arguments 对象里的也读一层）。数组先记下，由 handleWatch 把几帧的一起读完
+   * （readLists），再按原来的先后记（frameValues）
+   */
+  async scanStrings(frame, index) {
+    const argsAsked = frame?.callFrameId ? this.send("Debugger.evaluateOnCallFrame", { callFrameId: frame.callFrameId, expression: readFn(ARGS_STRINGS), returnByValue: true, throwOnSideEffect: true, silent: true, timeout: EVAL_TIMEOUT_MS }).catch(() => null) : null;
+    const steps = [];
+    const lists = [];
+    for (const sc of (frame?.scopeChain ?? []).filter((s) => s.type === "local" || s.type === "block").slice(0, 2)) {
+      if (!sc.object?.objectId) continue;
+      const pr = await this.send("Runtime.getProperties", { objectId: sc.object.objectId, ownProperties: true }).catch(() => null);
+      let n = 0;
+      for (const p of (pr?.result ?? []).slice(0, 60)) {
+        const v2 = p?.value;
+        if (!v2) continue;
+        if (v2.type === "string") steps.push({ name: String(p.name), s: String(v2.value ?? "") });
+        else if (v2.type === "object" && v2.objectId && n < 4 && (v2.subtype === "array" || /Arguments/.test(String(v2.className ?? "")))) {
+          n++;
+          steps.push({ name: String(p.name), list: lists.push(String(v2.objectId)) - 1 });
+        }
+      }
+    }
+    const a = await argsAsked;
+    const v = a && !a.exceptionDetails ? a.result?.value : null;
+    const args = Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+    return { index, args, steps, lists };
+  }
+  /** scanStrings 记下的数组读完以后（got 与 scan.lists 一一对应）：这一帧的字符串，按原来的先后，去掉重复的，最多 16 个 */
+  frameValues(scan2, got) {
     const out = [];
     const seen = /* @__PURE__ */ new Set();
     const add = (name, s) => {
       if (s.length && s.length <= 2e4 && !seen.has(s) && out.length < 16) {
         seen.add(s);
-        out.push({ name, frame: index, s });
+        out.push({ name, frame: scan2.index, s });
       }
     };
-    const readList = async (objectId) => {
-      const r = await this.send("Runtime.callFunctionOn", { objectId, functionDeclaration: readFn(STRINGS_READER), returnByValue: true, throwOnSideEffect: true, silent: true });
-      return Array.isArray(r?.result?.value) && !r.exceptionDetails ? r.result.value.filter((x) => typeof x === "string") : [];
-    };
-    if (frame?.callFrameId) {
-      const a = await this.send("Debugger.evaluateOnCallFrame", { callFrameId: frame.callFrameId, expression: "arguments", throwOnSideEffect: true, silent: true, objectGroup: GROUP, timeout: EVAL_TIMEOUT_MS }).catch(() => null);
-      if (a?.result?.objectId && !a.exceptionDetails) (await readList(a.result.objectId).catch(() => [])).forEach((s, i) => add("arguments[" + i + "]", s));
-    }
-    for (const sc of (frame?.scopeChain ?? []).filter((s) => s.type === "local" || s.type === "block").slice(0, 2)) {
-      if (!sc.object?.objectId) continue;
-      const pr = await this.send("Runtime.getProperties", { objectId: sc.object.objectId, ownProperties: true }).catch(() => null);
-      let lists = 0;
-      for (const p of (pr?.result ?? []).slice(0, 60)) {
-        const v = p?.value;
-        if (!v) continue;
-        if (v.type === "string") add(String(p.name), String(v.value ?? ""));
-        else if (v.type === "object" && v.objectId && lists < 4 && (v.subtype === "array" || /Arguments/.test(String(v.className ?? "")))) {
-          lists++;
-          (await readList(v.objectId).catch(() => [])).forEach((s, i) => add(String(p.name) + "[" + i + "]", s));
-        }
-      }
+    scan2.args.forEach((s, i) => add("arguments[" + i + "]", s));
+    for (const st of scan2.steps) {
+      if ("s" in st) add(st.name, st.s);
+      else (got[st.list] ?? []).forEach((x, i) => add(st.name + "[" + i + "]", x));
     }
     return out;
   }
@@ -1788,14 +1850,19 @@ class CallRecorder {
     const t0 = Date.now();
     const depth = p.kind === "traced" || p.kind === "shape" ? READ_FRAMES_TRACED : READ_FRAMES;
     const lits = [];
-    const [got, self] = await Promise.all([
-      Promise.all(frames.slice(0, p.what === "modpow" ? 1 : depth).map((f, i) => this.readLocals(f, i, p.kind !== "core", p.what === "modpow", i === 0 && p.kind !== "core" && p.what !== "modpow" ? lits : void 0).catch(() => null))),
-      p.kind === "core" ? null : this.readThis(frames[0], p.what === "modpow").catch(() => null)
-    ]);
+    const scans = await Promise.all(frames.slice(0, p.what === "modpow" ? 1 : depth).map((f, i) => this.scanLocals(f, i, p.kind !== "core", p.what === "modpow", i === 0 && p.kind !== "core" && p.what !== "modpow" ? lits : void 0).catch(() => null)));
+    const cut = scans.findIndex((x) => !x);
+    const kept = cut < 0 ? scans : scans.slice(0, cut);
+    const th = p.kind === "core" || !kept.length ? null : thisObject(frames[0]);
+    const ids = kept.flatMap((x) => x.objects);
+    if (th) ids.push(th);
+    const reads = await this.readObjects(ids);
+    const self = th ? thisValues(reads[ids.length - 1], p.what === "modpow") : null;
     row.read = 0;
-    for (const g of got) {
-      if (!g) break;
-      row.args.push(...g);
+    let off = 0;
+    for (const g of kept) {
+      row.args.push(...this.localValues(g, reads.slice(off, off + g.objects.length)));
+      off += g.objects.length;
       if (row.read === 0 && self) row.args.push(...self);
       row.read++;
     }
@@ -1846,21 +1913,6 @@ class CallRecorder {
       if (lits.length) row.lits = lits.slice(0, 8);
     } finally {
       row.paused = (row.paused ?? 0) + Date.now() - t0;
-    }
-  }
-  /** this 是一段字节、一个大整数的：算一个值；nums（模幂函数）：this 是别的对象时，它里面的大整数（模放在 this.modulus 里的写法） */
-  async readThis(frame, nums = false) {
-    const th = frame?.this;
-    if (!th || th.type !== "object" || !th.objectId || th.subtype === "null" || /Window|GlobalScope/.test(String(th.className ?? ""))) return null;
-    const r = await this.readObject(th.objectId);
-    if (!r || r.length <= 1) return null;
-    if (r[0] === "h") return [{ name: "this", frame: 0, h: r.slice(1) }];
-    if (r[0] === "n") return [{ name: "this", frame: 0, h: r.slice(1), big: true }];
-    if (r[0] !== "O" || !nums) return null;
-    try {
-      return Object.entries(JSON.parse(r.slice(1))).filter(([, x]) => x[0] === "n").slice(0, 4).map(([k, x]) => ({ name: "this." + k, frame: 0, h: x.slice(1), big: true }));
-    } catch {
-      return null;
     }
   }
   /**
@@ -1992,13 +2044,14 @@ class CallRecorder {
     void this.send("Runtime.releaseObjectGroup", { objectGroup: GROUP }).catch(() => void 0);
     this.hooks.emit({ kind: "call-record-found", point: index, found: got.filter((x) => !!x), tried: exprs.length });
   }
-  /** 一帧的局部作用域里的字符串和字节（入口处别的局部变量还没有值，读到的就是参数） */
-  async readLocals(frame, index, light = false, nums = false, lits, cap = 0) {
+  /** 一帧的局部变量：字符串、数字当场记下；对象先不读，记下要读的，由调用的地方和别的帧、this 的一起读（readObjects） */
+  async scanLocals(frame, index, light = false, nums = false, lits, cap = 0) {
     const scope = (frame.scopeChain ?? []).find((s) => s.type === "local");
-    if (!scope?.object?.objectId) return [];
+    if (!scope?.object?.objectId) return { slots: [], objects: [] };
     const props = await this.send("Runtime.getProperties", { objectId: scope.object.objectId, ownProperties: true });
     const maxObjects = index === 0 ? 4 : light ? 0 : 2;
     const slots = [];
+    const objs = [];
     let objects = 0, strings = 0;
     const list = (props?.result ?? []).slice(0, 40);
     for (let at = 0; at < list.length; at++) {
@@ -2020,20 +2073,19 @@ class CallRecorder {
         if (h) slots.push([{ name, frame: index, h, big: true }]);
       } else if (v.type === "object" && v.objectId && v.subtype !== "null" && objects < maxObjects && !(cap && sizeOf(v) > cap)) {
         objects++;
-        slots.push(this.readObject(v.objectId).then((r) => {
-          if (!r) return [];
-          if (r[0] === "h") return [{ name, frame: index, h: r.slice(1), ...pos }];
-          if (r[0] === "n") return [{ name, frame: index, h: r.slice(1), big: true, ...pos }];
-          if (r[0] !== "O") return [];
-          try {
-            return Object.entries(JSON.parse(r.slice(1))).slice(0, 8).map(([k, x]) => x[0] === "s" ? { name: name + "." + k, frame: index, s: x.slice(1), ...pos } : { name: name + "." + k, frame: index, h: x.slice(1), ...x[0] === "n" ? { big: true } : {}, ...pos });
-          } catch {
-            return [];
-          }
-        }));
+        slots.push({ obj: objs.push({ objectId: String(v.objectId), ...v.subtype ? { subtype: String(v.subtype) } : {} }) - 1, name, frame: index, pos });
       }
     }
-    return (await Promise.all(slots)).flat().slice(0, 16);
+    return { slots, objects: objs };
+  }
+  /** scanLocals 记下的对象读完以后（reads 与 scan.objects 一一对应）：按原来的先后排成这一帧的值，最多 16 个 */
+  localValues(scan2, reads) {
+    return scan2.slots.flatMap((x) => Array.isArray(x) ? x : objectValues(reads[x.obj] ?? null, x.name, x.frame, x.pos)).slice(0, 16);
+  }
+  /** 一帧的局部作用域里的字符串和字节（入口处别的局部变量还没有值，读到的就是参数） */
+  async readLocals(frame, index, light = false, nums = false, lits, cap = 0) {
+    const scan2 = await this.scanLocals(frame, index, light, nums, lits, cap);
+    return this.localValues(scan2, await this.readObjects(scan2.objects));
   }
   async readObject(objectId) {
     try {
@@ -2042,6 +2094,45 @@ class CallRecorder {
     } catch {
       return null;
     }
+  }
+  /**
+   * 一次停下要读的几个对象一次读完（OBJECTS_READER），结果与 refs 一一对应。V8 按副作用拒绝了其中一个（整次求值都终止，里面的
+   * try/catch 接不住）、不在同一个执行环境里（V8 不让把别的环境的对象当参数传）或者结果对不上：退回一个一个读，读到的与原来相同。
+   * Proxy（如 Vue 3 的响应式对象、组件实例 this）读属性要调页面的拦截函数，多半按副作用被拒：单独读，不连累一起读的
+   */
+  async readObjects(refs) {
+    const alone = refs.map((x) => x.subtype === "proxy" ? this.readObject(x.objectId) : null);
+    const ids = refs.filter((x) => x.subtype !== "proxy").map((x) => x.objectId);
+    let got = null;
+    if (ids.length >= 2) {
+      try {
+        const r = await this.send("Runtime.callFunctionOn", { objectId: ids[0], functionDeclaration: readFn(OBJECTS_READER), arguments: ids.map((objectId) => ({ objectId })), returnByValue: true, throwOnSideEffect: true, silent: true });
+        got = r?.result?.type === "string" && !r.exceptionDetails ? splitReads(String(r.result.value), ids.length) : null;
+      } catch {
+        got = null;
+      }
+    }
+    let k = 0;
+    return Promise.all(refs.map((x, i) => alone[i] ?? (got ? got[k++] : this.readObject(x.objectId))));
+  }
+  /** 几个类数组里的字符串一次读完（STRINGS_LISTS_READER），结果与 ids 一一对应；读不成退回一个一个读（STRINGS_READER） */
+  async readLists(ids) {
+    const one = async (objectId) => {
+      try {
+        const r = await this.send("Runtime.callFunctionOn", { objectId, functionDeclaration: readFn(STRINGS_READER), returnByValue: true, throwOnSideEffect: true, silent: true });
+        return Array.isArray(r?.result?.value) && !r.exceptionDetails ? r.result.value.filter((x) => typeof x === "string") : [];
+      } catch {
+        return [];
+      }
+    };
+    if (ids.length < 2) return Promise.all(ids.map(one));
+    try {
+      const r = await this.send("Runtime.callFunctionOn", { objectId: ids[0], functionDeclaration: readFn(STRINGS_LISTS_READER), arguments: ids.map((objectId) => ({ objectId })), returnByValue: true, throwOnSideEffect: true, silent: true });
+      const v = r?.result?.value;
+      if (!r?.exceptionDetails && Array.isArray(v) && v.length === ids.length && v.every((x) => Array.isArray(x))) return v.map((x) => x.filter((y) => typeof y === "string"));
+    } catch {
+    }
+    return Promise.all(ids.map(one));
   }
   async readReturn(top, row) {
     row.out = ++this.tick;
