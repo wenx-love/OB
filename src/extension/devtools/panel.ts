@@ -11418,7 +11418,6 @@ const ctxLocate = document.getElementById('ctx-locate') as HTMLElement;
 const ctxCopy = document.getElementById('ctx-copy') as HTMLElement;
 const ctxToRecovered = document.getElementById('ctx-to-recovered') as HTMLElement;
 const ctxToOriginal = document.getElementById('ctx-to-original') as HTMLElement;
-const ctxExport = document.getElementById('ctx-export') as HTMLElement;
 let ctxPane: HTMLPreElement | null = null;
 
 codeOriginal.addEventListener('contextmenu', handleContextMenu);
@@ -11436,7 +11435,7 @@ function handleContextMenu(e: MouseEvent): void {
     ctxPane = pre;
     ctxBpLine = ln;
     hideSelTip();
-    for (const it of [ctxLocate, ctxToRecovered, ctxToOriginal, ctxExport, ctxCopy]) it.hidden = true;
+    for (const it of [ctxLocate, ctxToRecovered, ctxToOriginal, ctxCopy]) it.hidden = true;
     const has = bpsOnPaneLine(pre, activeScript, ln).length > 0;
     const off = paneLineOffset(pre, activeScript, ln);
     ctxBpSet.textContent = '● 下断点（第 ' + (ln + 1) + ' 行）';
@@ -11464,8 +11463,6 @@ function handleContextMenu(e: MouseEvent): void {
   ctxToRecovered.hidden = pre !== codeOriginal;
   // 源码布局没有原始代码那一栏，不给这一项
   ctxToOriginal.hidden = pre !== codeRecovered || sourceLayout();
-  // 2026-12-02 路线第 4 项：右栏导出选中位置所在的函数
-  ctxExport.hidden = pre !== codeRecovered;
   ctxToRecovered.classList.toggle('disabled', !(activeScript && typeof activeScript.recovered === 'string'));
   showContextMenuAt(e);
 }
@@ -11652,7 +11649,7 @@ function showRequestMenu(e: MouseEvent, r: NetworkRequestInfo): void {
   ctxReq = r;
   ctxPane = null;
   hideSelTip();
-  for (const it of [ctxLocate, ctxToRecovered, ctxToOriginal, ctxExport, ctxCopy, ctxBpSet, ctxBpRemove]) it.hidden = true;
+  for (const it of [ctxLocate, ctxToRecovered, ctxToOriginal, ctxCopy, ctxBpSet, ctxBpRemove]) it.hidden = true;
   ctxCopyPython.hidden = ctxCopyFetch.hidden = false;
   showContextMenuAt(e);
 }
@@ -11924,14 +11921,7 @@ ctxToOriginal.addEventListener('click', () => {
   if (ctxPane === codeRecovered) void locateInOtherPane(codeRecovered);
 });
 
-ctxExport.addEventListener('click', () => {
-  contextMenu.classList.remove('visible');
-  if (ctxPane !== codeRecovered) return;
-  const sel = paneSelection(codeRecovered);
-  const sc = activeScript;
-  if (!sel || !sc || sel.code !== sc.recovered) { setStatus('右栏的代码已经变了，请重新选中'); return; }
-  void exportFunctionAt(sc, sel.fromOffset + (sel.text.length - sel.text.trimStart().length));
-});
+// 2026-12-15 用户：「用以前的」——右键菜单不再有「导出这个函数」；切函数（exportFunctionAt）仍给「导出解密函数」按钮用
 
 // ── 2026-12-02 路线第 4 项（docs/ROADMAP.md）：导出这个函数，用断点读到的输入输出核对 ──
 // 切出（function-export.ts）→ 对回原文 → 暂停时在这个函数的帧里读输入与外部名字的值、页面里只读调用得到结果（manual-panel.exportProbe）
