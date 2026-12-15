@@ -40,6 +40,25 @@ export const isTrackingCookie = (name: string): boolean => TRACKING_COOKIE.test(
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const distinct = (s: string): number => new Set(s).size;
+/** MIME 类型：斜杠前面是登记过的几大类（application、text、image……）或 x- 开头的 */
+const MIME_TYPE = /^(application|audio|font|example|haptics|image|message|model|multipart|text|video|x-[\w.+-]+)\/[\w.+-]+(\s*;.*)?$/i;
+/**
+ * 拆成词像随机串：每一段（- _ . / 隔开）按大小写、数字拆成词（getInfo → get Info，HTMLParser → HTML Parser，v1、md5 的数字跟着前面的字母），
+ * 一个字母的词、后面紧跟字母的数字，合起来有 2 个以上（长的每 16 个字符 1 个）。
+ * 单词拼的路径、名字（user/getInfo、playlistDetail、zh-CN）几乎没有；随机的 Base64 平均每 5 个字符就有 1 个
+ */
+function randomWords(v: string): boolean {
+  let n = 0, odd = 0;
+  for (const part of v.split(/[^A-Za-z0-9]+/)) {
+    const words = part.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+/g) ?? [];
+    n += part.length;
+    words.forEach((w, i) => {
+      const next = words[i + 1];
+      if (/^\d/.test(w)) { if (next !== undefined) odd++; } else if (w.length === 1 && !(next !== undefined && /^\d/.test(next))) odd++;
+    });
+  }
+  return odd >= Math.max(2, n / 16);
+}
 
 /**
  * 值看起来是页面算出来的（加密、摘要、编码、签名、随机串）时给一个短标签，否则 null
@@ -55,12 +74,17 @@ export function secretShape(value: string, depth = 0): string | null {
   if (/^-?\d+(\.\d+)?$/.test(v)) return null; // 数字、时间戳
   if (/^[\d\s,.:;|_/-]+$/.test(v)) return null; // 几个数字或时间戳连在一起、日期
   if (/^(true|false|null|undefined|NaN)$/i.test(v)) return null;
-  if (/^[a-z]+\/[\w.+-]+(\s*;.*)?$/i.test(v)) return null; // MIME 类型
+  if (MIME_TYPE.test(v)) return null; // MIME 类型
+  // 一个斜杠隔开的相对路径（user/getInfo、music/playlistDetail）。2026-12-15 网易云 weapi 的 params（64 个字符的 Base64）：原来带 i 的
+  // MIME 规则兼管这件事，Base64 里唯一的 / 前面正好只有字母时也中，收进了「其余明文字段」（100 个里约 3 个）。
+  // 只有字母、数字、+ /（Base64 写得出来的）的，还要不带 +（路径里没有，MIME 类型上面认过了）、拆成词不像随机串；带别的字符的照旧
+  if (/^[a-z]+\/[\w.+-]+(\s*;.*)?$/i.test(v) && (/[^A-Za-z0-9+/]/.test(v) || (!v.includes('+') && !randomWords(v)))) return null;
   // 地址、路径。2026-12-07 gdtv.cn：Base64 的签名也会以 / 开头（64 个里有一个），原来当成路径、收进了明文字段。
   // 以 / 开头、按 Base64 解得开、没有 ? . # &、没有一段是小写的词（api、user 这类），并且带 + 或 =（或 40 个字符以上、大小写字母和数字都有：
-  // 48 个字节的密文、HMAC-SHA384 写成 Base64 末尾没有 =，cf 复核）的不是路径
+  // 48 个字节的密文、HMAC-SHA384 写成 Base64 末尾没有 =，cf 复核；或者没有 - _、拆成词像随机串：2026-12-15，不到 40 个字符、
+  // 不带 + = 的原来都当成路径，16–29 个字节的随机值 100 个里约 1 个）的不是路径
   const b64Slash = /^\//.test(v) && v.length >= 16 && !/[?.#&]/.test(v) && !v.split('/').some((s) => /^[a-z]{3,}$/.test(s))
-    && (/[+=]/.test(v) || (v.length >= 40 && /[A-Z]/.test(v) && /[a-z]/.test(v) && /\d/.test(v))) && !!base64Canonical(v);
+    && (/[+=]/.test(v) || (v.length >= 40 && /[A-Z]/.test(v) && /[a-z]/.test(v) && /\d/.test(v)) || (!/[-_]/.test(v) && randomWords(v))) && !!base64Canonical(v);
   if (/^(https?:|\/\/|\/)/i.test(v) && !b64Slash) return null;
   if (/^[{[]/.test(v)) return null; // JSON 文本
   if (UUID.test(v)) return 'UUID';
