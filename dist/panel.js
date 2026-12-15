@@ -18933,6 +18933,9 @@ function ruleVariants(n) {
 function numbersOf(consts) {
   return [...new Set(consts.filter((x) => /^-?\d{4,16}$/.test(x)).map(Number))];
 }
+function searchBudgetMs(consts) {
+  return Math.min(3e3, 300 + 5 * Math.max(0, consts));
+}
 function searchPipeline(inp) {
   const now = inp.now ?? (() => Date.now());
   const t0 = now();
@@ -24332,6 +24335,62 @@ async function candidatesKey(own2) {
   const j = plainJson(own2);
   return j === null ? "" : sha256Hex(j);
 }
+function hasEscapes(src) {
+  return src.includes("\\x") || src.includes("\\u");
+}
+const RE_SPECIAL = /[.*+?^${}()|[\]\\]/g;
+function charForms(c) {
+  const code = c.charCodeAt(0);
+  const hex = code.toString(16);
+  const anyCase = (h) => h.replace(/[a-f]/g, (d) => "[" + d + d.toUpperCase() + "]");
+  const out = [c.replace(RE_SPECIAL, "\\$&")];
+  if (code < 256) out.push("\\\\x" + anyCase(hex.padStart(2, "0")));
+  out.push("\\\\u" + anyCase(hex.padStart(4, "0")), "\\\\u\\{0*" + anyCase(hex) + "\\}");
+  return out;
+}
+function quotedNameSource(name, ignoreCase = false) {
+  let out = "";
+  for (const ch of name.split("")) {
+    const variants = /* @__PURE__ */ new Set([ch]);
+    if (ignoreCase) {
+      for (const v of [ch.toLowerCase(), ch.toUpperCase()]) if (v.length === 1) variants.add(v);
+    }
+    const forms = /* @__PURE__ */ new Set();
+    for (const v of variants) for (const f of charForms(v)) forms.add(f);
+    out += "(?:" + [...forms].join("|") + ")";
+  }
+  return out;
+}
+function plainFieldWrite(text, field, ignoreCase) {
+  const esc2 = field.replace(RE_SPECIAL, "\\$&");
+  return new RegExp("(?:^|[^\\w$])[\"'`]?" + esc2 + "[\"'`]?\\s*(?:[:=,)\\]]|\\+)", ignoreCase ? "i" : "").test(text);
+}
+function escapedFieldWrite(text, field, ignoreCase) {
+  return hasEscapes(text) && new RegExp("[\"'`]" + quotedNameSource(field, ignoreCase) + "[\"'`]\\s*(?:[:=,)\\]]|\\+)").test(text);
+}
+function definesGlobalIn(src, names) {
+  if (!names.length) return false;
+  const alt = "(?:" + names.map((n) => n.replace(/\$/g, "\\$")).join("|") + ")";
+  if (new RegExp(alt).test(src) && new RegExp("(?:^|[^\\w$.])function\\s*\\*?\\s*" + alt + "\\s*\\(|(?:^|[^\\w$])(?:window|self|globalThis|top)\\s*(?:\\.\\s*" + alt + `|\\[\\s*["']` + alt + `["']\\s*\\])\\s*=(?!=)|(?:^|[^\\w$.])` + alt + "\\s*=\\s*(?:async\\b\\s*)?(?:function\\b|\\(|[\\w$]+\\s*=>)|(?:^|[^\\w$.])(?:var|let|const)\\s+" + alt + "\\s*=|(?:^|[^\\w$.])class\\s+" + alt + "\\b").test(src)) return true;
+  if (!escapesOfNames(names).test(src)) return false;
+  const re = new RegExp(`\\[\\s*["'](?:` + names.map((n) => quotedNameSource(n)).join("|") + `)["']\\s*\\]\\s*=(?!=)`, "g");
+  for (let m = re.exec(src); m; m = re.exec(src)) {
+    let j = m.index;
+    while (j > 0 && /\s/.test(src[j - 1])) j--;
+    for (const g2 of GLOBAL_OBJECT_NAMES) {
+      const k = j - g2.length;
+      if (k >= 0 && src.startsWith(g2, k) && (k === 0 || !/[\w$]/.test(src[k - 1]))) return true;
+    }
+  }
+  return false;
+}
+const GLOBAL_OBJECT_NAMES = ["window", "self", "globalThis", "top"];
+function escapesOfNames(names) {
+  const codes = [...new Set(names.join("").split("").map((c) => c.charCodeAt(0)))];
+  const h = codes.map((c) => c.toString(16));
+  const h2 = codes.filter((c) => c < 256).map((c) => c.toString(16).padStart(2, "0"));
+  return new RegExp("\\\\(?:" + (h2.length ? "x(?:" + h2.join("|") + ")|" : "") + "u(?:" + h.map((x) => x.padStart(4, "0")).join("|") + ")|u\\{0*(?:" + h.join("|") + ")\\})", "i");
+}
 const discoveredScripts = /* @__PURE__ */ new Map();
 const allCandidates = [];
 const candidateScript = /* @__PURE__ */ new WeakMap();
@@ -24893,10 +24952,7 @@ async function listFrameScripts(frames, alive) {
   }
 }
 function definesGlobal(src, names) {
-  if (!names.length) return false;
-  const alt = "(?:" + names.map((n) => n.replace(/\$/g, "\\$")).join("|") + ")";
-  if (!new RegExp(alt).test(src)) return false;
-  return new RegExp("(?:^|[^\\w$.])function\\s*\\*?\\s*" + alt + "\\s*\\(|(?:^|[^\\w$])(?:window|self|globalThis|top)\\s*(?:\\.\\s*" + alt + `|\\[\\s*["']` + alt + `["']\\s*\\])\\s*=(?!=)|(?:^|[^\\w$.])` + alt + "\\s*=\\s*(?:async\\b\\s*)?(?:function\\b|\\(|[\\w$]+\\s*=>)|(?:^|[^\\w$.])(?:var|let|const)\\s+" + alt + "\\s*=|(?:^|[^\\w$.])class\\s+" + alt + "\\b").test(src);
+  return definesGlobalIn(src, names);
 }
 function isInlineScript(sc) {
   return !!sc.url && ((sc.startLine ?? 0) > 0 || (sc.startColumn ?? 0) > 0);
@@ -27844,10 +27900,13 @@ const ROLE_TIP = {
 };
 const PROV_SCRIPT_MAX = 6;
 const PROV_EXTRA_MAX = 4;
+function fieldMention(sc, field, ignoreCase) {
+  const texts = typeof sc.recovered === "string" ? [sc.source, sc.recovered] : [sc.source];
+  if (texts.some((t) => plainFieldWrite(t, field, ignoreCase))) return "plain";
+  return texts.some((t) => escapedFieldWrite(t, field, ignoreCase)) ? "escaped" : null;
+}
 function mayWriteField(sc, field, ignoreCase) {
-  const esc2 = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp("(?:^|[^\\w$])[\"'`]?" + esc2 + "[\"'`]?\\s*(?:[:=,)\\]]|\\+)", ignoreCase ? "i" : "");
-  return re.test(sc.source) || typeof sc.recovered === "string" && re.test(sc.recovered);
+  return fieldMention(sc, field, ignoreCase) !== null;
 }
 function definesWanted(sc, wanted) {
   const base = (u) => u.replace(/[?#].*$/, "").replace(/^.*[\\/]/, "");
@@ -31459,6 +31518,9 @@ async function xorLeadFor(r, f) {
   const sc = res.writer ? pool[res.writer.script] ?? null : null;
   return { env: res.env, samples, raws, w: sc ? res.writer.w : null, sc };
 }
+function analyzed(v) {
+  return v.confirmed || !v.unknown && v.n >= 3 && v.exact === v.n;
+}
 async function digestPipe(r, f, std, parts, prepared, alive) {
   if (f.where !== "query" && f.where !== "body" && f.where !== "form") return null;
   const v0 = f.value.trim();
@@ -31528,11 +31590,8 @@ async function digestPipe(r, f, std, parts, prepared, alive) {
   const steps = stepsOf(root);
   const no = new Map(steps.map((n, i) => [n, i + 1]));
   const pipe = [];
-  if (v.confirmed) pipe.push(provHead("ok", "管线", steps.length + " 步；这一页 " + v.n + " 个请求按它算出的值和线上的逐字相同"));
-  else {
-    const why = [...v.unsure.length ? ["这一页看不出来：" + v.unsure.join("；")] : [], ...v.n < 3 ? ["要 3 个以上的请求"] : []];
-    pipe.push(provHead("info", "管线", steps.length + " 步；这一页 " + v.n + " 个请求都对上了", { hint: why.join("；") + "。翻页、换条件，让页面多发几个带这个字段的请求，再点这个字段" }));
-  }
+  if (analyzed(v)) pipe.push(provHead("ok", "管线", steps.length + " 步；这一页 " + v.n + " 个请求按它算出的值和线上的逐字相同"));
+  else pipe.push(provHead("info", "管线", steps.length + " 步；这一页 " + v.n + " 个请求都对上了", { hint: (v.n < 3 ? "要 3 个以上的请求" : "有认不出的一段") + "。翻页、换条件，让页面多发几个带这个字段的请求，再点这个字段" }));
   const box = paramBox(steps.map((n, i) => "第 " + (i + 1) + " 步：" + stepText(n, no)));
   Array.from(box.children).forEach((row, i) => {
     const ev = steps[i]?.ev;
@@ -31543,7 +31602,7 @@ async function digestPipe(r, f, std, parts, prepared, alive) {
   if (rl.head) pipe[0] = rl.head;
   pipe.push(...rl.lines);
   const settledByRule = !!rl.head;
-  pipelineOfHead.set(pipe[0], { steps: steps.map((n, i) => "第 " + (i + 1) + " 步：" + stepText(n, no)), n: v.n, exact: v.exact, unknown: v.unknown, unsure: settledByRule ? [] : v.unsure, confirmed: v.confirmed || settledByRule });
+  pipelineOfHead.set(pipe[0], { steps: steps.map((n, i) => "第 " + (i + 1) + " 步：" + stepText(n, no)), n: v.n, exact: v.exact, unknown: v.unknown, unsure: settledByRule || analyzed(v) ? [] : v.unsure, confirmed: analyzed(v) || settledByRule });
   return { formula, inputs, pipe, placed: code ? code.call.parts.filter((x) => x.kind === "lit").map((x) => x.text) : [] };
 }
 function pipelineLines(lead, f, r) {
@@ -31559,10 +31618,9 @@ function pipelineLines(lead, f, r) {
   const no = new Map(steps.map((n, i) => [n, i + 1]));
   const out = [];
   if (v.unknown) out.push(provHead("warn", "管线", "有认不出的一段，还不能执行"));
-  else if (v.confirmed) out.push(provHead("ok", "管线", steps.length + " 步；这一页 " + v.n + " 个请求按它算出的值和线上的逐字相同"));
+  else if (analyzed(v)) out.push(provHead("ok", "管线", steps.length + " 步；这一页 " + v.n + " 个请求按它算出的值和线上的逐字相同"));
   else if (v.exact === v.n) {
-    const why = [...v.unsure.length ? ["这一页看不出来：" + v.unsure.join("；")] : [], ...v.n < 3 ? ["要 3 个以上的请求"] : []];
-    out.push(provHead("info", "管线", steps.length + " 步；这一页 " + v.n + " 个请求都对上了", { hint: why.join("；") + "。翻页、换条件，让页面多发几个带这个字段的请求，再点这个字段" }));
+    out.push(provHead("info", "管线", steps.length + " 步；这一页 " + v.n + " 个请求都对上了", { hint: "要 3 个以上的请求。翻页、换条件，让页面多发几个带这个字段的请求，再点这个字段" }));
   } else {
     const f02 = v.fails[0];
     out.push(provHead("warn", "管线", "这一页 " + v.n + " 个请求里 " + (v.n - v.exact) + " 个算出的值和线上的不一样" + (f02.at ? "：第 " + no.get(f02.at) + " 步对不上" : "")));
@@ -31575,15 +31633,7 @@ function pipelineLines(lead, f, r) {
   out.push(box);
   const pl = primLine(r);
   if (pl) out.push(pl);
-  const b64Open = !st && v.unsure.some((u) => /Base64/.test(u));
-  if (b64Open) {
-    btoaWanted = f.field;
-    const how = "让页面再发一个带这个字段的请求，再点这个字段：页面把这一步的字节交给浏览器自带的 btoa 时，Base64 的写法就定下来了";
-    if (callRec.active) out.push(provLine("info", "正在记录加密调用：" + how));
-    else out.push(actionLink("要定 Base64 的写法：点这里开始记录加密调用，" + how, "在浏览器自带的 btoa 上记录页面交给它的串（只读，不改页面）", () => {
-      void startCallRecording();
-    }));
-  }
+  if (!st && v.unsure.some((u) => /Base64/.test(u))) btoaWanted = f.field;
   const rl = ruleLines(f, r, { root: p.root, verdict: v, samples, scripts: lead.sc ? [{ url: lead.sc.url, hash: scriptHash(lead.sc.source) }] : [] });
   if (rl.head) out[0] = rl.head;
   out.push(...rl.lines);
@@ -31594,8 +31644,8 @@ function pipelineLines(lead, f, r) {
     n: v.n,
     exact: v.exact,
     unknown: v.unknown,
-    unsure: settledByRule ? [] : v.unsure,
-    confirmed: v.confirmed || settledByRule,
+    unsure: settledByRule || analyzed(v) ? [] : v.unsure,
+    confirmed: analyzed(v) || settledByRule,
     ...f0 ? { firstFail: { sample: f0.sample + 1, step: f0.at ? no.get(f0.at) ?? null : null } } : {}
   });
   return out;
@@ -31677,10 +31727,9 @@ function ruleLines(f, r, page) {
     for (const s of samples) counted.add(s.value);
     ruleCounted.set(countKey(origin, f), counted);
   }
-  const cand = rule.status === "candidate";
   const tally = "累计 " + rule.requests + " 个请求（分 " + rule.pages + " 次核对）都对上了";
   const scriptsChanged = !!existing && change === "updated" && existing.scripts.length > 0 && input.scripts.length > 0 && !existing.scripts.some((x) => input.scripts.some((y) => y.url === x.url && y.hash === x.hash));
-  const line = change === "created" ? provHead(cand ? "info" : "ok", "规则", cand ? "存在本机（候选）" : "存在本机", { hint: cand ? "以后打开这个站点会拿新的请求接着核对，看不出来的那处有一次的值定下来就定了" : "下次打开这个站点，点这个字段直接用它核对" }) : change === "verified" ? provHead(cand ? "info" : "ok", "规则", "本机第 " + rule.version + " 版，" + tally, cand ? { hint: "还没定：" + rule.unsure.join("；") } : {}) : change === "promoted" ? provHead("ok", "规则", "本机第 " + rule.version + " 版，" + tally + "；之前看不出来的那处这一次定下来了") : change === "updated" ? provHead("warn", "规则", "本机存的第 " + (rule.version - 1) + " 版这一页对不上" + (scriptsChanged ? "（写它的脚本换了）" : "") + "，换成这一页的第 " + rule.version + " 版" + (cand ? "（候选）" : "")) : change === "failed" ? provHead("warn", "规则", "本机存的第 " + rule.version + " 版这一页对不上", { hint: (ruleVerdict ? ruleVerdict.n - ruleVerdict.exact + " 个请求按它算出的值和线上的不一样；" : "") + (page.root ? "这一页的值也没能合成出全都对上的管线，所以没有改存的规则" : "这一页的请求不够，合成不出新的管线，所以没有改存的规则") }) : provHead("info", "规则", "本机存的这条已停用");
+  const line = change === "created" ? provHead("ok", "规则", "存在本机", { hint: "下次打开这个站点，点这个字段直接用它核对" }) : change === "verified" || change === "promoted" ? provHead("ok", "规则", "本机第 " + rule.version + " 版，" + tally) : change === "updated" ? provHead("warn", "规则", "本机存的第 " + (rule.version - 1) + " 版这一页对不上" + (scriptsChanged ? "（写它的脚本换了）" : "") + "，换成这一页的第 " + rule.version + " 版") : change === "failed" ? provHead("warn", "规则", "本机存的第 " + rule.version + " 版这一页对不上", { hint: (ruleVerdict ? ruleVerdict.n - ruleVerdict.exact + " 个请求按它算出的值和线上的不一样；" : "") + (page.root ? "这一页的值也没能合成出全都对上的管线，所以没有改存的规则" : "这一页的请求不够，合成不出新的管线，所以没有改存的规则") }) : provHead("info", "规则", "本机存的这条已停用");
   const row = provLine("info", "");
   row.style.display = "flex";
   row.style.gap = "6px";
@@ -31703,7 +31752,7 @@ function ruleLines(f, r, page) {
     const back2 = rollback(rule);
     if (back2) put(back2, "已回滚到第 " + back2.version + " 版：再点这个字段起用它");
   }));
-  const head = page.root && v && rule.enabled && !cand && !v.confirmed && v.exact === v.n && !v.unknown && (change === "verified" || change === "promoted") ? provHead("ok", "管线", stepsOf(page.root).length + " 步；这一页 " + v.n + " 个请求按它算出的值和线上的逐字相同") : void 0;
+  const head = page.root && v && rule.enabled && !analyzed(v) && v.exact === v.n && !v.unknown && (change === "verified" || change === "promoted") ? provHead("ok", "管线", stepsOf(page.root).length + " 步；这一页 " + v.n + " 个请求按它算出的值和线上的逐字相同") : void 0;
   return { ...head ? { head } : {}, lines: [line, row], rule, ...run ? { run } : {}, ...ruleVerdict ? { ruleVerdict } : {} };
 }
 async function ruleOnlyLines(r, f, alive = () => true) {
@@ -31737,19 +31786,14 @@ async function ruleOnlyLines(r, f, alive = () => true) {
   const steps = stepsOf(root);
   const no = new Map(steps.map((n, i) => [n, i + 1]));
   const cand = rule.status === "candidate";
-  const head = cand ? provHead("info", "加密方式", "按本机存的规则（第 " + rule.version + " 版）算：这一页 " + rv.n + " 个请求都对上了", { hint: "规则还没定：" + rule.unsure.join("；") }) : provHead("ok", "加密方式", "按本机存的规则（第 " + rule.version + " 版）算：" + steps.length + " 步，这一页 " + rv.n + " 个请求算出的值和线上的逐字相同");
-  pipelineOfHead.set(head, { steps: steps.map((n, i) => "第 " + (i + 1) + " 步：" + stepText(n, no)), n: rv.n, exact: rv.exact, unknown: false, unsure: cand ? rule.unsure : [], confirmed: !cand });
+  const head = provHead("ok", "加密方式", "按本机存的规则（第 " + rule.version + " 版）算：" + steps.length + " 步，这一页 " + rv.n + " 个请求算出的值和线上的逐字相同");
+  pipelineOfHead.set(head, { steps: steps.map((n, i) => "第 " + (i + 1) + " 步：" + stepText(n, no)), n: rv.n, exact: rv.exact, unknown: false, unsure: [], confirmed: true });
   const lines = [head, paramBox(steps.map((n, i) => "第 " + (i + 1) + " 步：" + stepText(n, no)))];
   const pl = primLine(r);
   if (pl) lines.push(pl);
   if (cand && b64Open(rule.unsure)) {
     btoaWanted = f.field;
     if (traceSeedsFor && traceSeedsFor.field !== f.field) traceSeedsFor = null;
-    const how = "让页面再发一个带这个字段的请求，再点这个字段：页面把这一步的字节交给浏览器自带的 btoa 时，Base64 的写法就定下来了";
-    if (callRec.active) lines.push(provLine("info", "正在记录加密调用：" + how));
-    else lines.push(actionLink("要定 Base64 的写法：点这里开始记录加密调用，" + how, "在浏览器自带的 btoa 上记录页面交给它的串（只读，不改页面）", () => {
-      void startCallRecording();
-    }));
   }
   return { ok: true, lines: [...lines, ...rl.lines] };
 }
@@ -31779,7 +31823,7 @@ function fieldSamples(r, f) {
 async function searchLeadFor(f, given, consts, more = {}) {
   if (given.length < 2) return null;
   const samples = [...given].sort((a, b) => a.time - b.time || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
-  const res = await localTry({ job: "pipeline-search", input: { samples, consts, btoaArgs: btoaArgs(), inQuery: f.where === "query", ...more.findings?.length ? { findings: more.findings } : {}, ...more.variants?.length ? { variants: more.variants } : {} } }, "field", "核对加密方式：搜算法的步骤出错");
+  const res = await localTry({ job: "pipeline-search", input: { samples, consts, budgetMs: searchBudgetMs(consts.length), btoaArgs: btoaArgs(), inQuery: f.where === "query", ...more.findings?.length ? { findings: more.findings } : {}, ...more.variants?.length ? { variants: more.variants } : {} } }, "field", "核对加密方式：搜算法的步骤出错");
   if (!res) return null;
   const verdict = verifyPipeline(res.root, samples, { clock: (_, i) => res.clocks[i] });
   return { root: res.root, clocks: res.clocks, verdict, samples, cut: res.cut };
@@ -31803,12 +31847,11 @@ function searchLeadLines(r, f, sl, scripts2) {
   const steps = stepsOf(root);
   const no = new Map(steps.map((n, i) => [n, i + 1]));
   const rl = ruleLines(f, r, { root, verdict: v, samples, scripts: scripts2 });
-  const settled2 = v.confirmed || !!rl.head;
+  const settled2 = analyzed(v) || !!rl.head;
   let head;
   if (settled2) head = provHead("ok", "加密方式", "按下面 " + steps.length + " 步算：这一页 " + v.n + " 个请求算出的值和线上的逐字相同");
   else {
-    const why = [...v.unsure.length ? ["这一页分不出：" + v.unsure.join("；")] : [], ...v.n < 3 ? ["要 3 个以上的请求"] : []];
-    head = provHead("warn", "加密方式", "不确定", { hint: "这一页 " + v.n + " 个请求按下面的步骤算都和线上的逐字相同；" + why.join("；") + "。翻页、换条件、换个接口，让页面多发几个带这个字段的请求，再点这个字段" });
+    head = provHead("warn", "加密方式", "不确定", { hint: "这一页 " + v.n + " 个请求按下面的步骤算都和线上的逐字相同；要 3 个以上的请求。翻页、换条件、换个接口，让页面多发几个带这个字段的请求，再点这个字段" });
     if (v.unsure.some((u) => B64_STYLE.test(u))) btoaWanted = f.field;
   }
   pipelineOfHead.set(head, casePipeOf(root, v, settled2));
@@ -32385,7 +32428,8 @@ async function showFieldProvenance(r, f, out) {
     if (seq !== provSeq) return null;
     return got ?? { related: prepared.map((x) => x.writers.map((w) => ({ ...w, role: "elsewhere", frame: null }))), wanted: [] };
   };
-  const candidates = () => [...scripts, ...rtStatus === "connected" ? unlistedScripts() : []].filter((sc) => !prepared.some((p) => p.sc === sc) && mayWriteField(sc, f.field, f.where === "header"));
+  const candidateMentions = () => [...scripts, ...rtStatus === "connected" ? unlistedScripts() : []].filter((sc) => !prepared.some((p) => p.sc === sc)).map((sc) => ({ sc, m: fieldMention(sc, f.field, f.where === "header") })).filter((x) => x.m !== null).map((x) => ({ sc: x.sc, escaped: x.m === "escaped" }));
+  const candidates = () => candidateMentions().map((x) => x.sc);
   let res;
   {
     const got = await relate(byScript.size > 0 && prepared.every((p) => p.writers.length === 0) && candidates().length > PROV_EXTRA_MAX);
@@ -32401,9 +32445,9 @@ async function showFieldProvenance(r, f, out) {
       return prepare(sc, e?.scriptId ?? liveScriptId(sc) ?? "", e?.stack ?? [], !e);
     };
     const rest = scripts.filter((sc) => !prepared.some((p) => p.sc === sc));
-    const withField = candidates();
+    const withField = candidateMentions();
     const rank = (sc) => byScript.has(sc) ? 0 : res.wanted.length && definesWanted(sc, res.wanted) ? 1 : 2;
-    const ranked = withField.map((sc) => ({ sc, r: rank(sc) })).sort((a, b) => a.r - b.r).map((x) => x.sc);
+    const ranked = withField.map((x) => ({ sc: x.sc, r: rank(x.sc) * 2 + (x.escaped ? 1 : 0) })).sort((a, b) => a.r - b.r).map((x) => x.sc);
     skipped = Math.max(0, ranked.length - extraLeft);
     const pick2 = ranked.slice(0, extraLeft).map(adoptScript).filter((sc) => !!sc);
     if (!await startViews(pick2)) return;
@@ -36251,11 +36295,11 @@ function scheduleDecoderList() {
   }).observe(dock, { attributes: true, subtree: true, attributeFilter: ["data-open", "data-pane", "hidden"] });
 }
 function updateDecoderStats() {
-  const analyzed = Array.from(discoveredScripts.values()).filter((s) => s.analyzed).length;
+  const analyzed2 = Array.from(discoveredScripts.values()).filter((s) => s.analyzed).length;
   const high = allCandidates.filter((c) => c.confidence === "high").length;
   const totalCalls = allCandidates.reduce((sum, c) => sum + (c.callSitesTotal ?? c.callSites.length), 0);
   decTotalEl.textContent = String(discoveredScripts.size);
-  decAnalyzedEl.textContent = String(analyzed);
+  decAnalyzedEl.textContent = String(analyzed2);
   decCandidatesEl.textContent = String(allCandidates.length);
   decHighEl.textContent = String(high);
   decCallsEl.textContent = String(totalCalls);
