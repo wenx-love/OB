@@ -4755,6 +4755,7 @@ setHooks({
   },
   onResumed: (tabId) => {
     manualCaptures.get(tabId)?.onResumed();
+    callRecorders.get(tabId)?.onResumed();
   },
   onReset: (tabId, reason) => {
     if (reason.startsWith("page")) scriptCollectors.get(tabId)?.clear();
