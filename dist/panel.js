@@ -4591,9 +4591,42 @@ function refOfFunction(f, source) {
 }
 const encoder = new TextEncoder();
 const utf8Bytes$3 = (s) => encoder.encode(s);
+function validUtf8(b) {
+  const n = b.length;
+  let i = 0;
+  while (i < n) {
+    const c = b[i];
+    if (c < 128) {
+      i++;
+      continue;
+    }
+    let need, lo = 128, hi = 191;
+    if (c >= 194 && c <= 223) need = 1;
+    else if (c >= 224 && c <= 239) {
+      need = 2;
+      if (c === 224) lo = 160;
+      else if (c === 237) hi = 159;
+    } else if (c >= 240 && c <= 244) {
+      need = 3;
+      if (c === 240) lo = 144;
+      else if (c === 244) hi = 143;
+    } else return false;
+    if (i + need >= n) return false;
+    const c1 = b[i + 1];
+    if (c1 < lo || c1 > hi) return false;
+    for (let k = 2; k <= need; k++) {
+      const ck = b[i + k];
+      if (ck < 128 || ck > 191) return false;
+    }
+    i += need + 1;
+  }
+  return true;
+}
+const utf8Fatal = new TextDecoder("utf-8", { fatal: true });
 function utf8Text(b) {
+  if (!validUtf8(b)) return null;
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(b);
+    return utf8Fatal.decode(b);
   } catch {
     return null;
   }
@@ -5677,6 +5710,7 @@ function withText(sites, code) {
 function callOffsets(ast, re, max = 200) {
   const out = [];
   traverse$3(ast, {
+    noScope: true,
     CallExpression(p) {
       if (out.length >= max) {
         p.stop();
@@ -5807,6 +5841,7 @@ function numberLiterals(ast, near, offsets, max = 64) {
     found.push({ text: String(Math.abs(v)), at });
   };
   traverse$3(ast, {
+    noScope: true,
     NumericLiteral(p) {
       if (p.node.start != null && isNear(p.node.start)) keep(p.node.value, p.node.start);
     },
@@ -8168,7 +8203,7 @@ function initManualPanel(ctx) {
       if (!planWorker) {
         const w2 = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-mok13Wc9.js",
+          "/assets/decoder-analysis.worker-78_YzU-w.js",
           import.meta.url
         ), { type: "module", name: "ob-plan" });
         w2.onmessage = (ev) => {
@@ -22455,6 +22490,22 @@ function astOf(code) {
 function astOnce(code) {
   return asts.get(astKey(code))?.ast ?? parseCode(code);
 }
+const nearBy = /* @__PURE__ */ new WeakMap();
+function nearOf(ast, offsets, hashCall) {
+  const key2 = offsets.join(",") + "|" + hashCall;
+  let m = nearBy.get(ast);
+  if (!m) {
+    m = /* @__PURE__ */ new Map();
+    nearBy.set(ast, m);
+  }
+  const hit = m.get(key2);
+  if (hit) return hit;
+  const offs = [...offsets, ...callOffsets(ast, new RegExp(hashCall, "i"), 60)];
+  const v = { offs, ranges: moduleRanges(ast, offs) };
+  if (m.size >= 8) m.delete(m.keys().next().value);
+  m.set(key2, v);
+  return v;
+}
 function afterJob() {
   if (astsChars() <= AST_PATHS_KEEP_CHARS) return;
   try {
@@ -22549,13 +22600,12 @@ function runJob(j) {
       return digestCalls(astOf(j.code), j.code, j.offsets, new RegExp(j.hashCall, "i"));
     case "salts": {
       const ast = astOf(j.code);
-      const offs = [...j.offsets, ...callOffsets(ast, new RegExp(j.hashCall, "i"), 60)];
-      return secretLiterals(ast, moduleRanges(ast, offs), "").filter((s) => s.near && typeof s.text === "string" && s.text.length <= 128);
+      return secretLiterals(ast, nearOf(ast, j.offsets, j.hashCall).ranges, "").filter((s) => s.near && typeof s.text === "string" && s.text.length <= 128);
     }
     case "num-literals": {
       const ast = astOf(j.code);
-      const offs = [...j.offsets, ...callOffsets(ast, new RegExp(j.hashCall, "i"), 60)];
-      return numberLiterals(ast, moduleRanges(ast, offs), offs);
+      const near = nearOf(ast, j.offsets, j.hashCall);
+      return numberLiterals(ast, near.ranges, near.offs);
     }
     case "digest": {
       const r = recomputeDigest(j.value, j.atoms, variantsOf(j.findings), { maxMs: j.maxMs });
@@ -23906,7 +23956,7 @@ class DecoderAnalysisClient {
     try {
       const w = this.hooks.createWorker ? this.hooks.createWorker() : new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-mok13Wc9.js",
+        "/assets/decoder-analysis.worker-78_YzU-w.js",
         import.meta.url
       ), { type: "module", name: "ob-analysis" });
       w.onmessage = (ev) => {
@@ -25132,7 +25182,7 @@ function pumpViewJobs() {
       try {
         const w = new Worker(new URL(
           /* @vite-ignore */
-          "/assets/decoder-analysis.worker-mok13Wc9.js",
+          "/assets/decoder-analysis.worker-78_YzU-w.js",
           import.meta.url
         ), { type: "module", name: "ob-view" });
         const made = { w, job: null, id: 0, idleTimer: null, jobTimer: null, slot: null };
@@ -32498,7 +32548,7 @@ function startLocalJob(lane, p) {
     try {
       const w = new Worker(new URL(
         /* @vite-ignore */
-        "/assets/decoder-analysis.worker-mok13Wc9.js",
+        "/assets/decoder-analysis.worker-78_YzU-w.js",
         import.meta.url
       ), { type: "module", name: "ob-local-" + lane.owner });
       w.onmessage = (ev) => {
