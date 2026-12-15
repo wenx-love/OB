@@ -30759,7 +30759,11 @@ async function processLines(c, alive) {
     const m = recPoints[top2.point];
     const kidsMeta = (m?.kids ?? []).map((i) => recPoints[i]).filter((k) => !!k);
     const hot = kidsMeta.filter((k) => k.muted === "hot");
-    const state = depth === 0 ? "" : m?.standard ? "是" + (/^[A-Za-z]/.test(m.standard) ? " " : "") + m.standard + "（标准的：拿它的参数在本地重算过）" : m?.resolved && m.resolved.found === 0 ? "它里面没有再调用页面自己的函数：怎么算的就写在这个函数里" : hot.length ? "它里面的 " + hot.slice(0, 3).map((k) => nameOf(k.label)).join("、") + " 调用太频繁（在循环里），没有逐次记录" : kidsMeta.length && !direct.length && kidsMeta.some((k) => k.ok && k.armedAt > top2.time) ? "它里面调用的函数是这次调用之后才开始记录的，页面再发一次请求后这里会接着往里写" : m?.pending?.length ? "它里面还调用了 " + m.pending.length + " 个页面函数，没有往里记录（它的结果没有原样传给后面的步骤）" : "";
+    const deepKids = kidsMeta.filter((k) => k.muted === "deep");
+    const heapKids = kidsMeta.filter((k) => k.muted === "heap");
+    const kidNames = (l) => l.slice(0, 3).map((k) => nameOf(k.label)).join("、");
+    const mutedText = [hot.length ? kidNames(hot) + " 调用太频繁（在循环里），没有逐次记录" : "", deepKids.length ? kidNames(deepKids) + " 停在很深的调用里，记过一次就不再记录" : "", heapKids.length ? kidNames(heapKids) + " 因为页面内存涨多了，不再记录" : ""].filter(Boolean);
+    const state = depth === 0 ? "" : m?.standard ? "是" + (/^[A-Za-z]/.test(m.standard) ? " " : "") + m.standard + "（标准的：拿它的参数在本地重算过）" : m?.resolved && m.resolved.found === 0 ? "它里面没有再调用页面自己的函数：怎么算的就写在这个函数里" : mutedText.length ? "它里面的 " + mutedText.join("；") : kidsMeta.length && !direct.length && kidsMeta.some((k) => k.ok && k.armedAt > top2.time) ? "它里面调用的函数是这次调用之后才开始记录的，页面再发一次请求后这里会接着往里写" : m?.pending?.length ? "它里面还调用了 " + m.pending.length + " 个页面函数，没有往里记录（它的结果没有原样传给后面的步骤）" : "";
     const inner = [usesBy.get(top2.point) ?? "", state].filter(Boolean).join("；");
     return {
       id: top2.seq,
@@ -30813,8 +30817,12 @@ function traceStatusLine(c) {
   if (kids.some((k) => k.ok && k.armedAt > c.time)) return provLine("info", "往里追：它调用的 " + kids.length + " 个页面函数是这次调用之后才开始记录的；" + again);
   const inside2 = cryptoCalls.filter((x) => nestedIn(x, c)).length;
   const hot = kids.filter((k) => k.muted === "hot" || k.muted === "dull");
+  const deepKids = kids.filter((k) => k.muted === "deep");
+  const heapKids = kids.filter((k) => k.muted === "heap");
   const failed = kids.filter((k) => !k.ok);
-  return provLine(hot.length || failed.length || m.unlisted ? "info" : "ok", "它调用的 " + kids.length + " 个页面函数也记录了（这次调用期间进了 " + inside2 + " 次），没有一个返回这个值：这个值最早是从这个函数里出来的（是它算的，或者它把手里的数据换成了这个写法——看它的代码和传给它的值）" + (hot.length ? "；其中 " + hot.length + " 个调用太频繁或一直不返回字符串、没有一直记录（" + hot.slice(0, 3).map((k) => k.label).join("、") + "），是它们算的话这里看不到" : "") + (failed.length ? "；" + failed.length + " 个没设上断点" : "") + (m.unlisted ? "；另有 " + m.unlisted + " 个所在的脚本不在「文件」列表里，没有记录" : ""));
+  const kidLabels = (l) => l.slice(0, 3).map((k) => k.label).join("、");
+  const unseen = [hot.length ? hot.length + " 个调用太频繁或一直不返回字符串、没有一直记录（" + kidLabels(hot) + "）" : "", deepKids.length ? deepKids.length + " 个停在很深的调用里，记过一次就不再记录（" + kidLabels(deepKids) + "）" : "", heapKids.length ? heapKids.length + " 个因为页面内存涨多了不再记录（" + kidLabels(heapKids) + "）" : ""].filter(Boolean);
+  return provLine(unseen.length || failed.length || m.unlisted ? "info" : "ok", "它调用的 " + kids.length + " 个页面函数也记录了（这次调用期间进了 " + inside2 + " 次），没有一个返回这个值：这个值最早是从这个函数里出来的（是它算的，或者它把手里的数据换成了这个写法——看它的代码和传给它的值）" + (unseen.length ? "；其中 " + unseen.join("；") + "，是它们算的话这里看不到" : "") + (failed.length ? "；" + failed.length + " 个没设上断点" : "") + (m.unlisted ? "；另有 " + m.unlisted + " 个所在的脚本不在「文件」列表里，没有记录" : ""));
 }
 async function rsaLines(rsa, c, r, when, alive) {
   const out = [];
