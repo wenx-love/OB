@@ -95,6 +95,13 @@ const WASM_SIGNER = /sign|encrypt|decrypt|crypt|hash|md5|sha|hmac|aes|sm[234]|to
 interface WasmFnRec { key: string; label: string; name: string; url: string; params: number; results: number; recent: number[]; muted: boolean }
 
 interface Bp { point: number; role: 'entry' | 'return'; byUrl: boolean }
+/** 一帧的局部变量里记下的：现成的值，或者要读的对象（objects 里第几个） */
+type LocalSlot = CallRecordValue[] | { obj: number; name: string; frame: number; pos: { at?: number } };
+/** 要读的一个页面对象（CDP 的 RemoteObject 里用到的两项） */
+interface ObjectRef { objectId: string; subtype?: string }
+interface LocalScan { slots: LocalSlot[]; objects: ObjectRef[] }
+/** 一帧里记下的字符串：arguments 里的（已经读好），局部、块作用域里的字符串和要读的数组（lists 里第几个），按原来的先后 */
+interface FrameScan { index: number; args: string[]; steps: ({ name: string; s: string } | { name: string; list: number })[]; lists: string[] }
 
 const MAX_TEXT = 200_000;
 /** 往上几帧的局部变量里的字符串只留短的（消息、密钥、它们的各段；整段的返回内容之类不要） */
@@ -220,7 +227,8 @@ export const readFn = (fn: string): string => fn + '\n//# sourceURL=' + READ_URL
 // 每次 callFunctionOn 都是新编译的一份，于是越留越多，之后每一次检查副作用的求值（包括断点条件）开始、结束时都要把它们全部重新改一遍。
 // 原来的写法调 1500 次以后，一次最小的求值从 0.04 毫秒变成 7.5 毫秒（Node 22 实测；Chrome 159 调 1000 次后 0.8 → 10.5 毫秒），
 // 记录得越久每次停下越慢。现在不写任何属性，内层函数只用自己的参数和变量（结果拼成字符串，十六进制查表）；读页面对象的哪些属性、按什么顺序读，与原来相同
-export const OBJECT_READER = 'function(){'
+/** 读一个值的三个函数：by 字节、bn 大整数、rd 一个对象（OBJECT_READER 读 this，OBJECTS_READER 一次读几个） */
+const READ_FNS = ''
   // 字节：CryptoJS 的 WordArray / CipherParams 的密文、ArrayBuffer 和各种视图、全是 0～255 的整数的数组。L：最多几个字节（不给就不限），一次最多转 65536 个
   + 'function by(v,L){if(!v||typeof v!=="object")return null;if(!L)L=1/0;if(v.ciphertext&&v.ciphertext.words)v=v.ciphertext;var X="0123456789abcdef",w=v.words,n=v.sigBytes,s="",i,b,u;'
   + 'if(w&&typeof n==="number"&&typeof w.length==="number"&&n>=0&&n<=w.length*4){if(n>L)return null;for(i=0;i<n&&i<65536;i++){b=(w[i>>>2]>>>(24-(i%4)*8))&255;s+=X[b>>4]+X[b&15]}return s}'
@@ -240,12 +248,60 @@ export const OBJECT_READER = 'function(){'
   + 'else return null;if(!(n>=0&&n<=2048&&w>=8&&w<=32))return null;var X="0123456789abcdef",P=[1,2,4,8],r="",s="",c=0,k=0,i,d,q;'
   + 'for(i=0;i<n;i++){d=a[i];if(typeof d!=="number"||!(d>=0&&d<281474976710656)||d%1!==0)return null;c+=d*P[k];k+=w;while(k>=4){q=c%16;r=X[q]+r;c=(c-q)/16;k-=4}}'
   + 'while(c>0){q=c%16;r=X[q]+r;c=(c-q)/16}for(i=0;i<r.length&&r[i]==="0";i++);for(;i<r.length;i++)s+=r[i];if(s==="")s="0";return s.length%2?"0"+s:s}'
-  // 普通对象：字符串、字节、大整数的属性，最多 8 个（拼成 JSON 的写法；__proto__ 照原来那样算一个、不写出来）
-  + 'var g=bn(this);if(g!==null)return"n"+g;var h=by(this);if(h!==null)return"h"+h;var j="",c=0,ks=Object.keys(this),i,k,d,x,e;'
-  + 'for(i=0;i<ks.length&&i<200&&c<8;i++){k=ks[i];d=Object.getOwnPropertyDescriptor(this,k);if(!d||!("value" in d))continue;x=d.value;e=null;'
+  // 普通对象：字符串、字节、大整数的属性，最多 8 个（拼成 JSON 的写法；__proto__ 照原来那样算一个、不写出来）。by、bn 当参数传进来（内层函数只用自己的参数和变量）
+  + 'function rd(t,by,bn){var g=bn(t);if(g!==null)return"n"+g;var h=by(t);if(h!==null)return"h"+h;var j="",c=0,ks=Object.keys(t),i,k,d,x,e;'
+  + 'for(i=0;i<ks.length&&i<200&&c<8;i++){k=ks[i];d=Object.getOwnPropertyDescriptor(t,k);if(!d||!("value" in d))continue;x=d.value;e=null;'
   + 'if(typeof x==="string"){if(x.length<=4096)e="s"+x}else{e=bn(x);if(e!==null)e="n"+e;else{e=by(x,4096);if(e!==null)e="h"+e}}'
   + 'if(e===null)continue;c++;if(k!=="__proto__")j+=(j?",":"")+JSON.stringify(k)+":"+JSON.stringify(e)}'
   + 'return c?"O{"+j+"}":"o"}';
+export const OBJECT_READER = 'function(){' + READ_FNS + 'return rd(this,by,bn)}';
+/**
+ * 2026-12-15 网易云音乐（同上）：检查副作用的模式下，V8 每求一次值，开始、结束时还要把下了断点的函数全部重新改一遍，每个断点都要从
+ * 函数开头数到它那里（本地实测：一个两万行的函数末尾 12 个返回处的断点，每求一次值多 87 毫秒；网易云音乐刷新后
+ * 每次 10～17 毫秒）。一次停下要读的几个对象就一起读：一次 callFunctionOn，对象当参数传进去，每个的结果按「长度:内容」接起来
+ * （splitReads 拆开）。严格模式：不然 arguments 和参数绑在一起，V8 按副作用拒绝
+ */
+export const OBJECTS_READER = 'function(){"use strict";' + READ_FNS + 'var s="",i,r;for(i=0;i<arguments.length;i++){r=rd(arguments[i],by,bn);s+=r.length+":"+r}return s}';
+/** OBJECTS_READER 的结果拆成 n 个；格式对不上返回 null */
+export function splitReads(s: string, n: number): string[] | null {
+  const out: string[] = [];
+  let at = 0;
+  while (out.length < n) {
+    const colon = s.indexOf(':', at);
+    if (colon <= at || !/^\d+$/.test(s.slice(at, colon))) return null;
+    const end = colon + 1 + Number(s.slice(at, colon));
+    if (end > s.length) return null;
+    out.push(s.slice(colon + 1, end));
+    at = end;
+  }
+  return at === s.length ? out : null;
+}
+/** OBJECT_READER 读出来的一个局部变量 name 记成的值：字节、大整数，普通对象里的字符串和字节属性（最多 8 个） */
+function objectValues(r: string | null, name: string, frame: number, pos: { at?: number }): CallRecordValue[] {
+  if (!r) return [];
+  if (r[0] === 'h') return [{ name, frame, h: r.slice(1), ...pos }];
+  if (r[0] === 'n') return [{ name, frame, h: r.slice(1), big: true, ...pos }];
+  if (r[0] !== 'O') return [];
+  try {
+    return Object.entries(JSON.parse(r.slice(1)) as Record<string, string>).slice(0, 8).map(([k, x]): CallRecordValue => (x[0] === 's' ? { name: name + '.' + k, frame, s: x.slice(1), ...pos } : { name: name + '.' + k, frame, h: x.slice(1), ...(x[0] === 'n' ? { big: true } : {}), ...pos }));
+  } catch { return []; }
+}
+/** 停下的那一帧的 this 值得读的（不是全局对象）：它的句柄 */
+function thisObject(frame: any): ObjectRef | null {
+  const th = frame?.this;
+  if (!th || th.type !== 'object' || !th.objectId || th.subtype === 'null' || /Window|GlobalScope/.test(String(th.className ?? ''))) return null;
+  return { objectId: String(th.objectId), ...(th.subtype ? { subtype: String(th.subtype) } : {}) };
+}
+/** this 读出来是一段字节、一个大整数的：算一个值；nums（模幂函数）：this 是别的对象时，它里面的大整数（模放在 this.modulus 里的写法） */
+function thisValues(r: string | null, nums: boolean): CallRecordValue[] | null {
+  if (!r || r.length <= 1) return null;
+  if (r[0] === 'h') return [{ name: 'this', frame: 0, h: r.slice(1) }];
+  if (r[0] === 'n') return [{ name: 'this', frame: 0, h: r.slice(1), big: true }];
+  if (r[0] !== 'O' || !nums) return null;
+  try {
+    return Object.entries(JSON.parse(r.slice(1)) as Record<string, string>).filter(([, x]) => x[0] === 'n').slice(0, 4).map(([k, x]): CallRecordValue => ({ name: 'this.' + k, frame: 0, h: x.slice(1), big: true }));
+  } catch { return null; }
+}
 
 /**
  * 2026-12-06 浏览器自带的函数（types.ts 的 CallRecordWatch）。页面刷新后是新的一份函数，按函数下的断点随旧文档失效：
@@ -276,6 +332,13 @@ export const WATCH_LABEL: Record<CallRecordWatch['what'], string> = {
 const HOOKABLE = ['XMLHttpRequest.prototype.open', 'XMLHttpRequest.prototype.send', 'XMLHttpRequest.prototype.setRequestHeader', 'fetch'];
 /** 一个类数组（arguments、数组）里的字符串（只读） */
 export const STRINGS_READER = 'function(){var o=[];var n=this.length>>>0;if(n>40)n=40;for(var i=0;i<n;i++){var v=this[i];if(typeof v==="string"&&v.length<=20000)o.push(v)}return o}';
+/** 几个类数组里的字符串一起读（每个同 STRINGS_READER；严格模式，见 OBJECTS_READER）：每个一个字符串数组 */
+export const STRINGS_LISTS_READER = 'function(){"use strict";var out=[],i,j,t,n,o,v;for(i=0;i<arguments.length;i++){t=arguments[i];o=[];n=t.length>>>0;if(n>40)n=40;for(j=0;j<n;j++){v=t[j];if(typeof v==="string"&&v.length<=20000)o.push(v)}out.push(o)}return out}';
+/**
+ * 一帧里 arguments 里的字符串（同 STRINGS_READER），在那一帧里一次求出来：原来先求 arguments、再在它上面调 STRINGS_READER，是两次检查副作用的求值
+ * （见 OBJECTS_READER）。arguments 不是对象（页面自己起了这个名字的变量）时什么都不读，和原来一样
+ */
+export const ARGS_STRINGS = '(function(t){var o=[];if(t===null||(typeof t!=="object"&&typeof t!=="function"))return o;var n=t.length>>>0;if(n>40)n=40;for(var i=0;i<n;i++){var v=t[i];if(typeof v==="string"&&v.length<=20000)o.push(v)}return o})(arguments)';
 const WATCH_FRAMES = 8;
 /**
  * 条件只用比较运算（页面能改的 String.prototype.indexOf 之类不调用）：Cookie 名是 N 的写入就是以 "N=" 开头的串，
@@ -1507,7 +1570,16 @@ export class CallRecorder {
       };
       // btoa：要的只是交给它的那一串（调用处的实参），只读调用它的那一帧，少停一会
       const subtle = w.what.startsWith('subtle-');
-      const got = await Promise.all(frames.slice(0, w.what === 'btoa' || subtle ? 1 : WATCH_FRAMES).map((f, i) => this.frameStrings(f, i).catch(() => [] as CallRecordValue[])));
+      // 2026-12-15：几帧里要读的数组一次读完（见 OBJECTS_READER）
+      const scans = await Promise.all(frames.slice(0, w.what === 'btoa' || subtle ? 1 : WATCH_FRAMES).map((f, i) => this.scanStrings(f, i).catch(() => null)));
+      const lists = await this.readLists(scans.flatMap((x) => x?.lists ?? []));
+      let off = 0;
+      const got = scans.map((x): CallRecordValue[] => {
+        if (!x) return [];
+        const v = this.frameValues(x, lists.slice(off, off + x.lists.length));
+        off += x.lists.length;
+        return v;
+      });
       // 停在浏览器自带的函数上：第 0 帧这次调用写的实参（闭包里的变量也读得到）放在最前
       if (h.native) {
         const call = subtle ? await this.subtleArgs(top).catch(() => [] as CallRecordValue[]) : await this.callSiteValues(top, w.what).catch(() => [] as CallRecordValue[]);
@@ -1533,32 +1605,45 @@ export class CallRecorder {
     }
   }
 
-  /** 一帧里的字符串：arguments 里的，和局部作用域里的（数组、arguments 对象里的也读一层） */
-  private async frameStrings(frame: any, index: number): Promise<CallRecordValue[]> {
-    const out: CallRecordValue[] = [];
-    const seen = new Set<string>();
-    const add = (name: string, s: string): void => { if (s.length && s.length <= 20000 && !seen.has(s) && out.length < 16) { seen.add(s); out.push({ name, frame: index, s }); } };
-    const readList = async (objectId: string): Promise<string[]> => {
-      const r = await this.send('Runtime.callFunctionOn', { objectId, functionDeclaration: readFn(STRINGS_READER), returnByValue: true, throwOnSideEffect: true, silent: true });
-      return Array.isArray(r?.result?.value) && !r.exceptionDetails ? r.result.value.filter((x: unknown) => typeof x === 'string') : [];
-    };
-    if (frame?.callFrameId) {
-      const a = await this.send('Debugger.evaluateOnCallFrame', { callFrameId: frame.callFrameId, expression: 'arguments', throwOnSideEffect: true, silent: true, objectGroup: GROUP, timeout: EVAL_TIMEOUT_MS }).catch(() => null);
-      if (a?.result?.objectId && !a.exceptionDetails) (await readList(a.result.objectId).catch(() => [] as string[])).forEach((s, i) => add('arguments[' + i + ']', s));
-    }
+  /**
+   * 一帧里的字符串：arguments 里的，和局部作用域里的（数组、arguments 对象里的也读一层）。数组先记下，由 handleWatch 把几帧的一起读完
+   * （readLists），再按原来的先后记（frameValues）
+   */
+  private async scanStrings(frame: any, index: number): Promise<FrameScan> {
+    // 2026-12-15：arguments 里的字符串一次求出来（见 ARGS_STRINGS），和下面问作用域的一起发出去
+    const argsAsked = frame?.callFrameId ? this.send('Debugger.evaluateOnCallFrame', { callFrameId: frame.callFrameId, expression: readFn(ARGS_STRINGS), returnByValue: true, throwOnSideEffect: true, silent: true, timeout: EVAL_TIMEOUT_MS }).catch(() => null) : null;
+    // 局部、块作用域（最多两个）里的字符串和数组（每个作用域最多 4 个）
+    const steps: FrameScan['steps'] = [];
+    const lists: string[] = [];
     for (const sc of (frame?.scopeChain ?? []).filter((s: any) => s.type === 'local' || s.type === 'block').slice(0, 2)) {
       if (!sc.object?.objectId) continue;
       const pr = await this.send('Runtime.getProperties', { objectId: sc.object.objectId, ownProperties: true }).catch(() => null);
-      let lists = 0;
+      let n = 0;
       for (const p of (pr?.result ?? []).slice(0, 60)) {
         const v = p?.value;
         if (!v) continue;
-        if (v.type === 'string') add(String(p.name), String(v.value ?? ''));
-        else if (v.type === 'object' && v.objectId && lists < 4 && (v.subtype === 'array' || /Arguments/.test(String(v.className ?? '')))) {
-          lists++;
-          (await readList(v.objectId).catch(() => [] as string[])).forEach((s, i) => add(String(p.name) + '[' + i + ']', s));
+        if (v.type === 'string') steps.push({ name: String(p.name), s: String(v.value ?? '') });
+        else if (v.type === 'object' && v.objectId && n < 4 && (v.subtype === 'array' || /Arguments/.test(String(v.className ?? '')))) {
+          n++;
+          steps.push({ name: String(p.name), list: lists.push(String(v.objectId)) - 1 });
         }
       }
+    }
+    const a = await argsAsked;
+    const v = a && !a.exceptionDetails ? a.result?.value : null;
+    const args = Array.isArray(v) ? v.filter((x: unknown): x is string => typeof x === 'string') : [];
+    return { index, args, steps, lists };
+  }
+
+  /** scanStrings 记下的数组读完以后（got 与 scan.lists 一一对应）：这一帧的字符串，按原来的先后，去掉重复的，最多 16 个 */
+  private frameValues(scan: FrameScan, got: string[][]): CallRecordValue[] {
+    const out: CallRecordValue[] = [];
+    const seen = new Set<string>();
+    const add = (name: string, s: string): void => { if (s.length && s.length <= 20000 && !seen.has(s) && out.length < 16) { seen.add(s); out.push({ name, frame: scan.index, s }); } };
+    scan.args.forEach((s, i) => add('arguments[' + i + ']', s));
+    for (const st of scan.steps) {
+      if ('s' in st) add(st.name, st.s);
+      else (got[st.list] ?? []).forEach((x, i) => add(st.name + '[' + i + ']', x));
     }
     return out;
   }
@@ -1709,17 +1794,23 @@ export class CallRecorder {
       args: [],
     };
     const t0 = Date.now();
-    // 几帧一起读（各自一次往返，不用一帧等一帧）
+    // 几帧的局部变量一起问（各自一次往返，不用一帧等一帧）；到第一个问不到的帧为止
     const depth = p.kind === 'traced' || p.kind === 'shape' ? READ_FRAMES_TRACED : READ_FRAMES;
     const lits: { name: string; text: string; at: number }[] = [];
-    const [got, self] = await Promise.all([
-      Promise.all(frames.slice(0, p.what === 'modpow' ? 1 : depth).map((f, i) => this.readLocals(f, i, p.kind !== 'core', p.what === 'modpow', i === 0 && p.kind !== 'core' && p.what !== 'modpow' ? lits : undefined).catch(() => null))),
-      p.kind === 'core' ? null : this.readThis(frames[0], p.what === 'modpow').catch(() => null),
-    ]);
+    const scans = await Promise.all(frames.slice(0, p.what === 'modpow' ? 1 : depth).map((f, i) => this.scanLocals(f, i, p.kind !== 'core', p.what === 'modpow', i === 0 && p.kind !== 'core' && p.what !== 'modpow' ? lits : undefined).catch(() => null)));
+    const cut = scans.findIndex((x) => !x);
+    const kept = (cut < 0 ? scans : scans.slice(0, cut)) as LocalScan[];
+    // 2026-12-15：要读的对象（各帧的、this）一次读完（见 OBJECTS_READER）
+    const th = p.kind === 'core' || !kept.length ? null : thisObject(frames[0]);
+    const ids = kept.flatMap((x) => x.objects);
+    if (th) ids.push(th);
+    const reads = await this.readObjects(ids);
+    const self = th ? thisValues(reads[ids.length - 1], p.what === 'modpow') : null;
     row.read = 0;
-    for (const g of got) {
-      if (!g) break;
-      row.args.push(...g);
+    let off = 0;
+    for (const g of kept) {
+      row.args.push(...this.localValues(g, reads.slice(off, off + g.objects.length)));
+      off += g.objects.length;
       // this 是一段字节（散列对象、字节数组的方法）：算在这一帧的参数里
       if (row.read === 0 && self) row.args.push(...self);
       row.read++;
@@ -1766,20 +1857,6 @@ export class CallRecorder {
       }
       if (lits.length) row.lits = lits.slice(0, 8);
     } finally { row.paused = (row.paused ?? 0) + Date.now() - t0; }
-  }
-
-  /** this 是一段字节、一个大整数的：算一个值；nums（模幂函数）：this 是别的对象时，它里面的大整数（模放在 this.modulus 里的写法） */
-  private async readThis(frame: any, nums = false): Promise<CallRecordValue[] | null> {
-    const th = frame?.this;
-    if (!th || th.type !== 'object' || !th.objectId || th.subtype === 'null' || /Window|GlobalScope/.test(String(th.className ?? ''))) return null;
-    const r = await this.readObject(th.objectId);
-    if (!r || r.length <= 1) return null;
-    if (r[0] === 'h') return [{ name: 'this', frame: 0, h: r.slice(1) }];
-    if (r[0] === 'n') return [{ name: 'this', frame: 0, h: r.slice(1), big: true }];
-    if (r[0] !== 'O' || !nums) return null;
-    try {
-      return Object.entries(JSON.parse(r.slice(1)) as Record<string, string>).filter(([, x]) => x[0] === 'n').slice(0, 4).map(([k, x]): CallRecordValue => ({ name: 'this.' + k, frame: 0, h: x.slice(1), big: true }));
-    } catch { return null; }
   }
 
   /**
@@ -1900,14 +1977,15 @@ export class CallRecorder {
     this.hooks.emit({ kind: 'call-record-found', point: index, found: got.filter((x): x is CallRecordFound => !!x), tried: exprs.length });
   }
 
-  /** 一帧的局部作用域里的字符串和字节（入口处别的局部变量还没有值，读到的就是参数） */
-  private async readLocals(frame: any, index: number, light = false, nums = false, lits?: { name: string; text: string; at: number }[], cap = 0): Promise<CallRecordValue[]> {
+  /** 一帧的局部变量：字符串、数字当场记下；对象先不读，记下要读的，由调用的地方和别的帧、this 的一起读（readObjects） */
+  private async scanLocals(frame: any, index: number, light = false, nums = false, lits?: { name: string; text: string; at: number }[], cap = 0): Promise<LocalScan> {
     const scope = (frame.scopeChain ?? []).find((s: any) => s.type === 'local');
-    if (!scope?.object?.objectId) return [];
+    if (!scope?.object?.objectId) return { slots: [], objects: [] };
     const props = await this.send('Runtime.getProperties', { objectId: scope.object.objectId, ownProperties: true });
     // 这一帧最多读几个对象：函数自己这一帧 4 个；往上的帧，light（不是算法内部的函数）只读字符串，否则 2 个
     const maxObjects = index === 0 ? 4 : light ? 0 : 2;
-    const slots: (CallRecordValue[] | Promise<CallRecordValue[]>)[] = [];
+    const slots: LocalSlot[] = [];
+    const objs: ObjectRef[] = [];
     let objects = 0, strings = 0;
     const list: any[] = (props?.result ?? []).slice(0, 40);
     for (let at = 0; at < list.length; at++) {
@@ -1928,19 +2006,21 @@ export class CallRecorder {
         if (h) slots.push([{ name, frame: index, h, big: true }]);
       } else if (v.type === 'object' && v.objectId && v.subtype !== 'null' && objects < maxObjects && !(cap && sizeOf(v) > cap)) {
         objects++;
-        // 几个对象一起读（各自一次往返，不用一个等一个）
-        slots.push(this.readObject(v.objectId).then((r): CallRecordValue[] => {
-          if (!r) return [];
-          if (r[0] === 'h') return [{ name, frame: index, h: r.slice(1), ...pos }];
-          if (r[0] === 'n') return [{ name, frame: index, h: r.slice(1), big: true, ...pos }];
-          if (r[0] !== 'O') return [];
-          try {
-            return Object.entries(JSON.parse(r.slice(1)) as Record<string, string>).slice(0, 8).map(([k, x]): CallRecordValue => (x[0] === 's' ? { name: name + '.' + k, frame: index, s: x.slice(1), ...pos } : { name: name + '.' + k, frame: index, h: x.slice(1), ...(x[0] === 'n' ? { big: true } : {}), ...pos }));
-          } catch { return []; }
-        }));
+        slots.push({ obj: objs.push({ objectId: String(v.objectId), ...(v.subtype ? { subtype: String(v.subtype) } : {}) }) - 1, name, frame: index, pos });
       }
     }
-    return (await Promise.all(slots)).flat().slice(0, 16);
+    return { slots, objects: objs };
+  }
+
+  /** scanLocals 记下的对象读完以后（reads 与 scan.objects 一一对应）：按原来的先后排成这一帧的值，最多 16 个 */
+  private localValues(scan: LocalScan, reads: (string | null)[]): CallRecordValue[] {
+    return scan.slots.flatMap((x) => (Array.isArray(x) ? x : objectValues(reads[x.obj] ?? null, x.name, x.frame, x.pos))).slice(0, 16);
+  }
+
+  /** 一帧的局部作用域里的字符串和字节（入口处别的局部变量还没有值，读到的就是参数） */
+  private async readLocals(frame: any, index: number, light = false, nums = false, lits?: { name: string; text: string; at: number }[], cap = 0): Promise<CallRecordValue[]> {
+    const scan = await this.scanLocals(frame, index, light, nums, lits, cap);
+    return this.localValues(scan, await this.readObjects(scan.objects));
   }
 
   private async readObject(objectId: string): Promise<string | null> {
@@ -1948,6 +2028,42 @@ export class CallRecorder {
       const r = await this.send('Runtime.callFunctionOn', { objectId, functionDeclaration: readFn(OBJECT_READER), returnByValue: true, throwOnSideEffect: true, silent: true });
       return r?.result?.type === 'string' && !r.exceptionDetails ? String(r.result.value) : null;
     } catch { return null; }
+  }
+
+  /**
+   * 一次停下要读的几个对象一次读完（OBJECTS_READER），结果与 refs 一一对应。V8 按副作用拒绝了其中一个（整次求值都终止，里面的
+   * try/catch 接不住）、不在同一个执行环境里（V8 不让把别的环境的对象当参数传）或者结果对不上：退回一个一个读，读到的与原来相同。
+   * Proxy（如 Vue 3 的响应式对象、组件实例 this）读属性要调页面的拦截函数，多半按副作用被拒：单独读，不连累一起读的
+   */
+  private async readObjects(refs: ObjectRef[]): Promise<(string | null)[]> {
+    const alone = refs.map((x) => (x.subtype === 'proxy' ? this.readObject(x.objectId) : null));
+    const ids = refs.filter((x) => x.subtype !== 'proxy').map((x) => x.objectId);
+    let got: string[] | null = null;
+    if (ids.length >= 2) {
+      try {
+        const r = await this.send('Runtime.callFunctionOn', { objectId: ids[0], functionDeclaration: readFn(OBJECTS_READER), arguments: ids.map((objectId) => ({ objectId })), returnByValue: true, throwOnSideEffect: true, silent: true });
+        got = r?.result?.type === 'string' && !r.exceptionDetails ? splitReads(String(r.result.value), ids.length) : null;
+      } catch { got = null; }
+    }
+    let k = 0;
+    return Promise.all(refs.map((x, i) => alone[i] ?? (got ? got[k++] : this.readObject(x.objectId))));
+  }
+
+  /** 几个类数组里的字符串一次读完（STRINGS_LISTS_READER），结果与 ids 一一对应；读不成退回一个一个读（STRINGS_READER） */
+  private async readLists(ids: string[]): Promise<string[][]> {
+    const one = async (objectId: string): Promise<string[]> => {
+      try {
+        const r = await this.send('Runtime.callFunctionOn', { objectId, functionDeclaration: readFn(STRINGS_READER), returnByValue: true, throwOnSideEffect: true, silent: true });
+        return Array.isArray(r?.result?.value) && !r.exceptionDetails ? r.result.value.filter((x: unknown) => typeof x === 'string') : [];
+      } catch { return []; }
+    };
+    if (ids.length < 2) return Promise.all(ids.map(one));
+    try {
+      const r = await this.send('Runtime.callFunctionOn', { objectId: ids[0], functionDeclaration: readFn(STRINGS_LISTS_READER), arguments: ids.map((objectId) => ({ objectId })), returnByValue: true, throwOnSideEffect: true, silent: true });
+      const v = r?.result?.value;
+      if (!r?.exceptionDetails && Array.isArray(v) && v.length === ids.length && v.every((x: unknown) => Array.isArray(x))) return v.map((x: unknown[]) => x.filter((y): y is string => typeof y === 'string'));
+    } catch { /* 一个一个读 */ }
+    return Promise.all(ids.map(one));
   }
 
   private async readReturn(top: any, row: CallRecordRow): Promise<void> {
