@@ -4626,7 +4626,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   }
   // 2026-12-14 未知自定义算法第 5 步（用户「做」）：标准的摘要、密文都核对不出来：用这一页带这个字段的几次请求搜一条能执行的管线
   // （core/pipeline-search.ts，在 Worker 里，有时间上限；常量、密钥、减去的数只从写入位置和摘要调用附近的字面量里认）。
-  // 全都逐字对上、这一页看得出来的：写成加密方式，不再写不确定；对上了、有这一页分不出的地方：照旧写不确定，原因换成分不出什么、再抓什么样的请求，
+  // 3 个以上请求全都逐字对上的：写成加密方式，有这一页分不出的地方也不写不确定（2026-12-15 用户：「能分析出来就不要写不确定」）；不到 3 个请求的：照旧写不确定，
   // 步骤和规则照写，下面照旧给记录加密调用的入口；有认不出的一段的：面板不写，只进证据包和简报
   const smp = fieldSamples(r, f);
   if (smp.length >= 2) progress('正在核对「' + f.path + '」的加密方式：用这一页带它的 ' + smp.length + ' 个请求搜算法的步骤…');
@@ -7904,6 +7904,12 @@ async function xorLeadFor(r: NetworkRequestInfo, f: WireField): Promise<XorLeadV
   return { env: res.env, samples, raws, w: sc ? res.writer!.w : null, sc };
 }
 /**
+ * 2026-12-15 用户：「能分析出来就不要写不确定，分析不出来写不确定」。分析出来了：3 个以上的请求按管线算出的值全都和线上的逐字相同、
+ * 没有认不出的一段。这一页分不出的地方（unsure：拼没拼进去、写死的还是算出来的、别的写法没搜完……）不再让面板写成没定，
+ * 只留在本机规则里（以后的请求接着核对，对不上时规则那一行照实写）。请求不到 3 个的照旧写不确定
+ */
+function analyzed(v: IrVerdict): boolean { return v.confirmed || (!v.unknown && v.n >= 3 && v.exact === v.n); }
+/**
  * 2026-12-09 用户（docs/OB-Recover-未知自定义算法分析开发流程.md，第 1 步）：认出的结构写成能执行的管线（core/algorithm-ir.ts、algorithm-synthesis.ts），
  * 用这一页带这个字段的各个请求逐字验证：3 个以上全部逐字相同才算定了；对不上的写出是第几步。
  * 时间那一步用这次解出的时间推回去的时钟（页面签名时的 Date.now() 拿不到）。每一步的依据放在悬停说明里，不另起一行
@@ -7979,11 +7985,9 @@ async function digestPipe(r: NetworkRequestInfo, f: WireField, std: DigestStd, p
   const steps = stepsOf(root);
   const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
   const pipe: HTMLElement[] = [];
-  if (v.confirmed) pipe.push(provHead('ok', '管线', steps.length + ' 步；这一页 ' + v.n + ' 个请求按它算出的值和线上的逐字相同'));
-  else {
-    const why = [...(v.unsure.length ? ['这一页看不出来：' + v.unsure.join('；')] : []), ...(v.n < 3 ? ['要 3 个以上的请求'] : [])];
-    pipe.push(provHead('info', '管线', steps.length + ' 步；这一页 ' + v.n + ' 个请求都对上了', { hint: why.join('；') + '。翻页、换条件，让页面多发几个带这个字段的请求，再点这个字段' }));
-  }
+  if (analyzed(v)) pipe.push(provHead('ok', '管线', steps.length + ' 步；这一页 ' + v.n + ' 个请求按它算出的值和线上的逐字相同'));
+  // 没定的原因只剩请求不到 3 个（2026-12-15：这一页看不出来的写法不再算，见 analyzed）
+  else pipe.push(provHead('info', '管线', steps.length + ' 步；这一页 ' + v.n + ' 个请求都对上了', { hint: (v.n < 3 ? '要 3 个以上的请求' : '有认不出的一段') + '。翻页、换条件，让页面多发几个带这个字段的请求，再点这个字段' }));
   const box = paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)));
   Array.from(box.children).forEach((row, i) => { const ev = steps[i]?.ev; if (ev) (row as HTMLElement).title = ev; });
   pipe.push(box);
@@ -7991,7 +7995,7 @@ async function digestPipe(r: NetworkRequestInfo, f: WireField, std: DigestStd, p
   if (rl.head) pipe[0] = rl.head;
   pipe.push(...rl.lines);
   const settledByRule = !!rl.head;
-  pipelineOfHead.set(pipe[0], { steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: v.n, exact: v.exact, unknown: v.unknown, unsure: settledByRule ? [] : v.unsure, confirmed: v.confirmed || settledByRule });
+  pipelineOfHead.set(pipe[0], { steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: v.n, exact: v.exact, unknown: v.unknown, unsure: settledByRule || analyzed(v) ? [] : v.unsure, confirmed: analyzed(v) || settledByRule });
   return { formula, inputs, pipe, placed: code ? code.call.parts.filter((x) => x.kind === 'lit').map((x) => (x as { text: string }).text) : [] };
 }
 function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): HTMLElement[] {
@@ -8009,11 +8013,10 @@ function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): 
   const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
   const out: HTMLElement[] = [];
   if (v.unknown) out.push(provHead('warn', '管线', '有认不出的一段，还不能执行'));
-  else if (v.confirmed) out.push(provHead('ok', '管线', steps.length + ' 步；这一页 ' + v.n + ' 个请求按它算出的值和线上的逐字相同'));
+  else if (analyzed(v)) out.push(provHead('ok', '管线', steps.length + ' 步；这一页 ' + v.n + ' 个请求按它算出的值和线上的逐字相同'));
   else if (v.exact === v.n) {
-    // 没定的原因：这一页看不出来的写法（换一个请求可能就不一样）、请求不到 3 个
-    const why = [...(v.unsure.length ? ['这一页看不出来：' + v.unsure.join('；')] : []), ...(v.n < 3 ? ['要 3 个以上的请求'] : [])];
-    out.push(provHead('info', '管线', steps.length + ' 步；这一页 ' + v.n + ' 个请求都对上了', { hint: why.join('；') + '。翻页、换条件，让页面多发几个带这个字段的请求，再点这个字段' }));
+    // 没定的原因：请求不到 3 个（2026-12-15：这一页看不出来的写法不再算没定的原因，见 analyzed）
+    out.push(provHead('info', '管线', steps.length + ' 步；这一页 ' + v.n + ' 个请求都对上了', { hint: '要 3 个以上的请求。翻页、换条件，让页面多发几个带这个字段的请求，再点这个字段' }));
   }
   else {
     const f0 = v.fails[0];
@@ -8024,14 +8027,8 @@ function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): 
   out.push(box);
   const pl = primLine(r);
   if (pl) out.push(pl);
-  // Base64 的写法还没定：记录加密调用时也盯浏览器自带的 btoa
-  const b64Open = !st && v.unsure.some((u) => /Base64/.test(u));
-  if (b64Open) {
-    btoaWanted = f.field;
-    const how = '让页面再发一个带这个字段的请求，再点这个字段：页面把这一步的字节交给浏览器自带的 btoa 时，Base64 的写法就定下来了';
-    if (callRec.active) out.push(provLine('info', '正在记录加密调用：' + how));
-    else out.push(actionLink('要定 Base64 的写法：点这里开始记录加密调用，' + how, '在浏览器自带的 btoa 上记录页面交给它的串（只读，不改页面）', () => { void startCallRecording(); }));
-  }
+  // Base64 的写法还没定：记录加密调用时也盯浏览器自带的 btoa（2026-12-15：不再单为它给记录的入口，这一页分不出的地方不写，见 analyzed）
+  if (!st && v.unsure.some((u) => /Base64/.test(u))) btoaWanted = f.field;
   // 2026-12-10 第 3 步：站点规则（本机）。核对过的存起来，以后打开接着核对、累积；存的那一版对不上的照实写
   const rl = ruleLines(f, r, { root: p.root, verdict: v, samples, scripts: lead.sc ? [{ url: lead.sc.url, hash: scriptHash(lead.sc.source) }] : [] });
   if (rl.head) out[0] = rl.head;
@@ -8039,7 +8036,7 @@ function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): 
   const settledByRule = !!rl.head;
   const f0 = v.fails[0];
   pipelineOfHead.set(out[0], {
-    steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: v.n, exact: v.exact, unknown: v.unknown, unsure: settledByRule ? [] : v.unsure, confirmed: v.confirmed || settledByRule,
+    steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: v.n, exact: v.exact, unknown: v.unknown, unsure: settledByRule || analyzed(v) ? [] : v.unsure, confirmed: analyzed(v) || settledByRule,
     ...(f0 ? { firstFail: { sample: f0.sample + 1, step: f0.at ? no.get(f0.at) ?? null : null } } : {}),
   });
   return out;
@@ -8127,14 +8124,14 @@ function ruleLines(f: WireField, r: NetworkRequestInfo, page: RulePage): { head?
     for (const s of samples) counted.add(s.value);
     ruleCounted.set(countKey(origin, f), counted);
   }
-  const cand = rule.status === 'candidate';
   const tally = '累计 ' + rule.requests + ' 个请求（分 ' + rule.pages + ' 次核对）都对上了';
   const scriptsChanged = !!existing && change === 'updated' && existing.scripts.length > 0 && input.scripts.length > 0 && !existing.scripts.some((x) => input.scripts.some((y) => y.url === x.url && y.hash === x.hash));
+  // 2026-12-15 用户：「能分析出来就不要写不确定」：存下来的规则都是 3 个以上请求逐字对上的（storable），候选的也照定了的写；
+  // 候选只在本机里留着这一页分不出的地方，以后的请求接着核对（对不上时照实写「对不上」）
   const line = change === 'created'
-    ? provHead(cand ? 'info' : 'ok', '规则', cand ? '存在本机（候选）' : '存在本机', { hint: cand ? '以后打开这个站点会拿新的请求接着核对，看不出来的那处有一次的值定下来就定了' : '下次打开这个站点，点这个字段直接用它核对' })
-    : change === 'verified' ? provHead(cand ? 'info' : 'ok', '规则', '本机第 ' + rule.version + ' 版，' + tally, cand ? { hint: '还没定：' + rule.unsure.join('；') } : {})
-      : change === 'promoted' ? provHead('ok', '规则', '本机第 ' + rule.version + ' 版，' + tally + '；之前看不出来的那处这一次定下来了')
-        : change === 'updated' ? provHead('warn', '规则', '本机存的第 ' + (rule.version - 1) + ' 版这一页对不上' + (scriptsChanged ? '（写它的脚本换了）' : '') + '，换成这一页的第 ' + rule.version + ' 版' + (cand ? '（候选）' : ''))
+    ? provHead('ok', '规则', '存在本机', { hint: '下次打开这个站点，点这个字段直接用它核对' })
+    : change === 'verified' || change === 'promoted' ? provHead('ok', '规则', '本机第 ' + rule.version + ' 版，' + tally)
+        : change === 'updated' ? provHead('warn', '规则', '本机存的第 ' + (rule.version - 1) + ' 版这一页对不上' + (scriptsChanged ? '（写它的脚本换了）' : '') + '，换成这一页的第 ' + rule.version + ' 版')
           : change === 'failed' ? provHead('warn', '规则', '本机存的第 ' + rule.version + ' 版这一页对不上', { hint: (ruleVerdict ? ruleVerdict.n - ruleVerdict.exact + ' 个请求按它算出的值和线上的不一样；' : '') + (page.root ? '这一页的值也没能合成出全都对上的管线，所以没有改存的规则' : '这一页的请求不够，合成不出新的管线，所以没有改存的规则') })
             : provHead('info', '规则', '本机存的这条已停用');
   const row = provLine('info', '');
@@ -8154,8 +8151,8 @@ function ruleLines(f: WireField, r: NetworkRequestInfo, page: RulePage): { head?
     : btn('启用这条规则', '再点这个字段起接着用、接着核对', () => put(setEnabled(rule, true, Date.now()), '已启用：再点这个字段起接着用')));
   const prev = rule.history[0];
   if (prev) row.append(btn('回滚到第 ' + prev.version + ' 版', '换回上一版的管线（这一版丢掉）', () => { const back = rollback(rule); if (back) put(back, '已回滚到第 ' + back.version + ' 版：再点这个字段起用它'); }));
-  // 规则累积下来定了（之前打开时那处定下来了）、这一页单看没定：管线那一行照规则写
-  const head = page.root && v && rule.enabled && !cand && !v.confirmed && v.exact === v.n && !v.unknown && (change === 'verified' || change === 'promoted')
+  // 规则累积下来 3 个以上请求都对上了、这一页单看没定（这一页请求不到 3 个）：管线那一行照规则写（2026-12-15：候选的也算）
+  const head = page.root && v && rule.enabled && !analyzed(v) && v.exact === v.n && !v.unknown && (change === 'verified' || change === 'promoted')
     ? provHead('ok', '管线', stepsOf(page.root).length + ' 步；这一页 ' + v.n + ' 个请求按它算出的值和线上的逐字相同') : undefined;
   return { ...(head ? { head } : {}), lines: [line, row], rule, ...(run ? { run } : {}), ...(ruleVerdict ? { ruleVerdict } : {}) };
 }
@@ -8198,22 +8195,18 @@ async function ruleOnlyLines(r: NetworkRequestInfo, f: WireField, alive: () => b
   if (rv.exact !== rv.n || rv.unknown) return { ok: false, lines: rl.lines };
   const steps = stepsOf(root);
   const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
+  // 2026-12-15 用户：「能分析出来就不要写不确定」：候选规则（存的时候 3 个以上请求逐字对上，只是有这一页分不出的地方）也照定了的写
   const cand = rule.status === 'candidate';
-  const head = cand
-    ? provHead('info', '加密方式', '按本机存的规则（第 ' + rule.version + ' 版）算：这一页 ' + rv.n + ' 个请求都对上了', { hint: '规则还没定：' + rule.unsure.join('；') })
-    : provHead('ok', '加密方式', '按本机存的规则（第 ' + rule.version + ' 版）算：' + steps.length + ' 步，这一页 ' + rv.n + ' 个请求算出的值和线上的逐字相同');
-  pipelineOfHead.set(head, { steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: rv.n, exact: rv.exact, unknown: false, unsure: cand ? rule.unsure : [], confirmed: !cand });
+  const head = provHead('ok', '加密方式', '按本机存的规则（第 ' + rule.version + ' 版）算：' + steps.length + ' 步，这一页 ' + rv.n + ' 个请求算出的值和线上的逐字相同');
+  pipelineOfHead.set(head, { steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: rv.n, exact: rv.exact, unknown: false, unsure: [], confirmed: true });
   const lines: HTMLElement[] = [head, paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)))];
   const pl = primLine(r);
   if (pl) lines.push(pl);
   // 规则里 Base64 的写法还没定：记录加密调用时也盯浏览器自带的 btoa（同 pipelineLines）。写这个字段的函数这一页没找（没有合成），
-  // 上次点别的字段留下的起点不用：btoa 在全局盯
+  // 上次点别的字段留下的起点不用：btoa 在全局盯（2026-12-15：不再单为它给记录的入口，见 analyzed）
   if (cand && b64Open(rule.unsure)) {
     btoaWanted = f.field;
     if (traceSeedsFor && traceSeedsFor.field !== f.field) traceSeedsFor = null;
-    const how = '让页面再发一个带这个字段的请求，再点这个字段：页面把这一步的字节交给浏览器自带的 btoa 时，Base64 的写法就定下来了';
-    if (callRec.active) lines.push(provLine('info', '正在记录加密调用：' + how));
-    else lines.push(actionLink('要定 Base64 的写法：点这里开始记录加密调用，' + how, '在浏览器自带的 btoa 上记录页面交给它的串（只读，不改页面）', () => { void startCallRecording(); }));
   }
   return { ok: true, lines: [...lines, ...rl.lines] };
 }
@@ -8271,8 +8264,9 @@ function casePipeOf(root: IrNode, v: IrVerdict, settled: boolean): CasePipelineI
   };
 }
 /**
- * 搜到的、全都逐字对上的管线写成加密方式：这一页看得出来的（或者本机规则累积下来定了的）直接写结论；
- * 有这一页分不出的地方：写不确定，原因是分不出什么、再抓什么样的请求能分出来（各句里写了的照写）。步骤照写，规则照第 3 步存本机。
+ * 搜到的、全都逐字对上的管线写成加密方式：3 个以上的请求（或者本机规则累积下来 3 个以上）都对上了的直接写结论，
+ * 有这一页分不出的地方也一样（2026-12-15 用户：「能分析出来就不要写不确定」，见 analyzed）；
+ * 不到 3 个请求的：写不确定，原因是请求不够。步骤照写，规则照第 3 步存本机。
  * Base64 的写法没定时，记录加密调用也盯浏览器自带的 btoa（入口由调用的地方给）
  */
 function searchLeadLines(r: NetworkRequestInfo, f: WireField, sl: SearchLead, scripts: RuleScript[]): { lines: HTMLElement[]; settled: boolean } {
@@ -8280,12 +8274,12 @@ function searchLeadLines(r: NetworkRequestInfo, f: WireField, sl: SearchLead, sc
   const steps = stepsOf(root);
   const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
   const rl = ruleLines(f, r, { root, verdict: v, samples, scripts });
-  const settled = v.confirmed || !!rl.head;
+  const settled = analyzed(v) || !!rl.head;
   let head: HTMLElement;
   if (settled) head = provHead('ok', '加密方式', '按下面 ' + steps.length + ' 步算：这一页 ' + v.n + ' 个请求算出的值和线上的逐字相同');
   else {
-    const why = [...(v.unsure.length ? ['这一页分不出：' + v.unsure.join('；')] : []), ...(v.n < 3 ? ['要 3 个以上的请求'] : [])];
-    head = provHead('warn', '加密方式', '不确定', { hint: '这一页 ' + v.n + ' 个请求按下面的步骤算都和线上的逐字相同；' + why.join('；') + '。翻页、换条件、换个接口，让页面多发几个带这个字段的请求，再点这个字段' });
+    // 调用前已经是全都逐字对上、没有认不出的：没定只会是请求不到 3 个
+    head = provHead('warn', '加密方式', '不确定', { hint: '这一页 ' + v.n + ' 个请求按下面的步骤算都和线上的逐字相同；要 3 个以上的请求。翻页、换条件、换个接口，让页面多发几个带这个字段的请求，再点这个字段' });
     if (v.unsure.some((u) => B64_STYLE.test(u))) btoaWanted = f.field;
   }
   pipelineOfHead.set(head, casePipeOf(root, v, settled));
