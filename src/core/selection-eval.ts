@@ -250,7 +250,7 @@ function invisibleWhy(q: NodePath<t.Identifier>, S: NodePath, offset: number): s
 }
 
 /** 原文 [start, end) 里已解码的调用换成值（只取最外层、不重叠的） */
-function substitute(source: string, start: number, end: number, decoded: DecodedSpan[]): { expression: string; substituted: number } {
+export function substitute(source: string, start: number, end: number, decoded: DecodedSpan[]): { expression: string; substituted: number } {
   const inside = decoded.filter((d) => d.start >= start && d.end <= end).sort((a, b) => a.start - b.start || b.end - a.end);
   let out = '';
   let at = start;

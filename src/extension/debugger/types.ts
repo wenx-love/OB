@@ -172,6 +172,8 @@ export interface DebuggerPanelMessage {
     | { kind: 'vm-trace-rows'; rows: VmTraceRow[] }
     | { kind: 'vm-trace-need-reader'; key: string; scriptId: string; lineNumber: number; columnNumber: number; label: string }
     | { kind: 'vm-trace-stopped'; reason: string; total: number; skipped: number }
+    /** 2026-12-16 「复现代码」：等的那次调用有结果了（或者没等到） */
+    | import('./finish-call.js').FinishEvent
     /** 2026-12-05 记录加密调用：新记录到的调用（成批）、记录结束 */
     | { kind: 'call-record-rows'; rows: CallRecordRow[] }
     | { kind: 'call-record-stopped'; reason: string; total: number }
@@ -351,6 +353,9 @@ export type PanelCommand =
   | { type: 'manual-capture-get-frames'; tabId: number }
   | { type: 'manual-capture-get-scopes'; tabId: number; frameIndex: number; pauseId?: number; expandObjects?: boolean }
   | { type: 'manual-capture-evaluate'; tabId: number; callFrameId?: string; frameIndex?: number; pauseId?: number; expression: string; full?: boolean }
+  /** 2026-12-16 「复现代码」：让页面把停着的这一句走完，停在后一句读它 await 得到的结果（finish-call.ts）。结果是事件 call-finished；取消：对话框关了 */
+  | { type: 'manual-capture-finish-call'; tabId: number; pauseId: number; spec: import('./finish-call.js').FinishSpec }
+  | { type: 'manual-capture-finish-cancel'; tabId: number; id: number }
   | { type: 'manual-capture-full-object'; tabId: number; objectId: string; pauseId: number }
   /** 2026-12-02 不下断点也能解码：在脚本所在的执行上下文里只读求值（不需要暂停） */
   | { type: 'manual-capture-evaluate-global'; tabId: number; contextId: number; expression: string; full?: boolean }

@@ -18,7 +18,7 @@ import { searchCipher, decodeOnly, type SecretSource, type CipherHit, type Ciphe
 import { detectCryptoConstants, hashCandidates, type CryptoFinding } from './crypto-detect.js';
 import { recomputeDigest, variantsFromFindings, formulaText, formulaValues, formulaInput, type Atom, type DigestKind } from './field-verdict.js';
 import { decryptCandidates, outsideRefsFor, outsideRefFor, type DecryptCandidate, type OutsideRef } from './response-decode.js';
-import { planFunctionExport, pageFunctionAt, nestedFnRanges, type ExportPlan, type ExportReject, type PageFunctionRef } from './function-export.js';
+import { planFunctionExport, pageFunctionAt, nestedFnRanges, type ExportPlan, type ExportReject, type ExportValues, type PageFunctionRef } from './function-export.js';
 import { shapeCandidates } from './shape-candidates.js';
 import { cryptoEntries, matchCalls, explainText, jsonForms, paramsAt, traceFns, computedHeaderWrites, valueAssigns, valueFlow, ownNames, type ValueFlow, type TraceFn, type CryptoEntry, type RecordedCall, type CallSearch, type TextPart } from './crypto-calls.js';
 import { findFieldWriters, relateAcrossScripts, type FieldWriter, type RelatedWriter, type StackOffset, type WantedTarget } from './field-writers.js';
@@ -33,6 +33,7 @@ import { xorEnvelope, scriptLiterals, type EnvelopeSample, type SeenPair, type X
 import { charTableOf, type CharTable } from './char-table.js';
 import { envelopeWriter, type EnvelopeWriter } from './envelope-writer.js';
 import { searchPipeline, type SearchInput, type SearchResult } from './pipeline-search.js';
+import { matchCipherCall, fixedSources, type CipherCall, type PageResult } from './cipher-call.js';
 import { writtenExprs, replacesBtoa, type WrittenExpr, type WriteSpot } from './btoa-source.js';
 
 /** 一个函数在原文里的范围和它的参数个数、名字（按定义位置在页面里找函数对象用） */
@@ -96,6 +97,8 @@ export type LocalJob =
   | { job: 'own-names'; code: string; offset: number; mode: 'loc' | 'in' }
   /** 这些位置各自所在的函数的参数名 */
   | { job: 'fn-params'; code: string; offsets: number[] }
+  /** 2026-12-16 「复现代码」：断点时的这次调用是不是标准的加密、解密（cipher-call.ts）。pieces、values：切出的代码、页面里读到的值，写死在里面的也当密钥、IV 试 */
+  | { job: 'cipher-call'; args: unknown[]; got: PageResult | null; pieces?: string[]; values?: ExportValues; maxMs: number }
   /** 2026-12-06 spa14：at 处的调用的这几个实参各写进了请求的哪个字段（值和几个字段都相同时分是哪个；arg-fields.ts） */
   | { job: 'arg-fields'; code: string; at: number; args: ArgAsk[]; argc: number }
   /** 一段文字是由哪些值拼出来的 */
@@ -189,7 +192,7 @@ export interface DigestResult {
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[]; globals?: string[] }
 /** field-scan 的结果。gain：还原视图比原文多得出什么（要等还原视图）；null 时 writers 是原文里的写入位置 */
 export interface FieldScan { gain: ViewGain; writers: FieldWriter[] | null }
-export type LocalResult = DigestCall[] | XorLead | FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow | SearchResult | (WrittenExpr | null)[] | boolean;
+export type LocalResult = CipherCall | DigestCall[] | XorLead | FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow | SearchResult | (WrittenExpr | null)[] | boolean;
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -387,6 +390,8 @@ function runJob(j: LocalJob): LocalResult {
       return valueFlow(astOf(j.code) as any, j.code, j.offset);
     case 'own-names':
       return ownNames(astOf(j.code) as any, j.offset, j.mode);
+    case 'cipher-call':
+      return matchCipherCall({ args: j.args, got: j.got, maxMs: j.maxMs, ...(j.pieces ? { fixed: fixedSources(j.pieces, j.values ?? {}), hint: j.pieces.join('\n') } : {}) });
     case 'fn-params':
       return paramsAt(astOf(j.code) as any, j.offsets);
     case 'arg-fields':

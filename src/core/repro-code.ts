@@ -30,22 +30,24 @@ export interface ReproCall {
   args: ReproArg[];
   /** 页面算出的结果 */
   expected: string;
+  /** 这个结果是页面 await 得到的（函数返回 Promise） */
+  awaited?: boolean;
   /** 函数在哪里（脚本地址 第 N 行） */
   fnAt: string;
   /** 这次调用在哪里 */
   callAt: string;
 }
 
-const RESERVED = new Set(['CryptoJS', 'sm2', 'sm3', 'sm4', 'require', 'module', 'console', 'Buffer']);
+const RESERVED = new Set(['CryptoJS', 'sm2', 'sm3', 'sm4', 'crypto', 'zlib', 'require', 'module', 'console', 'Buffer']);
 
-/** 生成的代码里函数的名字：被调函数是名字或成员（a.b.md5）时取最后一段；都不是时 encrypt */
-export function reproName(callee: string): string {
+/** 生成的代码里函数的名字：被调函数是名字或成员（a.b.md5）时取最后一段；都不是时 other */
+export function reproName(callee: string, other = 'encrypt'): string {
   const last = callee.trim().split('.').pop() ?? '';
-  return t.isValidIdentifier(last) && !RESERVED.has(last) ? last : 'encrypt';
+  return t.isValidIdentifier(last) && !RESERVED.has(last) ? last : other;
 }
 
 /** 参数在代码里的常量名：原文写的是一个名字就用它（重名、保留的名字换成 argN） */
-function argNames(args: ReproArg[], fnName: string): string[] {
+export function argNames(args: ReproArg[], fnName: string): string[] {
   const used = new Set([fnName, ...RESERVED]);
   return args.map((a, i) => {
     const x = a.text.trim();
@@ -56,7 +58,7 @@ function argNames(args: ReproArg[], fnName: string): string[] {
 }
 
 const literal = (v: unknown): string => JSON.stringify(v) ?? 'undefined';
-const cut = (s: string, n: number): string => (s.length > n ? s.slice(0, n) + '…' : s);
+export const cut = (s: string, n: number): string => (s.length > n ? s.slice(0, n) + '…' : s);
 
 const CJS_HASH: Record<string, string> = { MD5: 'MD5', 'SHA-1': 'SHA1', 'SHA-224': 'SHA224', 'SHA-256': 'SHA256', 'SHA-384': 'SHA384', 'SHA-512': 'SHA512' };
 const OUTPUT_TEXT: Record<string, string> = {
@@ -114,7 +116,7 @@ export function standardReproCode(m: CallMatch, c: ReproCall): { code: string; a
   c.args.forEach((a, i) => L.push('const ' + names[i] + ' = ' + literal(a.value) + ';' + (names[i] !== a.text.trim() ? ' // 原文：' + cut(a.text.replace(/\s+/g, ' '), 80) : '')));
   L.push('');
   L.push('console.log(' + name + '(' + names.join(', ') + '));');
-  L.push('// 页面算出的：' + literal(c.expected));
+  L.push('// 页面' + (c.awaited ? ' await 得到的' : '算出的') + '：' + literal(c.expected));
   return { code: L.join('\n') + '\n', algo };
 }
 
@@ -199,9 +201,11 @@ export interface RecordedRow {
   args: { name: string; frame: number; s?: string; local?: string }[];
   /** 数字、布尔：原样的写法 */
   lits?: { name: string; text: string }[];
-  ret?: { s?: string };
-  /** 返回的是 Promise，ret 是它的结果：切出来的代码跑出来的是 Promise，不能拿来比 */
+  ret?: { s?: string; h?: string };
+  /** 返回的是 Promise，ret 是它的结果（页面 await 得到的） */
   awaited?: boolean;
+  /** 返回值没记到的原因 */
+  note?: string;
 }
 export interface RecordedFrame { scriptId: string; lineNumber: number; columnNumber: number; fn?: { lineNumber: number; columnNumber: number } }
 /** 断点时的这次调用 */
@@ -213,6 +217,8 @@ export interface PausedCall {
   params: string[] | null;
   /** 记录到的那一次，调用它的那一帧是不是停在代码里的同一处调用上 */
   here: (caller: RecordedFrame) => boolean;
+  /** 这次调用返回的是 Promise：只认记到它的结果的那几条。不是 Promise 的只认直接返回的 */
+  awaited?: boolean;
 }
 /** 写死在代码里的参数：从同一处调用，每次都一样 */
 const CONSTANT = /^(?:undefined|void 0|!0|!1|true|false|null|-?(?:0[xX][\da-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$/;
@@ -230,17 +236,23 @@ export function recordedReturn(rows: RecordedRow[], fn: { scriptId: string; line
     return { no: '这次的输入和「记录加密调用」记到的对不出是不是同一次，记录到的结果没有拿来核对' };
   }
   const got = new Set<string>();
+  let lack = '';
   for (const c of rows) {
     const f0 = c.frames[0], from = c.frames[1];
-    if (f0?.scriptId !== fn.scriptId || f0.fn?.lineNumber !== fn.lineNumber || f0.fn.columnNumber !== fn.columnNumber || typeof c.ret?.s !== 'string' || c.awaited || !from || !call.here(from)) continue;
-    if (args.every((v, k) => fixed[k] || (typeof v === 'string' ? c.args.some((a) => a.frame === 0 && !a.local && a.name === params[k] && a.s === v) : !!c.lits?.some((l) => l.name === params[k] && l.text === String(v))))) got.add(c.ret.s);
+    if (f0?.scriptId !== fn.scriptId || f0.fn?.lineNumber !== fn.lineNumber || f0.fn.columnNumber !== fn.columnNumber || (from && !call.here(from))) continue;
+    if (!args.every((v, k) => fixed[k] || (typeof v === 'string' ? c.args.some((a) => a.frame === 0 && !a.local && a.name === params[k] && a.s === v) : !!c.lits?.some((l) => l.name === params[k] && l.text === String(v))))) continue;
+    // 记到了这一次，没有它返回的文字：再记一次也一样，说明原因
+    if (typeof c.ret?.s !== 'string') lack = c.ret?.h !== undefined ? '返回的是字节' : c.note ?? lack;
+    // async 函数返回时才记的，栈上没有调用它的那一帧
+    else if (!from) { if (c.awaited) lack = '没有记下它是从哪里调用的'; }
+    else if (!!c.awaited === !!call.awaited) got.add(c.ret.s);
   }
   if (got.size > 1) return { no: '「记录加密调用」记到的同样输入的几次，返回的不一样（带随机数，或者用到了会变的值），不能用来核对' };
   for (const s of got) {
     // 返回的数字也是按文字记的
     return String(Number(s)) === s ? { no: '「记录加密调用」记到的返回值 ' + s + ' 看不出是数字还是字符串，没有拿来核对' } : { json: JSON.stringify(s) };
   }
-  return { no: '「记录加密调用」记到同样输入的那次调用后，再点「复现代码」就用它的结果核对' };
+  return { no: lack ? '「记录加密调用」记到了同样输入的这次调用，但' + lack + '，不能用来核对' : '「记录加密调用」记到同样输入的那次调用后，再点「复现代码」就用它的结果核对' };
 }
 
 /** Base64 换成 URL 写法；页面的值没有 = 时也去掉 */
@@ -305,6 +317,11 @@ export interface MissingKinds {
   dropPieces: Set<string>;
   browser: ExportExternal[];
   other: ExportExternal[];
+  /**
+   * Node 自己就有的浏览器对象，写法不同：crypto（WebCrypto）、window.crypto、window.atob……。code 是 Node 里拿到它的那一句；
+   * heads：name 是 window 这样的对象时用到的几项，null：name 就是它自己；subtle：用到了 crypto.subtle
+   */
+  node: { name: string; heads: string[] | null; code: string; subtle: boolean }[];
   /** other 里被当成模块加载函数用的（r(0)、n("abc")：打包工具把别的模块按编号加载进来），和它加载的几个编号 */
   loaders: Map<string, string[]>;
 }
@@ -333,8 +350,55 @@ function memberHeads(code: string, name: string, out: string[]): void {
   } as any);
 }
 
+/** WebCrypto：Node 的 require('crypto').webcrypto 就是它 */
+const WEBCRYPTO = /^crypto\.(?:subtle|getRandomValues|randomUUID)\b/;
+/** Node 18 起全局也有的：window.atob 这样写的，换成 Node 自己的 */
+const NODE_HAS = new Set(['atob', 'btoa', 'TextEncoder', 'TextDecoder', 'URL', 'URLSearchParams', 'setTimeout', 'clearTimeout', 'queueMicrotask', 'structuredClone', 'Promise', 'Uint8Array', 'ArrayBuffer', 'JSON', 'Math', 'String', 'Object', 'Array', 'Number', 'Date',
+  'encodeURIComponent', 'decodeURIComponent', 'escape', 'unescape', 'parseInt', 'parseFloat']);
+function nodeOwn(x: ExportExternal): MissingKinds['node'][number] | null {
+  if (x.kind !== 'global' || !x.uses.length) return null;
+  const subtle = x.uses.some((u) => /\bcrypto\.subtle\b/.test(u));
+  if (x.name === 'crypto') return x.uses.every((u) => WEBCRYPTO.test(u)) ? { name: 'crypto', heads: null, code: "const crypto = require('crypto').webcrypto;", subtle } : null;
+  if (x.name !== 'window' && x.name !== 'self' && x.name !== 'globalThis') return null;
+  // 只有用到 window.crypto 的才这样写；用法记到 8 种为止，再多的看不全
+  const uses = x.uses.map((u) => u.slice(x.name.length + 1)), heads = [...new Set(uses.map((u) => u.split('.')[0]))];
+  if (x.uses.length >= 8 || !heads.includes('crypto') || !uses.every((u) => (u.startsWith('crypto') ? WEBCRYPTO.test(u) : NODE_HAS.has(u.split('.')[0])))) return null;
+  return { name: x.name, heads, subtle, code: 'const ' + x.name + " = { crypto: require('crypto').webcrypto" + heads.filter((k) => k !== 'crypto').map((k) => ', ' + k).join('') + ' };' };
+}
+
+/**
+ * 切出的代码要靠别的窗口、线程发回消息才有结果（把数据 postMessage 给隐藏的 iframe、Worker，等它算完发回来）：单独切出来只会一直等。
+ * 给出它用的是什么；不靠这些的 null。只有 MessageChannel 的不算（常拿来排队，Node 里也有）
+ */
+export function waitsForOthers(plan: ExportPlan): string | null {
+  const names = new Set<string>();
+  for (const p of plan.pieces) {
+    let ast: t.File;
+    try { ast = parseCode(p.code) as t.File; } catch { continue; }
+    traverse(ast, {
+      MemberExpression(q: NodePath<t.MemberExpression>) {
+        const n = q.node, k = !n.computed && t.isIdentifier(n.property) ? n.property.name : t.isStringLiteral(n.property) ? n.property.value : '';
+        if (/^(?:postMessage|contentWindow|contentDocument|serviceWorker|onmessage)$/.test(k)) names.add(k);
+      },
+      Identifier(q: NodePath<t.Identifier>) { if (q.node.name === 'postMessage' && (q as any).isReferencedIdentifier() && !q.scope.getBinding('postMessage')) names.add('postMessage'); },
+      NewExpression(q: NodePath<t.NewExpression>) { const c = q.node.callee; if (t.isIdentifier(c) && /^(?:Worker|SharedWorker|BroadcastChannel|MessageChannel)$/.test(c.name)) names.add(c.name); },
+      StringLiteral(q: NodePath<t.StringLiteral>) {
+        const c = /^iframe$/i.test(q.node.value) && t.isCallExpression(q.parent) && q.parent.callee;
+        if (c && t.isMemberExpression(c) && !c.computed && /^(?:createElement|querySelector|getElementsByTagName)$/.test((c.property as t.Identifier).name)) names.add('iframe');
+      },
+    } as any);
+  }
+  if (names.has('Worker') || names.has('SharedWorker')) return 'Worker';
+  if (names.has('BroadcastChannel')) return 'BroadcastChannel';
+  // 只是建一个 iframe、拿它干净的 atob 来用，没有发消息的不算
+  if (!names.has('postMessage')) return null;
+  if (names.has('serviceWorker')) return 'Service Worker';
+  if (names.has('iframe') || names.has('contentWindow') || names.has('contentDocument')) return 'iframe';
+  return names.has('MessageChannel') ? null : '别的窗口';
+}
+
 export function classifyMissing(plan: ExportPlan, values: ExportValues): MissingKinds {
-  const out: MissingKinds = { libs: [], dropPieces: new Set(), browser: [], other: [], loaders: new Map() };
+  const out: MissingKinds = { libs: [], dropPieces: new Set(), browser: [], other: [], node: [], loaders: new Map() };
   let missing = missingExternals(plan, values);
   // webpack：var o = n(123)（n 是模块函数的参数，没读到值），o 的用法全是 crypto-js 的成员——o 换成 crypto-js，这一句不切
   const loaders = new Set(missing.filter((x) => x.kind === 'closure').map((x) => x.name));
@@ -358,8 +422,9 @@ export function classifyMissing(plan: ExportPlan, values: ExportValues): Missing
     });
   }
   for (const x of missing) {
-    const lib = libraryOf(x);
+    const lib = libraryOf(x), own = nodeOwn(x);
     if (lib) out.libs.push({ name: x.name, lib });
+    else if (own) out.node.push(own);
     else if (x.kind === 'global' && BROWSER_GLOBALS.has(x.name)) out.browser.push(x);
     else {
       out.other.push(x);
@@ -386,14 +451,19 @@ function exportBody(plan: ExportPlan, values: ExportValues, kinds: MissingKinds)
 
 const callOf = (plan: ExportPlan, argsCode: string): string => plan.target.callee + '.apply(' + (plan.target.thisArg ?? 'undefined') + ', ' + argsCode + ')';
 
+/** 停下来读到了页面 await 得到的，没能核对出是断点时这一次（同一个函数可能同时在跑几次）：写在这个值旁边 */
+export const DOUBT = '（没能认定是不是断点时这一次）';
+
 /**
- * 切出的代码写成 Node 里能跑的复现文件：库用 require，断点时这次调用的输入写在代码里，打印结果；页面算出的写在注释里
+ * 切出的代码写成 Node 里能跑的复现文件：库用 require，断点时这次调用的输入写在代码里，打印结果；页面算出的写在注释里。
+ * later：它返回的是 Promise，等它完成再打印
  */
-export function nodeReproFile(plan: ExportPlan, values: ExportValues, kinds: MissingKinds, c: ExportCase | null, head: string[]): string {
+export function nodeReproFile(plan: ExportPlan, values: ExportValues, kinds: MissingKinds, c: ExportCase | null, head: string[], later = !!plan.target.async): string {
   const L: string[] = [];
   if (plan.strict) L.push("'use strict';");
   for (const l of kinds.libs) L.push(requireCode(l.name, l.lib));
-  if (kinds.libs.length) { L.push(''); L.push(''); }
+  for (const x of kinds.node) L.push(x.code);
+  if (kinds.libs.length || kinds.node.length) { L.push(''); L.push(''); }
   for (const h of head) L.push('// ' + h);
   L.push(...exportBody(plan, values, kinds));
   L.push('');
@@ -401,8 +471,8 @@ export function nodeReproFile(plan: ExportPlan, values: ExportValues, kinds: Mis
     L.push('// 断点时这次调用的输入');
     L.push('const args = ' + valueCode(c.args) + ';');
     L.push('');
-    L.push('console.log(' + callOf(plan, 'args') + ');');
-    if (c.expected !== undefined) L.push('// 页面算出的：' + cut(c.expected, 2000));
+    L.push(later ? callOf(plan, 'args') + '.then((result) => console.log(result));' : 'console.log(' + callOf(plan, 'args') + ');');
+    if (c.expected !== undefined) L.push('// 页面' + (later ? ' await 得到' : '算出') + '的' + (c.doubt ? DOUBT : '') + '：' + cut(c.expected, 2000));
   } else {
     L.push('module.exports = { ' + JSON.stringify(plan.target.methodKey ?? plan.target.callee) + ': ' + plan.target.callee + ' };');
   }
@@ -427,9 +497,10 @@ const LIB_GLOBAL: Record<LibName, string> = { 'crypto-js': 'CryptoJS', jsencrypt
 /**
  * 还缺浏览器环境（window、document、navigator……）时写成 iv8 的 Python 脚本（Skill：references/providers/implementation/iv8）：
  * 用页面的地址、User-Agent 建 iv8.JSContext，把切出的代码放进去执行，再用断点时的输入调用，打印结果并和页面算出的比。
- * 库从本地 node_modules 读进 iv8（crypto-js、jsencrypt 的 UMD 写法在浏览器环境里挂到 window 上）
+ * 库从本地 node_modules 读进 iv8（crypto-js、jsencrypt 的 UMD 写法在浏览器环境里挂到 window 上）。
+ * later：它返回的是 Promise，先调用，让 iv8 的事件循环往前走，等它完成再取结果；没有完成的照实退出，不打印 {}
  */
-export function iv8ReproFile(plan: ExportPlan, values: ExportValues, kinds: MissingKinds, c: ExportCase | null, env: { url: string; userAgent: string }, head: string[]): string {
+export function iv8ReproFile(plan: ExportPlan, values: ExportValues, kinds: MissingKinds, c: ExportCase | null, env: { url: string; userAgent: string }, head: string[], later = !!plan.target.async): string {
   const libs = kinds.libs;
   const js: string[] = [];
   if (plan.strict) js.push("'use strict';");
@@ -459,7 +530,7 @@ export function iv8ReproFile(plan: ExportPlan, values: ExportValues, kinds: Miss
   if (c) {
     P.push('# 断点时这次调用的输入（JS 写法）');
     P.push('ARGS_JS = ' + JSON.stringify(valueCode(c.args)));
-    if (c.expected !== undefined) P.push('EXPECTED = ' + JSON.stringify(c.expected) + '  # 页面算出的结果（JSON）');
+    if (c.expected !== undefined) P.push('EXPECTED = ' + JSON.stringify(c.expected) + '  # 页面' + (later ? ' await 得到' : '算出') + '的结果（JSON）' + (c.doubt ? DOUBT : ''));
     P.push('');
   }
   P.push('');
@@ -494,9 +565,20 @@ export function iv8ReproFile(plan: ExportPlan, values: ExportValues, kinds: Miss
   P.push('    ctx.eval(JS_CODE, name=PAGE_URL)');
   if (c) {
     // 结果写成 JSON 文本再交给 Python，和页面算出的（也是 JSON 文本）直接比；结果是字节的只打印
-    P.push('    result = ctx.eval(' + JSON.stringify('JSON.stringify(' + plan.target.callee + '.apply(' + (plan.target.thisArg ?? 'undefined') + ', ') + ' + ARGS_JS + "))")');
+    if (later) {
+      const call = plan.target.callee + '.apply(' + (plan.target.thisArg ?? 'undefined') + ', ';
+      P.push('    # 它返回的是 Promise：先调用，让事件循环往前走，等它完成再取结果');
+      P.push('    ctx.eval(' + JSON.stringify('var __reply = {}; Promise.resolve(' + call) + ' + ARGS_JS + ' + JSON.stringify(")).then(function (v) { __reply.done = true; __reply.value = JSON.stringify(v); }, function (e) { __reply.error = String(e && e.stack || e); }); 0") + ')');
+      P.push('    ctx.eval("window.__iv8__.eventLoop.sleep(3000)")');
+      P.push('    error = ctx.eval("__reply.error")');
+      P.push('    if isinstance(error, str):');
+      P.push('        raise SystemExit("函数报错：" + error)');
+      P.push('    if ctx.eval("__reply.done === true") is not True:');
+      P.push('        raise SystemExit("3 秒后 Promise 还没有完成：它在等 iv8 里没有的东西")');
+      P.push('    result = ctx.eval("__reply.value")');
+    } else P.push('    result = ctx.eval(' + JSON.stringify('JSON.stringify(' + plan.target.callee + '.apply(' + (plan.target.thisArg ?? 'undefined') + ', ') + ' + ARGS_JS + "))")');
     P.push('    print(json.loads(result) if isinstance(result, str) else result)');
-    if (c.expected !== undefined && !c.expected.includes('\\u0000ob-bytes')) P.push('    print("和页面算出的一样" if result == EXPECTED else "和页面算出的不一样")');
+    if (c.expected !== undefined && !c.expected.includes('\\u0000ob-bytes')) { const by = later ? ' await 得到的' : '算出的'; P.push('    print("和页面' + by + '一样" if result == EXPECTED else "和页面' + by + '不一样' + (c.doubt ? DOUBT : '') + '")'); }
   }
   return P.join('\n') + '\n';
 }

@@ -72,8 +72,9 @@ async function sandboxEval(code: string): Promise<unknown> {
  * 扩展的沙箱页是隔离来源，它建出的子 iframe 也是跨源的，不能直接读写 contentWindow（上面的 sandboxEval 因此在扩展里不可用）。
  * 这里改用 postMessage：子 iframe 里只有一小段「收到代码就执行、把结果发回」的脚本；每次求值一个新 iframe，用完即删，
  * 代码即使改坏了内置对象也影响不到沙箱页和插件。超时兜底（循环已插计数上限，正常到不了这里）。
+ * later：代码的值是一个 Promise（async 函数的核对）：等它完成，由代码自己把结果发回
  */
-function evalInFreshFrame(code: string, timeoutMs = 20000): Promise<unknown> {
+function evalInFreshFrame(code: string, timeoutMs = 20000, later = false): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const frame = document.createElement('iframe');
     frame.style.display = 'none';
@@ -85,12 +86,18 @@ function evalInFreshFrame(code: string, timeoutMs = 20000): Promise<unknown> {
     const cleanup = (): void => { clearTimeout(timer); window.removeEventListener('message', onMsg); frame.remove(); };
     const onMsg = (e: MessageEvent): void => {
       if (e.source !== frame.contentWindow || !e.data || e.data.nonce !== nonce) return;
+      // 下面那段脚本执行完就发一次：Promise 还没完成，等代码自己发的那次（执行时就报错的，照样在这里结束）
+      if (later && !e.data.late && e.data.r && e.data.r.ok) return;
       cleanup();
       if (e.data.r && e.data.r.ok) resolve(e.data.r.value);
       else reject(new Error(e.data.r ? e.data.r.error : '沙箱没有返回结果'));
     };
     timer = window.setTimeout(() => { cleanup(); reject(new Error('沙箱执行超时（' + timeoutMs / 1000 + ' 秒）')); }, timeoutMs);
     window.addEventListener('message', onMsg);
+    if (later) {
+      const post = '(function (r) { parent.postMessage({ nonce: ' + JSON.stringify(nonce) + ', late: true, r: r }, "*"); })';
+      code = '(function (post) { Promise.resolve(' + code + ').then(function (v) { post({ ok: true, value: v }); }, function (e) { post({ ok: false, error: String(e && e.message || e) }); }); })(' + post + ')';
+    }
     frame.onload = () => frame.contentWindow?.postMessage({ nonce, code }, '*');
     document.body.appendChild(frame);
   });
@@ -136,7 +143,7 @@ window.addEventListener('message', async (event) => {
       port.postMessage({ result: { values, ms: Math.round(performance.now() - t0), ...extra } });
     } else if (method === 'export-run') {
       // 2026-12-02 路线第 4 项：在一次性的隔离 iframe 里运行导出函数的核对程序（buildExportCheck 生成：没读到值的页面名字都遮成 undefined，循环有上限）
-      const raw = await evalInFreshFrame(String(params.code));
+      const raw = await evalInFreshFrame(String(params.code), params.later ? 8000 : undefined, params.later === true);
       port.postMessage({ result: typeof raw === 'string' ? JSON.parse(raw) : null });
     } else if (method === 'apply-verified') {
       // Phase 4: 应用已验证的替换

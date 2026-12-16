@@ -17,6 +17,7 @@ import { ScriptCollector } from './debugger/script-collector.js';
 import { ManualCapture } from './debugger/manual-capture.js';
 import { VmTracer } from './debugger/vm-tracer.js';
 import { CallRecorder, isFirstStatementPause } from './debugger/call-recorder.js';
+import { CallFinisher } from './debugger/finish-call.js';
 import { wasmBytesKey, type WasmModuleFuncs } from './debugger/wasm-frames.js';
 import { exportedFunctions, type WasmFunc } from '../core/wasm-code.js';
 import type { PanelCommand, PanelCommandResponse, DebuggerPanelMessage } from './debugger/types.js';
@@ -104,6 +105,23 @@ function getOrCreateRecorder(tabId: number): CallRecorder {
   return cr;
 }
 
+// ── 2026-12-16 「复现代码」：等用户选中的这次调用 await 出结果（点了才下临时断点；每个 tab 一个）──
+const callFinishers = new Map<number, CallFinisher>();
+function getOrCreateFinisher(tabId: number): CallFinisher {
+  let cf = callFinishers.get(tabId);
+  if (!cf) {
+    cf = new CallFinisher((method, params, timeoutMs) => cdp.sendCommand(tabId, method, params, timeoutMs), {
+      emit: (event) => postPanel(tabId, { type: 'debugger-event', event }),
+      resume: () => cdp.resume(tabId),
+      quiet: (stop) => cdp.sendQuiet(tabId, 'Debugger.resume', stop),
+      deliver: (params) => cdp.redeliver(tabId, params),
+      held: () => manualCaptures.get(tabId)?.isPaused() ?? false,
+    });
+    callFinishers.set(tabId, cf);
+  }
+  return cf;
+}
+
 /**
  * 2026-12-07 gdtv.cn：调试器报了一个 WASM 脚本（字节已经取好、或取不到）。页面刷新后 V8 沿用同一个脚本时会用同一个编号再报一次：
  * 记录加密调用在同一处重新下断点、给新模块下断点；两种记录都把刷新前留在模块里的旧断点清掉（call-recorder.ts、vm-tracer.ts 的 onWasmScript）
@@ -126,6 +144,8 @@ function postPanel(tabId: number, msg: DebuggerPanelMessage): void {
 // 暂停：用户的断点。ManualCapture 读调用栈并自动解码；暂停照常转发给面板，不自动恢复
 cdp.setHooks({
   onPaused: (tabId, params) => {
+    // 「复现代码」等结果下的临时断点：读完再交回来（去掉它自己的断点编号）
+    if (callFinishers.get(tabId)?.onPaused(params)) return true;
     // 虚拟机记录自己的断点：读完立刻继续，不交给面板
     if (vmTracers.get(tabId)?.onPaused(params)) return true;
     // 记录加密调用自己的断点：同样读完立刻继续
@@ -150,6 +170,7 @@ cdp.setHooks({
   },
   onResumed: (tabId) => {
     manualCaptures.get(tabId)?.onResumed();
+    callFinishers.get(tabId)?.onResumed();
     // 2026-12-15：页面被别人继续了（用户在 DevTools 里按了继续）：记录加密调用那次暂停算放行过了，读完、到时都不再发「继续」（call-recorder.ts onResumed）
     callRecorders.get(tabId)?.onResumed();
   },
@@ -160,6 +181,7 @@ cdp.setHooks({
     manualCaptures.get(tabId)?.onReset();
     vmTracers.get(tabId)?.reset(reason.startsWith('page') ? '页面刷新或跳转，记录结束' : '调试器断开，记录结束');
     callRecorders.get(tabId)?.reset(reason);
+    callFinishers.get(tabId)?.reset(reason.startsWith('page') ? '页面刷新或跳转了' : '调试器断开了');
     // WASM 模块的脚本编号随旧文档、旧的调试连接失效（新的会重新报）
     wasmMods.delete(tabId);
     // 面板据此作废旧脚本编号、取消分析任务
@@ -176,6 +198,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   vmTracers.delete(tabId);
   callRecorders.get(tabId)?.reset('标签页已关闭');
   callRecorders.delete(tabId);
+  callFinishers.get(tabId)?.reset('标签页已关闭');
+  callFinishers.delete(tabId);
   wasmMods.delete(tabId);
 });
 
@@ -447,6 +471,18 @@ async function handlePanelCommand(
         const result = await mc.evaluateOnFrame({ callFrameId: msg.callFrameId, frameIndex: msg.frameIndex, pauseId: msg.pauseId }, msg.expression, { full: msg.full === true });
         const response: PanelCommandResponse = { ok: true, data: result };
         port.postMessage({ type: 'manual-capture-evaluate-response', ...response });
+        break;
+      }
+
+      // 2026-12-16 「复现代码」：页面停着的这一句走完，读它 await 得到的结果。下好断点、继续运行就回，结果是 call-finished 事件
+      case 'manual-capture-finish-call': {
+        const mc = getOrCreateManualCapture(msg.tabId), now = (): boolean => { const f = mc.getFrames(); return f.success && f.pauseId === msg.pauseId; };
+        const data = now() ? await getOrCreateFinisher(msg.tabId).start(msg.spec, now) : { ok: false, reason: '暂停已经变了，请重新选中' };
+        port.postMessage({ type: 'manual-capture-finish-call-response', ok: true, data });
+        break;
+      }
+      case 'manual-capture-finish-cancel': {
+        await callFinishers.get(msg.tabId)?.cancel(msg.id);
         break;
       }
 

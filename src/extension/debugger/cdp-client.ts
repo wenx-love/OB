@@ -357,6 +357,11 @@ function deliverPaused(tabId: number, params: any): void {
   handlePaused(tabId, params as any);
 }
 
+/** 2026-12-16 「复现代码」等 await 的结果时自己拿着的那次停（finish-call.ts），读完交回正常流程；页面已经继续了的不交 */
+export function redeliver(tabId: number, params: any): void {
+  if (attachedTabs.has(tabId) && stillPaused(tabId, '', params?.obStop)) deliverPaused(tabId, params);
+}
+
 export function setHooks(h: CaptureHooks): void {
   hooks = h;
 }

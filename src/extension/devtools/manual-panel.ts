@@ -18,7 +18,8 @@ import { listEvalDecoderCalls, type EvalArgEvidence } from '../../core/eval-anno
 import { resolvePauseBindings, informative, structuralNamesAt, pausedFunctionRange, type PauseValue, type ResolvedPauseValue, type StructuralItem } from '../../core/semantic-names.js';
 import { heldDecoderResults, type HeldResult } from '../../core/held-results.js';
 import { routeReport, decideRoute, decides } from '../../core/branch-route.js';
-import { planSelectionEval, planCallEval, callSite, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
+import { planSelectionEval, planCallEval, callSite, type CallPlan, type FrameAt, type SelectionRequest, type DecodedSpan } from '../../core/selection-eval.js';
+import { planFinish, finishPlaces } from '../../core/call-finish.js';
 import { pageFunctionAt, offsetDirectlyIn, offsetDirectlyInRanges, pageJsonExpression } from '../../core/function-export.js';
 import type { ExportStatic } from '../../core/local-analysis.js';
 import { standardVectorMatch } from '../../core/crypto-detect.js';
@@ -28,6 +29,7 @@ import type { CryptoVectorResult } from '../../core/restored-view.js';
 import type { DecoderCapture, RuntimeValue } from '../debugger/capture-types.js';
 import type { ManualCaptureRecord, ManualFrameInfo, ManualScopeInfo, ClosureTarget, ClosureEvalRequest, ClosureEvalResult } from '../debugger/manual-capture.js';
 import type { DebuggerPausedInfo, DiscoveredScript } from '../debugger/types.js';
+import { callersOf, type FinishOutcome, type FinishSpec } from '../debugger/finish-call.js';
 import { freeGlobalReads, globalValuesExpression, parseGlobalValues, type GlobalValue } from '../../core/page-globals.js';
 import { panelBudget, estimateBytes, sourceChars, PLAN_BYTES_PER_CHAR } from './worker-budget.js';
 
@@ -123,6 +125,14 @@ export interface ManualPanel {
    * 每个参数、整个调用的结果都在挑好的那一帧里只读求，写成 JSON（只收纯数据；V8 拒绝的给原因）。没有暂停时返回 null
    */
   evaluateCall(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<CallValues | null>;
+  /**
+   * 2026-12-16 「复现代码」：这次调用返回的是 Promise（CallValues.promise 的 wait），让页面把这一句走完，停在后一句，读它 await 得到的。
+   * 走完以前页面停在别的断点上也接着等；cancelFinish：对话框关了，不等了
+   */
+  finishCall(ticket: FinishTicket): Promise<FinishOutcome>;
+  cancelFinish(): void;
+  /** 后台的 call-finished 事件 */
+  onCallFinished(id: number, outcome: FinishOutcome): void;
   /** 2026-12-02：断点读到的对象变量的完整写法（点开行尾的值时用）；暂停变了或取不到返回 null */
   fullObject(objectId: string, pauseId: number): Promise<string | null>;
   /**
@@ -224,8 +234,20 @@ export type CallValues =
     calleeKeys: string[] | null;
     /** 这次调用执行着的时候，V8 给的调用者的位置落在原文的哪一段（见 callSite） */
     site: { from: number; to: number } | null;
+    /** 它返回的是 Promise、只读调用拿不到结果时：页面这次 await 得到的怎么拿；不是 Promise 的 null */
+    promise: PromiseResult | null;
   }
   | { ok: false; reason: string };
+
+/**
+ * ready：断点停在这一句后面，已经在变量里（doubt：现在读到的参数不一定是调用时的，为什么；一定是的空着）；wait：要让页面把这一句走完（finishCall）；no：拿不到，为什么。
+ * part：读到的是结果的哪一部分（core/call-finish.ts 的 FinishPlan）
+ */
+export type PromiseResult = { at: 'ready'; json: string; doubt: string; part: ResultPart } | { at: 'wait'; ticket: FinishTicket; part: ResultPart } | { at: 'no'; reason: string };
+export interface ResultPart { path: string[]; keys?: string[]; parsed: boolean }
+export interface FinishTicket { pauseId: number; spec: Omit<FinishSpec, 'id'> }
+/** 页面运行多久还没走完这一句就不等了（停在别的断点上的时间不算） */
+export const FINISH_TIMEOUT_MS = 15000;
 
 interface CallSiteChoice {
   cand: CandidateDecoder;
@@ -268,6 +290,9 @@ function noopPanel(): ManualPanel {
     clearRecords() {},
     evaluateSelection: async () => null,
     evaluateCall: async () => null,
+    finishCall: async () => ({ status: 'gone', reason: '没有连接调试器' }),
+    cancelFinish() {},
+    onCallFinished() {},
     fullObject: async () => null,
     exportProbe: async () => null,
     checkHashVectors: async () => [],
@@ -2110,6 +2135,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       page,
       calleeKeys,
       site: callSite(s.ast, plan.start, plan.end),
+      promise: 'json' in a && c && 'reason' in c ? await promiseResult(s, target, plan, decoded) : null,
       ok: true,
       callee: plan.callee,
       argTexts: plan.args.map((x) => x.text),
@@ -2119,6 +2145,80 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
       ...(c && 'reason' in c ? { expectedReason: c.reason } : {}),
       frame: '帧 #' + frame.index + ' ' + (frame.functionName || '(匿名函数)'),
     };
+  }
+
+  /** 只读调用拿不到结果的：它返回的是不是 Promise（代码里等着它，或者它是 async 函数）；是的话，这次 await 得到的从哪读 */
+  async function promiseResult(s: { fr: ManualFrameInfo[]; framesAt: FrameAt[]; ast: ReturnType<typeof parseCode> }, target: { source: string }, plan: Extract<CallPlan, { ok: true }>, decoded: DecodedSpan[]): Promise<PromiseResult | null> {
+    const r = planFinish(s.ast, target.source, { start: plan.start, end: plan.end }, decoded);
+    if (!(r.ok ? r.plan.awaited : r.awaited)) {
+      const frame = s.fr.find((f) => f.index === plan.frameIndex);
+      const kind = frame && r.callee && (await readJson(frame, 'Object.prototype.toString.call(' + r.callee + ')'));
+      if (!kind || !('json' in kind) || kind.json !== '"[object AsyncFunction]"') return null;
+    }
+    if (!r.ok) return { at: 'no', reason: r.reason };
+    const f = r.plan, part: ResultPart = { path: f.path, ...(f.keys ? { keys: f.keys } : {}), parsed: f.parsed };
+    const at = s.framesAt.find((x) => x.offset !== null && offsetDirectlyIn(s.ast as any, f.fn.start, f.fn.end, x.offset)), frame = at && s.fr.find((x) => x.index === at.index), sc = frame && ctx.getScript(frame.scriptId);
+    if (!at || !frame || !sc || typeof sc.source !== 'string') return { at: 'no', reason: '断点没有停在调用它的那个函数里' };
+    const offset = at.offset as number;
+    if (f.done && offset >= f.done.from && offset < f.done.to && f.read !== null) {
+      const v = await readJson(frame, f.read);
+      if (!('json' in v)) return { at: 'no', reason: '断点停在这一句后面，存它结果的变量读不出来：' + v.reason };
+      for (const e of f.instead) { const x = await readJson(frame, e); if ('json' in x && x.json === v.json) return { at: 'no', reason: '读到的和代码里写的备用值一样：它这次的结果可能是空的' }; }
+      // 参数都是这次执行自己的变量、又不是对象的，调用以后没有变过
+      const plain = !f.loose && f.proof && (await readJson(frame, '[' + f.own.map(({ name }) => name + ' === null || !/^(object|function)$/.test(typeof ' + name + ')').join(', ') + '].every(Boolean)'));
+      return { at: 'ready', json: v.json, doubt: plain && 'json' in plain && plain.json === 'true' ? '' : f.loose || '断点停在这一句后面，它的参数可能已经变过', part };
+    }
+    if (offset > f.call.end) return { at: 'no', reason: '断点停的位置已经过了这一句：把断点下在这一句上，停下后再点' };
+    const inputs: FinishSpec['inputs'] = [];
+    for (const i of f.inputs) {
+      const v = await readJson(frame, i.expression);
+      if ('json' in v) inputs.push({ expr: pageJsonExpression(i.expression), want: v.json });
+    }
+    return {
+      at: 'wait', part,
+      ticket: {
+        pauseId: frame.pauseId,
+        spec: {
+          ...finishPlaces(f, offset, (o) => placeIn(sc, o)),
+          scriptId: sc.scriptId, frame: frame.callFrameId, callers: callersOf(s.fr, s.fr.indexOf(frame) + 1), inputs, json: 'function () { return ' + pageJsonExpression('this') + '; }', timeoutMs: FINISH_TIMEOUT_MS,
+        },
+      },
+    };
+  }
+  /** 原文偏移 → 调试器的位置（scriptPos、offsetIn 反过来） */
+  function placeIn(sc: DiscoveredScript, offset: number): CdpPosition {
+    const starts = cachedLineStarts(sc.scriptId + ':' + sc.source!.length, sc.source!);
+    let lo = 0, hi = starts.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (starts[m] <= offset) lo = m; else hi = m - 1; }
+    return { lineNumber: lo + (sc.startLine ?? 0), columnNumber: offset - starts[lo] + (lo === 0 ? sc.startColumn ?? 0 : 0) };
+  }
+
+  let finishing: { id: number; end: (o: FinishOutcome) => void } | null = null;
+  let finishSeq = 0;
+  function endFinishing(outcome: FinishOutcome, id = finishing?.id): void {
+    if (!finishing || finishing.id !== id) return;
+    const f = finishing;
+    finishing = null;
+    f.end(outcome);
+  }
+  async function finishCall(ticket: FinishTicket): Promise<FinishOutcome> {
+    endFinishing({ status: 'gone', reason: '又点了一次' });
+    const id = ++finishSeq, port = ctx.getPort();
+    const answer = new Promise<FinishOutcome>((end) => { finishing = { id, end }; });
+    // 和后台的连接断了（后台重新启动）：它下的断点也没有了，不会再有结果
+    const watch = window.setInterval(() => { if (ctx.getPort() !== port) endFinishing({ status: 'gone', reason: '和后台的连接断开了' }, id); }, 1000);
+    try {
+      const r = await request({ type: 'manual-capture-finish-call', pauseId: ticket.pauseId, spec: { ...ticket.spec, id } }, 'manual-capture-finish-call-response');
+      if (!r?.data?.ok) endFinishing({ status: 'gone', reason: r?.data?.reason ?? 'Background 没有返回结果' }, id);
+    } catch (e: any) {
+      endFinishing({ status: 'gone', reason: errText(e) }, id);
+    }
+    try { return await answer; } finally { window.clearInterval(watch); }
+  }
+  function cancelFinish(): void {
+    if (!finishing) return;
+    try { ctx.getPort()?.postMessage({ type: 'manual-capture-finish-cancel', tabId: ctx.tabId, id: finishing.id }); } catch { /* 连接断了：后台的断点也没有了 */ }
+    endFinishing({ status: 'gone', reason: '已经取消了' });
   }
 
   async function evaluateSelection(target: { url: string; source: string; scriptId?: string }, req: SelectionRequest, decoded: DecodedSpan[]): Promise<{ ok: boolean; text: string; frame?: string; functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number; viaBind?: boolean }; functionSource?: string } | null> {
@@ -2326,6 +2426,7 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     table.clear();
     astCache.clear();
     siteCache.clear();
+    endFinishing({ status: 'gone', reason: '页面刷新或跳转了' });
     onResumed();
   }
 
@@ -2375,6 +2476,9 @@ export function initManualPanel(ctx: ManualPanelContext): ManualPanel {
     clearRecords,
     evaluateSelection,
     evaluateCall,
+    finishCall,
+    cancelFinish,
+    onCallFinished: (id, outcome) => endFinishing(outcome, id),
     exportProbe,
     checkHashVectors,
     tryDecrypt,

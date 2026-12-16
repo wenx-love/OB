@@ -31,6 +31,8 @@ export interface ExportTarget {
   /** 函数在还原后代码里的范围 */
   start: number;
   end: number;
+  /** async 函数：返回的是 Promise，要等它完成 */
+  async?: true;
 }
 
 export interface ExportExternal {
@@ -65,6 +67,8 @@ export interface ExportReject {
 export interface ExportCase {
   args: string;
   expected?: string;
+  /** expected 没能核对出是断点时这一次调用的 */
+  doubt?: boolean;
 }
 
 type FnPath = NodePath<t.Function>;
@@ -362,7 +366,7 @@ export function planFunctionExport(code: string, at: number): ExportPlan | Expor
   out.sort((a, b) => a.start - b.start);
   return {
     ok: true,
-    target: { label: form === 'method' && thisArg ? callee : found.name, callee, thisArg, form, ...(found.key ? { methodKey: found.key } : {}), start: fn.node.start ?? 0, end: fn.node.end ?? 0 },
+    target: { label: form === 'method' && thisArg ? callee : found.name, callee, thisArg, form, ...(found.key ? { methodKey: found.key } : {}), start: fn.node.start ?? 0, end: fn.node.end ?? 0, ...(fn.node.async ? { async: true as const } : {}) },
     pieces: out,
     externals: [...externals.values()].sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'closure' ? -1 : 1)),
     strict: isStrictAt(fn, ast),
@@ -471,9 +475,11 @@ export function buildExportFile(plan: ExportPlan, values: ExportValues, cases: E
 
 /**
  * 沙箱里核对用的程序：没读到值的外部名字一律声明成 undefined（沙箱页自己的 document、navigator 不能冒充页面的），
- * 循环插计数上限；返回 JSON 文本：每组输入 { ok, value（JSON 文本，undefined 为 null）} 或 { ok: false, error }
+ * 循环插计数上限；返回 JSON 文本：每组输入 { ok, value（JSON 文本，undefined 为 null）} 或 { ok: false, error }。
+ * 2026-12-16 later：函数返回的是 Promise，等它完成再写（程序的值是一个 Promise，完成后是那段 JSON）；node：Node 自己就有的浏览器对象
+ * （repro-code.ts 的 classifyMissing），沙箱里也用沙箱自己的
  */
-export function buildExportCheck(plan: ExportPlan, values: ExportValues, args: string[]): string {
+export function buildExportCheck(plan: ExportPlan, values: ExportValues, args: string[], opts: { later?: boolean; node?: { name: string; heads: string[] | null }[] } = {}): string {
   const missing = missingExternals(plan, values).map((m) => m.name).filter((n) => t.isValidIdentifier(n));
   const body: string[] = [];
   if (plan.strict) body.push('"use strict";');
@@ -481,23 +487,34 @@ export function buildExportCheck(plan: ExportPlan, values: ExportValues, args: s
   const shadow = [...new Set([...missing, 'window', 'self', 'globalThis', 'document', 'navigator', 'location', 'top', 'parent', 'frames', 'localStorage', 'sessionStorage', 'XMLHttpRequest', 'fetch'])]
     .filter((n) => !(n in values) && !plan.pieces.some((p) => p.name === n));
   body.push('var ' + shadow.join(', ') + ';');
+  // atob 这些要在全局对象上调用
+  const own = (k: string): string => 'typeof __ob_g.' + k + ' === "function" && !/^[A-Z]/.test("' + k + '") ? __ob_g.' + k + '.bind(__ob_g) : __ob_g.' + k;
+  for (const x of opts.node ?? []) body.push(x.name + ' = ' + (x.heads ? '{ ' + x.heads.map((k) => k + ': ' + own(k)).join(', ') + ' }' : own(x.name)) + ';');
   for (const x of plan.externals) if (x.name in values) body.push('var ' + x.name + ' = ' + valueCode(values[x.name]) + ';');
   for (const p of plan.pieces) body.push(p.code);
   // args 每一项是一组输入的代码（JSON，或带字节的 [new Uint8Array([…]).buffer]）
   body.push('var __ob_out = [], __ob_cases = [' + args.map(valueCode).join(',') + '];');
   // 结果是字节（ArrayBuffer、类型化数组）：写成与 pageJsonExpression 相同的 BYTES_KEY 对象（JSON.stringify 会把它写成 {} 或一串下标）
   body.push('function __ob_bytes(k, v) { var tg = Object.prototype.toString.call(v); if (tg === "[object ArrayBuffer]") v = new Uint8Array(v); else if (!' + JSON.stringify(Object.fromEntries(TYPED_NAMES.map((n) => ['[object ' + n + ']', 1]))) + '[tg]) return v; var o = {}; o[' + JSON.stringify(BYTES_KEY) + '] = tg.slice(8, -1); o.v = Array.prototype.slice.call(v); return o; }');
+  const thisArg = plan.target.thisArg ?? 'undefined';
+  if (opts.later) {
+    body.push('return Promise.all(__ob_cases.map(function (__ob_a) {');
+    body.push('  return Promise.resolve().then(function () { return ' + plan.target.callee + '.apply(' + thisArg + ', __ob_a); }).then(function (v) { var j = JSON.stringify(v, __ob_bytes); return { ok: true, value: j === undefined ? null : j }; },');
+    body.push('    function (e) { return { ok: false, error: String(e && e.message || e) }; });');
+    body.push('})).then(function (r) { return JSON.stringify(r); });');
+  } else {
   body.push('for (var __ob_i = 0; __ob_i < __ob_cases.length; __ob_i++) {');
-  body.push('  try { var __ob_v = ' + plan.target.callee + '.apply(' + (plan.target.thisArg ?? 'undefined') + ', __ob_cases[__ob_i]); var __ob_j = JSON.stringify(__ob_v, __ob_bytes); __ob_out.push({ ok: true, value: __ob_j === undefined ? null : __ob_j }); }');
+  body.push('  try { var __ob_v = ' + plan.target.callee + '.apply(' + thisArg + ', __ob_cases[__ob_i]); var __ob_j = JSON.stringify(__ob_v, __ob_bytes); __ob_out.push({ ok: true, value: __ob_j === undefined ? null : __ob_j }); }');
   body.push('  catch (__ob_e) { __ob_out.push({ ok: false, error: String(__ob_e && __ob_e.message || __ob_e) }); }');
   body.push('}');
   body.push('return JSON.stringify(__ob_out);');
+  }
   const fnText = '(function () {\n' + body.join('\n') + '\n})()';
   // 循环计数放在外面这层函数里（局部变量）：放在全局时每次计数都要查全局对象，慢很多
   const inst = instrumentLoops(fnText);
   const head = 'var __ob_guard = 0;\n';
   const rest = inst.startsWith(head) ? inst.slice(head.length) : inst;
-  return '(function () { var __ob_guard = 0; return ' + rest + '; })()';
+  return '(function () { var __ob_guard = 0' + (opts.node?.length ? ', __ob_g = globalThis' : '') + '; return ' + rest + '; })()';
 }
 
 // ── 在页面里核对：原文里的同一个函数、暂停帧里怎么取到它、怎么读这次调用的输入 ──
