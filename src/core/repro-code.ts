@@ -567,9 +567,14 @@ export function iv8ReproFile(plan: ExportPlan, values: ExportValues, kinds: Miss
     // 结果写成 JSON 文本再交给 Python，和页面算出的（也是 JSON 文本）直接比；结果是字节的只打印
     if (later) {
       const call = plan.target.callee + '.apply(' + (plan.target.thisArg ?? 'undefined') + ', ';
-      P.push('    # 它返回的是 Promise：先调用，让事件循环往前走，等它完成再取结果');
+      // Promise 的微任务、到期的定时器是两回事（iv8 的 drainMicrotasks、sleep）：轮着来，定时器里又有 await 的也走得完
+      P.push('    # 它返回的是 Promise：先调用，让事件循环一步步往前走（微任务、定时器），等它完成再取结果');
       P.push('    ctx.eval(' + JSON.stringify('var __reply = {}; Promise.resolve(' + call) + ' + ARGS_JS + ' + JSON.stringify(")).then(function (v) { __reply.done = true; __reply.value = JSON.stringify(v); }, function (e) { __reply.error = String(e && e.stack || e); }); 0") + ')');
-      P.push('    ctx.eval("window.__iv8__.eventLoop.sleep(3000)")');
+      P.push('    for _ in range(31):');
+      P.push('        ctx.eval("window.__iv8__.eventLoop.drainMicrotasks()")');
+      P.push('        if ctx.eval("__reply.done === true || __reply.error !== undefined") is True:');
+      P.push('            break');
+      P.push('        ctx.eval("window.__iv8__.eventLoop.sleep(100)")');
       P.push('    error = ctx.eval("__reply.error")');
       P.push('    if isinstance(error, str):');
       P.push('        raise SystemExit("函数报错：" + error)');
