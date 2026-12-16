@@ -2736,8 +2736,8 @@ export class CallRecorder {
   }
 
   /** 同一个函数的两条，从不重新赋值的参数（见 mayAssign）有不一样的：不是同一次调用。只看字符串、数字、布尔（对象里的可以在里面改） */
-  private differs(index: number, a: CallRecordRow, b: CallRecordRow): boolean {
-    const plain = (r: CallRecordRow): Map<string, string> => new Map([...r.args.filter((x) => x.frame === 0 && x.at !== undefined && x.s !== undefined && !x.name.includes('.')).map((x): [string, string] => [x.name, 's' + x.s]), ...(r.lits ?? []).map((x): [string, string] => [x.name, 'l' + x.text])]);
+  private differs(index: number, a: Pick<CallRecordRow, 'args' | 'lits'>, b: Pick<CallRecordRow, 'args' | 'lits'>): boolean {
+    const plain = (r: Pick<CallRecordRow, 'args' | 'lits'>): Map<string, string> => new Map([...r.args.filter((x) => x.frame === 0 && x.at !== undefined && x.s !== undefined && !x.name.includes('.')).map((x): [string, string] => [x.name, 's' + x.s]), ...(r.lits ?? []).map((x): [string, string] => [x.name, 'l' + x.text])]);
     const now = plain(b);
     return [...plain(a)].some(([name, v]) => now.has(name) && now.get(name) !== v && !this.mayChange(index, name));
   }
