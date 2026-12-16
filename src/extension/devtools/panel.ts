@@ -4897,6 +4897,16 @@ function settleIn(row: CallRecordRow): void {
   // 放在最早那一次和它前面那件事的中间（记录器给的 in、out 是整数）
   if (first !== undefined) { const before = Math.ceil(first) - 1; row.in = before + (first - before) / 2; }
 }
+/**
+ * 2026-12-16：返回值没有记到的：async 函数返回的 Promise、太长的、没等到返回的（抛了异常；从 for…of、try/finally 里返回的，V8 在那里停不下来）。请求里的值可能就是它返回的，
+ * 不说成「算它的函数没有记录」。返回了别的东西的（没有返回值、布尔、对象）不算
+ */
+const returnUnseen = (c: CallRecordRow): boolean => !c.ret && !(c.out !== undefined && (!c.note || /不是字符串或字节$/.test(c.note)));
+/** 是哪几个函数（最多写三个），返回的是 Promise 的写出来 */
+function unseenLabels(l: CallRecordRow[]): string {
+  const names = [...new Set(l.map((c) => c.label + (/^返回的是 Promise/.test(c.note ?? '') ? '，返回的是 Promise' : '')))];
+  return names.slice(0, 3).join('；') + (names.length > 3 ? ' 等 ' + names.length + ' 个' : '');
+}
 /** b 是在 a 执行期间被调用的 */
 const nestedIn = (b: CallRecordRow, a: CallRecordRow): boolean => a.in !== undefined && a.out !== undefined && b.in !== undefined && b.out !== undefined && a.in < b.in && b.out < a.out;
 /**
@@ -7297,7 +7307,9 @@ function traceStatusLine(c: CallRecordRow): HTMLElement | null {
   if (kids.some((k) => k.ok && k.armedAt > c.time)) return provLine('info', '往里追：它调用的 ' + kids.length + ' 个页面函数是这次调用之后才开始记录的；' + again);
   // 会停在半路的（async 函数、生成器）：不一定是从头记的，它里面调用的和别处调用的分不清
   if (c.partial && c.late === undefined) return provLine('info', '它调用的 ' + kids.length + ' 个页面函数也记录了。它会停在半路，这次不一定是从头记的，分不清哪几次是在它里面调用的：这个值是不是最早从它里面出来的，看不出来');
-  const inside = cryptoCalls.filter((x) => nestedIn(x, c)).length;
+  // 它执行期间进去、没有记到返回值的：是它们算的话这里看不到
+  const dark = cryptoCalls.filter((x) => x !== c && returnUnseen(x) && x.in !== undefined && c.in !== undefined && c.out !== undefined && x.in > c.in && (x.out ?? x.in) < c.out);
+  const inside = cryptoCalls.filter((x) => nestedIn(x, c) || (x.out === undefined && dark.includes(x))).length;
   const hot = kids.filter((k) => k.muted === 'hot' || k.muted === 'dull');
   // 2026-12-15：调用栈很深、页面内存涨多了撤掉的也一样没有一直记录（是它们算的话这里看不到），原因照实写
   const deepKids = kids.filter((k) => k.muted === 'deep');
@@ -7308,7 +7320,8 @@ function traceStatusLine(c: CallRecordRow): HTMLElement | null {
   // （call-recorder.ts 的 insideKnown：外面这一层已经记了参数和返回值）；在别的记录着的函数里面调用、已经撤掉了的（nested）也一样。没记到，不是没有返回这个值
   const inner = kids.filter((k) => k.muted === 'nested' || (!k.muted && k.kind === 'shape' && (m.kind === 'helper' || m.kind === 'named')));
   const unseen = [hot.length ? hot.length + ' 个调用太频繁或一直不返回字符串、没有一直记录（' + kidLabels(hot) + '）' : '', deepKids.length ? deepKids.length + ' 个停在很深的调用里，记过一次就不再记录（' + kidLabels(deepKids) + '）' : '', heapKids.length ? heapKids.length + ' 个因为页面内存涨多了不再记录（' + kidLabels(heapKids) + '）' : '',
-    inner.length ? inner.length + ' 个在记录着的加密函数里面调用时不单独记录（外面那一层已经记了参数和返回值）（' + kidLabels(inner) + '）' : ''].filter(Boolean);
+    inner.length ? inner.length + ' 个在记录着的加密函数里面调用时不单独记录（外面那一层已经记了参数和返回值）（' + kidLabels(inner) + '）' : '',
+    dark.length ? dark.length + ' 次没有记到返回值（' + unseenLabels(dark) + '）' : ''].filter(Boolean);
   return provLine(unseen.length || failed.length || m.unlisted || maybe ? 'info' : 'ok', '它调用的 ' + kids.length + ' 个页面函数也记录了（这次调用期间进了 ' + inside + ' 次），没有一个返回这个值：这个值最早是从这个函数里出来的（是它算的，或者它把手里的数据换成了这个写法——看它的代码和传给它的值）' + maybe
     + (unseen.length ? '；其中 ' + unseen.join('；') + '，是它们算的话这里看不到' : '')
     + (failed.length ? '；' + failed.length + ' 个没设上断点' : '') + (m.unlisted ? '；另有 ' + m.unlisted + ' 个所在的脚本不在「文件」列表里，没有记录' : ''));
@@ -7928,12 +7941,15 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     // 往里追的起点是不是这个字段（请求头的名字不分大小写）
     const seedIsThis = !!callRec.seedField && callRec.seedField.toLowerCase() === (f.where === 'header' ? f.path.toLowerCase() : f.path.toLowerCase());
     const carried = carriedOverText(r, f);
-    res.note = '记录到 ' + cryptoCalls.length + ' 次加密调用（发这次请求之前的 ' + n + ' 次' + (gaps ? '，其中 ' + gaps + ' 次的参数没有记全，也没有记到返回值' : '') + '）：没有哪一次的返回值是这个值' + (search?.kinds.length ? '，拿它们的参数按标准的 ' + search.kinds.join('、') + '（连同 HMAC）重算也算不出' : '')
+    // 参数记全了、返回值没有记到的：可能就是算它的那一次
+    const unseen = before.filter((c) => !c.partial && returnUnseen(c));
+    res.note = '记录到 ' + cryptoCalls.length + ' 次加密调用（发这次请求之前的 ' + n + ' 次' + (gaps ? '，其中 ' + gaps + ' 次的参数没有记全，也没有记到返回值' : '') + (unseen.length ? (gaps ? '，另有 ' : '，其中 ') + unseen.length + ' 次没有记到返回值' : '') + '）：' + (gaps || unseen.length ? '记到的返回值里没有这个值' : '没有哪一次的返回值是这个值') + (search?.kinds.length ? '，拿它们的参数按标准的 ' + search.kinds.join('、') + '（连同 HMAC）重算也算不出' : '')
       + (search?.timedOut ? '（调用太多，没对完）' : '') + (callRec.startedAt > r.time ? (sameThroughLoad(r, f) ? '。这次请求是开始记录之前发的：' + recomputeHint(r, f) : '。这次请求是开始记录之前发的：让页面再发一次，点新的那一次请求')
         : !callRec.active && callRec.stoppedAt && r.time > callRec.stoppedAt ? '。这次请求是停止记录之后发的，算它的那几次调用没有记录：点记录期间发的那一次请求，或点「再记录」后让页面再发一次'
         : keptFromBefore(r, f) ? '。' + recomputeHint(r, f)
         : carried ? '。' + carried
-        : (gaps ? '。参数没有记全的可能就是算它的那一次，不能靠重算不出说算法不标准；也可能算出来之后又处理过，或者算它的函数没有记录' : '。算它的函数不在记录着的函数里（名字被压缩了、算法是页面自己写的），或者算出来之后又处理过')
+        : (gaps ? '。参数没有记全的' + (unseen.length ? '、没有记到返回值的（' + unseenLabels(unseen) + '）' : '') + '可能就是算它的那一次，不能靠重算不出说算法不标准；也可能算出来之后又处理过，或者算它的函数没有记录'
+          : unseen.length ? '。没有记到返回值的可能就是算它的那一次（' + unseenLabels(unseen) + '）；也可能算出来之后又处理过，或者算它的函数没有记录' : '。算它的函数不在记录着的函数里（名字被压缩了、算法是页面自己写的），或者算出来之后又处理过')
           + (callRec.seeds && seedIsThis ? '；正在从写「' + callRec.seedField + '」的函数往里追（已追到 ' + recPoints.filter((m) => m.kind === 'traced' && m.depth >= 1 && m.ok).length + ' 个函数）：每发一次请求追深一层，' + (sameThroughLoad(r, f) ? recomputeHint(r, f) : '让页面再发一次，再点新请求里的这个字段')
             // 2026-12-08 birdreport：点的是 x-captcha-ticket，记录是从写 sign 的函数开始追的，原来照样说「正在从写「sign」的函数往里追」
             : callRec.seeds ? '；这次记录是从写「' + callRec.seedField + '」的函数往里追的，追不到这个字段' + (callRec.active ? '：要从这个字段追，先点「停止记录」，再点这个字段下面的「记录加密调用」' : '：点「再记录」会从这个字段的写入位置所在的函数往里追')
