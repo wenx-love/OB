@@ -18080,9 +18080,13 @@ function iv8ReproFile(plan, values, kinds, c, env, head, later = !!plan.target.a
   if (c) {
     if (later) {
       const call = plan.target.callee + ".apply(" + (plan.target.thisArg ?? "undefined") + ", ";
-      P.push("    # 它返回的是 Promise：先调用，让事件循环往前走，等它完成再取结果");
+      P.push("    # 它返回的是 Promise：先调用，让事件循环一步步往前走（微任务、定时器），等它完成再取结果");
       P.push("    ctx.eval(" + JSON.stringify("var __reply = {}; Promise.resolve(" + call) + " + ARGS_JS + " + JSON.stringify(")).then(function (v) { __reply.done = true; __reply.value = JSON.stringify(v); }, function (e) { __reply.error = String(e && e.stack || e); }); 0") + ")");
-      P.push('    ctx.eval("window.__iv8__.eventLoop.sleep(3000)")');
+      P.push("    for _ in range(31):");
+      P.push('        ctx.eval("window.__iv8__.eventLoop.drainMicrotasks()")');
+      P.push('        if ctx.eval("__reply.done === true || __reply.error !== undefined") is True:');
+      P.push("            break");
+      P.push('        ctx.eval("window.__iv8__.eventLoop.sleep(100)")');
       P.push('    error = ctx.eval("__reply.error")');
       P.push("    if isinstance(error, str):");
       P.push('        raise SystemExit("函数报错：" + error)');
@@ -29458,15 +29462,15 @@ function scheduleRequests() {
 reqFilterEl?.addEventListener("input", () => renderRequestList());
 const pendingCookies = /* @__PURE__ */ new Map();
 function onRequestCookies(requestId, cookies, httpOnly, headers, httpOnlyAt) {
-  const r = requests.find((x) => x.requestId === requestId);
-  if (r) {
+  const r = [...requests].reverse().find((x) => x.requestId === requestId);
+  if (r && !r.sentHeaders) {
     if (headers?.length) r.sentHeaders = headers;
     if (cookies.length) r.cookies = cookies;
     if (httpOnly?.length) {
       r.httpOnlyCookies = httpOnly;
       r.httpOnlyAt = httpOnlyAt;
     }
-    if ((cookies.length || httpOnly?.length) && reqSelected === requestId) renderRequestDetail(r);
+    if ((cookies.length || httpOnly?.length) && reqSelected === requestId) cookiesCameLate(r);
     return;
   }
   pendingCookies.set(requestId, { cookies, ...httpOnly?.length ? { httpOnly } : {}, ...headers?.length ? { headers } : {}, ...httpOnlyAt?.length ? { httpOnlyAt } : {} });
@@ -29748,6 +29752,7 @@ function renderRequestFields(r) {
   const chipOf = (f, tag) => {
     const b = document.createElement("button");
     b.className = "req-field" + (tag ? "" : " plain");
+    b.dataset.field = f.where + " " + f.path;
     const n = document.createElement("span");
     n.className = "req-field-name";
     n.textContent = f.path;
@@ -36341,6 +36346,40 @@ async function showResponseIn(r, out) {
   if (tries.length) lines.push(provLine("info", "其他候选：" + tries.slice(0, 6).join("；")));
   finish2(false);
 }
+let detailParts = null;
+function cookieParts(r) {
+  const kids = [];
+  if (r.httpOnlyCookies?.length) {
+    const names2 = r.httpOnlyCookies.slice(0, 12).map((n) => {
+      const by = cookieSetBy(n);
+      const last = by[by.length - 1];
+      return n + (last ? "（" + shortUrl(last.url) + " 的响应设的，" + cookieLifeText(last) + "）" : "");
+    });
+    kids.push(provLine("info", "另外带了 " + r.httpOnlyCookies.length + " 个 HttpOnly 的 Cookie：" + names2.join("、") + (r.httpOnlyCookies.length > 12 ? " 等" : "") + "。HttpOnly 的 Cookie 只能由服务器用 Set-Cookie 设，页面脚本读不到也改不了，不是页面算出来的"));
+  }
+  const river = riverSection(r);
+  if (river) kids.push(river);
+  else {
+    const chal = challengeSection(r);
+    if (chal) kids.push(chal);
+  }
+  return kids;
+}
+function cookiesCameLate(r) {
+  const was = detailParts;
+  if (was?.r !== r) return;
+  const chips = (box, of) => Array.from(box.querySelectorAll(".req-field")).filter((b) => of === void 0 || b.dataset.field === of);
+  const open = chips(was.fields).find((b) => b.classList.contains("active")), nth2 = open ? chips(was.fields, open.dataset.field).indexOf(open) : -1;
+  const unfolded = !!was.fields.querySelector(".req-group.plain");
+  const fields = renderRequestFields(r), extra = cookieParts(r);
+  was.fields.replaceWith(fields);
+  for (const x of was.extra) x.remove();
+  was.next.before(...extra);
+  detailParts = { ...was, fields, extra };
+  const again = () => open ? chips(fields, open.dataset.field)[nth2] : void 0;
+  if (unfolded || open && !again()) fields.querySelector(".req-more")?.click();
+  again()?.click();
+}
 function renderRequestDetail(r) {
   if (!reqDetailEl) return;
   const kids = [];
@@ -36368,24 +36407,15 @@ function renderRequestDetail(r) {
   }
   kids.push(head);
   if (r.cached) kids.push(provLine("warn", "这次的返回是浏览器缓存里的：请求没有发到服务器，也没带 Cookie" + (callRec.active ? "" : "。记录加密调用时浏览器不用缓存，那时让页面再发的请求会真的发出去")));
-  kids.push(renderRequestFields(r));
+  const fields = renderRequestFields(r);
+  kids.push(fields);
   const bodySec = renderBodySection(r);
   if (bodySec) kids.push(bodySec);
-  if (r.httpOnlyCookies?.length) {
-    const names2 = r.httpOnlyCookies.slice(0, 12).map((n) => {
-      const by = cookieSetBy(n);
-      const last = by[by.length - 1];
-      return n + (last ? "（" + shortUrl(last.url) + " 的响应设的，" + cookieLifeText(last) + "）" : "");
-    });
-    kids.push(provLine("info", "另外带了 " + r.httpOnlyCookies.length + " 个 HttpOnly 的 Cookie：" + names2.join("、") + (r.httpOnlyCookies.length > 12 ? " 等" : "") + "。HttpOnly 的 Cookie 只能由服务器用 Set-Cookie 设，页面脚本读不到也改不了，不是页面算出来的"));
-  }
-  const river = riverSection(r);
-  if (river) kids.push(river);
-  else {
-    const chal = challengeSection(r);
-    if (chal) kids.push(chal);
-  }
-  kids.push(renderResponseSection(r));
+  const extra = cookieParts(r);
+  kids.push(...extra);
+  const response = renderResponseSection(r);
+  kids.push(response);
+  detailParts = { r, fields, extra, next: response };
   const stack = reqSection("调用栈", "点一帧在还原后代码里定位；「Sources」在源代码面板里打开这一行，在那里下断点，下次发这个请求时停下，插件会解码那个函数", r.frames.length || void 0);
   kids.push(stack.box);
   const redirFrom = redirectOf.get(r);

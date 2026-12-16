@@ -789,6 +789,73 @@ function codeOnly(src, from, end) {
   out.push(src.slice(done, end));
   return out.join("");
 }
+function statementEnd(code, k, depth = 0) {
+  const at = (i) => {
+    while (i < code.length && /\s/.test(code[i])) i++;
+    return i;
+  };
+  const starts = (i, word) => code.startsWith(word, i) && !/[\w$\u0080-￿]/.test(code[i + word.length] ?? "");
+  const close = (i) => {
+    let n = 0;
+    for (let j = i; j < code.length; j++) if ("([{".includes(code[j])) n++;
+    else if (")]}".includes(code[j]) && --n === 0) return j + 1;
+    return -1;
+  };
+  const group = (i, open) => {
+    const o = i < 0 ? -1 : at(i);
+    return o >= 0 && code[o] === open ? close(o) : -1;
+  };
+  const body = (i) => i < 0 || depth > 40 ? -1 : statementEnd(code, i, depth + 1);
+  k = at(k);
+  if (code[k] === "{") return close(k);
+  if (starts(k, "if")) {
+    const e = body(group(k + 2, "(")), n = at(Math.max(0, e));
+    return e >= 0 && starts(n, "else") ? body(n + 4) : e;
+  }
+  if (starts(k, "for")) {
+    const n = at(k + 3);
+    return body(group(starts(n, "await") ? n + 5 : n, "("));
+  }
+  if (starts(k, "while") || starts(k, "with")) return body(group(k + (code[k + 2] === "i" ? 5 : 4), "("));
+  if (starts(k, "do")) {
+    const e = body(k + 2), n = at(Math.max(0, e));
+    return e >= 0 && starts(n, "while") ? group(n + 5, "(") : -1;
+  }
+  if (starts(k, "switch")) return group(group(k + 6, "("), "{");
+  if (starts(k, "try")) {
+    let e = group(k + 3, "{"), n = at(Math.max(0, e));
+    if (e >= 0 && starts(n, "catch")) {
+      n = at(n + 5);
+      e = group(code[n] === "(" ? close(n) : n, "{");
+      n = at(Math.max(0, e));
+    }
+    return e >= 0 && starts(n, "finally") ? group(n + 7, "{") : e;
+  }
+  const label = /^[\w$\u0080-￿]+\s*:/.exec(code.slice(k, k + 80));
+  if (label) return body(k + label[0].length);
+  for (let j = k, n = 0; j < code.length; j++) {
+    const c = code[j];
+    if ("([{".includes(c)) n++;
+    else if (")]}".includes(c)) {
+      if (--n < 0) return j;
+    } else if (!n && (c === ";" || c === "\n" && /^\s*(?:return|if|for|while|do|var|let|const|try|switch|throw|break|continue)(?![\w$])/.test(code.slice(j, j + 200)))) return j + 1;
+  }
+  return -1;
+}
+const EACH_HEAD = /^for(?:\s+await)?\s*$/;
+function eachOf(head) {
+  let depth = 0, first = "";
+  for (const m of head.matchAll(/[([{]|[)\]}]|;|(?<![\w$.\u0080-￿])(?:of|in)(?![\w$\u0080-￿])/g)) {
+    const c = m[0];
+    if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c)) depth--;
+    else if (depth || first) {
+      if (!depth && c === ";") return false;
+    } else if (c === ";") return false;
+    else if (c === "in" || !/(?:^|(?<![\w$.\u0080-￿])(?:var|let|const|using))\s*$/.test(head.slice(0, m.index))) first = c;
+  }
+  return first === "of";
+}
 const BLOCK_HEAD = /(?<![\w$.])(?:if|for|while|switch|with|catch|await)\s*$/;
 function ownReturns(src, body, end) {
   const code = src[body] === "{" && src[end - 1] === "}" ? codeOnly(src, body, end) : null;
@@ -796,6 +863,12 @@ function ownReturns(src, body, end) {
   const returns = [], loops = [];
   const parens = [], braces = [];
   let pair = { open: -1, close: -1 }, inside = 0, value = null;
+  let ended = { close: -1, guard: -1 }, each = { close: -1, of: -1 };
+  const bare = [];
+  const mute = (from) => {
+    for (let i = from; i < returns.length; i++) returns[i].mute = true;
+  };
+  const blank = (a, b) => a >= 0 && !code.slice(a + 1, b).trim();
   const over = (k) => {
     if (value) {
       value.end = body + k;
@@ -803,26 +876,46 @@ function ownReturns(src, body, end) {
       value = null;
     }
   };
-  for (const m of code.matchAll(/[(){};]|(?<![\w$.\u0080-￿])(?:return|for|while|do)(?![\w$\u0080-￿])/g)) {
+  for (const m of code.matchAll(/[(){};]|(?<![\w$.\u0080-￿])(?:return|for|while|do|finally)(?![\w$\u0080-￿])/g)) {
     const k = m.index, c = m[0];
     if (c === "(") parens.push(k);
     else if (c === ")") {
       const open = parens.pop();
       if (open === void 0) return null;
       pair = { open, close: k };
+      const word = inside || !loops.length ? -1 : loops[loops.length - 1] - body;
+      if (word >= 0 && EACH_HEAD.test(code.slice(word, open)) && eachOf(code.slice(open + 1, k))) {
+        over(word);
+        each = { close: k, of: returns.length };
+        if (!/^\s*\{/.test(code.slice(k + 1, k + 400))) bare.push([body + word, body + statementEnd(code, k + 1)]);
+      }
     } else if (c === "{") {
       const lead = code.slice(Math.max(0, k - 200), k).trimEnd(), p = k - (Math.min(k, 200) - lead.length) - 1;
       const fn = k > 0 && (lead.endsWith("=>") || p === pair.close && !BLOCK_HEAD.test(code.slice(Math.max(0, pair.open - 40), pair.open)) && (!code.slice(p, k).includes("\n") || /(?<![\w$.])function\s*\*?\s*[\w$\u0080-￿]*\s*$/.test(code.slice(Math.max(0, pair.open - 200), pair.open))));
-      braces.push(fn);
+      const b = { fn, guard: -1, of: -1 };
+      braces.push(b);
       if (fn) inside++;
+      else if (!inside) {
+        const to = p === pair.close ? pair.open : k, from = Math.max(0, to - 200);
+        const word = /(?<![\w$.\u0080-￿])(try|catch)$/.exec(code.slice(from, to).trimEnd()), at = word ? from + word.index : -1;
+        if (word?.[1] === "try") {
+          over(at);
+          b.guard = returns.length;
+        } else if (word && blank(ended.close, at)) b.guard = ended.guard;
+        else if (p === each.close) b.of = each.of;
+      }
     } else if (c === "}") {
-      const fn = braces.pop();
-      if (fn === void 0) return null;
-      if (fn) inside--;
+      const b = braces.pop();
+      if (!b) return null;
+      if (b.fn) inside--;
       else if (value && !inside && braces.length < value.depth) over(k);
+      if (b.guard >= 0) ended = { close: k, guard: b.guard };
+      if (b.of >= 0) mute(b.of);
     } else if (inside) continue;
     else if (c === ";") {
       if (value && braces.length === value.depth) over(k);
+    } else if (c === "finally") {
+      if (blank(ended.close, k)) mute(ended.guard);
     } else if (c !== "return") loops.push(body + k);
     else if (!/^[^\S\n]*(?:[;}:\n]|$)/.test(code.slice(k + 6, k + 206))) {
       over(k);
@@ -830,6 +923,7 @@ function ownReturns(src, body, end) {
     }
   }
   if (braces.length || parens.length || inside) return null;
+  for (const [a, b] of bare) for (const r of returns) if (r.at > a && r.at < b) r.mute = true;
   return { returns, loops };
 }
 function returnsFrom(src, own, at) {
@@ -856,7 +950,10 @@ function pickReturns(src, own, at, places, max) {
     }
     return a && o <= own.returns[a - 1].end + 1 ? own.returns[a - 1] : void 0;
   };
-  const value = (o) => !!of(o), merged = (o) => of(o)?.end === o - 1 && src[o - 1] === ";";
+  const value = (o) => {
+    const r = of(o);
+    return !!r && !r.mute;
+  }, merged = (o) => value(o) && of(o).end === o - 1 && src[o - 1] === ";";
   const cap = (l) => {
     if (l.length <= max) return l;
     const last = l[l.length - 1], rest = l.slice(0, -1);
