@@ -212,7 +212,7 @@ export function assignedAt(src: string, at: number): string | null {
 /** 循环的关键字（属性名 Symbol.for、x.do 不算；注释、字符串里的也算，只会多算） */
 const LOOP_WORD = /(?<![\w$.])(?:for|while|do)(?![\w$])/;
 /** arguments.callee、arguments["callee"]，和看不出取哪一项的 arguments[…(…)] */
-const OWN_CALLEE = /(?<![\w$])arguments\s*(?:\??\.\s*(?:callee(?![\w$])|\\)|(?:\?\.)?\[\s*(?:["'`\\]|[^\]]*\())/;
+const OWN_CALLEE = /(?<![\w$])arguments\s*(?:\??\.\s*(?:callee(?![\w$])|[\w$]*\\)|(?:\?\.)?\[\s*(?:["'`\\]|[^\]]*\())/;
 /** 左括号前面是这些时，它是表达式外面加的括号，不是调用的括号（保留字，不会是函数名） */
 const GROUP_AFTER = /(?:^|[(,;=!&|?:{[+\-*%~^<>]|(?<![\w$.])(?:return|void|typeof|delete|throw|case|else|in|instanceof))$/;
 
@@ -223,7 +223,7 @@ const GROUP_AFTER = /(?:^|[(,;=!&|?:{[+\-*%~^<>]|(?<![\w$.])(?:return|void|typeo
  * （V8 给的是实参的左括号，.call / .apply 给的是这个名字）。外面那一层自己只执行一次，由调用的地方保证。下面几样都成立才算，看不准的都算不是：
  *  - 调用紧跟在函数后面，调用的就是这个表达式：后面有几个右括号，前面就紧挨着几个左括号，而且是表达式外面的括号。
  *    (x = function(){…})()、f(function(){…})() 的函数别处也拿得到，不算；new function(){…}() 的实例的 constructor 是它，也不算
- *  - 没有名字（有名字的里面可以用名字再调自己），里面没有 arguments.callee
+ *  - 没有名字（有名字的里面可以用名字再调自己），里面没有 arguments.callee（见 ownCallee）
  *  - 这份脚本里它前面没有 for、while、do：不在循环里
  */
 export function calledOnce(src: string, fn: number, end: number, call: number): boolean {
@@ -249,8 +249,32 @@ export function calledOnce(src: string, fn: number, end: number, call: number): 
   const notes = /^(?:\s+|\/\*[\s\S]*?\*\/|\/\/[^\n]*(?:\n|$))+/.exec(src)?.[0].length ?? 0;
   const lead = at <= notes ? '' : src.slice(Math.max(0, at - 24), at);
   if (tail[1].length ? !GROUP_AFTER.test(lead) : /(?<![\w$.])new$/.test(lead)) return false;
-  if (word && OWN_CALLEE.test(src.slice(fn, end))) return false;
+  if (word && ownCallee(src.slice(fn, end))) return false;
   return !LOOP_WORD.test(src.slice(Math.min(notes, head), head));
+}
+
+/** 混淆后的取哪一项：arguments[t(1207)]、arguments[t(0x12, "APtb")]。括起来的是实参，都是写死的数字、字符串 */
+const LITERAL = '(?:-?\\d[\\w.]*|"[^"\\\\\n]*"|\'[^\'\\\\\n]*\')';
+const HIDDEN_KEY = new RegExp('^arguments\\s*(?:\\?\\.)?\\[\\s*[\\w$.\\u0080-\\uffff]+\\s*\\(\\s*(' + LITERAL + '(?:\\s*,\\s*' + LITERAL + ')*)\\s*\\)\\s*\\]');
+/** 拿去和一个数字比的（数字在后面；数字在前面：从 lastIndex 往回看，不切开，免得把长的变量名切成数字开头的） */
+const COMPARED = /^\s*(?:[<>]=?|[!=]==?)\s*-?\d/, COMPARED_TO = /(?<=(?<![\w$.])-?\d[\w.]*\s*(?:[<>]=?|[!=]==?)\s*)arguments/y;
+
+/**
+ * 2026-12-16 网易云音乐（记录时刷新页面后卡住）：函数（text 是它的原文）里有没有用 arguments.callee 这一类拿到自己。看不出取哪一项的当有；取的那一项写成了
+ * t(1207)、同样的实参在别处拿去和数字比过的，是混淆了的 .length，不是。设备指纹的脚本（deviceid.js）整份包在一个函数里，里面 26 处都是 arguments[t(1207)]：
+ * 原来当有，它返回以后断点一直没撤，这份脚本又加载了两次，以后每次检查副作用的求值都多花三成时间
+ */
+function ownCallee(text: string): boolean {
+  const keys = new Set<string>(), numbers = new Set<string>();
+  for (const m of text.matchAll(new RegExp(OWN_CALLEE, 'g'))) {
+    const hidden = HIDDEN_KEY.exec(text.slice(m.index, m.index + 200));
+    if (!hidden) return true;
+    keys.add(hidden[1]);
+    const after = m.index + hidden[0].length;
+    COMPARED_TO.lastIndex = m.index;
+    if (COMPARED.test(text.slice(after, after + 20)) || COMPARED_TO.test(text)) numbers.add(hidden[1]);
+  }
+  return [...keys].some((k) => !numbers.has(k));
 }
 
 const NAME = '[\\w$\\u00a0-\\uffff]+';
