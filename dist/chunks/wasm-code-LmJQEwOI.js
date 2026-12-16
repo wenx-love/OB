@@ -339,6 +339,382 @@ function rangeCondition(pc, from, to) {
   if (to !== null) parts.push("(" + pc + ")<=" + to);
   return parts.length ? parts.join("&&") : void 0;
 }
+const isSpot = (m) => m.kind !== "enter" && m.kind !== "exit";
+const GROUP = "ob-recover-finish";
+const PLACES = 4;
+const EXITS = 24;
+const MAX_CHARS = 4e6;
+const AWAIT_MS = 6e5;
+const message = (e) => String(e?.message ?? e);
+const callersOf = (frames, from) => frames.slice(from).map((f) => (f.scriptId ?? f.location.scriptId) + ":" + f.location.lineNumber + ":" + f.location.columnNumber).join(" ");
+const samePlace = (a, b) => a.lineNumber === b.lineNumber && a.columnNumber === b.columnNumber;
+class CallFinisher {
+  constructor(send, hooks) {
+    this.send = send;
+    this.hooks = hooks;
+  }
+  job = null;
+  /** 现在停着的是第几次（自己在读的那一次）；页面继续了、换了就不是了 */
+  reading = 0;
+  active() {
+    return this.job !== null;
+  }
+  /** 下好断点、让页面继续。samePause：还停在点「复现代码」时的那一次 */
+  async start(spec, samePause) {
+    await this.cancel();
+    const job = { spec, marks: /* @__PURE__ */ new Map(), timer: null, ended: false, heldOnce: false, waiting: false, called: !spec.call, verified: !spec.call, enterAt: null, own: /* @__PURE__ */ new Map(), old: null };
+    this.job = job;
+    const fail = async (reason) => {
+      await this.close(job);
+      return { ok: false, reason };
+    };
+    const GONE = { ok: false, reason: "已经取消了" };
+    const placesIn = async (r, type) => {
+      for (const x of [r, ...r.or ?? []]) {
+        let places = [];
+        try {
+          places = (await this.send("Debugger.getPossibleBreakpoints", { start: { scriptId: spec.scriptId, ...x.start }, end: { scriptId: spec.scriptId, ...x.end }, restrictToFunction: true }))?.locations ?? [];
+        } catch {
+        }
+        if (type) places = places.filter((p) => p.type === type);
+        if (places.length) return places;
+      }
+      return [];
+    };
+    const put = async (p, mark) => {
+      if (job.ended) return "no";
+      try {
+        const b = await this.send("Debugger.setBreakpoint", { location: { scriptId: spec.scriptId, lineNumber: p.lineNumber, columnNumber: p.columnNumber } });
+        if (job.ended) {
+          await this.send("Debugger.removeBreakpoint", { breakpointId: b.breakpointId }).catch(() => void 0);
+          return "no";
+        }
+        job.marks.set(String(b.breakpointId), mark);
+        return "set";
+      } catch (e) {
+        return /already exists/.test(message(e)) ? "taken" : "no";
+      }
+    };
+    const c = spec.call;
+    if (c) {
+      const p = (await placesIn(c.enter, "call"))[0];
+      if (!p) return fail("这次调用的位置放不下断点");
+      if (samePlace(p, c.stopped)) job.called = job.verified = true;
+      else {
+        job.enterAt = { lineNumber: p.lineNumber, columnNumber: p.columnNumber };
+        if (await put(p, { kind: "enter" }) === "no") return fail("这次调用的位置放不下断点");
+      }
+    }
+    let taken = false, main = 0;
+    for (const s of spec.spots) {
+      for (const p of (await placesIn(s, s.kind === "return" ? "return" : void 0)).slice(0, PLACES)) {
+        const r = await put(p, s);
+        if (r === "set") {
+          if (s.kind !== "thrown") main++;
+          break;
+        }
+        if (r === "taken") taken = true;
+      }
+      if (job.ended) return GONE;
+    }
+    if (!main) return fail(taken ? "这一句后面正在记录加密调用，放不下断点：先停止记录再点" : "这一句走完以后先到的地方放不下断点");
+    if (!job.called) for (const x of c.exits.slice(0, EXITS)) for (const p of (await placesIn(x, "return")).slice(-1)) await put(p, { kind: "exit" });
+    await this.remember(job, spec.frame).catch(() => void 0);
+    if (!samePause()) return fail("暂停已经变了，请重新选中");
+    if (job.ended) return GONE;
+    this.arm(job, spec.timeoutMs);
+    job.waiting = true;
+    try {
+      await this.hooks.resume();
+    } catch (e) {
+      return fail("没能让页面继续运行：" + message(e));
+    }
+    return { ok: true };
+  }
+  /** 这次停是不是这里等的。是的话先拿着（返回 true），读完自己交出去 */
+  onPaused(params) {
+    const job = this.job;
+    if (!job?.waiting || job.ended) return false;
+    const at = params?.callFrames?.[0]?.location;
+    const spot = !job.called && job.enterAt && at?.scriptId === job.spec.scriptId && samePlace(at, job.enterAt) ? { kind: "enter" } : (params?.hitBreakpoints ?? []).map((h) => job.marks.get(String(h))).find((s) => s);
+    if (!spot) return false;
+    const stop = ++this.reading;
+    void this.atStop(job, params, spot, stop).catch(() => {
+      if (stop === this.reading) this.handBack(job, params);
+    });
+    return true;
+  }
+  /** 页面继续了（不是这里放行的：用户在 DevTools 里按的） */
+  onResumed() {
+    this.reading++;
+  }
+  reset(reason) {
+    const job = this.job;
+    this.reading++;
+    if (job && !job.ended) this.finish(job, { status: "gone", reason });
+  }
+  /** 不等了（对话框关了、又点了别的函数）。正在读的那次停照常交回去 */
+  async cancel(id) {
+    const job = this.job;
+    if (!job || id !== void 0 && job.spec.id !== id) return;
+    await this.close(job);
+  }
+  // ── 停下以后 ──
+  async atStop(job, params, spot, stop) {
+    const over = () => stop !== this.reading;
+    const frame = params?.callFrames?.[0];
+    const c = job.spec.call;
+    if (!job.called && c) {
+      const stay = async (status) => {
+        await this.unmark(job);
+        if (over()) return;
+        this.finish(job, { status, paused: true });
+        this.deliver(job, params);
+      };
+      if (spot.kind === "enter") {
+        let other = false, all = true;
+        for (const i of job.spec.inputs) {
+          const now = await this.text(frame.callFrameId, i.expr);
+          if (over()) return;
+          if (now === null) all = false;
+          else if (now !== i.want) {
+            other = true;
+            break;
+          }
+        }
+        if (job.ended) {
+          this.handBack(job, params);
+          return;
+        }
+        if (other && c.alone) return stay("changed");
+        if (!other) {
+          job.called = true;
+          job.verified = all;
+          await this.remember(job, frame.callFrameId);
+          if (over()) return;
+          await this.unmark(job, (m) => !isSpot(m));
+          if (over()) return;
+        }
+      } else if (spot.kind === "exit" || !c.loop) {
+        const who2 = c.alone ? null : await this.whose(job, frame.callFrameId);
+        if (over()) return;
+        if (job.ended) {
+          this.handBack(job, params);
+          return;
+        }
+        if (!who2 || who2.mine && !who2.other) return stay("skipped");
+      }
+      await this.letGo(job, params);
+      return;
+    }
+    if (!isSpot(spot)) {
+      await this.letGo(job, params);
+      return;
+    }
+    const straight = job.spec.resumed && !spot.via && (params.callFrames?.length ?? 1) > 1 && (spot.kind === "next" || spot.kind === "return" || callersOf(params.callFrames, 1) !== job.spec.callers);
+    const who = await this.whose(job, frame.callFrameId);
+    if (over()) return;
+    if (job.ended) {
+      this.handBack(job, params);
+      return;
+    }
+    if (who.other || straight) {
+      await this.letGo(job, params);
+      return;
+    }
+    const sure = !job.spec.loose && job.verified && (job.spec.direct || !!spot.via && who.same);
+    const r = await this.result(job, frame, spot);
+    if (over()) return;
+    if (job.ended) {
+      this.handBack(job, params);
+      return;
+    }
+    if ("pending" in r) {
+      const { pending } = r;
+      await this.unmark(job);
+      if (over()) return;
+      await this.letGo(job, params);
+      void this.whenSettled(job, pending, sure);
+      return;
+    }
+    const outcome = "json" in r ? { status: "value", json: r.json, sure, paused: true } : "threw" in r ? { status: "threw", text: r.threw, sure, paused: true } : { status: "unreadable", reason: r.unreadable, paused: true };
+    await this.unmark(job);
+    if (over()) return;
+    this.finish(job, outcome);
+    this.deliver(job, params);
+  }
+  async result(job, frame, spot) {
+    const { read, item } = job.spec;
+    if (spot.kind === "thrown") return { threw: (spot.param && await this.text(frame.callFrameId, "String(" + spot.param + " && " + spot.param + ".message || " + spot.param + ")") || "").slice(0, 300) };
+    let o;
+    if (read === null) {
+      o = frame.returnValue;
+      if (o?.objectId && item !== void 0) o = (await this.send("Runtime.getProperties", { objectId: o.objectId, ownProperties: true }))?.result?.find((p) => p.name === String(item))?.value;
+      if (!o) return { unreadable: "没有读到这一句返回的" };
+    } else {
+      o = await this.value(frame.callFrameId, read);
+      if (!o) return { unreadable: "存它的变量这时读不到" };
+      if (!spot.via && (spot.kind === "finally" && o.type === "undefined" || await this.unchanged(job, o))) return { unreadable: (spot.kind === "finally" ? "这次调用可能抛了异常：" : "") + "存它的变量里还是原来的值" };
+    }
+    const r = await this.settled(job, o);
+    if ("json" in r) {
+      for (const e of job.spec.instead) if (await this.text(frame.callFrameId, e) === r.json) return { unreadable: "读到的和代码里写的备用值一样：它这次的结果可能是空的" };
+    }
+    return r;
+  }
+  /** 一个值写成 JSON 文字；是 Promise 的，取它完成后的 */
+  async settled(job, o) {
+    if (o?.subtype !== "promise") return this.data(job, o);
+    const ip = (await this.send("Runtime.getProperties", { objectId: o.objectId, ownProperties: true }))?.internalProperties ?? [];
+    const of = (name) => ip.find((p) => p.name === name)?.value;
+    const state = of("[[PromiseState]]")?.value;
+    if (state === "fulfilled") return this.data(job, of("[[PromiseResult]]"));
+    if (state === "rejected") return { threw: this.errorText(of("[[PromiseResult]]")) };
+    const kept = await this.send("Runtime.callFunctionOn", { objectId: o.objectId, functionDeclaration: "function () { return this; }", objectGroup: GROUP, silent: true, throwOnSideEffect: true });
+    return kept?.result?.objectId ? { pending: kept.result.objectId } : { unreadable: "没有读到这一句返回的" };
+  }
+  async whenSettled(job, objectId, sure) {
+    let outcome;
+    try {
+      const r = await this.send("Runtime.awaitPromise", { promiseObjectId: objectId }, AWAIT_MS);
+      if (job.ended) return;
+      if (r?.exceptionDetails) outcome = { status: "threw", text: this.errorText(r.exceptionDetails.exception ?? r.result), sure, paused: false };
+      else {
+        const d = await this.data(job, r?.result);
+        outcome = "json" in d ? { status: "value", json: d.json, sure, paused: false } : { status: "unreadable", reason: d.unreadable, paused: false };
+      }
+    } catch (e) {
+      outcome = { status: "unreadable", reason: message(e).slice(0, 160), paused: false };
+    }
+    if (!job.ended) this.finish(job, outcome);
+  }
+  /** 一个值写成 JSON 文字；不是纯数据的说明原因 */
+  async data(job, o) {
+    if (!o || o.type === "undefined") return { json: "undefined" };
+    if (o.type === "string" || o.type === "boolean" || o.subtype === "null") return this.within(JSON.stringify(o.value ?? null));
+    if (o.type === "number") return { json: typeof o.value === "number" ? JSON.stringify(o.value) : "null" };
+    if (o.type !== "object" || !o.objectId) return { unreadable: "结果不是纯数据（函数、类实例或页面对象）" };
+    const r = await this.send("Runtime.callFunctionOn", { objectId: o.objectId, functionDeclaration: job.spec.json, returnByValue: true, silent: true, throwOnSideEffect: true });
+    if (r?.exceptionDetails || typeof r?.result?.value !== "string") return { unreadable: "结果不是纯数据（函数、类实例或页面对象）" };
+    return this.within(r.result.value);
+  }
+  within(json) {
+    return json.length <= MAX_CHARS ? { json } : { unreadable: "结果太大（" + json.length + " 个字符）" };
+  }
+  errorText(o) {
+    return String((o?.type === "object" ? o.description : o?.value) ?? o?.description ?? "").split("\n")[0].slice(0, 300);
+  }
+  /** 调用以前先读一遍：参数用到的变量（走完以后拿它认是不是这一次）；没有走完这一句也到得了那里的，还有存它的变量 */
+  async remember(job, callFrameId) {
+    for (const { name } of job.spec.own) {
+      const v = await this.value(callFrameId, name);
+      if (v) job.own.set(name, v);
+      else job.own.delete(name);
+    }
+    if (job.spec.read !== null && job.spec.spots.some((s) => !s.via && s.kind !== "thrown")) job.old = await this.value(callFrameId, job.spec.read);
+  }
+  /** other：一定是另一次；mine：每次执行各有一份的变量有一样的；same：参数用到的都一样，又都不是对象（对象里面的别处也能改） */
+  async whose(job, callFrameId) {
+    let mine = false, same = job.spec.proof;
+    for (const { name, local } of job.spec.own) {
+      const was = job.own.get(name), now = was && await this.value(callFrameId, name);
+      if (!now) {
+        same = false;
+        continue;
+      }
+      if (!await this.equal(was, now)) return { other: true, mine, same: false };
+      mine ||= local;
+      if (now.objectId) same = false;
+    }
+    return { other: false, mine, same };
+  }
+  /** 还是同一个：文字、数字比值，对象看是不是同一个 */
+  async equal(a, b) {
+    if (a.type !== b.type || !a.objectId !== !b.objectId) return false;
+    if (!a.objectId) return a.value === b.value && a.unserializableValue === b.unserializableValue;
+    const r = await this.send("Runtime.callFunctionOn", { objectId: b.objectId, functionDeclaration: 'function (o) { "use strict"; return this === o; }', arguments: [{ objectId: a.objectId }], returnByValue: true, silent: true, throwOnSideEffect: true });
+    return r?.result?.value === true;
+  }
+  async unchanged(job, now) {
+    if (!job.old) return false;
+    if (await this.equal(job.old, now)) return true;
+    if (!job.spec.read.startsWith("({")) return false;
+    const a = await this.data(job, job.old), b = await this.data(job, now);
+    return "json" in a && "json" in b && a.json === b.json;
+  }
+  /** 在停着的帧里读一个值（对象留在自己这一组里，页面继续以后还在）；读不到 null */
+  async value(callFrameId, expression) {
+    const r = await this.send("Debugger.evaluateOnCallFrame", { callFrameId, expression, objectGroup: GROUP, silent: true, throwOnSideEffect: true });
+    return r?.exceptionDetails ? null : r?.result ?? null;
+  }
+  /** 在停着的帧里求一段文字；读不到（这里看不到那个变量、V8 不让）null */
+  async text(callFrameId, expression) {
+    const r = await this.send("Debugger.evaluateOnCallFrame", { callFrameId, expression, silent: true, throwOnSideEffect: true, returnByValue: true });
+    if (r?.exceptionDetails) return null;
+    return r?.result?.type === "string" ? String(r.result.value) : r?.result?.type === "undefined" ? "undefined" : null;
+  }
+  // ── 放行、交回、收尾 ──
+  rest(job, params) {
+    return { ...params, hitBreakpoints: (params?.hitBreakpoints ?? []).filter((h) => !job.marks.has(String(h))) };
+  }
+  /** 交回正常流程：记录器、手动断点、面板照常处理，看不到这里的断点 */
+  deliver(job, params) {
+    const p = this.rest(job, params);
+    this.reading++;
+    this.hooks.deliver(p);
+  }
+  /** 不等了、出错了：页面不能停在没人知道的地方 */
+  handBack(job, params) {
+    this.deliver(job, params);
+  }
+  /** 不是这一次、或者不用再停着：别的断点也停在这里的交给它们，没有的继续运行 */
+  async letGo(job, params) {
+    const p = this.rest(job, params);
+    this.reading++;
+    if (p.hitBreakpoints.length) this.hooks.deliver(p);
+    else await this.hooks.quiet(params?.obStop).catch(() => void 0);
+  }
+  arm(job, ms) {
+    if (job.timer) clearTimeout(job.timer);
+    job.timer = setTimeout(() => {
+      if (job.ended) return;
+      if (this.hooks.held()) {
+        job.heldOnce = true;
+        this.arm(job, 1e3);
+        return;
+      }
+      if (job.heldOnce) {
+        job.heldOnce = false;
+        this.arm(job, job.spec.timeoutMs);
+        return;
+      }
+      this.finish(job, { status: "timeout", called: job.called });
+      void this.unmark(job);
+    }, ms);
+  }
+  finish(job, outcome) {
+    if (job.ended) return;
+    this.end(job);
+    this.hooks.emit({ kind: "call-finished", id: job.spec.id, outcome });
+    void this.send("Runtime.releaseObjectGroup", { objectGroup: GROUP }).catch(() => void 0);
+  }
+  end(job) {
+    job.ended = true;
+    if (job.timer) clearTimeout(job.timer);
+    if (this.job === job) this.job = null;
+  }
+  async close(job) {
+    if (!job.ended) {
+      this.end(job);
+      void this.send("Runtime.releaseObjectGroup", { objectGroup: GROUP }).catch(() => void 0);
+    }
+    await this.unmark(job);
+  }
+  /** 撤掉断点。编号留着：正在读的那次停交回去时要认得哪几个是这里的 */
+  async unmark(job, which = () => true) {
+    await Promise.all([...job.marks].filter(([, m]) => which(m)).map(([breakpointId]) => this.send("Debugger.removeBreakpoint", { breakpointId }).catch(() => void 0)));
+  }
+}
 const MAX_EXPORTS = 256;
 const MAX_SCAN_BODY = 2e6;
 function valType(b) {
@@ -1289,16 +1665,18 @@ function uses64(e) {
   return false;
 }
 export {
-  dataHasText as A,
-  neverChanged as B,
-  functionExpr as C,
-  evalExpr as D,
+  sharedBlock as A,
+  dataHasText as B,
+  CallFinisher as C,
+  neverChanged as D,
   ENTRY_READER as E,
   FN_SOURCE_MAX as F,
-  exprText as G,
-  functionJs as H,
-  wasmCallGraph as I,
-  msTimestampParam as J,
+  functionExpr as G,
+  evalExpr as H,
+  exprText as I,
+  functionJs as J,
+  wasmCallGraph as K,
+  msTimestampParam as L,
   WasmLeftovers as W,
   WASM_RUNTIME as a,
   wasmFrameUrl as b,
@@ -1311,19 +1689,19 @@ export {
   isWasmFrame as i,
   exportedFunctions as j,
   wasmBytesKey as k,
-  dispatchExpression as l,
-  rangeCondition as m,
+  callersOf as l,
+  dispatchExpression as m,
   noHits as n,
-  msTimestampNear as o,
+  rangeCondition as o,
   parseSetCookie as p,
-  reachedImports as q,
+  msTimestampNear as q,
   resultExpression as r,
   setCookieExpiry as s,
-  defaultPath as t,
-  setCookieAttrs as u,
-  isDeletion as v,
+  reachedImports as t,
+  defaultPath as u,
+  setCookieAttrs as v,
   wasmBreakpoints as w,
-  expiryText as x,
-  valueLifecycle as y,
-  sharedBlock as z
+  isDeletion as x,
+  expiryText as y,
+  valueLifecycle as z
 };

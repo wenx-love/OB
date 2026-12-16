@@ -4600,7 +4600,7 @@ async function sandboxEval(code) {
     }
   });
 }
-function evalInFreshFrame(code, timeoutMs = 2e4) {
+function evalInFreshFrame(code, timeoutMs = 2e4, later = false) {
   return new Promise((resolve, reject) => {
     const frame = document.createElement("iframe");
     frame.style.display = "none";
@@ -4614,6 +4614,7 @@ function evalInFreshFrame(code, timeoutMs = 2e4) {
     };
     const onMsg = (e) => {
       if (e.source !== frame.contentWindow || !e.data || e.data.nonce !== nonce) return;
+      if (later && !e.data.late && e.data.r && e.data.r.ok) return;
       cleanup();
       if (e.data.r && e.data.r.ok) resolve(e.data.r.value);
       else reject(new Error(e.data.r ? e.data.r.error : "沙箱没有返回结果"));
@@ -4623,6 +4624,10 @@ function evalInFreshFrame(code, timeoutMs = 2e4) {
       reject(new Error("沙箱执行超时（" + timeoutMs / 1e3 + " 秒）"));
     }, timeoutMs);
     window.addEventListener("message", onMsg);
+    if (later) {
+      const post = "(function (r) { parent.postMessage({ nonce: " + JSON.stringify(nonce) + ', late: true, r: r }, "*"); })';
+      code = "(function (post) { Promise.resolve(" + code + ").then(function (v) { post({ ok: true, value: v }); }, function (e) { post({ ok: false, error: String(e && e.message || e) }); }); })(" + post + ")";
+    }
     frame.onload = () => frame.contentWindow?.postMessage({ nonce, code }, "*");
     document.body.appendChild(frame);
   });
@@ -4659,7 +4664,7 @@ window.addEventListener("message", async (event) => {
       const extra = parsed && !Array.isArray(parsed) ? { state: typeof parsed.state === "string" ? parsed.state : null, hashes: typeof parsed.hashes === "string" ? parsed.hashes : null, orderDependent: Number(parsed.orderDependent) || 0 } : {};
       port.postMessage({ result: { values, ms: Math.round(performance.now() - t0), ...extra } });
     } else if (method === "export-run") {
-      const raw = await evalInFreshFrame(String(params.code));
+      const raw = await evalInFreshFrame(String(params.code), params.later ? 8e3 : void 0, params.later === true);
       port.postMessage({ result: typeof raw === "string" ? JSON.parse(raw) : null });
     } else if (method === "apply-verified") {
       const dryRunResult = params.dryRunResult;

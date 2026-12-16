@@ -17320,9 +17320,9 @@ function requireTraceMapping_umd() {
         return typeof map === "string" ? JSON.parse(map) : map;
       }
       var FlattenMap = function(map, mapUrl) {
-        const parsed = parse2(map);
-        if (!("sections" in parsed)) {
-          return new TraceMap(parsed, mapUrl);
+        const parsed2 = parse2(map);
+        if (!("sections" in parsed2)) {
+          return new TraceMap(parsed2, mapUrl);
         }
         const mappings = [];
         const sources = [];
@@ -17330,7 +17330,7 @@ function requireTraceMapping_umd() {
         const names2 = [];
         const ignoreList = [];
         recurse(
-          parsed,
+          parsed2,
           mapUrl,
           mappings,
           sources,
@@ -17344,7 +17344,7 @@ function requireTraceMapping_umd() {
         );
         const joined2 = {
           version: 3,
-          file: parsed.file,
+          file: parsed2.file,
           names: names2,
           sources,
           sourcesContent,
@@ -17384,9 +17384,9 @@ function requireTraceMapping_umd() {
         }
       }
       function addSection(input, mapUrl, mappings, sources, sourcesContent, names2, ignoreList, lineOffset, columnOffset, stopLine, stopColumn) {
-        const parsed = parse2(input);
-        if ("sections" in parsed) return recurse(...arguments);
-        const map = new TraceMap(parsed, mapUrl);
+        const parsed2 = parse2(input);
+        if ("sections" in parsed2) return recurse(...arguments);
+        const map = new TraceMap(parsed2, mapUrl);
         const sourcesOffset = sources.length;
         const namesOffset = names2.length;
         const decoded = decodedMappings(map);
@@ -17434,28 +17434,28 @@ function requireTraceMapping_umd() {
         constructor(map, mapUrl) {
           const isString = typeof map === "string";
           if (!isString && map._decodedMemo) return map;
-          const parsed = parse2(map);
-          const { version, file, names: names2, sourceRoot, sources, sourcesContent } = parsed;
+          const parsed2 = parse2(map);
+          const { version, file, names: names2, sourceRoot, sources, sourcesContent } = parsed2;
           this.version = version;
           this.file = file;
           this.names = names2 || [];
           this.sourceRoot = sourceRoot;
           this.sources = sources;
           this.sourcesContent = sourcesContent;
-          this.ignoreList = parsed.ignoreList || parsed.x_google_ignoreList || void 0;
+          this.ignoreList = parsed2.ignoreList || parsed2.x_google_ignoreList || void 0;
           const resolve = resolver(mapUrl, sourceRoot);
           this.resolvedSources = sources.map(resolve);
-          const { mappings } = parsed;
+          const { mappings } = parsed2;
           if (typeof mappings === "string") {
             this._encoded = mappings;
             this._decoded = void 0;
           } else if (Array.isArray(mappings)) {
             this._encoded = void 0;
             this._decoded = maybeSort(mappings, isString);
-          } else if (parsed.sections) {
+          } else if (parsed2.sections) {
             throw new Error(`TraceMap passed sectioned source map, please use FlattenMap export instead`);
           } else {
-            throw new Error(`invalid source map: ${JSON.stringify(parsed)}`);
+            throw new Error(`invalid source map: ${JSON.stringify(parsed2)}`);
           }
           this._decodedMemo = memoizedState();
           this._bySources = void 0;
@@ -55713,19 +55713,19 @@ function inertArg(n) {
   if (libExports$2.isNumericLiteral(n) || libExports$2.isBooleanLiteral(n) || libExports$2.isNullLiteral(n) || libExports$2.isFunctionExpression(n) || libExports$2.isArrowFunctionExpression(n) || libExports$2.isClassExpression(n)) return true;
   return libExports$2.isObjectExpression(n) && n.properties.every((x) => libExports$2.isObjectProperty(x) && !x.computed && !/^(toString|valueOf|__proto__)$/.test(libExports$2.isIdentifier(x.key) ? x.key.name : libExports$2.isStringLiteral(x.key) ? x.key.value : ""));
 }
-const callOf = (c, callee) => !!c && (c.isCallExpression() || c.isOptionalCallExpression() || c.isNewExpression()) && c.node.callee === callee;
+const callOf$1 = (c, callee) => !!c && (c.isCallExpression() || c.isOptionalCallExpression() || c.isNewExpression()) && c.node.callee === callee;
 function ctorEscapes(q2, callsOnly = false) {
   const up = q2.parentPath;
   if (!up) return false;
   const args = (c) => c.get("arguments");
-  if (callOf(up, q2.node)) return callsOnly ? args(up).some(codeArg) : !up.node.arguments.every(inertArg);
+  if (callOf$1(up, q2.node)) return callsOnly ? args(up).some(codeArg) : !up.node.arguments.every(inertArg);
   if ((up.isMemberExpression() || up.isOptionalMemberExpression()) && up.node.object === q2.node) {
     if (written(up)) return false;
     const m = memberName$1(up.node);
     if (m === "call" || m === "apply" || m === "bind") {
       if (!callsOnly) return true;
       const c = up.parentPath;
-      if (!callOf(c, up.node)) return false;
+      if (!callOf$1(c, up.node)) return false;
       const rest = args(c).slice(1);
       return m === "apply" ? rest.some((a) => a.isArrayExpression() && a.get("elements").some((e) => !!e.node && codeArg(e))) : rest.some(codeArg);
     }
@@ -56318,7 +56318,7 @@ function factsOf(p) {
       return () => conds.every((c) => c());
     }
     const call2 = q2.parentPath;
-    if (callOf(call2, q2.node)) {
+    if (callOf$1(call2, q2.node)) {
       const fns = [];
       for (const a of call2.node.arguments) {
         if (inertArgX(a)) continue;
@@ -56326,7 +56326,7 @@ function factsOf(p) {
         if (!fb?.constant || !fb.path.isFunctionDeclaration()) return null;
         const onlyCalled = fb.referencePaths.every((r) => {
           const c = r.parentPath;
-          if (callOf(c, r.node)) return true;
+          if (callOf$1(c, r.node)) return true;
           return !!c && (c.isCallExpression() || c.isNewExpression()) && c.node.arguments.includes(r.node) && libExports$2.isMemberExpression(c.node.callee) && memberName$1(c.node.callee) === "constructor";
         });
         if (!onlyCalled) return null;
@@ -56355,7 +56355,7 @@ function factsOf(p) {
     if (inertUse(r)) return yes;
     const c = r.parentPath;
     if (!c) return null;
-    if (callOf(c, r.node)) return c.node.arguments.every(inertArgX) ? yes : null;
+    if (callOf$1(c, r.node)) return c.node.arguments.every(inertArgX) ? yes : null;
     if ((c.isMemberExpression() || c.isOptionalMemberExpression()) && c.node.object === r.node) {
       return !written(c) && /^(prototype|name|length)$/.test(memberName$1(c.node) ?? "") ? yes : null;
     }
@@ -56686,7 +56686,7 @@ function factsOf(p) {
     }
     if (k === "eval") code();
     if (k === "setPrototypeOf") setProto = true;
-    if (k !== null && TIMERS.has(k) && !w && !(callOf(q2.parentPath, n) && fnArg(q2, q2.parentPath.node.arguments[0]))) F.signs = true;
+    if (k !== null && TIMERS.has(k) && !w && !(callOf$1(q2.parentPath, n) && fnArg(q2, q2.parentPath.node.arguments[0]))) F.signs = true;
     if ((k === "constructor" || k === "Function") && !w && ctorEscapes(q2)) {
       const ok = k === "constructor" ? ctorUse(q2) : null;
       if (ok) codeIf(ok);
@@ -56910,7 +56910,7 @@ function factsOf(p) {
       }
       if (TIMERS.has(name)) {
         const up = q2.parentPath;
-        if (!(callOf(up, q2.node) && fnArg(q2, up.node.arguments[0]))) F.signs = true;
+        if (!(callOf$1(up, q2.node) && fnArg(q2, up.node.arguments[0]))) F.signs = true;
         return;
       }
       if (name !== "eval" && name !== "Function") return;
@@ -57479,7 +57479,7 @@ function boundOf(F) {
   if ((p.isObjectProperty() || p.isClassProperty()) && p.node.value === self2.node) return { kind: "property", name: keyName$3(p.node.key, !!p.node.computed) };
   return { kind: "other" };
 }
-function useOf(expr) {
+function useOf$1(expr) {
   const e = outer(expr);
   const p = e.parentPath;
   if (isCall(p) && p.node.callee === e.node) return { how: "call", at: p };
@@ -57651,7 +57651,7 @@ function callerChain(ast, code, from) {
         for (const ref of b.binding.referencePaths) {
           const s = ref.node.start ?? -1;
           if (s >= F.node.start && s < F.node.end) continue;
-          const u = useOf(ref);
+          const u = useOf$1(ref);
           uses.push(u.how === "ref" ? exportOf(outer(ref)) ?? u : u);
         }
         emit(uses, label, depth + 1);
@@ -57697,13 +57697,13 @@ function callerChain(ast, code, from) {
           const h = outer(h0);
           for (const w of ws) {
             if (w.name === "*") {
-              const u = useOf(h);
+              const u = useOf$1(h);
               if (u.how === "call") got.get(w).push({ ...u, exported: { id: w.id, name: w.name } });
               continue;
             }
             const m = h.parentPath;
             if (!m || !(m.isMemberExpression() || m.isOptionalMemberExpression()) || m.node.object !== h.node || memberName(m.node) !== w.name) continue;
-            got.get(w).push({ ...useOf(m), exported: { id: w.id, name: w.name } });
+            got.get(w).push({ ...useOf$1(m), exported: { id: w.id, name: w.name } });
           }
         }
       }
@@ -58096,7 +58096,7 @@ function headLooksPlain(b, bs, last, mid = false) {
   while (z > 0 && b[z - 1] === 0) z--;
   return z > 0 && textStart(b.subarray(0, z), mid);
 }
-const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const sameBytes$1 = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 function isJson(text2) {
   const s = text2.trim();
   if (s[0] !== "{" && s[0] !== "[") return false;
@@ -58166,7 +58166,7 @@ function searchCipher(value, sources, opts = {}) {
     if (b64 && b64.length >= 8 && !(hx && /^[0-9a-f]+$|^[0-9A-F]+$/.test(v))) inputs.push({ bytes: b64, input: "Base64" });
   }
   const stats = { inputs: inputs.map((i) => i.input), keys: mats.length, passphrases: passes.length, tried: 0, ms: 0, timedOut: false };
-  const howOf = (b, t) => t === void 0 ? "字节" : sameBytes(b, utf8Bytes$2(t)) ? "UTF-8 文本" : sameBytes(b, hexBytes(t) ?? new Uint8Array(0)) ? "十六进制" : sameBytes(b, base64Bytes(t) ?? new Uint8Array(0)) ? "Base64" : "字节";
+  const howOf = (b, t) => t === void 0 ? "字节" : sameBytes$1(b, utf8Bytes$2(t)) ? "UTF-8 文本" : sameBytes$1(b, hexBytes(t) ?? new Uint8Array(0)) ? "十六进制" : sameBytes$1(b, base64Bytes(t) ?? new Uint8Array(0)) ? "Base64" : "字节";
   const declaredIvs = [];
   for (const s of sources) {
     if (!s.declared || !s.bytes) continue;
@@ -58182,7 +58182,7 @@ function searchCipher(value, sources, opts = {}) {
     if (declaredIvs.some((x) => x.call.open.some((o) => cbc(o) && (!o.key || keyIs(o.key, kb))))) return null;
     const all = [];
     const mine = [...own, ...usable2.filter((y) => !y.call.key)];
-    for (const x of mine) if (!all.some((y) => sameBytes(y.bytes, x.bytes))) all.push(x);
+    for (const x of mine) if (!all.some((y) => sameBytes$1(y.bytes, x.bytes))) all.push(x);
     const maybe = mine.find((x) => x.source.maybe);
     return { own, all, ...maybe ? { maybe } : {} };
   };
@@ -58192,7 +58192,7 @@ function searchCipher(value, sources, opts = {}) {
     const iv = hit?.iv;
     if (hit && iv && !hit.ivDeclared && !hit.ivLikely) {
       const h = hit;
-      const same2 = declaredIvs.filter((x) => sameBytes(x.bytes, iv.bytes));
+      const same2 = declaredIvs.filter((x) => sameBytes$1(x.bytes, iv.bytes));
       const mine = same2.find((x) => (!x.call.alg || x.call.alg === h.algo) && (!x.call.mode || x.call.mode === h.mode) && (!x.call.key || keyIs(x.call.key, h.key.bytes)));
       if (mine) hit = { ...h, iv: mine };
       else if (same2.length) hit = { ...h, iv: { ...iv, source: { ...iv.source, from: iv.source.from + "（与 " + same2[0].call.call + " 写明的 iv 相同）" } } };
@@ -58280,7 +58280,7 @@ function searchCipher(value, sources, opts = {}) {
           for (const x of one) {
             const f2 = finish(xor2(x.iv), bs);
             if (f2 && f2.padding === "PKCS7" && (f2.compressed || f2.text !== null && isJson(f2.text)) && enough(evidenceBits(f2, bs, bs) - Math.log2(one.length))) {
-              const rule = x.rule ?? (x.m && sameBytes(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
+              const rule = x.rule ?? (x.m && sameBytes$1(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
               return done({ ...hitBase, mode: "CBC", padding: f2.padding, iv: rule ? null : x.m, ...rule ? { ivRule: rule } : {}, ...plainOf(f2) });
             }
           }
@@ -58300,7 +58300,7 @@ function searchCipher(value, sources, opts = {}) {
             if (!compression(concatBytes(p1, new Uint8Array(4)))) continue;
             const f2 = finish(concatBytes(p1, decryptMode(c, "CBC", B, new Uint8Array(bs)).subarray(bs)), bs);
             if (!f2?.compressed || !enough(evidenceBits(f2, B.length, bs) - Math.log2(zIvs.length))) continue;
-            const rule = x.rule ?? (x.m && sameBytes(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
+            const rule = x.rule ?? (x.m && sameBytes$1(x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
             return done({ ...hitBase, mode: "CBC", padding: f2.padding, iv: rule ? null : x.m, ...rule ? { ivRule: rule } : {}, ...plainOf(f2) });
           }
           continue;
@@ -58323,11 +58323,11 @@ function searchCipher(value, sources, opts = {}) {
           const padBits = evidenceBits({ ...fr, text: null }, rest.length, bs);
           if (!enough(padBits + 8 * fr.plain.length - Math.log2(Math.max(1, plainCands.length)))) return null;
           for (const s of plainCands) {
-            if (s.bytes.length !== bs + fr.plain.length || !sameBytes(s.bytes.subarray(bs), fr.plain)) continue;
+            if (s.bytes.length !== bs + fr.plain.length || !sameBytes$1(s.bytes.subarray(bs), fr.plain)) continue;
             const f2 = finish(concatBytes(s.bytes.subarray(0, bs), rest), bs);
             if (!f2 || f2.plain.length !== s.bytes.length) continue;
             const ivb = xor2(s.bytes.subarray(0, bs));
-            const known = ivs.find((y) => sameBytes(y.iv, ivb));
+            const known = ivs.find((y) => sameBytes$1(y.iv, ivb));
             if (known) return { x: known, f: f2 };
             const t = readableText(ivb);
             return { x: { iv: ivb, m: { bytes: ivb, how: t !== null ? "UTF-8 文本" : "字节", source: { from: "由明文和密文算出（明文是" + s.from + "，从第二个分组起与解出来的一字不差；IV = 第一个分组解密的结果 ⊕ 明文的第一个分组）", ...t !== null ? { text: t } : {}, near: true } } }, f: f2 };
@@ -58338,7 +58338,7 @@ function searchCipher(value, sources, opts = {}) {
         const sure = exact ?? (fit && enough(evidenceBits(fit.f, B.length, bs) - Math.min(bs * TEXT_BITS, Math.log2(ivs.length))) ? fit : null);
         const strict = !!sure && (sure === exact || !!fit?.json || !!sure.f.compressed);
         const hitOf = (s, sureIv) => {
-          const rule = s.x.rule ?? (s.x.m && sameBytes(s.x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
+          const rule = s.x.rule ?? (s.x.m && sameBytes$1(s.x.m.bytes, m.bytes.subarray(0, bs)) ? "key" : void 0);
           return { ...hitBase, mode: "CBC", padding: s.f.padding, iv: rule ? null : s.x.m, ...rule ? { ivRule: rule } : {}, ...sureIv ? {} : { ivLikely: true }, ...plainOf(s.f) };
         };
         if (sure && strict) return done(hitOf(sure, true));
@@ -58447,6 +58447,9 @@ function decodeOnly(value) {
     return { steps, text: text2 };
   }
   return null;
+}
+function cipherName(h) {
+  return (h.algo === "AES" ? "AES-" + h.keyBits : h.algo) + (h.mode ? "-" + h.mode : "");
 }
 const JWT_ALG = {
   HS256: "HMAC-SHA-256",
@@ -59164,13 +59167,14 @@ function planFunctionExport(code, at) {
   out.sort((a, b) => a.start - b.start);
   return {
     ok: true,
-    target: { label: form === "method" && thisArg ? callee : found.name, callee, thisArg, form, ...found.key ? { methodKey: found.key } : {}, start: fn.node.start ?? 0, end: fn.node.end ?? 0 },
+    target: { label: form === "method" && thisArg ? callee : found.name, callee, thisArg, form, ...found.key ? { methodKey: found.key } : {}, start: fn.node.start ?? 0, end: fn.node.end ?? 0, ...fn.node.async ? { async: true } : {} },
     pieces: out,
     externals: [...externals.values()].sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "closure" ? -1 : 1),
     strict: isStrictAt(fn, ast),
     renamed
   };
 }
+const BYTES_KEY = "\0ob-bytes";
 function pageFunctionAt(ast, source, s, e) {
   let within2 = null;
   let around = null;
@@ -65341,6 +65345,419 @@ function searchPipeline(inp) {
   }
   return { ...best, tried: c.tried, ms: now() - t0, cut: c.cut };
 }
+const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const hasBom = (b) => b.length > 3 && b[0] === 239 && b[1] === 187 && b[2] === 191;
+function bytesIn(v) {
+  if (Array.isArray(v)) return v.length >= 8 && v.length <= 1 << 20 && v.every((x) => Number.isInteger(x) && x >= 0 && x <= 255) ? { bytes: Uint8Array.from(v), type: "Array" } : null;
+  const o = v;
+  if (!o || typeof o !== "object" || typeof o[BYTES_KEY] !== "string" || !Array.isArray(o.v)) return null;
+  return /^(ArrayBuffer|Uint8Array|Uint8ClampedArray|Int8Array)$/.test(o[BYTES_KEY]) ? { bytes: Uint8Array.from(o.v, (x) => x & 255), type: o[BYTES_KEY] } : null;
+}
+function leavesOf(args) {
+  const out = [];
+  const walk2 = (v, ref, depth) => {
+    if (out.length >= 200) return;
+    if (typeof v === "string") {
+      out.push({ ref, text: v });
+      if (!ref.json && !ref.path.length && /^\s*[[{]/.test(v) && v.length <= 1 << 20) {
+        try {
+          walk2(JSON.parse(v), { ...ref, json: true }, depth + 1);
+        } catch {
+        }
+      }
+      return;
+    }
+    const b = bytesIn(v);
+    if (b) {
+      out.push({ ref, bytes: b.bytes });
+      return;
+    }
+    if (!v || typeof v !== "object" || depth > 4) return;
+    for (const [k, x] of Object.entries(v)) walk2(x, { ...ref, path: [...ref.path, Array.isArray(v) ? Number(k) : k] }, depth + 1);
+  };
+  args.forEach((v, arg) => walk2(v, { arg, path: [] }, 0));
+  return out;
+}
+function sameData(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && sameData(a[k], b[k]));
+}
+function jsonPath(root, value) {
+  if (!value || typeof value !== "object" || !Object.keys(value).length) {
+    if (typeof value !== "string" || value.length < 4) return null;
+  }
+  let level = [{ v: root, path: [] }], seen = 0;
+  for (let depth = 0; depth < 5 && level.length; depth++) {
+    const next = [];
+    for (const x of level) {
+      if (sameData(x.v, value)) return x.path;
+      if (!x.v || typeof x.v !== "object") continue;
+      for (const [k, y] of Object.entries(x.v)) {
+        if (++seen > 4e3) return null;
+        next.push({ v: y, path: [...x.path, Array.isArray(x.v) ? Number(k) : k] });
+      }
+    }
+    level = next;
+  }
+  return null;
+}
+const parsed = (text2) => {
+  if (text2 === null) return void 0;
+  try {
+    return JSON.parse(text2);
+  } catch {
+    return void 0;
+  }
+};
+function encodedAs(b, value) {
+  const hex2 = hexOf(b);
+  if (value === hex2) return { kind: "encoded", as: "hex" };
+  if (value === hex2.toUpperCase()) return { kind: "encoded", as: "HEX" };
+  const b64 = base64Of$1(b), url = b64.replace(/\+/g, "-").replace(/\//g, "_");
+  for (const [s, as] of [[b64, "base64"], [url, "base64url"]]) {
+    if (value === s) return { kind: "encoded", as };
+    if (value === s.replace(/=+$/, "")) return { kind: "encoded", as, bare: true };
+  }
+  return null;
+}
+function shapeOf(plain, text2, value, cipherOut, depth = 0) {
+  if (typeof value === "string") {
+    if (text2 !== null && value === text2) return { kind: "text" };
+    if (cipherOut || value.length >= 8) {
+      const e = encodedAs(plain, value);
+      if (e) return e;
+    }
+  }
+  const b = bytesIn(value);
+  if (b) return sameBytes(b.bytes, plain) ? { kind: "bytes", type: b.type } : null;
+  const data = cipherOut ? void 0 : parsed(text2);
+  if (data !== void 0) {
+    const path2 = jsonPath(data, value);
+    if (path2) return { kind: "json", path: path2, ...typeof value === "string" ? { str: true } : {} };
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value) || depth > 2) return null;
+  const items = Object.entries(value).map(([key2, v]) => {
+    const s = typeof v === "string" && v.length < 4 || v === null || typeof v === "number" || typeof v === "boolean" ? null : shapeOf(plain, text2, v, cipherOut, depth + 1);
+    return s ? { key: key2, shape: s } : { key: key2, value: v };
+  });
+  return items.some((x) => "shape" in x) ? { kind: "object", items } : null;
+}
+function resultShape(plain, text2, got, cipherOut) {
+  let s;
+  if (got.parsed) s = text2 !== null && sameData(parsed(text2), got.value) ? { kind: "text" } : null;
+  else s = shapeOf(plain, text2, got.value, cipherOut);
+  for (const key2 of [...got.path ?? []].reverse()) s = s && { kind: "object", items: [{ key: key2, shape: s }] };
+  return s;
+}
+const HOW = { "UTF-8 文本": "utf8", 十六进制: "hex", Base64: "base64", 字节: "bytes" };
+const SOURCE = /^(?:(MD5|SHA-256)\()?(#\d+|=\d+)(\+ctr)?/;
+function useOf(m, leaves, fixed) {
+  const from = m.source.from, hit = SOURCE.exec(from);
+  if (!hit) return null;
+  const at = Number(hit[2].slice(1)), leaf = hit[2][0] === "#" ? leaves[at] : void 0, lit2 = hit[2][0] === "=" ? fixed[at] : void 0;
+  if (!leaf && !lit2) return null;
+  const base2 = { ...leaf ? { ref: leaf.ref } : { fixed: { from: lit2.from, ...typeof lit2.text === "string" ? { text: lit2.text } : {} } }, bytes: m.bytes };
+  if (hit[3]) {
+    const t = /\+ctr (\w+) (\d+)$/.exec(from);
+    return { ...base2, how: t[1], derive: { kind: "counter", tail: [...m.bytes.subarray(16 - Number(t[2]))] } };
+  }
+  if (!m.source.derived) return { ...base2, how: HOW[m.how] };
+  if (hit[1]) {
+    const cut = /前 (\d+) 个字符/.exec(from), mid = /中间 16 个字符/.test(from);
+    return { ...base2, how: "utf8", derive: { kind: "digest", algo: hit[1] === "MD5" ? "md5" : "sha256", hex: /十六进制/.test(from), .../大写/.test(from) ? { upper: true } : {}, ...cut ? { cut: [0, Number(cut[1])] } : mid ? { cut: [8, 24] } : {} } };
+  }
+  const n = /的前 (\d+) 个字符$/.exec(from);
+  return n ? { ...base2, how: "utf8", derive: { kind: "head", n: Number(n[1]) } } : null;
+}
+const MAX_TEXT = 1 << 21;
+const sizeOf = (l) => l.bytes?.length ?? l.text.length;
+const solid = (t) => t.replace(/\s+/g, "");
+function rawsOf(l) {
+  if (l.bytes) return [{ bytes: l.bytes, as: "bytes" }];
+  const t = solid(l.text), hex2 = hexBytes(t), b64 = base64Bytes(t);
+  return [...hex2 ? [{ bytes: hex2, as: "hex" }] : [], ...b64 ? [{ bytes: b64, as: "base64" }] : [], ...isBinaryString(l.text) ? [{ bytes: latin1Bytes$1(l.text), as: "latin1" }] : []];
+}
+function sourcesOf(leaves, skip, fixed) {
+  const out = [];
+  leaves.forEach((l, i) => {
+    if (l === skip || !sizeOf(l) || l.bytes && l.bytes.length > 256) return;
+    out.push({ from: "#" + i, near: true, ...l.bytes ? { bytes: l.bytes } : { text: l.text } });
+  });
+  fixed.forEach((s, i) => out.push({ from: "=" + i, ...s.text !== void 0 ? { text: s.text } : {}, ...s.bytes ? { bytes: s.bytes } : {}, ...s.near ? { near: true } : {} }));
+  const short = [];
+  for (const s of out) {
+    const t = s.text !== void 0 && s.text.length <= 24 ? s.text : null;
+    const forms = s.bytes ? [["bytes", Uint8Array.from(s.bytes)]] : t !== null ? [["utf8", utf8Bytes$2(t)], ["hex", hexBytes(t)], ["base64", base64Bytes(t)]] : [];
+    for (const [how, b] of forms) if (s.near && b && (b.length === 12 || b.length === 8)) for (const last of [0, 1]) {
+      const full = new Uint8Array(16);
+      full.set(b);
+      full[15] = last;
+      short.push({ from: s.from + "+ctr " + how + " " + (16 - b.length), bytes: full, near: true });
+    }
+  }
+  return [...out, ...short];
+}
+const STREAM = ["CTR", "CFB", "OFB"];
+function alike(mode, rule, one) {
+  if (!one || !mode || mode === "GCM") return null;
+  return STREAM.includes(mode) ? STREAM.filter((x) => x !== mode) : mode === "ECB" ? ["CBC"] : mode === "CBC" && rule === "zero" ? ["ECB"] : null;
+}
+function byHint(m, hint) {
+  const says = (x) => new RegExp(x, "i").test(hint), to = m.also && m.mode && !says(m.mode) ? m.also.find(says) : void 0;
+  if (!to) return m;
+  const { ivRule, ...rest } = m, rule = to === "CBC" ? "zero" : to === "ECB" ? void 0 : ivRule;
+  return { ...rest, ...rule ? { ivRule: rule } : {}, mode: to, name: m.name.replace(/[A-Z]+$/, to), also: alike(to, rule, true) };
+}
+function knownSearch(raw, sources, goal, until) {
+  if (raw.length < 4) return null;
+  let tried = 0;
+  const starts = (b) => goal.known.some((k) => {
+    const n = Math.min(b.length, k.length);
+    for (let i = 0; i < n; i++) if (b[i] !== k[i]) return false;
+    return n > 0;
+  }) || goal.json && jsonStart(b);
+  const full = (plain, extra) => {
+    const r = goal.judge(plain, utf8Text(plain));
+    return r && r.bits + extra >= 27 + Math.log2(tried + 1) ? r : null;
+  };
+  const texts = sources.filter((s) => s.text !== void 0 && !s.from.includes("+ctr"));
+  if (raw.length >= 24 && utf8Text(raw.subarray(0, 8)) === "Salted__") {
+    const salt = raw.subarray(8, 16), body = raw.subarray(16);
+    for (const s of texts) for (const [algo, kl, il] of [["AES", 32, 16], ["3DES", 24, 8], ["DES", 8, 8]]) {
+      tried++;
+      const d = evpBytesToKey(utf8Bytes$2(s.text), salt, kl, il), c = blockCipher(algo, d.key);
+      const out = decryptMode(c, "CBC", body, d.iv), plain = out && unpad(out, il, "PKCS7"), r = plain && full(plain, 8);
+      if (plain && r) return { algo, mode: "CBC", padding: "PKCS7", key: { bytes: d.key, how: "UTF-8 文本", source: s }, iv: null, ivValue: salt, ivBytes: 8, passphrase: true, plain, got: r.got };
+    }
+    return null;
+  }
+  const mats = keyMaterial(sources).slice(0, 400);
+  for (const m of mats) for (const algo of Object.keys(KEY_SIZES)) {
+    if (Date.now() > until) return null;
+    const c = blockCipher(algo, m.bytes);
+    if (!c) continue;
+    const bs = c.blockSize, tmp = new Uint8Array(bs);
+    const ivs = [
+      ...mats.filter((x) => x.bytes.length === bs && x !== m).map((x) => ({ iv: x.bytes, from: 0, m: x })),
+      ...raw.length > bs ? [{ iv: raw.subarray(0, bs), from: bs, m: null, rule: "prefix" }] : [],
+      { iv: new Uint8Array(bs), from: 0, m: null, rule: "zero" },
+      ...m.bytes.length >= bs ? [{ iv: m.bytes.subarray(0, bs), from: 0, m: null, rule: "key" }] : []
+    ];
+    const whole = (mode, x) => {
+      const data = x ? raw.subarray(x.from) : raw, out = decryptMode(c, mode, data, x?.iv ?? null);
+      for (const padding of out ? ["PKCS7", "None", "ANSI X.923", "Zero"] : []) {
+        if (padding !== "None" && mode !== "ECB" && mode !== "CBC" && data.length % bs !== 0) continue;
+        const plain = unpad(out, bs, padding), r = plain && plain.length >= 1 && full(plain, padding === "PKCS7" ? 8 * (out.length - plain.length) : 0);
+        if (!plain || !r) continue;
+        const also = alike(mode, x?.rule, data.length <= bs);
+        return {
+          algo,
+          mode,
+          padding,
+          key: m,
+          iv: x?.m ?? null,
+          ...x?.rule ? { ivRule: x.rule } : {},
+          ...x?.rule === "prefix" ? { ivBytes: bs } : {},
+          ivValue: x?.iv ?? null,
+          ...also ? { also } : {},
+          plain,
+          got: r.got
+        };
+      }
+      return null;
+    };
+    if (raw.length % bs === 0) {
+      tried++;
+      c.decryptBlock(raw, 0, tmp, 0);
+      const hit = starts(tmp) && whole("ECB", null);
+      if (hit) return hit;
+    }
+    for (const x of ivs) {
+      const first = raw.subarray(x.from, x.from + bs);
+      if (first.length === bs && (raw.length - x.from) % bs === 0) {
+        tried++;
+        c.decryptBlock(first, 0, tmp, 0);
+        for (let i = 0; i < bs; i++) tmp[i] ^= x.iv[i];
+        const hit = starts(tmp) && whole("CBC", x);
+        if (hit) return hit;
+      }
+      tried += 3;
+      c.encryptBlock(x.iv, 0, tmp, 0);
+      if (starts(first.map((b, i) => b ^ tmp[i]))) for (const mode of STREAM) {
+        const hit = whole(mode, x);
+        if (hit) return hit;
+      }
+    }
+    if (algo === "AES") for (const x of [...mats.filter((y) => y !== m && (y.bytes.length === 12 || y.bytes.length === 16)).map((y) => ({ iv: y.bytes, from: 0, m: y })), { iv: raw.subarray(0, 12), from: 12, m: null }, { iv: raw.subarray(0, 16), from: 16, m: null }]) {
+      const data = raw.subarray(x.from);
+      if (data.length < 17) continue;
+      tried++;
+      if (x.iv.length === 12) {
+        c.encryptBlock(concatBytes(x.iv, Uint8Array.of(0, 0, 0, 2)), 0, tmp, 0);
+        if (!starts(data.subarray(0, Math.min(16, data.length - 16)).map((b, i) => b ^ tmp[i]))) continue;
+      } else if (data.length > 1 << 16) continue;
+      const plain = aesGcmDecrypt(m.bytes, x.iv, data), r = plain && full(plain, 128);
+      if (plain && r) return { algo, mode: "GCM", padding: "None", key: m, iv: x.m, ...x.m ? {} : { ivRule: "prefix", ivBytes: x.from }, ivValue: x.iv, plain, got: r.got };
+    }
+  }
+  for (const s of sources.filter((x) => !x.from.includes("+ctr"))) {
+    const forms = s.bytes ? [["字节", Uint8Array.from(s.bytes)]] : [["UTF-8 文本", utf8Bytes$2(s.text)], ["十六进制", hexBytes(s.text)], ["Base64", base64Bytes(s.text)]];
+    for (const [how, k] of forms) {
+      if (!k || !k.length || k.length > 256) continue;
+      tried++;
+      if (!starts(rc4(k, raw.subarray(0, 16)))) continue;
+      const plain = rc4(k, raw), r = full(plain, 0);
+      if (r) return { algo: "RC4", mode: null, padding: null, key: { bytes: k, how, source: s }, iv: null, ivValue: null, plain, got: r.got };
+    }
+  }
+  return null;
+}
+function jsonStart(b) {
+  let i = hasBom(b) ? 3 : 0;
+  while (i < b.length && (b[i] === 32 || b[i] === 10 || b[i] === 13 || b[i] === 9)) i++;
+  if (b[i] !== 123 && b[i] !== 91) return false;
+  for (; i < b.length; i++) if (b[i] < 32 && b[i] !== 10 && b[i] !== 13 && b[i] !== 9) return b.length - i <= 16 && b[i] === b.length - i;
+  return true;
+}
+function wraps32(mode, iv, length) {
+  return mode === "CTR" && !!iv && iv.length === 16 && (iv[12] << 24 | iv[13] << 16 | iv[14] << 8 | iv[15]) >>> 0 > 4294967295 - (Math.ceil(length / 16) - 1);
+}
+const nameOf = (h) => (h.algo === "AES" ? "AES-" + h.key.bytes.length * 8 : h.algo) + (h.mode ? "-" + h.mode : "");
+function partsOf(f, leaves, fixed, length) {
+  const key2 = useOf(f.key, leaves, fixed), iv = f.iv ? useOf(f.iv, leaves, fixed) : null;
+  if (!key2 || f.iv && !iv) return null;
+  return {
+    name: nameOf(f),
+    algo: f.algo,
+    mode: f.mode,
+    padding: f.padding,
+    key: key2,
+    iv,
+    ...f.passphrase ? { passphrase: true } : {},
+    ...f.ivRule ? { ivRule: f.ivRule } : {},
+    ...f.ivBytes ? { ivBytes: f.ivBytes } : {},
+    ...f.ivValue && (f.ivRule === "prefix" || f.passphrase) ? { ivHex: hexOf(f.ivValue) } : {},
+    ...f.also ? { also: f.also } : {},
+    ...wraps32(f.mode, f.ivValue, length) ? { wraps: true } : {}
+  };
+}
+function plainsIn(got) {
+  const out = [];
+  for (const l of leavesOf([got.value])) {
+    if (l.ref.json) continue;
+    if (l.bytes) {
+      out.push(l.bytes);
+      continue;
+    }
+    if (!l.text) continue;
+    const u = utf8Bytes$2(l.text), h = hexBytes(l.text), b = l.text.length >= 8 ? base64Bytes(l.text) : null;
+    out.push(u, Uint8Array.of(239, 187, 191, ...u.subarray(0, 64)), ...h?.length ? [h] : [], ...b?.length ? [b] : []);
+  }
+  return out;
+}
+function fixedSources(pieces, values) {
+  const out = [];
+  for (const code of pieces) {
+    try {
+      for (const s of secretLiterals(parseCode(code), [{ start: 0, end: code.length }], "")) out.push({ from: s.from, near: true, ...s.text !== void 0 ? { text: s.text } : {}, ...s.bytes ? { bytes: s.bytes } : {} });
+    } catch {
+    }
+  }
+  for (const [name, json] of Object.entries(values)) {
+    let v;
+    try {
+      v = JSON.parse(json);
+    } catch {
+      continue;
+    }
+    for (const l of leavesOf([v])) if (sizeOf(l) && sizeOf(l) <= 256) out.push({ from: "断点时页面里的 " + name, near: true, ...l.bytes ? { bytes: l.bytes } : { text: l.text } });
+  }
+  return out;
+}
+function matchCipherCall(q2) {
+  const m = matchCall(q2);
+  return m && byHint(m, q2.hint ?? "");
+}
+function matchCall(q2) {
+  const until = Date.now() + (q2.maxMs ?? 4e3);
+  const leaves = leavesOf(q2.args), fixed = q2.fixed ?? [], got = q2.got ?? null;
+  const inputs = leaves.filter((l) => sizeOf(l) >= 4 && sizeOf(l) <= MAX_TEXT).sort((a, b) => sizeOf(b) - sizeOf(a)).slice(0, 8);
+  if (got) {
+    const size = JSON.stringify(got.value)?.length ?? 0, json = !!got.parsed || !!got.value && typeof got.value === "object" && !bytesIn(got.value) || typeof got.value === "string" && !got.path?.length;
+    const goal = {
+      known: plainsIn(got),
+      json,
+      judge: (plain, text2) => {
+        const shape2 = resultShape(plain, text2, got, false);
+        return shape2 ? { got: shape2, bits: 8 * Math.min(plain.length, size) + (needsJson(shape2) ? plain.length : 0) } : null;
+      }
+    };
+    for (const c of inputs) for (const r of rawsOf(c)) {
+      const f = knownSearch(r.bytes, sourcesOf(leaves, c, fixed), goal, until), p = f && partsOf(f, leaves, fixed, r.bytes.length);
+      if (f && !f.ivRule && f.padding !== "PKCS7" && utf8Text(f.plain) === null && utf8Text(r.bytes) !== null) continue;
+      if (f && p) return { op: "decrypt", ...p, input: { ref: c.ref, as: r.as }, shape: f.got, same: true, ...hasBom(f.plain) ? { bom: true } : {} };
+    }
+    const e = encryptCall(q2.args, leaves, fixed, got, until);
+    if (e) return e;
+  }
+  let other = null;
+  for (const c of inputs.filter((l) => sizeOf(l) >= 8)) {
+    if (Date.now() > until) break;
+    const whole = c.text === void 0 ? "" : solid(c.text);
+    const { hit } = searchCipher(c.bytes ? hexOf(c.bytes) : hexBytes(whole) || base64Bytes(whole) ? whole : c.text, sourcesOf(leaves, c, fixed), { maxMs: Math.max(50, until - Date.now()) });
+    const m = hit && callOf(hit, c, leaves, fixed);
+    if (!hit || !m) continue;
+    const plain = hit.inflated ?? hit.plain, shape2 = got ? resultShape(plain, hit.text, got, false) : null;
+    const call = { ...m, shape: shape2 ?? (hit.text !== null ? { kind: "text" } : { kind: "encoded", as: "hex" }), same: got ? !!shape2 : null, ...shape2 && hasBom(plain) ? { bom: true } : {} };
+    if (call.same !== false) return call;
+    other ??= call;
+  }
+  return other;
+}
+const needsJson = (s) => s.kind === "json" || s.kind === "object" && s.items.some((x) => "shape" in x && needsJson(x.shape));
+function callOf(hit, c, leaves, fixed) {
+  if (hit.ivUnknown || hit.ivLikely) return null;
+  const key2 = useOf(hit.key, leaves, fixed), iv = hit.iv ? useOf(hit.iv, leaves, fixed) : null, bs = hit.algo === "AES" || hit.algo === "SM4" ? 16 : 8;
+  if (!key2 || hit.iv && !iv) return null;
+  const raw = c.bytes ?? (hit.input === "十六进制" ? hexBytes(solid(c.text)) : hit.input === "Base64" ? base64Bytes(solid(c.text)) : latin1Bytes$1(c.text));
+  const also = alike(hit.mode, hit.ivRule, hit.inputBytes - (hit.ivRule === "prefix" ? bs : 0) <= bs);
+  const ivValue2 = hit.iv?.bytes ?? (hit.ivRule === "prefix" ? raw?.subarray(0, bs) : hit.ivRule === "key" ? hit.key.bytes.subarray(0, bs) : null) ?? null;
+  return {
+    op: "decrypt",
+    name: cipherName(hit),
+    algo: hit.algo,
+    mode: hit.mode,
+    padding: hit.padding,
+    input: { ref: c.ref, as: c.bytes ? "bytes" : hit.input === "十六进制" ? "hex" : hit.input === "Base64" ? "base64" : "latin1" },
+    key: key2,
+    ...hit.derived ? { passphrase: true } : {},
+    iv,
+    ...hit.ivRule ? { ivRule: hit.ivRule } : {},
+    ...hit.ivRule === "prefix" ? { ivBytes: hit.mode === "GCM" ? hit.inputBytes - hit.plain.length - 16 : bs } : {},
+    ...hit.compressed ? { compressed: hit.compressed } : {},
+    ...also ? { also } : {},
+    ...wraps32(hit.mode, ivValue2, hit.inputBytes) ? { wraps: true } : {}
+  };
+}
+function encryptCall(args, leaves, fixed, got, until) {
+  if (got.parsed) return null;
+  const plains = [
+    ...leaves.filter((l) => l.text || l.bytes).map((l) => l.bytes ? { ref: l.ref, as: "bytes", bytes: l.bytes } : { ref: l.ref, as: "text", bytes: utf8Bytes$2(l.text) }),
+    ...args.map((v, arg) => ({ v, arg })).filter((x) => x.v && typeof x.v === "object" && !bytesIn(x.v)).map((x) => ({ ref: { arg: x.arg, path: [] }, as: "json", bytes: utf8Bytes$2(JSON.stringify(x.v)) }))
+  ];
+  const goal = { known: plains.map((p) => p.bytes), json: false, judge: (plain) => {
+    const p = plains.find((x) => sameBytes(x.bytes, plain));
+    return p ? { got: p, bits: 8 * plain.length } : null;
+  } };
+  for (const c of leavesOf([got.value]).filter((l) => !l.ref.json && sizeOf(l) >= 4).slice(0, 4)) for (const r of rawsOf(c)) {
+    const f = knownSearch(r.bytes, sourcesOf(leaves, null, fixed), goal, until), shape2 = f && resultShape(r.bytes, null, got, true);
+    const p = f && shape2 && partsOf(f, leaves, fixed, r.bytes.length);
+    if (f && shape2 && p) return { op: "encrypt", ...p, input: { ref: f.got.ref, as: f.got.as }, shape: shape2, same: true };
+  }
+  return null;
+}
 const VAR = { k: "any", call: false };
 const CALL = { k: "any", call: true };
 const lit = (text2) => ({ k: "lit", text: text2 });
@@ -65860,6 +66277,8 @@ function runJob(j) {
       return valueFlow(astOf(j.code), j.code, j.offset);
     case "own-names":
       return ownNames(astOf(j.code), j.offset, j.mode);
+    case "cipher-call":
+      return matchCipherCall({ args: j.args, got: j.got, maxMs: j.maxMs, ...j.pieces ? { fixed: fixedSources(j.pieces, j.values ?? {}), hint: j.pieces.join("\n") } : {} });
     case "fn-params":
       return paramsAt(astOf(j.code), j.offsets);
     case "arg-fields":
