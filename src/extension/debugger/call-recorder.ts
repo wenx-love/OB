@@ -667,6 +667,13 @@ export class CallRecorder {
   private docs = 0;
   /** 还在开始记录：断点没有下完（见 start） */
   private starting = false;
+  /**
+   * 正在下断点的（开始记录、中途加函数），和正在做的停止。停止要等它们看到已经停了、收了尾才算完，再开始要等停止做完：答复到了只看 active，就知道是不是停止以后
+   * 才下好的（见 put）。2026-12-16 6d 在 Chrome 里核对，原来：还没开始完就停止（开始以后马上关了面板），开始照样走完，又记了起来，最长 15 分钟；还在加函数时
+   * 停止、再开始，旧的下标指到了新的一批里，两个函数的调用标反了
+   */
+  private arming = new Set<Promise<unknown>>();
+  private ending: Promise<void> | null = null;
   private lastGen = 0;
   /** 这次暂停到时放行的计时（见 PAUSE_GUARD_MS） */
   private guardTimer: ReturnType<typeof setTimeout> | null = null;
@@ -829,7 +836,31 @@ export class CallRecorder {
   isActive(): boolean { return this.active; }
 
   async start(plan: CallRecordPlan): Promise<{ points: { ok: boolean; entry?: boolean; ret?: boolean; error?: string }[]; watches: { ok: boolean; native?: boolean; error?: string }[]; wasm: { label: string; ok: boolean; error?: string }[] }> {
-    if (this.active) await this.stop('重新开始');
+    // 调试器断开、刷新以后自己结束的（见 reset）没有停止可等：等还在下断点的收了尾再开始，不然它们看到 active 又是真的，会接着往新的一次里下
+    while (this.active || this.ending || this.arming.size) await (this.active || this.ending ? this.stop('重新开始') : Promise.allSettled(this.arming));
+    return this.during(this.begin(plan));
+  }
+
+  private during<T>(p: Promise<T>): Promise<T> {
+    const off = (): void => { this.arming.delete(p); };
+    this.arming.add(p);
+    p.then(off, off);
+    return p;
+  }
+
+  /**
+   * 下断点。停止以后不再下；等答复的时候停止了的，下好了就撤掉：停止的时候不知道它的编号。2026-12-16 6d 在 Chrome 里核对，原来：正给浏览器自带的函数下断点时
+   * 停止，后下好的没人撤，以后页面每调一次都停一下
+   */
+  private async put(method: string, params: any): Promise<any> {
+    if (!this.active) return null;
+    const r = await this.send(method, params);
+    if (this.active) return r;
+    this.discard(String(r?.breakpointId ?? ''));
+    return null;
+  }
+
+  private async begin(plan: CallRecordPlan): ReturnType<CallRecorder['start']> {
     this.plan = plan;
     this.bps.clear();
     this.pbps.clear();
@@ -891,7 +922,7 @@ export class CallRecorder {
     // 不等它：页面忙着的时候要等它忙完才有答复
     void this.deferReturns();
     let watches: { ok: boolean; native?: boolean; error?: string }[] = [];
-    if (this.watches.length) {
+    if (this.watches.length && this.active) {
       // 先在新文档最前面加暂停（之后刷新页面时在新文档里重新下），再在现在这份文档里下
       try {
         // Page 域要打开，新文档最前面的脚本才会执行（Blink 的页面代理打开后才接到「新文档」的通知）；别处不用 Page 域，停止记录时关掉
@@ -909,7 +940,8 @@ export class CallRecorder {
     }
     const wasm = await this.armWasm();
     this.starting = false;
-    this.active = this.bps.size > 0 || this.wbps.size > 0 || this.wasmBps.size > 0 || (this.watches.length > 0 && this.firstStmt !== null);
+    // 开始的时候停止了的不再记起来：等着它的那次停止接着收尾
+    this.active &&= this.bps.size > 0 || this.wbps.size > 0 || this.wasmBps.size > 0 || (this.watches.length > 0 && this.firstStmt !== null);
     if (!this.active) await this.dropFirstStmt();
     if (this.active) this.stopTimer = setTimeout(() => { void this.stop('到了时间上限（' + Math.round(plan.maxMs / 60000) + ' 分钟）'); }, plan.maxMs);
     if (this.active) await this.setCache(true);
@@ -948,8 +980,8 @@ export class CallRecorder {
         state.set(fi, st);
         const bp: WasmBp = { fn: fi, role: b.role, byUrl, sid, col: b.at };
         try {
-          const r = byUrl ? await this.send('Debugger.setBreakpointByUrl', { url: m.url, lineNumber: 0, columnNumber: b.at })
-            : await this.send('Debugger.setBreakpoint', { location: { scriptId: sid, lineNumber: 0, columnNumber: b.at } });
+          const r = byUrl ? await this.put('Debugger.setBreakpointByUrl', { url: m.url, lineNumber: 0, columnNumber: b.at })
+            : await this.put('Debugger.setBreakpoint', { location: { scriptId: sid, lineNumber: 0, columnNumber: b.at } });
           const id = String(r?.breakpointId ?? '');
           if (!id) continue;
           this.wasmBps.set(id, bp);
@@ -997,7 +1029,7 @@ export class CallRecorder {
     for (const bp of [...this.wasmAt.values()]) {
       if (bp.sid !== sid || bp.byUrl || this.wasmFns[bp.fn]?.muted) continue;
       try {
-        const r = await this.send('Debugger.setBreakpoint', { location: { scriptId: sid, lineNumber: 0, columnNumber: bp.col } });
+        const r = await this.put('Debugger.setBreakpoint', { location: { scriptId: sid, lineNumber: 0, columnNumber: bp.col } });
         const id = String(r?.breakpointId ?? '');
         if (id) this.wasmBps.set(id, bp);
       } catch { /* 已经有了 */ }
@@ -1078,7 +1110,7 @@ export class CallRecorder {
           // 又换了网页：不下了，新网页最前面那次停下时下。接着下的话，这里求到的可能已经是新网页里的，两边抢着下同一处
           if (doc !== this.docs) break;
           const condition = watchCondition(w);
-          const bp = await this.send('Debugger.setBreakpointOnFunctionCall', { objectId: o.objectId, ...(condition ? { condition } : {}) });
+          const bp = await this.put('Debugger.setBreakpointOnFunctionCall', { objectId: o.objectId, ...(condition ? { condition } : {}) });
           const id = String(bp?.breakpointId ?? '');
           if (!id) continue;
           // 等答复的时候网页换了：它随旧网页没了（见 reset），不用撤
@@ -1123,7 +1155,10 @@ export class CallRecorder {
   /** 记录中途再加几个函数（往里追到的）。base：第一个新加的在 points 里的下标 */
   async add(points: CallRecordPoint[]): Promise<{ base: number; points: { ok: boolean; entry?: boolean; ret?: boolean; error?: string }[] }> {
     const plan = this.plan;
-    if (!this.active || !plan) return { base: -1, points: [] };
+    return this.active && plan ? this.during(this.addTo(plan, points)) : { base: -1, points: [] };
+  }
+
+  private async addTo(plan: CallRecordPlan, points: CallRecordPoint[]): ReturnType<CallRecorder['add']> {
     // 先把下标占好（下断点要等，等的时候可能又来一批）
     const base = plan.points.length, doc = this.docs;
     // 按位置下、断点已经没了的不算（见 gone）
@@ -1139,7 +1174,8 @@ export class CallRecorder {
   /** 一个函数：问 V8 它里面可以停的位置，第一个是入口，类型是 return 的是返回处；各下一个断点 */
   private async arm(index: number, p: CallRecordPoint, doc: number): Promise<{ ok: boolean; entry?: boolean; ret?: boolean; error?: string }> {
     // 脚本编号是给的时候（doc）那个网页的：换了网页再拿它问，问到的可能是新网页里另一份脚本。面板还不知道换了网页、照旧的编号加进来的，看地址、内容对不对得上
-    const left = { ok: false, error: '下断点的时候网页换了，这个函数没有下上' }, now = this.hooks.script?.(p.scriptId);
+    const left = { ok: false, error: '下断点的时候网页换了，这个函数没有下上' }, off = { ok: false, error: '下断点的时候记录停止了' }, now = this.hooks.script?.(p.scriptId);
+    if (!this.active) return off;
     if (doc !== this.docs || (p.url ? now?.url && now.url !== p.url : p.hash && now?.hash && now.hash !== p.hash)) return left;
     try {
       const s = await this.sourceOf(p.scriptId);
@@ -1194,7 +1230,7 @@ export class CallRecorder {
         const ok = here ? await Promise.all((at?.length ? at : [p.scriptId]).map((sid) => this.returnsIn(index, l, sid))) : [!!at];
         if (ok.some(Boolean)) retOk = true;
       }
-      if (!at && !retOk) return { ok: false, error: '设不上断点（这个位置可能已经有断点）' };
+      if (!at && !retOk) return this.active ? { ok: false, error: '设不上断点（这个位置可能已经有断点）' } : off;
       return { ok: true, entry: !!at, ret: retOk };
     } catch (e: any) {
       return { ok: false, error: String(e?.message ?? e).slice(0, 160) };
@@ -1440,7 +1476,7 @@ export class CallRecorder {
     const list = [...this.planned].filter(([i, pl]) => i >= from && !!pl.hash && pl.fn >= 0 && !!this.plan?.points[i]?.url);
     for (const url of new Set(list.map(([i]) => this.plan!.points[i].url!))) {
       const there = await Promise.all((this.hooks.scriptsAt?.(url) ?? []).map(async (id) => ({ at: this.hooks.script?.(id), src: await this.rawSource(id) })));
-      if (doc !== this.docs) return;
+      if (!this.active || doc !== this.docs) return;
       for (const [i, pl] of list) {
         if (this.plan?.points[i]?.url !== url || !there.length) continue;
         // 内容、位置都一样的是它自己（同一个文件加载了两次）。取不到源码的说不准，当有
@@ -1472,8 +1508,8 @@ export class CallRecorder {
     if (!byUrl) this.dropSite(placeKey({ scriptId: p.scriptId, ...pos }));
     let r: any, via: string | undefined;
     try {
-      r = byUrl ? await this.send('Debugger.setBreakpointByUrl', { ...(p.url ? (how.exact ? { urlRegex: exactUrl(p.url) } : { url: p.url }) : { scriptHash: p.hash }), ...pos })
-        : await this.send('Debugger.setBreakpoint', { location: { scriptId: p.scriptId, ...pos } });
+      r = byUrl ? await this.put('Debugger.setBreakpointByUrl', { ...(p.url ? (how.exact ? { urlRegex: exactUrl(p.url) } : { url: p.url }) : { scriptHash: p.hash }), ...pos })
+        : await this.put('Debugger.setBreakpoint', { location: { scriptId: p.scriptId, ...pos } });
     } catch (e) {
       via = byUrl || role !== 'return' ? undefined : this.mateAt(index, p.scriptId, at, !!how.early);
       if (!via) throw e;
@@ -1484,9 +1520,9 @@ export class CallRecorder {
     // 等答复的时候换了网页：按编号下的随旧网页没了，也可能到了新网页里才执行，下到编号一样的另一份脚本上
     if (!byUrl && doc !== this.docs) { if (!via) this.discard(id); return null; }
     const placed: any[] = byUrl ? (Array.isArray(r.locations) ? r.locations : []) : r.actualLocation ? [{ ...r.actualLocation, scriptId: p.scriptId }] : [];
-    // 下好的时候记录已经停了、这个函数已经不记了（当时的断点都撤掉了），或者返回处没放在那一处（同一个地址、内容变了的脚本；函数体只有一个字符的箭头函数，
+    // 下好的时候这个函数已经不记了（当时的断点都撤掉了），或者返回处没放在那一处（同一个地址、内容变了的脚本；函数体只有一个字符的箭头函数，
     // 前一个字符就是入口）：撤掉
-    if (!this.active || this.muted.has(index) || (role === 'return' && (!byUrl || how.early) && placed.some((x) => String(x?.scriptId ?? '') === p.scriptId && !samePlace(x, at)))) {
+    if (this.muted.has(index) || (role === 'return' && (!byUrl || how.early) && placed.some((x) => String(x?.scriptId ?? '') === p.scriptId && !samePlace(x, at)))) {
       if (via) return null;
       this.retire(id);
       void this.send('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined);
@@ -2294,7 +2330,7 @@ export class CallRecorder {
         const o = all ? all[i] : await this.evalOne(callFrameId, pr.expr, gen);
         if (!o?.objectId || o.type !== 'function') return;
         const loc = await this.locationOf(o.objectId, (m, q) => this.read(gen, m, q));
-        const bp = await this.send('Debugger.setBreakpointOnFunctionCall', { objectId: o.objectId });
+        const bp = await this.put('Debugger.setBreakpointOnFunctionCall', { objectId: o.objectId });
         const id = String(bp?.breakpointId ?? '');
         // 等答复的时候网页换了：它们随旧网页没了，不用撤
         if (id && doc === this.docs) this.pbps.set(id, { prim: i, native: !loc });
@@ -3497,8 +3533,13 @@ export class CallRecorder {
   }
 
   async stop(reason: string): Promise<void> {
-    if (!this.active) return;
+    if (!this.active) return this.ending ?? undefined;
     this.active = false;
+    this.ending = this.end(reason);
+    try { await this.ending; } finally { this.ending = null; }
+  }
+
+  private async end(reason: string): Promise<void> {
     this.probe = null;
     if (this.stopTimer) { clearTimeout(this.stopTimer); this.stopTimer = null; }
     // 先都算作撤掉了的（撤的过程中命中的直接继续），再一个个撤
@@ -3523,6 +3564,7 @@ export class CallRecorder {
     this.wasmStale.clear();
     this.wasmArmed.clear();
     try { await this.busy; } catch { /* 忽略 */ }
+    await Promise.allSettled(this.arming);
     await this.dropFirstStmt();
     await Promise.all(ids.map((id) => this.send('Debugger.removeBreakpoint', { breakpointId: id }).catch(() => undefined)));
     // 调试器已经重新报上来的脚本现在就清（还没报的等报上来时清）
