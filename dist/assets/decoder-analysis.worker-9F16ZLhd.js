@@ -63558,6 +63558,32 @@ function minPeriod(k) {
   for (let d = 1; d < k.length; d++) if (k.length % d === 0 && k.every((x, i) => x === k[i % d])) return d;
   return k.length;
 }
+const textsIn = (c, xs) => xs.filter((x) => x.length === c.codes.length && x.includes(c.path) && c.codes.every((v, i) => printable$1(v ^ x.charCodeAt(i))));
+const loopOf = (t, s) => t.length > 0 && t.repeat(Math.ceil(s.length / t.length) + 1).includes(s);
+function keyFromSeen(cs, texts, seen) {
+  const told = /* @__PURE__ */ new Map();
+  const worked = /* @__PURE__ */ new Map();
+  let upTo = 0;
+  cs.forEach((c, ci) => {
+    for (const x of texts[ci]) {
+      const ks = c.codes.map((v, i) => v ^ x.charCodeAt(i));
+      for (const t of seen.get(c.i)) {
+        if (t.length < 4 || t.length >= ks.length || !loopOf(t, fromCodes(ks))) continue;
+        const k2 = ks.slice(0, minPeriod(ks.slice(0, t.length)));
+        told.set(k2.join(","), k2);
+      }
+      if (texts[ci].length > 1) continue;
+      let L = 1;
+      while (L <= 64 && 2 * L <= ks.length && !ks.every((v, i) => v === ks[i % L])) L++;
+      if (L > 64 || 2 * L > ks.length) continue;
+      const k = ks.slice(0, L);
+      worked.set(k.join(","), k);
+      upTo = Math.max(upTo, ks.length);
+    }
+  });
+  if (told.size) return told.size === 1 ? [...told.values()][0] : null;
+  return worked.size === 1 && cs.every((c, ci) => texts[ci].length === 1 || c.codes.length <= upTo) ? [...worked.values()][0] : null;
+}
 function xorEnvelope(samples, o = {}) {
   if (!samples.length) return null;
   const vals = samples.map((s) => s.value.trim());
@@ -63577,6 +63603,11 @@ function xorEnvelope(samples, o = {}) {
   if (!raw.length || raw[0].i !== 0) return null;
   const literals = [...new Set((o.literals ?? []).filter((x) => x.length >= 4 && x.length <= 64 && /^[\x20-\x7e]+$/.test(x)))].slice(0, 1e5);
   const numbers = [...new Set(o.numbers ?? [])];
+  const seen = /* @__PURE__ */ new Map();
+  if (o.seen?.length) for (const r of raw) {
+    const x = fromCodes(r.codes);
+    seen.set(r.i, [...new Set(o.seen.filter((c) => c.out === vals[r.i] || c.out === x).map((c) => c.text))]);
+  }
   const budget = { n: o.budget ?? 3e6 };
   for (const trim of [false, true]) {
     const cs = [];
@@ -63586,9 +63617,21 @@ function xorEnvelope(samples, o = {}) {
     }
     if (!cs.length || cs[0].i !== 0 || trim && cs.length < raw.length) continue;
     let pick = null;
+    const texts = cs.map((c) => textsIn(c, seen.get(c.i) ?? []));
+    const agrees = (key2, j) => cs.every((c, ci) => {
+      if (!texts[ci].length) return true;
+      if (!texts[ci].includes(j.plains[c.i])) return false;
+      const k = fromCodes(key2);
+      const ks = fromCodes(c.codes.map((_, i) => key2[i % key2.length]));
+      return seen.get(c.i).every((t) => t.length < 4 || !loopOf(t, ks) || loopOf(k, t));
+    });
+    const told = keyFromSeen(cs, texts, seen);
+    const toldJ = told && judge(cs, samples, told, numbers);
+    if (told && toldJ && agrees(told, toldJ)) pick = { key: told, j: toldJ, how: "known-plaintext" };
+    const direct = !!pick;
     const hits2 = /* @__PURE__ */ new Map();
     const c0 = cs[0].codes;
-    for (const lit of literals) {
+    if (!pick) for (const lit of literals) {
       const L = lit.length;
       for (let sh = 0; sh < L; sh++) {
         let ok = true;
@@ -63625,7 +63668,7 @@ function xorEnvelope(samples, o = {}) {
     if (!pick) continue;
     if (cs.length === 1 && new Set(pick.key).size === 2) return null;
     const written2 = !pick.j.low && (pick.how === "literal" || !!literalOf(pick.key, literals));
-    if (!written2 && !covers(cs, samples, pick.key.length, pick.j)) return null;
+    if (!written2 && !direct && !(agrees(pick.key, pick.j) && covers(cs, samples, pick.key.length, pick.j))) return null;
     return {
       outer: url ? "base64url" : "base64",
       utf8,
@@ -65581,7 +65624,7 @@ function scriptLitsOf(code) {
 function xorLead(j) {
   const lits = j.scripts.map((s) => scriptLitsOf(s.code));
   const order = j.scripts.map((_, i) => i).sort((a, b) => Number(!!lits[b].ct || j.scripts[b].stack) - Number(!!lits[a].ct || j.scripts[a].stack));
-  const env = xorEnvelope(j.samples, { literals: order.flatMap((i) => lits[i].strings), numbers: order.flatMap((i) => lits[i].numbers) });
+  const env = xorEnvelope(j.samples, { literals: order.flatMap((i) => lits[i].strings), numbers: order.flatMap((i) => lits[i].numbers), seen: j.seen });
   if (!env) return null;
   const nums = env.segs.flatMap((s) => s.role.kind === "time-offset" && s.role.literal !== null ? [String(s.role.literal)] : []);
   const cand = order.filter((i) => nums.some((n) => j.scripts[i].code.includes(n)) || !!lits[i].ct || j.scripts[i].stack).slice(0, 20);
