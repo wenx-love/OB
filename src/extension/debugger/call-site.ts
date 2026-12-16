@@ -786,6 +786,86 @@ function codeOnly(src: string, from: number, end: number): string | null {
   return out.join('');
 }
 
+/** 后面的 { 是语句的，不是函数体：if (…) {、for await (…) { 这些 */
+const BLOCK_HEAD = /(?<![\w$.])(?:if|for|while|switch|with|catch|await)\s*$/;
+/**
+ * 2026-12-16 7b：往上找到的调用者（见 climb）里，函数体自己这一层的 return 和循环（里面的函数的不算）。body 是函数体的左大括号，end 是右大括号后面。
+ * 只有 return 一个值的才有返回值可记：网易云刷新时找到的 188 个调用者里，146 个没有（整份脚本、一个模块外面包的那一层多半是），断点下了也是白停。
+ * 不看 V8 给的位置：var r = f(t); return r 这样的，V8 不给 return 那一处（真实脚本的 4.5 万个 return 里有 15%）。
+ * returns：return 一个值的，at 是这个词的位置，end 是这一句结束的地方（省掉了分号的，多看到后面去了也不要紧）。loops：for、while、do 这些词的位置。认不清的给 null
+ */
+export interface OwnReturns { returns: { at: number; end: number }[]; loops: number[] }
+export function ownReturns(src: string, body: number, end: number): OwnReturns | null {
+  const code = src[body] === '{' && src[end - 1] === '}' ? codeOnly(src, body, end) : null;
+  if (code === null) return null;
+  const returns: { at: number; end: number }[] = [], loops: number[] = [];
+  /** 左括号的位置；最近配上的那一对；开着的左大括号是不是函数体；有几层函数 */
+  const parens: number[] = [], braces: boolean[] = [];
+  let pair = { open: -1, close: -1 }, inside = 0, value: { at: number; end: number; depth: number } | null = null;
+  const over = (k: number): void => { if (value) { value.end = body + k; returns.push({ at: value.at, end: value.end }); value = null; } };
+  for (const m of code.matchAll(/[(){};]|(?<![\w$.\u0080-￿])(?:return|for|while|do)(?![\w$\u0080-￿])/g)) {
+    const k = m.index, c = m[0];
+    if (c === '(') parens.push(k);
+    else if (c === ')') { const open = parens.pop(); if (open === undefined) return null; pair = { open, close: k }; }
+    else if (c === '{') {
+      const lead = code.slice(Math.max(0, k - 200), k).trimEnd(), p = k - (Math.min(k, 200) - lead.length) - 1;
+      // 换了行的 f(x)⏎{…}：可能是省掉了分号的一次调用和后面的一段，当成不是函数
+      const fn = k > 0 && (lead.endsWith('=>') || (p === pair.close && !BLOCK_HEAD.test(code.slice(Math.max(0, pair.open - 40), pair.open)) && (!code.slice(p, k).includes('\n') || /(?<![\w$.])function\s*\*?\s*[\w$\u0080-￿]*\s*$/.test(code.slice(Math.max(0, pair.open - 200), pair.open)))));
+      braces.push(fn);
+      if (fn) inside++;
+    } else if (c === '}') {
+      const fn = braces.pop();
+      if (fn === undefined) return null;
+      if (fn) inside--;
+      else if (value && !inside && braces.length < value.depth) over(k);
+    } else if (inside) continue;
+    else if (c === ';') { if (value && braces.length === value.depth) over(k); }
+    else if (c !== 'return') loops.push(body + k);
+    else if (!/^[^\S\n]*(?:[;}:\n]|$)/.test(code.slice(k + 6, k + 206))) { over(k); value = { at: body + k, end: -1, depth: braces.length }; }
+  }
+  if (braces.length || parens.length || inside) return null;
+  return { returns, loops };
+}
+
+/**
+ * 这个函数停在 at 那一处（调用别的函数）时，还会执行到自己的哪些 return：at 后面的、at 就写在它里面的；at 在循环里的，还有最外面那个循环里的——转回来就到
+ * （结束在哪里看不出来的循环，当成在里面）。value：有没有 return 一个值的；from：从哪里往后问 V8 不漏
+ */
+export function returnsFrom(src: string, own: OwnReturns, at: number): { value: boolean; from: number } {
+  let from = at, over = 0;
+  for (const x of own.loops) {
+    if (x >= at) break;
+    // 写在已经转完的循环里面的，也转完了
+    if (x < over) continue;
+    const e = loopEnd(src, x);
+    if (e < 0 || e > at) { from = x; break; }
+    over = e;
+  }
+  return { value: own.returns.some((r) => r.at >= from || r.end >= at), from };
+}
+
+/**
+ * V8 给的这个函数里能停的地方（places：在源码的哪里，是不是标成返回处的），哪些下断点（给出是第几个）。main：停着的地方（at）往后的返回处，原来就下的。
+ * extra：at 前面的（循环转回来才到）；还有 V8 把返回处和紧接着的下一句并成一处、没有标成返回处的（if (a) return f(x);g(y)：停下时没有返回值的，是停在后一句上；
+ * 2026-12-16 7b 在真实脚本里数：两万多个 return 里有 55 个）。各最多 max 个：return 一个值的先要，近的在前；最后一处（多半是函数结尾）总要
+ */
+export function pickReturns(src: string, own: OwnReturns, at: number, places: { at: number; ret: boolean }[], max: number): { main: number[]; extra: number[] } {
+  /** 这一处是哪一句 return 的（由前到后排着的，互不重叠） */
+  const of = (o: number): { at: number; end: number } | undefined => {
+    let a = 0, b = own.returns.length;
+    while (a < b) { const m = (a + b) >> 1; if (own.returns[m].at < o) a = m + 1; else b = m; }
+    return a && o <= own.returns[a - 1].end + 1 ? own.returns[a - 1] : undefined;
+  };
+  const value = (o: number): boolean => !!of(o), merged = (o: number): boolean => of(o)?.end === o - 1 && src[o - 1] === ';';
+  const cap = (l: number[]): number[] => {
+    if (l.length <= max) return l;
+    const last = l[l.length - 1], rest = l.slice(0, -1);
+    return [...rest.filter((i) => value(places[i].at)), ...rest.filter((i) => !value(places[i].at))].slice(0, max - 1).concat(last);
+  };
+  const all = places.map((_, i) => i);
+  return { main: cap(all.filter((i) => places[i].ret && places[i].at >= at)), extra: cap(all.filter((i) => (places[i].ret ? places[i].at < at : merged(places[i].at)))) };
+}
+
 /** 一次最多看多长的函数（整个打包文件包在一个函数里的有几 MB） */
 const ASSIGN_MAX = 200_000;
 /** 赋值（=、+= 这些）；++、-- */

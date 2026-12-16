@@ -66,7 +66,7 @@ const MEM_EVERY_MS = 1000;
 const MEM_CHUNK = 4 * 1024 * 1024;
 /** 一个模块一共最多发几个片段 */
 const MEM_PER_MODULE = 30000;
-import { assignedAt, asyncOnly, bareArrow, callArgsAt, codeFrom, calledOnce, comesBack, firstPlace, functionAt, lineStarts, mayAssign, movedTo, ownArguments, paramNames, paramsOf, placeAt, sameFunction, scriptOffset, suspends, type ScriptText } from './call-site.js';
+import { assignedAt, asyncOnly, bareArrow, callArgsAt, codeFrom, calledOnce, comesBack, firstPlace, functionAt, lineStarts, mayAssign, movedTo, ownArguments, ownReturns, paramNames, paramsOf, pickReturns, placeAt, returnsFrom, sameFunction, scriptOffset, suspends, type OwnReturns, type ScriptText } from './call-site.js';
 
 type Send = (method: string, params?: Record<string, unknown>) => Promise<any>;
 
@@ -98,7 +98,7 @@ const WASM_FNS_MAX = 160;
 const WASM_SIGNER = /sign|encrypt|decrypt|crypt|hash|md5|sha|hmac|aes|sm[234]|token|encode|digest|nonce|cipher|key/i;
 interface WasmFnRec { key: string; label: string; name: string; url: string; params: number; results: number; recent: number[]; muted: boolean }
 
-interface Bp { point: number; role: 'entry' | 'return'; byUrl: boolean; /** 要停在哪里 */ at?: { lineNumber: number; columnNumber: number }; /** 下断点时给的是前一个字符（见 Late） */ early?: boolean; /** 下的时候放对了地方的那几份（脚本编号）；按编号下的就是那一份 */ in?: string[]; /** 停错了几次（见 wrongStop） */ wrong?: number; /** 撤掉又下回来时，有一份里没放对：以后加载的里面也说不准（见 putEntry） */ stray?: boolean; /** 只认一模一样的位置（见 setAt） */ exact?: boolean; /** 按地址下的：下的时候已经加载了的那几份脚本（编号） */ old?: string[]; /** 按地址下的入口：在哪几份脚本里停对过 */ right?: Set<string>; /** 撤掉了、过一会儿还要下回来（见 entryOff） */ off?: boolean; /** 和别的点合用一个断点：它的编号（见 usesOf） */ via?: string }
+interface Bp { point: number; role: 'entry' | 'return'; byUrl: boolean; /** 要停在哪里 */ at?: { lineNumber: number; columnNumber: number }; /** 下断点时给的是前一个字符（见 Late） */ early?: boolean; /** 下的时候放对了地方的那几份（脚本编号）；按编号下的就是那一份 */ in?: string[]; /** 停错了几次（见 wrongStop） */ wrong?: number; /** 撤掉又下回来时，有一份里没放对：以后加载的里面也说不准（见 putEntry） */ stray?: boolean; /** 只认一模一样的位置（见 setAt） */ exact?: boolean; /** 按地址下的：下的时候已经加载了的那几份脚本（编号） */ old?: string[]; /** 按地址下的入口：在哪几份脚本里停对过 */ right?: Set<string>; /** 往上找到的调用者多下的返回处（见 pickReturns 的 extra、moreReturns）：用不上的只撤它们（见 spare） */ extra?: boolean; /** 撤掉了、过一会儿还要下回来（见 entryOff） */ off?: boolean; /** 和别的点合用一个断点：它的编号（见 usesOf） */ via?: string }
 /** 一帧的局部变量里记下的：现成的值，或者要读的对象（objects 里第几个） */
 type LocalSlot = CallRecordValue[] | { obj: number; name: string; frame: number; pos: { at?: number } };
 /** 要读的一个页面对象（CDP 的 RemoteObject 里用到的两项） */
@@ -158,6 +158,9 @@ const callersOf = (stack: any[], from = 1): string => stack.slice(from, from + 6
 const exactUrl = (url: string): string => '^' + url.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&') + '$';
 /** 往上找到的一个调用者，到最外层代码为止的每一层函数：开始、结束的位置，和外面那一层里正在执行的调用的位置。最外层代码自己：calls 是空的 */
 interface Nest { key: string; scriptId: string; calls: { fn: any; end: any; call: any }[] }
+/** 停住的一帧的函数在源码的哪里（见 headOf）；set：参数在里面会不会改（见 mayAssign）；ahead：停在各处时，往后还有没有 return 一个值的（见 returnsAhead） */
+interface Head { text: ScriptText; src: string; fn: number; body: number; end: number; names: Set<string>; set: Map<string, boolean>; ahead: Map<number, Ahead | null> }
+interface Ahead { text: ScriptText; own: OwnReturns; at: number; from: number; value: boolean }
 /** 一帧里记下的字符串：arguments 里的（已经读好，或者要读的是 lists 里第几个），局部、块作用域里的字符串和要读的数组（lists 里第几个），按原来的先后 */
 interface FrameScan { index: number; args: string[] | { list: number }; steps: ({ name: string; s: string } | { name: string; list: number })[]; lists: string[] }
 
@@ -563,6 +566,10 @@ export class CallRecorder {
   private checked = new Map<string, boolean>();
   /** 往上找到的调用者是哪个函数（fnPlace） */
   private climbedFn = new Map<number, string>();
+  /** 往上找到的调用者：从源码的哪里往后的返回处都下了断点（见 moreReturns） */
+  private climbedFrom = new Map<number, number>();
+  /** 多下的返回处连着几次没用上（见 spare） */
+  private spares = new Map<number, number>();
   /** 开头就是循环的函数：最近停了几圈（见 manyRounds）；圈数多的，进去以后先撤掉入口的断点（见 entryOff） */
   private rounds = new Map<number, number[]>();
   private once = new Set<number>();
@@ -589,7 +596,9 @@ export class CallRecorder {
   /** 记录的函数里有没有可能给哪个变量重新赋值（见 mayAssign） */
   private assigns = new Map<string, boolean>();
   /** 返回时才读变量的函数（键是 frameFn）：参数表里的名字，函数体在源码的哪一段，各个名字在里面会不会改（见 mayAssign）。看不出来的 null（见 asPassed） */
-  private heads = new Map<string, { src: string; fn: number; body: number; end: number; names: Set<string>; set: Map<string, boolean> } | null>();
+  private heads = new Map<string, Head | null>();
+  /** 函数体自己这一层的 return 和循环（见 ownReturns），按内容记（哈希 + 函数的位置）：换了网页不用重新看 */
+  private owns = new Map<string, OwnReturns | null>();
   /** 停在半路的几次调用里有一次返回了、认不出是哪一次时，当时开着的那几条（见 sameArgs） */
   private unclear = new WeakSet<CallRecordRow>();
   /** 正在执行的加密、解密调用里面已经记了几次摘要调用 */
@@ -899,6 +908,9 @@ export class CallRecorder {
     this.forgetLoops();
     this.over = null;
     this.climbedFn.clear();
+    this.climbedFrom.clear();
+    this.spares.clear();
+    this.owns.clear();
     this.probe = null;
     this.stallPauses = 0;
     this.stallHits.clear();
@@ -1510,7 +1522,7 @@ export class CallRecorder {
    * 返回放进了哪几份脚本（编号）；没下上的给 null。exact：放进别的份时不能挪的；early：给前一个字符的位置（都见 Late）。
    * p.doc：脚本编号是第几个网页里的（见 docs）。按编号下的，换了网页就不下了：那个编号可能给了别的脚本
    */
-  private async setAt(index: number, p: { scriptId: string; url?: string; hash?: string; doc?: number }, loc: any, role: Bp['role'], how: { early?: boolean; exact?: boolean } = {}): Promise<string[] | null> {
+  private async setAt(index: number, p: { scriptId: string; url?: string; hash?: string; doc?: number }, loc: any, role: Bp['role'], how: { early?: boolean; exact?: boolean; extra?: boolean } = {}): Promise<string[] | null> {
     const at = { lineNumber: Number(loc.lineNumber), columnNumber: Number(loc.columnNumber ?? 0) };
     const pos = how.early ? { ...at, columnNumber: at.columnNumber - 1 } : at;
     const byUrl = !!(p.url || p.hash), doc = this.docs;
@@ -1539,7 +1551,7 @@ export class CallRecorder {
       return null;
     }
     const there = byUrl ? placed.map((x) => String(x?.scriptId ?? '')).filter(Boolean) : [p.scriptId];
-    this.bps.set(via ? via + ' + ' + index : id, { point: index, role, byUrl, at, ...(via ? { via } : {}), ...(how.early ? { early: true } : {}), ...(how.exact ? { exact: true } : {}), ...(byUrl ? { old: there } : {}), in: byUrl ? placed.filter((x) => doc === this.docs && samePlace(x, at)).map((x) => String(x?.scriptId ?? '')) : [p.scriptId] });
+    this.bps.set(via ? via + ' + ' + index : id, { point: index, role, byUrl, at, ...(via ? { via } : {}), ...(how.early ? { early: true } : {}), ...(how.exact ? { exact: true } : {}), ...(how.extra ? { extra: true } : {}), ...(byUrl ? { old: there } : {}), in: byUrl ? placed.filter((x) => doc === this.docs && samePlace(x, at)).map((x) => String(x?.scriptId ?? '')) : [p.scriptId] });
     return there;
   }
 
@@ -1569,9 +1581,9 @@ export class CallRecorder {
   }
 
   /** 一个返回处的断点，下上了没有。early：先给前一个字符的位置，放到的不是返回处再照原位置下（见 Late） */
-  private async setReturn(index: number, p: { scriptId: string; url?: string; hash?: string; doc?: number }, r: any, early: boolean, exact = false): Promise<boolean> {
+  private async setReturn(index: number, p: { scriptId: string; url?: string; hash?: string; doc?: number }, r: any, early: boolean, exact = false, extra = false): Promise<boolean> {
     if (early && Number(r.columnNumber ?? 0) > 0 && await this.setAt(index, p, r, 'return', { early, exact: true }).catch(() => null)) return true;
-    return !!(await this.setAt(index, p, r, 'return', { exact }).catch(() => null));
+    return !!(await this.setAt(index, p, r, 'return', { exact, extra }).catch(() => null));
   }
 
   /** 这一份脚本里这个函数返回处的断点（Late 的 rets）下上了没有；没下过就现在下。top：正停在它的入口（那一帧） */
@@ -1859,7 +1871,9 @@ export class CallRecorder {
       for (const bp of [...hit, ...this.ownReturn(hit, stack)].sort((a, b) => early(a) - early(b))) {
         const p = plan.points[bp.point];
         if (!p || this.muted.has(bp.point) || done.has(bp.role + bp.point)) continue;
-        if (p.kind === 'shape' || p.kind === 'traced') guessed.add(bp.point);
+        // 和后一句并成一处的返回处（见 pickReturns）：没有返回值的，停在了后一句上
+        if (bp.extra && !top.returnValue) { this.spare(bp.point); continue; }
+        if (!bp.extra && (p.kind === 'shape' || p.kind === 'traced')) guessed.add(bp.point);
         // V8 把按地址（哈希）下的放到了别的语句上（见 Late），不是返回；停住的不是它（见 ours）：不记。这一份脚本内容变了的，别的份里还是对的，断点留着，停得太频繁才撤
         const mine = bp.role === 'return' && !top.returnValue && bp.at && !samePlace(top.location, bp.at) ? 'no' : await this.ours(bp, top);
         // 等答复的时候网页换了（见 docs）。下面每等一次都要看
@@ -1928,10 +1942,10 @@ export class CallRecorder {
           const found = this.climbedIdx.has(bp.point);
           // 这一次已经由它自己的那个点记了：不另记一行，只往里求它调用的函数（太长的字节算没有返回值，见 LAZY_MAX_BYTES）
           if (found && kept) {
-            if (this.tooHot(bp.point, p)) continue;
+            if (this.tooHot(bp.point, p, bp.extra)) continue;
             const long = sizeOf(top.returnValue) > LAZY_MAX_BYTES;
             if (kept.worth && !long) await this.resolveCallees(top, bp.point, p, gen);
-            this.dulled(bp.point, p, long ? undefined : kept.row, gen);
+            this.dulled(bp.point, p, long ? undefined : kept.row, gen, bp.extra);
             continue;
           }
           const pl = this.planned.get(bp.point), call = this.loops.find((c) => c.index === bp.point && !c.away && this.frameOf(c.at, stack) === 0);
@@ -1971,7 +1985,7 @@ export class CallRecorder {
             // 在认出的加密函数里面、入口没读的那次调用返回了：照样不读（入口已经算过次数）
             if (p.kind === 'shape' && this.insideKnown(bp.point, p, stack, false)) continue;
             // 入口没记到（入口和返回是同一处，或入口的断点没设上）：在返回处读参数
-            if (this.tooHot(bp.point, p)) continue;
+            if (this.tooHot(bp.point, p, bp.extra)) continue;
             if (p.kind === 'shape' && !deep) await this.climb(params, bp.point, gen);
             row = this.lazy(bp.point, p) ? await this.bareRow(params, bp.point, p, gen) : await this.readEntry(params, bp.point, p, gen);
             made = unseen = true;
@@ -1991,6 +2005,8 @@ export class CallRecorder {
           await this.readReturn(back, row, gen);
           // 进去时没读的：返回了字符串或字节才读这一帧的变量
           const worth = this.worthReading(back, row);
+          // 多下的返回处，这一次没有开着、返回的又不是字符串或字节：原来也没有这一条
+          if (bp.extra && made && !worth) { this.spare(bp.point); continue; }
           if (this.lazyRows.has(row)) { this.lazyRows.delete(row); if (worth) await this.readAtReturn(top, row, gen, !made || row.in === twin?.in); }
           if (p.prims) {
             const k = this.primOpen.findIndex((x) => x.row === row);
@@ -2001,7 +2017,7 @@ export class CallRecorder {
           if (worth || !found) await this.resolveCallees(top, bp.point, p, gen);
           this.push(row);
           if (!found) kept = { row, worth };
-          this.dulled(bp.point, p, row, gen);
+          this.dulled(bp.point, p, row, gen, bp.extra);
         }
       }
     } catch (e: any) {
@@ -2012,13 +2028,14 @@ export class CallRecorder {
     } finally {
       // 停在深处的：该撤的断点在继续运行之前撤（同一个会话的命令按顺序处理，页面继续以后不会再停在它的返回处）
       await Promise.all(later);
-      if (resume && deep) this.noteDeep(hit.filter((b) => done.has(b.role + b.point)).map((b) => b.point), depth);
+      if (resume && deep) for (const b of hit) if (b.extra) this.dropExtra(b.point);
+      if (resume && deep) this.noteDeep(hit.filter((b) => !b.extra && done.has(b.role + b.point)).map((b) => b.point), depth);
       if (resume) await this.resumeIf(gen);
       for (const i of ended) void this.dropOnce(i);
       // 2026-12-15：这一次求值留下的对象（arguments、函数）放掉，不攒在页面里（页面继续以后再放，不多停这一下；只由最新那次暂停的读取放，见 releaseGroup）
       this.releaseGroup(gen);
       if (resume && guessed.size) this.watchStall([...guessed]);
-      if (resume) this.noteNoise(hit.map((b) => b.point));
+      if (resume) this.noteNoise(hit.filter((b) => !b.extra).map((b) => b.point));
       if (resume) this.checkHeap();
       if (this.active && plan && this.seq >= plan.maxRows) void this.stop('到了条数上限（' + plan.maxRows + ' 条）');
     }
@@ -2753,18 +2770,31 @@ export class CallRecorder {
   /** 停在往上找到的那个点的返回处，它自己那个点给这一次开着一条，在这里却没有断点（返回处太多，只下了一部分，见 RETURNS_MAX）：一样当它自己的返回了 */
   private ownReturn(hit: Bp[], stack: any[]): Bp[] {
     const b = hit.find((x) => x.role === 'return' && this.climbedIdx.has(x.point)), below = b ? callersOf(stack) : '';
-    if (!b) return [];
-    return [...this.open].filter(([k, l]) => !this.climbedIdx.has(k) && !hit.some((x) => x.role === 'return' && x.point === k) && l.some((r) => this.openAt.has(r) && this.sameSpot(r, stack, below))).map(([k]) => ({ ...b, point: k }));
+    // V8 停在返回处时都给返回值：没有的不是返回（脚本换了内容，那个位置是别的一句了）
+    if (!b || !stack[0]?.returnValue) return [];
+    return [...this.open].filter(([k, l]) => !this.climbedIdx.has(k) && !hit.some((x) => x.role === 'return' && x.point === k) && l.some((r) => this.openAt.has(r) && this.sameSpot(r, stack, below))).map(([k]) => ({ ...b, point: k, extra: undefined }));
   }
 
   /** 往里追的函数返回了：连着几次返回的都不是字符串、字节的，不再记它。没读完的（见 CUT）不知道返回的是什么，不算 */
-  private dulled(index: number, p: CallRecordPoint, row: CallRecordRow | undefined, gen: number): void {
+  private dulled(index: number, p: CallRecordPoint, row: CallRecordRow | undefined, gen: number, extra = false): void {
     if (p.kind !== 'traced' || index < this.initial || this.ended(gen)) return;
+    if (extra) { if (row?.ret) this.spares.delete(index); else this.spare(index); return; }
     const n = row?.ret ? 0 : (this.dull.get(index) ?? 0) + 1, limit = this.climbedIdx.has(index) ? DULL_HITS_CLIMBED : DULL_HITS;
     this.dull.set(index, n);
     if (n < limit) return;
     this.unarm(index, 'dull');
     this.hooks.log('info', '记录加密调用：' + p.label + ' 连着 ' + limit + ' 次返回的都不是字符串或字节（取对象、取模块的工具函数），不再记录它');
+  }
+
+  /** 停在多下的返回处，没用上：连着几次的，撤掉它们。算「太频繁」「返回的不是字符串」都和原来那几处分开，不连累它们 */
+  private spare(index: number): void {
+    const n = (this.spares.get(index) ?? 0) + 1;
+    this.spares.set(index, n);
+    if (n >= DULL_HITS) this.dropExtra(index);
+  }
+
+  private dropExtra(index: number): void {
+    for (const [id, b] of [...this.bps]) if (b.point === index && b.extra) this.unset(id, b);
   }
 
   /**
@@ -3228,14 +3258,15 @@ export class CallRecorder {
   }
 
   /** 这个函数进得太频繁（按块算的内部函数、循环里的散列）：撤掉它的断点 */
-  private tooHot(index: number, p: CallRecordPoint): boolean {
+  private tooHot(index: number, p: CallRecordPoint, extra = false): boolean {
     // 页面自己运行的时间
-    const now = this.pageTime();
-    const l = (this.recent.get(index) ?? []).filter((t) => now - t < HOT_WINDOW_MS);
+    const now = this.pageTime(), key = extra ? -1 - index : index;
+    const l = (this.recent.get(key) ?? []).filter((t) => now - t < HOT_WINDOW_MS);
     l.push(now);
-    this.recent.set(index, l);
+    this.recent.set(key, l);
     const max = p.kind === 'traced' ? HOT_HITS_TRACED : HOT_HITS;
     if (l.length <= max) return false;
+    if (extra) { this.dropExtra(index); return true; }
     this.unarm(index, 'hot');
     this.hooks.log('info', '记录加密调用：' + p.label + ' ' + (HOT_WINDOW_MS / 1000) + ' 秒里被调用了 ' + max + ' 多次（' + (p.kind === 'traced' ? '多半是工具函数' : '算法内部的函数，或在循环里算') + '），不再记录它，免得拖慢页面');
     return true;
@@ -3356,20 +3387,20 @@ export class CallRecorder {
   }
 
   /** 停住的这一帧的函数：参数表、函数体在源码的哪里（见 heads） */
-  private async headOf(top: any): Promise<{ src: string; fn: number; body: number; end: number; names: Set<string>; set: Map<string, boolean> } | null> {
+  private async headOf(top: any): Promise<Head | null> {
     const key = frameFn(top), had = this.heads.get(key), doc = this.docs;
     if (had !== undefined) return had;
     const at = top?.functionLocation, end = (Array.isArray(top?.scopeChain) ? top.scopeChain : []).find((x: any) => x?.type === 'local')?.endLocation;
     const s = at && end ? await this.sourceOf(String(at.scriptId ?? top.location?.scriptId ?? '')) : null;
     const fn = s ? scriptOffset(s, at) : -1, p = s ? paramsOf(s.src, fn) : null;
-    const got = s && p ? { src: s.src, fn, body: p.body, end: scriptOffset(s, end), names: p.names, set: new Map<string, boolean>() } : null;
+    const got = s && p ? { text: s, src: s.src, fn, body: p.body, end: scriptOffset(s, end), names: p.names, set: new Map<string, boolean>(), ahead: new Map<number, Ahead | null>() } : null;
     if (doc === this.docs) this.heads.set(key, got);
     return got;
   }
 
   /**
    * 2026-12-14 《加密位置从值出发》（用户：「能不能插件自己分析出加密位置，比如一个陌生的没见过的网站」；同意「按代码写法挑函数 + 停下时往上找调用者」）。
-   * 停在按写法挑出的函数（shape）里时，调用它的那几层还在执行：当场按每一层停的位置问 V8 这个函数里还能停的地方（restrictToFunction），
+   * 停在按写法挑出的函数（shape）里时，调用它的那几层还在执行：当场问 V8 这个函数里还会执行到的地方（restrictToFunction；从哪里问起见 returnsAhead），
    * 在它们的返回处下断点——同一次请求里它们返回时就记得到返回值（七麦：从异或函数往上，停在拦截器里写 analysis 的那一行）。
    * 最多往上 CLIMB_FRAMES 层，一次记录一共 CLIMB_MAX 个；同一个函数（V8 给的函数位置）只加一次。新加的点按往里追的函数（traced）记，
    * 报给面板（call-record-climbed）：面板把它们当成往里追的起点，求出它们调用的函数后用 setResolve 交回来
@@ -3395,13 +3426,20 @@ export class CallRecorder {
       if (index === undefined) {
         // 第一次见到这个调用者：问它里面能停的地方，在返回处下断点
         if (this.climbed.has(key) || this.climbs >= CLIMB_MAX || plan.points.length - this.gone.size >= POINTS_MAX) continue;
+        const look = await this.returnsAhead(fr);
+        if (!this.active || this.past(gen)) break;
+        // 从这里往后没有 return 一个值的：给不出返回值，不下。下次停在它里面别的地方时再看
+        if (look && !look.value) continue;
         this.climbed.add(key);
         try {
           const at = { lineNumber: Number(loc.lineNumber ?? 0), columnNumber: Number(loc.columnNumber ?? 0) };
-          const got = await this.send('Debugger.getPossibleBreakpoints', { start: { scriptId: String(loc.scriptId), ...at }, restrictToFunction: true });
-          const rets: any[] = (Array.isArray(got?.locations) ? got.locations : []).filter((l: any) => l.type === 'return');
+          const got = await this.send('Debugger.getPossibleBreakpoints', { start: { scriptId: String(loc.scriptId), ...(look && look.from < look.at ? placeAt(look.text, look.from) : at) }, restrictToFunction: true });
+          const locs: any[] = Array.isArray(got?.locations) ? got.locations : [];
+          const pick = look ? pickReturns(look.text.src, look.own, look.at, locs.map((l) => ({ at: scriptOffset(look.text, l), ret: l?.type === 'return' })), RETURNS_MAX) : null;
+          const rets: any[] = pick ? pick.main.map((i) => locs[i]) : capReturns(locs), extra: any[] = pick ? pick.extra.map((i) => locs[i]) : [];
           if (!this.active || this.past(gen)) break;
-          if (!rets.length) continue;
+          // V8 说这里往后没有返回处（执行不到的、try … finally 里的）：停在别的地方时再看
+          if (!rets.length && !extra.length) { if (look) { look.value = false; this.climbed.delete(key); } continue; }
           const idx = plan.points.length;
           const label = '调用它的函数 ' + (String(fr.functionName ?? '') || '(匿名函数)');
           const point: CallRecordPoint = { label, kind: 'traced', what: 'fn', scriptId: String(loc.scriptId), ...(/^https?:/.test(url) ? { url } : {}), start: at, end: at };
@@ -3411,16 +3449,17 @@ export class CallRecorder {
           const end = (Array.isArray(fr.scopeChain) ? fr.scopeChain : []).find((x: any) => x?.type === 'local')?.endLocation;
           const t = point.url ? await this.sourceOf(point.scriptId) : null;
           const s = rets.some((r) => !!end && samePlace(r, end)) ? t ?? await this.sourceOf(point.scriptId) : null;
-          const tail = !!s && await this.endsInArrow(point.scriptId, s, scriptOffset(s, at), got.locations);
+          const tail = !!s && await this.endsInArrow(point.scriptId, s, scriptOffset(s, at), locs);
           let ok = false;
           this.climbedIdx.add(idx);
-          for (const r of capReturns(rets)) if (await this.setReturn(idx, { ...point, doc }, r, !tail && !!end && samePlace(r, end), !!t && /\s/.test(t.src[scriptOffset(t, r)] ?? ''))) ok = true;
+          for (const r of [...rets, ...extra]) if (await this.setReturn(idx, { ...point, doc }, r, !tail && !!end && samePlace(r, end), !!t && /\s/.test(t.src[scriptOffset(t, r)] ?? ''), extra.includes(r))) ok = true;
           if (!this.active) break;
           if (this.past(gen)) { this.removeBps(idx); this.gone.add(idx); break; }
           if (!ok) { this.muted.add(idx); continue; }
           index = idx;
           this.climbedAt.set(key, idx);
           this.climbedFn.set(idx, fnPlace(fr));
+          if (look) this.climbedFrom.set(idx, look.from);
           const calls = point.url ? null : this.nestOf(frames, i);
           if (calls) this.nests.set(idx, { key, scriptId: point.scriptId, calls });
           added.push({ index: idx, label, scriptId: point.scriptId, url, ...at, ...(fl?.scriptId ? { fn: { scriptId: String(fl.scriptId), lineNumber: Number(fl.lineNumber ?? 0), columnNumber: Number(fl.columnNumber ?? 0) } } : {}) });
@@ -3428,6 +3467,9 @@ export class CallRecorder {
           // 没下完网页就换了：到新网页里停下时再找、再下
           if (this.past(gen)) this.climbed.delete(key);
         }
+      } else if (!this.muted.has(index)) {
+        await this.moreReturns(index, fr);
+        if (!this.active || this.past(gen)) break;
       }
       if (this.muted.has(index)) continue;
       // 它这时正在执行（进去在先）：现在就记一条「进了还没返回」的，返回时接着记返回值——先后（in / out）对得上，面板才分得出
@@ -3457,6 +3499,42 @@ export class CallRecorder {
       this.openAt.set(row, at);
     }
     if (added.length) this.hooks.emit({ kind: 'call-record-climbed', from, points: added });
+  }
+
+  /**
+   * 往上找到的调用者（fr 是它那一帧，停在一次调用上）从这里往后，有没有 return 一个值的（value），从源码的哪里问 V8 不漏（from，见 returnsFrom）。看不出来的 null，
+   * 照停着的那一处往后问。2026-12-16 7b 在 V8 里核对：代码顺序打乱的函数（while (true) switch），return 写在这次调用前面的，原来记成没等到返回，for (;;) switch 的
+   * 干脆没有记，加密位置会标到它外面一层。不带大括号的箭头函数、派生类的构造函数（不写 return 也返回 this）不看
+   */
+  private async returnsAhead(fr: any): Promise<Ahead | null> {
+    const h = await this.headOf(fr).catch(() => null), at = h ? scriptOffset(h.text, fr.location) : -1;
+    if (!h || at < h.body || at >= h.end) return null;
+    const had = h.ahead.get(at);
+    if (had !== undefined) return had;
+    const hash = this.hashOf(String(fr.functionLocation?.scriptId ?? fr.location?.scriptId ?? '')), key = hash + ' ' + h.fn;
+    let own = hash ? this.owns.get(key) : undefined;
+    if (own === undefined) {
+      own = /(?<![\w$.])constructor\s*$/.test(h.src.slice(Math.max(0, h.fn - 40), h.fn)) ? null : ownReturns(h.src, h.body, h.end);
+      if (hash) this.owns.set(key, own);
+    }
+    const got = own ? { text: h.text, own, at, ...returnsFrom(h.src, own, at) } : null;
+    h.ahead.set(at, got);
+    return got;
+  }
+
+  /**
+   * 以前找到过的调用者，这次停在它里面更前面的地方（if (a) return f(x); return g(x); 先停在后一处的）：这里到那里之间的返回处还没下，现在下。不下的话这一次返回时不停，
+   * 开着的那一条会当成后一次调用的，别处调用的都算到它里面去
+   */
+  private async moreReturns(index: number, fr: any): Promise<void> {
+    const p = this.plan?.points[index], to = this.climbedFrom.get(index), look = p && to !== undefined ? await this.returnsAhead(fr) : null, doc = this.docs;
+    if (!p || to === undefined || !look || look.from >= to) return;
+    if (!look.own.returns.some((r) => r.end < to && (r.at >= look.from || r.end >= look.at))) return;
+    const got = await this.send('Debugger.getPossibleBreakpoints', { start: { scriptId: String(fr.location.scriptId), ...placeAt(look.text, look.from) }, end: { scriptId: String(fr.location.scriptId), ...placeAt(look.text, to) }, restrictToFunction: true }).catch(() => null);
+    if (!Array.isArray(got?.locations) || doc !== this.docs) return;
+    this.climbedFrom.set(index, look.from);
+    const locs: any[] = got.locations, pick = pickReturns(look.text.src, look.own, to, locs.map((l) => ({ at: scriptOffset(look.text, l), ret: l?.type === 'return' })), RETURNS_MAX);
+    for (const i of pick.extra) await this.setReturn(index, { ...p, scriptId: String(fr.location.scriptId), doc }, locs[i], false, !!p.url && /\s/.test(look.text.src[scriptOffset(look.text, locs[i])] ?? ''), true);
   }
 
   /**
