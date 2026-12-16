@@ -3155,7 +3155,7 @@ export class CallRecorder {
     const frames: any[] = Array.isArray(params.callFrames) ? params.callFrames : [];
     const row: CallRecordRow = {
       seq: ++this.seq, time: Date.now(), point: index, in: ++this.tick, label: p.label, kind: p.kind, what: p.what,
-      frames: frames.slice(0, 12).map((f): CallRecordFrame => ({ functionName: String(f.functionName ?? ''), scriptId: String(f.location?.scriptId ?? ''), url: String(f.url ?? ''), lineNumber: Number(f.location?.lineNumber ?? 0), columnNumber: Number(f.location?.columnNumber ?? 0) })),
+      frames: frames.slice(0, 12).map(frameOf),
       args: [],
     };
     const t0 = Date.now();
@@ -3197,7 +3197,7 @@ export class CallRecorder {
     const frames: any[] = Array.isArray(params.callFrames) ? params.callFrames : [];
     const row: CallRecordRow = {
       seq: ++this.seq, time: Date.now(), point: index, in: ++this.tick, label: p.label, kind: p.kind, what: p.what,
-      frames: frames.slice(0, 12).map((f): CallRecordFrame => ({ functionName: String(f.functionName ?? ''), scriptId: String(f.location?.scriptId ?? ''), url: String(f.url ?? ''), lineNumber: Number(f.location?.lineNumber ?? 0), columnNumber: Number(f.location?.columnNumber ?? 0) })),
+      frames: frames.slice(0, 12).map(frameOf),
       args: [], read: 0, paused: 0,
     };
     this.lazyRows.add(row);
@@ -3306,7 +3306,7 @@ export class CallRecorder {
       if (!p || this.tooHot(index, p)) continue;
       const row: CallRecordRow = {
         seq: ++this.seq, time: Date.now(), point: index, in: base - i, label: p.label, kind: 'traced', what: 'fn',
-        frames: frames.slice(i, i + 12).map((f): CallRecordFrame => ({ functionName: String(f.functionName ?? ''), scriptId: String(f.location?.scriptId ?? ''), url: String(f.url ?? ''), lineNumber: Number(f.location?.lineNumber ?? 0), columnNumber: Number(f.location?.columnNumber ?? 0) })),
+        frames: frames.slice(i, i + 12).map(frameOf),
         // 这时不读它的变量：返回了字符串或字节才读（见 LAZY_MIN_TEXT）
         args: [], read: 0,
       };
