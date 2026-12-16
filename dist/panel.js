@@ -1,5 +1,5 @@
 import { _ as _traverse$1, J as sha256$1, K as replacementOf, d as getScriptAst, L as findFunctionPathsByEntry, M as analyzeFunctionFeatures, N as helperReportFor, f as findCallPathsAt, O as resolveCalleeIdentity, P as resolveWrappedCall, Q as argsCallee, R as hasConstMemberArgs, T as callArgValues, U as checkArgValues, V as checkArg, e as replacementParentProblem, W as functionOfBinding, X as MAX_HELPER_DEPTH, l as libExports, p as parseCode, Y as resolveFunctionName, Z as wrapperInnerCallOf, $ as isSelfReplacementOf, a0 as applyPrivateCache, a1 as cacheShapeRecipe, t as traverse$3, a2 as arrayTables, k as arrayTableReads, a3 as tableElementText, a4 as globalIdiomRefs, a5 as GLOBAL_IDIOM_NAMES, a6 as libExports$1, g as generate, a7 as guessByShape, a8 as publishedNames, a9 as standardVectorMatch, aa as freeGlobalReads, ab as globalValuesExpression, ac as parseGlobalValues, ad as resolvePauseBindings, ae as informative, af as structuralNamesAt, ag as listEvalDecoderCalls, ah as pausedFunctionRange, ai as VM_KIND_TEXT, aj as fnName$3, ak as extractWireFields, A as detectCryptoConstants, al as vmReturnChain, v as detectInterpreters, G as hashCandidates, am as requestLabel, an as matchPauseValues, ao as lineStartOffsets, ap as validateCaptures, aq as planSemanticNames, ar as observedConstantFields, B as findingNote, as as recordFieldObservations, y as fieldValueText } from "./chunks/__vite-browser-external-D-_Itgmv.js";
-import { h as readerExpression, l as dispatchExpression, m as rangeCondition, b as wasmFrameUrl, o as msTimestampNear, q as reachedImports, t as defaultPath, u as setCookieAttrs, v as isDeletion, p as parseSetCookie, x as expiryText, F as FN_SOURCE_MAX, y as valueLifecycle, z as sharedBlock, A as dataHasText, j as exportedFunctions, B as functionExpr, C as evalExpr, D as exprText, G as functionJs, H as wasmCallGraph, I as msTimestampParam } from "./chunks/wasm-code-DpxZ3XqH.js";
+import { h as readerExpression, l as dispatchExpression, m as rangeCondition, b as wasmFrameUrl, o as msTimestampNear, q as reachedImports, t as defaultPath, u as setCookieAttrs, v as isDeletion, p as parseSetCookie, x as expiryText, F as FN_SOURCE_MAX, y as valueLifecycle, z as sharedBlock, A as dataHasText, B as neverChanged, j as exportedFunctions, C as functionExpr, D as evalExpr, G as exprText, H as functionJs, I as wasmCallGraph, J as msTimestampParam } from "./chunks/wasm-code-CMWB15WY.js";
 import { R as ROUND_FILE, s as scriptFileName, a as STAGE2_WINDOW_MS, b as STAGE2_MAX_SCRIPTS, f as STAGE2_CAP_COUNT, d as STAGE2_MAX_BYTES, g as STAGE2_CAP_BYTES } from "./chunks/round-target-pUrWc3xf.js";
 const REGEX_AFTER_WORD = /* @__PURE__ */ new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const isIdStart$1 = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 36 || c === 95 || c > 127;
@@ -27379,12 +27379,28 @@ function recomputeHint(r, f) {
   const w = sameThroughLoad(r, f);
   return w === "load" ? "这个值在这次页面加载里没变，可能是加载页面时算好的：刷新页面（刷新也会让页面重发请求），再点新请求里的这个字段" : w === "stored" ? "这个值刷新页面也不变，里面的时间戳也和刷新前一样（重算会换时间）：多半存在本地存储里，刷新只是读出来。在 DevTools「应用」里清掉这个网站的 Local Storage、Session Storage、IndexedDB（不用清 Cookie；存在那里的登录状态也会清掉），再刷新页面，再点新请求里的这个字段" : w === "unchanged" ? "这个值刷新页面也不变：先刷新页面，再点新请求里的这个字段；还记录不到，多半存在本地存储里，在 DevTools「应用」里清掉这个网站的 Local Storage、Session Storage、IndexedDB（存在那里的登录状态也会清掉）再刷新页面" : w ? "这个值刷新页面也不变，就是 Cookie " + w.cookie + " 的值，刷新只是从 Cookie 里读出来：在浏览器里删掉 Cookie " + w.cookie + "（DevTools「应用」→ Cookie）再刷新页面，再点新请求里的这个字段" : "让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段";
 }
+function recomputeStep(r, f) {
+  const w = sameThroughLoad(r, f);
+  return (w === "load" || w === "unchanged" ? "刷新页面" : w === "stored" ? "在 DevTools「应用」里清掉这个网站的本地存储，再刷新页面" : w ? "在浏览器里删掉 Cookie " + w.cookie + "，再刷新页面" : "让页面再发一次") + "，再点新请求里的这个字段";
+}
 function fieldHistory(r, f) {
   const rr = redirectRoot(r);
   const mine = requests.filter((x) => (x === r || !redirectOf.has(x) && redirectRoot(x) !== rr) && sameFieldIn(x, r, f).length > 0);
   const cur = [f.value, ...mine.flatMap((x) => x === r ? sameFieldIn(x, r, f).filter((v, i, a) => !(v === f.value && a.indexOf(v) === i)) : sameFieldIn(x, r, f))];
   const apis = new Set(mine.map((x) => requestLabel({ method: x.method, url: x.url }))).size;
-  return { cur, reqs: mine.length, apis, prev: pastLoads.map((l) => l.filter((x) => !redirectOf.has(x)).flatMap((x) => sameFieldIn(x, r, f))) };
+  const past = pastLoads.map((l) => l.filter((x) => !redirectOf.has(x)).map((x) => sameFieldIn(x, r, f)).filter((v) => v.length > 0));
+  return { cur, reqs: mine.length, apis, prev: past.map((l) => l.flat()), prevReqs: past.reduce((n, l) => n + l.length, 0) };
+}
+function steadyField(r, f) {
+  const h = fieldHistory(r, f);
+  return neverChanged(f.value, h.cur, h.prev, h.reqs + h.prevReqs);
+}
+function sameValueText(r, f) {
+  const v = f.value;
+  const twins = v.length >= 6 ? wireFieldsOf(r).filter((g2) => !(g2.where === f.where && g2.path === f.path) && g2.value === v) : [];
+  if (!twins.length) return "";
+  const at = twins.slice(0, 4).map((g2) => (FIELD_WHERE[g2.where] ?? "") + g2.path).join("、");
+  return "这个值与" + (/^[a-z]/i.test(at) ? " " : "") + at + (twins.length > 4 ? " 等 " + twins.length + " 处" : "") + " 的值完全相同（同一个值带了" + (twins.length === 1 ? "两" : " " + (twins.length + 1) + " ") + "处）";
 }
 const WHERE_LABEL = { query: "地址参数", header: "请求头", cookie: "Cookie", body: "正文字段", form: "表单字段", "raw-body": "正文" };
 function sharedView(value, b) {
@@ -27397,26 +27413,28 @@ function sharedView(value, b) {
   pre.title = "标出来的是各个值共有的那一段";
   return pre;
 }
-function valueChangeLines(r, f) {
+function valueChangeLines(r, f, same2) {
   const h = fieldHistory(r, f);
   const lc = valueLifecycle(h.cur, h.prev);
   const out = [];
   const scope = "这次页面加载里 " + h.reqs + " 个请求" + (h.apis > 1 ? "（" + h.apis + " 个接口）" : "") + "带了它";
   const prevN = (k) => "刷新前的 " + k + " 次页面加载";
   const scriptCookie = f.where === "cookie" && !cookieSetBy(f.field).length;
+  const cls = steadyField(r, f) ? "ok" : "info";
+  const say2 = (text, tip) => provHead(cls, "怎么变", text + (same2 ? "，" + same2 : ""), tip ? { tip } : {});
   if (lc.kind === "per-request") {
-    out.push(provHead("info", "怎么变", "每个请求都换新值"), provEvidence(scope + "，" + lc.n + " 个值各不相同" + (lc.prevPerRequest ? "；" + prevN(lc.prevPerRequest) + "也是这样" : "") + (scriptCookie ? "。服务器没有用 Set-Cookie 设过它：是页面脚本在发每个请求之前重写的" : "")));
+    out.push(say2("每个请求都换新值"), provEvidence(scope + "，" + lc.n + " 个值各不相同" + (lc.prevPerRequest ? "；" + prevN(lc.prevPerRequest) + "也是这样" : "") + (scriptCookie ? "。服务器没有用 Set-Cookie 设过它：是页面脚本在发每个请求之前重写的" : "")));
   } else if (lc.kind === "per-load") {
-    out.push(provHead("info", "怎么变", "一次页面加载里不变，刷新后换了"), provEvidence(scope + "，都是这个值；" + prevN(lc.prevLoads) + "里" + (lc.prevSame ? "有 " + lc.prevSame + " 次相同、" + (lc.prevLoads - lc.prevSame) + " 次不同" : "都是别的值")));
+    out.push(say2("一次页面加载里不变，刷新后换了"), provEvidence(scope + "，都是这个值；" + prevN(lc.prevLoads) + "里" + (lc.prevSame ? "有 " + lc.prevSame + " 次相同、" + (lc.prevLoads - lc.prevSame) + " 次不同" : "都是别的值")));
   } else if (lc.kind === "constant") {
-    out.push(provHead("info", "怎么变", "刷新页面也不变"), provEvidence(scope + "，和" + prevN(lc.prevLoads) + "都是这个值"));
+    out.push(say2("刷新页面也不变"), provEvidence(scope + "，和" + prevN(lc.prevLoads) + "都是这个值"));
   } else if (lc.kind === "per-load-unknown") {
-    out.push(provHead("info", "怎么变", "这次页面加载里不变", { hint: "刷新页面后再点这个字段，能看出它跟不跟着页面加载换" }), provEvidence(scope + "，都是这个值"));
+    out.push(say2("这次页面加载里不变", "刷新页面后再点这个字段，能看出它跟不跟着页面加载换"), provEvidence(scope + "，都是这个值"));
   } else if (lc.kind === "mixed") {
-    out.push(provHead("info", "怎么变", "有的请求相同、有的不同"), provEvidence(scope + "，有 " + lc.distinct + " 个不同的值"));
+    out.push(say2("有的请求相同、有的不同"), provEvidence(scope + "，有 " + lc.distinct + " 个不同的值"));
   } else if (lc.kind === "differs-from-prev") {
     out.push(
-      provHead("info", "怎么变", "和刷新前的值不同", { hint: "这次页面加载里只有这一个请求带它：让页面再发一次请求，能看出是每个请求都换还是跟着页面加载换" }),
+      say2("和刷新前的值不同", "这次页面加载里只有这一个请求带它：让页面再发一次请求，能看出是每个请求都换还是跟着页面加载换"),
       provEvidence(prevN(lc.prevLoads) + "里各只有一个请求带它，值都和这次不同")
     );
   }
@@ -27695,6 +27713,16 @@ function provEvidence(text, o = {}) {
   d.dataset.role = "ev";
   if (o.hide || text.startsWith("依据：")) d.style.display = "none";
   return d;
+}
+function whyUnsure(x) {
+  if (typeof x === "string") return provEvidence(x, { hide: true });
+  x.style.display = "none";
+  return x;
+}
+function beforeRecLine(step, tip) {
+  const l = provLine("info", "这次请求是开始记录之前发的：" + step);
+  l.title = tip;
+  return l;
 }
 function provClick(el, tip, onClick) {
   el.style.cursor = "pointer";
@@ -28232,8 +28260,6 @@ async function fieldOriginLines(r, f, alive, progress) {
     res.settled = true;
     return res;
   };
-  const twins = v.length >= 6 ? wireFieldsOf(r).filter((g2) => !(g2.where === f.where && g2.path === f.path) && g2.value === v) : [];
-  if (twins.length) out.push(provLine("info", "这个值与" + twins.slice(0, 4).map((g2) => (FIELD_WHERE[g2.where] ?? "") + g2.path).join("、") + (twins.length > 4 ? " 等 " + twins.length + " 处" : "") + " 的值完全相同（同一个值带了" + (twins.length === 1 ? "两" : " " + (twins.length + 1) + " ") + "处）"));
   if (!v.trim()) {
     out.push(provHead("ok", "加密方式", "没有加密：这个字段是空的"));
     res.final = true;
@@ -28583,7 +28609,7 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
       return out;
     }
     out.push(provHead("warn", "加密方式（签名的密钥）", "不确定"));
-    out.push(provEvidence(/^HS/.test(shape2.jwt.alg) ? "写入位置和摘要调用附近的 " + salts.length + " 个字面量当密钥都算不出这个签名：密钥不在脚本里（通常在服务器上，JWT 是服务器签发的）" : "头部写的是 " + (shape2.jwt.alg || "（没写）") + "，签名用的是私钥，页面里不会有"));
+    out.push(whyUnsure(/^HS/.test(shape2.jwt.alg) ? "写入位置和摘要调用附近的 " + salts.length + " 个字面量当密钥都算不出这个签名：密钥不在脚本里（通常在服务器上，JWT 是服务器签发的）" : "头部写的是 " + (shape2.jwt.alg || "（没写）") + "，签名用的是私钥，页面里不会有"));
     return out;
   }
   const dg = await localTry({ job: "digest", value: v, atoms: [...atoms, ...salts], findings: allFindings, maxMs: 1500 }, "field", "加密方式核对：重算摘要出错");
@@ -28644,35 +28670,36 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
   if (!alive()) return null;
   const sw = sl && !sl.verdict.unknown && sl.verdict.exact === sl.verdict.n ? searchLeadLines(r, f, sl, prepared.filter((p) => p.writers.length).slice(0, 3).map((p) => ({ url: p.sc.url, hash: scriptHash(p.sc.source) }))) : null;
   if (sw?.settled) return [...out, ...sw.lines];
-  if (sw) out.push(...sw.lines, ...why);
+  const reasons = why.map(whyUnsure);
+  if (sw) out.push(...sw.lines, ...reasons);
   else {
     const head = provHead("warn", "加密方式", "不确定");
     if (sl) pipelineOfHead.set(head, casePipeOf(sl.root, sl.verdict, false));
-    out.push(head, ...why);
+    out.push(head, ...reasons);
   }
   const rsaNote = await bodyRsaNote(r, f);
   if (!alive()) return null;
-  if (rsaNote) out.push(rsaNote);
+  if (rsaNote) out.push(whyUnsure(rsaNote));
   const during = callRec.startedAt > 0 && r.time >= callRec.startedAt && (callRec.active || !callRec.stoppedAt || r.time <= callRec.stoppedAt);
-  if (recorded?.note && !why.length) out.push(provLine("info", recorded.note));
+  if (recorded?.note && !why.length) out.push(whyUnsure(recorded.note));
   if (recorded?.process?.length) out.push(...recorded.process);
   const gone = during ? recGone(r) : null;
   if (recorded?.note || why.length || during && callRec.points + callRec.seeds === 0) ;
   else if (gone?.n) {
     out.push(...goneLines(gone, "算的"));
   } else if (during) {
-    out.push(provLine("info", "这次请求是记录期间发的，记录着的 " + (callRec.points + callRec.seeds) + " 个函数一次都没有被调用：算它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样。" + (callRec.seeds ? "已经在从写「" + callRec.seedField + "」的函数往里追，它们这次也没有被调用：这次请求走的不是找到的那个写入位置" : "停止记录后点「再记录」，会从这个字段的写入位置所在的函数往里追（要先在下面找到它的写入位置）")));
+    out.push(whyUnsure("这次请求是记录期间发的，记录着的 " + (callRec.points + callRec.seeds) + " 个函数一次都没有被调用：算它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样。" + (callRec.seeds ? "已经在从写「" + callRec.seedField + "」的函数往里追，它们这次也没有被调用：这次请求走的不是找到的那个写入位置" : "停止记录后点「再记录」，会从这个字段的写入位置所在的函数往里追（要先在下面找到它的写入位置）")));
   }
   const again = recomputeHint(r, f);
   if (callRec.active) {
-    if (!recorded?.note && !during) out.push(provLine("info", "正在记录加密调用：这次请求是开始记录之前发的。" + again));
+    if (!during) out.push(beforeRecLine(recomputeStep(r, f), again));
   } else {
-    out.push(actionLink("要确定它的加密位置和算法：点这里开始记录加密调用，然后" + again, "在脚本里认出的摘要、HMAC、加密、签名函数上记录页面的调用（只读，不改页面）", () => {
+    out.push(actionLink("要确定它的加密位置和算法：点这里开始记录加密调用", "在脚本里认出的摘要、HMAC、加密、签名函数上记录页面的调用（只读，不改页面）。开始以后" + again, () => {
       void startCallRecording();
     }));
   }
   const sized = shape2.bytes ? digestsOfSize(shape2.bytes.length) : [];
-  if (sized.length) out.push(provEvidence("值是 " + shape2.text + "：" + sized.join("、") + " 的输出" + (shape2.bytes.length === 64 ? "、SM2 或 ECDSA 签名的 r ‖ s" : "") + "是这么长，但别的 " + shape2.bytes.length * 8 + " 位的值（截短的摘要、随机数、密文）也是，只凭长度定不了"));
+  if (sized.length) out.push(whyUnsure("值是 " + shape2.text + "：" + sized.join("、") + " 的输出" + (shape2.bytes.length === 64 ? "、SM2 或 ECDSA 签名的 r ‖ s" : "") + "是这么长，但别的 " + shape2.bytes.length * 8 + " 位的值（截短的摘要、随机数、密文）也是，只凭长度定不了"));
   if (dg && dg.kinds.length) {
     out.push(provEvidence("重算摘要：用这次请求里的 " + atoms.length + " 个值" + (salts.length ? "、写入位置和摘要调用附近的 " + salts.length + " 个字面量" : "") + "，按 " + dg.kinds.join("、") + "（连同 HMAC、套两层）的常见拼法在本地算了 " + dg.tried + " 次，没有一次算出这个值" + (dg.timedOut ? "（组合太多，没试完）" : "") + "——可能是拼法不在试过的这些里，也可能输入里有请求之外的东西（密钥、设备信息、别的接口给的值、随机数），或者算法不是标准的", { hide: true }));
   }
@@ -28691,7 +28718,7 @@ async function fieldVerdictLines(r, f, prepared, origin, recorded, alive, progre
       const mine = (variantsOf2.get(sc) ?? []).filter((k) => k.name === "改过的 " + cv.algo);
       const hit = cv.result === "different" && cv.got ? mine.find((k) => variantMatches(k, "abc", cv.got)) : void 0;
       const known = (findingsOf.get(sc) ?? []).some((x) => x.algo === cv.algo);
-      const say2 = cv.result === "standard" ? provEvidence : (t) => provLine("warn", t);
+      const say2 = cv.result === "standard" ? whyUnsure : (t) => provLine("warn", t);
       out.push(say2(scriptLabel(sc) + " 里的 " + cv.label + ' 在页面里用固定输入 "abc" 核对过：' + (cv.result === "standard" ? "与标准 " + cv.algo + " 相同（这个字段是不是它算的，要在写入位置下断点看）" : "结果是 " + (cv.got ?? "") + "，与标准 " + cv.algo + " 不同。" + (hit ? "改的地方是：" + hit.changes.join("；") + "——把标准实现的这几个常量换掉，本地算出的结果与页面的相同，别处没改" : mine.length ? "脚本里与标准不同的常量（" + mine.flatMap((k) => k.changes ?? []).slice(0, 4).join("；") + "）换进标准实现后，本地算出的结果与页面的仍然不同：别处也改了，改了哪里不确定" : known ? "脚本里认出的 " + cv.algo + " 常量都与标准相同，改的不是这些常量（移位、轮函数、填充或输出的写法），改了哪里不确定" : "脚本里没认出它的常量表（可能是运行时算出来的），改了哪里不确定"))));
     }
   }
@@ -29564,7 +29591,7 @@ function recGone(r) {
 }
 function goneLines(g2, verb) {
   const names = g2.urls.slice(0, 3).map(shortUrl).join("、") + (g2.urls.length > 3 ? " 等 " + g2.urls.length + " 个脚本" : "");
-  const out = [provLine("info", "这次请求是记录期间发的，但" + (g2.all ? "记录着的 " + g2.n + " 个函数都在 " : "记录着的函数里有 " + g2.n + " 个在 ") + names + " 里，这个页面（刷新或跳转后）没有加载" + (g2.urls.length > 1 ? "这些脚本" : "它") + "：" + (g2.all ? "它们这次不会被调用，看不出是谁" : "这些函数这次不会被调用，看不出是不是它们") + verb)];
+  const out = [whyUnsure("这次请求是记录期间发的，但" + (g2.all ? "记录着的 " + g2.n + " 个函数都在 " : "记录着的函数里有 " + g2.n + " 个在 ") + names + " 里，这个页面（刷新或跳转后）没有加载" + (g2.urls.length > 1 ? "这些脚本" : "它") + "：" + (g2.all ? "它们这次不会被调用，看不出是谁" : "这些函数这次不会被调用，看不出是不是它们") + verb)];
   if (callRec.active) out.push(actionLink("点这里在这个页面上重新开始记录，再让页面发一次这个请求", "先停止记录，再在这个页面加载的脚本里重新找函数、下断点", restartCallRecording));
   return out;
 }
@@ -32009,7 +32036,7 @@ function searchLeadLines(r, f, sl, scripts2) {
   let head;
   if (settled2) head = provHead("ok", "加密方式", "按下面 " + steps.length + " 步算：这一页 " + v.n + " 个请求算出的值和线上的逐字相同");
   else {
-    head = provHead("warn", "加密方式", "不确定", { hint: "这一页 " + v.n + " 个请求按下面的步骤算都和线上的逐字相同；要 3 个以上的请求。翻页、换条件、换个接口，让页面多发几个带这个字段的请求，再点这个字段" });
+    head = provHead("warn", "加密方式", "不确定", { hint: "让页面多发几个带这个字段的请求，再点这个字段", tip: "这一页 " + v.n + " 个请求按下面的步骤算都和线上的逐字相同；要 3 个以上的请求。翻页、换条件、换个接口都会再发" });
     if (v.unsure.some((u) => B64_STYLE.test(u))) btoaWanted = f.field;
   }
   pipelineOfHead.set(head, casePipeOf(root, v, settled2));
@@ -32310,7 +32337,7 @@ function wasmSignLines(r, f, w, tried) {
     out.push(provHead("warn", "加密方式", "签名在 WASM 内部，无法从 JS 静态还原"));
     out.push(provLine("info", "输入：传给导出函数 " + w.b.exportName + " 的参数" + (caller?.label ? "（JS 调用点 " + caller.label + " 的 " + caller.params + " 个参数）" : "") + "；在 WASM 里怎么拼、用什么算法：不确定"));
   } else {
-    out.push(provHead("warn", "加密方式", "不确定", { hint: "JS 脚本里没有写这个字段的代码；页面里 WASM 模块的导出函数 " + w.b.exportName + (w.b.container === "setRequestHeader" ? " 会直接调用 setRequestHeader" : " 会构造 " + w.b.container + " 返回给 JS") + "，多半是在 WASM 里算的，所以没有在 JS 里重算摘要、试解密" }));
+    out.push(provHead("warn", "加密方式", "不确定", { tip: "JS 脚本里没有写这个字段的代码；页面里 WASM 模块的导出函数 " + w.b.exportName + (w.b.container === "setRequestHeader" ? " 会直接调用 setRequestHeader" : " 会构造 " + w.b.container + " 返回给 JS") + "，多半是在 WASM 里算的，所以没有在 JS 里重算摘要、试解密" }));
   }
   if (tried) out.push(provEvidence("重算：用 " + w.b.exportName + " 返回时模块内存里的 " + tried.tokens + " 个串当密钥、盐，按标准摘要和 HMAC 的常见拼法算了 " + tried.tried + " 次，没有算出这个值", { hide: true }));
   else if (!w.link) ;
@@ -32332,11 +32359,13 @@ async function showFieldProvenance(r, f, out) {
   const vs = valueShape$1(f.value, r.time);
   const lag = vs.stamp ? Math.round((r.time - vs.stamp.ms) / 1e3) : null;
   lines.push(provHead("info", "值", vs.text + (lag === null ? "" : Math.abs(lag) <= 2 ? "，就是发这个请求的时间" : lag > 0 ? "，比发这个请求早 " + fmtSeconds(lag) : "，比发这个请求晚 " + fmtSeconds(-lag))));
-  lines.push(bodyBlock(f.value, { encoded: true }));
+  const valueBox = bodyBlock(f.value, { encoded: true });
+  lines.push(valueBox);
   lines.push(...envelopeLines(f.value, r.time));
   const distinct2 = [...new Set(vals)];
-  const change = valueChangeLines(r, f);
+  const same2 = sameValueText(r, f), change = valueChangeLines(r, f, same2);
   lines.push(...change);
+  if (same2 && !change.length) lines.push(provLine("info", same2));
   if (vals.length > 1 && (!change.length || distinct2.length > 1 && shapes.length > 1)) {
     lines.push(provLine("info", distinct2.length === 1 ? "同一接口的 " + vals.length + " 次请求里这个值都相同" : "同一接口的 " + vals.length + " 次请求里有 " + distinct2.length + " 个不同的值（" + shapes.map((s) => s.shape + " ×" + s.count).join("；") + "），另外的："));
     for (const v of distinct2.filter((v2) => v2 !== f.value).slice(0, 3)) lines.push(bodyBlock(v, { encoded: true }));
@@ -32785,6 +32814,7 @@ async function showFieldProvenance(r, f, out) {
   }, nat?.why ?? [], wasm);
   if (seq !== provSeq || !verdict) return;
   verdictPending.replaceWith(...verdict);
+  if (verdict.some((x) => x.dataset.role === "head" && x.classList.contains("warn") && /^加密方式/.test(x.textContent ?? "")) && steadyField(r, f)) valueBox.classList.add("steady");
   const ex = verdict.map((h) => explained.get(h)).find((x) => !!x);
   if (lenWarn && ex && vals.every((x) => ex.has(x.trim()))) {
     lenWarn.remove();
@@ -32810,7 +32840,7 @@ async function showBodyProvenance(r, f, out) {
   const recAt = lines.length;
   lines.push(...recorded.lines);
   if (recorded.located) {
-    if (!recorded.settled) lines.splice(recorded.placeAt !== void 0 ? recAt + recorded.placeAt : lines.length, 0, provHead("warn", "加密方式", "不确定"), ...recorded.note ? [provEvidence(recorded.note)] : [], ...recorded.process ?? []);
+    if (!recorded.settled) lines.splice(recorded.placeAt !== void 0 ? recAt + recorded.placeAt : lines.length, 0, provHead("warn", "加密方式", "不确定"), ...recorded.note ? [whyUnsure(recorded.note)] : [], ...recorded.process ?? []);
     out.replaceChildren(...lines);
     return;
   }
@@ -32855,19 +32885,19 @@ async function showBodyProvenance(r, f, out) {
     const h = got.hit;
     lines.push(provHead("ok", "明文", "", { hint: candHitHint(h, "请求体") }));
     lines.push(bodyBlock(plainTextOf(h.plain, h.json), { plain: true }));
-    lines.push(provHead("warn", "加密方式", "不确定"), provEvidence("上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法"));
+    lines.push(provHead("warn", "加密方式", "不确定"), whyUnsure("上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法"));
     if (local.used.length) lines.push(provEvidence("在本地按标准的 AES / SM4 / 3DES / DES / RC4 试了 " + local.tried + " 种组合，都解不开", { hide: true }));
   } else {
     lines.push(provHead("warn", "加密方式", "不确定"));
     lines.push(provEvidence("没解出来。" + (local.used.length ? "在本地按标准的 AES / SM4 / 3DES / DES / RC4 试了 " + local.tried + " 种组合（" + local.siteCount + " 处加密调用附近的 " + local.literals + " 个字面量" + (local.live ? "、加密函数闭包里的 " + local.live + " 个值" : "") + "当密钥），都解不开" : "脚本里没找到写成 x.encrypt(…) 的加密调用，没有可以在本地试的密钥") + "；" + (cands.length ? "页面里的解密函数试了 " + Math.min(cands.length, 16) + " 个，都没解出明文：" + got.tries.slice(0, 4).join("；") : "页面里没找到解密函数（名字像 decrypt，或里面调用了 x.decrypt(…)）"), { hide: true }));
   }
   const during = callRec.startedAt > 0 && r.time >= callRec.startedAt && (callRec.active || !callRec.stoppedAt || r.time <= callRec.stoppedAt);
-  if (recorded.note) lines.push(provLine("info", recorded.note));
+  if (recorded.note) lines.push(whyUnsure(recorded.note));
   else if (during && recGone(r).n) lines.push(...goneLines(recGone(r), "加密的"));
-  else if (during) lines.push(provLine("info", "这次请求是记录期间发的，记录着的 " + (callRec.points + callRec.seeds) + " 个函数一次都没有被调用：加密它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样"));
+  else if (during) lines.push(whyUnsure("这次请求是记录期间发的，记录着的 " + (callRec.points + callRec.seeds) + " 个函数一次都没有被调用：加密它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样"));
   if (callRec.active) {
-    if (!recorded.note && !during) lines.push(provLine("info", "正在记录加密调用：这次请求是开始记录之前发的。让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」，记录到的那次加密调用就是加密位置"));
-  } else lines.push(actionLink("要确定它的加密位置：点这里开始记录加密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」", "在脚本里认出的加密、解密、摘要、签名函数上记录页面的调用（只读，不改页面）", () => {
+    if (!during) lines.push(beforeRecLine("让页面再发一次，再点新请求里的「(正文)」", "重新搜索、翻页或刷新页面都会再发；记录到的那次加密调用就是加密位置"));
+  } else lines.push(actionLink("要确定它的加密位置：点这里开始记录加密调用", "在脚本里认出的加密、解密、摘要、签名函数上记录页面的调用（只读，不改页面）。开始以后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」", () => {
     void startCallRecording();
   }));
   out.replaceChildren(...lines);
@@ -33502,15 +33532,20 @@ async function keyLayerLines(e, key2, r, alive) {
   if (arg2) {
     return [
       provHead("warn", "加密方式（" + e.path + "）", "不确定"),
-      provEvidence("记录到的事实：" + key2.row.label + " 这次拿 " + e.path + "（变量 " + arg2.name + "）算出了上面那把密钥。它里面没有记录到可以在本地重算核对的运算，由此定不了它用的是什么算法")
+      provEvidence("记录到的事实：" + key2.row.label + " 这次拿 " + e.path + "（变量 " + arg2.name + "）算出了上面那把密钥"),
+      whyUnsure("它里面没有记录到可以在本地重算核对的运算，由此定不了它用的是什么算法")
     ];
   }
   return null;
 }
 function recordHintLine() {
-  return callRec.active ? provLine("info", "正在记录加密、解密调用：让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新的那条请求——记录到的那次解密调用的调用栈就是确定的解密位置") : actionLink("要确定这次返回内容实际经过的是哪几层：点这里开始记录加密、解密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新的那条请求", "在脚本里认出的加密、解密、摘要、签名函数上记录页面的调用（只读，不改页面）", () => {
+  const again = "让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新的那条请求";
+  if (!callRec.active) return actionLink("要确定这次返回内容实际经过的是哪几层：点这里开始记录加密、解密调用", "在脚本里认出的加密、解密、摘要、签名函数上记录页面的调用（只读，不改页面）。开始以后" + again, () => {
     void startCallRecording();
   });
+  const l = provLine("info", "正在记录加密、解密调用：让页面再发一次这个请求，再点新的那条请求");
+  l.title = again + "：记录到的那次解密调用的调用栈就是确定的解密位置";
+  return l;
 }
 function codeRow(src, start, end, tag, where, strong) {
   const row = document.createElement("div");
@@ -34073,7 +34108,7 @@ async function showResponseIn(r, out) {
   if (recPlain) {
     lines.push(provHead("ok", "明文", "", { hint: "记录到的这次解密调用（" + recPlain.label + "）返回的" }));
     lines.push(bodyBlock(plainTextOf(recPlain.text, recPlain.json), { plain: true }));
-    lines.push(provHead("warn", "加密方式", "不确定"), provEvidence("上面的明文是页面自己的解密函数这次返回的，由此看不出它用的是什么算法"), provEvidence(localNote([local]), { hide: true }));
+    lines.push(provHead("warn", "加密方式", "不确定"), whyUnsure("上面的明文是页面自己的解密函数这次返回的，由此看不出它用的是什么算法"), provEvidence(localNote([local]), { hide: true }));
     lines.push(...recPlace ?? [], ...pairLines(recPlain.text, recPlain.json, "").lines);
     finish2(false);
     return;
@@ -34145,7 +34180,7 @@ async function showResponseIn(r, out) {
     const det = localHitLines(partial, info.encoded[0].path);
     if (!await withParamOrigins(partial.hit, det, r, "返回内容 " + info.encoded[0].path, () => seq === respSeq)) return;
     lines.push(...det);
-  } else lines.push(provHead("warn", "加密方式", "不确定"), provEvidence("上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法"), provEvidence(localNote(locals), { hide: true }));
+  } else lines.push(provHead("warn", "加密方式", "不确定"), whyUnsure("上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法"), provEvidence(localNote(locals), { hide: true }));
   const place = recPlace ?? await codePlaceRows({ sc: h.sc, code: h.sc.source, restored: false }, { start: h.o.start, end: h.o.end, fn: h.c.label }, "解密", "resp", () => seq === respSeq, false);
   if (seq !== respSeq || !place) return;
   lines.push(...place);

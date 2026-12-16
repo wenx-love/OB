@@ -167,6 +167,10 @@ function valueLifecycle(cur, prev) {
   const steadyWithin = n >= 2 || steady.some((p) => p.length >= 2);
   return { kind: steadyWithin ? "per-load" : "differs-from-prev", ...base, prevLoads: steady.length, prevSame: same };
 }
+const STEADY_REQUESTS = 3;
+function neverChanged(v, cur, prev, requests) {
+  return requests >= STEADY_REQUESTS && cur.every((x) => x === v) && prev.every((p) => p.every((x) => x === v));
+}
 const SHARED_MAX_LEN = 2048;
 function sharedBlock(values, minLen = 12) {
   const uniq = [...new Set(values)].filter((v) => v.length > 0);
@@ -1286,14 +1290,15 @@ function uses64(e) {
 }
 export {
   dataHasText as A,
-  functionExpr as B,
-  evalExpr as C,
-  exprText as D,
+  neverChanged as B,
+  functionExpr as C,
+  evalExpr as D,
   ENTRY_READER as E,
   FN_SOURCE_MAX as F,
-  functionJs as G,
-  wasmCallGraph as H,
-  msTimestampParam as I,
+  exprText as G,
+  functionJs as H,
+  wasmCallGraph as I,
+  msTimestampParam as J,
   WasmLeftovers as W,
   WASM_RUNTIME as a,
   wasmFrameUrl as b,
