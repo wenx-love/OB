@@ -4908,7 +4908,38 @@ function unseenLabels(l: CallRecordRow[]): string {
   return names.slice(0, 3).join('；') + (names.length > 3 ? ' 等 ' + names.length + ' 个' : '');
 }
 /** b 是在 a 执行期间被调用的 */
-const nestedIn = (b: CallRecordRow, a: CallRecordRow): boolean => a.in !== undefined && a.out !== undefined && b.in !== undefined && b.out !== undefined && a.in < b.in && b.out < a.out;
+const nestedIn = (b: CallRecordRow, a: CallRecordRow): boolean => a.in !== undefined && a.out !== undefined && b.in !== undefined && b.out !== undefined && a.in < b.in && b.out < a.out && (!a.waits || ranIn(b, a, true));
+/** ranIn 用到的：编号对回记录，求过的；记录多了几条就重新求 */
+let ranKept: { n: number; last: CallRecordRow | undefined; bySeq: Map<number, CallRecordRow>; unseen: CallRecordRow[]; had: WeakMap<CallRecordRow, Map<number, boolean>> } = { n: -1, last: undefined, bySeq: new Map(), unseen: [], had: new WeakMap() };
+/**
+ * 2026-12-16：a 停在半路过（async 函数、生成器）：停着的时候页面在执行别的，先后说明不了 b 是在它里面调用的，要看 b 进去时的调用栈经过哪几次调用（记录器写的 under）。
+ * async 函数停过以后接着执行，栈上只剩它自己，再往外的看它进去时的。sure：一定在里面，分不清是哪一次的，每一个都在 a 里面才算；不要求 sure 的：可能在里面
+ */
+function ranIn(b: CallRecordRow, a: CallRecordRow, sure: boolean): boolean {
+  const n = cryptoCalls.length, last = cryptoCalls[n - 1];
+  if (ranKept.n !== n || ranKept.last !== last) ranKept = { n, last, bySeq: new Map(cryptoCalls.map((c) => [c.seq, c])), unseen: cryptoCalls.filter((c) => c.unseen), had: new WeakMap() };
+  const { bySeq, unseen, had } = ranKept, kept = had.get(a) ?? new Map<number, boolean>();
+  had.set(a, kept);
+  const at = (c: CallRecordRow): boolean => {
+    const key = c.seq * 2 + Number(sure), known = kept.get(key);
+    if (known !== undefined) return known;
+    const through = (s: number): boolean => { if (s === a.seq) return true; const o = bySeq.get(s); return !!o && o.in !== undefined && o.in > a.in! && at(o); };
+    // 开始记录以前就进去了、那时还没返回的：也可能是它
+    const lost = (l: number[]): boolean => unseen.some((u) => u.point === bySeq.get(l.find((s) => bySeq.has(s)) ?? 0)?.point && (u.out ?? Infinity) > c.in!);
+    const yes = (c.under ?? []).some((l) => (sure ? l.every(through) && !lost(l) : l.some(through)));
+    kept.set(key, yes);
+    return yes;
+  };
+  return at(b);
+}
+/** 又开始记录：上一次记录留下的调用整体挪到前面去（见 startCallRecording）。0 是没记着的一次，不动 */
+function moveBack(shift: number): void {
+  for (const c of cryptoCalls) { c.seq -= shift; if (c.in !== undefined) c.in -= shift; if (c.out !== undefined) c.out -= shift; if (c.under) c.under = c.under.map((l) => l.map((s) => (s ? s - shift : 0))); c.point = -1; }
+}
+/** 返回了同一个值的两次（签名、密文，不会碰巧一样）：b 可能在 a 里面的，就当在它里面 */
+const mayNest = (b: CallRecordRow, a: CallRecordRow): boolean => nestedIn(b, a) || (!!a.waits && nestedIn(b, { ...a, waits: undefined }) && ranIn(b, a, false));
+/** a 停在半路的时候进去的、分不清是不是在它里面的（同一个函数那时还有别的调用也没返回） */
+const mixedUp = (a: CallRecordRow): CallRecordRow[] => (a.waits && a.in !== undefined && a.out !== undefined ? cryptoCalls.filter((b) => b.in !== undefined && a.in! < b.in && b.in < a.out! && ranIn(b, a, false) && !ranIn(b, a, true)) : []);
 /**
  * 下断点的位置：有地址的按地址（刷新后 V8 在新加载的同一个脚本里重新放上）；2026-12-15 eval 出来的脚本按 CDP 的哈希（同样的代码再 eval 一次也停得到），都没有的按脚本编号
  */
@@ -5674,7 +5705,7 @@ async function startCallRecording(): Promise<void> {
     // 新的一次记录，后台的编号（第几次调用、进出的先后、第几个函数）都从头来：上一次记录留下的调用整体挪到前面去，
     // 不然旧的调用会被当成是在新的调用执行期间发生的（过程里混进别的请求的调用），第几个函数也对到别的函数上
     const shift = cryptoCalls.reduce((m, c) => Math.max(m, c.seq, c.in ?? 0, c.out ?? 0), 0) + 1;
-    for (const c of cryptoCalls) { c.seq -= shift; if (c.in !== undefined) c.in -= shift; if (c.out !== undefined) c.out -= shift; c.point = -1; }
+    moveBack(shift);
     recPoints.length = 0;
     recKeyTo.clear();
     nativeSeedAsked.clear();
@@ -7282,6 +7313,8 @@ async function processLines(c: CallRecordRow, alive: () => boolean): Promise<HTM
     if (st.depth > 0) line.style.paddingLeft = st.depth * 18 + 'px';
     out.push(line);
   }
+  const mixed = mixedUp(c).length;
+  if (mixed) out.push(provLine('info', '另有 ' + mixed + ' 次调用分不清是不是在这一次里面（它会停在半路，停着的时候也可能是它的另一次调用在执行），没有写进来'));
   if (proc.output) out.push(provLine(proc.outputComplete ? 'ok' : 'info', '输出：' + proc.output));
   else out.push(provLine('info', '输出：对不上上面任何一步的结果（最后一段是在这个函数自己里面算的，或者算它的函数没有记录到）'));
   const tail: string[] = [];
@@ -7308,7 +7341,8 @@ function traceStatusLine(c: CallRecordRow): HTMLElement | null {
   // 会停在半路的（async 函数、生成器）：不一定是从头记的，它里面调用的和别处调用的分不清
   if (c.partial && c.late === undefined) return provLine('info', '它调用的 ' + kids.length + ' 个页面函数也记录了。它会停在半路，这次不一定是从头记的，分不清哪几次是在它里面调用的：这个值是不是最早从它里面出来的，看不出来');
   // 它执行期间进去、没有记到返回值的：是它们算的话这里看不到
-  const dark = cryptoCalls.filter((x) => x !== c && returnUnseen(x) && x.in !== undefined && c.in !== undefined && c.out !== undefined && x.in > c.in && (x.out ?? x.in) < c.out);
+  const dark = cryptoCalls.filter((x) => x !== c && returnUnseen(x) && x.in !== undefined && c.in !== undefined && c.out !== undefined && x.in > c.in && (x.out ?? x.in) < c.out && (!c.waits || ranIn(x, c, false)));
+  const mixed = mixedUp(c).length;
   const inside = cryptoCalls.filter((x) => nestedIn(x, c) || (x.out === undefined && dark.includes(x))).length;
   const hot = kids.filter((k) => k.muted === 'hot' || k.muted === 'dull');
   // 2026-12-15：调用栈很深、页面内存涨多了撤掉的也一样没有一直记录（是它们算的话这里看不到），原因照实写
@@ -7322,7 +7356,7 @@ function traceStatusLine(c: CallRecordRow): HTMLElement | null {
   const unseen = [hot.length ? hot.length + ' 个调用太频繁或一直不返回字符串、没有一直记录（' + kidLabels(hot) + '）' : '', deepKids.length ? deepKids.length + ' 个停在很深的调用里，记过一次就不再记录（' + kidLabels(deepKids) + '）' : '', heapKids.length ? heapKids.length + ' 个因为页面内存涨多了不再记录（' + kidLabels(heapKids) + '）' : '',
     inner.length ? inner.length + ' 个在记录着的加密函数里面调用时不单独记录（外面那一层已经记了参数和返回值）（' + kidLabels(inner) + '）' : '',
     dark.length ? dark.length + ' 次没有记到返回值（' + unseenLabels(dark) + '）' : ''].filter(Boolean);
-  return provLine(unseen.length || failed.length || m.unlisted || maybe ? 'info' : 'ok', '它调用的 ' + kids.length + ' 个页面函数也记录了（这次调用期间进了 ' + inside + ' 次），没有一个返回这个值：这个值最早是从这个函数里出来的（是它算的，或者它把手里的数据换成了这个写法——看它的代码和传给它的值）' + maybe
+  return provLine(unseen.length || failed.length || m.unlisted || maybe ? 'info' : 'ok', '它调用的 ' + kids.length + ' 个页面函数也记录了（这次调用期间进了 ' + inside + ' 次' + (mixed ? '，另有 ' + mixed + ' 次分不清是不是' : '') + '），没有一个返回这个值：这个值最早是从这个函数里出来的（是它算的，或者它把手里的数据换成了这个写法——看它的代码和传给它的值）' + maybe
     + (unseen.length ? '；其中 ' + unseen.join('；') + '，是它们算的话这里看不到' : '')
     + (failed.length ? '；' + failed.length + ' 个没设上断点' : '') + (m.unlisted ? '；另有 ' + m.unlisted + ' 个所在的脚本不在「文件」列表里，没有记录' : ''));
 }
@@ -7716,7 +7750,7 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     if (got && call) {
       // 包着这次 SM3 调用的加密函数那一次（参数里有明文、公钥，调用栈从它开始）：在它之前进去、那时还没返回的，离它最近的一层
       // （加密函数没有返回的断点时没有返回的时刻：取它之前最后进去的那一次）
-      const outer = cryptoCalls.filter((x) => x !== call && x.what === 'cipher' && x.in !== undefined && call.in !== undefined && x.in < call.in && (x.out === undefined || call.in < x.out) && call.time - x.time < 5000)
+      const outer = cryptoCalls.filter((x) => x !== call && x.what === 'cipher' && x.in !== undefined && call.in !== undefined && x.in < call.in && (x.out === undefined || call.in < x.out) && (!x.waits || ranIn(call, x, true)) && call.time - x.time < 5000)
         .sort((a, b) => (b.in ?? 0) - (a.in ?? 0))[0] ?? null;
       sm2v = { v: got, call, outer, when: when(call) };
     }
@@ -7761,11 +7795,11 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
   let outer: CallRecordRow[] = [];
   if (innermost) {
     const first = innermost.c;
-    const root = returnedAll.filter((x) => x.c === first || nestedIn(first, x.c)).sort((a, b) => (a.c.in ?? 0) - (b.c.in ?? 0))[0];
-    const within = returnedAll.filter((x) => x.c === root.c || nestedIn(x.c, root.c)).sort((a, b) => (a.c.out ?? 1e15) - (b.c.out ?? 1e15));
+    const root = returnedAll.filter((x) => x.c === first || mayNest(first, x.c)).sort((a, b) => (a.c.in ?? 0) - (b.c.in ?? 0))[0];
+    const within = returnedAll.filter((x) => x.c === root.c || mayNest(x.c, root.c)).sort((a, b) => (a.c.out ?? 1e15) - (b.c.out ?? 1e15));
     innermost = within[0] ?? innermost;
     const me = innermost.c;
-    outer = returnedAll.filter((x) => x.c !== me && nestedIn(me, x.c)).map((x) => x.c).sort((a, b) => (b.in ?? 0) - (a.in ?? 0));
+    outer = returnedAll.filter((x) => x.c !== me && mayNest(me, x.c)).map((x) => x.c).sort((a, b) => (b.in ?? 0) - (a.in ?? 0));
   }
   const returned = innermost?.m;
   let shown: CallRecordRow | null = null;
@@ -7828,7 +7862,7 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     shown = rsaCall;
     // 2026-12-08 birdreport：JSEncrypt 和调用它的 beforeSend 写在同一个脚本里，只按「第一个不在库那个脚本里的帧」标到了 jQuery 的 ajax。
     // 外面一层层也返回这个值的加密函数（RSAKey.encryptLong、JSEncrypt.encryptLong）是库里的几层，加密位置在它们外面那一帧（和别的加密一样，见 libraryLayers）
-    through = libraryLayers(rsaCall, returnedAll.filter((x) => x.c !== rsaCall && nestedIn(rsaCall, x.c)).map((x) => x.c).sort((a, b) => (b.in ?? 0) - (a.in ?? 0)));
+    through = libraryLayers(rsaCall, returnedAll.filter((x) => x.c !== rsaCall && mayNest(rsaCall, x.c)).map((x) => x.c).sort((a, b) => (b.in ?? 0) - (a.in ?? 0)));
     const l = await rsaLines(rsa, rsaCall, r, when(rsaCall), alive);
     if (!l) return null;
     out.push(...l);
