@@ -33,6 +33,7 @@ import { xorEnvelope, scriptLiterals, type EnvelopeSample, type SeenPair, type X
 import { charTableOf, type CharTable } from './char-table.js';
 import { envelopeWriter, type EnvelopeWriter } from './envelope-writer.js';
 import { searchPipeline, type SearchInput, type SearchResult } from './pipeline-search.js';
+import { writtenExprs, replacesBtoa, type WrittenExpr, type WriteSpot } from './btoa-source.js';
 
 /** 一个函数在原文里的范围和它的参数个数、名字（按定义位置在页面里找函数对象用） */
 export interface FnAt { start: number; end: number; arity: number; names: string[] }
@@ -137,7 +138,11 @@ export type LocalJob =
   /** 自定义编码的信封（分段明文 → 循环密钥异或 → Base64）：这一页带这个字段的各次请求一起认，认出来再在脚本里找写入位置。stack：这次请求的调用栈经过这个脚本；seen：记录加密调用时，返回这几个值的那几次调用录到的串 */
   | { job: 'xor-lead'; samples: EnvelopeSample[]; field: string; scripts: { code: string; stack: boolean }[]; seen?: SeenPair[] }
   /** 2026-12-14 未知自定义算法第 5 步：标准的摘要、密文、XOR 信封都解释不了的字段，用这一页带它的几次请求搜一条能执行的管线（pipeline-search.ts；有时间上限，纯计算） */
-  | { job: 'pipeline-search'; input: Omit<SearchInput, 'now'> };
+  | { job: 'pipeline-search'; input: Omit<SearchInput, 'now'> }
+  /** 这几处写入写进去的值在代码里是怎么算的（btoa-source.ts）：看 Base64 那一步是不是浏览器自带的 btoa 做的 */
+  | { job: 'written-exprs'; code: string; spots: WriteSpot[]; field: string; cookie: boolean }
+  /** 这个脚本会不会把页面全局的 btoa 换成自己的 */
+  | { job: 'replaces-btoa'; code: string };
 /** xor-lead 的结果：writer.script 是传进来的 scripts 里的下标 */
 export interface XorLead { env: XorEnvelope; writer: { script: number; w: EnvelopeWriter } | null }
 
@@ -184,7 +189,7 @@ export interface DigestResult {
 export interface RelatedResult { related: RelatedWriter[][]; wanted: WantedTarget[]; globals?: string[] }
 /** field-scan 的结果。gain：还原视图比原文多得出什么（要等还原视图）；null 时 writers 是原文里的写入位置 */
 export interface FieldScan { gain: ViewGain; writers: FieldWriter[] | null }
-export type LocalResult = DigestCall[] | XorLead | FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow | SearchResult;
+export type LocalResult = DigestCall[] | XorLead | FieldScan | ViewGain | ExportStatic | Sm2SignMatch | VmInterpreterSpot[] | VmReturnChainSpot | RsaKeyDecrypt | RsaCallDecrypt | RsaKeySpot[] | Sm2KeySpot[] | Sm2KeyUse[][] | Sm2Verified | UuidSource[] | UuidGen[] | SitesResult | ChainResult | RsaVerdict | { start: number; end: number; how: 'der' | 'hex' } | ({ start: number; end: number } | null)[] | (FnAt | null)[] | CipherResult | CryptoResult | SecretSource[] | DigestResult | DecryptCandidate[] | OutsideRef[] | { steps: string[]; text: string } | null | ExportPlan | ExportReject | FieldWriter[] | RelatedResult | CryptoEntry[] | CallSearch | TextPart[] | (string[] | null)[] | (TraceFn | null)[] | { start: number; end: number }[] | (string | null)[] | ValueFlow | SearchResult | (WrittenExpr | null)[] | boolean;
 
 const traverse = (typeof _traverse === 'function' ? _traverse : (_traverse as any).default) as typeof _traverse;
 
@@ -409,6 +414,10 @@ function runJob(j: LocalJob): LocalResult {
       return relateAcrossScripts(j.scripts.map((x) => ({ label: x.label, url: x.url, ast: astOf(x.code) as any, stack: x.stack, writers: writersIn(x.code, j.field, j.header, j.cookie) })));
     case 'uuid-sources':
       return uuidSources(astOf(j.code) as any, j.code, j.offsets);
+    case 'written-exprs':
+      return writtenExprs(astOf(j.code) as any, j.code, j.spots, j.field, j.cookie);
+    case 'replaces-btoa':
+      return replacesBtoa(astOnce(j.code) as any);
     case 'uuid-named':
       return uuidGensNamed(astOnce(j.code) as any, j.code, j.names);
     case 'sm2-keys':

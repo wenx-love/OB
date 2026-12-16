@@ -51,8 +51,46 @@ export const ruleId = (origin: string, where: string, path: string): string => o
 
 /** 管线的样子：去掉说明（ev），运行时偏移不算 */
 export function pipelineShape(n: IrNode): string {
-  // unsure 只是「这一页看不出来」的记号，不改算法（2026-12-10 第 4 步：记到 btoa 把外层写法定下来的那一页，和候选规则是同一条管线）
-  return JSON.stringify(n, (k, v) => (k === 'ev' || k === 'unsure' ? undefined : k === 'runtime' ? 0 : v));
+  // unsure 只是「这一页看不出来」的记号，不改算法（2026-12-10 第 4 步：记到 btoa 把外层写法定下来的那一页，和候选规则是同一条管线）。
+  // by、utf8By 是「这一步是谁做的、怎么知道的」，也不改算法
+  return JSON.stringify(n, (k, v) => (k === 'ev' || k === 'unsure' || k === 'by' || k === 'utf8By' ? undefined : k === 'runtime' ? 0 : v));
+}
+
+type B64 = Extract<IrNode, { op: 'base64' }>;
+/** 一边按 UTF-8 写、没有依据（字都是 ASCII，先这么写的），另一边知道是 btoa、每个字符当一个字节：只是知道得多少不一样 */
+const guessed = (a: B64, b: B64): boolean => a.utf8 && !a.utf8By && !b.utf8 && b.by === 'btoa';
+/**
+ * 2026-12-16（match/12）：是不是同一条管线。和 pipelineShape 一样比，只多认一种：Base64 那一步一边知道是浏览器自带的 btoa（每个字符当一个字节），
+ * 另一边不知道、先按 UTF-8 写的。以前存的规则、代码里看不出来的那一页都是后一种，不能当成换了管线
+ */
+export function samePipeline(a: IrNode, b: IrNode): boolean {
+  if (a.op === 'base64' && b.op === 'base64') return a.url === b.url && a.pad === b.pad && (a.utf8 === b.utf8 || guessed(a, b) || guessed(b, a)) && samePipeline(a.of, b.of);
+  if (a.op === 'concat' && b.op === 'concat') return a.sep === b.sep && a.parts.length === b.parts.length && a.parts.every((p, i) => samePipeline(p, b.parts[i]));
+  if (a.op !== b.op) return false;
+  if ('of' in a && 'of' in b) return pipelineShape({ ...a, of: END } as IrNode) === pipelineShape({ ...b, of: END } as IrNode) && samePipeline(a.of, b.of);
+  return pipelineShape(a) === pipelineShape(b);
+}
+const END: IrNode = { op: 'const', value: '' };
+/**
+ * 同一条管线（samePipeline）：now 这一页的，old 以前存的。这一页没看出是 btoa、以前看出来了的，照以前的；按 UTF-8 转字节以前有依据的也留着。
+ * 返回的别的都照 now（时间的运行时偏移、这一页的说明）
+ */
+export function keepKnown(now: IrNode, old: IrNode): IrNode {
+  if (now.op === 'concat' && old.op === 'concat' && now.parts.length === old.parts.length) {
+    const parts = now.parts.map((p, i) => keepKnown(p, old.parts[i]));
+    return parts.every((p, i) => p === now.parts[i]) ? now : { ...now, parts };
+  }
+  if (!('of' in now) || !('of' in old) || now.op !== old.op) return now;
+  const of = keepKnown(now.of, old.of);
+  if (now.op === 'base64' && old.op === 'base64') {
+    const by = now.by ?? old.by;
+    const direct = guessed(now, old);
+    const utf8By = direct || !now.utf8 ? undefined : now.utf8By ?? (old.utf8 ? old.utf8By : undefined);
+    if (by === now.by && !direct && utf8By === now.utf8By && of === now.of) return now;
+    const { by: _by, utf8By: _u, ...rest } = now;
+    return { ...rest, utf8: direct ? false : now.utf8, ...(by ? { by } : {}), ...(utf8By ? { utf8By } : {}), of };
+  }
+  return of === now.of ? now : ({ ...now, of } as IrNode);
 }
 
 function stripEv(n: IrNode, allowed?: string[]): IrNode {
@@ -76,7 +114,7 @@ export const noteKey = (u: string): string => (OTHER_WAY.test(u) ? '\u0001还有
  * 搜索（pipeline-search solveTime）和拿规则跑（ruleRun 的 limit）用同一个数：搜索认作时间的，规则那边也认
  */
 export const timeSkewLimit = (unit: 'ms' | 's'): number => (unit === 's' ? 6000 : 5000);
-const sameScripts = (a: RuleScript[], b: RuleScript[]): boolean => {
+export const sameScripts = (a: RuleScript[], b: RuleScript[]): boolean => {
   // 两边都知道写入的脚本：同一地址的内容哈希要相同（地址带版本号换了也算换了）；有一边不知道时不拿它判
   if (!a.length || !b.length) return true;
   const byUrl = new Map(a.map((s) => [s.url, s.hash]));
@@ -143,7 +181,7 @@ export function applyPage(existing: SiteRule | undefined, page: PageInput): { ru
   }
   if (!existing.enabled) return { rule: existing, change: 'disabled' };
   const scriptsOk = sameScripts(existing.scripts, page.scripts);
-  const sameShape = !!page.root && pipelineShape(page.root) === pipelineShape(existing.pipeline);
+  const sameShape = !!page.root && samePipeline(page.root, existing.pipeline);
   // 存的那一版这一页还对得上：同一条管线（这一页合成出来一样）或者面板拿规则的管线跑过一遍全对上
   const ruleOk = scriptsOk && (sameShape ? passes(page.verdict) : passes(page.ruleVerdict));
   if (ruleOk) {
@@ -158,8 +196,8 @@ export function applyPage(existing: SiteRule | undefined, page: PageInput): { ru
     const rule: SiteRule = {
       ...existing, requests, pages: existing.pages + (add > 0 ? 1 : 0), unsure, status, endpoints: union(existing.endpoints, page.endpoints),
       scripts: page.scripts.length ? page.scripts : existing.scripts, updatedAt: at,
-      // 时间那一步的运行时偏移照最近一次的
-      ...(sameShape && page.root ? { pipeline: stripEv(page.root, unsure) } : {}),
+      // 时间那一步的运行时偏移照最近一次的；以前看出来的（这一步是浏览器自带的 btoa）这一页没看出来也留着
+      ...(sameShape && page.root ? { pipeline: stripEv(keepKnown(page.root, existing.pipeline), unsure) } : {}),
     };
     return { rule, change: existing.status === 'candidate' && status === 'confirmed' ? 'promoted' : 'verified' };
   }
@@ -225,8 +263,13 @@ const OPS_READ: Record<string, (n: Record<string, unknown>, child: Child) => IrN
   join: (n, c) => { const of = str(n.sep) ? c(n.of) : null; return keepUnsure(of ? { op: 'join', sep: n.sep as string, of } : null, n); },
   base64: (n, c) => {
     if (typeof n.utf8 !== 'boolean' || typeof n.url !== 'boolean' || typeof n.pad !== 'boolean' || !unsureOk(n)) return null;
+    // 2026-12-16（match/12）：by 只有浏览器自带的 btoa；utf8By 只有按 UTF-8 转字节的那一步才有
+    if ((n.by !== undefined && n.by !== 'btoa') || (n.utf8By !== undefined && (!n.utf8 || (n.utf8By !== 'code' && n.utf8By !== 'wire')))) return null;
     const of = c(n.of);
-    return of ? { op: 'base64', utf8: n.utf8, url: n.url, pad: n.pad, of, ...(n.unsure ? { unsure: [...n.unsure as string[]] } : {}) } : null;
+    return of ? {
+      op: 'base64', utf8: n.utf8, url: n.url, pad: n.pad, ...(n.by ? { by: 'btoa' as const } : {}), ...(n.utf8By ? { utf8By: n.utf8By as 'code' | 'wire' } : {}),
+      of, ...(n.unsure ? { unsure: [...n.unsure as string[]] } : {}),
+    } : null;
   },
   concat: (n, c) => {
     if (!str(n.sep) || !Array.isArray(n.parts) || !n.parts.length || n.parts.length > 64) return null;

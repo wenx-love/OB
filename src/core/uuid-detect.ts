@@ -79,7 +79,7 @@ export interface UuidSource {
 const STANDARD: UuidLayout = { length: null, dashes: [8, 13, 18, 23], version: { at: 14, digit: '4' }, variant: 19, same: [], letters: 'any', standard: true };
 const RANDOM_UUID: UuidLayout = { length: 36, dashes: [8, 13, 18, 23], version: { at: 14, digit: '4' }, variant: 19, same: [], letters: 'lower' };
 
-const keyName = (p: t.Node, computed: boolean): string | null => (!computed && t.isIdentifier(p) ? p.name : t.isStringLiteral(p) ? p.value : null);
+export const keyName = (p: t.Node, computed: boolean): string | null => (!computed && t.isIdentifier(p) ? p.name : t.isStringLiteral(p) ? p.value : null);
 const isNum = (n: t.Node | null | undefined, v?: number): n is t.NumericLiteral => !!n && t.isNumericLiteral(n) && (v === undefined || n.value === v);
 const idxOf = (m: t.Node): number | null => (t.isMemberExpression(m) && m.computed && t.isNumericLiteral(m.property) && Number.isInteger(m.property.value) ? m.property.value : null);
 const arrOf = (m: t.Node): string | null => (t.isMemberExpression(m) && t.isIdentifier(m.object) ? m.object.name : null);
@@ -277,7 +277,7 @@ function segmentsGen(fp: NodePath<t.Function>): UuidGen | null {
 }
 
 /** 函数里唯一的 return 的值（不算里面嵌套的函数）；箭头函数的表达式体也算 */
-function singleReturn(fp: NodePath<t.Function>): NodePath | null {
+export function singleReturn(fp: NodePath<t.Function>): NodePath | null {
   const body = fp.get('body') as NodePath;
   if (!body.isBlockStatement()) return body.isExpression() ? body : null;
   const rets: NodePath<t.ReturnStatement>[] = [];
@@ -350,7 +350,7 @@ const BUILTINS = new Set(['String', 'Number', 'Boolean', 'Object', 'Array', 'Dat
   'setTimeout', 'setInterval', 'fetch', 'require', 'eval', 'Function', 'Uint8Array', 'ArrayBuffer', 'TextEncoder', 'TextDecoder', 'crypto', 'window', 'self', 'globalThis', 'document', 'navigator', 'location']);
 
 /** 调用的函数：同一脚本里的声明、对象字面量里的方法；不在这段代码里的给出调用时用的名字（浏览器自带的不算） */
-function resolveCallee(p: NodePath<t.CallExpression>): { fp: NodePath<t.Function> | null; unresolved: string | null } {
+export function resolveCallee(p: NodePath<t.CallExpression>): { fp: NodePath<t.Function> | null; unresolved: string | null } {
   const c = p.node.callee;
   const prop = t.isMemberExpression(c) ? keyName(c.property, c.computed) : null;
   let fp: NodePath<t.Function> | null = null;
@@ -433,7 +433,7 @@ function traceValue(p: NodePath, steps: string[], tr: UuidTransform[], code: str
  * 变量在这里的值是哪一次赋的：只赋过一次值的（初始值、或唯一的一次 =），照原来的做法；
  * 赋过几次的（var 重复声明、几处 =）用 reachingDef，定不了时 null
  */
-function valueOf(id: NodePath<t.Identifier>): NodePath | null {
+export function valueOf(id: NodePath<t.Identifier>): NodePath | null {
   const b = id.scope.getBinding(id.node.name);
   if (!b || b.kind === 'param' || b.kind === 'module' || !b.path.isVariableDeclarator()) return null;
   const vals: NodePath[] = [];

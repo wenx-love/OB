@@ -42,7 +42,7 @@ function replaceNode(n: IrNode, from: IrNode, to: IrNode): IrNode {
  * Base64 写法那两条没定的说明（标准还是 URL 写法、带不带 =）：btoa 只定这两条。合成（algorithm-synthesis.ts）写的是「外层 Base64 …」，
  * 搜管线（pipeline-search.ts）写的是「Base64 …」。2026-12-14 f3 复核：原来把这一步的说明整个去掉，别的没定的也跟着没了
  */
-const B64_NOTE = /Base64 是标准写法|Base64 带不带 =/;
+export const B64_NOTE = /Base64 是标准写法|Base64 带不带 =/;
 
 function base64Nodes(n: IrNode, out: Extract<IrNode, { op: 'base64' }>[] = []): Extract<IrNode, { op: 'base64' }>[] {
   if (n.op === 'base64') out.push(n);
@@ -84,12 +84,39 @@ export function settleByBtoa(root: IrNode, samples: IrSample[], clocks: (number 
     // 只去掉写法那两条，别的没定的照旧留着
     const left = (b.unsure ?? []).filter((x) => !B64_NOTE.test(x));
     const { unsure: _drop, ...rest } = b;
-    const fixed: IrNode = { ...rest, ...(left.length ? { unsure: left } : {}), url: false, pad: true, ev: '页面把这一步的字节交给了浏览器自带的 btoa（标准写法：+ /，补 =）' };
+    const fixed: IrNode = { ...rest, ...(left.length ? { unsure: left } : {}), url: false, pad: true, by: 'btoa', ev: '页面把这一步的字节交给了浏览器自带的 btoa（标准写法：+ /，补 =）' };
     out = replaceNode(out, b, fixed);
     steps++;
     seen.forEach((i) => hit.add(i));
   }
   return steps ? { root: out, steps, samples: [...hit].sort((a, b) => a - b) } : null;
+}
+
+/**
+ * 2026-12-16 用户（match/12）：「如果……记录加密调用时已经通过 btoa 钩子确认，请在规则步骤或证据中写出『浏览器自带 btoa』」。
+ * 上面的 settleByBtoa 只管写法没定的那几步；这里给每一步 Base64 记下看得出来的两件事（写法、算出来的值都不变）：
+ *   - by：某个请求的这一步按管线算出的字节正好是交给浏览器自带 btoa 的实参，这一步就是它做的（写法本来就定了的也记）；
+ *   - utf8By：有请求的这一步里有不是 ASCII 的字、按 UTF-8 转的字节逐字对得上（管线要已经逐字核对过），按 UTF-8 转就有了依据。
+ * 一处都看不出时原样返回
+ */
+export function markSeen(root: IrNode, samples: IrSample[], clocks: (number | undefined)[], btoaArgs: string[]): IrNode {
+  const given = new Set(btoaArgs.filter((a) => a.length > 0));
+  const traces = samples.map((s, i) => runPipeline(root, s, { clock: clocks[i] })).flatMap((r) => ('error' in r ? [] : [r.trace]));
+  let out = root;
+  // 里面的步骤在外面的前面：换掉里面的以后，外面那一步是新的节点，按原来的位置找
+  const walk = (n: IrNode): IrNode => {
+    let x: IrNode = n;
+    if (n.op === 'concat') { const parts = n.parts.map(walk); if (parts.some((p, i) => p !== n.parts[i])) x = { ...n, parts }; }
+    else if ('of' in n) { const of = walk(n.of); if (of !== n.of) x = { ...n, of } as IrNode; }
+    if (n.op !== 'base64' || x.op !== 'base64') return x;
+    const ins = traces.map((t) => t.get(n.of)).filter((v): v is string => v !== undefined);
+    const called = !n.by && given.size > 0 && ins.some((v) => { const b = latin1(v, n.utf8); return !!b && given.has(b); });
+    const wire = n.utf8 && !n.utf8By && ins.some((v) => /[^\x00-\x7f]/.test(v));
+    if (!called && !wire) return x;
+    return { ...x, ...(called ? { by: 'btoa' as const, ev: '记录到页面把这一步的字节交给了浏览器自带的 btoa' } : {}), ...(wire ? { utf8By: 'wire' as const } : {}) };
+  };
+  if (traces.length) out = walk(root);
+  return out;
 }
 
 /**

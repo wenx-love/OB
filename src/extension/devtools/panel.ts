@@ -55,16 +55,17 @@ import { subtleMatch, type SubtleHit } from '../../core/subtle-match.js';
 import { bytesForms, BINARY_OUTPUT } from '../../core/crypto-calls.js';
 import { standardReproCode, reproName, classifyMissing, nodeReproFile, iv8ReproFile, libraryCallOf, libraryCallCode, recordedReturn } from '../../core/repro-code.js';
 import type { SelectionRequest } from '../../core/selection-eval.js';
-import { verifyPipeline, stepsOf, stepText, type IrNode, type IrSample, type IrVerdict } from '../../core/algorithm-ir.js';
+import { verifyPipeline, stepsOf, stepLines, type IrNode, type IrSample, type IrVerdict } from '../../core/algorithm-ir.js';
 import { pageFromSearch, ruleLiterals, ruleVariants, worthSearchAgain, searchBudgetMs, type DigestVariant, type SearchResult } from '../../core/pipeline-search.js';
 import { envelopePipeline } from '../../core/algorithm-synthesis.js';
 import { buildEvidenceCase, type CaseLineIn, type CasePipelineIn, type CaseRequestIn } from '../../core/evidence-case.js';
 import { devBrief } from '../../core/dev-brief.js';
-import { settleByBtoa, settleRuleByBtoa } from '../../core/btoa-settle.js';
+import { settleByBtoa, settleRuleByBtoa, markSeen } from '../../core/btoa-settle.js';
+import { settleByCode, mayReplaceBtoa, type WrittenExpr } from '../../core/btoa-source.js';
 import { pythonCode, fetchCode, copyHeaders, type CopyRequestIn } from '../../core/request-code.js';
 import { pipelineFromCall, pipelineFromMatch, pipelineFormula, type DigestStd } from '../../core/digest-pipeline.js';
 import type { DigestCall } from '../../core/digest-inputs.js';
-import { applyPage, findRule, parseRules, pipelineShape, putRule, rollback, scriptHash, setEnabled, ruleRun, type PageInput, type RuleRun, type RuleScript, type SiteRule } from '../../core/site-rules.js';
+import { applyPage, findRule, keepKnown, parseRules, putRule, rollback, samePipeline, sameScripts, scriptHash, setEnabled, ruleRun, type PageInput, type RuleRun, type RuleScript, type SiteRule } from '../../core/site-rules.js';
 import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, wasmCallGraph, dataHasText, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
 import { envelopeMaybe, envelopeText, seenText, type XorEnvelope, type EnvelopeSample, type EnvelopeRole, type HiddenString, type SeenPair, type SeenText } from '../../core/xor-envelope.js';
@@ -4528,7 +4529,7 @@ function uuidLines(g: UuidGen, s: UuidSource, layout: UuidLayout, at: UuidAt, n:
 /**
  * 来源没能直接确定的：用请求里的值在本地重算摘要、当密文在本地解；都核对不出来就写「不确定」和查过什么（origin 是 fieldOriginLines 的结果）
  */
-async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: { sc: Script; restored: boolean; code: string; writers: FieldWriter[] }[], origin: FieldOrigin, recorded: RecordedVerdict | null, alive: () => boolean, progress: (text: string) => void, why: HTMLElement[] = [], wasm: WasmLead | null = null): Promise<HTMLElement[] | null> {
+async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: { sc: Script; restored: boolean; code: string; writers: FieldWriter[] }[], origin: FieldOrigin, recorded: RecordedVerdict | null, alive: () => boolean, progress: (text: string) => void, why: HTMLElement[] = [], wasm: WasmLead | null = null, found: FoundWriter[] = []): Promise<HTMLElement[] | null> {
   const out: HTMLElement[] = [...origin.lines];
   const v = f.value;
   const shape = valueShape(v);
@@ -4675,16 +4676,22 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   const smp = fieldSamples(r, f);
   if (smp.length >= 2) progress('正在核对「' + f.path + '」的加密方式：用这一页带它的 ' + smp.length + ' 个请求搜算法的步骤…');
   // 2026-12-14（match/1）：认出的、常量改过的摘要也交给搜索（摘要那一步按改过的常量试）
-  const sl = await searchLeadFor(f, smp, [...salts.map((x) => x.text), ...numLits], { findings: modified.map((x) => x.f) });
+  let sl = await searchLeadFor(f, smp, [...salts.map((x) => x.text), ...numLits], { findings: modified.map((x) => x.f) });
   if (!alive()) return null;
-  const sw = sl && !sl.verdict.unknown && sl.verdict.exact === sl.verdict.n ? searchLeadLines(r, f, sl, prepared.filter((p) => p.writers.length).slice(0, 3).map((p) => ({ url: p.sc.url, hash: scriptHash(p.sc.source) }))) : null;
+  // 2026-12-16 用户（match/12）：管线是从值里搜出来的，看不出 Base64 是谁转的；写它的代码里就是 btoa(…) 的标出来
+  if (sl && !sl.verdict.unknown && sl.verdict.exact === sl.verdict.n) {
+    const seen = await btoaInCode(sl, f, found, prepared, alive);
+    if (!alive()) return null;
+    if (seen) sl = leadWith(sl, seen);
+  }
+  const sw = sl && !sl.verdict.unknown && sl.verdict.exact === sl.verdict.n ? searchLeadLines(r, f, sl, writerScripts(prepared)) : null;
   if (sw?.settled) return [...out, ...sw.lines];
   // ⑥ 都核对不出来：写不确定；why：看得出原因的（在 JSVMP 解释器里算的），和下面的原因一样不显示（见 whyUnsure）
   const reasons = why.map(whyUnsure);
   if (sw) out.push(...sw.lines, ...reasons);
   else {
     const head = provHead('warn', '加密方式', '不确定');
-    if (sl) pipelineOfHead.set(head, casePipeOf(sl.root, sl.verdict, false));
+    if (sl) pipelineOfHead.set(head, casePipeOf(sl, sl.verdict, false));
     out.push(head, ...reasons);
   }
   // 2026-12-08 用户（birdreport 的 sign）：请求体是 RSA 公钥密文、没有明文时写明核对不了的原因
@@ -8088,20 +8095,17 @@ async function digestPipe(r: NetworkRequestInfo, f: WireField, std: DigestStd, p
     const vals = [...new Set(fieldsUsed)].map((n) => n + ' = ' + JSON.stringify([...first.query, ...first.body].find((q) => q.name === n)?.value ?? ''));
     if (vals.length) inputs.push(provLine('info', '其中 ' + vals.join('、') + '（这次请求里的值）'));
   }
-  const steps = stepsOf(root);
-  const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
+  const st = stepLines(root, samples);
   const pipe: HTMLElement[] = [];
-  if (analyzed(v)) pipe.push(provHead('ok', '管线', steps.length + ' 步；这一页 ' + v.n + ' 个请求按它算出的值和线上的逐字相同'));
+  if (analyzed(v)) pipe.push(provHead('ok', '管线', st.steps.length + ' 步；这一页 ' + v.n + ' 个请求按它算出的值和线上的逐字相同'));
   // 没定的原因只剩请求不到 3 个（2026-12-15：这一页看不出来的写法不再算，见 analyzed）
-  else pipe.push(provHead('info', '管线', steps.length + ' 步；这一页 ' + v.n + ' 个请求都对上了', { hint: (v.n < 3 ? '要 3 个以上的请求' : '有认不出的一段') + '。翻页、换条件，让页面多发几个带这个字段的请求，再点这个字段' }));
-  const box = paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)));
-  Array.from(box.children).forEach((row, i) => { const ev = steps[i]?.ev; if (ev) (row as HTMLElement).title = ev; });
-  pipe.push(box);
+  else pipe.push(provHead('info', '管线', st.steps.length + ' 步；这一页 ' + v.n + ' 个请求都对上了', { hint: (v.n < 3 ? '要 3 个以上的请求' : '有认不出的一段') + '。翻页、换条件，让页面多发几个带这个字段的请求，再点这个字段' }));
+  pipe.push(stepsBox(st));
   const rl = ruleLines(f, r, { root, verdict: v, samples, scripts: code ? [{ url: code.p.sc.url, hash: scriptHash(code.p.sc.source) }] : [] });
   if (rl.head) pipe[0] = rl.head;
   pipe.push(...rl.lines);
   const settledByRule = !!rl.head;
-  pipelineOfHead.set(pipe[0], { steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: v.n, exact: v.exact, unknown: v.unknown, unsure: settledByRule || analyzed(v) ? [] : v.unsure, confirmed: analyzed(v) || settledByRule });
+  pipelineOfHead.set(pipe[0], { steps: st.lines, n: v.n, exact: v.exact, unknown: v.unknown, unsure: settledByRule || analyzed(v) ? [] : v.unsure, confirmed: analyzed(v) || settledByRule });
   return { formula, inputs, pipe, placed: code ? code.call.parts.filter((x) => x.kind === 'lit').map((x) => (x as { text: string }).text) : [] };
 }
 function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): HTMLElement[] {
@@ -8114,10 +8118,11 @@ function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): 
   if (!p0) return [];
   // 2026-12-10 第 4 步：Base64 的写法这一页的值看不出来时，看记录加密调用记到的、交给浏览器自带 btoa 的串
   const st = settleByBtoa(p0.root, samples, p0.clocks, btoaArgs());
-  const p = st ? { ...p0, root: st.root } : p0;
+  const p = { ...p0, root: markSeen(st?.root ?? p0.root, samples, p0.clocks, btoaArgs()) };
   const v = verifyPipeline(p.root, samples, { clock: (_, i) => p.clocks[i], expect: (_, i) => p.expect[i] });
-  const steps = stepsOf(p.root);
-  const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
+  // 2026-12-10 第 3 步：站点规则（本机）。核对过的存起来，以后打开接着核对、累积；存的那一版对不上的照实写
+  const rl = ruleLines(f, r, { root: p.root, verdict: v, samples, scripts: lead.sc ? [{ url: lead.sc.url, hash: scriptHash(lead.sc.source) }] : [] });
+  const { steps, no, lines } = stepLines(knownBy(rl.rule, p.root, v), samples, (_, i) => p.clocks[i]);
   const out: HTMLElement[] = [];
   if (v.unknown) out.push(provHead('warn', '管线', '有认不出的一段，还不能执行'));
   else if (analyzed(v)) out.push(provHead('ok', '管线', steps.length + ' 步；这一页 ' + v.n + ' 个请求按它算出的值和线上的逐字相同'));
@@ -8129,21 +8134,17 @@ function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): 
     const f0 = v.fails[0];
     out.push(provHead('warn', '管线', '这一页 ' + v.n + ' 个请求里 ' + (v.n - v.exact) + ' 个算出的值和线上的不一样' + (f0.at ? '：第 ' + no.get(f0.at) + ' 步对不上' : '')));
   }
-  const box = paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)));
-  Array.from(box.children).forEach((row, i) => { const ev = steps[i]?.ev; if (ev) (row as HTMLElement).title = ev; });
-  out.push(box);
+  out.push(stepsBox({ steps, lines }));
   const pl = primLine(r);
   if (pl) out.push(pl);
   // Base64 的写法还没定：记录加密调用时也盯浏览器自带的 btoa（2026-12-15：不再单为它给记录的入口，这一页分不出的地方不写，见 analyzed）
   if (!st && v.unsure.some((u) => /Base64/.test(u))) btoaWanted = f.field;
-  // 2026-12-10 第 3 步：站点规则（本机）。核对过的存起来，以后打开接着核对、累积；存的那一版对不上的照实写
-  const rl = ruleLines(f, r, { root: p.root, verdict: v, samples, scripts: lead.sc ? [{ url: lead.sc.url, hash: scriptHash(lead.sc.source) }] : [] });
   if (rl.head) out[0] = rl.head;
   out.push(...rl.lines);
   const settledByRule = !!rl.head;
   const f0 = v.fails[0];
   pipelineOfHead.set(out[0], {
-    steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: v.n, exact: v.exact, unknown: v.unknown, unsure: settledByRule || analyzed(v) ? [] : v.unsure, confirmed: analyzed(v) || settledByRule,
+    steps: lines, n: v.n, exact: v.exact, unknown: v.unknown, unsure: settledByRule || analyzed(v) ? [] : v.unsure, confirmed: analyzed(v) || settledByRule,
     ...(f0 ? { firstFail: { sample: f0.sample + 1, step: f0.at ? no.get(f0.at) ?? null : null } } : {}),
   });
   return out;
@@ -8211,7 +8212,7 @@ function ruleLines(f: WireField, r: NetworkRequestInfo, page: RulePage): { head?
   // 存的那一版和这一页合成的不一样（或者这一页合成不出）：用存的跑一遍——用规则里的密钥把值解开、取出时间那一段推回这一页的运行时偏移
   let run: RuleRun | undefined;
   let ruleVerdict: ReturnType<typeof verifyPipeline> | undefined;
-  if (existing?.enabled && (!page.root || pipelineShape(existing.pipeline) !== pipelineShape(page.root))) {
+  if (existing?.enabled && (!page.root || !samePipeline(existing.pipeline, page.root))) {
     run = ruleRun(existing.pipeline, samples);
     const rv = verifyPipeline(run.root, samples, { clock: (_, i) => run!.clocks[i] });
     // 各请求推出的偏移差得比 limit 还多（毫秒的 5 秒、秒的 6 秒，和搜索认时间时一样）：时间那一步对不上这一页（规则的时间写法不对）
@@ -8272,7 +8273,7 @@ function ruleLines(f: WireField, r: NetworkRequestInfo, page: RulePage): { head?
  * 2026-12-10 第 3 步：这一页合成不出管线（例如只有一个请求、反推不出密钥）、本机有这个站点这个字段的规则：直接用规则。
  * ok：这一页的请求按规则算出的值和线上的逐字相同（写出加密方式、管线、规则）；不 ok：只写规则那一行（照实写对不上），接着走原来的分析
  */
-async function ruleOnlyLines(r: NetworkRequestInfo, f: WireField, alive: () => boolean = () => true): Promise<{ ok: boolean; lines: HTMLElement[] } | null> {
+async function ruleOnlyLines(r: NetworkRequestInfo, f: WireField, alive: () => boolean = () => true): Promise<{ ok: boolean; lines: HTMLElement[]; shown?: RuleShown } | null> {
   let origin = '';
   try { origin = new URL(r.url).origin; } catch { return null; }
   const rule0 = findRule(siteRules, origin, f.where, f.path);
@@ -8299,20 +8300,26 @@ async function ruleOnlyLines(r: NetworkRequestInfo, f: WireField, alive: () => b
     const pg = sl ? pageFromSearch(rule0, sl) : null;
     if (pg) page = { ...pg, samples, scripts: [] };
   }
+  // 2026-12-16（match/12）：写法早就定了的规则，这一页记录到了那次 btoa：也当成这一页的管线，记进规则
+  if (!page.root) {
+    const run = ruleRun(rule0.pipeline, samples), root = markSeen(run.root, samples, run.clocks, btoaArgs());
+    const v = root !== run.root && run.skew <= run.limit ? verifyPipeline(root, samples, { clock: (_, i) => run.clocks[i] }) : null;
+    if (v && !v.unknown && v.exact === v.n) page = { root, verdict: v, samples, scripts: [] };
+  }
   const rl = ruleLines(f, r, page);
   // 规则跑过一遍的（这一页没有定下来的管线，或者定下来的和规则不是同一条）照规则的写；否则照定下来的写
-  const root = rl.run?.root ?? page.root, rv = rl.ruleVerdict ?? page.verdict, rule = rl.rule;
-  if (!rv || !root || !rule) return null;
+  const root0 = rl.run?.root ?? page.root, rv = rl.ruleVerdict ?? page.verdict, rule = rl.rule;
+  if (!rv || !root0 || !rule) return null;
   if (rv.exact !== rv.n || rv.unknown) return { ok: false, lines: rl.lines };
-  const steps = stepsOf(root);
-  const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
+  const p: Piped = { root: knownBy(rule, root0, rv), samples, clocks: (rl.run ?? ruleRun(rule.pipeline, samples)).clocks };
+  const st = stepLines(p.root, samples, (_, i) => p.clocks[i]);
   // 2026-12-15 用户：「能分析出来就不要写不确定」：候选规则（存的时候 3 个以上请求逐字对上，只是有这一页分不出的地方）也照定了的写
   const cand = rule.status === 'candidate';
-  const head = provHead('ok', '加密方式', '按本机存的规则（第 ' + rule.version + ' 版）算：' + steps.length + ' 步，这一页 ' + rv.n + ' 个请求算出的值和线上的逐字相同');
-  pipelineOfHead.set(head, { steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: rv.n, exact: rv.exact, unknown: false, unsure: [], confirmed: true });
+  const head = provHead('ok', '加密方式', '按本机存的规则（第 ' + rule.version + ' 版）算：' + st.steps.length + ' 步，这一页 ' + rv.n + ' 个请求算出的值和线上的逐字相同');
+  pipelineOfHead.set(head, { steps: st.lines, n: rv.n, exact: rv.exact, unknown: false, unsure: [], confirmed: true });
   // 2026-12-15：这些值都是按规则逐字算出来的（「同一字段有不止一种长度」那句看它，见 showFieldProvenance）
   explained.set(head, new Set(samples.map((s) => s.value)));
-  const lines: HTMLElement[] = [head, paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)))];
+  const box = stepsBox(st), lines: HTMLElement[] = [head, box];
   const pl = primLine(r);
   if (pl) lines.push(pl);
   // 规则里 Base64 的写法还没定：记录加密调用时也盯浏览器自带的 btoa（同 pipelineLines）。写这个字段的函数这一页没找（没有合成），
@@ -8321,7 +8328,86 @@ async function ruleOnlyLines(r: NetworkRequestInfo, f: WireField, alive: () => b
     btoaWanted = f.field;
     if (traceSeedsFor && traceSeedsFor.field !== f.field) traceSeedsFor = null;
   }
-  return { ok: true, lines: [...lines, ...rl.lines] };
+  return { ok: true, lines: [...lines, ...rl.lines], shown: { p, head, box } };
+}
+
+// ── 2026-12-16 Base64 那一步是不是浏览器自带的 btoa 做的（core/btoa-source.ts、core/btoa-settle.ts） ──
+/** 一条管线和它核对过的请求（clocks：和 verifyPipeline 用的一样） */
+interface Piped { root: IrNode; samples: IrSample[]; clocks: (number | undefined)[] }
+/** 按规则写出来的步骤：找到写入位置以后再从代码里看一遍、改写用 */
+interface RuleShown { p: Piped; head: HTMLElement; box: HTMLElement }
+/** 找到的一处写入，排好了先后的（showFieldProvenance）。rec：算出这个值的那次加密调用经过这一处写入（line），或发生在它所在的函数执行期间（fn） */
+interface FoundWriter { sc: Script; scriptId: string; w: RelatedWriter; restored: boolean; offStack: boolean; pausedIn?: boolean; rec?: 'line' | 'fn' }
+/** 步骤写进一个框；鼠标停在一步上看它是怎么知道的 */
+function stepsBox(st: { steps: IrNode[]; lines: string[] }): HTMLElement {
+  const box = paramBox(st.lines);
+  Array.from(box.children).forEach((row, i) => { const ev = st.steps[i]?.ev; if (ev) (row as HTMLElement).title = ev; });
+  return box;
+}
+/** 全都对上的、和规则是同一条的：这一页没看出来、规则里以前看出来了的（这一步是浏览器自带的 btoa）照规则的写 */
+const knownBy = (rule: SiteRule | undefined, root: IrNode, v: IrVerdict): IrNode => (rule && !v.unknown && v.exact === v.n && samePipeline(root, rule.pipeline) ? keepKnown(root, rule.pipeline) : root);
+/** 写这个字段的脚本（最多 3 个），和它内容的哈希 */
+const writerScripts = (prepared: { sc: Script; writers: FieldWriter[] }[]): RuleScript[] => prepared.filter((p) => p.writers.length).slice(0, 3).map((p) => ({ url: p.sc.url, hash: scriptHash(p.sc.source) }));
+/** 页面有没有把全局的 btoa 换成自己的函数（记录时看到的，或者脚本里写着的）：换掉了的不能说是浏览器自带的。看不了的脚本当成换了 */
+const btoaSwaps = new WeakMap<Script, boolean>();
+async function btoaReplaced(alive: () => boolean): Promise<boolean> {
+  if (nativeCalls.some((c) => c.what === 'btoa' && c.kind === 'hook') || primCalls.some((c) => c.what === 'btoa' && c.note === 'hook')) return true;
+  for (const sc of [...scripts, ...(rtStatus === 'connected' ? unlistedScripts(true) : [])]) {
+    let yes = btoaSwaps.get(sc);
+    if (yes === undefined) {
+      yes = mayReplaceBtoa(sc.source) && (sc.source.length > 3_000_000 || ((await localTry<boolean>({ job: 'replaces-btoa', code: sc.source }, 'field', '核对加密方式：分析 ' + scriptLabel(sc) + ' 出错')) ?? true));
+      if (!alive()) return true;
+      btoaSwaps.set(sc, yes);
+    }
+    if (yes) return true;
+  }
+  return false;
+}
+/**
+ * 2026-12-16 用户（猿人学 match/12，第 38 行 m: btoa("yuanrenxue" + page)）：「如果这一步实际由浏览器原生 btoa 完成……请在规则步骤或证据中写出
+ * 『浏览器自带 btoa』，不要把它完全抹成通用 Base64」。管线（已经逐字对上的）里有 Base64 时，按排好的先后看写这个字段的代码：就是 btoa(…) 算的，
+ * 返回标好的管线。这次的值是它写的就算；定不了是不是它写的，要写死的字（4 个以上）和各次的值都对得上，同一档里又没有别的写法。看不出来的：null
+ */
+async function btoaInCode(p: Piped, f: WireField, found: FoundWriter[], prepared: { sc: Script; code: string }[], alive: () => boolean): Promise<IrNode | null> {
+  if (!stepsOf(p.root).some((n) => n.op === 'base64')) return null;
+  const near = found.slice(0, 12), exprs = new Map<Script, (WrittenExpr | null)[]>();
+  let hit: { root: IrNode; role: RelatedWriter['role'] } | null = null;
+  for (const x of near) {
+    const code = prepared.find((y) => y.sc === x.sc)?.code ?? x.sc.source, mine = near.filter((y) => y.sc === x.sc);
+    let list = exprs.get(x.sc);
+    if (!list) {
+      list = (await localTry<(WrittenExpr | null)[]>({ job: 'written-exprs', code, spots: mine.map((y) => ({ start: y.w.start, end: y.w.end })), field: f.field, cookie: f.where === 'cookie' }, 'field', '字段溯源：分析 ' + scriptLabel(x.sc) + ' 出错')) ?? [];
+      if (!alive()) return null;
+      exprs.set(x.sc, list);
+    }
+    const e = list[mine.indexOf(x)], got = e ? settleByCode(p.root, p.samples, p.clocks, e, (at) => codeSpot(x.sc, code, at, x.restored).text) : null;
+    const sure = x.rec === 'line' || x.w.role === 'last' || x.w.role === 'on-stack' || (x.w.role === 'called-before' && !!x.w.certain);
+    if (got === 'other') { if (!hit || hit.role === x.w.role) return null; continue; }
+    if (got && (sure || got.lits >= 4)) hit ??= { root: got.root, role: x.w.role };
+    if (hit && sure) break;
+  }
+  return hit && !(await btoaReplaced(alive)) && alive() ? hit.root : null;
+}
+/**
+ * 按规则写出来的步骤：写它的代码找到了，再从代码里看一遍，看出来的改写上面的步骤、记进规则（以前存的规则里没有这一项，用户机器上的多半就是这种）。
+ * 写它的脚本换过了、代码里又看不出来的：以前看出来的不算了
+ */
+async function ruleStepsByCode(shown: RuleShown, r: NetworkRequestInfo, f: WireField, found: FoundWriter[], prepared: { sc: Script; code: string; writers: FieldWriter[] }[], alive: () => boolean): Promise<void> {
+  const { p, head, box } = shown;
+  let root = await btoaInCode(p, f, found, prepared, alive);
+  if (!alive()) return;
+  if (root) ruleLines(f, r, { root, verdict: verifyPipeline(root, p.samples, { clock: (_, i) => p.clocks[i] }), samples: p.samples, scripts: [] });
+  else {
+    const rule = findRule(siteRules, new URL(r.url).origin, f.where, f.path), now = writerScripts(prepared);
+    if (!rule?.enabled || sameScripts(rule.scripts, now) || !stepsOf(p.root).some((n) => n.op === 'base64' && n.by)) return;
+    const plain = (n: IrNode): IrNode => JSON.parse(JSON.stringify(n, (k, v) => (k === 'by' ? undefined : v))) as IrNode;
+    root = plain(p.root);
+    siteRules = putRule(siteRules, { ...rule, pipeline: plain(rule.pipeline) });
+    saveRules();
+  }
+  const st = stepLines(root, p.samples, (_, i) => p.clocks[i]), pipe = pipelineOfHead.get(head);
+  box.replaceChildren(...Array.from(stepsBox(st).children));
+  if (pipe) pipe.steps = st.lines;
 }
 
 /** 管线那一行 → 它的步骤和验证结果（证据包用） */
@@ -8364,15 +8450,18 @@ async function searchLeadFor(f: WireField, given: IrSample[], consts: string[], 
   if (!res) return null;
   // Worker 送回来的是副本：这里再核对一遍（步骤编号、对不上的那一步按这里的节点）
   const verdict = verifyPipeline(res.root, samples, { clock: (_, i) => res.clocks[i] });
-  return { root: res.root, clocks: res.clocks, verdict, samples, cut: res.cut };
+  const sl: SearchLead = { root: res.root, clocks: res.clocks, verdict, samples, cut: res.cut };
+  // 2026-12-16（match/12）：全都对上的，记录加密调用时记到的 btoa 标在它做的那一步上
+  return verdict.unknown || verdict.exact !== verdict.n ? sl : leadWith(sl, markSeen(sl.root, samples, sl.clocks, btoaArgs()));
 }
+/** 换成标过的管线（算法没变，只是多知道了一些），重新核对一遍 */
+const leadWith = (sl: SearchLead, root: IrNode): SearchLead => (root === sl.root ? sl : { ...sl, root, verdict: verifyPipeline(root, sl.samples, { clock: (_, i) => sl.clocks[i] }) });
 /** 证据包、简报里的管线：步骤、核对的结果 */
-function casePipeOf(root: IrNode, v: IrVerdict, settled: boolean): CasePipelineIn {
-  const steps = stepsOf(root);
-  const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
+function casePipeOf(p: Piped, v: IrVerdict, settled: boolean): CasePipelineIn {
+  const { no, lines } = stepLines(p.root, p.samples, (_, i) => p.clocks[i]);
   const f0 = v.fails[0];
   return {
-    steps: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)), n: v.n, exact: v.exact, unknown: v.unknown, unsure: settled ? [] : v.unsure, confirmed: settled,
+    steps: lines, n: v.n, exact: v.exact, unknown: v.unknown, unsure: settled ? [] : v.unsure, confirmed: settled,
     ...(f0 ? { firstFail: { sample: f0.sample + 1, step: f0.at ? no.get(f0.at) ?? null : null } } : {}),
   };
 }
@@ -8383,23 +8472,21 @@ function casePipeOf(root: IrNode, v: IrVerdict, settled: boolean): CasePipelineI
  * Base64 的写法没定时，记录加密调用也盯浏览器自带的 btoa（入口由调用的地方给）
  */
 function searchLeadLines(r: NetworkRequestInfo, f: WireField, sl: SearchLead, scripts: RuleScript[]): { lines: HTMLElement[]; settled: boolean } {
-  const { root, verdict: v, samples } = sl;
-  const steps = stepsOf(root);
-  const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
-  const rl = ruleLines(f, r, { root, verdict: v, samples, scripts });
+  const { verdict: v, samples } = sl;
+  const rl = ruleLines(f, r, { root: sl.root, verdict: v, samples, scripts });
+  const p: Piped = { root: knownBy(rl.rule, sl.root, v), samples, clocks: sl.clocks };
+  const st = stepLines(p.root, samples, (_, i) => p.clocks[i]);
   const settled = analyzed(v) || !!rl.head;
   let head: HTMLElement;
-  if (settled) head = provHead('ok', '加密方式', '按下面 ' + steps.length + ' 步算：这一页 ' + v.n + ' 个请求算出的值和线上的逐字相同');
+  if (settled) head = provHead('ok', '加密方式', '按下面 ' + st.steps.length + ' 步算：这一页 ' + v.n + ' 个请求算出的值和线上的逐字相同');
   else {
     // 调用前已经是全都逐字对上、没有认不出的：没定只会是请求不到 3 个
     head = provHead('warn', '加密方式', '不确定', { hint: '让页面多发几个带这个字段的请求，再点这个字段', tip: '这一页 ' + v.n + ' 个请求按下面的步骤算都和线上的逐字相同；要 3 个以上的请求。翻页、换条件、换个接口都会再发' });
     if (v.unsure.some((u) => B64_STYLE.test(u))) btoaWanted = f.field;
   }
-  pipelineOfHead.set(head, casePipeOf(root, v, settled));
+  pipelineOfHead.set(head, casePipeOf(p, v, settled));
   if (!v.unknown && v.exact === v.n) explained.set(head, new Set(samples.map((s) => s.value)));
-  const box = paramBox(steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no)));
-  Array.from(box.children).forEach((row, i) => { const ev = steps[i]?.ev; if (ev) (row as HTMLElement).title = ev; });
-  const lines: HTMLElement[] = [head, box];
+  const lines: HTMLElement[] = [head, stepsBox(st)];
   const pl = primLine(r);
   if (pl) lines.push(pl);
   lines.push(...rl.lines);
@@ -8770,6 +8857,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   if (origin.final) { out.replaceChildren(...lines); return; }
   /** 本机存的规则定下的加密方式那几行（这一页的请求按规则算出的值和线上的逐字相同）；没有用规则时 null */
   let byRule: HTMLElement[] | null = null;
+  let ruleShown: RuleShown | undefined;
   // 2026-12-07 七麦 analysis：「分段明文 → 循环密钥异或 → Base64」这一类认出来了：算法、明文各段、写入位置、输入都写出来，
   // 不再试标准的摘要、密文（用户：「检测到 @# 结构后直接走自定义编码规则……不要 27055 种组合乱撞」）
   if (!origin.settled) {
@@ -8795,7 +8883,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     // 现在当作定下来的加密方式（写在加密位置前面），下面照常写记录到的加密位置、找写入位置，和按这一页的请求算出来时一样
     const ro = await ruleOnlyLines(r, f, () => seq === provSeq);
     if (seq !== provSeq) return;
-    if (ro?.ok) { byRule = ro.lines; lines.push(...ro.lines); out.replaceChildren(...lines); }
+    if (ro?.ok) { byRule = ro.lines; ruleShown = ro.shown; lines.push(...ro.lines); out.replaceChildren(...lines); }
     else if (ro) lines.push(...ro.lines);
   }
   // 记录到的加密调用里有算出这个值的：马上写出来（加密位置、能重算的连算法一起），不用等找写入位置
@@ -9113,7 +9201,7 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   if (seq !== provSeq) return;
   const verdictPending = settledEarly ? null : provLine('info', '正在核对「' + f.path + '」的加密方式…');
   if (verdictPending) lines.splice(verdictAt, 0, verdictPending);
-  const found: { sc: Script; scriptId: string; w: RelatedWriter; restored: boolean; offStack: boolean; pausedIn?: boolean; rec?: 'line' | 'fn' }[] = [];
+  const found: FoundWriter[] = [];
   prepared.forEach((p, i) => {
     for (const w of res.related[i]) {
       // 断点停在过这个函数里（所在函数里最内层的那一个）：这次页面加载里、发这次请求之前，它执行过
@@ -9236,9 +9324,11 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   }
   if (found.length > 40) lines.push(provLine('info', '……共 ' + found.length + ' 处，只列前 40 处'));
   out.replaceChildren(...lines);
+  // 2026-12-16（match/12）：加密方式是按规则写的：写它的代码找到了，Base64 是不是浏览器自带的 btoa 做的再看一遍
+  if (ruleShown) await ruleStepsByCode(ruleShown, r, f, found, prepared, () => seq === provSeq);
   // 写入位置已经显示出来；加密方式核对完再填到值的下面
   if (!verdictPending) return;
-  const verdict = await fieldVerdictLines(r, f, prepared, origin, recorded, () => seq === provSeq, (text) => { if (seq === provSeq) verdictPending.textContent = text; }, nat?.why ?? [], wasm);
+  const verdict = await fieldVerdictLines(r, f, prepared, origin, recorded, () => seq === provSeq, (text) => { if (seq === provSeq) verdictPending.textContent = text; }, nat?.why ?? [], wasm, found);
   if (seq !== provSeq || !verdict) return;
   verdictPending.replaceWith(...verdict);
   // 2026-12-16 用户（写在截图的值旁边）：「如果不变而且分析不出来是什么加密就变成绿色」：三次都没变过、加密方式没定下来的，值是绿色的

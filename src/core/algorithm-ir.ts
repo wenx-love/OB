@@ -50,8 +50,15 @@ export type IrNode =
   | { op: 'const'; value: string; ev?: string; unsure?: string[] }
   /** 列表拼成一串 */
   | { op: 'join'; sep: string; of: IrNode; ev?: string; unsure?: string[] }
-  /** Base64：utf8 先按 UTF-8 转成字节（encodeURIComponent 再把 %XX 还原的写法），否则每个字符当一个字节；url：- _ 的写法；pad：带不带 = */
-  | { op: 'base64'; utf8: boolean; url: boolean; pad: boolean; of: IrNode; ev?: string; unsure?: string[] }
+  /**
+   * Base64：utf8 先按 UTF-8 转成字节（encodeURIComponent 再把 %XX 还原的写法），否则每个字符当一个字节；url：- _ 的写法；pad：带不带 =。
+   * 2026-12-16 用户（猿人学 match/12，m = btoa("yuanrenxue" + page)）：「规则里完全没有出现 btoa，只说成了通用的『UTF-8 转字节再 Base64』」。
+   * by：这一步是浏览器自带的 btoa 做的（写它的代码里就是这么调的，或者记录到了这次调用）。btoa 把收到的每个字符当一个字节；
+   * utf8 为 true 时是先转成 UTF-8 的字节、再交给它（btoa(unescape(encodeURIComponent(x)))）。
+   * utf8By：按 UTF-8 转字节是怎么知道的——code 代码里就是这么写的，wire 有请求的这一步里有不是 ASCII 的字、按 UTF-8 算逐字对得上。
+   * 没有 utf8By 的 utf8 只是先这么写：字都是 ASCII 时，按 UTF-8 还是每个字符当一个字节转出来一样（步骤里不说成 UTF-8，见 stepText 的 ascii）
+   */
+  | { op: 'base64'; utf8: boolean; url: boolean; pad: boolean; by?: 'btoa'; utf8By?: 'code' | 'wire'; of: IrNode; ev?: string; unsure?: string[] }
   /** 几段用分隔符连起来 */
   | { op: 'concat'; sep: string; parts: IrNode[]; ev?: string; unsure?: string[] }
   /** 逐字符和密钥循环异或：第 i 个字符用 key[(i + shift) % key.length] */
@@ -224,13 +231,46 @@ export function stepsOf(root: IrNode): IrNode[] {
   return out;
 }
 
+/**
+ * 这一页各个请求里，转字节的各步（Base64、十六进制）的输入是不是都只有 ASCII 字符。有一个请求跑不完的（有认不出的一段、缺字段）不算，
+ * 一个请求都跑不完时说不上来：照节点上写的写（都不算）
+ */
+export function asciiSteps(root: IrNode, samples: IrSample[], clock?: (s: IrSample, i: number) => number | undefined): (n: IrNode) => boolean {
+  const traces = samples.map((s, i) => runPipeline(root, s, { clock: clock?.(s, i) })).flatMap((r) => ('error' in r ? [] : [r.trace]));
+  return (n) => ('of' in n) && traces.length > 0 && traces.every((t) => /^[\x00-\x7f]*$/.test(t.get(n.of) ?? '\u0080'));
+}
+/** 各步写成一行一行的（面板、证据包、简报同一份）：「第 1 步：…」。samples：这一页的请求（按它们的输入写转字节的那几步） */
+export function stepLines(root: IrNode, samples: IrSample[] = [], clock?: (s: IrSample, i: number) => number | undefined): { steps: IrNode[]; no: Map<IrNode, number>; lines: string[] } {
+  const steps = stepsOf(root);
+  const no = new Map<IrNode, number>(steps.map((n, i) => [n, i + 1]));
+  const ascii = asciiSteps(root, samples, clock);
+  return { steps, no, lines: steps.map((n, i) => '第 ' + (i + 1) + ' 步：' + stepText(n, no, ascii)) };
+}
+
 /** 一步写成人话；no：各个节点是第几步（concat 写它连起来的是哪几步） */
 /** 改过的常量写成人话（和面板「与标准不同的地方」同一种写法）：代码里写的超过 32 位的照原样，后面写按 32 位算的值 */
 function swapText(sw: readonly ConstSwap[]): string {
   const hx = (x: number): string => '0x' + (x >>> 0).toString(16).padStart(8, '0');
   return sw.length + ' 个常量和标准不同：' + sw.map((x) => hx(x.from) + ' 改成了 ' + (x.text ? x.text + '（按 32 位算是 ' + hx(x.to) + '）' : hx(x.to))).join('、');
 }
-export function stepText(n: IrNode, no: Map<IrNode, number>): string {
+/**
+ * Base64 那一步。2026-12-16 用户（match/12）：「如果这一步实际由浏览器原生 btoa 完成……请写出『浏览器自带 btoa』，不要把它完全抹成通用 Base64」
+ * 「如果无法确认具体实现，至少不要把 btoa 场景写成 UTF-8 语义」。same：这一页这一步的字都是 ASCII、按 UTF-8 转字节又没有依据
+ */
+function base64Text(n: Extract<IrNode, { op: 'base64' }>, from: string, same: boolean): string {
+  if (n.by === 'btoa') {
+    return from + (n.utf8 && !same ? '按 UTF-8 转成字节，再' : '') + '用浏览器自带的 btoa 转成 Base64' + (same ? '（' + SAME_BYTES + '）' : n.utf8 ? '' : '（每个字符当一个字节）')
+      + (n.url ? '，+ / 换成 - _' : '') + (n.pad ? '' : '，去掉末尾的 =');
+  }
+  if (same) return from + '转成' + (n.url ? ' URL 写法的' : ' ') + 'Base64（' + SAME_BYTES + (n.pad ? '' : '；不带 =') + '）';
+  return from + (n.utf8 ? '按 UTF-8 转成字节，' : '') + '再' + (n.url ? ' URL 写法的' : ' ') + 'Base64' + (n.pad ? '' : '（不带 =）');
+}
+const SAME_BYTES = '这一页都是 ASCII 字符，一个字符一个字节';
+/**
+ * ascii：这一页各个请求里，这个节点的输入是不是都只有 ASCII 字符（asciiSteps 算的）。不给：照节点上写的写。
+ * 都是 ASCII 时按 UTF-8 还是每个字符当一个字节转出来一样：没有依据的不说是 UTF-8
+ */
+export function stepText(n: IrNode, no: Map<IrNode, number>, ascii?: (n: IrNode) => boolean): string {
   const q = (x: string): string => JSON.stringify(x);
   switch (n.op) {
     case 'path': return '接口路径' + (n.drop ? '（去掉开头的 ' + n.drop + ' 段）' : '');
@@ -242,11 +282,11 @@ export function stepText(n: IrNode, no: Map<IrNode, number>): string {
       + (n.minus > 0 ? '减去 ' + n.minus : n.minus < 0 ? '加上 ' + -n.minus + ' 毫秒' : '') + (n.runtime ? (n.minus ? '，再' : '') + '减去 ' + n.runtime + '（页面运行时算的偏移，各次相同）' : '');
     case 'const': return '常量 ' + q(n.value);
     case 'join': return '把第 ' + no.get(n.of) + ' 步拼成一串' + (n.sep ? '，中间用 ' + q(n.sep) : '');
-    case 'base64': return '第 ' + no.get(n.of) + ' 步' + (n.utf8 ? '按 UTF-8 转成字节，' : '') + '再' + (n.url ? ' URL 写法的' : ' ') + 'Base64' + (n.pad ? '' : '（不带 =）');
+    case 'base64': return base64Text(n, '第 ' + no.get(n.of) + ' 步', n.utf8 && !n.utf8By && !!ascii?.(n));
     case 'concat': return '用 ' + q(n.sep) + ' 把第 ' + n.parts.map((p) => no.get(p)).join('、') + ' 步连起来';
     case 'xor': return '第 ' + no.get(n.of) + ' 步逐字符和密钥 ' + q(n.key) + (n.shift ? '（从第 ' + (n.shift + 1) + ' 个字符起）' : '') + '循环异或';
     case 'urlencode': return '第 ' + no.get(n.of) + ' 步 URL 编码（放进地址里）';
-    case 'hex': return '第 ' + no.get(n.of) + ' 步' + (n.utf8 ? '按 UTF-8 转成字节，' : '每个字符当一个字节，') + '写成十六进制（' + (n.upper ? '大写' : '小写') + '）';
+    case 'hex': return '第 ' + no.get(n.of) + ' 步' + (n.utf8 && ascii?.(n) ? '' : n.utf8 ? '按 UTF-8 转成字节，' : '每个字符当一个字节，') + '写成十六进制（' + (n.upper ? '大写' : '小写') + (n.utf8 && ascii?.(n) ? '；' + SAME_BYTES : '') + '）';
     case 'digest': return '第 ' + no.get(n.of) + ' 步按 ' + (n.enc === 'utf16le' ? 'UTF-16（小端，每个字符两个字节）转成字节算' : 'UTF-8 转成字节算')
       + (n.swap?.length ? '改过的 ' + n.alg + '（' + swapText(n.swap) + '，别的常量与标准相同）' : ' ' + n.alg) + '，写成' + (n.out === 'base64' ? ' Base64' : '十六进制（' + (n.out === 'HEX' ? '大写' : '小写') + '）');
     case 'unknown': return '认不出：' + n.what;

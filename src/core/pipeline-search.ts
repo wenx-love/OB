@@ -20,7 +20,7 @@ import type { CryptoFinding } from './crypto-detect.js';
 import { variantsFromFindings } from './field-verdict.js';
 import { runPipeline, verifyPipeline, type IrNode, type IrSample, type IrVerdict } from './algorithm-ir.js';
 import { settleByBtoa } from './btoa-settle.js';
-import { pipelineShape, timeSkewLimit } from './site-rules.js';
+import { samePipeline, timeSkewLimit } from './site-rules.js';
 
 /** 记到的一个中间值：key 是它是什么（例如「btoa 第 1 次的实参」），values 和样本一一对应（这次没记到的是 undefined） */
 export interface SearchAnchor { key: string; label: string; values: (string | undefined)[] }
@@ -1068,7 +1068,7 @@ export function ruleLiterals(n: IrNode): string[] {
 export function pageFromSearch(rule: { pipeline: IrNode; unsure: string[] }, found: { root: IrNode; verdict: IrVerdict; cut?: boolean }): { root: IrNode; verdict: IrVerdict } | null {
   const v = found.verdict;
   // 那一页搜到一半时间到了：别的写法没找全，查不了规则里「还有别的写法」那几句，不拿它定
-  if (found.cut || v.unknown || v.exact !== v.n || pipelineShape(found.root) !== pipelineShape(rule.pipeline)) return null;
+  if (found.cut || v.unknown || v.exact !== v.n || !samePipeline(found.root, rule.pipeline)) return null;
   const unsure = [...new Set([...v.unsure, ...rule.unsure.filter(needsScript)])];
   return { root: found.root, verdict: { ...v, unsure, confirmed: v.confirmed && !unsure.length } };
 }
