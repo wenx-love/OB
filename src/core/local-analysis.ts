@@ -29,7 +29,7 @@ import { rsaDecryptWithKeys, rsaKeySpots, type RsaKeyDecrypt, type RsaKeySpot } 
 import { rsaModuli } from './body-facts.js';
 import { detectInterpreters, vmReturnChain, type VmInterpreter, type VmChainStep } from './jsvmp.js';
 import { viewGain, sourceMayName, stringTableHas, type ViewGain } from './view-gain.js';
-import { xorEnvelope, scriptLiterals, type EnvelopeSample, type XorEnvelope } from './xor-envelope.js';
+import { xorEnvelope, scriptLiterals, type EnvelopeSample, type SeenPair, type XorEnvelope } from './xor-envelope.js';
 import { charTableOf, type CharTable } from './char-table.js';
 import { envelopeWriter, type EnvelopeWriter } from './envelope-writer.js';
 import { searchPipeline, type SearchInput, type SearchResult } from './pipeline-search.js';
@@ -134,8 +134,8 @@ export type LocalJob =
   | { job: 'vm-interpreters'; code: string }
   /** 从 fnStart 处的函数沿 return 的调用往下追，追到字节码解释器所在的函数（jsvmp.ts vmReturnChain） */
   | { job: 'vm-return-chain'; code: string; fnStart: number }
-  /** 自定义编码的信封（分段明文 → 循环密钥异或 → Base64）：这一页带这个字段的各次请求一起认，认出来再在脚本里找写入位置。stack：这次请求的调用栈经过这个脚本 */
-  | { job: 'xor-lead'; samples: EnvelopeSample[]; field: string; scripts: { code: string; stack: boolean }[] }
+  /** 自定义编码的信封（分段明文 → 循环密钥异或 → Base64）：这一页带这个字段的各次请求一起认，认出来再在脚本里找写入位置。stack：这次请求的调用栈经过这个脚本；seen：记录加密调用时，返回这几个值的那几次调用录到的串 */
+  | { job: 'xor-lead'; samples: EnvelopeSample[]; field: string; scripts: { code: string; stack: boolean }[]; seen?: SeenPair[] }
   /** 2026-12-14 未知自定义算法第 5 步：标准的摘要、密文、XOR 信封都解释不了的字段，用这一页带它的几次请求搜一条能执行的管线（pipeline-search.ts；有时间上限，纯计算） */
   | { job: 'pipeline-search'; input: Omit<SearchInput, 'now'> };
 /** xor-lead 的结果：writer.script 是传进来的 scripts 里的下标 */
@@ -457,11 +457,11 @@ function scriptLitsOf(code: string): { strings: string[]; numbers: number[]; ct:
  * 含时间那段减去的数的脚本、有拼字字符表的脚本、这次请求调用栈上的脚本，最多看 20 个（core/envelope-writer.ts）。
  * 只读值和源码；在 Worker 里做（读每个脚本的字面量、解析找写入位置都不轻，不放在面板的主线程上）
  */
-function xorLead(j: { samples: EnvelopeSample[]; field: string; scripts: { code: string; stack: boolean }[] }): XorLead | null {
+function xorLead(j: { samples: EnvelopeSample[]; field: string; scripts: { code: string; stack: boolean }[]; seen?: SeenPair[] }): XorLead | null {
   const lits = j.scripts.map((s) => scriptLitsOf(s.code));
   // 有字符表的、调用栈上的脚本的字面量排在前面（字面量多时后面的会被截掉）
   const order = j.scripts.map((_, i) => i).sort((a, b) => Number(!!lits[b].ct || j.scripts[b].stack) - Number(!!lits[a].ct || j.scripts[a].stack));
-  const env = xorEnvelope(j.samples, { literals: order.flatMap((i) => lits[i].strings), numbers: order.flatMap((i) => lits[i].numbers) });
+  const env = xorEnvelope(j.samples, { literals: order.flatMap((i) => lits[i].strings), numbers: order.flatMap((i) => lits[i].numbers), seen: j.seen });
   if (!env) return null;
   const nums = env.segs.flatMap((s) => (s.role.kind === 'time-offset' && s.role.literal !== null ? [String(s.role.literal)] : []));
   const cand = order.filter((i) => nums.some((n) => j.scripts[i].code.includes(n)) || !!lits[i].ct || j.scripts[i].stack).slice(0, 20);

@@ -67,7 +67,7 @@ import type { DigestCall } from '../../core/digest-inputs.js';
 import { applyPage, findRule, parseRules, pipelineShape, putRule, rollback, scriptHash, setEnabled, ruleRun, type PageInput, type RuleRun, type RuleScript, type SiteRule } from '../../core/site-rules.js';
 import { pieceOfReturn, pieceText, textPiece, bytesLabelText } from '../../core/param-chain.js';
 import { exportedFunctions, functionExpr, evalExpr, exprText, functionJs, wasmCallGraph, dataHasText, type WExpr, type WasmFunc } from '../../core/wasm-code.js';
-import { envelopeMaybe, type XorEnvelope, type EnvelopeSample, type EnvelopeRole, type HiddenString } from '../../core/xor-envelope.js';
+import { envelopeMaybe, envelopeText, seenText, type XorEnvelope, type EnvelopeSample, type EnvelopeRole, type HiddenString, type SeenPair, type SeenText } from '../../core/xor-envelope.js';
 import type { EnvelopeWriter } from '../../core/envelope-writer.js';
 import type { XorLead } from '../../core/local-analysis.js';
 import { glueImportUses, glueExportCalls, wasmBuilders, webpackModuleAt, type WasmBuilder, type GlueCall } from '../../core/wasm-glue.js';
@@ -7088,6 +7088,8 @@ interface RecordedVerdict { lines: HTMLElement[]; settled: boolean; note: string
    * 2026-12-08 用户：「加密方式要写在加密位置的前面」——这里没定下加密方式时，后面核对出来的加密方式插在这一行前面
    */
   placeAt?: number;
+  /** 调用栈那几行从 lines 的第几行起（它前面是标题和传给它的值） */
+  rowsAt?: number;
   /** 算出这个值的那次加密调用（上面写了它的调用栈）的各帧：写入位置在这些帧经过的地方的，就是这次的值的写入位置 */
   frames?: { scriptId: string; lineNumber: number; columnNumber: number }[] }
 /**
@@ -7834,6 +7836,7 @@ async function recordedVerdictLines(r: NetworkRequestInfo, f: WireField, alive: 
     if (st.place && shown.frames.length > 1) { if (placeAt >= 0) out[placeAt] = placeHead('加密', st.place); else { placeAt = out.length; out.push(placeHead('加密', st.place)); } }
     // 没有标题的（只有一帧）：这一段从调用栈的第一行起
     if (placeAt < 0 && st.rows.length) placeAt = out.length;
+    res.rowsAt = out.length;
     out.push(...st.rows);
   }
   if (placeAt >= 0) res.placeAt = placeAt;
@@ -7902,8 +7905,11 @@ function envelopeLines(value: string, near: number): HTMLElement[] {
  * 写入位置用解出来的东西回到脚本里找：时间那段减去的写死的数、用同一个密钥藏起来的字段名（core/envelope-writer.ts），
  * 拼字别名按作用域换回字面量（core/char-table.ts；换回后的代码只用来看拼之前有没有 .sort()，2026-12-09 起不显示）。都在本地分析的 Worker 里做（xor-lead）；只读值和源码，不执行页面的代码
  */
-/** raws：各个样本这个字段在地址里原样的写法（URL 编码过的；不在地址里的没有），验证管线最后一步 URL 编码用 */
-interface XorLeadView { env: XorEnvelope; samples: EnvelopeSample[]; raws: (string | undefined)[]; w: EnvelopeWriter | null; sc: Script | null }
+/**
+ * raws：各个样本这个字段在地址里原样的写法（URL 编码过的；不在地址里的没有），验证管线最后一步 URL 编码用。
+ * seen：明文（和密钥）是记录到的哪一次调用的参数，fn 是那个函数；known：解出来的明文和录到的对上了
+ */
+interface XorLeadView { env: XorEnvelope; samples: EnvelopeSample[]; raws: (string | undefined)[]; w: EnvelopeWriter | null; sc: Script | null; seen: (SeenText & { fn: string }) | null; known: boolean }
 /** 地址里某个参数原样的写法（不解码）；没有这个参数时 undefined */
 function rawQueryValue(url: string, name: string): string | undefined {
   const q = url.indexOf('?');
@@ -7946,10 +7952,21 @@ async function xorLeadFor(r: NetworkRequestInfo, f: WireField): Promise<XorLeadV
   }
   const pool = scripts.filter((sc) => sc.source.length <= 3_000_000);
   const onStack = new Set(r.frames.map((fr) => frameScriptOffset(fr)?.sc).filter((x): x is Script => !!x));
-  const res = await localTry<XorLead | null>({ job: 'xor-lead', samples, field: f.field, scripts: pool.map((sc) => ({ code: sc.source, stack: onStack.has(sc) })) }, 'field', '自定义编码核对出错');
+  // 2026-12-16 用户（七麦的登录页：这一页只有 4 个 /accountV1/login 请求，「加密方式：不确定」）：路径短、地址里没有参数时，单看这几个值，
+  // 密钥有几位核对不到。记录加密调用时记到了算它的那次调用的（返回的是这个值，或它解开外层 Base64 的那串字符），把那次调用录到的
+  // 和它一样长的串（明文）、短的串（密钥）一起交过去（xor-envelope.ts keyFromSeen）
+  const outs = new Map<string, number>();
+  for (const s of samples) { const t = envelopeText(s.value); if (t !== null) { outs.set(s.value.trim(), t.length); outs.set(t, t.length); } }
+  const calls = cryptoCalls.filter((c) => c.ret?.s !== undefined && outs.has(c.ret.s));
+  const told: SeenPair[] = calls.flatMap((c) => c.args.filter((a) => a.s !== undefined && (a.s.length === outs.get(c.ret!.s!) || (a.s.length >= 4 && a.s.length <= 256))).map((a) => ({ text: a.s!, out: c.ret!.s! })));
+  const res = await localTry<XorLead | null>({ job: 'xor-lead', samples, field: f.field, scripts: pool.map((sc) => ({ code: sc.source, stack: onStack.has(sc) })), seen: told }, 'field', '自定义编码核对出错');
   if (!res) return null;
   const sc = res.writer ? pool[res.writer.script] ?? null : null;
-  return { env: res.env, samples, raws, w: sc ? res.writer!.w : null, sc };
+  // 明文、密钥是哪个函数的哪个参数（只看函数自己的参数）
+  const at = seenText(res.env, calls.map((c) => ({ id: c.seq, args: c.args.filter((a) => a.frame === 0 && a.s !== undefined).map((a) => ({ name: a.name, s: a.s! })) })));
+  const call = at ? calls.find((c) => c.seq === at.id) : undefined;
+  return { env: res.env, samples, raws, w: sc ? res.writer!.w : null, sc, known: told.some((x) => res.env.plains.includes(x.text)),
+    seen: at && call ? { ...at, fn: call.frames[0]?.functionName ? '函数 ' + call.frames[0].functionName : call.label } : null };
 }
 /**
  * 2026-12-15 用户：「能分析出来就不要写不确定，分析不出来写不确定」。分析出来了：3 个以上的请求按管线算出的值全都和线上的逐字相同、
@@ -8048,9 +8065,10 @@ async function digestPipe(r: NetworkRequestInfo, f: WireField, std: DigestStd, p
 }
 function pipelineLines(lead: XorLeadView, f: WireField, r: NetworkRequestInfo): HTMLElement[] {
   const samples: IrSample[] = lead.samples.map((s, i) => (lead.raws[i] !== undefined ? { ...s, raw: lead.raws[i] } : s));
-  // 密钥和上面参数框里写的一样：脚本自己用这个密钥藏了别的串的，按脚本的起点写
+  // 密钥和上面参数框里写的一样：记录到它是哪个参数的照那个参数写；脚本自己用这个密钥藏了别的串的，按脚本的起点写
   const hid = lead.w?.hidden;
-  const key = hid ? { text: hid.canon, shift: hid.shift, ev: '密钥用各次请求的值和接口路径反推出来；脚本里用它藏了 ' + hid.found.length + ' 个串，起点照脚本' } : undefined;
+  const arg = lead.seen?.key;
+  const key = arg ? { text: arg.text, shift: arg.shift, ev: '密钥是运行时算出来的，记录到的调用里，' + labelInText(lead.seen!.fn).trimStart() + '的参数 ' + arg.name + ' 就是它' } : hid ? { text: hid.canon, shift: hid.shift, ev: '密钥用各次请求的值和接口路径反推出来；脚本里用它藏了 ' + hid.found.length + ' 个串，起点照脚本' } : undefined;
   const p0 = envelopePipeline(lead.env, samples, { inQuery: f.where === 'query', sortedHint: !!lead.w && /\.sort\(\)/.test(lead.w.code), key });
   if (!p0) return [];
   // 2026-12-10 第 4 步：Base64 的写法这一页的值看不出来时，看记录加密调用记到的、交给浏览器自带 btoa 的串
@@ -8451,25 +8469,33 @@ function envelopeSegText(role: EnvelopeRole, lead: XorLeadView): string {
     default: return '这一段认不出是什么';
   }
 }
-function xorLeadLines(r: NetworkRequestInfo, f: WireField, lead: XorLeadView): HTMLElement[] {
-  const { env, w, sc } = lead;
+/** writeAt：「写入位置」那一行在 lines 里的位置（记录到的加密位置插在它前面） */
+function xorLeadLines(r: NetworkRequestInfo, f: WireField, lead: XorLeadView): { lines: HTMLElement[]; writeAt: number } {
+  const { env, w, sc, seen } = lead;
   const out: HTMLElement[] = [];
   const L = env.key.length;
   const segN = env.segs.length;
   // 2026-12-09 用户：「（不是 AES、MD5、HMAC 这类标准算法）」如果不是的话这句话就不用说——只写它是什么
   out.push(provHead('ok', '加密方式', '自定义编码：' + (env.sep ? '明文分 ' + segN + ' 段用 ' + JSON.stringify(env.sep) + ' 连起来，' : '') + '逐字符和 ' + L + ' 个字符的密钥循环异或，再 Base64'));
-  // 密钥：脚本里有这个字面量的照它写；脚本自己用这个密钥藏了别的串的，按脚本的起点写；都没有就从明文第 1 个字符起写
-  const canon = env.literal ? { text: env.literal.text, shift: env.literal.shift } : w?.hidden ? { text: w.hidden.canon, shift: w.hidden.shift } : { text: env.key, shift: 0 };
+  // 密钥：脚本里有这个字面量的照它写；记录到它是哪个参数的照那个参数写；脚本自己用这个密钥藏了别的串的，按脚本的起点写；都没有就从明文第 1 个字符起写
+  const canon = env.literal ? { text: env.literal.text, shift: env.literal.shift } : seen?.key ? { text: seen.key.text, shift: seen.key.shift } : w?.hidden ? { text: w.hidden.canon, shift: w.hidden.shift } : { text: env.key, shift: 0 };
   const idx = canon.shift ? '(i + ' + canon.shift + ') % ' + L : 'i % ' + L;
   out.push(provLine('info', '这个值 = Base64(明文 ⊕ 密钥)：明文第 i 个字符和密钥第 ' + idx + ' 个字符异或（i 从 0 数）。' + (env.utf8 ? '外层 Base64 是先 encodeURIComponent、再把 %XX 还原成字节的写法（等于 UTF-8 的 Base64）' : '')));
+  // 2026-12-16：记录到的调用里有这个密钥的，来源写是哪个函数的哪个参数；只有一个接口的页面不写「不同接口」
+  const from = lead.known ? '记录到的明文和值逐个字符异或得到'
+    : '用这一页带它的各个请求' + (new Set(lead.samples.map((s) => s.path)).size > 1 ? '（不同接口）' : '') + '的值和接口路径反推出来';
+  const hides = w?.hidden ? '。脚本里还用它异或藏了 ' + hiddenList(w.hidden.found, f.field, env.sep) : '';
   const keyFrom = env.literal ? '脚本里写着这个字面量'
-    : w?.hidden ? '脚本里没有直接写，是运行时算出来的；用这一页带它的各个请求（不同接口）的值和接口路径反推出来。脚本里还用它异或藏了 ' + hiddenList(w.hidden.found, f.field, env.sep)
-    : '用这一页带它的各个请求（不同接口）的值和接口路径反推出来；脚本里没有这个字面量';
-  const rows = ['密钥：' + JSON.stringify(canon.text) + '——' + L + ' 个字符，' + keyFrom, '明文：' + JSON.stringify(env.plains[0] ?? '') + '——' + (env.plains[0] ?? '').length + ' 个字符'];
+    : seen?.key ? '脚本里没有直接写，是运行时算出来的；记录到的调用里，' + labelInText(seen.fn).trimStart() + '的参数 ' + seen.key.name + ' 就是它' + hides
+    : w?.hidden ? '脚本里没有直接写，是运行时算出来的；' + from + hides
+    : from + '；脚本里没有这个字面量';
+  const rows = ['密钥：' + JSON.stringify(canon.text) + '——' + L + ' 个字符，' + keyFrom,
+    '明文：' + JSON.stringify(env.plains[0] ?? '') + '——' + (env.plains[0] ?? '').length + ' 个字符' + (seen?.sample === 0 ? '，就是' + labelInText(seen.fn) + '的参数 ' + seen.plain : '')];
   env.segs.forEach((s, i) => rows.push('第 ' + (i + 1) + ' 段：' + JSON.stringify(s.text) + '——' + envelopeSegText(s.role, lead)));
   out.push(paramBox(rows));
   // 2026-12-09 用户（未知自定义算法，第 1 步）：写成能执行的管线，用这一页的各个请求逐字验证（接在加密方式后面、写入位置前面）
   out.push(...pipelineLines(lead, f, r));
+  const writeAt = out.length;
   // 写入位置
   if (w && sc) {
     const spot = codeSpot(sc, sc.source, w.fnAt, false);
@@ -8500,7 +8526,7 @@ function xorLeadLines(r: NetworkRequestInfo, f: WireField, lead: XorLeadView): H
   if (env.sep) consts.push('分隔符 ' + JSON.stringify(env.sep));
   consts.push('密钥 ' + JSON.stringify(canon.text));
   out.push(provHead('info', '输入', [...new Set(ins)].join('、') + '；常量：' + consts.join('、')));
-  return out;
+  return { lines: out, writeAt };
 }
 // ── WASM 写的字段 ──
 // 2026-12-07 gdtv.cn（用户：X-ITOUCHTV-Ca-Timestamp「写入位置：没找到」，要写成「WASM 导出函数 a 返回的 Map 字段」、加密方式写
@@ -8709,7 +8735,17 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
     if (xl) {
       // 2026-12-10 第 4 步：记录加密调用时从拼这个值的函数开始（它执行期间记页面调用的浏览器自带函数）
       if (xl.w && xl.sc) traceSeedsFor = { field: f.field, header: f.where === 'header', seeds: [{ sc: xl.sc, start: xl.w.at, end: xl.w.at + 1 }], scan: [xl.sc], value: f.value };
-      lines.push(...xorLeadLines(r, f, xl)); out.replaceChildren(...lines); return;
+      const xv = xorLeadLines(r, f, xl);
+      const writeAt = lines.length + xv.writeAt;
+      lines.push(...xv.lines); out.replaceChildren(...lines);
+      // 2026-12-16：记录到算出这个值的那次调用的，加密位置（连同它的调用栈）照样列在写入位置前面。2026-12-15 用户说过按规则定下来的那种
+      // 「怎么没有加密位置了？改进」，这里原来也是认出来就只写写入位置
+      const rec = await recordedVerdictLines(r, f, () => seq === provSeq, () => { /* 上面已经写出来了，不写进度 */ });
+      if (seq !== provSeq || rec?.placeAt === undefined) return;
+      // 明文是它的哪个参数、密钥从哪来，上面的框里已经写了：传给它的值不再列一遍（那里按请求里的值对，还会说时间、分隔符「对不上」），只要标题和调用栈
+      const brief = xl.seen?.sample === 0 && rec.rowsAt !== undefined;
+      const place = brief ? [...rec.lines.slice(rec.placeAt, Math.min(rec.placeAt + 2, rec.rowsAt!)), ...rec.lines.slice(rec.rowsAt)] : rec.lines.slice(rec.placeAt);
+      lines.splice(writeAt, 0, ...place); out.replaceChildren(...lines); return;
     }
     // 2026-12-10 第 3 步：这一页合成不出、本机有规则：用规则；对不上的照实写一行，接着走原来的分析。
     // 2026-12-15 用户（截图：按本机存的规则算出了加密方式，下面什么位置都没有）：「怎么没有加密位置了？改进」——原来用规则定下来就到此为止。

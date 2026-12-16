@@ -12,6 +12,7 @@
  *   - 这样解出来的还要有别的凭据才认：除了接口路径，明文里还有一段在请求里核对上了（别的参数拼起来的 Base64、
  *     发请求的时间、别的字段的值），或者密钥有 8 位以上在不同的位置上重复推出、都对上了。两个解都核对得上就不给；
  *   - 脚本里的字面量是这圈密钥的某个轮换的，写明是哪个字面量、从第几个字符起用（七麦是 xyz517cda96efgh，下标 (i + 10) % 15）；
+ *   - 记录加密调用时，返回这个值的那次调用里录到了它的明文的：密钥由值和明文逐个字符异或直接算出来，不用反推（keyFromSeen）；
  *   - 解出来的明文按分隔符分段，认每一段是什么：接口路径、别的字段的值拼起来再 Base64（按字典序或原来的先后）、
  *     发请求的时间减去一个数（脚本里写死的数和剩下的差）、时间戳、别的字段的值、每次都一样的常量。
  * 只读值和脚本的源码，不执行页面的代码。
@@ -40,6 +41,9 @@ export type EnvelopeRole =
   | { kind: 'field'; name: string }
   | { kind: 'const' }
   | { kind: 'other' };
+
+/** 记录加密调用时录到的：一次调用里读到的一个串（函数的参数、往上几帧的变量），和这次调用返回的串 */
+export interface SeenPair { text: string; out: string }
 
 export interface XorEnvelope {
   /** 外层的写法 */
@@ -95,6 +99,13 @@ function charsOf(b: Uint8Array): { codes: number[]; utf8: boolean } | null {
 }
 
 const printable = (c: number): boolean => c >= 0x20 && c <= 0x7e;
+
+/** 这个值解开外层 Base64 是哪些字符（明文逐字符异或之后的，和明文一样长）；不是这一类的值给 null。面板用它挑记录到的调用 */
+export function envelopeText(value: string): string | null {
+  const b = b64Bytes(value);
+  const ch = b && b.bytes.length >= 8 && b.bytes.length <= MAX_BYTES ? charsOf(b.bytes) : null;
+  return ch ? fromCodes(ch.codes) : null;
+}
 
 /** 码点数组拼成串：分段拼，长的也不会撑爆调用栈 */
 function fromCodes(codes: ArrayLike<number>): string {
@@ -583,6 +594,47 @@ function minPeriod(k: readonly number[]): number {
   return k.length;
 }
 
+/** 录到的串里像这个值的明文的：和它一样长、含接口路径、和它异或出来全是可见字符（那就是密钥；碰巧一样长的接口地址不会这样） */
+const textsIn = (c: Cipher, xs: readonly string[]): string[] => xs.filter((x) => x.length === c.codes.length && x.includes(c.path) && c.codes.every((v, i) => printable(v ^ x.charCodeAt(i))));
+/** s 是不是 t 从某个字符起循环着写出来的 */
+const loopOf = (t: string, s: string): boolean => t.length > 0 && t.repeat(Math.ceil(s.length / t.length) + 1).includes(s);
+
+/**
+ * 记录加密调用时录到了明文：密钥 = 值 ⊕ 明文，逐位直接算出来，不用反推。给出的是从明文第 1 个字符起的一圈。
+ * 2026-12-16 用户：七麦的登录页（列表里只有 4 个 /accountV1/login 请求、地址里没有参数）写「加密方式：不确定」。这种页面单看值定不下来——
+ * 有一把 30 位的密钥算出来的 4 个值和 15 位的 xyz517cda96efgh 一模一样，只是每次的时间都差 100 毫秒。反推的门槛（covers）不放宽，
+ * 改用录到的：返回这个值（或它解开外层 Base64 的那串字符）的那次调用里读到的串（seen；texts 是其中像明文的）。
+ *   1. 那次调用里还有一个比明文短的串，从某个字符起循环着写正好就是算出来的那一串（七麦是 h 的参数 t）：密钥是什么、有几位都是直接看到的
+ *      （和明文一样长的不算：那多半是脚本把密钥铺成了明文那么长）；
+ *   2. 没录到密钥本身：取最短的那一圈。明文要盖得满两圈（2026-12-09 用户：「核对位置要盖住密钥两圈每位，否则不给值」），
+ *      像明文的串只有这一个，别的请求要么自己也录到了明文、要么不比它长（长出来的那几列没有核对过：真密钥可以到第三圈才差一位）。
+ * 各次调用算出来的不是同一圈：不给。只看「页面上出现过这个串」不行：别的一次调用的明文可以正好早 100 毫秒，和错的密钥解出来的相同（随机对抗里出现过）
+ */
+function keyFromSeen(cs: Cipher[], texts: readonly (readonly string[])[], seen: ReadonlyMap<number, readonly string[]>): number[] | null {
+  const told = new Map<string, number[]>();
+  const worked = new Map<string, number[]>();
+  let upTo = 0;
+  cs.forEach((c, ci) => {
+    for (const x of texts[ci]) {
+      const ks = c.codes.map((v, i) => v ^ x.charCodeAt(i));
+      for (const t of seen.get(c.i)!) {
+        if (t.length < 4 || t.length >= ks.length || !loopOf(t, fromCodes(ks))) continue;
+        const k = ks.slice(0, minPeriod(ks.slice(0, t.length)));
+        told.set(k.join(','), k);
+      }
+      if (texts[ci].length > 1) continue;
+      let L = 1;
+      while (L <= 64 && 2 * L <= ks.length && !ks.every((v, i) => v === ks[i % L])) L++;
+      if (L > 64 || 2 * L > ks.length) continue;
+      const k = ks.slice(0, L);
+      worked.set(k.join(','), k);
+      upTo = Math.max(upTo, ks.length);
+    }
+  });
+  if (told.size) return told.size === 1 ? [...told.values()][0] : null;
+  return worked.size === 1 && cs.every((c, ci) => texts[ci].length === 1 || c.codes.length <= upTo) ? [...worked.values()][0] : null;
+}
+
 /**
  * 不用脚本就能排除的：xorEnvelope 认得出的值一定满足这几条（面板先用它挡掉，不满足的不把整页的脚本送去 Worker）。
  * 用户点的那个值是 Base64、解开 8～8192 个字节、按字符看都小于 0x80（可见字符和可见字符的密钥异或出来都小于 0x80），
@@ -609,9 +661,9 @@ export function envelopeMaybe(s: EnvelopeSample): boolean {
 
 /**
  * samples[0] 是用户点的那一次。literals：脚本里的字符串字面量（先拿它们当密钥各试一次；也看反推出的密钥是不是其中一个的轮换）；
- * numbers：脚本里写死的数（认时间差里减去的那个数）
+ * numbers：脚本里写死的数（认时间差里减去的那个数）；seen：记录加密调用时录到的（不算脚本里的字面量）
  */
-export function xorEnvelope(samples: EnvelopeSample[], o: { literals?: readonly string[]; numbers?: readonly number[]; budget?: number } = {}): XorEnvelope | null {
+export function xorEnvelope(samples: EnvelopeSample[], o: { literals?: readonly string[]; numbers?: readonly number[]; seen?: readonly SeenPair[]; budget?: number } = {}): XorEnvelope | null {
   if (!samples.length) return null;
   // 外层：标准写法（+ /）和 URL 写法（- _）由第一个带了这几个字符的值定；两种都带的值不要（不是同一种写法）
   const vals = samples.map((s) => s.value.trim());
@@ -631,6 +683,9 @@ export function xorEnvelope(samples: EnvelopeSample[], o: { literals?: readonly 
   if (!raw.length || raw[0].i !== 0) return null;
   const literals = [...new Set((o.literals ?? []).filter((x) => x.length >= 4 && x.length <= 64 && /^[\x20-\x7e]+$/.test(x)))].slice(0, 100_000);
   const numbers = [...new Set(o.numbers ?? [])];
+  // 各次的值是哪次调用返回的：那次调用里录到的串
+  const seen = new Map<number, string[]>();
+  if (o.seen?.length) for (const r of raw) { const x = fromCodes(r.codes); seen.set(r.i, [...new Set(o.seen.filter((c) => c.out === vals[r.i] || c.out === x).map((c) => c.text))]); }
   const budget = { n: o.budget ?? 3_000_000 };
   // 接口路径照原样试一次；都解不开、各个路径都能去掉开头一段的，去掉再试一次
   for (const trim of [false, true]) {
@@ -641,11 +696,25 @@ export function xorEnvelope(samples: EnvelopeSample[], o: { literals?: readonly 
     }
     if (!cs.length || cs[0].i !== 0 || (trim && cs.length < raw.length)) continue;
     let pick: { key: number[]; j: Judged; how: XorEnvelope['how'] } | null = null;
+    // 0. 记录加密调用时录到了明文的：密钥直接算出来，各次请求都解得通、录到过明文的都和录到的一样就是它
+    const texts = cs.map((c) => textsIn(c, seen.get(c.i) ?? []));
+    // 一样：解出来的就是录到的明文；录到的、循环着写也能算出这个值的串（4 个字符以上），都是这圈密钥循环出来的（录到一个更长的、到后面才和它不同：密钥是那个，不是这圈）
+    const agrees = (key: number[], j: Judged): boolean => cs.every((c, ci) => {
+      if (!texts[ci].length) return true;
+      if (!texts[ci].includes(j.plains[c.i]!)) return false;
+      const k = fromCodes(key);
+      const ks = fromCodes(c.codes.map((_, i) => key[i % key.length]));
+      return seen.get(c.i)!.every((t) => t.length < 4 || !loopOf(t, ks) || loopOf(k, t));
+    });
+    const told = keyFromSeen(cs, texts, seen);
+    const toldJ = told && judge(cs, samples, told, numbers);
+    if (told && toldJ && agrees(told, toldJ)) pick = { key: told, j: toldJ, how: 'known-plaintext' };
+    const direct = !!pick;
     // 1. 脚本里的字面量当密钥：每个字面量每种起点各试一次（第一个值解到不可见字符就停）。对得上又核对得上的只能有一个：
     //    两个字面量都解得通（前面一大段一样、多出来的那段明文用不到）时分不出是哪个，不点名
     const hits = new Map<string, { key: number[]; j: Judged }>();
     const c0 = cs[0].codes;
-    for (const lit of literals) {
+    if (!pick) for (const lit of literals) {
       const L = lit.length;
       for (let sh = 0; sh < L; sh++) {
         let ok = true;
@@ -686,7 +755,8 @@ export function xorEnvelope(samples: EnvelopeSample[], o: { literals?: readonly 
     // 2026-12-09 用户：「核对位置要盖住密钥两圈每位，否则不给值」（covers）。密钥就是脚本里写着的字面量（或它的轮换）时不查：
     //   一圈多长是脚本自己写着的（R3 那条测试要它给值）。只有一两种字符的密钥照样查：1010、abab 这样的串脚本里碰巧就有
     const written = !pick.j.low && (pick.how === 'literal' || !!literalOf(pick.key, literals));
-    if (!written && !covers(cs, samples, pick.key.length, pick.j)) return null;
+    //   由录到的明文直接算出来的（direct）也不查：规则已经在 keyFromSeen 里。反推出来的和录到的不一样：这个密钥是错的，不给
+    if (!written && !direct && !(agrees(pick.key, pick.j) && covers(cs, samples, pick.key.length, pick.j))) return null;
     return {
       outer: url ? 'base64url' : 'base64',
       utf8,
@@ -700,6 +770,26 @@ export function xorEnvelope(samples: EnvelopeSample[], o: { literals?: readonly 
     };
   }
   return null;
+}
+
+/** 明文在哪一次调用里：第几个请求的明文、是哪个参数；同一次调用里还有一个串是这圈密钥的轮换的，是哪个参数、明文第 i 个字符用它的第 (i + shift) % 长度 个字符 */
+export interface SeenText { id: number; sample: number; plain: string; key: { name: string; text: string; shift: number } | null }
+/** 认出来的这个信封，明文、密钥是哪一次调用的参数（calls：返回这几个值的那几次调用）。先找第一个请求的明文；带着密钥的那一次优先。都没有：null */
+export function seenText(env: XorEnvelope, calls: readonly { id: number; args: readonly { name: string; s: string }[] }[]): SeenText | null {
+  let first: SeenText | null = null;
+  for (const [sample, p] of env.plains.entries()) {
+    if (p === null) continue;
+    for (const c of calls) {
+      const plain = c.args.find((x) => x.s === p);
+      if (!plain) continue;
+      for (const x of c.args) {
+        const at = x.s.length === env.key.length ? (x.s + x.s).indexOf(env.key) : -1;
+        if (at >= 0) return { id: c.id, sample, plain: plain.name, key: { name: x.name, text: x.s, shift: at } };
+      }
+      first ??= { id: c.id, sample, plain: plain.name, key: null };
+    }
+  }
+  return first;
 }
 
 /** 脚本源码里的字符串字面量（引号里、不含转义的，2～64 个字符）和写死的大数（9 位以上的整数） */
