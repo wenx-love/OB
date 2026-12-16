@@ -172,6 +172,8 @@ body { overflow: hidden; }
 .req-body-text { margin: 4px 0; padding: 6px 8px; overflow: hidden; text-overflow: ellipsis; background: #fafafa; border: 1px solid #eeeeee; border-radius: 3px; font-family: var(--mono, Menlo, Consolas, monospace); font-size: 11px; white-space: pre; cursor: pointer; }
 .req-body-text.open { white-space: pre-wrap; word-break: break-all; text-overflow: clip; max-height: 300px; overflow: auto; overscroll-behavior: contain; }
 .req-body-text.plain { background: #f2f8f2; border-color: #cfe6cf; }
+/* 2026-12-16 用户：「如果不变而且分析不出来是什么加密就变成绿色」：字段的值（panel.ts 的 showFieldProvenance） */
+.req-body-text.steady { color: #1a7f37; background: #f2f8f2; border-color: #cfe6cf; }
 /* 2026-12-06 各个值共有的那一段（瑞数 kbfJdf1e 的会话块） */
 .req-body-text mark.req-shared { background: #fff1b8; color: inherit; border-radius: 2px; }
 .req-writer-code { font-family: var(--mono, Menlo, Consolas, monospace); font-size: 11px; color: #333333; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

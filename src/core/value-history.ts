@@ -63,6 +63,16 @@ export function valueLifecycle(cur: readonly string[], prev: readonly (readonly 
   return { kind: steadyWithin ? 'per-load' : 'differs-from-prev', ...base, prevLoads: steady.length, prevSame: same };
 }
 
+/** 带它的请求到这么多个、值全都一样，就算「三次都不变」（见 neverChanged） */
+export const STEADY_REQUESTS = 3;
+/**
+ * 2026-12-16 用户：「怎么变的如果三次都不变，就显示成绿色」：带这个字段的请求（这次和刷新前几次页面加载的）有 STEADY_REQUESTS 个以上，值全都和 v 一样。
+ * 有一个不一样就不算，包括 valueLifecycle 不拿来比的那几次（之前那次页面加载里每个请求都换的）
+ */
+export function neverChanged(v: string, cur: readonly string[], prev: readonly (readonly string[])[], requests: number): boolean {
+  return requests >= STEADY_REQUESTS && cur.every((x) => x === v) && prev.every((p) => p.every((x) => x === v));
+}
+
 export interface SharedBlock {
   /** 各个值共有的那一段 */
   text: string;

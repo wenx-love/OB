@@ -75,7 +75,7 @@ import { wasmFrameUrl } from '../debugger/wasm-frames.js';
 import { describeCall, type ProcCall } from '../../core/call-process.js';
 import { runLocalJob, type VmInterpreterSpot, type LocalJob, type SitesResult, type CipherResult, type CryptoResult, type DigestResult, type FnAt, type RelatedResult, type FieldScan, type ExportStatic } from '../../core/local-analysis.js';
 import { nodeDecryptCode } from '../../core/cipher-export.js';
-import { valueLifecycle, sharedBlock, msTimestampParam, expiryText, type SharedBlock } from '../../core/value-history.js';
+import { valueLifecycle, neverChanged, sharedBlock, msTimestampParam, expiryText, type SharedBlock } from '../../core/value-history.js';
 import { challengeFacts, lastEntryCall, type ChallengeFacts } from '../../core/challenge-page.js';
 import { buildRound, type ChallengeRoundMeta, type RoundBundle, type RoundStage2 } from '../../core/ruishu-round.js';
 import { ROUND_FILE } from '../../core/round-target.js';
@@ -3257,13 +3257,36 @@ function recomputeHint(r: NetworkRequestInfo, f: WireField): string {
     : w ? '这个值刷新页面也不变，就是 Cookie ' + w.cookie + ' 的值，刷新只是从 Cookie 里读出来：在浏览器里删掉 Cookie ' + w.cookie + '（DevTools「应用」→ Cookie）再刷新页面，再点新请求里的这个字段'
     : '让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的这个字段';
 }
-function fieldHistory(r: NetworkRequestInfo, f: WireField): { cur: string[]; reqs: number; apis: number; prev: string[][] } {
+/** 同上，写在面板上的一句（为什么要这么做见 recomputeHint） */
+function recomputeStep(r: NetworkRequestInfo, f: WireField): string {
+  const w = sameThroughLoad(r, f);
+  return (w === 'load' || w === 'unchanged' ? '刷新页面' : w === 'stored' ? '在 DevTools「应用」里清掉这个网站的本地存储，再刷新页面' : w ? '在浏览器里删掉 Cookie ' + w.cookie + '，再刷新页面' : '让页面再发一次') + '，再点新请求里的这个字段';
+}
+function fieldHistory(r: NetworkRequestInfo, f: WireField): { cur: string[]; reqs: number; apis: number; prev: string[][]; prevReqs: number } {
   // 一串重定向只算一个请求（spa14：/api/movie?… 被 301 到 /api/movie/?…，两次带着同一个 sign）：r 所在的那一串只留 r，别的只留最早那一次
   const rr = redirectRoot(r);
   const mine = requests.filter((x) => (x === r || (!redirectOf.has(x) && redirectRoot(x) !== rr)) && sameFieldIn(x, r, f).length > 0);
   const cur = [f.value, ...mine.flatMap((x) => (x === r ? sameFieldIn(x, r, f).filter((v, i, a) => !(v === f.value && a.indexOf(v) === i)) : sameFieldIn(x, r, f)))];
   const apis = new Set(mine.map((x) => requestLabel({ method: x.method, url: x.url }))).size;
-  return { cur, reqs: mine.length, apis, prev: pastLoads.map((l) => l.filter((x) => !redirectOf.has(x)).flatMap((x) => sameFieldIn(x, r, f))) };
+  const past = pastLoads.map((l) => l.filter((x) => !redirectOf.has(x)).map((x) => sameFieldIn(x, r, f)).filter((v) => v.length > 0));
+  return { cur, reqs: mine.length, apis, prev: past.map((l) => l.flat()), prevReqs: past.reduce((n, l) => n + l.length, 0) };
+}
+/** 三次都没变过（见 core/value-history.ts 的 neverChanged） */
+function steadyField(r: NetworkRequestInfo, f: WireField): boolean {
+  const h = fieldHistory(r, f);
+  return neverChanged(f.value, h.cur, h.prev, h.reqs + h.prevReqs);
+}
+/**
+ * 与这次请求里别的字段相同：同一个值带了几处（它是怎么来的另外查）；没有相同的是空串。
+ * 2026-12-06 kugou：mid 与 query 参数 uuid、Cookie kg_mid 都相同，原来只写第一个（uuid），看不出它就是 Cookie 里的那个值
+ */
+function sameValueText(r: NetworkRequestInfo, f: WireField): string {
+  const v = f.value;
+  const twins = v.length >= 6 ? wireFieldsOf(r).filter((g) => !(g.where === f.where && g.path === f.path) && g.value === v) : [];
+  if (!twins.length) return '';
+  const at = twins.slice(0, 4).map((g) => (FIELD_WHERE[g.where] ?? '') + g.path).join('、');
+  return '这个值与' + (/^[a-z]/i.test(at) ? ' ' : '') + at + (twins.length > 4 ? ' 等 ' + twins.length + ' 处' : '')
+    + ' 的值完全相同（同一个值带了' + (twins.length === 1 ? '两' : ' ' + (twins.length + 1) + ' ') + '处）';
 }
 const WHERE_LABEL: Record<WireField['where'], string> = { query: '地址参数', header: '请求头', cookie: 'Cookie', body: '正文字段', form: '表单字段', 'raw-body': '正文' };
 /** 值里各个值共有的那一段标出来（值不长，整个显示） */
@@ -3280,8 +3303,10 @@ function sharedView(value: string, b: SharedBlock): HTMLElement {
 /**
  * 「怎么变」「共有的一段」：拿同一个字段在这次页面加载、刷新前几次页面加载里的值比出来的（只看实际发出的值，见 core/value-history.ts）。
  * 华能电商的 kbfJdf1e：每个请求都换，中间 60 多个字符在一次页面加载里都相同、刷新后换掉；Cookie S6J51OuUjLieP：页面脚本在每个请求之前重写
+ * 2026-12-16 用户（截图圈出下面单独一行的「这个值与…的值完全相同」）：「这句话加到上面，上面那句的括号里的不要显示」「怎么变的如果三次都不变，就显示成绿色」：
+ * same（sameValueText）接在「怎么变」这一行后面；还要怎么做才看得出来，改成悬停说明
  */
-function valueChangeLines(r: NetworkRequestInfo, f: WireField): HTMLElement[] {
+function valueChangeLines(r: NetworkRequestInfo, f: WireField, same: string): HTMLElement[] {
   const h = fieldHistory(r, f);
   const lc = valueLifecycle(h.cur, h.prev);
   const out: HTMLElement[] = [];
@@ -3289,19 +3314,21 @@ function valueChangeLines(r: NetworkRequestInfo, f: WireField): HTMLElement[] {
   const prevN = (k: number): string => '刷新前的 ' + k + ' 次页面加载';
   // 页面脚本写的 Cookie（服务器没用 Set-Cookie 设过、带上的不是 HttpOnly）每个请求都换：是在发每个请求之前重写的
   const scriptCookie = f.where === 'cookie' && !cookieSetBy(f.field).length;
+  const cls = steadyField(r, f) ? 'ok' : 'info';
+  const say = (text: string, tip?: string): HTMLElement => provHead(cls, '怎么变', text + (same ? '，' + same : ''), tip ? { tip } : {});
   if (lc.kind === 'per-request') {
-    out.push(provHead('info', '怎么变', '每个请求都换新值'), provEvidence(scope + '，' + lc.n + ' 个值各不相同' + (lc.prevPerRequest ? '；' + prevN(lc.prevPerRequest) + '也是这样' : '')
+    out.push(say('每个请求都换新值'), provEvidence(scope + '，' + lc.n + ' 个值各不相同' + (lc.prevPerRequest ? '；' + prevN(lc.prevPerRequest) + '也是这样' : '')
       + (scriptCookie ? '。服务器没有用 Set-Cookie 设过它：是页面脚本在发每个请求之前重写的' : '')));
   } else if (lc.kind === 'per-load') {
-    out.push(provHead('info', '怎么变', '一次页面加载里不变，刷新后换了'), provEvidence(scope + '，都是这个值；' + prevN(lc.prevLoads) + '里' + (lc.prevSame ? '有 ' + lc.prevSame + ' 次相同、' + (lc.prevLoads - lc.prevSame) + ' 次不同' : '都是别的值')));
+    out.push(say('一次页面加载里不变，刷新后换了'), provEvidence(scope + '，都是这个值；' + prevN(lc.prevLoads) + '里' + (lc.prevSame ? '有 ' + lc.prevSame + ' 次相同、' + (lc.prevLoads - lc.prevSame) + ' 次不同' : '都是别的值')));
   } else if (lc.kind === 'constant') {
-    out.push(provHead('info', '怎么变', '刷新页面也不变'), provEvidence(scope + '，和' + prevN(lc.prevLoads) + '都是这个值'));
+    out.push(say('刷新页面也不变'), provEvidence(scope + '，和' + prevN(lc.prevLoads) + '都是这个值'));
   } else if (lc.kind === 'per-load-unknown') {
-    out.push(provHead('info', '怎么变', '这次页面加载里不变', { hint: '刷新页面后再点这个字段，能看出它跟不跟着页面加载换' }), provEvidence(scope + '，都是这个值'));
+    out.push(say('这次页面加载里不变', '刷新页面后再点这个字段，能看出它跟不跟着页面加载换'), provEvidence(scope + '，都是这个值'));
   } else if (lc.kind === 'mixed') {
-    out.push(provHead('info', '怎么变', '有的请求相同、有的不同'), provEvidence(scope + '，有 ' + lc.distinct + ' 个不同的值'));
+    out.push(say('有的请求相同、有的不同'), provEvidence(scope + '，有 ' + lc.distinct + ' 个不同的值'));
   } else if (lc.kind === 'differs-from-prev') {
-    out.push(provHead('info', '怎么变', '和刷新前的值不同', { hint: '这次页面加载里只有这一个请求带它：让页面再发一次请求，能看出是每个请求都换还是跟着页面加载换' }),
+    out.push(say('和刷新前的值不同', '这次页面加载里只有这一个请求带它：让页面再发一次请求，能看出是每个请求都换还是跟着页面加载换'),
       provEvidence(prevN(lc.prevLoads) + '里各只有一个请求带它，值都和这次不同'));
   }
   if (lc.kind !== 'per-request' && lc.kind !== 'mixed') return out;
@@ -3568,6 +3595,22 @@ function provEvidence(text: string, o: { hide?: boolean } = {}): HTMLDivElement 
   d.dataset.role = 'ev';
   if (o.hide || text.startsWith('依据：')) d.style.display = 'none';
   return d;
+}
+/**
+ * 2026-12-16 用户（截图圈出「加密方式：不确定」下面的「记录到 80 次加密调用……」和「值是 32 个字符……只凭长度定不了」）：「加密方式不确定的就写不确定就行了，不要下面的这么一大段话」。
+ * 为什么定不了、查过什么：不显示，还留在那里（复制开发者简报、保存证据包、核对脚本要用）。下面显示的只有：记录到的加密过程、脚本里改过的摘要常量、
+ * 开始记录的那一行，和开始记录之前发的请求的那一句（beforeRecLine）
+ */
+function whyUnsure(x: string | HTMLElement): HTMLElement {
+  if (typeof x === 'string') return provEvidence(x, { hide: true });
+  x.style.display = 'none';
+  return x;
+}
+/** 正在记录，点的是开始记录之前发的请求：只写下一步怎么做，为什么放在悬停说明里 */
+function beforeRecLine(step: string, tip: string): HTMLElement {
+  const l = provLine('info', '这次请求是开始记录之前发的：' + step);
+  l.title = tip;
+  return l;
 }
 /** 点一下就定位（或开始记录）的行：悬停时加下划线 */
 function provClick<T extends HTMLElement>(el: T, tip: string, onClick: () => void): T {
@@ -4162,11 +4205,7 @@ async function fieldOriginLines(r: NetworkRequestInfo, f: WireField, alive: () =
   const v = f.value;
   const res: FieldOrigin = { lines: out, settled: false, looked: 0, pageDocs: 0, otherScripts: 0 };
   const settled = (): FieldOrigin => { res.settled = true; return res; };
-  // ① 与这次请求里别的字段相同：同一个值带了几处（它是怎么来的接着查）。
-  // 2026-12-06 kugou：mid 与 query 参数 uuid、Cookie kg_mid 都相同，原来只写第一个（uuid），看不出它就是 Cookie 里的那个值
-  const twins = v.length >= 6 ? wireFieldsOf(r).filter((g) => !(g.where === f.where && g.path === f.path) && g.value === v) : [];
-  if (twins.length) out.push(provLine('info', '这个值与' + twins.slice(0, 4).map((g) => (FIELD_WHERE[g.where] ?? '') + g.path).join('、') + (twins.length > 4 ? ' 等 ' + twins.length + ' 处' : '')
-    + ' 的值完全相同（同一个值带了' + (twins.length === 1 ? '两' : ' ' + (twins.length + 1) + ' ') + '处）'));
+  // ① 与这次请求里别的字段相同的：写在上面「怎么变」那里了（见 sameValueText），它是怎么来的接着查
   // 空的值（易盾的 token=）：没有可算的
   if (!v.trim()) {
     out.push(provHead('ok', '加密方式', '没有加密：这个字段是空的'));
@@ -4575,7 +4614,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
       return out;
     }
     out.push(provHead('warn', '加密方式（签名的密钥）', '不确定'));
-    out.push(provEvidence(/^HS/.test(shape.jwt.alg) ? '写入位置和摘要调用附近的 ' + salts.length + ' 个字面量当密钥都算不出这个签名：密钥不在脚本里（通常在服务器上，JWT 是服务器签发的）' : '头部写的是 ' + (shape.jwt.alg || '（没写）') + '，签名用的是私钥，页面里不会有'));
+    out.push(whyUnsure(/^HS/.test(shape.jwt.alg) ? '写入位置和摘要调用附近的 ' + salts.length + ' 个字面量当密钥都算不出这个签名：密钥不在脚本里（通常在服务器上，JWT 是服务器签发的）' : '头部写的是 ' + (shape.jwt.alg || '（没写）') + '，签名用的是私钥，页面里不会有'));
     return out;
   }
   const dg = await localTry<DigestResult>({ job: 'digest', value: v, atoms: [...atoms, ...salts], findings: allFindings, maxMs: 1500 }, 'field', '加密方式核对：重算摘要出错');
@@ -4640,23 +4679,24 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
   if (!alive()) return null;
   const sw = sl && !sl.verdict.unknown && sl.verdict.exact === sl.verdict.n ? searchLeadLines(r, f, sl, prepared.filter((p) => p.writers.length).slice(0, 3).map((p) => ({ url: p.sc.url, hash: scriptHash(p.sc.source) }))) : null;
   if (sw?.settled) return [...out, ...sw.lines];
-  // ⑥ 都核对不出来：照实写不确定，和查过什么；why：看得出原因的（在 JSVMP 解释器里算的）
-  if (sw) out.push(...sw.lines, ...why);
+  // ⑥ 都核对不出来：写不确定；why：看得出原因的（在 JSVMP 解释器里算的），和下面的原因一样不显示（见 whyUnsure）
+  const reasons = why.map(whyUnsure);
+  if (sw) out.push(...sw.lines, ...reasons);
   else {
     const head = provHead('warn', '加密方式', '不确定');
     if (sl) pipelineOfHead.set(head, casePipeOf(sl.root, sl.verdict, false));
-    out.push(head, ...why);
+    out.push(head, ...reasons);
   }
   // 2026-12-08 用户（birdreport 的 sign）：请求体是 RSA 公钥密文、没有明文时写明核对不了的原因
   const rsaNote = await bodyRsaNote(r, f);
   if (!alive()) return null;
-  if (rsaNote) out.push(rsaNote);
+  if (rsaNote) out.push(whyUnsure(rsaNote));
   // 记录加密调用：没记录过的给一个入口；记录过的写对的结果
   // 2026-12-05 用户：「已经触发3次了，还是不确定，这句话是不是得改一下，就不要说再发一次请求了吧」。
   // 这次请求是记录期间发的还对不上：再发也一样，照实写记录到了什么、差在哪；只有开始记录之前发的请求才说再发一次
   const during = callRec.startedAt > 0 && r.time >= callRec.startedAt && (callRec.active || !callRec.stoppedAt || r.time <= callRec.stoppedAt);
   // 看得出是在 JSVMP 解释器里算的（why）：不再写「记录到的调用里没有这个值、从写入位置往里追」（盯着浏览器自带的函数已经看到是解释器设的）
-  if (recorded?.note && !why.length) out.push(provLine('info', recorded.note));
+  if (recorded?.note && !why.length) out.push(whyUnsure(recorded.note));
   if (recorded?.process?.length) out.push(...recorded.process);
   // 只盯着浏览器自带的函数（没有记录着的加密函数）、或已经写了 JSVMP 的原因：不写「记录着的函数一次都没有被调用」
   const gone = during ? recGone(r) : null;
@@ -4664,21 +4704,22 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
     // 2026-12-15（6d，bilibili）：记录着的函数所在的脚本这个页面没有加载（刷新后加载的是另一版），它们这次根本不会被调用：不说「算它的函数不在记录着的函数里」
     out.push(...goneLines(gone, '算的'));
   } else if (during) {
-    out.push(provLine('info', '这次请求是记录期间发的，记录着的 ' + (callRec.points + callRec.seeds) + ' 个函数一次都没有被调用：算它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样。'
+    out.push(whyUnsure('这次请求是记录期间发的，记录着的 ' + (callRec.points + callRec.seeds) + ' 个函数一次都没有被调用：算它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样。'
       + (callRec.seeds ? '已经在从写「' + callRec.seedField + '」的函数往里追，它们这次也没有被调用：这次请求走的不是找到的那个写入位置'
         : '停止记录后点「再记录」，会从这个字段的写入位置所在的函数往里追（要先在下面找到它的写入位置）')));
   }
   const again = recomputeHint(r, f);
-  if (callRec.active) { if (!recorded?.note && !during) out.push(provLine('info', '正在记录加密调用：这次请求是开始记录之前发的。' + again)); }
+  // 正在记录：开始记录之前发的请求只写下一步怎么做。记录期间发的不写，上面的记录状态条里有
+  if (callRec.active) { if (!during) out.push(beforeRecLine(recomputeStep(r, f), again)); }
   // 2026-12-14 晚上用户：「改一下：遇到不确定的不要自动开启加密定位记录」（收回当天下午的「点到不确定的字段自动开始记录，最多3次」）：
   // 写出不确定时只给开始记录的入口，不自己开始
   else {
-    out.push(actionLink('要确定它的加密位置和算法：点这里开始记录加密调用，然后' + again, '在脚本里认出的摘要、HMAC、加密、签名函数上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); }));
+    out.push(actionLink('要确定它的加密位置和算法：点这里开始记录加密调用', '在脚本里认出的摘要、HMAC、加密、签名函数上记录页面的调用（只读，不改页面）。开始以后' + again, () => { void startCallRecording(); }));
   }
   // 2026-12-05 用户（截图圈出「查过的（没有一样能确定…）：」和「不是写死的常量（…里都没有这个值）…」）：「这些也不要」。
   // 没搜到、没找到的不写；值的形状上面「值」那一行已经写了，这里只在长度会让人误以为是某种摘要时才提醒
   const sized = shape.bytes ? digestsOfSize(shape.bytes.length) : [];
-  if (sized.length) out.push(provEvidence('值是 ' + shape.text + '：' + sized.join('、') + ' 的输出' + (shape.bytes!.length === 64 ? '、SM2 或 ECDSA 签名的 r ‖ s' : '') + '是这么长，但别的 ' + shape.bytes!.length * 8 + ' 位的值（截短的摘要、随机数、密文）也是，只凭长度定不了'));
+  if (sized.length) out.push(whyUnsure('值是 ' + shape.text + '：' + sized.join('、') + ' 的输出' + (shape.bytes!.length === 64 ? '、SM2 或 ECDSA 签名的 r ‖ s' : '') + '是这么长，但别的 ' + shape.bytes!.length * 8 + ' 位的值（截短的摘要、随机数、密文）也是，只凭长度定不了'));
   if (dg && dg.kinds.length) {
     // 2026-12-06 kugou：原来破折号后面只写「输入里有请求之外的东西……或者算法不是标准的」。那次是标准 MD5，输入全是请求里的值和脚本里的字面量，
     // 只是拼法（k=v 之间不加 &）没试过。算不出时三种都可能，照实都写
@@ -4706,7 +4747,7 @@ async function fieldVerdictLines(r: NetworkRequestInfo, f: WireField, prepared: 
       const mine = (variantsOf.get(sc) ?? []).filter((k) => k.name === '改过的 ' + cv.algo);
       const hit = cv.result === 'different' && cv.got ? mine.find((k) => variantMatches(k, 'abc', cv.got!)) : undefined;
       const known = (findingsOf.get(sc) ?? []).some((x) => x.algo === cv.algo);
-      const say = cv.result === 'standard' ? provEvidence : (t: string): HTMLDivElement => provLine('warn', t);
+      const say = cv.result === 'standard' ? whyUnsure : (t: string): HTMLElement => provLine('warn', t);
       out.push(say(scriptLabel(sc) + ' 里的 ' + cv.label + ' 在页面里用固定输入 "abc" 核对过：'
         + (cv.result === 'standard' ? '与标准 ' + cv.algo + ' 相同（这个字段是不是它算的，要在写入位置下断点看）'
           : '结果是 ' + (cv.got ?? '') + '，与标准 ' + cv.algo + ' 不同。' + (hit ? '改的地方是：' + hit.changes!.join('；') + '——把标准实现的这几个常量换掉，本地算出的结果与页面的相同，别处没改'
@@ -5637,7 +5678,7 @@ function recGone(r: { time: number }): RecGone {
 /** 写出哪些脚本这个页面没有加载、所以看不出是谁算的；记录着时给重新开始记录的入口（停着时下面本来就有开始记录的入口） */
 function goneLines(g: RecGone, verb: string): HTMLElement[] {
   const names = g.urls.slice(0, 3).map(shortUrl).join('、') + (g.urls.length > 3 ? ' 等 ' + g.urls.length + ' 个脚本' : '');
-  const out: HTMLElement[] = [provLine('info', '这次请求是记录期间发的，但' + (g.all ? '记录着的 ' + g.n + ' 个函数都在 ' : '记录着的函数里有 ' + g.n + ' 个在 ') + names + ' 里，'
+  const out: HTMLElement[] = [whyUnsure('这次请求是记录期间发的，但' + (g.all ? '记录着的 ' + g.n + ' 个函数都在 ' : '记录着的函数里有 ' + g.n + ' 个在 ') + names + ' 里，'
     + '这个页面（刷新或跳转后）没有加载' + (g.urls.length > 1 ? '这些脚本' : '它') + '：' + (g.all ? '它们这次不会被调用，看不出是谁' : '这些函数这次不会被调用，看不出是不是它们') + verb)];
   if (callRec.active) out.push(actionLink('点这里在这个页面上重新开始记录，再让页面发一次这个请求', '先停止记录，再在这个页面加载的脚本里重新找函数、下断点', restartCallRecording));
   return out;
@@ -8351,7 +8392,7 @@ function searchLeadLines(r: NetworkRequestInfo, f: WireField, sl: SearchLead, sc
   if (settled) head = provHead('ok', '加密方式', '按下面 ' + steps.length + ' 步算：这一页 ' + v.n + ' 个请求算出的值和线上的逐字相同');
   else {
     // 调用前已经是全都逐字对上、没有认不出的：没定只会是请求不到 3 个
-    head = provHead('warn', '加密方式', '不确定', { hint: '这一页 ' + v.n + ' 个请求按下面的步骤算都和线上的逐字相同；要 3 个以上的请求。翻页、换条件、换个接口，让页面多发几个带这个字段的请求，再点这个字段' });
+    head = provHead('warn', '加密方式', '不确定', { hint: '让页面多发几个带这个字段的请求，再点这个字段', tip: '这一页 ' + v.n + ' 个请求按下面的步骤算都和线上的逐字相同；要 3 个以上的请求。翻页、换条件、换个接口都会再发' });
     if (v.unsure.some((u) => B64_STYLE.test(u))) btoaWanted = f.field;
   }
   pipelineOfHead.set(head, casePipeOf(root, v, settled));
@@ -8680,7 +8721,7 @@ function wasmSignLines(r: NetworkRequestInfo, f: WireField, w: WasmLead, tried: 
     out.push(provHead('warn', '加密方式', '签名在 WASM 内部，无法从 JS 静态还原'));
     out.push(provLine('info', '输入：传给导出函数 ' + w.b.exportName + ' 的参数' + (caller?.label ? '（JS 调用点 ' + caller.label + ' 的 ' + caller.params + ' 个参数）' : '') + '；在 WASM 里怎么拼、用什么算法：不确定'));
   } else {
-    out.push(provHead('warn', '加密方式', '不确定', { hint: 'JS 脚本里没有写这个字段的代码；页面里 WASM 模块的导出函数 ' + w.b.exportName + (w.b.container === 'setRequestHeader' ? ' 会直接调用 setRequestHeader' : ' 会构造 ' + w.b.container + ' 返回给 JS') + '，多半是在 WASM 里算的，所以没有在 JS 里重算摘要、试解密' }));
+    out.push(provHead('warn', '加密方式', '不确定', { tip: 'JS 脚本里没有写这个字段的代码；页面里 WASM 模块的导出函数 ' + w.b.exportName + (w.b.container === 'setRequestHeader' ? ' 会直接调用 setRequestHeader' : ' 会构造 ' + w.b.container + ' 返回给 JS') + '，多半是在 WASM 里算的，所以没有在 JS 里重算摘要、试解密' }));
   }
   if (tried) out.push(provEvidence('重算：用 ' + w.b.exportName + ' 返回时模块内存里的 ' + tried.tokens + ' 个串当密钥、盐，按标准摘要和 HMAC 的常见拼法算了 ' + tried.tried + ' 次，没有算出这个值', { hide: true }));
   else if (!w.link) { /* 「开始记录」写在下面的写入位置里 */ }
@@ -8706,13 +8747,15 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   const vs = valueShape(f.value, r.time);
   const lag = vs.stamp ? Math.round((r.time - vs.stamp.ms) / 1000) : null;
   lines.push(provHead('info', '值', vs.text + (lag === null ? '' : Math.abs(lag) <= 2 ? '，就是发这个请求的时间' : lag > 0 ? '，比发这个请求早 ' + fmtSeconds(lag) : '，比发这个请求晚 ' + fmtSeconds(-lag))));
-  lines.push(bodyBlock(f.value, { encoded: true }));
+  const valueBox = bodyBlock(f.value, { encoded: true });
+  lines.push(valueBox);
   // 2026-12-07 用户（请求页四站实测）：值是「前缀 + Base64 包着的 JSON」的，把这一层拆开
   lines.push(...envelopeLines(f.value, r.time));
   const distinct = [...new Set(vals)];
   // 2026-12-06 华能电商（瑞数）：怎么变（每个请求都换 / 一次页面加载里不变、刷新后换）、各个值共有的那一段
-  const change = valueChangeLines(r, f);
+  const same = sameValueText(r, f), change = valueChangeLines(r, f, same);
   lines.push(...change);
+  if (same && !change.length) lines.push(provLine('info', same));
   // 上面已经写了怎么变：同一接口的值只有一种形状时不再列（有几种长度时下面要提醒可能有几条写入路径，照旧列出来）
   if (vals.length > 1 && (!change.length || (distinct.length > 1 && shapes.length > 1))) {
     lines.push(provLine('info', distinct.length === 1 ? '同一接口的 ' + vals.length + ' 次请求里这个值都相同' : '同一接口的 ' + vals.length + ' 次请求里有 ' + distinct.length + ' 个不同的值（' + shapes.map((s) => s.shape + ' ×' + s.count).join('；') + '），另外的：'));
@@ -9198,6 +9241,8 @@ async function showFieldProvenance(r: NetworkRequestInfo, f: WireField, out: HTM
   const verdict = await fieldVerdictLines(r, f, prepared, origin, recorded, () => seq === provSeq, (text) => { if (seq === provSeq) verdictPending.textContent = text; }, nat?.why ?? [], wasm);
   if (seq !== provSeq || !verdict) return;
   verdictPending.replaceWith(...verdict);
+  // 2026-12-16 用户（写在截图的值旁边）：「如果不变而且分析不出来是什么加密就变成绿色」：三次都没变过、加密方式没定下来的，值是绿色的
+  if (verdict.some((x) => x.dataset.role === 'head' && x.classList.contains('warn') && /^加密方式/.test(x.textContent ?? '')) && steadyField(r, f)) valueBox.classList.add('steady');
   // 2026-12-14 第 5 步：搜到的管线把那句提醒里的每一个值（同一个请求里的第二个、别的站点同名接口的也算）都逐字算出来了：
   // 长度不同是输入长短不同，不是有几条写入路径（独立复核 #6：只看「全都对上」会把没搜到的值也算进去）
   const ex = verdict.map((h) => explained.get(h)).find((x) => !!x);
@@ -9234,7 +9279,7 @@ async function showBodyProvenance(r: NetworkRequestInfo, f: WireField, out: HTML
   lines.push(...recorded.lines);
   if (recorded.located) {
     // 2026-12-08 用户：「加密方式要写在加密位置的前面」：没定下加密方式的，「不确定」和它的说明、加密过程插在加密位置这一段前面
-    if (!recorded.settled) lines.splice(recorded.placeAt !== undefined ? recAt + recorded.placeAt : lines.length, 0, provHead('warn', '加密方式', '不确定'), ...(recorded.note ? [provEvidence(recorded.note)] : []), ...(recorded.process ?? []));
+    if (!recorded.settled) lines.splice(recorded.placeAt !== undefined ? recAt + recorded.placeAt : lines.length, 0, provHead('warn', '加密方式', '不确定'), ...(recorded.note ? [whyUnsure(recorded.note)] : []), ...(recorded.process ?? []));
     out.replaceChildren(...lines);
     return;
   }
@@ -9278,7 +9323,7 @@ async function showBodyProvenance(r: NetworkRequestInfo, f: WireField, out: HTML
     lines.push(provHead('ok', '明文', '', { hint: candHitHint(h, '请求体') }));
     lines.push(bodyBlock(plainTextOf(h.plain, h.json), { plain: true }));
     // 2026-12-07 用户圈出「当密文解：……都解不开」：「这些不需要显示」。试过没试出来的这里也不显示
-    lines.push(provHead('warn', '加密方式', '不确定'), provEvidence('上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法'));
+    lines.push(provHead('warn', '加密方式', '不确定'), whyUnsure('上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法'));
     if (local.used.length) lines.push(provEvidence('在本地按标准的 AES / SM4 / 3DES / DES / RC4 试了 ' + local.tried + ' 种组合，都解不开', { hide: true }));
   } else {
     lines.push(provHead('warn', '加密方式', '不确定'));
@@ -9287,12 +9332,12 @@ async function showBodyProvenance(r: NetworkRequestInfo, f: WireField, out: HTML
   }
   // 加密位置：记录到那次加密调用才确定。和别的字段一样：这次请求是记录期间发的还对不上，再发也一样，不叫用户再发
   const during = callRec.startedAt > 0 && r.time >= callRec.startedAt && (callRec.active || !callRec.stoppedAt || r.time <= callRec.stoppedAt);
-  if (recorded.note) lines.push(provLine('info', recorded.note));
+  if (recorded.note) lines.push(whyUnsure(recorded.note));
   else if (during && recGone(r).n) lines.push(...goneLines(recGone(r), '加密的'));
-  else if (during) lines.push(provLine('info', '这次请求是记录期间发的，记录着的 ' + (callRec.points + callRec.seeds) + ' 个函数一次都没有被调用：加密它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样'));
-  if (callRec.active) { if (!recorded.note && !during) lines.push(provLine('info', '正在记录加密调用：这次请求是开始记录之前发的。让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」，记录到的那次加密调用就是加密位置')); }
+  else if (during) lines.push(whyUnsure('这次请求是记录期间发的，记录着的 ' + (callRec.points + callRec.seeds) + ' 个函数一次都没有被调用：加密它的函数不在记录着的函数里（名字被压缩了，或算法是页面自己写的），再发请求也一样'));
+  if (callRec.active) { if (!during) lines.push(beforeRecLine('让页面再发一次，再点新请求里的「(正文)」', '重新搜索、翻页或刷新页面都会再发；记录到的那次加密调用就是加密位置')); }
   // 2026-12-14 晚上用户：「遇到不确定的不要自动开启加密定位记录」：只给开始记录的入口
-  else lines.push(actionLink('要确定它的加密位置：点这里开始记录加密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」', '在脚本里认出的加密、解密、摘要、签名函数上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); }));
+  else lines.push(actionLink('要确定它的加密位置：点这里开始记录加密调用', '在脚本里认出的加密、解密、摘要、签名函数上记录页面的调用（只读，不改页面）。开始以后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新请求里的「(正文)」', () => { void startCallRecording(); }));
   out.replaceChildren(...lines);
 }
 
@@ -9966,16 +10011,19 @@ async function keyLayerLines(e: { path: string; value: string }, key: RecordedKe
   if (arg) {
     return [
       provHead('warn', '加密方式（' + e.path + '）', '不确定'),
-      provEvidence('记录到的事实：' + key.row.label + ' 这次拿 ' + e.path + '（变量 ' + arg.name + '）算出了上面那把密钥。它里面没有记录到可以在本地重算核对的运算，由此定不了它用的是什么算法'),
+      provEvidence('记录到的事实：' + key.row.label + ' 这次拿 ' + e.path + '（变量 ' + arg.name + '）算出了上面那把密钥'),
+      whyUnsure('它里面没有记录到可以在本地重算核对的运算，由此定不了它用的是什么算法'),
     ];
   }
   return null;
 }
 /** 没有记录到这次调用时：怎么把解密位置确定下来 */
 function recordHintLine(): HTMLElement {
-  return callRec.active
-    ? provLine('info', '正在记录加密、解密调用：让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新的那条请求——记录到的那次解密调用的调用栈就是确定的解密位置')
-    : actionLink('要确定这次返回内容实际经过的是哪几层：点这里开始记录加密、解密调用，然后让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新的那条请求', '在脚本里认出的加密、解密、摘要、签名函数上记录页面的调用（只读，不改页面）', () => { void startCallRecording(); });
+  const again = '让页面再发一次这个请求（重新搜索、翻页或刷新页面），再点新的那条请求';
+  if (!callRec.active) return actionLink('要确定这次返回内容实际经过的是哪几层：点这里开始记录加密、解密调用', '在脚本里认出的加密、解密、摘要、签名函数上记录页面的调用（只读，不改页面）。开始以后' + again, () => { void startCallRecording(); });
+  const l = provLine('info', '正在记录加密、解密调用：让页面再发一次这个请求，再点新的那条请求');
+  l.title = again + '：记录到的那次解密调用的调用栈就是确定的解密位置';
+  return l;
 }
 
 // ── 2026-12-05 解密位置：和加密字段的「加密位置」一样，一行一处、点了定位 ──
@@ -10536,7 +10584,7 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
   if (recPlain) {
     lines.push(provHead('ok', '明文', '', { hint: '记录到的这次解密调用（' + recPlain.label + '）返回的' }));
     lines.push(bodyBlock(plainTextOf(recPlain.text, recPlain.json), { plain: true }));
-    lines.push(provHead('warn', '加密方式', '不确定'), provEvidence('上面的明文是页面自己的解密函数这次返回的，由此看不出它用的是什么算法'), provEvidence(localNote([local]), { hide: true }));
+    lines.push(provHead('warn', '加密方式', '不确定'), whyUnsure('上面的明文是页面自己的解密函数这次返回的，由此看不出它用的是什么算法'), provEvidence(localNote([local]), { hide: true }));
     lines.push(...(recPlace ?? []), ...pairLines(recPlain.text, recPlain.json, '').lines);
     finish(false);
     return;
@@ -10598,7 +10646,7 @@ async function showResponseIn(r: NetworkRequestInfo, out: HTMLElement): Promise<
     if (!(await withParamOrigins(partial.hit!, det, r, '返回内容 ' + info.encoded[0].path, () => seq === respSeq))) return;
     lines.push(...det);
   }
-  else lines.push(provHead('warn', '加密方式', '不确定'), provEvidence('上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法'), provEvidence(localNote(locals), { hide: true }));
+  else lines.push(provHead('warn', '加密方式', '不确定'), whyUnsure('上面的明文是页面自己的函数算出来的，由此看不出它用的是什么算法'), provEvidence(localNote(locals), { hide: true }));
   const place = recPlace ?? await codePlaceRows({ sc: h.sc, code: h.sc.source, restored: false }, { start: h.o.start, end: h.o.end, fn: h.c.label }, '解密', 'resp', () => seq === respSeq, false);
   if (seq !== respSeq || !place) return;
   lines.push(...place);
