@@ -168,6 +168,8 @@ export interface CallValue {
   frame: number;
   s?: string;
   h?: string;
+  /** 返回时才读的，不能说成传给它的（见 types.ts 的 CallRecordValue） */
+  local?: 'own' | 'changed';
 }
 export interface RecordedCall {
   id: number;

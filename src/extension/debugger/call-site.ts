@@ -552,6 +552,33 @@ export function suspends(src: string, fn: number): boolean | null {
   return isAsync(t2);
 }
 
+/**
+ * 2026-12-16：函数（fn 是 V8 给的位置）的参数叫什么（解构出来的也列上；属性名、初值里用到的名字不是参数），和函数体从哪里开始（mayAssign 的 from）。看不出来的 null
+ */
+export function paramsOf(src: string, fn: number): { names: Set<string>; body: number } | null {
+  if (!(fn >= 0 && fn < src.length)) return null;
+  const h = src[fn] === '(' ? null : arrowHead(src, fn), from = h ? h.params : fn;
+  const close = src[from] === '(' ? scan(src, from, '') : h ? h.arrow : -1;
+  if (close < 0) return null;
+  let body = skipTrivia(src, close);
+  if (src.startsWith('=>', body)) body = skipTrivia(src, body + 2);
+  else if (src[body] !== '{') return null;
+  const code = codeOnly(src, from, close);
+  if (code === null || code.includes('\\')) return null;
+  const names = new Set<string>();
+  /** 在初值里面：从第几层括号开始的（到同一层的逗号、或者那一层结束为止） */
+  let depth = 0, value = -1;
+  for (const m of code.matchAll(new RegExp(NAME + '|=>|[=!<>]=+|[()\\[\\]{},=]', 'g'))) {
+    const t = m[0];
+    if ('([{'.includes(t)) depth++;
+    else if (')]}'.includes(t)) { if (--depth < value) value = -1; }
+    else if (t === ',') { if (depth === value) value = -1; }
+    else if (t === '=') { if (value < 0) value = depth; }
+    else if (value < 0 && !/^[\d=!<>]/.test(t) && !/^\s*:/.test(code.slice(m.index + t.length))) names.add(t);
+  }
+  return { names, body };
+}
+
 /** 会停在半路的函数（见 suspends）是不是 async 函数、不是生成器：接着执行时外面没有别的函数。生成器从哪里接着执行都可能；看不出来的当成生成器 */
 export function asyncOnly(src: string, fn: number): boolean {
   if (suspends(src, fn) !== true) return false;
@@ -740,7 +767,7 @@ const ASSIGN_MAX = 200_000;
 /** 赋值（=、+= 这些）；++、-- */
 const STORE = '\\s*(?:[-+*/%&|^]|\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?)?=(?![=>])', STEP = '(?:\\+\\+|--)';
 /** 会改数组内容的方法 */
-const MUTATE = '\\s*\\??\\.\\s*(?:push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin)\\s*\\(';
+const MUTATE = '\\s*\\??\\.\\s*(?:push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin|set)\\s*\\(';
 /** 只是读的 arguments：长度、取一项、f.apply(x, arguments)、[].slice.call(arguments)、f(...arguments)、for (x of arguments) */
 const ARGUMENTS = /(?<![\w$]|(?<!\.\.)\.\s*)arguments(?![\w$])/g, ARGUMENTS_READ = new RegExp('(?<![\\w$]|\\.\\s*)(?<!' + STEP + '\\s*)(?<!delete\\s+)arguments\\s*(?:\\.\\s*length(?![\\w$])|\\[[^\\[\\]]*\\])(?!' + STORE + '|\\s*' + STEP + ')|\\.\\s*apply\\s*\\([^()]*,\\s*arguments\\s*\\)|\\.\\s*slice\\s*\\.\\s*call\\s*\\(\\s*arguments(?![\\w$])|(?:\\.\\.\\.|(?<![\\w$.])of\\s)\\s*arguments\\s*\\)', 'g');
 let lastCode: { src: string; fn: number; from: number; end: number; code: string | null } | null = null;

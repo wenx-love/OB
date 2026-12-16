@@ -16,6 +16,8 @@ export interface ProcValue {
   lit?: string;
   /** 在参数里排第几（没有时按给的顺序） */
   at?: number;
+  /** 对象的内容，返回时才读的 */
+  held?: boolean;
 }
 export interface ProcCall {
   id: number;
@@ -112,7 +114,7 @@ export function describeCall(top: ProcCall, others: ProcCall[] = [], inCode?: (t
     const h = canon(a);
     if (!h) continue;
     learn(known, h, '参数 ' + a.name, a.s !== undefined);
-    inputs.push('参数 ' + a.name + '：' + rawText(a));
+    inputs.push('参数 ' + a.name + (a.held ? '（返回时读的）' : '') + '：' + rawText(a));
   }
   if (top.partial) inputs.push('（' + top.partial + '）');
   const st = { steps: [] as ProcStep[], folded: 0, missing: 0 };

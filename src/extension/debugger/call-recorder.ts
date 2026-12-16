@@ -66,7 +66,7 @@ const MEM_EVERY_MS = 1000;
 const MEM_CHUNK = 4 * 1024 * 1024;
 /** 一个模块一共最多发几个片段 */
 const MEM_PER_MODULE = 30000;
-import { assignedAt, asyncOnly, bareArrow, callArgsAt, codeFrom, calledOnce, comesBack, firstPlace, functionAt, lineStarts, mayAssign, movedTo, ownArguments, paramNames, placeAt, sameFunction, scriptOffset, suspends, type ScriptText } from './call-site.js';
+import { assignedAt, asyncOnly, bareArrow, callArgsAt, codeFrom, calledOnce, comesBack, firstPlace, functionAt, lineStarts, mayAssign, movedTo, ownArguments, paramNames, paramsOf, placeAt, sameFunction, scriptOffset, suspends, type ScriptText } from './call-site.js';
 
 type Send = (method: string, params?: Record<string, unknown>) => Promise<any>;
 
@@ -581,6 +581,8 @@ export class CallRecorder {
   private doubt = new Set<number>();
   /** 记录的函数里有没有可能给哪个变量重新赋值（见 mayAssign） */
   private assigns = new Map<string, boolean>();
+  /** 返回时才读变量的函数（键是 frameFn）：参数表里的名字，函数体在源码的哪一段，各个名字在里面会不会改（见 mayAssign）。看不出来的 null（见 asPassed） */
+  private heads = new Map<string, { src: string; fn: number; body: number; end: number; names: Set<string>; set: Map<string, boolean> } | null>();
   /** 停在半路的几次调用里有一次返回了、认不出是哪一次时，当时开着的那几条（见 sameArgs） */
   private unclear = new WeakSet<CallRecordRow>();
   /** 正在执行的加密、解密调用里面已经记了几次摘要调用 */
@@ -875,6 +877,7 @@ export class CallRecorder {
     this.climbedAt.clear();
     this.climbedIdx.clear();
     this.lazyRows = new WeakSet();
+    this.heads.clear();
     this.climbs = 0;
     this.gone.clear();
     this.nests.clear();
@@ -1894,7 +1897,9 @@ export class CallRecorder {
           // 记录中途加进来的函数：进去时不读，返回时看返回值（见 LAZY_MIN_TEXT）
           const lazy = hasReturn && this.lazy(bp.point, p);
           const row = lazy ? this.bareRow(params, bp.point, p) : await this.readEntry(params, bp.point, p, gen);
-          if (!lazy && this.mayGoOn(bp.point, stack)) this.settled(bp.point, row, '可能是停在半路、接着执行的一次');
+          // 没读完的（见 CUT）：in 就是进去时的
+          if (row.partial) row.late = false;
+          if (!lazy && this.mayGoOn(bp.point, stack)) { this.settled(bp.point, row, '可能是停在半路、接着执行的一次'); delete row.late; }
           if (!hasReturn) await this.resolveCallees(top, bp.point, p, gen);
           if (hasReturn && this.past(gen)) { this.noReturn(row); if (this.stuck.has(gen)) row.note = CUT + '，返回值没有记'; this.push(row); return; }
           if (hasReturn) {
@@ -1967,7 +1972,7 @@ export class CallRecorder {
           await this.readReturn(top, row, gen);
           // 进去时没读的：返回了字符串或字节才读这一帧的变量
           const worth = this.worthReading(top, row);
-          if (this.lazyRows.has(row)) { this.lazyRows.delete(row); if (worth) await this.readAtReturn(top, row, gen); }
+          if (this.lazyRows.has(row)) { this.lazyRows.delete(row); if (worth) await this.readAtReturn(top, row, gen, !made || row.in === twin?.in); }
           if (p.prims) {
             const k = this.primOpen.findIndex((x) => x.row === row);
             if (k >= 0) this.primOpen.splice(k, 1);
@@ -3212,8 +3217,8 @@ export class CallRecorder {
     return v.type === 'bigint' || (v.type === 'object' && row.ret.h !== undefined);
   }
 
-  /** 进去时没读的函数返回了字符串或字节：读它这一帧的变量（参数和算出的中间值；太长的字节不读，不读 this，见 LAZY_MAX_BYTES） */
-  private async readAtReturn(top: any, row: CallRecordRow, gen: number): Promise<void> {
+  /** 进去时没读的函数返回了字符串或字节：读它这一帧的变量（参数和算出的中间值；太长的字节不读，不读 this，见 LAZY_MAX_BYTES）。seen：进去时停到了 */
+  private async readAtReturn(top: any, row: CallRecordRow, gen: number, seen: boolean): Promise<void> {
     const t0 = Date.now();
     const lits: { name: string; text: string; at: number }[] = [];
     try {
@@ -3223,8 +3228,54 @@ export class CallRecorder {
         row.args.push(...got);
         row.read = 1;
       }
-      if (lits.length) row.lits = lits.slice(0, 8);
+      await this.asPassed(top, row, lits, gen, seen);
     } finally { row.paused = (row.paused ?? 0) + Date.now() - t0; }
+  }
+
+  /**
+   * 返回时才读的变量里（自己这一帧的），哪些是传给它的：参数，函数里没有给它重新赋值的字符串、数字（看源码，见 mayAssign）。函数自己的变量标上 own，可能重新赋值过的参数标上 changed；
+   * 对象、数组的内容标上 held，函数自己可能改过的、和返回值一样的（它调用的函数就地改的）算 changed。有参数原来的值看不到了的、看不出来的写 partial。
+   * 2026-12-16 6d 核对：原来都当成传给它的。function sign(t) { var out = mix(t, SALT); return out; } 的 out 也成了「参数」，和返回值一样，加密过程里这一步当成
+   * 只是换了写法收起来了；t = t + SALT 以后的 t 也说成是传给它的
+   */
+  private async asPassed(top: any, row: CallRecordRow, lits: { name: string; text: string; at: number }[], gen: number, seen: boolean): Promise<void> {
+    // 读完的时候网页换了：脚本编号是旧网页的，不拿去问（见 docs）
+    const h = this.past(gen) ? null : await this.headOf(top).catch(() => null);
+    const changed = (name: string): boolean => {
+      let yes = h!.set.get(name);
+      if (yes === undefined) h!.set.set(name, yes = mayAssign(h!.src, h!.fn, h!.body, h!.end, name));
+      return yes;
+    };
+    // 参数重新赋值过的，arguments 里的可能也跟着变了
+    const set = !h || [...h.names].some(changed);
+    let lost = set;
+    for (const x of row.args) {
+      if (x.frame !== 0) continue;
+      const name = x.name.split('.')[0];
+      if (!h || !(h.names.has(name) || name === 'this' || name === 'arguments')) { x.local = 'own'; continue; }
+      if (x.name === name && x.s !== undefined) { if (changed(name)) x.local = 'changed'; continue; }
+      const same = x.s !== undefined ? x.s === row.ret?.s : x.h === row.ret?.h;
+      if ((name === 'arguments' && set) || changed(name) || changed(x.name === name ? name + '.0' : x.name) || same) { x.local = 'changed'; lost = true; } else x.held = true;
+    }
+    const own = h ? lits.filter((x) => h.names.has(x.name) && !changed(x.name)).slice(0, 8) : [];
+    if (own.length) row.lits = own; else delete row.lits;
+    // 进去时没停到的：不会停在半路的照调用栈认它里面的调用（见 CallRecordRow.late），会停在半路的认不出
+    if (!seen) { if (h && suspends(h.src, h.fn) === false) row.late = true; else lost = true; }
+    // 已经写着没读完的（见 CUT）不改
+    if (lost) row.partial ??= '返回时才读的，参数只记了没改过的';
+    if (row.partial && seen) row.late = false;
+  }
+
+  /** 停住的这一帧的函数：参数表、函数体在源码的哪里（见 heads） */
+  private async headOf(top: any): Promise<{ src: string; fn: number; body: number; end: number; names: Set<string>; set: Map<string, boolean> } | null> {
+    const key = frameFn(top), had = this.heads.get(key), doc = this.docs;
+    if (had !== undefined) return had;
+    const at = top?.functionLocation, end = (Array.isArray(top?.scopeChain) ? top.scopeChain : []).find((x: any) => x?.type === 'local')?.endLocation;
+    const s = at && end ? await this.sourceOf(String(at.scriptId ?? top.location?.scriptId ?? '')) : null;
+    const fn = s ? scriptOffset(s, at) : -1, p = s ? paramsOf(s.src, fn) : null;
+    const got = s && p ? { src: s.src, fn, body: p.body, end: scriptOffset(s, end), names: p.names, set: new Map<string, boolean>() } : null;
+    if (doc === this.docs) this.heads.set(key, got);
+    return got;
   }
 
   /**
@@ -3617,6 +3668,7 @@ export class CallRecorder {
       this.waiting.clear();
       // 新文档的脚本编号可能和旧文档的重复（换了进程时从头编）：旧的源码、按编号认的都不留
       this.sources.clear();
+      this.heads.clear();
       this.checked.clear();
       for (const pl of this.planned.values()) pl.sid = '';
       for (const b of this.bps.values()) { delete b.in; delete b.old; delete b.right; }

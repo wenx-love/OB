@@ -196,7 +196,7 @@ export function libraryCallCode(lc: LibraryCall, c: { callee: string; args: Repr
 /** 记录到的一次调用里这里用到的几样（CallRecordRow） */
 export interface RecordedRow {
   frames: RecordedFrame[];
-  args: { name: string; frame: number; s?: string }[];
+  args: { name: string; frame: number; s?: string; local?: string }[];
   /** 数字、布尔：原样的写法 */
   lits?: { name: string; text: string }[];
   ret?: { s?: string };
@@ -231,7 +231,7 @@ export function recordedReturn(rows: RecordedRow[], fn: { scriptId: string; line
   for (const c of rows) {
     const f0 = c.frames[0], from = c.frames[1];
     if (f0?.scriptId !== fn.scriptId || f0.fn?.lineNumber !== fn.lineNumber || f0.fn.columnNumber !== fn.columnNumber || typeof c.ret?.s !== 'string' || !from || !call.here(from)) continue;
-    if (args.every((v, k) => fixed[k] || (typeof v === 'string' ? c.args.some((a) => a.frame === 0 && a.name === params[k] && a.s === v) : !!c.lits?.some((l) => l.name === params[k] && l.text === String(v))))) got.add(c.ret.s);
+    if (args.every((v, k) => fixed[k] || (typeof v === 'string' ? c.args.some((a) => a.frame === 0 && !a.local && a.name === params[k] && a.s === v) : !!c.lits?.some((l) => l.name === params[k] && l.text === String(v))))) got.add(c.ret.s);
   }
   if (got.size > 1) return { no: '「记录加密调用」记到的同样输入的几次，返回的不一样（带随机数，或者用到了会变的值），不能用来核对' };
   for (const s of got) {

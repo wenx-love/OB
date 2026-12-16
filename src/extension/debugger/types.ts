@@ -259,6 +259,13 @@ export interface CallRecordValue {
   at?: number;
   /** 2026-12-06 同花顺：停在浏览器自带的函数上时，调用处写的第几个实参（从 0 数；写 Cookie 的是等号右边，记 0）。name 是实参的原文 */
   arg?: number;
+  /**
+   * 2026-12-16：返回时才读的（记录中途加进来的函数，见 call-recorder.ts 的 LAZY_MIN_TEXT；进去时没停到的），是返回那一刻的值，不能说成传给它的。
+   * own：函数自己的变量（看不出是不是参数的也算）；changed：参数、或者它里面的内容，函数里可能改过（原来的值看不到了，行上写着 partial）
+   */
+  local?: 'own' | 'changed';
+  /** 同上：参数是对象、数组的，内容是返回时读的。函数自己没有改它；交给别的函数改了的，看不出来 */
+  held?: true;
 }
 export interface CallRecordRow {
   seq: number;
@@ -288,7 +295,10 @@ export interface CallRecordRow {
   note?: string;
   /** 2026-12-16：函数自己的参数没有都记下的原因（进去时没停到的，返回时只读得出没改过的那几个；还没读完暂停就结束了的，kind 'native'、'prim'、'wasm' 的也有）。没列出来的不等于没有，拿列出来的几个重算不出也说明不了什么 */
   partial?: string;
-  /** 进去时没停到、返回时才记的，而且不会停在半路的（参数都没改过的，没有 partial）：in 是返回那一刻的，它里面的调用都排在它前面。面板照调用栈把 in 挪回去（panel.ts 的 settleIn） */
+  /**
+   * 进去时没停到、返回时才记的，而且不会停在半路的（参数都没改过的，没有 partial）：in 是返回那一刻的，它里面的调用都排在它前面。面板照调用栈把 in 挪回去（panel.ts 的 settleIn）。
+   * false：有 partial，但只是变量到返回时才读，in 就是进去时的。有 partial、没有这一项的会停在半路，in 说明不了什么
+   */
   late?: boolean;
   /** 这个函数也是往上找到的调用者（见 CallRecordClimbed）：里面按写法挑的函数停下时，这一次正在执行 */
   up?: boolean;
